@@ -488,10 +488,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // them (nw_el, nw_es). Since format 188 under NW_BL 8 (4 before), those from NW_BS (4) up
   // forgetting by NW_LAM as the short fits do and refitted every other NW_K samples, the short one
   // from its sums every NW_K still (nw_refit()); since format 189 under NW_BL 14, those from NW_B4
-  // (8) up refitted every 4th NW_K samples
+  // (8) up refitted every 4th NW_K samples; since format 190 under NW_BL 16
   static constexpr int NW_NO = 16, NW_NX = 8, NW_NS = NW_NO + NW_NX, NW_NLP = 36, NW_NE = 4, NW_NL = NW_NLP + NW_NE,
                        NW_NG = NW_NS + NW_NL, NW_K = 16;
-  static constexpr int NW_BL = 14, NW_BS = 4, NW_B4 = 8, NW_WARM = 32, NW_NY = 64;
+  static constexpr int NW_BL = 16, NW_BS = 4, NW_B4 = 8, NW_WARM = 32, NW_NY = 64;
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
   static constexpr double NW_TH = 0.95, NW_LAM = 0.9985, NW_LAML = 0.996, NW_RIDGE = 1e-5, NW_LT = 0.95;  // (NW_LAML 0.9965 before format 185)
@@ -732,8 +732,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr double NW_HZ = 0.001;  // (since format 189 nw_hz's rate, NW_HE's before)
   // (since format 189 the square plus nw_hc times the spread's square times z^2 - 1 too, z the
   // channel before's surprise in the subband at the sample, its 8 coded before, where the fit coded
-  // them: nw_z's; nw_hc learned as nw_hz is)
-  double nw_hc[NCH];
+  // them: nw_z's; nw_hc learned as nw_hz is; since format 190 plus nw_h3 times the same of the
+  // channel two before's, nw_h3 learned so too)
+  double nw_hc[NCH], nw_h3[NCH];
   // (since format 173 a channel the WAV doesn't bind, its HF VQ indexes, after sdn's flag of
   // whether the subband's last one, by a mixture over the code book's HV_N entries, that one left
   // out, code_hfvq_nw(): how often each has been the index in the stream and in the subband (hv_t0,
@@ -744,8 +745,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // the zero vector, entry 0, near itself alone, the others as far from it as can be); the
   // mixture's weights by which of the two there are (hv_w: the counts', then the two channels' at
   // HV_B0, then at HV_B1), each a step HV_ETA toward its share of the index's probability, at least
-  // HV_WMIN)
-  static constexpr int HV_N = 1024, HV_BITS = 10, HV_K = 6;
+  // HV_WMIN; since format 190 the entries near the subband's last one too, it left out, near the
+  // subband below's in the channel's subframe where it has one, and near the subband above's last
+  // one, each at HV_B0 and HV_B1, the weights by which of the five there are)
+  static constexpr int HV_N = 1024, HV_BITS = 10, HV_K = 12;
   static constexpr U32 HV_INC = 8;
   static constexpr double HV_B0 = 5.0, HV_B1 = 12.0, HV_ETA = 1.0 / 32.0, HV_WMIN = 1e-3;
   struct HvRow {
@@ -753,14 +756,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   };
   HvRow* hv_r[HV_N];
   U32 hv_t0[2 * HV_N], hv_tb[NSUB][2 * HV_N];
-  double hv_w[4][HV_K];
+  double hv_w[32][HV_K];
   void hv_reset() {
     for (int i = HV_N; i < 2 * HV_N; i++) hv_t0[i] = 1;
     for (int i = HV_N - 1; i >= 1; i--) hv_t0[i] = hv_t0[2 * i] + hv_t0[2 * i + 1];
     for (int b = 0; b < NSUB; b++) memcpy(hv_tb[b], hv_t0, sizeof hv_t0);
-    for (int m = 0; m < 4; m++) {
-      const double g1 = m & 1 ? 0.075 : 0.0, g2 = m & 2 ? 0.075 : 0.0, t = 0.7 + 2.0 * (g1 + g2);
-      const double w[HV_K] = {0.35, 0.35, g1, g2, g1, g2};
+    for (int m = 0; m < 32; m++) {
+      const double g1 = m & 1 ? 0.075 : 0.0, g2 = m & 2 ? 0.075 : 0.0, g3 = m & 4 ? 0.075 : 0.0, g4 = m & 8 ? 0.075 : 0.0;
+      const double g5 = m & 16 ? 0.075 : 0.0, t = 0.7 + 2.0 * (g1 + g2) + 2.0 * (g3 + g4 + g5);
+      const double w[HV_K] = {0.35, 0.35, g1, g2, g1, g2, g3, g3, g4, g4, g5, g5};
       for (int i = 0; i < HV_K; i++) hv_w[m][i] = w[i] / t;
     }
   }
@@ -1960,7 +1964,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     memset(sfl_e2, 0, sizeof sfl_e2), memset(sfl_m2, 0, sizeof sfl_m2);
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++) nw_ba[c][k] = nw_bb[c][k] = nw_bs[c][k] = nw_bf[c][k] = 1.0;
-    for (int c = 0; c < NCH; c++) nw_bw[c] = 0.0, nw_lsc[c] = NW_LS, nw_hl[c] = nw_hd[c] = nw_hz[c] = nw_hc[c] = 0.0;
+    for (int c = 0; c < NCH; c++) nw_bw[c] = 0.0, nw_lsc[c] = NW_LS, nw_hl[c] = nw_hd[c] = nw_hz[c] = nw_hc[c] = nw_h3[c] = 0.0;
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++)
         for (int i = 0; i < 8; i++) nw_z[c][k][i] = 1.0;
@@ -6638,6 +6642,30 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // error 119837 bigger (the core 7377); the scale's floor an eighth or a half of the spread's
     // square 526 smaller and 949 bigger. nw_chol()'s blocks row by row and nw_add()'s sums 4 rows
     // at once (the same values): 4.8% fewer instructions without the WAV.
+    // Since format 190 the long fit in the subbands under NW_BL 16 (14 before); where nrl, the
+    // logistic's scale's square plus nw_h3 times the spread's square times z^2 - 1 too, z the
+    // channel two before's surprise in the subband at the sample, nw_h3 learned as nw_hc; and the
+    // HF VQ indexes' mixture with the entries near the subband's last vector, near the subband
+    // below's in the channel's subframe and near the subband above's last one too (hv_row()'s at
+    // HV_B0 and HV_B1). Without their WAVs the 55 streams 12781 bytes smaller (0.0105%:
+    // `dtswavsample16.wav` 4100, `lfe/l0.dtsc` 2719, `sil/v.dtsc` 2209, `pc/p1.dtsc` 1449,
+    // `chs/n.dtsc` 1348, `sil/t.dtsc` 1076; 18 bigger, 3506 in all: `sur/s.dts` 3325, the others
+    // 1-33 each), `s.2.dts`'s core 3633. Against format 189, each alone: the long fit to subband 15
+    // 3089 smaller (the core 3823), the channel two before's surprise 4371 (the core 297 bigger).
+    // With the two, the HF VQ guesses: the subband's last vector's 3384 smaller (the core 3 bigger),
+    // the subband below's 2744 (86 smaller), both 4538 (78), with the subband above's last one's
+    // too 5275 (117). Tried and dropped: in both fits the encoder's ADPCM prediction of the sample
+    // in place of the 16th value back, 2693 bigger; the fits' samples weighed by the scale with the
+    // surprises 4347 bigger, the cascade's steps so too 13439; the channel before's surprise by the
+    // mean of z^2 over its subbands either side too 1885 bigger (the core 1287 smaller), over its
+    // samples either side 3530, over both 1412; NW_WG 0.1 or 0.2, NW_LCE 0.003 or 0.006, NW_BE
+    // 0.005 or 0.012, NW_HL 8, 754 smaller to 2855 bigger (the core 641 smaller to 1215 bigger).
+    // With the long fit to 15 and the third surprise: the terms by z^2 less their channel's running
+    // mean of it, or by |z| less its mean, 4802 and 11266 bigger; the channel three before's
+    // surprise 542 smaller (the core 305 bigger), the channel before's subbands either side as a
+    // term of their own 713 (78). code_index_nw()'s pieces' tails from each side's first piece on,
+    // the piece holding 0 from where they end; nw_bud()'s roots and the chi-square's arguments 4 at
+    // a time in the AVX2 build (the same values): 2.0% fewer instructions without the WAV.
     const bool nwp = NWP, nwl = nwp && b < NW_BL;  // (nwl: the long fit's subband)
     double nwh[NW_NG] = {}, nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
     double nwx[NWC_K], nwxc[4] = {}, nwco = 0.0, nwcx = 0.0, nwbv = 0.0;  // (the cascade's: its inputs in steps (nwx set where it's read), its two parts, their blend)
@@ -6648,6 +6676,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     double nwo = 0.0, nhv = 0.0, nhd = 0.0, nsh = 0.0;
     double nhz = 0.0;  // (since format 188 the subband below's surprise's term)
     double nhc = 0.0;  // (since format 189 the channel before's)
+    double nh3 = 0.0;  // (since format 190 the channel two before's)
     S64 nwq = 0;
     bool nwr = false;
     const bool nrl = nwp && nw_rule();  // (since format 187 the stream's rule held)
@@ -6984,7 +7013,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         const double z = nw_z[ch - 1][b][j & 7];
         nhc = bb2 * (z * z - 1.0);
       }
-      const double t = bb2 + nw_hl[ch] * nhv + nw_hd[ch] * nhd + nw_hz[ch] * nhz + nw_hc[ch] * nhc;
+      if (nrl && ch - 2 >= r.ch0() && b < r.nvqsub[ch - 2] && s.abits[ch - 2][b] && !bound[ch - 2]) {  // (since format 190)
+        const double z = nw_z[ch - 2][b][j & 7];
+        nh3 = bb2 * (z * z - 1.0);
+      }
+      const double t = bb2 + nw_hl[ch] * nhv + nw_hd[ch] * nhd + nw_hz[ch] * nhz + nw_hc[ch] * nhc + nw_h3[ch] * nh3;
       nsh = sqrt(t < 0.25 * bb2 ? 0.25 * bb2 : t);
     }
     if (nwr) {  // (the residual toward the fit's own value positive)
@@ -7208,6 +7241,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         double& lh = nw_hc[ch];  // (since format 189)
         lh -= NW_HZ * (1.0 - x * th) / sb * nhc / (2.0 * sb);
         lh = lh < 0.0 ? 0.0 : lh > NW_HL ? NW_HL : lh;
+        double& l3 = nw_h3[ch];  // (since format 190)
+        l3 -= NW_HZ * (1.0 - x * th) / sb * nh3 / (2.0 * sb);
+        l3 = l3 < 0.0 ? 0.0 : l3 > NW_HL ? NW_HL : l3;
         w = w < 0.0 ? 0.0 : w > 1.0 ? 1.0 : w;
         double& lc = nw_lsc[ch];
         lc *= 1.0 - NW_LCE * (1.0 - x * th);
@@ -7427,16 +7463,43 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (lo2 > 0.0) add(isq(lo2), 1.0);
       add(qh + ((double)qh * (double)qh == hi2 ? 1 : 0), eps);
     } else {
+#ifdef DTSD_AVX2
+      // (the pieces' roots and the chi-square's arguments 4 at a time: each value by the same IEEE
+      // operations as isq()'s and wt()'s, x / NW_BK as x times its inverse, a power of 2)
+      alignas(32) double xi[NW_BK], sq[NW_BK], xa[NW_BK], xb[NW_BK];
+      const __m256d h2 = _mm256_set1_pd(hi2), l2 = _mm256_set1_pd(lo2), sv = _mm256_set1_pd(s2);
+      const __m256d ib = _mm256_set1_pd(1.0 / NW_BK), hf = _mm256_set1_pd(0.5);
+      static_assert((NW_BK & (NW_BK - 1)) == 0 && NW_BK % 4 == 0, "NW_BK a power of 2, in 4s");
+      for (int i = 0; i < NW_BK; i += 4) {
+        const __m256d iv = _mm256_setr_pd((double)i, (double)(i + 1), (double)(i + 2), (double)(i + 3));
+        const __m256d x = _mm256_mul_pd(_mm256_mul_pd(h2, iv), ib), u = _mm256_mul_pd(_mm256_mul_pd(h2, _mm256_add_pd(iv, hf)), ib);
+        _mm256_store_pd(xi + i, x), _mm256_store_pd(sq + i, _mm256_sqrt_pd(x));
+        _mm256_store_pd(xa + i, _mm256_div_pd(_mm256_sub_pd(h2, u), sv)), _mm256_store_pd(xb + i, _mm256_div_pd(_mm256_sub_pd(l2, u), sv));
+      }
+      for (int i = 0; i < NW_BK; i++) {
+        S64 r = 0;
+        if (xi[i] > 0.0) {
+          r = (S64)sq[i];
+          while ((double)r * (double)r < xi[i]) r++;
+          while (r > 0 && (double)(r - 1) * (double)(r - 1) >= xi[i]) r--;
+        }
+        const double p = nw_chi_cdf(ct, xa[i]) - (lam != 0.0 ? lam * nw_chi_cdf(ct, xb[i]) : 0.0);
+        add(r, (1.0 - eps) * (p > 0.0 ? p : 0.0) + eps);
+      }
+      (void)wt;
+#else
       for (int i = 0; i < NW_BK; i++) add(isq(hi2 * i / NW_BK), wt(hi2 * (i + 0.5) / NW_BK));
+#endif
       add(qh + ((double)qh * (double)qh == hi2 ? 1 : 0), eps);
     }
     return nw_bud_v(bd, e, w, k, nwq, sg, lo, hi);
   }
   // A channel's HF VQ index v (unbound) of subband b, A 1 + the subband's last one (0 none): sdn's
-  // flag of whether that one, as side_ix()'s; else by the mixture (hv_w) without it, its 10 bits
+  // flag of whether that one, as side_ix()'s; else by the mixture (hv_w) without it (A2 1 + the
+  // subband above's last one, 0 none), its 10 bits
   // sent to the coder straight, each by the masses of its node's two halves; then the weights and
   // the counts
-  S64 code_hfvq_nw(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v, S32 A) {
+  S64 code_hfvq_nw(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v, S32 A, S32 A2) {
     int pv = -1;  // (the last one, left out)
     if (A) {
       M_sdn_v D;
@@ -7451,7 +7514,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       pv = (A - 1) & (HV_N - 1);
     }
     this->sst = A ? 2 : 0;
-    const double* g[HV_K] = {};  // (the guesses' sums: ch-1's and ch-2's at HV_B0, then at HV_B1)
+    // (the guesses' sums: ch-1's and ch-2's at HV_B0, then at HV_B1; since format 190 the last one's,
+    // the subband below's and the subband above's last one's, each at HV_B0 and HV_B1)
+    const double* g[HV_K] = {};
     int m = 0;
     for (int k = 0; k < 2; k++) {
       const int e = ch - 1 - k;
@@ -7459,6 +7524,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         const HvRow* const h = hv_row(s.hfvq[e][b] & (HV_N - 1));
         g[2 + k] = h->c[0], g[4 + k] = h->c[1], m |= 1 << k;
       }
+    }
+    if (pv >= 0) {
+      const HvRow* const h = hv_row(pv);
+      g[6] = h->c[0], g[7] = h->c[1], m |= 4;
+    }
+    if (b - 1 >= r.nvqsub[ch] && b - 1 < r.nsubs[ch]) {
+      const HvRow* const h = hv_row(s.hfvq[ch][b - 1] & (HV_N - 1));
+      g[8] = h->c[0], g[9] = h->c[1], m |= 8;
+    }
+    if (A2) {
+      const HvRow* const h = hv_row((A2 - 1) & (HV_N - 1));
+      g[10] = h->c[0], g[11] = h->c[1], m |= 16;
     }
     double* const w = hv_w[m];
     const U32* const t0 = hv_t0;
@@ -7517,27 +7594,30 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // the next one's near end)
     double cp[2 * NW_BK + 4], cn[2 * NW_BK + 4], tq[2 * NW_BK + 4], tm[2 * NW_BK + 4], p0w = 0.0;
     const int nb_ = bd ? bd->n : 0;
+    // (the pieces in order and each one's r's in a run: those with some r of 1 on the last ones, from
+    // the last one under 1 (i1) down none; those with some r of -1 down the first ones, to the one
+    // before the first over -1 (i0); the piece holding 0 the one before i0, or i0)
+    int i1 = -1, i0 = 0;
     if (bd) {
       double acc = 0.0, tt = bd->rb[nb_ - 1] >= 1 ? tp((double)bd->rb[nb_ - 1] + 0.5) : 0.0;
-      for (int i = nb_ - 1; i >= 0; i--) {  // (positive r, 1 on)
+      int i = nb_ - 1;
+      for (; i >= 0 && bd->rb[i] >= 1; i--) {  // (positive r, 1 on)
         const S64 a = bd->ra[i] > 1 ? bd->ra[i] : 1;
-        if (bd->rb[i] >= a) {
-          const double tb = tp((double)a - 0.5);
-          tq[i] = tt, acc += bd->w[i] * (tb - tt), tt = tb;
-        }
+        const double tb = tp((double)a - 0.5);
+        tq[i] = tt, acc += bd->w[i] * (tb - tt), tt = tb;
         cp[i] = acc;
       }
+      for (i1 = i; i >= 0; i--) cp[i] = acc;
       acc = 0.0, tt = bd->ra[0] <= -1 ? tn((double)(-bd->ra[0]) + 0.5) : 0.0;
-      for (int i = 0; i < nb_; i++) {  // (negative r, -1 down)
+      for (i = 0; i < nb_ && bd->ra[i] <= -1; i++) {  // (negative r, -1 down)
         const S64 b = bd->rb[i] < -1 ? bd->rb[i] : -1;
-        if (b >= bd->ra[i]) {
-          const double tb = tn((double)(-b) - 0.5);
-          tm[i] = tt, acc += bd->w[i] * (tb - tt), tt = tb;
-        }
+        const double tb = tn((double)(-b) - 0.5);
+        tm[i] = tt, acc += bd->w[i] * (tb - tt), tt = tb;
         cn[i] = acc;
       }
-      for (int i = 0; i < nb_; i++)
-        if (bd->ra[i] <= 0 && bd->rb[i] >= 0) p0w = bd->w[i] * (1.0 - tp(0.5) - tn(0.5));
+      for (i0 = i; i < nb_; i++) cn[i] = acc;
+      const int iz = i0 > 0 && bd->rb[i0 - 1] >= 0 ? i0 - 1 : i0 < nb_ && bd->ra[i0] == 0 ? i0 : -1;
+      if (iz >= 0) p0w = bd->w[iz] * (1.0 - tp(0.5) - tn(0.5));
     }
     // (the positive r's tail past x, x from 1/2: the piece holding x + 1/2 weighs it to its end; the
     // pieces in order, found by halving)
@@ -7567,8 +7647,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     };
     // (the same, x rising from call to call: the piece found by stepping on from the last one found,
     // ip up from the first, in down from the last; the pieces in order, the same piece the halving
-    // finds)
-    int ip = 0, in = nb_ - 1;
+    // finds; the first steps, over the other side's pieces, taken at once: x from 1/2, r from 1)
+    int ip = i0 > 0 ? i0 - 1 : 0, in = i1 + 1 < nb_ ? i1 + 1 : nb_ - 1;
     auto tpu = [&](double x) {
       if (!bd) return tp(x);
       const S64 r = (S64)(x + 0.5);

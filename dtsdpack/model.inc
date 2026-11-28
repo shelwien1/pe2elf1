@@ -738,7 +738,7 @@ struct Model : ModelX96<f_DEC, LV> {
         account(CAT_SIDE);
         if (twin_field(fid, ch, b, v, lo, hi)) {
         } else if (bound[ch]) v = B::code_hfvq(r, s, ch, b, v);
-        else v = B::code_hfvq_nw(r, s, ch, b, v, hist.hfvq[ch][b]);  // (since format 173 by its mixture; sdn's before)
+        else v = B::code_hfvq_nw(r, s, ch, b, v, hist.hfvq[ch][b], b + 1 < NSUB ? hist.hfvq[ch][b + 1] : 0);  // (since format 173 by its mixture; sdn's before)
         break;
       case F_LFE: {  // (against the audio's, or signed: coded 128 up, against the sample before)
         if (!cur_j) B::ffl_use = B::ffl_on();
