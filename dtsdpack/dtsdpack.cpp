@@ -370,5 +370,6 @@ int main(int argc, char** argv) {
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
 #endif
+  pages_kept = !o.verify;  // (with -v a second run follows: the first's pages unmapped as it ends)
   return argv[1][0] == 'c' ? compress(argv[a], argv[a + 1], hname, oname, o) : decompress(argv[a], argv[a + 1], hname, oname, o);
 }

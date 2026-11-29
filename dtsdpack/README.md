@@ -1933,6 +1933,29 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   to 336, 312 to 328 and 309 to 326; FATE's XCH sample with its WAV 232 to 243 and 230 to 226, 287
   to 248 and 262 to 255; the DTS:X sample (4 KB) with its WAV 68 to 129 and 69 to 142, 128 to 132
   and 159 to 151 (still under 300: `f3.dts` compressing, and those two with their WAVs).
+  The same output since, in fewer instructions where a decoded WAV's subbands are predicted, and
+  each run's end sooner: code_pvq()'s search of a subband's ADPCM predictors keeps ab_cut_any()'s
+  entries for each pair of an ABITS and a scale factor at the search's cut (the step, its
+  reciprocal, the indexes' range, the limit: the same for every predictor the search tries, the
+  DTS:X sample's first subbands' searches hundreds of them; the searches within those, at cuts of
+  their own, as before) as the first predictor to reach the pair made them, in a table of 27 by 125
+  on the coroutine's zeroed pages (211 KB, each entry marked by the search's count); and a run of c
+  or d without -v leaves its tables and its coroutine mapped as it ends, for the process's end to
+  free (a 7-frame sample's 108 unmappings; with -v a second run follows, and the first's pages are
+  unmapped as before). For 7.5% fewer instructions with the DTS:X sample's WAV (callgrind: 147.5
+  million to 136.4 compressing, 130.0 to 118.9 decompressing; FATE's XCH sample with its WAV 175.25
+  to 174.97 and 144.05 to 143.77, its X96 sample's 381.90 to 381.85 and 339.21 to 339.18; without
+  their WAVs the same) and 0.2 MB more memory where a decoded WAV's predictors are searched (RssAnon
+  peaks: `dts_es.dtsc` with its WAV 16.8 MB to 17.0; `mid.dtsc` without its WAV 40.1 MB and
+  `s2h.dtsc` with it 20.0-20.4 MB the same): the DTS:X sample with its WAV decompressing, by the
+  medians of 60 runs interleaved with format 193's build on this host, twice, 23.87 ms to 23.42 and
+  23.04 to 23.14 (the best 18.90 to 18.19 and 18.79 to 18.00; the system's time 5.73 ms to 4.05 and
+  5.20 to 5.14); by the medians of 15 runs, twice, the rest within the host's noise, its compressing
+  140 KB/s to 148 and 142 to 137, FATE's XCH sample with its WAV 255 to 228 and 217 to 223
+  compressing, 293 to 286 and 281 to 285 decompressing, without it 304 to 318 and 307 to 319, 307 to
+  321 and 259 to 262; `f3.dts` without its WAV 298 to 301 and 312 to 302, 309 to 297 and 302 to 302
+  (and still under 300 on this host: the DTS:X sample both ways, the XCH and X96 samples with their
+  WAVs).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

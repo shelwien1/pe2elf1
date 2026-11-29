@@ -4087,6 +4087,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       };
       for (int i = nk / 2 - 1; i >= 0; i--) sift(i, nk);
       hn = nk;
+      ac_cur++, ac_on = true, ac_cut = (U64)(s.nssc * 8) << 10;
       for (int k = 0; k < nk; k++) {
         const int qk = top[0];  // (the next in the order)
         top[0] = top[--hn];
@@ -4129,6 +4130,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         }
         pv_none += k == imin(nk, kn) - 1;
       }
+      ac_on = false;
       if (++pv_n >= 1u << 16) pv_n >>= 1, pv_none >>= 1;
     }
 #ifdef DTSD_PVQDUMP
@@ -4821,29 +4823,77 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // false only where each pair's sum is past its lim by more than the doubles' rounding ((n + 1)
   // 2^-53 of it at most; lim at most l + 1) before any index of it lies within 1e-7 of a rounding
   // boundary (there the estimate could be off by 1: then true, as the exact search finds)
+  // (code_pvq()'s searches, one for each predictor it tries, the core's frame, the channel and the
+  // cut ac_cut the same in each: the pairs' entries as the first of them that took each made it
+  // (ac_on; ac_cur the subband's search's, an entry its st's), k 1 where the pair has no step, 2
+  // where its limit is past the doubles' range; on the coroutine's zeroed pages, st 0 none's. The
+  // searches abits_search() makes within them, at cuts of their own, as before. The DTS:X sample
+  // with its WAV 6-7% fewer instructions, its first subbands' searches hundreds of tries)
+  struct AcEnt {
+    double inv, ssh, dh, dsc, plo, phi, lim;
+    U32 st;
+    U8 k;
+  };
+  mutable AcEnt ac_e[27][SF7_N];
+  U32 ac_cur;
+  U64 ac_cut;
+  bool ac_on;
   bool ab_cut_any(const CoreRec& r, int ch, const S64* v, int n, int a0, int a1, int p, U64 cut) const {
     constexpr int NP = 27 * 9;
     alignas(32) double inv[NP + 3], ssh[NP + 3], dh[NP + 3], dsc[NP + 3], plo[NP + 3], phi[NP + 3], lim[NP + 3];
     const int nt = sf_entries(r.shuff[ch]), i0 = imax(p - 3, 0), i1 = imin(p + 5, nt - 1);
     int m = 0;
-    for (int a = a0; a <= a1; a++) {
-      S64 lo, hi;
-      quant_range(r, ch, a, lo, hi);
-      for (int i = i0; i <= i1; i++) {
-        const S64 ss = step_for(r, ch, a, i);
-        if (ss <= 0) continue;
-        const double l = (double)cut * (double)ss * (double)ss / 268435456.0 * (1 + 1e-9);
-        if (!(l < 1e36) || ss >= (S64)1 << 48) return true;
-        int shift = 0;
-        S64 sh_ss = ss;
-        if (ss > (1 << 23)) shift = ilog2((U64)(ss >> 23)) + 1, sh_ss = ss >> shift;
-        const int sh = 22 - shift;
-        inv[m] = 1.0 / (double)ss, ssh[m] = (double)sh_ss, dh[m] = sh > 0 ? (double)((U64)1 << (sh - 1)) : 0.0;
-        dsc[m] = sh > 0 ? 1.0 / (double)((U64)1 << sh) : 1.0, plo[m] = (double)lo, phi[m] = (double)hi;
-        lim[m] = (l + 1) * (1 + 1e-12);
-        m++;
+    // (a pair's entries: its step ss, the range lo..hi; false where the pair has no step, its limit
+    // l past the doubles' range then the search's: ok false)
+    auto entry = [&](int a, int i, S64 lo, S64 hi, bool& ok) {
+      ok = true;
+      const S64 ss = step_for(r, ch, a, i);
+      if (ss <= 0) return false;
+      const double l = (double)cut * (double)ss * (double)ss / 268435456.0 * (1 + 1e-9);
+      if (!(l < 1e36) || ss >= (S64)1 << 48) return ok = false, false;
+      int shift = 0;
+      S64 sh_ss = ss;
+      if (ss > (1 << 23)) shift = ilog2((U64)(ss >> 23)) + 1, sh_ss = ss >> shift;
+      const int sh = 22 - shift;
+      inv[m] = 1.0 / (double)ss, ssh[m] = (double)sh_ss, dh[m] = sh > 0 ? (double)((U64)1 << (sh - 1)) : 0.0;
+      dsc[m] = sh > 0 ? 1.0 / (double)((U64)1 << sh) : 1.0, plo[m] = (double)lo, phi[m] = (double)hi;
+      lim[m] = (l + 1) * (1 + 1e-12);
+      return true;
+    };
+    if (!ac_on || cut != ac_cut)
+      for (int a = a0; a <= a1; a++) {
+        S64 lo, hi;
+        quant_range(r, ch, a, lo, hi);
+        for (int i = i0; i <= i1; i++) {
+          bool ok;
+          if (entry(a, i, lo, hi, ok)) m++;
+          else if (!ok) return true;
+        }
       }
-    }
+    else
+      for (int a = a0; a <= a1; a++) {
+        S64 lo = 0, hi = 0;
+        bool qr = false;
+        for (int i = i0; i <= i1; i++) {
+          AcEnt& c = ac_e[a][i];
+          if (c.st != ac_cur) {
+            if (!qr) quant_range(r, ch, a, lo, hi), qr = true;
+            bool ok;
+            c.st = ac_cur;
+            if (entry(a, i, lo, hi, ok)) {
+              c.inv = inv[m], c.ssh = ssh[m], c.dh = dh[m], c.dsc = dsc[m], c.plo = plo[m], c.phi = phi[m], c.lim = lim[m];
+              c.k = 0, m++;
+              continue;
+            }
+            c.k = ok ? 1 : 2;
+          } else if (!c.k) {
+            inv[m] = c.inv, ssh[m] = c.ssh, dh[m] = c.dh, dsc[m] = c.dsc, plo[m] = c.plo, phi[m] = c.phi, lim[m] = c.lim;
+            m++;
+            continue;
+          }
+          if (c.k == 2) return true;
+        }
+      }
     alignas(32) double ua[NSMP], sg[NSMP], vd[NSMP];
     for (int j = 0; j < n; j++) {
       const S64 x = v[j], ax = x < 0 ? -x : x;

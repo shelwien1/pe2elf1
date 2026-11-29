@@ -49,7 +49,9 @@ static int grow(T** p, size_t* room, size_t n, size_t first = 1) {
 }
 
 // n bytes of zeroed pages, which take memory only where they are written (0: no memory); and
-// unmapped
+// unmapped, but where the process ends as the run does (pages_kept: c or d without -v): there its
+// end frees them, sooner (a 7-frame sample's 108 unmappings, 2-3% of its time)
+static bool pages_kept = false;
 static void* map_pages(size_t n) {
   void* p;
 #ifdef _WIN32
@@ -61,7 +63,7 @@ static void* map_pages(size_t n) {
   return p;
 }
 static void unmap_pages(void* p, size_t n) {
-  if (!p) return;
+  if (!p || pages_kept) return;
 #ifdef _WIN32
   (void)n;
   VirtualFree(p, 0, MEM_RELEASE);
