@@ -53,8 +53,16 @@
 #error "famcfg.inc: FC_NAPM is 0 or 2"
 #endif
 
+#ifndef FC_STREQ
+#define FC_STREQ
+static constexpr bool fc_streq(const char* a, const char* b) { return *a == *b && (!*a || fc_streq(a + 1, b + 1)); }
+#endif
 struct FC_NAME {
   typedef FCF(_v) V;  // the variables, as the model fills them
+  // (whether a decision's coding prefetches the next node's rows, tc_fam's bit_x(): not smn's, the
+  // unbound channels' indexes', where the next decision is node + 1 at its length tree's root
+  // alone; there those reads were wasted, `f3.dts`'s instructions 3.6% fewer without them)
+  static constexpr bool pf = !fc_streq(FC_STR(FC_FAM), "smn");
   typedef FCX(T) T;   // the level's tables
   static const char* name() { return FC_STR(FC_FAM); }  // (its dump's, fam.inc)
   static INLINE void make(const V& D, tcx& X) { FCX(make)(D, X); }

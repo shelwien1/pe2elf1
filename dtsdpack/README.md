@@ -1900,6 +1900,39 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   build on this host, twice, `mid.dtsc` without its WAV 322 KB/s to 342 and 327 to 324 compressing,
   315 to 319 and 325 to 333 decompressing, the XCH sample (7 KB) 192 to 315 and 201 to 333, 201 to
   323 and 203 to 342, and with its WAV 246 to 247 and 246 to 246, 291 to 287 and 277 to 286.
+  Since format 193, without the WAV, a stream whose unbound values have lately been at ABITS 1 or
+  under 5/8 of the time or more (NW_LEAN, each value a 4096th of the running share) is lean: there
+  the fit's error cascade is skipped at ABITS 1 (its rings kept, as before its start), a long fit
+  takes its ABITS 1 values into its short regressors' rows of its sums alone, a fit whose 16 values
+  since its last refit were all at ABITS 1 or under refits only every 4th time (else its sums are
+  forgotten as a refit forgets them), and the long fits' long refits come half as often. Without
+  their WAVs, the 55 streams of the check lists 121442609 bytes to 121443013 (0.0003%: FFmpeg's
+  `f3.dts`, at 768 kbps with 72% of its values at ABITS 1, 407 bytes bigger (0.09%),
+  `open_bitrate.dtsc` 19, `sil/v.dtsc` 4, `z.dtsc` 2, `padded.dts` 28 smaller, the rest the same),
+  `s.2.dts`'s whole core the same (31132213). With their WAVs the check lists' 67 runs, `s.2.dts`'s
+  whole core and the Cymatics core the same but for the format's byte. In turn on `f3.dts`: the lean
+  mode with the cascade skipped and the quiet refits 289 bytes bigger, the long rows 72 more, the
+  long refits 46. Measured and left: the first two in every stream, not the lean ones alone, 54174
+  bigger on the 55 (`dtswavsample16.wav` 12832, `lfe/l0.dtsc` 9550), or where the subband's own
+  share of ABITS 1 is past 1/2, 3/4 or 9/10, 41081, 36859 and 33324 on 8 of them; the quiet refits
+  every 8th, 185 more for 0.7% fewer instructions. The same values: the fits' sums of h h' a refit's
+  16 samples at a time (each entry's sum in the samples' order; R read and written once a refit, not
+  once a sample); smn's decisions without the next node's rows prefetched (in its length trees the
+  next decision is rarely node + 1's); c's search of the alignment past the decoders' usual delays
+  only where the best of them correlates under 0.95 (0.99 before: a DTS:X core's channel 0, a mix,
+  correlates 0.986 at its decoder's delay, and the search of all the offsets, which found that one,
+  was 59% of its 2-frame sample's compression; the 67 runs lined up as before). For 3.6% fewer
+  instructions without the WAV (callgrind: `mid.dtsc` 22531 million to 21718 compressing, 22241 to
+  21498 decompressing; `f3.dts` 20527 to 15899, `dts_es.dtsc` 11983 to 11542; FATE's 7-frame XCH
+  sample 117.0 to 115.5, with its WAV 175.4 to 175.2; `s2h.dtsc` with its WAV 15931 to 15915; the
+  DTS:X sample with its WAV 364.3 to 147.5 compressing) and 1.1 MB more memory at the peak
+  (`mid.dtsc` without its WAV 39.1 MB to 40.2; `s2h.dtsc` with its WAV 20.0-20.4 MB to 19.6-20.4):
+  the medians of 15 runs interleaved with format 192's build on this host, twice, `f3.dts` without
+  its WAV 209 KB/s to 287 and 228 to 297 compressing, 223 to 305 and 222 to 291 decompressing;
+  `dts_es.dtsc` 289 to 308 and 287 to 306, 297 to 304 and 280 to 303; `mid.dtsc` 317 to 344 and 313
+  to 336, 312 to 328 and 309 to 326; FATE's XCH sample with its WAV 232 to 243 and 230 to 226, 287
+  to 248 and 262 to 255; the DTS:X sample (4 KB) with its WAV 68 to 129 and 69 to 142, 128 to 132
+  and 159 to 151 (still under 300: `f3.dts` compressing, and those two with their WAVs).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -2881,7 +2914,7 @@ c finds how the core lines up with the WAV before it starts (`call.inc`'s `find_
 doubles; the header keeps the result). The offset: from the core's first 4 MB, the 64 blocks with
 the most energy, decoded to their plain subband samples, against the WAV's analysis for each of its
 channels at the decoders' usual delays (0, 256, 512 and 1024 samples, times 2 for the 64-band
-analysis): one that correlates with the core's channel 0 at 0.999 or more is the offset; one at 0.99
+analysis): one that correlates with the core's channel 0 at 0.999 or more is the offset; one at 0.95
 or more is where the best of the offsets within 32 of it is (the 3 best by the 16 blocks with the
 most energy in channel 0, then by all of them), where that lies inside them. Else at every offset of
 -1024..1536 (times 2), by those 16 blocks, then the 64 best of those by all the blocks: the best for

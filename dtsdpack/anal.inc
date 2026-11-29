@@ -2111,9 +2111,17 @@ template <int M>
 static void analyze_d(const double* s, const double* fir, const double (*cq)[8], double* x) {
   constexpr int L = 16 * M, H = M / 2;
   alignas(32) double acc[2 * M];
+#ifdef DTSD_AVX2  // (4 of acc at a time over the 2M-strides in a register: each one's sum in the same order)
+  for (int i = 0; i < 2 * M; i += 4) {
+    __m256d a = _mm256_setzero_pd();
+    for (int k = 0; k < L; k += 2 * M) a = _mm256_add_pd(a, _mm256_mul_pd(_mm256_loadu_pd(s + k + i), _mm256_loadu_pd(fir + k + i)));
+    _mm256_store_pd(acc + i, a);
+  }
+#else
   for (int i = 0; i < 2 * M; i++) acc[i] = 0;
   for (int k = 0; k < L; k += 2 * M)  // (each acc[] by m in order: analyze_m()'s sums)
     for (int i = 0; i < 2 * M; i++) acc[i] += s[k + i] * fir[k + i];
+#endif
   for (int k = H; k < M; k++) acc[k] -= acc[M - 1 - k];
   for (int k = M; k < M + H; k++) acc[k] += acc[3 * M - 1 - k];
 #ifdef DTSD_AVX2  // (the 8 bands' sums 4 at a time, each in the same order)
@@ -2138,13 +2146,15 @@ static void analyze_d(const double* s, const double* fir, const double (*cq)[8],
 // whose analysis correlates best with core channel 0 over offsets -1024..1536 (times up), then each
 // other channel's best at that offset; a channel whose best correlation is under 0.9 is none. The
 // WAV's samples the probes need must be in its window. (The decoders' usual delays first: where
-// one correlates all but perfectly, it; where by 0.99 or more, the best of the offsets within 32
-// of it, where that is inside them. Else the offsets by the 16 probes of most energy in core
-// channel 0 first, the 64 places best by them then by all the probes: the best of those, as a
-// search of all of them by all the probes finds it, where it is among them.) Where the WAV ends
-// in the window, a probe whose window there passes its end is left out at that offset (a cut
-// stream's encoder had audio there that its WAV hasn't), and an offset that leaves out more than
-// half of those it is correlated by correlates as none.
+// one correlates all but perfectly, it; where by 0.95 or more, the best of the offsets within 32
+// of it, where that is inside them (0.99 before format 193: a DTS:X core's channel 0, a mix,
+// correlates 0.986 at its decoder's delay, and the search of all the offsets, which found that
+// one, was 59% of its 2-frame sample's compression). Else the offsets by the 16 probes of most
+// energy in core channel 0 first, the 64 places best by them then by all the probes: the best of
+// those, as a search of all of them by all the probes finds it, where it is among them.) Where the
+// WAV ends in the window, a probe whose window there passes its end is left out at that offset (a
+// cut stream's encoder had audio there that its WAV hasn't), and an offset that leaves out more
+// than half of those it is correlated by correlates as none.
 static Bind find_bind(const WavIn& w, const Probe* pr, int n, int nch, int filts, int up, double* corr0) {
   Bind b;
   b.none();
@@ -2192,31 +2202,37 @@ static Bind find_bind(const WavIn& w, const Probe* pr, int n, int nch, int filts
     else analyze_d<32>(s, fir, cq32, x);
   };
   auto ratio = [](const double* sm) { return sm[1] > 0 && sm[2] > 0 ? sm[0] / sqrt(sm[1] * sm[2]) : 0; };
-  auto corr = [&](int ch, S64 off, const int* pi, int np) {  // (by the loaded windows)
-    double sm[3] = {0, 0, 0}, x[8];
+  auto n_in = [&](S64 off, const int* pi, int np) {  // (the probes the WAV holds at off)
     int in = 0;
+    for (int j = 0; j < np; j++) in += in_wav(pi ? pi[j] : j, off);
+    return in;
+  };
+  auto corr = [&](int ch, S64 off, const int* pi, int np) {  // (by the loaded windows; none analyzed where too few)
+    double sm[3] = {0, 0, 0}, x[8];
+    if (2 * n_in(off, pi, np) < np) return -2.0;
     for (int j = 0; j < np; j++) {
       const int i = pi ? pi[j] : j;
       if (!in_wav(i, off)) continue;
-      in++;
       anal(seg + (size_t)i * span + (off - olo), x);
       sums(ch, i, x, sm);
     }
-    return 2 * in < np ? -2 : ratio(sm);
+    return ratio(sm);
   };
   auto corr_at = [&](int wc, S64 off, int c0, int c1, double* r) {  // (channels c0..c1 - 1's at off,
     static double win[1024];                                        // by the probes' windows there)
     double sm[NCH][3], x[8];
     for (int ch = c0; ch < c1; ch++) sm[ch][0] = sm[ch][1] = sm[ch][2] = 0;
-    int in = 0;
+    if (2 * n_in(off, nullptr, n) < n) {
+      for (int ch = c0; ch < c1; ch++) r[ch] = -2;
+      return;
+    }
     for (int i = 0; i < n; i++) {
       if (!in_wav(i, off)) continue;
-      in++;
       fetch(wc, (S64)M * pr[i].t + off - L, L, win);
       anal(win, x);
       for (int ch = c0; ch < c1; ch++) sums(ch, i, x, sm[ch]);
     }
-    for (int ch = c0; ch < c1; ch++) r[ch] = 2 * in < n ? -2 : ratio(sm[ch]);
+    for (int ch = c0; ch < c1; ch++) r[ch] = ratio(sm[ch]);
   };
   // the probes of most energy in channel 0, in their order
   int p1[NB1], n1 = 0;
@@ -2250,7 +2266,7 @@ static Bind find_bind(const WavIn& w, const Probe* pr, int n, int nch, int filts
       if (r > best) best = r, bo = (S64)USUAL[u] * up, bw = wc;
     }
   if (best >= 0.999) n1 = -1;  // (no search)
-  else if (best >= 0.99) {  // (the offsets within 32 (times up) of it, by all the probes: their best
+  else if (best >= 0.95) {  // (the offsets within 32 (times up) of it, by all the probes: their best
     const S64 c = bo, r0 = 32 * up;  // where it is inside them; else the search)
     const int ln = L + 2 * (int)r0 + 1;  // (each probe's samples over them)
     static double loc[PROBES_MAX * (1024 + 2 * 64 + 1)];
@@ -2259,15 +2275,14 @@ static Bind find_bind(const WavIn& w, const Probe* pr, int n, int nch, int filts
     for (int i = 0; i < n; i++) fetch(bw, (S64)M * pr[i].t + c - r0 - L, ln, loc + (size_t)i * ln);
     auto lcorr = [&](S64 off, const int* pi, int np) {
       double sm[3] = {0, 0, 0}, x[8];
-      int in = 0;
+      if (2 * n_in(off, pi, np) < np) return -2.0;
       for (int j = 0; j < np; j++) {
         const int i = pi ? pi[j] : j;
         if (!in_wav(i, off)) continue;
-        in++;
         anal(loc + (size_t)i * ln + (off - c + r0), x);
         sums(0, i, x, sm);
       }
-      return 2 * in < np ? -2 : ratio(sm);
+      return ratio(sm);
     };
     // (the 3 best by the 16 probes of most energy, where there are more; of those and it, the best
     // by all of them, as of all the offsets in their order)

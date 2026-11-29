@@ -522,6 +522,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     double ws[NW_NS];  // (the long one's: the short fit, its first NW_NS's)
     U32 n;             // the samples since it was refitted
     U32 k;             // (since format 188 its refits: the long one's from NW_BS up every other one, since format 189 from NW_B4 up every 4th)
+    U32 np;            // (the samples whose h h' are yet to come into R: nw_flush()'s)
+    U32 pm;            // (since format 193 those of them whose long regressors' rows don't take them, by bits)
+    U8 ha, hq;         // (since format 193 the period's highest ABITS; the quiet periods since the last refit)
   };
   typedef NwFitT<NW_NS> NwFit;
   typedef NwFitT<NW_NG> NwFitL;
@@ -588,15 +591,109 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
 #endif
   }
+  // the np samples' h's of H into R, each entry's sum sample by sample as nw_add() makes it (the AVX2
+  // build's 2 of a block's 4-wide parts at a time where there are 2, its 4 rows in registers over the
+  // samples): R read and written once for them, not once a sample
+  template <int N> static INLINE void nw_flush(NwFitT<N>& f, const double (*H)[N]) {
+    const int S0 = (int)f.np;
+    const U32 pm = f.pm;
+    f.np = 0, f.pm = 0;
+    if (!S0) return;
+    // (since format 193 the rows past the short regressors' by the samples not marked in pm alone,
+    // in order: ia all of them, ix those)
+    int ia[NW_K], ix[NW_K], nx = 0;
+    for (int t = 0; t < S0; t++) {
+      ia[t] = t;
+      if (!(pm >> t & 1)) ix[nx++] = t;
+    }
+    double* Ri = f.R;
+#ifdef DTSD_AVX2
+    for (int q = 0; q < N / 4; q++) {
+      const int* const it = 4 * q < NW_NS ? ia : ix;
+      const int S = 4 * q < NW_NS ? S0 : nx;
+      const int W = 4 * (q + 1);
+      double* const R1 = Ri + W;
+      double* const R2 = R1 + W;
+      double* const R3 = R2 + W;
+      int k = 0;
+      for (; k + 8 <= W; k += 8) {
+        __m256d a0 = _mm256_loadu_pd(Ri + k), a1 = _mm256_loadu_pd(R1 + k), a2 = _mm256_loadu_pd(R2 + k), a3 = _mm256_loadu_pd(R3 + k);
+        __m256d b0 = _mm256_loadu_pd(Ri + k + 4), b1 = _mm256_loadu_pd(R1 + k + 4), b2 = _mm256_loadu_pd(R2 + k + 4), b3 = _mm256_loadu_pd(R3 + k + 4);
+        for (int u = 0; u < S; u++) {
+          const double* const h = H[it[u]];
+          const __m256d hk = _mm256_loadu_pd(h + k), hl = _mm256_loadu_pd(h + k + 4);
+          const __m256d h0 = _mm256_broadcast_sd(h + 4 * q), h1 = _mm256_broadcast_sd(h + 4 * q + 1);
+          const __m256d h2 = _mm256_broadcast_sd(h + 4 * q + 2), h3 = _mm256_broadcast_sd(h + 4 * q + 3);
+          a0 = _mm256_add_pd(a0, _mm256_mul_pd(h0, hk)), b0 = _mm256_add_pd(b0, _mm256_mul_pd(h0, hl));
+          a1 = _mm256_add_pd(a1, _mm256_mul_pd(h1, hk)), b1 = _mm256_add_pd(b1, _mm256_mul_pd(h1, hl));
+          a2 = _mm256_add_pd(a2, _mm256_mul_pd(h2, hk)), b2 = _mm256_add_pd(b2, _mm256_mul_pd(h2, hl));
+          a3 = _mm256_add_pd(a3, _mm256_mul_pd(h3, hk)), b3 = _mm256_add_pd(b3, _mm256_mul_pd(h3, hl));
+        }
+        _mm256_storeu_pd(Ri + k, a0), _mm256_storeu_pd(R1 + k, a1), _mm256_storeu_pd(R2 + k, a2), _mm256_storeu_pd(R3 + k, a3);
+        _mm256_storeu_pd(Ri + k + 4, b0), _mm256_storeu_pd(R1 + k + 4, b1), _mm256_storeu_pd(R2 + k + 4, b2), _mm256_storeu_pd(R3 + k + 4, b3);
+      }
+      if (k < W) {
+        __m256d a0 = _mm256_loadu_pd(Ri + k), a1 = _mm256_loadu_pd(R1 + k), a2 = _mm256_loadu_pd(R2 + k), a3 = _mm256_loadu_pd(R3 + k);
+        for (int u = 0; u < S; u++) {
+          const double* const h = H[it[u]];
+          const __m256d hk = _mm256_loadu_pd(h + k);
+          a0 = _mm256_add_pd(a0, _mm256_mul_pd(_mm256_broadcast_sd(h + 4 * q), hk));
+          a1 = _mm256_add_pd(a1, _mm256_mul_pd(_mm256_broadcast_sd(h + 4 * q + 1), hk));
+          a2 = _mm256_add_pd(a2, _mm256_mul_pd(_mm256_broadcast_sd(h + 4 * q + 2), hk));
+          a3 = _mm256_add_pd(a3, _mm256_mul_pd(_mm256_broadcast_sd(h + 4 * q + 3), hk));
+        }
+        _mm256_storeu_pd(Ri + k, a0), _mm256_storeu_pd(R1 + k, a1), _mm256_storeu_pd(R2 + k, a2), _mm256_storeu_pd(R3 + k, a3);
+      }
+      Ri += 4 * W;
+    }
+#else
+    for (int q = 0; q < N / 4; q++)
+      for (int m = 0; m < 4; m++) {
+        const int* const it = 4 * q < NW_NS ? ia : ix;
+        const int S = 4 * q < NW_NS ? S0 : nx;
+        const int i = 4 * q + m, W = 4 * (q + 1);
+        for (int k = 0; k <= i; k++) {
+          double a = Ri[k];
+          for (int u = 0; u < S; u++) a += H[it[u]][i] * H[it[u]][k];
+          Ri[k] = a;
+        }
+        Ri += W;
+      }
+#endif
+  }
+  // (since format 193 the sums forgotten as a refit forgets them, where the refit is skipped)
+  template <int N> static void nw_forget(NwFitT<N>& f, double LK) {
+    constexpr int RT = 8 * (N / 4) * (N / 4 + 1);
+    for (int t = 0; t < RT; t++) f.R[t] *= LK;
+    for (int i = 0; i < N; i++) f.c[i] *= LK;
+  }
+  // the sample's y into c (since format 193 into its first n alone), its h kept in H for nw_flush()
+  template <int N> static INLINE void nw_add_c(NwFitT<N>& f, const double* h, double y, int n = N) {
+#ifdef DTSD_AVX2
+    const __m256d yv = _mm256_set1_pd(y);
+    for (int i = 0; i < n; i += 4) _mm256_storeu_pd(f.c + i, _mm256_add_pd(_mm256_loadu_pd(f.c + i), _mm256_mul_pd(_mm256_loadu_pd(h + i), yv)));
+#else
+    for (int i = 0; i < n; i++) f.c[i] += h[i] * y;
+#endif
+    f.np++;
+  }
+  double nw_qh[NCH][NW_BL][NW_K][NW_NG];  // (the long fits' samples' h's since their sums last took them)
+  double nw_qs[NCH][NSUB][NW_K][NW_NS];  // (the short fits')
   NwFit nw_f[NCH][NSUB];
   NwFitL nw_fl[NCH][NW_BL];  // (the subbands under NW_BL's after their first NW_LS0 values, nw_f's before)
   double nw_el[NCH][NW_BL], nw_es[NCH][NW_BL];
   U8 nw_sc[NCH][NSUB];  // (since format 192 the subband's values so far, to 255)
+  // (since format 193 the running share of the unbound values at ABITS 1 or under, in 65536ths, each
+  // value a 4096th of it; at NW_LEAN or more the stream is lean: code_q()'s)
+  S32 nw_lq;
+  static constexpr S32 NW_LEAN = 40960;
+  static constexpr int NW_RQ = 4;
   // (since format 192 the long fit of channel ch's subband b from its short one's sums and fit, as if
   // its other regressors had been 0 before)
   void nw_lstart(int ch, int b) {
     NwFitL& g = nw_fl[ch][b];
     const NwFit& f = nw_f[ch][b];
+    nw_flush(nw_f[ch][b], nw_qs[ch][b]);
     memset(&g, 0, sizeof g);
     memcpy(g.R, f.R, sizeof f.R);
     for (int i = 0; i < NW_NS; i++) g.c[i] = f.c[i], g.w[i] = f.w[i], g.ws[i] = f.w[i];
@@ -6880,9 +6977,31 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // hash; nw_refit()'s sums scaled into nw_chol()'s matrix in one pass: the same values. For 2.4%
     // fewer instructions without the WAV (FATE's 7-frame XCH sample 42%) and 0.3 MB more memory
     // (`mid.dtsc` 38.8 MB to 39.1 at the peak).
+    // Since format 193, without the WAV, a stream whose unbound values have lately been at ABITS 1
+    // or under 5/8 of the time or more (nw_lq, each value a 4096th of the share: NW_LEAN) is lean:
+    // there the fit's error cascade is skipped at ABITS 1 (its rings kept, as before its start), a
+    // long fit takes its ABITS 1 values into its short regressors' rows of its sums alone
+    // (nw_flush()'s pm, nw_add_c()'s n), a fit whose NW_K values since its last refit were all at
+    // ABITS 1 or under refits only every NW_RQ-th time (4; else its sums forgotten as a refit
+    // forgets them, nw_forget()), and the long fits' long refits come half as often. `ffe/f3.dts`
+    // (FFmpeg's encoder at 768 kbps, 72% of its values at ABITS 1) 407 bytes bigger (0.09%); of the
+    // 55 streams 4 more changed, `open_bitrate.dtsc` 19 bigger, `sil/v.dtsc` 4, `z.dtsc` 2,
+    // `padded.dts` 28 smaller; `s.2.dts`'s core the same. In turn on `f3.dts`: the lean mode with
+    // the cascade skipped and the quiet refits 289 bigger, the long rows 72 more, the long refits
+    // 46; the first two in every stream, not the lean ones alone, 54174 bigger on the 55
+    // (`dtswavsample16.wav` 12832, `lfe/l0.dtsc` 9550), or where the subband's own share of ABITS 1
+    // is past 1/2, 3/4 or 9/10, 41081, 36859 and 33324 on 8 of them; the quiet refits every 8th 185
+    // more for 0.7% fewer instructions, the long fit's short part alone at ABITS 1 9 more for 0.4%.
+    // The same values: the fits' sums of h h' a refit's NW_K samples at a time (each sample's h
+    // kept till then, nw_qh and nw_qs; each entry's sum in the samples' order), R read and written
+    // once a refit, not once a sample (`dts_es.dtsc`'s long fits' sums 1.6 MB); smn's decisions
+    // without the next node's rows prefetched (famcfg.inc's pf). For 3.6% fewer instructions
+    // without the WAV (`mid.dtsc`; `f3.dts` 22.5%) and 1.1 MB more memory (`mid.dtsc` 39.1 MB to
+    // 40.2 at the peak).
     const bool nwp = NWP, nwl = nwp && b < NW_BL && nw_sc[ch][b] >= NW_LS0;  // (nwl: the long fit's subband)
     if (nwl && nw_sc[ch][b] == NW_LS0) nw_lstart(ch, b);
-    const bool nwcs = nwp && nw_sc[ch][b] < NW_CS0;  // (since format 192: the cascade not yet)
+    const bool lean = nw_lq >= NW_LEAN;
+    const bool nwcs = nwp && (nw_sc[ch][b] < NW_CS0 || (lean && a <= 1));  // (since format 192: the cascade not yet; since 193 nor where lean at ABITS 1)
     double nwh[NW_NG] = {}, nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
     double nwx[NWC_K], nwxc[4] = {}, nwco = 0.0, nwcx = 0.0, nwbv = 0.0;  // (the cascade's: its inputs in steps (nwx set where it's read), its two parts, their blend)
     double nwcxf = 0.0, nwcxs = 0.0;  // (since format 185 the two least squares fits' values, the faster's and the slower's)
@@ -7263,22 +7382,44 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (nwp) {  // (the fit's sums, in steps, and its refit; the distances, the residual's length)
       if (ss > 0) {
         const double sc = 4194304.0 / (double)ss, ys = (double)clip23((S64)dequantize((S32)v, ss) + pred) * sc;
-        double hs[NW_NG];
         // (since format 171 the sample's weight's root, NW_WG's, on h and y: scw, ysw)
         const double ew = ys - nwy * sc, bw = nw_bb[ch][b], wr = 1.0 / sqrt(bw * bw + NW_WG * ew * ew);
         const double scw = sc * wr, ysw = ys * wr;
         if (nwl) {  // (the long fit's, and the two fits' errors)
           NwFitL& g = nw_fl[ch][b];
-          for (int k = 0; k < NW_NG; k++) hs[k] = nwh[k] * scw;
-          nw_add(g, hs, ysw);
-          if (++g.n == NW_K) g.n = 0, nw_refit(g, b >= NW_BS, b < NW_BS || (b < NW_B4 ? (++g.k & 1) : (++g.k & 3) == 1));
+          const bool part = lean && a <= 1;  // (since format 193 into the short regressors' rows alone)
+          double* const hl = nw_qh[ch][b][g.np];
+          for (int k = 0; k < NW_NG; k++) hl[k] = nwh[k] * scw;
+          if (part) g.pm |= 1u << g.np;
+          nw_add_c(g, hl, ysw, part ? NW_NS : NW_NG);
+          g.ha = (U8)(a > g.ha ? a : g.ha);
+          if (++g.n == NW_K) {
+            g.n = 0;
+            nw_flush(g, nw_qh[ch][b]);
+            if (g.ha > 1 || !lean || ++g.hq >= NW_RQ) {
+              g.hq = 0;
+              const bool lg = lean ? (b < NW_BS ? (++g.k & 1) == 1 : b < NW_B4 ? (++g.k & 3) == 1 : (++g.k & 7) == 1)
+                                   : b < NW_BS || (b < NW_B4 ? (++g.k & 1) : (++g.k & 3) == 1);
+              nw_refit(g, b >= NW_BS, lg);
+            } else
+              nw_forget(g, b >= NW_BS ? NW_LK : NW_LKL);
+            g.ha = 0;
+          }
           const double el = ys - nwyl * sc, es = ys - nwys * sc;
           nw_el[ch][b] += (el * el - nw_el[ch][b]) / 64.0, nw_es[ch][b] += (es * es - nw_es[ch][b]) / 64.0;
         } else {
           NwFit& f = nw_f[ch][b];
-          for (int k = 0; k < NW_NS; k++) hs[k] = nwh[k] * scw;
-          nw_add(f, hs, ysw);
-          if (++f.n == NW_K) f.n = 0, nw_refit(f);
+          double* const hh = nw_qs[ch][b][f.np];
+          for (int k = 0; k < NW_NS; k++) hh[k] = nwh[k] * scw;
+          nw_add_c(f, hh, ysw);
+          f.ha = (U8)(a > f.ha ? a : f.ha);
+          if (++f.n == NW_K) {
+            f.n = 0;
+            nw_flush(f, nw_qs[ch][b]);
+            if (f.ha > 1 || !lean || ++f.hq >= NW_RQ) f.hq = 0, nw_refit(f);
+            else nw_forget(f, NW_LK);
+            f.ha = 0;
+          }
         }
         if (nwcs)  // (since format 192 before the cascade's start its rings alone, as they'd be)
           nwc_e[ch][b][nwc_p[ch][b]++ & (NWC_K - 1)] = nwc_r[ch][b][j & 7] = (ys - nwy * sc) / sc;
@@ -7344,6 +7485,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       } else
         nwc_r[ch][b][j & 7] = 0.0;
       nw_pe[ch][b] += (double)v * (double)v;
+      nw_lq += ((a <= 1 ? 65536 : 0) - nw_lq) / 4096;  // (since format 193)
       if (ss > 0 && kpe > kpb) {  // (the louder 8's: the 8-block's energy; at its end, whether it reached the cell)
         nw_be[ch][b] += (double)v * (double)v;
         if ((j & 7) == 7) {

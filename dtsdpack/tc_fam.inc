@@ -394,7 +394,7 @@ template <int f_DEC, class C> struct tc_fam {
   };
   INLINE int bit_x(int node, int b) {
     TC_DUMP(rec('B', node, b, prpa ? prpa[node] : prp, hs));
-    if(node + 1 < ND)
+    if(C::pf && node + 1 < ND)
       fetch(node + 1);
     CntRows r;
     for(int k = 0; k < NC; k++)
