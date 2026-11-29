@@ -747,54 +747,103 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // HV_B0, then at HV_B1), each a step HV_ETA toward its share of the index's probability, at least
   // HV_WMIN; since format 190 the entries near the subband's last one too, it left out, near the
   // subband below's in the channel's subframe where it has one, and near the subband above's last
-  // one, each at HV_B0 and HV_B1, the weights by which of the five there are)
-  static constexpr int HV_N = 1024, HV_BITS = 10, HV_K = 12;
+  // one, each at HV_B0 and HV_B1, the weights by which of the five there are; since format 191 each
+  // guess twice, the second by the entries a subframe decodes, its first nsmp, where those are fewer
+  // than the 32 (hv_row()'s ni: an entry whose first nsmp are an earlier entry's as far as can
+  // be, the encoders' search taking the first of them), two more counts, how often each entry has
+  // been the index in the channel's subband (hv_tc) and lately so (hv_tf, its tree halved at
+  // 2^HV_CF), the other trees halved at 2^HV_CS (2^28 before), and the weights the channel's, by
+  // which of the five guesses there are, each a step HV_ETA (1/32 before) toward its share)
+  static constexpr int HV_N = 1024, HV_BITS = 10, HV_KG = 22, HV_K = HV_KG + 2, HV_CS = 16, HV_CF = 12;
   static constexpr U32 HV_INC = 8;
-  static constexpr double HV_B0 = 5.0, HV_B1 = 12.0, HV_ETA = 1.0 / 32.0, HV_WMIN = 1e-3;
+  static constexpr double HV_B0 = 5.0, HV_B1 = 12.0, HV_ETA = 1.0 / 11.0, HV_WMIN = 1e-3;
   struct HvRow {
     double c[2][HV_N + 1];
   };
-  HvRow* hv_r[HV_N];
-  U32 hv_t0[2 * HV_N], hv_tb[NSUB][2 * HV_N];
-  double hv_w[32][HV_K];
+  HvRow* hv_r[4][HV_N];  // (by the entries they go by, ni: the first 8 (ni + 1))
+  U32 hv_t0[2 * HV_N], hv_tb[NSUB][2 * HV_N], hv_tc[NCH][NSUB][2 * HV_N], hv_tf[NCH][NSUB][2 * HV_N];
+  U8 hv_tz[NCH][NSUB];  // (whether hv_tc's and hv_tf's trees there are made: as first used)
+  double hv_w[NCH][32][HV_K];
+  static void hv_tree0(U32* t) {  // (every leaf 1)
+    for (int i = HV_N; i < 2 * HV_N; i++) t[i] = 1;
+    for (int i = HV_N - 1; i >= 1; i--) t[i] = t[2 * i] + t[2 * i + 1];
+  }
   void hv_reset() {
-    for (int i = HV_N; i < 2 * HV_N; i++) hv_t0[i] = 1;
-    for (int i = HV_N - 1; i >= 1; i--) hv_t0[i] = hv_t0[2 * i] + hv_t0[2 * i + 1];
+    hv_tree0(hv_t0);
     for (int b = 0; b < NSUB; b++) memcpy(hv_tb[b], hv_t0, sizeof hv_t0);
+    memset(hv_tz, 0, sizeof hv_tz);
     for (int m = 0; m < 32; m++) {
       const double g1 = m & 1 ? 0.075 : 0.0, g2 = m & 2 ? 0.075 : 0.0, g3 = m & 4 ? 0.075 : 0.0, g4 = m & 8 ? 0.075 : 0.0;
-      const double g5 = m & 16 ? 0.075 : 0.0, t = 0.7 + 2.0 * (g1 + g2) + 2.0 * (g3 + g4 + g5);
-      const double w[HV_K] = {0.35, 0.35, g1, g2, g1, g2, g3, g3, g4, g4, g5, g5};
-      for (int i = 0; i < HV_K; i++) hv_w[m][i] = w[i] / t;
+      const double g5 = m & 16 ? 0.075 : 0.0, t = 0.7 + 4.0 * (g1 + g2) + 4.0 * (g3 + g4 + g5);
+      const double w[HV_K] = {0.35, 0.35, g1, g2, g1, g2, g3, g3, g4, g4, g5, g5, g1, g2, g1, g2, g3, g3, g4, g4, g5, g5, 0.35, 0.35};
+      for (int c = 0; c < NCH; c++)
+        for (int i = 0; i < HV_K; i++) hv_w[c][m][i] = w[i] / t;
     }
   }
-  static void hv_add(U32* t, int v) {
+  void hv_tmake(int ch, int b) {
+    if (hv_tz[ch][b]) return;
+    hv_tree0(hv_tc[ch][b]), hv_tree0(hv_tf[ch][b]), hv_tz[ch][b] = 1;
+  }
+  static void hv_add(U32* t, int v, int cap = HV_CS) {
     for (int n = HV_N + v; n >= 1; n >>= 1) t[n] += HV_INC;
-    if (t[1] >= 1u << 28) {  // (halved, a leaf 1 at least)
+    if (t[1] >= 1u << cap) {  // (halved, a leaf 1 at least)
       for (int i = HV_N; i < 2 * HV_N; i++) t[i] = (t[i] >> 1) | 1;
       for (int i = HV_N - 1; i >= 1; i--) t[i] = t[2 * i] + t[2 * i + 1];
     }
   }
-  const HvRow* hv_row(int u) {
-    if (!hv_r[u]) {
+  static U64 hv_w8(int k, int w) {  // (entry k's w-th 8 values as one word)
+    U64 x;
+    memcpy(&x, HF_VQ[k] + 8 * w, 8);
+    return x;
+  }
+  struct HvDup {  // (whether an entry's first 8 (i + 1) values are an earlier entry's, i under 3)
+    U8 d[HV_N];
+    explicit HvDup(int i) {
+      for (int k = 0; k < HV_N; k++) {
+        const U64 a0 = hv_w8(k, 0), a1 = i >= 1 ? hv_w8(k, 1) : 0, a2 = i >= 2 ? hv_w8(k, 2) : 0;
+        d[k] = 0;
+        for (int j = 0; j < k; j++)
+          if (hv_w8(j, 0) == a0 && (i < 1 || hv_w8(j, 1) == a1) && (i < 2 || hv_w8(j, 2) == a2)) {
+            d[k] = 1;
+            break;
+          }
+      }
+    }
+  };
+  static const U8* hv_dups(int i) {  // (each level's made as first asked for)
+    if (i == 0) {
+      static const HvDup t(0);
+      return t.d;
+    }
+    if (i == 1) {
+      static const HvDup t(1);
+      return t.d;
+    }
+    static const HvDup t(2);
+    return t.d;
+  }
+  const HvRow* hv_row(int u, int ni = 3) {
+    const int nn = 8 * (ni + 1);
+    if (!hv_r[ni][u]) {
       HvRow* const g = (HvRow*)xmalloc(sizeof(HvRow));
       const S8* const a = HF_VQ[u];
+      const U8* const dp = ni < 3 ? hv_dups(ni) : nullptr;
       S32 na = 0;
-      for (int i = 0; i < 32; i++) na += a[i] * a[i];
+      for (int i = 0; i < nn; i++) na += a[i] * a[i];
       double e0[HV_N], e1[HV_N], z0 = 0.0, z1 = 0.0;
       for (int k = 0; k < HV_N; k++) {
         const S8* const q = HF_VQ[k];
         S32 d = 0, nq = 0;
-        for (int i = 0; i < 32; i++) d += a[i] * q[i], nq += q[i] * q[i];
-        const double cs = na > 0 && nq > 0 ? (double)d / sqrt((double)na * (double)nq) : na > 0 ? 0.0 : nq > 0 ? -1.0 : 1.0;
+        for (int i = 0; i < nn; i++) d += a[i] * q[i], nq += q[i] * q[i];
+        const double cs = dp && dp[k] ? -1.0 : na > 0 && nq > 0 ? (double)d / sqrt((double)na * (double)nq) : na > 0 ? 0.0 : nq > 0 ? -1.0 : 1.0;
         e0[k] = hv_exp(HV_B0 * (1.0 - cs)), e1[k] = hv_exp(HV_B1 * (1.0 - cs));
         z0 += e0[k], z1 += e1[k];
       }
       g->c[0][0] = g->c[1][0] = 0.0;
       for (int k = 0; k < HV_N; k++) g->c[0][k + 1] = g->c[0][k] + e0[k] / z0, g->c[1][k + 1] = g->c[1][k] + e1[k] / z1;
-      hv_r[u] = g;
+      hv_r[ni][u] = g;
     }
-    return hv_r[u];
+    return hv_r[ni][u];
   }
   // (since format 162 a part's indexes' energy so far, nw_pe; the stream's ratio of the parts'
   // energies to their scale factors' cells' centres, nw_gs over nw_gn, and the share of them in
@@ -983,7 +1032,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // SFL_LAM, first (sfl_fit()); each subband's mean distance from the fit's value, a 16th a scale
   // factor (sfl_e, sfl_m whether there is one), and 1 + the last one's last one (sfl_p, 0 none): the
   // outside predictions of the scale factor's decisions by a logistic distribution about that value,
-  // of scale SFL_S times that mean, at least SFL_S0 (SFL_S1 where there is none yet:
+  // of scale SFL_SA + SFL_SB times that mean, at least SFL_S0 (SFL_S1 where there is none yet:
   // scale_val_n()), and that value rounded the first guess where it has been the scale factor more
   // often than the first guess as before (the last one, the channel before's move or the running
   // mean's, above), by SFL_TA and a fourth, where the two differ (sfl_t, by channel, halved at
@@ -1000,7 +1049,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // bytes smaller (`dtswavsample16.wav` 4232, `chs/m.dtsc` 3406; 22 of them 1-14 bytes bigger)
   static constexpr int SFL_X = 22, SFL_N = 24, SFL_K = 32, SFL_G = 6;
   static constexpr U32 SFL_GN = 256, SFL_TA = 64, SFL_TL = 1024;
-  static constexpr double SFL_LAM = 0.999, SFL_S = 0.85, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
+  // (since format 191 the scale SFL_SA + SFL_SB times that mean, not SFL_S (0.85) times it: where the
+  // mean is large it overstates the distance to come, the next one's nearer by about as much as it
+  // lies over 0.8 or so; the transients' second's the same)
+  static constexpr double SFL_LAM = 0.999, SFL_SA = 0.4, SFL_SB = 0.5, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
   static constexpr double SFL_L2 = SFL_LAM * SFL_LAM, SFL_L4 = SFL_L2 * SFL_L2, SFL_L8 = SFL_L4 * SFL_L4;
   static constexpr double SFL_LK = SFL_L8 * SFL_L8 * SFL_L8 * SFL_L8;  // (SFL_LAM to the SFL_K)
   static_assert(SFL_K == 32 && SFL_N % 4 == 0 && SFL_N >= SFL_X, "SFL_LK is SFL_LAM to the 32nd; nw_add()'s whole 4s");
@@ -5351,7 +5403,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     double mu = (double)(A - 1);
     for (int k = 0; k < SFL_X; k++) mu += w[k] * x[k];
     mu = mu < 0.0 ? 0.0 : mu > (double)(max - 1) ? (double)(max - 1) : mu;
-    const double s = sfl_m[ch][b] ? (SFL_S * sfl_e[ch][b] > SFL_S0 ? SFL_S * sfl_e[ch][b] : SFL_S0) : SFL_S1;
+    const double s0 = SFL_SA + SFL_SB * sfl_e[ch][b];
+    const double s = sfl_m[ch][b] ? (s0 > SFL_S0 ? s0 : SFL_S0) : SFL_S1;
     *is = 1.0 / s;
     return mu;
   }
@@ -5700,7 +5753,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       double mu = (double)s1;
       for (int k = 0; k < SFL_X; k++) mu += w[k] * s2x[k];
       smu = mu < 0.0 ? 0.0 : mu > (double)(max - 1) ? (double)(max - 1) : mu;
-      sis = 1.0 / (sfl_m2[ch] ? (SFL_S * sfl_e2[ch] > SFL_S0 ? SFL_S * sfl_e2[ch] : SFL_S0) : SFL_S1);
+      sis = 1.0 / (sfl_m2[ch] ? (SFL_SA + SFL_SB * sfl_e2[ch] > SFL_S0 ? SFL_SA + SFL_SB * sfl_e2[ch] : SFL_S0) : SFL_S1);
       p2fit = (int)floor(smu + 0.5);
       const U32* const tl = sfl_t2[ch];
       if (tl[1] > tl[0] + SFL_TA + (tl[0] >> 2)) p = p2fit;
@@ -6666,6 +6719,37 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // term of their own 713 (78). code_index_nw()'s pieces' tails from each side's first piece on,
     // the piece holding 0 from where they end; nw_bud()'s roots and the chi-square's arguments 4 at
     // a time in the AVX2 build (the same values): 2.0% fewer instructions without the WAV.
+    // Since format 191 the scale factors' logistic's scale SFL_SA + SFL_SB times the fit's mean
+    // distance, at least SFL_S0 (SFL_S times it before), the transients' second's too; and the HF
+    // VQ indexes' mixture with each guess again by the entries the subframe decodes, where those
+    // are fewer than the 32, with how often each entry has been the index in the channel's subband
+    // (hv_tc) and lately so (hv_tf, halved at 2^HV_CF), the other trees halved at 2^HV_CS (2^28
+    // before), and its weights the channel's, each a step HV_ETA (1/32 before). Without their WAVs
+    // the 55 streams 36494 bytes smaller (0.0300%: `chs/n.dtsc` 6208, `lfe/l0.dtsc` 5527,
+    // `chs/m.dtsc` 5132, `sil/v.dtsc` 4310, `sil/t.dtsc` 3723, `dtswavsample16.wav` 2940,
+    // `pc/p1.dtsc` 2460; 6 bigger, 1 each: FATE's short XCH and XLL samples), `s.2.dts`'s core
+    // 3579. Against format 190, each alone: the scale 0.3 + 0.55 times the mean 4848 smaller (the
+    // core 1258), the transients' second's so too 5253 (1267); 0.2 + 0.6, 0.4 + 0.5, 0.5 + 0.45 or
+    // 0.6 + 0.4 times it 4387, 5758, 5902 and 5691 (the core 1194, 1227, 1114 and 936; `pc/p1.dtsc`
+    // 94 and 199 bigger at the last two); the guesses by the decoded entries in place of the 32 518
+    // bigger (the core 1342 smaller), with an entry whose decoded ones are an earlier entry's as
+    // far as can be 776 smaller (1672), both kinds of guess 2320 (1494). With the scale at 0.3 +
+    // 0.55 and both kinds, the weights the channel's 9020 smaller still (the core 361). With the
+    // scale at 0.4 + 0.5, both kinds and the channel's weights, their step 1/64, 1/16, 1/11.3 or
+    // 1/8 13614, 19135, 19610 and 19716 smaller in all (the core 2946, 3089, 3025 and 2903), at
+    // 1/32 by channel and subband 16057 (3103); at 1/16 the trees halved at 2^20 19213 (3121),
+    // hv_tc too 26383 (3125); at 1/11 with hv_tc, the trees halved at 2^20, 2^18, 2^16 or 2^14
+    // 27026, 28628, 33245 and 31548 (the core 3103, 3348, 3491 and 668); with hv_tf at 2^12 too,
+    // the others at 2^20, 2^18, 2^17 or 2^16 32861, 33845, 35134 and 36494 (the core 3792, 3833,
+    // 3778 and 3579), hv_tf at 2^14 or 2^11 (the others at 2^20 and 2^18) 30097 and 32109 (3528 and
+    // 3566). Tried and dropped: the first scale factors' scale by a calibration of the mean
+    // distance (by its quarter binade, each bucket's running mean distance) 3514 smaller (the core
+    // 538); the LFE's logistic's scale LFN_K 0.75 (0.6), with the scale at 0.3 + 0.55, the same in
+    // all. Measured offline and left: the indexes' logistic's scale and centre, by buckets of
+    // either, within 0.02% of their calibration; `s.2.dts`'s HF VQ vectors from the ones before
+    // them and the earlier channels' by least squares, 0.29 dB of prediction gain. For 0.6% more
+    // instructions without the WAV (FATE's 7-frame XCH sample 5.9%) and there up to 17 MB more
+    // memory, the second rows' (16 KB a vector seen; `mid.dtsc` 25.7 MB to 38.8 at the peak).
     const bool nwp = NWP, nwl = nwp && b < NW_BL;  // (nwl: the long fit's subband)
     double nwh[NW_NG] = {}, nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
     double nwx[NWC_K], nwxc[4] = {}, nwco = 0.0, nwcx = 0.0, nwbv = 0.0;  // (the cascade's: its inputs in steps (nwx set where it's read), its two parts, their blend)
@@ -7508,7 +7592,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       B::sel(B::f_sdn, D);
       if (B::f_sdn.bit(SN_SAME, ENC && v == A - 1)) {
         this->sst = 1;
-        hv_add(hv_t0, A - 1), hv_add(hv_tb[b], A - 1);
+        hv_tmake(ch, b);
+        hv_add(hv_t0, A - 1), hv_add(hv_tb[b], A - 1), hv_add(hv_tc[ch][b], A - 1), hv_add(hv_tf[ch][b], A - 1, HV_CF);
         return A - 1;
       }
       pv = (A - 1) & (HV_N - 1);
@@ -7537,20 +7622,50 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       const HvRow* const h = hv_row((A2 - 1) & (HV_N - 1));
       g[10] = h->c[0], g[11] = h->c[1], m |= 16;
     }
-    double* const w = hv_w[m];
+    // (since format 191 each again by the entries the subframe decodes, where fewer than 32)
+    const int ni = nsmp <= 8 ? 0 : nsmp >= 32 ? 3 : nsmp / 8 - 1;
+    if (ni < 3) {
+      for (int k = 0; k < 2; k++) {
+        const int e = ch - 1 - k;
+        if (e >= r.ch0() && b >= r.nvqsub[e] && b < r.nsubs[e]) {
+          const HvRow* const h = hv_row(s.hfvq[e][b] & (HV_N - 1), ni);
+          g[12 + k] = h->c[0], g[14 + k] = h->c[1];
+        }
+      }
+      if (pv >= 0) {
+        const HvRow* const h = hv_row(pv, ni);
+        g[16] = h->c[0], g[17] = h->c[1];
+      }
+      if (b - 1 >= r.nvqsub[ch] && b - 1 < r.nsubs[ch]) {
+        const HvRow* const h = hv_row(s.hfvq[ch][b - 1] & (HV_N - 1), ni);
+        g[18] = h->c[0], g[19] = h->c[1];
+      }
+      if (A2) {
+        const HvRow* const h = hv_row((A2 - 1) & (HV_N - 1), ni);
+        g[20] = h->c[0], g[21] = h->c[1];
+      }
+    }
+    hv_tmake(ch, b);
+    double* const w = hv_w[ch][m];
     const U32* const t0 = hv_t0;
     const U32* const tb = hv_tb[b];
-    const double i0 = 1.0 / (double)t0[1], ib = 1.0 / (double)tb[1];
+    const U32* const tc = hv_tc[ch][b];
+    const U32* const tf = hv_tf[ch][b];
+    const double i0 = 1.0 / (double)t0[1], ib = 1.0 / (double)tb[1], ic = 1.0 / (double)tc[1], jf = 1.0 / (double)tf[1];
     int node = 1, lo = 0;
     for (int d = HV_BITS - 1; d >= 0; d--) {
       const int h = 1 << d;
       double L = w[0] * (double)t0[2 * node] * i0 + w[1] * (double)tb[2 * node] * ib;
       double R = w[0] * (double)t0[2 * node + 1] * i0 + w[1] * (double)tb[2 * node + 1] * ib;
-      for (int k = 2; k < HV_K; k++)
+      L += w[HV_KG] * (double)tc[2 * node] * ic, R += w[HV_KG] * (double)tc[2 * node + 1] * ic;
+      L += w[HV_KG + 1] * (double)tf[2 * node] * jf, R += w[HV_KG + 1] * (double)tf[2 * node + 1] * jf;
+      for (int k = 2; k < HV_KG; k++)
         if (g[k]) L += w[k] * (g[k][lo + h] - g[k][lo]), R += w[k] * (g[k][lo + 2 * h] - g[k][lo + h]);
       if (pv >= lo && pv < lo + 2 * h) {  // (the last one's mass out of its half)
         double M = w[0] * (double)t0[HV_N + pv] * i0 + w[1] * (double)tb[HV_N + pv] * ib;
-        for (int k = 2; k < HV_K; k++)
+        M += w[HV_KG] * (double)tc[HV_N + pv] * ic;
+        M += w[HV_KG + 1] * (double)tf[HV_N + pv] * jf;
+        for (int k = 2; k < HV_KG; k++)
           if (g[k]) M += w[k] * (g[k][pv + 1] - g[k][pv]);
         (pv < lo + h ? L : R) -= M;
         L = L < 0.0 ? 0.0 : L, R = R < 0.0 ? 0.0 : R;
@@ -7561,20 +7676,21 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       node = 2 * node + bit, lo += bit * h;
     }
     double P[HV_K] = {(double)t0[HV_N + lo] * i0, (double)tb[HV_N + lo] * ib}, T = 0.0;
-    for (int k = 2; k < HV_K; k++)
+    for (int k = 2; k < HV_KG; k++)
       if (g[k]) P[k] = g[k][lo + 1] - g[k][lo];
+    P[HV_KG] = (double)tc[HV_N + lo] * ic, P[HV_KG + 1] = (double)tf[HV_N + lo] * jf;
     for (int k = 0; k < HV_K; k++) T += w[k] * P[k];
     if (T > 0.0) {
       double sum = 0.0;
       for (int k = 0; k < HV_K; k++) {
-        if (k >= 2 && !g[k]) continue;
+        if (k >= 2 && k < HV_KG && !g[k]) continue;
         w[k] += HV_ETA * (w[k] * P[k] / T - w[k]);
         w[k] = w[k] < HV_WMIN ? HV_WMIN : w[k];
         sum += w[k];
       }
       for (int k = 0; k < HV_K; k++) w[k] /= sum;
     }
-    hv_add(hv_t0, lo), hv_add(hv_tb[b], lo);
+    hv_add(hv_t0, lo), hv_add(hv_tb[b], lo), hv_add(hv_tc[ch][b], lo), hv_add(hv_tf[ch][b], lo, HV_CF);
     return lo;
   }
   S64 code_index_nw(const M_smp_v& D, S64 v, S64 lo, S64 hi, int* how, double nc, double ns, const NwBud* bd = nullptr) {

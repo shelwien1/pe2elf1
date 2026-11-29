@@ -53,7 +53,8 @@ struct Model : ModelX96<f_DEC, LV> {
     n_frames = 0;
     B::ffe = nullptr;
     B::ffr = nullptr;
-    for (int u = 0; u < B::HV_N; u++) B::hv_r[u] = nullptr;
+    for (int u = 0; u < B::HV_N; u++)
+      for (int k = 0; k < 4; k++) B::hv_r[k][u] = nullptr;
 #define M_INIT(F) B::f_##F.Init(), B::t_##F = nullptr;
     DTSD_FAMS(M_INIT)
 #undef M_INIT
@@ -71,7 +72,8 @@ struct Model : ModelX96<f_DEC, LV> {
 #undef M_QUIT
     if (B::ffe) free(B::ffe), B::ffe = nullptr;
     for (int u = 0; u < B::HV_N; u++)
-      if (B::hv_r[u]) free(B::hv_r[u]), B::hv_r[u] = nullptr;
+      for (int k = 0; k < 4; k++)
+        if (B::hv_r[k][u]) free(B::hv_r[k][u]), B::hv_r[k][u] = nullptr;
     if (B::ffr) free(B::ffr), B::ffr = nullptr;
   }
   // the run starts: the families' tables mapped and wired to the coder co; the WAV, bound by b

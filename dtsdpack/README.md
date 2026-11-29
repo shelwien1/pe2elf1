@@ -9,7 +9,7 @@ to code is where the encoder chose otherwise. Decompression, with the same WAV, 
 stream byte for byte.
 
 The core of `s.2.dts` (4 minutes 25 seconds of 5.1 at 1509 kbps; 50008260 bytes) compresses to
-76356 bytes (0.15%); without its audio, dtsdpack's model gets 62.44% and `xz -9e` 88.21%.
+76356 bytes (0.15%); without its audio, dtsdpack's model gets 62.25% and `xz -9e` 88.21%.
 
 The core substream's extensions are coded too: XCH (6.1's back centre) and XXCH (7.1's other
 channels) as more channels, X96 (DTS 96/24's 24-48 kHz band and the core's residuals) as subbands
@@ -60,7 +60,7 @@ pipes. The WAV can be any PCM WAV of 16, 24 or 32 bits (RIFF or RF64): FFmpeg's 
 its 32-bit one (a 24-bit decode in 32 bits).
 
 A WAV that doesn't line up with the core, or isn't a WAV, isn't an error: the core is then coded by
-the model alone (`s.2.dts`'s as 67.9% of its size), and the summary line says why. `d` checks that
+the model alone (`s.2.dts`'s as 62.25% of its size), and the summary line says why. `d` checks that
 its WAV is the one `c` had: its format, its size and the CRC of its first 64 KB are in the header
 (and the heights WAV's, where one was added).
 
@@ -104,7 +104,7 @@ Exit codes:
 
 | Stream | Core | dtsdpack | Without the WAV | `xz -9e` |
 |---|---:|---:|---:|---:|
-| `s.2.dts` (5.1, 1509 kbps, 4:25) | 50008260 | 76356 (0.15%) | 62.26% | 88.21% |
+| `s.2.dts` (5.1, 1509 kbps, 4:25) | 50008260 | 76356 (0.15%) | 62.25% | 88.21% |
 | its first 3 MB (6.8 s) | 1275608 | 3470 (0.27%) | | |
 | 3 MB from its middle (5.7 s) | 1068372 | 4615 (0.43%) | | |
 | FFmpeg's `master_audio_7.1_24bit.dts` (12.5 s) | 2358064 | 2585 (0.11%) | | |
@@ -1827,6 +1827,48 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   this host, twice, `mid.dtsc` without its WAV 309 KB/s to 320 and 326 to 322 compressing, 310 to
   318 and 328 to 323 decompressing, the XCH sample (7 KB) 205 to 198 and 216 to 210, 222 to 201 and
   196 to 211, and with its WAV 235 to 242 and 246 to 232, 283 to 286 and 282 to 285.
+  Since format 191 the scale factors' logistic's scale is 0.4 plus 0.5 times the fit's mean distance
+  (SFL_SA, SFL_SB; at least SFL_S0; 0.85 times it before), the transients' second's too: where the
+  mean is large it overstated the distance to come. And a channel's HF VQ index is by a mixture with
+  each guess again by the entries the subframe decodes, where those are fewer than the 32 (an entry
+  whose decoded ones are an earlier entry's as far as can be, the encoders' search taking the first
+  of them), with how often each entry has been the index in the channel's subband and how often
+  lately (that tree halved at 2^12), the other trees halved at 2^16 (2^28 before), and the mixture's
+  weights the channel's, each a step 1/11 toward its share (1/32 before). Without their WAVs, the 55
+  streams of the check lists 121484732 bytes to 121448238 (0.0300%: `chs/n.dtsc` 6208 bytes smaller,
+  `lfe/l0.dtsc` 5527, `chs/m.dtsc` 5132, the silences `sil/v.dtsc` 4310 and `sil/t.dtsc` 3723,
+  `dtswavsample16.wav` 2940, `pc/p1.dtsc` 2460; 6 bigger, 1 byte each: FATE's short XCH and XLL
+  samples), `s.2.dts`'s whole core 31135745 bytes to 31132166 (62.26% to 62.25%). With their WAVs
+  the check lists' 67 runs, `s.2.dts`'s whole core and the Cymatics core the same but for the
+  format's byte. Against format 190, on the 55 and `s.2.dts`'s core, each alone: the scale 0.3 plus
+  0.55 times the mean 4848 bytes smaller (the core 1258), the transients' second's so too 5253
+  (1267); (0.2, 0.6), (0.4, 0.5), (0.5, 0.45) or (0.6, 0.4) 4387, 5758, 5902 and 5691 (the core
+  1194, 1227, 1114 and 936; `pc/p1.dtsc` 94 and 199 bytes bigger at the last two); the HF VQ guesses
+  by the decoded entries in place of the 32 518 bigger (the core 1342 smaller), an entry whose
+  decoded ones are an earlier entry's as far as can be 776 smaller (1672), both kinds of guess 2320
+  (1494). With the scale at (0.3, 0.55) and both kinds, the weights the channel's 9020 smaller still
+  (the core 361); with the scale at (0.4, 0.5), their step 1/64, 1/16, 1/11.3 or 1/8 13614, 19135,
+  19610 and 19716 smaller in all (the core 2946, 3089, 3025 and 2903), at 1/32 the weights by
+  channel and subband 16057 (3103); at 1/16 the trees halved at 2^20 19213 (3121), the channel's
+  subband's counts too 26383 (3125); at 1/11 with those, the trees halved at 2^20, 2^18, 2^16 or
+  2^14 27026, 28628, 33245 and 31548 (the core 3103, 3348, 3491 and 668); with the lately counts at
+  2^12 too, the others at 2^20, 2^18, 2^17 or 2^16 32861, 33845, 35134 and 36494 (the core 3792,
+  3833, 3778 and 3579), the lately counts at 2^14 or 2^11 (the others at 2^20 and 2^18) 30097 and
+  32109 (3528 and 3566). Tried and dropped: the first scale factors' scale by a calibration of the
+  mean distance (by its quarter binade, each bucket's running mean distance) 3514 smaller (the core
+  538); the LFE's logistic's scale 0.75 of its mean distance (0.6), with the scale at (0.3, 0.55),
+  the same in all. Measured offline and left: the indexes' logistic's scale and centre, by buckets
+  of either, within 0.02% of their calibration; `s.2.dts`'s HF VQ vectors from the ones before and
+  the earlier channels' by least squares, 0.29 dB of prediction gain. For 0.6% more instructions
+  without the WAV (callgrind: `mid.dtsc` 22946 million to 23093 compressing, 22671 to 22820
+  decompressing; FATE's 7-frame XCH sample 191.2 to 202.5, with its WAV 175.3 to 175.4; `s2h.dtsc`
+  with its WAV 15925 to 15925) and, without the WAV, up to 17 MB more memory, the second guesses'
+  rows (16 KB for each vector seen, made as first asked for: `mid.dtsc` without its WAV 25.7 MB to
+  38.8 at the peak; `s2h.dtsc` with its WAV 20.0-20.3 MB to 20.1-20.4): the medians of 15 runs
+  interleaved with format 190's build on this host, twice, `mid.dtsc` without its WAV 350 KB/s to
+  340 and 339 to 329 compressing, 337 to 336 and 333 to 332 decompressing, the XCH sample (7 KB) 223
+  to 210 and 214 to 202, 231 to 211 and 218 to 202, and with its WAV 268 to 277 and 261 to 257, 308
+  to 307 and 289 to 291.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
