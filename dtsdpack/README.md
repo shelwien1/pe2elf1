@@ -1869,6 +1869,37 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   340 and 339 to 329 compressing, 337 to 336 and 333 to 332 decompressing, the XCH sample (7 KB) 223
   to 210 and 214 to 202, 231 to 211 and 218 to 202, and with its WAV 268 to 277 and 261 to 257, 308
   to 307 and 289 to 291.
+  Since format 192 a subband under 16 (NW_BL) is by the short fit alone for its first 128 values
+  (NW_LS0, 8 frames' worth), the long fit after them, started from the short one's sums and fit as
+  if its other regressors had been 0 before; and the fit's error cascade only after the subband's
+  first 128 values (NW_CS0), its rings kept before. So FATE's and FFmpeg's 7-frame samples (112
+  values a subband) go by the short fit alone, without the cascade, and sooner. Without their WAVs,
+  the 55 streams of the check lists 121448238 bytes to 121442609 (0.0046%: `ffe/f2.dts` 1452 bytes
+  smaller, `ffe/f4.dts` and its 16-bit word copy 769 each, the short samples 1.1-5.1% each, 29-262
+  bytes; 17 bigger, 889 bytes in all: `Fire__VooDoo_Studio_30_sec.wav` and its two copies 159-162
+  each, `ff16src/e16.dts` 126, the others 1-69 each), `s.2.dts`'s whole core 31132166 bytes to
+  31132213. With their WAVs the check lists' 67 runs, `s.2.dts`'s whole core and the Cymatics core
+  the same but for the format's byte. Against format 191, on the 55 and `s.2.dts`'s core, each
+  alone: the long fit after the stream's first 4, 8 or 16 frames (the cascade from the start) 8669,
+  7236 and 7157 bytes smaller (the core 75, 42 and 12 smaller), after its first 8 with the cascade
+  after them too 4743 (the core 47 bigger); by the subband's values, the long fit after the first
+  128 with the cascade after the first 64 6943 (the core 11 bigger), but slower on the short
+  samples. Tried and dropped: an unbound channel's values at ABITS 1 without the fits (by the index
+  coder about 0), `ffe/f3.dts` 4.8% bigger; with the long fit after the first 8 frames, its sums at
+  ABITS 1 by the short fit's regressors alone and the refits only where 16 values over ABITS 1 had
+  come, 6623 smaller (`dtswavsample16.wav` 1193 bigger, the core 77); the fits' sums and refits on a
+  thread of their own, the same output, 6% faster only (each sample's record passed between the
+  cores cost about what it saved). hv_row()'s rows in AVX2 (the dot products 8 entries at a time in
+  integers, the doubles' steps 4 at a time as the scalar code takes them, the sums in order), the
+  entries' square sums from a table and HvDup's marks by a hash, nw_refit()'s sums scaled into
+  nw_chol()'s matrix in one pass: the same values. For 2.4% fewer instructions without the WAV
+  (callgrind: `mid.dtsc` 23093 million to 22531 compressing, 22820 to 22241 decompressing; FATE's
+  7-frame XCH sample 202.5 to 117.0, with its WAV 175.4 to 175.4; `s2h.dtsc` with its WAV 15925 to
+  15931) and 0.3 MB more memory at the peak (`mid.dtsc` without its WAV 38.8 MB to 39.1; `s2h.dtsc`
+  with its WAV 20.1-20.4 MB to 20.2-20.4): the medians of 15 runs interleaved with format 191's
+  build on this host, twice, `mid.dtsc` without its WAV 322 KB/s to 342 and 327 to 324 compressing,
+  315 to 319 and 325 to 333 decompressing, the XCH sample (7 KB) 192 to 315 and 201 to 333, 201 to
+  323 and 203 to 342, and with its WAV 246 to 247 and 246 to 246, 291 to 287 and 277 to 286.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
