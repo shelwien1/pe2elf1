@@ -3,7 +3,10 @@
 
 //  The tables the counters, APMs and mixers read: the reciprocals of their
 //  counts and squash and stretch -- constants, computed as the program
-//  starts and only read after, by every model at once
+//  starts and only read after, by every model at once; squash's from
+//  cm_sq.inc, which holds the values the start made with exp() (its 4095
+//  calls 0.3 million instructions of every run's start)
+#include "cm_sq.inc"
 struct cm_tabs {
   u16 rec[CM_TMAX + 2];
   u16 arec[CM_AMAX + 2];
@@ -18,15 +21,7 @@ struct cm_tabs {
       arec[i] = (u16)(CM_CONE / (i + 2));
     for(i = 0; i <= CM_AMAX + 1; i++)
       mrec[i] = (u16)((CM_CONE - 1) / (i + 1));
-    for(i = -CM_STMAX; i <= CM_STMAX; i++) {
-      double v = CM_PONE / (1.0 + exp(-i / (double)CM_SUNIT));
-      int p = (int)(v + 0.5);
-      if(p < 1)
-        p = 1;
-      if(p > CM_PONE - 1)
-        p = CM_PONE - 1;
-      sq[i + CM_STMAX] = (u16)p;
-    }
+    memcpy(sq, CM_SQ, sizeof sq);
     int j = 0;
     for(i = 0; i < CM_PONE; i++) {
       while(j < 2 * CM_STMAX && sq[j] < i)

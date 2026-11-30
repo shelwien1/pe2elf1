@@ -2102,6 +2102,16 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   and 376 to 394 decompressing, the rest within the host's noise: over 300 both ways, every sample of
   the check list, the least the DTS:X sample, with its WAV 318 and 320 compressing, without it 323
   and 312 decompressing.
+  And the same output, sooner at every run's start: the CM squash table from `cm_sq.inc` (the values
+  its 4095 exp() calls made, 0.3 million instructions of each start), the Huffman code books sorted
+  in runs of 8, then merged (the insertion sort took 0.7 million), and the Monte Carlo samples that
+  hf_mc() and sf_mc() take made where first asked (a run without the WAV never asks): a run's start
+  2.08 million instructions to 1.26 (callgrind), the DTS:X sample without its WAV 1.1% fewer both
+  ways (76.4 million to 75.6 compressing, 74.2 to 73.4 decompressing), with it 0.9% and 1.2%
+  (75.2 to 74.5, 59.5 to 58.8). By the medians of 15 runs interleaved with the last build, twice, the
+  rest within the host's noise (slow again in the second): the DTS:X sample without its WAV 330 KB/s
+  to 341 and 317 to 330 decompressing; every sample of the check list over 300 both ways, the least
+  the DTS:X sample with its WAV compressing, 345 to 341 and 317 to 311.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

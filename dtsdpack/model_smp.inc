@@ -2283,20 +2283,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         ffd[m][c][0] = 1, ffd[m][c][1] = 7;
       }
     tw_t[0] = tw_t[1] = 0;
-    {  // (MC's samples: the quantiles in an order of each value's own, by an LCG's Fisher-Yates)
-      U64 rs = 0x243F6A8885A308D3ull;
-      for (int j = 0; j < 16; j++) {
-        int pm[MC_N];
-        for (int t = 0; t < MC_N; t++) pm[t] = t;
-        for (int t = MC_N - 1; t > 0; t--) {
-          rs = rs * 6364136223846793005ull + 1442695040888963407ull;
-          const int u = (int)((rs >> 33) % (U64)(t + 1)), w = pm[t];
-          pm[t] = pm[u], pm[u] = w;
-        }
-        for (int t = 0; t < MC_N; t++) mcz[t][j] = MC_Q[pm[t]];
-        for (int t = 0; t < MC_N + 4; t++) mczt[j][t] = mcz[t & (MC_N - 1)][j];
-      }
-    }
     for (int k = 1; k < SP_NB; k++) {  // (det_exp_neg(): the same everywhere)
       const double z = -8.0 + 16.0 * k / SP_NB;
       sp_t[k - 1] = z < 0 ? det_exp_neg(z) / (1.0 + det_exp_neg(z)) : 1.0 / (1.0 + det_exp_neg(-z));
@@ -3597,6 +3583,23 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr double MC_A = 0.0125;
   double mcz[MC_N][16];      // (the noise's samples)
   double mczt[16][MC_N + 4];  // (the same by value, the first 4 again at the end)
+  bool mc_made;               // (made where hf_mc() or sf_mc() first asks: a run without the WAV never does)
+  // MC's samples: the quantiles in an order of each value's own, by an LCG's Fisher-Yates
+  void mc_make() {
+    U64 rs = 0x243F6A8885A308D3ull;
+    for (int j = 0; j < 16; j++) {
+      int pm[MC_N];
+      for (int t = 0; t < MC_N; t++) pm[t] = t;
+      for (int t = MC_N - 1; t > 0; t--) {
+        rs = rs * 6364136223846793005ull + 1442695040888963407ull;
+        const int u = (int)((rs >> 33) % (U64)(t + 1)), w = pm[t];
+        pm[t] = pm[u], pm[u] = w;
+      }
+      for (int t = 0; t < MC_N; t++) mcz[t][j] = MC_Q[pm[t]];
+      for (int t = 0; t < MC_N + 4; t++) mczt[j][t] = mcz[t & (MC_N - 1)][j];
+    }
+    mc_made = true;
+  }
   S64 mcy[MC_K][16];         // (the samples kept, the encoder's group and entry for each)
   int mcg[MC_K], mce[MC_K];
   // (the entry of group g nearest y, hf_dists()'s least, the first of equals: as each distance is
@@ -3651,6 +3654,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // values' samples in another pairing, until MC_B kept agree, or after a pass MC_T are kept, or MC_P
   // passes, or 8 with none kept; how many were kept
   int hf_mc(const S64* x, const double* sg, double lo2, double hi2, S64 sc) {
+    if (!mc_made) mc_make();
     alignas(32) double kq[32], wt[16][32];
     for (int q = 0; q < 32; q++) {
       double w2 = 0;
@@ -5535,6 +5539,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // 1/2 to 8 of theirs, 0.1-1.4% bigger, with 4096 samples the same)
   static constexpr int SF_P = 16;  // (sf_mc()'s passes of MC_N samples)
   int sf_mc(const S64* v, const double* s2, int n, const U32* tab, int nt, int c0, int* ci, double* pv) {
+    if (!mc_made) mc_make();
     double clo[2 * SP_W + 1], chi[2 * SP_W + 1], sd[16];
     int cix[2 * SP_W + 1], k = 0;
     const double U = 65536.0;

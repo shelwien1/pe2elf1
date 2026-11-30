@@ -40,21 +40,35 @@ struct HuffBook {
     }
     nlev = maxlev - minlev + 1;
     memset(elen, 0, sizeof elen);
-    for (int i = 0; i < n; i++) {  // (sorted by left-aligned code: an insertion sort of <= 129)
-      const U32 lc = e[i].code << (32 - e[i].len);
-      int j = i;
-      while (j > 0 && lcode[j - 1] > lc) {
-        lcode[j] = lcode[j - 1];
-        lev[j] = lev[j - 1];
-        len[j] = len[j - 1];
-        j--;
+    // (sorted by left-aligned code, a prefix code's, so each its own: each code with its entry's
+    // place below it, runs of 8 put in order one by one, then merged by pairs, as each run starts;
+    // the whole by one by one was 0.7 million instructions of every run)
+    U64 ka[129], kb[129];
+    for (int i = 0; i < n; i++) ka[i] = (U64)(e[i].code << (32 - e[i].len)) << 32 | (U32)i;
+    for (int r = 0; r < n; r += 8)
+      for (int i = r + 1; i < n && i < r + 8; i++) {
+        const U64 x = ka[i];
+        int j = i;
+        for (; j > r && ka[j - 1] > x; j--) ka[j] = ka[j - 1];
+        ka[j] = x;
       }
-      lcode[j] = lc;
-      lev[j] = e[i].level;
-      len[j] = e[i].len;
-      ecode[e[i].level - minlev] = e[i].code;
-      elen[e[i].level - minlev] = e[i].len;
+    U64 *src = ka, *dst = kb;
+    for (int w = 8; w < n; w *= 2) {
+      for (int lo = 0; lo < n; lo += 2 * w) {
+        const int mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
+        int a = lo, b = mid, k = lo;
+        while (a < mid && b < hi) dst[k++] = src[a] < src[b] ? src[a++] : src[b++];
+        while (a < mid) dst[k++] = src[a++];
+        while (b < hi) dst[k++] = src[b++];
+      }
+      U64* const t = src;
+      src = dst, dst = t;
     }
+    for (int j = 0; j < n; j++) {
+      const int i = (int)(U32)src[j];
+      lcode[j] = (U32)(src[j] >> 32), lev[j] = e[i].level, len[j] = e[i].len;
+    }
+    for (int i = 0; i < n; i++) ecode[e[i].level - minlev] = e[i].code, elen[e[i].level - minlev] = e[i].len;
   }
   // the level whose code starts the 32 bits w, and its length
   int decode(U32 w, int& l) const {
