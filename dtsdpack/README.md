@@ -1991,6 +1991,29 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   to 262 decompressing; `f3.dts` without its WAV 302 to 301 and 298 to 300, `dts_es.dtsc` 313 to 306
   and 297 to 300, once (still under 300 on this host: the DTS:X sample both ways, with its WAV and
   without, and the XCH and X96 samples with their WAVs compressing).
+  Since format 195, the WAV's continuation past its end (wav_fit()'s Levinson recursion) and the
+  LFE's slow fit (LfeFit's refit(), an LDL' solve) are in doubles, not in the soft float, whose
+  128-bit steps were the DTS:X sample's 15 continuation fits' 5.9 million instructions of its 95.6
+  and FATE's XCH sample's LFE fits' 2.7% of its with its WAV; and of a decoded WAV's first 512
+  ABITS, the bit allocation search runs where it has been right no more often than the first guess
+  (by no margin: 24 before), else every 8th (the DTS:X sample's, right 36 times to the first
+  guess's 99, ran on all 280 of its ABITS: 5% of its instructions). The measures from here on are of
+  the corpus `../samples/get_dts_samples.sh` makes again from FFmpeg's sites, 67 runs (`s.2.dts`,
+  the Cymatics stream and the streams FFmpeg's encoder made, measured above, can't be had again
+  here): 8 bytes bigger (`ES_6.1_16bit.dtsc` against its 16-bit decode 24672 to 24677,
+  `dtswavsample14.wav` against its 24-bit decode 40731 to 40734; the rest the same size, the DTS:X
+  sample's 2420 bytes the same but for the format's byte). For 10% fewer instructions with the DTS:X
+  sample's WAV (callgrind: 95.6 million to 85.9 compressing, 78.2 to 70.5 decompressing; FATE's XCH
+  sample with its WAV 173.4 to 163.7 and 142.2 to 136.5, its X96 sample's 382.4 to 371.1 and 339.9
+  to 331.8, `dts_es.dtsc`'s 6932 to 6739 and 5851 to 5660, `ES_6.1_16bit.dtsc`'s with its 16-bit
+  decode 73252 to 71324 and 70547 to 68623; without their WAVs the same) and the same memory: by the
+  medians of 15 runs interleaved with format 194's build on this host (faster since it restarted),
+  twice, the DTS:X sample with its WAV 257 KB/s to 251 and 268 to 283 compressing, 332 to 329 and
+  315 to 311 decompressing, without it 274 to 271 and 256 to 261, 335 to 340 and 290 to 297; FATE's
+  XCH sample with its WAV 349 to 366 and 337 to 350, 401 to 403 and 391 to 397, its X96 sample's 330
+  to 342 and 331 to 344, 346 to 367 and 352 to 347; `dts_es.dtsc` without its WAV 375 to 370 and 380
+  to 360, 367 to 373 and 357 to 371 (still under 300 on this host: the DTS:X sample compressing,
+  with its WAV and without, and decompressing without it).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -1998,7 +2021,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   3767). So past its end each channel goes on as the linear prediction of order 64 its last 4096
   samples make (their autocorrelation under a half parabola, the newest weighted most, the windowed
   samples taken at 25 bits so that it is a sum in 64 bits; a 10000th of white noise in it;
-  Levinson's recursion in the soft float, the LFE fit's), run on for 2048
+  Levinson's recursion in doubles, in the LFE fit's soft float before format 195), run on for 2048
   samples; or as 0s, where the encoder's input ended there: where the subbands' analysis first
   reaches past the end, compression takes whichever makes more of that subframe's indexes (those not
   ADPCM's or VQ's) and codes it in a bit. The pieces cut from longer streams went on (`s.2.dts`'s
@@ -2415,8 +2438,9 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
 - **The LFE**: the WAV's LFE channel decimated by a filter near the decoder's 512-tap interpolation
   prototype, then quantized by the scale factor nearest its RMS. dtsdpack decimates by the prototype
   and corrects it with a 13-tap filter at the LFE's rate that a least squares fit learns as the
-  stream goes (forgetting, ridged; solved by LDL' in a small deterministic soft float, each entry of
-  the factors a dot product summed exactly at its largest term's scale, then rounded). Each value
+  stream goes (forgetting, ridged; solved by LDL' in doubles, in IEEE's basic arithmetic, each entry
+  of the factors a dot product of those before it; before format 195 in a small deterministic soft
+  float, each summed exactly at its largest term's scale, then rounded). Each value
   counts by 1 over its step squared (its error in steps is what the coder pays for), and the fit
   forgets 1/32 of the past each subframe (1/128 before, unweighted: `s.2.dts`'s first 3 MB 2.7%
   smaller, FFmpeg's `master_audio_7.1_24bit.dts` 1.8%, `s.2.dts` 0.1%, the XXCH samples 0.3%

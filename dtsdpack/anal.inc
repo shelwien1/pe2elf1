@@ -1716,11 +1716,6 @@ static const U32 LOG2_128[127] = {
     1896000896, 1906295994, 1916646993, 1927054196, 1937517910, 1948038441, 1958616097, 1969251188,
     1979944028, 1990694928, 2001504205, 2012372174, 2023299156, 2034285471, 2045331440, 2056437387,
     2067603639, 2078830522, 2090118366, 2101467502, 2112878263, 2124350983, 2135885999};
-// A number m 2^e (m 0, or |m| in [2^61, 2^62)), as the fit computes: the same everywhere
-struct Sf {
-  S64 m;
-  int e;
-};
 static INLINE S32 fine_log2(U128 a) {
   const int L = bitlen128(a) - 1;
   const U32 m = (U32)(L >= 30 ? a >> (L - 30) : a << (30 - L));
@@ -1743,65 +1738,12 @@ static INLINE S64 log2_bits(U128 a, int bits) {
   }
   return ((S64)L << bits) + f;
 }
-static Sf sf_make(S128 m, int e) {
-  Sf r = {0, 0};
-  if (!m) return r;
-  const int neg = m < 0;
-  U128 a = neg ? (U128)0 - (U128)m : (U128)m;
-  const int sh = bitlen128(a) - 62;
-  if (sh > 0) a >>= sh;
-  else a <<= -sh;
-  r.m = neg ? -(S64)a : (S64)a;
-  r.e = e + sh;
-  return r;
-}
-static INLINE Sf sf_mul(Sf a, Sf b) { return sf_make((S128)a.m * b.m, a.e + b.e); }
-static INLINE Sf sf_div(Sf a, Sf b) { return b.m ? sf_make(shl128(a.m, 64) / b.m, a.e - b.e - 64) : Sf{0, 0}; }
-static Sf sf_add(Sf a, Sf b) {
-  if (!a.m) return b;
-  if (!b.m) return a;
-  if (a.e < b.e) {
-    const Sf t = a;
-    a = b;
-    b = t;
-  }
-  const int d = a.e - b.e;
-  const S128 x = shl128(a.m, 62), y = d < 124 ? shl128(b.m, 62) >> d : 0;
-  return sf_make(x + y, a.e - 62);
-}
-static INLINE Sf sf_sub(Sf a, Sf b) {
-  b.m = -b.m;
-  return sf_add(a, b);
-}
-// g less the sum of x[k] y[k], k < n: each product (124 bits) and g floored at 2^-7 of the
-// largest's scale, summed, then rounded once (exact to 2^-117 of the largest term, each)
-static Sf sf_dot_sub(Sf g, const Sf* x, const Sf* y, int n) {
-  constexpr int NONE = -(1 << 30);
-  int top = g.m ? g.e - 62 : NONE;
-  for (int k = 0; k < n; k++)
-    if (x[k].m && y[k].m && x[k].e + y[k].e > top) top = x[k].e + y[k].e;
-  if (top == NONE) return Sf{0, 0};
-  const int A = top + 7;
-  auto down = [](S128 v, int d) { return d >= 127 ? (v < 0 ? (S128)-1 : 0) : v >> d; };
-  S128 acc = g.m ? down(shl128(g.m, 62), A - (g.e - 62)) : 0;
-  for (int k = 0; k < n; k++)  // (a product of 0: 0, past every shift)
-    acc -= down((S128)x[k].m * y[k].m, A - (x[k].m && y[k].m ? x[k].e + y[k].e : NONE));
-  return sf_make(acc, A);
-}
-// a times 2^q as an integer (floored), within +-2^62
-static S64 sf_int(Sf a, int q) {
-  const int e = a.e + q;
-  if (!a.m) return 0;
-  if (e >= 1) return a.m > 0 ? (S64)1 << 62 : -((S64)1 << 62);
-  return e <= -63 ? (a.m < 0 ? -1 : 0) : a.m >> -e;
-}
-
 // The WAV past its end (wav.inc's at()): the core runs 512 samples ahead of its WAV (a 96 kHz WAV's
 // 64-band analysis 1024), so the analysis of its last frame looks past the WAV's end, at what its
 // encoder had there; 0s there miss three quarters of that frame's indexes. Each channel's
 // continuation instead: the linear prediction of order WAV_LPC fitted to its last WAV_FIT samples
 // (their autocorrelation under a half parabola, the newest weighted most, the windowed samples at 25
-// bits, a 10000th of white noise in it; Levinson's recursion in the soft float), run on for WAV_EXT
+// bits, a 10000th of white noise in it; Levinson's recursion in doubles), run on for WAV_EXT
 // samples: each channel's fit where its continuation is first read, the continuation as far as it
 // is read (where the model takes it or 0s: model_smp.inc's smp_subframe()).
 constexpr int WAV_LPC = 64, WAV_FIT = 4096, WAV_EXT = 2048;
@@ -1815,7 +1757,8 @@ static void wav_extend(WavIn& w) {
 }
 // The linear prediction of order WAV_LPC the WAV_FIT samples of channel c before sample N make
 // (their autocorrelation under a half parabola, the newest weighted most, the windowed samples
-// taken at 25 bits; a 10000th of white noise in it; Levinson's recursion in the soft float): q
+// taken at 25 bits; a 10000th of white noise in it; Levinson's recursion in doubles, since format
+// 195, in a soft float before, its instructions a fifth: the DTS:X sample's 5% of its run's): q
 // (Q30; q[0] 1 where it is a fit, else 0s) and qa, the sum of |q|
 static void wav_fit(const WavIn& w, int c, S64 N, S64* q, S64& qa) {
   const S64 n = N < WAV_FIT ? N : WAV_FIT;
@@ -1864,29 +1807,29 @@ static void wav_fit(const WavIn& w, int c, S64 N, S64* q, S64& qa) {
     }
     free(xb);
     if (r[0] <= 0) break;
-    Sf R[WAV_LPC + 1], a[WAV_LPC + 1], t[WAV_LPC + 1];
-    for (int l = 0; l <= WAV_LPC; l++) R[l] = sf_make(r[l], 0);
-    R[0] = sf_add(R[0], sf_make(r[0] / 10000, 0));
-    const Sf one = sf_make(1, 0);
-    a[0] = one;
-    Sf err = R[0];
+    // (in doubles since format 195: the soft float's 128-bit steps were 15 fits' 5.9 million
+    // instructions in the DTS:X sample's 95.6; the fit its continuation's, as near)
+    double R[WAV_LPC + 1], a[WAV_LPC + 1], t[WAV_LPC + 1];
+    const double rs = 1.0 / (double)r[0];  // (the lags against lag 0's: in range whatever the WAV's level)
+    for (int l = 0; l <= WAV_LPC; l++) R[l] = (double)r[l] * rs;
+    R[0] += (double)(r[0] / 10000) * rs;
+    a[0] = 1.0;
+    double err = R[0];
     int m = 1;
     for (; m <= WAV_LPC; m++) {
-      Sf acc = R[m];
-      for (int i = 1; i < m; i++) acc = sf_add(acc, sf_mul(a[i], R[m - i]));
-      Sf k = sf_div(acc, err);
-      k.m = -k.m;
-      for (int i = 1; i < m; i++) t[i] = sf_add(a[i], sf_mul(k, a[m - i]));
+      double acc = R[m];
+      for (int i = 1; i < m; i++) acc += a[i] * R[m - i];
+      const double k = -acc / err;
+      for (int i = 1; i < m; i++) t[i] = a[i] + k * a[m - i];
       for (int i = 1; i < m; i++) a[i] = t[i];
       a[m] = k;
-      err = sf_mul(err, sf_sub(one, sf_mul(k, k)));
-      if (err.m <= 0) break;
+      err *= 1.0 - k * k;
+      if (!(err > 0.0)) break;
     }
     if (m <= WAV_LPC) break;  // (not a fit: 0s)
     for (int i = 1; i <= WAV_LPC; i++) {
-      Sf u = a[i];
-      u.m = -u.m;
-      q[i] = sf_int(u, 30);
+      const double u = -a[i] * 1073741824.0;  // (Q30, floored, within +-2^62)
+      q[i] = u >= 4.6e18 ? (S64)1 << 62 : u <= -4.6e18 ? -((S64)1 << 62) : (S64)floor(u);
       qa = qa < (S64)1 << 39 ? qa + (q[i] < 0 ? -q[i] : q[i]) : qa;
     }
     q[0] = 1;  // (a fit)
@@ -2055,7 +1998,8 @@ struct LfeFit : LfePend<NF, NF >= 32> {
   }
   // (G + r I) w = c + r e_K by LDL', r the mean diagonal / 2^23 (w as it was where that fails): L
   // and E = L D by rows, row i's k < i at i (i - 1) / 2 + k, each entry a dot product of the rows
-  // before it (sf_dot_sub()), L's by D's reciprocal
+  // before it, L's by D's reciprocal; in doubles since format 195 (in a soft float before, 8 times
+  // the instructions: FATE's XCH sample with its WAV 2.7% of them)
   void refit() {
     this->fold(G);
     S128 tr = 0;
@@ -2065,31 +2009,40 @@ struct LfeFit : LfePend<NF, NF >= 32> {
       tr += G[i][i];
     }
     if (tr <= 0) return;
-    const Sf r = sf_make(tr / NF / ((S128)1 << 23) + 1, 0);
+    const double r = (double)(tr / NF / ((S128)1 << 23) + 1);
     constexpr int NT = NF * (NF - 1) / 2 + 1;
-    Sf L[NT], E[NT], iD[NF], z[NF], t[NF];
+    double L[NT], E[NT], iD[NF], z[NF];
     for (int j = 0; j < NF; j++) {
-      const Sf* const Lj = L + j * (j - 1) / 2;
-      const Sf d = sf_dot_sub(sf_add(sf_make(G[j][j], 0), r), E + j * (j - 1) / 2, Lj, j);
-      if (d.m <= 0) return;
-      iD[j] = sf_div(sf_make(1, 0), d);
+      const double *const Lj = L + j * (j - 1) / 2, *const Ej = E + j * (j - 1) / 2;
+      double d = (double)G[j][j] + r;
+      for (int k = 0; k < j; k++) d -= Ej[k] * Lj[k];
+      if (!(d > 0)) return;
+      iD[j] = 1.0 / d;
       for (int i = j + 1; i < NF; i++) {
-        Sf* const Ei = E + i * (i - 1) / 2;
-        Ei[j] = sf_dot_sub(sf_make(G[i][j], 0), Ei, Lj, j);
-        L[i * (i - 1) / 2 + j] = sf_mul(Ei[j], iD[j]);
+        double* const Ei = E + i * (i - 1) / 2;
+        double e = (double)G[i][j];
+        for (int k = 0; k < j; k++) e -= Ei[k] * Lj[k];
+        Ei[j] = e;
+        L[i * (i - 1) / 2 + j] = e * iD[j];
       }
     }
     for (int i = 0; i < NF; i++) {  // L z = b, then D, then L' w = z
-      Sf b = sf_make(c[i], 0);
-      if (i == K0) b = sf_add(b, r);
-      z[i] = sf_dot_sub(b, L + i * (i - 1) / 2, z, i);
+      const double* const Li = L + i * (i - 1) / 2;
+      double b = (double)c[i] + (i == K0 ? r : 0.0);
+      for (int k = 0; k < i; k++) b -= Li[k] * z[k];
+      z[i] = b;
     }
-    for (int i = 0; i < NF; i++) z[i] = sf_mul(z[i], iD[i]);
+    for (int i = 0; i < NF; i++) z[i] *= iD[i];
     for (int i = NF - 1; i >= 0; i--) {
-      for (int k = i + 1; k < NF; k++) t[k] = L[k * (k - 1) / 2 + i];
-      z[i] = sf_dot_sub(z[i], t + i + 1, z + i + 1, NF - 1 - i);
+      double v = z[i];
+      for (int k = i + 1; k < NF; k++) v -= L[k * (k - 1) / 2 + i] * z[k];
+      z[i] = v;
     }
-    for (int i = 0; i < NF; i++) w[i] = sf_int(z[i], 30) - (i == K0 ? (S64)1 << 30 : 0);
+    for (int i = 0; i < NF; i++) {  // (times 2^30, floored, within +-2^62)
+      const double u = z[i] * 1073741824.0;
+      const S64 q = u >= 4.6e18 ? (S64)1 << 62 : u <= -4.6e18 ? -((S64)1 << 62) : (S64)floor(u);
+      w[i] = q - (i == K0 ? (S64)1 << 30 : 0);
+    }
   }
 };
 

@@ -4680,7 +4680,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // from their first tries; FATE's XCH sample 4% faster, the sets' sizes the same to a few bytes);
   // since format 150 wherever the scale factor search's rule holds too, its ABITS the first guess
   // or the second wherever it runs (`padded.dts`'s, not clearly more often right than the first
-  // guess it is counted against, ran on 36% of its ABITS: its core 10.5% smaller, as fast)
+  // guess it is counted against, ran on 36% of its ABITS: its core 10.5% smaller, as fast); since
+  // format 195 every 8th of the first 512 where it has been right no more often than the first
+  // guess (the DTS:X sample's, right 36 times to the first guess's 99, ran on all 280 of its ABITS:
+  // 5% of its instructions)
   // (the rule: by 16 and a 32nd since format 119, by 32 before: the decoded WAVs' streams but
   // FATE's 1-7 bytes smaller; by 8 and a 64th, a lossless WAV's too, `s.2.dts`'s first 3 MB's 5
   // bytes bigger)
@@ -4709,7 +4712,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   bool ab_search_on() const {
     if (ss_rule() || abr[1] > abr[0] + 32 + abr[0] / 64) return true;
-    if (ab_n < 512) return abr[0] < abr[1] + 24 || !(n_ab & 7);
+    if (ab_n < 512) return abr[0] < abr[1] || !(n_ab & 7);
     return !(n_ab & 63);
   }
   bool hf_min_on() const { return hf_n < 2048 || hfr[0] * 8 > hfr[1] || !(n_hfvq & 63); }
