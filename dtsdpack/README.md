@@ -1956,6 +1956,41 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   321 and 259 to 262; `f3.dts` without its WAV 298 to 301 and 312 to 302, 309 to 297 and 302 to 302
   (and still under 300 on this host: the DTS:X sample both ways, the XCH and X96 samples with their
   WAVs).
+  Since format 194, where a decoded WAV's subbands are predicted, code_pvq()'s search of a subband's
+  ADPCM predictors is left out, but for every 16th, where of its last 4 or more searches (their
+  counts halved past 256) fewer than an eighth found the predictor coded: the DTS:X sample's 14 none
+  (its WAV a lossless decode, not the core's). And until one has, the search's first fit is looked
+  for in the first 64 predictors of its order alone: the DTS:X sample's 4 searches found theirs 66
+  to 980 down, none of them the predictor coded, while where the searches find it, as on the decoded
+  WAVs, the first fit lies near the order's start. The 75 runs with their WAVs 430 bytes smaller
+  (`padded.dts` against its 24-bit decode 383, `dtswavsample14.wav` against its 24-bit decode 47,
+  FATE's `x96_xch_61_24_96_3840.dtsc` 1; `cx_x96_xxch_71_24_96_3840.dts` 1 bigger; the rest the same
+  size, the Cymatics core's the same but for the format's byte, the DTS:X sample's 2420 bytes the
+  same size but others, its searches left out), without their WAVs the 55 streams and `s.2.dts`'s
+  whole core the same size (the six cmp'd the same but for the format's byte). And the same output,
+  sooner: past the search's first fit, short of an exact one, the rest of the order on its lattice
+  is summed at once against that fit's limit (which only falls, so a sum that reaches it now never
+  fits), the few under it kept and taken in the order as before; the counters' rows placed in the
+  order a stream first selects them, through one map (a short stream's rows lie spread over its
+  tables, a page or two each, but fit a tenth of them together: a 7-frame sample's counters' pages
+  half as many); the HF VQ code book's trees and weights made where first used; and the run's start
+  leaves the coroutine's zeroed pages untouched (77 memsets of 0 were there). For 30% fewer
+  instructions with the DTS:X sample's WAV (callgrind: 136.4 million to 95.6 compressing, 118.9 to
+  78.2 decompressing; FATE's XCH sample with its WAV 175.0 to 173.4 and 143.8 to 142.2, its X96
+  sample's 381.9 to 382.4 and 339.2 to 339.9; without their WAVs 1.5-4% more, the map's: the XCH
+  sample 115.5 to 120.2 and 110.8 to 115.4, `f3.dts` 15899 to 16263, `dts_es.dtsc` 11542 to 11715),
+  a fifth fewer page faults on the short samples (the XCH sample with its WAV 2622 to 2119
+  compressing and 2441 to 1942 decompressing, the DTS:X sample's 2803 to 2237 and 2619 to 2058) and
+  less memory (RssAnon peaks: `mid.dtsc` without its WAV 40.1 MB to 38.5, `s2h.dtsc` with its WAV
+  20.4 to 18.6-18.8, `dts_es.dtsc` with its WAV 17.0 to 14.6, the DTS:X sample with its WAV 8.8-9.4
+  to 6.8-7.1): by the medians of 15 runs interleaved with format 193's build on this host, twice,
+  the DTS:X sample with its WAV 138 KB/s to 205 and 127 to 213 compressing, 156 to 216 and 161 to
+  253 decompressing, without it 249 to 248 and 234 to 252, 244 to 253 and 238 to 249; FATE's XCH
+  sample with its WAV 251 to 261 and 203 to 206, 293 to 299 and 285 to 304, without it 332 to 351
+  and 342 to 340, 328 to 347 and 333 to 360; its X96 sample with its WAV 240 to 245 compressing, 214
+  to 262 decompressing; `f3.dts` without its WAV 302 to 301 and 298 to 300, `dts_es.dtsc` 313 to 306
+  and 297 to 300, once (still under 300 on this host: the DTS:X sample both ways, with its WAV and
+  without, and the XCH and X96 samples with their WAVs compressing).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

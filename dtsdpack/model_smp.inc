@@ -877,24 +877,26 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   HvRow* hv_r[4][HV_N];  // (by the entries they go by, ni: the first 8 (ni + 1))
   U32 hv_t0[2 * HV_N], hv_tb[NSUB][2 * HV_N], hv_tc[NCH][NSUB][2 * HV_N], hv_tf[NCH][NSUB][2 * HV_N];
   U8 hv_tz[NCH][NSUB];  // (whether hv_tc's and hv_tf's trees there are made: as first used)
+  U8 hv_bz[NSUB], hv_wz[NCH];  // (and hv_tb's, hv_w's: as first used too, as they started)
   double hv_w[NCH][32][HV_K];
   static void hv_tree0(U32* t) {  // (every leaf 1)
     for (int i = HV_N; i < 2 * HV_N; i++) t[i] = 1;
     for (int i = HV_N - 1; i >= 1; i--) t[i] = t[2 * i] + t[2 * i + 1];
   }
-  void hv_reset() {
+  void hv_reset() {  // (on the coroutine's zeroed pages: hv_tz, hv_bz and hv_wz 0)
     hv_tree0(hv_t0);
-    for (int b = 0; b < NSUB; b++) memcpy(hv_tb[b], hv_t0, sizeof hv_t0);
-    memset(hv_tz, 0, sizeof hv_tz);
-    for (int m = 0; m < 32; m++) {
-      const double g1 = m & 1 ? 0.075 : 0.0, g2 = m & 2 ? 0.075 : 0.0, g3 = m & 4 ? 0.075 : 0.0, g4 = m & 8 ? 0.075 : 0.0;
-      const double g5 = m & 16 ? 0.075 : 0.0, t = 0.7 + 4.0 * (g1 + g2) + 4.0 * (g3 + g4 + g5);
-      const double w[HV_K] = {0.35, 0.35, g1, g2, g1, g2, g3, g3, g4, g4, g5, g5, g1, g2, g1, g2, g3, g3, g4, g4, g5, g5, 0.35, 0.35};
-      for (int c = 0; c < NCH; c++)
-        for (int i = 0; i < HV_K; i++) hv_w[c][m][i] = w[i] / t;
-    }
   }
   void hv_tmake(int ch, int b) {
+    if (!hv_bz[b]) hv_tree0(hv_tb[b]), hv_bz[b] = 1;  // (hv_t0 as it started)
+    if (!hv_wz[ch]) {
+      for (int m = 0; m < 32; m++) {
+        const double g1 = m & 1 ? 0.075 : 0.0, g2 = m & 2 ? 0.075 : 0.0, g3 = m & 4 ? 0.075 : 0.0, g4 = m & 8 ? 0.075 : 0.0;
+        const double g5 = m & 16 ? 0.075 : 0.0, t = 0.7 + 4.0 * (g1 + g2) + 4.0 * (g3 + g4 + g5);
+        const double w[HV_K] = {0.35, 0.35, g1, g2, g1, g2, g3, g3, g4, g4, g5, g5, g1, g2, g1, g2, g3, g3, g4, g4, g5, g5, 0.35, 0.35};
+        for (int i = 0; i < HV_K; i++) hv_w[ch][m][i] = w[i] / t;
+      }
+      hv_wz[ch] = 1;
+    }
     if (hv_tz[ch][b]) return;
     hv_tree0(hv_tc[ch][b]), hv_tree0(hv_tf[ch][b]), hv_tz[ch][b] = 1;
   }
@@ -1440,6 +1442,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     pv_none++;
     if (++pv_n >= 1u << 16) pv_n >>= 1, pv_none >>= 1;
   }
+  // (since format 194 code_pvq()'s searches made, those whose fit was the predictor coded, and the
+  // searches left out since the last made: where fewer than an eighth of 4 or more fit it, the
+  // search is left out but every 16th, as the DTS:X sample's are, none of whose 14 found it)
+  U32 pvf_n, pvf_h, pvf_k;
+  // (and until one has, the first fit looked for in the first PV_KCAP of the order alone: the DTS:X
+  // sample's 4 searches found theirs 66 to 980 down, none of them the predictor coded; where the
+  // searches find it, as on the decoded WAVs, the first's is near the order's start)
+  static constexpr int PV_KCAP = 64;
   U32 pvr[2];               // (code_pvq2(): how often the two-stage search's first was the predictor, the nearest of all's)
   U64 n_pv, n_pvhit;        // (-s: the predictors, those first)
   // the same of the HF VQ groups' nearest entries (code_hfvq()): how often one was near, of how
@@ -2174,6 +2184,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
             b.p2[e] == b.p2[ch] && !b.alt[e])
           twin[ch] = e;
     }
+    // (the run's coroutine is on zeroed pages, made for it: what starts at 0 is left untouched here,
+    // its pages not made for nothing; a run with its WAV leaves most of those of the no-WAV state so)
     for (int k = 0; k < 6; k++) tw_n[k][0] = 1, tw_n[k][1] = 7;
     ffe_ok = 0, n_ff = n_ffhit = 0;
     ffr_ok = 0, ffr_c[0] = ffr_c[1] = 0, ffr_l[0] = ffr_l[1] = 0;
@@ -2181,42 +2193,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int k = 0; k < 4; k++) abq[k][0] = abq[k][1] = 0;
     ab2[0] = ab2[1] = 0;
     for (int c = 0; c < NCH; c++) dv_n[c] = -1.0;
-    memset(dv_off, 0, sizeof dv_off), memset(dv_lw, 0, sizeof dv_lw);
-    memset(stw_n, 0, sizeof stw_n), memset(stw_on, 0, sizeof stw_on);
-    memset(sfx_n, 0, sizeof sfx_n), memset(abx_n, 0, sizeof abx_n);
-    memset(nw_y, 0, sizeof nw_y), memset(nw_yp, 0, sizeof nw_yp), memset(nw_n, 0, sizeof nw_n), memset(nw_lc, 0, sizeof nw_lc);
-    memset(nw_sm, 0, sizeof nw_sm), memset(nw_sn, 0, sizeof nw_sn), memset(nw_am, 0, sizeof nw_am), memset(nw_an, 0, sizeof nw_an);
-    memset(lfn_y, 0, sizeof lfn_y), memset(lfn_R, 0, sizeof lfn_R), memset(lfn_c, 0, sizeof lfn_c);
-    memset(lfn_v, 0, sizeof lfn_v), lfn_n = 0, lfn_scl = -1, lfn_e = LFN_E0;
-    memset(pvt, 0, sizeof pvt);
-    memset(pkz_n, 0, sizeof pkz_n), memset(pkz_c0, 0, sizeof pkz_c0), memset(pkz_cz, 0, sizeof pkz_cz);
-    memset(pkz_on, 0, sizeof pkz_on);
-    memset(nw_r1, 0, sizeof nw_r1), memset(nw_r2, 0, sizeof nw_r2), memset(nw_qr, 0, sizeof nw_qr);
-    memset(nw_el, 0, sizeof nw_el), memset(nw_es, 0, sizeof nw_es);
-    memset(nw_sc, 0, sizeof nw_sc);
-    memset(nw_hs, 0, sizeof nw_hs), memset(nw_hq, 0, sizeof nw_hq);
-    memset(nw_ha, 0, sizeof nw_ha), memset(nw_hb, 0, sizeof nw_hb);
-    memset(nw_pe, 0, sizeof nw_pe), nw_gs = nw_gn = 0.0, nw_bi = nw_bn = 0.0;
-    memset(nw_lh, 0, sizeof nw_lh), nw_ln = 0.0, nw_l0 = 0, nw_l1 = NW_HB - 1;
-    memset(nw_pc, 0, sizeof nw_pc), memset(nw_pk, 0, sizeof nw_pk), memset(nw_pf, -1, sizeof nw_pf);
+    lfn_n = 0, lfn_scl = -1, lfn_e = LFN_E0;
+    nw_gs = nw_gn = 0.0, nw_bi = nw_bn = 0.0;
+    nw_ln = 0.0, nw_l0 = 0, nw_l1 = NW_HB - 1;
+    memset(nw_pf, -1, sizeof nw_pf);
     for (int k = 0; k < NW_PA; k++) nw_pc[k].p1 = NW_PH - 1;
-    memset(nw_be, 0, sizeof nw_be), memset(nw_bm, 0, sizeof nw_bm), memset(nw_bh, -1, sizeof nw_bh);
-    nw_ci = nw_cn = nw_cgs = nw_cgn = 0.0, memset(nw_cr, 0, sizeof nw_cr), memset(nw_ct, 0, sizeof nw_ct);
-    memset(nw_e0, 0, sizeof nw_e0);
-    memset(nw_u, 0, sizeof nw_u), memset(nw_us, 0, sizeof nw_us), memset(nw_sp, 0, sizeof nw_sp), memset(nw_spn, 0, sizeof nw_spn);
+    memset(nw_bh, -1, sizeof nw_bh);
+    nw_ci = nw_cn = nw_cgs = nw_cgn = 0.0;
     for (int k = 0; k < 3; k++) nwz_n[k][0] = 32, nwz_n[k][1] = 1;
     nwd_n[0] = nwd_n[1] = 0, nwg_p[0] = nwg_p[1] = 0;
-    memset(nwa_n, 0, sizeof nwa_n), memset(nwa_t, 0, sizeof nwa_t);
-    memset(sfl_z, 0, sizeof sfl_z), memset(sfl_n, 0, sizeof sfl_n), memset(sfl_e, 0, sizeof sfl_e);
-    am_z = 0, memset(am_off, 0, sizeof am_off), memset(am_cs, 0, sizeof am_cs), memset(am_cn, 0, sizeof am_cn);
-    memset(am_Ls, 0, sizeof am_Ls), memset(am_Lp, 0, sizeof am_Lp), memset(am_Ln, 0, sizeof am_Ln), memset(am_set, 0, sizeof am_set);
+    am_z = 0;
     for (int k = 0; k < NCH; k++)
       am_t[k] = -1, am_tp[k] = -2, am_D[k] = am_pcv[k] = am_Lq[k] = 0.0, am_vl[k] = am_vc[k] = AM_V0, am_Dn[k] = am_pco[k] = 0;
     for (int k = 0; k < 3; k++) am_wk[k] = AM_W0;
     am_ve = AM_E0;
-    memset(sfl_m, 0, sizeof sfl_m), memset(sfl_p, 0, sizeof sfl_p), memset(sfl_cv, 0, sizeof sfl_cv), memset(sfl_all, 0, sizeof sfl_all);
-    memset(sfl_t, 0, sizeof sfl_t), memset(sfl_tv, 0, sizeof sfl_tv), memset(sfl_t2, 0, sizeof sfl_t2);
-    memset(sfl_e2, 0, sizeof sfl_e2), memset(sfl_m2, 0, sizeof sfl_m2);
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++) nw_ba[c][k] = nw_bb[c][k] = nw_bs[c][k] = nw_bf[c][k] = 1.0;
     for (int c = 0; c < NCH; c++) nw_bw[c] = 0.0, nw_lsc[c] = NW_LS, nw_hl[c] = nw_hd[c] = nw_hz[c] = nw_hc[c] = nw_h3[c] = 0.0;
@@ -2224,11 +2214,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       for (int k = 0; k < NSUB; k++)
         for (int i = 0; i < 8; i++) nw_z[c][k][i] = 1.0;
     hv_reset();
-    memset(dv_lq, 0, sizeof dv_lq);
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++) dv_le[c][k] = -1.0;
-    memset(dv_pos, 0, sizeof dv_pos), memset(dv_pq, 0, sizeof dv_pq);
-    memset(dv_sq, 0, sizeof dv_sq);
     qff_c[0] = qff_c[1] = qff_n[0] = qff_n[1] = 0;
     ffl_ok = ffl_use = 0, ffl_n = 0;
     // (since format 140 the two fixed filters' predictions, LFE_W2's and LFE_W2D's, times the DTS:X
@@ -2249,9 +2236,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           for (int d = 0; d < 2; d++) ffn[g][m][c][d][0] = 1, ffn[g][m][c][d][1] = 7;
         ffd[m][c][0] = 1, ffd[m][c][1] = 7;
       }
-    memset(ffs_w, 0, sizeof ffs_w);
     tw_t[0] = tw_t[1] = 0;
-    memset(sp_x, 0, sizeof sp_x);
     {  // (MC's samples: the quantiles in an order of each value's own, by an LCG's Fisher-Yates)
       U64 rs = 0x243F6A8885A308D3ull;
       for (int j = 0; j < 16; j++) {
@@ -2282,7 +2267,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     hpd_on = 0;
     static const S8 LK0[NSUB] = {0, 0, 0, -1, 1, 0, 0, -7, 5, 0, 0, 0, 0, 0, 0, -4, 4, 0, 0, 0, 0, 0, 0, -1, 2};
     for (int k = 0; k < NSUB; k++) lk_c[k] = b.up == 1 ? LK0[k] : 0;
-    memset(lk_s, 0, sizeof lk_s), memset(lk_t, 0, sizeof lk_t);
     for (int i = 0; i < 128; i++) lfe_cn[i] = -1;
     lfe_nsf = 0;
     lfe_lp = 9;
@@ -2290,8 +2274,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     jx_lo = NSUB;
     for (int ch = 0; ch < NCH; ch++)
       for (int k = 0; k < NSUB - JE_B0; k++) je_n[ch][k] = 0, je_ht[ch][k] = -1;
-    memset(je_pr, 0, sizeof je_pr);
-    memset(je_qn, 0, sizeof je_qn);
   }
   // the LFE's decimated sample n (64x: its window ends at 64 n + the offset)
   S64 lfe_d(S64 n) { return lfe_d2(2 * n); }
@@ -4039,6 +4021,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // `open bitrate.dts`'s 16.2%, FATE's `dts_es.dts`'s 3.6%.)
   KeyIx pvsel[4096];  // (code_pvq()'s selection, and its candidates' heap)
   int pvtop[4096];
+  int pvsv[4096];  // (and the candidates past its fit that might fit nearer, their error sums)
+  S128 pver[4096];
   U64 pvpk[4096], pvpks[4096];  // (and its keys packed, d 2^12 + q, and their selection)
   S64 code_pvq(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v) {
     S64* const d = this->pvqd;
@@ -4047,10 +4031,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     U64 fd = ~0ull;  // (the fit's distance; its lattice, and the error sum fd makes on it)
     QErr fq;
     S128 flim = 0;
-    if (ss_rule()) {
+    bool srch = ss_rule();
+    if (srch && pvf_n >= 4 && pvf_h * 8 < pvf_n && (++pvf_k & 15)) srch = false;
+    if (srch) {
       // (fewer, PV_KLOW, where few of the first 4 fit: a 96/24 stream's core's; there, whether few
       // do goes by the first 4 however many are tried)
-      const int K = pv_none * 4 > pv_n ? PV_KLOW : 1024, kn = K < 1024 ? 4 : K;
+      const int K = imin(pv_none * 4 > pv_n ? PV_KLOW : 1024, pvf_h ? 1024 : PV_KCAP), kn = K < 1024 ? 4 : K;
       // (the order's first K: the K-th by selection, those up to it on a heap, taken in order. By
       // keys d 2^12 + q, the order of d and q, where the K-th's d is under 2^52 - 1: those of it or
       // more held at that come after the first K as they do; else by the 128-bit keys)
@@ -4126,7 +4112,34 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           quant_range(r, ch, G - 1, lo, hi);
           fq.set(step_for(r, ch, G - 1, fi), lo, hi);
           flim = (S128)((double)fd * (double)fq.ss * (double)fq.ss / 268435456.0 * (1 + 1e-9)) + 1;
-          continue;
+          // (the rest on its lattice, in the order: the limit only falls, so those whose sums reach it
+          // now never fit; the others' sums kept, and taken in the order as they would be, a heap pop
+          // and all n values each before)
+          int ns = 0;
+          for (int i = 0; i < hn; i++) {
+            const int q = top[i];
+            S64 hh[4] = {xh[ch][b][0], xh[ch][b][1], xh[ch][b][2], xh[ch][b][3]};
+            S128 er = 0;
+            int nz = 0;
+            for (int j = 0; j < n && er < flim; j++) {
+              const S64 y = X[ch][b][j];
+              er += fq.err(y - adpcm_pred_x(q, hh), &nz);
+              hh[3] = hh[2], hh[2] = hh[1], hh[1] = hh[0], hh[0] = y;
+            }
+            if (er < flim) {  // (in the order: few do)
+              int i2 = ns++;
+              for (; i2 > 0 && before(q, pvsv[i2 - 1]); i2--) pvsv[i2] = pvsv[i2 - 1];
+              pvsv[i2] = q, pver[q] = er;
+            }
+          }
+          for (int i = 0; i < ns; i++) {
+            const S128 er = pver[pvsv[i]];
+            if (er < flim) {
+              fit = pvsv[i], fd = norm_dist(er, fq.ss);
+              flim = (S128)((double)fd * (double)fq.ss * (double)fq.ss / 268435456.0 * (1 + 1e-9)) + 1;
+            }
+          }
+          break;
         }
         pv_none += k == imin(nk, kn) - 1;
       }
@@ -4136,7 +4149,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
 #ifdef DTSD_PVQDUMP
     if (ENC && !ss_rule()) pvq_dump(lpc[ch][b], (int)v);
 #endif
-    return code_pvq2(lpc[ch][b], d, fit, (int)v, ch, b, lpg[ch][b], lrank[ch][b][VK_PVQ], lrank[ch][b][VK_PVE]);
+    const int pv = code_pvq2(lpc[ch][b], d, fit, (int)v, ch, b, lpg[ch][b], lrank[ch][b][VK_PVQ], lrank[ch][b][VK_PVE]);
+    if (srch) {
+      pvf_n++, pvf_h += fit == pv;
+      if (pvf_n >= 256) pvf_n >>= 1, pvf_h >>= 1;
+    }
+    return pv;
   }
   // Channel ch's subband b's HF VQ vector v (its scale factor coded): the rank of its group by the
   // groups' scores (anal.inc's hf_group_score(), as hgw learns them), then its rank in the group

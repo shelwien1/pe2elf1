@@ -69,6 +69,15 @@ template <int f_DEC, class C> struct tc_fam {
   Buf<cm_cnt2> Z;
   Buf<cm_cnt> ZM;
   sz cb[NC];  // the rows of the counters' contexts (select())
+  //  (and where in its table each row is: made where first selected, each counter's rows in
+  //  the order a stream first selects them, rmap 1 + a row's place, 0 none, rnext the places
+  //  taken; one mapping for all of them. The same model as the rows by their index, each its
+  //  own and zeroed until coded, on fewer pages: a short stream's rows lie spread over its
+  //  tables, a page or two each, but fit a tenth of them together; the 7-frame samples'
+  //  counters' pages half as many)
+  u32 *rmap[NC];
+  u32 rnext[NC];
+  sz rmap_n;
   u32 bm, bw2, bt, bn, bg;
   //  (the s and f contexts' nodes' rows: APM 1, mixer 3 and its counts by
   //  slS, APM 2 by slF; ps and pf the selected contexts' blocks)
@@ -146,6 +155,9 @@ template <int f_DEC, class C> struct tc_fam {
     ZM.Init();
     slS.Init();
     slF.Init();
+    for(int k = 0; k < NC; k++)
+      rmap[k] = nullptr, rnext[k] = 0;
+    rmap_n = 0;
     cn_v = false;
 #ifdef DTSD_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
@@ -156,6 +168,11 @@ template <int f_DEC, class C> struct tc_fam {
     ZM.Quit();
     slS.unmap(ND);
     slF.unmap(ND);
+    if(rmap_n)
+      tc_unmap(rmap[0], rmap_n * sizeof(u32));
+    for(int k = 0; k < NC; k++)
+      rmap[k] = nullptr, rnext[k] = 0;
+    rmap_n = 0;
 #ifdef DTSD_DUMP
     dump_.Quit();
 #endif
@@ -167,6 +184,15 @@ template <int f_DEC, class C> struct tc_fam {
     C::tables(t, b);
     for(int k = 0; k < NC; k++)
       cnt[k] = b.cnt[k];
+    {
+      sz n = 0;
+      for(int k = 0; k < NC; k++)
+        n += C::kc[k];
+      u32 *m = (u32 *)tc_map(n * sizeof(u32), "a model table's index");
+      for(int k = 0; k < NC; k++)
+        rmap[k] = m, m += C::kc[k], rnext[k] = 0;
+      rmap_n = n;
+    }
     T = b.T;
     G = b.G;
     {
@@ -257,8 +283,14 @@ template <int f_DEC, class C> struct tc_fam {
   }
   INLINE void select(const tcx &x) {
     TC_DUMP(rec('S'));
-    for(int k = 0; k < NC; k++)
-      cb[k] = (sz)(C::hc[k] ? tc_hrow((u32)x.c[k], C::hc[k]) : (u32)x.c[k]) * ND;
+    for(int k = 0; k < NC; k++) {
+      u32 &e = rmap[k][C::hc[k] ? tc_hrow((u32)x.c[k], C::hc[k]) : (u32)x.c[k]];
+      if(UNLIKELY(tc_touch))
+        CM_TOUCH(&e);
+      if(!e)
+        e = ++rnext[k];
+      cb[k] = (sz)(e - 1) * ND;
+    }
     if(C::NMIX > 1 || C::NAPM)
       ps = slS.block(C::hS ? tc_hrow((u32)x.s, C::hS) : (u32)x.s, ND);
     if(C::NAPM)
