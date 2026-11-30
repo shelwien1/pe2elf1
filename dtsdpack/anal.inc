@@ -114,7 +114,13 @@ struct SplitTabs {
       for (int i = 0; i < 64; i++) ch64[b][i] = (S32)(COSQ64[b][i] >> 31), cl64[b][i] = (S32)(COSQ64[b][i] & 0x7FFFFFFF);
   }
 };
-static const SplitTabs split_tabs;
+// (made where first needed, as the tables of the ADPCM code book and the HF VQ's below are: a run
+// without the WAV's samples needs none of them, and made as the run started they were 0.9 million
+// instructions and 120 pages of its start)
+static const SplitTabs& split_tabs_get() {
+  static const SplitTabs t;
+  return t;
+}
 
 // (the cosines in doubles, rounded, by sample then band: cd32[i][b] COSQ[b][i]; and each band's sum
 // of |cos| as doubles, a little up: analyze_sp()'s screen; made where first needed)
@@ -144,6 +150,7 @@ static void analyze_m(const WavIn& w, int c, S64 o, const S64* fir, const S64 (*
 template <int M>
 static void analyze_sp(const S32* sp, const S64* fir, const S64 (*cq)[M], S64* x, int nb) {
   constexpr int L = 16 * M, H = M / 2;
+  const SplitTabs& split_tabs = split_tabs_get();
   S32 mx = 0;
   for (int m = 0; m < L; m++) mx |= sp[m] < 0 ? ~sp[m] : sp[m];
   S64 a[M];
@@ -723,8 +730,12 @@ struct PvqT {
       for (int m = 0; m < 4; m++) v[m][q] = ADPCM_VB[q][m] * (1 << 11);
   }
 };
-static const PvqT pvq_t;
+static const PvqT& pvq_t_get() {
+  static const PvqT t;
+  return t;
+}
 static void pvq_dists(const S64* alpha, S64* d) {
+  const PvqT& pvq_t = pvq_t_get();
   const S32 a0 = (S32)alpha[0], a1 = (S32)alpha[1], a2 = (S32)alpha[2], a3 = (S32)alpha[3];
   const S32 *v0 = pvq_t.v[0], *v1 = pvq_t.v[1], *v2 = pvq_t.v[2], *v3 = pvq_t.v[3];
   for (int q = 0; q < 4096; q++) {
@@ -1101,7 +1112,10 @@ struct HfFirst {
     }
   }
 };
-static const HfFirst hf_first;
+static const HfFirst& hf_first_get() {
+  static const HfFirst t;
+  return t;
+}
 // The same at each of the first 16 places: v[j][e] the e-th distinct value at place j, bit k of
 // m[j][e] set where entry k's is that; made where first asked for (jx_search_vq()'s)
 struct HfPlaces {
@@ -1314,7 +1328,10 @@ struct HfEnergies {
       for (int q = 0; q < 1024; q++) inv[k][q] = e[k][q] > 0 ? 1 / sqrt((double)e[k][q]) : 0, nz[k][q] = e[k][q] > 0;
   }
 };
-static const HfEnergies hf_energies;
+static const HfEnergies& hf_energies_get() {
+  static const HfEnergies t;
+  return t;
+}
 // The dot products of x (n values, at most 32) with each entry's first n, exactly, and as doubles:
 // *dot and *dd, 1024 of each (valid to the next call); in doubles where |x| < 2^40 (whether: the
 // result; a product within 2^47, the sums 2^52, integers a double holds whatever their order), a
@@ -1327,8 +1344,12 @@ struct HfT32 {
       for (int j = 0; j < 32; j++) t[q >> 5][j][q & 31] = HF_VQ[q][j];
   }
 };
-static const HfT32 hf_t32;
+static const HfT32& hf_t32_get() {
+  static const HfT32 t;
+  return t;
+}
 static bool hf_dots(const S64* x, int n, const S64** dot, const double** dd) {
+  const HfT32& hf_t32 = hf_t32_get();
   struct Kept {
     S64 x[32], d[1024];
     double f[1024];
@@ -1400,6 +1421,7 @@ static bool hf_dots(const S64* x, int n, const S64** dot, const double** dd) {
 // to 32 bytes), exactly in doubles: a product within 2^47, the sums 2^52, integers a double holds
 // whatever their order
 static INLINE void hf_gdots(int g, const S64* x, int n, double* a) {
+  const HfT32& hf_t32 = hf_t32_get();
 #ifdef DTSD_AVX2
   __m256d a0 = _mm256_setzero_pd(), a1 = a0, a2 = a0, a3 = a0, a4 = a0, a5 = a0, a6 = a0, a7 = a0;
   for (int j = 0; j < n; j++) {
@@ -1425,6 +1447,7 @@ static INLINE void hf_gdots(int g, const S64* x, int n, double* a) {
 // products in doubles where |x| < 2^40 (a product within 2^47, the sums 2^52: integers a double
 // holds, whatever their order), a group at a time as hf_dots() makes them; else entry by entry
 static void hf_dists(int g, const S64* x, int n, S64 sc, S128* d) {
+  const HfEnergies& hf_energies = hf_energies_get();
   S64 mx = 0;
   for (int j = 0; j < n; j++) mx |= x[j] < 0 ? -x[j] : x[j];
   if (mx >= (S64)1 << 40) {
@@ -1479,6 +1502,7 @@ static void hf_group_dists(const S64* x, int n, S64 sc, S128* d) {
   }
 }
 static int hf_shape(const S64* x, int n) {
+  const HfEnergies& hf_energies = hf_energies_get();
   const int k = (n + 7) / 8 - 1;
   const S64* dot;
   const double* dd;
@@ -1543,6 +1567,7 @@ static int hf_shape(const S64* x, int n) {
 // x's energy in those units: en - 2^21 sc x e + 2^32 sc^2 e e, the same sum (where small,
 // en + 2^21 sc u, u = 2^11 sc e e - x e within 2^54)
 static void hf_group_mins(const S64* dot, bool small, int n, S64 sc, S128 en, S128* md) {
+  const HfEnergies& hf_energies = hf_energies_get();
   S32 et[1024];  // (the entries' energies over the n values)
   if (!(n & 7)) memcpy(et, hf_energies.e[n / 8 - 1], sizeof et);
   else

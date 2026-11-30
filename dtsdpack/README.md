@@ -2023,6 +2023,19 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   this host, twice, the DTS:X sample without its WAV 274 KB/s to 337 and 248 to 302 compressing,
   the rest within the host's noise (still under 300: the DTS:X sample with its WAV compressing, 294
   to 299 and 285 to 286; without it decompressing, 325 to 330 and 297 to 295).
+  And the same output, sooner without the WAV: the tables that only a WAV's samples use (the
+  analysis's prototype filters and cosines in halves, the ADPCM code book by coefficient, the HF VQ
+  code book's energies, first values and values as doubles) made where first used, not as every
+  run starts (0.9 million instructions and some 120 pages of each run's start); and the chi-square
+  table of the fit without the WAV (nw_chi()) made 4 columns at a time, and nw_bud()'s pieces'
+  roots and CDFs 4 at a time by gathers, each by the same IEEE operations as before: without their
+  WAVs the DTS:X sample 4.1% fewer instructions compressing (callgrind: 79.6 million to 76.4) and
+  4.2% decompressing (77.5 to 74.2), FATE's XCH sample 1.0% and 1.1% (123.1 to 121.8, 115.4 to
+  114.1), and less memory (the DTS:X sample's VmHWM 10.8 MB to 10.3 compressing, 11.2 to 10.5
+  decompressing); with them the same: by the medians of 15 runs interleaved with the last build on
+  this host (slower this time), twice, without their WAVs the DTS:X sample 310 KB/s to 317 and 304
+  to 293 compressing, 303 to 310 and 289 to 310 decompressing, FATE's XCH sample 409 to 415 and 393
+  to 363, 420 to 432 and 396 to 382, the rest within the host's noise.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

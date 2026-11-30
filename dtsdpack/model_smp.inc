@@ -64,25 +64,58 @@ static constexpr int NW_CM = 47, NW_CX = 96;
 struct NwChi {
   double t[NW_CM][NW_CX * 8 + 2];
   NwChi() {
+    constexpr int NX = NW_CX * 8 + 2;
     double q = 0.0, u = 1.0;  // (e^-1/16, by its series)
     for (int k = 0; k < 24; k++) q += u, u *= -1.0 / 16.0 / (double)(k + 1);
-    double e = 1.0;  // (e^-y)
-    for (int i = 0; i < NW_CX * 8 + 2; i++, e *= q) {
-      const double y = (double)i / 16.0, ry = sqrt(y);
-      double s1 = 0.0, tt = 1.0 / 0.88622692545275801365;  // (1 / G(3/2), then y^n / G(n + 3/2))
-      for (int n = 0; n < 1000 && y > 0.0; n++) {
-        s1 += tt;
-        tt *= y / ((double)n + 1.5);
-        if (tt < s1 * 1e-17) break;
+    double ev[NX], e = 1.0;  // (e^-y)
+    for (int i = 0; i < NX; i++, e *= q) ev[i] = e;
+    int i = 0;
+#ifdef DTSD_AVX2  // (4 columns at a time, each by the same IEEE operations as col()'s, its series summed
+                  // to its own end: 1.2 million instructions to 0.3, as a run without the WAV starts)
+    const __m256d zero = _mm256_setzero_pd(), one = _mm256_set1_pd(1.0), g32 = _mm256_set1_pd(0.88622692545275801365);
+    for (; i + 4 <= NX; i += 4) {
+      const __m256d y = _mm256_div_pd(_mm256_setr_pd((double)i, (double)(i + 1), (double)(i + 2), (double)(i + 3)), _mm256_set1_pd(16.0));
+      const __m256d ry = _mm256_sqrt_pd(y), e4 = _mm256_loadu_pd(ev + i);
+      __m256d s1 = zero, tt = _mm256_set1_pd(1.0 / 0.88622692545275801365);
+      __m256d on = _mm256_cmp_pd(y, zero, _CMP_GT_OQ);  // (the columns whose series runs on)
+      for (int n = 0; n < 1000 && _mm256_movemask_pd(on); n++) {
+        s1 = _mm256_blendv_pd(s1, _mm256_add_pd(s1, tt), on);
+        tt = _mm256_blendv_pd(tt, _mm256_mul_pd(tt, _mm256_div_pd(y, _mm256_set1_pd((double)n + 1.5))), on);
+        on = _mm256_andnot_pd(_mm256_cmp_pd(tt, _mm256_mul_pd(s1, _mm256_set1_pd(1e-17)), _CMP_LT_OQ), on);
       }
-      double f[NW_CM + 1];
-      f[1] = e * ry * s1, f[2] = 1.0 - e;
-      double to = e * ry / 0.88622692545275801365, te = e * y;  // (y^a e^-y / G(a + 1), a 1/2 and 1)
-      for (int m = 3; m <= NW_CM; m++)
-        if (m & 1) f[m] = f[m - 2] - to, to *= y / (0.5 * (double)m);
-        else f[m] = f[m - 2] - te, te *= y / (0.5 * (double)m);
-      for (int m = 1; m <= NW_CM; m++) t[m - 1][i] = f[m] < 0.0 ? 0.0 : f[m] > 1.0 ? 1.0 : f[m];
+      const __m256d er = _mm256_mul_pd(e4, ry);
+      __m256d fo = _mm256_mul_pd(er, s1), fe = _mm256_sub_pd(one, e4);  // (f[m - 2]: odd m's, even m's)
+      __m256d to = _mm256_div_pd(er, g32), te = _mm256_mul_pd(e4, y);
+      auto put = [&](int m, __m256d f) {  // (as col()'s: under 0 is 0, over 1 is 1)
+        f = _mm256_blendv_pd(f, zero, _mm256_cmp_pd(f, zero, _CMP_LT_OQ));
+        f = _mm256_blendv_pd(f, one, _mm256_cmp_pd(f, one, _CMP_GT_OQ));
+        _mm256_storeu_pd(t[m - 1] + i, f);
+      };
+      put(1, fo), put(2, fe);
+      for (int m = 3; m <= NW_CM; m++) {
+        const __m256d r = _mm256_div_pd(y, _mm256_set1_pd(0.5 * (double)m));
+        if (m & 1) fo = _mm256_sub_pd(fo, to), to = _mm256_mul_pd(to, r), put(m, fo);
+        else fe = _mm256_sub_pd(fe, te), te = _mm256_mul_pd(te, r), put(m, fe);
+      }
     }
+#endif
+    for (; i < NX; i++) col(i, ev[i]);
+  }
+  void col(int i, double e) {  // (column i: y = i / 16, e its e^-y)
+    const double y = (double)i / 16.0, ry = sqrt(y);
+    double s1 = 0.0, tt = 1.0 / 0.88622692545275801365;  // (1 / G(3/2), then y^n / G(n + 3/2))
+    for (int n = 0; n < 1000 && y > 0.0; n++) {
+      s1 += tt;
+      tt *= y / ((double)n + 1.5);
+      if (tt < s1 * 1e-17) break;
+    }
+    double f[NW_CM + 1];
+    f[1] = e * ry * s1, f[2] = 1.0 - e;
+    double to = e * ry / 0.88622692545275801365, te = e * y;  // (y^a e^-y / G(a + 1), a 1/2 and 1)
+    for (int m = 3; m <= NW_CM; m++)
+      if (m & 1) f[m] = f[m - 2] - to, to *= y / (0.5 * (double)m);
+      else f[m] = f[m - 2] - te, te *= y / (0.5 * (double)m);
+    for (int m = 1; m <= NW_CM; m++) t[m - 1][i] = f[m] < 0.0 ? 0.0 : f[m] > 1.0 ? 1.0 : f[m];
   }
 };
 static const NwChi& nw_chi(void) {
@@ -3557,6 +3590,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // 256 y y + 2^21 sc (2^11 sc e - y v), e the entry's energy, by the latter in 64 bits where
   // 0 < sc < 2^31 and |y| < 2^40 (sm: known to be), 2^11 sc e within 2^60 and y v 2^51)
   static int hf_near(int g, const S64* y, S64 sc, bool sm = false) {
+    const HfEnergies& hf_energies = hf_energies_get();
     if (!sm) {
       S64 mx = 0;
       for (int j = 0; j < 16; j++) mx |= y[j] < 0 ? -y[j] : y[j];
@@ -6326,6 +6360,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // the core's lattice: the first such, by the first sample's entry values first (into vq and vs;
   // whether each has one, none after one none fits)
   bool jx_search_vq(const CoreSub& s, int ch, int b, S64 lo, S64 hi, const S64* ss, int l0, int* vq, int* vs) {
+    const HfFirst& hf_first = hf_first_get();
     const int pm = s.pmode[ch][b], n = nsmp;
     const S64* w = X[ch][b];
     S32 h[4];
@@ -7908,15 +7943,53 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         _mm256_store_pd(xi + i, x), _mm256_store_pd(sq + i, _mm256_sqrt_pd(x));
         _mm256_store_pd(xa + i, _mm256_div_pd(_mm256_sub_pd(h2, u), sv)), _mm256_store_pd(xb + i, _mm256_div_pd(_mm256_sub_pd(l2, u), sv));
       }
-      for (int i = 0; i < NW_BK; i++) {
-        S64 r = 0;
-        if (xi[i] > 0.0) {
-          r = (S64)sq[i];
-          while ((double)r * (double)r < xi[i]) r++;
-          while (r > 0 && (double)(r - 1) * (double)(r - 1) >= xi[i]) r--;
+      if (hi2 < 1267650600228229401496703205376.0) {  // (under 2^100: the roots exact as doubles)
+        // (then those too, and the CDF at the pieces' arguments by gathers, 4 at a time: each by
+        // isq()'s and nw_chi_cdf()'s IEEE operations, the roots' as doubles, which hold them exactly;
+        // a run without the WAV's 4% fewer instructions)
+        alignas(32) double rq[NW_BK], wq[NW_BK];
+        const __m256d z0 = _mm256_setzero_pd(), o1 = _mm256_set1_pd(1.0), cx = _mm256_set1_pd((double)NW_CX);
+        const __m256d e8 = _mm256_set1_pd(8.0), lv = _mm256_set1_pd(lam), em = _mm256_set1_pd(1.0 - eps), ep = _mm256_set1_pd(eps);
+        auto cdf = [&](__m256d x) {
+          const __m256d pos = _mm256_cmp_pd(x, z0, _CMP_GT_OQ), in = _mm256_and_pd(pos, _mm256_cmp_pd(x, cx, _CMP_LT_OQ));
+          const __m256d z = _mm256_blendv_pd(z0, _mm256_mul_pd(x, e8), in);
+          const __m128i k = _mm256_cvttpd_epi32(z);
+          const __m256d t0 = _mm256_i32gather_pd(ct, k, 8), t1 = _mm256_i32gather_pd(ct + 1, k, 8);
+          const __m256d v = _mm256_add_pd(t0, _mm256_mul_pd(_mm256_sub_pd(t1, t0), _mm256_sub_pd(z, _mm256_cvtepi32_pd(k))));
+          return _mm256_blendv_pd(z0, _mm256_blendv_pd(o1, v, in), pos);
+        };
+        for (int i = 0; i < NW_BK; i += 4) {
+          const __m256d x = _mm256_load_pd(xi + i);
+          __m256d r = _mm256_round_pd(_mm256_load_pd(sq + i), _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+          r = _mm256_blendv_pd(z0, r, _mm256_cmp_pd(x, z0, _CMP_GT_OQ));
+          for (;;) {
+            const __m256d up = _mm256_cmp_pd(_mm256_mul_pd(r, r), x, _CMP_LT_OQ);
+            if (!_mm256_movemask_pd(up)) break;
+            r = _mm256_add_pd(r, _mm256_and_pd(up, o1));
+          }
+          for (;;) {
+            const __m256d r1 = _mm256_sub_pd(r, o1);
+            const __m256d dn = _mm256_and_pd(_mm256_cmp_pd(r, z0, _CMP_GT_OQ), _mm256_cmp_pd(_mm256_mul_pd(r1, r1), x, _CMP_GE_OQ));
+            if (!_mm256_movemask_pd(dn)) break;
+            r = _mm256_blendv_pd(r, r1, dn);
+          }
+          _mm256_store_pd(rq + i, r);
+          __m256d p = _mm256_sub_pd(cdf(_mm256_load_pd(xa + i)), lam != 0.0 ? _mm256_mul_pd(lv, cdf(_mm256_load_pd(xb + i))) : z0);
+          p = _mm256_blendv_pd(z0, p, _mm256_cmp_pd(p, z0, _CMP_GT_OQ));
+          _mm256_store_pd(wq + i, _mm256_add_pd(_mm256_mul_pd(em, p), ep));
         }
-        const double p = nw_chi_cdf(ct, xa[i]) - (lam != 0.0 ? lam * nw_chi_cdf(ct, xb[i]) : 0.0);
-        add(r, (1.0 - eps) * (p > 0.0 ? p : 0.0) + eps);
+        for (int i = 0; i < NW_BK; i++) add((S64)rq[i], wq[i]);
+      } else {
+        for (int i = 0; i < NW_BK; i++) {
+          S64 r = 0;
+          if (xi[i] > 0.0) {
+            r = (S64)sq[i];
+            while ((double)r * (double)r < xi[i]) r++;
+            while (r > 0 && (double)(r - 1) * (double)(r - 1) >= xi[i]) r--;
+          }
+          const double p = nw_chi_cdf(ct, xa[i]) - (lam != 0.0 ? lam * nw_chi_cdf(ct, xb[i]) : 0.0);
+          add(r, (1.0 - eps) * (p > 0.0 ? p : 0.0) + eps);
+        }
       }
       (void)wt;
 #else
