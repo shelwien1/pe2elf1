@@ -60,3 +60,22 @@ independent substream, no AHT, SPX or block switching, the 5-bit frame exponent 
 | `ff_ac3_51_448k`, `ff_ac3_51_640k` | 3/2+LFE; the second with dialnorm, room type and mixing level set |
 
 Dual mono (1+1) AC-3 is the one channel mode ffmpeg doesn't write; nothing here has it.
+
+# The DTS corpus
+
+The test streams of [dtssplit](../dtssplit) and [dtsdpack](../dtsdpack) that can be had again:
+FATE's DTS samples (`fate-suite.ffmpeg.org/dts/`: `dts_es.dts`, the DTS:X sample
+`dtsx_7.1.4_24bit.dts`, `master_audio_7.1_24bit.dts`, and the dcadec suite's 7-frame streams of
+each core extension) and `samples.ffmpeg.org/A-codecs/DTS/`'s (5 MB pieces of DTS, DTS-ES, 96/24
+and DTS-HD MA streams, `padded.dts`, and the DTS-in-WAV files). `get_dts_samples.sh` fetches them,
+checks them against `dts_samples.md5`, and makes dtsdpack's inputs: each stream's core (dtssplit's
+`NAME.dtsc`), FFmpeg's 24-bit decode (`NAME_full.wav`), three 16-bit decodes (`NAME_16.wav`), the
+DTS-in-WAV files with their decodes (`NAME.d24.wav`) and `empty.wav` (no samples: the runs without
+the audio).
+
+```
+./get_dts_samples.sh dts             # into ./dts (ffmpeg 6.1.1 made the decodes measured)
+```
+
+The longer streams dtsdpack's README also measures (`s.2.dts`, the Cymatics DTS:X stream, the
+streams FFmpeg's encoder made and those cut or made from them) are not among these.

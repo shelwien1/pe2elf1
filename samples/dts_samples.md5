@@ -1,0 +1,34 @@
+# FATE's samples (fate-suite.ffmpeg.org/dts/, dcadec-suite/)
+db5daf76e1208b3ccc14b1042699f31a  dts_es.dts
+f9f6e2391b6216a9a6740909625de31e  dtsx_7.1.4_24bit.dts
+de2c322ffdf8849498855e21e2c44cdb  master_audio_7.1_24bit.dts
+369dac89276f4e1b843031273fe18c1c  core_51_24_48_768_0.dtshd
+52d83cab29fabf3b2d88381714daf7c4  core_51_24_48_768_1.dtshd
+eacdce1621b03279468444dd1af71604  x96_51_24_96_1509.dtshd
+1f786359e053d517613af377457ab43f  x96_xch_61_24_96_3840.dtshd
+c4145d92ebbe1f7e1895458c6fc0df36  x96_xxch_71_24_96_3840.dtshd
+819dbd462dec5f8933245fdfcf95f491  xbr_51_24_48_3840.dtshd
+ad308a9d2de43c69759ffe7ecd53137f  xbr_xch_61_24_48_3840.dtshd
+1bb5cefda596156fe268669e482163b3  xbr_xxch_71_24_48_3840.dtshd
+9be35b20b969645c77b8da5e0a9f2e17  xch_61_24_48_768.dtshd
+85b365a4b3684e3697aabf42b127d2df  xll_51_16_192_768_0.dtshd
+9a4dff88a75d1b6697b5ac84d24fe3ef  xll_51_16_192_768_1.dtshd
+d1d42b5891d6635b38326028494cfd04  xll_51_24_48_768.dtshd
+d1e179b7d06851e88ec63f81e0d92113  xll_51_24_48_none.dtshd
+b3952a5e0e0ebb178629874491395656  xll_71_24_48_768_0.dtshd
+e4289050429d8e9c7fbb730ea5ee3747  xll_71_24_48_768_1.dtshd
+0ef3fa5b2edc2153d6e297d9d708b18e  xll_71_24_96_768.dtshd
+a46ac6dd0528c78217a74399d1e0f8bd  xll_x96_51_24_96_1509.dtshd
+399ab028a645cf687dc63dcba2bc3d11  xll_xch_61_24_48_768.dtshd
+36423f0bbf17f8e93a145fcaedc6824a  xxch_71_24_48_2046.dtshd
+# samples.ffmpeg.org/A-codecs/DTS/ (dts/ and Fire__VooDoo_Studio_30_sec.wav)
+cafdb78f82ccc1a2163aa701f1d95fe4  3-1.dts
+b1d3e501f74a28d399e87802fa218e86  96-24.dts
+2e54fffe84fb2447174e0c40218df3f6  ES 6.1 16bit.dts
+459dc9412088c658cd35f2a36ba0aa7a  Master Audio 5.0 96khz.dts
+2d19c669d727be1dcff8e02fa255ab4e  Master Audio 7.1.dts
+1d5f704caaf8f3fd4ed9b12d1d15c35d  open bitrate.dts
+a19592d7014f41169070d62df3ce35a2  padded.dts
+79815db0733c85efad42b4b86a5f1016  dtswavsample14.wav
+f75b06e0067084c525c1bea8e942657c  dtswavsample16.wav
+40eb44b6e53146594ceb2907b0721329  Fire__VooDoo_Studio_30_sec.wav
