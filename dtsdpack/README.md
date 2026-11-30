@@ -2036,6 +2036,23 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   this host (slower this time), twice, without their WAVs the DTS:X sample 310 KB/s to 317 and 304
   to 293 compressing, 303 to 310 and 289 to 310 decompressing, FATE's XCH sample 409 to 415 and 393
   to 363, 420 to 432 and 396 to 382, the rest within the host's noise.
+  Since format 196, where the scale factor search's rule is taken, PMODE's search (whose fit is the
+  context of PMODE's flag) runs on every 16th of its chances alone, its fit else 1 (near a
+  lattice), and the bit allocation search as where the rule isn't taken, wherever of PMODE's last
+  32 or more searches whose step lay 8 of the WAV's LSBs or more above (where a decoded WAV's values
+  lie on its lattice within its rounding), in subbands it then didn't predict, under a 16th found
+  the values on a lattice: a WAV not the core's audio. So is the DTS:X sample's, its 7.1 bed
+  without the heights (its indexes the audio's 36.8% of the time; 2 of its first 32 such searches
+  found one): with its WAV 3.1% fewer instructions compressing (callgrind: 85.9 million to 83.3) and
+  3.7% decompressing (70.4 to 67.8), its 2420 bytes the same size; the corpus's other 66 runs the
+  same, none of theirs under a 16th (counted on every step, `padded.dts`'s quiet start, its steps
+  under its WAV's LSB, went under, its core 3700 bytes bigger; counted on predicted subbands too,
+  those of `ES 6.1 16bit.dts`'s 16-bit decode, 27 bigger). By the medians of 15 runs interleaved with
+  the last build on this host, twice, the DTS:X sample with its WAV 289 KB/s to 291 and 266 to 268
+  compressing, 325 to 337 and 301 to 326 decompressing, the rest within the host's noise (still
+  under 300 on this host, slower than before: the DTS:X sample with its WAV compressing; and about
+  it, FATE's X96 sample with its WAV compressing, 307 to 302 and 289 to 306, and the DTS:X sample
+  without it, 317 to 317 and 293 to 307 compressing, 310 to 309 and 310 to 304 decompressing).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

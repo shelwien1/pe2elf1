@@ -255,11 +255,13 @@ struct Model : ModelX96<f_DEC, LV> {
                        // `dts_es.dts`'s 2.1%)
         account(CAT_SIDE);
         B::abc[ch][b].g = -1;
-        int fit = -1;
+        int fit = -1, pmf = -1;  // (pmf: the search's fit where its step is loud, pm_add()'s where PMODE is 0)
         if (bound[ch] && B::ss_rule() && es[ch][b]) {
           const int e = es[ch][b], n = s.nssc * 8;
           const S32 og = ab_guess(ch, b, 0, e);
-          if (og) {
+          if (og && !B::pm_on()) fit = 1, B::n_pm++;  // (since format 196: pm_lossless())
+          else if (og) {
+            B::n_pm++;
             auto& k = B::abc[ch][b];
             k.g = og - 1, k.a0 = imax(1, k.g - 4), k.a1 = imin(26, k.g + 4), k.p = e - 1, k.gc = 0, k.gd = ~0ull;
             B::ab_tdist = ~0ull;
@@ -267,6 +269,7 @@ struct Model : ModelX96<f_DEC, LV> {
             k.G1 = B::ab_g1, k.Gc = B::ab_gc;
             const U64 dd = B::ab_tdist < k.gd ? B::ab_tdist : k.gd;
             fit = !k.G ? 3 : dd < ((U64)n << 10) ? 0 : dd < ((U64)n << 14) ? 1 : 2;
+            if (B::pm_loud(r, ch, k.g, k.p)) pmf = fit;
           }
           // (where X96 codes the subband too and the core has little of the decode's values: whether
           // the core's own lie on a lattice exactly as they are, jx_core_plain(): `96-24.dts`'s core
@@ -308,6 +311,7 @@ struct Model : ModelX96<f_DEC, LV> {
           v = side_code(SF_PMODE, ch, b, v, 0, 1, 1, hist.pmode[ch][b], b ? s.pmode[ch][b - 1] + 1 : 0,
                         bound[ch] ? ac[ch][b] : ua, bound[ch] ? imin(B::lpg4[ch][b], 27) : ug, gq, ct, !bound[ch]);
         }
+        if (pmf >= 0 && v == 0) B::pm_add(pmf);
         break;
       }
       case F_PVQ: {

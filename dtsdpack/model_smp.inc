@@ -475,6 +475,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // the same of the bit allocation search's ABITS (abits_search()) and the first guess's without
   // it, where it was tried; its tries; the ABITS (-s: those it said, those it said right)
   U32 abr[2], ab_n;
+  // (PMODE's searches whose ABITS's step lay 8 of the WAV's LSBs or more above, the subband not
+  // predicted: those that found its values on a lattice (fit 0), and all, halved at 256; and
+  // PMODE's chances to search: pm_lossless())
+  U32 pmz[2];
+  U64 n_pm;
   // where the search's ABITS lie 2 or more from the staircase's (the first guess without it, or the
   // table's), how often the staircase's was right and the search's, by the search's sureness (0-3);
   // where they differ at all and the search's missed, how often the staircase's was right and the
@@ -4717,7 +4722,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // guess it is counted against, ran on 36% of its ABITS: its core 10.5% smaller, as fast); since
   // format 195 every 8th of the first 512 where it has been right no more often than the first
   // guess (the DTS:X sample's, right 36 times to the first guess's 99, ran on all 280 of its ABITS:
-  // 5% of its instructions)
+  // 5% of its instructions); since format 196 as where the scale factor search's rule isn't taken
+  // wherever the WAV isn't the core's audio (pm_lossless())
   // (the rule: by 16 and a 32nd since format 119, by 32 before: the decoded WAVs' streams but
   // FATE's 1-7 bytes smaller; by 8 and a 64th, a lossless WAV's too, `s.2.dts`'s first 3 MB's 5
   // bytes bigger)
@@ -4744,8 +4750,25 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (!dw_rule()) return B::side_index(fld, ch, b, v, nbits, A, ac, ab);
     return B::template side_ix<M_sdd_v>(B::f_sdd, fld, ch, b, v, nbits, A, ac, ab);
   }
+  // whether PMODE's searches (where the scale factor search's rule is taken) have found the values
+  // on a lattice in under a 16th of their last 32 or more, of those where the step lay 8 of the
+  // WAV's LSBs or more above (a decoded WAV's values on it within its rounding) and the subband
+  // wasn't predicted: a WAV not the core's audio, as a lossless one isn't. Since format 196 there
+  // PMODE's search runs on every 16th of its chances alone, its fit else 1 (near a lattice), and
+  // the bit allocation search as where the rule isn't taken: the DTS:X sample's, whose 7.1 WAV is
+  // its bed without the heights (its indexes the audio's 36.8% of the time), 2 of the first 32 so,
+  // 3% fewer instructions; the other 66 runs of the corpus the same, none of theirs under a 16th
+  bool pm_lossless() const { return pmz[1] >= 32 && pmz[0] * 16 < pmz[1]; }
+  bool pm_on() const { return !pm_lossless() || !(n_pm & 15); }
+  bool pm_loud(const CoreRec& r, int ch, int a, int p) const {  // (ABITS a's step at scale factor p)
+    return a > 0 && step_for(r, ch, a, p) >= ((S64)1 << (wav->bps == 2 ? 33 : 25));
+  }
+  void pm_add(int fit) {
+    pmz[0] += fit == 0, pmz[1]++;
+    if (pmz[1] >= 256) pmz[0] >>= 1, pmz[1] >>= 1;
+  }
   bool ab_search_on() const {
-    if (ss_rule() || abr[1] > abr[0] + 32 + abr[0] / 64) return true;
+    if ((ss_rule() && !pm_lossless()) || abr[1] > abr[0] + 32 + abr[0] / 64) return true;
     if (ab_n < 512) return abr[0] < abr[1] || !(n_ab & 7);
     return !(n_ab & 63);
   }
