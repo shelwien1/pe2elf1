@@ -33,6 +33,16 @@ static INLINE double nw_log2(double x) {
   const double m = frexp(x, &e);
   return (double)e - 32.0 + (double)lg2tab.log2x((U64)(m * 4294967296.0)) / 65536.0;
 }
+// the log2 of the scale factor table tb's (n entries) step at entry si: its next one's over its, or
+// (its last) over the one before; 0 where it is 0 or past the table. Since format 197 by the pair
+// below where the next is 0, as SF6's last entry and SF7's last 3 are (FFmpeg's tables'): its log2
+// was taken before, a scale factor at the last step's (SF6's entry 62, SF7's 124) left to how the
+// machine counts a 0's leading 0s
+static INLINE double nw_step_lr(const U32* tb, int n, int si) {
+  int s0 = si + 1 < n ? si : si - 1;
+  if (s0 >= 0 && tb[s0] > 0 && !(tb[s0 + 1] > 0)) s0--;
+  return s0 >= 0 && tb[s0] > 0 ? nw_log2((double)tb[s0 + 1]) - nw_log2((double)tb[s0]) : 0.0;
+}
 // (since format 173) e^-x, x >= 0: a table of 64ths to 64 made with + - * / alone, as every machine
 // makes it, linear between; past 64, 0 (code_hfvq_nw()'s guesses)
 struct HvEx {
@@ -4082,7 +4092,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     U64 fd = ~0ull;  // (the fit's distance; its lattice, and the error sum fd makes on it)
     QErr fq;
     S128 flim = 0;
-    bool srch = ss_rule();
+    bool srch = ss_rule() && !pm_lossless();
     if (srch && pvf_n >= 4 && pvf_h * 8 < pvf_n && (++pvf_k & 15)) srch = false;
     if (srch) {
       // (fewer, PV_KLOW, where few of the first 4 fit: a 96/24 stream's core's; there, whether few
@@ -4218,7 +4228,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const int si = s.scale[ch][b][0];
     const S64 sc = r.shuff[ch] == 6 ? SF7[si] : SF6[si & 63];
     const S64* x = X[ch][b];
-    const int tried = hf_min_on();
+    const int tried = hf_min_on() && !pm_lossless();
     // (a lossless WAV's, where the RMS rule's region of the encoder's scale factor (code_scale()'s
     // rule: the top subband's with the leak's noise in it) doesn't hold the values' RMS: the
     // encoder's values were louder or quieter than these, so the groups and the vectors go by these
@@ -4765,11 +4775,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // whether PMODE's searches (where the scale factor search's rule is taken) have found the values
   // on a lattice in under a 16th of their last 32 or more, of those where the step lay 8 of the
   // WAV's LSBs or more above (a decoded WAV's values on it within its rounding) and the subband
-  // wasn't predicted: a WAV not the core's audio, as a lossless one isn't. Since format 196 there
-  // PMODE's search runs on every 16th of its chances alone, its fit else 1 (near a lattice), and
-  // the bit allocation search as where the rule isn't taken: the DTS:X sample's, whose 7.1 WAV is
-  // its bed without the heights (its indexes the audio's 36.8% of the time), 2 of the first 32 so,
-  // 3% fewer instructions; the other 66 runs of the corpus the same, none of theirs under a 16th
+  // wasn't predicted: a WAV whose values aren't the core's decode, the core's audio or not. Since
+  // format 196 there PMODE's search runs on every 16th of its chances alone, its fit else 1 (near a
+  // lattice), and the bit allocation search as where the rule isn't taken: the DTS:X sample's,
+  // whose 7.1 WAV is its bed without the heights (its indexes the audio's 36.8% of the time), 2 of
+  // the first 32 so, 3% fewer instructions; the other 66 runs of the corpus the same, none of
+  // theirs under a 16th. Since format 197 there the scale factor search (code_scale(), the better
+  // RMS rule's taken), the transient search (the lossless WAVs' rule's), the HF VQ code book's
+  // nearest entries (code_hfvq()) and the ADPCM predictor search (code_pvq()) are left out too:
+  // the DTS:X sample's 7.6% fewer instructions compressing and 9.5% decompressing, its core 20
+  // bytes smaller (its scale factor search right less often there than the RMS rules)
   bool pm_lossless() const { return pmz[1] >= 32 && pmz[0] * 16 < pmz[1]; }
   bool pm_on() const { return !pm_lossless() || !(n_pm & 15); }
   bool pm_loud(const CoreRec& r, int ch, int a, int p) const {  // (ABITS a's step at scale factor p)
@@ -5920,7 +5935,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           }
         }
         pc = scale_ceil(v_, n, r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]));
-        if (search_on())
+        if (search_on() && !pm_lossless())
           ps = scale_search(r, s, ch, b, hfb, v_, n, p, &conf, hfb && hist.scale[ch][b] ? hist.scale[ch][b] - 1 : -1),
           tried = 1;
       }
@@ -6644,8 +6659,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // 16, the second most often the other candidate, nearness 0: `padded.dts`'s 241632 such
     // indexes, most in its first 340 frames, quiet at 1509 kbps, the audio's 75.1% of the time,
     // the place's 78.9%)
-    const bool dq = bnd && !x96a && !fx && !tq && !hq && ss_rule() && ss < ((S64)1 << 22) &&
-                    dist != (S128)1 << 100;
+    const bool dq = bnd && !x96a && !fx && !tq && !hq && ss_rule() && ss > 0 && ss < ((S64)1 << 22) &&
+                    dist != (S128)1 << 100;  // (ss 0, a scale factor at a table's 0s, only in damaged data: divided by below)
     S64 dlo = 0, dhi = -1, dy = 0, dqp = qp;
     int dnc = 0, dyc = 0, dact = 0;
     const S64 dq0 = qp;
@@ -7388,9 +7403,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       double ktz = ktq;
       if (nwok && nw_us[ch][b] > 0) {
         const int tz = s.tmode[ch][b], pz = tz && (j >> 3) >= tz ? 1 : 0, sz = s.scale[ch][b][pz];
-        const int nz = r.shuff[ch] == 6 ? 128 : 64, s0 = sz + 1 < nz ? sz : sz - 1;
+        const int nz = r.shuff[ch] == 6 ? 128 : 64;
         const U32* tb = r.shuff[ch] == 6 ? SF7 : SF6;
-        const double lr = s0 >= 0 && tb[s0] > 0 ? nw_log2((double)tb[s0 + 1]) - nw_log2((double)tb[s0]) : 0.0;
+        const double lr = nw_step_lr(tb, nz, sz);
         double up = (double)(nw_us[ch][b] - 1) + nw_u[ch][b][0] - (double)sz;
         up = up < -0.5 ? -0.5 : up > 0.5 ? 0.5 : up;
         const double y = NW_ZU * up * lr * 0.69314718055994531;
@@ -7678,9 +7693,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       // within -2..2 (-2 where 0), plus how far its scale factor lies from the subframe's first)
       if (ss > 0 && kpe > kpb && j == kpe * 8 - 1 && ktq > 0.0) {
         const int tm = s.tmode[ch][b], part = tm && (j >> 3) >= tm ? 1 : 0, si = s.scale[ch][b][part];
-        const int nt = r.shuff[ch] == 6 ? 128 : 64, s0 = si + 1 < nt ? si : si - 1;
+        const int nt = r.shuff[ch] == 6 ? 128 : 64;
         const U32* tb = r.shuff[ch] == 6 ? SF7 : SF6;
-        const double lr = s0 >= 0 && tb[s0] > 0 ? nw_log2((double)tb[s0 + 1]) - nw_log2((double)tb[s0]) : 0.0;
+        const double lr = nw_step_lr(tb, nt, si);
         const double t2 = ktq * ktq, d = (double)(si - s.scale[ch][b][0]);
         auto U = [&](double e, double m) {
           if (!(e > 0.0) || !(lr > 0.0)) return d - 2.0;

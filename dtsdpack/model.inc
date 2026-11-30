@@ -683,7 +683,7 @@ struct Model : ModelX96<f_DEC, LV> {
         account(CAT_SIDE);
         int gt = -1, gc = 0;
         if (twin_field(fid, ch, b, v, lo, hi)) break;
-        if (bound[ch] && B::ss_rule()) gt = B::tmode_search(r, s, ch, b, &gc);
+        if (bound[ch] && B::ss_rule() && !B::pm_lossless()) gt = B::tmode_search(r, s, ch, b, &gc);  // (since format 197)
         if (gt >= 0) {
           auto rel = [&](int c, int k) {  // (0 none coded, 1 none there, 2 the search's, 3 another)
             return c < r.ch0() || k < 0 || k >= r.nvqsub[c] || !s.abits[c][k] ? 0 : !s.tmode[c][k] ? 1 : s.tmode[c][k] == gt ? 2 : 3;

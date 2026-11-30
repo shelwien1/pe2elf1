@@ -2068,6 +2068,27 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   803 to 754 and 799 to 772 compressing there, 792 to 818 and 802 to 803 by 30 runs each, twice);
   at or over 300 on this host then, every sample of the check list both ways, the DTS:X sample with
   its WAV compressing about it.
+  Since format 197, where PMODE's searches say the WAV's values aren't the core's decode (format
+  196's rule), the scale factor search is left out too, the better RMS rule's taken (as where it
+  isn't tried), and the transient search (the lossless WAVs' rule's), the HF VQ code book's nearest
+  entries and the ADPCM predictor search: the DTS:X sample with its WAV 7.6% fewer instructions
+  compressing (callgrind: 81.1 million to 74.9) and 9.5% decompressing (65.6 to 59.4), its core
+  2420 bytes to 2400 (its scale factor search right less often there than the RMS rules); the
+  corpus's other 66 runs the same. (Its first frame, before the scale factor search's rule is
+  taken, has no PMODE searches to say so: its scale factor and HF VQ searches run there.) And two
+  faults damaged files found, the second in every build since format 152, the first since 183:
+  a scale factor at the last step of its table (SF6's entry 62, SF7's 124, whose next entries are
+  FFmpeg's tables' 0s) took the log2 of 0 for the step there without the WAV, which the machine's
+  count of a 0's leading 0s made (undefined; UBSan's report), now the pair's below, and log2x()
+  takes 0 as 1; and where a damaged scale factor at a table's 0s made a step of 0, the decoded-value
+  candidates of a decoded WAV divided by it (SIGFPE, exit status 136 rather than 4), now taken where
+  the step isn't 0. Neither changes a stream of the corpus (the same bytes); damaged files of the
+  short samples, with their WAVs and without, 10 seeds of 2800 under ASan and UBSan, all exit 4.
+  By the medians of 15 runs interleaved with the last build on this host, twice, the DTS:X sample
+  with its WAV 318 KB/s to 345 and 317 to 336 compressing, 375 to 413 and 366 to 403 decompressing,
+  the rest within the host's noise (`dts_es.dtsc` without its WAV 387 to 366 compressing there, 388
+  to 384 by 30 runs): every sample of the check list over 300 both ways, the least FATE's X96 sample
+  with its WAV compressing, 316 to 324 and 343 to 344.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

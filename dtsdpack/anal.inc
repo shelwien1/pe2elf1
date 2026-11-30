@@ -1043,12 +1043,13 @@ struct Lg2Tab {
     }
     one = log2x(CO_ONE);
   }
-  // 2^16 log2(x), x >= 1 (every caller's: counts and priors, probabilities 1..CO_ONE - 1)
+  // 2^16 log2(x), x >= 1 (every caller's: counts and priors, probabilities 1..CO_ONE - 1); 0 as 1
+  // (where damaged data makes one: its top bit's place 0, as every build makes it)
   INLINE S32 log2x(U64 x) const {
 #if defined(__GNUC__) || defined(__clang__)
-    const int e = 63 - __builtin_clzll(x);  // (its top bit's place, without ilog2()'s test for 0)
+    const int e = 63 - __builtin_clzll(x | 1);  // (its top bit's place, without ilog2()'s test for 0)
 #else
-    const int e = ilog2(x);
+    const int e = ilog2(x | 1);
 #endif
     return (e << 16) + lg[(x << (63 - e)) >> 55 & 255];
   }
