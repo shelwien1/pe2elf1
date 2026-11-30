@@ -2014,6 +2014,15 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   to 342 and 331 to 344, 346 to 367 and 352 to 347; `dts_es.dtsc` without its WAV 375 to 370 and 380
   to 360, 367 to 373 and 357 to 371 (still under 300 on this host: the DTS:X sample compressing,
   with its WAV and without, and decompressing without it).
+  And the same output, sooner: where the WAV has no samples, c's alignment search (find_bind())
+  binds nothing at once, as every window it would correlate is 0s, each offset correlating 0, or as
+  none where too few probes lie in the WAV: without their WAVs (`empty.wav`) the DTS:X sample 21%
+  fewer instructions compressing (callgrind: 100.3 million to 79.6), FATE's XCH sample 12% (139.5
+  to 123.1), its X96 sample 7% (227.9 to 211.5), and the DTS:X sample's peak memory 12.6 MB to 10.8
+  (VmHWM; RssAnon 8.2 to 7.4): by the medians of 15 runs interleaved with format 195's build on
+  this host, twice, the DTS:X sample without its WAV 274 KB/s to 337 and 248 to 302 compressing,
+  the rest within the host's noise (still under 300: the DTS:X sample with its WAV compressing, 294
+  to 299 and 285 to 286; without it decompressing, 325 to 330 and 297 to 295).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

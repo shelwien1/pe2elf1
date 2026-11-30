@@ -2113,7 +2113,10 @@ static Bind find_bind(const WavIn& w, const Probe* pr, int n, int nch, int filts
   b.none();
   b.up = (S8)up;
   *corr0 = 0;
-  if (!w.ok || n <= 0) return b;
+  // (where no sample has been read and none is made past the end, every window is 0s, which
+  // correlate 0, or as none where too few probes lie in the WAV: none bound, as by the search, which
+  // compressing the DTS:X sample with a WAV of no samples spent a fifth of its instructions on)
+  if (!w.ok || n <= 0 || (!w.got && !w.ext_on)) return b;
   constexpr int NB1 = 16, NC = 64, SPAN = (2560 + 1) * 2 + 1024;  // (a probe's samples over the offsets, up 2)
   const int M = 32 * up, L = 16 * M;
   const S64 olo = -1024 * up, ohi = 1536 * up;
