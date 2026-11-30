@@ -1783,9 +1783,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       return;
     }
     for (int i = 0; i < 4; i++) hd[i] = shl64(yh[ch][b][i], AQ_F);
-    S64* const d = this->pvqd;
-    pvq_dists(al, d);
-    *pg = clip(pvq_gain4(pvq_first(al, d), hd, y, nsmp) - 2, 1, 8);
+    *pg = clip(pvq_gain4(pvq_first_of(al, this->pvqd), hd, y, nsmp) - 2, 1, 8);
   }
   // the subframe's core values decoded (yc): each X96-coded subband's fit again
   void je_learn(const CoreRec& r) {
@@ -3866,6 +3864,22 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (d[q] < d[e]) e = q;
     return e;
   }
+  // (the same, the distances it reads alone made, into d: all where pv_nearest(), else the nearest
+  // codeword's block's 64; pmode_gain()'s and je_gains()'s, which read no more of them: with a
+  // decoded WAV's, 64 entries rather than 4096 for each subband PMODE codes, the same output)
+  int pvq_first_of(const S64* alpha, S64* d) const {
+    if (pv_nearest()) pvq_dists(alpha, d);
+    else {
+      int g = 0;
+      S64 bd = pvq_block_dist(0, alpha);
+      for (int k = 1; k < 64; k++) {
+        const S64 x = pvq_block_dist(k, alpha);
+        if (x < bd) bd = x, g = k;
+      }
+      pvq_dists_block(alpha, d, g);
+    }
+    return pvq_first(alpha, d);
+  }
   // Predictor v (index of the code book) for the coefficients alpha, the entries' distances d: its
   // block's rank (by the codewords, or by each one's nearest entry: pv_nearest()) and its rank in
   // the block (by d); fit, where >= 0, first in both (a decoded WAV's: code_pvq()); gn vqr's, the
@@ -4041,9 +4055,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   int pmode_gain(int ch, int b) {
     const int k = lpg4[ch][b];
     if (k < 2 || k > 9) return k < 2 ? 0 : 9;
-    S64* const d = this->pvqd;
-    pvq_dists(lpc[ch][b], d);
-    const int bq = pvq_first(lpc[ch][b], d);
+    const int bq = pvq_first_of(lpc[ch][b], this->pvqd);
     S64 hd[4];
     hist4(ch, b, hd);
     return clip(pvq_gain4(bq, hd, X[ch][b], nsmp) - 2, 1, 8);

@@ -2053,6 +2053,21 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   under 300 on this host, slower than before: the DTS:X sample with its WAV compressing; and about
   it, FATE's X96 sample with its WAV compressing, 307 to 302 and 289 to 306, and the DTS:X sample
   without it, 317 to 317 and 293 to 307 compressing, 310 to 309 and 310 to 304 decompressing).
+  And the same output, sooner with a WAV: the encoder's first predictor for a subband's LPC
+  (pvq_first()), which pmode_gain() and je_gains() take for PMODE's contexts, from the 64 block
+  codewords' distances and the nearer block's 64 entries' alone, as it reads no more of them (all
+  4096 entries' were made for each subband PMODE coded against a WAV's values); and the HF VQ
+  code book's distances between a group's entries summed 16 values at once: with their WAVs the
+  DTS:X sample 2.6% fewer instructions compressing (callgrind: 83.3 million to 81.1) and 3.2%
+  decompressing (67.8 to 65.6), FATE's XCH sample 1.4% and 1.7% (163.7 to 161.4, 136.5 to 134.2),
+  its X96 sample 0.4% both ways (370.6 to 369.1, 330.9 to 329.5), `dts_es.dtsc` 1.7% and 2.0%
+  (6743 to 6630, 5658 to 5545); without them the same.
+  By the medians of 15 runs interleaved with format 196's build on this host (faster again at
+  the time), twice, the DTS:X sample with its WAV 289 KB/s to 297 and 299 to 303 compressing, 340 to
+  338 and 344 to 358 decompressing, the rest within the host's noise (`dts_es.dtsc` with its WAV,
+  803 to 754 and 799 to 772 compressing there, 792 to 818 and 802 to 803 by 30 runs each, twice);
+  at or over 300 on this host then, every sample of the check list both ways, the DTS:X sample with
+  its WAV compressing about it.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

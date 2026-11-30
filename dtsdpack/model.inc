@@ -330,8 +330,7 @@ struct Model : ModelX96<f_DEC, LV> {
         S64 ale[4];
         if (lw) {
           S64* const d = B::pvqd;
-          pvq_dists(B::lpc[ch][b], d);
-          pa = B::pvq_first(B::lpc[ch][b], d);
+          pa = B::pvq_first_of(B::lpc[ch][b], d);  // (d as the LPC's no further: ale's below, else code_pvq()'s)
           if (B::ss_rule() && B::je_on(ch, b)) {
             S64 y[NSMP];
             int g4;

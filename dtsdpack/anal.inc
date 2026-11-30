@@ -743,6 +743,16 @@ static void pvq_dists(const S64* alpha, S64* d) {
     d[q] = (S64)e0 * e0 + (S64)e1 * e1 + (S64)e2 * e2 + (S64)e3 * e3;
   }
 }
+// (the same of block g's 64 entries alone: 64 g to 64 g + 63)
+static void pvq_dists_block(const S64* alpha, S64* d, int g) {
+  const PvqT& pvq_t = pvq_t_get();
+  const S32 a0 = (S32)alpha[0], a1 = (S32)alpha[1], a2 = (S32)alpha[2], a3 = (S32)alpha[3];
+  const S32 *v0 = pvq_t.v[0], *v1 = pvq_t.v[1], *v2 = pvq_t.v[2], *v3 = pvq_t.v[3];
+  for (int q = 64 * g; q < 64 * g + 64; q++) {
+    const S32 e0 = a0 - v0[q], e1 = a1 - v1[q], e2 = a2 - v2[q], e3 = a3 - v3[q];
+    d[q] = (S64)e0 * e0 + (S64)e1 * e1 + (S64)e2 * e2 + (S64)e3 * e3;
+  }
+}
 #include "pvqblocks.inc"
 // The DTS-HD Master Audio encoders search the code book in two stages: the nearest of 64 codewords
 // of their own, each a block of 64 entries (64 g to 64 g + 63), then the block's entry nearest the
@@ -1179,14 +1189,25 @@ static void hf_bound_vec(const S128* k, int g, int n, S128* o) {
 // Group g's entries' distances with each other's over their first 16 values, as hf_bound_vec()'s
 // (the root of the squared distance, exactly), into pd
 static void hf_pair_dists(int g, double (*pd)[32]) {
+#ifdef DTSD_AVX2  // (each pair's 16 differences at once in 16 bits, their squares' sum exactly)
+  __m256i v[32];
+  for (int i = 0; i < 32; i++) v[i] = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i*)HF_VQ[g * 32 + i]));
+#endif
   for (int i = 0; i < 32; i++) {
     pd[i][i] = 0;
     for (int f = i + 1; f < 32; f++) {  // (each pair once: the same sum either way)
+#ifdef DTSD_AVX2
+      const __m256i e = _mm256_sub_epi16(v[i], v[f]), q = _mm256_madd_epi16(e, e);
+      const __m128i h = _mm_add_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256(q, 1));
+      const __m128i h2 = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0x4E));
+      const S32 s2 = _mm_cvtsi128_si32(_mm_add_epi32(h2, _mm_shuffle_epi32(h2, 0xB1)));
+#else
       S32 s2 = 0;
       for (int j = 0; j < 16; j++) {
         const S32 e = HF_VQ[g * 32 + i][j] - HF_VQ[g * 32 + f][j];
         s2 += e * e;
       }
+#endif
       pd[i][f] = pd[f][i] = sqrt((double)s2);
     }
   }
