@@ -2089,6 +2089,19 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   the rest within the host's noise (`dts_es.dtsc` without its WAV 387 to 366 compressing there, 388
   to 384 by 30 runs): every sample of the check list over 300 both ways, the least FATE's X96 sample
   with its WAV compressing, 316 to 324 and 343 to 344.
+  And the same output, sooner against a decoded WAV with X96: the table of every vector X96's
+  decoder makes of its code book's entries at each scale factor (VqMade, 63488 of them, 1 MB), which
+  x96_pvq_fit() and x96_plain() each made for itself, made once for both, 16 values at a time, by a
+  hash that takes them so (which of a vector's makers its chain finds first decides nothing:
+  whether one of them is the vector, value by value; 16 64-bit steps before); and select_rank()'s
+  first by one pass alone: FATE's X96 sample with its WAV 4.2% fewer instructions compressing
+  (callgrind: 370.2 million to 354.8) and 4.8% decompressing (329.9 to 314.2), and 1 MB less memory
+  (VmHWM 15.3 MB to 14.2); without its WAV the same, and `xll_x96_51_24_96_1509.dtsc`'s 0.5%.
+  By the medians of 15 runs interleaved with format 197's build on this host (slower again at the
+  time), twice, FATE's X96 sample with its WAV 295 KB/s to 316 and 340 to 359 compressing, 338 to 352
+  and 376 to 394 decompressing, the rest within the host's noise: over 300 both ways, every sample of
+  the check list, the least the DTS:X sample, with its WAV 318 and 320 compressing, without it 323
+  and 312 decompressing.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

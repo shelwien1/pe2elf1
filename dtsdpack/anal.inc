@@ -1631,7 +1631,13 @@ static int rank_of(const KeyIx* a, int n, int at) {
   return r;
 }
 static int select_rank(KeyIx* a, int n, int r) {
-  if (r <= 1 && n > r) {  // (the first or the second: by one pass)
+  if (r == 0 && n > 0) {  // (the first: by one pass, alone)
+    int b = 0;
+    for (int i = 1; i < n; i++)
+      if (key_less(a[i], a[b])) b = i;
+    return a[b].i;
+  }
+  if (r <= 1 && n > r) {  // (the second: by one pass)
     int b = 0, s = -1;
     for (int i = 1; i < n; i++)
       if (key_less(a[i], a[b])) s = b, b = i;

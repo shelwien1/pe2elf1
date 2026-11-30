@@ -261,20 +261,44 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   }
   // Every vector X96's decoder makes of the code book's entries' first 16 values at each scale
   // factor from 1 to 62 (FFmpeg's (e sc + 8) >> 4), in a hash table of their values (chained, made
-  // the first time it is needed), so that a vector's makers are found at once
+  // the first time it is needed, once for both its users: vq_made()), so that a vector's makers are
+  // found at once. (Which of a vector's makers its chain finds first, and so its hash, decide
+  // nothing: made() is whether one of them is it, value by value. The hash is the one 16 values at
+  // once make cheaply, their sum times odd constants, mixed (16 64-bit steps before): the table
+  // made in a fifth of the instructions, the same output)
   struct VqMade {
     static constexpr int N = 62 * 1024, NB = 1 << 17;
     U32 hh[N];        // (each's hash)
     S32 head[NB], next[N];
     static U32 hash(const S32* z) {
-      U64 h = 1469598103934665603ull;
-      for (int j = 0; j < 16; j++) h = (h ^ (U32)z[j]) * 1099511628211ull;
-      return (U32)(h ^ h >> 32);
+      alignas(32) static const U32 HC[16] = {0x9E3779B1u, 0xDAA66D13u, 0x17156075u, 0x538453D7u, 0x8FF34739u, 0xCC623A9Bu,
+                                             0x08D12DFDu, 0x4540215Fu, 0x81AF14C1u, 0xBE1E0823u, 0xFA8CFB85u, 0x36FBEEE7u,
+                                             0x736AE249u, 0xAFD9D5ABu, 0xEC48C90Du, 0x28B7BC6Fu};
+#ifdef DTSD_AVX2
+      const __m256i a = _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)z), _mm256_load_si256((const __m256i*)HC));
+      const __m256i b = _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(z + 8)), _mm256_load_si256((const __m256i*)(HC + 8)));
+      __m128i t = _mm_add_epi32(_mm256_castsi256_si128(_mm256_add_epi32(a, b)), _mm256_extracti128_si256(_mm256_add_epi32(a, b), 1));
+      t = _mm_add_epi32(t, _mm_shuffle_epi32(t, 0x4E));
+      U32 h = (U32)_mm_cvtsi128_si32(_mm_add_epi32(t, _mm_shuffle_epi32(t, 0xB1)));
+#else
+      U32 h = 0;
+      for (int j = 0; j < 16; j++) h += (U32)z[j] * HC[j];
+#endif
+      h ^= h >> 16, h *= 0x85EBCA6Bu, h ^= h >> 13, h *= 0xC2B2AE35u;  // (murmur3's finalizer)
+      return h ^ h >> 16;
     }
     static void make(int m, S32* z) {  // (made m: scale factor 1 + m / 1024, entry m % 1024)
       const S64 sc = SF6[1 + m / 1024];
       const S8* q = HF_VQ[m % 1024];
+#ifdef DTSD_AVX2  // (16 at once: e sc + 8 within 2^31, as the entries within 128 and the scale factors 2^23)
+      const __m256i v = _mm256_set1_epi32((S32)sc), r8 = _mm256_set1_epi32(8);
+      const __m128i q16 = _mm_loadu_si128((const __m128i*)q);
+      const __m256i a = _mm256_cvtepi8_epi32(q16), b = _mm256_cvtepi8_epi32(_mm_srli_si128(q16, 8));
+      _mm256_storeu_si256((__m256i*)z, _mm256_srai_epi32(_mm256_add_epi32(_mm256_mullo_epi32(a, v), r8), 4));
+      _mm256_storeu_si256((__m256i*)(z + 8), _mm256_srai_epi32(_mm256_add_epi32(_mm256_mullo_epi32(b, v), r8), 4));
+#else
       for (int j = 0; j < 16; j++) z[j] = (S32)((q[j] * sc + 8) >> 4);
+#endif
     }
     VqMade() {
       for (int b = 0; b < NB; b++) head[b] = -1;
@@ -306,8 +330,12 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   // scale factors: to XF_N of them, in turn, into fl; how many
   static constexpr int XP_W = 6;
   static constexpr int XF_N = 32, XF_AFTER = 1024;
-  int x96_pvq_fit(const CoreRec& r, int ch, int b, const S64* d, int K, int* fl) {
+  static const VqMade& vq_made() {
     static const VqMade vm;
+    return vm;
+  }
+  int x96_pvq_fit(const CoreRec& r, int ch, int b, const S64* d, int K, int* fl) {
+    const VqMade& vm = vq_made();
     const int n = nsmp9, i9 = hsc[ch][b] - 1, a9 = hab[ch][b] - 1;
     if (i9 < 0 || n != 16) return 0;
     const S64 half = (S64)1 << (AQ_F - 1);
@@ -486,7 +514,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   // scale factor within XP_W of its last there (VqMade's) or on the lattice of its last ABITS at
   // one (a subband that doesn't predict: 1); -1 where its last isn't known
   int x96_plain(const CoreRec& r, int ch, int b) {
-    static const VqMade vm;
+    const VqMade& vm = vq_made();
     const int n = nsmp9, i9 = hsc[ch][b] - 1, a9 = hab[ch][b] - 1;
     if (i9 < 0 || n != 16 || a9 < 0) return -1;
     S32 yi[NSMP];
