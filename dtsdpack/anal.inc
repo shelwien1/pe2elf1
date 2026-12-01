@@ -390,8 +390,8 @@ static INLINE S64 requant(S64 v, S64 ss, S64 lo, S64 hi, S128* dist, S64* alt) {
                                               : (2 * a + den) / (2 * den);  // where it fits) floor(a / den + 1/2)
   const S128 r = a - qa * den;                 // -den/2 .. den/2
   *dist = den / 2 - (r < 0 ? -r : r);
-  S64 q = (S64)qa, o = r >= 0 ? q + 1 : q - 1;
-  if (neg) q = -q, o = -o;
+  const S64 m = -(S64)neg;  // (each negated where neg, by a mask, not a branch)
+  const S64 q = ((S64)qa ^ m) - m, o = (((S64)qa + (r >= 0 ? 1 : -1)) ^ m) - m;
   *alt = o < lo ? lo : o > hi ? hi : o;
   return q < lo ? lo : q > hi ? hi : q;
 }
@@ -542,9 +542,7 @@ static void index_cell(S64 t, S64 ss, S64 lo, S64 hi, S64* xlo, S64* xhi) {
   const S64 at = t < 0 ? -t : t;
   auto up = [&](S64 m) { return (S64)(((S128)m * ss + 127) >> 7); };  // (ceil(m ss / 128), m >= 0)
   const S64 a = at ? up(2 * at - 1) : 0, b = up(2 * at + 1) - 1;  // (|x| from a to b)
-  if (t > 0) *xlo = a, *xhi = b;
-  else if (t < 0) *xlo = -b, *xhi = -a;
-  else *xlo = -b, *xhi = b;
+  *xlo = t > 0 ? a : -b, *xhi = t < 0 ? -a : b;  // (t 0: a 0)
   if (t == hi) *xhi = BIG;
   if (t == lo) *xlo = -BIG;
 }
@@ -602,10 +600,12 @@ static S128 quant_err(const S64* v, int n, S64 ss, S64 lo, S64 hi, S128 lim = -1
 // (lim as quant_err()'s, by 4 values)
 static S128 vq_err(const S64* v, int n, int q, S64 sc, S128 lim = -1) {
   S128 e = 0;
-  for (int j = 0; j < n; j++) {
-    const S64 d = v[j] - shl64(clip23((HF_VQ[q][j] * sc + 8) >> 4), AQ_F);
-    e += (S128)d * d;
-    if ((j & 3) == 3 && lim >= 0 && e >= lim) return e;
+  for (int j = 0; j < n; j += 4) {  // (by 4s: past the last, the sum is the whole's)
+    for (int k = j; k < j + 4 && k < n; k++) {
+      const S64 d = v[k] - shl64(clip23((HF_VQ[q][k] * sc + 8) >> 4), AQ_F);
+      e += (S128)d * d;
+    }
+    if (lim >= 0 && e >= lim) return e;
   }
   return e;
 }

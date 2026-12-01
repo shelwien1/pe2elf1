@@ -2112,6 +2112,29 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   rest within the host's noise (slow again in the second): the DTS:X sample without its WAV 330 KB/s
   to 341 and 317 to 330 decompressing; every sample of the check list over 300 both ways, the least
   the DTS:X sample with its WAV compressing, 345 to 341 and 317 to 311.
+  And the same output, sooner by fewer branches the processor guesses wrong, where a decision goes
+  either way about as often: fbit()'s (every decision's) unlikely value, bin and whether the decision
+  went that way by masks; a family's new row by a count; code_index_nw()'s halvings of the budget's
+  pieces (tpw(), tnw()), nw_bud()'s merging of equal starts and nw_bud_v()'s clipping by moves and
+  counts; code_rank()'s insertion's halving, requant()'s sign, index_cell()'s ends and the code
+  books' class (sample_coding()) likewise; vq_err()'s bound tested by 4s; and nw_chol()'s back
+  substitutions in whole 4s with AVX2 (the products past the entries still to come, which nothing
+  reads after, made as they come). By cachegrind's model of the branch predictor the DTS:X sample
+  without its WAV 27% fewer mispredicted decompressing (296 thousand to 215), with it 19% fewer
+  compressing (263 to 213), FATE's X96 sample with its WAV 13% (1.25 million to 1.09); the
+  instructions within about 2% either way (callgrind: the DTS:X sample with its WAV 0.8% fewer
+  compressing, 74.5 million to 73.9, 0.7% more decompressing, 58.8 to 59.2; without it 1.0% and 0.8%
+  more, 75.6 to 76.3 and 73.4 to 74.0; FATE's X96 sample without its WAV 2.3% and 0.7% fewer). (Its
+  X96 searches' heap and its joint fit's pick so too, cachegrind's mispredictions there 12% fewer
+  still, measured no faster: kept as they were; and fbit()'s halvings, rare, by branches still, by
+  masks 8 more instructions a decision.) By the
+  medians of 80 runs paired with the last build's, the DTS:X sample with its WAV 4.0% less time
+  compressing and 2.2% decompressing, without it 2.9% decompressing, FATE's X96 sample with its WAV
+  2.1% compressing; by the medians of 15 runs interleaved with it, twice, the DTS:X sample with its
+  WAV 335 KB/s to 362 and 317 to 331 compressing, without it 338 to 352 and 328 to 334
+  decompressing, the rest the same or faster within the host's noise: every sample of the check list
+  over 300 both ways, the least the DTS:X sample with its WAV compressing (331) and without it
+  decompressing (334).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

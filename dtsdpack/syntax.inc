@@ -226,22 +226,15 @@ struct CoreRec {
 // block codes)
 // how X96's channel ch's samples of ABITS a (its bit allocation less 1) are coded, as sample_coding()
 // says the core's are (X96's code books: a <= 6, 10 with its high resolution)
-static INLINE int x96_coding(const CoreRec& c, int ch, int a) {
-  if (a < 1) return 0;
-  if (a <= 10) {
-    if (c.x96sel[ch][a - 1] < QB_GROUP[a - 1]) return 1;
-    if (a <= 7) return 3;
-  }
-  return 2;
+// (by moves, not branches: a's class and the code book; the selector read at a 1 where a has none)
+static INLINE int coding_of(const int* sel, int a) {
+  const bool in = (unsigned)(a - 1) < 10u;
+  const int k = in ? a - 1 : 0;
+  const int r = in && sel[k] < QB_GROUP[k] ? 1 : (unsigned)(a - 1) < 7u ? 3 : 2;
+  return a > 0 ? r : 0;
 }
-static INLINE int sample_coding(const CoreRec& c, int ch, int a) {
-  if (!a) return 0;
-  if (a <= 10) {
-    if (c.sel[ch][a - 1] < QB_GROUP[a - 1]) return 1;
-    if (a <= 7) return 3;
-  }
-  return 2;
-}
+static INLINE int x96_coding(const CoreRec& c, int ch, int a) { return coding_of(c.x96sel[ch], a); }
+static INLINE int sample_coding(const CoreRec& c, int ch, int a) { return coding_of(c.sel[ch], a); }
 
 // --- the bits ---------------------------------------------------------------------------------------
 

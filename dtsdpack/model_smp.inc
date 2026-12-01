@@ -1443,13 +1443,26 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
     }
     for (int i = 0; i < nf; i++) z[i] = A[RT + i];  // (L z = c's, the columns factored)
+    // (each row's products in whole 4s with AVX2: those past z's entries before the row's own, the
+    // row's and those after it, which nothing reads after, as they come; the row's 4s within its
+    // width, its own entry and those past it finite)
+    auto back = [&](double* zz, int i, double wi) {
+#ifdef DTSD_AVX2
+      const double* const Li = A + nw_ro(i);
+      const __m256d wv = _mm256_set1_pd(wi);
+      for (int k = 0; k < i; k += 4) _mm256_storeu_pd(zz + k, _mm256_sub_pd(_mm256_loadu_pd(zz + k), _mm256_mul_pd(_mm256_loadu_pd(Li + k), wv)));
+#else
+      const double* const Li = A + nw_ro(i);
+      for (int k = 0; k < i; k++) zz[k] -= Li[k] * wi;
+#endif
+    };
     if (N > NW_NS) {  // (the long fit's short one: L' ws = z on L's first NW_NS rows)
+      static_assert(NW_NS % 4 == 0, "back()'s 4s within zs");
       double zs[NW_NS], ws[NW_NS];
       for (int i = 0; i < NW_NS; i++) zs[i] = z[i];
       for (int i = NW_NS - 1; i >= 0; i--) {
-        const double* const Li = A + nw_ro(i);
         ws[i] = zs[i] * iL[i];
-        for (int k = 0; k < i; k++) zs[k] -= Li[k] * ws[i];
+        back(zs, i, ws[i]);
       }
       bool ok = true;
       for (int i = 0; i < NW_NS; i++)
@@ -1458,10 +1471,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int i = 0; i < NW_NS; i++) fws[i] = ws[i];
     }
     if (nf < N) return;
+    static_assert(N % 4 == 0, "back()'s 4s within z");
     for (int i = N - 1; i >= 0; i--) {  // (L' w = z, by L's rows)
-      const double* const Li = A + nw_ro(i);
       w[i] = z[i] * iL[i];
-      for (int k = 0; k < i; k++) z[k] -= Li[k] * w[i];
+      back(z, i, w[i]);
     }
     for (int i = 0; i < N; i++)
       if (!(fabs(w[i]) < 1e6)) return;
@@ -3495,11 +3508,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int i = 0; i < ns; i++) {
           const S128 x = c[i].k;
           if (m == K && !(x < sk[K - 1])) continue;
-          int a = 0, z = m;
-          while (a < z) {
-            const int h = (a + z) >> 1;
-            if (sk[h] > x) z = h;
-            else a = h + 1;
+          int a = 0;  // (the last not above it, each halving's step a move, then past it)
+          if (m) {
+            for (int nn = m; nn > 1;) {
+              const int h = nn >> 1;
+              a = sk[a + h] > x ? a : a + h, nn -= h;
+            }
+            a += !(sk[a] > x);
           }
           for (int q = m < K ? m : K - 1; q > a; q--) sk[q] = sk[q - 1];
           sk[a] = x;
@@ -7938,8 +7953,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const S64 rlo = sg > 0 ? lo - nwq : nwq - hi, rhi = sg > 0 ? hi - nwq : nwq - lo;
     bd.n = 0;
     auto put = [&](S64 ra, S64 rb, double wv) {
-      const S64 a2 = ra > rlo ? ra : rlo, b2 = rb < rhi ? rb : rhi;
-      if (a2 <= b2) bd.ra[bd.n] = a2, bd.rb[bd.n] = b2, bd.w[bd.n++] = wv;
+      const S64 a2 = ra > rlo ? ra : rlo, b2 = rb < rhi ? rb : rhi;  // (stored either way, kept by the count where not empty)
+      bd.ra[bd.n] = a2, bd.rb[bd.n] = b2, bd.w[bd.n] = wv, bd.n += a2 <= b2;
     };
     for (int i = k - 1; i >= 1; i--) put(i == k - 1 ? -BIG : c - e[i + 1] + 1, c - e[i], w[i]);
     put(k > 1 ? c - e[1] + 1 : -BIG, k > 1 ? c + e[1] - 1 : BIG, w[0]);
@@ -7960,6 +7975,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     S64 e[NW_BK + 2];
     double w[NW_BK + 2];
     int k = 0;  // (|v| from e[i] to e[i + 1] - 1 weighs w[i]; the last, to the end)
+    e[0] = 0;   // (add()'s first look back reads it, its count 0 leaving it)
     auto isq = [](double x) {  // (the least integer whose square is x or more)
       if (!(x > 0.0)) return (S64)0;
       S64 r = (S64)sqrt(x);
@@ -7977,7 +7993,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const S64 qh = isq(hi2);
     // (equal starts merged as made: the later piece wins)
     auto add = [&](S64 ev, double wv) {
-      if (k && e[k - 1] >= ev) k--;
+      const int j = k - (k > 0);  // (the step back by a move, not a branch)
+      k -= (k > 0) & (e[j] >= ev);
       e[k] = ev, w[k++] = wv;
     };
     if (!m) {
@@ -8213,14 +8230,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     // (the positive r's tail past x, x from 1/2: the piece holding x + 1/2 weighs it to its end; the
     // pieces in order, found by halving)
+    // (each halving's step a move, not a branch, as likely as not either way: the same pieces)
     auto tpw = [&](double x) {
       if (!bd) return tp(x);
       const S64 r = (S64)(x + 0.5);
-      int i = 0, k = nb_ - 1;  // (the last piece from r or below, else the first)
-      while (i < k) {
-        const int h = (i + k + 1) >> 1;
-        if (bd->ra[h] <= r) i = h;
-        else k = h - 1;
+      int i = 0;  // (the last piece from r or below, else the first)
+      for (int n = nb_; n > 1;) {
+        const int h = n >> 1;
+        i = bd->ra[i + h] <= r ? i + h : i, n -= h;
       }
       if (bd->rb[i] < r) return i + 1 < nb_ ? cp[i + 1] : 0.0;
       return bd->w[i] * (tp(x) - tq[i]) + (i + 1 < nb_ ? cp[i + 1] : 0.0);
@@ -8228,11 +8245,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     auto tnw = [&](double x) {
       if (!bd) return tn(x);
       const S64 r = -(S64)(x + 0.5);
-      int i = 0, k = nb_ - 1;  // (the first piece to r or above, else the last)
-      while (i < k) {
-        const int h = (i + k) >> 1;
-        if (bd->rb[h] >= r) k = h;
-        else i = h + 1;
+      int i = 0;  // (the first piece to r or above, else the last)
+      for (int n = nb_; n > 1;) {
+        const int h = n >> 1;
+        i = bd->rb[i + h - 1] < r ? i + h : i, n -= h;
       }
       if (bd->ra[i] > r) return i > 0 ? cn[i - 1] : 0.0;
       return bd->w[i] * (tn(x) - tm[i]) + (i > 0 ? cn[i - 1] : 0.0);

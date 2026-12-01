@@ -115,22 +115,27 @@ template <int f_DEC, class C> struct tc_fam {
   INLINE int fbit(int p, int b, int kind) {
     const bool lo = p <= 8, hi = p >= CM_PONE - 8;
     if(LIKELY(!lo && !hi)) {
-      const bool ul = p < CM_PONE / 2;  // (the unlikely value 0)
-      const int e = ul ? p : CM_PONE - p;
+      //  (by masks, not branches: which value is the unlikely one, the bin and whether the decision
+      //  went the unlikely way, each as likely as not to go either way; the halvings, rare, by branches)
+      const U32 um = 0u - (U32)(p < CM_PONE / 2);  // (all ones: the unlikely value 0)
+      const int e = (int)(((U32)p & um) | ((U32)(CM_PONE - p) & ~um));
       const int lb = 31 - __builtin_clz((unsigned)e);
-      const int k = lb > 10 ? 7 : lb - 3;  // (9-15: 0, 16-31: 1, ..., 1024-2048: 7)
-      const int f = k >= 7 ? 0 : ((e << 8) >> lb) - 256, k1 = k + (f > 0);  // (256ths toward the next bin)
+      const int k = lb - 3 < 7 ? lb - 3 : 7;  // (9-15: 0, 16-31: 1, ..., 1024-2048: 7)
+      const int f = (((e << 8) >> lb) - 256) & -(int)(k < 7), k1 = k + (f > 0);  // (256ths toward the next bin)
       u64 *const fe = fc_e[kind], *const fm = fc_m[kind];
-      const U64 a0 = (U64)(k >= 5 ? 16 : 2) << CO_PBITS, a1 = (U64)(k1 >= 5 ? 16 : 2) << CO_PBITS;
+      static const U64 fa[8] = {(U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,
+                                (U64)2 << CO_PBITS,  (U64)16 << CO_PBITS, (U64)16 << CO_PBITS, (U64)16 << CO_PBITS};  // (each bin's a)
+      const U64 a0 = fa[k], a1 = fa[k1];
       const U64 e18 = (U64)e << (CO_PBITS - CM_PBITS);
       const U64 r0 = ((fm[k] + a0) << 16) / (fe[k] + a0), r1 = ((fm[k1] + a1) << 16) / (fe[k1] + a1);
       U64 q = e18 * (((U64)(256 - f) * r0 + (U64)f * r1) >> 8) >> 16;
       q = q < 1 ? 1 : q > CO_ONE / 2 ? CO_ONE / 2 : q;
-      b = rc->code_bit(ul ? (U32)q : CO_ONE - (U32)q, b);
+      b = rc->code_bit(((U32)q & um) | ((CO_ONE - (U32)q) & ~um), b);
+      const U64 hm = (U64)0 - (U64)((U32)b ^ (um & 1));  // (all ones: it went the unlikely way)
       fe[k] += e18 * (U64)(256 - f) >> 8;
       fe[k1] += e18 * (U64)f >> 8;
-      if(b == (ul ? 0 : 1))
-        fm[k] += (U64)(256 - f) << (CO_PBITS - 8), fm[k1] += (U64)f << (CO_PBITS - 8);
+      fm[k] += ((U64)(256 - f) << (CO_PBITS - 8)) & hm;
+      fm[k1] += ((U64)f << (CO_PBITS - 8)) & hm;
       if(fe[k] + fm[k] >= (U64)16384 << CO_PBITS)
         fe[k] >>= 1, fm[k] >>= 1;
       if(fe[k1] + fm[k1] >= (U64)16384 << CO_PBITS)
@@ -287,8 +292,9 @@ template <int f_DEC, class C> struct tc_fam {
       u32 &e = rmap[k][C::hc[k] ? tc_hrow((u32)x.c[k], C::hc[k]) : (u32)x.c[k]];
       if(UNLIKELY(tc_touch))
         CM_TOUCH(&e);
-      if(!e)
-        e = ++rnext[k];
+      const u32 z = e == 0;  // (a new row, the next: by a count, not a branch)
+      rnext[k] += z;
+      e |= rnext[k] & (0u - z);
       cb[k] = (sz)(e - 1) * ND;
     }
     if(C::NMIX > 1 || C::NAPM)
