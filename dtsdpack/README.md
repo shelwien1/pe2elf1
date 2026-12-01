@@ -3635,14 +3635,24 @@ short samples up to 11 bytes bigger), abd's 57064 to 55029 in a pass. With their
 1.3%; every run smaller or the same but `96-24.dts`, 14 bytes bigger); without them the same. As
 fast: by the medians of 15 runs interleaved with format 198's build, twice (the host slow then),
 every sample of the check list over 300 KB/s both ways, the least the DTS:X sample without its WAV
-compressing, 300 to 312 and 322 to 330.
+compressing, 300 to 312 and 322 to 330. Format 200 tunes the decoded WAVs' smd, hid, sdd and vpd at
+-9 on those dumps (a pass each): their output there 135661 bytes to 132929 (sdd's 4.9% smaller,
+vpd's 1.7%, smd's and hid's 1.5%). With their WAVs, the 38 runs 469727 bytes to 467642 (0.44%:
+`padded.dts` 0.6%, FATE's short samples 0.5-1.9%, `dtswavsample16.wav` 0.5%; three bigger, FATE's
+`dts_es.dts`'s 24- and 16-bit decodes by 4 and 7 bytes and `open bitrate.dts`'s 24-bit one by 5);
+and without them, where smd and sdd code too, the 31 runs 1730 bytes smaller (FATE's short samples
+0.3-1.1%, `master_audio_7.1_24bit.dts` and `Master Audio 5.0 96khz.dts` 0.07%; `padded.dts` 238
+bytes bigger, `Master Audio 7.1.dts` 28, three others within 10). As fast: by the medians of 80 runs
+paired with format 199's build, the DTS:X sample's times 0.2-1.4% less, FATE's XCH sample without
+its WAV 0.7% decompressing; every sample of the check list over 300 KB/s both ways by the medians of
+15 runs interleaved, twice.
 `./mk.sh check 9 stream wav ...` (and `8`)
 confirms that the tuning build, the shipping build and the build without AVX2 write the same
 files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (199), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (200), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
