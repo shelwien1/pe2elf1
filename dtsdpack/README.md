@@ -3621,14 +3621,28 @@ WAV against its 24- and 16-bit decodes 0.40% and 0.19%; 16 bigger: `96-24.dts` a
 by 111 bytes each, 0.39%, their scale factors 66 and PMODE 27; `ES 6.1 16bit.dts` and its packing by
 81, 4.4%, its scale factors 36, ABITS 21 and PMODE 14; FATE's short samples by 3-38 bytes, 0.2-1.4%,
 in scale factors and indexes; FFmpeg's `f2.dts` and the 44.1 kHz encode by 8 and 3). Without their
-WAVs the 55 streams 0.006% smaller (above).
+WAVs the 55 streams 0.006% smaller (above). Format 199 tunes the decoded WAVs' scd and abd again at
+-9, scd's pl first (format 198's kinds and bands, which its thresholds, tuned when pl was 15 alone
+there, mostly merged: `dtswavsample16.wav`'s core 1.9% smaller), on dumps of twelve runs (the 16-bit
+decodes of `open bitrate.dts`, `ES 6.1 16bit.dts` and FATE's `dts_es.dts`, the 24-bit ones of those
+three, `padded.dts`, `96-24.dts`, Fire, `dtswavsample16.wav`, and FATE's XCH and
+`core_51_24_48_768_0` samples) and of FATE's five other short decoded samples with scale factors to
+code, the short ones ten times over and `96-24.dts`'s three times (110 in all): scd's output there
+59432 bytes to 58730 in a pass after two on the twelve alone (43342 to 38970 on those, but FATE's
+short samples up to 11 bytes bigger), abd's 57064 to 55029 in a pass. With their WAVs, the corpus's
+38 runs 477738 bytes to 469727 (1.7%: `dtswavsample16.wav` 7.9%, the 16-bit decodes of `ES 6.1
+16bit.dts` and `open bitrate.dts` 3.1% and 2.7%, `ES 6.1 16bit.dts`'s 24-bit one 2.4%, `padded.dts`
+1.3%; every run smaller or the same but `96-24.dts`, 14 bytes bigger); without them the same. As
+fast: by the medians of 15 runs interleaved with format 198's build, twice (the host slow then),
+every sample of the check list over 300 KB/s both ways, the least the DTS:X sample without its WAV
+compressing, 300 to 312 and 322 to 330.
 `./mk.sh check 9 stream wav ...` (and `8`)
 confirms that the tuning build, the shipping build and the build without AVX2 write the same
 files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (175), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (199), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
