@@ -184,7 +184,10 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      since format 161 a channel's the WAV doesn't bind, how far the subband's scale factors'
 //      running mean lies from the last one, rounded, -4..4 as 0-8),
 //      pl a lossless WAV's RMS's nearness to the boundary as the encoder's arithmetic errs, in
-//      doublings (model_smp.inc's scale_near_lev(): 0-14, 15 none; pn's, outside the VQ subbands)
+//      doublings (model_smp.inc's scale_near_lev(): 0-14, 15 none; pn's, outside the VQ subbands);
+//      since format 198, where the scale factor search's rule is taken and the search is unsure,
+//      its best taken 14, 13, 12 by its band of sureness (2-4, 1.25-2, under 1.25 times the
+//      next's error), the RMS rule's taken where the two differ 11, 10, 9, where they don't 8, 7, 6
 // smp: ab ABITS (1-26; 27 an LFE sample's), hw the code (1 Huffman, 2 plain, 3 block codes), pk whether the audio
 //      predicts the index, nr how near the rounding boundary its value lies, as log2 of its
 //      distance in steps (0-15: 2^-17 or nearer to 2^-2 or farther), nl the same in the channel's

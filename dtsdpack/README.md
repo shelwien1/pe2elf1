@@ -172,14 +172,14 @@ allocations in):
 
 | Stream | Core | dtsdpack | The core is |
 |---|---:|---:|---|
-| `96-24.dts` (DTS 96/24, 5.1, 20 s) | 1888194 | 28229 (1.50%) | the 96 kHz decode's 64-band analysis's lower half (99.79% of its indexes, 95.98% before X96's residuals were taken from its top subbands, below); its X96 extension, 12% of each frame, the upper half and the residuals (99.94%) |
+| `96-24.dts` (DTS 96/24, 5.1, 20 s) | 1888194 | 28168 (1.49%) | the 96 kHz decode's 64-band analysis's lower half (99.79% of its indexes, 95.98% before X96's residuals were taken from its top subbands, below); its X96 extension, 12% of each frame, the upper half and the residuals (99.94%) |
 | `Master Audio 5.0 96khz.dts` | 1768548 | 3464 (0.20%) | the 96 kHz WAV's 64-band analysis's lower half (99.82%) |
 | `Master Audio 7.1.dts` | 1945604 | 4102 (0.21%) | a downmix of its 7.1 |
 | `3-1.dts` (DTS-HD MA 3.1) | 2782596 | 3779 (0.14%) | its 3.1 |
-| `ES 6.1 16bit.dts` (DTS-ES, XCH) | 5233800 | 1929 (0.04%) | 6.1 by XCH, decoded (1.39% before the bit allocation search) |
-| FATE's `dts_es.dts` (DTS-ES, XCH) | 503000 | 1503 (0.30%) | the same (1.95%) |
-| `open bitrate.dts` (stereo, open rate) | 5242416 | 613 (0.01%) | decoded (99.99% of the indexes, 99.96% of the scale factors, 99.82% of the bit allocations, 99.99% of the HF VQ groups, 99.82% of the ADPCM predictors; 30.85% before the binding's fit stopped trusting silent subbands at fine steps, below, 2.19% before the scale factor search, and 0.85% before the bit allocation search) |
-| `padded.dts` (5.1, 1509 kbps, its frames padded to 2048 bytes, 72 s) | 13756416 | 133144 (0.97%) | decoded (99.15% of the indexes, 99.09% before format 151; 97.19% of the scale factors, 69.52% before format 149; the bit allocation search taken in 62.8% of the ABITS, right in 95.5%, before format 150 in 35.0%, right in 85.4%: below); its first 340 frames, 5% of them, under -66 dBFS and many of their steps under the 24-bit WAV's LSB, took 61% of its indexes' bytes before format 151 |
+| `ES 6.1 16bit.dts` (DTS-ES, XCH) | 5233800 | 1927 (0.04%) | 6.1 by XCH, decoded (1.39% before the bit allocation search) |
+| FATE's `dts_es.dts` (DTS-ES, XCH) | 503000 | 1491 (0.30%) | the same (1.95%) |
+| `open bitrate.dts` (stereo, open rate) | 5242416 | 609 (0.01%) | decoded (99.99% of the indexes, 99.99% of the scale factors, 99.82% of the bit allocations, 99.99% of the HF VQ groups, 99.82% of the ADPCM predictors; 30.85% before the binding's fit stopped trusting silent subbands at fine steps, below, 2.19% before the scale factor search, and 0.85% before the bit allocation search) |
+| `padded.dts` (5.1, 1509 kbps, its frames padded to 2048 bytes, 72 s) | 13756416 | 128443 (0.93%) | decoded (99.15% of the indexes, 99.09% before format 151; 98.16% of the scale factors, 97.19% before format 198, 69.52% before format 149; the bit allocation search taken in 62.8% of the ABITS, right in 95.5%, before format 150 in 35.0%, right in 85.4%: below); its first 340 frames, 5% of them, under -66 dBFS and many of their steps under the 24-bit WAV's LSB, took 61% of its indexes' bytes before format 151 |
 
 A DTS:X stream, `Nigel_Stanford_Cymatics_DTS-X.dts` (5:27; a 5.1 core at 1509 kbps beside DTS-HD
 MA's XLL, whose 7.1 bed FFmpeg decodes, and the DTS:X objects' data, which
@@ -2135,6 +2135,33 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   decompressing, the rest the same or faster within the host's noise: every sample of the check list
   over 300 both ways, the least the DTS:X sample with its WAV compressing (331) and without it
   decompressing (334).
+  Since format 198, where the scale factor search's rule is taken (a decoded WAV's) and the search
+  is unsure of a scale factor (its best's error not 4 times under the next's), its best is kept with
+  the band of that ratio (2 to 4, 1.25 to 2, under 1.25), and taken where it has been the core's
+  more often than the RMS rule's, by 4, in that band (counted where the two differ, halved past
+  128), the nearness then the least; the kind and band a context of the scale factor's family (pl,
+  15 alone where the search's rule is taken before): 14 less the band where the best is taken, 11
+  less it where the RMS rule's is and they differ, 8 less it where they're the same. The 16-bit
+  decodes gain most, the steps of their quiet subbands near their rounding: `open bitrate.dts`'s
+  core 60987 bytes to 36205 (its scale factors 38932 bytes to 14150, the audio's 86.28% of the time
+  to 95.15%), `ES 6.1 16bit.dts`'s 24677 to 21171 (96.74% to 97.99%), FATE's `dts_es.dts`'s 9256 to
+  7545 (81.77% to 90.18%); and `padded.dts`'s 132761 to 128443 (97.19% to 98.16%), Fire's 7431 to
+  6709, `dtswavsample16.wav`'s 37210 to 35872: the corpus's 38 runs with their WAVs 518649 bytes to
+  477738 (7.9%), none more than 5 bytes bigger (the DTS:X sample's 2400 to 2405, FATE's X96
+  sample's 2617 to 2620), those without the same. Against it: the best taken wherever 2 times
+  nearer, 4.6% smaller (`padded.dts`'s 0.6% bigger), 1.25 times, 3.4% (3.3% bigger); the switch
+  without the contexts, 6.2%; the surest band's bests counted toward the search's rule too, 150
+  bytes smaller (FATE's `x96_xch_61_24_96_3840` sample's core 1926 bytes to 1799), but the rule then
+  held for the DTS:X sample, 7% more instructions; every band's, 5.8% bigger than before.
+  And the same output decompressing sooner: each of fbit()'s bins' corrections ((m + a) 2^16 /
+  (e + a), the cap's (2 f + 1) 2^18 / (2 n + 2)) made as the bin changes, not as the next decision
+  asks, so that its division is off the path from the decision's probability through the coder to
+  the bit, which the next decision's contexts wait for (compressing nothing waits so: as before).
+  By the medians of 80 runs paired with the last build's, the DTS:X sample without its WAV 1.4% less
+  time decompressing, with it 2.2% compressing; by the medians of 15 runs interleaved with it,
+  twice (the host slow again), the rest within its noise: every sample of the check list over 300
+  both ways, the least the DTS:X sample without its WAV, 313 KB/s to 322 and 323 to 319 compressing,
+  313 to 320 and 331 to 343 decompressing.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first

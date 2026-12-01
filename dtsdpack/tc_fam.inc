@@ -96,6 +96,11 @@ template <int f_DEC, class C> struct tc_fam {
   //  stream's are (3 MB of `s.2.dts`'s first 418 thousand of the families' 614 thousand, 9 of them
   //  the other way)
   u32 cap_n[4], cap_f[4];
+  //  (decoding, each bin's q, less 2^17, which a bin's 0 counts make: made as the bin changes, not as
+  //  the next decision asks, so that its division is off the path from the decision's probability
+  //  through the coder to the bit, which the next decision's contexts wait for; the same of fc_r,
+  //  each bin's (m + a) 2^16 / (e + a) less 2^16. Coding, nothing waits so: each as it is asked)
+  S32 cap_q[4];
   //  And past the cap (format 105; to 255 of 4096 until format 108): the unlikely value's
   //  probability e times how often the family's such decisions went that way against how often
   //  they were expected to, (made + a) / (expected + a), by e's log2 (in halves until format 107,
@@ -112,6 +117,7 @@ template <int f_DEC, class C> struct tc_fam {
   //  kind too, the same)
   enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_K };
   u64 fc_e[FC_K][8], fc_m[FC_K][8];
+  S64 fc_r[FC_K][8];
   INLINE int fbit(int p, int b, int kind) {
     const bool lo = p <= 8, hi = p >= CM_PONE - 8;
     if(LIKELY(!lo && !hi)) {
@@ -123,11 +129,13 @@ template <int f_DEC, class C> struct tc_fam {
       const int k = lb - 3 < 7 ? lb - 3 : 7;  // (9-15: 0, 16-31: 1, ..., 1024-2048: 7)
       const int f = (((e << 8) >> lb) - 256) & -(int)(k < 7), k1 = k + (f > 0);  // (256ths toward the next bin)
       u64 *const fe = fc_e[kind], *const fm = fc_m[kind];
+      S64 *const fr = fc_r[kind];
       static const U64 fa[8] = {(U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,
                                 (U64)2 << CO_PBITS,  (U64)16 << CO_PBITS, (U64)16 << CO_PBITS, (U64)16 << CO_PBITS};  // (each bin's a)
       const U64 a0 = fa[k], a1 = fa[k1];
       const U64 e18 = (U64)e << (CO_PBITS - CM_PBITS);
-      const U64 r0 = ((fm[k] + a0) << 16) / (fe[k] + a0), r1 = ((fm[k1] + a1) << 16) / (fe[k1] + a1);
+      const U64 r0 = ENC ? ((fm[k] + a0) << 16) / (fe[k] + a0) : (U64)(fr[k] + 65536),
+                r1 = ENC ? ((fm[k1] + a1) << 16) / (fe[k1] + a1) : (U64)(fr[k1] + 65536);
       U64 q = e18 * (((U64)(256 - f) * r0 + (U64)f * r1) >> 8) >> 16;
       q = q < 1 ? 1 : q > CO_ONE / 2 ? CO_ONE / 2 : q;
       b = rc->code_bit(((U32)q & um) | ((CO_ONE - (U32)q) & ~um), b);
@@ -140,17 +148,23 @@ template <int f_DEC, class C> struct tc_fam {
         fe[k] >>= 1, fm[k] >>= 1;
       if(fe[k1] + fm[k1] >= (U64)16384 << CO_PBITS)
         fe[k1] >>= 1, fm[k1] >>= 1;
+      if(!ENC) {
+        fr[k] = (S64)(((fm[k] + a0) << 16) / (fe[k] + a0)) - 65536;
+        fr[k1] = (S64)(((fm[k1] + a1) << 16) / (fe[k1] + a1)) - 65536;
+      }
       return b;
     }
     const int e = lo ? p : CM_PONE - p, k = e <= 2 ? e - 1 : e <= 4 ? 2 : 3;
     const U32 nom = (U32)e << (CO_PBITS - CM_PBITS);
-    U32 q = (U32)(((U64)(2 * cap_f[k] + 1) << CO_PBITS) / (2 * (U64)cap_n[k] + 2));
+    U32 q = ENC ? (U32)(((U64)(2 * cap_f[k] + 1) << CO_PBITS) / (2 * (U64)cap_n[k] + 2)) : (U32)(cap_q[k] + (1 << (CO_PBITS - 1)));
     q = q < 1 ? 1 : q > nom ? nom : q;
     b = rc->code_bit(lo ? q : CO_ONE - q, b);
     cap_n[k]++;
     cap_f[k] += lo ? b == 0 : b == 1;
     if(cap_n[k] >= 1u << 16)
       cap_n[k] >>= 1, cap_f[k] >>= 1;
+    if(!ENC)
+      cap_q[k] = (S32)(((U64)(2 * cap_f[k] + 1) << CO_PBITS) / (2 * (U64)cap_n[k] + 2)) - (1 << (CO_PBITS - 1));
     return b;
   }
   //  (Init(), then wire() to its tables as the model starts; on zeroed

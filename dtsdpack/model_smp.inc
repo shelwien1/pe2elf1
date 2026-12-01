@@ -482,6 +482,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // how often a scale factor the search was tried on lay below its window (3 under the RMS rule's), of
   // how many (low_on())
   U32 sfl[2];
+  // (since format 198) where the search was unsure of a scale factor (its best not 4 times nearer than
+  // the next), by the band of that ratio (2 to 4, 1.25 to 2, under 1.25): where its best and the RMS
+  // rule's differ, how often the rule's was the core's and the best (halved past SSU_LIM); the best
+  // taken where it has been the core's more often, by SSU_M
+  U32 ssu[3][2];
+  static constexpr U32 SSU_M = 4, SSU_LIM = 128;
+  bool ssu_take(int u) const { return ssu[u][1] > ssu[u][0] + SSU_M; }
   // the same of the bit allocation search's ABITS (abits_search()) and the first guess's without
   // it, where it was tried; its tries; the ABITS (-s: those it said, those it said right)
   U32 abr[2], ab_n;
@@ -4642,8 +4649,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // didn't find where the shape search's was another: its scale factors there the core's 35% of
   // the time, the last one's scale 8 or more entries above the search's in 98% of the far misses;
   // its core 7.5% smaller)
+  // (since format 198, where it is unsure outside the VQ subbands, its best into *pu and the band of the
+  // ratio into *ub, 0 for 2 to 4, 1 for 1.25 to 2, 2 under 1.25: code_scale()'s switch, ssu)
   int scale_search(const CoreRec& r, const CoreSub& s, int ch, int b, int hfb, const S64* v, int n, int p, int* conf,
-                   int pa = -1) {
+                   int pa = -1, int* pu = nullptr, int* ub = nullptr) {
     const U32* tab = r.shuff[ch] == 6 ? SF7 : SF6;
     const int nt = sf_entries(r.shuff[ch]), a = s.abits[ch][b];
     S64 lo = 0, hi = 0;
@@ -4716,7 +4725,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (best < 0 || e2 < 0) return -1;
     const S128 eps = (S128)n << (2 * AQ_F - 6);  // (an eighth of a unit a value)
     const S128 ratio = (e2 + eps) / (e1 + eps);
-    if (ratio < 4) return hfb ? (*conf = -1, best) : -1;  // (the RMS's is rarely a decoded VQ subband's)
+    if (ratio < 4) {
+      if (hfb) return *conf = -1, best;  // (the RMS's is rarely a decoded VQ subband's)
+      if (pu) *pu = best, *ub = ratio >= 2 ? 0 : (e2 + eps) * 4 >= (e1 + eps) * 5 ? 1 : 2;
+      return -1;
+    }
     *conf = imin(bitlen128((U128)ratio) - 3, SB_N - 1);
     return best;
   }
@@ -5867,7 +5880,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const int hfb = b >= r.nvqsub[ch], tm = hfb || early ? 0 : s.tmode[ch][b];
     const int max = r.shuff[ch] == 6 ? 128 : 64;
     M_scl_v D;
-    int p = -1, pc = -1, ps = -1, near = SB_N - 1, conf = 0, tried = 0, nlev = -1;
+    int p = -1, pc = -1, ps = -1, near = SB_N - 1, conf = 0, tried = 0, nlev = -1, pu = -1, ub = 0, uk = 0, up = -1;
     const int sg = b == NSUB - 1 ? 0 : hfb ? 1 : 2;  // (the posterior's: sf_post(), its class)
     int spc[2 * SP_W + 1], spk = 0;
     double spp[2 * SP_W + 1];
@@ -5956,7 +5969,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         }
         pc = scale_ceil(v_, n, r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]));
         if (search_on() && !pm_lossless())
-          ps = scale_search(r, s, ch, b, hfb, v_, n, p, &conf, hfb && hist.scale[ch][b] ? hist.scale[ch][b] - 1 : -1),
+          ps = scale_search(r, s, ch, b, hfb, v_, n, p, &conf, hfb && hist.scale[ch][b] ? hist.scale[ch][b] - 1 : -1, &pu, &ub),
           tried = 1;
       }
     }
@@ -5971,6 +5984,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         // 153; before, with the least sure of the rest, right 98.8% of the time where it was 35%:
         // `dtswavsample16.wav`'s core 3.2% smaller)
         if (ps >= 0) near = hfb ? imin(conf + 1, SB_N - 1) : imax(conf, 0);
+        // (since format 198 where it was unsure: its best where the switch says (ssu), the nearness
+        // the least; and the kind and band, uk, a context: the best taken, 14 - band; the rule's taken
+        // where they differ, 11 - band; where they're the same, 8 - band; ssu's counts too, of those
+        // that differ. Against the rule's always (format 197): with their WAVs the corpus's 38 runs
+        // 7.9% smaller, the 16-bit decodes' 14-41%. The best always where 2 times nearer, 4.6%
+        // smaller, 1.25 times, 3.4%, `padded.dts` 0.6% and 3.3% bigger)
+        else if (pu >= 0) {
+          if (pu != pb && ssu_take(ub)) p = pu, near = 0, uk = 14 - ub;
+          else uk = pu != pb ? 11 - ub : 8 - ub;
+          up = p;
+        }
       } else {
         p = pb;
       }
@@ -6062,7 +6086,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     D.pm = s.pmode[ch][b];
     D.pk = p >= 0;
     D.pn = nlev >= 0 && p == pr && !hfb ? imin(nlev, SB_N - 1) : near;
-    D.pl = nlev >= 0 && p == pr ? imin(nlev, 14) : 15;
+    D.pl = uk && p == up ? uk : nlev >= 0 && p == pr ? imin(nlev, 14) : 15;  // (where the guess is still that one)
     D.lp = A && P ? dvar(A - P) : 9;
     D.hm = hm[ch];
     D.bd = b;
@@ -6196,10 +6220,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (pr >= 0) {
       sfr[0] += v == pr, sfr[1] += v == pc;
       if (tried) {
+        // (the unsure bests not counted: those of band 0 too, FATE's x96_xch sample's core 6.6%
+        // smaller, but the rule then held for the DTS:X sample, 7% more instructions; every band's,
+        // the 38 runs with their WAVs 5.8% bigger)
         if (ps >= 0 && ps != pr) sfq[0][0] += v == pr, sfq[0][1] += v == ps;
         if (ps >= 0 && ps != pc) sfq[1][0] += v == pc, sfq[1][1] += v == ps;
         for (int k = 0; k < 2; k++)
           if (sfq[k][0] + sfq[k][1] >= 1u << 16) sfq[k][0] >>= 1, sfq[k][1] >>= 1;
+        if (pu >= 0 && pu != pb) {
+          U32* const u = ssu[ub];
+          u[0] += v == pb, u[1] += v == pu;
+          if (u[0] + u[1] >= SSU_LIM) u[0] >>= 1, u[1] >>= 1;
+        }
         ss_n += ss_n < 2048;
         sfl[0] += v < pr - 3;
         if (++sfl[1] >= 1u << 16) sfl[0] >>= 1, sfl[1] >>= 1;
