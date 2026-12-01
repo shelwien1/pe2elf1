@@ -2162,6 +2162,18 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   twice (the host slow again), the rest within its noise: every sample of the check list over 300
   both ways, the least the DTS:X sample without its WAV, 313 KB/s to 322 and 323 to 319 compressing,
   313 to 320 and 331 to 343 decompressing.
+  Since format 201 a VQ subband's scale factor where the search is unsure (its best taken all the
+  same since format 153, the nearness the least) has the band of its sureness a context too, the
+  same pl: 5 for 2 to 4, 4 for 1.25 to 2, and under 1.25, 3 where the second nearest lies above the
+  best, 2 below (in `open bitrate.dts`'s 16-bit decode its scale factors missed 0.05% of the time in
+  the first band, 4.2% in the second and 56% in the third, two thirds of those toward the second);
+  scd's pl thresholds tuned again for them, on new dumps as format 199's. With their WAVs, the 38
+  runs 467642 bytes to 466197 (0.31%: the 16-bit decodes of `ES 6.1 16bit.dts`, `open bitrate.dts`
+  and FATE's `dts_es.dts` 2.9%, 1.9% and 0.5%, `dtswavsample16.wav` 0.4%; FATE's `dts_es.dts`'s
+  24-bit decode a byte bigger); without them the same. As fast as format 200 (by 80 runs paired):
+  by the medians of 15 runs interleaved with it, twice (the host slow then: format 200's build the
+  DTS:X sample without its WAV 309 KB/s and 305 compressing, 326 and 307 decompressing), every
+  sample of the check list over 300 both ways, that one the least, 325 and 304, 329 and 307.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -3652,7 +3664,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (200), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (201), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

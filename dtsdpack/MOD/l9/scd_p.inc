@@ -24,7 +24,7 @@ void D9_scd_make( const M_scd_v & D, tcx & X ) {
   b = b*2 + (((pk)>0+(1-1)));
   b = b*5 + D9_scd_b_pn[__min(7,__max(0,(pn)-(1-1)))];
   b = b*5 + D9_scd_b_dp[__min(7,__max(0,(dp)-(1-1)))];
-  b = b*8 + D9_scd_b_pl[__min(15,__max(0,(pl)-(1-1)))];
+  b = b*11 + D9_scd_b_pl[__min(15,__max(0,(pl)-(1-1)))];
 
   c = 0;
   c = c*3 + (((kd)>0+(1-1))+((kd)>2+(1-1)));
@@ -78,7 +78,7 @@ void D9_scd_make( const M_scd_v & D, tcx & X ) {
   f = 0;
   f = f*3 + (((kd)>1+(1-1))+((kd)>2+(1-1)));
   f = f*2 + (((pk)>0+(1-1)));
-  f = f*8 + D9_scd_f_pl[__min(15,__max(0,(pl)-(1-1)))];
+  f = f*11 + D9_scd_f_pl[__min(15,__max(0,(pl)-(1-1)))];
 
   m = 0;
   m = m*3 + (((kd)>0+(1-1))+((kd)>1+(1-1)));
@@ -87,7 +87,7 @@ void D9_scd_make( const M_scd_v & D, tcx & X ) {
 
   w = 0;
   w = w*4 + D9_scd_w_pn[__min(7,__max(0,(pn)-(1-1)))];
-  w = w*7 + D9_scd_w_pl[__min(15,__max(0,(pl)-(1-1)))];
+  w = w*9 + D9_scd_w_pl[__min(15,__max(0,(pl)-(1-1)))];
 
   t = 0;
   t = t*4 + D9_scd_t_kd[__min(3,__max(0,(kd)-(1-1)))];

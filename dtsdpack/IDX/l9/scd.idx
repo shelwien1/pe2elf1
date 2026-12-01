@@ -20,7 +20,7 @@ Index b
  b_pk: pk, 1!1
  b_pn: pn, 1!0110011
  b_dp: dp, 1!1010011
- b_pl: pl, 1!000000111101101
+ b_pl: pl, 1!001011111101101
 
 Index c
  c_kd: kd, 1!101
@@ -78,7 +78,7 @@ Index s
 Index f
  f_kd: kd, 1!011
  f_pk: pk, 1!1
- f_pl: pl, 1!000000101011111
+ f_pl: pl, 1!001110101011111
 
 Index m
  m_kd: kd, 1!110
@@ -87,7 +87,7 @@ Index m
 
 Index w
  w_pn: pn, 1!1000011
- w_pl: pl, 1!000000011101101
+ w_pl: pl, 1!001100011101101
 
 Index t
  t_kd: kd, 1!111

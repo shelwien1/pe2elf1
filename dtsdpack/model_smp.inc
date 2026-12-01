@@ -4704,7 +4704,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
     }
     S128 e1 = -1, e2 = -1;
-    int best = -1;
+    int best = -1, sec = -1;  // (sec: the second's)
     auto cand = [&](int i) {
       S128 e;
       if (hfb) {
@@ -4714,8 +4714,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         if (ss <= 0) return;
         e = quant_err(v, n, ss, lo, hi, e2);
       }
-      if (best < 0 || e < e1) e2 = e1, e1 = e, best = i;
-      else if (e2 < 0 || e < e2) e2 = e;
+      if (best < 0 || e < e1) e2 = e1, e1 = e, sec = best, best = i;
+      else if (e2 < 0 || e < e2) e2 = e, sec = i;
     };
     const int top = imin(p + (hfb ? 12 : 5), nt - 1);
     for (int i = imax(p - (hfb || !low_on() ? 3 : 16), 0); i <= top; i++) cand(i);
@@ -4726,8 +4726,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const S128 eps = (S128)n << (2 * AQ_F - 6);  // (an eighth of a unit a value)
     const S128 ratio = (e2 + eps) / (e1 + eps);
     if (ratio < 4) {
-      if (hfb) return *conf = -1, best;  // (the RMS's is rarely a decoded VQ subband's)
-      if (pu) *pu = best, *ub = ratio >= 2 ? 0 : (e2 + eps) * 4 >= (e1 + eps) * 5 ? 1 : 2;
+      const int u = ratio >= 2 ? 0 : (e2 + eps) * 4 >= (e1 + eps) * 5 ? 1 : 2;
+      if (hfb) {  // (the RMS's is rarely a decoded VQ subband's; since format 201 its band, and the second's side)
+        if (ub) *ub = u, *pu = sec;
+        return *conf = -1, best;
+      }
+      if (pu) *pu = best, *ub = u;
       return -1;
     }
     *conf = imin(bitlen128((U128)ratio) - 3, SB_N - 1);
@@ -5880,7 +5884,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const int hfb = b >= r.nvqsub[ch], tm = hfb || early ? 0 : s.tmode[ch][b];
     const int max = r.shuff[ch] == 6 ? 128 : 64;
     M_scl_v D;
-    int p = -1, pc = -1, ps = -1, near = SB_N - 1, conf = 0, tried = 0, nlev = -1, pu = -1, ub = 0, uk = 0, up = -1;
+    int p = -1, pc = -1, ps = -1, near = SB_N - 1, conf = 0, tried = 0, nlev = -1, pu = -1, ub = 0, uk = 0, up = -1, sec = -1;
     const int sg = b == NSUB - 1 ? 0 : hfb ? 1 : 2;  // (the posterior's: sf_post(), its class)
     int spc[2 * SP_W + 1], spk = 0;
     double spp[2 * SP_W + 1];
@@ -5971,6 +5975,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         if (search_on() && !pm_lossless())
           ps = scale_search(r, s, ch, b, hfb, v_, n, p, &conf, hfb && hist.scale[ch][b] ? hist.scale[ch][b] - 1 : -1, &pu, &ub),
           tried = 1;
+        if (hfb) sec = pu, pu = -1;  // (a VQ subband's: the second nearest)
       }
     }
     // (the better of the two RMS rules, and the search where it is better still: where it isn't
@@ -5983,7 +5988,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         // (a VQ subband's sureness one up, its unsure result (-1) the bottom alone: since format
         // 153; before, with the least sure of the rest, right 98.8% of the time where it was 35%:
         // `dtswavsample16.wav`'s core 3.2% smaller)
-        if (ps >= 0) near = hfb ? imin(conf + 1, SB_N - 1) : imax(conf, 0);
+        // (since format 201 a VQ subband's unsure one's band a context too, uk: 5 for 2 to 4, 4 for 1.25
+        // to 2, and under, 3 where the second nearest lies above, 2 below)
+        if (ps >= 0) {
+          near = hfb ? imin(conf + 1, SB_N - 1) : imax(conf, 0);
+          if (hfb && conf < 0) uk = ub == 0 ? 5 : ub == 1 ? 4 : sec > ps ? 3 : 2, up = ps;
+        }
         // (since format 198 where it was unsure: its best where the switch says (ssu), the nearness
         // the least; and the kind and band, uk, a context: the best taken, 14 - band; the rule's taken
         // where they differ, 11 - band; where they're the same, 8 - band; ssu's counts too, of those
