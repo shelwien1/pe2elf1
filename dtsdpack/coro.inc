@@ -8,7 +8,7 @@
 enum { DP_MAGIC = 8, DP_AT_VERSION = DP_MAGIC, DP_AT_LEVEL, DP_AT_BIND };  // the header's fixed part
 enum { DP_BIND_MAX = 3 + 10 + 4 + 2 + 10 + 4 + 5 + 3 + 26 * NCH };       // (and the binding's bytes at most)
 static const U8 magic[DP_MAGIC] = {'d', 't', 's', 'd', 'p', 'a', 'c', 'k'};
-constexpr int DP_VERSION = 201;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
+constexpr int DP_VERSION = 202;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
                                // extension as records; 4: a WAV at twice the core's rate, X96 and XXCH; 5: the
                                // scale factor search; 6: the bit allocation search; 7: the bits after the
                                // subframes as the bytes they end in, the energy's quarter of its bucket, the
@@ -393,7 +393,9 @@ constexpr int DP_VERSION = 201;  // the format's (2: a core channel's binding a 
                                // more often than the RMS rule's, by the band of its sureness, the
                                // band and which was taken a context; 199: level -9's scd and abd
                                // families retuned; 200: its smd, hid, sdd and vpd; 201: a VQ
-                               // subband's unsure scale factor search's band and second a context)
+                               // subband's unsure scale factor search's band and second a context;
+                               // 202: the bit allocation search's ABITS the first guess too where
+                               // it has been right more often at its sureness)
 
 static void put_le(U8* p, U64 v, int n) {
   for (int i = 0; i < n; i++) p[i] = (U8)(v >> (8 * i));

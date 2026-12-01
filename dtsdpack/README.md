@@ -2174,6 +2174,23 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   by the medians of 15 runs interleaved with it, twice (the host slow then: format 200's build the
   DTS:X sample without its WAV 309 KB/s and 305 compressing, 326 and 307 decompressing), every
   sample of the check list over 300 both ways, that one the least, 325 and 304, 329 and 307.
+  Since format 202 the bit allocation search's ABITS are the first guess not only where its rule
+  holds (right clearly more often than the first guess without it, over all its tries) but also
+  where, at its sureness (gc, to 7), it has been right more often than that guess (the staircase's,
+  else the ABITS seen at the energy), by 8 and a 32nd (counted where it ran, halved past 4096):
+  in `open bitrate.dts`'s 16-bit decode, whose rule wasn't taken, it was right 77% of the time at
+  sureness 0 and 99.9% from 1 on, the staircase where it was taken in their place 93-96%. There
+  the search's guess is now taken for 46% of the ABITS (18% before), right in 97.8% of them, its
+  ABITS 9104 bytes to 5978; `padded.dts`'s 29295 to 22513 (the search's 77% of them from 63%).
+  With their WAVs, the 38 runs 466197 bytes to 448753 (3.7%: `open bitrate.dts`'s 16-bit decode
+  9.0%, `padded.dts` 5.4%, `ES 6.1 16bit.dts`'s 16-bit decode 3.8%; FATE's X96 sample a byte
+  bigger); without them the same. Against it: the search's also not taken where at its sureness it
+  has been right clearly less often, though its rule holds, 0.2% smaller in all (`96-24.dts` 1.8%
+  bigger, Fire 4.3%); by 4 and a 32nd, 179 bytes smaller but three of FATE's samples up to 2 bytes
+  bigger; halved past 1024, 1.0% bigger than past 4096. As fast: by the medians of 15 runs
+  interleaved with format 201's build, twice, every sample of the check list over 300 KB/s both
+  ways, the least the DTS:X sample without its WAV, 324 and 341 compressing, 330 and 332
+  decompressing.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -3664,7 +3681,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (201), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (202), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

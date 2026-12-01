@@ -467,7 +467,7 @@ struct Model : ModelX96<f_DEC, LV> {
         int fs = 0;  // (whether the first guess is the staircase's)
         const int qk = srch && G && sg >= 0 && (G - 1 - sg >= 2 || sg - (G - 1) >= 2) ? imin(gc, 3) : -1;
         const bool ovr = srch && G && B::ab_rule() && qk >= 0 && B::abq_stair(qk);
-        if (srch && G && B::ab_rule() && !ovr) {
+        if (srch && G && B::abg_take(gc) && !ovr) {
           Sn = G, sc = 1 + 2 * imin(gc, 6) + (G == og);
           B::n_abs++;
         } else if (sg >= 0)
@@ -659,6 +659,14 @@ struct Model : ModelX96<f_DEC, LV> {
         if (s2 && v != G - 1 && la - 1 != sg) {
           B::ab2[0] += v == sg, B::ab2[1] += la && v == la - 1;
           if (B::ab2[0] + B::ab2[1] >= 1u << 12) B::ab2[0] >>= 1, B::ab2[1] >>= 1;
+        }
+        if (srch && G) {  // (since format 202 by its sureness: abg)
+          const int f0 = sg >= 0 ? sg : og ? og - 1 : -1;
+          if (f0 >= 0) {
+            U32* const c = B::abg[gc < 7 ? gc : 7];
+            c[0] += v == f0, c[1] += v == G - 1;
+            if (c[0] + c[1] >= B::ABG_LIM) c[0] >>= 1, c[1] >>= 1;
+          }
         }
         if (srch) {
           const int ro = og && v == og - 1, rs = G ? v == G - 1 : ro;

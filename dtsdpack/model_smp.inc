@@ -492,6 +492,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // the same of the bit allocation search's ABITS (abits_search()) and the first guess's without
   // it, where it was tried; its tries; the ABITS (-s: those it said, those it said right)
   U32 abr[2], ab_n;
+  // (since format 202) by the search's sureness (gc, to 7): how often the first guess without it (the
+  // staircase's, else the ABITS seen) and its own were the ABITS, halved past ABG_LIM; the search's
+  // its first guess where the rule holds, as before, or where it has been the ABITS more often in that
+  // band by ABG_M and a 32nd (FFmpeg's 16-bit decode of `open bitrate.dts`: its search right 77% of
+  // the time at sureness 0, 99.9% from 1 on, where the rule, by all, wasn't taken)
+  U32 abg[8][2];
+  static constexpr U32 ABG_M = 8, ABG_LIM = 4096;
+  bool abg_take(int g) const {
+    const U32* const c = abg[g < 7 ? g : 7];
+    return ab_rule() || c[1] > c[0] + ABG_M + c[0] / 32;
+  }
   // (PMODE's searches whose ABITS's step lay 8 of the WAV's LSBs or more above, the subband not
   // predicted: those that found its values on a lattice (fit 0), and all, halved at 256; and
   // PMODE's chances to search: pm_lossless())
