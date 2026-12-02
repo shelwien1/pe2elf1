@@ -4333,12 +4333,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // values' energy: a decoded WAV's values are the vector's, whatever the encoder's search; a
   // lossless WAV's aren't, and where the encoder's order misses, the group is near its first. A
   // group's nearest entry counts at 16 times the nearest of all at most. They are found in the
-  // first 2048 vectors, while that has been so in 1 of 8, and in 1 vector in 64.)
+  // first 2048 vectors, while that has been so in 1 of 8, and in 1 vector in 64. Since format 205,
+  // where the scale factor search's rule is taken (a decoded WAV), every time, and the groups go
+  // by them wherever the nearest of all lies nearer than 0: the decoder rounds the vector's values,
+  // so at the small scale factors the nearest isn't within 1/64 though it is the vector (the coded
+  // one the nearest, or tied with it, in each of `padded.dts`'s 33585), and its quiet start had
+  // left the search out from the 2049th vector on, ranking by the scores through its louder rest)
   S64 code_hfvq(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v) {
     const int si = s.scale[ch][b][0];
     const S64 sc = r.shuff[ch] == 6 ? SF7[si] : SF6[si & 63];
     const S64* x = X[ch][b];
-    const int tried = hf_min_on() && !pm_lossless();
+    const int tried = (hf_min_on() || ss_rule()) && !pm_lossless();
     // (a lossless WAV's, where the RMS rule's region of the encoder's scale factor (code_scale()'s
     // rule: the top subband's with the leak's noise in it) doesn't hold the values' RMS: the
     // encoder's values were louder or quieter than these, so the groups and the vectors go by these
@@ -4462,7 +4467,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       for (int g = 0; g < 32; g++) near = md[g] < near ? md[g] : near;
       const S128 cap = 16 * near + 1;
       for (int g = 0; g < 32; g++) md[g] = md[g] < cap ? md[g] : cap;
-      mn = near * 64 < en;
+      mn = ss_rule() ? near < en : near * 64 < en;
     }
     for (int g = 0; g < 32; g++) cand[g].k = mn ? md[g] : gm[g], cand[g].i = g;
     const int lk = cpl_leak(r, ch, b, 26, 15), gn = lk >= 0 ? lk : imin(si >> 3, 15);

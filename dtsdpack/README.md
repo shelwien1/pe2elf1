@@ -2619,6 +2619,24 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   nearest of all lies within 1/64 of the values' energy, the groups go by their nearest entries
   instead (each at 16 times the nearest of all at most): 99.98% of `open bitrate.dts`'s groups
   first, where the centroids' order makes 94%. A lossless WAV's subbands keep the scores' order.
+  Since format 205, where the scale factor search's rule is taken, the nearest entries are found
+  for every vector, and the groups go by them wherever the nearest of all lies nearer than 0: the
+  decoder rounds the vector's values, so at the small scale factors the nearest lies within 1/64 of
+  the values' energy only now and then, though it is the vector (the coded one the nearest of all,
+  or tied with it, in each of `padded.dts`'s 33585 vectors); and since format 7 the search had run
+  past the first 2048 vectors only where it had been near in an eighth of them, else in every 64th:
+  `padded.dts`'s quiet start, near in fewer, left its louder rest to the scores' order. Its groups first 71.6% of the time to 78.7%, `dtswavsample16.wav`'s
+  98.3% to 99.97%; with their WAVs, the 38 runs 388757 bytes to 376190 (3.2%: `dtswavsample16.wav`
+  16.1%, the 16-bit decodes of `ES 6.1 16bit.dts`, `open bitrate.dts` and FATE's `dts_es.dts` 8.2%,
+  7.4% and 3.5%, FATE's `dts_es.dts`'s 24-bit one 4.4%, `padded.dts` 1.6%; FATE's XBR XCH sample,
+  the DTS:X sample and `ES 6.1 16bit.dts`'s 24-bit decode 2-3 bytes bigger); without them the same.
+  Against it: within 1/4 of the energy, 1548 bytes bigger in all (those three as before); where
+  the decoded WAVs' families take the decisions (dw_rule()), `3-1.dts` 78 bytes bigger (its first
+  frames' noise). By 60 runs paired with format 204's build, FATE's `core_51_24_48_768_0` sample
+  with its WAV 1.7% less time decompressing (the scores' orders left out where the nearest entries
+  rank); by the medians of 15 runs interleaved with it, twice (the host slow then), every sample of
+  the check list over 300 KB/s both ways, the least FATE's X96 sample with its WAV compressing, 328
+  (format 204's build 331).
   Since format 93 a lossless WAV's groups and entries go by a Monte Carlo posterior too
   (`hf_mc()`): the encoder's choice made on samples of its noisy values (the noise about
   each value at 3 2^-40 of the square of the bottom subband's binade in the top subband, at 2^-41 of
@@ -3721,7 +3739,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (204), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (205), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
