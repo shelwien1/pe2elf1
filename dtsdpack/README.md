@@ -2549,7 +2549,23 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   order's next taken from a heap; where none has fitted in a quarter of the tries, as in
   `96-24.dts`'s core, the first 32, a try there counting as none fitted where none of its first 4
   did: one coded against the last one, or by the values under X96's vectors, below, counts as a try
-  none fitted.) A subband that doesn't predict has its values as they are on a lattice, so PMODE's
+  none fitted.) A prediction's values are tried at the ABITS within 3 of the one last seen at their
+  energy in a subband that predicts, and since format 210 up to 3 over the one a subband that
+  doesn't predict last had at the energy of the values unpredicted, where that is more:
+  `dtswavsample16.wav`'s encoder gives a predicting subband about the ABITS it would give it
+  without the prediction, 4 to 12 over the one seen, and 16220 of its 17047 predictors whose values
+  fit their lattice to a 1024th went unfound. With their WAVs, the 38 runs 361688 bytes to 358063
+  (1.0%: `dtswavsample16.wav` 13.0%, its predictors 4896 bytes to 1565, Fire 0.7%, `padded.dts`
+  0.1%; `ES 6.1 16bit.dts`'s two decodes 3 and 5 bytes bigger); without them the same; and
+  `dtswavsample16.wav` 23% faster both ways, its searches ending sooner. (Every prediction tried up
+  to 12 over the one seen, `dtswavsample16.wav` 117 bytes smaller again but 8 other runs 1 to 31
+  bigger, their predictors' fields alone: a prediction before the encoder's in the order fits a
+  finer lattice by chance; those ABITS tried only where none of the order fitted within 3, a fifth
+  of the gain.) As fast as format 209 elsewhere (by 60 runs paired with its build, within 2%: FATE's
+  `dts_es.dts` with its WAV 1.7% more time decompressing, its 90% interval -0.4% to 2.7%, the DTS:X
+  sample with its WAV 1.7% less); by the medians of 15 runs interleaved with it, twice, every sample
+  of the check list over 300 KB/s both ways, the least FATE's XCH sample without its WAV
+  decompressing, 320 (format 209's build 314). A subband that doesn't predict has its values as they are on a lattice, so PMODE's
   context there is how they fit the one the bit allocation search finds in them (to a 64th of a step
   squared a value, to 16 64ths, worse): `open bitrate.dts`'s subbands that fit to a 64th don't
   predict 465734 times in 465747, those that fit to 16 64ths do 92% of the time (its PMODEs 1712
@@ -3789,7 +3805,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (209), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (210), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

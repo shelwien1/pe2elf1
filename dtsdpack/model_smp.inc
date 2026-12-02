@@ -4307,6 +4307,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       hn = nk;
       const S64* const pxs = xs_vals(ch, b);
       const S64* const phs = pxs != X[ch][b] ? xhc[ch][b] : xh[ch][b];
+      // (each prediction's ABITS tried within 3 of the one seen last at its values' energy, and since
+      // format 210 up to 3 over gu, the one a subband that doesn't predict had last at the energy of
+      // the values unpredicted, where that is more: an encoder may give a predicting subband the
+      // ABITS it would without, as `dtswavsample16.wav`'s does, 4 to 12 over the one seen)
+      const int gu = ab_seen[0][b][imin(es[ch][b], 128)] - 1;
       ac_cur++, ac_on = true, ac_cut = (U64)(s.nssc * 8) << 10;
       for (int k = 0; k < nk; k++) {
         const int qk = top[0];  // (the next in the order)
@@ -4335,7 +4340,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         const U8 sv = ab_seen[1][b][imin(e, 128)];
         const S32 og = sv ? sv : hist.abits[ch][b];
         if (!og) break;
-        const int g = og - 1, a0 = imax(1, g - 3), a1 = imin(26, g + 3);
+        const int g = og - 1, a0 = imax(1, g - 3), a1 = imin(26, imax(g, gu) + 3);
         int conf, fi = -1;
         U64 d = ~0ull;
         const int G = abits_search(r, ch, x, n, g, a0, a1, e - 1, &conf, &d, (U64)n << 10, &fi);
