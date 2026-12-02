@@ -639,7 +639,15 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   with its WAV 36 bytes bigger. As fast as format 205 (by 60 runs paired with its build, within
   0.8%); by the medians of 15 runs interleaved with it, twice, every sample of the check list over
   300 KB/s both ways, the least the DTS:X sample with its WAV compressing, 333 (format 205's build
-  332). An index that is neither, the
+  332). Since format 207 those searches' ADPCM history (the 4 values before
+  the subframe) is the last subframe's corrected values too, and the ADPCM predictor search sees
+  the corrected values with it: with their WAVs, the 38 runs 369755 bytes to 367309 (0.7%: `ES 6.1
+  16bit.dts` 2.5%, `dtswavsample16.wav` 1.9%, `padded.dts` 0.9%, `96-24.dts` 0.7%; none bigger);
+  without them the same (the predictor search's values corrected, its history the audio's, 340
+  bytes bigger in all). As fast as format 206 (by 60 runs paired with its build, within 1.2%); by
+  the medians of 15 runs interleaved with it, twice, every sample of the check list over 300 KB/s
+  both ways, the least the DTS:X sample without its WAV compressing, 329 (format 206's build 334,
+  by the same code there). An index that is neither, the
   audio's 4 or more, is coded by whether it lies within 4 of the audio's, then its side (that one's,
   or the other) and its distance in unary; else as its magnitude, from the top bit down, as any
   index is without the WAV (the core 2.1% smaller in all: the 7.1 DTS-HD MA streams' and `3-1.dts`'s
@@ -3749,7 +3757,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (206), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (207), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

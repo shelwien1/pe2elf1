@@ -1795,8 +1795,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   LfeFit<B1_N, -1> b1fit;
   U32 b1r[2], b1n;
   S64 xprv[NCH][B1_B][16];  // (the 16 values before the subframe of its subbands 0 to B1_B - 1, 0s none)
-  S64 xs_t[NCH];
-  int xs_n[NCH];
+  S64 xs_t[NCH], xp_t[NCH];
+  int xs_n[NCH], xp_n[NCH];
   S64 b0nx[NCH][B1_B][B0_F], b0nx_t[NCH];
   // (since format 204 the lookahead's analyses whole, every band the subframe's take, are the next
   // subframe's first where made the same way (lax: for the subframe from la_t - 1, la_v of them, by
@@ -2595,6 +2595,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       } else {
         memset(xprv[ch], 0, sizeof xprv[ch]);
       }
+      xp_t[ch] = xs_t[ch], xp_n[ch] = xs_n[ch];
       xs_t[ch] = t0 + 1, xs_n[ch] = nsmp;
       const int lnb = x96a ? NSUB96 : NSUB, lpcm = !ss_rule() && !x96a;
       const int lah = la_t[ch] == t0 + 1 && la_g[ch] == gsel[ch] && la_p[ch] == lpcm && la_n[ch] == lnb && la_f[ch] == fir &&
@@ -3558,13 +3559,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // WAV's subbands 0 to 3 less their fits' corrections, where those fits have been the index more
   // often than the decode's own by 64 (by 4 and 16, as the indexes take them, FATE's XCH sample
   // with its WAV 36 bytes bigger), the subframe's values in place of the decoded ones before them,
-  // which the side information comes before: xcv, made for the subframe from xcv_t - 1)
-  S64 xcv[NCH][B1_B][NSMP], xcv_t[NCH][B1_B];
+  // which the side information comes before: xcv, made for the subframe from xcv_t - 1. Since
+  // format 207 their ADPCM history, the 4 values before the subframe, the last subframe's corrected
+  // values too where it had them (xhc, else hist4()'s), and the ADPCM predictor search sees them
+  // with it: by those values with the audio's history, 340 bytes bigger in all)
+  S64 xcv[NCH][B1_B][NSMP], xcv_t[NCH][B1_B], xhc[NCH][B1_B][4];
   const S64* xs_vals(int ch, int b) {
     if (b >= B1_B || !bound[ch] || !(x96a || ss_rule())) return X[ch][b];
     if (b == 0 ? !jx_more(b0r, 64, 1) : !jx_more(b1r, 64, 1)) return X[ch][b];
     S64* const o = xcv[ch][b];
     if (xcv_t[ch][b] == t0 + 1) return o;
+    const bool hv = ss_rule() && xp_t[ch] && xcv_t[ch][b] == xp_t[ch] && xp_t[ch] - 1 + xp_n[ch] == t0 && xp_n[ch] >= 4;
+    S64 hb[4];
+    hist4(ch, b, hb);
+    for (int k = 0; k < 4; k++) xhc[ch][b][k] = hv ? o[xp_n[ch] - 1 - k] : hb[k];
     xcv_t[ch][b] = t0 + 1;
     const int n = nsmp;
     b0_next(ch);
@@ -3600,9 +3608,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   int scale_values(const CoreSub& s, int ch, int b, int j0, int j1, S64* v) {
     S64 h[4];
-    hist4(ch, b, h);
-    const int pm = s.pmode[ch][b], pvq = s.pvq[ch][b];
     const S64* const xs = xs_vals(ch, b);
+    if (xs != X[ch][b]) for (int k = 0; k < 4; k++) h[k] = xhc[ch][b][k];
+    else hist4(ch, b, h);
+    const int pm = s.pmode[ch][b], pvq = s.pvq[ch][b];
     int n = 0;
     for (int j = 0; j < j1 * 8; j++) {
       const S64 x = xs[j];
@@ -4289,16 +4298,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       };
       for (int i = nk / 2 - 1; i >= 0; i--) sift(i, nk);
       hn = nk;
+      const S64* const pxs = xs_vals(ch, b);
+      const S64* const phs = pxs != X[ch][b] ? xhc[ch][b] : xh[ch][b];
       ac_cur++, ac_on = true, ac_cut = (U64)(s.nssc * 8) << 10;
       for (int k = 0; k < nk; k++) {
         const int qk = top[0];  // (the next in the order)
         top[0] = top[--hn];
         sift(0, hn);
         S64 x[NSMP];
-        S64 h[4] = {xh[ch][b][0], xh[ch][b][1], xh[ch][b][2], xh[ch][b][3]};
+        S64 h[4] = {phs[0], phs[1], phs[2], phs[3]};
         const int n = s.nssc * 8;
         for (int j = 0; j < n; j++) {
-          const S64 y = X[ch][b][j];
+          const S64 y = pxs[j];
           x[j] = y - adpcm_pred_x(qk, h);
           h[3] = h[2], h[2] = h[1], h[1] = h[0], h[0] = y;
         }
@@ -4334,11 +4345,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           int ns = 0;
           for (int i = 0; i < hn; i++) {
             const int q = top[i];
-            S64 hh[4] = {xh[ch][b][0], xh[ch][b][1], xh[ch][b][2], xh[ch][b][3]};
+            S64 hh[4] = {phs[0], phs[1], phs[2], phs[3]};
             S128 er = 0;
             int nz = 0;
             for (int j = 0; j < n && er < flim; j++) {
-              const S64 y = X[ch][b][j];
+              const S64 y = pxs[j];
               er += fq.err(y - adpcm_pred_x(q, hh), &nz);
               hh[3] = hh[2], hh[2] = hh[1], hh[1] = hh[0], hh[0] = y;
             }
