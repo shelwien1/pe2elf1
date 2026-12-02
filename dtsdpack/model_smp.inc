@@ -1526,6 +1526,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // searches left out since the last made: where fewer than an eighth of 4 or more fit it, the
   // search is left out but every 16th, as the DTS:X sample's are, none of whose 14 found it)
   U32 pvf_n, pvf_h, pvf_k;
+  // (since format 212, where the search takes the first PV_KLOW alone, by subband: of its fits, how
+  // many were found 16 or more down the order (pvd_far of pvd_n, halved at 256); where an eighth or
+  // more of 8 or more were, the subband's search takes the first PV_KDEEP: in `ES 6.1 16bit.dts`'s
+  // 16-bit decode, whose noise leaves most searches without a fit, 460 predictors that fit lay 32
+  // to 512 down, 442 of them in subbands 20 to 27)
+  U32 pvd_n[NSUB], pvd_far[NSUB];
+  static constexpr int PV_KDEEP = 256;
   // (and until one has, the first fit looked for in the first PV_KCAP of the order alone: the DTS:X
   // sample's 4 searches found theirs 66 to 980 down, none of them the predictor coded; where the
   // searches find it, as on the decoded WAVs, the first's is near the order's start)
@@ -4275,7 +4282,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (srch) {
       // (fewer, PV_KLOW, where few of the first 4 fit: a 96/24 stream's core's; there, whether few
       // do goes by the first 4 however many are tried)
-      const int K = imin(pv_none * 4 > pv_n ? PV_KLOW : 1024, pvf_h ? 1024 : PV_KCAP), kn = K < 1024 ? 4 : K;
+      const int Kg = imin(pv_none * 4 > pv_n ? PV_KLOW : 1024, pvf_h ? 1024 : PV_KCAP), kn = Kg < 1024 ? 4 : Kg;
+      const int K = Kg == PV_KLOW && pvd_n[b] >= 8 && pvd_far[b] * 8 >= pvd_n[b] ? PV_KDEEP : Kg;  // (pvd_n, pvd_far)
       // (the order's first K: the K-th by selection, those up to it on a heap, taken in order. By
       // keys d 2^12 + q, the order of d and q, where the K-th's d is under 2^52 - 1: those of it or
       // more held at that come after the first K as they do; else by the 128-bit keys)
@@ -4352,6 +4360,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         U64 d = ~0ull;
         const int G = abits_search(r, ch, x, n, g, a0, a1, e - 1, &conf, &d, (U64)n << 10, &fi);
         if (G) {
+          if (Kg == PV_KLOW) {
+            pvd_n[b]++, pvd_far[b] += k >= 16;
+            if (pvd_n[b] >= 256) pvd_n[b] >>= 1, pvd_far[b] >>= 1;
+          }
           fit = qk, fd = d;
           if (fd < (U64)n << 6) break;
           S64 lo, hi;
@@ -4401,6 +4413,49 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (pvf_n >= 256) pvf_n >>= 1, pvf_h >>= 1;
     }
     return pv;
+  }
+  // The HF VQ code book's entries by their first value, ord, from at[value + 128] on (those whose
+  // first value decodes to the values' first are looked at alone), and each entry's least and
+  // greatest value: made once
+  struct HzIndex {
+    U16 ord[1024], at[257];
+    S8 lo[1024], hi[1024];
+  };
+  static HzIndex hz_build() {
+    HzIndex z;
+    U16 at[257] = {0};
+    for (int k = 0; k < 1024; k++) at[HF_VQ[k][0] + 129]++;
+    for (int a = 1; a <= 256; a++) at[a] = (U16)(at[a] + at[a - 1]);
+    for (int a = 0; a <= 256; a++) z.at[a] = at[a];
+    for (int k = 0; k < 1024; k++) z.ord[at[HF_VQ[k][0] + 128]++] = (U16)k;
+    for (int k = 0; k < 1024; k++) {
+      int l = 127, h = -128;
+      for (int j = 0; j < 16; j++) l = imin(l, HF_VQ[k][j]), h = imax(h, HF_VQ[k][j]);
+      z.lo[k] = (S8)l, z.hi[k] = (S8)h;
+    }
+    return z;
+  }
+  static const HzIndex& hz_index() {
+    static const HzIndex z = hz_build();
+    return z;
+  }
+  // whether some entry of the code book decodes at the scale sc to the 16 values xi (whole units)
+  static bool hz_any(const S64* xi, S64 sc) {
+    const HzIndex& H = hz_index();
+    int a0 = -128, a1 = 127;  // (a first value a decodes to (a sc + 8) >> 4, as code_hfvq()'s; where a decode may clip, every entry)
+    if (sc > 0 && sc < (S64)1 << 19) {
+      const S64 lo = 16 * xi[0] - 8, hi = 16 * xi[0] + 7;
+      const S64 c0 = lo >= 0 ? (lo + sc - 1) / sc : -((-lo) / sc), c1 = hi >= 0 ? hi / sc : -((-hi + sc - 1) / sc);
+      a0 = (int)(c0 < -128 ? -128 : c0 > 128 ? 128 : c0), a1 = (int)(c1 < -129 ? -129 : c1 > 127 ? 127 : c1);
+    }
+    for (int a = a0; a <= a1; a++)
+      for (int u = H.at[a + 128]; u < H.at[a + 129]; u++) {
+        const int k = H.ord[u];
+        bool in = true;
+        for (int j = 0; j < 16 && in; j++) in = clip23(((S64)HF_VQ[k][j] * sc + 8) >> 4) == xi[j];
+        if (in) return true;
+      }
+    return false;
   }
   // Channel ch's subband b's HF VQ vector v (its scale factor coded): the rank of its group by the
   // groups' scores (anal.inc's hf_group_score(), as hgw learns them), then its rank in the group
@@ -4627,24 +4682,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     bool zq = false;
     int zm[1024], nz = 0;  // (the entries whose decode is the values', in order)
     if (!mk && bound[ch] && ss_rule() && nsmp == 16) {
-      // (the code book's entries by their first value, hz_ord, from hz_at[value + 128] on: those
-      // whose first value decodes to the values' first are looked at alone)
-      static U16 hz_ord[1024], hz_at[257];
-      static S8 hz_lo[1024], hz_hi[1024];  // (each entry's least and greatest value)
-      static bool hz_made = false;
-      if (!hz_made) {
-        U16 at[257] = {0};
-        for (int k = 0; k < 1024; k++) at[HF_VQ[k][0] + 129]++;
-        for (int a = 1; a <= 256; a++) at[a] = (U16)(at[a] + at[a - 1]);
-        for (int a = 0; a <= 256; a++) hz_at[a] = at[a];
-        for (int k = 0; k < 1024; k++) hz_ord[at[HF_VQ[k][0] + 128]++] = (U16)k;
-        for (int k = 0; k < 1024; k++) {
-          int l = 127, h = -128;
-          for (int j = 0; j < 16; j++) l = imin(l, HF_VQ[k][j]), h = imax(h, HF_VQ[k][j]);
-          hz_lo[k] = (S8)l, hz_hi[k] = (S8)h;
-        }
-        hz_made = true;
-      }
+      const HzIndex& H = hz_index();  // (the code book by first value: hz_build())
+      const U16 *const hz_ord = H.ord, *const hz_at = H.at;
+      const S8 *const hz_lo = H.lo, *const hz_hi = H.hi;
       S64 xi[16];
       bool zero = true;
       for (int j = 0; j < 16; j++) xi[j] = (X[ch][b][j] + ((S64)1 << 15)) >> 16, zero &= xi[j] == 0;
@@ -5970,15 +6010,23 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   // A scale factor v in 0..max-1 by the family f (scl's; a decoded WAV's scd's, since format 118:
   // scale()), its variables D: by sf_post()'s k entries where spu (sf_post_code()), else against
-  // p (>= 0: whether it is p, else its difference from it) or the last one A (1 + it, 0 none)
+  // p (>= 0: whether it is p, else its difference from it) or the last one A (1 + it, 0 none); since
+  // format 212, where p2 (>= 0, not p) is a second guess, whether it is p, whether p2, else its
+  // difference from p (CN_SAME's node, which goes unused where p is)
   template <class F, class V>
   S64 scale_val(F& f, V& D, S64 v, int p, S32 A, int max, int spu = 0, int sg = 0, const int* spc = nullptr,
-                const double* spp = nullptr, int spk = 0) {
+                const double* spp = nullptr, int spk = 0, int p2 = -1) {
     tcx X;
     f.make(D, X);
     f.select(X);
     auto none = [](S64) { return false; };
     if (spu) return sf_post_code(f, sg, spc, spp, spk, v, X, max);
+    if (p >= 0 && p2 >= 0 && p2 != p) {
+      if (f.bit(CN_HIT, ENC && v == p)) return p;
+      if (f.bit(CN_SAME, ENC && v == p2)) return p2;
+      auto ex = [p2](S64 x) { return x == p2; };
+      return checked(p + B::code_diff(f, X, ENC ? v - p : 0, p, 0, max - 1, ex), 0, max - 1);
+    }
     if (p >= 0) return f.bit(CN_HIT, ENC && v == p) ? p : checked(p + B::code_diff(f, X, ENC ? v - p : 0, p, 0, max - 1, none), 0, max - 1);
     if (A && f.bit(CN_SAME, ENC && v == A - 1)) return A - 1;
     const S64 base = A ? A - 1 : 0;
@@ -6156,9 +6204,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       f.w[i] = a / L[i][i];
     }
   }
-  // (scl's, or scd's where the scale factor search shows the WAV decoded: ss_rule())
+  // (scl's, or scd's where the scale factor search shows the WAV decoded: ss_rule(); p2 scd's second guess)
   S64 scale(M_scl_v& D, S64 v, int p, S32 A, int max, int spu = 0, int sg = 0, const int* spc = nullptr,
-            const double* spp = nullptr, int spk = 0, bool nw = false, double smu = -1.0, double sis = 0.0) {
+            const double* spp = nullptr, int spk = 0, bool nw = false, double smu = -1.0, double sis = 0.0, int p2 = -1) {
     if (nw) {  // (since format 166 a channel the WAV doesn't bind: a family of its own)
       M_scn_v E;
 #define M_COPY(f) E.f = D.f;
@@ -6172,7 +6220,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
 #define M_COPY(f) E.f = D.f;
     M_scl_VARS(M_COPY)
 #undef M_COPY
-    return scale_val(f_scd, E, v, p, A, max, spu, sg, spc, spp, spk);
+    return scale_val(f_scd, E, v, p, A, max, spu, sg, spc, spp, spk, p2);
   }
 
   // Scale factor j (0 the first, 1 the second, after a transient) of channel ch's subband b, v in
@@ -6472,7 +6520,26 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       const U32* const tl = sfl_t2[ch];
       if (tl[1] > tl[0] + SFL_TA + (tl[0] >> 2)) p = p2fit;
     }
-    v = scale(D, v, p, A, max, spu && p == p0, sg, spc, spp, spk, !bound[ch], smu, sis);
+    // (since format 212 a decoded WAV's VQ subband where the scale factor search is unsure (pl 2-5):
+    // its values rounded to whole units are some entry's decode at the scale factor the encoder took,
+    // and where they are small, at several: in `dtswavsample16.wav`'s top subbands at 2-4 of the guess
+    // and those above it, the encoder's the next one up 37-41% of the time where one or two lie above
+    // it. So the first of the 4 above the guess at which an entry decodes to them (hz_any()) is the
+    // second guess, and where none does but the guess itself, pl is as where the search is sure: the
+    // guess right 97% of the time there, 32-62% where some above it decode so. Not where the values
+    // are all 0s)
+    int pz = -1;
+    if (hfb && bound[ch] && ss_rule() && nsmp == 16 && !j && !x96a && !s.pmode[ch][b] && p >= 0 && !spu && D.pl >= 2 && D.pl <= 5) {
+      const U32* tz = r.shuff[ch] == 6 ? SF7 : SF6;
+      const int nz = sf_entries(r.shuff[ch]);
+      S64 xi[16];
+      bool zero = true;
+      for (int k = 0; k < 16; k++) xi[k] = (X[ch][b][k] + ((S64)1 << 15)) >> 16, zero &= !xi[k];
+      for (int i = p + 1; !zero && i <= imin(p + 4, nz - 1) && pz < 0; i++)
+        if (hz_any(xi, tz[i])) pz = i;
+      if (!zero && pz < 0 && hz_any(xi, tz[p])) D.pl = 15;
+    }
+    v = scale(D, v, p, A, max, spu && p == p0, sg, spc, spp, spk, !bound[ch], smu, sis, pz);
     if (h2) {
       if (p2fit != p2old) {
         U32* const tl = sfl_t2[ch];

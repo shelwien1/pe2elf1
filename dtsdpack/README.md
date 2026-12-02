@@ -2244,6 +2244,26 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   interleaved with format 201's build, twice, every sample of the check list over 300 KB/s both
   ways, the least the DTS:X sample without its WAV, 324 and 341 compressing, 330 and 332
   decompressing.
+  Since format 212, where the search is unsure of a decoded WAV's VQ subband's scale factor: the
+  values rounded to whole units are some code book entry's decode at the scale factor the encoder
+  took (99.8% of `dtswavsample16.wav`'s), and where they are small, at several, 2-4 of the guess and
+  those above it in its top subbands, the encoder's the next one up 37-41% of the time where one or
+  two lie above it. So the first of the 4 above the guess at which an entry decodes to them (by the
+  entries indexed by their first value, as format 208's) is the second guess, after the guess and
+  before the difference from it; and where none does but the guess itself, pl is as where the
+  search is sure (the guess right 97% of the time there, 32-62% where some above it decode so).
+  With their WAVs, with the predictor search's change above, the 38 runs 356157 bytes to 355650
+  (0.14%: `ES 6.1 16bit.dts`'s 16-bit decode 2.2%, `dtswavsample16.wav` 0.56%; `padded.dts`'s two
+  packings 3 bytes bigger each); without them the same. (The second guess alone, 76 bytes off
+  `dtswavsample16.wav`; the 12 above the guess tried, as small, for 4-12% more instructions on
+  FATE's samples with their WAVs; where the values all lie within 7 units, only 11 bytes off it.)
+  The two for 2% more instructions on FATE's core and XCH samples with their WAVs (the rest of the
+  check list 0.02-0.25% more), as fast as format 211 by 60 runs paired with its build (FATE's core
+  sample with its WAV 0.2% more time compressing, its 90% interval -0.8% to 1.3%); `ES 6.1
+  16bit.dts`'s 16-bit decode 2.2% more time compressing and 3.9% decompressing (by 9). By the
+  medians of 15 runs interleaved with format 211's build, twice, every sample of the check list over
+  300 KB/s both ways, the least the DTS:X sample without its WAV compressing, 318 (format 211's
+  build 316).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -2565,7 +2585,13 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   `dts_es.dts` with its WAV 1.7% more time decompressing, its 90% interval -0.4% to 2.7%, the DTS:X
   sample with its WAV 1.7% less); by the medians of 15 runs interleaved with it, twice, every sample
   of the check list over 300 KB/s both ways, the least FATE's XCH sample without its WAV
-  decompressing, 320 (format 209's build 314). A subband that doesn't predict has its values as they are on a lattice, so PMODE's
+  decompressing, 320 (format 209's build 314). Since format 212, where the search takes the order's
+  first 32 alone, a subband in which an eighth or more of its last fits (8 or more) were found 16 or
+  more down the order takes the first 256: in `ES 6.1 16bit.dts`'s 16-bit decode, whose noise leaves
+  most searches without a fit, so that it takes the first 32 throughout, 460 predictors that fit
+  lay 32 to 512 down, 442 of them in subbands 20 to 27 (its run 2.2% smaller; taking the first 1024
+  there, 1.9%, and 25-30% slower).
+  A subband that doesn't predict has its values as they are on a lattice, so PMODE's
   context there is how they fit the one the bit allocation search finds in them (to a 64th of a step
   squared a value, to 16 64ths, worse): `open bitrate.dts`'s subbands that fit to a 64th don't
   predict 465734 times in 465747, those that fit to 16 64ths do 92% of the time (its PMODEs 1712
@@ -3818,7 +3844,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (211), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (212), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
