@@ -1537,6 +1537,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 208, of a decoded WAV's HF VQ vectors whose values its entries' decodes say, how
   // often the encoder chose each entry, halved as they reach 2^14 in all: code_hfvq())
   U32 hz_n[1024], hz_t;
+  // (since format 209, a 16-bit decode's, where none decodes to them: the values' mean square from
+  // the coded entry's decode, a running mean, each a 64th of it, and how many so far: code_hfvq())
+  double hs_e2;
+  U32 hs_n;
   U64 n_hfvq;
   S64 lpc[NCH][NSUB][4];   // the subframe's subbands' LPC (lpc4(): the encoder's ADPCM predictor is its search's, pvq_first())
   int lpg[NCH][NSUB];      // and its prediction gain in halvings
@@ -4677,7 +4681,29 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int q = 0; q < 32; q++) zpg[q] = gw[q] / W * (1 - 32e-4) + 1e-4;
       }
     }
-    const int g = code_cand(32, 5, (int)v >> 5, VK_HFG, ch, b, gn, 0, mu << 19, mn ? nullptr : og, mk ? mpg : zq ? zpg : nullptr);
+    // (since format 209, where none does in a 16-bit decode, whose rounding leaves the values about
+    // 13 units RMS from their entry's decode in `open bitrate.dts`'s top subbands: each group's
+    // counts, and then each entry's, times e^(-d / (2 s2)), d its (its nearest entry's) distance
+    // past the nearest's and s2 the values' mean square from the coded entries' decodes, from the
+    // 16th such vector on; e^x in IEEE's basic arithmetic. In 24-bit decodes too, 9 bytes bigger)
+    bool sq = false;
+    const bool sq_on = !mk && !zq && mn && bound[ch] && ss_rule() && nsmp == 16 && wav->bps == 2 && hs_n >= 16 && hs_e2 > 0;
+    const double sk = sq_on ? 1.0 / (2.0 * hs_e2 * 1099511627776.0) : 0;
+    if (sq_on) {
+      S128 nr = md[0];
+      for (int q = 1; q < 32; q++) nr = md[q] < nr ? md[q] : nr;
+      double W = 0;
+      for (int q = 0; q < 32; q++) {
+        double m = 0;
+        for (int i = 0; i < 32; i++) m += (double)hz_n[q * 32 + i] + 0.4;
+        zpg[q] = m * det_exp_neg(-(double)(md[q] - nr) * sk), W += zpg[q];
+      }
+      if (W > 0) {
+        sq = true;
+        for (int q = 0; q < 32; q++) zpg[q] = zpg[q] / W * (1 - 32e-4) + 1e-4;
+      }
+    }
+    const int g = code_cand(32, 5, (int)v >> 5, VK_HFG, ch, b, gn, 0, mu << 19, mn ? nullptr : og, mk ? mpg : zq || sq ? zpg : nullptr);
     if (zq) {
       double t = 0, vw[32] = {0};
       for (int i = 0; i < nz; i++)
@@ -4835,8 +4861,28 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       const double al = MC_A * ng / MC_N;
       for (int i = 0; i < 32; i++) mpv[i] = (ce[i] + al) / (ng + 32 * al);
     }
-    v = g * 32 + code_cand(32, 5, (int)v & 31, VK_HFV, ch, b, gn, mu, mu, ov, mk ? mpv : zq ? zpv : nullptr);
-    if (zq) {
+    if (sq) {
+      S128 dm = d0[0];
+      for (int i = 1; i < 32; i++) dm = d0[i] < dm ? d0[i] : dm;
+      double W = 0;
+      for (int i = 0; i < 32; i++) zpv[i] = ((double)hz_n[g * 32 + i] + 0.4) * det_exp_neg(-(double)(d0[i] - dm) * sk), W += zpv[i];
+      if (W > 0)
+        for (int i = 0; i < 32; i++) zpv[i] = zpv[i] / W * (1 - 32e-4) + 1e-4;
+      else
+        sq = false;
+    }
+    v = g * 32 + code_cand(32, 5, (int)v & 31, VK_HFV, ch, b, gn, mu, mu, ov, mk ? mpv : zq || sq ? zpv : nullptr);
+    if (!mk && bound[ch] && ss_rule() && nsmp == 16 && wav->bps == 2 && !zq) {  // (s2: hs_e2)
+      double e2 = 0;
+      for (int j = 0; j < 16; j++) {
+        const double d = (double)X[ch][b][j] / 65536.0 - (double)clip23(((S64)HF_VQ[v][j] * sc + 8) >> 4);
+        e2 += d * d;
+      }
+      e2 /= 16;
+      hs_e2 = hs_n ? hs_e2 + (e2 - hs_e2) / 64 : e2;
+      hs_n += hs_n < 1u << 30;
+    }
+    if (zq || sq) {
       hz_n[v]++;
       if (++hz_t >= 1u << 14) {
         hz_t = 0;

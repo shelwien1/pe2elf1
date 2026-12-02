@@ -2672,7 +2672,18 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   sample with its WAV 1.4% more time decompressing (its 90% interval -0.8% to 2.1%), the rest
   within 1%; by the medians of 15 runs interleaved with it, twice (the host slow then: format 207's
   build the DTS:X sample without its WAV 311 KB/s compressing), every sample of the check list over
-  300 KB/s both ways, the least that one, 314 decompressing and 315 compressing.
+  300 KB/s both ways, the least that one, 314 decompressing and 315 compressing. Since format 209, where none decodes to the values in a 16-bit decode,
+  whose rounding leaves them about 13 units RMS from their vector's decode in `open bitrate.dts`'s
+  top subbands, each group's counts, and then each entry's, times e^(-d / 2 s2) (d its distance,
+  its nearest entry's, past the nearest's, s2 the values' mean square from the coded entries'
+  decodes, a running mean, from the 16th such vector on) give those probabilities: with their WAVs,
+  the 38 runs 362654 bytes to 361688 (0.3%: the 16-bit decodes of FATE's `dts_es.dts`, `open
+  bitrate.dts` and `ES 6.1 16bit.dts` 3.1%, 2.4% and 0.2%); without them the same. In 24-bit
+  decodes too, 9 bytes bigger in all. As fast as format 208 (by 60 runs paired with its build,
+  within 0.9%): its work is in 16-bit decodes, none of which is on the check list. (The host was
+  slow and unsteady through those runs: by the medians of 15 runs interleaved, twice, either build
+  had the DTS:X sample without its WAV at 279-299 KB/s compressing, and format 202's build, by
+  medians of 9 runs at the same time, at 284-303; its instruction counts there are format 202's.)
   Since format 93 a lossless WAV's groups and entries go by a Monte Carlo posterior too
   (`hf_mc()`): the encoder's choice made on samples of its noisy values (the noise about
   each value at 3 2^-40 of the square of the bottom subband's binade in the top subband, at 2^-41 of
@@ -3775,7 +3786,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (208), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (209), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
