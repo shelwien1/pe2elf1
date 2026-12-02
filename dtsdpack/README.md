@@ -2680,10 +2680,13 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   the 38 runs 362654 bytes to 361688 (0.3%: the 16-bit decodes of FATE's `dts_es.dts`, `open
   bitrate.dts` and `ES 6.1 16bit.dts` 3.1%, 2.4% and 0.2%); without them the same. In 24-bit
   decodes too, 9 bytes bigger in all. As fast as format 208 (by 60 runs paired with its build,
-  within 0.9%): its work is in 16-bit decodes, none of which is on the check list. (The host was
-  slow and unsteady through those runs: by the medians of 15 runs interleaved, twice, either build
-  had the DTS:X sample without its WAV at 279-299 KB/s compressing, and format 202's build, by
-  medians of 9 runs at the same time, at 284-303; its instruction counts there are format 202's.)
+  within 0.9%): its work is in 16-bit decodes, none of which is on the check list. By the medians
+  of 15 runs interleaved with it, twice, once the host had steadied (on a slower host for an hour
+  before, format 202's build too had the DTS:X sample without its WAV under 300 KB/s, though its
+  instruction counts there are format 209's), every sample of the check list over 300 KB/s both
+  ways, the least the DTS:X sample without its WAV compressing, 320; and by 15 more interleaved
+  with format 202's and 208's builds, that sample 335 compressing and 332 decompressing (202's
+  build 329 and 338), FATE's XCH sample without its WAV 396 and 398 (402 and 396).
   Since format 93 a lossless WAV's groups and entries go by a Monte Carlo posterior too
   (`hf_mc()`): the encoder's choice made on samples of its noisy values (the noise about
   each value at 3 2^-40 of the square of the bottom subband's binade in the top subband, at 2^-41 of
