@@ -1534,6 +1534,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // the same of the HF VQ groups' nearest entries (code_hfvq()): how often one was near, of how
   // many tries; the tries (to 2048); the vectors
   U32 hfr[2], hf_n;
+  // (since format 208, of a decoded WAV's HF VQ vectors whose values its entries' decodes say, how
+  // often the encoder chose each entry, halved as they reach 2^14 in all: code_hfvq())
+  U32 hz_n[1024], hz_t;
   U64 n_hfvq;
   S64 lpc[NCH][NSUB][4];   // the subframe's subbands' LPC (lpc4(): the encoder's ADPCM predictor is its search's, pvq_first())
   int lpg[NCH][NSUB];      // and its prediction gain in halvings
@@ -4594,7 +4597,96 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int q = 0; q < 32; q++) mpg[q] = (cg[q] + al) / (mk + 32 * al);
       }
     }
-    const int g = code_cand(32, 5, (int)v >> 5, VK_HFG, ch, b, gn, 0, mu << 19, mn ? nullptr : og, mk ? mpg : nullptr);
+    // (since format 208 a decoded WAV's: the code book's entries whose decode at the scale factor is
+    // the values rounded to whole units (those that decode to 0s by their least and greatest value),
+    // as often as the encoder has chosen each so (plus 0.4), give the groups' and the entries'
+    // probabilities, the outside predictions of their ranks' decisions. The decode says nothing of
+    // which of those the encoder chose, though it chose some far more often than others (in
+    // `padded.dts`'s quiet parts, of the 102 that decode to 0s at their small scale factors, the
+    // zero vector 13% of the time, two others 6% and 5%), and where one alone decodes so, the
+    // distances to the values unrounded can rank another first. By the 0s alone, 2388 bytes bigger
+    // in all; with the 0s alone, those ordered by the counts too 128 smaller, but five of FATE's
+    // samples 1-8 bigger)
+    double zpg[32], zpv[32];
+    bool zq = false;
+    int zm[1024], nz = 0;  // (the entries whose decode is the values', in order)
+    if (!mk && bound[ch] && ss_rule() && nsmp == 16) {
+      // (the code book's entries by their first value, hz_ord, from hz_at[value + 128] on: those
+      // whose first value decodes to the values' first are looked at alone)
+      static U16 hz_ord[1024], hz_at[257];
+      static S8 hz_lo[1024], hz_hi[1024];  // (each entry's least and greatest value)
+      static bool hz_made = false;
+      if (!hz_made) {
+        U16 at[257] = {0};
+        for (int k = 0; k < 1024; k++) at[HF_VQ[k][0] + 129]++;
+        for (int a = 1; a <= 256; a++) at[a] = (U16)(at[a] + at[a - 1]);
+        for (int a = 0; a <= 256; a++) hz_at[a] = at[a];
+        for (int k = 0; k < 1024; k++) hz_ord[at[HF_VQ[k][0] + 128]++] = (U16)k;
+        for (int k = 0; k < 1024; k++) {
+          int l = 127, h = -128;
+          for (int j = 0; j < 16; j++) l = imin(l, HF_VQ[k][j]), h = imax(h, HF_VQ[k][j]);
+          hz_lo[k] = (S8)l, hz_hi[k] = (S8)h;
+        }
+        hz_made = true;
+      }
+      S64 xi[16];
+      bool zero = true;
+      for (int j = 0; j < 16; j++) xi[j] = (X[ch][b][j] + ((S64)1 << 15)) >> 16, zero &= xi[j] == 0;
+      // (those that decode to 0s at each scale factor, by its table and index, made as first asked:
+      // hz_zb's bits, in order)
+      static U64 hz_zb[192][16];
+      static bool hz_zm[192];
+      const int zk = r.shuff[ch] == 6 ? si & 127 : 128 + (si & 63);
+      if (zero && !hz_zm[zk]) {
+        for (int w = 0; w < 16; w++) hz_zb[zk][w] = 0;
+        for (int k = 0; k < 1024; k++)  // (each value's decode 0: from -8 to 7 times sc)
+          if ((S64)hz_lo[k] * sc >= -8 && (S64)hz_hi[k] * sc <= 7) hz_zb[zk][k >> 6] |= (U64)1 << (k & 63);
+        hz_zm[zk] = true;
+      }
+      // (a first value a decodes to (a sc + 8) >> 4: those from ceil((16 t - 8) / sc) to
+      // floor((16 t + 7) / sc) to t; where a decode may clip, every entry)
+      int a0 = -128, a1 = 127;
+      if (zero) a0 = 128, a1 = -129;  // (none: the bits above)
+      else if (sc > 0 && sc < (S64)1 << 19) {
+        const S64 lo = 16 * xi[0] - 8, hi = 16 * xi[0] + 7;
+        const S64 c0 = lo >= 0 ? (lo + sc - 1) / sc : -((-lo) / sc), c1 = hi >= 0 ? hi / sc : -((-hi + sc - 1) / sc);
+        a0 = (int)(c0 < -128 ? -128 : c0 > 128 ? 128 : c0), a1 = (int)(c1 < -129 ? -129 : c1 > 127 ? 127 : c1);
+      }
+      for (int a = a0; a <= a1; a++)
+        for (int u = hz_at[a + 128]; u < hz_at[a + 129]; u++) {
+          const int k = hz_ord[u];
+          bool in = true;
+          for (int j = 0; j < 16 && in; j++) in = clip23(((S64)HF_VQ[k][j] * sc + 8) >> 4) == xi[j];
+          if (in) zm[nz++] = k;
+        }
+      for (int w = 0; zero && w < 16; w++)
+        for (U64 m = hz_zb[zk][w]; m; m &= m - 1) zm[nz++] = w * 64 + __builtin_ctzll(m);
+      if (nz >= 1) {
+        zq = true;
+        for (int i = 1; i < nz; i++) {  // (in order, as the sums go)
+          const int k = zm[i];
+          int t = i;
+          for (; t > 0 && zm[t - 1] > k; t--) zm[t] = zm[t - 1];
+          zm[t] = k;
+        }
+        double W = 0, gw[32] = {0};
+        for (int i = 0; i < nz; i++) {
+          const double w = (double)hz_n[zm[i]] + 0.4;
+          W += w, gw[zm[i] >> 5] += w;
+        }
+        for (int q = 0; q < 32; q++) zpg[q] = gw[q] / W * (1 - 32e-4) + 1e-4;
+      }
+    }
+    const int g = code_cand(32, 5, (int)v >> 5, VK_HFG, ch, b, gn, 0, mu << 19, mn ? nullptr : og, mk ? mpg : zq ? zpg : nullptr);
+    if (zq) {
+      double t = 0, vw[32] = {0};
+      for (int i = 0; i < nz; i++)
+        if (zm[i] >> 5 == g) {
+          const double w = (double)hz_n[zm[i]] + 0.4;
+          t += w, vw[zm[i] & 31] = w;
+        }
+      for (int i = 0; i < 32; i++) zpv[i] = t > 0 ? vw[i] / t * (1 - 32e-4) + 1e-4 : 1.0 / 32;
+    }
     if (resc && !mn && !(tgo && !tg)) {  // (which ranked the encoder's group higher, in the boundary orders)
       int rc = 0, ro = 0;
       S128 oo[32];
@@ -4743,7 +4835,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       const double al = MC_A * ng / MC_N;
       for (int i = 0; i < 32; i++) mpv[i] = (ce[i] + al) / (ng + 32 * al);
     }
-    v = g * 32 + code_cand(32, 5, (int)v & 31, VK_HFV, ch, b, gn, mu, mu, ov, mk ? mpv : nullptr);
+    v = g * 32 + code_cand(32, 5, (int)v & 31, VK_HFV, ch, b, gn, mu, mu, ov, mk ? mpv : zq ? zpv : nullptr);
+    if (zq) {
+      hz_n[v]++;
+      if (++hz_t >= 1u << 14) {
+        hz_t = 0;
+        for (int k = 0; k < 1024; k++) hz_n[k] >>= 1, hz_t += hz_n[k];
+      }
+    }
     if (pushed) {  // (which order ranked the encoder's vector higher, in the boundary orders)
       const int at = (int)v & 31, rc = rank_of(cc, 32, at), ro = rank_of(oc, 32, at);
       const int rp = up ? rc : ro, r0 = up ? ro : rc;

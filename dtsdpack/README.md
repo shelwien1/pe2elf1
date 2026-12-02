@@ -2654,7 +2654,25 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   with its WAV 1.7% less time decompressing (the scores' orders left out where the nearest entries
   rank); by the medians of 15 runs interleaved with it, twice (the host slow then), every sample of
   the check list over 300 KB/s both ways, the least FATE's X96 sample with its WAV compressing, 328
-  (format 204's build 331).
+  (format 204's build 331). But the decoder rounds, so which entry's decode the values are goes
+  by the values rounded to whole units: where several entries decode so, they are all as near (102
+  of them at the small scale factors of `padded.dts`'s quiet parts, where their values decode to
+  0s; there such vectors cost it 5.5 KB), and the decode says nothing of which the encoder chose,
+  though it chose some far more often (the zero vector 13% of the time there, two others 6% and
+  5%); and where one alone does, the distances to the values unrounded can rank another first. So
+  since format 208 the entries whose decode is the values rounded, as often as the encoder has
+  chosen each so (plus 0.4; the counts halved at 2^14 in all), give the groups' and the entries'
+  probabilities, outside predictions to vqr's mixers: with their WAVs, the 38 runs 367309 bytes to
+  362654 (1.3%: `padded.dts` 2.5%, FATE's `dts_es.dts`'s 24-bit decode 1.2%, `dtswavsample16.wav`
+  0.2%; none bigger); without them the same. By the entries that decode to 0s alone, 2388 bytes
+  bigger in all (and with those alone, ordered by the counts too, 128 smaller, but five of FATE's
+  samples 1-8 bytes bigger). The entries are found by their first value (those whose first value
+  decodes to the values' first, from an index of them by it), those that decode to 0s kept by scale
+  factor as first asked: by 60 runs paired with format 207's build, FATE's `core_51_24_48_768_0`
+  sample with its WAV 1.4% more time decompressing (its 90% interval -0.8% to 2.1%), the rest
+  within 1%; by the medians of 15 runs interleaved with it, twice (the host slow then: format 207's
+  build the DTS:X sample without its WAV 311 KB/s compressing), every sample of the check list over
+  300 KB/s both ways, the least that one, 314 decompressing and 315 compressing.
   Since format 93 a lossless WAV's groups and entries go by a Monte Carlo posterior too
   (`hf_mc()`): the encoder's choice made on samples of its noisy values (the noise about
   each value at 3 2^-40 of the square of the bottom subband's binade in the top subband, at 2^-41 of
@@ -3757,7 +3775,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (207), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (208), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
