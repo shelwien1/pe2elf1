@@ -611,7 +611,25 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   analyses a subframe, and past the WAV's end its continuation fitted for every channel), `padded.dts`
   as fast (29-30 seconds each way); by the medians of 15 runs interleaved with it, twice, every sample
   of the check list over 300 KB/s both ways, the least the DTS:X sample with its WAV compressing, 344
-  (format 202's build 343). An index that is neither, the
+  (format 202's build 343). Since format 204 subbands 1 to 3 go the same way, by a fit of their own
+  (all channels' and those subbands' together), of symmetric terms, as the joint response is: the
+  decode's present value, the sums of its values 2, 4, ..., 12 either side, those of the bottom
+  subband's 8 and 10 either side (where that one is loud, 1.7e-6 of its values reach subbands 1 and
+  2 at 8 either side: in `padded.dts`'s frames 4000-6000 their indexes missed 1-4% of the time, the
+  fit's error there 0.017 steps RMS, 0.25 without those terms), and the second gains' term; only
+  where the value and a 32nd of the bottom subband's come to 4 steps or more (its part elsewhere
+  under a 20th of a step), and taken where it has been the index more often than the decode's own
+  by 16 (by 4, 87 bytes smaller in all, but FATE's X96 sample with its lossless WAV 11 bytes
+  bigger). And the lookahead's analyses, every band the subframe's take, are the next subframe's
+  first ones where made the same way (the same values: 16 analyses a subframe again, not 28), and
+  stop at the WAV's end (0s past it), whose continuation, fitted for every channel, took 1.4% of the
+  instructions of FATE's XCH sample with its WAV decompressing (5 bytes bigger in all). With
+  their WAVs, the 38 runs 394527 bytes to 388757 (1.5%, abd's retune, below, 1395 of it: Fire 2.2%,
+  `padded.dts` 2.6%, `dtswavsample14.wav` 1.0%, `dtswavsample16.wav` 0.4%; FATE's `dts_es.dts`'s
+  24-bit decode 2 bytes bigger); without them the same. By 60 runs paired with format 203's build,
+  as fast (FATE's X96 sample with its WAV 0.5% less time decompressing); by the medians of 15 runs
+  interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the least the
+  DTS:X sample without its WAV, 345 compressing and 346 decompressing. An index that is neither, the
   audio's 4 or more, is coded by whether it lies within 4 of the audio's, then its side (that one's,
   or the other) and its distance in unary; else as its magnitude, from the top bit down, as any
   index is without the WAV (the core 2.1% smaller in all: the 7.1 DTS-HD MA streams' and `3-1.dts`'s
@@ -3691,14 +3709,19 @@ and without them, where smd and sdd code too, the 31 runs 1730 bytes smaller (FA
 bytes bigger, `Master Audio 7.1.dts` 28, three others within 10). As fast: by the medians of 80 runs
 paired with format 199's build, the DTS:X sample's times 0.2-1.4% less, FATE's XCH sample without
 its WAV 0.7% decompressing; every sample of the check list over 300 KB/s both ways by the medians of
-15 runs interleaved, twice.
+15 runs interleaved, twice. Format 204 tunes abd again (a pass on format 202's dumps of the
+decoded runs and FATE's short decoded samples, those ten times over, `96-24.dts`'s three, from where
+an earlier, interrupted pass had stopped: its output there 45968 bytes to 45113 in all, 1.9%): on
+format 203, with their WAVs, the 38 runs 1395 bytes smaller (`padded.dts`
+598, `dtswavsample14.wav` 66, the 16-bit decode of `ES 6.1 16bit.dts` 46; FATE's `dts_es.dts`'s
+24-bit decode 2 bytes bigger); without them the same.
 `./mk.sh check 9 stream wav ...` (and `8`)
 confirms that the tuning build, the shipping build and the build without AVX2 write the same
 files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (203), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (204), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

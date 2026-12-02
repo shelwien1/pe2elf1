@@ -1781,17 +1781,50 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr int B0_F = 12;
   static constexpr int B0_N = 26 + B0_F;
   LfeFit<B0_N, -1> b0fit;
-  S64 b0nx[NCH][B0_F], b0nx_t[NCH];
+  // Since format 204 subbands 1 to 3 the same way, by a fit of their own (b1fit: the channels' and
+  // those subbands' together), of symmetric terms, the synthesis and the analysis being symmetric:
+  // the decode's present value; the sums of its values 2, 4, ..., 12 either side (its last as the
+  // subframe started, xprv; its next past the subframe as b0_next() makes them); the sums of the
+  // bottom subband's 8 and 10 either side (1.7e-6 and 3.4e-7 of those, where it is loud, reach
+  // subbands 1 and 2: in `padded.dts`'s frames 4000-6000 their indexes missed 1-4% of the time, the
+  // fit's error there 0.017 steps RMS, 0.25 without those terms, by least squares on them); and the
+  // second gains' term. Only where the value and a 32nd of the bottom subband's come to 4 steps or
+  // more (else its part lies under a 20th of a step); taken where it has been the index more often
+  // than the decode's own by 16 (b1r: by 4, FATE's X96 sample with its lossless WAV 11 bytes bigger)
+  static constexpr int B1_B = 4, B1_N = 10;
+  LfeFit<B1_N, -1> b1fit;
+  U32 b1r[2], b1n;
+  S64 xprv[NCH][B1_B][16];  // (the 16 values before the subframe of its subbands 0 to B1_B - 1, 0s none)
+  S64 xs_t[NCH];
+  int xs_n[NCH];
+  S64 b0nx[NCH][B1_B][B0_F], b0nx_t[NCH];
+  // (since format 204 the lookahead's analyses whole, every band the subframe's take, are the next
+  // subframe's first where made the same way (lax: for the subframe from la_t - 1, la_v of them, by
+  // the binding la_g, the rule la_p, la_n bands, the filters la_f, the WAV's last frame as vend_on
+  // had it, la_e; the same values), so that a subframe takes 16 analyses again, not 28; and the
+  // lookahead stops at the WAV's end (0s past it), whose continuation, fitted for each channel
+  // there, took 1.4% of the instructions of FATE's XCH sample with its WAV, decompressing)
+  alignas(32) S64 lax[NCH][B0_F][NSUB96];
+  S64 la_t[NCH];
+  int la_g[NCH], la_p[NCH], la_n[NCH], la_e[NCH], la_v[NCH];
+  const S64* la_f[NCH];
   void b0_next(int ch) {
     if (b0nx_t[ch] == t0 + 1) return;
     b0nx_t[ch] = t0 + 1;
-    const int up = bind.up;
+    const int up = bind.up, nb = x96a ? NSUB96 : NSUB, pcm = !ss_rule() && !x96a;
     const S64 o0 = 32 * up * t0 + bind.off;
-    for (int k = 0; k < B0_F; k++) {
-      S64 x[64];
-      analyze_bound(*wav, gsel[ch] ? bind2 : bind, ch, o0 + 32 * up * (S64)(nsmp + k), fir, x, 1, !ss_rule() && !x96a);
-      b0nx[ch][k] = x[0];
+    int k = 0;
+    for (; k < B0_F; k++) {
+      const S64 o = o0 + 32 * up * (S64)(nsmp + k);
+      if ((U64)o > wav->nsamp) break;  // (past the WAV's end: 0s, as without the WAV)
+      S64* const x = lax[ch][k];
+      analyze_bound(*wav, gsel[ch] ? bind2 : bind, ch, o, fir, x, nb, pcm);
+      for (int b = 0; b < B1_B; b++) b0nx[ch][b][k] = x[b];
     }
+    la_v[ch] = k;
+    for (; k < B0_F; k++)
+      for (int b = 0; b < B1_B; b++) b0nx[ch][b][k] = 0;
+    la_t[ch] = t0 + nsmp + 1, la_g[ch] = gsel[ch], la_p[ch] = pcm, la_n[ch] = nb, la_f[ch] = fir, la_e[ch] = vend_on;
   }
   // Where X96 codes the core's subbands too, the core's values against the decode's, by channel and
   // subband from JE_B0 up: a least squares fit of the core's decoded values on the 64-band
@@ -2551,8 +2584,27 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           for (int b = 0; b < NSUB; b++) XO[ch][b][j] = x[b];
         }
       }
+      if (xs_t[ch] && xs_t[ch] - 1 + xs_n[ch] == t0) {
+        for (int b = 0; b < B1_B; b++) {
+          S64 h[16 + NSMP];
+          const int n = xs_n[ch];
+          for (int k = 0; k < 16; k++) h[k] = xprv[ch][b][k];
+          for (int k = 0; k < n; k++) h[16 + k] = X[ch][b][k];
+          for (int k = 0; k < 16; k++) xprv[ch][b][k] = h[n + k];
+        }
+      } else {
+        memset(xprv[ch], 0, sizeof xprv[ch]);
+      }
+      xs_t[ch] = t0 + 1, xs_n[ch] = nsmp;
+      const int lnb = x96a ? NSUB96 : NSUB, lpcm = !ss_rule() && !x96a;
+      const int lah = la_t[ch] == t0 + 1 && la_g[ch] == gsel[ch] && la_p[ch] == lpcm && la_n[ch] == lnb && la_f[ch] == fir &&
+                              la_e[ch] == vend_on
+                          ? la_v[ch]
+                          : 0;
+      la_t[ch] = 0;
       for (int j = 0; j < nsmp; j++) {
-        analyze_bound(*wav, gsel[ch] ? bind2 : bind, ch, o0 + 32 * up * j, fir, x, x96a ? NSUB96 : NSUB, !ss_rule() && !x96a);
+        if (j < lah) memcpy(x, lax[ch][j], sizeof(S64) * (size_t)lnb);
+        else analyze_bound(*wav, gsel[ch] ? bind2 : bind, ch, o0 + 32 * up * j, fir, x, lnb, lpcm);
         for (int b = 0; b < NSUB; b++) X[ch][b][j] = x[b];
         for (int c = 0; c < CPL_N; c++) {
           const int tb = NSUB - 1 - c;
@@ -6654,7 +6706,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       f0[16] = xv;
       for (int k = 0; k < 8; k++) f0[17 + k] = b0w[ch][k];
       if (j + B0_F >= s.nssc * 8) b0_next(ch);
-      for (int k = 0; k < B0_F; k++) f0[25 + k] = j + 1 + k < s.nssc * 8 ? X[ch][0][j + 1 + k] : b0nx[ch][j + 1 + k - s.nssc * 8];
+      for (int k = 0; k < B0_F; k++) f0[25 + k] = j + 1 + k < s.nssc * 8 ? X[ch][0][j + 1 + k] : b0nx[ch][0][j + 1 + k - s.nssc * 8];
       f0[25 + B0_F] = bind.alt[ch] && gsel[ch] ? xv : 0;
       const S64 xc = xv - b0fit.predict(f0);
       S128 d;
@@ -6662,12 +6714,30 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       qb = requant(xc - shl64(pred, AQ_F), ss, lo, hi, &d, &o);
       if (jx_more(b0r, 4, 1)) xv = xc;
     }
+    const int b1 = (x96a || ss_rule()) && bnd && b >= 1 && b < B1_B &&
+                   (xv < 0 ? -xv : xv) + ((X[ch][0][j] < 0 ? -X[ch][0][j] : X[ch][0][j]) >> 5) >= 4 * ss;
+    S64 f1[B1_N], q1f = 0;
+    if (b1) {
+      const int n = s.nssc * 8;
+      if (j + 12 >= n) b0_next(ch);
+      auto xa = [&](int bb, int t) -> S64 { return t < 0 ? (t >= -16 ? xprv[ch][bb][16 + t] : 0) : t < n ? X[ch][bb][t] : b0nx[ch][bb][t - n]; };
+      f1[0] = xv;
+      for (int k = 1; k <= 6; k++) f1[k] = xa(b, j - 2 * k) + xa(b, j + 2 * k);
+      f1[7] = xa(0, j - 8) + xa(0, j + 8);
+      f1[8] = xa(0, j - 10) + xa(0, j + 10);
+      f1[9] = bind.alt[ch] && gsel[ch] ? xv : 0;
+      const S64 xc = xv - b1fit.predict(f1);
+      S128 d;
+      S64 o;
+      q1f = requant(xc - shl64(pred, AQ_F), ss, lo, hi, &d, &o);
+      if (jx_more(b1r, 16, 1)) xv = xc;
+    }
     // (a lossless WAV's: with its bias, m 2^-25 of the bottom subband's value, bias_learn()'s)
     const bool lk = bnd && b > 0 && !ss_rule() && !x96a && !fx;
     const S64 xu = xv;
     if (lk) xv += rshift(X[ch][0][j] * lk_c[b], 25);
     if (bnd) q0 = qp = requant(xv - shl64(pred, AQ_F), ss, lo, hi, &dist, &alt);
-    if (b0) {  // (the decode's own index, for the tally)
+    if (b0 || b1) {  // (the decode's own index, for the tally)
       S128 d;
       S64 o;
       q0 = requant(X[ch][b][j] - shl64(pred, AQ_F), ss, lo, hi, &d, &o);
@@ -7966,6 +8036,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     if (x96a) yc[ch][b][fb0 + j] = y;
     if (fx) jx_tally(jx_r[b], v, q0, qf);
+    if (b1) {
+      jx_tally(b1r, v, q0, q1f);
+      b1fit.add(f1, X[ch][b][j] - shl64(y, AQ_F), ss >> 6 > (S64)1 << 22 ? ss >> 6 : (S64)1 << 22);
+      if (++b1n >= 64) b1fit.refit(), b1n = 0;
+    }
     if (b0) {  // (the fit, and the last values)
       jx_tally(b0r, v, q0, qb);
       b0fit.add(f0, X[ch][0][j] - shl64(y, AQ_F), ss >> 6 > (S64)1 << 22 ? ss >> 6 : (S64)1 << 22);
