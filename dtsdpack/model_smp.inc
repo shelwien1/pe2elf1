@@ -1769,10 +1769,30 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // samples; on `96-24.dts`'s, R^2 0.97; the next ones `ES 6.1 16bit.dts`'s core 2.1% smaller,
   // `96-24.dts`'s 0.3%, 4 of them 0.1%, 16 as 12); the decode less the fit's is the audio's value
   // where its index has been the core's more often than the decode's own, by a margin (b0r:
-  // jx_tally()'s)
+  // jx_tally()'s). Since format 203 the next 12 past the subframe too (the WAV's analysis there as
+  // the subframe's own: b0nx, made for the subframe from b0nx_t - 1, as the fit first reaches past
+  // it), and the present one where the channel takes its binding's second pair of gains (0
+  // elsewhere): the decoder's synthesis and the analysis together make the decode the core's
+  // values plus 7.0e-5 of them, 4.1e-5 of those 10 either side and less of the rest (FFmpeg's
+  // decodes of `padded.dts` and `dtswavsample14.wav` alike), more than a step where the bottom
+  // subband is loud and finely quantized, as in `padded.dts`'s frames 4000-6000 (its indexes there
+  // missed 21-33% of the time); and the gains' 2^-15 too, where they switch (16 as 12, 53 bytes
+  // bigger in all)
   static constexpr int B0_F = 12;
-  static constexpr int B0_N = 25 + B0_F;
+  static constexpr int B0_N = 26 + B0_F;
   LfeFit<B0_N, -1> b0fit;
+  S64 b0nx[NCH][B0_F], b0nx_t[NCH];
+  void b0_next(int ch) {
+    if (b0nx_t[ch] == t0 + 1) return;
+    b0nx_t[ch] = t0 + 1;
+    const int up = bind.up;
+    const S64 o0 = 32 * up * t0 + bind.off;
+    for (int k = 0; k < B0_F; k++) {
+      S64 x[64];
+      analyze_bound(*wav, gsel[ch] ? bind2 : bind, ch, o0 + 32 * up * (S64)(nsmp + k), fir, x, 1, !ss_rule() && !x96a);
+      b0nx[ch][k] = x[0];
+    }
+  }
   // Where X96 codes the core's subbands too, the core's values against the decode's, by channel and
   // subband from JE_B0 up: a least squares fit of the core's decoded values on the 64-band
   // analysis's of the subband about each, 3 either side (je_feat()), the older forgotten. The
@@ -2460,6 +2480,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       hi = imax(hi, 64 * up * (n0 + lfe_n - 1 + LFE_K) + bind.off + 32 * up);
     }
     wav->need(lo, hi);
+    wav->need(lo, hs + 32 * up * (S64)B0_F);  // (b0_next()'s: whatever the rules, as the LFE's below)
     // (lfe_dec()'s, to its last value's, whether it is taken or not: the WAV read the same at both
     // ends whatever the rules (the binding's first pass reads on at the coding end))
     if (lfe_on && up == 1) wav->need(lo, 64 * (n0 + lfe_n + 7) + bind.off);
@@ -6632,7 +6653,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       for (int k = 0; k < 16; k++) f0[k] = b0y[ch][k];
       f0[16] = xv;
       for (int k = 0; k < 8; k++) f0[17 + k] = b0w[ch][k];
-      for (int k = 0; k < B0_F; k++) f0[25 + k] = j + 1 + k < s.nssc * 8 ? X[ch][0][j + 1 + k] : 0;
+      if (j + B0_F >= s.nssc * 8) b0_next(ch);
+      for (int k = 0; k < B0_F; k++) f0[25 + k] = j + 1 + k < s.nssc * 8 ? X[ch][0][j + 1 + k] : b0nx[ch][j + 1 + k - s.nssc * 8];
+      f0[25 + B0_F] = bind.alt[ch] && gsel[ch] ? xv : 0;
       const S64 xc = xv - b0fit.predict(f0);
       S128 d;
       S64 o;

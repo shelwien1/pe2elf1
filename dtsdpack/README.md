@@ -594,7 +594,24 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   decode's present one, its last 8 and its next 12 in the subframe (0 past it: `ES 6.1 16bit.dts`'s
   core 2.1% smaller, `96-24.dts`'s 0.3%), and the decode less the fit's is the audio's value where
   its index has been the core's more often than the decode's own (98.9% and 99.9% of those indexes,
-  the cores 2.3% and 3.4% smaller; a lossless WAV's gains nothing). An index that is neither, the
+  the cores 2.3% and 3.4% smaller; a lossless WAV's gains nothing). Since format 203 the fit has the
+  decode's next 12 values past the subframe too (the WAV's analysis there, as the subframe's own),
+  and the present one where the channel takes its binding's second pair of gains (0 elsewhere). The
+  decoder's synthesis and the analysis together make the decode the core's values plus 7.0e-5 of
+  them, 4.1e-5 of those 10 either side and less of the rest (FFmpeg's decodes of `padded.dts` and
+  `dtswavsample14.wav` alike), more than a step where the bottom subband is loud and finely
+  quantized: in `padded.dts`'s frames 4000-6000 (ABITS 20-24) its indexes there missed 21-33% of the
+  time, 21.5 KB of its 119 KB, the next values cut at the subframe's end doubling the fit's error
+  (0.88 steps RMS to 2.0, by least squares on them); and its binding's two pairs of gains (32767 and
+  32768 32768ths), switching, differ by 2^-15, another step RMS there. With their WAVs, the 38 runs
+  448753 bytes to 394527 (12.1%: `dtswavsample14.wav` 24.9%, `padded.dts` 18.4% (the gains' term
+  4.7% of it), `ES 6.1 16bit.dts` 2.7%, `96-24.dts` 0.7%; `dtswavsample16.wav` 19 bytes bigger);
+  without them the same. The next 16, 53 bytes bigger in all. By 60 runs paired with format 202's
+  build, FATE's XCH and X96 samples with their WAVs 1.7% and 2.1% more time decompressing (12 more
+  analyses a subframe, and past the WAV's end its continuation fitted for every channel), `padded.dts`
+  as fast (29-30 seconds each way); by the medians of 15 runs interleaved with it, twice, every sample
+  of the check list over 300 KB/s both ways, the least the DTS:X sample with its WAV compressing, 344
+  (format 202's build 343). An index that is neither, the
   audio's 4 or more, is coded by whether it lies within 4 of the audio's, then its side (that one's,
   or the other) and its distance in unary; else as its magnitude, from the top bit down, as any
   index is without the WAV (the core 2.1% smaller in all: the 7.1 DTS-HD MA streams' and `3-1.dts`'s
@@ -3681,7 +3698,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (202), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (203), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
