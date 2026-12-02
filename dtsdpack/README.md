@@ -629,7 +629,17 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   24-bit decode 2 bytes bigger); without them the same. By 60 runs paired with format 203's build,
   as fast (FATE's X96 sample with its WAV 0.5% less time decompressing); by the medians of 15 runs
   interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the least the
-  DTS:X sample without its WAV, 345 compressing and 346 decompressing. An index that is neither, the
+  DTS:X sample without its WAV, 345 compressing and 346 decompressing. Since format 206 the scale
+  factor, bit allocation and transient searches see subbands 0 to 3 less those fits' corrections
+  too, where the fits have been the index more often than the decode's own by 64, the subframe's
+  own values in place of the decoded ones before each (its side information comes before its
+  samples): with their WAVs, the 38 runs 376190 bytes to 369755 (1.7%: `dtswavsample16.wav` 4.5%,
+  `ES 6.1 16bit.dts` 3.9%, `padded.dts` 2.6%, `dtswavsample14.wav` 0.8%; none bigger); without them
+  the same. By 4 and 16, as the indexes take them, 154 bytes smaller still, but FATE's XCH sample
+  with its WAV 36 bytes bigger. As fast as format 205 (by 60 runs paired with its build, within
+  0.8%); by the medians of 15 runs interleaved with it, twice, every sample of the check list over
+  300 KB/s both ways, the least the DTS:X sample with its WAV compressing, 333 (format 205's build
+  332). An index that is neither, the
   audio's 4 or more, is coded by whether it lies within 4 of the audio's, then its side (that one's,
   or the other) and its distance in unary; else as its magnitude, from the top bit down, as any
   index is without the WAV (the core 2.1% smaller in all: the 7.1 DTS-HD MA streams' and `3-1.dts`'s
@@ -3739,7 +3749,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (205), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (206), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

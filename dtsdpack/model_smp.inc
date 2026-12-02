@@ -3554,13 +3554,58 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // subsubframes j0 to j1 (8 samples each), less the ADPCM prediction where the subband predicts:
   // from the 4 samples before the subframe as the encoder had them (hist4()), then from its own
   // (the subframe's decoder's samples aren't decoded yet)
+  // (since format 206 the searches (the scale factors', the ABITS', the transients') see a decoded
+  // WAV's subbands 0 to 3 less their fits' corrections, where those fits have been the index more
+  // often than the decode's own by 64 (by 4 and 16, as the indexes take them, FATE's XCH sample
+  // with its WAV 36 bytes bigger), the subframe's values in place of the decoded ones before them,
+  // which the side information comes before: xcv, made for the subframe from xcv_t - 1)
+  S64 xcv[NCH][B1_B][NSMP], xcv_t[NCH][B1_B];
+  const S64* xs_vals(int ch, int b) {
+    if (b >= B1_B || !bound[ch] || !(x96a || ss_rule())) return X[ch][b];
+    if (b == 0 ? !jx_more(b0r, 64, 1) : !jx_more(b1r, 64, 1)) return X[ch][b];
+    S64* const o = xcv[ch][b];
+    if (xcv_t[ch][b] == t0 + 1) return o;
+    xcv_t[ch][b] = t0 + 1;
+    const int n = nsmp;
+    b0_next(ch);
+    if (b == 0) {
+      for (int j = 0; j < n; j++) {
+        S64 f[B0_N];
+        for (int k = 0; k < 16; k++) {
+          const int t = j - 1 - k;
+          f[k] = t >= 0 ? X[ch][0][t] : b0y[ch][-1 - t];
+        }
+        f[16] = X[ch][0][j];
+        for (int k = 0; k < 8; k++) {
+          const int t = j - 1 - k;
+          f[17 + k] = t >= 0 ? X[ch][0][t] : b0w[ch][-1 - t];
+        }
+        for (int k = 0; k < B0_F; k++) f[25 + k] = j + 1 + k < n ? X[ch][0][j + 1 + k] : b0nx[ch][0][j + 1 + k - n];
+        f[25 + B0_F] = bind.alt[ch] && gsel[ch] ? X[ch][0][j] : 0;
+        o[j] = X[ch][0][j] - b0fit.predict(f);
+      }
+    } else {
+      auto xa = [&](int bb, int t) -> S64 { return t < 0 ? (t >= -16 ? xprv[ch][bb][16 + t] : 0) : t < n ? X[ch][bb][t] : b0nx[ch][bb][t - n]; };
+      for (int j = 0; j < n; j++) {
+        S64 f1[B1_N];
+        f1[0] = X[ch][b][j];
+        for (int k = 1; k <= 6; k++) f1[k] = xa(b, j - 2 * k) + xa(b, j + 2 * k);
+        f1[7] = xa(0, j - 8) + xa(0, j + 8);
+        f1[8] = xa(0, j - 10) + xa(0, j + 10);
+        f1[9] = bind.alt[ch] && gsel[ch] ? X[ch][b][j] : 0;
+        o[j] = X[ch][b][j] - b1fit.predict(f1);
+      }
+    }
+    return o;
+  }
   int scale_values(const CoreSub& s, int ch, int b, int j0, int j1, S64* v) {
     S64 h[4];
     hist4(ch, b, h);
     const int pm = s.pmode[ch][b], pvq = s.pvq[ch][b];
+    const S64* const xs = xs_vals(ch, b);
     int n = 0;
     for (int j = 0; j < j1 * 8; j++) {
-      const S64 x = X[ch][b][j];
+      const S64 x = xs[j];
       if (j >= j0 * 8) v[n++] = pm ? x - adpcm_pred_x(pvq, h) : x;
       h[3] = h[2], h[2] = h[1], h[1] = h[0], h[0] = x;
     }
