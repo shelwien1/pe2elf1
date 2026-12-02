@@ -2874,7 +2874,20 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   TMODE goes against the subband below's and the channel before's in the subframe too, each as
   none, 0, the search's or another: a transient is at the same subsubframe in the subbands and
   channels it is in, and where its two scale factors are the same its decode shows none (the DTS
-  CD's sample's core 4.6% smaller). A lossless WAV's encoders
+  CD's sample's core 4.6% smaller). Since format 211 the second guess, after the search's, is the
+  subsubframe after the largest rise in the subband's energy (each subsubframe's against the one's
+  before), where it was the subband's last TMODE: where the search sees no transient, for its two
+  scale factors are the same, the encoders' is there nearly always (Fire's 5600 of the 6917 the
+  search doesn't see, the last TMODE 1036; `dtswavsample14.wav`'s 8197 of 9520, the last 1832), and
+  where the search's split misses, too (Fire's 595 of 624). With their WAVs, the 38 runs 358063
+  bytes to 356157 (0.5%: Fire 10.5%, `dtswavsample14.wav` 3.9%, `padded.dts` 0.03%; three runs a
+  byte bigger); without them the same. (The channel before's transients elsewhere in the subframe,
+  or the channel's further below, as a context in the place of the search's TMODE where that is
+  none: 8 bytes smaller, and 145 bigger.) As fast as format 210 (by 60 runs paired with its build,
+  within 2%: FATE's XCH sample with its WAV 1.8% more time compressing, its 90% interval -0.4% to
+  2.3%); by the medians of 15 runs interleaved with it, twice, every sample of the check list over
+  300 KB/s both ways, the least the DTS:X sample and FATE's X96 sample with their WAVs compressing,
+  321 (format 210's build 320). A lossless WAV's encoders
   make a transient only where a subsubframe's energy is 8 times the one before's at least
   (not once below, in `s.2.dts`'s 3.5 million), never in a subband that predicts and once in one
   from 20 up (the Cymatics stream's encoder 2721 times there), and the likelier the larger the rise
@@ -3805,7 +3818,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (210), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (211), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

@@ -243,6 +243,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   U32 qcn[NCH][NSUB][2];
   U32 chm[NCH];            // and the channel's last 32 (those coded against the audio)
   int ac[NCH][NSUB], es[NCH][NSUB], ec[NCH][NSUB];  // the subframe's subbands' autocorrelation, energy, its change
+  int epos[NCH][NSUB];  // (and the subsubframe after its largest rise, 1 up: 0 where one subsubframe)
   int eq[NCH][NSUB];       // and where in its scale factor's bucket the energy lies (scale_quarter())
   int esmax[NCH];          // the channel's loudest subband's energy (es)
   S64 tlev[NCH][NSMP];     // the channel's level at each of the subframe's samples: the root of the sum of its subband
@@ -2644,15 +2645,21 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         es[ch][b] = 1 + scale_pred(v, nsmp, tab, nt, &near);
         eq[ch][b] = scale_quarter(v, nsmp, tab, nt, es[ch][b] - 1);
         // how the energy changes: the largest rise from a subsubframe to the next, in halvings
-        // (0 none: one subsubframe; 1 none to 8 more than 2^7 times)
-        int up = 0;
+        // (0 none: one subsubframe; 1 none to 8 more than 2^7 times); and the subsubframe it rises
+        // to, by the ratio of each one's energy to the one's before (each plus a unit of 2^-2AQ_F), the
+        // first of equals
+        int up = 0, ep = 0;
+        double er = 0;
         for (int k = 1; k < s.nssc; k++) {
           const S128 a = ee[k - 1] + 1, z = ee[k];
           int h = 0;
           while (h < 7 && z > (a << (h + 1))) h++;
           if (z > a && h + 1 > up) up = h + 1;
+          const double q = (double)(z + 1) / (double)a;
+          if (!ep || q > er) ep = k, er = q;
         }
         ec[ch][b] = s.nssc > 1 ? 1 + up : 0;
+        epos[ch][b] = ep;
       }
       esmax[ch] = 0;
       for (int b = 0; b < NSUB; b++) esmax[ch] = imax(esmax[ch], es[ch][b]);

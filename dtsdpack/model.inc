@@ -687,7 +687,11 @@ struct Model : ModelX96<f_DEC, LV> {
                        // search's or another, as 6 + 4 the one below's + the other's: a transient is at the
                        // same subsubframe in the subbands and channels it is in, the search finds none where
                        // its two scale factors are the same, and the subband below's and the channel
-                       // before's TMODEs are already there: the DTS CD's sample's core 4.6% smaller)
+                       // before's TMODEs are already there: the DTS CD's sample's core 4.6% smaller; and
+                       // since format 211 the subsubframe after the largest rise in the subband's energy
+                       // the second guess, where the subband's last TMODE was: where its two scale factors
+                       // are the same, the encoders' transient is there 81-86% of the time, the last
+                       // one's 36-37%, Fire's core 10.5% smaller)
         account(CAT_SIDE);
         int gt = -1, gc = 0;
         if (twin_field(fid, ch, b, v, lo, hi)) break;
@@ -696,7 +700,8 @@ struct Model : ModelX96<f_DEC, LV> {
           auto rel = [&](int c, int k) {  // (0 none coded, 1 none there, 2 the search's, 3 another)
             return c < r.ch0() || k < 0 || k >= r.nvqsub[c] || !s.abits[c][k] ? 0 : !s.tmode[c][k] ? 1 : s.tmode[c][k] == gt ? 2 : 3;
           };
-          v = side_code(SF_TMSR, ch, b, v, lo, hi, 0, 1 + gt, hist.tmode[ch][b], gc, 1 + imin(s.abits[ch][b], 26),
+          const S32 pt = B::epos[ch][b] ? 1 + B::epos[ch][b] : hist.tmode[ch][b];
+          v = side_code(SF_TMSR, ch, b, v, lo, hi, 0, 1 + gt, pt, gc, 1 + imin(s.abits[ch][b], 26),
                         ec[ch][b], 6 + 4 * rel(ch, b - 1) + rel(ch - 1, b));
         }
         else if (bound[ch]) {  // (a lossless WAV's: against the rule, its class the context ac; and how the
