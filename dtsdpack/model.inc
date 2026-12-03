@@ -744,7 +744,8 @@ struct Model : ModelX96<f_DEC, LV> {
                        // since format 211 the subsubframe after the largest rise in the subband's energy
                        // the second guess, where the subband's last TMODE was: where its two scale factors
                        // are the same, the encoders' transient is there 81-86% of the time, the last
-                       // one's 36-37%, Fire's core 10.5% smaller)
+                       // one's 36-37%, Fire's core 10.5% smaller; since format 217 the transient rule's,
+                       // below)
         account(CAT_SIDE);
         int gt = -1, gc = 0;
         if (twin_field(fid, ch, b, v, lo, hi)) break;
@@ -753,9 +754,24 @@ struct Model : ModelX96<f_DEC, LV> {
           auto rel = [&](int c, int k) {  // (0 none coded, 1 none there, 2 the search's, 3 another)
             return c < r.ch0() || k < 0 || k >= r.nvqsub[c] || !s.abits[c][k] ? 0 : !s.tmode[c][k] ? 1 : s.tmode[c][k] == gt ? 2 : 3;
           };
-          const S32 pt = B::epos[ch][b] ? 1 + B::epos[ch][b] : hist.tmode[ch][b];
+          // (since format 217 the second guess the transient rule's (er_guess()), and where the search
+          // finds none (sure, gc 7), whether a transient there would have shown, as the context gc: 4
+          // where the RMS rule's scale factors of the parts before it and from it on are the same, 5
+          // one apart, 6 more; 7 where the rule has none. With their WAVs Fire's TMODEs 3883 bytes to
+          // 2927, `dtswavsample14.wav`'s 6210 to 4304, `padded.dts`'s 4123 to 3354)
+          const S32 pt = 1 + B::er_guess(s, ch, b);
+          if (!gt && pt > 1) {
+            S64 xv[NSMP];
+            const int n = B::scale_values(s, ch, b, 0, s.nssc, xv), k = 8 * (pt - 1);
+            const U32* tab = r.shuff[ch] == 6 ? SF7 : SF6;
+            const int nt = sf_entries(r.shuff[ch]);
+            int nr;
+            const int s1 = scale_pred(xv, k, tab, nt, &nr), s2 = scale_pred(xv + k, n - k, tab, nt, &nr);
+            gc = 4 + imin(s1 > s2 ? s1 - s2 : s2 - s1, 2);
+          }
           v = side_code(SF_TMSR, ch, b, v, lo, hi, 0, 1 + gt, pt, gc, 1 + imin(s.abits[ch][b], 26),
                         ec[ch][b], 6 + 4 * rel(ch, b - 1) + rel(ch - 1, b));
+          B::er_update(s, ch, b, (int)v);
         }
         else if (bound[ch]) {  // (a lossless WAV's: against the rule, its class the context ac; and how the
                                // energy rises against the subband's transient threshold, tr: `s.2.dts`'s

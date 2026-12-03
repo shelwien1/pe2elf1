@@ -243,7 +243,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   U32 qcn[NCH][NSUB][2];
   U32 chm[NCH];            // and the channel's last 32 (those coded against the audio)
   int ac[NCH][NSUB], es[NCH][NSUB], ec[NCH][NSUB];  // the subframe's subbands' autocorrelation, energy, its change
-  int epos[NCH][NSUB];  // (and the subsubframe after its largest rise, 1 up: 0 where one subsubframe)
+  // (since format 217 the transient rule's TMODE at each of its thresholds (er_guess()); and the
+  // energy of the subband's last subsubframe before the subframe, kept at the subframe's end)
+  static constexpr int ER_NT = 6, ER_NC = 7;
+  U8 erule[NCH][NSUB][ER_NT];
+  S128 elast[NCH][NSUB];
   int eq[NCH][NSUB];       // and where in its scale factor's bucket the energy lies (scale_quarter())
   int esmax[NCH];          // the channel's loudest subband's energy (es)
   S64 tlev[NCH][NSMP];     // the channel's level at each of the subframe's samples: the root of the sum of its subband
@@ -2652,21 +2656,29 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         es[ch][b] = 1 + scale_pred(v, nsmp, tab, nt, &near);
         eq[ch][b] = scale_quarter(v, nsmp, tab, nt, es[ch][b] - 1);
         // how the energy changes: the largest rise from a subsubframe to the next, in halvings
-        // (0 none: one subsubframe; 1 none to 8 more than 2^7 times); and the subsubframe it rises
-        // to, by the ratio of each one's energy to the one's before (each plus a unit of 2^-2AQ_F), the
-        // first of equals
-        int up = 0, ep = 0;
-        double er = 0;
+        // (0 none: one subsubframe; 1 none to 8 more than 2^7 times). (Formats 211-216 took the
+        // subsubframe it rises to, of the largest ratio, as TMODE's second guess: since format 217 the
+        // transient rule's, er_guess())
+        int up = 0;
         for (int k = 1; k < s.nssc; k++) {
           const S128 a = ee[k - 1] + 1, z = ee[k];
           int h = 0;
           while (h < 7 && z > (a << (h + 1))) h++;
           if (z > a && h + 1 > up) up = h + 1;
-          const double q = (double)(z + 1) / (double)a;
-          if (!ep || q > er) ep = k, er = q;
         }
         ec[ch][b] = s.nssc > 1 ? 1 + up : 0;
-        epos[ch][b] = ep;
+        for (int t = 0; t < ER_NT; t++) {  // (the first subsubframe over T times the one before, as er_guess() says)
+          static const int tn[ER_NT] = {21, 11, 5, 3, 17, 2}, td[ER_NT] = {20, 10, 4, 2, 10, 1};
+          int k1 = 0;
+          for (int k = 0; k < s.nssc; k++) {
+            const S128 a = (k ? ee[k - 1] : elast[ch][b]) + 1, z = ee[k] + 1;
+            if (z * td[t] > a * tn[t]) {
+              k1 = k;
+              break;
+            }
+          }
+          erule[ch][b][t] = (U8)k1;
+        }
       }
       esmax[ch] = 0;
       for (int b = 0; b < NSUB; b++) esmax[ch] = imax(esmax[ch], es[ch][b]);
@@ -2769,8 +2781,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     for (int ch = r.ch0(); ch < r.ch1(); ch++) {
       if (!bound[ch]) continue;
-      for (int b = 0; b < NSUB; b++)
+      for (int b = 0; b < NSUB; b++) {
         for (int k = 0; k < 4; k++) xh[ch][b][k] = X[ch][b][nsmp - 1 - k];
+        S128 e = 0;
+        for (int j = nsmp - 8; j < nsmp; j++) e += (S128)X[ch][b][j] * X[ch][b][j];
+        elast[ch][b] = e;
+      }
     }
   }
 
@@ -4485,10 +4501,25 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (lkv[0] + lkv[1] >= 1u << 12) lkv[0] >>= 1, lkv[1] >>= 1;
     return v;
   }
+  // (since format 217, a decoded WAV's VQ subband whose channel after links its vector to this one's
+  // (link_vq()): the decoder's values the same in both, but for the rounding)
+  bool link_vq(const CoreRec& r, int ch, int b) const {
+    return bound[ch] && ss_rule() && ch + 1 < r.npchs && bound[ch + 1] && b >= r.nvqsub[ch + 1] && b < r.nsubs[ch + 1] &&
+           r.shuff[ch + 1] == r.shuff[ch] && lks[1] > 4 * lks[0] + 32 && lkv[1] > 8 * lkv[0] + 16;
+  }
   S64 code_hfvq0(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v) {
     const int si = s.scale[ch][b][0];
     const S64 sc = r.shuff[ch] == 6 ? SF7[si] : SF6[si & 63];
     const S64* x = X[ch][b];
+    // (since format 217, where the channel after links its vector to this one's, the vectors are
+    // searched for on the mean of the two channels' values: `open bitrate.dts`'s 16-bit decode 4.4%
+    // smaller again)
+    S64 xa[NSMP];
+    if (link_vq(r, ch, b)) {
+      const S64* const x1 = X[ch + 1][b];
+      for (int i = 0; i < nsmp; i++) xa[i] = (x[i] + x1[i]) >> 1;
+      x = xa;
+    }
     const int tried = (hf_min_on() || ss_rule()) && !pm_lossless();
     // (a lossless WAV's, where the RMS rule's region of the encoder's scale factor (code_scale()'s
     // rule: the top subband's with the leak's noise in it) doesn't hold the values' RMS: the
@@ -5801,6 +5832,47 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (i > i1 && i < nt) fit(i);
     return bd < lim ? bd : ~0ull;
   }
+  // The TMODE the encoders' transient detectors seem to take (since format 217, a decoded WAV's
+  // second guess, model.inc): the first subsubframe whose energy (its values' squares' sum) is over T
+  // times the one's before, the subframe before's last subsubframe counted, so that where the rise
+  // is into the subframe's first there is none; none in a subband that predicts (ADPCM) where those
+  // have had a transient under a 16th of the time, nor in a subband that has had one under a 32nd of
+  // the time; T 21/20, 11/10, 5/4, 3/2, 17/10 or 2, the one whose rule has been the TMODE most often
+  // at the subband's class of ABITS (er_class(); 3/2 at first). The counts are halved at 4096. Fire's
+  // and `dtswavsample14.wav`'s encoder (and `padded.dts`'s) takes no transient above subband 19 nor
+  // in a subband that predicts, and its rule's T falls as the ABITS rise (2 at ABITS 1, 3/2 at
+  // 9-10, 21/20 at 16 and up: coarse steps round a quiet subsubframe's values to 0, and its decode
+  // rises more); where the largest rise is into the subframe's first subsubframe, it took a
+  // transient 0-3% of the time, against 53-88% where that lay within the subframe (at ABITS 5 and
+  // up). At 3/2, the rule was Fire's TMODE 81% of the time in subbands 0-19 (none 58%)
+  U32 er_hit[ER_NC][ER_NT], er_n[ER_NC], er_pm[2], er_sb[NSUB][2];
+  static int er_class(int a) { return a <= 1 ? 0 : a <= 4 ? 1 : a <= 8 ? 2 : a <= 10 ? 3 : a <= 12 ? 4 : a <= 15 ? 5 : 6; }
+  bool er_cut(int b) const { return er_sb[b][0] >= 64 && er_sb[b][1] * 32 < er_sb[b][0]; }
+  int er_guess(const CoreSub& s, int ch, int b) const {
+    if ((s.pmode[ch][b] && er_pm[1] * 16 < er_pm[0]) || er_cut(b)) return 0;
+    const int c = er_class(s.abits[ch][b]);
+    int bt = 3;
+    for (int t = 0; t < ER_NT; t++)
+      if (er_hit[c][t] > er_hit[c][bt]) bt = t;
+    return erule[ch][b][bt];
+  }
+  void er_update(const CoreSub& s, int ch, int b, int v) {  // (the TMODE v coded)
+    if (s.pmode[ch][b]) {
+      er_pm[v > 0]++;
+      if (er_pm[0] + er_pm[1] >= 4096) er_pm[0] >>= 1, er_pm[1] >>= 1;
+      return;
+    }
+    const bool cut = er_cut(b);
+    er_sb[b][v > 0]++;
+    if (er_sb[b][0] + er_sb[b][1] >= 4096) er_sb[b][0] >>= 1, er_sb[b][1] >>= 1;
+    if (cut) return;
+    const int c = er_class(s.abits[ch][b]);
+    for (int t = 0; t < ER_NT; t++) er_hit[c][t] += erule[ch][b][t] == v;
+    if (++er_n[c] >= 4096) {
+      er_n[c] >>= 1;
+      for (int t = 0; t < ER_NT; t++) er_hit[c][t] >>= 1;
+    }
+  }
   // The TMODE a decoded WAV says (the transient search), its ABITS known: the subsubframe from which
   // two scale factors' fit best, where 4 times better than one at least, *conf the log2 of that ratio
   // less 2, to 7; else where the subband's values fit one scale factor's lattice to a 64th of a step
@@ -6272,6 +6344,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           if (!past_end(t0 + j0 + i)) v_[m++] = v_[i];
         if (m) n = m;
       }
+      // (since format 217, a decoded WAV's VQ subband where the channel after has it in its VQ too and
+      // the stream links the two's scale factors and HF VQ vectors (lks, lkv; model.inc): the mean of
+      // the two channels' values, whose subband the decoder made of the same vector at the same scale
+      // factor where the encoder gave the channel after this one's, the decode's rounding in each its
+      // own. `open bitrate.dts`'s 16-bit decode 4.5% smaller)
+      if (hfb && !j && !early && n == nsmp && link_vq(r, ch, b)) {
+        const S64* const x1 = xs_vals(ch + 1, b);
+        for (int i = 0; i < n; i++) v_[i] = (v_[i] + x1[i]) >> 1;
+      }
       if (n) {
         // (a lossless WAV's top subband: its RMS with the bottom one's leak's noise in it, 2^-40 of
         // that one's power, as the encoder's scale factor goes: 81.6% of `s.2.dts`'s, from 79.2%; and
@@ -6345,8 +6426,22 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           }
         }
         pc = scale_ceil(v_, n, r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]));
+        // (since format 217, a decoded WAV's subband outside the VQ where the channel after has the same
+        // ABITS, neither has a transient and the stream links the two's scale factors (lks): the
+        // search on both channels' values, which then lie on the same lattice: `open bitrate.dts`'s
+        // 16-bit decode 1.6% smaller again)
+        S64 vj[NSMP];
+        const S64* vs = v_;
+        int nj = n;
+        if (!hfb && !tm && !j && !early && ss_rule() && ch + 1 < r.npchs && bound[ch + 1] && b < r.nvqsub[ch + 1] &&
+            s.abits[ch][b] > 0 && s.abits[ch + 1][b] == s.abits[ch][b] && !s.tmode[ch + 1][b] && r.shuff[ch + 1] == r.shuff[ch] &&
+            lks[1] > 4 * lks[0] + 32 && n == nsmp && 2 * n <= NSMP) {
+          for (int i = 0; i < n; i++) vj[i] = v_[i];
+          nj = n + scale_values(s, ch + 1, b, 0, s.nssc, vj + n);
+          vs = vj;
+        }
         if (search_on() && !pm_lossless())
-          ps = scale_search(r, s, ch, b, hfb, v_, n, p, &conf, hfb && hist.scale[ch][b] ? hist.scale[ch][b] - 1 : -1, &pu, &ub),
+          ps = scale_search(r, s, ch, b, hfb, vs, nj, p, &conf, hfb && hist.scale[ch][b] ? hist.scale[ch][b] - 1 : -1, &pu, &ub),
           tried = 1;
         if (hfb) sec = pu, pu = -1;  // (a VQ subband's: the second nearest)
       }

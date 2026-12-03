@@ -2354,6 +2354,40 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   interval 0.2% to 2.5%); by the medians of 15 runs interleaved with it, twice, every sample of the
   check list over 300 KB/s both ways, the least the DTS:X sample without its WAV compressing, 318
   (format 215's build 312, decompressing it: the host slower in the second round for both).
+  Since format 217, a decoded WAV's channels linked as format 214 found them (the channel after
+  given this one's scale factors and HF VQ vectors, lks and lkv saying so): a VQ subband's scale
+  factor goes by the mean of the two channels' values, whose subband the decoder made of the same
+  vector at the same scale factor, the decode's rounding in each its own, and so do the searches for
+  its vector; and outside the VQ, where the two have the same ABITS and neither a transient, the
+  scale factor search runs on both channels' values. `open bitrate.dts`'s 16-bit decode 17902 bytes
+  to 16083 (10.2%: the scale factors' mean 4.5%, the vectors' 4.4%, the joint search 1.6%). Against
+  it: the bit allocation search on both channels' values too, 502 bytes bigger. And a decoded WAV's
+  TMODE has the transient rule's as its second guess (model_smp.inc's er_guess()), in the place of
+  the subsubframe after the largest rise: Fire's and `dtswavsample14.wav`'s encoder (and
+  `padded.dts`'s) takes a transient at the first subsubframe whose energy is over some T times the
+  one's before, the subframe before's last subsubframe counted (in subbands 0-19 at ABITS 5 and up,
+  where the largest rise was into the subframe's first it took one 0-3% of the time, against 53-88%
+  where the largest lay within, 1.4 times or more), never in a subband that predicts (none of Fire's
+  14835 there, of `dtswavsample14.wav`'s 17182, of `padded.dts`'s 77625) nor above subband 19
+  (`padded.dts` 0.24% of the time there, 25% below), and its T falls as the ABITS rise (2 at ABITS
+  1, 3/2 at 9-10, 21/20 at 16 and up: coarse steps round a quiet subsubframe's values to 0, and its
+  decode rises more). So the rule's T is the one of six that has been right most often at the
+  subband's class of ABITS, and it has none in a predicted subband or a subband where transients
+  have been rare (under a 16th and a 32nd of the time). And where the search finds none (sure), its
+  sureness's context says whether a transient at the rule's would have shown: the RMS rule's scale
+  factors of the parts before it and from it on the same, one apart or more (the encoder's
+  transients the search can't see are those whose two scale factors are the same). Fire's TMODEs
+  3883 bytes to 2927, `dtswavsample14.wav`'s 6210 to 4304, `padded.dts`'s 4123 to 3354: with their
+  WAVs the rule at a fixed 3/2, the 36 runs 968 bytes smaller; its T by the ABITS, none in predicted
+  subbands or above subband 19, fixed, 3003; learned, 3774; with the context, 4394. Against it: the
+  neighbours' TMODEs against the rule's where the search has none, 7 bytes bigger; how many of the
+  six T agree, in the energy's change's place (ec), 939 bigger. With their WAVs, the 36 runs 338351
+  bytes to 332138 (1.8%: Fire 16.6%, `open bitrate.dts`'s 16-bit decode 10.2%, `dtswavsample14.wav`
+  6.7%, `padded.dts` 0.9%; four 1-2 bytes bigger); without them the same. As fast as format 216 (by
+  60 runs paired with its build, within 1.5%: FATE's `core_51_24_48_768_0` sample with its WAV 1.4%
+  more time compressing, its 90% interval 0.4% to 2.2%); by the medians of 15 runs interleaved with
+  it, twice, every sample of the check list over 300 KB/s both ways, the least the DTS:X sample
+  without its WAV decompressing, 311 (format 216's build 313; the host slower in the first round).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -3934,7 +3968,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (216), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (217), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

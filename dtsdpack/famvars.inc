@@ -128,7 +128,11 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      0-8), tr (PMODE, TMODE) how its energy rises against where the encoders seen take a
 //      transient, and make no prediction (model_smp.inc's pm_rise(): 0-5; a decoded WAV's TMODE where
 //      the transient search's is taken, SF_TMSR: 6 + 4 the subband below's TMODE + the channel
-//      before's, each 0 not coded, 1 none, 2 the search's, 3 another, model.inc; 0 for the other fields)
+//      before's, each 0 not coded, 1 none, 2 the search's, 3 another, model.inc; 0 for the other fields);
+//      SF_TMSR's lv is 1 + the transient search's TMODE, its pq 1 + the transient rule's (since format
+//      217: model_smp.inc's er_guess(); formats 211-216 the subsubframe after the largest rise), its ac
+//      the search's sureness, and where it finds none (7) and the rule has one, 4-6: how far apart the
+//      RMS rule's scale factors of the parts before it and from it on lie (0, 1, more; since format 217)
 // abt: bd, cc, la the last ABITS (1 + it, 0 none), lb the subband below's in the subframe (1 + it,
 //      0 none), es the audio's energy in the subband as a scale factor index (the RMS rule's; 1 +
 //      it, 0 none), de its change from the last (0-8, 9 none), ls the last scale factor less the
