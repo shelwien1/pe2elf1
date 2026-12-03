@@ -51,7 +51,7 @@ void D8_sdd_make( const M_sdd_v & D, tcx & X ) {
   j = 0;
   j = j*3 + (((fld)>2+(1-1))+((fld)>4+(1-1)));
   j = (j<<1) + ((((pq)>>1)&1)); // 000010
-  j = j*2 + (((st)>1+(1-1)));
+  j = j*26 + D8_sdd_j_st[__min(26,__max(0,(st)-(1-1)))];
 
   k = 0;
   k = k*2 + (((fld)>2+(1-1)));
@@ -76,7 +76,7 @@ void D8_sdd_make( const M_sdd_v & D, tcx & X ) {
   m = m*2 + (((fld)>5+(1-1)));
 
   w = 0;
-  w = w*2 + (((st)>0+(1-1)));
+  w = w*26 + D8_sdd_w_st[__min(26,__max(0,(st)-(1-1)))];
 
   t = 0;
 

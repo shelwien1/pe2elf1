@@ -243,10 +243,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   U32 qcn[NCH][NSUB][2];
   U32 chm[NCH];            // and the channel's last 32 (those coded against the audio)
   int ac[NCH][NSUB], es[NCH][NSUB], ec[NCH][NSUB];  // the subframe's subbands' autocorrelation, energy, its change
-  // (since format 217 the transient rule's TMODE at each of its thresholds (er_guess()); and the
-  // energy of the subband's last subsubframe before the subframe, kept at the subframe's end)
-  static constexpr int ER_NT = 6, ER_NC = 7;
-  U8 erule[NCH][NSUB][ER_NT];
+  // (since format 217 the transient rule's TMODE at each of its thresholds (er_guess()), since format
+  // 218 with how near its energy ratios came to the threshold; and the energy of the subband's last
+  // subsubframe before the subframe, kept at the subframe's end: since format 218 the last
+  // subframe's in which the subband didn't predict)
+  static constexpr int ER_NT = 7, ER_NC = 7;
+  U8 erule[NCH][NSUB][ER_NT], emarg[NCH][NSUB][ER_NT];
   S128 elast[NCH][NSUB];
   int eq[NCH][NSUB];       // and where in its scale factor's bucket the energy lies (scale_quarter())
   int esmax[NCH];          // the channel's loudest subband's energy (es)
@@ -2667,17 +2669,25 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           if (z > a && h + 1 > up) up = h + 1;
         }
         ec[ch][b] = s.nssc > 1 ? 1 + up : 0;
-        for (int t = 0; t < ER_NT; t++) {  // (the first subsubframe over T times the one before, as er_guess() says)
-          static const int tn[ER_NT] = {21, 11, 5, 3, 17, 2}, td[ER_NT] = {20, 10, 4, 2, 10, 1};
-          int k1 = 0;
+        for (int t = 0; t < ER_NT; t++) {  // (the first subsubframe over T times the one before, as er_guess() says;
+                                           // the margin the least of those up to it)
+          static const int tn[ER_NT - 1] = {21, 11, 5, 3, 17, 2}, td[ER_NT - 1] = {20, 10, 4, 2, 10, 1};
+          const int tn_ = t < ER_NT - 1 ? tn[t] : 19 + b, td_ = t < ER_NT - 1 ? td[t] : 19;
+          int k1 = 0, mg = 5;
           for (int k = 0; k < s.nssc; k++) {
             const S128 a = (k ? ee[k - 1] : elast[ch][b]) + 1, z = ee[k] + 1;
-            if (z * td[t] > a * tn[t]) {
+            const S128 zt = z * td_, at = a * tn_, hi = zt > at ? zt : at, lo = zt > at ? at : zt;
+            static const int mn[5] = {21, 11, 11, 3, 9}, md[5] = {20, 10, 9, 2, 4};
+            int m = 0;
+            while (m < 5 && hi * md[m] > lo * mn[m]) m++;
+            if (m < mg) mg = m;
+            if (zt > at) {
               k1 = k;
               break;
             }
           }
           erule[ch][b][t] = (U8)k1;
+          emarg[ch][b][t] = (U8)mg;
         }
       }
       esmax[ch] = 0;
@@ -2765,9 +2775,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     return m > 0;
   }
-  // the subframe done: the audio's last subband samples, as the next one's history; the LFE's
+  // the subframe done: the audio's last subband samples, as the next one's history (and the energy
+  // of their last subsubframe, the transient rule's, where the subband didn't predict); the LFE's
   // correction fit again
-  void smp_subframe_end(const CoreRec& r) {
+  void smp_subframe_end(const CoreRec& r, const CoreSub& s) {
     if (lfe_on) {
       lfit.refit(), lfit2.refit();
       if (!(++lfe_nsf & 15)) {
@@ -2785,7 +2796,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int k = 0; k < 4; k++) xh[ch][b][k] = X[ch][b][nsmp - 1 - k];
         S128 e = 0;
         for (int j = nsmp - 8; j < nsmp; j++) e += (S128)X[ch][b][j] * X[ch][b][j];
-        elast[ch][b] = e;
+        if (b >= r.nsubs[ch] || !s.pmode[ch][b]) elast[ch][b] = e;
       }
     }
   }
@@ -5837,23 +5848,34 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // times the one's before, the subframe before's last subsubframe counted, so that where the rise
   // is into the subframe's first there is none; none in a subband that predicts (ADPCM) where those
   // have had a transient under a 16th of the time, nor in a subband that has had one under a 32nd of
-  // the time; T 21/20, 11/10, 5/4, 3/2, 17/10 or 2, the one whose rule has been the TMODE most often
-  // at the subband's class of ABITS (er_class(); 3/2 at first). The counts are halved at 4096. Fire's
-  // and `dtswavsample14.wav`'s encoder (and `padded.dts`'s) takes no transient above subband 19 nor
-  // in a subband that predicts, and its rule's T falls as the ABITS rise (2 at ABITS 1, 3/2 at
-  // 9-10, 21/20 at 16 and up: coarse steps round a quiet subsubframe's values to 0, and its decode
-  // rises more); where the largest rise is into the subframe's first subsubframe, it took a
-  // transient 0-3% of the time, against 53-88% where that lay within the subframe (at ABITS 5 and
-  // up). At 3/2, the rule was Fire's TMODE 81% of the time in subbands 0-19 (none 58%)
+  // the time; T 21/20, 11/10, 5/4, 3/2, 17/10, 2 or (since format 218) 1 + b/19 in subband b, the
+  // one whose rule has been the TMODE most often at the subband's class of ABITS (er_class(); 1 +
+  // b/19 at first; 3/2 before format 218). The counts are halved at 4096. And (since format 218) *mg
+  // how near the ratios of the subsubframes' energies up to the TMODE came to that T: 0 within 21/20
+  // of it, 1 11/10, 2 11/9, 3 3/2, 4 9/4, 5 further or no rule. Fire's and `dtswavsample14.wav`'s
+  // encoder (and `padded.dts`'s) takes no transient above subband 19 nor in a subband that
+  // predicts, its T is 1 + b/19, and the energy before the subframe that it compares with is that
+  // of the last subframe in which the subband didn't predict (its detector skips those, keeping the
+  // energy it had: after a subframe that predicted, the rule was Fire's TMODE 65% of the time by
+  // the subframe before's energy, 99% by that one's, at ABITS 9 and up; `dtswavsample14.wav`'s 69%
+  // and 99%). By the decode's values, the rule was Fire's TMODE in subbands 0-19 98% of the time at
+  // ABITS 9-10, 99% at 11-12, 99.7% at 13-15, 98.7% at 16 and up, but 72% at ABITS 1 (coarse steps
+  // round a quiet subsubframe's values to 0, and its decode rises more: the six fixed T right most
+  // often fall as the ABITS rise, 2 at ABITS 1, 3/2 at 9-10, 21/20 at 16 and up; a floor of the
+  // noise of the least step in each subsubframe's energy, 74% at ABITS 1 at best, left out).
+  // Where the largest rise is into the subframe's first subsubframe, it took a transient
+  // 0-3% of the time, against 53-88% where that lay within the subframe (at ABITS 5 and up)
   U32 er_hit[ER_NC][ER_NT], er_n[ER_NC], er_pm[2], er_sb[NSUB][2];
   static int er_class(int a) { return a <= 1 ? 0 : a <= 4 ? 1 : a <= 8 ? 2 : a <= 10 ? 3 : a <= 12 ? 4 : a <= 15 ? 5 : 6; }
   bool er_cut(int b) const { return er_sb[b][0] >= 64 && er_sb[b][1] * 32 < er_sb[b][0]; }
-  int er_guess(const CoreSub& s, int ch, int b) const {
+  int er_guess(const CoreSub& s, int ch, int b, int* mg = nullptr) const {
+    if (mg) *mg = 5;
     if ((s.pmode[ch][b] && er_pm[1] * 16 < er_pm[0]) || er_cut(b)) return 0;
     const int c = er_class(s.abits[ch][b]);
-    int bt = 3;
+    int bt = ER_NT - 1;
     for (int t = 0; t < ER_NT; t++)
       if (er_hit[c][t] > er_hit[c][bt]) bt = t;
+    if (mg) *mg = emarg[ch][b][bt];
     return erule[ch][b][bt];
   }
   void er_update(const CoreSub& s, int ch, int b, int v) {  // (the TMODE v coded)

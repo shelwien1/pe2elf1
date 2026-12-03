@@ -51,7 +51,7 @@ void D9_sdd_make( const M_sdd_v & D, tcx & X ) {
 
   j = 0;
   j = j*2 + (((fld)>0+(1-1)));
-  j = j*3 + (((st)>0+(1-1))+((st)>1+(1-1)));
+  j = j*27 + D9_sdd_j_st[__min(26,__max(0,(st)-(1-1)))];
 
   k = 0;
   k = k*2 + (((fld)>2+(1-1)));
@@ -75,7 +75,7 @@ void D9_sdd_make( const M_sdd_v & D, tcx & X ) {
   m = m*3 + (((fld)>2+(1-1))+((fld)>5+(1-1)));
 
   w = 0;
-  w = w*3 + (((st)>0+(1-1))+((st)>1+(1-1)));
+  w = w*27 + D9_sdd_w_st[__min(26,__max(0,(st)-(1-1)))];
 
   t = 0;
 

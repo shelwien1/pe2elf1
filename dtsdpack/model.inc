@@ -758,8 +758,12 @@ struct Model : ModelX96<f_DEC, LV> {
           // finds none (sure, gc 7), whether a transient there would have shown, as the context gc: 4
           // where the RMS rule's scale factors of the parts before it and from it on are the same, 5
           // one apart, 6 more; 7 where the rule has none. With their WAVs Fire's TMODEs 3883 bytes to
-          // 2927, `dtswavsample14.wav`'s 6210 to 4304, `padded.dts`'s 4123 to 3354)
-          const S32 pt = 1 + B::er_guess(s, ch, b);
+          // 2927, `dtswavsample14.wav`'s 6210 to 4304, `padded.dts`'s 4123 to 3354; and since format
+          // 218 how near the rule's energy ratios came to its T as the context st, in the place of
+          // whether the value before kept its last: 3 + er_guess()'s *mg, + 6 where the rule has a
+          // transient, + 12 where the search has one)
+          int mg;
+          const S32 pt = 1 + B::er_guess(s, ch, b, &mg);
           if (!gt && pt > 1) {
             S64 xv[NSMP];
             const int n = B::scale_values(s, ch, b, 0, s.nssc, xv), k = 8 * (pt - 1);
@@ -769,6 +773,7 @@ struct Model : ModelX96<f_DEC, LV> {
             const int s1 = scale_pred(xv, k, tab, nt, &nr), s2 = scale_pred(xv + k, n - k, tab, nt, &nr);
             gc = 4 + imin(s1 > s2 ? s1 - s2 : s2 - s1, 2);
           }
+          B::sst = 3 + mg + 6 * (pt > 1) + 12 * (gt > 0);
           v = side_code(SF_TMSR, ch, b, v, lo, hi, 0, 1 + gt, pt, gc, 1 + imin(s.abits[ch][b], 26),
                         ec[ch][b], 6 + 4 * rel(ch, b - 1) + rel(ch - 1, b));
           B::er_update(s, ch, b, (int)v);
@@ -1178,7 +1183,7 @@ struct Model : ModelX96<f_DEC, LV> {
     B::level_commit(r, s, r.xpass ? 1 : 0);
     B::smp_fill(r, s);
     B::je_learn(r);
-    B::smp_subframe_end(r);
+    B::smp_subframe_end(r, s);
     for (int ch = r.ch0() + 1; ch < r.ch1(); ch++) {  // (two unbound channels' side fields' agreement)
       if (bound[ch] || bound[ch - 1]) continue;
       const int e = ch - 1;

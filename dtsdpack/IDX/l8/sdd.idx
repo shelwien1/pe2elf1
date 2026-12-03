@@ -50,7 +50,7 @@ Index i
 Index j
  j_fld: fld, 1!00101000
  j_pq: pq, &000010
- j_st: st, 1!01
+ j_st: st, 1!01111111111111111111111111
 
 Index k
  k_fld: fld, 1!00100000
@@ -75,7 +75,7 @@ Index m
  m_fld: fld, 1!00000100
 
 Index w
- w_st: st, 1!10
+ w_st: st, 1!10111111111111111111111111
 
 Index t
  t_fld: fld, 1!00000000

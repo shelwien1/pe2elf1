@@ -2388,6 +2388,31 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   more time compressing, its 90% interval 0.4% to 2.2%); by the medians of 15 runs interleaved with
   it, twice, every sample of the check list over 300 KB/s both ways, the least the DTS:X sample
   without its WAV decompressing, 311 (format 216's build 313; the host slower in the first round).
+  Since format 218, the transient rule's T may also be 1 + b/19 in subband b, the first guess, and
+  the energy before the subframe that it compares with is that of the last subframe in which the
+  subband didn't predict: so Fire's encoder's rule, found by its decode's values
+  (`dtswavsample14.wav`'s the same; `padded.dts`'s T too), whose detector skips the subframes that
+  predict, keeping the energy it had (after one, the rule was Fire's TMODE at ABITS 9 and up 65% of
+  the time by the subframe before's energy, 99% by the last one's that didn't predict;
+  `dtswavsample14.wav`'s 69% and 99%). In subbands 0-19 the rule was Fire's TMODE 98% of the time at
+  ABITS 9-10, 99% at 11-12, 99.7% at 13-15, 98.7% at 16 and up, but 72% at ABITS 1, whose three
+  levels show little of the energy (a floor of the least step's noise in each subsubframe's energy,
+  74% at best). And how near the ratios of the subsubframes' energies up to the rule's TMODE came to
+  its T (within 21/20 of it, 11/10, 11/9, 3/2, 9/4, further) is the TMODE's context st, in the place
+  of whether the value before kept its last, with whether the rule has a transient and whether the
+  search has one (sdd's j and w indexes split them all). Fire's TMODEs 2927 bytes to 2006,
+  `dtswavsample14.wav`'s 4304 to 2514, `padded.dts`'s 3354 to 2571: with their WAVs, the margin as
+  the context with the six T, the 36 runs 773 bytes smaller; with whether the rule has a transient,
+  1035; and whether the search has one, 1086; with T 1 + b/19 too, 3387; with the energy of the last
+  subframe that didn't predict, 4263. Against it: the margin as the nearest after a subframe that
+  predicted or had ABITS 0, 253 bytes smaller by the subframe before's energy, nothing by the last
+  one's that didn't predict; skipping the subframes of ABITS 0 too, the same. With their WAVs, the
+  36 runs 332138 bytes to 327875 (1.3%: Fire 19.3%, `dtswavsample14.wav` 6.7%, `padded.dts` 0.9%;
+  ten 1-8 bytes bigger, `open bitrate.dts`'s 16-bit decode 8); without them the same. As fast as
+  format 217 (by 60 runs paired with its build, within 1.2%: FATE's `dts_es.dts` with its WAV 1.0%
+  more time compressing, its 90% interval -0.1% to 2.1%); by the medians of 15 runs interleaved with
+  it, twice, every sample of the check list over 300 KB/s both ways, the least the DTS:X sample
+  without its WAV decompressing, 335 (format 217's build 337).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -3968,7 +3993,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (217), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (218), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

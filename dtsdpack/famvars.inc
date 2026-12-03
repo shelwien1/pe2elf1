@@ -117,22 +117,24 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 // sid: fld (SF_*), cc the channel (0 the first, 1 the next two, 2 the others), bd the subband,
 //      lv its last value (0 none, else 1 + it, to 63), pq the value of the place before in the
 //      subframe (the subband below's; LFE: the sample before), st whether that one kept its last
-//      value, ac the audio's subband's lag-1 autocorrelation over the subframe (0-7, as -1..1; 8
-//      none; since format 161 a channel's the WAV doesn't bind, PMODE's, of its subband's last 64
-//      decoded values; a lossless WAV's TMODE: the transient's class, model_smp.inc's
-//      tmode_rule() as whether the encoders take one makes it, model.inc), ab the subband's ABITS
-//      where coded before (1 + it; 0 none; PMODE: the gain of the subband's LPC, in quarters of
-//      halvings, to 27; an unbound
-//      channel's, of those 64 values'), ec how its energy changes over the subframe's subsubframes
-//      (0-8, 9 none; PMODE: model_smp.inc's pmode_gain(); an unbound channel's, that gain less 2,
-//      0-8), tr (PMODE, TMODE) how its energy rises against where the encoders seen take a
-//      transient, and make no prediction (model_smp.inc's pm_rise(): 0-5; a decoded WAV's TMODE where
-//      the transient search's is taken, SF_TMSR: 6 + 4 the subband below's TMODE + the channel
-//      before's, each 0 not coded, 1 none, 2 the search's, 3 another, model.inc; 0 for the other fields);
-//      SF_TMSR's lv is 1 + the transient search's TMODE, its pq 1 + the transient rule's (since format
-//      217: model_smp.inc's er_guess(); formats 211-216 the subsubframe after the largest rise), its ac
-//      the search's sureness, and where it finds none (7) and the rule has one, 4-6: how far apart the
-//      RMS rule's scale factors of the parts before it and from it on lie (0, 1, more; since format 217)
+//      value (SF_TMSR since format 218: 3 + how near the transient rule's energy ratios came to its
+//      T, 0-5, model_smp.inc's er_guess(), + 6 where the rule has a transient, + 12 where the
+//      transient search has one), ac the audio's subband's lag-1 autocorrelation over the subframe
+//      (0-7, as -1..1; 8 none; since format 161 a channel's the WAV doesn't bind, PMODE's, of its
+//      subband's last 64 decoded values; a lossless WAV's TMODE: the transient's class,
+//      model_smp.inc's tmode_rule() as whether the encoders take one makes it, model.inc), ab the
+//      subband's ABITS where coded before (1 + it; 0 none; PMODE: the gain of the subband's LPC, in
+//      quarters of halvings, to 27; an unbound channel's, of those 64 values'), ec how its energy
+//      changes over the subframe's subsubframes (0-8, 9 none; PMODE: model_smp.inc's pmode_gain();
+//      an unbound channel's, that gain less 2, 0-8), tr (PMODE, TMODE) how its energy rises
+//      against where the encoders seen take a transient, and make no prediction (model_smp.inc's
+//      pm_rise(): 0-5; a decoded WAV's TMODE where the transient search's is taken, SF_TMSR: 6 + 4
+//      the subband below's TMODE + the channel before's, each 0 not coded, 1 none, 2 the search's,
+//      3 another, model.inc; 0 for the other fields); SF_TMSR's lv is 1 + the transient search's
+//      TMODE, its pq 1 + the transient rule's (since format 217: model_smp.inc's er_guess();
+//      formats 211-216 the subsubframe after the largest rise), its ac the search's sureness, and
+//      where it finds none (7) and the rule has one, 4-6: how far apart the RMS rule's scale factors
+//      of the parts before it and from it on lie (0, 1, more; since format 217)
 // abt: bd, cc, la the last ABITS (1 + it, 0 none), lb the subband below's in the subframe (1 + it,
 //      0 none), es the audio's energy in the subband as a scale factor index (the RMS rule's; 1 +
 //      it, 0 none), de its change from the last (0-8, 9 none), ls the last scale factor less the
