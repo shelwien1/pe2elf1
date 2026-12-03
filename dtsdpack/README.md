@@ -2264,6 +2264,26 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   medians of 15 runs interleaved with format 211's build, twice, every sample of the check list over
   300 KB/s both ways, the least the DTS:X sample without its WAV compressing, 318 (format 211's
   build 316).
+  Since format 213, where the bit allocation search's ABITS is the first guess and its fit isn't
+  exact, and the subband's last ABITS' lattice fits the values as nearly (at a scale factor from 3
+  below the RMS rule's to 5 above, or about the peak's): the last ABITS is the first guess, the
+  search's the second, without the search's sureness as a context, where in such ties the last
+  has been the ABITS 8 times as often as the search's and by 32 (the counts halved at 4096).
+  `dtswavsample16.wav`'s encoder keeps a subband's ABITS where another lattice fits as well: of
+  the search's misses, 5627 were the last ABITS with its lattice within 1% as near, while of its
+  1.47 million hits where the last ABITS differed, 73 were such ties. With their WAVs, the 38 runs
+  355650 bytes to 354405 (0.35%: `dtswavsample16.wav` 5.4%, `padded.dts`'s two packings 0.03%;
+  Fire 7 bytes bigger); without them the same.
+  Against it: with exact fits counted as ties, 499 bytes bigger (where the search's lattice fits
+  exactly, so do finer ones, and it is right); ties within 1/64 and the search's sureness kept as
+  the context, the last taken where right in ties by 8 and an 8th, 1020 smaller in all but Fire 73
+  bigger, where right 4 times as often, 1140 smaller but Fire 42 bigger and three more runs 6-28,
+  and that without the sureness, 1208 smaller, Fire 25 bigger and three more 5-13; exact ties and
+  4 times, 1247 smaller, Fire 26 bigger. As fast as format 212 (by 60 runs paired with its build,
+  within 2%; the check list's instructions within 0.34%); by the medians of 15 runs interleaved
+  with it, twice, every sample of the check list over 300 KB/s both ways, the least FATE's XCH
+  sample with its WAV compressing, 347 (format 212's build 366 there, 356 the DTS:X sample without
+  its WAV compressing; the host faster since a restart).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -3844,7 +3864,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (212), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (213), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

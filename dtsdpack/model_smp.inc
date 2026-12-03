@@ -5602,6 +5602,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // of how many searches the range's pair, after them, has been within 3 eps, halved at 4096)
   static constexpr int AB_COARSE = 3;
   U32 abk[2], ab_ex[2];
+  U32 ab_lt[2];  // (since format 213: where the last ABITS' lattice fits as nearly as the search's, how often each was the ABITS, halved at 4096)
   int ab_g1, ab_gc;
   U64 ab_tdist;  // (the transient's fit's distance, where abits_search() took one; the caller sets it to ~0)
   // The distances under which a split's is 4 times nearer than a whole's, dw ((dw + eps) / (d + eps)

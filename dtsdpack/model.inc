@@ -484,6 +484,21 @@ struct Model : ModelX96<f_DEC, LV> {
         const S32 la = hist.abits[ch][b];
         const bool s2 = sc && sg >= 0 && sg != G - 1;
         int alt = ovr ? G - 1 : ms ? (ms <= 8 ? sg - 1 : sg + 1) : s2 && B::ab2[0] > B::ab2[1] + 8 + B::ab2[1] / 8 ? sg : -1;
+        // (since format 213, where the search's ABITS is the first guess, its fit not exact, and the
+        // subband's last ABITS' lattice fits the values as nearly (part_fit()): the last the first guess,
+        // the search's the second, and no sureness (sc 0), where in such ties the last has been the ABITS
+        // 8 times as often as the search's and by 32 (ab_lt): `dtswavsample16.wav`'s encoder keeps a
+        // subband's ABITS where another lattice fits as well, the last right in 5627 of the search's
+        // misses so, the search in 73 such ties of its 1.47 million hits where the last differs)
+        int lt = 0;  // (1 such a tie, 2 the last taken)
+        if (sc && Sn == G && nx && gd > 0 && gd < ~0ull / 4 && la && la != G && la - 1 >= imax((int)lo, 1) && la - 1 <= hi) {
+          S64 l2, h2;
+          quant_range(r, ch, la - 1, l2, h2);
+          if (B::part_fit(r, ch, la - 1, l2, h2, x, nx, gd + 1) <= gd) {
+            lt = 1;
+            if (B::ab_lt[1] > 8 * B::ab_lt[0] + 32) lt = 2, Sn = la, alt = G - 1;
+          }
+        }
         // (the share of the levels the subframe's ABITS allow at which the table says the first guess
         // is the first node's outside prediction (its miss's), and the share at which it says the
         // second candidate, of the rest, the second node's; each within 1/64 of 0 and 1. Since format
@@ -617,7 +632,7 @@ struct Model : ModelX96<f_DEC, LV> {
         if (zk) v = 0;
         else if (!twin_field(fid, ch, b, v, lo, hi) && !(B::ffe_ok && !pass && bound[ch] && B::ff_abits(ch, b, v, lo, hi)))
           v = abits_code(ch, b, v, lo, hi, hist.abits[ch][b], b ? s.abits[ch][b - 1] + 1 : 0, e, de, ls,
-                         s.pmode[ch][b], lbd, nb, mx, Sn, near_e ? 14 : nn, sc, eq, ms,
+                         s.pmode[ch][b], lbd, nb, mx, Sn, near_e ? 14 : nn, lt == 2 ? 0 : sc, eq, ms,
                          alt >= lo && alt <= hi ? alt + 1 : 0, bg, ag, (fs && ut) || nws ? sx : 0, pq1, pq2, B::ss_rule() || B::ab_rule(), !bound[ch], nqp);
         v = checked(v, lo, hi);
         if (nws) B::nwd_n[0] += v > nws - 1, B::nwd_n[1] += v < nws - 1;
@@ -655,6 +670,10 @@ struct Model : ModelX96<f_DEC, LV> {
         if (ut) B::n_tb++, B::n_tbhit += v == tg;
         if (fs) B::n_st++, B::n_sthit += v == sg;
         if (sc) B::n_abhit += v == G - 1;
+        if (lt) {
+          B::ab_lt[0] += v == G - 1, B::ab_lt[1] += v == la - 1;
+          if (B::ab_lt[0] + B::ab_lt[1] >= 1u << 12) B::ab_lt[0] >>= 1, B::ab_lt[1] >>= 1;
+        }
         if (qk >= 0) B::abq_add(qk, v == sg, v == G - 1);
         if (s2 && v != G - 1 && la - 1 != sg) {
           B::ab2[0] += v == sg, B::ab2[1] += la && v == la - 1;
