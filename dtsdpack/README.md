@@ -2308,6 +2308,29 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   compressing, its 90% interval 0.7% to 1.6%); by the medians of 15 runs interleaved with it,
   twice, every sample of the check list over 300 KB/s both ways, the least the DTS:X sample without
   its WAV decompressing, 350 (format 213's build 352).
+  Since format 215, where a decoded WAV's values are silent (all under half the WAV's LSB) or the
+  scale factor search is unsure, the guess less the subband's last scale factor is a context in the
+  place of the last less its prediction (lp). In a 16-bit decode's silent subbands the guess is the
+  rounding noise's scale factor, the encoder's near it, and how far the last lies from the guess
+  says which way: in `open bitrate.dts`'s silent VQ subbands the scale factors' entropy about the
+  guess was 9160 bytes, by that distance 8119. With their WAVs, the 38 runs 346212 bytes to 345770
+  (0.13%: `open bitrate.dts`'s 16-bit decode 1.1%, `ES 6.1 16bit.dts`'s 0.28%, FATE's `dts_es.dts`'s
+  0.23%, `padded.dts` 0.07%; none bigger); without them the same. In the silent VQ subbands alone,
+  267 bytes smaller; in every silent subband, 295; in every decoded WAV's scale factor, 412. And a
+  decoded WAV's ABITS have their first guess less the last ABITS (-4..4) as a context, in the place
+  of the budget's (bg), which goes unused there, abd's d and k indexes each splitting it every way
+  (sd had only said whether the two were the same): where the search's lattices are ambiguous the
+  encoder's ABITS move from the last ones by steps, and the side the guess lies on says which way.
+  With the scale factors', the 38 runs 346212 bytes to 344159 (0.59%: `dtswavsample16.wav` 1.5%,
+  `open bitrate.dts`'s 16-bit decode 1.2%, `padded.dts` 0.77%, `ES 6.1 16bit.dts`'s 16-bit decode
+  0.46%, Fire 0.17%; none bigger); without them the same; at -8 the ABITS' context `padded.dts`
+  1.1% smaller too. Against it: the context split at -2, -1, 0, 1 and 2 alone, 723 bytes bigger;
+  -3..3 in its place, 50 smaller but `dtswavsample16.wav` 81 bigger; split in abd's s index too,
+  2298 bigger. As fast as format 214 (by 60 runs paired with its build, within 1.2%: the DTS:X
+  sample with its WAV 1.1% more time decompressing, its 90% interval 0.4% to 2.0%); by the medians
+  of 15 runs interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the
+  least the DTS:X sample without its WAV decompressing, 359 (format 214's build 359, compressing
+  it).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -3888,7 +3911,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (214), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (215), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

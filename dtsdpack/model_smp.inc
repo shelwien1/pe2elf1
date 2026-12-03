@@ -6487,6 +6487,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     D.pn = nlev >= 0 && p == pr && !hfb ? imin(nlev, SB_N - 1) : near;
     D.pl = uk && p == up ? uk : nlev >= 0 && p == pr ? imin(nlev, 14) : 15;  // (where the guess is still that one)
     D.lp = A && P ? dvar(A - P) : 9;
+    // (since format 215 a decoded WAV's, where its values are silent, all under half the WAV's LSB, or
+    // the scale factor search is unsure (pl 2-14): the guess less the last one, in place of the last
+    // less its prediction. In a 16-bit decode's silent subbands the guess is the rounding noise's scale
+    // factor, the encoder's about it, and how far the last lies from the guess says which way: in
+    // `open bitrate.dts`'s silent VQ subbands' scale factors 9160 bytes of entropy about the guess,
+    // 8119 by its distance from the last)
+    if (bound[ch] && ss_rule() && !early && A && p >= 0) {
+      const S64 half = wav->bps == 2 ? (S64)128 << AQ_F : (S64)1 << (AQ_F - 1);
+      bool quiet = true;
+      for (int i = 0; i < nsmp && quiet; i++) quiet = (X[ch][b][i] < 0 ? -X[ch][b][i] : X[ch][b][i]) < half;
+      if (quiet || (D.pl >= 2 && D.pl <= 14)) D.lp = dvar(p - (A - 1));
+    }
     D.hm = hm[ch];
     D.bd = b;
     D.cc = chan_class(ch);

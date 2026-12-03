@@ -643,11 +643,17 @@ struct Model : ModelX96<f_DEC, LV> {
             }
           }
         }
+        // (since format 215 a decoded WAV's first guess less the last ABITS (-4..4 as 1-9) in bg's place,
+        // which goes unused there: abd's d and k indexes split it each way, sd only said whether they
+        // were the same. Where the search's lattices are ambiguous the encoder's ABITS moves from its
+        // last one by steps, and which way the guess lies says which way it moves: `padded.dts` 0.7%
+        // smaller, `dtswavsample16.wav` 1.4%)
+        const int bgx = bg ? bg : B::ss_rule() && bound[ch] && Sn && la ? 1 + dvar((int)Sn - la) : 0;
         if (zk) v = 0;
         else if (!twin_field(fid, ch, b, v, lo, hi) && !(B::ffe_ok && !pass && bound[ch] && B::ff_abits(ch, b, v, lo, hi)))
           v = abits_code(ch, b, v, lo, hi, hist.abits[ch][b], b ? s.abits[ch][b - 1] + 1 : 0, e, de, ls,
                          s.pmode[ch][b], lbd, nb, mx, Sn, near_e ? 14 : nn, lt == 2 ? 0 : sc, eq, ms,
-                         alt >= lo && alt <= hi ? alt + 1 : 0, bg, ag, (fs && ut) || nws ? sx : 0, pq1, pq2, B::ss_rule() || B::ab_rule(), !bound[ch], nqp);
+                         alt >= lo && alt <= hi ? alt + 1 : 0, bgx, ag, (fs && ut) || nws ? sx : 0, pq1, pq2, B::ss_rule() || B::ab_rule(), !bound[ch], nqp);
         v = checked(v, lo, hi);
         if (nws) B::nwd_n[0] += v > nws - 1, B::nwd_n[1] += v < nws - 1;
         if (!bound[ch] && !zk && e > 0 && v >= 0 && v <= 26) B::am_learn(ch, b, e, (int)v, amd, amu);
