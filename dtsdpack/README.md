@@ -2284,6 +2284,30 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   with it, twice, every sample of the check list over 300 KB/s both ways, the least FATE's XCH
   sample with its WAV compressing, 347 (format 212's build 366 there, 356 the DTS:X sample without
   its WAV compressing; the host faster since a restart).
+  Since format 214 a bound channel's side information goes against the channel before's at the
+  subband in the subframe where the stream links its channels': `open bitrate.dts`'s encoder gives
+  its second channel the first's scale factors (99.98% of them; in its 16-bit decode 12228 of the
+  12230 that the scale factor search's guess missed, mostly where the decode is silent), ABITS
+  (98.1%; 9547 of the 10522 first guesses missed) and HF VQ vectors (all 32060). So the channel
+  before's scale factor, where it isn't the guess, is the guess (the guess the second) where it has
+  been the value 4 times as often as the guess where the two differ, and by 32; its ABITS likewise
+  where 2 times as often, and has been the ABITS 16 times as often as not in all; and a decoded
+  WAV's HF VQ vector is first flagged as the channel before's where the two have been the same 8
+  times as often as not (the counts halved at 4096). With their WAVs, the 38 runs 354405 bytes to
+  346212 (2.3%: `open bitrate.dts`'s 16-bit decode 28.9%, its scale factors 13094 bytes to 7214, its
+  vectors 3626 to 1977; its 24-bit decode a byte smaller; no other run changed); without them the
+  same. Against it: the channel before's first wherever it had matched 97% (scale factors) or 94%
+  (ABITS) of the time, the 16-bit decode 23.4% smaller but its 24-bit one 30.8% bigger and the
+  lossless WAVs' 2-7% (where the guess is right and the channels' match only as often); the scale
+  factors' switch at 2 times, 9 bytes more off it and four of FATE's samples 2-7 bigger; the
+  ABITS' at 2 times without the match rate, 626 more off it but `padded.dts` 24 bigger each and
+  FATE's XCH sample 13; the vectors flagged where a third matched, `dtswavsample16.wav` 715 bigger
+  and `Master Audio 7.1.dts` 749 (their quiet vectors match across the channels, and cost little
+  without), and at 8 times but in lossless WAVs too, that one 187. As fast as format 213 (by 60
+  runs paired with its build, within 1.1%: FATE's `dts_es.dts` with its WAV 1.1% more time
+  compressing, its 90% interval 0.7% to 1.6%); by the medians of 15 runs interleaved with it,
+  twice, every sample of the check list over 300 KB/s both ways, the least the DTS:X sample without
+  its WAV decompressing, 350 (format 213's build 352).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -3864,7 +3888,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (213), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (214), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

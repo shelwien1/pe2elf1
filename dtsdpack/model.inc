@@ -490,6 +490,14 @@ struct Model : ModelX96<f_DEC, LV> {
         // 8 times as often as the search's and by 32 (ab_lt): `dtswavsample16.wav`'s encoder keeps a
         // subband's ABITS where another lattice fits as well, the last right in 5627 of the search's
         // misses so, the search in 73 such ties of its 1.47 million hits where the last differs)
+        // (since format 214 the channel before's ABITS at the subband this subframe, lka_c, where it isn't
+        // the first guess: the first, that one the second, where the stream links its channels' ABITS,
+        // the channel before's having been the ABITS 16 times as often as not in all (lam) and 2 times as
+        // often as the first guess where the two differ (lka): `open bitrate.dts`'s encoder gives its
+        // second channel the first's ABITS 98.1% of the time, 9547 of the 10522 its guesses missed)
+        int lka_c = -1;
+        if (bound[ch] && !zk && ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1]) lka_c = s.abits[ch - 1][b];
+        const int lka_m = lka_c;
         int lt = 0;  // (1 such a tie, 2 the last taken)
         if (sc && Sn == G && nx && gd > 0 && gd < ~0ull / 4 && la && la != G && la - 1 >= imax((int)lo, 1) && la - 1 <= hi) {
           S64 l2, h2;
@@ -498,6 +506,12 @@ struct Model : ModelX96<f_DEC, LV> {
             lt = 1;
             if (B::ab_lt[1] > 8 * B::ab_lt[0] + 32) lt = 2, Sn = la, alt = G - 1;
           }
+        }
+        int lka_o = -1;  // (the first guess it competes with)
+        if (lka_c >= 0 && (lka_c < lo || lka_c > hi || !Sn || Sn == lka_c + 1)) lka_c = -1;
+        if (lka_c >= 0) {
+          lka_o = Sn - 1;
+          if (B::lka[1] > 2 * B::lka[0] + 16 && B::lam[1] > 16 * B::lam[0] + 64) alt = Sn - 1, Sn = lka_c + 1;
         }
         // (the share of the levels the subframe's ABITS allow at which the table says the first guess
         // is the first node's outside prediction (its miss's), and the share at which it says the
@@ -670,6 +684,14 @@ struct Model : ModelX96<f_DEC, LV> {
         if (ut) B::n_tb++, B::n_tbhit += v == tg;
         if (fs) B::n_st++, B::n_sthit += v == sg;
         if (sc) B::n_abhit += v == G - 1;
+        if (lka_m >= 0) {
+          B::lam[0] += v != lka_m, B::lam[1] += v == lka_m;
+          if (B::lam[0] + B::lam[1] >= 1u << 12) B::lam[0] >>= 1, B::lam[1] >>= 1;
+        }
+        if (lka_c >= 0) {
+          B::lka[0] += v == lka_o, B::lka[1] += v == lka_c;
+          if (B::lka[0] + B::lka[1] >= 1u << 12) B::lka[0] >>= 1, B::lka[1] >>= 1;
+        }
         if (lt) {
           B::ab_lt[0] += v == G - 1, B::ab_lt[1] += v == la - 1;
           if (B::ab_lt[0] + B::ab_lt[1] >= 1u << 12) B::ab_lt[0] >>= 1, B::ab_lt[1] >>= 1;

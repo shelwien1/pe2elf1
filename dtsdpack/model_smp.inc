@@ -4469,7 +4469,23 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // so at the small scale factors the nearest isn't within 1/64 though it is the vector (the coded
   // one the nearest, or tied with it, in each of `padded.dts`'s 33585), and its quiet start had
   // left the search out from the 2049th vector on, ranking by the scores through its louder rest)
+  // (since format 214, a decoded WAV's, where the channel before has a vector at the subband this
+  // subframe and the stream links its channels' vectors, they having been the same 8 times as often as
+  // not and by 16 (lkv): first whether it is that one (lkv_f's counts). `open bitrate.dts`'s
+  // encoder gives its second channel the first's vectors, every one of its 32060: its 16-bit decode's
+  // vectors 3626 bytes to 1977. Where a third of the vectors were the same, that and `dtswavsample16.wav`
+  // 715 bytes bigger and `Master Audio 7.1.dts` 749, whose channels' quiet vectors match but are coded
+  // as well without; at 8 times, a lossless WAV's too, that one 187 bigger)
   S64 code_hfvq(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v) {
+    const int c = ch - 1;
+    const int vb = ss_rule() && c >= r.ch0() && b >= r.nvqsub[c] && b < r.nsubs[c] ? s.hfvq[c][b] : -1;
+    if (vb < 0) return code_hfvq0(r, s, ch, b, v);
+    if (!(lkv[1] > 8 * lkv[0] + 16 && ff_flag(lkv_f, v, vb))) v = code_hfvq0(r, s, ch, b, v);
+    lkv[0] += v != vb, lkv[1] += v == vb;
+    if (lkv[0] + lkv[1] >= 1u << 12) lkv[0] >>= 1, lkv[1] >>= 1;
+    return v;
+  }
+  S64 code_hfvq0(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v) {
     const int si = s.scale[ch][b][0];
     const S64 sc = r.shuff[ch] == 6 ? SF7[si] : SF6[si & 63];
     const S64* x = X[ch][b];
@@ -5603,6 +5619,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr int AB_COARSE = 3;
   U32 abk[2], ab_ex[2];
   U32 ab_lt[2];  // (since format 213: where the last ABITS' lattice fits as nearly as the search's, how often each was the ABITS, halved at 4096)
+  // (since format 214, the channel before's at the subband this subframe: where its scale factor, its
+  // ABITS isn't the guess, how often the guess was the value and how often it (lks, lka); how often an
+  // ABITS was its, and not (lam: 0 not); an HF VQ vector (lkv, 0 not) and where flagged, the flag's
+  // counts (lkv_f); each pair halved at 4096)
+  U32 lks[2], lka[2], lam[2], lkv[2];
+  U16 lkv_f[2];
   int ab_g1, ab_gc;
   U64 ab_tdist;  // (the transient's fit's distance, where abits_search() took one; the caller sets it to ~0)
   // The distances under which a split's is 4 times nearer than a whole's, dw ((dw + eps) / (d + eps)
@@ -6441,6 +6463,22 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (qff_on()) k = 1;  // (since format 138 the rule's where the WAV is the encoder's input)
       if (k) p = fc[k];
     }
+    // (since format 214 the channel before's scale factor at the subband this subframe, on the same table,
+    // where it isn't the guess: the guess, the guess the second (lkp), where it has been the value 4
+    // times as often as the guess where the two differ and by 32 (lks): `open bitrate.dts`'s encoder
+    // gives its second channel the first's scale factors, 99.98% of them, 12228 of the 12230 the
+    // scale factor search's missed in its 16-bit decode, mostly where the decode is silent)
+    int lkc = -1, lkp = -1, lko = -1;  // (that one, the guess displaced, the guess it competes with)
+    if (bound[ch] && !early && p >= 0 && ch - 1 >= r.ch0() && r.shuff[ch - 1] == r.shuff[ch]) {
+      const int c = ch - 1;
+      if ((b < r.nvqsub[c]) == !hfb && b < r.nsubs[c] && (hfb ? !j : s.abits[c][b] > 0 && (!j || s.tmode[c][b] > 0)))
+        lkc = s.scale[c][b][j];
+      if (lkc == p) lkc = -1;
+      if (lkc >= 0) {
+        lko = p;
+        if (lks[1] > 4 * lks[0] + 32) lkp = p, p = lkc;
+      }
+    }
     D.dp = p >= 0 ? sf_run(r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]), p) : 0;
     D.kd = hfb ? 2 : j;
     D.ab = hfb ? 0 : early ? vvar(hist.abits[ch][b], 27) : vvar(s.abits[ch][b] + 1, 27);  // (early: the last ABITS)
@@ -6540,7 +6578,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         if (hz_any(xi, tz[i])) pz = i;
       if (!zero && pz < 0 && hz_any(xi, tz[p])) D.pl = 15;
     }
-    v = scale(D, v, p, A, max, spu && p == p0, sg, spc, spp, spk, !bound[ch], smu, sis, pz);
+    v = scale(D, v, p, A, max, spu && p == p0, sg, spc, spp, spk, !bound[ch], smu, sis, lkp >= 0 ? lkp : pz);
+    if (lkc >= 0) {
+      lks[0] += v == lko, lks[1] += v == lkc;
+      if (lks[0] + lks[1] >= 1u << 12) lks[0] >>= 1, lks[1] >>= 1;
+    }
     if (h2) {
       if (p2fit != p2old) {
         U32* const tl = sfl_t2[ch];
