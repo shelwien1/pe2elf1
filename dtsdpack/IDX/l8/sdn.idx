@@ -39,17 +39,19 @@ Index h
  h_ab: ab, 1!001110010000000000000000000
  h_lv: lv, &001000
  h_tr: tr, 1!11010
+ h_st: st, 1!001111111111
 
 Index i
  i_fld: fld, 1!00000001
  i_ec: ec, 1!111111001
  i_lv: lv, &000110
  i_tr: tr, 1!11000
+ i_st: st, 1!001111111111
 
 Index j
  j_fld: fld, 1!00101000
  j_pq: pq, &000010
- j_st: st, 1!01
+ j_st: st, 1!011111111111
 
 Index k
  k_fld: fld, 1!00100000
@@ -74,7 +76,7 @@ Index m
  m_fld: fld, 1!00000100
 
 Index w
- w_st: st, 1!10
+ w_st: st, 1!101111111111
 
 Index t
  t_fld: fld, 1!00000000

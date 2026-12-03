@@ -800,6 +800,23 @@ struct Model : ModelX96<f_DEC, LV> {
           const int c = ch - 1;
           const int tp = c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] ? 1 + s.tmode[c][b] : 0;
           const int tb = b && s.abits[ch][b - 1] ? 1 + s.tmode[ch][b - 1] : 0;
+          // (since format 219 whether the transient rule (model_smp.inc's er_guess()) would take one
+          // at the subframe's first subsubframe, which is TMODE 0, or go on to the next, as the context
+          // st: that subsubframe's energy is at most 8 times the square of its first scale factor's
+          // value (coded with the ABITS), against T, 1 + b/19, times that of the subband's last 8
+          // decoded values before the subframe (the last subframe's in which it didn't predict,
+          // nw_elast): 3-9 by that ratio's square, under 1/32, 1/8, 1/2, 1, 2, 16, and over; 10 where
+          // the subband has no first scale factor, 11 where it predicts, 12 above subband 19. Without
+          // their WAVs `padded.dts` 15081 bytes smaller, `dtswavsample14.wav` 7980, Fire 3716)
+          int sv = 10;
+          if (s.pmode[ch][b]) sv = 11;
+          else if (b >= 20) sv = 12;
+          else if (B::nw_e0[ch][b]) {
+            const S128 tv = r.shuff[ch] == 6 ? SF7[B::nw_e0[ch][b] - 1] : SF6[(B::nw_e0[ch][b] - 1) & 63];
+            const S128 nu = 8 * 19 * tv * tv, de = (B::nw_elast[ch][b] + 1) * (19 + b), n2 = nu * nu, d2 = de * de;
+            sv = n2 * 32 < d2 ? 3 : n2 * 8 < d2 ? 4 : n2 * 2 < d2 ? 5 : n2 < d2 ? 6 : n2 < 2 * d2 ? 7 : n2 < 16 * d2 ? 8 : 9;
+          }
+          B::sst = sv;
           v = side_code(SF_TMODE, ch, b, v, lo, hi, 0, hist.tmode[ch][b], 0, 8, 1 + imin(s.abits[ch][b], 26), 9, tb + 5 * tp, true);
         }
         break;

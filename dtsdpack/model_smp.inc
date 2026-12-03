@@ -250,6 +250,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr int ER_NT = 7, ER_NC = 7;
   U8 erule[NCH][NSUB][ER_NT], emarg[NCH][NSUB][ER_NT];
   S128 elast[NCH][NSUB];
+  S128 nw_elast[NCH][NSUB];  // (since format 219, a channel the WAV doesn't bind: the same of its decoded values)
   int eq[NCH][NSUB];       // and where in its scale factor's bucket the energy lies (scale_quarter())
   int esmax[NCH];          // the channel's loudest subband's energy (es)
   S64 tlev[NCH][NSMP];     // the channel's level at each of the subframe's samples: the root of the sum of its subband
@@ -2791,7 +2792,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
     }
     for (int ch = r.ch0(); ch < r.ch1(); ch++) {
-      if (!bound[ch]) continue;
+      if (!bound[ch]) {
+        for (int b = 0; b < NSUB; b++) {
+          if (b < r.nsubs[ch] && s.pmode[ch][b]) continue;
+          S128 e = 0;
+          for (int k = 1; k <= 8; k++) {
+            const S64 y = nw_y[ch][b][(nw_yp[ch][b] + NW_NY - k) & (NW_NY - 1)];
+            e += (S128)y * y;
+          }
+          nw_elast[ch][b] = e;
+        }
+        continue;
+      }
       for (int b = 0; b < NSUB; b++) {
         for (int k = 0; k < 4; k++) xh[ch][b][k] = X[ch][b][nsmp - 1 - k];
         S128 e = 0;
