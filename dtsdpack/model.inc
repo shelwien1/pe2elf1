@@ -893,6 +893,7 @@ struct Model : ModelX96<f_DEC, LV> {
         v = u + lo;
         hist.lfe = (S32)(v + 129);
         B::lfn_learn((double)v * st);
+        B::nw_lfe((double)v * st);  // (since format 220 for the subbands' fits too)
         break;
       }
       default:

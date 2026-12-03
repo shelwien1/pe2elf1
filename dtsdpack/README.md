@@ -2430,6 +2430,31 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   sample of the check list over 300 KB/s both ways, the least the DTS:X sample without its WAV
   decompressing, 317 (format 218's build 327; by 60 runs paired with it, 0.6% less time, its 90%
   interval -1.6% to 0.2%).
+  Since format 220, subband 0 of a channel the WAV doesn't bind (or where there is none) has a long
+  fit of its own, of 80 regressors: the short fit's 24, the subband's past from the 17th value
+  before to the 56th (the other subbands' to the 52nd), the earlier channels' 4 errors, and 12 of
+  the LFE's decoded values where the LFE isn't bound, the one whose time the sample's is in and
+  every second one before it, each by a 16th (0 for those not yet coded): the LFE is mostly the bass
+  that the main channels carry in subband 0, and the subframe's LFE values are coded before its
+  subbands'. On the four biggest without their WAVs (Fire, `dtswavsample14.wav`, `padded.dts` and
+  `dtswavsample16.wav`: 45239997 bytes), each alone: in subband 0, 4 of the LFE's values in the
+  place of the long fit's 4 oldest, 13021 bytes smaller (those dropped alone, 3987 bigger), 2 or 8
+  of them, 13033 and 11378; by a 16th, not a 64th, 13612 (by 1/256, a 4th or 1, 10733, 13397 and
+  13321); every long fit's past to the 56th, 6575, with subband 0's 4 oldest the LFE's, 20409;
+  subband 0's own fit, with 4 of them, to the 52nd, 16963, to the 56th, 64th, 72nd and 80th, 19603,
+  22868, 24133 and 25129 (4.9% more time compressing Fire); to the 64th with 8, 12, 16 or 24 of the
+  LFE's values, 24908, 27097, 29376 and 32052, 8 or 16 every second one, 27801 and 33038 (8.1% more
+  time compressing Fire), 8 every 4th, 22423, the 4 from the one after the sample's back, 21451;
+  subband 1 too (to the 64th, 4 of the LFE's), 25205 (22868 without); this, 28478 (by the same
+  measure 1.3% more time compressing Fire). Without their WAVs, the 31 runs 57301399 bytes to
+  57271972 (0.05%: Fire 0.095%, `dtswavsample16.wav` 0.088%, `master_audio_7.1_24bit.dts` 0.023%,
+  `dtswavsample14.wav` 0.013%, `3-1.dts` and `96-24.dts` 0.012%; `dts_es.dts` 3 bytes bigger); with
+  them the same. By 60 runs paired with format 219's build, as fast on the check list's samples
+  (within 1.5%: the DTS:X sample without its WAV 1.5% less time compressing, its 90% interval -3.8%
+  to 1.2%); Fire without its WAV, by 16, 3.1% more time compressing (its 90% interval 0.9% to 3.5%)
+  and 1.5% decompressing (-1.1% to 7.1%); by the medians of 15 runs interleaved with it, twice,
+  every sample of the check list over 300 KB/s both ways, the least the DTS:X sample without its WAV
+  decompressing, 305 (format 219's build 306; the host slower in the second round).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -4010,7 +4035,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (219), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (220), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

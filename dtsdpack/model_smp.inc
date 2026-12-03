@@ -565,7 +565,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (8) up refitted every 4th NW_K samples; since format 190 under NW_BL 16
   static constexpr int NW_NO = 16, NW_NX = 8, NW_NS = NW_NO + NW_NX, NW_NLP = 36, NW_NE = 4, NW_NL = NW_NLP + NW_NE,
                        NW_NG = NW_NS + NW_NL, NW_K = 16;
+  // (since format 220 subband 0's long fit has NW_NG0 of its own: the short fit's NW_NS, the
+  // subband's past from the 17th value before to the 56th (NW_NLP0), the NW_NE earlier channels'
+  // errors, and NW_NF of the LFE's decoded values, every NW_LFS-th back from the one whose time the
+  // sample's is in, each by NW_LFG (nw_f0 and nw_qh0, nw_lfy))
+  static constexpr int NW_NLP0 = 40, NW_NF = 12, NW_LFS = 2, NW_NG0 = NW_NS + NW_NLP0 + NW_NE + NW_NF;
+  static constexpr double NW_LFG = 0.0625;
   static constexpr int NW_BL = 16, NW_BS = 4, NW_B4 = 8, NW_WARM = 32, NW_NY = 64;
+  static_assert(NW_NY >= NW_NO + NW_NLP0 && NW_NG0 % 4 == 0, "subband 0's past in the ring, its fit by whole 4s");
   // (since format 192 a subband under NW_BL by the short fit alone for its first NW_LS0 values, the
   // long one after them, from the short one's sums and fit (nw_lstart()); the fit's error cascade
   // after the subband's first NW_CS0 values, its rings kept before: nw_sc counts them)
@@ -755,6 +762,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   double nw_qs[NCH][NSUB][NW_K][NW_NS];  // (the short fits')
   NwFit nw_f[NCH][NSUB];
   NwFitL nw_fl[NCH][NW_BL];  // (the subbands under NW_BL's after their first NW_LS0 values, nw_f's before)
+  NwFitT<NW_NG0> nw_f0[NCH];  // (since format 220 subband 0's in nw_fl's place)
+  double nw_qh0[NCH][NW_K][NW_NG0];
   double nw_el[NCH][NW_BL], nw_es[NCH][NW_BL];
   U8 nw_sc[NCH][NSUB];  // (since format 192 the subband's values so far, to 255)
   // (since format 193 the running share of the unbound values at ABITS 1 or under, in 65536ths, each
@@ -765,7 +774,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 192 the long fit of channel ch's subband b from its short one's sums and fit, as if
   // its other regressors had been 0 before)
   void nw_lstart(int ch, int b) {
-    NwFitL& g = nw_fl[ch][b];
+    if (b) nw_lstart_t(nw_fl[ch][b], ch, b);
+    else nw_lstart_t(nw_f0[ch], ch, b);
+  }
+  template <int N> void nw_lstart_t(NwFitT<N>& g, int ch, int b) {
     const NwFit& f = nw_f[ch][b];
     nw_flush(nw_f[ch][b], nw_qs[ch][b]);
     memset(&g, 0, sizeof g);
@@ -773,6 +785,28 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int i = 0; i < NW_NS; i++) g.c[i] = f.c[i], g.w[i] = f.w[i], g.ws[i] = f.w[i];
     g.n = f.n;
     nw_el[ch][b] = nw_es[ch][b] = 0.0;
+  }
+  // a long fit's sample (code_q()'s): h by scw into its sums (kept in qh till nw_flush() takes
+  // them), y by ysw; every NW_K samples flushed and refitted (since format 220 for subband 0's too)
+  template <int N> static void nw_learn_l(NwFitT<N>& g, double (*qh)[N], const double* nwh, double scw, double ysw, bool part,
+                                          int a, int b, bool lean) {
+    double* const hl = qh[g.np];
+    for (int k = 0; k < N; k++) hl[k] = nwh[k] * scw;
+    if (part) g.pm |= 1u << g.np;
+    nw_add_c(g, hl, ysw, part ? NW_NS : N);
+    g.ha = (U8)(a > g.ha ? a : g.ha);
+    if (++g.n == NW_K) {
+      g.n = 0;
+      nw_flush(g, qh);
+      if (g.ha > 1 || !lean || ++g.hq >= NW_RQ) {
+        g.hq = 0;
+        const bool lg = lean ? (b < NW_BS ? (++g.k & 1) == 1 : b < NW_B4 ? (++g.k & 3) == 1 : (++g.k & 7) == 1)
+                             : b < NW_BS || (b < NW_B4 ? (++g.k & 1) : (++g.k & 3) == 1);
+        nw_refit(g, b >= NW_BS, lg);
+      } else
+        nw_forget(g, b >= NW_BS ? NW_LK : NW_LKL);
+      g.ha = 0;
+    }
   }
   // (since format 169 the fit's errors, in steps, cascaded (code_q()): an NLMS fit of its last
   // NWC_K (nwc_e, a ring of them in values, from nwc_p; its weights nwc_w, each step NWC_MU of their
@@ -1585,6 +1619,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   double lfn_y[LFN_N], lfn_R[LFN_N][LFN_N], lfn_c[LFN_N], lfn_v[LFN_N], lfn_e;
   U32 lfn_n;
   int lfn_scl;
+  // (since format 220 the LFE's decoded values where it isn't bound, for subband 0's long fit: a
+  // ring of the last NW_LFY, from nw_lfp; nw_lfn of them this subframe, the core's)
+  static constexpr int NW_LFY = 64;
+  static_assert(NW_LFS * (NW_NF - 1) < NW_LFY && (NW_LFY & (NW_LFY - 1)) == 0, "the LFE's values the fit takes in the ring");
+  double nw_lfy[NW_LFY];
+  U32 nw_lfp;
+  int nw_lfn;
+  void nw_lfe(double y) { nw_lfy[nw_lfp++ & (NW_LFY - 1)] = y, nw_lfn++; }
   // the fit's value of the next LFE sample
   double lfn_pred() const {
     double p = 0.0;
@@ -2346,6 +2388,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     ab2[0] = ab2[1] = 0;
     for (int c = 0; c < NCH; c++) dv_n[c] = -1.0;
     lfn_n = 0, lfn_scl = -1, lfn_e = LFN_E0;
+    memset(nw_lfy, 0, sizeof nw_lfy), nw_lfp = 0, nw_lfn = 0;
     nw_gs = nw_gn = 0.0, nw_bi = nw_bn = 0.0;
     nw_ln = 0.0, nw_l0 = 0, nw_l1 = NW_HB - 1;
     memset(nw_pf, -1, sizeof nw_pf);
@@ -2507,6 +2550,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // channels, and their subbands' energy and how it goes
   void smp_subframe(const CoreRec& r, int sf) {
     const CoreSub& s = r.sub[sf];
+    if (!r.xpass) nw_lfn = 0;
     memset(nw_e0, 0, sizeof nw_e0), memset(sfl_cv, 0, sizeof sfl_cv);
     nwd_n[0] = nwd_n[1] = 0;
     level_start(r.xpass ? 1 : 0);
@@ -7793,7 +7837,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (nwl && nw_sc[ch][b] == NW_LS0) nw_lstart(ch, b);
     const bool lean = nw_lq >= NW_LEAN;
     const bool nwcs = nwp && (nw_sc[ch][b] < NW_CS0 || (lean && a <= 1));  // (since format 192: the cascade not yet; since 193 nor where lean at ABITS 1)
-    double nwh[NW_NG] = {}, nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
+    double nwh[NW_NG0] = {}, nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
     double nwx[NWC_K], nwxc[4] = {}, nwco = 0.0, nwcx = 0.0, nwbv = 0.0;  // (the cascade's: its inputs in steps (nwx set where it's read), its two parts, their blend)
     double nwcxf = 0.0, nwcxs = 0.0;  // (since format 185 the two least squares fits' values, the faster's and the slower's)
     double nwbf = 0.0;  // (since format 185 the faster blend's)
@@ -7808,7 +7852,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const bool nrl = nwp && nw_rule();  // (since format 187 the stream's rule held)
     if (nwp) {
       if (!nw_n[ch][b]) {  // (the subband's first)
-        if (nwl) memset(&nw_fl[ch][b], 0, sizeof(NwFitL));
+        if (nwl && !b) memset(&nw_f0[ch], 0, sizeof nw_f0[ch]);
+        else if (nwl) memset(&nw_fl[ch][b], 0, sizeof(NwFitL));
         else memset(&nw_f[ch][b], 0, sizeof(NwFit));
         memset(nwc_w[ch][b], 0, sizeof(nwc_w[ch][b])), memset(nwc_e[ch][b], 0, sizeof(nwc_e[ch][b]));
         memset(nwc_wx[ch][b], 0, sizeof(nwc_wx[ch][b])), memset(nwc_mox[ch][b], 0, sizeof(nwc_mox[ch][b])), nwc_moc[ch][b] = 0.0;
@@ -7820,10 +7865,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
       nw_rev<NW_NY>(nwh, nw_y[ch][b], nw_yp[ch][b] & (NW_NY - 1), NW_NO);
       if (nwl) {
-        nw_rev<NW_NY>(nwh + NW_NS, nw_y[ch][b], (nw_yp[ch][b] + NW_NY - NW_NO) & (NW_NY - 1), NW_NLP);
+        const int nlp = b ? NW_NLP : NW_NLP0;
+        nw_rev<NW_NY>(nwh + NW_NS, nw_y[ch][b], (nw_yp[ch][b] + NW_NY - NW_NO) & (NW_NY - 1), nlp);
         for (int k = 0; k < NW_NE; k++) {  // (since format 172 the earlier channels' fit errors of the sample)
           const int c = ch - 1 - k;
-          if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] && !bound[c]) nwh[NW_NS + NW_NLP + k] = nwc_r[c][b][j & 7];
+          if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] && !bound[c]) nwh[NW_NS + nlp + k] = nwc_r[c][b][j & 7];
+        }
+        // (since format 220 the LFE's values: the one whose time the sample's is in and every
+        // NW_LFS-th before it, where its subframe's divide the subband's; 0 for those not yet coded)
+        if (!b && !r.xpass && nw_lfn > 0 && nsmp % nw_lfn == 0) {
+          const S64 i0 = (S64)nw_lfp - nw_lfn + j / (nsmp / nw_lfn);
+          for (int k = 0; k < NW_NF; k++) {
+            const S64 i = i0 - k * NW_LFS;
+            nwh[NW_NS + NW_NLP0 + NW_NE + k] = i >= 0 && i >= (S64)nw_lfp - NW_LFY ? nw_lfy[i & (NW_LFY - 1)] * NW_LFG : 0.0;
+          }
         }
       }
       for (int k = 0; k < 4; k++) {
@@ -7838,8 +7893,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         }
       }
       if (nwl) {
-        const NwFitL& g = nw_fl[ch][b];
-        nwys = nw_dot(g.ws, nwh, NW_NS), nwyl = nw_dot(g.w, nwh, NW_NG);
+        if (b) nwys = nw_dot(nw_fl[ch][b].ws, nwh, NW_NS), nwyl = nw_dot(nw_fl[ch][b].w, nwh, NW_NG);
+        else nwys = nw_dot(nw_f0[ch].ws, nwh, NW_NS), nwyl = nw_dot(nw_f0[ch].w, nwh, NW_NG0);
         {  // (since format 187 the two weighed where nrl; their variance, in steps)
           const double ml = nw_el[ch][b] + 1e-9, ms = NW_LT * nw_es[ch][b] + 1e-9, mm = ml < ms ? ml : ms;
           const double wl = nwc_pow<NW_SWP>(mm / ml), wt = nwc_pow<NW_SWP>(mm / ms);
@@ -8177,25 +8232,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         const double ew = ys - nwy * sc, bw = nw_bb[ch][b], wr = 1.0 / sqrt(bw * bw + NW_WG * ew * ew);
         const double scw = sc * wr, ysw = ys * wr;
         if (nwl) {  // (the long fit's, and the two fits' errors)
-          NwFitL& g = nw_fl[ch][b];
           const bool part = lean && a <= 1;  // (since format 193 into the short regressors' rows alone)
-          double* const hl = nw_qh[ch][b][g.np];
-          for (int k = 0; k < NW_NG; k++) hl[k] = nwh[k] * scw;
-          if (part) g.pm |= 1u << g.np;
-          nw_add_c(g, hl, ysw, part ? NW_NS : NW_NG);
-          g.ha = (U8)(a > g.ha ? a : g.ha);
-          if (++g.n == NW_K) {
-            g.n = 0;
-            nw_flush(g, nw_qh[ch][b]);
-            if (g.ha > 1 || !lean || ++g.hq >= NW_RQ) {
-              g.hq = 0;
-              const bool lg = lean ? (b < NW_BS ? (++g.k & 1) == 1 : b < NW_B4 ? (++g.k & 3) == 1 : (++g.k & 7) == 1)
-                                   : b < NW_BS || (b < NW_B4 ? (++g.k & 1) : (++g.k & 3) == 1);
-              nw_refit(g, b >= NW_BS, lg);
-            } else
-              nw_forget(g, b >= NW_BS ? NW_LK : NW_LKL);
-            g.ha = 0;
-          }
+          if (b) nw_learn_l(nw_fl[ch][b], nw_qh[ch][b], nwh, scw, ysw, part, a, b, lean);
+          else nw_learn_l(nw_f0[ch], nw_qh0[ch], nwh, scw, ysw, part, a, b, lean);
           const double el = ys - nwyl * sc, es = ys - nwys * sc;
           nw_el[ch][b] += (el * el - nw_el[ch][b]) / 64.0, nw_es[ch][b] += (es * es - nw_es[ch][b]) / 64.0;
         } else {
