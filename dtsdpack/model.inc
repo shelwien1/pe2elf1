@@ -544,9 +544,15 @@ struct Model : ModelX96<f_DEC, LV> {
         // (what the other of the staircase and the table says; where the first guess is the
         // search's, what the one taken of them says: 1 the same, 2 the last ABITS, 3 another, 0
         // none: a decoded WAV's search, right in 99.99% where they agree, misses 20% where not)
+        // (since format 216 a decoded WAV's, where the staircase's is the first guess and the search has
+        // one, what the search says in the table's place: 1 the same, 2 the second guess, 3 above, 4
+        // below. Where the search is unsure and the staircase's is taken, the search says how sure that
+        // is: `padded.dts`'s staircase right 96% of the time where the search's is the same, 73% where
+        // it is the second guess, 71% above and 62% below; the table said little of it there)
         const int og2 = ut ? sg0 : tg;
         const int sa = !fs && G && Sn == G ? (sg < 0 ? 0 : sg == G - 1 ? 1 : hist.abits[ch][b] && sg == hist.abits[ch][b] - 1 ? 2 : 3) : -1;
-        const int ag = sa >= 0 ? sa : !fs || og2 < 0 ? 0 : og2 == sg ? 1 : og2 == alt ? 2 : 3;
+        const int sgs = B::ss_rule() && bound[ch] && fs && G && sg >= 0 ? (G - 1 == sg ? 1 : G - 1 == alt ? 2 : G - 1 > sg ? 3 : 4) : -1;
+        const int ag = sa >= 0 ? sa : sgs >= 0 ? sgs : !fs || og2 < 0 ? 0 : og2 == sg ? 1 : og2 == alt ? 2 : 3;
         // (FFmpeg's encoder's ABITS, where made again: ff_abits())
         // (since format 158 a channel the WAV doesn't bind, without a first guess, where the channel
         // before it in the pass has ABITS in the subband this subframe and the last, and it had: its

@@ -30,7 +30,7 @@ Index d
  d_sc: sc, 1!10100000000000
  d_sm: sm, 1!1100010010101010
  d_bg: bg, 1!1111111
- d_ag: ag, 1!0110
+ d_ag: ag, 1!1111
  d_sx: sx, 1!00001
 
 Index e
@@ -59,7 +59,7 @@ Index k
  k_eq: eq, 1!0001
  k_sm: sm, 1!1000100110000110
  k_bg: bg, 1!1111111
- k_ag: ag, 1!0110
+ k_ag: ag, 1!1111
  k_sx: sx, 1!10000
 
 Index l

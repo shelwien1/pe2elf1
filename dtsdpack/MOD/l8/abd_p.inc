@@ -34,7 +34,7 @@ void D8_abd_make( const M_abd_v & D, tcx & X ) {
   d = d*5 + D8_abd_d_sc[__min(14,__max(0,(sc)-(1-1)))];
   d = d*2 + (((sm)>0+(1-1)));
   d = d*8 + D8_abd_d_bg[__min(7,__max(0,(bg)-(1-1)))];
-  d = d*3 + (((ag)>1+(1-1))+((ag)>2+(1-1)));
+  d = d*5 + D8_abd_d_ag[__min(4,__max(0,(ag)-(1-1)))];
   d = d*3 + (((sx)>2+(1-1))+((sx)>3+(1-1)));
 
   e = 0;

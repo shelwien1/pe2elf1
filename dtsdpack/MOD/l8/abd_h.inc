@@ -11,6 +11,7 @@ static const byte D8_abd_d_sn[27+1]={ 0,0,0,0,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,
 static const byte D8_abd_d_de[9+1]={ 0,1,1,1,1,2,3,3,3,3 };
 static const byte D8_abd_d_sc[14+1]={ 0,0,0,1,1,1,2,2,2,2,2,3,3,3,4 };
 static const byte D8_abd_d_bg[7+1]={ 0,1,2,3,4,5,6,7 };
+static const byte D8_abd_d_ag[4+1]={ 0,1,2,3,4 };
 
 static const byte D8_abd_e_bd[31+1]={ 0,1,2,3,3,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,6,6,6,7,7,7,8,8,8,8,8,8 };
 static const byte D8_abd_e_sn[27+1]={ 0,1,1,2,3,3,4,4,5,5,6,6,6,7,7,7,7,8,8,8,9,10,11,12,12,13,13,14 };
@@ -108,7 +109,7 @@ static const int D8_abd_hN = (22+0) * (1);
 static const long long D8_abd_a_Volume = tc_vmul(tc_vmul(1, 5), (1<<3)); // 40
 static const long long D8_abd_b_Volume = tc_vmul(tc_vmul(1, 9), 10); // 90
 static const long long D8_abd_c_Volume = tc_vmul(tc_vmul(1, 19), 13); // 247
-static const long long D8_abd_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 4), 3), 4), 5), 2), 8), 3), 3); // 34560
+static const long long D8_abd_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 4), 3), 4), 5), 2), 8), 5), 3); // 57600
 static const long long D8_abd_e_Volume = tc_vmul(tc_vmul(1, 9), 15); // 135
 static const long long D8_abd_f_Volume = tc_vmul(1, (1<<2)); // 4
 static const long long D8_abd_g_Volume = tc_vmul(1, 32); // 32

@@ -34,7 +34,7 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   d = d*3 + (((sc)>0+(1-1))+((sc)>2+(1-1)));
   d = d*8 + D9_abd_d_sm[__min(16,__max(0,(sm)-(1-1)))];
   d = d*8 + D9_abd_d_bg[__min(7,__max(0,(bg)-(1-1)))];
-  d = d*3 + (((ag)>1+(1-1))+((ag)>2+(1-1)));
+  d = d*5 + D9_abd_d_ag[__min(4,__max(0,(ag)-(1-1)))];
   d = d*2 + (((sx)>4+(1-1)));
 
   e = 0;
@@ -60,7 +60,7 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   k = k*2 + (((eq)>3+(1-1)));
   k = k*7 + D9_abd_k_sm[__min(16,__max(0,(sm)-(1-1)))];
   k = k*8 + D9_abd_k_bg[__min(7,__max(0,(bg)-(1-1)))];
-  k = k*3 + (((ag)>1+(1-1))+((ag)>2+(1-1)));
+  k = k*5 + D9_abd_k_ag[__min(4,__max(0,(ag)-(1-1)))];
   k = k*2 + (((sx)>0+(1-1)));
 
   l = 0;

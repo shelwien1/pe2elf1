@@ -30,7 +30,7 @@ Index d
  d_sc: sc, 1!00100100001001
  d_sm: sm, 1!1000000000000000
  d_bg: bg, 1!1111111
- d_ag: ag, 1!0110
+ d_ag: ag, 1!1111
  d_sx: sx, 1!00110
 
 Index e

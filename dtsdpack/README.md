@@ -603,7 +603,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   quantized: in `padded.dts`'s frames 4000-6000 (ABITS 20-24) its indexes there missed 21-33% of the
   time, 21.5 KB of its 119 KB, the next values cut at the subframe's end doubling the fit's error
   (0.88 steps RMS to 2.0, by least squares on them); and its binding's two pairs of gains (32767 and
-  32768 32768ths), switching, differ by 2^-15, another step RMS there. With their WAVs, the 38 runs
+  32768 32768ths), switching, differ by 2^-15, another step RMS there. With their WAVs, the 36 runs
   448753 bytes to 394527 (12.1%: `dtswavsample14.wav` 24.9%, `padded.dts` 18.4% (the gains' term
   4.7% of it), `ES 6.1 16bit.dts` 2.7%, `96-24.dts` 0.7%; `dtswavsample16.wav` 19 bytes bigger);
   without them the same. The next 16, 53 bytes bigger in all. By 60 runs paired with format 202's
@@ -624,7 +624,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   first ones where made the same way (the same values: 16 analyses a subframe again, not 28), and
   stop at the WAV's end (0s past it), whose continuation, fitted for every channel, took 1.4% of the
   instructions of FATE's XCH sample with its WAV decompressing (5 bytes bigger in all). With
-  their WAVs, the 38 runs 394527 bytes to 388757 (1.5%, abd's retune, below, 1395 of it: Fire 2.2%,
+  their WAVs, the 36 runs 394527 bytes to 388757 (1.5%, abd's retune, below, 1395 of it: Fire 2.2%,
   `padded.dts` 2.6%, `dtswavsample14.wav` 1.0%, `dtswavsample16.wav` 0.4%; FATE's `dts_es.dts`'s
   24-bit decode 2 bytes bigger); without them the same. By 60 runs paired with format 203's build,
   as fast (FATE's X96 sample with its WAV 0.5% less time decompressing); by the medians of 15 runs
@@ -633,7 +633,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   factor, bit allocation and transient searches see subbands 0 to 3 less those fits' corrections
   too, where the fits have been the index more often than the decode's own by 64, the subframe's
   own values in place of the decoded ones before each (its side information comes before its
-  samples): with their WAVs, the 38 runs 376190 bytes to 369755 (1.7%: `dtswavsample16.wav` 4.5%,
+  samples): with their WAVs, the 36 runs 376190 bytes to 369755 (1.7%: `dtswavsample16.wav` 4.5%,
   `ES 6.1 16bit.dts` 3.9%, `padded.dts` 2.6%, `dtswavsample14.wav` 0.8%; none bigger); without them
   the same. By 4 and 16, as the indexes take them, 154 bytes smaller still, but FATE's XCH sample
   with its WAV 36 bytes bigger. As fast as format 205 (by 60 runs paired with its build, within
@@ -641,7 +641,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   300 KB/s both ways, the least the DTS:X sample with its WAV compressing, 333 (format 205's build
   332). Since format 207 those searches' ADPCM history (the 4 values before
   the subframe) is the last subframe's corrected values too, and the ADPCM predictor search sees
-  the corrected values with it: with their WAVs, the 38 runs 369755 bytes to 367309 (0.7%: `ES 6.1
+  the corrected values with it: with their WAVs, the 36 runs 369755 bytes to 367309 (0.7%: `ES 6.1
   16bit.dts` 2.5%, `dtswavsample16.wav` 1.9%, `padded.dts` 0.9%, `96-24.dts` 0.7%; none bigger);
   without them the same (the predictor search's values corrected, its history the audio's, 340
   bytes bigger in all). As fast as format 206 (by 60 runs paired with its build, within 1.2%); by
@@ -2199,7 +2199,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   core 60987 bytes to 36205 (its scale factors 38932 bytes to 14150, the audio's 86.28% of the time
   to 95.15%), `ES 6.1 16bit.dts`'s 24677 to 21171 (96.74% to 97.99%), FATE's `dts_es.dts`'s 9256 to
   7545 (81.77% to 90.18%); and `padded.dts`'s 132761 to 128443 (97.19% to 98.16%), Fire's 7431 to
-  6709, `dtswavsample16.wav`'s 37210 to 35872: the corpus's 38 runs with their WAVs 518649 bytes to
+  6709, `dtswavsample16.wav`'s 37210 to 35872: the corpus's 36 runs with their WAVs 518649 bytes to
   477738 (7.9%), none more than 5 bytes bigger (the DTS:X sample's 2400 to 2405, FATE's X96
   sample's 2617 to 2620), those without the same. Against it: the best taken wherever 2 times
   nearer, 4.6% smaller (`padded.dts`'s 0.6% bigger), 1.25 times, 3.4% (3.3% bigger); the switch
@@ -2220,7 +2220,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   same pl: 5 for 2 to 4, 4 for 1.25 to 2, and under 1.25, 3 where the second nearest lies above the
   best, 2 below (in `open bitrate.dts`'s 16-bit decode its scale factors missed 0.05% of the time in
   the first band, 4.2% in the second and 56% in the third, two thirds of those toward the second);
-  scd's pl thresholds tuned again for them, on new dumps as format 199's. With their WAVs, the 38
+  scd's pl thresholds tuned again for them, on new dumps as format 199's. With their WAVs, the 36
   runs 467642 bytes to 466197 (0.31%: the 16-bit decodes of `ES 6.1 16bit.dts`, `open bitrate.dts`
   and FATE's `dts_es.dts` 2.9%, 1.9% and 0.5%, `dtswavsample16.wav` 0.4%; FATE's `dts_es.dts`'s
   24-bit decode a byte bigger); without them the same. As fast as format 200 (by 80 runs paired):
@@ -2235,7 +2235,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   sureness 0 and 99.9% from 1 on, the staircase where it was taken in their place 93-96%. There
   the search's guess is now taken for 46% of the ABITS (18% before), right in 97.8% of them, its
   ABITS 9104 bytes to 5978; `padded.dts`'s 29295 to 22513 (the search's 77% of them from 63%).
-  With their WAVs, the 38 runs 466197 bytes to 448753 (3.7%: `open bitrate.dts`'s 16-bit decode
+  With their WAVs, the 36 runs 466197 bytes to 448753 (3.7%: `open bitrate.dts`'s 16-bit decode
   9.0%, `padded.dts` 5.4%, `ES 6.1 16bit.dts`'s 16-bit decode 3.8%; FATE's X96 sample a byte
   bigger); without them the same. Against it: the search's also not taken where at its sureness it
   has been right clearly less often, though its rule holds, 0.2% smaller in all (`96-24.dts` 1.8%
@@ -2252,7 +2252,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   entries indexed by their first value, as format 208's) is the second guess, after the guess and
   before the difference from it; and where none does but the guess itself, pl is as where the
   search is sure (the guess right 97% of the time there, 32-62% where some above it decode so).
-  With their WAVs, with the predictor search's change above, the 38 runs 356157 bytes to 355650
+  With their WAVs, with the predictor search's change above, the 36 runs 356157 bytes to 355650
   (0.14%: `ES 6.1 16bit.dts`'s 16-bit decode 2.2%, `dtswavsample16.wav` 0.56%; `padded.dts`'s two
   packings 3 bytes bigger each); without them the same. (The second guess alone, 76 bytes off
   `dtswavsample16.wav`; the 12 above the guess tried, as small, for 4-12% more instructions on
@@ -2271,7 +2271,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   has been the ABITS 8 times as often as the search's and by 32 (the counts halved at 4096).
   `dtswavsample16.wav`'s encoder keeps a subband's ABITS where another lattice fits as well: of
   the search's misses, 5627 were the last ABITS with its lattice within 1% as near, while of its
-  1.47 million hits where the last ABITS differed, 73 were such ties. With their WAVs, the 38 runs
+  1.47 million hits where the last ABITS differed, 73 were such ties. With their WAVs, the 36 runs
   355650 bytes to 354405 (0.35%: `dtswavsample16.wav` 5.4%, `padded.dts`'s two packings 0.03%;
   Fire 7 bytes bigger); without them the same.
   Against it: with exact fits counted as ties, 499 bytes bigger (where the search's lattice fits
@@ -2293,7 +2293,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   been the value 4 times as often as the guess where the two differ, and by 32; its ABITS likewise
   where 2 times as often, and has been the ABITS 16 times as often as not in all; and a decoded
   WAV's HF VQ vector is first flagged as the channel before's where the two have been the same 8
-  times as often as not (the counts halved at 4096). With their WAVs, the 38 runs 354405 bytes to
+  times as often as not (the counts halved at 4096). With their WAVs, the 36 runs 354405 bytes to
   346212 (2.3%: `open bitrate.dts`'s 16-bit decode 28.9%, its scale factors 13094 bytes to 7214, its
   vectors 3626 to 1977; its 24-bit decode a byte smaller; no other run changed); without them the
   same. Against it: the channel before's first wherever it had matched 97% (scale factors) or 94%
@@ -2313,7 +2313,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   place of the last less its prediction (lp). In a 16-bit decode's silent subbands the guess is the
   rounding noise's scale factor, the encoder's near it, and how far the last lies from the guess
   says which way: in `open bitrate.dts`'s silent VQ subbands the scale factors' entropy about the
-  guess was 9160 bytes, by that distance 8119. With their WAVs, the 38 runs 346212 bytes to 345770
+  guess was 9160 bytes, by that distance 8119. With their WAVs, the 36 runs 346212 bytes to 345770
   (0.13%: `open bitrate.dts`'s 16-bit decode 1.1%, `ES 6.1 16bit.dts`'s 0.28%, FATE's `dts_es.dts`'s
   0.23%, `padded.dts` 0.07%; none bigger); without them the same. In the silent VQ subbands alone,
   267 bytes smaller; in every silent subband, 295; in every decoded WAV's scale factor, 412. And a
@@ -2321,7 +2321,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   of the budget's (bg), which goes unused there, abd's d and k indexes each splitting it every way
   (sd had only said whether the two were the same): where the search's lattices are ambiguous the
   encoder's ABITS move from the last ones by steps, and the side the guess lies on says which way.
-  With the scale factors', the 38 runs 346212 bytes to 344159 (0.59%: `dtswavsample16.wav` 1.5%,
+  With the scale factors', the 36 runs 346212 bytes to 344159 (0.59%: `dtswavsample16.wav` 1.5%,
   `open bitrate.dts`'s 16-bit decode 1.2%, `padded.dts` 0.77%, `ES 6.1 16bit.dts`'s 16-bit decode
   0.46%, Fire 0.17%; none bigger); without them the same; at -8 the ABITS' context `padded.dts`
   1.1% smaller too. Against it: the context split at -2, -1, 0, 1 and 2 alone, 723 bytes bigger;
@@ -2331,6 +2331,29 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   of 15 runs interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the
   least the DTS:X sample without its WAV decompressing, 359 (format 214's build 359, compressing
   it).
+  Since format 216, where a decoded WAV's ABITS have the staircase's as the first guess (the bit
+  allocation search unsure) and the search has one, what the search says is the context ag in the
+  place of what the encoders' allocation table says (1 the same, 2 the second guess, 3 above, 4
+  below; abd's d and k indexes split all of them, -8's d index): the search, unsure, still says how
+  sure the staircase's is. In `padded.dts`'s, the staircase's was right 96% of the time where the
+  search's was the same, 73% where it was the second guess, 71% where it lay above and 62% below;
+  the table said little of it there. With their WAVs, the 36 runs 344159 bytes to 338351 (1.7%:
+  `open bitrate.dts`'s 16-bit decode 10.2%, `ES 6.1 16bit.dts`'s 3.7%, `padded.dts` 1.8%;
+  `96-24.dts` 17 bytes bigger, five others a byte); without them the same; at -8 `open
+  bitrate.dts`'s 16-bit decode 7.2% smaller, `padded.dts` 2.0%. Against it: the search's ABITS first
+  where it and the last ABITS agree against the staircase's, and the staircase's where it and the
+  last agree against the search's (`padded.dts`'s two agreeing right more often there: at the
+  search's least sureness the search's 5800 times to the staircase's 2408, the staircase's 12722 to
+  the search's 8705), 1.4-1.6 KB bigger, the contexts having told those cases apart already; the
+  search's word only where the table had none, a byte bigger; as 1 the same, 2 the last ABITS, 3
+  another, 4437 bytes smaller; 2 the last or the second guess, 5407; the second guess alone, 5610;
+  above and below apart, 5755; the search's sureness as sc too, 813 or 381 bigger
+  (`dtswavsample14.wav` 192); and where the search's is the first guess, the staircase's word as the
+  second guess rather than the last ABITS, 446 bigger. As fast as format 215 (by 60 runs paired with
+  its build, within 1.4%: FATE's `dts_es.dts` with its WAV 1.1% more time decompressing, its 90%
+  interval 0.2% to 2.5%); by the medians of 15 runs interleaved with it, twice, every sample of the
+  check list over 300 KB/s both ways, the least the DTS:X sample without its WAV compressing, 318
+  (format 215's build 312, decompressing it: the host slower in the second round for both).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -2641,7 +2664,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   doesn't predict last had at the energy of the values unpredicted, where that is more:
   `dtswavsample16.wav`'s encoder gives a predicting subband about the ABITS it would give it
   without the prediction, 4 to 12 over the one seen, and 16220 of its 17047 predictors whose values
-  fit their lattice to a 1024th went unfound. With their WAVs, the 38 runs 361688 bytes to 358063
+  fit their lattice to a 1024th went unfound. With their WAVs, the 36 runs 361688 bytes to 358063
   (1.0%: `dtswavsample16.wav` 13.0%, its predictors 4896 bytes to 1565, Fire 0.7%, `padded.dts`
   0.1%; `ES 6.1 16bit.dts`'s two decodes 3 and 5 bytes bigger); without them the same; and
   `dtswavsample16.wav` 23% faster both ways, its searches ending sooner. (Every prediction tried up
@@ -2753,7 +2776,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   or tied with it, in each of `padded.dts`'s 33585 vectors); and since format 7 the search had run
   past the first 2048 vectors only where it had been near in an eighth of them, else in every 64th:
   `padded.dts`'s quiet start, near in fewer, left its louder rest to the scores' order. Its groups first 71.6% of the time to 78.7%, `dtswavsample16.wav`'s
-  98.3% to 99.97%; with their WAVs, the 38 runs 388757 bytes to 376190 (3.2%: `dtswavsample16.wav`
+  98.3% to 99.97%; with their WAVs, the 36 runs 388757 bytes to 376190 (3.2%: `dtswavsample16.wav`
   16.1%, the 16-bit decodes of `ES 6.1 16bit.dts`, `open bitrate.dts` and FATE's `dts_es.dts` 8.2%,
   7.4% and 3.5%, FATE's `dts_es.dts`'s 24-bit one 4.4%, `padded.dts` 1.6%; FATE's XBR XCH sample,
   the DTS:X sample and `ES 6.1 16bit.dts`'s 24-bit decode 2-3 bytes bigger); without them the same.
@@ -2771,7 +2794,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   5%); and where one alone does, the distances to the values unrounded can rank another first. So
   since format 208 the entries whose decode is the values rounded, as often as the encoder has
   chosen each so (plus 0.4; the counts halved at 2^14 in all), give the groups' and the entries'
-  probabilities, outside predictions to vqr's mixers: with their WAVs, the 38 runs 367309 bytes to
+  probabilities, outside predictions to vqr's mixers: with their WAVs, the 36 runs 367309 bytes to
   362654 (1.3%: `padded.dts` 2.5%, FATE's `dts_es.dts`'s 24-bit decode 1.2%, `dtswavsample16.wav`
   0.2%; none bigger); without them the same. By the entries that decode to 0s alone, 2388 bytes
   bigger in all (and with those alone, ordered by the counts too, 128 smaller, but five of FATE's
@@ -2786,7 +2809,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   top subbands, each group's counts, and then each entry's, times e^(-d / 2 s2) (d its distance,
   its nearest entry's, past the nearest's, s2 the values' mean square from the coded entries'
   decodes, a running mean, from the 16th such vector on) give those probabilities: with their WAVs,
-  the 38 runs 362654 bytes to 361688 (0.3%: the 16-bit decodes of FATE's `dts_es.dts`, `open
+  the 36 runs 362654 bytes to 361688 (0.3%: the 16-bit decodes of FATE's `dts_es.dts`, `open
   bitrate.dts` and `ES 6.1 16bit.dts` 3.1%, 2.4% and 0.2%); without them the same. In 24-bit
   decodes too, 9 bytes bigger in all. As fast as format 208 (by 60 runs paired with its build,
   within 0.9%): its work is in 16-bit decodes, none of which is on the check list. By the medians
@@ -2972,7 +2995,7 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   before), where it was the subband's last TMODE: where the search sees no transient, for its two
   scale factors are the same, the encoders' is there nearly always (Fire's 5600 of the 6917 the
   search doesn't see, the last TMODE 1036; `dtswavsample14.wav`'s 8197 of 9520, the last 1832), and
-  where the search's split misses, too (Fire's 595 of 624). With their WAVs, the 38 runs 358063
+  where the search's split misses, too (Fire's 595 of 624). With their WAVs, the 36 runs 358063
   bytes to 356157 (0.5%: Fire 10.5%, `dtswavsample14.wav` 3.9%, `padded.dts` 0.03%; three runs a
   byte bigger); without them the same. (The channel before's transients elsewhere in the subframe,
   or the channel's further below, as a context in the place of the search's TMODE where that is
@@ -3884,14 +3907,14 @@ three, `padded.dts`, `96-24.dts`, Fire, `dtswavsample16.wav`, and FATE's XCH and
 code, the short ones ten times over and `96-24.dts`'s three times (110 in all): scd's output there
 59432 bytes to 58730 in a pass after two on the twelve alone (43342 to 38970 on those, but FATE's
 short samples up to 11 bytes bigger), abd's 57064 to 55029 in a pass. With their WAVs, the corpus's
-38 runs 477738 bytes to 469727 (1.7%: `dtswavsample16.wav` 7.9%, the 16-bit decodes of `ES 6.1
+36 runs 477738 bytes to 469727 (1.7%: `dtswavsample16.wav` 7.9%, the 16-bit decodes of `ES 6.1
 16bit.dts` and `open bitrate.dts` 3.1% and 2.7%, `ES 6.1 16bit.dts`'s 24-bit one 2.4%, `padded.dts`
 1.3%; every run smaller or the same but `96-24.dts`, 14 bytes bigger); without them the same. As
 fast: by the medians of 15 runs interleaved with format 198's build, twice (the host slow then),
 every sample of the check list over 300 KB/s both ways, the least the DTS:X sample without its WAV
 compressing, 300 to 312 and 322 to 330. Format 200 tunes the decoded WAVs' smd, hid, sdd and vpd at
 -9 on those dumps (a pass each): their output there 135661 bytes to 132929 (sdd's 4.9% smaller,
-vpd's 1.7%, smd's and hid's 1.5%). With their WAVs, the 38 runs 469727 bytes to 467642 (0.44%:
+vpd's 1.7%, smd's and hid's 1.5%). With their WAVs, the 36 runs 469727 bytes to 467642 (0.44%:
 `padded.dts` 0.6%, FATE's short samples 0.5-1.9%, `dtswavsample16.wav` 0.5%; three bigger, FATE's
 `dts_es.dts`'s 24- and 16-bit decodes by 4 and 7 bytes and `open bitrate.dts`'s 24-bit one by 5);
 and without them, where smd and sdd code too, the 31 runs 1730 bytes smaller (FATE's short samples
@@ -3902,7 +3925,7 @@ its WAV 0.7% decompressing; every sample of the check list over 300 KB/s both wa
 15 runs interleaved, twice. Format 204 tunes abd again (a pass on format 202's dumps of the
 decoded runs and FATE's short decoded samples, those ten times over, `96-24.dts`'s three, from where
 an earlier, interrupted pass had stopped: its output there 45968 bytes to 45113 in all, 1.9%): on
-format 203, with their WAVs, the 38 runs 1395 bytes smaller (`padded.dts`
+format 203, with their WAVs, the 36 runs 1395 bytes smaller (`padded.dts`
 598, `dtswavsample14.wav` 66, the 16-bit decode of `ES 6.1 16bit.dts` 46; FATE's `dts_es.dts`'s
 24-bit decode 2 bytes bigger); without them the same.
 `./mk.sh check 9 stream wav ...` (and `8`)
@@ -3911,7 +3934,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (215), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (216), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

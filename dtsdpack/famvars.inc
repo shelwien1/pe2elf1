@@ -161,7 +161,9 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      says (0 none, 1 the same, 2 the ABITS across sn's nearer edge, 3 another; 4 none since
 //      format 63, once a transient's guess at its other mean square); where sn is the bit
 //      allocation search's, what the staircase's or table's
-//      guess says (0 none, 1 the same, 2 the last ABITS, 3 another), sx where sn is the
+//      guess says (0 none, 1 the same, 2 the last ABITS, 3 another); since format 216 a decoded
+//      WAV's where sn is the staircase's and the search has one, what the search says (1 the
+//      same, 2 the second guess, 3 above, 4 below), sx where sn is the
 //      allocation table's, how it stands against the levels at which the table makes all of the
 //      subframe's ABITS so far, in quarters of a 128th (model_smp.inc's ap_strad(): 1 they all make
 //      sn; else by the share of them that makes another ABITS, 2 under a tenth, 3 under half, 4
