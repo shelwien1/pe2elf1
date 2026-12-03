@@ -1354,8 +1354,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // from the fit's value by channel (sfl_e2, sfl_m2), its tally sfl_t2. Since format 183 five more
   // things: where the subband's last part fell in its cell (nw_u, nw_sp; sfl_x()). With the peak
   // rule's switch priced by the coder's length (code_q()), without their WAVs the 55 streams 17094
-  // bytes smaller (`dtswavsample16.wav` 4232, `chs/m.dtsc` 3406; 22 of them 1-14 bytes bigger)
-  static constexpr int SFL_X = 22, SFL_N = 24, SFL_K = 32, SFL_G = 6;
+  // bytes smaller (`dtswavsample16.wav` 4232, `chs/m.dtsc` 3406; 22 of them 1-14 bytes bigger).
+  // Since format 221 four more, the subband's PMODE's: the gain of its ADPCM predictor on its last
+  // SFL_PG decoded values (sfl_pgain()), this subframe's and the last's, and whether it has each;
+  // and where its PMODE has switched from the last subframe's, the logistic SFL_PS times as wide
+  static constexpr int SFL_X = 26, SFL_N = 28, SFL_K = 32, SFL_G = 6, SFL_PG = 16;
+  static constexpr double SFL_PS = 1.25;
+  static_assert(SFL_PG > 4 && SFL_PG <= NW_NY, "sfl_pgain()'s values, in the ring");
   static constexpr U32 SFL_GN = 256, SFL_TA = 64, SFL_TL = 1024;
   // (since format 191 the scale SFL_SA + SFL_SB times that mean, not SFL_S (0.85) times it: where the
   // mean is large it overstates the distance to come, the next one's nearer by about as much as it
@@ -6266,9 +6271,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // how the last one moved; how the subbands below moved this subframe, on average, and the channel
   // before's; since format 183 where the subband's last part fell in its cell by its RMS, its louder
   // 8-block and its peak (nw_u, 0s where it was another than A - 1's), where the channel before's
-  // did by its RMS, and the running mean of the subband's level so found against A - 1 (nw_sp); 0s
-  // to SFL_N
-  void sfl_x(const CoreRec& r, int ch, int b, int A, double* x) {
+  // did by its RMS, and the running mean of the subband's level so found against A - 1 (nw_sp);
+  // since format 221 the gain of the subband's predictor (sfl_pgain()) this subframe and the last,
+  // 0 where it has none, and whether it has each; 0s to SFL_N. Whether its PMODE has switched from
+  // the last subframe's (or it has one where it had no PMODE then)
+  bool sfl_x(const CoreRec& r, const CoreSub& s, int ch, int b, int A, double* x) {
     const int c1 = ch - 1 >= r.ch0() && r.shuff[ch - 1] == r.shuff[ch] ? ch - 1 : -1;
     const int c2 = ch - 2 >= r.ch0() && r.shuff[ch - 2] == r.shuff[ch] ? ch - 2 : -1;
     auto ok = [&](int c, int k) { return c >= 0 && k >= 0 && k < NSUB && nw_e0[c][k] && hist.scale[c][k]; };
@@ -6297,7 +6304,28 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int k = 0; k < 3; k++) x[17 + k] = uo ? nw_u[ch][b][k] : 0.0;
     x[20] = c1 >= 0 && hist.scale[c1][b] && nw_us[c1][b] == hist.scale[c1][b] ? nw_u[c1][b][0] : 0.0;
     x[21] = nw_spn[ch][b] ? nw_sp[ch][b] - (double)(A - 1) : 0.0;
+    const bool pn = b < r.nvqsub[ch] && s.pmode[ch][b];
+    const bool pl = b < r.nvqsub[ch] && hist.pmode[ch][b] == 2 && hist.pvq[ch][b];
+    x[22] = pn ? sfl_pgain(ch, b, s.pvq[ch][b]) : 0.0, x[23] = pl ? sfl_pgain(ch, b, hist.pvq[ch][b] - 1) : 0.0;
+    x[24] = pn, x[25] = pl;
     for (int k = SFL_X; k < SFL_N; k++) x[k] = 0.0;
+    return pn != pl;
+  }
+  // (since format 221) the gain of ADPCM predictor pvq on the subband's last SFL_PG decoded values,
+  // in doublings of their RMS: half the log2 of the energy of the last SFL_PG - 4 over that of the
+  // prediction's error at them, each plus 1, within -2..6
+  double sfl_pgain(int ch, int b, int pvq) const {
+    double y[SFL_PG];
+    for (int k = 0; k < SFL_PG; k++) y[k] = (double)nw_y[ch][b][(nw_yp[ch][b] + NW_NY - SFL_PG + k) & (NW_NY - 1)];
+    double ey = 0.0, ee = 0.0;
+    for (int n = 4; n < SFL_PG; n++) {
+      double p = 0.0;
+      for (int k = 0; k < 4; k++) p += y[n - 1 - k] * (double)ADPCM_VB[pvq][k];
+      const double e = y[n] - p * (1.0 / 8192.0);
+      ey += y[n] * y[n], ee += e * e;
+    }
+    const double g = 0.5 * nw_log2((ey + 1.0) / (ee + 1.0));
+    return g < -2.0 ? -2.0 : g > 6.0 ? 6.0 : g;
   }
   // (a transient's second scale factor's things, its move from its first s1: 1; the first's move
   // from the last subframe's, and whether there is one; the transient's place; the channel before's
@@ -6314,8 +6342,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (c1 >= 0 && b < r.nvqsub[c1] && nw_e0[c1][b] && hist.scale[c1][b]) x[8] = (double)(nw_e0[c1][b] - hist.scale[c1][b]), x[9] = 1.0;
   }
   // (the fit's value, A - 1 and the move it makes, within the table; its logistic's scale's inverse,
-  // *is; hv, an HF VQ subband's)
-  double sfl_q(int ch, int b, int A, int max, const double* x, double* is, bool hv) const {
+  // *is; hv, an HF VQ subband's; sw, its PMODE has switched (sfl_x()'s))
+  double sfl_q(int ch, int b, int A, int max, const double* x, double* is, bool hv, bool sw) const {
     const int g = sfl_g(b);
     const double* w = hv ? sfl_f[ch][SFL_G + 1].w : sfl_f[ch][sfl_n[ch][g] >= SFL_GN ? g : SFL_G].w;
     double mu = (double)(A - 1);
@@ -6323,7 +6351,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     mu = mu < 0.0 ? 0.0 : mu > (double)(max - 1) ? (double)(max - 1) : mu;
     const double s0 = SFL_SA + SFL_SB * sfl_e[ch][b];
     const double s = sfl_m[ch][b] ? (s0 > SFL_S0 ? s0 : SFL_S0) : SFL_S1;
-    *is = 1.0 / s;
+    *is = 1.0 / (sw ? SFL_PS * s : s);
     return mu;
   }
   // (x and the move y into the fits of the subband's group and the channel's whole; an HF VQ
@@ -6725,7 +6753,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     int pfit = -1;
     if (sfu) {
       if (!sfl_z[ch]) memset(sfl_f[ch], 0, sizeof sfl_f[ch]), sfl_z[ch] = 1;
-      sfl_x(r, ch, b, A, sfx), smu = sfl_q(ch, b, A, max, sfx, &sis, hv), pfit = (int)floor(smu + 0.5);
+      const bool sw = sfl_x(r, s, ch, b, A, sfx);
+      smu = sfl_q(ch, b, A, max, sfx, &sis, hv, sw), pfit = (int)floor(smu + 0.5);
       const U32* const tl = hv ? sfl_tv[ch] : sfl_t[ch];
       if (tl[1] > tl[0] + SFL_TA + (tl[0] >> 2)) p = pfit;
     }

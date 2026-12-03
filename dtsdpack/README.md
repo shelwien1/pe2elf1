@@ -2455,6 +2455,34 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   and 1.5% decompressing (-1.1% to 7.1%); by the medians of 15 runs interleaved with it, twice,
   every sample of the check list over 300 KB/s both ways, the least the DTS:X sample without its WAV
   decompressing, 305 (format 219's build 306; the host slower in the second round).
+  Since format 221, the first scale factor of a channel the WAV doesn't bind (coded with its ABITS
+  since format 165, by format 176's fit) has four more things in its fit: the gain of the subband's
+  ADPCM predictor this subframe, where it predicts, on the subband's last 16 decoded values (half
+  the log2 of the last 12's energy over that of the prediction's errors at them, each plus 1, within
+  -2..6), the same of the last subframe's predictor, where it predicted then, and whether each
+  predicts; and where the subband's PMODE has switched from the last subframe's (or it predicts
+  where it had none then), the logistic is 1.25 times as wide. A predicting subband's scale factor
+  is the level of the prediction's residual, not of the values: in `dtswavsample16.wav`, where a
+  subband began to predict the fit's value lay 2.82 steps over the scale factor on average (RMS
+  3.87), where it stopped 2.37 under it (3.71), 161 thousand of its 3.27 million first scale factors
+  (some 81 KB of them). On the four biggest without their WAVs (Fire, `dtswavsample14.wav`,
+  `padded.dts` and `dtswavsample16.wav`: 45211519 bytes), each alone: the two gains alone, 6980
+  bytes smaller; whether each predicts alone, 17294; both, 18895 (with whether both do too, 18880);
+  the logistic 1.25 or 1.5 times as wide at a switch, 19156 and 18317; the gains over the last 64,
+  32, 24 or 8 values, 19156, 19653, 20045 and 18808; over 16, 20171. Against it: the samples'
+  spreads at a switch rescaled by how the level the scale factor says moved, 1359 bytes bigger, by
+  its root 1780 smaller but Fire and `dtswavsample14.wav` 53 and 114 bigger. Offline, on format
+  220's `dtswavsample16.wav`: the first scale factors' residuals from the fit as far above it as
+  below (1.89 and 1.86 steps on average), a two-piece logistic best with one scale on both sides.
+  Without their WAVs, the 31 runs 57271972 bytes to 57248140 (0.04%: `96-24.dts` 0.063%,
+  `dtswavsample16.wav` 0.059%, `master_audio_7.1_24bit.dts` and `open bitrate.dts` 0.055%,
+  `padded.dts` 0.033%; four of FATE's short samples a byte bigger); with them the same. By 60 runs
+  paired with format 220's build, as fast on the check list's samples (within 0.8%: the DTS:X sample
+  without its WAV 0.75% more time decompressing, its 90% interval -3.8% to 6.0%); Fire without its
+  WAV, by 16, 0.6% less time compressing (its 90% interval -2.5% to 0.5%) and 0.7% less
+  decompressing (-2.0% to 0.7%); by the medians of 15 runs interleaved with it, twice, every sample
+  of the check list over 300 KB/s both ways, the least the DTS:X sample with its WAV compressing,
+  310 (format 220's build 312).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -3684,7 +3712,8 @@ and only where both signs could be the value (a sign counter of its own before, 
 - **scd**: a decoded WAV's (as the scale factor search shows it; scl's until format 118, below).
 - **scn**: a channel's the WAV doesn't bind (scl's until format 166, above; since format 176 its
   first scale factors' outside predictions by a least squares fit of their move, since format 179
-  its HF VQ subbands' and its transients' second ones' by fits of their own, above).
+  its HF VQ subbands' and its transients' second ones' by fits of their own, since format 221 the
+  first ones' by their subbands' predictors too, above).
 - **hit**: whether an index that isn't the audio's is the other side's, and an LFE sample's whether
   it is the audio's.
 - **hid**: a decoded WAV's (as for sdd; hit's until format 132, below).
@@ -4035,7 +4064,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (220), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (221), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
