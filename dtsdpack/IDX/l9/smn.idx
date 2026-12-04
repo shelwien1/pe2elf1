@@ -12,75 +12,270 @@ Debug 1
 Const 0
 
 Index a
+ a_bu: bu, 1!0000000
+ a_jp: jp, 1!0010000
+ a_wn: wn, 1!00000000
+ a_tr: tr, 1!00
+ a_vi: vi, 1!0001000
+ a_qd: qd, 1!00
+ a_xp: xp, 1!0
+ a_cv: cv, 1!0000000
+ a_bk: bk, 1!0000
+ a_bp: bp, 1!0000000
+ a_bq: bq, 1!0000000
+ a_rs: rs, 1!00
+ a_cs: cs, 1!01
  a_pk: pk, 1!1
  a_nr: nr, 1!001000000000010
  a_nl: nl, 1!101110111011110
 
 Index b
+ b_bu: bu, 1!0000000
+ b_jp: jp, 1!0000000
+ b_wn: wn, 1!00000000
+ b_tr: tr, 1!00
+ b_vi: vi, 1!0000000
+ b_qd: qd, 1!00
+ b_xp: xp, 1!0
+ b_cv: cv, 1!0000000
+ b_bk: bk, 1!0000
+ b_bp: bp, 1!0000000
+ b_bq: bq, 1!0000000
+ b_rs: rs, 1!11
+ b_cs: cs, 1!00
  b_pk: pk, 1!0
  b_ab: ab, 1!001110111101100000000111000
- b_ql: ql, 1!001111111111111111111
+ b_ql: ql, 1!000001111011111110000
 
 Index c
- c_pk: pk, 1!0
+ c_bu: bu, 1!0000000
+ c_jp: jp, 1!0001000
+ c_wn: wn, 1!00000000
+ c_tr: tr, 1!00
+ c_vi: vi, 1!0000000
+ c_qd: qd, 1!00
+ c_xp: xp, 1!0
+ c_cv: cv, 1!0000000
+ c_bk: bk, 1!0000
+ c_bp: bp, 1!0000000
+ c_bq: bq, 1!1000001
+ c_rs: rs, 1!00
+ c_cs: cs, 1!00
+ c_pk: pk, 1!1
  c_nr: nr, 1!000000000010010
  c_hm: hm, 1!11
 
 Index d
+ d_bu: bu, 1!0000000
+ d_jp: jp, 1!1011010
+ d_wn: wn, 1!00000000
+ d_tr: tr, 1!00
+ d_vi: vi, 1!0000000
+ d_qd: qd, 1!00
+ d_xp: xp, 1!0
+ d_cv: cv, 1!0000000
+ d_bk: bk, 1!0000
+ d_bp: bp, 1!0000000
+ d_bq: bq, 1!0000000
+ d_rs: rs, 1!00
+ d_cs: cs, 1!00
  d_pk: pk, 1!0
  d_ab: ab, 1!010100000011000011110001000
- d_m1: m1, 1!1110101110101110000001
+ d_m1: m1, 1!0000011111101000101000
 
 Index e
+ e_bu: bu, 1!0000000
+ e_jp: jp, 1!0000000
+ e_wn: wn, 1!00000000
+ e_tr: tr, 1!00
+ e_vi: vi, 1!0000000
+ e_qd: qd, 1!00
+ e_xp: xp, 1!1
+ e_cv: cv, 1!0000000
+ e_bk: bk, 1!0000
+ e_bp: bp, 1!0000000
+ e_bq: bq, 1!0000000
+ e_rs: rs, 1!00
+ e_cs: cs, 1!00
  e_pk: pk, 1!0
  e_ab: ab, 1!010001100010000000100110000
- e_m1: m1, 1!1111111111111000100000
- e_m2: m2, 1!1111111011111110000000
+ e_m1: m1, 1!1110111111111111101000
+ e_m2: m2, 1!1101110111111110000010
 
 Index h
+ h_bu: bu, 1!0000000
+ h_jp: jp, 1!0010000
+ h_wn: wn, 1!00000000
+ h_tr: tr, 1!01
+ h_vi: vi, 1!0000000
+ h_qd: qd, 1!00
+ h_xp: xp, 1!0
+ h_cv: cv, 1!0000000
+ h_bk: bk, 1!0000
+ h_bp: bp, 1!0000000
+ h_bq: bq, 1!0000000
+ h_rs: rs, 1!00
+ h_cs: cs, 1!00
  h_pk: pk, 1!0
- h_ab: ab, 1!001100100101000011111011000
+ h_ab: ab, 1!001111111111101111100100000
  h_nr: nr, 1!000000001000111
 
 Index i
+ i_bu: bu, 1!0000000
+ i_jp: jp, 1!0110101
+ i_wn: wn, 1!00000000
+ i_tr: tr, 1!00
+ i_vi: vi, 1!0000000
+ i_qd: qd, 1!00
+ i_xp: xp, 1!0
+ i_cv: cv, 1!0000000
+ i_bk: bk, 1!0000
+ i_bp: bp, 1!0000001
+ i_bq: bq, 1!0000000
+ i_rs: rs, 1!00
+ i_cs: cs, 1!00
  i_pk: pk, 1!1
- i_ab: ab, 1!010010001110011101101001000
+ i_ab: ab, 1!010000000010010100111000000
  i_hw: hw, 1!001
  i_pm: pm, 1!0
 
 Index j
+ j_bu: bu, 1!0000000
+ j_jp: jp, 1!0000000
+ j_wn: wn, 1!00000000
+ j_tr: tr, 1!00
+ j_vi: vi, 1!0000000
+ j_qd: qd, 1!00
+ j_xp: xp, 1!0
+ j_cv: cv, 1!0000000
+ j_bk: bk, 1!0000
+ j_bp: bp, 1!0001000
+ j_bq: bq, 1!0000000
+ j_rs: rs, 1!00
+ j_cs: cs, 1!00
  j_pk: pk, 1!1
- j_ab: ab, 1!011101011111010000100001000
+ j_ab: ab, 1!011001011111111110101110000
  j_bd: bd, 1!1111101101111111111111111111111
 
 Index k
+ k_bu: bu, 1!0000000
+ k_jp: jp, 1!1101111
+ k_wn: wn, 1!00010000
+ k_tr: tr, 1!00
+ k_vi: vi, 1!0000000
+ k_qd: qd, 1!00
+ k_xp: xp, 1!0
+ k_cv: cv, 1!0000000
+ k_bk: bk, 1!0000
+ k_bp: bp, 1!0000000
+ k_bq: bq, 1!0000000
+ k_rs: rs, 1!00
+ k_cs: cs, 1!01
  k_pk: pk, 1!0
  k_nr: nr, 1!000000100000111
  k_pm: pm, 1!0
 
 Index l
+ l_bu: bu, 1!0000000
+ l_jp: jp, 1!0000000
+ l_wn: wn, 1!10000010
+ l_tr: tr, 1!00
+ l_vi: vi, 1!0100000
+ l_qd: qd, 1!00
+ l_xp: xp, 1!0
+ l_cv: cv, 1!0000000
+ l_bk: bk, 1!0000
+ l_bp: bp, 1!0000000
+ l_bq: bq, 1!0000000
+ l_rs: rs, 1!00
+ l_cs: cs, 1!00
  l_pk: pk, 1!0
- l_nl: nl, 1!100000000111111
+ l_nl: nl, 1!000000000111111
  l_ab: ab, 1!000000001111111111100110000
 
 Index s
+ s_bu: bu, 1!0000000
+ s_jp: jp, 1!0000000
+ s_wn: wn, 1!00001000
+ s_tr: tr, 1!00
+ s_vi: vi, 1!0000000
+ s_qd: qd, 1!00
+ s_xp: xp, 1!0
+ s_cv: cv, 1!0111000
+ s_bk: bk, 1!0000
+ s_bp: bp, 1!0010000
+ s_bq: bq, 1!0000000
+ s_rs: rs, 1!01
+ s_cs: cs, 1!01
  s_pk: pk, 1!1
  s_nr: nr, 1!000000010000100
- s_nl: nl, 1!111111111100000
+ s_nl: nl, 1!010001000100000
 
 Index f
- f_pk: pk, 1!1
- f_nl: nl, 1!100001001001000
- f_nr: nr, 1!000000100000111
+ f_bu: bu, 1!0100101
+ f_jp: jp, 1!0000000
+ f_wn: wn, 1!00001100
+ f_tr: tr, 1!00
+ f_vi: vi, 1!0000000
+ f_qd: qd, 1!00
+ f_xp: xp, 1!0
+ f_cv: cv, 1!0101000
+ f_bk: bk, 1!1111
+ f_bp: bp, 1!0000000
+ f_bq: bq, 1!0000000
+ f_rs: rs, 1!00
+ f_cs: cs, 1!00
+ f_pk: pk, 1!0
+ f_nl: nl, 1!000000000000000
+ f_nr: nr, 1!000000100000010
 
 Index m
- m_pk: pk, 1!1
+ m_bu: bu, 1!0000000
+ m_jp: jp, 1!1101011
+ m_wn: wn, 1!00000000
+ m_tr: tr, 1!00
+ m_vi: vi, 1!0000000
+ m_qd: qd, 1!00
+ m_xp: xp, 1!0
+ m_cv: cv, 1!0000000
+ m_bk: bk, 1!0001
+ m_bp: bp, 1!1101111
+ m_bq: bq, 1!0000000
+ m_rs: rs, 1!00
+ m_cs: cs, 1!00
+ m_pk: pk, 1!0
  m_nr: nr, 1!000001000000000
 
 Index w
+ w_bu: bu, 1!0000000
+ w_jp: jp, 1!0000000
+ w_wn: wn, 1!00000000
+ w_tr: tr, 1!11
+ w_vi: vi, 1!0000000
+ w_qd: qd, 1!00
+ w_xp: xp, 1!0
+ w_cv: cv, 1!0000000
+ w_bk: bk, 1!1111
+ w_bp: bp, 1!0000001
+ w_bq: bq, 1!0000000
+ w_rs: rs, 1!00
+ w_cs: cs, 1!10
  w_nl: nl, 1!000010010000100
 
 Index t
+ t_bu: bu, 1!0000000
+ t_jp: jp, 1!0000000
+ t_wn: wn, 1!00000000
+ t_tr: tr, 1!00
+ t_vi: vi, 1!0000000
+ t_qd: qd, 1!00
+ t_xp: xp, 1!0
+ t_cv: cv, 1!0000000
+ t_bk: bk, 1!0000
+ t_bp: bp, 1!0000000
+ t_bq: bq, 1!0000000
+ t_rs: rs, 1!00
+ t_cs: cs, 1!00
  t_ab: ab, 1!000000111111000000000000000
 
 Index n
@@ -88,6 +283,26 @@ Index n
 ! n_ab: ab, 1!111111111111111111111111111
 
 Index g
+ g_bu: bu, 1!0000000
+ g_jp: jp, 1!0000000
+ g_wn: wn, 1!00000000
+ g_tr: tr, 1!00
+ g_vi: vi, 1!0000000
+ g_qd: qd, 1!00
+ g_xp: xp, 1!0
+ g_cv: cv, 1!0000000
+ g_bk: bk, 1!0000
+ g_bp: bp, 1!0000000
+ g_bq: bq, 1!0000000
+ g_rs: rs, 1!00
+ g_cs: cs, 1!00
+ g_nr: nr, 1!000000000000000
+ g_nl: nl, 1!000000000000000
+ g_ql: ql, 1!000000000000000000000
+ g_m1: m1, 1!0000000000000000000000
+ g_s1: s1, 1!00
+ g_ab: ab, 1!000000000000000000000000000
+ g_pk: pk, 1!0
 
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
 Number rA, 1, 0!11111010
@@ -95,47 +310,47 @@ Number mwA, 1, 0!11110010
 Number rB, 1, 0!11111110
 Number mwB, 1, 0!10111101
 Number rC, 1, 0!01000000
-Number mwC, 1, 0!10110110
+Number mwC, 1, 0!11111111
 Number rD, 1, 0!11110110
 Number mwD, 1, 0!01110101
 Number rE, 1, 0!11111001
 Number mwE, 1, 0!00100000
 Number rH, 1, 0!11111111
 Number mwH, 1, 0!11111111
-Number rI, 1, 0!11111111
+Number rI, 1, 0!11110110
 Number mwI, 1, 0!11111111
 Number rJ, 1, 0!11111110
-Number mwJ, 1, 0!01111111
+Number mwJ, 1, 0!00001000
 Number rK, 1, 0!11111111
-Number mwK, 1, 0!11111101
+Number mwK, 1, 0!11111110
 Number rL, 1, 0!11111101
-Number mwL, 1, 0!10111011
+Number mwL, 1, 0!10010011
 Number lr, 1, 0!10001
-Number mb, 1, 0!00010000
+Number mb, 1, 0!00000110
 #  the mixers' initial weights, in 256ths (format 112): each counter's two probabilities' in the
 #  first three (wp, wq), the outside prediction's there (wo), A's APM refinement's (wa, format
 #  113), each mixer's in the final one (wf); and the final mixer's rate and boost, in 16ths of the
 #  others' (lf, bf, format 113), mixer 2's and 3's rates, in 16ths of mixer 1's (l2, l3, format 114)
 #  and boosts (b2, b3, format 115)
-Number wp, 1, 0!00010000
+Number wp, 1, 0!00000101
 Number wq, 1, 0!00000111
-Number wo, 1, 0!11001110
+Number wo, 1, 0!11011111
 Number wa, 1, 0!00000000
 Number wf, 1, 0!01001110
 Number lf, 1, 0!00001001
-Number bf, 1, 0!00010000
+Number bf, 1, 0!00000001
 Number l2, 1, 0!00001011
 Number l3, 1, 0!00001000
 Number b2, 1, 0!10010000
 Number b3, 1, 0!01000000
 Number rS1, 1, 0!10000
 Number rS2, 1, 0!01000
-Number qs, 1, 3!0001001
-Number qf, 1, 3!1111010
+Number qs, 1, 3!0000001
+Number qf, 1, 3!1001010
 Number bw, 1, 0!01110
 Number rT, 1, 0!11101101
 Number mwT, 1, 0!10000000
-Number mt, 1, 0!110
+Number mt, 1, 0!000
 #  the mantissa mixer's rates: frozen (Index n)
 ! Number lrm, 1, 0!11111
 ! Number mbm, 1, 0!00011001

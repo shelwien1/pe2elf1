@@ -322,7 +322,7 @@ template <int f_DEC, class C> struct tc_fam {
     bt = bz * MND;
     bn = (C::hN ? tc_hrow((u32)x.n, C::hN) : (u32)x.n) * MND;
     bg = (u32)x.g;
-    fetch(0);
+    fetch(C::node0);
   }
   //  The row of the selected s context's node (APM 1, mixer 3), and of the
   //  f context's (APM 2): made where first coded, its pages' first touch a
@@ -397,7 +397,7 @@ template <int f_DEC, class C> struct tc_fam {
       CM_PREFETCH(p); \
   } while(0)
     for(int k = 0; k < NC; k++)
-      TC_FETCH(cnt[k] + cb[k] + node);
+      TC_FETCH(cnt[k] + cb[k] + C::slot(node));
     const u32 rs = C::NMIX > 1 || C::NAPM ? ps[node] : 0, rf = C::NAPM ? pf[node] : 0;  // (1 + the rows made; 0 not yet)
     if(C::NAPM) {
       if(rs)
@@ -450,7 +450,7 @@ template <int f_DEC, class C> struct tc_fam {
       fetch(node + 1);
     CntRows r;
     for(int k = 0; k < NC; k++)
-      r.cp[k] = cnt[k] + cb[k] + node;
+      r.cp[k] = cnt[k] + cb[k] + C::slot(node);
     //  The mixers' inputs: the counters' two probabilities each (in the
     //  order of the arrays), the APM's refinement of A's (A's own without
     //  APMs), the outside prediction, the bias and the hint's counter

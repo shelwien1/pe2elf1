@@ -63,6 +63,10 @@ struct FC_NAME {
   // unbound channels' indexes', where the next decision is node + 1 at its length tree's root
   // alone; there those reads were wasted, `f3.dts`'s instructions 3.6% fewer without them)
   static constexpr bool pf = !fc_streq(FC_STR(FC_FAM), "smn");
+  // (the sample families' rows in QN_SLOT's order; the first decision's node, which select() prefetches)
+  static constexpr bool qslot = fc_streq(FC_STR(FC_FAM), "smn") || fc_streq(FC_STR(FC_FAM), "smp") || fc_streq(FC_STR(FC_FAM), "smd");
+  static INLINE int slot(int node) { return qslot ? QN_SLOT[node] : node; }
+  static constexpr int node0 = qslot ? QN_LEN + 1 : 0;
   typedef FCX(T) T;   // the level's tables
   static const char* name() { return FC_STR(FC_FAM); }  // (its dump's, fam.inc)
   static INLINE void make(const V& D, tcx& X) { FCX(make)(D, X); }

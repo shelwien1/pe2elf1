@@ -76,6 +76,10 @@ constexpr int LEN_TOP = 2;     // and the bits below the top one that follow it,
 constexpr int LEN_MAX = 24;    // (lengths 0-24)
 constexpr int LEN_TOPN = ((1 << LEN_TOP) - 1) * (LEN_MAX + 1);
 enum { QN_LEN = 2, QN_SIGN = QN_LEN + LEN_NODES + LEN_TOPN, QN_N };  // (0-1 unused: hit has those decisions)
+static_assert(QN_N == 110, "QN_SLOT's nodes");
+// (a row's counters in this order: the nodes a value most often meets first, its length tree's root, the sign, the
+// tree's next levels and the commonest mantissa nodes, in one or two cache lines; then the rest)
+static constexpr unsigned char QN_SLOT[QN_N] = {29, 30, 31, 0, 2, 3, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 21, 22, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 8, 54, 55, 9, 10, 11, 12, 13, 14, 23, 24, 25, 26, 27, 28, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 1};
 constexpr int RANK_BITS = 12;  // (a rank: 0 to 2^12 - 1, the ADPCM code book's)
 enum { VN_BKT = TC_NODE, VN_BIT = VN_BKT + RANK_BITS, VN_N = VN_BIT + 3 * (RANK_BITS + 1) };
 // what vqr ranks (kd): an ADPCM predictor's block (anal.inc's pvq_block_dist()), an HF VQ vector's
@@ -209,7 +213,20 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      length of the audio's index (0-21), hm how many of the
 //      subband's last 8 indexes weren't the audio's (to 3), pm whether the subband predicts, bd the
 //      subband, m1, m2 the lengths of the two indexes before in the subband (22 none), sq the sign
-//      of the audio's index (0 none or 0, 1 +, 2 -), s1 that of the index before
+//      of the audio's index (0 none or 0, 1 +, 2 -), s1 that of the index before; since format
+//      225 smn's (0 elsewhere): bu the budget's state (0 none, 1 the last value of its 8 or part,
+//      2-6 one to five before it, 7 six or more), bk its kind (1 the louder 8's rule, 2 the part's
+//      cell, 3 the peak rule's, the part's peak short of the cell, 4 reached), bp its
+//      pressure (what the rest may take over what they would at the cell's middle: 0 none or the
+//      peak rule's, 1-7 under 1/4, 1/2, 0.8, 1.25, 2, 4, more), bq the peak rule's, how likely the
+//      part then reaches its peak (0 none, 1-7 under 0.1, 0.25, 0.5, 0.75, 0.9, 0.97, more), jp the
+//      sample's place in its 8, wn how many values the subband has had (their bits, to 8), tr which
+//      side of the subband's transient (0 none, 1 before, 2 after), qd whether the subframe's step
+//      change rescaled the spreads, and which way (0 no, 1 smaller, 2 bigger), xp the extension pass, cv
+//      the channel's place in the pass (to 7), vi the residual's spread's square against its base's
+//      (0-7 under 0.8, 1.1, 1.5, 2, 3, 5, 9, more), rs the sign of the subband's last residual from
+//      the fit's value and cs that of the channel before's fit error of the sample, past a quarter
+//      of a step (0 none, 1 the fit's side, 2 the other)
 // hit: pm 0 a subband sample, 1 one of an ADPCM subband, 2 an LFE sample; nr, nl, ab, ql, hm as
 //      smp's
 // vqr: kd what is ranked (VK_*), cc, bd, mg how far the best candidate beats the next (0 within
@@ -243,7 +260,8 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 #define M_scd_VARS(X) M_scl_VARS(X)  // (scl's, where the scale factor search shows the WAV decoded)
 #define M_hit_VARS(X) X(pm) X(nr) X(nl) X(ab) X(ql) X(hm)
 #define M_hid_VARS(X) M_hit_VARS(X)  // (hit's, where the WAV is decoded)
-#define M_smp_VARS(X) X(ab) X(hw) X(pk) X(nr) X(nl) X(ql) X(hm) X(pm) X(bd) X(m1) X(m2) X(sq) X(s1)
+#define M_smp_VARS(X) X(ab) X(hw) X(pk) X(nr) X(nl) X(ql) X(hm) X(pm) X(bd) X(m1) X(m2) X(sq) X(s1) X(bu) X(jp) X(wn) \
+  X(tr) X(vi) X(qd) X(xp) X(cv) X(bk) X(bp) X(bq) X(rs) X(cs)
 #define M_smd_VARS(X) M_smp_VARS(X)  // (smp's, where the WAV is decoded)
 #define M_smn_VARS(X) M_smp_VARS(X)  // (smp's, a channel the WAV doesn't bind)
 #define M_vqr_VARS(X) X(kd) X(cc) X(bd) X(mg) X(gn) X(lh) X(ml) X(nc) X(gr) X(mq)
