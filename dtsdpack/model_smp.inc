@@ -562,9 +562,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // them (nw_el, nw_es). Since format 188 under NW_BL 8 (4 before), those from NW_BS (4) up
   // forgetting by NW_LAM as the short fits do and refitted every other NW_K samples, the short one
   // from its sums every NW_K still (nw_refit()); since format 189 under NW_BL 14, those from NW_B4
-  // (8) up refitted every 4th NW_K samples; since format 190 under NW_BL 16
-  static constexpr int NW_NO = 16, NW_NX = 8, NW_NS = NW_NO + NW_NX, NW_NLP = 36, NW_NE = 4, NW_NL = NW_NLP + NW_NE,
-                       NW_NG = NW_NS + NW_NL, NW_K = 16;
+  // (8) up refitted every 4th NW_K samples; since format 190 under NW_BL 16. Since format 222 the
+  // long fits from subband 1 up NW_NB more after the errors: the subband below's decoded values
+  // from NW_NBO about the sample's time on, the subsubframe's last at most (0 past it, and all 0
+  // where the subband below has no ABITS)
+  static constexpr int NW_NO = 16, NW_NX = 8, NW_NS = NW_NO + NW_NX, NW_NLP = 36, NW_NE = 4, NW_NB = 8, NW_NBO = -6,
+                       NW_NL = NW_NLP + NW_NE + NW_NB, NW_NG = NW_NS + NW_NL, NW_K = 16;
   // (since format 220 subband 0's long fit has NW_NG0 of its own: the short fit's NW_NS, the
   // subband's past from the 17th value before to the 56th (NW_NLP0), the NW_NE earlier channels'
   // errors, and NW_NF of the LFE's decoded values, every NW_LFS-th back from the one whose time the
@@ -573,6 +576,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr double NW_LFG = 0.0625;
   static constexpr int NW_BL = 16, NW_BS = 4, NW_B4 = 8, NW_WARM = 32, NW_NY = 64;
   static_assert(NW_NY >= NW_NO + NW_NLP0 && NW_NG0 % 4 == 0, "subband 0's past in the ring, its fit by whole 4s");
+  static_assert(NW_NG <= NW_NG0 && NW_NBO < 0 && NW_NBO + NW_NB > 0 && NW_NY >= 8 - NW_NBO,
+                "code_q()'s regressors (nwh) as many as subband 0's at most, the subband below's values in the ring");
   // (since format 192 a subband under NW_BL by the short fit alone for its first NW_LS0 values, the
   // long one after them, from the short one's sums and fit (nw_lstart()); the fit's error cascade
   // after the subband's first NW_CS0 values, its rings kept before: nw_sc counts them)
@@ -7531,7 +7536,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // logistic's probabilities about 0 or about the fit's value, `3-1.dts` 0.02% or 0.07% smaller
     // only.
     // Since format 168, in the subbands under NW_BL (4), a long fit beside that one: 40 more of the
-    // subband's past, to the 56th value before (NW_NG regressors, 64), the short fit the first 24
+    // subband's past, to the 56th value before (NW_NG regressors, 64 then), the short fit the first 24
     // of its sums, the two by one Cholesky (nw_refit()); its value taken where the mean square of
     // its errors has been under NW_LT (0.95) of the short one's, each sample a 64th of them: 9
     // streams without their WAVs 10539100 bytes to 10497784 (0.39%: `96-24.dts` 0.81%, `mid.dtsc`
@@ -7899,6 +7904,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int k = 0; k < NW_NE; k++) {  // (since format 172 the earlier channels' fit errors of the sample)
           const int c = ch - 1 - k;
           if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] && !bound[c]) nwh[NW_NS + nlp + k] = nwc_r[c][b][j & 7];
+        }
+        // (since format 222 the subband below's values, its subsubframe's 8 coded before the
+        // subband's and the ring's last, from the -NW_NBO-th before the sample's time; none where it
+        // has no ABITS, its values pushed at the subframe's end: smp_fill())
+        if (b && s.abits[ch][b - 1]) {
+          const int p = nw_yp[ch][b - 1] + NW_NY - 8 + (j & 7) + NW_NBO;
+          for (int k = 0; k < NW_NB && (j & 7) + NW_NBO + k < 8; k++)
+            nwh[NW_NS + NW_NLP + NW_NE + k] = (double)nw_y[ch][b - 1][(p + k) & (NW_NY - 1)];
         }
         // (since format 220 the LFE's values: the one whose time the sample's is in and every
         // NW_LFS-th before it, where its subframe's divide the subband's; 0 for those not yet coded)
