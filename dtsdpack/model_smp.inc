@@ -930,6 +930,36 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   S32 nw_y[NCH][NSUB][NW_NY];
   U8 nw_yp[NCH][NSUB];
+  // (since format 224 the extension pass's channels (XCH's, XXCH's: model.inc's xpass 1) take the
+  // core's of the same time as their earlier channels: a decoder mixes an extension channel into the
+  // core's (6.1's back centre into the surrounds, at 1/sqrt(2)) and takes it out again. The core's
+  // pass is the frame's first, so their rings hold their values of the frame (nw_cv()): nw_nt the
+  // frame's subband samples, nw_fok whether a core channel's rings took each of them (the WAV bound
+  // it in none of its subframes); hist's scale factors as the core's first subframe found them,
+  // nw_hs0, and the subframe nw_sf, for their last ones as each of the core's subframes had them
+  // (nw_xscale()))
+  int nw_nt, nw_sf;
+  U8 nw_fok[NCH];
+  S32 nw_hs0[NCH][NSUB];
+  // whether channel c is one of the core's that the extension pass's channels take as earlier ones
+  bool nw_xc(const CoreRec& r, int c) const { return r.xpass == 1 && c >= 0 && c < r.ch0(); }
+  // the core's channel c's value of subband b at the extension pass's subframe's sample j (0 out of
+  // the frame, or past its ring)
+  double nw_cv(int c, int b, int j) const {
+    const int t = fb0 + j;
+    if (t < 0 || t >= nw_nt || nw_nt - t > NW_NY) return 0.0;
+    return (double)nw_y[c][b][(nw_yp[c][b] - nw_nt + t) & (NW_NY - 1)];
+  }
+  // the core's channel c's first scale factor of subband k, 1 + it where it has ABITS there (else 0),
+  // this subframe (s) and the last, as nw_e0 and hist.scale have them in the core's pass
+  S32 nw_xe0(const CoreRec& r, const CoreSub& s, int c, int k) const {
+    return k < r.nvqsub[c] && s.abits[c][k] ? s.scale[c][k][0] + 1 : 0;
+  }
+  S32 nw_xscale(const CoreRec& r, int c, int k) const {
+    if (!nw_sf) return nw_hs0[c][k];
+    const CoreSub& p = r.sub[nw_sf - 1];
+    return k < r.nsubs[c] && (k >= r.nvqsub[c] || p.abits[c][k]) ? p.scale[c][k][0] + 1 : 0;
+  }
   struct NwLc {  // (nw_lpc()'s, while ok)
     S64 al[4];
     int g, g4, ac;
@@ -2573,6 +2603,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     t0 = tframe + r.nblk;
     fb0 = r.nblk;
     nsmp = s.nssc * 8;
+    if (!r.xpass) {  // (since format 224 the frame's core values and scale factors for the extension pass)
+      if (!sf) memset(nw_fok, 1, sizeof nw_fok), memcpy(nw_hs0, hist.scale, sizeof nw_hs0);
+      nw_nt = r.nblk + nsmp;
+    }
+    nw_sf = sf;
     // (as the header says: whether X96 is there comes after the core's subframes)
     if (!r.xpass) x96a = r.ext && r.ext_id == EXT_X96 && bind.up == 2 && wav && wav->ok;
     if (x96a) jx_steps.make();
@@ -6286,19 +6321,22 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // since format 221 the gain of the subband's predictor (sfl_pgain()) this subframe and the last,
   // 0 where it has none, and whether it has each; 0s to SFL_N. Whether its PMODE has switched from
   // the last subframe's (or it has one where it had no PMODE then)
+  // (since format 224 the channels before of an extension pass's channel the core's: nw_xc())
   bool sfl_x(const CoreRec& r, const CoreSub& s, int ch, int b, int A, double* x) {
-    const int c1 = ch - 1 >= r.ch0() && r.shuff[ch - 1] == r.shuff[ch] ? ch - 1 : -1;
-    const int c2 = ch - 2 >= r.ch0() && r.shuff[ch - 2] == r.shuff[ch] ? ch - 2 : -1;
-    auto ok = [&](int c, int k) { return c >= 0 && k >= 0 && k < NSUB && nw_e0[c][k] && hist.scale[c][k]; };
-    auto mv = [&](int c, int k) { return ok(c, k) ? (double)(nw_e0[c][k] - hist.scale[c][k]) : 0.0; };
+    const int c1 = (ch - 1 >= r.ch0() || nw_xc(r, ch - 1)) && r.shuff[ch - 1] == r.shuff[ch] ? ch - 1 : -1;
+    const int c2 = (ch - 2 >= r.ch0() || nw_xc(r, ch - 2)) && r.shuff[ch - 2] == r.shuff[ch] ? ch - 2 : -1;
+    auto e0 = [&](int c, int k) { return c >= r.ch0() ? nw_e0[c][k] : nw_xe0(r, s, c, k); };
+    auto hs = [&](int c, int k) { return c >= r.ch0() ? hist.scale[c][k] : nw_xscale(r, c, k); };
+    auto ok = [&](int c, int k) { return c >= 0 && k >= 0 && k < NSUB && e0(c, k) && hs(c, k); };
+    auto mv = [&](int c, int k) { return ok(c, k) ? (double)(e0(c, k) - hs(c, k)) : 0.0; };
     x[0] = mv(c1, b), x[1] = mv(c2, b), x[2] = mv(c1, b - 1), x[3] = mv(c1, b + 1);
     x[4] = mv(ch, b - 1), x[5] = mv(ch, b - 2);
     x[6] = nw_sn[ch][b] ? nw_sm[ch][b] - (double)(A - 1) : 0.0;
     x[7] = b && nw_e0[ch][b - 1] ? (double)(nw_e0[ch][b - 1] - A) : 0.0;
     x[8] = b + 1 < NSUB && hist.scale[ch][b + 1] ? (double)(hist.scale[ch][b + 1] - A) : 0.0;
     x[9] = ok(ch, b - 1), x[10] = ok(c1, b), x[11] = 1.0;
-    x[12] = c1 >= 0 && nw_e0[c1][b] ? (double)(nw_e0[c1][b] - A) : 0.0;
-    x[13] = c2 >= 0 && nw_e0[c2][b] ? (double)(nw_e0[c2][b] - A) : 0.0;
+    x[12] = c1 >= 0 && e0(c1, b) ? (double)(e0(c1, b) - A) : 0.0;
+    x[13] = c2 >= 0 && e0(c2, b) ? (double)(e0(c2, b) - A) : 0.0;
     x[14] = sfl_p[ch][b] ? (double)(A - sfl_p[ch][b]) : 0.0;
     if (!sfl_cv[ch]) {  // (the channel before's whole is coded before this one's first)
       double s1 = 0.0, n1 = 0.0;
@@ -6313,7 +6351,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     x[15] = sfl_n0[ch] > 0.0 ? sfl_s0[ch] / sfl_n0[ch] : 0.0, x[16] = sfl_c1[ch];
     const bool uo = nw_us[ch][b] == A;
     for (int k = 0; k < 3; k++) x[17 + k] = uo ? nw_u[ch][b][k] : 0.0;
-    x[20] = c1 >= 0 && hist.scale[c1][b] && nw_us[c1][b] == hist.scale[c1][b] ? nw_u[c1][b][0] : 0.0;
+    x[20] = c1 >= r.ch0() && hist.scale[c1][b] && nw_us[c1][b] == hist.scale[c1][b] ? nw_u[c1][b][0] : 0.0;
     x[21] = nw_spn[ch][b] ? nw_sp[ch][b] - (double)(A - 1) : 0.0;
     const bool pn = b < r.nvqsub[ch] && s.pmode[ch][b];
     const bool pl = b < r.nvqsub[ch] && hist.pmode[ch][b] == 2 && hist.pvq[ch][b];
@@ -6344,13 +6382,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // the subband below's, the same; the channel before's first's move from its last, and whether)
   void sf2_x(const CoreRec& r, const CoreSub& s, int ch, int b, int A, int s1, int tm, double* x) const {
     for (int k = 0; k < SFL_N; k++) x[k] = 0.0;
-    const int c1 = ch - 1 >= r.ch0() && r.shuff[ch - 1] == r.shuff[ch] ? ch - 1 : -1;
+    const int c1 = (ch - 1 >= r.ch0() || nw_xc(r, ch - 1)) && r.shuff[ch - 1] == r.shuff[ch] ? ch - 1 : -1;
+    auto e0 = [&](int c, int k) { return c >= r.ch0() ? nw_e0[c][k] : nw_xe0(r, s, c, k); };
+    auto hs = [&](int c, int k) { return c >= r.ch0() ? hist.scale[c][k] : nw_xscale(r, c, k); };
     x[0] = 1.0;
     if (A) x[1] = (double)(s1 - (A - 1)), x[2] = 1.0;
     x[3] = (double)tm;
-    if (c1 >= 0 && b < r.nvqsub[c1] && s.tmode[c1][b] && nw_e0[c1][b]) x[4] = (double)(s.scale[c1][b][1] - (nw_e0[c1][b] - 1)), x[5] = 1.0;
+    if (c1 >= 0 && b < r.nvqsub[c1] && s.tmode[c1][b] && e0(c1, b)) x[4] = (double)(s.scale[c1][b][1] - (e0(c1, b) - 1)), x[5] = 1.0;
     if (b && s.tmode[ch][b - 1] && nw_e0[ch][b - 1]) x[6] = (double)(s.scale[ch][b - 1][1] - (nw_e0[ch][b - 1] - 1)), x[7] = 1.0;
-    if (c1 >= 0 && b < r.nvqsub[c1] && nw_e0[c1][b] && hist.scale[c1][b]) x[8] = (double)(nw_e0[c1][b] - hist.scale[c1][b]), x[9] = 1.0;
+    if (c1 >= 0 && b < r.nvqsub[c1] && e0(c1, b) && hs(c1, b)) x[8] = (double)(e0(c1, b) - hs(c1, b)), x[9] = 1.0;
   }
   // (the fit's value, A - 1 and the move it makes, within the table; its logistic's scale's inverse,
   // *is; hv, an HF VQ subband's; sw, its PMODE has switched (sfl_x()'s))
@@ -7920,9 +7960,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
             nwh[NW_NS + NW_NLP + NW_NE + k] = (double)nw_y[ch][b - 1][(p + k) & (NW_NY - 1)];
         }
         // (since format 223 the 2 earlier channels' values of the subband about the sample, past the
-        // short fit's: theirs of the subsubframe coded before the channel's, the ring's last)
+        // short fit's: theirs of the subsubframe coded before the channel's, the ring's last; since
+        // format 224 a core channel's in the extension pass, the frame's, to its last)
         for (int q = 0, o = b ? NW_NS + NW_NLP + NW_NE + NW_NB : NW_NS + NW_NLP0 + NW_NE + NW_NF; q < 2; q++) {
           const int c = ch - 1 - q;
+          if (nw_xc(r, c) && nw_fok[c])
+            for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) nwh[o + (q ? NW_NC1 : 0) + k] = nw_cv(c, b, j + (k & 1 ? 2 + k / 2 : -2 - k / 2));
           if (c < r.ch0() || b >= r.nvqsub[c] || !s.abits[c][b] || bound[c]) continue;
           const int p = nw_yp[c][b] + NW_NY - 8 + (j & 7);
           for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) {
@@ -7951,6 +7994,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           if (jj < 7) nwh[NW_NO + 5 + 2 * k] = tw_y[c][b][jj + 1];
         }
       }
+      if (r.xpass == 1)  // (since format 224 the core channels' in the extension pass, the frame's)
+        for (int k = 0; k < 4; k++) {
+          const int c = ch - 1 - k;
+          if (!nw_xc(r, c) || !nw_fok[c]) continue;
+          nwh[NW_NO + k] = nw_cv(c, b, j);
+          if (k < 2) nwh[NW_NO + 4 + 2 * k] = nw_cv(c, b, j - 1), nwh[NW_NO + 5 + 2 * k] = nw_cv(c, b, j + 1);
+        }
       if (nwl) {
         if (b) nwys = nw_dot(nw_fl[ch][b].ws, nwh, NW_NS), nwyl = nw_dot(nw_fl[ch][b].w, nwh, NW_NG);
         else nwys = nw_dot(nw_f0[ch].ws, nwh, NW_NS), nwyl = nw_dot(nw_f0[ch].w, nwh, NW_NG0);
@@ -7988,6 +8038,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           const int c = ch - 1 - k;
           if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] && !bound[c])
             nwxc[k] = nwc_r[c][b][j & 7] * sc, nwxc[2 + k] = tw_y[c][b][j & 7] * sc, any = true;
+          else if (nw_xc(r, c) && nw_fok[c])  // (since format 224 a core channel's value, without its error)
+            nwxc[2 + k] = nw_cv(c, b, j) * sc, any = true;
         }
         if (any) nwcxf = nwc_solve(nwc_R[ch][b], nwc_c[ch][b], nwxc), nwcxs = nwc_solve(nwc_Rs[ch][b], nwc_cs[ch][b], nwxc);
         const bool ncs = nwc_m2s[ch][b] < nwc_m2[ch][b];  // (the slower fit's where its errors' mean has been the less)
@@ -8338,7 +8390,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           for (int m = 0; m < NWC_M; m++) nwc_mox[ch][b][m] += (gf(eom[m]) - nwc_mox[ch][b][m]) / NWC_GR;
           nwc_moc[ch][b] += (gf(eo) - nwc_moc[ch][b]) / NWC_GR;
           nwc_m2[ch][b] += (gf(eo - nwcxf) - nwc_m2[ch][b]) / NWC_GR, nwc_m2s[ch][b] += (gf(eo - nwcxs) - nwc_m2s[ch][b]) / NWC_GR;
-          if (ch - 1 >= r.ch0()) {
+          if (ch - 1 >= r.ch0() || nw_xc(r, ch - 1)) {
             const double t = eo;
             double* const R = nwc_R[ch][b];
             double* const c = nwc_c[ch][b];
@@ -8814,9 +8866,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // the subband below's and the subband above's last one's, each at HV_B0 and HV_B1)
     const double* g[HV_K] = {};
     int m = 0;
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < 2; k++) {  // (since format 224 an extension pass's channel's by the core's: nw_xc())
       const int e = ch - 1 - k;
-      if (e >= r.ch0() && b >= r.nvqsub[e] && b < r.nsubs[e]) {
+      if ((e >= r.ch0() || nw_xc(r, e)) && b >= r.nvqsub[e] && b < r.nsubs[e]) {
         const HvRow* const h = hv_row(s.hfvq[e][b] & (HV_N - 1));
         g[2 + k] = h->c[0], g[4 + k] = h->c[1], m |= 1 << k;
       }
@@ -8838,7 +8890,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (ni < 3) {
       for (int k = 0; k < 2; k++) {
         const int e = ch - 1 - k;
-        if (e >= r.ch0() && b >= r.nvqsub[e] && b < r.nsubs[e]) {
+        if ((e >= r.ch0() || nw_xc(r, e)) && b >= r.nvqsub[e] && b < r.nsubs[e]) {
           const HvRow* const h = hv_row(s.hfvq[e][b] & (HV_N - 1), ni);
           g[12 + k] = h->c[0], g[14 + k] = h->c[1];
         }
@@ -9612,6 +9664,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // the decoder's samples of the subframe's subbands without indexes: none where ABITS is 0 but the
   // ADPCM prediction, the VQ vector's (and the prediction) past VQSUB, none past SUBS
   void smp_fill(const CoreRec& r, const CoreSub& s) {
+    if (!r.xpass)
+      for (int ch = r.ch0(); ch < r.ch1(); ch++) nw_fok[ch] &= !bound[ch];
     for (int ch = r.ch0(); ch < r.ch1(); ch++)
       for (int b = 0; b < NSUB; b++) {
         if (b < r.nvqsub[ch] && s.abits[ch][b]) continue;  // (pushed as decoded)

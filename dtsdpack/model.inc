@@ -306,7 +306,7 @@ struct Model : ModelX96<f_DEC, LV> {
             int g, g4;
             B::nw_lpc(ch, b, al, &g, &g4, &ua);
             ug = imin(g4, 27), gq = clip(g4 - 2, 0, 8);
-            if (ch - 1 >= r.ch0() && b < r.nsubs[ch - 1]) ct = 1 + s.pmode[ch - 1][b];
+            if ((ch - 1 >= r.ch0() || B::nw_xc(r, ch - 1)) && b < r.nsubs[ch - 1]) ct = 1 + s.pmode[ch - 1][b];
           }
           v = side_code(SF_PMODE, ch, b, v, 0, 1, 1, hist.pmode[ch][b], b ? s.pmode[ch][b - 1] + 1 : 0,
                         bound[ch] ? ac[ch][b] : ua, bound[ch] ? imin(B::lpg4[ch][b], 27) : ug, gq, ct, !bound[ch]);
@@ -353,7 +353,8 @@ struct Model : ModelX96<f_DEC, LV> {
           S64 al[4];
           int g, g4;
           B::nw_lpc(ch, b, al, &g, &g4);
-          auto pr = [&](int c) { return c >= r.ch0() && b < r.nvqsub[c] && s.pmode[c][b] ? (int)s.pvq[c][b] : -1; };
+          // (since format 224 an extension pass's channel's channels before the core's: nw_xc())
+          auto pr = [&](int c) { return (c >= r.ch0() || B::nw_xc(r, c)) && b < r.nvqsub[c] && s.pmode[c][b] ? (int)s.pvq[c][b] : -1; };
           v = B::code_pvq_nw(al, hist.pvq[ch][b] - 1, pr(ch - 1), pr(ch - 2), (int)v, ch, b, g, B::lrank[ch][b][VK_PVQ],
                              B::lrank[ch][b][VK_PVE]);
         } else {

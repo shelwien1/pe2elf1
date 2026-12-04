@@ -2536,6 +2536,36 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   to 9.1%) and 10% decompressing (6.9% to 11%); by the medians of 15 runs interleaved with it,
   twice, every sample of the check list over 300 KB/s both ways, the least `dts_es.dtsc` without its
   WAV, 343-344 compressing and 338-343 decompressing (format 222's build 370-380 and 365-370).
+  Since format 224, the extension pass's channels (XCH's back centre, XXCH's) take the core's
+  channels as their earlier ones, at the same time: a decoder mixes an extension channel into the
+  core's (6.1's back centre into the surrounds, at 1/sqrt(2)) and takes it out again, so the core's
+  surrounds hold much of it. The core's pass is the frame's first, and a core channel's rings hold
+  its values of the whole frame (where the WAV binds it in none of its subframes): the short fit's 4
+  earlier channels' values at the sample's time and the 2 nearest's either side of it (format 159's)
+  are theirs, as are format 223's 12 in the long fits, from the frame's values, not the
+  subsubframe's, and the cascade's two channels' values (without their errors); the first scale
+  factor's fit (format 176's) takes their scale factors this subframe and the last as the channel
+  before's and the one before it, the HF VQ coder their vectors as its guesses, PMODE's and the
+  predictor's coders (format 180's) theirs. Without its WAV, `ES_6.1_16bit.dtsc`'s XCH channel's
+  values 520052 bytes to 265298. On `ES_6.1_16bit.dtsc` and `dts_es.dtsc` without their WAVs
+  (3801783 bytes), each alone: the short fit's, 269537 bytes smaller; the long fits' too, 274234;
+  the cascade's too, 275250; then the scale factors, 9896, the HF VQ vectors, 3052, PMODEs and
+  predictors, 186. Against: format 158's ABITS guess by the core's channel before, the same; the
+  flag of whether a subband's ABITS is 0 by the channel before's ABITS at the subband this subframe,
+  2 bytes bigger (in every pass, the four biggest without their WAVs 5 bigger); the values' context
+  pk as that of a channel with a channel before, 1177 bigger; the core channels' fit errors in the
+  long fits and the cascade too, kept by the frame's time, 895 smaller for 0.25 MB more memory;
+  their surprises (format 189's) too, 85. Without their WAVs, the 31 runs 57154719 bytes to 56866339
+  (0.50%: `ES_6.1_16bit.dtsc` 7.7%, `dts_es.dtsc` 6.1%, FATE's `xbr_xch_61_24_48_3840`,
+  `xch_61_24_48_768` and `xll_xch_61_24_48_768` 5, 2 and 1 bytes smaller; FATE's
+  `x96_xch_61_24_96_3840` 10 bytes bigger); with them the same. By 60 runs paired with format 223's
+  build, `dts_es.dtsc` without its WAV 1.9% more time compressing (its 90% interval 0.4% to 5.2%)
+  and 0.2% decompressing (0.9% less to 1.1% more), FATE's 7-frame XCH sample and the DTS:X sample
+  without their WAVs within 0.6% compressing; Fire without its WAV, by 16, 1.2% more time
+  compressing (its 90% interval 0.8% less to 2.7% more); by the medians of 15 runs interleaved with
+  it, twice, every sample of the check list over 300 KB/s both ways, the least `dts_es.dtsc` without
+  its WAV, 335-350 compressing and 329-344 decompressing (format 223's build 337-339 and 333-341),
+  and the DTS:X sample without its WAV decompressing, 333-363 (format 223's build 308-366).
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -4117,7 +4147,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (223), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (224), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
