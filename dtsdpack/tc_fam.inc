@@ -115,10 +115,15 @@ template <int f_DEC, class C> struct tc_fam {
   //  32 bytes smaller and the short streams 9 bigger; a of 8 past 255 the short ones 17 smaller;
   //  every decision 20 more, the bins' interpolation 26, the kinds' tables 42; the cap's counts by
   //  kind too, the same). Since format 227 eight more, FC_PRP's: the decisions code_index_nw()
-  //  codes by their outside prediction alone (pbit())
-  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_PRP, FC_K = FC_PRP + 8 };
-  u64 fc_e[FC_K][8], fc_m[FC_K][8];
-  S64 fc_r[FC_K][8];
+  //  codes by their outside prediction alone (pbit()); since format 228 ten (the magnitudes' bits
+  //  past LEN_TOP too, by the path), and 16 for smn's decisions there through the mixers, FC_NW's
+  //  (bit()'s kind: by the path, and the length's by the level of its tree, to 4, the top bits'
+  //  first and second, the sign's), and the bins half an octave (FC_S an octave, and the last's end:
+  //  FC_B), a of 1 to 511 of 4096 and 8 past it, halved at 65536 decisions
+  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_PRP, FC_NW = FC_PRP + 10, FC_K = FC_NW + 16 };
+  static constexpr int FC_S = 2, FC_B = 8 * FC_S + 1;
+  u64 fc_e[FC_K][FC_B], fc_m[FC_K][FC_B];
+  S64 fc_r[FC_K][FC_B];
   INLINE int fbit(int p, int b, int kind) {
     const bool lo = p <= 8, hi = p >= CM_PONE - 8;
     if(LIKELY(!lo && !hi)) {
@@ -127,13 +132,13 @@ template <int f_DEC, class C> struct tc_fam {
       const U32 um = 0u - (U32)(p < CM_PONE / 2);  // (all ones: the unlikely value 0)
       const int e = (int)(((U32)p & um) | ((U32)(CM_PONE - p) & ~um));
       const int lb = 31 - __builtin_clz((unsigned)e);
-      const int k = lb - 3 < 7 ? lb - 3 : 7;  // (9-15: 0, 16-31: 1, ..., 1024-2048: 7)
-      const int f = (((e << 8) >> lb) - 256) & -(int)(k < 7), k1 = k + (f > 0);  // (256ths toward the next bin)
+      //  (e's place: its octave, 8-15 the first, and the 256ths of it, 0 to 2048 in all; the bin, 9-11:
+      //  0, 12-15: 1, 16-23: 2, ..., 1536-2047: 15, 2048: 16, and the 256ths toward the next)
+      const int g = ((lb - 3) * 256 + ((e << 8) >> lb) - 256) * FC_S;
+      const int k = g >> 8, f = g & 255, k1 = k + (f > 0);
       u64 *const fe = fc_e[kind], *const fm = fc_m[kind];
       S64 *const fr = fc_r[kind];
-      static const U64 fa[8] = {(U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,  (U64)2 << CO_PBITS,
-                                (U64)2 << CO_PBITS,  (U64)16 << CO_PBITS, (U64)16 << CO_PBITS, (U64)16 << CO_PBITS};  // (each bin's a)
-      const U64 a0 = fa[k], a1 = fa[k1];
+      const U64 a0 = (U64)(k < 6 * FC_S ? 1 : 8) << CO_PBITS, a1 = (U64)(k1 < 6 * FC_S ? 1 : 8) << CO_PBITS;  // (each bin's a)
       const U64 e18 = (U64)e << (CO_PBITS - CM_PBITS);
       const U64 r0 = ENC ? ((fm[k] + a0) << 16) / (fe[k] + a0) : (U64)(fr[k] + 65536),
                 r1 = ENC ? ((fm[k1] + a1) << 16) / (fe[k1] + a1) : (U64)(fr[k1] + 65536);
@@ -145,9 +150,9 @@ template <int f_DEC, class C> struct tc_fam {
       fe[k1] += e18 * (U64)f >> 8;
       fm[k] += ((U64)(256 - f) << (CO_PBITS - 8)) & hm;
       fm[k1] += ((U64)f << (CO_PBITS - 8)) & hm;
-      if(fe[k] + fm[k] >= (U64)16384 << CO_PBITS)
+      if(fe[k] + fm[k] >= (U64)65536 << CO_PBITS)
         fe[k] >>= 1, fm[k] >>= 1;
-      if(fe[k1] + fm[k1] >= (U64)16384 << CO_PBITS)
+      if(fe[k1] + fm[k1] >= (U64)65536 << CO_PBITS)
         fe[k1] >>= 1, fm[k1] >>= 1;
       if(!ENC) {
         fr[k] = (S64)(((fm[k] + a0) << 16) / (fe[k] + a0)) - 65536;
@@ -358,10 +363,11 @@ template <int f_DEC, class C> struct tc_fam {
   //  (since format 227) a decision by an outside prediction p alone, calibrated as kind FC_PRP + k:
   //  none of the counters', mixers' or APMs' work, nor their training
   INLINE int pbit(int p, int b, int k) { return fbit(cm_pclip(p), b, FC_PRP + k); }
-  INLINE int bit(int node, int b) {
+  //  (kind: the decision's calibration's, where not FC_MIX's, or FC_FIRST's for node 0)
+  INLINE int bit(int node, int b, int kind = -1) {
     if(UNLIKELY((unsigned)node >= (unsigned)ND))
       fatal("internal: decision node %d of a family of %d", node, ND);
-    return bit_x(node, b);
+    return bit_x(node, b, kind);
   }
   i64 codes(const tcx &v, i64 x, u32 sc) {
     i64 m = code(v, ENC ? (x < 0 ? -x : x) : 0);
@@ -448,7 +454,7 @@ template <int f_DEC, class C> struct tc_fam {
     __m256i cv[(NC + TC_CPV - 1) / TC_CPV], st[(NC + TC_CPV - 1) / TC_CPV];
 #endif
   };
-  INLINE int bit_x(int node, int b) {
+  INLINE int bit_x(int node, int b, int kind = -1) {
     TC_DUMP(rec('B', node, b, prpa ? prpa[node] : prp, hs));
     if(C::pf && node + 1 < ND)
       fetch(node + 1);
@@ -471,7 +477,7 @@ template <int f_DEC, class C> struct tc_fam {
               x23 = zc ? cm_stretch(zc->P()) : 0;
     cm_x16<NIN> xp;
     mix_inputs(r, x20, x21, x23, xp);
-    b = mix_code(node, b, xp, rs);
+    b = mix_code(node, b, xp, rs, kind);
     cnt_update(r, b);
     if(zc)
       zc->upd(b, C::rT, C::mwT);
@@ -551,7 +557,7 @@ template <int f_DEC, class C> struct tc_fam {
     }
   }
   //  the mixing, the bit coded with it, and the mixers and APMs trained
-  INLINE int mix_code(int node, int b, const cm_x16<NIN> &xp, u32 rs) {
+  INLINE int mix_code(int node, int b, const cm_x16<NIN> &xp, u32 rs, int kind) {
     (void)xp;
 #ifdef DTSD_AVX2
     const cm_x16<NIN> *xq = &xp;
@@ -571,7 +577,7 @@ template <int f_DEC, class C> struct tc_fam {
     int pf = C::NAPM && C::bw < TC_BW_ONE
                  ? (C::bw * pm + (TC_BW_ONE - C::bw) * ap2.pp(pm, row_f(node)) + TC_BW_ONE / 2) >> TC_BW_BITS
                  : pm;
-    b = fbit(cm_pclip(pf), b, node ? FC_MIX : FC_FIRST);
+    b = fbit(cm_pclip(pf), b, kind >= 0 ? kind : node ? FC_MIX : FC_FIRST);
     mx.upd(b, C::lr, C::mb, mx.x, xq);
     if(C::NMIX > 1) {
       mx2.upd(b, C::lr2, C::mb2, mx.x, xq);

@@ -2727,6 +2727,53 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   least the DTS:X sample without its WAV, 328-350 compressing and 331-338 decompressing (format
   226's build 333-345 and 334-353), `dts_es.dtsc` without its WAV 341-352 and 338-358 (format 226's
   build 325 and 322-340).
+  Since format 228 the magnitudes' bits past the top ones (LEN_TOP) are coded by code_index_nw()'s
+  outside prediction alone too, each path's a kind of its own (pbit(): FC_PRP's 8 and 9), once the
+  stream has had format 227's NW_PW of its decisions, and where the prediction has mass; else by
+  smn's mantissa counters as before. Every decision's calibration (fbit()) goes by half octaves of
+  the unlikely value's probability, not octaves (FC_S: 17 bins with the last one's end, the
+  correction between a bin's and the next one's as before), its a 1 to 511 of 4096 and 8 past it (2
+  to 255 and 16 before), its counts halved at 65536 decisions (16384). And smn's decisions there
+  through its mixers, calibrated as FC_MIX's before, are kinds of their own, by the path and the
+  decision (FC_NW's 16: the length's by its tree's level, to 4, the top bits' first and second, the
+  sign's). By the decisions' costs on the tuner's 12 pieces without their WAVs (format 227's build):
+  of the subband samples' 7169011 bytes, the fit path's lengths 2072244 (0.60 bits a decision), its
+  top bits 1043985 (0.93), the bits past them 982034 (0.9986), its signs 792451 (0.93); the z path's
+  lengths 1191433 (0.71), top bits 364114 (0.87), the bits past them 165773 (0.9964), signs 511172
+  (0.986); by the outside prediction, the bits past the top ones 0.9964 and 0.9924 bits. On those 12
+  pieces (7850831 bytes by format 227's build): the bits past the top ones by the outside
+  prediction, the fit path's 2097 bytes smaller, both paths' 2698 (from the stream's first decision
+  on, 2785, but `master_audio_7.1_24bit.dtsc` without its WAV 1112 bigger than with the wait); the
+  half octaves for the outside prediction's kinds 125 more, for every kind 485; the a's and the
+  halving 180 more; smn's kinds by the decision 424 more, by the path too 541, the length's first
+  level apart 158 more, every level and the top bits' first and second 58 more: 4207 smaller in all,
+  4124 with the wait. Against: the bits past the top ones by their counter and the prediction mixed
+  (the mantissa mixer's, by the node and smn's n context), the fit path's 1069 bytes smaller and
+  both paths' 1610, against 2097 and 2785 by the prediction alone; their first bit's kind and the
+  rest's apart, 26 bigger; the outside prediction's kinds apart where a budget weighs the tails, 4
+  smaller; a quarter of an octave a bin, 7 bigger than half; the halving at 8192 or 32768, 92 bigger
+  and 39 smaller; the a's 4 and 32, 142 bigger, 1 and 8 (from 256 as before), 91 smaller, 2 and 16
+  from 128 or 512, 99 bigger and 60 smaller; the cap's counts by kind, for the outside prediction's
+  kinds or all, 12 and 15 smaller (not taken); the other families' decisions through the mixers by
+  their nodes' kind (the value's length's and the family's own), 8 bigger; a second outside
+  prediction into smn's mixers (the hint's input, which smn has free), the logistic at twice the
+  scale, 16 bigger, the other path's logistic, 6206 bigger. Without their WAVs, the 31 runs 56646978
+  bytes to 56615400 (0.056%: `3-1.dtsc` 0.086%, `dtswavsample16.wav` 0.059%,
+  `Master_Audio_5.0_96khz.dtsc`, `Master_Audio_7.1.dtsc`, `master_audio_7.1_24bit.dtsc` and
+  `padded.dtsc` 0.053-0.055%, `dtswavsample14.wav` and `dts_es.dtsc` 0.050-0.051%,
+  `open_bitrate.dtsc` 0.049%, Fire 0.048%, `ES_6.1_16bit.dtsc` 0.042%, `96-24.dtsc` 0.030%; the 19
+  short samples 90 bytes smaller in all, 18 of them 1 to 13 smaller, the DTS:X sample the same);
+  with them 327869 to 327870 (`96-24.dtsc` with its full WAV 17 bytes smaller, six others 1-2
+  smaller, twelve 1-4 bigger). Callgrind: `dts_es.dtsc` without its WAV 13447 million instructions
+  to 13502 compressing (0.4% more), 13285 to 13294 decompressing (0.07% more). By 60 runs paired
+  with format 227's build, compressing `dts_es.dtsc` without its WAV takes 0.1% more time (its 90%
+  interval 0.6% less to 1.3% more), decompressing it 0.8% more (0.4% to 1.2% more); the DTS:X sample
+  without its WAV 1.7% more compressing (0.9% to 2.5% more) and 1.4% more decompressing (1.1% to
+  1.8% more), FATE's 7-frame XCH sample without its WAV 0.8% more compressing (0.2% less to 1.4%
+  more); Fire without its WAV, by 16, 1.1% less (1.6% less to 1.4% more). By the medians of 15 runs
+  interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the least
+  `dts_es.dtsc` without its WAV, 335-338 compressing and 328-334 decompressing (format 227's build
+  336-338 and 334-336), the DTS:X sample without its WAV 350-365 and 342-346 (351-356 and 350-353).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4319,7 +4366,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (227), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (228), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

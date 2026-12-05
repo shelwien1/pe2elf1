@@ -9246,12 +9246,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     *how = 2;
     B::sel(f, E);
     // (a decision k, 0 the length's, 1 and 3 the top bits' first and second, 2 the sign's: by smn,
-    // or by the outside prediction alone (pbit()), calibrated by the path and k, a kind of its own)
+    // or by the outside prediction alone (pbit()), calibrated by the path and k, a kind of its own;
+    // since format 228 smn's too, by the path and k, the length's by its tree's level, to 4: FC_NW's)
     auto qbit = [&](int k, int node, int bv) -> int {
       const int q = f.prp, t = k < 3 ? 3 * zp + k : 6 + zp;
       if (nw_qn < NW_PW) nw_qn++;
       else if (q >= 0 && ((!zp && (k == 1 || k == 3)) || q <= NW_PX || q >= CM_PONE - NW_PX)) return f.pbit(q, bv, t);
-      return f.bit(node, bv);
+      const int lv = k ? 0 : 31 - __builtin_clz((unsigned)(node - QN_LEN));
+      return f.bit(node, bv, f.FC_NW + 8 * zp + (k == 0 ? (lv < 4 ? lv : 4) : k == 1 ? 5 : k == 3 ? 6 : 7));
     };
     const double is = 1.0 / ns, hp = (double)hi + 0.5, hn = 0.5 - (double)lo;
     // (the mass past x, x from 1/2, on either side: the positive's to hi, the negative's to lo; since
@@ -9380,39 +9382,40 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     // (the magnitudes' interval so far, m's: the tails at its ends, at its first and past its last, less
     // 1/2, pa and pz on the positive side, na and nz on the negative; each decision's halves meet at a
-    // midpoint, whose tails are the next interval's end; where every bit after the length's had its
-    // decision, the last interval m's alone, whose tails the sign's: tk)
+    // midpoint, whose tails are the next interval's end; once every bit after the length's has had its
+    // decision, the last interval m's alone, whose tails the sign's. Since format 228 the bits past
+    // LEN_TOP too by the outside prediction alone, calibrated by the path (kinds 8 and 9), where it has
+    // mass and once the stream has had NW_PW of qbit()'s decisions; else by smn's mantissa counters)
     double pa = 0.0, pz = 0.0, na = 0.0, nz = 0.0;
-    bool tk = false;
     if (nb) {
       m = 1;
       const S64 ka = (S64)1 << (nb - 1), kz = (S64)1 << nb;
       pa = epo[nb - 1] ? ep[nb - 1] : tpw((double)ka - 0.5), pz = epo[nb] ? ep[nb] : tpw((double)kz - 0.5);
       na = eno[nb - 1] ? en[nb - 1] : tnw((double)ka - 0.5), nz = eno[nb] ? en[nb] : tnw((double)kz - 0.5);
-      tk = nb - 1 <= LEN_TOP;
       for (int p = 0; p < nb - 1; p++) {
-        const int bt = ENC && ((av >> (nb - 2 - p)) & 1);
-        if (p < LEN_TOP) {
-          const int sh = nb - 2 - p;
-          const double xm = (double)((2 * m + 1) << sh) - 0.5, pm = tpw(xm), nm = tnw(xm);
-          f.prp = pr((pa - pm) + (na - nm), (pm - pz) + (nm - nz));
-          const int bm = qbit(p ? 3 : 1, QN_LEN + LEN_NODES + nb * ((1 << LEN_TOP) - 1) + (int)m - 1, bt);
-          m = 2 * m + bm;
-          if (bm) pa = pm, na = nm;
-          else pz = pm, nz = nm;
-        } else {
+        const int bt = ENC && ((av >> (nb - 2 - p)) & 1), sh = nb - 2 - p;
+        const double xm = (double)((2 * m + 1) << sh) - 0.5, pm = tpw(xm), nm = tnw(xm);
+        f.prp = pr((pa - pm) + (na - nm), (pm - pz) + (nm - nz));
+        int bm;
+        if (p < LEN_TOP)
+          bm = qbit(p ? 3 : 1, QN_LEN + LEN_NODES + nb * ((1 << LEN_TOP) - 1) + (int)m - 1, bt);
+        else if (f.prp >= 0 && nw_qn >= NW_PW)
+          bm = f.pbit(f.prp, bt, 8 + zp);
+        else {
           f.prp = -1;
 #ifdef DTSD_DUMP  // (as code_len() dumps them)
           if (ENC) f.dump_.rec('m', nb, p, bt, f.hs, f.prp, f.prpa != nullptr, (i64)m);
 #endif
-          m = 2 * m + f.bitm(tc_node_man(nb, p, (u64)m, LV::smn::mt), bt);
+          bm = f.bitm(tc_node_man(nb, p, (u64)m, LV::smn::mt), bt);
         }
+        m = 2 * m + bm;
+        if (bm) pa = pm, na = nm;
+        else pz = pm, nz = nm;
       }
     }
     int neg = 0;
     if (m && m <= hi && m <= -lo) {
-      const double xa = (double)m - 0.5, xz = (double)m + 0.5;
-      f.prp = tk ? pr(pa - pz, na - nz) : pr(tpw(xa) - tpw(xz), tnw(xa) - tnw(xz));
+      f.prp = pr(pa - pz, na - nz);
       neg = qbit(2, QN_SIGN, ENC && v < 0);
     } else if (m > hi)
       neg = 1;
