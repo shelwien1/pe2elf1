@@ -2634,6 +2634,62 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   list over 300 KB/s both ways, the least `dts_es.dtsc` without its WAV, 316-321 compressing and
   307-310 decompressing (format 224's build 327-332 and 326-328), and the DTS:X sample without its
   WAV decompressing, 307-376 (format 224's build 317-389).
+  Since format 226, the long fits from subband 4 up (NW_BS) are refitted half as often, those to 7
+  every 4th 16 samples and those from 8 (NW_B4) every 8th (a lean stream's every 8th and 16th);
+  between, as the short fit is taken from the long one's sums' first rows (format 188's), the long
+  fit's first 24 weights, the short regressors', are solved again by its others as they are: one
+  block Gauss-Seidel step, (R_s + d I) w_s = c_s - R_ls' w_l, R_s and c_s the sums' first 24 rows
+  and R_ls the rows below them, their first 24 columns, by the short fit's own factor, with no more
+  factoring. That pays for format 225's mixture, left then for its time: where both the fit and the
+  z path can code a value (the fit warm, a cell's rule held) and the z path does, its logistic is
+  mixed with the fit's, the fit's weight 1 / (1 + 2^d), d the fit's price less the z path's on the
+  subband's values decayed by half a value (NW_QD), none under 0.1 (NW_QL) and 0.7 at most (NW_QH),
+  the prices on every value the z path codes there and every 4th the fit does (format 225's switch
+  by every 4th still). And 17 of the sample model's constants are retuned: by coordinate descent on
+  12 pieces of the six biggest streams without their WAVs (7855186 bytes by format 225's build; with
+  its model, then with this one), 23 of the 63 tried moved, to 7851626 bytes; then on the six whole
+  streams, each put back alone, six made those bigger and stay as they were (NWC_LAM 0.93, 3091
+  bytes, Fire 5914; AM_C, 2347; AM_O, 618; NW_BM, 406; AM_VR, 356; SFL_SB, 43). Of the 17, each put
+  back alone: NWC_GR 150 (256), 5730 bytes bigger (`dtswavsample16.wav` 6237); LFN_LAM 0.983 (0.99),
+  4035; NWC_MU 0.13 (0.1), 1523; NW_LS 1.07 (0.75), 1482; NW_LCL 0.55 (0.65), 1401; NW_TH 0.977
+  (0.95), 1058; the other 11, 49 to 793 each. On the six without their WAVs (Fire,
+  `dtswavsample14.wav`, `padded.dts`, `dtswavsample16.wav`, `ES_6.1_16bit.dtsc` and `dts_es.dtsc`:
+  48468039 bytes), 30363 bytes smaller (0.063%), each of them; with format 225's constants, 9101
+  (the mixture alone 9510; the schedule and the step alone 367 bigger). By callgrind on
+  `dts_es.dtsc` without its WAV, in an experiment's build: the schedule 3.1% fewer instructions, the
+  step 1.6% more, the mixture 2.1% more. Against: the schedule without the step, 6971 bytes bigger
+  (`dtswavsample16.wav` 6289); with these, subbands 1 to 3 refitted every other 16 samples too, 3372
+  bigger for 2.3% fewer instructions, subband 0 too, 8083 bigger for 3.2% fewer, subband 0 alone,
+  4787 bigger for 1.0% fewer; the step by a factoring of its own, the same size for 0.6% more; the
+  prices on every value, 3 bytes smaller on the pieces; a second outside prediction for smn's
+  decisions, in the lane of its hint: the z path's logistic at 1.5 times its scale, 118 bytes
+  smaller on the pieces, at twice or half, 26 and 783 bigger, the other path's where both are
+  priced, 237 smaller. Without their WAVs, the 31 runs 56700156 bytes to 56668385 (0.056%:
+  `dts_es.dtsc` 0.096%, Fire 0.080%, `dtswavsample16.wav` 0.079%, `dtswavsample14.wav` 0.052%,
+  `96-24.dts` 0.035%, `master_audio_7.1_24bit.dts` 0.033%, `ES_6.1_16bit.dtsc` 0.031%, `padded.dts`
+  0.022%; FATE's 18 short samples 68 bytes bigger in all, 12 of them 5 to 22 bigger, 6 of them 1 to
+  11 smaller); with them the same but for the DTS:X sample with its heights' WAV, 2 bytes smaller.
+  Callgrind: `dts_es.dtsc` without its WAV 13912 million instructions to 13932 compressing (0.15%
+  more), 13683 to 13676 decompressing (0.05% fewer). By 60 runs paired with format 225's build,
+  compressing `dts_es.dtsc` without its WAV takes 1.3% more time (its 90% interval 0.3% to 2.6%),
+  more than its instructions, and decompressing it 1.8% more (0.7% to 3.2%); the DTS:X sample
+  without its WAV 1.0% less compressing (2.3% less to 0.3% more) and 0.7% less decompressing (1.0%
+  to 0.3% less), FATE's 7-frame XCH sample without its WAV 0.5% less compressing (1.5% less to 1.0%
+  more); Fire without its WAV, by 16, 0.1% less (1.1% less to 0.9% more). By the medians of 15 runs
+  interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the least
+  `dts_es.dtsc` without its WAV, 324-332 compressing and 321-329 decompressing (format 225's build
+  331-332 and 331-337).
+  Format 225's note set its first level's instruction cache misses beside its time, but they don't
+  cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
+  cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
+  the same output, in the same time (by 15 runs paired with format 225's build, compressing 1.4%
+  more, its 90% interval 0.6% less to 2.8% more; decompressing 1.7% less, 4.3% less to 0.3% more). A
+  2 MB second level's data misses, as cachegrind simulates it, were 28.2 million by format 224's
+  build and 30.8 million by 225's (2.0 million more in code_index_nw(), smn's tables), about half of
+  them the long fits' learning (nw_learn_l(), 15 million). Huge pages for the model's tables
+  (madvise()), not taken: 3.5% less time compressing `dts_es.dtsc` without its WAV (its 90% interval
+  1.2% to 9.7%, where an unchanged build read 2.8% more), but the DTS:X sample without its WAV 304
+  KB/s to 221 compressing, its memory 12 MB to 79.
 - **The WAV's end**: block t's window ends at sample 32 t + 512, so the core's last frame looks 512
   samples past the WAV's end (a decoded WAV as long as the core's frames are), at what its encoder
   had there: 0s there missed three quarters of that frame's indexes, about 2 KB of `s.2.dts`'s first
@@ -4215,7 +4271,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (225), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (226), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

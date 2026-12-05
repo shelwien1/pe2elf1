@@ -618,13 +618,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static_assert(NW_LS0 > 0 && NW_LS0 < 255 && NW_CS0 <= 255, "nw_sc meets NW_LS0 once, on its way to 255");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
-  static constexpr double NW_TH = 0.95, NW_LAM = 0.9985, NW_LAML = 0.996, NW_RIDGE = 1e-5, NW_LT = 0.95;  // (NW_LAML 0.9965 before format 185)
+  static constexpr double NW_TH = 0.977, NW_LAM = 0.9985, NW_LAML = 0.996, NW_RIDGE = 1e-5, NW_LT = 0.95;
+  // (NW_LAML 0.9965 before format 185; NW_TH 0.95 before format 226)
   // (since format 187, where the stream's scale factors keep to their rule, nw_rule(), the two fits'
   // values weighed by their errors' mean squares, the long one's and NW_LT of the short one's, (m /
   // m_i)^NW_SWP, m the less; elsewhere, as before, the one whose was the less taken)
   static constexpr int NW_SWP = 4;
-  static constexpr double NW_LS = 0.75;  // (since format 160 the residual's logistic scale, of the spread: 0.6 before format 170)
-  static constexpr double NW_ZU = 0.6;   // (since format 184 the z path's scale by where the last part fell: code_q())
+  // (since format 160 the residual's logistic scale, of the spread: 0.6 before format 170, 0.75 before format 226; since
+  // format 173 where nw_lsc starts, and smn's z path's ql and nl go by it)
+  static constexpr double NW_LS = 1.07;
+  static constexpr double NW_ZU = 0.36;  // (since format 184 the z path's scale by where the last part fell: code_q(); 0.6 before format 226)
   // (since format 171 each sample weighed by 1 over its step squared times s^2 + NW_WG e^2, s the
   // spread before it and e the fit's error, both in steps: least squares fits of what the coder
   // pays for, the error over its spread, robust to the error a fit can't follow)
@@ -839,8 +842,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       nw_flush(g, qh);
       if (g.ha > 1 || !lean || ++g.hq >= NW_RQ) {
         g.hq = 0;
-        const bool lg = lean ? (b < NW_BS ? (++g.k & 1) == 1 : b < NW_B4 ? (++g.k & 3) == 1 : (++g.k & 7) == 1)
-                             : b < NW_BS || (b < NW_B4 ? (++g.k & 1) : (++g.k & 3) == 1);
+        // (since format 226 from NW_BS up half as often as before: to NW_B4 every 4th, past it every
+        // 8th (lean, every 8th and 16th); between, the long fit's first NW_NS by its others as they
+        // are, nw_refit())
+        const bool lg = lean ? (b < NW_BS ? (++g.k & 1) == 1 : b < NW_B4 ? (++g.k & 7) == 1 : (++g.k & 15) == 1)
+                             : b < NW_BS || (b < NW_B4 ? (++g.k & 3) == 1 : (++g.k & 7) == 1);
         nw_refit(g, b >= NW_BS, lg);
       } else
         nw_forget(g, b >= NW_BS ? NW_LK : NW_LKL);
@@ -860,8 +866,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // as the first's (nwc_m2s): the one whose mean has been the less is the least squares part)
   static constexpr int NWC_K = 32;
   static_assert((NWC_K & (NWC_K - 1)) == 0 && NWC_K % 4 == 0, "nwc_e's ring a power of 2, nw_dot()'s 4s");
-  // (NWC_MU 0.02 and NWC_LAM 0.88 before format 171, 0.08 and 0.85 before format 185; NWC_RIDGE 0.04 before format 171)
-  static constexpr double NWC_MU = 0.1, NWC_LAM = 0.9, NWC_LAM2 = 0.97, NWC_RIDGE = 0.02;
+  // (NWC_MU 0.02 and NWC_LAM 0.88 before format 171, 0.08 and 0.85 before format 185, NWC_MU 0.1 before format 226;
+  // NWC_RIDGE 0.04 before format 171, 0.02 before format 226)
+  static constexpr double NWC_MU = 0.13, NWC_LAM = 0.9, NWC_LAM2 = 0.97, NWC_RIDGE = 0.026;
   // (since format 187 each NLMS fit's step by its error times s / sqrt(s^2 + NWC_RK e^2), s the
   // spread: robust to the errors it can't follow, as the fits' samples' weights are (NW_WG))
   static constexpr double NWC_RK = 0.05;
@@ -877,9 +884,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     return r;
   }
   // (since format 171 each choice's errors measured by g = e^2 / (e^2 + NWC_GS s^2), s the spread,
-  // in steps, and not by their squares, their means a 256th a sample (a 128th before): a choice is
-  // as good as how often it's near, not how far its misses go)
-  static constexpr double NWC_GS = 16.0, NWC_GR = 256.0;
+  // in steps, and not by their squares, their means an NWC_GR-th a sample (a 128th before, a 256th
+  // before format 226): a choice is as good as how often it's near, not how far its misses go; NWC_GS
+  // 16 before format 226)
+  static constexpr double NWC_GS = 13.5, NWC_GR = 150.0;
   // (since format 171 the two parts blended, and in the subbands under NW_BL the other fit's value
   // less the one taken (nwb_x()): a least squares fit of the fit's error on the three, forgetting by
   // NWB_LAM a sample, its ridge NWB_RIDGE of its mean diagonal (nwb_R, the sums of their products,
@@ -889,7 +897,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 185 a second blend beside it, of the same, forgetting by NWB_LAM2 (nwb_Rf, nwb_cf), its
   // errors' mean as the first's (nwb_mf): the fourth choice the one whose mean has been the less, the faster's
   // where under NWB_K of the other's)
-  static constexpr double NWB_LAM2 = 0.98, NWB_K = 0.99;
+  static constexpr double NWB_LAM2 = 0.98, NWB_K = 0.992;  // (NWB_K 0.99 before format 226)
   double nwb_R[NCH][NSUB][6], nwb_c[NCH][NSUB][3], nwb_m[NCH][NSUB], nwb_Rf[NCH][NSUB][6], nwb_cf[NCH][NSUB][3], nwb_mf[NCH][NSUB];
   // (in steps: the other fit's value less the one taken, nwo less nwy, since format 187 where both
   // are weighed the less weighed one's less the two's weighed; 0 outside the subbands under NW_BL)
@@ -1008,12 +1016,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // within NW_LCL..NW_LCH: FFmpeg's encodes the channels' scales move away from 0.75 to their
   // cost, `e16.dts` 356 bytes bigger within 0.5..1.2)
   double nw_lsc[NCH];
-  static constexpr double NW_LCE = 0.004, NW_LCL = 0.65, NW_LCH = 1.0;  // (0.002, 0.7 and 0.9 before format 185)
+  // (0.002, 0.7 and 0.9 before format 185; NW_LCL 0.65 before format 226; since format 226 NW_LS over NW_LCH,
+  // nw_lsc NW_LCH after its first step)
+  static constexpr double NW_LCE = 0.004, NW_LCL = 0.55, NW_LCH = 1.0;
   // (since format 225 times the channel's own two by the sample's place in its 8, each from 1,
   // learned as nw_lsc is, within NW_LJL..NW_LJH: nw_lj by the subband's group (subband 0, 1-3,
   // 4-15, the rest: nw_ljg()) at NW_LJE, nw_ls by the subband at NW_LSE; nw_lsj() their product)
   double nw_lj[NCH][4][8], nw_ls[NCH][NSUB][8];
-  static constexpr double NW_LJE = 0.0005, NW_LSE = 0.001, NW_LJL = 0.5, NW_LJH = 2.0;
+  static constexpr double NW_LJE = 0.0005, NW_LSE = 0.001, NW_LJL = 0.65, NW_LJH = 2.0;  // (NW_LJL 0.5 before format 226)
   static int nw_ljg(int b) { return b == 0 ? 0 : b < 4 ? 1 : b < 16 ? 2 : 3; }
   double nw_lsj(int ch, int b, int j) const { return nw_lj[ch][nw_ljg(b)][j & 7] * nw_ls[ch][b][j & 7]; }
   // (since format 225 the z path's logistic scale, zsc, times the channel's nw_zc and its nw_za by
@@ -1022,7 +1032,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // none; each from 1, learned as nw_lsc is, at NW_ZE, within NW_LJL..NW_LJH and NW_ZAL..NW_ZAH)
   double nw_zc[NCH], nw_za[NCH][9], nw_zx[NCH][NSUB][8];
   S64 nw_zxi[NCH][NSUB][8];
-  static constexpr double NW_ZE = 0.002, NW_ZAL = 0.3, NW_ZAH = 3.0;
+  static constexpr double NW_ZE = 0.002, NW_ZAL = 0.39, NW_ZAH = 3.0;  // (NW_ZAL 0.3 before format 226)
   static int nw_zbk(double x) { return x < 0.35 ? 0 : x < 0.7 ? 1 : x < 1.05 ? 2 : x < 1.4 ? 3 : x < 2.0 ? 4 : x < 2.8 ? 5 : x < 4.0 ? 6 : 7; }
   // (since format 225, where both the fit and the z path can code a sample, the fit warm and a cell's
   // rule held: how each one's logistic has priced the subband's values, -log2 of its mass at the
@@ -1030,7 +1040,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // price less the z path's, its sum decayed by NW_KD a value (nw_dk): the fit taken where that is
   // under 0, its spread under NW_TH of the values' or not)
   double nw_dk[NCH][NSUB];
-  static constexpr double NW_KD = 4.0 / 2048.0;
+  static constexpr double NW_KD = 0.0015;  // (1/512 before format 226)
+  // (since format 226 where the z path codes such a value, its logistic mixed with the fit's, the
+  // fit's weight 1 / (1 + 2^dq), dq the price difference decayed by NW_QD a value (nw_dq), where
+  // NW_QL or more, NW_QH at most: code_index_nw()'s tails; the prices on every value the z path
+  // codes, the switch's every 4th still)
+  double nw_dq[NCH][NSUB];
+  static constexpr double NW_QD = 0.5, NW_QL = 0.1, NW_QH = 0.7;
   static double nw_lmass(double c, double sc, double x) {
     const double is = 1.0 / sc, a = (x - 0.5 - c) * is, z = (x + 0.5 - c) * is;
     const double p = a >= 0.0 ? nw_tail(a) - nw_tail(z) : z <= 0.0 ? nw_tail(-z) - nw_tail(-a) : 1.0 - nw_tail(-a) - nw_tail(z);
@@ -1041,7 +1057,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // NW_BL, nw_hd times the two fits' (by theirs), in steps: each weight the channel's, from 0, by
   // NW_HE of the log-loss's gradient a sample as nw_bw is, d s / d l being v / (2 s), within 0..NW_HL)
   double nw_hl[NCH], nw_hd[NCH];
-  static constexpr double NW_HE = 0.008, NW_HL = 4.0;  // (NW_HE 0.004 before format 188)
+  static constexpr double NW_HE = 0.008, NW_HL = 2.4;  // (NW_HE 0.004 before format 188, NW_HL 4 before format 226)
   // (since format 188, where the stream's scale factors keep to their rule, the square plus nw_hz
   // times the spread's square times z^2 - 1, z the same channel's subband below's surprise at the
   // sample, its 8 coded before: its residual's distance over its spread (nw_z, 1 where not coded
@@ -1299,7 +1315,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // halved where they reach NWA_L: its first two candidates' outside predictions (model.inc)
   U16 nwa_n[28][10][10][27];
   U32 nwa_t[28][10][10];
-  static constexpr double NWA_A = 0.1;
+  static constexpr double NWA_A = 0.3;  // (0.1 before format 226)
   static constexpr U32 NWA_L = 512;
   // (since format 177) an unbound channel's ABITS by its first scale factor e (1 + it, coded before
   // them) less its subband's offset and the channel's level this subframe, y = e - am_off[b] - L: the
@@ -1324,7 +1340,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // had, am_pco whether it had one), and of a subband's from the mean of the subframe's (am_ve, by
   // am_Lq, their squares' sum); am_tp the subframe am_Lp is the level of
   static constexpr int AM_YO = 64, AM_YN = 256, AM_GB = 8;
-  static constexpr double AM_A = 0.02, AM_S = 0.1, AM_O = 24.0, AM_C = 256.0, AM_W0 = 0.2;
+  static constexpr double AM_A = 0.02, AM_S = 0.06, AM_O = 24.0, AM_C = 256.0, AM_W0 = 0.2;  // (AM_S 0.1 before format 226)
   static constexpr double AM_DR = 16.0, AM_VR = 64.0, AM_V0 = 9.0, AM_E0 = 3.0;
   static constexpr float AM_L = 128.0f;
   float am_cnt[6][AM_YN][27], am_tot[6][AM_YN];
@@ -1461,7 +1477,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 191 the scale SFL_SA + SFL_SB times that mean, not SFL_S (0.85) times it: where the
   // mean is large it overstates the distance to come, the next one's nearer by about as much as it
   // lies over 0.8 or so; the transients' second's the same)
-  static constexpr double SFL_LAM = 0.999, SFL_SA = 0.4, SFL_SB = 0.5, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
+  // (SFL_LAM 0.999 before format 226)
+  static constexpr double SFL_LAM = 0.9983, SFL_SA = 0.4, SFL_SB = 0.5, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
   static constexpr double SFL_L2 = SFL_LAM * SFL_LAM, SFL_L4 = SFL_L2 * SFL_L2, SFL_L8 = SFL_L4 * SFL_L4;
   static constexpr double SFL_LK = SFL_L8 * SFL_L8 * SFL_L8 * SFL_L8;  // (SFL_LAM to the SFL_K)
   static_assert(SFL_K == 32 && SFL_N % 4 == 0 && SFL_N >= SFL_X, "SFL_LK is SFL_LAM to the 32nd; nw_add()'s whole 4s");
@@ -1496,7 +1513,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // the short one's from L's first NW_NS rows (L's columns from the left: the first NW_NS rows
   // those of the short fit's own L, z's first NW_NS its z), each where its own pivots are positive;
   // since format 188 where not lg the long fit's short one alone, of its sums' first NW_NS rows (the
-  // same ws as the whole's)
+  // same ws as the whole's); since format 226 there the long fit's first NW_NS too, by its others as
+  // they are: (R_s + d I) w_s = c_s - R_ls' w_l, R_s and c_s the sums' first NW_NS rows, R_ls the
+  // rows after them, their first NW_NS columns, w_l the long fit's others (a block Gauss-Seidel step,
+  // by the short fit's factor: nw_chol()'s u2)
   // (the sums forgotten by LK, into the factor's matrix as they are: nw_chol()'s A, its first RT the
   // sums of h h', the next N of h y)
   template <int N> static void nw_refit(NwFitT<N>& f, bool up = false, bool lg = true) {
@@ -1512,7 +1532,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       alignas(32) double A[RS + NW_NS + 4];
       for (int i = 0; i < RS; i++) A[i] = f.R[i];
       for (int i = 0; i < NW_NS; i++) A[RS + i] = f.c[i];
-      nw_chol<NW_NS>(A, tr / NW_NS * NW_RIDGE, f.ws, nullptr);
+      double u[NW_NS];  // (c_s - R_ls' w_l, each entry's products in the rows' order)
+      for (int i = 0; i < NW_NS; i++) u[i] = f.c[i];
+      for (int k = NW_NS; k < N; k++) {
+        const double* const Rk = f.R + nw_ro(k);
+        const double wk = f.w[k];
+        for (int i = 0; i < NW_NS; i++) u[i] -= Rk[i] * wk;
+      }
+      nw_chol<NW_NS>(A, tr / NW_NS * NW_RIDGE, f.ws, nullptr, u, f.w);
       return;
     }
     alignas(32) double A[RT + N + 4];
@@ -1522,8 +1549,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (!(tr > 0.0)) return;
     nw_chol<N>(A, tr / NW_NS * NW_RIDGE, f.w, N > NW_NS ? f.ws : nullptr);
   }
-  // (A as nw_refit() fills it: the fit w where finite, and of a long one its short one ws too)
-  template <int N> static void nw_chol(double* const A, const double d, double* const fw, double* const fws) {
+  // (A as nw_refit() fills it: the fit w where finite, and of a long one its short one ws too; since
+  // format 226 where u2 is given, by the same factor (L L' = R + d I) the solution of u2 into fw2's
+  // first N, where finite: L y = u2 by L's rows, then L' x = y as w's)
+  template <int N> static void nw_chol(double* const A, const double d, double* const fw, double* const fws,
+                                       const double* const u2 = nullptr, double* const fw2 = nullptr) {
     constexpr int RT = 8 * (N / 4) * (N / 4 + 1);
     // (L in R's place, by blocks of 4 columns: in each, the columns one by one, each its pivot, its
     // column below scaled (U, the block's own entries to it 0) and the block's 4 of each row below
@@ -1637,6 +1667,24 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     if (nf < N) return;
     static_assert(N % 4 == 0, "back()'s 4s within z");
+    if (u2) {
+      double y[N], x[N];
+      for (int i = 0; i < N; i++) {
+        const double* const Li = A + nw_ro(i);
+        double s = u2[i];
+        for (int k = 0; k < i; k++) s -= Li[k] * y[k];
+        y[i] = s * iL[i];
+      }
+      for (int i = N - 1; i >= 0; i--) {
+        x[i] = y[i] * iL[i];
+        back(y, i, x[i]);
+      }
+      bool ok = true;
+      for (int i = 0; i < N; i++)
+        if (!(fabs(x[i]) < 1e6)) ok = false;
+      if (ok)
+        for (int i = 0; i < N; i++) fw2[i] = x[i];
+    }
     for (int i = N - 1; i >= 0; i--) {  // (L' w = z, by L's rows)
       w[i] = z[i] * iL[i];
       back(z, i, w[i]);
@@ -1719,7 +1767,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // as against the audio's (lfn_scl, -1 none); since format 181 the fit's mean distance from the
   // value, in steps, from LFN_E0, each value a LFN_RE of the way (lfn_e): lfe_val_n()'s scale)
   static constexpr int LFN_N = 8;
-  static constexpr double LFN_LAM = 0.99, LFN_RIDGE = 1e-6;
+  static constexpr double LFN_LAM = 0.983, LFN_RIDGE = 1e-6;  // (LFN_LAM 0.99 before format 226)
   static constexpr double LFN_E0 = 4.0, LFN_RE = 0.25, LFN_K = 0.6, LFN_S0 = 0.3;
   double lfn_y[LFN_N], lfn_R[LFN_N][LFN_N], lfn_c[LFN_N], lfn_v[LFN_N], lfn_e;
   U32 lfn_n;
@@ -2515,7 +2563,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       for (int k = 0; k < NSUB * 8; k++) nw_ls[c][k >> 3][k & 7] = 1.0;
       nw_zc[c] = 1.0;
       for (int k = 0; k < 9; k++) nw_za[c][k] = 1.0;
-      for (int k = 0; k < NSUB; k++) nw_dk[c][k] = 0.0;
+      for (int k = 0; k < NSUB; k++) nw_dk[c][k] = nw_dq[c][k] = 0.0;
     }
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++)
@@ -8271,7 +8319,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // (since format 225 where both can code it, the fit where its logistic has priced the values the less)
     const bool nwk0 = nwp && ss > 0 && nw_n[ch][b] >= NW_WARM && (nwok || nwpk);
     if (nwk0 && nw_dk[ch][b] < 0.0) nwr = true;
-    const bool nwk = nwk0 && ((j + (j >> 3)) % 4) == 0;
+    const bool nwk4 = nwk0 && ((j + (j >> 3)) % 4) == 0, nwk = nwk4 || (nwk0 && !nwr);
     if (nwr) {  // (the residual's: its spread, floor(2 log2) + 5 by frexp(), exact)
       int e2;
       const double mt = nw_frexp(nw_bs[ch][b], &e2);  // (the slow spread's, since format 172)
@@ -8442,8 +8490,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       zse = zsc * nw_za[ch][zb] * nw_zc[ch];
     }
     // (since format 225 both paths' logistics where both can code it, the one not taken's as it would
-    // have been: sf, the fit's scale; zc2 and zs2, the z path's centre and scale)
-    double nshf = nsh, sf = 1.0, zs2 = zse, zc2 = 0.0;
+    // have been: sf, the fit's scale; zc2 and zs2, the z path's centre and scale; since format 226
+    // where the z path codes it, the fit's weight in the mixture, mxw, its centre and scale in the z
+    // path's terms, mxc and mxs)
+    double nshf = nsh, sf = 1.0, zs2 = zse, zc2 = 0.0, mxw = 0.0, mxc = 0.0, mxs = 1.0;
     if (nwk) {
       if (!nwr) {
         const double bb2 = nw_bb[ch][b] * nw_bb[ch][b];
@@ -8480,6 +8530,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         int zb2 = 8;
         if (b && nw_zxi[ch][b - 1][j & 7] == zxid) zb2 = nw_zbk(nw_zx[ch][b - 1][j & 7]);
         zs2 = z0 * nw_za[ch][zb2] * nw_zc[ch];
+      } else {
+        const double dq = nw_dq[ch][b] * 0.69314718055994531;
+        const double w = dq >= 0.0 ? nw_tail(dq) : 1.0 - nw_tail(-dq);  // (1 / (1 + 2^dq))
+        if (w >= NW_QL) mxw = w < NW_QH ? w : NW_QH, mxc = (double)zs * (nwd - (double)zq), mxs = sf;
       }
     }
     if (nwr) {  // (the residual toward the fit's own value positive)
@@ -8498,7 +8552,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     } else if (nwz) {  // (the same about the shrunk fit's value)
       const S64 rlo = zs > 0 ? lo - zq : zq - hi, rhi = zs > 0 ? hi - zq : zq - lo;
       v = zq + zs * code_index_nw(D, ENC ? zs * (v - zq) : 0, rlo, rhi, &how, zs * (zc - (double)zq), zse,
-                                  bon ? &bud : nullptr);
+                                  bon ? &bud : nullptr, mxw, mxc, mxs);
       nw_zx[ch][b][j & 7] = fabs((double)v - zc) / zse, nw_zxi[ch][b][j & 7] = zxid;
     } else {
       const S64 len0 = pkm ? c->coded_len() : 0;
@@ -8518,7 +8572,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     if (nwk) {  // (since format 225 the fit's price less the z path's: one log2, of the ratio of the masses)
       const double d = nw_log2(nw_lmass(zc2, zs2, (double)v) / nw_lmass(nwd, sf, (double)v));
-      nw_dk[ch][b] = nw_dk[ch][b] * (1.0 - NW_KD) + d;
+      if (nwk4) nw_dk[ch][b] = nw_dk[ch][b] * (1.0 - NW_KD) + d;
+      nw_dq[ch][b] = nw_dq[ch][b] * (1.0 - NW_QD) + d;
     }
     if (nwp) {  // (the fit's sums, in steps, and its refit; the distances, the residual's length)
       if (ss > 0) {
@@ -9154,7 +9209,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     hv_add(hv_t0, lo), hv_add(hv_tb[b], lo), hv_add(hv_tc[ch][b], lo), hv_add(hv_tf[ch][b], lo, HV_CF);
     return lo;
   }
-  S64 code_index_nw(const M_smp_v& D, S64 v, S64 lo, S64 hi, int* how, double nc, double ns, const NwBud* bd = nullptr) {
+  S64 code_index_nw(const M_smp_v& D, S64 v, S64 lo, S64 hi, int* how, double nc, double ns, const NwBud* bd = nullptr,
+                    double mw = 0.0, double nc2 = 0.0, double ns2 = 1.0) {
     M_smn_v E;
 #define M_COPY(f) E.f = D.f;
     M_smp_VARS(M_COPY)
@@ -9163,9 +9219,19 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     *how = 2;
     B::sel(f, E);
     const double is = 1.0 / ns, hp = (double)hi + 0.5, hn = 0.5 - (double)lo;
-    // (the mass past x, x from 1/2, on either side: the positive's to hi, the negative's to lo)
-    auto tp = [&](double x) { return nw_tail(((x < hp ? x : hp) - nc) * is); };
-    auto tn = [&](double x) { return nw_tail(((x < hn ? x : hn) + nc) * is); };
+    // (the mass past x, x from 1/2, on either side: the positive's to hi, the negative's to lo; since
+    // format 226 where mw > 0, the mixture's: 1 - mw of the logistic's about nc of scale ns, mw of
+    // that about nc2 of scale ns2, whose centre may lie either side)
+    const double is2 = 1.0 / ns2, mw1 = 1.0 - mw;
+    auto t2 = [](double a) { return a >= 0.0 ? nw_tail(a) : 1.0 - nw_tail(-a); };
+    auto tp = [&](double x) {
+      const double y = x < hp ? x : hp;
+      return mw > 0.0 ? mw1 * nw_tail((y - nc) * is) + mw * t2((y - nc2) * is2) : nw_tail((y - nc) * is);
+    };
+    auto tn = [&](double x) {
+      const double y = x < hn ? x : hn;
+      return mw > 0.0 ? mw1 * nw_tail((y + nc) * is) + mw * t2((y + nc2) * is2) : nw_tail((y + nc) * is);
+    };
     // (with a budget: the tails weighed, piece by piece; the positive pieces' tails from the top, the
     // negative ones' from the bottom, each piece's at its far end kept, tq and tm: a piece's far end
     // the next one's near end)
