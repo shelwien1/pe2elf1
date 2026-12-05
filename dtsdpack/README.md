@@ -2774,6 +2774,68 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the least
   `dts_es.dtsc` without its WAV, 335-338 compressing and 328-334 decompressing (format 227's build
   336-338 and 334-336), the DTS:X sample without its WAV 350-365 and 342-346 (351-356 and 350-353).
+  Since format 229 two quick fits beside the subband's fits, from the subband's 96th value on
+  (NW_XS0, 32 before the cascade, the only reader of their values: a short stream, whose subbands
+  have fewer, without them): one of 12 regressors, the subband's last 4 values and the 8 earlier
+  channels' values of the sample the short fit has (NW_XO, NW_XN), forgetting by NW_XLAM (0.97) a
+  sample; one of the 4 earlier channels' values of the sample alone (NW_X2N), by NW_X2LAM (0.995);
+  their samples weighed as the fits' are, each refitted every NW_K samples, its ridge NW_XRIDGE
+  (1e-4) of its mean diagonal (nw_xrefit()). The fits, of some hundreds of samples, follow the
+  channels' ties slowly, the quick fits as they have been of late: their values less the fit's, in
+  steps, are the blend's fourth and fifth inputs, and two more choices beside the cascade's four,
+  weighed by their errors' means as those are (nw_xm), the six by half the power the four were
+  (NWC_PT 64 to 32: (m / m_k)^16 where the stream's scale factors keep to their rule, ^32
+  elsewhere). The blend's coefficients are kept (nwb_a, nwb_af) and re-solved every NWB_P-th (4th)
+  sample, where they were solved every sample; and the cascade's and the blend's constants are
+  retuned (NWC_LAM 0.9 to 0.915, NWC_LAM2 0.97 to 0.95, NWC_RIDGE 0.026 to 0.075, NWC_GR 115 to 90,
+  NWB_LAM 0.997 to 0.998, NWB_RIDGE 0.01 to 0.075, NWB_LAM2 0.98 to 0.95). On the tuner's 12 pieces
+  without their WAVs (7846707 bytes by format 228's build): the first quick fit 10205 bytes smaller,
+  the second 2305 more, the blend re-solved every 4th sample 311 back, the constants 1197 more, the
+  two choices 2155 more, their power 613 more, the constants again 570 more, the quick fits from the
+  subband's 96th value, not its first, 22 more: 16756 smaller (0.214%). Against: the first quick fit
+  of other regressors (the subband's and the channels', by 0.97, in the blend alone), 4 and none
+  1904 smaller, 8 and none 2602, none and 8 8944, 4 and 4 8137, 8 and 4 7762, 8 and 8 9370, 12 and 4
+  6850 (against 10205); by 0.95 (8 and 8, 8572) or 0.98 (9315), less; with the 4 earlier channels'
+  fit errors of the sample (nwc_r's) too, 196 bigger; refitted every other NW_K samples (8 and 4),
+  1410 bigger; its samples unweighed, 702 bigger; the fit's value one of its regressors, 476 bigger,
+  and the other fit's too, 857; the square of its value less the fit's a term of the spread's square
+  (as nhd's is), 4613 bigger; a fit of the short fit's 24 regressors beside the fit, forgetting by
+  0.99, weighed into the fit's value by their errors' means, 3065 bigger (by 0.98 and 0.995, 9346
+  and 1841), its value less the fit's in the place of the long and the short fits' difference in the
+  blend, 6929 smaller (by 0.97), the blend's fourth input, 7161. The second quick fit of the 8
+  earlier channels' values the short fit has, 81 bytes more than of the 4 (by 0.995, re-solved every
+  sample), but 0.5% more instructions; of the subband's last 4 values and the 4 channels', 547 less;
+  of the subband's 4 and the 8, by 0.99, 705 less; by 0.99 and 0.998, 68 and 99 less, by 0.9 and
+  0.97, 753 and 276; its ridge 1e-3 (the 8), 31 less. The blend re-solved every 2nd sample, 169
+  back, every 8th, 570; the slower one every 4th and the faster every 2nd, 210 back, the other way,
+  201; with the six choices every 8th, 332 bigger. A seventh choice, the other fit's value less the
+  fit's (in the subbands under NW_BL) or the quick fits' mean, 181 bigger than six (by NWC_PT 64);
+  the quick fits' errors' means by a 75th or a 300th a sample where the others' are by a 150th, 2783
+  and 3307 bigger (by the power a mean that moves at another rate is the least by its rate as much
+  as by its errors); NWC_PT 16 and 128 (by NWC_GR 150), 1317 and 2301 bigger than 32, and 16 by
+  NWC_GR 90 or 60, 635 and 240 bigger; the power 32 where the rule holds too, 598 bigger; the quick
+  fits from the subband's 64th, 112th, 120th or 128th value (the cascade's start) on, 16, 35, 278
+  and 600 bigger than from its 96th. Each sample goes into the quick fits' sums as it comes, not
+  kept till a refit as the fits' samples are (the same sums: their R small), and the cascade's and
+  the blend's state is zeroed at the subband's 128th value, where the cascade starts, not at its
+  first: the same output, a short stream's subbands leaving those pages untouched (the DTS:X sample
+  without its WAV, of 32 values a subband, 81.3 million instructions to 79.3 and 2748 page faults to
+  2514, format 228's build 79.1 million and 2602). Without their WAVs, the 31 runs 56615400 bytes to
+  56487390 (0.226%: `96-24.dtsc` 0.43%, Fire 0.34%, `dtswavsample16.wav` 0.31%,
+  `Master_Audio_7.1.dtsc` 0.28%, `dts_es.dtsc` 0.24%, `padded.dtsc` 0.15%,
+  `master_audio_7.1_24bit.dtsc` 0.11%, `open_bitrate.dtsc` 0.10%, `dtswavsample14.wav` and
+  `ES_6.1_16bit.dtsc` 0.06%, `Master_Audio_5.0_96khz.dtsc` 0.05%, `3-1.dtsc` 0.005%; the 19 short
+  samples the same, their subbands' values too few for the cascade); with them the same, 327870.
+  Callgrind: `dts_es.dtsc` without its WAV 13502 million instructions to 13972 compressing (3.5%
+  more), 13294 to 13758 decompressing (3.5% more). By 60 runs paired with format 228's build,
+  compressing `dts_es.dtsc` without its WAV takes 4.7% more time (its 90% interval 4.0% to 5.4%
+  more), decompressing it 4.2% more (3.0% to 4.9% more); the DTS:X sample without its WAV 1.7% less
+  compressing (3.4% less to 0.6% more) and 1.4% less decompressing (4.8% less to 2.1% more), FATE's
+  7-frame XCH sample without its WAV 0.6% less compressing (2.4% less to 2.9% more); Fire without
+  its WAV, by 16, 6.0% more (4.1% to 6.8% more). By the medians of 15 runs interleaved with it,
+  twice, every sample of the check list over 300 KB/s both ways, the least `dts_es.dtsc` without its
+  WAV, 319-320 compressing and 311-314 decompressing (format 228's build 335-337 and 326-328), the
+  DTS:X sample without its WAV 342-347 and 338-350 (334-340 and 338-344).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4366,7 +4428,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (228), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (229), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
