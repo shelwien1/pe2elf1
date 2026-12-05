@@ -114,8 +114,9 @@ template <int f_DEC, class C> struct tc_fam {
   //  short streams 0.15% smaller, `s.2.dts`'s core 0.06% (to 1023 of 4096 alone, a of 2, `s.2.dts`
   //  32 bytes smaller and the short streams 9 bigger; a of 8 past 255 the short ones 17 smaller;
   //  every decision 20 more, the bins' interpolation 26, the kinds' tables 42; the cap's counts by
-  //  kind too, the same)
-  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_K };
+  //  kind too, the same). Since format 227 eight more, FC_PRP's: the decisions code_index_nw()
+  //  codes by their outside prediction alone (pbit())
+  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_PRP, FC_K = FC_PRP + 8 };
   u64 fc_e[FC_K][8], fc_m[FC_K][8];
   S64 fc_r[FC_K][8];
   INLINE int fbit(int p, int b, int kind) {
@@ -354,6 +355,9 @@ template <int f_DEC, class C> struct tc_fam {
     }
     return e - 1;
   }
+  //  (since format 227) a decision by an outside prediction p alone, calibrated as kind FC_PRP + k:
+  //  none of the counters', mixers' or APMs' work, nor their training
+  INLINE int pbit(int p, int b, int k) { return fbit(cm_pclip(p), b, FC_PRP + k); }
   INLINE int bit(int node, int b) {
     if(UNLIKELY((unsigned)node >= (unsigned)ND))
       fatal("internal: decision node %d of a family of %d", node, ND);

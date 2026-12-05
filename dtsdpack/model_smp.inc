@@ -618,8 +618,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static_assert(NW_LS0 > 0 && NW_LS0 < 255 && NW_CS0 <= 255, "nw_sc meets NW_LS0 once, on its way to 255");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
-  static constexpr double NW_TH = 0.977, NW_LAM = 0.9985, NW_LAML = 0.996, NW_RIDGE = 1e-5, NW_LT = 0.95;
-  // (NW_LAML 0.9965 before format 185; NW_TH 0.95 before format 226)
+  static constexpr double NW_TH = 0.9823, NW_LAM = 0.9985, NW_LAML = 0.996, NW_RIDGE = 1e-5, NW_LT = 0.95;
+  // (NW_LAML 0.9965 before format 185; NW_TH 0.95 before format 226, 0.977 before format 227)
   // (since format 187, where the stream's scale factors keep to their rule, nw_rule(), the two fits'
   // values weighed by their errors' mean squares, the long one's and NW_LT of the short one's, (m /
   // m_i)^NW_SWP, m the less; elsewhere, as before, the one whose was the less taken)
@@ -866,9 +866,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // as the first's (nwc_m2s): the one whose mean has been the less is the least squares part)
   static constexpr int NWC_K = 32;
   static_assert((NWC_K & (NWC_K - 1)) == 0 && NWC_K % 4 == 0, "nwc_e's ring a power of 2, nw_dot()'s 4s");
-  // (NWC_MU 0.02 and NWC_LAM 0.88 before format 171, 0.08 and 0.85 before format 185, NWC_MU 0.1 before format 226;
-  // NWC_RIDGE 0.04 before format 171, 0.02 before format 226)
-  static constexpr double NWC_MU = 0.13, NWC_LAM = 0.9, NWC_LAM2 = 0.97, NWC_RIDGE = 0.026;
+  // (NWC_MU 0.02 and NWC_LAM 0.88 before format 171, 0.08 and 0.85 before format 185, NWC_MU 0.1 before format 226,
+  // 0.13 before format 227; NWC_RIDGE 0.04 before format 171, 0.02 before format 226)
+  static constexpr double NWC_MU = 0.169, NWC_LAM = 0.9, NWC_LAM2 = 0.97, NWC_RIDGE = 0.026;
   // (since format 187 each NLMS fit's step by its error times s / sqrt(s^2 + NWC_RK e^2), s the
   // spread: robust to the errors it can't follow, as the fits' samples' weights are (NW_WG))
   static constexpr double NWC_RK = 0.05;
@@ -885,9 +885,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   // (since format 171 each choice's errors measured by g = e^2 / (e^2 + NWC_GS s^2), s the spread,
   // in steps, and not by their squares, their means an NWC_GR-th a sample (a 128th before, a 256th
-  // before format 226): a choice is as good as how often it's near, not how far its misses go; NWC_GS
-  // 16 before format 226)
-  static constexpr double NWC_GS = 13.5, NWC_GR = 150.0;
+  // before format 226, a 150th before format 227): a choice is as good as how often it's near, not how
+  // far its misses go; NWC_GS 16 before format 226)
+  static constexpr double NWC_GS = 13.5, NWC_GR = 115.0;
   // (since format 171 the two parts blended, and in the subbands under NW_BL the other fit's value
   // less the one taken (nwb_x()): a least squares fit of the fit's error on the three, forgetting by
   // NWB_LAM a sample, its ridge NWB_RIDGE of its mean diagonal (nwb_R, the sums of their products,
@@ -1765,11 +1765,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (lfn_y), and a least squares fit of each by the LFN_N before it (lfn_v), forgetting by LFN_LAM
   // a sample, made again every 4th (lfn_learn()); its scale factor coded with its first value,
   // as against the audio's (lfn_scl, -1 none); since format 181 the fit's mean distance from the
-  // value, in steps, from LFN_E0, each value a LFN_RE of the way (lfn_e): lfe_val_n()'s scale)
+  // value, in steps, from LFN_E0, each value a LFN_RE of the way (lfn_e): lfe_val_n()'s scale. Since
+  // format 227 a second fit beside it, of the same, forgetting by LFN_LAM2 (lfn_R2, lfn_c2, lfn_v2),
+  // and the value the two fits' weighed by the mean squares of their errors, each value LFN_RQ of the
+  // way (lfn_q, made before the value goes into the sums), each fit's weight the other's mean over
+  // the two's sum: lfn_pred())
   static constexpr int LFN_N = 8;
-  static constexpr double LFN_LAM = 0.983, LFN_RIDGE = 1e-6;  // (LFN_LAM 0.99 before format 226)
+  // (LFN_LAM 0.99 before format 226, 0.983 before format 227)
+  static constexpr double LFN_LAM = 0.995, LFN_LAM2 = 0.93, LFN_RQ = 0.15, LFN_RIDGE = 1e-6;
   static constexpr double LFN_E0 = 4.0, LFN_RE = 0.25, LFN_K = 0.6, LFN_S0 = 0.3;
   double lfn_y[LFN_N], lfn_R[LFN_N][LFN_N], lfn_c[LFN_N], lfn_v[LFN_N], lfn_e;
+  double lfn_R2[LFN_N][LFN_N], lfn_c2[LFN_N], lfn_v2[LFN_N], lfn_q[2];
   U32 lfn_n;
   int lfn_scl;
   // (since format 220 the LFE's decoded values where it isn't bound, for subband 0's long fit: a
@@ -1780,11 +1786,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   U32 nw_lfp;
   int nw_lfn;
   void nw_lfe(double y) { nw_lfy[nw_lfp++ & (NW_LFY - 1)] = y, nw_lfn++; }
-  // the fit's value of the next LFE sample
+  // the fits' value of the next LFE sample
   double lfn_pred() const {
-    double p = 0.0;
+    double p = 0.0, p2 = 0.0;
     for (int k = 0; k < LFN_N; k++) p += lfn_v[k] * lfn_y[k];
-    return p;
+    for (int k = 0; k < LFN_N; k++) p2 += lfn_v2[k] * lfn_y[k];
+    const double a = lfn_q[1] + 1e-12, b = lfn_q[0] + 1e-12;
+    return (a * p + b * p2) / (a + b);
   }
   // Since format 181 such an LFE value v (0..max - 1, 128 up) by sdn's decisions under outside
   // predictions, as scale_val_n() codes a scale factor: a logistic distribution's about mu (the
@@ -1846,31 +1854,43 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     lfn_e += ((e < 0.0 ? -e : e) - lfn_e) * LFN_RE;
     return out;
   }
-  // the sample decoded as y into the sums (then the values, by one), the fit again every 4th by
-  // Cholesky's factors with a ridge of LFN_RIDGE of the mean diagonal (as it was where a pivot
-  // isn't positive or the fit isn't finite)
+  // the sample decoded as y: each fit's error at it into its mean square, it into both fits' sums
+  // (then the values, by one), the fits again every 4th
   void lfn_learn(double y) {
+    double p = 0.0, p2 = 0.0;
+    for (int k = 0; k < LFN_N; k++) p += lfn_v[k] * lfn_y[k];
+    for (int k = 0; k < LFN_N; k++) p2 += lfn_v2[k] * lfn_y[k];
+    lfn_q[0] += ((y - p) * (y - p) - lfn_q[0]) * LFN_RQ, lfn_q[1] += ((y - p2) * (y - p2) - lfn_q[1]) * LFN_RQ;
     for (int i = 0; i < LFN_N; i++) {
-      for (int k = 0; k <= i; k++) lfn_R[i][k] = LFN_LAM * lfn_R[i][k] + lfn_y[i] * lfn_y[k];
-      lfn_c[i] = LFN_LAM * lfn_c[i] + lfn_y[i] * y;
+      for (int k = 0; k <= i; k++) {
+        lfn_R[i][k] = LFN_LAM * lfn_R[i][k] + lfn_y[i] * lfn_y[k];
+        lfn_R2[i][k] = LFN_LAM2 * lfn_R2[i][k] + lfn_y[i] * lfn_y[k];
+      }
+      lfn_c[i] = LFN_LAM * lfn_c[i] + lfn_y[i] * y, lfn_c2[i] = LFN_LAM2 * lfn_c2[i] + lfn_y[i] * y;
     }
     for (int k = LFN_N - 1; k > 0; k--) lfn_y[k] = lfn_y[k - 1];
     lfn_y[0] = y;
     if (++lfn_n & 3) return;
+    lfn_solve(lfn_R, lfn_c, lfn_v);
+    lfn_solve(lfn_R2, lfn_c2, lfn_v2);
+  }
+  // (a fit by Cholesky's factors of its sums R and c, with a ridge of LFN_RIDGE of the mean
+  // diagonal, into v; v as it was where a pivot isn't positive or the fit isn't finite)
+  static void lfn_solve(const double (&R)[LFN_N][LFN_N], const double (&c)[LFN_N], double (&v)[LFN_N]) {
     double L[LFN_N][LFN_N], z[LFN_N], w[LFN_N], tr = 0.0;
-    for (int i = 0; i < LFN_N; i++) tr += lfn_R[i][i];
+    for (int i = 0; i < LFN_N; i++) tr += R[i][i];
     if (!(tr > 0.0)) return;
     const double d = tr / LFN_N * LFN_RIDGE;
     for (int i = 0; i < LFN_N; i++)
       for (int k = 0; k <= i; k++) {
-        double a = lfn_R[i][k] + (i == k ? d : 0.0);
+        double a = R[i][k] + (i == k ? d : 0.0);
         for (int m = 0; m < k; m++) a -= L[i][m] * L[k][m];
         if (i > k) L[i][k] = a / L[k][k];
         else if (!(a > 0.0)) return;
         else L[i][i] = sqrt(a);
       }
     for (int i = 0; i < LFN_N; i++) {
-      double a = lfn_c[i];
+      double a = c[i];
       for (int m = 0; m < i; m++) a -= L[i][m] * z[m];
       z[i] = a / L[i][i];
     }
@@ -1881,7 +1901,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     for (int i = 0; i < LFN_N; i++)
       if (!(fabs(w[i]) < 1e6)) return;
-    for (int i = 0; i < LFN_N; i++) lfn_v[i] = w[i];
+    for (int i = 0; i < LFN_N; i++) v[i] = w[i];
   }
   S64 lfe_st;              // its step
   int lfe_hm, lfe_lp;      // whether the last was the prediction (as hm), the last less its prediction (as lp)
@@ -8546,12 +8566,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         const double e = nwc_r[ch - 1][b][j & 7];
         D.cs = e > 0.25 ? (sg > 0 ? 1 : 2) : e < -0.25 ? (sg < 0 ? 1 : 2) : 0;
       }
-      v = nwq + sg * code_index_nw(D, ENC ? sg * (v - nwq) : 0, rlo, rhi, &how, sg * (nwd - (double)nwq),
+      v = nwq + sg * code_index_nw(D, ENC ? sg * (v - nwq) : 0, rlo, rhi, &how, 0, sg * (nwd - (double)nwq),
                                    nw_lsc[ch] * nw_lsj(ch, b, j) * nsh, bon ? &bud : nullptr);
       nw_zx[ch][b][j & 7] = fabs((double)v - nwd) / (nw_lsc[ch] * nw_lsj(ch, b, j) * nsh), nw_zxi[ch][b][j & 7] = zxid;
     } else if (nwz) {  // (the same about the shrunk fit's value)
       const S64 rlo = zs > 0 ? lo - zq : zq - hi, rhi = zs > 0 ? hi - zq : zq - lo;
-      v = zq + zs * code_index_nw(D, ENC ? zs * (v - zq) : 0, rlo, rhi, &how, zs * (zc - (double)zq), zse,
+      v = zq + zs * code_index_nw(D, ENC ? zs * (v - zq) : 0, rlo, rhi, &how, 1, zs * (zc - (double)zq), zse,
                                   bon ? &bud : nullptr, mxw, mxc, mxs);
       nw_zx[ch][b][j & 7] = fabs((double)v - zc) / zse, nw_zxi[ch][b][j & 7] = zxid;
     } else {
@@ -9209,8 +9229,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     hv_add(hv_t0, lo), hv_add(hv_tb[b], lo), hv_add(hv_tc[ch][b], lo), hv_add(hv_tf[ch][b], lo, HV_CF);
     return lo;
   }
-  S64 code_index_nw(const M_smp_v& D, S64 v, S64 lo, S64 hi, int* how, double nc, double ns, const NwBud* bd = nullptr,
-                    double mw = 0.0, double nc2 = 0.0, double ns2 = 1.0) {
+  // (since format 227 a decision of code_index_nw()'s whose outside prediction is within NW_PX of
+  // 4096 sure, either way, by that prediction alone, as is each of the fit's magnitudes' top bits
+  // (zp 0, not the z path's), once the stream has had NW_PW of its decisions (nw_qn counts them):
+  // qbit())
+  static constexpr int NW_PX = 4;
+  static constexpr U32 NW_PW = 100000;
+  U32 nw_qn;
+  S64 code_index_nw(const M_smp_v& D, S64 v, S64 lo, S64 hi, int* how, int zp, double nc, double ns,
+                    const NwBud* bd = nullptr, double mw = 0.0, double nc2 = 0.0, double ns2 = 1.0) {
     M_smn_v E;
 #define M_COPY(f) E.f = D.f;
     M_smp_VARS(M_COPY)
@@ -9218,6 +9245,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     auto& f = f_smn;
     *how = 2;
     B::sel(f, E);
+    // (a decision k, 0 the length's, 1 and 3 the top bits' first and second, 2 the sign's: by smn,
+    // or by the outside prediction alone (pbit()), calibrated by the path and k, a kind of its own)
+    auto qbit = [&](int k, int node, int bv) -> int {
+      const int q = f.prp, t = k < 3 ? 3 * zp + k : 6 + zp;
+      if (nw_qn < NW_PW) nw_qn++;
+      else if (q >= 0 && ((!zp && (k == 1 || k == 3)) || q <= NW_PX || q >= CM_PONE - NW_PX)) return f.pbit(q, bv, t);
+      return f.bit(node, bv);
+    };
     const double is = 1.0 / ns, hp = (double)hi + 0.5, hn = 0.5 - (double)lo;
     // (the mass past x, x from 1/2, on either side: the positive's to hi, the negative's to lo; since
     // format 226 where mw > 0, the mixture's: 1 - mw of the logistic's about nc of scale ns, mw of
@@ -9335,7 +9370,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int d = depth - 1; d >= 0; d--) {
       const int n0 = (t << (d + 1)) - (1 << depth), n1 = n0 + (1 << d);
       f.prp = pr(lens(n0, n1 - 1), lens(n1, n1 + (1 << d) - 1));
-      t = 2 * t + f.bit(QN_LEN + t, ENC && ((nb >> d) & 1));
+      t = 2 * t + qbit(0, QN_LEN + t, ENC && ((nb >> d) & 1));
     }
     nb = t - (1 << depth);
     S64 m = 0;
@@ -9361,7 +9396,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           const int sh = nb - 2 - p;
           const double xm = (double)((2 * m + 1) << sh) - 0.5, pm = tpw(xm), nm = tnw(xm);
           f.prp = pr((pa - pm) + (na - nm), (pm - pz) + (nm - nz));
-          const int bm = f.bit(QN_LEN + LEN_NODES + nb * ((1 << LEN_TOP) - 1) + (int)m - 1, bt);
+          const int bm = qbit(p ? 3 : 1, QN_LEN + LEN_NODES + nb * ((1 << LEN_TOP) - 1) + (int)m - 1, bt);
           m = 2 * m + bm;
           if (bm) pa = pm, na = nm;
           else pz = pm, nz = nm;
@@ -9378,7 +9413,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (m && m <= hi && m <= -lo) {
       const double xa = (double)m - 0.5, xz = (double)m + 0.5;
       f.prp = tk ? pr(pa - pz, na - nz) : pr(tpw(xa) - tpw(xz), tnw(xa) - tnw(xz));
-      neg = f.bit(QN_SIGN, ENC && v < 0);
+      neg = qbit(2, QN_SIGN, ENC && v < 0);
     } else if (m > hi)
       neg = 1;
     f.prp = -1;

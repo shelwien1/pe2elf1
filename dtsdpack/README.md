@@ -2679,6 +2679,54 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the least
   `dts_es.dtsc` without its WAV, 324-332 compressing and 321-329 decompressing (format 225's build
   331-332 and 331-337).
+  Since format 227, once a stream has had 100000 of code_index_nw()'s decisions (NW_PW), each of
+  them whose outside prediction is within 4 of 4096 sure, either way (NW_PX), is coded by that
+  prediction alone, as is each of the fit's magnitudes' top bits (the two after the length's; the z
+  path's by smn as before): none of smn's counters', mixers' or APMs' work, nor their training, each
+  calibrated as format 108's kinds of decision are, by the path and the decision (the length's, the
+  top bits' first and second, the sign's), eight kinds of their own (FC_PRP's: pbit()). Where the
+  fit's value codes a sample, smn had done no better than its outside prediction past the length
+  (the magnitude's class is where its contexts tell), and its work is about 700 instructions a
+  decision; before the 100000, every decision by smn as before, which early in a stream does better
+  than the prediction alone (below). And where the LFE isn't against the audio's (format 159's fit),
+  a second fit beside the first, of the same, forgetting by 0.93 a sample (LFN_LAM2), the first now
+  by 0.995 (0.983): the value the two fits' weighed by the mean squares of their errors, each value
+  0.15 of the way (LFN_RQ), each fit's weight the other's mean over the two's sum. And NWC_GR 115
+  (150), NWC_MU 0.169 (0.13) and NW_TH 0.9823 (0.977): format 226's coordinate descent's steps taken
+  a step further on the six whole streams. On the six without their WAVs (48437676 bytes by format
+  226's build), 20472 bytes smaller (0.042%): the outside prediction alone 10351, the LFE's two fits
+  7095, the constants 3042, the 100000 decisions' wait 16 bigger. Against, on the tuner's 12 pieces
+  of the six (7852283 bytes by format 226's build): the near-sure decisions alone, 171 smaller, with
+  the fit's top bits 1127, the top bits' first and second in one kind 58 bigger; with the wait, the
+  fit's lengths by the outside prediction too, 6827 bigger, the fit's signs 706, the z path's top
+  bits 369, its signs 235; every decision so (no wait), 25186 bigger than format 226's build.
+  Without the wait, the 19 short runs without their WAVs 427 bytes bigger in all and
+  `master_audio_7.1_24bit.dtsc` 1539 bigger (with it, 217 smaller); a wait of 30000 decisions, the
+  six 8 bytes smaller but the other six biggest runs 932 bigger; of 300000, the six 26 bigger and
+  those 56; of 1000000, those 142; an APM of the outside prediction by the node for the fit's top
+  bits, at three quarters or half of it, those six runs 2216 and 628 bytes bigger. The LFE's one fit
+  at 0.9713, 3471 bytes smaller than at 0.983, against the two fits' 7095; three fits (0.997, 0.97
+  and 0.9), 236 smaller than two; the two at 0.995 and 0.9, at 0.99 and 0.93, or each value 0.3 of
+  the way, 735, 270 and 314 bigger; the LFE's scale's constants (LFN_K, LFN_RE, LFN_S0) moved,
+  within 90 bytes on `dtswavsample16.wav`, `dtswavsample14.wav` and Fire. A second fit of the first
+  scale factors' moves (format 176's), forgetting faster, weighed with the first as the LFE's two:
+  at 0.995 106 bytes smaller on the pieces, at 0.97 1182 bigger; not taken. Without their WAVs, the
+  31 runs 56668385 bytes to 56646978 (0.038%: `dtswavsample16.wav` 0.064%, `dtswavsample14.wav`
+  0.028%, `padded.dts` 0.0073%, `ES_6.1_16bit.dtsc` 0.0064%, `open_bitrate.dtsc`,
+  `master_audio_7.1_24bit.dtsc`, `Master_Audio_7.1.dtsc`, `3-1.dtsc`, `Master_Audio_5.0_96khz.dtsc`
+  and `96-24.dtsc` 104-234 bytes each, `dts_es.dtsc` 8; Fire 102 bytes bigger, FATE's short samples
+  57 bigger in all, 15 of them 1 to 12 bigger, 2 of them 1 and 7 smaller); with them the same.
+  Callgrind: `dts_es.dtsc` without its WAV 13932 million instructions to 13447 compressing (3.5%
+  fewer), 13676 to 13285 decompressing (2.9% fewer). By 60 runs paired with format 226's build,
+  compressing `dts_es.dtsc` without its WAV takes 4.5% less time (its 90% interval 3.7% to 5.5%
+  less), more than its instructions, and decompressing it 4.6% less (2.9% to 6.0% less); the DTS:X
+  sample without its WAV 0.3% less compressing (4.2% less to 1.2% more) and 0.9% more decompressing
+  (1.1% less to 3.0% more), FATE's 7-frame XCH sample without its WAV 1.2% more compressing (1.8%
+  less to 4.9% more); Fire without its WAV, by 16, 6.0% less (5.2% to 7.0% less). By the medians of
+  15 runs interleaved with it, twice, every sample of the check list over 300 KB/s both ways, the
+  least the DTS:X sample without its WAV, 328-350 compressing and 331-338 decompressing (format
+  226's build 333-345 and 334-353), `dts_es.dtsc` without its WAV 341-352 and 338-358 (format 226's
+  build 325 and 322-340).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4271,7 +4319,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (226), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (227), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
