@@ -8,7 +8,7 @@
 enum { DP_MAGIC = 8, DP_AT_VERSION = DP_MAGIC, DP_AT_LEVEL, DP_AT_BIND };  // the header's fixed part
 enum { DP_BIND_MAX = 3 + 10 + 4 + 2 + 10 + 4 + 5 + 3 + 26 * NCH };       // (and the binding's bytes at most)
 static const U8 magic[DP_MAGIC] = {'d', 't', 's', 'd', 'p', 'a', 'c', 'k'};
-constexpr int DP_VERSION = 229;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
+constexpr int DP_VERSION = 230;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
                                // extension as records; 4: a WAV at twice the core's rate, X96 and XXCH; 5: the
                                // scale factor search; 6: the bit allocation search; 7: the bits after the
                                // subframes as the bytes they end in, the energy's quarter of its bucket, the
@@ -446,7 +446,11 @@ constexpr int DP_VERSION = 229;  // the format's (2: a core channel's binding a 
                                // ties from 32 values before the cascade, the blend's fourth and
                                // fifth inputs and two more choices, the choices' power halved,
                                // the blend's coefficients re-solved every 4th sample; the
-                               // cascade's and the blend's constants retuned)
+                               // cascade's and the blend's constants retuned; 230: the long
+                               // fits' refits under NW_BS between whole ones every 4th by a
+                               // preconditioned conjugate gradient step, a third quick fit, the
+                               // blend's sixth input and a seventh choice, ten of the sample
+                               // model's constants retuned)
 
 static void put_le(U8* p, U64 v, int n) {
   for (int i = 0; i < n; i++) p[i] = (U8)(v >> (8 * i));

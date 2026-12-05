@@ -618,8 +618,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static_assert(NW_LS0 > 0 && NW_LS0 < 255 && NW_CS0 <= 255, "nw_sc meets NW_LS0 once, on its way to 255");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
-  static constexpr double NW_TH = 0.9823, NW_LAM = 0.9985, NW_LAML = 0.996, NW_RIDGE = 1e-5, NW_LT = 0.95;
-  // (NW_LAML 0.9965 before format 185; NW_TH 0.95 before format 226, 0.977 before format 227)
+  static constexpr double NW_TH = 0.9823, NW_LAM = 0.9991, NW_LAML = 0.99636, NW_RIDGE = 1e-5, NW_LT = 0.97;
+  // (NW_LAML 0.9965 before format 185, 0.996 before format 230; NW_TH 0.95 before format 226, 0.977 before format 227;
+  // NW_LAM 0.9985 and NW_LT 0.95 before format 230)
   // (since format 187, where the stream's scale factors keep to their rule, nw_rule(), the two fits'
   // values weighed by their errors' mean squares, the long one's and NW_LT of the short one's, (m /
   // m_i)^NW_SWP, m the less; elsewhere, as before, the one whose was the less taken)
@@ -631,7 +632,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 171 each sample weighed by 1 over its step squared times s^2 + NW_WG e^2, s the
   // spread before it and e the fit's error, both in steps: least squares fits of what the coder
   // pays for, the error over its spread, robust to the error a fit can't follow)
-  static constexpr double NW_WG = 0.15;  // (0.25 before format 185)
+  static constexpr double NW_WG = 0.089;  // (0.25 before format 185, 0.15 before format 230)
   static_assert(NW_K == 16, "NW_LK and NW_LKL are NW_LAM and NW_LAML to the 16th");
   static constexpr double NW_L2 = NW_LAM * NW_LAM, NW_L4 = NW_L2 * NW_L2, NW_L8 = NW_L4 * NW_L4;
   static constexpr double NW_LK = NW_L8 * NW_L8;  // (NW_LAM to the NW_K)
@@ -715,12 +716,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   // the np samples' h's of H into R, each entry's sum sample by sample as nw_add() makes it (the AVX2
   // build's 2 of a block's 4-wide parts at a time where there are 2, its 4 rows in registers over the
-  // samples): R read and written once for them, not once a sample
-  template <int N> static INLINE void nw_flush(NwFitT<N>& f, const double (*H)[N]) {
+  // samples): R read and written once for them, not once a sample. Since format 230 where FG each
+  // entry then by LK, the forgetting that came after (nw_refit()'s and nw_forget()'s, which forget c
+  // alone): the same values, R not read and written again
+  template <int N, bool FG = false> static INLINE void nw_flush(NwFitT<N>& f, const double (*H)[N], double LK = 1.0) {
     const int S0 = (int)f.np;
     const U32 pm = f.pm;
     f.np = 0, f.pm = 0;
-    if (!S0) return;
+    if (!S0) {
+      if (FG)
+        for (double& r : f.R) r *= LK;
+      return;
+    }
     // (since format 193 the rows past the short regressors' by the samples not marked in pm alone,
     // in order: ia all of them, ix those)
     int ia[NW_K], ix[NW_K], nx = 0;
@@ -730,6 +737,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     double* Ri = f.R;
 #ifdef DTSD_AVX2
+    const __m256d lk = _mm256_set1_pd(LK);
     for (int q = 0; q < N / 4; q++) {
       const int* const it = 4 * q < NW_NS ? ia : ix;
       const int S = 4 * q < NW_NS ? S0 : nx;
@@ -751,6 +759,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           a2 = _mm256_add_pd(a2, _mm256_mul_pd(h2, hk)), b2 = _mm256_add_pd(b2, _mm256_mul_pd(h2, hl));
           a3 = _mm256_add_pd(a3, _mm256_mul_pd(h3, hk)), b3 = _mm256_add_pd(b3, _mm256_mul_pd(h3, hl));
         }
+        if (FG) {
+          a0 = _mm256_mul_pd(a0, lk), a1 = _mm256_mul_pd(a1, lk), a2 = _mm256_mul_pd(a2, lk), a3 = _mm256_mul_pd(a3, lk);
+          b0 = _mm256_mul_pd(b0, lk), b1 = _mm256_mul_pd(b1, lk), b2 = _mm256_mul_pd(b2, lk), b3 = _mm256_mul_pd(b3, lk);
+        }
         _mm256_storeu_pd(Ri + k, a0), _mm256_storeu_pd(R1 + k, a1), _mm256_storeu_pd(R2 + k, a2), _mm256_storeu_pd(R3 + k, a3);
         _mm256_storeu_pd(Ri + k + 4, b0), _mm256_storeu_pd(R1 + k + 4, b1), _mm256_storeu_pd(R2 + k + 4, b2), _mm256_storeu_pd(R3 + k + 4, b3);
       }
@@ -764,6 +776,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           a2 = _mm256_add_pd(a2, _mm256_mul_pd(_mm256_broadcast_sd(h + 4 * q + 2), hk));
           a3 = _mm256_add_pd(a3, _mm256_mul_pd(_mm256_broadcast_sd(h + 4 * q + 3), hk));
         }
+        if (FG) a0 = _mm256_mul_pd(a0, lk), a1 = _mm256_mul_pd(a1, lk), a2 = _mm256_mul_pd(a2, lk), a3 = _mm256_mul_pd(a3, lk);
         _mm256_storeu_pd(Ri + k, a0), _mm256_storeu_pd(R1 + k, a1), _mm256_storeu_pd(R2 + k, a2), _mm256_storeu_pd(R3 + k, a3);
       }
       Ri += 4 * W;
@@ -777,16 +790,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int k = 0; k <= i; k++) {
           double a = Ri[k];
           for (int u = 0; u < S; u++) a += H[it[u]][i] * H[it[u]][k];
-          Ri[k] = a;
+          Ri[k] = FG ? a * LK : a;
         }
         Ri += W;
       }
 #endif
   }
-  // (since format 193 the sums forgotten as a refit forgets them, where the refit is skipped)
+  // (since format 193 the sums forgotten as a refit forgets them, where the refit is skipped; since
+  // format 230 c alone, R by nw_flush() as it takes the samples)
   template <int N> static void nw_forget(NwFitT<N>& f, double LK) {
-    constexpr int RT = 8 * (N / 4) * (N / 4 + 1);
-    for (int t = 0; t < RT; t++) f.R[t] *= LK;
     for (int i = 0; i < N; i++) f.c[i] *= LK;
   }
   // the sample's y into c (since format 193 into its first n alone), its h kept in H for nw_flush()
@@ -805,6 +817,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   NwFitL nw_fl[NCH][NW_BL];  // (the subbands under NW_BL's after their first NW_LS0 values, nw_f's before)
   NwFitT<NW_NG0> nw_f0[NCH];  // (since format 220 subband 0's in nw_fl's place)
   double nw_qh0[NCH][NW_K][NW_NG0];
+  // (since format 230 the long fits under NW_BS whole every NW_PC-th refit, between by a step from
+  // the factor of the last whole one, kept: nw_lf for subbands 1 to NW_BS - 1, nw_lf0 for subband
+  // 0's; nw_learn_l(), nw_prefit())
+  static constexpr int NW_PC = 4, NW_LFN = 8 * (NW_NG / 4) * (NW_NG / 4 + 1) + 2 * NW_NG + 5,
+                       NW_LFN0 = 8 * (NW_NG0 / 4) * (NW_NG0 / 4 + 1) + 2 * NW_NG0 + 5;  // (nw_lff()'s, and 1)
+  double nw_lf[NCH][NW_BS - 1][NW_LFN];
+  double nw_lf0[NCH][NW_LFN0];
   // (since format 229 two quick fits beside the subband's fits, in every subband: one of NW_XN
   // regressors, the subband's last NW_XO values and the NW_NX earlier channels' of the sample the
   // short fit has (nwh's first NW_XO, and its NW_NX from NW_NO), each sample weighed as the fits'
@@ -828,7 +847,42 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static_assert(NW_XS0 >= 0 && NW_XS0 < NW_CS0 && NW_CS0 < 255, "nw_sc meets NW_XS0 and NW_CS0 once, on its way to 255");
   NwFitT<NW_XN> nw_fx[NCH][NSUB];
   NwFitT<NW_X2N> nw_fx2[NCH][NSUB];
-  double nw_xm[NCH][NSUB][2];  // (their errors' means)
+  double nw_xm[NCH][NSUB][3];  // (their errors' means; since format 230 the third's too)
+  // (since format 230 a third quick fit, in the subbands under NW_BL: of NW_X3N regressors, the first
+  // quick fit's 12, the subband below's NW_NB values of the long fits (subband 0's first NW_NB of
+  // the LFE's) and the 2 earlier channels' NW_NC about the sample (nwh's from NW_NS + NW_NLP +
+  // NW_NE, or NW_NS + NW_NLP0 + NW_NE, and its NW_NC after the long fit's NW_NB or NW_NF), each
+  // sample weighed as the fits' are and by NW_X3LAM a sample since (nw_fx3); its samples' h's kept
+  // till its sums take them every NW_K samples, as the long fits' are (nw_qx3, nw_flush()), and the
+  // sums forgotten then, the fit solved every NW_X3S-th time (nw_x3learn()): the channels' ties of
+  // a few hundred samples, which the first quick fit, of fewer, forgets: its value less the fit's
+  // the blend's sixth input and a seventh choice)
+  static constexpr int NW_X3N = NW_XN + NW_NB + NW_NC, NW_X3S = 2;
+  static constexpr double NW_X3LAM = 0.99, NW_X3RIDGE = 1e-4;
+  static constexpr double NW_X3L2 = NW_X3LAM * NW_X3LAM, NW_X3L4 = NW_X3L2 * NW_X3L2, NW_X3L8 = NW_X3L4 * NW_X3L4;
+  static constexpr double NW_X3LK = NW_X3L8 * NW_X3L8;  // (NW_X3LAM to the NW_K)
+  static_assert(NW_X3N % 4 == 0 && NW_NB <= NW_NF, "the third quick fit's regressors by 4s, subband 0's the LFE's");
+  NwFitT<NW_X3N> nw_fx3[NCH][NW_BL];
+  double nw_qx3[NCH][NW_BL][NW_K][NW_X3N];
+  static void nw_x3learn(NwFitT<NW_X3N>& f, double (*H)[NW_X3N], const double* hx, double scw, double ysw) {
+    constexpr int N = NW_X3N, RT = 8 * (N / 4) * (N / 4 + 1);
+    double* const hh = H[f.np];
+    for (int k = 0; k < N; k++) hh[k] = hx[k] * scw;
+    nw_add_c(f, hh, ysw);
+    if (++f.n < NW_K) return;
+    f.n = 0;
+    nw_flush<N, true>(f, H, NW_X3LK);
+    for (int i = 0; i < N; i++) f.c[i] *= NW_X3LK;
+    if (++f.k % NW_X3S) return;
+    alignas(32) double A[RT + N + 4];
+    double tr = 0.0;
+    for (int t = 0; t < RT; t++) A[t] = f.R[t];
+    for (int i = 0; i < N; i++) A[RT + i] = f.c[i];
+    for (int i = 0; i < N; i++) tr += A[nw_ro(i) + i];
+    if (!(tr > 0.0)) return;
+    double ws[NW_NS];  // (nw_chol()'s short fit, which a fit of more than NW_NS regressors has; unread)
+    nw_chol<N>(A, tr / N * NW_X3RIDGE, f.w, ws);
+  }
   template <int N> static void nw_xrefit(NwFitT<N>& f, double LK) {
     constexpr int RT = 8 * (N / 4) * (N / 4 + 1);
     alignas(32) double A[RT + N + 4];
@@ -865,7 +919,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // a long fit's sample (code_q()'s): h by scw into its sums (kept in qh till nw_flush() takes
   // them), y by ysw; every NW_K samples flushed and refitted (since format 220 for subband 0's too)
   template <int N> static void nw_learn_l(NwFitT<N>& g, double (*qh)[N], const double* nwh, double scw, double ysw, bool part,
-                                          int a, int b, bool lean) {
+                                          int a, int b, bool lean, double* Lf) {
     double* const hl = qh[g.np];
     for (int k = 0; k < N; k++) hl[k] = nwh[k] * scw;
     if (part) g.pm |= 1u << g.np;
@@ -873,15 +927,22 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     g.ha = (U8)(a > g.ha ? a : g.ha);
     if (++g.n == NW_K) {
       g.n = 0;
-      nw_flush(g, qh);
+      nw_flush<N, true>(g, qh, b >= NW_BS ? NW_LK : NW_LKL);
       if (g.ha > 1 || !lean || ++g.hq >= NW_RQ) {
         g.hq = 0;
         // (since format 226 from NW_BS up half as often as before: to NW_B4 every 4th, past it every
         // 8th (lean, every 8th and 16th); between, the long fit's first NW_NS by its others as they
         // are, nw_refit())
-        const bool lg = lean ? (b < NW_BS ? (++g.k & 1) == 1 : b < NW_B4 ? (++g.k & 7) == 1 : (++g.k & 15) == 1)
-                             : b < NW_BS || (b < NW_B4 ? (++g.k & 3) == 1 : (++g.k & 7) == 1);
-        nw_refit(g, b >= NW_BS, lg);
+        // (since format 230 under NW_BS, but where lean, whole every NW_PC-th time and where the factor
+        // kept (Lf) isn't whole; between, nw_prefit())
+        if (Lf && !lean) {
+          if (g.k++ % NW_PC == 0 || !(Lf[nw_lff<N>()] > 0.0)) nw_refit(g, false, true, Lf);
+          else nw_prefit(g, Lf);
+        } else {
+          const bool lg = lean ? (b < NW_BS ? (++g.k & 1) == 1 : b < NW_B4 ? (++g.k & 7) == 1 : (++g.k & 15) == 1)
+                               : b < NW_BS || (b < NW_B4 ? (++g.k & 3) == 1 : (++g.k & 7) == 1);
+          nw_refit(g, b >= NW_BS, lg, lg ? Lf : nullptr);
+        }
       } else
         nw_forget(g, b >= NW_BS ? NW_LK : NW_LKL);
       g.ha = 0;
@@ -901,9 +962,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr int NWC_K = 32;
   static_assert((NWC_K & (NWC_K - 1)) == 0 && NWC_K % 4 == 0, "nwc_e's ring a power of 2, nw_dot()'s 4s");
   // (NWC_MU 0.02 and NWC_LAM 0.88 before format 171, 0.08 and 0.85 before format 185, NWC_MU 0.1 before format 226,
-  // 0.13 before format 227, NWC_LAM 0.9 before format 229; NWC_LAM2 0.97 before format 229; NWC_RIDGE 0.04 before
-  // format 171, 0.02 before format 226, 0.026 before format 229)
-  static constexpr double NWC_MU = 0.169, NWC_LAM = 0.915, NWC_LAM2 = 0.95, NWC_RIDGE = 0.075;
+  // 0.13 before format 227, 0.169 before format 230, NWC_LAM 0.9 before format 229, 0.915 before format 230; NWC_LAM2
+  // 0.97 before format 229; NWC_RIDGE 0.04 before format 171, 0.02 before format 226, 0.026 before format 229)
+  static constexpr double NWC_MU = 0.13, NWC_LAM = 0.9065, NWC_LAM2 = 0.95, NWC_RIDGE = 0.075;
   // (since format 187 each NLMS fit's step by its error times s / sqrt(s^2 + NWC_RK e^2), s the
   // spread: robust to the errors it can't follow, as the fits' samples' weights are (NW_WG))
   static constexpr double NWC_RK = 0.05;
@@ -930,28 +991,32 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // its lower 3 by 3 by rows, nwb_c, of them by the error; nwb_solve()): a fourth choice, by the
   // mean square of its errors (nwb_m) as the other three's; since format 229 on five, the quick
   // fits' values less the fit's the fourth and fifth (nw_fx, nw_fx2; its lower 5 by 5), its
-  // coefficients kept (nwb_a) and re-solved every NWB_P-th sample, 0 till the first)
+  // coefficients kept (nwb_a) and re-solved every NWB_P-th sample, 0 till the first; since format 230
+  // on six, the third quick fit's the sixth (nw_fx3, 0 from NW_BL up))
   // (NWB_LAM 0.998 before format 185, 0.997 before format 229; NWB_RIDGE 0.01 before format 229)
   static constexpr double NWB_LAM = 0.998, NWB_RIDGE = 0.075;
   // (since format 185 a second blend beside it, of the same, forgetting by NWB_LAM2 (nwb_Rf, nwb_cf), its
   // errors' mean as the first's (nwb_mf): the fourth choice the one whose mean has been the less, the faster's
   // where under NWB_K of the other's)
   static constexpr double NWB_LAM2 = 0.95, NWB_K = 0.992;  // (NWB_LAM2 0.98 before format 229, NWB_K 0.99 before format 226)
-  static constexpr int NWB_N = 5, NWB_P = 4;  // (since format 229)
+  static constexpr int NWB_N = 6, NWB_P = 4;  // (since format 229; NWB_N 5 before format 230)
   double nwb_R[NCH][NSUB][NWB_N * (NWB_N + 1) / 2], nwb_c[NCH][NSUB][NWB_N], nwb_m[NCH][NSUB];
   double nwb_Rf[NCH][NSUB][NWB_N * (NWB_N + 1) / 2], nwb_cf[NCH][NSUB][NWB_N], nwb_mf[NCH][NSUB];
   double nwb_a[NCH][NSUB][NWB_N], nwb_af[NCH][NSUB][NWB_N];  // (since format 229 the two blends' coefficients)
   // (in steps: the other fit's value less the one taken, nwo less nwy, since format 187 where both
   // are weighed the less weighed one's less the two's weighed; 0 outside the subbands under NW_BL)
   static double nwb_x(bool nwl, double nwy, double nwo, double sc) { return nwl ? (nwo - nwy) * sc : 0.0; }
-  // (R + d I) a = c by L D L' (R's lower NWB_N by NWB_N by rows, 3 by 3 before format 229, d its
-  // mean diagonal by NWB_RIDGE): a, 0 where a pivot isn't positive (since format 185 L's products by
-  // the pivots, dv, not over their inverses: fewer divisions; before format 229 a h, every sample)
-  static void nwb_solve(const double* R, const double* c, double* a) {
-    static_assert(NWB_N == 5, "nwb_solve()'s diagonal and nwb_dot()'s terms");
-    const double d = (R[0] + R[2] + R[5] + R[9] + R[14]) / 5.0 * NWB_RIDGE + 1e-9;
-    double L[NWB_N * (NWB_N + 1) / 2], iD[NWB_N], dv[NWB_N], z[NWB_N];
-    for (int i = 0, ri = 0; i < NWB_N; ri += ++i) {
+  // (R + d I) a = c by L D L' (R's lower N by N by rows, 3 by 3 before format 229, d its mean
+  // diagonal by NWB_RIDGE): a, 0 where a pivot isn't positive (since format 185 L's products by the
+  // pivots, dv, not over their inverses: fewer divisions; before format 229 a h, every sample; since
+  // format 230 N the blend's inputs, NWB_N where the third quick fit is, NWB_N - 1 elsewhere: by x3,
+  // the two below)
+  template <int N> static void nwb_solve(const double* R, const double* c, double* a) {
+    double tr = 0.0;
+    for (int i = 0; i < N; i++) tr += R[i * (i + 3) / 2];
+    const double d = tr / N * NWB_RIDGE + 1e-9;
+    double L[N * (N + 1) / 2], iD[N], dv[N], z[N];
+    for (int i = 0, ri = 0; i < N; ri += ++i) {
       for (int k = 0, rk = 0; k < i; rk += ++k) {
         double t = R[ri + k];
         for (int m = 0; m < k; m++) t -= L[ri + m] * L[rk + m] * dv[m];
@@ -960,23 +1025,33 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       double t = R[ri + i] + d;
       for (int m = 0; m < i; m++) t -= L[ri + m] * L[ri + m] * dv[m];
       if (!(t > 0.0)) {
-        for (int k = 0; k < NWB_N; k++) a[k] = 0.0;
+        for (int k = 0; k < N; k++) a[k] = 0.0;
         return;
       }
       dv[i] = t, iD[i] = 1.0 / t;
     }
-    for (int i = 0, ri = 0; i < NWB_N; ri += ++i) {
+    for (int i = 0, ri = 0; i < N; ri += ++i) {
       double t = c[i];
       for (int m = 0; m < i; m++) t -= L[ri + m] * z[m];
       z[i] = t;
     }
-    for (int i = NWB_N - 1; i >= 0; i--) {
+    for (int i = N - 1; i >= 0; i--) {
       double t = z[i] * iD[i];
-      for (int m = i + 1; m < NWB_N; m++) t -= L[m * (m + 1) / 2 + i] * a[m];
+      for (int m = i + 1; m < N; m++) t -= L[m * (m + 1) / 2 + i] * a[m];
       a[i] = t;
     }
   }
-  static double nwb_dot(const double* a, const double* h) { return a[0] * h[0] + a[1] * h[1] + a[2] * h[2] + a[3] * h[3] + a[4] * h[4]; }
+  template <int N> static double nwb_dot(const double* a, const double* h) {
+    double t = a[0] * h[0];
+    for (int k = 1; k < N; k++) t += a[k] * h[k];
+    return t;
+  }
+  // (since format 230 the blend's coefficients solved, by its inputs, and its value)
+  static void nwb_solve(bool x3, const double* R, const double* c, double* a) {
+    if (x3) nwb_solve<NWB_N>(R, c, a);
+    else nwb_solve<NWB_N - 1>(R, c, a);
+  }
+  static double nwb_dot(bool x3, const double* a, const double* h) { return x3 ? nwb_dot<NWB_N>(a, h) : nwb_dot<NWB_N - 1>(a, h); }
   double nwc_w[NCH][NSUB][NWC_K], nwc_e[NCH][NSUB][NWC_K], nwc_m1[NCH][NSUB], nwc_mo[NCH][NSUB], nwc_m2[NCH][NSUB];
   double nwc_wx[NCH][NSUB][NWC_M][NWC_K], nwc_mox[NCH][NSUB][NWC_M], nwc_moc[NCH][NSUB];
   double nwc_r[NCH][NSUB][8], nwc_R[NCH][NSUB][10], nwc_c[NCH][NSUB][4], nwc_Rs[NCH][NSUB][10], nwc_cs[NCH][NSUB][4], nwc_m2s[NCH][NSUB];
@@ -1056,7 +1131,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // spread is NW_BM or more; the blend the logistic's scale and the fits' weights', the slow one
   // what the fit's use and smn's contexts go by)
   double nw_bs[NCH][NSUB], nw_bf[NCH][NSUB], nw_bw[NCH];
-  static constexpr double NW_BF = 6.0, NW_BE = 0.008, NW_BM = 0.5;  // (8 and 0.005 before format 185)
+  // (NW_BF 8 and NW_BE 0.005 before format 185, NW_BE 0.008 and NW_BM 0.5 before format 230)
+  static constexpr double NW_BF = 6.0, NW_BE = 0.0176, NW_BM = 0.385;
   // (since format 173 the logistic's scale of the spread the channel's, nw_lsc, from NW_LS, by the
   // same log-loss: each sample its log a step NW_LCE of the gradient, (1 - x tanh(x / 2)), kept
   // within NW_LCL..NW_LCH: FFmpeg's encodes the channels' scales move away from 0.75 to their
@@ -1387,7 +1463,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // am_Lq, their squares' sum); am_tp the subframe am_Lp is the level of
   static constexpr int AM_YO = 64, AM_YN = 256, AM_GB = 8;
   static constexpr double AM_A = 0.02, AM_S = 0.06, AM_O = 24.0, AM_C = 256.0, AM_W0 = 0.2;  // (AM_S 0.1 before format 226)
-  static constexpr double AM_DR = 16.0, AM_VR = 64.0, AM_V0 = 9.0, AM_E0 = 3.0;
+  static constexpr double AM_DR = 16.0, AM_VR = 29.0, AM_V0 = 9.0, AM_E0 = 3.0;  // (AM_VR 64 before format 230)
   static constexpr float AM_L = 128.0f;
   float am_cnt[6][AM_YN][27], am_tot[6][AM_YN];
   double am_off[NSUB], am_cs[27], am_cn[27], am_Ls[NCH], am_Lp[NCH], am_wk[3];
@@ -1523,8 +1599,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 191 the scale SFL_SA + SFL_SB times that mean, not SFL_S (0.85) times it: where the
   // mean is large it overstates the distance to come, the next one's nearer by about as much as it
   // lies over 0.8 or so; the transients' second's the same)
-  // (SFL_LAM 0.999 before format 226)
-  static constexpr double SFL_LAM = 0.9983, SFL_SA = 0.4, SFL_SB = 0.5, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
+  // (SFL_LAM 0.999 before format 226; SFL_SB 0.5 before format 230)
+  static constexpr double SFL_LAM = 0.9983, SFL_SA = 0.4, SFL_SB = 0.455, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
   static constexpr double SFL_L2 = SFL_LAM * SFL_LAM, SFL_L4 = SFL_L2 * SFL_L2, SFL_L8 = SFL_L4 * SFL_L4;
   static constexpr double SFL_LK = SFL_L8 * SFL_L8 * SFL_L8 * SFL_L8;  // (SFL_LAM to the SFL_K)
   static_assert(SFL_K == 32 && SFL_N % 4 == 0 && SFL_N >= SFL_X, "SFL_LK is SFL_LAM to the 32nd; nw_add()'s whole 4s");
@@ -1563,14 +1639,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // they are: (R_s + d I) w_s = c_s - R_ls' w_l, R_s and c_s the sums' first NW_NS rows, R_ls the
   // rows after them, their first NW_NS columns, w_l the long fit's others (a block Gauss-Seidel step,
   // by the short fit's factor: nw_chol()'s u2)
-  // (the sums forgotten by LK, into the factor's matrix as they are: nw_chol()'s A, its first RT the
-  // sums of h h', the next N of h y)
-  template <int N> static void nw_refit(NwFitT<N>& f, bool up = false, bool lg = true) {
+  // (the sums forgotten by LK (since format 230 R by nw_flush() as it takes the samples, c here),
+  // into the factor's matrix as they are: nw_chol()'s A, its first RT the sums of h h', the next N
+  // of h y; since format 230 where lg and Lf is given, Lf that matrix, the factor kept there: L's
+  // rows in R's place, the 4 past z's its diagonal's inverses, and after them 1, or 0 where it isn't
+  // whole: nw_lff())
+  template <int N> static void nw_refit(NwFitT<N>& f, bool up = false, bool lg = true, double* Lf = nullptr) {
     constexpr int RT = 8 * (N / 4) * (N / 4 + 1);
     const double LK = N == NW_NS || up ? NW_LK : NW_LKL;
     double tr = 0.0;
     if (N > NW_NS && !lg) {
-      for (int t = 0; t < RT; t++) f.R[t] *= LK;
       for (int i = 0; i < N; i++) f.c[i] *= LK;
       for (int i = 0; i < NW_NS; i++) tr += f.R[nw_ro(i) + i];
       if (!(tr > 0.0)) return;
@@ -1578,28 +1656,156 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       alignas(32) double A[RS + NW_NS + 4];
       for (int i = 0; i < RS; i++) A[i] = f.R[i];
       for (int i = 0; i < NW_NS; i++) A[RS + i] = f.c[i];
-      double u[NW_NS];  // (c_s - R_ls' w_l, each entry's products in the rows' order)
+      // (c_s - R_ls' w_l, each entry's products in the rows' order; since format 230 the AVX2 build's
+      // in 6 registers over the rows, the same products)
+      alignas(32) double u[NW_NS];
+#ifdef DTSD_AVX2
+      static_assert(NW_NS == 24, "the block step's u in 6 registers");
+      __m256d u0 = _mm256_loadu_pd(f.c), u1 = _mm256_loadu_pd(f.c + 4), u2 = _mm256_loadu_pd(f.c + 8);
+      __m256d u3 = _mm256_loadu_pd(f.c + 12), u4 = _mm256_loadu_pd(f.c + 16), u5 = _mm256_loadu_pd(f.c + 20);
+      for (int k = NW_NS; k < N; k++) {
+        const double* const Rk = f.R + nw_ro(k);
+        const __m256d wk = _mm256_set1_pd(f.w[k]);
+        u0 = _mm256_sub_pd(u0, _mm256_mul_pd(_mm256_loadu_pd(Rk), wk)), u1 = _mm256_sub_pd(u1, _mm256_mul_pd(_mm256_loadu_pd(Rk + 4), wk));
+        u2 = _mm256_sub_pd(u2, _mm256_mul_pd(_mm256_loadu_pd(Rk + 8), wk)), u3 = _mm256_sub_pd(u3, _mm256_mul_pd(_mm256_loadu_pd(Rk + 12), wk));
+        u4 = _mm256_sub_pd(u4, _mm256_mul_pd(_mm256_loadu_pd(Rk + 16), wk)), u5 = _mm256_sub_pd(u5, _mm256_mul_pd(_mm256_loadu_pd(Rk + 20), wk));
+      }
+      _mm256_store_pd(u, u0), _mm256_store_pd(u + 4, u1), _mm256_store_pd(u + 8, u2);
+      _mm256_store_pd(u + 12, u3), _mm256_store_pd(u + 16, u4), _mm256_store_pd(u + 20, u5);
+#else
       for (int i = 0; i < NW_NS; i++) u[i] = f.c[i];
       for (int k = NW_NS; k < N; k++) {
         const double* const Rk = f.R + nw_ro(k);
         const double wk = f.w[k];
         for (int i = 0; i < NW_NS; i++) u[i] -= Rk[i] * wk;
       }
+#endif
       nw_chol<NW_NS>(A, tr / NW_NS * NW_RIDGE, f.ws, nullptr, u, f.w);
       return;
     }
-    alignas(32) double A[RT + N + 4];
-    for (int t = 0; t < RT; t++) A[t] = f.R[t] *= LK;
+    alignas(32) double Ab[RT + N + 4];
+    double* const A = Lf ? Lf : Ab;
+    if (Lf) Lf[nw_lff<N>()] = 0.0;
+#ifdef DTSD_AVX2
+    for (int t = 0; t < RT; t += 4) _mm256_storeu_pd(A + t, _mm256_loadu_pd(f.R + t));
+#else
+    for (int t = 0; t < RT; t++) A[t] = f.R[t];
+#endif
     for (int i = 0; i < N; i++) A[RT + i] = f.c[i] *= LK;
     for (int i = 0; i < NW_NS; i++) tr += A[nw_ro(i) + i];
     if (!(tr > 0.0)) return;
-    nw_chol<N>(A, tr / NW_NS * NW_RIDGE, f.w, N > NW_NS ? f.ws : nullptr);
+    int nf = 0;
+    nw_chol<N>(A, tr / NW_NS * NW_RIDGE, f.w, N > NW_NS ? f.ws : nullptr, nullptr, nullptr, &nf);
+    if (Lf && nf == N) {
+      for (int i = 0; i < N; i++) Lf[RT + N + 4 + i] = 1.0 / A[nw_ro(i) + i];
+      Lf[nw_lff<N>()] = 1.0;
+    }
+  }
+  // (since format 230 the place of the flag of a factor kept, Lf's last: nw_refit()'s)
+  template <int N> static constexpr int nw_lff() { return 8 * (N / 4) * (N / 4 + 1) + 2 * N + 4; }
+  // (since format 230) y = (R + d I) x, R's lower triangle by rows: each row's products with x's
+  // entries before its own 4 by 4 lanes, their sum (l0 + l1) + (l2 + l3), then those of its own 4
+  // before its own entry one by one; and each row's entries before its own by x's entry into y's
+  // before it, in the rows' order (both builds' sums alike)
+  template <int N> static void nw_symv(const double* R, double d, const double* x, double* y) {
+    for (int i = 0; i < N; i++) y[i] = d * x[i];
+    for (int i = 0; i < N; i++) {
+      const double* const Ri = R + nw_ro(i);
+      const double xi = x[i];
+      const int k0 = i & ~3;
+#ifdef DTSD_AVX2
+      __m256d s = _mm256_setzero_pd();
+      const __m256d xv = _mm256_set1_pd(xi);
+      for (int k = 0; k < k0; k += 4) {
+        const __m256d r = _mm256_loadu_pd(Ri + k);
+        s = _mm256_add_pd(s, _mm256_mul_pd(r, _mm256_loadu_pd(x + k)));
+        _mm256_storeu_pd(y + k, _mm256_add_pd(_mm256_loadu_pd(y + k), _mm256_mul_pd(r, xv)));
+      }
+      alignas(32) double l[4];
+      _mm256_store_pd(l, s);
+      double t = (l[0] + l[1]) + (l[2] + l[3]);
+#else
+      double l0 = 0.0, l1 = 0.0, l2 = 0.0, l3 = 0.0;
+      for (int k = 0; k < k0; k += 4) {
+        l0 += Ri[k] * x[k], l1 += Ri[k + 1] * x[k + 1], l2 += Ri[k + 2] * x[k + 2], l3 += Ri[k + 3] * x[k + 3];
+        y[k] += Ri[k] * xi, y[k + 1] += Ri[k + 1] * xi, y[k + 2] += Ri[k + 2] * xi, y[k + 3] += Ri[k + 3] * xi;
+      }
+      double t = (l0 + l1) + (l2 + l3);
+#endif
+      for (int k = k0; k < i; k++) t += Ri[k] * x[k], y[k] += Ri[k] * xi;
+      y[i] += t + Ri[i] * xi;
+    }
+  }
+  // (since format 230) z = (L L')^-1 r by the factor kept (nw_refit()'s Lf, iL its diagonal's
+  // inverses): L y = r by L's rows, each row's products with y's entries before its own 4 by 4
+  // lanes as nw_symv()'s; then L' z = y, each row's entries before its own by z's entry from z's
+  // before it
+  template <int N> static void nw_psolve(const double* L, const double* iL, const double* r, double* z) {
+    for (int i = 0; i < N; i++) {
+      const double* const Li = L + nw_ro(i);
+      const int k0 = i & ~3;
+#ifdef DTSD_AVX2
+      __m256d s = _mm256_setzero_pd();
+      for (int k = 0; k < k0; k += 4) s = _mm256_add_pd(s, _mm256_mul_pd(_mm256_loadu_pd(Li + k), _mm256_loadu_pd(z + k)));
+      alignas(32) double l[4];
+      _mm256_store_pd(l, s);
+      double t = (l[0] + l[1]) + (l[2] + l[3]);
+#else
+      double l0 = 0.0, l1 = 0.0, l2 = 0.0, l3 = 0.0;
+      for (int k = 0; k < k0; k += 4)
+        l0 += Li[k] * z[k], l1 += Li[k + 1] * z[k + 1], l2 += Li[k + 2] * z[k + 2], l3 += Li[k + 3] * z[k + 3];
+      double t = (l0 + l1) + (l2 + l3);
+#endif
+      for (int k = k0; k < i; k++) t += Li[k] * z[k];
+      z[i] = (r[i] - t) * iL[i];
+    }
+    for (int i = N - 1; i >= 0; i--) {
+      const double* const Li = L + nw_ro(i);
+      const double zi = z[i] *= iL[i];
+      const int k0 = i & ~3;
+      for (int k = k0; k < i; k++) z[k] -= Li[k] * zi;
+#ifdef DTSD_AVX2
+      const __m256d zv = _mm256_set1_pd(zi);
+      for (int k = 0; k < k0; k += 4) _mm256_storeu_pd(z + k, _mm256_sub_pd(_mm256_loadu_pd(z + k), _mm256_mul_pd(_mm256_loadu_pd(Li + k), zv)));
+#else
+      for (int k = 0; k < k0; k++) z[k] -= Li[k] * zi;
+#endif
+    }
+  }
+  // (since format 230 a long fit's refit between whole ones under NW_BS: the sums forgotten, the
+  // short fit and the block step as where not lg (nw_refit()), then one preconditioned conjugate
+  // gradient step by the factor kept at the last whole one, Lf: r = c - (R + d I) w, z its
+  // solution by the factor, w += a z, a = r'z / z'(R + d I) z, where finite. The factor of a few
+  // NW_K samples before solves the sums now nearly, the step takes w most of the way: a sixth of a
+  // whole refit's work)
+  template <int N> static void nw_prefit(NwFitT<N>& f, const double* Lf) {
+    constexpr int RT = 8 * (N / 4) * (N / 4 + 1);
+    nw_refit(f, false, false);
+    double tr = 0.0;
+    for (int i = 0; i < NW_NS; i++) tr += f.R[nw_ro(i) + i];
+    if (!(tr > 0.0)) return;
+    const double d = tr / NW_NS * NW_RIDGE;
+    alignas(32) double r[N], z[N], q[N], wn[N];
+    nw_symv<N>(f.R, d, f.w, q);
+    for (int i = 0; i < N; i++) r[i] = f.c[i] - q[i];
+    nw_psolve<N>(Lf, Lf + RT + N + 4, r, z);
+    const double rz = nw_dot(r, z, N);
+    nw_symv<N>(f.R, d, z, q);
+    const double zq = nw_dot(z, q, N);
+    if (!(zq > 0.0) || !(rz == rz)) return;
+    const double al = rz / zq;
+    for (int i = 0; i < N; i++) {
+      wn[i] = f.w[i] + al * z[i];
+      if (!(fabs(wn[i]) < 1e6)) return;
+    }
+    for (int i = 0; i < N; i++) f.w[i] = wn[i];
   }
   // (A as nw_refit() fills it: the fit w where finite, and of a long one its short one ws too; since
   // format 226 where u2 is given, by the same factor (L L' = R + d I) the solution of u2 into fw2's
-  // first N, where finite: L y = u2 by L's rows, then L' x = y as w's)
+  // first N, where finite: L y = u2 by L's rows, then L' x = y as w's; since format 230 where nfo is
+  // given the columns factored into it, 0 where a pivot under NW_NS isn't positive)
   template <int N> static void nw_chol(double* const A, const double d, double* const fw, double* const fws,
-                                       const double* const u2 = nullptr, double* const fw2 = nullptr) {
+                                       const double* const u2 = nullptr, double* const fw2 = nullptr, int* const nfo = nullptr) {
     constexpr int RT = 8 * (N / 4) * (N / 4 + 1);
     // (L in R's place, by blocks of 4 columns: in each, the columns one by one, each its pivot, its
     // column below scaled (U, the block's own entries to it 0) and the block's 4 of each row below
@@ -1616,6 +1822,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // from each entry before a column's own 0 times it, leaving it as it was, its values finite)
     alignas(32) double U[4][N + 4];
     double iL[N], z[N], w[N];
+    if (nfo) *nfo = 0;
     for (int i = 0; i < N; i++) A[nw_ro(i) + i] += d;
     for (int i = N; i < N + 4; i++) A[RT + i] = 0.0, U[0][i] = U[1][i] = U[2][i] = U[3][i] = 0.0;
     int nf = N;  // (the columns factored: to the first whose pivot isn't positive)
@@ -1683,6 +1890,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
 #endif
       }
     }
+    if (nfo) *nfo = nf;
     for (int i = 0; i < nf; i++) z[i] = A[RT + i];  // (L z = c's, the columns factored)
     // (each row's products in whole 4s with AVX2: those past z's entries before the row's own, the
     // row's and those after it, which nothing reads after, as they come; the row's 4s within its
@@ -8123,7 +8331,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const bool lean = nw_lq >= NW_LEAN;
     const bool nwcs = nwp && (nw_sc[ch][b] < NW_CS0 || (lean && a <= 1));  // (since format 192: the cascade not yet; since 193 nor where lean at ABITS 1)
     double nwhx[NW_XN] = {}, nwyx = 0.0, nwyx2 = 0.0;  // (since format 229 the quick fits' h and values)
-    double nwh[NW_NG0] = {}, nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
+    // (since format 230 the third's, in the subbands under NW_BL from their NW_XS0-th value)
+    const bool nx3 = nwp && b < NW_BL && nw_sc[ch][b] >= NW_XS0;
+    double nwhx3[NW_X3N], nwyx3 = 0.0;
+    // (since format 230 nwh zeroed where it's read alone, not whole: its NW_NX from NW_NO, which may
+    // not be set, and where nx3, the long fits' and the third quick fit's, from NW_NS + NW_NLP on,
+    // before the lags, NW_NLP or NW_NLP0 of them, are set; the same values)
+    alignas(32) double nwh[NW_NG0];
+    double nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
     double nwx[NWC_K], nwxc[4] = {}, nwco = 0.0, nwcx = 0.0, nwbv = 0.0;  // (the cascade's: its inputs in steps (nwx set where it's read), its two parts, their blend)
     double nwcxf = 0.0, nwcxs = 0.0;  // (since format 185 the two least squares fits' values, the faster's and the slower's)
     double nwbf = 0.0;  // (since format 185 the faster blend's)
@@ -8146,7 +8361,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       // (since format 229 the quick fits' from the subband's NW_XS0-th value, and the cascade's
       // things, which nothing reads or writes before, at its NW_CS0-th: a short stream's subbands,
       // with fewer, leave their pages untouched)
-      if (nw_sc[ch][b] == NW_XS0) memset(&nw_fx[ch][b], 0, sizeof nw_fx[ch][b]), memset(&nw_fx2[ch][b], 0, sizeof nw_fx2[ch][b]);
+      if (nw_sc[ch][b] == NW_XS0) {
+        memset(&nw_fx[ch][b], 0, sizeof nw_fx[ch][b]), memset(&nw_fx2[ch][b], 0, sizeof nw_fx2[ch][b]);
+        if (nx3) memset(&nw_fx3[ch][b], 0, sizeof nw_fx3[ch][b]);
+      }
       if (nw_sc[ch][b] == NW_CS0) {
         memset(nwc_w[ch][b], 0, sizeof(nwc_w[ch][b]));
         memset(nwc_wx[ch][b], 0, sizeof(nwc_wx[ch][b])), memset(nwc_mox[ch][b], 0, sizeof(nwc_mox[ch][b])), nwc_moc[ch][b] = 0.0;
@@ -8156,11 +8374,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         memset(nwb_Rf[ch][b], 0, sizeof(nwb_Rf[ch][b])), memset(nwb_cf[ch][b], 0, sizeof(nwb_cf[ch][b])), nwb_mf[ch][b] = 0.0;
         nwc_m1[ch][b] = nwc_mo[ch][b] = nwc_m2[ch][b] = nwc_m2s[ch][b] = 0.0;
         memset(nwb_a[ch][b], 0, sizeof nwb_a[ch][b]), memset(nwb_af[ch][b], 0, sizeof nwb_af[ch][b]);
-        nw_xm[ch][b][0] = nw_xm[ch][b][1] = 0.0;
+        nw_xm[ch][b][0] = nw_xm[ch][b][1] = nw_xm[ch][b][2] = 0.0;
       }
+      memset(nwh + NW_NO, 0, NW_NX * sizeof(double));
       nw_rev<NW_NY>(nwh, nw_y[ch][b], nw_yp[ch][b] & (NW_NY - 1), NW_NO);
-      if (nwl) {
+      if (nx3) {  // (the long fits' regressors; since format 230 from the third quick fit's start, NW_XS0)
         const int nlp = b ? NW_NLP : NW_NLP0;
+        memset(nwh + NW_NS + NW_NLP, 0, (NW_NG0 - NW_NS - NW_NLP) * sizeof(double));
         nw_rev<NW_NY>(nwh + NW_NS, nw_y[ch][b], (nw_yp[ch][b] + NW_NY - NW_NO) & (NW_NY - 1), nlp);
         for (int k = 0; k < NW_NE; k++) {  // (since format 172 the earlier channels' fit errors of the sample)
           const int c = ch - 1 - k;
@@ -8234,6 +8454,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int k = 0; k < NW_NX; k++) nwhx[NW_XO + k] = nwh[NW_NO + k];
         if (!nwcs) nwyx = nw_dot(nw_fx[ch][b].w, nwhx, NW_XN), nwyx2 = nw_dot(nw_fx2[ch][b].w, nwhx + NW_XO, NW_X2N);
       }
+      if (nx3) {  // (since format 230 the third's)
+        const int o = b ? NW_NS + NW_NLP + NW_NE : NW_NS + NW_NLP0 + NW_NE, oc = b ? o + NW_NB : o + NW_NF;
+        for (int k = 0; k < NW_XN; k++) nwhx3[k] = nwhx[k];
+        for (int k = 0; k < NW_NB; k++) nwhx3[NW_XN + k] = nwh[o + k];
+        for (int k = 0; k < NW_NC; k++) nwhx3[NW_XN + NW_NB + k] = nwh[oc + k];
+        if (!nwcs) nwyx3 = nw_dot(nw_fx3[ch][b].w, nwhx3, NW_X3N);
+      }
       nwd = (nwy - (double)pred) / ((double)ss / 4194304.0);  // (the fit's index, in steps: in lo..hi,
       if (ss > 0 && !nwcs) {  // (the cascade's, in steps: its parts where their errors have been the least)
         const double sc = 4194304.0 / (double)ss;
@@ -8266,35 +8493,37 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         nwcx = ncs ? nwcxs : nwcxf;
         const double m1 = nwc_m1[ch][b], mo = nwc_moc[ch][b], m2 = ncs ? nwc_m2s[ch][b] : nwc_m2[ch][b], mb = nwb_m[ch][b];
         {  // (the blend; since format 229 its coefficients re-solved every NWB_P-th sample)
-          const double h[NWB_N] = {nwco, nwcx, nwb_x(nwl, nwy, nwo, sc), (nwyx - nwy) * sc, (nwyx2 - nwy) * sc};
+          const double h[NWB_N] = {nwco, nwcx, nwb_x(nwl, nwy, nwo, sc), (nwyx - nwy) * sc, (nwyx2 - nwy) * sc,
+                                   nx3 ? (nwyx3 - nwy) * sc : 0.0};
           double* const A = nwb_a[ch][b];
           double* const Af = nwb_af[ch][b];
-          if (j % NWB_P == 0) nwb_solve(nwb_R[ch][b], nwb_c[ch][b], A), nwb_solve(nwb_Rf[ch][b], nwb_cf[ch][b], Af);
-          nwbv = nwb_dot(A, h), nwbf = nwb_dot(Af, h);
+          if (j % NWB_P == 0) nwb_solve(nx3, nwb_R[ch][b], nwb_c[ch][b], A), nwb_solve(nx3, nwb_Rf[ch][b], nwb_cf[ch][b], Af);
+          nwbv = nwb_dot(nx3, A, h), nwbf = nwb_dot(nx3, Af, h);
         }
         const bool nbf = nwb_mf[ch][b] < NWB_K * mb;  // (the faster blend's where its errors' mean has been the less)
         const double mbx = nbf ? nwb_mf[ch][b] : mb;
         {  // (the choices weighed by their errors' means, the blend's after the warm-up, since format 229 the quick fits')
           const bool wb = nw_n[ch][b] >= NW_WARM;
-          const double mx = nw_xm[ch][b][0], mx2 = nw_xm[ch][b][1];
+          const double mx = nw_xm[ch][b][0], mx2 = nw_xm[ch][b][1], mx3 = nw_xm[ch][b][2];
           double mm = m1 < mo ? m1 : mo;
           mm = m2 < mm ? m2 : mm;
           if (wb && mbx < mm) mm = mbx;
           if (mx < mm) mm = mx;
           if (mx2 < mm) mm = mx2;
+          if (nx3 && mx3 < mm) mm = mx3;  // (since format 230 the third's, under NW_BL)
           mm += 1e-6;
           // (since format 188 where the stream's rule holds by NWC_PT / 2)
           auto pw = [nrl](double q) { const double h = nwc_pow<NWC_PT / 2>(q); return nrl ? h : h * h; };
           const double w1 = pw(mm / (m1 + 1e-6)), wo = pw(mm / (mo + 1e-6));
           const double w2 = pw(mm / (m2 + 1e-6)), wv = wb ? pw(mm / (mbx + 1e-6)) : 0.0;
-          const double wx = pw(mm / (mx + 1e-6)), wx2 = pw(mm / (mx2 + 1e-6));
-          const double yx = (nwyx - nwy) * sc, yx2 = (nwyx2 - nwy) * sc;
-          const double ws = w1 + wo + w2 + wv + wx + wx2, yv = nbf ? nwbf : nwbv;
-          const double yc = (wo * nwco + w2 * (nwco + nwcx) + wv * yv + wx * yx + wx2 * yx2) / ws;
+          const double wx = pw(mm / (mx + 1e-6)), wx2 = pw(mm / (mx2 + 1e-6)), wx3 = nx3 ? pw(mm / (mx3 + 1e-6)) : 0.0;
+          const double yx = (nwyx - nwy) * sc, yx2 = (nwyx2 - nwy) * sc, yx3 = (nwyx3 - nwy) * sc;
+          const double ws = w1 + wo + w2 + wv + wx + wx2 + wx3, yv = nbf ? nwbf : nwbv;
+          const double yc = (wo * nwco + w2 * (nwco + nwcx) + wv * yv + wx * yx + wx2 * yx2 + wx3 * yx3) / ws;
           nwd += yc;
           const double d2 = nwco - yc, d3 = nwco + nwcx - yc, d4 = yv - yc;  // (since format 187 their variance about it)
-          const double d5 = yx - yc, d6 = yx2 - yc;
-          nhv = (w1 * yc * yc + wo * d2 * d2 + w2 * d3 * d3 + wv * d4 * d4 + wx * d5 * d5 + wx2 * d6 * d6) / ws;
+          const double d5 = yx - yc, d6 = yx2 - yc, d7 = yx3 - yc;
+          nhv = (w1 * yc * yc + wo * d2 * d2 + w2 * d3 * d3 + wv * d4 * d4 + wx * d5 * d5 + wx2 * d6 * d6 + wx3 * d7 * d7) / ws;
         }
       }
       nwd = nwd > (double)lo ? nwd : (double)lo;                // lo where a damaged stream's fit isn't
@@ -8680,10 +8909,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           if (++f.n == NW_K) f.n = 0, nw_xrefit(f, NW_XLK);
           if (++g.n == NW_K) g.n = 0, nw_xrefit(g, NW_X2LK);
         }
+        if (nx3) nw_x3learn(nw_fx3[ch][b], nw_qx3[ch][b], nwhx3, scw, ysw);  // (since format 230)
         if (nwl) {  // (the long fit's, and the two fits' errors)
           const bool part = lean && a <= 1;  // (since format 193 into the short regressors' rows alone)
-          if (b) nw_learn_l(nw_fl[ch][b], nw_qh[ch][b], nwh, scw, ysw, part, a, b, lean);
-          else nw_learn_l(nw_f0[ch], nw_qh0[ch], nwh, scw, ysw, part, a, b, lean);
+          if (b) nw_learn_l(nw_fl[ch][b], nw_qh[ch][b], nwh, scw, ysw, part, a, b, lean, b < NW_BS ? nw_lf[ch][b - 1] : nullptr);
+          else nw_learn_l(nw_f0[ch], nw_qh0[ch], nwh, scw, ysw, part, a, b, lean, nw_lf0[ch]);
           const double el = ys - nwyl * sc, es = ys - nwys * sc;
           nw_el[ch][b] += (el * el - nw_el[ch][b]) / 64.0, nw_es[ch][b] += (es * es - nw_es[ch][b]) / 64.0;
         } else {
@@ -8694,7 +8924,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           f.ha = (U8)(a > f.ha ? a : f.ha);
           if (++f.n == NW_K) {
             f.n = 0;
-            nw_flush(f, nw_qs[ch][b]);
+            nw_flush<NW_NS, true>(f, nw_qs[ch][b], NW_LK);
             if (f.ha > 1 || !lean || ++f.hq >= NW_RQ) f.hq = 0, nw_refit(f);
             else nw_forget(f, NW_LK);
             f.ha = 0;
@@ -8746,12 +8976,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           {  // (the blend's sums and the mean square of its errors)
             double* const R = nwb_R[ch][b];
             double* const c = nwb_c[ch][b];
-            const double eb = e1 - nwbv, h[NWB_N] = {nwco, nwcx, nwb_x(nwl, nwy, nwo, sc), (nwyx - nwy) * sc, (nwyx2 - nwy) * sc};
+            const double eb = e1 - nwbv, h[NWB_N] = {nwco, nwcx, nwb_x(nwl, nwy, nwo, sc), (nwyx - nwy) * sc, (nwyx2 - nwy) * sc,
+                                                     nx3 ? (nwyx3 - nwy) * sc : 0.0};
             double* const Rf = nwb_Rf[ch][b];
             double* const cf = nwb_cf[ch][b];
             nwb_m[ch][b] += (gf(eb) - nwb_m[ch][b]) / NWC_GR, nwb_mf[ch][b] += (gf(e1 - nwbf) - nwb_mf[ch][b]) / NWC_GR;
             nw_xm[ch][b][0] += (gf(e1 - h[3]) - nw_xm[ch][b][0]) / NWC_GR, nw_xm[ch][b][1] += (gf(e1 - h[4]) - nw_xm[ch][b][1]) / NWC_GR;
-            for (int i = 0, ri = 0; i < NWB_N; ri += ++i) {
+            if (nx3) nw_xm[ch][b][2] += (gf(e1 - h[5]) - nw_xm[ch][b][2]) / NWC_GR;
+            for (int i = 0, ri = 0; i < (nx3 ? NWB_N : NWB_N - 1); ri += ++i) {
               for (int k = 0; k <= i; k++) {
                 const double hh = h[i] * h[k];
                 R[ri + k] = NWB_LAM * R[ri + k] + hh, Rf[ri + k] = NWB_LAM2 * Rf[ri + k] + hh;
