@@ -78,6 +78,15 @@ Index n
 Index g
  g_pm: pm, 1!11
 
+Index x
+#  (since format 234) the final mixer's, by the node too: a line for each variable the indices above use
+ x_nr: nr, 1!000000000000000
+ x_nl: nl, 1!000000001001000
+ x_pm: pm, 1!10
+ x_hm: hm, 1!00
+ x_ab: ab, 1!001100000000000101100000100
+ x_ql: ql, 1!011100000000000000000
+
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
 Number rA, 1, 0!00101000
 Number mwA, 1, 0!11111110
@@ -148,3 +157,5 @@ Number mwG, 1, 0!10111100
 ! Number hM, 1, 0!10110
 ! Number hT, 1, 0!10110
 ! Number hN, 1, 0!10110
+#  (since format 234) the final mixer's, x, hashed past 2^hX rows: 2^16
+! Number hX, 1, 0!10000

@@ -38,6 +38,12 @@ static const byte D9_scd_t_kd[3+1]={ 0,1,2,3 };
 static const byte D9_scd_w_pn[7+1]={ 0,1,1,1,1,1,2,3 };
 static const byte D9_scd_w_pl[15+1]={ 0,0,0,1,2,2,2,2,3,4,5,5,6,7,7,8 };
 
+static const byte D9_scd_x_dp[7+1]={ 0,1,2,2,3,4,5,6 };
+static const byte D9_scd_x_pl[15+1]={ 0,0,0,0,1,2,2,3,4,5,5,5,6,6,7,7 };
+static const byte D9_scd_x_ab[27+1]={ 0,0,0,0,0,0,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3 };
+static const byte D9_scd_x_lp[9+1]={ 0,0,1,1,1,1,1,1,2,3 };
+static const byte D9_scd_x_bd[31+1]={ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,2,2,3,4 };
+
 
 static const int D9_scd_rA = (0+0) * (1);
 static const int D9_scd_mwA = (61+0) * (1);
@@ -99,6 +105,7 @@ static const int D9_scd_hF = (22+0) * (1);
 static const int D9_scd_hM = (22+0) * (1);
 static const int D9_scd_hT = (22+0) * (1);
 static const int D9_scd_hN = (22+0) * (1);
+static const int D9_scd_hX = (16+0) * (1);
 
 
 static const long long D9_scd_a_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 6); // 12
@@ -118,6 +125,7 @@ static const long long D9_scd_n_Volume = tc_vmul(1, 4); // 4
 static const long long D9_scd_s_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 4), 2), 2), 8), 3); // 384
 static const long long D9_scd_t_Volume = tc_vmul(tc_vmul(1, 4), 2); // 8
 static const long long D9_scd_w_Volume = tc_vmul(tc_vmul(1, 4), 9); // 36
+static const long long D9_scd_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 2), 7), 2), 8), 4), 4), 1), 1), 5), 1), 1); // 35840
 
 #define D9_scd_USES(X) X(pk) X(dp) X(kd) X(pn) X(pl) X(ab) X(lp) X(hm) X(pm) X(bd) X(cc) X(nb)
 
@@ -143,8 +151,8 @@ struct D9_scd_T {
   u8 D9_scd_W2C[D9_scd_w_Volume * M_scd_ND];
   i32 D9_scd_W3[tc_rows(D9_scd_s_Volume, D9_scd_hS) * M_scd_ND * tc_nin(10)];
   u8 D9_scd_W3C[tc_rows(D9_scd_s_Volume, D9_scd_hS) * M_scd_ND];
-  i32 D9_scd_WF[M_scd_ND * HS_N * TC_FIN];
-  u8 D9_scd_WFC[M_scd_ND * HS_N];
+  i32 D9_scd_WF[tc_rows(D9_scd_x_Volume, D9_scd_hX) * M_scd_ND * TC_FIN];
+  u8 D9_scd_WFC[tc_rows(D9_scd_x_Volume, D9_scd_hX) * M_scd_ND];
   cm_cnt D9_scd_G[D9_scd_g_Volume * M_scd_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -171,8 +179,8 @@ struct D9_scd_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_scd_w_Volume * M_scd_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_scd_s_Volume, D9_scd_hS) * M_scd_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_scd_s_Volume, D9_scd_hS) * M_scd_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_scd_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_scd_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_scd_x_Volume, D9_scd_hX) * M_scd_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_scd_x_Volume, D9_scd_hX) * M_scd_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_scd_g_Volume * M_scd_NG);
   void D9_scd_Init( void ) {}
   void D9_scd_Quit( void ) {}

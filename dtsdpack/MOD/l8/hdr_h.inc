@@ -19,6 +19,7 @@ static const byte D8_hdr_k_pos[31+1]={ 0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
 
 
 
+
 static const int D8_hdr_rA = (128+0) * (1);
 static const int D8_hdr_mwA = (216+0) * (1);
 static const int D8_hdr_rB = (0+0) * (1);
@@ -79,6 +80,7 @@ static const int D8_hdr_hF = (22+0) * (1);
 static const int D8_hdr_hM = (22+0) * (1);
 static const int D8_hdr_hT = (22+0) * (1);
 static const int D8_hdr_hN = (22+0) * (1);
+static const int D8_hdr_hX = (16+0) * (1);
 
 
 static const long long D8_hdr_a_Volume = tc_vmul(1, (1<<2)); // 4
@@ -98,6 +100,7 @@ static const long long D8_hdr_n_Volume = tc_vmul(1, (1<<6)); // 64
 static const long long D8_hdr_s_Volume = tc_vmul(tc_vmul(1, (1<<6)), 2); // 128
 static const long long D8_hdr_t_Volume = tc_vmul(1, (1<<3)); // 8
 static const long long D8_hdr_w_Volume = tc_vmul(tc_vmul(1, 1), 1); // 1
+static const long long D8_hdr_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1); // 1
 
 #define D8_hdr_USES(X) X(fld) X(lv) X(l2) X(pos) X(st) X(nch)
 
@@ -123,8 +126,8 @@ struct D8_hdr_T {
   u8 D8_hdr_W2C[D8_hdr_w_Volume * M_hdr_ND];
   i32 D8_hdr_W3[tc_rows(D8_hdr_s_Volume, D8_hdr_hS) * M_hdr_ND * tc_nin(10)];
   u8 D8_hdr_W3C[tc_rows(D8_hdr_s_Volume, D8_hdr_hS) * M_hdr_ND];
-  i32 D8_hdr_WF[M_hdr_ND * HS_N * TC_FIN];
-  u8 D8_hdr_WFC[M_hdr_ND * HS_N];
+  i32 D8_hdr_WF[tc_rows(D8_hdr_x_Volume, D8_hdr_hX) * M_hdr_ND * TC_FIN];
+  u8 D8_hdr_WFC[tc_rows(D8_hdr_x_Volume, D8_hdr_hX) * M_hdr_ND];
   cm_cnt D8_hdr_G[D8_hdr_g_Volume * M_hdr_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -151,8 +154,8 @@ struct D8_hdr_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D8_hdr_w_Volume * M_hdr_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D8_hdr_s_Volume, D8_hdr_hS) * M_hdr_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D8_hdr_s_Volume, D8_hdr_hS) * M_hdr_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_hdr_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_hdr_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D8_hdr_x_Volume, D8_hdr_hX) * M_hdr_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D8_hdr_x_Volume, D8_hdr_hX) * M_hdr_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D8_hdr_g_Volume * M_hdr_NG);
   void D8_hdr_Init( void ) {}
   void D8_hdr_Quit( void ) {}

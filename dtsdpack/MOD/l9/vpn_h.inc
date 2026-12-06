@@ -39,6 +39,10 @@ static const byte D9_vpn_t_kd[3+1]={ 0,1,2,3 };
 static const byte D9_vpn_w_mg[12+1]={ 0,1,1,1,1,2,3,3,4,4,4,4,5 };
 static const byte D9_vpn_w_ml[15+1]={ 0,0,0,0,0,1,2,2,3,3,4,5,5,6,6,6 };
 
+static const byte D9_vpn_x_ml[15+1]={ 0,0,0,0,0,1,2,2,3,3,4,5,5,6,6,6 };
+static const byte D9_vpn_x_gr[7+1]={ 0,1,1,1,1,2,3,3 };
+static const byte D9_vpn_x_gn[15+1]={ 0,1,1,2,3,3,3,3,4,4,4,4,4,4,4,4 };
+
 
 static const int D9_vpn_rA = (250+0) * (1);
 static const int D9_vpn_mwA = (189+0) * (1);
@@ -100,6 +104,7 @@ static const int D9_vpn_hF = (22+0) * (1);
 static const int D9_vpn_hM = (22+0) * (1);
 static const int D9_vpn_hT = (22+0) * (1);
 static const int D9_vpn_hN = (22+0) * (1);
+static const int D9_vpn_hX = (16+0) * (1);
 
 
 static const long long D9_vpn_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 3), 4), 10), 4); // 480
@@ -119,6 +124,7 @@ static const long long D9_vpn_n_Volume = tc_vmul(1, 4); // 4
 static const long long D9_vpn_s_Volume = tc_vmul(tc_vmul(1, 4), 6); // 24
 static const long long D9_vpn_t_Volume = tc_vmul(1, 4); // 4
 static const long long D9_vpn_w_Volume = tc_vmul(tc_vmul(1, 6), 7); // 42
+static const long long D9_vpn_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 3), 1), 7), 4), 5), 2), 1), 1), 1); // 840
 
 #define D9_vpn_USES(X) X(mg) X(nc) X(ml) X(gr) X(kd) X(gn) X(bd) X(lh) X(cc) X(mq)
 
@@ -144,8 +150,8 @@ struct D9_vpn_T {
   u8 D9_vpn_W2C[D9_vpn_w_Volume * M_vpn_ND];
   i32 D9_vpn_W3[tc_rows(D9_vpn_s_Volume, D9_vpn_hS) * M_vpn_ND * tc_nin(10)];
   u8 D9_vpn_W3C[tc_rows(D9_vpn_s_Volume, D9_vpn_hS) * M_vpn_ND];
-  i32 D9_vpn_WF[M_vpn_ND * HS_N * TC_FIN];
-  u8 D9_vpn_WFC[M_vpn_ND * HS_N];
+  i32 D9_vpn_WF[tc_rows(D9_vpn_x_Volume, D9_vpn_hX) * M_vpn_ND * TC_FIN];
+  u8 D9_vpn_WFC[tc_rows(D9_vpn_x_Volume, D9_vpn_hX) * M_vpn_ND];
   cm_cnt D9_vpn_G[D9_vpn_g_Volume * M_vpn_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -172,8 +178,8 @@ struct D9_vpn_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_vpn_w_Volume * M_vpn_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_vpn_s_Volume, D9_vpn_hS) * M_vpn_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_vpn_s_Volume, D9_vpn_hS) * M_vpn_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_vpn_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_vpn_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_vpn_x_Volume, D9_vpn_hX) * M_vpn_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_vpn_x_Volume, D9_vpn_hX) * M_vpn_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_vpn_g_Volume * M_vpn_NG);
   void D9_vpn_Init( void ) {}
   void D9_vpn_Quit( void ) {}

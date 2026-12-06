@@ -226,7 +226,8 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      the channel's place in the pass (to 7), vi the residual's spread's square against its base's
 //      (0-7 under 0.8, 1.1, 1.5, 2, 3, 5, 9, more), rs the sign of the subband's last residual from
 //      the fit's value and cs that of the channel before's fit error of the sample, past a quarter
-//      of a step (0 none, 1 the fit's side, 2 the other)
+//      of a step (0 none, 1 the fit's side, 2 the other); since format 234 zp the path that codes the
+//      sample (0 the fit's, 1 the z path's: code_index_nw()'s)
 // hit: pm 0 a subband sample, 1 one of an ADPCM subband, 2 an LFE sample; nr, nl, ab, ql, hm as
 //      smp's
 // vqr: kd what is ranked (VK_*), cc, bd, mg how far the best candidate beats the next (0 within
@@ -261,7 +262,7 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 #define M_hit_VARS(X) X(pm) X(nr) X(nl) X(ab) X(ql) X(hm)
 #define M_hid_VARS(X) M_hit_VARS(X)  // (hit's, where the WAV is decoded)
 #define M_smp_VARS(X) X(ab) X(hw) X(pk) X(nr) X(nl) X(ql) X(hm) X(pm) X(bd) X(m1) X(m2) X(sq) X(s1) X(bu) X(jp) X(wn) \
-  X(tr) X(vi) X(qd) X(xp) X(cv) X(bk) X(bp) X(bq) X(rs) X(cs)
+  X(tr) X(vi) X(qd) X(xp) X(cv) X(bk) X(bp) X(bq) X(rs) X(cs) X(zp)
 #define M_smd_VARS(X) M_smp_VARS(X)  // (smp's, where the WAV is decoded)
 #define M_smn_VARS(X) M_smp_VARS(X)  // (smp's, a channel the WAV doesn't bind)
 #define M_vqr_VARS(X) X(kd) X(cc) X(bd) X(mg) X(gn) X(lh) X(ml) X(nc) X(gr) X(mq)

@@ -39,6 +39,8 @@ static const byte D9_smd_s_nl[15+1]={ 0,1,2,3,4,5,6,7,8,8,8,9,9,9,9,9 };
 static const byte D9_smd_t_ab[27+1]={ 0,0,0,0,0,0,0,1,1,1,2,3,3,4,5,6,7,8,9,10,11,11,11,11,11,12,12,12 };
 
 
+static const byte D9_smd_x_ab[27+1]={ 0,0,1,2,2,3,4,4,4,5,6,7,8,8,9,10,10,10,10,10,10,10,11,11,11,11,11,11 };
+
 
 static const int D9_smd_rA = (0+0) * (1);
 static const int D9_smd_mwA = (199+0) * (1);
@@ -100,6 +102,7 @@ static const int D9_smd_hF = (22+0) * (1);
 static const int D9_smd_hM = (22+0) * (1);
 static const int D9_smd_hT = (22+0) * (1);
 static const int D9_smd_hN = (22+0) * (1);
+static const int D9_smd_hX = (16+0) * (1);
 
 
 static const long long D9_smd_a_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 4), 5); // 20
@@ -119,8 +122,9 @@ static const long long D9_smd_n_Volume = tc_vmul(1, 28); // 28
 static const long long D9_smd_s_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 5), 10); // 100
 static const long long D9_smd_t_Volume = tc_vmul(1, 13); // 13
 static const long long D9_smd_w_Volume = tc_vmul(1, 1); // 1
+static const long long D9_smd_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 12), 3), 1), 1), 1), 2), 2), 3); // 432
 
-#define D9_smd_USES(X) X(nr) X(nl) X(pk) X(ab) X(ql) X(hm) X(m1) X(m2) X(pm) X(bd)
+#define D9_smd_USES(X) X(nr) X(nl) X(pk) X(ab) X(ql) X(hm) X(m1) X(m2) X(pm) X(bd) X(hw)
 
 struct D9_smd_T {
   cm_cnt2 D9_smd_A[tc_rows(D9_smd_a_Volume, D9_smd_hA) * M_smd_ND];
@@ -144,8 +148,8 @@ struct D9_smd_T {
   u8 D9_smd_W2C[D9_smd_w_Volume * M_smd_ND];
   i32 D9_smd_W3[tc_rows(D9_smd_s_Volume, D9_smd_hS) * M_smd_ND * tc_nin(10)];
   u8 D9_smd_W3C[tc_rows(D9_smd_s_Volume, D9_smd_hS) * M_smd_ND];
-  i32 D9_smd_WF[M_smd_ND * HS_N * TC_FIN];
-  u8 D9_smd_WFC[M_smd_ND * HS_N];
+  i32 D9_smd_WF[tc_rows(D9_smd_x_Volume, D9_smd_hX) * M_smd_ND * TC_FIN];
+  u8 D9_smd_WFC[tc_rows(D9_smd_x_Volume, D9_smd_hX) * M_smd_ND];
   cm_cnt D9_smd_G[D9_smd_g_Volume * M_smd_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -172,8 +176,8 @@ struct D9_smd_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_smd_w_Volume * M_smd_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_smd_s_Volume, D9_smd_hS) * M_smd_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_smd_s_Volume, D9_smd_hS) * M_smd_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_smd_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_smd_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_smd_x_Volume, D9_smd_hX) * M_smd_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_smd_x_Volume, D9_smd_hX) * M_smd_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_smd_g_Volume * M_smd_NG);
   void D9_smd_Init( void ) {}
   void D9_smd_Quit( void ) {}

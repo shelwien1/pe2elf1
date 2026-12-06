@@ -6,13 +6,14 @@
     regenerates both.
 
     `_A`-`_E`, `_H`-`_L` are the ten counters, `_S` and `_F` the two APMs, `_W`, `_W2` and `_W3`
-    the three mixers (selected by indices m, w and s) and `_WF` the one that mixes them (by node
-    and the state of code()'s hint), `_MT` and `_WM` the mantissa plane and its mixer, `_G` the
-    sign counters.  Each is M_scl_ND (or M_scl_MND) rows deep per context: where a decision sits
-    among the family's nodes is context without being a variable.  */
+    the three mixers (selected by indices m, w and s) and `_WF` the one that mixes them (by index
+    x and node since format 234, by node and the state of code()'s hint before), `_MT` and `_WM`
+    the mantissa plane and its mixer, `_G` the sign counters.  Each is M_scl_ND (or M_scl_MND)
+    rows deep per context: where a decision sits among the family's nodes is context without
+    being a variable.  */
 
 void D9_scl_make( const M_scl_v & D, tcx & X ) {
-  int a, b, c, d, e, h, i, j, k, l, s, f, m, w, t, n, g;
+  int a, b, c, d, e, h, i, j, k, l, s, f, m, w, t, n, g, x;
   M_scl_VARS(M_LOCAL)
 
   a = 0;
@@ -97,8 +98,18 @@ void D9_scl_make( const M_scl_v & D, tcx & X ) {
 
   g = 0;
   g = g*4 + D9_scl_g_kd[__min(3,__max(0,(kd)-(1-1)))];
+
+  x = 0;
+  x = x*2 + (((pk)>0+(1-1)));
+  x = x*7 + D9_scl_x_dp[__min(7,__max(0,(dp)-(1-1)))];
+  x = x*2 + (((pn)>5+(1-1)));
+  x = x*4 + D9_scl_x_pl[__min(15,__max(0,(pl)-(1-1)))];
+  x = x*3 + (((ab)>2+(1-1))+((ab)>17+(1-1)));
+  x = x*2 + (((hm)>0+(1-1)));
+  x = x*2 + (((pm)>0+(1-1)));
+  x = x*4 + D9_scl_x_bd[__min(31,__max(0,(bd)-(1-1)))];
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
-  X.n = n;  X.g = g;
+  X.n = n;  X.g = g;  X.x = x;
 }
 
 

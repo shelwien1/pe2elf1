@@ -3050,6 +3050,80 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   300 KB/s both ways, the least `dts_es.dtsc` without its WAV, 311-319 compressing and 309-320
   decompressing (format 232's build 310-322 and 314-318: the host slower than at format 232's
   timing), the DTS:X sample without its WAV 341-347 and 340 (340-341 and 335-337).
+  Since format 234 every gradient the fit's learned scales and weights take their steps by (the
+  blend's weight, the logistic's scales, the variances' weights) is that of -log of the logistic's
+  mass over the value's bin, |r| - 1/2 to |r| + 1/2, not of its density at |r| (nw_dgs(); past
+  NW_DGT, 8, scales from the bin's near end the density's, as before): at the low ABITS a bin is as
+  wide as the scale. The z path's mixture of the fit's logistic into the values it codes (format
+  226's, the fit's weight 1 / (1 + 2^dq) by the price difference dq) has dq plus a learned bias,
+  nw_qb, the channel's by the ABITS' class (0-2, 3-6, 7-10, the rest) and the subband below's
+  surprise's bucket (nw_zbs()'s, 0-8), from 0, each value the z path codes there a step NW_QBE
+  (0.01) against (pf - pz) w (1 - w) / (w pf + (1 - w) pz), pf and pz the two logistics' masses at
+  the value and w the weight before its limits, within -8..8. The ADPCM predictors' entries are
+  ranked by their distances not from the LPC of the subband's last 64 decoded values but from it
+  moved toward the code book's coefficients of the channel's last predictor, the channel before's
+  and the channel two before's at the subband, where there are those, 10, 22 and 10 64ths of the way
+  (PV_BF, PV_B1, PV_B2): the encoders' LPC is of the subframe's own values, which those predictors
+  say more of than the last 64 do. NW_HZ, NW_KC0 and NW_BF are retuned (0.001 to 0.000769, -0.4 to
+  -0.52, 6 to 6.6). The context mixing models take the outside prediction in two more inputs: in
+  smn, abn, scn and vpn (the families without the WAV), where code() has no hint, the mixers' input
+  of the hint's counter is the prediction's stretch times its magnitude, 2^-11, its weights from 0
+  (famcfg.inc's x23q); in those and abd and vqr the final mixer has a fifth input, the stretch, its
+  weight from 0 (f5q; TC_FIN 5). And in every family the final mixer's row is by the node and an
+  index of its own, x, not by the node and the hint's state: each .idx has a line for each variable
+  its family's other indices use, in the classes ftune chose on the families' dumps (smn's by the
+  ABITS, a new variable zp, the path that codes the sample, the budget's state, the subband, whether
+  it predicts, the code, the length of the audio's index, the extension pass and the channel's place
+  in it), smn's hashed to 2^8 rows; a family's rows are made where first selected, as the counters'
+  are, and fetched with the others'. On the 12 pieces without their WAVs (7803426 bytes by format
+  233's build): the gradients the mass's 283 smaller (the z path's learned scales and centre gains
+  by it too, 235; those alone, 22 bigger; those again after the rest below, 52 bigger); the bias 144
+  smaller (by the channel and the ABITS alone, 127; no mixture at ABITS 1, or at 1 and 2, 188 and
+  289 bigger; its weight capped at 0.35 there, 49 smaller); the predictors' blend 734 smaller (13,
+  26 and 13 64ths, 641; 6, 16 and 6, 702); then the tuner, 21 constants tried, those three, 130
+  smaller: the four 7802117 (1309 smaller). On those: in smn's mixers' spare input the stretch times
+  its magnitude 166 smaller (its positive and its negative values alone, 95 and 91; its cube, 81;
+  its magnitude, 136 bigger), in every family's, 187, but the 36 WAV runs 27 bytes bigger than by
+  the four (327839); x23q and f5q in smn, abn, scn and vpn, smn's final mixer by the ABITS and the
+  path and its s and f indices by five classes of the ABITS, 2810 smaller, f5q in abd and vqr too
+  the WAV runs 418 smaller (in every family with three mixers 2822 and 390, with x23q everywhere
+  2820 and 337); x408's retune of smn's patterns on format 233's dumps 1608 smaller still, but
+  compressing `dts_es.dtsc` without its WAV took some 10% longer: not taken. Then x in every family,
+  ftune's lines: smn's, tuned with 2^16 rows, 2487 bytes smaller on its dumps than its default's
+  (the ABITS and the path), hashed to 2^12, 2^10 and 2^8 rows 2334, 1863 and 732, tuned with 2^8
+  2439 (2^16 rows took `dts_es.dtsc` without its WAV 5% longer than 2^8); abd's dumps 6.6% smaller,
+  sdd's 13.7%; on the 12 pieces 4920 smaller, the WAV runs 9151 (2.8%, 327421 to 318270). Without
+  smn's s and f indices' ABITS classes, 610 bigger but `dts_es.dtsc` some 2% faster (taken): 7794997
+  in all (0.108%). Without their WAVs, the corpus's 31 runs 56250250 bytes to 56168449 (0.145%:
+  `96-24.dtsc` 0.315%, `padded.dtsc` 0.239%, Fire 0.162%, `dtswavsample16.wav` 0.135%,
+  `ES_6.1_16bit.dtsc` 0.124%, `master_audio_7.1_24bit.dtsc` 0.121%, `open_bitrate.dtsc` 0.112%,
+  `dtswavsample14.wav` 0.095%, `Master_Audio_5.0_96khz.dtsc` 0.091%, `dts_es.dtsc` 0.090%,
+  `Master_Audio_7.1.dtsc` 0.050%, `3-1.dtsc` 0.048%; the 19 short samples 13 bytes smaller in all,
+  10 of them 1 to 12 smaller, 9 3 to 6 bigger; with every x at its default, before ftune's lines,
+  50358 smaller); with them 327848 to 318268 (2.9%: `padded.dtsc` and `padded.dts` 2727 each,
+  `dtswavsample16.wav` 2497, `ES_6.1_16bit.dtsc`'s 16-bit run 400, `dtswavsample14.wav` 376,
+  `open_bitrate.dtsc`'s 16-bit run 332, Fire 237, `96-24.dtsc` 158; 6 runs 2 to 18 bigger). Without
+  changing the output its time is held to format 233's: the final mixer's rows made where first
+  selected and fetched with the others', the compressor's page faults on the DTS:X sample with its
+  WAV 2755 to 2206 (format 233's 2085), on the 96 kHz X96 sample with its 4287 to 3266 (3076); the
+  long fits' flush by pointers to the samples' rows and nw_ro() in unsigned arithmetic, 312 million
+  instructions fewer compressing `dts_es.dtsc` without its WAV; the Cholesky update's rows below a
+  block two at a time, sharing the block's loads, 93 million. Callgrind: `dts_es.dtsc` without its
+  WAV 13995 to 13757 million instructions compressing (1.7% fewer), 13784 to 13566 decompressing
+  (1.6%); by cachegrind its last level cache misses 39.55 million to 39.83 (0.7% more). By 60 runs
+  paired with format 233's build, compressing `dts_es.dtsc` without its WAV takes 0.03% less time
+  (its 90% interval 1.7% less to 1.0% more), decompressing it 0.1% less (1.1% less to 0.7% more);
+  the DTS:X sample without its WAV 1.5% more compressing (1.7% less to 3.4% more) and 0.7% more
+  decompressing (1.2% less to 1.2% more), FATE's 7-frame XCH sample without its WAV 2.1% more
+  compressing (0.4% less to 3.9% more); Fire without its WAV, by 16, 0.6% more (0.4% less to 1.4%
+  more). By the medians of 15 runs interleaved with it, twice, the check list's samples within some
+  4% of format 233's build's both ways, every one over 300 KB/s both ways but the DTS:X sample
+  without its WAV compressing in the second round, 299 (format 233's build 297): the host slower
+  than at format 233's timing, the more so in the second round. The least `dts_es.dtsc` without its
+  WAV, 305-320 compressing and 302-318 decompressing (format 233's build 307-320 and 306-321), and
+  the DTS:X sample without its WAV, 299-329 and 302-339 (297-331 and 303-335; three times more,
+  300-315 and 302-318, format 233's build 307-318 and 303-317; at format 233's timing its build
+  341-347 and 340).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4331,7 +4405,9 @@ smaller than with format 112's tuned anew (hit's and raw's final mixers at 5/8 o
 rate and without the boost, vqr's and smp's at a quarter of it). Since format 114 mixers 2 and 3
 have rates of their own too (`l2` and `l3`, in 16ths of mixer 1's), tuned with the rest: 57 bytes
 smaller (sid's and scl's mixer 2 all but still, at a rate of 1); since format 115 boosts of their
-own too (`b2`, `b3`): 7 bytes smaller.
+own too (`b2`, `b3`): 7 bytes smaller. Since format 234 the final mixer's row is by the node and an
+index of its own, x, not by the hint's state, and in smn, abn, scn, vpn, abd and vqr the outside
+prediction's stretch is its fifth input (above).
 
 A family's probabilities are 12-bit, the range coder's 18 (15 before format 103): at 1/4096 a
 decision that is all but sure costs 3.5e-4 bits, and most of a stream's are (418 thousand of the
@@ -4642,7 +4718,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (233), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (234), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

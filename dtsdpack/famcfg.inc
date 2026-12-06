@@ -63,6 +63,13 @@ struct FC_NAME {
   // unbound channels' indexes', where the next decision is node + 1 at its length tree's root
   // alone; there those reads were wasted, `f3.dts`'s instructions 3.6% fewer without them)
   static constexpr bool pf = !fc_streq(FC_STR(FC_FAM), "smn");
+  // (since format 234 the outside prediction in two more inputs: x23q, the mixers' of the hint's
+  // counter, where there is no hint, its stretch times its magnitude, 2^-11, its weights from 0
+  // (smn's, abn's, scn's and vpn's, the outside prediction's families without the WAV); f5q, the
+  // final mixer's fifth, its stretch, its weight from 0 (theirs, abd's and vqr's))
+  static constexpr bool x23q = fc_streq(FC_STR(FC_FAM), "smn") || fc_streq(FC_STR(FC_FAM), "abn") ||
+                               fc_streq(FC_STR(FC_FAM), "scn") || fc_streq(FC_STR(FC_FAM), "vpn");
+  static constexpr bool f5q = x23q || fc_streq(FC_STR(FC_FAM), "abd") || fc_streq(FC_STR(FC_FAM), "vqr");
   // (the sample families' rows in QN_SLOT's order; the first decision's node, which select() prefetches)
   static constexpr bool qslot = fc_streq(FC_STR(FC_FAM), "smn") || fc_streq(FC_STR(FC_FAM), "smp") || fc_streq(FC_STR(FC_FAM), "smd");
   static INLINE int slot(int node) { return qslot ? QN_SLOT[node] : node; }
@@ -95,6 +102,8 @@ struct FC_NAME {
   static const int hS;  // mixer 3's and APM 1's index
   static const sz kS;
   static const sz kW;   // mixer 2's rows (its index is direct)
+  static const int hX;  // (since format 234) the final mixer's index, x (hashed past 2^hX rows)
+  static const sz kX;
   static const int hF;  // APM 2's index
   static const sz kF;
   static const int rS1, rS2, qs, qf, bw;  // the APMs' rates and widths, and the last one's share
@@ -153,6 +162,11 @@ set mb3 = clip(mb * clip(FCX(b3), 0, 255) / 16, 0, TC_MB_MAX);
 set hM = FC_HASH(FCX(m_Volume), FCX(hM));
 set hT = FC_HASH(FCX(t_Volume), FCX(hT));
 set hN = FC_HASH(FCX(n_Volume), FCX(hN));
+#if FC_NMIX > 1
+set hX = FC_HASH(FCX(x_Volume), FCX(hX));
+#else
+set hX = 0;
+#endif
 #if FC_NMIX > 1 || FC_NAPM
 set hS = FC_HASH(FCX(s_Volume), FCX(hS));
 #else
@@ -190,8 +204,10 @@ set kS = 0;
 #endif
 #if FC_NMIX > 1
 set kW = (sz)FCX(w_Volume);
+set kX = tc_rows(FCX(x_Volume), FCX(hX));
 #else
 set kW = 0;
+set kX = 0;
 #endif
 #if FC_NAPM
 set kF = tc_rows(FCX(f_Volume), FCX(hF));

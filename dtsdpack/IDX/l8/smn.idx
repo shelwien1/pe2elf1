@@ -29,6 +29,8 @@ Index a
  a_pk: pk, 1!1
  a_nr: nr, 1!001000000000010
  a_nl: nl, 1!101110111011110
+ a_zp: zp, 1!0
+ a_ab: ab, 1!000000000000000000000000000
 
 Index b
  b_bu: bu, 1!0000000
@@ -47,6 +49,7 @@ Index b
  b_pk: pk, 1!0
  b_ab: ab, 1!001110111101100000000111000
  b_ql: ql, 1!000001111011111110000
+ b_zp: zp, 1!0
 
 Index c
  c_bu: bu, 1!0000000
@@ -65,6 +68,8 @@ Index c
  c_pk: pk, 1!1
  c_nr: nr, 1!000000000010010
  c_hm: hm, 1!11
+ c_zp: zp, 1!0
+ c_ab: ab, 1!000000000000000000000000000
 
 Index d
  d_bu: bu, 1!0000000
@@ -83,6 +88,7 @@ Index d
  d_pk: pk, 1!0
  d_ab: ab, 1!010100000011000011110001000
  d_m1: m1, 1!0000011111101000101000
+ d_zp: zp, 1!0
 
 Index e
  e_bu: bu, 1!0000000
@@ -102,6 +108,7 @@ Index e
  e_ab: ab, 1!010001100010000000100110000
  e_m1: m1, 1!1110111111111111101000
  e_m2: m2, 1!1101110111111110000010
+ e_zp: zp, 1!0
 
 Index h
  h_bu: bu, 1!0000000
@@ -120,6 +127,7 @@ Index h
  h_pk: pk, 1!0
  h_ab: ab, 1!001111111111101111100100000
  h_nr: nr, 1!000000001000111
+ h_zp: zp, 1!0
 
 Index i
  i_bu: bu, 1!0000000
@@ -139,6 +147,7 @@ Index i
  i_ab: ab, 1!010000000010010100111000000
  i_hw: hw, 1!001
  i_pm: pm, 1!0
+ i_zp: zp, 1!0
 
 Index j
  j_bu: bu, 1!0000000
@@ -157,6 +166,7 @@ Index j
  j_pk: pk, 1!1
  j_ab: ab, 1!011001011111111110101110000
  j_bd: bd, 1!1111101101111111111111111111111
+ j_zp: zp, 1!0
 
 Index k
  k_bu: bu, 1!0000000
@@ -175,6 +185,8 @@ Index k
  k_pk: pk, 1!0
  k_nr: nr, 1!000000100000111
  k_pm: pm, 1!0
+ k_zp: zp, 1!0
+ k_ab: ab, 1!000000000000000000000000000
 
 Index l
  l_bu: bu, 1!0000000
@@ -193,6 +205,7 @@ Index l
  l_pk: pk, 1!0
  l_nl: nl, 1!000000000111111
  l_ab: ab, 1!000000001111111111100110000
+ l_zp: zp, 1!0
 
 Index s
  s_bu: bu, 1!0000000
@@ -211,6 +224,8 @@ Index s
  s_pk: pk, 1!1
  s_nr: nr, 1!000000010000100
  s_nl: nl, 1!010001000100000
+ s_ab: ab, 1!000000000000000000000000000
+ s_zp: zp, 1!0
 
 Index f
  f_bu: bu, 1!0100101
@@ -229,6 +244,8 @@ Index f
  f_pk: pk, 1!0
  f_nl: nl, 1!000000000000000
  f_nr: nr, 1!000000100000010
+ f_ab: ab, 1!000000000000000000000000000
+ f_zp: zp, 1!0
 
 Index m
  m_bu: bu, 1!0000000
@@ -246,6 +263,8 @@ Index m
  m_cs: cs, 1!00
  m_pk: pk, 1!0
  m_nr: nr, 1!000001000000000
+ m_zp: zp, 1!0
+ m_ab: ab, 1!000000000000000000000000000
 
 Index w
  w_bu: bu, 1!0000000
@@ -262,6 +281,8 @@ Index w
  w_rs: rs, 1!00
  w_cs: cs, 1!10
  w_nl: nl, 1!000010010000100
+ w_zp: zp, 1!0
+ w_ab: ab, 1!000000000000000000000000000
 
 Index t
  t_bu: bu, 1!0000000
@@ -278,6 +299,7 @@ Index t
  t_rs: rs, 1!00
  t_cs: cs, 1!00
  t_ab: ab, 1!000000111111000000000000000
+ t_zp: zp, 1!0
 
 Index n
 #  Frozen: the mantissa mixer it is for mixes only by a hint, and nothing gives this family one.
@@ -304,6 +326,35 @@ Index g
  g_s1: s1, 1!00
  g_ab: ab, 1!000000000000000000000000000
  g_pk: pk, 1!0
+
+Index x
+#  (since format 234) the final mixer's, by the node too: a line for each variable the indices above use
+ x_bu: bu, 1!1100000
+ x_jp: jp, 1!0000000
+ x_wn: wn, 1!00000000
+ x_tr: tr, 1!00
+ x_vi: vi, 1!0000000
+ x_qd: qd, 1!00
+ x_xp: xp, 1!1
+ x_cv: cv, 1!0000001
+ x_bk: bk, 1!0000
+ x_bp: bp, 1!0000000
+ x_bq: bq, 1!0000000
+ x_rs: rs, 1!00
+ x_cs: cs, 1!00
+ x_pk: pk, 1!0
+ x_nr: nr, 1!000000000000000
+ x_nl: nl, 1!000000000000000
+ x_zp: zp, 1!1
+ x_ab: ab, 1!110111111111111111111111111
+ x_ql: ql, 1!011100010000010000000
+ x_hm: hm, 1!00
+ x_m1: m1, 1!0000000000000000000000
+ x_m2: m2, 1!0000000000000000000000
+ x_hw: hw, 1!010
+ x_pm: pm, 1!1
+ x_bd: bd, 1!0010000100000000000001000001100
+ x_s1: s1, 1!00
 
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
 Number rA, 1, 0!11111010
@@ -375,3 +426,6 @@ Number mwG, 1, 0!00000000
 ! Number hM, 1, 0!10110
 ! Number hT, 1, 0!10110
 ! Number hN, 1, 0!10110
+#  (since format 234) the final mixer's, x, hashed past 2^hX rows: 2^8 (its contexts some 10,000 a
+#  stream: at 2^16 `dts_es.dtsc` without its WAV took 5% longer)
+! Number hX, 1, 0!01000

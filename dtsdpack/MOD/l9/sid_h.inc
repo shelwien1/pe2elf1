@@ -27,6 +27,8 @@ static const byte D9_sid_n_fld[8+1]={ 0,1,2,3,4,5,6,7,8 };
 
 
 
+static const byte D9_sid_x_ab[27+1]={ 0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,3,3,3 };
+
 
 static const int D9_sid_rA = (0+0) * (1);
 static const int D9_sid_mwA = (88+0) * (1);
@@ -88,6 +90,7 @@ static const int D9_sid_hF = (22+0) * (1);
 static const int D9_sid_hM = (22+0) * (1);
 static const int D9_sid_hT = (22+0) * (1);
 static const int D9_sid_hN = (22+0) * (1);
+static const int D9_sid_hX = (16+0) * (1);
 
 
 static const long long D9_sid_a_Volume = tc_vmul(tc_vmul(1, 2), (1<<2)); // 8
@@ -107,6 +110,7 @@ static const long long D9_sid_n_Volume = tc_vmul(1, 9); // 9
 static const long long D9_sid_s_Volume = tc_vmul(tc_vmul(1, 2), (1<<1)); // 4
 static const long long D9_sid_t_Volume = tc_vmul(1, 1); // 1
 static const long long D9_sid_w_Volume = tc_vmul(1, 2); // 2
+static const long long D9_sid_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<1)), 3), 1), 1), 4), 1), 1), 1); // 48
 
 #define D9_sid_USES(X) X(fld) X(lv) X(pq) X(bd) X(ac) X(cc) X(ab) X(tr) X(ec) X(st)
 
@@ -132,8 +136,8 @@ struct D9_sid_T {
   u8 D9_sid_W2C[D9_sid_w_Volume * M_sid_ND];
   i32 D9_sid_W3[tc_rows(D9_sid_s_Volume, D9_sid_hS) * M_sid_ND * tc_nin(10)];
   u8 D9_sid_W3C[tc_rows(D9_sid_s_Volume, D9_sid_hS) * M_sid_ND];
-  i32 D9_sid_WF[M_sid_ND * HS_N * TC_FIN];
-  u8 D9_sid_WFC[M_sid_ND * HS_N];
+  i32 D9_sid_WF[tc_rows(D9_sid_x_Volume, D9_sid_hX) * M_sid_ND * TC_FIN];
+  u8 D9_sid_WFC[tc_rows(D9_sid_x_Volume, D9_sid_hX) * M_sid_ND];
   cm_cnt D9_sid_G[D9_sid_g_Volume * M_sid_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -160,8 +164,8 @@ struct D9_sid_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_sid_w_Volume * M_sid_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_sid_s_Volume, D9_sid_hS) * M_sid_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_sid_s_Volume, D9_sid_hS) * M_sid_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_sid_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_sid_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_sid_x_Volume, D9_sid_hX) * M_sid_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_sid_x_Volume, D9_sid_hX) * M_sid_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_sid_g_Volume * M_sid_NG);
   void D9_sid_Init( void ) {}
   void D9_sid_Quit( void ) {}

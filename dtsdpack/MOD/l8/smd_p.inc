@@ -6,13 +6,14 @@
     regenerates both.
 
     `_A`-`_E`, `_H`-`_L` are the ten counters, `_S` and `_F` the two APMs, `_W`, `_W2` and `_W3`
-    the three mixers (selected by indices m, w and s) and `_WF` the one that mixes them (by node
-    and the state of code()'s hint), `_MT` and `_WM` the mantissa plane and its mixer, `_G` the
-    sign counters.  Each is M_smd_ND (or M_smd_MND) rows deep per context: where a decision sits
-    among the family's nodes is context without being a variable.  */
+    the three mixers (selected by indices m, w and s) and `_WF` the one that mixes them (by index
+    x and node since format 234, by node and the state of code()'s hint before), `_MT` and `_WM`
+    the mantissa plane and its mixer, `_G` the sign counters.  Each is M_smd_ND (or M_smd_MND)
+    rows deep per context: where a decision sits among the family's nodes is context without
+    being a variable.  */
 
 void D8_smd_make( const M_smd_v & D, tcx & X ) {
-  int a, b, c, d, e, h, i, j, k, l, s, f, m, w, t, n, g;
+  int a, b, c, d, e, h, i, j, k, l, s, f, m, w, t, n, g, x;
   M_smd_VARS(M_LOCAL)
 
   a = 0;
@@ -83,8 +84,10 @@ void D8_smd_make( const M_smd_v & D, tcx & X ) {
   n = n*28 + D8_smd_n_ab[__min(27,__max(0,(ab)-(1-1)))];
 
   g = 0;
+
+  x = 0;
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
-  X.n = n;  X.g = g;
+  X.n = n;  X.g = g;  X.x = x;
 }
 
 

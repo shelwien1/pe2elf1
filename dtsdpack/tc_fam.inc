@@ -43,7 +43,7 @@ template <int f_DEC, class C> struct tc_fam {
   static constexpr int ENC = (f_DEC == 0);
   static const int NC = C::NC, NIN = C::NIN, ND = C::ND, MND = C::MND;
   static_assert(NC % 2 == 0 && NC >= 2 && NC <= TC_NC_MAX, "tc_fam: an even count of counters, up to 10");
-  static_assert(C::NMIX == 1 || C::NMIX == TC_FIN - 1, "tc_fam: one mixer, or three and the final one");
+  static_assert(C::NMIX == 1 || C::NMIX == TC_FIN - 2, "tc_fam: one mixer, or three and the final one");
   static_assert(C::NAPM == 0 || C::NAPM == 2, "tc_fam: no APM, or two");
   typedef typename C::Cnt Cnt;  // cm_cnt2, or cm_cnt2s
   Coder<f_DEC> *rc;  // the coder of the run it belongs to
@@ -78,7 +78,8 @@ template <int f_DEC, class C> struct tc_fam {
   u32 *rmap[NC];
   u32 rnext[NC];
   sz rmap_n;
-  u32 bm, bw2, bt, bn, bg;
+  u32 *xmap, xnext;  // (since format 234 the final mixer's rows so too, by the x index)
+  u32 bm, bw2, bx, bt, bn, bg;
   //  (the s and f contexts' nodes' rows: APM 1, mixer 3 and its counts by
   //  slS, APM 2 by slF; ps and pf the selected contexts' blocks)
   tc_slots slS, slF;
@@ -183,6 +184,7 @@ template <int f_DEC, class C> struct tc_fam {
     for(int k = 0; k < NC; k++)
       rmap[k] = nullptr, rnext[k] = 0;
     rmap_n = 0;
+    xmap = nullptr, xnext = 0;
     cn_v = false;
 #ifdef DTSD_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
@@ -198,6 +200,9 @@ template <int f_DEC, class C> struct tc_fam {
     for(int k = 0; k < NC; k++)
       rmap[k] = nullptr, rnext[k] = 0;
     rmap_n = 0;
+    if(xmap)
+      tc_unmap(xmap, (sz)C::kX * sizeof(u32));
+    xmap = nullptr, xnext = 0;
 #ifdef DTSD_DUMP
     dump_.Quit();
 #endif
@@ -254,8 +259,11 @@ template <int f_DEC, class C> struct tc_fam {
       for(int k = 0; k < NC; k++)
         mx.set_w0(2 * k, C::wp), mx.set_w0(2 * k + 1, C::wq);
       mx.set_w0(2 * NC, C::wa), mx.set_w0(2 * NC + 1, C::wo);
+      if(C::x23q)
+        mx.set_w0(2 * NC + 3, 0);
       if(C::NMIX > 1) {
         tc_ifits("mixer 2", C::kW, (sz)ND * NIN);
+        tc_ifits("final mixer", C::kX, (sz)ND * TC_FIN);
         tc_ifits("mixer 3", C::kS, (sz)ND * NIN);
         mx2.init(b.W2, b.W2C);
         mx3.init(b.W3, b.W3C);
@@ -265,10 +273,14 @@ template <int f_DEC, class C> struct tc_fam {
         }
         mx2.set_w0(2 * NC, C::wa), mx2.set_w0(2 * NC + 1, C::wo);
         mx3.set_w0(2 * NC, C::wa), mx3.set_w0(2 * NC + 1, C::wo);
+        if(C::x23q)
+          mx2.set_w0(2 * NC + 3, 0), mx3.set_w0(2 * NC + 3, 0);
         mxf.init(b.WF, b.WFC);
-        for(int i = 0; i < TC_FIN - 1; i++)
+        xmap = (u32 *)tc_map((sz)C::kX * sizeof(u32), "a model table's index");
+        xnext = 0;
+        for(int i = 0; i < 3; i++)
           mxf.set_w0(i, C::wf);
-        mxf.set_w0(TC_FIN - 1, 0);
+        mxf.set_w0(3, 0), mxf.set_w0(4, 0);
       }
       if(C::NAPM) {
         tc_ifits("APM 1", C::kS, (sz)ND * C::qs);
@@ -322,8 +334,16 @@ template <int f_DEC, class C> struct tc_fam {
     if(C::NAPM)
       pf = slF.block(C::hF ? tc_hrow((u32)x.f, C::hF) : (u32)x.f, ND);
     bm = (C::hM ? tc_hrow((u32)x.m, C::hM) : (u32)x.m) * ND;
-    if(C::NMIX > 1)
+    if(C::NMIX > 1) {
       bw2 = (u32)x.w * ND;
+      u32 &e = xmap[C::hX ? tc_hrow((u32)x.x, C::hX) : (u32)x.x];
+      if(UNLIKELY(tc_touch))
+        CM_TOUCH(&e);
+      const u32 z = e == 0;
+      xnext += z;
+      e |= xnext & (0u - z);
+      bx = (e - 1) * ND;
+    }
     bz = C::hT ? tc_hrow((u32)x.t, C::hT) : (u32)x.t;
     bt = bz * MND;
     bn = (C::hN ? tc_hrow((u32)x.n, C::hN) : (u32)x.n) * MND;
@@ -427,12 +447,16 @@ template <int f_DEC, class C> struct tc_fam {
         TC_FETCH(w3);
         TC_FETCH(w3 + NIN - 1);
       }
+      const i32 *wf = mxf.w + (sz)(bx + (u32)C::slot(node)) * TC_FIN;  // (since format 234 the final mixer's too)
+      TC_FETCH(wf);
+      TC_FETCH(wf + TC_FIN - 1);
     }
     TC_FETCH(mx.c + bm + node);
     if(C::NMIX > 1) {
       TC_FETCH(mx2.c + bw2 + node);
       if(rs)
         TC_FETCH(mx3.c + rs - 1);
+      TC_FETCH(mxf.c + bx + (u32)C::slot(node));
     }
 #undef TC_FETCH
   }
@@ -464,8 +488,9 @@ template <int f_DEC, class C> struct tc_fam {
     //  The mixers' inputs: the counters' two probabilities each (in the
     //  order of the arrays), the APM's refinement of A's (A's own without
     //  APMs), the outside prediction, the bias and the hint's counter
-    //  (stretched), then zeros to a multiple of 8; the mixers' are the same,
-    //  packed once
+    //  (stretched; since format 234 for C::x23q, where there is no hint, the
+    //  outside prediction's stretch times its magnitude, 2^-11), then zeros
+    //  to a multiple of 8; the mixers' are the same, packed once
     int pa = cnt_inputs(r);
     const u32 rs = C::NMIX > 1 || C::NAPM ? row_s(node) : 0;
     int p1 = C::NAPM ? ap.pp(pa, rs) : pa;
@@ -474,10 +499,10 @@ template <int f_DEC, class C> struct tc_fam {
     int pp = prpa ? prpa[node] : prp;
     const rp<cm_cnt2> zc = hs ? &Z[((sz)bz * ND + (u32)node) * HS_N + (u32)hs] : nullptr;
     const int x20 = C::NAPM ? cm_stretch(p1) : tc_x20(r.cp[0], p1), x21 = pp >= 0 ? cm_stretch(pp) : 0,
-              x23 = zc ? cm_stretch(zc->P()) : 0;
+              x23 = zc ? cm_stretch(zc->P()) : C::x23q ? (x21 * (x21 < 0 ? -x21 : x21)) >> 11 : 0;
     cm_x16<NIN> xp;
     mix_inputs(r, x20, x21, x23, xp);
-    b = mix_code(node, b, xp, rs, kind);
+    b = mix_code(node, b, xp, rs, kind, x21);
     cnt_update(r, b);
     if(zc)
       zc->upd(b, C::rT, C::mwT);
@@ -557,7 +582,7 @@ template <int f_DEC, class C> struct tc_fam {
     }
   }
   //  the mixing, the bit coded with it, and the mixers and APMs trained
-  INLINE int mix_code(int node, int b, const cm_x16<NIN> &xp, u32 rs, int kind) {
+  INLINE int mix_code(int node, int b, const cm_x16<NIN> &xp, u32 rs, int kind, int x21) {
     (void)xp;
 #ifdef DTSD_AVX2
     const cm_x16<NIN> *xq = &xp;
@@ -570,7 +595,8 @@ template <int f_DEC, class C> struct tc_fam {
       mxf.set(1, cm_stretch(mx2.mix(bw2 + (u32)node, mx.x, xq)));
       mxf.set(2, cm_stretch(mx3.mix(rs, mx.x, xq)));
       mxf.set(3, TC_BIAS);
-      pm = mxf.mix((u32)node * HS_N + (u32)hs);  // by node and hint state
+      mxf.set(4, C::f5q ? x21 : 0);
+      pm = mxf.mix(bx + (u32)C::slot(node));  // by node and index x (before format 234 by node and the hint's state)
     } else {
       pm = mx.mix(bm + (u32)node, mx.x, xq);
     }

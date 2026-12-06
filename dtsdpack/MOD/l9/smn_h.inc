@@ -45,6 +45,10 @@ static const byte D9_smn_t_ab[27+1]={ 0,0,0,0,0,0,0,1,2,3,4,5,6,6,6,6,6,6,6,6,6,
 static const byte D9_smn_w_bk[4+1]={ 0,1,2,3,4 };
 static const byte D9_smn_w_nl[15+1]={ 0,0,0,0,0,1,1,1,2,2,2,2,2,3,3,3 };
 
+static const byte D9_smn_x_ab[27+1]={ 0,1,2,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26 };
+static const byte D9_smn_x_ql[21+1]={ 0,0,1,2,3,3,3,3,4,4,4,4,4,4,5,5,5,5,5,5,5,5 };
+static const byte D9_smn_x_bd[31+1]={ 0,0,0,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3,3,3,4,5,5,5 };
+
 
 static const int D9_smn_rA = (250+0) * (1);
 static const int D9_smn_mwA = (242+0) * (1);
@@ -106,27 +110,29 @@ static const int D9_smn_hF = (22+0) * (1);
 static const int D9_smn_hM = (22+0) * (1);
 static const int D9_smn_hT = (22+0) * (1);
 static const int D9_smn_hN = (22+0) * (1);
+static const int D9_smn_hX = (8+0) * (1);
 
 
-static const long long D9_smn_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 1), 1), 2), 1), 1), 1), 1), 1), 1), 1), 2), 2), 3), 12); // 576
-static const long long D9_smn_b_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 3), 1), 1), 13), 12); // 468
-static const long long D9_smn_c_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 1), 1), 1), 1), 1), 1), 1), 1), 3), 1), 1), 2), 3), 3); // 108
-static const long long D9_smn_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 5), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 10), 10); // 500
-static const long long D9_smn_e_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 2), 1), 1), 1), 1), 1), 1), 1), 8), 18), 15); // 4320
-static const long long D9_smn_f_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 4), 1), 3), 1), 1), 1), 1), 3), 5), 1), 1), 1), 1), 1), 1), 3); // 540
+static const long long D9_smn_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 1), 1), 2), 1), 1), 1), 1), 1), 1), 1), 2), 2), 3), 12), 1), 1); // 576
+static const long long D9_smn_b_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 3), 1), 1), 13), 12), 1); // 468
+static const long long D9_smn_c_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 1), 1), 1), 1), 1), 1), 1), 1), 3), 1), 1), 2), 3), 3), 1), 1); // 108
+static const long long D9_smn_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 5), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 10), 10), 1); // 500
+static const long long D9_smn_e_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 2), 1), 1), 1), 1), 1), 1), 1), 8), 18), 15), 1); // 4320
+static const long long D9_smn_f_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 4), 1), 3), 1), 1), 1), 1), 3), 5), 1), 1), 1), 1), 1), 1), 3), 1), 1); // 540
 static const long long D9_smn_g_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1); // 1
-static const long long D9_smn_h_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 1), 2), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 18), 5); // 360
-static const long long D9_smn_i_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 5), 1), 1), 1), 1), 1), 1), 1), 2), 1), 1), 1), 2), 8), 2), 1); // 320
-static const long long D9_smn_j_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 1), 1), 1), 2), 1), 1), 1), 2), 18), 30); // 2160
-static const long long D9_smn_k_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 7), 2), 1), 1), 1), 1), 1), 1), 1), 1), 1), 2), 1), 5), 1); // 140
-static const long long D9_smn_l_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 3), 1), 2), 1), 1), 1), 1), 1), 1), 1), 1), 1), 7), 14); // 588
-static const long long D9_smn_m_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 6), 1), 1), 1), 1), 1), 1), 2), 7), 1), 1), 1), 1), 2); // 168
+static const long long D9_smn_h_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 1), 2), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 18), 5), 1); // 360
+static const long long D9_smn_i_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 5), 1), 1), 1), 1), 1), 1), 1), 2), 1), 1), 1), 2), 8), 2), 1), 1); // 320
+static const long long D9_smn_j_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 1), 1), 1), 2), 1), 1), 1), 2), 18), 30), 1); // 2160
+static const long long D9_smn_k_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 7), 2), 1), 1), 1), 1), 1), 1), 1), 1), 1), 2), 1), 5), 1), 1), 1); // 140
+static const long long D9_smn_l_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 3), 1), 2), 1), 1), 1), 1), 1), 1), 1), 1), 1), 7), 14), 1); // 588
+static const long long D9_smn_m_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 6), 1), 1), 1), 1), 1), 1), 2), 7), 1), 1), 1), 1), 2), 1), 1); // 168
 static const long long D9_smn_n_Volume = tc_vmul(1, 28); // 28
-static const long long D9_smn_s_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 2), 1), 1), 1), 1), 4), 1), 2), 1), 2), 2), 2), 3), 4); // 1536
-static const long long D9_smn_t_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 7); // 7
-static const long long D9_smn_w_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 3), 1), 1), 1), 1), 5), 2), 1), 1), 2), 4); // 240
+static const long long D9_smn_s_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 2), 1), 1), 1), 1), 4), 1), 2), 1), 2), 2), 2), 3), 4), 1), 1); // 1536
+static const long long D9_smn_t_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 7), 1); // 7
+static const long long D9_smn_w_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 3), 1), 1), 1), 1), 5), 2), 1), 1), 2), 4), 1), 1); // 240
+static const long long D9_smn_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 1), 1), 1), 1), 1), 2), 2), 1), 1), 1), 1), 1), 1), 1), 1), 2), 27), 6), 1), 1), 1), 2), 2), 6), 1); // 93312
 
-#define D9_smn_USES(X) X(jp) X(vi) X(cs) X(pk) X(nr) X(nl) X(rs) X(ab) X(ql) X(bq) X(hm) X(m1) X(xp) X(m2) X(tr) X(bp) X(hw) X(bd) X(wn) X(cv) X(bu) X(bk)
+#define D9_smn_USES(X) X(jp) X(vi) X(cs) X(pk) X(nr) X(nl) X(rs) X(ab) X(ql) X(bq) X(hm) X(m1) X(xp) X(m2) X(tr) X(bp) X(hw) X(bd) X(wn) X(cv) X(bu) X(bk) X(zp) X(pm)
 
 struct D9_smn_T {
   cm_cnt2 D9_smn_A[tc_rows(D9_smn_a_Volume, D9_smn_hA) * M_smn_ND];
@@ -150,8 +156,8 @@ struct D9_smn_T {
   u8 D9_smn_W2C[D9_smn_w_Volume * M_smn_ND];
   i32 D9_smn_W3[tc_rows(D9_smn_s_Volume, D9_smn_hS) * M_smn_ND * tc_nin(10)];
   u8 D9_smn_W3C[tc_rows(D9_smn_s_Volume, D9_smn_hS) * M_smn_ND];
-  i32 D9_smn_WF[M_smn_ND * HS_N * TC_FIN];
-  u8 D9_smn_WFC[M_smn_ND * HS_N];
+  i32 D9_smn_WF[tc_rows(D9_smn_x_Volume, D9_smn_hX) * M_smn_ND * TC_FIN];
+  u8 D9_smn_WFC[tc_rows(D9_smn_x_Volume, D9_smn_hX) * M_smn_ND];
   cm_cnt D9_smn_G[D9_smn_g_Volume * M_smn_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -178,8 +184,8 @@ struct D9_smn_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_smn_w_Volume * M_smn_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_smn_s_Volume, D9_smn_hS) * M_smn_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_smn_s_Volume, D9_smn_hS) * M_smn_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_smn_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_smn_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_smn_x_Volume, D9_smn_hX) * M_smn_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_smn_x_Volume, D9_smn_hX) * M_smn_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_smn_g_Volume * M_smn_NG);
   void D9_smn_Init( void ) {}
   void D9_smn_Quit( void ) {}

@@ -43,6 +43,7 @@ static const byte D9_abn_t_bd[31+1]={ 0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,
 
 
 
+
 static const int D9_abn_rA = (224+0) * (1);
 static const int D9_abn_mwA = (4+0) * (1);
 static const int D9_abn_rB = (250+0) * (1);
@@ -103,6 +104,7 @@ static const int D9_abn_hF = (22+0) * (1);
 static const int D9_abn_hM = (22+0) * (1);
 static const int D9_abn_hT = (22+0) * (1);
 static const int D9_abn_hN = (22+0) * (1);
+static const int D9_abn_hX = (16+0) * (1);
 
 
 static const long long D9_abn_a_Volume = tc_vmul(tc_vmul(1, 14), (1<<7)); // 1792
@@ -122,8 +124,9 @@ static const long long D9_abn_n_Volume = tc_vmul(1, 28); // 28
 static const long long D9_abn_s_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 11), 2), 7), 9), 7), 5), 2), 3); // 291060
 static const long long D9_abn_t_Volume = tc_vmul(1, 4); // 4
 static const long long D9_abn_w_Volume = tc_vmul(1, 2); // 2
+static const long long D9_abn_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 3), 1), 2), 2), 1), 1), 1), 1), 1), 2), 2), 1), 1), 2), 1); // 576
 
-#define D9_abn_USES(X) X(bd) X(es) X(la) X(lb) X(sn) X(sd) X(de) X(sc) X(sm) X(bg) X(ag) X(sx) X(nb) X(nn) X(cc) X(st)
+#define D9_abn_USES(X) X(bd) X(es) X(la) X(lb) X(sn) X(sd) X(de) X(sc) X(sm) X(bg) X(ag) X(sx) X(nb) X(nn) X(cc) X(st) X(pm)
 
 struct D9_abn_T {
   cm_cnt2 D9_abn_A[tc_rows(D9_abn_a_Volume, D9_abn_hA) * M_abn_ND];
@@ -147,8 +150,8 @@ struct D9_abn_T {
   u8 D9_abn_W2C[D9_abn_w_Volume * M_abn_ND];
   i32 D9_abn_W3[tc_rows(D9_abn_s_Volume, D9_abn_hS) * M_abn_ND * tc_nin(10)];
   u8 D9_abn_W3C[tc_rows(D9_abn_s_Volume, D9_abn_hS) * M_abn_ND];
-  i32 D9_abn_WF[M_abn_ND * HS_N * TC_FIN];
-  u8 D9_abn_WFC[M_abn_ND * HS_N];
+  i32 D9_abn_WF[tc_rows(D9_abn_x_Volume, D9_abn_hX) * M_abn_ND * TC_FIN];
+  u8 D9_abn_WFC[tc_rows(D9_abn_x_Volume, D9_abn_hX) * M_abn_ND];
   cm_cnt D9_abn_G[D9_abn_g_Volume * M_abn_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -175,8 +178,8 @@ struct D9_abn_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_abn_w_Volume * M_abn_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_abn_s_Volume, D9_abn_hS) * M_abn_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_abn_s_Volume, D9_abn_hS) * M_abn_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_abn_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_abn_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_abn_x_Volume, D9_abn_hX) * M_abn_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_abn_x_Volume, D9_abn_hX) * M_abn_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_abn_g_Volume * M_abn_NG);
   void D9_abn_Init( void ) {}
   void D9_abn_Quit( void ) {}

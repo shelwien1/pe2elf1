@@ -39,6 +39,7 @@ static const byte D8_vpd_t_kd[3+1]={ 0,1,2,3 };
 static const byte D8_vpd_w_ml[15+1]={ 0,0,0,0,0,1,2,2,3,3,4,5,5,6,6,6 };
 
 
+
 static const int D8_vpd_rA = (243+0) * (1);
 static const int D8_vpd_mwA = (45+0) * (1);
 static const int D8_vpd_rB = (234+0) * (1);
@@ -99,6 +100,7 @@ static const int D8_vpd_hF = (22+0) * (1);
 static const int D8_vpd_hM = (22+0) * (1);
 static const int D8_vpd_hT = (22+0) * (1);
 static const int D8_vpd_hN = (22+0) * (1);
+static const int D8_vpd_hX = (16+0) * (1);
 
 
 static const long long D8_vpd_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 4), 4), 10), 4); // 640
@@ -118,6 +120,7 @@ static const long long D8_vpd_n_Volume = tc_vmul(1, 4); // 4
 static const long long D8_vpd_s_Volume = tc_vmul(tc_vmul(1, 4), 4); // 16
 static const long long D8_vpd_t_Volume = tc_vmul(1, 4); // 4
 static const long long D8_vpd_w_Volume = tc_vmul(tc_vmul(1, 2), 7); // 14
+static const long long D8_vpd_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1); // 1
 
 #define D8_vpd_USES(X) X(mg) X(nc) X(ml) X(gr) X(kd) X(gn) X(bd) X(lh) X(cc) X(mq)
 
@@ -143,8 +146,8 @@ struct D8_vpd_T {
   u8 D8_vpd_W2C[D8_vpd_w_Volume * M_vpd_ND];
   i32 D8_vpd_W3[tc_rows(D8_vpd_s_Volume, D8_vpd_hS) * M_vpd_ND * tc_nin(10)];
   u8 D8_vpd_W3C[tc_rows(D8_vpd_s_Volume, D8_vpd_hS) * M_vpd_ND];
-  i32 D8_vpd_WF[M_vpd_ND * HS_N * TC_FIN];
-  u8 D8_vpd_WFC[M_vpd_ND * HS_N];
+  i32 D8_vpd_WF[tc_rows(D8_vpd_x_Volume, D8_vpd_hX) * M_vpd_ND * TC_FIN];
+  u8 D8_vpd_WFC[tc_rows(D8_vpd_x_Volume, D8_vpd_hX) * M_vpd_ND];
   cm_cnt D8_vpd_G[D8_vpd_g_Volume * M_vpd_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -171,8 +174,8 @@ struct D8_vpd_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D8_vpd_w_Volume * M_vpd_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D8_vpd_s_Volume, D8_vpd_hS) * M_vpd_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D8_vpd_s_Volume, D8_vpd_hS) * M_vpd_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_vpd_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_vpd_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D8_vpd_x_Volume, D8_vpd_hX) * M_vpd_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D8_vpd_x_Volume, D8_vpd_hX) * M_vpd_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D8_vpd_g_Volume * M_vpd_NG);
   void D8_vpd_Init( void ) {}
   void D8_vpd_Quit( void ) {}

@@ -32,6 +32,10 @@ static const byte D9_smp_s_nl[15+1]={ 0,0,0,0,0,0,0,0,0,1,1,1,2,2,3,3 };
 static const byte D9_smp_t_ab[27+1]={ 0,0,0,0,0,0,0,0,1,1,1,2,2,2,3,3,3,4,4,4,5,6,7,8,8,8,8,8 };
 
 
+static const byte D9_smp_x_ql[21+1]={ 0,1,1,1,1,1,1,1,1,1,1,1,2,2,3,3,3,3,3,3,3,3 };
+static const byte D9_smp_x_m1[22+1]={ 0,0,1,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4 };
+static const byte D9_smp_x_m2[22+1]={ 0,1,2,3,4,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5 };
+
 
 static const int D9_smp_rA = (0+0) * (1);
 static const int D9_smp_mwA = (199+0) * (1);
@@ -93,6 +97,7 @@ static const int D9_smp_hF = (22+0) * (1);
 static const int D9_smp_hM = (22+0) * (1);
 static const int D9_smp_hT = (22+0) * (1);
 static const int D9_smp_hN = (22+0) * (1);
+static const int D9_smp_hX = (16+0) * (1);
 
 
 static const long long D9_smp_a_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 3), 3); // 9
@@ -112,6 +117,7 @@ static const long long D9_smp_n_Volume = tc_vmul(1, 28); // 28
 static const long long D9_smp_s_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 4); // 8
 static const long long D9_smp_t_Volume = tc_vmul(1, 9); // 9
 static const long long D9_smp_w_Volume = tc_vmul(1, 3); // 3
+static const long long D9_smp_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 1), 4), 1), 5), 6), 1), 2), 1); // 240
 
 #define D9_smp_USES(X) X(nr) X(nl) X(pk) X(ab) X(ql) X(hm) X(m1) X(m2) X(hw) X(bd) X(pm)
 
@@ -137,8 +143,8 @@ struct D9_smp_T {
   u8 D9_smp_W2C[D9_smp_w_Volume * M_smp_ND];
   i32 D9_smp_W3[tc_rows(D9_smp_s_Volume, D9_smp_hS) * M_smp_ND * tc_nin(10)];
   u8 D9_smp_W3C[tc_rows(D9_smp_s_Volume, D9_smp_hS) * M_smp_ND];
-  i32 D9_smp_WF[M_smp_ND * HS_N * TC_FIN];
-  u8 D9_smp_WFC[M_smp_ND * HS_N];
+  i32 D9_smp_WF[tc_rows(D9_smp_x_Volume, D9_smp_hX) * M_smp_ND * TC_FIN];
+  u8 D9_smp_WFC[tc_rows(D9_smp_x_Volume, D9_smp_hX) * M_smp_ND];
   cm_cnt D9_smp_G[D9_smp_g_Volume * M_smp_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -165,8 +171,8 @@ struct D9_smp_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_smp_w_Volume * M_smp_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_smp_s_Volume, D9_smp_hS) * M_smp_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_smp_s_Volume, D9_smp_hS) * M_smp_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_smp_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_smp_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_smp_x_Volume, D9_smp_hX) * M_smp_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_smp_x_Volume, D9_smp_hX) * M_smp_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_smp_g_Volume * M_smp_NG);
   void D9_smp_Init( void ) {}
   void D9_smp_Quit( void ) {}

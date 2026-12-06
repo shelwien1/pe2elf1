@@ -32,9 +32,10 @@ enum { HS_NONE, HS_AT0, HS_AT1, HS_ABOVE, HS_BELOW, HS_N };
 constexpr int TC_BIAS = 256;
 //  the final probability: the mixing's share of it against APM 2's, in TC_BW_ONE-ths (bw)
 constexpr int TC_BW_BITS = 4, TC_BW_ONE = 1 << TC_BW_BITS;
-//  the final mixer's inputs (the three mixers', the bias), the mantissa mixer's (counter T's, the
-//  hint's counter's, the bias)
-constexpr int TC_FIN = 4, TC_MIN = 3;
+//  the final mixer's inputs (the three mixers', the bias and, since format 234, the outside
+//  prediction where the family's f5q says, else 0), the mantissa mixer's (counter T's, the hint's
+//  counter's, the bias)
+constexpr int TC_FIN = 5, TC_MIN = 3;
 //  the mixers' inputs besides the counters' (A's APM refinement, the outside prediction, the bias,
 //  the hint's counter), all of them padded to TC_LANES (AVX2's 32-bit lanes)
 constexpr int TC_XIN = 4, TC_LANES = 8;
@@ -67,7 +68,7 @@ static void tc_ifits(const char *what, sz vol, sz mult) {
 //  (c: the counters', A-E, H-L in turn)
 struct tcx {
   int c[TC_NC_MAX];
-  int s, f, m, w, t, n, g;
+  int s, f, m, w, t, n, g, x;  // (x since format 234: the final mixer's)
 };
 #include "tc_tabs.inc"  // tc_tabs: a family's tables
 

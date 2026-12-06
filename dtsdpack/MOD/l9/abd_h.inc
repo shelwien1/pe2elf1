@@ -47,6 +47,11 @@ static const byte D9_abd_t_bd[31+1]={ 0,1,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,
 
 static const byte D9_abd_w_st[9+1]={ 0,0,1,1,1,1,1,2,2,3 };
 
+static const byte D9_abd_x_lb[27+1]={ 0,0,0,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3 };
+static const byte D9_abd_x_sn[27+1]={ 0,0,0,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,4,4,5 };
+static const byte D9_abd_x_sc[14+1]={ 0,1,1,1,1,2,2,2,2,2,2,2,2,2,3 };
+static const byte D9_abd_x_ag[4+1]={ 0,1,2,2,3 };
+
 
 static const int D9_abd_rA = (232+0) * (1);
 static const int D9_abd_mwA = (152+0) * (1);
@@ -108,6 +113,7 @@ static const int D9_abd_hF = (22+0) * (1);
 static const int D9_abd_hM = (22+0) * (1);
 static const int D9_abd_hT = (22+0) * (1);
 static const int D9_abd_hN = (22+0) * (1);
+static const int D9_abd_hX = (16+0) * (1);
 
 
 static const long long D9_abd_a_Volume = tc_vmul(tc_vmul(1, 9), (1<<4)); // 144
@@ -127,6 +133,7 @@ static const long long D9_abd_n_Volume = tc_vmul(1, 28); // 28
 static const long long D9_abd_s_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 15), 1), 1), 8), 5), 1), 2), 2); // 2400
 static const long long D9_abd_t_Volume = tc_vmul(1, 5); // 5
 static const long long D9_abd_w_Volume = tc_vmul(1, 4); // 4
+static const long long D9_abd_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 1), 4), 6), 1), 1), 4), 1), 1), 4), 2), 1), 1), 1), 1), 2), 2); // 9216
 
 #define D9_abd_USES(X) X(bd) X(es) X(la) X(lb) X(sn) X(sd) X(de) X(sc) X(sm) X(bg) X(ag) X(sx) X(nb) X(nn) X(eq) X(cc) X(st)
 
@@ -152,8 +159,8 @@ struct D9_abd_T {
   u8 D9_abd_W2C[D9_abd_w_Volume * M_abd_ND];
   i32 D9_abd_W3[tc_rows(D9_abd_s_Volume, D9_abd_hS) * M_abd_ND * tc_nin(10)];
   u8 D9_abd_W3C[tc_rows(D9_abd_s_Volume, D9_abd_hS) * M_abd_ND];
-  i32 D9_abd_WF[M_abd_ND * HS_N * TC_FIN];
-  u8 D9_abd_WFC[M_abd_ND * HS_N];
+  i32 D9_abd_WF[tc_rows(D9_abd_x_Volume, D9_abd_hX) * M_abd_ND * TC_FIN];
+  u8 D9_abd_WFC[tc_rows(D9_abd_x_Volume, D9_abd_hX) * M_abd_ND];
   cm_cnt D9_abd_G[D9_abd_g_Volume * M_abd_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -180,8 +187,8 @@ struct D9_abd_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_abd_w_Volume * M_abd_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_abd_s_Volume, D9_abd_hS) * M_abd_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_abd_s_Volume, D9_abd_hS) * M_abd_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_abd_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_abd_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_abd_x_Volume, D9_abd_hX) * M_abd_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_abd_x_Volume, D9_abd_hX) * M_abd_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_abd_g_Volume * M_abd_NG);
   void D9_abd_Init( void ) {}
   void D9_abd_Quit( void ) {}

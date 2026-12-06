@@ -40,6 +40,9 @@ static const byte D9_vqr_t_kd[3+1]={ 0,1,2,3 };
 
 static const byte D9_vqr_w_ml[15+1]={ 0,0,0,0,0,1,2,2,3,3,4,5,5,6,6,7 };
 
+static const byte D9_vqr_x_nc[6+1]={ 0,1,1,1,2,3,4 };
+static const byte D9_vqr_x_gn[15+1]={ 0,0,1,1,1,1,1,2,2,2,2,2,3,3,4,4 };
+
 
 static const int D9_vqr_rA = (251+0) * (1);
 static const int D9_vqr_mwA = (2+0) * (1);
@@ -101,6 +104,7 @@ static const int D9_vqr_hF = (22+0) * (1);
 static const int D9_vqr_hM = (22+0) * (1);
 static const int D9_vqr_hT = (22+0) * (1);
 static const int D9_vqr_hN = (22+0) * (1);
+static const int D9_vqr_hX = (16+0) * (1);
 
 
 static const long long D9_vqr_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 5), 4), 10), 3); // 600
@@ -120,6 +124,7 @@ static const long long D9_vqr_n_Volume = tc_vmul(1, 4); // 4
 static const long long D9_vqr_s_Volume = tc_vmul(tc_vmul(1, 4), 7); // 28
 static const long long D9_vqr_t_Volume = tc_vmul(1, 4); // 4
 static const long long D9_vqr_w_Volume = tc_vmul(tc_vmul(1, 3), 8); // 24
+static const long long D9_vqr_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 5), 3), 1), 5), 2), 2), 1), 3); // 900
 
 #define D9_vqr_USES(X) X(mg) X(nc) X(ml) X(gr) X(kd) X(gn) X(bd) X(lh) X(cc) X(mq)
 
@@ -145,8 +150,8 @@ struct D9_vqr_T {
   u8 D9_vqr_W2C[D9_vqr_w_Volume * M_vqr_ND];
   i32 D9_vqr_W3[tc_rows(D9_vqr_s_Volume, D9_vqr_hS) * M_vqr_ND * tc_nin(10)];
   u8 D9_vqr_W3C[tc_rows(D9_vqr_s_Volume, D9_vqr_hS) * M_vqr_ND];
-  i32 D9_vqr_WF[M_vqr_ND * HS_N * TC_FIN];
-  u8 D9_vqr_WFC[M_vqr_ND * HS_N];
+  i32 D9_vqr_WF[tc_rows(D9_vqr_x_Volume, D9_vqr_hX) * M_vqr_ND * TC_FIN];
+  u8 D9_vqr_WFC[tc_rows(D9_vqr_x_Volume, D9_vqr_hX) * M_vqr_ND];
   cm_cnt D9_vqr_G[D9_vqr_g_Volume * M_vqr_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -173,8 +178,8 @@ struct D9_vqr_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D9_vqr_w_Volume * M_vqr_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_vqr_s_Volume, D9_vqr_hS) * M_vqr_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_vqr_s_Volume, D9_vqr_hS) * M_vqr_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_vqr_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_vqr_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D9_vqr_x_Volume, D9_vqr_hX) * M_vqr_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D9_vqr_x_Volume, D9_vqr_hX) * M_vqr_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D9_vqr_g_Volume * M_vqr_NG);
   void D9_vqr_Init( void ) {}
   void D9_vqr_Quit( void ) {}

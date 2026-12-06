@@ -37,6 +37,7 @@ static const byte D8_raw_s_at[39+1]={ 0,0,1,1,2,3,4,5,6,7,7,7,7,7,7,7,7,7,7,7,7,
 static const byte D8_raw_w_at[39+1]={ 0,1,2,2,2,3,4,4,5,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6 };
 
 
+
 static const int D8_raw_rA = (22+0) * (1);
 static const int D8_raw_mwA = (253+0) * (1);
 static const int D8_raw_rB = (64+0) * (1);
@@ -97,6 +98,7 @@ static const int D8_raw_hF = (20+0) * (1);
 static const int D8_raw_hM = (20+0) * (1);
 static const int D8_raw_hT = (20+0) * (1);
 static const int D8_raw_hN = (20+0) * (1);
+static const int D8_raw_hX = (16+0) * (1);
 
 
 static const long long D8_raw_a_Volume = tc_vmul(1, 4); // 4
@@ -116,6 +118,7 @@ static const long long D8_raw_n_Volume = 1; // 1
 static const long long D8_raw_s_Volume = tc_vmul(tc_vmul(1, 4), 8); // 32
 static const long long D8_raw_t_Volume = 1; // 1
 static const long long D8_raw_w_Volume = tc_vmul(1, 7); // 7
+static const long long D8_raw_x_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1); // 1
 
 #define D8_raw_USES(X) X(code) X(c1) X(c2) X(cl) X(at)
 
@@ -141,8 +144,8 @@ struct D8_raw_T {
   u8 D8_raw_W2C[D8_raw_w_Volume * M_raw_ND];
   i32 D8_raw_W3[tc_rows(D8_raw_s_Volume, D8_raw_hS) * M_raw_ND * tc_nin(10)];
   u8 D8_raw_W3C[tc_rows(D8_raw_s_Volume, D8_raw_hS) * M_raw_ND];
-  i32 D8_raw_WF[M_raw_ND * HS_N * TC_FIN];
-  u8 D8_raw_WFC[M_raw_ND * HS_N];
+  i32 D8_raw_WF[tc_rows(D8_raw_x_Volume, D8_raw_hX) * M_raw_ND * TC_FIN];
+  u8 D8_raw_WFC[tc_rows(D8_raw_x_Volume, D8_raw_hX) * M_raw_ND];
   cm_cnt D8_raw_G[D8_raw_g_Volume * M_raw_NG];
   
   /* Total bytes this module's Table() members occupy -- a constant here, since
@@ -169,8 +172,8 @@ struct D8_raw_T {
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(D8_raw_w_Volume * M_raw_ND)
                               + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D8_raw_s_Volume, D8_raw_hS) * M_raw_ND * tc_nin(10))
                               + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D8_raw_s_Volume, D8_raw_hS) * M_raw_ND)
-                              + (unsigned long long)sizeof(i32) * (unsigned long long)(M_raw_ND * HS_N * TC_FIN)
-                              + (unsigned long long)sizeof(u8) * (unsigned long long)(M_raw_ND * HS_N)
+                              + (unsigned long long)sizeof(i32) * (unsigned long long)(tc_rows(D8_raw_x_Volume, D8_raw_hX) * M_raw_ND * TC_FIN)
+                              + (unsigned long long)sizeof(u8) * (unsigned long long)(tc_rows(D8_raw_x_Volume, D8_raw_hX) * M_raw_ND)
                               + (unsigned long long)sizeof(cm_cnt) * (unsigned long long)(D8_raw_g_Volume * M_raw_NG);
   void D8_raw_Init( void ) {}
   void D8_raw_Quit( void ) {}
