@@ -628,6 +628,22 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // after the subband's first NW_CS0 values, its rings kept before: nw_sc counts them)
   static constexpr int NW_LS0 = 128, NW_CS0 = 128;
   static_assert(NW_LS0 > 0 && NW_LS0 < 255 && NW_CS0 <= 255, "nw_sc meets NW_LS0 once, on its way to 255");
+  // (since format 232 from NW_BA up, from the subband's NW_HS0-th value on, the short fit's last
+  // NW_NH lags' slots the 2 earlier channels' values of the subbands either side: the channel
+  // before's subband above's and below's at the sample's time, then 1 either side of it, the one
+  // before it's at it, then the channel before's 2 either side (code_q()'s ngs: of each the
+  // first nw_hn() of nw_nad()'s turns), the subsubframe's last at most (0 past it, and all 0 where
+  // the channel has no ABITS in that subband; a core channel's in the extension pass, the frame's);
+  // their rows and columns of the fit's sums, their weights and the samples' yet to come zeroed
+  // then (nw_hstart()): a subband's first values, a short stream's, by its own lags alone. Under
+  // NW_BL, where the long fit's first NW_NS are the short one's, the long fit's NW_NLP slots
+  // then the subband's own values the short fit's lost, the 5th to the 16th last, and format 231's
+  // channels' values but the short fit's: its regressors as before, in another order)
+  static constexpr int NW_NH = 12, NW_HS0 = 64;
+  static constexpr int nw_hn(int q) { return q < 2 ? 5 : 1; }
+  static_assert(NW_NH <= NW_NO && NW_BA >= 1 && NW_HS0 > 0 && NW_HS0 < NW_LS0 && NW_NY >= 10, "nw_sc meets NW_HS0 once, before NW_LS0");
+  static_assert(nw_hn(0) + nw_hn(1) + nw_hn(2) + nw_hn(3) == NW_NH && nw_hn(0) <= 2 * NW_NAD + 1 && NW_NY >= NW_NO + NW_NLP,
+                "the short fit's channels' values, the long fit's place for the rest and the subband's own");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
   static constexpr double NW_TH = 0.9823, NW_LAM = 0.9991, NW_LAML = 0.99636, NW_RIDGE = 1e-5, NW_LT = 0.97;
@@ -857,6 +873,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static_assert(NW_XN % 4 == 0 && NW_X2N == 4 && NW_XO + NW_X2N <= NW_XN && NW_XO <= NW_NO && NW_K == 16,
                 "the quick fits' regressors by 4s, the second's the first's from NW_XO, the LKs' 16 samples");
   static_assert(NW_XS0 >= 0 && NW_XS0 < NW_CS0 && NW_CS0 < 255, "nw_sc meets NW_XS0 and NW_CS0 once, on its way to 255");
+  static_assert(NW_NO - NW_NH >= NW_XO, "(since format 232) the quick fit's lags not the channels' values");
   NwFitT<NW_XN> nw_fx[NCH][NSUB];
   NwFitT<NW_X2N> nw_fx2[NCH][NSUB];
   double nw_xm[NCH][NSUB][3];  // (their errors' means; since format 230 the third's too)
@@ -913,6 +930,19 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   S32 nw_lq;
   static constexpr S32 NW_LEAN = 40960;
   static constexpr int NW_RQ = 4;
+  // (since format 232 channel ch's subband b's short fit, from NW_BA up, at its NW_HS0-th value: its
+  // last NW_NH lags' rows and columns of its sums, their weights and the samples' yet to come zeroed,
+  // those slots the channels' values from then on)
+  void nw_hstart(int ch, int b) {
+    NwFit& f = nw_f[ch][b];
+    for (int m = NW_NO - NW_NH; m < NW_NO; m++) {
+      for (int i = 0; i < NW_NS; i++)
+        if (m < 4 * (i / 4 + 1)) f.R[nw_ro(i) + m] = 0.0;
+      for (int k = 0; k < 4 * (m / 4 + 1); k++) f.R[nw_ro(m) + k] = 0.0;
+      f.c[m] = f.w[m] = 0.0;
+      for (U32 p = 0; p < f.np; p++) nw_qs[ch][b][p][m] = 0.0;
+    }
+  }
   // (since format 192 the long fit of channel ch's subband b from its short one's sums and fit, as if
   // its other regressors had been 0 before)
   void nw_lstart(int ch, int b) {
@@ -1099,6 +1129,45 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   S32 nw_y[NCH][NSUB][NW_NY];
   U8 nw_yp[NCH][NSUB];
+  // (since format 232 the ring's last NW_YD values as doubles, twice over: the one at p (mod NW_YD)
+  // at p and p + NW_YD, and 0 at the NW_YZ to come, push_y() zeroing as it goes; code_q()'s
+  // regressors about the sample's time read whole from it, past the subsubframe's last 0: the same
+  // values, without the ring's wrap, the test or the conversion)
+  static constexpr int NW_YD = 32, NW_YZ = 5;
+  double nw_yd[NCH][NSUB][2 * NW_YD];
+  // channel c's subband b's value at the time of its subsubframe's jj-th in nw_yd (its ring's last 8
+  // that subsubframe's), from NW_YD / 2 before it to NW_YD / 2 - 1 after it at the offsets
+  const double* nw_ydt(int c, int b, int jj) const {
+    return nw_yd[c][b] + ((nw_yp[c][b] + jj + 2 * NW_YD - 8 - NW_YD / 2) & (NW_YD - 1)) + NW_YD / 2;
+  }
+  static_assert((NW_YD & (NW_YD - 1)) == 0 && 256 % NW_YD == 0 && NW_NO <= NW_YD - NW_YZ && NW_NO <= NW_YD,
+                "nw_yd a power of 2 (nw_yp's wrap a whole number of them), the own lags in it");
+  static_assert(NW_YZ >= NW_NAD && NW_YZ >= 1 + NW_NC1 / 2 && NW_YZ >= NW_NBO + NW_NB - 1 && 8 + NW_NAD <= NW_YD - NW_YZ &&
+                    9 + NW_NC1 / 2 <= NW_YD - NW_YZ && 8 - NW_NBO <= NW_YD - NW_YZ && -NW_NBO <= NW_YD / 2 && 1 + NW_NC1 / 2 < NW_YD / 2,
+                "nw_yd's 0 past the subsubframe's last, its values before, as far as code_q() reads them");
+  // (since format 232) code_q()'s channel c's values of the subbands above and below b about the
+  // sample j's time, the one at it at [0] (*va, *vb), from jra and jrb before it to after it at
+  // least: nw_yd's, xa's and xb's of the core channel's in the extension pass, 0's where it has none
+  INLINE void nw_ngv(const CoreRec& r, const CoreSub& s, int c, int b, int j, int jra, int jrb, double* xa, double* xb,
+                     const double** va, const double** vb) const {
+    static const double ngz[2 * NW_NAD + 1] = {};
+    *va = *vb = ngz + NW_NAD;
+    if (nw_xc(r, c) && nw_fok[c]) {
+      if (b + 1 < NSUB) nw_cvr(c, b + 1, j, jra, xa + NW_NAD), *va = xa + NW_NAD;
+      nw_cvr(c, b - 1, j, jrb, xb + NW_NAD), *vb = xb + NW_NAD;
+    } else if (c >= r.ch0() && !bound[c]) {
+      const int nv = r.nvqsub[c];
+      if (b + 1 < nv && s.abits[c][b + 1]) *va = nw_ydt(c, b + 1, j & 7);
+      if (b - 1 < nv && s.abits[c][b - 1]) *vb = nw_ydt(c, b - 1, j & 7);
+    }
+  }
+  // the long fit's: v's from its k0-th of nw_nad()'s turns on, at o; past them
+  static_assert(NW_NH == 12 && nw_hn(0) == 5 && nw_hn(1) == 5 && nw_hn(2) == 1 && nw_hn(3) == 1 && NW_XS0 >= NW_HS0,
+                "code_q()'s short fit's channels' values as written out, the long fit's (nx3) where they are (nwgn)");
+  static INLINE double* nw_ngl(double* o, const double* v, int k0) {
+    for (int k = k0; k <= 2 * NW_NAD; k++) *o++ = v[nw_nad(k)];
+    return o;
+  }
   // (since format 224 the extension pass's channels (XCH's, XXCH's: model.inc's xpass 1) take the
   // core's of the same time as their earlier channels: a decoder mixes an extension channel into the
   // core's (6.1's back centre into the surrounds, at 1/sqrt(2)) and takes it out again. The core's
@@ -1118,6 +1187,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const int t = fb0 + j;
     if (t < 0 || t >= nw_nt || nw_nt - t > NW_NY) return 0.0;
     return (double)nw_y[c][b][(nw_yp[c][b] - nw_nt + t) & (NW_NY - 1)];
+  }
+  // (since format 232) nw_cv()'s of the samples j - jr to j + jr at o[-jr] to o[jr]
+  INLINE void nw_cvr(int c, int b, int j, int jr, double* o) const {
+    const int t0 = fb0 + j, lo = nw_nt > NW_NY ? nw_nt - NW_NY : 0, p = nw_yp[c][b] - nw_nt;
+    const S32* const y = nw_y[c][b];
+    for (int d = -jr; d <= jr; d++) {
+      const int t = t0 + d;
+      o[d] = t >= lo && t < nw_nt ? (double)y[(p + t) & (NW_NY - 1)] : 0.0;
+    }
   }
   // the core's channel c's first scale factor of subband k, 1 + it where it has ABITS there (else 0),
   // this subframe (s) and the last, as nw_e0 and hist.scale have them in the core's pass
@@ -8389,29 +8467,43 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         memset(nwb_a[ch][b], 0, sizeof nwb_a[ch][b]), memset(nwb_af[ch][b], 0, sizeof nwb_af[ch][b]);
         nw_xm[ch][b][0] = nw_xm[ch][b][1] = nw_xm[ch][b][2] = 0.0;
       }
+      // (since format 231 the 2 earlier channels' values of the subbands either side about the
+      // sample, the long fits' from NW_BA up: theirs of the subsubframe coded before the channel's,
+      // the rings' last; a core channel's in the extension pass, the frame's; since format 232 from
+      // NW_BA up, from the subband's NW_HS0-th value on (nwgn), of each source the first nw_hn() the
+      // short fit's, in its last NW_NH lags' place (ngs their order), and under NW_BL the long fit's
+      // NW_NLP slots the subband's own values the short fit lost, then the channels' it hasn't)
+      // (nw_yd's; each source's values found once (nw_ngv(), a channel's two at once), the short fit's
+      // written out: ngP the channel before's subband above's, ngM its subband below's, ngQ and ngN
+      // the one before it's)
+      const bool nwgn = b >= NW_BA && nw_sc[ch][b] >= NW_HS0, nwgl = nx3 && b >= NW_BA;
+      const double* const nyo = nw_yd[ch][b] + (nw_yp[ch][b] & (NW_YD - 1)) + NW_YD;  // (the subband's own: its k-th last at -k)
       memset(nwh + NW_NO, 0, NW_NX * sizeof(double));
-      nw_rev<NW_NY>(nwh, nw_y[ch][b], nw_yp[ch][b] & (NW_NY - 1), NW_NO);
+      for (int k = 0; k < NW_NO; k++) nwh[k] = nyo[-1 - k];  // (where nwgn, its last NW_NH the channels' in their place below)
+      if (nwgn) {
+        if (nw_sc[ch][b] == NW_HS0) nw_hstart(ch, b);
+        double ngx[4][2 * NW_NAD + 1];
+        const double *ngP, *ngM, *ngQ, *ngN;
+        nw_ngv(r, s, ch - 1, b, j, nwgl ? NW_NAD : (nw_hn(0) - 1) / 2, nwgl ? NW_NAD : (nw_hn(1) - 1) / 2, ngx[0], ngx[1], &ngP, &ngM);
+        nw_ngv(r, s, ch - 2, b, j, nwgl ? NW_NAD : (nw_hn(2) - 1) / 2, nwgl ? NW_NAD : (nw_hn(3) - 1) / 2, ngx[2], ngx[3], &ngQ, &ngN);
+        double* const ngs = nwh + NW_NO - NW_NH;  // (P0 M0 P-1 P1 M-1 M1 Q0 N0 P-2 P2 M-2 M2)
+        ngs[0] = ngP[0], ngs[1] = ngM[0], ngs[2] = ngP[-1], ngs[3] = ngP[1], ngs[4] = ngM[-1], ngs[5] = ngM[1];
+        ngs[6] = ngQ[0], ngs[7] = ngN[0], ngs[8] = ngP[-2], ngs[9] = ngP[2], ngs[10] = ngM[-2], ngs[11] = ngM[2];
+        if (nwgl) {  // (the long fit's NW_NLP: the subband's own the short fit lost, then the channels' it hasn't)
+          double* ngl = nwh + NW_NS;
+          memset(nwh + NW_NS + NW_NLP, 0, (NW_NG0 - NW_NS - NW_NLP) * sizeof(double));
+          for (int k = 0; k < NW_NH; k++) ngl[k] = nyo[-(NW_NO - NW_NH) - 1 - k];
+          ngl = nw_ngl(ngl + NW_NH, ngP, nw_hn(0));
+          ngl = nw_ngl(ngl, ngM, nw_hn(1));
+          ngl = nw_ngl(ngl, ngQ, nw_hn(2));
+          nw_ngl(ngl, ngN, nw_hn(3));
+        }
+      }
       if (nx3) {  // (the long fits' regressors; since format 230 from the third quick fit's start, NW_XS0)
         const int nlp = b ? NW_NLP : NW_NLP0;
         if (b < NW_BA) {
           memset(nwh + NW_NS + NW_NLP, 0, (NW_NG0 - NW_NS - NW_NLP) * sizeof(double));
           nw_rev<NW_NY>(nwh + NW_NS, nw_y[ch][b], (nw_yp[ch][b] + NW_NY - NW_NO) & (NW_NY - 1), nlp);
-        } else {
-          // (since format 231 the 2 earlier channels' values of the subbands either side about the
-          // sample: theirs of the subsubframe coded before the channel's, the rings' last; a core
-          // channel's in the extension pass, the frame's)
-          memset(nwh + NW_NS, 0, (NW_NG0 - NW_NS) * sizeof(double));
-          for (int q = 0, o = NW_NS; q < 4; q++, o += 2 * NW_NAD + 1) {
-            const int c = ch - 1 - (q >> 1), bb = q & 1 ? b - 1 : b + 1;
-            if (nw_xc(r, c) && nw_fok[c])
-              for (int k = 0; k <= 2 * NW_NAD; k++) nwh[o + k] = nw_cv(c, bb, j + nw_nad(k));
-            if (c < r.ch0() || bb >= r.nvqsub[c] || !s.abits[c][bb] || bound[c]) continue;
-            const int p = nw_yp[c][bb] + NW_NY - 8 + (j & 7);
-            for (int k = 0; k <= 2 * NW_NAD; k++) {
-              const int d = nw_nad(k);
-              if ((j & 7) + d < 8) nwh[o + k] = (double)nw_y[c][bb][(p + d) & (NW_NY - 1)];
-            }
-          }
         }
         for (int k = 0; k < NW_NE; k++) {  // (since format 172 the earlier channels' fit errors of the sample)
           const int c = ch - 1 - k;
@@ -8420,24 +8512,23 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         // (since format 222 the subband below's values, its subsubframe's 8 coded before the
         // subband's and the ring's last, from the -NW_NBO-th before the sample's time; none where it
         // has no ABITS, its values pushed at the subframe's end: smp_fill())
-        if (b && s.abits[ch][b - 1]) {
-          const int p = nw_yp[ch][b - 1] + NW_NY - 8 + (j & 7) + NW_NBO;
-          for (int k = 0; k < NW_NB && (j & 7) + NW_NBO + k < 8; k++)
-            nwh[NW_NS + NW_NLP + NW_NE + k] = (double)nw_y[ch][b - 1][(p + k) & (NW_NY - 1)];
+        if (b && s.abits[ch][b - 1]) {  // (since format 232 from nw_yd: past the subsubframe's last 0)
+          const double* const ngb = nw_ydt(ch, b - 1, j & 7) + NW_NBO;
+          for (int k = 0; k < NW_NB; k++) nwh[NW_NS + NW_NLP + NW_NE + k] = ngb[k];
         }
         // (since format 223 the 2 earlier channels' values of the subband about the sample, past the
         // short fit's: theirs of the subsubframe coded before the channel's, the ring's last; since
         // format 224 a core channel's in the extension pass, the frame's, to its last)
         for (int q = 0, o = b ? NW_NS + NW_NLP + NW_NE + NW_NB : NW_NS + NW_NLP0 + NW_NE + NW_NF; q < 2; q++) {
           const int c = ch - 1 - q;
-          if (nw_xc(r, c) && nw_fok[c])
-            for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) nwh[o + (q ? NW_NC1 : 0) + k] = nw_cv(c, b, j + (k & 1 ? 2 + k / 2 : -2 - k / 2));
-          if (c < r.ch0() || b >= r.nvqsub[c] || !s.abits[c][b] || bound[c]) continue;
-          const int p = nw_yp[c][b] + NW_NY - 8 + (j & 7);
-          for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) {
-            const int d = k & 1 ? 2 + k / 2 : -2 - k / 2;  // (-2, 2, -3, 3, ...)
-            if ((j & 7) + d < 8) nwh[o + (q ? NW_NC1 : 0) + k] = (double)nw_y[c][b][(p + d) & (NW_NY - 1)];
+          if (nw_xc(r, c) && nw_fok[c]) {  // (since format 232 as a run, nw_cvr())
+            double ngc[3 + NW_NC1];
+            nw_cvr(c, b, j, 1 + (q ? NW_NC2 : NW_NC1) / 2, ngc + 1 + NW_NC1 / 2);
+            for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) nwh[o + (q ? NW_NC1 : 0) + k] = ngc[1 + NW_NC1 / 2 + (k & 1 ? 2 + k / 2 : -2 - k / 2)];
           }
+          if (c < r.ch0() || b >= r.nvqsub[c] || !s.abits[c][b] || bound[c]) continue;
+          const double* const ngw = nw_ydt(c, b, j & 7);  // (since format 232 from nw_yd: past the subsubframe's last 0)
+          for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) nwh[o + (q ? NW_NC1 : 0) + k] = ngw[k & 1 ? 2 + k / 2 : -2 - k / 2];  // (-2, 2, -3, 3, ...)
         }
         // (since format 220 the LFE's values: the one whose time the sample's is in and every
         // NW_LFS-th before it, where its subframe's divide the subband's; 0 for those not yet coded)
@@ -8464,8 +8555,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int k = 0; k < 4; k++) {
           const int c = ch - 1 - k;
           if (!nw_xc(r, c) || !nw_fok[c]) continue;
-          nwh[NW_NO + k] = nw_cv(c, b, j);
-          if (k < 2) nwh[NW_NO + 4 + 2 * k] = nw_cv(c, b, j - 1), nwh[NW_NO + 5 + 2 * k] = nw_cv(c, b, j + 1);
+          if (k < 2) {  // (since format 232 as a run, nw_cvr())
+            double ngt[3];
+            nw_cvr(c, b, j, 1, ngt + 1);
+            nwh[NW_NO + k] = ngt[1], nwh[NW_NO + 4 + 2 * k] = ngt[0], nwh[NW_NO + 5 + 2 * k] = ngt[2];
+          } else
+            nwh[NW_NO + k] = nw_cv(c, b, j);
         }
       if (nwl) {
         if (b) nwys = nw_dot(nw_fl[ch][b].ws, nwh, NW_NS), nwyl = nw_dot(nw_fl[ch][b].w, nwh, NW_NG);
@@ -10304,7 +10399,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   INLINE void push_y(int ch, int b, S32 y) {
     S32* h = yh[ch][b];
     h[3] = h[2], h[2] = h[1], h[1] = h[0], h[0] = y;
-    if (!bound[ch]) nw_y[ch][b][nw_yp[ch][b]++ & (NW_NY - 1)] = y, nw_lc[ch][b].ok = false;
+    if (!bound[ch]) {
+      const int p = nw_yp[ch][b]++, pd = p & (NW_YD - 1), pz = (p + NW_YZ) & (NW_YD - 1);
+      nw_y[ch][b][p & (NW_NY - 1)] = y, nw_lc[ch][b].ok = false;
+      double* const yd = nw_yd[ch][b];
+      yd[pd] = yd[pd + NW_YD] = (double)y, yd[pz] = yd[pz + NW_YD] = 0.0;
+    }
   }
   // the decoder's samples of the subframe's subbands without indexes: none where ABITS is 0 but the
   // ADPCM prediction, the VQ vector's (and the prediction) past VQSUB, none past SUBS

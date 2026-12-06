@@ -2942,6 +2942,58 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   both ways, the least `dts_es.dtsc` without its WAV, 326-327 compressing and 325 decompressing
   (format 230's build 327-353 and 328), the DTS:X sample without its WAV 354-359 and 356-369
   (357-358 and 352-371).
+  Since format 232 the short fits from NW_BA (4) up have from a subband's NW_HS0-th (64th) value on,
+  in the place of its 5th to 16th last values (the last NW_NH, 12, of NW_NO), 12 of the 2 earlier
+  channels' values of the subbands either side of the sample's that format 231's long fits have: the
+  channel before's subband above's and its subband below's at the sample's time, then each 1 either
+  side of it, the channel two before's at it, then the channel before's 2 either side (code_q()'s
+  ngs; of each source the first nw_hn() of nw_nad()'s turns). At the NW_HS0-th value their rows and
+  columns of the fit's sums, their weights and the samples' yet to come are zeroed (nw_hstart()): a
+  subband's first values, all of a short stream's, by its own lags alone. Under NW_BL, where the
+  long fit's first NW_NS regressors are the short fit's, its NW_NLP slots then have the subband's
+  own values the short fit lost and format 231's channels' values but the short fit's: its
+  regressors as before, in another order, its short part (and the short fit before the subband's
+  NW_LS0-th value) by the channels' values too. From NW_BL up, where there's no long fit, the fit
+  has them alone. Each source's values are found once a sample (nw_ngv()), not once a value, and the
+  short fit's written out; and the rings' last NW_YD (32) values are kept as doubles too (nw_yd),
+  twice over and 0 at the NW_YZ (5) to come, push_y() zeroing as it goes: code_q()'s own lags, the
+  channels' values about the sample (these, format 231's and format 223's) and the subband below's
+  (format 222's) read from it whole, without the ring's wrap, the test or the conversion, and a core
+  channel's in the extension pass as a run (nw_cvr()): the same values. On the tuner's 12 pieces
+  without their WAVs, 7812025 bytes to 7807369 (0.060%). Against, on the corpus's 31 runs without
+  their WAVs (56342141 bytes by format 231's build): from subband 16 up alone, 53859 smaller, from
+  12 and 8 up, 57640 and 60659, from 4 up 62264 (taken); from 3, 2 and 1 up (under NW_BA the long
+  fit's own 17th to 40th last values, not to the 52nd), 61705, 59648 and 53177; under 16 fewer of
+  them, the long fit's regressors the same, 2, 4 (the channel before's at the sample's time, then
+  the one before it's), 6 and 8 (the first 6 and 8 of the 12), 53970, 54454, 56582 and 57315
+  smaller. From 16 up: 4, 8 and 12 from a subband's first value, 20241, 36592 and 53456 smaller, but
+  the 19 short samples 429, 501 and 528 bigger; 16, the subband's 3rd and 4th last values (the quick
+  fits' too) gone, 36611 (`master_audio_7.1_24bit.dtsc` 1440 bigger); 12 from the 32nd, 64th
+  (taken), 96th, 128th or 240th value on, 53700, 53859, 53805, 53882 and 53621 smaller (the short
+  samples 281 bigger, 222 smaller, 128 smaller, the same and the same); 10 and 14 from the 64th,
+  44170 and 51698; the channel's own subband below's values at the sample's time and before (format
+  222's values of the long fits) in the place of the channel two before's (2), of the channel
+  before's 2 either side of the sample's time above (2), above and below (4), or all three (6),
+  2438, 6743, 7853 and 7111 bigger than without. Without their WAVs, the 31 runs 56342141 bytes to
+  56279877 (0.111%: `dtswavsample16.wav` 0.188%, Fire 0.129%, `ES_6.1_16bit.dtsc` 0.106%,
+  `96-24.dtsc` 0.104%, `Master_Audio_5.0_96khz.dtsc` 0.098%, `dtswavsample14.wav` 0.016%, `3-1.dtsc`
+  0.008%, `Master_Audio_7.1.dtsc` and `open_bitrate.dtsc` 43 and 36 bytes;
+  `master_audio_7.1_24bit.dtsc` 0.031% bigger, `padded.dtsc` 0.010%, `dts_es.dtsc` 2 bytes; the 19
+  short samples 680 bytes smaller in all, 16 of them 2 to 192 smaller, `xbr_51_24_48_3840.dtsc` 3
+  bigger, the DTS:X sample and `xll_71_24_96_768.dtsc` the same); with them the same, 327870.
+  Callgrind: `dts_es.dtsc` without its WAV 14004 million instructions to 13994 compressing (0.07%
+  fewer), 13795 to 13778 decompressing (0.12% fewer): as format 231's fill gathered its values,
+  14255 compressing (1.8% more), the rings as doubles 60 million fewer, the short fit's written out
+  145 million, a core channel's values as runs and each channel's tests once for its two subbands 56
+  million. By 60 runs paired with format 231's build, compressing `dts_es.dtsc` without its WAV
+  takes 0.3% less time (its 90% interval 1.8% less to 0.4% more), decompressing it 0.5% less (1.3%
+  less to 0.2% more); the DTS:X sample without its WAV 0.9% less compressing (4.4% less to 1.8%
+  more) and 0.7% less decompressing (1.6% to 0.04% less), FATE's 7-frame XCH sample without its WAV
+  0.6% more compressing (2.4% less to 3.7% more); Fire without its WAV, by 16, 0.9% less (5.1% less
+  to 0.9% more). By the medians of 15 runs interleaved with it, twice, every sample of the check
+  list over 300 KB/s both ways, the least `dts_es.dtsc` without its WAV, 325-329 compressing and
+  325-327 decompressing (format 231's build 326-329 and 321-325), the DTS:X sample without its WAV
+  347-348 and 341-346 (342-344 and 343-348).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4534,7 +4586,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (231), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (232), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
