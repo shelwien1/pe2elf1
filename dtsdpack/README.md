@@ -2904,6 +2904,44 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   300 KB/s both ways, the least `dts_es.dtsc` without its WAV, 328-341 compressing and 324-327
   decompressing (format 229's build 321-337 and 324-336), the DTS:X sample without its WAV 347-348
   and 347-353 (343-349 and 343-346).
+  Since format 231 the long fits from subband NW_BA (4) up have, in the place of the subband's 17th
+  to 52nd values before (NW_NLP, 36), the 2 earlier channels' values of the subbands either side of
+  the sample's: the channel before's subband above's and its subband below's, then the channel two
+  before's, each at the sample's time and the NW_NAD (4) either side of it, by turns from it
+  (nw_nad()), the subsubframe's last at most (0 past it, and all 0 where the channel has no ABITS in
+  that subband; a core channel's in the extension pass, the frame's). A delay between two channels
+  that isn't a whole number of the bank's 32 samples puts their likeness into the subbands either
+  side as well, and from NW_BA up that is worth more than the subband's own far past, under it less.
+  As many regressors as before (84): the fits' work the same, the values' gathering a little more.
+  On the tuner's 12 pieces without their WAVs, 7826070 bytes to 7812025 (0.179%). Against, on the
+  corpus's 31 runs without their WAVs (56458824 bytes by format 230's build): the channels' values
+  in every subband from 1 up, 28 of them (3 either side of the sample's time) in the place of the
+  25th to the 52nd values, 91540 smaller, but `padded.dtsc` 3888 bigger, `3-1.dtsc` 1445,
+  `master_audio_7.1_24bit.dtsc` 1169, `open_bitrate.dtsc` 556, `dtswavsample14.wav` 180 and
+  `Master_Audio_7.1.dtsc` 45 (on those six, the 28 beside all 36 values, 112 regressors, 544 smaller
+  in all); so from subband 2 up (the 17th to 24th values kept), 106755 smaller, from 4 up, 110282;
+  from 4 up, 36 (4 either side) and none of the subband's values, 116683 (taken); so from 3 up,
+  114154, from 5 up, 109823; 32 (the channel before's 4 either side, the one before it's 3) and the
+  17th to 20th values, 115644; the channel before's 5 either side and the one before it's 3, 115320;
+  in subbands 2 and 3 half the values and half the channels' (the 25th to 38th and 14 of theirs),
+  109545 against 110282. The long fits from NW_BS (4) up forgetting by 0.9994 or 0.9996 a sample
+  (NW_LAM's 0.9991, as the short fits), 2285 and 2359 smaller, but `padded.dtsc` 1290 and 2610
+  bigger and `master_audio_7.1_24bit.dtsc` 568 and 1171 (not taken). Without their WAVs, the 31 runs
+  56458824 bytes to 56342141 (0.207%: `ES_6.1_16bit.dtsc` 0.878%, `96-24.dtsc` 0.580%,
+  `dtswavsample16.wav` 0.286%, `Master_Audio_5.0_96khz.dtsc` 0.131%, Fire 0.074%, `dts_es.dtsc`
+  0.013%, `dtswavsample14.wav` 0.008%; `master_audio_7.1_24bit.dtsc` 0.034% bigger, `padded.dtsc`
+  0.020%, `3-1.dtsc`, `open_bitrate.dtsc` and `Master_Audio_7.1.dtsc` 23 to 40 bytes; the 19 short
+  samples the same); with them the same, 327870. Callgrind: `dts_es.dtsc` without its WAV 13940
+  million instructions to 14004 compressing (0.46% more), 13721 to 13795 decompressing (0.53% more).
+  By 60 runs paired with format 230's build, compressing `dts_es.dtsc` without its WAV takes 0.6%
+  more time (its 90% interval 0.1% less to 1.5% more), decompressing it 0.6% more (0.1% less to 0.9%
+  more); the DTS:X sample without its WAV 0.9% more compressing (0.6% less to 2.4% more) and 0.4%
+  more decompressing (0.3% less to 1.4% more), FATE's 7-frame XCH sample without its WAV 0.3% less
+  compressing (1.2% less to 1.6% more); Fire without its WAV, by 16, 0.4% more (0.1% to 2.6% more).
+  By the medians of 15 runs interleaved with it, twice, every sample of the check list over 300 KB/s
+  both ways, the least `dts_es.dtsc` without its WAV, 326-327 compressing and 325 decompressing
+  (format 230's build 327-353 and 328), the DTS:X sample without its WAV 354-359 and 356-369
+  (357-358 and 352-371).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4496,7 +4534,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (230), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (231), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

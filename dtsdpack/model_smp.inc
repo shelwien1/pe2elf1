@@ -596,10 +596,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (subband 0's after the LFE's): the 2 earlier channels' values of the subband about the sample
   // past the short fit's, NW_NC1 of the channel before's and NW_NC2 of the one before it, from the
   // 2nd before the sample's time and the 2nd after on, by turns, the subsubframe's last at most (0
-  // past it, and all 0 where the channel has no ABITS there)
+  // past it, and all 0 where the channel has no ABITS there). Since format 231 the long fits from
+  // subband NW_BA up, in the NW_NLP lags' place, the 2 earlier channels' values of the subbands
+  // either side: the channel before's subband above's, its subband below's, then the one before
+  // it's, so, each at the sample's time and the NW_NAD either side of it, by turns from it
+  // (nw_nad()), the subsubframe's last at most (0 past it, and all 0 where the channel has no ABITS
+  // in that subband): a delay between two channels that isn't a whole number of the bank's 32
+  // samples puts their likeness into the subbands either side as well, where the subband's own far
+  // past is worth less
   static constexpr int NW_NO = 16, NW_NX = 8, NW_NS = NW_NO + NW_NX, NW_NLP = 36, NW_NE = 4, NW_NB = 8, NW_NBO = -6,
                        NW_NC1 = 8, NW_NC2 = 4, NW_NC = NW_NC1 + NW_NC2, NW_NL = NW_NLP + NW_NE + NW_NB + NW_NC,
-                       NW_NG = NW_NS + NW_NL, NW_K = 16;
+                       NW_NG = NW_NS + NW_NL, NW_K = 16, NW_BA = 4, NW_NAD = 4;
+  // (since format 231 the offset of the k-th of a subband's 2 NW_NAD + 1 values from the sample's
+  // time: 0, -1, 1, -2, 2, ...)
+  static constexpr int nw_nad(int k) { return k & 1 ? -(k + 1) / 2 : k / 2; }
   // (since format 220 subband 0's long fit has NW_NG0 of its own: the short fit's NW_NS, the
   // subband's past from the 17th value before to the 56th (NW_NLP0), the NW_NE earlier channels'
   // errors, and NW_NF of the LFE's decoded values, every NW_LFS-th back from the one whose time the
@@ -611,6 +621,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static_assert(NW_NG <= NW_NG0 && NW_NBO < 0 && NW_NBO + NW_NB > 0 && NW_NY >= 8 - NW_NBO,
                 "code_q()'s regressors (nwh) as many as subband 0's at most, the subband below's values in the ring");
   static_assert(NW_NC1 >= NW_NC2 && NW_NC1 % 2 == 0 && NW_NY >= 9 + NW_NC1 / 2, "the channels before's values in the ring");
+  static_assert(4 * (2 * NW_NAD + 1) == NW_NLP && NW_NY >= 8 + NW_NAD,
+                "the channels before's values of the subbands either side as many as the lags, in the ring");
   // (since format 192 a subband under NW_BL by the short fit alone for its first NW_LS0 values, the
   // long one after them, from the short one's sums and fit (nw_lstart()); the fit's error cascade
   // after the subband's first NW_CS0 values, its rings kept before: nw_sc counts them)
@@ -8336,7 +8348,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     double nwhx3[NW_X3N], nwyx3 = 0.0;
     // (since format 230 nwh zeroed where it's read alone, not whole: its NW_NX from NW_NO, which may
     // not be set, and where nx3, the long fits' and the third quick fit's, from NW_NS + NW_NLP on,
-    // before the lags, NW_NLP or NW_NLP0 of them, are set; the same values)
+    // before the lags, NW_NLP or NW_NLP0 of them, are set; the same values; since format 231 from
+    // NW_BA up from NW_NS on)
     alignas(32) double nwh[NW_NG0];
     double nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
     double nwx[NWC_K], nwxc[4] = {}, nwco = 0.0, nwcx = 0.0, nwbv = 0.0;  // (the cascade's: its inputs in steps (nwx set where it's read), its two parts, their blend)
@@ -8380,8 +8393,26 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       nw_rev<NW_NY>(nwh, nw_y[ch][b], nw_yp[ch][b] & (NW_NY - 1), NW_NO);
       if (nx3) {  // (the long fits' regressors; since format 230 from the third quick fit's start, NW_XS0)
         const int nlp = b ? NW_NLP : NW_NLP0;
-        memset(nwh + NW_NS + NW_NLP, 0, (NW_NG0 - NW_NS - NW_NLP) * sizeof(double));
-        nw_rev<NW_NY>(nwh + NW_NS, nw_y[ch][b], (nw_yp[ch][b] + NW_NY - NW_NO) & (NW_NY - 1), nlp);
+        if (b < NW_BA) {
+          memset(nwh + NW_NS + NW_NLP, 0, (NW_NG0 - NW_NS - NW_NLP) * sizeof(double));
+          nw_rev<NW_NY>(nwh + NW_NS, nw_y[ch][b], (nw_yp[ch][b] + NW_NY - NW_NO) & (NW_NY - 1), nlp);
+        } else {
+          // (since format 231 the 2 earlier channels' values of the subbands either side about the
+          // sample: theirs of the subsubframe coded before the channel's, the rings' last; a core
+          // channel's in the extension pass, the frame's)
+          memset(nwh + NW_NS, 0, (NW_NG0 - NW_NS) * sizeof(double));
+          for (int q = 0, o = NW_NS; q < 4; q++, o += 2 * NW_NAD + 1) {
+            const int c = ch - 1 - (q >> 1), bb = q & 1 ? b - 1 : b + 1;
+            if (nw_xc(r, c) && nw_fok[c])
+              for (int k = 0; k <= 2 * NW_NAD; k++) nwh[o + k] = nw_cv(c, bb, j + nw_nad(k));
+            if (c < r.ch0() || bb >= r.nvqsub[c] || !s.abits[c][bb] || bound[c]) continue;
+            const int p = nw_yp[c][bb] + NW_NY - 8 + (j & 7);
+            for (int k = 0; k <= 2 * NW_NAD; k++) {
+              const int d = nw_nad(k);
+              if ((j & 7) + d < 8) nwh[o + k] = (double)nw_y[c][bb][(p + d) & (NW_NY - 1)];
+            }
+          }
+        }
         for (int k = 0; k < NW_NE; k++) {  // (since format 172 the earlier channels' fit errors of the sample)
           const int c = ch - 1 - k;
           if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] && !bound[c]) nwh[NW_NS + nlp + k] = nwc_r[c][b][j & 7];
