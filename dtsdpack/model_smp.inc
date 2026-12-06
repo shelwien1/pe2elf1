@@ -646,9 +646,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
                 "the short fit's channels' values, the long fit's place for the rest and the subband's own");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
-  static constexpr double NW_TH = 0.9823, NW_LAM = 0.9991, NW_LAML = 0.99636, NW_RIDGE = 1e-5, NW_LT = 0.97;
-  // (NW_LAML 0.9965 before format 185, 0.996 before format 230; NW_TH 0.95 before format 226, 0.977 before format 227;
-  // NW_LAM 0.9985 and NW_LT 0.95 before format 230)
+  static constexpr double NW_TH = 0.9823, NW_LAM = 0.99947, NW_LAML = 0.99669, NW_RIDGE = 1.1e-5, NW_LT = 0.97;
+  // (NW_LAML 0.9965 before format 185, 0.996 before format 230, 0.99636 before format 233; NW_TH 0.95 before format
+  // 226, 0.977 before format 227; NW_LAM 0.9985 and NW_LT 0.95 before format 230, NW_LAM 0.9991 and NW_RIDGE 1e-5
+  // before format 233)
   // (since format 187, where the stream's scale factors keep to their rule, nw_rule(), the two fits'
   // values weighed by their errors' mean squares, the long one's and NW_LT of the short one's, (m /
   // m_i)^NW_SWP, m the less; elsewhere, as before, the one whose was the less taken)
@@ -660,7 +661,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 171 each sample weighed by 1 over its step squared times s^2 + NW_WG e^2, s the
   // spread before it and e the fit's error, both in steps: least squares fits of what the coder
   // pays for, the error over its spread, robust to the error a fit can't follow)
-  static constexpr double NW_WG = 0.089;  // (0.25 before format 185, 0.15 before format 230)
+  static constexpr double NW_WG = 0.0685;  // (0.25 before format 185, 0.15 before format 230, 0.089 before format 233)
   static_assert(NW_K == 16, "NW_LK and NW_LKL are NW_LAM and NW_LAML to the 16th");
   static constexpr double NW_L2 = NW_LAM * NW_LAM, NW_L4 = NW_L2 * NW_L2, NW_L8 = NW_L4 * NW_L4;
   static constexpr double NW_LK = NW_L8 * NW_L8;  // (NW_LAM to the NW_K)
@@ -865,7 +866,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // subbands have fewer, without them. Each sample into their sums as it comes (nw_add()), not
   // kept till a refit as the fits' are: the same sums, R small, on fewer pages)
   static constexpr int NW_XO = 4, NW_XN = NW_XO + NW_NX, NW_X2N = 4, NW_XS0 = NW_CS0 - 2 * NW_K;
-  static constexpr double NW_XLAM = 0.97, NW_X2LAM = 0.995, NW_XRIDGE = 1e-4;
+  static constexpr double NW_XLAM = 0.9645, NW_X2LAM = 0.995, NW_XRIDGE = 1e-4;  // (NW_XLAM 0.97 before format 233)
   static constexpr double NW_XL2 = NW_XLAM * NW_XLAM, NW_XL4 = NW_XL2 * NW_XL2, NW_XL8 = NW_XL4 * NW_XL4;
   static constexpr double NW_XLK = NW_XL8 * NW_XL8;  // (NW_XLAM to the NW_K)
   static constexpr double NW_X2L2 = NW_X2LAM * NW_X2LAM, NW_X2L4 = NW_X2L2 * NW_X2L2, NW_X2L8 = NW_X2L4 * NW_X2L4;
@@ -1005,8 +1006,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static_assert((NWC_K & (NWC_K - 1)) == 0 && NWC_K % 4 == 0, "nwc_e's ring a power of 2, nw_dot()'s 4s");
   // (NWC_MU 0.02 and NWC_LAM 0.88 before format 171, 0.08 and 0.85 before format 185, NWC_MU 0.1 before format 226,
   // 0.13 before format 227, 0.169 before format 230, NWC_LAM 0.9 before format 229, 0.915 before format 230; NWC_LAM2
-  // 0.97 before format 229; NWC_RIDGE 0.04 before format 171, 0.02 before format 226, 0.026 before format 229)
-  static constexpr double NWC_MU = 0.13, NWC_LAM = 0.9065, NWC_LAM2 = 0.95, NWC_RIDGE = 0.075;
+  // 0.97 before format 229, 0.95 before format 233; NWC_RIDGE 0.04 before format 171, 0.02 before format 226, 0.026
+  // before format 229, 0.075 before format 233)
+  static constexpr double NWC_MU = 0.13, NWC_LAM = 0.9065, NWC_LAM2 = 0.9615, NWC_RIDGE = 0.0444;
   // (since format 187 each NLMS fit's step by its error times s / sqrt(s^2 + NWC_RK e^2), s the
   // spread: robust to the errors it can't follow, as the fits' samples' weights are (NW_WG))
   static constexpr double NWC_RK = 0.05;
@@ -1234,10 +1236,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 225 times the channel's own two by the sample's place in its 8, each from 1,
   // learned as nw_lsc is, within NW_LJL..NW_LJH: nw_lj by the subband's group (subband 0, 1-3,
   // 4-15, the rest: nw_ljg()) at NW_LJE, nw_ls by the subband at NW_LSE; nw_lsj() their product)
-  double nw_lj[NCH][4][8], nw_ls[NCH][NSUB][8];
+  // Since format 233 times a third, nw_la by the ABITS a (15 the rest), learned so at NW_LAE: the
+  // low ABITS' values the nearer their centres than the spread says, the scale at ABITS 1-2 some
+  // 0.85 of the rest's)
+  double nw_lj[NCH][4][8], nw_ls[NCH][NSUB][8], nw_la[NCH][16];
   static constexpr double NW_LJE = 0.0005, NW_LSE = 0.001, NW_LJL = 0.65, NW_LJH = 2.0;  // (NW_LJL 0.5 before format 226)
+  static constexpr double NW_LAE = 0.0005;
   static int nw_ljg(int b) { return b == 0 ? 0 : b < 4 ? 1 : b < 16 ? 2 : 3; }
-  double nw_lsj(int ch, int b, int j) const { return nw_lj[ch][nw_ljg(b)][j & 7] * nw_ls[ch][b][j & 7]; }
+  double nw_lsj(int ch, int b, int j, int a) const {
+    return nw_lj[ch][nw_ljg(b)][j & 7] * nw_ls[ch][b][j & 7] * nw_la[ch][a < 15 ? a : 15];
+  }
   // (since format 225 the z path's logistic scale, zsc, times the channel's nw_zc and its nw_za by
   // the subband below's surprise at the sample's place this subsubframe: nw_zx, the |residual| over
   // the scale it was coded at, either path's (its subsubframe nw_zxi), in nw_zbk()'s 8 buckets, 8
@@ -1246,6 +1254,28 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   S64 nw_zxi[NCH][NSUB][8];
   static constexpr double NW_ZE = 0.002, NW_ZAL = 0.39, NW_ZAH = 3.0;  // (NW_ZAL 0.3 before format 226)
   static int nw_zbk(double x) { return x < 0.35 ? 0 : x < 0.7 ? 1 : x < 1.05 ? 2 : x < 1.4 ? 3 : x < 2.0 ? 4 : x < 2.8 ? 5 : x < 4.0 ? 6 : 7; }
+  // (since format 233 nw_za's bucket the root mean square of the subband below's surprises at the
+  // sample's place and either side of it, those coded this subsubframe, 8 none (nw_zbs()): the one
+  // at the place alone the noisier)
+  INLINE int nw_zbs(int ch, int b, int jj, S64 id) const {
+    const double* const x = nw_zx[ch][b - 1];
+    const S64* const xi = nw_zxi[ch][b - 1];
+    double t = 0.0;
+    int n = 0;
+    if (jj > 0 && xi[jj - 1] == id) t += x[jj - 1] * x[jj - 1], n++;
+    if (jj < 7 && xi[jj + 1] == id) t += x[jj + 1] * x[jj + 1], n++;
+    if (xi[jj] == id) t += x[jj] * x[jj], n++;
+    return n ? nw_zbk(sqrt(t / n)) : 8;
+  }
+  // (since format 233 the z path's centre, the fit's value nwd0 shrunk by its gain g (nwg), as nwd0 (g
+  // (1 + k1) + (1 - g) k2): k1 and k2 the channel's by the ABITS' class (nw_akc(): 0-2, 3-6, 7-10, the
+  // rest), from NW_KC0 and 0, each value they code a step NW_KCE of the log-loss's gradient, tanh(e /
+  // 2) times its regressor (g nwd0 and (1 - g) nwd0 over the scale, e the residual over it) over 1
+  // plus their squares, within -1..1: the values the z path codes lie nearer 0 than g nwd0, k1 some
+  // -0.4 in hindsight in every class)
+  double nw_ck[NCH][4][2];
+  static constexpr double NW_KCE = 0.04, NW_KC0 = -0.4;
+  static int nw_akc(int a) { return a <= 2 ? 0 : a <= 6 ? 1 : a <= 10 ? 2 : 3; }
   // (since format 225, where both the fit and the z path can code a sample, the fit warm and a cell's
   // rule held: how each one's logistic has priced the subband's values, -log2 of its mass at the
   // value, at least 2^-40 (nw_lmass()), the one not taken's at the scale it would have had; the fit's
@@ -1281,6 +1311,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // them: nw_z's; nw_hc learned as nw_hz is; since format 190 plus nw_h3 times the same of the
   // channel two before's, nw_h3 learned so too)
   double nw_hc[NCH], nw_h3[NCH];
+  // (since format 233 plus nw_hy times the spread's square times the mean of z^2 - 1 of the subband
+  // below's samples either side of the sample's place in its 8 (nw_zb1()), where nw_hz's is; nw_hy
+  // learned as nw_hz is)
+  double nw_hy[NCH];
+  INLINE double nw_zb1(int ch, int b, int jj) const {
+    const double* const z = nw_z[ch][b - 1];
+    return jj == 0 ? z[1] * z[1] : jj == 7 ? z[6] * z[6] : 0.5 * (z[jj - 1] * z[jj - 1] + z[jj + 1] * z[jj + 1]);
+  }
   // (since format 173 a channel the WAV doesn't bind, its HF VQ indexes, after sdn's flag of
   // whether the subband's last one, by a mixture over the code book's HV_N entries, that one left
   // out, code_hfvq_nw(): how often each has been the index in the stream and in the subband (hv_t0,
@@ -2921,9 +2959,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     am_ve = AM_E0;
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++) nw_ba[c][k] = nw_bb[c][k] = nw_bs[c][k] = nw_bf[c][k] = 1.0;
-    for (int c = 0; c < NCH; c++) nw_bw[c] = 0.0, nw_lsc[c] = NW_LS, nw_hl[c] = nw_hd[c] = nw_hz[c] = nw_hc[c] = nw_h3[c] = 0.0;
+    for (int c = 0; c < NCH; c++) nw_bw[c] = 0.0, nw_lsc[c] = NW_LS, nw_hl[c] = nw_hd[c] = nw_hz[c] = nw_hc[c] = nw_h3[c] = nw_hy[c] = 0.0;
     for (int c = 0; c < NCH; c++) {
       for (int k = 0; k < 4 * 8; k++) nw_lj[c][k >> 3][k & 7] = 1.0;
+      for (int k = 0; k < 16; k++) nw_la[c][k] = 1.0;
+      for (int k = 0; k < 4; k++) nw_ck[c][k][0] = NW_KC0, nw_ck[c][k][1] = 0.0;
       for (int k = 0; k < NSUB * 8; k++) nw_ls[c][k >> 3][k & 7] = 1.0;
       nw_zc[c] = 1.0;
       for (int k = 0; k < 9; k++) nw_za[c][k] = 1.0;
@@ -8439,6 +8479,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     double nhz = 0.0;  // (since format 188 the subband below's surprise's term)
     double nhc = 0.0;  // (since format 189 the channel before's)
     double nh3 = 0.0;  // (since format 190 the channel two before's)
+    double nhy = 0.0;  // (since format 233 the subband below's either side)
     S64 nwq = 0;
     bool nwr = false;
     const bool nrl = nwp && nw_rule();  // (since format 187 the stream's rule held)
@@ -8793,7 +8834,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // over smp's; at par, `sur/s.dts` 6530 bytes bigger, less a 128th or 64th, 2932 and 5427)
     const bool pkm = pk_ok && a > 2 && !nwr && !pkz_on[pka] && pkz_n[pka] < PKZ_N;
     const bool nwz = nwp && !nwr && ss > 0 && (nwok || nwpk);
-    const double zc = nwz ? nwg * nwd0 : 0.0;
+    const double* const nwk_c = nw_ck[ch][nw_akc(a)];  // (since format 233)
+    const double zc = nwz ? nwd0 * (nwg * (1.0 + nwk_c[0]) + (1.0 - nwg) * nwk_c[1]) : 0.0;
     const S64 zq = (S64)llround(zc), zs = zc < (double)zq ? -1 : 1;
     double zsc = 0.0;
     if (nwz) {
@@ -8913,6 +8955,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (nrl && b > 0 && s.abits[ch][b - 1]) {
         const double z = nw_z[ch][b - 1][j & 7];
         nhz = bb2 * (z * z - 1.0);
+        nhy = bb2 * (nw_zb1(ch, b, j & 7) - 1.0);
       }
       if (nrl && ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1] && s.abits[ch - 1][b] && !bound[ch - 1]) {  // (since format 189)
         const double z = nw_z[ch - 1][b][j & 7];
@@ -8922,7 +8965,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         const double z = nw_z[ch - 2][b][j & 7];
         nh3 = bb2 * (z * z - 1.0);
       }
-      const double t = bb2 + nw_hl[ch] * nhv + nw_hd[ch] * nhd + nw_hz[ch] * nhz + nw_hc[ch] * nhc + nw_h3[ch] * nh3;
+      const double t = bb2 + nw_hl[ch] * nhv + nw_hd[ch] * nhd + nw_hz[ch] * nhz + nw_hc[ch] * nhc + nw_h3[ch] * nh3 + nw_hy[ch] * nhy;
       nsh = sqrt(t < 0.25 * bb2 ? 0.25 * bb2 : t);
       const double q = t / bb2;  // (since format 225 smn's vi: 0-7 under 0.8, 1.1, 1.5, 2, 3, 5, 9, more)
       D.vi = q < 0.8 ? 0 : q < 1.1 ? 1 : q < 1.5 ? 2 : q < 2.0 ? 3 : q < 3.0 ? 4 : q < 5.0 ? 5 : q < 9.0 ? 6 : 7;
@@ -8931,7 +8974,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     int zb = 8;
     double zse = zsc;
     if (nwz) {
-      if (b && nw_zxi[ch][b - 1][j & 7] == zxid) zb = nw_zbk(nw_zx[ch][b - 1][j & 7]);
+      if (b) zb = nw_zbs(ch, b, j & 7, zxid);
       zse = zsc * nw_za[ch][zb] * nw_zc[ch];
     }
     // (since format 225 both paths' logistics where both can code it, the one not taken's as it would
@@ -8942,10 +8985,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (nwk) {
       if (!nwr) {
         const double bb2 = nw_bb[ch][b] * nw_bb[ch][b];
-        double hz = 0.0, hc = 0.0, h3 = 0.0;
+        double hz = 0.0, hc = 0.0, h3 = 0.0, hy = 0.0;
         if (nrl && b > 0 && s.abits[ch][b - 1]) {
           const double z = nw_z[ch][b - 1][j & 7];
           hz = bb2 * (z * z - 1.0);
+          hy = bb2 * (nw_zb1(ch, b, j & 7) - 1.0);
         }
         if (nrl && ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1] && s.abits[ch - 1][b] && !bound[ch - 1]) {
           const double z = nw_z[ch - 1][b][j & 7];
@@ -8955,10 +8999,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           const double z = nw_z[ch - 2][b][j & 7];
           h3 = bb2 * (z * z - 1.0);
         }
-        const double t = bb2 + nw_hl[ch] * nhv + nw_hd[ch] * nhd + nw_hz[ch] * hz + nw_hc[ch] * hc + nw_h3[ch] * h3;
+        const double t = bb2 + nw_hl[ch] * nhv + nw_hd[ch] * nhd + nw_hz[ch] * hz + nw_hc[ch] * hc + nw_h3[ch] * h3 + nw_hy[ch] * hy;
         nshf = sqrt(t < 0.25 * bb2 ? 0.25 * bb2 : t);
       }
-      sf = nw_lsc[ch] * nw_lsj(ch, b, j) * nshf;
+      sf = nw_lsc[ch] * nw_lsj(ch, b, j, a) * nshf;
       zc2 = nwg * nwd0;
       if (!nwz) {
         double ktz = ktq;
@@ -8972,8 +9016,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         }
         const double ms = nwok ? nw_g() * ktz * ktz : nwc.ks / nwc.kn * (double)hi * (double)hi;
         const double z0 = 0.55132889542179204 * sqrt(ms + 1.0 / 12.0);
-        int zb2 = 8;
-        if (b && nw_zxi[ch][b - 1][j & 7] == zxid) zb2 = nw_zbk(nw_zx[ch][b - 1][j & 7]);
+        const int zb2 = b ? nw_zbs(ch, b, j & 7, zxid) : 8;
         zs2 = z0 * nw_za[ch][zb2] * nw_zc[ch];
       } else {
         const double dq = nw_dq[ch][b] * 0.69314718055994531;
@@ -8992,8 +9035,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         D.cs = e > 0.25 ? (sg > 0 ? 1 : 2) : e < -0.25 ? (sg < 0 ? 1 : 2) : 0;
       }
       v = nwq + sg * code_index_nw(D, ENC ? sg * (v - nwq) : 0, rlo, rhi, &how, 0, sg * (nwd - (double)nwq),
-                                   nw_lsc[ch] * nw_lsj(ch, b, j) * nsh, bon ? &bud : nullptr);
-      nw_zx[ch][b][j & 7] = fabs((double)v - nwd) / (nw_lsc[ch] * nw_lsj(ch, b, j) * nsh), nw_zxi[ch][b][j & 7] = zxid;
+                                   nw_lsc[ch] * nw_lsj(ch, b, j, a) * nsh, bon ? &bud : nullptr);
+      nw_zx[ch][b][j & 7] = fabs((double)v - nwd) / (nw_lsc[ch] * nw_lsj(ch, b, j, a) * nsh), nw_zxi[ch][b][j & 7] = zxid;
     } else if (nwz) {  // (the same about the shrunk fit's value)
       const S64 rlo = zs > 0 ? lo - zq : zq - hi, rhi = zs > 0 ? hi - zq : zq - lo;
       v = zq + zs * code_index_nw(D, ENC ? zs * (v - zq) : 0, rlo, rhi, &how, 1, zs * (zc - (double)zq), zse,
@@ -9222,7 +9265,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       // nw_bs) / s, tanh(x / 2) as 1 - 2 nw_tail(x); since format 173 c by it too, d/d(log c) of
       // -log p being (1 - x tanh(x / 2)))
       if (nwr && ss > 0 && nw_bb[ch][b] >= NW_BM) {
-        const double sb = nsh, x = ar / (nw_lsc[ch] * nw_lsj(ch, b, j) * sb), th = 1.0 - 2.0 * nw_tail(x);
+        const double sb = nsh, x = ar / (nw_lsc[ch] * nw_lsj(ch, b, j, a) * sb), th = 1.0 - 2.0 * nw_tail(x);
         double& w = nw_bw[ch];
         w -= NW_BE * (1.0 - x * th) / sb * (nw_bf[ch][b] - nw_bs[ch][b]);
         double& l = nw_hl[ch];  // (since format 187 the variances' weights)
@@ -9240,6 +9283,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         double& l3 = nw_h3[ch];  // (since format 190)
         l3 -= NW_HZ * (1.0 - x * th) / sb * nh3 / (2.0 * sb);
         l3 = l3 < 0.0 ? 0.0 : l3 > NW_HL ? NW_HL : l3;
+        double& ly = nw_hy[ch];  // (since format 233)
+        ly -= NW_HZ * (1.0 - x * th) / sb * nhy / (2.0 * sb);
+        ly = ly < 0.0 ? 0.0 : ly > NW_HL ? NW_HL : ly;
         w = w < 0.0 ? 0.0 : w > 1.0 ? 1.0 : w;
         double& lc = nw_lsc[ch];
         lc *= 1.0 - NW_LCE * (1.0 - x * th);
@@ -9250,9 +9296,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         double& ls = nw_ls[ch][b][j & 7];
         ls *= 1.0 - NW_LSE * (1.0 - x * th);
         ls = ls < NW_LJL ? NW_LJL : ls > NW_LJH ? NW_LJH : ls;
+        double& la = nw_la[ch][a < 15 ? a : 15];  // (since format 233)
+        la *= 1.0 - NW_LAE * (1.0 - x * th);
+        la = la < NW_LJL ? NW_LJL : la > NW_LJH ? NW_LJH : la;
       }
       if (nwz && zsc > 0.0) {  // (since format 225: zse's multipliers)
-        const double x = fabs((double)v - zc) / zse, g = 1.0 - x * (1.0 - 2.0 * nw_tail(x));
+        const double x = fabs((double)v - zc) / zse, th = 1.0 - 2.0 * nw_tail(x), g = 1.0 - x * th;
+        {  // (since format 233 the centre's gains)
+          double* const k = nw_ck[ch][nw_akc(a)];
+          const double x1 = nwg * nwd0 / zse, x2 = (1.0 - nwg) * nwd0 / zse;
+          const double m = NW_KCE * ((double)v >= zc ? th : -th) / (1.0 + x1 * x1 + x2 * x2);
+          k[0] += m * x1, k[1] += m * x2;
+          k[0] = k[0] < -1.0 ? -1.0 : k[0] > 1.0 ? 1.0 : k[0];
+          k[1] = k[1] < -1.0 ? -1.0 : k[1] > 1.0 ? 1.0 : k[1];
+        }
         double& za = nw_za[ch][zb];
         za *= 1.0 - NW_ZE * g;
         za = za < NW_ZAL ? NW_ZAL : za > NW_ZAH ? NW_ZAH : za;
