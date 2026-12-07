@@ -3287,6 +3287,69 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   list over 300 KB/s both ways, the least `dts_es.dtsc` without its WAV, 316, 312 and 305
   compressing and 313, 314 and 307 decompressing (format 235's build 311, 313 and 307, and 313, 308
   and 310), then the DTS:X sample with its WAV compressing, 337, 314 and 326 (337, 317 and 333).
+  Since format 237, a decoded WAV's TMODE, where the transient search runs (above), is coded against
+  four things more (sdd's sa, sb, sp and sk): how many of the channel's other subbands in the
+  subframe the search finds a transient in, above it and below it (none, 1, 2, 3-4, 5-8, 9-16, more;
+  the searches made at the subframe's first TMODE); how likely the transient rule (T 1 + b/19,
+  above) is to find one in the values the encoder may have had, each the decode's and its
+  quantization's error, uniform over the step s of the subband's ABITS at the RMS rule's scale
+  factor, so that each subsubframe's energy, and that of the subband's last 8 values where it last
+  didn't predict, is near a normal (the decoded values' squares' sum and 8 s^2/12, its variance
+  s^2/3 that sum and 8 s^4/180), each rise's chance taken as if the energies were apart (under
+  0.001, 0.01, 0.05, 0.15, 0.35, 0.65, 0.85, 0.95, 0.99, more); and where the likeliest TMODE so
+  lies (the rule's, none, another). On the dumps of the 35 WAV runs, sdd 13910 bytes to 13384 (by sp
+  and sk alone 13439, by sa and sb alone 13882): `dtswavsample14.wav`'s 2729 to 2539, Fire's 1956 to
+  1761, `padded.dtsc`'s 3444 to 3370. Its scale factors where the search is unsure (above: the
+  posterior's classes outside the VQ subbands and in them) are coded against gq, where the RMS of
+  the subband's values, their mean square less the WAV's rounding noise's (its variance a 32nd of
+  the LSB's square over 12 a value, half that where two channels' values are meaned), lies against
+  the guess's scale factor: outside the VQ subbands in eighth octaves from 1/2 to 2, in them quarter
+  octaves from 1/16 to 2^(1/2). Where the decode's values are small, several scale factors' lattices
+  fit them, and which the encoder's is goes with how loud they are against each:
+  `dtswavsample16.wav`'s unsure VQ scale factors under 1/13.5 of the guess's were the guess 63% of
+  the time, from 1/13.5 to 1/6.7 37%, the next one up 42%; outside the VQ subbands
+  `dtswavsample14.wav`'s the guess 98% of the time under 1, the next one up 82% from 1 to 1.09, and
+  the 16-bit decode of `ES_6.1_16bit.dtsc`'s the guess 96% from 0.84 to 1, the next one up 30% from
+  1 to 1.09, the third up 83% from 1.30 to 1.41. scd 31832 bytes to 28527 (the VQ subbands' alone,
+  31206): `padded.dtsc`'s 4251 to 3107, `dtswavsample16.wav`'s 6613 to 6253, the 16-bit decodes of
+  `ES_6.1_16bit.dtsc` and `open_bitrate.dtsc` 4429 to 4107 and 5790 to 5636, `dtswavsample14.wav`'s
+  512 to 385. And the staircases its ABITS are guessed by (above) go by its values' energies less
+  that noise, which the encoder's values hadn't, floored at a quarter of it: abd 43013 bytes to
+  41720 (`padded.dtsc`'s 16378 to 15731; by half the noise 16282, by twice it 15843; with the floor
+  all of it 15867, 1/256 of it 16268), and with abd's staircase lines retuned 41674 (`padded.dtsc`'s
+  15725, `open_bitrate.dtsc`'s 16-bit decode's 2889 to 2871, `dtswavsample16.wav`'s 3430 to 3417).
+  The RMS rule's scale factors that the ABITS and PMODE go by, on the mean square less the noise
+  too, 3 bytes bigger. sdd's, scd's and abd's lines retuned by ftune on those dumps. The corpus's 36
+  WAV runs 304171 bytes to 299002 (1.70%: `padded.dtsc` and `padded.dts` 1872 each, 2.5%;
+  `dtswavsample16.wav` 374, 2.2%; `ES_6.1_16bit.dtsc` with its 16-bit WAV 320 and
+  `open_bitrate.dtsc` with its 170, 2.0% and 1.1%; `dtswavsample14.wav` 313, 1.4%; Fire 214, 6.3%;
+  `dts_es.dtsc` with its 16-bit WAV 34 and with its full WAV 11, `96-24.dtsc` 6, the DTS:X sample 1;
+  FATE's two 5.1 core samples 5 and 3 bigger, its XXCH sample 5, its XCH sample 3, its two X96
+  samples 1 each; the other 19 the same), the 31 without it the same. Callgrind: compressing
+  `dts_es.dtsc` without its WAV 13358.5 million instructions to 13360.5, decompressing it 13179.5 to
+  13182.5; with their WAVs FATE's XCH sample 167.72 to 168.66 compressing (0.56% more: the other
+  subbands' transient searches and the noise's sums) and 141.02 to 141.65 decompressing, its X96
+  sample 361.35 to 362.21 and 323.02 to 323.85, the DTS:X sample 75.52 to 75.63 and 61.05 to 61.12;
+  without them 0.1% more at most; the minor page faults with their WAVs 93 to 161 more (the DTS:X
+  sample's 2288 to 2381 compressing and 2102 to 2198 decompressing, FATE's XCH sample's 2531 to 2692
+  and 2351 to 2514, its X96 sample's 3397 to 3553 and 3170 to 3324), without them 15 more at most.
+  By 60 runs paired with format 236's build, compressing `dts_es.dtsc` with its WAV takes 2.3% more
+  time (its 90% interval 1.1% to 3.7% more), decompressing it 1.9% more (1.1% to 4.0% more), the
+  DTS:X sample with its WAV 2.0% more (1.6% to 3.0% more; a sample of 4024 bytes, its time 12
+  milliseconds, where the page faults cost more than the instructions), FATE's X96 sample with its
+  1.0% more compressing (0.3% to 2.3% more) and 1.4% more decompressing (0.5% to 2.1% more), its XCH
+  sample with its 2.3% more compressing (0.8% to 4.5% more); without their WAVs, `dts_es.dtsc` the
+  same compressing (1.5% less to 0.9% more) and 1.3% less decompressing (1.7% less to 0.2% more),
+  the DTS:X sample the same compressing (1.3% less to 1.4% more), FATE's XCH sample the same
+  decompressing (1.0% less to 2.2% more). By the medians of 15 runs interleaved with it, three
+  times, every sample of the check list over 300 KB/s both ways but, in one round each, the DTS:X
+  sample without its WAV compressing (238; format 236's build's runs there slow too, their 10th
+  percentile 172 as this one's 171) and FATE's XCH sample without its WAV decompressing (280; format
+  236's build 332), which four rounds more put at 314, 330, 331 and 349 and at 396, 392, 399 and 396
+  (format 236's build 311, 324, 340 and 361, and 387, 397, 410 and 397); the least `dts_es.dtsc`
+  without its WAV, 312, 310 and 316 compressing and 317, 309 and 311 decompressing (format 236's
+  build 317, 305 and 310, and 316, 308 and 316), and the DTS:X sample with its WAV compressing, 305,
+  329 and 320 (312, 331 and 327).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4881,7 +4944,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (236), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (237), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

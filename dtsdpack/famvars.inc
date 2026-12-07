@@ -141,7 +141,13 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      1 + the transient rule's (since format 217: model_smp.inc's er_guess(); formats 211-216 the
 //      subsubframe after the largest rise), its ac the search's sureness, and where it finds none
 //      (7) and the rule has one, 4-6: how far apart the RMS rule's scale factors of the parts before
-//      it and from it on lie (0, 1, more; since format 217)
+//      it and from it on lie (0, 1, more; since format 217); and since format 237 SF_TMSR's sa and
+//      sb, how many of the channel's other subbands in the subframe the transient search finds a
+//      transient in, above it and below it (1-7: none, 1, 2, 3-4, 5-8, 9-16, more), sp how likely
+//      the transient rule has a transient in the values the decode's may have been, their
+//      quantization's errors uniform (model_smp.inc's noise_rule(): 1-10, under 0.001, 0.01, 0.05,
+//      0.15, 0.35, 0.65, 0.85, 0.95, 0.99, more), sk where the likeliest TMODE lies (1 the rule's,
+//      2 none, 3 another); 0 each for the other fields
 // abt: bd, cc, la the last ABITS (1 + it, 0 none), lb the subband below's in the subframe (1 + it,
 //      0 none), es the audio's energy in the subband as a scale factor index (the RMS rule's; 1 +
 //      it, 0 none), de its change from the last (0-8, 9 none), ls the last scale factor less the
@@ -204,7 +210,11 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      its best taken 14, 13, 12 by its band of sureness (2-4, 1.25-2, under 1.25 times the
 //      next's error), the RMS rule's taken where the two differ 11, 10, 9, where they don't 8, 7, 6;
 //      since format 201 a VQ subband's unsure one, 5 or 4 by those bands, and under 1.25 times, 3
-//      where the second nearest lies above it, 2 below
+//      where the second nearest lies above it, 2 below; since format 237 gq, where the search is
+//      unsure, the RMS of the values less the WAV's rounding noise over the guess's scale factor:
+//      outside the VQ subbands (pl 6-14) in eighth octaves, 1 under 1/2, 2-17 to 2, 18 more; a VQ
+//      subband's (pl 2-5) in quarter octaves, 19 under 1/16, 20-37 to 2^(1/2), 38 more
+//      (model_smp.inc's sf_gq()); 0 else
 // smp: ab ABITS (1-26; 27 an LFE sample's), hw the code (1 Huffman, 2 plain, 3 block codes), pk whether the audio
 //      predicts the index, nr how near the rounding boundary its value lies, as log2 of its
 //      distance in steps (0-15: 2^-17 or nearer to 2^-2 or farther), nl the same in the channel's
@@ -249,14 +259,14 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      (tc_qlog; the tail's and the gap's from their end), cl
 //      the byte at the place in the last field of the kind (0 none, else 1 + it)
 #define M_hdr_VARS(X) X(fld) X(lv) X(l2) X(pos) X(st) X(nch)
-#define M_sid_VARS(X) X(fld) X(cc) X(bd) X(lv) X(pq) X(st) X(ac) X(ab) X(ec) X(tr)
+#define M_sid_VARS(X) X(fld) X(cc) X(bd) X(lv) X(pq) X(st) X(ac) X(ab) X(ec) X(tr) X(sa) X(sb) X(sp) X(sk)
 #define M_sdd_VARS(X) M_sid_VARS(X)  // (sid's, where the WAV is decoded: the model's dw_rule())
 #define M_sdn_VARS(X) M_sid_VARS(X)  // (sid's, a channel the WAV doesn't bind)
 #define M_jsc_VARS(X) M_sid_VARS(X)  // (sid's, fld SF_JSCALE)
 #define M_abt_VARS(X) X(bd) X(cc) X(la) X(lb) X(es) X(de) X(ls) X(pm) X(st) X(nb) X(mx) X(sn) X(sd) X(nn) X(sc) X(eq) X(sm) X(bg) X(ag) X(sx)
 #define M_abn_VARS(X) M_abt_VARS(X)  // (abt's, a channel the WAV doesn't bind)
 #define M_abd_VARS(X) M_abt_VARS(X)  // (abt's, where the scale factor or the bit allocation search shows the WAV decoded)
-#define M_scl_VARS(X) X(kd) X(ab) X(pm) X(pk) X(pn) X(lp) X(hm) X(bd) X(dp) X(cc) X(nb) X(pl)
+#define M_scl_VARS(X) X(kd) X(ab) X(pm) X(pk) X(pn) X(lp) X(hm) X(bd) X(dp) X(cc) X(nb) X(pl) X(gq)
 #define M_scn_VARS(X) M_scl_VARS(X)  // (scl's, a channel the WAV doesn't bind)
 #define M_scd_VARS(X) M_scl_VARS(X)  // (scl's, where the scale factor search shows the WAV decoded)
 #define M_hit_VARS(X) X(pm) X(nr) X(nl) X(ab) X(ql) X(hm)

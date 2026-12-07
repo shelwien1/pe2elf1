@@ -752,7 +752,7 @@ struct Model : ModelX96<f_DEC, LV> {
         account(CAT_SIDE);
         int gt = -1, gc = 0;
         if (twin_field(fid, ch, b, v, lo, hi)) break;
-        if (bound[ch] && B::ss_rule() && !B::pm_lossless()) gt = B::tmode_search(r, s, ch, b, &gc);  // (since format 197)
+        if (bound[ch] && B::ss_rule() && !B::pm_lossless()) gt = tm_search(r, s, ch, b, &gc);  // (since format 197)
         if (gt >= 0) {
           auto rel = [&](int c, int k) {  // (0 none coded, 1 none there, 2 the search's, 3 another)
             return c < r.ch0() || k < 0 || k >= r.nvqsub[c] || !s.abits[c][k] ? 0 : !s.tmode[c][k] ? 1 : s.tmode[c][k] == gt ? 2 : 3;
@@ -777,8 +777,22 @@ struct Model : ModelX96<f_DEC, LV> {
             gc = 4 + imin(s1 > s2 ? s1 - s2 : s2 - s1, 2);
           }
           B::sst = 3 + mg + 6 * (pt > 1) + 12 * (gt > 0);
+          {  // (since format 237 how many of the channel's other subbands the search finds a transient
+             // in, above it and below it, as sa and sb; and the transient rule on the energies the
+             // encoder's values may have had, sp and sk: model_smp.inc's noise_rule())
+            int na = 0, nb = 0;
+            for (int k = 0; k < r.nvqsub[ch]; k++) {
+              if (tm_g[ch][k] <= 0 || k == b) continue;
+              if (k > b) na++;
+              else nb++;
+            }
+            auto bk = [](int n) { return 1 + (n <= 2 ? n : n <= 4 ? 3 : n <= 8 ? 4 : n <= 16 ? 5 : 6); };
+            B::ssa = bk(na), B::ssb = bk(nb);
+          }
+          B::noise_rule(r, s, ch, b, pt - 1, &this->ssp, &this->ssk);
           v = side_code(SF_TMSR, ch, b, v, lo, hi, 0, 1 + gt, pt, gc, 1 + imin(s.abits[ch][b], 26),
                         ec[ch][b], 6 + 4 * rel(ch, b - 1) + rel(ch - 1, b));
+          B::ssa = B::ssb = B::ssp = B::ssk = 0;
           B::er_update(s, ch, b, (int)v);
         }
         else if (bound[ch]) {  // (a lossless WAV's: against the rule, its class the context ac; and how the
@@ -890,7 +904,7 @@ struct Model : ModelX96<f_DEC, LV> {
         M_sdn_v D;  // (since format 181 under a logistic about the fit's value: lfe_val_n(); side_code()'s before)
         D.fld = SF_LFE, D.cc = chan_class(0), D.bd = 0, D.lv = vvar((S32)(pv + 129), kVal);
         D.pq = vvar(cur_j ? (S32)(s.lfe[cur_j - 1] + 129) : hist.lfe, kVal), D.st = B::sst;
-        D.ac = 8, D.ab = 0, D.ec = 9, D.tr = 0;
+        D.ac = 8, D.ab = 0, D.ec = 9, D.tr = 0, D.sa = D.sb = D.sp = D.sk = 0;
         const S64 u = B::lfe_val_n(B::f_sdn, D, v - lo, (int)(pv - lo), (int)(hi - lo + 1), mu - (double)lo);
         B::sst = u == pv - lo ? 1 : 2;
         v = u + lo;
@@ -1185,8 +1199,27 @@ struct Model : ModelX96<f_DEC, LV> {
     }
     return true;
   }
+  // the transient search's TMODE (B::tmode_search()) of each of the channel's subbands in the
+  // subframe, made at its first TMODE (since format 237): tm_g (-1 none: no ABITS), tm_c (its
+  // sureness), tm_k[ch] the subframe's tm_key where made (subframe()), tm_s[ch] its record
+  int tm_g[NCH][NSUB], tm_c[NCH][NSUB];
+  U32 tm_k[NCH] = {}, tm_key = 0;
+  const CoreSub* tm_s[NCH] = {};
+  int tm_search(const CoreRec& r, const CoreSub& s, int ch, int b, int* conf) {
+    if (tm_k[ch] != tm_key || tm_s[ch] != &s) {
+      tm_k[ch] = tm_key, tm_s[ch] = &s;
+      for (int k = 0; k < r.nvqsub[ch]; k++) {
+        int c = 0;
+        tm_g[ch][k] = s.abits[ch][k] ? B::tmode_search(r, s, ch, k, &c) : -1;
+        tm_c[ch][k] = c;
+      }
+    }
+    *conf = tm_c[ch][b];
+    return tm_g[ch][b];
+  }
   void subframe(const CoreRec& r, int sf) {
     cur_sf = sf;
+    tm_key++;
     B::jc_key++;
     B::sst = 0;
     if (r.xpass == 2) B::x96_subframe(r, sf);

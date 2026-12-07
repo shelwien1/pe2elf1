@@ -998,6 +998,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
     D.bd = b;
     D.cc = chan_class(ch);
     D.nb = 9;
+    D.gq = 0;
     v = this->scale(D, v, p, A, 64);
     if (p >= 0) {
       hm9[ch] = v == p ? 1 : 2;

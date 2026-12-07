@@ -3773,21 +3773,38 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // first ABITS on, less what those of the last subframes' ABITS left of theirs); until a subframe
   // has been seen, and in the extension's pass, where they would cost (ab_bits()) what the last
   // subframes' did. The subframe's ABITS all known, the staircases have them at its last level.
-  // the fine energy of the n values v: 128 times the log2 of their mean square (FE_NONE: all 0)
-  static S32 fine_energy(const S64* v, int n) {
+  // the fine energy of the n values v: 128 times the log2 of their mean square (FE_NONE: all 0);
+  // since format 237 less nz (fe_nz's), fe_less()'s
+  static S32 fine_energy(const S64* v, int n, U128 nz = 0) {
     U128 e = 0;
     for (int j = 0; j < n; j++) e += (U128)((S128)v[j] * v[j]);
-    return e ? fine_log2(e) - fine_log2((U128)n) : FE_NONE;
+    if (!e) return FE_NONE;
+    if (nz) e = fe_less(e, n, nz);
+    return fine_log2(e) - fine_log2((U128)n);
   }
   // the same in 2^-AP_FB of a log2 (AP_FB 9 before format 95: quarters of fine_energy()'s units)
   static constexpr int AP_FB = 18;
   static constexpr S64 AP_XU = (S64)1 << (AP_FB - 7), AP_XQ = (S64)1 << (AP_FB - 9);  // (a 128th, a quarter of one, so)
-  static S32 fine_energy_x(const S64* v, int n) {
+  static S32 fine_energy_x(const S64* v, int n, U128 nz = 0) {
     U128 e = 0;
     for (int j = 0; j < n; j++) e += (U128)((S128)v[j] * v[j]);
-    return e ? (S32)(log2_bits(e, AP_FB) - log2_bits((U128)n, AP_FB)) : FE_NONE;
+    if (!e) return FE_NONE;
+    if (nz) e = fe_less(e, n, nz);
+    return (S32)(log2_bits(e, AP_FB) - log2_bits((U128)n, AP_FB));
   }
   S32 fe_sx[NCH][NSUB];  // (fe_s's energies so: fine_energy_x()'s)
+  // (since format 237 a decoded WAV's (ss_rule()): the mean square its rounding adds to a value
+  // (a 32nd of the LSB's square over 12), which the encoder's values hadn't, so the staircases'
+  // energies are its values' less it (fe_s, fe_sx, the transient's part's), at least 2^-FE_NZF of
+  // it: `padded.dtsc`'s ABITS 16378 bytes to 15731, by half the noise 16282, by twice it 15843;
+  // with the floor all of it 15867, 1/256 of it 16268; 0 else)
+  U128 fe_nz = 0;
+  static constexpr int FE_NZF = 2;
+  // (the n values' sum of squares e less n times nz, floored so)
+  static U128 fe_less(U128 e, int n, U128 nz) {
+    const U128 z = nz * (U128)n, f = z >> FE_NZF;
+    return e > z + f ? e - z : f;
+  }
   // the staircase t's ABITS at the energy x (-1 none)
   static int stair_guess(const AbStair& t, S32 x) {
     int kb = -1;
@@ -3860,6 +3877,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (!p) bg_used = 0, memset(bg_done, 0, sizeof bg_done);
     L.nobs = 0;
     memcpy(ab_snap[p], ab_st[p], sizeof ab_snap[p]);
+    fe_nz = wav && ss_rule() ? (wav->bps == 2 ? (U128)1 << 48 : (U128)1 << 32) / 384 : 0;
     for (int ch = r.ch0(); ch < r.ch1(); ch++)
       for (int b = 0; b < r.nvqsub[ch]; b++) {
         fe_s[ch][b] = fe_a[ch][b] = fe_sx[ch][b] = FE_NONE;
@@ -3867,14 +3885,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         S64* const x = bud_v[ch][b];
         const int n = scale_values(s, ch, b, 0, s.nssc, x);
         int near;
-        fe_s[ch][b] = fine_energy(x, n);
+        fe_s[ch][b] = fine_energy(x, n, fe_nz);
         // (a transient's: the encoders' energy is the part from it on, where its second scale factor
         // is: ab_transient())
         int tk_ = 0;
         fe_s[ch][b] = ab_transient(s, ch, b, x, n, fe_s[ch][b], &fe_a[ch][b], &tk_);
         fe_sx[ch][b] = fe_s[ch][b] == FE_NONE   ? FE_NONE
-                       : fe_a[ch][b] != FE_NONE ? fine_energy_x(x + 8 * tk_, n - 8 * tk_)
-                                                : fine_energy_x(x, n);
+                       : fe_a[ch][b] != FE_NONE ? fine_energy_x(x + 8 * tk_, n - 8 * tk_, fe_nz)
+                                                : fine_energy_x(x, n, fe_nz);
         bud_n[ch][b] = n;
         bud_si[ch][b] = scale_pred(x, n, r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]), &near);
         // (a transient's: the bits of its second scale factor, where the code book codes differences
@@ -4052,7 +4070,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     int k;
     if (rise_max(s, ch, b, &k) < rise_thr(b)) return fe;
     if (tko) *tko = tk;
-    return *fa_ = fine_energy(x + 8 * tk, n - 8 * tk);
+    return *fa_ = fine_energy(x + 8 * tk, n - 8 * tk, fe_nz);
   }
   // the bits the core's bound subbands' samples would take at the table's ABITS at level l (where it
   // has none, the staircases', else the last ABITS)
@@ -6838,6 +6856,56 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   U32 er_hit[ER_NC][ER_NT], er_n[ER_NC], er_pm[2], er_sb[NSUB][2];
   static int er_class(int a) { return a <= 1 ? 0 : a <= 4 ? 1 : a <= 8 ? 2 : a <= 10 ? 3 : a <= 12 ? 4 : a <= 15 ? 5 : 6; }
   bool er_cut(int b) const { return er_sb[b][0] >= 64 && er_sb[b][1] * 32 < er_sb[b][0]; }
+  // the chance that a standard normal lies under z, by erf as Abramowitz and Stegun's 7.1.27 has it
+  // (to 5e-4; in arithmetic alone)
+  static double nr_phi(double z) {
+    const double x = (z < 0 ? -z : z) * 0.70710678118654752;
+    const double t = 1.0 + x * (0.278393 + x * (0.230389 + x * (0.000972 + x * 0.078108)));
+    const double t2 = t * t, e = 1.0 - 1.0 / (t2 * t2);
+    return z < 0 ? 0.5 * (1.0 - e) : 0.5 * (1.0 + e);
+  }
+  // The transient rule (er_guess()'s T, 19 + b over 19) on the values the encoder may have had
+  // (since format 237): each the decode's and its quantization's error, uniform over the step s of
+  // the subband's ABITS at the RMS rule's scale factor, so that each subsubframe's energy, and that
+  // of the subband's last 8 values where it last didn't predict (elast), is near a normal: the
+  // decoded values' squares' sum and 8 s^2/12, its variance s^2/3 that sum and 8 s^4/180; and the
+  // chance that the first rise past T is at each subsubframe (a rise at the first, or none, TMODE
+  // 0), each rise's chance as if the energies were apart. *sp 1 + the bucket of the chance of a
+  // transient (1-10: under 0.001, 0.01, 0.05, 0.15, 0.35, 0.65, 0.85, 0.95, 0.99, more), *sk where
+  // the likeliest TMODE lies (1 at k0, the rule's, 2 none, 3 another); 0 each without a TMODE
+  void noise_rule(const CoreRec& r, const CoreSub& s, int ch, int b, int k0, int* sp, int* sk) {
+    const int ns = s.nssc, a = s.abits[ch][b];
+    if (ns < 2 || !a) return void(*sp = *sk = 0);
+    S64 xr[NSMP];
+    const int n = scale_values(s, ch, b, 0, ns, xr);
+    const U32* tab = r.shuff[ch] == 6 ? SF7 : SF6;
+    int near;
+    const int p = scale_pred(xr, n, tab, sf_entries(r.shuff[ch]), &near);
+    const double sd = (double)step_for(r, ch, a, p) / 64.0, s2 = sd * sd, s4 = s2 * s2;
+    const double T = (19.0 + b) / 19.0;
+    double mp = (double)elast[ch][b], vp = s2 / 3.0 * mp + 8.0 * s4 / 180.0;
+    mp += 8.0 * s2 / 12.0;
+    double q[NSSF] = {0, 0, 0, 0}, surv = 1.0;
+    for (int k = 0; k < ns; k++) {
+      double e = 0;
+      for (int j = 8 * k; j < 8 * k + 8; j++) e += (double)X[ch][b][j] * (double)X[ch][b][j];
+      const double mu = e + 8.0 * s2 / 12.0, va = s2 / 3.0 * e + 8.0 * s4 / 180.0;
+      const double P = nr_phi((mu - T * mp) / (sqrt(va + T * T * vp) + 1e-9));
+      if (k == 0) q[0] = P, surv = 1.0 - P;
+      else q[k] = surv * P, surv *= 1.0 - P;
+      mp = mu, vp = va;
+    }
+    q[0] += surv;
+    const double p1 = 1.0 - q[0];
+    static const double E[9] = {0.001, 0.01, 0.05, 0.15, 0.35, 0.65, 0.85, 0.95, 0.99};
+    int bk = 0;
+    while (bk < 9 && p1 >= E[bk]) bk++;
+    int km = 0;
+    for (int k = 1; k < ns; k++)
+      if (q[k] > q[km]) km = k;
+    *sp = 1 + bk;
+    *sk = 1 + (km == k0 ? 0 : km == 0 ? 1 : 2);
+  }
   int er_guess(const CoreSub& s, int ch, int b, int* mg = nullptr) const {
     if (mg) *mg = 5;
     if ((s.pmode[ch][b] && er_pm[1] * 16 < er_pm[0]) || er_cut(b)) return 0;
@@ -7344,6 +7412,25 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       f.w[i] = a / L[i][i];
     }
   }
+  // (since format 237) where the RMS of a decoded WAV's values whose scale factor the search is
+  // unsure of, their mean square ms less the WAV's rounding noise's (its variance a 32nd of the
+  // LSB's square over 12 a value, half that where two channels' values are meaned), lies against
+  // the guess's scale factor sc: 1 + how many of the k edges the ratio's square passes, the first
+  // lo, each the last times f (code_scale()'s: outside the VQ subbands eighth octaves from 1/2 to 2,
+  // in theirs quarter octaves from 1/16 to 2^(1/2)). Where the decode's values are small, several
+  // scale factors' lattices fit them, and which the encoder's is goes with how loud they are against
+  // each: in `dtswavsample16.wav`'s unsure VQ scale factors, under 1/13.5 the guess right 63% of the
+  // time, from 1/13.5 to 1/6.7 37%, the next one up 42%; outside the VQ subbands
+  // `dtswavsample14.wav`'s right 98% under 1, the next one up 82% from 1 to 1.09, and the 16-bit
+  // decode of `ES_6.1_16bit.dtsc`'s 96% from 0.84 to 1, the next one up 30% from 1 to 1.09, the
+  // third up 83% from 1.30 to 1.41
+  static int sf_gq(double ms, U32 sc, double lo, int k, double f) {
+    const double t2 = (double)sc * (double)sc * 4294967296.0;  // (sc's square, 2^-2AQ_F)
+    double t = t2 * lo;
+    int q = 1;
+    for (int i = 0; i < k && ms >= t; i++, t *= f) q++;
+    return q;
+  }
   // (scl's, or scd's where the scale factor search shows the WAV decoded: ss_rule(); p2 scd's second guess)
   S64 scale(M_scl_v& D, S64 v, int p, S32 A, int max, int spu = 0, int sg = 0, const int* spc = nullptr,
             const double* spp = nullptr, int spk = 0, bool nw = false, double smu = -1.0, double sis = 0.0, int p2 = -1) {
@@ -7376,6 +7463,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     M_scl_v D;
     int p = -1, pc = -1, ps = -1, near = SB_N - 1, conf = 0, tried = 0, nlev = -1, pu = -1, ub = 0, uk = 0, up = -1, sec = -1;
     const int sg = b == NSUB - 1 ? 0 : hfb ? 1 : 2;  // (the posterior's: sf_post(), its class)
+    double gms = -1.0;  // (the values' mean square less the WAV's rounding noise: gq's)
     int spc[2 * SP_W + 1], spk = 0;
     double spp[2 * SP_W + 1];
     if (bound[ch]) {
@@ -7394,9 +7482,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       // the two channels' values, whose subband the decoder made of the same vector at the same scale
       // factor where the encoder gave the channel after this one's, the decode's rounding in each its
       // own. `open bitrate.dts`'s 16-bit decode 4.5% smaller)
+      bool lv = false;
       if (hfb && !j && !early && n == nsmp && link_vq(r, ch, b)) {
         const S64* const x1 = xs_vals(ch + 1, b);
         for (int i = 0; i < n; i++) v_[i] = (v_[i] + x1[i]) >> 1;
+        lv = true;
+      }
+      if (n && ss_rule()) {  // (gq's: the mean square less the rounding noise's, halved where two channels' mean)
+        double e = 0.0;
+        for (int i = 0; i < n; i++) e += (double)v_[i] * (double)v_[i];
+        const double u = wav->bps == 2 ? 16777216.0 : 65536.0;
+        gms = e / n - u * u / (lv ? 768.0 : 384.0);
+        if (gms < 0.0) gms = 0.0;
       }
       if (n) {
         // (a lossless WAV's top subband: its RMS with the bottom one's leak's noise in it, 2^-40 of
@@ -7730,6 +7827,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       for (int i = p + 1; !zero && i <= imin(p + 4, nz - 1) && pz < 0; i++)
         if (hz_any(xi, tz[i])) pz = i;
       if (!zero && pz < 0 && hz_any(xi, tz[p])) D.pl = 15;
+    }
+    // (since format 237 a decoded WAV's scale factor where the search is unsure: gq, sf_gq())
+    D.gq = 0;
+    if (bound[ch] && ss_rule() && p >= 0 && gms >= 0.0) {
+      const U32 sc = (r.shuff[ch] == 6 ? SF7 : SF6)[p];
+      if (hfb && D.pl >= 2 && D.pl <= 5) D.gq = 18 + sf_gq(gms, sc, 1.0 / 256.0, 19, 1.4142135623730951);
+      else if (!hfb && D.pl >= 6 && D.pl <= 14) D.gq = sf_gq(gms, sc, 0.25, 17, 1.1892071150027210);
     }
     v = scale(D, v, p, A, max, spu && p == p0, sg, spc, spp, spk, !bound[ch], smu, sis, lkp >= 0 ? lkp : pz);
     if (lkc >= 0) {
@@ -10026,7 +10130,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (A) {
       M_sdn_v D;
       D.fld = SF_HFVQ, D.cc = chan_class(ch), D.bd = b, D.lv = vvar(A, kVal), D.pq = 0, D.st = this->sst, D.ac = 8, D.ab = 0;
-      D.ec = 9, D.tr = 0;
+      D.ec = 9, D.tr = 0, D.sa = D.sb = D.sp = D.sk = 0;
       B::sel(B::f_sdn, D);
       if (B::f_sdn.bit(SN_SAME, ENC && v == A - 1)) {
         this->sst = 1;
@@ -10559,6 +10663,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     D.ab = 0;
     D.pm = 0;
     D.pk = 1;
+    D.gq = 0;
     D.pn = near;
     D.lp = lfe_lp;
     D.pl = 15;
@@ -10597,6 +10702,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     D.ab = 0;
     D.pm = 0;
     D.pk = 1;
+    D.gq = 0;
     D.pn = SB_N - 1;
     D.lp = lfe_lp;
     D.pl = 15;

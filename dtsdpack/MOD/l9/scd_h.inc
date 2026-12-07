@@ -1,9 +1,11 @@
 
 static const byte D9_scd_a_dp[7+1]={ 0,1,2,3,3,4,5,5 };
+static const byte D9_scd_a_gq[38+1]={ 0,0,1,1,2,2,2,2,3,4,4,5,5,5,5,6,7,8,8,8,8,8,9,10,10,10,10,11,12,13,13,13,13,13,13,13,13,14,15 };
 
 static const byte D9_scd_b_pn[7+1]={ 0,0,1,2,2,2,3,4 };
 static const byte D9_scd_b_dp[7+1]={ 0,1,1,2,2,2,3,4 };
 static const byte D9_scd_b_pl[15+1]={ 0,0,0,1,1,2,3,4,5,6,7,7,8,9,9,10 };
+static const byte D9_scd_b_gq[38+1]={ 0,0,0,0,0,0,1,2,3,4,5,6,7,8,8,8,8,8,8,8,9,10,11,11,11,12,13,14,15,16,16,16,16,17,17,17,18,18,18 };
 
 static const byte D9_scd_c_ab[27+1]={ 0,0,0,0,1,2,2,3,3,3,3,4,4,5,5,5,5,5,5,5,5,6,6,6,6,7,7,7 };
 
@@ -11,6 +13,7 @@ static const byte D9_scd_d_lp[9+1]={ 0,0,1,1,2,3,3,4,4,4 };
 
 
 static const byte D9_scd_f_pl[15+1]={ 0,0,0,1,2,3,3,4,4,5,5,6,7,8,9,10 };
+static const byte D9_scd_f_gq[38+1]={ 0,0,1,2,2,3,4,4,4,4,5,5,6,6,7,8,9,9,9,9,10,10,10,11,11,12,12,12,12,12,12,13,13,13,14,14,14,14,14 };
 
 static const byte D9_scd_g_kd[3+1]={ 0,1,2,3 };
 
@@ -37,12 +40,14 @@ static const byte D9_scd_t_kd[3+1]={ 0,1,2,3 };
 
 static const byte D9_scd_w_pn[7+1]={ 0,1,1,1,1,1,2,3 };
 static const byte D9_scd_w_pl[15+1]={ 0,0,0,1,2,2,2,2,3,4,5,5,6,7,7,8 };
+static const byte D9_scd_w_gq[38+1]={ 0,0,1,1,1,1,1,1,1,2,3,3,3,4,5,5,5,5,5,5,6,7,8,8,8,8,8,9,9,10,10,11,12,12,12,13,13,13,13 };
 
 static const byte D9_scd_x_dp[7+1]={ 0,1,2,2,3,4,5,6 };
 static const byte D9_scd_x_pl[15+1]={ 0,0,0,0,1,2,2,3,4,5,5,5,6,6,7,7 };
 static const byte D9_scd_x_ab[27+1]={ 0,0,0,0,0,0,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3,3 };
 static const byte D9_scd_x_lp[9+1]={ 0,0,1,1,1,1,1,1,2,3 };
 static const byte D9_scd_x_bd[31+1]={ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,2,2,3,4 };
+static const byte D9_scd_x_gq[38+1]={ 0,0,1,2,2,2,2,2,2,2,2,2,2,3,4,5,5,5,5,5,6,7,7,8,8,9,9,9,9,9,9,9,9,9,9,9,9,9,9 };
 
 
 static const int D9_scd_rA = (0+0) * (1);
@@ -108,12 +113,12 @@ static const int D9_scd_hN = (22+0) * (1);
 static const int D9_scd_hX = (16+0) * (1);
 
 
-static const long long D9_scd_a_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 6); // 12
-static const long long D9_scd_b_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 5), 5), 11); // 1650
+static const long long D9_scd_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 6), 16); // 192
+static const long long D9_scd_b_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 5), 5), 11), 19); // 31350
 static const long long D9_scd_c_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 8); // 48
 static const long long D9_scd_d_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 5); // 10
 static const long long D9_scd_e_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 2); // 4
-static const long long D9_scd_f_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 11); // 66
+static const long long D9_scd_f_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 11), 15); // 990
 static const long long D9_scd_g_Volume = tc_vmul(1, 4); // 4
 static const long long D9_scd_h_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 7), 11); // 154
 static const long long D9_scd_i_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 2), 2), 4); // 32
@@ -124,10 +129,10 @@ static const long long D9_scd_m_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 7); 
 static const long long D9_scd_n_Volume = tc_vmul(1, 4); // 4
 static const long long D9_scd_s_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 4), 2), 2), 8), 3); // 384
 static const long long D9_scd_t_Volume = tc_vmul(tc_vmul(1, 4), 2); // 8
-static const long long D9_scd_w_Volume = tc_vmul(tc_vmul(1, 4), 9); // 36
-static const long long D9_scd_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 2), 7), 2), 8), 4), 4), 1), 1), 5), 1), 1); // 35840
+static const long long D9_scd_w_Volume = tc_vmul(tc_vmul(tc_vmul(1, 4), 9), 14); // 504
+static const long long D9_scd_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 2), 7), 2), 8), 4), 4), 1), 1), 5), 1), 1), 10); // 358400
 
-#define D9_scd_USES(X) X(pk) X(dp) X(kd) X(pn) X(pl) X(ab) X(lp) X(hm) X(pm) X(bd) X(cc) X(nb)
+#define D9_scd_USES(X) X(pk) X(dp) X(gq) X(kd) X(pn) X(pl) X(ab) X(lp) X(hm) X(pm) X(bd) X(cc) X(nb)
 
 struct D9_scd_T {
   cm_cnt2 D9_scd_A[tc_rows(D9_scd_a_Volume, D9_scd_hA) * M_scd_ND];
