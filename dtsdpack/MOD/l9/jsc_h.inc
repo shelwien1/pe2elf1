@@ -2,7 +2,7 @@
 
 
 
-static const byte D9_jsc_d_ac[8+1]={ 0,1,1,1,2,2,2,2,3 };
+static const byte D9_jsc_d_ac[8+1]={ 0,1,1,1,2,2,2,3,4 };
 
 
 static const byte D9_jsc_f_ac[8+1]={ 0,1,2,3,4,5,6,7,7 };
@@ -16,10 +16,11 @@ static const byte D9_jsc_i_ec[9+1]={ 0,0,1,2,3,4,5,5,5,6 };
 static const byte D9_jsc_i_tr[5+1]={ 0,1,2,2,3,3 };
 
 
-static const byte D9_jsc_k_ac[8+1]={ 0,1,2,2,3,3,3,3,3 };
+static const byte D9_jsc_k_bd[31+1]={ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,2,2,2,2,2,3,3,3,3,3,3,3 };
+static const byte D9_jsc_k_ac[8+1]={ 0,1,2,2,3,3,3,4,5 };
 
 static const byte D9_jsc_l_ab[27+1]={ 0,0,1,2,2,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,4,5,5,5,5,5,5 };
-static const byte D9_jsc_l_ac[8+1]={ 0,0,1,2,3,4,5,6,7 };
+static const byte D9_jsc_l_ac[8+1]={ 0,0,1,2,2,3,4,5,6 };
 
 static const byte D9_jsc_m_fld[8+1]={ 0,0,0,1,2,2,3,3,3 };
 
@@ -28,48 +29,49 @@ static const byte D9_jsc_n_fld[8+1]={ 0,1,2,3,4,5,6,7,8 };
 
 
 
+static const byte D9_jsc_x_ac[8+1]={ 0,1,2,2,3,3,3,4,4 };
 
 
-static const int D9_jsc_rA = (2+0) * (1);
-static const int D9_jsc_mwA = (211+0) * (1);
-static const int D9_jsc_rB = (242+0) * (1);
-static const int D9_jsc_mwB = (102+0) * (1);
-static const int D9_jsc_rC = (232+0) * (1);
+static const int D9_jsc_rA = (0+0) * (1);
+static const int D9_jsc_mwA = (222+0) * (1);
+static const int D9_jsc_rB = (236+0) * (1);
+static const int D9_jsc_mwB = (239+0) * (1);
+static const int D9_jsc_rC = (249+0) * (1);
 static const int D9_jsc_mwC = (255+0) * (1);
-static const int D9_jsc_rD = (253+0) * (1);
-static const int D9_jsc_mwD = (96+0) * (1);
-static const int D9_jsc_rE = (242+0) * (1);
-static const int D9_jsc_mwE = (229+0) * (1);
-static const int D9_jsc_rH = (251+0) * (1);
+static const int D9_jsc_rD = (255+0) * (1);
+static const int D9_jsc_mwD = (100+0) * (1);
+static const int D9_jsc_rE = (65+0) * (1);
+static const int D9_jsc_mwE = (128+0) * (1);
+static const int D9_jsc_rH = (252+0) * (1);
 static const int D9_jsc_mwH = (252+0) * (1);
-static const int D9_jsc_rI = (252+0) * (1);
-static const int D9_jsc_mwI = (248+0) * (1);
-static const int D9_jsc_rJ = (251+0) * (1);
-static const int D9_jsc_mwJ = (252+0) * (1);
-static const int D9_jsc_rK = (248+0) * (1);
-static const int D9_jsc_mwK = (61+0) * (1);
-static const int D9_jsc_rL = (254+0) * (1);
+static const int D9_jsc_rI = (216+0) * (1);
+static const int D9_jsc_mwI = (255+0) * (1);
+static const int D9_jsc_rJ = (250+0) * (1);
+static const int D9_jsc_mwJ = (230+0) * (1);
+static const int D9_jsc_rK = (252+0) * (1);
+static const int D9_jsc_mwK = (109+0) * (1);
+static const int D9_jsc_rL = (255+0) * (1);
 static const int D9_jsc_mwL = (0+0) * (1);
 static const int D9_jsc_lr = (8+0) * (1);
-static const int D9_jsc_mb = (253+0) * (1);
-static const int D9_jsc_wp = (30+0) * (1);
+static const int D9_jsc_mb = (158+0) * (1);
+static const int D9_jsc_wp = (31+0) * (1);
 static const int D9_jsc_wq = (0+0) * (1);
 static const int D9_jsc_wo = (64+0) * (1);
 static const int D9_jsc_wa = (0+0) * (1);
-static const int D9_jsc_wf = (95+0) * (1);
-static const int D9_jsc_lf = (18+0) * (1);
-static const int D9_jsc_bf = (3+0) * (1);
+static const int D9_jsc_wf = (65+0) * (1);
+static const int D9_jsc_lf = (16+0) * (1);
+static const int D9_jsc_bf = (13+0) * (1);
 static const int D9_jsc_l2 = (8+0) * (1);
-static const int D9_jsc_l3 = (0+0) * (1);
+static const int D9_jsc_l3 = (4+0) * (1);
 static const int D9_jsc_b2 = (64+0) * (1);
 static const int D9_jsc_b3 = (0+0) * (1);
 static const int D9_jsc_rS1 = (8+0) * (1);
 static const int D9_jsc_rS2 = (4+0) * (1);
-static const int D9_jsc_qs = (117+3) * (1);
+static const int D9_jsc_qs = (115+3) * (1);
 static const int D9_jsc_qf = (63+3) * (1);
 static const int D9_jsc_bw = (16+0) * (1);
 static const int D9_jsc_rT = (255+0) * (1);
-static const int D9_jsc_mwT = (32+0) * (1);
+static const int D9_jsc_mwT = (40+0) * (1);
 static const int D9_jsc_mt = (0+0) * (1);
 static const int D9_jsc_lrm = (31+0) * (1);
 static const int D9_jsc_mbm = (25+0) * (1);
@@ -95,24 +97,24 @@ static const int D9_jsc_hX = (16+0) * (1);
 
 static const long long D9_jsc_a_Volume = tc_vmul(tc_vmul(1, 2), (1<<1)); // 4
 static const long long D9_jsc_b_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<1)), (1<<6)); // 256
-static const long long D9_jsc_c_Volume = tc_vmul(tc_vmul(1, 2), 1); // 2
-static const long long D9_jsc_d_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 4), (1<<3)); // 64
+static const long long D9_jsc_c_Volume = tc_vmul(tc_vmul(1, 2), 2); // 4
+static const long long D9_jsc_d_Volume = tc_vmul(tc_vmul(1, 2), 5); // 10
 static const long long D9_jsc_e_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 3), 1); // 6
 static const long long D9_jsc_f_Volume = tc_vmul(tc_vmul(1, 3), 8); // 24
 static const long long D9_jsc_g_Volume = tc_vmul(1, 9); // 9
 static const long long D9_jsc_h_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 7), (1<<1)), 4); // 112
 static const long long D9_jsc_i_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 7), (1<<1)), 4); // 112
-static const long long D9_jsc_j_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), (1<<1)), 3); // 18
-static const long long D9_jsc_k_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 3), 4); // 36
-static const long long D9_jsc_l_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<1)), 6), 8); // 192
+static const long long D9_jsc_j_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), (1<<1)), 2); // 12
+static const long long D9_jsc_k_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 4), 6); // 72
+static const long long D9_jsc_l_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<1)), 6), 7); // 168
 static const long long D9_jsc_m_Volume = tc_vmul(1, 4); // 4
 static const long long D9_jsc_n_Volume = tc_vmul(1, 9); // 9
 static const long long D9_jsc_s_Volume = tc_vmul(tc_vmul(1, 3), (1<<3)); // 24
 static const long long D9_jsc_t_Volume = tc_vmul(1, 1); // 1
-static const long long D9_jsc_w_Volume = tc_vmul(1, 3); // 3
-static const long long D9_jsc_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), (1<<1)), 2), 1), 1), 1), 1), 1), 3); // 12
+static const long long D9_jsc_w_Volume = tc_vmul(1, 2); // 2
+static const long long D9_jsc_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 2), 5), 1), 1), 1), 1), 3); // 30
 
-#define D9_jsc_USES(X) X(fld) X(lv) X(pq) X(ac) X(cc) X(ab) X(tr) X(ec) X(st) X(bd)
+#define D9_jsc_USES(X) X(fld) X(lv) X(pq) X(bd) X(ac) X(cc) X(ab) X(tr) X(ec) X(st)
 
 struct D9_jsc_T {
   cm_cnt2 D9_jsc_A[tc_rows(D9_jsc_a_Volume, D9_jsc_hA) * M_jsc_ND];

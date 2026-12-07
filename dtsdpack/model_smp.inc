@@ -2658,6 +2658,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // those as they are first. The Cymatics stream's fits err by sign and size: their values are a
   // little more than 0.7% bigger than the predictions, those near 0 a sixth of a step less)
   static constexpr int LFL_R = 32, LFE_NC = 24;
+  // (since format 236 the inversion's prediction, the fifth (lfe_dec()), where it is exact (a decoded
+  // WAV's at the core's rate) and the step is LFE_T5 times the root of its errors' mean square or
+  // more: lfe_e5, made from the values decoded, each a 16th of the way, an error at most 4 times the
+  // root; -1 none yet)
+  static constexpr double LFE_T5 = 5.0;
+  double lfe_e5;
+  // (and where the step is under that, by the bucket of its ratio to the root (under 1, 1.5, 2, 3,
+  // 4 or 5), the guess the choice's or the inversion's weighed with it, 1/4, 1/2 or 3/4 of the way to
+  // the inversion's: whichever has been right most often there lately (lfe_bc, the four's counts,
+  // halved at LFE_BH), the weighed ones by more than 2)
+  static constexpr U32 LFE_BH = 1024;
+  U32 lfe_bc[6][4];
+  // (the choice's prediction p moved k quarters of the way to the inversion's, p5)
+  static S64 lfe_mix(S64 p, S64 p5, int k) { return (S64)(((S128)(4 - k) * p + (S128)k * p5) / 4); }
   S64 lfl[2][12][2];
   // X96's, where the frame has it and the WAV is at twice the core's rate: each bound channel's
   // 64-band analysis by block of the frame, and the core's decoded samples (X96's residuals are the
@@ -3331,6 +3345,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int i = 0; i < 128; i++) lfe_cn[i] = -1;
     lfe_nsf = 0;
     lfe_lp = 9;
+    lfe_e5 = -1.0;
+    memset(lfe_bc, 0, sizeof lfe_bc);
     lfs_w[0] = lfs_w[1] = lfs_w[2] = lfs_w[3] = lfs_w[4] = 0;
     jx_lo = NSUB;
     for (int ch = 0; ch < NCH; ch++)
@@ -10764,8 +10780,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     int kc = lb;  // (the class's best, the best where none is better there)
     for (int k = 0; k < LFE_NC; k++)
       if (lfc[cx][k] > lfc[cx][kc]) kc = k;
-    const int kk = lsw[1] > lsw[0] + LSW_M ? kc : lb;
-    lfe_p[i] = pc[kk];
+    const bool x5 = ss_rule() && bind.up == 1;
+    const bool sure = x5 && lfe_e5 >= 0.0 && (double)lfe_st * (double)lfe_st >= LFE_T5 * LFE_T5 * lfe_e5;
+    const int kk = sure ? 4 : lsw[1] > lsw[0] + LSW_M ? kc : lb;
+    int bk = -1, bw = 0;  // (the bucket, and how many quarters of the way to the inversion's)
+    if (x5 && lfe_e5 >= 0.0 && !sure) {
+      const double r2 = (double)lfe_st * (double)lfe_st, e = lfe_e5;
+      bk = r2 < e ? 0 : r2 < 2.25 * e ? 1 : r2 < 4.0 * e ? 2 : r2 < 9.0 * e ? 3 : r2 < 16.0 * e ? 4 : 5;
+      const U32* const bc = lfe_bc[bk];
+      int k = 0;
+      for (int j = 1; j < 4; j++)
+        if (bc[j] > bc[k]) k = j;
+      if (k > 0 && bc[k] > bc[0] + 2) bw = k;
+    }
+    lfe_p[i] = bw ? lfe_mix(pc[kk], p5, bw) : pc[kk];
     const S64 qp = requant(lfe_p[i], lfe_st << 6, -128, 127, &dist, &alt);
     M_smp_v D;
     D.ab = 27;
@@ -10842,6 +10870,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         }
       lsw[0] += hk[lb], lsw[1] += hk[kc];
       if (++lswn >= LSW_N) lsw[0] >>= 1, lsw[1] >>= 1, lswn >>= 1;
+    }
+    if (bk >= 0) {  // (the bucket's counts: which of the four was the value)
+      U32* const bc = lfe_bc[bk];
+      for (int j = 0; j < 4; j++) {
+        S128 dd;
+        S64 al;
+        bc[j] += requant(j ? lfe_mix(pc[kk], p5, j) : pc[kk], lfe_st << 6, -128, 127, &dd, &al) == v;
+      }
+      if (bc[0] >= LFE_BH || bc[1] >= LFE_BH || bc[2] >= LFE_BH || bc[3] >= LFE_BH)
+        for (int j = 0; j < 4; j++) bc[j] >>= 1;
+    }
+    if (x5) {  // (the inversion's error, into its mean square)
+      const double e = (double)(p5 - v * lfe_st), e2 = e * e;
+      lfe_e5 = lfe_e5 < 0.0 ? e2 : lfe_e5 + ((e2 < 16.0 * lfe_e5 ? e2 : 16.0 * lfe_e5) - lfe_e5) / 16.0;
     }
     for (int k = LFE_NP - 1; k > 0; k--) lfe_past[k] = lfe_past[k - 1];
     lfe_past[0] = v * lfe_st;
