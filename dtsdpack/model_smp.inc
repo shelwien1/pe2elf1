@@ -2148,6 +2148,126 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int i = 0; i < N; i++) fw[i] = w[i];
   }
   U32 dv_pos[15][3][8], dv_pq[2], dv_sq[2][2];
+  // (since format 235, where a decoded WAV's step lies under its LSB (code_q_t()'s dq), the index by
+  // its place among those that decode to the WAV's value, as code_q_t() hands them to code_ix():
+  // [lo, hi], dy the side of 0 the value lies on (-1, 0, 1), sg the audio's sign; and the mix's
+  // contexts, dpl_bit()'s)
+  struct DqPlace {
+    int on;
+    S64 lo, hi;
+    int dy, sg, cx, hk, cb, ka, kj, kd, mr, ch, b;
+  } dpl;
+  // (each of the place coder's decisions, whether the index lies in [lo, hi] (node 0), its rank's
+  // length in unary (node 1 + the length so far) and the two bits below the rank's top one (node 1 +
+  // DPL_LN + 3 times its length + which: the first, the second after a 0, after a 1), by a mix of
+  // six counters' two probabilities (cm_cnt2's), by cx (the subband, 0, 1-4, 5-27 or more; the
+  // value's size, 0, 1, under 8 or more; how many indexes decode to it, by their length), cx and hk
+  // (the subband's last misses, 0-3, and which guess the audio's index is: the audio's own, the
+  // place's, the soft threshold's or the fusion's), cx and cb (the channel's last misses, code_ix()'s
+  // cb), ka (the ABITS, to 15, and the subband's RMS over the subframe, dv_r, in quarter LSBs by its
+  // length), kj (the place in the 8-block and the subband's last rank's length, dpl_hl) and kd (the
+  // ABITS and the value's size against that RMS); the mixer's row by the decision and how many
+  // decode to the value, under 4, 16, 128 or more. On the corpus's 36 WAV runs format 234's code of
+  // these (the place guess, then the generic misses) 3.2% bigger (`padded.dts` with its WAV 4.4%,
+  // dtswavsample14's 10.2%), the decisions by counts by cx alone 1.2%)
+  static constexpr int DPL_NB = 13, DPL_NC = 16 * DPL_NB, DPL_LN = 24, DPL_ND = 1 + DPL_LN + (DPL_LN + 1) * 3;
+  static constexpr int DPL_N = 13, DPL_LR = 14, DPL_MB = 33, DPL_LIM = 255, DPL_MW = 32;
+  cm_cnt2 dpl_c0[DPL_NC][DPL_ND], dpl_c1[DPL_NC * 16][DPL_ND], dpl_c2[DPL_NC * 4][DPL_ND];
+  cm_cnt2 dpl_c3[256][DPL_ND], dpl_c4[256][DPL_ND], dpl_c5[256][DPL_ND];
+  i32 dpl_w[DPL_ND * 4 * DPL_N];
+  u8 dpl_wn[DPL_ND * 4];
+  cm_mix<DPL_N> dpl_mx;
+  U8 dpl_hl[NCH][NSUB];  // (the subband's last rank's length: 1 + it, 31 where outside, 0 none yet)
+  static int dpl_cx(int b, S64 dy, S64 n) {
+    const int bg = b == 0 ? 0 : b < 5 ? 1 : b < 28 ? 2 : 3;
+    const S64 ad = dy < 0 ? -dy : dy;
+    const int dc = ad == 0 ? 0 : ad == 1 ? 1 : ad < 8 ? 2 : 3;
+    return (bg * 4 + dc) * DPL_NB + imin(bit_len((U64)n), DPL_NB - 1);
+  }
+  int dpl_bit(int node, int bit) {
+    const DqPlace& I = dpl;
+    cm_cnt2* const k[6] = {&dpl_c0[I.cx][node], &dpl_c1[I.cx * 16 + I.hk][node], &dpl_c2[I.cx * 4 + I.cb][node],
+                           &dpl_c3[I.ka][node], &dpl_c4[I.kj][node], &dpl_c5[I.kd][node]};
+    for (int i = 0; i < 6; i++) dpl_mx.set(2 * i, cm_stretch(k[i]->P())), dpl_mx.set(2 * i + 1, cm_stretch(k[i]->Q()));
+    dpl_mx.set(12, 256);
+    const int b = c->code_bit((U32)dpl_mx.mix((u32)(node * 4 + I.mr)) << (CO_PBITS - CM_PBITS), bit);
+    dpl_mx.upd(b, DPL_LR, DPL_MB);
+    for (int i = 0; i < 6; i++) k[i]->upd(b, DPL_LIM, DPL_MW);
+    return b;
+  }
+  // (a rank r in 0..N-1: its length in unary, the two bits below its top one by the mix, the rest
+  // even; a bit that would take it past N - 1, none)
+  S64 dpl_rank(S64 r, S64 N) {
+    const int Lm = bit_len((U64)(N - 1)), L = ENC ? bit_len((U64)r) : 0;
+    int l = 0;
+    for (; l < Lm; l++)
+      if (dpl_bit(1 + imin(l, DPL_LN - 1), ENC && L == l)) break;
+    if (l == 0) return 0;
+    S64 m = 1;
+    for (int p = l - 2; p >= 0; p--) {
+      if (((2 * m + 1) << p) > N - 1) {
+        m = 2 * m;
+        continue;
+      }
+      const int bt = ENC && ((r >> p) & 1), q = l - 2 - p;
+      const int bm = q < 2 ? dpl_bit(1 + DPL_LN + imin(l, DPL_LN) * 3 + (q == 0 ? 0 : 1 + (int)(m & 1)), bt) : c->code_bit(CO_ONE / 2, bt);
+      m = 2 * m + bm;
+    }
+    return m;
+  }
+  // (the index: whether it lies in [lo, hi], and if so its rank there, the guess first, then alt,
+  // where they lie in it, then the rest from the end nearest 0 (dy 0: 0, then the audio's side and
+  // the other by turns); false where it lies outside, coded on as before)
+  bool dpl_code(S64 v, S64 qp, S64 alt, S64* out) {
+    const DqPlace& I = dpl;
+    const S64 a = I.lo, b = I.hi, n = b - a + 1;
+    const S64 ps = I.sg > 0 ? b : -a, po = I.sg > 0 ? -a : b, mn = ps < po ? ps : po;
+    auto kof = [&](S64 x) -> S64 {
+      if (I.dy > 0) return x - a;
+      if (I.dy < 0) return b - x;
+      if (x == 0) return 0;
+      const S64 m = x < 0 ? -x : x;
+      return m <= mn ? 2 * m - ((x > 0) == (I.sg > 0) ? 1 : 0) : mn + m;
+    };
+    auto vof = [&](S64 k) -> S64 {
+      if (I.dy > 0) return a + k;
+      if (I.dy < 0) return b - k;
+      if (k == 0) return 0;
+      if (k <= 2 * mn) {
+        const S64 m = (k + 1) / 2;
+        return (k & 1) ? I.sg * m : -I.sg * m;
+      }
+      return ps > po ? I.sg * (k - mn) : -I.sg * (k - mn);
+    };
+    S64 ex[2], fv[2];
+    int ne = 0, nf = 0;
+    if (qp >= a && qp <= b) ex[ne++] = kof(qp), fv[nf++] = qp;
+    if (alt != qp && alt >= a && alt <= b) ex[ne++] = kof(alt), fv[nf++] = alt;
+    if (ne == 2 && ex[0] > ex[1]) {
+      const S64 t = ex[0];
+      ex[0] = ex[1], ex[1] = t;
+    }
+    if (!dpl_bit(0, ENC && v >= a && v <= b)) return dpl_hl[I.ch][I.b] = 31, false;
+    S64 r = 0;
+    if (ENC) {
+      if (nf > 0 && v == fv[0]) r = 0;
+      else if (nf > 1 && v == fv[1]) r = 1;
+      else {
+        const S64 k = kof(v);
+        r = nf + k - (ne > 0 && ex[0] < k) - (ne > 1 && ex[1] < k);
+      }
+    }
+    r = dpl_rank(r, n);
+    dpl_hl[I.ch][I.b] = (U8)(1 + imin(bit_len((U64)r), 29));
+    if (r < nf) {
+      *out = fv[r];
+      return true;
+    }
+    S64 k = r - nf;
+    for (int i = 0; i < ne; i++) k += ex[i] <= k;
+    *out = vof(k);
+    return true;
+  }
   bool abq_stair(int k) const { return abq[k][0] > abq[k][1] + 8 + abq[k][1] / 16; }
   void abq_add(int k, bool s, bool g) {
     abq[k][0] += s, abq[k][1] += g;
@@ -3046,6 +3166,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       for (int k = 0; k < NSUB; k++)
         for (int i = 0; i < 8; i++) nw_z[c][k][i] = 1.0;
     hv_reset();
+    dpl_mx.init(dpl_w, dpl_wn);
+    for (int i = 0; i < 12; i++) dpl_mx.set_w0(i, 21 << (CM_WBITS - 8));
+    dpl_mx.set_w0(12, 0);
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++) dv_le[c][k] = -1.0;
     qff_c[0] = qff_c[1] = qff_n[0] = qff_n[1] = 0;
@@ -8050,7 +8173,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const bool dq = bnd && !x96a && !fx && !tq && !hq && ss_rule() && ss > 0 && ss < ((S64)1 << 22) &&
                     dist != (S128)1 << 100;  // (ss 0, a scale factor at a table's 0s, only in damaged data: divided by below)
     S64 dlo = 0, dhi = -1, dy = 0, dqp = qp;
-    int dnc = 0, dyc = 0, dact = 0;
+    int dnc = 0, dyc = 0, dact = 0, dok = 0, dsg = 1, gk = 0;  // (gk: which guess qp is, dpl's hk)
     const S64 dq0 = qp;
     if (dq) {
       // (the decoded value, less the ADPCM prediction: since format 152 from the audio's value with
@@ -8068,6 +8191,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       dlo = dlo < lo ? lo : dlo, dhi = dhi > hi ? hi : dhi;
       const S64 n = dhi - dlo + 1;
       if (n >= 2) {
+        dok = 1, dsg = (pm ? dxs : xq) < 0 ? -1 : 1;
         dnc = (int)(n < 16 ? n - 2 : 14), dyc = dy == 0 ? 0 : dy == 1 || dy == -1 ? 1 : 2;
         const U32* const c = dv_pos[dnc][dyc];
         int k1 = 0, k2 = -1;
@@ -8085,7 +8209,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           const S64 a2 = at(k2);
           alt = a2 != dqp ? a2 : qp;
           if (alt == dqp) alt = dqp + (dqp >= 0 ? 1 : -1);
-          qp = dqp, dist = 0;
+          qp = dqp, dist = 0, gk = 1;
         }
       } else dhi = -1;
     }
@@ -8115,6 +8239,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       dsq = requant((S64)xs, ss, lo, hi, &d2, &a2);
       const U32* const sq = dv_sq[hq ? 1 : 0];
       if (dsq != qp && sq[1] > sq[0] + 16) {
+        gk = 2;
         if (hq) alt = a2, dist = d2;
         else alt = ds0, dist = 0;
         qp = dsq;
@@ -8150,7 +8275,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         S64 a3;
         lzq = requant((S64)(xf * 65536.0) - shl64(pred, AQ_F), ss, lo, hi, &d3, &a3);
         const U32* const q = dv_lq[hq ? 1 : 0];
-        if (lzq != qp && q[1] > q[0] + 16) alt = lz0, qp = lzq, dist = 0;
+        if (lzq != qp && q[1] > q[0] + 16) alt = lz0, qp = lzq, dist = 0, gk = 3;
       }
     }
     // (since format 156, a channel the WAV doesn't bind: its decoded value by a fit of the subband's
@@ -9133,9 +9258,21 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       nw_zx[ch][b][j & 7] = fabs((double)v - zc) / zse, nw_zxi[ch][b][j & 7] = zxid;
     } else {
       const S64 len0 = pkm ? c->coded_len() : 0;
-      v = code_index(D, v, bnd, qp, alt, lo, hi, &how, &hcal[b], dist, hu,
-                     (pc >= 8 ? 3 : pc >= 3 ? 2 : pc >= 1 ? 1 : 0) + 4 * jd, bnd ? (S128)ss << AQ_F : 0,
+      const int cbc = pc >= 8 ? 3 : pc >= 3 ? 2 : pc >= 1 ? 1 : 0;
+      dpl.on = bnd && dok;
+      if (dpl.on) {
+        const S64 n = dhi - dlo + 1, ady = dy < 0 ? -dy : dy;
+        const double ru = dv_r[ch][b] * (1.0 / 65536);  // (the RMS in LSBs: dv_r in 2^-AQ_F)
+        const int nb = bit_len((U64)n), lr = imin(bit_len((U64)(ru * 4.0)), 15);
+        const int ld = imin(bit_len((U64)(((double)ady + 0.5) * 8.0 / (ru + 0.25))), 15);
+        dpl.lo = dlo, dpl.hi = dhi, dpl.dy = dy > 0 ? 1 : dy < 0 ? -1 : 0, dpl.sg = dsg, dpl.ch = ch, dpl.b = b;
+        dpl.cx = dpl_cx(b, dy, n), dpl.hk = D.hm + 4 * gk, dpl.cb = cbc;
+        dpl.ka = imin(a, 15) * 16 + lr, dpl.kj = (j & 7) * 32 + dpl_hl[ch][b], dpl.kd = imin(a, 15) * 16 + ld;
+        dpl.mr = nb < 3 ? 0 : nb < 5 ? 1 : nb < 8 ? 2 : 3;
+      }
+      v = code_index(D, v, bnd, qp, alt, lo, hi, &how, &hcal[b], dist, hu, cbc + 4 * jd, bnd ? (S128)ss << AQ_F : 0,
                      __builtin_popcount(miss[ch][b]), xm > 0);
+      dpl.on = 0;
       if (pkm) {
         const double zm = nwg * nwd0, zz = 0.55132889542179204 * sqrt(nwc.ks / nwc.kn * (double)hi * (double)hi + 1.0 / 12.0);
         const double iz = 1.0 / zz;
@@ -10038,6 +10175,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
               S128 dist, S128 unit, int cb, S128 su, int hn, bool xm) {
     *how = 2;
     bool far = false;  // (a miss past HIT_NEAR: by distance or by magnitude, fm_c's)
+    if (pk && dpl.on) {  // (by its place, dpl_code(), where it lies there)
+      S64 w;
+      if (dpl_code(v, qp, alt, &w)) return *how = w == qp ? 0 : w == alt ? 1 : 2, w;
+    }
     if (pk) {
       const int kd = D.ab == 27 ? 2 : D.pm;
       VH H;

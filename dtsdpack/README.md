@@ -3149,6 +3149,59 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   to 377 and 344 to 355 decompressing, the rest within the host's noise (faster than at format
   234's timing): every sample of the check list over 300 both ways, the least `dts_es.dtsc` without
   its WAV, 332-343 compressing and 326-338 decompressing (format 234's build 327-333 and 326-344).
+  Since format 235, where a decoded WAV's step lies under its LSB (format 151's places, above) and
+  two or more indexes decode to the WAV's value, the index goes first by its place among them
+  (dpl_code()): whether it lies among them (where it doesn't, it is coded on as before), and where
+  it does, its rank there: the first guess 0 and the second 1, where they lie there, then the rest
+  from the end nearest 0 (where the value is 0: 0, then the audio's side and the other by turns),
+  the rank's length in unary, the two bits below its top one, the rest even (where a bit would take
+  it past the last, none). Format 234 coded them as it codes the other indexes, the guess's flags
+  and then a miss by its distance from the guess, as if the nearer the guess the likelier; but which
+  of them the core took doesn't show in the decode, so what is left to say is the prior's tilt
+  across the LSB, toward 0, the steeper the quieter the subband is against the LSB. Each of the
+  place's decisions goes by a mix of six counters' two probabilities (cm_cnt2's adaptive one and
+  fast one) and a bias: by cx (the subband: 0, 1-4, 5-27 or more; the value's size: 0, 1, under 8 or
+  more; and the count of indexes that decode to it, by its length); by cx, how many of the subband's
+  last indexes missed (to 3) and which guess is the first (the audio's index, the place's, the soft
+  threshold's or the fusion's); by cx and how many of the channel's last indexes missed (0, 1-2, 3-7
+  or more); by the ABITS and the subband's RMS over the subframe (in quarter LSBs, by its length);
+  by the place in the 8-block and the length of the subband's last rank (or that it lay outside);
+  and by the ABITS and the value's size against that RMS. The mixer's row goes by the decision and
+  the count (under 4, 16, 128 or more); the counters take 3.1 MB, touched where reached. On the
+  corpus's 36 WAV runs (318268 bytes by format 234's build): the rank after the guess's flags, its
+  decisions by counts, 314598; in front of them, by counts by cx alone, 311860; by the mix, 308278
+  (3.1% smaller). On `padded.dtsc`, `dtswavsample14.wav` and `dtswavsample16.wav` with their WAVs
+  (123655 bytes by format 234's build): the decisions by counts by cx and the guess, 118995; a mix
+  of the first three counters, 117976 (the mixer's rate, its limit and its first weights each within
+  20 bytes of it either way); with the ABITS and the RMS, 117595; the six, 117153 (with the last
+  three by cx too, 117290; the second and third by fewer of cx's classes, 58 and 138 bigger); and
+  with the decision whether the index lies among them coded once, not twice as in those trials,
+  117134 bytes. By the field costs (`-DDTSD_FSTAT`'s), the place's decisions are 27950 bytes of
+  `padded.dtsc`'s 77528 (its ABITS 18207, its other indexes 14339), 7312 of `dtswavsample14.wav`'s
+  22228 and 3046 of `dtswavsample16.wav`'s 17247. And the families without the WAV but smn (scn,
+  sdn, abn and vpn) are retuned by ftune on format 234's dumps of the 12 pieces, their output there
+  537334 bytes to 536848. The corpus's 36 WAV runs 318268 bytes to 308275 (3.14%: `padded.dtsc` and
+  `padded.dts` 3439 each, 4.2%; `dtswavsample14.wav` 2280, 9.3%; `dtswavsample16.wav` 802, 4.4%;
+  Fire 28; 4 more 1 to 6 smaller, 3 2 to 5 bigger, the other 24 the same), the 31 without 56168449
+  to 56166388 (0.004%, every one smaller: `dtswavsample16.wav` 749 bytes, Fire 340,
+  `dtswavsample14.wav` 260, `padded.dtsc` 248, `ES_6.1_16bit.dtsc` 147). Callgrind: compressing
+  `dts_es.dtsc` with its WAV 6981 million instructions to 6994 (0.19% more), the DTS:X sample with
+  its WAV 75.9 million to 76.0, FATE's XCH and X96 samples with theirs 167.8 to 168.1 and 361.8 to
+  362.2; without their WAVs `dts_es.dtsc` 13784 million to 13788 compressing and 13587 to 13591
+  decompressing (0.03%), the DTS:X sample 80.16 million to 80.19. The minor page faults compressing
+  the DTS:X sample without its WAV 2325 to 2389 (the retuned families' rows), FATE's XCH sample with
+  its WAV 2426 to 2512 (the place's counters). By 60 runs paired with format 234's build,
+  compressing `dts_es.dtsc` with its WAV takes 0.4% less time (its 90% interval 0.6% to 0.2% less),
+  decompressing it 0.25% less (0.4% to 0.1% less), the DTS:X sample with its WAV 0.6% less (0.9% to
+  0.0% less), FATE's X96 sample with its 0.2% more (0.1% less to 0.6% more); without their WAVs,
+  `dts_es.dtsc` 0.1% more compressing (0.1% less to 0.3% more), 0.3% less decompressing (1.5% less
+  to 0.4% more), the DTS:X sample the same compressing (1.3% less to 2.1% more): those two after the
+  host was restarted, on a slower one. By the medians of 15 runs interleaved with it, twice, every
+  sample of the check list over 300 KB/s both ways, the least `dts_es.dtsc` without its WAV, 349-350
+  compressing and 349 decompressing (format 234's build 330-351 and 339-349), and the DTS:X sample
+  without its WAV, 355-372 and 360-376 (359-366 and 362-381). On the slower host, by the medians of
+  15 runs interleaved, `dts_es.dtsc` without its WAV 305 KB/s both ways (format 234's build 308 and
+  303), the DTS:X sample without its WAV 315 and 313 (320 and 316).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4743,7 +4796,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (234), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (235), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
