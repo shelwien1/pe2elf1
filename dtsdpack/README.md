@@ -3202,6 +3202,43 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   without its WAV, 355-372 and 360-376 (359-366 and 362-381). On the slower host, by the medians of
   15 runs interleaved, `dts_es.dtsc` without its WAV 305 KB/s both ways (format 234's build 308 and
   303), the DTS:X sample without its WAV 315 and 313 (320 and 316).
+  And the same output, sooner without the WAV, where a wall-clock profile (a timer's samples of the
+  instruction waiting to retire) showed the time going: the logistic tail's table (nw_tail()) holds
+  each 64th's value and its difference to the next side by side, the same difference as made where
+  read, read with it from one line; in the AVX2 build, the cascade's and the blend's sums of a
+  sample (nw_tri4(), nw_tri6()) take their entries 4 at a time, each by the same products and sums,
+  and their two fits' solves, the faster's and the slower's, run side by side, each in a lane of its
+  own (nwc_solve2(), nwb_solve2()): the same operations, a pivot's two divisions in one instruction;
+  the NLMS step's sum of the inputs' squares is made as the inputs are, its 32 additions in turn
+  under the rest, not at the step; the long fits' sums take each block's rows of R with the next
+  block's on their way (R's 29.5 KB out of the cache since the last flush); where smn's rows aren't
+  fetched ahead (famcfg.inc's pf), a decision's APM rows and mixers' rows are asked for as it
+  starts, before its counters' inputs are made (fetch_late()); the final mixer's 5 inputs (AVX2) as
+  4 products in 64-bit lanes and the last, its update so too, its inputs read each by a load of its
+  own, as set() has just stored them (one load of the four waits for the stores to leave the
+  buffer); and a mixer's output's stretch, which the final mixer and APM 2 take, from one table of
+  squash and stretch composed (cm_sqst()), not by the two lookups in turn. Callgrind: compressing
+  `dts_es.dtsc` without its WAV 13788 million instructions to 13359 (3.1% fewer), decompressing it
+  13591 to 13179 (3.0%); the DTS:X sample without its WAV 80.19 million to 78.83 compressing and
+  78.48 to 77.20 decompressing, FATE's XCH and X96 samples without theirs 128.07 to 125.97 and
+  216.80 to 212.43 compressing (1.6% and 2.0%); with their WAVs 0.3% to 1.1% fewer (the DTS:X sample
+  76.03 to 75.19, FATE's XCH sample 168.07 to 167.61, its X96 sample 362.18 to 360.70); their minor
+  page faults within 2 of format 235's build's. By 60 runs paired with format 235's build, on the
+  slower host, compressing `dts_es.dtsc` without its WAV takes 6.9% less time (its 90% interval 7.6%
+  to 5.0% less), decompressing it 5.6% less (7.1% to 4.8% less), the DTS:X sample without its WAV
+  3.0% and 3.9% less compressing (4.5% to 1.8% less, 4.6% to 2.1% less) and 3.1% less decompressing
+  (4.9% to 1.4% less); with their WAVs `dts_es.dtsc` 1.1% less compressing (2.5% less to 1.2% more)
+  and 0.4% more decompressing (1.3% less to 1.0% more), the DTS:X sample the same (2.1% less to 1.5%
+  more), FATE's X96 sample 0.6% less compressing (3.6% less to 0.1% more) and 0.9% less
+  decompressing (2.0% less to 0.7% more), its XCH sample 0.4% more compressing (2.6% less to 1.8%
+  more). By the medians of 15 runs interleaved with it, three times, `dts_es.dtsc` without its WAV
+  293 KB/s to 317, 295 to 320 and 298 to 312 compressing, 296 to 318, 295 to 310 and 288 to 312
+  decompressing (format 235's build under 300 on this host), the DTS:X sample without its WAV 314 to
+  329, 292 to 298 and 301 to 311 compressing, 322 to 330, 292 to 303 and 300 to 317 decompressing;
+  every sample of the check list over 300 both ways in the first and third rounds, and in the
+  second, slower for both builds, all but the DTS:X sample without its WAV compressing (298) and
+  FATE's XCH sample with its WAV compressing, 275 (format 235's build 302; its three rounds 307, 275
+  and 343 against 323, 302 and 334, which the 60 paired runs put at the same time).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,

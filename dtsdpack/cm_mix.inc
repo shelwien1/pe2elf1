@@ -7,6 +7,7 @@ template <int N> struct cm_mix {
   rp<i32> w;
   rp<u8> c;
   int x[N], pr, row, ctxn;
+  int pst;  // (mix()'s output's stretch, cm_stretch(cm_pclip(pr)), as the next mixer or an APM takes it)
   i32 w0v[N];
   enum { W0 = (1 << CM_WBITS) / N };
   static constexpr int LO = 15;  // (the AVX2 sum: a weight as hi 2^LO + lo)
@@ -57,13 +58,27 @@ template <int N> struct cm_mix {
           _mm_cvtsi128_si32(_mm_add_epi32(l, _mm_shuffle_epi32(l, CM_SWAP32)));
     } else
 #endif
+#ifdef DTSD_AVX2
+    if(N == 5) {
+      //  (5 inputs, the final mixer's: the first 4 products as 64-bit lanes, then the last: the same
+      //  sum, integers; the inputs each by a load of its own, as set() has just stored them, which
+      //  one load of the four would wait for)
+      const rp<const i32> ww = w + row;
+      const __m128i wv = _mm_add_epi32(_mm_loadu_si128((const __m128i *)&ww[0]), _mm_loadu_si128((const __m128i *)w0v));
+      const __m256i pv = _mm256_mul_epi32(_mm256_cvtepi32_epi64(wv), _mm256_setr_epi64x(xi[0], xi[1], xi[2], xi[3]));
+      const __m128i s2 = _mm_add_epi64(_mm256_castsi256_si128(pv), _mm256_extracti128_si256(pv, 1));
+      s = _mm_cvtsi128_si64(s2) + _mm_extract_epi64(s2, 1) + (i64)(ww[4] + w0v[4]) * xi[4];
+    } else
+#endif
     {
       (void)xp;
       CM_UNROLL
       for(i = 0; i < N; i++)
         s += (i64)(w[row + i] + w0v[i]) * xi[i];
     }
-    pr = cm_squash((int)(s >> CM_WBITS));
+    const int xs = (int)(s >> CM_WBITS);
+    pr = cm_squash(xs);
+    pst = cm_sqst(xs);
     return cm_pclip(pr);
   }
   INLINE void upd(int bit, int lr, int mb) { upd(bit, lr, mb, x, nullptr); }
@@ -118,6 +133,19 @@ template <int N> struct cm_mix {
         _mm_storeu_si128((__m128i *)(ww + N - CM_V32), wa);
         _mm_storeu_si128((__m128i *)(ww + N - CM_H32), wb);
       }
+      return;
+    }
+    if(N == 5) {
+      //  (the final mixer's: the first 4 by 64-bit lanes, x err (|x err| < 2^37), its bits 16 to 47
+      //  (the shift's, logical or not), then the sums with the weights in 32 bits (each under 2^31),
+      //  clamped; the last as below: the same weights)
+      const __m256i pe = _mm256_mul_epi32(_mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)&xi[0])), _mm256_set1_epi64x(err));
+      const __m128i d = _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(_mm256_srli_epi64(pe, CM_WBITS), _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6)));
+      __m128i nv = _mm_add_epi32(_mm_loadu_si128((const __m128i *)&ww[0]), d);
+      nv = _mm_max_epi32(_mm_min_epi32(nv, _mm_set1_epi32(CM_WMAX)), _mm_set1_epi32(-CM_WMAX));
+      _mm_storeu_si128((__m128i *)&ww[0], nv);
+      const i64 v = (i64)ww[4] + (((i64)xi[4] * err) >> CM_WBITS);
+      ww[4] = (i32)clip(v, -CM_WMAX, CM_WMAX);
       return;
     }
 #endif

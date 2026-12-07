@@ -8,15 +8,18 @@
 // (since format 160) the logistic distribution's tail past a >= 0 (in its units), 1 / (1 + e^a): a
 // table of 64ths to 32 made with + - * / alone, as every machine makes it, linear between; past 32,
 // 0 (model_smp.inc's code_index_nw())
+// (each 64th's value and its difference to the next, side by side: the same differences as made
+// where read, read with it)
 struct NwLg {
-  double t[32 * 64 + 2];
+  double t[2 * (32 * 64 + 1)];
 };
 static NwLg nw_lg_make(void) {
   NwLg g;
   double q = 0.0, u = 1.0;  // (e^-1/64, by its series)
   for (int k = 0; k < 24; k++) q += u, u *= -1.0 / 64.0 / (double)(k + 1);
-  double e = 1.0;  // (e^-a)
-  for (int i = 0; i < 32 * 64 + 2; i++) g.t[i] = e / (1.0 + e), e *= q;
+  double e = 1.0, v[32 * 64 + 2];  // (e^-a)
+  for (int i = 0; i < 32 * 64 + 2; i++) v[i] = e / (1.0 + e), e *= q;
+  for (int i = 0; i < 32 * 64 + 1; i++) g.t[2 * i] = v[i], g.t[2 * i + 1] = v[i + 1] - v[i];
   return g;
 }
 static const NwLg nw_lg = nw_lg_make();
@@ -24,7 +27,8 @@ static INLINE double nw_tail(double a) {
   if (!(a < 32.0)) return 0.0;
   const double x = a * 64.0;
   const int i = (int)x;
-  return nw_lg.t[i] + (nw_lg.t[i + 1] - nw_lg.t[i]) * (x - (double)i);
+  const double* const p = nw_lg.t + 2 * i;
+  return p[0] + p[1] * (x - (double)i);
 }
 // (since format 234) the gradient in the log of the scale s of -log P, P the logistic's mass over
 // the value's bin, |r| - 1/2 to |r| + 1/2 (ar = |r|, is = 1 / s, x = |r| / s, th = tanh(x / 2));
@@ -808,6 +812,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
 #ifdef DTSD_AVX2
     const __m256d lk = _mm256_set1_pd(LK);
     for (int q = 0; q < N / 4; q++) {
+      if (q + 1 < N / 4) {  // (the next block's rows on their way meanwhile: the sums' rows, out of the cache since the last flush)
+        const char* const nb = (const char*)(Ri + 16 * (q + 1));
+        for (int o = 0; o < 32 * (4 * q + 8); o += 64) _mm_prefetch(nb + o, _MM_HINT_T0);
+      }
       const double* const* const it = 4 * q < NW_NS ? pa : px;
       const int S = 4 * q < NW_NS ? S0 : nx;
       const int W = 4 * (q + 1);
@@ -1090,6 +1098,56 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (in steps: the other fit's value less the one taken, nwo less nwy, since format 187 where both
   // are weighed the less weighed one's less the two's weighed; 0 outside the subbands under NW_BL)
   static double nwb_x(bool nwl, double nwy, double nwo, double sc) { return nwl ? (nwo - nwy) * sc : 0.0; }
+#ifdef DTSD_AVX2
+  // (the cascade's and the blend's sums of a sample (code_q_t()'s), the AVX2 build's: R's lower
+  // triangle by rows, each entry L R + x_i x_k (and M R2 + x_i x_k), c's L c + x_i y (M c2 + x_i y),
+  // 4 entries at a time, the products' lanes made by permutes: each entry as the rows' loops make it.
+  // nw_tri4: 4 by 4 (10 entries); nw_tri6: 6 by 6 (21), its last row and c's last where x6, else
+  // untouched)
+  static INLINE void nw_lup(double* R, double* R2, __m256d hh, __m256d L, __m256d M) {
+    _mm256_storeu_pd(R, _mm256_add_pd(_mm256_mul_pd(L, _mm256_loadu_pd(R)), hh));
+    _mm256_storeu_pd(R2, _mm256_add_pd(_mm256_mul_pd(M, _mm256_loadu_pd(R2)), hh));
+  }
+  static INLINE void nw_tri4(double* R, double* R2, double* c, double* c2, const double* x, double y, double l, double m) {
+    const __m256d L = _mm256_set1_pd(l), M = _mm256_set1_pd(m), v = _mm256_loadu_pd(x);
+    nw_lup(R, R2, _mm256_mul_pd(_mm256_permute4x64_pd(v, 0x94), _mm256_permute4x64_pd(v, 0x10)), L, M);  // (1 1 2 | 0 0 1 0 -> 0,1,1,2 by 0,0,1,0)
+    nw_lup(R + 4, R2 + 4, _mm256_mul_pd(_mm256_permute4x64_pd(v, 0xFA), _mm256_permute4x64_pd(v, 0x49)), L, M);
+    const double h83 = x[3] * x[2], h93 = x[3] * x[3];
+    R[8] = l * R[8] + h83, R2[8] = m * R2[8] + h83;
+    R[9] = l * R[9] + h93, R2[9] = m * R2[9] + h93;
+    const __m256d hy = _mm256_mul_pd(v, _mm256_set1_pd(y));
+    _mm256_storeu_pd(c, _mm256_add_pd(_mm256_mul_pd(L, _mm256_loadu_pd(c)), hy));
+    _mm256_storeu_pd(c2, _mm256_add_pd(_mm256_mul_pd(M, _mm256_loadu_pd(c2)), hy));
+  }
+  static INLINE void nw_tri6(double* R, double* R2, double* c, double* c2, const double* x, double y, double l, double m, bool x6) {
+    const __m256d L = _mm256_set1_pd(l), M = _mm256_set1_pd(m), v = _mm256_loadu_pd(x);
+    const __m256d h4 = _mm256_set1_pd(x[4]);
+    nw_lup(R, R2, _mm256_mul_pd(_mm256_permute4x64_pd(v, 0x94), _mm256_permute4x64_pd(v, 0x10)), L, M);  // (0,1,1,2 by 0,0,1,0)
+    nw_lup(R + 4, R2 + 4, _mm256_mul_pd(_mm256_permute4x64_pd(v, 0xFA), _mm256_permute4x64_pd(v, 0x49)), L, M);  // (2,2,3,3 by 1,2,0,1)
+    nw_lup(R + 8, R2 + 8, _mm256_mul_pd(_mm256_blend_pd(_mm256_permute4x64_pd(v, 0xFF), h4, 0xC), _mm256_permute4x64_pd(v, 0x4E)), L,
+           M);  // (3,3,4,4 by 2,3,0,1)
+    // (entries 12 to 15: 4,4,4,5 by 2,3,4,0; the last, row 5's first, where x6)
+    const __m256d a3 = _mm256_setr_pd(x[4], x[4], x[4], x[5]), b3 = _mm256_blend_pd(_mm256_permute4x64_pd(v, 0x0E), h4, 0x4);
+    const __m256d hh3 = _mm256_mul_pd(a3, b3);
+    const __m256d r3 = _mm256_add_pd(_mm256_mul_pd(L, _mm256_loadu_pd(R + 12)), hh3);
+    const __m256d s3 = _mm256_add_pd(_mm256_mul_pd(M, _mm256_loadu_pd(R2 + 12)), hh3);
+    const __m256d hy = _mm256_mul_pd(v, _mm256_set1_pd(y));
+    _mm256_storeu_pd(c, _mm256_add_pd(_mm256_mul_pd(L, _mm256_loadu_pd(c)), hy));
+    _mm256_storeu_pd(c2, _mm256_add_pd(_mm256_mul_pd(M, _mm256_loadu_pd(c2)), hy));
+    const double h4y = x[4] * y;
+    c[4] = l * c[4] + h4y, c2[4] = m * c2[4] + h4y;
+    if (x6) {
+      _mm256_storeu_pd(R + 12, r3), _mm256_storeu_pd(R2 + 12, s3);
+      nw_lup(R + 16, R2 + 16, _mm256_mul_pd(_mm256_set1_pd(x[5]), _mm256_setr_pd(x[1], x[2], x[3], x[4])), L, M);  // (5 by 1,2,3,4)
+      const double h20 = x[5] * x[5], h5y = x[5] * y;
+      R[20] = l * R[20] + h20, R2[20] = m * R2[20] + h20;
+      c[5] = l * c[5] + h5y, c2[5] = m * c2[5] + h5y;
+    } else {
+      _mm256_storeu_pd(R + 12, _mm256_blend_pd(r3, _mm256_loadu_pd(R + 12), 0x8));
+      _mm256_storeu_pd(R2 + 12, _mm256_blend_pd(s3, _mm256_loadu_pd(R2 + 12), 0x8));
+    }
+  }
+#endif
   // (R + d I) a = c by L D L' (R's lower N by N by rows, 3 by 3 before format 229, d its mean
   // diagonal by NWB_RIDGE): a, 0 where a pivot isn't positive (since format 185 L's products by the
   // pivots, dv, not over their inverses: fewer divisions; before format 229 a h, every sample; since
@@ -1136,6 +1194,54 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     else nwb_solve<NWB_N - 1>(R, c, a);
   }
   static double nwb_dot(bool x3, const double* a, const double* h) { return x3 ? nwb_dot<NWB_N>(a, h) : nwb_dot<NWB_N - 1>(a, h); }
+#ifdef DTSD_AVX2
+  // (the AVX2 build's: two of the solves at once, (R, c) into a and (R2, c2) into a2, each in a lane
+  // of its own, by the same operations as nwb_solve()'s and nwc_solve()'s, a pivot's two divisions
+  // in one instruction: the chains of divisions, the solves' time, side by side; a lane whose pivot
+  // isn't positive goes on, its values unread, the lane's results 0 at the end)
+  static INLINE __m128d nw_ld2(const double* a, const double* b, int i) { return _mm_loadh_pd(_mm_load_sd(a + i), b + i); }
+  template <int N> static INLINE __m128d nw_ldl2(const double* R, const double* R2, __m128d d, __m128d* L, __m128d* iD) {
+    __m128d dv[N], ok = _mm_castsi128_pd(_mm_set1_epi32(-1));
+    for (int i = 0, ri = 0; i < N; ri += ++i) {
+      for (int k = 0, rk = 0; k < i; rk += ++k) {
+        __m128d t = nw_ld2(R, R2, ri + k);
+        for (int m = 0; m < k; m++) t = _mm_sub_pd(t, _mm_mul_pd(_mm_mul_pd(L[ri + m], L[rk + m]), dv[m]));
+        L[ri + k] = _mm_mul_pd(t, iD[k]);
+      }
+      __m128d t = _mm_add_pd(nw_ld2(R, R2, ri + i), d);
+      for (int m = 0; m < i; m++) t = _mm_sub_pd(t, _mm_mul_pd(_mm_mul_pd(L[ri + m], L[ri + m]), dv[m]));
+      ok = _mm_and_pd(ok, _mm_cmpgt_pd(t, _mm_setzero_pd()));
+      dv[i] = t, iD[i] = _mm_div_pd(_mm_set1_pd(1.0), t);
+    }
+    return ok;
+  }
+  template <int N> static INLINE void nw_back2(const double* c, const double* c2, const __m128d* L, const __m128d* iD, __m128d* a) {
+    __m128d z[N];
+    for (int i = 0, ri = 0; i < N; ri += ++i) {
+      __m128d t = nw_ld2(c, c2, i);
+      for (int m = 0; m < i; m++) t = _mm_sub_pd(t, _mm_mul_pd(L[ri + m], z[m]));
+      z[i] = t;
+    }
+    for (int i = N - 1; i >= 0; i--) {
+      __m128d t = _mm_mul_pd(z[i], iD[i]);
+      for (int m = i + 1; m < N; m++) t = _mm_sub_pd(t, _mm_mul_pd(L[m * (m + 1) / 2 + i], a[m]));
+      a[i] = t;
+    }
+  }
+  template <int N> static INLINE void nwb_solve2(const double* R, const double* c, double* a, const double* R2, const double* c2, double* a2) {
+    __m128d tr = _mm_setzero_pd();
+    for (int i = 0; i < N; i++) tr = _mm_add_pd(tr, nw_ld2(R, R2, i * (i + 3) / 2));
+    const __m128d d = _mm_add_pd(_mm_mul_pd(_mm_div_pd(tr, _mm_set1_pd((double)N)), _mm_set1_pd(NWB_RIDGE)), _mm_set1_pd(1e-9));
+    __m128d L[N * (N + 1) / 2], iD[N], x[N];
+    const __m128d ok = nw_ldl2<N>(R, R2, d, L, iD);
+    nw_back2<N>(c, c2, L, iD, x);
+    for (int k = 0; k < N; k++) x[k] = _mm_and_pd(x[k], ok), _mm_storel_pd(a + k, x[k]), _mm_storeh_pd(a2 + k, x[k]);
+  }
+  static INLINE void nwb_solve2(bool x3, const double* R, const double* c, double* a, const double* R2, const double* c2, double* a2) {
+    if (x3) nwb_solve2<NWB_N>(R, c, a, R2, c2, a2);
+    else nwb_solve2<NWB_N - 1>(R, c, a, R2, c2, a2);
+  }
+#endif
   double nwc_w[NCH][NSUB][NWC_K], nwc_e[NCH][NSUB][NWC_K], nwc_m1[NCH][NSUB], nwc_mo[NCH][NSUB], nwc_m2[NCH][NSUB];
   double nwc_wx[NCH][NSUB][NWC_M][NWC_K], nwc_mox[NCH][NSUB][NWC_M], nwc_moc[NCH][NSUB];
   double nwc_r[NCH][NSUB][8], nwc_R[NCH][NSUB][10], nwc_c[NCH][NSUB][4], nwc_Rs[NCH][NSUB][10], nwc_cs[NCH][NSUB][4], nwc_m2s[NCH][NSUB];
@@ -1169,6 +1275,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     return a[0] * h[0] + a[1] * h[1] + a[2] * h[2] + a[3] * h[3];
   }
+#ifdef DTSD_AVX2
+  // (the AVX2 build's: two at once, as nwb_solve2(), the values into *y and *y2)
+  static INLINE void nwc_solve2(const double* R, const double* c, const double* R2, const double* c2, const double* h, double* y, double* y2) {
+    const __m128d s = _mm_add_pd(_mm_add_pd(_mm_add_pd(nw_ld2(R, R2, 0), nw_ld2(R, R2, 2)), nw_ld2(R, R2, 5)), nw_ld2(R, R2, 9));
+    const __m128d d = _mm_add_pd(_mm_mul_pd(_mm_div_pd(s, _mm_set1_pd(4.0)), _mm_set1_pd(NWC_RIDGE)), _mm_set1_pd(1e-9));
+    __m128d L[10], iD[4], a[4];
+    const __m128d ok = nw_ldl2<4>(R, R2, d, L, iD);
+    nw_back2<4>(c, c2, L, iD, a);
+    __m128d v = _mm_add_pd(_mm_mul_pd(a[0], _mm_set1_pd(h[0])), _mm_mul_pd(a[1], _mm_set1_pd(h[1])));
+    v = _mm_add_pd(_mm_add_pd(v, _mm_mul_pd(a[2], _mm_set1_pd(h[2]))), _mm_mul_pd(a[3], _mm_set1_pd(h[3])));
+    v = _mm_and_pd(v, ok);
+    _mm_storel_pd(y, v), _mm_storeh_pd(y2, v);
+  }
+#endif
   S32 nw_y[NCH][NSUB][NW_NY];
   U8 nw_yp[NCH][NSUB];
   // (since format 232 the ring's last NW_YD values as doubles, twice over: the one at p (mod NW_YD)
@@ -8682,6 +8802,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     alignas(32) double nwh[NW_NG0];
     double nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
     double nwx[NWC_K], nwxc[4] = {}, nwco = 0.0, nwcx = 0.0, nwbv = 0.0;  // (the cascade's: its inputs in steps (nwx set where it's read), its two parts, their blend)
+    double nwen = 1.0;  // (1 + nwx's squares' sum, the NLMS fit's step's, made with nwx: its 32 additions in turn under the rest)
     double nwcxf = 0.0, nwcxs = 0.0;  // (since format 185 the two least squares fits' values, the faster's and the slower's)
     double nwbf = 0.0;  // (since format 185 the faster blend's)
     double nwc1 = 0.0, nwcm[NWC_M] = {};  // (since format 186 the NLMS fits' own values, NWC_MU's and the others')
@@ -8843,6 +8964,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (ss > 0 && !nwcs) {  // (the cascade's, in steps: its parts where their errors have been the least)
         const double sc = 4194304.0 / (double)ss;
         nw_rev<NWC_K>(nwx, nwc_e[ch][b], nwc_p[ch][b] & (NWC_K - 1), NWC_K, sc);
+        for (int k = 0; k < NWC_K; k++) nwen += nwx[k] * nwx[k];
         nwc1 = nw_dot(nwc_w[ch][b], nwx, NWC_K);
         {  // (the NLMS part: the fits' values weighed by their errors' means)
           double mm = nwc_mo[ch][b];
@@ -8866,7 +8988,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           else if (nw_xc(r, c) && nw_fok[c])  // (since format 224 a core channel's value, without its error)
             nwxc[2 + k] = nw_cv(c, b, j) * sc, any = true;
         }
+#ifdef DTSD_AVX2
+        if (any) nwc_solve2(nwc_R[ch][b], nwc_c[ch][b], nwc_Rs[ch][b], nwc_cs[ch][b], nwxc, &nwcxf, &nwcxs);
+#else
         if (any) nwcxf = nwc_solve(nwc_R[ch][b], nwc_c[ch][b], nwxc), nwcxs = nwc_solve(nwc_Rs[ch][b], nwc_cs[ch][b], nwxc);
+#endif
         const bool ncs = nwc_m2s[ch][b] < nwc_m2[ch][b];  // (the slower fit's where its errors' mean has been the less)
         nwcx = ncs ? nwcxs : nwcxf;
         const double m1 = nwc_m1[ch][b], mo = nwc_moc[ch][b], m2 = ncs ? nwc_m2s[ch][b] : nwc_m2[ch][b], mb = nwb_m[ch][b];
@@ -8875,7 +9001,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
                                    nx3 ? (nwyx3 - nwy) * sc : 0.0};
           double* const A = nwb_a[ch][b];
           double* const Af = nwb_af[ch][b];
+#ifdef DTSD_AVX2
+          if (j % NWB_P == 0) nwb_solve2(nx3, nwb_R[ch][b], nwb_c[ch][b], A, nwb_Rf[ch][b], nwb_cf[ch][b], Af);
+#else
           if (j % NWB_P == 0) nwb_solve(nx3, nwb_R[ch][b], nwb_c[ch][b], A), nwb_solve(nx3, nwb_Rf[ch][b], nwb_cf[ch][b], Af);
+#endif
           nwbv = nwb_dot(nx3, A, h), nwbf = nwb_dot(nx3, Af, h);
         }
         const bool nbf = nwb_mf[ch][b] < NWB_K * mb;  // (the faster blend's where its errors' mean has been the less)
@@ -9336,8 +9466,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         else {  // (the cascade's: the NLMS fit's step by the error with the other part's value too where
            // that has been the better, the mean squares, the least squares fit's sums, the rings)
           const double e1 = ys - nwy * sc, eo = e1 - nwco, e1o = e1 - nwc1;
-          double en = 1.0;
-          for (int k = 0; k < NWC_K; k++) en += nwx[k] * nwx[k];
+          const double en = nwen;
           const double m2u = nwc_m2s[ch][b] < nwc_m2[ch][b] ? nwc_m2s[ch][b] : nwc_m2[ch][b];
           auto rw = [bw](double e) { return bw / sqrt(bw * bw + NWC_RK * e * e); };  // (since format 187 the steps' weight)
           const double eu = m2u < nwc_mo[ch][b] ? e1o - nwcx : e1o;
@@ -9365,6 +9494,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
             double* const c = nwc_c[ch][b];
             double* const Rs = nwc_Rs[ch][b];
             double* const cs = nwc_cs[ch][b];
+#ifdef DTSD_AVX2
+            // (the AVX2 build's: the entries 4 at a time, each by the same products and sums)
+            nw_tri4(R, Rs, c, cs, nwxc, t, NWC_LAM, NWC_LAM2);
+#else
             for (int i = 0, ri = 0; i < 4; ri += ++i) {
               for (int k = 0; k <= i; k++) {
                 const double hh = nwxc[i] * nwxc[k];
@@ -9373,6 +9506,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
               const double ht = nwxc[i] * t;
               c[i] = NWC_LAM * c[i] + ht, cs[i] = NWC_LAM2 * cs[i] + ht;
             }
+#endif
           }
           {  // (the blend's sums and the mean square of its errors)
             double* const R = nwb_R[ch][b];
@@ -9384,6 +9518,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
             nwb_m[ch][b] += (gf(eb) - nwb_m[ch][b]) / NWC_GR, nwb_mf[ch][b] += (gf(e1 - nwbf) - nwb_mf[ch][b]) / NWC_GR;
             nw_xm[ch][b][0] += (gf(e1 - h[3]) - nw_xm[ch][b][0]) / NWC_GR, nw_xm[ch][b][1] += (gf(e1 - h[4]) - nw_xm[ch][b][1]) / NWC_GR;
             if (nx3) nw_xm[ch][b][2] += (gf(e1 - h[5]) - nw_xm[ch][b][2]) / NWC_GR;
+#ifdef DTSD_AVX2
+            // (the AVX2 build's: the entries 4 at a time, each by the same products and sums)
+            nw_tri6(R, Rf, c, cf, h, e1, NWB_LAM, NWB_LAM2, nx3);
+#else
             for (int i = 0, ri = 0; i < (nx3 ? NWB_N : NWB_N - 1); ri += ++i) {
               for (int k = 0; k <= i; k++) {
                 const double hh = h[i] * h[k];
@@ -9392,6 +9530,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
               const double he = h[i] * e1;
               c[i] = NWB_LAM * c[i] + he, cf[i] = NWB_LAM2 * cf[i] + he;
             }
+#endif
           }
           nwc_e[ch][b][nwc_p[ch][b]++ & (NWC_K - 1)] = nwc_r[ch][b][j & 7] = e1 / sc;
         }

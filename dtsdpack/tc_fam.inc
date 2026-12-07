@@ -469,6 +469,38 @@ template <int f_DEC, class C> struct tc_fam {
     }
 #undef TC_FETCH
   }
+  //  (without C::pf, smn's: the decision's rows but the counters', on their way as it starts: APM
+  //  2's whole, its bucket waiting on the mixers, its lines not; APM 1's and the mixers')
+  INLINE void fetch_late(int node) {
+    if(C::NAPM && C::bw < TC_BW_ONE) {
+      const u32 rf = pf[node];
+      if(rf) {
+        const char *a = (const char *)(ap2.e + (sz)(rf - 1) * (u32)ap2.q), *const z = (const char *)(ap2.e + (sz)rf * (u32)ap2.q) - 1;
+        for(; a < z; a += 64)
+          CM_PREFETCH(a);
+        CM_PREFETCH(z);
+      }
+    }
+    const u32 rs = C::NMIX > 1 || C::NAPM ? ps[node] : 0;
+    if(C::NAPM && rs)
+      CM_PREFETCH(ap.e + (sz)(rs - 1) * (u32)ap.q);
+    const i32 *w1 = mx.w + (sz)(bm + node) * NIN;
+    CM_PREFETCH(w1);
+    CM_PREFETCH(w1 + NIN - 1);
+    if(C::NMIX > 1) {
+      const i32 *w2 = mx2.w + (sz)(bw2 + node) * NIN;
+      CM_PREFETCH(w2);
+      CM_PREFETCH(w2 + NIN - 1);
+      if(rs) {
+        const i32 *w3 = mx3.w + (sz)(rs - 1) * NIN;
+        CM_PREFETCH(w3);
+        CM_PREFETCH(w3 + NIN - 1);
+      }
+      const i32 *wf = mxf.w + (sz)(bx + (u32)C::slot(node)) * TC_FIN;
+      CM_PREFETCH(wf);
+      CM_PREFETCH(wf + TC_FIN - 1);
+    }
+  }
   //  (a tree's next node is not node + 1: the rows of mixers 1 and 2 that fetch() leaves, while
   //  tc_touch, each touched as written as its node is coded)
   INLINE void touch_mix(int node) {
@@ -508,6 +540,8 @@ template <int f_DEC, class C> struct tc_fam {
     CntRows r;
     for(int k = 0; k < NC; k++)
       r.cp[k] = cnt[k] + cb[k] + C::slot(node);
+    if(!C::pf)
+      fetch_late(node);
     //  The mixers' inputs: the counters' two probabilities each (in the
     //  order of the arrays), the APM's refinement of A's (A's own without
     //  APMs), the outside prediction, the bias and the hint's counter
@@ -614,9 +648,9 @@ template <int f_DEC, class C> struct tc_fam {
 #endif
     int pm;
     if(C::NMIX > 1) {
-      mxf.set(0, cm_stretch(mx.mix(bm + (u32)node, mx.x, xq)));
-      mxf.set(1, cm_stretch(mx2.mix(bw2 + (u32)node, mx.x, xq)));
-      mxf.set(2, cm_stretch(mx3.mix(rs, mx.x, xq)));
+      //  (the mixers' outputs by their stretches, pst: the same, by one lookup)
+      mx.mix(bm + (u32)node, mx.x, xq), mx2.mix(bw2 + (u32)node, mx.x, xq), mx3.mix(rs, mx.x, xq);
+      mxf.set(0, mx.pst), mxf.set(1, mx2.pst), mxf.set(2, mx3.pst);
       mxf.set(3, TC_BIAS);
       mxf.set(4, C::f5q ? x21 : 0);
       pm = mxf.mix(bx + (u32)C::slot(node));  // by node and index x (before format 234 by node and the hint's state)
@@ -624,7 +658,7 @@ template <int f_DEC, class C> struct tc_fam {
       pm = mx.mix(bm + (u32)node, mx.x, xq);
     }
     int pf = C::NAPM && C::bw < TC_BW_ONE
-                 ? (C::bw * pm + (TC_BW_ONE - C::bw) * ap2.pp(pm, row_f(node)) + TC_BW_ONE / 2) >> TC_BW_BITS
+                 ? (C::bw * pm + (TC_BW_ONE - C::bw) * ap2.pps(C::NMIX > 1 ? mxf.pst : mx.pst, row_f(node)) + TC_BW_ONE / 2) >> TC_BW_BITS
                  : pm;
     b = fbit(cm_pclip(pf), b, kind >= 0 ? kind : node ? FC_MIX : FC_FIRST);
     mx.upd(b, C::lr, C::mb, mx.x, xq);

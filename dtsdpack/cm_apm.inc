@@ -25,8 +25,10 @@ struct cm_apm {
       ident[j] = (u16)cm_squash(x);
     }
   }
-  INLINE int pp(int pr, u32 ctx) {
-    int s = cm_stretch(pr) + CM_STMAX;
+  INLINE int pp(int pr, u32 ctx) { return pps(cm_stretch(pr), ctx); }
+  // the same by pr's stretch, st
+  INLINE int pps(int st, u32 ctx) {
+    int s = st + CM_STMAX;
     int pos = s * (q - 1);
     int w = (pos & ((1 << CM_SBITS) - 1)) >> (CM_SBITS - CM_APM_WBITS);
     bkt = pos >> CM_SBITS;

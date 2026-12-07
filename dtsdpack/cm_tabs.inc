@@ -13,6 +13,7 @@ struct cm_tabs {
   u16 mrec[CM_AMAX + 2];
   i16 st[CM_PONE + 1];  // (and one more, read in pairs)
   u16 sq[2 * CM_STMAX + 1];
+  i16 ss[2 * CM_STMAX + 1];  // (st of sq clipped to 1 .. CM_PONE - 1: a mixer's output as the next one's input)
   void Init() {
     int i;
     for(i = 0; i <= CM_TMAX + 1; i++)
@@ -29,6 +30,8 @@ struct cm_tabs {
       st[i] = (i16)(j - CM_STMAX);
     }
     st[CM_PONE] = 0;
+    for(i = 0; i <= 2 * CM_STMAX; i++)
+      ss[i] = st[sq[i] < 1 ? 1 : sq[i] > CM_PONE - 1 ? CM_PONE - 1 : sq[i]];
   }
 };
 static cm_tabs cm_make_tabs() {

@@ -38,6 +38,9 @@ static INLINE int cm_squash(int x) {
   return cm_sq[clip(x, -CM_STMAX, CM_STMAX) + CM_STMAX];
 }
 static INLINE int cm_stretch(int p) { return cm_st[p]; }
+// cm_stretch(cm_pclip(cm_squash(x))), by one lookup
+static const i16 (&cm_ss)[2 * CM_STMAX + 1] = cm_tab.ss;
+static INLINE int cm_sqst(int x) { return cm_ss[clip(x, -CM_STMAX, CM_STMAX) + CM_STMAX]; }
 // a probability (12 bits) as the coder takes it: 1 to CM_PONE - 1
 constexpr int cm_pclip(int p) { return clip(p, 1, CM_PONE - 1); }
 // a counter's probability (12 bits) from its 16-bit state v after t counts (none: a half)
