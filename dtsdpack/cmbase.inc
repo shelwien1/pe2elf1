@@ -52,7 +52,8 @@ static INLINE i32 tc_qlog(i64 x) {
 // memory only where the coder reaches it (zeroed pages). tc_map() and tc_unmap() are what the
 // generated tables of a tuning build call (IDX/idx2inc.pl, UseNew 1).
 // whether the families' rows are written as they are fetched (tc_fam's fetch(): a stream's first
-// frames, model.inc's frame())
+// frames, model.inc's frame()), and the model's other tables and rings where they are first read
+// (CM_TOUCH: a page's first touch a write); past those, ModelSmp's chi-square table whole (nw_bud())
 static int tc_touch = 1;
 static void* tc_map(sz n, const char* what = "a model table") {
   void* p = map_pages(n);

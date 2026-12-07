@@ -109,23 +109,45 @@ static INLINE double hv_exp(double x) {
 // the one coded, 31 at most: nw_bud()) at x = i / 8, i to 96 * 8, made with + - * / and sqrt alone,
 // as every machine makes it: P(1/2, x/2) by its series, e^-y y^a sum y^n / G(a + n + 1), P(1, y)
 // 1 - e^-y, and the rest by P(a + 1, y) = P(a, y) - y^a e^-y / G(a + 1); linear between, past 96 1;
-// made where first asked for (a run without the WAV)
-static constexpr int NW_CM = 47, NW_CX = 96;
+// made where first asked for (a run without the WAV), 64 x's at a time, each x's row its 47 values
+// (a short stream asks for the first few alone: the DTS:X sample's x's under 32); once a stream is
+// 64 frames in (tc_touch 0), the whole of it, and with AVX2 a copy by m, nw_bud4()'s look-ups by it
+static constexpr int NW_CM = 47, NW_CX = 96, NW_CR = NW_CX * 8 + 2;
 struct NwChi {
-  double t[NW_CM][NW_CX * 8 + 2];
-  NwChi() {
-    constexpr int NX = NW_CX * 8 + 2;
-    double q = 0.0, u = 1.0;  // (e^-1/16, by its series)
-    for (int k = 0; k < 24; k++) q += u, u *= -1.0 / 16.0 / (double)(k + 1);
-    double ev[NX], e = 1.0;  // (e^-y)
-    for (int i = 0; i < NX; i++, e *= q) ev[i] = e;
-    int i = 0;
-#ifdef DTSD_AVX2  // (4 columns at a time, each by the same IEEE operations as col()'s, its series summed
-                  // to its own end: 1.2 million instructions to 0.3, as a run without the WAV starts)
+  double t[NW_CR][NW_CM];  // (row i: x = i / 8, m's value at m - 1)
+#ifdef DTSD_AVX2
+  double tm[NW_CM][NW_CR];  // (where fl, the whole table's copy by m: m's row at m - 1)
+  int fl;
+#endif
+  int nr;                  // (the rows made, from the first: 0 as the program starts, as the rest)
+  double e, q;             // (e^-y at row nr's y, i / 16, each row's the one before's times q, e^-1/16)
+  void make(int i) {       // (the rows to the end of i + 1's 64: x = i / 8's two)
+    if (!nr) {
+      double u = 1.0;  // (q by its series)
+      q = 0.0, e = 1.0;
+      for (int k = 0; k < 24; k++) q += u, u *= -1.0 / 16.0 / (double)(k + 1);
+    }
+    const int re = imin(((i + 1) / 64 + 1) * 64, NW_CR);
+    while (nr < re) rows(nr, imin(nr + 64, NW_CR)), nr = imin(nr + 64, NW_CR);
+  }
+  void all() {  // (the whole table, and its copy by m)
+    make(NW_CR - 2);
+#ifdef DTSD_AVX2
+    for (int i = 0; i < NW_CR; i++)
+      for (int m = 0; m < NW_CM; m++) tm[m][i] = t[i][m];
+    fl = 1;
+#endif
+  }
+  void rows(int r0, int r1) {  // (rows r0 to r1 - 1, 64 at most, r0 nr)
+    double ev[64];              // (e^-y)
+    for (int c = 0; c < r1 - r0; c++, e *= q) ev[c] = e;
+    int i = r0;
+#ifdef DTSD_AVX2  // (4 rows at a time, each by the same IEEE operations as col()'s, its series summed
+                  // to its own end: 1.2 million instructions to 0.3 for the whole table)
     const __m256d zero = _mm256_setzero_pd(), one = _mm256_set1_pd(1.0), g32 = _mm256_set1_pd(0.88622692545275801365);
-    for (; i + 4 <= NX; i += 4) {
+    for (; i + 4 <= r1; i += 4) {
       const __m256d y = _mm256_div_pd(_mm256_setr_pd((double)i, (double)(i + 1), (double)(i + 2), (double)(i + 3)), _mm256_set1_pd(16.0));
-      const __m256d ry = _mm256_sqrt_pd(y), e4 = _mm256_loadu_pd(ev + i);
+      const __m256d ry = _mm256_sqrt_pd(y), e4 = _mm256_loadu_pd(ev + (i - r0));
       __m256d s1 = zero, tt = _mm256_set1_pd(1.0 / 0.88622692545275801365);
       __m256d on = _mm256_cmp_pd(y, zero, _CMP_GT_OQ);  // (the columns whose series runs on)
       for (int n = 0; n < 1000 && _mm256_movemask_pd(on); n++) {
@@ -139,7 +161,9 @@ struct NwChi {
       auto put = [&](int m, __m256d f) {  // (as col()'s: under 0 is 0, over 1 is 1)
         f = _mm256_blendv_pd(f, zero, _mm256_cmp_pd(f, zero, _CMP_LT_OQ));
         f = _mm256_blendv_pd(f, one, _mm256_cmp_pd(f, one, _CMP_GT_OQ));
-        _mm256_storeu_pd(t[m - 1] + i, f);
+        const __m128d lo = _mm256_castpd256_pd128(f), hi = _mm256_extractf128_pd(f, 1);
+        _mm_storel_pd(&t[i][m - 1], lo), _mm_storeh_pd(&t[i + 1][m - 1], lo);
+        _mm_storel_pd(&t[i + 2][m - 1], hi), _mm_storeh_pd(&t[i + 3][m - 1], hi);
       };
       put(1, fo), put(2, fe);
       for (int m = 3; m <= NW_CM; m++) {
@@ -149,9 +173,9 @@ struct NwChi {
       }
     }
 #endif
-    for (; i < NX; i++) col(i, ev[i]);
+    for (; i < r1; i++) col(i, ev[i - r0]);
   }
-  void col(int i, double e) {  // (column i: y = i / 16, e its e^-y)
+  void col(int i, double e) {  // (row i: y = i / 16, e its e^-y)
     const double y = (double)i / 16.0, ry = sqrt(y);
     double s1 = 0.0, tt = 1.0 / 0.88622692545275801365;  // (1 / G(3/2), then y^n / G(n + 3/2))
     for (int n = 0; n < 1000 && y > 0.0; n++) {
@@ -165,19 +189,18 @@ struct NwChi {
     for (int m = 3; m <= NW_CM; m++)
       if (m & 1) f[m] = f[m - 2] - to, to *= y / (0.5 * (double)m);
       else f[m] = f[m - 2] - te, te *= y / (0.5 * (double)m);
-    for (int m = 1; m <= NW_CM; m++) t[m - 1][i] = f[m] < 0.0 ? 0.0 : f[m] > 1.0 ? 1.0 : f[m];
+    for (int m = 1; m <= NW_CM; m++) t[i][m - 1] = f[m] < 0.0 ? 0.0 : f[m] > 1.0 ? 1.0 : f[m];
   }
 };
-static const NwChi& nw_chi(void) {
-  static const NwChi c;
-  return c;
-}
-static INLINE double nw_chi_cdf(const double* t, double x) {  // (t: m's row, nw_chi().t[m - 1])
+static NwChi nw_chi;
+static INLINE double nw_chi_cdf(const double* t, double x) {  // (t: m's column, nw_chi.t[0] + m - 1)
   if (!(x > 0.0)) return 0.0;
   if (!(x < (double)NW_CX)) return 1.0;
   const double z = x * 8.0;
   const int i = (int)z;
-  return t[i] + (t[i + 1] - t[i]) * (z - (double)i);
+  if (UNLIKELY(i + 2 > nw_chi.nr)) nw_chi.make(i);
+  const double* const p = t + (sz)i * NW_CM;
+  return p[0] + (p[NW_CM] - p[0]) * (z - (double)i);
 }
 // (since format 163) the learned cell's bins, eighths of a doubling of a part's energy against its
 // cell's centre from 2^-4 to 2^8: t[k] = 2^(k / 8 - 4), made with sqrt and ldexp alone (code_q())
@@ -9573,6 +9596,52 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int i = 1; i < k; i++) put(c + e[i], i == k - 1 ? BIG : c + e[i + 1] - 1, w[i]);
     return bd.n > 1;
   }
+#ifdef DTSD_AVX2
+  // (nw_bud()'s pieces' roots and the chi-square's CDF at their arguments by gathers, 4 at a time:
+  // each by isq()'s and nw_chi_cdf()'s IEEE operations, the roots' as doubles, which hold them
+  // exactly; a run without the WAV's 4% fewer instructions. LZ: ct m's column of the table by x,
+  // its rows made as first asked for; else m's row of its copy by m, the whole of it)
+  template <bool LZ>
+  static INLINE void nw_bud4(const double* ct, const double* xi, const double* sq, const double* xa, const double* xb,
+                             double lam, double eps, double* rq, double* wq) {
+    const __m256d z0 = _mm256_setzero_pd(), o1 = _mm256_set1_pd(1.0), cx = _mm256_set1_pd((double)NW_CX);
+    const __m256d e8 = _mm256_set1_pd(8.0), lv = _mm256_set1_pd(lam), em = _mm256_set1_pd(1.0 - eps), ep = _mm256_set1_pd(eps);
+    auto cdf = [&](__m256d x) {
+      const __m256d pos = _mm256_cmp_pd(x, z0, _CMP_GT_OQ), in = _mm256_and_pd(pos, _mm256_cmp_pd(x, cx, _CMP_LT_OQ));
+      const __m256d z = _mm256_blendv_pd(z0, _mm256_mul_pd(x, e8), in);
+      const __m128i k = _mm256_cvttpd_epi32(z);
+      if (LZ && UNLIKELY(_mm_movemask_epi8(_mm_cmpgt_epi32(k, _mm_set1_epi32(nw_chi.nr - 2))))) {
+        alignas(16) int kb[4];
+        _mm_store_si128((__m128i*)kb, k);
+        nw_chi.make(imax(imax(kb[0], kb[1]), imax(kb[2], kb[3])));
+      }
+      const __m128i ki = LZ ? _mm_mullo_epi32(k, _mm_set1_epi32(NW_CM)) : k;
+      const __m256d t0 = _mm256_i32gather_pd(ct, ki, 8), t1 = _mm256_i32gather_pd(ct + (LZ ? NW_CM : 1), ki, 8);
+      const __m256d v = _mm256_add_pd(t0, _mm256_mul_pd(_mm256_sub_pd(t1, t0), _mm256_sub_pd(z, _mm256_cvtepi32_pd(k))));
+      return _mm256_blendv_pd(z0, _mm256_blendv_pd(o1, v, in), pos);
+    };
+    for (int i = 0; i < NW_BK; i += 4) {
+      const __m256d x = _mm256_load_pd(xi + i);
+      __m256d r = _mm256_round_pd(_mm256_load_pd(sq + i), _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+      r = _mm256_blendv_pd(z0, r, _mm256_cmp_pd(x, z0, _CMP_GT_OQ));
+      for (;;) {
+        const __m256d up = _mm256_cmp_pd(_mm256_mul_pd(r, r), x, _CMP_LT_OQ);
+        if (!_mm256_movemask_pd(up)) break;
+        r = _mm256_add_pd(r, _mm256_and_pd(up, o1));
+      }
+      for (;;) {
+        const __m256d r1 = _mm256_sub_pd(r, o1);
+        const __m256d dn = _mm256_and_pd(_mm256_cmp_pd(r, z0, _CMP_GT_OQ), _mm256_cmp_pd(_mm256_mul_pd(r1, r1), x, _CMP_GE_OQ));
+        if (!_mm256_movemask_pd(dn)) break;
+        r = _mm256_blendv_pd(r, r1, dn);
+      }
+      _mm256_store_pd(rq + i, r);
+      __m256d p = _mm256_sub_pd(cdf(_mm256_load_pd(xa + i)), lam != 0.0 ? _mm256_mul_pd(lv, cdf(_mm256_load_pd(xb + i))) : z0);
+      p = _mm256_blendv_pd(z0, p, _mm256_cmp_pd(p, z0, _CMP_GT_OQ));
+      _mm256_store_pd(wq + i, _mm256_add_pd(_mm256_mul_pd(em, p), ep));
+    }
+  }
+#endif
   // (since format 164 lam the lower end's weight: 1 the cell, 0 none, between the two the cell's and
   // the part under it, that by 1 - lam)
   static bool nw_bud(NwBud& bd, int m, double lo2, double hi2, double s2, S64 nwq, S64 sg, S64 lo, S64 hi, double eps,
@@ -9595,7 +9664,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       while (r > 0 && (double)(r - 1) * (double)(r - 1) >= x) r--;
       return r;
     };
-    const double* ct = m ? nw_chi().t[(m < NW_CM ? m : NW_CM) - 1] : nullptr;
+    const int mc = m < NW_CM ? m : NW_CM;
+    const double* ct = m ? nw_chi.t[0] + (mc - 1) : nullptr;
     // (the lower end's CDF where it weighs: by lam 0 it takes nothing from the upper's)
     auto wt = [&](double u) {
       const double p = m ? nw_chi_cdf(ct, (hi2 - u) / s2) - (lam != 0.0 ? lam * nw_chi_cdf(ct, (lo2 - u) / s2) : 0.0)
@@ -9628,40 +9698,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         _mm256_store_pd(xa + i, _mm256_div_pd(_mm256_sub_pd(h2, u), sv)), _mm256_store_pd(xb + i, _mm256_div_pd(_mm256_sub_pd(l2, u), sv));
       }
       if (hi2 < 1267650600228229401496703205376.0) {  // (under 2^100: the roots exact as doubles)
-        // (then those too, and the CDF at the pieces' arguments by gathers, 4 at a time: each by
-        // isq()'s and nw_chi_cdf()'s IEEE operations, the roots' as doubles, which hold them exactly;
-        // a run without the WAV's 4% fewer instructions)
+        // (then those too, and the CDF at the pieces' arguments by gathers: nw_bud4())
         alignas(32) double rq[NW_BK], wq[NW_BK];
-        const __m256d z0 = _mm256_setzero_pd(), o1 = _mm256_set1_pd(1.0), cx = _mm256_set1_pd((double)NW_CX);
-        const __m256d e8 = _mm256_set1_pd(8.0), lv = _mm256_set1_pd(lam), em = _mm256_set1_pd(1.0 - eps), ep = _mm256_set1_pd(eps);
-        auto cdf = [&](__m256d x) {
-          const __m256d pos = _mm256_cmp_pd(x, z0, _CMP_GT_OQ), in = _mm256_and_pd(pos, _mm256_cmp_pd(x, cx, _CMP_LT_OQ));
-          const __m256d z = _mm256_blendv_pd(z0, _mm256_mul_pd(x, e8), in);
-          const __m128i k = _mm256_cvttpd_epi32(z);
-          const __m256d t0 = _mm256_i32gather_pd(ct, k, 8), t1 = _mm256_i32gather_pd(ct + 1, k, 8);
-          const __m256d v = _mm256_add_pd(t0, _mm256_mul_pd(_mm256_sub_pd(t1, t0), _mm256_sub_pd(z, _mm256_cvtepi32_pd(k))));
-          return _mm256_blendv_pd(z0, _mm256_blendv_pd(o1, v, in), pos);
-        };
-        for (int i = 0; i < NW_BK; i += 4) {
-          const __m256d x = _mm256_load_pd(xi + i);
-          __m256d r = _mm256_round_pd(_mm256_load_pd(sq + i), _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
-          r = _mm256_blendv_pd(z0, r, _mm256_cmp_pd(x, z0, _CMP_GT_OQ));
-          for (;;) {
-            const __m256d up = _mm256_cmp_pd(_mm256_mul_pd(r, r), x, _CMP_LT_OQ);
-            if (!_mm256_movemask_pd(up)) break;
-            r = _mm256_add_pd(r, _mm256_and_pd(up, o1));
-          }
-          for (;;) {
-            const __m256d r1 = _mm256_sub_pd(r, o1);
-            const __m256d dn = _mm256_and_pd(_mm256_cmp_pd(r, z0, _CMP_GT_OQ), _mm256_cmp_pd(_mm256_mul_pd(r1, r1), x, _CMP_GE_OQ));
-            if (!_mm256_movemask_pd(dn)) break;
-            r = _mm256_blendv_pd(r, r1, dn);
-          }
-          _mm256_store_pd(rq + i, r);
-          __m256d p = _mm256_sub_pd(cdf(_mm256_load_pd(xa + i)), lam != 0.0 ? _mm256_mul_pd(lv, cdf(_mm256_load_pd(xb + i))) : z0);
-          p = _mm256_blendv_pd(z0, p, _mm256_cmp_pd(p, z0, _CMP_GT_OQ));
-          _mm256_store_pd(wq + i, _mm256_add_pd(_mm256_mul_pd(em, p), ep));
-        }
+        if (UNLIKELY(!nw_chi.fl) && !tc_touch) nw_chi.all();  // (64 frames in: the whole table, by m)
+        if (nw_chi.fl) nw_bud4<false>(nw_chi.tm[mc - 1], xi, sq, xa, xb, lam, eps, rq, wq);
+        else nw_bud4<true>(ct, xi, sq, xa, xb, lam, eps, rq, wq);
         for (int i = 0; i < NW_BK; i++) add((S64)rq[i], wq[i]);
       } else {
         for (int i = 0; i < NW_BK; i++) {
@@ -10527,6 +10568,22 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     return v;
   }
 
+  // (as a stream starts, tc_touch: the pages of the rings push_y() writes, each unbound channel's
+  // every subband's (smp_fill()), touched as written as its subframe starts, before nw_lpc() and
+  // code_q() read them)
+  void nw_touch(const CoreRec& r) {
+    for (int ch = r.ch0(); ch < r.ch1(); ch++) {
+      if (bound[ch]) continue;
+      for (const char *p = (const char*)nw_y[ch], *e = (const char*)(nw_y[ch] + NSUB); p < e; p += 4096) CM_TOUCH(p);
+      CM_TOUCH((const char*)(nw_y[ch] + NSUB) - 1);
+      for (const char *p = (const char*)nw_yd[ch], *e = (const char*)(nw_yd[ch] + NSUB); p < e; p += 4096) CM_TOUCH(p);
+      CM_TOUCH((const char*)(nw_yd[ch] + NSUB) - 1);
+      CM_TOUCH(nw_lc[ch]);
+      CM_TOUCH((const char*)(nw_lc[ch] + NSUB) - 1);
+      CM_TOUCH(nw_yp[ch]);
+      CM_TOUCH((const char*)(nw_yp[ch] + NSUB) - 1);
+    }
+  }
   // the decoder's next sample of channel ch's subband b
   INLINE void push_y(int ch, int b, S32 y) {
     S32* h = yh[ch][b];

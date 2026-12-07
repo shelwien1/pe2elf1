@@ -626,6 +626,8 @@ struct Model : ModelX96<f_DEC, LV> {
           const S32 A0 = hist.abits[ch][b], Al = alt >= lo && alt <= hi ? alt + 1 : 0, Bw = b ? s.abits[ch][b - 1] + 1 : 0;
           const S32 c1 = Sn ? Sn : A0, c2 = Al ? Al : Sn ? A0 : Bw;
           const U16* const n = B::nwa_n[nwl][de][lbd];
+          // (as a stream starts, tc_touch: the counts and their sum touched as written before they are read)
+          if (UNLIKELY(tc_touch)) { CM_TOUCH(n); CM_TOUCH(n + 26); CM_TOUCH(&B::nwa_t[nwl][de][lbd]); }
           const double t = (double)B::nwa_t[nwl][de][lbd], al = B::NWA_A;
           for (int k = 0; k < 27; k++) nq[k] = (double)n[k] + al;
           nqp = nq;
@@ -1188,7 +1190,10 @@ struct Model : ModelX96<f_DEC, LV> {
     B::jc_key++;
     B::sst = 0;
     if (r.xpass == 2) B::x96_subframe(r, sf);
-    else B::smp_subframe(r, sf);
+    else {
+      B::smp_subframe(r, sf);
+      if (UNLIKELY(tc_touch)) B::nw_touch(r);
+    }
   }
   void at(int ch, int b, int j) {
     cur_ch = ch;

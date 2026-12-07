@@ -31,10 +31,17 @@ struct tc_slots {
     tc_unmap(node, nctx * (sz)nd * sizeof(u32));
     Init();
   }
+  //  (while tc_touch a context's entry touched as written before it is read, and a new block's
+  //  ends always: a page's first touch a write)
   INLINE u32 *block(u32 c, int nd) {
     u32 &e = ctx[c];
-    if(!e)
+    if(UNLIKELY(tc_touch))
+      CM_TOUCH(&e);
+    if(!e) {
       e = 1 + nblk++ * (u32)nd;
+      CM_TOUCH(node + (e - 1));
+      CM_TOUCH(node + (e - 1) + nd - 1);
+    }
     return node + (e - 1);
   }
 };
@@ -343,6 +350,8 @@ template <int f_DEC, class C> struct tc_fam {
       xnext += z;
       e |= xnext & (0u - z);
       bx = (e - 1) * ND;
+      if(UNLIKELY(tc_touch))  // (the block's end, past a page's: fetch() writes its node's row alone)
+        CM_TOUCH(mxf.w + (sz)(bx + ND - 1) * TC_FIN + TC_FIN - 1);
     }
     bz = C::hT ? tc_hrow((u32)x.t, C::hT) : (u32)x.t;
     bt = bz * MND;
@@ -460,6 +469,18 @@ template <int f_DEC, class C> struct tc_fam {
     }
 #undef TC_FETCH
   }
+  //  (a tree's next node is not node + 1: the rows of mixers 1 and 2 that fetch() leaves, while
+  //  tc_touch, each touched as written as its node is coded)
+  INLINE void touch_mix(int node) {
+    const i32 *w1 = mx.w + (sz)(bm + node) * NIN;
+    CM_TOUCH(w1);
+    CM_TOUCH(w1 + NIN - 1);
+    if(C::NMIX > 1) {
+      const i32 *w2 = mx2.w + (sz)(bw2 + node) * NIN;
+      CM_TOUCH(w2);
+      CM_TOUCH(w2 + NIN - 1);
+    }
+  }
   //  (No -Wmaybe-uninitialized here: cnt_inputs sets the counters' vectors
   //  and cnt_update reads them, both where cn_v, but GCC at -O3 with AVX2
   //  cannot tell that the coding in between leaves cn_v as it was. Reading
@@ -482,6 +503,8 @@ template <int f_DEC, class C> struct tc_fam {
     TC_DUMP(rec('B', node, b, prpa ? prpa[node] : prp, hs));
     if(C::pf && node + 1 < ND)
       fetch(node + 1);
+    else if(!C::pf && UNLIKELY(tc_touch))
+      touch_mix(node);
     CntRows r;
     for(int k = 0; k < NC; k++)
       r.cp[k] = cnt[k] + cb[k] + C::slot(node);
@@ -670,6 +693,8 @@ template <int f_DEC, class C> struct tc_fam {
   INLINE int bitm(int node, int b) {
     if(UNLIKELY((unsigned)node >= (unsigned)MND))
       fatal("internal: mantissa node %d of a family of %d", node, MND);
+    if(UNLIKELY(tc_touch))  // (the counter touched as written before it is read)
+      CM_TOUCH(&T[bt + node]);
     cm_cnt t = T[bt + node];
     // (no outside prediction: the families that code() a magnitude give
     // one per node of its head, prpa, or none)

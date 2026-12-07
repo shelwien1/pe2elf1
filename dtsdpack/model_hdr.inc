@@ -123,6 +123,8 @@ struct ModelHdr {
   // a field of the hdr family (local number fld) at place o, in 0..hi (a flag where hi is 1):
   // against the last two values there, kept as the frame ends
   S64 hdr_hist(int fld, int o, S64 hi, S64 v) {
+    // (as a stream starts, tc_touch: the last two values there touched as written before they are read)
+    if (UNLIKELY(tc_touch)) { CM_TOUCH(&hist.h1[fld][o]); CM_TOUCH(&hist.h2[fld][o]); }
     v = hdr_code(fld, hi == 1, v, hist.h1[fld][o], hist.h2[fld][o], o, hi);
     if (npend < PEND_MAX) pend[npend++] = Pend{(U8)fld, (U8)o, (S32)(v + 1)};
     return v;
@@ -138,6 +140,7 @@ struct ModelHdr {
     const int o = imin(occ[fid], HOCC - 1);
     if (occ[fid] < UINT8_MAX) occ[fid]++;
     const int fld = fnums.hdr[fid];
+    if (UNLIKELY(tc_touch)) { CM_TOUCH(&hist.h1[fld][o]); CM_TOUCH(&hist.h2[fld][o]); }
     v = hdr_code(fld, hi == 1, v, pred + 1, hist.h1[fld][o], o, hi);
     if (npend < PEND_MAX) pend[npend++] = Pend{(U8)fld, (U8)o, (S32)(v + 1)};
     return v;
