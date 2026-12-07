@@ -686,10 +686,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
                 "the short fit's channels' values, the long fit's place for the rest and the subband's own");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
-  static constexpr double NW_TH = 0.9823, NW_LAM = 0.99947, NW_LAML = 0.99669, NW_RIDGE = 1.1e-5, NW_LT = 0.97;
+  static constexpr double NW_TH = 0.977, NW_LAM = 0.99947, NW_LAML = 0.99669, NW_RIDGE = 1.1e-5, NW_LT = 0.97;
   // (NW_LAML 0.9965 before format 185, 0.996 before format 230, 0.99636 before format 233; NW_TH 0.95 before format
-  // 226, 0.977 before format 227; NW_LAM 0.9985 and NW_LT 0.95 before format 230, NW_LAM 0.9991 and NW_RIDGE 1e-5
-  // before format 233)
+  // 226, 0.977 before format 227, 0.9823 before format 238; NW_LAM 0.9985 and NW_LT 0.95 before format 230, NW_LAM
+  // 0.9991 and NW_RIDGE 1e-5 before format 233)
   // (since format 187, where the stream's scale factors keep to their rule, nw_rule(), the two fits'
   // values weighed by their errors' mean squares, the long one's and NW_LT of the short one's, (m /
   // m_i)^NW_SWP, m the less; elsewhere, as before, the one whose was the less taken)
@@ -1384,16 +1384,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // what the fit's use and smn's contexts go by)
   double nw_bs[NCH][NSUB], nw_bf[NCH][NSUB], nw_bw[NCH];
   // (NW_BF 8 and NW_BE 0.005 before format 185, NW_BE 0.008 and NW_BM 0.5 before format 230, NW_BF
-  // 6 before format 234)
-  static constexpr double NW_BF = 6.6, NW_BE = 0.0176, NW_BM = 0.385;
+  // 6 before format 234, NW_BM 0.385 before format 238)
+  static constexpr double NW_BF = 6.6, NW_BE = 0.0176, NW_BM = 0.35;
   // (since format 173 the logistic's scale of the spread the channel's, nw_lsc, from NW_LS, by the
   // same log-loss: each sample its log a step NW_LCE of the gradient, (1 - x tanh(x / 2)), kept
   // within NW_LCL..NW_LCH: FFmpeg's encodes the channels' scales move away from 0.75 to their
   // cost, `e16.dts` 356 bytes bigger within 0.5..1.2)
   double nw_lsc[NCH];
   // (0.002, 0.7 and 0.9 before format 185; NW_LCL 0.65 before format 226; since format 226 NW_LS over NW_LCH,
-  // nw_lsc NW_LCH after its first step)
-  static constexpr double NW_LCE = 0.004, NW_LCL = 0.55, NW_LCH = 1.0;
+  // nw_lsc NW_LCH after its first step; NW_LCH 1 before format 238)
+  static constexpr double NW_LCE = 0.004, NW_LCL = 0.55, NW_LCH = 1.3;
   // (since format 225 times the channel's own two by the sample's place in its 8, each from 1,
   // learned as nw_lsc is, within NW_LJL..NW_LJH: nw_lj by the subband's group (subband 0, 1-3,
   // 4-15, the rest: nw_ljg()) at NW_LJE, nw_ls by the subband at NW_LSE; nw_lsj() their product)
@@ -1401,7 +1401,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // low ABITS' values the nearer their centres than the spread says, the scale at ABITS 1-2 some
   // 0.85 of the rest's)
   double nw_lj[NCH][4][8], nw_ls[NCH][NSUB][8], nw_la[NCH][16];
-  static constexpr double NW_LJE = 0.0005, NW_LSE = 0.001, NW_LJL = 0.65, NW_LJH = 2.0;  // (NW_LJL 0.5 before format 226)
+  // (NW_LJL 0.5 before format 226, NW_LJE 0.0005 before format 238)
+  static constexpr double NW_LJE = 0.00065, NW_LSE = 0.001, NW_LJL = 0.65, NW_LJH = 2.0;
   static constexpr double NW_LAE = 0.0005;
   static int nw_ljg(int b) { return b == 0 ? 0 : b < 4 ? 1 : b < 16 ? 2 : 3; }
   double nw_lsj(int ch, int b, int j, int a) const {
@@ -1433,9 +1434,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // rest), from NW_KC0 and 0, each value they code a step NW_KCE of the log-loss's gradient, tanh(e /
   // 2) times its regressor (g nwd0 and (1 - g) nwd0 over the scale, e the residual over it) over 1
   // plus their squares, within -1..1: the values the z path codes lie nearer 0 than g nwd0, k1 some
-  // -0.4 in hindsight in every class; NW_KC0 -0.4 before format 234)
+  // -0.4 in hindsight in every class; NW_KC0 -0.4 before format 234, -0.52 before format 238)
   double nw_ck[NCH][4][2];
-  static constexpr double NW_KCE = 0.04, NW_KC0 = -0.52;
+  static constexpr double NW_KCE = 0.04, NW_KC0 = -0.676;
   static int nw_akc(int a) { return a <= 2 ? 0 : a <= 6 ? 1 : a <= 10 ? 2 : 3; }
   // (since format 225, where both the fit and the z path can code a sample, the fit warm and a cell's
   // rule held: how each one's logistic has priced the subband's values, -log2 of its mass at the
@@ -1467,7 +1468,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // NW_BL, nw_hd times the two fits' (by theirs), in steps: each weight the channel's, from 0, by
   // NW_HE of the log-loss's gradient a sample as nw_bw is, d s / d l being v / (2 s), within 0..NW_HL)
   double nw_hl[NCH], nw_hd[NCH];
-  static constexpr double NW_HE = 0.008, NW_HL = 2.4;  // (NW_HE 0.004 before format 188, NW_HL 4 before format 226)
+  // (NW_HE 0.004 before format 188, 0.008 before format 238; NW_HL 4 before format 226)
+  static constexpr double NW_HE = 0.0104, NW_HL = 2.4;
   // (since format 188, where the stream's scale factors keep to their rule, the square plus nw_hz
   // times the spread's square times z^2 - 1, z the same channel's subband below's surprise at the
   // sample, its 8 coded before: its residual's distance over its spread (nw_z, 1 where not coded
@@ -1733,7 +1735,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // halved where they reach NWA_L: its first two candidates' outside predictions (model.inc)
   U16 nwa_n[28][10][10][27];
   U32 nwa_t[28][10][10];
-  static constexpr double NWA_A = 0.3;  // (0.1 before format 226)
+  static constexpr double NWA_A = 0.39;  // (0.1 before format 226, 0.3 before format 238)
   static constexpr U32 NWA_L = 512;
   // (since format 177) an unbound channel's ABITS by its first scale factor e (1 + it, coded before
   // them) less its subband's offset and the channel's level this subframe, y = e - am_off[b] - L: the
@@ -1758,7 +1760,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // had, am_pco whether it had one), and of a subband's from the mean of the subframe's (am_ve, by
   // am_Lq, their squares' sum); am_tp the subframe am_Lp is the level of
   static constexpr int AM_YO = 64, AM_YN = 256, AM_GB = 8;
-  static constexpr double AM_A = 0.02, AM_S = 0.06, AM_O = 24.0, AM_C = 256.0, AM_W0 = 0.2;  // (AM_S 0.1 before format 226)
+  // (AM_S 0.1 before format 226; AM_O 24 and AM_C 256 before format 238)
+  static constexpr double AM_A = 0.02, AM_S = 0.06, AM_O = 18.5, AM_C = 432.0, AM_W0 = 0.2;
   static constexpr double AM_DR = 16.0, AM_VR = 29.0, AM_V0 = 9.0, AM_E0 = 3.0;  // (AM_VR 64 before format 230)
   static constexpr float AM_L = 128.0f;
   float am_cnt[6][AM_YN][27], am_tot[6][AM_YN];
@@ -5213,6 +5216,49 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // own and of the channels before add
   static constexpr int PV_BF = 10, PV_B1 = 22, PV_B2 = 10;
   U32 pvt[NCH][3];
+  // (since format 238 each key the distance over the mean of the 64 it ranks among plus PV_G times the
+  // prediction error over theirs, each codeword's (the blocks') and each entry's of the block: its
+  // error on the subband's last NW_NY decoded values, the latest weighed 1, each before PV_LAM times
+  // the one after it (pv_corr(), pv_err()), as an encoder's search by the error over the subframe's
+  // values goes; the distances alone where the values are all 0)
+  static constexpr double PV_G = 3.0, PV_LAM = 0.9;
+  static double pv_g() { return PV_G; }
+  static double pv_lam() { return PV_LAM; }
+  // (the weighed sums c[i][j] of y[t - i] y[t - j], t the last NW_NY - 4 values' places, y the
+  // values oldest first; whether c[0][0] > 0)
+  bool pv_corr(int ch, int b, double (*c)[5]) const {
+    double y[NW_NY];
+    for (int k = 0; k < NW_NY; k++) y[k] = (double)nw_y[ch][b][(nw_yp[ch][b] + k) & (NW_NY - 1)];
+    for (int i = 0; i < 5; i++)
+      for (int j = 0; j < 5; j++) c[i][j] = 0.0;
+    const double lam = pv_lam();
+    double w = 1.0;
+    for (int t = NW_NY - 1; t >= 4; t--, w *= lam) {
+      const double u0 = y[t], u1 = y[t - 1], u2 = y[t - 2], u3 = y[t - 3], u4 = y[t - 4];
+      const double v0 = w * u0, v1 = w * u1, v2 = w * u2, v3 = w * u3, v4 = w * u4;
+      c[0][0] += v0 * u0, c[0][1] += v0 * u1, c[0][2] += v0 * u2, c[0][3] += v0 * u3, c[0][4] += v0 * u4;
+      c[1][1] += v1 * u1, c[1][2] += v1 * u2, c[1][3] += v1 * u3, c[1][4] += v1 * u4;
+      c[2][2] += v2 * u2, c[2][3] += v2 * u3, c[2][4] += v2 * u4;
+      c[3][3] += v3 * u3, c[3][4] += v3 * u4;
+      c[4][4] += v4 * u4;
+    }
+    return c[0][0] > 0.0;
+  }
+  // (the weighed error sum of the predictor of coefficients a times sc, by c: at least 0)
+  template <class T> static double pv_err(const double (*c)[5], const T* a, double sc) {
+    const double p0 = (double)a[0] * sc, p1 = (double)a[1] * sc, p2 = (double)a[2] * sc, p3 = (double)a[3] * sc;
+    double e = c[0][0] - 2.0 * (p0 * c[0][1] + p1 * c[0][2] + p2 * c[0][3] + p3 * c[0][4]);
+    e += p0 * p0 * c[1][1] + p1 * p1 * c[2][2] + p2 * p2 * c[3][3] + p3 * p3 * c[4][4];
+    e += 2.0 * (p0 * p1 * c[1][2] + p0 * p2 * c[1][3] + p0 * p3 * c[1][4] + p1 * p2 * c[2][3] + p1 * p3 * c[2][4] + p2 * p3 * c[3][4]);
+    return e > 0.0 ? e : 0.0;
+  }
+  // (cand's 64 keys: d over its mean plus PV_G times e over its, in 2^-40, where e is there (ce))
+  void pv_keys(const double* d, const double* e, bool ce) {
+    double sd = 0.0, se = 0.0;
+    for (int k = 0; k < 64; k++) sd += d[k], se += e[k];
+    const double id = sd > 0.0 ? 64.0 / sd : 0.0, ie = ce && se > 0.0 ? pv_g() * 64.0 / se : 0.0;
+    for (int k = 0; k < 64; k++) cand[k].k = (S128)(S64)((d[k] * id + e[k] * ie) * 1099511627776.0), cand[k].i = k;
+  }
   // (since format 182) the peak rule's switch above ABITS 2, by ABITS (PKZ_A - 1 and up as one): the
   // indexes measured, their costs as coded (mode 0) and by the z path's logistic, 2^-16 bits, whether on
   static constexpr int PKZ_A = 27;
@@ -5235,12 +5281,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     auto put = [&](int i, S128 k) {
       if (cand[i].k > k) cand[i].k = k;
     };
-    for (int k = 0; k < 64; k++) cand[k].k = pvq_block_dist(k, alpha), cand[k].i = k;
+    double pc[5][5], dk[64], ek[64];
+    const bool ce = pv_corr(ch, b, pc);
+    for (int k = 0; k < 64; k++) dk[k] = (double)pvq_block_dist(k, alpha), ek[k] = ce ? pv_err(pc, PV_GC[k], 1.0 / 65536.0) : 0.0;
+    pv_keys(dk, ek, ce);
     if (fit >= 0) put(fit >> 6, kf);
     if (c1 >= 0) put(c1 >> 6, k1);
     if (c2 >= 0) put(c2 >> 6, k2);
     const int g = code_cand(64, 6, ENC ? v >> 6 : 0, VK_PVQ, ch, b, gn, lb, 0, 0, nullptr, nullptr, true);
-    for (int i = 0; i < 64; i++) cand[i].k = pvq_dist(g * 64 + i, alpha), cand[i].i = i;
+    for (int i = 0; i < 64; i++)
+      dk[i] = (double)pvq_dist(g * 64 + i, alpha), ek[i] = ce ? pv_err(pc, ADPCM_VB[g * 64 + i], 1.0 / 8192.0) : 0.0;
+    pv_keys(dk, ek, ce);
     if (fit >= 0 && fit >> 6 == g) put(fit & 63, kf);
     if (c1 >= 0 && c1 >> 6 == g) put(c1 & 63, k1);
     if (c2 >= 0 && c2 >> 6 == g) put(c2 & 63, k2);
@@ -7835,6 +7886,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (hfb && D.pl >= 2 && D.pl <= 5) D.gq = 18 + sf_gq(gms, sc, 1.0 / 256.0, 19, 1.4142135623730951);
       else if (!hfb && D.pl >= 6 && D.pl <= 14) D.gq = sf_gq(gms, sc, 0.25, 17, 1.1892071150027210);
     }
+    // (since format 238 there, a first one's: the subband below's this subframe less the guess, bq)
+    D.bq = 0;
+    if (bound[ch] && ss_rule() && p >= 0 && !j && b && D.pl >= 2 && D.pl <= 14 && (b - 1 >= r.nvqsub[ch] || s.abits[ch][b - 1] > 0))
+      D.bq = 4 + clip((int)s.scale[ch][b - 1][0] - p, -3, 3);
     v = scale(D, v, p, A, max, spu && p == p0, sg, spc, spp, spk, !bound[ch], smu, sis, lkp >= 0 ? lkp : pz);
     if (lkc >= 0) {
       lks[0] += v == lko, lks[1] += v == lkc;
@@ -10663,7 +10718,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     D.ab = 0;
     D.pm = 0;
     D.pk = 1;
-    D.gq = 0;
+    D.gq = D.bq = 0;
     D.pn = near;
     D.lp = lfe_lp;
     D.pl = 15;
@@ -10702,7 +10757,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     D.ab = 0;
     D.pm = 0;
     D.pk = 1;
-    D.gq = 0;
+    D.gq = D.bq = 0;
     D.pn = SB_N - 1;
     D.lp = lfe_lp;
     D.pl = 15;

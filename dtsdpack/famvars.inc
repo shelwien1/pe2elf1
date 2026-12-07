@@ -214,7 +214,9 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      unsure, the RMS of the values less the WAV's rounding noise over the guess's scale factor:
 //      outside the VQ subbands (pl 6-14) in eighth octaves, 1 under 1/2, 2-17 to 2, 18 more; a VQ
 //      subband's (pl 2-5) in quarter octaves, 19 under 1/16, 20-37 to 2^(1/2), 38 more
-//      (model_smp.inc's sf_gq()); 0 else
+//      (model_smp.inc's sf_gq()); 0 else; since format 238 bq, there (pl 2-14), a first scale
+//      factor's, the channel's scale factor of the subband below this subframe less the guess
+//      (-3..3 as 1-7; 0 none)
 // smp: ab ABITS (1-26; 27 an LFE sample's), hw the code (1 Huffman, 2 plain, 3 block codes), pk whether the audio
 //      predicts the index, nr how near the rounding boundary its value lies, as log2 of its
 //      distance in steps (0-15: 2^-17 or nearer to 2^-2 or farther), nl the same in the channel's
@@ -266,7 +268,7 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 #define M_abt_VARS(X) X(bd) X(cc) X(la) X(lb) X(es) X(de) X(ls) X(pm) X(st) X(nb) X(mx) X(sn) X(sd) X(nn) X(sc) X(eq) X(sm) X(bg) X(ag) X(sx)
 #define M_abn_VARS(X) M_abt_VARS(X)  // (abt's, a channel the WAV doesn't bind)
 #define M_abd_VARS(X) M_abt_VARS(X)  // (abt's, where the scale factor or the bit allocation search shows the WAV decoded)
-#define M_scl_VARS(X) X(kd) X(ab) X(pm) X(pk) X(pn) X(lp) X(hm) X(bd) X(dp) X(cc) X(nb) X(pl) X(gq)
+#define M_scl_VARS(X) X(kd) X(ab) X(pm) X(pk) X(pn) X(lp) X(hm) X(bd) X(dp) X(cc) X(nb) X(pl) X(gq) X(bq)
 #define M_scn_VARS(X) M_scl_VARS(X)  // (scl's, a channel the WAV doesn't bind)
 #define M_scd_VARS(X) M_scl_VARS(X)  // (scl's, where the scale factor search shows the WAV decoded)
 #define M_hit_VARS(X) X(pm) X(nr) X(nl) X(ab) X(ql) X(hm)
