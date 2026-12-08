@@ -23,6 +23,7 @@ accepts any file and `d` always restores it exactly.
 | `komla-jpeg.cpp` | the whole program, one file, sections in the Rust file's order |
 | `priors/*.bin` | the fast and strong model priors, embedded at build time |
 | `tools/gen_priors.py` | turns the priors into `priors.inc` (C arrays), which the build generates |
+| `tools/train.cpp` | trainer of the priors (see Priors) |
 | `PORTING.md` | the Rust → C++ translation rules the code follows |
 | `tests/compare.sh` | compares the C++ tool with the Rust tool on a set of files |
 | `tests/damage.py` | damaged-container test (bit flips and truncations must fail cleanly) |
@@ -44,6 +45,7 @@ builds `./komla-jpeg` with `clang++ -O3`. Other targets:
 | `make CXX=g++` | GCC build: identical output, 1.1–2x slower than Clang (see below) |
 | `make komla-jpeg.exe` | Windows x86-64 cross build with MinGW-w64: compiled by Clang, linked by `x86_64-w64-mingw32-g++`; `WINCC=x86_64-w64-mingw32-g++` compiles with MinGW's GCC instead |
 | `make komla-jpeg-san` | `-O1` build with ASan, UBSan and bounds-checked std containers |
+| `make komla-jpeg-train` | the priors trainer (see Priors) |
 
 The flags `-fwrapv -ffp-contract=off -fno-strict-aliasing` are required: Rust's release-build
 integer wrapping and its unfused floating point are part of the format.
@@ -109,6 +111,49 @@ in all three modes:
 One known difference: where damaged input asks for an absurdly large allocation, the C++ tool
 terminates with an uncaught `std::bad_alloc` (abort) rather than with Rust's allocation-failure
 abort; the exit is abnormal in both, and no output file is written.
+
+## Priors
+
+`priors/fast_priors.bin` and `priors/strong_priors.bin` (upstream's, unchanged) hold the initial
+distributions of the fast and strong models, and the strong model's interior prediction weights.
+Every stripe starts from them; without them (flat distributions) the output is 4–8% larger. They
+are byte streams that the models' `load` functions parse:
+
+* fast: every table entry as its n−1 cumulative frequencies (u16, of 2^15) and an update count
+  (u8; 0: untrained, the initial distribution), every bit as P(0) (u16) and a count (u8);
+* strong: per table an update count (u8), a bitmap of the stored entries, then n−1 u16 per stored
+  entry (u16 per bit); at the end the 980 prediction weights (i16, 2^-12).
+
+`make komla-jpeg-train` builds a trainer (C++ only: upstream's `komla jtrain` is not in the Rust
+tool, so the procedure is this port's own):
+
+```bash
+./komla-jpeg-train [-a A] [-m N] fast_priors.bin strong_priors.bin <jpeg>...
+./komla-jpeg-train -e fast_priors.bin strong_priors.bin <jpeg>...
+```
+
+Training starts from flat distributions and zero weights and makes two passes, each encoding
+every file in the fast and strong modes with counts on every table entry (`KJ_TRAIN` hooks in
+`komla-jpeg.cpp`): pass 1 fits the prediction weights (ridge least squares per class and position)
+and counts, pass 2 counts again with the priors of pass 1, since the contexts depend on the
+prediction. Each distribution is its counts with A (default 2) pseudo-counts in the shape of its
+initial distribution; entries with fewer than N (default 1) counts stay untrained. `-e`
+compresses files with given priors and with the built-in ones, checks the round trip, and prints
+the sizes.
+
+Results, sizes relative to the built-in priors (training and test JPEGs made from the 24 Kodak
+images with PIL: q50–q95, 4:2:0/4:2:2/4:4:4, progressive, grey, 2x upscaled; the held-out set
+is 12 other Kodak images, the A10 set is A10.jpg in 12 variants and 3 large images):
+
+| priors | Kodak held-out fast / strong | A10 set fast / strong |
+|---|---|---|
+| none (flat) | +7.19% / +7.97% | +4.35% / +4.62% |
+| trained on 12 Kodak images × 3 encodings, 2.9 MB (2.4 s) | −0.24% / −0.29% | +0.06% / +0.33% |
+| trained on 24 Kodak images × 8 encodings, 21 MB | (training set) | −0.37% / −0.05% |
+
+To use trained priors, copy them over `priors/*.bin` and rebuild. That makes another format:
+the output no longer matches the Rust tool's, and files compressed with one set of priors cannot
+be decompressed with another.
 
 ## Hybrid build (Rust calling the C++ code)
 

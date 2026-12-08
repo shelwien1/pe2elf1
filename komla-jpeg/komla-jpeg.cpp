@@ -34,6 +34,9 @@
 #include <limits>
 #include <type_traits>
 #include <variant>
+#ifdef KJ_TRAIN
+#include <map>
+#endif
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define KJ_X86 1
@@ -150,8 +153,50 @@ template <class T> KJ_INLINE void prefetch_ro(const T* p) {
 
 // include_bytes!("fast_priors.bin") / include_bytes!("strong_priors.bin")
 #include "priors.inc"
+#ifndef KJ_TRAIN
 inline const Slice<u8> F_PRIORS{kj_fast_priors_bin, sizeof kj_fast_priors_bin};
 inline const Slice<u8> S_PRIORS{kj_strong_priors_bin, sizeof kj_strong_priors_bin};
+#define KJ_ST(t, i, s) \
+    do {               \
+    } while (0)
+#else
+// (C++ only) The training build (tools/train.cpp): the priors can be replaced (empty: flat
+// distributions), and while encoding, every table entry counts the symbols (bits) it codes, in
+// `train_stats()` by table name, and the interior prediction collects its least-squares sums.
+inline Slice<u8> F_PRIORS{kj_fast_priors_bin, sizeof kj_fast_priors_bin};
+inline Slice<u8> S_PRIORS{kj_strong_priors_bin, sizeof kj_strong_priors_bin};
+inline std::map<String, Vec<u64>>& train_stats() {
+    static std::map<String, Vec<u64>> m;
+    return m;
+}
+/// per class (luma, chroma) and interior position: the sums x x^T (NLSW^2) and x y (NLSW) of
+/// the prediction inputs x and the dequantized value y of the nonzero coefficients
+inline Vec<f64>& train_ls() {
+    static Vec<f64> v;
+    return v;
+}
+/// Points table `t` (FTable, STable, FBits, FCountedBits or SCountedBits) at its counts.
+template <class T> void train_attach(T& t, const char* name) {
+    usize len, n;
+    if constexpr (requires { t.cdf; }) {
+        len = t.cdf.size();
+        n = t.n;
+    } else {
+        len = t.p.size();
+        n = 2;
+    }
+    Vec<u64>& v = train_stats()[name];
+    if (v.empty()) v.assign(len * n, 0);
+    t.st = v.data();
+}
+/// counts symbol `s` of entry `i` of table `t` (encoder only; in a member template over `I`)
+#define KJ_ST(t, i, s)                                              \
+    do {                                                            \
+        if constexpr (!I::DEC) {                                    \
+            if ((t).st) (t).st[(i) * (t).train_n() + (usize)(s)]++; \
+        }                                                           \
+    } while (0)
+#endif
 
 }  // namespace kj
 
@@ -3757,6 +3802,10 @@ struct FTable {
     Vec<FCdf> cdf;
     Vec<u8> cnt;
     usize n = 0;
+#ifdef KJ_TRAIN
+    u64* st = nullptr;
+    usize train_n() const { return n; }
+#endif
 
     static FTable new_(usize len, usize n, const FCdf& init) { return FTable{Vec<FCdf>(len, init), Vec<u8>(len, 0), n}; }
     /// Codes symbol `s` of `n` with distribution `i` (an index bounded by construction).
@@ -3765,7 +3814,9 @@ struct FTable {
         // table's dimensions; `cnt` has the same length
         FCdf& c = cdf[i];
         u8& k = cnt[i];
-        return io.sym(c, k, n, s);
+        usize r = io.sym(c, k, n, s);
+        KJ_ST(*this, i, r);
+        return r;
     }
     /// (Rust: `Option<()>`; false = None)
     bool load(Slice<u8>& p) {
@@ -3798,10 +3849,18 @@ KJ_INLINE Bit f_adapt_bit(Bit p, u32 b) {
 /// Binary probabilities.
 struct FBits {
     Vec<Bit> p;
+#ifdef KJ_TRAIN
+    u64* st = nullptr;
+    usize train_n() const { return 2; }
+#endif
 
     static FBits new_(usize len) { return FBits{Vec<Bit>(len, BIT_INIT)}; }
     /// Codes bit `b` with probability `i` (an index bounded by construction).
-    template <class I> KJ_INLINE u32 bit(I& io, usize i, u32 b) { return io.bit(this->p[i], b); }
+    template <class I> KJ_INLINE u32 bit(I& io, usize i, u32 b) {
+        u32 r = io.bit(this->p[i], b);
+        KJ_ST(*this, i, r);
+        return r;
+    }
     /// Loads the probabilities (each followed by an update count, unused here).
     bool load(Slice<u8>& p) {
         for (Bit& x : this->p) {
@@ -3819,6 +3878,10 @@ struct FBits {
 struct FCountedBits {
     Vec<Bit> p;
     Vec<u8> cnt;
+#ifdef KJ_TRAIN
+    u64* st = nullptr;
+    usize train_n() const { return 2; }
+#endif
 
     static FCountedBits new_(usize len) { return FCountedBits{Vec<Bit>(len, BIT_INIT), Vec<u8>(len, 0)}; }
     /// Codes bit `b` with probability `i` (an index bounded by construction).
@@ -3830,6 +3893,7 @@ struct FCountedBits {
         // the coder's own update (at the fixed rate) goes to a copy
         Bit copy = p;
         u32 r = io.bit(copy, b);
+        KJ_ST(*this, i, r);
         i32 t = r != 0 ? 1 : (i32)PROB_ONE - 1;
         p = (Bit)((i32)p + ((t - (i32)p) >> BIT_SHIFTS[(usize)(k & 127)]));
         k = (u8)(k + (u8)(k < BIT_LIMIT));
@@ -4279,6 +4343,19 @@ struct FModel {
             bool ok = m.nz_hi.load(p) && m.nz_lo.load(p) && m.zero.load(p) && m.mag.load(p) && m.nze.load(p) && m.ezero.load(p) && m.emag.load(p) && m.esign.load(p) && m.esc.load(p) && m.dc.load(p) && m.emant.load(p);
             if (!(ok && p.empty())) panic("priors do not match the model");
         }
+#ifdef KJ_TRAIN
+        train_attach(m.nz_hi, "f.nz_hi");
+        train_attach(m.nz_lo, "f.nz_lo");
+        train_attach(m.zero, "f.zero");
+        train_attach(m.mag, "f.mag");
+        train_attach(m.nze, "f.nze");
+        train_attach(m.ezero, "f.ezero");
+        train_attach(m.emag, "f.emag");
+        train_attach(m.esign, "f.esign");
+        train_attach(m.esc, "f.esc");
+        train_attach(m.dc, "f.dc");
+        train_attach(m.emant, "f.emant");
+#endif
         return m;
     }
 
@@ -4879,6 +4956,10 @@ struct STable {
     Vec<SCdf> cdf;
     Vec<u8> cnt;
     usize n = 0;
+#ifdef KJ_TRAIN
+    u64* st = nullptr;
+    usize train_n() const { return n; }
+#endif
 
     static STable new_(usize len, usize n, const SCdf& init) { return STable{Vec<SCdf>(len, init), Vec<u8>(len, 0), n}; }
     /// Codes symbol `s` of `n` with distribution `i` (an index bounded by construction).
@@ -4888,7 +4969,9 @@ struct STable {
         // table's dimensions; `cnt` has the same length.
         SCdf& c = cdf[i];
         u8& k = cnt[i];
-        return io.sym(c, k, n, s);
+        usize r = io.sym(c, k, n, s);
+        KJ_ST(*this, i, r);
+        return r;
     }
     /// Codes symbol `s` of `n` with the mean of distribution `i` and distribution `j` of `t2`
     /// (indices bounded by construction); both adapt to it.
@@ -4899,6 +4982,8 @@ struct STable {
         SCdf& c2 = t2.cdf[j];
         u8& k2 = t2.cnt[j];
         s = io.code(SCdf{I::L::mean2(c1._0, c2._0)}, s);
+        KJ_ST(*this, i, s);
+        KJ_ST(t2, j, s);
         c1.template update<typename I::L>(k1, s, n);
         c2.template update<typename I::L>(k2, s, n);
         return s;
@@ -4914,6 +4999,8 @@ struct STable {
         SCdf m{md[0]};
         const Arr<u16, 16>& d = md[1];
         s = io.code(m, s);
+        KJ_ST(*this, i, s);
+        KJ_ST(t2, j, s);
         w.learn(g, m, d, s, PAIR_SHIFT);
         c1.template update<typename I::L>(k1, s, n);
         c2.template update<typename I::L>(k2, s, n);
@@ -4944,6 +5031,9 @@ struct STable {
         SCdf& c3 = t3.cdf[k];
         u8& k3 = t3.cnt[k];
         s = io.code(m, s);
+        KJ_ST(*this, i, s);
+        KJ_ST(t2, j, s);
+        KJ_ST(t3, k, s);
         c1.template update<typename I::L>(k1, s, n);
         c2.template update<typename I::L>(k2, s, n);
         c3.template update<typename I::L>(k3, s, n);
@@ -5016,6 +5106,10 @@ struct SBits {
 struct SCountedBits {
     Vec<Bit> p;
     Vec<u8> cnt;
+#ifdef KJ_TRAIN
+    u64* st = nullptr;
+    usize train_n() const { return 2; }
+#endif
 
     static SCountedBits new_(usize len) { return SCountedBits{Vec<Bit>(len, BIT_INIT), Vec<u8>(len, 0)}; }
     /// Codes bit `b` with probability `i` (an index bounded by construction).
@@ -5028,6 +5122,7 @@ struct SCountedBits {
         // the coder's own update (at the fixed rate) goes to a copy
         Bit copy = p_;
         u32 r = io.bit(copy, b);
+        KJ_ST(*this, i, r);
         i32 t = select_unpredictable<i32>(r != 0, 1, (i32)PROB_ONE - 1);
         p_ = (Bit)((i32)p_ + ((t - (i32)p_) >> BIT_SHIFTS[(usize)(k & 127)]));
         k = (u8)(k + (u8)(k < BIT_LIMIT));
@@ -5045,6 +5140,8 @@ struct SCountedBits {
         m = w2 == 3 ? (m + (u32)q + 1) >> 1 : m;
         Bit mb = (Bit)m;
         u32 r = io.bit(mb, b);
+        KJ_ST(*this, i, r);
+        KJ_ST(t2, j, r);
         i32 t = select_unpredictable<i32>(r != 0, 1, (i32)PROB_ONE - 1);
         p_ = (Bit)((i32)p_ + ((t - (i32)p_) >> BIT_SHIFTS[(usize)(k & 127)]));
         k = (u8)(k + (u8)(k < BIT_LIMIT));
@@ -6283,6 +6380,33 @@ struct SModel {
                 m.lsw[i] = (i16)(u16)((u16)p[2 * i] | (u16)((u16)p[2 * i + 1] << 8));
             }
         }
+#ifdef KJ_TRAIN
+        train_attach(m.nz_hi, "s.nz_hi");
+        train_attach(m.nz_lo, "s.nz_lo");
+        train_attach(m.zero, "s.zero");
+        train_attach(m.mag, "s.mag");
+        train_attach(m.nze, "s.nze");
+        train_attach(m.ezero, "s.ezero");
+        train_attach(m.emag, "s.emag");
+        train_attach(m.esign, "s.esign");
+        train_attach(m.esc, "s.esc");
+        train_attach(m.dc, "s.dc");
+        train_attach(m.emant, "s.emant");
+        train_attach(m.isign, "s.isign");
+        train_attach(m.imant, "s.imant");
+        train_attach(m.csign, "s.csign");
+        train_attach(m.ezero2, "s.ezero2");
+        train_attach(m.emag2, "s.emag2");
+        train_attach(m.emag3, "s.emag3");
+        train_attach(m.mag2, "s.mag2");
+        train_attach(m.mag3, "s.mag3");
+        train_attach(m.dc2, "s.dc2");
+        train_attach(m.nz_hi2, "s.nz_hi2");
+        train_attach(m.nz_lo2, "s.nz_lo2");
+        train_attach(m.nze2, "s.nze2");
+        train_attach(m.emant2, "s.emant2");
+        train_attach(m.imant2, "s.imant2");
+#endif
         return m;
     }
 
@@ -6816,6 +6940,19 @@ struct SModel {
                         cross->update(pos, x);
                     }
                     i32 dq = x * pr.q[pos];
+#ifdef KJ_TRAIN
+                    if constexpr (!I::DEC) {
+                        f64 xv[NLSW] = {(f64)f[0], (f64)f[1], (f64)f[2], (f64)f[3], (f64)f[4], (f64)f[5], (f64)f[6], (f64)f[7],
+                                        xf ? (f64)xf->first : 0.0, xf ? (f64)xf->second : 0.0};
+                        Vec<f64>& ls = train_ls();
+                        if (ls.empty()) ls.assign(2 * 49 * (NLSW * NLSW + NLSW), 0.0);
+                        f64* a = &ls[(cls * 49 + i) * (NLSW * NLSW + NLSW)];
+                        for (usize r_ = 0; r_ < NLSW; r_++) {
+                            for (usize c_ = 0; c_ < NLSW; c_++) a[r_ * NLSW + c_] += xv[r_] * xv[c_];
+                            a[NLSW * NLSW + r_] += xv[r_] * (f64)dq;
+                        }
+                    }
+#endif
                     i64 e_ = ((i64)x << 20) - pw;
                     // the step with the sign of the error, 0 below half a step
                     i32 mu = select_unpredictable<i32>(e_ < 0, -pr.mu[i], pr.mu[i]);

@@ -20,6 +20,10 @@ komla-jpeg: komla-jpeg.cpp priors.inc
 komla-jpeg-san: komla-jpeg.cpp priors.inc
 	$(CXX) $(KJFLAGS) -O1 -g -fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS $(CXXFLAGS) -o $@ komla-jpeg.cpp
 
+# trainer of the priors (tools/train.cpp, see README.md)
+komla-jpeg-train: tools/train.cpp komla-jpeg.cpp priors.inc
+	$(CXX) $(KJFLAGS) $(OPT) $(CXXFLAGS) -o $@ tools/train.cpp
+
 # Windows x86-64 cross build (MinGW-w64): compiled by Clang, linked by MinGW's g++.
 # `make komla-jpeg.exe WINCC=$(MINGW)-g++` compiles with MinGW's GCC instead (slower code).
 MINGW ?= x86_64-w64-mingw32
@@ -30,6 +34,6 @@ komla-jpeg.exe: komla-jpeg.cpp priors.inc
 	rm -f komla-jpeg.exe.o
 
 clean:
-	rm -f komla-jpeg komla-jpeg-san komla-jpeg.exe komla-jpeg.exe.o priors.inc
+	rm -f komla-jpeg komla-jpeg-san komla-jpeg-train komla-jpeg.exe komla-jpeg.exe.o priors.inc
 
 .PHONY: all clean

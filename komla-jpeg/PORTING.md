@@ -181,6 +181,9 @@ those, and only if ties cannot change the result).
 * `#[cfg(test)]` modules are not ported.
 * `main` is under `#ifndef KJ_NO_MAIN`, so that the file can be `#include`d by
   `tests/hybrid/ffi.cpp`.
+* Code under `#ifdef KJ_TRAIN` is C++ only (not in the Rust file): the counters and least-squares
+  sums of the priors trainer `tools/train.cpp`. Normal builds do not define it, and the `KJ_ST`
+  hooks in the table methods are then empty.
 
 ## Checking a change
 `make` must stay free of warnings with Clang and with `make CXX=g++` (`-Wall -Wextra`;
