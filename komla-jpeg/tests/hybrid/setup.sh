@@ -1,7 +1,7 @@
 #!/bin/sh
 # Usage: setup.sh <Rust komla-jpeg crate dir>
 # Creates src/ of the hybrid crate: the Rust komla-jpeg with hooks routing selected codec entry
-# points to the C++ port. Build:  KJ_SECTIONS=FAST cargo build --release
+# points to the C++ port. Build:  (cd ../.. && make priors.inc) && cargo build --release
 # Run:    KJ_CPP=bytecm,lite,fast target/release/komla-jpeg-hybrid c -f in.jpg out.komla
 set -e
 here=$(cd "$(dirname "$0")" && pwd)

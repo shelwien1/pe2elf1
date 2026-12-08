@@ -1,16 +1,18 @@
-# Rust → C++ porting rules for komla-jpeg
+# Rust → C++ translation rules for komla-jpeg
 
-Source: `main.rs` (single-file Rust, 10,021 lines). Target: C++20, GCC 13 / Clang 18, one translation
-unit assembled from section files `src/sNN_*.inc`, all inside `namespace kj { ... }`.
+Source: `main.rs` (single-file Rust, 10,021 lines). Target: `komla-jpeg.cpp`, C++20, Clang 18 /
+GCC 13, one file whose sections follow the Rust file's, everything inside `namespace kj { ... }`.
+The port was written section by section under these rules; they remain the rules for any change,
+so that the C++ code can be compared with the Rust line by line.
 The C++ output must be **bit-exact** with the Rust program (compressed files byte-identical, decode
 identical). Fidelity beats elegance: port statement by statement, keep names, keep order of
 operations, keep integer widths. Do not "improve" or simplify algorithms.
 
-Build flags (assume them): `-std=c++20 -O2 -fwrapv -ffp-contract=off -fno-strict-aliasing`.
+Build flags (assume them): `-std=c++20 -O3 -fwrapv -ffp-contract=off -fno-strict-aliasing`.
 `-fwrapv` makes signed overflow wrap like Rust release builds. `-ffp-contract=off` forbids FMA
 contraction (rustc never contracts).
 
-## Prelude (`src/s00_prelude.inc`, already written — read it)
+## Prelude (the first section of `komla-jpeg.cpp`, C++ only)
 Type aliases `u8 u16 u32 u64 i8 i16 i32 i64 usize isize f32 f64 u128`, `Vec<T>` = `std::vector`,
 `Slice<T>` = `std::span<const T>` (`&[T]`), `SliceMut<T>` = `std::span<T>` (`&mut [T]`),
 `Arr<T,N>` = `std::array`, `Option<T>` = `std::optional`, `String` = `std::string`.
@@ -19,8 +21,9 @@ Helpers: `fail(msg)` (throw Err), `panic(msg)`, `KJ_ASSERT(c)`, `lz32/lz64/lz16`
 `prefetch_ro`, macros `KJ_INLINE` (= `#[inline(always)]`), `KJ_NOINLINE`, `KJ_FLATTEN`, `KJ_AVX2`
 (= `#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]`), `KJ_X86` (defined on x86-64;
 `#[cfg(target_arch = "x86_64")]` → `#if KJ_X86`, `#[cfg(not(...))]` → `#else`/`#if !KJ_X86`).
-`F_PRIORS` and `S_PRIORS` (`Slice<u8>`) are defined in the prelude: do not define them again.
-Do not add `#include`s in section files unless something is really missing (then tell me).
+`F_PRIORS` and `S_PRIORS` (`Slice<u8>`) are defined in the prelude over the arrays of the
+generated `priors.inc`. All standard `#include`s are in the prelude; the cli section adds the
+platform headers it needs (`<windows.h>`, `<shellapi.h>` on Windows).
 
 ## Names
 * Keep every Rust name exactly (types, functions, fields, constants, locals where practical).
@@ -58,7 +61,7 @@ Do not add `#include`s in section files unless something is really missing (then
 | `Option<T>` | `Option<T>`; `Option<&T>` → `const T*` (nullptr = None) |
 | `Result<T, String>` | return `T` and `throw` on Err: see Errors |
 | `Result<(), String>` | `void`, throws |
-| enums with data | `std::variant` or a tagged struct, your choice (local to your section) |
+| enums with data | `std::variant` or a tagged struct (local to its section) |
 | `PhantomData<L>` | drop it (the type parameter stays a template parameter) |
 | `#[repr(C, align(32))] struct FCdf([u16; 16])` | `struct alignas(32) FCdf { Arr<u16,16> _0; };` |
 
@@ -163,32 +166,25 @@ FIRST minimal one) — port exactly. `slice[a..b]` → `s.subspan(a, b - a)`; `&
 (`sort`, `sort_by`, `sort_by_key` are stable; `sort_unstable*` are not — use `std::sort` only for
 those, and only if ties cannot change the result).
 
-## Layout of a section file
-* Starts with `// ===== <section> =====` and the Rust section's leading comment block.
-* Wrap content in `namespace kj { ... }`.
+## Layout of `komla-jpeg.cpp`
+* Sections in the Rust file's order: `prelude` (C++ only), `root` (root items incl. `NATURAL`, CRC,
+  `has_avx2`, shared fast/strong tables), `coder`, `detmath`, `primitives`, `ols`, `format`,
+  `huff`, `bytecm`, `fast`, `strong`, `model`, `mod` (containers), `cli`.
+* Each starts with `// ===== <section> =====` and the Rust section's leading comment block, and
+  wraps its content in `namespace kj { ... }`.
 * C++ needs declarations before use: order types and functions so that the file compiles
   top-to-bottom (forward-declare, or define member functions out of class after the types they
-  need). Items from earlier sections are visible; items from later sections are not (if you need
-  one, tell me which).
+  need). Items of earlier sections are visible; items of later sections are not.
+* `NATURAL` (Rust: in the format section) is defined in `root` because the shared `INTERIOR` table
+  needs it; `format` does not define it again.
 * Keep the Rust doc comments (as `//` comments) on items; they are the documentation.
-* Do not port `#[cfg(test)]` modules.
+* `#[cfg(test)]` modules are not ported.
+* `main` is under `#ifndef KJ_NO_MAIN`, so that the file can be `#include`d by
+  `tests/hybrid/ffi.cpp`.
 
-## Section order (one TU)
-`s00_prelude`, `s01_root` (root items incl. `NATURAL`, CRC, `has_avx2`, shared fast/strong tables),
-`s02_coder`, `s03_detmath`, `s04_primitives`, `s05_ols`, `s06_format`, `s07_huff`, `s08_bytecm`,
-`s09_fast`, `s10_strong`, `s11_model`, `s12_container` (the Rust `// ===== mod =====` section),
-`s13_cli`.
-`NATURAL` (Rust: in the format section) is defined in `s01_root` because the shared `INTERIOR`
-table needs it; `s06_format` must not define it again.
-
-## Self-check
-Syntax-check your section: a scratch `.cpp` in your own scratch directory that `#include`s
-`s00_prelude.inc`, the earlier section files that exist, minimal stub declarations (same C++
-signatures, per these rules) of the items you use from sections that do not exist yet, then your
-file; compile with
-`g++ -std=c++20 -O2 -fwrapv -ffp-contract=off -fsyntax-only -Wall -Wextra -I<komla-jpeg/src> x.cpp`
-and add explicit template instantiations so templates get checked. Fix every error and every
-warning that points at a real difference from the Rust code (`-Wsign-compare` warnings in
-particular usually mean a missing cast). `priors.inc` must exist for the prelude to compile: it is
-generated into `src/` (if absent, create an empty-array stand-in in your scratch dir and put it
-first on the include path).
+## Checking a change
+`make` must stay free of warnings with Clang and with `make CXX=g++` (`-Wall -Wextra`;
+`-Wsign-compare` warnings in particular usually mean a missing cast). Then compare with the Rust
+tool on a set of files: `EXTRA=1 tests/compare.sh <rust komla-jpeg> ./komla-jpeg <files>`, which
+also covers `-t` and the SSE2 paths. To localise a difference, build the hybrid (README.md) and
+route one module at a time to C++ with `KJ_CPP`.

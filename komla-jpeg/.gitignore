@@ -1,2 +1,5 @@
-src/priors.inc
-build/
+priors.inc
+komla-jpeg
+komla-jpeg-san
+komla-jpeg.exe
+*.o
