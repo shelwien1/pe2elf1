@@ -165,6 +165,9 @@ int kj_stripe_dec(int model, const uint8_t* rans, size_t nr, const uint8_t* raw,
         return 1;
     }
 }
+#else
+int kj_stripe_enc(int, int16_t* const*, const size_t*, size_t, const KjGeom*, KjBuf*, KjBuf*) { kj::panic("fast/strong not compiled in"); }
+int kj_stripe_dec(int, const uint8_t*, size_t, const uint8_t*, size_t, int16_t* const*, const size_t*, size_t, const KjGeom*, KjEmit, void*, KjBuf*) { kj::panic("fast/strong not compiled in"); }
 #endif
 
 #if defined(KJ_FFI_MAX)
@@ -195,5 +198,8 @@ int kj_m_dec(const uint8_t* blob, size_t nb, size_t k, const uint8_t* data, size
         return 1;
     }
 }
+#else
+int kj_m_enc(const uint8_t*, size_t, size_t, const int16_t*, size_t, KjBuf*, KjBuf*) { kj::panic("maximum not compiled in"); }
+int kj_m_dec(const uint8_t*, size_t, size_t, const uint8_t*, size_t, KjBuf*, KjBuf*) { kj::panic("maximum not compiled in"); }
 #endif
 }
