@@ -1,6 +1,6 @@
 # Rust → C++ translation rules for komla-jpeg
 
-Source: `main.rs` (single-file Rust, 10,021 lines). Target: `komla-jpeg.cpp`, C++20, Clang 18 /
+Source: `main.rs` (single-file Rust, 10,021 lines). Target: `komla-jpeg.cpp`, C++17, Clang 18 /
 GCC 13, one file whose sections follow the Rust file's, everything inside `namespace kj { ... }`.
 The port was written section by section under these rules; they remain the rules for any change,
 so that the C++ code can be compared with the Rust line by line.
@@ -8,13 +8,14 @@ The C++ output must be **bit-exact** with the Rust program (compressed files byt
 identical). Fidelity beats elegance: port statement by statement, keep names, keep order of
 operations, keep integer widths. Do not "improve" or simplify algorithms.
 
-Build flags (assume them): `-std=c++20 -O3 -fwrapv -ffp-contract=off -fno-strict-aliasing`.
+Build flags (assume them): `-std=c++17 -O3 -fwrapv -ffp-contract=off -fno-strict-aliasing`.
 `-fwrapv` makes signed overflow wrap like Rust release builds. `-ffp-contract=off` forbids FMA
 contraction (rustc never contracts).
 
 ## Prelude (the first section of `komla-jpeg.cpp`, C++ only)
 Type aliases `u8 u16 u32 u64 i8 i16 i32 i64 usize isize f32 f64 u128`, `Vec<T>` = `std::vector`,
-`Slice<T>` = `std::span<const T>` (`&[T]`), `SliceMut<T>` = `std::span<T>` (`&mut [T]`),
+`Slice<T>` = `Span<const T>` (`&[T]`), `SliceMut<T>` = `Span<T>` (`&mut [T]`; `Span` is the
+prelude's pointer and length with the `std::span` methods used: `subspan`, `first`, `last`, ...),
 `Arr<T,N>` = `std::array`, `Option<T>` = `std::optional`, `String` = `std::string`.
 Helpers: `fail(msg)` (throw Err), `panic(msg)`, `KJ_ASSERT(c)`, `lz32/lz64/lz16`, `tz32/tz64`,
 `pop32/pop64` (GCC/Clang builtins), `bit_cast<T>(x)` (memcpy), `uabs32/uabs64/uabs16`, `sat_sub`,
@@ -29,6 +30,12 @@ generated `priors.inc`. All standard `#include`s are in the prelude (the cli sec
 `std::` (`fopen`, `memcpy`, `round`, `FILE`, `size_t`, ...); `std::` is for the C++ library. No
 `<bit>` (`std::countl_zero`, `std::bit_cast`, ...: use the helpers below) and no platform
 headers.
+
+## Language and library level
+C++17 with the GCC/Clang extensions used (`__int128`, `__builtin_*`, `__attribute__`). Of the
+standard library only C++17 parts: no `<bit>`, `<span>`, `<ranges>`, `<concepts>`, no
+`requires`, concepts, defaulted `operator==`, designated initializers or other C++20 features
+(the code must build with older standard libraries, e.g. VS2019's with Clang).
 
 ## Names
 * Keep every Rust name exactly (types, functions, fields, constants, locals where practical).
@@ -96,8 +103,8 @@ Struct fields that are references (`&'a [u8]`, `&'a Frame`) become `Slice<u8>` /
    (sign-extend then reinterpret) — i.e. `(usize)x` in C++ does the same for `i32`/`i64`.
 5. **Shifts**: `>>` on signed types is arithmetic in both. Shift amounts ≥ width are UB in C++;
    Rust code here should never do it, but if a shift amount can equal the width, port it
-   faithfully and add a comment. Rust `<<` on `i32` with a negative left operand is fine in
-   C++20 (and with -fwrapv).
+   faithfully and add a comment. Rust `<<` on `i32` with a negative left operand: GCC and Clang
+   define it as in C++20 (two's complement), also in C++17 mode.
 6. **Methods**: `leading_zeros` → `lz32/lz64/lz16` (defined for 0), `trailing_zeros` → `tz32/tz64`,
    `count_ones` → `pop32/pop64`, `unsigned_abs` → `uabs32/uabs64/uabs16`, `abs` → `x < 0 ? -x : x`
    in the same type (`i32::abs(i32::MIN)` wraps with -fwrapv), `saturating_sub` (unsigned) →
@@ -154,8 +161,9 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
 * `get_unchecked(i)` / `get_unchecked_mut(i)` → `[i]`.
 * `OnceLock` lazy tables → function-local `static` (thread-safe init), returning a reference.
 * `const` / `static` items: `const X: u32 = 5;` → `constexpr u32 X = 5;`. Tables built by a Rust
-  `const { ... }` block → `constexpr Arr<...> X = [] { ...; return t; }();` (C++20 constexpr
-  lambda with loops). If a table cannot be `constexpr` (needs floating functions, heap), compute it
+  `const { ... }` block → `constexpr Arr<...> X = [] { ...; return t; }();` (a constexpr
+  lambda with loops; C++17 rules: initialize every variable, no `std::array::fill`, no std
+  algorithms, no `std::pair` assignment). If a table cannot be `constexpr` (needs floating functions, heap), compute it
   once at run time in a function-local static.
 * `impl Trait for T` blocks that only exist for generics may be merged into the struct definition.
 

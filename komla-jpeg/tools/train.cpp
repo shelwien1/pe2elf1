@@ -86,7 +86,7 @@ bool learned_bit(const u64* c, Bit d, u16& r) {
 /// A table's part of the fast priors (see `FTable::load`, `FBits::load`, `FCountedBits::load`):
 /// every entry, with its update count (0: untrained, initial distribution).
 template <class T> void put_fast(Vec<u8>& o, const T& init, const Vec<u64>& st) {
-    if constexpr (requires { init.cdf; }) {
+    if constexpr (HasCdf<T>::value) {
         for (usize i = 0; i < init.cdf.size(); i++) {
             Arr<u16, 16> r;
             bool l = learned_cdf(&st[i * init.n], init.n, init.cdf[i], r);
@@ -106,7 +106,7 @@ template <class T> void put_fast(Vec<u8>& o, const T& init, const Vec<u64>& st) 
 /// A table's part of the strong priors (see `STable::load`, `SCountedBits::load`): the update
 /// count, the bitmap of the stored entries, the stored entries.
 template <class T> void put_strong(Vec<u8>& o, const T& init, const Vec<u64>& st) {
-    constexpr bool dist = requires { init.cdf; };
+    constexpr bool dist = HasCdf<T>::value;
     usize len;
     if constexpr (dist) {
         len = init.cdf.size();
@@ -186,12 +186,12 @@ std::pair<Vec<u8>, Vec<u8>> make_priors(const FModel& fi, const SModel& si) {
     Vec<u8> f, s;
     auto pf = [&](const auto& t, const char* name) {
         usize len;
-        if constexpr (requires { t.cdf; }) len = t.cdf.size() * t.n; else len = t.p.size() * 2;
+        if constexpr (HasCdf<std::decay_t<decltype(t)>>::value) len = t.cdf.size() * t.n; else len = t.p.size() * 2;
         put_fast(f, t, get("f", name, len));
     };
     auto ps = [&](const auto& t, const char* name) {
         usize len;
-        if constexpr (requires { t.cdf; }) len = t.cdf.size() * t.n; else len = t.p.size() * 2;
+        if constexpr (HasCdf<std::decay_t<decltype(t)>>::value) len = t.cdf.size() * t.n; else len = t.p.size() * 2;
         put_strong(s, t, get("s", name, len));
     };
     pf(fi.nz_hi, "nz_hi"), pf(fi.nz_lo, "nz_lo"), pf(fi.zero, "zero"), pf(fi.mag, "mag"), pf(fi.nze, "nze");

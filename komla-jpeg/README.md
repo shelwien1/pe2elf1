@@ -1,6 +1,6 @@
 # komla-jpeg (C++)
 
-Lossless JPEG recompression: a C++20 port of the single-file Rust `komla-jpeg` console tool, which
+Lossless JPEG recompression: a C++17 port of the single-file Rust `komla-jpeg` console tool, which
 is derived from Komla ([paatai/Compress](https://github.com/paatai/Compress) at commit 40ca780, MIT,
 see `LICENSE`). It writes and reads the same `.komla` containers, and its output is byte-identical
 to the Rust tool's in every mode.
@@ -31,8 +31,10 @@ accepts any file and `d` always restores it exactly.
 
 ## Build
 
-Needs a 64-bit C++20 compiler (Clang or GCC; MSVC is not supported: the code uses `__int128`,
-GCC/Clang attributes and builtins) and Python 3 for `priors.inc`.
+Needs a 64-bit C++17 compiler (Clang or GCC; MSVC is not supported: the code uses `__int128`,
+GCC/Clang attributes and builtins) and Python 3 for `priors.inc`. Of the standard library it uses
+only C++17 parts (no `<bit>`, no `<span>`), so older libraries such as VS2019's should do with
+Clang (not tested here). The code is also valid C++20.
 
 ```bash
 make
@@ -44,7 +46,7 @@ builds `./komla-jpeg` with `clang++ -O3`. Other targets:
 |---|---|
 | `make CXX=g++` | GCC build: identical output, 1.1–2x slower than Clang (see below) |
 | `make komla-jpeg.exe` | Windows x86-64 cross build with MinGW-w64: compiled by Clang, linked by `x86_64-w64-mingw32-g++`; `WINCC=x86_64-w64-mingw32-g++` compiles with MinGW's GCC instead |
-| `make komla-jpeg-san` | `-O1` build with ASan, UBSan and bounds-checked std containers |
+| `make komla-jpeg-san` | `-O1` build with ASan, UBSan, bounds-checked slices (`KJ_BOUNDS`) and std containers |
 | `make komla-jpeg-train` | the priors trainer (see Priors) |
 
 The flags `-fwrapv -ffp-contract=off -fno-strict-aliasing` are required: Rust's release-build

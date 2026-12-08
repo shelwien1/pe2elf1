@@ -5,7 +5,7 @@ CXX := clang++
 endif
 OPT      ?= -O3
 # Required for bit-exactness with the Rust tool: wrapping signed overflow, no FMA contraction.
-KJFLAGS  := -std=c++20 -fwrapv -ffp-contract=off -fno-strict-aliasing
+KJFLAGS  := -std=c++17 -fwrapv -ffp-contract=off -fno-strict-aliasing
 CXXFLAGS ?= -Wall -Wextra
 
 all: komla-jpeg
@@ -18,7 +18,7 @@ komla-jpeg: komla-jpeg.cpp priors.inc
 
 # bounds-checked std containers plus ASan/UBSan, for damaged-input tests
 komla-jpeg-san: komla-jpeg.cpp priors.inc
-	$(CXX) $(KJFLAGS) -O1 -g -fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS $(CXXFLAGS) -o $@ komla-jpeg.cpp
+	$(CXX) $(KJFLAGS) -O1 -g -fsanitize=address,undefined -DKJ_BOUNDS -D_GLIBCXX_ASSERTIONS $(CXXFLAGS) -o $@ komla-jpeg.cpp
 
 # trainer of the priors (tools/train.cpp, see README.md)
 komla-jpeg-train: tools/train.cpp komla-jpeg.cpp priors.inc
