@@ -27,7 +27,7 @@
 #define KJ_NO_MAIN
 #include "../komla-jpeg.cpp"
 
-#include <cmath>
+#include <math.h>
 
 using namespace kj;
 
@@ -37,19 +37,19 @@ f64 pseudo = 2.0;
 u64 min_count = 1;
 
 Vec<u8> read_file(const String& f) {
-    FILE* h = cli_fopen(f, "rb");
-    if (!h) fail(f + ": " + std::strerror(errno));
+    FILE* h = fopen(f.c_str(), "rb");
+    if (!h) fail(f + ": " + strerror(errno));
     Vec<u8> v;
     u8 buf[1 << 16];
     usize n;
-    while ((n = std::fread(buf, 1, sizeof buf, h)) > 0) v.insert(v.end(), buf, buf + n);
-    std::fclose(h);
+    while ((n = fread(buf, 1, sizeof buf, h)) > 0) v.insert(v.end(), buf, buf + n);
+    fclose(h);
     return v;
 }
 
 void write_file(const String& f, Slice<u8> d) {
-    FILE* h = cli_fopen(f, "wb");
-    if (!h || std::fwrite(d.data(), 1, d.size(), h) != d.size() || std::fclose(h) != 0) fail(f + ": cannot write");
+    FILE* h = fopen(f.c_str(), "wb");
+    if (!h || fwrite(d.data(), 1, d.size(), h) != d.size() || fclose(h) != 0) fail(f + ": cannot write");
 }
 
 void put16(Vec<u8>& o, u32 v) {
@@ -69,7 +69,7 @@ template <class C> bool learned_cdf(const u64* c, usize n, const C& d, Arr<u16, 
         f64 p0 = ((f64)d._0[j] - (f64)d._0[j - 1]) / (f64)PROB_ONE;
         cum += ((f64)c[j - 1] + pseudo * p0) / ((f64)tot + pseudo);
         // at least 1/2^15 for every symbol
-        r[j] = (u16)(std::floor(cum * ((f64)PROB_ONE - (f64)n) + 0.5) + (f64)j);
+        r[j] = (u16)(floor(cum * ((f64)PROB_ONE - (f64)n) + 0.5) + (f64)j);
     }
     return true;
 }
@@ -79,7 +79,7 @@ bool learned_bit(const u64* c, Bit d, u16& r) {
     u64 tot = c[0] + c[1];
     if (tot < min_count) return false;
     f64 p0 = ((f64)c[0] + pseudo * (f64)d / (f64)PROB_ONE) / ((f64)tot + pseudo);
-    r = (u16)std::clamp<f64>(std::floor(p0 * (f64)PROB_ONE + 0.5), 1, (f64)PROB_ONE - 1);
+    r = (u16)std::clamp<f64>(floor(p0 * (f64)PROB_ONE + 0.5), 1, (f64)PROB_ONE - 1);
     return true;
 }
 
@@ -150,7 +150,7 @@ void put_lsw(Vec<u8>& o) {
         for (usize c = 0; c < NLSW; c++) {  // Gauss-Jordan elimination, partial pivoting
             usize pv = c;
             for (usize r = c + 1; r < NLSW; r++)
-                if (std::fabs(m[r][c]) > std::fabs(m[pv][c])) pv = r;
+                if (fabs(m[r][c]) > fabs(m[pv][c])) pv = r;
             for (usize k = 0; k <= NLSW; k++) std::swap(m[c][k], m[pv][k]);
             for (usize r = 0; r < NLSW; r++) {
                 if (r == c) continue;
@@ -160,7 +160,7 @@ void put_lsw(Vec<u8>& o) {
         }
         for (usize r = 0; r < NLSW; r++) {
             f64 w = m[r][NLSW] / m[r][r] * 4096.0;
-            put16(o, (u16)(i16)std::clamp<f64>(std::floor(w + 0.5), -32768, 32767));
+            put16(o, (u16)(i16)std::clamp<f64>(floor(w + 0.5), -32768, 32767));
         }
     }
 }
@@ -216,8 +216,8 @@ Vec<Vec<u8>> read_all(Slice<String> names) {
 int train(Slice<String> args) {
     usize k = 0;
     while (k + 1 < args.size() && (args[k] == "-a" || args[k] == "-m")) {
-        if (args[k] == "-a") pseudo = std::atof(args[k + 1].c_str());
-        else min_count = (u64)std::atoll(args[k + 1].c_str());
+        if (args[k] == "-a") pseudo = atof(args[k + 1].c_str());
+        else min_count = (u64)atoll(args[k + 1].c_str());
         k += 2;
     }
     if (args.size() < k + 3) fail("expected <fast out> <strong out> <jpeg>...");
@@ -226,7 +226,7 @@ int train(Slice<String> args) {
     Vec<Vec<u8>> files = read_all(args.subspan(k + 2));
     usize total = 0;
     for (const Vec<u8>& d : files) total += d.size();
-    std::fprintf(stderr, "%zu files, %zu bytes\n", files.size(), total);
+    fprintf(stderr, "%zu files, %zu bytes\n", files.size(), total);
     // flat: the initial distributions of the tables
     F_PRIORS = {};
     S_PRIORS = {};
@@ -241,7 +241,7 @@ int train(Slice<String> args) {
         S_PRIORS = Slice<u8>(s);
         FModel::build();  // (checks that the model accepts them)
         SModel::build();
-        std::fprintf(stderr, "pass %d: fast priors %zu bytes, strong priors %zu bytes\n", pass, f.size(), s.size());
+        fprintf(stderr, "pass %d: fast priors %zu bytes, strong priors %zu bytes\n", pass, f.size(), s.size());
     }
     write_file(fout, f);
     write_file(sout, s);
@@ -291,10 +291,10 @@ int evaluate(Slice<String> args) {
             }
         }
     }
-    std::printf("%zu files, %llu bytes\n", names.size(), (unsigned long long)orig);
+    printf("%zu files, %llu bytes\n", names.size(), (unsigned long long)orig);
     const char* mn[2] = {"fast", "strong"};
     for (int m = 0; m < 2; m++) {
-        std::printf("%-6s  built-in %10llu   given %10llu   %+.2f%%\n", mn[m], (unsigned long long)sizes[0][m],
+        printf("%-6s  built-in %10llu   given %10llu   %+.2f%%\n", mn[m], (unsigned long long)sizes[0][m],
                     (unsigned long long)sizes[1][m], 100.0 * ((f64)sizes[1][m] / (f64)sizes[0][m] - 1.0));
     }
     return 0;
@@ -306,14 +306,14 @@ int main(int argc, char** argv) {
     Vec<String> args;
     for (int i = 1; i < argc; i++) args.push_back(argv[i]);
     if (args.empty() || args[0] == "-h" || args[0] == "--help") {
-        std::printf("komla-jpeg-train [-a A] [-m N] <fast out> <strong out> <jpeg>...\n"
+        printf("komla-jpeg-train [-a A] [-m N] <fast out> <strong out> <jpeg>...\n"
                     "komla-jpeg-train -e <fast priors> <strong priors> <jpeg>...\n");
         return 0;
     }
     try {
         return args[0] == "-e" ? evaluate(Slice<String>(args).subspan(1)) : train(args);
     } catch (const Error& e) {
-        std::fprintf(stderr, "error: %s\n", e.msg.c_str());
+        fprintf(stderr, "error: %s\n", e.msg.c_str());
         return 1;
     }
 }

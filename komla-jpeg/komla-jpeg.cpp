@@ -14,12 +14,12 @@
 // ===== prelude (C++ only) =====
 // Type names after Rust's, helpers with Rust semantics; everything lives in namespace kj.
 
-#include <cstdint>
-#include <cstddef>
-#include <cstring>
-#include <cstdlib>
-#include <cstdio>
-#include <cmath>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <math.h>
 #include <array>
 #include <vector>
 #include <span>
@@ -28,7 +28,6 @@
 #include <tuple>
 #include <utility>
 #include <algorithm>
-#include <bit>
 #include <functional>
 #include <memory>
 #include <limits>
@@ -60,16 +59,16 @@
 
 namespace kj {
 
-using u8 = std::uint8_t;
-using u16 = std::uint16_t;
-using u32 = std::uint32_t;
-using u64 = std::uint64_t;
-using i8 = std::int8_t;
-using i16 = std::int16_t;
-using i32 = std::int32_t;
-using i64 = std::int64_t;
-using usize = std::size_t;
-using isize = std::ptrdiff_t;
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+using i8 = int8_t;
+using i16 = int16_t;
+using i32 = int32_t;
+using i64 = int64_t;
+using usize = size_t;
+using isize = ptrdiff_t;
 using f32 = float;
 using f64 = double;
 __extension__ typedef unsigned __int128 u128;
@@ -91,9 +90,9 @@ struct Error {
 
 // Rust panics (assert!, unwrap on None, unreachable!, ...): the Rust build aborts (panic = "abort").
 [[noreturn]] inline void panic(const char* what) {
-    std::fprintf(stderr, "panic: %s\n", what);
-    std::fflush(stderr);
-    std::abort();
+    fprintf(stderr, "panic: %s\n", what);
+    fflush(stderr);
+    abort();
 }
 #define KJ_ASSERT(c) \
     do { \
@@ -101,13 +100,21 @@ struct Error {
     } while (0)
 
 // Rust's leading_zeros / trailing_zeros / count_ones (defined for 0: the bit width).
-KJ_INLINE u32 lz32(u32 x) { return (u32)std::countl_zero(x); }
-KJ_INLINE u32 lz64(u64 x) { return (u32)std::countl_zero(x); }
-KJ_INLINE u32 lz16(u16 x) { return (u32)std::countl_zero(x); }
-KJ_INLINE u32 tz32(u32 x) { return (u32)std::countr_zero(x); }
-KJ_INLINE u32 tz64(u64 x) { return (u32)std::countr_zero(x); }
-KJ_INLINE u32 pop32(u32 x) { return (u32)std::popcount(x); }
-KJ_INLINE u32 pop64(u64 x) { return (u32)std::popcount(x); }
+constexpr KJ_INLINE u32 lz32(u32 x) { return x == 0 ? 32 : (u32)__builtin_clz(x); }
+constexpr KJ_INLINE u32 lz64(u64 x) { return x == 0 ? 64 : (u32)__builtin_clzll(x); }
+constexpr KJ_INLINE u32 lz16(u16 x) { return x == 0 ? 16 : (u32)__builtin_clz((u32)x) - 16; }
+constexpr KJ_INLINE u32 tz32(u32 x) { return x == 0 ? 32 : (u32)__builtin_ctz(x); }
+constexpr KJ_INLINE u32 tz64(u64 x) { return x == 0 ? 64 : (u32)__builtin_ctzll(x); }
+constexpr KJ_INLINE u32 pop32(u32 x) { return (u32)__builtin_popcount(x); }
+constexpr KJ_INLINE u32 pop64(u64 x) { return (u32)__builtin_popcountll(x); }
+
+// Rust's f64::to_bits / f64::from_bits (std::bit_cast)
+template <class To, class From> KJ_INLINE To bit_cast(const From& x) {
+    static_assert(sizeof(To) == sizeof(From));
+    To r;
+    memcpy(&r, &x, sizeof r);
+    return r;
+}
 
 // Rust's x.unsigned_abs() (branchless: GCC turns the obvious ternary into a branch that the data
 // makes unpredictable)
@@ -326,7 +333,7 @@ bool has_avx2() {
             return ((c >> 5) & 1) != 0;
         };
         __builtin_cpu_init();
-        return std::getenv("KOMLA_JPEG_NOAVX2") == nullptr && __builtin_cpu_supports("avx2") &&
+        return getenv("KOMLA_JPEG_NOAVX2") == nullptr && __builtin_cpu_supports("avx2") &&
                __builtin_cpu_supports("bmi") && __builtin_cpu_supports("bmi2") && has_lzcnt() &&
                __builtin_cpu_supports("popcnt");
     }();
@@ -433,7 +440,7 @@ constexpr Arr<u8, 128> TOKEN = [] {
         if (a < 4) {
             t[a] = (u8)a;
         } else {
-            u32 e = 32 - (u32)std::countl_zero((u32)a);
+            u32 e = 32 - lz32((u32)a);
             t[a] = (u8)(4 + 2 * (e - 3) + (((u32)a >> (e - 2)) & 1));
         }
         a += 1;
@@ -866,16 +873,16 @@ constexpr f64 LN2_LO = 1.90821492927058770002e-10;
 constexpr f64 INV_LN2 = 1.44269504088896340735992468100189214;  // std::f64::consts::LOG2_E
 constexpr f64 SQRT2 = 1.41421356237309504880168872420969808;    // std::f64::consts::SQRT_2
 
-inline f64 pow2i(i32 k) { return std::bit_cast<f64>((u64)(k + 1023) << 52); }
+inline f64 pow2i(i32 k) { return bit_cast<f64>((u64)(k + 1023) << 52); }
 
 f64 exp(f64 x) {
-    if (std::isnan(x) || x < -740.0) {
+    if (isnan(x) || x < -740.0) {
         return 0.0;
     }
     if (x > 709.0) {
         return std::numeric_limits<f64>::max();
     }
-    f64 k = std::round(x * INV_LN2);
+    f64 k = round(x * INV_LN2);
     f64 r = (x - k * LN2_HI) - k * LN2_LO;
     f64 p = 1.0 / 6227020800.0;
     p = p * r + 1.0 / 479001600.0;
@@ -902,9 +909,9 @@ f64 exp(f64 x) {
 // Natural log for finite x > 0 (subnormals are treated as the smallest normal).
 f64 ln(f64 x) {
     x = x < std::numeric_limits<f64>::min() ? std::numeric_limits<f64>::min() : x;  // f64::MIN_POSITIVE
-    u64 bits = std::bit_cast<u64>(x);
+    u64 bits = bit_cast<u64>(x);
     i32 e = (i32)((bits >> 52) & 0x7ff) - 1023;
-    f64 m = std::bit_cast<f64>((bits & 0x000FFFFFFFFFFFFFull) | 0x3FF0000000000000ull);
+    f64 m = bit_cast<f64>((bits & 0x000FFFFFFFFFFFFFull) | 0x3FF0000000000000ull);
     if (m > SQRT2) {
         m *= 0.5;
         e += 1;
@@ -955,13 +962,13 @@ const Tables& tables() {
         for (usize i = 0; i < squash.size(); i++) {
             f64 d = ((f64)i - 2048.0) / 256.0;
             f64 p = 65536.0 / (1.0 + exp(-d));
-            squash[i] = (u16)std::clamp<i64>(f2i<i64>(std::round(p)), 1, 65535);
+            squash[i] = (u16)std::clamp<i64>(f2i<i64>(round(p)), 1, 65535);
         }
         Vec<i16> stretch(4096, 0);
         for (usize i = 0; i < stretch.size(); i++) {
             f64 p = ((f64)i + 0.5) / 4096.0;
             f64 d = 256.0 * ln(p / (1.0 - p));
-            stretch[i] = (i16)std::clamp<i64>(f2i<i64>(std::round(d)), -2047, 2047);
+            stretch[i] = (i16)std::clamp<i64>(f2i<i64>(round(d)), -2047, 2047);
         }
         Arr<u32, 1024> recip{};
         for (usize i = 0; i < recip.size(); i++) {
@@ -1208,7 +1215,7 @@ struct Ols {
                     if (!(s > 1e-9)) {
                         return;
                     }
-                    f64 d = std::sqrt(s);
+                    f64 d = sqrt(s);
                     this->l[i * n + i] = d;
                     inv[i] = 1.0 / d;
                 } else {
@@ -1397,7 +1404,7 @@ Layout parse(Slice<u8> b, bool with_entropy) {
             break;
         } else if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01 || m == 0x00) {
             char buf[64];
-            std::snprintf(buf, sizeof buf, "unexpected marker FF%02X", (unsigned)m);
+            snprintf(buf, sizeof buf, "unexpected marker FF%02X", (unsigned)m);
             fail(buf);
         }
         if (pos + 2 > b.size()) {
@@ -2701,7 +2708,7 @@ struct Bw {
             be[i] = (u8)(c >> (56 - 8 * i));
         }
         out->resize(len0 + 8);
-        std::memcpy(out->data() + len0, be.data(), 8);
+        memcpy(out->data() + len0, be.data(), 8);
         // flags bytes that are 0xFF (and possibly bytes above one), only in the kept bytes
         u64 x = ~c;
         u64 ff = (x - (u64)0x0101'0101'0101'0101) & ~x & (u64)0x8080'8080'8080'8080 & BW_TOP[nb];
@@ -7784,7 +7791,7 @@ inline Arr<Arr<i32, 8>, 8> basis() {
         for (usize u = 0; u < 8; u++) {
             // std::f64::consts::FRAC_1_SQRT_2
             f64 cu = u == 0 ? 0.707106781186547524400844362104849039 : 1.0;
-            row[u] = (i32)std::round(cu / 2.0 * cos_m((2 * x + 1) * u) * 8192.0);
+            row[u] = (i32)round(cu / 2.0 * cos_m((2 * x + 1) * u) * 8192.0);
         }
     }
     return b;
@@ -7924,8 +7931,8 @@ inline Arr<f64, 44> ls_input(Slice<std::pair<u8, u8>> feats, Arr<const Arr<i16, 
 
 /// A least-squares prediction in 1/8 quantization steps.
 inline i32 ls_round(f64 pr) {
-    if (std::isfinite(pr)) {
-        return (i32)std::clamp<f64>(std::round(pr), -1e6, 1e6);
+    if (isfinite(pr)) {
+        return (i32)std::clamp<f64>(round(pr), -1e6, 1e6);
     } else {
         return 0;
     }
@@ -8131,7 +8138,7 @@ struct MModel {
         }
         Vec<u32> lap;
         for (usize i = 0; i < 4096; i++) {
-            lap.push_back((u32)std::round(kj::exp(-(f64)i / 256.0) * 65536.0));
+            lap.push_back((u32)round(kj::exp(-(f64)i / 256.0) * 65536.0));
         }
         Vec<Ols> ls_v;
         for (usize i = 0; i < 2 * 49; i++) {
@@ -8461,10 +8468,10 @@ struct MModel {
         SliceMut<SliceMut<i16>> rest = planes.subspan(ci);
         SliceMut<i16> plane = rest[0];
         Arr<i16, 64> cur{};
-        std::memcpy(cur.data(), plane.data() + bi * 64, 64 * sizeof(i16));
+        memcpy(cur.data(), plane.data() + bi * 64, 64 * sizeof(i16));
         auto get = [&](usize x, usize y) -> Arr<i16, 64> {
             Arr<i16, 64> b{};
-            std::memcpy(b.data(), plane.data() + (y * w + x) * 64, 64 * sizeof(i16));
+            memcpy(b.data(), plane.data() + (y * w + x) * 64, 64 * sizeof(i16));
             return b;
         };
         bool has_a = by > 0, has_l = bx > 0;
@@ -8590,8 +8597,8 @@ struct MModel {
                 usize lsi = ucls * 49 + j;
                 const Arr<f64, 44> x = ls_input(this->ls_feats[lsi], {&a, &l, &al, &ar, &zero}, q, lc, cc);
                 usize n = M_INTERIOR[j];
-                f64 prf = std::fabs(this->ls[lsi].predict(x) * 8.0 / (f64)q[n]);
-                u32 pr = std::isfinite(prf) ? (u32)std::min<f64>(prf, 1e6) : 0u;
+                f64 prf = fabs(this->ls[lsi].predict(x) * 8.0 / (f64)q[n]);
+                u32 pr = isfinite(prf) ? (u32)std::min<f64>(prf, 1e6) : 0u;
                 npr += (u32)(pr >= LS_NONZERO8);
                 spr += pr >> 3;
             }
@@ -8875,7 +8882,7 @@ struct MModel {
                 64.0,
             };
             f64 pr = this->dls[ucls].predict(x);
-            dp[5] = std::isfinite(pr) ? (i32)std::clamp<f64>(std::round(pr), -1e7, 1e7) : b0;
+            dp[5] = isfinite(pr) ? (i32)std::clamp<f64>(round(pr), -1e7, 1e7) : b0;
             dav[5] = true;
         }
         const std::pair<i32, i32> pe = blend(dp, dav, this->dc_err[ucls]);
@@ -8988,7 +8995,7 @@ struct MModel {
                 g[j] += sums[j] - (g[j] >> 4);
             }
         }
-        std::memcpy(plane.data() + bi * 64, cur.data(), 64 * sizeof(i16));
+        memcpy(plane.data() + bi * 64, cur.data(), 64 * sizeof(i16));
     }
 
     /// Forward DCT of 8x8 pixels (x8 units) into dequantized coefficient units.
@@ -10889,16 +10896,8 @@ Vec<u8> decompress_with(Slice<u8> b) {
 // console frontend (plan section 4.3)
 
 // (not in the prelude: errno for the io::Error texts, steady_clock for the timing)
-#include <cerrno>
+#include <errno.h>
 #include <chrono>
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <shellapi.h>
-#endif
 
 namespace kj {
 
@@ -11007,75 +11006,59 @@ inline String cli_display(const String& s) {
 
 // Display of an io::Error from the OS
 inline String cli_io_error(int code) {
-    return String(std::strerror(code)) + " (os error " + std::to_string(code) + ")";
+    return String(strerror(code)) + " (os error " + std::to_string(code) + ")";
 }
 
 // std::fs::read
-// fopen on a path held as UTF-8 (Windows: converted to UTF-16 for _wfopen, so that any file
-// name works, as with Rust's OsString paths)
-inline std::FILE* cli_fopen(const String& path, const char* mode) {
-#if defined(_WIN32)
-    auto wide = [](const String& s) {
-        int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-        std::wstring w((usize)n, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
-        return w;
-    };
-    return _wfopen(wide(path).c_str(), wide(mode).c_str());
-#else
-    return std::fopen(path.c_str(), mode);
-#endif
-}
-
 inline Vec<u8> cli_read(const String& path) {
     errno = 0;
-    std::FILE* fp = cli_fopen(path, "rb");
+    FILE* fp = fopen(path.c_str(), "rb");
     if (!fp) {
         fail(cli_display(path) + ": " + cli_io_error(errno));
     }
     Vec<u8> data;
     Vec<u8> chunk((usize)1 << 16);
     while (true) {
-        usize n = std::fread(chunk.data(), 1, chunk.size(), fp);
+        usize n = fread(chunk.data(), 1, chunk.size(), fp);
         data.insert(data.end(), chunk.begin(), chunk.begin() + n);
         if (n < chunk.size()) {
-            if (std::ferror(fp)) {
+            if (ferror(fp)) {
                 int e = errno;
-                std::fclose(fp);
+                fclose(fp);
                 fail(cli_display(path) + ": " + cli_io_error(e));
             }
             break;
         }
     }
-    std::fclose(fp);
+    fclose(fp);
     return data;
 }
 
 // std::fs::write (a partial file stays, as with Rust)
 inline void cli_write(const String& path, Slice<u8> data) {
     errno = 0;
-    std::FILE* fp = cli_fopen(path, "wb");
+    FILE* fp = fopen(path.c_str(), "wb");
     if (!fp) {
         fail(cli_display(path) + ": " + cli_io_error(errno));
     }
-    if (!data.empty() && std::fwrite(data.data(), 1, data.size(), fp) != data.size()) {
+    if (!data.empty() && fwrite(data.data(), 1, data.size(), fp) != data.size()) {
         int e = errno;
-        std::fclose(fp);
+        fclose(fp);
         fail(cli_display(path) + ": " + cli_io_error(e));
     }
     // (write errors only: Rust's File ignores errors of close)
-    if (std::fflush(fp) != 0) {
+    if (fflush(fp) != 0) {
         int e = errno;
-        std::fclose(fp);
+        fclose(fp);
         fail(cli_display(path) + ": " + cli_io_error(e));
     }
-    std::fclose(fp);
+    fclose(fp);
 }
 
 // format!("{:.2}", x)
 inline String cli_f2(f64 x) {
     char buf[64];
-    std::snprintf(buf, sizeof buf, "%.2f", x);
+    snprintf(buf, sizeof buf, "%.2f", x);
     return buf;
 }
 
@@ -11186,7 +11169,7 @@ void run(Slice<String> args) {
     f64 dt = std::chrono::duration<f64>(std::chrono::steady_clock::now() - t0).count();
     cli_write(output, out);
     String line = cli_display(input) + " -> " + cli_display(output) + ": " + msg + " in " + cli_f2(dt) + "s\n";
-    std::fwrite(line.data(), 1, line.size(), stdout);
+    fwrite(line.data(), 1, line.size(), stdout);
 }
 
 }  // namespace kj
@@ -11194,35 +11177,18 @@ void run(Slice<String> args) {
 #ifndef KJ_NO_MAIN
 int main(int argc, char** argv) {
     kj::Vec<kj::String> args;
-#if defined(_WIN32)
-    // the command line as UTF-16, turned into UTF-8 (argv is in the ANSI code page)
-    (void)argc;
-    (void)argv;
-    SetConsoleOutputCP(CP_UTF8);  // messages are UTF-8 (they echo the file names)
-    int wargc = 0;
-    wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
-    for (int i = 1; wargv && i < wargc; i++) {
-        int wl = (int)wcslen(wargv[i]);
-        int n = WideCharToMultiByte(CP_UTF8, 0, wargv[i], wl, nullptr, 0, nullptr, nullptr);
-        kj::String s((kj::usize)n, '\0');
-        WideCharToMultiByte(CP_UTF8, 0, wargv[i], wl, s.data(), n, nullptr, nullptr);
-        args.push_back(s);
-    }
-    if (wargv) LocalFree(wargv);
-#else
     for (int i = 1; i < argc; i++) args.push_back(kj::String(argv[i]));
-#endif
     if (args.empty() || args[0] == "-h" || args[0] == "--help") {
-        std::printf("%s\n", kj::USAGE);
+        printf("%s\n", kj::USAGE);
         return 0;
     }
     try {
         kj::run(args);
     } catch (const kj::Error& e) {
-        std::fflush(stdout);
+        fflush(stdout);
         kj::String line = "error: " + e.msg + "\n";
-        std::fwrite(line.data(), 1, line.size(), stderr);
-        std::exit(1);
+        fwrite(line.data(), 1, line.size(), stderr);
+        exit(1);
     }
     return 0;
 }

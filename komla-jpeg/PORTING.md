@@ -17,13 +17,18 @@ Type aliases `u8 u16 u32 u64 i8 i16 i32 i64 usize isize f32 f64 u128`, `Vec<T>` 
 `Slice<T>` = `std::span<const T>` (`&[T]`), `SliceMut<T>` = `std::span<T>` (`&mut [T]`),
 `Arr<T,N>` = `std::array`, `Option<T>` = `std::optional`, `String` = `std::string`.
 Helpers: `fail(msg)` (throw Err), `panic(msg)`, `KJ_ASSERT(c)`, `lz32/lz64/lz16`, `tz32/tz64`,
-`pop32/pop64`, `uabs32/uabs64/uabs16`, `sat_sub`, `f2i<T>(f64)`, `select_unpredictable`,
+`pop32/pop64` (GCC/Clang builtins), `bit_cast<T>(x)` (memcpy), `uabs32/uabs64/uabs16`, `sat_sub`,
+`f2i<T>(f64)`, `select_unpredictable`,
 `prefetch_ro`, macros `KJ_INLINE` (= `#[inline(always)]`), `KJ_NOINLINE`, `KJ_FLATTEN`, `KJ_AVX2`
 (= `#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]`), `KJ_X86` (defined on x86-64;
 `#[cfg(target_arch = "x86_64")]` → `#if KJ_X86`, `#[cfg(not(...))]` → `#else`/`#if !KJ_X86`).
 `F_PRIORS` and `S_PRIORS` (`Slice<u8>`) are defined in the prelude over the arrays of the
-generated `priors.inc`. All standard `#include`s are in the prelude; the cli section adds the
-platform headers it needs (`<windows.h>`, `<shellapi.h>` on Windows).
+generated `priors.inc`. All standard `#include`s are in the prelude (the cli section adds
+`<errno.h>` and `<chrono>`). C library functions and types come from the C headers (`<stdio.h>`,
+`<string.h>`, `<stdlib.h>`, `<math.h>`, `<stdint.h>`, `<stddef.h>`) and are written without
+`std::` (`fopen`, `memcpy`, `round`, `FILE`, `size_t`, ...); `std::` is for the C++ library. No
+`<bit>` (`std::countl_zero`, `std::bit_cast`, ...: use the helpers below) and no platform
+headers.
 
 ## Names
 * Keep every Rust name exactly (types, functions, fields, constants, locals where practical).
@@ -106,11 +111,13 @@ Struct fields that are references (`&'a [u8]`, `&'a Frame`) become `Slice<u8>` /
 8. `usize` arithmetic that "underflows" wraps in Rust release builds exactly like `size_t`.
 
 ## Floating point
-`f64` ops in the same order (no algebraic rewrites, no `std::fma`). `x.round()` → `std::round(x)`
-(half away from zero, same as Rust). `x.sqrt()` → `std::sqrt`. `x.floor()` → `std::floor`.
-`x.abs()` → `std::fabs`. `exp`/`ln` in the Rust file are its own deterministic functions
-(`kj::exp`, `kj::ln` in detmath): call those, never `std::exp`/`std::log`. Because we are inside
-namespace `kj`, an unqualified `exp(x)` resolves to `kj::exp`; always qualify std math as `std::`.
+`f64` ops in the same order (no algebraic rewrites, no `fma`). `x.round()` → `round(x)`
+(half away from zero, same as Rust). `x.sqrt()` → `sqrt`. `x.floor()` → `floor`.
+`x.abs()` → `fabs`. These are the C `double` functions: for an `f32` argument use `roundf`,
+`sqrtf`, ... `exp`/`ln` in the Rust file are its own deterministic functions (`kj::exp`,
+`kj::ln` in detmath): call those, never the C library's `exp`/`log`. Inside namespace `kj` an
+unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside it, write
+`kj::exp`.
 
 ## Errors and panics
 * `Err(e)` / `return Err(x.into())` → `fail(x)` (throws `kj::Error{String}`).

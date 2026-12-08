@@ -54,8 +54,8 @@ On x86-64 the code needs only SSE2 and dispatches to AVX2/BMI2 versions of the h
 time, like the Rust tool. `KOMLA_JPEG_NOAVX2=1` forces the SSE2 paths (same output). Other
 architectures use the portable code (not tested).
 
-On Windows the tool takes its arguments from the UTF-16 command line and opens files by their
-UTF-16 names, so any file name works; messages are written as UTF-8.
+The code has no platform-specific parts: file names go through `argv` and `fopen`, so on Windows
+they are limited to the ANSI code page.
 
 The Clang + MinGW link prints `duplicate section ... has different size` warnings for the type
 names of `std::exception` (Clang and GCC lay them out differently); they are harmless.
@@ -100,9 +100,8 @@ doubled files; three large images up to 6000x4000; small fixtures; damaged and n
 in all three modes:
 
 * `compare.sh` with `EXTRA=1`: 99/99 file/mode pairs identical, for the Clang and the GCC build.
-* The Windows build (`make komla-jpeg.exe`, and the MinGW GCC build) under Wine 9.0: 99/99
-  identical `c` outputs and `d` round trips, plus Unicode file names, `-t`, the SSE2 paths and
-  error exits.
+* The Windows build (`make komla-jpeg.exe`) under Wine 9.0: 99/99 identical `c` outputs and `d`
+  round trips.
 * Damaged containers: every byte flipped (0x01, 0x10, 0x80) and every truncation, for 7 small
   files in strong and fast mode (58,398 cases) and one in maximum mode (3,667 cases): the
   ASan/UBSan build fails or succeeds exactly when the Rust tool does, with the same output, and

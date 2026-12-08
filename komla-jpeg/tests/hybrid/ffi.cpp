@@ -27,13 +27,13 @@ struct KjGeom {
 typedef int (*KjEmit)(void* ctx, size_t my);
 
 static void put(KjBuf* b, const void* d, size_t n) {
-    b->p = std::malloc(n ? n : 1);
-    if (n) std::memcpy(b->p, d, n);
+    b->p = malloc(n ? n : 1);
+    if (n) memcpy(b->p, d, n);
     b->n = n;
 }
 static void put_str(KjBuf* b, const std::string& s) { put(b, s.data(), s.size()); }
 
-void kj_free(void* p) { std::free(p); }
+void kj_free(void* p) { free(p); }
 
 void kj_bytes_enc(int which, const uint8_t* d, size_t n, KjBuf* out) {
     Slice<u8> s(d, n);
