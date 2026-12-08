@@ -1401,8 +1401,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // low ABITS' values the nearer their centres than the spread says, the scale at ABITS 1-2 some
   // 0.85 of the rest's)
   double nw_lj[NCH][4][8], nw_ls[NCH][NSUB][8], nw_la[NCH][16];
-  // (NW_LJL 0.5 before format 226, NW_LJE 0.0005 before format 238)
-  static constexpr double NW_LJE = 0.00065, NW_LSE = 0.001, NW_LJL = 0.65, NW_LJH = 2.0;
+  // (NW_LJL 0.5 before format 226, 0.65 before format 240; NW_LJE 0.0005 before format 238)
+  static constexpr double NW_LJE = 0.00065, NW_LSE = 0.001, NW_LJL = 0.845, NW_LJH = 2.0;
   static constexpr double NW_LAE = 0.0005;
   static int nw_ljg(int b) { return b == 0 ? 0 : b < 4 ? 1 : b < 16 ? 2 : 3; }
   double nw_lsj(int ch, int b, int j, int a) const {
@@ -1414,7 +1414,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // none; each from 1, learned as nw_lsc is, at NW_ZE, within NW_LJL..NW_LJH and NW_ZAL..NW_ZAH)
   double nw_zc[NCH], nw_za[NCH][9], nw_zx[NCH][NSUB][8];
   S64 nw_zxi[NCH][NSUB][8];
-  static constexpr double NW_ZE = 0.002, NW_ZAL = 0.39, NW_ZAH = 3.0;  // (NW_ZAL 0.3 before format 226)
+  // (NW_ZAL 0.3 before format 226, 0.39 before format 240; NW_ZE 0.002 before format 240)
+  static constexpr double NW_ZE = 0.00118, NW_ZAL = 0.507, NW_ZAH = 3.0;
   static int nw_zbk(double x) { return x < 0.35 ? 0 : x < 0.7 ? 1 : x < 1.05 ? 2 : x < 1.4 ? 3 : x < 2.0 ? 4 : x < 2.8 ? 5 : x < 4.0 ? 6 : 7; }
   // (since format 233 nw_za's bucket the root mean square of the subband below's surprises at the
   // sample's place and either side of it, those coded this subsubframe, 8 none (nw_zbs()): the one
@@ -1468,14 +1469,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // NW_BL, nw_hd times the two fits' (by theirs), in steps: each weight the channel's, from 0, by
   // NW_HE of the log-loss's gradient a sample as nw_bw is, d s / d l being v / (2 s), within 0..NW_HL)
   double nw_hl[NCH], nw_hd[NCH];
-  // (NW_HE 0.004 before format 188, 0.008 before format 238; NW_HL 4 before format 226)
-  static constexpr double NW_HE = 0.0104, NW_HL = 2.4;
+  // (NW_HE 0.004 before format 188, 0.008 before format 238, 0.0104 before format 240; NW_HL 4
+  // before format 226)
+  static constexpr double NW_HE = 0.01352, NW_HL = 2.4;
   // (since format 188, where the stream's scale factors keep to their rule, the square plus nw_hz
   // times the spread's square times z^2 - 1, z the same channel's subband below's surprise at the
   // sample, its 8 coded before: its residual's distance over its spread (nw_z, 1 where not coded
   // by the fit); the sum a quarter of the spread's square at least; nw_hz learned as nw_hl is)
   double nw_hz[NCH], nw_z[NCH][NSUB][8];
-  static constexpr double NW_HZ = 0.000769;  // (since format 189 nw_hz's rate, NW_HE's before; 0.001 before format 234)
+  // (since format 189 nw_hz's rate, NW_HE's before; 0.001 before format 234, 0.000769 before
+  // format 240)
+  static constexpr double NW_HZ = 0.000455;
   // (since format 189 the square plus nw_hc times the spread's square times z^2 - 1 too, z the
   // channel before's surprise in the subband at the sample, its 8 coded before, where the fit coded
   // them: nw_z's; nw_hc learned as nw_hz is; since format 190 plus nw_h3 times the same of the
@@ -1508,7 +1512,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   double nw_wv[NCH][2][8];
   S64 nw_wvk[NCH];  // (the subband's and subsubframe's, nw_wv's: zxid * 32 + b; 0 none)
   double nw_hw[NCH][4], nw_hw2[NCH][4], nw_zw[NCH][4], nw_zw2[NCH][4];
-  static constexpr double NW_WD = 0.8, NW_HWR = 0.005, NW_HWR2 = 0.0025, NW_ZWR = 0.015, NW_ZWR2 = 0.01;
+  static constexpr double NW_WD = 0.88, NW_HWR = 0.005, NW_HWR2 = 0.0025, NW_ZWR = 0.015, NW_ZWR2 = 0.01;
+  // (NW_WD 0.8 before format 240)
   INLINE static double nw_wm(const NwW& w, int b, S64 id) {
     if (w.id != id) return -1.0;
     const bool o = w.b1 < b - 1;
@@ -1943,14 +1948,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // SFL_PG decoded values (sfl_pgain()), this subframe's and the last's, and whether it has each;
   // and where its PMODE has switched from the last subframe's, the logistic SFL_PS times as wide
   static constexpr int SFL_X = 34, SFL_N = 36, SFL_K = 32, SFL_G = 6, SFL_PG = 16;
+  // (sfl_fit()'s L by columns: each column's SFL_X entries and the 4-lane stores past them)
+  static constexpr int SFL_LW = (SFL_X + 3 + 3) & ~3;
   static constexpr double SFL_PS = 1.25;
   static_assert(SFL_PG > 4 && SFL_PG <= NW_NY, "sfl_pgain()'s values, in the ring");
   static constexpr U32 SFL_GN = 256, SFL_TA = 64, SFL_TL = 1024;
   // (since format 191 the scale SFL_SA + SFL_SB times that mean, not SFL_S (0.85) times it: where the
   // mean is large it overstates the distance to come, the next one's nearer by about as much as it
   // lies over 0.8 or so; the transients' second's the same)
-  // (SFL_LAM 0.999 before format 226; SFL_SB 0.5 before format 230)
-  static constexpr double SFL_LAM = 0.9983, SFL_SA = 0.4, SFL_SB = 0.455, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
+  // (SFL_LAM 0.999 before format 226, 0.9983 before format 240; SFL_SB 0.5 before format 230)
+  static constexpr double SFL_LAM = 0.9987, SFL_SA = 0.4, SFL_SB = 0.455, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
   static constexpr double SFL_L2 = SFL_LAM * SFL_LAM, SFL_L4 = SFL_L2 * SFL_L2, SFL_L8 = SFL_L4 * SFL_L4;
   static constexpr double SFL_LK = SFL_L8 * SFL_L8 * SFL_L8 * SFL_L8;  // (SFL_LAM to the SFL_K)
   static_assert(SFL_K == 32 && SFL_N % 4 == 0 && SFL_N >= SFL_X, "SFL_LK is SFL_LAM to the 32nd; nw_add()'s whole 4s");
@@ -5246,13 +5253,31 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // their correlation with the values one before as ratio_bucket()'s of 8 (*ac, where asked); *g4
   // 0 where they are all 0 (lpc4() leaves it). Kept (nw_lc) till push_y() changes the ring: PMODE's
   // and the predictor's the same
+  // (since format 240 lpc4_r()'s sums of the NW_NY values y by 2^AQ_F as each lag l's sum of
+  // y[i] y[i - l] in 64 bits, every value within 2^26 (clip23()'s are within 2^23: the 64 products'
+  // sum within 2^58), then by 2^(2 AQ_F); else lpc4_r() itself. The same values)
+  static void nw_lpc_r(const S32* y, S128* r) {
+    U32 m = 0;
+    for (int i = 0; i < NW_NY; i++) m |= (U32)(y[i] ^ (y[i] >> 31));
+    if (m < (1u << 26)) {
+      for (int l = 0; l <= 4; l++) {
+        S64 a = 0;
+        for (int i = l; i < NW_NY; i++) a += (S64)y[i] * y[i - l];
+        r[l] = shl128(a, 2 * AQ_F);
+      }
+      return;
+    }
+    S64 x[NW_NY];
+    for (int k = 0; k < NW_NY; k++) x[k] = shl64(y[k], AQ_F);
+    lpc4_r(x, NW_NY, r);
+  }
   void nw_lpc(int ch, int b, S64* al, int* g, int* g4, int* ac = nullptr) {
     NwLc& c = nw_lc[ch][b];
     if (!c.ok) {
-      S64 x[NW_NY];
-      for (int k = 0; k < NW_NY; k++) x[k] = shl64(nw_y[ch][b][(nw_yp[ch][b] + k) & (NW_NY - 1)], AQ_F);
+      S32 y[NW_NY];
+      for (int k = 0; k < NW_NY; k++) y[k] = nw_y[ch][b][(nw_yp[ch][b] + k) & (NW_NY - 1)];
       S128 rr[5];
-      lpc4_r(x, NW_NY, rr);
+      nw_lpc_r(y, rr);
       c.g4 = 0;
       lpc4_solve(rr, c.al, &c.g, &c.g4);
       c.ac = ratio_bucket(rr[1], rr[0], 8);
@@ -7531,29 +7556,57 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     f.n = 0;
     for (double& a : f.R) a *= SFL_LK;
     for (double& a : f.c) a *= SFL_LK;
-    double L[SFL_X][SFL_X], d = 0.0;
+    double d = 0.0;
     for (int i = 0; i < SFL_X; i++) d += f.R[nw_ro(i) + i];
     d = d / SFL_X * SFL_RIDGE + 1e-9;
-    for (int i = 0; i < SFL_X; i++)
-      for (int k = 0; k <= i; k++) {
-        double a = f.R[nw_ro(i) + k] + (i == k ? d : 0.0);
-        for (int j = 0; j < k; j++) a -= L[i][j] * L[k][j];
-        if (i == k) {
-          if (!(a > 1e-12)) return;
-          L[i][i] = sqrt(a);
-        } else
-          L[i][k] = a / L[k][k];
+    // (since format 240 by columns: column k's diagonal, then its rows below, each entry's sum over
+    // j < k in the order the rows' way took it, the AVX2 build's 4 rows at a time; LT[k][i] is L's
+    // row i, column k. A diagonal not over 1e-12 is the first such either way, and the fit stays as
+    // it was)
+    alignas(32) double LT[SFL_X][SFL_LW];
+    for (int j = 0; j < SFL_X; j++)  // (the lanes past SFL_X - 1: 0s, never read for the others)
+      for (int i = SFL_X; i < SFL_LW; i++) LT[j][i] = 0.0;
+    for (int k = 0; k < SFL_X; k++) {
+      double a = f.R[nw_ro(k) + k] + d;
+      for (int j = 0; j < k; j++) a -= LT[j][k] * LT[j][k];
+      if (!(a > 1e-12)) return;
+      const double lk = sqrt(a);
+      LT[k][k] = lk;
+      int i = k + 1;
+#ifdef DTSD_AVX2
+      const __m256d vk = _mm256_set1_pd(lk), z0 = _mm256_setzero_pd();
+      for (; i < SFL_X; i += 4) {
+        const double r1 = i + 1 < SFL_X ? f.R[nw_ro(i + 1) + k] : 0.0, r2 = i + 2 < SFL_X ? f.R[nw_ro(i + 2) + k] : 0.0;
+        const double r3 = i + 3 < SFL_X ? f.R[nw_ro(i + 3) + k] : 0.0;
+        __m256d v = _mm256_add_pd(_mm256_set_pd(r3, r2, r1, f.R[nw_ro(i) + k]), z0);
+        for (int j = 0; j < k; j++)
+          v = _mm256_sub_pd(v, _mm256_mul_pd(_mm256_loadu_pd(&LT[j][i]), _mm256_set1_pd(LT[j][k])));
+        _mm256_storeu_pd(&LT[k][i], _mm256_div_pd(v, vk));
       }
-    double z[SFL_X];
-    for (int i = 0; i < SFL_X; i++) {
-      double a = f.c[i];
-      for (int j = 0; j < i; j++) a -= L[i][j] * z[j];
-      z[i] = a / L[i][i];
+#endif
+      for (; i < SFL_X; i++) {
+        double b = f.R[nw_ro(i) + k] + 0.0;
+        for (int j = 0; j < k; j++) b -= LT[j][i] * LT[j][k];
+        LT[k][i] = b / lk;
+      }
+    }
+    alignas(32) double z[SFL_LW];
+    for (int i = 0; i < SFL_LW; i++) z[i] = i < SFL_X ? f.c[i] : 0.0;
+    for (int j = 0; j < SFL_X; j++) {
+      const double zj = z[j] / LT[j][j];
+      z[j] = zj;
+      int i = j + 1;
+#ifdef DTSD_AVX2
+      const __m256d vz = _mm256_set1_pd(zj);
+      for (; i < SFL_X; i += 4)
+        _mm256_storeu_pd(z + i, _mm256_sub_pd(_mm256_loadu_pd(z + i), _mm256_mul_pd(_mm256_loadu_pd(&LT[j][i]), vz)));
+#endif
+      for (; i < SFL_X; i++) z[i] -= LT[j][i] * zj;
     }
     for (int i = SFL_X - 1; i >= 0; i--) {
       double a = z[i];
-      for (int j = i + 1; j < SFL_X; j++) a -= L[j][i] * f.w[j];
-      f.w[i] = a / L[i][i];
+      for (int j = i + 1; j < SFL_X; j++) a -= LT[i][j] * f.w[j];
+      f.w[i] = a / LT[i][i];
     }
   }
   // (since format 237) where the RMS of a decoded WAV's values whose scale factor the search is

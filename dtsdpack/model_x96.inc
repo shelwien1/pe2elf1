@@ -42,6 +42,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   // prediction, VQ vector, joint scale factor (+ 129), energy
   S32 hpm[NCH][NB], hpv[NCH][NB], hab[NCH][NB], hsc[NCH][NB], hps[NCH][NB], hvq[NCH][NB], hjs[NCH][NB], hen[NCH][NB];
   S32 jem[NCH][NB];  // and the joint scale factor's running mean (in 256ths; each new one 1/8 of it)
+  U32 jds_e[2];      // (since format 240 the joint scales' two guesses' recent misses)
   // A subband without bits is the decoder's noise: FFmpeg's, its generator's draws times the scale
   // factor (FFmpeg's rand_x96(): a linear congruential generator from 1 at the decoder's start, each
   // subframe's subbands without bits drawing their samples in turn, where the scale factor is above
@@ -659,18 +660,35 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
       case F_JOIN_SHUFF:
         return side_code(SF_JSHUFF, ch, 0, v, lo, hi, 0, 0, 0, 8, 0, 9);
       case F_JOIN_SCALES: {  // (against the scale the audio's subband is of its source's, where the source has a level)
+        static constexpr int JDS_6 = 5734;
+        static constexpr U32 JDS_W = 16384;
         const int src = r.x96joinx[ch] - 1;
         int p = -1, conf = 8, pr = -1;
         if (bd && src >= 0 && bd9[src]) p = x96_joint(r, ch, src, b, &conf, &pr);
-        S32 A = p + 65, P = hjs[ch][b];  // (coded 128 up: index p is p - 64)
+        S32 A = p + 65, P = hjs[ch][b], A0 = 0, A1 = 0;  // (coded 128 up: index p is p - 64)
         if (p < 0) {  // (else, the source too quiet to say, 13/16 of the subband's running mean and 3/16
                       // of the subband below's (0 where none): their noise's ratio drifts, `96-24.dts`'s
                       // core 0.9% smaller than by a quarter of the last one and the one below; and where
                       // the two have any power, 4/5 of that and 1/5 of their powers' ratio's, 0.5%)
+          // (since format 240 a second guess, less the source's scale factor's move from its last,
+          // where it has one, 5734 a step of the 6-bit table's, 2867 of the 7-bit one's: the joint
+          // scale follows the source's level where the subband's own level holds; taken where its
+          // misses have lately summed to less, jds_e's)
+          const int s7 = src >= 0 && r.x96shuff[src] == 6, sm = s7 ? 127 : 63;
+          const int ds = src >= 0 && hsc[src][b] ? (s.scale[src][b] & sm) - ((hsc[src][b] - 1) & sm) : 0;
           const int u = 13 * jem[ch][b] + 768 * (b > r.x96nsubs[ch] ? s.jscale[ch][b - 1] : 0);
-          A = 129 + (pr < 0 ? (u + 2048) >> 12 : (13 * u + 13107 * (pr - 64) + 32768) >> 16), P = 0;
+          auto at = [&](int x) -> S32 {
+            return 129 + (pr < 0 ? (x + 2048) >> 12 : (13 * x + 13107 * (pr - 64) + 32768) >> 16);
+          };
+          A0 = at(u), A1 = at(u - (s7 ? 2867 : JDS_6) * ds);
+          A = jds_e[1] < jds_e[0] ? A1 : A0, P = 0;
         }
-        return side_code(SF_JSCALE, ch, b, v + 128, lo + 128, hi + 128, 0, A, P, conf, 0, 9) - 128;
+        const S32 c = side_code(SF_JSCALE, ch, b, v + 128, lo + 128, hi + 128, 0, A, P, conf, 0, 9);
+        if (p < 0) {
+          jds_e[0] += (U32)(c > A0 ? c - A0 : A0 - c), jds_e[1] += (U32)(c > A1 ? c - A1 : A1 - c);
+          if (jds_e[0] + jds_e[1] >= JDS_W) jds_e[0] >>= 1, jds_e[1] >>= 1;
+        }
+        return c - 128;
       }
       case F_HFVQ:  // (a pair of subsubframes' vector: its 16 samples, at the subband's scale factor)
         if (bd && 16 * j < nsmp9) {

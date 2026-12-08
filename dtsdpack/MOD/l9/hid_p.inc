@@ -19,7 +19,7 @@ void D9_hid_make( const M_hid_v & D, tcx & X ) {
   a = 0;
 
   b = 0;
-  b = b*9 + D9_hid_b_nr[__min(15,__max(0,(nr)-(1-1)))];
+  b = b*11 + D9_hid_b_nr[__min(15,__max(0,(nr)-(1-1)))];
   b = b*12 + D9_hid_b_nl[__min(15,__max(0,(nl)-(1-1)))];
   b = b*3 + (((pm)>0+(1-1))+((pm)>1+(1-1)));
 
@@ -28,24 +28,24 @@ void D9_hid_make( const M_hid_v & D, tcx & X ) {
   c = c*3 + (((hm)>0+(1-1))+((hm)>1+(1-1)));
 
   d = 0;
-  d = d*4 + D9_hid_d_nl[__min(15,__max(0,(nl)-(1-1)))];
+  d = d*5 + D9_hid_d_nl[__min(15,__max(0,(nl)-(1-1)))];
   d = d*2 + (((hm)>0+(1-1)));
 
   e = 0;
   e = e*2 + (((nr)>0+(1-1)));
-  e = e*14 + D9_hid_e_ab[__min(27,__max(0,(ab)-(1-1)))];
+  e = e*17 + D9_hid_e_ab[__min(27,__max(0,(ab)-(1-1)))];
 
   h = 0;
-  h = h*4 + D9_hid_h_nl[__min(15,__max(0,(nl)-(1-1)))];
-  h = h*12 + D9_hid_h_ab[__min(27,__max(0,(ab)-(1-1)))];
+  h = h*5 + D9_hid_h_nl[__min(15,__max(0,(nl)-(1-1)))];
+  h = h*11 + D9_hid_h_ab[__min(27,__max(0,(ab)-(1-1)))];
 
   i = 0;
   i = i*4 + D9_hid_i_nr[__min(15,__max(0,(nr)-(1-1)))];
-  i = i*7 + D9_hid_i_nl[__min(15,__max(0,(nl)-(1-1)))];
+  i = i*5 + D9_hid_i_nl[__min(15,__max(0,(nl)-(1-1)))];
   i = i*3 + (((hm)>0+(1-1))+((hm)>1+(1-1)));
 
   j = 0;
-  j = j*7 + D9_hid_j_nr[__min(15,__max(0,(nr)-(1-1)))];
+  j = j*6 + D9_hid_j_nr[__min(15,__max(0,(nr)-(1-1)))];
   j = j*11 + D9_hid_j_ql[__min(21,__max(0,(ql)-(1-1)))];
 
   k = 0;
@@ -54,13 +54,13 @@ void D9_hid_make( const M_hid_v & D, tcx & X ) {
   k = k*3 + (((pm)>0+(1-1))+((pm)>1+(1-1)));
 
   l = 0;
-  l = l*5 + D9_hid_l_nr[__min(15,__max(0,(nr)-(1-1)))];
-  l = l*10 + D9_hid_l_nl[__min(15,__max(0,(nl)-(1-1)))];
-  l = l*11 + D9_hid_l_ab[__min(27,__max(0,(ab)-(1-1)))];
+  l = l*6 + D9_hid_l_nr[__min(15,__max(0,(nr)-(1-1)))];
+  l = l*8 + D9_hid_l_nl[__min(15,__max(0,(nl)-(1-1)))];
+  l = l*12 + D9_hid_l_ab[__min(27,__max(0,(ab)-(1-1)))];
 
   s = 0;
-  s = s*3 + (((nr)>13+(1-1))+((nr)>14+(1-1)));
-  s = s*5 + D9_hid_s_nl[__min(15,__max(0,(nl)-(1-1)))];
+  s = s*4 + D9_hid_s_nr[__min(15,__max(0,(nr)-(1-1)))];
+  s = s*3 + (((nl)>4+(1-1))+((nl)>11+(1-1)));
 
   f = 0;
   f = f*2 + (((nr)>13+(1-1)));
@@ -82,7 +82,7 @@ void D9_hid_make( const M_hid_v & D, tcx & X ) {
   g = g*3 + (((pm)>0+(1-1))+((pm)>1+(1-1)));
 
   x = 0;
-  x = x*5 + D9_hid_x_nl[__min(15,__max(0,(nl)-(1-1)))];
+  x = x*4 + D9_hid_x_nl[__min(15,__max(0,(nl)-(1-1)))];
   x = x*3 + (((pm)>0+(1-1))+((pm)>1+(1-1)));
   x = x*16 + D9_hid_x_ab[__min(27,__max(0,(ab)-(1-1)))];
   x = x*8 + D9_hid_x_ql[__min(21,__max(0,(ql)-(1-1)))];

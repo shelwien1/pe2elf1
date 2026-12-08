@@ -14,7 +14,7 @@ Const 0
 
 Index a
  a_fld: fld, 1!00101000
- a_lv: lv, &010000
+ a_lv: lv, &101000
 
 Index b
  b_fld: fld, 1!01000000
@@ -24,17 +24,17 @@ Index b
 Index c
  c_fld: fld, 1!00000000
  c_bd: bd, 1!0000000000000000000100000000001
- c_lv: lv, &000111
+ c_lv: lv, &100111
 
 Index d
- d_fld: fld, 1!00100100
+ d_fld: fld, 1!00110000
  d_ac: ac, 1!11010100
  d_lv: lv, &110100
 
 Index e
  e_fld: fld, 1!00100000
  e_cc: cc, 1!00
- e_bd: bd, 1!1111000100000000000100011001100
+ e_bd: bd, 1!1111000100000000000100010001100
 
 Index h
  h_fld: fld, 1!00010011
@@ -48,8 +48,8 @@ Index h
 
 Index i
  i_fld: fld, 1!00010000
- i_ec: ec, 1!011111001
- i_lv: lv, &100111
+ i_ec: ec, 1!011111010
+ i_lv: lv, &000111
  i_tr: tr, 1!11000
  i_sa: sa, 1!0110001
  i_sb: sb, 1!0000100
@@ -59,11 +59,11 @@ Index i
 Index j
  j_fld: fld, 1!01000000
  j_pq: pq, &000011
- j_st: st, 1!01001101011101000010000000
+ j_st: st, 1!01001101001001010111010000
  j_sa: sa, 1!0000000
  j_sb: sb, 1!0100000
  j_sp: sp, 1!0001010110
- j_sk: sk, 1!101
+ j_sk: sk, 1!111
 
 Index k
  k_fld: fld, 1!00100000
@@ -72,8 +72,8 @@ Index k
 
 Index l
  l_fld: fld, 1!00000000
- l_lv: lv, &110000
- l_ab: ab, 1!110000000000000000000000011
+ l_lv: lv, &100000
+ l_ab: ab, 1!110000000000000000000000010
  l_ac: ac, 1!11110001
  l_sa: sa, 1!1100010
  l_sb: sb, 1!0000000
@@ -100,10 +100,10 @@ Index m
  m_sk: sk, 1!000
 
 Index w
- w_st: st, 1!10001010110010100000000000
+ w_st: st, 1!10001110110010000001000000
  w_sa: sa, 1!0000000
  w_sb: sb, 1!0000000
- w_sp: sp, 1!0100101000
+ w_sp: sp, 1!1100101000
  w_sk: sk, 1!010
 
 Index t
@@ -124,31 +124,31 @@ Index x
  x_bd: bd, 1!0000100000000010000000000001101
  x_ac: ac, 1!10000110
  x_cc: cc, 1!00
- x_ab: ab, 1!110000010000000000000000000
+ x_ab: ab, 1!110000010000000000100000000
  x_tr: tr, 1!000100000000000000000
  x_ec: ec, 1!010100001
- x_st: st, 1!00010101000100100000000000
+ x_st: st, 1!00010001000100100000000000
  x_sa: sa, 1!0000000
  x_sb: sb, 1!0000000
  x_sp: sp, 1!0010000000
  x_sk: sk, 1!000
 
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
-Number rA, 1, 0!10111001
-Number mwA, 1, 0!00100100
-Number rB, 1, 0!10101111
+Number rA, 1, 0!11110111
+Number mwA, 1, 0!00100110
+Number rB, 1, 0!11000111
 Number mwB, 1, 0!00010111
 Number rC, 1, 0!00000000
 Number mwC, 1, 0!10000001
 Number rD, 1, 0!00000000
 Number mwD, 1, 0!01000000
-Number rE, 1, 0!11110101
+Number rE, 1, 0!11111001
 Number mwE, 1, 0!00010000
-Number rH, 1, 0!11111101
+Number rH, 1, 0!11111100
 Number mwH, 1, 0!00000011
-Number rI, 1, 0!11111111
+Number rI, 1, 0!11111110
 Number mwI, 1, 0!00000100
-Number rJ, 1, 0!01101001
+Number rJ, 1, 0!01111011
 Number mwJ, 1, 0!01000001
 Number rK, 1, 0!11111110
 Number mwK, 1, 0!00000100
@@ -164,7 +164,7 @@ Number mb, 1, 0!11101011
 Number wp, 1, 0!00101111
 Number wq, 1, 0!00001010
 Number wo, 1, 0!01000000
-Number wa, 1, 0!00000000
+Number wa, 1, 0!00000001
 Number wf, 1, 0!01001111
 Number lf, 1, 0!00111111
 Number bf, 1, 0!00000000
@@ -174,7 +174,7 @@ Number b2, 1, 0!00000010
 Number b3, 1, 0!00010000
 Number rS1, 1, 0!01000
 Number rS2, 1, 0!00100
-Number qs, 1, 3!0001011
+Number qs, 1, 3!0001111
 Number qf, 1, 3!0111111
 Number bw, 1, 0!10000
 Number rT, 1, 0!00000000
