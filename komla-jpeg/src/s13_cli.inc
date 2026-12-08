@@ -153,9 +153,13 @@ inline void cli_write(const String& path, Slice<u8> data) {
         std::fclose(fp);
         fail(cli_display(path) + ": " + cli_io_error(e));
     }
-    if (std::fclose(fp) != 0) {
-        fail(cli_display(path) + ": " + cli_io_error(errno));
+    // (write errors only: Rust's File ignores errors of close)
+    if (std::fflush(fp) != 0) {
+        int e = errno;
+        std::fclose(fp);
+        fail(cli_display(path) + ": " + cli_io_error(e));
     }
+    std::fclose(fp);
 }
 
 // format!("{:.2}", x)
