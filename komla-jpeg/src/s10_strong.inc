@@ -1542,7 +1542,7 @@ struct SModel {
             if (!(ok && p.size() == 2 * NLS)) {
                 panic("priors do not match the model");
             }
-            for (usize i = 0; i < m.lsw.size() && 2 * i + 1 < p.size(); i++) {
+            for (usize i = 0; i < m.lsw.size(); i++) {  // (p.size() == 2 * NLS: asserted above)
                 m.lsw[i] = (i16)(u16)((u16)p[2 * i] | (u16)((u16)p[2 * i + 1] << 8));
             }
         }
