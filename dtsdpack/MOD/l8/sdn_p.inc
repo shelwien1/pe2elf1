@@ -43,6 +43,7 @@ void D8_sdn_make( const M_sdn_v & D, tcx & X ) {
   h = (h<<1) + ((((lv)>>3)&1)); // 001000
   h = h*4 + D8_sdn_h_tr[__min(5,__max(0,(tr)-(1-1)))];
   h = h*11 + D8_sdn_h_st[__min(12,__max(0,(st)-(1-1)))];
+  h = h*4 + D8_sdn_h_sa[__min(9,__max(0,(sa)-(1-1)))];
 
   i = 0;
   i = i*2 + (((fld)>7+(1-1)));
@@ -50,6 +51,7 @@ void D8_sdn_make( const M_sdn_v & D, tcx & X ) {
   i = (i<<2) + ((((lv)>>1)&3)); // 000110
   i = i*3 + (((tr)>0+(1-1))+((tr)>1+(1-1)));
   i = i*11 + D8_sdn_i_st[__min(12,__max(0,(st)-(1-1)))];
+  i = i*5 + D8_sdn_i_sa[__min(9,__max(0,(sa)-(1-1)))];
 
   j = 0;
   j = j*3 + (((fld)>2+(1-1))+((fld)>4+(1-1)));
@@ -90,6 +92,7 @@ void D8_sdn_make( const M_sdn_v & D, tcx & X ) {
   g = g*9 + D8_sdn_g_fld[__min(8,__max(0,(fld)-(1-1)))];
 
   x = 0;
+  x = x*3 + (((sa)>2+(1-1))+((sa)>6+(1-1)));
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
   X.n = n;  X.g = g;  X.x = x;
 }

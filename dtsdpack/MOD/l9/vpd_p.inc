@@ -17,19 +17,19 @@ void D9_vpd_make( const M_vpd_v & D, tcx & X ) {
   M_vpd_VARS(M_LOCAL)
 
   a = 0;
-  a = a*7 + D9_vpd_a_mg[__min(12,__max(0,(mg)-(1-1)))];
+  a = a*2 + (((kd)>1+(1-1)));
+  a = a*4 + D9_vpd_a_mg[__min(12,__max(0,(mg)-(1-1)))];
   a = a*4 + D9_vpd_a_nc[__min(6,__max(0,(nc)-(1-1)))];
   a = a*10 + D9_vpd_a_ml[__min(15,__max(0,(ml)-(1-1)))];
   a = a*4 + D9_vpd_a_gr[__min(7,__max(0,(gr)-(1-1)))];
 
   b = 0;
   b = b*3 + (((kd)>0+(1-1))+((kd)>1+(1-1)));
-  b = b*2 + (((mg)>3+(1-1)));
-  b = b*3 + (((gn)>0+(1-1))+((gn)>6+(1-1)));
+  b = b*5 + D9_vpd_b_gn[__min(15,__max(0,(gn)-(1-1)))];
 
   c = 0;
-  c = c*11 + D9_vpd_c_bd[__min(31,__max(0,(bd)-(1-1)))];
-  c = c*4 + D9_vpd_c_mg[__min(12,__max(0,(mg)-(1-1)))];
+  c = c*7 + D9_vpd_c_bd[__min(31,__max(0,(bd)-(1-1)))];
+  c = c*6 + D9_vpd_c_mg[__min(12,__max(0,(mg)-(1-1)))];
 
   d = 0;
   d = d*2 + (((lh)>1+(1-1)));
@@ -39,11 +39,11 @@ void D9_vpd_make( const M_vpd_v & D, tcx & X ) {
   e = 0;
   e = e*3 + (((kd)>0+(1-1))+((kd)>2+(1-1)));
   e = e*3 + (((cc)>0+(1-1))+((cc)>1+(1-1)));
-  e = e*15 + D9_vpd_e_bd[__min(31,__max(0,(bd)-(1-1)))];
+  e = e*12 + D9_vpd_e_bd[__min(31,__max(0,(bd)-(1-1)))];
 
   h = 0;
   h = h*4 + D9_vpd_h_kd[__min(3,__max(0,(kd)-(1-1)))];
-  h = h*6 + D9_vpd_h_gn[__min(15,__max(0,(gn)-(1-1)))];
+  h = h*3 + (((gn)>0+(1-1))+((gn)>2+(1-1)));
   h = h*3 + (((lh)>0+(1-1))+((lh)>1+(1-1)));
 
   i = 0;
@@ -53,20 +53,20 @@ void D9_vpd_make( const M_vpd_v & D, tcx & X ) {
   i = i*5 + D9_vpd_i_gn[__min(15,__max(0,(gn)-(1-1)))];
 
   j = 0;
-  j = j*17 + D9_vpd_j_bd[__min(31,__max(0,(bd)-(1-1)))];
+  j = j*21 + D9_vpd_j_bd[__min(31,__max(0,(bd)-(1-1)))];
 
   k = 0;
   k = k*3 + (((kd)>0+(1-1))+((kd)>2+(1-1)));
   k = k*3 + (((cc)>0+(1-1))+((cc)>1+(1-1)));
-  k = k*7 + D9_vpd_k_mg[__min(12,__max(0,(mg)-(1-1)))];
+  k = k*5 + D9_vpd_k_mg[__min(12,__max(0,(mg)-(1-1)))];
 
   l = 0;
   l = l*4 + D9_vpd_l_mq[__min(8,__max(0,(mq)-(1-1)))];
-  l = l*5 + D9_vpd_l_gn[__min(15,__max(0,(gn)-(1-1)))];
+  l = l*7 + D9_vpd_l_gn[__min(15,__max(0,(gn)-(1-1)))];
 
   s = 0;
   s = s*4 + D9_vpd_s_kd[__min(3,__max(0,(kd)-(1-1)))];
-  s = s*3 + (((mg)>4+(1-1))+((mg)>11+(1-1)));
+  s = s*5 + D9_vpd_s_mg[__min(12,__max(0,(mg)-(1-1)))];
 
   f = 0;
   f = f*4 + D9_vpd_f_kd[__min(3,__max(0,(kd)-(1-1)))];
@@ -90,10 +90,10 @@ void D9_vpd_make( const M_vpd_v & D, tcx & X ) {
   g = g*4 + D9_vpd_g_kd[__min(3,__max(0,(kd)-(1-1)))];
 
   x = 0;
-  x = x*3 + (((mg)>4+(1-1))+((mg)>11+(1-1)));
-  x = x*2 + (((gr)>5+(1-1)));
-  x = x*2 + (((gn)>4+(1-1)));
-  x = x*8 + D9_vpd_x_bd[__min(31,__max(0,(bd)-(1-1)))];
+  x = x*3 + (((mg)>2+(1-1))+((mg)>11+(1-1)));
+  x = x*2 + (((gr)>2+(1-1)));
+  x = x*3 + (((gn)>4+(1-1))+((gn)>8+(1-1)));
+  x = x*7 + D9_vpd_x_bd[__min(31,__max(0,(bd)-(1-1)))];
   x = x*3 + (((cc)>0+(1-1))+((cc)>1+(1-1)));
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
   X.n = n;  X.g = g;  X.x = x;

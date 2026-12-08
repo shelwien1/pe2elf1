@@ -10,82 +10,82 @@ Debug 1
 Const 0
 
 Index a
- a_bd: bd, 1!1100010000000000000000001100110
- a_es: es, &01001000
+ a_bd: bd, 1!1101000000000101100000100100110
+ a_es: es, &01101100
 
 Index b
  b_la: la, 1!001101011111100010010000100
- b_lb: lb, 1!100100100000000000000000100
+ b_lb: lb, 1!100101100011000100000010000
 
 Index c
  c_sn: sn, 1!001110000011101010000100101
- c_la: la, 1!001010000100000010000100000
+ c_la: la, 1!001110100010010000000000000
 
 Index d
- d_sn: sn, 1!001000001000000000000000000
+ d_sn: sn, 1!000001111010000000000000100
  d_sd: sd, 1!10
  d_de: de, 1!000000000
  d_sc: sc, 1!10000101000000
- d_sm: sm, 1!0010000010110100
+ d_sm: sm, 1!0010110010010110
  d_bg: bg, 1!1001000
  d_ag: ag, 1!1100
- d_sx: sx, 1!11101
+ d_sx: sx, 1!01000
 
 Index e
  e_bd: bd, 1!0011100000000010001000010000000
- e_sn: sn, 1!001101000001000001000000011
+ e_sn: sn, 1!101001001011110000110000010
 
 Index h
- h_lb: lb, 1!100010110111011011000001100
- h_es: es, &01011110
- h_bd: bd, 1!0000000001100101101011101010101
+ h_lb: lb, 1!001010110010010000000000000
+ h_es: es, &00011110
+ h_bd: bd, 1!0000000001101001101011101010101
 
 Index i
  i_es: es, &00001011
  i_nb: nb, 1!101100110
- i_la: la, 1!000000100111110001000100100
+ i_la: la, 1!001110001011111000010001000
 
 Index j
- j_es: es, &00000000
+ j_es: es, &01000000
  j_de: de, 1!000110000
  j_pm: pm, 1!0
 
 Index k
- k_sn: sn, 1!100000000100000000000010011
- k_nn: nn, 1!000000000000001
+ k_sn: sn, 1!101000100100000000000000101
+ k_nn: nn, 1!000000000000000
  k_sc: sc, 1!11110000001010
  k_eq: eq, 1!0000
- k_sm: sm, 1!1110001011110000
+ k_sm: sm, 1!0110001011101000
  k_bg: bg, 1!0001000
  k_ag: ag, 1!1010
  k_sx: sx, 1!00001
 
 Index l
- l_bd: bd, 1!0000000111111000100000111110000
+ l_bd: bd, 1!0000010011010101100100011011111
  l_cc: cc, 1!11
  l_la: la, 1!100010011100001101000010100
 
 Index s
- s_sn: sn, 1!000110011100000000000000011
+ s_sn: sn, 1!010100011100000000001000001
  s_sd: sd, 1!10
  s_nn: nn, 1!000000000000000
  s_sc: sc, 1!01111110110000
- s_sm: sm, 1!0100100111001001
- s_bg: bg, 1!1010101
+ s_sm: sm, 1!0100010011101001
+ s_bg: bg, 1!0010100
  s_ag: ag, 1!0010
- s_sx: sx, 1!01000
+ s_sx: sx, 1!11000
 
 Index f
- f_es: es, &01110000
+ f_es: es, &01100000
 
 Index m
- m_nn: nn, 1!000010000000011
+ m_nn: nn, 1!000000000010001
 
 Index w
  w_st: st, 1!100000011
 
 Index t
- t_bd: bd, 1!0111000000000000000000000001000
+ t_bd: bd, 1!1111000000000000000000000001000
 
 Index n
 #  Frozen: the mantissa mixer it is for mixes only by a hint, and nothing gives this family one.
@@ -99,7 +99,7 @@ Index x
  x_bd: bd, 1!0000000100000000010000000000101
  x_es: es, &00000000
  x_la: la, 1!111100000000000000001001001
- x_lb: lb, 1!011100000001000100010000000
+ x_lb: lb, 1!111000000001000101110011000
  x_sn: sn, 1!100100000000000011001001000
  x_sd: sd, 1!00
  x_de: de, 1!000000000
@@ -113,30 +113,30 @@ Index x
  x_nn: nn, 1!000000000000000
  x_eq: eq, 1!0000
  x_cc: cc, 1!10
- x_st: st, 1!000000000
+ x_st: st, 1!000000011
 
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
 Number rA, 1, 0!00101101
 Number mwA, 1, 0!11111111
-Number rB, 1, 0!11111011
-Number mwB, 1, 0!11010010
-Number rC, 1, 0!11111111
-Number mwC, 1, 0!10001101
+Number rB, 1, 0!10111010
+Number mwB, 1, 0!10000001
+Number rC, 1, 0!01111101
+Number mwC, 1, 0!10001100
 Number rD, 1, 0!11111100
 Number mwD, 1, 0!00000011
 Number rE, 1, 0!00000000
 Number mwE, 1, 0!10000010
-Number rH, 1, 0!11111100
-Number mwH, 1, 0!11111111
-Number rI, 1, 0!11011101
-Number mwI, 1, 0!11010001
+Number rH, 1, 0!11111010
+Number mwH, 1, 0!10001110
+Number rI, 1, 0!00000011
+Number mwI, 1, 0!11011000
 Number rJ, 1, 0!00000000
 Number mwJ, 1, 0!10011110
-Number rK, 1, 0!11100011
-Number mwK, 1, 0!00011101
-Number rL, 1, 0!10011111
+Number rK, 1, 0!10100011
+Number mwK, 1, 0!00000011
+Number rL, 1, 0!10011101
 Number mwL, 1, 0!11111101
-Number lr, 1, 0!10111
+Number lr, 1, 0!10011
 Number mb, 1, 0!01000100
 #  the mixers' initial weights, in 256ths (format 112): each counter's two probabilities' in the
 #  first three (wp, wq), the outside prediction's there (wo), A's APM refinement's (wa, format
@@ -144,11 +144,11 @@ Number mb, 1, 0!01000100
 #  others' (lf, bf, format 113), mixer 2's and 3's rates, in 16ths of mixer 1's (l2, l3, format 114)
 #  and boosts (b2, b3, format 115)
 Number wp, 1, 0!00011111
-Number wq, 1, 0!00000000
+Number wq, 1, 0!00000001
 Number wo, 1, 0!01000001
 Number wa, 1, 0!00000000
-Number wf, 1, 0!01101010
-Number lf, 1, 0!00010010
+Number wf, 1, 0!01100011
+Number lf, 1, 0!00010001
 Number bf, 1, 0!00010001
 Number l2, 1, 0!00010000
 Number l3, 1, 0!00010000
@@ -158,7 +158,7 @@ Number rS1, 1, 0!01000
 Number rS2, 1, 0!01000
 Number qs, 1, 3!1101101
 Number qf, 1, 3!0011010
-Number bw, 1, 0!01000
+Number bw, 1, 0!01011
 Number rT, 1, 0!00000000
 Number mwT, 1, 0!01000000
 Number mt, 1, 0!100

@@ -21,22 +21,22 @@ void D9_abn_make( const M_abn_v & D, tcx & X ) {
   a = (a<<7) + (((es)&127)); // 01111111
 
   b = 0;
-  b = b*11 + D9_abn_b_la[__min(27,__max(0,(la)-(1-1)))];
-  b = b*14 + D9_abn_b_lb[__min(27,__max(0,(lb)-(1-1)))];
+  b = b*10 + D9_abn_b_la[__min(27,__max(0,(la)-(1-1)))];
+  b = b*15 + D9_abn_b_lb[__min(27,__max(0,(lb)-(1-1)))];
 
   c = 0;
   c = c*19 + D9_abn_c_sn[__min(27,__max(0,(sn)-(1-1)))];
-  c = c*19 + D9_abn_c_la[__min(27,__max(0,(la)-(1-1)))];
+  c = c*20 + D9_abn_c_la[__min(27,__max(0,(la)-(1-1)))];
 
   d = 0;
-  d = d*2 + (((sn)>0+(1-1)));
+  d = d*3 + (((sn)>0+(1-1))+((sn)>22+(1-1)));
   d = d*3 + (((sd)>0+(1-1))+((sd)>1+(1-1)));
   d = d*6 + D9_abn_d_de[__min(9,__max(0,(de)-(1-1)))];
   d = d*4 + D9_abn_d_sc[__min(14,__max(0,(sc)-(1-1)))];
   d = d*7 + D9_abn_d_sm[__min(16,__max(0,(sm)-(1-1)))];
   d = d*3 + (((bg)>0+(1-1))+((bg)>3+(1-1)));
   d = d*3 + (((ag)>0+(1-1))+((ag)>1+(1-1)));
-  d = d*3 + (((sx)>1+(1-1))+((sx)>2+(1-1)));
+  d = d*4 + D9_abn_d_sx[__min(5,__max(0,(sx)-(1-1)))];
 
   e = 0;
   e = e*4 + D9_abn_e_bd[__min(31,__max(0,(bd)-(1-1)))];
@@ -50,13 +50,12 @@ void D9_abn_make( const M_abn_v & D, tcx & X ) {
   i = 0;
   i = (i<<6) + (((es)&63)); // 00111111
   i = i*2 + (((nb)>0+(1-1)));
-  i = i*11 + D9_abn_i_la[__min(27,__max(0,(la)-(1-1)))];
+  i = i*10 + D9_abn_i_la[__min(27,__max(0,(la)-(1-1)))];
 
   j = 0;
   j = j*2 + (((de)>8+(1-1)));
 
   k = 0;
-  k = k*2 + (((sn)>23+(1-1)));
   k = k*10 + D9_abn_k_nn[__min(15,__max(0,(nn)-(1-1)))];
   k = k*7 + D9_abn_k_sc[__min(14,__max(0,(sc)-(1-1)))];
   k = k*6 + D9_abn_k_sm[__min(16,__max(0,(sm)-(1-1)))];
@@ -72,7 +71,7 @@ void D9_abn_make( const M_abn_v & D, tcx & X ) {
   s = 0;
   s = s*10 + D9_abn_s_sn[__min(27,__max(0,(sn)-(1-1)))];
   s = s*2 + (((sd)>0+(1-1)));
-  s = s*7 + D9_abn_s_nn[__min(15,__max(0,(nn)-(1-1)))];
+  s = s*5 + D9_abn_s_nn[__min(15,__max(0,(nn)-(1-1)))];
   s = s*9 + D9_abn_s_sc[__min(14,__max(0,(sc)-(1-1)))];
   s = s*7 + D9_abn_s_sm[__min(16,__max(0,(sm)-(1-1)))];
   s = s*5 + D9_abn_s_bg[__min(7,__max(0,(bg)-(1-1)))];
@@ -107,7 +106,7 @@ void D9_abn_make( const M_abn_v & D, tcx & X ) {
   x = x*2 + (((nb)>2+(1-1)));
   x = x*2 + (((pm)>0+(1-1)));
   x = x*2 + (((cc)>0+(1-1)));
-  x = x*3 + (((st)>7+(1-1))+((st)>8+(1-1)));
+  x = x*2 + (((st)>7+(1-1)));
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
   X.n = n;  X.g = g;  X.x = x;
 }

@@ -834,7 +834,20 @@ struct Model : ModelX96<f_DEC, LV> {
             sv = n2 * 32 < d2 ? 3 : n2 * 8 < d2 ? 4 : n2 * 2 < d2 ? 5 : n2 < d2 ? 6 : n2 < 2 * d2 ? 7 : n2 < 16 * d2 ? 8 : 9;
           }
           B::sst = sv;
+          // (since format 239 how its first scale factor came out against sfl's fit's value, v - mu
+          // (model_smp.inc's sfw_eb), as sdn's sa: 1 none, 2-9 under -2, -1, -1/2, 0, 1/2, 1, 2,
+          // and more; a transient's first under the fit, the part before it quiet: in Fire's first
+          // 20 subbands a transient 78% of the time under -2, 20% over 2. Without their WAVs
+          // `padded.dts` 392 bytes smaller, `dtswavsample14.wav` 342)
+          const S64 sfid = B::tframe * 16 + (&s - r.sub) + 1;
+          if (B::sfw_ei[ch][b] == sfid) {
+            const double e = B::sfw_eb[ch][b];
+            B::ssa = e < -2.0 ? 2 : e < -1.0 ? 3 : e < -0.5 ? 4 : e < 0.0 ? 5 : e < 0.5 ? 6 : e < 1.0 ? 7 : e < 2.0 ? 8 : 9;
+          } else {
+            B::ssa = 1;
+          }
           v = side_code(SF_TMODE, ch, b, v, lo, hi, 0, hist.tmode[ch][b], 0, 8, 1 + imin(s.abits[ch][b], 26), 9, tb + 5 * tp, true);
+          B::ssa = 0;
         }
         break;
       }

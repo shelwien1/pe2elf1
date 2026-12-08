@@ -1,26 +1,26 @@
 
 static const byte D9_abd_a_bd[31+1]={ 0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,3,3,4,5,5,5,6,6,6,7 };
 
-static const byte D9_abd_b_la[27+1]={ 0,0,1,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,5,5,5 };
+static const byte D9_abd_b_la[27+1]={ 0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,3,3,3,4,4,4 };
 static const byte D9_abd_b_lb[27+1]={ 0,1,1,1,2,3,4,4,5,5,5,6,6,6,6,6,6,6,6,6,7,7,8,8,9,9,9,9 };
 
 static const byte D9_abd_c_sn[27+1]={ 0,1,1,2,3,4,4,5,6,7,8,9,10,11,12,13,14,15,15,16,16,17,18,19,20,20,21,21 };
-static const byte D9_abd_c_la[27+1]={ 0,1,2,3,4,5,5,5,6,6,6,7,7,8,9,10,11,12,13,14,15,16,17,17,18,18,18,18 };
+static const byte D9_abd_c_la[27+1]={ 0,1,1,2,3,4,4,5,6,6,7,8,8,9,10,11,12,13,14,15,16,17,18,18,19,19,19,19 };
 
 static const byte D9_abd_d_sn[27+1]={ 0,1,1,2,3,4,5,6,6,7,7,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8 };
-static const byte D9_abd_d_de[9+1]={ 0,1,1,2,2,3,3,3,4,5 };
+static const byte D9_abd_d_de[9+1]={ 0,1,1,2,2,3,3,3,4,4 };
 static const byte D9_abd_d_sm[16+1]={ 0,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,3 };
 static const byte D9_abd_d_bg[7+1]={ 0,0,1,2,3,4,5,6 };
 static const byte D9_abd_d_ag[4+1]={ 0,1,2,3,3 };
 
-static const byte D9_abd_e_bd[31+1]={ 0,1,2,3,4,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,6,7,7,8,8,8,9,9,10,10,11,11 };
-static const byte D9_abd_e_sn[27+1]={ 0,1,2,3,4,5,6,7,8,9,10,10,11,12,12,13,13,13,14,14,15,15,16,17,18,18,18,18 };
+static const byte D9_abd_e_bd[31+1]={ 0,1,2,3,4,5,5,5,5,5,5,5,5,5,5,6,6,6,6,6,6,7,7,8,8,8,9,9,10,11,12,12 };
+static const byte D9_abd_e_sn[27+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,13,14,14,14,15,15,16,16,17,18,19,19,19,19 };
 
 
 static const byte D9_abd_g_bd[31+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 };
 
-static const byte D9_abd_h_lb[27+1]={ 0,0,0,0,1,1,1,2,2,2,3,4,4,5,5,5,6,6,6,6,6,6,6,6,6,6,6,6 };
-static const byte D9_abd_h_bd[31+1]={ 0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,3,3,4,5,6,6,6,7 };
+static const byte D9_abd_h_lb[27+1]={ 0,0,1,1,2,2,2,3,3,3,4,5,5,6,6,6,7,7,7,7,7,7,7,7,7,7,7,7 };
+static const byte D9_abd_h_bd[31+1]={ 0,0,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,4,5,6,6,6,7 };
 
 
 
@@ -30,9 +30,9 @@ static const byte D9_abd_k_sm[16+1]={ 0,1,1,2,2,3,4,4,4,5,5,5,5,5,6,7,7 };
 static const byte D9_abd_k_ag[4+1]={ 0,1,2,3,4 };
 
 static const byte D9_abd_l_bd[31+1]={ 0,0,1,1,1,1,2,2,3,3,4,5,6,6,6,6,6,6,7,7,8,8,8,9,9,10,11,11,12,12,12,12 };
-static const byte D9_abd_l_la[27+1]={ 0,1,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4 };
+static const byte D9_abd_l_la[27+1]={ 0,1,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,5,5,5 };
 
-static const byte D9_abd_m_nn[15+1]={ 0,0,1,1,2,2,3,4,5,5,5,5,6,6,7,7 };
+static const byte D9_abd_m_nn[15+1]={ 0,0,1,1,1,2,3,3,4,4,4,4,5,5,6,6 };
 
 static const byte D9_abd_n_la[27+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27 };
 
@@ -41,42 +41,42 @@ static const byte D9_abd_s_sc[14+1]={ 0,1,2,3,4,5,5,5,6,7,7,7,7,7,7 };
 static const byte D9_abd_s_sm[16+1]={ 0,0,0,0,0,0,0,1,1,2,2,2,2,2,2,2,3 };
 static const byte D9_abd_s_ag[4+1]={ 0,1,2,2,3 };
 
-static const byte D9_abd_t_bd[31+1]={ 0,1,2,3,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,6,6,6,6,6,6 };
+static const byte D9_abd_t_bd[31+1]={ 0,1,1,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4 };
 
-static const byte D9_abd_w_st[9+1]={ 0,0,1,1,1,1,1,2,2,3 };
+static const byte D9_abd_w_st[9+1]={ 0,0,1,1,1,1,1,1,2,3 };
 
-static const byte D9_abd_x_bd[31+1]={ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3 };
-static const byte D9_abd_x_lb[27+1]={ 0,1,2,3,3,3,3,3,4,4,4,4,4,5,5,5,5,5,5,5,5,5,5,5,5,6,7,8 };
-static const byte D9_abd_x_sn[27+1]={ 0,0,0,1,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,5,5 };
+static const byte D9_abd_x_bd[31+1]={ 0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,4,4,5,5,5,5 };
+static const byte D9_abd_x_lb[27+1]={ 0,0,1,2,2,2,2,2,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5 };
+static const byte D9_abd_x_sn[27+1]={ 0,0,0,1,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,4,4,4,4 };
 static const byte D9_abd_x_ag[4+1]={ 0,1,2,2,3 };
 
 
-static const int D9_abd_rA = (238+0) * (1);
+static const int D9_abd_rA = (229+0) * (1);
 static const int D9_abd_mwA = (145+0) * (1);
 static const int D9_abd_rB = (251+0) * (1);
-static const int D9_abd_mwB = (128+0) * (1);
+static const int D9_abd_mwB = (132+0) * (1);
 static const int D9_abd_rC = (249+0) * (1);
 static const int D9_abd_mwC = (43+0) * (1);
-static const int D9_abd_rD = (237+0) * (1);
-static const int D9_abd_mwD = (7+0) * (1);
+static const int D9_abd_rD = (253+0) * (1);
+static const int D9_abd_mwD = (6+0) * (1);
 static const int D9_abd_rE = (0+0) * (1);
 static const int D9_abd_mwE = (128+0) * (1);
 static const int D9_abd_rH = (192+0) * (1);
 static const int D9_abd_mwH = (32+0) * (1);
 static const int D9_abd_rI = (0+0) * (1);
-static const int D9_abd_mwI = (139+0) * (1);
+static const int D9_abd_mwI = (141+0) * (1);
 static const int D9_abd_rJ = (0+0) * (1);
 static const int D9_abd_mwJ = (162+0) * (1);
 static const int D9_abd_rK = (81+0) * (1);
 static const int D9_abd_mwK = (64+0) * (1);
 static const int D9_abd_rL = (175+0) * (1);
-static const int D9_abd_mwL = (28+0) * (1);
+static const int D9_abd_mwL = (29+0) * (1);
 static const int D9_abd_lr = (23+0) * (1);
 static const int D9_abd_mb = (69+0) * (1);
 static const int D9_abd_wp = (31+0) * (1);
 static const int D9_abd_wq = (18+0) * (1);
 static const int D9_abd_wo = (64+0) * (1);
-static const int D9_abd_wa = (6+0) * (1);
+static const int D9_abd_wa = (7+0) * (1);
 static const int D9_abd_wf = (96+0) * (1);
 static const int D9_abd_lf = (21+0) * (1);
 static const int D9_abd_bf = (2+0) * (1);
@@ -115,23 +115,23 @@ static const int D9_abd_hX = (16+0) * (1);
 
 
 static const long long D9_abd_a_Volume = tc_vmul(tc_vmul(1, 8), (1<<4)); // 128
-static const long long D9_abd_b_Volume = tc_vmul(tc_vmul(1, 6), 10); // 60
-static const long long D9_abd_c_Volume = tc_vmul(tc_vmul(1, 22), 19); // 418
-static const long long D9_abd_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 9), 1), 6), 2), 4), 7), 4), 1); // 12096
-static const long long D9_abd_e_Volume = tc_vmul(tc_vmul(1, 12), 19); // 228
+static const long long D9_abd_b_Volume = tc_vmul(tc_vmul(1, 5), 10); // 50
+static const long long D9_abd_c_Volume = tc_vmul(tc_vmul(1, 22), 20); // 440
+static const long long D9_abd_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 9), 1), 5), 2), 4), 7), 4), 1); // 10080
+static const long long D9_abd_e_Volume = tc_vmul(tc_vmul(1, 13), 20); // 260
 static const long long D9_abd_f_Volume = tc_vmul(1, (1<<7)); // 128
 static const long long D9_abd_g_Volume = tc_vmul(1, 32); // 32
-static const long long D9_abd_h_Volume = tc_vmul(tc_vmul(tc_vmul(1, 7), (1<<7)), 8); // 7168
+static const long long D9_abd_h_Volume = tc_vmul(tc_vmul(tc_vmul(1, 8), (1<<7)), 8); // 8192
 static const long long D9_abd_i_Volume = tc_vmul(tc_vmul(tc_vmul(1, (1<<6)), 3), 2); // 384
 static const long long D9_abd_j_Volume = tc_vmul(tc_vmul(tc_vmul(1, (1<<2)), 1), 2); // 8
 static const long long D9_abd_k_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 8), 1), 8), 2), 8), 2), 5), 3); // 30720
-static const long long D9_abd_l_Volume = tc_vmul(tc_vmul(tc_vmul(1, 13), 2), 5); // 130
-static const long long D9_abd_m_Volume = tc_vmul(1, 8); // 8
+static const long long D9_abd_l_Volume = tc_vmul(tc_vmul(tc_vmul(1, 13), 3), 6); // 234
+static const long long D9_abd_m_Volume = tc_vmul(1, 7); // 7
 static const long long D9_abd_n_Volume = tc_vmul(1, 28); // 28
 static const long long D9_abd_s_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 14), 2), 1), 8), 4), 1), 4), 2); // 7168
-static const long long D9_abd_t_Volume = tc_vmul(1, 7); // 7
+static const long long D9_abd_t_Volume = tc_vmul(1, 5); // 5
 static const long long D9_abd_w_Volume = tc_vmul(1, 4); // 4
-static const long long D9_abd_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 4), (1<<1)), 2), 9), 6), 1), 1), 3), 2), 2), 4), 1), 1), 1), 1), 2), 2), 1); // 165888
+static const long long D9_abd_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 6), (1<<1)), 3), 6), 5), 1), 1), 3), 2), 1), 4), 1), 1), 1), 1), 2), 1), 1); // 51840
 
 #define D9_abd_USES(X) X(bd) X(es) X(la) X(lb) X(sn) X(de) X(sc) X(sm) X(bg) X(ag) X(nb) X(pm) X(eq) X(sx) X(cc) X(sd) X(nn) X(st)
 

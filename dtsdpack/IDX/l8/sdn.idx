@@ -40,6 +40,7 @@ Index h
  h_lv: lv, &001000
  h_tr: tr, 1!11010
  h_st: st, 1!001111111111
+ h_sa: sa, 1!011010000
 
 Index i
  i_fld: fld, 1!00000001
@@ -47,6 +48,7 @@ Index i
  i_lv: lv, &000110
  i_tr: tr, 1!11000
  i_st: st, 1!001111111111
+ i_sa: sa, 1!011100010
 
 Index j
  j_fld: fld, 1!00101000
@@ -100,6 +102,7 @@ Index x
  x_tr: tr, 1!00000
  x_st: st, 1!000000000000
  x_ec: ec, 1!000000000
+ x_sa: sa, 1!001000100
 
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
 Number rA, 1, 0!00011101

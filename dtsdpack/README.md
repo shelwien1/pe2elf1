@@ -3399,6 +3399,137 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   medians of 15 runs interleaved with it, three times, every sample of the check list over 300 KB/s
   both ways; the least `dts_es.dtsc` without its WAV, 321, 329 and 336 compressing and 325, 326 and
   327 decompressing (format 237's build 322, 334 and 326, and 321, 328 and 329).
+  Since format 239, a channel the WAV doesn't bind has its HF VQ indexes (format 173's mixture,
+  above) by one count more: how often each entry has been the index in the stream where the
+  subband's scale factor is 0 and where it isn't, by which it is (hv_tq), its weight from 0.35 as
+  the stream's: a silent subband's index is the encoder's one entry there. On the 12 pieces without
+  their WAVs (7789969 bytes by format 238's build) 392 smaller (`padded.dtsc`'s piece 152,
+  `Master_Audio_5.0_96khz.dtsc`'s 147, `Master_Audio_7.1.dtsc`'s 85); the mixture's weights by it
+  too, 401; the subband's last one not flagged first where its scale factor's being 0 has changed
+  since (the index then by the mixture with it in), 386.
+  Its samples' spread (the fit's logistic's scale, format 187's, above) has two terms more where
+  format 188's is: nw_hw times the spread's square times m over pi^2 / 3, less 1, m the mean square
+  of the channel's surprises (each value's distance from the centre it was coded about, over the
+  scale it was coded at) at the sample's place this subsubframe in the subbands under the one below,
+  each weighed NW_WD (0.8) times the one above it's, and nw_hw2 times the same of the mean of those
+  at the places either side; nw_hw and nw_hw2 learned as nw_hz is, at NW_HWR (0.005) and NW_HWR2
+  (0.0025). The z path's scale (format 225's) is times the root of 1 plus nw_zw and nw_zw2 times the
+  same two, the root at least 1/2, each from 0 a step NW_ZWR (0.015) or NW_ZWR2 (0.01) of its
+  gradient as nw_za's, within 0..2. The four are by the channel and the ABITS' class (nw_akc()): the
+  subbands' surprises go together, a loud moment's in every one. The sums are kept by the channel
+  and the place, through the last subband coded there and through the one before it (nw_wput()), and
+  read as the subband's first sample in the subsubframe finds them (nw_wsnap()): those its 8 go by,
+  as they would at each sample. On the 12 pieces (7789577 bytes with the count above) 3404 smaller
+  (Fire's piece 1588, `dts_es.dtsc`'s 738, `dtswavsample16.wav`'s 554, `ES_6.1_16bit.dtsc`'s 222).
+  On the way: the fit's term of the 3 subbands under the one below, undecayed, 1350 smaller alone,
+  the z path's by a table of 9 buckets of m's root alone 659, both 1664; of 2, 5, 7, 11 and 31 under
+  it, 1250, 1842, 1900, 2033 and 1912; of all of them weighed 0.7, 0.8 and 0.9 times the one above
+  it's, 2151, 2234 and 2214; from the subband below (format 188's at the place too), 2078; the fit's
+  rate 0.001 and 0.0025, 2254 and 2294 (0.0015, 2234); the z path's by a weight on m as the fit's
+  (taken), at rates 0.0008, 0.002, 0.005, 0.01, 0.02, 0.03 and 0.05, 2344, 2341, 2388, 2440, 2483,
+  2479 and 2436 (its table, 2294); at 0.02, the weights 0.7 and 0.9 times, 2274 and 2453; the places
+  either side's terms (taken), 2921, at half and twice the rates 2897 and 2868; the four by the
+  channel and the ABITS' class (taken), 3264, by the ABITS (15 the rest), 3058; the place's rates
+  1.5, 2 and 3 times, 3271, 3278 and 3214, the fit's alone twice and 3 times, 3322 and 3349, the z
+  path's alone twice, 3218, the fit's twice and the z path's 0.015, 3395, with the places either
+  side's z path's rate 0.01 (taken) or 0.005, 3404; format 187's to 233's terms' weights by the
+  ABITS' class too, 198 bigger, by the ABITS 676.
+  Its first scale factor's logistic (sfl_q()'s) is wider by the root of 1 plus sfw_w times m over
+  pi^2 / 3, less 1, at least 1/2, m the mean square of the channel's first scale factors' surprises
+  this subframe in its subbands below (|v - mu| over the scale each was coded at), each weighed
+  NW_WD times the one above it's; sfw_w from 0 a step SFW_R (0.003) of the logistic's log-loss
+  gradient, within 0..2: a subframe's scale factors move together, an onset's in every subband. 452
+  smaller (7786173 to 7785721); at the rates 0.01 and 0.001, 432 and 447; weighed 0.6 and 1, 392 and
+  394; with the channel before's whole subframe's a second term, 4 bigger (at 0.01, 41).
+  Its first scale factor's fit (sfl_x()'s things, format 221's) has seven more: how the first scale
+  factors so far this subframe came out against their fits' values, v - mu: the mean of the
+  channel's in its subbands below, the subband below's, the channel before's mean over its subframe
+  and its at the subband, the channel two before's at the subband (sfw_ma, sfw_na, sfw_eb); and the
+  subband's own the last time it had one and the running mean of its, each a 1 - SFW_BD (0.99) of it
+  (sfw_bm, sfw_bn): 0 where there is none. The first five 1981 smaller (the channel's mean over the
+  scales, each subband weighed 0.8 times the one above it's, alone 860; with the subband below's
+  1217, with the channel before's mean 947, both 1246; undecayed, 987 alone, 1243 with both; then
+  not over the scales, 1419; the channel before's at the subband too, 1725 (and the subband two
+  below's, 1671); without the channel before's mean, 1704: its at the subband above too, 1629, the
+  mean of its at the subbands either side, 1609, the channel two before's at the subband, 1933; with
+  the channel before's mean back, 1981); the last two 1238 more (the last alone 780, the running
+  mean alone 408; the running mean's weights 0.9, 0.95, 0.97, 0.995 and 0.998: 1153, 1181, 1205,
+  1236 and 1234; the surprise before the last too, 79 bigger; the subband above's last one, 2; the
+  subband below's running mean, 24). A transient's second scale factor (sf2_x()'s things) by how the
+  first came out, v - mu, and whether there is that, and the subband below's first's: 1097 smaller
+  (1019 without the subband below's; the channel before's second's too, 3 bigger; the transient's
+  place, the subband below's second's, the first's times the place or the channel before's first's,
+  10 smaller to 6 bigger; not taken, the second's logistic wider by the first's surprise, at three
+  rates 42 to 54 smaller). And its TMODE (sdn's) by how the first came out too, as sa: 1 none, 2-9
+  under -2, -1, -1/2, 0, 1/2, 1, 2 and more, in sdn's indexes h, i and x: in Fire's first 20
+  subbands a transient's first scale factor is under its fit's value by 2 or more 78% of the time,
+  over it by 2 or more 20%, the part before the transient quiet. 790 smaller, with ftune's patterns
+  for sa 291 more. Not taken: sfl's constants (SFL_LAM 0.999 and 0.9975, SFL_RIDGE 0.003 and 0.0003,
+  SFL_SB 0.42 and 0.49) 18 smaller to 226 bigger; the ABITS' zero flag (format 165's, above) by the
+  subband below's this subframe, the channel before's at the subband or the subband above's last, 12
+  to 58 bigger.
+  The families without the WAV (smn, abn, scn, sdn and vpn: sdn on the dumps of a build with sa, the
+  others on the dumps of one with the count above) and seven with it (abd, vqr, sdd, scd, vpd, abt
+  and sid, on the dumps of the corpus's 35 two-file WAV runs and the 12 pieces) are retuned by
+  ftune, but for smn's indexes e, s, f, j and m and the width of its first APM (qs), left as format
+  238's: on the 12 pieces 857 smaller. With those too, 2003, but the tuner's e had 24.9 million
+  contexts where format 238's has 4320, hashed into a map of 2^22 rows whose pages a context's first
+  row touches, and its APM 123 interpolation points by s where format 238's has 4: `dts_es.dtsc`
+  without its WAV took 88 MB where format 238's build takes 49, at 287 KB/s where it runs at 327
+  (the DTS:X sample without its WAV, 280 where it runs at 346). e alone back, 116 bytes bigger and
+  64 MB; qs alone, 24 and 84 MB; both, 139 bigger and 58 MB (1.62% more instructions than format
+  238's build, 7.2% more first level data cache misses and 5.5% more of a 2 MB last level's, as
+  cachegrind simulates them; smn's tables wholly format 238's, 1.30%, 5.0% and 1.4%, 1815 bytes
+  bigger), but still 4.7% slower than format 238's build decompressing the DTS:X sample without its
+  WAV and 4.0% compressing it (the medians of the ratios of 60 runs paired with it), a round of the
+  check list's medians 296 KB/s. smn's other indexes back too, each on top of e: s 424 bytes bigger
+  (4.2 MB less), f 353 (1.1 MB), j 204, i 97, b 37, l 22, c 17, m 17 and k 10. s, f, j and m on top
+  of e and qs (taken), 1007 bytes bigger and 51 MB, as fast as smn's tables wholly format 238's:
+  1.6% slower than format 238's build decompressing `dts_es.dtsc` without its WAV and 1.9%
+  compressing it, 1.6% and 2.1% the DTS:X sample (30 and 60 runs paired; smn's tables wholly format
+  238's, 1.1%, 2.8%, 0.7% and 2.0%); j and m alone on top of e and qs, 219 bytes bigger, 1.5% to
+  3.3% slower than with s and f too; s and f alone, 779 bigger, 3.3% slower decompressing
+  `dts_es.dtsc` than smn's tables wholly format 238's. In all, 7789969 bytes to 7779461 (10508
+  smaller, 0.135%: Fire's piece 0.474%, `dts_es.dtsc`'s 0.367%, `dtswavsample16.wav`'s 0.144%,
+  `dtswavsample14.wav`'s 0.140%, `padded.dtsc`'s 0.103%, `ES_6.1_16bit.dtsc`'s 0.079%, the others'
+  0.012% to 0.070%).
+  The corpus's 31 runs without their WAVs 56134848 bytes to 56053864 (0.144%: `dtswavsample16.wav`
+  41880, Fire 11762, `dtswavsample14.wav` 9557, `padded.dtsc` 7935, `ES_6.1_16bit.dtsc` 3833,
+  `dts_es.dtsc` 1178, `open_bitrate.dtsc` 971, `96-24.dtsc` 970, `Master_Audio_7.1.dtsc` 916,
+  `master_audio_7.1_24bit.dtsc` 890, `Master_Audio_5.0_96khz.dtsc` 741, `3-1.dtsc` 366, the DTS:X
+  sample 2; FATE's 18 short samples 7 smaller to 8 bigger, 10 of them bigger; with smn's s, f, j and
+  m the tuner's, 56038538, `dtswavsample16.wav` 5842 smaller again, `padded.dtsc` 4477,
+  `dtswavsample14.wav` 1455, Fire 1340, `ES_6.1_16bit.dtsc` 1310: the long streams fill the bigger
+  contexts), its 36 WAV runs 298752 to 297756 (0.333%: `padded.dtsc` and `padded.dts` with their WAV
+  290 and 289, `dtswavsample16.wav` with its 68, `ES_6.1_16bit.dtsc` and `open_bitrate.dtsc` with
+  their 16-bit WAVs 63 each, `dts_es.dtsc` with its 49, `dtswavsample14.wav` with its 27; 26 more 1
+  to 19 smaller, the DTS:X sample with its full WAV the same, FATE's X96 samples with theirs 1 and 2
+  bigger). Callgrind: compressing `dts_es.dtsc` without its WAV 13400.5 million instructions to
+  13604.9 (1.53% more), decompressing it 13221.9 to 13425.5 (1.54% more); the DTS:X sample without
+  its WAV 78.99 to 80.22 compressing and 77.36 to 78.56 decompressing, FATE's XCH sample without its
+  126.45 to 128.68 and 120.76 to 122.96, its X96 sample 213.75 to 216.62 and 201.58 to 204.41; with
+  their WAVs 0.04% less to 0.03% more; the minor page faults without their WAVs 39 to 89 more (the
+  DTS:X sample's 2391 to 2430 compressing and 2348 to 2387 decompressing, FATE's XCH sample's 2924
+  to 3007 and 2866 to 2953, its X96 sample's 2856 to 2945 and 2759 to 2847), with them 53 to 108
+  fewer (FATE's X96 sample's 3598 to 3490 compressing and 3369 to 3261 decompressing). By 60 runs
+  paired with format 238's build, compressing `dts_es.dtsc` without its WAV takes 2.9% more time
+  (its 90% interval 1.8% to 4.3% more), decompressing it the same (1.0% less to 2.1% more), the
+  DTS:X sample without its WAV the same compressing (3.0% less to 7.1% more) and decompressing (2.3%
+  less to 2.5% more); with their WAVs, compressing `dts_es.dtsc` the same (0.7% less to 2.3% more)
+  and decompressing it the same (0.5% less to 0.8% more), the DTS:X sample the same compressing
+  (2.3% less to 0.2% more), FATE's X96 sample 1.5% less compressing (2.5% to 0.3% less) and the same
+  decompressing (5.5% less to 0.3% more), its XCH sample 1.8% less compressing (3.7% to 0.3% less).
+  By the medians of 15 runs interleaved with it, three times, every sample of the check list over
+  300 KB/s both ways but, in the first round, the DTS:X sample without its WAV (283 compressing and
+  284 decompressing; format 238's build 289 and 279 there, and its DTS:X sample with its WAV 279
+  compressing) and `dts_es.dtsc` without its WAV compressing (298; format 238's build 315); four
+  rounds more of those two put `dts_es.dtsc` at 305, 306, 307 and 302 compressing and 305, 306, 310
+  and 308 decompressing (format 238's build 310, 305, 313 and 312, and 309, 308, 310 and 306) and
+  the DTS:X sample at 330, 315, 298 and 317 and 334, 314, 308 and 327 (328, 316, 307 and 321, and
+  335, 309, 308 and 327): a host slower than format 238's note's, where format 238's build ran
+  `dts_es.dtsc` without its WAV at 321 to 336. The least `dts_es.dtsc` without its WAV in the three
+  rounds, 298, 318 and 311 compressing and 305, 322 and 309 decompressing (format 238's build 315,
+  318 and 328, and 309, 324 and 315).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -4993,7 +5124,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (238), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (239), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

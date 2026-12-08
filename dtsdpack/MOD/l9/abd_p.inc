@@ -21,34 +21,34 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   a = (a<<4) + (((((es)>>5)&3)<<2) + (((es)>>2)&3)); // 01101100
 
   b = 0;
-  b = b*6 + D9_abd_b_la[__min(27,__max(0,(la)-(1-1)))];
+  b = b*5 + D9_abd_b_la[__min(27,__max(0,(la)-(1-1)))];
   b = b*10 + D9_abd_b_lb[__min(27,__max(0,(lb)-(1-1)))];
 
   c = 0;
   c = c*22 + D9_abd_c_sn[__min(27,__max(0,(sn)-(1-1)))];
-  c = c*19 + D9_abd_c_la[__min(27,__max(0,(la)-(1-1)))];
+  c = c*20 + D9_abd_c_la[__min(27,__max(0,(la)-(1-1)))];
 
   d = 0;
   d = d*9 + D9_abd_d_sn[__min(27,__max(0,(sn)-(1-1)))];
-  d = d*6 + D9_abd_d_de[__min(9,__max(0,(de)-(1-1)))];
+  d = d*5 + D9_abd_d_de[__min(9,__max(0,(de)-(1-1)))];
   d = d*2 + (((sc)>2+(1-1)));
   d = d*4 + D9_abd_d_sm[__min(16,__max(0,(sm)-(1-1)))];
   d = d*7 + D9_abd_d_bg[__min(7,__max(0,(bg)-(1-1)))];
   d = d*4 + D9_abd_d_ag[__min(4,__max(0,(ag)-(1-1)))];
 
   e = 0;
-  e = e*12 + D9_abd_e_bd[__min(31,__max(0,(bd)-(1-1)))];
-  e = e*19 + D9_abd_e_sn[__min(27,__max(0,(sn)-(1-1)))];
+  e = e*13 + D9_abd_e_bd[__min(31,__max(0,(bd)-(1-1)))];
+  e = e*20 + D9_abd_e_sn[__min(27,__max(0,(sn)-(1-1)))];
 
   h = 0;
-  h = h*7 + D9_abd_h_lb[__min(27,__max(0,(lb)-(1-1)))];
+  h = h*8 + D9_abd_h_lb[__min(27,__max(0,(lb)-(1-1)))];
   h = (h<<7) + (((es)&127)); // 01111111
   h = h*8 + D9_abd_h_bd[__min(31,__max(0,(bd)-(1-1)))];
 
   i = 0;
   i = (i<<6) + ((((es)>>1)&63)); // 01111110
   i = i*3 + (((nb)>5+(1-1))+((nb)>6+(1-1)));
-  i = i*2 + (((la)>22+(1-1)));
+  i = i*2 + (((la)>15+(1-1)));
 
   j = 0;
   j = (j<<2) + ((((es)>>5)&3)); // 01100000
@@ -65,8 +65,8 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
 
   l = 0;
   l = l*13 + D9_abd_l_bd[__min(31,__max(0,(bd)-(1-1)))];
-  l = l*2 + (((cc)>0+(1-1)));
-  l = l*5 + D9_abd_l_la[__min(27,__max(0,(la)-(1-1)))];
+  l = l*3 + (((cc)>0+(1-1))+((cc)>1+(1-1)));
+  l = l*6 + D9_abd_l_la[__min(27,__max(0,(la)-(1-1)))];
 
   s = 0;
   s = s*14 + D9_abd_s_sn[__min(27,__max(0,(sn)-(1-1)))];
@@ -80,13 +80,13 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   f = (f<<7) + (((es)&127)); // 01111111
 
   m = 0;
-  m = m*8 + D9_abd_m_nn[__min(15,__max(0,(nn)-(1-1)))];
+  m = m*7 + D9_abd_m_nn[__min(15,__max(0,(nn)-(1-1)))];
 
   w = 0;
   w = w*4 + D9_abd_w_st[__min(9,__max(0,(st)-(1-1)))];
 
   t = 0;
-  t = t*7 + D9_abd_t_bd[__min(31,__max(0,(bd)-(1-1)))];
+  t = t*5 + D9_abd_t_bd[__min(31,__max(0,(bd)-(1-1)))];
 
   n = 0;
   n = n*28 + D9_abd_n_la[__min(27,__max(0,(la)-(1-1)))];
@@ -95,17 +95,15 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   g = g*32 + D9_abd_g_bd[__min(31,__max(0,(bd)-(1-1)))];
 
   x = 0;
-  x = x*4 + D9_abd_x_bd[__min(31,__max(0,(bd)-(1-1)))];
+  x = x*6 + D9_abd_x_bd[__min(31,__max(0,(bd)-(1-1)))];
   x = (x<<1) + ((((es)>>7)&1)); // 10000000
-  x = x*2 + (((la)>0+(1-1)));
-  x = x*9 + D9_abd_x_lb[__min(27,__max(0,(lb)-(1-1)))];
-  x = x*6 + D9_abd_x_sn[__min(27,__max(0,(sn)-(1-1)))];
+  x = x*3 + (((la)>0+(1-1))+((la)>1+(1-1)));
+  x = x*6 + D9_abd_x_lb[__min(27,__max(0,(lb)-(1-1)))];
+  x = x*5 + D9_abd_x_sn[__min(27,__max(0,(sn)-(1-1)))];
   x = x*3 + (((sc)>4+(1-1))+((sc)>13+(1-1)));
   x = x*2 + (((sm)>0+(1-1)));
-  x = x*2 + (((bg)>0+(1-1)));
   x = x*4 + D9_abd_x_ag[__min(4,__max(0,(ag)-(1-1)))];
   x = x*2 + (((eq)>3+(1-1)));
-  x = x*2 + (((cc)>1+(1-1)));
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
   X.n = n;  X.g = g;  X.x = x;
 }

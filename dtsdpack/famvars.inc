@@ -147,7 +147,9 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      the transient rule has a transient in the values the decode's may have been, their
 //      quantization's errors uniform (model_smp.inc's noise_rule(): 1-10, under 0.001, 0.01, 0.05,
 //      0.15, 0.35, 0.65, 0.85, 0.95, 0.99, more), sk where the likeliest TMODE lies (1 the rule's,
-//      2 none, 3 another); 0 each for the other fields
+//      2 none, 3 another); since format 239 an unbound channel's TMODE's sa (sdn's) how its first
+//      scale factor came out against sfl's fit's value, v - mu (1 none, 2-9: under -2, -1, -1/2, 0,
+//      1/2, 1, 2, more); 0 each for the other fields
 // abt: bd, cc, la the last ABITS (1 + it, 0 none), lb the subband below's in the subframe (1 + it,
 //      0 none), es the audio's energy in the subband as a scale factor index (the RMS rule's; 1 +
 //      it, 0 none), de its change from the last (0-8, 9 none), ls the last scale factor less the

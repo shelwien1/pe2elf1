@@ -18,13 +18,13 @@ Index b
  b_kd: kd, 1!000
  b_pk: pk, 1!0
  b_pn: pn, 1!0001001
- b_dp: dp, 1!1111110
+ b_dp: dp, 1!1110111
  b_pl: pl, 1!001100001100010
 
 Index c
  c_kd: kd, 1!000
  c_pk: pk, 1!0
- c_ab: ab, 1!010000000010001001000000100
+ c_ab: ab, 1!010000000010001001000000000
 
 Index d
  d_kd: kd, 1!110
@@ -40,7 +40,7 @@ Index h
  h_kd: kd, 1!101
  h_pk: pk, 1!0
  h_pn: pn, 1!0000101
- h_ab: ab, 1!100100110001101111001000000
+ h_ab: ab, 1!100100010001101111001000000
 
 Index i
  i_kd: kd, 1!110
@@ -103,7 +103,7 @@ Index x
 #  (since format 234) the final mixer's, by the node too: a line for each variable the indices above use
  x_kd: kd, 1!000
  x_pk: pk, 1!0
- x_dp: dp, 1!1101111
+ x_dp: dp, 1!1101011
  x_pn: pn, 1!0000000
  x_pl: pl, 1!000000000000000
  x_ab: ab, 1!000000100000000000000001000
@@ -120,20 +120,20 @@ Number mwA, 1, 0!11110110
 Number rB, 1, 0!00000000
 Number mwB, 1, 0!11111101
 Number rC, 1, 0!00000000
-Number mwC, 1, 0!11111001
+Number mwC, 1, 0!11111111
 Number rD, 1, 0!11100001
 Number mwD, 1, 0!11110111
 Number rE, 1, 0!01000000
 Number mwE, 1, 0!01111111
-Number rH, 1, 0!10111000
+Number rH, 1, 0!11111111
 Number mwH, 1, 0!11111110
-Number rI, 1, 0!01111111
+Number rI, 1, 0!01111101
 Number mwI, 1, 0!01111111
 Number rJ, 1, 0!11110110
-Number mwJ, 1, 0!01111110
+Number mwJ, 1, 0!01111111
 Number rK, 1, 0!11111110
 Number mwK, 1, 0!11100101
-Number rL, 1, 0!11111111
+Number rL, 1, 0!11111110
 Number mwL, 1, 0!10111011
 Number lr, 1, 0!01011
 Number mb, 1, 0!00100000

@@ -12,22 +12,22 @@ Const 0
 
 Index a
  a_fld: fld, 1!00100000
- a_lv: lv, &000111
+ a_lv: lv, &110111
 
 Index b
  b_fld: fld, 1!00001000
- b_lv: lv, &000100
+ b_lv: lv, &000000
  b_pq: pq, &000000
 
 Index c
  c_fld: fld, 1!00010000
- c_bd: bd, 1!1111111111111111111111111011011
+ c_bd: bd, 1!1111111111111111111111111010000
  c_lv: lv, &000101
 
 Index d
  d_fld: fld, 1!00010100
  d_ac: ac, 1!01000010
- d_lv: lv, &000011
+ d_lv: lv, &000111
 
 Index e
  e_fld: fld, 1!00100100
@@ -36,21 +36,23 @@ Index e
 
 Index h
  h_fld: fld, 1!00000000
- h_ab: ab, 1!111000010010010001010000101
- h_lv: lv, &110111
- h_tr: tr, 1!111101000100001000010
- h_st: st, 1!100010110000
+ h_ab: ab, 1!111000110010010001010000101
+ h_lv: lv, &000011
+ h_tr: tr, 1!111101000100001000001
+ h_st: st, 1!100000010000
+ h_sa: sa, 1!011010000
 
 Index i
  i_fld: fld, 1!00000100
  i_ec: ec, 1!101110010
- i_lv: lv, &010111
+ i_lv: lv, &010011
  i_tr: tr, 1!00000
- i_st: st, 1!000100110001
+ i_st: st, 1!000001100000
+ i_sa: sa, 1!011100010
 
 Index j
  j_fld: fld, 1!00000000
- j_pq: pq, &100011
+ j_pq: pq, &000011
  j_st: st, 1!100101110000
 
 Index k
@@ -60,8 +62,8 @@ Index k
 
 Index l
  l_fld: fld, 1!00000100
- l_lv: lv, &100111
- l_ab: ab, 1!110010100101001111110111111
+ l_lv: lv, &000111
+ l_ab: ab, 1!110010100001000111111101111
  l_ac: ac, 1!01011100
 
 Index s
@@ -76,7 +78,7 @@ Index m
  m_fld: fld, 1!00000100
 
 Index w
- w_st: st, 1!011111111011
+ w_st: st, 1!011011111011
 
 Index t
  t_fld: fld, 1!00000000
@@ -90,54 +92,55 @@ Index g
 
 Index x
 #  (since format 234) the final mixer's, by the node too: a line for each variable the indices above use
- x_fld: fld, 1!00010010
- x_lv: lv, &100111
+ x_fld: fld, 1!00000000
+ x_lv: lv, &101011
  x_pq: pq, &001100
  x_bd: bd, 1!0010000000100010000000000001001
- x_ac: ac, 1!00000001
+ x_ac: ac, 1!00000000
  x_cc: cc, 1!00
  x_ab: ab, 1!100000001000100000000001111
  x_tr: tr, 1!000000000000000000000
- x_st: st, 1!000101010010
- x_ec: ec, 1!010000100
+ x_st: st, 1!000100010010
+ x_ec: ec, 1!010000101
+ x_sa: sa, 1!001000100
 
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
 Number rA, 1, 0!11110010
 Number mwA, 1, 0!11011110
 Number rB, 1, 0!00000000
-Number mwB, 1, 0!10000100
+Number mwB, 1, 0!10001100
 Number rC, 1, 0!00000000
 Number mwC, 1, 0!00110111
 Number rD, 1, 0!00000000
-Number mwD, 1, 0!00101110
-Number rE, 1, 0!11110101
+Number mwD, 1, 0!00111111
+Number rE, 1, 0!11110111
 Number mwE, 1, 0!00000101
 Number rH, 1, 0!11111111
-Number mwH, 1, 0!00000010
-Number rI, 1, 0!00000000
+Number mwH, 1, 0!00000011
+Number rI, 1, 0!11111111
 Number mwI, 1, 0!00100101
 Number rJ, 1, 0!11011001
-Number mwJ, 1, 0!00101001
-Number rK, 1, 0!10000101
-Number mwK, 1, 0!00010110
-Number rL, 1, 0!11111001
-Number mwL, 1, 0!00001110
+Number mwJ, 1, 0!00101101
+Number rK, 1, 0!10010101
+Number mwK, 1, 0!00011011
+Number rL, 1, 0!11111110
+Number mwL, 1, 0!00010110
 Number lr, 1, 0!01011
-Number mb, 1, 0!01001000
+Number mb, 1, 0!01000000
 #  the mixers' initial weights, in 256ths (format 112): each counter's two probabilities' in the
 #  first three (wp, wq), the outside prediction's there (wo), A's APM refinement's (wa, format
 #  113), each mixer's in the final one (wf); and the final mixer's rate and boost, in 16ths of the
 #  others' (lf, bf, format 113), mixer 2's and 3's rates, in 16ths of mixer 1's (l2, l3, format 114)
 #  and boosts (b2, b3, format 115)
 Number wp, 1, 0!00100010
-Number wq, 1, 0!00000010
+Number wq, 1, 0!00000111
 Number wo, 1, 0!01111111
 Number wa, 1, 0!00000000
 Number wf, 1, 0!01001111
 Number lf, 1, 0!00011100
-Number bf, 1, 0!00000101
+Number bf, 1, 0!00000100
 Number l2, 1, 0!00001000
-Number l3, 1, 0!00001000
+Number l3, 1, 0!00001111
 Number b2, 1, 0!01000000
 Number b3, 1, 0!10000000
 Number rS1, 1, 0!01000
