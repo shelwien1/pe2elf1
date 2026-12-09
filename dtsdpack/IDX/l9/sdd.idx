@@ -14,11 +14,11 @@ Const 0
 
 Index a
  a_fld: fld, 1!00101000
- a_lv: lv, &101000
+ a_lv: lv, &001000
 
 Index b
  b_fld: fld, 1!01000000
- b_lv: lv, &110011
+ b_lv: lv, &110111
  b_pq: pq, &000111
 
 Index c
@@ -29,7 +29,7 @@ Index c
 Index d
  d_fld: fld, 1!00110000
  d_ac: ac, 1!11010100
- d_lv: lv, &110100
+ d_lv: lv, &000100
 
 Index e
  e_fld: fld, 1!00100000
@@ -40,7 +40,7 @@ Index h
  h_fld: fld, 1!00010011
  h_ab: ab, 1!111111000001000001011110000
  h_lv: lv, &000000
- h_tr: tr, 1!110100011010110001101
+ h_tr: tr, 1!110100100010110001101
  h_sa: sa, 1!0001000
  h_sb: sb, 1!0000000
  h_sp: sp, 1!0100000010
@@ -49,7 +49,7 @@ Index h
 Index i
  i_fld: fld, 1!00010000
  i_ec: ec, 1!011111010
- i_lv: lv, &000111
+ i_lv: lv, &100111
  i_tr: tr, 1!11000
  i_sa: sa, 1!0110001
  i_sb: sb, 1!0000100
@@ -59,7 +59,7 @@ Index i
 Index j
  j_fld: fld, 1!01000000
  j_pq: pq, &000011
- j_st: st, 1!01001101001001010111010000
+ j_st: st, 1!01001101001001011011010000
  j_sa: sa, 1!0000000
  j_sb: sb, 1!0100000
  j_sp: sp, 1!0001010110
@@ -73,11 +73,11 @@ Index k
 Index l
  l_fld: fld, 1!00000000
  l_lv: lv, &100000
- l_ab: ab, 1!110000000000000000000000010
- l_ac: ac, 1!11110001
+ l_ab: ab, 1!110000000000000000000000000
+ l_ac: ac, 1!11010001
  l_sa: sa, 1!1100010
  l_sb: sb, 1!0000000
- l_sp: sp, 1!0010001010
+ l_sp: sp, 1!0110001010
  l_sk: sk, 1!011
 
 Index s
@@ -134,28 +134,28 @@ Index x
  x_sk: sk, 1!000
 
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
-Number rA, 1, 0!11110111
+Number rA, 1, 0!11111111
 Number mwA, 1, 0!00100110
-Number rB, 1, 0!11000111
+Number rB, 1, 0!11010010
 Number mwB, 1, 0!00010111
 Number rC, 1, 0!00000000
 Number mwC, 1, 0!10000001
 Number rD, 1, 0!00000000
 Number mwD, 1, 0!01000000
-Number rE, 1, 0!11111001
+Number rE, 1, 0!11111111
 Number mwE, 1, 0!00010000
-Number rH, 1, 0!11111100
+Number rH, 1, 0!11111110
 Number mwH, 1, 0!00000011
-Number rI, 1, 0!11111110
+Number rI, 1, 0!11110111
 Number mwI, 1, 0!00000100
-Number rJ, 1, 0!01111011
-Number mwJ, 1, 0!01000001
+Number rJ, 1, 0!01111110
+Number mwJ, 1, 0!01000000
 Number rK, 1, 0!11111110
 Number mwK, 1, 0!00000100
 Number rL, 1, 0!10010110
 Number mwL, 1, 0!00110100
 Number lr, 1, 0!01111
-Number mb, 1, 0!11101011
+Number mb, 1, 0!11111010
 #  the mixers' initial weights, in 256ths (format 112): each counter's two probabilities' in the
 #  first three (wp, wq), the outside prediction's there (wo), A's APM refinement's (wa, format
 #  113), each mixer's in the final one (wf); and the final mixer's rate and boost, in 16ths of the
@@ -164,14 +164,14 @@ Number mb, 1, 0!11101011
 Number wp, 1, 0!00101111
 Number wq, 1, 0!00001010
 Number wo, 1, 0!01000000
-Number wa, 1, 0!00000001
+Number wa, 1, 0!00000000
 Number wf, 1, 0!01001111
 Number lf, 1, 0!00111111
 Number bf, 1, 0!00000000
 Number l2, 1, 0!00011111
 Number l3, 1, 0!00000000
 Number b2, 1, 0!00000010
-Number b3, 1, 0!00010000
+Number b3, 1, 0!00010001
 Number rS1, 1, 0!01000
 Number rS2, 1, 0!00100
 Number qs, 1, 3!0001111

@@ -37,12 +37,12 @@ void D9_smd_make( const M_smd_v & D, tcx & X ) {
   e = 0;
   e = e*2 + (((pk)>0+(1-1)));
   e = e*5 + D9_smd_e_ab[__min(27,__max(0,(ab)-(1-1)))];
-  e = e*8 + D9_smd_e_m1[__min(22,__max(0,(m1)-(1-1)))];
+  e = e*7 + D9_smd_e_m1[__min(22,__max(0,(m1)-(1-1)))];
   e = e*11 + D9_smd_e_m2[__min(22,__max(0,(m2)-(1-1)))];
 
   h = 0;
   h = h*13 + D9_smd_h_ab[__min(27,__max(0,(ab)-(1-1)))];
-  h = h*4 + D9_smd_h_nr[__min(15,__max(0,(nr)-(1-1)))];
+  h = h*2 + (((nr)>3+(1-1)));
 
   i = 0;
   i = i*12 + D9_smd_i_ab[__min(27,__max(0,(ab)-(1-1)))];
@@ -51,29 +51,30 @@ void D9_smd_make( const M_smd_v & D, tcx & X ) {
 
   j = 0;
   j = j*2 + (((pk)>0+(1-1)));
-  j = j*13 + D9_smd_j_ab[__min(27,__max(0,(ab)-(1-1)))];
+  j = j*11 + D9_smd_j_ab[__min(27,__max(0,(ab)-(1-1)))];
   j = j*20 + D9_smd_j_bd[__min(31,__max(0,(bd)-(1-1)))];
 
   k = 0;
-  k = k*5 + D9_smd_k_nr[__min(15,__max(0,(nr)-(1-1)))];
+  k = k*2 + (((pk)>0+(1-1)));
+  k = k*2 + (((nr)>14+(1-1)));
   k = k*2 + (((pm)>0+(1-1)));
 
   l = 0;
   l = l*2 + (((pk)>0+(1-1)));
-  l = l*8 + D9_smd_l_nl[__min(15,__max(0,(nl)-(1-1)))];
-  l = l*15 + D9_smd_l_ab[__min(27,__max(0,(ab)-(1-1)))];
+  l = l*7 + D9_smd_l_nl[__min(15,__max(0,(nl)-(1-1)))];
+  l = l*13 + D9_smd_l_ab[__min(27,__max(0,(ab)-(1-1)))];
 
   s = 0;
   s = s*7 + D9_smd_s_nr[__min(15,__max(0,(nr)-(1-1)))];
   s = s*8 + D9_smd_s_nl[__min(15,__max(0,(nl)-(1-1)))];
 
   f = 0;
-  f = f*8 + D9_smd_f_nl[__min(15,__max(0,(nl)-(1-1)))];
+  f = f*9 + D9_smd_f_nl[__min(15,__max(0,(nl)-(1-1)))];
   f = f*4 + D9_smd_f_nr[__min(15,__max(0,(nr)-(1-1)))];
 
   m = 0;
   m = m*2 + (((pk)>0+(1-1)));
-  m = m*3 + (((nr)>1+(1-1))+((nr)>4+(1-1)));
+  m = m*2 + (((nr)>1+(1-1)));
 
   w = 0;
 
@@ -88,9 +89,9 @@ void D9_smd_make( const M_smd_v & D, tcx & X ) {
   x = 0;
   x = x*2 + (((pk)>0+(1-1)));
   x = x*2 + (((nr)>2+(1-1)));
-  x = x*3 + (((nl)>1+(1-1))+((nl)>2+(1-1)));
-  x = x*13 + D9_smd_x_ab[__min(27,__max(0,(ab)-(1-1)))];
-  x = x*11 + D9_smd_x_ql[__min(21,__max(0,(ql)-(1-1)))];
+  x = x*4 + D9_smd_x_nl[__min(15,__max(0,(nl)-(1-1)))];
+  x = x*15 + D9_smd_x_ab[__min(27,__max(0,(ab)-(1-1)))];
+  x = x*12 + D9_smd_x_ql[__min(21,__max(0,(ql)-(1-1)))];
   x = x*2 + (((m1)>0+(1-1)));
   x = x*2 + (((pm)>0+(1-1)));
   x = x*4 + D9_smd_x_bd[__min(31,__max(0,(bd)-(1-1)))];

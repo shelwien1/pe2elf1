@@ -3597,6 +3597,110 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   paired with that build 312 and 323. The least of the rest, `dts_es.dtsc` without its WAV: in the
   three rounds 311, 301 and 306 compressing and 309, 306 and 300 decompressing (format 239's build
   310, 297 and 295, and 306, 298 and 302), in the two more 306 and 307, and 305 and 309.
+  Since format 241, an unbound channel's ABITS go by two models of format 177's kind (AmModel, am_m:
+  each its own maps, offsets and levels), whose ABITS' centres are fixed (cen; format 240 learned
+  them, the mean y at each ABITS, an AM_C-th, 432, at a time, from 5 ABITS + 10): AM_TA, 0.325, and
+  AM_TB, 1.25, of the way from about the least-squares centres of most of the corpus's streams (C0:
+  38.25 at ABITS 2 up to 55.2 at ABITS 9, then 60 at 10 and 5 a step above) to
+  `dtswavsample16.wav`'s (C1: 32.9 up to 54.8, then 60.0 and about 5.1 a step). Fitted by least
+  squares (each stream's subbands' offsets, its channels' levels in each subframe and the centres,
+  60 at ABITS 10), the other streams' centres at ABITS 2 come to 37.5 (`open_bitrate.dtsc`) to 40.5
+  (`ES_6.1_16bit.dtsc`), about 2 to 3.5 a step up to ABITS 9 and 4.5 to 5 above, but
+  `dtswavsample16.wav`'s to 5 to 6 less at the lowest ABITS: its encoder allocates by another table.
+  The two models' probabilities are mixed by the first's share (am_al, from a half: its posterior
+  after each ABITS, AM_MS, 0.002, of it shared back).
+  The subbands' offsets are learned as the channel's subframe ends (level()), from each of its
+  subbands at ABITS 2 and up, e less the ABITS's centre less the subframe's whole level: an offset's
+  first updates a running mean's, then each an AM_O-th (before, each subband's as its ABITS came,
+  against the level so far, each an AM_O-th from 0). And y is less a learned sum of residuals this
+  subframe, each e - off - L - the centre at the ABITS coded (L the level as the subband's ABITS
+  were coded; u.g): of the channel's subbands 1 to 4 below and of the channels 1 to 3 before's at
+  the same subband, 0 where there isn't one or it's under ABITS 2, the weights (fw) by normalized
+  least mean squares (each a step AM_MU of the miss times its residual over 1 plus the residuals'
+  squares' sum). The second model's rates are its own (AM_O2, AM_L2, AM_MU2, AM_VR2 and AM_DR2 for
+  AM_O, AM_L, AM_MU, AM_VR and AM_DR), all but the last slower: the streams that go by its table are
+  long, and the first's rates are tuned on the pieces, their streams' first parts, and FATE's short
+  samples.
+  Against format 240, the corpus's 31 runs without their WAVs: the two models at format 240's other
+  constants (AM_TA 0.25), their offsets learned at the subframe's end, 70760 bytes smaller (one
+  model alone, C1's centres, 58481; the two with AM_TA 0.4 and AM_MS 0.005, the offsets as before,
+  68966, and the offsets learned at the subframe's end 1651 more; before the fixed centres, the
+  learned ones from a prior of C0's, 432 counts each, 40037 smaller, and with them and the offsets
+  learned from the subframe's whole level as it ends, 43260); with the tuner's seven constants
+  (below) 818 more; the offsets' running-mean start 716 more; the residual terms (each step 0.003)
+  2789 more; the model's constants retuned by the tuner on the 12 pieces and FATE's 18 short
+  samples, before the residual terms and with them (12 and 13 tried, four rounds each), 15931 more:
+  AM_S 0.06 to 0.0162 (0.021 between), AM_O 18.5 to 150.7 (40.6), AM_VR 29 to 22.3, AM_A 0.02 to
+  0.0154, AM_V0 9 to 6.92, AM_L 128 to 75.8 (58.3) and AM_TA 0.25 to 0.325; the second model's own
+  rates 3779 more (`dtswavsample16.wav` 3473, `dtswavsample14.wav` 71, `open_bitrate.dtsc` 58,
+  `padded.dtsc` 57; `dts_es.dtsc` 4 bigger); and NWB_RIDGE back at format 240's (below) 138 more:
+  94931 in all.
+  The second model's AM_O2, 1000, and AM_L2, 300, are from the corpus's runs (AM_O2 600, the rest
+  the first's, 1081 smaller than the first's rates; with AM_L2 300 and AM_MU2 0.0015, 2131; AM_MU2
+  0.0008, 2351; AM_O2 1500 and AM_L2 600, 2385), its AM_MU2, 0.000166, AM_VR2, 82.8, and AM_DR2,
+  1.96, the tuner's (one round on the whole of `dtswavsample16.wav` and `dtswavsample14.wav` without
+  their WAVs, the streams that go by the second's table: 33099257 bytes to 33097950, 11 of its
+  constants tried; AM_DR2 583 of that, AM_VR2 476, AM_MU2 248). The first model's AM_DR at 8 or 4
+  instead, or its AM_VR at 30, 193, 588 and 38 bigger; its AM_DR at 24 or 32, 32 and 38 smaller, not
+  taken. Tried and dropped (on 7 of the runs without their WAVs: `ES_6.1_16bit.dtsc`,
+  `Master_Audio_7.1.dtsc`, `dts_es.dtsc`, `master_audio_7.1_24bit.dtsc`, `padded.dtsc`,
+  `dtswavsample14.wav` and Fire): the subband's own residual in the channel's last subframe (with
+  those of the subbands 1 and 2 below, 1065 bigger than without it), the channel before's at the
+  subbands either side of b (60 bigger), the weights by least squares in NLMS's place (373 bigger;
+  forgetting a 10000th, 902), a set of weights for the subbands under AM_GB and one for the rest (10
+  bigger); and on the corpus's 31 runs, a share for the subbands under AM_GB and one for the rest
+  (11 smaller), a share for each channel (80 bigger).
+  Six of the model's constants without the WAV are retuned by the tuner (one round on the 12 pieces
+  and FATE's 18 short samples, 84 constants tried, then a second that took none): NW_RIDGE 1.1e-5 to
+  1.35e-6 (the long fits' ridge, of their mean diagonal), NW_TH 0.977 to 0.9701 (the fit taken over
+  the z path only where its spread is under NW_TH of the values'), NW_ZU 0.36 to 0.277 (the z path's
+  scale by where the last part fell), NW_X2LAM 0.995 to 0.9935 (the second quick fit's forgetting),
+  NW_LCH 1.3 to 1.69 (the ceiling of the channels' logistic scales, nw_lsc) and HV_B1 12 to 9.23
+  (the HF VQ entries' second sharpness about the decoded vector, beta). On format 240's build the
+  corpus's 31 runs without their WAVs 960 smaller: FATE's 18 short samples 10 to 181 each, 1277 in
+  all, `ES_6.1_16bit.dtsc` 187; `dtswavsample16.wav` 205 bigger, `dtswavsample14.wav` 134, Fire 122,
+  `96-24.dtsc` 75. Each of the tuner's seven left at format 240's in turn (all seven, 819 smaller):
+  NW_RIDGE 953 bigger, NW_TH 620, NW_X2LAM 162, NW_ZU 128, NW_LCH 81, HV_B1 80; and the seventh,
+  NWB_RIDGE (the fits' blend's ridge, 0.075; the tuner's 0.0577), 141 smaller: it stays. The long
+  streams would have NW_RIDGE bigger: at 5e-6, 812 smaller (the short samples 528;
+  `dtswavsample16.wav` 123 smaller, `96-24.dtsc` 60 bigger), at 3e-6, 498.
+  Seven of the families with the WAV (scd, abt, abd, vpd, smd, hid and sdd) take the patterns of
+  ftune's two passes over format 240's dumps (the 12 pieces and the corpus's 35 two-file WAV runs):
+  replayed on those dumps, 102.3, 23.7, 11.7, 9.9, 3.8, 3.5 and 2.8 bytes smaller (158.6 in all;
+  vqr's, smp's, hit's, jsc's and sid's 0.7 or less, not taken); the corpus's 35 two-file WAV runs
+  159 smaller.
+  Against format 240: the 12 pieces without their WAVs 7778785 bytes to 7768788 (9997 smaller,
+  0.129%: `dtswavsample16.wav`'s 2395, `ES_6.1_16bit.dtsc`'s 1375, `padded.dtsc`'s 1018,
+  `dts_es.dtsc`'s 897, `master_audio_7.1_24bit.dtsc`'s 884, `dtswavsample14.wav`'s 820,
+  `Master_Audio_7.1.dtsc`'s 607, `96-24.dtsc`'s 560, Fire's 486, `Master_Audio_5.0_96khz.dtsc`'s
+  465, `3-1.dtsc`'s 290, `open_bitrate.dtsc`'s 200); the corpus's 31 runs without their WAVs
+  56050706 to 55955775 (94931 smaller, 0.169%: `dtswavsample16.wav` 51026, 0.181%, `padded.dtsc`
+  12672, `ES_6.1_16bit.dtsc` 7710, 0.246%, `dtswavsample14.wav` 7484, `master_audio_7.1_24bit.dtsc`
+  2874, Fire 2508, `open_bitrate.dtsc` 2414, `Master_Audio_7.1.dtsc` 1965, `96-24.dtsc` 1687,
+  `Master_Audio_5.0_96khz.dtsc` 1494, `3-1.dtsc` 929, `dts_es.dtsc` 897, 0.280%, FATE's 18 short
+  samples 10 to 185 each, 0.40% to 3.89%, 1272 in all; the DTS:X sample 1 bigger), its 36 WAV runs
+  297344 to 297186 (0.053%: `padded.dtsc` and `padded.dts` with their WAV 70 and 69, `96-24.dtsc`
+  with its 17, `ES_6.1_16bit.dtsc` with its 16-bit WAV 15, FATE's X96 XXCH sample with its 5, 15
+  more 1 to 3 smaller; `open_bitrate.dtsc` with its 16-bit WAV 26 bigger, `dts_es.dtsc` with its
+  16-bit 5, `dtswavsample16.wav` with its 5, `open_bitrate.dtsc` with its full WAV 3, FATE's core_0
+  sample 2, 4 more 1 bigger each, 7 the same). Callgrind: compressing `dts_es.dtsc` without its WAV
+  13500.7 million instructions to 13544.2 (0.32% more), decompressing it 13320.3 to 13363.3 (0.32%
+  more); the DTS:X sample without its WAV 79.75 to 80.12 compressing and 78.09 to 78.45
+  decompressing, FATE's XCH sample without its 127.30 to 127.74 and 121.56 to 121.98, its X96 sample
+  215.03 to 215.60 and 202.79 to 203.37; with their WAVs 0.01% fewer to 0.13% more; the minor page
+  faults without their WAVs 15 to 50 more, with them 7 fewer to 31 more. By 60 runs paired with
+  format 240's build, compressing `dts_es.dtsc` without its WAV takes the same time (0.9% less to
+  2.9% more) and decompressing it the same (0.9% less to 2.2% more), the DTS:X sample without its
+  WAV the same compressing (1.0% less to 0.4% more) and decompressing (4.6% less to 4.1% more); with
+  their WAVs, compressing `dts_es.dtsc` the same (1.7% less to 0.6% more) and decompressing it 0.5%
+  less (1.1% to 0.1% less), the DTS:X sample the same compressing (1.1% less to 1.8% more), FATE's
+  X96 sample the same compressing (0.8% less to 0.2% more) and 0.6% more decompressing (0.3% to 1.3%
+  more), its XCH sample the same compressing (1.0% less to 0.6% more). By the medians of 15 runs
+  interleaved with it, three times on the host idle, every sample of the check list over 300 KB/s
+  both ways: the least, the DTS:X sample without its WAV compressing in the first round, 321 (format
+  240's build 333; 384 and 349 in the other two, format 240's 381 and 349), and `dts_es.dtsc`
+  without its WAV, 331, 345 and 324 compressing and 337, 341 and 327 decompressing (format 240's
+  build 328, 344 and 318, and 316, 344 and 331).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -5191,7 +5295,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (240), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (241), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

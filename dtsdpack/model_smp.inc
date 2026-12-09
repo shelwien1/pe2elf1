@@ -686,10 +686,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
                 "the short fit's channels' values, the long fit's place for the rest and the subband's own");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
-  static constexpr double NW_TH = 0.977, NW_LAM = 0.99947, NW_LAML = 0.99669, NW_RIDGE = 1.1e-5, NW_LT = 0.97;
-  // (NW_LAML 0.9965 before format 185, 0.996 before format 230, 0.99636 before format 233; NW_TH 0.95 before format
-  // 226, 0.977 before format 227, 0.9823 before format 238; NW_LAM 0.9985 and NW_LT 0.95 before format 230, NW_LAM
-  // 0.9991 and NW_RIDGE 1e-5 before format 233)
+  static constexpr double NW_TH = 0.9701, NW_LAM = 0.99947, NW_LAML = 0.99669, NW_RIDGE = 1.35e-6, NW_LT = 0.97;
+  // (NW_LAML 0.9965 before format 185, 0.996 before format 230, 0.99636 before format 233; NW_TH
+  // 0.95 before format 226, 0.977 before format 227, 0.9823 before format 238, 0.977 before format
+  // 241; NW_LAM 0.9985 and NW_LT 0.95 before format 230, NW_LAM 0.9991 and NW_RIDGE 1e-5 before
+  // format 233, NW_RIDGE 1.1e-5 before format 241)
   // (since format 187, where the stream's scale factors keep to their rule, nw_rule(), the two fits'
   // values weighed by their errors' mean squares, the long one's and NW_LT of the short one's, (m /
   // m_i)^NW_SWP, m the less; elsewhere, as before, the one whose was the less taken)
@@ -697,7 +698,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 160 the residual's logistic scale, of the spread: 0.6 before format 170, 0.75 before format 226; since
   // format 173 where nw_lsc starts, and smn's z path's ql and nl go by it)
   static constexpr double NW_LS = 1.07;
-  static constexpr double NW_ZU = 0.36;  // (since format 184 the z path's scale by where the last part fell: code_q(); 0.6 before format 226)
+  // (since format 184 the z path's scale by where the last part fell: code_q(); 0.6 before format
+  // 226, 0.36 before format 241)
+  static constexpr double NW_ZU = 0.277;
   // (since format 171 each sample weighed by 1 over its step squared times s^2 + NW_WG e^2, s the
   // spread before it and e the fit's error, both in steps: least squares fits of what the coder
   // pays for, the error over its spread, robust to the error a fit can't follow)
@@ -914,7 +917,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // subbands have fewer, without them. Each sample into their sums as it comes (nw_add()), not
   // kept till a refit as the fits' are: the same sums, R small, on fewer pages)
   static constexpr int NW_XO = 4, NW_XN = NW_XO + NW_NX, NW_X2N = 4, NW_XS0 = NW_CS0 - 2 * NW_K;
-  static constexpr double NW_XLAM = 0.9645, NW_X2LAM = 0.995, NW_XRIDGE = 1e-4;  // (NW_XLAM 0.97 before format 233)
+  // (NW_XLAM 0.97 before format 233; NW_X2LAM 0.995 before format 241)
+  static constexpr double NW_XLAM = 0.9645, NW_X2LAM = 0.9935, NW_XRIDGE = 1e-4;
   static constexpr double NW_XL2 = NW_XLAM * NW_XLAM, NW_XL4 = NW_XL2 * NW_XL2, NW_XL8 = NW_XL4 * NW_XL4;
   static constexpr double NW_XLK = NW_XL8 * NW_XL8;  // (NW_XLAM to the NW_K)
   static constexpr double NW_X2L2 = NW_X2LAM * NW_X2LAM, NW_X2L4 = NW_X2L2 * NW_X2L2, NW_X2L8 = NW_X2L4 * NW_X2L4;
@@ -1392,8 +1396,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // cost, `e16.dts` 356 bytes bigger within 0.5..1.2)
   double nw_lsc[NCH];
   // (0.002, 0.7 and 0.9 before format 185; NW_LCL 0.65 before format 226; since format 226 NW_LS over NW_LCH,
-  // nw_lsc NW_LCH after its first step; NW_LCH 1 before format 238)
-  static constexpr double NW_LCE = 0.004, NW_LCL = 0.55, NW_LCH = 1.3;
+  // nw_lsc NW_LCH after its first step; NW_LCH 1 before format 238, 1.3 before format 241)
+  static constexpr double NW_LCE = 0.004, NW_LCL = 0.55, NW_LCH = 1.69;
   // (since format 225 times the channel's own two by the sample's place in its 8, each from 1,
   // learned as nw_lsc is, within NW_LJL..NW_LJH: nw_lj by the subband's group (subband 0, 1-3,
   // 4-15, the rest: nw_ljg()) at NW_LJE, nw_ls by the subband at NW_LSE; nw_lsj() their product)
@@ -1565,7 +1569,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // weight from 0.35 as the stream's): a silent subband's index the encoder's one entry there)
   static constexpr int HV_N = 1024, HV_BITS = 10, HV_KG = 22, HV_KZ = HV_KG + 2, HV_K = HV_KZ + 1, HV_CS = 16, HV_CF = 12;
   static constexpr U32 HV_INC = 8;
-  static constexpr double HV_B0 = 5.0, HV_B1 = 12.0, HV_ETA = 1.0 / 11.0, HV_WMIN = 1e-3;
+  // (HV_B1 12 before format 241)
+  static constexpr double HV_B0 = 5.0, HV_B1 = 9.23, HV_ETA = 1.0 / 11.0, HV_WMIN = 1e-3;
   struct HvRow {
     double c[2][HV_N + 1];
   };
@@ -1794,132 +1799,233 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr double NWA_A = 0.39;  // (0.1 before format 226, 0.3 before format 238)
   static constexpr U32 NWA_L = 512;
   // (since format 177) an unbound channel's ABITS by its first scale factor e (1 + it, coded before
-  // them) less its subband's offset and the channel's level this subframe, y = e - am_off[b] - L: the
-  // encoders allocate by such a table, the level the subframe's budget's (`dtswavsample16.wav`'s: in a
-  // subframe's channel, at ABITS 10 and up, e - 5.55 ABITS less the subband's offset spreads by 1.61
-  // scale factors, as it would were each ABITS exactly 5.55 of them, the rest uniform: 1.60). The
-  // ABITS counted at y (am_cnt, am_tot: two maps, of the subbands under AM_GB and of the rest, since
-  // format 178 each three, by how many subbands of its own the level has had, none, one or more; y
-  // between its two nearest whole ones, linearly; each from AM_A, a y's halved where they pass AM_L),
-  // mixed with format 174's counts by a weight for how much of the level the subframe has given
-  // (am_wk: none of its own yet, one subband, more), each weight the two's posterior after the ABITS,
-  // AM_S of it shared back: the outside predictions of the first two decisions and the rest's
-  // (abits_val_n()). The level, the mean of e - am_off - the ABITS' centre (the mean y at it, each
-  // ABITS an AM_C-th: am_cs / am_cn; 5 ABITS + 10 before any) over the channel's subbands at ABITS 2
-  // and up so far this subframe (am_Ls, am_Ln), before any the last subframe's (am_Lp, am_set
-  // whether there is one); the subbands' offsets, each an AM_O-th of e - the level - the centre.
-  // Since format 178 the level is the mean of three by their precisions (am_level()): the last
-  // subframe's, the channel before's this subframe less the learned difference between the two
-  // channels' levels (am_D, each subframe an AM_DR-th of it; am_Dn whether there is one), and each
-  // subband's of its own; their variances learned, each subframe an AM_VR-th: of its own level from
-  // the last one's (am_vl), from the channel before's less am_D (am_vc, against am_pcv, the one it
-  // had, am_pco whether it had one), and of a subband's from the mean of the subframe's (am_ve, by
-  // am_Lq, their squares' sum); am_tp the subframe am_Lp is the level of
+  // them) less its subband's offset and the channel's level this subframe, y = e - off[b] - L: the
+  // encoders allocate by such a table, the level the subframe's budget's (`dtswavsample16.wav`'s:
+  // in a subframe's channel, at ABITS 10 and up, e - 5.55 ABITS less the subband's offset spreads
+  // by 1.61 scale factors, as it would were each ABITS exactly 5.55 of them, the rest uniform:
+  // 1.60). The ABITS counted at y (cnt, tot: two maps, of the subbands under AM_GB and of the rest,
+  // since format 178 each three, by how many subbands of its own the level has had, none, one or
+  // more; y between its two nearest whole ones, linearly; each from AM_A, a y's halved where they
+  // pass AM_L), mixed with format 174's counts by a weight for how much of the level the subframe
+  // has given (wk: none of its own yet, one subband, more), each weight the two's posterior after
+  // the ABITS, AM_S of it shared back: the outside predictions of the first two decisions and the
+  // rest's (abits_val_n()). The level, the mean of e - off - the ABITS' centre over the channel's
+  // subbands at ABITS 2 and up so far this subframe (Ls, Ln), before any the last subframe's (Lp,
+  // set whether there is one). Since format 178 the level is the mean of three by their precisions
+  // (level()): the last subframe's, the channel before's this subframe less the learned difference
+  // between the two channels' levels (D, each subframe an AM_DR-th of it; Dn whether there is one),
+  // and each subband's of its own; their variances learned, each subframe an AM_VR-th: of its own
+  // level from the last one's (vl), from the channel before's less D (vc, against pcv, the one it
+  // had, pco whether it had one), and of a subband's from the mean of the subframe's (ve, by Lq,
+  // their squares' sum); tp the subframe Lp is the level of.
+  // Since format 241 two such models (AmModel, am_m), whose ABITS' centres are fixed (cen; learned
+  // before: the mean y at each ABITS, an AM_C-th, 432, at a time, from 5 ABITS + 10), AM_TA and
+  // AM_TB of the way from about the corpus's streams' least-squares centres (C0, 5 a step from
+  // ABITS 10 up) to `dtswavsample16.wav`'s (C1), mixed by the first's share (am_al, its posterior
+  // after each ABITS, AM_MS of it shared back). The subbands' offsets learned as the channel's
+  // subframe ends (before, as each ABITS came), from e - the centre - the whole subframe's level,
+  // at first a running mean, then each update an AM_O-th; y less a learned sum of residuals e - off
+  // - L - the centre this subframe (u.g: of the channel's subbands 1-4 below, then the channels 1-3
+  // before's at b), the weights (fw) by normalized least mean squares, each step AM_MU of it. The
+  // second model's rates are its own: AM_O2, AM_MU2, AM_VR2, AM_DR2 and AM_L2 for AM_O, AM_MU,
+  // AM_VR, AM_DR and AM_L.
   static constexpr int AM_YO = 64, AM_YN = 256, AM_GB = 8;
-  // (AM_S 0.1 before format 226; AM_O 24 and AM_C 256 before format 238)
-  static constexpr double AM_A = 0.02, AM_S = 0.06, AM_O = 18.5, AM_C = 432.0, AM_W0 = 0.2;
-  static constexpr double AM_DR = 16.0, AM_VR = 29.0, AM_V0 = 9.0, AM_E0 = 3.0;  // (AM_VR 64 before format 230)
-  static constexpr float AM_L = 128.0f;
-  float am_cnt[6][AM_YN][27], am_tot[6][AM_YN];
-  double am_off[NSUB], am_cs[27], am_cn[27], am_Ls[NCH], am_Lp[NCH], am_wk[3];
-  double am_D[NCH], am_vl[NCH], am_vc[NCH], am_pcv[NCH], am_Lq[NCH], am_ve;
-  int am_Ln[NCH];
-  S64 am_t[NCH], am_tp[NCH];
-  U8 am_set[NCH], am_Dn[NCH], am_pco[NCH], am_z;  // (am_z: whether am_cnt and am_tot are zeroed for the stream: as first used)
-  struct AmUse {  // (what am_mix() found, for am_learn())
+  // (AM_S 0.1 before format 226, 0.06 before format 241; AM_O 24 before format 238, 18.5 before
+  // format 241; AM_VR 64 before format 230, 29 before format 241; AM_A 0.02, AM_V0 9 and AM_L 128
+  // before format 241)
+  static constexpr double AM_A = 0.0154, AM_S = 0.0162, AM_O = 150.7, AM_W0 = 0.2;
+  static constexpr double AM_DR = 16.0, AM_VR = 22.3, AM_V0 = 6.92, AM_E0 = 3.0;
+  static constexpr double AM_TA = 0.325, AM_TB = 1.25, AM_MS = 0.002, AM_MU = 0.003;
+  static constexpr double AM_O2 = 1000.0, AM_MU2 = 1.66e-4, AM_VR2 = 82.8, AM_DR2 = 1.96;
+  static constexpr int AM_NG = 7;  // (how many residuals y goes by)
+  static constexpr float AM_L = 75.8f, AM_L2 = 300.0f;
+  struct AmUse1 {  // (what one model's mix() found, for its learn())
     int y, m, kc;
-    double f, po[27], pn[27];
+    double f, po[27], pn[27], g[AM_NG], raw;  // (raw: e - off[b] - L)
   };
-  // (the level of channel ch's subframe so far, *L; false where there is none. A subframe begins:
-  // what the channel's last level teaches, its variances, the difference from the channel before's)
-  bool am_level(int ch, double* L) {
-    if (am_t[ch] != t0) {
-      if (am_Ln[ch]) {
-        const double Lf = am_Ls[ch] / am_Ln[ch];
-        if (am_set[ch]) {
-          const double d = Lf - am_Lp[ch];
-          am_vl[ch] += (d * d - am_vl[ch]) / AM_VR;
+  struct AmModel {
+    float cnt[6][AM_YN][27], tot[6][AM_YN];
+    double off[NSUB], cen[27], Ls[NCH], Lp[NCH], wk[3];
+    double D[NCH], vl[NCH], vc[NCH], pcv[NCH], Lq[NCH], ve;
+    // (q*: the subframe's subbands at ABITS 2 and up, each's b, e and ABITS)
+    int Ln[NCH], qb[NCH][NSUB], qe[NCH][NSUB], qv[NCH][NSUB];
+    double fw[AM_NG], R[NCH][NSUB];  // (the residuals' weights; each subband's, of subframe RT)
+    S64 t[NCH], tp[NCH], RT[NCH][NSUB];
+    U16 on[NSUB];  // (each offset's updates so far, to its AM_O)
+    double ro, rmu, rvr, rdr;  // (its AM_O, AM_MU, AM_VR and AM_DR, or the second's own)
+    float rl;  // (and its AM_L)
+    U8 set[NCH], Dn[NCH], pco[NCH], z;  // (z: whether cnt and tot are zeroed: as first used)
+    // (model m: the centres AM_TA, the second's AM_TB, of the way from the consensus table to
+    // `dtswavsample16.wav`'s; its rates)
+    void start(int m) {
+      static const double C0[27] = {0, 0, 38.25, 41.5, 43.5, 45.45, 48.0, 50.4, 52.4, 55.2, 60,
+                                    65, 70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130,
+                                    135, 140};
+      static const double C1[27] = {0, 0, 32.9, 35.4, 38.3, 40.8, 43.4, 46.0, 50.0, 54.8, 60.0,
+                                    65.1, 70.2, 75.2, 80.5, 85.8, 91.0, 96.2, 101.3, 106.3, 111.4,
+                                    116.6, 121.6, 126.6, 131.6, 136.6, 141.6};
+      const double th = m ? AM_TB : AM_TA;
+      for (int v = 0; v < 27; v++) cen[v] = C0[v] + th * (C1[v] - C0[v]);
+      if (m)
+        ro = AM_O2, rmu = AM_MU2, rvr = AM_VR2, rdr = AM_DR2, rl = AM_L2;
+      else
+        ro = AM_O, rmu = AM_MU, rvr = AM_VR, rdr = AM_DR, rl = AM_L;
+      z = 0, ve = AM_E0;
+      for (int k = 0; k < NSUB; k++) off[k] = 0.0, on[k] = 0;
+      for (int k = 0; k < AM_NG; k++) fw[k] = 0.0;
+      for (int c = 0; c < NCH; c++)
+        for (int k = 0; k < NSUB; k++) R[c][k] = 0.0, RT[c][k] = -9;
+      for (int k = 0; k < NCH; k++)
+        t[k] = -1, tp[k] = -2, D[k] = pcv[k] = Lq[k] = Ls[k] = Lp[k] = 0.0, vl[k] = vc[k] = AM_V0,
+        Dn[k] = pco[k] = set[k] = 0, Ln[k] = 0;
+      for (int k = 0; k < 3; k++) wk[k] = AM_W0;
+    }
+    // (the level of channel ch's subframe t0 so far, *L; false where there is none. A subframe
+    // begins: what the channel's last one teaches, the subbands' offsets, its variances, the
+    // difference from the channel before's)
+    bool level(int ch, S64 t0, double* L) {
+      if (t[ch] != t0) {
+        if (Ln[ch]) {
+          const double Lf = Ls[ch] / Ln[ch];
+          double r[NSUB];
+          const int n = imin(Ln[ch], NSUB);  // (a failed frame's subframe can be met again)
+          for (int k = 0; k < n; k++)
+            r[k] = (double)qe[ch][k] - off[qb[ch][k]] - cen[qv[ch][k]] - Lf;
+          for (int k = 0; k < n; k++) {  // (the first updates a running mean's)
+            const int bb = qb[ch][k];
+            const double a = (double)on[bb] + 1.0;
+            off[bb] += r[k] / (a < ro ? a : ro);
+            if (a < ro) on[bb]++;
+          }
+          if (set[ch]) {
+            const double d = Lf - Lp[ch];
+            vl[ch] += (d * d - vl[ch]) / rvr;
+          }
+          if (pco[ch]) {
+            const double d = Lf - pcv[ch];
+            vc[ch] += (d * d - vc[ch]) / rvr;
+          }
+          if (Ln[ch] >= 2) {
+            const double v = (Lq[ch] - Ln[ch] * Lf * Lf) / (Ln[ch] - 1);
+            ve += (v - ve) / rvr;
+          }
+          Lp[ch] = Lf, set[ch] = 1;
+          if (ch > 0 && set[ch - 1] && tp[ch - 1] == t[ch]) {
+            const double d = Lp[ch] - Lp[ch - 1];
+            D[ch] = Dn[ch] ? D[ch] + (d - D[ch]) / rdr : d, Dn[ch] = 1;
+          }
+          tp[ch] = t[ch];
         }
-        if (am_pco[ch]) {
-          const double d = Lf - am_pcv[ch];
-          am_vc[ch] += (d * d - am_vc[ch]) / AM_VR;
-        }
-        if (am_Ln[ch] >= 2) {
-          const double v = (am_Lq[ch] - am_Ln[ch] * Lf * Lf) / (am_Ln[ch] - 1);
-          am_ve += (v - am_ve) / AM_VR;
-        }
-        am_Lp[ch] = Lf, am_set[ch] = 1;
-        if (ch > 0 && am_set[ch - 1] && am_tp[ch - 1] == am_t[ch]) {
-          const double d = am_Lp[ch] - am_Lp[ch - 1];
-          am_D[ch] = am_Dn[ch] ? am_D[ch] + (d - am_D[ch]) / AM_DR : d, am_Dn[ch] = 1;
-        }
-        am_tp[ch] = am_t[ch];
+        Ls[ch] = 0.0, Lq[ch] = 0.0, Ln[ch] = 0, t[ch] = t0, pco[ch] = 0;
       }
-      am_Ls[ch] = 0.0, am_Lq[ch] = 0.0, am_Ln[ch] = 0, am_t[ch] = t0, am_pco[ch] = 0;
+      double num = 0.0, den = 0.0;
+      if (set[ch]) {
+        const double a = 1.0 / (vl[ch] + 1e-3);
+        num += a * Lp[ch], den += a;
+      }
+      if (ch > 0 && t[ch - 1] == t0 && Ln[ch - 1] && Dn[ch]) {
+        const double Pc = Ls[ch - 1] / Ln[ch - 1] + D[ch], c = 1.0 / (vc[ch] + 1e-3);
+        if (!pco[ch]) pcv[ch] = Pc, pco[ch] = 1;
+        num += c * Pc, den += c;
+      }
+      if (Ln[ch]) {
+        const double e = 1.0 / (ve + 1e-3);
+        num += e * Ls[ch], den += e * Ln[ch];
+      }
+      if (den <= 0.0) return *L = 0.0, false;
+      return *L = num / den, true;
     }
-    double num = 0.0, den = 0.0;
-    if (am_set[ch]) {
-      const double a = 1.0 / (am_vl[ch] + 1e-3);
-      num += a * am_Lp[ch], den += a;
+    // (channel ch's subband b at e: the map's probabilities mixed into q, format 174's counts of
+    // sum qs, which then hold the mixture's; false where there is no level yet, q as it was)
+    bool mix(int ch, int b, int e, S64 t0, double* q, double qs, AmUse1& u) {
+      double L;
+      if (!level(ch, t0, &L)) return false;
+      if (!z) memset(cnt, 0, sizeof cnt), memset(tot, 0, sizeof tot), z = 1;
+      u.raw = (double)e - off[b] - L;
+      for (int k = 0; k < 4; k++)
+        u.g[k] = b - 1 - k >= 0 && RT[ch][b - 1 - k] == t0 ? R[ch][b - 1 - k] : 0.0;
+      for (int k = 0; k < 3; k++)
+        u.g[4 + k] = ch - 1 - k >= 0 && RT[ch - 1 - k][b] == t0 ? R[ch - 1 - k][b] : 0.0;
+      double sh = 0.0;
+      for (int k = 0; k < AM_NG; k++) sh += fw[k] * u.g[k];
+      const double yy = u.raw - sh + (double)AM_YO;
+      u.y = clip((int)floor(yy), 0, AM_YN - 2), u.f = clip(yy - (double)u.y, 0.0, 1.0);
+      u.kc = imin(Ln[ch], 2), u.m = (b >= AM_GB) + 2 * u.kc;
+      const float* const c0 = cnt[u.m][u.y];
+      const float* const c1 = u.f > 0.0 ? cnt[u.m][u.y + 1] : c0;
+      const double tt = (1.0 - u.f) * tot[u.m][u.y] + u.f * (u.f > 0.0 ? tot[u.m][u.y + 1] : 0.0);
+      const double w = wk[u.kc];
+      for (int k = 0; k < 27; k++) {
+        const double ck = (1.0 - u.f) * (double)c0[k] + u.f * (double)c1[k];
+        u.po[k] = q[k] / qs, u.pn[k] = (ck + AM_A) / (tt + 27.0 * AM_A);
+        q[k] = (1.0 - w) * u.po[k] + w * u.pn[k];
+      }
+      return true;
     }
-    if (ch > 0 && am_t[ch - 1] == t0 && am_Ln[ch - 1] && am_Dn[ch]) {
-      const double Pc = am_Ls[ch - 1] / am_Ln[ch - 1] + am_D[ch], c = 1.0 / (am_vc[ch] + 1e-3);
-      if (!am_pco[ch]) am_pcv[ch] = Pc, am_pco[ch] = 1;
-      num += c * Pc, den += c;
+    // (and what its ABITS v teach: the weight, the counts at y where mix() had a level, ud; the
+    // subband into the level's sums, and kept for the offsets as the subframe ends)
+    void learn(int ch, int b, int e, int v, bool ud, const AmUse1& u) {
+      if (ud) {
+        double& W = wk[u.kc];
+        const double pa = (1.0 - W) * u.po[v], pc = W * u.pn[v];
+        W = pc / (pa + pc + 1e-300) * (1.0 - AM_S) + AM_S * 0.5;
+        for (int h = 0; h < (u.f > 0.0 ? 2 : 1); h++) {
+          const float wv = (float)(u.f > 0.0 ? (h ? u.f : 1.0 - u.f) : 1.0);
+          float* const cc = cnt[u.m][u.y + h];
+          float& tt = tot[u.m][u.y + h];
+          cc[v] += wv, tt += wv;
+          if (tt > rl) {
+            tt = 0.0f;
+            for (int k = 0; k < 27; k++) cc[k] *= 0.5f, tt += cc[k];
+          }
+        }
+      }
+      RT[ch][b] = -9;
+      if (ud && v >= 2) {  // (the weights by NLMS; the residual kept)
+        const double d = u.raw - cen[v];
+        double er = d, nn = 1.0;
+        for (int k = 0; k < AM_NG; k++) er -= fw[k] * u.g[k], nn += u.g[k] * u.g[k];
+        for (int k = 0; k < AM_NG; k++) fw[k] += rmu * er * u.g[k] / nn;
+        R[ch][b] = d, RT[ch][b] = t[ch];
+      }
+      if (v >= 2) {
+        const double d = (double)e - off[b] - cen[v];
+        Lq[ch] += d * d, Ls[ch] += d;
+        if (Ln[ch] < NSUB) qb[ch][Ln[ch]] = b, qe[ch][Ln[ch]] = e, qv[ch][Ln[ch]] = v;
+        Ln[ch]++;
+      }
     }
-    if (am_Ln[ch]) {
-      const double e = 1.0 / (am_ve + 1e-3);
-      num += e * am_Ls[ch], den += e * am_Ln[ch];
-    }
-    if (den <= 0.0) return *L = 0.0, false;
-    return *L = num / den, true;
-  }
-  // (channel ch's subband b at e: the map's probabilities mixed into q, format 174's counts of sum qs,
-  // which then hold the mixture's; false where there is no level yet, q as it was)
+  };
+  AmModel am_m[2];
+  double am_al;  // (the first model's share)
+  // (what am_mix() found, for am_learn(): each model's, whether it had a level, its probabilities)
+  struct AmUse {
+    AmUse1 a[2];
+    bool d[2];
+    double p[2][27];
+  };
+  // (channel ch's subband b at e: the two models' mixtures, each format 174's counts in q of sum
+  // qs with its map's, mixed by the share into q; false where neither has a level yet, q as it was)
   bool am_mix(int ch, int b, int e, double* q, double qs, AmUse& u) {
-    double L;
-    if (!am_level(ch, &L)) return false;
-    if (!am_z) memset(am_cnt, 0, sizeof am_cnt), memset(am_tot, 0, sizeof am_tot), am_z = 1;
-    const double yy = (double)e - am_off[b] - L + (double)AM_YO;
-    u.y = clip((int)floor(yy), 0, AM_YN - 2), u.f = clip(yy - (double)u.y, 0.0, 1.0);
-    u.kc = imin(am_Ln[ch], 2), u.m = (b >= AM_GB) + 2 * u.kc;
-    const float* const c0 = am_cnt[u.m][u.y];
-    const float* const c1 = u.f > 0.0 ? am_cnt[u.m][u.y + 1] : c0;
-    const double tt = (1.0 - u.f) * am_tot[u.m][u.y] + u.f * (u.f > 0.0 ? am_tot[u.m][u.y + 1] : 0.0), w = am_wk[u.kc];
-    for (int k = 0; k < 27; k++) {
-      const double ck = (1.0 - u.f) * (double)c0[k] + u.f * (double)c1[k];
-      u.po[k] = q[k] / qs, u.pn[k] = (ck + AM_A) / (tt + 27.0 * AM_A);
-      q[k] = (1.0 - w) * u.po[k] + w * u.pn[k];
+    for (int m = 0; m < 2; m++) {
+      double* const p = u.p[m];
+      for (int k = 0; k < 27; k++) p[k] = q[k];
+      u.d[m] = am_m[m].mix(ch, b, e, t0, p, qs, u.a[m]);
+      if (!u.d[m])
+        for (int k = 0; k < 27; k++) p[k] = q[k] / qs;
     }
+    if (!u.d[0] && !u.d[1]) return false;
+    for (int k = 0; k < 27; k++) q[k] = am_al * u.p[0][k] + (1.0 - am_al) * u.p[1][k];
     return true;
   }
-  // (and what its ABITS v teach: the weight, the counts at y where am_mix() had a level, ud; the level,
-  // the subband's offset and v's centre)
+  // (and what its ABITS v teach: the share, its posterior after v, AM_MS of it shared back, where
+  // am_mix() had a level, ud; each model)
   void am_learn(int ch, int b, int e, int v, bool ud, const AmUse& u) {
     if (ud) {
-      double& W = am_wk[u.kc];
-      const double pa = (1.0 - W) * u.po[v], pc = W * u.pn[v];
-      W = pc / (pa + pc + 1e-300) * (1.0 - AM_S) + AM_S * 0.5;
-      for (int h = 0; h < (u.f > 0.0 ? 2 : 1); h++) {
-        const float wv = (float)(u.f > 0.0 ? (h ? u.f : 1.0 - u.f) : 1.0);
-        float* const cc = am_cnt[u.m][u.y + h];
-        float& tt = am_tot[u.m][u.y + h];
-        cc[v] += wv, tt += wv;
-        if (tt > AM_L) {
-          tt = 0.0f;
-          for (int k = 0; k < 27; k++) cc[k] *= 0.5f, tt += cc[k];
-        }
-      }
+      const double pa = am_al * u.p[0][v], pb = (1.0 - am_al) * u.p[1][v];
+      am_al = pa / (pa + pb + 1e-300) * (1.0 - AM_MS) + AM_MS * 0.5;
     }
-    if (v >= 2) {
-      const double cen = am_cn[v] > 0.0 ? am_cs[v] / am_cn[v] : 5.0 * v + 10.0;
-      am_Lq[ch] += ((double)e - am_off[b] - cen) * ((double)e - am_off[b] - cen);
-      am_Ls[ch] += (double)e - am_off[b] - cen, am_Ln[ch]++;
-      const double L = am_Ls[ch] / am_Ln[ch];
-      am_off[b] += ((double)e - L - cen - am_off[b]) / AM_O;
-      const double y = (double)e - am_off[b] - L, dk = 1.0 - 1.0 / AM_C;
-      am_cs[v] = am_cs[v] * dk + y, am_cn[v] = am_cn[v] * dk + 1.0;
-    }
+    for (int m = 0; m < 2; m++) am_m[m].learn(ch, b, e, v, ud && u.d[m], u.a[m]);
   }
   // (since format 176) an unbound channel's first scale factor's move from its last one by a least
   // squares fit of SFL_X things (sfl_x(); SFL_N with the 0s that make them a whole 4), one for each
@@ -3357,11 +3463,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     nw_ci = nw_cn = nw_cgs = nw_cgn = 0.0;
     for (int k = 0; k < 3; k++) nwz_n[k][0] = 32, nwz_n[k][1] = 1;
     nwd_n[0] = nwd_n[1] = 0, nwg_p[0] = nwg_p[1] = 0;
-    am_z = 0;
-    for (int k = 0; k < NCH; k++)
-      am_t[k] = -1, am_tp[k] = -2, am_D[k] = am_pcv[k] = am_Lq[k] = 0.0, am_vl[k] = am_vc[k] = AM_V0, am_Dn[k] = am_pco[k] = 0;
-    for (int k = 0; k < 3; k++) am_wk[k] = AM_W0;
-    am_ve = AM_E0;
+    am_m[0].start(0), am_m[1].start(1), am_al = 0.5;
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++) nw_ba[c][k] = nw_bb[c][k] = nw_bs[c][k] = nw_bf[c][k] = 1.0;
     for (int c = 0; c < NCH; c++) nw_bw[c] = 0.0, nw_lsc[c] = NW_LS, nw_hl[c] = nw_hd[c] = nw_hz[c] = nw_hc[c] = nw_h3[c] = nw_hy[c] = 0.0;

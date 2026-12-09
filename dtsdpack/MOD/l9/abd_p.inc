@@ -25,11 +25,11 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   b = b*10 + D9_abd_b_lb[__min(27,__max(0,(lb)-(1-1)))];
 
   c = 0;
-  c = c*22 + D9_abd_c_sn[__min(27,__max(0,(sn)-(1-1)))];
-  c = c*20 + D9_abd_c_la[__min(27,__max(0,(la)-(1-1)))];
+  c = c*23 + D9_abd_c_sn[__min(27,__max(0,(sn)-(1-1)))];
+  c = c*21 + D9_abd_c_la[__min(27,__max(0,(la)-(1-1)))];
 
   d = 0;
-  d = d*9 + D9_abd_d_sn[__min(27,__max(0,(sn)-(1-1)))];
+  d = d*8 + D9_abd_d_sn[__min(27,__max(0,(sn)-(1-1)))];
   d = d*2 + (((sd)>0+(1-1)));
   d = d*5 + D9_abd_d_de[__min(9,__max(0,(de)-(1-1)))];
   d = d*2 + (((sc)>2+(1-1)));
@@ -39,16 +39,16 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
 
   e = 0;
   e = e*13 + D9_abd_e_bd[__min(31,__max(0,(bd)-(1-1)))];
-  e = e*19 + D9_abd_e_sn[__min(27,__max(0,(sn)-(1-1)))];
+  e = e*21 + D9_abd_e_sn[__min(27,__max(0,(sn)-(1-1)))];
 
   h = 0;
-  h = h*14 + D9_abd_h_lb[__min(27,__max(0,(lb)-(1-1)))];
+  h = h*13 + D9_abd_h_lb[__min(27,__max(0,(lb)-(1-1)))];
   h = (h<<7) + (((es)&127)); // 01111111
   h = h*7 + D9_abd_h_bd[__min(31,__max(0,(bd)-(1-1)))];
 
   i = 0;
   i = (i<<6) + ((((es)>>1)&63)); // 01111110
-  i = i*3 + (((nb)>5+(1-1))+((nb)>6+(1-1)));
+  i = i*2 + (((nb)>5+(1-1)));
   i = i*3 + (((la)>15+(1-1))+((la)>20+(1-1)));
 
   j = 0;
@@ -56,7 +56,7 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   j = j*2 + (((pm)>0+(1-1)));
 
   k = 0;
-  k = k*8 + D9_abd_k_sn[__min(27,__max(0,(sn)-(1-1)))];
+  k = k*9 + D9_abd_k_sn[__min(27,__max(0,(sn)-(1-1)))];
   k = k*8 + D9_abd_k_sc[__min(14,__max(0,(sc)-(1-1)))];
   k = k*2 + (((eq)>3+(1-1)));
   k = k*8 + D9_abd_k_sm[__min(16,__max(0,(sm)-(1-1)))];
@@ -67,7 +67,7 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   l = 0;
   l = l*13 + D9_abd_l_bd[__min(31,__max(0,(bd)-(1-1)))];
   l = l*3 + (((cc)>0+(1-1))+((cc)>1+(1-1)));
-  l = l*5 + D9_abd_l_la[__min(27,__max(0,(la)-(1-1)))];
+  l = l*2 + (((la)>0+(1-1)));
 
   s = 0;
   s = s*14 + D9_abd_s_sn[__min(27,__max(0,(sn)-(1-1)))];
@@ -81,7 +81,7 @@ void D9_abd_make( const M_abd_v & D, tcx & X ) {
   f = (f<<7) + (((es)&127)); // 01111111
 
   m = 0;
-  m = m*7 + D9_abd_m_nn[__min(15,__max(0,(nn)-(1-1)))];
+  m = m*9 + D9_abd_m_nn[__min(15,__max(0,(nn)-(1-1)))];
 
   w = 0;
   w = w*4 + D9_abd_w_st[__min(9,__max(0,(st)-(1-1)))];
