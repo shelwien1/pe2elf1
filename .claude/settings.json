@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(apt-get install:*)",
+      "Bash(apt-get update:*)",
+      "Bash(cmake:*)",
+      "Bash(make:*)",
+      "mcp__claude-code-remote__add_repo"
+    ]
+  }
+}
