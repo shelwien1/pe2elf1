@@ -79,13 +79,13 @@ bool learned_bit(const u64* c, Bit d, u16& r) {
     u64 tot = c[0] + c[1];
     if (tot < min_count) return false;
     f64 p0 = ((f64)c[0] + pseudo * (f64)d / (f64)PROB_ONE) / ((f64)tot + pseudo);
-    r = (u16)std::clamp<f64>(floor(p0 * (f64)PROB_ONE + 0.5), 1, (f64)PROB_ONE - 1);
+    r = (u16)clamp<f64>(floor(p0 * (f64)PROB_ONE + 0.5), 1, (f64)PROB_ONE - 1);
     return true;
 }
 
 /// A table's part of the fast priors (see `FTable::load`, `FBits::load`, `FCountedBits::load`):
 /// every entry, with its update count (0: untrained, initial distribution).
-template <class T> void put_fast(Vec<u8>& o, const T& init, const Vec<u64>& st) {
+template <class T> void put_fast(Vec<u8>& o, const T& init, const u64* st) {
     if constexpr (HasCdf<T>::value) {
         for (usize i = 0; i < init.cdf.size(); i++) {
             Arr<u16, 16> r;
@@ -105,7 +105,7 @@ template <class T> void put_fast(Vec<u8>& o, const T& init, const Vec<u64>& st) 
 
 /// A table's part of the strong priors (see `STable::load`, `SCountedBits::load`): the update
 /// count, the bitmap of the stored entries, the stored entries.
-template <class T> void put_strong(Vec<u8>& o, const T& init, const Vec<u64>& st) {
+template <class T> void put_strong(Vec<u8>& o, const T& init, const u64* st) {
     constexpr bool dist = HasCdf<T>::value;
     usize len;
     if constexpr (dist) {
@@ -134,8 +134,7 @@ template <class T> void put_strong(Vec<u8>& o, const T& init, const Vec<u64>& st
 /// The interior prediction weights (`lsw`, in 2^-12) from the least-squares sums: per class and
 /// position, ridge regression of the dequantized value on the NLSW inputs.
 void put_lsw(Vec<u8>& o) {
-    Vec<f64>& ls = train_ls();
-    if (ls.empty()) ls.assign(2 * 49 * (NLSW * NLSW + NLSW), 0.0);
+    const f64* ls = train_ls(2 * 49 * (NLSW * NLSW + NLSW));
     for (usize g = 0; g < 2 * 49; g++) {
         const f64* a = &ls[g * (NLSW * NLSW + NLSW)];
         f64 m[NLSW][NLSW + 1];
@@ -151,7 +150,7 @@ void put_lsw(Vec<u8>& o) {
             usize pv = c;
             for (usize r = c + 1; r < NLSW; r++)
                 if (fabs(m[r][c]) > fabs(m[pv][c])) pv = r;
-            for (usize k = 0; k <= NLSW; k++) std::swap(m[c][k], m[pv][k]);
+            for (usize k = 0; k <= NLSW; k++) swap(m[c][k], m[pv][k]);
             for (usize r = 0; r < NLSW; r++) {
                 if (r == c) continue;
                 f64 q = m[r][c] / m[c][c];
@@ -160,43 +159,64 @@ void put_lsw(Vec<u8>& o) {
         }
         for (usize r = 0; r < NLSW; r++) {
             f64 w = m[r][NLSW] / m[r][r] * 4096.0;
-            put16(o, (u16)(i16)std::clamp<f64>(floor(w + 0.5), -32768, 32767));
+            put16(o, (u16)(i16)clamp<f64>(floor(w + 0.5), -32768, 32767));
         }
     }
 }
 
 /// Encodes every file in the fast and the strong mode (with the current priors), counting.
 void count(const Vec<Vec<u8>>& files) {
-    train_stats().clear();
-    train_ls().clear();
+    train_clear();
     for (const Vec<u8>& d : files) {
         compress_fast(d);
         compress_strong(d);
     }
 }
 
-/// The priors from the current counts; `fi`, `si`: models with flat initial distributions.
-std::pair<Vec<u8>, Vec<u8>> make_priors(const FModel& fi, const SModel& si) {
-    std::map<String, Vec<u64>>& st = train_stats();
-    auto get = [&](const char* m, const char* name, usize size) -> const Vec<u64>& {
-        Vec<u64>& v = st[String(m) + "." + name];
-        if (v.empty()) v.assign(size, 0);  // (a table no file reached)
-        return v;
-    };
-    Vec<u8> f, s;
-    auto pf = [&](const auto& t, const char* name) {
-        usize len;
-        if constexpr (HasCdf<std::decay_t<decltype(t)>>::value) len = t.cdf.size() * t.n; else len = t.p.size() * 2;
-        put_fast(f, t, get("f", name, len));
-    };
-    auto ps = [&](const auto& t, const char* name) {
-        usize len;
-        if constexpr (HasCdf<std::decay_t<decltype(t)>>::value) len = t.cdf.size() * t.n; else len = t.p.size() * 2;
-        put_strong(s, t, get("s", name, len));
-    };
+/// The number of counts of table `t` (entries times symbols).
+template <class T> usize count_len(const T& t) {
+    if constexpr (HasCdf<T>::value) {
+        return t.cdf.size() * t.n;
+    } else {
+        return t.p.size() * 2;
+    }
+}
+
+/// The counts of table `m`.`name` (zeros, in `zeros`, for a table no file reached).
+const u64* counts(const char* m, const char* name, usize len, Vec<u64>& zeros) {
+    const u64* c = train_find((String(m) + "." + name).c_str());
+    if (c != nullptr) return c;
+    zeros.assign(len, 0);
+    return zeros.data();
+}
+
+/// The fast priors from the current counts, for the model with flat initial distributions.
+/// (One model is in use at a time: the fast and the strong one are built one after the other.)
+Vec<u8> fast_priors() {
+    const Slice<u8> b = F_PRIORS;
+    F_PRIORS = {};
+    ModelScope ms;
+    FModel fi = FModel::build();
+    F_PRIORS = b;
+    Vec<u8> f;
+    Vec<u64> zeros;
+    auto pf = [&](const auto& t, const char* name) { put_fast(f, t, counts("f", name, count_len(t), zeros)); };
     pf(fi.nz_hi, "nz_hi"), pf(fi.nz_lo, "nz_lo"), pf(fi.zero, "zero"), pf(fi.mag, "mag"), pf(fi.nze, "nze");
     pf(fi.ezero, "ezero"), pf(fi.emag, "emag"), pf(fi.esign, "esign"), pf(fi.esc, "esc"), pf(fi.dc, "dc");
     pf(fi.emant, "emant");
+    return f;
+}
+
+/// The strong priors from the current counts, for the model with flat initial distributions.
+Vec<u8> strong_priors() {
+    const Slice<u8> b = S_PRIORS;
+    S_PRIORS = {};
+    ModelScope ms;
+    SModel si = SModel::build();
+    S_PRIORS = b;
+    Vec<u8> s;
+    Vec<u64> zeros;
+    auto ps = [&](const auto& t, const char* name) { put_strong(s, t, counts("s", name, count_len(t), zeros)); };
     ps(si.nz_hi, "nz_hi"), ps(si.nz_lo, "nz_lo"), ps(si.zero, "zero"), ps(si.mag, "mag"), ps(si.nze, "nze");
     ps(si.ezero, "ezero"), ps(si.emag, "emag"), ps(si.esign, "esign"), ps(si.esc, "esc"), ps(si.dc, "dc");
     ps(si.emant, "emant"), ps(si.isign, "isign"), ps(si.imant, "imant"), ps(si.csign, "csign");
@@ -204,7 +224,7 @@ std::pair<Vec<u8>, Vec<u8>> make_priors(const FModel& fi, const SModel& si) {
     ps(si.dc2, "dc2"), ps(si.nz_hi2, "nz_hi2"), ps(si.nz_lo2, "nz_lo2"), ps(si.nze2, "nze2"), ps(si.emant2, "emant2");
     ps(si.imant2, "imant2");
     put_lsw(s);
-    return {std::move(f), std::move(s)};
+    return s;
 }
 
 Vec<Vec<u8>> read_all(Slice<String> names) {
@@ -230,17 +250,24 @@ int train(Slice<String> args) {
     // flat: the initial distributions of the tables
     F_PRIORS = {};
     S_PRIORS = {};
-    FModel fi = FModel::build();
-    SModel si = SModel::build();
     // the two passes
     Vec<u8> f, s;
     for (int pass = 1; pass <= 2; pass++) {
         count(files);
-        std::tie(f, s) = make_priors(fi, si);
+        Vec<u8> nf = fast_priors();
+        Vec<u8> ns = strong_priors();
+        f = move(nf);
+        s = move(ns);
         F_PRIORS = Slice<u8>(f);
         S_PRIORS = Slice<u8>(s);
-        FModel::build();  // (checks that the model accepts them)
-        SModel::build();
+        {  // (checks that the model accepts them)
+            ModelScope ms;
+            FModel::build();
+        }
+        {
+            ModelScope ms;
+            SModel::build();
+        }
         fprintf(stderr, "pass %d: fast priors %zu bytes, strong priors %zu bytes\n", pass, f.size(), s.size());
     }
     write_file(fout, f);
@@ -254,17 +281,24 @@ bool priors_fit(Slice<u8> f, Slice<u8> s) {
     const Slice<u8> bf = F_PRIORS, bs = S_PRIORS;
     F_PRIORS = {};
     S_PRIORS = {};
-    FModel fm = FModel::build();
-    SModel sm = SModel::build();
-    F_PRIORS = bf;
-    S_PRIORS = bs;
-    bool ok = fm.nz_hi.load(f) && fm.nz_lo.load(f) && fm.zero.load(f) && fm.mag.load(f) && fm.nze.load(f) && fm.ezero.load(f) &&
+    bool ok;
+    {
+        ModelScope ms;
+        FModel fm = FModel::build();
+        ok = fm.nz_hi.load(f) && fm.nz_lo.load(f) && fm.zero.load(f) && fm.mag.load(f) && fm.nze.load(f) && fm.ezero.load(f) &&
               fm.emag.load(f) && fm.esign.load(f) && fm.esc.load(f) && fm.dc.load(f) && fm.emant.load(f) && f.empty();
-    ok = ok && sm.nz_hi.load(s) && sm.nz_lo.load(s) && sm.zero.load(s) && sm.mag.load(s) && sm.nze.load(s) && sm.ezero.load(s) &&
+    }
+    if (ok) {
+        ModelScope ms;
+        SModel sm = SModel::build();
+        ok = sm.nz_hi.load(s) && sm.nz_lo.load(s) && sm.zero.load(s) && sm.mag.load(s) && sm.nze.load(s) && sm.ezero.load(s) &&
          sm.emag.load(s) && sm.esign.load(s) && sm.esc.load(s) && sm.dc.load(s) && sm.emant.load(s) && sm.isign.load(s) &&
          sm.imant.load(s) && sm.csign.load(s);
     ok = ok && sm.ezero2.load(s) && sm.emag2.load(s) && sm.emag3.load(s) && sm.mag2.load(s) && sm.mag3.load(s) && sm.dc2.load(s) &&
          sm.nz_hi2.load(s) && sm.nz_lo2.load(s) && sm.nze2.load(s) && sm.emant2.load(s) && sm.imant2.load(s) && s.size() == 2 * NLS;
+    }
+    F_PRIORS = bf;
+    S_PRIORS = bs;
     return ok;
 }
 
@@ -310,10 +344,10 @@ int main(int argc, char** argv) {
                     "komla-jpeg-train -e <fast priors> <strong priors> <jpeg>...\n");
         return 0;
     }
-    try {
-        return args[0] == "-e" ? evaluate(Slice<String>(args).subspan(1)) : train(args);
-    } catch (const Error& e) {
-        fprintf(stderr, "error: %s\n", e.msg.c_str());
+    int rc = 0;
+    if (!attempt([&] { rc = args[0] == "-e" ? evaluate(Slice<String>(args).subspan(1)) : train(args); })) {
+        fprintf(stderr, "error: %s\n", error_msg().c_str());
         return 1;
     }
+    return rc;
 }

@@ -8,34 +8,55 @@ The C++ output must be **bit-exact** with the Rust program (compressed files byt
 identical). Fidelity beats elegance: port statement by statement, keep names, keep order of
 operations, keep integer widths. Do not "improve" or simplify algorithms.
 
-Build flags (assume them): `-std=c++17 -O3 -fwrapv -ffp-contract=off -fno-strict-aliasing`.
-`-fwrapv` makes signed overflow wrap like Rust release builds. `-ffp-contract=off` forbids FMA
-contraction (rustc never contracts).
+Build flags (assume them): `-std=c++17 -O3 -fwrapv -ffp-contract=off -fno-strict-aliasing
+-fno-exceptions -fno-rtti -nostdinc++`, linked with `-nostdlib++ -lm`. `-fwrapv` makes signed
+overflow wrap like Rust release builds. `-ffp-contract=off` forbids FMA contraction (rustc never
+contracts). The last three flags keep the C++ library out: no exceptions, no RTTI, no C++ header.
 
 ## Prelude (the first section of `komla-jpeg.cpp`, C++ only)
-Type aliases `u8 u16 u32 u64 i8 i16 i32 i64 usize isize f32 f64 u128`, `Vec<T>` = `std::vector`,
-`Slice<T>` = `Span<const T>` (`&[T]`), `SliceMut<T>` = `Span<T>` (`&mut [T]`; `Span` is the
-prelude's pointer and length with the `std::span` methods used: `subspan`, `first`, `last`, ...),
-`Arr<T,N>` = `std::array`, `Option<T>` = `std::optional`, `String` = `std::string`.
-Helpers: `fail(msg)` (throw Err), `panic(msg)`, `KJ_ASSERT(c)`, `lz32/lz64/lz16`, `tz32/tz64`,
-`pop32/pop64` (GCC/Clang builtins), `bit_cast<T>(x)` (memcpy), `uabs32/uabs64/uabs16`, `sat_sub`,
-`f2i<T>(f64)`, `select_unpredictable`,
-`prefetch_ro`, macros `KJ_INLINE` (= `#[inline(always)]`), `KJ_NOINLINE`, `KJ_FLATTEN`, `KJ_AVX2`
-(= `#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]`), `KJ_X86` (defined on x86-64;
-`#[cfg(target_arch = "x86_64")]` → `#if KJ_X86`, `#[cfg(not(...))]` → `#else`/`#if !KJ_X86`).
-`F_PRIORS` and `S_PRIORS` (`Slice<u8>`) are defined in the prelude over the arrays of the
-generated `priors.inc`. All standard `#include`s are in the prelude (the cli section adds
-`<errno.h>` and `<chrono>`). C library functions and types come from the C headers (`<stdio.h>`,
-`<string.h>`, `<stdlib.h>`, `<math.h>`, `<stdint.h>`, `<stddef.h>`) and are written without
-`std::` (`fopen`, `memcpy`, `round`, `FILE`, `size_t`, ...); `std::` is for the C++ library. No
-`<bit>` (`std::countl_zero`, `std::bit_cast`, ...: use the helpers below) and no platform
-headers.
+The prelude replaces the C++ library with the subset of Rust's that the code uses, all in
+namespace `kj`:
+* Type aliases `u8 u16 u32 u64 i8 i16 i32 i64 usize isize f32 f64 u128`.
+* `Vec<T>`: Rust's `Vec` with the `std::vector` method names used (`push_back`, `resize`,
+  `reserve`, `insert`, `erase`, `assign`, `truncate`, `set_len`, ...). Its elements are moved
+  by `memcpy` when it grows (every type here is trivially relocatable, as all Rust types are).
+  Blocks come from the tracked heap (see Errors), 64-byte aligned.
+* `Span<T>` (pointer and length: `subspan`, `first`, `last`, ...), `Slice<T>` = `Span<const T>`
+  (`&[T]`), `SliceMut<T>` = `Span<T>` (`&mut [T]`). A span converts from a `Vec`, an `Arr`, an
+  `ArrVec` or a C array.
+* `Arr<T,N>` (Rust's array, an aggregate with member `el`), `ArrVec<T,N>` (an array with a
+  length: a `Vec` with a fixed capacity, for bounded lists).
+* `Option<T>` (`None`, `has_value`, `*`, `->`, `value_or`, `take`, `emplace`), `Result<T,E>`
+  (`is_ok`, `ok`, `err`), `Pair<A,B>` (`first`, `second`), `Tuple<...>` (3 to 6 elements,
+  `_0` .. `_5`), `get<I>(t)`, structured bindings on both.
+* `String` (bytes with a terminating 0, `c_str()`), `to_string(integer)`, `operator+`.
+* `FnRef<R(A...)>`: a non-owning reference to a callable (`&mut dyn FnMut`); the callable must
+  outlive it.
+* `move`, `forward`, `swap`, `exchange`, `min`, `max`, `clamp`, `copy`, `fill`, `fill_n`,
+  `equal`, `find`, `Lim<T>` (numeric limits), `KJ_PLACE(p) T(...)` (placement new).
+* `fail(msg)`, `attempt(f)`, `error_msg()` (Rust's `Err`, see Errors), `panic(msg)`,
+  `KJ_ASSERT(c)`, `KJ_BOUND(c)` (Rust's bounds checks, in `KJ_BOUNDS` builds only).
+* Model memory: `ModelScope`, `ModelMark`, `model_vec<T>(n, v)` (see Memory).
+* `lz32/lz64/lz16`, `tz32/tz64`, `pop32/pop64` (GCC/Clang builtins), `bit_cast<T>(x)` (memcpy),
+  `uabs32/uabs64/uabs16`, `sat_sub`, `f2i<T>(f64)`, `select_unpredictable`, `prefetch_ro`.
+* Macros `KJ_INLINE` (= `#[inline(always)]`), `KJ_NOINLINE`, `KJ_FLATTEN`, `KJ_AVX2`
+  (= `#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]`), `KJ_X86` (defined on x86-64;
+  `#[cfg(target_arch = "x86_64")]` → `#if KJ_X86`, `#[cfg(not(...))]` → `#else`/`#if !KJ_X86`).
+* `F_PRIORS` and `S_PRIORS` (`Slice<u8>`) over the arrays of the generated `priors.inc`.
 
-## Language and library level
-C++17 with the GCC/Clang extensions used (`__int128`, `__builtin_*`, `__attribute__`). Of the
-standard library only C++17 parts: no `<bit>`, `<span>`, `<ranges>`, `<concepts>`, no
-`requires`, concepts, defaulted `operator==`, designated initializers or other C++20 features
-(the code must build with older standard libraries, e.g. VS2019's with Clang).
+Headers: only C headers (`<stdint.h>`, `<stddef.h>`, `<string.h>`, `<stdlib.h>`, `<stdio.h>`,
+`<math.h>`, `<float.h>`, `<setjmp.h>`, in the prelude; `<cpuid.h>` in root; `<errno.h>` and
+`<time.h>` in cli) and `<immintrin.h>`. C functions and types are written without `std::`
+(`fopen`, `memcpy`, `round`, `FILE`, `size_t`, ...). No C++ header, no `std::` anywhere, no
+platform headers.
+
+## Language level
+C++17 with the GCC/Clang extensions used (`__int128`, `__builtin_*`, `__attribute__`). No
+exceptions (`throw`, `try`, `catch`), no RTTI (`dynamic_cast`, `typeid`), no virtual functions,
+no `new`/`delete` (only `KJ_PLACE`), no static objects with constructors or destructors (a
+function-local `static` of such a type needs the C++ runtime's guard functions). No `requires`,
+concepts, defaulted `operator==`, designated initializers or other C++20 features. The code is
+also valid C++20.
 
 ## Names
 * Keep every Rust name exactly (types, functions, fields, constants, locals where practical).
@@ -64,16 +85,17 @@ standard library only C++17 parts: no `<bit>`, `<span>`, `<ranges>`, `<concepts>
 | `u128` | `u128` |
 | `[T; N]` | `Arr<T, N>` (value semantics like Rust arrays; returning by value is fine) |
 | `&[T; N]` / `&mut [T; N]` | `const Arr<T,N>&` / `Arr<T,N>&` |
-| `Vec<T>` | `Vec<T>`; `vec![x; n]` → `Vec<T>(n, x)`; `Vec::new()` → `{}` |
+| `Vec<T>` | `Vec<T>`; `vec![x; n]` → `Vec<T>(n, x)` (never braces: `Vec<u8>{x}` is not a one-element vector); `Vec::new()` → `{}`; a list with a small bound → `ArrVec<T,N>`; a model's table → `model_vec` (see Memory) |
 | `&[T]` | `Slice<T>` (pass by value); `&mut [T]` → `SliceMut<T>` |
 | `&mut [&mut [i16]]` (planes) | `SliceMut<SliceMut<i16>>`; `&[&mut [i16]]` → `Slice<SliceMut<i16>>` |
-| `Box<[T; N]>` / `Box<T>` | `std::unique_ptr<...>` or `Vec<T>` |
+| `Box<[T; N]>` / `Box<T>` | the value itself (`Option<Arr<T,N>>`) or a `Vec<T>` |
 | `String` / `&str` | `String` / `const String&` or `const char*` |
-| `(A, B)` | `std::pair<A,B>` or `std::tuple<...>` (structured bindings for `let (a, b) = ...`) |
+| `(A, B)` | `Pair<A,B>` or `Tuple<...>` (structured bindings for `let (a, b) = ...`) |
 | `Option<T>` | `Option<T>`; `Option<&T>` → `const T*` (nullptr = None) |
-| `Result<T, String>` | return `T` and `throw` on Err: see Errors |
-| `Result<(), String>` | `void`, throws |
-| enums with data | `std::variant` or a tagged struct (local to its section) |
+| `Result<T, String>` | return `T` and `fail` on Err: see Errors |
+| `Result<(), String>` | `void`, fails |
+| `Result<T, E>` matched on the spot | `Result<T, E>` (`is_ok`, `ok`, `err`) |
+| enums with data | a tagged struct, or one `Option` per variant (local to its section) |
 | `PhantomData<L>` | drop it (the type parameter stays a template parameter) |
 | `#[repr(C, align(32))] struct FCdf([u16; 16])` | `struct alignas(32) FCdf { Arr<u16,16> _0; };` |
 
@@ -108,8 +130,8 @@ Struct fields that are references (`&'a [u8]`, `&'a Frame`) become `Slice<u8>` /
 6. **Methods**: `leading_zeros` → `lz32/lz64/lz16` (defined for 0), `trailing_zeros` → `tz32/tz64`,
    `count_ones` → `pop32/pop64`, `unsigned_abs` → `uabs32/uabs64/uabs16`, `abs` → `x < 0 ? -x : x`
    in the same type (`i32::abs(i32::MIN)` wraps with -fwrapv), `saturating_sub` (unsigned) →
-   `sat_sub`, `saturating_add` → explicit clamp, `min/max/clamp` → `std::min/std::max/std::clamp`
-   with both arguments of the same type (write `std::min<u32>(a, b)` if needed), `pow` →
+   `sat_sub`, `saturating_add` → explicit clamp, `min/max/clamp` → the prelude's `min/max/clamp`
+   with both arguments of the same type (write `min<u32>(a, b)` if needed), `pow` →
    loop or exact integer expression, `rem_euclid` → explicit, `from_le_bytes` → shifts/OR,
    `to_le_bytes` → shifts, `is_power_of_two`, `next_power_of_two` → explicit.
    `checked_sub(..).and_then(..)` etc. → explicit `if`.
@@ -127,13 +149,24 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
 `kj::exp`.
 
 ## Errors and panics
-* `Err(e)` / `return Err(x.into())` → `fail(x)` (throws `kj::Error{String}`).
-* `expr?` on a `Result` → just `expr` (the exception propagates).
+* `Err(e)` / `return Err(x.into())` → `fail(x)`: it `longjmp`s to the innermost `attempt`, with the
+  message in `error_msg()`. Without one, it prints `error: <msg>` and exits with status 1 (as the
+  Rust `main` does on Err).
+* `expr?` on a `Result` → just `expr` (the failure propagates).
 * `match r { Ok(v) => A, Err(e) => B }`, `if let Ok(..)`, `.is_ok()`, `.ok()`, `.unwrap_or(..)`,
-  `.map_err(..)` on a Result → `try { ... } catch (const Error& e) { ... }`. Keep the catch as
-  narrow as the Rust match (only the call that produced the Result).
-* `?` on an `Option` inside an Option-returning fn → `if (!x) return std::nullopt;`.
-* `format!("text {}", v)` → build the string with `std::to_string` / `snprintf`; keep the text.
+  `.map_err(..)` on a Result → `if (attempt([&] { v = ...; })) A else B` (`attempt(f)` runs `f`
+  and returns false if it failed). Keep the attempt as narrow as the Rust match (only the call
+  that produced the Result).
+* A failure frees what was allocated since its `attempt` started, like Rust dropping the values
+  on the way: every `Vec` and `String` block is on a list in allocation order (the tracked heap),
+  and `fail` frees the blocks newer than the attempt's mark; it also restores the model memory
+  (`ModelScope`, `model_vec`). No destructor runs. So inside an attempt, store memory allocated
+  there into an outer object only once nothing after it can fail (assign the result at the end,
+  or to an `Option` declared outside); outer objects that are modified in place (`push_back`
+  on an outer `Vec` may move its block) are fine only if the attempt then returns normally or
+  the object is dropped anyway.
+* `?` on an `Option` inside an Option-returning fn → `if (!x) return None;`.
+* `format!("text {}", v)` → build the string with `to_string` / `snprintf`; keep the text.
 * `assert!`, `.unwrap()` / `.expect()` on None/Err, `unreachable!`, explicit `panic!` → `KJ_ASSERT`
   / `panic(...)`. `debug_assert!` → drop (or a comment).
 * Index out of bounds is a panic in Rust; in C++ indexing is unchecked. Do not add checks the Rust
@@ -146,10 +179,13 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
 * Trait implemented by unit structs used as type parameters (`FLanes` for `FBase`/`FAvx2`) →
   structs with `static` member functions; `L::find(...)`.
 * Associated consts (`const DEC: bool;`) → `static constexpr bool DEC = ...;`.
-* Trait objects (`&dyn Input`, `&mut dyn Sink`) → abstract base class with virtual methods.
+* Trait objects (`&dyn Input`, `&mut dyn Sink`) → one concrete struct covering the
+  implementations (no virtual functions: `Input` is a slice, optionally a window into another
+  `Input`).
 * `impl FnMut(..)` / `impl Fn(..)` parameters → template parameter `F&& f` (call as `f(...)`);
   closures → lambdas capturing by reference `[&]` unless Rust uses `move` semantics that matter.
-* `progress: &mut dyn FnMut(f32)` → `const std::function<void(f32)>& progress`.
+* `progress: &mut dyn FnMut(f32)` → `const FnRef<void(f32)>& progress` (pass a named lambda; a
+  temporary would end before the `FnRef`).
 * `#[inline(always)]` → `KJ_INLINE`; `#[inline]` → `inline`; `#[inline(never)]` → `KJ_NOINLINE`.
 * `#[target_feature(enable = "avx2...")] unsafe fn` → `KJ_AVX2` function. AVX2 intrinsics may only
   appear in `KJ_AVX2` functions. Generic code instantiated for AVX2 lanes (e.g.
@@ -159,12 +195,13 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
   (an optimisation barrier) → `__asm__("" : "+x"(v));`.
 * `std::hint::select_unpredictable(c, a, b)` → `select_unpredictable(c, a, b)` (types must match).
 * `get_unchecked(i)` / `get_unchecked_mut(i)` → `[i]`.
-* `OnceLock` lazy tables → function-local `static` (thread-safe init), returning a reference.
+* `OnceLock` lazy tables → a global table and a flag, filled by a `KJ_NOINLINE` function on
+  first use (`tables()`, `reciprocals()`, `has_avx2()`); the program has one thread.
 * `const` / `static` items: `const X: u32 = 5;` → `constexpr u32 X = 5;`. Tables built by a Rust
   `const { ... }` block → `constexpr Arr<...> X = [] { ...; return t; }();` (a constexpr
-  lambda with loops; C++17 rules: initialize every variable, no `std::array::fill`, no std
-  algorithms, no `std::pair` assignment). If a table cannot be `constexpr` (needs floating functions, heap), compute it
-  once at run time in a function-local static.
+  lambda with loops; C++17 rules: initialize every variable). If a table cannot be `constexpr`
+  (needs floating functions), compute it once at run time as above. A global of a type with a
+  constructor needs a guard or a static initializer: give such tables no member initializers.
 * `impl Trait for T` blocks that only exist for generics may be merged into the struct definition.
 
 ## Iterators and slices
@@ -174,12 +211,23 @@ floating-point sums matters). `iter().zip()`, `enumerate()`, `chunks_exact(n)`, 
 (first or last maximum? Rust's `max_by_key` returns the LAST maximal element, `min_by_key` the
 FIRST minimal one) — port exactly. `slice[a..b]` → `s.subspan(a, b - a)`; `&s[a..]` →
 `s.subspan(a)`; `s.split_at(k)` → two subspans; `split_at_mut` likewise. `v.extend_from_slice(s)`
-→ `v.insert(v.end(), s.begin(), s.end())`. `v.push(x)` → `push_back`. `v.truncate(n)` →
-`resize(n)` only if `n < size`. `to_vec()` → `Vec<T>(s.begin(), s.end())`. `copy_from_slice` →
-`std::copy` / `memcpy`. `fill` → `std::fill`. `v.len()` → `size()`. `is_empty()` → `empty()`.
-`binary_search`, `sort`, `sort_by_key` (stable!) → `std::stable_sort` where Rust's sort is stable
-(`sort`, `sort_by`, `sort_by_key` are stable; `sort_unstable*` are not — use `std::sort` only for
-those, and only if ties cannot change the result).
+→ `v.append(s.data(), s.size())` or `v.insert(v.end(), s.begin(), s.end())`. `v.push(x)` →
+`push_back`. `v.truncate(n)` → `truncate(n)`. `to_vec()` → `Vec<T>(s.begin(), s.end())`.
+`copy_from_slice` → `copy` / `memcpy`. `fill` → `fill` / `fill_n`. `v.len()` → `size()`.
+`is_empty()` → `empty()`. There is no sort: the Rust code sorts nothing that needs one (a sort,
+if ever needed, must be stable where Rust's is: `sort`, `sort_by`, `sort_by_key`).
+
+## Memory
+* The models' tables are not vectors but views into one static array, `g_model_mem`
+  (`MODEL_MEM` = 66 MiB, in .bss): one model is in use at a time, so each starts the array afresh.
+  A coder opens a `ModelScope` before it builds its model; `model_vec<T>(n, v)` (Rust's
+  `vec![v; n]`) returns a `SliceMut<T>` of model memory. Using model memory outside a scope, a
+  second scope inside one, or more than `MODEL_MEM` is a panic. The comment at `MODEL_MEM` lists
+  the measured peaks; a change to a model's tables must keep its peak below it.
+* The stripe coders also take their per-stripe tables from model memory, and under a
+  `ModelMark` (which releases what was taken after it at its end) the scratch of each MCU row.
+* What depends on the input's size (file buffers, coefficients, containers' sections) stays in
+  `Vec`s; small bounded lists (components, Huffman tables, MCU blocks) are `ArrVec`s or `Arr`s.
 
 ## Layout of `komla-jpeg.cpp`
 * Sections in the Rust file's order: `prelude` (C++ only), `root` (root items incl. `NATURAL`, CRC,
@@ -202,7 +250,8 @@ those, and only if ties cannot change the result).
 
 ## Checking a change
 `make` must stay free of warnings with Clang and with `make CXX=g++` (`-Wall -Wextra`;
-`-Wsign-compare` warnings in particular usually mean a missing cast). Then compare with the Rust
+`-Wsign-compare` warnings in particular usually mean a missing cast), and link without the C++
+library (`nm` shows no `std::` or `__cxa_` symbol). Then compare with the Rust
 tool on a set of files: `EXTRA=1 tests/compare.sh <rust komla-jpeg> ./komla-jpeg <files>`, which
 also covers `-t` and the SSE2 paths. To localise a difference, build the hybrid (README.md) and
 route one module at a time to C++ with `KJ_CPP`.

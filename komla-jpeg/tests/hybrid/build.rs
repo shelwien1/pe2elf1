@@ -5,7 +5,7 @@ fn main() {
     let here = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let src = format!("{here}/../..");
     let mut c = Command::new(std::env::var("CXX").unwrap_or("clang++".into()));
-    c.args(["-std=c++17", "-O2", "-fwrapv", "-ffp-contract=off", "-fno-strict-aliasing", "-c", "-o"]).arg(format!("{out}/ffi.o")).arg(format!("-I{src}")).arg(format!("{here}/ffi.cpp"));
+    c.args(["-std=c++17", "-O2", "-fwrapv", "-ffp-contract=off", "-fno-strict-aliasing", "-fno-exceptions", "-fno-rtti", "-nostdinc++", "-c", "-o"]).arg(format!("{out}/ffi.o")).arg(format!("-I{src}")).arg(format!("{here}/ffi.cpp"));
     if let Ok(x) = std::env::var("KJ_CXXFLAGS") {
         c.args(x.split_whitespace());
     }
@@ -15,7 +15,6 @@ fn main() {
     assert!(st.success());
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=kjffi");
-    println!("cargo:rustc-link-lib=dylib=stdc++");
     println!("cargo:rerun-if-env-changed=KJ_CXXFLAGS");
     println!("cargo:rerun-if-changed={here}/ffi.cpp");
     println!("cargo:rerun-if-changed={src}/komla-jpeg.cpp");

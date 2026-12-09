@@ -14,27 +14,17 @@
 // ===== prelude (C++ only) =====
 // Type names after Rust's, helpers with Rust semantics; everything lives in namespace kj.
 
+// No C++ library: only C headers, so the program builds with -fno-exceptions -fno-rtti
+// -nostdinc++ and links without libstdc++ (or the MSVC C++ runtime). The containers below are
+// the subset of Rust's Vec, array, Option, String and tuples the code uses.
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
-#include <array>
-#include <vector>
-#include <string>
-#include <optional>
-#include <tuple>
-#include <utility>
-#include <algorithm>
-#include <functional>
-#include <memory>
-#include <limits>
-#include <type_traits>
-#include <variant>
-#ifdef KJ_TRAIN
-#include <map>
-#endif
+#include <float.h>
+#include <setjmp.h>
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define KJ_X86 1
@@ -43,6 +33,7 @@
 
 #define KJ_INLINE inline __attribute__((always_inline))
 #define KJ_NOINLINE __attribute__((noinline))
+#define KJ_NONNULL __attribute__((returns_nonnull))
 // Inlines the generic model and coder code into the AVX2 entry points (Rust gets this from
 // #[inline(always)] inside #[target_feature] functions). GCC's flatten inlines cold paths too and
 // slows decoding down by half, so it is used with Clang only.
@@ -55,6 +46,14 @@
 #endif
 // what Rust's #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")] enables
 #define KJ_AVX2 __attribute__((target("avx2,bmi,bmi2,lzcnt,popcnt")))
+
+// Placement new without <new>: KJ_PLACE(p) T(args) constructs a T at p.
+namespace kj {
+struct Place {};
+}  // namespace kj
+inline void* operator new(size_t, kj::Place, void* p) noexcept { return p; }
+inline void operator delete(void*, kj::Place, void*) noexcept {}
+#define KJ_PLACE(p) new (::kj::Place{}, (void*)(p))
 
 namespace kj {
 
@@ -74,17 +73,6 @@ __extension__ typedef unsigned __int128 u128;
 
 static_assert(sizeof(usize) == 8, "64-bit targets only (Rust usize arithmetic is ported as 64-bit)");
 
-template <class T> using Vec = std::vector<T>;
-template <class T, usize N> using Arr = std::array<T, N>;
-template <class T> using Option = std::optional<T>;
-using String = std::string;
-
-// Err(String): thrown, caught where the Rust code inspects a Result.
-struct Error {
-    String msg;
-};
-[[noreturn]] inline void fail(String m) { throw Error{std::move(m)}; }
-
 // Rust panics (assert!, unwrap on None, unreachable!, ...): the Rust build aborts (panic = "abort").
 [[noreturn]] inline void panic(const char* what) {
     fprintf(stderr, "panic: %s\n", what);
@@ -95,10 +83,8 @@ struct Error {
     do { \
         if (!(c)) ::kj::panic("assertion failed: " #c); \
     } while (0)
-
-// Rust's &[T] and &mut [T]: Slice<T> = Span<const T>, SliceMut<T> = Span<T> (the subset of
-// std::span the code uses, without <span>). Indices and subslices are checked (a panic, as in
-// Rust) only in builds with KJ_BOUNDS (`make komla-jpeg-san`).
+// Indices and subslices of the containers are checked (a panic, as in Rust) only in builds with
+// KJ_BOUNDS (`make komla-jpeg-san`).
 #ifdef KJ_BOUNDS
 #define KJ_BOUND(c) KJ_ASSERT(c)
 #else
@@ -106,10 +92,192 @@ struct Error {
     do {            \
     } while (0)
 #endif
-template <class T> struct Span;
-template <class T> struct IsSpan : std::false_type {};
-template <class T> struct IsSpan<Span<T>> : std::true_type {};
+
+// ----- what <utility> and <type_traits> would give
+template <class T> struct RemoveRef_ {
+    using type = T;
+};
+template <class T> struct RemoveRef_<T&> {
+    using type = T;
+};
+template <class T> struct RemoveRef_<T&&> {
+    using type = T;
+};
+template <class T> using RemoveRef = typename RemoveRef_<T>::type;
+template <class T> struct RemoveConst_ {
+    using type = T;
+};
+template <class T> struct RemoveConst_<const T> {
+    using type = T;
+};
+template <class T> using RemoveConst = typename RemoveConst_<T>::type;
+template <class T> using Decay = RemoveConst<RemoveRef<T>>;
+template <bool B, class T = void> struct EnableIf_ {};
+template <class T> struct EnableIf_<true, T> {
+    using type = T;
+};
+template <bool B, class T = void> using EnableIf = typename EnableIf_<B, T>::type;
+template <class A, class B> constexpr bool IS_SAME = false;
+template <class A> constexpr bool IS_SAME<A, A> = true;
+template <class T> constexpr bool IS_CONST = false;
+template <class T> constexpr bool IS_CONST<const T> = true;
+
+template <class T> constexpr KJ_INLINE RemoveRef<T>&& move(T&& x) noexcept { return static_cast<RemoveRef<T>&&>(x); }
+template <class T> constexpr KJ_INLINE T&& forward(RemoveRef<T>& x) noexcept { return static_cast<T&&>(x); }
+template <class T> constexpr KJ_INLINE T&& forward(RemoveRef<T>&& x) noexcept { return static_cast<T&&>(x); }
+template <class T> KJ_INLINE void swap(T& a, T& b) {
+    T t = move(a);
+    a = move(b);
+    b = move(t);
+}
+template <class T, class U = T> KJ_INLINE T exchange(T& obj, U&& v) {
+    T old = move(obj);
+    obj = forward<U>(v);
+    return old;
+}
+// (with the C++ library's semantics: min returns a unless b < a, max a unless a < b)
+template <class T> constexpr KJ_INLINE T min(T a, T b) { return b < a ? b : a; }
+template <class T> constexpr KJ_INLINE T max(T a, T b) { return a < b ? b : a; }
+template <class T> constexpr KJ_INLINE T clamp(T v, T lo, T hi) { return v < lo ? lo : hi < v ? hi : v; }
+
+// The range of an integer type (Rust's T::MIN, T::MAX).
+template <class T> struct Lim {
+    static constexpr bool SIGNED = (T)-1 < (T)0;
+    static constexpr T max() { return SIGNED ? (T)((((T)1 << (sizeof(T) * 8 - 2)) - 1) * 2 + 1) : (T) ~(T)0; }
+    static constexpr T min() { return SIGNED ? (T)(-max() - 1) : (T)0; }
+};
+
+// ----- heap
+// Every block of the containers is on one list, oldest first, so that `fail` can free what was
+// allocated since the `attempt` it returns to (what dropping the values does in Rust). A block
+// that replaces another (a grown vector) takes the other's age and place on the list. The
+// blocks are aligned for AVX2 (FCdf, SCdf).
+struct HeapBlk {
+    HeapBlk* prev;
+    HeapBlk* next;
+    u64 seq;
+    void* raw;
+};
+inline HeapBlk g_heap = {&g_heap, &g_heap, 0, nullptr};
+inline u64 g_heap_seq = 0;
+constexpr usize HEAP_ALIGN = 64;
+
+[[noreturn]] inline void out_of_memory() { panic("memory allocation failed"); }
+
+KJ_NONNULL inline void* heap_alloc(usize bytes) {
+    if (bytes > ((usize)1 << 60)) out_of_memory();
+    void* raw = malloc(bytes + sizeof(HeapBlk) + HEAP_ALIGN);
+    if (raw == nullptr) out_of_memory();
+    uintptr_t a = ((uintptr_t)raw + sizeof(HeapBlk) + HEAP_ALIGN - 1) & ~(uintptr_t)(HEAP_ALIGN - 1);
+    HeapBlk* b = (HeapBlk*)a - 1;
+    b->raw = raw;
+    b->seq = ++g_heap_seq;
+    b->prev = g_heap.prev;
+    b->next = &g_heap;
+    g_heap.prev->next = b;
+    g_heap.prev = b;
+    return (void*)a;
+}
+inline void heap_free(void* p) {
+    if (p == nullptr) return;
+    HeapBlk* b = (HeapBlk*)p - 1;
+    b->prev->next = b->next;
+    b->next->prev = b->prev;
+    free(b->raw);
+}
+/// A block of `bytes` to replace block `p` (which the caller frees): of p's age, next to it.
+KJ_NONNULL inline void* heap_alloc_like(usize bytes, void* p) {
+    void* q = heap_alloc(bytes);
+    if (p == nullptr) return q;
+    HeapBlk* a = (HeapBlk*)p - 1;
+    HeapBlk* b = (HeapBlk*)q - 1;
+    b->prev->next = b->next;
+    b->next->prev = b->prev;
+    b->seq = a->seq;
+    b->prev = a;
+    b->next = a->next;
+    a->next->prev = b;
+    a->next = b;
+    return q;
+}
+/// Frees every block allocated after `mark` (a value of g_heap_seq).
+inline void heap_release(u64 mark) {
+    while (g_heap.prev != &g_heap && g_heap.prev->seq > mark) {
+        HeapBlk* b = g_heap.prev;
+        b->prev->next = &g_heap;
+        g_heap.prev = b->prev;
+        free(b->raw);
+    }
+}
+
+// ----- containers
+// Elements are moved by copying their bytes, as Rust does (no type here points into itself).
+template <class T> struct Vec;
+template <class T, usize N> struct Arr;
+template <class T, usize N> struct ArrVec;
+
+// Rust's [T; N]
+template <class T, usize N> struct Arr {
+    T el[N];
+
+    constexpr T& operator[](usize i) {
+        KJ_BOUND(i < N);
+        return el[i];
+    }
+    constexpr const T& operator[](usize i) const {
+        KJ_BOUND(i < N);
+        return el[i];
+    }
+    constexpr T* data() { return el; }
+    constexpr const T* data() const { return el; }
+    static constexpr usize size() { return N; }
+    constexpr T* begin() { return el; }
+    constexpr T* end() { return el + N; }
+    constexpr const T* begin() const { return el; }
+    constexpr const T* end() const { return el + N; }
+    constexpr void fill(const T& v) {
+        for (usize i = 0; i < N; i++) el[i] = v;
+    }
+    constexpr bool operator==(const Arr& o) const {
+        for (usize i = 0; i < N; i++) {
+            if (!(el[i] == o.el[i])) return false;
+        }
+        return true;
+    }
+    constexpr bool operator!=(const Arr& o) const { return !(*this == o); }
+};
+
+// A vector of at most N elements, held inline (no heap).
+template <class T, usize N> struct ArrVec {
+    Arr<T, N> el{};
+    usize n = 0;
+
+    void push_back(const T& v) {
+        KJ_ASSERT(n < N);
+        el[n++] = v;
+    }
+    T* data() { return el.data(); }
+    const T* data() const { return el.data(); }
+    usize size() const { return n; }
+    bool empty() const { return n == 0; }
+    void clear() { n = 0; }
+    T* begin() { return el.data(); }
+    T* end() { return el.data() + n; }
+    const T* begin() const { return el.data(); }
+    const T* end() const { return el.data() + n; }
+    T& operator[](usize i) {
+        KJ_BOUND(i < n);
+        return el[i];
+    }
+    const T& operator[](usize i) const {
+        KJ_BOUND(i < n);
+        return el[i];
+    }
+};
+
+// Rust's &[T] and &mut [T]: Slice<T> = Span<const T>, SliceMut<T> = Span<T>.
 template <class T> struct Span {
+    using M = RemoveConst<T>;
     T* p = nullptr;
     usize n = 0;
 
@@ -117,13 +285,15 @@ template <class T> struct Span {
     constexpr Span(T* data, usize size) : p(data), n(size) {}
     template <usize N> constexpr Span(T (&a)[N]) : p(a), n(N) {}
     /// a SliceMut as a Slice
-    template <class U, class = std::enable_if_t<std::is_same_v<const U, T> && !std::is_same_v<U, T>>>
+    template <class U, class = EnableIf<IS_CONST<T> && IS_SAME<const U, T>>>
     constexpr Span(const Span<U>& s) : p(s.data()), n(s.size()) {}
     /// the elements of a vector or an array (of a temporary one only for a Slice)
-    template <class C, class D = std::remove_cv_t<std::remove_reference_t<C>>,
-              class = std::enable_if_t<!IsSpan<D>::value && std::is_convertible_v<decltype(std::declval<C&>().data()), T*> &&
-                                       (std::is_lvalue_reference_v<C> || std::is_const_v<T>)>>
-    constexpr Span(C&& c) : p(c.data()), n(c.size()) {}
+    constexpr Span(Vec<M>& v) : p(v.data()), n(v.size()) {}
+    template <class U = T, class = EnableIf<IS_CONST<U>>> constexpr Span(const Vec<M>& v) : p(v.data()), n(v.size()) {}
+    template <usize N> constexpr Span(Arr<M, N>& a) : p(a.data()), n(N) {}
+    template <usize N, class U = T, class = EnableIf<IS_CONST<U>>> constexpr Span(const Arr<M, N>& a) : p(a.data()), n(N) {}
+    template <usize N> constexpr Span(ArrVec<M, N>& a) : p(a.data()), n(a.size()) {}
+    template <usize N, class U = T, class = EnableIf<IS_CONST<U>>> constexpr Span(const ArrVec<M, N>& a) : p(a.data()), n(a.size()) {}
 
     constexpr T* data() const { return p; }
     constexpr usize size() const { return n; }
@@ -161,6 +331,713 @@ template <class T> struct Span {
 template <class T> using Slice = Span<const T>;  // &[T]
 template <class T> using SliceMut = Span<T>;     // &mut [T]
 
+// Constructs k copies of v at d (memset when v is all zero bytes).
+template <class T> void fill_val(T* d, usize k, const T& v) {
+    if (k == 0 || d == nullptr) return;  // (d is null when k is 0; GCC cannot always tell)
+    if constexpr (__is_trivially_copyable(T)) {
+        const u8* b = (const u8*)&v;
+        usize z = 0;
+        while (z < sizeof(T) && b[z] == 0) z++;
+        if (z == sizeof(T)) {
+            memset((void*)d, 0, k * sizeof(T));
+            return;
+        }
+    }
+    for (usize i = 0; i < k; i++) KJ_PLACE(d + i) T(v);
+}
+
+// Rust's Vec<T>
+template <class T> struct Vec {
+    T* p = nullptr;
+    usize n = 0;
+    usize cap = 0;
+
+    Vec() = default;
+    explicit Vec(usize count) { resize(count); }
+    Vec(usize count, const T& v) { resize(count, v); }
+    Vec(const T* first, const T* last) { append(first, (usize)(last - first)); }
+    Vec(const Vec& o) { append(o.p, o.n); }
+    Vec(Vec&& o) noexcept : p(o.p), n(o.n), cap(o.cap) {
+        o.p = nullptr;
+        o.n = 0;
+        o.cap = 0;
+    }
+    ~Vec() {
+        clear();
+        heap_free(p);
+    }
+    Vec& operator=(const Vec& o) {
+        if (this != &o) {
+            clear();
+            append(o.p, o.n);
+        }
+        return *this;
+    }
+    Vec& operator=(Vec&& o) noexcept {
+        if (this != &o) {
+            clear();
+            heap_free(p);
+            p = o.p;
+            n = o.n;
+            cap = o.cap;
+            o.p = nullptr;
+            o.n = 0;
+            o.cap = 0;
+        }
+        return *this;
+    }
+
+    T* data() { return p; }
+    const T* data() const { return p; }
+    usize size() const { return n; }
+    bool empty() const { return n == 0; }
+    usize capacity() const { return cap; }
+    T* begin() { return p; }
+    T* end() { return p + n; }
+    const T* begin() const { return p; }
+    const T* end() const { return p + n; }
+    T& operator[](usize i) {
+        KJ_BOUND(i < n);
+        return p[i];
+    }
+    const T& operator[](usize i) const {
+        KJ_BOUND(i < n);
+        return p[i];
+    }
+    T& front() {
+        KJ_BOUND(n > 0);
+        return p[0];
+    }
+    T& back() {
+        KJ_BOUND(n > 0);
+        return p[n - 1];
+    }
+    const T& back() const {
+        KJ_BOUND(n > 0);
+        return p[n - 1];
+    }
+
+    /// Capacity for `c` elements (exactly, if it grows).
+    void reserve(usize c) {
+        if (c > cap) relocate(c);
+    }
+    void push_back(const T& v) {
+        if (n == cap) {
+            T* old = relocate_keep(grown(n + 1));  // (v may be an element: copied before the free)
+            KJ_PLACE(p + n) T(v);
+            heap_free(old);
+        } else {
+            KJ_PLACE(p + n) T(v);
+        }
+        n++;
+    }
+    void push_back(T&& v) {
+        if (n == cap) {
+            // (v is not an element: Rust cannot move out of one)
+            KJ_BOUND(!(&v >= p && &v < p + n));
+            relocate(grown(n + 1));
+            KJ_PLACE(p + n) T(move(v));
+        } else {
+            KJ_PLACE(p + n) T(move(v));
+        }
+        n++;
+    }
+    void pop_back() {
+        KJ_BOUND(n > 0);
+        n--;
+        p[n].~T();
+    }
+    void resize(usize m) {
+        if (m < n) {
+            truncate(m);
+            return;
+        }
+        if (m > cap) relocate(grown(m));
+        if constexpr (__is_trivially_constructible(T)) {
+            if (m > n) memset((void*)(p + n), 0, (m - n) * sizeof(T));  // (value-initialized: zero)
+        } else {
+            for (usize i = n; i < m; i++) KJ_PLACE(p + i) T();
+        }
+        n = m;
+    }
+    void resize(usize m, const T& v) {
+        if (m < n) {
+            truncate(m);
+            return;
+        }
+        if (m > cap) {
+            T* old = relocate_keep(grown(m));  // (v may be an element: copied before the free)
+            fill_into(p + n, m - n, v);
+            heap_free(old);
+        } else {
+            fill_into(p + n, m - n, v);
+        }
+        n = m;
+    }
+    /// Rust's set_len: the first `m` (at most the capacity) elements are the vector's; for
+    /// elements without constructors written through data() beyond the length.
+    void set_len(usize m) {
+        KJ_BOUND(m <= cap);
+        n = m;
+    }
+    void truncate(usize m) {
+        if (m >= n) return;
+        for (usize i = m; i < n; i++) p[i].~T();
+        n = m;
+    }
+    void clear() { truncate(0); }
+    void assign(usize m, const T& v) {
+        clear();
+        resize(m, v);
+    }
+    void assign(const T* first, const T* last) {
+        Vec t(first, last);
+        swap(t);
+    }
+    /// Appends copies of `k` elements at `src` (which may be in this vector).
+    void append(const T* src, usize k) {
+        if (k == 0) return;
+        if (n + k > cap) {
+            usize c = grown(n + k);
+            T* q = (T*)heap_alloc_like(bytes(c), p);
+            if (n > 0) memcpy((void*)q, (const void*)p, n * sizeof(T));
+            copy_into(q + n, src, k);
+            heap_free(p);
+            p = q;
+            cap = c;
+        } else {
+            copy_into(p + n, src, k);
+        }
+        n += k;
+    }
+    T* insert(T* pos, const T* first, const T* last) {
+        usize i = (usize)(pos - p);
+        usize k = (usize)(last - first);
+        if (i == n) {
+            append(first, k);
+            return p + i;
+        }
+        Vec t;
+        t.reserve(n + k);
+        t.append(p, i);
+        t.append(first, k);
+        t.append(p + i, n - i);
+        swap(t);
+        return p + i;
+    }
+    T* erase(T* first, T* last) {
+        usize i = (usize)(first - p);
+        usize k = (usize)(last - first);
+        for (usize j = i; j < i + k; j++) p[j].~T();
+        if (n - i - k > 0) memmove((void*)(p + i), (const void*)(p + i + k), (n - i - k) * sizeof(T));
+        n -= k;
+        return p + i;
+    }
+    T* erase(T* pos) { return erase(pos, pos + 1); }
+    void swap(Vec& o) {
+        T* tp = p;
+        usize tn = n, tc = cap;
+        p = o.p;
+        n = o.n;
+        cap = o.cap;
+        o.p = tp;
+        o.n = tn;
+        o.cap = tc;
+    }
+    bool operator==(const Vec& o) const {
+        if (n != o.n) return false;
+        for (usize i = 0; i < n; i++) {
+            if (!(p[i] == o.p[i])) return false;
+        }
+        return true;
+    }
+    bool operator!=(const Vec& o) const { return !(*this == o); }
+
+   private:
+    static usize bytes(usize c) {
+        if (c > ((usize)1 << 60) / sizeof(T)) out_of_memory();
+        return c * sizeof(T);
+    }
+    usize grown(usize need) const {
+        usize c = cap * 2;
+        if (c < need) c = need;
+        if (c < 4) c = 4;
+        return c;
+    }
+    /// Moves the elements to a new block for `c` elements; returns the old block, which the
+    /// caller frees (`heap_free`) once nothing reads it any more.
+    T* relocate_keep(usize c) {
+        T* old = p;
+        T* q = (T*)heap_alloc_like(bytes(c), p);
+        if (n > 0) memcpy((void*)q, (const void*)p, n * sizeof(T));
+        p = q;
+        cap = c;
+        return old;
+    }
+    void relocate(usize c) { heap_free(relocate_keep(c)); }
+    /// `k` copies of `v` at d (memset when its bytes are all 0)
+    static void fill_into(T* d, usize k, const T& v) { fill_val(d, k, v); }
+    static void copy_into(T* d, const T* s, usize k) {
+        if (k == 0) return;  // (d or s may be null)
+        if constexpr (__is_trivially_copyable(T)) {
+            memcpy((void*)d, (const void*)s, k * sizeof(T));
+        } else {
+            for (usize i = 0; i < k; i++) KJ_PLACE(d + i) T(s[i]);
+        }
+    }
+};
+
+// ----- model memory
+// The tables of the models (whose sizes do not depend on the input beyond a few size classes)
+// are views into one static array instead of vectors: one model is in use at a time (stripes
+// are coded one after another; a container's header, trailer and nested containers before or
+// after its stripes), so a model starts the array afresh. `ModelScope` marks where a model is
+// in use (built, then coded); `model_vec` hands out its tables. The coders of -s and -f also
+// take the tables of a stripe and, under a `ModelMark`, the scratch of an MCU row from it.
+// (the largest: the -m model with 2^15 or more blocks per stripe, 68,280,768 bytes; the byte
+// model of `encode`, 67,534,208; the strong model, 3,709,640, with at most about 30 MB more for
+// the stripe and row tables at 8192 blocks per row (7,524,092 in all at 65,500 pixels, 4:4:4:4);
+// the fast model, 549,120)
+constexpr usize MODEL_MEM = (usize)66 << 20;
+// (static, not inline: MinGW GCC stores an inline array in the file instead of in .bss)
+alignas(64) static u8 g_model_mem[MODEL_MEM];
+inline usize g_model_used = 0;
+inline bool g_model_open = false;
+
+struct ModelScope {
+    ModelScope() {
+        if (g_model_open) panic("two models in use at once");
+        g_model_open = true;
+        g_model_used = 0;
+    }
+    ~ModelScope() { g_model_open = false; }
+    ModelScope(const ModelScope&) = delete;
+    ModelScope& operator=(const ModelScope&) = delete;
+};
+
+/// `n` elements of model memory (in a `ModelScope`), each a copy of `v` (Rust: vec![v; n]).
+template <class T> SliceMut<T> model_vec(usize n, const T& v) {
+    if (!g_model_open) panic("model memory used outside a ModelScope");
+    usize a = (g_model_used + 63) & ~(usize)63;
+    if (n > (MODEL_MEM - a) / sizeof(T)) panic("model memory exhausted (MODEL_MEM)");
+    T* q = (T*)(g_model_mem + a);
+    fill_val(q, n, v);
+    g_model_used = a + n * sizeof(T);
+    return SliceMut<T>(q, n);
+}
+template <class T> SliceMut<T> model_vec(usize n) { return model_vec<T>(n, T()); }
+
+/// Scratch model memory: what `model_vec` hands out while a mark lives is released at its end.
+struct ModelMark {
+    usize at = g_model_used;
+    ModelMark() = default;
+    ~ModelMark() { g_model_used = at; }
+    ModelMark(const ModelMark&) = delete;
+    ModelMark& operator=(const ModelMark&) = delete;
+};
+
+// Rust's Option<T>
+struct NoneT {
+    explicit constexpr NoneT(int) {}
+};
+inline constexpr NoneT None{0};
+template <class T> struct Option {
+    union {
+        char e_;
+        T v;
+    };
+    bool has;
+
+    constexpr Option() : e_(0), has(false) {}
+    constexpr Option(NoneT) : e_(0), has(false) {}
+    Option(const T& x) : has(true) { KJ_PLACE(&v) T(x); }
+    Option(T&& x) : has(true) { KJ_PLACE(&v) T(move(x)); }
+    Option(const Option& o) : has(o.has) {
+        if (has) KJ_PLACE(&v) T(o.v);
+    }
+    Option(Option&& o) : has(o.has) {
+        if (has) KJ_PLACE(&v) T(move(o.v));
+    }
+    ~Option() { reset(); }
+    Option& operator=(const Option& o) {
+        if (this != &o) {
+            reset();
+            if (o.has) {
+                KJ_PLACE(&v) T(o.v);
+                has = true;
+            }
+        }
+        return *this;
+    }
+    Option& operator=(Option&& o) {
+        if (this != &o) {
+            reset();
+            if (o.has) {
+                KJ_PLACE(&v) T(move(o.v));
+                has = true;
+            }
+        }
+        return *this;
+    }
+    Option& operator=(NoneT) {
+        reset();
+        return *this;
+    }
+    Option& operator=(const T& x) {
+        reset();
+        KJ_PLACE(&v) T(x);
+        has = true;
+        return *this;
+    }
+    Option& operator=(T&& x) {
+        reset();
+        KJ_PLACE(&v) T(move(x));
+        has = true;
+        return *this;
+    }
+
+    explicit operator bool() const { return has; }
+    bool has_value() const { return has; }
+    T& operator*() {
+        KJ_BOUND(has);
+        return v;
+    }
+    const T& operator*() const {
+        KJ_BOUND(has);
+        return v;
+    }
+    T* operator->() {
+        KJ_BOUND(has);
+        return &v;
+    }
+    const T* operator->() const {
+        KJ_BOUND(has);
+        return &v;
+    }
+    template <class U> T value_or(U&& d) const { return has ? v : (T)forward<U>(d); }
+    /// Rust's take(): the value, leaving None
+    Option take() {
+        Option r = move(*this);
+        reset();
+        return r;
+    }
+    void reset() {
+        if (has) {
+            v.~T();
+            has = false;
+        }
+    }
+    template <class... A> T& emplace(A&&... a) {
+        reset();
+        KJ_PLACE(&v) T(forward<A>(a)...);
+        has = true;
+        return v;
+    }
+    bool operator==(const Option& o) const { return has == o.has && (!has || v == o.v); }
+    bool operator!=(const Option& o) const { return !(*this == o); }
+};
+
+// Rust's Result<T, E> as data: `is_ok` says which of the two holds the value.
+template <class T, class E> struct Result {
+    bool is_ok = false;
+    T ok{};
+    E err{};
+};
+
+// Rust's tuples: Pair (with C++'s member names first and second) and Tuple<...> (_0, _1, ...);
+// get<I>(t) is t.I.
+template <class A, class B> struct Pair {
+    A first;
+    B second;
+
+    constexpr Pair() : first(), second() {}
+    constexpr Pair(const A& a, const B& b) : first(a), second(b) {}
+    template <class X, class Y> constexpr Pair(X&& a, Y&& b) : first(forward<X>(a)), second(forward<Y>(b)) {}
+    bool operator==(const Pair& o) const { return first == o.first && second == o.second; }
+    bool operator!=(const Pair& o) const { return !(*this == o); }
+};
+template <class A, class B> Pair(A, B) -> Pair<A, B>;
+
+template <class... T> struct Tuple;
+template <class A, class B, class C> struct Tuple<A, B, C> {
+    A _0;
+    B _1;
+    C _2;
+
+    constexpr Tuple() : _0(), _1(), _2() {}
+    constexpr Tuple(const A& a, const B& b, const C& c) : _0(a), _1(b), _2(c) {}
+    template <class X, class Y, class Z>
+    constexpr Tuple(X&& a, Y&& b, Z&& c) : _0(forward<X>(a)), _1(forward<Y>(b)), _2(forward<Z>(c)) {}
+    bool operator==(const Tuple& o) const { return _0 == o._0 && _1 == o._1 && _2 == o._2; }
+};
+template <class A, class B, class C, class D> struct Tuple<A, B, C, D> {
+    A _0;
+    B _1;
+    C _2;
+    D _3;
+
+    constexpr Tuple() : _0(), _1(), _2(), _3() {}
+    constexpr Tuple(const A& a, const B& b, const C& c, const D& d) : _0(a), _1(b), _2(c), _3(d) {}
+    template <class X, class Y, class Z, class W>
+    constexpr Tuple(X&& a, Y&& b, Z&& c, W&& d) : _0(forward<X>(a)), _1(forward<Y>(b)), _2(forward<Z>(c)), _3(forward<W>(d)) {}
+};
+template <class A, class B, class C, class D, class E> struct Tuple<A, B, C, D, E> {
+    A _0;
+    B _1;
+    C _2;
+    D _3;
+    E _4;
+
+    constexpr Tuple() : _0(), _1(), _2(), _3(), _4() {}
+    constexpr Tuple(const A& a, const B& b, const C& c, const D& d, const E& e) : _0(a), _1(b), _2(c), _3(d), _4(e) {}
+};
+template <class A, class B, class C, class D, class E, class F> struct Tuple<A, B, C, D, E, F> {
+    A _0;
+    B _1;
+    C _2;
+    D _3;
+    E _4;
+    F _5;
+
+    constexpr Tuple() : _0(), _1(), _2(), _3(), _4(), _5() {}
+    constexpr Tuple(const A& a, const B& b, const C& c, const D& d, const E& e, const F& f)
+        : _0(a), _1(b), _2(c), _3(d), _4(e), _5(f) {}
+};
+
+template <usize I, class A, class B> constexpr KJ_INLINE auto& get(Pair<A, B>& t) {
+    if constexpr (I == 0) return t.first; else return t.second;
+}
+template <usize I, class A, class B> constexpr KJ_INLINE const auto& get(const Pair<A, B>& t) {
+    if constexpr (I == 0) return t.first; else return t.second;
+}
+template <usize I, class... T> constexpr KJ_INLINE auto& get(Tuple<T...>& t) {
+    if constexpr (I == 0) return t._0;
+    else if constexpr (I == 1) return t._1;
+    else if constexpr (I == 2) return t._2;
+    else if constexpr (I == 3) return t._3;
+    else if constexpr (I == 4) return t._4;
+    else return t._5;
+}
+template <usize I, class... T> constexpr KJ_INLINE const auto& get(const Tuple<T...>& t) {
+    if constexpr (I == 0) return t._0;
+    else if constexpr (I == 1) return t._1;
+    else if constexpr (I == 2) return t._2;
+    else if constexpr (I == 3) return t._3;
+    else if constexpr (I == 4) return t._4;
+    else return t._5;
+}
+
+// A call of a function or lambda that the caller keeps alive (Rust's &dyn Fn(...)).
+template <class S> struct FnRef;
+template <class R, class... A> struct FnRef<R(A...)> {
+    void* obj;
+    R (*call)(void*, A...);
+
+    template <class F, class = EnableIf<!IS_SAME<Decay<F>, FnRef>>>
+    FnRef(F&& f) : obj((void*)&f), call([](void* o, A... a) -> R { return (*(RemoveRef<F>*)o)(forward<A>(a)...); }) {}
+    R operator()(A... a) const { return call(obj, forward<A>(a)...); }
+};
+
+// Rust's String (bytes, kept with a terminating 0 for C)
+struct String {
+    char* p = nullptr;
+    usize n = 0;
+    usize cap = 0;
+
+    String() = default;
+    String(const char* s) { append(s, strlen(s)); }
+    String(const char* s, usize len) { append(s, len); }
+    String(const String& o) { append(o.p, o.n); }
+    String(String&& o) noexcept : p(o.p), n(o.n), cap(o.cap) {
+        o.p = nullptr;
+        o.n = 0;
+        o.cap = 0;
+    }
+    ~String() { heap_free(p); }
+    String& operator=(const String& o) {
+        if (this != &o) {
+            n = 0;
+            append(o.p, o.n);
+        }
+        return *this;
+    }
+    String& operator=(String&& o) noexcept {
+        if (this != &o) {
+            heap_free(p);
+            p = o.p;
+            n = o.n;
+            cap = o.cap;
+            o.p = nullptr;
+            o.n = 0;
+            o.cap = 0;
+        }
+        return *this;
+    }
+
+    const char* c_str() const { return p != nullptr ? p : ""; }
+    const char* data() const { return c_str(); }
+    usize size() const { return n; }
+    bool empty() const { return n == 0; }
+    char operator[](usize i) const {
+        KJ_BOUND(i < n);
+        return p[i];
+    }
+    /// Appends `len` bytes at `s` (which may be in this string).
+    String& append(const char* s, usize len) {
+        if (len == 0) return *this;
+        if (n + len > cap) {
+            usize c = cap * 2;
+            if (c < n + len) c = n + len;
+            char* q = (char*)heap_alloc_like(c + 1, p);
+            if (n > 0) memcpy(q, p, n);
+            memcpy(q + n, s, len);
+            heap_free(p);
+            p = q;
+            cap = c;
+        } else {
+            memmove(p + n, s, len);
+        }
+        n += len;
+        p[n] = 0;
+        return *this;
+    }
+    String& operator+=(const String& s) { return append(s.c_str(), s.n); }
+    String& operator+=(const char* s) { return append(s, strlen(s)); }
+    String& operator+=(char c) { return append(&c, 1); }
+    void push_back(char c) { append(&c, 1); }
+    bool operator==(const String& o) const { return n == o.n && memcmp(c_str(), o.c_str(), n) == 0; }
+    bool operator!=(const String& o) const { return !(*this == o); }
+    bool operator==(const char* s) const { return n == strlen(s) && memcmp(c_str(), s, n) == 0; }
+    bool operator!=(const char* s) const { return !(*this == s); }
+};
+inline String operator+(const String& a, const String& b) {
+    String r;
+    r += a;
+    r += b;
+    return r;
+}
+inline String operator+(String&& a, const String& b) {
+    a += b;
+    return move(a);
+}
+inline String operator+(const String& a, const char* b) {
+    String r;
+    r += a;
+    r += b;
+    return r;
+}
+inline String operator+(String&& a, const char* b) {
+    a += b;
+    return move(a);
+}
+inline String operator+(const char* a, const String& b) {
+    String r(a);
+    r += b;
+    return r;
+}
+
+/// Decimal digits of an integer (Rust's format of integers).
+template <class T> String to_string(T v) {
+    char b[24];
+    usize i = sizeof b;
+    bool neg = (T)-1 < (T)0 && v < 0;
+    u64 m = neg ? 0 - (u64)(i64)v : (u64)v;
+    do {
+        b[--i] = (char)('0' + m % 10);
+        m /= 10;
+    } while (m != 0);
+    if (neg) b[--i] = '-';
+    return String(b + i, sizeof b - i);
+}
+
+// ----- errors
+// Rust's Err(String) and `?`: `fail` jumps back to the innermost `attempt` (which returns
+// false) and frees the memory allocated since it started (the values Rust drops on the way),
+// model memory included; the message is in `g_err`. Without an `attempt`, it ends the program
+// as main does. (No destructor runs on the way: only memory may be left to them.)
+struct Trap {
+    jmp_buf jb;
+    Trap* prev;
+    u64 mark;
+    usize model_used;
+    bool model_open;
+};
+inline Trap* g_trap = nullptr;
+// (malloc'ed: outside the containers' heap)
+inline char* g_err = nullptr;
+inline usize g_err_cap = 0;
+
+[[noreturn]] KJ_NOINLINE inline void fail(const char* m) {
+    if (m != g_err) {
+        usize n = strlen(m);
+        if (n + 1 > g_err_cap) {
+            free(g_err);
+            g_err_cap = n + 1 > 256 ? n + 1 : 256;
+            g_err = (char*)malloc(g_err_cap);
+            if (g_err == nullptr) out_of_memory();
+        }
+        memcpy(g_err, m, n + 1);
+    }
+    Trap* t = g_trap;
+    if (t == nullptr) {
+        fflush(stdout);
+        fprintf(stderr, "error: %s\n", g_err);
+        exit(1);
+    }
+    g_trap = t->prev;
+    heap_release(t->mark);
+    g_model_used = t->model_used;
+    g_model_open = t->model_open;
+    longjmp(t->jb, 1);
+}
+[[noreturn]] inline void fail(const String& m) { fail(m.c_str()); }
+
+/// Runs `f()`: true if it returns, false if it fails (`error_msg()` has the message). What `f`
+/// stores outside before a `fail` must not be memory allocated during it (that is freed).
+template <class F> KJ_NOINLINE bool attempt(F&& f) {
+    Trap t;
+    t.prev = g_trap;
+    t.mark = g_heap_seq;
+    t.model_used = g_model_used;
+    t.model_open = g_model_open;
+    if (setjmp(t.jb) != 0) return false;
+    g_trap = &t;
+    f();
+    g_trap = t.prev;
+    return true;
+}
+inline String error_msg() { return String(g_err != nullptr ? g_err : ""); }
+
+// ----- what <algorithm> would give (with its semantics: copy of trivially copyable elements
+// is memmove)
+template <class T> KJ_INLINE T* copy(const T* first, const T* last, T* out) {
+    usize k = (usize)(last - first);
+    if constexpr (__is_trivially_copyable(T)) {
+        if (k > 0) memmove((void*)out, (const void*)first, k * sizeof(T));
+    } else {
+        for (usize i = 0; i < k; i++) out[i] = first[i];
+    }
+    return out + k;
+}
+template <class T, class U> KJ_INLINE void fill(T* first, T* last, const U& v) {
+    for (; first != last; ++first) *first = v;
+}
+template <class T, class U> KJ_INLINE void fill_n(T* first, usize k, const U& v) {
+    for (usize i = 0; i < k; i++) first[i] = v;
+}
+template <class T> KJ_INLINE bool equal(const T* first, const T* last, const T* other) {
+    for (; first != last; ++first, ++other) {
+        if (!(*first == *other)) return false;
+    }
+    return true;
+}
+template <class T, class U> KJ_INLINE const T* find(const T* first, const T* last, const U& v) {
+    for (; first != last; ++first) {
+        if (*first == v) return first;
+    }
+    return last;
+}
+
 // Rust's leading_zeros / trailing_zeros / count_ones (defined for 0: the bit width).
 constexpr KJ_INLINE u32 lz32(u32 x) { return x == 0 ? 32 : (u32)__builtin_clz(x); }
 constexpr KJ_INLINE u32 lz64(u64 x) { return x == 0 ? 64 : (u32)__builtin_clzll(x); }
@@ -170,7 +1047,7 @@ constexpr KJ_INLINE u32 tz64(u64 x) { return x == 0 ? 64 : (u32)__builtin_ctzll(
 constexpr KJ_INLINE u32 pop32(u32 x) { return (u32)__builtin_popcount(x); }
 constexpr KJ_INLINE u32 pop64(u64 x) { return (u32)__builtin_popcountll(x); }
 
-// Rust's f64::to_bits / f64::from_bits (std::bit_cast)
+// Rust's f64::to_bits / f64::from_bits (C++20 bit_cast)
 template <class To, class From> KJ_INLINE To bit_cast(const From& x) {
     static_assert(sizeof(To) == sizeof(From));
     To r;
@@ -196,8 +1073,8 @@ template <class T> KJ_INLINE T sat_sub(T a, T b) { return a > b ? (T)(a - b) : (
 // Rust's `f64 as iN` (saturating, NaN -> 0)
 template <class T> KJ_INLINE T f2i(f64 x) {
     if (x != x) return 0;
-    if (x <= (f64)std::numeric_limits<T>::min()) return std::numeric_limits<T>::min();
-    if (x >= (f64)std::numeric_limits<T>::max()) return std::numeric_limits<T>::max();
+    if (x <= (f64)Lim<T>::min()) return Lim<T>::min();
+    if (x >= (f64)Lim<T>::max()) return Lim<T>::max();
     return (T)x;
 }
 
@@ -230,23 +1107,64 @@ inline const Slice<u8> S_PRIORS{kj_strong_priors_bin, sizeof kj_strong_priors_bi
     } while (0)
 #else
 // (C++ only) The training build (tools/train.cpp): the priors can be replaced (empty: flat
-// distributions), and while encoding, every table entry counts the symbols (bits) it codes, in
-// `train_stats()` by table name, and the interior prediction collects its least-squares sums.
+// distributions), and while encoding, every table entry counts the symbols (bits) it codes, by
+// table name, and the interior prediction collects its least-squares sums. The counts are
+// outside the containers' heap (a failed `attempt` does not free them).
 inline Slice<u8> F_PRIORS{kj_fast_priors_bin, sizeof kj_fast_priors_bin};
 inline Slice<u8> S_PRIORS{kj_strong_priors_bin, sizeof kj_strong_priors_bin};
-inline std::map<String, Vec<u64>>& train_stats() {
-    static std::map<String, Vec<u64>> m;
-    return m;
+struct TrainStat {
+    const char* name;
+    u64* c;
+    usize len;
+};
+inline TrainStat g_train[64];
+inline usize g_ntrain = 0;
+/// the counts of table `name` (a string literal), `len` of them (zero at first)
+inline u64* train_counts(const char* name, usize len) {
+    for (usize i = 0; i < g_ntrain; i++) {
+        if (strcmp(g_train[i].name, name) == 0) {
+            KJ_ASSERT(g_train[i].len == len);
+            return g_train[i].c;
+        }
+    }
+    KJ_ASSERT(g_ntrain < 64);
+    u64* c = (u64*)calloc(len + 1, sizeof(u64));
+    if (c == nullptr) out_of_memory();
+    g_train[g_ntrain++] = TrainStat{name, c, len};
+    return c;
+}
+/// the counts of table `name`, if it has been used
+inline const u64* train_find(const char* name) {
+    for (usize i = 0; i < g_ntrain; i++) {
+        if (strcmp(g_train[i].name, name) == 0) return g_train[i].c;
+    }
+    return nullptr;
 }
 /// per class (luma, chroma) and interior position: the sums x x^T (NLSW^2) and x y (NLSW) of
-/// the prediction inputs x and the dequantized value y of the nonzero coefficients
-inline Vec<f64>& train_ls() {
-    static Vec<f64> v;
-    return v;
+/// the prediction inputs x and the dequantized value y of the nonzero coefficients (`len` of
+/// them, zero at first)
+inline f64* g_train_ls = nullptr;
+inline usize g_train_ls_len = 0;
+inline f64* train_ls(usize len) {
+    if (g_train_ls == nullptr) {
+        g_train_ls = (f64*)calloc(len, sizeof(f64));
+        if (g_train_ls == nullptr) out_of_memory();
+        g_train_ls_len = len;
+    }
+    KJ_ASSERT(g_train_ls_len == len);
+    return g_train_ls;
+}
+/// Sets every count and sum to 0.
+inline void train_clear() {
+    for (usize i = 0; i < g_ntrain; i++) memset(g_train[i].c, 0, g_train[i].len * sizeof(u64));
+    if (g_train_ls != nullptr) memset(g_train_ls, 0, g_train_ls_len * sizeof(f64));
 }
 /// Whether table type T holds distributions (FTable, STable) rather than bits.
-template <class T, class = void> struct HasCdf : std::false_type {};
-template <class T> struct HasCdf<T, std::void_t<decltype(std::declval<T&>().cdf)>> : std::true_type {};
+template <class T> struct HasCdf {
+    template <class U> static constexpr bool test(decltype(&U::cdf)) { return true; }
+    template <class U> static constexpr bool test(...) { return false; }
+    static constexpr bool value = test<T>(nullptr);
+};
 /// Points table `t` (FTable, STable, FBits, FCountedBits or SCountedBits) at its counts.
 template <class T> void train_attach(T& t, const char* name) {
     usize len, n;
@@ -257,9 +1175,7 @@ template <class T> void train_attach(T& t, const char* name) {
         len = t.p.size();
         n = 2;
     }
-    Vec<u64>& v = train_stats()[name];
-    if (v.empty()) v.assign(len * n, 0);
-    t.st = v.data();
+    t.st = train_counts(name, len * n);
 }
 /// counts symbol `s` of entry `i` of table `t` (encoder only; in a member template over `I`)
 #define KJ_ST(t, i, s)                                              \
@@ -389,21 +1305,22 @@ u32 crc32_combine(u32 crc1, u32 crc2, u64 len2) {
 
 // AVX2/BMI2 code paths are used when the CPU has them (KOMLA_JPEG_NOAVX2 forces the SSE2 paths: a test aid).
 #if KJ_X86
-bool has_avx2() {
-    static const bool ON = [] {
-        // LZCNT (AMD: ABM): CPUID 0x80000001, ECX bit 5 (what std_detect tests for "lzcnt").
-        auto has_lzcnt = []() -> bool {
-            unsigned a = 0, b = 0, c = 0, d = 0;
-            if (!__get_cpuid(0x80000001u, &a, &b, &c, &d)) return false;
-            return ((c >> 5) & 1) != 0;
-        };
-        __builtin_cpu_init();
-        return getenv("KOMLA_JPEG_NOAVX2") == nullptr && __builtin_cpu_supports("avx2") &&
-               __builtin_cpu_supports("bmi") && __builtin_cpu_supports("bmi2") && has_lzcnt() &&
-               __builtin_cpu_supports("popcnt");
-    }();
-    return ON;
+// (-1: not tested yet)
+inline i32 g_avx2 = -1;
+KJ_NOINLINE bool test_avx2() {
+    // LZCNT (AMD: ABM): CPUID 0x80000001, ECX bit 5 (what std_detect tests for "lzcnt").
+    auto has_lzcnt = []() -> bool {
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (!__get_cpuid(0x80000001u, &a, &b, &c, &d)) return false;
+        return ((c >> 5) & 1) != 0;
+    };
+    __builtin_cpu_init();
+    bool on = getenv("KOMLA_JPEG_NOAVX2") == nullptr && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi") &&
+              __builtin_cpu_supports("bmi2") && has_lzcnt() && __builtin_cpu_supports("popcnt");
+    g_avx2 = on ? 1 : 0;
+    return on;
 }
+KJ_INLINE bool has_avx2() { return g_avx2 >= 0 ? g_avx2 != 0 : test_avx2(); }
 #endif
 
 // ----- shared by the fast and the strong model -----
@@ -708,13 +1625,13 @@ constexpr Arr<Arr<u8, 6>, 49> FWD = [] {
 // which it always adds to in FWD (to the right, below, or next on its anti-diagonal), and the
 // shift of its weight there.
 // (Rust tuple (u8, u8): .0 -> .first, .1 -> .second.)
-constexpr Arr<std::pair<u8, u8>, 49> NEXT = [] {
-    Arr<std::pair<u8, u8>, 49> t{};
+constexpr Arr<Pair<u8, u8>, 49> NEXT = [] {
+    Arr<Pair<u8, u8>, 49> t{};
     usize i = 0;
     while (i < 48) {
         u8 q = INTERIOR[i + 1];
         // assert! in the Rust const block: fails the constant evaluation if violated
-        if (!(FWD[i][0] == q || FWD[i][1] == q || FWD[i][5] == q)) throw "NEXT: assertion failed";
+        if (!(FWD[i][0] == q || FWD[i][1] == q || FWD[i][5] == q)) panic("NEXT: assertion failed");  // (at compile time: not a constant)
         t[i].first = q;
         t[i].second = (u8)(FWD[i][5] != q);
         i += 1;
@@ -788,7 +1705,7 @@ constexpr Arr<i64, 8> COS7 = {2896, -4017, 3784, -3406, 2896, -2276, 1567, -799}
 constexpr usize NPB = 8;
 
 // Bucket of a predicted magnitude.
-KJ_INLINE usize pbucket(i32 p) { return (usize)std::min<u32>(bitlen(uabs32(p)), (u32)NPB - 1); }
+KJ_INLINE usize pbucket(i32 p) { return (usize)min<u32>(bitlen(uabs32(p)), (u32)NPB - 1); }
 
 constexpr Arr<i16, 64> ZERO_BLOCK{};
 
@@ -840,7 +1757,7 @@ struct Encoder {
         }
         // The first byte is always 0 by construction; the decoder skips it.
         this->out.erase(this->out.begin());
-        return std::move(this->out);
+        return move(this->out);
     }
 
     // BitCoder::code
@@ -946,7 +1863,7 @@ f64 exp(f64 x) {
         return 0.0;
     }
     if (x > 709.0) {
-        return std::numeric_limits<f64>::max();
+        return DBL_MAX;
     }
     f64 k = round(x * INV_LN2);
     f64 r = (x - k * LN2_HI) - k * LN2_LO;
@@ -974,7 +1891,7 @@ f64 exp(f64 x) {
 
 // Natural log for finite x > 0 (subnormals are treated as the smallest normal).
 f64 ln(f64 x) {
-    x = x < std::numeric_limits<f64>::min() ? std::numeric_limits<f64>::min() : x;  // f64::MIN_POSITIVE
+    x = x < DBL_MIN ? DBL_MIN : x;  // f64::MIN_POSITIVE
     u64 bits = bit_cast<u64>(x);
     i32 e = (i32)((bits >> 52) & 0x7ff) - 1023;
     f64 m = bit_cast<f64>((bits & 0x000FFFFFFFFFFFFFull) | 0x3FF0000000000000ull);
@@ -1009,41 +1926,41 @@ f64 ln(f64 x) {
 namespace kj {
 
 struct Tables {
-    Vec<u16> squash_;   // Rust field `squash` (renamed: clashes with the method `squash`)
-    Vec<i16> stretch_;  // Rust field `stretch` (renamed: clashes with the method `stretch`)
-    Arr<u32, 1024> recip{};
+    Arr<u16, 4096> squash_;   // Rust field `squash` (renamed: clashes with the method `squash`)
+    Arr<i16, 4096> stretch_;  // Rust field `stretch` (renamed: clashes with the method `stretch`)
+    Arr<u32, 1024> recip;
 
     // Logistic function: stretch domain (logit * 256, clamped to +-2047) -> 16-bit probability.
     KJ_INLINE u32 squash(i32 d) const {
-        usize i = (usize)(std::clamp<i32>(d, -2047, 2047) + 2048);
+        usize i = (usize)(clamp<i32>(d, -2047, 2047) + 2048);
         return (u32)this->squash_[i];
     }
     // Inverse of squash for a 16-bit probability.
     KJ_INLINE i32 stretch(u32 p16) const { return (i32)this->stretch_[(usize)(p16 >> 4) & 4095]; }
 };
 
-const Tables& tables() {
-    static const Tables TABLES = [] {
-        Vec<u16> squash(4096, 0);
-        for (usize i = 0; i < squash.size(); i++) {
-            f64 d = ((f64)i - 2048.0) / 256.0;
-            f64 p = 65536.0 / (1.0 + exp(-d));
-            squash[i] = (u16)std::clamp<i64>(f2i<i64>(round(p)), 1, 65535);
-        }
-        Vec<i16> stretch(4096, 0);
-        for (usize i = 0; i < stretch.size(); i++) {
-            f64 p = ((f64)i + 0.5) / 4096.0;
-            f64 d = 256.0 * ln(p / (1.0 - p));
-            stretch[i] = (i16)std::clamp<i64>(f2i<i64>(round(d)), -2047, 2047);
-        }
-        Arr<u32, 1024> recip{};
-        for (usize i = 0; i < recip.size(); i++) {
-            recip[i] = f2i<u32>(65536.0 * 2.0 / (2.0 * (f64)i + 3.0));
-        }
-        return Tables{std::move(squash), std::move(stretch), recip};
-    }();
-    return TABLES;
+// (C++: static, filled on first use)
+inline Tables g_tables;
+inline bool g_tables_ok = false;
+KJ_NOINLINE const Tables& make_tables() {
+    Tables& t = g_tables;
+    for (usize i = 0; i < t.squash_.size(); i++) {
+        f64 d = ((f64)i - 2048.0) / 256.0;
+        f64 p = 65536.0 / (1.0 + exp(-d));
+        t.squash_[i] = (u16)clamp<i64>(f2i<i64>(round(p)), 1, 65535);
+    }
+    for (usize i = 0; i < t.stretch_.size(); i++) {
+        f64 p = ((f64)i + 0.5) / 4096.0;
+        f64 d = 256.0 * ln(p / (1.0 - p));
+        t.stretch_[i] = (i16)clamp<i64>(f2i<i64>(round(d)), -2047, 2047);
+    }
+    for (usize i = 0; i < t.recip.size(); i++) {
+        t.recip[i] = f2i<u32>(65536.0 * 2.0 / (2.0 * (f64)i + 3.0));
+    }
+    g_tables_ok = true;
+    return t;
 }
+KJ_INLINE const Tables& tables() { return g_tables_ok ? g_tables : make_tables(); }
 
 // Hint the CPU to fetch the cache line containing `p` (no-op where unsupported).
 template <class T> KJ_INLINE void prefetch(const T* p) {
@@ -1081,7 +1998,7 @@ KJ_INLINE void ctr_update(u32& e, u32 bit, u32 limit, const Arr<u32, 1024>& reci
 // the binarisation node selects the counter inside the block, so all decisions of one
 // sample touch the same one or two cache lines.
 struct CtxTable {
-    Vec<u32> t;
+    SliceMut<u32> t;
     usize mask = 0;
     u32 block_bits = 0;
     usize base = 0;
@@ -1093,7 +2010,7 @@ struct CtxTable {
     // Like `new`, with every counter starting at `init` (probability and hit count).
     static CtxTable with_init(u32 log_blocks, u32 block_bits, u32 limit, u32 init) {
         usize n = (usize)1 << (log_blocks + block_bits);
-        return CtxTable{Vec<u32>(n, init), ((usize)1 << log_blocks) - 1, block_bits, 0, limit};
+        return CtxTable{model_vec<u32>(n, init), ((usize)1 << log_blocks) - 1, block_bits, 0, limit};
     }
     KJ_INLINE void set(u32 h) {
         this->base = ((usize)h & this->mask) << this->block_bits;
@@ -1115,14 +2032,14 @@ constexpr i32 W_MAX = (1 << 18) - 1;
 // (wrapping i32 products are exact and identical on every target).
 struct Mixer {
     usize n = 0;
-    Vec<i32> w;
+    SliceMut<i32> w;
     usize base = 0;
     u32 pr = 32768;
     i32 dot = 0;
     i32 lr = 0;
 
     static Mixer new_(usize n, usize nsets, i32 lr, i32 init_w) {
-        return Mixer{n, Vec<i32>(n * nsets, init_w), 0, 32768, 0, lr};
+        return Mixer{n, model_vec<i32>(n * nsets, init_w), 0, 32768, 0, lr};
     }
     KJ_INLINE i32 mix(Slice<i32> x, usize set, const Tables& t) {
         this->base = set * this->n;
@@ -1132,7 +2049,7 @@ struct Mixer {
         for (usize i = 0; i < n; i++) {
             s += (w[i] * x[i]) >> 4;
         }
-        i32 d = std::clamp<i32>(s >> 12, -2047, 2047);
+        i32 d = clamp<i32>(s >> 12, -2047, 2047);
         this->dot = d;
         this->pr = t.squash(d);
         return d;
@@ -1143,7 +2060,7 @@ struct Mixer {
         usize n = this->n;
         i32* w = this->w.data() + this->base;
         for (usize i = 0; i < n; i++) {
-            w[i] = std::clamp<i32>(w[i] + ((x[i] * e) >> 10), -W_MAX, W_MAX);
+            w[i] = clamp<i32>(w[i] + ((x[i] * e) >> 10), -W_MAX, W_MAX);
         }
     }
     void set_lr(i32 lr) { this->lr = lr; }
@@ -1152,22 +2069,22 @@ struct Mixer {
 // Adaptive probability map (secondary estimation): refines a probability given a context,
 // interpolating between 33 buckets in the stretch domain.
 struct Apm {
-    Vec<u16> t;
+    SliceMut<u16> t;
     usize idx = 0;
     u32 wt = 0;
     u32 rate = 0;
 
     static Apm new_(usize n, u32 rate, const Tables& tb) {
-        Vec<u16> t(n * 33, 0);
+        SliceMut<u16> t = model_vec<u16>(n * 33, 0);
         for (usize i = 0; i < n; i++) {
             for (usize j = 0; j < 33; j++) {
-                t[i * 33 + j] = (u16)std::min<u32>(tb.squash(((i32)j - 16) * 128), 65535);
+                t[i * 33 + j] = (u16)min<u32>(tb.squash(((i32)j - 16) * 128), 65535);
             }
         }
-        return Apm{std::move(t), 0, 0, rate};
+        return Apm{move(t), 0, 0, rate};
     }
     KJ_INLINE u32 pp(i32 d, usize ctx) {
-        u32 dd = (u32)(std::clamp<i32>(d, -2047, 2047) + 2048);
+        u32 dd = (u32)(clamp<i32>(d, -2047, 2047) + 2048);
         usize lo = (usize)(dd >> 7);
         u32 w = dd & 127;
         usize i = ctx * 33 + lo;
@@ -1186,7 +2103,7 @@ struct Apm {
     }
 };
 
-KJ_INLINE u32 clamp_p(u32 p) { return std::clamp<u32>(p, 16, 65520); }
+KJ_INLINE u32 clamp_p(u32 p) { return clamp<u32>(p, 16, 65520); }
 
 }  // namespace kj
 
@@ -1199,41 +2116,34 @@ struct Ols {
     usize n = 0;
     f64 lambda = 0.0;
     f64 nu = 0.0;
-    Vec<f64> a;
-    Vec<f64> b;
-    Vec<f64> w;
-    Vec<f64> l;
-    Vec<f64> x;
-    Vec<f64> z;
+    SliceMut<f64> a;
+    SliceMut<f64> b;
+    SliceMut<f64> w;
+    SliceMut<f64> l;
+    SliceMut<f64> x;
+    SliceMut<f64> z;
     u32 cnt = 0;
     u32 interval = 0;
 
     static Ols new_(usize n, f64 lambda, f64 nu, u32 interval) {
-        Vec<f64> w(n, 0.0);
+        SliceMut<f64> a = model_vec<f64>(n * n, 0.0);
+        SliceMut<f64> b = model_vec<f64>(n, 0.0);
+        SliceMut<f64> w = model_vec<f64>(n, 0.0);
         if (n > 0) {
             w[0] = 0.5;
         }
         if (n > 1) {
             w[1] = 0.5;
         }
-        return Ols{
-            n,
-            lambda,
-            nu,
-            Vec<f64>(n * n, 0.0),
-            Vec<f64>(n, 0.0),
-            std::move(w),
-            Vec<f64>(n * n, 0.0),
-            Vec<f64>(n, 0.0),
-            Vec<f64>(n, 0.0),
-            0,
-            interval,
-        };
+        SliceMut<f64> l = model_vec<f64>(n * n, 0.0);
+        SliceMut<f64> x = model_vec<f64>(n, 0.0);
+        SliceMut<f64> z = model_vec<f64>(n, 0.0);
+        return Ols{n, lambda, nu, a, b, w, l, x, z, 0, interval};
     }
 
     inline f64 predict(Slice<f64> inp) {
         usize n = this->n;
-        std::copy(inp.begin(), inp.begin() + (isize)n, this->x.begin());
+        copy(inp.begin(), inp.begin() + (isize)n, this->x.begin());
         f64 s = 0.0;
         for (usize i = 0; i < n; i++) {
             s += this->w[i] * this->x[i];
@@ -1330,20 +2240,20 @@ constexpr usize MAX_BLOCKS = (usize)1 << 22;
 constexpr u32 LOOK_BITS = 9;
 
 struct Huff {
-    Vec<u8> syms;
+    ArrVec<u8, 256> syms;
     Arr<u16, 256> code{};
     Arr<u8, 256> len{};
-    Vec<u16> look;
+    Arr<u16, (usize)1 << LOOK_BITS> look{};
     Arr<i32, 18> maxcode{};
     Arr<i32, 17> valptr{};
     Arr<i32, 17> mincode{};
 
-    static Huff new_(Arr<u8, 17> counts, Vec<u8> syms) {
+    static Huff new_(Arr<u8, 17> counts, Slice<u8> syms) {
         Huff h;
-        h.syms = std::move(syms);
+        for (u8 b : syms) h.syms.push_back(b);
         h.code.fill(0);
         h.len.fill(0);
-        h.look = Vec<u16>((usize)1 << LOOK_BITS, 0);
+        h.look.fill(0);
         h.maxcode.fill(-1);
         h.valptr.fill(0);
         h.mincode.fill(0);
@@ -1378,7 +2288,7 @@ struct Huff {
             }
             code <<= 1;
         }
-        h.maxcode[17] = std::numeric_limits<i32>::max();
+        h.maxcode[17] = Lim<i32>::max();
         return h;
     }
 };
@@ -1402,15 +2312,18 @@ struct Frame {
     bool progressive = false;
     usize width = 0;
     usize height = 0;
-    Vec<Comp> comps;
+    ArrVec<Comp, 4> comps;
     usize mcux = 0;
     usize mcuy = 0;
 };
 
+/// most blocks in an MCU of an interleaved scan
+constexpr usize MCU_BLOCKS = 10;
+
 struct Scan {
-    Vec<usize> comps;
-    Vec<Option<Huff>> dc;
-    Vec<Option<Huff>> ac;
+    ArrVec<usize, 4> comps;
+    ArrVec<Option<Huff>, 4> dc;
+    ArrVec<Option<Huff>, 4> ac;
     usize ss = 0;
     usize se = 0;
     u32 ah = 0;
@@ -1420,7 +2333,7 @@ struct Scan {
     /// offset in the header blob just after this scan's SOS segment
     usize blob_pos = 0;
     /// byte range of the entropy-coded data in the parsed input (empty for a blob)
-    std::pair<usize, usize> seg{0, 0};
+    Pair<usize, usize> seg{0, 0};
 
     bool interleaved() const { return comps.size() > 1; }
 };
@@ -1449,7 +2362,7 @@ Layout parse(Slice<u8> b, bool with_entropy) {
     Vec<u8> blob;
     blob.reserve(4096);
     usize copied = 0;
-    Option<Frame> frame = std::nullopt;
+    Option<Frame> frame = None;
     Arr<Option<Arr<u16, 64>>, 4> qt{};
     Arr<Arr<Option<Huff>, 4>, 2> dht{};
     usize ri = 0;
@@ -1498,7 +2411,7 @@ Layout parse(Slice<u8> b, bool with_entropy) {
                     fail("bad DHT");
                 }
                 Arr<u8, 17> counts{};
-                std::copy(seg.begin() + (isize)(i + 1), seg.begin() + (isize)(i + 17), counts.begin() + 1);
+                copy(seg.begin() + (isize)(i + 1), seg.begin() + (isize)(i + 17), counts.begin() + 1);
                 usize n = 0;
                 for (u8 c : counts) {
                     n += (usize)c;
@@ -1507,7 +2420,7 @@ Layout parse(Slice<u8> b, bool with_entropy) {
                     fail("bad DHT");
                 }
                 Slice<u8> sy = seg.subspan(i + 17, n);
-                dht[tc][th] = Huff::new_(counts, Vec<u8>(sy.begin(), sy.end()));
+                dht[tc][th] = Huff::new_(counts, sy);
                 i += 17 + n;
             }
         } else if (m == 0xDB) {
@@ -1522,7 +2435,7 @@ Layout parse(Slice<u8> b, bool with_entropy) {
                 Arr<u16, 64> t{};
                 for (usize k = 0; k < 64; k++) {
                     u16 v = pq == 0 ? (u16)seg[i + 1 + k] : (u16)be16(seg, i + 1 + 2 * k);
-                    t[NATURAL[k]] = std::max<u16>(v, 1);
+                    t[NATURAL[k]] = max<u16>(v, 1);
                 }
                 qt[tq] = t;
                 i += 1 + n;
@@ -1570,7 +2483,7 @@ Layout parse(Slice<u8> b, bool with_entropy) {
             }
             sc.seg = {start, pos};
             copied = pos;
-            scans.push_back(std::move(sc));
+            scans.push_back(move(sc));
         }
     }
     blob.insert(blob.end(), b.begin() + (isize)copied, b.begin() + (isize)pos);
@@ -1600,9 +2513,9 @@ Layout parse(Slice<u8> b, bool with_entropy) {
         }
     }
     Layout l;
-    l.frame = std::move(*frame);
-    l.scans = std::move(scans);
-    l.blob = std::move(blob);
+    l.frame = move(*frame);
+    l.scans = move(scans);
+    l.blob = move(blob);
     l.end = pos;
     return l;
 }
@@ -1618,7 +2531,7 @@ Frame parse_sof(Slice<u8> s, bool progressive) {
         fail("bad SOF");
     }
     if (s[0] != 8) {
-        fail(std::to_string((unsigned)s[0]) + "-bit JPEG not supported");
+        fail(to_string((unsigned)s[0]) + "-bit JPEG not supported");
     }
     usize height = be16(s, 1);
     usize width = be16(s, 3);
@@ -1629,8 +2542,7 @@ Frame parse_sof(Slice<u8> s, bool progressive) {
     if (n == 0 || n > 4 || s.size() != 6 + 3 * n) {
         fail("bad SOF");
     }
-    Vec<Comp> comps;
-    comps.reserve(n);
+    ArrVec<Comp, 4> comps;
     for (usize i = 0; i < n; i++) {
         u8 id = s[6 + 3 * i];
         usize h = (usize)(s[7 + 3 * i] >> 4);
@@ -1661,8 +2573,8 @@ Frame parse_sof(Slice<u8> s, bool progressive) {
     usize hmax = comps[0].h;
     usize vmax = comps[0].v;
     for (const Comp& c : comps) {
-        hmax = std::max<usize>(hmax, c.h);
-        vmax = std::max<usize>(vmax, c.v);
+        hmax = max<usize>(hmax, c.h);
+        vmax = max<usize>(vmax, c.v);
     }
     usize mcux = div_ceil(width, 8 * hmax);
     usize mcuy = div_ceil(height, 8 * vmax);
@@ -1681,7 +2593,7 @@ Frame parse_sof(Slice<u8> s, bool progressive) {
     fr.progressive = progressive;
     fr.width = width;
     fr.height = height;
-    fr.comps = std::move(comps);
+    fr.comps = move(comps);
     fr.mcux = mcux;
     fr.mcuy = mcuy;
     return fr;
@@ -1695,15 +2607,12 @@ Scan parse_sos(Slice<u8> s, const Frame& f, const Arr<Arr<Option<Huff>, 4>, 2>& 
     if (n == 0 || n > 4 || s.size() != 4 + 2 * n) {
         fail("bad SOS");
     }
-    Vec<usize> comps;
-    comps.reserve(n);
-    Vec<usize> td;
-    td.reserve(n);
-    Vec<usize> ta;
-    ta.reserve(n);
+    ArrVec<usize, 4> comps;
+    ArrVec<usize, 4> td;
+    ArrVec<usize, 4> ta;
     for (usize j = 0; j < n; j++) {
         u8 id = s[1 + 2 * j];
-        Option<usize> position = std::nullopt;
+        Option<usize> position = None;
         for (usize q = 0; q < f.comps.size(); q++) {
             if (f.comps[q].id == id) {
                 position = q;
@@ -1714,7 +2623,7 @@ Scan parse_sos(Slice<u8> s, const Frame& f, const Arr<Arr<Option<Huff>, 4>, 2>& 
             fail("scan refers to an unknown component");
         }
         usize ci = *position;
-        if (std::find(comps.begin(), comps.end(), ci) != comps.end()) {
+        if (find(comps.begin(), comps.end(), ci) != comps.end()) {
             fail("component twice in one scan");
         }
         comps.push_back(ci);
@@ -1741,43 +2650,41 @@ Scan parse_sos(Slice<u8> s, const Frame& f, const Arr<Arr<Option<Huff>, 4>, 2>& 
         for (usize ci : comps) {
             sum += f.comps[ci].h * f.comps[ci].v;
         }
-        if (sum > 10) {
+        if (sum > MCU_BLOCKS) {
             fail("too many blocks per MCU");
         }
     }
     bool need_dc = ss == 0 && ah == 0;
     bool need_ac = se > 0;
-    Vec<Option<Huff>> dc;
-    dc.reserve(n);
-    Vec<Option<Huff>> ac;
-    ac.reserve(n);
+    ArrVec<Option<Huff>, 4> dc;
+    ArrVec<Option<Huff>, 4> ac;
     for (usize j = 0; j < n; j++) {
         if (need_dc) {
-            const Option<Huff>& t = dht[0][std::min<usize>(td[j], 3)];
+            const Option<Huff>& t = dht[0][min<usize>(td[j], 3)];
             if (!t.has_value()) {
                 fail("missing Huffman table");
             }
             dc.push_back(*t);
         } else {
-            dc.push_back(std::nullopt);
+            dc.push_back(None);
         }
         if (need_ac) {
-            const Option<Huff>& t = dht[1][std::min<usize>(ta[j], 3)];
+            const Option<Huff>& t = dht[1][min<usize>(ta[j], 3)];
             if (!t.has_value()) {
                 fail("missing Huffman table");
             }
             ac.push_back(*t);
         } else {
-            ac.push_back(std::nullopt);
+            ac.push_back(None);
         }
         if (td[j] > 3 || ta[j] > 3) {
             fail("bad Huffman table index");
         }
     }
     Scan sc;
-    sc.comps = std::move(comps);
-    sc.dc = std::move(dc);
-    sc.ac = std::move(ac);
+    sc.comps = move(comps);
+    sc.dc = move(dc);
+    sc.ac = move(ac);
     sc.ss = ss;
     sc.se = se;
     sc.ah = ah;
@@ -1793,25 +2700,25 @@ struct McuMap {
     usize count = 0;
     bool interleaved = false;
     usize mcux = 0;
-    Vec<std::tuple<usize, usize, usize>> units;
+    ArrVec<Tuple<usize, usize, usize>, MCU_BLOCKS> units;
 
     static McuMap new_(const Frame& f, const Scan& s) {
         if (s.interleaved()) {
-            Vec<std::tuple<usize, usize, usize>> units;
+            ArrVec<Tuple<usize, usize, usize>, MCU_BLOCKS> units;
             for (usize j = 0; j < s.comps.size(); j++) {
                 const Comp& c = f.comps[s.comps[j]];
                 for (usize v = 0; v < c.v; v++) {
                     for (usize h = 0; h < c.h; h++) {
-                        units.push_back(std::tuple<usize, usize, usize>{j, h, v});
+                        units.push_back(Tuple<usize, usize, usize>{j, h, v});
                     }
                 }
             }
-            return McuMap{f.mcux * f.mcuy, true, f.mcux, std::move(units)};
+            return McuMap{f.mcux * f.mcuy, true, f.mcux, move(units)};
         } else {
             const Comp& c = f.comps[s.comps[0]];
-            Vec<std::tuple<usize, usize, usize>> units;
-            units.push_back(std::tuple<usize, usize, usize>{0, 0, 0});
-            return McuMap{c.bw * c.bh, false, c.bw, std::move(units)};
+            ArrVec<Tuple<usize, usize, usize>, MCU_BLOCKS> units;
+            units.push_back(Tuple<usize, usize, usize>{0, 0, 0});
+            return McuMap{c.bw * c.bh, false, c.bw, move(units)};
         }
     }
     /// Calls `f(scan component index, block x, block y)` for every block of MCU `m`.
@@ -1936,7 +2843,7 @@ struct BitReader {
     }
     /// Reads the padding bits of the current byte and moves to the next whole byte.
     /// Fails if the data consumed so far ran past the end of the segment.
-    std::pair<u8, bool> align() {
+    Pair<u8, bool> align() {
         u32 n = nbits % 8;
         u8 pad = (u8)bits(n);
         bool ones = (u32)pad == ((u32)1 << n) - 1;
@@ -2018,8 +2925,8 @@ struct ScanDec {
             m1 = my1 * f.mcux;
         } else {
             const Comp& c = f.comps[s.comps[0]];
-            m0 = std::min<usize>(my0 * c.v, c.bh) * c.bw;
-            m1 = std::min<usize>(my1 * c.v, c.bh) * c.bw;
+            m0 = min<usize>(my0 * c.v, c.bh) * c.bw;
+            m1 = min<usize>(my1 * c.v, c.bh) * c.bw;
         }
         if (m0 != done) {
             fail("scan rows out of order");
@@ -2049,7 +2956,7 @@ struct ScanDec {
                 pred = Arr<i32, 4>{0, 0, 0, 0};
             }
             // The Rust closure records the first Err and skips the remaining blocks, then returns
-            // it: an exception thrown out of the callback has the same effect.
+            // it: a `fail` out of the callback has the same effect.
             map.blocks(f, s, m, [&](usize j, usize bx, usize by) {
                 usize off = ((by - first[j]) * pw[j] + bx) * 64;
                 SliceMut<i16> blk = planes[s.comps[j]].subspan(off, 64);
@@ -2090,7 +2997,7 @@ struct ScanDec {
 };
 
 /// Decodes all scans into coefficients (per component, `pw * ph` blocks of 64 in natural order).
-std::pair<Vec<Vec<i16>>, Vec<ScanSide>> decode_scans(const Layout& l, Slice<u8> data) {
+Pair<Vec<Vec<i16>>, Vec<ScanSide>> decode_scans(const Layout& l, Slice<u8> data) {
     const Frame& f = l.frame;
     Vec<Vec<i16>> coefs;
     coefs.reserve(f.comps.size());
@@ -2108,9 +3015,9 @@ std::pair<Vec<Vec<i16>>, Vec<ScanSide>> decode_scans(const Layout& l, Slice<u8> 
         }
         d.rows(f, s, 0, f.mcuy, 0, SliceMut<SliceMut<i16>>(planes));
         d.finish();
-        sides.push_back(std::move(d.side));
+        sides.push_back(move(d.side));
     }
-    return {std::move(coefs), std::move(sides)};
+    return {move(coefs), move(sides)};
 }
 
 void decode_seq(BitReader& r, const Scan& s, usize j, SliceMut<i16> blk, i32& pred) {
@@ -2156,7 +3063,7 @@ void decode_dc_first(BitReader& r, const Scan& s, usize j, SliceMut<i16> blk, i3
         fail("bad DC code");
     }
     pred += extend(r.bits(t), t);
-    put_coef(blk[0], (i32)std::clamp<i64>((i64)pred * ((i64)1 << s.al), -((i64)1 << 20), (i64)1 << 20));
+    put_coef(blk[0], (i32)clamp<i64>((i64)pred * ((i64)1 << s.al), -((i64)1 << 20), (i64)1 << 20));
 }
 
 void decode_ac_first(BitReader& r, const Scan& s, SliceMut<i16> blk, u32& eobrun, Vec<bool>& ends) {
@@ -2272,7 +3179,7 @@ struct SideCoder {
     usize pad_i = 0;
     usize eob_i = 0;
     /// upper bound for decoded byte counts (the size of the original file)
-    usize limit = std::numeric_limits<usize>::max();
+    usize limit = Lim<usize>::max();
 
     static SideCoder new_(C& coder, const ScanSide* rec, Arr<Arr<u32, 2>, 8>& counts) {
         SideCoder sc;
@@ -2281,16 +3188,16 @@ struct SideCoder {
         sc.counts = &counts;
         sc.pad_i = 0;
         sc.eob_i = 0;
-        sc.limit = std::numeric_limits<usize>::max();
+        sc.limit = Lim<usize>::max();
         return sc;
     }
     u32 bit(usize ctx, u32 bit) {
         u32 n0 = (*counts)[ctx][0];
         u32 n1 = (*counts)[ctx][1];
-        u32 p = (u32)std::clamp<u64>(((2 * (u64)n1 + 1) << 16) / (2 * ((u64)n0 + (u64)n1) + 2), 1, 65535);
+        u32 p = (u32)clamp<u64>(((2 * (u64)n1 + 1) << 16) / (2 * ((u64)n0 + (u64)n1) + 2), 1, 65535);
         u32 b = coder->code(bit, p);
         u32& c = (*counts)[ctx][(usize)b];
-        c = c == std::numeric_limits<u32>::max() ? c : c + 1;  // saturating_add(1)
+        c = c == Lim<u32>::max() ? c : c + 1;  // saturating_add(1)
         return b;
     }
     u32 pad(u32 n) {
@@ -2432,10 +3339,10 @@ Vec<u8> m_encode_scan(const Frame& f, const Scan& s, Slice<Vec<i16>> coefs, Side
             rst += 1;
             pred = Arr<i32, 4>{0, 0, 0, 0};
         }
-        usize interval_end = std::min<usize>(s.ri > 0 ? (m / s.ri + 1) * s.ri : map.count, map.count);
+        usize interval_end = min<usize>(s.ri > 0 ? (m / s.ri + 1) * s.ri : map.count, map.count);
         bool free = ac_scan && m + 1 < interval_end && pure[m + 1];
         // The Rust closure records the first Err and skips the remaining blocks, then returns
-        // it: an exception thrown out of the callback has the same effect.
+        // it: a `fail` out of the callback has the same effect.
         map.blocks(f, s, m, [&](usize j, usize bx, usize by) {
             usize ci = s.comps[j];
             Slice<i16> blk = Slice<i16>(coefs[ci]).subspan((by * pw[j] + bx) * 64, 64);
@@ -2461,7 +3368,7 @@ Vec<u8> m_encode_scan(const Frame& f, const Scan& s, Slice<Vec<i16>> coefs, Side
     w.put(v, n);
     Vec<u8> g = side.garbage();
     w.out.insert(w.out.end(), g.begin(), g.end());
-    return std::move(w.out);
+    return move(w.out);
 }
 
 void m_encode_dc(BitWriter& w, const Huff& h, i32 v, i32& pred) {
@@ -2766,22 +3673,19 @@ struct Bw {
         usize nb = (usize)(n >> 3);
         usize len0 = out->size();
         // debug_assert!(self.out.capacity() - len0 >= 8);
-        // Rust writes the 8 bytes into the spare capacity and then sets the length to len0 + nb;
-        // std::vector cannot grow without initializing, so the 8 bytes are appended (within the
-        // capacity `room` keeps) and the vector is cut back to the `nb` kept bytes.
+        KJ_BOUND(out->capacity() - len0 >= 8);
+        // Rust writes the 8 bytes into the spare capacity and then sets the length to len0 + nb.
         Arr<u8, 8> be;
         for (usize i = 0; i < 8; i++) {
             be[i] = (u8)(c >> (56 - 8 * i));
         }
-        out->resize(len0 + 8);
         memcpy(out->data() + len0, be.data(), 8);
         // flags bytes that are 0xFF (and possibly bytes above one), only in the kept bytes
         u64 x = ~c;
         u64 ff = (x - (u64)0x0101'0101'0101'0101) & ~x & (u64)0x8080'8080'8080'8080 & BW_TOP[nb];
         if (ff == 0) {
-            out->resize(len0 + nb);
+            out->set_len(len0 + nb);
         } else {
-            out->resize(len0);
             for (usize i = 0; i < nb; i++) {
                 u8 b = be[i];
                 out->push_back(b);
@@ -2850,8 +3754,8 @@ struct Choices {
     }
     static Choices replay(Side side) {
         Choices ch;
-        ch.rec = std::nullopt;
-        ch.side = std::move(side);
+        ch.rec = None;
+        ch.side = move(side);
         ch.pad_i = 0;
         ch.eob_i = 0;
         ch.flip_i = 0;
@@ -2865,27 +3769,27 @@ struct Choices {
             r.pads.insert(r.pads.end(), s.pads.begin(), s.pads.end());
             s.pads.clear();
             r.not_ones = r.not_ones | s.pads_not_ones;
-            usize used = std::min<usize>((usize)sat_sub<u32>(eob_i, r.eob_base), r.eob_end.size());
+            usize used = min<usize>((usize)sat_sub<u32>(eob_i, r.eob_base), r.eob_end.size());
             r.eob_end.erase(r.eob_end.begin(), r.eob_end.begin() + (isize)used);
             r.eob_base += (u32)used;
             // r.eob_end.append(&mut s.eob_end)
             r.eob_end.insert(r.eob_end.end(), s.eob_end.begin(), s.eob_end.end());
             s.eob_end.clear();
             if (!s.garbage.empty()) {
-                side.garbage = std::exchange(s.garbage, Vec<u8>{});
+                side.garbage = exchange(s.garbage, Vec<u8>{});
             }
         }
     }
     /// Recording: the side info that reproduces the scan.
     Side into_side() {
         if (rec) {
-            Rec r = std::move(*rec);
+            Rec r = move(*rec);
             rec.reset();
             if (r.not_ones) {
-                side.pads = std::move(r.pads);
+                side.pads = move(r.pads);
             }
         }
-        return std::move(side);
+        return move(side);
     }
     u32 pad(u32 n) {
         u32 ones = ((u32)1 << n) - 1;
@@ -3090,10 +3994,10 @@ struct SeqState {
 /// Incremental encoder of a sequential (baseline or extended) scan, fed MCU rows in order.
 struct SeqScan {
     Bw w;
-    Vec<Codes> dcs;
-    Vec<Codes> acs;
+    ArrVec<Codes, 4> dcs;
+    ArrVec<Codes, 4> acs;
     /// interleaved scan: (scan component, component, h, v) of every block of an MCU
-    Vec<std::tuple<usize, usize, usize, usize>> units;
+    ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
     Arr<i32, 4> pred{};
     usize rst = 0;
     /// MCUs encoded so far
@@ -3101,8 +4005,8 @@ struct SeqScan {
     Choices* ch = nullptr;
 
     static SeqScan new_(const Scan& s, const Frame& f, Choices& ch, Vec<u8>& out) {
-        auto codes = [](const Vec<Option<Huff>>& v) -> Vec<Codes> {
-            Vec<Codes> r;
+        auto codes = [](const ArrVec<Option<Huff>, 4>& v) -> ArrVec<Codes, 4> {
+            ArrVec<Codes, 4> r;
             for (const Option<Huff>& h : v) {
                 if (!h) {
                     fail("missing Huffman table");
@@ -3111,7 +4015,7 @@ struct SeqScan {
             }
             return r;
         };
-        Vec<std::tuple<usize, usize, usize, usize>> units;
+        ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
         if (s.comps.size() > 1) {
             for (usize j = 0; j < s.comps.size(); j++) {
                 usize ci = s.comps[j];
@@ -3127,7 +4031,7 @@ struct SeqScan {
         r.w = Bw::new_(out);
         r.dcs = codes(s.dc);
         r.acs = codes(s.ac);
-        r.units = std::move(units);
+        r.units = move(units);
         r.pred = {0, 0, 0, 0};
         r.rst = 0;
         r.m = 0;
@@ -3184,8 +4088,8 @@ struct SeqScan {
         } else {
             usize ci = s.comps[0];
             const Comp& c = f.comps[ci];
-            usize by0 = std::min<usize>(my0 * c.v, c.bh);
-            usize by1 = std::min<usize>(my1 * c.v, c.bh);
+            usize by0 = min<usize>(my0 * c.v, c.bh);
+            usize by1 = min<usize>(my1 * c.v, c.bh);
             for (usize by = by0; by < by1; by++) {
                 for (usize bx = 0; bx < c.bw; bx++) {
                     restart(s.ri);
@@ -3227,10 +4131,10 @@ struct ProgScan {
     Vec<u8> out;
     u64 c = 0;
     u32 n = 0;
-    Vec<Option<Codes>> dcs;
-    Vec<Option<Codes>> acs;
+    ArrVec<Option<Codes>, 4> dcs;
+    ArrVec<Option<Codes>, 4> acs;
     /// interleaved DC scan: (scan component, component, h, v) of every block of an MCU
-    Vec<std::tuple<usize, usize, usize, usize>> units;
+    ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
     Arr<i32, 4> pred{};
     usize rst = 0;
     /// MCUs (interleaved) or blocks encoded so far
@@ -3239,11 +4143,11 @@ struct ProgScan {
     Vec<u8> br;
     /// AC scan: the last block fed so far, waiting for the next one (its successor decides
     /// whether an end-of-band run may continue)
-    std::unique_ptr<Arr<i16, 64>> pending;  // Option<Box<[i16; 64]>>: nullptr = None
+    Option<Arr<i16, 64>> pending;  // Option<Box<[i16; 64]>>
     Choices* ch = nullptr;
 
     static ProgScan new_(const Scan& s, const Frame& f, Choices& ch, Vec<u8> out) {
-        Vec<std::tuple<usize, usize, usize, usize>> units;
+        ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
         if (s.comps.size() > 1) {
             for (usize j = 0; j < s.comps.size(); j++) {
                 usize ci = s.comps[j];
@@ -3256,22 +4160,22 @@ struct ProgScan {
             }
         }
         ProgScan r;
-        r.out = std::move(out);
+        r.out = move(out);
         r.c = 0;
         r.n = 0;
         for (const Option<Huff>& h : s.dc) {
-            r.dcs.push_back(h ? Option<Codes>(Codes::new_(*h)) : Option<Codes>(std::nullopt));
+            r.dcs.push_back(h ? Option<Codes>(Codes::new_(*h)) : Option<Codes>(None));
         }
         for (const Option<Huff>& h : s.ac) {
-            r.acs.push_back(h ? Option<Codes>(Codes::new_(*h)) : Option<Codes>(std::nullopt));
+            r.acs.push_back(h ? Option<Codes>(Codes::new_(*h)) : Option<Codes>(None));
         }
-        r.units = std::move(units);
+        r.units = move(units);
         r.pred = {0, 0, 0, 0};
         r.rst = 0;
         r.m = 0;
         r.st = Prog{0, Vec<u8>{}};
         r.br = Vec<u8>{};
-        r.pending = nullptr;
+        r.pending = None;
         r.ch = &ch;
         return r;
     }
@@ -3298,7 +4202,7 @@ struct ProgScan {
     /// AC scan: block `m` with its successor `next` (None at the end of the scan).
     void ac_block(Bw& w, const Scan& s, usize count, usize m, const Arr<i16, 64>& blk, const Arr<i16, 64>* next) {
         restart(w, s, m);
-        usize interval_end = std::min<usize>(s.ri > 0 ? (m / s.ri + 1) * s.ri : count, count);
+        usize interval_end = min<usize>(s.ri > 0 ? (m / s.ri + 1) * s.ri : count, count);
         bool free = m + 1 < interval_end && (next != nullptr && pure(*next, s));
         if (!acs[0]) {
             fail("missing Huffman table");
@@ -3316,29 +4220,23 @@ struct ProgScan {
     /// rows); `blk(c, bx, by)` returns a block of component c (absolute block coordinates).
     template <class F>
     void rows(const Frame& f, const Scan& s, usize my0, usize my1, bool last, F&& blk) {
-        Vec<u8> out = std::exchange(this->out, Vec<u8>{});
+        Vec<u8> out = exchange(this->out, Vec<u8>{});
         Bw w{&out, this->c, this->n};
-        // Rust computes `res` and stores c, n and out back before returning it, Ok or Err.
-        try {
+        // Rust computes `res` and stores c, n and out back before returning it, Ok or Err (C++:
+        // after an error, no caller uses the scan again, so they are stored on success only).
 #if KJ_X86
-            if (has_avx2()) {
-                // SAFETY: the CPU has every feature the function is compiled for.
-                rows_bmi(w, f, s, my0, my1, last, blk);
-            } else {
-                rows_into(w, f, s, my0, my1, last, blk);
-            }
-#else
+        if (has_avx2()) {
+            // SAFETY: the CPU has every feature the function is compiled for.
+            rows_bmi(w, f, s, my0, my1, last, blk);
+        } else {
             rows_into(w, f, s, my0, my1, last, blk);
-#endif
-        } catch (const Error&) {
-            this->c = w.c;
-            this->n = w.n;
-            this->out = std::move(out);
-            throw;
         }
+#else
+        rows_into(w, f, s, my0, my1, last, blk);
+#endif
         this->c = w.c;
         this->n = w.n;
-        this->out = std::move(out);
+        this->out = move(out);
     }
 
 #if KJ_X86
@@ -3375,8 +4273,8 @@ struct ProgScan {
         }
         usize ci = s.comps[0];
         const Comp& c = f.comps[ci];
-        usize r0 = std::min<usize>(my0 * c.v, c.bh);
-        usize r1 = std::min<usize>(my1 * c.v, c.bh);
+        usize r0 = min<usize>(my0 * c.v, c.bh);
+        usize r1 = min<usize>(my1 * c.v, c.bh);
         if (s.ss == 0) {
             for (usize by = r0; by < r1; by++) {
                 for (usize bx = 0; bx < c.bw; bx++) {
@@ -3401,13 +4299,13 @@ struct ProgScan {
         usize m0 = r0 * bw;
         usize m1 = r1 * bw;
         auto at = [&](usize m) -> const Arr<i16, 64>& { return blk(ci, m % bw, m / bw); };
-        if (std::unique_ptr<Arr<i16, 64>> p = std::move(pending)) {
+        if (Option<Arr<i16, 64>> p = pending.take()) {
             if (m0 < m1) {
                 ac_block(w, s, count, this->m, *p, &at(m0));
             } else if (last) {
                 ac_block(w, s, count, this->m, *p, nullptr);
             } else {
-                pending = std::move(p);
+                pending = move(p);
                 return;
             }
         }
@@ -3417,7 +4315,7 @@ struct ProgScan {
             } else if (last) {
                 ac_block(w, s, count, m, at(m), nullptr);
             } else {
-                pending = std::make_unique<Arr<i16, 64>>(at(m));
+                pending = at(m);
             }
         }
     }
@@ -3434,11 +4332,11 @@ struct ProgScan {
 
     /// Ends the scan and returns its bytes.
     Vec<u8> finish(const Scan& s) {
-        Vec<u8> out = std::exchange(this->out, Vec<u8>{});
+        Vec<u8> out = exchange(this->out, Vec<u8>{});
         Bw w{&out, this->c, this->n};
         if (s.ss > 0) {
-            if (std::unique_ptr<Arr<i16, 64>> p = std::move(pending)) {
-                usize count = std::numeric_limits<usize>::max();
+            if (Option<Arr<i16, 64>> p = pending.take()) {
+                usize count = Lim<usize>::max();
                 ac_block(w, s, count, this->m, *p, nullptr);
             }
             w.room(512 + st.be.size() / 2);
@@ -3473,11 +4371,11 @@ constexpr usize MATCH_MIN = 6;
 // Match model: the most recent earlier occurrence of the last MATCH_MIN bytes, followed for as
 // long as the bytes keep repeating.
 struct Match {
-    Vec<u32> mt;
+    SliceMut<u32> mt;
     usize ptr = 0;
     usize len = 0;
 
-    static Match new_(u32 log) { return Match{Vec<u32>((usize)1 << log, 0), 0, 0}; }
+    static Match new_(u32 log) { return Match{model_vec<u32>((usize)1 << log, 0), 0, 0}; }
 
     // Moves on to the next byte of `h` (one byte longer than at the last call).
     void next(Slice<u8> h) {
@@ -3516,16 +4414,16 @@ struct Match {
         if (this->len > 0 && this->ptr < h.size()) {
             return (u32)h[this->ptr];
         }
-        return std::nullopt;
+        return None;
     }
 
     // Mixer input for bit `i` of a byte whose bits so far are `node` (with a leading 1), and
     // the match length bucket (0 without a prediction).
-    KJ_INLINE std::pair<i32, usize> input(Option<u32> expected, usize i, u32 node) const {
+    KJ_INLINE Pair<i32, usize> input(Option<u32> expected, usize i, u32 node) const {
         if (expected.has_value() && ((*expected + 256) >> (8 - i)) == node) {
             u32 e = *expected;
-            i32 conf = (i32)std::min<usize>(this->len, 31) * 32 + 64;
-            return {((e >> (7 - i)) & 1) != 0 ? conf : -conf, 1 + std::min<usize>(this->len, 15)};
+            i32 conf = (i32)min<usize>(this->len, 31) * 32 + 64;
+            return {((e >> (7 - i)) & 1) != 0 ? conf : -conf, 1 + min<usize>(this->len, 15)};
         }
         return {0, 0};
     }
@@ -3539,7 +4437,7 @@ KJ_INLINE u8 bytecm_to_ascii_lowercase(u8 c) { return (c >= 'A' && c <= 'Z') ? (
 
 struct BModel {
     const Tables* t = nullptr;
-    Vec<CtxTable> tabs;
+    Arr<CtxTable, NORD> tabs;
     Arr<u32, NORD> hashes{};
     Mixer mix;
     Mixer mix2;
@@ -3553,16 +4451,16 @@ struct BModel {
 
     static BModel new_(usize n) {
         const Tables& t = tables();
-        u32 cap = std::clamp<u32>((u32)64 - lz64((u64)std::max<usize>(n, 1)) + 1, 10, 17);
-        Vec<CtxTable> tabs;
+        u32 cap = clamp<u32>((u32)64 - lz64((u64)max<usize>(n, 1)) + 1, 10, 17);
+        Arr<CtxTable, NORD> tabs;
         for (usize i = 0; i < NORD; i++) {
-            tabs.push_back(CtxTable::new_(i == 0 ? 8 : cap, 4, 255));
+            tabs[i] = CtxTable::new_(i == 0 ? 8 : cap, 4, 255);
         }
         Vec<u8> hist;
         hist.reserve(n);
         return BModel{
             &t,
-            std::move(tabs),
+            tabs,
             Arr<u32, NORD>{},
             Mixer::new_(B_NIN, 256, 500, 1 << 14),
             Mixer::new_(B_NIN, 17 * 8, 500, 1 << 14),
@@ -3570,8 +4468,8 @@ struct BModel {
             Apm::new_(256 * 256, 6, t),
             Apm::new_(1 << 16, 6, t),
             Arr<i32, B_NIN>{},
-            std::move(hist),
-            Match::new_(std::min<u32>(cap - 2, 20)),
+            move(hist),
+            Match::new_(min<u32>(cap - 2, 20)),
             0,
         };
     }
@@ -3658,7 +4556,7 @@ constexpr usize NLITE = LITE_ORDERS.size();
 // the match length and the bit position, one APM on the bits of the byte so far.
 struct Lite {
     const Tables* t = nullptr;
-    Vec<CtxTable> tabs;
+    Arr<CtxTable, NLITE> tabs;
     Arr<u32, NLITE> hashes{};
     Mixer mix;
     Apm apm;
@@ -3668,21 +4566,21 @@ struct Lite {
 
     static Lite new_(usize n) {
         const Tables& t = tables();
-        u32 cap = std::clamp<u32>((u32)64 - lz64((u64)std::max<usize>(n, 1)) + 1, 10, 13);
-        Vec<CtxTable> tabs;
-        for (usize o : LITE_ORDERS) {
-            tabs.push_back(CtxTable::new_(o == 0 ? 5 : cap, 4, 255));
+        u32 cap = clamp<u32>((u32)64 - lz64((u64)max<usize>(n, 1)) + 1, 10, 13);
+        Arr<CtxTable, NLITE> tabs;
+        for (usize k = 0; k < NLITE; k++) {
+            tabs[k] = CtxTable::new_(LITE_ORDERS[k] == 0 ? 5 : cap, 4, 255);
         }
         Vec<u8> hist;
         hist.reserve(n);
         return Lite{
             &t,
-            std::move(tabs),
+            tabs,
             Arr<u32, NLITE>{},
             Mixer::new_(NLITE + 2, 17 * 8, 500, 1 << 14),
             Apm::new_(256, 6, t),
             Arr<i32, NLITE + 2>{},
-            std::move(hist),
+            move(hist),
             Match::new_(cap - 2),
         };
     }
@@ -3740,6 +4638,7 @@ struct Lite {
 
 Vec<u8> encode(Slice<u8> data) {
     Encoder e = Encoder::new_();
+    ModelScope ms;
     BModel m = BModel::new_(data.size());
     for (u8 b : data) {
         m.code_byte(e, (u32)b);
@@ -3750,9 +4649,10 @@ Vec<u8> encode(Slice<u8> data) {
 // Decodes `n` bytes; fails if the input runs out long before that (a damaged length).
 Vec<u8> decode(Slice<u8> data, usize n) {
     Decoder d = Decoder::new_(data);
+    ModelScope ms;
     BModel m = BModel::new_(n);
     Vec<u8> out;
-    out.reserve(std::min<usize>(n, (usize)1 << 24));
+    out.reserve(min<usize>(n, (usize)1 << 24));
     for (usize i = 0; i < n; i++) {
         out.push_back(m.code_byte(d, 0));
         if (i % 4096 == 4095 && d.overrun()) {
@@ -3765,6 +4665,7 @@ Vec<u8> decode(Slice<u8> data, usize n) {
 // `encode` with the light model.
 Vec<u8> encode_lite(Slice<u8> data) {
     Encoder e = Encoder::new_();
+    ModelScope ms;
     Lite m = Lite::new_(data.size());
     for (u8 b : data) {
         m.code_byte(e, (u32)b);
@@ -3775,9 +4676,10 @@ Vec<u8> encode_lite(Slice<u8> data) {
 // `decode` with the light model.
 Vec<u8> decode_lite(Slice<u8> data, usize n) {
     Decoder d = Decoder::new_(data);
+    ModelScope ms;
     Lite m = Lite::new_(n);
     Vec<u8> out;
-    out.reserve(std::min<usize>(n, (usize)1 << 24));
+    out.reserve(min<usize>(n, (usize)1 << 24));
     for (usize i = 0; i < n; i++) {
         out.push_back(m.code_byte(d, 0));
         if (i % 4096 == 4095 && d.overrun()) {
@@ -3822,7 +4724,7 @@ struct alignas(32) FCdf {
     /// The symbol whose interval contains `slot` (< 2^15): one less than the number of
     /// cumulative frequencies at or below it, which form a prefix because they increase.
     template <class L> KJ_INLINE usize find(u32 slot) const { return L::find(_0, (u16)slot) - 1; }
-    KJ_INLINE std::pair<u32, u32> interval(usize s) const {
+    KJ_INLINE Pair<u32, u32> interval(usize s) const {
         u32 start = (u32)_0[s & 15];
         return {start, (u32)_0[(s + 1) & 15] - start};
     }
@@ -3872,15 +4774,15 @@ template <class L> KJ_INLINE void FCdf::update(u8& cnt, usize s, usize n) {
 
 /// Distributions with their update counts.
 struct FTable {
-    Vec<FCdf> cdf;
-    Vec<u8> cnt;
+    SliceMut<FCdf> cdf;
+    SliceMut<u8> cnt;
     usize n = 0;
 #ifdef KJ_TRAIN
     u64* st = nullptr;
     usize train_n() const { return n; }
 #endif
 
-    static FTable new_(usize len, usize n, const FCdf& init) { return FTable{Vec<FCdf>(len, init), Vec<u8>(len, 0), n}; }
+    static FTable new_(usize len, usize n, const FCdf& init) { return FTable{model_vec<FCdf>(len, init), model_vec<u8>(len, 0), n}; }
     /// Codes symbol `s` of `n` with distribution `i` (an index bounded by construction).
     template <class I> KJ_INLINE usize sym(I& io, usize i, usize n, usize s) {
         // every index is computed from components that are each masked or clamped to the
@@ -3903,7 +4805,7 @@ struct FTable {
             for (usize j = 1; j < this->n; j++) {
                 c._0[j] = (u16)((u16)b[2 * j - 2] | (u16)((u16)b[2 * j - 1] << 8));
             }
-            k = std::min<u8>(b[2 * (this->n - 1)], F_LIMIT);
+            k = min<u8>(b[2 * (this->n - 1)], F_LIMIT);
             p = rest;
         }
         return true;
@@ -3921,13 +4823,13 @@ KJ_INLINE Bit f_adapt_bit(Bit p, u32 b) {
 
 /// Binary probabilities.
 struct FBits {
-    Vec<Bit> p;
+    SliceMut<Bit> p;
 #ifdef KJ_TRAIN
     u64* st = nullptr;
     usize train_n() const { return 2; }
 #endif
 
-    static FBits new_(usize len) { return FBits{Vec<Bit>(len, BIT_INIT)}; }
+    static FBits new_(usize len) { return FBits{model_vec<Bit>(len, BIT_INIT)}; }
     /// Codes bit `b` with probability `i` (an index bounded by construction).
     template <class I> KJ_INLINE u32 bit(I& io, usize i, u32 b) {
         u32 r = io.bit(this->p[i], b);
@@ -3940,7 +4842,7 @@ struct FBits {
             if (p.size() < 3) return false;
             Slice<u8> b = p.subspan(0, 3);
             Slice<u8> rest = p.subspan(3);
-            x = std::clamp<u16>((u16)((u16)b[0] | (u16)((u16)b[1] << 8)), 1, (u16)((u16)PROB_ONE - 1));
+            x = clamp<u16>((u16)((u16)b[0] | (u16)((u16)b[1] << 8)), 1, (u16)((u16)PROB_ONE - 1));
             p = rest;
         }
         return true;
@@ -3949,14 +4851,14 @@ struct FBits {
 
 /// Binary probabilities that adapt more slowly the more often they have been updated.
 struct FCountedBits {
-    Vec<Bit> p;
-    Vec<u8> cnt;
+    SliceMut<Bit> p;
+    SliceMut<u8> cnt;
 #ifdef KJ_TRAIN
     u64* st = nullptr;
     usize train_n() const { return 2; }
 #endif
 
-    static FCountedBits new_(usize len) { return FCountedBits{Vec<Bit>(len, BIT_INIT), Vec<u8>(len, 0)}; }
+    static FCountedBits new_(usize len) { return FCountedBits{model_vec<Bit>(len, BIT_INIT), model_vec<u8>(len, 0)}; }
     /// Codes bit `b` with probability `i` (an index bounded by construction).
     template <class I> KJ_INLINE u32 bit(I& io, usize i, u32 b) {
         // every index is computed from components that are each masked or clamped to the
@@ -3979,8 +4881,8 @@ struct FCountedBits {
             if (p.size() < 3) return false;
             Slice<u8> b = p.subspan(0, 3);
             Slice<u8> rest = p.subspan(3);
-            x = std::clamp<u16>((u16)((u16)b[0] | (u16)((u16)b[1] << 8)), 1, (u16)((u16)PROB_ONE - 1));
-            k = std::min<u8>(b[2], BIT_LIMIT);
+            x = clamp<u16>((u16)((u16)b[0] | (u16)((u16)b[1] << 8)), 1, (u16)((u16)PROB_ONE - 1));
+            k = min<u8>(b[2], BIT_LIMIT);
             p = rest;
         }
         return true;
@@ -4129,12 +5031,12 @@ template <class L = FBase> struct FEnc {
             }
             st = ((st / freq) << PROB_BITS) + (st % freq) + start;
         }
-        for (u32 s : {x[1], x[0], blocks}) {
+        for (u32 s : Arr<u32, 3>{x[1], x[0], blocks}) {
             words.push_back((u16)s);
             words.push_back((u16)(s >> 16));
         }
         // (Rust: reserve(additional), amortized)
-        if (out.capacity() - out.size() < words.size() * 2) out.reserve(std::max(out.capacity() * 2, out.size() + words.size() * 2));
+        if (out.capacity() - out.size() < words.size() * 2) out.reserve(max(out.capacity() * 2, out.size() + words.size() * 2));
         for (usize i = words.size(); i-- > 0;) {
             u16 w = words[i];
             out.push_back((u8)(w >> 8));
@@ -4147,11 +5049,11 @@ template <class L = FBase> struct FEnc {
     /// Whether every coded value was representable (see `bad`).
     bool ok() const { return !bad; }
     /// Returns (rANS-coded bytes, raw bits).
-    std::pair<Vec<u8>, Vec<u8>> finish() {
+    Pair<Vec<u8>, Vec<u8>> finish() {
         if (!ops.empty() || this->out.empty()) {
             flush_chunk();
         }
-        Vec<u8> out = std::move(this->out);
+        Vec<u8> out = move(this->out);
         this->out = Vec<u8>{};
         while (rbits >= 8) {
             rbits -= 8;
@@ -4160,7 +5062,7 @@ template <class L = FBase> struct FEnc {
         if (rbits > 0) {
             raw_.push_back((u8)(racc << (8 - rbits)));
         }
-        return {std::move(out), std::move(raw_)};
+        return {move(out), move(raw_)};
     }
 
     // ---- FIo ----
@@ -4169,7 +5071,7 @@ template <class L = FBase> struct FEnc {
         // damaged coefficients, cannot be decoded: the stripe is marked and coded with the last
         // symbol instead, and the caller stores the file as it is)
         bad |= s >= n;
-        s = std::min<usize>(s, n - 1);
+        s = min<usize>(s, n - 1);
         auto [start, freq] = c.interval(s);
         push(start | ((freq - 1) << 16));
         c.template update<L>(cnt, s, n);
@@ -4183,7 +5085,7 @@ template <class L = FBase> struct FEnc {
     }
     KJ_INLINE u32 raw(u32 v, u32 n) {
         bad |= !(1 <= n && n <= 24) || (v >> n) != 0;
-        n = std::clamp<u32>(n, 1, 24);
+        n = clamp<u32>(n, 1, 24);
         racc = (racc << n) | (u64)v;
         rbits += n;
         if (rbits >= 32) {
@@ -4367,7 +5269,7 @@ struct FInfo {
 };
 
 KJ_INLINE i32 div_round(i64 n, i64 r) {
-    return (i32)std::clamp<i64>(((std::clamp<i64>(n >> 8, -((i64)1 << 40), (i64)1 << 40) * r) + ((i64)1 << 23)) >> 24, -32767, 32767);
+    return (i32)clamp<i64>(((clamp<i64>(n >> 8, -((i64)1 << 40), (i64)1 << 40) * r) + ((i64)1 << 23)) >> 24, -32767, 32767);
 }
 
 /// Initial distributions learned from the training set (see `komla jtrain`); empty: flat.
@@ -4436,7 +5338,7 @@ struct FModel {
     /// `sign`: raw, or predicted (`Some((sign context, predicted negative, predicted magnitude,
     /// mantissa context))`), in which case the top mantissa bit is also coded with a probability.
     template <class I>
-    KJ_INLINE i32 rest(I& io, usize t, i32 v, usize esc_ctx, Option<std::tuple<usize, bool, u32, usize>> sign) {
+    KJ_INLINE i32 rest(I& io, usize t, i32 v, usize esc_ctx, Option<Tuple<usize, bool, u32, usize>> sign) {
         u32 a = uabs32(v);
         u32 neg = (u32)(v < 0);
         u32 base, low;
@@ -4470,7 +5372,7 @@ struct FModel {
                     rel = 4;
                 }
                 u32 d = a - base;  // wrapping_sub
-                u32 top = emant.bit(io, (mctx * 5 + std::min<usize>((usize)low, 5) - 1) * 5 + rel, (d >> (low - 1)) & 1);
+                u32 top = emant.bit(io, (mctx * 5 + min<usize>((usize)low, 5) - 1) * 5 + rel, (d >> (low - 1)) & 1);
                 u32 r = low > 1 ? io.raw(d & (half - 1), low - 1) : 0;
                 m_in = (top << (low - 1)) | r;
             } else {
@@ -4490,7 +5392,7 @@ struct FModel {
     /// Codes the first row (`dir` 0, continuing the block above `nbr`) or first column (`dir` 1,
     /// continuing the block to the left) of a block.
     template <class I>
-    KJ_INLINE u8 edge(I& io, usize cls, usize dir, i16* blk, const i16* nbr, std::pair<const i16*, const i16*> near, const Arr<i64, 64>& q, const Arr<i64, 64>& rq, usize nzq, usize pnz) {
+    KJ_INLINE u8 edge(I& io, usize cls, usize dir, i16* blk, const i16* nbr, Pair<const i16*, const i16*> near, const Arr<i64, 64>& q, const Arr<i64, 64>& rq, usize nzq, usize pnz) {
         usize step = dir == 0 ? 1 : 8;
         usize across = dir == 0 ? 8 : 1;
         usize actual = 0;
@@ -4525,18 +5427,18 @@ struct FModel {
             // the interior coefficient next to it (same frequency along the edge)
             // and the next one inwards, and the previous edge coefficient
             u32 av = 2 * uabs32((i32)blk[pos + across]) + uabs32((i32)blk[pos + 2 * across]) + prev;
-            usize adj = (usize)AQ[(usize)std::min<u32>(av, 31)];
+            usize adj = (usize)AQ[(usize)min<u32>(av, 31)];
             // the same coefficient in the blocks above and to the left
-            usize nm = (usize)BEQ[(usize)std::min<u32>(uabs32((i32)near.first[pos]) + uabs32((i32)near.second[pos]), 15)];
-            usize zctx = (((((cls * 2 + dir) * 7 + i - 1) * 4 + std::min<usize>(rem, 4) - 1) * NPB + pb) * NAQ + adj) * NBE + nm;
+            usize nm = (usize)BEQ[(usize)min<u32>(uabs32((i32)near.first[pos]) + uabs32((i32)near.second[pos]), 15)];
+            usize zctx = (((((cls * 2 + dir) * 7 + i - 1) * 4 + min<usize>(rem, 4) - 1) * NPB + pb) * NAQ + adj) * NBE + nm;
             if (ezero.bit(io, zctx, (u32)(v != 0)) != 0) {
                 usize tp = token(uabs32(p));
                 usize t = 1 + emag.sym(io, ((((cls * 2 + dir) * 4 + (usize)EZ[i]) * NTOK + tp) * NAQ + adj) * NBE + nm, NTOK - 1, I::DEC ? (usize)0 : token(uabs32(v)) - 1);
                 // the sign follows the prediction more reliably when the magnitudes agree
-                usize dt = (usize)std::clamp<i32>((i32)t - (i32)tp, -3, 3) + 3;
-                Option<std::tuple<usize, bool, u32, usize>> sign;
+                usize dt = (usize)clamp<i32>((i32)t - (i32)tp, -3, 3) + 3;
+                Option<Tuple<usize, bool, u32, usize>> sign;
                 if (p != 0) {
-                    sign = std::tuple<usize, bool, u32, usize>((((cls * 2 + dir) * NTOK + tp) * 7 + dt) * 2 + (usize)(p < 0), p < 0, uabs32(p), cls * 2 + dir);
+                    sign = Tuple<usize, bool, u32, usize>((((cls * 2 + dir) * NTOK + tp) * 7 + dt) * 2 + (usize)(p < 0), p < 0, uabs32(p), cls * 2 + dir);
                 }
                 i32 x = rest(io, t, v, cls * 2, sign);
                 if (I::DEC) {
@@ -4555,7 +5457,7 @@ struct FModel {
     /// Codes one block. `a`, `l`: the blocks above and to the left with their `FInfo` (`None` if
     /// outside the stripe); `q`: the component's quantization table. Returns the block's `FInfo`.
     template <class I>
-    KJ_INLINE FInfo block(I& io, usize cls, const Arr<i64, 64>& q, const Arr<i64, 64>& rq, i16* blk, Option<std::pair<const i16*, const FInfo*>> a, Option<std::pair<const i16*, const FInfo*>> l, std::pair<const i16*, const i16*> diag, usize luma, bool code_dc, bool code_ac) {
+    KJ_INLINE FInfo block(I& io, usize cls, const Arr<i64, 64>& q, const Arr<i64, 64>& rq, i16* blk, Option<Pair<const i16*, const FInfo*>> a, Option<Pair<const i16*, const FInfo*>> l, Pair<const i16*, const i16*> diag, usize luma, bool code_dc, bool code_ac) {
         const i16* na;
         const i16* nl;
         if (a && l) {
@@ -4602,7 +5504,7 @@ struct FModel {
             // added as they are coded (first-row and first-column coefficients come later)
             Arr<u16, 64> est{};
             if (rem > 0) {
-                auto m = [](const i16* b, usize k) -> u16 { return std::min<u16>(uabs16(b[k]), 4095); };
+                auto m = [](const i16* b, usize k) -> u16 { return min<u16>(uabs16(b[k]), 4095); };
                 for (usize k = 0; k < 64; k++) {
                     est[k] = (u16)(2 * (u16)(m(na, k) + m(nl, k)) + m(nal, k) + m(nar, k));
                 }
@@ -4615,11 +5517,11 @@ struct FModel {
                 usize pos = (usize)INTERIOR[i] & 63;
                 auto [np, ns] = NEXT[i];
                 u16 en = est[(usize)np & 63];
-                usize nb = (usize)EQ[(usize)std::min<u16>(e, 340)];
+                usize nb = (usize)EQ[(usize)min<u16>(e, 340)];
                 i32 v = (i32)blk[pos];
                 if (zero.bit(io, zrow + i * NEQ + nb, (u32)(v != 0)) != 0) {
                     usize t = 1 + mag.sym(io, mbase + (usize)REM8[rem & 63] + (usize)IZE[i] + nb, NTOK - 1, I::DEC ? (usize)0 : token(uabs32(v)) - 1);
-                    i32 x = rest(io, t, v, cls * 2, std::nullopt);
+                    i32 x = rest(io, t, v, cls * 2, None);
                     if (I::DEC) {
                         blk[pos] = (i16)x;
                     }
@@ -4665,7 +5567,7 @@ struct FModel {
             if (from_left && from_above) {
                 i32 x = *from_left, y = *from_above;
                 pred = (x + y) >> 1;
-                ub = 1 + (usize)std::min<u32>(bitlen(uabs32(x - y)), 6);
+                ub = 1 + (usize)min<u32>(bitlen(uabs32(x - y)), 6);
             } else if (from_left) {
                 pred = *from_left;
                 ub = 7;
@@ -4692,7 +5594,7 @@ struct FModel {
             usize dq = (usize)DCQ[avg(&FInfo::dct) & 15];
             usize t = dc.sym(io, ((cls * 8 + ub) * 4 + nzq) * 4 + dq, NTOK, I::DEC ? (usize)0 : token(uabs32(d)));
             info.dct = (u8)t;
-            i32 x = t != 0 ? rest(io, t, d, cls * 2 + 1, std::nullopt) : 0;
+            i32 x = t != 0 ? rest(io, t, d, cls * 2 + 1, None) : 0;
             if (I::DEC) {
                 blk[0] = (i16)(pred + x);
             }
@@ -4713,25 +5615,25 @@ struct Extent {
 /// component c (`width[c]` blocks of 64 coefficients each): block row `by` of the stripe lives
 /// in row `by % rows[c]`, so a ring of two MCU rows is enough (the decoder clears a row before
 /// reusing it). `v[c]`: block rows per MCU row; `q[c]`: quantization table (natural order).
-/// `emit(my, planes)` is called after every MCU row (it may throw).
+/// `emit(my, planes)` is called after every MCU row (it may fail).
 template <class I, class F>
 KJ_INLINE FModel f_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usize> rows, Slice<usize> width, Slice<usize> v, Slice<Extent> ext, Slice<Arr<u16, 64>> q, usize mcu_rows, F&& emit) {
+    ModelScope ms;
     FModel m = FModel::new_();
-    Vec<Arr<i64, 64>> qs;
-    for (const Arr<u16, 64>& t : q) {
-        Arr<i64, 64> r;
-        for (usize k = 0; k < 64; k++) r[k] = (i64)t[k];
-        qs.push_back(r);
+    // (the tables of the stripe are model memory too)
+    SliceMut<Arr<i64, 64>> qs = model_vec<Arr<i64, 64>>(q.size());
+    for (usize c = 0; c < q.size(); c++) {
+        for (usize k = 0; k < 64; k++) qs[c][k] = (i64)q[c][k];
     }
-    Vec<Arr<i64, 64>> rqs;
-    for (const Arr<u16, 64>& t : q) {
-        Arr<i64, 64> r;
-        for (usize k = 0; k < 64; k++) r[k] = ((i64)1 << 32) / (COS0[0] * (i64)std::max<u16>(t[k], 1));
-        rqs.push_back(r);
+    SliceMut<Arr<i64, 64>> rqs = model_vec<Arr<i64, 64>>(q.size());
+    for (usize c = 0; c < q.size(); c++) {
+        for (usize k = 0; k < 64; k++) rqs[c][k] = ((i64)1 << 32) / (COS0[0] * (i64)max<u16>(q[c][k], 1));
     }
-    Vec<Vec<FInfo>> infos;
-    for (usize w : width) infos.push_back(Vec<FInfo>(2 * w, FInfo{}));
+    SliceMut<SliceMut<FInfo>> infos = model_vec<SliceMut<FInfo>>(width.size());
+    for (usize c = 0; c < width.size(); c++) infos[c] = model_vec<FInfo>(2 * width[c], FInfo{});
     for (usize my = 0; my < mcu_rows; my++) {
+        // (what a row needs only while it is coded is scratch model memory)
+        ModelMark scratch;
         for (usize c = 0; c < planes.size(); c++) {
             usize cls = (usize)(c > 0);
             usize w = width[c];
@@ -4746,7 +5648,7 @@ KJ_INLINE FModel f_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                 // there as the encoder's do
                 if (I::DEC && by >= rows[c]) {
                     SliceMut<i16> z = planes[c].subspan(slot * len, len);
-                    std::fill(z.begin(), z.end(), (i16)0);
+                    fill(z.begin(), z.end(), (i16)0);
                 }
                 if (!row_dc && !row_ac) {
                     continue;
@@ -4764,12 +5666,12 @@ KJ_INLINE FModel f_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                     above = planes[c].subspan(up * len, len).data();
                 }
                 // chroma: mean 7x7 count of the luma blocks at the same place (coded before)
-                Vec<u8> hints;
+                SliceMut<u8> hints;
                 if (c > 0 && v[0] % v[c] == 0 && width[0] % w == 0) {
                     usize fx = width[0] / w, fy = v[0] / v[c];
-                    const Vec<FInfo>& luma = infos[0];
+                    Slice<FInfo> luma = infos[0];
                     usize w0 = width[0];
-                    hints.reserve(w);
+                    hints = model_vec<u8>(w);
                     for (usize bx = 0; bx < w; bx++) {
                         usize sum = 0;
                         for (usize dy = 0; dy < fy; dy++) {
@@ -4778,7 +5680,7 @@ KJ_INLINE FModel f_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                                 sum += (usize)luma[(ly & 1) * w0 + bx * fx + dx].nz77;
                             }
                         }
-                        hints.push_back(LUMAQ[std::min<usize>(sum / (fx * fy), 63)]);
+                        hints[bx] = LUMAQ[min<usize>(sum / (fx * fy), 63)];
                     }
                 }
                 FInfo* i0 = infos[c].data();
@@ -4800,15 +5702,15 @@ KJ_INLINE FModel f_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                         continue;
                     }
                     i16* blk = cur.data() + bx * 64;
-                    Option<std::pair<const i16*, const FInfo*>> l;
-                    if (bx > 0) l = std::pair<const i16*, const FInfo*>(cur.data() + (bx - 1) * 64, &now[bx - 1]);
-                    Option<std::pair<const i16*, const FInfo*>> a;
-                    if (above != nullptr) a = std::pair<const i16*, const FInfo*>(above + bx * 64, &prev[bx]);
+                    Option<Pair<const i16*, const FInfo*>> l;
+                    if (bx > 0) l = Pair<const i16*, const FInfo*>(cur.data() + (bx - 1) * 64, &now[bx - 1]);
+                    Option<Pair<const i16*, const FInfo*>> a;
+                    if (above != nullptr) a = Pair<const i16*, const FInfo*>(above + bx * 64, &prev[bx]);
                     const i16* al = bx > 0 && above != nullptr ? above + (bx - 1) * 64 : nullptr;
-                    const i16* ar = bx + 1 < std::min<usize>(w, std::max<usize>(e.ac_w, e.dc_w)) && above != nullptr ? above + (bx + 1) * 64 : nullptr;
+                    const i16* ar = bx + 1 < min<usize>(w, max<usize>(e.ac_w, e.dc_w)) && above != nullptr ? above + (bx + 1) * 64 : nullptr;
                     usize luma = bx < hints.size() ? (usize)hints[bx] : 0;
                     io.block();
-                    FInfo info = m.block(io, cls, qs[c], rqs[c], blk, a, l, std::pair<const i16*, const i16*>(al, ar), luma, cd, ca);
+                    FInfo info = m.block(io, cls, qs[c], rqs[c], blk, a, l, Pair<const i16*, const i16*>(al, ar), luma, cd, ca);
                     now[bx] = info;
                 }
             }
@@ -4828,11 +5730,11 @@ struct Geometry {
 };
 
 template <class L>
-Option<std::pair<Vec<u8>, Vec<u8>>> f_encode_with(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
+Option<Pair<Vec<u8>, Vec<u8>>> f_encode_with(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
     FEnc<L> e = FEnc<L>::new_();
     (void)f_code_stripe(e, planes, g.rows, g.width, g.v, g.ext, g.q, g.mcu_rows, [](usize, Slice<SliceMut<i16>>) {});
     if (!e.ok()) {
-        return std::nullopt;
+        return None;
     }
     return e.finish();
 }
@@ -4847,7 +5749,7 @@ void f_decode_with(Slice<u8> rans, Slice<u8> raw, SliceMut<SliceMut<i16>> planes
 }
 
 #if KJ_X86
-KJ_AVX2 KJ_FLATTEN KJ_NOINLINE inline Option<std::pair<Vec<u8>, Vec<u8>>> f_encode_avx2(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
+KJ_AVX2 KJ_FLATTEN KJ_NOINLINE inline Option<Pair<Vec<u8>, Vec<u8>>> f_encode_avx2(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
     return f_encode_with<FAvx2>(planes, g);
 }
 
@@ -4859,7 +5761,7 @@ KJ_AVX2 KJ_FLATTEN KJ_NOINLINE void f_decode_avx2(Slice<u8> rans, Slice<u8> raw,
 
 /// Codes the coefficients of one stripe; returns (rANS bytes, raw bits), or `None` if they
 /// hold values the format cannot represent.
-inline Option<std::pair<Vec<u8>, Vec<u8>>> f_encode_stripe(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
+inline Option<Pair<Vec<u8>, Vec<u8>>> f_encode_stripe(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
 #if KJ_X86
     if (has_avx2()) {
         // the CPU has every feature the function is compiled for.
@@ -4870,7 +5772,7 @@ inline Option<std::pair<Vec<u8>, Vec<u8>>> f_encode_stripe(SliceMut<SliceMut<i16
 }
 
 /// Decodes the coefficients of one stripe into zeroed planes, calling `emit` after every MCU
-/// row (see `f_code_stripe`). Errors (from the data or from `emit`) throw.
+/// row (see `f_code_stripe`). Errors (from the data or from `emit`) fail.
 template <class F>
 void f_decode_stripe(Slice<u8> rans, Slice<u8> raw, SliceMut<SliceMut<i16>> planes, const Geometry& g, F&& emit) {
 #if KJ_X86
@@ -4987,7 +5889,7 @@ struct alignas(32) SCdf {
     KJ_INLINE usize find(u32 slot) const {
         return L::find(_0, (u16)slot) - 1;
     }
-    KJ_INLINE std::pair<u32, u32> interval(usize s) const {
+    KJ_INLINE Pair<u32, u32> interval(usize s) const {
         u32 start = (u32)_0[s & 15];
         return {start, (u32)_0[(s + 1) & 15] - start};
     }
@@ -5005,9 +5907,9 @@ struct alignas(32) SCdf {
 /// and f, t in the two costs about (t - f) / p bits less per unit of weight, so each weight
 /// follows that gradient (2^-shift of it, dividing by p rounded up to a power of two).
 struct Walk {
-    Vec<i32> w;
+    SliceMut<i32> w;
 
-    static Walk new_(usize groups) { return Walk{Vec<i32>(groups, 1 << 14)}; }
+    static Walk new_(usize groups) { return Walk{model_vec<i32>(groups, 1 << 14)}; }
     /// The weight of group `g` (an index bounded by construction).
     KJ_INLINE u16 get(usize g) const { return (u16)w[g]; }
     /// Adapts group `g` to symbol `s` coded with mean `m` from a `SLanes::mix` of distributions
@@ -5018,7 +5920,7 @@ struct Walk {
         i32 dt = (i32)(i16)d[(s + 1) & 15] - (i32)(i16)d[s & 15];
         i32& wg = w[g];
         // (`& 31`: Rust's shift-amount masking in release builds; the amount is 0..15 here)
-        wg = std::clamp<i32>(wg + ((dt << ((lz32(p) - 16) & 31)) >> shift), 0, (1 << 15) - 1);
+        wg = clamp<i32>(wg + ((dt << ((lz32(p) - 16) & 31)) >> shift), 0, (1 << 15) - 1);
     }
 };
 constexpr u32 PAIR_SHIFT = 8;
@@ -5026,15 +5928,15 @@ constexpr u32 EMAG_SHIFT = 7;
 
 /// Distributions with their update counts.
 struct STable {
-    Vec<SCdf> cdf;
-    Vec<u8> cnt;
+    SliceMut<SCdf> cdf;
+    SliceMut<u8> cnt;
     usize n = 0;
 #ifdef KJ_TRAIN
     u64* st = nullptr;
     usize train_n() const { return n; }
 #endif
 
-    static STable new_(usize len, usize n, const SCdf& init) { return STable{Vec<SCdf>(len, init), Vec<u8>(len, 0), n}; }
+    static STable new_(usize len, usize n, const SCdf& init) { return STable{model_vec<SCdf>(len, init), model_vec<u8>(len, 0), n}; }
     /// Codes symbol `s` of `n` with distribution `i` (an index bounded by construction).
     template <class I>
     KJ_INLINE usize sym(I& io, usize i, usize n, usize s) {
@@ -5082,7 +5984,7 @@ struct STable {
     /// The mean of distribution `i` and of the mean of distribution `j` of `t2` and `k` of `t3`
     /// by weight `w`, and the difference of the latter two (see `SLanes::mix`).
     template <class L>
-    KJ_INLINE std::pair<SCdf, Arr<u16, 16>> mean_mix(const STable& t2, const STable& t3, usize i, usize j, usize k, u16 w) const {
+    KJ_INLINE Pair<SCdf, Arr<u16, 16>> mean_mix(const STable& t2, const STable& t3, usize i, usize j, usize k, u16 w) const {
         const Arr<u16, 16>& a = cdf[i]._0;
         Arr<Arr<u16, 16>, 2> md = L::mix(t2.cdf[j]._0, t3.cdf[k]._0, w);
         return {SCdf{L::mean2(a, md[0])}, md[1]};
@@ -5140,7 +6042,7 @@ struct STable {
             for (usize j = 1; j < n; j++) {
                 c._0[j] = (u16)((u16)b[2 * j - 2] | (u16)((u16)b[2 * j - 1] << 8));
             }
-            k = std::min<u8>(k0, S_LIMIT);
+            k = min<u8>(k0, S_LIMIT);
             p = p.subspan(nb);
         }
         return true;
@@ -5159,9 +6061,9 @@ KJ_INLINE Bit s_adapt_bit(Bit p, u32 b) {
 
 /// Binary probabilities.
 struct SBits {
-    Vec<Bit> p;
+    SliceMut<Bit> p;
 
-    static SBits new_(usize len) { return SBits{Vec<Bit>(len, BIT_INIT)}; }
+    static SBits new_(usize len) { return SBits{model_vec<Bit>(len, BIT_INIT)}; }
     /// Codes bit `b` with the mean of probability `i` and probability `j` of `t2`.
     template <class I>
     KJ_INLINE u32 bit2(SBits& t2, I& io, usize i, usize j, u32 b) {
@@ -5177,14 +6079,14 @@ struct SBits {
 
 /// Binary probabilities that adapt more slowly the more often they have been updated.
 struct SCountedBits {
-    Vec<Bit> p;
-    Vec<u8> cnt;
+    SliceMut<Bit> p;
+    SliceMut<u8> cnt;
 #ifdef KJ_TRAIN
     u64* st = nullptr;
     usize train_n() const { return 2; }
 #endif
 
-    static SCountedBits new_(usize len) { return SCountedBits{Vec<Bit>(len, BIT_INIT), Vec<u8>(len, 0)}; }
+    static SCountedBits new_(usize len) { return SCountedBits{model_vec<Bit>(len, BIT_INIT), model_vec<u8>(len, 0)}; }
     /// Codes bit `b` with probability `i` (an index bounded by construction).
     template <class I>
     KJ_INLINE u32 bit(I& io, usize i, u32 b) {
@@ -5246,8 +6148,8 @@ struct SCountedBits {
                 return false;
             }
             Slice<u8> b = pr.subspan(0, 2);
-            x = std::clamp<u16>((u16)((u16)b[0] | (u16)((u16)b[1] << 8)), 1, (u16)(PROB_ONE - 1));
-            k = std::min<u8>(k0, BIT_LIMIT);
+            x = clamp<u16>((u16)((u16)b[0] | (u16)((u16)b[1] << 8)), 1, (u16)(PROB_ONE - 1));
+            k = min<u8>(k0, BIT_LIMIT);
             pr = pr.subspan(2);
         }
         return true;
@@ -5344,7 +6246,7 @@ constexpr Arr<Arr<i32, 8>, 8> DOWN_V = [] {
 /// The horizontal pass of `luma_down_scalar` (which the compiler vectorizes well, with AVX2 where
 /// the caller has it).
 KJ_INLINE Arr<i16, 64> down_h(const Arr<i16, 64>& t0, const Arr<i16, 64>& t1) {
-    auto half = [](i32 y) -> i16 { return std::max<i16>((i16)((i16)std::clamp<i32>(y, -32768, 32767) >> 1), (i16)-16383); };
+    auto half = [](i32 y) -> i16 { return max<i16>((i16)((i16)clamp<i32>(y, -32768, 32767) >> 1), (i16)-16383); };
     Arr<i16, 64> r{};
     for (usize s = 0; s < 8; s++) {
         Arr<i32, 8> acc{};
@@ -5367,7 +6269,7 @@ inline Arr<i16, 64> luma_down_scalar(Arr<const Arr<i16, 64>*, 4> b, usize fx, us
     // 16-bit operands with 32-bit products and sums keep the passes cheap without wider SIMD;
     // y / 2 (rounded down) within +-16383 as a 16-bit saturation of y, so that it stays one
     // pack instruction when vectorized
-    auto half = [](i32 y) -> i16 { return std::max<i16>((i16)((i16)std::clamp<i32>(y, -32768, 32767) >> 1), (i16)-16383); };
+    auto half = [](i32 y) -> i16 { return max<i16>((i16)((i16)clamp<i32>(y, -32768, 32767) >> 1), (i16)-16383); };
     auto deq = [&](const Arr<i16, 64>& bb) -> Arr<i16, 64> {
         Arr<i16, 64> o{};
         for (usize k = 0; k < 64; k++) {
@@ -5758,17 +6660,19 @@ KJ_INLINE Arr<i16, 64> luma_down(Arr<const Arr<i16, 64>*, 4> b, usize fx, usize 
 /// ceil(2^64 / f) for the frequencies f = 1 to PROB_ONE, indexed by f - 1 (2^64 - 1 for f = 1):
 /// the quotient of a state (below 2^32) by f is the top half of its product with that, exactly
 /// (one less for f = 1), which is quicker than a division.
-inline const Arr<u64, PROB_ONE>& reciprocals() {
-    static const std::unique_ptr<Arr<u64, PROB_ONE>> R = [] {
-        auto r = std::make_unique<Arr<u64, PROB_ONE>>();
-        r->fill(std::numeric_limits<u64>::max());
-        for (usize f = 1; f < (usize)PROB_ONE; f++) {
-            (*r)[f] = std::numeric_limits<u64>::max() / ((u64)f + 1) + 1;
-        }
-        return r;
-    }();
-    return *R;
+/// (C++: static, filled on first use)
+inline Arr<u64, PROB_ONE> g_recips;
+inline bool g_recips_ok = false;
+KJ_NOINLINE const Arr<u64, PROB_ONE>& make_reciprocals() {
+    Arr<u64, PROB_ONE>& r = g_recips;
+    r.fill(Lim<u64>::max());
+    for (usize f = 1; f < (usize)PROB_ONE; f++) {
+        r[f] = Lim<u64>::max() / ((u64)f + 1) + 1;
+    }
+    g_recips_ok = true;
+    return r;
 }
+KJ_INLINE const Arr<u64, PROB_ONE>& reciprocals() { return g_recips_ok ? g_recips : make_reciprocals(); }
 
 template <class L_ = SBase>
 struct SEnc {
@@ -5824,7 +6728,7 @@ struct SEnc {
             x0 = put(x0, ops[i - 2]);
             i -= 2;
         }
-        for (u32 s : {x1, x0, blocks}) {
+        for (u32 s : Arr<u32, 3>{x1, x0, blocks}) {
             words[n] = (u16)s;
             words[n + 1] = (u16)(s >> 16);
             n += 2;
@@ -5842,11 +6746,11 @@ struct SEnc {
     /// Whether every coded value was representable (see `bad`).
     bool ok() const { return !bad; }
     /// Returns (rANS-coded bytes, raw bits).
-    std::pair<Vec<u8>, Vec<u8>> finish() {
+    Pair<Vec<u8>, Vec<u8>> finish() {
         if (!ops.empty() || out.empty()) {
             flush_chunk();
         }
-        Vec<u8> o = std::move(out);
+        Vec<u8> o = move(out);
         out = Vec<u8>{};
         while (rbits >= 8) {
             rbits -= 8;
@@ -5855,7 +6759,7 @@ struct SEnc {
         if (rbits > 0) {
             raw_.push_back((u8)(racc << (8 - rbits)));
         }
-        return {std::move(o), std::move(raw_)};
+        return {move(o), move(raw_)};
     }
 
     // SIo
@@ -5864,13 +6768,13 @@ struct SEnc {
         // damaged coefficients, cannot be decoded: the stripe is marked and coded with the last
         // symbol instead, and the caller stores the file as it is)
         bad |= s >= n;
-        s = std::min<usize>(s, n - 1);
+        s = min<usize>(s, n - 1);
         code(c, s);
         c.template update<L>(cnt, s, n);
         return s;
     }
     KJ_INLINE usize code(const SCdf& c, usize s) {
-        std::pair<u32, u32> iv = c.interval(s);
+        Pair<u32, u32> iv = c.interval(s);
         u32 start = iv.first, freq = iv.second;
         push(start | ((freq - 1) << 16));
         return s;
@@ -5883,7 +6787,7 @@ struct SEnc {
     }
     KJ_INLINE u32 raw(u32 v, u32 n) {
         bad |= !(1 <= n && n <= 24) || (v >> n) != 0;
-        n = std::clamp<u32>(n, 1, 24);
+        n = clamp<u32>(n, 1, 24);
         racc = (racc << n) | (u64)v;
         rbits += n;
         if (rbits >= 32) {
@@ -5970,7 +6874,7 @@ struct SDec {
         u32 x = x0;
         u32 slot = x & (PROB_ONE - 1);
         usize s = c.template find<L>(slot);
-        std::pair<u32, u32> iv = c.interval(s);
+        Pair<u32, u32> iv = c.interval(s);
         u32 start = iv.first, freq = iv.second;
         u32 xn = renorm(freq * (x >> PROB_BITS) + slot - start);
         x0 = x1;
@@ -5982,7 +6886,7 @@ struct SDec {
         u32 slot = x & (PROB_ONE - 1);
         u32 q = (u32)p;
         u32 b = (u32)(slot >= q);
-        std::pair<u32, u32> sf = select_unpredictable<std::pair<u32, u32>>(b != 0, {q, PROB_ONE - q}, {0, q});
+        Pair<u32, u32> sf = select_unpredictable<Pair<u32, u32>>(b != 0, {q, PROB_ONE - q}, {0, q});
         u32 start = sf.first, freq = sf.second;
         u32 xn = renorm(freq * (x >> PROB_BITS) + slot - start);
         x0 = x1;
@@ -6085,19 +6989,19 @@ constexpr usize NXR = 3 * NXA;
 /// The agreement bucket and reference magnitude bucket (< 36) and the predicted sign (true:
 /// negative) from reference `r` (in half quantization steps if `half`) with agreement `cum`,
 /// `nb`, else `g` (see `Cross`).
-KJ_INLINE Option<std::pair<usize, bool>> xpred(const Arr<i16, 64>& r, i32 cum, i32 nb, i32 g, usize pos, bool half) {
+KJ_INLINE Option<Pair<usize, bool>> xpred(const Arr<i16, 64>& r, i32 cum, i32 nb, i32 g, usize pos, bool half) {
     i32 rv = (i32)r[pos & 63];
     i32 sc = 2 * cum + nb;
     if (rv == 0 || (sc == 0 && g == 0)) {
-        return std::nullopt;
+        return None;
     }
     usize a = (usize)uabs32(rv);
     constexpr Arr<usize, 6> HB = {0, 0, 1, 2, 2, 3};
-    usize rb = half ? HB[std::min<usize>(a, 5)] : std::min<usize>(a, 3);
+    usize rb = half ? HB[min<usize>(a, 5)] : min<usize>(a, 3);
     if (sc == 0) {
-        return std::pair<usize, bool>{32 + rb, (rv < 0) != (g < 0)};
+        return Pair<usize, bool>{32 + rb, (rv < 0) != (g < 0)};
     }
-    return std::pair<usize, bool>{((usize)std::min<u32>(uabs32(sc), 8) - 1) * 4 + rb, (rv < 0) != (sc < 0)};
+    return Pair<usize, bool>{((usize)min<u32>(uabs32(sc), 8) - 1) * 4 + rb, (rv < 0) != (sc < 0)};
 }
 
 /// The context (< NXA) of a sign predicted as `pneg` by how the sign predicted from `r` (see
@@ -6107,7 +7011,7 @@ KJ_INLINE usize xagree(const Arr<i16, 64>& r, i32 cum, i32 nb, i32 g, usize pos,
     i32 rv = (i32)r[pos & 63];
     i32 sc = 2 * cum + nb;
     i32 s = select_unpredictable<i32>(sc != 0, sc, g);
-    usize x = 1 + 3 * (usize)(((rv < 0) != (s < 0)) != pneg) + (usize)XCONF[(usize)std::min<u32>(uabs32(sc), 8)];
+    usize x = 1 + 3 * (usize)(((rv < 0) != (s < 0)) != pneg) + (usize)XCONF[(usize)min<u32>(uabs32(sc), 8)];
     return x * (usize)((rv != 0) & (s != 0));
 }
 
@@ -6135,9 +7039,9 @@ struct Cross {
     /// The inputs of the interior value prediction from the references at `pos` (see NLSW), in
     /// this component's steps by `rho`, dequantized by `q`; without a sign of their own (the
     /// image's sign of the relation is left to the adapted weights).
-    KJ_INLINE std::pair<i32, i32> inputs(usize pos, i32 q) const {
+    KJ_INLINE Pair<i32, i32> inputs(usize pos, i32 q) const {
         auto one = [&](const Arr<i16, 64>& rr, u32 rh) -> i32 {
-            return (i32)std::clamp<i64>(((i64)rr[pos & 63] * (i64)rh * (i64)q) >> 8, -((i64)1 << 26), (i64)1 << 26);
+            return (i32)clamp<i64>(((i64)rr[pos & 63] * (i64)rh * (i64)q) >> 8, -((i64)1 << 26), (i64)1 << 26);
         };
         i32 x = one(*r, rho[0]);
         if (r2 != nullptr) {
@@ -6150,22 +7054,22 @@ struct Cross {
     }
     /// The sign context (< NXS) and the predicted sign (true: negative), if there is a
     /// prediction: from `r`, with whether `r2` agrees; else from `r2`.
-    KJ_INLINE Option<std::pair<usize, bool>> pred(usize pos) const {
-        Option<std::pair<usize, bool>> p1 = xpred(*r, cum, nb, g[0], pos, xc == 0);
-        Option<std::pair<usize, bool>> p2 = r2 != nullptr ? xpred(*r2, cum2, nb2, g[1], pos, true) : std::nullopt;
+    KJ_INLINE Option<Pair<usize, bool>> pred(usize pos) const {
+        Option<Pair<usize, bool>> p1 = xpred(*r, cum, nb, g[0], pos, xc == 0);
+        Option<Pair<usize, bool>> p2 = r2 != nullptr ? xpred(*r2, cum2, nb2, g[1], pos, true) : None;
         if (p1 && xc == 0) {
-            return std::pair<usize, bool>{p1->first, p1->second};
+            return Pair<usize, bool>{p1->first, p1->second};
         }
         if (p1 && !p2) {
-            return std::pair<usize, bool>{36 + p1->first * 3, p1->second};
+            return Pair<usize, bool>{36 + p1->first * 3, p1->second};
         }
         if (p1 && p2) {
-            return std::pair<usize, bool>{36 + p1->first * 3 + 1 + (usize)(p1->second != p2->second), p1->second};
+            return Pair<usize, bool>{36 + p1->first * 3 + 1 + (usize)(p1->second != p2->second), p1->second};
         }
         if (!p1 && p2) {
-            return std::pair<usize, bool>{144 + p2->first, p2->second};
+            return Pair<usize, bool>{144 + p2->first, p2->second};
         }
-        return std::nullopt;
+        return None;
     }
     /// The context (< NXR) of a sign predicted as `pneg` otherwise (see `xagree`): by `r`, else
     /// by `r2`; with whether `r2` agrees as well (if both predict).
@@ -6179,7 +7083,7 @@ struct Cross {
         return x;
     }
     KJ_INLINE void update(usize pos, i32 x) {
-        own += std::min<u32>(uabs32(x), 4095);
+        own += min<u32>(uabs32(x), 4095);
         i32 sx = s_signum32(x);
         cum += s_signum32((i32)(*r)[pos & 63]) * sx;
         if (r2 != nullptr) {
@@ -6209,17 +7113,17 @@ constexpr u32 EG_SHIFT = 5;
 /// The edge extrapolation of one position from its sums `s0`, `sd` (see `SLanes::sums`) and
 /// reciprocal `r`, with the gradient weight of the smallest recent error `e`: (the prediction in
 /// 1/16 steps, the parts (b0, bd) of it, the weight's index).
-KJ_INLINE std::tuple<i32, std::pair<i64, i64>, usize> edge_pred(const Arr<u32, NEG>& e, i32 s0, i32 sd, i64 r) {
+KJ_INLINE Tuple<i32, Pair<i64, i64>, usize> edge_pred(const Arr<u32, NEG>& e, i32 s0, i32 sd, i64 r) {
     // with gradient weight g (eighths): (b0 + g bd) / 2^20 in 1/16 steps
     i64 b0 = (i64)(s0 >> 8) * r;
     i64 bd = ((i64)(sd >> 8) * r) >> 3;
     // (the first smallest: the minimum of error * 16 + index, without branches)
     u32 m = e[0] << 4;
     for (usize c = 1; c < NEG; c++) {
-        m = std::min<u32>(m, (e[c] << 4) | (u32)c);
+        m = min<u32>(m, (e[c] << 4) | (u32)c);
     }
     usize k = (usize)m & 15;
-    return {(i32)std::clamp<i64>((b0 + EGS[k] * bd + ((i64)1 << 19)) >> 20, -((i64)1 << 20), (i64)1 << 20), {b0, bd}, k};
+    return {(i32)clamp<i64>((b0 + EGS[k] * bd + ((i64)1 << 19)) >> 20, -((i64)1 << 20), (i64)1 << 20), {b0, bd}, k};
 }
 
 /// Sign contexts of the edges without another component's sign, then with each context of it
@@ -6313,7 +7217,7 @@ struct Pred {
             }
         }
         for (usize j = 0; j < 49; j++) {
-            i64 qt = (i64)std::max<u16>(q[(usize)INTERIOR[j]], 1);
+            i64 qt = (i64)max<u16>(q[(usize)INTERIOR[j]], 1);
             for (usize k = 0; k < NLSW; k++) {
                 i64 n = (i64)lsw[(cls * 49 + j) * NLSW + k] << 8;
                 p.w[j][k] = (i32)s_div_euclid64(n + qt / 2, qt);
@@ -6323,7 +7227,7 @@ struct Pred {
                 m += uabs32(w);
             }
             m /= (u32)NLSW;
-            p.mu[j] = (i32)std::max<u32>(m >> MU_SHIFT, 1);
+            p.mu[j] = (i32)max<u32>(m >> MU_SHIFT, 1);
         }
         return p;
     }
@@ -6335,11 +7239,11 @@ struct Pred {
 // (the arguments of `SModel::rest` and `SModel::block`)
 /// (sign context, predicted negative, predicted magnitude in 1/16 steps, mantissa context,
 /// recent error level of the prediction, second mantissa context)
-using SRestSign = std::tuple<usize, bool, u32, usize, usize, Option<std::pair<usize, i32>>>;
+using SRestSign = Tuple<usize, bool, u32, usize, usize, Option<Pair<usize, i32>>>;
 /// a neighbour block with its `SInfo`
-using SNbr = Option<std::pair<const Arr<i16, 64>*, const SInfo*>>;
+using SNbr = Option<Pair<const Arr<i16, 64>*, const SInfo*>>;
 /// (r, xc, r2 (nullptr = None), rho, g): see `Cross`
-using SXRef = Option<std::tuple<const Arr<i16, 64>*, usize, const Arr<i16, 64>*, Arr<u32, 2>, Arr<i32, 2>>>;
+using SXRef = Option<Tuple<const Arr<i16, 64>*, usize, const Arr<i16, 64>*, Arr<u32, 2>, Arr<i32, 2>>>;
 
 /// Adaptive distributions of one stripe.
 struct SModel {
@@ -6358,10 +7262,10 @@ struct SModel {
     SCountedBits imant;
     SCountedBits csign;
     /// interior prediction weights (see NLSW)
-    Vec<i16> lsw;
+    SliceMut<i16> lsw;
     /// recent errors of the candidate edge extrapolations (see EGS) per class, edge, position and
     /// activity
-    Vec<Arr<u32, NEG>> eg;
+    SliceMut<Arr<u32, NEG>> eg;
     /// the same for DC (see DGS) per class, activity and side, and for the weights of the two
     /// sides (also by NOB) and of the median predictor (both also by the sides' relative activity)
     Arr<Arr<u32, NDGS>, 144> edc{};
@@ -6414,8 +7318,8 @@ struct SModel {
         m.isign = SCountedBits::new_(ISIGN_X + (NXR - 1) * ISIGN_XC);
         m.imant = SCountedBits::new_(2 * 11 * 5 * 2);
         m.csign = SCountedBits::new_(2 * NXS * 3);
-        m.lsw = Vec<i16>(NLS, 0);
-        m.eg = Vec<Arr<u32, NEG>>(1152, Arr<u32, NEG>{1, 1, 1, 1, 0, 1, 1, 1, 1});
+        m.lsw = model_vec<i16>(NLS, 0);
+        m.eg = model_vec<Arr<u32, NEG>>(1152, Arr<u32, NEG>{1, 1, 1, 1, 0, 1, 1, 1, 1});
         for (auto& x : m.edc) {
             x = Arr<u32, NDGS>{1, 1, 1, 0, 1, 1, 1, 1, 1};
         }
@@ -6506,12 +7410,12 @@ struct SModel {
             // where the prediction (1/16 steps) falls in the class and then in the chosen half
             // (2^sh steps each), if the sign agreed with it
             auto rel = [&](u32 lo, u32 sh) -> usize {
-                return (usize)std::max<i32>(2 + std::min<i32>(((i32)pa - (i32)(lo << 4)) >> (sh + 4), 2), 1) * (usize)(flip ^ 1);
+                return (usize)max<i32>(2 + min<i32>(((i32)pa - (i32)(lo << 4)) >> (sh + 4), 2), 1) * (usize)(flip ^ 1);
             };
             u32 half = (u32)1 << (low - 1);
             u32 d = a - base;
-            usize mb = (cls * 11 + std::min<usize>(t, 14) - 4) * 5;
-            usize mc = ((cls * 11 + std::min<usize>(t, 14) - 4) * NEQ + nb) * 5;
+            usize mb = (cls * 11 + min<usize>(t, 14) - 4) * 5;
+            usize mc = ((cls * 11 + min<usize>(t, 14) - 4) * NEQ + nb) * 5;
             usize r1 = rel(base, low - 1);
             u32 top = imant.bit2(imant2, io, mb + r1, mc + r1, 2, (d >> (low - 1)) & 1);
             if (low > 1) {
@@ -6536,7 +7440,7 @@ struct SModel {
     /// (with the mean of two if there is a second context); without that, `xs`: the sign
     /// predicted from another component (`Some((context, predicted negative))`).
     template <class I>
-    KJ_INLINE i32 rest(I& io, usize t, i32 v, usize esc_ctx, Option<SRestSign> sign, Option<std::pair<usize, bool>> xs) {
+    KJ_INLINE i32 rest(I& io, usize t, i32 v, usize esc_ctx, Option<SRestSign> sign, Option<Pair<usize, bool>> xs) {
         u32 a = uabs32(v);
         u32 neg = (u32)(v < 0);
         u32 base, low;
@@ -6551,12 +7455,12 @@ struct SModel {
         }
         u32 m;
         if (sign) {
-            usize ctx = std::get<0>(*sign);
-            bool pneg = std::get<1>(*sign);
-            u32 pm = std::get<2>(*sign);
-            usize mctx = std::get<3>(*sign);
-            usize eb = std::get<4>(*sign);
-            Option<std::pair<usize, i32>> second = std::get<5>(*sign);
+            usize ctx = get<0>(*sign);
+            bool pneg = get<1>(*sign);
+            u32 pm = get<2>(*sign);
+            usize mctx = get<3>(*sign);
+            usize eb = get<4>(*sign);
+            Option<Pair<usize, i32>> second = get<5>(*sign);
             u32 flip = esign.bit(io, ctx, neg ^ (u32)pneg);
             u32 mm;
             if (low > 0) {
@@ -6564,7 +7468,7 @@ struct SModel {
                 // chosen half, by halves of the halves (2^sh steps each), if the sign agreed
                 // with it
                 auto at = [](u32 m_, u32 lo, u32 sh) -> usize {
-                    return (usize)std::max<i32>(2 + std::min<i32>(((i32)m_ - (i32)(lo << 4)) >> (sh + 3), 4), 1);
+                    return (usize)max<i32>(2 + min<i32>(((i32)m_ - (i32)(lo << 4)) >> (sh + 3), 4), 1);
                 };
                 auto rel = [&](u32 lo, u32 sh) -> usize { return at(pm, lo, sh) * (usize)(flip ^ 1); };
                 // (and so the continued block's coefficient, if it has the value's sign)
@@ -6576,9 +7480,9 @@ struct SModel {
                 };
                 u32 half = (u32)1 << (low - 1);
                 u32 d = a - base;
-                usize lc = std::min<usize>((usize)low, 5) - 1;
+                usize lc = min<usize>((usize)low, 5) - 1;
                 usize lb = ((mctx * 5 + lc) * 4 + eb) * 7;
-                auto l2 = [&](std::pair<usize, i32> x, u32 lo, u32 sh) -> usize {
+                auto l2 = [&](Pair<usize, i32> x, u32 lo, u32 sh) -> usize {
                     usize mctx2 = x.first;
                     i32 nn = x.second;
                     return ((mctx2 * 7 + nrel(nn, lo, sh)) * 5 + lc) * 7;
@@ -6605,7 +7509,7 @@ struct SModel {
                     if (low > 2 && mctx < 4) {
                         u32 lo = base + (top << (low - 1)) + (sec << (low - 2));
                         for (u32 k = low - 2; k-- > 0;) {
-                            u32 b = emant.bit(io, EMANT3 + ((mctx * 4 + (usize)std::min<u32>(low - 3 - k, 3)) * 4 + eb) * 7 + rel(lo, k), (d >> k) & 1);
+                            u32 b = emant.bit(io, EMANT3 + ((mctx * 4 + (usize)min<u32>(low - 3 - k, 3)) * 4 + eb) * 7 + rel(lo, k), (d >> k) & 1);
                             r |= b << k;
                             lo += b << k;
                         }
@@ -6624,7 +7528,7 @@ struct SModel {
         } else if (xs) {
             usize ctx = xs->first;
             bool pneg = xs->second;
-            u32 flip = csign.bit(io, ctx * 3 + std::min<usize>(t, 3) - 1, neg ^ (u32)pneg);
+            u32 flip = csign.bit(io, ctx * 3 + min<usize>(t, 3) - 1, neg ^ (u32)pneg);
             u32 r = low > 0 ? io.raw((a - base) & (((u32)1 << low) - 1), low) : 0;
             neg = flip ^ (u32)pneg;
             m = base + r;
@@ -6645,9 +7549,9 @@ struct SModel {
     /// count and how far its coefficients were from their extrapolations (summed, dequantized, in
     /// sixteenths).
     template <class I>
-    KJ_INLINE std::pair<u8, u64> edge(I& io, usize cls, usize dir, Arr<i16, 64>& blk, const Arr<i16, 64>* nbr,
-                                      std::pair<const Arr<i16, 64>*, const Arr<i16, 64>*> near, const Pred& pr, const Arr<i64, 64>& rq,
-                                      std::pair<usize, usize> nzq_xe, std::pair<usize, usize> lv_ln, usize pnz, usize nnz, Option<Cross>& cross) {
+    KJ_INLINE Pair<u8, u64> edge(I& io, usize cls, usize dir, Arr<i16, 64>& blk, const Arr<i16, 64>* nbr,
+                                      Pair<const Arr<i16, 64>*, const Arr<i16, 64>*> near, const Pred& pr, const Arr<i64, 64>& rq,
+                                      Pair<usize, usize> nzq_xe, Pair<usize, usize> lv_ln, usize pnz, usize nnz, Option<Cross>& cross) {
         usize nzq = nzq_xe.first, xe = nzq_xe.second;
         usize lv = lv_ln.first, ln = lv_ln.second;
         const Arr<i16, 64>& near0 = *near.first;
@@ -6674,20 +7578,20 @@ struct SModel {
         auto ge = [&](usize i) -> usize { return (((cls * 2 + dir) * 8 + i) * 12 + lv) * 3 + ln; };
         // the predictions of all positions (the errors of a position's weights move only after
         // it), and the count by their summed magnitudes
-        Arr<std::tuple<i32, std::pair<i64, i64>, usize>, 8> pp{};
+        Arr<Tuple<i32, Pair<i64, i64>, usize>, 8> pp{};
         u32 psum = 0;
         usize pc = 0;
         if (nbr != nullptr) {
             for (usize j = 1; j < 8; j++) {
                 pp[j] = edge_pred(eg[ge(j)], e0[j], ed[j], rq[j * step]);
-                i32 x0 = std::get<0>(pp[j]);
+                i32 x0 = get<0>(pp[j]);
                 psum += uabs32((x0 + 8) >> 4);
                 pc += (usize)(((x0 + 8) >> 4) != 0);
             }
         }
         // (luma blocks have no other component's counts; chroma has them in place of the
         // neighbours'; luma by the interior's activity in place of its count)
-        usize ps = (usize)PSQ[(usize)std::min<u32>(bitlen(psum), 15)];
+        usize ps = (usize)PSQ[(usize)min<u32>(bitlen(psum), 15)];
         usize ctx = cls == 0 ? ((dir * 12 + lv) * 8 + pnz) * 6 + ps : 2 * 12 * 8 * 6 + ((dir * 8 + nzq) * 6 + ps) * NXE + xe;
         // and by the count of the block that the edge continues, the number of nonzero
         // coefficients in the interior row (column) next to the edge and the number of positions
@@ -6708,37 +7612,37 @@ struct SModel {
             // (the last samples, and the gradient), extrapolated by the weight that predicted
             // this position best recently
             i32 p16 = 0;
-            Option<std::pair<i64, i64>> accs;
+            Option<Pair<i64, i64>> accs;
             usize eb = 0;
             if (nbr != nullptr) {
-                p16 = std::get<0>(pp[i]);
-                accs = std::get<1>(pp[i]);
-                usize k = std::get<2>(pp[i]);
+                p16 = get<0>(pp[i]);
+                accs = get<1>(pp[i]);
+                usize k = get<2>(pp[i]);
                 // and its recent mean error: below 2 steps, 4, 8, more
-                eb = (usize)std::min<u32>(bitlen(eg[ge(i)][k] >> 10), 3);
+                eb = (usize)min<u32>(bitlen(eg[ge(i)][k] >> 10), 3);
             }
-            i32 p = std::clamp<i32>((p16 + 8) >> 4, -32767, 32767);
+            i32 p = clamp<i32>((p16 + 8) >> 4, -32767, 32767);
             usize pb = pbucket(p);
             i32 v = (i32)blk[pos];
             // the interior coefficient next to it (same frequency along the edge)
             // and the next one inwards, and the previous edge coefficient
             u32 av = 2 * uabs32((i32)blk[pos + across]) + uabs32((i32)blk[pos + 2 * across]) + prev;
-            usize adj = (usize)AQ[(usize)std::min<u32>(av, 31)];
+            usize adj = (usize)AQ[(usize)min<u32>(av, 31)];
             // the same coefficient in the blocks above and to the left
             // (and in the other component)
-            u32 xm = cross ? (std::min<u32>(uabs32((i32)(*cross->r)[pos]), 4095) * cross->rho[0] * 2 + 128) >> 8 : 0;
-            usize nm = (usize)BEQ[(usize)std::min<u32>(uabs32((i32)near0[pos]) + uabs32((i32)near1[pos]) + xm, 15)];
+            u32 xm = cross ? (min<u32>(uabs32((i32)(*cross->r)[pos]), 4095) * cross->rho[0] * 2 + 128) >> 8 : 0;
+            usize nm = (usize)BEQ[(usize)min<u32>(uabs32((i32)near0[pos]) + uabs32((i32)near1[pos]) + xm, 15)];
             usize cd = (cls * 2 + dir) * 7 + i - 1;
-            usize zctx = (((cd * 4 + std::min<usize>(rem, 4) - 1) * NPB + pb) * NAQ + adj) * NBE + nm;
+            usize zctx = (((cd * 4 + min<usize>(rem, 4) - 1) * NPB + pb) * NAQ + adj) * NBE + nm;
             usize tp = token(uabs32(p));
-            usize r4 = std::min<usize>(rem, 4) - 1;
+            usize r4 = min<usize>(rem, 4) - 1;
             // the same coefficient of the block that the prediction continues
             i16 nn = dir == 0 ? near0[pos] : near1[pos];
-            usize tn = std::min<usize>(token((u32)uabs16(nn)), 11);
+            usize tn = min<usize>(token((u32)uabs16(nn)), 11);
             usize m1 = (((((cls * 2 + dir) * 4 + (usize)EZ[i]) * NTOK + tp) * NAQ + adj) * NBE + nm) * 4 + eb;
             // (for chroma, the third by the other component's magnitude in place of the
             // remaining count)
-            usize xt = std::min<usize>(token(xm), 3);
+            usize xt = min<usize>(token(xm), 3);
             usize r3 = cross ? xt : r4;
             usize e2 = cross ? xt : eb;
             usize m2 = ((cd * NTOK + tp) * NAQ + adj) * 4 + r4;
@@ -6746,24 +7650,24 @@ struct SModel {
             // (the decoder before the zero flag, so that the loads overlap it)
             usize wg = cd * 4 + eb;
             u16 wk = emag_w.get(wg);
-            Option<std::pair<SCdf, Arr<u16, 16>>> early;
+            Option<Pair<SCdf, Arr<u16, 16>>> early;
             if (I::DEC) {
                 early = emag.mean_mix<typename I::L>(emag2, emag3, m1, m2, m3, wk);
             }
             // also by position, the remaining count, the block's count and the recent error of
             // the extrapolation (for chroma the other component's magnitude in its place; 3/4 of
             // the mean)
-            usize z2 = ((cd * 8 + std::min<usize>(rem, 8) - 1) * 8 + nzq) * 4 + e2;
+            usize z2 = ((cd * 8 + min<usize>(rem, 8) - 1) * 8 + nzq) * 4 + e2;
             // (as many nonzero ones left as positions: all nonzero)
             if (rem == 8 - i || ezero.bit2(ezero2, io, zctx, z2, 3, (u32)(v != 0)) != 0) {
-                std::pair<SCdf, Arr<u16, 16>> md = early ? *early : emag.mean_mix<typename I::L>(emag2, emag3, m1, m2, m3, wk);
+                Pair<SCdf, Arr<u16, 16>> md = early ? *early : emag.mean_mix<typename I::L>(emag2, emag3, m1, m2, m3, wk);
                 const SCdf& mean = md.first;
                 const Arr<u16, 16>& d = md.second;
                 usize t = emag.sym3(emag2, emag3, io, mean, m1, m2, m3, NTOK - 1, I::DEC ? 0 : token(uabs32(v)) - 1);
                 emag_w.learn(wg, mean, d, t, EMAG_SHIFT);
                 t = 1 + t;
                 // the sign follows the prediction more reliably when the magnitudes agree
-                usize dt = (usize)std::clamp<i32>((i32)t - (i32)tp, -3, 3) + 3;
+                usize dt = (usize)clamp<i32>((i32)t - (i32)tp, -3, 3) + 3;
                 // whether the extrapolations without and with the full gradient agree in sign
                 usize ag = accs ? (usize)((accs->first < 0) == (accs->first + 8 * accs->second < 0)) : 0;
                 // and whether the other component's sign agrees with it (and that of the same
@@ -6776,23 +7680,23 @@ struct SModel {
                 };
                 // (the mantissa also by position and neighbourhood)
                 Option<SRestSign> sign;
-                Option<std::pair<usize, bool>> xs;
+                Option<Pair<usize, bool>> xs;
                 if (p != 0) {
-                    sign = SRestSign{ectx(p < 0, tp, dt), p < 0, uabs32(p16), cls * 2 + dir, eb, std::pair<usize, i32>{cd * NAQ + adj, (i32)nn}};
+                    sign = SRestSign{ectx(p < 0, tp, dt), p < 0, uabs32(p16), cls * 2 + dir, eb, Pair<usize, i32>{cd * NAQ + adj, (i32)nn}};
                 } else if (p16 != 0) {
                     // a prediction below half a step, by sixteenths (in place of dt)
-                    sign = SRestSign{ectx(p16 < 0, 0, std::min<usize>((usize)uabs32(p16) - 1, 6)), p16 < 0, uabs32(p16), cls * 2 + dir, eb,
-                                     std::pair<usize, i32>{cd * NAQ + adj, (i32)nn}};
+                    sign = SRestSign{ectx(p16 < 0, 0, min<usize>((usize)uabs32(p16) - 1, 6)), p16 < 0, uabs32(p16), cls * 2 + dir, eb,
+                                     Pair<usize, i32>{cd * NAQ + adj, (i32)nn}};
                 } else {
                     if (cross) {
-                        Option<std::pair<usize, bool>> cp = cross->pred(pos);
+                        Option<Pair<usize, bool>> cp = cross->pred(pos);
                         if (cp) {
-                            xs = std::pair<usize, bool>{NXS + cp->first, cp->second};
+                            xs = Pair<usize, bool>{NXS + cp->first, cp->second};
                         }
                     }
                 }
                 // (an escape's exponent by the octave of the prediction from 128 steps on)
-                i32 x = rest(io, t, v, cls * 8 + (usize)std::min<u32>(sat_sub<u32>(bitlen(uabs32(p)), 7), 3), sign, xs);
+                i32 x = rest(io, t, v, cls * 8 + (usize)min<u32>(sat_sub<u32>(bitlen(uabs32(p)), 7), 3), sign, xs);
                 if (I::DEC) {
                     blk[pos] = (i16)x;
                 }
@@ -6809,7 +7713,7 @@ struct SModel {
                 i64 vv = ((i64)blk[pos] << 24) - b0;
                 Arr<u32, NEG>& e = eg[ge(i)];
                 for (usize c = 0; c < NEG; c++) {
-                    u32 d = (u32)std::min<u64>(uabs64(vv - EGS[c] * bd) >> 20, 1024);
+                    u32 d = (u32)min<u64>(uabs64(vv - EGS[c] * bd) >> 20, 1024);
                     e[c] = e[c] - (e[c] >> EG_SHIFT) + d;
                 }
             }
@@ -6818,7 +7722,7 @@ struct SModel {
         u64 off = 0;
         if (nbr != nullptr) {
             for (usize j = 1; j < 8; j++) {
-                off += s_abs_diff64((i64)blk[j * step] << 4, (i64)std::get<0>(pp[j])) * (u64)pr.q[j * step];
+                off += s_abs_diff64((i64)blk[j * step] << 4, (i64)get<0>(pp[j])) * (u64)pr.q[j * step];
             }
         }
         return {(u8)n, off};
@@ -6831,7 +7735,7 @@ struct SModel {
     /// Returns the block's `SInfo`.
     template <class I>
     KJ_INLINE SInfo block(I& io, usize cls, const Arr<i64, 64>& q, const Arr<i64, 64>& rq, Pred& pr, Arr<i16, 64>& blk, SNbr a, SNbr l,
-                          std::pair<const Arr<i16, 64>*, const Arr<i16, 64>*> diag, usize luma, SXRef xref, Option<SInfo> xinfo, bool code_dc,
+                          Pair<const Arr<i16, 64>*, const Arr<i16, 64>*> diag, usize luma, SXRef xref, Option<SInfo> xinfo, bool code_dc,
                           bool code_ac) {
         const Arr<i16, 64>* na;
         const Arr<i16, 64>* nl;
@@ -6862,7 +7766,7 @@ struct SModel {
         };
         SInfo info{};
         // how far the first row and the first column were from their extrapolations
-        std::pair<u64, u64> off = {0, 0};
+        Pair<u64, u64> off = {0, 0};
         u32 isum = 0;
         if (code_ac) {
             i32 nb = (a ? (i32)a->second->agree : 0) + (l ? (i32)l->second->agree : 0);
@@ -6870,15 +7774,15 @@ struct SModel {
             Option<Cross> cross;
             if (xref) {
                 Cross cr;
-                cr.r = std::get<0>(*xref);
-                cr.xc = std::get<1>(*xref);
-                cr.rho = std::get<3>(*xref);
+                cr.r = get<0>(*xref);
+                cr.xc = get<1>(*xref);
+                cr.rho = get<3>(*xref);
                 cr.cum = 0;
                 cr.nb = nb;
-                cr.r2 = std::get<2>(*xref);
+                cr.r2 = get<2>(*xref);
                 cr.cum2 = 0;
                 cr.nb2 = nb2;
-                cr.g = std::get<4>(*xref);
+                cr.g = get<4>(*xref);
                 cr.own = 0;
                 cross = cr;
             }
@@ -6901,7 +7805,7 @@ struct SModel {
                 za = (usize)x.nz77;
                 zl = (usize)x.nz77;
             }
-            usize c2 = (cls * NNZB + (usize)NZB[std::max(za, zl) & 63]) * NNZB + (usize)NZB[std::min(za, zl) & 63];
+            usize c2 = (cls * NNZB + (usize)NZB[max(za, zl) & 63]) * NNZB + (usize)NZB[min(za, zl) & 63];
             usize hi = nz_hi.sym2(nz_hi2, io, ctx, c2, 7, actual >> 3);
             usize lo = nz_lo.sym2w(nz_lo2, nz_lo_w, cls, io, ctx * 7 + hi, c2 * 7 + hi, 8, actual & 7);
             usize nz77 = hi * 8 + lo;
@@ -6921,7 +7825,7 @@ struct SModel {
             Arr<Arr<i32, 4>, 8> colv{};
             Arr<Arr<i32, 4>, 8> rowv{};
             if (rem > 0) {
-                auto m = [](const Arr<i16, 64>& b, usize k) -> u16 { return std::min<u16>(uabs16(b[k]), 4095); };
+                auto m = [](const Arr<i16, 64>& b, usize k) -> u16 { return min<u16>(uabs16(b[k]), 4095); };
                 for (usize k = 0; k < 64; k++) {
                     est[k] = (u16)(2 * (m(*na, k) + m(*nl, k)) + m(*nal, k) + m(*nar, k));
                 }
@@ -6929,8 +7833,8 @@ struct SModel {
                     const Cross& c = *cross;
                     // min(1023, m * w >> 8) from the halves of the 16-bit products (m, w <= 4096)
                     auto term = [](u16 m_, u16 w) -> u16 {
-                        return std::min<u16>(
-                            (u16)((u16)(std::min<u16>((u16)(((u32)m_ * (u32)w) >> 16), 4) << 8) | (u16)((u16)((u32)m_ * (u32)w) >> 8)), 1023);
+                        return min<u16>(
+                            (u16)((u16)(min<u16>((u16)(((u32)m_ * (u32)w) >> 16), 4) << 8) | (u16)((u16)((u32)m_ * (u32)w) >> 8)), 1023);
                     };
                     u16 w = (u16)(XW * (u16)c.rho[0]);
                     for (usize k = 0; k < 64; k++) {
@@ -6966,7 +7870,7 @@ struct SModel {
                 u8 np = NEXT[i].first;
                 u8 ns = NEXT[i].second;
                 u16 en = est[(usize)np & 63];
-                usize nb_ = (usize)EQ[(usize)std::min<u16>(e, 340)];
+                usize nb_ = (usize)EQ[(usize)min<u16>(e, 340)];
                 i32 v = (i32)blk[pos];
                 if (rem == 49 - i || zero.bit(io, zrow + i * NEQ + nb_, (u32)(v != 0)) != 0) {
                     usize pv = pos / 8, pu = pos % 8;
@@ -6974,7 +7878,7 @@ struct SModel {
                     Arr<i32, 4> r = rowv[pv];
                     Arr<i32, 8> f = {c[0], c[1], c[2], c[3], r[0], r[1], r[2], r[3]};
                     // (the references' inputs, chroma only: luma's are 0)
-                    Option<std::pair<i32, i32>> xf;
+                    Option<Pair<i32, i32>> xf;
                     if (cross) {
                         xf = cross->inputs(pos, pr.q[pos]);
                     }
@@ -6988,24 +7892,24 @@ struct SModel {
                         pw = pw + (i64)w[9] * (i64)xf->second;
                     }
                     i64 p = pw >> 16;
-                    u32 pa = (u32)std::min<u64>(uabs64(p), (u64)1 << 20);
+                    u32 pa = (u32)min<u64>(uabs64(p), (u64)1 << 20);
                     // the magnitude by the estimate with the predicted magnitude added
-                    usize nm = (usize)EQ[(usize)std::min<u32>((u32)e + (pa >> 1), 340)];
+                    usize nm = (usize)EQ[(usize)min<u32>((u32)e + (pa >> 1), 340)];
                     usize m1 = mbase + (usize)REM8[rem & 63] + (usize)IZE[i] + nm;
                     // also by position, that bucket and the block's count (5/8 of the mean), and
                     // by position, the remaining count and (chroma) the other component's scaled
                     // coefficient (1/8)
-                    usize xt = cross ? 1 + (usize)std::min<u32>((std::min<u32>(uabs32((i32)(*cross->r)[pos]), 4095) * cross->rho[0] * 2 + 128) >> 8, 3) : 0;
+                    usize xt = cross ? 1 + (usize)min<u32>((min<u32>(uabs32((i32)(*cross->r)[pos]), 4095) * cross->rho[0] * 2 + 128) >> 8, 3) : 0;
                     usize m2 = ((cls * 49 + i) * NEQ + nm) * 8 + nzq;
                     usize m3 = ((xt * 2 + cls) * 49 + i) * NREM + (usize)REMB[rem & 63];
                     SCdf mean = mag.mean3b<typename I::L>(mag2, mag3, m1, m2, m3);
                     usize t = 1 + mag.sym3(mag2, mag3, io, mean, m1, m2, m3, NTOK - 1, I::DEC ? 0 : token(uabs32(v)) - 1);
-                    usize pb = std::min<usize>((usize)bitlen(pa >> 1), NPS - 1);
+                    usize pb = min<usize>((usize)bitlen(pa >> 1), NPS - 1);
                     // and whether the other component's sign agrees with the prediction's
                     usize xr = cross ? cross->agree(pos, p < 0) : 0;
                     usize sc = ((usize)IZE[i] / NEQ * NPS + pb) * NSAB + (usize)SAB[t & 15];
                     usize sctx = select_unpredictable<usize>(xr == 0, cls * ISIGN_XC + sc, ISIGN_X + (xr - 1) * ISIGN_XC + sc);
-                    i32 x = irest(io, t, v, cls * 8 + (usize)std::min<u32>(sat_sub<u32>(bitlen(pa >> 4), 7), 3), cls, sctx, p < 0, pa, nb_);
+                    i32 x = irest(io, t, v, cls * 8 + (usize)min<u32>(sat_sub<u32>(bitlen(pa >> 4), 7), 3), cls, sctx, p < 0, pa, nb_);
                     if (I::DEC) {
                         blk[pos] = (i16)x;
                     }
@@ -7017,9 +7921,7 @@ struct SModel {
                     if constexpr (!I::DEC) {
                         f64 xv[NLSW] = {(f64)f[0], (f64)f[1], (f64)f[2], (f64)f[3], (f64)f[4], (f64)f[5], (f64)f[6], (f64)f[7],
                                         xf ? (f64)xf->first : 0.0, xf ? (f64)xf->second : 0.0};
-                        Vec<f64>& ls = train_ls();
-                        if (ls.empty()) ls.assign(2 * 49 * (NLSW * NLSW + NLSW), 0.0);
-                        f64* a = &ls[(cls * 49 + i) * (NLSW * NLSW + NLSW)];
+                        f64* a = train_ls(2 * 49 * (NLSW * NLSW + NLSW)) + (cls * 49 + i) * (NLSW * NLSW + NLSW);
                         for (usize r_ = 0; r_ < NLSW; r_++) {
                             for (usize c_ = 0; c_ < NLSW; c_++) a[r_ * NLSW + c_] += xv[r_] * xv[c_];
                             a[NLSW * NLSW + r_] += xv[r_] * (f64)dq;
@@ -7063,7 +7965,7 @@ struct SModel {
             auto lb = [](const Arr<i16, 64>& r, usize step) -> usize {
                 u32 s = 0;
                 for (usize i_ = 1; i_ < 8; i_++) {
-                    s += std::min<u32>(uabs32((i32)r[i_ * step]), 64);
+                    s += min<u32>(uabs32((i32)r[i_ * step]), 64);
                 }
                 return (usize)(s >= 6) + (usize)(s >= 16) + (usize)(s >= 40);
             };
@@ -7090,18 +7992,18 @@ struct SModel {
             }
             info.ea = (u8)bitlen(isum);
             i32 ea = (i32)info.ea;
-            usize lv = std::min<usize>((usize)info.ea, 11);
+            usize lv = min<usize>((usize)info.ea, 11);
             auto rel = [&](const SNbr& n) -> usize {
                 if (!n) {
                     return 1;
                 }
                 return 1 + (usize)((i32)n->second->ea >= ea + 2) - (usize)((i32)n->second->ea <= ea - 2);
             };
-            std::pair<u8, u64> rr = edge(io, cls, 0, blk, a ? a->first : nullptr, {na, nl}, pr, rq, {nzq, xr}, {lv, rel(a)}, zr,
+            Pair<u8, u64> rr = edge(io, cls, 0, blk, a ? a->first : nullptr, {na, nl}, pr, rq, {nzq, xr}, {lv, rel(a)}, zr,
                                          a ? (usize)a->second->nzr & 7 : zr, cross);
             u8 nzr = rr.first;
             u64 or_ = rr.second;
-            std::pair<u8, u64> rc = edge(io, cls, 1, blk, l ? l->first : nullptr, {na, nl}, pr, rq, {nzq, xc}, {lv, rel(l)}, zc,
+            Pair<u8, u64> rc = edge(io, cls, 1, blk, l ? l->first : nullptr, {na, nl}, pr, rq, {nzq, xc}, {lv, rel(l)}, zc,
                                          l ? (usize)l->second->nzc & 7 : zc, cross);
             u8 nzc = rc.first;
             u64 oc = rc.second;
@@ -7110,15 +8012,15 @@ struct SModel {
             off = {or_, oc};
             if (cross) {
                 const Cross& c = *cross;
-                info.agree = (i8)std::clamp<i32>(c.cum, -64, 64);
-                info.agree2 = (i8)std::clamp<i32>(c.cum2, -64, 64);
+                info.agree = (i8)clamp<i32>(c.cum, -64, 64);
+                info.agree2 = (i8)clamp<i32>(c.cum2, -64, 64);
                 info.asum = c.own;
             }
         }
         if (code_dc) {
             // the mean of the edge column (row) continues the neighbour's last column (row),
             // extrapolated by the gradient weight that predicted that side best recently
-            auto side = [&](const Arr<i16, 64>& nb, usize st) -> std::pair<i64, i64> {
+            auto side = [&](const Arr<i16, 64>& nb, usize st) -> Pair<i64, i64> {
                 i64 a0 = (i64)nb[0] * q[0] * COS7[0];
                 i64 ad = 0;
                 for (usize j = 1; j < 8; j++) {
@@ -7130,7 +8032,7 @@ struct SModel {
                 }
                 return {(a0 >> 8) * rq[0], ((ad >> 8) * rq[0]) >> 3};
             };
-            Arr<Option<std::pair<i64, i64>>, 2> sides{};
+            Arr<Option<Pair<i64, i64>>, 2> sides{};
             if (l) {
                 sides[0] = side(*l->first, 1);
             }
@@ -7145,7 +8047,7 @@ struct SModel {
                 ac += uabs32((i32)blk[i]) + uabs32((i32)blk[i * 8]);
             }
             info.eac = (u8)bitlen(isum + ac);
-            usize ec = cls * 12 + std::min<usize>((usize)info.eac, 11);
+            usize ec = cls * 12 + min<usize>((usize)info.eac, 11);
             // (each side's gradient weight also by its block's octave relative to this one's)
             i32 eac = (i32)info.eac;
             auto rel = [&](const SNbr& n) -> usize {
@@ -7156,7 +8058,7 @@ struct SModel {
             };
             Arr<usize, 2> es = {ec * 6 + rel(l), ec * 6 + 3 + rel(a)};
             // both sides weighted by quarters (`w` for the left one)
-            auto comb = [](std::pair<Option<i32>, Option<i32>> xy, i32 w) -> Option<i32> {
+            auto comb = [](Pair<Option<i32>, Option<i32>> xy, i32 w) -> Option<i32> {
                 if (xy.first && xy.second) {
                     return (*xy.first * w + *xy.second * (4 - w) + 2) >> 2;
                 }
@@ -7166,19 +8068,19 @@ struct SModel {
                 if (xy.second) {
                     return *xy.second;
                 }
-                return std::nullopt;
+                return None;
             };
             auto best = [](const Arr<u32, NDG>& e) -> usize {
                 u32 m = e[0] << 3;
                 for (usize c = 1; c < NDG; c++) {
-                    m = std::min<u32>(m, (e[c] << 3) | (u32)c);
+                    m = min<u32>(m, (e[c] << 3) | (u32)c);
                 }
                 return (usize)m & 7;
             };
             auto bestg = [](const Arr<u32, NDGS>& e) -> usize {
                 u32 m = e[0] << 4;
                 for (usize c = 1; c < NDGS; c++) {
-                    m = std::min<u32>(m, (e[c] << 4) | (u32)c);
+                    m = min<u32>(m, (e[c] << 4) | (u32)c);
                 }
                 return (usize)m & 15;
             };
@@ -7186,10 +8088,10 @@ struct SModel {
             for (usize s = 0; s < 2; s++) {
                 if (sides[s]) {
                     i64 a0 = sides[s]->first, ad = sides[s]->second;
-                    ps[s] = (i32)std::clamp<i64>((a0 + DGS[bestg(edc[es[s]])] * ad + ((i64)1 << 19)) >> 20, -((i64)1 << 20), (i64)1 << 20);
+                    ps[s] = (i32)clamp<i64>((a0 + DGS[bestg(edc[es[s]])] * ad + ((i64)1 << 19)) >> 20, -((i64)1 << 20), (i64)1 << 20);
                 }
             }
-            std::pair<Option<i32>, Option<i32>> xy = {ps[0], ps[1]};
+            Pair<Option<i32>, Option<i32>> xy = {ps[0], ps[1]};
             // the weights of the sides by how this block's first column (left) and first row
             // (above) continued them
             // and as remembered by the blocks above and to the left
@@ -7209,7 +8111,7 @@ struct SModel {
                 i32 da = (i32)(*a->first)[0];
                 i32 dl = (i32)(*l->first)[0];
                 i32 g = da + dl - (diag.first != nullptr ? (i32)(*diag.first)[0] : (da + dl) >> 1);
-                pm = std::clamp<i32>(g, std::min(da, dl), std::max(da, dl)) << 4;
+                pm = clamp<i32>(g, min(da, dl), max(da, dl)) << 4;
             } else if (a || l) {
                 const Arr<i16, 64>& b = a ? *a->first : *l->first;
                 pm = (i32)b[0] << 4;
@@ -7225,23 +8127,23 @@ struct SModel {
             // (clamped to what the rounded prediction below can represent, so that the
             // rounding `f` stays within half a step: wild extrapolations from damaged coefficients
             // must not push the sign context out of its table)
-            i32 p16 = std::clamp<i32>(mix(pb, (i32)best(edm[em])), -(32767 << 4), 32767 << 4);
+            i32 p16 = clamp<i32>(mix(pb, (i32)best(edm[em])), -(32767 << 4), 32767 << 4);
             usize ub;
             if (xy.first && xy.second) {
-                ub = 1 + (usize)std::min<u32>(bitlen(uabs32((*xy.first - *xy.second + 8) >> 4)), 8);
+                ub = 1 + (usize)min<u32>(bitlen(uabs32((*xy.first - *xy.second + 8) >> 4)), 8);
             } else if (xy.first || xy.second) {
                 ub = 10;
             } else {
                 ub = 0;
             }
-            i32 pred = std::clamp<i32>((p16 + 8) >> 4, -32767, 32767);
+            i32 pred = clamp<i32>((p16 + 8) >> 4, -32767, 32767);
             i32 d = (i32)blk[0] - pred;
             // how well the neighbours' DC was predicted
             usize dq = (usize)DCQ[avg([](const SInfo& i) { return i.dct; }) & 15];
             // and how far the better side was off here and nearby, in DC steps: below 1, then
             // octaves up to 256 and more
-            u64 m = std::min(ol, oa);
-            u64 step = 16 * (u64)std::max<i64>(q[0], 1);
+            u64 m = min(ol, oa);
+            u64 step = 16 * (u64)max<i64>(q[0], 1);
             usize dl = 0;
             for (usize k = 1; k < 10; k++) {
                 dl += (usize)(m >= (step << (k - 1)));
@@ -7262,8 +8164,8 @@ struct SModel {
                 return (i32)(*x > (pred << 4)) - (i32)(*x < (pred << 4));
             };
             usize vote = (usize)(side_of(xy.first) + side_of(xy.second) + 2);
-            usize sctx = ESIGN_DC + (((cls * 4 + std::min<usize>(t, 4) - 1) * 5 + ((usize)uabs32(f) + 1) / 2) * 5 + vote) * 2 + (usize)(f < 0);
-            i32 x = t != 0 ? rest(io, t, d, cls * 8 + 4, SRestSign{sctx, f < 0, uabs32(f), 4 + cls, 0, std::nullopt}, std::nullopt) : 0;
+            usize sctx = ESIGN_DC + (((cls * 4 + min<usize>(t, 4) - 1) * 5 + ((usize)uabs32(f) + 1) / 2) * 5 + vote) * 2 + (usize)(f < 0);
+            i32 x = t != 0 ? rest(io, t, d, cls * 8 + 4, SRestSign{sctx, f < 0, uabs32(f), 4 + cls, 0, None}, None) : 0;
             if (I::DEC) {
                 blk[0] = (i16)(pred + x);
             }
@@ -7282,15 +8184,15 @@ struct SModel {
             Option<i32> o1 = ps[1] ? ps[1] : ps[0];
             u64 el = o0 ? s_abs_diff64(v16, (i64)*o0) : 0;
             u64 ea = o1 ? s_abs_diff64(v16, (i64)*o1) : 0;
-            info.dcl = (u16)std::min<u64>((el + mem([](const SInfo& i) { return i.dcl; })) / 2, 65535);
-            info.dca = (u16)std::min<u64>((ea + mem([](const SInfo& i) { return i.dca; })) / 2, 65535);
+            info.dcl = (u16)min<u64>((el + mem([](const SInfo& i) { return i.dcl; })) / 2, 65535);
+            info.dca = (u16)min<u64>((ea + mem([](const SInfo& i) { return i.dca; })) / 2, 65535);
             for (usize s = 0; s < 2; s++) {
                 if (sides[s]) {
                     i64 b0 = sides[s]->first, bd = sides[s]->second;
                     i64 vv = (v16 << 20) - b0;
                     for (usize c = 0; c < NDGS; c++) {
                         u32& xx = edc[es[s]][c];
-                        u32 dd = (u32)std::min<u64>(uabs64(vv - DGS[c] * bd) >> 20, 1024);
+                        u32 dd = (u32)min<u64>(uabs64(vv - DGS[c] * bd) >> 20, 1024);
                         xx = xx - (xx >> DC_SHIFT) + dd;
                     }
                 }
@@ -7298,14 +8200,14 @@ struct SModel {
             if (pm) {
                 for (usize c = 0; c < NDG; c++) {
                     u32& xx = edm[em][c];
-                    u32 dd = (u32)std::min<u64>(uabs64(v16 - (i64)mix(pb, (i32)c)), 1024);
+                    u32 dd = (u32)min<u64>(uabs64(v16 - (i64)mix(pb, (i32)c)), 1024);
                     xx = xx - (xx >> DC_SHIFT) + dd;
                 }
             }
             if (xy.first && xy.second) {
                 for (usize c = 0; c < NDG; c++) {
                     u32& xx = edw[ew][c];
-                    u32 dd = (u32)std::min<u64>(uabs64(v16 - (i64)*comb(xy, (i32)c)), 1024);
+                    u32 dd = (u32)min<u64>(uabs64(v16 - (i64)*comb(xy, (i32)c)), 1024);
                     xx = xx - (xx >> DC_SHIFT) + dd;
                 }
             }
@@ -7318,63 +8220,63 @@ struct SModel {
 /// component c (`width[c]` blocks of 64 coefficients each): block row `by` of the stripe lives
 /// in row `by % rows[c]`, so a ring of two MCU rows is enough (the decoder clears a row before
 /// reusing it). `v[c]`: block rows per MCU row; `q[c]`: quantization table (natural order).
-/// `emit(my, planes)` is called after every MCU row (it may throw). Returns the model at the end.
+/// `emit(my, planes)` is called after every MCU row (it may fail). Returns the model at the end.
 template <class I, class F>
 KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usize> rows, Slice<usize> width, Slice<usize> v, Slice<Extent> ext,
                                Slice<Arr<u16, 64>> q, usize mcu_rows, F&& emit) {
+    ModelScope ms;
     SModel m = SModel::new_();
-    Vec<Arr<i64, 64>> qs;
-    for (const Arr<u16, 64>& t : q) {
-        Arr<i64, 64> r{};
-        for (usize k = 0; k < 64; k++) {
-            r[k] = (i64)t[k];
-        }
-        qs.push_back(r);
-    }
-    Vec<Arr<i64, 64>> rqs;
-    for (const Arr<u16, 64>& t : q) {
-        Arr<i64, 64> r{};
-        for (usize k = 0; k < 64; k++) {
-            r[k] = ((i64)1 << 32) / (COS0[0] * (i64)std::max<u16>(t[k], 1));
-        }
-        rqs.push_back(r);
-    }
-    Vec<Pred> preds;
+    // (the tables of the stripe are model memory too)
+    SliceMut<Arr<i64, 64>> qs = model_vec<Arr<i64, 64>>(q.size());
     for (usize c = 0; c < q.size(); c++) {
-        preds.push_back(Pred::new_(m.lsw, (usize)(c > 0), q[c]));
+        for (usize k = 0; k < 64; k++) {
+            qs[c][k] = (i64)q[c][k];
+        }
+    }
+    SliceMut<Arr<i64, 64>> rqs = model_vec<Arr<i64, 64>>(q.size());
+    for (usize c = 0; c < q.size(); c++) {
+        for (usize k = 0; k < 64; k++) {
+            rqs[c][k] = ((i64)1 << 32) / (COS0[0] * (i64)max<u16>(q[c][k], 1));
+        }
+    }
+    SliceMut<Pred> preds = model_vec<Pred>(q.size());
+    for (usize c = 0; c < q.size(); c++) {
+        preds[c] = Pred::new_(m.lsw, (usize)(c > 0), q[c]);
     }
     // a step above 16383 saturates the dequantized luma of any nonzero coefficient anyway
     Arr<i16, 64> ql{};
     if (!q.empty()) {
         for (usize k = 0; k < 64; k++) {
-            ql[k] = (i16)std::min<u16>(q[0][k], 16383);
+            ql[k] = (i16)min<u16>(q[0][k], 16383);
         }
     }
     // the reciprocals of half the chroma steps, 65536 / q, as 32768 k + l (both 16-bit)
-    Vec<std::pair<Arr<i16, 64>, Arr<i16, 64>>> rcs;
-    for (const Arr<u16, 64>& t : q) {
-        std::pair<Arr<i16, 64>, Arr<i16, 64>> rc{};
+    SliceMut<Pair<Arr<i16, 64>, Arr<i16, 64>>> rcs = model_vec<Pair<Arr<i16, 64>, Arr<i16, 64>>>(q.size());
+    for (usize c = 0; c < q.size(); c++) {
+        Pair<Arr<i16, 64>, Arr<i16, 64>>& rc = rcs[c];
         for (usize k = 0; k < 64; k++) {
-            rc.first[k] = (i16)((65536 / (i32)std::max<u16>(t[k], 1)) >> 15);
+            rc.first[k] = (i16)((65536 / (i32)max<u16>(q[c][k], 1)) >> 15);
         }
         for (usize k = 0; k < 64; k++) {
-            rc.second[k] = (i16)((65536 / (i32)std::max<u16>(t[k], 1)) & 32767);
+            rc.second[k] = (i16)((65536 / (i32)max<u16>(q[c][k], 1)) & 32767);
         }
-        rcs.push_back(rc);
     }
-    Vec<Vec<SInfo>> infos;
-    for (usize w : width) {
-        infos.push_back(Vec<SInfo>(2 * w, SInfo{}));
+    SliceMut<SliceMut<SInfo>> infos = model_vec<SliceMut<SInfo>>(width.size());
+    for (usize c = 0; c < width.size(); c++) {
+        infos[c] = model_vec<SInfo>(2 * width[c], SInfo{});
     }
-    using SKey = std::tuple<usize, usize, usize>;
+    using SKey = Tuple<usize, usize, usize>;
+    // (at most one entry per block row of a chroma component in an MCU row; the blocks are
+    // scratch model memory, released after the MCU row)
+    constexpr usize NROW = 16;
     // the downsampled luma of this MCU row's chroma block rows, by (block row, width, rows per MCU)
-    Vec<std::pair<SKey, Vec<Arr<i16, 64>>>> down;
+    ArrVec<Pair<SKey, SliceMut<Arr<i16, 64>>>, NROW> down;
     // and the same requantized for a chroma quantization table, with the AC magnitude sum of
     // every block (as `SInfo::asum`)
-    Vec<std::tuple<SKey, Arr<u16, 64>, Vec<Arr<i16, 64>>, Vec<u32>>> lrefs;
+    ArrVec<Tuple<SKey, Arr<u16, 64>, SliceMut<Arr<i16, 64>>, SliceMut<u32>>, NROW> lrefs;
     // per component, decaying sums of the AC magnitudes of its blocks and of their references
     // (`Cross::rho`), starting at a ratio of 1 for a chroma reference, 1/2 for the luma one
-    Vec<Arr<u32, 4>> mags;
+    SliceMut<Arr<u32, 4>> mags = model_vec<Arr<u32, 4>>(planes.size());
     for (usize c = 0; c < planes.size(); c++) {
         bool chroma_ref = false;
         for (usize k = 1; k < c; k++) {
@@ -7383,10 +8285,12 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                 break;
             }
         }
-        mags.push_back(Arr<u32, 4>{chroma_ref ? (u32)1 << 12 : (u32)1 << 11, (u32)1 << 12, (u32)1 << 11, (u32)1 << 12});
+        mags[c] = Arr<u32, 4>{chroma_ref ? (u32)1 << 12 : (u32)1 << 11, (u32)1 << 12, (u32)1 << 11, (u32)1 << 12};
     }
-    Vec<Arr<i32, 2>> gs(planes.size(), Arr<i32, 2>{0, 0});
+    SliceMut<Arr<i32, 2>> gs = model_vec<Arr<i32, 2>>(planes.size(), Arr<i32, 2>{0, 0});
     for (usize my = 0; my < mcu_rows; my++) {
+        // (what a row needs only while it is coded is scratch model memory)
+        ModelMark scratch;
         down.clear();
         lrefs.clear();
         for (usize c = 0; c < planes.size(); c++) {
@@ -7405,7 +8309,7 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                 // cleared as well: chroma reads the luma rows at its place, which must be zero here
                 // as they are for the encoder, not the rows that last used the slot
                 if (I::DEC && by >= rows[c]) {
-                    std::fill_n(plane.begin() + (isize)(slot * len), len, (i16)0);
+                    fill_n(plane.begin() + (isize)(slot * len), len, (i16)0);
                 }
                 if (!row_dc && !row_ac) {
                     continue;
@@ -7433,7 +8337,7 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                 if (c > 0 && width[0] % w == 0 && v[0] % v[c] == 0 && (width[0] / w == 1 || width[0] / w == 2) &&
                     (v[0] / v[c] == 1 || v[0] / v[c] == 2)) {
                     for (usize d = 0; d < lrefs.size(); d++) {
-                        if (std::get<0>(lrefs[d]) == SKey{by, w, v[c]} && std::get<1>(lrefs[d]) == q[c]) {
+                        if (get<0>(lrefs[d]) == SKey{by, w, v[c]} && get<1>(lrefs[d]) == q[c]) {
                             li = d;
                             break;
                         }
@@ -7456,43 +8360,46 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                         usize w0 = width[0];
                         Slice<i16> luma = earlier[0];
                         auto blk = [&](usize bx, usize i) -> const Arr<i16, 64>* {
-                            usize dx = i % fx, dy = std::min<usize>(i / fx, fy - 1);
+                            usize dx = i % fx, dy = min<usize>(i / fx, fy - 1);
                             usize s = (by * fy + dy) % rows[0];
                             return s_blk(luma.data() + (s * w0 + bx * fx + dx) * 64);
                         };
-                        Vec<Arr<i16, 64>> dv;
+                        SliceMut<Arr<i16, 64>> dv = model_vec<Arr<i16, 64>>(w);
                         for (usize bx = 0; bx < w; bx++) {
-                            dv.push_back(luma_down({blk(bx, 0), blk(bx, 1), blk(bx, 2), blk(bx, 3)}, fx, fy, ql));
+                            dv[bx] = luma_down({blk(bx, 0), blk(bx, 1), blk(bx, 2), blk(bx, 3)}, fx, fy, ql);
                         }
-                        down.push_back({SKey{by, w, v[c]}, std::move(dv)});
+                        down.push_back({SKey{by, w, v[c]}, dv});
                         at = down.size() - 1;
                     }
                     const Arr<i16, 64>& rk = rcs[c].first;
                     const Arr<i16, 64>& rl = rcs[c].second;
-                    Vec<Arr<i16, 64>> lr;
-                    for (const Arr<i16, 64>& d : down[at].second) {
+                    Slice<Arr<i16, 64>> dd = down[at].second;
+                    SliceMut<Arr<i16, 64>> lr = model_vec<Arr<i16, 64>>(dd.size());
+                    for (usize i = 0; i < dd.size(); i++) {
+                        const Arr<i16, 64>& d = dd[i];
                         Arr<i16, 64> o{};
                         for (usize k = 0; k < 64; k++) {
                             o[k] = (i16)((i16)(d[k] * rk[k]) + (i16)(((i32)d[k] * (i32)rl[k] + 16384) >> 15));
                         }
-                        lr.push_back(o);
+                        lr[i] = o;
                     }
-                    Vec<u32> sums;
-                    for (const Arr<i16, 64>& b : lr) {
+                    SliceMut<u32> sums = model_vec<u32>(lr.size());
+                    for (usize i = 0; i < lr.size(); i++) {
+                        const Arr<i16, 64>& b = lr[i];
                         u32 s = 0;
                         for (usize k = 1; k < 64; k++) {
-                            s += std::min<u32>(uabs32((i32)b[k]), 4095);
+                            s += min<u32>(uabs32((i32)b[k]), 4095);
                         }
-                        sums.push_back(s);
+                        sums[i] = s;
                     }
-                    lrefs.push_back({SKey{by, w, v[c]}, q[c], std::move(lr), std::move(sums)});
+                    lrefs.push_back({SKey{by, w, v[c]}, q[c], lr, sums});
                     li = lrefs.size() - 1;
                 }
                 Slice<Arr<i16, 64>> lref;
                 Slice<u32> lsum;
                 if (li) {
-                    lref = std::get<2>(lrefs[*li]);
-                    lsum = std::get<3>(lrefs[*li]);
+                    lref = get<2>(lrefs[*li]);
+                    lsum = get<3>(lrefs[*li]);
                 }
                 // and the nearest earlier chroma component with the same block grid
                 Option<Slice<i16>> xrow;
@@ -7513,8 +8420,9 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                     }
                     return 0;
                 };
-                Vec<u8> hints;
-                Vec<SInfo> xinfos;
+                // (scratch model memory, one per block of the row, or none)
+                SliceMut<u8> hints;
+                SliceMut<SInfo> xinfos;
                 Option<usize> kx;
                 for (usize k = c; k-- > 1;) {
                     if (width[k] == w && v[k] == v[c]) {
@@ -7524,14 +8432,17 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                 }
                 if (kx) {
                     usize k = *kx;
-                    xinfos.assign(infos[k].begin() + (isize)((by & 1) * w), infos[k].begin() + (isize)((by & 1) * w + w));
-                    for (const SInfo& i : xinfos) {
-                        hints.push_back((u8)(16 + XNZQ[(usize)i.nz77 & 63]));
+                    xinfos = model_vec<SInfo>(w);
+                    copy(infos[k].begin() + (isize)((by & 1) * w), infos[k].begin() + (isize)((by & 1) * w + w), xinfos.begin());
+                    hints = model_vec<u8>(w);
+                    for (usize i = 0; i < w; i++) {
+                        hints[i] = (u8)(16 + XNZQ[(usize)xinfos[i].nz77 & 63]);
                     }
                 } else if (c > 0 && v[0] % v[c] == 0 && width[0] % w == 0) {
                     usize fx = width[0] / w, fy = v[0] / v[c];
-                    const Vec<SInfo>& luma = infos[0];
+                    Slice<SInfo> luma = infos[0];
                     usize w0 = width[0];
+                    hints = model_vec<u8>(w);
                     for (usize bx = 0; bx < w; bx++) {
                         usize sum = 0;
                         for (usize dy = 0; dy < fy; dy++) {
@@ -7540,7 +8451,7 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                                 sum += (usize)luma[(ly & 1) * w0 + bx * fx + dx].nz77;
                             }
                         }
-                        hints.push_back((u8)(LUMAQ[std::min<usize>(sum / (fx * fy), 63)] * 4 + lsb(bx)));
+                        hints[bx] = (u8)(LUMAQ[min<usize>(sum / (fx * fy), 63)] * 4 + lsb(bx));
                     }
                 }
                 SliceMut<SInfo> i0(infos[c].data(), w);
@@ -7564,33 +8475,33 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                     Arr<i16, 64>& blk = *s_blk_mut(cur.data() + bx * 64);
                     SNbr l;
                     if (bx > 0) {
-                        l = std::pair<const Arr<i16, 64>*, const SInfo*>{s_blk(cur.data() + (bx - 1) * 64), &now[bx - 1]};
+                        l = Pair<const Arr<i16, 64>*, const SInfo*>{s_blk(cur.data() + (bx - 1) * 64), &now[bx - 1]};
                     }
                     SNbr a;
                     if (above) {
-                        a = std::pair<const Arr<i16, 64>*, const SInfo*>{s_blk(above->data() + bx * 64), &prev[bx]};
+                        a = Pair<const Arr<i16, 64>*, const SInfo*>{s_blk(above->data() + bx * 64), &prev[bx]};
                     }
                     const Arr<i16, 64>* al = bx > 0 && above ? s_blk(above->data() + (bx - 1) * 64) : nullptr;
-                    const Arr<i16, 64>* ar = bx + 1 < std::min(w, std::max(e.ac_w, e.dc_w)) && above ? s_blk(above->data() + (bx + 1) * 64) : nullptr;
+                    const Arr<i16, 64>* ar = bx + 1 < min(w, max(e.ac_w, e.dc_w)) && above ? s_blk(above->data() + (bx + 1) * 64) : nullptr;
                     usize luma = bx < hints.size() ? (usize)hints[bx] : 0;
                     const Arr<u32, 4>& mg = mags[c];
-                    auto rho = [](u32 sc, u32 sr) -> u32 { return std::min<u32>((sc << 8) / (sr + 1), 512); };
+                    auto rho = [](u32 sc, u32 sr) -> u32 { return min<u32>((sc << 8) / (sr + 1), 512); };
                     Arr<u32, 2> rhos = {rho(mg[0], mg[1]), rho(mg[2], mg[3])};
                     const Arr<i16, 64>* lrb = bx < lref.size() ? &lref[bx] : nullptr;
                     SXRef xref;
                     if (xrow) {
-                        xref = std::tuple<const Arr<i16, 64>*, usize, const Arr<i16, 64>*, Arr<u32, 2>, Arr<i32, 2>>{s_blk(xrow->data() + bx * 64), 1, lrb,
+                        xref = Tuple<const Arr<i16, 64>*, usize, const Arr<i16, 64>*, Arr<u32, 2>, Arr<i32, 2>>{s_blk(xrow->data() + bx * 64), 1, lrb,
                                                                                                                     rhos, gs[c]};
                     } else if (lrb != nullptr) {
-                        xref = std::tuple<const Arr<i16, 64>*, usize, const Arr<i16, 64>*, Arr<u32, 2>, Arr<i32, 2>>{lrb, 0, nullptr, rhos, gs[c]};
+                        xref = Tuple<const Arr<i16, 64>*, usize, const Arr<i16, 64>*, Arr<u32, 2>, Arr<i32, 2>>{lrb, 0, nullptr, rhos, gs[c]};
                     }
                     io.block();
                     SInfo info = m.block(io, cls, qs[c], rqs[c], preds[c], blk, a, l, {al, ar}, luma, xref,
-                                         bx < xinfos.size() ? Option<SInfo>(xinfos[bx]) : std::nullopt, cd, ca);
+                                         bx < xinfos.size() ? Option<SInfo>(xinfos[bx]) : None, cd, ca);
                     if (xref) {
-                        const Arr<i16, 64>* rr = std::get<0>(*xref);
-                        usize xc = std::get<1>(*xref);
-                        const Arr<i16, 64>* r2 = std::get<2>(*xref);
+                        const Arr<i16, 64>* rr = get<0>(*xref);
+                        usize xc = get<1>(*xref);
+                        const Arr<i16, 64>* r2 = get<2>(*xref);
                         Arr<i32, 2>& g = gs[c];
                         g[0] = g[0] - g[0] / 16 + (i32)info.agree;
                         g[1] = g[1] - g[1] / 16 + (i32)info.agree2;
@@ -7604,7 +8515,7 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
                         } else {
                             rs = 0;
                             for (usize k = 1; k < 64; k++) {
-                                rs += std::min<u32>(uabs32((i32)(*rr)[k]), 4095);
+                                rs += min<u32>(uabs32((i32)(*rr)[k]), 4095);
                             }
                         }
                         Arr<u32, 4>& mgm = mags[c];
@@ -7625,11 +8536,11 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16>> planes, Slice<usiz
 }
 
 template <class L>
-KJ_INLINE Option<std::pair<Vec<u8>, Vec<u8>>> s_encode_with(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
+KJ_INLINE Option<Pair<Vec<u8>, Vec<u8>>> s_encode_with(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
     SEnc<L> e = SEnc<L>::new_();
     (void)s_code_stripe(e, planes, g.rows, g.width, g.v, g.ext, g.q, g.mcu_rows, [](usize, Slice<SliceMut<i16>>) {});
     if (!e.ok()) {
-        return std::nullopt;
+        return None;
     }
     return e.finish();
 }
@@ -7644,7 +8555,7 @@ KJ_INLINE void s_decode_with(Slice<u8> rans, Slice<u8> raw, SliceMut<SliceMut<i1
 }
 
 #if KJ_X86
-KJ_AVX2 KJ_FLATTEN KJ_NOINLINE inline Option<std::pair<Vec<u8>, Vec<u8>>> s_encode_avx2(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
+KJ_AVX2 KJ_FLATTEN KJ_NOINLINE inline Option<Pair<Vec<u8>, Vec<u8>>> s_encode_avx2(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
     return s_encode_with<SAvx2>(planes, g);
 }
 
@@ -7656,7 +8567,7 @@ KJ_AVX2 KJ_FLATTEN KJ_NOINLINE void s_decode_avx2(Slice<u8> rans, Slice<u8> raw,
 
 /// Codes the coefficients of one stripe; returns (rANS bytes, raw bits), or `None` if they
 /// hold values the format cannot represent.
-inline Option<std::pair<Vec<u8>, Vec<u8>>> s_encode_stripe(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
+inline Option<Pair<Vec<u8>, Vec<u8>>> s_encode_stripe(SliceMut<SliceMut<i16>> planes, const Geometry& g) {
 #if KJ_X86
     if (has_avx2()) {
         // the CPU has every feature the function is compiled for.
@@ -7688,6 +8599,7 @@ inline Vec<u8> encode_bytes(Slice<u8> data) {
         return Vec<u8>(1, 0);
     }
     SEnc<SBase> e = SEnc<SBase>::new_();
+    ModelScope ms;
     SBits t = SBits::new_(256 * 256);
     SBits t0 = SBits::new_(256);
     usize prev = 0;
@@ -7701,10 +8613,10 @@ inline Vec<u8> encode_bytes(Slice<u8> data) {
         }
         prev = (usize)b;
     }
-    std::pair<Vec<u8>, Vec<u8>> fr = e.finish();
+    Pair<Vec<u8>, Vec<u8>> fr = e.finish();
     const Vec<u8>& r = fr.first;
     Vec<u8> out;
-    out.reserve(std::min(r.size(), data.size()) + 1);
+    out.reserve(min(r.size(), data.size()) + 1);
     if (r.size() < data.size()) {
         out.push_back(1);
         out.insert(out.end(), r.begin(), r.end());
@@ -7722,6 +8634,7 @@ inline Vec<u8> decode_bytes(Slice<u8> c, usize n) {
     }
     if (!c.empty() && c[0] == 1) {
         SDec<SBase> d = SDec<SBase>::new_(c.subspan(1), Slice<u8>{});
+        ModelScope ms;
         SBits t = SBits::new_(256 * 256);
         SBits t0 = SBits::new_(256);
         Vec<u8> out;
@@ -7869,11 +8782,11 @@ KJ_INLINE u32 mb(u32 v) {
         return v;
     } else {
         u32 l = 31 - lz32(v);
-        return std::min<u32>(2 * l + ((v >> (l - 1)) & 1), 15);
+        return min<u32>(2 * l + ((v >> (l - 1)) & 1), 15);
     }
 }
 
-KJ_INLINE i32 clip(i32 v, i32 m) { return std::clamp<i32>(v, -m, m); }
+KJ_INLINE i32 clip(i32 v, i32 m) { return clamp<i32>(v, -m, m); }
 
 /// Bucket for the number of nonzero coefficients still to come.
 KJ_INLINE u32 nzb(u32 n) {
@@ -7889,7 +8802,7 @@ KJ_INLINE u32 nzb(u32 n) {
 /// Signed bucket of a prediction in 1/8 units of the quantization step, 0..=30.
 KJ_INLINE u32 pb(i32 p8) {
     u32 a = uabs32(p8);
-    u32 m = a < 4 ? 0u : std::min<u32>(mb(a >> 2), 14) + 1;
+    u32 m = a < 4 ? 0u : min<u32>(mb(a >> 2), 14) + 1;
     if (p8 < 0) {
         return 15 - m;
     } else {
@@ -7899,8 +8812,8 @@ KJ_INLINE u32 pb(i32 p8) {
 
 /// Signed distance bucket (1/8 units) for the decision context, 0..DYN_B.
 KJ_INLINE usize dbucket(i64 d) {
-    u32 a = (u32)std::min<u64>(uabs64(d), (u64)1 << 30);
-    usize m = (usize)(a < 2 ? 0u : std::min<u32>(mb(a >> 1), 11));
+    u32 a = (u32)min<u64>(uabs64(d), (u64)1 << 30);
+    usize m = (usize)(a < 2 ? 0u : min<u32>(mb(a >> 1), 11));
     if (d < 0) {
         return 11 - m;
     } else {
@@ -7919,13 +8832,13 @@ KJ_INLINE i32 r8(i32 p) {
 
 /// Weighted blend of the available predictions with weights 1/err^2. Returns the blend and its
 /// expected error (same units as `errs`).
-inline std::pair<i32, i32> blend(Slice<i32> preds, Slice<bool> avail, Slice<i32> errs) {
+inline Pair<i32, i32> blend(Slice<i32> preds, Slice<bool> avail, Slice<i32> errs) {
     i64 ws = 0, wp = 0, we = 0;
     for (usize j = 0; j < preds.size(); j++) {
         if (!avail[j]) {
             continue;
         }
-        i64 e = (i64)std::max<i32>(errs[j], 1);
+        i64 e = (i64)max<i32>(errs[j], 1);
         i64 w = ((i64)1 << 40) / (e * e + 16);
         ws += w;
         wp += w * (i64)preds[j];
@@ -7938,7 +8851,7 @@ inline std::pair<i32, i32> blend(Slice<i32> preds, Slice<bool> avail, Slice<i32>
 }
 
 KJ_INLINE void track(i32& err, i32 e8) {
-    i32 target = 4 * (i32)std::min<u32>(uabs32(e8), (u32)1 << 20);
+    i32 target = 4 * (i32)min<u32>(uabs32(e8), (u32)1 << 20);
     err += (target - err) >> 4;
 }
 
@@ -7974,7 +8887,7 @@ constexpr Arr<usize, 49> M_INTERIOR = [] {
 
 /// Least-squares input vector: the features named by (source, natural index), dequantized.
 /// `blocks`: above, left, above-left, above-right, this block.
-inline Arr<f64, 44> ls_input(Slice<std::pair<u8, u8>> feats, Arr<const Arr<i16, 64>*, 5> blocks, const Arr<i32, 64>& q,
+inline Arr<f64, 44> ls_input(Slice<Pair<u8, u8>> feats, Arr<const Arr<i16, 64>*, 5> blocks, const Arr<i32, 64>& q,
                              const Arr<i64, 64>& lc, const Arr<i64, 64>& cc) {
     Arr<f64, 44> x{};
     for (usize i = 0; i < feats.size(); i++) {
@@ -7998,7 +8911,7 @@ inline Arr<f64, 44> ls_input(Slice<std::pair<u8, u8>> feats, Arr<const Arr<i16, 
 /// A least-squares prediction in 1/8 quantization steps.
 inline i32 ls_round(f64 pr) {
     if (isfinite(pr)) {
-        return (i32)std::clamp<f64>(round(pr), -1e6, 1e6);
+        return (i32)clamp<f64>(round(pr), -1e6, 1e6);
     } else {
         return 0;
     }
@@ -8007,10 +8920,13 @@ inline i32 ls_round(f64 pr) {
 /// Sources of the least-squares features of interior position `j` (class 0 luma, 1 chroma):
 /// 0 block above, 1 block to the left, 2 above-left, 3 above-right, 4 this block, 5 luma
 /// prediction, 6 first-chroma prediction, 7 constant.
-inline Vec<std::pair<u8, u8>> ls_feats(usize class_, usize j) {
+/// (C++: a feature list, at most 44 as `ls_input` takes, inline)
+using Feats = ArrVec<Pair<u8, u8>, 44>;
+
+inline Feats ls_feats(usize class_, usize j) {
     usize n = M_INTERIOR[j];
     usize u = n % 8, v = n / 8;
-    Vec<std::pair<u8, u8>> f;
+    Feats f;
     for (usize g = 0; g < 8; g++) {
         f.push_back({(u8)0, (u8)(g * 8 + u)});
         f.push_back({(u8)1, (u8)(v * 8 + g)});
@@ -8024,8 +8940,8 @@ inline Vec<std::pair<u8, u8>> ls_feats(usize class_, usize j) {
         }
     }
     // diagonal neighbours in frequency already coded in this block
-    const Arr<std::pair<i32, i32>, 3> dirs = {{{-1, -1}, {1, -1}, {-1, 1}}};
-    for (const std::pair<i32, i32>& d : dirs) {
+    const Arr<Pair<i32, i32>, 3> dirs = {{{-1, -1}, {1, -1}, {-1, 1}}};
+    for (const Pair<i32, i32>& d : dirs) {
         i32 du = d.first, dv = d.second;
         i32 uu = (i32)u + du, vv = (i32)v + dv;
         if (uu >= 1 && uu < 8 && vv >= 1 && vv < 8 && M_ZZ[(usize)(vv * 8 + uu)] < M_ZZ[n]) {
@@ -8046,11 +8962,11 @@ inline Vec<std::pair<u8, u8>> ls_feats(usize class_, usize j) {
 /// top boundary; edge 1: first column): the neighbour's coefficients in the same column/row,
 /// the other neighbour's edge, this block's 7x7 coefficients in that column/row, the corner
 /// blocks, chroma predictions and a constant (sources as in `ls_feats`).
-inline Vec<std::pair<u8, u8>> edge_ls_feats(usize class_, usize edge, usize i) {
+inline Feats edge_ls_feats(usize class_, usize edge, usize i) {
     auto at = [&](usize f, usize g) -> u8 { return (u8)(edge == 0 ? g * 8 + f : f * 8 + g); };
     u8 across = edge == 0 ? 0 : 1;
     u8 along = edge == 0 ? 1 : 0;
-    Vec<std::pair<u8, u8>> v;
+    Feats v;
     for (usize g = 0; g < 8; g++) {
         v.push_back({across, at(i, g)});
         v.push_back({along, at(g, 0)});
@@ -8103,8 +9019,8 @@ struct Plane {
 struct MModel {
     const Tables* t = nullptr;
     Arr<Arr<i32, 8>, 8> b{};
-    Vec<CtxTable> tabs;
-    Vec<CtxTable> nzt;
+    Arr<CtxTable, 16> tabs;
+    Arr<CtxTable, 5> nzt;
     Arr<Mixer, 4> m;
     Mixer mf;
     Apm apm1;
@@ -8115,7 +9031,7 @@ struct MModel {
     Arr<usize, 2> actx{};
     Mixer nzm;
     Apm nzapm;
-    Vec<u32> dyn_t;
+    SliceMut<u32> dyn_t;
     usize dyn_base = 0;
     usize dyn_idx = 0;
     i32 pred8 = 0;
@@ -8128,43 +9044,43 @@ struct MModel {
     /// the same under a Laplace distribution with the same centre
     i32 pin2 = 0;
     /// exp(-i/256) * 65536 for the Laplace distribution
-    Vec<u32> lap;
+    SliceMut<u32> lap;
     /// 7x7 coefficients predicted by online least squares (per class and position) from the
     /// blocks above and to the left, the corner blocks, the coefficients of this block already
     /// coded in the same row and column, and for chroma the predictions from luma / Cb
-    Vec<Ols> ls;
-    Vec<Vec<std::pair<u8, u8>>> ls_feats;
-    Vec<i32> ls_err;
+    SliceMut<Ols> ls;
+    SliceMut<Feats> ls_feats;
+    SliceMut<i32> ls_err;
     /// prediction for the sign decision (defaults to `pred8`)
     i32 spred8 = 0;
-    Vec<Arr<i32, 7>> edge_err;
+    SliceMut<Arr<i32, 7>> edge_err;
     /// edge coefficients predicted by online least squares (per class, edge and position)
-    Vec<Ols> els;
-    Vec<Vec<std::pair<u8, u8>>> els_feats;
+    SliceMut<Ols> els;
+    SliceMut<Feats> els_feats;
     Arr<Arr<i32, 6>, 2> dc_err{};
     /// DC predicted by online least squares from the DC predictors and the neighbours' DC
-    Vec<Ols> dls;
+    SliceMut<Ols> dls;
     Arr<Arr<i64, 4>, 4> gcfl{};
     Vec<Plane> planes;
     /// a value of 2^15 or more (beyond the 14 exponent steps of `value`) was coded: the output
     /// cannot be decoded
     bool overflow = false;
 
-    static MModel new_(const Frame& f, Slice<std::pair<usize, usize>> rows, Slice<std::pair<bool, bool>> coded) {
+    static MModel new_(const Frame& f, Slice<Pair<usize, usize>> rows, Slice<Pair<bool, bool>> coded) {
         const Tables& t = tables();
         usize total = 0;
-        for (usize i = 0; i < std::min<usize>(rows.size(), f.comps.size()); i++) {
+        for (usize i = 0; i < min<usize>(rows.size(), f.comps.size()); i++) {
             total += (rows[i].second - rows[i].first) * f.comps[i].pw;
         }
-        u32 cap = std::clamp<u32>(64u - lz64((u64)std::max<usize>(total, 1)), 12, 16);
+        u32 cap = clamp<u32>(64u - lz64((u64)max<usize>(total, 1)), 12, 16);
         const Arr<u32, 16> lb = {14u, 16, 16, 16, 16, 16, 16, 16, 20, 20, 10, 16, 16, 18, 16, 16};
-        Vec<CtxTable> tabs;
-        for (u32 b : lb) {
-            tabs.push_back(CtxTable::with_init(std::min<u32>(b, cap), SLOT_BITS, CTR_LIMIT, CTR_INIT | 1));
+        Arr<CtxTable, 16> tabs;
+        for (usize i = 0; i < lb.size(); i++) {
+            tabs[i] = CtxTable::with_init(min<u32>(lb[i], cap), SLOT_BITS, CTR_LIMIT, CTR_INIT | 1);
         }
-        Vec<CtxTable> nzt;
+        Arr<CtxTable, 5> nzt;
         for (usize i = 0; i < 5; i++) {
-            nzt.push_back(CtxTable::with_init(std::min<u32>(12, cap), 6, CTR_LIMIT, CTR_INIT | 1));
+            nzt[i] = CtxTable::with_init(min<u32>(12, cap), 6, CTR_LIMIT, CTR_INIT | 1);
         }
         const Comp& l0 = f.comps[0];
         Vec<Plane> planes;
@@ -8174,7 +9090,7 @@ struct MModel {
             usize n = c.pw * h;
             Arr<i32, 64> q{};
             for (usize k = 0; k < 64; k++) {
-                q[k] = (i32)std::max<u16>(c.q[k], 1);
+                q[k] = (i32)max<u16>(c.q[k], 1);
             }
             bool dc_c = coded[i].first;
             bool ac_c = coded[i].second;
@@ -8183,8 +9099,8 @@ struct MModel {
                 .h = h,
                 .q = q,
                 .luma = i == 0,
-                .sx = std::max<usize>(l0.h / c.h, 1),
-                .sy = std::max<usize>(l0.v / c.v, 1),
+                .sx = max<usize>(l0.h / c.h, 1),
+                .sy = max<usize>(l0.v / c.v, 1),
                 .nz77 = Vec<u8>(n, 0),
                 .nze = Vec<u8>(n, 0),
                 .border = Vec<Arr<i16, 32>>(n, Arr<i16, 32>{}),
@@ -8202,30 +9118,25 @@ struct MModel {
                 .ac_h = h,
             });
         }
-        Vec<u32> lap;
+        SliceMut<u32> lap = model_vec<u32>(4096);
         for (usize i = 0; i < 4096; i++) {
-            lap.push_back((u32)round(kj::exp(-(f64)i / 256.0) * 65536.0));
+            lap[i] = (u32)round(kj::exp(-(f64)i / 256.0) * 65536.0);
         }
-        Vec<Ols> ls_v;
+        SliceMut<Feats> ls_feats_v = model_vec<Feats>(2 * 49);
+        SliceMut<Ols> ls_v = model_vec<Ols>(2 * 49);
         for (usize i = 0; i < 2 * 49; i++) {
-            ls_v.push_back(Ols::new_(kj::ls_feats(i / 49, i % 49).size(), 1.0 - 1.0 / LS_WINDOW, LS_RIDGE, LS_INTERVAL));
+            ls_feats_v[i] = kj::ls_feats(i / 49, i % 49);
+            ls_v[i] = Ols::new_(ls_feats_v[i].size(), 1.0 - 1.0 / LS_WINDOW, LS_RIDGE, LS_INTERVAL);
         }
-        Vec<Vec<std::pair<u8, u8>>> ls_feats_v;
-        for (usize i = 0; i < 2 * 49; i++) {
-            ls_feats_v.push_back(kj::ls_feats(i / 49, i % 49));
-        }
-        Vec<Ols> els_v;
+        SliceMut<Feats> els_feats_v = model_vec<Feats>(2 * 2 * 8);
+        SliceMut<Ols> els_v = model_vec<Ols>(2 * 2 * 8);
         for (usize i = 0; i < 2 * 2 * 8; i++) {
-            els_v.push_back(Ols::new_(edge_ls_feats(i / 16, (i / 8) % 2, std::max<usize>(i % 8, 1)).size(),
-                                      1.0 - 1.0 / LS_WINDOW, LS_RIDGE, LS_INTERVAL));
+            els_feats_v[i] = edge_ls_feats(i / 16, (i / 8) % 2, max<usize>(i % 8, 1));
+            els_v[i] = Ols::new_(els_feats_v[i].size(), 1.0 - 1.0 / LS_WINDOW, LS_RIDGE, LS_INTERVAL);
         }
-        Vec<Vec<std::pair<u8, u8>>> els_feats_v;
-        for (usize i = 0; i < 2 * 2 * 8; i++) {
-            els_feats_v.push_back(edge_ls_feats(i / 16, (i / 8) % 2, std::max<usize>(i % 8, 1)));
-        }
-        Vec<Ols> dls_v;
+        SliceMut<Ols> dls_v = model_vec<Ols>(2);
         for (usize i = 0; i < 2; i++) {
-            dls_v.push_back(Ols::new_(10, 1.0 - 1.0 / LS_WINDOW, LS_RIDGE, LS_INTERVAL));
+            dls_v[i] = Ols::new_(10, 1.0 - 1.0 / LS_WINDOW, LS_RIDGE, LS_INTERVAL);
         }
         Arr<Arr<i32, 6>, 2> dc_err_v{};
         for (Arr<i32, 6>& r : dc_err_v) {
@@ -8236,8 +9147,8 @@ struct MModel {
         return MModel{
             .t = &t,
             .b = basis(),
-            .tabs = std::move(tabs),
-            .nzt = std::move(nzt),
+            .tabs = tabs,
+            .nzt = nzt,
             .m =
                 {
                     Mixer::new_(M_NIN, SLOTS * 8, LR, 1 << 13),
@@ -8254,7 +9165,7 @@ struct MModel {
             .actx = Arr<usize, 2>{},
             .nzm = Mixer::new_(6, 64 * 8, LR_COUNT, 1 << 14),
             .nzapm = Apm::new_(64 * 32, APM_RATE, t),
-            .dyn_t = Vec<u32>(3 * SLOTS * DYN_B * DYN_C, CTR_INIT),
+            .dyn_t = model_vec<u32>(3 * SLOTS * DYN_B * DYN_C, CTR_INIT),
             .dyn_base = 0,
             .dyn_idx = 0,
             .pred8 = 0,
@@ -8262,18 +9173,18 @@ struct MModel {
             .ps8 = 0,
             .pin = 0,
             .pin2 = 0,
-            .lap = std::move(lap),
-            .ls = std::move(ls_v),
-            .ls_feats = std::move(ls_feats_v),
-            .ls_err = Vec<i32>(2 * 49, 256),
+            .lap = lap,
+            .ls = ls_v,
+            .ls_feats = ls_feats_v,
+            .ls_err = model_vec<i32>(2 * 49, 256),
             .spred8 = 0,
-            .edge_err = Vec<Arr<i32, 7>>(3 * 2 * 8, ee),
-            .els = std::move(els_v),
-            .els_feats = std::move(els_feats_v),
+            .edge_err = model_vec<Arr<i32, 7>>(3 * 2 * 8, ee),
+            .els = els_v,
+            .els_feats = els_feats_v,
             .dc_err = dc_err_v,
-            .dls = std::move(dls_v),
+            .dls = dls_v,
             .gcfl = Arr<Arr<i64, 4>, 4>{},
-            .planes = std::move(planes),
+            .planes = move(planes),
             .overflow = false,
         };
     }
@@ -8282,12 +9193,12 @@ struct MModel {
     bool ok() const { return !this->overflow; }
 
     /// Restricts coding of component `ci` to the blocks that the scans actually cover.
-    void set_extent(usize ci, std::pair<usize, usize> dc, std::pair<usize, usize> ac) {
+    void set_extent(usize ci, Pair<usize, usize> dc, Pair<usize, usize> ac) {
         Plane& p = this->planes[ci];
-        p.dc_w = std::min<usize>(dc.first, p.w);
-        p.dc_h = std::min<usize>(dc.second, p.h);
-        p.ac_w = std::min<usize>(ac.first, p.w);
-        p.ac_h = std::min<usize>(ac.second, p.h);
+        p.dc_w = min<usize>(dc.first, p.w);
+        p.dc_h = min<usize>(dc.second, p.h);
+        p.ac_w = min<usize>(ac.first, p.w);
+        p.ac_h = min<usize>(ac.second, p.h);
     }
 
     /// Selects the decision context for `slot` from the signed distance `d` (1/8 units) between
@@ -8307,7 +9218,7 @@ struct MModel {
         i32 d0 = this->m[0].mix(this->x, this->sel[0] * SLOTS + slot, t);
         i32 d1 = this->m[1].mix(this->x, this->sel[1] * SLOTS + slot, t);
         i32 d2 = this->m[2].mix(this->x, this->sel[2] * SLOTS + slot, t);
-        usize s3 = (this->dyn_base / (SLOTS * DYN_B * DYN_C)) * 16 + (usize)std::clamp<i32>((this->pin + 2048) >> 8, 0, 15);
+        usize s3 = (this->dyn_base / (SLOTS * DYN_B * DYN_C)) * 16 + (usize)clamp<i32>((this->pin + 2048) >> 8, 0, 15);
         i32 d3 = this->m[3].mix(this->x, s3 * SLOTS + slot, t);
         const Arr<i32, 5> y = {d0, d1, d2, d3, 256};
         i32 df = this->mf.mix(y, slot * 8 + this->sel[0], t);
@@ -8315,7 +9226,7 @@ struct MModel {
         u32 pa = this->apm1.pp(df, this->actx[0] * SLOTS + slot);
         u32 pc = this->apm2.pp(df, this->actx[1] * SLOTS + slot);
         usize part = this->dyn_base / (SLOTS * DYN_B * DYN_C);
-        u32 pd = this->apm3.pp(df, (part * 32 + (usize)std::clamp<i32>((this->pin + 2048) >> 7, 0, 31)) * SLOTS + slot);
+        u32 pd = this->apm3.pp(df, (part * 32 + (usize)clamp<i32>((this->pin + 2048) >> 7, 0, 31)) * SLOTS + slot);
         u32 p = clamp_p((p0 + pa + pc + pd) >> 2);
         u32 b = coder.code(bit, p);
         const Arr<u32, 1024>& r = t.recip;
@@ -8337,10 +9248,10 @@ struct MModel {
     /// Logistic CDF of the parametric model at x8 (1/8 units), 16-bit.
     KJ_INLINE i64 cdf(i64 x8, usize kind) const {
         if (kind == 0) {
-            i32 d = (i32)std::clamp<i64>((x8 - (i64)this->pmu8) * 256 / (i64)this->ps8, -2047, 2047);
+            i32 d = (i32)clamp<i64>((x8 - (i64)this->pmu8) * 256 / (i64)this->ps8, -2047, 2047);
             return (i64)this->t->squash(d);
         } else {
-            i64 d = std::clamp<i64>((x8 - (i64)this->pmu8) * 256 / (i64)this->ps8, -4095, 4095);
+            i64 d = clamp<i64>((x8 - (i64)this->pmu8) * 256 / (i64)this->ps8, -4095, 4095);
             if (d < 0) {
                 return (i64)(this->lap[(usize)(-d)] >> 1);
             } else {
@@ -8366,7 +9277,7 @@ struct MModel {
         if (den <= 0) {
             return 0;
         } else {
-            return this->t->stretch((u32)std::clamp<i64>((num << 16) / den, 32, 65504));
+            return this->t->stretch((u32)clamp<i64>((num << 16) / den, 32, 65504));
         }
     }
 
@@ -8387,7 +9298,7 @@ struct MModel {
         if (may_be_zero) {
             this->set_dyn(S_ZERO, pa - 4);
             if (on) {
-                this->set_param(1, 0, std::nullopt);
+                this->set_param(1, 0, None);
             }
             if (this->bit(coder, S_ZERO, (u32)(a != 0)) == 0) {
                 this->pin = 0;
@@ -8400,10 +9311,10 @@ struct MModel {
         this->overflow = this->overflow || (e_true > 14);
         u32 e = 0;
         while (e < 14) {
-            usize slot = S_EXP + std::min<usize>((usize)e, 7);
+            usize slot = S_EXP + min<usize>((usize)e, 7);
             this->set_dyn(slot, pa - (((i64)16 << e) - 4));
             if (on) {
-                this->set_param((i64)2 << e, (i64)1 << e, std::nullopt);
+                this->set_param((i64)2 << e, (i64)1 << e, None);
             }
             if (this->bit(coder, slot, (u32)(e_true > e)) == 0) {
                 break;
@@ -8439,9 +9350,9 @@ struct MModel {
             }
         }
         i32 m = (i32)lo;
-        u32 close = (u32)std::min<u64>(uabs64((i64)uabs32(this->pred8) - 8 * (i64)m) >> 3, 255);
+        u32 close = (u32)min<u64>(uabs64((i64)uabs32(this->pred8) - 8 * (i64)m) >> 3, 255);
         this->dyn_idx = this->dyn_base / (SLOTS * DYN_B * DYN_C) * (SLOTS * DYN_B * DYN_C) +
-                        (S_SIGN * DYN_B + dbucket((i64)this->spred8)) * DYN_C + (usize)std::min<u32>(mb(close), 7);
+                        (S_SIGN * DYN_B + dbucket((i64)this->spred8)) * DYN_C + (usize)min<u32>(mb(close), 7);
         if (on) {
             i64 m8 = 8 * (i64)m;
             i64 fp = this->cdf(m8 + 4, 0) - this->cdf(m8 - 4, 0);
@@ -8495,12 +9406,12 @@ struct MModel {
     /// `rows[ci]` of component `ci` (`pw * rows * 64`, natural order); when decoding they are
     /// written.
     template <class C>
-    void code(C& coder, SliceMut<SliceMut<i16>> planes, const std::function<void(f32)>& progress) {
+    void code(C& coder, SliceMut<SliceMut<i16>> planes, const FnRef<void(f32)>& progress) {
         usize total = 0;
         for (const Plane& p : this->planes) {
             total += p.w * p.h;
         }
-        total = std::max<usize>(total, 1);
+        total = max<usize>(total, 1);
         usize done = 0;
         i32 lr0 = LR;
         i32 boost = LR_BOOST;
@@ -8599,8 +9510,8 @@ struct MModel {
             };
             const Plane& pl = this->planes[ci];
             Arr<i64, 4> own{};
-            const Arr<Option<usize>, 2> nbs = {has_l ? Option<usize>(bi - 1) : std::nullopt,
-                                               has_a ? Option<usize>(bi - w) : std::nullopt};
+            const Arr<Option<usize>, 2> nbs = {has_l ? Option<usize>(bi - 1) : None,
+                                               has_a ? Option<usize>(bi - w) : None};
             for (const Option<usize>& nbo : nbs) {
                 if (!nbo.has_value()) {
                     continue;
@@ -8613,7 +9524,7 @@ struct MModel {
             const Arr<i64, 4> g = this->gcfl[ci];
             i64 a1 = scale({own[0], own[1]}, {g[0], g[1]});
             for (usize n = 1; n < 64; n++) {
-                pc8[n] = (i32)std::clamp<i64>((8 * lc[n] * a1) / (65536 * (i64)q[n]), -((i64)1 << 20), (i64)1 << 20);
+                pc8[n] = (i32)clamp<i64>((8 * lc[n] * a1) / (65536 * (i64)q[n]), -((i64)1 << 20), (i64)1 << 20);
             }
             if (has_cc) {
                 SliceMut<i16> cb = prev[1].subspan(bi * 64, 64);
@@ -8623,7 +9534,7 @@ struct MModel {
                 }
                 i64 a2 = scale({own[2], own[3]}, {g[2], g[3]});
                 for (usize n = 1; n < 64; n++) {
-                    pr8[n] = (i32)std::clamp<i64>((8 * cc[n] * a2) / (65536 * (i64)q[n]), -((i64)1 << 20), (i64)1 << 20);
+                    pr8[n] = (i32)clamp<i64>((8 * cc[n] * a2) / (65536 * (i64)q[n]), -((i64)1 << 20), (i64)1 << 20);
                 }
             }
         }
@@ -8664,14 +9575,14 @@ struct MModel {
                 const Arr<f64, 44> x = ls_input(this->ls_feats[lsi], {&a, &l, &al, &ar, &zero}, q, lc, cc);
                 usize n = M_INTERIOR[j];
                 f64 prf = fabs(this->ls[lsi].predict(x) * 8.0 / (f64)q[n]);
-                u32 pr = isfinite(prf) ? (u32)std::min<f64>(prf, 1e6) : 0u;
+                u32 pr = isfinite(prf) ? (u32)min<f64>(prf, 1e6) : 0u;
                 npr += (u32)(pr >= LS_NONZERO8);
                 spr += pr >> 3;
             }
             const Arr<u32, 5> hs = {
                 pred * 2 + cls,
-                hash2(1, (std::min<u32>(nz_a, 31) << 6) | (std::min<u32>(nz_l, 31) << 1) | cls),
-                hash2(2, (std::min<u32>(lnz, 49) << 8) | (mb(lact) << 4) | (cls << 3) | ((u32)has_a << 1) | (u32)has_l),
+                hash2(1, (min<u32>(nz_a, 31) << 6) | (min<u32>(nz_l, 31) << 1) | cls),
+                hash2(2, (min<u32>(lnz, 49) << 8) | (mb(lact) << 4) | (cls << 3) | ((u32)has_a << 1) | (u32)has_l),
                 hash2(3, (nz_al << 8) | (nz_ar << 1) | cls),
                 hash2(5, (npr << 10) | (mb(spr) << 6) | (nzb(pred) << 2) | cls),
             };
@@ -8711,37 +9622,37 @@ struct MModel {
             usize lsi = ucls * 49 + j;
             const Arr<f64, 44> x = ls_input(this->ls_feats[lsi], {&a, &l, &al, &ar, &cur}, q, lc, cc);
             i32 pls = ls_round(this->ls[lsi].predict(x) * 8.0 / (f64)q[n]);
-            u32 lsconf = std::min<u32>(mb((u32)(this->ls_err[lsi] >> 5)), 7);
+            u32 lsconf = min<u32>(mb((u32)(this->ls_err[lsi] >> 5)), 7);
             i32 prev_c = j > 0 ? (i32)cur[M_INTERIOR[j - 1]] : 0;
-            u32 tail_a = std::min<u32>(pop64(mask_a >> k), 7), tail_l = std::min<u32>(pop64(mask_l >> k), 7);
+            u32 tail_a = min<u32>(pop64(mask_a >> k), 7), tail_l = min<u32>(pop64(mask_l >> k), 7);
             const Arr<u32, NCTX> hs = {
                 (k << 9) | (nzb(left) << 5) | (mb(wavg) << 1) | cls,
-                hash2(10 + k, (mb(uabs32(c1)) << 12) | (mb(uabs32(c8)) << 8) | (std::min<u32>(left, 7) << 1) | cls),
-                hash2(20 + k, (pb(pls) << 8) | (mb(wavg) << 3) | (std::min<u32>(lsconf, 3) << 1) | cls),
-                hash2(30 + k, (std::min<u32>(nz77, 49) << 8) | (std::min<u32>(nz77 - left, 31) << 2) | cls),
+                hash2(10 + k, (mb(uabs32(c1)) << 12) | (mb(uabs32(c8)) << 8) | (min<u32>(left, 7) << 1) | cls),
+                hash2(20 + k, (pb(pls) << 8) | (mb(wavg) << 3) | (min<u32>(lsconf, 3) << 1) | cls),
+                hash2(30 + k, (min<u32>(nz77, 49) << 8) | (min<u32>(nz77 - left, 31) << 2) | cls),
                 hash2(40 + k, ((u32)(clip(r8(pls), 15) + 16) << 10) | (nzb(left) << 5) | (lsconf << 1) | cls),
                 hash2(50 + k, (mb(act) << 8) | (nzb(left) << 2) | cls),
-                hash2(60 + k, luma ? ((mb(rem) << 8) | (std::min<u32>(run, 15) << 2)) : ((pb(px) << 8) | (nzb(left) << 3) | 1u)),
-                hash2(70 + k, (std::min<u32>(run, 15) << 8) | (nzb(left) << 3) | cls),
+                hash2(60 + k, luma ? ((mb(rem) << 8) | (min<u32>(run, 15) << 2)) : ((pb(px) << 8) | (nzb(left) << 3) | 1u)),
+                hash2(70 + k, (min<u32>(run, 15) << 8) | (nzb(left) << 3) | cls),
                 hash2(80 + k, ((u32)(clip(va, 8) + 8) << 15) | ((u32)(clip(vl, 8) + 8) << 10) | ((u32)(clip(val_al, 8) + 8) << 5) | cls),
                 hash2(90 + k, ((u32)(clip(c1, 8) + 8) << 15) | ((u32)(clip(c8, 8) + 8) << 10) | ((u32)(clip(c9, 8) + 8) << 5) | cls),
                 (k << 1) | cls,
                 hash2(110 + k, luma ? ((tail_a << 9) | (tail_l << 6) | (nzb(left) << 2)) : ((pb(pc8[n]) << 8) | (pb(pr8[n]) << 2) | 1u)),
                 hash2(120 + k, (mb(act_a) << 10) | (mb(act_l) << 6) | (nzb(left) << 2) | cls),
-                hash2(130 + k, ((u32)(clip(prev_c, 8) + 8) << 12) | (mb(last_nz) << 8) | (std::min<u32>(run, 15) << 2) | cls),
+                hash2(130 + k, ((u32)(clip(prev_c, 8) + 8) << 12) | (mb(last_nz) << 8) | (min<u32>(run, 15) << 2) | cls),
                 hash2(140 + k, (mb(uabs32(va) + uabs32(vl)) << 10) | (mb(uabs32(c1) + uabs32(c8)) << 6) | (nzb(left) << 2) | cls),
                 hash2(150 + k, (pb(pls) << 10) | (nzb(left) << 5) | (lsconf << 1) | cls),
             };
             for (usize i = 0; i < NCTX; i++) {
                 this->tabs[i].set(hs[i]);
             }
-            this->sel = {ucls, (usize)k * 2 + ucls, (usize)nzb(left) * 4 + std::min<usize>((usize)mb(wavg), 3)};
+            this->sel = {ucls, (usize)k * 2 + ucls, (usize)nzb(left) * 4 + min<usize>((usize)mb(wavg), 3)};
             this->actx = {(usize)k * 2 + ucls, (usize)mb(wavg) * 16 + (usize)nzb(left)};
             this->pred8 = luma ? 2 * (i32)wavg : px;
             this->pmu8 = pls;
             this->spred8 = pls;
-            this->ps8 = std::max<i32>(this->ls_err[lsi] / 4, 2);
-            this->dyn_base = PART_INTERIOR * SLOTS * DYN_B * DYN_C + std::min<usize>((usize)k >> 3, 7);
+            this->ps8 = max<i32>(this->ls_err[lsi] / 4, 2);
+            this->dyn_base = PART_INTERIOR * SLOTS * DYN_B * DYN_C + min<usize>((usize)k >> 3, 7);
             bool forced = left == rem;
             i32 val = this->value(coder, (i32)cur[n], !forced);
             cur[n] = (i16)val;
@@ -8769,14 +9680,14 @@ struct MModel {
             auto idx = [edge](usize i) -> usize { return edge == 0 ? i : i * 8; };
             // predictions of all seven coefficients of this edge (1/8 quantization steps)
             Arr<Arr<i32, 7>, 8> pr{};
-            usize pcls = std::min<usize>(ci, 2);
+            usize pcls = min<usize>(ci, 2);
             const Arr<bool, 7> avail = {has_n, has_n, has_n, has_s, !luma, has_cc, has_n || has_s};
-            Arr<std::pair<i32, i32>, 8> bl{};
+            Arr<Pair<i32, i32>, 8> bl{};
             u32 npred = 0;
             u32 spred = 0;
             for (usize i = 1; i < 8; i++) {
                 usize n = idx(i);
-                std::pair<i32, i32> p12 = has_n ? this->edge_pred(cur, nb, edge, i, q) : std::pair<i32, i32>(0, 0);
+                Pair<i32, i32> p12 = has_n ? this->edge_pred(cur, nb, edge, i, q) : Pair<i32, i32>(0, 0);
                 i32 p1 = p12.first, p2 = p12.second;
                 usize ei = (ucls * 2 + edge) * 8 + i;
                 const Arr<f64, 44> x = ls_input(this->els_feats[ei], {&a, &l, &al, &ar, &cur}, q, lc, cc);
@@ -8809,7 +9720,7 @@ struct MModel {
                     hash2(130 + (u32)edge, (nze_total << 8) | (nzb(nz77) << 2) | cls),
                     hash2(140 + (u32)edge, (mb(act) << 8) | (npred << 3) | cls),
                 };
-                cnt = this->count(coder, cnt_true, hs, 7, 4 + edge * 2 + ucls, 24 + edge * 4 + (usize)std::min<u32>(npred, 3));
+                cnt = this->count(coder, cnt_true, hs, 7, 4 + edge * 2 + ucls, 24 + edge * 4 + (usize)min<u32>(npred, 3));
             } else {
                 cnt = 0;
             }
@@ -8829,23 +9740,23 @@ struct MModel {
                 i32 vn = (i32)nb[n];
                 u32 k = (u32)M_ZZ[n];
                 i32 inner = edge == 0 ? (i32)cur[n + 8] : (i32)cur[n + 1];
-                u32 conf = std::min<u32>(mb((u32)(econf >> 5)), 7);
-                u32 lconf = std::min<u32>(mb((u32)ea_blk[edge * 7 + i - 1] + (u32)el_blk[edge * 7 + i - 1]), 15);
+                u32 conf = min<u32>(mb((u32)(econf >> 5)), 7);
+                u32 lconf = min<u32>(mb((u32)ea_blk[edge * 7 + i - 1] + (u32)el_blk[edge * 7 + i - 1]), 15);
                 const Arr<u32, NCTX> hs = {
-                    hash2(200 + k, (pb(pbl) << 8) | (conf << 4) | (std::min<u32>(left, 7) << 1) | cls),
+                    hash2(200 + k, (pb(pbl) << 8) | (conf << 4) | (min<u32>(left, 7) << 1) | cls),
                     hash2(210 + k, (pb(p2) << 8) | (pb(p1) << 2) | cls),
                     hash2(220 + k, (pb(pbl) << 8) | (mb(uabs32(inner)) << 2) | cls),
                     hash2(230 + k, (pb(pn) << 8) | (pb(ps) << 2) | cls),
                     hash2(240 + k, (nzb(nz77) << 8) | (cnt << 4) | (left << 1) | cls),
                     hash2(250 + k, (pb(pbl) << 8) | (lconf << 2) | cls),
                     hash2(260 + k, luma ? ((pb(pbl) << 6) | (mb(act) << 1)) : ((pb(px) << 8) | (pb(pbl) << 2) | 1u)),
-                    hash2(270 + k, ((u32)(clip(r8(pbl), 15) + 16) << 8) | (conf << 4) | (std::min<u32>(left, 7) << 1) | cls),
+                    hash2(270 + k, ((u32)(clip(r8(pbl), 15) + 16) << 8) | (conf << 4) | (min<u32>(left, 7) << 1) | cls),
                     hash2(280 + k, ((u32)(clip(vn, 8) + 8) << 12) | ((u32)(clip(inner, 8) + 8) << 6) | cls),
                     hash2(290 + k, ((u32)(clip(pbl >> 2, 63) + 64) << 2) | cls),
                     hash2(300 + k, (lconf << 4) | (conf << 1) | cls),
                     hash2(310 + k, ((u32)(clip(r8(p1), 15) + 16) << 8) | ((u32)(clip(r8(p2), 15) + 16) << 2) | cls),
-                    hash2(320 + k, (pb(pbl) << 10) | (mb(edge == 0 ? act_a : act_l) << 4) | (std::min<u32>(left, 7) << 1) | cls),
-                    hash2(330 + k, (pb(pn) << 10) | (pb(pbl) << 4) | (std::min<u32>(left, 7) << 1) | cls),
+                    hash2(320 + k, (pb(pbl) << 10) | (mb(edge == 0 ? act_a : act_l) << 4) | (min<u32>(left, 7) << 1) | cls),
+                    hash2(330 + k, (pb(pn) << 10) | (pb(pbl) << 4) | (min<u32>(left, 7) << 1) | cls),
                     hash2(340 + k, ((u32)(clip(vn, 8) + 8) << 10) | (pb(pbl) << 4) | cls),
                     hash2(350 + k, (mb(act) << 10) | (conf << 6) | (nzb(nz77) << 2) | cls),
                 };
@@ -8853,12 +9764,12 @@ struct MModel {
                     this->tabs[j].set(hs[j]);
                 }
                 this->sel = {(1 + edge) * 2 + ucls, (usize)k * 2 + ucls, 48 + (usize)pb(pbl) / 2};
-                this->actx = {128 + (usize)pb(pbl) * 2 + ucls, 256 + (usize)pb(pbl) * 4 + std::min<usize>((usize)conf, 3)};
+                this->actx = {128 + (usize)pb(pbl) * 2 + ucls, 256 + (usize)pb(pbl) * 4 + min<usize>((usize)conf, 3)};
                 i32 pc_ = pr[i][6];
                 this->pred8 = pc_;
                 this->spred8 = pc_;
                 this->pmu8 = pc_;
-                this->ps8 = std::max<i32>(econf * 12 / 64, 2);
+                this->ps8 = max<i32>(econf * 12 / 64, 2);
                 this->dyn_base = PART_EDGE * SLOTS * DYN_B * DYN_C + (usize)conf;
                 i32 val = this->value(coder, (i32)cur[n], left != 8 - (u32)i);
                 cur[n] = (i16)val;
@@ -8880,7 +9791,7 @@ struct MModel {
                         track(errs[i][j], v8 - pr[i][j]);
                     }
                 }
-                eerr[edge * 7 + i - 1] = (u8)std::min<u32>(uabs32(v8 - bl[i].first) >> 3, 255);
+                eerr[edge * 7 + i - 1] = (u8)min<u32>(uabs32(v8 - bl[i].first) >> 3, 255);
             }
         }
 
@@ -8921,9 +9832,9 @@ struct MModel {
             i32 da = (i32)a[0], dl = (i32)l[0], dal = (i32)al[0];
             i32 d;
             if (has_a && has_l) {
-                i32 mx = std::max<i32>(da, dl), mn = std::min<i32>(da, dl);
+                i32 mx = max<i32>(da, dl), mn = min<i32>(da, dl);
                 i32 g = da + dl - dal;
-                d = std::clamp<i32>(g, mn, mx);
+                d = clamp<i32>(g, mn, mx);
             } else if (has_a) {
                 d = da;
             } else {
@@ -8948,17 +9859,17 @@ struct MModel {
                 64.0,
             };
             f64 pr = this->dls[ucls].predict(x);
-            dp[5] = isfinite(pr) ? (i32)std::clamp<f64>(round(pr), -1e7, 1e7) : b0;
+            dp[5] = isfinite(pr) ? (i32)clamp<f64>(round(pr), -1e7, 1e7) : b0;
             dav[5] = true;
         }
-        const std::pair<i32, i32> pe = blend(dp, dav, this->dc_err[ucls]);
+        const Pair<i32, i32> pe = blend(dp, dav, this->dc_err[ucls]);
         i32 pdc = pe.first, econf = pe.second;
         i32 pred_dc = r8(pdc);
-        i32 mx = std::numeric_limits<i32>::min(), mn = std::numeric_limits<i32>::max();
+        i32 mx = Lim<i32>::min(), mn = Lim<i32>::max();
         for (usize j = 0; j < 4; j++) {
             if (dav[j]) {
-                mx = std::max<i32>(mx, dp[j]);
-                mn = std::min<i32>(mn, dp[j]);
+                mx = max<i32>(mx, dp[j]);
+                mn = min<i32>(mn, dp[j]);
             }
         }
         u32 spread = mx >= mn ? (u32)((mx - mn) >> 3) : 0u;
@@ -8967,13 +9878,13 @@ struct MModel {
             i32 ra = has_a ? (i32)this->planes[ci].dcres[bi - w] : 0;
             i32 rl = has_l ? (i32)this->planes[ci].dcres[bi - 1] : 0;
             u32 ctxr = mb(uabs32(ra) + uabs32(rl));
-            u32 conf = std::min<u32>(mb((u32)(econf >> 5)), 15);
+            u32 conf = min<u32>(mb((u32)(econf >> 5)), 15);
             u32 navail = 0;
             for (bool av : dav) {
                 navail += (u32)av;
             }
             const Arr<u32, NCTX> hs = {
-                hash2(400, (mb(spread) << 8) | (conf << 3) | (std::min<u32>(navail, 3) << 1) | cls),
+                hash2(400, (mb(spread) << 8) | (conf << 3) | (min<u32>(navail, 3) << 1) | cls),
                 hash2(401, (ctxr << 8) | (conf << 2) | cls),
                 hash2(402, (mb(spread) << 8) | (ctxr << 2) | cls),
                 hash2(403, ((u32)(clip(ra, 8) + 8) << 8) | ((u32)(clip(rl, 8) + 8) << 2) | cls),
@@ -8998,11 +9909,11 @@ struct MModel {
             this->pred8 = pdc - 8 * pred_dc;
             this->spred8 = this->pred8;
             this->pmu8 = pdc - 8 * pred_dc;
-            this->ps8 = std::max<i32>(econf * 12 / 64, 2);
-            this->dyn_base = PART_DC * SLOTS * DYN_B * DYN_C + std::min<usize>((usize)conf, 7);
+            this->ps8 = max<i32>(econf * 12 / 64, 2);
+            this->dyn_base = PART_DC * SLOTS * DYN_B * DYN_C + min<usize>((usize)conf, 7);
             i32 r = this->value(coder, (i32)cur[0] - pred_dc, true);
             i32 v = pred_dc + r;
-            this->planes[ci].dcres[bi] = (i16)std::clamp<i32>(r, -32767, 32767);
+            this->planes[ci].dcres[bi] = (i16)clamp<i32>(r, -32767, 32767);
             i32 v8 = 8 * v;
             for (usize j = 0; j < 6; j++) {
                 if (dav[j]) {
@@ -9026,10 +9937,10 @@ struct MModel {
         i32 dc8 = dcv * q0;
         Arr<i16, 32> bd{};
         for (usize i = 0; i < 8; i++) {
-            bd[i] = (i16)std::clamp<i32>(pix0[56 + i] + dc8, -32768, 32767);
-            bd[8 + i] = (i16)std::clamp<i32>(pix0[48 + i] + dc8, -32768, 32767);
-            bd[16 + i] = (i16)std::clamp<i32>(pix0[i * 8 + 7] + dc8, -32768, 32767);
-            bd[24 + i] = (i16)std::clamp<i32>(pix0[i * 8 + 6] + dc8, -32768, 32767);
+            bd[i] = (i16)clamp<i32>(pix0[56 + i] + dc8, -32768, 32767);
+            bd[8 + i] = (i16)clamp<i32>(pix0[48 + i] + dc8, -32768, 32767);
+            bd[16 + i] = (i16)clamp<i32>(pix0[i * 8 + 7] + dc8, -32768, 32767);
+            bd[24 + i] = (i16)clamp<i32>(pix0[i * 8 + 6] + dc8, -32768, 32767);
         }
         pl.border[bi] = bd;
         u64 mask = 0;
@@ -9038,11 +9949,11 @@ struct MModel {
             mask |= (u64)(cur[n] != 0) << k;
         }
         pl.mask[bi] = mask;
-        pl.act[bi] = (u16)std::min<u32>(act, 65535);
+        pl.act[bi] = (u16)min<u32>(act, 65535);
         if (!pl.pix.empty()) {
             Arr<i16, 64>& px = pl.pix[bi];
             for (usize i = 0; i < 64; i++) {
-                px[i] = (i16)std::clamp<i32>(pix0[i] + dc8, -32768, 32767);
+                px[i] = (i16)clamp<i32>(pix0[i] + dc8, -32768, 32767);
             }
         }
         if (!luma) {
@@ -9093,7 +10004,7 @@ struct MModel {
     /// Predictions of edge coefficient `i` (row 0 if `edge == 0`, else column 0) of `cur` from
     /// neighbour `nb`, in 1/8 of the quantization step: plain continuity at the boundary, and
     /// continuity of linearly extrapolated values.
-    std::pair<i32, i32> edge_pred(const Arr<i16, 64>& cur, const Arr<i16, 64>& nb, usize edge, usize i, const Arr<i32, 64>& q) const {
+    Pair<i32, i32> edge_pred(const Arr<i16, 64>& cur, const Arr<i16, 64>& nb, usize edge, usize i, const Arr<i32, 64>& q) const {
         const Arr<Arr<i32, 8>, 8>& b = this->b;
         auto at = [edge, &q](const Arr<i16, 64>& blk, usize f, usize g) -> i64 {
             // coefficient with frequency f along the edge and g across it
@@ -9120,7 +10031,7 @@ struct MModel {
         i64 ext_nb = nb7 + (nb7 - nb6) / 2;
         i64 ext_c = c0 + (c0 - c1) / 2;
         i64 p2 = (ext_nb - ext_c) * 8 / den;
-        return {(i32)std::clamp<i64>(p1, (i64)-1 << 20, (i64)1 << 20), (i32)std::clamp<i64>(p2, (i64)-1 << 20, (i64)1 << 20)};
+        return {(i32)clamp<i64>(p1, (i64)-1 << 20, (i64)1 << 20), (i32)clamp<i64>(p2, (i64)-1 << 20, (i64)1 << 20)};
     }
 
     /// Dequantized inverse DCT, in 1/8 pixel units, with or without DC.
@@ -9147,7 +10058,7 @@ struct MModel {
                 for (usize v = 0; v < 8; v++) {
                     s += (i64)b[y][v] * tmp[v * 8 + x];
                 }
-                out[y * 8 + x] = (i32)std::clamp<i64>((s + ((i64)1 << 22)) >> 23, -((i64)1 << 24), (i64)1 << 24);
+                out[y * 8 + x] = (i32)clamp<i64>((s + ((i64)1 << 22)) >> 23, -((i64)1 << 24), (i64)1 << 24);
             }
         }
         return out;
@@ -9215,7 +10126,7 @@ inline void mod_put_magic(Vec<u8>& out) {
 }
 // a == b for byte slices
 inline bool mod_eq(Slice<u8> a, Slice<u8> b) {
-    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin());
+    return a.size() == b.size() && equal(a.begin(), a.end(), b.begin());
 }
 // x.extend_from_slice(s)
 inline void mod_extend(Vec<u8>& v, Slice<u8> s) { v.insert(v.end(), s.begin(), s.end()); }
@@ -9279,12 +10190,12 @@ String sampling(const Frame& f) {
     if (f.comps.size() == 1) {
         return "gray";
     }
-    const Vec<Comp>& c = f.comps;
+    const ArrVec<Comp, 4>& c = f.comps;
     auto joined = [&]() {
         String s;
         for (usize i = 0; i < c.size(); i++) {
             if (i > 0) s += ",";
-            s += std::to_string(c[i].h) + "x" + std::to_string(c[i].v);
+            s += to_string(c[i].h) + "x" + to_string(c[i].v);
         }
         return s;
     };
@@ -9301,29 +10212,29 @@ String sampling(const Frame& f) {
 }
 
 // MCU rows of each stripe.
-Vec<std::pair<usize, usize>> stripe_rows(const Frame& f) {
+Vec<Pair<usize, usize>> stripe_rows(const Frame& f) {
     usize blocks_per_mcu_row = 0;
     for (const Comp& c : f.comps) blocks_per_mcu_row += c.pw * c.v;
     usize total = blocks_per_mcu_row * f.mcuy;
-    usize n = std::clamp<usize>(mod_div_ceil(total, STRIPE_BLOCKS), 1, std::clamp<usize>(f.mcuy, 1, 64));
+    usize n = clamp<usize>(mod_div_ceil(total, STRIPE_BLOCKS), 1, clamp<usize>(f.mcuy, 1, 64));
     usize rows = mod_div_ceil(f.mcuy, n);
-    Vec<std::pair<usize, usize>> out;
+    Vec<Pair<usize, usize>> out;
     for (usize k = 0; k < n; k++) {
-        std::pair<usize, usize> r{k * rows, std::min<usize>((k + 1) * rows, f.mcuy)};
+        Pair<usize, usize> r{k * rows, min<usize>((k + 1) * rows, f.mcuy)};
         if (r.first < r.second) out.push_back(r);
     }
     return out;
 }
 
 // Which blocks of each component the scans cover: (DC coded, AC coded, DC extent, AC extent).
-Vec<std::tuple<bool, bool, std::pair<usize, usize>, std::pair<usize, usize>>> coverage(const Layout& l) {
+Vec<Tuple<bool, bool, Pair<usize, usize>, Pair<usize, usize>>> coverage(const Layout& l) {
     const Frame& f = l.frame;
-    Vec<std::tuple<bool, bool, std::pair<usize, usize>, std::pair<usize, usize>>> out;
+    Vec<Tuple<bool, bool, Pair<usize, usize>, Pair<usize, usize>>> out;
     for (usize ci = 0; ci < f.comps.size(); ci++) {
         const Comp& c = f.comps[ci];
         bool dc = false, ac = false, dcp = false, acp = false;
         for (const Scan& s : l.scans) {
-            if (std::find(s.comps.begin(), s.comps.end(), ci) == s.comps.end()) {
+            if (find(s.comps.begin(), s.comps.end(), ci) == s.comps.end()) {
                 continue;
             }
             if (s.ss == 0) {
@@ -9335,7 +10246,7 @@ Vec<std::tuple<bool, bool, std::pair<usize, usize>, std::pair<usize, usize>>> co
                 acp |= s.interleaved();
             }
         }
-        auto ext = [&](bool p) -> std::pair<usize, usize> {
+        auto ext = [&](bool p) -> Pair<usize, usize> {
             if (p) return {c.pw, c.ph};
             return {c.bw, c.bh};
         };
@@ -9344,37 +10255,38 @@ Vec<std::tuple<bool, bool, std::pair<usize, usize>, std::pair<usize, usize>>> co
     return out;
 }
 
-std::pair<MModel, Vec<std::pair<usize, usize>>> stripe_model(const Layout& l, usize k) {
+Pair<MModel, Vec<Pair<usize, usize>>> stripe_model(const Layout& l, usize k) {
     const Frame& f = l.frame;
-    std::pair<usize, usize> r = stripe_rows(f)[k];
+    Pair<usize, usize> r = stripe_rows(f)[k];
     usize my0 = r.first, my1 = r.second;
-    Vec<std::pair<usize, usize>> rows;
+    Vec<Pair<usize, usize>> rows;
     for (const Comp& c : f.comps) rows.push_back({my0 * c.v, my1 * c.v});
     auto cov = coverage(l);
-    Vec<std::pair<bool, bool>> coded;
-    for (const auto& c : cov) coded.push_back({std::get<0>(c), std::get<1>(c)});
+    Vec<Pair<bool, bool>> coded;
+    for (const auto& c : cov) coded.push_back({get<0>(c), get<1>(c)});
     MModel m = MModel::new_(f, rows, coded);
     for (usize ci = 0; ci < cov.size(); ci++) {
         const auto& c = cov[ci];
         usize r0 = rows[ci].first;
-        m.set_extent(ci, {std::get<2>(c).first, sat_sub<usize>(std::get<2>(c).second, r0)},
-                     {std::get<3>(c).first, sat_sub<usize>(std::get<3>(c).second, r0)});
+        m.set_extent(ci, {get<2>(c).first, sat_sub<usize>(get<2>(c).second, r0)},
+                     {get<3>(c).first, sat_sub<usize>(get<3>(c).second, r0)});
     }
-    return {std::move(m), std::move(rows)};
+    return {move(m), move(rows)};
 }
 
-Vec<SliceMut<i16>> split_planes(const Frame& f, Slice<std::pair<usize, usize>> rows, SliceMut<i16> buf);
+Vec<SliceMut<i16>> split_planes(const Frame& f, Slice<Pair<usize, usize>> rows, SliceMut<i16> buf);
 
 // Codes the coefficients of stripe `k` (`coefs`: every component's rows of the stripe,
 // concatenated in component order).
-Vec<u8> m_encode_stripe(Slice<u8> blob, usize k, Slice<i16> coefs, const std::function<void(f32)>& progress) {
+Vec<u8> m_encode_stripe(Slice<u8> blob, usize k, Slice<i16> coefs, const FnRef<void(f32)>& progress) {
     Layout l = parse(blob, false);
     if (k >= stripe_rows(l.frame).size()) {
         fail("bad stripe index");
     }
+    ModelScope ms;
     auto mr = stripe_model(l, k);
     MModel& m = mr.first;
-    Vec<std::pair<usize, usize>>& rows = mr.second;
+    Vec<Pair<usize, usize>>& rows = mr.second;
     Vec<i16> buf(coefs.begin(), coefs.end());
     Vec<SliceMut<i16>> planes = split_planes(l.frame, rows, buf);
     Encoder e = Encoder::new_();
@@ -9386,14 +10298,15 @@ Vec<u8> m_encode_stripe(Slice<u8> blob, usize k, Slice<i16> coefs, const std::fu
 }
 
 // Decodes stripe `k`; returns its coefficients in the layout of `m_encode_stripe`.
-Vec<i16> m_decode_stripe(Slice<u8> blob, usize k, Slice<u8> data, const std::function<void(f32)>& progress) {
+Vec<i16> m_decode_stripe(Slice<u8> blob, usize k, Slice<u8> data, const FnRef<void(f32)>& progress) {
     Layout l = parse(blob, false);
     if (k >= stripe_rows(l.frame).size()) {
         fail("bad stripe index");
     }
+    ModelScope ms;
     auto mr = stripe_model(l, k);
     MModel& m = mr.first;
-    Vec<std::pair<usize, usize>>& rows = mr.second;
+    Vec<Pair<usize, usize>>& rows = mr.second;
     usize n = 0;
     for (usize ci = 0; ci < l.frame.comps.size() && ci < rows.size(); ci++) {
         n += l.frame.comps[ci].pw * (rows[ci].second - rows[ci].first) * 64;
@@ -9407,13 +10320,13 @@ Vec<i16> m_decode_stripe(Slice<u8> blob, usize k, Slice<u8> data, const std::fun
     return buf;
 }
 
-Vec<SliceMut<i16>> split_planes(const Frame& f, Slice<std::pair<usize, usize>> rows, SliceMut<i16> buf) {
+Vec<SliceMut<i16>> split_planes(const Frame& f, Slice<Pair<usize, usize>> rows, SliceMut<i16> buf) {
     Vec<SliceMut<i16>> planes;
     planes.reserve(f.comps.size());
     SliceMut<i16> rest = buf;
     for (usize ci = 0; ci < f.comps.size() && ci < rows.size(); ci++) {
         const Comp& c = f.comps[ci];
-        const std::pair<usize, usize>& r = rows[ci];
+        const Pair<usize, usize>& r = rows[ci];
         usize n = c.pw * (r.second - r.first) * 64;
         if (rest.size() < n) {
             fail("stripe size mismatch");
@@ -9465,9 +10378,9 @@ Prepared stored(Slice<u8> data, String note) {
         mod_extend(h, data);
     }
     Prepared p;
-    p.header = std::move(h);
+    p.header = move(h);
     p.info.mode = mode;
-    p.info.note = std::move(note);
+    p.info.note = move(note);
     return p;
 }
 
@@ -9476,32 +10389,30 @@ Prepared analyze(Slice<u8> data);
 // Parses and verifies a JPEG and prepares it for coding. Never fails: input that cannot be
 // recompressed exactly is stored (see `JpegInfo::note`).
 Prepared prepare(Slice<u8> data) {
-    String err;
-    try {
-        return analyze(data);
-    } catch (const Error& e) {
-        err = e.msg;
+    Option<Prepared> p;
+    if (attempt([&] { p = analyze(data); })) {
+        return move(*p);
     }
-    return stored(data, err);
+    return stored(data, error_msg());
 }
 
 constexpr u8 TRAILER_CM = 0;
 constexpr u8 TRAILER_JPEG = 1;
 
-std::pair<Vec<u8>, JpegInfo> compress(Slice<u8> data, const std::function<void(f32)>& progress);
-Vec<u8> decompress(Slice<u8> b, const std::function<void(f32)>& progress);
+Pair<Vec<u8>, JpegInfo> compress(Slice<u8> data, const FnRef<void(f32)>& progress);
+Vec<u8> decompress(Slice<u8> b, const FnRef<void(f32)>& progress);
 
 // Codes the bytes after the end of the image: recursively as a JPEG if they are one (and that
 // is smaller), otherwise with the byte model.
-std::pair<u8, Vec<u8>> encode_trailer(Slice<u8> t) {
+Pair<u8, Vec<u8>> encode_trailer(Slice<u8> t) {
     Vec<u8> cm = encode(t);
     if (is_jpeg(t)) {
         auto [nested, info] = compress(t, [](f32) {});
         if (info.mode == MODE_JPEG && nested.size() < cm.size()) {
-            return {TRAILER_JPEG, std::move(nested)};
+            return {TRAILER_JPEG, move(nested)};
         }
     }
-    return {TRAILER_CM, std::move(cm)};
+    return {TRAILER_CM, move(cm)};
 }
 
 Vec<u8> decode_trailer(u8 kind, Slice<u8> coded, usize len) {
@@ -9523,7 +10434,7 @@ Vec<u8> decode_trailer(u8 kind, Slice<u8> coded, usize len) {
 }
 
 Prepared analyze(Slice<u8> data) {
-    if (data.size() > (usize)std::numeric_limits<u32>::max()) {
+    if (data.size() > (usize)Lim<u32>::max()) {
         fail("file too large");
     }
     Layout l = parse(data, true);
@@ -9536,7 +10447,7 @@ Prepared analyze(Slice<u8> data) {
         const ScanSide& rec = sides[i];
         auto sc = SideCoder<Encoder>::new_(side_enc, &rec, counts);
         Vec<u8> regen = m_encode_scan(l.frame, s, coefs, sc);
-        usize seg0 = std::get<0>(s.seg), seg1 = std::get<1>(s.seg);
+        usize seg0 = get<0>(s.seg), seg1 = get<1>(s.seg);
         if (!mod_eq(regen, data.subspan(seg0, seg1 - seg0))) {
             fail("scan data cannot be reproduced exactly from its coefficients");
         }
@@ -9567,7 +10478,7 @@ Prepared analyze(Slice<u8> data) {
     }
     put_varint(h, (u64)side.size());
     mod_extend(h, side);
-    Vec<std::pair<usize, usize>> rows = stripe_rows(f);
+    Vec<Pair<usize, usize>> rows = stripe_rows(f);
     Vec<Vec<i16>> stripes;
     for (const auto& r : rows) stripes.push_back(stripe_coefs(f, coefs, r.first, r.second));
     JpegInfo info;
@@ -9579,10 +10490,10 @@ Prepared analyze(Slice<u8> data) {
     info.mode = MODE_JPEG;
     info.note = String();
     Prepared p;
-    p.header = std::move(h);
-    p.blob = std::move(l.blob);
-    p.stripes = std::move(stripes);
-    p.info = std::move(info);
+    p.header = move(h);
+    p.blob = move(l.blob);
+    p.stripes = move(stripes);
+    p.info = move(info);
     return p;
 }
 
@@ -9603,30 +10514,27 @@ Vec<u8> assemble(const Prepared& p, Slice<Vec<u8>> streams) {
 }
 
 // Compresses a JPEG file (stripes in parallel on native targets). Never fails.
-std::pair<Vec<u8>, JpegInfo> compress(Slice<u8> data, const std::function<void(f32)>& progress) {
+Pair<Vec<u8>, JpegInfo> compress(Slice<u8> data, const FnRef<void(f32)>& progress) {
     Prepared p = prepare(data);
     if (p.info.mode != MODE_JPEG) {
         progress(1.0f);
         Vec<u8> out = p.header;
-        return {std::move(out), p.info};
+        return {move(out), p.info};
     }
     usize n = p.stripes.size();
     // streams: Result<Vec<Vec<u8>>, String> (the first error, if any)
     Vec<Vec<u8>> streams;
     Option<String> err;
     if (n == 1) {
-        try {
-            streams.push_back(m_encode_stripe(p.blob, 0, p.stripes[0], progress));
-        } catch (const Error& e) {
-            err = e.msg;
+        if (!attempt([&] { streams.push_back(m_encode_stripe(p.blob, 0, p.stripes[0], progress)); })) {
+            err = error_msg();
         }
     } else {
-        const std::function<void(f32)> none = [](f32) {};
+        auto none_ = [](f32) {};
+        const FnRef<void(f32)> none = none_;
         for (usize k = 0; k < n; k++) {
-            try {
-                streams.push_back(m_encode_stripe(p.blob, k, p.stripes[k], none));
-            } catch (const Error& e) {
-                if (!err) err = e.msg;
+            if (!attempt([&] { streams.push_back(m_encode_stripe(p.blob, k, p.stripes[k], none)); })) {
+                if (!err) err = error_msg();
             }
         }
         progress(1.0f);
@@ -9634,7 +10542,7 @@ std::pair<Vec<u8>, JpegInfo> compress(Slice<u8> data, const std::function<void(f
     if (!err) {
         Vec<u8> out = assemble(p, streams);
         p.stripes.clear();
-        return {std::move(out), p.info};
+        return {move(out), p.info};
     }
     Prepared s = stored(data, *err);
     return {s.header, s.info};
@@ -9649,7 +10557,7 @@ struct Container {
     Slice<u8> payload;
     Vec<u8> blob;
     // data after the end of the image: kind, coded bytes and length (decoded by `finish`)
-    std::tuple<u8, Slice<u8>, usize> trailer{TRAILER_CM, Slice<u8>{}, 0};
+    Tuple<u8, Slice<u8>, usize> trailer{TRAILER_CM, Slice<u8>{}, 0};
     Slice<u8> side;
     Vec<Slice<u8>> stripes;
 };
@@ -9659,7 +10567,7 @@ Container parse_container(Slice<u8> b) {
         fail("not a Komla JPEG file");
     }
     if (b[5] != VERSION) {
-        fail("unsupported Komla JPEG version " + std::to_string((u32)b[5]));
+        fail("unsupported Komla JPEG version " + to_string((u32)b[5]));
     }
     if (b.size() <= 6) fail("truncated .komla file");
     u8 mode = b[6];
@@ -9728,7 +10636,7 @@ Vec<u8> finish(const Container& c, Vec<Vec<i16>> stripes) {
             out = decode(c.payload, c.len);
             break;
         default:
-            out = rebuild(c, std::move(stripes));
+            out = rebuild(c, move(stripes));
             break;
     }
     if (out.size() != c.len || crc32(out) != c.crc) {
@@ -9740,7 +10648,7 @@ Vec<u8> finish(const Container& c, Vec<Vec<i16>> stripes) {
 Vec<u8> rebuild(const Container& c, Vec<Vec<i16>> stripes) {
     Layout l = parse(c.blob, false);
     const Frame& f = l.frame;
-    Vec<std::pair<usize, usize>> rows = stripe_rows(f);
+    Vec<Pair<usize, usize>> rows = stripe_rows(f);
     if (stripes.size() != rows.size()) {
         fail("corrupt stripe table");
     }
@@ -9748,7 +10656,7 @@ Vec<u8> rebuild(const Container& c, Vec<Vec<i16>> stripes) {
     for (const Comp& comp : f.comps) {
         Vec<i16> v;
         v.reserve(comp.pw * comp.ph * 64);
-        coefs.push_back(std::move(v));
+        coefs.push_back(move(v));
     }
     for (usize k = 0; k < stripes.size(); k++) {
         const Vec<i16>& s = stripes[k];
@@ -9780,13 +10688,13 @@ Vec<u8> rebuild(const Container& c, Vec<Vec<i16>> stripes) {
         }
     }
     out.insert(out.end(), c.blob.begin() + pos, c.blob.end());
-    Vec<u8> t = decode_trailer(std::get<0>(c.trailer), std::get<1>(c.trailer), std::get<2>(c.trailer));
+    Vec<u8> t = decode_trailer(get<0>(c.trailer), get<1>(c.trailer), get<2>(c.trailer));
     mod_extend(out, t);
     return out;
 }
 
 // Decompresses a .komla JPEG container (stripes in parallel on native targets).
-Vec<u8> decompress(Slice<u8> b, const std::function<void(f32)>& progress) {
+Vec<u8> decompress(Slice<u8> b, const FnRef<void(f32)>& progress) {
     Container c = parse_container(b);
     Vec<Vec<i16>> stripes;
     if (c.mode == MODE_JPEG) {
@@ -9794,25 +10702,22 @@ Vec<u8> decompress(Slice<u8> b, const std::function<void(f32)>& progress) {
         // r: Result<Vec<Vec<i16>>, String> (the first error, if any)
         Option<String> err;
         if (n == 1) {
-            try {
-                stripes.push_back(m_decode_stripe(c.blob, 0, c.stripes[0], progress));
-            } catch (const Error& e) {
-                err = e.msg;
+            if (!attempt([&] { stripes.push_back(m_decode_stripe(c.blob, 0, c.stripes[0], progress)); })) {
+                err = error_msg();
             }
         } else {
-            const std::function<void(f32)> none = [](f32) {};
+            auto none_ = [](f32) {};
+            const FnRef<void(f32)> none = none_;
             for (usize k = 0; k < n; k++) {
-                try {
-                    stripes.push_back(m_decode_stripe(c.blob, k, c.stripes[k], none));
-                } catch (const Error& e) {
-                    if (!err) err = e.msg;
+                if (!attempt([&] { stripes.push_back(m_decode_stripe(c.blob, k, c.stripes[k], none)); })) {
+                    if (!err) err = error_msg();
                 }
             }
             progress(1.0f);
         }
         if (err) fail(*err);
     }
-    return finish(c, std::move(stripes));
+    return finish(c, move(stripes));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -9850,15 +10755,15 @@ String damaged() {
 }
 
 // MCU rows of each stripe of a `mode` (MODE_FAST or MODE_STRONG) container.
-Vec<std::pair<usize, usize>> fast_stripes(const Frame& f, u8 mode) {
+Vec<Pair<usize, usize>> fast_stripes(const Frame& f, u8 mode) {
     usize per_row = 0;
     for (const Comp& c : f.comps) per_row += c.pw * c.v;
     usize blocks = mode == MODE_STRONG ? STRONG_STRIPE_BLOCKS : FAST_STRIPE_BLOCKS;
-    usize n = std::clamp<usize>(mod_div_ceil(per_row * f.mcuy, blocks), 1, std::clamp<usize>(f.mcuy, 1, 256));
+    usize n = clamp<usize>(mod_div_ceil(per_row * f.mcuy, blocks), 1, clamp<usize>(f.mcuy, 1, 256));
     usize rows = mod_div_ceil(f.mcuy, n);
-    Vec<std::pair<usize, usize>> out;
+    Vec<Pair<usize, usize>> out;
     for (usize k = 0; k < n; k++) {
-        std::pair<usize, usize> r{k * rows, std::min<usize>((k + 1) * rows, f.mcuy)};
+        Pair<usize, usize> r{k * rows, min<usize>((k + 1) * rows, f.mcuy)};
         if (r.first < r.second) out.push_back(r);
     }
     return out;
@@ -9868,7 +10773,7 @@ struct StripeGeom {
     Vec<usize> width;
     Vec<usize> v;
     Vec<Arr<u16, 64>> q;
-    Vec<std::tuple<bool, bool, std::pair<usize, usize>, std::pair<usize, usize>>> cov;
+    Vec<Tuple<bool, bool, Pair<usize, usize>, Pair<usize, usize>>> cov;
 
     static StripeGeom new_(const Layout& l) {
         const Frame& f = l.frame;
@@ -9886,19 +10791,19 @@ struct StripeGeom {
             usize vv = this->v[i];
             usize r0 = my0 * vv;
             Extent e{};
-            e.dc = std::get<0>(c);
-            e.ac = std::get<1>(c);
-            e.dc_w = std::get<2>(c).first;
-            e.dc_h = sat_sub<usize>(std::get<2>(c).second, r0);
-            e.ac_w = std::get<3>(c).first;
-            e.ac_h = sat_sub<usize>(std::get<3>(c).second, r0);
+            e.dc = get<0>(c);
+            e.ac = get<1>(c);
+            e.dc_w = get<2>(c).first;
+            e.dc_h = sat_sub<usize>(get<2>(c).second, r0);
+            e.ac_w = get<3>(c).first;
+            e.ac_h = sat_sub<usize>(get<3>(c).second, r0);
             out.push_back(e);
         }
         return out;
     }
     // Codes a stripe with the model of `mode`; returns (rANS bytes, raw bits), or `None` if
     // the coefficients cannot be represented (the file is then stored).
-    Option<std::pair<Vec<u8>, Vec<u8>>> encode(u8 mode, std::pair<usize, usize> rows, SliceMut<SliceMut<i16>> planes) const {
+    Option<Pair<Vec<u8>, Vec<u8>>> encode(u8 mode, Pair<usize, usize> rows, SliceMut<SliceMut<i16>> planes) const {
         Vec<Extent> ext = extents(rows.first);
         Vec<usize> held;
         for (usize vv : this->v) held.push_back(vv * (rows.second - rows.first));
@@ -9962,7 +10867,7 @@ void put_side(Vec<u8>& out, const Side& s, usize scan_len, Slice<SeqState> cps, 
 }
 
 // A scan's side info written by `put_side`, with `ncps` encoder states of `ncomp` components.
-std::tuple<Side, u64, Vec<SeqState>> get_side(Slice<u8> b, usize& pos, usize limit, usize ncps, usize ncomp) {
+Tuple<Side, u64, Vec<SeqState>> get_side(Slice<u8> b, usize& pos, usize limit, usize ncps, usize ncomp) {
     Side s{};
     u64 scan_len = get_varint(b, pos);
     if (scan_len > (u64)limit) {
@@ -9988,7 +10893,7 @@ std::tuple<Side, u64, Vec<SeqState>> get_side(Slice<u8> b, usize& pos, usize lim
     u64 last = 0;
     for (u64 i = 0; i < n; i++) {
         last += get_varint(b, pos);
-        if (last > (u64)std::numeric_limits<u32>::max()) fail("corrupt .komla file");
+        if (last > (u64)Lim<u32>::max()) fail("corrupt .komla file");
         s.eob_flips.push_back((u32)last);
     }
     Vec<SeqState> cps;
@@ -10010,10 +10915,10 @@ std::tuple<Side, u64, Vec<SeqState>> get_side(Slice<u8> b, usize& pos, usize lim
         }
         cps.push_back(cp);
     }
-    return {std::move(s), scan_len, std::move(cps)};
+    return {move(s), scan_len, move(cps)};
 }
 
-std::pair<Vec<u8>, JpegInfo> stored_fast(Slice<u8> data, String note) {
+Pair<Vec<u8>, JpegInfo> stored_fast(Slice<u8> data, String note) {
     Vec<u8> h;
     h.reserve(data.size() + 16);
     mod_put_magic(h);
@@ -10031,34 +10936,32 @@ std::pair<Vec<u8>, JpegInfo> stored_fast(Slice<u8> data, String note) {
     }
     JpegInfo info;
     info.mode = mode;
-    info.note = std::move(note);
-    return {std::move(h), std::move(info)};
+    info.note = move(note);
+    return {move(h), move(info)};
 }
 
-std::pair<Vec<u8>, JpegInfo> compress_nested(Slice<u8> data, u32 depth, u8 mode);
+Pair<Vec<u8>, JpegInfo> compress_nested(Slice<u8> data, u32 depth, u8 mode);
 
 // Compresses a JPEG file in the fast mode. Never fails: input
 // that cannot be recompressed exactly is stored.
-std::pair<Vec<u8>, JpegInfo> compress_fast(Slice<u8> data) {
+Pair<Vec<u8>, JpegInfo> compress_fast(Slice<u8> data) {
     return compress_nested(data, 0, MODE_FAST);
 }
 
 // `compress_fast` in the strong mode: smaller output in under twice the time.
-std::pair<Vec<u8>, JpegInfo> compress_strong(Slice<u8> data) {
+Pair<Vec<u8>, JpegInfo> compress_strong(Slice<u8> data) {
     return compress_nested(data, 0, MODE_STRONG);
 }
 
-std::pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode);
+Pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode);
 
 // `compress_fast` in `mode` for a container nested `depth` deep (see `restore`).
-std::pair<Vec<u8>, JpegInfo> compress_nested(Slice<u8> data, u32 depth, u8 mode) {
-    String err;
-    try {
-        return analyze_fast(data, depth, mode);
-    } catch (const Error& e) {
-        err = e.msg;
+Pair<Vec<u8>, JpegInfo> compress_nested(Slice<u8> data, u32 depth, u8 mode) {
+    Option<Pair<Vec<u8>, JpegInfo>> r;
+    if (attempt([&] { r = analyze_fast(data, depth, mode); })) {
+        return move(*r);
     }
-    return stored_fast(data, err);
+    return stored_fast(data, error_msg());
 }
 
 // First byte of a coded header blob in the forms of `encode_blob` (`encode_bytes`
@@ -10075,9 +10978,8 @@ constexpr u8 BLOB_LITE = 3;
 //   earlier picture with the same bytes) | rest (`encode_bytes` or
 //   `encode_lite`)
 Vec<u8> encode_blob(Slice<u8> blob, u32 depth, u8 mode) {
-    // (gap, start, length, coded or earlier index): Result<Vec<u8>, usize> as variant index 0 (Ok)
-    // or 1 (Err)
-    Vec<std::tuple<usize, usize, usize, std::variant<Vec<u8>, usize>>> pics;
+    // (gap, start, length, coded or earlier index): Result<Vec<u8>, usize>
+    Vec<Tuple<usize, usize, usize, Result<Vec<u8>, usize>>> pics;
     Vec<u8> rest;
     // (the blob itself starts with a start-of-image marker; every candidate may be parsed up to
     // the end of the blob, so there are only a few)
@@ -10097,34 +10999,33 @@ Vec<u8> encode_blob(Slice<u8> blob, u32 depth, u8 mode) {
         usize s = i + *kk;
         i = s + 1;
         // let Ok(l) = parse(&blob[s..], true) else { continue };
-        usize n;
-        try {
-            n = parse(blob.subspan(s), true).end;
-        } catch (const Error&) {
+        usize n = 0;
+        if (!attempt([&] { n = parse(blob.subspan(s), true).end; })) {
             continue;
         }
         Slice<u8> pic = blob.subspan(s, n);
         // pics.iter().position(|p| &blob[p.1..p.1 + p.2] == pic)
         Option<usize> pj;
         for (usize j = 0; j < pics.size(); j++) {
-            if (mod_eq(blob.subspan(std::get<1>(pics[j]), std::get<2>(pics[j])), pic)) {
+            if (mod_eq(blob.subspan(get<1>(pics[j]), get<2>(pics[j])), pic)) {
                 pj = j;
                 break;
             }
         }
-        std::variant<Vec<u8>, usize> coded;
+        Result<Vec<u8>, usize> coded;
         if (pj) {
-            coded.emplace<1>(*pj);
+            coded.err = *pj;
         } else {
             auto [c, info] = compress_nested(pic, depth + 1, mode);
             if (info.mode == mode && c.size() < n) {
-                coded.emplace<0>(std::move(c));
+                coded.is_ok = true;
+                coded.ok = move(c);
             } else {
                 continue;
             }
         }
         mod_extend(rest, blob.subspan(from, s - from));
-        pics.push_back({s - from, s, n, std::move(coded)});
+        pics.push_back({s - from, s, n, move(coded)});
         from = s + n;
         i = from;
     }
@@ -10134,17 +11035,18 @@ Vec<u8> encode_blob(Slice<u8> blob, u32 depth, u8 mode) {
     if (pics.empty() && plain.size() <= lite.size()) {
         return plain;
     }
-    Vec<u8> out{plain.size() <= lite.size() ? BLOB_PICTURES : BLOB_LITE};
+    Vec<u8> out;
+    out.push_back(plain.size() <= lite.size() ? BLOB_PICTURES : BLOB_LITE);
     put_varint(out, (u64)pics.size());
     for (const auto& [gap, _s, n, coded] : pics) {
         put_varint(out, (u64)gap);
         put_varint(out, (u64)n);
-        if (coded.index() == 0) {
-            const Vec<u8>& c = std::get<0>(coded);
+        if (coded.is_ok) {
+            const Vec<u8>& c = coded.ok;
             put_varint(out, (u64)c.size());
             mod_extend(out, c);
         } else {
-            usize j = std::get<1>(coded);
+            usize j = coded.err;
             put_varint(out, 0);
             put_varint(out, (u64)j);
         }
@@ -10160,50 +11062,56 @@ Vec<u8> encode_blob(Slice<u8> blob, u32 depth, u8 mode) {
 // (the traits Input and Sink and their impls for byte slices and Vec<u8> come further down in
 // the Rust file; decode_blob needs them)
 
-// Random-access input of a .komla file.
+// Random-access input of a .komla file (C++: the trait with its two impls, `SliceInput` and
+// `Sub`, as one type: a byte slice, or a byte range of another input).
 struct Input {
-    virtual u64 size() const = 0;
-    // Fills `buf` from position `pos`.
-    virtual void read_at(u64 pos, SliceMut<u8> buf) const = 0;
-    virtual ~Input() = default;
-};
-
-// impl Input for &[u8]
-struct SliceInput final : Input {
     Slice<u8> b;
-    explicit SliceInput(Slice<u8> b_) : b(b_) {}
-    u64 size() const override {
-        return (u64)b.size();
+    const Input* inner = nullptr;
+    u64 off = 0;
+    u64 len = 0;
+
+    u64 size() const {
+        return inner != nullptr ? len : (u64)b.size();
     }
-    void read_at(u64 pos, SliceMut<u8> buf) const override {
-        // usize::try_from(u64) cannot fail on 64-bit targets
+    // Fills `buf` from position `pos`.
+    void read_at(u64 pos, SliceMut<u8> buf) const {
+        if (inner != nullptr) {
+            // impl Input for Sub: pos.checked_add(buf.len() as u64).is_none_or(|e| e > self.len)
+            u64 e = pos + (u64)buf.size();
+            if (e < pos || e > len) {
+                fail("truncated .komla file");
+            }
+            inner->read_at(off + pos, buf);
+            return;
+        }
+        // impl Input for &[u8]; usize::try_from(u64) cannot fail on 64-bit targets
         usize p = (usize)pos;
         usize e = p + buf.size();
         if (e < p || e > b.size()) fail("truncated .komla file");
-        std::copy(b.begin() + p, b.begin() + e, buf.begin());
+        copy(b.begin() + p, b.begin() + e, buf.begin());
     }
 };
 
-// Where restored bytes go, by position in the original file.
-struct Sink {
-    virtual void put(u64 pos, Slice<u8> data) = 0;
-    virtual ~Sink() = default;
+// impl Input for &[u8]
+struct SliceInput : Input {
+    explicit SliceInput(Slice<u8> b_) { b = b_; }
 };
 
-// impl Sink for Vec<u8>
-struct VecSink final : Sink {
+// Where restored bytes go, by position in the original file (C++: the trait with its one impl,
+// for Vec<u8>).
+struct Sink {
     Vec<u8>& v;
-    explicit VecSink(Vec<u8>& v_) : v(v_) {}
-    void put(u64 pos, Slice<u8> data) override {
+    explicit Sink(Vec<u8>& v_) : v(v_) {}
+    void put(u64 pos, Slice<u8> data) {
         usize p = (usize)pos;
         if (v.size() < p + data.size()) {
             v.resize(p + data.size(), 0);
         }
-        std::copy(data.begin(), data.end(), v.begin() + p);
+        copy(data.begin(), data.end(), v.begin() + p);
     }
 };
 
-std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth);
+Pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth);
 
 // Inverse of `encode_blob` for a blob of `n` bytes in a container nested `depth` deep.
 Vec<u8> decode_blob(Slice<u8> c, usize n, u32 depth) {
@@ -10216,9 +11124,8 @@ Vec<u8> decode_blob(Slice<u8> c, usize n, u32 depth) {
     if (count > (u64)c.size()) {
         fail("corrupt .komla file");
     }
-    // (gap, len, coded picture or earlier index): Result<&[u8], u64> as variant index 0 (Ok) or
-    // 1 (Err)
-    Vec<std::tuple<u64, u64, std::variant<Slice<u8>, u64>>> pics;
+    // (gap, len, coded picture or earlier index): Result<&[u8], u64>
+    Vec<Tuple<u64, u64, Result<Slice<u8>, u64>>> pics;
     u64 left = (u64)n;
     for (u64 it = 0; it < count; it++) {
         u64 gap = get_varint(c, pos);
@@ -10227,11 +11134,12 @@ Vec<u8> decode_blob(Slice<u8> c, usize n, u32 depth) {
         // left.checked_sub(len)
         if (left < len) fail("corrupt .komla file");
         left = left - len;
-        std::variant<Slice<u8>, u64> pic;
+        Result<Slice<u8>, u64> pic;
         if (cl == 0) {
-            pic.emplace<1>(get_varint(c, pos));
+            pic.err = get_varint(c, pos);
         } else {
-            pic.emplace<0>(take(c, pos, cl));
+            pic.is_ok = true;
+            pic.ok = take(c, pos, cl);
         }
         pics.push_back({gap, len, pic});
     }
@@ -10245,7 +11153,7 @@ Vec<u8> decode_blob(Slice<u8> c, usize n, u32 depth) {
     out.reserve(n);
     usize at = 0;
     // where each picture went
-    Vec<std::pair<usize, u64>> done;
+    Vec<Pair<usize, u64>> done;
     done.reserve(pics.size());
     for (const auto& [gap, len, pic] : pics) {
         // usize::try_from(gap).ok().filter(|&g| g <= rest.len() - at)
@@ -10254,16 +11162,16 @@ Vec<u8> decode_blob(Slice<u8> c, usize n, u32 depth) {
         out.insert(out.end(), rest.begin() + at, rest.begin() + at + g);
         at += g;
         usize start = out.size();
-        if (pic.index() == 0) {
-            SliceInput pin(std::get<0>(pic));
-            VecSink sk(out);
+        if (pic.is_ok) {
+            SliceInput pin(pic.ok);
+            Sink sk(out);
             auto [m, crc_] = restore(pin, (u64)start, sk, depth + 1);
             (void)crc_;
             if (m != len) {
                 fail(damaged());
             }
         } else {
-            u64 j = std::get<1>(pic);
+            u64 j = pic.err;
             // usize::try_from(j).ok().and_then(|j| done.get(j)).filter(|d| d.1 == len)
             if (j >= (u64)done.size() || done[(usize)j].second != len) fail("corrupt .komla file");
             usize s = done[(usize)j].first;
@@ -10271,7 +11179,7 @@ Vec<u8> decode_blob(Slice<u8> c, usize n, u32 depth) {
             // out.extend_from_within(s..s + m as usize)
             usize old = out.size();
             out.resize(old + (usize)m);
-            std::copy(out.begin() + s, out.begin() + s + (usize)m, out.begin() + old);
+            copy(out.begin() + s, out.begin() + s + (usize)m, out.begin() + old);
         }
         done.push_back({start, len});
     }
@@ -10282,8 +11190,8 @@ Vec<u8> decode_blob(Slice<u8> c, usize n, u32 depth) {
 // (enum ScanEnc comes further down in the Rust file; verify_scans needs it)
 // enum ScanEnc { Seq(SeqScan), Prog(ProgScan) }: exactly one of the two is set.
 struct ScanEnc {
-    std::unique_ptr<SeqScan> Seq;
-    std::unique_ptr<ProgScan> Prog;
+    Option<SeqScan> Seq;
+    Option<ProgScan> Prog;
 
     template <class B>
     void rows(const Frame& f, const Scan& s, usize my0, usize my1, B&& blk) {
@@ -10313,8 +11221,8 @@ struct Stripe {
 // Regenerates every scan from the stripes `next` yields (in order) and checks that the bytes
 // match the input, recording the side info that reproduces them; hands each checked stripe to
 // `pass`. Returns the side info of all scans.
-Vec<u8> verify_scans(const Layout& l, Slice<u8> data, Slice<std::pair<usize, usize>> rows,
-                     const std::function<Option<Stripe>()>& next, const std::function<void(Stripe)>& pass) {
+Vec<u8> verify_scans(const Layout& l, Slice<u8> data, Slice<Pair<usize, usize>> rows,
+                     const FnRef<Option<Stripe>()>& next, const FnRef<void(Stripe)>& pass) {
     const Frame& f = l.frame;
     usize n = l.scans.size();
     auto mismatch = []() -> String { return "scan data cannot be reproduced exactly from its coefficients"; };
@@ -10326,10 +11234,10 @@ Vec<u8> verify_scans(const Layout& l, Slice<u8> data, Slice<std::pair<usize, usi
     Vec<Vec<SeqState>> cps(n);
     auto check = [&](usize i, Slice<u8> b, SliceMut<usize> done) {
         const Scan& s = l.scans[i];
-        usize seg0 = std::get<0>(s.seg), seg1 = std::get<1>(s.seg);
+        usize seg0 = get<0>(s.seg), seg1 = get<1>(s.seg);
         Slice<u8> seg = data.subspan(seg0, seg1 - seg0);
         // data[s.seg.0..s.seg.1].get(done[i]..done[i] + b.len()) != Some(b)
-        if (done[i] + b.size() > seg.size() || !std::equal(b.begin(), b.end(), seg.begin() + done[i])) {
+        if (done[i] + b.size() > seg.size() || !equal(b.begin(), b.end(), seg.begin() + done[i])) {
             fail(mismatch());
         }
         done[i] += b.size();
@@ -10343,11 +11251,11 @@ Vec<u8> verify_scans(const Layout& l, Slice<u8> data, Slice<std::pair<usize, usi
             Vec<u8>& out = outs[i];
             ScanEnc e;
             if (f.progressive) {
-                e.Prog.reset(new ProgScan(ProgScan::new_(s, f, ch, Vec<u8>{})));
+                e.Prog.emplace(ProgScan::new_(s, f, ch, Vec<u8>{}));
             } else {
-                e.Seq.reset(new SeqScan(SeqScan::new_(s, f, ch, out)));
+                e.Seq.emplace(SeqScan::new_(s, f, ch, out));
             }
-            encs.push_back(std::move(e));
+            encs.push_back(move(e));
         }
         while (true) {
             Option<Stripe> nx = next();
@@ -10372,7 +11280,7 @@ Vec<u8> verify_scans(const Layout& l, Slice<u8> data, Slice<std::pair<usize, usi
                     }
                 }
             }
-            pass(std::move(st));
+            pass(move(st));
         }
         for (usize i = 0; i < encs.size() && i < l.scans.size(); i++) {
             ScanEnc& e = encs[i];
@@ -10389,7 +11297,7 @@ Vec<u8> verify_scans(const Layout& l, Slice<u8> data, Slice<std::pair<usize, usi
     for (usize i = 0; i < chs.size() && i < l.scans.size(); i++) {
         const Scan& s = l.scans[i];
         check(i, outs[i], done);
-        usize seg0 = std::get<0>(s.seg), seg1 = std::get<1>(s.seg);
+        usize seg0 = get<0>(s.seg), seg1 = get<1>(s.seg);
         if (done[i] != seg1 - seg0) {
             fail(mismatch());
         }
@@ -10398,36 +11306,36 @@ Vec<u8> verify_scans(const Layout& l, Slice<u8> data, Slice<std::pair<usize, usi
     return side;
 }
 
-std::pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode) {
-    if (data.size() > (usize)std::numeric_limits<u32>::max()) {
+Pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode) {
+    if (data.size() > (usize)Lim<u32>::max()) {
         fail("file too large");
     }
     Layout l = parse(data, true);
     const Frame& f = l.frame;
-    Vec<std::pair<usize, usize>> rows = fast_stripes(f, mode);
+    Vec<Pair<usize, usize>> rows = fast_stripes(f, mode);
     StripeGeom geom = StripeGeom::new_(l);
     Slice<u8> trailer = data.subspan(l.end);
     // the header bytes and the trailer (which may be another JPEG)
-    auto extras = [&]() -> std::pair<Vec<u8>, std::pair<u8, Vec<u8>>> {
+    auto extras = [&]() -> Pair<Vec<u8>, Pair<u8, Vec<u8>>> {
         Vec<u8> blob = encode_blob(l.blob, depth, mode);
-        std::pair<u8, Vec<u8>> t;
+        Pair<u8, Vec<u8>> t;
         bool nested_ok = false;
         if (is_jpeg(trailer) && depth < MAX_DEPTH) {
             auto [nested, info] = compress_nested(trailer, depth + 1, mode);
             if (info.mode == mode && nested.size() < trailer.size()) {
-                t = {TRAILER_FAST, std::move(nested)};
+                t = {TRAILER_FAST, move(nested)};
                 nested_ok = true;
             }
         }
         if (!nested_ok) {
             t = {TRAILER_CM, encode_bytes(trailer)};
         }
-        return {std::move(blob), std::move(t)};
+        return {move(blob), move(t)};
     };
     Vec<ScanDec> decs;
     decs.reserve(l.scans.size());
     for (const Scan& s : l.scans) {
-        usize seg0 = std::get<0>(s.seg), seg1 = std::get<1>(s.seg);
+        usize seg0 = get<0>(s.seg), seg1 = get<1>(s.seg);
         decs.push_back(ScanDec::new_(f, s, data.subspan(seg0, seg1 - seg0)));
     }
     // the coefficients of stripe k, from every scan
@@ -10446,11 +11354,11 @@ std::pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode) {
             }
         }
         Vec<ScanSide> sides;
-        for (ScanDec& d : decs) sides.push_back(std::exchange(d.side, ScanSide{}));
+        for (ScanDec& d : decs) sides.push_back(exchange(d.side, ScanSide{}));
         Stripe st;
         st.k = k;
-        st.bufs = std::move(bufs);
-        st.sides = std::move(sides);
+        st.bufs = move(bufs);
+        st.sides = move(sides);
         return st;
     };
     auto encode = [&](Stripe& st) {
@@ -10458,14 +11366,14 @@ std::pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode) {
         for (Vec<i16>& b : st.bufs) planes.push_back(SliceMut<i16>(b));
         return geom.encode(mode, rows[st.k], planes);
     };
-    Vec<Option<std::pair<Vec<u8>, Vec<u8>>>> streams(rows.size());
+    Vec<Option<Pair<Vec<u8>, Vec<u8>>>> streams(rows.size());
     Vec<u8> side;
-    std::pair<Vec<u8>, std::pair<u8, Vec<u8>>> ex;
+    Pair<Vec<u8>, Pair<u8, Vec<u8>>> ex;
     {
         usize k = 0;
         auto next = [&]() -> Option<Stripe> {
             if (k == rows.size()) {
-                return std::nullopt;
+                return None;
             }
             k += 1;
             return decode(k - 1);
@@ -10477,10 +11385,10 @@ std::pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode) {
     u8 kind = ex.second.first;
     Vec<u8>& tc = ex.second.second;
     // streams.into_iter().collect::<Option<_>>().ok_or(...)
-    Vec<std::pair<Vec<u8>, Vec<u8>>> streams_;
+    Vec<Pair<Vec<u8>, Vec<u8>>> streams_;
     for (auto& s : streams) {
         if (!s) fail("coefficients out of the range Komla can code");
-        streams_.push_back(std::move(*s));
+        streams_.push_back(move(*s));
     }
     usize cap = 4096 + blob.size() + tc.size() + side.size();
     for (const auto& s : streams_) cap += s.first.size() + s.second.size();
@@ -10518,25 +11426,15 @@ std::pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode) {
     info.stripes = (u32)rows.size();
     info.mode = mode;
     info.note = String();
-    return {std::move(h), std::move(info)};
+    return {move(h), move(info)};
 }
 
-// A byte range of another input (a container nested in a trailer).
-struct Sub final : Input {
-    const Input* inner = nullptr;
-    u64 off = 0;
-    u64 len = 0;
-    Sub(const Input* inner_, u64 off_, u64 len_) : inner(inner_), off(off_), len(len_) {}
-    u64 size() const override {
-        return len;
-    }
-    void read_at(u64 pos, SliceMut<u8> buf) const override {
-        // pos.checked_add(buf.len() as u64).is_none_or(|e| e > self.len)
-        u64 e = pos + (u64)buf.size();
-        if (e < pos || e > len) {
-            fail("truncated .komla file");
-        }
-        inner->read_at(off + pos, buf);
+// A byte range of another input (a container nested in a trailer; see `Input::read_at`).
+struct Sub : Input {
+    Sub(const Input* inner_, u64 off_, u64 len_) {
+        inner = inner_;
+        off = off_;
+        len = len_;
     }
 };
 
@@ -10586,10 +11484,10 @@ struct Rd {
 struct FastContainer {
     Vec<u8> blob;
     // kind, position and coded length in the input, restored length
-    std::tuple<u8, u64, u64, u64> trailer;
+    Tuple<u8, u64, u64, u64> trailer;
     Vec<u8> side;
     // position, rANS length and raw length of every stripe
-    Vec<std::tuple<u64, u64, u64>> stripes;
+    Vec<Tuple<u64, u64, u64>> stripes;
 };
 
 FastContainer parse_fast(const Input& inp, u64 len, u64 pos, u32 depth) {
@@ -10620,7 +11518,7 @@ FastContainer parse_fast(const Input& inp, u64 len, u64 pos, u32 depth) {
     if (ns == 0 || ns > 256) {
         fail("corrupt stripe table");
     }
-    Vec<std::pair<u64, u64>> lens;
+    Vec<Pair<u64, u64>> lens;
     lens.reserve(ns);
     for (usize i = 0; i < ns; i++) {
         // (r.varint()?, r.varint()?): left to right
@@ -10628,7 +11526,7 @@ FastContainer parse_fast(const Input& inp, u64 len, u64 pos, u32 depth) {
         u64 b = r.varint();
         lens.push_back({a, b});
     }
-    Vec<std::tuple<u64, u64, u64>> stripes;
+    Vec<Tuple<u64, u64, u64>> stripes;
     stripes.reserve(ns);
     for (const auto& [a, b] : lens) {
         // a.checked_add(b)
@@ -10638,10 +11536,10 @@ FastContainer parse_fast(const Input& inp, u64 len, u64 pos, u32 depth) {
         stripes.push_back({p, a, b});
     }
     FastContainer c;
-    c.blob = std::move(blob);
+    c.blob = move(blob);
     c.trailer = {kind, tpos, cl, tl};
-    c.side = std::move(side);
-    c.stripes = std::move(stripes);
+    c.side = move(side);
+    c.stripes = move(stripes);
     return c;
 }
 
@@ -10692,25 +11590,25 @@ struct Part {
 // Restores the fast-mode or stored container in `inp` into `sink` at position `base`;
 // returns the restored length and CRC-32 (already checked). Nothing is
 // held in memory beyond a few stripes: scans are written straight to their place in the file.
-std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
+Pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
     if (depth > MAX_DEPTH) {
         fail("corrupt .komla file");
     }
     Rd r{&inp, 0};
-    Vec<u8> head = r.bytes(std::min<u64>(7, inp.size()));
+    Vec<u8> head = r.bytes(min<u64>(7, inp.size()));
     if (head.size() < 7 || !is_container(head)) {
         fail("not a Komla JPEG file");
     }
     if (head[5] != VERSION) {
-        fail("unsupported Komla JPEG version " + std::to_string((u32)head[5]));
+        fail("unsupported Komla JPEG version " + to_string((u32)head[5]));
     }
     u64 len = r.varint();
     u32 crc = mod_le32(r.bytes(4));
     if (head[6] == MODE_RAW && inp.size() - r.pos == len) {
         Part part = Part::new_(base, len);
-        Vec<u8> buf(std::min<usize>((usize)len, (usize)1 << 16), 0);
+        Vec<u8> buf(min<usize>((usize)len, (usize)1 << 16), 0);
         while (part.at - base < len) {
-            usize n = (usize)std::min<u64>(len - (part.at - base), (u64)buf.size());
+            usize n = (usize)min<u64>(len - (part.at - base), (u64)buf.size());
             inp.read_at(r.pos + (part.at - base), SliceMut<u8>(buf).subspan(0, n));
             part.write(sink, Slice<u8>(buf).subspan(0, n));
         }
@@ -10723,7 +11621,7 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
         Vec<u8> rest = r.bytes(inp.size() - r.pos);
         Vec<u8> out;
         if (head[6] == MODE_RAW) {
-            out = std::move(rest);
+            out = move(rest);
         } else {
             out = decode_bytes(rest, (usize)len);
         }
@@ -10740,7 +11638,7 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
     FastContainer c = parse_fast(inp, len, r.pos, depth);
     Layout l = parse(c.blob, false);
     const Frame& f = l.frame;
-    Vec<std::pair<usize, usize>> rows = fast_stripes(f, mode);
+    Vec<Pair<usize, usize>> rows = fast_stripes(f, mode);
     if (rows.size() != c.stripes.size()) {
         fail("corrupt stripe table");
     }
@@ -10754,14 +11652,14 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
         for (const Scan& s : l.scans) {
             auto [side, n, cps_] = get_side(c.side, pos, (usize)len, ncps, s.comps.size());
             (void)cps_;
-            sides.push_back(std::move(side));
+            sides.push_back(move(side));
             lens.push_back(n);
         }
     }
     // the parts in file order: the header bytes before each scan, the scan, the rest of the
     // header bytes, the trailer
     u64 at = base;
-    Vec<std::tuple<Part, usize, usize>> heads;
+    Vec<Tuple<Part, usize, usize>> heads;
     heads.reserve(l.scans.size() + 1);
     Vec<Part> scans;
     scans.reserve(l.scans.size());
@@ -10780,8 +11678,8 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
     }
     heads.push_back({Part::new_(at, (u64)(c.blob.size() - bpos)), bpos, c.blob.size()});
     at += (u64)(c.blob.size() - bpos);
-    Part trailer = Part::new_(at, std::get<3>(c.trailer));
-    if (at + std::get<3>(c.trailer) - base != len) {
+    Part trailer = Part::new_(at, get<3>(c.trailer));
+    if (at + get<3>(c.trailer) - base != len) {
         fail(damaged());
     }
     for (auto& [p, a, b] : heads) {
@@ -10798,7 +11696,7 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
     {
         Vec<Choices> chs;
         chs.reserve(sides.size());
-        for (Side& sd : sides) chs.push_back(Choices::replay(std::move(sd)));
+        for (Side& sd : sides) chs.push_back(Choices::replay(move(sd)));
         Vec<Vec<u8>> outs(l.scans.size());
         Vec<ScanEnc> encs;
         encs.reserve(l.scans.size());
@@ -10808,11 +11706,11 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
             Vec<u8>& out = outs[i];
             ScanEnc e;
             if (f.progressive) {
-                e.Prog.reset(new ProgScan(ProgScan::new_(s, f, ch, Vec<u8>{})));
+                e.Prog.emplace(ProgScan::new_(s, f, ch, Vec<u8>{}));
             } else {
-                e.Seq.reset(new SeqScan(SeqScan::new_(s, f, ch, out)));
+                e.Seq.emplace(SeqScan::new_(s, f, ch, out));
             }
-            encs.push_back(std::move(e));
+            encs.push_back(move(e));
         }
         // feeds frame MCU rows my0..my1 to every scan and writes out what they produce; the
         // blocks are in `planes`, `held[c]` block rows per component, from MCU row `top` on
@@ -10845,7 +11743,7 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
                 usize my0 = rows[k].first, my1 = rows[k].second;
                 if (k > 0) {
                     for (Vec<i16>& b : ring) {
-                        std::fill(b.begin(), b.end(), (i16)0);
+                        fill(b.begin(), b.end(), (i16)0);
                     }
                 }
                 usize split = read(k, data);
@@ -10887,10 +11785,10 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
             inp.read_at(tpos, first);
             if (first[0] == 0 && cl == tl + 1) {
                 // stored as it is (such as a video appended to the picture): copied piece by piece
-                Vec<u8> buf(std::min<usize>((usize)tl, (usize)1 << 16), 0);
+                Vec<u8> buf(min<usize>((usize)tl, (usize)1 << 16), 0);
                 u64 at2 = 0;
                 while (at2 < tl) {
-                    usize n = (usize)std::min<u64>(tl - at2, (u64)buf.size());
+                    usize n = (usize)min<u64>(tl - at2, (u64)buf.size());
                     inp.read_at(tpos + 1 + at2, SliceMut<u8>(buf).subspan(0, n));
                     trailer.write(sink, Slice<u8>(buf).subspan(0, n));
                     at2 += (u64)n;
@@ -10922,10 +11820,10 @@ std::pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
     Vec<const Part*> order;
     order.reserve(2 * scans.size() + 2);
     for (usize i = 0; i < heads.size() && i < scans.size(); i++) {
-        order.push_back(&std::get<0>(heads[i]));
+        order.push_back(&get<0>(heads[i]));
         order.push_back(&scans[i]);
     }
-    order.push_back(&std::get<0>(heads[heads.size() - 1]));
+    order.push_back(&get<0>(heads[heads.size() - 1]));
     order.push_back(&trailer);
     u32 total = 0;
     for (const Part* p : order) {
@@ -10948,7 +11846,7 @@ Vec<u8> decompress_with(Slice<u8> b) {
     if (b.size() > 6 && (b[6] == MODE_FAST || b[6] == MODE_STRONG || b[6] == MODE_BYTES)) {
         Vec<u8> out;
         SliceInput in(b);
-        VecSink sk(out);
+        Sink sk(out);
         restore(in, 0, sk, 0);
         return out;
     }
@@ -10961,11 +11859,23 @@ Vec<u8> decompress_with(Slice<u8> b) {
 // ---------------------------------------------------------------------------------------------
 // console frontend (plan section 4.3)
 
-// (not in the prelude: errno for the io::Error texts, steady_clock for the timing)
+// (not in the prelude: errno for the io::Error texts, the clock for the timing)
 #include <errno.h>
-#include <chrono>
+#include <time.h>
 
 namespace kj {
+
+/// Seconds on a fixed clock (Instant::now()): C11's timespec_get where the C library has it,
+/// else clock() (MinGW's msvcrt; wall time on Windows).
+inline f64 cli_now() {
+#ifdef TIME_UTC
+    timespec t;
+    timespec_get(&t, TIME_UTC);
+    return (f64)t.tv_sec + (f64)t.tv_nsec * 1e-9;
+#else
+    return (f64)clock() / (f64)CLOCKS_PER_SEC;
+#endif
+}
 
 constexpr const char* USAGE =
     "komla-jpeg - lossless JPEG recompression (Komla JPEG models, single thread)\n"
@@ -10980,7 +11890,7 @@ constexpr const char* USAGE =
 
 // The chunks of `b` as Rust's `Utf8Chunks` splits them (core::str::lossy): each call returns
 // (valid bytes, invalid bytes) from `pos` on and advances `pos`.
-inline std::pair<Slice<u8>, Slice<u8>> cli_utf8_chunk(Slice<u8> source, usize& pos) {
+inline Pair<Slice<u8>, Slice<u8>> cli_utf8_chunk(Slice<u8> source, usize& pos) {
     Slice<u8> src = source.subspan(pos);
     auto safe_get = [&](usize i) -> u8 { return i < src.size() ? src[i] : (u8)0; };
     usize i = 0;
@@ -11052,7 +11962,7 @@ inline Option<String> cli_to_str(const String& s) {
     while (pos < b.size()) {
         auto [valid, invalid] = cli_utf8_chunk(b, pos);
         (void)valid;
-        if (!invalid.empty()) return std::nullopt;
+        if (!invalid.empty()) return None;
     }
     return s;
 }
@@ -11072,7 +11982,7 @@ inline String cli_display(const String& s) {
 
 // Display of an io::Error from the OS
 inline String cli_io_error(int code) {
-    return String(strerror(code)) + " (os error " + std::to_string(code) + ")";
+    return String(strerror(code)) + " (os error " + to_string(code) + ")";
 }
 
 // std::fs::read
@@ -11143,8 +12053,8 @@ String jpeg_mode(const JpegInfo& info) {
         default:
             return "stored (" + (info.note.empty() ? String("not recompressed") : info.note) + ")";
     }
-    return String(model) + ", " + std::to_string(info.width) + " x " + std::to_string(info.height) + " " + info.sampling + " " +
-           (info.progressive ? "progressive " : "") + "JPEG, " + std::to_string(info.stripes) + " stripe(s)";
+    return String(model) + ", " + to_string(info.width) + " x " + to_string(info.height) + " " + info.sampling + " " +
+           (info.progressive ? "progressive " : "") + "JPEG, " + to_string(info.stripes) + " stripe(s)";
 }
 
 void run(Slice<String> args) {
@@ -11195,11 +12105,11 @@ void run(Slice<String> args) {
     const String& input = pos[0];
     const String& output = pos[1];
     Vec<u8> data = cli_read(input);
-    auto t0 = std::chrono::steady_clock::now();
+    f64 t0 = cli_now();
     Vec<u8> out;
     String msg;
     if (cmd == "c") {
-        std::pair<Vec<u8>, JpegInfo> r;
+        Pair<Vec<u8>, JpegInfo> r;
         switch (mode.value_or(MODE_STRONG)) {
             case MODE_FAST:
                 r = compress_fast(data);
@@ -11211,28 +12121,28 @@ void run(Slice<String> args) {
                 r = compress_strong(data);
                 break;
         }
-        out = std::move(r.first);
+        out = move(r.first);
         const JpegInfo& info = r.second;
         if (test) {
             // decompress_with(&out).ok().as_deref() != Some(&data[..])
             bool same = false;
-            try {
-                Vec<u8> back = decompress_with(out);
-                same = back == data;
-            } catch (const Error&) {
+            if (!attempt([&] {
+                    Vec<u8> back = decompress_with(out);
+                    same = back == data;
+                })) {
                 same = false;
             }
             if (!same) {
                 fail("self-test failed: the result does not restore the input");
             }
         }
-        msg = jpeg_mode(info) + ", " + std::to_string(data.size()) + " -> " + std::to_string(out.size()) + " bytes (" +
-              cli_f2(100.0 * (1.0 - (f64)out.size() / (f64)std::max<usize>(data.size(), 1))) + "% smaller)";
+        msg = jpeg_mode(info) + ", " + to_string(data.size()) + " -> " + to_string(out.size()) + " bytes (" +
+              cli_f2(100.0 * (1.0 - (f64)out.size() / (f64)max<usize>(data.size(), 1))) + "% smaller)";
     } else {
         out = decompress_with(data);
-        msg = std::to_string(out.size()) + " bytes, checksum OK,";
+        msg = to_string(out.size()) + " bytes, checksum OK,";
     }
-    f64 dt = std::chrono::duration<f64>(std::chrono::steady_clock::now() - t0).count();
+    f64 dt = cli_now() - t0;
     cli_write(output, out);
     String line = cli_display(input) + " -> " + cli_display(output) + ": " + msg + " in " + cli_f2(dt) + "s\n";
     fwrite(line.data(), 1, line.size(), stdout);
@@ -11248,11 +12158,9 @@ int main(int argc, char** argv) {
         printf("%s\n", kj::USAGE);
         return 0;
     }
-    try {
-        kj::run(args);
-    } catch (const kj::Error& e) {
+    if (!kj::attempt([&] { kj::run(args); })) {
         fflush(stdout);
-        kj::String line = "error: " + e.msg + "\n";
+        kj::String line = "error: " + kj::error_msg() + "\n";
         fwrite(line.data(), 1, line.size(), stderr);
         exit(1);
     }

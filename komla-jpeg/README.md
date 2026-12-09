@@ -32,9 +32,11 @@ accepts any file and `d` always restores it exactly.
 ## Build
 
 Needs a 64-bit C++17 compiler (Clang or GCC; MSVC is not supported: the code uses `__int128`,
-GCC/Clang attributes and builtins) and Python 3 for `priors.inc`. Of the standard library it uses
-only C++17 parts (no `<bit>`, no `<span>`), so older libraries such as VS2019's should do with
-Clang (not tested here). The code is also valid C++20.
+GCC/Clang attributes and builtins) and Python 3 for `priors.inc`. It uses no C++ library: it is
+compiled with `-fno-exceptions -fno-rtti -nostdinc++` (C headers only) and linked without
+libstdc++/libc++, so the program needs just the C library, libm and the compiler's runtime
+(libgcc or compiler-rt: `__int128` division, CPU detection). Any C library with C99 headers
+should do, e.g. VS2019's UCRT with Clang (not tested here). The code is also valid C++20.
 
 ```bash
 make
@@ -45,8 +47,8 @@ builds `./komla-jpeg` with `clang++ -O3`. Other targets:
 | | |
 |---|---|
 | `make CXX=g++` | GCC build: identical output, 1.1–2x slower than Clang (see below) |
-| `make komla-jpeg.exe` | Windows x86-64 cross build with MinGW-w64: compiled by Clang, linked by `x86_64-w64-mingw32-g++`; `WINCC=x86_64-w64-mingw32-g++` compiles with MinGW's GCC instead |
-| `make komla-jpeg-san` | `-O1` build with ASan, UBSan, bounds-checked slices (`KJ_BOUNDS`) and std containers |
+| `make komla-jpeg.exe` | Windows x86-64 cross build with MinGW-w64: compiled by Clang, linked by `x86_64-w64-mingw32-gcc` (no C++ library); `WINCC=x86_64-w64-mingw32-g++` compiles with MinGW's GCC instead |
+| `make komla-jpeg-san` | `-O1` build with ASan, UBSan and bounds-checked containers (`KJ_BOUNDS`); `CXX=g++` uses GCC's sanitizer runtime |
 | `make komla-jpeg-train` | the priors trainer (see Priors) |
 
 The flags `-fwrapv -ffp-contract=off -fno-strict-aliasing` are required: Rust's release-build
@@ -59,8 +61,19 @@ architectures use the portable code (not tested).
 The code has no platform-specific parts: file names go through `argv` and `fopen`, so on Windows
 they are limited to the ANSI code page.
 
-The Clang + MinGW link prints `duplicate section ... has different size` warnings for the type
-names of `std::exception` (Clang and GCC lay them out differently); they are harmless.
+## Memory
+
+The models' tables live in one static array of 66 MiB (`MODEL_MEM`; with the other tables the
+program's .bss is 69.5 MB): one model is in use at a time, and each starts the array afresh. The
+largest are the maximum model (68.3 MB at 2^15 or more blocks per stripe) and the byte model of
+stored input (67.5 MB); the strong model takes 3.7 MB, and its stripe and row tables, also taken
+from the array, add 0.1–4 MB (at most about 30 MB at the 65,535-pixel width limit); the fast
+model 0.55 MB. What depends on the input's size (the file, the coefficients, the output) is
+allocated: one to a few hundred blocks per file.
+
+Errors (Rust's `Err`) unwind with `longjmp` to the call that handles them, which frees every
+block allocated since it started: the containers' heap keeps its blocks on a list in allocation
+order.
 
 ## Speed
 
@@ -106,12 +119,15 @@ in all three modes:
   round trips.
 * Damaged containers: every byte flipped (0x01, 0x10, 0x80) and every truncation, for 7 small
   files in strong and fast mode (58,398 cases) and one in maximum mode (3,667 cases): the
-  ASan/UBSan build fails or succeeds exactly when the Rust tool does, with the same output, and
-  there are no sanitizer reports.
+  ASan/UBSan build (GCC's sanitizers) fails or succeeds exactly when the Rust tool does, with the
+  same output, and there are no sanitizer reports.
+* Images at the width limit (65,500 pixels; 4:2:0, progressive 4:2:0, 4:4:4, CMYK): identical
+  in all three modes (the largest MCU rows the stripe coders' scratch memory has to hold).
+* The hybrid build with every module routed to C++ (`KJ_CPP=all`): identical output.
 
 One known difference: where damaged input asks for an absurdly large allocation, the C++ tool
-terminates with an uncaught `std::bad_alloc` (abort) rather than with Rust's allocation-failure
-abort; the exit is abnormal in both, and no output file is written.
+panics (`panic: memory allocation failed`, abort) where Rust's allocator aborts with its own
+message; the exit is abnormal in both, and no output file is written.
 
 ## Priors
 

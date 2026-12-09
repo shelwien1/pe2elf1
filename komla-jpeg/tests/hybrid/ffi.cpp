@@ -31,7 +31,10 @@ static void put(KjBuf* b, const void* d, size_t n) {
     if (n) memcpy(b->p, d, n);
     b->n = n;
 }
-static void put_str(KjBuf* b, const std::string& s) { put(b, s.data(), s.size()); }
+static void put_err(KjBuf* b) {
+    String s = error_msg();
+    put(b, s.c_str(), s.size());
+}
 
 void kj_free(void* p) { free(p); }
 
@@ -47,8 +50,9 @@ void kj_bytes_enc(int which, const uint8_t* d, size_t n, KjBuf* out) {
     put(out, r.data(), r.size());
 }
 
+// (the shims that can fail run under `attempt`; their outputs are malloc'ed, outside its heap)
 int kj_bytes_dec(int which, const uint8_t* d, size_t n, size_t len, KjBuf* out, KjBuf* err) {
-    try {
+    bool ok = attempt([&] {
         Slice<u8> s(d, n);
         Vec<u8> r;
         switch (which) {
@@ -58,11 +62,10 @@ int kj_bytes_dec(int which, const uint8_t* d, size_t n, size_t len, KjBuf* out, 
         default: kj::panic("kj_bytes_dec: section not compiled in");
         }
         put(out, r.data(), r.size());
-        return 0;
-    } catch (const Error& e) {
-        put_str(err, e.msg);
-        return 1;
-    }
+    });
+    if (ok) return 0;
+    put_err(err);
+    return 1;
 }
 
 struct GeomHolder {
@@ -90,10 +93,10 @@ static void geom(const KjGeom* k, GeomHolder& h) {
 
 int kj_stripe_enc(int model, int16_t* const* planes, const size_t* lens, size_t np, const KjGeom* kg, KjBuf* rans, KjBuf* raw) {
     Vec<SliceMut<i16>> pl;
-    for (size_t i = 0; i < np; i++) pl.emplace_back(planes[i], lens[i]);
+    for (size_t i = 0; i < np; i++) pl.push_back(SliceMut<i16>(planes[i], lens[i]));
     GeomHolder h;
     geom(kg, h);
-    Option<std::pair<Vec<u8>, Vec<u8>>> r;
+    Option<Pair<Vec<u8>, Vec<u8>>> r;
     if (model == 0) r = f_encode_stripe(SliceMut<SliceMut<i16>>(pl.data(), pl.size()), h.g);
     else r = s_encode_stripe(SliceMut<SliceMut<i16>>(pl.data(), pl.size()), h.g);
     if (!r) return 0;
@@ -103,9 +106,9 @@ int kj_stripe_enc(int model, int16_t* const* planes, const size_t* lens, size_t 
 }
 
 int kj_stripe_dec(int model, const uint8_t* rans, size_t nr, const uint8_t* raw, size_t nw, int16_t* const* planes, const size_t* lens, size_t np, const KjGeom* kg, KjEmit emit, void* ctx, KjBuf* err) {
-    try {
+    bool ok = attempt([&] {
         Vec<SliceMut<i16>> pl;
-        for (size_t i = 0; i < np; i++) pl.emplace_back(planes[i], lens[i]);
+        for (size_t i = 0; i < np; i++) pl.push_back(SliceMut<i16>(planes[i], lens[i]));
         GeomHolder h;
         geom(kg, h);
         auto cb = [&](usize my, Slice<SliceMut<i16>>) {
@@ -115,38 +118,35 @@ int kj_stripe_dec(int model, const uint8_t* rans, size_t nr, const uint8_t* raw,
             f_decode_stripe(Slice<u8>(rans, nr), Slice<u8>(raw, nw), SliceMut<SliceMut<i16>>(pl.data(), pl.size()), h.g, cb);
         else
             s_decode_stripe(Slice<u8>(rans, nr), Slice<u8>(raw, nw), SliceMut<SliceMut<i16>>(pl.data(), pl.size()), h.g, cb);
-        return 0;
-    } catch (const Error& e) {
-        put_str(err, e.msg);
-        return 1;
-    }
+    });
+    if (ok) return 0;
+    put_err(err);
+    return 1;
 }
 
 int kj_m_enc(const uint8_t* blob, size_t nb, size_t k, const int16_t* coefs, size_t nc, KjBuf* out, KjBuf* err) {
-    try {
-        std::function<void(f32)> progress = [](f32) {};
-        Vec<u8> r = m_encode_stripe(Slice<u8>(blob, nb), k, Slice<i16>(coefs, nc), progress);
+    bool ok = attempt([&] {
+        auto none = [](f32) {};
+        Vec<u8> r = m_encode_stripe(Slice<u8>(blob, nb), k, Slice<i16>(coefs, nc), none);
         put(out, r.data(), r.size());
-        return 0;
-    } catch (const Error& e) {
-        put_str(err, e.msg);
-        return 1;
-    }
+    });
+    if (ok) return 0;
+    put_err(err);
+    return 1;
 }
 int kj_m_dec(const uint8_t* blob, size_t nb, size_t k, const uint8_t* data, size_t nd, KjBuf* out, KjBuf* err) {
-    try {
-        std::function<void(f32)> progress = [](f32) {};
-        Vec<i16> r = m_decode_stripe(Slice<u8>(blob, nb), k, Slice<u8>(data, nd), progress);
+    bool ok = attempt([&] {
+        auto none = [](f32) {};
+        Vec<i16> r = m_decode_stripe(Slice<u8>(blob, nb), k, Slice<u8>(data, nd), none);
         Vec<u8> b(r.size() * 2);
         for (size_t i = 0; i < r.size(); i++) {
             b[2 * i] = (u8)(u16)r[i];
             b[2 * i + 1] = (u8)((u16)r[i] >> 8);
         }
         put(out, b.data(), b.size());
-        return 0;
-    } catch (const Error& e) {
-        put_str(err, e.msg);
-        return 1;
-    }
+    });
+    if (ok) return 0;
+    put_err(err);
+    return 1;
 }
 }
