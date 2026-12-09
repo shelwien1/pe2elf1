@@ -174,7 +174,8 @@ template <class T> struct Lim {
 // Every block of the containers is on one list, oldest first, so that `fail` can free what was
 // allocated since the `attempt` it returns to (what dropping the values does in Rust). A block
 // that replaces another (a grown vector) takes the other's age and place on the list. The
-// blocks are aligned for AVX2 (FCdf, SCdf).
+// blocks are aligned as malloc's (no element needs more; the distributions, which do, are in
+// model memory).
 struct HeapBlk {
   HeapBlk* prev;
   HeapBlk* next;
@@ -183,7 +184,7 @@ struct HeapBlk {
 };
 inline HeapBlk g_heap = {&g_heap, &g_heap, 0, nullptr};
 inline u64 g_heap_seq = 0;
-constexpr usize HEAP_ALIGN = 64;
+constexpr usize HEAP_ALIGN = 16;
 
 [[noreturn]] inline void out_of_memory() {
   panic("memory allocation failed");
@@ -439,6 +440,7 @@ template <class T> void fill_val(T* d, usize k, const T& v) {
 
 // Rust's Vec<T>
 template <class T> struct Vec {
+  static_assert(alignof(T)<=HEAP_ALIGN, "heap blocks are 16-byte aligned");
   T* p = nullptr;
   usize n = 0;
   usize cap = 0;
@@ -2978,21 +2980,23 @@ constexpr usize MAX_BLOCKS = (usize)1<<22;
 
 constexpr u32 LOOK_BITS = 9;
 
+// (`syms` and `look` on the heap as in Rust: a file may have very many scans, each with a copy
+// of its tables)
 struct Huff {
-  ArrVec<u8, 256> syms;
+  Vec<u8> syms;
   Arr<u16, 256> code{};
   Arr<u8, 256> len{};
-  Arr<u16, (usize)1<<LOOK_BITS> look{};
+  Vec<u16> look;
   Arr<i32, 18> maxcode{};
   Arr<i32, 17> valptr{};
   Arr<i32, 17> mincode{};
 
   static Huff new_(Arr<u8, 17> counts, Slice<u8> syms) {
     Huff h;
-    for( u8 b : syms ) h.syms.push_back(b);
+    h.syms = Vec<u8>(syms.begin(), syms.end());
     h.code.fill(0);
     h.len.fill(0);
-    h.look.fill(0);
+    h.look = Vec<u16>((usize)1<<LOOK_BITS, 0);
     h.maxcode.fill(-1);
     h.valptr.fill(0);
     h.mincode.fill(0);
@@ -3061,8 +3065,8 @@ constexpr usize MCU_BLOCKS = 10;
 
 struct Scan {
   ArrVec<usize, 4> comps;
-  ArrVec<Option<Huff>, 4> dc;
-  ArrVec<Option<Huff>, 4> ac;
+  Vec<Option<Huff> > dc;
+  Vec<Option<Huff> > ac;
   usize ss = 0;
   usize se = 0;
   u32 ah = 0;
@@ -3399,8 +3403,10 @@ Scan parse_sos(Slice<u8> s, const Frame& f, const Arr<Arr<Option<Huff>, 4>, 2>& 
   }
   bool need_dc = ss==0&&ah==0;
   bool need_ac = se>0;
-  ArrVec<Option<Huff>, 4> dc;
-  ArrVec<Option<Huff>, 4> ac;
+  Vec<Option<Huff> > dc;
+  dc.reserve(n);
+  Vec<Option<Huff> > ac;
+  ac.reserve(n);
   for( usize j = 0; j<n; j++ ) {
     if( need_dc ) {
       const Option<Huff>& t = dht[0][min<usize>(td[j], 3)];
@@ -4748,8 +4754,8 @@ void encode_ac_refine(Bw& w, const Scan& s, const Codes& ac, const Arr<i16, 64>&
 
 /// (scan component, component, h, v) of every block of an MCU of an interleaved scan (none for a
 /// scan of one component). (C++: Rust repeats this in SeqScan::new and ProgScan::new)
-inline ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> mcu_units(const Scan& s, const Frame& f) {
-  ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
+inline Vec<Tuple<usize, usize, usize, usize> > mcu_units(const Scan& s, const Frame& f) {
+  Vec<Tuple<usize, usize, usize, usize> > units;
   if( s.comps.size()>1 ) {
     for( usize j = 0; j<s.comps.size(); j++ ) {
       usize ci = s.comps[j];
@@ -4796,10 +4802,10 @@ struct SeqState {
 /// Incremental encoder of a sequential (baseline or extended) scan, fed MCU rows in order.
 struct SeqScan {
   Bw w;
-  ArrVec<Codes, 4> dcs;
-  ArrVec<Codes, 4> acs;
+  Vec<Codes> dcs;
+  Vec<Codes> acs;
   /// interleaved scan: (scan component, component, h, v) of every block of an MCU
-  ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
+  Vec<Tuple<usize, usize, usize, usize> > units;
   Arr<i32, 4> pred{};
   usize rst = 0;
   /// MCUs encoded so far
@@ -4807,8 +4813,9 @@ struct SeqScan {
   Choices* ch = nullptr;
 
   static SeqScan new_(const Scan& s, const Frame& f, Choices& ch, Vec<u8>& out) {
-    auto codes = [](const ArrVec<Option<Huff>, 4>& v) -> ArrVec<Codes, 4> {
-                   ArrVec<Codes, 4> r;
+    auto codes = [](const Vec<Option<Huff> >& v) -> Vec<Codes> {
+                   Vec<Codes> r;
+                   r.reserve(v.size());
                    for( const Option<Huff>& h : v ) {
                      if( !h ) {
                        fail("missing Huffman table");
@@ -4900,10 +4907,10 @@ struct ProgScan {
   Vec<u8> out;
   u64 c = 0;
   u32 n = 0;
-  ArrVec<Option<Codes>, 4> dcs;
-  ArrVec<Option<Codes>, 4> acs;
+  Vec<Option<Codes> > dcs;
+  Vec<Option<Codes> > acs;
   /// interleaved DC scan: (scan component, component, h, v) of every block of an MCU
-  ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
+  Vec<Tuple<usize, usize, usize, usize> > units;
   Arr<i32, 4> pred{};
   usize rst = 0;
   /// MCUs (interleaved) or blocks encoded so far
@@ -4920,9 +4927,11 @@ struct ProgScan {
     r.out = move(out);
     r.c = 0;
     r.n = 0;
+    r.dcs.reserve(s.dc.size());
     for( const Option<Huff>& h : s.dc ) {
       r.dcs.push_back(h ? Option<Codes>(Codes::new_(*h)) : Option<Codes>(None));
     }
+    r.acs.reserve(s.ac.size());
     for( const Option<Huff>& h : s.ac ) {
       r.acs.push_back(h ? Option<Codes>(Codes::new_(*h)) : Option<Codes>(None));
     }
@@ -6031,11 +6040,16 @@ KJ_INLINE FModel f_code_stripe(I& io, SliceMut<SliceMut<i16> > planes, Slice<usi
         if( !row_dc&&!row_ac ) {
           continue;
         }
-        // (Rust splits the plane with split_at_mut for the borrow checker: `cur` is row
-        // `slot`, `above` row `(by - 1) % rows[c]`, which differs from `slot` whenever
-        // `by > 0` with the geometries the callers build)
         SliceMut<i16> cur = planes[c].subspan(slot*len, len);
-        const i16* above = by==0 ? nullptr : planes[c].subspan(((by-1)%rows[c])*len, len).data();
+        const i16* above = nullptr;
+        if( by>0 ) {
+          usize up = (by-1)%rows[c];
+          // (Rust splits the plane at the later of the two rows: with up > slot, `cur` is
+          // `&mut a[slot * len..(slot + 1) * len]` of the first `up * len` coefficients, out of
+          // bounds (a panic) if up == slot)
+          KJ_ASSERT(!(up==slot&&len>0));
+          above = planes[c].subspan(up*len, len).data();
+        }
         // chroma: mean 7x7 count of the luma blocks at the same place (coded before)
         SliceMut<u8> hints;
         if( c>0&&v[0]%v[c]==0&&width[0]%w==0 ) {
@@ -11091,6 +11105,8 @@ struct Sink {
     if( v.size()<p+data.size() ) {
       v.resize(p+data.size(), 0);
     }
+    // self[p..p + data.len()]: the end wraps (no overflow checks) and the slice index panics
+    if( p+data.size()<p ) panic("range start index out of range for slice");
     copy(data.begin(), data.end(), v.begin()+p);
   }
 };
@@ -11847,13 +11863,18 @@ Vec<u8> decompress_with(Slice<u8> b) {
 // (not in the prelude: errno for the io::Error texts, the clock for the timing)
 #include <errno.h>
 #include <time.h>
+#include <signal.h>
 
 namespace kj {
 
-/// Seconds on a fixed clock (Instant::now()): C11's timespec_get where the C library has it,
-/// else clock() (MinGW's msvcrt; wall time on Windows).
+/// Seconds on a fixed clock (Instant::now()): POSIX's monotonic clock, else C11's timespec_get
+/// where the C library has it, else clock() (MinGW's msvcrt; wall time on Windows).
 inline f64 cli_now() {
-#ifdef TIME_UTC
+#if defined(CLOCK_MONOTONIC)&&!defined(_WIN32)
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (f64)t.tv_sec+(f64)t.tv_nsec*1e-9;
+#elif defined(TIME_UTC)
   timespec t;
   timespec_get(&t, TIME_UTC);
   return (f64)t.tv_sec+(f64)t.tv_nsec*1e-9;
@@ -11943,6 +11964,18 @@ inline String cli_display(const String& s) {
 // Display of an io::Error from the OS
 inline String cli_io_error(int code) {
   return String(strerror(code))+" (os error "+to_string(code)+")";
+}
+
+// println! / eprintln!: a write error panics, except EBADF (a closed descriptor), which Rust's
+// stdout and stderr ignore.
+inline void cli_print(FILE* f, const String& s, const char* label) {
+  errno = 0;
+  fwrite(s.data(), 1, s.size(), f);
+  if( fflush(f)!=0||ferror(f) ) {
+    int e = errno;
+    if( e!=EBADF ) panic(("failed printing to "+String(label)+": "+cli_io_error(e)).c_str());
+    clearerr(f);
+  }
 }
 
 // std::fs::read
@@ -12106,25 +12139,26 @@ void run(Slice<String> args) {
   }
   f64 dt = cli_now()-t0;
   cli_write(output, out);
-  String line = cli_display(input)+" -> "+cli_display(output)+": "+msg+" in "+cli_f2(dt)+"s\n";
-  fwrite(line.data(), 1, line.size(), stdout);
+  cli_print(stdout, cli_display(input)+" -> "+cli_display(output)+": "+msg+" in "+cli_f2(dt)+"s\n", "stdout");
 }
 }  // namespace kj
 
 #ifndef KJ_NO_MAIN
 int main(int argc, char** argv) {
+#ifdef SIGPIPE
+  // the Rust runtime ignores SIGPIPE: a closed pipe is the error EPIPE
+  signal(SIGPIPE, SIG_IGN);
+#endif
   kj::Vec<kj::String> args;
   for( int i = 1; i<argc; i++ ) args.push_back(kj::String(argv[i]));
   if( args.empty()||args[0]=="-h"||args[0]=="--help" ) {
-    printf("%s\n", kj::USAGE);
+    kj::cli_print(stdout, kj::String(kj::USAGE)+"\n", "stdout");
     return 0;
   }
   if( !kj::attempt([&] {
     kj::run(args);
   }) ) {
-    fflush(stdout);
-    kj::String line = "error: "+kj::error_msg()+"\n";
-    fwrite(line.data(), 1, line.size(), stderr);
+    kj::cli_print(stderr, "error: "+kj::error_msg()+"\n", "stderr");
     exit(1);
   }
   return 0;

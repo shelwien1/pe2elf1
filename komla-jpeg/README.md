@@ -77,7 +77,9 @@ largest are the maximum model (68.3 MB at 2^15 or more blocks per stripe) and th
 stored input (67.5 MB); the strong model takes 3.7 MB, and its stripe and row tables, also taken
 from the array, add 0.1–4 MB (at most about 30 MB at the 65,535-pixel width limit); the fast
 model 0.55 MB. What depends on the input's size (the file, the coefficients, the output) is
-allocated: one to a few hundred blocks per file.
+allocated: one to a few hundred blocks per file. A file of 100,000 tiny scans (1.1 MB), whose
+per-scan tables are allocated as in Rust, peaks at 585 MB (Rust: 510 MB) to compress and 546 MB
+(486 MB) to restore.
 
 Errors (Rust's `Err`) unwind with `longjmp` to the call that handles them, which frees every
 block allocated since it started: the containers' heap keeps its blocks on a list in allocation
@@ -134,6 +136,8 @@ at all three levels:
 * Images at the width limit (65,500 pixels; 4:2:0, progressive 4:2:0, 4:4:4, CMYK): identical
   at all three levels (the largest MCU rows the stripe coders' scratch memory has to hold).
 * The hybrid build with every module routed to C++ (`KJ_CPP=all`): identical output.
+* Console write errors (stdout or stderr on a full device or a closed pipe, a closed stdout):
+  the same exit status as the Rust tool's (an abort, or 0 for a closed descriptor).
 
 One known difference: where damaged input asks for an absurdly large allocation, the C++ tool
 panics (`panic: memory allocation failed`, abort) where Rust's allocator aborts with its own

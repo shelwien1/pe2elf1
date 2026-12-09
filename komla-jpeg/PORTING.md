@@ -20,7 +20,8 @@ namespace `kj`:
 * `Vec<T>`: Rust's `Vec` with the `std::vector` method names used (`push_back`, `resize`,
   `reserve`, `insert`, `erase`, `assign`, `truncate`, `set_len`, ...). Its elements are moved
   by `memcpy` when it grows (every type here is trivially relocatable, as all Rust types are).
-  Blocks come from the tracked heap (see Errors), 64-byte aligned.
+  Blocks come from the tracked heap (see Errors), 16-byte aligned as `malloc`'s (the 32-byte
+  aligned distributions live in model memory, see Memory).
 * `Span<T>` (pointer and length: `subspan`, ...), `Slice<T>` = `Span<const T>`
   (`&[T]`), `SliceMut<T>` = `Span<T>` (`&mut [T]`). A span converts from a `Vec`, an `Arr`, an
   `ArrVec` or a C array.
@@ -45,8 +46,8 @@ namespace `kj`:
 * `F_PRIORS` and `S_PRIORS` (`Slice<u8>`) over the arrays of the generated `priors.inc`.
 
 Headers: only C headers (`<stdint.h>`, `<stddef.h>`, `<string.h>`, `<stdlib.h>`, `<stdio.h>`,
-`<math.h>`, `<float.h>`, `<setjmp.h>`, in the prelude; `<errno.h>` and
-`<time.h>` in cli) and `<immintrin.h>`. C functions and types are written without `std::`
+`<math.h>`, `<float.h>`, `<setjmp.h>`, in the prelude; `<errno.h>`, `<time.h>` and
+`<signal.h>` in cli) and `<immintrin.h>`. C functions and types are written without `std::`
 (`fopen`, `memcpy`, `round`, `FILE`, `size_t`, ...). No C++ header, no `std::` anywhere, no
 platform headers.
 
@@ -152,6 +153,9 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
 * `Err(e)` / `return Err(x.into())` → `fail(x)`: it `longjmp`s to the innermost `attempt`, with the
   message in `error_msg()`. Without one, it prints `error: <msg>` and exits with status 1 (as the
   Rust `main` does on Err).
+* `println!` / `eprintln!` → `cli_print(stdout|stderr, line, label)`: a write error panics as
+  Rust's does, except EBADF (a closed descriptor), which Rust ignores; `main` ignores SIGPIPE as
+  the Rust runtime does, so a closed pipe is the error EPIPE.
 * `expr?` on a `Result` → just `expr` (the failure propagates).
 * `match r { Ok(v) => A, Err(e) => B }`, `if let Ok(..)`, `.is_ok()`, `.ok()`, `.unwrap_or(..)`,
   `.map_err(..)` on a Result → `if (attempt([&] { v = ...; })) A else B` (`attempt(f)` runs `f`
@@ -238,7 +242,10 @@ if ever needed, must be stable where Rust's is: `sort`, `sort_by`, `sort_by_key`
 * The stripe coders also take their per-stripe tables from model memory, and under a
   `ModelMark` (which releases what was taken after it at its end) the scratch of each MCU row.
 * What depends on the input's size (file buffers, coefficients, containers' sections) stays in
-  `Vec`s; small bounded lists (components, Huffman tables, MCU blocks) are `ArrVec`s or `Arr`s.
+  `Vec`s; small bounded lists (components, MCU blocks) are `ArrVec`s or `Arr`s. A list that
+  exists once per scan stays a `Vec` (on the heap at its length, as in Rust) even where it is
+  bounded: a file can hold 100,000s of scans, and their Huffman tables at their bound took six
+  times Rust's memory.
 
 ## Layout of `komla-jpeg.cpp`
 * Sections in the Rust file's order: `prelude` (C++ only), `root` (root items incl. `NATURAL`, CRC,
