@@ -34,6 +34,7 @@ accepts any file and `d` always restores it exactly.
 | `priors/*.bin` | the fast and strong model priors, embedded at build time |
 | `tools/gen_priors.py` | turns the priors into `priors.inc` (C arrays), which the build generates |
 | `tools/train.cpp` | trainer of the priors (see Priors) |
+| `ALGORITHMS.md` | the compression algorithms: JPEG layer, containers, entropy coders, the three models |
 | `PORTING.md` | the Rust → C++ translation rules the code follows |
 | `tests/compare.sh` | compares the C++ tool with the Rust tool on a set of files |
 | `tests/damage.py` | damaged-container test (bit flips and truncations must fail cleanly) |
