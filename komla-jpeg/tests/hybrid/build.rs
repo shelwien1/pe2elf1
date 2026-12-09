@@ -1,4 +1,5 @@
-// Compiles the C++ port (../../komla-jpeg.cpp, through ffi.cpp) into a static library.
+// Compiles the C++ port (../../komla-jpeg.cpp and the .inc files it includes, through ffi.cpp)
+// into a static library.
 use std::process::Command;
 fn main() {
     let out = std::env::var("OUT_DIR").unwrap();
@@ -19,4 +20,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=KJ_CXXFLAGS");
     println!("cargo:rerun-if-changed={here}/ffi.cpp");
     println!("cargo:rerun-if-changed={src}/komla-jpeg.cpp");
+    for e in std::fs::read_dir(&src).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().map_or(false, |x| x == "inc") {
+            println!("cargo:rerun-if-changed={}", p.display());
+        }
+    }
 }

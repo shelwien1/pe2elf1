@@ -30,7 +30,8 @@ accepts any file and `d` always restores it exactly.
 
 | | |
 |---|---|
-| `komla-jpeg.cpp` | the whole program, one file, sections in the Rust file's order |
+| `komla-jpeg.cpp` | the program, one translation unit, sections in the Rust file's order: constants, tables, small functions |
+| `<section>_*.inc` | its structs (`strong_SModel.inc`) and its functions of 40 lines or more (`mod_restore.inc`, `strong_SModel_block.inc`), one per file, included by `komla-jpeg.cpp` |
 | `priors/*.bin` | the fast and strong model priors, embedded at build time |
 | `tools/gen_priors.py` | turns the priors into `priors.inc` (C arrays), which the build generates |
 | `tools/train.cpp` | trainer of the priors (see Priors) |

@@ -1,7 +1,8 @@
 # Rust → C++ translation rules for komla-jpeg
 
 Source: `main.rs` (single-file Rust, 10,021 lines). Target: `komla-jpeg.cpp`, C++17, Clang 18 /
-GCC 13, one file whose sections follow the Rust file's, everything inside `namespace kj { ... }`.
+GCC 13, one translation unit whose sections follow the Rust file's (the structs and the large
+functions in `.inc` files, see Layout), everything inside `namespace kj { ... }`.
 The port was written section by section under these rules; they remain the rules for any change,
 so that the C++ code can be compared with the Rust line by line.
 The C++ output must be **bit-exact** with the Rust program (compressed files byte-identical, decode
@@ -254,6 +255,20 @@ if ever needed, must be stable where Rust's is: `sort`, `sort_by`, `sort_by_key`
   `huff`, `bytecm`, `fast`, `strong`, `model`, `mod` (containers), `cli`.
 * Each starts with `// ===== <section> =====` and the Rust section's leading comment block, and
   wraps its content in `namespace kj { ... }`.
+* `komla-jpeg.cpp` itself holds each section's constants, tables, aliases and small functions.
+  The rest is in `.inc` files next to it (no subdirectories), named after the section, each
+  included at the place its item has in the section:
+  * a struct: `<section>_<Name>.inc`, with the specializations of a template in the same file
+    (the strong section defines `SSimdOps` once per build target: `strong_SSimdOps_x86.inc`
+    and `strong_SSimdOps_scalar.inc`);
+  * a function of 40 lines or more: `<section>_<name>.inc`;
+  * a member function of 40 lines or more, or a nested struct: `<section>_<Struct>_<name>.inc`,
+    included in the struct's body and written without the body's indentation.
+
+  An `.inc` file starts with a comment line that names its item, holds the item with its doc
+  comment, and is not compiled on its own. An `#if` around an item stays in `komla-jpeg.cpp`,
+  around the `#include`. A new struct, or a function that reaches 40 lines, gets its file; the
+  Makefile depends on `*_*.inc` (`priors.inc` is the generated one).
 * C++ needs declarations before use: order types and functions so that the file compiles
   top-to-bottom (forward-declare, or define member functions out of class after the types they
   need). Items of earlier sections are visible; items of later sections are not.

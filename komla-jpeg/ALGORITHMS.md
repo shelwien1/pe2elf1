@@ -1,7 +1,8 @@
 # komla-jpeg: compression algorithms
 
 What `komla-jpeg.cpp` does to a file. Names in `code` are identifiers in the source; the section
-names (`format`, `huff`, ...) are its `// ===== name =====` markers, listed at the end. The
+names (`format`, `huff`, ...) are its `// ===== name =====` markers and the prefixes of its
+`.inc` files, listed at the end. The
 constants are the ones in the code.
 
 ## 1. Overview
@@ -601,18 +602,23 @@ Encoder and decoder must compute the same model state at every step, on every ma
 
 ## Where it is
 
-| section | content |
-|---|---|
-| `root` | CRC-32; rANS coder, `Cdf`, bits; tokens and the context bucket tables of levels 1 and 2 |
-| `coder` | binary range coder |
-| `detmath` | `exp`, `ln` |
-| `primitives` | logistic tables, counters, `CtxTable`, `Mixer`, `Apm` |
-| `ols` | online least squares |
-| `format` | JPEG parser, Huffman decoder, reference scan encoder, `SideCoder` |
-| `huff` | fast scan encoder, `Side`, `Choices` |
-| `bytecm` | `BModel`, `Lite` |
-| `fast` | fast model and its stripe coder |
-| `strong` | strong model and its stripe coder, `encode_bytes` |
-| `model` | maximum model |
-| `mod` | containers, stripes, nesting, restore |
-| `cli` | command line |
+A section is a part of `komla-jpeg.cpp` (its constants, tables and small functions) and the
+`.inc` files with its prefix, which `komla-jpeg.cpp` includes: a struct `X` is in
+`<section>_X.inc`, a function of 40 lines or more in `<section>_<name>.inc`, a member function
+of that size in `<section>_<Struct>_<name>.inc`.
+
+| section | content | main files |
+|---|---|---|
+| `root` | CRC-32; rANS coder, `Cdf`, bits; tokens and the context bucket tables of levels 1 and 2 | `root_RansEnc.inc`, `root_RansDec.inc`, `root_Cdf.inc`, `root_CountedBits.inc` |
+| `coder` | binary range coder | `coder_Encoder.inc`, `coder_Decoder.inc` |
+| `detmath` | `exp`, `ln` | |
+| `primitives` | logistic tables, counters, `CtxTable`, `Mixer`, `Apm` | `primitives_CtxTable.inc`, `primitives_Mixer.inc`, `primitives_Apm.inc` |
+| `ols` | online least squares | `ols_Ols.inc` |
+| `format` | JPEG parser, Huffman decoder, reference scan encoder, `SideCoder` | `format_parse.inc`, `format_ScanDec.inc`, `format_m_encode_scan.inc`, `format_SideCoder.inc` |
+| `huff` | fast scan encoder, `Side`, `Choices` | `huff_SeqScan.inc`, `huff_ProgScan.inc`, `huff_Choices.inc` |
+| `bytecm` | `BModel`, `Lite` | `bytecm_BModel.inc`, `bytecm_Lite.inc`, `bytecm_Match.inc` |
+| `fast` | fast model and its stripe coder | `fast_FModel.inc`, `fast_FModel_block.inc`, `fast_f_code_stripe.inc` |
+| `strong` | strong model and its stripe coder, `encode_bytes` | `strong_SModel.inc`, `strong_SModel_block.inc`, `strong_s_code_stripe.inc` |
+| `model` | maximum model | `model_MModel.inc`, `model_MModel_code_block.inc` |
+| `mod` | containers, stripes, nesting, restore | `mod_analyze.inc`, `mod_analyze_fast.inc`, `mod_encode_blob.inc`, `mod_restore.inc` |
+| `cli` | command line | `cli_run.inc` |
