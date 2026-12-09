@@ -88,20 +88,21 @@ order.
 ## Speed
 
 Minimum CPU seconds over several runs, Linux x86-64 with AVX2 (4 cores, other jobs running, so
-±5%); Rust built with its crate's release profile, the C++ builds with the Makefile's defaults
+±10%); Rust built with its crate's release profile, the C++ builds with the Makefile's defaults
 (`-O3`, x86-64-v3), the last column with `ARCH=-march=x86-64` (SSE2).
 
 | file | level | Rust c / d | C++ Clang 18 c / d | C++ GCC 13 c / d | Clang, SSE2 c / d |
 |---|---|---|---|---|---|
-| big_420.jpg, 4096x3072, 1.4 MB | -2 | 0.247 / 0.221 | 0.248 / 0.234 | 0.304 / 0.292 | 0.341 / 0.328 |
-| | -1 | 0.123 / 0.093 | 0.123 / 0.088 | 0.147 / 0.146 | 0.128 / 0.095 |
-| | -3 | 5.61 / 5.73 | 4.30 / 4.40 | 4.38 / 4.35 | 4.50 / 4.51 |
-| A10.jpg, 1152x864 4:4:4, 842 kB | -2 | 0.106 / 0.101 | 0.106 / 0.097 | 0.137 / 0.124 | 0.129 / 0.122 |
-| | -1 | 0.059 / 0.045 | 0.059 / 0.043 | 0.065 / 0.057 | 0.063 / 0.046 |
+| big_420.jpg, 4096x3072, 1.4 MB | -2 | 0.225 / 0.203 | 0.247 / 0.218 | 0.296 / 0.283 | 0.371 / 0.308 |
+| | -1 | 0.118 / 0.087 | 0.108 / 0.080 | 0.131 / 0.096 | 0.117 / 0.093 |
+| | -3 | 6.21 / 5.83 | 4.89 / 4.82 | 4.95 / 5.02 | 5.14 / 5.05 |
+| A10.jpg, 1152x864 4:4:4, 842 kB | -2 | 0.104 / 0.097 | 0.116 / 0.101 | 0.133 / 0.126 | 0.144 / 0.123 |
+| | -1 | 0.057 / 0.042 | 0.053 / 0.039 | 0.059 / 0.047 | 0.055 / 0.046 |
 
-Clang matches rustc, which also uses LLVM. GCC executes more instructions on the
-arithmetic-coder loops, mispredicts more branches, and does not inline the generic coder into the
-stripe coders' entry points (`KJ_FLATTEN` is applied only for Clang: GCC's `flatten` made it slower).
+Clang is within the noise of rustc (which also uses LLVM) at -1 and -2, and faster at -3. GCC
+executes more instructions on the arithmetic-coder loops, mispredicts more branches, and does not
+inline the generic coder into the stripe coders' entry points (`KJ_FLATTEN` is applied only for
+Clang: GCC's `flatten` made it slower).
 
 ## Tests
 

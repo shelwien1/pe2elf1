@@ -191,7 +191,8 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
   closures → lambdas capturing by reference `[&]` unless Rust uses `move` semantics that matter.
 * `progress: &mut dyn FnMut(f32)` → `const FnRef<void(f32)>& progress` (pass a named lambda; a
   temporary would end before the `FnRef`).
-* `#[inline(always)]` → `KJ_INLINE`; `#[inline]` → `inline`; `#[inline(never)]` → `KJ_NOINLINE`.
+* `#[inline(always)]` → `KJ_INLINE`; `#[inline]` → `inline`; `#[inline(never)]` → `KJ_NOINLINE`;
+  `#[cold]` → nothing (GCC's `cold` on the decoders' `next_chunk` made decoding 1.6x slower).
 * No run-time CPU dispatch: the build target decides. `#[target_feature(enable = "avx2...")]
   unsafe fn` → a plain function under `#if KJ_AVX2`; Rust's `if has_avx2() { x_avx2(..) } else {
   x_sse2(..) }` → one function using the version the target has (`FTarget`/`STarget`, the lane

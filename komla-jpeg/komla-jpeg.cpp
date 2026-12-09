@@ -1992,7 +1992,8 @@ template <class L_, class R> struct RansDec {
     return d;
   }
 
-  __attribute__((cold)) void next_chunk() {
+  // (#[cold], not marked in C++: GCC then decodes up to 1.6x slower; Clang is unaffected)
+  void next_chunk() {
     // (Rust evaluates `(self.word() << 16) | self.word()` left to right)
     u32 h = word();
     u32 l = word();
