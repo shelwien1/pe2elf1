@@ -5,7 +5,8 @@ fn main() {
     let here = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let src = format!("{here}/../..");
     let mut c = Command::new(std::env::var("CXX").unwrap_or("clang++".into()));
-    c.args(["-std=c++17", "-O2", "-fwrapv", "-ffp-contract=off", "-fno-strict-aliasing", "-fno-exceptions", "-fno-rtti", "-nostdinc++", "-c", "-o"]).arg(format!("{out}/ffi.o")).arg(format!("-I{src}")).arg(format!("{here}/ffi.cpp"));
+    c.args(["-std=c++17", "-O2", "-fwrapv", "-ffp-contract=off", "-fno-strict-aliasing", "-fno-exceptions", "-fno-rtti", "-nostdinc++", "-march=x86-64-v3", "-mprefer-vector-width=128", "-c", "-o"]).arg(format!("{out}/ffi.o")).arg(format!("-I{src}")).arg(format!("{here}/ffi.cpp"));
+    // (the build target, as the Makefile's ARCH; KJ_CXXFLAGS="-march=x86-64" for the SSE2 paths)
     if let Ok(x) = std::env::var("KJ_CXXFLAGS") {
         c.args(x.split_whitespace());
     }

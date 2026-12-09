@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """damage.py <komla-jpeg> <small jpeg>...   (T6)
 
-Compresses each file in every mode, then flips bits 0x01, 0x10 and 0x80 of every byte of the result
+Compresses each file at every level, then flips bits 0x01, 0x10 and 0x80 of every byte of the result
 and truncates it: `komla-jpeg d` must either fail and leave no output file, or restore the exact
 original. Any other outcome is reported; exit status 1 if there was one. Meant for files of a few
 kB: it runs the tool three times per container byte."""
@@ -14,7 +14,7 @@ def main():
     p = lambda n: os.path.join(tmp, n)
     for f in files:
         orig = open(f, 'rb').read()
-        for m in 'sfm':
+        for m in '123':
             if subprocess.run([kj, 'c', '-' + m, f, p('c')], capture_output=True).returncode != 0:
                 print(f'FAIL {f} -{m}: compress failed'); bad += 1; continue
             c = open(p('c'), 'rb').read()

@@ -39,13 +39,13 @@ namespace `kj`:
 * Model memory: `ModelScope`, `ModelMark`, `model_vec<T>(n, v)` (see Memory).
 * `lz32/lz64/lz16`, `tz32/tz64`, `pop32/pop64` (GCC/Clang builtins), `bit_cast<T>(x)` (memcpy),
   `uabs32/uabs64/uabs16`, `sat_sub`, `f2i<T>(f64)`, `select_unpredictable`, `prefetch_ro`.
-* Macros `KJ_INLINE` (= `#[inline(always)]`), `KJ_NOINLINE`, `KJ_FLATTEN`, `KJ_AVX2`
-  (= `#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]`), `KJ_X86` (defined on x86-64;
-  `#[cfg(target_arch = "x86_64")]` → `#if KJ_X86`, `#[cfg(not(...))]` → `#else`/`#if !KJ_X86`).
+* Macros `KJ_INLINE` (= `#[inline(always)]`), `KJ_NOINLINE`, `KJ_FLATTEN`, `KJ_X86` (defined on
+  x86-64; `#[cfg(target_arch = "x86_64")]` → `#if KJ_X86`, `#[cfg(not(...))]` → `#else`/`#if
+  !KJ_X86`), `KJ_AVX2` (1 where the build target has AVX2, BMI1/2, LZCNT and POPCNT, else 0).
 * `F_PRIORS` and `S_PRIORS` (`Slice<u8>`) over the arrays of the generated `priors.inc`.
 
 Headers: only C headers (`<stdint.h>`, `<stddef.h>`, `<string.h>`, `<stdlib.h>`, `<stdio.h>`,
-`<math.h>`, `<float.h>`, `<setjmp.h>`, in the prelude; `<cpuid.h>` in root; `<errno.h>` and
+`<math.h>`, `<float.h>`, `<setjmp.h>`, in the prelude; `<errno.h>` and
 `<time.h>` in cli) and `<immintrin.h>`. C functions and types are written without `std::`
 (`fopen`, `memcpy`, `round`, `FILE`, `size_t`, ...). No C++ header, no `std::` anywhere, no
 platform headers.
@@ -187,16 +187,18 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
 * `progress: &mut dyn FnMut(f32)` → `const FnRef<void(f32)>& progress` (pass a named lambda; a
   temporary would end before the `FnRef`).
 * `#[inline(always)]` → `KJ_INLINE`; `#[inline]` → `inline`; `#[inline(never)]` → `KJ_NOINLINE`.
-* `#[target_feature(enable = "avx2...")] unsafe fn` → `KJ_AVX2` function. AVX2 intrinsics may only
-  appear in `KJ_AVX2` functions. Generic code instantiated for AVX2 lanes (e.g.
-  `f_encode_with::<FAvx2>` called from `f_encode_avx2`) must be inlined into the `KJ_AVX2` entry
-  function for speed: mark that entry function `KJ_AVX2 KJ_FLATTEN` (+ `KJ_NOINLINE`).
+* No run-time CPU dispatch: the build target decides. `#[target_feature(enable = "avx2...")]
+  unsafe fn` → a plain function under `#if KJ_AVX2`; Rust's `if has_avx2() { x_avx2(..) } else {
+  x_sse2(..) }` → one function using the version the target has (`FTarget`/`STarget`, the lane
+  types `FAvx2`/`SAvx2` where `KJ_AVX2`, else `FBase`/`SBase`). Generic code instantiated for the
+  lanes (e.g. `f_encode_with<FTarget>` called from `f_encode_stripe`) must be inlined into that
+  entry function for speed: mark it `KJ_FLATTEN KJ_NOINLINE`.
 * Intrinsics: same names in `<immintrin.h>`. `core::arch::asm!("/* {0} */", inout(xmm_reg) v, ...)`
   (an optimisation barrier) → `__asm__("" : "+x"(v));`.
 * `std::hint::select_unpredictable(c, a, b)` → `select_unpredictable(c, a, b)` (types must match).
 * `get_unchecked(i)` / `get_unchecked_mut(i)` → `[i]`.
 * `OnceLock` lazy tables → a global table and a flag, filled by a `KJ_NOINLINE` function on
-  first use (`tables()`, `reciprocals()`, `has_avx2()`); the program has one thread.
+  first use (`tables()`, `reciprocals()`); the program has one thread.
 * `const` / `static` items: `const X: u32 = 5;` → `constexpr u32 X = 5;`. Tables built by a Rust
   `const { ... }` block → `constexpr Arr<...> X = [] { ...; return t; }();` (a constexpr
   lambda with loops; C++17 rules: initialize every variable). If a table cannot be `constexpr`
@@ -231,7 +233,7 @@ if ever needed, must be stable where Rust's is: `sort`, `sort_by`, `sort_by_key`
 
 ## Layout of `komla-jpeg.cpp`
 * Sections in the Rust file's order: `prelude` (C++ only), `root` (root items incl. `NATURAL`, CRC,
-  `has_avx2`, shared fast/strong tables), `coder`, `detmath`, `primitives`, `ols`, `format`,
+  shared fast/strong tables), `coder`, `detmath`, `primitives`, `ols`, `format`,
   `huff`, `bytecm`, `fast`, `strong`, `model`, `mod` (containers), `cli`.
 * Each starts with `// ===== <section> =====` and the Rust section's leading comment block, and
   wraps its content in `namespace kj { ... }`.
@@ -253,5 +255,5 @@ if ever needed, must be stable where Rust's is: `sort`, `sort_by`, `sort_by_key`
 `-Wsign-compare` warnings in particular usually mean a missing cast), and link without the C++
 library (`nm` shows no `std::` or `__cxa_` symbol). Then compare with the Rust
 tool on a set of files: `EXTRA=1 tests/compare.sh <rust komla-jpeg> ./komla-jpeg <files>`, which
-also covers `-t` and the SSE2 paths. To localise a difference, build the hybrid (README.md) and
+also covers `-t`; for the SSE2 paths, again on a `make ARCH=-march=x86-64` build. To localise a difference, build the hybrid (README.md) and
 route one module at a time to C++ with `KJ_CPP`.

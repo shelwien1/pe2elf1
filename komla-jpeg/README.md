@@ -3,15 +3,18 @@
 Lossless JPEG recompression: a C++17 port of the single-file Rust `komla-jpeg` console tool, which
 is derived from Komla ([paatai/Compress](https://github.com/paatai/Compress) at commit 40ca780, MIT,
 see `LICENSE`). It writes and reads the same `.komla` containers, and its output is byte-identical
-to the Rust tool's in every mode.
+to the Rust tool's at every level.
 
 ```
-komla-jpeg c [-s|-f|-m] [-t] <input> <output>
+komla-jpeg c [-1|-2|-3] [-t] <input> <output>
 komla-jpeg d <input> <output>
 
-  -s, --strong   Komla strong (default)      -f, --fast   Komla fast
-  -m, --maximum  Komla maximum               -t           decode the result and compare before writing
+  -1  Komla fast       -2  Komla strong (default)       -3  Komla maximum
+  -t  decode the result and compare before writing
 ```
+
+The levels are the Rust tool's modes `-f`, `-s` and `-m` (`--fast`, `--strong`, `--maximum`),
+which this tool does not accept.
 
 Input that is not a JPEG the models can code is stored (with a general-purpose byte coder), so `c`
 accepts any file and `d` always restores it exactly.
@@ -35,18 +38,18 @@ Needs a 64-bit C++17 compiler (Clang or GCC; MSVC is not supported: the code use
 GCC/Clang attributes and builtins) and Python 3 for `priors.inc`. It uses no C++ library: it is
 compiled with `-fno-exceptions -fno-rtti -nostdinc++` (C headers only) and linked without
 libstdc++/libc++, so the program needs just the C library, libm and the compiler's runtime
-(libgcc or compiler-rt: `__int128` division, CPU detection). Any C library with C99 headers
+(libgcc or compiler-rt: `__int128` division). Any C library with C99 headers
 should do, e.g. VS2019's UCRT with Clang (not tested here). The code is also valid C++20.
 
 ```bash
 make
 ```
 
-builds `./komla-jpeg` with `clang++ -O3`. Other targets:
+builds `./komla-jpeg` with `clang++ -O3` for the build target in `ARCH`. Other targets:
 
 | | |
 |---|---|
-| `make CXX=g++` | GCC build: identical output, 1.1–2x slower than Clang (see below) |
+| `make CXX=g++` | GCC build: identical output, up to 1.7x slower than Clang (see Speed) |
 | `make komla-jpeg.exe` | Windows x86-64 cross build with MinGW-w64: compiled by Clang, linked by `x86_64-w64-mingw32-gcc` (no C++ library); `WINCC=x86_64-w64-mingw32-g++` compiles with MinGW's GCC instead |
 | `make komla-jpeg-san` | `-O1` build with ASan, UBSan and bounds-checked containers (`KJ_BOUNDS`); `CXX=g++` uses GCC's sanitizer runtime |
 | `make komla-jpeg-train` | the priors trainer (see Priors) |
@@ -54,9 +57,14 @@ builds `./komla-jpeg` with `clang++ -O3`. Other targets:
 The flags `-fwrapv -ffp-contract=off -fno-strict-aliasing` are required: Rust's release-build
 integer wrapping and its unfused floating point are part of the format.
 
-On x86-64 the code needs only SSE2 and dispatches to AVX2/BMI2 versions of the hot loops at run
-time, like the Rust tool. `KOMLA_JPEG_NOAVX2=1` forces the SSE2 paths (same output). Other
-architectures use the portable code (not tested).
+The hot loops have SSE2 and AVX2/BMI2 versions on x86-64; the build target chooses, at compile
+time (the Rust tool chooses at run time). The Makefile's default on an x86-64 host is
+`ARCH="-march=x86-64-v3 -mprefer-vector-width=128"`: AVX2, BMI1/2, LZCNT (Intel Haswell, AMD Zen
+and later). The binary does not check the CPU, and stops with an illegal instruction on one without
+them; for those, `make ARCH=-march=x86-64` builds the SSE2 versions (any x86-64; same output,
+`-2` 1.2–1.4x slower, `-1` and `-3` up to 1.1x; see Speed). `-mprefer-vector-width=128` keeps the compiler's
+own vectorization at 128 bits (the explicit AVX2 code is 256-bit): with 256 bits, `-3` is 10-15%
+slower. Other architectures use the portable code (not tested), with `ARCH` empty unless given.
 
 The code has no platform-specific parts: file names go through `argv` and `fopen`, so on Windows
 they are limited to the ANSI code page.
@@ -78,19 +86,20 @@ order.
 ## Speed
 
 Minimum CPU seconds over several runs, Linux x86-64 with AVX2 (4 cores, other jobs running, so
-±5%); Rust built with its crate's release profile.
+±5%); Rust built with its crate's release profile, the C++ builds with the Makefile's defaults
+(`-O3`, x86-64-v3), the last column with `ARCH=-march=x86-64` (SSE2).
 
-| file | mode | Rust c / d | C++ Clang 18 -O3 c / d | C++ GCC 13 -O3 c / d |
-|---|---|---|---|---|
-| big_420.jpg, 4096x3072, 1.4 MB | strong | 0.239 / 0.214 | 0.241 / 0.217 | 0.336 / 0.305 |
-| | fast | 0.123 / 0.094 | 0.123 / 0.091 | 0.170 / 0.190 |
-| | maximum | 5.88 / 5.97 | 4.81 / 4.84 | 5.21 / 5.33 |
-| A10.jpg, 1152x864 4:4:4, 842 kB | strong | 0.105 / 0.096 | 0.115 / 0.109 | 0.145 / 0.128 |
-| | fast | 0.061 / 0.046 | 0.065 / 0.047 | 0.077 / 0.075 |
+| file | level | Rust c / d | C++ Clang 18 c / d | C++ GCC 13 c / d | Clang, SSE2 c / d |
+|---|---|---|---|---|---|
+| big_420.jpg, 4096x3072, 1.4 MB | -2 | 0.247 / 0.221 | 0.248 / 0.234 | 0.304 / 0.292 | 0.341 / 0.328 |
+| | -1 | 0.123 / 0.093 | 0.123 / 0.088 | 0.147 / 0.146 | 0.128 / 0.095 |
+| | -3 | 5.61 / 5.73 | 4.30 / 4.40 | 4.38 / 4.35 | 4.50 / 4.51 |
+| A10.jpg, 1152x864 4:4:4, 842 kB | -2 | 0.106 / 0.101 | 0.106 / 0.097 | 0.137 / 0.124 | 0.129 / 0.122 |
+| | -1 | 0.059 / 0.045 | 0.059 / 0.043 | 0.065 / 0.057 | 0.063 / 0.046 |
 
 Clang matches rustc, which also uses LLVM. GCC executes more instructions on the
 arithmetic-coder loops, mispredicts more branches, and does not inline the generic coder into the
-AVX2 entry points (`KJ_FLATTEN` is applied only for Clang: GCC's `flatten` made it slower).
+stripe coders' entry points (`KJ_FLATTEN` is applied only for Clang: GCC's `flatten` made it slower).
 
 ## Tests
 
@@ -98,9 +107,9 @@ AVX2 entry points (`KJ_FLATTEN` is applied only for Clang: GCC's `flatten` made 
 EXTRA=1 tests/compare.sh <rust komla-jpeg> ./komla-jpeg <files>...
 ```
 
-For every file and mode (`MODES`, default `s f m`) the C++ `c` output must equal the Rust output
+For every file and level (`LEVELS`, default `1 2 3`) the C++ `c` output must equal the Rust output
 byte for byte, each tool must decode the other's container to the original, and with `EXTRA=1`
-also `c -t` and the SSE2 paths (`KOMLA_JPEG_NOAVX2=1`) are checked.
+also `c -t` is checked. The SSE2 paths are checked by running it on an `ARCH=-march=x86-64` build.
 
 ```bash
 tests/damage.py ./komla-jpeg <small jpeg>...
@@ -112,17 +121,18 @@ the original exactly.
 What was checked for this port, on 33 files (A10.jpg and variants made from it: progressive,
 4:2:0/4:2:2/4:4:4, grey, CMYK, restart intervals, odd sizes, optimised tables, truncated and
 doubled files; three large images up to 6000x4000; small fixtures; damaged and non-JPEG inputs),
-in all three modes:
+at all three levels:
 
-* `compare.sh` with `EXTRA=1`: 99/99 file/mode pairs identical, for the Clang and the GCC build.
+* `compare.sh` with `EXTRA=1`: 99/99 file/level pairs identical, for the Clang build (x86-64-v3
+  and x86-64 targets) and the GCC build.
 * The Windows build (`make komla-jpeg.exe`) under Wine 9.0: 99/99 identical `c` outputs and `d`
   round trips.
 * Damaged containers: every byte flipped (0x01, 0x10, 0x80) and every truncation, for 7 small
-  files in strong and fast mode (58,398 cases) and one in maximum mode (3,667 cases): the
+  files at `-1` and `-2` (58,398 cases) and two at `-3` (12,342 cases): the
   ASan/UBSan build (GCC's sanitizers) fails or succeeds exactly when the Rust tool does, with the
   same output, and there are no sanitizer reports.
 * Images at the width limit (65,500 pixels; 4:2:0, progressive 4:2:0, 4:4:4, CMYK): identical
-  in all three modes (the largest MCU rows the stripe coders' scratch memory has to hold).
+  at all three levels (the largest MCU rows the stripe coders' scratch memory has to hold).
 * The hybrid build with every module routed to C++ (`KJ_CPP=all`): identical output.
 
 One known difference: where damaged input asks for an absurdly large allocation, the C++ tool
@@ -183,6 +193,8 @@ make priors.inc
 cd tests/hybrid && ./setup.sh <rust komla-jpeg crate dir> && cargo build --release
 KJ_CPP=bytecm,lite,fast target/release/komla-jpeg-hybrid c -f in.jpg out.komla
 ```
+
+(It is the Rust tool, so it takes the Rust options, `-f`, `-s`, `-m`.)
 
 `KJ_CPP` takes a comma-separated list of `bytecm`, `lite`, `bytes`, `fast`, `strong`, `max`, or
 `all`; unset, the program is the plain Rust tool. `setup.sh` copies the crate's `main.rs` and
