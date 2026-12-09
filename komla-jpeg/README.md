@@ -3,18 +3,25 @@
 Lossless JPEG recompression: a C++17 port of the single-file Rust `komla-jpeg` console tool, which
 is derived from Komla ([paatai/Compress](https://github.com/paatai/Compress) at commit 40ca780, MIT,
 see `LICENSE`). It writes and reads the same `.komla` containers, and its output is byte-identical
-to the Rust tool's at every level.
+to the Rust tool's at every level (`-z`, this port's own option, aside).
 
 ```
-komla-jpeg c [-1|-2|-3] [-t] <input> <output>
+komla-jpeg c [-1|-2|-3] [-t] [-z] <input> <output>
 komla-jpeg d <input> <output>
 
   -1  Komla fast       -2  Komla strong (default)       -3  Komla maximum
   -t  decode the result and compare before writing
+  -z  start -1/-2 from constant statistics, not the built-in priors (this tool only)
 ```
 
 The levels are the Rust tool's modes `-f`, `-s` and `-m` (`--fast`, `--strong`, `--maximum`),
 which this tool does not accept.
+
+`-z` codes `-1` and `-2` without the priors (see Priors): every stripe's model starts from the
+constant initial statistics in the code (flat or geometric distributions, zero prediction
+weights), as the trainer does. Output is about 4% larger (3.9% at `-1`, 4.1% at `-2` over the
+test files; 3.5–4.7% on the two photos of the Speed table). The container then has version 2, which `d` reads and the Rust tool
+rejects (`unsupported Komla JPEG version 2`). `-3` uses no priors, so `-z` does not change it.
 
 Input that is not a JPEG the models can code is stored (with a general-purpose byte coder), so `c`
 accepts any file and `d` always restores it exactly.
@@ -140,15 +147,20 @@ at all three levels:
 * Console write errors (stdout or stderr on a full device or a closed pipe, a closed stdout):
   the same exit status as the Rust tool's (an abort, or 0 for a closed descriptor).
 
-One known difference: where damaged input asks for an absurdly large allocation, the C++ tool
-panics (`panic: memory allocation failed`, abort) where Rust's allocator aborts with its own
-message; the exit is abnormal in both, and no output file is written.
+Known differences:
+* Where damaged input asks for an absurdly large allocation, the C++ tool panics (`panic: memory
+  allocation failed`, abort) where Rust's allocator aborts with its own message; the exit is
+  abnormal in both, and no output file is written.
+* Version 2 is a `-z` container to the C++ tool. A Rust container whose version byte is damaged
+  into 2 is rejected by the Rust tool; the C++ tool decodes it without the priors, which fails the
+  checksum, except for stored files (no models), which it restores. A nested container with
+  version 2 inside a version 1 one is rejected by both alike.
 
 ## Priors
 
 `priors/fast_priors.bin` and `priors/strong_priors.bin` (upstream's, unchanged) hold the initial
 distributions of the fast and strong models, and the strong model's interior prediction weights.
-Every stripe starts from them; without them (flat distributions) the output is 4–8% larger. They
+Every stripe starts from them; without them (`c -z`, flat distributions) the output is 4–8% larger. They
 are byte streams that the models' `load` functions parse:
 
 * fast: every table entry as its n−1 cumulative frequencies (u16, of 2^15) and an update count

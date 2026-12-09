@@ -4,18 +4,20 @@
 Compresses each file at every level, then flips bits 0x01, 0x10 and 0x80 of every byte of the result
 and truncates it: `komla-jpeg d` must either fail and leave no output file, or restore the exact
 original. Any other outcome is reported; exit status 1 if there was one. Meant for files of a few
-kB: it runs the tool three times per container byte."""
+kB: it runs the tool three times per container byte. Env LEVELS (default 123) picks the levels,
+FLAGS adds options to `c` (FLAGS=-z: containers without the priors)."""
 import os, subprocess, sys, tempfile
 
 def main():
     if len(sys.argv) < 3: sys.exit(__doc__)
     kj, files = sys.argv[1], sys.argv[2:]
+    levels, flags = os.environ.get('LEVELS', '123'), os.environ.get('FLAGS', '').split()
     tmp = tempfile.mkdtemp(); bad = 0
     p = lambda n: os.path.join(tmp, n)
     for f in files:
         orig = open(f, 'rb').read()
-        for m in '123':
-            if subprocess.run([kj, 'c', '-' + m, f, p('c')], capture_output=True).returncode != 0:
+        for m in levels:
+            if subprocess.run([kj, 'c', '-' + m, *flags, f, p('c')], capture_output=True).returncode != 0:
                 print(f'FAIL {f} -{m}: compress failed'); bad += 1; continue
             c = open(p('c'), 'rb').read()
             cases = [(f'flip {b:#04x} at {i}', c[:i] + bytes([c[i] ^ b]) + c[i + 1:]) for i in range(len(c)) for b in (1, 0x10, 0x80)]

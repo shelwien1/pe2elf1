@@ -1440,6 +1440,10 @@ template <class T> void train_attach(T& t, const char* name) {
           }                                                           \
         } while( 0 )
 #endif
+
+// (C++ only, `c -z`) The fast and strong models start from their constant initial statistics,
+// as with empty priors, instead of the priors; their containers say so (`VERSION_FLAT`).
+inline bool g_no_priors = false;
 }  // namespace kj
 
 // ===== root =====
@@ -5717,7 +5721,7 @@ struct FModel {
       FTable::new_(2*8*4*4, NTOK, FCdf::new_(NTOK, geo)),
       FBits::new_(2*2*5*5),
     };
-    if( !F_PRIORS.empty() ) {
+    if( !F_PRIORS.empty()&&!g_no_priors ) {
       Slice<u8> p = F_PRIORS;
       bool ok = m.nz_hi.load(p)&&m.nz_lo.load(p)&&m.zero.load(p)&&m.mag.load(p)&&m.nze.load(p)&&m.ezero.load(p)&&m.emag.load(p)&&m.esign.load(p)&&m.esc.load(p)&&m.dc.load(p)&&m.emant.load(p);
       if( !(ok&&p.empty()) ) panic("priors do not match the model");
@@ -7338,7 +7342,7 @@ struct SModel {
     m.emag_w = Walk::new_(2*2*7*4);
     m.nz_lo_w = Walk::new_(2);
     m.nze_w = Walk::new_(2);
-    if( !S_PRIORS.empty() ) {
+    if( !S_PRIORS.empty()&&!g_no_priors ) {
       Slice<u8> p = S_PRIORS;
       bool ok = m.nz_hi.load(p)&&m.nz_lo.load(p)&&m.zero.load(p)&&m.mag.load(p)&&m.nze.load(p)&&m.ezero.load(p)&&
                 m.emag.load(p)&&m.esign.load(p)&&m.esc.load(p)&&m.dc.load(p)&&m.emant.load(p)&&m.isign.load(p)&&
@@ -10740,6 +10744,15 @@ constexpr u8 MODE_BYTES = 4;
 constexpr u8 MODE_STRONG = 5;
 constexpr u8 TRAILER_FAST = 2;
 
+// (C++ only) The version of fast and strong containers coded with `g_no_priors` (`c -z`), in
+// all of their nested containers too. The Rust tool rejects them as an unsupported version.
+constexpr u8 VERSION_FLAT = 2;
+
+/// The version a fast or strong container is written with, and that a nested one must have.
+inline u8 fast_version() {
+  return g_no_priors ? VERSION_FLAT : VERSION;
+}
+
 // (defined further down in the Rust file; needed earlier in C++)
 // Nested containers (JPEGs appended to JPEGs) at most this deep.
 constexpr u32 MAX_DEPTH = 16;
@@ -10913,7 +10926,7 @@ Pair<Vec<u8>, JpegInfo> stored_fast(Slice<u8> data, String note) {
   h.reserve(data.size()+16);
   mod_put_magic(h);
   h.push_back(KIND);
-  h.push_back(VERSION);
+  h.push_back(fast_version());
   Vec<u8> c = encode_bytes(data);
   u8 mode = c[0]==1 ? MODE_BYTES : MODE_RAW;
   h.push_back(mode);
@@ -11411,7 +11424,7 @@ Pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode) {
   h.reserve(cap);
   mod_put_magic(h);
   h.push_back(KIND);
-  h.push_back(VERSION);
+  h.push_back(fast_version());
   h.push_back(mode);
   put_varint(h, (u64)data.size());
   mod_put_le32(h, crc32(data));
@@ -11612,7 +11625,7 @@ Pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
   if( head.size()<7||!is_container(head) ) {
     fail("not a Komla JPEG file");
   }
-  if( head[5]!=VERSION ) {
+  if( head[5]!=fast_version() ) {
     fail("unsupported Komla JPEG version "+to_string((u32)head[5]));
   }
   u64 len = r.varint();
@@ -11845,7 +11858,10 @@ Vec<u8> decompress_with(Slice<u8> b) {
   if( !is_container(b) ) {
     fail("not a Komla JPEG file");
   }
-  if( b.size()>6&&(b[6]==MODE_FAST||b[6]==MODE_STRONG||b[6]==MODE_BYTES) ) {
+  // (C++ only: a stored -z container, MODE_RAW in VERSION_FLAT, is read here too)
+  if( b.size()>6&&(b[6]==MODE_FAST||b[6]==MODE_STRONG||b[6]==MODE_BYTES||(b[6]==MODE_RAW&&b[5]==VERSION_FLAT)) ) {
+    // (C++ only) the outer container's version decides it for the nested ones (`restore`)
+    g_no_priors = b[5]==VERSION_FLAT;
     Vec<u8> out;
     SliceInput in(b);
     Sink sk(out);
@@ -11887,11 +11903,12 @@ inline f64 cli_now() {
 constexpr const char* USAGE =
   "komla-jpeg - lossless JPEG recompression (Komla JPEG models, single thread)\n"
   "\n"
-  "  komla-jpeg c [-1|-2|-3] [-t] <input> <output>\n"
+  "  komla-jpeg c [-1|-2|-3] [-t] [-z] <input> <output>\n"
   "  komla-jpeg d <input> <output>\n"
   "\n"
   "  -1  Komla fast       -2  Komla strong (default)       -3  Komla maximum\n"
-  "  -t  decode the result and compare before writing";
+  "  -t  decode the result and compare before writing\n"
+  "  -z  start -1/-2 from constant statistics, not the built-in priors (this tool only)";
 
 // (C++ helpers for the Rust std behaviour of the console frontend)
 
@@ -12047,6 +12064,9 @@ String jpeg_mode(const JpegInfo& info) {
   default:
     return "stored ("+(info.note.empty() ? String("not recompressed") : info.note)+")";
   }
+  if( g_no_priors&&info.mode!=MODE_JPEG ) {
+    model = info.mode==MODE_FAST ? "Komla fast (no priors)" : "Komla strong (no priors)";
+  }
   return String(model)+", "+to_string(info.width)+" x "+to_string(info.height)+" "+info.sampling+" "+
          (info.progressive ? "progressive " : "")+"JPEG, "+to_string(info.stripes)+" stripe(s)";
 }
@@ -12058,6 +12078,7 @@ void run(Slice<String> args) {
   }
   Option<u8> mode;
   bool test = false;
+  bool flat = false;
   bool opts = true;
   Vec<String> pos;
   for( usize ai = 1; ai<args.size(); ai++ ) {
@@ -12077,6 +12098,10 @@ void run(Slice<String> args) {
         m = MODE_JPEG;
       } else if( s=="-t"&&cmd=="c" ) {
         test = true;
+        continue;
+      } else if( s=="-z"&&cmd=="c" ) {
+        // (C++ only)
+        flat = true;
         continue;
       } else {
         fail("unknown option "+s+"\n\n"+USAGE);
@@ -12105,6 +12130,7 @@ void run(Slice<String> args) {
   String msg;
   if( cmd=="c" ) {
     Pair<Vec<u8>, JpegInfo> r;
+    g_no_priors = flat;
     switch( mode.value_or(MODE_STRONG) ) {
     case MODE_FAST:
       r = compress_fast(data);

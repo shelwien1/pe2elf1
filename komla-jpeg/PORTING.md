@@ -266,6 +266,11 @@ if ever needed, must be stable where Rust's is: `sort`, `sort_by`, `sort_by_key`
 * Code under `#ifdef KJ_TRAIN` is C++ only (not in the Rust file): the counters and least-squares
   sums of the priors trainer `tools/train.cpp`. Normal builds do not define it, and the `KJ_ST`
   hooks in the table methods are then empty.
+* `c -z` is C++ only: `g_no_priors` makes the fast and strong models skip their priors (as empty
+  priors do), and their containers, nested ones included, carry `VERSION_FLAT` (2), which
+  `decompress_with` reads into `g_no_priors` and `restore` requires of every nested container.
+  Without `-z` nothing changes: version 1 is written and required, as in Rust. Each of these
+  lines is marked `(C++ only)`.
 
 ## Checking a change
 `make` must stay free of warnings with Clang and with `make CXX=g++` (`-Wall -Wextra`;
