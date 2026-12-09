@@ -3701,6 +3701,136 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   240's build 333; 384 and 349 in the other two, format 240's 381 and 349), and `dts_es.dtsc`
   without its WAV, 331, 345 and 324 compressing and 337, 341 and 327 decompressing (format 240's
   build 328, 344 and 318, and 316, 344 and 331).
+  Since format 242, smn's patterns are chosen by the pages their contexts make as well as by the
+  bytes they save. A family's tables take memory only where a run writes them (map_pages()), and a
+  page's first touch costs about 0.9 microseconds on the timing host by itself, 1.2 to 1.7 within a
+  run (MADV_POPULATE_WRITE, 16 pages at a time, about 0.42 each, but a run's pages are known only as
+  it makes them: populated beforehand from a list of the pages the same run touches, the DTS:X
+  sample without its WAV takes 2% to 4.5% less time; from what a run could guess, its tables' pages
+  dense from their first, about 0.5%, not done): the DTS:X sample without its WAV, 11.5 milliseconds
+  compressing, makes about 2450 of them (about 200 as the process starts), some 30% of its time.
+  famtune now prints a replay's minor page faults beside its bytes (FT_BOTH; with FT_PAGEW=W, the
+  bytes plus W bytes a fault, for ftune.py). Replayed on format 241's dumps of the 12 pieces (by a
+  build with the four families' retune below), against 4937501 bytes and 205587 faults in all, each
+  of the 333 bits of smn's context lines cleared alone and each of the 20 that set C adds (format
+  240's note) set alone: 50 of the clears save bytes or faults and cost neither, as far as the
+  replays' noise (12 faults) tells (314.6 bytes and 5196 faults in the trials' sum), and 18 of set
+  C's bits save bytes (1974.3, for 9812 more faults; the other two 2.3 and 7.9 bytes bigger). Those
+  68 are taken (smn's bits set 502 to 470; replayed together, 1388 bytes smaller and 4139 more
+  faults). Then each index's lines all cleared in turn: c's only 45.6 bytes bigger, for 641 fewer
+  faults, and t's 9.5, for 333; the other 14 indexes' 246 (l) to 4923 (s) bytes bigger (f's 939, for
+  6627 fewer faults). c and t are left with no lines (each then the same for every sample; smn's
+  bits set 449).
+  On the corpus's 31 runs without their WAVs, the four families' retune 812 bytes smaller than
+  format 241, the 68 flips 14570 more and c and t without lines 137 more: 15519 in all. Set C's 20
+  bits on the four families' retune instead, 15409 smaller, but slower: by 60 runs paired with
+  format 241's build, compressing `dts_es.dtsc` without its WAV 2.3% more time (0.7% to 3.4%),
+  decompressing it 2.0% (0.7% to 3.3%), the DTS:X sample without its WAV 2.5% and 3.7% more. The 68
+  flips alone take the same time compressing `dts_es.dtsc` (1.5% less to 0.5% more), 1.5% more
+  decompressing it (0.5% to 2.5%), and 2.9% and 1.7% more for the DTS:X sample; with c and t without
+  lines and the counts below (format 242's first candidate), the DTS:X sample without its WAV still
+  2.8% more compressing (0.6% to 4.0%) and the same decompressing (0.9% less to 3.1% more), its page
+  faults 2558 and 2522 where format 241's build makes 2476 and 2438: the APMs below take those back.
+  With 0.05 byte a fault instead (the 50 clears, the 72 that lose less than 0.05 byte a fault they
+  save, 233.3 bytes for 10602 faults, and the 15 of set C's bits that save more than 0.05 byte a
+  fault they make), 5635 smaller than format 241 and faster: compressing `dts_es.dtsc` without its
+  WAV 2.1% less time, the DTS:X sample 2.2% less, decompressing them 1.1% and 2.7% less.
+  The patterns of four of the families without the WAV (abn, scn, sdn and vpn) take ftune's pass
+  over format 241's dumps of the 12 pieces: replayed on them, 192.5, 82.9, 34.6 and 1.9 bytes
+  smaller (311.9 in all); the corpus's 31 runs without their WAVs 812 smaller.
+  And the ABITS maps' counts (cnt and tot, 84 pages of the two maps') are no longer zeroed as a map
+  is first used: they start as the run's coroutine's pages do, at 0, a page of them made where the
+  stream first reaches it. The same output; the DTS:X sample without its WAV, compressing, 46 fewer
+  page faults.
+  Two APMs are narrower. An APM's row is a context's buckets, 4 bytes each (the value less the
+  identity's, so a row needs no filling), the rows in the order they're first used: a row's first
+  use makes a page about every 1024 buckets. smn's APM 2 (qf) had 77 buckets and abn's APM 1 (qs)
+  125; replayed on format 241's dumps of the 12 pieces with each family's widths in steps (the
+  Number lines' qs and qf), smn's qf at 43 buckets 51.4 bytes smaller and 2546 fewer faults, abn's
+  qs at 43 10.8 bytes bigger and 1666 fewer. The other APMs tried the same way (abn's qf, sdn's,
+  vpn's and scn's, and hdr's qs) save at most 247 faults (hdr's qs at 17 buckets, 11.7 bytes
+  bigger): left as they were. The corpus's 31 runs without their WAVs 163 bytes bigger than the
+  first candidate (`dtswavsample16.wav` 142, `padded.dtsc` 76, `dtswavsample14.wav` 37; the others
+  92 smaller in all); the DTS:X sample without its WAV the same 3138 bytes, with 2480 page faults
+  compressing and 2441 decompressing.
+  The long fits under subband 4 (NW_BS) forget at a rate learned as the stream goes, one for them
+  all, NW_LAML's (0.99669 a sample) to begin with. From a fit's 32nd refit on (NW_AFW), each of its
+  samples' errors by its weights before its last refit and by those before the one before is summed
+  beside its own (each weighed as the fit's samples are; an older weights' error 3.08 times the
+  fit's own at most, NW_AFC), and as each block ends the three sums go into the stream's, decayed by
+  0.996 an update (NW_AFR), the fit's own times the samples between the two older weights' refits:
+  the drift r, what a sample more of age costs a fit over its own error, is the older weights' sum
+  less the newer's over that. From the stream's 64th update on (NW_AFN) the rate is stepped a fifth
+  of the way (NW_AFM) to sqrt(r / (3.55 n)), n the fit's regressors (NW_AFK: the rate whose drift
+  costs as much as the noise of the fit's weights, n times the rate's half, so), kept within 0.1 and
+  4 times NW_LAML's rate (NW_AFL, NW_AFH). On the tuner's sum (the 12 pieces and FATE's 18 short
+  samples without their WAVs), with the constants below, 1478 bytes smaller than at NW_LAML's rate
+  (7831102 to 7829624); the 12 longer runs without their WAVs, at the rule's first constants,
+  55873164 to 55861984 (11180 smaller, 0.020%). Tried and dropped: the long fits from subband 4 up,
+  which forget by NW_LAM's 0.99947, at a rate tied to the learned one (NW_LAM's rate times the
+  learned rate's ratio to NW_LAML's, 507 bytes bigger; times its root, 227) or at 1.5 or 0.67 times
+  NW_LAM's rate (97 and 59 bigger).
+  The long fits' and the third quick fit's sums of h h' take each block's 16 samples in floats
+  (nw_flush_f): the samples' h's rounded to floats, each entry's products summed in floats from 0 in
+  the samples' order, the sum then added to the entry, a double, and the entry forgotten where the
+  flush forgets; the AVX2 build 8 or 4 of a row's entries at a time, each lane one entry's sum in
+  the plain build's order, with no fused multiply-adds: the same values both ways. The short fits'
+  sums as before, in doubles (with theirs in floats too, 41.2 million more instructions than with
+  the others' alone). On the tuner's sum 10 bytes smaller (7829886 to 7829876); compressing
+  `dts_es.dtsc` without its WAV 13504.8 million instructions to 12978.5 (3.9% fewer).
+  The third quick fit (format 230's: the first quick fit's 12 regressors, the subband below's 8 and
+  the 2 earlier channels' 12, forgetting by 0.99 a sample) is in every subband, not under subband 16
+  (NW_BL) alone: from subband 16 up solved every 4th block, not every 2nd (NW_X3SU), and the long
+  fits' regressors it doesn't read (their lags, the channels' values and the earlier channels'
+  errors) not set there. On the tuner's sum 1443 bytes smaller (7829620 to 7828177:
+  `ES_6.1_16bit.dtsc`'s piece 734, `dtswavsample16.wav`'s 265, `Master_Audio_5.0_96khz.dtsc`'s 251,
+  Fire's 79; `dtswavsample14.wav`'s 17 bigger); compressing `dts_es.dtsc` without its WAV 2.57% more
+  instructions (12983.9 million to 13317.6), the DTS:X sample, FATE's XCH and X96 samples without
+  their WAVs 0.04%, 0.24% and 0.45% more, the same bytes. On the floats' build before the constants
+  below: solved every 2nd block above subband 16 too, 113 bytes more saved for 0.61% more
+  instructions; in the subbands under 24 alone, every 2nd block, 1314 bytes smaller where every
+  subband's are 1573.
+  And four of the model's constants are retuned by the tuner (coordinate descent on its sum, with
+  the rule above at its first constants: a round of its 97 constants, 7829886 bytes to 7829700, then
+  32 of a second, to 7829624, and stopped): NW_AFK 3 to 3.55, NW_AFC 3 to 3.08, AM_VR 22.3 to 17.2
+  (the ABITS model's variances learned each subframe an AM_VR-th) and NW_BM 0.35 to 0.32 (the spread
+  from which the channel's blend of the two spreads is learned). Rounded, on the floats' build,
+  7829876 bytes to 7829620 (256 smaller).
+  Against format 241: the 12 pieces without their WAVs 7768788 bytes to 7764066 (4722 smaller,
+  0.061%: `dtswavsample14.wav`'s 1395, `ES_6.1_16bit.dtsc`'s 973, `dtswavsample16.wav`'s 614,
+  `padded.dtsc`'s 406, `Master_Audio_5.0_96khz.dtsc`'s 377, Fire's 262, `96-24.dtsc`'s 190,
+  `master_audio_7.1_24bit.dtsc`'s 154, `open_bitrate.dtsc`'s 120, `dts_es.dtsc`'s 105, `3-1.dtsc`'s
+  66, `Master_Audio_7.1.dtsc`'s 60); the corpus's 31 runs without their WAVs 55955775 to 55917565
+  (38210 smaller, 0.068%: `dtswavsample16.wav` 14586, `dtswavsample14.wav` 6875, 0.137%,
+  `padded.dtsc` 5710, `ES_6.1_16bit.dtsc` 5636, 0.181%, Fire 2949, `Master_Audio_5.0_96khz.dtsc`
+  765, `96-24.dtsc` 549, `open_bitrate.dtsc` 401, `Master_Audio_7.1.dtsc` 267, `3-1.dtsc` 168,
+  `master_audio_7.1_24bit.dtsc` 160, `dts_es.dtsc` 105, FATE's 18 short samples 11 smaller to 3
+  bigger, 43 smaller in all; the DTS:X sample 4 bigger), its 36 WAV runs 297186 to 297190 (the DTS:X
+  sample with its split WAV 4 bigger, the others the same). Callgrind: compressing `dts_es.dtsc`
+  without its WAV 13544.2 million instructions to 13317.9 (1.67% fewer), decompressing it 13363.3 to
+  13141.7 (1.66% fewer); the DTS:X sample without its WAV 80.12 to 79.30 compressing and 78.45 to
+  77.64 decompressing, FATE's XCH sample without its 127.74 to 127.11 and 121.98 to 121.40, its X96
+  sample 215.60 to 215.57 and 203.38 to 203.42; with their WAVs 0.05% fewer to 0.03% more; the minor
+  page faults without their WAVs 27 fewer to 92 more (the X96 sample 87 and 92 more, the XCH sample
+  25 and 27 fewer, the DTS:X sample 8 and 2), with them 12 fewer to 36 more. By 60 runs paired with
+  format 241's build, compressing `dts_es.dtsc` without its WAV takes 1.0% less time (0.3% to 2.3%
+  less) and decompressing it the same (0.6% less to 1.3% more), the DTS:X sample without its WAV
+  1.6% more compressing (1.3% to 2.0% more) and the same decompressing (2.0% less to 2.0% more);
+  with their WAVs, compressing `dts_es.dtsc` the same (1.7% less to 2.5% more) and decompressing it
+  the same (0.7% less to 0.6% more), the DTS:X sample the same compressing (2.2% less to 0.7% more),
+  FATE's X96 sample the same compressing (0.6% less to 1.3% more) and decompressing (0.7% less to
+  0.6% more), its XCH sample the same compressing (4.9% less to 3.7% more). By the medians of 15
+  runs interleaved with it and with format 243's build, three times on the host idle, every sample
+  of the check list over 300 KB/s both ways but, in the second round, the DTS:X sample without its
+  WAV decompressing, 293 (format 241's build 329 there and format 243's 331; the slowest tenth of
+  the three builds' runs 225, 243 and 243, their best 344 to 351, the host slow a while; by the
+  paired runs, the same as format 241's). The least of the rest, `dts_es.dtsc` without its WAV in
+  the first and third rounds, 304 decompressing and 308 compressing (format 241's build 305 and
+  314), and FATE's XCH sample with its WAV compressing in the second, 310 (format 241's 311);
+  `dts_es.dtsc` without its WAV 323, 354 and 308 compressing and 304, 349 and 310 decompressing
+  (format 241's build 300, 345 and 314, and 305, 343 and 309). In a round before them beside format
+  241's build alone, the least 302, `dts_es.dtsc` without its WAV decompressing (format 241's build
+  306).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -5295,7 +5425,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (241), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (242), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

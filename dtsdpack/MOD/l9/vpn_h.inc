@@ -6,7 +6,7 @@ static const byte D9_vpn_a_gr[7+1]={ 0,1,1,2,2,3,4,4 };
 
 static const byte D9_vpn_b_gn[15+1]={ 0,1,1,1,2,2,3,3,3,3,3,3,3,3,3,3 };
 
-static const byte D9_vpn_c_bd[31+1]={ 0,0,1,1,2,3,4,4,4,4,4,4,4,5,6,7,8,8,8,8,8,8,8,8,8,8,8,8,8,8,9,10 };
+static const byte D9_vpn_c_bd[31+1]={ 0,1,2,2,3,4,5,5,5,5,5,5,5,6,6,7,8,8,8,8,8,8,8,8,8,8,8,9,9,9,9,10 };
 
 
 static const byte D9_vpn_e_bd[31+1]={ 0,1,2,3,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,5,6,6,6,6,6,6,6,7 };
@@ -23,6 +23,7 @@ static const byte D9_vpn_i_gn[15+1]={ 0,1,2,2,3,3,3,3,4,4,4,4,4,4,4,4 };
 
 static const byte D9_vpn_j_bd[31+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,12,13,13,14,15,15,15,16,16,17,17,17,17,17,17,17,17,18,19 };
 
+static const byte D9_vpn_k_mg[12+1]={ 0,1,1,1,1,1,1,1,2,2,2,3,3 };
 
 static const byte D9_vpn_l_mq[8+1]={ 0,1,1,1,2,2,2,3,3 };
 
@@ -45,27 +46,27 @@ static const byte D9_vpn_x_bd[31+1]={ 0,0,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
 
 
 static const int D9_vpn_rA = (254+0) * (1);
-static const int D9_vpn_mwA = (74+0) * (1);
+static const int D9_vpn_mwA = (75+0) * (1);
 static const int D9_vpn_rB = (255+0) * (1);
-static const int D9_vpn_mwB = (242+0) * (1);
-static const int D9_vpn_rC = (70+0) * (1);
+static const int D9_vpn_mwB = (211+0) * (1);
+static const int D9_vpn_rC = (16+0) * (1);
 static const int D9_vpn_mwC = (250+0) * (1);
-static const int D9_vpn_rD = (254+0) * (1);
-static const int D9_vpn_mwD = (106+0) * (1);
+static const int D9_vpn_rD = (255+0) * (1);
+static const int D9_vpn_mwD = (98+0) * (1);
 static const int D9_vpn_rE = (255+0) * (1);
 static const int D9_vpn_mwE = (26+0) * (1);
-static const int D9_vpn_rH = (253+0) * (1);
-static const int D9_vpn_mwH = (54+0) * (1);
+static const int D9_vpn_rH = (254+0) * (1);
+static const int D9_vpn_mwH = (55+0) * (1);
 static const int D9_vpn_rI = (255+0) * (1);
-static const int D9_vpn_mwI = (21+0) * (1);
+static const int D9_vpn_mwI = (23+0) * (1);
 static const int D9_vpn_rJ = (130+0) * (1);
-static const int D9_vpn_mwJ = (19+0) * (1);
+static const int D9_vpn_mwJ = (29+0) * (1);
 static const int D9_vpn_rK = (250+0) * (1);
 static const int D9_vpn_mwK = (254+0) * (1);
-static const int D9_vpn_rL = (250+0) * (1);
-static const int D9_vpn_mwL = (128+0) * (1);
+static const int D9_vpn_rL = (251+0) * (1);
+static const int D9_vpn_mwL = (134+0) * (1);
 static const int D9_vpn_lr = (7+0) * (1);
-static const int D9_vpn_mb = (186+0) * (1);
+static const int D9_vpn_mb = (184+0) * (1);
 static const int D9_vpn_wp = (28+0) * (1);
 static const int D9_vpn_wq = (4+0) * (1);
 static const int D9_vpn_wo = (77+0) * (1);
@@ -79,7 +80,7 @@ static const int D9_vpn_b2 = (0+0) * (1);
 static const int D9_vpn_b3 = (6+0) * (1);
 static const int D9_vpn_rS1 = (8+0) * (1);
 static const int D9_vpn_rS2 = (8+0) * (1);
-static const int D9_vpn_qs = (13+3) * (1);
+static const int D9_vpn_qs = (15+3) * (1);
 static const int D9_vpn_qf = (122+3) * (1);
 static const int D9_vpn_bw = (16+0) * (1);
 static const int D9_vpn_rT = (128+0) * (1);
@@ -117,7 +118,7 @@ static const long long D9_vpn_g_Volume = tc_vmul(1, 4); // 4
 static const long long D9_vpn_h_Volume = tc_vmul(tc_vmul(tc_vmul(1, 4), 3), 1); // 12
 static const long long D9_vpn_i_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 3), 3), 5); // 90
 static const long long D9_vpn_j_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 20), 1); // 60
-static const long long D9_vpn_k_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 3), 3); // 27
+static const long long D9_vpn_k_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 3), 4); // 36
 static const long long D9_vpn_l_Volume = tc_vmul(tc_vmul(tc_vmul(1, 4), 2), 3); // 24
 static const long long D9_vpn_m_Volume = tc_vmul(tc_vmul(1, 6), 1); // 6
 static const long long D9_vpn_n_Volume = tc_vmul(1, 4); // 4

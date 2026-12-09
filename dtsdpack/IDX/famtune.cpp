@@ -3,7 +3,9 @@
 // (fam.inc), coded by the family as this binary has it -- one level's tuning build, whose "!MAP!" patterns IDX/ftune.py
 // patches between runs. A trial of a family's parameters then costs a pass over its own
 // decisions, not the compression of the streams. Prints the coded size, in bytes (the ideal code
-// length, as ac3pack c -s counts it).
+// length, as ac3pack c -s counts it). Off Windows, with FT_PAGEW=W in the environment, the size
+// plus W bytes a minor page fault of the replay's (for ftune.py to weigh the pages a pattern's
+// contexts make against the bytes they save); with FT_BOTH, the size and the page faults apart.
 //
 //   ./mk.sh famtune L           (the binary, ./famtune)
 //   famtune FAMILY DUMP...      e.g. famtune mag dump/*/mag.dump
@@ -23,6 +25,7 @@
 #include <string.h>
 #ifndef _WIN32
 #include <sys/mman.h>
+#include <sys/resource.h>
 #else
 #include <windows.h>
 #endif
@@ -160,7 +163,17 @@ int main(int argc, char** argv) {
   r.addout(out, sizeof out);
   while (r.coro_call(&r) == Y_OUT) r.addout(out, sizeof out);
   for (int i = 0; i < NCAT; i++) bits += r.cost[i];
-  printf("%.3f\n", bits / BYTE_BITS);
+  double size = bits / BYTE_BITS;
+#ifndef _WIN32
+  struct rusage u;
+  getrusage(RUSAGE_SELF, &u);
+  if (const char* w = getenv("FT_PAGEW")) size += atof(w) * (double)u.ru_minflt;
+  if (getenv("FT_BOTH")) {
+    printf("%.3f %ld\n", size, (long)u.ru_minflt);
+    return 0;
+  }
+#endif
+  printf("%.3f\n", size);
 
   return 0;
 }

@@ -22,11 +22,11 @@ void D9_scn_make( const M_scn_v & D, tcx & X ) {
 
   b = 0;
   b = b*3 + (((pn)>3+(1-1))+((pn)>6+(1-1)));
-  b = b*7 + D9_scn_b_dp[__min(7,__max(0,(dp)-(1-1)))];
+  b = b*8 + D9_scn_b_dp[__min(7,__max(0,(dp)-(1-1)))];
   b = b*6 + D9_scn_b_pl[__min(15,__max(0,(pl)-(1-1)))];
 
   c = 0;
-  c = c*5 + D9_scn_c_ab[__min(27,__max(0,(ab)-(1-1)))];
+  c = c*6 + D9_scn_c_ab[__min(27,__max(0,(ab)-(1-1)))];
 
   d = 0;
   d = d*3 + (((kd)>0+(1-1))+((kd)>1+(1-1)));
@@ -38,7 +38,7 @@ void D9_scn_make( const M_scn_v & D, tcx & X ) {
   h = 0;
   h = h*3 + (((kd)>0+(1-1))+((kd)>2+(1-1)));
   h = h*3 + (((pn)>4+(1-1))+((pn)>6+(1-1)));
-  h = h*11 + D9_scn_h_ab[__min(27,__max(0,(ab)-(1-1)))];
+  h = h*12 + D9_scn_h_ab[__min(27,__max(0,(ab)-(1-1)))];
 
   i = 0;
   i = i*3 + (((kd)>0+(1-1))+((kd)>1+(1-1)));
@@ -47,18 +47,18 @@ void D9_scn_make( const M_scn_v & D, tcx & X ) {
 
   j = 0;
   j = j*2 + (((kd)>0+(1-1)));
-  j = j*14 + D9_scn_j_bd[__min(31,__max(0,(bd)-(1-1)))];
+  j = j*12 + D9_scn_j_bd[__min(31,__max(0,(bd)-(1-1)))];
   j = j*3 + (((cc)>0+(1-1))+((cc)>1+(1-1)));
   j = j*4 + D9_scn_j_nb[__min(9,__max(0,(nb)-(1-1)))];
 
   k = 0;
   k = k*2 + (((pk)>0+(1-1)));
-  k = k*9 + D9_scn_k_lp[__min(9,__max(0,(lp)-(1-1)))];
-  k = k*5 + D9_scn_k_pn[__min(7,__max(0,(pn)-(1-1)))];
+  k = k*7 + D9_scn_k_lp[__min(9,__max(0,(lp)-(1-1)))];
+  k = k*6 + D9_scn_k_pn[__min(7,__max(0,(pn)-(1-1)))];
 
   l = 0;
   l = l*3 + (((hm)>0+(1-1))+((hm)>1+(1-1)));
-  l = l*9 + D9_scn_l_ab[__min(27,__max(0,(ab)-(1-1)))];
+  l = l*10 + D9_scn_l_ab[__min(27,__max(0,(ab)-(1-1)))];
 
   s = 0;
   s = s*3 + (((kd)>0+(1-1))+((kd)>1+(1-1)));
@@ -90,10 +90,9 @@ void D9_scn_make( const M_scn_v & D, tcx & X ) {
 
   x = 0;
   x = x*6 + D9_scn_x_dp[__min(7,__max(0,(dp)-(1-1)))];
-  x = x*3 + (((ab)>6+(1-1))+((ab)>23+(1-1)));
-  x = x*2 + (((lp)>2+(1-1)));
+  x = x*4 + D9_scn_x_ab[__min(27,__max(0,(ab)-(1-1)))];
   x = x*2 + (((pm)>0+(1-1)));
-  x = x*4 + D9_scn_x_bd[__min(31,__max(0,(bd)-(1-1)))];
+  x = x*5 + D9_scn_x_bd[__min(31,__max(0,(bd)-(1-1)))];
   x = x*3 + (((nb)>0+(1-1))+((nb)>8+(1-1)));
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
   X.n = n;  X.g = g;  X.x = x;
