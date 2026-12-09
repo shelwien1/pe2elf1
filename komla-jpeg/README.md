@@ -94,6 +94,11 @@ Errors (Rust's `Err`) unwind with `longjmp` to the call that handles them, which
 block allocated since it started: the containers' heap keeps its blocks on a list in allocation
 order.
 
+Stack: a `-3` container of a file of concatenated JPEGs nests one level per image, without a
+limit, as in the Rust tool. A level takes 1.0 kB of stack to compress (Rust: 1.07 kB) and 0.6 kB
+to restore (Rust: 1.14 kB); with a 1 MB stack `d` restores a container 1,713 levels deep (GCC
+build: 1,542), the Rust tool one of 868.
+
 ## Speed
 
 Minimum CPU seconds over several runs, Linux x86-64 with AVX2 (4 cores, other jobs running, so
@@ -150,6 +155,9 @@ at all three levels:
 * Images at the width limit (65,500 pixels; 4:2:0, progressive 4:2:0, 4:4:4, CMYK): identical
   at all three levels (the largest MCU rows the stripe coders' scratch memory has to hold).
 * The hybrid build with every module routed to C++ (`KJ_CPP=all`): identical output.
+* Files of concatenated JPEGs, whose `-3` containers nest one level per image: 30 and 90 images
+  give the Rust tool's containers and are restored; a container 2,999 levels deep is
+  restored to the same bytes. The stack per level is in "Memory".
 * Console write errors (stdout or stderr on a full device or a closed pipe, a closed stdout):
   the same exit status as the Rust tool's (an abort, or 0 for a closed descriptor).
 
@@ -161,6 +169,9 @@ Known differences:
   into 2 is rejected by the Rust tool; the C++ tool decodes it without the priors, which fails the
   checksum, except for stored files (no models), which it restores. A nested container with
   version 2 inside a version 1 one is rejected by both alike.
+* Stack depth: a `-3` container nested deeper than the stack allows ends either tool with a
+  stack overflow, at a depth that depends on the build; the C++ tool gets about twice as deep as
+  the Rust tool when restoring, and a little deeper when compressing (see "Memory").
 
 ## Priors
 

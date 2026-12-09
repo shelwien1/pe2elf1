@@ -171,7 +171,9 @@ each other; this tool codes them one after another.
 **Trailer.** If the bytes after EOI are a JPEG themselves, they are compressed as a complete
 nested container when that is smaller (kind 1 in mode 2, kind 2 in modes 3 and 5); otherwise with
 the byte model (kind 0: `BModel` in mode 2, `encode_bytes` in modes 3 and 5). Containers nest at
-most 16 deep in modes 3 and 5 (`MAX_DEPTH`).
+most 16 deep in modes 3 and 5 (`MAX_DEPTH`). Mode 2 has no limit: a file of N concatenated JPEGs
+becomes a container N deep, and each level codes the rest of the file with `BModel` once more to
+compare the sizes, so the time grows with N squared.
 
 **Header blob in modes 3 and 5** (`encode_blob`). JPEG pictures inside the blob (thumbnails in
 Exif and Photoshop segments, often the same one twice) are searched for at `FF D8 FF` (up to 16
@@ -620,5 +622,5 @@ of that size in `<section>_<Struct>_<name>.inc`.
 | `fast` | fast model and its stripe coder | `fast_FModel.inc`, `fast_FModel_block.inc`, `fast_f_code_stripe.inc` |
 | `strong` | strong model and its stripe coder, `encode_bytes` | `strong_SModel.inc`, `strong_SModel_block.inc`, `strong_s_code_stripe.inc` |
 | `model` | maximum model | `model_MModel.inc`, `model_MModel_code_block.inc` |
-| `mod` | containers, stripes, nesting, restore | `mod_analyze.inc`, `mod_analyze_fast.inc`, `mod_encode_blob.inc`, `mod_restore.inc` |
+| `mod` | containers, stripes, nesting, restore | `mod_analyze_image.inc`, `mod_rebuild_image.inc`, `mod_analyze_fast.inc`, `mod_encode_blob.inc`, `mod_restore.inc` |
 | `cli` | command line | `cli_run.inc` |

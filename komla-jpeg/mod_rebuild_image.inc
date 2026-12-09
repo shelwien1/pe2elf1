@@ -1,6 +1,9 @@
-// mod: rebuild(), included by komla-jpeg.cpp inside namespace kj.
+// mod: rebuild_image(), included by komla-jpeg.cpp inside namespace kj.
 
-Vec<u8> rebuild(const Container& c, Vec<Vec<i16> > stripes) {
+// `rebuild` without the trailer. (C++ only: a function of its own, and never inlined, so that its
+// locals are not on the stack while `decode_trailer` recurses into the next JPEG of a
+// concatenated file; the `Layout` alone is about 0.9 kB here, with its components inline.)
+KJ_NOINLINE Vec<u8> rebuild_image(const Container& c, Vec<Vec<i16> > stripes) {
   Layout l = parse(c.blob, false);
   const Frame& f = l.frame;
   Vec<Pair<usize, usize> > rows = stripe_rows(f);
@@ -43,7 +46,5 @@ Vec<u8> rebuild(const Container& c, Vec<Vec<i16> > stripes) {
     }
   }
   out.insert(out.end(), c.blob.begin()+pos, c.blob.end());
-  Vec<u8> t = decode_trailer(get<0>(c.trailer), get<1>(c.trailer), get<2>(c.trailer));
-  mod_extend(out, t);
   return out;
 }

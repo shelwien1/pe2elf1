@@ -3291,7 +3291,9 @@ Prepared analyze(Slice<u8> data);
 Prepared prepare(Slice<u8> data) {
   Option<Prepared> p;
   if( attempt([&] {
-      p = analyze(data);
+      // (C++ only) built in place: no second `Prepared` on the stack during the recursion
+      KJ_PLACE(&p.v) Prepared(analyze(data));
+      p.has = true;
     }) ) {
     return move(*p);
   }
@@ -3337,7 +3339,27 @@ Vec<u8> decode_trailer(u8 kind, Slice<u8> coded, usize len) {
   return t;
 }
 
-#include "mod_analyze.inc"
+#include "mod_analyze_image.inc"
+
+Prepared analyze(Slice<u8> data) {
+  if( data.size()>(usize)Lim<u32>::max() ) {
+    fail("file too large");
+  }
+  Prepared p;
+  auto [side, end] = analyze_image(data, p);
+  Slice<u8> trailer = data.subspan(end);
+  Vec<u8>& h = p.header;
+  {
+    auto [kind, c] = encode_trailer(trailer);
+    put_varint(h, (u64)trailer.size());
+    put_varint(h, (u64)c.size());
+    h.push_back(kind);
+    mod_extend(h, c);
+  }
+  put_varint(h, (u64)side.size());
+  mod_extend(h, side);
+  return p;
+}
 
 // Joins the header and the coded stripes into a .komla file.
 Vec<u8> assemble(const Prepared& p, Slice<Vec<u8> > streams) {
@@ -3355,9 +3377,9 @@ Vec<u8> assemble(const Prepared& p, Slice<Vec<u8> > streams) {
   return out;
 }
 
-// Compresses a JPEG file (stripes in parallel on native targets). Never fails.
-Pair<Vec<u8>, JpegInfo> compress(Slice<u8> data, const FnRef<void(f32)>& progress) {
-  Prepared p = prepare(data);
+// `compress` after `prepare`. (C++ only: a function of its own, and never inlined, so that its
+// locals are not on the stack while `prepare` recurses into the next JPEG of a concatenated file.)
+KJ_NOINLINE Pair<Vec<u8>, JpegInfo> compress_prepared(Slice<u8> data, Prepared& p, const FnRef<void(f32)>& progress) {
   if( p.info.mode!=MODE_JPEG ) {
     progress(1.0f);
     Vec<u8> out = p.header;
@@ -3395,6 +3417,12 @@ Pair<Vec<u8>, JpegInfo> compress(Slice<u8> data, const FnRef<void(f32)>& progres
   return {s.header, s.info};
 }
 
+// Compresses a JPEG file (stripes in parallel on native targets). Never fails.
+Pair<Vec<u8>, JpegInfo> compress(Slice<u8> data, const FnRef<void(f32)>& progress) {
+  Prepared p = prepare(data);
+  return compress_prepared(data, p, progress);
+}
+
 #include "mod_Container.inc"
 #include "mod_parse_container.inc"
 
@@ -3420,7 +3448,14 @@ Vec<u8> finish(const Container& c, Vec<Vec<i16> > stripes) {
   return out;
 }
 
-#include "mod_rebuild.inc"
+#include "mod_rebuild_image.inc"
+
+Vec<u8> rebuild(const Container& c, Vec<Vec<i16> > stripes) {
+  Vec<u8> out = rebuild_image(c, move(stripes));
+  Vec<u8> t = decode_trailer(get<0>(c.trailer), get<1>(c.trailer), get<2>(c.trailer));
+  mod_extend(out, t);
+  return out;
+}
 
 // Decompresses a .komla JPEG container (stripes in parallel on native targets).
 Vec<u8> decompress(Slice<u8> b, const FnRef<void(f32)>& progress) {

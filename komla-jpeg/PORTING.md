@@ -248,6 +248,18 @@ if ever needed, must be stable where Rust's is: `sort`, `sort_by`, `sort_by_key`
   exists once per scan stays a `Vec` (on the heap at its length, as in Rust) even where it is
   bounded: a file can hold 100,000s of scans, and their Huffman tables at their bound took six
   times Rust's memory.
+* Stack: a `-3` container nests once per image of a file of concatenated JPEGs, and neither tool
+  limits the depth (`MAX_DEPTH` is for `-1` and `-2`): `analyze` → `encode_trailer` → `compress`
+  → `prepare`, and `rebuild` → `decode_trailer` → `decompress` → `finish`. These functions must
+  need no more stack per level than Rust's, or a file the Rust tool handles overflows the stack
+  here. The inline lists make that a matter of care: a `Layout` is about 0.9 kB (its `Frame` has
+  the components inline, each with its quantization table), where Rust's is a few pointers.
+  Hence three functions that are C++ only, `KJ_NOINLINE` and hold what does not recurse:
+  `analyze_image` and `rebuild_image` (all of `analyze` and `rebuild` but the trailer; the
+  stripes, which need the frame, are cut before the trailer is coded, and not after it as in
+  Rust) and `compress_prepared` (`compress` after `prepare`); and `prepare` builds its
+  `Prepared` in place. A large local in a function on these two paths belongs in such a helper.
+  README.md, "Memory", has the measured stack per level.
 
 ## Layout of `komla-jpeg.cpp`
 * Sections in the Rust file's order: `prelude` (C++ only), `root` (root items incl. `NATURAL`, CRC,

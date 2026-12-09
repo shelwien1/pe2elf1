@@ -1,9 +1,12 @@
-// mod: analyze(), included by komla-jpeg.cpp inside namespace kj.
+// mod: analyze_image(), included by komla-jpeg.cpp inside namespace kj.
 
-Prepared analyze(Slice<u8> data) {
-  if( data.size()>(usize)Lim<u32>::max() ) {
-    fail("file too large");
-  }
+// `analyze` without the trailer: fills `p` (its header ends with the coded header blob) and
+// returns the coded side info, which goes after the trailer, and the position of the trailer.
+// (C++ only: a function of its own, and never inlined, so that its locals are not on the stack
+// while `encode_trailer` recurses into the next JPEG of a concatenated file; the `Layout` alone
+// is about 0.9 kB here, with its components inline. The stripes need the frame, so they are cut
+// here, before the trailer is coded and not after it; nothing here depends on the trailer.)
+KJ_NOINLINE Pair<Vec<u8>, usize> analyze_image(Slice<u8> data, Prepared& p) {
   Layout l = parse(data, true);
   auto [coefs, sides] = decode_scans(l, data);
   // regenerate every scan from the coefficients; this also codes the side info
@@ -20,7 +23,6 @@ Prepared analyze(Slice<u8> data) {
     }
   }
   Vec<u8> side = side_enc.finish();
-  Slice<u8> trailer = data.subspan(l.end);
   const Frame& f = l.frame;
   Vec<u8> h;
   h.reserve(4096);
@@ -36,23 +38,13 @@ Prepared analyze(Slice<u8> data) {
     put_varint(h, (u64)c.size());
     mod_extend(h, c);
   }
-  {
-    auto [kind, c] = encode_trailer(trailer);
-    put_varint(h, (u64)trailer.size());
-    put_varint(h, (u64)c.size());
-    h.push_back(kind);
-    mod_extend(h, c);
-  }
-  put_varint(h, (u64)side.size());
-  mod_extend(h, side);
   Vec<Pair<usize, usize> > rows = stripe_rows(f);
   Vec<Vec<i16> > stripes;
   for( const auto& r : rows ) stripes.push_back(stripe_coefs(f, coefs, r.first, r.second));
   JpegInfo info = jpeg_info(f, rows.size(), MODE_JPEG);
-  Prepared p;
   p.header = move(h);
   p.blob = move(l.blob);
   p.stripes = move(stripes);
   p.info = move(info);
-  return p;
+  return {move(side), l.end};
 }
