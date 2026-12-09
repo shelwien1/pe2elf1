@@ -61,9 +61,6 @@ inline void* operator new(size_t, kj::Place, void* p) noexcept {
   return p;
 }
 
-inline void operator delete(void*, kj::Place, void*) noexcept {
-}
-
 #define KJ_PLACE(p) new (::kj::Place{}, (void*)(p))
 
 namespace kj {
@@ -136,7 +133,6 @@ template <class T> constexpr bool IS_CONST<const T> = true;
 
 template <class T> constexpr KJ_INLINE RemoveRef<T>&&move(T&&x) noexcept { return static_cast<RemoveRef<T>&&>(x); }
 template <class T> constexpr KJ_INLINE T&&forward(RemoveRef<T>& x) noexcept { return static_cast<T&&>(x); }
-template <class T> constexpr KJ_INLINE T&&forward(RemoveRef<T>&&x) noexcept { return static_cast<T&&>(x); }
 template <class T> KJ_INLINE void swap(T& a, T& b) {
   T t = move(a);
   a = move(b);
@@ -300,10 +296,6 @@ template <class T, usize N> struct Arr {
     }
     return true;
   }
-
-  constexpr bool operator!=(const Arr& o) const {
-    return !(*this==o);
-  }
 };
 
 // A vector of at most N elements, held inline (no heap).
@@ -317,10 +309,6 @@ template <class T, usize N> struct ArrVec {
   }
 
   T* data() {
-    return el.data();
-  }
-
-  const T* data() const {
     return el.data();
   }
 
@@ -373,9 +361,6 @@ template <class T> struct Span {
   constexpr Span(T* data, usize size) : p(data), n(size) {
   }
 
-  template <usize N> constexpr Span(T (&a)[N]) : p(a), n(N) {
-  }
-
   /// a SliceMut as a Slice
   template <class U, class = EnableIf<IS_CONST<T> &&IS_SAME<const U, T> > >
   constexpr Span(const Span<U>& s) : p(s.data()), n(s.size()) {
@@ -395,9 +380,6 @@ template <class T> struct Span {
   }
 
   template <usize N> constexpr Span(ArrVec<M, N>& a) : p(a.data()), n(a.size()) {
-  }
-
-  template <usize N, class U = T, class = EnableIf<IS_CONST<U> > > constexpr Span(const ArrVec<M, N>& a) : p(a.data()), n(a.size()) {
   }
 
   constexpr T* data() const {
@@ -425,16 +407,6 @@ template <class T> struct Span {
     return p[i];
   }
 
-  constexpr T& front() const {
-    KJ_BOUND(n>0);
-    return p[0];
-  }
-
-  constexpr T& back() const {
-    KJ_BOUND(n>0);
-    return p[n-1];
-  }
-
   /// s[off..]
   constexpr Span subspan(usize off) const {
     KJ_BOUND(off<=n);
@@ -445,15 +417,6 @@ template <class T> struct Span {
   constexpr Span subspan(usize off, usize cnt) const {
     KJ_BOUND(off<=n&&cnt<=n-off);
     return Span(p+off, cnt);
-  }
-
-  constexpr Span first(usize cnt) const {
-    return subspan(0, cnt);
-  }
-
-  constexpr Span last(usize cnt) const {
-    KJ_BOUND(cnt<=n);
-    return Span(p+(n-cnt), cnt);
   }
 };
 template <class T> using Slice = Span<const T>;  // &[T]
@@ -506,14 +469,6 @@ template <class T> struct Vec {
   ~Vec() {
     clear();
     heap_free(p);
-  }
-
-  Vec& operator=(const Vec& o) {
-    if( this!=&o ) {
-      clear();
-      append(o.p, o.n);
-    }
-    return *this;
   }
 
   Vec& operator=(Vec&& o) noexcept {
@@ -576,17 +531,7 @@ template <class T> struct Vec {
     return p[i];
   }
 
-  T& front() {
-    KJ_BOUND(n>0);
-    return p[0];
-  }
-
   T& back() {
-    KJ_BOUND(n>0);
-    return p[n-1];
-  }
-
-  const T& back() const {
     KJ_BOUND(n>0);
     return p[n-1];
   }
@@ -617,12 +562,6 @@ template <class T> struct Vec {
       KJ_PLACE(p+n) T(move(v));
     }
     n++;
-  }
-
-  void pop_back() {
-    KJ_BOUND(n>0);
-    n--;
-    p[n].~T();
   }
 
   void resize(usize m) {
@@ -676,11 +615,6 @@ template <class T> struct Vec {
     resize(m, v);
   }
 
-  void assign(const T* first, const T* last) {
-    Vec t(first, last);
-    swap(t);
-  }
-
   /// Appends copies of `k` elements at `src` (which may be in this vector).
   void append(const T* src, usize k) {
     if( k==0 ) return;
@@ -698,19 +632,12 @@ template <class T> struct Vec {
     n += k;
   }
 
+  /// Inserts copies of `first..last` at `pos`, which must be the end (Rust's extend_from_slice,
+  /// the only use; in the middle a new block would lose the old one's age, see `fail`).
   T* insert(T* pos, const T* first, const T* last) {
     usize i = (usize)(pos-p);
-    usize k = (usize)(last-first);
-    if( i==n ) {
-      append(first, k);
-      return p+i;
-    }
-    Vec t;
-    t.reserve(n+k);
-    t.append(p, i);
-    t.append(first, k);
-    t.append(p+i, n-i);
-    swap(t);
+    KJ_ASSERT(i==n);
+    append(first, (usize)(last-first));
     return p+i;
   }
 
@@ -1014,16 +941,7 @@ template <class A, class B> struct Pair {
 
   template <class X, class Y> constexpr Pair(X&& a, Y&& b) : first(forward<X>(a)), second(forward<Y>(b)) {
   }
-
-  bool operator==(const Pair& o) const {
-    return first==o.first&&second==o.second;
-  }
-
-  bool operator!=(const Pair& o) const {
-    return !(*this==o);
-  }
 };
-template <class A, class B> Pair(A, B)->Pair<A, B>;
 
 template <class ... T> struct Tuple;
 template <class A, class B, class C> struct Tuple<A, B, C> {
@@ -1054,9 +972,6 @@ template <class A, class B, class C, class D> struct Tuple<A, B, C, D> {
   constexpr Tuple() : _0(), _1(), _2(), _3() {
   }
 
-  constexpr Tuple(const A& a, const B& b, const C& c, const D& d) : _0(a), _1(b), _2(c), _3(d) {
-  }
-
   template <class X, class Y, class Z, class W>
   constexpr Tuple(X&& a, Y&& b, Z&& c, W&& d) : _0(forward<X>(a)), _1(forward<Y>(b)), _2(forward<Z>(c)), _3(forward<W>(d)) {
   }
@@ -1067,9 +982,6 @@ template <class A, class B, class C, class D, class E> struct Tuple<A, B, C, D, 
   C _2;
   D _3;
   E _4;
-
-  constexpr Tuple() : _0(), _1(), _2(), _3(), _4() {
-  }
 
   constexpr Tuple(const A& a, const B& b, const C& c, const D& d, const E& e) : _0(a), _1(b), _2(c), _3(d), _4(e) {
   }
@@ -1082,17 +994,10 @@ template <class A, class B, class C, class D, class E, class F> struct Tuple<A, 
   E _4;
   F _5;
 
-  constexpr Tuple() : _0(), _1(), _2(), _3(), _4(), _5() {
-  }
-
   constexpr Tuple(const A& a, const B& b, const C& c, const D& d, const E& e, const F& f)
     : _0(a), _1(b), _2(c), _3(d), _4(e), _5(f) {
   }
 };
-
-template <usize I, class A, class B> constexpr KJ_INLINE auto& get(Pair<A, B>& t) {
-  if constexpr( I==0 ) return t.first; else return t.second;
-}
 
 template <usize I, class A, class B> constexpr KJ_INLINE const auto& get(const Pair<A, B>& t) {
   if constexpr( I==0 ) return t.first; else return t.second;
@@ -1160,14 +1065,6 @@ struct String {
     heap_free(p);
   }
 
-  String& operator=(const String& o) {
-    if( this!=&o ) {
-      n = 0;
-      append(o.p, o.n);
-    }
-    return *this;
-  }
-
   String& operator=(String&& o) noexcept {
     if( this!=&o ) {
       heap_free(p);
@@ -1230,22 +1127,6 @@ struct String {
     return append(s, strlen(s));
   }
 
-  String& operator+=(char c) {
-    return append(&c, 1);
-  }
-
-  void push_back(char c) {
-    append(&c, 1);
-  }
-
-  bool operator==(const String& o) const {
-    return n==o.n&&memcmp(c_str(), o.c_str(), n)==0;
-  }
-
-  bool operator!=(const String& o) const {
-    return !(*this==o);
-  }
-
   bool operator==(const char* s) const {
     return n==strlen(s)&&memcmp(c_str(), s, n)==0;
   }
@@ -1254,13 +1135,6 @@ struct String {
     return !(*this==s);
   }
 };
-inline String operator+(const String& a, const String& b) {
-  String r;
-  r += a;
-  r += b;
-  return r;
-}
-
 inline String operator+(String&& a, const String& b) {
   a += b;
   return move(a);
@@ -1405,20 +1279,12 @@ constexpr KJ_INLINE u32 lz64(u64 x) {
   return x==0 ? 64 : (u32)__builtin_clzll(x);
 }
 
-constexpr KJ_INLINE u32 lz16(u16 x) {
-  return x==0 ? 16 : (u32)__builtin_clz((u32)x)-16;
-}
-
 constexpr KJ_INLINE u32 tz32(u32 x) {
   return x==0 ? 32 : (u32)__builtin_ctz(x);
 }
 
 constexpr KJ_INLINE u32 tz64(u64 x) {
   return x==0 ? 64 : (u32)__builtin_ctzll(x);
-}
-
-constexpr KJ_INLINE u32 pop32(u32 x) {
-  return (u32)__builtin_popcount(x);
 }
 
 constexpr KJ_INLINE u32 pop64(u64 x) {
@@ -1470,14 +1336,6 @@ template <class T> KJ_INLINE T select_unpredictable(bool c, T a, T b) {
   return __builtin_expect_with_probability(c, 1, 0.5) ? a : b;
 #else
   return c ? a : b;
-#endif
-}
-
-template <class T> KJ_INLINE void prefetch_ro(const T* p) {
-#if defined(__GNUC__)
-  __builtin_prefetch((const void*)p, 0, 3);
-#else
-  (void)p;
 #endif
 }
 
@@ -1714,22 +1572,26 @@ constexpr Bit BIT_INIT = 16384;
 
 constexpr u8 BIT_LIMIT = 126;
 
+// Update shift after n updates: log2(n + 2) + 1, between `lo` and 8. (C++: Rust repeats this for
+// BIT_SHIFTS and F_SHIFT)
+constexpr Arr<u32, 128> update_shifts(u32 lo) {
+  Arr<u32, 128> r{};
+  usize i = 0;
+  while( i<128 ) {
+    u32 s = 0;
+    while( ((usize)1<<(s+1))<=i+2 ) {
+      s += 1;
+    }
+    s += 1;
+    r[i] = s<lo ? lo : (s>8 ? 8 : s);
+    i += 1;
+  }
+  return r;
+}
+
 // Update shift of a counted binary probability after n updates: log2(n + 2) + 1, between 4
 // and 8.
-constexpr Arr<u32, 128> BIT_SHIFTS = [] {
-                                       Arr<u32, 128> r{};
-                                       usize i = 0;
-                                       while( i<128 ) {
-                                         u32 s = 0;
-                                         while( ((usize)1<<(s+1))<=i+2 ) {
-                                           s += 1;
-                                         }
-                                         s += 1;
-                                         r[i] = s<4 ? 4 : (s>8 ? 8 : s);
-                                         i += 1;
-                                       }
-                                       return r;
-                                     }();
+constexpr Arr<u32, 128> BIT_SHIFTS = update_shifts(4);
 
 // Targets of the update for an alphabet of n symbols: the starts of symbols up to the coded one
 // move towards LO, the others towards HI, which keeps one unit of frequency for every symbol.
@@ -1759,6 +1621,7 @@ constexpr Targets TARGETS = [] {
                               return Targets{lo, hi};
                             }();
 
+#if KJ_X86
 // Lanes at or after `j` take `hi`, the others `lo`.
 constexpr Arr<Arr<u16, 16>, 16> GE_MASK = [] {
                                             Arr<Arr<u16, 16>, 16> t{};
@@ -1773,6 +1636,461 @@ constexpr Arr<Arr<u16, 16>, 16> GE_MASK = [] {
                                             }
                                             return t;
                                           }();
+#endif
+
+// (C++: Rust repeats these in the fast and the strong kernels, FSimdOps/SSimdOps and
+// FAvx2Ops/SAvx2Ops) The number of the 16 cumulative frequencies `c` at or below `slot`: the
+// symbol whose interval holds it.
+#if KJ_AVX2
+KJ_INLINE usize cdf_find_avx2(const Arr<u16, 16>& c, u16 slot) {
+  __m256i v = _mm256_loadu_si256((const __m256i*)c.data());
+  __m256i le = _mm256_cmpeq_epi16(_mm256_subs_epu16(v, _mm256_set1_epi16((short)(i16)slot)), _mm256_setzero_si256());
+  u32 bits = (u32)_mm256_movemask_epi8(le);
+  return (usize)(tz32(~bits)/2);
+}
+
+#endif
+
+KJ_INLINE usize cdf_find(const Arr<u16, 16>& c, u16 slot) {
+#if KJ_X86
+  // SSE2 is part of x86-64; `c` is 16 u16 (two unaligned 128-bit loads).
+  const __m128i* p = (const __m128i*)c.data();
+  __m128i sv = _mm_set1_epi16((short)(i16)slot);
+  __m128i z = _mm_setzero_si128();
+  __m128i a = _mm_cmpeq_epi16(_mm_subs_epu16(_mm_loadu_si128(p), sv), z);
+  __m128i b = _mm_cmpeq_epi16(_mm_subs_epu16(_mm_loadu_si128(p+1), sv), z);
+  u32 bits = (u32)_mm_movemask_epi8(_mm_packs_epi16(a, b));
+  return (usize)tz32(~bits);
+#else
+  usize n = 0;
+  for( u16 x : c ) {
+    if( !(x<=slot) ) break;
+    n += 1;
+  }
+  return n;
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------
+// (C++: Rust repeats these in the fast and the strong coders, as FCdf/SCdf, f_adapt_bit/
+// s_adapt_bit, FEnc/SEnc, FDec/SDec and in parts of FTable/STable and FCountedBits/SCountedBits;
+// they differ in their rates of adaptation `R` (`FRate`, `SRate`) and in their lanes `L`, which
+// hold the vector kernels.)
+
+/// Adaptive distribution over up to 15 symbols: `c[j]` is the cumulative frequency of the
+/// symbols before symbol j (out of 2^15), so symbol s covers `c[s]..c[s + 1]`; `c[0] = 0` and
+/// `c[j] = 2^15` from the end of the last symbol on. Every symbol keeps a frequency of at least
+/// 1. The number of updates is kept separately (see `FTable`, `STable`).
+template <class R> struct alignas(32) Cdf {
+  Arr<u16, 16> _0{};
+
+  /// A distribution over `n` symbols with initial weights `w` (any scale).
+  static Cdf new_(usize n, Slice<u32> w) {
+    KJ_ASSERT((2<=n&&n<=15)&&w.size()==n);
+    u64 total = 0;
+    for( u32 x : w ) {
+      total += (u64)x+1;
+    }
+    Arr<u16, 16> c;
+    c.fill((u16)PROB_ONE);
+    c[0] = 0;
+    u64 room = (u64)(PROB_ONE-(u32)n);
+    u64 acc = 0;
+    for( usize j = 1; j<n; j++ ) {
+      acc += (u64)w[j-1]+1;
+      c[j] = (u16)((u16)(acc*room/total)+(u16)j);
+    }
+    return Cdf{c};
+  }
+
+  /// The symbol whose interval contains `slot` (< 2^15): one less than the number of
+  /// cumulative frequencies at or below it, which form a prefix because they increase.
+  template <class L> KJ_INLINE usize find(u32 slot) const {
+    return L::find(_0, (u16)slot)-1;
+  }
+
+  KJ_INLINE Pair<u32, u32> interval(usize s) const {
+    u32 start = (u32)_0[s&15];
+    return {start, (u32)_0[(s+1)&15]-start};
+  }
+
+  /// Moves every cumulative frequency towards its target by 2^-shift of the distance (the
+  /// strong lanes round it up); `cnt` counts the updates, which raise the shift.
+  template <class L> KJ_INLINE void update(u8& cnt, usize s, usize n) {
+    L::update(_0, s+1, TARGETS.lo[n&15], TARGETS.hi[n&15], R::shift(cnt));
+    cnt = (u8)(cnt+(u8)(cnt<R::LIMIT));
+  }
+};
+
+/// Moves P(0) towards the coded bit by 2^-R::BIT_SHIFT of the distance (never past the bounds).
+template <class R> KJ_INLINE Bit adapt_bit(Bit p, u32 b) {
+  i32 q = (i32)p;
+  i32 t = select_unpredictable<i32>(b!=0, 1, (i32)PROB_ONE-1);
+  return (Bit)(q+((t-q)>>R::BIT_SHIFT));
+}
+
+/// Moves P(0) towards the coded bit `r` by 2^-shift of the distance, the shift rising with the
+/// update count `k` (see `BIT_SHIFTS`), which counts the update.
+KJ_INLINE void adapt_counted(Bit& p, u8& k, u32 r) {
+  i32 t = select_unpredictable<i32>(r!=0, 1, (i32)PROB_ONE-1);
+  p = (Bit)((i32)p+((t-(i32)p)>>BIT_SHIFTS[(usize)(k&127)]));
+  k = (u8)(k+(u8)(k<BIT_LIMIT));
+}
+
+/// Distributions with their update counts (the common part of FTable and STable).
+template <class R> struct CdfTable {
+  SliceMut<Cdf<R> > cdf;
+  SliceMut<u8> cnt;
+  usize n = 0;
+#ifdef KJ_TRAIN
+  u64* st = nullptr;
+  usize train_n() const {
+    return n;
+  }
+
+#endif
+
+  /// Codes symbol `s` of `n` with distribution `i` (an index bounded by construction).
+  template <class I> KJ_INLINE usize sym(I& io, usize i, usize n, usize s) {
+    // every index is computed from components that are each masked or clamped to the
+    // table's dimensions; `cnt` has the same length
+    Cdf<R>& c = cdf[i];
+    u8& k = cnt[i];
+    usize r = io.sym(c, k, n, s);
+    KJ_ST(*this, i, r);
+    return r;
+  }
+};
+
+/// Binary probabilities that adapt more slowly the more often they have been updated (the common
+/// part of FCountedBits and SCountedBits).
+struct CountedBits {
+  SliceMut<Bit> p;
+  SliceMut<u8> cnt;
+#ifdef KJ_TRAIN
+  u64* st = nullptr;
+  usize train_n() const {
+    return 2;
+  }
+
+#endif
+
+  /// Codes bit `b` with probability `i` (an index bounded by construction).
+  template <class I> KJ_INLINE u32 bit(I& io, usize i, u32 b) {
+    // every index is computed from components that are each masked or clamped to the
+    // table's dimensions; `cnt` has the same length
+    Bit& p_ = p[i];
+    u8& k = cnt[i];
+    // the coder's own update (at the fixed rate) goes to a copy
+    Bit copy = p_;
+    u32 r = io.bit(copy, b);
+    KJ_ST(*this, i, r);
+    adapt_counted(p_, k, r);
+    return r;
+  }
+};
+
+/// Source and sink of coded symbols: the encoder codes the symbols it is given, the decoder
+/// ignores them and returns what it decodes.
+/// (traits FIo and SIo, implemented by RansEnc and RansDec, as FEnc/FDec and SEnc/SDec:)
+///   static constexpr bool DEC; using L (the lanes);
+///   usize sym(Cdf<R>& c, u8& cnt, usize n, usize s): symbol `s` of an alphabet of `n` symbols;
+///     `cnt` counts the distribution's updates.
+///   usize code(const Cdf<R>& c, usize s): symbol `s` with a distribution that does not adapt (a
+///     mean of others, see `STable::sym2`; strong only).
+///   u32 bit(Bit& p, u32 b): bit `b` with adaptive probability `p`.
+///   u32 raw(u32 v, u32 n): `n` raw bits (1 to 24), most significant first.
+///   void block(): called before the symbols of each block (or byte): chunks of the rANS stream
+///     end only between blocks.
+
+/// ceil(2^64 / f) for the frequencies f = 1 to PROB_ONE, indexed by f - 1 (2^64 - 1 for f = 1):
+/// the quotient of a state (below 2^32) by f is the top half of its product with that, exactly
+/// (one less for f = 1), which is quicker than a division.
+/// (C++: static, filled on first use)
+inline Arr<u64, PROB_ONE> g_recips;
+inline bool g_recips_ok = false;
+KJ_NOINLINE const Arr<u64, PROB_ONE>& make_reciprocals() {
+  Arr<u64, PROB_ONE>& r = g_recips;
+  r.fill(Lim<u64>::max());
+  for( usize f = 1; f<(usize)PROB_ONE; f++ ) {
+    r[f] = Lim<u64>::max()/((u64)f+1)+1;
+  }
+  g_recips_ok = true;
+  return r;
+}
+
+KJ_INLINE const Arr<u64, PROB_ONE>& reciprocals() {
+  return g_recips_ok ? g_recips : make_reciprocals();
+}
+
+template <class L_, class R> struct RansEnc {
+  using L = L_;
+  static constexpr bool DEC = false;
+  Vec<u32> ops;
+  /// blocks in the current chunk
+  u32 blocks = 0;
+  Vec<u8> out;
+  /// (Rust field `raw`, renamed: it clashes with the method `raw`)
+  Vec<u8> raw_;
+  u64 racc = 0;
+  u32 rbits = 0;
+  /// set when a value outside what the format can represent was coded (the output is unusable)
+  bool bad = false;
+
+  static RansEnc new_() {
+    RansEnc e;
+    e.ops.reserve(CHUNK+4096);
+    return e;
+  }
+
+  /// Codes the buffered symbols in reverse as one chunk: its number of blocks and two final
+  /// states, then the renormalization words in the order the decoder reads them.
+  void flush_chunk() {
+    // at most one renormalization word per symbol, then the two states and the count
+    Vec<u16> words(ops.size()+6, 0);
+    usize n = 0;
+    const Arr<u64, PROB_ONE>& rcp = reciprocals();
+    // (the renormalization without a branch: it is unpredictable)
+    auto put = [&](u32 st, u32 op) -> u32 {
+                 usize f = (usize)(op>>16)&((usize)PROB_ONE-1);
+                 u32 freq = (u32)f+1;
+                 bool big = st>=(freq<<(32-PROB_BITS));
+                 words[n] = (u16)st;
+                 n += (usize)big;
+                 st = select_unpredictable<u32>(big, st>>16, st);
+                 // (the quotient is one short for frequency 1: made up for in the start)
+                 u32 q = (u32)(((u128)st*(u128)rcp[f])>>64);
+                 u32 start = (op&0xFFFF)+(u32)(f==0)*(PROB_ONE-1);
+                 // (q << PROB_BITS) + st % freq + start
+                 return st+start+q*(PROB_ONE-freq);
+               };
+    // (symbol i goes with state i & 1; two at a time so that both states stay in registers)
+    u32 x0 = RANS_L;
+    u32 x1 = RANS_L;
+    usize i = ops.size();
+    if( (i&1)==1 ) {
+      i -= 1;
+      x0 = put(x0, ops[i]);
+    }
+    while( i>0 ) {
+      x1 = put(x1, ops[i-1]);
+      x0 = put(x0, ops[i-2]);
+      i -= 2;
+    }
+    for( u32 s : Arr<u32, 3>{x1, x0, blocks} ) {
+      words[n] = (u16)s;
+      words[n+1] = (u16)(s>>16);
+      n += 2;
+    }
+    out.reserve(out.size()+n*2);
+    for( usize k = n; k-->0; ) {
+      u16 w = words[k];
+      out.push_back((u8)(w>>8));
+      out.push_back((u8)w);
+    }
+    ops.clear();
+    blocks = 0;
+  }
+
+  KJ_INLINE void push(u32 op) {
+    ops.push_back(op);
+  }
+
+  /// Whether every coded value was representable (see `bad`).
+  bool ok() const {
+    return !bad;
+  }
+
+  /// Returns (rANS-coded bytes, raw bits).
+  Pair<Vec<u8>, Vec<u8> > finish() {
+    if( !ops.empty()||out.empty() ) {
+      flush_chunk();
+    }
+    Vec<u8> o = move(out);
+    out = Vec<u8>{};
+    while( rbits>=8 ) {
+      rbits -= 8;
+      raw_.push_back((u8)(racc>>rbits));
+    }
+    if( rbits>0 ) {
+      raw_.push_back((u8)(racc<<(8-rbits)));
+    }
+    return {move(o), move(raw_)};
+  }
+
+  // ---- the coder interface (see above)
+  KJ_INLINE usize sym(Cdf<R>& c, u8& cnt, usize n, usize s) {
+    // (a symbol out of range, such as the exponent of a DC residual of 16 or more bits from
+    // damaged coefficients, cannot be decoded: the stripe is marked and coded with the last
+    // symbol instead, and the caller stores the file as it is)
+    bad |= s>=n;
+    s = min<usize>(s, n-1);
+    code(c, s);
+    c.template update<L>(cnt, s, n);
+    return s;
+  }
+
+  KJ_INLINE usize code(const Cdf<R>& c, usize s) {
+    Pair<u32, u32> iv = c.interval(s);
+    u32 start = iv.first, freq = iv.second;
+    push(start|((freq-1)<<16));
+    return s;
+  }
+
+  KJ_INLINE u32 bit(Bit& p, u32 b) {
+    u32 q = (u32)p;
+    push(select_unpredictable<u32>(b!=0, q|((PROB_ONE-q-1)<<16), (q-1)<<16));
+    p = adapt_bit<R>(p, b);
+    return b;
+  }
+
+  KJ_INLINE u32 raw(u32 v, u32 n) {
+    bad |= !(1<=n&&n<=24)||(v>>n)!=0;
+    n = clamp<u32>(n, 1, 24);
+    racc = (racc<<n)|(u64)v;
+    rbits += n;
+    if( rbits>=32 ) {
+      rbits -= 32;
+      u32 x = (u32)(racc>>rbits);
+      raw_.push_back((u8)(x>>24));
+      raw_.push_back((u8)(x>>16));
+      raw_.push_back((u8)(x>>8));
+      raw_.push_back((u8)x);
+    }
+    return v;
+  }
+
+  KJ_INLINE void block() {
+    if( ops.size()>=CHUNK ) {
+      flush_chunk();
+    }
+    blocks += 1;
+  }
+};
+
+template <class L_, class R> struct RansDec {
+  using L = L_;
+  static constexpr bool DEC = true;
+  u32 x0 = 0;
+  u32 x1 = 0;
+  /// blocks left in the current chunk
+  u32 left = 0;
+  Slice<u8> data;
+  usize pos = 0;
+  Slice<u8> rdata;
+  usize rpos = 0;
+  u64 racc = 0;
+  u32 rbits = 0;
+
+  static RansDec new_(Slice<u8> data, Slice<u8> raw) {
+    RansDec d;
+    d.data = data;
+    d.rdata = raw;
+    d.next_chunk();
+    return d;
+  }
+
+  __attribute__((cold)) void next_chunk() {
+    // (Rust evaluates `(self.word() << 16) | self.word()` left to right)
+    u32 h = word();
+    u32 l = word();
+    left = (h<<16)|l;
+    h = word();
+    l = word();
+    x0 = (h<<16)|l;
+    h = word();
+    l = word();
+    x1 = (h<<16)|l;
+  }
+
+  KJ_INLINE u32 peek() const {
+    if( pos+2<=data.size() ) {
+      return ((u32)data[pos]<<8)|(u32)data[pos+1];
+    }
+    return 0;
+  }
+
+  KJ_INLINE u32 word() {
+    u32 w = peek();
+    pos += 2;
+    return w;
+  }
+
+  /// Renormalizes a state without a branch: below RANS_L it takes the next word.
+  KJ_INLINE u32 renorm(u32 x) {
+    u32 r = (u32)(x<RANS_L);
+    u32 w = select_unpredictable<u32>(r!=0, peek(), 0);
+    pos += 2*(usize)r;
+    return (x<<(r<<4))|w;
+  }
+
+  /// True if the decoder read well past the end of either stream, which valid data never does.
+  bool overrun() const {
+    return pos>data.size()+8||rpos>rdata.size()+8;
+  }
+
+  // ---- the coder interface (see above)
+  KJ_INLINE usize sym(Cdf<R>& c, u8& cnt, usize n, usize s) {
+    s = code(c, s);
+    c.template update<L>(cnt, s, n);
+    return s;
+  }
+
+  KJ_INLINE usize code(const Cdf<R>& c, usize) {
+    u32 x = x0;
+    u32 slot = x&(PROB_ONE-1);
+    usize s = c.template find<L>(slot);
+    Pair<u32, u32> iv = c.interval(s);
+    u32 start = iv.first, freq = iv.second;
+    u32 xn = renorm(freq*(x>>PROB_BITS)+slot-start);
+    x0 = x1;
+    x1 = xn;
+    return s;
+  }
+
+  KJ_INLINE u32 bit(Bit& p, u32) {
+    u32 x = x0;
+    u32 slot = x&(PROB_ONE-1);
+    u32 q = (u32)p;
+    u32 b = (u32)(slot>=q);
+    Pair<u32, u32> sf = select_unpredictable<Pair<u32, u32> >(b!=0, {q, PROB_ONE-q}, {0, q});
+    u32 start = sf.first, freq = sf.second;
+    u32 xn = renorm(freq*(x>>PROB_BITS)+slot-start);
+    x0 = x1;
+    x1 = xn;
+    p = adapt_bit<R>(p, b);
+    return b;
+  }
+
+  KJ_INLINE u32 raw(u32, u32 n) {
+    if( rbits<n ) {
+      u32 w;
+      if( rpos+4<=rdata.size() ) {
+        w = ((u32)rdata[rpos]<<24)|((u32)rdata[rpos+1]<<16)|((u32)rdata[rpos+2]<<8)|(u32)rdata[rpos+3];
+      } else {
+        Arr<u8, 4> b{};
+        for( usize i = 0; i<4; i++ ) {
+          b[i] = rpos+i<rdata.size() ? rdata[rpos+i] : (u8)0;
+        }
+        w = ((u32)b[0]<<24)|((u32)b[1]<<16)|((u32)b[2]<<8)|(u32)b[3];
+      }
+      rpos += 4;
+      racc |= (u64)w<<(32-rbits);
+      rbits += 32;
+    }
+    u32 v = (u32)(racc>>(64-n));
+    racc <<= n;
+    rbits -= n;
+    return v;
+  }
+
+  KJ_INLINE void block() {
+    if( left==0 ) {
+      next_chunk();
+    }
+    left = left-1;
+  }
+};
 
 // Magnitude classes: token t >= 1 covers [BASE[t], BASE[t] + 2^LOW[t]); token 14 escapes to an
 // explicit bit length.
@@ -1813,6 +2131,18 @@ KJ_INLINE usize token(u32 a) {
 
 KJ_INLINE u32 bitlen(u32 v) {
   return 32-lz32(v);
+}
+
+/// The range of token `t` of magnitude `a`: its base and number of low bits. For an escape, the
+/// bit length is coded with `esc` (a table of 8-symbol distributions) in context `esc_ctx`.
+/// (C++: Rust repeats this in the fast `rest` and the strong `rest` and `irest`)
+template <class T, class I> KJ_INLINE Pair<u32, u32> token_range(T& esc, I& io, usize t, u32 a, usize esc_ctx) {
+  if( t==ESC ) {
+    usize e = I::DEC ? 0 : (usize)bitlen(a);
+    e = 8+esc.sym(io, esc_ctx, 8, sat_sub<usize>(e, 8));
+    return {(u32)1<<(e-1), (u32)e-1};
+  }
+  return {BASE[t], LOW[t]};
 }
 
 // Bucket of the number of nonzero coefficients still to code.
@@ -2035,6 +2365,20 @@ constexpr Arr<u8, 64> LUMAQ = [] {
                                 return t;
                               }();
 
+/// The `LUMAQ` bucket of the mean 7x7 count of the `fx` by `fy` luma blocks at chroma block `bx`
+/// of block row `by`, from the luma infos of the last two block rows (`w0` each, block row y at
+/// `(y & 1) * w0`). (C++: Rust repeats this in the fast and the strong stripe coders)
+template <class Info> KJ_INLINE u8 luma_hint(Slice<Info> luma, usize w0, usize by, usize bx, usize fx, usize fy) {
+  usize sum = 0;
+  for( usize dy = 0; dy<fy; dy++ ) {
+    usize ly = by*fy+dy;
+    for( usize dx = 0; dx<fx; dx++ ) {
+      sum += (usize)luma[(ly&1)*w0+bx*fx+dx].nz77;
+    }
+  }
+  return LUMAQ[min<usize>(sum/(fx*fy), 63)];
+}
+
 // Bucket of the summed magnitudes of an edge coefficient in the neighbouring blocks.
 constexpr Arr<u8, 16> BEQ = {0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3};
 
@@ -2099,7 +2443,18 @@ namespace kj {
 
 constexpr u32 RC_TOP = (u32)1<<24;
 
-struct Encoder {
+// The trait's default method, for `C` (Encoder or Decoder).
+template <class C> struct BitCoder {
+  u32 code_raw(u32 value, u32 nbits) {
+    u32 v = 0;
+    for( u32 i = nbits; i-->0; ) {
+      v = (v<<1)|static_cast<C*>(this)->code((value>>i)&1, 32768);
+    }
+    return v;
+  }
+};
+
+struct Encoder : BitCoder<Encoder> {
   u64 low = 0;
   u32 range = 0xFFFFFFFFu;
   u8 cache = 0;
@@ -2107,7 +2462,7 @@ struct Encoder {
   Vec<u8> out{};
 
   static Encoder new_() {
-    return Encoder{0, 0xFFFFFFFFu, 0, 1, Vec<u8>{}};
+    return Encoder{{}, 0, 0xFFFFFFFFu, 0, 1, Vec<u8>{}};
   }
 
   inline void shift_low() {
@@ -2153,25 +2508,16 @@ struct Encoder {
     }
     return bit;
   }
-
-  // BitCoder::code_raw (trait default body)
-  u32 code_raw(u32 value, u32 nbits) {
-    u32 v = 0;
-    for( u32 i = nbits; i-->0; ) {
-      v = (v<<1)|this->code((value>>i)&1, 32768);
-    }
-    return v;
-  }
 };
 
-struct Decoder {
+struct Decoder : BitCoder<Decoder> {
   u32 code_ = 0;    // Rust field `code` (renamed: clashes with the method `code`)
   u32 range = 0xFFFFFFFFu;
   Slice<u8> data{};
   usize pos = 0;
 
   static Decoder new_(Slice<u8> data) {
-    Decoder d{0, 0xFFFFFFFFu, data, 0};
+    Decoder d{{}, 0, 0xFFFFFFFFu, data, 0};
     for( int k = 0; k<4; k++ ) {
       d.code_ = (d.code_<<8)|d.next_byte();
     }
@@ -2208,15 +2554,6 @@ struct Decoder {
       this->code_ = (this->code_<<8)|this->next_byte();
     }
     return bit;
-  }
-
-  // BitCoder::code_raw (trait default body)
-  u32 code_raw(u32 value, u32 nbits) {
-    u32 v = 0;
-    for( u32 i = nbits; i-->0; ) {
-      v = (v<<1)|this->code((value>>i)&1, 32768);
-    }
-    return v;
   }
 };
 }  // namespace kj
@@ -3958,10 +4295,6 @@ struct Side {
   /// end-of-band events of a progressive AC scan (numbered over the scan) at which the
   /// encoder had a choice and decided against libjpeg's rule
   Vec<u32> eob_flips;
-
-  bool operator==(const Side& o) const {
-    return pads==o.pads&&garbage==o.garbage&&eob_flips==o.eob_flips;
-  }
 };
 
 /// Zigzag index of each natural (row-major) position.
@@ -4413,6 +4746,43 @@ void encode_ac_refine(Bw& w, const Scan& s, const Codes& ac, const Arr<i16, 64>&
   }
 }
 
+/// (scan component, component, h, v) of every block of an MCU of an interleaved scan (none for a
+/// scan of one component). (C++: Rust repeats this in SeqScan::new and ProgScan::new)
+inline ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> mcu_units(const Scan& s, const Frame& f) {
+  ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
+  if( s.comps.size()>1 ) {
+    for( usize j = 0; j<s.comps.size(); j++ ) {
+      usize ci = s.comps[j];
+      const Comp& c = f.comps[ci];
+      for( usize v = 0; v<c.v; v++ ) {
+        for( usize h = 0; h<c.h; h++ ) {
+          units.push_back({j, ci, h, v});
+        }
+      }
+    }
+  }
+  return units;
+}
+
+/// Pads the last byte with the bits `ch` chose and writes restart marker `rst` (mod 8), which it
+/// counts. (C++: Rust repeats this in SeqScan and ProgScan, as it does `put_end`)
+inline void put_restart(Bw& w, Choices& ch, usize& rst) {
+  u32 n = w.pad_len();
+  u32 p = ch.pad(n);
+  w.flush(p);
+  w.out->push_back(0xFF);
+  w.out->push_back((u8)(0xD0+(u8)(rst%8)));
+  rst += 1;
+}
+
+/// The final padding and the bytes after it.
+inline void put_end(Bw& w, Choices& ch) {
+  u32 n = w.pad_len();
+  u32 p = ch.pad(n);
+  w.flush(p);
+  w.out->insert(w.out->end(), ch.side.garbage.begin(), ch.side.garbage.end());
+}
+
 /// Where the encoder of a sequential scan stands between two MCU rows: the complete bytes
 /// written so far, the bits of the incomplete byte and the DC predictions. With it, the rows
 /// that follow can be encoded without the ones before.
@@ -4421,10 +4791,6 @@ struct SeqState {
   u32 nbits = 0;
   u32 bits = 0;
   Arr<i32, 4> pred{};
-
-  bool operator==(const SeqState& o) const {
-    return bytes==o.bytes&&nbits==o.nbits&&bits==o.bits&&pred==o.pred;
-  }
 };
 
 /// Incremental encoder of a sequential (baseline or extended) scan, fed MCU rows in order.
@@ -4451,23 +4817,11 @@ struct SeqScan {
                    }
                    return r;
                  };
-    ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
-    if( s.comps.size()>1 ) {
-      for( usize j = 0; j<s.comps.size(); j++ ) {
-        usize ci = s.comps[j];
-        const Comp& c = f.comps[ci];
-        for( usize v = 0; v<c.v; v++ ) {
-          for( usize h = 0; h<c.h; h++ ) {
-            units.push_back({j, ci, h, v});
-          }
-        }
-      }
-    }
     SeqScan r;
     r.w = Bw::new_(out);
     r.dcs = codes(s.dc);
     r.acs = codes(s.ac);
-    r.units = move(units);
+    r.units = mcu_units(s, f);
     r.pred = {0, 0, 0, 0};
     r.rst = 0;
     r.m = 0;
@@ -4477,12 +4831,7 @@ struct SeqScan {
 
   KJ_INLINE void restart(usize ri) {
     if( ri>0&&m>0&&m%ri==0 ) {
-      u32 n = w.pad_len();
-      u32 p = ch->pad(n);
-      w.flush(p);
-      w.out->push_back(0xFF);
-      w.out->push_back((u8)(0xD0+(u8)(rst%8)));
-      rst += 1;
+      put_restart(w, *ch, rst);
       pred = {0, 0, 0, 0};
     }
   }
@@ -4540,10 +4889,7 @@ struct SeqScan {
 
   /// Final padding and the bytes after it.
   void finish() {
-    u32 n = w.pad_len();
-    u32 p = ch->pad(n);
-    w.flush(p);
-    w.out->insert(w.out->end(), ch->side.garbage.begin(), ch->side.garbage.end());
+    put_end(w, *ch);
   }
 };
 
@@ -4570,18 +4916,6 @@ struct ProgScan {
   Choices* ch = nullptr;
 
   static ProgScan new_(const Scan& s, const Frame& f, Choices& ch, Vec<u8> out) {
-    ArrVec<Tuple<usize, usize, usize, usize>, MCU_BLOCKS> units;
-    if( s.comps.size()>1 ) {
-      for( usize j = 0; j<s.comps.size(); j++ ) {
-        usize ci = s.comps[j];
-        const Comp& c = f.comps[ci];
-        for( usize v = 0; v<c.v; v++ ) {
-          for( usize h = 0; h<c.h; h++ ) {
-            units.push_back({j, ci, h, v});
-          }
-        }
-      }
-    }
     ProgScan r;
     r.out = move(out);
     r.c = 0;
@@ -4592,7 +4926,7 @@ struct ProgScan {
     for( const Option<Huff>& h : s.ac ) {
       r.acs.push_back(h ? Option<Codes>(Codes::new_(*h)) : Option<Codes>(None));
     }
-    r.units = move(units);
+    r.units = mcu_units(s, f);
     r.pred = {0, 0, 0, 0};
     r.rst = 0;
     r.m = 0;
@@ -4603,21 +4937,21 @@ struct ProgScan {
     return r;
   }
 
+  /// AC scan: writes the pending end-of-band run.
+  void end_eobrun(Bw& w) {
+    w.room(512+st.be.size()/2);
+    if( !acs[0] ) {
+      fail("missing Huffman table");
+    }
+    emit_eobrun(w, *acs[0], st);
+  }
+
   void restart(Bw& w, const Scan& s, usize m) {
     if( s.ri>0&&m>0&&m%s.ri==0 ) {
       if( s.ss>0 ) {
-        w.room(512+st.be.size()/2);
-        if( !acs[0] ) {
-          fail("missing Huffman table");
-        }
-        emit_eobrun(w, *acs[0], st);
+        end_eobrun(w);
       }
-      u32 n = w.pad_len();
-      u32 p = ch->pad(n);
-      w.flush(p);
-      w.out->push_back(0xFF);
-      w.out->push_back((u8)(0xD0+(u8)(rst%8)));
-      rst += 1;
+      put_restart(w, *ch, rst);
       pred = {0, 0, 0, 0};
     }
   }
@@ -4748,16 +5082,9 @@ struct ProgScan {
         usize count = Lim<usize>::max();
         ac_block(w, s, count, this->m, *p, nullptr);
       }
-      w.room(512+st.be.size()/2);
-      if( !acs[0] ) {
-        fail("missing Huffman table");
-      }
-      emit_eobrun(w, *acs[0], st);
+      end_eobrun(w);
     }
-    u32 n = w.pad_len();
-    u32 p = ch->pad(n);
-    w.flush(p);
-    w.out->insert(w.out->end(), ch->side.garbage.begin(), ch->side.garbage.end());
+    put_end(w, *ch);
     return out;
   }
 };
@@ -5051,21 +5378,23 @@ struct Lite {
   }
 };
 
-Vec<u8> encode(Slice<u8> data) {
+/// Codes `data` with model `M` (BModel or Lite). (C++: Rust repeats this for each)
+template <class M> Vec<u8> encode_with(Slice<u8> data) {
   Encoder e = Encoder::new_();
   ModelScope ms;
-  BModel m = BModel::new_(data.size());
+  M m = M::new_(data.size());
   for( u8 b : data ) {
     m.code_byte(e, (u32)b);
   }
   return e.finish();
 }
 
-// Decodes `n` bytes; fails if the input runs out long before that (a damaged length).
-Vec<u8> decode(Slice<u8> data, usize n) {
+/// Decodes `n` bytes with model `M`; fails if the input runs out long before that (a damaged
+/// length).
+template <class M> Vec<u8> decode_with(Slice<u8> data, usize n) {
   Decoder d = Decoder::new_(data);
   ModelScope ms;
-  BModel m = BModel::new_(n);
+  M m = M::new_(n);
   Vec<u8> out;
   out.reserve(min<usize>(n, (usize)1<<24));
   for( usize i = 0; i<n; i++ ) {
@@ -5075,33 +5404,24 @@ Vec<u8> decode(Slice<u8> data, usize n) {
     }
   }
   return out;
+}
+
+Vec<u8> encode(Slice<u8> data) {
+  return encode_with<BModel>(data);
+}
+
+Vec<u8> decode(Slice<u8> data, usize n) {
+  return decode_with<BModel>(data, n);
 }
 
 // `encode` with the light model.
 Vec<u8> encode_lite(Slice<u8> data) {
-  Encoder e = Encoder::new_();
-  ModelScope ms;
-  Lite m = Lite::new_(data.size());
-  for( u8 b : data ) {
-    m.code_byte(e, (u32)b);
-  }
-  return e.finish();
+  return encode_with<Lite>(data);
 }
 
 // `decode` with the light model.
 Vec<u8> decode_lite(Slice<u8> data, usize n) {
-  Decoder d = Decoder::new_(data);
-  ModelScope ms;
-  Lite m = Lite::new_(n);
-  Vec<u8> out;
-  out.reserve(min<usize>(n, (usize)1<<24));
-  for( usize i = 0; i<n; i++ ) {
-    out.push_back(m.code_byte(d, 0));
-    if( i%4096==4095&&d.overrun() ) {
-      fail("the .komla file is damaged or incomplete");
-    }
-  }
-  return out;
+  return decode_with<Lite>(data, n);
 }
 }  // namespace kj
 
@@ -5123,99 +5443,31 @@ Vec<u8> decode_lite(Slice<u8> data, usize n) {
 
 namespace kj {
 
-// (C++ order: the vector kernels `FSimdOps` / `FAvx2Ops` and the `FLanes` implementors are
-// defined before their first non-template use, see below `FCountedBits`.)
-
-/// Adaptive distribution over up to 15 symbols: `c[j]` is the cumulative frequency of the
-/// symbols before symbol j (out of 2^15), so symbol s covers `c[s]..c[s + 1]`; `c[0] = 0` and
-/// `c[j] = 2^15` from the end of the last symbol on. Every symbol keeps a frequency of at least
-/// 1. The number of updates is kept separately (see `FTable`).
-struct alignas(32) FCdf {
-  Arr<u16, 16> _0;
-
-  /// A distribution over `n` symbols with initial weights `w` (any scale).
-  static FCdf new_(usize n, Slice<u32> w);
-  /// The symbol whose interval contains `slot` (< 2^15): one less than the number of
-  /// cumulative frequencies at or below it, which form a prefix because they increase.
-  template <class L> KJ_INLINE usize find(u32 slot) const {
-    return L::find(_0, (u16)slot)-1;
-  }
-
-  KJ_INLINE Pair<u32, u32> interval(usize s) const {
-    u32 start = (u32)_0[s&15];
-    return {start, (u32)_0[(s+1)&15]-start};
-  }
-
-  /// Moves every cumulative frequency towards its target by 2^-shift of the distance; `cnt`
-  /// counts the updates.
-  template <class L> KJ_INLINE void update(u8& cnt, usize s, usize n);
-};
+// (C++ order: the `FLanes` implementors, which hold the vector kernels, are defined before their
+// first non-template use, see below `FCountedBits`.)
 
 constexpr u8 F_LIMIT = 126;
 
 /// Update shift after n updates: log2(n + 2) + 1, between 3 and 8.
-constexpr Arr<u32, 128> F_SHIFT = [] {
-                                    Arr<u32, 128> r{};
-                                    usize i = 0;
-                                    while( i<128 ) {
-                                      u32 s = 0;
-                                      while( ((usize)1<<(s+1))<=i+2 ) {
-                                        s += 1;
-                                      }
-                                      s += 1;
-                                      r[i] = s<3 ? 3 : s>8 ? 8 : s;
-                                      i += 1;
-                                    }
-                                    return r;
-                                  }();
+constexpr Arr<u32, 128> F_SHIFT = update_shifts(3);
 
-inline FCdf FCdf::new_(usize n, Slice<u32> w) {
-  KJ_ASSERT((2<=n&&n<=15)&&w.size()==n);
-  u64 total = 0;
-  for( u32 x : w ) total += (u64)x+1;
-  Arr<u16, 16> c;
-  c.fill((u16)PROB_ONE);
-  c[0] = 0;
-  u64 room = (u64)(PROB_ONE-(u32)n);
-  u64 acc = 0;
-  for( usize j = 1; j<n; j++ ) {
-    acc += (u64)w[j-1]+1;
-    c[j] = (u16)((u16)(acc*room/total)+(u16)j);
+constexpr u32 F_BIT_SHIFT = 6;
+
+/// The fast model's rates of adaptation (see `Cdf`, `adapt_bit`).
+struct FRate {
+  static constexpr u8 LIMIT = F_LIMIT;
+  static constexpr u32 BIT_SHIFT = F_BIT_SHIFT;
+  static KJ_INLINE u32 shift(u8 cnt) {
+    return F_SHIFT[(usize)(cnt&127)];
   }
-  return FCdf{c};
-}
+};
 
-template <class L> KJ_INLINE void FCdf::update(u8& cnt, usize s, usize n) {
-  L::update(_0, s+1, TARGETS.lo[n&15], TARGETS.hi[n&15], F_SHIFT[(usize)(cnt&127)]);
-  cnt = (u8)(cnt+(u8)(cnt<F_LIMIT));
-}
+using FCdf = Cdf<FRate>;
 
 /// Distributions with their update counts.
-struct FTable {
-  SliceMut<FCdf> cdf;
-  SliceMut<u8> cnt;
-  usize n = 0;
-#ifdef KJ_TRAIN
-  u64* st = nullptr;
-  usize train_n() const {
-    return n;
-  }
-
-#endif
-
+struct FTable : CdfTable<FRate> {
   static FTable new_(usize len, usize n, const FCdf& init) {
-    return FTable{model_vec<FCdf>(len, init), model_vec<u8>(len, 0), n};
-  }
-
-  /// Codes symbol `s` of `n` with distribution `i` (an index bounded by construction).
-  template <class I> KJ_INLINE usize sym(I& io, usize i, usize n, usize s) {
-    // every index is computed from components that are each masked or clamped to the
-    // table's dimensions; `cnt` has the same length
-    FCdf& c = cdf[i];
-    u8& k = cnt[i];
-    usize r = io.sym(c, k, n, s);
-    KJ_ST(*this, i, r);
-    return r;
+    return FTable{{model_vec<FCdf>(len, init), model_vec<u8>(len, 0), n}};
   }
 
   /// (Rust: `Option<()>`; false = None)
@@ -5236,15 +5488,6 @@ struct FTable {
     return true;
   }
 };
-
-constexpr u32 F_BIT_SHIFT = 6;
-
-/// Moves P(0) towards the coded bit by 2^-F_BIT_SHIFT of the distance (never past the bounds).
-KJ_INLINE Bit f_adapt_bit(Bit p, u32 b) {
-  i32 q = (i32)p;
-  i32 t = b!=0 ? 1 : (i32)PROB_ONE-1;
-  return (Bit)(q+((t-q)>>F_BIT_SHIFT));
-}
 
 /// Binary probabilities.
 struct FBits {
@@ -5282,35 +5525,9 @@ struct FBits {
 };
 
 /// Binary probabilities that adapt more slowly the more often they have been updated.
-struct FCountedBits {
-  SliceMut<Bit> p;
-  SliceMut<u8> cnt;
-#ifdef KJ_TRAIN
-  u64* st = nullptr;
-  usize train_n() const {
-    return 2;
-  }
-
-#endif
-
+struct FCountedBits : CountedBits {
   static FCountedBits new_(usize len) {
-    return FCountedBits{model_vec<Bit>(len, BIT_INIT), model_vec<u8>(len, 0)};
-  }
-
-  /// Codes bit `b` with probability `i` (an index bounded by construction).
-  template <class I> KJ_INLINE u32 bit(I& io, usize i, u32 b) {
-    // every index is computed from components that are each masked or clamped to the
-    // table's dimensions; `cnt` has the same length
-    Bit& p = this->p[i];
-    u8& k = cnt[i];
-    // the coder's own update (at the fixed rate) goes to a copy
-    Bit copy = p;
-    u32 r = io.bit(copy, b);
-    KJ_ST(*this, i, r);
-    i32 t = r!=0 ? 1 : (i32)PROB_ONE-1;
-    p = (Bit)((i32)p+((t-(i32)p)>>BIT_SHIFTS[(usize)(k&127)]));
-    k = (u8)(k+(u8)(k<BIT_LIMIT));
-    return r;
+    return FCountedBits{{model_vec<Bit>(len, BIT_INIT), model_vec<u8>(len, 0)}};
   }
 
   bool load(Slice<u8>& p) {
@@ -5328,15 +5545,48 @@ struct FCountedBits {
   }
 };
 
-/// Namespaces of the vector kernels (one `impl` per CPU family below).
-#if KJ_X86
-#if KJ_AVX2
-struct FAvx2Ops {
+/// The vector operations on a distribution: `find` counts the cumulative frequencies at or
+/// below a slot, `update` moves lanes from `j` on towards `hi` and the others towards `lo`.
+/// Every implementation computes the same integers.
+/// (trait FLanes: implemented by FBase and FAvx2 below as static member functions; C++: they
+/// hold the kernels of Rust's FSimdOps and FAvx2Ops themselves)
+
+/// SSE2 on x86-64, SIMD128 on WebAssembly, scalar elsewhere.
+struct FBase {
   static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    __m256i v = _mm256_loadu_si256((const __m256i*)c.data());
-    __m256i le = _mm256_cmpeq_epi16(_mm256_subs_epu16(v, _mm256_set1_epi16((short)(i16)slot)), _mm256_setzero_si256());
-    u32 bits = (u32)_mm256_movemask_epi8(le);
-    return (usize)(tz32(~bits)/2);
+    return cdf_find(c, slot);
+  }
+
+  static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
+#if KJ_X86
+    // SSE2 is part of x86-64; all pointers address 16 u16.
+    __m128i* p = (__m128i*)c.data();
+    const __m128i* m = (const __m128i*)GE_MASK[j&15].data();
+    const __m128i* l = (const __m128i*)lo.data();
+    const __m128i* h = (const __m128i*)hi.data();
+    __m128i sh = _mm_cvtsi32_si128((int)(i32)shift);
+    for( usize k = 0; k<2; k++ ) {
+      __m128i v = _mm_loadu_si128(p+k);
+      __m128i mk = _mm_loadu_si128(m+k);
+      __m128i t = _mm_or_si128(_mm_and_si128(mk, _mm_loadu_si128(h+k)), _mm_andnot_si128(mk, _mm_loadu_si128(l+k)));
+      __m128i d = _mm_sra_epi16(_mm_sub_epi16(t, v), sh);
+      _mm_storeu_si128(p+k, _mm_add_epi16(v, d));
+    }
+#else
+    for( usize i = 0; i<16; i++ ) {
+      u16 t = i>=j ? hi[i] : lo[i];
+      i16 d = (i16)((i16)(u16)(t-c[i])>>shift);
+      c[i] = (u16)(c[i]+(u16)d);
+    }
+#endif
+  }
+};
+
+#if KJ_AVX2
+/// AVX2 (where the build target has it, see `FTarget`).
+struct FAvx2 {
+  static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
+    return cdf_find_avx2(c, slot);
   }
 
   static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
@@ -5350,331 +5600,9 @@ struct FAvx2Ops {
 };
 #endif
 
-struct FSimdOps {
-  static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    // SSE2 is part of x86-64; `c` is 16 u16 (two unaligned 128-bit loads).
-    const __m128i* p = (const __m128i*)c.data();
-    __m128i sv = _mm_set1_epi16((short)(i16)slot);
-    __m128i z = _mm_setzero_si128();
-    __m128i a = _mm_cmpeq_epi16(_mm_subs_epu16(_mm_loadu_si128(p), sv), z);
-    __m128i b = _mm_cmpeq_epi16(_mm_subs_epu16(_mm_loadu_si128(p+1), sv), z);
-    u32 bits = (u32)_mm_movemask_epi8(_mm_packs_epi16(a, b));
-    return (usize)tz32(~bits);
-  }
-
-  static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
-    // SSE2 is part of x86-64; all pointers address 16 u16.
-    __m128i* p = (__m128i*)c.data();
-    const __m128i* m = (const __m128i*)GE_MASK[j&15].data();
-    const __m128i* l = (const __m128i*)lo.data();
-    const __m128i* h = (const __m128i*)hi.data();
-    __m128i sh = _mm_cvtsi32_si128((int)(i32)shift);
-    for( usize j = 0; j<2; j++ ) {
-      __m128i v = _mm_loadu_si128(p+j);
-      __m128i mk = _mm_loadu_si128(m+j);
-      __m128i t = _mm_or_si128(_mm_and_si128(mk, _mm_loadu_si128(h+j)), _mm_andnot_si128(mk, _mm_loadu_si128(l+j)));
-      __m128i d = _mm_sra_epi16(_mm_sub_epi16(t, v), sh);
-      _mm_storeu_si128(p+j, _mm_add_epi16(v, d));
-    }
-  }
-};
-#else
-struct FSimdOps {
-  static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    usize n = 0;
-    for( u16 x : c ) {
-      if( !(x<=slot) ) break;
-      n += 1;
-    }
-    return n;
-  }
-
-  static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
-    for( usize i = 0; i<16; i++ ) {
-      u16 t = i>=j ? hi[i] : lo[i];
-      i16 d = (i16)((i16)(u16)(t-c[i])>>shift);
-      c[i] = (u16)(c[i]+(u16)d);
-    }
-  }
-};
-#endif
-
-/// The vector operations on a distribution: `find` counts the cumulative frequencies at or
-/// below a slot, `update` moves lanes from `j` on towards `hi` and the others towards `lo`.
-/// Every implementation computes the same integers.
-/// (trait FLanes: implemented by FBase and FAvx2 below as static member functions)
-
-/// SSE2 on x86-64, SIMD128 on WebAssembly, scalar elsewhere.
-struct FBase {
-  static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    return FSimdOps::find(c, slot);
-  }
-
-  static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
-    FSimdOps::update(c, j, lo, hi, shift);
-  }
-};
-
-#if KJ_AVX2
-/// AVX2 (where the build target has it, see `FTarget`).
-struct FAvx2 {
-  static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    return FAvx2Ops::find(c, slot);
-  }
-
-  static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
-    FAvx2Ops::update(c, j, lo, hi, shift);
-  }
-};
-#endif
-
-/// Source and sink of coded symbols: the encoder codes the symbols it is given, the decoder
-/// ignores them and returns what it decodes.
-/// (trait FIo, implemented by FEnc and FDec:)
-///   static constexpr bool DEC;
-///   usize sym(FCdf& c, u8& cnt, usize n, usize s): symbol `s` of an alphabet of `n` symbols;
-///     `cnt` counts the distribution's updates.
-///   u32 bit(Bit& p, u32 b): bit `b` with adaptive probability `p`.
-///   u32 raw(u32 v, u32 n): `n` raw bits (1 to 24), most significant first.
-///   void block(): called before the symbols of each block (or byte): chunks of the rANS stream
-///     end only between blocks.
-
-template <class L = FBase> struct FEnc {
-  static constexpr bool DEC = false;
-  Vec<u32> ops;
-  /// blocks in the current chunk
-  u32 blocks = 0;
-  Vec<u8> out;
-  /// (Rust field `raw`, renamed: it clashes with the method `raw`)
-  Vec<u8> raw_;
-  u64 racc = 0;
-  u32 rbits = 0;
-  /// set when a value outside what the format can represent was coded (the output is unusable)
-  bool bad = false;
-
-  static FEnc new_() {
-    FEnc e;
-    e.ops.reserve(CHUNK+4096);
-    return e;
-  }
-
-  /// Codes the buffered symbols in reverse as one chunk: its number of blocks and two final
-  /// states, then the renormalization words in the order the decoder reads them.
-  void flush_chunk() {
-    Arr<u32, 2> x = {RANS_L, RANS_L};
-    Vec<u16> words;
-    words.reserve(ops.size()/2+8);
-    for( usize i = ops.size(); i-->0; ) {
-      u32 op = ops[i];
-      u32& st = x[i&1];
-      u32 start = op&0xFFFF;
-      u32 freq = (op>>16)+1;
-      if( st>=(freq<<(32-PROB_BITS)) ) {
-        words.push_back((u16)st);
-        st >>= 16;
-      }
-      st = ((st/freq)<<PROB_BITS)+(st%freq)+start;
-    }
-    for( u32 s : Arr<u32, 3>{x[1], x[0], blocks} ) {
-      words.push_back((u16)s);
-      words.push_back((u16)(s>>16));
-    }
-    // (Rust: reserve(additional), amortized)
-    if( out.capacity()-out.size()<words.size()*2 ) out.reserve(max(out.capacity()*2, out.size()+words.size()*2));
-    for( usize i = words.size(); i-->0; ) {
-      u16 w = words[i];
-      out.push_back((u8)(w>>8));
-      out.push_back((u8)w);
-    }
-    ops.clear();
-    blocks = 0;
-  }
-
-  KJ_INLINE void push(u32 op) {
-    ops.push_back(op);
-  }
-
-  /// Whether every coded value was representable (see `bad`).
-  bool ok() const {
-    return !bad;
-  }
-
-  /// Returns (rANS-coded bytes, raw bits).
-  Pair<Vec<u8>, Vec<u8> > finish() {
-    if( !ops.empty()||this->out.empty() ) {
-      flush_chunk();
-    }
-    Vec<u8> out = move(this->out);
-    this->out = Vec<u8>{};
-    while( rbits>=8 ) {
-      rbits -= 8;
-      raw_.push_back((u8)(racc>>rbits));
-    }
-    if( rbits>0 ) {
-      raw_.push_back((u8)(racc<<(8-rbits)));
-    }
-    return {move(out), move(raw_)};
-  }
-
-  // ---- FIo ----
-  KJ_INLINE usize sym(FCdf& c, u8& cnt, usize n, usize s) {
-    // (a symbol out of range, such as the exponent of a DC residual of 16 or more bits from
-    // damaged coefficients, cannot be decoded: the stripe is marked and coded with the last
-    // symbol instead, and the caller stores the file as it is)
-    bad |= s>=n;
-    s = min<usize>(s, n-1);
-    auto [start, freq] = c.interval(s);
-    push(start|((freq-1)<<16));
-    c.template update<L>(cnt, s, n);
-    return s;
-  }
-
-  KJ_INLINE u32 bit(Bit& p, u32 b) {
-    u32 q = (u32)p;
-    push(b!=0 ? (q|((PROB_ONE-q-1)<<16)) : ((q-1)<<16));
-    p = f_adapt_bit(p, b);
-    return b;
-  }
-
-  KJ_INLINE u32 raw(u32 v, u32 n) {
-    bad |= !(1<=n&&n<=24)||(v>>n)!=0;
-    n = clamp<u32>(n, 1, 24);
-    racc = (racc<<n)|(u64)v;
-    rbits += n;
-    if( rbits>=32 ) {
-      rbits -= 32;
-      u32 w = (u32)(racc>>rbits);
-      raw_.push_back((u8)(w>>24));
-      raw_.push_back((u8)(w>>16));
-      raw_.push_back((u8)(w>>8));
-      raw_.push_back((u8)w);
-    }
-    return v;
-  }
-
-  KJ_INLINE void block() {
-    if( ops.size()>=CHUNK ) {
-      flush_chunk();
-    }
-    blocks += 1;
-  }
-};
-
-template <class L = FBase> struct FDec {
-  static constexpr bool DEC = true;
-  u32 x0 = 0;
-  u32 x1 = 0;
-  /// blocks left in the current chunk
-  u32 left = 0;
-  Slice<u8> data;
-  usize pos = 0;
-  Slice<u8> rdata;
-  usize rpos = 0;
-  u64 racc = 0;
-  u32 rbits = 0;
-
-  static FDec new_(Slice<u8> data, Slice<u8> raw) {
-    FDec d;
-    d.data = data;
-    d.rdata = raw;
-    d.next_chunk();
-    return d;
-  }
-
-  __attribute__((cold)) void next_chunk() {
-    // (Rust evaluates `(self.word() << 16) | self.word()` left to right: high word first)
-    u32 h = word();
-    left = (h<<16)|word();
-    h = word();
-    x0 = (h<<16)|word();
-    h = word();
-    x1 = (h<<16)|word();
-  }
-
-  KJ_INLINE u32 peek() const {
-    if( pos<=pos+2&&pos+2<=data.size() ) {
-      return (u32)(u16)((u16)((u16)data[pos]<<8)|(u16)data[pos+1]);
-    }
-    return 0;
-  }
-
-  KJ_INLINE u32 word() {
-    u32 w = peek();
-    pos += 2;
-    return w;
-  }
-
-  /// Renormalizes a state without a branch: below RANS_L it takes the next word.
-  KJ_INLINE u32 renorm(u32 x) {
-    u32 r = (u32)(x<RANS_L);
-    u32 w = peek()&((u32)0-r);
-    pos += 2*(usize)r;
-    return (x<<(r<<4))|w;
-  }
-
-  /// True if the decoder read well past the end of either stream, which valid data never does.
-  bool overrun() const {
-    return pos>data.size()+8||rpos>rdata.size()+8;
-  }
-
-  // ---- FIo ----
-  KJ_INLINE usize sym(FCdf& c, u8& cnt, usize n, usize /*_s*/) {
-    u32 x = x0;
-    u32 slot = x&(PROB_ONE-1);
-    usize s = c.template find<L>(slot);
-    auto [start, freq] = c.interval(s);
-    x = renorm(freq*(x>>PROB_BITS)+slot-start);
-    x0 = x1;
-    x1 = x;
-    c.template update<L>(cnt, s, n);
-    return s;
-  }
-
-  KJ_INLINE u32 bit(Bit& p, u32 /*_b*/) {
-    u32 x = x0;
-    u32 slot = x&(PROB_ONE-1);
-    u32 q = (u32)p;
-    u32 b = (u32)(slot>=q);
-    // (Rust: if b != 0 { (q, PROB_ONE - q) } else { (0, q) }; selects, as LLVM compiles it)
-    u32 start = select_unpredictable(b!=0, q, (u32)0);
-    u32 freq = select_unpredictable(b!=0, PROB_ONE-q, q);
-    x = renorm(freq*(x>>PROB_BITS)+slot-start);
-    x0 = x1;
-    x1 = x;
-    p = f_adapt_bit(p, b);
-    return b;
-  }
-
-  KJ_INLINE u32 raw(u32 /*_v*/, u32 n) {
-    // (debug_assert!((1..=24).contains(&n)))
-    if( rbits<n ) {
-      u32 w;
-      if( rpos<=rpos+4&&rpos+4<=rdata.size() ) {
-        w = ((u32)rdata[rpos]<<24)|((u32)rdata[rpos+1]<<16)|((u32)rdata[rpos+2]<<8)|(u32)rdata[rpos+3];
-      } else {
-        Arr<u8, 4> b = {0, 0, 0, 0};
-        for( usize i = 0; i<4; i++ ) {
-          b[i] = rpos+i<rdata.size() ? rdata[rpos+i] : (u8)0;
-        }
-        w = ((u32)b[0]<<24)|((u32)b[1]<<16)|((u32)b[2]<<8)|(u32)b[3];
-      }
-      rpos += 4;
-      racc |= (u64)w<<(32-rbits);
-      rbits += 32;
-    }
-    u32 v = (u32)(racc>>(64-n));
-    racc <<= n;
-    rbits -= n;
-    return v;
-  }
-
-  KJ_INLINE void block() {
-    if( left==0 ) {
-      next_chunk();
-    }
-    left = left-1;        // wrapping_sub
-  }
-};
+/// The coders of the fast model (see `RansEnc`, `RansDec`).
+template <class L> using FEnc = RansEnc<L, FRate>;
+template <class L> using FDec = RansDec<L, FRate>;
 
 // ---------------------------------------------------------------------------------------------
 // tokens and contexts
@@ -5807,16 +5735,8 @@ struct FModel {
   KJ_INLINE i32 rest(I& io, usize t, i32 v, usize esc_ctx, Option<Tuple<usize, bool, u32, usize> > sign) {
     u32 a = uabs32(v);
     u32 neg = (u32)(v<0);
-    u32 base, low;
-    if( t==ESC ) {
-      usize e = I::DEC ? (usize)0 : (usize)bitlen(a);
-      e = 8+esc.sym(io, esc_ctx, 8, sat_sub<usize>(e, 8));
-      base = (u32)1<<(e-1);
-      low = (u32)e-1;
-    } else {
-      base = BASE[t];
-      low = LOW[t];
-    }
+    Pair<u32, u32> range = token_range(esc, io, t, a, esc_ctx);
+    u32 base = range.first, low = range.second;
     u32 m;
     if( sign ) {
       auto [ctx, pneg, pm, mctx] = *sign;
@@ -5924,21 +5844,9 @@ struct FModel {
   /// outside the stripe); `q`: the component's quantization table. Returns the block's `FInfo`.
   template <class I>
   KJ_INLINE FInfo block(I& io, usize cls, const Arr<i64, 64>& q, const Arr<i64, 64>& rq, i16* blk, Option<Pair<const i16*, const FInfo*> > a, Option<Pair<const i16*, const FInfo*> > l, Pair<const i16*, const i16*> diag, usize luma, bool code_dc, bool code_ac) {
-    const i16* na;
-    const i16* nl;
-    if( a&&l ) {
-      na = a->first;
-      nl = l->first;
-    } else if( a ) {
-      na = a->first;
-      nl = a->first;
-    } else if( l ) {
-      na = l->first;
-      nl = l->first;
-    } else {
-      na = ZERO_BLOCK.data();
-      nl = ZERO_BLOCK.data();
-    }
+    // (a missing neighbour is replaced by the other one, or by zeros)
+    const i16* na = a ? a->first : l ? l->first : ZERO_BLOCK.data();
+    const i16* nl = l ? l->first : na;
     const i16* nal = diag.first!=nullptr ? diag.first : na;
     const i16* nar = diag.second!=nullptr ? diag.second : na;
     auto avg = [&](u8 FInfo::* f) -> usize {
@@ -6126,31 +6034,15 @@ KJ_INLINE FModel f_code_stripe(I& io, SliceMut<SliceMut<i16> > planes, Slice<usi
         // (Rust splits the plane with split_at_mut for the borrow checker: `cur` is row
         // `slot`, `above` row `(by - 1) % rows[c]`, which differs from `slot` whenever
         // `by > 0` with the geometries the callers build)
-        SliceMut<i16> cur;
-        const i16* above = nullptr;
-        if( by==0 ) {
-          cur = planes[c].subspan(slot*len, len);
-        } else {
-          usize up = (by-1)%rows[c];
-          cur = planes[c].subspan(slot*len, len);
-          above = planes[c].subspan(up*len, len).data();
-        }
+        SliceMut<i16> cur = planes[c].subspan(slot*len, len);
+        const i16* above = by==0 ? nullptr : planes[c].subspan(((by-1)%rows[c])*len, len).data();
         // chroma: mean 7x7 count of the luma blocks at the same place (coded before)
         SliceMut<u8> hints;
         if( c>0&&v[0]%v[c]==0&&width[0]%w==0 ) {
           usize fx = width[0]/w, fy = v[0]/v[c];
-          Slice<FInfo> luma = infos[0];
-          usize w0 = width[0];
           hints = model_vec<u8>(w);
           for( usize bx = 0; bx<w; bx++ ) {
-            usize sum = 0;
-            for( usize dy = 0; dy<fy; dy++ ) {
-              usize ly = by*fy+dy;
-              for( usize dx = 0; dx<fx; dx++ ) {
-                sum += (usize)luma[(ly&1)*w0+bx*fx+dx].nz77;
-              }
-            }
-            hints[bx] = LUMAQ[min<usize>(sum/(fx*fy), 63)];
+            hints[bx] = luma_hint<FInfo>(infos[0], width[0], by, bx, fx, fy);
           }
         }
         FInfo* i0 = infos[c].data();
@@ -6265,12 +6157,6 @@ KJ_FLATTEN KJ_NOINLINE void f_decode_stripe(Slice<u8> rans, Slice<u8> raw, Slice
 
 namespace kj {
 
-/// Namespaces of the vector kernels (one `impl` per CPU family below).
-struct SSimdOps;
-#if KJ_AVX2
-struct SAvx2Ops;
-#endif
-
 // small helpers for Rust integer methods used below
 // i32::signum
 KJ_INLINE i32 s_signum32(i32 x) {
@@ -6323,52 +6209,19 @@ constexpr Arr<u32, 256> steps(u32 first, const Arr<usize, N>& at) {
 /// Update shift after n updates: 3, then one more from 6, 14, 50, 120 and `S_LIMIT` updates on.
 constexpr Arr<u32, 256> S_SHIFT = steps<5>(3, Arr<usize, 5>{6, 14, 50, 120, (usize)S_LIMIT});
 
-/// Adaptive distribution over up to 15 symbols: `c[j]` is the cumulative frequency of the
-/// symbols before symbol j (out of 2^15), so symbol s covers `c[s]..c[s + 1]`; `c[0] = 0` and
-/// `c[j] = 2^15` from the end of the last symbol on. Every symbol keeps a frequency of at least
-/// 1. The number of updates is kept separately (see `STable`).
-struct alignas(32) SCdf {
-  Arr<u16, 16> _0{};
+// fast: fixed-rate probabilities only code the header and trailer bytes, which are few
+constexpr u32 S_BIT_SHIFT = 4;
 
-  /// A distribution over `n` symbols with initial weights `w` (any scale).
-  static SCdf new_(usize n, Slice<u32> w) {
-    KJ_ASSERT((2<=n&&n<=15)&&w.size()==n);
-    u64 total = 0;
-    for( u32 x : w ) {
-      total += (u64)x+1;
-    }
-    Arr<u16, 16> c;
-    c.fill((u16)PROB_ONE);
-    c[0] = 0;
-    u64 room = (u64)(PROB_ONE-(u32)n);
-    u64 acc = 0;
-    for( usize j = 1; j<n; j++ ) {
-      acc += (u64)w[j-1]+1;
-      c[j] = (u16)((u16)(acc*room/total)+(u16)j);
-    }
-    return SCdf{c};
-  }
-
-  /// The symbol whose interval contains `slot` (< 2^15): one less than the number of
-  /// cumulative frequencies at or below it, which form a prefix because they increase.
-  template <class L>
-  KJ_INLINE usize find(u32 slot) const {
-    return L::find(_0, (u16)slot)-1;
-  }
-
-  KJ_INLINE Pair<u32, u32> interval(usize s) const {
-    u32 start = (u32)_0[s&15];
-    return {start, (u32)_0[(s+1)&15]-start};
-  }
-
-  /// Moves every cumulative frequency towards its target by 2^-shift of the distance, rounded
-  /// up; `cnt` counts the updates.
-  template <class L>
-  KJ_INLINE void update(u8& cnt, usize s, usize n) {
-    L::update(_0, s+1, TARGETS.lo[n&15], TARGETS.hi[n&15], S_SHIFT[cnt]);
-    cnt = (u8)(cnt+(u8)(cnt<S_LIMIT));
+/// The strong model's rates of adaptation (see `Cdf`, `adapt_bit`).
+struct SRate {
+  static constexpr u8 LIMIT = S_LIMIT;
+  static constexpr u32 BIT_SHIFT = S_BIT_SHIFT;
+  static KJ_INLINE u32 shift(u8 cnt) {
+    return S_SHIFT[cnt];
   }
 };
+
+using SCdf = Cdf<SRate>;
 
 /// The weight (out of 2^15) of the second of two distributions in their mean (`SLanes::mix`) per
 /// group of contexts, adapted from the coded symbols: a symbol coded with frequency p in the mean
@@ -6401,32 +6254,9 @@ constexpr u32 PAIR_SHIFT = 8;
 constexpr u32 EMAG_SHIFT = 7;
 
 /// Distributions with their update counts.
-struct STable {
-  SliceMut<SCdf> cdf;
-  SliceMut<u8> cnt;
-  usize n = 0;
-#ifdef KJ_TRAIN
-  u64* st = nullptr;
-  usize train_n() const {
-    return n;
-  }
-
-#endif
-
+struct STable : CdfTable<SRate> {
   static STable new_(usize len, usize n, const SCdf& init) {
-    return STable{model_vec<SCdf>(len, init), model_vec<u8>(len, 0), n};
-  }
-
-  /// Codes symbol `s` of `n` with distribution `i` (an index bounded by construction).
-  template <class I>
-  KJ_INLINE usize sym(I& io, usize i, usize n, usize s) {
-    // every index is computed from components that are each masked or clamped to the
-    // table's dimensions; `cnt` has the same length.
-    SCdf& c = cdf[i];
-    u8& k = cnt[i];
-    usize r = io.sym(c, k, n, s);
-    KJ_ST(*this, i, r);
-    return r;
+    return STable{{model_vec<SCdf>(len, init), model_vec<u8>(len, 0), n}};
   }
 
   /// Codes symbol `s` of `n` with the mean of distribution `i` and distribution `j` of `t2`
@@ -6535,16 +6365,6 @@ struct STable {
   }
 };
 
-// fast: fixed-rate probabilities only code the header and trailer bytes, which are few
-constexpr u32 S_BIT_SHIFT = 4;
-
-/// Moves P(0) towards the coded bit by 2^-S_BIT_SHIFT of the distance (never past the bounds).
-KJ_INLINE Bit s_adapt_bit(Bit p, u32 b) {
-  i32 q = (i32)p;
-  i32 t = select_unpredictable<i32>(b!=0, 1, (i32)PROB_ONE-1);
-  return (Bit)(q+((t-q)>>S_BIT_SHIFT));
-}
-
 /// Binary probabilities.
 struct SBits {
   SliceMut<Bit> p;
@@ -6560,43 +6380,16 @@ struct SBits {
     Bit& q = t2.p[j];
     Bit m = (Bit)(((u32)p_+(u32)q+1)>>1);
     u32 r = io.bit(m, b);
-    p_ = s_adapt_bit(p_, r);
-    q = s_adapt_bit(q, r);
+    p_ = adapt_bit<SRate>(p_, r);
+    q = adapt_bit<SRate>(q, r);
     return r;
   }
 };
 
 /// Binary probabilities that adapt more slowly the more often they have been updated.
-struct SCountedBits {
-  SliceMut<Bit> p;
-  SliceMut<u8> cnt;
-#ifdef KJ_TRAIN
-  u64* st = nullptr;
-  usize train_n() const {
-    return 2;
-  }
-
-#endif
-
+struct SCountedBits : CountedBits {
   static SCountedBits new_(usize len) {
-    return SCountedBits{model_vec<Bit>(len, BIT_INIT), model_vec<u8>(len, 0)};
-  }
-
-  /// Codes bit `b` with probability `i` (an index bounded by construction).
-  template <class I>
-  KJ_INLINE u32 bit(I& io, usize i, u32 b) {
-    // every index is computed from components that are each masked or clamped to the
-    // table's dimensions; `cnt` has the same length.
-    Bit& p_ = p[i];
-    u8& k = cnt[i];
-    // the coder's own update (at the fixed rate) goes to a copy
-    Bit copy = p_;
-    u32 r = io.bit(copy, b);
-    KJ_ST(*this, i, r);
-    i32 t = select_unpredictable<i32>(r!=0, 1, (i32)PROB_ONE-1);
-    p_ = (Bit)((i32)p_+((t-(i32)p_)>>BIT_SHIFTS[(usize)(k&127)]));
-    k = (u8)(k+(u8)(k<BIT_LIMIT));
-    return r;
+    return SCountedBits{{model_vec<Bit>(len, BIT_INIT), model_vec<u8>(len, 0)}};
   }
 
   /// Codes bit `b` with the mean of probability `i` and probability `j` of `t2` (indices
@@ -6613,11 +6406,8 @@ struct SCountedBits {
     u32 r = io.bit(mb, b);
     KJ_ST(*this, i, r);
     KJ_ST(t2, j, r);
-    i32 t = select_unpredictable<i32>(r!=0, 1, (i32)PROB_ONE-1);
-    p_ = (Bit)((i32)p_+((t-(i32)p_)>>BIT_SHIFTS[(usize)(k&127)]));
-    k = (u8)(k+(u8)(k<BIT_LIMIT));
-    q = (Bit)((i32)q+((t-(i32)q)>>BIT_SHIFTS[(usize)(l&127)]));
-    l = (u8)(l+(u8)(l<BIT_LIMIT));
+    adapt_counted(p_, k, r);
+    adapt_counted(q, l, r);
     return r;
   }
 
@@ -6724,6 +6514,7 @@ constexpr Arr<Arr<i16, 8>, 16> DOWN16_T = [] {
                                             }
                                             return t;
                                           }();
+#if KJ_X86
 /// `DOWN[s][v]` and `DOWN[s][8 + v]` as the low and high halves of a 32-bit lane (the operand of
 /// a 16-bit multiply-add of interleaved rows).
 constexpr Arr<Arr<i32, 8>, 8> DOWN_V = [] {
@@ -6739,6 +6530,7 @@ constexpr Arr<Arr<i32, 8>, 8> DOWN_V = [] {
                                          }
                                          return t;
                                        }();
+#endif
 
 /// The horizontal pass of `luma_down_scalar` (which the compiler vectorizes well, with AVX2 where
 /// the build target has it).
@@ -6813,12 +6605,11 @@ inline Arr<i16, 64> luma_down_scalar(Arr<const Arr<i16, 64>*, 4> b, usize fx, us
 
 #if KJ_X86
 #if KJ_AVX2
-struct SAvx2Ops {
+/// AVX2 (where the build target has it, see `STarget`). (C++: Rust's SAvx2Ops, which SAvx2
+/// forwards to)
+struct SAvx2 {
   static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    __m256i v = _mm256_loadu_si256((const __m256i*)c.data());
-    __m256i le = _mm256_cmpeq_epi16(_mm256_subs_epu16(v, _mm256_set1_epi16((short)(i16)slot)), _mm256_setzero_si256());
-    u32 bits = (u32)_mm256_movemask_epi8(le);
-    return (usize)(tz32(~bits)/2);
+    return cdf_find_avx2(c, slot);
   }
 
   static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
@@ -6895,14 +6686,7 @@ struct SAvx2Ops {
 
 struct SSimdOps {
   static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    // SSE2 is part of x86-64; `c` is 16 u16 (two unaligned 128-bit loads).
-    const __m128i* p = (const __m128i*)c.data();
-    __m128i sv = _mm_set1_epi16((short)(i16)slot);
-    __m128i z = _mm_setzero_si128();
-    __m128i a = _mm_cmpeq_epi16(_mm_subs_epu16(_mm_loadu_si128(p), sv), z);
-    __m128i b = _mm_cmpeq_epi16(_mm_subs_epu16(_mm_loadu_si128(p+1), sv), z);
-    u32 bits = (u32)_mm_movemask_epi8(_mm_packs_epi16(a, b));
-    return (usize)tz32(~bits);
+    return cdf_find(c, slot);
   }
 
   static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
@@ -7050,14 +6834,7 @@ struct SSimdOps {
 #else
 struct SSimdOps {
   static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    usize n = 0;
-    for( u16 x : c ) {
-      if( !(x<=slot) ) {
-        break;
-      }
-      n += 1;
-    }
-    return n;
+    return cdf_find(c, slot);
   }
 
   static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
@@ -7101,59 +6878,9 @@ struct SSimdOps {
 };
 #endif
 
-/// SSE2 on x86-64, SIMD128 on WebAssembly, scalar elsewhere.
-struct SBase : SLanes {
-  static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    return SSimdOps::find(c, slot);
-  }
-
-  static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
-    SSimdOps::update(c, j, lo, hi, shift);
-  }
-
-  static KJ_INLINE Arr<u16, 16> mean2(const Arr<u16, 16>& a, const Arr<u16, 16>& b) {
-    return SSimdOps::mean2(a, b);
-  }
-
-  static KJ_INLINE Arr<u16, 16> mean3b(const Arr<u16, 16>& a, const Arr<u16, 16>& b, const Arr<u16, 16>& c) {
-    return SSimdOps::mean3b(a, b, c);
-  }
-
-  static KJ_INLINE Arr<Arr<u16, 16>, 2> mix(const Arr<u16, 16>& a, const Arr<u16, 16>& b, u16 w) {
-    return SSimdOps::mix(a, b, w);
-  }
-
-  // sums: the default of SLanes
-};
-
-#if KJ_AVX2
-/// AVX2 (where the build target has it, see `STarget`).
-struct SAvx2 {
-  static KJ_INLINE usize find(const Arr<u16, 16>& c, u16 slot) {
-    return SAvx2Ops::find(c, slot);
-  }
-
-  static KJ_INLINE void update(Arr<u16, 16>& c, usize j, const Arr<u16, 16>& lo, const Arr<u16, 16>& hi, u32 shift) {
-    SAvx2Ops::update(c, j, lo, hi, shift);
-  }
-
-  static KJ_INLINE Arr<u16, 16> mean2(const Arr<u16, 16>& a, const Arr<u16, 16>& b) {
-    return SAvx2Ops::mean2(a, b);
-  }
-
-  static KJ_INLINE Arr<u16, 16> mean3b(const Arr<u16, 16>& a, const Arr<u16, 16>& b, const Arr<u16, 16>& c) {
-    return SAvx2Ops::mean3b(a, b, c);
-  }
-
-  static KJ_INLINE Arr<Arr<u16, 16>, 2> mix(const Arr<u16, 16>& a, const Arr<u16, 16>& b, u16 w) {
-    return SAvx2Ops::mix(a, b, w);
-  }
-
-  static KJ_INLINE Arr<Arr<i32, 8>, 2> sums(const Arr<i16, 64>& x, const Arr<i16, 64>& y, Arr<const Arr<i32, 64>*, 4> w, bool rows) {
-    return SAvx2Ops::sums(x, y, w, rows);
-  }
-};
-#endif
+/// SSE2 on x86-64, SIMD128 on WebAssembly, scalar elsewhere. (C++: the kernels of SSimdOps,
+/// which Rust's SBase forwards to, and the default `sums` of SLanes)
+struct SBase : SLanes, SSimdOps {};
 
 /// The luma blocks covering a chroma block (`fx` by `fy` of them, 1 or 2 each way, `b[dy * fx +
 /// dx]`) at the chroma block's resolution: the DCT of the means of the luma samples it covers,
@@ -7167,310 +6894,9 @@ KJ_INLINE Arr<i16, 64> luma_down(Arr<const Arr<i16, 64>*, 4> b, usize fx, usize 
 // ---------------------------------------------------------------------------------------------
 // the coder
 
-/// Source and sink of coded symbols: the encoder codes the symbols it is given, the decoder
-/// ignores them and returns what it decodes.
-/// (trait SIo, implemented by SEnc and SDec:)
-///   static constexpr bool DEC; using L (the lanes);
-///   usize sym(SCdf& c, u8& cnt, usize n, usize s): symbol `s` of an alphabet of `n` symbols;
-///     `cnt` counts the distribution's updates.
-///   usize code(const SCdf& c, usize s): symbol `s` with a distribution that does not adapt (a
-///     mean of others, see `STable::sym2`).
-///   u32 bit(Bit& p, u32 b): bit `b` with adaptive probability `p`.
-///   u32 raw(u32 v, u32 n): `n` raw bits (1 to 24), most significant first.
-///   void block(): called before the symbols of each block (or byte): chunks of the rANS stream
-///     end only between blocks.
-
-/// ceil(2^64 / f) for the frequencies f = 1 to PROB_ONE, indexed by f - 1 (2^64 - 1 for f = 1):
-/// the quotient of a state (below 2^32) by f is the top half of its product with that, exactly
-/// (one less for f = 1), which is quicker than a division.
-/// (C++: static, filled on first use)
-inline Arr<u64, PROB_ONE> g_recips;
-inline bool g_recips_ok = false;
-KJ_NOINLINE const Arr<u64, PROB_ONE>& make_reciprocals() {
-  Arr<u64, PROB_ONE>& r = g_recips;
-  r.fill(Lim<u64>::max());
-  for( usize f = 1; f<(usize)PROB_ONE; f++ ) {
-    r[f] = Lim<u64>::max()/((u64)f+1)+1;
-  }
-  g_recips_ok = true;
-  return r;
-}
-
-KJ_INLINE const Arr<u64, PROB_ONE>& reciprocals() {
-  return g_recips_ok ? g_recips : make_reciprocals();
-}
-
-template <class L_ = SBase>
-struct SEnc {
-  using L = L_;
-  static constexpr bool DEC = false;
-  Vec<u32> ops;
-  /// blocks in the current chunk
-  u32 blocks = 0;
-  Vec<u8> out;
-  /// (Rust field `raw`, renamed: it clashes with the method `raw`)
-  Vec<u8> raw_;
-  u64 racc = 0;
-  u32 rbits = 0;
-  /// set when a value outside what the format can represent was coded (the output is unusable)
-  bool bad = false;
-
-  static SEnc new_() {
-    SEnc e;
-    e.ops.reserve(CHUNK+4096);
-    return e;
-  }
-
-  /// Codes the buffered symbols in reverse as one chunk: its number of blocks and two final
-  /// states, then the renormalization words in the order the decoder reads them.
-  void flush_chunk() {
-    // at most one renormalization word per symbol, then the two states and the count
-    Vec<u16> words(ops.size()+6, 0);
-    usize n = 0;
-    const Arr<u64, PROB_ONE>& rcp = reciprocals();
-    // (the renormalization without a branch: it is unpredictable)
-    auto put = [&](u32 st, u32 op) -> u32 {
-                 usize f = (usize)(op>>16)&((usize)PROB_ONE-1);
-                 u32 freq = (u32)f+1;
-                 bool big = st>=(freq<<(32-PROB_BITS));
-                 words[n] = (u16)st;
-                 n += (usize)big;
-                 st = select_unpredictable<u32>(big, st>>16, st);
-                 // (the quotient is one short for frequency 1: made up for in the start)
-                 u32 q = (u32)(((u128)st*(u128)rcp[f])>>64);
-                 u32 start = (op&0xFFFF)+(u32)(f==0)*(PROB_ONE-1);
-                 // (q << PROB_BITS) + st % freq + start
-                 return st+start+q*(PROB_ONE-freq);
-               };
-    // (symbol i goes with state i & 1; two at a time so that both states stay in registers)
-    u32 x0 = RANS_L;
-    u32 x1 = RANS_L;
-    usize i = ops.size();
-    if( (i&1)==1 ) {
-      i -= 1;
-      x0 = put(x0, ops[i]);
-    }
-    while( i>0 ) {
-      x1 = put(x1, ops[i-1]);
-      x0 = put(x0, ops[i-2]);
-      i -= 2;
-    }
-    for( u32 s : Arr<u32, 3>{x1, x0, blocks} ) {
-      words[n] = (u16)s;
-      words[n+1] = (u16)(s>>16);
-      n += 2;
-    }
-    out.reserve(out.size()+n*2);
-    for( usize k = n; k-->0; ) {
-      u16 w = words[k];
-      out.push_back((u8)(w>>8));
-      out.push_back((u8)w);
-    }
-    ops.clear();
-    blocks = 0;
-  }
-
-  KJ_INLINE void push(u32 op) {
-    ops.push_back(op);
-  }
-
-  /// Whether every coded value was representable (see `bad`).
-  bool ok() const {
-    return !bad;
-  }
-
-  /// Returns (rANS-coded bytes, raw bits).
-  Pair<Vec<u8>, Vec<u8> > finish() {
-    if( !ops.empty()||out.empty() ) {
-      flush_chunk();
-    }
-    Vec<u8> o = move(out);
-    out = Vec<u8>{};
-    while( rbits>=8 ) {
-      rbits -= 8;
-      raw_.push_back((u8)(racc>>rbits));
-    }
-    if( rbits>0 ) {
-      raw_.push_back((u8)(racc<<(8-rbits)));
-    }
-    return {move(o), move(raw_)};
-  }
-
-  // SIo
-  KJ_INLINE usize sym(SCdf& c, u8& cnt, usize n, usize s) {
-    // (a symbol out of range, such as the exponent of a DC residual of 16 or more bits from
-    // damaged coefficients, cannot be decoded: the stripe is marked and coded with the last
-    // symbol instead, and the caller stores the file as it is)
-    bad |= s>=n;
-    s = min<usize>(s, n-1);
-    code(c, s);
-    c.template update<L>(cnt, s, n);
-    return s;
-  }
-
-  KJ_INLINE usize code(const SCdf& c, usize s) {
-    Pair<u32, u32> iv = c.interval(s);
-    u32 start = iv.first, freq = iv.second;
-    push(start|((freq-1)<<16));
-    return s;
-  }
-
-  KJ_INLINE u32 bit(Bit& p, u32 b) {
-    u32 q = (u32)p;
-    push(select_unpredictable<u32>(b!=0, q|((PROB_ONE-q-1)<<16), (q-1)<<16));
-    p = s_adapt_bit(p, b);
-    return b;
-  }
-
-  KJ_INLINE u32 raw(u32 v, u32 n) {
-    bad |= !(1<=n&&n<=24)||(v>>n)!=0;
-    n = clamp<u32>(n, 1, 24);
-    racc = (racc<<n)|(u64)v;
-    rbits += n;
-    if( rbits>=32 ) {
-      rbits -= 32;
-      u32 x = (u32)(racc>>rbits);
-      raw_.push_back((u8)(x>>24));
-      raw_.push_back((u8)(x>>16));
-      raw_.push_back((u8)(x>>8));
-      raw_.push_back((u8)x);
-    }
-    return v;
-  }
-
-  KJ_INLINE void block() {
-    if( ops.size()>=CHUNK ) {
-      flush_chunk();
-    }
-    blocks += 1;
-  }
-};
-
-template <class L_ = SBase>
-struct SDec {
-  using L = L_;
-  static constexpr bool DEC = true;
-  u32 x0 = 0;
-  u32 x1 = 0;
-  /// blocks left in the current chunk
-  u32 left = 0;
-  Slice<u8> data;
-  usize pos = 0;
-  Slice<u8> rdata;
-  usize rpos = 0;
-  u64 racc = 0;
-  u32 rbits = 0;
-
-  static SDec new_(Slice<u8> data, Slice<u8> raw) {
-    SDec d;
-    d.data = data;
-    d.rdata = raw;
-    d.next_chunk();
-    return d;
-  }
-
-  // (#[cold])
-  void next_chunk() {
-    // (Rust evaluates `(self.word() << 16) | self.word()` left to right)
-    u32 h = word();
-    u32 l = word();
-    left = (h<<16)|l;
-    h = word();
-    l = word();
-    x0 = (h<<16)|l;
-    h = word();
-    l = word();
-    x1 = (h<<16)|l;
-  }
-
-  KJ_INLINE u32 peek() const {
-    if( pos+2<=data.size() ) {
-      return ((u32)data[pos]<<8)|(u32)data[pos+1];
-    }
-    return 0;
-  }
-
-  KJ_INLINE u32 word() {
-    u32 w = peek();
-    pos += 2;
-    return w;
-  }
-
-  /// Renormalizes a state without a branch: below RANS_L it takes the next word.
-  KJ_INLINE u32 renorm(u32 x) {
-    u32 r = (u32)(x<RANS_L);
-    u32 w = select_unpredictable<u32>(r!=0, peek(), 0);
-    pos += 2*(usize)r;
-    return (x<<(r<<4))|w;
-  }
-
-  /// True if the decoder read well past the end of either stream, which valid data never does.
-  bool overrun() const {
-    return pos>data.size()+8||rpos>rdata.size()+8;
-  }
-
-  // SIo
-  KJ_INLINE usize sym(SCdf& c, u8& cnt, usize n, usize s) {
-    s = code(c, s);
-    c.template update<L>(cnt, s, n);
-    return s;
-  }
-
-  KJ_INLINE usize code(const SCdf& c, usize) {
-    u32 x = x0;
-    u32 slot = x&(PROB_ONE-1);
-    usize s = c.template find<L>(slot);
-    Pair<u32, u32> iv = c.interval(s);
-    u32 start = iv.first, freq = iv.second;
-    u32 xn = renorm(freq*(x>>PROB_BITS)+slot-start);
-    x0 = x1;
-    x1 = xn;
-    return s;
-  }
-
-  KJ_INLINE u32 bit(Bit& p, u32) {
-    u32 x = x0;
-    u32 slot = x&(PROB_ONE-1);
-    u32 q = (u32)p;
-    u32 b = (u32)(slot>=q);
-    Pair<u32, u32> sf = select_unpredictable<Pair<u32, u32> >(b!=0, {q, PROB_ONE-q}, {0, q});
-    u32 start = sf.first, freq = sf.second;
-    u32 xn = renorm(freq*(x>>PROB_BITS)+slot-start);
-    x0 = x1;
-    x1 = xn;
-    p = s_adapt_bit(p, b);
-    return b;
-  }
-
-  KJ_INLINE u32 raw(u32, u32 n) {
-    if( rbits<n ) {
-      u32 w;
-      if( rpos+4<=rdata.size() ) {
-        w = ((u32)rdata[rpos]<<24)|((u32)rdata[rpos+1]<<16)|((u32)rdata[rpos+2]<<8)|(u32)rdata[rpos+3];
-      } else {
-        Arr<u8, 4> b{};
-        for( usize i = 0; i<4; i++ ) {
-          b[i] = rpos+i<rdata.size() ? rdata[rpos+i] : (u8)0;
-        }
-        w = ((u32)b[0]<<24)|((u32)b[1]<<16)|((u32)b[2]<<8)|(u32)b[3];
-      }
-      rpos += 4;
-      racc |= (u64)w<<(32-rbits);
-      rbits += 32;
-    }
-    u32 v = (u32)(racc>>(64-n));
-    racc <<= n;
-    rbits -= n;
-    return v;
-  }
-
-  KJ_INLINE void block() {
-    if( left==0 ) {
-      next_chunk();
-    }
-    left = left-1;
-  }
-};
+/// The coders of the strong model (see `RansEnc`, `RansDec`).
+template <class L> using SEnc = RansEnc<L, SRate>;
+template <class L> using SDec = RansDec<L, SRate>;
 
 // ---------------------------------------------------------------------------------------------
 // tokens and contexts
@@ -7948,16 +7374,8 @@ struct SModel {
   template <class I>
   KJ_INLINE i32 irest(I& io, usize t, i32 v, usize esc_ctx, usize cls, usize ctx, bool pneg, u32 pa, usize nb) {
     u32 a = uabs32(v);
-    u32 base, low;
-    if( t==ESC ) {
-      usize e = I::DEC ? 0 : (usize)bitlen(a);
-      e = 8+esc.sym(io, esc_ctx, 8, sat_sub<usize>(e, 8));
-      base = (u32)1<<(e-1);
-      low = (u32)e-1;
-    } else {
-      base = BASE[t];
-      low = LOW[t];
-    }
+    Pair<u32, u32> range = token_range(esc, io, t, a, esc_ctx);
+    u32 base = range.first, low = range.second;
     u32 flip = isign.bit(io, ctx, (u32)(v<0)^(u32)pneg);
     u32 m;
     if( low>0 ) {
@@ -7997,16 +7415,8 @@ struct SModel {
   KJ_INLINE i32 rest(I& io, usize t, i32 v, usize esc_ctx, Option<SRestSign> sign, Option<Pair<usize, bool> > xs) {
     u32 a = uabs32(v);
     u32 neg = (u32)(v<0);
-    u32 base, low;
-    if( t==ESC ) {
-      usize e = I::DEC ? 0 : (usize)bitlen(a);
-      e = 8+esc.sym(io, esc_ctx, 8, sat_sub<usize>(e, 8));
-      base = (u32)1<<(e-1);
-      low = (u32)e-1;
-    } else {
-      base = BASE[t];
-      low = LOW[t];
-    }
+    Pair<u32, u32> range = token_range(esc, io, t, a, esc_ctx);
+    u32 base = range.first, low = range.second;
     u32 m;
     if( sign ) {
       usize ctx = get<0>(*sign);
@@ -8297,21 +7707,9 @@ struct SModel {
   KJ_INLINE SInfo block(I& io, usize cls, const Arr<i64, 64>& q, const Arr<i64, 64>& rq, Pred& pr, Arr<i16, 64>& blk, SNbr a, SNbr l,
                         Pair<const Arr<i16, 64>*, const Arr<i16, 64>*> diag, usize luma, SXRef xref, Option<SInfo> xinfo, bool code_dc,
                         bool code_ac) {
-    const Arr<i16, 64>* na;
-    const Arr<i16, 64>* nl;
-    if( a&&l ) {
-      na = a->first;
-      nl = l->first;
-    } else if( a ) {
-      na = a->first;
-      nl = a->first;
-    } else if( l ) {
-      na = l->first;
-      nl = l->first;
-    } else {
-      na = &ZERO_BLOCK;
-      nl = &ZERO_BLOCK;
-    }
+    // (a missing neighbour is replaced by the other one, or by zeros)
+    const Arr<i16, 64>* na = a ? a->first : l ? l->first : &ZERO_BLOCK;
+    const Arr<i16, 64>* nl = l ? l->first : na;
     const Arr<i16, 64>* nal = diag.first!=nullptr ? diag.first : na;
     const Arr<i16, 64>* nar = diag.second!=nullptr ? diag.second : na;
     auto avg = [&](auto f) -> usize {
@@ -8358,15 +7756,8 @@ struct SModel {
         })&63];
       usize ctx = cls==0 ? nzb : NNZB+nzb*S_NLUMA+luma;
       // and by the larger and the smaller of the neighbours' counts
-      usize za = 0, zl = 0;
-      if( a&&l ) {
-        za = (usize)a->second->nz77;
-        zl = (usize)l->second->nz77;
-      } else if( a||l ) {
-        const SInfo& x = a ? *a->second : *l->second;
-        za = (usize)x.nz77;
-        zl = (usize)x.nz77;
-      }
+      usize za = a ? (usize)a->second->nz77 : l ? (usize)l->second->nz77 : 0;
+      usize zl = l ? (usize)l->second->nz77 : za;
       usize c2 = (cls*NNZB+(usize)NZB[max(za, zl)&63])*NNZB+(usize)NZB[min(za, zl)&63];
       usize hi = nz_hi.sym2(nz_hi2, io, ctx, c2, 7, actual>>3);
       usize lo = nz_lo.sym2w(nz_lo2, nz_lo_w, cls, io, ctx*7+hi, c2*7+hi, 8, actual&7);
@@ -8890,28 +8281,22 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16> > planes, Slice<usi
         if( !row_dc&&!row_ac ) {
           continue;
         }
-        SliceMut<i16> cur;
+        SliceMut<i16> cur = plane.subspan(slot*len, len);
         Option<Slice<i16> > above;
-        if( by==0 ) {
-          cur = plane.subspan(slot*len, len);
-        } else {
+        if( by>0 ) {
           usize up = (by-1)%rows[c];
-          if( up<slot ) {
-            cur = plane.subspan(slot*len, len);
-            above = Slice<i16>(plane.subspan(up*len, len));
-          } else {
-            // (Rust: `&mut a[slot * len..(slot + 1) * len]` of the first `up * len`
-            // coefficients, out of bounds (a panic) if up == slot)
-            KJ_ASSERT(!(up==slot&&len>0));
-            cur = plane.subspan(slot*len, len);
-            above = Slice<i16>(plane.subspan(up*len, len));
-          }
+          // (Rust splits the plane at the later of the two rows: with up > slot, `cur` is
+          // `&mut a[slot * len..(slot + 1) * len]` of the first `up * len` coefficients, out of
+          // bounds (a panic) if up == slot)
+          KJ_ASSERT(!(up==slot&&len>0));
+          above = Slice<i16>(plane.subspan(up*len, len));
         }
         // chroma: the luma blocks at the same place (coded before this row) at the
         // component's resolution and in half its quantization steps
         Option<usize> li;
-        if( c>0&&width[0]%w==0&&v[0]%v[c]==0&&(width[0]/w==1||width[0]/w==2)&&
-            (v[0]/v[c]==1||v[0]/v[c]==2) ) {
+        bool has_lref = c>0&&width[0]%w==0&&v[0]%v[c]==0&&(width[0]/w==1||width[0]/w==2)&&
+                        (v[0]/v[c]==1||v[0]/v[c]==2);
+        if( has_lref ) {
           for( usize d = 0; d<lrefs.size(); d++ ) {
             if( get<0>(lrefs[d])==SKey{by, w, v[c]}&&get<1>(lrefs[d])==q[c] ) {
               li = d;
@@ -8919,8 +8304,7 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16> > planes, Slice<usi
             }
           }
         }
-        if( !li&&c>0&&width[0]%w==0&&v[0]%v[c]==0&&(width[0]/w==1||width[0]/w==2)&&
-            (v[0]/v[c]==1||v[0]/v[c]==2) ) {
+        if( has_lref&&!li ) {
           usize fx = width[0]/w, fy = v[0]/v[c];
           Option<usize> found;
           for( usize d = 0; d<down.size(); d++ ) {
@@ -9016,18 +8400,9 @@ KJ_INLINE SModel s_code_stripe(I& io, SliceMut<SliceMut<i16> > planes, Slice<usi
           }
         } else if( c>0&&v[0]%v[c]==0&&width[0]%w==0 ) {
           usize fx = width[0]/w, fy = v[0]/v[c];
-          Slice<SInfo> luma = infos[0];
-          usize w0 = width[0];
           hints = model_vec<u8>(w);
           for( usize bx = 0; bx<w; bx++ ) {
-            usize sum = 0;
-            for( usize dy = 0; dy<fy; dy++ ) {
-              usize ly = by*fy+dy;
-              for( usize dx = 0; dx<fx; dx++ ) {
-                sum += (usize)luma[(ly&1)*w0+bx*fx+dx].nz77;
-              }
-            }
-            hints[bx] = (u8)(LUMAQ[min<usize>(sum/(fx*fy), 63)]*4+lsb(bx));
+            hints[bx] = (u8)(luma_hint<SInfo>(infos[0], width[0], by, bx, fx, fy)*4+lsb(bx));
           }
         }
         SliceMut<SInfo> i0(infos[c].data(), w);
@@ -10604,7 +9979,7 @@ struct MModel {
     i64 ext_nb = nb7+(nb7-nb6)/2;
     i64 ext_c = c0+(c0-c1)/2;
     i64 p2 = (ext_nb-ext_c)*8/den;
-    return {(i32)clamp<i64>(p1, (i64)-1<<20, (i64)1<<20), (i32)clamp<i64>(p2, (i64)-1<<20, (i64)1<<20)};
+    return {(i32)clamp<i64>(p1, -((i64)1<<20), (i64)1<<20), (i32)clamp<i64>(p2, -((i64)1<<20), (i64)1<<20)};
   }
 
   /// Dequantized inverse DCT, in 1/8 pixel units, with or without DC.
@@ -10790,19 +10165,37 @@ String sampling(const Frame& f) {
   return joined();
 }
 
+/// The info of a recompressed JPEG of frame `f`. (C++: Rust repeats this where it is used)
+JpegInfo jpeg_info(const Frame& f, usize stripes, u8 mode) {
+  JpegInfo info;
+  info.width = (u32)f.width;
+  info.height = (u32)f.height;
+  info.progressive = f.progressive;
+  info.sampling = sampling(f);
+  info.stripes = (u32)stripes;
+  info.mode = mode;
+  return info;
+}
+
+// The MCU rows of `n` stripes of `mcuy` rows: of equal height but the last, none empty. (C++:
+// Rust repeats this in stripe_rows and fast_stripes)
+Vec<Pair<usize, usize> > split_rows(usize mcuy, usize n) {
+  usize rows = mod_div_ceil(mcuy, n);
+  Vec<Pair<usize, usize> > out;
+  for( usize k = 0; k<n; k++ ) {
+    Pair<usize, usize> r{k* rows, min<usize>((k+1)*rows, mcuy)};
+    if( r.first<r.second ) out.push_back(r);
+  }
+  return out;
+}
+
 // MCU rows of each stripe.
 Vec<Pair<usize, usize> > stripe_rows(const Frame& f) {
   usize blocks_per_mcu_row = 0;
   for( const Comp& c : f.comps ) blocks_per_mcu_row += c.pw*c.v;
   usize total = blocks_per_mcu_row*f.mcuy;
   usize n = clamp<usize>(mod_div_ceil(total, STRIPE_BLOCKS), 1, clamp<usize>(f.mcuy, 1, 64));
-  usize rows = mod_div_ceil(f.mcuy, n);
-  Vec<Pair<usize, usize> > out;
-  for( usize k = 0; k<n; k++ ) {
-    Pair<usize, usize> r{k* rows, min<usize>((k+1)*rows, f.mcuy)};
-    if( r.first<r.second ) out.push_back(r);
-  }
-  return out;
+  return split_rows(f.mcuy, n);
 }
 
 // Which blocks of each component the scans cover: (DC coded, AC coded, DC extent, AC extent).
@@ -11064,14 +10457,7 @@ Prepared analyze(Slice<u8> data) {
   Vec<Pair<usize, usize> > rows = stripe_rows(f);
   Vec<Vec<i16> > stripes;
   for( const auto& r : rows ) stripes.push_back(stripe_coefs(f, coefs, r.first, r.second));
-  JpegInfo info;
-  info.width = (u32)f.width;
-  info.height = (u32)f.height;
-  info.progressive = f.progressive;
-  info.sampling = sampling(f);
-  info.stripes = (u32)rows.size();
-  info.mode = MODE_JPEG;
-  info.note = String();
+  JpegInfo info = jpeg_info(f, rows.size(), MODE_JPEG);
   Prepared p;
   p.header = move(h);
   p.blob = move(l.blob);
@@ -11353,13 +10739,7 @@ Vec<Pair<usize, usize> > fast_stripes(const Frame& f, u8 mode) {
   for( const Comp& c : f.comps ) per_row += c.pw*c.v;
   usize blocks = mode==MODE_STRONG ? STRONG_STRIPE_BLOCKS : FAST_STRIPE_BLOCKS;
   usize n = clamp<usize>(mod_div_ceil(per_row*f.mcuy, blocks), 1, clamp<usize>(f.mcuy, 1, 256));
-  usize rows = mod_div_ceil(f.mcuy, n);
-  Vec<Pair<usize, usize> > out;
-  for( usize k = 0; k<n; k++ ) {
-    Pair<usize, usize> r{k* rows, min<usize>((k+1)*rows, f.mcuy)};
-    if( r.first<r.second ) out.push_back(r);
-  }
-  return out;
+  return split_rows(f.mcuy, n);
 }
 
 struct StripeGeom {
@@ -11797,6 +11177,27 @@ struct ScanEnc {
   Option<SeqScan> Seq;
   Option<ProgScan> Prog;
 
+  /// An encoder for every scan of `l` with its choices `chs`, writing into `outs` (sequential
+  /// scans; progressive ones have their own buffers). (C++: Rust repeats this where it is used)
+  static Vec<ScanEnc> all(const Layout& l, Vec<Choices>& chs, Vec<Vec<u8> >& outs) {
+    const Frame& f = l.frame;
+    Vec<ScanEnc> encs;
+    encs.reserve(l.scans.size());
+    for( usize i = 0; i<l.scans.size()&&i<chs.size()&&i<outs.size(); i++ ) {
+      const Scan& s = l.scans[i];
+      Choices& ch = chs[i];
+      Vec<u8>& out = outs[i];
+      ScanEnc e;
+      if( f.progressive ) {
+        e.Prog.emplace(ProgScan::new_(s, f, ch, Vec<u8>{}));
+      } else {
+        e.Seq.emplace(SeqScan::new_(s, f, ch, out));
+      }
+      encs.push_back(move(e));
+    }
+    return encs;
+  }
+
   template <class B>
   void rows(const Frame& f, const Scan& s, usize my0, usize my1, B&& blk) {
     if( Seq ) {
@@ -11851,20 +11252,7 @@ Vec<u8> verify_scans(const Layout& l, Slice<u8> data, Slice<Pair<usize, usize> >
                  done[i] += b.size();
                };
   {
-    Vec<ScanEnc> encs;
-    encs.reserve(n);
-    for( usize i = 0; i<l.scans.size()&&i<chs.size()&&i<outs.size(); i++ ) {
-      const Scan& s = l.scans[i];
-      Choices& ch = chs[i];
-      Vec<u8>& out = outs[i];
-      ScanEnc e;
-      if( f.progressive ) {
-        e.Prog.emplace(ProgScan::new_(s, f, ch, Vec<u8>{}));
-      } else {
-        e.Seq.emplace(SeqScan::new_(s, f, ch, out));
-      }
-      encs.push_back(move(e));
-    }
+    Vec<ScanEnc> encs = ScanEnc::all(l, chs, outs);
     while( true ) {
       Option<Stripe> nx = next();
       if( !nx ) break;
@@ -12028,14 +11416,7 @@ Pair<Vec<u8>, JpegInfo> analyze_fast(Slice<u8> data, u32 depth, u8 mode) {
     mod_extend(h, r);
     mod_extend(h, w);
   }
-  JpegInfo info;
-  info.width = (u32)f.width;
-  info.height = (u32)f.height;
-  info.progressive = f.progressive;
-  info.sampling = sampling(f);
-  info.stripes = (u32)rows.size();
-  info.mode = mode;
-  info.note = String();
+  JpegInfo info = jpeg_info(f, rows.size(), mode);
   return {move(h), move(info)};
 }
 
@@ -12313,20 +11694,7 @@ Pair<u64, u32> restore(const Input& inp, u64 base, Sink& sink, u32 depth) {
     chs.reserve(sides.size());
     for( Side& sd : sides ) chs.push_back(Choices::replay(move(sd)));
     Vec<Vec<u8> > outs(l.scans.size());
-    Vec<ScanEnc> encs;
-    encs.reserve(l.scans.size());
-    for( usize i = 0; i<l.scans.size()&&i<chs.size()&&i<outs.size(); i++ ) {
-      const Scan& s = l.scans[i];
-      Choices& ch = chs[i];
-      Vec<u8>& out = outs[i];
-      ScanEnc e;
-      if( f.progressive ) {
-        e.Prog.emplace(ProgScan::new_(s, f, ch, Vec<u8>{}));
-      } else {
-        e.Seq.emplace(SeqScan::new_(s, f, ch, out));
-      }
-      encs.push_back(move(e));
-    }
+    Vec<ScanEnc> encs = ScanEnc::all(l, chs, outs);
     // feeds frame MCU rows my0..my1 to every scan and writes out what they produce; the
     // blocks are in `planes`, `held[c]` block rows per component, from MCU row `top` on
     auto feed = [&](usize top, usize my0, usize my1, Slice<usize> held, Slice<SliceMut<i16> > planes, Sink& sink) {
@@ -12517,54 +11885,25 @@ inline Pair<Slice<u8>, Slice<u8> > cli_utf8_chunk(Slice<u8> source, usize& pos) 
   while( i<src.size() ) {
     u8 byte = src[i];
     i += 1;
-    if( byte<128 ) {
-    } else {
+    if( byte>=128 ) {
       // utf8_char_width
       usize w = byte>=0xC2&&byte<=0xDF ? 2 : byte>=0xE0&&byte<=0xEF ? 3 : byte>=0xF0&&byte<=0xF4 ? 4 : 0;
-      bool bad = false;
-      if( w==2 ) {
-        if( (safe_get(i)&192)!=128 ) {
-          bad = true;
-        } else {
-          i += 1;
-        }
-      } else if( w==3 ) {
-        u8 b1 = safe_get(i);
-        bool ok = (byte==0xE0&&b1>=0xA0&&b1<=0xBF)||(byte>=0xE1&&byte<=0xEC&&b1>=0x80&&b1<=0xBF)||
-                  (byte==0xED&&b1>=0x80&&b1<=0x9F)||(byte>=0xEE&&byte<=0xEF&&b1>=0x80&&b1<=0xBF);
-        if( !ok ) {
-          bad = true;
-        } else {
-          i += 1;
-          if( (safe_get(i)&192)!=128 ) {
-            bad = true;
-          } else {
-            i += 1;
-          }
-        }
-      } else if( w==4 ) {
-        u8 b1 = safe_get(i);
-        bool ok = (byte==0xF0&&b1>=0x90&&b1<=0xBF)||(byte>=0xF1&&byte<=0xF3&&b1>=0x80&&b1<=0xBF)||
-                  (byte==0xF4&&b1>=0x80&&b1<=0x8F);
-        if( !ok ) {
-          bad = true;
-        } else {
-          i += 1;
-          if( (safe_get(i)&192)!=128 ) {
-            bad = true;
-          } else {
-            i += 1;
-            if( (safe_get(i)&192)!=128 ) {
-              bad = true;
-            } else {
-              i += 1;
-            }
-          }
-        }
-      } else {
-        bad = true;
+      // the first continuation byte, whose range some leading bytes narrow
+      u8 b1 = safe_get(i);
+      bool ok = (w==2&&(b1&192)==128)||
+                (w==3&&((byte==0xE0&&b1>=0xA0&&b1<=0xBF)||(byte>=0xE1&&byte<=0xEC&&b1>=0x80&&b1<=0xBF)||
+                        (byte==0xED&&b1>=0x80&&b1<=0x9F)||(byte>=0xEE&&byte<=0xEF&&b1>=0x80&&b1<=0xBF)))||
+                (w==4&&((byte==0xF0&&b1>=0x90&&b1<=0xBF)||(byte>=0xF1&&byte<=0xF3&&b1>=0x80&&b1<=0xBF)||
+                        (byte==0xF4&&b1>=0x80&&b1<=0x8F)));
+      if( !ok ) break;
+      i += 1;
+      // and the others
+      usize k = 2;
+      while( k<w&&(safe_get(i)&192)==128 ) {
+        i += 1;
+        k += 1;
       }
-      if( bad ) break;
+      if( k<w ) break;
     }
     valid_up_to = i;
   }

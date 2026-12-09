@@ -21,7 +21,7 @@ namespace `kj`:
   `reserve`, `insert`, `erase`, `assign`, `truncate`, `set_len`, ...). Its elements are moved
   by `memcpy` when it grows (every type here is trivially relocatable, as all Rust types are).
   Blocks come from the tracked heap (see Errors), 64-byte aligned.
-* `Span<T>` (pointer and length: `subspan`, `first`, `last`, ...), `Slice<T>` = `Span<const T>`
+* `Span<T>` (pointer and length: `subspan`, ...), `Slice<T>` = `Span<const T>`
   (`&[T]`), `SliceMut<T>` = `Span<T>` (`&mut [T]`). A span converts from a `Vec`, an `Arr`, an
   `ArrVec` or a C array.
 * `Arr<T,N>` (Rust's array, an aggregate with member `el`), `ArrVec<T,N>` (an array with a
@@ -37,8 +37,8 @@ namespace `kj`:
 * `fail(msg)`, `attempt(f)`, `error_msg()` (Rust's `Err`, see Errors), `panic(msg)`,
   `KJ_ASSERT(c)`, `KJ_BOUND(c)` (Rust's bounds checks, in `KJ_BOUNDS` builds only).
 * Model memory: `ModelScope`, `ModelMark`, `model_vec<T>(n, v)` (see Memory).
-* `lz32/lz64/lz16`, `tz32/tz64`, `pop32/pop64` (GCC/Clang builtins), `bit_cast<T>(x)` (memcpy),
-  `uabs32/uabs64/uabs16`, `sat_sub`, `f2i<T>(f64)`, `select_unpredictable`, `prefetch_ro`.
+* `lz32/lz64`, `tz32/tz64`, `pop64` (GCC/Clang builtins), `bit_cast<T>(x)` (memcpy),
+  `uabs32/uabs64/uabs16`, `sat_sub`, `f2i<T>(f64)`, `select_unpredictable`.
 * Macros `KJ_INLINE` (= `#[inline(always)]`), `KJ_NOINLINE`, `KJ_FLATTEN`, `KJ_X86` (defined on
   x86-64; `#[cfg(target_arch = "x86_64")]` → `#if KJ_X86`, `#[cfg(not(...))]` → `#else`/`#if
   !KJ_X86`), `KJ_AVX2` (1 where the build target has AVX2, BMI1/2, LZCNT and POPCNT, else 0).
@@ -97,7 +97,7 @@ also valid C++20.
 | `Result<T, E>` matched on the spot | `Result<T, E>` (`is_ok`, `ok`, `err`) |
 | enums with data | a tagged struct, or one `Option` per variant (local to its section) |
 | `PhantomData<L>` | drop it (the type parameter stays a template parameter) |
-| `#[repr(C, align(32))] struct FCdf([u16; 16])` | `struct alignas(32) FCdf { Arr<u16,16> _0; };` |
+| `#[repr(C, align(32))] struct FCdf([u16; 16])` | `struct alignas(32) Cdf { Arr<u16,16> _0; };` (a template here, see Generics) |
 
 Struct fields that are references (`&'a [u8]`, `&'a Frame`) become `Slice<u8>` / `const Frame*`
 (or `const Frame&` members when the struct is never reassigned). Lifetimes disappear.
@@ -127,8 +127,8 @@ Struct fields that are references (`&'a [u8]`, `&'a Frame`) become `Slice<u8>` /
    Rust code here should never do it, but if a shift amount can equal the width, port it
    faithfully and add a comment. Rust `<<` on `i32` with a negative left operand: GCC and Clang
    define it as in C++20 (two's complement), also in C++17 mode.
-6. **Methods**: `leading_zeros` → `lz32/lz64/lz16` (defined for 0), `trailing_zeros` → `tz32/tz64`,
-   `count_ones` → `pop32/pop64`, `unsigned_abs` → `uabs32/uabs64/uabs16`, `abs` → `x < 0 ? -x : x`
+6. **Methods**: `leading_zeros` → `lz32/lz64` (defined for 0), `trailing_zeros` → `tz32/tz64`,
+   `count_ones` → `pop64`, `unsigned_abs` → `uabs32/uabs64/uabs16`, `abs` → `x < 0 ? -x : x`
    in the same type (`i32::abs(i32::MIN)` wraps with -fwrapv), `saturating_sub` (unsigned) →
    `sat_sub`, `saturating_add` → explicit clamp, `min/max/clamp` → the prelude's `min/max/clamp`
    with both arguments of the same type (write `min<u32>(a, b)` if needed), `pow` →
@@ -162,9 +162,10 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
   and `fail` frees the blocks newer than the attempt's mark; it also restores the model memory
   (`ModelScope`, `model_vec`). No destructor runs. So inside an attempt, store memory allocated
   there into an outer object only once nothing after it can fail (assign the result at the end,
-  or to an `Option` declared outside); outer objects that are modified in place (`push_back`
-  on an outer `Vec` may move its block) are fine only if the attempt then returns normally or
-  the object is dropped anyway.
+  or to an `Option` declared outside). An outer object modified in place is fine only if the
+  attempt then returns normally: a grown block keeps the age of the block it replaces, but the
+  first block of an outer container that was empty, and the blocks of elements it gained, are
+  newer than the mark, so a failure frees them while the object still points at them.
 * `?` on an `Option` inside an Option-returning fn → `if (!x) return None;`.
 * `format!("text {}", v)` → build the string with `to_string` / `snprintf`; keep the text.
 * `assert!`, `.unwrap()` / `.expect()` on None/Err, `unreachable!`, explicit `panic!` → `KJ_ASSERT`
@@ -175,7 +176,7 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
 
 ## Generics, traits, closures
 * Generic fn / struct over a trait (`fn f<I: FIo>(io: &mut I)`, `struct FEnc<L: FLanes = FBase>`)
-  → template (`template <class I> ... f(I& io, ...)`, `template <class L = FBase> struct FEnc`).
+  → template (`template <class I> ... f(I& io, ...)`, `template <class L> struct ...`).
 * Trait implemented by unit structs used as type parameters (`FLanes` for `FBase`/`FAvx2`) →
   structs with `static` member functions; `L::find(...)`.
 * Associated consts (`const DEC: bool;`) → `static constexpr bool DEC = ...;`.
@@ -205,6 +206,14 @@ unqualified `exp(x)` resolves to `kj::exp`, which hides the C function; outside 
   (needs floating functions), compute it once at run time as above. A global of a type with a
   constructor needs a guard or a static initializer: give such tables no member initializers.
 * `impl Trait for T` blocks that only exist for generics may be merged into the struct definition.
+* Code that Rust writes out more than once is one definition here, marked `(C++: Rust repeats
+  ...)`. Fast and strong models: `Cdf<R>` (FCdf, SCdf), `adapt_bit<R>`, `RansEnc`/`RansDec`
+  (FEnc/FDec, SEnc/SDec), `CdfTable` and `CountedBits` (the common part of FTable/STable and
+  FCountedBits/SCountedBits), `cdf_find`, `update_shifts`, `luma_hint`, `token_range`; `R` is the
+  model's rates of adaptation (`FRate`, `SRate`). Elsewhere: `BitCoder` (`code_raw`),
+  `encode_with`/`decode_with` (bytecm), `mcu_units`, `put_restart`, `put_end`, `split_rows`,
+  `ScanEnc::all`, `jpeg_info`. A Rust change to one copy goes into the shared code; if the copies
+  then differ, split it again.
 
 ## Iterators and slices
 Turn iterator chains into plain loops in the same order (the order of side effects and of
