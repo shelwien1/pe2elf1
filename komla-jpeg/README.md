@@ -145,7 +145,8 @@ at all three levels:
 * The Windows build (`make komla-jpeg.exe`) under Wine 9.0: 99/99 identical `c` outputs and `d`
   round trips.
 * Damaged containers: every byte flipped (0x01, 0x10, 0x80) and every truncation, for 7 small
-  files at `-1` and `-2` (58,398 cases) and two at `-3` (12,342 cases): the
+  files at `-1` and `-2` (58,398 cases), two at `-3` (12,342 cases) and a file of three
+  concatenated JPEGs at `-3` (8,483 cases): the
   ASan/UBSan build (GCC's sanitizers) fails or succeeds exactly when the Rust tool does, with the
   same output, and there are no sanitizer reports.
 * `-z` containers of the same 7 files at `-1` and `-2` (`FLAGS=-z LEVELS=12 tests/damage.py`
@@ -155,9 +156,15 @@ at all three levels:
 * Images at the width limit (65,500 pixels; 4:2:0, progressive 4:2:0, 4:4:4, CMYK): identical
   at all three levels (the largest MCU rows the stripe coders' scratch memory has to hold).
 * The hybrid build with every module routed to C++ (`KJ_CPP=all`): identical output.
-* Files of concatenated JPEGs, whose `-3` containers nest one level per image: 30 and 90 images
-  give the Rust tool's containers and are restored; a container 2,999 levels deep is
+* Files of concatenated JPEGs, whose `-3` containers nest one level per image: 30, 90 and 1,500
+  images give the Rust tool's containers and are restored; a container 2,999 levels deep is
   restored to the same bytes. The stack per level is in "Memory".
+* Differential fuzzing against the Rust tool (exit status, messages and bytes of `c` at every
+  level and of `d`) with the Clang (x86-64-v3 and x86-64), GCC, portable and ASan/UBSan builds:
+  about 19,000 synthetic JPEGs (random sampling factors, scan scripts, Huffman tables, restart
+  intervals, coefficient ranges, trailers), about 9,000 malformed ones, 2,200 concatenations
+  of JPEGs, malformed JPEGs and garbage, and about 60,000 damaged containers. No difference
+  but the first two below, and no sanitizer reports but ASan's own out-of-memory in the first.
 * Console write errors (stdout or stderr on a full device or a closed pipe, a closed stdout):
   the same exit status as the Rust tool's (an abort, or 0 for a closed descriptor).
 
