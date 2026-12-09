@@ -184,7 +184,7 @@ tool, so the procedure is this port's own):
 
 Training starts from flat distributions and zero weights and makes two passes, each encoding
 every file in the fast and strong modes with counts on every table entry (`KJ_TRAIN` hooks in
-`komla-jpeg.cpp`): pass 1 fits the prediction weights (ridge least squares per class and position)
+`komla-jpeg.cpp` and the tables' `.inc` files): pass 1 fits the prediction weights (ridge least squares per class and position)
 and counts, pass 2 counts again with the priors of pass 1, since the contexts depend on the
 prediction. Each distribution is its counts with A (default 2) pseudo-counts in the shape of its
 initial distribution; entries with fewer than N (default 1) counts stay untrained. `-e`
