@@ -48,8 +48,16 @@ template<class H> void w_put( H& h, uint v, uint n ) {
     w_nbits -= 8;
   }
 }
+// (pjpg) w_fq: where the symbols are counted, [class][table][symbol] (class
+// 0 DC, 1 AC), or null; w_cnt_only: counted and not written (the tables may
+// be placeholders: the bits then mean nothing)
+uint* w_fq;
+uint  w_cnt_only;
 template<class H> void w_sym( H& h, uint isDC, uint tbl, uint s ) {
-  if( (s>=256) || (tbl>=4) || (e_len[isDC?0:1][tbl][s]==0) ) { w_err = 1; return; }
+  if( (s>=256) || (tbl>=4) ) { w_err = 1; return; }
+  if( w_fq ) w_fq[ ((isDC?0:1)*4 + tbl)*256 + s ]++;
+  if( w_cnt_only ) return;
+  if( e_len[isDC?0:1][tbl][s]==0 ) { w_err = 1; return; }
   w_put( h, e_code[isDC?0:1][tbl][s], e_len[isDC?0:1][tbl][s] );
 }
 uint w_pad_len( void ) { return (8 - (w_nbits & 7)) & 7; }

@@ -8,9 +8,8 @@ pjpg is a lossless JPEG recompressor. It is assembled from three existing code b
 | Model framework, range coder, IDX | `ttf-2` | `rc.inc`, `rcio.inc`, `cm.inc`, `cmbase.inc`, `mapping.inc`, `fam.inc`, `famcfg.inc`, `err.inc`, `mem.inc`, `IDX/` tools |
 | The model itself | `komla-jpeg -3` (`../komla-jpeg`, `MModel`) | block order, predictors, contexts, value binarisation, scan writer rules |
 
-There is one model and one level (id 3). Nothing in this plan is implemented yet. Statements
-about the three sources come from reading them; nothing from the two archives was compiled or
-run. Points that still need a check are listed in section 15.
+There is one model and one level (id 3). The plan is implemented; where the implementation
+departs from it, section 16 says how and why. Results are in `README.md`.
 
 Implementation rules:
 
@@ -928,3 +927,35 @@ that, sizes are compared.
    than the source scan.
 9. How much the Gauss-Seidel fits lose against an exact solve is not measured yet; 7.10 names
    the alternative.
+
+## 16. As built
+
+Where the code departs from the sections above, and why. Everything listed is settled; the
+archive format is version 1.
+
+| Item | Plan | As built |
+|---|---|---|
+| Value families' counters (7.3) | komla's or `cm_cnt`, per table | komla's 22-bit probability with a 10-bit count in every table, stored XORed with the starting state so that a zero page is that state; one 32-bit update (`d >> 7` times a reciprocal of the count, `>> 9`), the same in the scalar and the AVX2 path |
+| Value families' probability (7.9) | 12 bits | komla's 16 bits for the mixing and the APMs, 15 bits to the coder |
+| Value families' indices (8.2-8.4) | komla's names | `x0..x15` for the counters, `a0 a1` for the APMs (the names clashed with variables in `make()`) |
+| Table rows (15.4) | 2^16 | at most 2^b rows per table, b from the image's block count (10 to 16, komla-jpeg's rule with a lower floor), hashed down where a table is larger: a small image touches few pages |
+| Mixer boost (7.9) | per row, by count | as komla-jpeg: from the blocks coded so far, set once per row |
+| Fits' forgetting and solves (7.10) | `A -= tdiv(A, 4096)` per update; two sweeps every 32 updates | `A -= A >> 6` once per solve, one sweep every 16 updates (a window of about 1024 updates, no per-update pass): measured 0.04% smaller for the same time |
+| Fits' matrix (7.10) | lower triangle | the whole symmetric matrix, rows of n rounded up to 4; an update adds whole rows for the nonzero inputs, taken from a bit mask, so that no branch depends on the data |
+| Fits' weights (7.10) | `+-2^19` | `+-2^20` |
+| Fits' inputs | per feature, from the blocks | a table of the block's dequantized neighbours (8 x 64 cells, saturated), gathered 8 at a time; this block's cells filled as its coefficients are coded |
+| Reference fits | `test/ols_ref.inc`, deleted after M4 | kept in `ols.inc` under `-DPJ_REF_FLOAT` (`./mk.sh ref`), for measurements |
+| `par` module (8.8) | IDX Numbers | constants in `ols.inc` and `jpred.inc`; not tuned |
+| Match model | filled at start | its ring and hash tables mapped (zero pages): a run no longer clears 20 MB first |
+| Parametric scale | applied by the caller | inside `value()` (`err * psn / 64`, at least 2), so that `psn` is tuned from dumps |
+| Dumps of value families (11) | record `V` | records `C` (table cap), `L` (mixer rate), `M` (variables) and `V` (a value and what it is given); `IDX/famtune.cpp` replays them |
+| Optimization level | `-O3 -flto -static` | `-O2` (measured faster on this code); `-static` for the Windows build |
+| Header tables | every blob byte through `bin` | after the first byte of each DHT or DQT table, `ctl` (fields `kCtlDht`, `kCtlDqt`) says whether the rest is one of the four Huffman tables of T.81 Annex K or an IJG quantization table at quality 1 to 100 (`jstd.inc`); those bytes are not coded. A small image's headers cost about 60 % less |
+| Optimized Huffman tables | coded as bytes | a DHT table may instead be named libjpeg's optimal table (`jpeg_gen_optimal_table`, ported in `jstd.inc`) for the scan after it, with its number of symbols (`kCtlHufN`): the compressor counts each scan's symbols in the verify walk; the decompressor keeps a placeholder table in the blob and makes the real one from a counting pass of the writer just before the scan, then writes the blob up to it. Progressive images (whose tables libjpeg always optimizes) and `-optimize` ones: headers about 3 times smaller |
+| Side information order | in the writer's order | per scan, the end-of-band decisions first (a pass of the writer that writes nothing, and that needs no tables), then the padding bits (whose number follows the code lengths) and the tail, as the scan is written |
+
+Checks run on the result (section 12): round trip of the corpus; the same archives from the
+tuning, release and plain builds (`./mk.sh check`), from GCC and Clang, and from the MinGW
+build under wine; damaged archives (every byte, three bit flips each, and cuts) fail cleanly
+or decode exactly; damaged JPEGs (flips, cuts, insertions) round-trip; UBSan and ASan (with
+the stack-copy settings of `Makefile`'s `san` target) on the corpus and on damaged inputs.

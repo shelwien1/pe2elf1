@@ -25,7 +25,7 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
                                           "edge counts", "7x7 values", "edge values", "DC values"};
 
 // what ctl codes
-enum { kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlN };
+enum { kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlN };
 // part kinds
 enum { kPartEnd, kPartRaw, kPartJpeg };
 // the byte classes of bin (sect): raw bytes, APPn and COM, DQT, DHT, the

@@ -53,3 +53,70 @@ static void jstd_qtab(int b, int q, u8* out) {
     out[k] = (u8)(v < 1 ? 1 : v > 255 ? 255 : v);
   }
 }
+
+// libjpeg's optimal Huffman table for symbol counts f[256] (jchuff.c,
+// jpeg_gen_optimal_table, as libjpeg 6b to 9 and libjpeg-turbo have it):
+// what an encoder that optimizes its tables writes for a scan. Into out:
+// the 16 counts, then the symbols; returns their number (0: no symbol)
+static int jstd_optimal(const u32* f, u8* out) {
+  enum { MAX_CLEN = 32 };
+  i64 freq[257];
+  int codesize[257], others[257], bits[MAX_CLEN + 1];
+  int nz = 0;
+  for (int i = 0; i < 256; i++) freq[i] = f[i], nz += f[i] != 0;
+  if (!nz) return 0;
+  freq[256] = 1;  // the reserved code point: no code of all ones
+  for (int i = 0; i <= 256; i++) codesize[i] = 0, others[i] = -1;
+  for (int i = 0; i <= MAX_CLEN; i++) bits[i] = 0;
+  for (;;) {
+    // the two smallest nonzero counts, ties to the larger symbol
+    int c1 = -1, c2 = -1;
+    i64 v = 1000000000;
+    for (int i = 0; i <= 256; i++)
+      if (freq[i] && freq[i] <= v) v = freq[i], c1 = i;
+    v = 1000000000;
+    for (int i = 0; i <= 256; i++)
+      if (freq[i] && freq[i] <= v && i != c1) v = freq[i], c2 = i;
+    if (c2 < 0) break;
+    freq[c1] += freq[c2];
+    freq[c2] = 0;
+    codesize[c1]++;
+    while (others[c1] >= 0) c1 = others[c1], codesize[c1]++;
+    others[c1] = c2;
+    codesize[c2]++;
+    while (others[c2] >= 0) c2 = others[c2], codesize[c2]++;
+  }
+  for (int i = 0; i <= 256; i++)
+    if (codesize[i]) {
+      if (codesize[i] > MAX_CLEN) return 0;  // (libjpeg: an error)
+      bits[codesize[i]]++;
+    }
+  // no code longer than 16 bits
+  int i = MAX_CLEN;
+  for (; i > 16; i--)
+    while (bits[i] > 0) {
+      int j = i - 2;
+      while (bits[j] == 0) j--;
+      bits[i] -= 2;
+      bits[i - 1]++;
+      bits[j + 1] += 2;
+      bits[j]--;
+    }
+  while (bits[i] == 0) i--;
+  bits[i]--;  // the reserved code point's
+  for (int l = 1; l <= 16; l++) out[l - 1] = (u8)bits[l];
+  int p = 0;
+  for (int l = 1; l <= MAX_CLEN; l++)
+    for (int s = 0; s <= 255; s++)
+      if (codesize[s] == l) out[16 + p++] = (u8)s;
+  return p;
+}
+// what stands in the blob for such a table until the decompressor can make
+// it (coro.inc): n symbols 0..n-1, each with an 8-bit code (n = 256: two of
+// them 9 bits), a table the parser accepts
+static void jstd_placeholder(int n, u8* out) {
+  for (int l = 0; l < 16; l++) out[l] = 0;
+  out[7] = (u8)(n < 256 ? n : 254);
+  out[8] = (u8)(n < 256 ? 0 : 2);
+  for (int s = 0; s < n; s++) out[16 + s] = (u8)s;
+}
