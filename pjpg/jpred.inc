@@ -66,21 +66,80 @@ static void j_fdct(const i32* px, i64* out) {
     }
 }
 // dequantized inverse DCT in 1/8 pixel units, without the DC
+// (only the nonzero coefficients and rows: the sums are exact, so their
+// order does not matter, and the AVX2 path gives the same pixels)
+#if defined(__AVX2__)
+static void j_idct(const short* blk, const i32* q, i32* out) {
+  // |blk * q| < 2^31, |JB| < 2^12: a row's sums tmp below 2^46 in size,
+  // split into hi = tmp >> 16 (signed, 32 bits) and lo = tmp & 0xFFFF
+  __m256i hi[8][2], lo[8][2], bc[8][2];
+  for (int u = 0; u < 8; u++)
+    for (int h = 0; h < 2; h++) bc[u][h] = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(pj_dctbt + u * 8 + 4 * h)));
+  int rv[8], nr = 0;
+  const __m256i m16 = _mm256_set1_epi64x(0xFFFF);
+  for (int v = 0; v < 8; v++) {
+    __m256i t0 = _mm256_setzero_si256(), t1 = t0;
+    bool any = false;
+    for (int u = v ? 0 : 1; u < 8; u++)
+      if (blk[v * 8 + u]) {
+        __m256i c = _mm256_set1_epi64x((i64)blk[v * 8 + u] * q[v * 8 + u]);
+        t0 = _mm256_add_epi64(t0, _mm256_mul_epi32(bc[u][0], c));
+        t1 = _mm256_add_epi64(t1, _mm256_mul_epi32(bc[u][1], c));
+        any = true;
+      }
+    if (!any) continue;
+    hi[nr][0] = _mm256_srli_epi64(t0, 16), hi[nr][1] = _mm256_srli_epi64(t1, 16);
+    lo[nr][0] = _mm256_and_si256(t0, m16), lo[nr][1] = _mm256_and_si256(t1, m16);
+    rv[nr++] = v;
+  }
+  // out = clamp((s + 2^22) >> 23, +-2^24): s + 2^22 clamped to +-2^47,
+  // offset by 2^47 so that the shift may be a logical one
+  const __m256i amin = _mm256_set1_epi64x(-((i64)1 << 47)), amax = _mm256_set1_epi64x((i64)1 << 47);
+  const __m256i rnd = _mm256_set1_epi64x((i64)1 << 22), off = _mm256_set1_epi64x((i64)1 << 24);
+  const __m256i pk = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
+  for (int y = 0; y < 8; y++) {
+    __m256i r[2];
+    for (int h = 0; h < 2; h++) {
+      __m256i sh = _mm256_setzero_si256(), sl = sh;
+      for (int k = 0; k < nr; k++) {
+        __m256i b = _mm256_set1_epi64x(JB(y, rv[k]));
+        sh = _mm256_add_epi64(sh, _mm256_mul_epi32(b, hi[k][h]));
+        sl = _mm256_add_epi64(sl, _mm256_mul_epi32(b, lo[k][h]));
+      }
+      __m256i a = _mm256_add_epi64(_mm256_add_epi64(_mm256_slli_epi64(sh, 16), sl), rnd);
+      a = _mm256_blendv_epi8(a, amin, _mm256_cmpgt_epi64(amin, a));
+      a = _mm256_blendv_epi8(a, amax, _mm256_cmpgt_epi64(a, amax));
+      a = _mm256_sub_epi64(_mm256_srli_epi64(_mm256_sub_epi64(a, amin), 23), off);
+      r[h] = _mm256_permutevar8x32_epi32(a, pk);
+    }
+    _mm256_storeu_si256((__m256i*)(out + y * 8), _mm256_permute2x128_si256(r[0], r[1], 0x20));
+  }
+}
+#else
 static void j_idct(const short* blk, const i32* q, i32* out) {
   i64 tmp[64];
-  for (int v = 0; v < 8; v++)
+  int rv[8], nr = 0;
+  for (int v = 0; v < 8; v++) {
+    i64 c[8];
+    int us[8], nc = 0;
+    for (int u = v ? 0 : 1; u < 8; u++)
+      if (blk[v * 8 + u]) us[nc] = u, c[nc++] = (i64)blk[v * 8 + u] * q[v * 8 + u];
+    if (!nc) continue;
+    rv[nr++] = v;
     for (int x = 0; x < 8; x++) {
       i64 s = 0;
-      for (int u = v ? 0 : 1; u < 8; u++) s += (i64)JB(x, u) * ((i64)blk[v * 8 + u] * q[v * 8 + u]);
+      for (int k = 0; k < nc; k++) s += (i64)JB(x, us[k]) * c[k];
       tmp[v * 8 + x] = s;
     }
+  }
   for (int y = 0; y < 8; y++)
     for (int x = 0; x < 8; x++) {
       i64 s = 0;
-      for (int v = 0; v < 8; v++) s += (i64)JB(y, v) * tmp[v * 8 + x];
+      for (int k = 0; k < nr; k++) s += (i64)JB(y, rv[k]) * tmp[rv[k] * 8 + x];
       out[y * 8 + x] = (i32)q_clamp<i64>((s + ((i64)1 << 22)) >> 23, -((i64)1 << 24), (i64)1 << 24);
     }
 }
+#endif
 // predictions of edge coefficient i (row 0 if edge 0, else column 0) of
 // cur from the neighbour nb, in 1/8 steps: continuity at the boundary, and
 // continuity of the linearly extrapolated values

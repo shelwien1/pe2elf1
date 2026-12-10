@@ -61,6 +61,12 @@ int main() {
     }
   printf("// DCT basis: [x][u] = C(u)/2 cos((2x+1) u pi/16) 2^13\n");
   row("i32", "pj_dctb", t, 64, 8);
+  {
+    long tt[64];
+    for (int k = 0; k < 64; k++) tt[k] = t[(k & 7) * 8 + (k >> 3)];
+    printf("// the same transposed: [u][x] (the AVX2 inverse transform's)\n");
+    row("i32", "pj_dctbt", tt, 64, 8);
+  }
 
   // cost of a 12-bit probability in 1/65536 bits: -log2(p/4096), p in 1..4095
   t[0] = 0;

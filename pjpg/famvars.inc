@@ -41,9 +41,11 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16;
 #define H_sd_VARS(X) X(kind, 0) X(aux, 0) X(hist, 0) X(sk, 0)
 //   bin: c1 the byte before, c2 the two before, c3, c4, c6 three, four and
 //        six (hashed to 16 bits), pos the place mod 4, b2 and b4 the bytes 2
-//        and 4 before, mb and ml the match model's, sect the segment class
+//        and 4 before, mb and ml the match model's, sect the segment class,
+//        wd the word that ends here (letters and digits, case folded;
+//        hashed to 16 bits, 0 after any other byte)
 #define H_bin_VARS(X) \
-  X(c1, 0) X(c2, 0) X(c3, 0) X(c4, 0) X(pos, 0) X(b2, 0) X(b4, 0) X(mb, 0) X(ml, 0) X(sect, 0) X(c6, 0)
+  X(c1, 0) X(c2, 0) X(c3, 0) X(c4, 0) X(pos, 0) X(b2, 0) X(b4, 0) X(mb, 0) X(ml, 0) X(sect, 0) X(c6, 0) X(wd, 0)
 //   ctl: fld the value (kCtl*), p1 the last of it (class)
 #define H_ctl_VARS(X) X(fld, 0) X(p1, 0)
 

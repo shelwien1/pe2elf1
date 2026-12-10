@@ -126,6 +126,7 @@ struct Model : tc_rc<f_DEC> {
   MatchModel mb_;
   u64 ctl_last_[kCtlN];
   u8 binpos_;
+  u32 word_;  // bin's wd: the hash of the word that ends here
   int sd_hist_[4];
 
   void Init() {
@@ -140,6 +141,7 @@ struct Model : tc_rc<f_DEC> {
     mb_.Init(12, 4, 22, 20);
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
+    word_ = 0;
     memset(sd_hist_, 0, sizeof sd_hist_);
   }
   void Quit() {
@@ -231,16 +233,25 @@ struct Model : tc_rc<f_DEC> {
     D.mb = e < 0 ? 256 : e;
     D.ml = m.lenc();
     D.sect = sect;
+    D.wd = (int)(word_ >> 16);
     tcx X;
     f_bin.make(D, X);
     c = byte_tree(f_bin, X, mb_, c);
+    word_add(c);
     binpos_++;
     this->tc_syms[this->tc_stage]++;
     return c;
   }
   // a byte that both sides know already (a standard table's): only the
   // match model sees it
-  void byte_known(u32 c) { mb_.update((u8)c); }
+  void byte_known(u32 c) { mb_.update((u8)c), word_add(c); }
+  INLINE void word_add(u32 c) {
+    u32 l = c | 0x20;
+    if ((c >= '0' && c <= '9') || (l >= 'a' && l <= 'z'))
+      word_ = (word_ + l + 1) * 0x9E3779B1u;
+    else
+      word_ = 0;
+  }
   // a byte through family f's tree, with the match model m's prediction
   template <class F>
   u32 byte_tree(F& f, const tcx& X, MatchModel& m, u32 c) {

@@ -126,6 +126,13 @@ case "${1:-}" in
     ;;
   check)
     shift
+    if [ $# = 0 ]; then
+      if ! [ -d test/corpus ]; then
+        echo "mk.sh: no test/corpus: name the files, or make it with test/mkcorpus.py SRC.jpg test/corpus" >&2
+        exit 1
+      fi
+      set -- "$here"/test/corpus/*
+    fi
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"; generate 0 1; cleanup' EXIT
     generate 1 0
@@ -136,7 +143,6 @@ case "${1:-}" in
     PARCH=
     build "$tmp/plain"
     PARCH=$p
-    if [ $# = 0 ]; then set -- test/corpus/*; fi
     bad=0
     for s in "$@"; do
       case $s in /*) ;; *) s=$orig/$s ;; esac

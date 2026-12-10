@@ -2,7 +2,7 @@
 #  bytes (an 8-bit tree): c1 the byte before, c2 the two before, c3 and c4
 #  three and four before (hashed), c6 six (hashed), pos the place mod 4,
 #  b2 and b4 the bytes 2 and 4 before, mb the match model's byte (256 none)
-#  and ml its length, sect.
+#  and ml its length, sect, wd the word that ends here (hashed).
 #  IDX/IDX-FORMAT.md is the format; ../../mk.sh regenerates MOD/l3/bin_h.inc
 #  and _p.inc from this file and family.inc.
 
@@ -11,7 +11,7 @@ Debug 1
 Const 0
 
 Index a
- a_c1: c1, &10101001
+ a_wd: wd, &1111111111111111
 
 Index b
  b_c2: c2, &1111111110000000

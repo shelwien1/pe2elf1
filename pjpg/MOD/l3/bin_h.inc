@@ -69,7 +69,7 @@ static const int H3_bin_hT = (14+0) * (1);
 static const int H3_bin_hN = (14+0) * (1);
 
 
-static const long long H3_bin_a_Volume = tc_vmul(1, (1<<4)); // 16
+static const long long H3_bin_a_Volume = tc_vmul(1, (1<<16)); // 65536
 static const long long H3_bin_b_Volume = tc_vmul(1, (1<<9)); // 512
 static const long long H3_bin_c_Volume = tc_vmul(1, (1<<14)); // 16384
 static const long long H3_bin_d_Volume = tc_vmul(1, (1<<8)); // 256
@@ -87,7 +87,7 @@ static const long long H3_bin_s_Volume = tc_vmul(1, (1<<8)); // 256
 static const long long H3_bin_t_Volume = tc_vmul(1, 1); // 1
 static const long long H3_bin_w_Volume = tc_vmul(1, (1<<6)); // 64
 
-#define H3_bin_USES(X) X(c1) X(c2) X(c3) X(mb) X(ml) X(b4) X(c4) X(b2) X(sect) X(c6)
+#define H3_bin_USES(X) X(wd) X(c2) X(c3) X(c1) X(mb) X(ml) X(b4) X(c4) X(b2) X(sect) X(c6)
 
 struct H3_bin_T {
   cm_cnt2 H3_bin_A[tc_rows(H3_bin_a_Volume, H3_bin_hA) * H_bin_ND];
