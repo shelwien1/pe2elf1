@@ -2669,11 +2669,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 235, where a decoded WAV's step lies under its LSB (code_q_t()'s dq), the index by
   // its place among those that decode to the WAV's value, as code_q_t() hands them to code_ix():
   // [lo, hi], dy the side of 0 the value lies on (-1, 0, 1), sg the audio's sign; and the mix's
-  // contexts, dpl_bit()'s)
+  // contexts, dpl_bit()'s. Since format 245, where code_q_t() made r16_get()'s index (zon), that
+  // index, zc, and the side of it the rest of [lo, hi] is ranked from by turns, zs)
   struct DqPlace {
     int on;
     S64 lo, hi;
     int dy, sg, cx, hk, cb, ka, kj, kd, mr, ch, b, kr;
+    S64 zc;
+    int zs, zon;
   } dpl;
   // (each of the place coder's decisions, whether the index lies in [lo, hi] (node 0), its rank's
   // length in unary (node 1 + the length so far) and the two bits below the rank's top one (node 1 +
@@ -2690,14 +2693,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // dtswavsample14's 10.2%), the decisions by counts by cx alone 1.2%. Since format 244 a seventh
   // counter, by cx and kr (whether code_q_t() made r16_get()'s index: 0 not, the counter's inputs
   // then 0 and it not updated; else 1 + 2 times how far outside the interval that index lay, 0, 1
-  // or more, + whether, clamped into it, it isn't the place coder's first candidate), and the mix
-  // through two APMs (by the decision and ka, and by it and cx: width DPL_AQ, rate DPL_AR), the
-  // probability coded half the mix and half the APMs' mean: on 9 WAV runs (README, format 244's
-  // note) the APMs 0.1% smaller)
+  // or more, + whether, clamped into it, it isn't the place coder's first candidate; since format
+  // 245, where it lay inside, + 10, 8 or 6 where its value lay within a 16th, an 8th or a quarter
+  // of the step of the rounding boundary: DPL_KR of them), and the mix through two APMs (by the
+  // decision and ka, and by it and cx: width DPL_AQ, rate DPL_AR), the probability coded half the
+  // mix and half the APMs' mean: on 9 WAV runs (README, format 244's note) the APMs 0.1% smaller)
   static constexpr int DPL_NB = 13, DPL_NC = 16 * DPL_NB, DPL_LN = 24, DPL_ND = 1 + DPL_LN + (DPL_LN + 1) * 3;
+  static constexpr int DPL_KR = 13;
   static constexpr int DPL_N = 15, DPL_LR = 14, DPL_MB = 33, DPL_LIM = 255, DPL_MW = 32, DPL_AQ = 24, DPL_AR = 6;
   cm_cnt2 dpl_c0[DPL_NC][DPL_ND], dpl_c1[DPL_NC * 16][DPL_ND], dpl_c2[DPL_NC * 4][DPL_ND];
-  cm_cnt2 dpl_c3[256][DPL_ND], dpl_c4[256][DPL_ND], dpl_c5[256][DPL_ND], dpl_c6[DPL_NC * 7][DPL_ND];
+  cm_cnt2 dpl_c3[256][DPL_ND], dpl_c4[256][DPL_ND], dpl_c5[256][DPL_ND], dpl_c6[DPL_NC * DPL_KR][DPL_ND];
   i32 dpl_w[DPL_ND * 4 * DPL_N];
   u8 dpl_wn[DPL_ND * 4];
   cm_mix<DPL_N> dpl_mx;
@@ -2710,13 +2715,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // and subband sample, made where first asked for in the subframe (r16_at against r16_sf, the
   // subframes' count); and, where its index clamped into the place coder's interval isn't the place
   // coder's first candidate, how often each was the core's (r16_c: by the interval's size, 2, 3, 4
-  // or more, and how far outside it the index lay, 0, 1 or more))
-  S64 r16_x[NCH][NSMP][NSUB];
-  U32 r16_at[NCH][NSMP], r16_sf, r16_c[4][3][2];
+  // or more, and how far outside it the index lay, 0, 1 or more). Since format 245 from j -4, the 4
+  // samples before the subframe's; and, for an ADPCM subband, where the index by the closed loop's
+  // prediction and by the open loop's differ, how often each was the core's (r16_oc))
+  S64 r16_x[NCH][NSMP + 4][NSUB];
+  U32 r16_at[NCH][NSMP + 4], r16_sf, r16_c[4][3][2], r16_oc[2];
   const S64* r16_get(int ch, int j) {
-    S64* const x = r16_x[ch][j];
-    if (r16_at[ch][j] == r16_sf) return x;
-    r16_at[ch][j] = r16_sf;
+    S64* const x = r16_x[ch][j + 4];
+    if (r16_at[ch][j + 4] == r16_sf) return x;
+    r16_at[ch][j + 4] = r16_sf;
     const Bind& bb = gsel[ch] ? bind2 : bind;
     const S64 o = 32 * t0 + bind.off + 32 * (S64)j;  // (X's: bind's offset, whichever binding is taken)
     auto ana = [&](int c, S64* y) {
@@ -2746,7 +2753,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   int dpl_bit(int node, int bit) {
     const DqPlace& I = dpl;
     cm_cnt2* const k[7] = {&dpl_c0[I.cx][node], &dpl_c1[I.cx * 16 + I.hk][node], &dpl_c2[I.cx * 4 + I.cb][node],
-                           &dpl_c3[I.ka][node], &dpl_c4[I.kj][node], &dpl_c5[I.kd][node], &dpl_c6[I.cx * 7 + I.kr][node]};
+                           &dpl_c3[I.ka][node], &dpl_c4[I.kj][node], &dpl_c5[I.kd][node], &dpl_c6[I.cx * DPL_KR + I.kr][node]};
     const int nk = I.kr ? 7 : 6;
     for (int i = 0; i < nk; i++) dpl_mx.set(2 * i, cm_stretch(k[i]->P())), dpl_mx.set(2 * i + 1, cm_stretch(k[i]->Q()));
     if (!I.kr) dpl_mx.set(12, 0), dpl_mx.set(13, 0);
@@ -2782,12 +2789,21 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   // (the index: whether it lies in [lo, hi], and if so its rank there, the guess first, then alt,
   // where they lie in it, then the rest from the end nearest 0 (dy 0: 0, then the audio's side and
-  // the other by turns); false where it lies outside, coded on as before)
+  // the other by turns); false where it lies outside, coded on as before. Since format 245, where
+  // zon, the rest from zc outward, by turns from its zs side (zf of them there, zo the other side,
+  // zl the fewer): dtswavsample14's, dtswavsample16's and `padded.dts`'s 24-bit decodes 0.05%,
+  // 0.03% and 0.10% smaller)
   bool dpl_code(S64 v, S64 qp, S64 alt, S64* out) {
     const DqPlace& I = dpl;
     const S64 a = I.lo, b = I.hi, n = b - a + 1;
     const S64 ps = I.sg > 0 ? b : -a, po = I.sg > 0 ? -a : b, mn = ps < po ? ps : po;
+    const S64 zf = I.zs > 0 ? b - I.zc : I.zc - a, zo = I.zs > 0 ? I.zc - a : b - I.zc, zl = zf < zo ? zf : zo;
     auto kof = [&](S64 x) -> S64 {
+      if (I.zon) {
+        if (x == I.zc) return 0;
+        const S64 m = x > I.zc ? x - I.zc : I.zc - x;
+        return 1 + (m - 1 < zf ? m - 1 : zf) + (m - 1 < zo ? m - 1 : zo) + ((x > I.zc) != (I.zs > 0) && m <= zf);
+      }
       if (I.dy > 0) return x - a;
       if (I.dy < 0) return b - x;
       if (x == 0) return 0;
@@ -2795,6 +2811,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       return m <= mn ? 2 * m - ((x > 0) == (I.sg > 0) ? 1 : 0) : mn + m;
     };
     auto vof = [&](S64 k) -> S64 {
+      if (I.zon) {
+        if (k == 0) return I.zc;
+        const S64 m = k <= 2 * zl ? (k + 1) / 2 : k - zl;
+        return k <= 2 * zl ? ((k & 1) ? I.zc + I.zs * m : I.zc - I.zs * m) : zf > zo ? I.zc + I.zs * m : I.zc - I.zs * m;
+      }
       if (I.dy > 0) return a + k;
       if (I.dy < 0) return b - k;
       if (k == 0) return 0;
@@ -9109,19 +9130,53 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // nearness 0 and that candidate the other one; and the place coder's kr. An encoder fed 16-bit
     // PCM analysed those samples where the decode's errors stay under half the 16-bit LSB: than
     // format 243's, dtswavsample14's 24-bit decode 9.5% smaller, dtswavsample16's 3.3% (the index
-    // not taken up, 8.2% and 2.0%))
-    int kr = 0, rn = 0, rk = 0;
-    S64 rq = 0, rf = 0;
+    // not taken up, 8.2% and 2.0%). Since format 245 an ADPCM subband's by the prediction from
+    // r16_get()'s values of the 4 samples before, not the decoder's (the encoder's open loop: its
+    // residual the audio's value less the prediction from the audio's values), unless the index by
+    // the decoder's prediction has been the core's more often where they differ by 32 (r16_oc); 10,
+    // 8 or 6 added to kr where the index lay inside the interval and its value within a 16th, an
+    // 8th or a quarter of the step of the rounding boundary; taken where it has been the core's
+    // more often than the place coder's first at all; then the second candidate: where taken (or
+    // the same), the index across the rounding boundary nearer its value, or where it lay outside
+    // the interval the next one in; where not taken, it. And the rest ranked from it outward
+    // (dpl_code()'s zc and zs). Than format 244's, dtswavsample14's 24-bit decode 4.2% smaller,
+    // dtswavsample16's 0.65%, `padded.dts`'s 0.35%, Fire's 0.41%. Without the open loop the first
+    // 3.3% bigger, the next two 0.006% and 0.05% smaller; without the nearness 0.48% and 0.14%
+    // bigger, the third the same; without these second candidates 0.30%, 0.12% and 0.38% bigger;
+    // without the ranking 0.05%, 0.03% and 0.10%; taken only where more often by 16, as before,
+    // 0.11% and 0.19% bigger, `padded.dts` 0.02% smaller, Fire 0.38% bigger))
+    int kr = 0, rn = 0, rk = 0, kol = 0, rzs = 1, rzon = 0;
+    S64 rq = 0, rf = 0, qcl = 0, qol = 0;
     if (dq && dok && wav->bps == 3 && bind.up == 1 && !x96a) {
       S128 rd;
       S64 ra;
-      const S64 r0 = requant(r16_get(ch, j)[b] - shl64(pred, AQ_F), ss, lo, hi, &rd, &ra), nn = dhi - dlo + 1;
+      const S64* const rx = r16_get(ch, j);
+      S64 pr = shl64(pred, AQ_F);
+      if (pm) {  // (the open loop's prediction, and both its index and the closed loop's)
+        S64 hs[4];
+        for (int k = 0; k < 4; k++) hs[k] = r16_get(ch, j - 1 - k)[b];
+        const S64 po = adpcm_pred_x(s.pvq[ch][b], hs);
+        S128 d2;
+        S64 a2;
+        const S64 q1 = requant(rx[b] - pr, ss, lo, hi, &d2, &a2), q2 = requant(rx[b] - po, ss, lo, hi, &d2, &a2);
+        kol = 1, qcl = q1 < dlo ? dlo : q1 > dhi ? dhi : q1, qol = q2 < dlo ? dlo : q2 > dhi ? dhi : q2;
+        if (r16_oc[0] <= r16_oc[1] + 32) pr = po;
+      }
+      const S64 r0 = requant(rx[b] - pr, ss, lo, hi, &rd, &ra), nn = dhi - dlo + 1;
       rq = r0 < dlo ? dlo : r0 > dhi ? dhi : r0;
       const S64 dd = r0 < dlo ? dlo - r0 : r0 - rq;
       rk = dd == 0 ? 0 : dd == 1 ? 1 : 2, rn = nn < 5 ? (int)nn - 2 : 3;
       rf = qp >= dlo && qp <= dhi ? qp : alt >= dlo && alt <= dhi ? alt : qp;  // (dpl_code()'s first)
       kr = 1 + 2 * rk + (rq != rf);
-      if (rq != rf && r16_c[rn][rk][1] > r16_c[rn][rk][0] + 16) alt = rf, qp = rq, dist = 0;
+      const S128 st = (S128)ss << AQ_F;  // (the step, in rd's units: rd the distance to the boundary)
+      if (rk == 0) kr += rd * 16 < st ? 10 : rd * 8 < st ? 8 : rd * 4 < st ? 6 : 0;
+      if (rq != rf && r16_c[rn][rk][1] > r16_c[rn][rk][0]) alt = rf, qp = rq, dist = 0;
+      const S64 rb = ra < dlo ? dlo : ra > dhi ? dhi : ra;  // (requant()'s other: across the boundary)
+      if (qp != rq) alt = rq;
+      else if (rk == 0) {
+        if (rb != rq) alt = rb;
+      } else if (nn > 1) alt = rq == dlo ? rq + 1 : rq - 1;
+      rzs = rk == 0 ? (rb != rq ? (rb > rq ? 1 : -1) : (rq < dhi ? 1 : -1)) : (rq == dlo ? 1 : -1), rzon = 1;
     }
     // (since format 156, a channel the WAV doesn't bind: its decoded value by a fit of the subband's
     // last values and the 4 earlier channels' of the sample (tw_y); where the indexes have been
@@ -10154,6 +10209,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         dpl.cx = dpl_cx(b, dy, n), dpl.hk = D.hm + 4 * gk, dpl.cb = cbc;
         dpl.ka = imin(a, 15) * 16 + lr, dpl.kj = (j & 7) * 32 + dpl_hl[ch][b], dpl.kd = imin(a, 15) * 16 + ld;
         dpl.mr = nb < 3 ? 0 : nb < 5 ? 1 : nb < 8 ? 2 : 3, dpl.kr = kr;
+        dpl.zon = rzon, dpl.zc = rq, dpl.zs = rzs;
       }
       v = code_index(D, v, bnd, qp, alt, lo, hi, &how, &hcal[b], dist, hu, cbc + 4 * jd, bnd ? (S128)ss << AQ_F : 0,
                      __builtin_popcount(miss[ch][b]), xm > 0);
@@ -10499,6 +10555,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       U32* const cc = r16_c[rn][rk];
       cc[0] += v == rf, cc[1] += v == rq;
       if (cc[0] + cc[1] >= 1u << 16) cc[0] >>= 1, cc[1] >>= 1;
+    }
+    if (kol && qcl != qol) {  // (the closed loop's and the open loop's counts)
+      r16_oc[0] += v == qcl, r16_oc[1] += v == qol;
+      if (r16_oc[0] + r16_oc[1] >= 1u << 16) r16_oc[0] >>= 1, r16_oc[1] >>= 1;
     }
     if (dq && dhi >= dlo) {  // (the places, and the counts)
       if (v >= dlo && v <= dhi) {

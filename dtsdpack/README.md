@@ -4009,6 +4009,63 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   decompressing (format 243's build 328, 320 and 322, and 328, 313 and 315), the DTS:X sample
   without its WAV 319, 323 and 311 compressing and 340, 325 and 312 decompressing (format 243's 325,
   319 and 307, and 338, 320 and 318).
+  Since format 245, an ADPCM subband's index from the rounded-16 analysis (format 244's, above) is
+  made with the prediction from that analysis's own values of the 4 samples before (r16_get() from
+  the fourth sample before j: the 4 before the subframe's too), not the decoder's: the encoder's
+  open loop, its residual the audio's value less the prediction from the audio's values.
+  `dtswavsample14.wav`'s subband 0 is ADPCM in 91% of its place-coded indexes, and of those the
+  index by the decoder's prediction is the core's 57.1% of the time, by the open loop's 68.5%;
+  FFmpeg's encoder (`padded.dts`'s) predicts in a closed loop, so the decoder's prediction is kept
+  where its index has been the core's more often where the two differ, by 32 (r16_oc). kr
+  (dpl_code()'s seventh counter's, DPL_KR 13) takes 10, 8 or 6 more where the index lay inside the
+  interval and its value within a 16th, an 8th or a quarter of the step of the rounding boundary.
+  The index goes first where it has been the core's more often than the one dpl_code() ranks first
+  at all (by 16 before); the second candidate is then, where it goes first or is the same, the index
+  across the rounding boundary nearer its value, or where it lay outside the interval the next one
+  in, and where it doesn't go first, it. And the rest of the interval is ranked from it outward by
+  turns, from the side its second candidate lies on (zc and zs), not from the end nearest 0.
+  On `dtswavsample14.wav`, `dtswavsample16.wav`, `padded.dts` and Fire with their 24-bit decodes,
+  19481, 16041, 73600 and 3144 bytes by format 244's build: the open loop from the analysis's values
+  of the samples before within the subframe (the decoder's before it), 18966, 16044 and 73613 (Fire
+  the same); from j -4 and with a nearness class (6 more within a quarter step), 18812, 16024 and
+  73610; with the second candidates, 18696, 15972, 73396 and 3143; ranked from the index, 18683,
+  15966 and 73324; with the three nearness classes, 18677 and 15967; going first at any lead, format
+  245's build, 18656, 15937, 73340 and 3131 (4.2%, 0.65%, 0.35% and 0.41% smaller). Without the open
+  loop 19267, 15936, 73304 and 3131; without the nearness classes 18745, 15959, 73339 and 3131;
+  without the second candidates 18712, 15956, 73619 and 3131; without the ranking 18666, 15941,
+  73413 and 3131; going first by 16, as before, 18677, 15967, 73324 and 3143.
+  Not taken: subband 0's analysed value corrected by the last sample's error (`dtswavsample14.wav`'s
+  subband 0 lies off the analysis of the 16-bit lattice at 20 to 80 Hz, the error correlated 0.88
+  from one sample to the next), with the nearness classes, 19084, 16014, 73600 and 3144; with the
+  error's change too, 19268 on the first; the counts split by subband 0 or not, 19170; the open
+  loop's index taken where it has been the core's more often than the closed loop's at all, 18829
+  (18812 always).
+  The corpus's 36 WAV runs 294188 bytes to 292734 (1454 smaller, 0.49%: `dtswavsample14.wav` 825,
+  4.2%; `padded.dtsc` and `padded.dts` 260 each, 0.35%; `dtswavsample16.wav` 104, 0.65%; Fire 13,
+  0.41%; FATE's XCH sample 5 bigger and its two core samples 1 and 2; the other 28 the same), its 31
+  without the same. Callgrind: compressing `dts_es.dtsc` without its WAV 13150.1 million
+  instructions to 13150.9 (0.006% more), decompressing it the same; with their WAVs the DTS:X sample
+  75.73 to 75.74 compressing and 61.26 to 61.27 decompressing (0.012% and 0.030% more), FATE's XCH
+  sample 169.30 to 169.36 and 142.40 to 142.47 (0.037% and 0.045%), its X96 sample 362.39 to 362.41
+  and 324.15 to 324.20 (0.006% and 0.014%); without their WAVs 0.018% more at most (the XCH sample
+  compressing); the minor page faults 9 fewer to 10 more (the XCH sample with its WAV 10 and 9 more,
+  the X96 sample with its 4 and 9 fewer). By 60 runs paired with format 244's build, every sample of
+  the check list takes the same time but FATE's X96 sample with its WAV decompressing, 2.5% more
+  (0.7% to 3.0% more, its instructions 0.014% more): `dts_es.dtsc` without its WAV 0.1% less
+  compressing (2.8% less to 0.5% more) and 0.7% more decompressing (0.6% less to 1.3% more), the
+  DTS:X sample without its WAV 0.6% and 1.3% more (1.2% less to 2.7% more, and 1.9% less to 2.7%
+  more), with their WAVs `dts_es.dtsc` 1.2% more compressing (3.6% less to 1.8% more) and 0.3% less
+  decompressing (1.8% less to 2.2% more), the DTS:X sample 0.1% more compressing (2.3% less to 1.8%
+  more), FATE's X96 sample 0.8% less (4.2% less to 0.6% more), its XCH sample 0.7% more (0.6% less
+  to 1.5% more). By the medians of 15 runs interleaved with it and with format 243's build, three
+  times on the host idle (an attempt between the first and second noisy, format 243's build under
+  300 in it), every sample of the check list at 300 KB/s or more both ways: the least the DTS:X
+  sample without its WAV decompressing in the first and second rounds, 318 and 303 (format 244's
+  build 319 and 307), and the DTS:X sample with its WAV compressing in the third, 300 (format 244's
+  301; its least there FATE's XCH sample with its WAV decompressing, 268); `dts_es.dtsc` without its
+  WAV 322, 322 and 316 compressing and 319, 315 and 311 decompressing (format 244's build 325, 324
+  and 306, and 320, 321 and 309), the DTS:X sample without its WAV 325, 310 and 309 compressing and
+  318, 303 and 310 decompressing (format 244's 321, 298 and 306, and 319, 307 and 301).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -5603,7 +5660,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (244), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (245), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
