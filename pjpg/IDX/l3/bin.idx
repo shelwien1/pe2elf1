@@ -1,0 +1,130 @@
+#  pjpg's bin family at level 3 (pjpg):
+#  bytes (an 8-bit tree): c1 the byte before, c2 the two before, c3 and c4
+#  three and four before (hashed), c6 six (hashed), pos the place mod 4,
+#  b2 and b4 the bytes 2 and 4 before, mb the match model's byte (256 none)
+#  and ml its length, sect.
+#  IDX/IDX-FORMAT.md is the format; ../../mk.sh regenerates MOD/l3/bin_h.inc
+#  and _p.inc from this file and family.inc.
+
+Prefix H3_bin
+Debug 1
+Const 0
+
+Index a
+ a_c1: c1, &10101001
+
+Index b
+ b_c2: c2, &1111111110000000
+
+Index c
+ c_c3: c3, &1111111111101011
+
+Index d
+ d_c1: c1, &11111111
+ d_pos: pos, &00
+
+Index e
+ e_mb: mb, &011111110
+ e_ml: ml, 1!001000000000000
+
+Index h
+ h_b4: b4, &11111111
+ h_pos: pos, &00
+
+Index i
+ i_c4: c4, &1111111111111111
+
+Index j
+ j_c1: c1, &11111000
+ j_b2: b2, &11111111
+
+Index k
+ k_sect: sect, &111111
+ k_c1: c1, &11100000
+
+Index l
+ l_c6: c6, &1111111111111111
+
+Index s
+ s_c1: c1, &11111111
+
+Index f
+ f_pos: pos, &00
+ f_ml: ml, 1!111
+
+Index m
+ m_ml: ml, 1!1001
+ m_pos: pos, &00
+
+Index w
+ w_sect: sect, &111111
+
+#  (frozen: see the parameters below)
+Index t
+!t_pos: pos, 1!0
+
+#  (frozen: see the parameters below)
+Index n
+!n_pos: pos, 1!0
+
+#  (frozen: see the parameters below)
+Index g
+!g_pos: pos, 1!0
+
+Number rA, 1, 0!0000000000
+Number rB, 1, 0!0000000000
+Number rC, 1, 0!0000000000
+Number rD, 1, 0!0011111111
+Number rE, 1, 0!0001111111
+Number rH, 1, 0!0011111111
+Number rI, 1, 0!0011111111
+Number rJ, 1, 0!1111111111
+Number rK, 1, 0!0001111111
+Number rL, 1, 0!0011111111
+Number mwA, 1, 0!11010100
+Number mwB, 1, 0!00000010
+Number mwC, 1, 0!00000000
+Number mwD, 1, 0!00000000
+Number mwE, 1, 0!11000000
+Number mwH, 1, 0!00000000
+Number mwI, 1, 0!00000000
+Number mwJ, 1, 0!00000000
+Number mwK, 1, 0!00000000
+Number mwL, 1, 0!00000000
+Number rS1, 1, 0!01000
+Number rS2, 1, 0!01000
+Number lr, 1, 0!01011
+Number mb, 1, 0!00001000
+Number bw, 1, 0!01011
+Number qs, 1, 3!0011110
+Number qf, 1, 3!0111000
+
+
+#  Frozen: what bin never reads, which live would only take opt.pl's trials:
+#  it codes with bit() alone: no mantissa (rT, mwT, mt, index t); no hint (lrm, mbm, index n); no signs (rG, mwG, index g).
+! Number rT, 1, 0!00000000
+! Number mwT, 1, 0!00000000
+! Number mt, 1, 0!000
+! Number lrm, 1, 0!00000
+! Number mbm, 1, 0!00000000
+! Number rG, 1, 0!00000000
+! Number mwG, 1, 0!00000000
+
+#  Rows per table, as log2: a table whose index Volume fits in 2^h rows is
+#  direct, one that does not is hashed into 2^h rows and contexts share
+#  them.  Frozen: left live these only grow.
+! Number hA, 1, 0!01110
+! Number hB, 1, 0!01110
+! Number hC, 1, 0!01110
+! Number hD, 1, 0!01110
+! Number hE, 1, 0!01110
+! Number hH, 1, 0!01110
+! Number hI, 1, 0!01110
+! Number hJ, 1, 0!01110
+! Number hK, 1, 0!01110
+! Number hL, 1, 0!01110
+! Number hS, 1, 0!01110
+! Number hF, 1, 0!01110
+! Number hM, 1, 0!01110
+! Number hT, 1, 0!01110
+! Number hN, 1, 0!01110

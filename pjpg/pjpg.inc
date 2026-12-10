@@ -1,0 +1,73 @@
+// pjpg: the single translation unit's include list (pjpg.cpp includes it).
+//
+// Order: C and platform headers; Lib3 (types, stack-copying coroutines); the
+// model framework from ttf-2 (namespace h264p); the JPEG layer from jpegdet
+// (global namespace: cinfo, the parser pjpg0/pjpg, its scan decoder and the
+// scan writer); then the codec (namespace pj): families, predictors, model,
+// codec coroutine.
+//
+// Only C headers: the codec is built with -nostdinc++ and linked without the
+// C++ library (PLAN.md section 3). No floating point (section 9).
+
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#if defined(_WIN32)
+#include <io.h>
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
+// placement new without <new>: the parser objects have constructors
+// (cinfo's JQUANT_TBL) and live in mapped memory
+inline void* operator new(size_t, void* p) noexcept { return p; }
+
+#include "Lib3/common.inc"
+#include "Lib3/coro3b.inc"
+
+#include "err.inc"
+#include "mem.inc"
+#include "cmbase.inc"
+#include "rcio.inc"
+#include "rc.inc"
+namespace h264p {
+#include "tables.inc"
+}
+#include "cm.inc"
+#include "mapping.inc"
+#include "fam.inc"
+
+// --- JPEG layer (jpegdet)
+#include "cinfo.inc"
+#include "pjpg0j.inc"
+#include "pjpg1.inc"
+
+// --- the codec
+namespace pj {
+using namespace h264p;
+using h264p::byte;
+using h264p::word;
+using h264p::uint;
+using h264p::Min;
+using h264p::Max;
+#include "famvars.inc"
+#include "jfam.inc"
+#include "levels.inc"
+#include "jpred.inc"
+#include "ols.inc"
+#include "model.inc"
+#include "jmodel.inc"
+#include "coro.inc"
+}  // namespace pj

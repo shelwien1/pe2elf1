@@ -1,0 +1,654 @@
+// pjpg's compressor (PjCoro<0, LV>) and decompressor (PjCoro<1, LV>) as
+// coroutines of Lib3, in ttf-2's buffer protocol (rcio.inc): the input comes
+// in the buffers addinp() gives, a 0-length one with f_quit set at its end,
+// and yield 1 asks for the next; the output goes into the buffer addout()
+// gave, yield 2 handing it over full; yield 0 at the end, yield 3 after an
+// error (its note says it).
+//
+// The archive (PLAN.md section 6): "PJPG", the version, the level, then one
+// run of the range coder: parts, each ctl(kCtlPart, kind) and its contents,
+// then kPartEnd and the CRC-32 of the input.
+//
+//   raw part    ctl(kCtlRawLen, n - 1), n bytes (bin)
+//   JPEG part   ctl(kCtlBlobLen, n), the header blob: the image from SOI
+//               through EOI without its scans' entropy-coded bytes (bin);
+//               the coefficients (jmodel.inc); then, scan by scan as the
+//               writer regenerates them, the side information (sd) and the
+//               bytes after each scan's last flush (ctl, bin)
+//
+// The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
+// feeds and calls: jp parses a candidate image in the compressor and keeps
+// its coefficients; jq walks a header blob (f_entropy 2), stopping after
+// each scan header, where the codec runs the scan writer as a plain call
+// (PLAN.md section 4).
+
+static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
+const u8 kVersion = 1;
+
+// CRC-32 (IEEE, reflected), a table made at start
+struct Crc32 {
+  u32 t[256];
+  void Init() {
+    for (u32 i = 0; i < 256; i++) {
+      u32 c = i;
+      for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+      t[i] = c;
+    }
+  }
+  u32 upd(u32 crc, const u8* p, size_t n) const {
+    crc = ~crc;
+    while (n--) crc = t[(crc ^ *p++) & 255] ^ (crc >> 8);
+    return ~crc;
+  }
+};
+
+struct PjArgs {
+  const char* name;  // the archive's (its errors say it)
+  bool verbose;
+  void Init() {
+    name = "";
+    verbose = false;
+  }
+};
+
+// a parser object, on pages of its own (it has constructors, from cinfo)
+static pjpg* parser_new() {
+  void* m = tc_map(sizeof(pjpg), "a parser");
+  pjpg* p = new (m) pjpg;
+  return p;
+}
+static void parser_free(pjpg* p) {
+  if (!p) return;
+  p->cap_free();
+  free(p->slog);
+  free(p->spans);
+  p->slog = nullptr, p->spans = nullptr;
+  tc_unmap(p, sizeof(pjpg));
+}
+// ready to parse from its start
+static void parser_reset(pjpg* p, uint entropy) {
+  p->coro_init();
+  p->sub = nullptr;
+  p->level = 0;
+  p->stream_base = 0;
+  p->f_quiet = 1;
+  p->f_stop_at_eoi = 1;
+  p->f_bail_on_err = 1;
+  p->f_check_scans = 0;
+  p->f_stop_at_soi2 = 1;
+  p->f_thumb_spans = 0;
+  p->f_entropy = entropy;
+  p->f_capture = entropy == 1;
+  p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0;
+}
+
+// What the coefficient model needs of a frame, from a walk of its header
+// blob (both directions alike): the components' planes and which of their
+// blocks the scans cover, the quantization tables.
+struct JInfo {
+  int nc;
+  int maxh, maxv;
+  int hs[4], vs[4];  // sampling factors
+  int pw[4], ph[4];  // planes, blocks (whole MCUs)
+  int bw[4], bh[4];  // blocks covering the image
+  bool dc_coded[4], ac_coded[4], dc_int[4], ac_int[4];
+  bool q_set[4];
+  int q[4][64];  // natural order, at least 1
+  int nscans;
+  // the blocks coded of component c: DC, AC
+  int dc_w(int c) const { return dc_int[c] ? pw[c] : bw[c]; }
+  int dc_h(int c) const { return dc_int[c] ? ph[c] : bh[c]; }
+  int ac_w(int c) const { return ac_int[c] ? pw[c] : bw[c]; }
+  int ac_h(int c) const { return ac_int[c] ? ph[c] : bh[c]; }
+};
+
+// The modes of the scan writer's host (jwrite.inc)
+enum { kHostVerify, kHostCode, kHostRestore };
+
+template <int f_DEC, class LV>
+struct PjCoro : JModel<f_DEC, LV> {
+  static constexpr int ENC = f_DEC == 0;
+  PjArgs args;
+  int status;
+  Crc32 crcs;
+  u32 crc;
+  pjpg* jp;  // the compressor's: parses a candidate image
+  pjpg* jq;  // walks a header blob
+  Buf<u8> src;   // compressing: the input from file offset src_off
+  u64 src_off;
+  bool in_eof;
+  Buf<u8> ib;    // what jp is fed from
+  Buf<u8> blob;  // a header blob
+  Buf<short> planes[4];  // decompressing: the coefficient planes
+  JInfo ji;
+  // the blob's segment classes (bin's sect and pos)
+  int bt_st, bt_sect, bt_pos;
+  u32 bt_left;
+  // statistics (-v)
+  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected;
+
+  uint32_t Init(const PjArgs* a) {
+    this->coro_init();
+    JModel<f_DEC, LV>::Init();
+    args = *a;
+    status = 1;
+    crcs.Init();
+    crc = 0;
+    jp = jq = nullptr;
+    src.Init(), ib.Init(), blob.Init();
+    for (auto& p : planes) p.Init();
+    src_off = 0;
+    in_eof = false;
+    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = 0;
+    return 0;
+  }
+  void Quit() {
+    parser_free(jp), parser_free(jq);
+    jp = jq = nullptr;
+    src.Quit(), ib.Quit(), blob.Quit();
+    for (auto& p : planes) p.Quit();
+    JModel<f_DEC, LV>::Quit();
+  }
+
+  void do_process() {
+    int r;
+    this->io_init();
+    ErrTrap t;
+    if (!setjmp(t.jb)) {
+      err_push(t);
+      this->run_trap = &t;
+      r = run(IntTag<f_DEC>());
+      err_pop(t);
+    } else {
+      r = 1;
+      this->set_note("pjpg: %s: %s", args.name, t.why);
+    }
+    this->run_trap = nullptr;
+    Quit();
+    status = r;
+    for (;;) yield(static_cast<Coroutine*>(this), r ? kYieldFail : kYieldEnd);
+  }
+
+  // --- the blob's segment classes (both directions): the class and place
+  // of the next byte, from the bytes before it; then the state moved on by it
+  void bt_init() { bt_st = 0, bt_sect = kSectHdr, bt_pos = 0, bt_left = 0; }
+  INLINE void bt_class(int& sect, int& pos) const {
+    if (bt_st < 4)
+      sect = kSectHdr, pos = bt_st;
+    else
+      sect = bt_sect, pos = bt_pos < 3 ? bt_pos : 3;
+  }
+  INLINE void bt_next(u32 c) {
+    switch (bt_st) {
+      case 0:  // between segments
+        if (c == 0xFF) bt_st = 1;
+        return;
+      case 1:  // after FF: the marker
+        if (c == 0xFF) return;
+        if (c == 0 || c == 1 || (c >= 0xD0 && c <= 0xD9)) {
+          bt_st = 0;
+          return;
+        }
+        bt_sect = (c >= 0xE0 && c <= 0xEF) || c == 0xFE ? kSectApp : c == 0xDB ? kSectDqt : c == 0xC4 ? kSectDht : kSectHdr;
+        bt_st = 2;
+        return;
+      case 2:
+        bt_left = c << 8;
+        bt_st = 3;
+        return;
+      case 3:
+        bt_left |= c;
+        bt_left = bt_left >= 2 ? bt_left - 2 : 0;
+        bt_pos = 0;
+        bt_st = bt_left ? 4 : 0;
+        return;
+      default:  // the payload
+        bt_pos++;
+        if (!--bt_left) bt_st = 0;
+        return;
+    }
+  }
+  // the blob's bytes, coded or decoded (into blob)
+  void code_blob(size_t n) {
+    bt_init();
+    if (!ENC) blob.resize(n);
+    for (size_t i = 0; i < n; i++) {
+      int sect, pos;
+      bt_class(sect, pos);
+      u32 c = this->byte(sect, pos, ENC ? blob[i] : 0);
+      if (!ENC) blob[i] = (u8)c;
+      bt_next(c);
+    }
+  }
+
+  // --- the parts
+  void raw_part(const u8* p, size_t n) {  // n 1..65536 (compressing)
+    this->ctl(kCtlPart, kPartRaw);
+    this->ctl(kCtlRawLen, (i64)n - 1);
+    for (size_t i = 0; i < n; i++) this->byte(kSectRaw, 0, p[i]);
+    crc = crcs.upd(crc, p, n);
+    st_raw_bytes += n;
+  }
+
+  // the input from src[i] on, as far as it goes, to at least n bytes
+  // (fewer only at its end)
+  void fill(size_t n) {
+    while (src.size() < n && !in_eof) {
+      size_t o = src.size();
+      size_t k = Max(n - o, (size_t)1 << 16);
+      src.resize(o + k);
+      size_t got = this->read(src.data() + o, k);
+      src.resize(o + got);
+      if (got < k) in_eof = true;
+    }
+  }
+
+  // jp parses the candidate at src[s]: its PJPG_QUIT or PJPG_ERR
+  uint parse_candidate(size_t s) {
+    parser_reset(jp, 1);
+    size_t fp = s;
+    for (;;) {
+      uint r = jp->coro_call(jp);
+      if (r != 1) return r;
+      if (fp >= src.size()) fill(fp + 1);
+      size_t n = Min(src.size() - fp, ib.size());
+      if (!n) jp->f_quit = 1;
+      memcpy(ib.data(), src.data() + fp, n);
+      fp += n;
+      jp->feed(ib.data(), (uint)n);
+    }
+  }
+
+  // whether jp's parse is an image pjpg codes (PLAN.md section 1)
+  bool supported() const {
+    pjpg& p = *jp;
+    if (p.fatal_for_decoding() || !p.saw_SOI || !p.saw_SOF || !p.eoi_reached) return false;
+    if (p.sof_arith || p.sof_lossless || p.sof_hier || p.sof_diff || p.arith_code) return false;
+    if (p.data_precision != 8 || p.n_frame != 1 || p.f_hier_seen) return false;
+    if (p.num_components < 1 || p.num_components > 4) return false;
+    if (!p.n_spans || p.slog_bad || !p.cpl[0]) return false;
+    for (uint i = 0; i < p.n_spans; i++)
+      if (!p.spans[i].ok) return false;
+    for (int c = 0; c < p.num_components; c++) {
+      const jpeg_component_info& ci = p.comp_info[c];
+      if (ci.h_samp_factor < 1 || ci.h_samp_factor > 4 || ci.v_samp_factor < 1 || ci.v_samp_factor > 4) return false;
+      if (!p.cpl[c]) return false;
+    }
+    return true;
+  }
+
+  // --- walking a header blob with jq
+  void jq_start() {
+    parser_reset(jq, 2);
+    jq->feed(blob.data(), (uint)blob.size());
+    jq->f_quit = 1;
+  }
+  // the first walk: the frame and what its scans cover (into ji); false if
+  // the blob is not one the writer can regenerate from
+  bool walk_info() {
+    memset(&ji, 0, sizeof ji);
+    jq_start();
+    for (;;) {
+      uint r = jq->coro_call(jq);
+      if (r != PJPG_SCAN) return r == PJPG_QUIT && jq->eoi_reached && ji.nscans > 0 && jq->at() == blob.size();
+      if (!jq->scan_ready) return false;
+      const pjpg& p = *jq;
+      if (!ji.nscans) {
+        if (!jq->cap_geometry()) return false;
+        ji.nc = p.num_components;
+        ji.maxh = p.max_h_samp_factor, ji.maxv = p.max_v_samp_factor;
+        for (int c = 0; c < ji.nc; c++) {
+          ji.hs[c] = p.comp_info[c].h_samp_factor, ji.vs[c] = p.comp_info[c].v_samp_factor;
+          ji.pw[c] = (int)p.cpw[c], ji.ph[c] = (int)p.cph[c];
+          ji.bw[c] = (int)p.comp_info[c].width_in_blocks, ji.bh[c] = (int)p.comp_info[c].height_in_blocks;
+        }
+      }
+      ji.nscans++;
+      for (int i = 0; i < p.comps_in_scan; i++) {
+        int c = (int)p.cs_cmp[i];
+        if (c >= ji.nc) return false;
+        bool inter = p.comps_in_scan > 1;
+        if (p.Ss == 0) ji.dc_coded[c] = true, ji.dc_int[c] |= inter;
+        if (p.Se > 0) ji.ac_coded[c] = true, ji.ac_int[c] |= inter;
+        if (!ji.q_set[c]) {
+          ji.q_set[c] = true;
+          int qn = p.comp_info[c].quant_tbl_no;
+          bool def = qn >= 0 && qn < 4 && !p.quant_tbl[qn].f_undef;
+          for (int k = 0; k < 64; k++) ji.q[c][k] = def && p.quant_tbl[qn].quantval[k] ? p.quant_tbl[qn].quantval[k] : 1;
+        }
+      }
+    }
+  }
+
+  // The writer's host (jwrite.inc), in one of its modes
+  template <int M>
+  struct Host {
+    PjCoro* c;
+    const u8* sp;    // verify: the source from the part's start
+    size_t sn, si;   // its length, the next byte to compare
+    const u8* lg;    // verify, code: the side log
+    uint li, ln;     // the next entry, the end of this scan's
+    size_t tail_end; // verify, code: where this scan's span ends (in the source)
+    int sk;          // the scan kind (sd's sk)
+    bool bad;
+    INLINE void put(u8 b) {
+      if (M == kHostVerify) {
+        if (si < sn && sp[si] == b)
+          si++;
+        else
+          bad = true;
+      } else if (M == kHostRestore)
+        c->out1(b);
+      else
+        si++;
+    }
+    u32 pad(u32 n) {
+      u32 v = 0;
+      if (M != kHostRestore) {
+        if (li < ln)
+          v = lg[li++];
+        else
+          bad = true, v = 0;
+        v &= (1u << n) - 1;
+        if (M == kHostVerify) return v;
+      }
+      if (!n) return 0;
+      u32 ones = (1u << n) - 1;
+      if (c->side(kSdPadOnes, (int)n, sk, v == ones)) return ones;
+      for (int i = (int)n - 1; i >= 0; i--) v = (v & ~(1u << i)) | (u32)c->side(kSdPadBit, i, sk, v >> i & 1) << i;
+      return v;
+    }
+    u32 eob_end(int forced, u32 rule) {
+      u32 v = 0;
+      if (M != kHostRestore) {
+        if (li < ln)
+          v = lg[li++];
+        else
+          bad = true;
+        if (M == kHostVerify || forced >= 0) return forced >= 0 ? (u32)forced : v;
+      } else if (forced >= 0)
+        return (u32)forced;
+      return (u32)c->side(kSdEob, (int)rule, sk, (int)v);
+    }
+    void tail() {
+      size_t n = 0;
+      if (M == kHostVerify) {
+        if (si > tail_end) {
+          bad = true;
+          return;
+        }
+        si = tail_end;
+        return;
+      }
+      if (M == kHostCode) n = tail_end - si;
+      int has = c->side(kSdTail, 0, sk, n > 0);
+      if (!has) return;
+      n = (size_t)c->ctl(kCtlTailLen, (i64)n - 1) + 1;
+      if (M == kHostRestore && n > ((size_t)1 << 30)) err_raise("corrupt stream: a scan's tail of %zu bytes", n);
+      for (size_t i = 0; i < n; i++) {
+        u32 b = c->byte(kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
+        if (M == kHostRestore) c->out1((u8)b);
+      }
+      si += n;
+    }
+  };
+  // the decompressor's output, and its CRC
+  INLINE void out1(u8 b) {
+    crc = crcs.upd(crc, &b, 1);
+    this->put(b);
+  }
+  void outn(const u8* p, size_t n) {
+    crc = crcs.upd(crc, p, n);
+    this->write(p, n);
+  }
+
+  // The second walk: the scans written from the planes. Verify compares the
+  // whole image (blob and scans) with the source at sp, code codes the side
+  // information and tails, restore writes the image. Verify's answer: the
+  // image regenerated exactly, and the side log was read to its end.
+  template <int M>
+  bool walk_write(const u8* sp, size_t sn) {
+    Host<M> h;
+    h.c = this, h.sp = sp, h.sn = sn, h.si = 0, h.bad = false;
+    h.lg = M == kHostRestore ? nullptr : jp->slog;
+    h.li = 0, h.ln = 0, h.tail_end = 0, h.sk = 0;
+    for (int c = 0; c < ji.nc; c++) {
+      jq->cpl[c] = M == kHostRestore ? planes[c].data() : jp->cpl[c];
+      jq->cpw[c] = (uint)ji.pw[c], jq->cph[c] = (uint)ji.ph[c];
+    }
+    jq->cap_own = 0;
+    jq_start();
+    size_t bp = 0;  // the blob's bytes written (restore) or compared
+    uint k = 0;     // the scan
+    for (;;) {
+      uint r = jq->coro_call(jq);
+      size_t at = (size_t)jq->at();
+      if (at > blob.size() || at < bp) return false;
+      // the blob up to here
+      if (M == kHostVerify) {
+        if (h.si + (at - bp) > sn || memcmp(sp + h.si, blob.data() + bp, at - bp)) return false;
+        h.si += at - bp;
+      } else if (M == kHostRestore)
+        outn(blob.data() + bp, at - bp);
+      else
+        h.si += at - bp;
+      bp = at;
+      if (r != PJPG_SCAN) {
+        if (r != PJPG_QUIT || bp != blob.size()) return false;
+        break;
+      }
+      const pjpg& p = *jq;
+      h.sk = !p.progressive_mode ? 0 : p.Ss == 0 ? 1 + (p.Ah != 0) : 3 + (p.Ah != 0);
+      if (M != kHostRestore) {
+        if (k >= jp->n_spans) return false;
+        const pjpg::pj_span& s = jp->spans[k];
+        h.li = s.log_beg;
+        h.ln = k + 1 < jp->n_spans ? jp->spans[k + 1].log_beg : jp->slog_n;
+        h.tail_end = (size_t)s.end;
+        if (h.si != (size_t)s.pos) return false;
+      }
+      if (!jq->enc_scan(h) || h.bad) {
+        if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
+        return false;
+      }
+      if (M != kHostRestore && h.li != h.ln) return false;
+      k++;
+    }
+    if (M == kHostRestore) return true;
+    return k == jp->n_spans && h.si == sn;
+  }
+
+  // The candidate at src[s], parsed: a JPEG part if it is one pjpg codes and
+  // regenerates exactly (its length), else 0 and in skip the bytes that
+  // become raw.
+  size_t try_jpeg(size_t s, size_t& skip) {
+    uint r = parse_candidate(s);
+    size_t at = (size_t)jp->at();
+    skip = at ? at : 1;
+    if (r == PJPG_QUIT && jp->n_soi > 1 && !jp->eoi_reached) {  // stopped at a second SOI
+      skip = at >= 4 ? at - 2 : 1;
+      return 0;
+    }
+    if (r != PJPG_QUIT || !supported()) return 0;
+    size_t len = at;
+    // the blob: the image without its scans' spans
+    blob.clear();
+    size_t p = 0;
+    for (uint i = 0; i < jp->n_spans; i++) {
+      const pjpg::pj_span& sp = jp->spans[i];
+      if ((size_t)sp.pos < p || (size_t)sp.end < (size_t)sp.pos || (size_t)sp.end > len) return 0;
+      blob.append(src.data() + s + p, (size_t)sp.pos - p);
+      p = (size_t)sp.end;
+    }
+    blob.append(src.data() + s + p, len - p);
+    if (!walk_info()) return 0;
+    for (int c = 0; c < ji.nc; c++)
+      if ((int)jp->cpw[c] != ji.pw[c] || (int)jp->cph[c] != ji.ph[c]) return 0;
+    if (!walk_write<kHostVerify>(src.data() + s, len)) return 0;
+    // the part
+    this->ctl(kCtlPart, kPartJpeg);
+    this->ctl(kCtlBlobLen, (i64)blob.size());
+    code_blob(blob.size());
+    short* pl[4] = {jp->cpl[0], jp->cpl[1], jp->cpl[2], jp->cpl[3]};
+    this->code_jpeg(ji, pl);
+    if (!walk_write<kHostCode>(src.data() + s, len)) err_raise("internal: a verified image did not code");
+    crc = crcs.upd(crc, src.data() + s, len);
+    st_jpeg++, st_jpeg_bytes += len;
+    return len;
+  }
+
+  // compressing: the input in, the archive out
+  int run(IntTag<0>) {
+    u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)LV::id};
+    this->write(head, sizeof head);
+    this->start();
+    this->tc_verbose = args.verbose;
+    this->rc_Init();
+    jp = parser_new(), jq = parser_new();
+    ib.resize((size_t)1 << 16);
+    size_t i = 0, raw = 0;  // the next byte to look at; where the raw bytes not yet coded start
+    for (;;) {
+      while (i - raw >= 65536) {  // a full chunk of raw bytes
+        raw_part(src.data() + raw, 65536);
+        raw += 65536;
+      }
+      fill(i + 3);
+      size_t lim = src.size() >= 2 ? src.size() - 2 : 0;  // a candidate needs three bytes
+      size_t stop = Max(i, Min(lim, raw + 65536));
+      size_t j = i;
+      while (j < stop) {
+        const u8* q = (const u8*)memchr(src.data() + j, 0xFF, stop - j);
+        if (!q) {
+          j = stop;
+          break;
+        }
+        j = (size_t)(q - src.data());
+        if (src[j + 1] == 0xD8 && src[j + 2] == 0xFF) break;
+        j++;
+      }
+      i = j;
+      if (i < stop) {  // a candidate: FF D8 FF
+        while (raw < i) {
+          size_t n = Min(i - raw, (size_t)65536);
+          raw_part(src.data() + raw, n);
+          raw += n;
+        }
+        size_t skip;
+        size_t n = try_jpeg(i, skip);
+        if (n) {
+          i += n;
+          raw = i;
+          this->tell(kYieldTick);
+        } else {
+          st_rejected++;
+          i += skip;
+        }
+      } else if (in_eof && i >= lim) {  // the end
+        while (raw < src.size()) {
+          size_t n = Min(src.size() - raw, (size_t)65536);
+          raw_part(src.data() + raw, n);
+          raw += n;
+        }
+        break;
+      }
+      // drop what is coded
+      if (raw > ((size_t)1 << 20)) {
+        src.erase_front(raw);
+        src_off += raw;
+        i -= raw;
+        raw = 0;
+      }
+    }
+    this->ctl(kCtlPart, kPartEnd);
+    for (int k = 0; k < 4; k++) this->plain_byte(crc >> 8 * k & 255);
+    this->rc_Quit();
+    this->tell(kYieldStats);
+    return 0;
+  }
+
+  // decompressing: the archive in, the output out
+  int run(IntTag<1>) {
+    u8 head[6];
+    size_t n = this->read(head, sizeof head);
+    if (n < 4 || memcmp(head, kMagic, 4)) {
+      this->set_note("pjpg: %s: not a pjpg archive", args.name);
+      return 1;
+    }
+    if (n < 6 || head[4] != kVersion || head[5] != LV::id) {
+      this->set_note("pjpg: %s: an archive of version %d, level %d (this is version %d, level %d)", args.name,
+                     n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);
+      return 1;
+    }
+    this->start();
+    this->rc_Init();
+    jq = parser_new();
+    Buf<u8> rb;
+    rb.Init();
+    for (;;) {
+      int kind = (int)this->ctl(kCtlPart, 0);
+      if (kind == kPartEnd) break;
+      if (kind == kPartRaw) {
+        size_t len = (size_t)this->ctl(kCtlRawLen, 0) + 1;
+        if (len > 65536) err_raise("corrupt stream: a raw part of %zu bytes", len);
+        rb.resize(len);
+        for (size_t i = 0; i < len; i++) rb[i] = (u8)this->byte(kSectRaw, 0, 0);
+        outn(rb.data(), len);
+        st_raw_bytes += len;
+      } else if (kind == kPartJpeg) {
+        size_t len = (size_t)this->ctl(kCtlBlobLen, 0);
+        if (len > ((size_t)1 << 30)) err_raise("corrupt stream: a header blob of %zu bytes", len);
+        code_blob(len);
+        if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
+        short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
+        for (int c = 0; c < ji.nc; c++) {
+          planes[c].clear();
+          planes[c].fill((size_t)ji.pw[c] * ji.ph[c] * 64, 0);
+          pl[c] = planes[c].data();
+        }
+        this->code_jpeg(ji, pl);
+        walk_write<kHostRestore>(nullptr, 0);
+        st_jpeg++;
+        this->tell(kYieldTick);
+      } else
+        err_raise("corrupt stream: a part of kind %d", kind);
+    }
+    rb.Quit();
+    u32 want = 0;
+    for (int k = 0; k < 4; k++) want |= this->plain_byte(0) << 8 * k;
+    if (want != crc) err_raise("corrupt stream: CRC mismatch");
+    if (!this->input_done()) err_raise("corrupt stream: data after its end");
+    this->tell(kYieldStats);
+    return 0;
+  }
+};
+
+// The coroutine of a run, on pages of its own -- zeroed, as Coroutine's
+// members ask: made by coro_new() (plain data: Init() sets it up), and after
+// its Quit() freed by coro_free()
+template <class T>
+T* coro_new() {
+  static_assert(__is_trivially_constructible(T), "a coroutine is plain data, not constructed");
+  return (T*)tc_map(sizeof(T), "a coroutine");
+}
+template <class T>
+void coro_free(T* p) {
+  tc_unmap(p, sizeof(T));
+}
+
+// Runs the coroutine c in the buffer protocol to its end (ttf-2's drive()).
+template <class C, class In, class Out, class Show>
+uint drive(C& c, In in, Out out, Show show) {
+  for (;;) {
+    ErrTrap* t = err_hold();
+    uint r = c.coro_call(&c);
+    err_resume(t);
+    show(r);
+    if (r == kYieldIn) {
+      in();
+      continue;
+    }
+    if (r >= kYieldNote) continue;
+    out(r == kYieldOut);
+    if (r != kYieldOut) return r;
+  }
+}

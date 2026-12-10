@@ -1,0 +1,282 @@
+// The model (ttf-2's model.inc, for JPEG): the IDX families (famvars.inc)
+// and what each is fed from. Both directions run the same code, which takes
+// a value to code (ENC) and returns it (decoding: the value decoded), so the
+// model sees the same state at every value.
+//
+//   ctl        the archive's values: part kinds, lengths
+//   bin        bytes: raw parts, header blobs, scan tails (ttf-2's family,
+//              with its match model)
+//   sd         the scan writer's side information (jwrite.inc)
+//   nz ne      counts of nonzero coefficients (jmodel.inc)
+//   ac ed dc   coefficient values (jfam.inc's value families, jmodel.inc)
+//
+// (Included by pjpg.inc, inside namespace pj.)
+
+// A family's tables, mapped: zero is every table's starting state, and a
+// page costs memory only once the coder reaches it.
+template <class T>
+static T* tc_table() {
+  return (T*)tc_map(sizeof(T));
+}
+
+// where the bits go (-v)
+enum { STG_CTL, STG_BIN, STG_HDR, STG_SD, STG_NZ, STG_NE, STG_AC, STG_ED, STG_DC, STG_N };
+static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "side information", "7x7 counts",
+                                          "edge counts", "7x7 values", "edge values", "DC values"};
+
+// what ctl codes
+enum { kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlN };
+// part kinds
+enum { kPartEnd, kPartRaw, kPartJpeg };
+// the byte classes of bin (sect): raw bytes, APPn and COM, DQT, DHT, the
+// other segments, scan tails
+enum { kSectRaw, kSectApp, kSectDqt, kSectDht, kSectHdr, kSectTail };
+// what sd codes (kind)
+enum { kSdPadOnes, kSdPadBit, kSdEob, kSdTail };
+
+static INLINE int ql(i64 v) {
+  int q = tc_qlog(v);
+  return q > 31 ? 31 : q;
+}
+
+// The match model of a stream of bytes (ttf-2's): where the last k bytes
+// were seen before (k the long order, else k2), the byte that came after
+// them there, as long as the bytes go on as they did (len, the bytes that
+// agree); after one that does not, the place past it, as though it were one
+// byte changed, while no k-gram finds better (len 1).
+struct MatchModel {
+  u8* ring;
+  u64 mask, pos, ptr, miss;
+  Buf<u64> ht, ht2;
+  u32 hbits;
+  int k, k2, len;
+  cm_cnt mc[16];  // whether its bit is right, by its length (lenc())
+  void Init(int kk, int kk2, u32 rbits, u32 hb) {
+    ring = (u8*)mem_alloc((size_t)1 << rbits);
+    memset(ring, 0, (size_t)1 << rbits);
+    mask = ((u64)1 << rbits) - 1;
+    pos = ptr = miss = 0;
+    ht.Init();
+    ht.fill((size_t)1 << hb, 0);
+    ht2.Init();
+    ht2.fill((size_t)1 << hb, 0);
+    hbits = hb;
+    k = kk;
+    k2 = kk2;
+    len = 0;
+    memset(mc, 0, sizeof mc);
+  }
+  void Quit() {
+    mem_free(ring);
+    ring = nullptr;
+    ht.Quit();
+    ht2.Quit();
+  }
+  u8 at(u64 p) const { return ring[p & mask]; }
+  int expected() const { return len ? at(ptr) : -1; }
+  int lenc() const {
+    if (len < 8) return len;
+    int b = 0;
+    for (int l = len >> 3; l > 1; l >>= 1) b++;
+    return b > 7 ? 15 : 8 + b;
+  }
+  u32 hk(int n) const {
+    u32 h = (u32)n;
+    for (int i = n; i >= 1; i--) h = (h + at(pos - i) + 1) * 0x2F0F3E35u;
+    return (h ^ (h >> 15)) >> (32 - hbits);
+  }
+  void find(Buf<u64>& t, int n) {
+    if (pos < (u64)n) return;
+    u32 h = hk(n);
+    u64 q = t[h];
+    t[h] = pos + 1;
+    if (!q || len > 1) return;
+    q--;
+    if (pos - q >= mask || q < (u64)n) return;
+    for (int i = 1; i <= n; i++)
+      if (at(q - i) != at(pos - i)) return;
+    ptr = q, len = n;
+  }
+  void update(u8 c) {
+    if (len) {
+      if (at(ptr) == c && pos - ptr < mask)
+        len += len < 65535, ptr++;
+      else
+        miss = len > 8 ? ptr + 1 : 0, len = 0;
+    } else
+      miss = 0;
+    ring[pos & mask] = c;
+    pos++;
+    if (miss && pos - miss < mask) ptr = miss, len = 1;
+    find(ht, k);
+    if (k2 < k) find(ht2, k2);
+  }
+};
+
+template <int f_DEC, class LV>
+struct Model : tc_rc<f_DEC> {
+  static constexpr int ENC = f_DEC == 0;
+#define H_FAM(F)                       \
+  tc_fam<f_DEC, typename LV::F> f_##F; \
+  typename LV::F::T* t_##F;
+  PJ_FAMS(H_FAM)
+#undef H_FAM
+#define H_VFAM(F)                      \
+  jv_fam<f_DEC, typename LV::F> v_##F; \
+  typename LV::F::T* t_##F;
+  PJ_VFAMS(H_VFAM)
+#undef H_VFAM
+  ErrTrap* run_trap;
+
+  MatchModel mb_;
+  u64 ctl_last_[kCtlN];
+  u8 binpos_;
+  int sd_hist_[4];
+
+  void Init() {
+    tc_rc<f_DEC>::Init();
+#define H_INIT(F) f_##F.Init(), t_##F = nullptr;
+    PJ_FAMS(H_INIT)
+#undef H_INIT
+#define H_VINIT(F) v_##F.Init(), t_##F = nullptr;
+    PJ_VFAMS(H_VINIT)
+#undef H_VINIT
+    run_trap = nullptr;
+    mb_.Init(12, 4, 22, 20);
+    memset(ctl_last_, 0, sizeof ctl_last_);
+    binpos_ = 0;
+    memset(sd_hist_, 0, sizeof sd_hist_);
+  }
+  void Quit() {
+#define H_QUIT(F)                               \
+  f_##F.Quit();                                 \
+  if (t_##F) {                                  \
+    LV::F::quit(t_##F);                         \
+    tc_unmap(t_##F, sizeof(typename LV::F::T)); \
+    t_##F = nullptr;                            \
+  }
+    PJ_FAMS(H_QUIT)
+#undef H_QUIT
+#define H_VQUIT(F)                              \
+  v_##F.Quit();                                 \
+  if (t_##F) {                                  \
+    LV::F::quit(t_##F);                         \
+    tc_unmap(t_##F, sizeof(typename LV::F::T)); \
+    t_##F = nullptr;                            \
+  }
+    PJ_VFAMS(H_VQUIT)
+#undef H_VQUIT
+    mb_.Quit();
+  }
+  // the tables, mapped, as the run starts
+  void start() {
+#define H_MAP(F) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), f_##F.wire(t_##F, this);
+    PJ_FAMS(H_MAP)
+#undef H_MAP
+#define H_VMAP(F) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, this);
+    PJ_VFAMS(H_VMAP)
+#undef H_VMAP
+  }
+  u64 table_bytes() const {
+    u64 n = 0;
+#define H_SZ(F) n += sizeof(typename LV::F::T);
+    PJ_FAMS(H_SZ)
+    PJ_VFAMS(H_SZ)
+#undef H_SZ
+    return n;
+  }
+  INLINE void stage(int s) { this->tc_stage = s; }
+
+  // a tree of nbits decisions of family f (select()ed): v coded, or decoded
+  template <class F>
+  INLINE int tree(F& f, int nbits, int v) {
+    int node = 1;
+    for (int i = nbits - 1; i >= 0; i--) node = node * 2 + f.bit(node, ENC && (v >> i & 1));
+    return node - (1 << nbits);
+  }
+
+  // --- the archive's values
+  i64 ctl(int fld, i64 v) {
+    stage(STG_CTL);
+    H_ctl_v D;
+    D.fld = fld;
+    D.p1 = ql((i64)ctl_last_[fld]);
+    tcx X;
+    f_ctl.make(D, X);
+    v = f_ctl.code(X, ENC ? v : 0);
+    ctl_last_[fld] = (u64)v;
+    return v;
+  }
+  // a byte as it is (the CRC's)
+  u32 plain_byte(u32 b) {
+    stage(STG_CTL);
+    if (ENC && this->tc_verbose) this->tc_bits[STG_CTL] += 8 << 16;
+    return this->rc_Byte(b);
+  }
+
+  // --- bytes (bin): sect the class, pos the place in the segment
+  u32 byte(int sect, int pos, u32 c) {
+    stage(sect == kSectRaw ? STG_BIN : STG_HDR);
+    const MatchModel& m = mb_;
+    u8 b1 = m.at(m.pos - 1), b2 = m.at(m.pos - 2), b3 = m.at(m.pos - 3), b4 = m.at(m.pos - 4);
+    H_bin_v D;
+    D.c1 = b1;
+    D.c2 = b1 | b2 << 8;
+    D.c3 = (int)(((u32)b1 | (u32)b2 << 8 | (u32)b3 << 16) * 0x9E3779B1u >> 16);
+    D.c4 = (int)(((u32)b1 | (u32)b2 << 8 | (u32)b3 << 16 | (u32)b4 << 24) * 0x85EBCA77u >> 16);
+    {
+      u64 h = 0;
+      for (int i = 6; i >= 1; i--) h = (h + m.at(m.pos - i) + 1) * 0x9E3779B97F4A7C15ull;
+      D.c6 = (int)(h >> 48);
+    }
+    D.pos = sect == kSectRaw ? binpos_ & 3 : pos > 3 ? 3 : pos;
+    D.b2 = b2;
+    D.b4 = b4;
+    int e = m.expected();
+    D.mb = e < 0 ? 256 : e;
+    D.ml = m.lenc();
+    D.sect = sect;
+    tcx X;
+    f_bin.make(D, X);
+    c = byte_tree(f_bin, X, mb_, c);
+    binpos_++;
+    this->tc_syms[this->tc_stage]++;
+    return c;
+  }
+  // a byte through family f's tree, with the match model m's prediction
+  template <class F>
+  u32 byte_tree(F& f, const tcx& X, MatchModel& m, u32 c) {
+    f.select(X);
+    int e = m.expected(), l = m.lenc();
+    u32 node = 1;
+    for (int i = 7; i >= 0; i--) {
+      int eb = e >= 0 && (u32)(e | 256) >> (i + 1) == node ? e >> i & 1 : -1;
+      int pc = m.mc[l].P();
+      f.prp = eb < 0 ? -1 : eb ? CM_PONE - pc : pc;
+      int b = f.bit((int)node, ENC && (c >> i & 1));
+      if (eb >= 0) m.mc[l].upd(b != eb, 255, 0);
+      node = node * 2 + (u32)b;
+    }
+    f.prp = -1;
+    m.update((u8)node);
+    return node & 255;
+  }
+
+  // --- side information (sd): one decision of kind, aux its detail, sk the
+  // scan kind
+  int side(int kind, int aux, int sk, int bit) {
+    stage(STG_SD);
+    H_sd_v D;
+    D.kind = kind;
+    D.aux = aux > 7 ? 7 : aux;
+    D.hist = sd_hist_[kind];
+    D.sk = sk;
+    tcx X;
+    f_sd.make(D, X);
+    f_sd.select(X);
+    bit = f_sd.bit(1, ENC && bit);
+    sd_hist_[kind] = (sd_hist_[kind] * 2 + bit) & 3;
+    this->tc_syms[STG_SD]++;
+    return bit;
+  }
+};

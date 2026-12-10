@@ -1,0 +1,71 @@
+// gentab: writes tables.inc, the constant tables of pjpg that need exp, log
+// or cos. It uses floating point and libm; the codec does not, it only reads
+// the committed tables.inc. Run by `mk.sh tables`; test/tabcheck.cpp checks
+// the tables against ../komla-jpeg's own.
+//
+//   c++ -O1 -o gentab tools/gentab.cpp -lm && ./gentab > tables.inc
+
+#include <math.h>
+#include <stdio.h>
+
+static long rnd(long double v) { return (long)roundl(v); }
+static long clampl(long v, long lo, long hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static void row(const char* type, const char* name, const long* v, int n, int per) {
+  printf("static const %s %s[%d] = {", type, name, n);
+  for (int i = 0; i < n; i++) printf("%s%ld,", i % per ? "" : "\n  ", v[i]);
+  printf("\n};\n");
+}
+
+int main() {
+  static long t[8192];
+  printf("// pjpg: constant tables, written by tools/gentab.cpp. Do not edit.\n\n");
+
+  // the 12-bit squash of cm.inc: x in -2047..2047 (stretch units of 1/256)
+  for (int i = -2047; i <= 2047; i++) {
+    long double v = 4096.0L / (1.0L + expl(-(long double)i / 256.0L));
+    t[i + 2047] = clampl((long)(v + 0.5L), 1, 4095);
+  }
+  printf("// cm.inc: squash, 12 bits, at -2047..2047\n");
+  row("u16", "pj_sq12", t, 4095, 16);
+
+  // the 16-bit squash of the value model: index d + 2048, d in -2048..2047
+  for (int i = 0; i < 4096; i++) {
+    long double d = ((long double)i - 2048.0L) / 256.0L;
+    t[i] = clampl(rnd(65536.0L / (1.0L + expl(-d))), 1, 65535);
+  }
+  printf("// value model: squash, 16 bits, at (d + 2048), d in -2048..2047\n");
+  row("u16", "pj_sq16", t, 4096, 16);
+
+  // its stretch: index p16 >> 4
+  for (int i = 0; i < 4096; i++) {
+    long double p = ((long double)i + 0.5L) / 4096.0L;
+    t[i] = clampl(rnd(256.0L * logl(p / (1.0L - p))), -2047, 2047);
+  }
+  printf("// value model: stretch of a 16-bit probability, at p >> 4\n");
+  row("i16", "pj_st16", t, 4096, 16);
+
+  // Laplace tail exp(-i/256), 16 bits
+  for (int i = 0; i < 4096; i++) t[i] = rnd(expl(-(long double)i / 256.0L) * 65536.0L);
+  printf("// parametric inputs: exp(-i/256) * 65536\n");
+  row("u32", "pj_lap", t, 4096, 12);
+
+  // DCT basis B[x][u] = C(u)/2 * cos((2x+1) u pi/16) * 2^13
+  for (int x = 0; x < 8; x++)
+    for (int u = 0; u < 8; u++) {
+      long double cu = u == 0 ? sqrtl(0.5L) : 1.0L;
+      int m = ((2 * x + 1) * u) % 32;
+      long double c = cosl((long double)m * 3.14159265358979323846264338327950288L / 16.0L);
+      if (m == 8 || m == 24) c = 0;
+      t[x * 8 + u] = rnd(cu / 2.0L * c * 8192.0L);
+    }
+  printf("// DCT basis: [x][u] = C(u)/2 cos((2x+1) u pi/16) 2^13\n");
+  row("i32", "pj_dctb", t, 64, 8);
+
+  // cost of a 12-bit probability in 1/65536 bits: -log2(p/4096), p in 1..4095
+  t[0] = 0;
+  for (int i = 1; i < 4096; i++) t[i] = rnd(-log2l((long double)i / 4096.0L) * 65536.0L);
+  printf("// statistics: -log2(p / 4096) * 65536\n");
+  row("u32", "pj_cost12", t, 4096, 12);
+  return 0;
+}
