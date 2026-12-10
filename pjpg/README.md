@@ -45,7 +45,9 @@ pjpg is faster on every file of every set, compressing and decompressing: about 
 fast on images, 1.02 to 1.8 times on text (least on 250 KB of it, decompressing), 1.3 to 2.2 times on an
 image's entropy-coded data coded as bytes (16 KB of it: 21 ms against 40 ms), and on the
 smallest files too (an empty file: 1.9 ms against 6.4 ms compressing, 1.0 ms against 1.2 ms
-decompressing, wall clock). Times are the least of 15 to 25 runs on one core.
+decompressing, wall clock). Each of the 108 test files, timed on one core, the two programs
+taking turns, the least of 5 runs (20 where they came within 3 %): pjpg's time at most 0.95
+of komla-jpeg's, compressing and decompressing.
 Its byte model (`bm.inc`) is built for what a byte costs in memory reads: a context's counters
 for the 15 decisions of a half-byte in one cache line, the slots of a context's runs in one
 page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
