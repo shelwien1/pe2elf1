@@ -53,23 +53,30 @@ for the 15 decisions of a half-byte in one cache line, the slots of a context's 
 page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
 and no learning from decisions it predicted well (`PLAN.md` section 16).
 
-The images M8 added (`PLAN.md` section 14), made from the photographs and the corpus;
-komla-jpeg codes the arithmetic-coded and the 12-bit images as bytes:
+The images M8 added (`PLAN.md` section 14), made from the photographs and the corpus. Of
+the kinds komla-jpeg supports:
 
 | Images | Files | Input | komla-jpeg -3 | pjpg | Size |
 |---|---:|---:|---:|---:|---:|
-| arithmetic coding (`jpegtran -arithmetic`: sequential and progressive, with and without restarts) | 292 | 45,004,031 | 44,876,351 | 33,510,693 | -25.33 % |
-| 12-bit, sequential | 6 | 801,482 | 794,628 | 647,882 | -18.47 % |
-| 12-bit, progressive | 6 | 802,470 | 796,281 | 681,275 | -14.44 % |
 | progressive, last refinement scans missing | 9 | 193,272 | 152,855 | 139,645 | -8.64 % |
 | with Exif or JFXX thumbnails | 18 | 4,813,895 | 3,467,529 | 3,412,332 | -1.59 % |
+| the same, cut short inside the main image | 6 | 1,595,013 | 1,146,485 | 1,133,084 | -1.17 % |
 
-pjpg's archive is the smaller one for each of them. On the arithmetic-coded images it is the
-slower one: komla-jpeg's byte model takes 82 s to compress the 292 and 87 s to decompress them,
-pjpg's image model 134 s and 126 s, about the time it takes on the same images Huffman-coded.
-On the 12-bit images the two are even (pjpg 0.77 to 1.11 of komla-jpeg's time); on the others
-pjpg is faster on every file (0.48 to 0.79 of komla-jpeg's time on the images missing
-refinement scans, 0.65 and 0.70 of it over the images with thumbnails).
+pjpg's archive is the smaller one for each of them, and pjpg is faster on every file,
+compressing and decompressing: 0.48 to 0.79 of komla-jpeg's time on the images missing
+refinement scans, 0.65 and 0.70 of it over the images with thumbnails.
+
+komla-jpeg does not support arithmetic coding or 12-bit samples, so these are measured
+against the input:
+
+| Images | Files | Input | pjpg | Size |
+|---|---:|---:|---:|---:|
+| arithmetic coding (`jpegtran -arithmetic`: sequential and progressive, with and without restarts) | 292 | 45,004,031 | 33,510,693 | -25.54 % |
+| 12-bit, sequential | 6 | 801,482 | 647,882 | -19.16 % |
+| 12-bit, progressive | 6 | 802,470 | 681,275 | -15.10 % |
+
+On the arithmetic-coded images pjpg takes about the time it takes on the same images
+Huffman-coded.
 
 Peak memory, compressing and decompressing: 107 and 104 MB for a 1.6 MB progressive 4:4:4
 image (komla-jpeg 178 and 220 MB), 27 MB for a 146 KB image (54 and 50 MB), 13 MB for a
