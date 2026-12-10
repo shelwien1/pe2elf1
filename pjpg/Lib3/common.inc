@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
-#include <memory.h>
 //#undef EOF
 
 //#pragma pack(1)
