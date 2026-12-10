@@ -12,6 +12,16 @@ There is one model and one level (id 3). Nothing in this plan is implemented yet
 about the three sources come from reading them; nothing from the two archives was compiled or
 run. Points that still need a check are listed in section 15.
 
+Implementation rules:
+
+- Integer arithmetic only. The codec has no `float` or `double`, neither at run time nor at
+  start-up. Where komla-jpeg uses doubles (the least-squares fits), pjpg uses fixed point
+  (section 7.10). Integers are at most 64 bits wide; no `__int128`.
+- Tables that need `exp`, `log` or `cos` are written by a separate generator program, which
+  may use floating point, and are committed as constants (`tables.inc`).
+- C++20 syntax, compiled with `-fno-exceptions -fno-rtti`, C library only: no C++ standard
+  library headers and no C++ runtime library at link time.
+
 ## 1. Scope
 
 - Input is any file. JPEG images found in it are recoded; all other bytes go through a byte
@@ -44,10 +54,10 @@ pjpg/
   jwrite.inc            new: Huffman scan writer, included in struct pjpg like entropy.inc
 
   err.inc mem.inc cmbase.inc rcio.inc rc.inc cm.inc mapping.inc fam.inc famcfg.inc   from ttf-2
-  jfam.inc  jfamcfg.inc new: value family (komla -3 shape) and its configuration class
-  detmath.inc           new: exp and ln without libm (port of komla-jpeg's detmath)
-  ols.inc               new: least-squares fits (port of ols_Ols*.inc)
-  jpred.inc             new: DCT basis, fdct, idct, edge_pred, blend, track, quantizers
+  jfam.inc  jfamcfg.inc new: value family (komla -3 shape), both counter types, configuration class
+  tables.inc            written by tools/gentab.cpp, kept in the tree: tables from exp, log, cos
+  ols.inc               new: fixed-point least-squares fits (section 7.10)
+  jpred.inc             new: fdct, idct, edge_pred, blend, track, quantizers
   famvars.inc           family list and variable structs
   lv3.inc  levels.inc   the level
   model.inc             Model<f_DEC, LV>: families, block coding
@@ -58,8 +68,20 @@ pjpg/
         l3v/  ac.idx ed.idx dc.idx family.inc                            value shape
         l3p/  par.idx par.inc                                            predictor parameters
   MOD/l3/               generated <family>_h.inc and <family>_p.inc, kept in the tree
-  test/                 rt.sh, planes dump, trace compare, damage, corpus list
+  tools/gentab.cpp      table generator; uses floating point; not part of the codec
+  test/                 rt.sh, planes dump, trace compare, damage, corpus list,
+                        ols_ref.inc (floating-point reference fits, test build only)
 ```
+
+The ttf-2 framework files are taken as they are, with two marked changes that remove their
+only floating point:
+
+- `cm.inc` builds its squash table with `exp()` on doubles at start. The table becomes a
+  constant from `tables.inc`.
+- `fam.inc` sums `-log2(p)` in doubles for the `-v` statistics. It becomes a Q16 cost table
+  and `u64` sums.
+
+The jpegdet sources contain no floating point.
 
 Two template directories exist because `idx2inc.pl` reads one `family.inc` per directory and
 the two family shapes need different templates. This keeps `idx2inc.pl` unmodified.
@@ -93,20 +115,30 @@ build needs only a C++ compiler.
 | `check [FILE...]` | build tuning, release, release without AVX2; compress each file with all three; outputs must be byte-identical; decompress and compare |
 | `dump DIR FILE...` | build with `-DH264P_DUMP`, write family dumps |
 | `famtune` | build `IDX/famtune.cpp` against the tuning tables |
+| `tables` | build `tools/gentab` with the host compiler and rewrite `tables.inc`; run only when a table's definition changes |
+| `ref` | test build with the floating-point reference fits (`-DPJ_REF_FLOAT`, section 7.10) |
 
 `gc.bat` does the same steps on Windows with clang, in the order of jpegdet's `gc.bat`:
 optional IDX loop, delete `pjpg0i.inc pjpg0j.inc`, preprocess, `perl coro_fsm.pl`, compile.
 `Makefile` compiles from the generated files without perl.
 
-Compiler flags:
+Language and flags:
 
-- From jpegdet: `-std=c++23 -fpermissive -Wno-format -I./Lib3 -static -flto`.
-- From ttf-2: `-fwrapv -fno-exceptions -fno-rtti`, `PARCH ?= -march=x86-64-v3`.
-- Changed: `-O3 -ffp-contract=off`, and no `-Ofast` or `-ffast-math`. The least-squares fits
-  use doubles and the two directions are separate template instantiations; with fast-math the
-  compiler may evaluate them differently and the decoder would diverge.
-- 32-bit builds add `-msse2 -mfpmath=sse`.
+- `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked with `-nostdlib++` and
+  without libm. This is how `../komla-jpeg` is built, minus `-lm`.
+- Also `-O3 -I./Lib3 -static -flto -Wno-format`, `PARCH ?= -march=x86-64-v3`.
+- Headers: C and platform headers only (`stdio.h stdlib.h string.h stdint.h stddef.h stdarg.h
+  setjmp.h errno.h limits.h inttypes.h time.h`; `sys/mman.h unistd.h` or `windows.h io.h`;
+  `immintrin.h` for the AVX2 path). Both archives already include nothing else, except
+  `math.h` in ttf-2, which is dropped.
+- C++20 features that need no library are free to use: `constexpr` and `consteval` tables,
+  concepts for the scan writer's host interface, designated initializers, `[[likely]]`.
+- Not used, because they need the C++ runtime: exceptions, RTTI, `new` and `delete`
+  (`mem_alloc` and `tc_map` instead), function-local statics with dynamic initialization.
+- The codec has no floating point, so floating-point options do not affect the output.
 - Linker stack size 8 MB on Windows (`-Wl,--stack,8388608`); see section 4.
+- The reference builds differ: jpegdet's `gc.bat` uses C++23 with `-fpermissive`, ttf-2's
+  `Makefile` uses C++11. M0 makes the taken sources compile as C++20.
 
 Rules for edited sources:
 
@@ -265,7 +297,7 @@ range coder bytes:
 
 - One model state and one range coder run for the whole archive. There are no stripes.
 - The decoder checks the CRC and `input_done()`.
-- The format is frozen only after milestone M6 (section 14).
+- The format is frozen after milestone M5 (section 14).
 
 CLI: `pjpg c [-v] IN OUT`, `pjpg d [-v] IN OUT`, `pjpg t IN` (compress, decompress in memory,
 compare). `pjpg a OUT IN` is accepted as an alias of `c`, so that `IDX/opt.pl` runs unmodified.
@@ -324,17 +356,33 @@ Per decision at slot `n` (0..15):
 
 | Element | Definition |
 |---|---|
-| counters | 16 tables of `cm_cnt`, row = index `c<i>` (direct if Volume <= 2^h, else `tc_hrow`), 16 counters per row = one cache line |
+| counters | 16 tables, row = index `c<i>` (direct if Volume <= 2^h, else `tc_hrow`), 16 cells per row; cell type per table, see below |
 | distance counter | table `Z`: `(z * 24 + dbucket(d)) * 16 + n`, `d` = distance from prediction to the decision's threshold |
 | sign counter | table `G`: `dbucket(spred8) * 8 + min(mb(close), 7)` |
-| inputs | 24 (`TC_MIXN`): 16 counters, distance (or sign) counter, bias 256, `pin`, `pin2`, 4 zero |
-| mixers | four `cm_mix<24>`: rows `m0`, `m1`, `m2`, and 16 buckets of `pin`; each times 16 slots |
+| inputs | 16 to 28 counter inputs, distance (or sign) counter, bias 256, `pin`, `pin2`; padded with zeros to NIN = 24 or 32 |
+| mixers | four `cm_mix<NIN>`: rows `m0`, `m1`, `m2`, and 16 buckets of `pin`; each times 16 slots |
 | final mixer | inputs: the four mixer outputs and bias; rows `m0 * 16 + n` |
 | APMs | three `cm_apm`: rows `s0`, `s1`, and 32 buckets of `pin`; each times 16 slots |
 | output | `p = (bw0*pf + bw1*a0 + bw2*a1 + bw3*a2 + 8) >> 4`, start 4, 4, 4, 4 |
 
-- One probability per counter, not `cm_cnt2`'s two: `cm_mix<N>` is exact in its AVX2 path only
-  for N <= 32, and 20 inputs already need N = 24.
+Counter types. Both are implemented, and each of the 16 tables declares its cell type with a
+frozen Number `ty<i>`:
+
+| `ty` | Cell | Bytes per row | Inputs |
+|---|---|---|---|
+| 0 | `cm_cnt` (ttf-2): 16-bit probability, 16-bit count, limit `r<i>`, margin `mw<i>` | 64 | 1 |
+| 1 | `jv_cnt` (komla-jpeg): 22-bit probability and 10-bit count in a `u32`, rate `2 * 65536 / (2n + 3)`, limit `rk<i>` | 64 | 1 |
+| 2 | both, updated side by side | 128 | 2 |
+
+- `cm_mix<N>` is exact in its AVX2 path only for N <= 32. Four inputs are fixed, which leaves
+  28 counter inputs, so at most 12 tables can have type 2.
+- Start: type 1 everywhere, which is the reference model. M4 measures type 0 everywhere and
+  type 2 on the tables where it gains most. The mix is then fixed per table.
+- The distance and sign tables take a type the same way (`tyZ`).
+- `jv_cnt` gives a 16-bit probability; its stretch input uses the top 12 bits.
+
+Other points:
+
 - All inputs are stretched P(bit = 0), the framework's convention. komla-jpeg uses P(bit = 1);
   the parametric inputs are computed for the complementary event.
 - Mixer learning: `cm_mix::upd(bit, lr, mb)` with the framework's per-row count boost. This
@@ -363,8 +411,8 @@ Changes against komla-jpeg, so that every value is codable:
 
 Per value the caller gives a centre `pmu8` and a scale `ps8` in 1/8 quantization steps.
 `pin` uses a logistic distribution, `pin2` a Laplace distribution, as `cdf`, `mass`,
-`stretch_ratio`, `set_param` in komla-jpeg. Tables (16-bit squash, `lap[i] =
-round(exp(-i/256) * 65536)`) are built with `detmath.inc`, not libm.
+`stretch_ratio`, `set_param` in komla-jpeg. Both tables (16-bit squash, `lap[i] =
+round(exp(-i/256) * 65536)`) are constants in `tables.inc`.
 
 | Family | `pred8` | `pmu8`, `spred8` | `ps8` |
 |---|---|---|---|
@@ -374,17 +422,19 @@ round(exp(-i/256) * 65536)`) are built with `detmath.inc`, not libm.
 
 ### 7.6 Predictors (`jpred.inc`, `ols.inc`)
 
-Ported without change:
+Ported from komla-jpeg. All of it is integer there already, except where noted:
 
 - Quantizers `mb`, `nzb`, `pb`, `dbucket`, `r8`, `clip`; `blend` (weights `2^40 / (e*e + 16)`);
   `track` (`err += (4 * min(|e8|, 2^20) - err) >> 4`).
-- Integer DCT basis, `fdct`, `idct`, `edge_pred` (plain and extrapolated continuity).
+- `fdct`, `idct`, `edge_pred` (plain and extrapolated continuity). The DCT basis
+  `round(c(u) / 2 * cos((2x + 1) * u * pi / 16) * 8192)` is a constant table of 64 integers.
 - Chroma from luma: `lc` = DCT of the co-located luma pixels at chroma resolution; scales
   from the neighbours' `cfl` sums plus `gcfl / 8`; `pc8`, `pr8`; `has_cc` for the third
-  component.
-- Least squares (`Ols`): doubles, normal equations with forgetting `1 - 1/4096`, ridge 64,
-  Cholesky solve every 32 updates, start weights 0.5, 0.5. Fits: 2 x 49 interior (`ls_feats`,
-  at most 44 inputs), 2 x 2 x 8 edge (`edge_ls_feats`), 2 DC (10 inputs).
+  component. komla-jpeg computes the scale through a 128-bit product; here numerator and
+  denominator are shifted right together until the product fits 64 bits.
+- Least squares: the fits and features of komla-jpeg's `Ols`: 2 x 49 interior (`ls_feats`, at
+  most 44 inputs), 2 x 2 x 8 edge (`edge_ls_feats`), 2 DC (10 inputs). komla-jpeg uses
+  doubles; pjpg uses fixed point (section 7.10).
 - Interior: `pls` from the fit, `ls_err`, `wavg`, `npr`, `spr`.
 - Edges: seven predictions per coefficient `{p1, p2, 8*nb, 8*side, pc8, pr8, pls}`, blended
   with `edge_err`.
@@ -421,7 +471,10 @@ of the final coefficients.
 | Item | komla-jpeg -3 | pjpg |
 |---|---|---|
 | Probability | 16 bits, P(1) | 12 bits (`CM_PBITS`), P(0) |
-| Counter | 22-bit probability, 10-bit count | `cm_cnt` (16 + 16); komla's counter is the fallback, see M4 |
+| Counter | 22-bit probability, 10-bit count | that one, ttf-2's `cm_cnt`, or both, per table (7.3) |
+| Fits | doubles, Cholesky | 64-bit fixed point (7.10) |
+| `exp`, `cos` tables | computed at start | constants in `tables.inc` |
+| 128-bit integers | in the chroma scale | none |
 | Tables | 16 shared, hashed by seed | 16 per value family, direct where they fit |
 | Mixer boost | global, first 4000 blocks | per row, by count |
 | Final probability | mean of 4 | weighted, start equal |
@@ -430,6 +483,52 @@ of the final coefficients.
 | Large values | file stored | coded |
 | Byte model | `BModel` | ttf-2's `bin` |
 | Unsupported image inside a file | whole file stored | that image raw, the rest coded |
+
+### 7.10 Fixed-point least squares (`ols.inc`)
+
+Same fits, features, update points and schedule as komla-jpeg's `Ols`. The arithmetic is
+64-bit integer.
+
+State of a fit with n inputs (n <= 44):
+
+| Field | Type | Content |
+|---|---|---|
+| `A[i][j]`, i <= j | `i64` | sum of `x[i] * x[j]`, with forgetting |
+| `b[i]` | `i64` | sum of `x[i] * y`, with forgetting |
+| `w[i]` | `i32`, Q16 | weights; start `w[0] = w[1] = 0.5`, others 0 |
+
+- Inputs and target are `i32`, saturated to +-32767. Units as in komla-jpeg: dequantized
+  coefficients for interior and edge fits, 1/8 quantization steps for the DC fit; the
+  constant input is 64.
+- Predict: `pred = (sum(w[i] * x[i]) + 32768) >> 16`.
+  - Interior and edge: `pls = clamp(rdiv(8 * pred, q), -10^6, 10^6)`, where `rdiv` rounds
+    half away from zero.
+  - Count predictor: `pr = min(abs(8 * pred) / q, 10^6)`.
+  - DC: `dp[5] = pred`.
+- Update with the coded value `y`: `A[i][j] += x[i] * x[j] - tdiv(A[i][j], 4096)`, same for
+  `b`. `tdiv` truncates toward zero. This is komla-jpeg's forgetting factor `1 - 1/4096`.
+- Solve every 32 updates: `NS` Gauss-Seidel sweeps over `(A + ridge * I) w = b`, starting
+  from the current weights:
+
+  ```
+  s    = max(0, bits(max A[i][i]) - 30)             a then fits 31 bits
+  a    = tdiv(A, 2^s);  a[i][i] += max(ridge >> s, 1)
+  beta = clamp(tdiv(b, 2^s), -2^46, 2^46)
+  per sweep, for i = 0 .. n-1:
+      r    = (beta[i] << 16) - sum_j a[i][j] * w[j]
+      w[i] = clamp(w[i] + r / a[i][i], -2^19, 2^19)
+  ```
+
+- Bounds: `|x| < 2^15`, so `|A|` and `|b|` stay below 2^42; `|a| < 2^31`; `|w| <= 2^19`;
+  every sum stays below 2^63. No step relies on wraparound.
+- Cost per coded coefficient: update n^2 / 2 multiply-adds, predict n, solve `NS * n^2 / 32`.
+  Integer sums can be vectorised without changing the result.
+- Alternative solver: LDL^T factorisation of `a` in 64-bit fixed point, then substitution.
+  It solves exactly, as komla-jpeg does, at n^3 / 6 operations per solve.
+- Start: `NS` = 2. The choice (number of sweeps, or LDL^T; forgetting per update or once per
+  solve) is made in M4 by compressed size against floating-point reference fits. Those exist
+  only in the test build (`test/ols_ref.inc`, `-DPJ_REF_FLOAT`), are checked against
+  komla-jpeg by the trace test, and are deleted when the choice is made.
 
 ## 8. IDX declarations
 
@@ -659,9 +758,11 @@ Value families (per family; names after the template):
 
 | Number | Start | Meaning |
 |---|---|---|
-| `r0`..`r15` | 255 | counter count limit |
-| `mw0`..`mw15` | 0 | counter target margin |
-| `rZ`, `mwZ` | 255, 0 | distance and sign counters |
+| `! ty0`..`ty15`, `tyZ` | 1 | cell type: 0 `cm_cnt`, 1 `jv_cnt`, 2 both; frozen |
+| `r0`..`r15` | 255 | `cm_cnt` count limit |
+| `mw0`..`mw15` | 0 | `cm_cnt` target margin |
+| `rk0`..`rk15` | 255 | `jv_cnt` count limit |
+| `rZ`, `mwZ`, `rkZ` | 255, 0, 255 | distance and sign counters |
 | `lr`, `mb` | from ttf-2's `num` family | mixer rate and boost, four mixers |
 | `lrf`, `mbf` | from ttf-2 | final mixer |
 | `rS0`..`rS2` | rate 7 | APM limits |
@@ -675,28 +776,43 @@ Stock families use the Numbers of ttf-2's template with its starting values.
 ### 8.8 `par`
 
 A module without tables (`IDX/l3p/par.idx`, template `par.inc`) that makes the predictor
-constants tunable Numbers: fit window 4096, ridge 64, solve interval 32, nonzero threshold 8,
-blend constant 16, `track` shift 4, `gcfl` weight shift 3, `gcfl` decay shift 4. All frozen
-(`!`) until M5.
+constants tunable Numbers: fit window 4096, ridge 64, solve interval 32, sweeps per solve 2,
+nonzero threshold 8, blend constant 16, `track` shift 4, `gcfl` weight shift 3, `gcfl` decay
+shift 4. All frozen (`!`) until M5.
 
-## 9. Exactness
+## 9. Exactness and portability
 
-The decoder must repeat the encoder's arithmetic exactly, on every build.
+The decoder must repeat the encoder's arithmetic exactly, on every build and platform.
 
-- Integer code: `-fwrapv`.
-- Doubles (fits): only `+ - * /`, `sqrt`, `round`, `fabs`, `isfinite`; `-ffp-contract=off`; no
-  fast-math; SSE2 arithmetic.
-- No libm transcendental function at run time. Tables come from `detmath.inc`.
-- `cm.inc` builds its stretch and squash tables with libm `exp()`. Different C libraries may
-  round differently. M0 compares a checksum of these tables across glibc, MinGW and musl
-  builds. If they differ, the one `exp` call is replaced by `detmath`'s (a marked local
-  change to `cm.inc`). The checksum stays as a start-up self-test either way.
-- AVX2 and plain paths, tuning and shipping builds, GCC and Clang, Linux and Windows must
-  produce identical archives (`mk.sh check` plus a cross-compiler run in `test/`).
+- The codec is integer only (rules at the top). There is nothing a compiler, a C library or
+  a processor could round differently.
+- Signed overflow is defined by `-fwrapv`. Right shifts of negative values are arithmetic
+  (guaranteed by C++20). Divisions truncate. Where komla-jpeg rounds a double, pjpg uses
+  `rdiv`. The fits are bounded so that they never overflow (section 7.10).
+- Tables that need `exp`, `log` or `cos` are constants in `tables.inc`:
+
+  | Table | Used by |
+  |---|---|
+  | squash, 12-bit (and the stretch table derived from it) | `cm.inc` |
+  | squash, 16-bit, 4096 entries | parametric inputs |
+  | Laplace `round(exp(-i/256) * 65536)`, 4096 entries | parametric inputs |
+  | DCT basis, 8 x 8 | `fdct`, `idct`, `edge_pred` |
+  | cost `-log2(p / 4096)` in Q16 | `-v` statistics |
+
+  `tools/gentab.cpp` writes the file and may use floating point and libm. The committed file
+  is the definition; the generator is not part of any build target.
+- Tables that integers can produce (reciprocals, mappings, zigzag orders) are `constexpr` or
+  built at start.
+- Archive integers are written byte by byte, low byte first. No multi-byte value is read or
+  written through a cast.
+- AVX2 and plain paths, tuning and shipping builds, GCC and Clang, Linux and Windows, 64-bit
+  and (where built) 32-bit targets must produce identical archives (`mk.sh check` plus a
+  cross-compiler run in `test/`).
 
 ## 10. Memory and speed
 
-Estimates from the Volumes above, with `cm_cnt` at 4 bytes and 16 counters per row:
+Estimates from the Volumes above, with 4-byte cells (either counter type) and 16 cells per
+row. A table of type 2 takes twice its size.
 
 | Item | Size |
 |---|---|
@@ -741,7 +857,11 @@ Speed reference: `big_420.jpg` 4.89 s compress, 4.82 s decompress. Targets are i
 | `test/rt.sh` | round trip of the corpus, all builds; archives identical across builds |
 | planes | coefficient planes equal komla-jpeg's `decode_scans` output (dump tool that includes `../komla-jpeg/komla-jpeg.cpp` with `KJ_NO_MAIN`) |
 | writer | regeneration equals the source for every corpus image; decision log consumed exactly |
-| trace | predictor values (`pls`, `pbl`, `pdc`, counts) equal komla-jpeg -3 block by block, on images of one stripe |
+| trace | test build with the floating-point reference fits: predictor values (`pls`, `pbl`, `pdc`, counts) equal komla-jpeg -3 block by block, on images of one stripe |
+| fits | fixed-point fits against the reference fits: compressed size |
+| no floating point | no `float` or `double` token in the codec's sources; `nm` of the binary shows no libm and no soft-float symbol |
+| no C++ runtime | builds with `-nostdinc++ -nostdlib++`; `nm` shows no `std::`, `__cxa_`, `__gxx_` symbol |
+| tables | on the reference host, `tools/gentab` reproduces the committed `tables.inc` |
 | damage | bytes flipped, cut, inserted in JPEGs (as `../komla-jpeg/tests/damage.py`): round trip holds |
 | archive damage | damaged archives: no crash, error reported |
 | stack | deepest yield depth reported with `-v`; must stay under `STKPAD` |
@@ -757,8 +877,9 @@ variants, one to four components.
 | Risk | Handling |
 |---|---|
 | A yield while a parser coroutine is running corrupts the stack | rule in 4.2; `before_yield()` check; stack test |
-| Libm differences change the tables | section 9 |
-| `cm_cnt` at count limit 255 cannot move by less than 1/65536 per step, so very skewed decisions adapt worse than with komla-jpeg's counter | measured in M4; fallback is a 32-bit counter type in `jfam.inc` |
+| Fixed-point fits predict worse than komla-jpeg's exact solve in doubles | measured in M4 against the reference fits; more sweeps or the LDL^T solver |
+| The generated tables depend on the host's libm | the committed `tables.inc` is the definition; regeneration is compared on one host only |
+| Which counter type suits which table is not known (`cm_cnt` at count limit 255 cannot move by less than 1/65536 per step, so very skewed decisions adapt worse) | both types exist; chosen per table in M4 |
 | 12-bit probabilities cost bits on skewed decisions | same floor as komla-jpeg's clamp (1/4096); measured in M4 |
 | The scan writer does not reproduce an encoder's choices | that image is stored raw; counted in tests |
 | Separate tables per value family learn slower than shared ones on small images | measured in M4; sharing by a common index space is possible |
@@ -771,24 +892,26 @@ Each ends with a round trip of the corpus in the three builds of `mk.sh check`.
 
 | # | Content | Exit condition |
 |---|---|---|
-| M0 | Tree, build scripts, generators, Lib3, framework files. Codec with raw parts only (`bin`, `ctl`, CRC). Table checksum compared across C libraries. | Archives identical across builds; lowest C++ standard that builds all sources is known |
+| M0 | Tree, build scripts, generators, Lib3, framework files with the two table changes, `tools/gentab.cpp` and `tables.inc`. Codec with raw parts only (`bin`, `ctl`, CRC). | Sources compile as C++20 with `-nostdinc++`; archives identical across builds; the no-floating-point and no-C++-runtime checks pass |
 | M1 | `jp` inside the encoder; coefficient capture for sequential and progressive scans; scan spans; side-information log | Planes equal komla-jpeg's on the corpus |
 | M2 | `jwrite.inc`; blob; `jq` with `PJPG_SCAN`; verify host | Regeneration equals the source for all supported corpus images |
-| M3 | JPEG parts in the archive; `jv_fam` and its template; `nz`, `ne`, `sd`; blocks coded with constant predictions | Round trip; unsupported and damaged images fall back to raw |
-| M4 | Predictors, fits, all contexts of section 8 | Trace test passes; total size within 0.5 % of komla-jpeg -3; counter type decided |
-| M5 | Dumps for value families, `famtune` branch, tuning runs | Total size at or below komla-jpeg -3 |
-| M6 | Speed: AVX2 mixer path, vectorised fit update, prefetch, fixed summation order shared by both paths | Same archives from AVX2 and plain builds; not slower than komla-jpeg -3; format frozen |
+| M3 | JPEG parts in the archive; `jv_fam` with both counter types and its template; `nz`, `ne`, `sd`; blocks coded with constant predictions | Round trip; unsupported and damaged images fall back to raw |
+| M4 | Predictors, all contexts of section 8, reference fits in the test build, fixed-point fits | Trace test passes with the reference fits; fixed-point fits cost at most 0.2 % against them; total size within 0.5 % of komla-jpeg -3; solver, forgetting and counter type per table fixed |
+| M5 | Dumps for value families, `famtune` branch, tuning runs | Total size at or below komla-jpeg -3; format frozen |
+| M6 | Speed: AVX2 mixer path, vectorised fit update, prefetch | Archives unchanged; same archives from AVX2 and plain builds; not slower than komla-jpeg -3 |
 | M7 | Damage and archive-damage tests, sanitizer runs, Windows build, `README.md`, format description | All tests of section 12 pass |
 | M8 | Optional: thumbnails as nested parts (jpegdet's `thumb_span`), arithmetic-coded images (needs a QM encoder), 12-bit, coefficient shift for images whose last refinement scans are missing | separate decisions |
 
-M6 changes the summation order of the fits' dot products (four partial sums), which changes
-results in the last bit. The trace test against komla-jpeg therefore belongs to M4 and is
-replaced by a size comparison afterwards.
+Everything that changes archives (solver, counter types, tuning) is settled by M5. Integer
+sums can be reordered and vectorised without changing results, so M6 does not touch the
+format. The trace test against komla-jpeg needs the reference fits and ends with M4; after
+that, sizes are compared.
 
 ## 15. Open points
 
-1. Whether jpegdet's sources compile unchanged with GCC and Clang on Linux, and at which C++
-   standard. ttf-2 builds as C++11; jpegdet's `gc.bat` uses C++23 with `-fpermissive`.
+1. Whether the sources from jpegdet and ttf-2 compile as C++20 with `-nostdinc++` and without
+   `-fpermissive`, with GCC and Clang, on Linux. ttf-2 builds as C++11; jpegdet's `gc.bat`
+   uses C++23 with `-fpermissive`.
 2. The exact input offset jpegdet reports for a scan's end when fill bytes precede the next
    marker; it defines the scan span and the tail bytes.
 3. Rejected candidates: all consumed bytes become raw. An image embedded in a rejected one
@@ -800,3 +923,8 @@ replaced by a size comparison afterwards.
 6. ASan reads the stack redzones during Lib3's stack copy. A test-only exemption of the two
    copy loops is needed, or sanitizer coverage stays UBSan plus valgrind.
 7. Licence texts for the files taken from the two archives.
+8. Whether Lib3's own `setjmp` replacement saves floating-point registers. If it does not,
+   compiling the plain path with `-mgeneral-regs-only` is a stricter no-floating-point check
+   than the source scan.
+9. How much the Gauss-Seidel fits lose against an exact solve is not measured yet; 7.10 names
+   the alternative.
