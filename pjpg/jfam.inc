@@ -202,6 +202,12 @@ struct jv_fam {
   // (ps8 0: none), and the inputs it gives the decision
   i32 pmu8, ps8, pin, pin2;
   i64 pinv;  // 2^32 / ps8, rounded up
+#ifdef H264P_DUMP
+  // (the dump, IDX/famtune.cpp: R as the model starts, C a cap(), L a
+  // boost(), M the variables of a value at make_select(), V a value() and
+  // what it is given)
+  tc_dump dump_;
+#endif
 
   void Init() {
     rc = nullptr, t = nullptr;
@@ -212,12 +218,19 @@ struct jv_fam {
     lr = C::lr;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
+#ifdef H264P_DUMP
+    dump_.Init(ENC ? C::name() : nullptr);
+#endif
   }
   // at most 2^bits rows of each table (a small image touches fewer pages)
   void cap(int bits) {
+    TC_DUMP(rec('C', bits));
     for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > ((sz)1 << bits) ? bits : C::hc[i]);
   }
   void Quit() {
+#ifdef H264P_DUMP
+    dump_.Quit();
+#endif
     for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
     mem_free(WF), WF = nullptr;
     for (int i = 0; i < 3; i++)
@@ -252,9 +265,18 @@ struct jv_fam {
   // the first mixers' rate: lr, and lrb more at the start, falling to none
   // over the first 4000 blocks
   void boost(u64 blocks) {
+    TC_DUMP(rec('L', (i64)blocks));
     lr = C::lr + (blocks < 4000 ? (i32)((u64)C::lrb * (4000 - blocks) / 4000) : 0);
   }
 
+  // the contexts of a value from its variables
+  INLINE void make_select(const typename C::V& D) {
+    static_assert(sizeof D % sizeof(int) == 0, "jv_fam: variables are ints");
+    TC_DUMP(vars((const int*)&D, (int)(sizeof D / sizeof(int))));
+    jvx X;
+    C::make(D, X);
+    select(X);
+  }
   // the rows of the value's contexts
   INLINE void select(const jvx& X) {
     for (int i = 0; i < 16; i++) {
@@ -378,9 +400,13 @@ struct jv_fam {
 
   // --- a value: v coded (ENC), or decoded, given the contexts select()ed.
   // pred8 the prediction (1/8 steps; its magnitude), spred8 the sign's,
-  // pmu8 and ps8 the parametric model's centre and scale (ps8 0: none);
-  // may_be_zero 0 where the value is known not to be zero
-  i32 value(i32 v, bool may_be_zero, i32 pred8, i32 spred8, i32 mu8, i32 s8) {
+  // mu8 the parametric model's centre, err the predictor's mean error
+  // (j_track()), its scale err * psn / 64, at least 2; may_be_zero 0 where
+  // the value is known not to be zero
+  i32 value(i32 v, bool may_be_zero, i32 pred8, i32 spred8, i32 mu8, i32 err) {
+    TC_DUMP(rec('V', v, (int)may_be_zero, pred8, spred8, mu8, err));
+    i32 s8 = (i32)((i64)err * C::psn / 64);
+    if (s8 < 2) s8 = 2;
     pmu8 = mu8, ps8 = s8;
     if (s8) pinv = (((i64)1 << 32) + s8 - 1) / s8;
     u32 a = ENC ? q_abs(v) : 0;

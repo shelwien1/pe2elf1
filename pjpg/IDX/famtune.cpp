@@ -1,20 +1,21 @@
-// famtune.cpp -- a family's dumps coded again (h264p's, for ttfcomp): what
-// ttfcomp, built with -DH264P_DUMP, wrote of a family as it compressed
-// files (fam.inc), coded by the family as this binary has it -- the tuning
-// build, whose "!MAP!" patterns IDX/ftune.py patches between runs. A trial
-// of a family's parameters then costs a pass over its own decisions, not
-// the compression of the files. Prints the coded size, in bytes (the ideal
-// code length, as ttfcomp -v counts it).
+// famtune.cpp -- a family's dumps coded again (ttf-2's, for pjpg): what
+// pjpg, built with -DH264P_DUMP, wrote of a family as it compressed files
+// (fam.inc for the stock families, jfam.inc for the value families), coded
+// by the family as this binary has it -- the tuning build, whose "!MAP!"
+// patterns IDX/ftune.py patches between runs. A trial of a family's
+// parameters then costs a pass over its own decisions, not the compression
+// of the files. Prints the coded size, in bytes (the ideal code length, as
+// pjpg -v counts it).
 //
 //   ./mk.sh famtune             (the binary, ./famtune)
-//   famtune FAMILY DUMP...      e.g. famtune pv dump/*/pv.dump
+//   famtune FAMILY DUMP...      e.g. famtune ac dump/*/ac.dump
 //
 // Each dump file holds one or more archives (R), each coded from a fresh
-// state, as ttfcomp codes each archive.
+// state, as pjpg codes each archive.
 
+#include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
-#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -24,7 +25,9 @@
 
 #ifndef _WIN32
 #include <sys/mman.h>
+#include <unistd.h>
 #else
+#include <io.h>
 #include <windows.h>
 #endif
 #if defined(__AVX2__)
@@ -40,27 +43,28 @@
 #include "../cmbase.inc"
 #include "../rcio.inc"
 #include "../rc.inc"
+namespace h264p {
+#include "../tables.inc"
+}
 #include "../cm.inc"
 #include "../mapping.inc"
 #include "../fam.inc"
-// the level's families, inside the namespace as model.inc includes them
-#include "../ttf2tsv.h"
-namespace ttfc {
+// the level's families, inside the namespace as pjpg.inc includes them
+namespace pj {
 using namespace h264p;
 using h264p::byte;
 using h264p::word;
 using h264p::uint;
 using h264p::Min;
 using h264p::Max;
-}  // namespace ttfc
 #include "../famvars.inc"
-namespace ttfc {
-#include "../lv9.inc"
-typedef Lv9 FtLv;
-}  // namespace ttfc
+#include "../jfam.inc"
+#include "../levels.inc"
+typedef LvDefault FtLv;
+}  // namespace pj
 
 using namespace h264p;
-using namespace ttfc;
+using namespace pj;
 
 namespace {
 
@@ -156,6 +160,64 @@ void replay(char** files, int n, tc_rc<0>& rc) {
   d.Quit();
 }
 
+// A value family's dumps (jfam.inc), as JModel codes them: its tables
+// mapped fresh at each archive, its mixers and APMs made anew
+template <class C>
+void vreplay(char** files, int n, tc_rc<0>& rc) {
+  typedef jv_fam<0, C> F;
+  F* f = nullptr;
+  typename C::T* t = nullptr;
+  typename C::V D;
+  Buf<char> d;
+  d.Init();
+  for (int i = 0; i < n; i++) {
+    slurp(files[i], d);
+    const char *p = d.data(), *e = p + d.size();
+    while (p < e) {
+      char tag = *p++;
+      if (tag == 'R') {
+        if (f) f->Quit(), tc_unmap(f, sizeof(F));
+        if (t) C::quit(t), tc_unmap(t, sizeof(typename C::T));
+        t = (typename C::T*)tc_map(sizeof(typename C::T));
+        C::init(t);
+        f = (F*)tc_map(sizeof(F), "a family");
+        f->Init();
+        f->wire(t, &rc);
+        continue;
+      }
+      if (!f) err_raise("a dump that does not start with a stream");
+      switch (tag) {
+        case 'C': {
+          i64 b = tc_dump_get(p, e);
+          if (b < 1 || b > 31) err_raise("a cap of %" PRId64 " bits in a dump", b);
+          f->cap((int)b);
+          break;
+        }
+        case 'L':
+          f->boost((u64)tc_dump_get(p, e));
+          break;
+        case 'M': {
+          int* v = reinterpret_cast<int*>(&D);
+          for (size_t k = 0; k < sizeof D / sizeof(int); k++) v[k] = (int)tc_dump_get(p, e);
+          f->make_select(D);
+          break;
+        }
+        case 'V': {
+          i32 a[6];
+          for (int k = 0; k < 6; k++) a[k] = (i32)tc_dump_get(p, e);
+          f->value(a[0], a[1] != 0, a[2], a[3], a[4], a[5]);
+          break;
+        }
+        default:
+          err_raise("a broken dump (%s)", files[i]);
+      }
+    }
+  }
+  if (f) f->Quit(), tc_unmap(f, sizeof(F));
+  if (t) C::quit(t), tc_unmap(t, sizeof(typename C::T));
+  d.Quit();
+}
+
 // The replay as a coroutine, as the model codes (its coder is a coroutine's,
 // rcio.inc), whose output main() throws away: what counts is the size -v
 // counts (tc_bits, stage 0 throughout)
@@ -178,8 +240,10 @@ struct Replay : tc_rc<0> {
       err_push(t);
       rc_Init();
 #define FT_FAM(F) !strcmp(argv[1], #F) ? replay<FtLv::F>(argv + 2, argc - 2, *this) :
-      TTFC_FAMS(FT_FAM) err_raise("no family %s", argv[1]);
+#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this) :
+      PJ_FAMS(FT_FAM) PJ_VFAMS(FT_VFAM) err_raise("no family %s", argv[1]);
 #undef FT_FAM
+#undef FT_VFAM
       err_pop(t);
     } else {
       failed = true;
@@ -207,6 +271,6 @@ int main(int argc, char** argv) {
     fprintf(stderr, "famtune: %s\n", r->err);
     return 1;
   }
-  printf("%.3f\n", r->tc_bits[0] / 8);
+  printf("%.3f\n", (double)r->tc_bits[0] / 65536 / 8);
   return 0;
 }

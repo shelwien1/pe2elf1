@@ -1,0 +1,46 @@
+# pjpg: builds from the generated files kept in the tree (pjpg0j.inc, MOD/),
+# so no perl is needed; ./mk.sh regenerates them (PLAN.md section 3).
+#
+#   make              ./pjpg (Clang if present, AVX2: x86-64-v3)
+#   make PARCH=       the plain C++ paths, any target (same archives, slower)
+#   make CXX=g++      GCC (same archives)
+#   make pjpg.exe     Windows x86-64, MinGW-w64 cross build (same archives)
+#   make san          ./pjpg-san: GCC with ASan and UBSan, for damage tests
+#   make test CORPUS=DIR
+#                     round trip of the files in DIR (test/rt.sh)
+ifeq ($(origin CXX),default)
+CXX := $(shell command -v clang++ >/dev/null 2>&1 && echo clang++ || echo g++)
+endif
+OPT    ?= -O2
+PARCH  ?= -march=x86-64-v3
+MINGW  ?= x86_64-w64-mingw32-g++
+# no C++ library: no exceptions or RTTI, no C++ headers, not linked with it
+FLAGS  := -std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++ -Wno-format -ILib3
+LIBS   := -nostdlib++
+SRC    := pjpg.cpp $(wildcard *.inc) $(wildcard MOD/l3/*.inc) $(wildcard Lib3/*)
+CORPUS ?= test/corpus
+
+all: pjpg
+
+pjpg: $(SRC)
+	$(CXX) $(OPT) $(PARCH) $(FLAGS) $(CXXFLAGS) -o $@ pjpg.cpp $(LIBS) $(LDFLAGS)
+
+pjpg.exe: $(SRC)
+	$(MINGW) $(OPT) $(PARCH) $(FLAGS) -static -Wl,--stack,8388608 -o $@ pjpg.cpp $(LIBS)
+
+# (ASan cannot follow Lib3's copies of the coroutine stacks: no stack
+# instrumentation; run with
+# ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0:intercept_memcpy=0)
+pjpg-san: $(SRC)
+	g++ -O1 -g $(PARCH) $(FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	  -fno-sanitize=vptr --param asan-stack=0 -fno-sanitize-address-use-after-scope -o $@ pjpg.cpp $(LIBS)
+
+san: pjpg-san
+
+test: pjpg
+	test/rt.sh ./pjpg $(CORPUS)
+
+clean:
+	rm -f pjpg pjpg.exe pjpg-san pjpg-tune pjpg-ref famtune
+
+.PHONY: all san test clean

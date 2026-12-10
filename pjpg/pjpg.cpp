@@ -13,9 +13,13 @@ typedef PjCoro<0, LvDefault> Compressor;
 typedef PjCoro<1, LvDefault> Decompressor;
 
 static u64 now_ms() {
+#ifdef _WIN32
+  return (u64)GetTickCount64();
+#else
   struct timespec t;
-  timespec_get(&t, TIME_UTC);
+  clock_gettime(CLOCK_MONOTONIC, &t);
   return (u64)t.tv_sec * 1000 + (u64)t.tv_nsec / 1000000;
+#endif
 }
 
 static bool read_file(const char* fn, Buf<u8>& b) {
