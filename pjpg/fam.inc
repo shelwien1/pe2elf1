@@ -48,11 +48,16 @@ struct tcx {
 //  noise: a family's variable nd (the distinct bytes lately) at t or above
 //  (t 0, or a family without nd: never)
 template <class V>
+INLINE auto tc_noise_(const V &D, int t, int) -> decltype((void)D.nd, 0) {
+  return t && D.nd >= t;
+}
+template <class V>
+INLINE int tc_noise_(const V &, int, long) {
+  return 0;
+}
+template <class V>
 INLINE int tc_noise(const V &D, int t) {
-  if constexpr(requires { D.nd; })
-    return t && D.nd >= t;
-  else
-    return 0;
+  return tc_noise_(D, t, 0);
 }
 //  A family's tables, in the order tc_fam takes them (its class's
 //  tables(), famcfg.inc): those its shape has (the counters' of its
@@ -399,6 +404,8 @@ template <int f_DEC, class C> struct tc_fam {
     TC_DUMP(rec('Z', c));
     slots(c);
   }
+  //  (its slots are made as they are reached: nothing to reserve)
+  void reserve(sz, bool) {}
   void slots(int c) {
     unslot();
     for(int k = 0; k < NC; k++) {

@@ -958,7 +958,8 @@ archive format is version 1.
 | Fits' start | at start | at the first image (`fits_init()`): an archive of bytes alone, or a stored one, never touches their 800 KB, and decodes as fast as komla-jpeg's |
 | Fits' inputs | per feature, from the blocks | a table of the block's dequantized neighbours (8 x 64 cells, saturated), gathered 8 at a time; this block's cells filled as its coefficients are coded |
 | Reference fits | `test/ols_ref.inc`, deleted after M4 | kept in `ols.inc` under `-DPJ_REF_FLOAT` (`./mk.sh ref`), for measurements |
-| `par` module (8.8) | IDX Numbers | constants in `ols.inc` and `jpred.inc`; not tuned |
+| `par` module (8.8) | IDX Numbers | constants in `ols.inc` and `jpred.inc`; not tuned (no `IDX/l3p/`) |
+| Files (2) | as listed | no `jfamcfg.inc`: a value family's configuration class is generated with its tables (`MOD/l3/<f>_p.inc`, from `IDX/l3v/family.inc`); more: `jmodel.inc` (the coefficient model, from `model.inc`), `jstd.inc` (standard tables and libjpeg's optimal Huffman tables), `bm.inc` (the byte model); `test/` holds `rt.sh`, `damage.py`, `planes.py` with `kjplanes.cpp`, `trace.py`, `mkcorpus.py` and `tabcheck.cpp`, and the reference fits are in `ols.inc` (`-DPJ_REF_FLOAT`) |
 | Match model | filled at start | its ring and hash tables mapped (zero pages): a run no longer clears 20 MB first; the hash tables sized by the size class (below) |
 | Parametric scale | applied by the caller | inside `value()` (`err * psn / 64`, at least 2), so that `psn` is tuned from dumps |
 | Dumps of value families (11) | record `V` | records `C` (table cap), `L` (mixer rate), `M` (variables) and `V` (a value and what it is given); `IDX/famtune.cpp` replays them |
