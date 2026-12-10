@@ -26,11 +26,11 @@
 //  - the mixers learn only from final errors over kTSkip, the counters
 //    from those over kCSkip: most bits of data that the model foresees well
 //    cost neither (and the archive is the smaller for it);
-//  - while a node is coded, the rows of its children are fetched (coding,
-//    of the one the bit leads to), and at the first nibble's last node the
-//    second nibble's slots that either outcome would use; and the inputs
-//    of the child (decoding, of both children) are made, so that they do
-//    not wait for the bit.
+//  - while a node is coded, the rows of its children are fetched, and at
+//    the first nibble's last level the second nibble's slots (coding, those
+//    of the child the bit leads to; decoding, of both); and the inputs of
+//    the child (decoding, of both children) are made, so that they do not
+//    wait for the bit.
 //
 // Each row of a mixer or the APM is by its context and the node's place in
 // the context's 256 (npos(): the first nibble's 15 nodes, then each
