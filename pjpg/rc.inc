@@ -61,9 +61,15 @@ template <int f_DEC> struct Rangecoder : RC_IO_BASE<Rangecoder<f_DEC>> {
     }
     put(c);
   }
-  void ShiftLow(uint n) {
+  //  (rpre added to low, then n bytes of low out: the first part inline,
+  //  as most of the time n is 0)
+  INLINE void ShiftLow(uint n) {
     Carry |= low_Add();
     rpre = 0;
+    if(n)
+      ShiftOut(n);
+  }
+  void ShiftOut(uint n) {
     for(; n; n--) {
       const uint cl = low_Top();
       low_Shift8();

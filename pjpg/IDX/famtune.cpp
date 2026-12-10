@@ -49,6 +49,7 @@ namespace h264p {
 #include "../cm.inc"
 #include "../mapping.inc"
 #include "../fam.inc"
+#include "../bm.inc"
 // the level's families, inside the namespace as pjpg.inc includes them
 namespace pj {
 using namespace h264p;
@@ -89,10 +90,11 @@ int hint_state(const char*& p, const char* e) {
 
 // One family's dumps, as Model codes them: its tables mapped fresh at each
 // archive (zero, as tc_table maps them), the hint's counters made at once
-// (code() makes them at its first hint, zero too).
+// (code() makes them at its first hint, zero too); the family of bytes by
+// its own class (bm.inc), as tc_fam_of picks it
 template <class C>
 void replay(char** files, int n, tc_rc<0>& rc) {
-  typedef tc_fam<0, C> F;
+  typedef typename tc_fam_of<0, C>::type F;
   static const int any = 0;  // (prpa only set: what bitm() asks of it)
   F* f = nullptr;              // the family (the last stream's), on zeroed pages
   typename C::T* t = nullptr;  // its tables
@@ -113,8 +115,10 @@ void replay(char** files, int n, tc_rc<0>& rc) {
         f = (F*)tc_map(sizeof(F), "a family");
         f->Init();
         f->wire(t, &rc);
-        f->Z.fill(C::kT * (sz)C::ND * 5, cm_cnt2{});
-        f->ZM.fill(C::kT * (sz)C::MND * 5, cm_cnt{});
+        if constexpr (C::ND != 256) {
+          f->Z.fill(C::kT * (sz)C::ND * 5, cm_cnt2{});
+          f->ZM.fill(C::kT * (sz)C::MND * 5, cm_cnt{});
+        }
         continue;
       }
       if (!f) err_raise("a dump that does not start with a stream");

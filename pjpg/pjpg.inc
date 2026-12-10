@@ -48,6 +48,7 @@ namespace h264p {
 #include "cm.inc"
 #include "mapping.inc"
 #include "fam.inc"
+#include "bm.inc"
 
 // --- JPEG layer (jpegdet)
 #include "cinfo.inc"

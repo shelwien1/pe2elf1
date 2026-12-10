@@ -164,6 +164,12 @@ struct cm_apm {
 #define CM_UNROLL
 #endif
 
+// cm_mix's rates by a row's count: lr boosted by mb, as upd() boosts it
+static void cm_mix_lrt(int *lrt, int lr, int mb) {
+  for(int n = 0; n <= CM_AMAX; n++)
+    lrt[n] = lr + (mb ? (int)(((i64)mb * lr * cm_mrec[n]) >> 16) : 0);
+}
+
 // The inputs of a mixer of N (a multiple of 8) as 16-bit lanes, packed once
 // for the mixers that share them: 16 at a time in the order
 // _mm256_packs_epi32 leaves them (the weights are packed alike), the last 8
@@ -230,6 +236,12 @@ template <int N> struct cm_mix {
       l = _mm_add_epi32(l, _mm_shuffle_epi32(l, 0x4E));
       s = (i64)_mm_cvtsi128_si32(_mm_add_epi32(h, _mm_shuffle_epi32(h, 0xB1))) * 32768 +
           _mm_cvtsi128_si32(_mm_add_epi32(l, _mm_shuffle_epi32(l, 0xB1)));
+    } else if(N == 4) {
+      // (four: the products as 64-bit lanes, exactly the sum below)
+      const __m256i p = _mm256_mul_epi32(_mm256_cvtepi32_epi64(_mm_add_epi32(_mm_loadu_si128((const __m128i *)(w + row)), _mm_set1_epi32(W0))),
+                                         _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)xi)));
+      __m128i q = _mm_add_epi64(_mm256_castsi256_si128(p), _mm256_extracti128_si256(p, 1));
+      s = _mm_cvtsi128_si64(_mm_add_epi64(q, _mm_unpackhi_epi64(q, q)));
     } else
 #endif
     {
@@ -244,14 +256,17 @@ template <int N> struct cm_mix {
   }
   INLINE void upd(int bit, int lr, int mb) { upd(bit, lr, mb, x, nullptr); }
   INLINE void upd(int bit, int lr, int mb, const int *xi, const cm_x16<N> *xp) {
-    int err, i, n;
-    i32 *__restrict ww = w + row;
     if(mb) {
       u8 *__restrict cc = c;
-      n = cc[ctxn];
+      const int n = cc[ctxn];
       cc[ctxn] = (u8)(n + (n < CM_AMAX));
       lr += (int)(((i64)mb * lr * cm_mrec[n]) >> 16);
     }
+    updr(bit, lr, xi, xp);
+  }
+  INLINE void updr(int bit, int lr, const int *xi, const cm_x16<N> *xp) {
+    int err, i;
+    i32 *__restrict ww = w + row;
     err = ((bit ? 0 : CM_PONE) - pr) * lr;
     // (clamped to +-4096, far beyond what data needs: a stream made to drive
     // a weight on and on must not overflow it)
@@ -293,6 +308,17 @@ template <int N> struct cm_mix {
         _mm_storeu_si128((__m128i *)(ww + N - 8), wa);
         _mm_storeu_si128((__m128i *)(ww + N - 4), wb);
       }
+      return;
+    }
+    if(N == 4) {
+      // (four: x err as 64-bit lanes, shifted as signed, then back to 32: the
+      // loop below exactly, |x err| >> 16 being under 2^16)
+      const __m256i v = _mm256_mul_epi32(_mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)xi)), _mm256_set1_epi64x(err));
+      const __m256i d = _mm256_or_si256(_mm256_srli_epi64(v, 16), _mm256_slli_epi64(_mm256_cmpgt_epi64(_mm256_setzero_si256(), v), 48));
+      const __m128i d4 = _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(d, _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6)));
+      __m128i nw = _mm_add_epi32(_mm_loadu_si128((const __m128i *)ww), d4);
+      nw = _mm_max_epi32(_mm_min_epi32(nw, _mm_set1_epi32(1 << 28)), _mm_set1_epi32(-(1 << 28)));
+      _mm_storeu_si128((__m128i *)ww, nw);
       return;
     }
 #endif

@@ -80,6 +80,7 @@ struct FC_NAME {
   static const int lim[NC], tg[NC];             // the counters' limits and targets
   static const int hc[NC];                      // a counter's index: 0 direct, else hashed into 2^h rows
   static const sz kc[NC];                       // its rows
+  static const long long vol[NC];               // its index's Volume (bm.inc)
   static const int rT, mwT, mt, rG, mwG;        // the mantissa's counters and tree, the signs'
   static const int lr, mb, lrm, mbm;            // the mixers' rates
   static const int lrf;                         // the final mixer's (0 in the .idx: lr)
@@ -169,6 +170,13 @@ set fa = 0;
 #define FC_KC(U, l) tc_rows(FCX(l##_Volume), FCX(h##U)),
 set kc[FC_NC] = {FC_CNT(FC_KC)};
 #undef FC_KC
+#undef set
+#define set const long long FC_NAME::
+#define FC_VOL(U, l) FCX(l##_Volume),
+set vol[FC_NC] = {FC_CNT(FC_VOL)};
+#undef FC_VOL
+#undef set
+#define set const sz FC_NAME::
 set kM = tc_rows(FCX(m_Volume), FCX(hM));
 set kT = tc_rows(FCX(t_Volume), FCX(hT));
 set kN = tc_rows(FCX(n_Volume), FCX(hN));

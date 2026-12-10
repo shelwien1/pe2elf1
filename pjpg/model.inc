@@ -51,6 +51,24 @@ struct MatchModel {
   u32 rbits, hbits;
   int k, k2, len;
   cm_cnt mc[16];  // whether its bit is right, by its length (lenc())
+  //  The last n bytes' sums b_1 K + b_2 K^2 + .. + b_n K^n (b_i the byte i
+  //  back, plus 1), kept as bytes come (the ring's start reads as zeros):
+  //  for the hashes of k and k2 bytes (sk, sk2), and of 6 and 5 (s6, s5:
+  //  byte()'s contexts). pk is K^(n+1) for each, nk n K^n.
+  static constexpr u32 KH = 0x2F0F3E35u;
+  static constexpr u64 K6 = 0x9E3779B97F4A7C15ull, K5 = 0xD6E8FEB86659FD93ull;
+  u32 sk, sk2, pk, pk2, nk, nk2;
+  u64 s6, s5, p6, p5;
+  template <class T> static T power(T K, int n) {
+    T r = 1;
+    while (n-- > 0) r *= K;
+    return r;
+  }
+  template <class T> static T ones(T K, int n) {
+    T s = 0;
+    for (int i = n; i >= 1; i--) s = (s + 1) * K;
+    return s;
+  }
   void Init(int kk, int kk2, u32 rb, u32 hb) {
     rbits = rb, hbits = hb;
     ring = (u8*)tc_map((sz)1 << rbits, "the match model");
@@ -62,6 +80,9 @@ struct MatchModel {
     k2 = kk2;
     len = 0;
     memset(mc, 0, sizeof mc);
+    sk = ones(KH, k), sk2 = ones(KH, k2), s6 = ones(K6, 6), s5 = ones(K5, 5);
+    pk = power(KH, k + 1), pk2 = power(KH, k2 + 1), p6 = power(K6, 7), p5 = power(K5, 6);
+    nk = (u32)k * power(KH, k), nk2 = (u32)k2 * power(KH, k2);
   }
   void Quit() {
     if (ring) tc_unmap(ring, (sz)1 << rbits), tc_unmap(ht, sizeof(u64) << hbits), tc_unmap(ht2, sizeof(u64) << hbits);
@@ -75,14 +96,11 @@ struct MatchModel {
     for (int l = len >> 3; l > 1; l >>= 1) b++;
     return b > 7 ? 15 : 8 + b;
   }
-  u32 hk(int n) const {
-    u32 h = (u32)n;
-    for (int i = n; i >= 1; i--) h = (h + at(pos - i) + 1) * 0x2F0F3E35u;
-    return (h ^ (h >> 15)) >> (32 - hbits);
-  }
-  void find(u64* t, int n) {
+  //  (the hash of the last n bytes: n K^n + their sum, mixed)
+  u32 hk(u32 s) const { return (s ^ (s >> 15)) >> (32 - hbits); }
+  void find(u64* t, int n, u32 s) {
     if (pos < (u64)n) return;
-    u32 h = hk(n);
+    u32 h = hk(s);
     u64 q = t[h];
     t[h] = pos + 1;
     if (!q || len > 1) return;
@@ -100,11 +118,15 @@ struct MatchModel {
         miss = len > 8 ? ptr + 1 : 0, len = 0;
     } else
       miss = 0;
+    sk = (sk + c + 1) * KH - (at(pos - k) + 1u) * pk;
+    sk2 = (sk2 + c + 1) * KH - (at(pos - k2) + 1u) * pk2;
+    s6 = (s6 + c + 1) * K6 - (at(pos - 6) + 1u) * p6;
+    s5 = (s5 + c + 1) * K5 - (at(pos - 5) + 1u) * p5;
     ring[pos & mask] = c;
     pos++;
     if (miss && pos - miss < mask) ptr = miss, len = 1;
-    find(ht, k);
-    if (k2 < k) find(ht2, k2);
+    find(ht, k, nk + sk);
+    if (k2 < k) find(ht2, k2, nk2 + sk2);
   }
 };
 
@@ -112,7 +134,7 @@ template <int f_DEC, class LV>
 struct Model : tc_rc<f_DEC> {
   static constexpr int ENC = f_DEC == 0;
 #define H_FAM(F)                       \
-  tc_fam<f_DEC, typename LV::F> f_##F; \
+  typename tc_fam_of<f_DEC, typename LV::F>::type f_##F; \
   typename LV::F::T* t_##F;
   PJ_FAMS(H_FAM)
 #undef H_FAM
@@ -285,13 +307,8 @@ struct Model : tc_rc<f_DEC> {
     D.c2 = b1 | b2 << 8;
     D.c3 = (int)(((u32)b1 | (u32)b2 << 8 | (u32)b3 << 16) * 0x9E3779B1u >> 16);
     D.c4 = (int)(((u32)b1 | (u32)b2 << 8 | (u32)b3 << 16 | (u32)b4 << 24) * 0x85EBCA77u >> 16);
-    {
-      u64 h = 0, h5 = 0;
-      for (int i = 6; i >= 1; i--) h = (h + m.at(m.pos - i) + 1) * 0x9E3779B97F4A7C15ull;
-      for (int i = 5; i >= 1; i--) h5 = (h5 + m.at(m.pos - i) + 1) * 0xD6E8FEB86659FD93ull;
-      D.c6 = (int)(h >> 48);
-      D.c5 = (int)(h5 >> 48);
-    }
+    D.c6 = (int)(m.s6 >> 48);
+    D.c5 = (int)(m.s5 >> 48);
     {
       u64 col = m.pos - line_;
       D.col = col > 255 ? 255 : (int)col;

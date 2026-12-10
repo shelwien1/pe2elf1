@@ -79,12 +79,45 @@ constexpr int tc_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi
 
 // Tables are mapped, not allocated and filled: a table costs address space
 // when it is made and memory only where the coder reaches it.
-static void* tc_map(sz n, const char* what = "a model table") {
+// (pop: one that the coder will reach nearly all of, its pages made at
+// once, which costs less than a fault for each, and on Linux of 2 MB where
+// the system has them, as fewer TLB entries cover it; tc_mapsize(n, pop)
+// is the size mapped, which tc_unmap is given)
+#if !defined(_WIN32) && defined(MADV_HUGEPAGE) && !defined(TC_NOHUGE)
+#define TC_HUGE 1
+#endif
+static inline sz tc_mapsize(sz n, bool pop) {
+#ifdef TC_HUGE
+  const sz H = (sz)1 << 21;
+  if (pop && n >= H) return (n + H - 1) & ~(H - 1);
+#endif
+  (void)pop;
+  return n;
+}
+static void* tc_map(sz n, const char* what = "a model table", bool pop = false) {
   void* p;
 #ifdef _WIN32
+  (void)pop;
   p = VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
-  p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+#ifdef TC_HUGE
+  n = tc_mapsize(n, pop);
+  if (pop && n >= ((sz)1 << 21)) {
+    //  (n rounded up to 2 MB pages, the mapping aligned to them, its pages
+    //  made by a write to each: 4 KB ones where the system has no 2 MB)
+    const sz H = (sz)1 << 21, m = n;
+    char* q = (char*)mmap(nullptr, m + H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (q != (char*)MAP_FAILED) {
+      char* a = (char*)(((uintptr_t)q + H - 1) & ~(uintptr_t)(H - 1));
+      if (a > q) munmap(q, a - q);
+      if (a + m < q + m + H) munmap(a + m, q + m + H - (a + m));
+      madvise(a, m, MADV_HUGEPAGE);
+      for (sz i = 0; i < m; i += 4096) a[i] = 0;
+      return a;
+    }
+  }
+#endif
+  p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (pop ? MAP_POPULATE : 0), -1, 0);
   if (p == MAP_FAILED) p = nullptr;
 #endif
   if (!p && n >> 20) err_raise("cannot map %" PRIu64 " MB for %s", (u64)(n >> 20), what);
