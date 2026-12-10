@@ -3831,6 +3831,75 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   (format 241's build 300, 345 and 314, and 305, 343 and 309). In a round before them beside format
   241's build alone, the least 302, `dts_es.dtsc` without its WAV decompressing (format 241's build
   306).
+  Since format 243 the subbands from NW_BL (16) up have long fits too (nw_fu), of 64 regressors
+  (NW_NGU) where those under it have 84: the short fit's 24 (NW_NS), the 24 values of the subbands
+  either side by the 2 earlier channels (those the long fits under NW_BL hold past the subband's own
+  12 older lags, NW_NLP - NW_NH), the 4 earlier channels' errors (NW_NE) and the channels' 12 values
+  about the sample (NW_NC), gathered from the long fits' regressors (nwhu): without the subband's
+  own older lags and the subband below's values. Their samples are flushed and refitted as the long
+  fits' from NW_B4 (8) up are (nw_learn_l()), but whole every 16th block of NW_K (16) samples, not
+  every 8th, and they forget at half NW_LAM's rate (NW_LAMU, 0.999735 a sample); their values, by
+  all their regressors and by their short fit's weights alone, go into the blend as the long fits'
+  under NW_BL do. The third quick fit isn't in their subbands (NW_BL to NW_BU - 1, 31): its value
+  not in the blend there, its sums not kept.
+  On the test set (the 12 pieces and FATE's 18 short samples without their WAVs, 7828177 bytes by
+  format 242's build), the long fits under NW_BL with all 84 regressors further up (NW_BL 20 and 24)
+  2563 and 4266 bytes smaller. With 64, to subband 23, 4251 smaller, for 3.21% more instructions
+  compressing `dts_es.dtsc` without its WAV, to subband 31, 4994, for 4.75%; without the channels'
+  values about the sample (52 regressors) or without the neighbours' (40), 2321 and 2472 bytes fewer
+  saved for 0.97% and 1.52% fewer instructions, with the short fit's and the errors alone (28) 579
+  bigger than format 242's build. Forgetting at half NW_LAM's rate, 121 bytes smaller than at
+  NW_LAM's own (at a quarter of it 72, at 0.707 of it 104, at 1.414 times it 163 bigger, at twice
+  461). The third quick fit not beside them 302 bytes bigger, for 1.27% fewer instructions. A gate,
+  a fit's samples into its short regressors' rows alone while its errors' mean square was 0.9, 0.97
+  or 1 times its short fit's or more, 1511, 1118 and 939 bigger: not taken. To subband 27 (NW_BU 28)
+  4737 smaller, to subband 31 4760, for about as many instructions (2.79% more than format 242's
+  build).
+  Those instructions are bought back from the fits' refits. From NW_BS (4) up, of a long fit's
+  refits that aren't whole (its short regressors' weights by the others' as they are, format 226's),
+  those on every 4th block alone are made (NW_SRP), the others' sums forgotten as the refit would
+  forget them (nw_forget()): under NW_B4 one in three of them, from NW_B4 to 15 two in seven, from
+  NW_BL up four in fifteen. The third quick fit, under NW_BL alone now, is solved every 4th block
+  (NW_X3S; every 2nd before). And in the long fits of subbands 1 to 15 the samples at ABITS 2 or
+  under go into the short regressors' rows alone, lean or not (as a lean stream's at ABITS 1 or
+  under have since format 193). Each trade by the bytes it costs a million instructions it saves
+  (the test set's, compressing `dts_es.dtsc` without its WAV): those refits every 2nd block from
+  NW_BS up 0.5, every 4th 1.3 more, every 8th 7.1 more; the part samples at ABITS 2 in subbands 1 to
+  15 2.6 to 3.0 (at 3, 11 more); the upper fits refitted whole every 16th block 3.0; the third quick
+  fit every 4th block 3.8; taken. Not taken: the upper fits' samples at ABITS 1 or under into their
+  short rows alone 4.1 (at 2, 6.5), the third quick fit off everywhere 4.7, the steps between the
+  whole refits under NW_BS (nw_prefit()) every 2nd block alone 8.8.
+  Against format 242: the 12 pieces without their WAVs 7764066 bytes to 7760447 (3619 smaller,
+  0.047%: `dtswavsample16.wav`'s 1626, `Master_Audio_5.0_96khz.dtsc`'s 1287, `ES_6.1_16bit.dtsc`'s
+  792, `96-24.dtsc`'s 136, `dtswavsample14.wav`'s 36, `padded.dtsc`'s 32, `open_bitrate.dtsc`'s 15;
+  `master_audio_7.1_24bit.dtsc`'s 129 bigger, Fire's 105, `Master_Audio_7.1.dtsc`'s 51,
+  `dts_es.dtsc`'s 19, `3-1.dtsc`'s 1); the corpus's 31 runs without their WAVs 55917565 to 55876350
+  (41215 smaller, 0.074%: `dtswavsample16.wav` 29534, 0.105%, `ES_6.1_16bit.dtsc` 7655, 0.246%,
+  `Master_Audio_5.0_96khz.dtsc` 2313, 0.262%, `dtswavsample14.wav` 2128, `96-24.dtsc` 348,
+  `3-1.dtsc` 23; `master_audio_7.1_24bit.dtsc` 393 bigger, `padded.dtsc` 169, Fire 113,
+  `Master_Audio_7.1.dtsc` 72, `open_bitrate.dtsc` 20, `dts_es.dtsc` 19; FATE's 18 short samples and
+  the DTS:X sample the same), its 36 WAV runs the same, 297190. Callgrind: compressing `dts_es.dtsc`
+  without its WAV 13317.9 million instructions to 13087.6 (1.73% fewer), decompressing it 13141.7 to
+  12910.1 (1.76% fewer); the DTS:X sample without its WAV 79.30 to 79.29 compressing and 77.64 to
+  77.65 decompressing, FATE's XCH sample without its 127.11 to 126.95 and 121.39 to 121.26, its X96
+  sample 215.57 to 214.90 and 203.41 to 202.78; with their WAVs 0.01% more at most; the minor page
+  faults without their WAVs 174 fewer to 10 more (the X96 sample 172 and 174 fewer, the XCH sample
+  63 and 61 fewer, the DTS:X sample 10 and 7 more), with them 22 fewer to 6 more. By 60 runs paired
+  with format 242's build, compressing `dts_es.dtsc` without its WAV takes 0.9% less time (0.3% to
+  1.6% less) and decompressing it the same (0.3% less to 1.8% more), the DTS:X sample without its
+  WAV the same compressing (0.4% less to 0.6% more) and decompressing (0.3% less to 0.4% more); with
+  their WAVs, compressing `dts_es.dtsc` the same (2.1% less to 0.3% more) and decompressing it the
+  same (0.6% less to 0.8% more), the DTS:X sample the same compressing (0.1% less to 1.3% more),
+  FATE's X96 sample the same compressing (0.3% less to 0.1% more) and decompressing (5.7% less to
+  5.4% more), its XCH sample the same compressing (0.3% less to 0.2% more). By the medians of 15
+  runs interleaved with it and with format 241's build, three times on the host idle, every sample
+  of the check list at 300 KB/s or more both ways: the least `dts_es.dtsc` without its WAV in the
+  first and third rounds, 300 decompressing and 308 compressing (format 242's build 304 and 308),
+  and FATE's XCH sample with its WAV compressing in the second, 316 (format 242's 310);
+  `dts_es.dtsc` without its WAV 314, 358 and 308 compressing and 300, 343 and 312 decompressing
+  (format 242's build 323, 354 and 308, and 304, 349 and 310), the DTS:X sample without its WAV 328,
+  335 and 342 compressing and 331, 331 and 341 decompressing (format 242's 311, 333 and 347, and
+  318, 293 and 342).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -5425,7 +5494,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (242), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (243), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
