@@ -21,35 +21,40 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 ## Results
 
-Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2, one
-after the other on the same x86-64 machine; times are user plus system CPU seconds, totals
-over each set:
+Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2 and run
+on one core of the same x86-64 machine; times are user plus system CPU seconds, the least of
+three runs of each file, totals over each set:
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 635,072 | -2.81 % | 3.22 s, 2.21 s | 3.28 s, 2.33 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,191,032 | -2.03 % | 11.45 s, 7.75 s | 11.51 s, 7.85 s |
-| test corpus | 33 | 9,292,117 | 6,232,316 | 6,162,129 | -1.13 % | 35.28 s, 24.04 s | 34.92 s, 23.91 s |
-| its four largest images | 4 | 5,149,400 | 3,010,748 | 2,981,107 | -0.98 % | 21.73 s, 13.46 s | 21.23 s, 13.25 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 34,197 | -4.45 % | 0.34 s, 0.31 s | 0.34 s, 0.32 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 468,333 | -1.26 % | 1.33 s, 2.07 s | 1.34 s, 2.16 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 635,043 | -2.82 % | 3.26 s, 2.19 s | 3.18 s, 2.13 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,191,056 | -2.03 % | 11.31 s, 7.49 s | 11.55 s, 7.47 s |
+| test corpus | 33 | 9,292,117 | 6,232,316 | 6,159,986 | -1.16 % | 37.81 s, 23.65 s | 38.08 s, 23.98 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 3,172,894 | -0.99 % | 23.98 s, 14.70 s | 26.65 s, 15.58 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 33,929 | -5.19 % | 0.37 s, 0.25 s | 0.36 s, 0.26 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,127 | -1.72 % | 1.40 s, 1.02 s | 1.53 s, 1.06 s |
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every complete
 JPEG of the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several
-images in one file), and the files it codes as bytes: text (946 against 947 bytes), random
-bytes (5,013 against 5,016), an image cut in half (410,134 against 411,820) and one cut to
-811 bytes (330 against 589), damaged images (74 against 84, 87 against 124), an empty and a
+images in one file), and the files it codes as bytes: text (933 against 947 bytes), random
+bytes (5,013 against 5,016), an image cut in half (408,872 against 411,820) and one cut to
+811 bytes (321 against 589), damaged images (72 against 84, 85 against 124), an empty and a
 4-byte file (10 and 14 against 12 and 16).
 
-pjpg is about 1.5 times as fast on images, and as fast or faster on small files coded as
-bytes (a 2 KB text file: 9 ms against 13 ms). Longer runs of bytes that are no image (the
-last row; the corpus's image cut in half: 1.2 s against 0.73 s) code about 1.6 times slower
-than in komla-jpeg: pjpg's byte model reads ten counters, three mixers and two APMs a bit,
-for 1.4 times komla-jpeg's instructions and three times its first-level cache misses.
+pjpg is faster on every file of every set, compressing and decompressing: about 1.5 times as
+fast on images, 1.04 to 1.8 times on text (least on 250 KB of it), 1.3 to 2.2 times on an
+image's entropy-coded data coded as bytes (16 KB of it: 21 ms against 40 ms), and on the
+smallest files too (an empty file: 1.9 ms against 6.4 ms compressing, 1.0 ms against 1.2 ms
+decompressing, wall clock).
+Its byte model (`bm.inc`) is built for what a byte costs in memory reads: a context's counters
+for the 15 decisions of a half-byte in one cache line, the slots of a context's runs in one
+page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
+and no learning from decisions it predicted well (`PLAN.md` section 16).
 
-Peak memory, compressing and decompressing: 106 and 102 MB for a 1.6 MB progressive 4:4:4
-image (komla-jpeg 174 and 215 MB), 27 MB for a 146 KB image (53 and 49 MB), 13 MB for a
-1 KB one (15 MB).
+Peak memory, compressing and decompressing: 107 and 104 MB for a 1.6 MB progressive 4:4:4
+image (komla-jpeg 178 and 220 MB), 27 MB for a 146 KB image (54 and 50 MB), 13 MB for a
+1 KB one (15 MB). Files coded as bytes take more than in komla-jpeg, whose byte model is
+smaller: 18 MB for 2 KB of text (15 MB), 75 to 84 MB for 250 KB (69 MB).
 
 ## Building
 
