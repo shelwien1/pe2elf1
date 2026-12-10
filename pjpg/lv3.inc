@@ -14,14 +14,13 @@
 #include "MOD/l3/bin_p.inc"
 #include "MOD/l3/ctl_h.inc"
 #include "MOD/l3/ctl_p.inc"
-#ifdef PJ_HAVE_VFAMS
+
 #include "MOD/l3/ac_h.inc"
 #include "MOD/l3/ac_p.inc"
 #include "MOD/l3/ed_h.inc"
 #include "MOD/l3/ed_p.inc"
 #include "MOD/l3/dc_h.inc"
 #include "MOD/l3/dc_p.inc"
-#endif
 
 struct Lv3 {
   static const int id = 3;  // the archive header's level byte

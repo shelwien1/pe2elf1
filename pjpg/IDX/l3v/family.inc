@@ -1,0 +1,103 @@
+/*  The template IDX/idx2inc.pl reads alongside each .idx of IDX/l3v: a
+    value family's index builder, its tables and its configuration class
+    (jfam.inc's jv_fam, PLAN.md 7.3). Copied through into
+    MOD/l3/<family>_p.inc with the family's name and prefix in place of
+    their markers and `MakeIndex` by the statements that build the indices,
+    and the Table() lines lifted out into the struct in
+    MOD/l3/<family>_h.inc. Edit this file and the .idx, not MOD/;
+    ../../mk.sh regenerates both.
+
+    `_T0`-`_T15` are the sixteen counter tables (16 cells a row, one per
+    decision slot), `_Z` the distance counters (by z, the distance's bucket
+    and the slot), `_G` the sign counters (by the sign prediction's bucket
+    and the magnitude's closeness to the prediction).  The mixers, the final
+    mixer and the APMs are jv_fam's own (jfam.inc).  */
+
+void %M%make( const H_%F%_v & D, jvx & X ) {
+  int x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, m0, m1, m2, a0, a1, z;
+  H_%F%_VARS(H_LOCAL)
+  MakeIndex x0,x1,x2,x3,x4,x5,x6,x7,x8,x9,x10,x11,x12,x13,x14,x15,m0,m1,m2,a0,a1,z
+  X.c[0] = x0;  X.c[1] = x1;  X.c[2] = x2;  X.c[3] = x3;  X.c[4] = x4;  X.c[5] = x5;  X.c[6] = x6;  X.c[7] = x7;
+  X.c[8] = x8;  X.c[9] = x9;  X.c[10] = x10;  X.c[11] = x11;  X.c[12] = x12;  X.c[13] = x13;  X.c[14] = x14;  X.c[15] = x15;
+  X.m[0] = m0;  X.m[1] = m1;  X.m[2] = m2;  X.s[0] = a0;  X.s[1] = a1;  X.z = z;
+}
+
+Table( u32, %M%T0, tc_rows(%M%x0_Volume, %M%h0) * 16 );
+Table( u32, %M%T1, tc_rows(%M%x1_Volume, %M%h1) * 16 );
+Table( u32, %M%T2, tc_rows(%M%x2_Volume, %M%h2) * 16 );
+Table( u32, %M%T3, tc_rows(%M%x3_Volume, %M%h3) * 16 );
+Table( u32, %M%T4, tc_rows(%M%x4_Volume, %M%h4) * 16 );
+Table( u32, %M%T5, tc_rows(%M%x5_Volume, %M%h5) * 16 );
+Table( u32, %M%T6, tc_rows(%M%x6_Volume, %M%h6) * 16 );
+Table( u32, %M%T7, tc_rows(%M%x7_Volume, %M%h7) * 16 );
+Table( u32, %M%T8, tc_rows(%M%x8_Volume, %M%h8) * 16 );
+Table( u32, %M%T9, tc_rows(%M%x9_Volume, %M%h9) * 16 );
+Table( u32, %M%T10, tc_rows(%M%x10_Volume, %M%h10) * 16 );
+Table( u32, %M%T11, tc_rows(%M%x11_Volume, %M%h11) * 16 );
+Table( u32, %M%T12, tc_rows(%M%x12_Volume, %M%h12) * 16 );
+Table( u32, %M%T13, tc_rows(%M%x13_Volume, %M%h13) * 16 );
+Table( u32, %M%T14, tc_rows(%M%x14_Volume, %M%h14) * 16 );
+Table( u32, %M%T15, tc_rows(%M%x15_Volume, %M%h15) * 16 );
+Table( u32, %M%Z, %M%z_Volume * 24 * 16 );
+Table( u32, %M%G, 24 * 8 );
+
+// the family's configuration class (jfam.inc's jv_fam reads it)
+#define FC_CAT2(a, b) a##b
+#define FC_CAT(a, b) FC_CAT2(a, b)
+#define FCX(n) FC_CAT(%M%, n)
+#define FC_HASH(v, h) ((v) > (1LL << tc_hbits(h)) ? tc_hbits(h) : 0)
+struct V3_%F% {
+  typedef H_%F%_v V;
+  typedef FCX(T) T;
+  static const char* name() { return "%F%"; }
+  static INLINE void make(const V& D, jvx& X) { FCX(make)(D, X); }
+  static void init(T* t) { t->FCX(Init)(); }
+  static void quit(T* t) { t->FCX(Quit)(); }
+  static u64 bytes(const T* t) { return t->FCX(Size); }
+  static INLINE u32* tab(T* t, int i) {
+    u32* const p[16] = {t->FCX(T0), t->FCX(T1), t->FCX(T2), t->FCX(T3), t->FCX(T4), t->FCX(T5),
+                        t->FCX(T6), t->FCX(T7), t->FCX(T8), t->FCX(T9), t->FCX(T10), t->FCX(T11),
+                        t->FCX(T12), t->FCX(T13), t->FCX(T14), t->FCX(T15)};
+    return p[i];
+  }
+  static INLINE u32* Z(T* t) { return t->FCX(Z); }
+  static INLINE u32* G(T* t) { return t->FCX(G); }
+  // a table's index: 0 direct, else hashed into 2^h rows
+  static const int hc[16];
+  // the mixers' and APMs' rows
+  static const int kM0, kM1, kM2, kS0, kS1, kZ;
+  // the counters' limits, the parametric scale, the mixers' rates (first
+  // layer, its boost at the start, the final one), the output weights, the
+  // APMs' rate
+  static const int lim, limz, psn, lr, lrb, lrf, bw0, bw1, bw2, bw3, ar;
+};
+#define set const int V3_%F%::
+set hc[16] = {
+    FC_HASH(FCX(x0_Volume), FCX(h0)),   FC_HASH(FCX(x1_Volume), FCX(h1)),   FC_HASH(FCX(x2_Volume), FCX(h2)),
+    FC_HASH(FCX(x3_Volume), FCX(h3)),   FC_HASH(FCX(x4_Volume), FCX(h4)),   FC_HASH(FCX(x5_Volume), FCX(h5)),
+    FC_HASH(FCX(x6_Volume), FCX(h6)),   FC_HASH(FCX(x7_Volume), FCX(h7)),   FC_HASH(FCX(x8_Volume), FCX(h8)),
+    FC_HASH(FCX(x9_Volume), FCX(h9)),   FC_HASH(FCX(x10_Volume), FCX(h10)), FC_HASH(FCX(x11_Volume), FCX(h11)),
+    FC_HASH(FCX(x12_Volume), FCX(h12)), FC_HASH(FCX(x13_Volume), FCX(h13)), FC_HASH(FCX(x14_Volume), FCX(h14)),
+    FC_HASH(FCX(x15_Volume), FCX(h15))};
+set kM0 = (int)FCX(m0_Volume);
+set kM1 = (int)FCX(m1_Volume);
+set kM2 = (int)FCX(m2_Volume);
+set kS0 = (int)FCX(a0_Volume);
+set kS1 = (int)FCX(a1_Volume);
+set kZ = (int)FCX(z_Volume);
+set lim = tc_clamp(FCX(lim), 1, 1023);
+set limz = tc_clamp(FCX(limz), 1, 1023);
+set psn = tc_clamp(FCX(psn), 1, 255);
+set lr = tc_clamp(FCX(lr), 1, 4095);
+set lrb = tc_clamp(FCX(lrb), 0, 8191);
+set lrf = tc_clamp(FCX(lrf), 1, 4095);
+set bw0 = tc_clamp(FCX(bw0), 0, 16);
+set bw1 = tc_clamp(FCX(bw1), 0, 16);
+set bw2 = tc_clamp(FCX(bw2), 0, 16);
+set bw3 = tc_clamp(FCX(bw3), 0, 16);
+set ar = tc_clamp(FCX(ar), 1, 15);
+#undef set
+#undef FC_HASH
+#undef FCX
+#undef FC_CAT
+#undef FC_CAT2

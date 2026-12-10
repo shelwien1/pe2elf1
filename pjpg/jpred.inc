@@ -1,1 +1,168 @@
-// jpred.inc -- (M4)
+// jpred.inc -- the coefficient model's predictors (PLAN.md 7.6), as
+// komla-jpeg -3 has them: the zigzag tables, the blend of predictions by
+// their errors, the DCT and the edge predictions across a block boundary,
+// and the least-squares fits' features. All integer. (The quantizers are
+// in jfam.inc. Included by pjpg.inc, inside namespace pj.)
+
+// zigzag position of each natural index; the natural indices of the 7x7
+// interior (u >= 1, v >= 1) in zigzag order
+struct jz_tabs {
+  u8 zz[64];
+  u8 inter[49];
+  jz_tabs() {
+    int j = 0;
+    for (int k = 0; k < 64; k++) {
+      int n = (int)jpeg_natural_order[k];
+      zz[n] = (u8)k;
+    }
+    for (int k = 0; k < 64; k++) {
+      int n = (int)jpeg_natural_order[k];
+      if (n % 8 && n / 8) inter[j++] = (u8)n;
+    }
+  }
+};
+static const jz_tabs jz;
+
+// the blend of the available predictions, by weights 1/err^2; its
+// expected error (the errors' units)
+struct jblend {
+  i32 p, e;
+};
+static INLINE jblend j_blend(const i32* preds, const bool* avail, const i32* errs, int n) {
+  i64 ws = 0, wp = 0, we = 0;
+  for (int j = 0; j < n; j++) {
+    if (!avail[j]) continue;
+    i64 e = errs[j] > 1 ? errs[j] : 1;
+    i64 w = ((i64)1 << 40) / (e * e + 16);
+    ws += w, wp += w * (i64)preds[j], we += w * e;
+  }
+  if (!ws) return {0, 1 << 12};
+  return {(i32)(wp / ws), (i32)(we / ws)};
+}
+// a predictor's error, tracked (4x its absolute error in 1/8 steps)
+static INLINE void j_track(i32& err, i32 e8) {
+  u32 a = q_abs(e8);
+  i32 target = 4 * (i32)(a < (1u << 20) ? a : (1u << 20));
+  err += (target - err) >> 4;
+}
+
+// the DCT basis B[x][u] = C(u)/2 cos((2x + 1) u pi/16) 2^13
+#define JB(x, u) pj_dctb[(x) * 8 + (u)]
+
+// forward DCT of 8x8 pixels (1/8 units) into dequantized coefficients
+static void j_fdct(const i32* px, i64* out) {
+  i64 tmp[64];
+  for (int y = 0; y < 8; y++)
+    for (int u = 0; u < 8; u++) {
+      i64 s = 0;
+      for (int x = 0; x < 8; x++) s += (i64)JB(x, u) * px[y * 8 + x];
+      tmp[y * 8 + u] = s;
+    }
+  for (int v = 0; v < 8; v++)
+    for (int u = 0; u < 8; u++) {
+      i64 s = 0;
+      for (int y = 0; y < 8; y++) s += (i64)JB(y, v) * tmp[y * 8 + u];
+      out[v * 8 + u] = (s + ((i64)1 << 28)) >> 29;
+    }
+}
+// dequantized inverse DCT in 1/8 pixel units, without the DC
+static void j_idct(const short* blk, const i32* q, i32* out) {
+  i64 tmp[64];
+  for (int v = 0; v < 8; v++)
+    for (int x = 0; x < 8; x++) {
+      i64 s = 0;
+      for (int u = v ? 0 : 1; u < 8; u++) s += (i64)JB(x, u) * ((i64)blk[v * 8 + u] * q[v * 8 + u]);
+      tmp[v * 8 + x] = s;
+    }
+  for (int y = 0; y < 8; y++)
+    for (int x = 0; x < 8; x++) {
+      i64 s = 0;
+      for (int v = 0; v < 8; v++) s += (i64)JB(y, v) * tmp[v * 8 + x];
+      out[y * 8 + x] = (i32)q_clamp<i64>((s + ((i64)1 << 22)) >> 23, -((i64)1 << 24), (i64)1 << 24);
+    }
+}
+// predictions of edge coefficient i (row 0 if edge 0, else column 0) of
+// cur from the neighbour nb, in 1/8 steps: continuity at the boundary, and
+// continuity of the linearly extrapolated values
+static void j_edge_pred(const short* cur, const short* nb, int edge, int i, const i32* q, i32& o1, i32& o2) {
+  i64 nb7 = 0, nb6 = 0, c0 = 0, c1 = 0;
+  for (int g = 0; g < 8; g++) {
+    int n = edge == 0 ? g * 8 + i : i * 8 + g;
+    i64 nv = (i64)nb[n] * q[n];
+    nb7 += (i64)JB(7, g) * nv;
+    nb6 += (i64)JB(6, g) * nv;
+    if (g > 0) {
+      i64 cv = (i64)cur[n] * q[n];
+      c0 += (i64)JB(0, g) * cv;
+      c1 += (i64)JB(1, g) * cv;
+    }
+  }
+  int n0 = edge == 0 ? i : i * 8;
+  i64 den = (i64)JB(0, 0) * q[n0];
+  i64 p1 = (nb7 - c0) * 8 / den;
+  i64 ext_nb = nb7 + (nb7 - nb6) / 2;
+  i64 ext_c = c0 + (c0 - c1) / 2;
+  i64 p2 = (ext_nb - ext_c) * 8 / den;
+  o1 = (i32)q_clamp<i64>(p1, -((i64)1 << 20), (i64)1 << 20);
+  o2 = (i32)q_clamp<i64>(p2, -((i64)1 << 20), (i64)1 << 20);
+}
+
+// --- the least-squares fits' features: (source, natural index). Sources:
+// 0 the block above, 1 the one to the left, 2 above-left, 3 above-right,
+// 4 this block, 5 the luma prediction, 6 the first chroma's, 7 a constant
+enum { JF_MAX = 44 };
+struct jfeats {
+  u8 n;
+  u8 src[JF_MAX], idx[JF_MAX];
+  void add(int s, int i) { src[n] = (u8)s, idx[n] = (u8)i, n++; }
+};
+// interior position j, class 0 luma 1 chroma
+static void j_ls_feats(jfeats& f, int cls, int j) {
+  int n = jz.inter[j], u = n % 8, v = n / 8;
+  f.n = 0;
+  for (int g = 0; g < 8; g++) f.add(0, g * 8 + u), f.add(1, v * 8 + g);
+  for (int g = 1; g < 8; g++) {
+    if (jz.zz[g * 8 + u] < jz.zz[n]) f.add(4, g * 8 + u);
+    if (jz.zz[v * 8 + g] < jz.zz[n]) f.add(4, v * 8 + g);
+  }
+  // diagonal neighbours in frequency, already coded
+  static const int du[3] = {-1, 1, -1}, dv[3] = {-1, -1, 1};
+  for (int d = 0; d < 3; d++) {
+    int uu = u + du[d], vv = v + dv[d];
+    if (uu >= 1 && uu < 8 && vv >= 1 && vv < 8 && jz.zz[vv * 8 + uu] < jz.zz[n]) f.add(4, vv * 8 + uu);
+  }
+  f.add(2, n), f.add(3, n);
+  if (cls == 1) f.add(5, n), f.add(6, n);
+  f.add(7, 0);
+}
+// edge coefficient i (edge 0: first row, across the top boundary; 1: first
+// column)
+static void j_edge_feats(jfeats& f, int cls, int edge, int i) {
+  auto at = [edge](int fq, int g) { return edge == 0 ? g * 8 + fq : fq * 8 + g; };
+  int across = edge == 0 ? 0 : 1, along = edge == 0 ? 1 : 0;
+  f.n = 0;
+  for (int g = 0; g < 8; g++) f.add(across, at(i, g)), f.add(along, at(g, 0));
+  for (int g = 1; g < 8; g++) f.add(4, at(i, g));
+  f.add(2, at(i, 0)), f.add(3, at(i, 0));
+  if (cls == 1) f.add(5, at(i, 0)), f.add(6, at(i, 0));
+  f.add(7, 0);
+}
+static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
+// a fit's inputs: the features, dequantized; blk the five blocks (above,
+// left, above-left, above-right, this one)
+static INLINE void j_ls_input(const jfeats& f, const short* const* blk, const i32* q, const i64* lc, const i64* cc,
+                              i32* x) {
+  for (int i = 0; i < f.n; i++) {
+    int s = f.src[i], k = f.idx[i];
+    i64 v;
+    if (s <= 4)
+      v = (i64)blk[s][k] * q[k];
+    else if (s == 5)
+      v = lc[k];
+    else if (s == 6)
+      v = cc[k];
+    else
+      v = 64;
+    x[i] = j_sat16(v);
+  }
+}

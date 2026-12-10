@@ -9,7 +9,7 @@
 // value is 0 or more.
 
 #define PJ_FAMS(X) X(nz) X(ne) X(sd) X(bin) X(ctl)
-#define PJ_VFAMS(X)
+#define PJ_VFAMS(X) X(ac) X(ed) X(dc)
 
 // decision nodes per context: the counts' binary trees (6 bits, 3 bits), the
 // side information's decisions, a byte's tree, ctl's code() nodes

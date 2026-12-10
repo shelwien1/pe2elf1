@@ -1161,7 +1161,7 @@ uint cap_mcu_seq( void ) {
   for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
     uint ci = uint(MCU_membership[blkn]);
     short* b = cblk[blkn];
-    bzero( b, 128 );
+    bzero( b, 64 );
     s = huff_decode( *dc_cur[blkn] );
     if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
     s += last_dc_val[ci];

@@ -1,0 +1,164 @@
+#  pjpg's ed family at level 3: an edge coefficient (first row, first
+#  column), coded by jfam.inc's jv_fam (PLAN.md 7.3, 8.3). Variables:
+#  famvars.inc (H_ed_VARS). c0-c15 the counter tables' contexts, m0-m2 the
+#  mixers' selectors, s0 s1 the APMs', z the distance counters'.
+
+Prefix H3_ed
+Debug 1
+Const 0
+
+Index x0
+ x0_ei: ei, 1!1111111111111
+ x0_pbl: pbl, 1!111111111111111111111111111111
+ x0_conf: conf, 1!1111111
+ x0_left: left, 1!1111111
+ x0_cls: cls, 1!1
+
+Index x1
+ x1_ei: ei, 1!1111111111111
+ x1_p2: p2, 1!111111111111111111111111111111
+ x1_p1: p1, 1!111111111111111111111111111111
+ x1_cls: cls, 1!1
+
+Index x2
+ x2_ei: ei, 1!1111111111111
+ x2_pbl: pbl, 1!111111111111111111111111111111
+ x2_inn: inn, 1!111111111111111
+ x2_cls: cls, 1!1
+
+Index x3
+ x3_ei: ei, 1!1111111111111
+ x3_pn: pn, 1!111111111111111111111111111111
+ x3_ps: ps, 1!111111111111111111111111111111
+ x3_cls: cls, 1!1
+
+Index x4
+ x4_ei: ei, 1!1111111111111
+ x4_nz: nz, 1!111111010010001000010000001
+ x4_cnt: cnt, 1!1111111
+ x4_left: left, 1!1111111
+ x4_cls: cls, 1!1
+
+Index x5
+ x5_ei: ei, 1!1111111111111
+ x5_pbl: pbl, 1!111111111111111111111111111111
+ x5_lconf: lconf, 1!111111111111111
+ x5_cls: cls, 1!1
+
+Index x6
+ x6_ei: ei, 1!1111111111111
+ x6_cls: cls, 1!1
+ x6_lpbl: lpbl, 1!111111111111111111111111111111
+ x6_lact: lact, 1!111111111111111
+ x6_xpx: xpx, 1!111111111111111111111111111111
+ x6_xpbl: xpbl, 1!111111111111111111111111111111
+
+Index x7
+ x7_ei: ei, 1!1111111111111
+ x7_pbr: pbr, 1!1111111111111111111111111111111
+ x7_conf: conf, 1!1111111
+ x7_left: left, 1!1111111
+ x7_cls: cls, 1!1
+
+Index x8
+ x8_ei: ei, 1!1111111111111
+ x8_svn: svn, 1!1111111111111111
+ x8_sin: sin, 1!1111111111111111
+ x8_cls: cls, 1!1
+
+Index x9
+ x9_ei: ei, 1!1111111111111
+ x9_pbq: pbq, 1!1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
+ x9_cls: cls, 1!1
+
+Index x10
+ x10_ei: ei, 1!1111111111111
+ x10_lconf: lconf, 1!111111111111111
+ x10_conf: conf, 1!1111111
+ x10_cls: cls, 1!1
+
+Index x11
+ x11_ei: ei, 1!1111111111111
+ x11_r1: r1, 1!1111111111111111111111111111111
+ x11_r2: r2, 1!1111111111111111111111111111111
+ x11_cls: cls, 1!1
+
+Index x12
+ x12_ei: ei, 1!1111111111111
+ x12_pbl: pbl, 1!111111111111111111111111111111
+ x12_an: an, 1!111111111111111
+ x12_left: left, 1!1111111
+ x12_cls: cls, 1!1
+
+Index x13
+ x13_ei: ei, 1!1111111111111
+ x13_pn: pn, 1!111111111111111111111111111111
+ x13_pbl: pbl, 1!111111111111111111111111111111
+ x13_left: left, 1!1111111
+ x13_cls: cls, 1!1
+
+Index x14
+ x14_ei: ei, 1!1111111111111
+ x14_svn: svn, 1!1111111111111111
+ x14_pbl: pbl, 1!111111111111111111111111111111
+ x14_cls: cls, 1!1
+
+Index x15
+ x15_ei: ei, 1!1111111111111
+ x15_act: act, 1!111111111111111
+ x15_conf: conf, 1!1111111
+ x15_nz: nz, 1!111111010010001000010000001
+ x15_cls: cls, 1!1
+
+Index m0
+ m0_edge: edge, 1!1
+ m0_cls: cls, 1!1
+
+Index m1
+ m1_ei: ei, 1!1111111111111
+ m1_cls: cls, 1!1
+
+Index m2
+ m2_pbl: pbl, 1!010101010101010101010101010101
+
+Index a0
+ a0_pbl: pbl, 1!111111111111111111111111111111
+ a0_cls: cls, 1!1
+
+Index a1
+ a1_pbl: pbl, 1!111111111111111111111111111111
+ a1_conf: conf, 1!111
+
+Index z
+ z_conf: conf, 1!1111111
+
+Number lim, 1, 0!0011111111
+Number limz, 1, 0!0011111111
+Number psn, 1, 0!00001100
+Number lr, 1, 0!000100101100
+Number lrb, 1, 0!0001100100000
+Number lrf, 1, 0!000011001000
+Number bw0, 1, 0!00100
+Number bw1, 1, 0!00100
+Number bw2, 1, 0!00100
+Number bw3, 1, 0!00100
+Number ar, 1, 0!0111
+
+#  Rows per table, as log2 (direct where the Volume fits, else hashed).
+#  Frozen.
+! Number h0, 1, 0!10000
+! Number h1, 1, 0!01111
+! Number h2, 1, 0!01110
+! Number h3, 1, 0!01111
+! Number h4, 1, 0!01111
+! Number h5, 1, 0!01110
+! Number h6, 1, 0!10000
+! Number h7, 1, 0!10000
+! Number h8, 1, 0!01101
+! Number h9, 1, 0!01100
+! Number h10, 1, 0!01100
+! Number h11, 1, 0!01111
+! Number h12, 1, 0!10000
+! Number h13, 1, 0!10000
+! Number h14, 1, 0!01110
+! Number h15, 1, 0!10000

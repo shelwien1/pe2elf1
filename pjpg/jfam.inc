@@ -1,1 +1,346 @@
-// jfam.inc -- (M3)
+// jfam.inc -- the value families (PLAN.md 7.3, 7.4): jv_fam<f_DEC, C> codes
+// one coefficient value (an interior one, an edge one, a DC residual) as
+// komla-jpeg -3's MModel::value does, with its numerics: probabilities of
+// a 1 in 16 bits, counters of a 22-bit probability and a 10-bit count,
+// i32 mixers in the stretch domain of +-2047, APMs of 33 points. The
+// contexts are the family's IDX indices (IDX/l3v, the class C).
+//
+// Per decision of slot n (0 zero, 1 sign, 2-9 exponent, 10-15 mantissa,
+// jv_fam::value) the inputs are the sixteen counters' cell n of the rows
+// the indices select, the distance counter (or the sign counter), a bias
+// and the two parametric inputs; four mixers (rows m0, m1, m2, and the
+// logistic input's bucket) and a final one; three APMs (rows a0, a1, and
+// the logistic input's bucket). (Included by pjpg.inc, inside namespace pj.)
+
+// a value family's contexts (make() of the family's IDX file)
+struct jvx {
+  int c[16];  // the counter tables' rows
+  int m[3];   // the first three mixers'
+  int s[2];   // the first two APMs'
+  int z;      // the distance counters'
+};
+
+// --- komla-jpeg's quantizers
+// magnitude bucket: 0,1,2,3,4-5,6-7,8-11,12-15,16-23,... (to 15)
+static INLINE u32 q_mb(u32 v) {
+  if (v < 4) return v;
+  u32 l = 31 - (u32)__builtin_clz(v);
+  u32 r = 2 * l + ((v >> (l - 1)) & 1);
+  return r < 15 ? r : 15;
+}
+static INLINE u32 q_abs(i32 v) { return v < 0 ? 0u - (u32)v : (u32)v; }
+static INLINE u64 q_abs64(i64 v) { return v < 0 ? 0ull - (u64)v : (u64)v; }
+static INLINE i32 q_clip(i32 v, i32 m) { return v < -m ? -m : v > m ? m : v; }
+template <class T>
+static INLINE T q_clamp(T v, T lo, T hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+// the nonzeros still to come: 0-5, 6-7, 8-10, 11-14, 15-19, 20-26, 27+ (0-11)
+static INLINE u32 q_nzb(u32 n) {
+  if (n <= 5) return n;
+  if (n <= 7) return 6;
+  if (n <= 10) return 7;
+  if (n <= 14) return 8;
+  if (n <= 19) return 9;
+  if (n <= 26) return 10;
+  return 11;
+}
+// a signed prediction in 1/8 steps: 0-30, 15 for about zero
+static INLINE u32 q_pb(i32 p8) {
+  u32 a = q_abs(p8);
+  u32 m = a < 4 ? 0u : (q_mb(a >> 2) < 14 ? q_mb(a >> 2) : 14) + 1;
+  return p8 < 0 ? 15 - m : 15 + m;
+}
+// a signed distance in 1/8 steps: 0-23
+static INLINE int q_db(i64 d) {
+  u64 a64 = q_abs64(d);
+  u32 a = a64 > (1u << 30) ? (1u << 30) : (u32)a64;
+  u32 m = a < 2 ? 0u : (q_mb(a >> 1) < 11 ? q_mb(a >> 1) : 11);
+  return d < 0 ? 11 - (int)m : 12 + (int)m;
+}
+// rounded division by 8
+static INLINE i32 q_r8(i32 p) { return p >= 0 ? (p + 4) >> 3 : -((-p + 4) >> 3); }
+
+// --- the numerics
+// a 16-bit probability from the stretch domain (clamped to +-2047)
+static INLINE u32 jv_squash(i32 d) { return pj_sq16[q_clamp<i32>(d, -2047, 2047) + 2048]; }
+static INLINE i32 jv_stretch(u32 p16) { return pj_st16[(p16 >> 4) & 4095]; }
+// a counter's rate by its count: 2 / (2n + 3), Q16
+struct jv_recip_t {
+  u32 r[1024];
+  jv_recip_t() {
+    for (u32 i = 0; i < 1024; i++) r[i] = 131072u / (2 * i + 3);
+  }
+};
+static const jv_recip_t jv_recip;
+// A counter (komla-jpeg's): a 22-bit probability of a 1 and a 10-bit count.
+// Kept xor'ed with its starting state X, so that a table starts as zeros:
+// X = 2^31 | 1 a probability of 1/2 seen once, 2^31 of 1/2 seen never.
+enum : u32 { JV_X1 = 0x80000001u, JV_X0 = 0x80000000u };
+static INLINE u32 jv_p16(u32 s, u32 X) { return (s ^ X) >> 16; }
+static INLINE void jv_upd(u32& s, u32 X, u32 bit, u32 limit) {
+  u32 e = s ^ X;
+  u32 n = e & 1023;
+  i64 p = (i64)(e >> 10);
+  i64 np = p + ((((i64)bit << 22) - p) * (i64)jv_recip.r[n] >> 16);
+  u32 nn = n < limit ? n + 1 : n;
+  s = (((u32)np << 10) | nn) ^ X;
+}
+// the probability given the coder, P(1) in 16 bits
+static INLINE u32 jv_clamp_p(u32 p) { return p < 16 ? 16 : p > 65520 ? 65520 : p; }
+
+enum { JV_NIN = 24, JV_NX = 20, JV_WMAX = (1 << 18) - 1, JV_WINIT = 1 << 13, JV_WFINIT = 18000 };
+// decision slots
+enum { JS_ZERO = 0, JS_SIGN = 1, JS_EXP = 2, JS_M1 = 10, JS_M2 = 11, JS_M3 = 14 };
+
+// a mixer's dot product and its update (komla-jpeg's Mixer)
+template <int N>
+static INLINE i32 jv_dot(const i32* w, const i32* x) {
+  i32 s = 0;
+  for (int i = 0; i < N; i++) s += (w[i] * x[i]) >> 4;
+  return q_clamp<i32>(s >> 12, -2047, 2047);
+}
+template <int N>
+static INLINE void jv_train(i32* w, const i32* x, i32 d, u32 bit, i32 lr) {
+  i32 err = ((i32)bit << 16) - (i32)jv_squash(d);
+  i32 e = (err * lr) >> 14;
+  for (int i = 0; i < N; i++) w[i] = q_clamp<i32>(w[i] + ((x[i] * e) >> 10), -JV_WMAX, JV_WMAX);
+}
+
+// an APM (komla-jpeg's): 33 points a row, the probability interpolated
+// between the two about the stretch domain's d
+struct jv_apm {
+  u16* t;
+  u32 idx, wt;
+  void Init(sz rows) {
+    t = (u16*)mem_alloc(rows * 33 * sizeof(u16));
+    for (sz i = 0; i < rows; i++)
+      for (int j = 0; j < 33; j++) {
+        u32 v = jv_squash((j - 16) * 128);
+        t[i * 33 + j] = (u16)(v < 65535 ? v : 65535);
+      }
+  }
+  void Quit() { mem_free(t), t = nullptr; }
+  INLINE u32 pp(i32 d, sz row) {
+    u32 dd = (u32)(q_clamp<i32>(d, -2047, 2047) + 2048);
+    u32 w = dd & 127;
+    idx = (u32)(row * 33 + (dd >> 7));
+    wt = w;
+    return ((u32)t[idx] * (128 - w) + (u32)t[idx + 1] * w) >> 7;
+  }
+  INLINE void upd(u32 bit, int rate) {
+    i32 target = bit ? 65535 : 0;
+    i32 w = (i32)wt;
+    u16& a = t[idx];
+    a = (u16)((i32)a + ((((target - (i32)a) * (128 - w)) >> 7) >> rate));
+    u16& b = t[idx + 1];
+    b = (u16)((i32)b + ((((target - (i32)b) * w) >> 7) >> rate));
+  }
+};
+
+template <int f_DEC, class C>
+struct jv_fam {
+  static constexpr int ENC = f_DEC == 0;
+  typedef typename C::T T;
+  tc_rc<f_DEC>* rc;
+  T* t;
+  u32* tab[16];      // the counter tables
+  u32* row[16];      // the rows selected
+  u32 *zrow, *gt;    // the distance counters (z's rows), the sign counters
+  i32 *W[4], *WF;    // the mixers' weights
+  jv_apm A[3];
+  i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
+  sz ar0, ar1;       // the APMs'
+  i32 lr;            // the first mixers' rate now
+  // the decision's
+  i32 x[JV_NIN];
+  u32* dc;           // the distance (or sign) counter
+  u32 dcx;           // its starting state
+  // the parametric model of the value: centre and scale in 1/8 steps
+  // (ps8 0: none), and the inputs it gives the decision
+  i32 pmu8, ps8, pin, pin2;
+
+  void Init() {
+    rc = nullptr, t = nullptr;
+    for (int i = 0; i < 4; i++) W[i] = nullptr;
+    WF = nullptr;
+    for (int i = 0; i < 3; i++) A[i].t = nullptr;
+    pmu8 = ps8 = pin = pin2 = 0;
+    lr = C::lr;
+    for (int i = 0; i < JV_NIN; i++) x[i] = 0;
+  }
+  void Quit() {
+    for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
+    mem_free(WF), WF = nullptr;
+    for (int i = 0; i < 3; i++)
+      if (A[i].t) A[i].Quit();
+  }
+  static i32* mixer(sz rows, int n, i32 init) {
+    i32* w = (i32*)mem_alloc(rows * n * sizeof(i32));
+    for (sz i = 0; i < rows * n; i++) w[i] = init;
+    return w;
+  }
+  void wire(T* tt, tc_rc<f_DEC>* r) {
+    t = tt, rc = r;
+    for (int i = 0; i < 16; i++) tab[i] = C::tab(t, i);
+    W[0] = mixer((sz)C::kM0 * 16, JV_NIN, JV_WINIT);
+    W[1] = mixer((sz)C::kM1 * 16, JV_NIN, JV_WINIT);
+    W[2] = mixer((sz)C::kM2 * 16, JV_NIN, JV_WINIT);
+    W[3] = mixer(16 * 16, JV_NIN, JV_WINIT);
+    WF = mixer((sz)C::kM0 * 16, 8, JV_WFINIT);
+    // (the final mixer's unused inputs are zeros: their weights never move)
+    A[0].Init((sz)C::kS0 * 16);
+    A[1].Init((sz)C::kS1 * 16);
+    A[2].Init(32 * 16);
+  }
+  // the first mixers' rate: lr, and lrb more at the start, falling to none
+  // over the first 4000 blocks
+  void boost(u64 blocks) {
+    lr = C::lr + (blocks < 4000 ? (i32)((u64)C::lrb * (4000 - blocks) / 4000) : 0);
+  }
+
+  // the rows of the value's contexts
+  INLINE void select(const jvx& X) {
+    for (int i = 0; i < 16; i++) {
+      u32 r = C::hc[i] ? tc_hrow((u32)X.c[i], C::hc[i]) : (u32)X.c[i];
+      row[i] = tab[i] + (sz)r * 16;
+      __builtin_prefetch(row[i]);
+    }
+    zrow = C::Z(t) + (sz)X.z * 24 * 16;
+    gt = C::G(t);
+    wm[0] = X.m[0] * 16, wm[1] = X.m[1] * 16, wm[2] = X.m[2] * 16;
+    ar0 = (sz)X.s[0] * 16, ar1 = (sz)X.s[1] * 16;
+  }
+
+  // --- one decision of slot n: P(1) from the inputs, coded, learnt
+  INLINE u32 bit(int n, u32 b) {
+    for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
+    x[16] = jv_stretch(jv_p16(*dc, dcx));
+    x[17] = 256;
+    x[18] = pin;
+    x[19] = pin2;
+    i32* w0 = W[0] + (sz)(wm[0] + n) * JV_NIN;
+    i32* w1 = W[1] + (sz)(wm[1] + n) * JV_NIN;
+    i32* w2 = W[2] + (sz)(wm[2] + n) * JV_NIN;
+    int s3 = q_clamp<i32>((pin + 2048) >> 8, 0, 15);
+    i32* w3 = W[3] + (sz)(s3 * 16 + n) * JV_NIN;
+    i32 y[8];
+    y[0] = jv_dot<JV_NIN>(w0, x);
+    y[1] = jv_dot<JV_NIN>(w1, x);
+    y[2] = jv_dot<JV_NIN>(w2, x);
+    y[3] = jv_dot<JV_NIN>(w3, x);
+    y[4] = 256, y[5] = y[6] = y[7] = 0;
+    i32* wf = WF + (sz)(wm[0] + n) * 8;
+    i32 df = jv_dot<8>(wf, y);
+    u32 p0 = jv_squash(df);
+    u32 pa = A[0].pp(df, ar0 + (sz)n);
+    u32 pc = A[1].pp(df, ar1 + (sz)n);
+    u32 pd = A[2].pp(df, (sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n);
+    u32 p = jv_clamp_p((C::bw0 * p0 + C::bw1 * pa + C::bw2 * pc + C::bw3 * pd + 8) >> 4);
+    // the coder takes P(0) in 15 bits
+    u32 f = (65536 - p) >> 1;
+    if (!f_DEC && rc->tc_verbose) {
+      u32 p12 = (65536 - p) >> 4;
+      rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
+    }
+    uint bb = b;
+    rc->rc_Process(f, bb);
+    b = bb;
+    for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
+    jv_upd(*dc, dcx, b, (u32)C::limz);
+    jv_train<JV_NIN>(w0, x, y[0], b, lr);
+    jv_train<JV_NIN>(w1, x, y[1], b, lr);
+    jv_train<JV_NIN>(w2, x, y[2], b, lr);
+    jv_train<JV_NIN>(w3, x, y[3], b, lr);
+    jv_train<8>(wf, y, df, b, C::lrf);
+    A[0].upd(b, C::ar);
+    A[1].upd(b, C::ar);
+    A[2].upd(b, C::ar);
+    return b;
+  }
+
+  // --- the parametric model
+  // its CDF at x8 (1/8 steps), 16 bits: logistic (kind 0) or Laplace (1)
+  INLINE i64 cdf(i64 x8, int kind) const {
+    i64 d = (x8 - (i64)pmu8) * 256 / (i64)ps8;
+    if (kind == 0) return (i64)jv_squash((i32)q_clamp<i64>(d, -2047, 2047));
+    d = q_clamp<i64>(d, -4095, 4095);
+    return d < 0 ? (i64)(pj_lap[-d] >> 1) : 65536 - (i64)(pj_lap[d] >> 1);
+  }
+  // its mass of |value| in [a, b) (b 0: unbounded), a >= 1
+  INLINE i64 mass(i64 a, i64 b, int kind) const {
+    i64 hp = 65536, ln = 0;
+    if (b) hp = cdf(8 * b - 4, kind), ln = cdf(-8 * b + 4, kind);
+    return (hp - cdf(8 * a - 4, kind)) + (cdf(-8 * a + 4, kind) - ln);
+  }
+  static INLINE i32 stretch_ratio(i64 num, i64 den) {
+    if (den <= 0) return 0;
+    return jv_stretch((u32)q_clamp<i64>((num << 16) / den, 32, 65504));
+  }
+  // the inputs for the decision "|value| in [a, b)" given "in [lo, b)"
+  INLINE void set_param(i64 a, i64 lo, i64 b) {
+    pin = stretch_ratio(mass(a, b, 0), lo == 0 ? (i64)65536 : mass(lo, b, 0));
+    pin2 = stretch_ratio(mass(a, b, 1), lo == 0 ? (i64)65536 : mass(lo, b, 1));
+  }
+  INLINE void set_dist(int n, i64 d) { dc = zrow + q_db(d) * 16 + n, dcx = JV_X0; }
+
+  // --- a value: v coded (ENC), or decoded, given the contexts select()ed.
+  // pred8 the prediction (1/8 steps; its magnitude), spred8 the sign's,
+  // pmu8 and ps8 the parametric model's centre and scale (ps8 0: none);
+  // may_be_zero 0 where the value is known not to be zero
+  i32 value(i32 v, bool may_be_zero, i32 pred8, i32 spred8, i32 mu8, i32 s8) {
+    pmu8 = mu8, ps8 = s8;
+    u32 a = ENC ? q_abs(v) : 0;
+    i64 pa = (i64)q_abs(pred8);
+    bool on = ps8 != 0;
+    pin = pin2 = 0;
+    if (may_be_zero) {
+      set_dist(JS_ZERO, pa - 4);
+      if (on) set_param(1, 0, 0);
+      if (!bit(JS_ZERO, a != 0)) {
+        pin = pin2 = 0;
+        return 0;
+      }
+    }
+    u32 et = a ? 31 - (u32)__builtin_clz(a) : 0;
+    u32 e = 0;
+    while (e < 15) {
+      int slot = JS_EXP + (int)(e < 7 ? e : 7);
+      set_dist(slot, pa - (((i64)16 << e) - 4));
+      if (on) set_param((i64)2 << e, (i64)1 << e, 0);
+      if (!bit(slot, et > e)) break;
+      e++;
+    }
+    i64 lo = (i64)1 << e;
+    for (int i = (int)e - 1; i >= 0; i--) {
+      int slot;
+      if (e == 1)
+        slot = JS_M1;
+      else if (e == 2)
+        slot = i == 1 ? JS_M2 : JS_M2 + 1 + (int)((lo >> 1) & 1);
+      else
+        slot = i == (int)e - 1 ? JS_M3 : JS_M3 + 1;
+      i64 mid = lo + ((i64)1 << i);
+      set_dist(slot, pa - (8 * mid - 4));
+      if (on) set_param(mid, lo, lo + ((i64)2 << i));
+      if (bit(slot, a >> i & 1)) lo = mid;
+    }
+    i32 m = (i32)lo;
+    u64 cl = q_abs64((i64)q_abs(pred8) - 8 * (i64)m) >> 3;
+    u32 close = cl > 255 ? 255 : (u32)cl;
+    u32 mc = q_mb(close);
+    dc = gt + q_db(spred8) * 8 + (mc < 7 ? mc : 7), dcx = JV_X0;
+    if (on) {
+      i64 m8 = 8 * (i64)m;
+      i64 fp = cdf(m8 + 4, 0) - cdf(m8 - 4, 0);
+      i64 fn = cdf(-m8 + 4, 0) - cdf(-m8 - 4, 0);
+      pin = stretch_ratio(fn, fp + fn);
+      fp = cdf(m8 + 4, 1) - cdf(m8 - 4, 1);
+      fn = cdf(-m8 + 4, 1) - cdf(-m8 - 4, 1);
+      pin2 = stretch_ratio(fn, fp + fn);
+    }
+    u32 neg = bit(JS_SIGN, v < 0);
+    pin = pin2 = 0;
+    return neg ? -m : m;
+  }
+};
