@@ -32,9 +32,9 @@ Index d
 
 Index e
  e_mb: mb, &111111111
- e_ml: ml, 1!010010000000000
+ e_ml: ml, 1!000110110000001
  e_c1: c1, &00000000
- e_nd: nd, 1!0000000000001010
+ e_nd: nd, 1!1000000000000001
 
 Index h
  h_b4: b4, &11111111
@@ -54,17 +54,17 @@ Index k
  k_sect: sect, &000100
  k_c1: c1, &11100000
  k_ab: ab, &00000000
- k_col: col, &11000000
+ k_col: col, &01000000
  k_lc: lc, &01101000
- k_nd: nd, 1!0010000000010011
+ k_nd: nd, 1!0010000000100000
 
 Index l
  l_c6: c6, &1110111001101110
- l_c5: c5, &1000110110101010
+ l_c5: c5, &1000110110111010
 
 Index s
- s_c1: c1, &00011111
- s_b2: b2, &01111111
+ s_c1: c1, &10011111
+ s_b2: b2, &11011111
  s_lc: lc, &00000000
  s_nd: nd, 1!0000000000010000
 
@@ -74,7 +74,7 @@ Index f
  f_c1: c1, &00011111
  f_b2: b2, &00000000
  f_lc: lc, &00000000
- f_nd: nd, 1!1011000000000001
+ f_nd: nd, 1!1111000000000001
 
 Index m
  m_ml: ml, 1!0001
@@ -92,8 +92,8 @@ Index w
 #  Mixer 3's index on noise (bm.inc: in place of s, whose many contexts
 #  would each be new to a byte of noise)
 Index t
- t_c1: c1, &00011111
- t_b2: b2, &00000000
+ t_c1: c1, &00001111
+ t_b2: b2, &00111111
 
 #  (frozen: see the parameters below)
 Index n
@@ -105,11 +105,11 @@ Index g
 
 Number rA, 1, 0!0011111101
 Number rB, 1, 0!1000000000
-Number rC, 1, 0!0010000000
+Number rC, 1, 0!0010000110
 Number rD, 1, 0!1000000000
 Number rE, 1, 0!0000000100
 Number rH, 1, 0!1110110000
-Number rI, 1, 0!0000110011
+Number rI, 1, 0!0000110101
 Number rJ, 1, 0!1111000000
 Number rK, 1, 0!1100010000
 Number rL, 1, 0!0000000011
@@ -117,11 +117,11 @@ Number mwA, 1, 0!00000000
 Number mwB, 1, 0!00000110
 Number mwC, 1, 0!00000000
 Number mwD, 1, 0!00000000
-Number mwE, 1, 0!01010011
-Number mwH, 1, 0!00110010
-Number mwI, 1, 0!00000000
+Number mwE, 1, 0!01010110
+Number mwH, 1, 0!00011001
+Number mwI, 1, 0!00000011
 Number mwJ, 1, 0!00000000
-Number mwK, 1, 0!00000100
+Number mwK, 1, 0!00000001
 Number mwL, 1, 0!00000000
 #  bm.inc has the APM by f alone (rS2, qf; bw/16 the mixers' share of the
 #  final probability): rS1 and qs, the APM by s's, are frozen.
@@ -136,7 +136,7 @@ Number lrf, 1, 0!00001111
 Number ndt, 1, 0!01100
 Number lrn, 1, 0!00011111
 Number lfn, 1, 0!00011111
-Number mb, 1, 0!00101111
+Number mb, 1, 0!00101110
 ! Number fa, 1, 0!1
 Number bw, 1, 0!01100
 ! Number qs, 1, 3!0001010
