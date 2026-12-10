@@ -62,18 +62,15 @@ struct JModel : Model<f_DEC, LV> {
   i64 gcfl[4][4];
   u64 nblocks;  // blocks coded (the mixers' rate)
   int capb;     // the tables' rows: at most 2^capb (jv_fam::cap())
+  bool fits_on;  // the fits made (fits_init(), at the first image: an
+                 // archive of bytes alone needs none of their 800 KB)
   // --- the part's
   JPlane pl[4];
   int npl;
 
   void Init() {
     M::Init();
-    for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49), ls[i].Init(lsf[i].n), ls_err[i] = 256;
-    for (int i = 0; i < 2 * 2 * 8; i++) {
-      j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1);
-      els[i].Init(elsf[i].n);
-    }
-    for (int i = 0; i < 2; i++) dls[i].Init(10);
+    fits_on = false;
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
     for (int i = 0; i < 2; i++)
@@ -83,16 +80,29 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     npl = 0;
   }
+  void fits_init() {
+    for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49), ls[i].Init(lsf[i].n), ls_err[i] = 256;
+    for (int i = 0; i < 2 * 2 * 8; i++) {
+      j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1);
+      els[i].Init(elsf[i].n);
+    }
+    for (int i = 0; i < 2; i++) dls[i].Init(10);
+    fits_on = true;
+  }
   void Quit() {
-    for (auto& f : ls) f.Quit();
-    for (auto& f : els) f.Quit();
-    for (auto& f : dls) f.Quit();
+    if (fits_on) {
+      for (auto& f : ls) f.Quit();
+      for (auto& f : els) f.Quit();
+      for (auto& f : dls) f.Quit();
+      fits_on = false;
+    }
     M::Quit();
   }
 
   // --- the part's planes
   template <class JI>
   void planes_open(const JI& ji, short** coef) {
+    if (!fits_on) fits_init();
     npl = ji.nc;
     // the tables' size from the image's (as komla-jpeg), never shrinking
     u64 total = 0;

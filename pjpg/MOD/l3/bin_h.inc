@@ -90,7 +90,7 @@ static const long long H3_bin_l_Volume = tc_vmul(tc_vmul(1, (1<<11)), (1<<8)); /
 static const long long H3_bin_m_Volume = tc_vmul(tc_vmul(1, 2), 3); // 6
 static const long long H3_bin_n_Volume = tc_vmul(1, 1); // 1
 static const long long H3_bin_s_Volume = tc_vmul(tc_vmul(tc_vmul(1, (1<<5)), (1<<7)), 2); // 8192
-static const long long H3_bin_t_Volume = tc_vmul(1, 1); // 1
+static const long long H3_bin_t_Volume = tc_vmul(1, (1<<5)); // 32
 static const long long H3_bin_w_Volume = tc_vmul(tc_vmul(tc_vmul(1, (1<<2)), (1<<3)), 3); // 96
 
 #define H3_bin_USES(X) X(wd) X(c2) X(c3) X(c1) X(mb) X(ml) X(nd) X(b4) X(ab) X(c4) X(c5) X(b2) X(sect) X(col) X(lc) X(c6)

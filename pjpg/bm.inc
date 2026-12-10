@@ -17,9 +17,10 @@
 //  - the mixers' inputs: the ten counters' P stretched, the Q of the four
 //    with the slowest rates, the match model's prediction and the bias,
 //    16 in all, so that a mixer's row is a cache line; three mixers (by
-//    the m, w and s indices) and a final one (by node), in 32-bit
-//    arithmetic: each product shifted by 4 before the sum, a weight's step
-//    the input times the error (by 2^6) by 2^10, a weight in +-2^20;
+//    the m, w and s indices; on noise, the third by t) and a final one
+//    (by node), in 32-bit arithmetic: each product shifted by 4 before the
+//    sum, a weight's step the input times the error (by 2^6) by 2^10, a
+//    weight in +-2^20;
 //  - the APM by f, refining the final probability by the final mixer's
 //    output, in rows of up to 16 points, each point its refinement and
 //    count side by side, a row a cache line;
@@ -273,9 +274,9 @@ template <int f_DEC, class C> struct bm_fam {
     rc = r;
     tc_ifits("mixer", C::kM, (sz)ND * NIN);
     tc_ifits("mixer 2", C::kW, (sz)ND * NIN);
-    tc_ifits("mixer 3", C::kS, (sz)ND * NIN);
+    tc_ifits("mixer 3", C::kS + C::kT, (sz)ND * NIN);
     tc_ifits("the APM", C::kF, (sz)ND * BM_AQ);
-    nW1 = C::kM * ND, nW2 = C::kW * ND, nW3 = C::kS * ND, nA2 = C::kF * ND;
+    nW1 = C::kM * ND, nW2 = C::kW * ND, nW3 = (C::kS + C::kT) * ND, nA2 = C::kF * ND;
     W1 = (i32 *)tc_map(nW1 * NIN * 4, "mixer 1"), C1 = (u8 *)tc_map(nW1, "mixer 1");
     W2 = (i32 *)tc_map(nW2 * NIN * 4, "mixer 2"), C2 = (u8 *)tc_map(nW2, "mixer 2");
     W3 = (i32 *)tc_map(nW3 * NIN * 4, "mixer 3"), C3 = (u8 *)tc_map(nW3, "mixer 3");
@@ -380,7 +381,12 @@ template <int f_DEC, class C> struct bm_fam {
       so[k] = (int)(cs[k] - ct0);
       CM_PREFETCH(cs[k]);
     }
-    rs = (C::hS ? tc_hrow((u32)x.s, C::hS) : (u32)x.s) * 256;
+    //  (on noise, mixer 3's rows by t, after s's: by s, nearly every byte
+    //  of noise would take the rows of a context not yet seen, four pages)
+    if(x.r)
+      rs = ((u32)C::kS + (C::hT ? tc_hrow((u32)x.t, C::hT) : (u32)x.t)) * 256;
+    else
+      rs = (C::hS ? tc_hrow((u32)x.s, C::hS) : (u32)x.s) * 256;
     rf = (C::hF ? tc_hrow((u32)x.f, C::hF) : (u32)x.f) * 256;
     rm = (C::hM ? tc_hrow((u32)x.m, C::hM) : (u32)x.m) * 256;
     rw = (u32)x.w * 256;

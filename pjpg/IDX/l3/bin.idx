@@ -89,9 +89,11 @@ Index w
  w_lc: lc, &00000000
  w_nd: nd, 1!0000000000010001
 
-#  (frozen: see the parameters below)
+#  Mixer 3's index on noise (bm.inc: in place of s, whose many contexts
+#  would each be new to a byte of noise)
 Index t
-!t_pos: pos, 1!0
+ t_c1: c1, &00011111
+ t_b2: b2, &00000000
 
 #  (frozen: see the parameters below)
 Index n
@@ -142,7 +144,7 @@ Number qf, 1, 3!0100001
 
 
 #  Frozen: what bin never reads, which live would only take opt.pl's trials:
-#  it codes with bit() alone: no mantissa (rT, mwT, mt, index t); no hint (lrm, mbm, index n); no signs (rG, mwG, index g).
+#  it codes with bit() alone: no mantissa (rT, mwT, mt); no hint (lrm, mbm, index n); no signs (rG, mwG, index g).
 ! Number rT, 1, 0!00000000
 ! Number mwT, 1, 0!00000000
 ! Number mt, 1, 0!000

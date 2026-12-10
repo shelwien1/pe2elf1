@@ -16,9 +16,10 @@ endif
 OPT    ?= -O2
 PARCH  ?= -march=x86-64-v3
 MINGW  ?= x86_64-w64-mingw32-g++
-# no C++ library: no exceptions or RTTI, no C++ headers, not linked with it
+# no C++ library: no exceptions or RTTI, no C++ headers, not linked with it;
+# no library linked that nothing calls (libm, libgcc_s: a faster start)
 FLAGS  := -std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++ -Wno-format -ILib3
-LIBS   := -nostdlib++
+LIBS   := -nostdlib++ -Wl,--as-needed
 SRC    := pjpg.cpp $(wildcard *.inc) $(wildcard MOD/l3/*.inc) $(wildcard Lib3/*)
 CORPUS ?= test/corpus
 
