@@ -34,7 +34,13 @@ Implementation rules:
 - Everything else is stored through the byte model as a raw part: lossless, hierarchical,
   DNL, truncated or damaged images, and any image whose scans the scan writer does not
   reproduce exactly.
-- Not built: stripes, threads, speed levels.
+- Not part of the design: stripes (one model state runs through the archive, section 6),
+  threads, and speed levels (one model, level 3). Every recoded image, of any kind, goes
+  through that model. On arithmetic-coded images this makes pjpg slower than komla-jpeg -3,
+  which can only code them as bytes, with its faster byte model: pjpg's archives are 25 %
+  smaller and take 1.6 times as long; on 12-bit images the two take about the same time. A
+  lighter model for these images, or coding them as bytes, was considered and declined in
+  favour of the size (README, Results).
 
 ## 2. Directory layout
 
