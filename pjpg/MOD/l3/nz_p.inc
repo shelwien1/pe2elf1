@@ -20,49 +20,40 @@ void H3_nz_make( const H_nz_v & D, tcx & X ) {
   H_nz_VARS(H_LOCAL)
 
   a = 0;
-  a = a*50 + H3_nz_a_pred[__min(49,__max(0,(pred)-(1-1)))];
-  a = a*2 + (((cls)>0+(1-1)));
+  a = a*14 + H3_nz_a_pred[__min(49,__max(0,(pred)-(1-1)))];
 
   b = 0;
-  b = (b<<5) + (((nza)&31)); // 11111
-  b = (b<<5) + (((nzl)&31)); // 11111
-  b = b*2 + (((cls)>0+(1-1)));
+  b = (b<<4) + ((((nza)>>1)&15)); // 11110
+  b = (b<<3) + ((((nzl)>>1)&7)); // 01110
 
   c = 0;
-  c = c*50 + H3_nz_c_lnz[__min(49,__max(0,(lnz)-(1-1)))];
+  c = c*8 + H3_nz_c_lnz[__min(49,__max(0,(lnz)-(1-1)))];
   c = (c<<4) + (((lact)&15)); // 1111
-  c = c*2 + (((cls)>0+(1-1)));
-  c = c*2 + (((ha)>0+(1-1)));
-  c = c*2 + (((hl)>0+(1-1)));
 
   d = 0;
-  d = d*50 + H3_nz_d_nal[__min(49,__max(0,(nal)-(1-1)))];
-  d = d*50 + H3_nz_d_nar[__min(49,__max(0,(nar)-(1-1)))];
-  d = d*2 + (((cls)>0+(1-1)));
+  d = d*17 + H3_nz_d_nal[__min(49,__max(0,(nal)-(1-1)))];
+  d = d*16 + H3_nz_d_nar[__min(49,__max(0,(nar)-(1-1)))];
 
   e = 0;
-  e = e*50 + H3_nz_e_npr[__min(49,__max(0,(npr)-(1-1)))];
-  e = (e<<4) + (((spr)&15)); // 1111
-  e = e*12 + H3_nz_e_pred[__min(27,__max(0,(pred)-(1-1)))];
-  e = e*2 + (((cls)>0+(1-1)));
+  e = e*11 + H3_nz_e_npr[__min(49,__max(0,(npr)-(1-1)))];
+  e = (e<<3) + ((((spr)>>1)&7)); // 1110
+  e = e*3 + (((pred)>1+(1-1))+((pred)>26+(1-1)));
 
   h = 0;
-  h = h*12 + H3_nz_h_pred[__min(27,__max(0,(pred)-(1-1)))];
+  h = h*4 + H3_nz_h_pred[__min(27,__max(0,(pred)-(1-1)))];
   h = h*12 + H3_nz_h_npr[__min(27,__max(0,(npr)-(1-1)))];
-  h = h*2 + (((ha)>0+(1-1)));
   h = h*2 + (((hl)>0+(1-1)));
-  h = h*2 + (((cls)>0+(1-1)));
 
   i = 0;
-  i = i*12 + H3_nz_i_nza[__min(27,__max(0,(nza)-(1-1)))];
-  i = i*12 + H3_nz_i_nzl[__min(27,__max(0,(nzl)-(1-1)))];
-  i = i*12 + H3_nz_i_npr[__min(27,__max(0,(npr)-(1-1)))];
+  i = i*7 + H3_nz_i_nza[__min(27,__max(0,(nza)-(1-1)))];
+  i = i*4 + H3_nz_i_nzl[__min(27,__max(0,(nzl)-(1-1)))];
+  i = i*4 + H3_nz_i_npr[__min(27,__max(0,(npr)-(1-1)))];
   i = i*2 + (((cls)>0+(1-1)));
 
   j = 0;
-  j = j*12 + H3_nz_j_lnz[__min(27,__max(0,(lnz)-(1-1)))];
-  j = j*12 + H3_nz_j_pred[__min(27,__max(0,(pred)-(1-1)))];
-  j = j*12 + H3_nz_j_npr[__min(27,__max(0,(npr)-(1-1)))];
+  j = j*11 + H3_nz_j_lnz[__min(27,__max(0,(lnz)-(1-1)))];
+  j = j*4 + H3_nz_j_pred[__min(27,__max(0,(pred)-(1-1)))];
+  j = j*9 + H3_nz_j_npr[__min(27,__max(0,(npr)-(1-1)))];
   j = j*2 + (((cls)>0+(1-1)));
 
   k = 0;
@@ -70,15 +61,15 @@ void H3_nz_make( const H_nz_v & D, tcx & X ) {
   k = k*2 + (((hb)>0+(1-1)));
 
   l = 0;
-  l = l*50 + H3_nz_l_npr[__min(49,__max(0,(npr)-(1-1)))];
+  l = l*22 + H3_nz_l_npr[__min(49,__max(0,(npr)-(1-1)))];
   l = l*2 + (((cls)>0+(1-1)));
 
   s = 0;
-  s = s*50 + H3_nz_s_pred[__min(49,__max(0,(pred)-(1-1)))];
+  s = s*10 + H3_nz_s_pred[__min(49,__max(0,(pred)-(1-1)))];
   s = s*2 + (((cls)>0+(1-1)));
 
   f = 0;
-  f = f*12 + H3_nz_f_pred[__min(27,__max(0,(pred)-(1-1)))];
+  f = f*8 + H3_nz_f_pred[__min(27,__max(0,(pred)-(1-1)))];
   f = f*2 + (((cls)>0+(1-1)));
 
   m = 0;
@@ -86,8 +77,7 @@ void H3_nz_make( const H_nz_v & D, tcx & X ) {
   m = m*2 + (((hb)>0+(1-1)));
 
   w = 0;
-  w = w*12 + H3_nz_w_npr[__min(27,__max(0,(npr)-(1-1)))];
-  w = w*2 + (((cls)>0+(1-1)));
+  w = w*4 + H3_nz_w_npr[__min(27,__max(0,(npr)-(1-1)))];
 
   t = 0;
 

@@ -1,67 +1,60 @@
 
-static const byte H3_ne_a_nz[27+1]={ 0,1,2,3,4,5,6,6,7,7,7,8,8,8,8,9,9,9,9,9,10,10,10,10,10,10,10,11 };
-static const byte H3_ne_a_nbc[7+1]={ 0,1,2,3,4,5,6,7 };
+static const byte H3_ne_a_nz[27+1]={ 0,0,1,1,1,2,2,2,2,2,3,3,3,3,4,4,4,4,4,4,4,5,5,5,5,5,5,5 };
 
-static const byte H3_ne_b_npred[7+1]={ 0,1,2,3,4,5,6,7 };
 
-static const byte H3_ne_c_nbc[7+1]={ 0,1,2,3,4,5,6,7 };
-static const byte H3_ne_c_npred[7+1]={ 0,1,2,3,4,5,6,7 };
+static const byte H3_ne_c_nbc[7+1]={ 0,1,1,2,2,3,4,4 };
+static const byte H3_ne_c_npred[7+1]={ 0,0,1,2,3,4,5,5 };
 
-static const byte H3_ne_d_nzt[7+1]={ 0,1,2,3,4,5,6,7 };
-static const byte H3_ne_d_nz[27+1]={ 0,1,2,3,4,5,6,6,7,7,7,8,8,8,8,9,9,9,9,9,10,10,10,10,10,10,10,11 };
+static const byte H3_ne_d_nz[27+1]={ 0,0,0,0,1,1,1,2,2,2,2,2,3,3,3,3,3,4,4,4,5,5,5,5,5,5,6,6 };
 
-static const byte H3_ne_e_npred[7+1]={ 0,1,2,3,4,5,6,7 };
 
 static const byte H3_ne_f_npred[3+1]={ 0,1,2,3 };
 
 
-static const byte H3_ne_h_nbc[7+1]={ 0,1,2,3,4,5,6,7 };
-static const byte H3_ne_h_nzt[7+1]={ 0,1,2,3,4,5,6,7 };
+static const byte H3_ne_h_nbc[7+1]={ 0,1,2,3,4,5,5,6 };
+static const byte H3_ne_h_nzt[7+1]={ 0,0,1,2,2,3,3,4 };
 
-static const byte H3_ne_i_nz[49+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49 };
-
-static const byte H3_ne_j_npred[7+1]={ 0,1,2,3,4,5,6,7 };
-static const byte H3_ne_j_nzt[7+1]={ 0,1,2,3,4,5,6,7 };
-
-static const byte H3_ne_k_nbc[7+1]={ 0,1,2,3,4,5,6,7 };
-
-static const byte H3_ne_l_nz[27+1]={ 0,1,2,3,4,5,6,6,7,7,7,8,8,8,8,9,9,9,9,9,10,10,10,10,10,10,10,11 };
+static const byte H3_ne_i_nz[49+1]={ 0,1,1,1,1,1,2,2,2,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4,5,5,5,5,6,6,6,7,7,7,7,7,7,7,7,8,8,9,9,9,9,9,9,9,9,9 };
 
 
 
-static const byte H3_ne_s_npred[7+1]={ 0,1,2,3,4,5,6,7 };
+static const byte H3_ne_l_nz[27+1]={ 0,1,1,2,3,3,3,3,4,4,4,4,4,4,4,5,5,5,6,6,6,6,6,6,6,6,6,7 };
 
 
-static const byte H3_ne_w_nbc[7+1]={ 0,1,2,3,4,5,6,7 };
+
+static const byte H3_ne_s_npred[7+1]={ 0,1,2,3,4,4,5,5 };
 
 
-static const int H3_ne_rA = (255+0) * (1);
-static const int H3_ne_rB = (255+0) * (1);
-static const int H3_ne_rC = (255+0) * (1);
-static const int H3_ne_rD = (255+0) * (1);
-static const int H3_ne_rE = (255+0) * (1);
-static const int H3_ne_rH = (255+0) * (1);
-static const int H3_ne_rI = (255+0) * (1);
-static const int H3_ne_rJ = (255+0) * (1);
-static const int H3_ne_rK = (255+0) * (1);
-static const int H3_ne_rL = (255+0) * (1);
-static const int H3_ne_mwA = (0+0) * (1);
-static const int H3_ne_mwB = (0+0) * (1);
-static const int H3_ne_mwC = (0+0) * (1);
-static const int H3_ne_mwD = (0+0) * (1);
-static const int H3_ne_mwE = (0+0) * (1);
-static const int H3_ne_mwH = (0+0) * (1);
-static const int H3_ne_mwI = (0+0) * (1);
-static const int H3_ne_mwJ = (0+0) * (1);
-static const int H3_ne_mwK = (0+0) * (1);
-static const int H3_ne_mwL = (0+0) * (1);
+static const byte H3_ne_w_nbc[7+1]={ 0,1,2,3,4,5,5,5 };
+
+
+static const int H3_ne_rA = (1008+0) * (1);
+static const int H3_ne_rB = (977+0) * (1);
+static const int H3_ne_rC = (922+0) * (1);
+static const int H3_ne_rD = (73+0) * (1);
+static const int H3_ne_rE = (980+0) * (1);
+static const int H3_ne_rH = (818+0) * (1);
+static const int H3_ne_rI = (984+0) * (1);
+static const int H3_ne_rJ = (1008+0) * (1);
+static const int H3_ne_rK = (736+0) * (1);
+static const int H3_ne_rL = (960+0) * (1);
+static const int H3_ne_mwA = (15+0) * (1);
+static const int H3_ne_mwB = (9+0) * (1);
+static const int H3_ne_mwC = (64+0) * (1);
+static const int H3_ne_mwD = (19+0) * (1);
+static const int H3_ne_mwE = (2+0) * (1);
+static const int H3_ne_mwH = (136+0) * (1);
+static const int H3_ne_mwI = (16+0) * (1);
+static const int H3_ne_mwJ = (131+0) * (1);
+static const int H3_ne_mwK = (5+0) * (1);
+static const int H3_ne_mwL = (1+0) * (1);
 static const int H3_ne_rS1 = (8+0) * (1);
 static const int H3_ne_rS2 = (8+0) * (1);
-static const int H3_ne_lr = (15+0) * (1);
+static const int H3_ne_lr = (10+0) * (1);
 static const int H3_ne_mb = (32+0) * (1);
-static const int H3_ne_bw = (12+0) * (1);
-static const int H3_ne_qs = (30+3) * (1);
-static const int H3_ne_qf = (16+3) * (1);
+static const int H3_ne_bw = (13+0) * (1);
+static const int H3_ne_qs = (62+3) * (1);
+static const int H3_ne_qf = (65+3) * (1);
 static const int H3_ne_rT = (255+0) * (1);
 static const int H3_ne_mwT = (0+0) * (1);
 static const int H3_ne_mt = (2+0) * (1);
@@ -86,25 +79,25 @@ static const int H3_ne_hT = (0+0) * (1);
 static const int H3_ne_hN = (0+0) * (1);
 
 
-static const long long H3_ne_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 12), 8), 2), 2); // 768
-static const long long H3_ne_b_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 8), (1<<4)), 2); // 512
-static const long long H3_ne_c_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 8), 8), 2); // 256
-static const long long H3_ne_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 8), 12), 2); // 384
-static const long long H3_ne_e_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<4)), 8), 2); // 512
+static const long long H3_ne_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 6), 3), 1), 1); // 18
+static const long long H3_ne_b_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 3), (1<<3)), 1); // 48
+static const long long H3_ne_c_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 5), 6), 1); // 30
+static const long long H3_ne_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 3), 7), 1); // 21
+static const long long H3_ne_e_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), (1<<4)), 1), 1); // 16
 static const long long H3_ne_f_Volume = tc_vmul(tc_vmul(1, 2), 4); // 8
 static const long long H3_ne_g_Volume = tc_vmul(1, 1); // 1
-static const long long H3_ne_h_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 8), 8), 2), 2); // 512
-static const long long H3_ne_i_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 50), 2); // 200
-static const long long H3_ne_j_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 8), 8), 2); // 256
-static const long long H3_ne_k_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<4)), 8), 2); // 512
-static const long long H3_ne_l_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<4)), 12), 2); // 768
-static const long long H3_ne_m_Volume = tc_vmul(tc_vmul(1, 2), 2); // 4
+static const long long H3_ne_h_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 7), 5), 2), 1); // 70
+static const long long H3_ne_i_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 10), 2); // 40
+static const long long H3_ne_j_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 3), 2), 2); // 24
+static const long long H3_ne_k_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<4)), 3), 1); // 96
+static const long long H3_ne_l_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), (1<<4)), 8), 2); // 256
+static const long long H3_ne_m_Volume = tc_vmul(tc_vmul(1, 1), 1); // 1
 static const long long H3_ne_n_Volume = tc_vmul(1, 1); // 1
-static const long long H3_ne_s_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 8), 2); // 32
+static const long long H3_ne_s_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 6), 2); // 24
 static const long long H3_ne_t_Volume = tc_vmul(1, 1); // 1
-static const long long H3_ne_w_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 8), 2); // 32
+static const long long H3_ne_w_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 6), 1); // 6
 
-#define H3_ne_USES(X) X(edge) X(nz) X(nbc) X(hn) X(cls) X(npred) X(spred) X(nzt) X(act)
+#define H3_ne_USES(X) X(nz) X(nbc) X(edge) X(npred) X(spred) X(nzt) X(act) X(hn) X(cls)
 
 struct H3_ne_T {
   cm_cnt2 H3_ne_A[tc_rows(H3_ne_a_Volume, H3_ne_hA) * H_ne_ND];
