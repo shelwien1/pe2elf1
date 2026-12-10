@@ -858,13 +858,13 @@ Speed reference: `big_420.jpg` 4.89 s compress, 4.82 s decompress. Targets are i
 | writer | regeneration equals the source for every corpus image; decision log consumed exactly |
 | trace | test build with the floating-point reference fits: predictor values (`pls`, `pbl`, `pdc`, counts) equal komla-jpeg -3 block by block, on images of one stripe |
 | fits | fixed-point fits against the reference fits: compressed size |
-| no floating point | no `float` or `double` token in the codec's sources; `nm` of the binary shows no libm and no soft-float symbol |
+| no floating point | no `float` or `double` token in the codec's sources; `nm` of the binary shows no libm and no soft-float symbol; `make nofp` (GCC, `-mgeneral-regs-only`) builds and writes the same archives |
 | no C++ runtime | builds with `-nostdinc++ -nostdlib++`; `nm` shows no `std::`, `__cxa_`, `__gxx_` symbol |
 | tables | on the reference host, `tools/gentab` reproduces the committed `tables.inc` |
 | damage | bytes flipped, cut, inserted in JPEGs (as `../komla-jpeg/tests/damage.py`): round trip holds |
 | archive damage | damaged archives: no crash, error reported |
 | stack | deepest yield depth reported with `-v`; must stay under `STKPAD` |
-| sanitizers | UBSan build; ASan needs the two stack copies in `coro3b.inc` exempted (section 15) |
+| sanitizers | UBSan and ASan (`make san`: no stack instrumentation, section 15) |
 | Windows | MinGW build under wine: same archives |
 
 Corpus: the komla-jpeg test set plus files with several images, images inside other data,
@@ -908,25 +908,29 @@ that, sizes are compared.
 
 ## 15. Open points
 
-1. Whether the sources from jpegdet and ttf-2 compile as C++20 with `-nostdinc++` and without
-   `-fpermissive`, with GCC and Clang, on Linux. ttf-2 builds as C++11; jpegdet's `gc.bat`
-   uses C++23 with `-fpermissive`.
-2. The exact input offset jpegdet reports for a scan's end when fill bytes precede the next
-   marker; it defines the scan span and the tail bytes.
-3. Rejected candidates: all consumed bytes become raw. An image embedded in a rejected one
-   is then missed. A bounded rescan is the alternative.
-4. Table sizes (`h` = 16 everywhere) follow komla-jpeg's cap for one stripe. Without stripes
-   larger tables may pay for large images.
-5. `nz` and `ne` start in komla-jpeg's shape (one mixer). The stock family's three mixers are
-   a one-line change to try in M5.
-6. ASan reads the stack redzones during Lib3's stack copy. A test-only exemption of the two
-   copy loops is needed, or sanitizer coverage stays UBSan plus valgrind.
-7. Licence texts for the files taken from the two archives.
-8. Whether Lib3's own `setjmp` replacement saves floating-point registers. If it does not,
-   compiling the plain path with `-mgeneral-regs-only` is a stricter no-floating-point check
-   than the source scan.
-9. How much the Gauss-Seidel fits lose against an exact solve is not measured yet; 7.10 names
-   the alternative.
+As they were settled:
+
+1. The sources compile as C++20 with `-nostdinc++`, without `-fpermissive`, with GCC, Clang
+   and MinGW-w64 GCC.
+2. Whatever offset jpegdet reports for a scan's end, the bytes between the end of the
+   regenerated scan and the end of its span are the scan's tail, which is side information
+   (`kSdTail`, `kCtlTailLen`), so fill bytes before a marker round-trip.
+3. Kept as planned: a rejected candidate's consumed bytes become raw, except that a parse that
+   stops at a second SOI goes on from that SOI. An image inside a rejected one is missed
+   otherwise.
+4. Section 16, "Table rows".
+5. `nz` and `ne` use the stock family's three mixers (indices `m`, `w`, `s`), tuned with the
+   rest.
+6. No exemption: the sanitizer build has no stack instrumentation (`--param asan-stack=0`)
+   and runs with the `ASAN_OPTIONS` of `Makefile`'s `san` target.
+7. Open: the repository's `LICENSE` is the only licence text in the tree.
+8. On x86-64 Lib3 uses `__builtin_setjmp` and `__builtin_longjmp`, which keep only the frame,
+   the stack pointer and the resume address (the compiler treats every register as
+   clobbered there). `make nofp` builds with GCC's `-mgeneral-regs-only`, which refuses any
+   floating-point or vector code: it builds, and writes the same archives.
+9. The integer fits (Gauss-Seidel, section 16) cost 0.035 % against komla-jpeg's (doubles,
+   Cholesky after every 16 updates, `./mk.sh ref`): 1,073,491 against 1,073,118 bytes on 23
+   images.
 
 ## 16. As built
 

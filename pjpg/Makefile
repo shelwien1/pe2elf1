@@ -6,6 +6,8 @@
 #   make CXX=g++      GCC (same archives)
 #   make pjpg.exe     Windows x86-64, MinGW-w64 cross build (same archives)
 #   make san          ./pjpg-san: GCC with ASan and UBSan, for damage tests
+#   make nofp         ./pjpg-nofp: GCC with -mgeneral-regs-only, which refuses
+#                     any floating-point or vector code (same archives)
 #   make test CORPUS=DIR
 #                     round trip of the files in DIR (test/rt.sh)
 ifeq ($(origin CXX),default)
@@ -37,10 +39,16 @@ pjpg-san: $(SRC)
 
 san: pjpg-san
 
+# the integer-only check: GCC stops on any float or double operation
+pjpg-nofp: $(SRC)
+	g++ $(OPT) -mgeneral-regs-only $(FLAGS) -o $@ pjpg.cpp $(LIBS)
+
+nofp: pjpg-nofp
+
 test: pjpg
 	test/rt.sh ./pjpg $(CORPUS)
 
 clean:
-	rm -f pjpg pjpg.exe pjpg-san pjpg-tune pjpg-ref famtune
+	rm -f pjpg pjpg.exe pjpg-san pjpg-nofp pjpg-tune pjpg-ref famtune
 
-.PHONY: all san test clean
+.PHONY: all san nofp test clean

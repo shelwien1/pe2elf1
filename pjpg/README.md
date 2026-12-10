@@ -97,6 +97,7 @@ a function of what it coded before, so the decoder repeats the encoder's steps.
 | `test/damage.py archive PJPG FILE...` | every byte of the archive damaged (three bit flips) and cut: decoding fails without output, or restores the input |
 | `test/damage.py input PJPG FILE...` | damaged JPEGs (flips, cuts, insertions) round-trip |
 | `make san` | `./pjpg-san` (GCC, ASan and UBSan) for the two above; run with `ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0:intercept_memcpy=0` (the coroutines copy their stacks) |
+| `make nofp` | `./pjpg-nofp`, built with GCC's `-mgeneral-regs-only`, which refuses any floating-point or vector code; it must write the same archives |
 | `test/mkcorpus.py SRC.jpg DIR` | a corpus of variants of one photograph (Pillow), and the cases around images |
 | `test/tabcheck.cpp` | `tables.inc` against its definition |
 
