@@ -165,6 +165,9 @@ struct pjpg : Coroutine, pjpg0 {
     saw_Adobe_marker = 0;
     progressive_mode = 0;
     arith_code = 0;
+    // (pjpg) the conditioning a DAC segment would change: T.81's defaults,
+    // libjpeg's get_soi
+    for( k=0; k<16; k++ ) { arith_dc_L[k] = 0; arith_dc_U[k] = 1; arith_ac_K[k] = 5; }
     restart_interval = 0;
     eoi_reached = 0;
     input_scan_number = 0;

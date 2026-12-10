@@ -113,7 +113,8 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < npl; c++) {
       JPlane& p = pl[c];
       p.w = ji.pw[c], p.h = ji.ph[c];
-      for (int k = 0; k < 64; k++) p.q[k] = ji.q[c][k] > 0 ? ji.q[c][k] : 1;
+      // (a coefficient coded shifted right by sh: its step 2^sh times larger)
+      for (int k = 0; k < 64; k++) p.q[k] = (ji.q[c][k] > 0 ? ji.q[c][k] : 1) << ji.sh[c][k];
       p.luma = c == 0;
       p.sx = ji.hs[0] / ji.hs[c] > 1 ? ji.hs[0] / ji.hs[c] : 1;
       p.sy = ji.vs[0] / ji.vs[c] > 1 ? ji.vs[0] / ji.vs[c] : 1;
@@ -143,10 +144,47 @@ struct JModel : Model<f_DEC, LV> {
     npl = 0;
   }
 
+  // Whether every value of each coefficient is a multiple of 2^sh (the
+  // compressor's check before it codes them shifted: it holds by the way
+  // progressive scans store values, for an image whose scans parsed)
+  template <class JI>
+  static bool planes_multiples(const JI& ji, short* const* coef) {
+    for (int c = 0; c < ji.nc; c++) {
+      short m[64];
+      bool any = false;
+      for (int k = 0; k < 64; k++) m[k] = (short)((1 << ji.sh[c][k]) - 1), any |= m[k] != 0;
+      if (!any) continue;
+      const short* p = coef[c];
+      for (sz i = 0, n = (sz)ji.pw[c] * ji.ph[c]; i < n; i++, p += 64) {
+        short o = 0;
+        for (int k = 0; k < 64; k++) o |= (short)(p[k] & m[k]);
+        if (o) return false;
+      }
+    }
+    return true;
+  }
+  // the planes shifted right by sh (compressing, before they are coded) or
+  // left (after: back, or the values decoded)
+  template <class JI>
+  static void planes_shift(const JI& ji, short** coef, bool left) {
+    for (int c = 0; c < ji.nc; c++) {
+      const u8* sh = ji.sh[c];
+      short* p = coef[c];
+      for (sz i = 0, n = (sz)ji.pw[c] * ji.ph[c]; i < n; i++, p += 64)
+        for (int k = 0; k < 64; k++) p[k] = left ? (short)((i32)p[k] * (1 << sh[k])) : (short)(p[k] >> sh[k]);
+    }
+  }
+
   // the coefficients of a part: coded from the planes coef[] (ENC), or
-  // decoded into them (zeros to start)
+  // decoded into them (zeros to start); shifted right by sh while coded
   template <class JI>
   void code_jpeg(const JI& ji, short** coef) {
+    if (ENC && ji.shifted) planes_shift(ji, coef, false);
+    code_planes(ji, coef);
+    if (ji.shifted) planes_shift(ji, coef, true);
+  }
+  template <class JI>
+  void code_planes(const JI& ji, short** coef) {
     planes_open(ji, coef);
     for (int c = 0; c < npl; c++)
       for (int by = 0; by < pl[c].h; by++) {

@@ -511,6 +511,7 @@ int  ar_dc_context[4];
 byte ar_dc_stats[16][64];
 byte ar_ac_stats[16][256];
 uint ar_dead;                 // set once the coder hits a bad code
+int  ar_v;                    // (pjpg) the AC value ar_decode_ac_val decoded last
 
 // The arithmetic coder's own byte fetch.  Same FF00 / marker rules as the
 // Huffman bit reader; once a marker is seen it feeds zeroes, as libjpeg does.
@@ -619,7 +620,7 @@ uint ar_decode_ac_val( uint tbl, byte* st, int k ) {
   v = m;
   st += 14;
   while( m >>= 1 ) if( arith_decode(st) ) v |= m;
-  (void)v; (void)sign;
+  v += 1; ar_v = sign ? -v : v;
   return 1;
 }
 
@@ -792,7 +793,7 @@ uint next_marker_now( void ) {
 // predictors.  0 if what follows is not a restart marker, which ends the scan.
 uint process_restart( void ) {
   uint i,m;
-  if( f_capture ) cap_pad();
+  if( f_capture && !arith_code ) cap_pad();
   e_bits = 0; e_buf = 0;
   m = next_marker_now();
   if( (m==0) || ((m & 0xF8) != M_RST0) ) return 0;
@@ -851,7 +852,7 @@ uint scan_decodable( void ) {
   if( f_SOS==0 ) return 0;
   if( (comps_in_scan<1) || (comps_in_scan>4) ) return 0;
   if( !scan_params_valid() ) return 0;
-  if( data_precision!=8 ) return 0;              // libjpeg's decoders are 8-bit
+  if( (data_precision!=8) && (data_precision!=12) ) return 0;  // (pjpg: 12-bit too, M8)
   if( Se>63 ) return 0;
   for( i=0; i<uint(comps_in_scan); i++ ) {
     if( cur_comp_info[i]==0 ) return 0;          // header never resolved it
@@ -951,7 +952,12 @@ uint decode_scan( void ) {
 
       nz_pos = row*MCUs_per_row + col;    // only meaningful when non-interleaved
 
-      if( f_capture ) {
+      if( f_capture && arith_code ) {
+        cap_mcu_at( row, col );
+        if( progressive_mode==0 )   mcu_ok = cap_ar_mcu_seq();
+        else if( Ss==0 )            mcu_ok = (Ah==0) ? cap_ar_mcu_dc_first() : cap_ar_mcu_dc_refine();
+        else                        mcu_ok = (Ah==0) ? cap_ar_mcu_ac_first() : cap_ar_mcu_ac_refine();
+      } else if( f_capture ) {
         cap_mcu_at( row, col );
         if( progressive_mode==0 )   mcu_ok = cap_mcu_seq();
         else if( Ss==0 )            mcu_ok = (Ah==0) ? cap_mcu_dc_first() : cap_mcu_dc_refine();
@@ -992,7 +998,7 @@ uint decode_scan( void ) {
   }
 
 done:
-  if( f_capture ) cap_pad();
+  if( f_capture && !arith_code ) cap_pad();
   if( e_short )  { pjpg_warn( "entropy data ran out before the scan was complete" ); e_scan_ok = 0; }
   if( ar_dead )  { pjpg_warn( "bad arithmetic code in the scan" ); e_scan_ok = 0; }
 
@@ -1020,7 +1026,9 @@ done:
 // (jdhuff.c decode_mcu, jdphuff.c decode_mcu_DC_first, _DC_refine,
 // _AC_first, _AC_refine) storing into coefficient planes, one per component,
 // 64 shorts per block in natural order, sized in whole MCUs of the frame
-// (cpw x cph blocks). JCOEF arithmetic wraps as libjpeg's does.
+// (cpw x cph blocks). JCOEF arithmetic wraps as libjpeg's does. An
+// arithmetic-coded scan goes through cap_ar_mcu_* (jdarith.c's), logging
+// nothing.
 //
 // Besides the coefficients, what they do not determine goes into the side
 // log (slog), one byte per entry, in the order the scan writer (jwrite.inc)
@@ -1279,6 +1287,113 @@ uint cap_mcu_ac_refine( void ) {
     }
     EOBRUN--;
     slog_push( EOBRUN==0 );
+  }
+  e_blocks++;
+  return 1;
+}
+
+// ---- (pjpg) the arithmetic decoders, capturing --------------------------------
+// jdarith.c's decode_mcu*, the coefficients stored as libjpeg stores them;
+// an arithmetic scan logs nothing (its encoder has no choices to make).
+
+// jdarith.c decode_mcu
+uint cap_ar_mcu_seq( void ) {
+  uint blkn,ci,tbl; int k; byte* st;
+  if( ar_dead ) return 1;
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    short* b = cblk[blkn];
+    bzero( b, 64 );
+    ci = uint(MCU_membership[blkn]);
+    tbl = uint(comp_info[cs_cmp[ci]].dc_tbl_no) & 15;
+    if( !ar_decode_dc(ci,tbl) ) return 1;
+    b[0] = short( ar_last_dc[ci] );
+    tbl = uint(comp_info[cs_cmp[ci]].ac_tbl_no) & 15;
+    for( k=1; k<64; k++ ) {
+      st = ar_ac_stats[tbl] + 3*(k-1);
+      if( arith_decode(st) ) break;
+      while( arith_decode(st+1)==0 ) {
+        st += 3; k++;
+        if( k>=64 ) { ar_dead=1; return 1; }
+      }
+      if( !ar_decode_ac_val(tbl,st,k) ) return 1;
+      b[ jpeg_natural_order[k] ] = short( ar_v );
+    }
+    e_blocks++;
+  }
+  return 1;
+}
+
+// jdarith.c decode_mcu_DC_first
+uint cap_ar_mcu_dc_first( void ) {
+  uint blkn,ci,tbl;
+  if( ar_dead ) return 1;
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    ci = uint(MCU_membership[blkn]);
+    tbl = uint(comp_info[cs_cmp[ci]].dc_tbl_no) & 15;
+    if( !ar_decode_dc(ci,tbl) ) return 1;
+    cblk[blkn][0] = short( ar_last_dc[ci] * (1<<Al) );
+    e_blocks++;
+  }
+  return 1;
+}
+
+// jdarith.c decode_mcu_DC_refine
+uint cap_ar_mcu_dc_refine( void ) {
+  uint blkn; byte st[4];
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    st[0] = 0;
+    if( arith_decode(st) ) cblk[blkn][0] = short( cblk[blkn][0] | (1<<Al) );
+    e_blocks++;
+  }
+  return 1;
+}
+
+// jdarith.c decode_mcu_AC_first
+uint cap_ar_mcu_ac_first( void ) {
+  uint tbl; int k; byte* st;
+  short* b = cblk[0];
+  if( ar_dead ) { e_blocks++; return 1; }
+  tbl = uint(comp_info[cs_cmp[0]].ac_tbl_no) & 15;
+  for( k=int(Ss); k<=int(Se); k++ ) {
+    st = ar_ac_stats[tbl] + 3*(k-1);
+    if( arith_decode(st) ) break;
+    while( arith_decode(st+1)==0 ) {
+      st += 3; k++;
+      if( k > int(Se) ) { ar_dead=1; e_blocks++; return 1; }
+    }
+    if( !ar_decode_ac_val(tbl,st,k) ) { e_blocks++; return 1; }
+    b[ jpeg_natural_order[k] ] = short( ar_v * (1<<Al) );
+  }
+  e_blocks++;
+  return 1;
+}
+
+// jdarith.c decode_mcu_AC_refine
+uint cap_ar_mcu_ac_refine( void ) {
+  uint tbl; int k,kex,p1,m1; byte* st;
+  short* b = cblk[0];
+  short* t;
+  if( ar_dead ) { e_blocks++; return 1; }
+  tbl = uint(comp_info[cs_cmp[0]].ac_tbl_no) & 15;
+  p1 = 1<<Al; m1 = -p1;
+  for( kex=int(Se); kex>0; kex-- ) if( b[ jpeg_natural_order[kex] ] ) break;
+  for( k=int(Ss); k<=int(Se); k++ ) {
+    st = ar_ac_stats[tbl] + 3*(k-1);
+    if( k>kex ) if( arith_decode(st) ) break;
+    while(1) {
+      t = &b[ jpeg_natural_order[k] ];
+      if( *t ) {                                        // previously nonzero
+        if( arith_decode(st+2) ) *t = short( *t<0 ? *t+m1 : *t+p1 );
+        break;
+      }
+      if( arith_decode(st+1) ) {                        // newly nonzero
+        ar_ac_stats[tbl][245] = 0;
+        *t = short( arith_decode( ar_ac_stats[tbl] + 245 ) ? m1 : p1 );
+        break;
+      }
+      st += 3; k++;
+      if( k > int(Se) ) { ar_dead=1; e_blocks++; return 1; }
+    }
   }
   e_blocks++;
   return 1;

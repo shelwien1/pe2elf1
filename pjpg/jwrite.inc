@@ -6,7 +6,8 @@
 // before a restart marker and when the correction bits would overflow
 // libjpeg's buffer. A port of komla-jpeg's m_encode_scan, m_encode_seq,
 // m_encode_dc, m_encode_ac_first, m_encode_ac_refine, m_emit_eobrun and
-// m_end_of_band.
+// m_end_of_band. An arithmetic-coded scan: jcarith.c's encoder (below,
+// enc_scan_ar).
 //
 // What the coefficients do not determine comes from the host, in the order
 // the capture logged it (entropy.inc):
@@ -190,11 +191,226 @@ uint w_pure( uint m ) {
   return 1;
 }
 
+// ---- (pjpg) an arithmetic-coded scan: libjpeg's jcarith.c -----------------
+// The encoder makes no choices, so the host sees only put() and tail(); its
+// sign and DC-refinement bits take the fixed bin (state 113 in jcarith.c, a
+// fresh state 0 here: the same Qe, and neither ever changes its sense).
+
+int  wa_c, wa_a, wa_sc, wa_zc, wa_ct, wa_buf;
+int  wa_last[4];            // the DC predictions, per scan component
+int  wa_dcx[4];             // the DC conditioning, per scan component
+byte wa_dcs[16][64];
+byte wa_acs[16][256];
+
+template<class H> void wa_zeros( H& h ) { for( ; wa_zc>0; wa_zc-- ) h.put( 0 ); }
+template<class H> void wa_byte( H& h, int b ) { h.put( byte(b) ); if( b==0xFF ) h.put( 0 ); }
+
+// arith_encode
+template<class H> void wa_enc( H& h, byte* st, int val ) {
+  int sv = *st, qe = jaritab[ sv & 0x7F ], temp;
+  byte nl = byte(qe & 0xFF), nm;
+  qe >>= 8; nm = byte(qe & 0xFF); qe >>= 8;
+  wa_a -= qe;
+  if( val != (sv >> 7) ) {
+    if( wa_a >= qe ) { wa_c += wa_a; wa_a = qe; }
+    *st = byte( (sv & 0x80) ^ nl );
+  } else {
+    if( wa_a >= 0x8000 ) return;
+    if( wa_a < qe ) { wa_c += wa_a; wa_a = qe; }
+    *st = byte( (sv & 0x80) ^ nm );
+  }
+  do {
+    wa_a <<= 1; wa_c <<= 1;
+    if( --wa_ct==0 ) {
+      temp = wa_c >> 19;
+      if( temp > 0xFF ) {
+        if( wa_buf >= 0 ) { wa_zeros( h ); wa_byte( h, wa_buf+1 ); }
+        wa_zc += wa_sc; wa_sc = 0;
+        wa_buf = temp & 0xFF;
+      } else if( temp==0xFF ) {
+        wa_sc++;
+      } else {
+        if( wa_buf==0 ) wa_zc++;
+        else if( wa_buf >= 0 ) { wa_zeros( h ); wa_byte( h, wa_buf ); }
+        if( wa_sc ) {
+          wa_zeros( h );
+          for( ; wa_sc>0; wa_sc-- ) { h.put( 0xFF ); h.put( 0 ); }
+        }
+        wa_buf = temp & 0xFF;
+      }
+      wa_c &= 0x7FFFF; wa_ct += 8;
+    }
+  } while( wa_a < 0x8000 );
+}
+
+void wa_start( void ) { wa_c = 0; wa_a = 0x10000; wa_sc = 0; wa_zc = 0; wa_ct = 11; wa_buf = -1; }
+
+// start_pass's and emit_restart's statistics
+void wa_reset( void ) {
+  uint ci;
+  for( ci=0; ci<uint(comps_in_scan); ci++ ) {
+    uint c = cs_cmp[ci];
+    if( (progressive_mode==0) || ((Ss==0) && (Ah==0)) ) {
+      bzero( wa_dcs[ comp_info[c].dc_tbl_no & 15 ] );
+      wa_last[ci] = 0; wa_dcx[ci] = 0;
+    }
+    if( (progressive_mode==0) || Se ) bzero( wa_acs[ comp_info[c].ac_tbl_no & 15 ] );
+  }
+}
+
+// finish_pass
+template<class H> void wa_finish( H& h ) {
+  int temp;
+  if( (temp = (wa_a - 1 + wa_c) & int(0xFFFF0000u)) < wa_c ) wa_c = temp + 0x8000;
+  else wa_c = temp;
+  wa_c <<= wa_ct;
+  if( wa_c & int(0xF8000000u) ) {
+    if( wa_buf >= 0 ) { wa_zeros( h ); wa_byte( h, wa_buf+1 ); }
+    wa_zc += wa_sc; wa_sc = 0;
+  } else {
+    if( wa_buf==0 ) wa_zc++;
+    else if( wa_buf >= 0 ) { wa_zeros( h ); wa_byte( h, wa_buf ); }
+    if( wa_sc ) {
+      wa_zeros( h );
+      for( ; wa_sc>0; wa_sc-- ) { h.put( 0xFF ); h.put( 0 ); }
+    }
+  }
+  if( wa_c & 0x7FFF800 ) {
+    wa_zeros( h );
+    wa_byte( h, (wa_c >> 19) & 0xFF );
+    if( wa_c & 0x7F800 ) wa_byte( h, (wa_c >> 11) & 0xFF );
+  }
+  wa_zc = 0;
+}
+
+// Figure F.4 (with F.6-F.9): a DC difference, in the DC bins of table tbl
+template<class H> void wa_dc( H& h, uint ci, uint tbl, int val ) {
+  byte* st = wa_dcs[tbl] + wa_dcx[ci];
+  int v, m, v2;
+  if( (v = val - wa_last[ci])==0 ) { wa_enc( h, st, 0 ); wa_dcx[ci] = 0; return; }
+  wa_last[ci] = val;
+  wa_enc( h, st, 1 );
+  if( v > 0 ) { wa_enc( h, st+1, 0 ); st += 2; wa_dcx[ci] = 4; }
+  else { v = -v; wa_enc( h, st+1, 1 ); st += 3; wa_dcx[ci] = 8; }
+  if( v > 0x8000 ) { w_err = 1; return; }   // (past the decoder's limit)
+  m = 0;
+  if( (v -= 1) ) {
+    wa_enc( h, st, 1 ); m = 1; v2 = v;
+    st = wa_dcs[tbl] + 20;
+    while( v2 >>= 1 ) { wa_enc( h, st, 1 ); m <<= 1; st += 1; }
+  }
+  wa_enc( h, st, 0 );
+  if( m < int((1u << arith_dc_L[tbl]) >> 1) ) wa_dcx[ci] = 0;
+  else if( m > int((1u << arith_dc_U[tbl]) >> 1) ) wa_dcx[ci] += 8;
+  st += 14;
+  while( m >>= 1 ) wa_enc( h, st, (m & v) ? 1 : 0 );
+}
+
+// Figure F.5: the band ss..se of block b, each value's magnitude >> al
+// (encode_mcu's AC part, encode_mcu_AC_first)
+template<class H> void wa_ac( H& h, const short* b, uint tbl, int ss, int se, int al ) {
+  int ke, k, v, v2, m, sign;
+  byte* st;
+  byte fb;
+  for( ke=se; ke>0; ke-- ) { v = b[ jpeg_natural_order[ke] ]; if( (v<0 ? -v : v) >> al ) break; }
+  for( k=ss; k<=ke; k++ ) {
+    st = wa_acs[tbl] + 3*(k-1);
+    wa_enc( h, st, 0 );
+    for(;;) {
+      v = b[ jpeg_natural_order[k] ];
+      sign = v < 0; if( sign ) v = -v;
+      if( v >>= al ) break;
+      wa_enc( h, st+1, 0 ); st += 3; k++;
+    }
+    wa_enc( h, st+1, 1 );
+    fb = 0; wa_enc( h, &fb, sign );
+    st += 2;
+    if( v > 0x8000 ) { w_err = 1; return; }   // (past the decoder's limit)
+    m = 0;
+    if( (v -= 1) ) {
+      wa_enc( h, st, 1 ); m = 1; v2 = v;
+      if( v2 >>= 1 ) {
+        wa_enc( h, st, 1 ); m <<= 1;
+        st = wa_acs[tbl] + ( (k <= int(arith_ac_K[tbl])) ? 189 : 217 );
+        while( v2 >>= 1 ) { wa_enc( h, st, 1 ); m <<= 1; st += 1; }
+      }
+    }
+    wa_enc( h, st, 0 );
+    st += 14;
+    while( m >>= 1 ) wa_enc( h, st, (m & v) ? 1 : 0 );
+  }
+  if( k <= se ) wa_enc( h, wa_acs[tbl] + 3*(k-1), 1 );
+}
+
+// Figure G.10 (encode_mcu_AC_refine)
+template<class H> void wa_ac_refine( H& h, const short* b, uint tbl ) {
+  int ke, kex, k, v, sign;
+  byte* st;
+  byte fb;
+  for( ke=int(Se); ke>0; ke-- ) { v = b[ jpeg_natural_order[ke] ]; if( (v<0 ? -v : v) >> Al ) break; }
+  for( kex=ke; kex>0; kex-- ) { v = b[ jpeg_natural_order[kex] ]; if( (v<0 ? -v : v) >> Ah ) break; }
+  for( k=int(Ss); k<=ke; k++ ) {
+    st = wa_acs[tbl] + 3*(k-1);
+    if( k > kex ) wa_enc( h, st, 0 );
+    for(;;) {
+      v = b[ jpeg_natural_order[k] ];
+      sign = v < 0; if( sign ) v = -v;
+      if( v >>= Al ) {
+        if( v >> 1 ) wa_enc( h, st+2, v & 1 );            // previously nonzero
+        else { wa_enc( h, st+1, 1 ); fb = 0; wa_enc( h, &fb, sign ); }
+        break;
+      }
+      wa_enc( h, st+1, 0 ); st += 3; k++;
+    }
+  }
+  if( k <= int(Se) ) wa_enc( h, wa_acs[tbl] + 3*(k-1), 1 );
+}
+
+template<class H> uint enc_scan_ar( H& h ) {
+  uint m,mcus,ri,rst,blkn,c,ci;
+  byte fb;
+  if( h.ph==1 ) return 1;    // (no end-of-band decisions, no tables to count)
+  w_err = 0;
+  wa_start(); wa_reset();
+  mcus = MCUs_per_row * MCU_rows_in_scan;
+  ri = restart_interval;
+  rst = 0;
+  for( m=0; m<mcus; m++ ) {
+    if( ri && m && (m%ri==0) ) {
+      wa_finish( h );
+      h.put( 0xFF );
+      h.put( byte(0xD0 + (rst&7)) );
+      rst++;
+      wa_start(); wa_reset();
+    }
+    cap_mcu_at( m / MCUs_per_row, m % MCUs_per_row );
+    for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+      ci = uint(MCU_membership[blkn]);
+      c = cap_c[blkn];
+      const short* b = cblk[blkn];
+      if( !progressive_mode ) {
+        wa_dc( h, ci, uint(comp_info[c].dc_tbl_no)&15, b[0] );
+        wa_ac( h, b, uint(comp_info[c].ac_tbl_no)&15, 1, 63, 0 );
+      } else if( Ss==0 ) {
+        if( Ah==0 ) wa_dc( h, ci, uint(comp_info[c].dc_tbl_no)&15, b[0]>>Al );
+        else { fb = 0; wa_enc( h, &fb, (b[0]>>Al) & 1 ); }
+      }
+      else if( Ah==0 ) wa_ac( h, b, uint(comp_info[c].ac_tbl_no)&15, int(Ss), int(Se), int(Al) );
+      else wa_ac_refine( h, b, uint(comp_info[c].ac_tbl_no)&15 );
+    }
+    if( w_err ) return 0;
+  }
+  wa_finish( h );
+  h.tail();
+  return !w_err;
+}
+
 template<class H> uint enc_scan( H& h ) {
   uint m,mcus,ri,rst,blkn,c,ci,n,v,iend,free,acs;
   int pred[4] = {0,0,0,0};
   if( !scan_ready ) return 0;
   if( !cap_scan_begin() ) return 0;
+  if( arith_code ) return enc_scan_ar( h );
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
   mcus = MCUs_per_row * MCU_rows_in_scan;
   ri = restart_interval;

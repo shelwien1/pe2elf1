@@ -116,6 +116,11 @@ struct JInfo {
   bool q_set[4];
   int q[4][64];  // natural order, at least 1
   int nscans;
+  // per component and coefficient (natural order), the scans' last point
+  // transform Al: a progressive image whose refinement scans are missing has
+  // every value of that coefficient a multiple of 2^sh (PLAN.md 14, M8)
+  u8 sh[4][64];
+  bool shifted;  // some sh above 0
   // the blocks coded of component c: DC, AC
   int dc_w(int c) const { return dc_int[c] ? pw[c] : bw[c]; }
   int dc_h(int c) const { return dc_int[c] ? ph[c] : bh[c]; }
@@ -399,8 +404,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   bool supported() const {
     pjpg& p = *jp;
     if (p.fatal_for_decoding() || !p.saw_SOI || !p.saw_SOF || !p.eoi_reached) return false;
-    if (p.sof_arith || p.sof_lossless || p.sof_hier || p.sof_diff || p.arith_code) return false;
-    if (p.data_precision != 8 || p.n_frame != 1 || p.f_hier_seen) return false;
+    if (p.sof_lossless || p.sof_hier || p.sof_diff) return false;  // (arithmetic coding too: M8)
+    if ((p.data_precision != 8 && p.data_precision != 12) || p.n_frame != 1 || p.f_hier_seen) return false;
     if (p.num_components < 1 || p.num_components > 4) return false;
     if (!p.n_spans || p.slog_bad || !p.cpl[0]) return false;
     for (uint i = 0; i < p.n_spans; i++)
@@ -424,10 +429,18 @@ struct PjCoro : JModel<f_DEC, LV> {
   // the blob is not one the writer can regenerate from
   bool walk_info() {
     memset(&ji, 0, sizeof ji);
+    memset(ji.sh, 0xFF, sizeof ji.sh);  // (no scan yet)
     jq_start();
     for (;;) {
       uint r = jq->coro_call(jq);
-      if (r != PJPG_SCAN) return r == PJPG_QUIT && jq->eoi_reached && ji.nscans > 0 && jq->at() == blob.size();
+      if (r != PJPG_SCAN) {
+        for (int c = 0; c < 4; c++)
+          for (int k = 0; k < 64; k++) {
+            if (ji.sh[c][k] == 0xFF) ji.sh[c][k] = 0;
+            ji.shifted |= ji.sh[c][k] != 0;
+          }
+        return r == PJPG_QUIT && jq->eoi_reached && ji.nscans > 0 && jq->at() == blob.size();
+      }
       if (!jq->scan_ready) return false;
       const pjpg& p = *jq;
       if (!ji.nscans) {
@@ -447,6 +460,14 @@ struct PjCoro : JModel<f_DEC, LV> {
         bool inter = p.comps_in_scan > 1;
         if (p.Ss == 0) ji.dc_coded[c] = true, ji.dc_int[c] |= inter;
         if (p.Se > 0) ji.ac_coded[c] = true, ji.ac_int[c] |= inter;
+        {  // the coefficients this scan covers: their Al so far (a sequential scan's 0)
+          int al = p.progressive_mode ? (p.Al < 13 ? p.Al : 13) : 0;  // (Al above 13 is not T.81's)
+          int k1 = p.progressive_mode ? (p.Se < 63 ? p.Se : 63) : 63;
+          for (int k = p.progressive_mode ? p.Ss : 0; k <= k1; k++) {
+            u8& sh = ji.sh[c][jpeg_natural_order[k]];
+            if (al < sh) sh = (u8)al;
+          }
+        }
         if (!ji.q_set[c]) {
           ji.q_set[c] = true;
           int qn = p.comp_info[c].quant_tbl_no;
@@ -711,6 +732,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (!walk_info()) return 0;
     for (int c = 0; c < ji.nc; c++)
       if ((int)jp->cpw[c] != ji.pw[c] || (int)jp->cph[c] != ji.ph[c]) return 0;
+    if (ji.shifted && !this->planes_multiples(ji, jp->cpl)) return 0;
     if (!walk_write<kHostVerify>(src.data() + s, len)) return 0;
     // the part
     this->ctl(kCtlPart, kPartJpeg);
