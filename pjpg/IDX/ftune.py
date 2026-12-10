@@ -20,7 +20,7 @@ the level) at each gain, and the progress to ftune.log, both in the
 current directory; with FTUNE_FROM=EXPORT it starts from that export's
 patterns.
 """
-import glob, os, random, re, shutil, subprocess, sys, threading, time
+import errno, glob, os, random, re, shutil, subprocess, sys, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
 exe, ddir = sys.argv[1], sys.argv[2]
@@ -48,6 +48,11 @@ for k in pats:
     if m:
         fams.setdefault(m.group(1), []).append(k)
 lock = threading.Lock()
+# writes to the binaries and process starts, one at a time: a child forked
+# while another thread holds its binary open for writing keeps that
+# descriptor until its exec, and running the binary then fails (ETXTBSY);
+# Popen returns after the child's exec, so under this lock no child holds one
+spawn = threading.Lock()
 log = open('ftune.log', 'a')
 t0 = time.time()
 
@@ -70,13 +75,23 @@ def tune(fam):
     img = bytearray(data)
 
     def write(a, b):
-        with open(mine, 'r+b') as f:
+        with spawn, open(mine, 'r+b') as f:
             f.seek(a)
             f.write(bytes(b))
 
+    def launch(d):
+        for t in range(100):
+            try:
+                with spawn:
+                    return subprocess.Popen(['./' + mine, fam, d], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except OSError as e:
+                if e.errno != errno.ETXTBSY or t == 99:
+                    raise
+                time.sleep(0.05)
+
     def measure():
         # a process per stream, at once: the cores the small families leave go to the large ones
-        ps = [subprocess.Popen(['./' + mine, fam, d], stdout=subprocess.PIPE, stderr=subprocess.PIPE) for d in dumps]
+        ps = [launch(d) for d in dumps]
         tot = 0.0
         for p in ps:
             out, err = p.communicate()
@@ -134,12 +149,20 @@ def tune(fam):
     os.remove(mine)
     return fam, start, best
 
+def tune_logged(fam):
+    # (a thread's exception would otherwise wait unseen in its future)
+    try:
+        return tune(fam)
+    except Exception:
+        say('%s: failed, left where it stood:\n%s' % (fam, traceback.format_exc()))
+        return fam, None, None
+
 order = sorted((f for f in fams if not only or f in only),
                key=lambda f: -sum(os.path.getsize(d) for d in glob.glob(os.path.join(ddir, '*', f + '.dump'))))
 export()
 tot0 = tot1 = 0.0
 with ThreadPoolExecutor(max_workers=int(os.environ.get('J', '4'))) as ex:
-    for fam, a, b in ex.map(tune, order):
+    for fam, a, b in ex.map(tune_logged, order):
         if a is not None:
             tot0 += a
             tot1 += b
