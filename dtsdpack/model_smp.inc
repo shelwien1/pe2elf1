@@ -2695,11 +2695,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // then 0 and it not updated; else 1 + 2 times how far outside the interval that index lay, 0, 1
   // or more, + whether, clamped into it, it isn't the place coder's first candidate; since format
   // 245, where it lay inside, + 10, 8 or 6 where its value lay within a 16th, an 8th or a quarter
-  // of the step of the rounding boundary: DPL_KR of them), and the mix through two APMs (by the
-  // decision and ka, and by it and cx: width DPL_AQ, rate DPL_AR), the probability coded half the
-  // mix and half the APMs' mean: on 9 WAV runs (README, format 244's note) the APMs 0.1% smaller)
+  // of the step of the rounding boundary; since format 246, + 13 where the open loop's prediction
+  // made the index, 26 where that prediction lay within a sixth of a unit of its own rounding
+  // boundary: DPL_KR of them), and the mix through two APMs (by the decision and ka, and by it and
+  // cx: width DPL_AQ, rate DPL_AR), the probability coded half the mix and half the APMs' mean: on
+  // 9 WAV runs (README, format 244's note) the APMs 0.1% smaller)
   static constexpr int DPL_NB = 13, DPL_NC = 16 * DPL_NB, DPL_LN = 24, DPL_ND = 1 + DPL_LN + (DPL_LN + 1) * 3;
-  static constexpr int DPL_KR = 13;
+  static constexpr int DPL_KR = 39;
   static constexpr int DPL_N = 15, DPL_LR = 14, DPL_MB = 33, DPL_LIM = 255, DPL_MW = 32, DPL_AQ = 24, DPL_AR = 6;
   cm_cnt2 dpl_c0[DPL_NC][DPL_ND], dpl_c1[DPL_NC * 16][DPL_ND], dpl_c2[DPL_NC * 4][DPL_ND];
   cm_cnt2 dpl_c3[256][DPL_ND], dpl_c4[256][DPL_ND], dpl_c5[256][DPL_ND], dpl_c6[DPL_NC * DPL_KR][DPL_ND];
@@ -2717,9 +2719,26 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // coder's first candidate, how often each was the core's (r16_c: by the interval's size, 2, 3, 4
   // or more, and how far outside it the index lay, 0, 1 or more). Since format 245 from j -4, the 4
   // samples before the subframe's; and, for an ADPCM subband, where the index by the closed loop's
-  // prediction and by the open loop's differ, how often each was the core's (r16_oc))
+  // prediction and by the open loop's differ, how often each was the core's (r16_oc). Since format
+  // 246, by subband, the gain its values are taken at (r16_g, Q20, by its offset from 1): the least
+  // squares' (r16_gl, of the indexes on the values in steps, drawn to 1 by R16_P0; r16_gs its sums,
+  // decayed by R16_LAM, each where code_q_t() made a non-ADPCM subband's index) where its indexes
+  // have been the core's more often than gain 1's by R16_GM (r16_gk, the counts decayed by R16_GH),
+  // else 1; and R16_NT, kr's nearness of the open loop's prediction: within 1/R16_NT unit of its
+  // rounding boundary)
   S64 r16_x[NCH][NSMP + 4][NSUB];
   U32 r16_at[NCH][NSMP + 4], r16_sf, r16_c[4][3][2], r16_oc[2];
+  S64 r16_g[NSUB], r16_gl[NSUB];
+  double r16_gs[NSUB][2], r16_gk[NSUB][2];
+  static constexpr double R16_LAM = 0.999, R16_P0 = 10000.0, R16_GH = 0.999, R16_GM = 2.0;
+  static constexpr int R16_NT = 6;
+  // r16_get()'s value x at gain g (Q20)
+  static INLINE S64 r16_gx(S64 x, S64 g) { return (S64)(((S128)x * g + (1 << 19)) >> 20); }
+  // the open loop's prediction at gain g (Q20) from its sum s (2^-AQ_F by ADPCM_VB's Q13), rounded
+  // to whole units of the decoder's, as the encoder's
+  static INLINE S64 r16_gp(S128 s, S64 g) {
+    return (S64)((s * g + ((S128)1 << (32 + AQ_F))) >> (33 + AQ_F)) * ((S64)1 << AQ_F);
+  }
   const S64* r16_get(int ch, int j) {
     S64* const x = r16_x[ch][j + 4];
     if (r16_at[ch][j + 4] == r16_sf) return x;
@@ -9144,25 +9163,40 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // 3.3% bigger, the next two 0.006% and 0.05% smaller; without the nearness 0.48% and 0.14%
     // bigger, the third the same; without these second candidates 0.30%, 0.12% and 0.38% bigger;
     // without the ranking 0.05%, 0.03% and 0.10%; taken only where more often by 16, as before,
-    // 0.11% and 0.19% bigger, `padded.dts` 0.02% smaller, Fire 0.38% bigger))
-    int kr = 0, rn = 0, rk = 0, kol = 0, rzs = 1, rzon = 0;
-    S64 rq = 0, rf = 0, qcl = 0, qol = 0;
+    // 0.11% and 0.19% bigger, `padded.dts` 0.02% smaller, Fire 0.38% bigger. Since format 246 the
+    // values at the subband's gain (r16_g), and the open loop's prediction from them rounded to
+    // whole units: dtswavsample14's encoder analysed its subbands 0 and 1 about 0.3% quieter, the
+    // gain drifting, and rounded its prediction so; and kr by whether the open loop's prediction
+    // made the index and lay near its rounding boundary (rpn). Its 24-bit decode 10.1% smaller than
+    // format 245's, dtswavsample16's 0.01%, `padded.dts`'s and Fire's the same (without rpn 9.9%,
+    // 0.03%, `padded.dts`'s 0.004% bigger; the gain gated by counts decayed by 0.995 and a lead of
+    // 1, 9.8%; by a hill climb on the counts of the indexes at a step either side, 8.7%; the gain
+    // without the rounding 1.5%, the rounding without the gain 0.9%; the least squares not gated,
+    // 9.8%, but dtswavsample16's 0.29% bigger))
+    int kr = 0, rn = 0, rk = 0, kol = 0, rzs = 1, rzon = 0, rpn = 0;
+    S64 rq = 0, rf = 0, qcl = 0, qol = 0, rgx = 0;  // (rgx, rgs: the value, the open loop's sum)
+    S128 rgs = 0;
     if (dq && dok && wav->bps == 3 && bind.up == 1 && !x96a) {
       S128 rd;
       S64 ra;
       const S64* const rx = r16_get(ch, j);
+      const S64 gb = ((S64)1 << 20) + r16_g[b];
       S64 pr = shl64(pred, AQ_F);
+      rgx = rx[b];
+      const S64 xg = r16_gx(rgx, gb);
       if (pm) {  // (the open loop's prediction, and both its index and the closed loop's)
-        S64 hs[4];
-        for (int k = 0; k < 4; k++) hs[k] = r16_get(ch, j - 1 - k)[b];
-        const S64 po = adpcm_pred_x(s.pvq[ch][b], hs);
+        for (int k = 0; k < 4; k++) rgs += (S128)r16_get(ch, j - 1 - k)[b] * ADPCM_VB[s.pvq[ch][b]][k];
+        const S64 po = r16_gp(rgs, gb);
         S128 d2;
         S64 a2;
-        const S64 q1 = requant(rx[b] - pr, ss, lo, hi, &d2, &a2), q2 = requant(rx[b] - po, ss, lo, hi, &d2, &a2);
+        const S64 q1 = requant(xg - pr, ss, lo, hi, &d2, &a2), q2 = requant(xg - po, ss, lo, hi, &d2, &a2);
         kol = 1, qcl = q1 < dlo ? dlo : q1 > dhi ? dhi : q1, qol = q2 < dlo ? dlo : q2 > dhi ? dhi : q2;
-        if (r16_oc[0] <= r16_oc[1] + 32) pr = po;
+        if (r16_oc[0] <= r16_oc[1] + 32) {  // (rpn 2 where its sum lay near its rounding boundary)
+          const S128 m = (S128)1 << (33 + AQ_F), f = (rgs * gb + (m >> 1)) & (m - 1);
+          pr = po, rpn = 1 + ((f < m - f ? f : m - f) * R16_NT < m);
+        }
       }
-      const S64 r0 = requant(rx[b] - pr, ss, lo, hi, &rd, &ra), nn = dhi - dlo + 1;
+      const S64 r0 = requant(xg - pr, ss, lo, hi, &rd, &ra), nn = dhi - dlo + 1;
       rq = r0 < dlo ? dlo : r0 > dhi ? dhi : r0;
       const S64 dd = r0 < dlo ? dlo - r0 : r0 - rq;
       rk = dd == 0 ? 0 : dd == 1 ? 1 : 2, rn = nn < 5 ? (int)nn - 2 : 3;
@@ -9170,6 +9204,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       kr = 1 + 2 * rk + (rq != rf);
       const S128 st = (S128)ss << AQ_F;  // (the step, in rd's units: rd the distance to the boundary)
       if (rk == 0) kr += rd * 16 < st ? 10 : rd * 8 < st ? 8 : rd * 4 < st ? 6 : 0;
+      kr += 13 * rpn;
       if (rq != rf && r16_c[rn][rk][1] > r16_c[rn][rk][0]) alt = rf, qp = rq, dist = 0;
       const S64 rb = ra < dlo ? dlo : ra > dhi ? dhi : ra;  // (requant()'s other: across the boundary)
       if (qp != rq) alt = rq;
@@ -10559,6 +10594,26 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (kol && qcl != qol) {  // (the closed loop's and the open loop's counts)
       r16_oc[0] += v == qcl, r16_oc[1] += v == qol;
       if (r16_oc[0] + r16_oc[1] >= 1u << 16) r16_oc[0] >>= 1, r16_oc[1] >>= 1;
+    }
+    if (kr) {  // (the gain: gain 1's and the least squares' indexes counted, and its sums)
+      double* const gk = r16_gk[b];
+      S64 qg[2];
+      for (int k = 0; k < 2; k++) {
+        const S64 gg = ((S64)1 << 20) + (k ? r16_gl[b] : 0);
+        S128 d4;
+        S64 a4;
+        const S64 q = requant(r16_gx(rgx, gg) - (pm ? r16_gp(rgs, gg) : 0), ss, lo, hi, &d4, &a4);
+        qg[k] = q < dlo ? dlo : q > dhi ? dhi : q;
+      }
+      gk[0] = gk[0] * R16_GH + (double)(qg[0] == v), gk[1] = gk[1] * R16_GH + (double)(qg[1] == v);
+      if (!pm) {
+        double* const gs = r16_gs[b];
+        const double xs = (double)rgx * 64.0 / (double)ss;  // (the value in steps)
+        gs[0] = gs[0] * R16_LAM + xs * (double)v, gs[1] = gs[1] * R16_LAM + xs * xs;
+        const double g = (gs[0] + R16_P0) / (gs[1] + R16_P0);
+        r16_gl[b] = g < 0.9 || g > 1.1 ? 0 : (S64)(g * 1048576.0 + 0.5) - ((S64)1 << 20);
+      }
+      r16_g[b] = gk[1] > gk[0] + R16_GM ? r16_gl[b] : 0;
     }
     if (dq && dhi >= dlo) {  // (the places, and the counts)
       if (v >= dlo && v <= dhi) {
