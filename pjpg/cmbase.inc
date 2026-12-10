@@ -79,10 +79,11 @@ constexpr int tc_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi
 
 // Tables are mapped, not allocated and filled: a table costs address space
 // when it is made and memory only where the coder reaches it.
-// (pop: one that the coder will reach nearly all of, its pages made at
-// once, which costs less than a fault for each, and on Linux of 2 MB where
-// the system has them, as fewer TLB entries cover it; tc_mapsize(n, pop)
-// is the size mapped, which tc_unmap is given)
+// (pop: one that the coder may reach nearly all of, mapped so that
+// tc_populate() can make its pages at once, which costs less than a fault
+// for each, and on Linux of 2 MB where the system has them, as fewer TLB
+// entries cover it; tc_mapsize(n, pop) is the size mapped, which tc_unmap
+// is given)
 #if !defined(_WIN32) && defined(MADV_HUGEPAGE) && !defined(TC_NOHUGE)
 #define TC_HUGE 1
 #endif
@@ -103,26 +104,47 @@ static void* tc_map(sz n, const char* what = "a model table", bool pop = false) 
 #ifdef TC_HUGE
   n = tc_mapsize(n, pop);
   if (pop && n >= ((sz)1 << 21)) {
-    //  (n rounded up to 2 MB pages, the mapping aligned to them, its pages
-    //  made by a write to each: 4 KB ones where the system has no 2 MB)
+    //  (n rounded up to 2 MB pages, the mapping aligned to them)
     const sz H = (sz)1 << 21, m = n;
     char* q = (char*)mmap(nullptr, m + H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (q != (char*)MAP_FAILED) {
       char* a = (char*)(((uintptr_t)q + H - 1) & ~(uintptr_t)(H - 1));
       if (a > q) munmap(q, a - q);
       if (a + m < q + m + H) munmap(a + m, q + m + H - (a + m));
-      madvise(a, m, MADV_HUGEPAGE);
-      for (sz i = 0; i < m; i += 4096) a[i] = 0;
       return a;
     }
   }
 #endif
-  p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (pop ? MAP_POPULATE : 0), -1, 0);
+  p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (p == MAP_FAILED) p = nullptr;
 #endif
   if (!p && n >> 20) err_raise("cannot map %" PRIu64 " MB for %s", (u64)(n >> 20), what);
   if (!p) err_raise("cannot map %" PRIu64 " KB for %s", (u64)((n + 1023) >> 10), what);
   return p;
+}
+// A pop table's pages made at once, of 2 MB where the system has them
+// (fresh: nothing written to it yet, so that a zero written to each page is
+// harmless; else each page is written as it is)
+static void tc_populate(void* p, sz n, bool fresh) {
+#ifndef _WIN32
+  char* a = (char*)p;
+#ifdef TC_HUGE
+  if (n >= ((sz)1 << 21)) madvise(a, n, MADV_HUGEPAGE);
+#endif
+  if (fresh)
+    for (sz i = 0; i < n; i += 4096) a[i] = 0;
+  else {
+#ifdef MADV_POPULATE_WRITE
+    if (!madvise(a, n, MADV_POPULATE_WRITE)) return;
+#endif
+    for (sz i = 0; i < n; i += 4096) {
+      volatile char* v = a + i;
+      *v = *v;
+    }
+  }
+#else
+  (void)p, (void)n, (void)fresh;
+#endif
 }
 static inline void tc_unmap(void* p, sz n) {
   if (!p) return;

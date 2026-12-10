@@ -193,6 +193,7 @@ template <int f_DEC, class C> struct bm_fam {
   u8 *C1, *C2, *C3, *CF;
   u32 *A2;
   sz nW1, nW2, nW3, nA2;
+  int pst;  // the counters' pages: 1 a byte has reached them, 2 made (reserve())
   bm_apm ap2;
   u32 rm, rw, rs, rf;    // the rows' bases: context * 256
   const int *lrc, *lfc;  // the mixers' rates by count, the final one's (select(): on noise or not)
@@ -239,7 +240,7 @@ template <int f_DEC, class C> struct bm_fam {
       ct[k] = nullptr, cn[k] = 0;
     for(int k = 0; k < 16; k++)
       so[k] = 0;
-    ct0 = nullptr, ctn = 0;
+    ct0 = nullptr, ctn = 0, pst = 0;
     W1 = W2 = W3 = WF = nullptr;
     C1 = C2 = C3 = CF = nullptr;
     A2 = nullptr;
@@ -333,9 +334,10 @@ template <int f_DEC, class C> struct bm_fam {
         cbits[k] = hb, cn[k] = (sz)1 << hb;
       ctn += cn[k] * 64;
     }
-    //  (all of it reached, nearly: its pages made at once)
+    //  (its pages made at once by reserve())
     ctn = tc_mapsize(ctn, true);
     ct0 = (u32 *)tc_map(ctn, "the counters' slots", true);
+    pst = 0;
     for(sz k = 0, o = 0; k < (sz)NC; o += cn[k] * 16, k++)
       ct[k] = ct0 + o;
   }
@@ -363,10 +365,20 @@ template <int f_DEC, class C> struct bm_fam {
     const int d = node >= 128 ? 3 : node >= 64 ? 2 : node >= 32 ? 1 : 0;
     return 15 * (u32)((node >> d) - 16) + 15 + sidx(node);
   }
+  //  n bytes to code in a row (a raw part, a header blob): once they are
+  //  many for the counters' size (one for each 8 KB of it), the counters'
+  //  pages are made at once (tc_populate(): 2 MB ones, far fewer faults
+  //  than one for each 4 KB page reached); an image's headers seldom are,
+  //  and its counters cost only the pages its bytes reach
+  void reserve(sz n) {
+    if(!(pst & 2) && ct0 && n >= ctn >> 13)
+      tc_populate(ct0, ctn, !(pst & 1)), pst |= 2;
+  }
   INLINE void select(const tcx &x) {
     TC_DUMP(rec('S'));
     if(UNLIKELY(!ct0))
       err_raise("internal: a byte before the input's size class");
+    pst |= 1;
     for(int k = 0; k < NC; k++) {
       const u32 c = (u32)x.c[k];
       if(cbits[k]) {

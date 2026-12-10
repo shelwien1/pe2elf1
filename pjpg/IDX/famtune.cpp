@@ -136,6 +136,8 @@ void replay(char** files, int n, tc_rc<0>& rc) {
           i64 c = tc_dump_get(p, e);
           if (c < 0 || c > 64) err_raise("a size class of %" PRId64 " in a dump", c);
           f->size_class((int)c);
+          if constexpr(requires { f->reserve((sz)0); })
+            f->reserve(~(sz)0 >> 1);  // (as for a long run of bytes: its pages made at once)
           break;
         }
         case 'B': {

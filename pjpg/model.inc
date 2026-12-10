@@ -288,6 +288,9 @@ struct Model : tc_rc<f_DEC> {
     f_ctl.make(D, X);
     v = f_ctl.code(X, ENC ? v : 0);
     ctl_last_[fld] = (u64)v;
+    //  (the byte model told how many bytes follow: a raw part, a header blob)
+    if constexpr (requires { f_bin.reserve((sz)0); })
+      if (fld == kCtlRawLen || fld == kCtlBlobLen) f_bin.reserve((sz)v + (fld == kCtlRawLen));
     return v;
   }
   // a byte as it is (the CRC's)
