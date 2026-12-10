@@ -29,25 +29,32 @@ three runs of each file, totals over each set:
 |---|---:|---:|---:|---:|---:|---:|---:|
 | photographs not used in tuning | 19 | 940,741 | 653,453 | 635,043 | -2.82 % | 3.26 s, 2.19 s | 3.18 s, 2.13 s |
 | the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,191,056 | -2.03 % | 11.31 s, 7.49 s | 11.55 s, 7.47 s |
-| test corpus | 33 | 9,292,117 | 6,232,316 | 6,159,986 | -1.16 % | 37.81 s, 23.65 s | 38.08 s, 23.98 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 3,172,894 | -0.99 % | 23.98 s, 14.70 s | 26.65 s, 15.58 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 33,929 | -5.19 % | 0.37 s, 0.25 s | 0.36 s, 0.26 s |
+| test corpus | 33 | 9,292,117 | 6,232,316 | 6,000,890 | -3.71 % | 37.81 s, 23.65 s | 38.08 s, 23.98 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 3,115,732 | -2.77 % | 23.98 s, 14.70 s | 26.65 s, 15.58 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 31,027 | -13.30 % | 0.37 s, 0.25 s | 0.36 s, 0.26 s |
 | text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,127 | -1.72 % | 1.40 s, 1.02 s | 1.53 s, 1.06 s |
 
-pjpg's archive is the smaller one for every file of every set: the photographs, every complete
-JPEG of the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several
-images in one file), and the files it codes as bytes: text (933 against 947 bytes), random
-bytes (5,013 against 5,016), an image cut in half (408,872 against 411,820) and one cut to
-811 bytes (321 against 589), damaged images (72 against 84, 85 against 124), an empty and a
-4-byte file (10 and 14 against 12 and 16).
+pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
+the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
+one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
+image cut in half: 307,025 against 411,820 bytes; one cut to 811 bytes: 234 against 589; two
+starts of images in the raw files: 1,118 against 1,948 and 1,518 against 4,030), and the files
+it codes as bytes: text (933 against 947 bytes), random bytes (5,013 against 5,016), damaged
+images (72 against 84, 85 against 124), an empty and a 4-byte file (10 and 14 against 12 and
+16).
 
-pjpg is faster on every file of every set, compressing and decompressing: about 1.5 times as
+The times in the table are those of the release before cut images were recoded (the cut ones
+then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
+the time it takes on the same part of the image whole: the image cut in half about 1.05 times
+komla-jpeg's time compressing and 1.15 decompressing, the two starts of images in the raw files
+about the same as komla-jpeg's, the 811-byte one 0.8 of it. On every other file pjpg is faster,
+compressing and decompressing: about 1.5 times as
 fast on images, 1.02 to 1.8 times on text (least on 250 KB of it, decompressing), 1.3 to 2.2 times on an
 image's entropy-coded data coded as bytes (16 KB of it: 21 ms against 40 ms), and on the
 smallest files too (an empty file: 1.9 ms against 6.4 ms compressing, 1.0 ms against 1.2 ms
 decompressing, wall clock). Each of the 108 test files, timed on one core, the two programs
 taking turns, the least of 5 runs (20 where they came within 3 %): pjpg's time at most 0.95
-of komla-jpeg's, compressing and decompressing.
+of komla-jpeg's, compressing and decompressing (before cut images were recoded).
 Its byte model (`bm.inc`) is built for what a byte costs in memory reads: a context's counters
 for the 15 decisions of a half-byte in one cache line, the slots of a context's runs in one
 page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
@@ -131,18 +138,21 @@ it keeps (padding bits, end-of-band runs, bytes after the last scan) and recodes
 only if the regeneration equals the original. A progressive image whose last refinement scans
 are missing has its coefficients coded without the low bits no scan sent. An image inside
 another's APPn segments (an Exif or JFXX thumbnail) is coded as an image too, and the outer
-image's headers leave its bytes out. Anything else (lossless or hierarchical images, damaged
-or truncated images, images it cannot reproduce) goes through the byte model as raw bytes,
-as does everything around the images.
+image's headers leave its bytes out. A Huffman-coded image the end of the file cuts short
+inside a scan (or right after one) is recoded up to the cut: its scans' MCUs that are whole are
+regenerated, the bytes after them kept as they are, and the blocks no scan reached are not
+coded. Anything else (lossless or hierarchical images, damaged images, images cut short
+elsewhere or arithmetic-coded ones cut short, images it cannot reproduce) goes through the
+byte model as raw bytes, as does everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x02 0x03                       magic, format version 2, level 3
+"PJPG" 0x03 0x03                       magic, format version 3, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
-  parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image
+  parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image, 3 JPEG image cut short
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
                 standard Huffman and quantization tables, and libjpeg's optimal
@@ -153,16 +163,20 @@ range-coded:
                 edges with their counts, the DC), the nested images (each as a
                 JPEG part's contents), per scan the side information of the
                 scan writer (end-of-band decisions, then padding bits and tail)
+    cut JPEG:   as a JPEG part, its headers ending with the cut scan's header;
+                after them, the number of that scan's whole MCUs (the writer
+                regenerates them, and that scan's tail is the rest of the input)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x02 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x03 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 archives too (pjpg's before 12-bit, arithmetic coding, shifted
-coefficients and nested images; they have neither of the last two).
+`pjpg d` reads version 1 and 2 archives too (version 1: pjpg's before 12-bit, arithmetic
+coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
+before cut images).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

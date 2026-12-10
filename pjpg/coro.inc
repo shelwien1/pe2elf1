@@ -21,6 +21,13 @@
 //               ctl(kCtlNest) is 0, or the image's length less 2 (a hole);
 //               after the coefficients, each hole's image as a JPEG part's
 //               contents, without holes of its own (PLAN.md 14, M8)
+//   cut JPEG    an image the input's end cuts short inside a scan, or
+//               after a scan before the marker that follows it: a JPEG
+//               part whose blob ends with that scan's SOS segment; after
+//               the blob, ctl(kCtlTailLen) the MCUs that scan holds whole,
+//               which the writer regenerates (without the last byte's
+//               bits of the next MCU); that scan's tail the bytes from
+//               there to the end (version 3)
 //
 // The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
 // feeds and calls: jp parses a candidate image in the compressor and keeps
@@ -30,8 +37,9 @@
 
 static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // Version 2 (PLAN.md 14, M8): coefficients coded shifted (JInfo's sh) and
-// nested images. The decompressor reads version 1 too, without either.
-const u8 kVersion = 2, kVersionMin = 1;
+// nested images; 3: cut images. The decompressor reads versions 1 and 2
+// too, without what came later.
+const u8 kVersion = 3, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -108,6 +116,8 @@ static void parser_reset(pjpg* p, uint entropy) {
   p->f_thumb_spans = 0;
   p->f_entropy = entropy;
   p->f_capture = entropy == 1;
+  p->f_cut = entropy == 1;
+  p->w_cut = 0;
   p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0;
 }
 
@@ -129,6 +139,27 @@ struct JInfo {
   // every value of that coefficient a multiple of 2^sh (PLAN.md 14, M8)
   u8 sh[4][64];
   bool shifted;  // some sh above 0
+  // a cut image (version 3): its last scan, interleaved or not, stopped
+  // after cut_mcus MCUs (coded before the coefficients; walk_info() keeps
+  // it); cut_dc, cut_ac the components whose DC, AC no scan before it
+  // covered (j_cut_mcu())
+  bool cut, cut_inter;
+  bool cut_dc[4], cut_ac[4];
+  u64 cut_mcus;
+  // whether block (bx, by) of component c has no DC, no AC: past the cut
+  bool cut_dead(int c, int bx, int by, bool ac) const {
+    if (!cut || !(ac ? cut_ac[c] : cut_dc[c])) return false;
+    return j_cut_mcu(cut_inter, hs[c], vs[c], hs[c] ? pw[c] / hs[c] : 0, bw[c], bx, by) >= cut_mcus;
+  }
+  // how many blocks of component c some scan reached (sizes the model's
+  // tables): of a cut image's component that no scan before the cut one
+  // covered, the cut scan's
+  u64 reached(int c) const {
+    u64 n = (u64)pw[c] * (u64)ph[c];
+    if (!cut || (dc_coded[c] && !cut_dc[c]) || (ac_coded[c] && !cut_ac[c])) return n;
+    u64 k = cut_inter ? cut_mcus * (u64)(hs[c] * vs[c]) : cut_mcus;
+    return k < n ? k : n;
+  }
   // the blocks coded of component c: DC, AC
   int dc_w(int c) const { return dc_int[c] ? pw[c] : bw[c]; }
   int dc_h(int c) const { return dc_int[c] ? ph[c] : bh[c]; }
@@ -193,6 +224,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<Hole> holes;
   size_t hole_i;
   bool nest_ok;
+  bool cut_part, cut_part2;  // the image is cut short (kPartJpegCut); a nested one's (never)
   Buf<u8> nbuf;
   Buf<u8>* sink;  // decompressing a nested image: where its output goes
   // a nested image's coding: the image's own state, kept
@@ -202,7 +234,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<short> planes2[4];
   JInfo ji2;
   // statistics (-v)
-  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested;
+  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested, st_cut;
 
   uint32_t Init(const PjArgs* a) {
     this->coro_init();
@@ -217,11 +249,12 @@ struct PjCoro : JModel<f_DEC, LV> {
     optt.Init(), optf.Init(), fq.Init(), elog.Init();
     holes.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
     hole_i = 0, nest_ok = false, sink = nullptr;
+    cut_part = cut_part2 = false;
     for (auto& p : planes) p.Init();
     for (auto& p : planes2) p.Init();
     src_off = 0;
     in_eof = false;
-    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = st_nested = 0;
+    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = st_nested = st_cut = 0;
     return 0;
   }
   void Quit() {
@@ -462,13 +495,15 @@ struct PjCoro : JModel<f_DEC, LV> {
   // whether jp's parse is an image pjpg codes (PLAN.md section 1)
   bool supported() const {
     pjpg& p = *jp;
-    if (p.fatal_for_decoding() || !p.saw_SOI || !p.saw_SOF || !p.eoi_reached) return false;
+    // (cut: the input ended in or after its last scan, which is the only cut one)
+    bool cut = p.n_spans && p.spans[p.n_spans - 1].cut;
+    if (p.fatal_for_decoding() || !p.saw_SOI || !p.saw_SOF || (!p.eoi_reached && !cut)) return false;
     if (p.sof_lossless || p.sof_hier || p.sof_diff) return false;  // (arithmetic coding too: M8)
     if ((p.data_precision != 8 && p.data_precision != 12) || p.n_frame != 1 || p.f_hier_seen) return false;
     if (p.num_components < 1 || p.num_components > 4) return false;
     if (!p.n_spans || p.slog_bad || !p.cpl[0]) return false;
     for (uint i = 0; i < p.n_spans; i++)
-      if (!p.spans[i].ok) return false;
+      if (!p.spans[i].ok || (p.spans[i].cut && i + 1 < p.n_spans)) return false;
     for (int c = 0; c < p.num_components; c++) {
       const jpeg_component_info& ci = p.comp_info[c];
       if (ci.h_samp_factor < 1 || ci.h_samp_factor > 4 || ci.v_samp_factor < 1 || ci.v_samp_factor > 4) return false;
@@ -487,7 +522,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // the first walk: the frame and what its scans cover (into ji); false if
   // the blob is not one the writer can regenerate from
   bool walk_info() {
+    u64 cm = ji.cut_mcus;
     memset(&ji, 0, sizeof ji);
+    ji.cut_mcus = cm;
     memset(ji.sh, 0xFF, sizeof ji.sh);  // (no scan yet)
     jq_start();
     for (;;) {
@@ -498,7 +535,8 @@ struct PjCoro : JModel<f_DEC, LV> {
             if (ji.sh[c][k] == 0xFF || ver < 2) ji.sh[c][k] = 0;
             ji.shifted |= ji.sh[c][k] != 0;
           }
-        return r == PJPG_QUIT && jq->eoi_reached && ji.nscans > 0 && jq->at() == blob.size();
+        return r == PJPG_QUIT && (cut_part ? !jq->eoi_reached : jq->eoi_reached) && ji.cut == cut_part && ji.nscans > 0 &&
+               jq->at() == blob.size();
       }
       if (!jq->scan_ready) return false;
       const pjpg& p = *jq;
@@ -513,6 +551,15 @@ struct PjCoro : JModel<f_DEC, LV> {
         }
       }
       ji.nscans++;
+      if (cut_part && (size_t)jq->at() == blob.size()) {  // the cut scan: the blob ends with its SOS
+        ji.cut = true, ji.cut_inter = p.comps_in_scan > 1;
+        for (int i = 0; i < p.comps_in_scan; i++) {
+          int c = (int)p.cs_cmp[i];
+          if (c >= ji.nc) return false;
+          ji.cut_dc[c] = p.Ss == 0 && !ji.dc_coded[c];
+          ji.cut_ac[c] = p.Se > 0 && !ji.ac_coded[c];
+        }
+      }
       for (int i = 0; i < p.comps_in_scan; i++) {
         int c = (int)p.cs_cmp[i];
         if (c >= ji.nc) return false;
@@ -704,6 +751,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       const pjpg& p = *jq;
       h.sk = !p.progressive_mode ? 0 : p.Ss == 0 ? 1 + (p.Ah != 0) : 3 + (p.Ah != 0);
+      bool cs = cut_part && at == blob.size();  // the cut scan: the blob ends with its SOS
       if (M != kHostRestore) {
         if (k >= jp->n_spans) return false;
         const pjpg::pj_span& s = jp->spans[k];
@@ -711,7 +759,9 @@ struct PjCoro : JModel<f_DEC, LV> {
         h.ln = k + 1 < jp->n_spans ? jp->spans[k + 1].log_beg : jp->slog_n;
         h.tail_end = (size_t)s.end;
         if (h.si != (size_t)s.pos) return false;
+        if (cs != (s.cut != 0) || (cs && s.cut_mcus != ji.cut_mcus)) return false;
       }
+      jq->w_cut = cs ? (uint)ji.cut_mcus + 1 : 0;
       if (M == kHostVerify) {  // and the scan's symbols counted
         fq.resize(2 * 4 * 256);
         memset(fq.data(), 0, fq.size() * sizeof(u32));
@@ -795,12 +845,34 @@ struct PjCoro : JModel<f_DEC, LV> {
       p = (size_t)sp.end;
     }
     blob.append(src.data() + s + p, len - p);
+    cut_part = jp->n_spans && jp->spans[jp->n_spans - 1].cut;
+    ji.cut_mcus = cut_part ? jp->spans[jp->n_spans - 1].cut_mcus : 0;
+    if (ji.cut_mcus >= ((u64)1 << 31)) return 0;
     if (!walk_info()) return 0;
     for (int c = 0; c < ji.nc; c++)
       if ((int)jp->cpw[c] != ji.pw[c] || (int)jp->cph[c] != ji.ph[c]) return 0;
     if (ji.shifted && !this->planes_multiples(ji, jp->cpl)) return 0;
+    if (ji.cut && !cut_dead_zero()) return 0;
     if (!walk_write<kHostVerify>(src.data() + s, len)) return 0;
     return len;
+  }
+
+  // A cut image: every coefficient the model will not code (no scan
+  // covers it, or the cut scan stopped before it: JModel::code_block()) is
+  // zero in jp's planes, as the decompressor makes it
+  bool cut_dead_zero() const {
+    for (int c = 0; c < ji.nc; c++)
+      for (int by = 0; by < ji.ph[c]; by++)
+        for (int bx = 0; bx < ji.pw[c]; bx++) {
+          const short* b = jp->cpl[c] + ((size_t)by * ji.pw[c] + bx) * 64;
+          bool ac = ji.ac_coded[c] && !ji.cut_dead(c, bx, by, true) && bx < ji.ac_w(c) && by < ji.ac_h(c);
+          bool dc = ji.dc_coded[c] && !ji.cut_dead(c, bx, by, false) && bx < ji.dc_w(c) && by < ji.dc_h(c);
+          if (!dc && b[0]) return false;
+          if (!ac)
+            for (int k = 1; k < 64; k++)
+              if (b[k]) return false;
+        }
+    return true;
   }
 
   // The candidate at src[s]: a JPEG part if verify_jpeg() takes it (its
@@ -809,7 +881,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     size_t len = verify_jpeg(s, skip);
     if (!len) return 0;
     nest_find(s);
-    this->ctl(kCtlPart, kPartJpeg);
+    this->ctl(kCtlPart, cut_part ? kPartJpegCut : kPartJpeg);
     nest_ok = true;
     code_head();
     nest_ok = false;
@@ -825,7 +897,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     code_tail(s, len);
     crc = crcs.upd(crc, src.data() + s, len);
-    st_jpeg++, st_jpeg_bytes += len;
+    st_jpeg++, st_jpeg_bytes += len, st_cut += cut_part;
     return len;
   }
 
@@ -834,6 +906,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   void code_head() {
     this->ctl(kCtlBlobLen, (i64)blob.size());
     code_blob(blob.size());
+    if (ji.cut) this->ctl(kCtlTailLen, (i64)ji.cut_mcus);
     short* pl[4] = {jp->cpl[0], jp->cpl[1], jp->cpl[2], jp->cpl[3]};
 #ifdef PJ_PLANES
     // (test build, test/planes.py: the planes as test/kjplanes.cpp writes them,
@@ -868,6 +941,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji = ji2, ji2 = t;
     blob.swap(blob2), optt.swap(optt2), optf.swap(optf2);
     for (int c = 0; c < 4; c++) planes[c].swap(planes2[c]);
+    bool b = cut_part;
+    cut_part = cut_part2, cut_part2 = b;
   }
 
   // Compressing, the image at src[s] verified: its holes. Each image inside
@@ -900,7 +975,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       nest_swap();
       size_t skip, l = verify_jpeg(s + from, skip);
       nest_swap();
-      if (l && l <= cand[k][1]) holes.push_back(Hole{b, l, from}), end = b + l;
+      if (l && !cut_part2 && l <= cand[k][1]) holes.push_back(Hole{b, l, from}), end = b + l;
     }
     if (holes.empty()) return;
     // the decompressor's walk_info(), on the blob with its holes zeros
@@ -1011,6 +1086,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (len > ((size_t)1 << 30)) err_raise("corrupt stream: a header blob of %zu bytes", len);
     code_blob(len);
     if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
+    ji.cut_mcus = ji.cut ? (u64)this->ctl(kCtlTailLen, 0) : 0;
+    if (ji.cut_mcus >= ((u64)1 << 31)) err_raise("corrupt stream: a cut scan of %llu MCUs", (unsigned long long)ji.cut_mcus);
     short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
     for (int c = 0; c < ji.nc; c++) {
       planes[c].clear();
@@ -1052,7 +1129,8 @@ struct PjCoro : JModel<f_DEC, LV> {
         for (size_t i = 0; i < len; i++) rb[i] = (u8)this->byte(kSectRaw, 0, 0);
         outn(rb.data(), len);
         st_raw_bytes += len;
-      } else if (kind == kPartJpeg) {
+      } else if (kind == kPartJpeg || (kind == kPartJpegCut && ver >= 3)) {
+        cut_part = kind == kPartJpegCut;
         holes.clear();
         nest_ok = true;
         decode_head();
@@ -1060,6 +1138,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         for (size_t k = 0; k < holes.size(); k++) {  // the nested images
           const Hole& h = holes[k];
           nest_swap();
+          cut_part = false;
           nbuf.clear();
           sink = &nbuf;
           decode_head();
@@ -1071,7 +1150,8 @@ struct PjCoro : JModel<f_DEC, LV> {
           st_nested++;
         }
         walk_write<kHostRestore>(nullptr, 0);
-        st_jpeg++;
+        st_jpeg++, st_cut += cut_part;
+        cut_part = false;
         this->tell(kYieldTick);
       } else
         err_raise("corrupt stream: a part of kind %d", kind);

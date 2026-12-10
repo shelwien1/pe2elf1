@@ -909,6 +909,11 @@ uint decode_scan( void ) {
   for( i=0; i<4; i++ ) last_dc_val[i] = 0;
   restarts_to_go = restart_interval;
   e_scan_ok = 1;
+  e_cut = 0; e_cut_mcus = 0;
+  // (pjpg) capturing a Huffman scan whose data the input's end cuts short:
+  // the MCUs it holds whole, and no more (cap_undo_mcu())
+  uint cutting = f_capture && f_cut && !arith_code;
+  uint sl0;
 
   // Every way per_scan_setup() can fail is a hard error in libjpeg -- a zero
   // dimension, or an MCU carrying more than the 10 data units T.81 A.2.3
@@ -939,9 +944,14 @@ uint decode_scan( void ) {
   for( row=0; row<MCU_rows_in_scan; row++ ) {
     for( col=0; col<MCUs_per_row; col++ ) {
 
+      sl0 = slog_n;   // (a cut undoes this MCU's entries, and a restart's before it)
       if( restart_interval ) {
         if( restarts_to_go==0 ) {
           if( !process_restart() ) {
+            if( cutting && e_eof && !e_marker ) {   // the input ended at the restart
+              slog_n = sl0; e_cut = 1; e_cut_mcus = row*MCUs_per_row + col;
+              goto done;
+            }
             pjpg_warn( "entropy data ended before all MCUs were decoded" );
             e_scan_ok = 0;
             goto done;
@@ -972,6 +982,17 @@ uint decode_scan( void ) {
         else                        mcu_ok = (Ah==0) ? dec_mcu_ac_first() : dec_mcu_ac_refine();
       }
       e_mcus++;
+      if( cutting && e_eof && !e_marker ) {
+        // the input has ended: an MCU that took padding for data is undone,
+        // and the scan is cut before it
+        if( e_short ) {
+          cap_undo_mcu(); slog_n = sl0;
+          e_cut = 1; e_cut_mcus = row*MCUs_per_row + col;
+          goto done;
+        }
+        if( mcu_ok==0 ) { e_scan_ok=0; goto done; }
+        continue;
+      }
       if( mcu_ok==0 ) { e_scan_ok=0; goto done; }
       if( e_eof ) { e_scan_ok=0; goto done; }
 
@@ -998,8 +1019,15 @@ uint decode_scan( void ) {
   }
 
 done:
-  if( f_capture && !arith_code ) cap_pad();
-  if( e_short )  { pjpg_warn( "entropy data ran out before the scan was complete" ); e_scan_ok = 0; }
+  // every MCU whole, and the input ended before a marker: cut after them
+  // (the bit reader may not have looked that far yet: a read ahead to the
+  // marker or the end leaves the padding bits where cap_pad() finds them)
+  if( cutting && !e_cut && e_scan_ok && !e_marker && !e_eof && !e_short ) fill_bit_buffer( 0 );
+  if( cutting && !e_cut && e_scan_ok && e_eof && !e_marker && !e_short ) {
+    e_cut = 1; e_cut_mcus = MCUs_per_row * MCU_rows_in_scan;
+  }
+  if( f_capture && !arith_code && !e_cut ) cap_pad();
+  if( e_short && !e_cut ) { pjpg_warn( "entropy data ran out before the scan was complete" ); e_scan_ok = 0; }
   if( ar_dead )  { pjpg_warn( "bad arithmetic code in the scan" ); e_scan_ok = 0; }
 
   n_scan_dec++;
@@ -1057,9 +1085,37 @@ uint   slog_n, slog_cap, slog_bad;
 struct pj_span {
   qword pos;               // the first byte after the SOS segment
   qword end;               // the FF of the marker that ended the scan
+                           // (a cut scan: the input's end)
   uint  log_beg;           // the scan's first side log entry
   uint  ok;                // the scan decoded without complaint
+  uint  cut;               // the input ended inside the scan, or before the
+  uint  cut_mcus;          // marker after it; the MCUs it holds whole
 };
+
+// (pjpg) A scan the input's end cuts short (f_cut, capturing a Huffman
+// scan): decode_scan() keeps the MCUs whose bits are all there (e_cut_mcus)
+// and undoes the one that took fill_bit_buffer()'s zero padding for data;
+// the writer regenerates those MCUs, and the codec keeps the bytes from the
+// last whole one to the end as the scan's tail.
+uint f_cut;
+uint e_cut, e_cut_mcus;
+
+// the current MCU's blocks as they were before this scan decoded it: a
+// sequential scan and a first scan found its coefficients zero, a
+// refinement scan their bit Al clear (T.81 G.1.2)
+void cap_undo_mcu( void ) {
+  uint blkn,k;
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    short* b = cblk[blkn];
+    if( progressive_mode==0 ) { bzero( b, 64 ); continue; }
+    if( Ss==0 ) { b[0] = Ah==0 ? short(0) : short( b[0] & ~(1<<Al) ); continue; }
+    for( k=uint(Ss); (k<=uint(Se)) && (k<64); k++ ) {
+      short& v = b[ jpeg_natural_order[k] ];
+      if( Ah==0 ) v = 0;
+      else { int a = (v<0 ? -v : v) & ~(1<<Al); v = short( v<0 ? -a : a ); }
+    }
+  }
+}
 pj_span* spans;
 uint     n_spans, spans_cap;
 

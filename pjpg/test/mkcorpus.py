@@ -6,7 +6,7 @@ sequential and progressive images, 4:2:0, 4:2:2, 4:4:4, grey, CMYK,
 restart intervals, optimized Huffman tables, an odd size, a large and a
 small image; and the cases around images: two images back to back (also
 two with optimized tables), an image with an Exif thumbnail, an image with
-trailing bytes, cut images, a lone SOI, random bytes after an SOI, text, an
+trailing bytes, cut images (sequential, progressive, with restarts), a lone SOI, random bytes after an SOI, text, an
 empty file. FIXTURES, if given, is a directory of small JPEGs (e.g.
 komla-jpeg's test fixtures), copied in as fx_*.jpg, dmg_*.jpg for those
 under a directory named 'damaged'; the derived cases then use tiny_420.jpg,
@@ -91,6 +91,11 @@ def main():
     th = b.getvalue()
     th = th[:2] + th[4 + (th[4] << 8 | th[5]):] if th[2:4] == b'\xff\xe0' else th
     w('x_exif_thumb.jpg', a10[:2] + exif_app1(th) + a10[2:])
+    # a progressive image and one with restart markers, cut inside a scan
+    # (pjpg recodes them up to the cut)
+    for n in ('a10_prog_420.jpg', 'a10_rst_420.jpg'):
+        d = open(os.path.join(out, n), 'rb').read()
+        w('x_cut_' + n, d[: len(d) * 3 // 5])
 
 
 def exif_app1(th):

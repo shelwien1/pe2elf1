@@ -28,6 +28,9 @@
 //=============================================================================
 
 uint  scan_ready;          // the last SOS's scan can be written (f_entropy 2)
+uint  w_cut;               // a cut scan (entropy.inc's f_cut): 1 + the MCUs
+                           // written, ending without padding, its last
+                           // byte's bits the tail's; 0 the whole scan
 qword w_acc;
 uint  w_nbits;
 uint  w_err;
@@ -410,13 +413,15 @@ template<class H> uint enc_scan( H& h ) {
   int pred[4] = {0,0,0,0};
   if( !scan_ready ) return 0;
   if( !cap_scan_begin() ) return 0;
-  if( arith_code ) return enc_scan_ar( h );
+  if( arith_code ) return w_cut ? 0 : enc_scan_ar( h );
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
   mcus = MCUs_per_row * MCU_rows_in_scan;
   ri = restart_interval;
   rst = 0;
   acs = progressive_mode && (Ss>0);
-  for( m=0; m<mcus; m++ ) {
+  uint mend = mcus;
+  if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
+  for( m=0; m<mend; m++ ) {
     if( ri && m && (m%ri==0) ) {
       w_emit_eobrun( h );
       n = w_pad_len();
@@ -449,9 +454,11 @@ template<class H> uint enc_scan( H& h ) {
     if( w_err ) return 0;
   }
   w_emit_eobrun( h );
-  n = w_pad_len();
-  v = h.pad( n );
-  w_put( h, v, n );
+  if( !w_cut ) {
+    n = w_pad_len();
+    v = h.pad( n );
+    w_put( h, v, n );
+  } else w_nbits = 0;
   h.tail();
   return !w_err;
 }

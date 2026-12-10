@@ -31,15 +31,19 @@ Implementation rules:
 - Added by M8 (section 14, archive version 2): 12-bit samples, arithmetic coding (SOF9,
   SOF10), progressive images whose last refinement scans are missing (coefficients coded
   shifted), and images inside an image's APPn segments (thumbnails) coded as images.
+- Added after M8 (section 16, archive version 3): Huffman-coded images that the end of the
+  input cuts short inside a scan, or after a scan before the marker that follows it, recoded
+  up to the cut.
 - Everything else is stored through the byte model as a raw part: lossless, hierarchical,
-  DNL, truncated or damaged images, and any image whose scans the scan writer does not
-  reproduce exactly.
+  DNL or damaged images, images cut short elsewhere (inside a header segment, or
+  arithmetic-coded), and any image whose scans the scan writer does not reproduce exactly.
 - Not part of the design: stripes (one model state runs through the archive, section 6),
   threads, and speed levels (one model, level 3). Every recoded image, of any kind, goes
   through that model.
 - komla-jpeg -3 is the reference for size and speed on what it supports. It does not support
   arithmetic-coded or 12-bit images, so pjpg's results on them are measured against the input,
-  not against komla-jpeg.
+  not against komla-jpeg. It does not support cut images either (it codes them as bytes): on
+  them pjpg's archives are compared, its speed is not.
 
 ## 2. Directory layout
 
@@ -294,11 +298,11 @@ value (section 7.4), so there is no later failure path.
 ## 6. Archive format
 
 ```
-"PJPG"  version = 2  level = 3          6 plain bytes
+"PJPG"  version = 3  level = 3          6 plain bytes
 range coder bytes:
   size class                            (as built, section 16) 4 bits at probability 1/2
   repeat
-    ctl(F_PART, kind)                   0 end, 1 raw chunk, 2 JPEG image
+    ctl(F_PART, kind)                   0 end, 1 raw chunk, 2 JPEG image, 3 cut JPEG image
     kind 1: ctl(F_RAWLEN, n - 1)        n = 1..65536, then n bytes with family bin
     kind 2: ctl(F_BLOBLEN, n)           then n bytes with family bin (sect = segment class);
                                         where FF D8 is inside an APPn payload,
@@ -306,17 +310,22 @@ range coder bytes:
             coefficients                section 7.1
             nested images               each as kind 2's contents, without nesting (M8)
             side information            coded while the writer runs (section 5.2)
+    kind 3:                             as kind 2, the blob ending with the cut scan's SOS
+                                        segment; after the blob, ctl(F_TAILLEN, the cut
+                                        scan's whole MCUs); that scan's tail is the rest
+                                        of the input (version 3, section 16)
   CRC-32 of the input                   4 bytes with rc_Byte
   rc_Quit                               (as built: the trailing 0xFF bytes left off)
 
 stored (as built, section 16):
-"PJPG"  version = 2  level = 0          then the input, then its CRC-32 (4 bytes, LE)
+"PJPG"  version = 3  level = 0          then the input, then its CRC-32 (4 bytes, LE)
 ```
 
 - One model state and one range coder run for the whole archive. There are no stripes.
 - The decoder checks the CRC and `input_done()`.
 - The format is frozen after milestone M5 (section 14) as version 1. M8 made version 2
-  (coefficient shift, nested images); the decoder reads version 1 too, without either.
+  (coefficient shift, nested images), cut images version 3; the decoder reads versions 1 and
+  2 too, without what came later.
 
 CLI: `pjpg c [-v] IN OUT`, `pjpg d [-v] IN OUT`, `pjpg t IN` (compress, decompress in memory,
 compare). `pjpg a OUT IN` is accepted as an alias of `c`, so that `IDX/opt.pl` runs unmodified.
@@ -959,7 +968,7 @@ As they were settled:
 ## 16. As built
 
 Where the code departs from the sections above, and why. Everything listed is settled; the
-archive format is version 2 (M8; the decoder reads version 1 too).
+archive format is version 3 (cut images, after M8; the decoder reads versions 1 and 2 too).
 
 | Item | Plan | As built |
 |---|---|---|
@@ -1002,7 +1011,8 @@ archive format is version 2 (M8; the decoder reads version 1 too).
 | 12-bit images (M8) | raw | JPEG parts: the writer already takes magnitudes of 15 bits and the model saturates at `i16`. 6 sequential (imagecodecs) and 6 progressive (GDAL) test images 19.2 and 15.1 % smaller than the input (komla-jpeg does not support 12-bit images) |
 | Arithmetic coding (M8) | raw | captured through capturing versions of `jdarith.c`'s decoders (`cap_ar_mcu_*`), written by a port of `jcarith.c` (`enc_scan_ar`; its fixed bin a fresh state 0, the same Qe as `jcarith.c`'s state 113, neither ever changing its sense); the parser now sets T.81's default conditioning (L 0, U 1, K 5) at SOI, for images without DAC. Before, the capture took arithmetic scans for Huffman ones and crashed. The arithmetic versions of the photographs and corpus images (`jpegtran -arithmetic`, sequential and progressive, with and without restarts: 292 files) 25.5 % smaller than the input (komla-jpeg does not support arithmetic coding), in about the time pjpg takes on the same images Huffman-coded |
 | Nested images (M8) | jpegdet's `thumb_span` | the compressor looks where `code_blob()` will ask (FF D8 FF inside an APPn payload), parses each candidate with a third parser (`jt`; the image's own parse, blob, `ji` and `optt` kept meanwhile) and nests it if pjpg regenerates it, it ends inside its segment, and the blob with zeros in its place walks to the same frame; at most 16 per image. A nested image is coded after the outer image's coefficients (before them, its statistics cost the outer image more than nesting saved) and before its side information, its candidate parsed again then; the decompressor decodes it into a buffer (`sink`) and fills its hole before the writer walks the blob. Exif and JFXX thumbnails of 1.4 to 6.3 KB code 15 to 21 % of their size smaller |
-| Archive version (6) | frozen at M5 | 2 since M8: the shift and the nesting change what an archive means. Version 1 archives decode as before (`ver`: no shift, no nest field) |
+| Archive version (6) | frozen at M5 | 2 since M8: the shift and the nesting change what an archive means. Version 1 archives decode as before (`ver`: no shift, no nest field). 3 since cut images (below): version 1 and 2 archives have no part of kind 3 |
+| Cut images (after M8) | raw | a Huffman-coded image whose last scan the end of the input cuts short is a part of kind 3. The capture (`decode_scan()`, `f_cut`), at the input's end without a marker: an MCU whose bits ran out is undone (`cap_undo_mcu()`: its coefficients, or the bits this scan adds to them, cleared; the side log back to before it and its restart), and the scan ends after the MCUs before it (`e_cut_mcus`); a scan whose MCUs are all whole but which no marker follows reads ahead to find that the input ends. The blob ends with the cut scan's SOS segment, and that scan's number of whole MCUs is coded after the blob (`ctl(kCtlTailLen)`). The writer (`w_cut`) regenerates that many MCUs, without padding and without the bits of the last byte that belong to the next MCU, and the scan's tail holds every byte from there to the end. Blocks that no scan reached (a component's DC or AC that no scan before the cut one covered, in MCUs from the cut on: `j_cut_mcu()`) are zero, which the compressor checks (`cut_dead_zero()`), and the model does not code them (`code_block()`); its tables are sized by the blocks the scans reached (`JInfo::reached()`). A nested image is never cut. Every cut point of 8 small images (one per byte: 7,938 inputs) round-trips, each cut inside a scan's entropy-coded data recoded; 779 cuts of the test images (4 at the end and 6 at random of each) 25.8 % smaller than before, none larger. An image cut in half: 307,025 bytes, against 408,872 as bytes (komla-jpeg 411,820), in about the time pjpg takes on the half of the image whole |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the
 tuning, release and plain builds (`./mk.sh check`), from GCC and Clang, from `-std=c++20` and
@@ -1017,4 +1027,9 @@ sequential and progressive images (GDAL), progressive images cut before their la
 refinement scans, and Exif and JFXX thumbnails (whole and cut short); `./mk.sh check` over
 139 files, the version 1 archives of 82 files decoded by the new decoder, damaged archives
 (every byte for the small images, every 41st or 97th byte for the large ones) and damaged
-inputs, the sanitizers, and wine.
+inputs, the sanitizers, and wine. For cut images: every cut point of 8 small images, 779 cuts
+of the test images (Huffman and arithmetic, 8- and 12-bit, sequential and progressive, with
+restarts and thumbnails), `./mk.sh check` over the corpus and 64 of the cuts, damaged
+archives of cut images (every byte for the small ones, every 97th for the large ones) and
+damaged inputs, the sanitizers, and the version 2 archives of 140 files decoded by the new
+decoder.

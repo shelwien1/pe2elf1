@@ -373,7 +373,10 @@ struct pjpg : Coroutine, pjpg0 {
             else { sp->pos = at(); sp->log_beg = slog_n; }
           }
           pending = decode_scan();
-          if( sp ) { sp->end = at() - 2; sp->ok = e_scan_ok && (pending!=0); }
+          if( sp ) {
+            sp->end = at() - 2; sp->ok = e_scan_ok && (pending!=0);
+            if( e_cut ) { sp->end = at(); sp->ok = 1; sp->cut = 1; sp->cut_mcus = e_cut_mcus; }
+          }
           if( pending==0 ) goto at_eof;
         } else if( arith_code && sof_lossless ) {
           pjpg_warn( "lossless arithmetic scan, entropy data not decoded" );

@@ -22,6 +22,17 @@ static FILE* pj_trace_f() {
 // a component's state while its blocks are coded: the plane, and of each
 // block what later blocks read -- its count for the whole plane (the
 // chroma read luma's), the rest for this block row and the one above
+// A cut image's last scan (version 3): the MCU of that scan that block
+// (bx, by) of a component belongs to (inter: interleaved, hs vs the
+// component's sampling, mx the frame's MCUs across; else bw its blocks
+// across, and a block past them in none). From cut_mcus of them on, the
+// scan stopped; where no scan before it covered the component's DC or AC,
+// the block has none.
+INLINE u64 j_cut_mcu(bool inter, int hs, int vs, int mx, int bw, int bx, int by) {
+  if (inter) return (u64)(by / vs) * (u64)mx + (u64)(bx / hs);
+  return bx < bw ? (u64)by * (u64)bw + (u64)bx : ~(u64)0;
+}
+
 struct JPlane {
   int w, h;           // blocks (whole MCUs)
   i32 q[64];          // natural order, at least 1
@@ -29,6 +40,10 @@ struct JPlane {
   int sx, sy;         // luma blocks per block, across and down
   bool dc_coded, ac_coded;
   int dc_w, dc_h, ac_w, ac_h;
+  // a cut image (j_cut_mcu()): a block no scan reached is not coded
+  bool cut_on, cut_inter, cut_dc, cut_ac;
+  int cut_hs, cut_vs, cut_mx, cut_bw;
+  u64 cut_k;
   short* coef;        // the plane, natural order
   u8* nz77;           // per block
   // per block of two rows (by & 1)
@@ -104,9 +119,10 @@ struct JModel : Model<f_DEC, LV> {
   void planes_open(const JI& ji, short** coef) {
     if (!fits_on) fits_init();
     npl = ji.nc;
-    // the tables' size from the image's (as komla-jpeg), never shrinking
+    // the tables' size from the image's (as komla-jpeg; a cut image's from
+    // the blocks its scans reached), never shrinking
     u64 total = 0;
-    for (int c = 0; c < npl; c++) total += (u64)ji.pw[c] * ji.ph[c];
+    for (int c = 0; c < npl; c++) total += ji.reached(c);
     int b = 64 - __builtin_clzll(total ? total : 1) + PJ_CAPD;
     b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
     if (b > capb) capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b);
@@ -123,6 +139,9 @@ struct JModel : Model<f_DEC, LV> {
       p.dc_h = ji.dc_h(c) < p.h ? ji.dc_h(c) : p.h;
       p.ac_w = ji.ac_w(c) < p.w ? ji.ac_w(c) : p.w;
       p.ac_h = ji.ac_h(c) < p.h ? ji.ac_h(c) : p.h;
+      p.cut_on = ji.cut, p.cut_inter = ji.cut_inter, p.cut_dc = ji.cut_dc[c], p.cut_ac = ji.cut_ac[c];
+      p.cut_hs = ji.hs[c], p.cut_vs = ji.vs[c], p.cut_mx = ji.hs[c] ? ji.pw[c] / ji.hs[c] : 0, p.cut_bw = ji.bw[c];
+      p.cut_k = ji.cut_mcus;
       p.coef = coef[c];
       sz n = (sz)p.w * p.h, r = (sz)p.w * 2;
       p.nz77 = (u8*)mem_alloc(n);
@@ -219,6 +238,20 @@ struct JModel : Model<f_DEC, LV> {
     const short* al = has_a && has_l ? cur - (sz)w * 64 - 64 : zero;
     const short* ar = has_a && bx + 1 < w ? cur - (sz)w * 64 + 64 : zero;
     const int ra = has_a ? P.ri(bx, by - 1) : 0, rl = has_l ? P.ri(bx - 1, by) : 0, rc = P.ri(bx, by);
+    bool dead_ac = false, dead_dc = false;  // a cut image's block past the cut
+    if (P.cut_on) {
+      if (j_cut_mcu(P.cut_inter, P.cut_hs, P.cut_vs, P.cut_mx, P.cut_bw, bx, by) >= P.cut_k)
+        dead_ac = P.cut_ac, dead_dc = P.cut_dc;
+      // no scan reached it: zero, coded as nothing, and what later blocks
+      // read of it zero
+      if (!(P.ac_coded && !dead_ac && bx < P.ac_w && by < P.ac_h) && !(P.dc_coded && !dead_dc && bx < P.dc_w && by < P.dc_h)) {
+        memset(cur, 0, 64 * sizeof *cur);
+        P.nz77[bi] = 0, P.dcres[rc] = 0, P.mask[rc] = 0, P.act[rc] = 0;
+        memset(P.eerr[rc], 0, sizeof P.eerr[rc]), memset(P.border[rc], 0, sizeof P.border[rc]);
+        if (!luma) memset(P.cfl[rc], 0, sizeof P.cfl[rc]);
+        return;
+      }
+    }
     const i32* q = P.q;
     const u32 cls = luma ? 0 : 1;
     const int ucls = (int)cls;
@@ -275,8 +308,8 @@ struct JModel : Model<f_DEC, LV> {
           pr8[n] = (i32)q_clamp<i64>(8 * cc[n] * a2 / (65536 * (i64)q[n]), -((i64)1 << 20), (i64)1 << 20);
       }
     }
-    const bool ac_on = P.ac_coded && bx < P.ac_w && by < P.ac_h;
-    const bool dc_on = P.dc_coded && bx < P.dc_w && by < P.dc_h;
+    const bool ac_on = P.ac_coded && !dead_ac && bx < P.ac_w && by < P.ac_h;
+    const bool dc_on = P.dc_coded && !dead_dc && bx < P.dc_w && by < P.dc_h;
     const u32 nz_a = has_a ? P.nz77[bi - w] : 0, nz_l = has_l ? P.nz77[bi - 1] : 0;
     const short* blk5[5] = {a, l, al, ar, zero};
     alignas(32) i32 T[8 * 64];  // the fits' inputs (j_ls_table())
