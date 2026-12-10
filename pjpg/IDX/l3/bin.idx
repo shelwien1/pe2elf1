@@ -32,9 +32,9 @@ Index d
 
 Index e
  e_mb: mb, &011111111
- e_ml: ml, 1!100010000000000
+ e_ml: ml, 1!110010000000000
  e_c1: c1, &00000000
- e_nd: nd, 1!0000000000000000
+ e_nd: nd, 1!0000000000000111
 
 Index h
  h_b4: b4, &11111111
@@ -53,14 +53,14 @@ Index j
 Index k
  k_sect: sect, &000100
  k_c1: c1, &11100000
- k_ab: ab, &00000000
- k_col: col, &11110000
+ k_ab: ab, &10000000
+ k_col: col, &11100000
  k_lc: lc, &11001000
  k_nd: nd, 1!0000000000110110
 
 Index l
- l_c6: c6, &1110111111101011
- l_c5: c5, &0110110110001001
+ l_c6: c6, &1110101011101011
+ l_c5: c5, &0110010110001000
 
 Index s
  s_c1: c1, &11011111
@@ -85,9 +85,9 @@ Index m
 
 Index w
  w_sect: sect, &000010
- w_c1: c1, &11100000
- w_lc: lc, &11100000
- w_nd: nd, 1!0000000000000000
+ w_c1: c1, &11000000
+ w_lc: lc, &00000000
+ w_nd: nd, 1!0000000000001000
 
 #  (frozen: see the parameters below)
 Index t
@@ -101,32 +101,35 @@ Index n
 Index g
 !g_pos: pos, 1!0
 
-Number rA, 1, 0!1111110000
+Number rA, 1, 0!0011101010
 Number rB, 1, 0!0000000000
-Number rC, 1, 0!1111001000
-Number rD, 1, 0!0010010011
+Number rC, 1, 0!1111011000
+Number rD, 1, 0!0010110000
 Number rE, 1, 0!0000000000
-Number rH, 1, 0!1110100000
-Number rI, 1, 0!1110010000
-Number rJ, 1, 0!1111010000
-Number rK, 1, 0!1111100000
+Number rH, 1, 0!1110110000
+Number rI, 1, 0!1111110000
+Number rJ, 1, 0!1111000000
+Number rK, 1, 0!1100010000
 Number rL, 1, 0!1100000000
-Number mwA, 1, 0!01011011
-Number mwB, 1, 0!01110100
-Number mwC, 1, 0!00011001
+Number mwA, 1, 0!01011110
+Number mwB, 1, 0!01100001
+Number mwC, 1, 0!00000100
 Number mwD, 1, 0!00101111
-Number mwE, 1, 0!01111110
-Number mwH, 1, 0!00110011
-Number mwI, 1, 0!00001101
-Number mwJ, 1, 0!00000110
-Number mwK, 1, 0!00110101
-Number mwL, 1, 0!00000001
+Number mwE, 1, 0!01110111
+Number mwH, 1, 0!00110010
+Number mwI, 1, 0!00001111
+Number mwJ, 1, 0!00000101
+Number mwK, 1, 0!00110010
+Number mwL, 1, 0!00000011
 Number rS1, 1, 0!00101
 Number rS2, 1, 0!01000
+#  The mixers' rates: lr the three's, lrf the final one's; on noise (nd at
+#  ndt or above: 48 distinct values or more among the last 64 bytes) lrn
+#  and lfn in their place.  fa: both APMs refine the final probability.
 Number lr, 1, 0!0111111
 Number lrf, 1, 0!00001111
 Number ndt, 1, 0!01100
-Number lrn, 1, 0!00011000
+Number lrn, 1, 0!00010000
 Number lfn, 1, 0!00011111
 Number mb, 1, 0!00110100
 ! Number fa, 1, 0!1

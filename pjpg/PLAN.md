@@ -465,7 +465,8 @@ of the final coefficients.
   Tail length goes through `ctl`, tail bytes through `bin`.
 - `bin`: ttf-2's family and match model. `sect` is the segment class (0 raw, 1 APPn/COM,
   2 DQT, 3 DHT, 4 SOF/SOS/DRI, 5 tail), `pos` the capped offset in the segment. A small
-  marker tracker in the codec maintains both for the blob.
+  marker tracker in the codec maintains both for the blob. (As built, section 16: more
+  variables for text and for noise.)
 - `ctl`: fields `F_PART`, `F_RAWLEN`, `F_BLOBLEN`, `F_TAILLEN`.
 
 ### 7.9 Deliberate differences from komla-jpeg -3
@@ -851,6 +852,9 @@ Speed reference: `big_420.jpg` 4.89 s compress, 4.82 s decompress. Targets are i
   branch that replays `jv_fam::value` from it. `ftune.py` is unchanged.
 - Predictor constants (`par`) cannot be tuned from dumps; they need the whole codec.
 - Order: `ac` first (most of the output), then `ed`, `dc`, `nz`, `ne`, then `bin`.
+- `bin` needs raw data in its dumps besides the images' headers: text, binary files, and a
+  long stretch of entropy-coded data (a JPEG cut short). Tuned on short files alone, its
+  mixers learn too fast for an image coded as bytes.
 
 ## 12. Tests
 
@@ -963,7 +967,8 @@ archive format is version 1.
 | Coder flush (6) | `rc_Quit`, all 8 bytes of low | the value in `[low, low + range)` whose last bytes are `0xFF` for longest, written without them; the decoder reads up to 8 bytes `0xFF` past the end (more: "cut short"). About 2 bytes less per archive |
 | Stored archives (6) | none | level byte 0: the input as it is, then its CRC-32. The driver writes one in place of a coded archive more than 10 bytes longer than the input (it has both in memory); the decompressor reads both kinds. Random data: 13 bytes over its size |
 | Match model's start | empty | primed, on both sides, with EXIF's two openings and a JPEG header as the IJG library writes one (JFIF, quality-75 quantization tables, a frame header, the four Annex K Huffman tables, a scan header): bytes that repeat them are matched from their start. An 811-byte image cut short and coded as bytes: 24 % smaller; a small image's headers about 10 bytes smaller |
-| Tuning (11) | `opt.pl` over the whole codec, and per family | per family only (`ftune.py` over the dumps of 27 photographs; the held-out ones in `README.md` are others): `ac`, `ed`, `dc`, `nz`, `ne` 1.3 to 1.8 % smaller in their dumps, the held-out photographs 2 % smaller in all. Many context bits went to zero, so the tables touch fewer pages: a large image's peak memory fell from 158 to 103 MB |
+| Byte model (7.8) | ttf-2's `bin` variables | six more: `c5` (the five bytes before, hashed), `col` (the column, to 255) and `ab` (the byte above it, in the line before), `lc` (the line's first byte other than a space or tab), `w2` (the word before and this one, hashed), `nd` (the distinct values among the last 64 bytes, by 4). Both APMs may refine the final probability (`fa`); the final mixer has a rate of its own (`lrf`); on noise (`nd` at `ndt` or above: 48 values or more) the mixers learn at rates of their own (`lrn`, `lfn`): as tuned, the three mixers at 16 in place of 63 and the final one at 31 in place of 15, so that short text keeps the fast rates it wants. A 421 KB image cut short and coded as bytes: 412,591 bytes without the noise rates, 409,957 with them and the retuning |
+| Tuning (11) | `opt.pl` over the whole codec, and per family | per family only (`ftune.py` over the dumps of 27 photographs; the held-out ones in `README.md` are others): `ac`, `ed`, `dc`, `nz`, `ne` 1.3 to 1.8 % smaller in their dumps, the held-out photographs 2 % smaller in all. Many context bits went to zero, so the tables touch fewer pages: a large image's peak memory fell from 158 to 103 MB. `bin` over the dumps of those photographs' headers, 34 text, script and binary files, 16 KB of gzip data, and a 32 KB and a 128 KB JPEG cut short (coded as bytes): 21 held-out raw files 4.6 % smaller than komla-jpeg's, each of them smaller |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the
 tuning, release and plain builds (`./mk.sh check`), from GCC and Clang, and from the MinGW
