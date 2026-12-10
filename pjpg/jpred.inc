@@ -111,10 +111,17 @@ static void j_edge_pred(const short* cur, const short* nb, int edge, int i, cons
 // 0 the block above, 1 the one to the left, 2 above-left, 3 above-right,
 // 4 this block, 5 the luma prediction, 6 the first chroma's, 7 a constant
 enum { JF_MAX = 44 };
+// (g: the inputs' cells in a block's table, j_ls_table(); past n, a cell
+// that is always zero, so that the inputs are read 8 at a time)
+enum { JF_PAD = JF_MAX + 4, JT_ZERO = 7 * 64 + 1 };
 struct jfeats {
   u8 n;
   u8 src[JF_MAX], idx[JF_MAX];
-  void add(int s, int i) { src[n] = (u8)s, idx[n] = (u8)i, n++; }
+  u16 g[JF_PAD];
+  void add(int s, int i) { src[n] = (u8)s, idx[n] = (u8)i, g[n] = (u16)(s * 64 + (s == 7 ? 0 : i)), n++; }
+  void pad() {
+    for (int i = n; i < JF_PAD; i++) g[i] = JT_ZERO;
+  }
 };
 // interior position j, class 0 luma 1 chroma
 static void j_ls_feats(jfeats& f, int cls, int j) {
@@ -134,6 +141,7 @@ static void j_ls_feats(jfeats& f, int cls, int j) {
   f.add(2, n), f.add(3, n);
   if (cls == 1) f.add(5, n), f.add(6, n);
   f.add(7, 0);
+  f.pad();
 }
 // edge coefficient i (edge 0: first row, across the top boundary; 1: first
 // column)
@@ -146,23 +154,32 @@ static void j_edge_feats(jfeats& f, int cls, int edge, int i) {
   f.add(2, at(i, 0)), f.add(3, at(i, 0));
   if (cls == 1) f.add(5, at(i, 0)), f.add(6, at(i, 0));
   f.add(7, 0);
+  f.pad();
 }
 static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
 // a fit's inputs: the features, dequantized; blk the five blocks (above,
 // left, above-left, above-right, this one)
-static INLINE void j_ls_input(const jfeats& f, const short* const* blk, const i32* q, const i64* lc, const i64* cc,
-                              i32* x) {
-  for (int i = 0; i < f.n; i++) {
-    int s = f.src[i], k = f.idx[i];
-    i64 v;
-    if (s <= 4)
-      v = (i64)blk[s][k] * q[k];
-    else if (s == 5)
-      v = lc[k];
-    else if (s == 6)
-      v = cc[k];
-    else
-      v = 64;
-    x[i] = j_sat16(v);
+// a block's table of the fits' inputs: 64 cells for each source (0..4
+// the blocks, dequantized; 5, 6 the cross-component predictions; 7 the
+// bias, 64, and zeros), saturated to +-32767. Source 4 (this block) starts
+// zero and gains each coefficient as it is coded (j_ls_set()).
+static void j_ls_table(i32* T, const short* const* blk, const i32* q, const i64* lc, const i64* cc) {
+  for (int s = 0; s < 4; s++)
+    for (int k = 0; k < 64; k++) T[s * 64 + k] = j_sat16((i64)blk[s][k] * q[k]);
+  for (int k = 0; k < 64; k++)
+    T[4 * 64 + k] = 0, T[5 * 64 + k] = j_sat16(lc[k]), T[6 * 64 + k] = j_sat16(cc[k]), T[7 * 64 + k] = 0;
+  T[7 * 64] = 64;
+}
+static INLINE void j_ls_set(i32* T, int k, i32 v, i32 q) { T[4 * 64 + k] = j_sat16((i64)v * q); }
+// the inputs of f, padded with zeros to a multiple of 8 (x: JF_PAD cells)
+static INLINE void j_ls_x(const jfeats& f, const i32* T, i32* x) {
+#ifdef H264P_AVX2
+  for (int i = 0; i < f.n; i += 8) {
+    __m256i g = _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)(f.g + i)));
+    _mm256_storeu_si256((__m256i*)(x + i), _mm256_i32gather_epi32((const int*)T, g, 4));
   }
+#else
+  for (int i = 0; i < f.n; i++) x[i] = T[f.g[i]];
+  for (int i = f.n; i < JF_PAD; i++) x[i] = 0;
+#endif
 }

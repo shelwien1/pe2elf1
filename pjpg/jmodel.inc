@@ -28,6 +28,12 @@ struct JPlane {
   INLINE int ri(int bx, int by) const { return (by & 1) * w + bx; }
 };
 
+#ifndef PJ_CAPMIN
+#define PJ_CAPMIN 10
+#endif
+#ifndef PJ_CAPD
+#define PJ_CAPD 0
+#endif
 template <int f_DEC, class LV>
 struct JModel : Model<f_DEC, LV> {
   static constexpr int ENC = f_DEC == 0;
@@ -42,6 +48,7 @@ struct JModel : Model<f_DEC, LV> {
   i32 dc_err[2][6];
   i64 gcfl[4][4];
   u64 nblocks;  // blocks coded (the mixers' rate)
+  int capb;     // the tables' rows: at most 2^capb (jv_fam::cap())
   // --- the part's
   JPlane pl[4];
   int npl;
@@ -60,6 +67,7 @@ struct JModel : Model<f_DEC, LV> {
       for (int j = 0; j < 6; j++) dc_err[i][j] = 256;
     memset(gcfl, 0, sizeof gcfl);
     nblocks = 0;
+    capb = 0;
     npl = 0;
   }
   void Quit() {
@@ -73,6 +81,12 @@ struct JModel : Model<f_DEC, LV> {
   template <class JI>
   void planes_open(const JI& ji, short** coef) {
     npl = ji.nc;
+    // the tables' size from the image's (as komla-jpeg), never shrinking
+    u64 total = 0;
+    for (int c = 0; c < npl; c++) total += (u64)ji.pw[c] * ji.ph[c];
+    int b = 64 - __builtin_clzll(total ? total : 1) + PJ_CAPD;
+    b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
+    if (b > capb) capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b);
     for (int c = 0; c < npl; c++) {
       JPlane& p = pl[c];
       p.w = ji.pw[c], p.h = ji.ph[c];
@@ -203,6 +217,8 @@ struct JModel : Model<f_DEC, LV> {
     const bool dc_on = P.dc_coded && bx < P.dc_w && by < P.dc_h;
     const u32 nz_a = has_a ? P.nz77[bi - w] : 0, nz_l = has_l ? P.nz77[bi - 1] : 0;
     const short* blk5[5] = {a, l, al, ar, zero};
+    alignas(32) i32 T[8 * 64];  // the fits' inputs (j_ls_table())
+    j_ls_table(T, blk5, q, lc, cc);
 
     // ---- 1. the 7x7 count
     u32 nz77 = 0;
@@ -215,8 +231,8 @@ struct JModel : Model<f_DEC, LV> {
       u32 npr = 0, spr = 0;
       for (int j = 0; j < 49; j++) {
         int lsi = ucls * 49 + j;
-        i32 x[JF_MAX];
-        j_ls_input(lsf[lsi], blk5, q, lc, cc, x);
+        i32 x[JF_PAD];
+        j_ls_x(lsf[lsi], T, x);
         i64 s = ls[lsi].predict(x);
         int n = jz.inter[j];
         u64 pr64 = q_abs64(s) * 8 / ((u64)q[n] << 16);
@@ -262,8 +278,8 @@ struct JModel : Model<f_DEC, LV> {
       i32 c9 = u > 1 && v > 1 ? cur[n - 9] : 0;
       i32 px = has_cc ? pr8[n] : pc8[n];
       int lsi = ucls * 49 + j;
-      i32 x[JF_MAX];
-      j_ls_input(lsf[lsi], blk, q, lc, cc, x);
+      i32 x[JF_PAD];
+      j_ls_x(lsf[lsi], T, x);
       i32 pls = j_ls8(ls[lsi].predict(x), q[n]);
       u32 lsconf = q_mb((u32)(ls_err[lsi] >> 5));
       if (lsconf > 7) lsconf = 7;
@@ -292,6 +308,7 @@ struct JModel : Model<f_DEC, LV> {
       i32 val = this->v_ac.value(cur[n], left != rem, luma ? 2 * (i32)wavg : px, pls, pls, ps8 > 2 ? ps8 : 2);
       this->tc_syms[STG_AC]++;
       cur[n] = (short)val;
+      j_ls_set(T, n, val, q[n]);
       ls[lsi].update(val * q[n]);
       j_track(ls_err[lsi], 8 * val - pls);
       if (val) {
@@ -320,8 +337,8 @@ struct JModel : Model<f_DEC, LV> {
         i32 p1 = 0, p2 = 0;
         if (has_n) j_edge_pred(cur, nb, edge, i, q, p1, p2);
         int ei = (ucls * 2 + edge) * 8 + i;
-        i32 x[JF_MAX];
-        j_ls_input(elsf[ei], blk, q, lc, cc, x);
+        i32 x[JF_PAD];
+        j_ls_x(elsf[ei], T, x);
         i32 pls = j_ls8(els[ei].predict(x), q[n]);
         pr[i][0] = p1, pr[i][1] = p2, pr[i][2] = 8 * (i32)nb[n], pr[i][3] = 8 * (i32)side[n];
         pr[i][4] = pc8[n], pr[i][5] = pr8[n], pr[i][6] = pls;
@@ -435,7 +452,7 @@ struct JModel : Model<f_DEC, LV> {
         d = has_a ? da : dl;
       dp[4] = 8 * d, dav[4] = true;
       i32 b0 = j_blend(dp, dav, dc_err[ucls], 5).p;
-      i32 x[10] = {dav[0] ? dp[0] : b0,
+      i32 x[12] = {dav[0] ? dp[0] : b0,
                    dav[1] ? dp[1] : b0,
                    dav[2] ? dp[2] : b0,
                    dav[3] ? dp[3] : b0,
@@ -444,7 +461,7 @@ struct JModel : Model<f_DEC, LV> {
                    has_l ? 8 * (i32)l[0] : b0,
                    has_a && has_l ? 8 * (i32)al[0] : b0,
                    has_a && bx + 1 < w ? 8 * (i32)ar[0] : b0,
-                   64};
+                   64, 0, 0};
       for (int i = 0; i < 10; i++) x[i] = j_sat16(x[i]);
       i64 s = dls[ucls].predict(x);
       dp[5] = (i32)q_clamp<i64>((s + 32768) >> 16, -10000000, 10000000);

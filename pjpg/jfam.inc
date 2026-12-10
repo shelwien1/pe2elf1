@@ -186,6 +186,7 @@ struct jv_fam {
   i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
   sz ar0, ar1;       // the APMs'
   i32 lr;            // the first mixers' rate now
+  u8 hb[16];         // a table's row: its context hashed to hb bits, or (0) the context
 #ifdef H264P_AVX2
   // the counters by gathers: where the tables lie from gbase allows (vg)
   bool vg;
@@ -210,6 +211,11 @@ struct jv_fam {
     pmu8 = ps8 = pin = pin2 = 0;
     lr = C::lr;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
+    for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
+  }
+  // at most 2^bits rows of each table (a small image touches fewer pages)
+  void cap(int bits) {
+    for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > ((sz)1 << bits) ? bits : C::hc[i]);
   }
   void Quit() {
     for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
@@ -252,7 +258,7 @@ struct jv_fam {
   // the rows of the value's contexts
   INLINE void select(const jvx& X) {
     for (int i = 0; i < 16; i++) {
-      u32 r = C::hc[i] ? tc_hrow((u32)X.c[i], C::hc[i]) : (u32)X.c[i];
+      u32 r = hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i];
       row[i] = tab[i] + (sz)r * 16;
       __builtin_prefetch(row[i]);
 #ifdef H264P_AVX2

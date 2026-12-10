@@ -47,30 +47,25 @@ static INLINE int ql(i64 v) {
 struct MatchModel {
   u8* ring;
   u64 mask, pos, ptr, miss;
-  Buf<u64> ht, ht2;
-  u32 hbits;
+  u64 *ht, *ht2;  // (ring and these mapped: zeros, a page only once touched)
+  u32 rbits, hbits;
   int k, k2, len;
   cm_cnt mc[16];  // whether its bit is right, by its length (lenc())
-  void Init(int kk, int kk2, u32 rbits, u32 hb) {
-    ring = (u8*)mem_alloc((size_t)1 << rbits);
-    memset(ring, 0, (size_t)1 << rbits);
+  void Init(int kk, int kk2, u32 rb, u32 hb) {
+    rbits = rb, hbits = hb;
+    ring = (u8*)tc_map((sz)1 << rbits, "the match model");
     mask = ((u64)1 << rbits) - 1;
     pos = ptr = miss = 0;
-    ht.Init();
-    ht.fill((size_t)1 << hb, 0);
-    ht2.Init();
-    ht2.fill((size_t)1 << hb, 0);
-    hbits = hb;
+    ht = (u64*)tc_map(sizeof(u64) << hb, "the match model");
+    ht2 = (u64*)tc_map(sizeof(u64) << hb, "the match model");
     k = kk;
     k2 = kk2;
     len = 0;
     memset(mc, 0, sizeof mc);
   }
   void Quit() {
-    mem_free(ring);
-    ring = nullptr;
-    ht.Quit();
-    ht2.Quit();
+    if (ring) tc_unmap(ring, (sz)1 << rbits), tc_unmap(ht, sizeof(u64) << hbits), tc_unmap(ht2, sizeof(u64) << hbits);
+    ring = nullptr, ht = ht2 = nullptr;
   }
   u8 at(u64 p) const { return ring[p & mask]; }
   int expected() const { return len ? at(ptr) : -1; }
@@ -85,7 +80,7 @@ struct MatchModel {
     for (int i = n; i >= 1; i--) h = (h + at(pos - i) + 1) * 0x2F0F3E35u;
     return (h ^ (h >> 15)) >> (32 - hbits);
   }
-  void find(Buf<u64>& t, int n) {
+  void find(u64* t, int n) {
     if (pos < (u64)n) return;
     u32 h = hk(n);
     u64 q = t[h];

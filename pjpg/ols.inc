@@ -35,11 +35,24 @@ struct jols {
     if (n > 1) w[1] = 1 << 15;
   }
   void Quit() { mem_free(A), A = nullptr; }
-  // the prediction from the inputs in, Q16 (kept for update())
+  // the prediction from the inputs in, Q16 (kept for update()); in holds
+  // n4 inputs, zeros past n
   INLINE i64 predict(const i32* in) {
+#ifdef H264P_AVX2
+    __m256i acc = _mm256_setzero_si256();
+    for (int i = 0; i < n4; i += 4) {
+      __m128i v = _mm_loadu_si128((const __m128i*)(in + i));
+      _mm_storeu_si128((__m128i*)(x + i), v);
+      __m256i vw = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(w + i)));
+      acc = _mm256_add_epi64(acc, _mm256_mul_epi32(_mm256_cvtepi32_epi64(v), vw));
+    }
+    __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+    return _mm_cvtsi128_si64(h) + _mm_extract_epi64(h, 1);
+#else
     i64 s = 0;
     for (int i = 0; i < n; i++) x[i] = in[i], s += (i64)w[i] * in[i];
     return s;
+#endif
   }
   // the target y of the inputs last predicted from
   void update(i32 y) {
