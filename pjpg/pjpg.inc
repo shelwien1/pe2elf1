@@ -67,8 +67,8 @@ using h264p::Max;
 #include "levels.inc"
 #include "jpred.inc"
 #include "ols.inc"
-#include "model.inc"
 #include "jstd.inc"
+#include "model.inc"
 #include "jmodel.inc"
 #include "coro.inc"
 }  // namespace pj

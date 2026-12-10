@@ -43,9 +43,15 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16;
 //        six (hashed to 16 bits), pos the place mod 4, b2 and b4 the bytes 2
 //        and 4 before, mb and ml the match model's, sect the segment class,
 //        wd the word that ends here (letters and digits, case folded;
-//        hashed to 16 bits, 0 after any other byte)
-#define H_bin_VARS(X) \
-  X(c1, 0) X(c2, 0) X(c3, 0) X(c4, 0) X(pos, 0) X(b2, 0) X(b4, 0) X(mb, 0) X(ml, 0) X(sect, 0) X(c6, 0) X(wd, 0)
+//        hashed to 16 bits, 0 after any other byte), c5 five (hashed), col
+//        the column (bytes since the last newline, to 255) and ab the byte
+//        above (in the line before at that column; 0 past its end), lc the
+//        line's first byte other than a space or tab (0 before it), w2 the
+//        word before and this one (hashed to 16 bits), nd the distinct byte
+//        values among the last 64 bytes, by 4 (0-16: noise is high)
+#define H_bin_VARS(X)                                                                                           \
+  X(c1, 0) X(c2, 0) X(c3, 0) X(c4, 0) X(pos, 0) X(b2, 0) X(b4, 0) X(mb, 0) X(ml, 0) X(sect, 0) X(c6, 0) X(wd, 0) \
+  X(c5, 0) X(col, 0) X(ab, 0) X(lc, 0) X(w2, 0) X(nd, 0)
 //   ctl: fld the value (kCtl*), p1 the last of it (class)
 #define H_ctl_VARS(X) X(fld, 0) X(p1, 0)
 

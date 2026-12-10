@@ -59,7 +59,11 @@ struct FC_NAME {
   typedef FCF(_v) V;  // the variables, as the model fills them
   typedef FCX(T) T;   // the level's tables
   static const char* name() { return FC_STR(FC_FAM); }  // (its dump's, fam.inc)
-  static INLINE void make(const V& D, tcx& X) { FCX(make)(D, X); }
+  // (X.r: noise, the variable nd at ndt or above, in a family that has it)
+  static INLINE void make(const V& D, tcx& X) {
+    FCX(make)(D, X);
+    X.r = tc_noise(D, ndt);
+  }
   // the counters' type (the level's template of the family declares their
   // tables): cm_cnt2, or cm_cnt2s with their probabilities kept stretched
   typedef typename NoRef<decltype(((T*)nullptr)->FCX(A)[0])>::type Cnt;
@@ -78,6 +82,8 @@ struct FC_NAME {
   static const sz kc[NC];                       // its rows
   static const int rT, mwT, mt, rG, mwG;        // the mantissa's counters and tree, the signs'
   static const int lr, mb, lrm, mbm;            // the mixers' rates
+  static const int lrf;                         // the final mixer's (0 in the .idx: lr)
+  static const int ndt, lrn, lfn;               // on noise (nd at ndt or above; ndt 0: never), their rates (0: lr, lrf)
   static const int hM, hT, hN;                  // mixer 1's, the mantissa's, its mixer's index
   static const sz kM, kT, kN, kG;               // their rows, and the signs'
   // (0 where the shape has not the part, which tc_fam then never reads)
@@ -87,6 +93,7 @@ struct FC_NAME {
   static const int hF;  // APM 2's index
   static const sz kF;
   static const int rS1, rS2, qs, qf, bw;  // the APMs' rates and widths, and the last one's share
+  static const int fa;  // 1: both APMs refine the final probability, averaged with it (bw its share)
   // the tables, in the order tc_fam takes them
   static void tables(T* t, tc_tabs<Cnt>& b) {
 #define FC_TAB(U, l)                                                                                 \
@@ -124,8 +131,12 @@ set mwT = tc_clamp(FCX(mwT) * 64, 0, CM_CONE / 4);
 set mt = tc_clamp(FCX(mt), 0, TC_MTREE);
 set rG = tc_clamp(FCX(rG), 1, CM_TMAX);
 set mwG = tc_clamp(FCX(mwG) * 64, 0, CM_CONE / 4);
-set lr = tc_clamp(FCX(lr), 1, 64);
+set lr = tc_clamp(FCX(lr), 1, 255);
 set mb = tc_clamp(FCX(mb), 0, 255);
+set lrf = FCX(lrf) ? tc_clamp(FCX(lrf), 1, 255) : tc_clamp(FCX(lr), 1, 255);
+set ndt = tc_clamp(FCX(ndt), 0, 64);
+set lrn = FCX(lrn) ? tc_clamp(FCX(lrn), 1, 255) : tc_clamp(FCX(lr), 1, 255);
+set lfn = FCX(lfn) ? tc_clamp(FCX(lfn), 1, 255) : (FCX(lrf) ? tc_clamp(FCX(lrf), 1, 255) : tc_clamp(FCX(lr), 1, 255));
 set lrm = tc_clamp(FCX(lrm), 1, 64);
 set mbm = tc_clamp(FCX(mbm), 0, 255);
 set hM = FC_HASH(FCX(m_Volume), FCX(hM));
@@ -143,6 +154,7 @@ set rS2 = cm_apm_limit(tc_clamp(FCX(rS2), 1, 15));
 set qs = cm_apm_q(FCX(qs));
 set qf = cm_apm_q(FCX(qf));
 set bw = tc_clamp(FCX(bw), 0, 16);
+set fa = FCX(fa) ? 1 : 0;
 #else
 set hF = 0;
 set rS1 = 0;
@@ -150,6 +162,7 @@ set rS2 = 0;
 set qs = 0;
 set qf = 0;
 set bw = 0;
+set fa = 0;
 #endif
 #undef set
 #define set const sz FC_NAME::

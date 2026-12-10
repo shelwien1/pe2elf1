@@ -127,6 +127,12 @@ struct Model : tc_rc<f_DEC> {
   u64 ctl_last_[kCtlN];
   u8 binpos_;
   u32 word_;  // bin's wd: the hash of the word that ends here
+  u64 line_, line0_;  // where this line and the one before start (mb_.pos)
+  u32 word0_;         // the word before (word_ as it ended)
+  u8 lc_;             // bin's lc
+  u8 win_[64];        // the last 64 bytes (from word_add()), and how often
+  u8 wcnt_[256];      // each value is among them, and how many values are
+  u32 wpos_, wnd_;
   int sd_hist_[4];
 
   void Init() {
@@ -139,10 +145,50 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VINIT
     run_trap = nullptr;
     mb_.Init(12, 4, 22, 20);
+    prime();
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
     word_ = 0;
+    line_ = line0_ = mb_.pos;
+    word0_ = 0;
+    lc_ = 0;
+    memset(win_, 0, sizeof win_);
+    memset(wcnt_, 0, sizeof wcnt_);
+    wcnt_[0] = 64;  // (the window starts as 64 zeros)
+    wpos_ = 0, wnd_ = 1;
     memset(sd_hist_, 0, sizeof sd_hist_);
+  }
+  // The match model's start, the same on both sides: EXIF's two openings
+  // and a JPEG header as the IJG library writes one (JFIF, the quantization
+  // tables of quality 75, a frame header, the four Huffman tables of K.3, a
+  // scan header), so that bytes that repeat them -- an image coded as raw
+  // bytes, cut short or damaged, or the header blob's own bytes -- are
+  // matched from their start. Only the match model sees them.
+  void prime() {
+    static const u8 kExif[] = {'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0,   '*', 0, 0, 0, 8, 0,   0,
+                               'E', 'x', 'i', 'f', 0, 0, 'I', 'I', '*', 0,   8, 0, 0, 0, 0xFF, 0xD9};
+    static const u8 kJfif[] = {0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0};
+    static const u8 kSof[] = {0xFF, 0xC0, 0, 0x11, 8, 0, 0x10, 0, 0x10, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1};
+    static const u8 kSos[] = {0xFF, 0xDA, 0, 0x0C, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 0x3F, 0};
+    auto put = [this](const u8* p, int n) {
+      for (int i = 0; i < n; i++) mb_.update(p[i]);
+    };
+    put(kExif, sizeof kExif);
+    put(kJfif, sizeof kJfif);
+    for (int t = 0; t < 2; t++) {
+      u8 q[5 + 64] = {0xFF, 0xDB, 0, 0x43, (u8)t};
+      jstd_qtab(t, 75, q + 5);
+      put(q, sizeof q);
+    }
+    put(kSof, sizeof kSof);
+    for (int t = 0; t < 2; t++)
+      for (int c = 0; c < 2; c++) {
+        const jstd_huff& h = jstd_huffs[c][t];
+        u8 m[5] = {0xFF, 0xC4, (u8)((h.n + 3) >> 8), (u8)(h.n + 3), (u8)(c << 4 | t)};
+        put(m, 5);
+        put(h.p, h.n);
+      }
+    put(kSos, sizeof kSos);
   }
   void Quit() {
 #define H_QUIT(F)                               \
@@ -222,10 +268,20 @@ struct Model : tc_rc<f_DEC> {
     D.c3 = (int)(((u32)b1 | (u32)b2 << 8 | (u32)b3 << 16) * 0x9E3779B1u >> 16);
     D.c4 = (int)(((u32)b1 | (u32)b2 << 8 | (u32)b3 << 16 | (u32)b4 << 24) * 0x85EBCA77u >> 16);
     {
-      u64 h = 0;
+      u64 h = 0, h5 = 0;
       for (int i = 6; i >= 1; i--) h = (h + m.at(m.pos - i) + 1) * 0x9E3779B97F4A7C15ull;
+      for (int i = 5; i >= 1; i--) h5 = (h5 + m.at(m.pos - i) + 1) * 0xD6E8FEB86659FD93ull;
       D.c6 = (int)(h >> 48);
+      D.c5 = (int)(h5 >> 48);
     }
+    {
+      u64 col = m.pos - line_;
+      D.col = col > 255 ? 255 : (int)col;
+      D.ab = col < line_ - line0_ ? m.at(line0_ + col) : 0;
+    }
+    D.lc = lc_;
+    D.nd = (int)(wnd_ >> 2);
+    D.w2 = (int)((word_ ^ word0_ * 0x2C1B3C6Du) * 0x9E3779B1u >> 16);
     D.pos = sect == kSectRaw ? binpos_ & 3 : pos > 3 ? 3 : pos;
     D.b2 = b2;
     D.b4 = b4;
@@ -246,11 +302,21 @@ struct Model : tc_rc<f_DEC> {
   // match model sees it
   void byte_known(u32 c) { mb_.update((u8)c), word_add(c); }
   INLINE void word_add(u32 c) {
+    {
+      u8& o = win_[wpos_++ & 63];
+      wnd_ -= --wcnt_[o] == 0;
+      wnd_ += wcnt_[c & 255]++ == 0;
+      o = (u8)c;
+    }
+    if (c == '\n')
+      line0_ = line_, line_ = mb_.pos, lc_ = 0;  // (after mb_.update(c))
+    else if (!lc_ && c != ' ' && c != '\t')
+      lc_ = (u8)c;
     u32 l = c | 0x20;
     if ((c >= '0' && c <= '9') || (l >= 'a' && l <= 'z'))
       word_ = (word_ + l + 1) * 0x9E3779B1u;
-    else
-      word_ = 0;
+    else if (word_)
+      word0_ = word_, word_ = 0;
   }
   // a byte through family f's tree, with the match model m's prediction
   template <class F>

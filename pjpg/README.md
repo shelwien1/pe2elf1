@@ -103,10 +103,18 @@ range-coded:
                 edges with their counts, the DC), per scan the side information of
                 the scan writer (end-of-band decisions, then padding bits and tail)
   CRC-32 of the input
+  (the coder's flush leaves off the 0xFF bytes it ends with)
+
+"PJPG" 0x01 0x00                       a stored archive: the input as it is, then its
+                                       CRC-32 (little-endian); pjpg c writes one when the
+                                       coded archive would be more than 10 bytes longer
 ```
 
 One model state and one coder run through the whole archive; every value the model codes is
-a function of what it coded before, so the decoder repeats the encoder's steps.
+a function of what it coded before, so the decoder repeats the encoder's steps. Both start
+the byte model's match model with the same bytes: EXIF's openings and a JPEG header as the
+IJG library writes one, with the standard Huffman tables, so that an image coded as bytes
+(cut short, damaged) is matched from its start.
 
 ## Tests
 
@@ -118,6 +126,8 @@ a function of what it coded before, so the decoder repeats the encoder's steps.
 | `test/damage.py input PJPG FILE...` | damaged JPEGs (flips, cuts, insertions) round-trip |
 | `make san` | `./pjpg-san` (GCC, ASan and UBSan) for the two above; run with `ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0:intercept_memcpy=0` (the coroutines copy their stacks) |
 | `make nofp` | `./pjpg-nofp`, built with GCC's `-mgeneral-regs-only`, which refuses any floating-point or vector code; it must write the same archives |
+| `python3 -I test/planes.py FILE...` | the coefficient planes pjpg captures equal those komla-jpeg decodes (`test/kjplanes.cpp`): corpus 46 the same, 6 komla-jpeg does not decode |
+| `python3 -I test/trace.py FILE...` | the predictions, block by block, against komla-jpeg -3 (reference fits; images of one image and one stripe): corpus at least 99.85 % equal, the rest off by 1 or 2 (pjpg's integer DCT and fit outputs) |
 | `test/mkcorpus.py SRC.jpg DIR` | a corpus of variants of one photograph (Pillow), and the cases around images |
 | `test/tabcheck.cpp` | `tables.inc` against its definition |
 

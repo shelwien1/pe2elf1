@@ -6,7 +6,7 @@
 // code; a value to code is read from the planes (ENC), a decoded one is
 // written to them. (Included by pjpg.inc, inside namespace pj.)
 
-// -DPJ_TRACE (test build, test/trace.sh): the predictions of each block,
+// -DPJ_TRACE (test build, test/trace.py): the predictions of each block,
 // in the words komla-jpeg's KJ_TRACE writes, to $PJ_TRACE_OUT
 #ifdef PJ_TRACE
 static FILE* pj_trace_f() {

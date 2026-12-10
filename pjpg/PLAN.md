@@ -291,7 +291,10 @@ range coder bytes:
             coefficients                section 7.1
             side information            coded while the writer runs (section 5.2)
   CRC-32 of the input                   4 bytes with rc_Byte
-  rc_Quit
+  rc_Quit                               (as built: the trailing 0xFF bytes left off)
+
+stored (as built, section 16):
+"PJPG"  version = 1  level = 0          then the input, then its CRC-32 (4 bytes, LE)
 ```
 
 - One model state and one range coder run for the whole archive. There are no stripes.
@@ -854,9 +857,9 @@ Speed reference: `big_420.jpg` 4.89 s compress, 4.82 s decompress. Targets are i
 | Test | Checks |
 |---|---|
 | `test/rt.sh` | round trip of the corpus, all builds; archives identical across builds |
-| planes | coefficient planes equal komla-jpeg's `decode_scans` output (dump tool that includes `../komla-jpeg/komla-jpeg.cpp` with `KJ_NO_MAIN`) |
+| planes | coefficient planes equal komla-jpeg's `decode_scans` output (`test/planes.py`: a `-DPJ_PLANES` build and `test/kjplanes.cpp`, which includes `../komla-jpeg/komla-jpeg.cpp` with `KJ_NO_MAIN`). Corpus: 46 files the same, none different, 6 that komla-jpeg does not decode (no image, cut short) |
 | writer | regeneration equals the source for every corpus image; decision log consumed exactly |
-| trace | test build with the floating-point reference fits: predictor values (`pls`, `pbl`, `pdc`, counts) equal komla-jpeg -3 block by block, on images of one stripe |
+| trace | test build with the floating-point reference fits: predictor values (`pls`, `pbl`, `pdc`, counts) equal komla-jpeg -3 block by block, on images of one stripe (`test/trace.py`: `-DPJ_TRACE` here, `-DKJ_TRACE` in `../komla-jpeg`, both at komla's solve interval of 32). Corpus: on the 40 files of one image and one stripe the blocks come in the same order and at least 99.85 % of the values are equal, the rest 1 apart (2 in two files): pjpg's integer DCT and Q16 fit outputs. Not compared: three images of several stripes (pjpg has none) and a file of two images (pjpg keeps its model across them; compared alone, the first differs in 3 lines). A damaged image with DC values beyond 16 bits differs where pjpg saturates its pixels |
 | fits | fixed-point fits against the reference fits: compressed size |
 | no floating point | no `float` or `double` token in the codec's sources; `nm` of the binary shows no libm and no soft-float symbol; `make nofp` (GCC, `-mgeneral-regs-only`) builds and writes the same archives |
 | no C++ runtime | builds with `-nostdinc++ -nostdlib++`; `nm` shows no `std::`, `__cxa_`, `__gxx_` symbol |
@@ -864,7 +867,7 @@ Speed reference: `big_420.jpg` 4.89 s compress, 4.82 s decompress. Targets are i
 | damage | bytes flipped, cut, inserted in JPEGs (as `../komla-jpeg/tests/damage.py`): round trip holds |
 | archive damage | damaged archives: no crash, error reported |
 | stack | deepest yield depth reported with `-v`; must stay under `STKPAD` |
-| sanitizers | UBSan and ASan (`make san`: no stack instrumentation, section 15) |
+| sanitizers | UBSan and ASan (`make san`: no stack instrumentation, section 15): the round trip of all 52 test files (corpus and held-out photographs) clean, after the fix of an empty file's null `fwrite` it found |
 | Windows | MinGW build under wine: same archives |
 
 Corpus: the komla-jpeg test set plus files with several images, images inside other data,
@@ -957,6 +960,9 @@ archive format is version 1.
 | Header tables | every blob byte through `bin` | after the first byte of each DHT or DQT table, `ctl` (fields `kCtlDht`, `kCtlDqt`) says whether the rest is one of the four Huffman tables of T.81 Annex K or an IJG quantization table at quality 1 to 100 (`jstd.inc`); those bytes are not coded. A small image's headers cost about 60 % less |
 | Optimized Huffman tables | coded as bytes | a DHT table may instead be named libjpeg's optimal table (`jpeg_gen_optimal_table`, ported in `jstd.inc`) for the scan after it, with its number of symbols (`kCtlHufN`): the compressor counts each scan's symbols in the verify walk; the decompressor keeps a placeholder table in the blob and makes the real one from a counting pass of the writer just before the scan, then writes the blob up to it. Progressive images (whose tables libjpeg always optimizes) and `-optimize` ones: headers about 3 times smaller |
 | Side information order | in the writer's order | per scan, the end-of-band decisions first (a pass of the writer that writes nothing, and that needs no tables), then the padding bits (whose number follows the code lengths) and the tail, as the scan is written |
+| Coder flush (6) | `rc_Quit`, all 8 bytes of low | the value in `[low, low + range)` whose last bytes are `0xFF` for longest, written without them; the decoder reads up to 8 bytes `0xFF` past the end (more: "cut short"). About 2 bytes less per archive |
+| Stored archives (6) | none | level byte 0: the input as it is, then its CRC-32. The driver writes one in place of a coded archive more than 10 bytes longer than the input (it has both in memory); the decompressor reads both kinds. Random data: 13 bytes over its size |
+| Match model's start | empty | primed, on both sides, with EXIF's two openings and a JPEG header as the IJG library writes one (JFIF, quality-75 quantization tables, a frame header, the four Annex K Huffman tables, a scan header): bytes that repeat them are matched from their start. An 811-byte image cut short and coded as bytes: 24 % smaller; a small image's headers about 10 bytes smaller |
 | Tuning (11) | `opt.pl` over the whole codec, and per family | per family only (`ftune.py` over the dumps of 27 photographs; the held-out ones in `README.md` are others): `ac`, `ed`, `dc`, `nz`, `ne` 1.3 to 1.8 % smaller in their dumps, the held-out photographs 2 % smaller in all. Many context bits went to zero, so the tables touch fewer pages: a large image's peak memory fell from 158 to 103 MB |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the

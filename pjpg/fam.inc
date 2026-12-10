@@ -43,7 +43,17 @@ static void tc_ifits(const char *what, sz vol, sz mult) {
 struct tcx {
   int c[10];
   int s, f, m, w, t, n, g;
+  int r;  // 1: the mixers learn at their rates on noise (C::lrn, lfn; C::make sets it)
 };
+//  noise: a family's variable nd (the distinct bytes lately) at t or above
+//  (t 0, or a family without nd: never)
+template <class V>
+INLINE int tc_noise(const V &D, int t) {
+  if constexpr(requires { D.nd; })
+    return t && D.nd >= t;
+  else
+    return 0;
+}
 //  A family's tables, in the order tc_fam takes them (its class's
 //  tables(), famcfg.inc): those its shape has (the counters' of its
 //  class's type, C::Cnt)
@@ -269,6 +279,7 @@ template <int f_DEC, class C> struct tc_fam {
   Buf<cm_cnt> ZM;
   sz cb[NC];  // the rows of the counters' contexts (select())
   u32 bs, bf, bm, bw2, bt, bn, bg;
+  int lrc, lfc;  // the mixers' rates for this value (select(): on noise or not)
   //  the counters' limits and targets (bit 0, 1) as 32-bit lanes, two each
   //  (cn_v: their arrays in this order in memory, coded at once)
   int cn_lim[24], cn_tg[2][24];
@@ -364,6 +375,8 @@ template <int f_DEC, class C> struct tc_fam {
     bt = bz * MND;
     bn = (C::hN ? tc_hrow((u32)x.n, C::hN) : (u32)x.n) * MND;
     bg = (u32)x.g;
+    lrc = x.r ? C::lrn : C::lr;
+    lfc = x.r ? C::lfn : C::lrf;
     fetch(0);
   }
   INLINE int bit(int node, int b) {
@@ -451,12 +464,12 @@ template <int f_DEC, class C> struct tc_fam {
     //  (stretched), then zeros to a multiple of 8; the mixers' are the same,
     //  packed once
     int pa = cnt_inputs(r);
-    int p1 = C::NAPM ? ap.pp(pa, bs + (u32)node) : pa;
+    int p1 = C::NAPM && !C::fa ? ap.pp(pa, bs + (u32)node) : pa;
     if(p1 > CM_PONE - 1)
       p1 = CM_PONE - 1;
     int pp = prpa ? prpa[node] : prp;
     cm_cnt2 *zc = hs ? &Z[((sz)bz * ND + (u32)node) * 5 + (u32)hs] : nullptr;
-    const int x20 = C::NAPM ? cm_stretch(p1) : tc_x20(r.cp[0], p1), x21 = pp >= 0 ? cm_stretch(pp) : 0,
+    const int x20 = C::NAPM && !C::fa ? cm_stretch(p1) : tc_x20(r.cp[0], p1), x21 = pp >= 0 ? cm_stretch(pp) : 0,
               x23 = zc ? cm_stretch(zc->P()) : 0;
     cm_x16<NIN> xp;
     mix_inputs(r, x20, x21, x23, xp);
@@ -556,17 +569,21 @@ template <int f_DEC, class C> struct tc_fam {
     } else {
       pm = mx.mix(bm + (u32)node, mx.x, xq);
     }
-    int pf = C::NAPM && C::bw < 16 ? (C::bw * pm + (16 - C::bw) * ap2.pp(pm, bf + (u32)node) + 8) >> 4 : pm;
+    int pf;
+    if(C::fa)  // (C::NAPM: famcfg.inc)
+      pf = C::bw < 16 ? (C::bw * pm + (16 - C::bw) * ((ap.pp(pm, bs + (u32)node) + ap2.pp(pm, bf + (u32)node) + 1) >> 1) + 8) >> 4 : pm;
+    else
+      pf = C::NAPM && C::bw < 16 ? (C::bw * pm + (16 - C::bw) * ap2.pp(pm, bf + (u32)node) + 8) >> 4 : pm;
     b = tc_bit(rc, pf < 1 ? 1 : pf > CM_PONE - 1 ? CM_PONE - 1 : pf, b);
-    mx.upd(b, C::lr, C::mb, mx.x, xq);
+    mx.upd(b, lrc, C::mb, mx.x, xq);
     if(C::NMIX > 1) {
-      mx2.upd(b, C::lr, C::mb, mx.x, xq);
-      mx3.upd(b, C::lr, C::mb, mx.x, xq);
-      mxf.upd(b, C::lr, C::mb);
+      mx2.upd(b, lrc, C::mb, mx.x, xq);
+      mx3.upd(b, lrc, C::mb, mx.x, xq);
+      mxf.upd(b, lfc, C::mb);
     }
     //  (APM 2 with no share, bw 16, is neither read nor trained: what it
     //  would give goes nowhere)
-    if(C::NAPM) {
+    if(C::NAPM && (!C::fa || C::bw < 16)) {
       ap.upd(b, C::rS1);
       if(C::bw < 16)
         ap2.upd(b, C::rS2);
