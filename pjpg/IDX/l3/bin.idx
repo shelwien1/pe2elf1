@@ -14,15 +14,15 @@ Debug 1
 Const 0
 
 Index a
- a_wd: wd, &1111111111111100
+ a_wd: wd, &1011111111111111
  a_w2: w2, &0000000000000000
 
 Index b
- b_c2: c2, &1101111100000000
+ b_c2: c2, &1111111111000000
  b_lc: lc, &00000000
 
 Index c
- c_c3: c3, &1111111111101011
+ c_c3: c3, &1111111111111111
  c_w2: w2, &0000000000000000
 
 Index d
@@ -31,10 +31,10 @@ Index d
  d_lc: lc, &00000000
 
 Index e
- e_mb: mb, &011111111
- e_ml: ml, 1!110010000000000
+ e_mb: mb, &111111111
+ e_ml: ml, 1!010010000000000
  e_c1: c1, &00000000
- e_nd: nd, 1!0000000000000111
+ e_nd: nd, 1!0000000000001010
 
 Index h
  h_b4: b4, &11111111
@@ -42,39 +42,39 @@ Index h
  h_ab: ab, &11111111
 
 Index i
- i_c4: c4, &1101011110111101
- i_c5: c5, &0001000000100000
+ i_c4: c4, &1101011100111101
+ i_c5: c5, &0111110010111101
 
 Index j
  j_c1: c1, &11111111
- j_b2: b2, &00011111
+ j_b2: b2, &00001111
  j_lc: lc, &00000000
 
 Index k
  k_sect: sect, &000100
  k_c1: c1, &11100000
- k_ab: ab, &10000000
- k_col: col, &11100000
- k_lc: lc, &11001000
- k_nd: nd, 1!0000000000110110
+ k_ab: ab, &00000000
+ k_col: col, &11000000
+ k_lc: lc, &01101000
+ k_nd: nd, 1!0010000000010011
 
 Index l
- l_c6: c6, &1110101011101011
- l_c5: c5, &0110010110001000
+ l_c6: c6, &1110111001101110
+ l_c5: c5, &1000110110101010
 
 Index s
- s_c1: c1, &11011111
- s_b2: b2, &11100000
+ s_c1: c1, &00011111
+ s_b2: b2, &01111111
  s_lc: lc, &00000000
  s_nd: nd, 1!0000000000010000
 
 Index f
  f_pos: pos, &00
- f_ml: ml, 1!010
- f_c1: c1, &00111111
+ f_ml: ml, 1!000
+ f_c1: c1, &00011111
  f_b2: b2, &00000000
  f_lc: lc, &00000000
- f_nd: nd, 1!1011000000000000
+ f_nd: nd, 1!1011000000000001
 
 Index m
  m_ml: ml, 1!0001
@@ -84,10 +84,10 @@ Index m
  m_nd: nd, 1!1100000000000000
 
 Index w
- w_sect: sect, &000010
- w_c1: c1, &11000000
+ w_sect: sect, &000011
+ w_c1: c1, &11100000
  w_lc: lc, &00000000
- w_nd: nd, 1!0000000000001000
+ w_nd: nd, 1!0000000000010001
 
 #  (frozen: see the parameters below)
 Index t
@@ -101,37 +101,37 @@ Index n
 Index g
 !g_pos: pos, 1!0
 
-Number rA, 1, 0!0011101010
-Number rB, 1, 0!0000000000
-Number rC, 1, 0!1111011000
-Number rD, 1, 0!0010110000
-Number rE, 1, 0!0000000000
+Number rA, 1, 0!0011111101
+Number rB, 1, 0!1000000000
+Number rC, 1, 0!0010000000
+Number rD, 1, 0!1000000000
+Number rE, 1, 0!0000000100
 Number rH, 1, 0!1110110000
-Number rI, 1, 0!1111110000
+Number rI, 1, 0!0000110011
 Number rJ, 1, 0!1111000000
 Number rK, 1, 0!1100010000
-Number rL, 1, 0!1100000000
-Number mwA, 1, 0!01011110
-Number mwB, 1, 0!01100001
-Number mwC, 1, 0!00000100
-Number mwD, 1, 0!00101111
-Number mwE, 1, 0!01110111
+Number rL, 1, 0!0000000011
+Number mwA, 1, 0!00000000
+Number mwB, 1, 0!00000110
+Number mwC, 1, 0!00000000
+Number mwD, 1, 0!00000000
+Number mwE, 1, 0!01010011
 Number mwH, 1, 0!00110010
-Number mwI, 1, 0!00001111
-Number mwJ, 1, 0!00000101
-Number mwK, 1, 0!00110010
-Number mwL, 1, 0!00000011
+Number mwI, 1, 0!00000000
+Number mwJ, 1, 0!00000000
+Number mwK, 1, 0!00000100
+Number mwL, 1, 0!00000000
 Number rS1, 1, 0!00101
 Number rS2, 1, 0!01000
 #  The mixers' rates: lr the three's, lrf the final one's; on noise (nd at
 #  ndt or above: 48 distinct values or more among the last 64 bytes) lrn
 #  and lfn in their place.  fa: both APMs refine the final probability.
-Number lr, 1, 0!0111111
+Number lr, 1, 0!1101101
 Number lrf, 1, 0!00001111
 Number ndt, 1, 0!01100
-Number lrn, 1, 0!00010000
+Number lrn, 1, 0!00011111
 Number lfn, 1, 0!00011111
-Number mb, 1, 0!00110100
+Number mb, 1, 0!00101111
 ! Number fa, 1, 0!1
 Number bw, 1, 0!01100
 Number qs, 1, 3!0001010
