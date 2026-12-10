@@ -64,7 +64,12 @@ komla-jpeg codes the arithmetic-coded and the 12-bit images as bytes:
 | progressive, last refinement scans missing | 9 | 193,272 | 152,855 | 139,645 | -8.64 % |
 | with Exif or JFXX thumbnails | 18 | 4,813,895 | 3,467,529 | 3,412,332 | -1.59 % |
 
-pjpg's archive is the smaller one for each of them.
+pjpg's archive is the smaller one for each of them. On the arithmetic-coded images it is the
+slower one: komla-jpeg's byte model takes 82 s to compress the 292 and 87 s to decompress them,
+pjpg's image model 134 s and 126 s, about the time it takes on the same images Huffman-coded.
+On the 12-bit images the two are even (pjpg 0.77 to 1.11 of komla-jpeg's time); on the others
+pjpg is faster on every file (0.48 to 0.79 of komla-jpeg's time on the images missing
+refinement scans, 0.65 and 0.70 of it over the images with thumbnails).
 
 Peak memory, compressing and decompressing: 107 and 104 MB for a 1.6 MB progressive 4:4:4
 image (komla-jpeg 178 and 220 MB), 27 MB for a 146 KB image (54 and 50 MB), 13 MB for a
