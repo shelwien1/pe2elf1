@@ -124,6 +124,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   // the blob's segment classes (bin's sect and pos)
   int bt_st, bt_sect, bt_pos;
   u32 bt_left;
+  // the tables of a DHT or DQT payload: where the next one starts, and while
+  // a DHT table's 16 counts go by, their sum
+  u32 tb_at, tb_sum;
+  bool tb_cnt;
   // statistics (-v)
   u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected;
 
@@ -171,7 +175,7 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // --- the blob's segment classes (both directions): the class and place
   // of the next byte, from the bytes before it; then the state moved on by it
-  void bt_init() { bt_st = 0, bt_sect = kSectHdr, bt_pos = 0, bt_left = 0; }
+  void bt_init() { bt_st = 0, bt_sect = kSectHdr, bt_pos = 0, bt_left = 0, tb_at = tb_sum = 0, tb_cnt = false; }
   INLINE void bt_class(int& sect, int& pos) const {
     if (bt_st < 4)
       sect = kSectHdr, pos = bt_st;
@@ -208,16 +212,82 @@ struct PjCoro : JModel<f_DEC, LV> {
         return;
     }
   }
-  // the blob's bytes, coded or decoded (into blob)
+  // whether byte c, the next one, starts a table of a DHT or DQT payload
+  // (before bt_next(c))
+  INLINE bool tb_head(u32 c) {
+    if (bt_st != 4 || (bt_sect != kSectDht && bt_sect != kSectDqt)) return false;
+    u32 p = (u32)bt_pos;
+    if (p == 0) tb_at = 0, tb_cnt = false;
+    if (tb_cnt) {  // a DHT table's counts
+      tb_sum += c;
+      if (p + 1 == tb_at) tb_at += tb_sum, tb_cnt = false;
+      return false;
+    }
+    if (p != tb_at) return false;
+    if (bt_sect == kSectDqt)
+      tb_at += c >> 4 ? 129 : 65;
+    else
+      tb_at += 17, tb_sum = 0, tb_cnt = true;
+    return true;
+  }
+  // a byte both sides know: into blob (decompressing) and the segment state
+  INLINE void blob_known(size_t i, u32 c) {
+    if (!ENC) blob[i] = (u8)c;
+    this->byte_known(c);
+    tb_head(c);
+    bt_next(c);
+  }
+  // the blob's bytes, coded or decoded (into blob). After the first byte of
+  // a DHT or DQT table, ctl says whether the rest is a standard table's
+  // (jstd.inc): which of the four Huffman tables, or which quantization
+  // table at which quality; those bytes are not coded.
   void code_blob(size_t n) {
     bt_init();
     if (!ENC) blob.resize(n);
-    for (size_t i = 0; i < n; i++) {
+    alignas(8) u8 qt[64];
+    for (size_t i = 0; i < n;) {
       int sect, pos;
       bt_class(sect, pos);
       u32 c = this->byte(sect, pos, ENC ? blob[i] : 0);
       if (!ENC) blob[i] = (u8)c;
+      bool head = tb_head(c);
+      int dht = bt_sect == kSectDht;
       bt_next(c);
+      i++;
+      if (!head || bt_st != 4) continue;
+      size_t room = n - i < bt_left ? n - i : bt_left;
+      if (dht) {
+        u32 tc = c >> 4;
+        if (tc > 1) continue;
+        const jstd_huff* h = jstd_huffs[tc];
+        if (room < (size_t)h[0].n) continue;
+        i64 v = 0;
+        if (ENC)
+          for (int b = 0; b < 2 && !v; b++)
+            if (!memcmp(&blob[i], h[b].p, (size_t)h[b].n)) v = b + 1;
+        v = this->ctl(kCtlDht, v);
+        if (!v) continue;
+        if (v > 2) err_raise("corrupt stream: a standard Huffman table %lld", (long long)v);
+        const jstd_huff& t = h[v - 1];
+        for (int k = 0; k < t.n; k++) blob_known(i++, t.p[k]);
+      } else {
+        if (c >> 4 || room < 64) continue;
+        i64 v = 0;
+        if (ENC)
+          for (int b = 0; b < 2 && !v; b++)
+            for (int q = 1; q <= 100; q++) {
+              jstd_qtab(b, q, qt);
+              if (!memcmp(&blob[i], qt, 64)) {
+                v = 1 + b * 100 + (q - 1);
+                break;
+              }
+            }
+        v = this->ctl(kCtlDqt, v);
+        if (!v) continue;
+        if (v > 200) err_raise("corrupt stream: a standard quantization table %lld", (long long)v);
+        jstd_qtab((int)(v - 1) / 100, (int)(v - 1) % 100 + 1, qt);
+        for (int k = 0; k < 64; k++) blob_known(i++, qt[k]);
+      }
     }
   }
 

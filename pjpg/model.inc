@@ -25,7 +25,7 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
                                           "edge counts", "7x7 values", "edge values", "DC values"};
 
 // what ctl codes
-enum { kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlN };
+enum { kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlN };
 // part kinds
 enum { kPartEnd, kPartRaw, kPartJpeg };
 // the byte classes of bin (sect): raw bytes, APPn and COM, DQT, DHT, the
@@ -238,6 +238,9 @@ struct Model : tc_rc<f_DEC> {
     this->tc_syms[this->tc_stage]++;
     return c;
   }
+  // a byte that both sides know already (a standard table's): only the
+  // match model sees it
+  void byte_known(u32 c) { mb_.update((u8)c); }
   // a byte through family f's tree, with the match model m's prediction
   template <class F>
   u32 byte_tree(F& f, const tcx& X, MatchModel& m, u32 c) {
