@@ -25,7 +25,7 @@ struct jols {
   i32 w[JF_MAX];
   i32 x[JF_MAX + 4];  // the inputs of the last prediction (zeros past n)
   i64 b[JF_MAX];
-  i64* A;  // n rows of n4: the whole symmetric matrix (zeros past n)
+  i64* A;  // n rows of n4: the symmetric matrix's upper triangle (zeros past n)
   void Init(int nn) {
     n = nn, n4 = (nn + 3) & ~3, cnt = 0;
     memset(w, 0, sizeof w), memset(x, 0, sizeof x), memset(b, 0, sizeof b);
@@ -57,7 +57,9 @@ struct jols {
   // the target y of the inputs last predicted from
   void update(i32 y) {
     y = q_clamp<i32>(y, -32767, 32767);
-    // the rows of the nonzero inputs (a zero adds nothing), whole rows: the
+    // the rows of the nonzero inputs (a zero adds nothing), from the
+    // diagonal on (solve() mirrors the upper triangle; the cells left of the
+    // diagonal in its group of four are summed too, and never read): the
     // same work for each, so that no branch depends on the data but the end
     u64 m = 0;
     for (int i = 0; i < n; i++) m |= (u64)(x[i] != 0) << i;
@@ -68,13 +70,13 @@ struct jols {
       i64* row = A + (sz)i * n4;
 #ifdef H264P_AVX2
       const __m256i vx = _mm256_set1_epi64x(xi);
-      for (int j = 0; j < n4; j += 4) {
+      for (int j = i & ~3; j < n4; j += 4) {
         __m256i xj = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(x + j)));
         __m256i r = _mm256_loadu_si256((const __m256i*)(row + j));
         _mm256_storeu_si256((__m256i*)(row + j), _mm256_add_epi64(r, _mm256_mul_epi32(vx, xj)));
       }
 #else
-      for (int j = 0; j < n; j++) row[j] += xi * x[j];
+      for (int j = i; j < n; j++) row[j] += xi * x[j];
 #endif
       b[i] += xi * y;
     }
@@ -88,22 +90,69 @@ struct jols {
     for (int i = 0; i < n; i++) md = A[(sz)i * n4 + i] > md ? A[(sz)i * n4 + i] : md;
     int s = 63 - __builtin_clzll((u64)md) + 1 - 30;
     if (s < 0) s = 0;
-    static i32 a[JF_MAX * JF_MAX];
+    // a: A >> s in rows of n4 (zeros past n, as w is)
+    alignas(32) static i32 a[JF_MAX * JF_MAX];
     i64 beta[JF_MAX];
     i32 ridge = (JOLS_RIDGE >> s) > 1 ? JOLS_RIDGE >> s : 1;
+#ifdef H264P_AVX2
+    // (an arithmetic shift of 64-bit lanes: a logical one, the sign
+    // filled in from the left)
+    const __m128i sc = _mm_cvtsi32_si128(s), fc = _mm_cvtsi32_si128(64 - s);
+    const __m256i z = _mm256_setzero_si256(), pk = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
     for (int i = 0; i < n; i++) {
       const i64* row = A + (sz)i * n4;
-      for (int j = 0; j < n; j++) a[i * n + j] = (i32)(row[j] >> s);
-      a[i * n + i] += ridge;
+      int j0 = i & ~3;
+      for (int j = j0; j < n4; j += 4) {
+        __m256i v = _mm256_loadu_si256((const __m256i*)(row + j));
+        v = _mm256_or_si256(_mm256_srl_epi64(v, sc), _mm256_sll_epi64(_mm256_cmpgt_epi64(z, v), fc));
+        _mm_storeu_si128((__m128i*)(a + i * n4 + j), _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(v, pk)));
+      }
+      for (int j = j0; j < i; j++) a[i * n4 + j] = 0;  // (the lower triangle: lo[] below)
+      a[i * n4 + i] += ridge;
+      beta[i] = q_clamp<i64>(b[i] >> s, -((i64)1 << 46), (i64)1 << 46);
+    }
+    // a row's sum over the upper triangle, from the diagonal; lo[i] the rest,
+    // sum over j < i of a[j][i] w[j], added as each w[j] is set
+    alignas(32) i64 lo[JF_MAX + 4];
+    for (int sw = 0; sw < JOLS_NS; sw++) {
+      for (int j = 0; j < n4; j++) lo[j] = 0;
+      for (int i = 0; i < n; i++) {
+        const i32* ai = a + i * n4;
+        int j0 = i & ~3;
+        __m256i acc = z;
+        for (int j = j0; j < n4; j += 4) {
+          __m256i va = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(ai + j)));
+          __m256i vw = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(w + j)));
+          acc = _mm256_add_epi64(acc, _mm256_mul_epi32(va, vw));
+        }
+        __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+        i64 r = (beta[i] << 16) - (lo[i] + _mm_cvtsi128_si64(h) + _mm_extract_epi64(h, 1));
+        w[i] = (i32)q_clamp<i64>(w[i] + r / ai[i], -JOLS_WMAX, JOLS_WMAX);
+        // (lo[] at and left of i is read no more in this sweep)
+        const __m256i wi = _mm256_set1_epi64x(w[i]);
+        for (int j = j0; j < n4; j += 4) {
+          __m256i va = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(ai + j)));
+          __m256i* l = (__m256i*)(lo + j);
+          _mm256_store_si256(l, _mm256_add_epi64(_mm256_load_si256(l), _mm256_mul_epi32(va, wi)));
+        }
+      }
+    }
+#else
+    for (int i = 0; i < n; i++) {
+      const i64* row = A + (sz)i * n4;
+      for (int j = 0; j < i; j++) a[i * n4 + j] = a[j * n4 + i];
+      for (int j = i; j < n4; j++) a[i * n4 + j] = (i32)(row[j] >> s);
+      a[i * n4 + i] += ridge;
       beta[i] = q_clamp<i64>(b[i] >> s, -((i64)1 << 46), (i64)1 << 46);
     }
     for (int sw = 0; sw < JOLS_NS; sw++)
       for (int i = 0; i < n; i++) {
-        const i32* ai = a + i * n;
+        const i32* ai = a + i * n4;
         i64 r = beta[i] << 16;
         for (int j = 0; j < n; j++) r -= (i64)ai[j] * w[j];
         w[i] = (i32)q_clamp<i64>(w[i] + r / ai[i], -JOLS_WMAX, JOLS_WMAX);
       }
+#endif
   }
 };
 #else

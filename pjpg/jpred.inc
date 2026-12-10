@@ -68,7 +68,7 @@ static void j_fdct(const i32* px, i64* out) {
 // dequantized inverse DCT in 1/8 pixel units, without the DC
 // (only the nonzero coefficients and rows: the sums are exact, so their
 // order does not matter, and the AVX2 path gives the same pixels)
-#if defined(__AVX2__)
+#ifdef H264P_AVX2
 static void j_idct(const short* blk, const i32* q, i32* out) {
   // |blk * q| < 2^31, |JB| < 2^12: a row's sums tmp below 2^46 in size,
   // split into hi = tmp >> 16 (signed, 32 bits) and lo = tmp & 0xFFFF
