@@ -6,6 +6,19 @@
 // code; a value to code is read from the planes (ENC), a decoded one is
 // written to them. (Included by pjpg.inc, inside namespace pj.)
 
+// -DPJ_TRACE (test build, test/trace.sh): the predictions of each block,
+// in the words komla-jpeg's KJ_TRACE writes, to $PJ_TRACE_OUT
+#ifdef PJ_TRACE
+static FILE* pj_trace_f() {
+  static FILE* f;  // (zero-initialized: no guard)
+  if (!f) f = fopen(getenv("PJ_TRACE_OUT") ? getenv("PJ_TRACE_OUT") : "pj.trace", "w");
+  return f;
+}
+#define PJ_TR(...) fprintf(pj_trace_f(), __VA_ARGS__)
+#else
+#define PJ_TR(...) ((void)0)
+#endif
+
 // a component's state while its blocks are coded: the plane, and of each
 // block what later blocks read -- its count for the whole plane (the
 // chroma read luma's), the rest for this block row and the one above
@@ -161,6 +174,7 @@ struct JModel : Model<f_DEC, LV> {
     const i32* q = P.q;
     const u32 cls = luma ? 0 : 1;
     const int ucls = (int)cls;
+    PJ_TR("B %d %d %d\n", ci, bx, by);
 
     // chroma: the co-located luma blocks' statistics, the luma DCT at this
     // component's resolution, and the predictions of every coefficient from
@@ -240,6 +254,7 @@ struct JModel : Model<f_DEC, LV> {
         npr += pr >= 8;
         spr += pr >> 3;
       }
+      PJ_TR("N %u %u\n", npr, spr);
       u32 nzt = 0;
       if (ENC)
         for (int j = 0; j < 49; j++) nzt += cur[jz.inter[j]] != 0;
@@ -281,6 +296,7 @@ struct JModel : Model<f_DEC, LV> {
       i32 x[JF_PAD];
       j_ls_x(lsf[lsi], T, x);
       i32 pls = j_ls8(ls[lsi].predict(x), q[n]);
+      PJ_TR("L %d %d\n", j, pls);
       u32 lsconf = q_mb((u32)(ls_err[lsi] >> 5));
       if (lsconf > 7) lsconf = 7;
       i32 prev_c = j > 0 ? cur[jz.inter[j - 1]] : 0;
@@ -342,6 +358,7 @@ struct JModel : Model<f_DEC, LV> {
         bl[i] = j_blend(pr[i], avail, edge_err[(pcls * 2 + edge) * 8 + i], 7);
         npred += q_abs(bl[i].p) >= 4;
         spred += q_abs(bl[i].p) >> 3;
+        PJ_TR("E %d %d %d %d\n", edge, i, pls, bl[i].p);
       }
       u32 nb_cnt = 0;
       if (has_n)
@@ -463,6 +480,7 @@ struct JModel : Model<f_DEC, LV> {
     }
     jblend pe = j_blend(dp, dav, dc_err[ucls], 6);
     const i32 pdc = pe.p, econf = pe.e;
+    PJ_TR("D %d\n", pdc);
     const i32 pred_dc = q_clamp<i32>(q_r8(pdc), -32768, 32767);
     i32 mx = INT32_MIN, mn = INT32_MAX;
     for (int j = 0; j < 4; j++)

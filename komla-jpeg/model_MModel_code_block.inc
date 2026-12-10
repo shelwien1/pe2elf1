@@ -4,6 +4,7 @@ template <class C>
 void code_block(C& coder, SliceMut<SliceMut<i16> > planes, usize ci, usize bx, usize by) {
   usize w = this->planes[ci].w, sx = this->planes[ci].sx, sy = this->planes[ci].sy;
   bool luma = this->planes[ci].luma;
+  KJ_TR("B %d %d %d\n", (int)ci, (int)bx, (int)by);
   usize bi = by*w+bx;
   SliceMut<SliceMut<i16> > prev = planes.subspan(0, ci);
   SliceMut<SliceMut<i16> > rest = planes.subspan(ci);
@@ -143,6 +144,7 @@ void code_block(C& coder, SliceMut<SliceMut<i16> > planes, usize ci, usize bx, u
       npr += (u32)(pr>=LS_NONZERO8);
       spr += pr>>3;
     }
+    KJ_TR("N %u %u\n", npr, spr);
     const Arr<u32, 5> hs = {
       pred* 2+cls,
       hash2(1, (min<u32>(nz_a, 31)<<6)|(min<u32>(nz_l, 31)<<1)|cls),
@@ -186,6 +188,7 @@ void code_block(C& coder, SliceMut<SliceMut<i16> > planes, usize ci, usize bx, u
     usize lsi = ucls*49+j;
     const Arr<f64, 44> x = ls_input(this->ls_feats[lsi], {&a, &l, &al, &ar, &cur}, q, lc, cc);
     i32 pls = ls_round(this->ls[lsi].predict(x)*8.0/(f64)q[n]);
+    KJ_TR("L %d %d\n", (int)j, pls);
     u32 lsconf = min<u32>(mb((u32)(this->ls_err[lsi]>>5)), 7);
     i32 prev_c = j>0 ? (i32)cur[M_INTERIOR[j-1]] : 0;
     u32 tail_a = min<u32>(pop64(mask_a>>k), 7), tail_l = min<u32>(pop64(mask_l>>k), 7);
@@ -262,6 +265,7 @@ void code_block(C& coder, SliceMut<SliceMut<i16> > planes, usize ci, usize bx, u
       bl[i] = blend(pr[i], avail, this->edge_err[(pcls*2+edge)*8+i]);
       npred += (u32)(uabs32(bl[i].first)>=4);
       spred += uabs32(bl[i].first)>>3;
+      KJ_TR("E %d %d %d %d\n", (int)edge, (int)i, pls, bl[i].first);
     }
     u32 cnt_true = 0;
     for( usize i = 1; i<8; i++ ) {
@@ -432,6 +436,7 @@ void code_block(C& coder, SliceMut<SliceMut<i16> > planes, usize ci, usize bx, u
   }
   const Pair<i32, i32> pe = blend(dp, dav, this->dc_err[ucls]);
   i32 pdc = pe.first, econf = pe.second;
+  KJ_TR("D %d\n", pdc);
   i32 pred_dc = r8(pdc);
   i32 mx = Lim<i32>::min(), mn = Lim<i32>::max();
   for( usize j = 0; j<4; j++ ) {

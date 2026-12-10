@@ -24,6 +24,7 @@
 
 static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 const u8 kVersion = 1;
+const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
 struct Crc32 {
@@ -41,6 +42,24 @@ struct Crc32 {
     return ~crc;
   }
 };
+
+// A stored archive: "PJPG", the version, level kLevelStored, the input as
+// it is and its CRC-32 (little-endian). A driver that has the whole input
+// and the coded archive writes it in place of an archive longer than it
+// (pjpg.cpp); the decompressor reads both.
+const size_t kStoredExtra = 6 + 4;
+template <class B>
+void pj_store(const u8* p, size_t n, B& out) {
+  Crc32 c;
+  c.Init();
+  u32 v = c.upd(0, p, n);
+  u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelStored}, t[4];
+  for (int k = 0; k < 4; k++) t[k] = (u8)(v >> 8 * k);
+  out.clear();
+  out.append(head, 6);
+  out.append(p, n);
+  out.append(t, 4);
+}
 
 struct PjArgs {
   const char* name;  // the archive's (its errors say it)
@@ -696,6 +715,21 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->ctl(kCtlBlobLen, (i64)blob.size());
     code_blob(blob.size());
     short* pl[4] = {jp->cpl[0], jp->cpl[1], jp->cpl[2], jp->cpl[3]};
+#ifdef PJ_PLANES
+    // (test build, test/planes.py: the planes as test/kjplanes.cpp writes them,
+    // each image's appended to $PJ_PLANES_OUT)
+    if (FILE* f = fopen(getenv("PJ_PLANES_OUT") ? getenv("PJ_PLANES_OUT") : "pj.planes", "ab")) {
+      auto put32 = [f](u32 v) {
+        for (int k = 0; k < 4; k++) fputc((int)(v >> 8 * k & 255), f);
+      };
+      put32((u32)ji.nc);
+      for (int c = 0; c < ji.nc; c++) {
+        put32((u32)ji.pw[c]), put32((u32)ji.ph[c]);
+        fwrite(pl[c], 2, (size_t)ji.pw[c] * ji.ph[c] * 64, f);  // (little-endian hosts)
+      }
+      fclose(f);
+    }
+#endif
     this->code_jpeg(ji, pl);
     if (!walk_write<kHostCode>(src.data() + s, len)) err_raise("internal: a verified image did not code");
     crc = crcs.upd(crc, src.data() + s, len);
@@ -772,6 +806,26 @@ struct PjCoro : JModel<f_DEC, LV> {
     return 0;
   }
 
+  // decompressing a stored archive (pj_store()): all of the rest but its
+  // last four bytes, the CRC, which are held back until the input ends
+  int run_stored() {
+    u8 b[4 + 1024];
+    size_t h = 0;  // the bytes held at b's start
+    for (;;) {
+      size_t n = this->read(b + h, 1024);
+      if (!n) break;
+      n += h;
+      h = Min(n, (size_t)4);
+      outn(b, n - h);
+      memmove(b, b + n - h, h);
+    }
+    if (h < 4) err_raise("the compressed stream is cut short");
+    u32 want = (u32)b[0] | (u32)b[1] << 8 | (u32)b[2] << 16 | (u32)b[3] << 24;
+    if (want != crc) err_raise("corrupt stream: CRC mismatch");
+    this->tell(kYieldStats);
+    return 0;
+  }
+
   // decompressing: the archive in, the output out
   int run(IntTag<1>) {
     u8 head[6];
@@ -780,6 +834,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       this->set_note("pjpg: %s: not a pjpg archive", args.name);
       return 1;
     }
+    if (n == 6 && head[4] == kVersion && head[5] == kLevelStored) return run_stored();
     if (n < 6 || head[4] != kVersion || head[5] != LV::id) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this is version %d, level %d)", args.name,
                      n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);

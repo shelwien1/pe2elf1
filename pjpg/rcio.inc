@@ -45,6 +45,7 @@ struct CoroIo : Coroutine {
   // a message (kYieldNote, kYieldFail: a line of text, with its '\n')
   uint64_t files;
   char note[512];
+  uint past;  // the bytes read past the end (RcIo::get())
 
   void io_init() {
     eof = false;
@@ -52,6 +53,7 @@ struct CoroIo : Coroutine {
     depth = 0;
     files = 0;
     note[0] = 0;
+    past = 0;
   }
 
   // a yield of code to the driver, which tells it something (above): the
@@ -158,9 +160,15 @@ struct RcIo : CoroIo {
     n_out++;
   }
   INLINE uint8_t get() {
-    if (UNLIKELY(inpptr >= inpend) && !next_input()) err_raise("the compressed stream is cut short");
+    if (UNLIKELY(inpptr >= inpend) && !next_input()) return past_end();
     n_in++;
     return *inpptr++;
+  }
+  // past the end: the 0xFF bytes the coder's flush left off (rc.inc), at
+  // most 8 (LOWBYTES)
+  NOINLINE uint8_t past_end() {
+    if (++past > 8) err_raise("the compressed stream is cut short");
+    return 0xFF;
   }
   // whether the input has ended (decoding, after the last value: nothing
   // may come after it)

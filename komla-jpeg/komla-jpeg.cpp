@@ -2882,6 +2882,21 @@ inline Arr<f64, 44> ls_input(Slice<Pair<u8, u8> > feats, Arr<const Arr<i16, 64>*
 }
 
 /// A least-squares prediction in 1/8 quantization steps.
+// -DKJ_TRACE (a test build for ../pjpg/test/trace.sh): the -3 model's predictions of each block,
+// in the words pjpg's PJ_TRACE writes, to $KJ_TRACE_OUT
+#ifdef KJ_TRACE
+inline FILE* kj_trace_f() {
+  static FILE* f;
+  if( !f ) {
+    f = fopen(getenv("KJ_TRACE_OUT") ? getenv("KJ_TRACE_OUT") : "kj.trace", "w");
+  }
+  return f;
+}
+#define KJ_TR(...) fprintf(kj_trace_f(), __VA_ARGS__)
+#else
+#define KJ_TR(...) ((void)0)
+#endif
+
 inline i32 ls_round(f64 pr) {
   if( isfinite(pr) ) {
     return (i32)clamp<f64>(round(pr), -1e6, 1e6);

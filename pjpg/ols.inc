@@ -229,7 +229,7 @@ struct jols {
     for (int i = 0; i < n; i++)
       for (int j = 0; j <= i; j++) {
         double s = a[i * n + j];
-        if (i == j) s += JOLS_RIDGE;
+        if (i == j) s += (double)JOLS_RIDGE;
         for (int k = 0; k < j; k++) s -= l[i * n + k] * l[j * n + k];
         if (i == j) {
           if (!(s > 1e-9)) return;

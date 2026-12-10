@@ -91,7 +91,7 @@ static int run(const char* name, const Buf<u8>& in, Buf<u8>& out, bool verbose, 
 static bool write_file(const char* fn, const Buf<u8>& b) {
   FILE* f = fopen(fn, "wb");
   if (!f) return false;
-  bool ok = fwrite(b.p, 1, b.size(), f) == b.size();
+  bool ok = !b.size() || fwrite(b.p, 1, b.size(), f) == b.size();  // (an empty Buf has no p)
   return fclose(f) == 0 && ok;
 }
 
@@ -138,11 +138,12 @@ static int main1(int argc, char** argv) {
     st = run<Compressor>(fin, in, out, verbose, &depth);
   u64 t1 = now_ms();
   if (st) return 1;
+  if (mode != 'd' && out.size() > in.size() + kStoredExtra) pj_store(in.p, in.size(), out);  // (coro.inc)
   if (verbose) fprintf(stderr, "  coroutine: %" PRIu64 " bytes of stack copied out at a yield, at most\n", depth);
   if (mode == 't') {
     if (run<Decompressor>("(memory)", out, back, false, nullptr)) return 1;
     u64 t2 = now_ms();
-    bool same = back.size() == in.size() && !memcmp(back.p, in.p, in.size());
+    bool same = back.size() == in.size() && (!in.size() || !memcmp(back.p, in.p, in.size()));
     fprintf(stderr, "%s: %zu -> %zu, c %" PRIu64 " ms, d %" PRIu64 " ms, %s\n", fin, in.size(), out.size(), t1 - t0,
             t2 - t1, same ? "ok" : "MISMATCH");
     return same ? 0 : 1;

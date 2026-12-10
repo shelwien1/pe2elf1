@@ -1,11 +1,11 @@
 // The binary range coder of oggcomp (balrogg-P-hash rc.inc): 15-bit
 // probabilities, 64-bit low with carry propagation -- oggcomp's options as
 // h264p has them: no carryless mode, eight bytes of low. The flush writes
-// all of low, so that the decoder reads exactly the bytes the coder wrote,
-// to the last: none past them, none left (d checks both, rcio.inc and
-// cmstream.inc, so that a compressed stream cut short or with bytes after
-// it fails). The byte I/O is the template base RC_IO_BASE, defined before
-// inclusion.
+// low but the 0xFF bytes it ends with, which the decoder reads past the end
+// (rcio.inc, at most LOWBYTES of them): it reads the bytes the coder wrote
+// to the last and none left (d checks that, so that a stream with bytes
+// after it fails, and one cut short by more than those reads too far). The
+// byte I/O is the template base RC_IO_BASE, defined before inclusion.
 
 namespace h264p {
 
@@ -135,24 +135,33 @@ template <int f_DEC> struct Rangecoder : RC_IO_BASE<Rangecoder<f_DEC>> {
         code = (code << 8) + get();
     }
   }
-  //  The flush: the last decision's low, then a value in [low, low +
-  //  range), all LOWBYTES of it (no renormalisation: the decoder, which
-  //  read CODBYTES ahead, has then read every byte written, and the coder
-  //  skipped LOWBYTES - CODBYTES)
+  //  The flush: the last decision's low, then the value in [low, low +
+  //  range) whose last bytes are 0xFF for longest, all LOWBYTES of it but
+  //  those 0xFF bytes, which the decoder reads past the end (rcio.inc: it
+  //  read CODBYTES ahead, so with them it has read every byte of the value,
+  //  and the coder skipped LOWBYTES - CODBYTES)
   void rc_Quit() {
     if(f_DEC)
       return;
     ShiftLow(0);
-    uint64_t llow = low_Get();
+    const uint64_t llow = low_Get();
     const uint64_t high = llow + range;
-    const uint k = high < llow ? LOWBITS : RC_BSR64(llow ^ high);
-    llow |= (k >= 64) ? ~uint64_t(0) : ((uint64_t(1) << k) - 1);
+    uint64_t v = ~uint64_t(0);
+    uint t = LOWBYTES;  // (past 2^64: all ones, a value in it)
+    if(high > llow)
+      for(t = LOWBYTES - 1;; t--) {
+        const uint64_t top = high >> (t * 8) << (t * 8);
+        if(top > llow) {  // (t 0: high itself)
+          v = top - 1;
+          break;
+        }
+      }
     if(Cache != uint(-1))
       emit((byte)(Cache + Carry));
     for(uint64_t i = 0; i < FFNum; i++)
       emit((byte)(0xFF + Carry));
-    for(uint i = 0; i < LOWBYTES; i++)
-      emit((byte)(llow >> (LOWBITS - 8 - i * 8)));
+    for(uint i = 0; i < LOWBYTES - t; i++)
+      emit((byte)(v >> (LOWBITS - 8 - i * 8)));
   }
 };
 #undef RC_BSR64
