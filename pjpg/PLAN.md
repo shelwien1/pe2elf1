@@ -979,8 +979,9 @@ archive format is version 1.
 | Tuning (11) | `opt.pl` over the whole codec, and per family | per family only (`ftune.py` over the dumps of 27 photographs; the held-out ones in `README.md` are others): `ac`, `ed`, `dc`, `nz`, `ne` 1.3 to 1.8 % smaller in their dumps, the held-out photographs 2 % smaller in all. Many context bits went to zero, so the tables touch fewer pages: a large image's peak memory fell from 158 to 103 MB. `bin` over the dumps of those photographs' headers, 34 text, script and binary files, 16 KB of gzip data, and a 32 KB and a 128 KB JPEG cut short (coded as bytes): 21 held-out raw files 4.6 % smaller than komla-jpeg's, each of them smaller. `bin` again for `bm.inc`, over the same dumps and a second 128 KB JPEG cut short (twice, the second time with the index `t`): the dumps 0.6 % smaller; the 21 held-out raw files 5.2 % smaller than komla-jpeg's, each of them smaller. What `bm.inc` never reads is frozen (`rS1`, `qs`), and so is `t`, chosen for its page faults |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the
-tuning, release and plain builds (`./mk.sh check`), from GCC and Clang, and from the MinGW
-build under wine (before `bm.inc`: wine 9.0 in the container of the later checks fails before
-it runs any program; the MinGW build of `bm.inc` compiles); damaged archives (every byte,
+tuning, release and plain builds (`./mk.sh check`), from GCC and Clang, from `-std=c++20` and
+`-std=c++23`, and from the MinGW build under wine (the 108 files of the test sets compressed
+and decompressed; wine 9.0's `wineserver` aborts while `TMPDIR` is set, so it runs without
+it); damaged archives (every byte,
 three bit flips each, and cuts) fail cleanly or decode exactly; damaged JPEGs (flips, cuts, insertions) round-trip; UBSan and ASan (with
 the stack-copy settings of `Makefile`'s `san` target) on the corpus and on damaged inputs.

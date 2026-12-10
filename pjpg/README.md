@@ -42,10 +42,10 @@ bytes (5,013 against 5,016), an image cut in half (408,872 against 411,820) and 
 4-byte file (10 and 14 against 12 and 16).
 
 pjpg is faster on every file of every set, compressing and decompressing: about 1.5 times as
-fast on images, 1.04 to 1.8 times on text (least on 250 KB of it), 1.3 to 2.2 times on an
+fast on images, 1.02 to 1.8 times on text (least on 250 KB of it, decompressing), 1.3 to 2.2 times on an
 image's entropy-coded data coded as bytes (16 KB of it: 21 ms against 40 ms), and on the
 smallest files too (an empty file: 1.9 ms against 6.4 ms compressing, 1.0 ms against 1.2 ms
-decompressing, wall clock).
+decompressing, wall clock). Times are the least of 15 to 25 runs on one core.
 Its byte model (`bm.inc`) is built for what a byte costs in memory reads: a context's counters
 for the 15 decisions of a half-byte in one cache line, the slots of a context's runs in one
 page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
