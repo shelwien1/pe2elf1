@@ -21,7 +21,27 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 ## Results
 
-(Measured after the final tuning; see the section below once filled in.)
+Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2, one
+after the other on the same x86-64 machine; times are user plus system CPU seconds, totals
+over each set:
+
+| Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 635,483 | -2.75 % | 3.48 s, 2.33 s | 3.45 s, 2.38 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,192,000 | -1.99 % | 11.97 s, 7.39 s | 11.78 s, 7.93 s |
+| test corpus | 33 | 9,292,117 | 6,232,316 | 6,165,397 | -1.07 % | 35.54 s, 24.02 s | 35.19 s, 23.85 s |
+| its four largest images | 4 | 5,149,400 | 3,010,748 | 2,981,197 | -0.98 % | 22.35 s, 14.11 s | 22.24 s, 14.01 s |
+
+pjpg's archive is the smaller one for every image of the first two sets and for every
+complete JPEG of the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes,
+several images in one file). komla-jpeg's is smaller for the corpus's six other files, which
+pjpg codes as bytes: text (947 against 1,082 bytes), random bytes (5,016 against 5,052), a
+truncated image (589 against 609), a damaged one (84 against 89), and an empty and a 4-byte
+file (one byte each).
+
+Peak memory, compressing and decompressing: 103 and 99 MB for a 1.6 MB progressive 4:4:4
+image (komla-jpeg 174 and 215 MB), 27 MB for a 146 KB image (53 and 49 MB), 13 MB for a
+1 KB one (15 MB).
 
 ## Building
 

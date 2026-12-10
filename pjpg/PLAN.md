@@ -929,7 +929,7 @@ As they were settled:
    clobbered there). `make nofp` builds with GCC's `-mgeneral-regs-only`, which refuses any
    floating-point or vector code: it builds, and writes the same archives.
 9. The integer fits (Gauss-Seidel, section 16) cost 0.035 % against komla-jpeg's (doubles,
-   Cholesky after every 16 updates, `./mk.sh ref`): 1,073,491 against 1,073,118 bytes on 23
+   Cholesky after every 16 updates, `./mk.sh ref`): 1,057,047 against 1,056,682 bytes on 23
    images.
 
 ## 16. As built
@@ -957,6 +957,7 @@ archive format is version 1.
 | Header tables | every blob byte through `bin` | after the first byte of each DHT or DQT table, `ctl` (fields `kCtlDht`, `kCtlDqt`) says whether the rest is one of the four Huffman tables of T.81 Annex K or an IJG quantization table at quality 1 to 100 (`jstd.inc`); those bytes are not coded. A small image's headers cost about 60 % less |
 | Optimized Huffman tables | coded as bytes | a DHT table may instead be named libjpeg's optimal table (`jpeg_gen_optimal_table`, ported in `jstd.inc`) for the scan after it, with its number of symbols (`kCtlHufN`): the compressor counts each scan's symbols in the verify walk; the decompressor keeps a placeholder table in the blob and makes the real one from a counting pass of the writer just before the scan, then writes the blob up to it. Progressive images (whose tables libjpeg always optimizes) and `-optimize` ones: headers about 3 times smaller |
 | Side information order | in the writer's order | per scan, the end-of-band decisions first (a pass of the writer that writes nothing, and that needs no tables), then the padding bits (whose number follows the code lengths) and the tail, as the scan is written |
+| Tuning (11) | `opt.pl` over the whole codec, and per family | per family only (`ftune.py` over the dumps of 27 photographs; the held-out ones in `README.md` are others): `ac`, `ed`, `dc`, `nz`, `ne` 1.3 to 1.8 % smaller in their dumps, the held-out photographs 2 % smaller in all. Many context bits went to zero, so the tables touch fewer pages: a large image's peak memory fell from 158 to 103 MB |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the
 tuning, release and plain builds (`./mk.sh check`), from GCC and Clang, and from the MinGW
