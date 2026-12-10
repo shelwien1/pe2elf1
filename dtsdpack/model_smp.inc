@@ -1118,8 +1118,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // subbands have fewer, without them. Each sample into their sums as it comes (nw_add()), not
   // kept till a refit as the fits' are: the same sums, R small, on fewer pages)
   static constexpr int NW_XO = 4, NW_XN = NW_XO + NW_NX, NW_X2N = 4, NW_XS0 = NW_CS0 - 2 * NW_K;
-  // (NW_XLAM 0.97 before format 233; NW_X2LAM 0.995 before format 241)
-  static constexpr double NW_XLAM = 0.9645, NW_X2LAM = 0.9935, NW_XRIDGE = 1e-4;
+  // (NW_XLAM 0.97 before format 233; NW_X2LAM 0.995 before format 241, 0.9935 before format 244)
+  static constexpr double NW_XLAM = 0.9645, NW_X2LAM = 0.99155, NW_XRIDGE = 1e-4;
   static constexpr double NW_XL2 = NW_XLAM * NW_XLAM, NW_XL4 = NW_XL2 * NW_XL2, NW_XL8 = NW_XL4 * NW_XL4;
   static constexpr double NW_XLK = NW_XL8 * NW_XL8;  // (NW_XLAM to the NW_K)
   static constexpr double NW_X2L2 = NW_X2LAM * NW_X2LAM, NW_X2L4 = NW_X2L2 * NW_X2L2, NW_X2L8 = NW_X2L4 * NW_X2L4;
@@ -2673,7 +2673,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   struct DqPlace {
     int on;
     S64 lo, hi;
-    int dy, sg, cx, hk, cb, ka, kj, kd, mr, ch, b;
+    int dy, sg, cx, hk, cb, ka, kj, kd, mr, ch, b, kr;
   } dpl;
   // (each of the place coder's decisions, whether the index lies in [lo, hi] (node 0), its rank's
   // length in unary (node 1 + the length so far) and the two bits below the rank's top one (node 1 +
@@ -2687,15 +2687,56 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // ABITS and the value's size against that RMS); the mixer's row by the decision and how many
   // decode to the value, under 4, 16, 128 or more. On the corpus's 36 WAV runs format 234's code of
   // these (the place guess, then the generic misses) 3.2% bigger (`padded.dts` with its WAV 4.4%,
-  // dtswavsample14's 10.2%), the decisions by counts by cx alone 1.2%)
+  // dtswavsample14's 10.2%), the decisions by counts by cx alone 1.2%. Since format 244 a seventh
+  // counter, by cx and kr (whether code_q_t() made r16_get()'s index: 0 not, the counter's inputs
+  // then 0 and it not updated; else 1 + 2 times how far outside the interval that index lay, 0, 1
+  // or more, + whether, clamped into it, it isn't the place coder's first candidate), and the mix
+  // through two APMs (by the decision and ka, and by it and cx: width DPL_AQ, rate DPL_AR), the
+  // probability coded half the mix and half the APMs' mean: on 9 WAV runs (README, format 244's
+  // note) the APMs 0.1% smaller)
   static constexpr int DPL_NB = 13, DPL_NC = 16 * DPL_NB, DPL_LN = 24, DPL_ND = 1 + DPL_LN + (DPL_LN + 1) * 3;
-  static constexpr int DPL_N = 13, DPL_LR = 14, DPL_MB = 33, DPL_LIM = 255, DPL_MW = 32;
+  static constexpr int DPL_N = 15, DPL_LR = 14, DPL_MB = 33, DPL_LIM = 255, DPL_MW = 32, DPL_AQ = 24, DPL_AR = 6;
   cm_cnt2 dpl_c0[DPL_NC][DPL_ND], dpl_c1[DPL_NC * 16][DPL_ND], dpl_c2[DPL_NC * 4][DPL_ND];
-  cm_cnt2 dpl_c3[256][DPL_ND], dpl_c4[256][DPL_ND], dpl_c5[256][DPL_ND];
+  cm_cnt2 dpl_c3[256][DPL_ND], dpl_c4[256][DPL_ND], dpl_c5[256][DPL_ND], dpl_c6[DPL_NC * 7][DPL_ND];
   i32 dpl_w[DPL_ND * 4 * DPL_N];
   u8 dpl_wn[DPL_ND * 4];
   cm_mix<DPL_N> dpl_mx;
+  cm_apme dpl_ae[2][DPL_ND * 256 * cm_apm_q(DPL_AQ)];
+  cm_apm dpl_ap[2];
   U8 dpl_hl[NCH][NSUB];  // (the subband's last rank's length: 1 + it, 31 where outside, 0 none yet)
+  // (since format 244, a 24-bit decode's samples rounded to the 16-bit lattice, as an encoder fed
+  // 16-bit PCM had them, analysed as the core's channel is (through the binding, as
+  // analyze_bound() makes a decoded WAV's: each WAV channel's analysis, by the gains), by channel
+  // and subband sample, made where first asked for in the subframe (r16_at against r16_sf, the
+  // subframes' count); and, where its index clamped into the place coder's interval isn't the place
+  // coder's first candidate, how often each was the core's (r16_c: by the interval's size, 2, 3, 4
+  // or more, and how far outside it the index lay, 0, 1 or more))
+  S64 r16_x[NCH][NSMP][NSUB];
+  U32 r16_at[NCH][NSMP], r16_sf, r16_c[4][3][2];
+  const S64* r16_get(int ch, int j) {
+    S64* const x = r16_x[ch][j];
+    if (r16_at[ch][j] == r16_sf) return x;
+    r16_at[ch][j] = r16_sf;
+    const Bind& bb = gsel[ch] ? bind2 : bind;
+    const S64 o = 32 * t0 + bind.off + 32 * (S64)j;  // (X's: bind's offset, whichever binding is taken)
+    auto ana = [&](int c, S64* y) {
+      S32 buf[512], m[512];
+      const S32* const sp = wav->span(c, o - 512, 512, buf);
+      for (int i = 0; i < 512; i++) m[i] = (S32)(rshift((S64)sp[i], 8) * 256);
+      analyze_sp<32>(m, fir, COSQ, y, NSUB);
+    };
+    ana(bb.map[ch], x);
+    if (!bb.unit(ch)) {
+      S64 x2[NSUB];
+      if (bb.map2[ch] >= 0) ana(bb.map2[ch], x2);
+      const S64 e1 = pre_gain(bb.g1[ch], bb.p1[ch]), e2 = pre_gain(bb.g2[ch], bb.p2[ch]);
+      for (int k = 0; k < NSUB; k++) {
+        const S128 v = (S128)x[k] * e1 + (bb.map2[ch] >= 0 ? (S128)x2[k] * e2 : 0);
+        x[k] = (S64)((v + (1 << 22)) >> 23);
+      }
+    }
+    return x;
+  }
   static int dpl_cx(int b, S64 dy, S64 n) {
     const int bg = b == 0 ? 0 : b < 5 ? 1 : b < 28 ? 2 : 3;
     const S64 ad = dy < 0 ? -dy : dy;
@@ -2704,13 +2745,19 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   int dpl_bit(int node, int bit) {
     const DqPlace& I = dpl;
-    cm_cnt2* const k[6] = {&dpl_c0[I.cx][node], &dpl_c1[I.cx * 16 + I.hk][node], &dpl_c2[I.cx * 4 + I.cb][node],
-                           &dpl_c3[I.ka][node], &dpl_c4[I.kj][node], &dpl_c5[I.kd][node]};
-    for (int i = 0; i < 6; i++) dpl_mx.set(2 * i, cm_stretch(k[i]->P())), dpl_mx.set(2 * i + 1, cm_stretch(k[i]->Q()));
-    dpl_mx.set(12, 256);
-    const int b = c->code_bit((U32)dpl_mx.mix((u32)(node * 4 + I.mr)) << (CO_PBITS - CM_PBITS), bit);
+    cm_cnt2* const k[7] = {&dpl_c0[I.cx][node], &dpl_c1[I.cx * 16 + I.hk][node], &dpl_c2[I.cx * 4 + I.cb][node],
+                           &dpl_c3[I.ka][node], &dpl_c4[I.kj][node], &dpl_c5[I.kd][node], &dpl_c6[I.cx * 7 + I.kr][node]};
+    const int nk = I.kr ? 7 : 6;
+    for (int i = 0; i < nk; i++) dpl_mx.set(2 * i, cm_stretch(k[i]->P())), dpl_mx.set(2 * i + 1, cm_stretch(k[i]->Q()));
+    if (!I.kr) dpl_mx.set(12, 0), dpl_mx.set(13, 0);
+    dpl_mx.set(14, 256);
+    const int pm = dpl_mx.mix((u32)(node * 4 + I.mr));
+    const int pa = (dpl_ap[0].pp(pm, (u32)node * 256 + (u32)I.ka) + dpl_ap[1].pp(pm, (u32)node * 256 + (u32)I.cx)) >> 1;
+    const int p = (pm + pa + 1) >> 1;
+    const int b = c->code_bit((U32)(p < 1 ? 1 : p > CM_PONE - 1 ? CM_PONE - 1 : p) << (CO_PBITS - CM_PBITS), bit);
     dpl_mx.upd(b, DPL_LR, DPL_MB);
-    for (int i = 0; i < 6; i++) k[i]->upd(b, DPL_LIM, DPL_MW);
+    for (int i = 0; i < 2; i++) dpl_ap[i].upd(b, cm_apm_limit(DPL_AR));
+    for (int i = 0; i < nk; i++) k[i]->upd(b, DPL_LIM, DPL_MW);
     return b;
   }
   // (a rank r in 0..N-1: its length in unary, the two bits below its top one by the mix, the rest
@@ -3695,8 +3742,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int i = 0; i < 8; i++) nw_z[c][k][i] = 1.0;
     hv_reset();
     dpl_mx.init(dpl_w, dpl_wn);
-    for (int i = 0; i < 12; i++) dpl_mx.set_w0(i, 21 << (CM_WBITS - 8));
-    dpl_mx.set_w0(12, 0);
+    for (int i = 0; i < 14; i++) dpl_mx.set_w0(i, 21 << (CM_WBITS - 8));
+    dpl_mx.set_w0(14, 0);
+    for (int i = 0; i < 2; i++) dpl_ap[i].init(dpl_ae[i], DPL_AQ);
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++) dv_le[c][k] = -1.0;
     qff_c[0] = qff_c[1] = qff_n[0] = qff_n[1] = 0;
@@ -3846,6 +3894,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     level_start(r.xpass ? 1 : 0);
     t0 = tframe + r.nblk;
     fb0 = r.nblk;
+    if (++r16_sf == 0) memset(r16_at, 0, sizeof r16_at), r16_sf = 1;  // (r16_get()'s analyses made anew)
     nsmp = s.nssc * 8;
     if (!r.xpass) {  // (since format 224 the frame's core values and scale factors for the extension pass)
       if (!sf) memset(nw_fok, 1, sizeof nw_fok), memcpy(nw_hs0, hist.scale, sizeof nw_hs0);
@@ -9053,6 +9102,27 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         if (lzq != qp && q[1] > q[0] + 16) alt = lz0, qp = lzq, dist = 0, gk = 3;
       }
     }
+    // (since format 244, a 24-bit decode's where the place coder takes the index up: the index of
+    // r16_get()'s analysis of its samples rounded to the 16-bit lattice, clamped into the place
+    // coder's interval, taken where it has been the core's more often than the place coder's first
+    // candidate by 16 (r16_c's, by the interval's size and how far outside it the index lay),
+    // nearness 0 and that candidate the other one; and the place coder's kr. An encoder fed 16-bit
+    // PCM analysed those samples where the decode's errors stay under half the 16-bit LSB: than
+    // format 243's, dtswavsample14's 24-bit decode 9.5% smaller, dtswavsample16's 3.3% (the index
+    // not taken up, 8.2% and 2.0%))
+    int kr = 0, rn = 0, rk = 0;
+    S64 rq = 0, rf = 0;
+    if (dq && dok && wav->bps == 3 && bind.up == 1 && !x96a) {
+      S128 rd;
+      S64 ra;
+      const S64 r0 = requant(r16_get(ch, j)[b] - shl64(pred, AQ_F), ss, lo, hi, &rd, &ra), nn = dhi - dlo + 1;
+      rq = r0 < dlo ? dlo : r0 > dhi ? dhi : r0;
+      const S64 dd = r0 < dlo ? dlo - r0 : r0 - rq;
+      rk = dd == 0 ? 0 : dd == 1 ? 1 : 2, rn = nn < 5 ? (int)nn - 2 : 3;
+      rf = qp >= dlo && qp <= dhi ? qp : alt >= dlo && alt <= dhi ? alt : qp;  // (dpl_code()'s first)
+      kr = 1 + 2 * rk + (rq != rf);
+      if (rq != rf && r16_c[rn][rk][1] > r16_c[rn][rk][0] + 16) alt = rf, qp = rq, dist = 0;
+    }
     // (since format 156, a channel the WAV doesn't bind: its decoded value by a fit of the subband's
     // last values and the 4 earlier channels' of the sample (tw_y); where the indexes have been
     // nearer that fit's index than 0 by a 20th, after NW_WARM samples, the index coded as its
@@ -10083,7 +10153,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         dpl.lo = dlo, dpl.hi = dhi, dpl.dy = dy > 0 ? 1 : dy < 0 ? -1 : 0, dpl.sg = dsg, dpl.ch = ch, dpl.b = b;
         dpl.cx = dpl_cx(b, dy, n), dpl.hk = D.hm + 4 * gk, dpl.cb = cbc;
         dpl.ka = imin(a, 15) * 16 + lr, dpl.kj = (j & 7) * 32 + dpl_hl[ch][b], dpl.kd = imin(a, 15) * 16 + ld;
-        dpl.mr = nb < 3 ? 0 : nb < 5 ? 1 : nb < 8 ? 2 : 3;
+        dpl.mr = nb < 3 ? 0 : nb < 5 ? 1 : nb < 8 ? 2 : 3, dpl.kr = kr;
       }
       v = code_index(D, v, bnd, qp, alt, lo, hi, &how, &hcal[b], dist, hu, cbc + 4 * jd, bnd ? (S128)ss << AQ_F : 0,
                      __builtin_popcount(miss[ch][b]), xm > 0);
@@ -10425,6 +10495,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       nw_rs[ch][b] = nwr ? ((double)v > nwd ? 1 : (double)v < nwd ? -1 : 0) : 0;
     }
     if (lk) bias_learn(b, xu, X[ch][0][j], shl64(pred, AQ_F), ss, lo, hi, v, qp, alt, dist);
+    if (kr && rq != rf) {  // (r16_get()'s index's counts)
+      U32* const cc = r16_c[rn][rk];
+      cc[0] += v == rf, cc[1] += v == rq;
+      if (cc[0] + cc[1] >= 1u << 16) cc[0] >>= 1, cc[1] >>= 1;
+    }
     if (dq && dhi >= dlo) {  // (the places, and the counts)
       if (v >= dlo && v <= dhi) {
         const S64 o = dy == 0 ? (v < 0 ? -v : v) : dy > 0 ? v - dlo : dhi - v;

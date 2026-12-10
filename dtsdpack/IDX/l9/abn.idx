@@ -10,99 +10,99 @@ Debug 1
 Const 0
 
 Index a
- a_bd: bd, 1!0001100000000000000111111111001
+ a_bd: bd, 1!0011100000000000000111111110000
  a_es: es, &01111111
 
 Index b
  b_la: la, 1!000011011010101000000000000
- b_lb: lb, 1!100101111111011000000000000
+ b_lb: lb, 1!101101111111101000000000001
 
 Index c
- c_sn: sn, 1!001110110111111111101100000
- c_la: la, 1!011101111111111111110100000
+ c_sn: sn, 1!001110111111111111010110000
+ c_la: la, 1!011101111111111111110110000
 
 Index d
  d_sn: sn, 1!000000000000000000000000000
  d_sd: sd, 1!01
  d_de: de, 1!010010011
- d_sc: sc, 1!10000101000000
- d_sm: sm, 1!1000001010110000
- d_bg: bg, 1!1001000
- d_ag: ag, 1!1100
+ d_sc: sc, 1!00000000000000
+ d_sm: sm, 1!0000000010100000
+ d_bg: bg, 1!1001011
+ d_ag: ag, 1!0000
  d_sx: sx, 1!10100
 
 Index e
- e_bd: bd, 1!0011100000000000000000000000000
- e_sn: sn, 1!011111111110000000010000000
+ e_bd: bd, 1!0001100000000000000000000000001
+ e_sn: sn, 1!011111111110000100010000001
 
 Index h
- h_lb: lb, 1!000010000001001110001010100
- h_es: es, &00111111
- h_bd: bd, 1!0011111001110110111100000000000
+ h_lb: lb, 1!000000000000000010000000001
+ h_es: es, &00001111
+ h_bd: bd, 1!0000111010110110111100000000000
 
 Index i
- i_es: es, &01111111
- i_nb: nb, 1!000000001
- i_la: la, 1!010010111010100000011110000
+ i_es: es, &00111111
+ i_nb: nb, 1!000000000
+ i_la: la, 1!000100100010000001001111100
 
 Index j
- j_es: es, &00000000
- j_de: de, 1!000000001
- j_pm: pm, 1!0
+ j_es: es, &11000000
+ j_de: de, 1!000000000
+ j_pm: pm, 1!1
 
 Index k
  k_sn: sn, 1!000000000000000000000000000
- k_nn: nn, 1!100110011101111
- k_sc: sc, 1!11110000001010
+ k_nn: nn, 1!100110011101011
+ k_sc: sc, 1!11000000001010
  k_eq: eq, 1!0000
- k_sm: sm, 1!0000010011101000
- k_bg: bg, 1!0001000
- k_ag: ag, 1!1010
+ k_sm: sm, 1!0001000011110000
+ k_bg: bg, 1!0000000
+ k_ag: ag, 1!0010
  k_sx: sx, 1!10000
 
 Index l
- l_bd: bd, 1!0000000000000000100110110101111
+ l_bd: bd, 1!0000000000000000000110110101100
  l_cc: cc, 1!11
  l_la: la, 1!100000000000000000000000000
 
 Index s
- s_sn: sn, 1!001111111110000000000000000
- s_sd: sd, 1!10
- s_nn: nn, 1!000001101001000
- s_sc: sc, 1!01111110110000
- s_sm: sm, 1!1010110001001010
- s_bg: bg, 1!1010101
+ s_sn: sn, 1!001001000100010000000000001
+ s_sd: sd, 1!00
+ s_nn: nn, 1!000001000001000
+ s_sc: sc, 1!00000000100000
+ s_sm: sm, 1!1010010001001000
+ s_bg: bg, 1!0000000
  s_ag: ag, 1!0010
- s_sx: sx, 1!10100
+ s_sx: sx, 1!00100
 
 Index f
  f_es: es, &01111000
 
 Index m
- m_nn: nn, 1!011101000001100
+ m_nn: nn, 1!011101000101100
 
 Index w
  w_st: st, 1!000000001
 
 Index t
- t_bd: bd, 1!1000000000000000000100010000000
+ t_bd: bd, 1!0000000000000000000100010000000
 
 Index n
 #  Frozen: the mantissa mixer it is for mixes only by a hint, and nothing gives this family one.
 ! n_la: la, 1!111111111111111111111111111
 
 Index g
- g_bd: bd, 1!1111111111111111111111111111111
+ g_bd: bd, 1!1011111100111111111011111110111
 
 Index x
 #  (since format 234) the final mixer's, by the node too: a line for each variable the indices above use
- x_bd: bd, 1!0001000000000000000100001000000
+ x_bd: bd, 1!0001000000000000000100000000000
  x_es: es, &00000000
- x_la: la, 1!001000000000000000001011000
- x_lb: lb, 1!001000000000000000000001000
- x_sn: sn, 1!000000000000000000010001000
+ x_la: la, 1!001000000000000000000011000
+ x_lb: lb, 1!001000000000000000000000000
+ x_sn: sn, 1!000000000000000000000000000
  x_sd: sd, 1!01
- x_de: de, 1!001000001
+ x_de: de, 1!001000000
  x_sc: sc, 1!00000000000000
  x_sm: sm, 1!0000000000000000
  x_bg: bg, 1!0000000
@@ -116,22 +116,22 @@ Index x
  x_st: st, 1!000000010
 
 #  The counters' limits (r: up to 255 counts) and margins (mw: in 64ths of 1/1024)
-Number rA, 1, 0!11100100
+Number rA, 1, 0!01101001
 Number mwA, 1, 0!00000101
-Number rB, 1, 0!11111110
-Number mwB, 1, 0!10001000
+Number rB, 1, 0!11101111
+Number mwB, 1, 0!10001010
 Number rC, 1, 0!11111111
-Number mwC, 1, 0!01111010
+Number mwC, 1, 0!01111110
 Number rD, 1, 0!11111110
-Number mwD, 1, 0!11000100
-Number rE, 1, 0!11101110
-Number mwE, 1, 0!11010001
-Number rH, 1, 0!00111111
+Number mwD, 1, 0!11000010
+Number rE, 1, 0!11001011
+Number mwE, 1, 0!10000001
+Number rH, 1, 0!10110010
 Number mwH, 1, 0!00000001
 Number rI, 1, 0!00000000
-Number mwI, 1, 0!11100010
+Number mwI, 1, 0!11101011
 Number rJ, 1, 0!00000010
-Number mwJ, 1, 0!11111111
+Number mwJ, 1, 0!11101111
 Number rK, 1, 0!11111110
 Number mwK, 1, 0!01100000
 Number rL, 1, 0!11111111
@@ -144,29 +144,29 @@ Number mb, 1, 0!01000000
 #  others' (lf, bf, format 113), mixer 2's and 3's rates, in 16ths of mixer 1's (l2, l3, format 114)
 #  and boosts (b2, b3, format 115)
 Number wp, 1, 0!00100000
-Number wq, 1, 0!00000001
-Number wo, 1, 0!11100000
+Number wq, 1, 0!00000100
+Number wo, 1, 0!11100001
 Number wa, 1, 0!00000000
 Number wf, 1, 0!01100000
-Number lf, 1, 0!00010100
-Number bf, 1, 0!00000010
-Number l2, 1, 0!01000000
-Number l3, 1, 0!00010101
+Number lf, 1, 0!00010111
+Number bf, 1, 0!00000001
+Number l2, 1, 0!01000001
+Number l3, 1, 0!00011110
 Number b2, 1, 0!00000111
-Number b3, 1, 0!00000111
+Number b3, 1, 0!00000100
 Number rS1, 1, 0!01000
 Number rS2, 1, 0!01000
-Number qs, 1, 3!0101000
-Number qf, 1, 3!0011011
+Number qs, 1, 3!0000000
+Number qf, 1, 3!0011000
 Number bw, 1, 0!01101
 Number rT, 1, 0!00010000
-Number mwT, 1, 0!01000000
-Number mt, 1, 0!100
+Number mwT, 1, 0!01000110
+Number mt, 1, 0!110
 #  the mantissa mixer's rates: frozen (Index n)
 ! Number lrm, 1, 0!11111
 ! Number mbm, 1, 0!00011001
-Number rG, 1, 0!00000010
-Number mwG, 1, 0!11111111
+Number rG, 1, 0!00110011
+Number mwG, 1, 0!00101010
 
 #  Rows per table, as log2: a table whose index Volume fits in 2^h rows is direct, one that
 #  does not is hashed into 2^h rows and contexts share them.  Frozen: left live these only grow.
