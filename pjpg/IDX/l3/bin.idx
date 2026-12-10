@@ -121,11 +121,14 @@ Number mwI, 1, 0!00000000
 Number mwJ, 1, 0!00000000
 Number mwK, 1, 0!00000100
 Number mwL, 1, 0!00000000
-Number rS1, 1, 0!00101
+#  bm.inc has the APM by f alone (rS2, qf; bw/16 the mixers' share of the
+#  final probability): rS1 and qs, the APM by s's, are frozen.
+! Number rS1, 1, 0!00101
 Number rS2, 1, 0!01000
 #  The mixers' rates: lr the three's, lrf the final one's; on noise (nd at
 #  ndt or above: 48 distinct values or more among the last 64 bytes) lrn
-#  and lfn in their place.  fa: both APMs refine the final probability.
+#  and lfn in their place.  (fa: tc_fam's, both APMs refining the final
+#  probability; bm.inc has no such choice.)
 Number lr, 1, 0!1101101
 Number lrf, 1, 0!00001111
 Number ndt, 1, 0!01100
@@ -134,7 +137,7 @@ Number lfn, 1, 0!00011111
 Number mb, 1, 0!00101111
 ! Number fa, 1, 0!1
 Number bw, 1, 0!01100
-Number qs, 1, 3!0001010
+! Number qs, 1, 3!0001010
 Number qf, 1, 3!0100001
 
 
