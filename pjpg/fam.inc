@@ -278,6 +278,19 @@ template <int f_DEC, class C> struct tc_fam {
   Buf<cm_cnt2> Z;
   Buf<cm_cnt> ZM;
   sz cb[NC];  // the rows of the counters' contexts (select())
+  //  A family of bytes (ND 256: bin), coding a small input, keeps each
+  //  large counter (4096 rows or more) in slots of 16 nodes, not rows of
+  //  256: one slot for a byte's first four decisions (nodes 1-15), one for
+  //  its last four, hashed with the first four's outcome (nodes 16-255 as
+  //  1-15 of that slot), 2^sb[k] slots at the table's start: as many as the
+  //  input's size needs (size_class()). A context's byte then takes two
+  //  slots of 96 bytes, not a row of 1.5 KB, and a small input touches few
+  //  pages. (A large input, whose slots would fill the table, has its rows.)
+  static constexpr bool NIB = ND == 256;
+  static constexpr int kSlotX = 2;  // slots: 2^(c + kSlotX) for inputs of under 2^c bytes
+  int sb[NC];   // a slotted counter's slot bits; 0: rows of ND
+  u32 hc1[NC];  // its context (select()), and its second slot's first node
+  sz cb1[NC];   // (bit_x(), at the fifth decision)
   u32 bs, bf, bm, bw2, bt, bn, bg;
   int lrc, lfc;  // the mixers' rates for this value (select(): on noise or not)
   //  the counters' limits and targets (bit 0, 1) as 32-bit lanes, two each
@@ -315,6 +328,7 @@ template <int f_DEC, class C> struct tc_fam {
                                            "counter H", "counter I", "counter J", "counter K", "counter L"};
       for(int k = 0; k < NC; k++)
         tc_vfits(name[k], C::kc[k], ND);
+      slots(64);  // (all, until size_class())
       // (and their rows times nodes: bt and bg, below, are 32-bit products)
       tc_ifits("counter T", C::kT, MND);
       tc_ifits("counter G", C::kG, C::NG);
@@ -360,10 +374,53 @@ template <int f_DEC, class C> struct tc_fam {
     TC_DUMP(vars(reinterpret_cast<const int *>(&D), sizeof D / sizeof(int)));
     C::make(D, X);
   }
+  //  The input's size class c (its size's bits): the counters' slots
+  void size_class(int c) {
+    TC_DUMP(rec('Z', c));
+    slots(c);
+  }
+  void slots(int c) {
+    for(int k = 0; k < NC; k++) {
+      int b = 0;
+      if(NIB && C::kc[k] >= 4096 && c + kSlotX < 40 && ((sz)1 << (c + kSlotX)) < C::kc[k] * (ND / 16))
+        b = c + kSlotX;
+      sb[k] = b;
+    }
+  }
+  //  A slot's node 0, which no decision reads, written: the slot's page,
+  //  if new, is made by this store, not by a read first and a write after
+  //  (two faults). (Its count, not its p: a store of the counter before
+  //  rewrites that p as it read it, tc_upper.)
+  static INLINE void touch(Cnt *c) {
+    const u16 z = 0;
+    memcpy((char *)c + 2, &z, 2);
+  }
+  //  A byte's node's place in its context's row of 256 (NIB): the 15
+  //  nodes of the first four decisions first, then the 16 subtrees of the
+  //  last four, 15 nodes each, the subtree of the first nibble's outcome
+  //  in turn: a byte's eight places in two runs of 15, not across the row
+  //  (fewer cache lines and pages; the same model). Place 0 is no node's.
+  static INLINE u32 npos(int node) {
+    if(!NIB || node < 16)
+      return (u32)node;
+    const int d = node >= 128 ? 3 : node >= 64 ? 2 : node >= 32 ? 1 : 0;
+    return 15 * (u32)((node >> d) - 16) + (u32)((1 << d) | (node & ((1 << d) - 1))) + 15;
+  }
+  //  counter k's place of the node, from its row or slots
+  INLINE sz cofs(int k, int node) const {
+    if(NIB && sb[k] && node >= 16) {
+      const int d = node >= 128 ? 3 : node >= 64 ? 2 : node >= 32 ? 1 : 0;
+      return cb1[k] + (sz)((1 << d) | (node & ((1 << d) - 1)));
+    }
+    return cb[k] + (sz)npos(node);
+  }
   INLINE void select(const tcx &x) {
     TC_DUMP(rec('S'));
     for(int k = 0; k < NC; k++)
-      cb[k] = (sz)(C::hc[k] ? tc_hrow((u32)x.c[k], C::hc[k]) : (u32)x.c[k]) * ND;
+      if(NIB && sb[k])
+        hc1[k] = (u32)x.c[k], cb[k] = (sz)tc_hrow(hc1[k], sb[k]) * 16, touch(cnt[k] + cb[k]);
+      else
+        cb[k] = (sz)(C::hc[k] ? tc_hrow((u32)x.c[k], C::hc[k]) : (u32)x.c[k]) * ND;
     if(C::NMIX > 1 || C::NAPM)
       bs = (C::hS ? tc_hrow((u32)x.s, C::hS) : (u32)x.s) * ND;
     if(C::NAPM)
@@ -377,6 +434,17 @@ template <int f_DEC, class C> struct tc_fam {
     bg = (u32)x.g;
     lrc = x.r ? C::lrn : C::lr;
     lfc = x.r ? C::lfn : C::lrf;
+    if(NIB) {
+      //  (likewise node 0's row of mixer 3 and the APMs, which a byte's
+      //  tree never reads: the page of a new context's first nodes)
+      if(C::NMIX > 1)
+        mx3.w[(sz)bs * NIN] = 0;
+      if(C::NAPM) {
+        ap.t[(sz)bs * (u32)ap.q] = 0, ap.c[(sz)bs * (u32)ap.q] = 0;
+        if(C::bw < 16)
+          ap2.t[(sz)bf * (u32)ap2.q] = 0, ap2.c[(sz)bf * (u32)ap2.q] = 0;
+      }
+    }
     fetch(0);
   }
   INLINE int bit(int node, int b) {
@@ -403,33 +471,99 @@ template <int f_DEC, class C> struct tc_fam {
     G[bg * (u32)C::NG + sc] = g;
     return s;
   }
+  //  A byte's: the rows of the node's two children (the next decision's),
+  //  while the node is coded; for a slotted counter's new slot, either
+  INLINE void fetch2(int node) {
+    const int c0 = 2 * node, c1 = c0 + 1;
+    //  (their places: next to each other, but for the subtrees' first
+    //  nodes, 16-31: each its own then)
+    const u32 p0 = npos(c0), p1 = npos(c1);
+    const bool apart = NIB && c0 >= 16 && c0 < 32;
+    for(int k = 0; k < NC; k++) {
+      if(sb[k] && apart) {
+        CM_PREFETCH(cnt[k] + (sz)tc_hrow(hc1[k] * 0x2C1B3C6Du + (u32)c0 * 0x9E3779B9u, sb[k]) * 16 + 1);
+        CM_PREFETCH(cnt[k] + (sz)tc_hrow(hc1[k] * 0x2C1B3C6Du + (u32)c1 * 0x9E3779B9u, sb[k]) * 16 + 1);
+      } else {
+        CM_PREFETCH(cnt[k] + cofs(k, c0));
+        if(apart)
+          CM_PREFETCH(cnt[k] + cofs(k, c1));
+      }
+    }
+    if(C::NAPM) {
+      CM_PREFETCH(ap.t + (sz)(bs + p0) * (u32)ap.q);
+      CM_PREFETCH(ap.t + (sz)(bs + p1) * (u32)ap.q + ap.q - 1);
+      CM_PREFETCH(ap.c + (sz)(bs + p0) * (u32)ap.q);
+      if(apart) {
+        CM_PREFETCH(ap.t + (sz)(bs + p0) * (u32)ap.q + ap.q - 1);
+        CM_PREFETCH(ap.t + (sz)(bs + p1) * (u32)ap.q);
+        CM_PREFETCH(ap.c + (sz)(bs + p1) * (u32)ap.q);
+      }
+      if(C::bw < 16) {
+        CM_PREFETCH(ap2.t + (sz)(bf + p0) * (u32)ap2.q);
+        CM_PREFETCH(ap2.t + (sz)(bf + p1) * (u32)ap2.q + ap2.q - 1);
+        CM_PREFETCH(ap2.c + (sz)(bf + p0) * (u32)ap2.q);
+        if(apart) {
+          CM_PREFETCH(ap2.t + (sz)(bf + p0) * (u32)ap2.q + ap2.q - 1);
+          CM_PREFETCH(ap2.t + (sz)(bf + p1) * (u32)ap2.q);
+          CM_PREFETCH(ap2.c + (sz)(bf + p1) * (u32)ap2.q);
+        }
+      }
+    }
+    //  (a mixer's two rows: from the first's start to the second's end)
+    auto rows2 = [&](const i32 *w, u32 b) {
+      const i32 *a = w + (sz)(b + p0) * NIN, *e = w + (sz)(b + p1) * NIN;
+      CM_PREFETCH(a);
+      CM_PREFETCH(a + NIN - 1);
+      CM_PREFETCH(e);
+      CM_PREFETCH(e + NIN - 1);
+    };
+    rows2(mx.w, bm);
+    if(C::NMIX > 1) {
+      rows2(mx2.w, bw2);
+      rows2(mx3.w, bs);
+      CM_PREFETCH(mxf.w + ((sz)c0 * 5 + (u32)hs) * 4);
+    }
+    CM_PREFETCH(mx.c + bm + p0);
+    if(C::NMIX > 1) {
+      CM_PREFETCH(mx2.c + bw2 + p0);
+      CM_PREFETCH(mx3.c + bs + p0);
+    }
+    if(apart) {
+      CM_PREFETCH(mx.c + bm + p1);
+      if(C::NMIX > 1) {
+        CM_PREFETCH(mx2.c + bw2 + p1);
+        CM_PREFETCH(mx3.c + bs + p1);
+      }
+    }
+  }
   //  The rows a decision of the node reads, on their way into the cache
   //  (for the first node from select(), for the next while one is coded)
   INLINE void fetch(int node) {
+    const u32 pn = npos(node);
     for(int k = 0; k < NC; k++)
-      CM_PREFETCH(cnt[k] + cb[k] + node);
+      CM_PREFETCH(cnt[k] + cofs(k, node));
     if(C::NAPM) {
-      CM_PREFETCH(ap.t + (sz)(bs + node) * (u32)ap.q);
-      CM_PREFETCH(ap.c + (sz)(bs + node) * (u32)ap.q);
+      CM_PREFETCH(ap.t + (sz)(bs + pn) * (u32)ap.q);
+      CM_PREFETCH(ap.c + (sz)(bs + pn) * (u32)ap.q);
       if(C::bw < 16) {
-        CM_PREFETCH(ap2.t + (sz)(bf + node) * (u32)ap2.q);
-        CM_PREFETCH(ap2.c + (sz)(bf + node) * (u32)ap2.q);
+        CM_PREFETCH(ap2.t + (sz)(bf + pn) * (u32)ap2.q);
+        CM_PREFETCH(ap2.c + (sz)(bf + pn) * (u32)ap2.q);
       }
     }
-    const i32 *w1 = mx.w + (sz)(bm + node) * NIN;
+    const i32 *w1 = mx.w + (sz)(bm + pn) * NIN;
     CM_PREFETCH(w1);
     CM_PREFETCH(w1 + NIN - 1);
     if(C::NMIX > 1) {
-      const i32 *w2 = mx2.w + (sz)(bw2 + node) * NIN, *w3 = mx3.w + (sz)(bs + node) * NIN;
+      const i32 *w2 = mx2.w + (sz)(bw2 + pn) * NIN, *w3 = mx3.w + (sz)(bs + pn) * NIN;
       CM_PREFETCH(w2);
       CM_PREFETCH(w2 + NIN - 1);
       CM_PREFETCH(w3);
       CM_PREFETCH(w3 + NIN - 1);
     }
-    CM_PREFETCH(mx.c + bm + node);
+    CM_PREFETCH(mx.c + bm + pn);
     if(C::NMIX > 1) {
-      CM_PREFETCH(mx2.c + bw2 + node);
-      CM_PREFETCH(mx3.c + bs + node);
+      CM_PREFETCH(mx2.c + bw2 + pn);
+      CM_PREFETCH(mx3.c + bs + pn);
     }
   }
   //  (No -Wmaybe-uninitialized here: cnt_inputs sets the counters' vectors
@@ -453,18 +587,25 @@ template <int f_DEC, class C> struct tc_fam {
   };
   INLINE int bit_x(int node, int b) {
     TC_DUMP(rec('B', node, b, prpa ? prpa[node] : prp, hs));
-    if(node + 1 < ND)
+    if(NIB && (unsigned)(node - 16) < 16u)  // the second slots, by the first nibble
+      for(int k = 0; k < NC; k++)
+        if(sb[k])
+          cb1[k] = (sz)tc_hrow(hc1[k] * 0x2C1B3C6Du + (u32)node * 0x9E3779B9u, sb[k]) * 16, touch(cnt[k] + cb1[k]);
+    if(NIB) {
+      if(2 * node < ND)
+        fetch2(node);
+    } else if(node + 1 < ND)
       fetch(node + 1);
     CntRows r;
     for(int k = 0; k < NC; k++)
-      r.cp[k] = cnt[k] + cb[k] + node;
+      r.cp[k] = cnt[k] + cofs(k, node);
     //  The mixers' inputs: the counters' two probabilities each (in the
     //  order of the arrays), the APM's refinement of A's (A's own without
     //  APMs), the outside prediction, the bias and the hint's counter
     //  (stretched), then zeros to a multiple of 8; the mixers' are the same,
     //  packed once
     int pa = cnt_inputs(r);
-    int p1 = C::NAPM && !C::fa ? ap.pp(pa, bs + (u32)node) : pa;
+    int p1 = C::NAPM && !C::fa ? ap.pp(pa, bs + npos(node)) : pa;
     if(p1 > CM_PONE - 1)
       p1 = CM_PONE - 1;
     int pp = prpa ? prpa[node] : prp;
@@ -559,21 +700,22 @@ template <int f_DEC, class C> struct tc_fam {
 #else
     const cm_x16<NIN> *xq = nullptr;
 #endif
+    const u32 pn = npos(node);
     int pm;
     if(C::NMIX > 1) {
-      mxf.set(0, cm_stretch(mx.mix(bm + (u32)node, mx.x, xq)));
-      mxf.set(1, cm_stretch(mx2.mix(bw2 + (u32)node, mx.x, xq)));
-      mxf.set(2, cm_stretch(mx3.mix(bs + (u32)node, mx.x, xq)));
+      mxf.set(0, cm_stretch(mx.mix(bm + pn, mx.x, xq)));
+      mxf.set(1, cm_stretch(mx2.mix(bw2 + pn, mx.x, xq)));
+      mxf.set(2, cm_stretch(mx3.mix(bs + pn, mx.x, xq)));
       mxf.set(3, 256);
       pm = mxf.mix((u32)node * 5 + (u32)hs);  // by node and hint state
     } else {
-      pm = mx.mix(bm + (u32)node, mx.x, xq);
+      pm = mx.mix(bm + pn, mx.x, xq);
     }
     int pf;
     if(C::fa)  // (C::NAPM: famcfg.inc)
-      pf = C::bw < 16 ? (C::bw * pm + (16 - C::bw) * ((ap.pp(pm, bs + (u32)node) + ap2.pp(pm, bf + (u32)node) + 1) >> 1) + 8) >> 4 : pm;
+      pf = C::bw < 16 ? (C::bw * pm + (16 - C::bw) * ((ap.pp(pm, bs + pn) + ap2.pp(pm, bf + pn) + 1) >> 1) + 8) >> 4 : pm;
     else
-      pf = C::NAPM && C::bw < 16 ? (C::bw * pm + (16 - C::bw) * ap2.pp(pm, bf + (u32)node) + 8) >> 4 : pm;
+      pf = C::NAPM && C::bw < 16 ? (C::bw * pm + (16 - C::bw) * ap2.pp(pm, bf + pn) + 8) >> 4 : pm;
     b = tc_bit(rc, pf < 1 ? 1 : pf > CM_PONE - 1 ? CM_PONE - 1 : pf, b);
     mx.upd(b, lrc, C::mb, mx.x, xq);
     if(C::NMIX > 1) {

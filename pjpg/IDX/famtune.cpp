@@ -128,6 +128,12 @@ void replay(char** files, int n, tc_rc<0>& rc) {
         case 'S':
           f->select(X);
           break;
+        case 'Z': {  // the input's size class (a family of bytes: its slots)
+          i64 c = tc_dump_get(p, e);
+          if (c < 0 || c > 64) err_raise("a size class of %" PRId64 " in a dump", c);
+          f->size_class((int)c);
+          break;
+        }
         case 'B': {
           int node = (int)tc_dump_get(p, e), b = (int)tc_dump_get(p, e);
           f->prp = (int)tc_dump_get(p, e);

@@ -144,12 +144,11 @@ struct Model : tc_rc<f_DEC> {
     PJ_VFAMS(H_VINIT)
 #undef H_VINIT
     run_trap = nullptr;
-    mb_.Init(12, 4, 22, 20);
-    prime();
+    memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
     word_ = 0;
-    line_ = line0_ = mb_.pos;
+    line_ = line0_ = 0;
     word0_ = 0;
     lc_ = 0;
     memset(win_, 0, sizeof win_);
@@ -239,6 +238,25 @@ struct Model : tc_rc<f_DEC> {
   }
 
   // --- the archive's values
+  // The input's size class, first in the stream: the bit length of its size
+  // (n, compressing; decompressing, 0), 10 to 25, as 4 bits as they are.
+  // The byte model's tables are sized by it: the counters' slots and the
+  // match model's hash, so that a small input touches few pages.
+  int size_class(u64 n) {
+    stage(STG_CTL);
+    int c = 0;
+    while (c < 64 && n >> c) c++;
+    c = c < 10 ? 0 : c > 25 ? 15 : c - 10;
+    int v = 0;
+    for (int i = 3; i >= 0; i--) v = v * 2 + tc_bit(this, CM_PHALF, ENC && (c >> i & 1));
+    c = v + 10;
+    f_bin.size_class(c);
+    mb_.Quit();
+    mb_.Init(12, 4, 22, c + 1 < 20 ? c + 1 : 20);
+    prime();
+    line_ = line0_ = mb_.pos;
+    return c;
+  }
   i64 ctl(int fld, i64 v) {
     stage(STG_CTL);
     H_ctl_v D;

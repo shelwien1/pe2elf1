@@ -27,17 +27,18 @@ over each set:
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 635,483 | -2.75 % | 3.48 s, 2.33 s | 3.45 s, 2.38 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,192,000 | -1.99 % | 11.97 s, 7.39 s | 11.78 s, 7.93 s |
-| test corpus | 33 | 9,292,117 | 6,232,316 | 6,165,397 | -1.07 % | 35.54 s, 24.02 s | 35.19 s, 23.85 s |
-| its four largest images | 4 | 5,149,400 | 3,010,748 | 2,981,197 | -0.98 % | 22.35 s, 14.11 s | 22.24 s, 14.01 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 635,060 | -2.82 % | 3.29 s, 2.24 s | 3.30 s, 2.26 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,191,015 | -2.03 % | 11.31 s, 7.64 s | 11.33 s, 7.58 s |
+| test corpus | 33 | 9,292,117 | 6,232,316 | 6,161,849 | -1.13 % | 34.88 s, 24.42 s | 35.34 s, 23.92 s |
+| its four largest images | 4 | 5,149,400 | 3,010,748 | 2,981,106 | -0.98 % | 22.17 s, 13.30 s | 21.41 s, 14.29 s |
+| text, scripts, binaries not used in tuning | 21 | | 35,788 | 34,151 | -4.57 % | | |
 
-pjpg's archive is the smaller one for every image of the first two sets and for every
-complete JPEG of the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes,
-several images in one file). komla-jpeg's is smaller for the corpus's six other files, which
-pjpg codes as bytes: text (947 against 1,082 bytes), random bytes (5,016 against 5,052), a
-truncated image (589 against 609), a damaged one (84 against 89), and an empty and a 4-byte
-file (one byte each).
+pjpg's archive is the smaller one for every file of every set: the photographs, every complete
+JPEG of the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several
+images in one file), and the files it codes as bytes: text (946 against 947 bytes), random
+bytes (5,013 against 5,016), an image cut in half (409,958 against 411,820) and one cut to
+811 bytes (330 against 589), damaged images (74 against 84, 87 against 124), an empty and a
+4-byte file (10 and 14 against 12 and 16).
 
 Peak memory, compressing and decompressing: 103 and 99 MB for a 1.6 MB progressive 4:4:4
 image (komla-jpeg 174 and 215 MB), 27 MB for a 146 KB image (53 and 49 MB), 13 MB for a
@@ -94,6 +95,8 @@ as raw bytes, as does everything around the images.
 ```
 "PJPG" 0x01 0x03                       magic, format version 1, level 3
 range-coded:
+  size class                           4 bits: the input's bit length less 10, 0 to 15;
+                                       sizes the byte model's tables
   parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;

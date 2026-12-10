@@ -57,6 +57,7 @@ static int run(const char* name, const Buf<u8>& in, Buf<u8>& out, bool verbose, 
   a.Init();
   a.name = name;
   a.verbose = verbose;
+  a.size = in.size();  // (decompressing, unused)
   c->Init(&a);
   const uint kIo = 1 << 16, kFeed = 1 << 20;
   u8* ob = (u8*)mem_alloc(kIo);

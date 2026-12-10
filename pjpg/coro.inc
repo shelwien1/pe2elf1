@@ -64,9 +64,11 @@ void pj_store(const u8* p, size_t n, B& out) {
 struct PjArgs {
   const char* name;  // the archive's (its errors say it)
   bool verbose;
+  u64 size;  // compressing, the input's size (unknown: ~0, the largest tables)
   void Init() {
     name = "";
     verbose = false;
+    size = ~(u64)0;
   }
 };
 
@@ -744,6 +746,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->start();
     this->tc_verbose = args.verbose;
     this->rc_Init();
+    this->size_class(args.size);
     jp = parser_new(), jq = parser_new();
     ib.resize((size_t)1 << 16);
     size_t i = 0, raw = 0;  // the next byte to look at; where the raw bytes not yet coded start
@@ -842,6 +845,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     this->start();
     this->rc_Init();
+    this->size_class(0);
     jq = parser_new();
     Buf<u8> rb;
     rb.Init();
