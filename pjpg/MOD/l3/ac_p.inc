@@ -175,6 +175,7 @@ struct V3_ac {
   static INLINE u32* G(T* t) { return t->FCX(G); }
   // a table's index: 0 direct, else hashed into 2^h rows
   static const int hc[16];
+  static const sz kc[16];  // its rows
   // the mixers' and APMs' rows
   static const int kM0, kM1, kM2, kS0, kS1, kZ;
   // the counters' limits, the parametric scale, the mixers' rates (first
@@ -208,6 +209,13 @@ set bw2 = tc_clamp(FCX(bw2), 0, 16);
 set bw3 = tc_clamp(FCX(bw3), 0, 16);
 set ar = tc_clamp(FCX(ar), 1, 15);
 #undef set
+const sz V3_ac::kc[16] = {
+    tc_rows(FCX(x0_Volume), FCX(h0)),   tc_rows(FCX(x1_Volume), FCX(h1)),   tc_rows(FCX(x2_Volume), FCX(h2)),
+    tc_rows(FCX(x3_Volume), FCX(h3)),   tc_rows(FCX(x4_Volume), FCX(h4)),   tc_rows(FCX(x5_Volume), FCX(h5)),
+    tc_rows(FCX(x6_Volume), FCX(h6)),   tc_rows(FCX(x7_Volume), FCX(h7)),   tc_rows(FCX(x8_Volume), FCX(h8)),
+    tc_rows(FCX(x9_Volume), FCX(h9)),   tc_rows(FCX(x10_Volume), FCX(h10)), tc_rows(FCX(x11_Volume), FCX(h11)),
+    tc_rows(FCX(x12_Volume), FCX(h12)), tc_rows(FCX(x13_Volume), FCX(h13)), tc_rows(FCX(x14_Volume), FCX(h14)),
+    tc_rows(FCX(x15_Volume), FCX(h15))};
 #undef FC_HASH
 #undef FCX
 #undef FC_CAT

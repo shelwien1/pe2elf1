@@ -21,17 +21,20 @@ enum { JOLS_INTERVAL = 32, JOLS_RIDGE = 64, JOLS_NS = 2, JOLS_WMAX = 1 << 20 };
 
 #ifndef PJ_REF_FLOAT
 struct jols {
-  int n, cnt;
+  int n, n4, cnt;  // n4: a row's length, n rounded up to a multiple of 4
   i32 w[JF_MAX];
-  i32 x[JF_MAX];  // the inputs of the last prediction
+  i32 x[JF_MAX + 4];  // the inputs of the last prediction (zeros past n)
   i64 b[JF_MAX];
-  i64 A[JF_MAX * (JF_MAX + 1) / 2];  // the lower triangle, row by row
+  i64* A;  // n rows of n4: the whole symmetric matrix (zeros past n)
   void Init(int nn) {
-    n = nn, cnt = 0;
-    memset(w, 0, sizeof w), memset(x, 0, sizeof x), memset(b, 0, sizeof b), memset(A, 0, sizeof A);
+    n = nn, n4 = (nn + 3) & ~3, cnt = 0;
+    memset(w, 0, sizeof w), memset(x, 0, sizeof x), memset(b, 0, sizeof b);
+    A = (i64*)mem_alloc((sz)(n ? n : 1) * n4 * sizeof(i64) + 32);
+    memset(A, 0, (sz)n * n4 * sizeof(i64));
     if (n > 0) w[0] = 1 << 15;
     if (n > 1) w[1] = 1 << 15;
   }
+  void Quit() { mem_free(A), A = nullptr; }
   // the prediction from the inputs in, Q16 (kept for update())
   INLINE i64 predict(const i32* in) {
     i64 s = 0;
@@ -40,33 +43,44 @@ struct jols {
   }
   // the target y of the inputs last predicted from
   void update(i32 y) {
-    int nz[JF_MAX], k = 0;
     y = q_clamp<i32>(y, -32767, 32767);
-    for (int i = 0; i < n; i++)
-      if (x[i]) nz[k++] = i;
-    for (int p = 0; p < k; p++) {
-      int i = nz[p];
+    // the rows of the nonzero inputs (a zero adds nothing), whole rows: the
+    // same work for each, so that no branch depends on the data but the end
+    u64 m = 0;
+    for (int i = 0; i < n; i++) m |= (u64)(x[i] != 0) << i;
+    while (m) {
+      int i = __builtin_ctzll(m);
+      m &= m - 1;
       i64 xi = x[i];
-      i64* row = A + i * (i + 1) / 2;
-      for (int q = 0; q <= p; q++) row[nz[q]] += xi * x[nz[q]];
+      i64* row = A + (sz)i * n4;
+#ifdef H264P_AVX2
+      const __m256i vx = _mm256_set1_epi64x(xi);
+      for (int j = 0; j < n4; j += 4) {
+        __m256i xj = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(x + j)));
+        __m256i r = _mm256_loadu_si256((const __m256i*)(row + j));
+        _mm256_storeu_si256((__m256i*)(row + j), _mm256_add_epi64(r, _mm256_mul_epi32(vx, xj)));
+      }
+#else
+      for (int j = 0; j < n; j++) row[j] += xi * x[j];
+#endif
       b[i] += xi * y;
     }
     if (++cnt >= JOLS_INTERVAL) cnt = 0, solve();
   }
   void solve() {
-    int tri = n * (n + 1) / 2;
-    for (int i = 0; i < tri; i++) A[i] -= A[i] >> 7;
+    const sz na = (sz)n * n4;
+    for (sz i = 0; i < na; i++) A[i] -= A[i] >> 7;
     for (int i = 0; i < n; i++) b[i] -= b[i] >> 7;
     i64 md = 1;
-    for (int i = 0; i < n; i++) md = A[i * (i + 1) / 2 + i] > md ? A[i * (i + 1) / 2 + i] : md;
+    for (int i = 0; i < n; i++) md = A[(sz)i * n4 + i] > md ? A[(sz)i * n4 + i] : md;
     int s = 63 - __builtin_clzll((u64)md) + 1 - 30;
     if (s < 0) s = 0;
-    static thread_local i32 a[JF_MAX * JF_MAX];
+    static i32 a[JF_MAX * JF_MAX];
     i64 beta[JF_MAX];
     i32 ridge = (JOLS_RIDGE >> s) > 1 ? JOLS_RIDGE >> s : 1;
     for (int i = 0; i < n; i++) {
-      const i64* row = A + i * (i + 1) / 2;
-      for (int j = 0; j <= i; j++) a[i * n + j] = a[j * n + i] = (i32)(row[j] >> s);
+      const i64* row = A + (sz)i * n4;
+      for (int j = 0; j < n; j++) a[i * n + j] = (i32)(row[j] >> s);
       a[i * n + i] += ridge;
       beta[i] = q_clamp<i64>(b[i] >> s, -((i64)1 << 46), (i64)1 << 46);
     }
@@ -98,6 +112,7 @@ struct jols {
     if (!(s == s) || s > 1e15 || s < -1e15) return 0;
     return (i64)llround(s * 65536.0);
   }
+  void Quit() {}
   void update(i32 y) {
     const double lam = 1.0 - 1.0 / 4096.0;
     for (int i = 0; i < n; i++) {

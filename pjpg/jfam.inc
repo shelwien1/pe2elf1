@@ -76,16 +76,28 @@ static const jv_recip_t jv_recip;
 // A counter (komla-jpeg's): a 22-bit probability of a 1 and a 10-bit count.
 // Kept xor'ed with its starting state X, so that a table starts as zeros:
 // X = 2^31 | 1 a probability of 1/2 seen once, 2^31 of 1/2 seen never.
+// The update is komla-jpeg's (the distance to the target times 2/(2n+3))
+// in 32-bit arithmetic -- the distance less its low 7 bits -- so that the
+// AVX2 path, which updates 16 counters at once, gives the same.
 enum : u32 { JV_X1 = 0x80000001u, JV_X0 = 0x80000000u };
 static INLINE u32 jv_p16(u32 s, u32 X) { return (s ^ X) >> 16; }
 static INLINE void jv_upd(u32& s, u32 X, u32 bit, u32 limit) {
   u32 e = s ^ X;
-  u32 n = e & 1023;
-  i64 p = (i64)(e >> 10);
-  i64 np = p + ((((i64)bit << 22) - p) * (i64)jv_recip.r[n] >> 16);
+  u32 n = e & 1023, p = e >> 10;
+  u32 d = bit ? (1u << 22) - p : p;
+  u32 inc = ((d >> 7) * jv_recip.r[n]) >> 9;
+  u32 np = bit ? p + inc : p - inc;
   u32 nn = n < limit ? n + 1 : n;
-  s = (((u32)np << 10) | nn) ^ X;
+  s = ((np << 10) | nn) ^ X;
 }
+// the stretch table widened, for the gathers
+struct jv_st32_t {
+  i32 t[4096];
+  jv_st32_t() {
+    for (int i = 0; i < 4096; i++) t[i] = pj_st16[i];
+  }
+};
+static const jv_st32_t jv_st32;
 // the probability given the coder, P(1) in 16 bits
 static INLINE u32 jv_clamp_p(u32 p) { return p < 16 ? 16 : p > 65520 ? 65520 : p; }
 
@@ -94,17 +106,39 @@ enum { JV_NIN = 24, JV_NX = 20, JV_WMAX = (1 << 18) - 1, JV_WINIT = 1 << 13, JV_
 enum { JS_ZERO = 0, JS_SIGN = 1, JS_EXP = 2, JS_M1 = 10, JS_M2 = 11, JS_M3 = 14 };
 
 // a mixer's dot product and its update (komla-jpeg's Mixer)
+// (N a multiple of 8; the AVX2 path gives the same sums lane by lane)
 template <int N>
 static INLINE i32 jv_dot(const i32* w, const i32* x) {
-  i32 s = 0;
-  for (int i = 0; i < N; i++) s += (w[i] * x[i]) >> 4;
-  return q_clamp<i32>(s >> 12, -2047, 2047);
+#ifdef H264P_AVX2
+  __m256i s = _mm256_setzero_si256();
+  for (int i = 0; i < N; i += 8) {
+    __m256i p = _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(w + i)), _mm256_loadu_si256((const __m256i*)(x + i)));
+    s = _mm256_add_epi32(s, _mm256_srai_epi32(p, 4));
+  }
+  __m128i h = _mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
+  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0x4E));
+  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0xB1));
+  i32 t = _mm_cvtsi128_si32(h);
+#else
+  i32 t = 0;
+  for (int i = 0; i < N; i++) t += (w[i] * x[i]) >> 4;
+#endif
+  return q_clamp<i32>(t >> 12, -2047, 2047);
 }
 template <int N>
 static INLINE void jv_train(i32* w, const i32* x, i32 d, u32 bit, i32 lr) {
   i32 err = ((i32)bit << 16) - (i32)jv_squash(d);
   i32 e = (err * lr) >> 14;
+#ifdef H264P_AVX2
+  const __m256i ve = _mm256_set1_epi32(e), hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX);
+  for (int i = 0; i < N; i += 8) {
+    __m256i u = _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(x + i)), ve), 10);
+    __m256i v = _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(w + i)), u);
+    _mm256_storeu_si256((__m256i*)(w + i), _mm256_max_epi32(_mm256_min_epi32(v, hi), lo));
+  }
+#else
   for (int i = 0; i < N; i++) w[i] = q_clamp<i32>(w[i] + ((x[i] * e) >> 10), -JV_WMAX, JV_WMAX);
+#endif
 }
 
 // an APM (komla-jpeg's): 33 points a row, the probability interpolated
@@ -152,6 +186,13 @@ struct jv_fam {
   i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
   sz ar0, ar1;       // the APMs'
   i32 lr;            // the first mixers' rate now
+#ifdef H264P_AVX2
+  // the counters by gathers: where the tables lie from gbase allows (vg)
+  bool vg;
+  u32* gbase;
+  alignas(32) i32 roff[16];   // the rows selected, from gbase
+  __m256i ve0, ve1;           // the cells of this decision, as read
+#endif
   // the decision's
   i32 x[JV_NIN];
   u32* dc;           // the distance (or sign) counter
@@ -159,6 +200,7 @@ struct jv_fam {
   // the parametric model of the value: centre and scale in 1/8 steps
   // (ps8 0: none), and the inputs it gives the decision
   i32 pmu8, ps8, pin, pin2;
+  i64 pinv;  // 2^32 / ps8, rounded up
 
   void Init() {
     rc = nullptr, t = nullptr;
@@ -183,6 +225,14 @@ struct jv_fam {
   void wire(T* tt, tc_rc<f_DEC>* r) {
     t = tt, rc = r;
     for (int i = 0; i < 16; i++) tab[i] = C::tab(t, i);
+#ifdef H264P_AVX2
+    gbase = tab[0];
+    vg = true;
+    for (int i = 0; i < 16; i++) {
+      i64 lo = (i64)(tab[i] - gbase), hi = lo + (i64)C::kc[i] * 16;
+      if (lo < -((i64)1 << 30) || hi > ((i64)1 << 30)) vg = false;
+    }
+#endif
     W[0] = mixer((sz)C::kM0 * 16, JV_NIN, JV_WINIT);
     W[1] = mixer((sz)C::kM1 * 16, JV_NIN, JV_WINIT);
     W[2] = mixer((sz)C::kM2 * 16, JV_NIN, JV_WINIT);
@@ -205,6 +255,9 @@ struct jv_fam {
       u32 r = C::hc[i] ? tc_hrow((u32)X.c[i], C::hc[i]) : (u32)X.c[i];
       row[i] = tab[i] + (sz)r * 16;
       __builtin_prefetch(row[i]);
+#ifdef H264P_AVX2
+      roff[i] = (i32)(row[i] - gbase);
+#endif
     }
     zrow = C::Z(t) + (sz)X.z * 24 * 16;
     gt = C::G(t);
@@ -212,9 +265,33 @@ struct jv_fam {
     ar0 = (sz)X.s[0] * 16, ar1 = (sz)X.s[1] * 16;
   }
 
+#ifdef H264P_AVX2
+  // jv_upd() of 8 counters (e: their states, unxor'ed), into o
+  static INLINE void vupd(__m256i e, u32 bit, u32* o) {
+    const __m256i m10 = _mm256_set1_epi32(1023), lim = _mm256_set1_epi32(C::lim);
+    __m256i n = _mm256_and_si256(e, m10), p = _mm256_srli_epi32(e, 10);
+    __m256i r = _mm256_i32gather_epi32((const int*)jv_recip.r, n, 4);
+    __m256i d = bit ? _mm256_sub_epi32(_mm256_set1_epi32(1 << 22), p) : p;
+    __m256i inc = _mm256_srli_epi32(_mm256_mullo_epi32(_mm256_srli_epi32(d, 7), r), 9);
+    __m256i np = bit ? _mm256_add_epi32(p, inc) : _mm256_sub_epi32(p, inc);
+    __m256i nn = _mm256_sub_epi32(n, _mm256_cmpgt_epi32(lim, n));
+    __m256i s = _mm256_xor_si256(_mm256_or_si256(_mm256_slli_epi32(np, 10), nn), _mm256_set1_epi32((int)JV_X1));
+    _mm256_store_si256((__m256i*)o, s);
+  }
+#endif
+
   // --- one decision of slot n: P(1) from the inputs, coded, learnt
   INLINE u32 bit(int n, u32 b) {
-    for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
+#ifdef H264P_AVX2
+    if (vg) {
+      const __m256i vn = _mm256_set1_epi32(n), X = _mm256_set1_epi32((int)JV_X1);
+      ve0 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)roff), vn), 4), X);
+      ve1 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)(roff + 8)), vn), 4), X);
+      _mm256_storeu_si256((__m256i*)x, _mm256_i32gather_epi32(jv_st32.t, _mm256_srli_epi32(ve0, 20), 4));
+      _mm256_storeu_si256((__m256i*)(x + 8), _mm256_i32gather_epi32(jv_st32.t, _mm256_srli_epi32(ve1, 20), 4));
+    } else
+#endif
+      for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
     x[16] = jv_stretch(jv_p16(*dc, dcx));
     x[17] = 256;
     x[18] = pin;
@@ -246,7 +323,14 @@ struct jv_fam {
     uint bb = b;
     rc->rc_Process(f, bb);
     b = bb;
-    for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
+#ifdef H264P_AVX2
+    if (vg) {
+      alignas(32) u32 o[16];
+      vupd(ve0, b, o), vupd(ve1, b, o + 8);
+      for (int i = 0; i < 16; i++) gbase[roff[i] + n] = o[i];
+    } else
+#endif
+      for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
     jv_upd(*dc, dcx, b, (u32)C::limz);
     jv_train<JV_NIN>(w0, x, y[0], b, lr);
     jv_train<JV_NIN>(w1, x, y[1], b, lr);
@@ -262,7 +346,9 @@ struct jv_fam {
   // --- the parametric model
   // its CDF at x8 (1/8 steps), 16 bits: logistic (kind 0) or Laplace (1)
   INLINE i64 cdf(i64 x8, int kind) const {
-    i64 d = (x8 - (i64)pmu8) * 256 / (i64)ps8;
+    // (x8 - pmu8) * 256 / ps8, by the reciprocal (floor); |x8 - pmu8|
+    // <= 2^22, pinv <= 2^31: the product fits
+    i64 d = (q_clamp<i64>(x8 - (i64)pmu8, -((i64)1 << 22), (i64)1 << 22) * 256 * pinv) >> 32;
     if (kind == 0) return (i64)jv_squash((i32)q_clamp<i64>(d, -2047, 2047));
     d = q_clamp<i64>(d, -4095, 4095);
     return d < 0 ? (i64)(pj_lap[-d] >> 1) : 65536 - (i64)(pj_lap[d] >> 1);
@@ -290,6 +376,7 @@ struct jv_fam {
   // may_be_zero 0 where the value is known not to be zero
   i32 value(i32 v, bool may_be_zero, i32 pred8, i32 spred8, i32 mu8, i32 s8) {
     pmu8 = mu8, ps8 = s8;
+    if (s8) pinv = (((i64)1 << 32) + s8 - 1) / s8;
     u32 a = ENC ? q_abs(v) : 0;
     i64 pa = (i64)q_abs(pred8);
     bool on = ps8 != 0;

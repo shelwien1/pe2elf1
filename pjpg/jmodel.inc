@@ -62,7 +62,12 @@ struct JModel : Model<f_DEC, LV> {
     nblocks = 0;
     npl = 0;
   }
-  void Quit() { M::Quit(); }
+  void Quit() {
+    for (auto& f : ls) f.Quit();
+    for (auto& f : els) f.Quit();
+    for (auto& f : dls) f.Quit();
+    M::Quit();
+  }
 
   // --- the part's planes
   template <class JI>
