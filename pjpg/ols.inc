@@ -3,21 +3,37 @@
 // 64-bit integer sums and a Gauss-Seidel solve.
 //
 //   A[i][j], b[i]   sums of x[i] x[j] and x[i] y, i64; forgetting applied
-//                   once per solve, A -= A >> 7 ((1 - 1/4096)^32)
+//                   once per solve, A -= A >> 6 ((1 - 1/1024)^16)
 //   w[i]            weights, Q16, |w| <= 2^20; start w[0] = w[1] = 1/2
 //
 // Inputs and targets are saturated to +-32767, so |A|, |b| < 2^42. An
 // update adds the products of the nonzero inputs only (most inputs, being
-// coefficients, are zero). Every 32 updates: s = max(0, bits(max A[i][i])
+// coefficients, are zero). Every 16 updates: s = max(0, bits(max A[i][i])
 // - 30), a = A >> s, the ridge max(64 >> s, 1) on a's diagonal, beta =
-// b >> s, and NS sweeps of r = (beta[i] << 16) - sum a[i][j] w[j],
-// w[i] += r / a[i][i], from the weights the last solve left.
+// b >> s, and NS sweeps (one) of r = (beta[i] << 16) - sum a[i][j] w[j],
+// w[i] += r / a[i][i], from the weights the last solve left. (Measured:
+// solving twice as often, with one sweep and half the window, codes 0.04%
+// smaller than two sweeps every 32 for about the same time; more often
+// still gains a little more for much more time.) -DJOLS_IV, _SW, _DECAY
+// and _RG set the four for experiments.
 //
 // With -DPJ_REF_FLOAT the fits are komla-jpeg's (doubles, Cholesky): a
 // test build, to measure what the fixed point costs. (Included by
 // pjpg.inc, inside namespace pj.)
 
-enum { JOLS_INTERVAL = 32, JOLS_RIDGE = 64, JOLS_NS = 2, JOLS_WMAX = 1 << 20 };
+#ifndef JOLS_DECAY
+#define JOLS_DECAY 6  // A -= A >> JOLS_DECAY at each solve
+#endif
+#ifndef JOLS_IV
+#define JOLS_IV 16  // updates between solves
+#endif
+#ifndef JOLS_RG
+#define JOLS_RG 64  // the ridge
+#endif
+#ifndef JOLS_SW
+#define JOLS_SW 1  // Gauss-Seidel sweeps per solve
+#endif
+enum { JOLS_INTERVAL = JOLS_IV, JOLS_RIDGE = JOLS_RG, JOLS_NS = JOLS_SW, JOLS_WMAX = 1 << 20 };
 
 #ifndef PJ_REF_FLOAT
 struct jols {
@@ -84,8 +100,8 @@ struct jols {
   }
   void solve() {
     const sz na = (sz)n * n4;
-    for (sz i = 0; i < na; i++) A[i] -= A[i] >> 7;
-    for (int i = 0; i < n; i++) b[i] -= b[i] >> 7;
+    for (sz i = 0; i < na; i++) A[i] -= A[i] >> JOLS_DECAY;
+    for (int i = 0; i < n; i++) b[i] -= b[i] >> JOLS_DECAY;
     i64 md = 1;
     for (int i = 0; i < n; i++) md = A[(sz)i * n4 + i] > md ? A[(sz)i * n4 + i] : md;
     int s = 63 - __builtin_clzll((u64)md) + 1 - 30;
