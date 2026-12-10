@@ -12,9 +12,15 @@
 //   raw part    ctl(kCtlRawLen, n - 1), n bytes (bin)
 //   JPEG part   ctl(kCtlBlobLen, n), the header blob: the image from SOI
 //               through EOI without its scans' entropy-coded bytes (bin);
-//               the coefficients (jmodel.inc); then, scan by scan as the
-//               writer regenerates them, the side information (sd) and the
-//               bytes after each scan's last flush (ctl, bin)
+//               the coefficients (jmodel.inc); its nested images; then,
+//               scan by scan as the writer regenerates them, the side
+//               information (sd) and the bytes after each scan's last
+//               flush (ctl, bin)
+//   nested      images inside APPn segments (thumbnails), which the blob
+//               does not code: where it has FF D8 inside an APPn payload,
+//               ctl(kCtlNest) is 0, or the image's length less 2 (a hole);
+//               after the coefficients, each hole's image as a JPEG part's
+//               contents, without holes of its own (PLAN.md 14, M8)
 //
 // The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
 // feeds and calls: jp parses a candidate image in the compressor and keeps
@@ -23,7 +29,9 @@
 // (PLAN.md section 4).
 
 static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
-const u8 kVersion = 1;
+// Version 2 (PLAN.md 14, M8): coefficients coded shifted (JInfo's sh) and
+// nested images. The decompressor reads version 1 too, without either.
+const u8 kVersion = 2, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -140,6 +148,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   u32 crc;
   pjpg* jp;  // the compressor's: parses a candidate image
   pjpg* jq;  // walks a header blob
+  pjpg* jt;  // the compressor's: parses a thumbnail while jp keeps its image
+  u8 ver;    // the archive's version
   Buf<u8> src;   // compressing: the input from file offset src_off
   u64 src_off;
   bool in_eof;
@@ -173,8 +183,26 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<OptFix> optf;
   Buf<u32> fq;   // a scan's symbol counts, [class][table][symbol]
   Buf<u8> elog;  // restoring: a scan's end-of-band decisions, from its first pass
+  // Nested images (thumbnails): the holes of an image's blob, where it does
+  // not code their bytes (at, in the blob; len; compressing, from: where in
+  // the image). The next is hole_i; nest_ok: the blob coded may have holes.
+  struct Hole {
+    size_t at, len, from;
+  };
+  static constexpr size_t kMaxNest = 16;  // nested images, at most, of an image
+  Buf<Hole> holes;
+  size_t hole_i;
+  bool nest_ok;
+  Buf<u8> nbuf;
+  Buf<u8>* sink;  // decompressing a nested image: where its output goes
+  // a nested image's coding: the image's own state, kept
+  Buf<u8> blob2;
+  Buf<OptTab> optt2;
+  Buf<OptFix> optf2;
+  Buf<short> planes2[4];
+  JInfo ji2;
   // statistics (-v)
-  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected;
+  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested;
 
   uint32_t Init(const PjArgs* a) {
     this->coro_init();
@@ -183,20 +211,26 @@ struct PjCoro : JModel<f_DEC, LV> {
     status = 1;
     crcs.Init();
     crc = 0;
-    jp = jq = nullptr;
+    jp = jq = jt = nullptr;
+    ver = kVersion;
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init();
+    holes.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
+    hole_i = 0, nest_ok = false, sink = nullptr;
     for (auto& p : planes) p.Init();
+    for (auto& p : planes2) p.Init();
     src_off = 0;
     in_eof = false;
-    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = 0;
+    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = st_nested = 0;
     return 0;
   }
   void Quit() {
-    parser_free(jp), parser_free(jq);
-    jp = jq = nullptr;
+    parser_free(jp), parser_free(jq), parser_free(jt);
+    jp = jq = jt = nullptr;
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit();
+    holes.Quit(), nbuf.Quit(), blob2.Quit(), optt2.Quit(), optf2.Quit();
+    for (auto& p : planes2) p.Quit();
     for (auto& p : planes) p.Quit();
     JModel<f_DEC, LV>::Quit();
   }
@@ -296,6 +330,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   void code_blob(size_t n) {
     bt_init();
     if (!ENC) blob.resize(n), optf.clear();  // (this blob's placeholders: one image's)
+    hole_i = 0;
     alignas(8) u8 qt[64];
     for (size_t i = 0; i < n;) {
       int sect, pos;
@@ -306,6 +341,10 @@ struct PjCoro : JModel<f_DEC, LV> {
       int dht = bt_sect == kSectDht;
       bt_next(c);
       i++;
+      if (c == 0xD8 && ver >= 2 && nest_spot(i)) {
+        nest_here(i, n);
+        continue;
+      }
       if (!head || bt_st != 4) continue;
       size_t room = n - i < bt_left ? n - i : bt_left;
       if (dht) {
@@ -360,6 +399,26 @@ struct PjCoro : JModel<f_DEC, LV> {
         for (int k = 0; k < 64; k++) blob_known(i++, qt[k]);
       }
     }
+  }
+
+  // whether the bytes before blob[i] are FF D8 inside an APPn payload (and
+  // more of it follows): where code_blob() asks for a nested part
+  INLINE bool nest_spot(size_t i) const { return bt_st == 4 && bt_sect == kSectApp && bt_pos >= 2 && blob[i - 2] == 0xFF; }
+  // there: whether a hole is the blob's bytes from i - 2 on (its length
+  // less 2, or 0), i past them (decompressing, zeros until its image is
+  // decoded)
+  void nest_here(size_t& i, size_t n) {
+    i64 v = 0;
+    if (ENC && nest_ok && hole_i < holes.size() && holes[hole_i].at == i - 2) v = (i64)holes[hole_i++].len - 2;
+    v = this->ctl(kCtlNest, v);
+    if (!v) return;
+    if (!nest_ok || v < 0 || (!ENC && holes.size() >= kMaxNest)) err_raise("corrupt stream: a nested image that is not");
+    size_t k = (size_t)v;
+    if (k > (size_t)bt_left || k > n - i) err_raise("corrupt stream: a nested image past its segment");
+    if (!ENC) memset(blob.data() + i, 0, k), holes.push_back(Hole{i - 2, k + 2, 0});
+    i += k;
+    bt_pos += (int)k, bt_left -= (u32)k;
+    if (!bt_left) bt_st = 0;
   }
 
   // --- the parts
@@ -436,7 +495,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (r != PJPG_SCAN) {
         for (int c = 0; c < 4; c++)
           for (int k = 0; k < 64; k++) {
-            if (ji.sh[c][k] == 0xFF) ji.sh[c][k] = 0;
+            if (ji.sh[c][k] == 0xFF || ver < 2) ji.sh[c][k] = 0;
             ji.shifted |= ji.sh[c][k] != 0;
           }
         return r == PJPG_QUIT && jq->eoi_reached && ji.nscans > 0 && jq->at() == blob.size();
@@ -584,13 +643,20 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
   };
   // the decompressor's output, and its CRC
+  // (a nested part's: into sink, which its image's blob takes)
   INLINE void out1(u8 b) {
+    if (sink) return sink_put(&b, 1);
     crc = crcs.upd(crc, &b, 1);
     this->put(b);
   }
   void outn(const u8* p, size_t n) {
+    if (sink) return sink_put(p, n);
     crc = crcs.upd(crc, p, n);
     this->write(p, n);
+  }
+  void sink_put(const u8* p, size_t n) {
+    if (sink->size() + n > 65536) err_raise("corrupt stream: a nested image too long");
+    sink->append(p, n);
   }
 
   // The second walk: the scans written from the planes. Verify compares the
@@ -706,10 +772,10 @@ struct PjCoro : JModel<f_DEC, LV> {
     return k == jp->n_spans && h.si == sn;
   }
 
-  // The candidate at src[s], parsed: a JPEG part if it is one pjpg codes and
-  // regenerates exactly (its length), else 0 and in skip the bytes that
-  // become raw.
-  size_t try_jpeg(size_t s, size_t& skip) {
+  // The candidate at src[s], parsed: its length if it is an image pjpg codes
+  // and regenerates exactly (jp's parse, blob, ji and optt its), else 0 and
+  // in skip the bytes that become raw.
+  size_t verify_jpeg(size_t s, size_t& skip) {
     uint r = parse_candidate(s);
     size_t at = (size_t)jp->at();
     skip = at ? at : 1;
@@ -734,8 +800,38 @@ struct PjCoro : JModel<f_DEC, LV> {
       if ((int)jp->cpw[c] != ji.pw[c] || (int)jp->cph[c] != ji.ph[c]) return 0;
     if (ji.shifted && !this->planes_multiples(ji, jp->cpl)) return 0;
     if (!walk_write<kHostVerify>(src.data() + s, len)) return 0;
-    // the part
+    return len;
+  }
+
+  // The candidate at src[s]: a JPEG part if verify_jpeg() takes it (its
+  // length), else 0 and in skip the bytes that become raw.
+  size_t try_jpeg(size_t s, size_t& skip) {
+    size_t len = verify_jpeg(s, skip);
+    if (!len) return 0;
+    nest_find(s);
     this->ctl(kCtlPart, kPartJpeg);
+    nest_ok = true;
+    code_head();
+    nest_ok = false;
+    if (hole_i != holes.size()) err_raise("internal: a nested image's hole was not coded");
+    for (size_t k = 0; k < holes.size(); k++) {  // the nested images
+      nest_swap();
+      size_t sk, l = verify_jpeg(s + holes[k].from, sk);
+      if (l != holes[k].len) err_raise("internal: a nested image did not verify again");
+      code_head();
+      code_tail(s + holes[k].from, l);
+      nest_swap();
+      st_nested++;
+    }
+    code_tail(s, len);
+    crc = crcs.upd(crc, src.data() + s, len);
+    st_jpeg++, st_jpeg_bytes += len;
+    return len;
+  }
+
+  // The image verified last (verify_jpeg()): its blob and coefficients;
+  // then (that at src[s] of len bytes) its side information and tails
+  void code_head() {
     this->ctl(kCtlBlobLen, (i64)blob.size());
     code_blob(blob.size());
     short* pl[4] = {jp->cpl[0], jp->cpl[1], jp->cpl[2], jp->cpl[3]};
@@ -755,10 +851,67 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
 #endif
     this->code_jpeg(ji, pl);
+  }
+  void code_tail(size_t s, size_t len) {
     if (!walk_write<kHostCode>(src.data() + s, len)) err_raise("internal: a verified image did not code");
-    crc = crcs.upd(crc, src.data() + s, len);
-    st_jpeg++, st_jpeg_bytes += len;
-    return len;
+  }
+
+  // an image's state and a nested image's, exchanged: compressing, the
+  // parse (jp, jt), blob, ji and optt; decompressing, blob, ji, optf and
+  // the planes
+  void nest_swap() {
+    if (ENC) {
+      pjpg* t = jp;
+      jp = jt, jt = t;
+    }
+    JInfo t = ji;
+    ji = ji2, ji2 = t;
+    blob.swap(blob2), optt.swap(optt2), optf.swap(optf2);
+    for (int c = 0; c < 4; c++) planes[c].swap(planes2[c]);
+  }
+
+  // Compressing, the image at src[s] verified: its holes. Each image inside
+  // its APPn segments where code_blob() will ask (FF D8 FF in a payload)
+  // that pjpg codes and that ends inside its segment, as long as the blob
+  // with zeros in the holes walks to the same frame (the decompressor's
+  // walk_info() comes before the nested images). jt parses them.
+  void nest_find(size_t s) {
+    holes.clear();
+    size_t cand[kMaxNest][2];  // in the blob; to the payload's end
+    size_t nc = 0;
+    bt_init();
+    for (size_t i = 0; i < blob.size() && nc < kMaxNest;) {
+      u32 c = blob[i++];
+      bt_next(c);
+      if (c == 0xD8 && nest_spot(i) && i < blob.size() && blob[i] == 0xFF) cand[nc][0] = i - 2, cand[nc][1] = (size_t)bt_left + 2, nc++;
+    }
+    if (!nc) return;
+    if (!jt) jt = parser_new();
+    size_t end = 0;
+    for (size_t k = 0; k < nc; k++) {
+      size_t b = cand[k][0], bo = 0, p = 0;  // in the image: past the spans before it
+      if (b < end) continue;
+      for (uint i = 0; i < jp->n_spans; i++) {
+        size_t n = (size_t)jp->spans[i].pos - p;
+        if (b < bo + n) break;
+        bo += n, p = (size_t)jp->spans[i].end;
+      }
+      size_t from = p + (b - bo);
+      nest_swap();
+      size_t skip, l = verify_jpeg(s + from, skip);
+      nest_swap();
+      if (l && l <= cand[k][1]) holes.push_back(Hole{b, l, from}), end = b + l;
+    }
+    if (holes.empty()) return;
+    // the decompressor's walk_info(), on the blob with its holes zeros
+    blob2.copy(blob);
+    for (const Hole& h : holes) memset(blob2.data() + h.at + 2, 0, h.len - 2);
+    blob.swap(blob2);
+    ji2 = ji;
+    bool same = walk_info() && !memcmp(&ji, &ji2, sizeof ji);
+    ji = ji2;
+    blob.swap(blob2);
+    if (!same) holes.clear();
   }
 
   // compressing: the input in, the archive out
@@ -851,6 +1004,22 @@ struct PjCoro : JModel<f_DEC, LV> {
     return 0;
   }
 
+  // decompressing a JPEG part's contents: its blob and coefficients (then
+  // walk_write() writes it)
+  void decode_head() {
+    size_t len = (size_t)this->ctl(kCtlBlobLen, 0);
+    if (len > ((size_t)1 << 30)) err_raise("corrupt stream: a header blob of %zu bytes", len);
+    code_blob(len);
+    if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
+    short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
+    for (int c = 0; c < ji.nc; c++) {
+      planes[c].clear();
+      planes[c].fill((size_t)ji.pw[c] * ji.ph[c] * 64, 0);
+      pl[c] = planes[c].data();
+    }
+    this->code_jpeg(ji, pl);
+  }
+
   // decompressing: the archive in, the output out
   int run(IntTag<1>) {
     u8 head[6];
@@ -859,12 +1028,14 @@ struct PjCoro : JModel<f_DEC, LV> {
       this->set_note("pjpg: %s: not a pjpg archive", args.name);
       return 1;
     }
-    if (n == 6 && head[4] == kVersion && head[5] == kLevelStored) return run_stored();
-    if (n < 6 || head[4] != kVersion || head[5] != LV::id) {
-      this->set_note("pjpg: %s: an archive of version %d, level %d (this is version %d, level %d)", args.name,
-                     n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);
+    bool vok = n >= 5 && head[4] >= kVersionMin && head[4] <= kVersion;
+    if (n == 6 && vok && head[5] == kLevelStored) return run_stored();
+    if (n < 6 || !vok || head[5] != LV::id) {
+      this->set_note("pjpg: %s: an archive of version %d, level %d (this is versions %d to %d, level %d)", args.name,
+                     n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersionMin, kVersion, LV::id);
       return 1;
     }
+    ver = head[4];
     this->start();
     this->rc_Init();
     this->size_class(0);
@@ -882,17 +1053,23 @@ struct PjCoro : JModel<f_DEC, LV> {
         outn(rb.data(), len);
         st_raw_bytes += len;
       } else if (kind == kPartJpeg) {
-        size_t len = (size_t)this->ctl(kCtlBlobLen, 0);
-        if (len > ((size_t)1 << 30)) err_raise("corrupt stream: a header blob of %zu bytes", len);
-        code_blob(len);
-        if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
-        short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
-        for (int c = 0; c < ji.nc; c++) {
-          planes[c].clear();
-          planes[c].fill((size_t)ji.pw[c] * ji.ph[c] * 64, 0);
-          pl[c] = planes[c].data();
+        holes.clear();
+        nest_ok = true;
+        decode_head();
+        nest_ok = false;
+        for (size_t k = 0; k < holes.size(); k++) {  // the nested images
+          const Hole& h = holes[k];
+          nest_swap();
+          nbuf.clear();
+          sink = &nbuf;
+          decode_head();
+          walk_write<kHostRestore>(nullptr, 0);
+          sink = nullptr;
+          nest_swap();
+          if (nbuf.size() != h.len || nbuf[0] != 0xFF || nbuf[1] != 0xD8) err_raise("corrupt stream: a nested image that does not fit");
+          memcpy(blob.data() + h.at, nbuf.data(), h.len);
+          st_nested++;
         }
-        this->code_jpeg(ji, pl);
         walk_write<kHostRestore>(nullptr, 0);
         st_jpeg++;
         this->tell(kYieldTick);

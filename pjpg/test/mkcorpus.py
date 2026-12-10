@@ -5,13 +5,13 @@ Writes into OUTDIR, from one photograph SRC.jpg (re-encoded with Pillow):
 sequential and progressive images, 4:2:0, 4:2:2, 4:4:4, grey, CMYK,
 restart intervals, optimized Huffman tables, an odd size, a large and a
 small image; and the cases around images: two images back to back (also
-two with optimized tables), an image with trailing bytes, cut images, a lone
-SOI, random bytes after an SOI, text, an empty file. FIXTURES, if given, is
-a directory of small JPEGs (e.g. komla-jpeg's test fixtures), copied in as
-fx_*.jpg, dmg_*.jpg for
-those under a directory named 'damaged'; the derived cases then use
-tiny_420.jpg, tiny_progressive_444.jpg and tiny_meta.jpg when present."""
-import io, os, random, shutil, sys
+two with optimized tables), an image with an Exif thumbnail, an image with
+trailing bytes, cut images, a lone SOI, random bytes after an SOI, text, an
+empty file. FIXTURES, if given, is a directory of small JPEGs (e.g.
+komla-jpeg's test fixtures), copied in as fx_*.jpg, dmg_*.jpg for those
+under a directory named 'damaged'; the derived cases then use tiny_420.jpg,
+tiny_progressive_444.jpg and tiny_meta.jpg when present."""
+import io, os, random, shutil, struct, sys
 
 from PIL import Image
 
@@ -82,6 +82,29 @@ def main():
     b = io.BytesIO()
     im.resize((im.width // 8, im.height // 8)).save(b, 'JPEG', quality=80, optimize=True, progressive=True)
     w('x_two_opt.jpg', open(os.path.join(out, 'a10_q95_444_opt.jpg'), 'rb').read() + b.getvalue())
+    # an Exif thumbnail as cameras write one (IFD1, baseline, no APP0): a
+    # nested image
+    t = im.copy()
+    t.thumbnail((160, 120))
+    b = io.BytesIO()
+    t.save(b, 'JPEG', quality=85)
+    th = b.getvalue()
+    th = th[:2] + th[4 + (th[4] << 8 | th[5]):] if th[2:4] == b'\xff\xe0' else th
+    w('x_exif_thumb.jpg', a10[:2] + exif_app1(th) + a10[2:])
+
+
+def exif_app1(th):
+    '''an Exif APP1 segment: IFD0 with a Make, IFD1 the JPEG thumbnail th'''
+    make = b'pjpg test\x00'
+    ifd1 = 8 + 2 + 12 + 4
+    mk = ifd1 + 2 + 3 * 12 + 4
+    t = b'II*\x00' + struct.pack('<I', 8)
+    t += struct.pack('<H', 1) + struct.pack('<HHII', 0x010F, 2, len(make), mk) + struct.pack('<I', ifd1)
+    t += struct.pack('<H', 3) + struct.pack('<HHIHH', 0x0103, 3, 1, 6, 0)
+    t += struct.pack('<HHII', 0x0201, 4, 1, mk + len(make)) + struct.pack('<HHII', 0x0202, 4, 1, len(th))
+    t += struct.pack('<I', 0) + make + th
+    p = b'Exif\x00\x00' + t
+    return b'\xff\xe1' + struct.pack('>H', len(p) + 2) + p
 
 
 main()

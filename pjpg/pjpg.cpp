@@ -39,8 +39,9 @@ template <class C>
 static void report(C& c, FILE* f) {
   u64 tot = 0;
   for (int s = 0; s < STG_N; s++) tot += c.tc_bits[s];
-  fprintf(f, "  parts: %" PRIu64 " JPEG (%" PRIu64 " bytes), %" PRIu64 " raw bytes, %" PRIu64 " candidates rejected\n",
-          c.st_jpeg, c.st_jpeg_bytes, c.st_raw_bytes, c.st_rejected);
+  fprintf(f, "  parts: %" PRIu64 " JPEG (%" PRIu64 " bytes, %" PRIu64 " nested), %" PRIu64 " raw bytes, %" PRIu64
+          " candidates rejected\n",
+          c.st_jpeg, c.st_jpeg_bytes, c.st_nested, c.st_raw_bytes, c.st_rejected);
   for (int s = 0; s < STG_N; s++)
     if (c.tc_bits[s])
       fprintf(f, "  %-18s %12" PRIu64 " bytes  %10" PRIu64 " symbols\n", kStage[s], (c.tc_bits[s] >> 16) / 8,
