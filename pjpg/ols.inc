@@ -78,7 +78,16 @@ struct jols {
     // diagonal in its group of four are summed too, and never read): the
     // same work for each, so that no branch depends on the data but the end
     u64 m = 0;
+#ifdef H264P_AVX2
+    // (x is zero past n4, and its JF_MAX + 4 cells hold the last load)
+    for (int i = 0; i < n4; i += 8) {
+      __m256i z8 = _mm256_cmpeq_epi32(_mm256_loadu_si256((const __m256i*)(x + i)), _mm256_setzero_si256());
+      m |= (u64)(~(u32)_mm256_movemask_ps(_mm256_castsi256_ps(z8)) & 255u) << i;
+    }
+    m &= ((u64)1 << n) - 1;
+#else
     for (int i = 0; i < n; i++) m |= (u64)(x[i] != 0) << i;
+#endif
     while (m) {
       int i = __builtin_ctzll(m);
       m &= m - 1;
@@ -99,11 +108,21 @@ struct jols {
     if (++cnt >= JOLS_INTERVAL) cnt = 0, solve();
   }
   void solve() {
+    // A -= A >> JOLS_DECAY (in the AVX2 path as the cells are copied to a
+    // below: the largest diagonal, which sets the shift, is found first)
+    i64 md = 1;
+#ifdef H264P_AVX2
+    for (int i = 0; i < n; i++) {
+      i64 d = A[(sz)i * n4 + i];
+      d -= d >> JOLS_DECAY;
+      md = d > md ? d : md;
+    }
+#else
     const sz na = (sz)n * n4;
     for (sz i = 0; i < na; i++) A[i] -= A[i] >> JOLS_DECAY;
-    for (int i = 0; i < n; i++) b[i] -= b[i] >> JOLS_DECAY;
-    i64 md = 1;
     for (int i = 0; i < n; i++) md = A[(sz)i * n4 + i] > md ? A[(sz)i * n4 + i] : md;
+#endif
+    for (int i = 0; i < n; i++) b[i] -= b[i] >> JOLS_DECAY;
     int s = 63 - __builtin_clzll((u64)md) + 1 - 30;
     if (s < 0) s = 0;
     // a: A >> s in rows of n4 (zeros past n, as w is)
@@ -113,13 +132,17 @@ struct jols {
 #ifdef H264P_AVX2
     // (an arithmetic shift of 64-bit lanes: a logical one, the sign
     // filled in from the left)
+    // (only the cells from i & ~3 on are ever nonzero)
     const __m128i sc = _mm_cvtsi32_si128(s), fc = _mm_cvtsi32_si128(64 - s);
+    const __m128i dc = _mm_cvtsi32_si128(JOLS_DECAY), dfc = _mm_cvtsi32_si128(64 - JOLS_DECAY);
     const __m256i z = _mm256_setzero_si256(), pk = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
     for (int i = 0; i < n; i++) {
-      const i64* row = A + (sz)i * n4;
+      i64* row = A + (sz)i * n4;
       int j0 = i & ~3;
       for (int j = j0; j < n4; j += 4) {
         __m256i v = _mm256_loadu_si256((const __m256i*)(row + j));
+        v = _mm256_sub_epi64(v, _mm256_or_si256(_mm256_srl_epi64(v, dc), _mm256_sll_epi64(_mm256_cmpgt_epi64(z, v), dfc)));
+        _mm256_storeu_si256((__m256i*)(row + j), v);
         v = _mm256_or_si256(_mm256_srl_epi64(v, sc), _mm256_sll_epi64(_mm256_cmpgt_epi64(z, v), fc));
         _mm_storeu_si128((__m128i*)(a + i * n4 + j), _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(v, pk)));
       }

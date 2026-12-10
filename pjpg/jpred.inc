@@ -223,10 +223,32 @@ static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
 // bias, 64, and zeros), saturated to +-32767. Source 4 (this block) starts
 // zero and gains each coefficient as it is coded (j_ls_set()).
 static void j_ls_table(i32* T, const short* const* blk, const i32* q, const i64* lc, const i64* cc) {
+#ifdef H264P_AVX2
+  // (a 16-bit coefficient times a quantizer, 1 to 65535, fits in 32 bits)
+  const __m256i hi = _mm256_set1_epi32(32767), lo = _mm256_set1_epi32(-32767), z = _mm256_setzero_si256();
+  for (int s = 0; s < 4; s++)
+    for (int k = 0; k < 64; k += 8) {
+      __m256i c = _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)(blk[s] + k)));
+      __m256i p = _mm256_mullo_epi32(c, _mm256_loadu_si256((const __m256i*)(q + k)));
+      _mm256_storeu_si256((__m256i*)(T + s * 64 + k), _mm256_max_epi32(_mm256_min_epi32(p, hi), lo));
+    }
+  const __m256i hq = _mm256_set1_epi64x(32767), lq = _mm256_set1_epi64x(-32767);
+  const __m256i pk = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
+  for (int k = 0; k < 64; k += 4) {
+    __m256i u = _mm256_loadu_si256((const __m256i*)(lc + k)), v = _mm256_loadu_si256((const __m256i*)(cc + k));
+    u = _mm256_blendv_epi8(u, hq, _mm256_cmpgt_epi64(u, hq)), u = _mm256_blendv_epi8(u, lq, _mm256_cmpgt_epi64(lq, u));
+    v = _mm256_blendv_epi8(v, hq, _mm256_cmpgt_epi64(v, hq)), v = _mm256_blendv_epi8(v, lq, _mm256_cmpgt_epi64(lq, v));
+    _mm_storeu_si128((__m128i*)(T + 5 * 64 + k), _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(u, pk)));
+    _mm_storeu_si128((__m128i*)(T + 6 * 64 + k), _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(v, pk)));
+  }
+  for (int k = 0; k < 64; k += 8)
+    _mm256_storeu_si256((__m256i*)(T + 4 * 64 + k), z), _mm256_storeu_si256((__m256i*)(T + 7 * 64 + k), z);
+#else
   for (int s = 0; s < 4; s++)
     for (int k = 0; k < 64; k++) T[s * 64 + k] = j_sat16((i64)blk[s][k] * q[k]);
   for (int k = 0; k < 64; k++)
     T[4 * 64 + k] = 0, T[5 * 64 + k] = j_sat16(lc[k]), T[6 * 64 + k] = j_sat16(cc[k]), T[7 * 64 + k] = 0;
+#endif
   T[7 * 64] = 64;
 }
 static INLINE void j_ls_set(i32* T, int k, i32 v, i32 q) { T[4 * 64 + k] = j_sat16((i64)v * q); }
