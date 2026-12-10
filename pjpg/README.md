@@ -53,6 +53,19 @@ for the 15 decisions of a half-byte in one cache line, the slots of a context's 
 page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
 and no learning from decisions it predicted well (`PLAN.md` section 16).
 
+The images M8 added (`PLAN.md` section 14), made from the photographs and the corpus;
+komla-jpeg codes the arithmetic-coded and the 12-bit images as bytes:
+
+| Images | Files | Input | komla-jpeg -3 | pjpg | Size |
+|---|---:|---:|---:|---:|---:|
+| arithmetic coding (`jpegtran -arithmetic`: sequential and progressive, with and without restarts) | 292 | 45,004,031 | 44,876,351 | 33,510,693 | -25.33 % |
+| 12-bit, sequential | 6 | 801,482 | 794,628 | 647,882 | -18.47 % |
+| 12-bit, progressive | 6 | 802,470 | 796,281 | 681,275 | -14.44 % |
+| progressive, last refinement scans missing | 9 | 193,272 | 152,855 | 139,645 | -8.64 % |
+| with Exif or JFXX thumbnails | 18 | 4,813,895 | 3,467,529 | 3,412,332 | -1.59 % |
+
+pjpg's archive is the smaller one for each of them.
+
 Peak memory, compressing and decompressing: 107 and 104 MB for a 1.6 MB progressive 4:4:4
 image (komla-jpeg 178 and 220 MB), 27 MB for a 146 KB image (54 and 50 MB), 13 MB for a
 1 KB one (15 MB). Files coded as bytes take more than in komla-jpeg, whose byte model is
@@ -99,18 +112,21 @@ archive decodes completely and its CRC matches.
 
 ## What is recoded
 
-Baseline, extended and progressive Huffman-coded images with 8-bit samples, 1 to 4
-components, any sampling up to 10 blocks per MCU, with or without restart markers. pjpg
-regenerates each image's scans from the coefficients and the side information it keeps
-(padding bits, end-of-band runs, bytes after the last scan) and recodes the image only if the
-regeneration equals the original. Anything else (arithmetic coding, lossless or 12-bit
-images, damaged or truncated images, images it cannot reproduce) goes through the byte model
-as raw bytes, as does everything around the images.
+Baseline, extended and progressive images, Huffman or arithmetic coded, with 8- or 12-bit
+samples, 1 to 4 components, any sampling up to 10 blocks per MCU, with or without restart
+markers. pjpg regenerates each image's scans from the coefficients and the side information
+it keeps (padding bits, end-of-band runs, bytes after the last scan) and recodes the image
+only if the regeneration equals the original. A progressive image whose last refinement scans
+are missing has its coefficients coded without the low bits no scan sent. An image inside
+another's APPn segments (an Exif or JFXX thumbnail) is coded as an image too, and the outer
+image's headers leave its bytes out. Anything else (lossless or hierarchical images, damaged
+or truncated images, images it cannot reproduce) goes through the byte model as raw bytes,
+as does everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x01 0x03                       magic, format version 1, level 3
+"PJPG" 0x02 0x03                       magic, format version 2, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -118,17 +134,23 @@ range-coded:
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
                 standard Huffman and quantization tables, and libjpeg's optimal
-                Huffman tables, named instead), the coefficients (block by block:
-                the count of nonzero interior coefficients, the interior, the two
-                edges with their counts, the DC), per scan the side information of
-                the scan writer (end-of-band decisions, then padding bits and tail)
+                Huffman tables, named instead; where FF D8 is inside an APPn
+                segment, 0 or the length less 2 of a nested image, whose bytes
+                the headers leave out), the coefficients (block by block: the
+                count of nonzero interior coefficients, the interior, the two
+                edges with their counts, the DC), the nested images (each as a
+                JPEG part's contents), per scan the side information of the
+                scan writer (end-of-band decisions, then padding bits and tail)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x01 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x02 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
+
+`pjpg d` reads version 1 archives too (pjpg's before 12-bit, arithmetic coding, shifted
+coefficients and nested images; they have neither of the last two).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

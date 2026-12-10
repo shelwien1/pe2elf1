@@ -28,10 +28,13 @@ Implementation rules:
 - Recoded in version 1: SOF0, SOF1, SOF2 with Huffman coding, 8-bit samples, 1 to 4
   components, sampling factors 1 to 4, at most 10 blocks per MCU, restart markers in order,
   EOI present. This is the set komla-jpeg accepts.
-- Everything else is stored through the byte model as a raw part: arithmetic coding, lossless,
-  hierarchical, 12-bit, DNL, truncated or damaged images, and any image whose scans the scan
-  writer does not reproduce exactly.
-- Not in version 1: stripes, threads, speed levels, thumbnails coded as images (section 14, M8).
+- Added by M8 (section 14, archive version 2): 12-bit samples, arithmetic coding (SOF9,
+  SOF10), progressive images whose last refinement scans are missing (coefficients coded
+  shifted), and images inside an image's APPn segments (thumbnails) coded as images.
+- Everything else is stored through the byte model as a raw part: lossless, hierarchical,
+  DNL, truncated or damaged images, and any image whose scans the scan writer does not
+  reproduce exactly.
+- Not built: stripes, threads, speed levels.
 
 ## 2. Directory layout
 
@@ -211,7 +214,9 @@ jpegdet's decoders check a scan and keep only a bitmap of nonzero coefficients. 
     was closed there (`eobrun == 0` after the block);
   - the bytes between the end of the entropy data and the next marker.
 - Limits: total blocks at most 2^22 (as komla-jpeg), planes mapped with `tc_map`.
-- The arithmetic decoders stay in the file but are not used for capture in version 1.
+- The arithmetic decoders stay in the file; as built (M8) an arithmetic-coded scan is
+  captured through capturing versions of them (`cap_ar_mcu_*`, libjpeg's `jdarith.c`), which
+  log nothing.
 
 ### 5.2 Scan writer (`jwrite.inc`)
 
@@ -229,7 +234,9 @@ template<class Host> int pjpg::enc_scan( Host& h );
 
 Rules are libjpeg's: byte stuffing, restart markers every restart interval counted modulo 8,
 end-of-band runs flushed at 0x7FFF and before restart markers. `eob_end` is asked only where
-the encoder had a choice (komla-jpeg's `free` condition); elsewhere the answer is forced.
+the encoder had a choice (komla-jpeg's `free` condition); elsewhere the answer is forced. As
+built (M8), an arithmetic-coded scan is written by a port of libjpeg's `jcarith.c`
+(`enc_scan_ar`), which makes no choices: its host sees only `put` and `tail`.
 
 Three hosts use the same writer:
 
@@ -282,25 +289,29 @@ value (section 7.4), so there is no later failure path.
 ## 6. Archive format
 
 ```
-"PJPG"  version = 1  level = 3          6 plain bytes
+"PJPG"  version = 2  level = 3          6 plain bytes
 range coder bytes:
   size class                            (as built, section 16) 4 bits at probability 1/2
   repeat
     ctl(F_PART, kind)                   0 end, 1 raw chunk, 2 JPEG image
     kind 1: ctl(F_RAWLEN, n - 1)        n = 1..65536, then n bytes with family bin
-    kind 2: ctl(F_BLOBLEN, n)           then n bytes with family bin (sect = segment class)
+    kind 2: ctl(F_BLOBLEN, n)           then n bytes with family bin (sect = segment class);
+                                        where FF D8 is inside an APPn payload,
+                                        ctl(F_NEST, 0 or a nested image's length - 2)
             coefficients                section 7.1
+            nested images               each as kind 2's contents, without nesting (M8)
             side information            coded while the writer runs (section 5.2)
   CRC-32 of the input                   4 bytes with rc_Byte
   rc_Quit                               (as built: the trailing 0xFF bytes left off)
 
 stored (as built, section 16):
-"PJPG"  version = 1  level = 0          then the input, then its CRC-32 (4 bytes, LE)
+"PJPG"  version = 2  level = 0          then the input, then its CRC-32 (4 bytes, LE)
 ```
 
 - One model state and one range coder run for the whole archive. There are no stripes.
 - The decoder checks the CRC and `input_done()`.
-- The format is frozen after milestone M5 (section 14).
+- The format is frozen after milestone M5 (section 14) as version 1. M8 made version 2
+  (coefficient shift, nested images); the decoder reads version 1 too, without either.
 
 CLI: `pjpg c [-v] IN OUT`, `pjpg d [-v] IN OUT`, `pjpg t IN` (compress, decompress in memory,
 compare). `pjpg a OUT IN` is accepted as an alias of `c`, so that `IDX/opt.pl` runs unmodified.
@@ -907,7 +918,7 @@ Each ends with a round trip of the corpus in the three builds of `mk.sh check`.
 | M5 | Dumps for value families, `famtune` branch, tuning runs | Total size at or below komla-jpeg -3; format frozen |
 | M6 | Speed: AVX2 mixer path, vectorised fit update, prefetch | Archives unchanged; same archives from AVX2 and plain builds; not slower than komla-jpeg -3 |
 | M7 | Damage and archive-damage tests, sanitizer runs, Windows build, `README.md`, format description | All tests of section 12 pass |
-| M8 | Optional: thumbnails as nested parts (jpegdet's `thumb_span`), arithmetic-coded images (needs a QM encoder), 12-bit, coefficient shift for images whose last refinement scans are missing | separate decisions |
+| M8 | Optional: thumbnails as nested parts (jpegdet's `thumb_span`), arithmetic-coded images (needs a QM encoder), 12-bit, coefficient shift for images whose last refinement scans are missing | All four built (section 16), archive version 2; the six test sets' archives unchanged but for the version byte; smaller than komla-jpeg -3 on every M8 test image |
 
 Everything that changes archives (solver, counter types, tuning) is settled by M5. Integer
 sums can be reordered and vectorised without changing results, so M6 does not touch the
@@ -943,7 +954,7 @@ As they were settled:
 ## 16. As built
 
 Where the code departs from the sections above, and why. Everything listed is settled; the
-archive format is version 1.
+archive format is version 2 (M8; the decoder reads version 1 too).
 
 | Item | Plan | As built |
 |---|---|---|
@@ -982,6 +993,11 @@ archive format is version 1.
 | Size class (6) | none | the archive's first 4 bits (after the plain header): the input's bit length less 10, 0 to 15 (a 1 KB input or less: 0). The byte model takes its sizes from it, as komla-jpeg's byte model does from the length it stores: the match model's hash tables (2^(c+1) entries, at most 2^20) and the counters' slots (below). Added after M5; no archive of the earlier format is kept, so the version stays 1 |
 | Byte model's tables | a row of 256 nodes per context, `tc_fam` | `bm.inc`: `bin` in a family of its own, with `tc_fam`'s interface and `bin.idx`'s contexts and parameters, built for what a byte costs in memory reads and instructions. A byte's eight decisions in two runs of 15 nodes: nodes 1-15, then the 15 nodes of the subtree under its fifth decision. A counter is 32 bits (P(0) in 16, its count in 8, a fast probability Q in 8), a context's run one slot of 16 counters, a cache line. A table whose index has few contexts has a slot for each context and run (direct); the others hash a context to a page of 64 slots and its 17 runs to 17 slots in a row there, so that a byte touches one page a table: 2^(c-1) slots for size class c, 2^14 to 2^17 (1 to 8 MB a table); a slot's first place holds the tag of the context and run it holds, and another one takes it over, from zero. The counters' pages are made at once, on Linux 2 MB ones (`madvise`), when a raw part (a byte for each 128 KB of them) or a header blob (a byte for each 8 KB) is about to be coded: a file of bytes before its first byte (250 KB of text: 8,600 page faults, komla-jpeg 16,800), an image only the pages its headers reach (a 146 KB image: 27 MB at its peak, 82 MB with all made). Mixers' rows of 16 inputs (the ten counters' P stretched, the Q of the four slowest, the match model, the bias), a cache line; three mixers (by `m`, `w`, `s`) and a final one (by node); on noise (`nd` at `ndt` or above) mixer 3 by `t` (64 contexts: `c1`'s low four bits, `b2`'s low two; frozen, as tuning, which sees sizes only, widened it to 1024 and three times the page faults) in place of `s`, whose 16384 contexts would each be new to a byte of noise, four pages each: 16 KB of a JPEG's entropy-coded data 14,200 page faults, now 1,800 (komla-jpeg 5,800), 41 ms, now 18 ms (33 ms), its archive the same size within 0.1 %; one APM (by `f`), refining the final probability by the final mixer's output, a row of 16 points a cache line; `tc_fam`'s APM by `s` is not used (`rS1`, `qs` frozen). The mixers learn only from final errors over 32 (of 4096), the counters from those over 96, the APM from all: on the raw files 0.1 % smaller and about 10 % faster than learning from all. While a node is coded, its children's rows and, at the first nibble's last level, the second nibble's slots are fetched, and the next node's inputs made (AVX2: one gather for eight counters, two for the stretches): the decoder makes both children's, the encoder only the child the bit leads to. Earlier steps, in `tc_fam`: rows of 256 nodes per context cost a 2 KB text file 22,300 page faults, slots 2,000 (komla-jpeg 3,200). Against `tc_fam` with slots: raw inputs of 16 to 250 KB 1.6 times komla-jpeg's time, now less than its (`README.md`) |
 | Tuning (11) | `opt.pl` over the whole codec, and per family | per family only (`ftune.py` over the dumps of 27 photographs; the held-out ones in `README.md` are others): `ac`, `ed`, `dc`, `nz`, `ne` 1.3 to 1.8 % smaller in their dumps, the held-out photographs 2 % smaller in all. Many context bits went to zero, so the tables touch fewer pages: a large image's peak memory fell from 158 to 103 MB. `bin` over the dumps of those photographs' headers, 34 text, script and binary files, 16 KB of gzip data, and a 32 KB and a 128 KB JPEG cut short (coded as bytes): 21 held-out raw files 4.6 % smaller than komla-jpeg's, each of them smaller. `bin` again for `bm.inc`, over the same dumps and a second 128 KB JPEG cut short (twice, the second time with the index `t`): the dumps 0.6 % smaller; the 21 held-out raw files 5.2 % smaller than komla-jpeg's, each of them smaller. What `bm.inc` never reads is frozen (`rS1`, `qs`), and so is `t`, chosen for its page faults |
+| Coefficient shift (M8) | none | per component and coefficient (natural order), `sh` = the least `Al` of the progressive scans covering it (a sequential scan's 0; at most 13), from the walk of the blob both sides make (`walk_info()`); values coded `>> sh`, the model's quantization step `<< sh`; the compressor first checks that every value is a multiple of `2^sh` (`planes_multiples()`). 9 images whose last refinement scans are missing: 5 to 10 % smaller than without the shift, 8.6 % smaller than komla-jpeg -3 |
+| 12-bit images (M8) | raw | JPEG parts: the writer already takes magnitudes of 15 bits and the model saturates at `i16`. 6 sequential (imagecodecs) and 6 progressive (GDAL) test images 18.5 and 14.4 % smaller than komla-jpeg -3, which codes them as bytes |
+| Arithmetic coding (M8) | raw | captured through capturing versions of `jdarith.c`'s decoders (`cap_ar_mcu_*`), written by a port of `jcarith.c` (`enc_scan_ar`; its fixed bin a fresh state 0, the same Qe as `jcarith.c`'s state 113, neither ever changing its sense); the parser now sets T.81's default conditioning (L 0, U 1, K 5) at SOI, for images without DAC. Before, the capture took arithmetic scans for Huffman ones and crashed. The arithmetic versions of the photographs and corpus images (`jpegtran -arithmetic`, sequential and progressive, with and without restarts: 292 files) 25 % smaller than komla-jpeg -3, which codes them as bytes |
+| Nested images (M8) | jpegdet's `thumb_span` | the compressor looks where `code_blob()` will ask (FF D8 FF inside an APPn payload), parses each candidate with a third parser (`jt`; the image's own parse, blob, `ji` and `optt` kept meanwhile) and nests it if pjpg regenerates it, it ends inside its segment, and the blob with zeros in its place walks to the same frame; at most 16 per image. A nested image is coded after the outer image's coefficients (before them, its statistics cost the outer image more than nesting saved) and before its side information, its candidate parsed again then; the decompressor decodes it into a buffer (`sink`) and fills its hole before the writer walks the blob. Exif and JFXX thumbnails of 1.4 to 6.3 KB code 15 to 21 % of their size smaller |
+| Archive version (6) | frozen at M5 | 2 since M8: the shift and the nesting change what an archive means. Version 1 archives decode as before (`ver`: no shift, no nest field) |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the
 tuning, release and plain builds (`./mk.sh check`), from GCC and Clang, from `-std=c++20` and
@@ -990,3 +1006,10 @@ and decompressed; wine 9.0's `wineserver` aborts while `TMPDIR` is set, so it ru
 it); damaged archives (every byte,
 three bit flips each, and cuts) fail cleanly or decode exactly; damaged JPEGs (flips, cuts, insertions) round-trip; UBSan and ASan (with
 the stack-copy settings of `Makefile`'s `san` target) on the corpus and on damaged inputs.
+For M8 the same checks ran on the images it added: 292 `jpegtran -arithmetic` copies of the
+photographs and the corpus (sequential and progressive, with and without restarts), 12-bit
+sequential and progressive images (GDAL), progressive images cut before their last
+refinement scans, and Exif and JFXX thumbnails (whole and cut short); `./mk.sh check` over
+139 files, the version 1 archives of 82 files decoded by the new decoder, damaged archives
+(every byte for the small images, every 41st or 97th byte for the large ones) and damaged
+inputs, the sanitizers, and wine.
