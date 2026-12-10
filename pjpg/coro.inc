@@ -295,7 +295,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // both sides' models see a placeholder.
   void code_blob(size_t n) {
     bt_init();
-    if (!ENC) blob.resize(n);
+    if (!ENC) blob.resize(n), optf.clear();  // (this blob's placeholders: one image's)
     alignas(8) u8 qt[64];
     for (size_t i = 0; i < n;) {
       int sect, pos;

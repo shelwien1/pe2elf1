@@ -4,13 +4,14 @@
 Writes into OUTDIR, from one photograph SRC.jpg (re-encoded with Pillow):
 sequential and progressive images, 4:2:0, 4:2:2, 4:4:4, grey, CMYK,
 restart intervals, optimized Huffman tables, an odd size, a large and a
-small image; and the cases around images: two images back to back, an image
-with trailing bytes, cut images, a lone SOI, random bytes after an SOI,
-text, an empty file. FIXTURES, if given, is a directory of small JPEGs
-(e.g. komla-jpeg's test fixtures), copied in as fx_*.jpg, dmg_*.jpg for
+small image; and the cases around images: two images back to back (also
+two with optimized tables), an image with trailing bytes, cut images, a lone
+SOI, random bytes after an SOI, text, an empty file. FIXTURES, if given, is
+a directory of small JPEGs (e.g. komla-jpeg's test fixtures), copied in as
+fx_*.jpg, dmg_*.jpg for
 those under a directory named 'damaged'; the derived cases then use
 tiny_420.jpg, tiny_progressive_444.jpg and tiny_meta.jpg when present."""
-import os, random, shutil, sys
+import io, os, random, shutil, sys
 
 from PIL import Image
 
@@ -76,6 +77,11 @@ def main():
     w('x_text.txt', open(__file__, 'rb').read())
     w('x_empty.bin', b'')
     w('x_a10_twice.jpg', a10 + a10[:200000])
+    # two images back to back, both with libjpeg's optimal Huffman tables
+    # (each image's tables its own: the second must not take the first's)
+    b = io.BytesIO()
+    im.resize((im.width // 8, im.height // 8)).save(b, 'JPEG', quality=80, optimize=True, progressive=True)
+    w('x_two_opt.jpg', open(os.path.join(out, 'a10_q95_444_opt.jpg'), 'rb').read() + b.getvalue())
 
 
 main()
