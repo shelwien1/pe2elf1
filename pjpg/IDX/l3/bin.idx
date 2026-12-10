@@ -90,10 +90,13 @@ Index w
  w_nd: nd, 1!0000000000010001
 
 #  Mixer 3's index on noise (bm.inc: in place of s, whose many contexts
-#  would each be new to a byte of noise)
+#  would each be new to a byte of noise).  Frozen, chosen by hand: tuned,
+#  t grew to 1024 contexts (16 MB of rows), for 0.05 % in the dumps and
+#  three times the page faults on noise; these 64 code the raw files as
+#  well (16 KB of an image's entropy-coded data: 5,700 faults, now 1,800)
 Index t
- t_c1: c1, &00001111
- t_b2: b2, &00111111
+!t_c1: c1, &00001111
+!t_b2: b2, &00000011
 
 #  (frozen: see the parameters below)
 Index n

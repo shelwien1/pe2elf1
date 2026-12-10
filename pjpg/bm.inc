@@ -365,13 +365,16 @@ template <int f_DEC, class C> struct bm_fam {
     const int d = node >= 128 ? 3 : node >= 64 ? 2 : node >= 32 ? 1 : 0;
     return 15 * (u32)((node >> d) - 16) + 15 + sidx(node);
   }
-  //  n bytes to code in a row (a raw part, a header blob): once they are
-  //  many for the counters' size (one for each 8 KB of it), the counters'
-  //  pages are made at once (tc_populate(): 2 MB ones, far fewer faults
-  //  than one for each 4 KB page reached); an image's headers seldom are,
-  //  and its counters cost only the pages its bytes reach
-  void reserve(sz n) {
-    if(!(pst & 2) && ct0 && n >= ctn >> 13)
+  //  n bytes to code in a row, a raw part's (raw) or a header blob's: once
+  //  they are many for the counters' size, the counters' pages are made at
+  //  once (tc_populate(): 2 MB ones, far fewer faults than one for each
+  //  4 KB page reached). Raw bytes reach a page nearly every slot within a
+  //  few hundred bytes: a byte for each 128 KB of the counters is enough.
+  //  An image's headers repeat themselves, and reach few: a byte for each
+  //  8 KB, which they seldom are, so that an image's counters cost only the
+  //  pages its headers reach
+  void reserve(sz n, bool raw) {
+    if(!(pst & 2) && ct0 && n >= ctn >> (raw ? 17 : 13))
       tc_populate(ct0, ctn, !(pst & 1)), pst |= 2;
   }
   INLINE void select(const tcx &x) {
