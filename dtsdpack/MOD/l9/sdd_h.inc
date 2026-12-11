@@ -108,7 +108,7 @@ static const int D9_sdd_hX = (16+0) * (1);
 
 
 static const long long D9_sdd_a_Volume = tc_vmul(tc_vmul(1, 3), (1<<1)); // 6
-static const long long D9_sdd_b_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<5)), (1<<3)); // 512
+static const long long D9_sdd_b_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), (1<<5)), (1<<5)); // 2048
 static const long long D9_sdd_c_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 3), (1<<4)); // 48
 static const long long D9_sdd_d_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 5), (1<<1)); // 30
 static const long long D9_sdd_e_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 1), 10); // 20

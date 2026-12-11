@@ -767,6 +767,27 @@ struct Model : ModelX96<f_DEC, LV> {
           // transient, + 12 where the search has one)
           int mg;
           const S32 pt = 1 + B::er_guess(s, ch, b, &mg);
+          // (since format 247, where the channel's place coder has made an index of the rounded-16
+          // analysis (r16_qc), the transient rule on it (r16_rule(): the encoder's own values,
+          // where it was fed 16-bit PCM) the second candidate where it differs from the search's,
+          // else er_guess()'s as before (c2); and in the place of pq its relation to them (q6):
+          // er_guess()'s where it is the search's, else 5 + it where er_guess()'s is it, else
+          // 9 + it, + 4 where er_guess()'s isn't the search's; 16 more where in the subband's
+          // group the search's has been the core's more often than it where they differed
+          // (r16_wc). With their 24-bit decodes `dtswavsample14.wav`'s TMODEs the search's 96.7%
+          // of the time, the rule's 84.8% (in subbands 0-15 96-99%, 16-31 68-78%: where they
+          // differed the rule's 97% in subbands 0-1, 51% in 12-15, 0-5% above), Fire's 95.9% and
+          // 82.6%, `padded.dts`'s rule's where they differed 91% in subbands 0-1, 48% in 2-3,
+          // 0-3% above)
+          int p6 = -1;
+          S32 c2 = 0, q6 = 0;
+          if (B::r16_qc[ch] && B::r16_on() && !s.pmode[ch][b]) {
+            p6 = B::r16_rule(s, ch, b);
+            c2 = 1 + (p6 != gt ? p6 : pt - 1);
+            q6 = p6 == gt ? pt : p6 == pt - 1 ? 5 + p6 : 9 + p6 + 4 * (pt - 1 != gt);
+            const U32* const w = B::r16_wc[B::r16_grp(b)];
+            if (w[0] > w[1]) q6 += 16;
+          }
           if (!gt && pt > 1) {
             S64 xv[NSMP];
             const int n = B::scale_values(s, ch, b, 0, s.nssc, xv), k = 8 * (pt - 1);
@@ -790,9 +811,12 @@ struct Model : ModelX96<f_DEC, LV> {
             B::ssa = bk(na), B::ssb = bk(nb);
           }
           B::noise_rule(r, s, ch, b, pt - 1, &this->ssp, &this->ssk);
+          B::ssc2 = c2, B::sspq = q6;
           v = side_code(SF_TMSR, ch, b, v, lo, hi, 0, 1 + gt, pt, gc, 1 + imin(s.abits[ch][b], 26),
                         ec[ch][b], 6 + 4 * rel(ch, b - 1) + rel(ch - 1, b));
+          B::ssc2 = B::sspq = 0;
           B::ssa = B::ssb = B::ssp = B::ssk = 0;
+          if (p6 >= 0 && p6 != gt) B::r16_wcount(b, v == gt, v == p6);
           B::er_update(s, ch, b, (int)v);
         }
         else if (bound[ch]) {  // (a lossless WAV's: against the rule, its class the context ac; and how the

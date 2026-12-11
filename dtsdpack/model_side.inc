@@ -21,6 +21,7 @@ struct ModelSide : ModelHdr<f_DEC, LV> {
   M_FAM(abn)
   int sst;  // sid: whether the value before in the subframe kept its last one (0 none, 1 kept, 2 changed)
   int ssa = 0, ssb = 0, ssp = 0, ssk = 0;  // sid: sa, sb, sp, sk (SF_TMSR's, model.inc's; 0 else)
+  S32 ssc2 = 0, sspq = 0;  // (since format 247 SF_TMSR's: the second candidate, pq; 0 else)
   int ast;  // abt: the same of the subband below's ABITS
 
   // A value v of sid's field fld (in lo..hi; a flag where bit1) of channel ch's subband b: against
@@ -38,7 +39,7 @@ struct ModelSide : ModelHdr<f_DEC, LV> {
     D.cc = chan_class(ch);
     D.bd = b;
     D.lv = vvar(A, kVal);
-    D.pq = vvar(P, kVal);
+    D.pq = vvar(sspq ? sspq : P, kVal);
     D.st = sst;
     D.ac = ac;
     D.ab = ab;
@@ -47,7 +48,7 @@ struct ModelSide : ModelHdr<f_DEC, LV> {
     D.sa = ssa, D.sb = ssb, D.sp = ssp, D.sk = ssk;
     f.make(D, X);
     f.select(X);
-    v = code_val(f, X, bit1, v, A, P, A ? A - 1 : P ? P - 1 : 0, lo, hi);
+    v = code_val(f, X, bit1, v, A, ssc2 ? ssc2 : P, A ? A - 1 : P ? P - 1 : 0, lo, hi);
     sst = !A ? 0 : v == A - 1 ? 1 : 2;
     return v;
   }

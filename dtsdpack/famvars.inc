@@ -273,7 +273,7 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 #define M_scl_VARS(X) X(kd) X(ab) X(pm) X(pk) X(pn) X(lp) X(hm) X(bd) X(dp) X(cc) X(nb) X(pl) X(gq) X(bq)
 #define M_scn_VARS(X) M_scl_VARS(X)  // (scl's, a channel the WAV doesn't bind)
 #define M_scd_VARS(X) M_scl_VARS(X)  // (scl's, where the scale factor search shows the WAV decoded)
-#define M_hit_VARS(X) X(pm) X(nr) X(nl) X(ab) X(ql) X(hm)
+#define M_hit_VARS(X) X(pm) X(nr) X(nl) X(ab) X(ql) X(hm) X(lk) X(lj)
 #define M_hid_VARS(X) M_hit_VARS(X)  // (hit's, where the WAV is decoded)
 #define M_smp_VARS(X) X(ab) X(hw) X(pk) X(nr) X(nl) X(ql) X(hm) X(pm) X(bd) X(m1) X(m2) X(sq) X(s1) X(bu) X(jp) X(wn) \
   X(tr) X(vi) X(qd) X(xp) X(cv) X(bk) X(bp) X(bq) X(rs) X(cs) X(zp)

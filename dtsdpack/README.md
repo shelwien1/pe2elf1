@@ -4142,6 +4142,163 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   311 and 308 decompressing (format 245's build 315, 315 and 315, and 315, 308 and 311), the DTS:X
   sample without its WAV 318, 315 and 322 compressing and 318, 328 and 335 decompressing (format
   245's 304, 295 and 311, and 308, 322 and 313).
+  Since format 247, where a channel's place coder has taken up the rounded-16 analysis (format
+  244's, above), a decoded WAV's TMODE has the transient rule (format 218's, at T(b) = 1 + b/19) run
+  on that analysis's values (r16_rule(): the energy before the subframe kept as format 218's is,
+  from the analysis's values where the rule ran on them, else the decode's) as its second guess
+  where it isn't the search's (else er_guess()'s, as before); and in sdd's pq, in the place of
+  er_guess()'s, the three's relation: er_guess()'s where the rule's is the search's, else 5 + the
+  rule's where er_guess()'s is the rule's, else 9 + the rule's, 4 more where er_guess()'s isn't the
+  search's; and 16 more where in the subband's group (subbands 0-1, 2-3, 4-5, 6-7, 8-11, 12-15,
+  16-23 and 24-31) the search's has been the core's more often than the rule's where the two
+  differed (r16_wc, the counts halved at 1024). Where the encoder was fed 16-bit PCM the analysis's
+  values are those its rule ran on: with its 24-bit decode `dtswavsample14.wav`'s TMODEs are the
+  search's 96.7% of the time and the rule's on the analysis 84.8% (in subbands 0-15 96.5% to 99.5%,
+  in 16-31 68% to 78%; where the two differ the rule's 97% of the time in subbands 0-1, 51% in
+  12-15, 5% at most above), Fire's 95.9% and 82.6%; where the two differ `padded.dts`'s the rule's
+  91% of the time in subbands 0-1, 48% in 2-3, 3% at most above.
+  And a decoded WAV's LFE where the fifth isn't sure (format 236's buckets) is guessed by the best
+  of the 24 predictions but the fifth's four (by lfh, as the choice is), or that moved toward the
+  fifth's 1 to 16 16ths of the way, a moved one by any lead: format 236's choice there was the fifth
+  more often than not, which moving toward the fifth left where it was. And the hit flag of an LFE
+  value (hid's) has lk (in its indexes a, c and x) and lj (in b and l): 1 + the bucket, 8 where the
+  fifth is sure, else 0, or the search's code (below) where it ran.
+  And where FFmpeg made a 24-bit decode, its interpolation of the LFE (lfe_fir0_float()'s: each of a
+  value's 64 samples the sum of 8 values' products with ff_dca_lfe_fir_64's coefficients over 2^23,
+  as floats, times 2^31 to the nearest integer, the WAV its top 24 bits) is made again exactly
+  (lfx_block()), in the order of the sums that has made the WAV's blocks 8 times in a row, until one
+  it doesn't (lfx_track(): FMA3's, each of its four lanes a product with another fused into it;
+  SSE's and AVX's; C's; or C's with each product fused; a fused product the hardware's where the
+  build has FMA, else made from doubles, lfx_fma(): of 180 million triples, random, cancelling, the
+  filter's and ties, none differs), and where a value's step is under 16 times the root of the
+  inversion's mean square error (format 236's: where it is coarser the inversion is the index all
+  but always) and its own block lies within the WAV (beyond it every block passes: lfx_gate()), its
+  candidates (FFmpeg's values: the index times the step, >> 27) are searched (lfx_search()): those
+  within 4 of either of two inversions of the WAV (format 236's least squares, and one blind to a
+  constant added to its 1024 samples, which a digitally silent WAV's flooring doesn't add:
+  `lfefir.inc`, below), within 8 where the nearer inversion's squared errors have lately averaged
+  over 2.25 (lfx_er, each a 16th of the way, at most 64), or within 2 of the prediction, whose block
+  and the 4 after it, with some continuation of values within as much of their own inversions, are
+  the WAV's exactly. Where one passes, its value one index's, the guess is that index (lk 9: of
+  `dtswavsample14.wav`'s 31240 values with its 24-bit decode 15016 searched and 12609 so, every one
+  the core's; of `dtswavsample16.wav`'s 187360, 6995 and 5050, of `padded.dts`'s 53356, 20046 and
+  14413, every one the core's too; of Fire's 20136, 2 and none); where several indexes make it (a
+  step under the decode's unit: 2302 values), the one of them nearest the prediction, the second the
+  next, the nearness from the half way between (lk 10: 64.9% the first, 32.8% the second); where
+  several pass (64), the index nearest the prediction of the one nearest it (lk 11); where none
+  passes or the search's checks run out, the guess as before (lk 12: 41). A value's search checks
+  4096 blocks at most, and no more than 128 a value banked to 65536 allow: on `padded.dts`, whose
+  first and last tenths are quiet (its values there about 100 units, the least squares inversion's
+  errors 3.7 and 5.5 RMS, the blind one's 1.6 and 3.0), its checks 1.6 million without the gate, 37%
+  of those without the bank, and 17 bytes fewer (`dtswavsample14.wav`'s the same, 1.1 million: 36 a
+  value), with it 1.3 million (`dtswavsample14.wav`'s 1.0, 66 a value searched;
+  `dtswavsample16.wav`'s 2.0 to 0.24). The gate costs 4 bytes (1 each on `dtswavsample14.wav`,
+  `ES_6.1_16bit.dtsc`, `dts_es.dtsc` and `core_51_24_48_768_1.dtsc` with their 24-bit decodes) and
+  spares FATE's XCH sample with its WAV its 40 searches (5163 checks, 4145 of them on its last
+  value, whose block lies past the WAV's end, where every candidate passes), for 3.1% fewer
+  instructions compressing it (lfx_cands() takes the integers of each window alone: past the WAV's
+  end the two inversions can lie millions apart). With the search only where the fifth isn't sure,
+  FFmpeg's decodes of `dtswavsample14.wav` by its C code and its SSE code are searched as its FMA3
+  code's is (15519 bytes to 14819 and 15495 to 14796, the FMA3 code's 15509 to 14810).
+  And a decoded WAV's bottom subband's fit (format 39's, above) takes its last 8 analyses as their
+  differences from the decoded values there, and ridges each of its terms by the term's own sum of
+  squares over 2^23 (and 1), not by the terms' mean one: the decode less the core's value there is
+  mostly a fixed linear function of the values about it plus an offset (FFmpeg's 24-bit decodes
+  floor their PCM, by half an LSB on the whole, which the bottom subband takes as its DC: its
+  analysis less its values about -0.5 LSB on `dtswavsample14.wav`'s and `padded.dts`'s 24-bit
+  decodes, the other subbands' 0.00), which the past differences say, but the mean's ridge kept the
+  fit from them (their sums of squares 10^-8 to 10^-10 of the others'). By least squares on the same
+  terms over the whole of `dtswavsample14.wav`'s 24-bit decode, the fit lies 0.06 LSB RMS from the
+  core's values there and settles every index whose step is the LSB or more; with the fit as it was,
+  16829 of those 263360 indexes (6.4%) missed, all in its quiet first 60%, nearly all where the
+  steps were 1 to 2 LSBs (26% of those). And the place coder's decoded value (format 151's) is the
+  fit's value where that is taken (b0fit's or b1fit's), not the analysis with the subband's offset
+  (format 152's).
+  On `dtswavsample14.wav`, `dtswavsample16.wav`, `padded.dts` and Fire with their 24-bit decodes,
+  16763, 15935, 73340 and 3131 bytes by format 246's build: with the rule's TMODE 15654, 15935,
+  73340 and 3005; the blend from the best of the others, in 16ths, 15563, 15895 and 73305 (Fire's
+  the same up to the fit); the hit flag by the bucket, a moved one by any lead, 15509, 15882 and
+  73276; the search, within 4 of the inversions, 14803, 15705 and 73227; the nearness 14798, 15705
+  and 73196; the windows of 8 and 2 and the bank 14793, 15704, 73070 and 3005; the bottom subband's
+  fit by its past differences, ridged term by term, 7501, 15717, 69465 and 3000; the place coder's
+  decoded value the fit's, 7435, 15723, 69436 and 3000; the search gated, format 247's build, 7436,
+  15723, 69436 and 3000 (55.6%, 1.3%, 5.3% and 4.2% smaller).
+  Not taken: the rule's TMODE in the place of er_guess()'s where it isn't the search's (as the
+  second guess, in pq, and its margin in st), 16179, 15936, 73410 and 3068 (its margin in st
+  everywhere 16183, 73418 and 3077; only while it had been the core's more often than er_guess()'s
+  16244, 73404 and 3093); as the second guess alone 16508 and 3084, and also in st and sp where the
+  search's is unsure (gc under 7) 16503 and 3055; pq er_guess()'s plus 4 where the rule's isn't the
+  search's 15977 and 3050; pq the second guess 16151 and 3029; er_guess()'s where the rule's is the
+  search's, else 5, 6 or 7 as er_guess()'s is the rule's, the search's or neither, 15661 and 3040;
+  else 5 + the rule's 15738 and 3019; the relation without a gate 15672 and 3015 (in st and sp too
+  where the search's is unsure 15674 and 3010), the gate where any channel's place coder has taken
+  up the analysis 15672 and 3016, where the channel's has in the subframe or the one before 16606
+  and 3108; the gate without the group's 16, 15669 and 3011; instead of the 16, the rule left out
+  where the group's counts don't favour it 15890, 73336 and 3129 (where they don't favour it
+  strictly 15893, 73336 and 3131), from subband 16 15887 and 3090; the 16 from subband 8 instead
+  15686, 73341 and 3011. The blend from the best of the others in quarters 15581, 15908 and 73305,
+  from the choice in 16ths 15641, 15935 and 73342; at the blend's build, a moved one by any lead
+  15560, 15889 and 73304, the fifth sure from 7 times the root (a seventh bucket under it) 15568,
+  15894 and 73299; the hit flag by the bucket in lk alone, a moved one by more than 2, 15520, 15891
+  and 73281 (by any lead 15517, 15883 and 73280); lk and lj by 16 levels of the step's square over
+  the fifth's mean square error, sure or not, 15517, 15888 and 73279 (lk alone 15521, 15889 and
+  73284). The search only where the fifth isn't sure 14810, 15717 and 73241 (to 3 blocks after
+  14826, 15720 and 73247); without the bank, the window about the prediction left out 14798 and
+  73106 (with it 14793 and 73087), 3 wide 14793 and 73085, the wide window from an error of 1 14794
+  and 73081, from 4 14792 and 73091, 6 wide 14793 and 73092, 12 wide 14793 and 73064 for 6.7 million
+  checks on `padded.dts` (8 wide 4.3 million); with the bank 12 wide 14793 and 73070 (1.6 million
+  checks either way), 16 wide 14794 and 73070, 24 wide 14795 and 73073, from an error of 1 and 12
+  wide 14796 and 73075; the bank 64 a value 14821 and 73084, 32 14968 and 73102, 256 the same for
+  2.2 million checks; banked to 8192 14798 and 73077, to a million 14793 and 73073 (2.8 million
+  checks); at format 247's build, the search gated where the step is under 5 times the root instead
+  (where the fifth is sure) 7443, 15734, 69449 and 3001 (45 bytes more in all), under 64 times the
+  same; by the step alone the same, by the block alone 3 bytes fewer (but
+  `core_51_24_48_768_1.dtsc`'s 1 more than ungated), for 2.0% and 1.1% fewer instructions
+  compressing FATE's XCH sample with its WAV than ungated (both 3.1%). The bottom subband's fit
+  ridged by the terms' mean sum of squares over 2^35, 2^40 or 2^50 instead (not 2^23), its last 8
+  analyses as they were, 7643 and 70843, 7611 and 71210, 7617 and 71468 (subbands 1 to 3's fit's
+  ridge 2^-40 of theirs too 7611 and 71268); at the fit's build, subbands 1 to 3's fit ridged term
+  by term too 7501 and 69566, and with their last 8 as differences 7509 and 73081; at format 247's
+  build, the bottom subband's last 16 as differences 7436 and 69451; the bottom subband's fit
+  forgetting 2^-4 of its sums at each refit (not 2^-5) 7444 and 69458, 2^-6 7435 and 69614; the
+  rounded-16 analysis's PCM the 16-bit sample's mean given the decode (its noise Gaussian, its
+  deviation 24 or 40 256ths of the 16-bit step, or the window's RMS) the same within 7 bytes;
+  rounded only within a quarter of the 16-bit step of it 7853, 69430 and 3115; the analysis by the
+  other prototype filter than the stream's 13245, 69429 and 3177.
+  The corpus's 36 WAV runs 290840 bytes to 273186 (17654 smaller, 6.07%: `dtswavsample14.wav` 9327,
+  55.6%; `padded.dts` and `padded.dtsc` 3904 each, 5.32%; `dtswavsample16.wav` 212, 1.33%;
+  `ES_6.1_16bit.dtsc` with its 24-bit decode 173, 10.7%; Fire 131, 4.18%; `ES_6.1_16bit.dtsc` with
+  its 16-bit decode 7; `dts_es.dtsc` with its 16-bit decode 3; `xbr_xch_61_24_48_3840.dtsc` 1;
+  `dts_es.dtsc` with its 24-bit decode 6 bigger, `core_51_24_48_768_1.dtsc` and
+  `xxch_71_24_48_2046.dtsc` 1 each; the other 24 the same), its 31 without the same. Callgrind:
+  compressing `dts_es.dtsc` without its WAV 13233.0 million instructions to 13232.3, decompressing
+  it 13058.0 to 13058.1; without their WAVs the short samples within 0.021% (FATE's XCH sample
+  0.021% fewer compressing); with their WAVs the DTS:X sample 75.77 to 75.85 compressing and 61.30
+  to 61.38 decompressing (0.10% and 0.13% more), FATE's XCH sample 169.43 to 170.23 and 142.57 to
+  143.37 (0.47% and 0.56%), its X96 sample 362.49 to 362.57 and 324.29 to 324.41 (0.020% and
+  0.037%); the minor page faults 7 fewer (FATE's X96 sample without its WAV decompressing) to 19
+  more (the DTS:X sample and FATE's XCH sample with their WAVs compressing). By 60 runs paired with
+  format 246's build, every sample of the check list takes the same time: `dts_es.dtsc` without its
+  WAV 2.4% more compressing (0.1% less to 3.6% more) and 0.8% more decompressing (0.4% less to 2.4%
+  more), the DTS:X sample without its WAV 0.4% less compressing (0.7% less to 0.4% more) and 1.3%
+  more decompressing (3.0% less to 4.8% more), with their WAVs `dts_es.dtsc` 0.1% less compressing
+  (1.3% less to 1.8% more) and 0.7% less decompressing (2.8% less to 0.5% more), the DTS:X sample
+  0.3% more compressing (1.6% less to 2.8% more), FATE's X96 sample 1.3% more compressing (1.7% less
+  to 3.6% more) and 0.1% more decompressing (3.9% less to 5.9% more), its XCH sample 0.9% more
+  compressing (1.5% less to 3.2% more). By the medians of 15 runs interleaved with it and with the
+  builds of formats 245, 248, 249, 250 and 251, three times on the host idle (two attempts before
+  the first noisy), every sample of the check list at 300 KB/s or more both ways in the first round;
+  the second and third on the host the container restarted on, slower with the shortest samples
+  (format 245's build there compressing the DTS:X sample with its WAV at 303 and 316 KB/s, 344 in
+  the first round, and without it at 313 and 327, 329 in the first), this build compressing the
+  DTS:X sample without its WAV at 293 and with it at 298 in the second: the least `dts_es.dtsc`
+  without its WAV compressing in the first round, 327 (format 246's build 326, `dts_es.dtsc` without
+  its WAV decompressing), the DTS:X sample without its WAV compressing in the second, 293 (format
+  246's 296, the DTS:X sample with its WAV compressing), and the DTS:X sample with its WAV
+  compressing in the third, 304 (format 246's 305); `dts_es.dtsc` without its WAV 327, 314 and 315
+  compressing and 330, 309 and 311 decompressing (format 246's build 335, 312 and 313, and 326, 309
+  and 307), the DTS:X sample without its WAV 331, 293 and 316 compressing and 336, 311 and 317
+  decompressing (format 246's 329, 307 and 316, and 333, 308 and 312).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -5736,7 +5893,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (246), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (247), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
@@ -5870,13 +6027,15 @@ Audio 7.1.dts` and `3-1.dts`, in that order; and `lfefilter.inc` (the encoders' 
 `s.2.dts`'s; and `lfefilterd.inc` (FFmpeg's decodes') by `tools/lfefilter.py -d` from those of
 `ES 6.1 16bit.dts`, `dts_es.dts` and `96-24.dts`, in that order; and `ffenctab.inc` (FFmpeg's
 encoder's tables, as its init computes them, with the generating machine's libm) by
-`tools/fftab.py`, and `lfels.inc` (its decoder's LFE interpolation undone) by `tools/lfels.py`
-(numpy), both from `libavcodec/dcadata.c`.
+`tools/fftab.py`, `lfels.inc` (its decoder's LFE interpolation undone) by `tools/lfels.py` (numpy),
+and `lfefir.inc` (that interpolation's coefficients as the decoder's floats, and its undoing blind
+to a constant added to the WAV's samples) by `tools/lfefir.py` (numpy), all three from
+`libavcodec/dcadata.c`.
 
 ## License
 
 The tables in `tables.inc` (the QMF and LFE prototypes, the quantizer and scale factor tables, the
-ADPCM and HF VQ code books) are FFmpeg's, and those in `ffenctab.inc` and `lfels.inc` are computed
-from FFmpeg's (and `ffenc.inc` follows its encoder's code), so dtsdpack is licensed under the GNU
-Lesser General Public License, version 2.1 or later. The framework (`fam.inc`, `cm*.inc`, `rc.inc`,
-`Lib3/`, `IDX/`) is ac3pack's.
+ADPCM and HF VQ code books) are FFmpeg's, and those in `ffenctab.inc`, `lfels.inc` and `lfefir.inc`
+are computed from FFmpeg's (and `ffenc.inc` follows its encoder's code), so dtsdpack is licensed
+under the GNU Lesser General Public License, version 2.1 or later. The framework (`fam.inc`,
+`cm*.inc`, `rc.inc`, `Lib3/`, `IDX/`) is ac3pack's.

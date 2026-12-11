@@ -1726,6 +1726,7 @@ constexpr int LFE_K2 = 2 * LFE_K + 1, LFE_N2 = 2 * LFE_K2 + 1;  // the decimatio
 #include "lfefilter.inc"   // (LFE_W2: the DTS-HD MA encoders' filter as a correction of those, Q30; tools/lfefilter.py)
 #include "lfefilterd.inc"  // (LFE_W2D: FFmpeg's decodes' the same, its LFE interpolation undone; tools/lfefilter.py -d)
 #include "lfels.inc"       // (LFE_LSH, LFE_LSU: that interpolation undone exactly, by least squares; tools/lfels.py)
+#include "lfefir.inc"      // (LFE_FIRB, LFE_LDH, LFE_LDU: FFmpeg's interpolation; tools/lfefir.py)
 
 constexpr int LFE_Q = 23;  // the LFE's units: 2^-LFE_Q of those of a value times its step (its steps exact in them)
 
@@ -2009,8 +2010,10 @@ struct LfePend<NF, true> {
 // scale squared (what the coder pays for is the error in steps), the older ones forgotten (by
 // 2^-FS a subframe), ridged toward no correction. Plain data, zeroed (the model's memory): add()
 // each sample, refit() each subframe. (K0: the tap the correction's identity is, ridged toward;
-// -1 none, ridged toward 0. RJ: outliers left out, below.)
-template <int NF, int K0 = LFE_K, int FS = 5, bool RJ = false>
+// -1 none, ridged toward 0. RJ: outliers left out, below. DG: each term ridged by its own sum of
+// squares, not the terms' mean one, where some terms are far smaller than the rest and count:
+// since format 247 the bottom subband's fit's, below)
+template <int NF, int K0 = LFE_K, int FS = 5, bool RJ = false, bool DG = false>
 struct LfeFit : LfePend<NF, NF >= 32> {
   S128 G[NF][NF], c[NF];  // the sums of f f' and f y
   S64 w[NF];              // the correction (Q30), less its identity (2^30 at K0): 0s the identity
@@ -2049,10 +2052,11 @@ struct LfeFit : LfePend<NF, NF >= 32> {
         for (int j = 0; j <= i; j++) G[i][j] += (S128)fs[i] * fs[j] >> 20;
     for (int i = 0; i < NF; i++) c[i] += (S128)fs[i] * ys >> 20;
   }
-  // (G + r I) w = c + r e_K by LDL', r the mean diagonal / 2^23 (w as it was where that fails): L
-  // and E = L D by rows, row i's k < i at i (i - 1) / 2 + k, each entry a dot product of the rows
-  // before it, L's by D's reciprocal; in doubles since format 195 (in a soft float before, 8 times
-  // the instructions: FATE's XCH sample with its WAV 2.7% of them)
+  // (G + R) w = c + R e_K by LDL', R r I, r the mean diagonal / 2^23 (with DG R diagonal, each
+  // term's own diagonal / 2^23 + 1; w as it was where that fails): L and E = L D by rows, row i's k
+  // < i at i (i - 1) / 2 + k, each entry a dot product of the rows before it, L's by D's
+  // reciprocal; in doubles since format 195 (in a soft float before, 8 times the instructions:
+  // FATE's XCH sample with its WAV 2.7% of them)
   void refit() {
     this->fold(G);
     S128 tr = 0;
@@ -2067,7 +2071,7 @@ struct LfeFit : LfePend<NF, NF >= 32> {
     double L[NT], E[NT], iD[NF], z[NF];
     for (int j = 0; j < NF; j++) {
       const double *const Lj = L + j * (j - 1) / 2, *const Ej = E + j * (j - 1) / 2;
-      double d = (double)G[j][j] + r;
+      double d = (double)G[j][j] + (DG ? (double)(G[j][j] >> 23) + 1.0 : r);
       for (int k = 0; k < j; k++) d -= Ej[k] * Lj[k];
       if (!(d > 0)) return;
       iD[j] = 1.0 / d;
@@ -2081,7 +2085,7 @@ struct LfeFit : LfePend<NF, NF >= 32> {
     }
     for (int i = 0; i < NF; i++) {  // L z = b, then D, then L' w = z
       const double* const Li = L + i * (i - 1) / 2;
-      double b = (double)c[i] + (i == K0 ? r : 0.0);
+      double b = (double)c[i] + (i == K0 ? (DG ? (double)(G[i][i] >> 23) + 1.0 : r) : 0.0);
       for (int k = 0; k < i; k++) b -= Li[k] * z[k];
       z[i] = b;
     }

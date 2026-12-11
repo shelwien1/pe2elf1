@@ -17,15 +17,18 @@ void D9_hid_make( const M_hid_v & D, tcx & X ) {
   M_hid_VARS(M_LOCAL)
 
   a = 0;
+  a = a*17 + D9_hid_a_lk[__min(16,__max(0,(lk)-(1-1)))];
 
   b = 0;
   b = b*11 + D9_hid_b_nr[__min(15,__max(0,(nr)-(1-1)))];
   b = b*12 + D9_hid_b_nl[__min(15,__max(0,(nl)-(1-1)))];
   b = b*3 + (((pm)>0+(1-1))+((pm)>1+(1-1)));
+  b = b*17 + D9_hid_b_lj[__min(16,__max(0,(lj)-(1-1)))];
 
   c = 0;
   c = c*2 + (((nr)>0+(1-1)));
   c = c*3 + (((hm)>0+(1-1))+((hm)>1+(1-1)));
+  c = c*17 + D9_hid_c_lk[__min(16,__max(0,(lk)-(1-1)))];
 
   d = 0;
   d = d*5 + D9_hid_d_nl[__min(15,__max(0,(nl)-(1-1)))];
@@ -57,6 +60,7 @@ void D9_hid_make( const M_hid_v & D, tcx & X ) {
   l = l*7 + D9_hid_l_nr[__min(15,__max(0,(nr)-(1-1)))];
   l = l*8 + D9_hid_l_nl[__min(15,__max(0,(nl)-(1-1)))];
   l = l*9 + D9_hid_l_ab[__min(27,__max(0,(ab)-(1-1)))];
+  l = l*17 + D9_hid_l_lj[__min(16,__max(0,(lj)-(1-1)))];
 
   s = 0;
   s = s*5 + D9_hid_s_nr[__min(15,__max(0,(nr)-(1-1)))];
@@ -86,6 +90,7 @@ void D9_hid_make( const M_hid_v & D, tcx & X ) {
   x = x*3 + (((pm)>0+(1-1))+((pm)>1+(1-1)));
   x = x*16 + D9_hid_x_ab[__min(27,__max(0,(ab)-(1-1)))];
   x = x*8 + D9_hid_x_ql[__min(21,__max(0,(ql)-(1-1)))];
+  x = x*17 + D9_hid_x_lk[__min(16,__max(0,(lk)-(1-1)))];
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
   X.n = n;  X.g = g;  X.x = x;
 }

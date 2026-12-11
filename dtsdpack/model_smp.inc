@@ -318,6 +318,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   U8 erule[NCH][NSUB][ER_NT], emarg[NCH][NSUB][ER_NT];
   S128 elast[NCH][NSUB];
   S128 nw_elast[NCH][NSUB];  // (since format 219, a channel the WAV doesn't bind: the same of its decoded values)
+  // (since format 247 the transient rule on r16_get()'s values, r16_rule(), where the channel's
+  // place coder has made an index of them (r16_qc): its energy before the subframe, kept as elast
+  // is (r16_el: of those values where the rule ran in the subframe, r16_tsf, else of the
+  // decode's); and by the subband's group (r16_grp()), where its TMODE and the search's differed,
+  // how often each was the core's (r16_wc: the search's, the rule's, halved at 1024))
+  S128 r16_el[NCH][NSUB];
+  U32 r16_tsf[NCH], r16_wc[8][2];
+  U8 r16_qc[NCH];
   int eq[NCH][NSUB];       // and where in its scale factor's bucket the energy lies (scale_quarter())
   int esmax[NCH];          // the channel's loudest subband's energy (es)
   S64 tlev[NCH][NSMP];     // the channel's level at each of the subframe's samples: the root of the sum of its subband
@@ -3152,11 +3160,43 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (and where the step is under that, by the bucket of its ratio to the root (under 1, 1.5, 2, 3,
   // 4 or 5), the guess the choice's or the inversion's weighed with it, 1/4, 1/2 or 3/4 of the way to
   // the inversion's: whichever has been right most often there lately (lfe_bc, the four's counts,
-  // halved at LFE_BH), the weighed ones by more than 2)
+  // halved at LFE_BH), the weighed ones by more than 2; since format 247 the best of the
+  // predictions but the inversion's four (by lfh), or it weighed with the inversion's 1 to 16 16ths
+  // of the way, the weighed ones by any more: the choice there was the inversion's own more often
+  // than not, which weighing with it left where it was. With their 24-bit decodes the LFE of
+  // `dtswavsample14.wav` 91 bytes smaller, of `dtswavsample16.wav` 40, of `padded.dts` 35)
   static constexpr U32 LFE_BH = 1024;
-  U32 lfe_bc[6][4];
-  // (the choice's prediction p moved k quarters of the way to the inversion's, p5)
-  static S64 lfe_mix(S64 p, S64 p5, int k) { return (S64)(((S128)(4 - k) * p + (S128)k * p5) / 4); }
+  static constexpr int LFE_BL = 17;
+  U32 lfe_bc[6][LFE_BL];
+  // (the prediction p moved k 16ths of the way to the inversion's, p5)
+  static S64 lfe_mix(S64 p, S64 p5, int k) { return (S64)(((S128)(16 - k) * p + (S128)k * p5) / 16); }
+  // (since format 247) a decoded WAV's LFE where FFmpeg made it, by its float interpolation
+  // (lfe_fir0_float()'s: ff_dca_lfe_fir_64 over 2^23, LFE_FIRB, as floats, lfx_c): that made again
+  // sample for sample in the order of its sums the WAV's blocks have lately matched (lfx_o, by
+  // lfx_run: FMA3's, SSE's and AVX's, C's, C's fused), each value's candidates are searched
+  // (lfx_search()): FFmpeg's values (the index times the step, >> 27, of 24 bits) within lfx_k of
+  // either inversion (lfx_base(): lfe_dec()'s, LFE_LSH, and one blind to an offset, LFE_LDH, which
+  // errs less where the WAV is digitally silent) or within LFX_K3 of the prediction, whose block,
+  // and the LFX_L after it with some continuation (each value after within lfx_k of either of its
+  // own inversions, from those before it), are the WAV's exactly. lfx_k is LFX_K, or LFX_KW where
+  // the inversions' squared error has lately been over LFX_ET (lfx_er: its mean, each a 16th of the
+  // way, an error at most 8); a value's search checks at most LFX_B blocks (lfx_nb), and at most
+  // lfx_tok's: LFX_TB a value, banked to LFX_TC (past them it has none: on `padded.dts`'s quiet
+  // first and last tenths, where the least squares inversion errs by 4 to 6 RMS and the blind one
+  // by 2 to 3, its checks 37% of those without, 17 bytes fewer). A value is searched where its
+  // step is under LFX_TS times the root of the inversion's errors' mean square (lfe_e5: where it is
+  // coarser the inversion is the index all but always) and its own block lies within the WAV
+  // (outside it every block passes): lfx_gate()
+  static constexpr int LFX_L = 4, LFX_T = 8, LFX_R = 32, LFX_C = 48, LFX_S = 8;
+  static constexpr double LFX_K = 4.0, LFX_KW = 8.0, LFX_ET = 2.25, LFX_K3 = 2.0, LFX_TS = 16.0;
+  static constexpr S64 LFX_B = 4096, LFX_TB = 128, LFX_TC = 65536;
+  U8 lfx_run[4];
+  int lfx_o;
+  S64 lfx_tg[LFX_R];  // (lfx_base()'s by block: which, and its two inversions' parts)
+  double lfx_bl[LFX_R], lfx_bd[LFX_R];
+  S64 lfx_nb, lfx_tok, lfx_bud;
+  float lfx_c[256];
+  double lfx_el, lfx_ed, lfx_er, lfx_k;  // (the value's two inversions)
   S64 lfl[2][12][2];
   // X96's, where the frame has it and the WAV is at twice the core's rate: each bound channel's
   // 64-band analysis by block of the frame, and the core's decoded samples (X96's residuals are the
@@ -3207,10 +3247,19 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // decodes of `padded.dts` and `dtswavsample14.wav` alike), more than a step where the bottom
   // subband is loud and finely quantized, as in `padded.dts`'s frames 4000-6000 (its indexes there
   // missed 21-33% of the time); and the gains' 2^-15 too, where they switch (16 as 12, 53 bytes
-  // bigger in all)
+  // bigger in all). Since format 247 its last 8 analyses are their differences from the decoded
+  // values there (b0w less b0y), and each term is ridged by its own sum of squares (LfeFit's DG):
+  // the decode less the core's value is mostly a fixed linear function of the values about it plus
+  // an offset, FFmpeg's 24-bit decodes flooring their PCM by half an LSB (the bottom subband takes
+  // its DC), which those differences say, but the mean's ridge (their squares 10^-8 to 10^-10
+  // of the values') kept the fit from them: `dtswavsample14.wav`'s indexes there missed 6.4% of
+  // the time where its steps were the LSB or more, in its quiet first 60%, where by least squares
+  // on the same terms the fit lies 0.06 LSB RMS from the core's; its 24-bit decode 49.3% smaller,
+  // `padded.dts`'s 4.9% (with the ridge the mean's 2^-40 instead 48.6% and 2.5%; the last 16 the
+  // same and 0.02% bigger; forgetting by 2^-4 0.12% and 0.03% bigger, by 2^-6 the same and 0.26%)
   static constexpr int B0_F = 12;
   static constexpr int B0_N = 26 + B0_F;
-  LfeFit<B0_N, -1> b0fit;
+  LfeFit<B0_N, -1, 5, false, true> b0fit;
   // Since format 204 subbands 1 to 3 the same way, by a fit of their own (b1fit: the channels' and
   // those subbands' together), of symmetric terms, the synthesis and the analysis being symmetric:
   // the decode's present value; the sums of its values 2, 4, ..., 12 either side (its last as the
@@ -3829,6 +3878,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     lfe_lp = 9;
     lfe_e5 = -1.0;
     memset(lfe_bc, 0, sizeof lfe_bc);
+    memset(lfx_run, 0, sizeof lfx_run);
+    lfx_o = -1;
+    lfx_nb = 0, lfx_tok = LFX_TC, lfx_bud = LFX_B;
+    lfx_el = lfx_ed = lfx_er = 0.0, lfx_k = LFX_K;
+    for (int k = 0; k < LFX_R; k++) lfx_tg[k] = -((S64)1 << 62);
+    memcpy(lfx_c, LFE_FIRB, sizeof lfx_c);
     lfs_w[0] = lfs_w[1] = lfs_w[2] = lfs_w[3] = lfs_w[4] = 0;
     jx_lo = NSUB;
     for (int ch = 0; ch < NCH; ch++)
@@ -3965,8 +4020,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     wav->need(lo, hi);
     wav->need(lo, hs + 32 * up * (S64)B0_F);  // (b0_next()'s: whatever the rules, as the LFE's below)
     // (lfe_dec()'s, to its last value's, whether it is taken or not: the WAV read the same at both
-    // ends whatever the rules (the binding's first pass reads on at the coding end))
-    if (lfe_on && up == 1) wav->need(lo, 64 * (n0 + lfe_n + 7) + bind.off);
+    // ends whatever the rules (the binding's first pass reads on at the coding end); since format
+    // 247 lfx_search()'s, LFX_L values on)
+    if (lfe_on && up == 1) wav->need(lo, 64 * (n0 + lfe_n + 7 + LFX_L) + bind.off);
     if (!r.xpass && !sf) ffe_ok = ff_frame(r, s, 32 * (S64)t0 + bind.off);
     // (where the analysis first reaches into the WAV's last frame (of the core's frame's length), but
     // not past its end: a cut stream's WAV whose last frame a decoder made from that frame's own
@@ -4236,7 +4292,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int k = 0; k < 4; k++) xh[ch][b][k] = X[ch][b][nsmp - 1 - k];
         S128 e = 0;
         for (int j = nsmp - 8; j < nsmp; j++) e += (S128)X[ch][b][j] * X[ch][b][j];
-        if (b >= r.nsubs[ch] || !s.pmode[ch][b]) elast[ch][b] = e;
+        if (b >= r.nsubs[ch] || !s.pmode[ch][b]) {
+          elast[ch][b] = e;
+          if (r16_on()) {
+            S128 e2 = e;
+            if (r16_tsf[ch] == r16_sf) {
+              e2 = 0;
+              for (int j = nsmp - 8; j < nsmp; j++) {
+                const S64 v = r16_get(ch, j)[b];
+                e2 += (S128)v * v;
+              }
+            }
+            r16_el[ch][b] = e2;
+          }
+        }
       }
     }
   }
@@ -5085,14 +5154,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (b == 0) {
       for (int j = 0; j < n; j++) {
         S64 f[B0_N];
+        // (since format 247 the subframe's values before the sample are the fit's own, and their
+        // differences its corrections)
         for (int k = 0; k < 16; k++) {
           const int t = j - 1 - k;
-          f[k] = t >= 0 ? X[ch][0][t] : b0y[ch][-1 - t];
+          f[k] = t >= 0 ? o[t] : b0y[ch][-1 - t];
         }
         f[16] = X[ch][0][j];
         for (int k = 0; k < 8; k++) {
           const int t = j - 1 - k;
-          f[17 + k] = t >= 0 ? X[ch][0][t] : b0w[ch][-1 - t];
+          f[17 + k] = t >= 0 ? X[ch][0][t] - o[t] : b0w[ch][-1 - t] - b0y[ch][-1 - t];
         }
         for (int k = 0; k < B0_F; k++) f[25 + k] = j + 1 + k < n ? X[ch][0][j + 1 + k] : b0nx[ch][0][j + 1 + k - n];
         f[25 + B0_F] = bind.alt[ch] && gsel[ch] ? X[ch][0][j] : 0;
@@ -7482,6 +7553,29 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       for (int t = 0; t < ER_NT; t++) er_hit[c][t] >>= 1;
     }
   }
+  // (since format 247) whether r16_get() is made: a 24-bit WAV at the core's rate, without X96
+  bool r16_on() const { return wav && wav->bps == 3 && bind.up == 1 && !x96a; }
+  // The transient rule's TMODE (erule's at its last threshold, T(b) = 1 + b/19) on r16_get()'s
+  // values: the first subsubframe whose energy (+ 1) exceeds T(b) times the one's before (r16_el's
+  // before the first), 0 where none or the first
+  int r16_rule(const CoreSub& s, int ch, int b) {
+    S128 ee[NSSF] = {0, 0, 0, 0};
+    for (int j = 0; j < nsmp; j++) {
+      const S64 v = r16_get(ch, j)[b];
+      ee[j >> 3] += (S128)v * v;
+    }
+    r16_tsf[ch] = r16_sf;
+    for (int k = 0; k < s.nssc; k++)
+      if ((ee[k] + 1) * 19 > ((k ? ee[k - 1] : r16_el[ch][b]) + 1) * (19 + b)) return k;
+    return 0;
+  }
+  static int r16_grp(int b) { return b < 8 ? b >> 1 : b < 16 ? 4 + ((b - 8) >> 2) : b < 24 ? 6 : 7; }
+  // (where they differed: whether the search's was the core's, and the rule's)
+  void r16_wcount(int b, bool sr, bool rr) {
+    U32* const c = r16_wc[r16_grp(b)];
+    c[0] += sr, c[1] += rr;
+    if (c[0] + c[1] >= 1024) c[0] >>= 1, c[1] >>= 1;
+  }
   // The TMODE a decoded WAV says (the transient search), its ABITS known: the subsubframe from which
   // two scale factors' fit best, where 4 times better than one at least, *conf the log2 of that ratio
   // less 2, to 7; else where the subband's values fit one scale factor's lattice to a 64th of a step
@@ -8886,6 +8980,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // part as its fit has it, where that has been the core's index clearly more often than the
     // nearest: `96-24.dts`'s core 26% smaller)
     S64 xv = X[ch][b][j], qf = 0;
+    int xfit = 0;  // (whether xv is b0fit's or b1fit's)
     int fx = 0;  // (whether a fit says an index: qf)
     if (x96a && j == 0) {
       jx_cs[&s - r.sub][ch][b] = ss;  // (s: r.sub's)
@@ -8913,7 +9008,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (b0) {
       for (int k = 0; k < 16; k++) f0[k] = b0y[ch][k];
       f0[16] = xv;
-      for (int k = 0; k < 8; k++) f0[17 + k] = b0w[ch][k];
+      for (int k = 0; k < 8; k++) f0[17 + k] = b0w[ch][k] - b0y[ch][k];
       if (j + B0_F >= s.nssc * 8) b0_next(ch);
       for (int k = 0; k < B0_F; k++) f0[25 + k] = j + 1 + k < s.nssc * 8 ? X[ch][0][j + 1 + k] : b0nx[ch][0][j + 1 + k - s.nssc * 8];
       f0[25 + B0_F] = bind.alt[ch] && gsel[ch] ? xv : 0;
@@ -8921,7 +9016,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       S128 d;
       S64 o;
       qb = requant(xc - shl64(pred, AQ_F), ss, lo, hi, &d, &o);
-      if (jx_more(b0r, 4, 1)) xv = xc;
+      if (jx_more(b0r, 4, 1)) xv = xc, xfit = 1;
     }
     const int b1 = (x96a || ss_rule()) && bnd && b >= 1 && b < B1_B &&
                    (xv < 0 ? -xv : xv) + ((X[ch][0][j] < 0 ? -X[ch][0][j] : X[ch][0][j]) >> 5) >= 4 * ss;
@@ -8939,7 +9034,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       S128 d;
       S64 o;
       q1f = requant(xc - shl64(pred, AQ_F), ss, lo, hi, &d, &o);
-      if (jx_more(b1r, 16, 1)) xv = xc;
+      if (jx_more(b1r, 16, 1)) xv = xc, xfit = 1;
     }
     // (a lossless WAV's: with its bias, m 2^-25 of the bottom subband's value, bias_learn()'s)
     const bool lk = bnd && b > 0 && !ss_rule() && !x96a && !fx;
@@ -9043,9 +9138,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       // (the decoded value, less the ADPCM prediction: since format 152 from the audio's value with
       // the subband's offset (dv_off), ADPCM subbands too: `padded.dts`'s bottom subband's offset
       // half an LSB in its quiet start, the others' 0, sd 0.05 LSB; its core 0.27% smaller, and
-      // ADPCM subbands too without the offset 0.13% bigger)
-      const S64 dxs = X[ch][b][j] + dv_off[ch][b] - shl64(pred, AQ_F);  // (an ADPCM residual's sign)
-      dy = rshift(X[ch][b][j] + dv_off[ch][b], AQ_F) - pred;
+      // ADPCM subbands too without the offset 0.13% bigger. Since format 247 a fit's value where
+      // taken (xfit), the offset in it: `dtswavsample14.wav`'s 24-bit decode 0.9% smaller)
+      const S64 xd = xfit ? xv : X[ch][b][j] + dv_off[ch][b];
+      const S64 dxs = xd - shl64(pred, AQ_F);  // (an ADPCM residual's sign)
+      dy = rshift(xd, AQ_F) - pred;
       {
         // (the indexes q whose (q ss + 2^21) >> 22 is dy: from ceil(n0 / ss) to ceil(n1 / ss) - 1)
         const S64 n0 = dy * ((S64)1 << 22) - ((S64)1 << 21), n1 = n0 + ((S64)1 << 22);
@@ -9179,6 +9276,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (dq && dok && wav->bps == 3 && bind.up == 1 && !x96a) {
       S128 rd;
       S64 ra;
+      r16_qc[ch] = 1;  // (since format 247 r16_rule()'s gate)
       const S64* const rx = r16_get(ch, j);
       const S64 gb = ((S64)1 << 20) + r16_g[b];
       S64 pr = shl64(pred, AQ_F);
@@ -11246,6 +11344,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       H.ab = D.ab;
       H.ql = D.ql;
       H.hm = D.hm;
+      H.lk = H.lj = kd == 2 ? D.bk : 0;  // (since format 247 an LFE value's, code_lfe()'s)
       int hit;
       if (kd < 2) {
         // a subband sample's index is the audio's but where the encoder's arithmetic and this
@@ -11661,6 +11760,224 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
          : k == 1 ? lfit2.predict(lfe_f[i])
                   : lfit.predict(lfe_f[i]);
   }
+  // (since format 247, lfx_block()'s) FFmpeg's fmaf(a, b, c), FMA3's: a b + c rounded once to a
+  // float; the hardware's where the build has FMA, else from doubles: the product exact, the sum's
+  // error (TwoSum's) breaking the tie a second rounding, to the float, can get wrong (the same: of
+  // 180 million triples, random, cancelling, the filter's and ties, none differs)
+  static float lfx_fma(float a, float b, float c) {
+#ifdef __FMA__
+    return fmaf(a, b, c);
+#else
+    const double p = (double)a * (double)b, s = p + (double)c, z = s - p;
+    const double e = (p - (s - z)) + ((double)c - z);
+    float r = (float)s;
+    if (e != 0.0 && (double)r != s) {
+      U32 u;
+      memcpy(&u, &r, 4);
+      const bool up = (double)r > s;  // (r above s: its neighbour below, else above)
+      u = (r > 0.0f) == up ? u - 1 : u + 1;
+      float r2;
+      memcpy(&r2, &u, 4);
+      if ((double)r + (double)r2 == 2.0 * s) r = e > 0.0 ? (r > r2 ? r : r2) : (r < r2 ? r : r2);
+    }
+    return r;
+#endif
+  }
+  // block m of the LFE's 64 samples (h[k]: value m - k) as FFmpeg makes them by order o (0 FMA3's
+  // lfe_fir0_float_fma3, 1 SSE's and AVX's, 2 C's, 3 C's with each product fused into the sum, a
+  // compiler's contraction): the WAV's exactly (its lrintf(y 2^31), clipped to 32 bits, at 24 of
+  // them)? Outside the WAV, yes
+  bool lfx_block(S64 m, const S32* h, int o) {
+    lfx_nb++;
+    const S64 s0 = 64 * m + bind.off - 512;
+    if (s0 < 0 || s0 + 64 > (S64)wav->nsamp) return true;
+    S32 buf[64];
+    const S32* const w = wav->span(bind.lfe, s0, 64, buf);
+    float x[8];
+    for (int k = 0; k < 8; k++) x[k] = (float)h[k];
+    for (int j = 0; j < 64; j++) {
+      float c[8], cm[8], xm[8];  // (tap k's coefficient, and by its SIMD lane)
+      for (int k = 0; k < 8; k++) {
+        c[k] = j < 32 ? lfx_c[8 * j + k] : lfx_c[255 - 8 * (j - 32) - k];
+        const int q = j < 32 ? k : 7 - k;
+        cm[q] = c[k], xm[q] = x[k];
+      }
+      float y;
+      if (o == 0) {
+        float l[4];
+        for (int i = 0; i < 4; i++) l[i] = lfx_fma(cm[i + 4], xm[i + 4], cm[i] * xm[i]);
+        y = (l[0] + l[1]) + (l[2] + l[3]);
+      } else if (o == 1) {
+        float q[4];
+        for (int i = 0; i < 4; i++) q[i] = cm[i] * xm[i] + cm[i + 4] * xm[i + 4];
+        y = (q[1] + q[3]) + (q[0] + q[2]);
+      } else if (o == 2) {
+        y = 0.0f;
+        for (int k = 0; k < 8; k++) y += c[k] * x[k];
+      } else {
+        y = 0.0f;
+        for (int k = 0; k < 8; k++) y = lfx_fma(c[k], x[k], y);
+      }
+      const double M = 6755399441055744.0;  // (1.5 2^52: the nearest integer, ties to even)
+      double t = ((double)y * 2147483648.0 + M) - M;
+      t = t < -2147483648.0 ? -2147483648.0 : t > 2147483647.0 ? 2147483647.0 : t;
+      if ((S32)((S64)t >> 8) != w[j]) return false;
+    }
+    return true;
+  }
+  // value m's inversions' parts from the WAV (its 1024 samples from block m's, half a unit up):
+  // LFE_LSH's and LFE_LDH's, each the value's at the values before it all 0; kept by block
+  void lfx_base(S64 m, double* el, double* ed) {
+    const int r = (int)(m & (LFX_R - 1));
+    if (lfx_tg[r] != m) {
+      S32 buf[1024];
+      const S32* const s = wav->span(bind.lfe, 64 * m + bind.off - 512, 1024, buf);
+      double a = 0.0, b = 0.0;
+      for (int k = 0; k < 1024; k++) {
+        const double u = (double)s[k] + 0.5;
+        a += (double)LFE_LSH[k] * u;
+        b += (double)LFE_LDH[k] * u;
+      }
+      lfx_tg[r] = m, lfx_bl[r] = a / 1099511627776.0, lfx_bd[r] = b / 1099511627776.0;
+    }
+    *el = lfx_bl[r], *ed = lfx_bd[r];
+  }
+  // a value's candidates within K of el or ed, or (K3 not 0) within K3 of ep: on step st's lattice
+  // (where 0, not yet known: every integer, those of each window alone, in order: past the WAV's end
+  // the inversions can lie millions apart), the nearer to el or ed first; how many, LFX_C at most
+  static int lfx_cands(double el, double ed, S64 st, S32* c, double K, double ep = 0.0, double K3 = 0.0) {
+    double lo = (el < ed ? el : ed) - K, hi = (el < ed ? ed : el) + K;
+    if (K3 > 0.0) lo = ep - K3 < lo ? ep - K3 : lo, hi = ep + K3 > hi ? ep + K3 : hi;
+    auto near = [&](double x) {
+      const double d1 = x - el, d2 = x - ed, d3 = x - ep;
+      return (d1 < 0 ? -d1 : d1) <= K || (d2 < 0 ? -d2 : d2) <= K || (K3 > 0.0 && (d3 < 0 ? -d3 : d3) <= K3);
+    };
+    int n = 0;
+    if (lo > 8388607.0 || hi < -8388608.0) return 0;
+    if (st > 0) {
+      const double u = (double)st / 134217728.0;
+      const double w0 = lo / u, w1 = hi / u;  // (to S64 within 256 of 0: the same past -128..127)
+      S64 v0 = (S64)(w0 < -256.0 ? -256.0 : w0 > 256.0 ? 256.0 : w0) - 2;
+      S64 v1 = (S64)(w1 < -256.0 ? -256.0 : w1 > 256.0 ? 256.0 : w1) + 2;
+      v0 = v0 < -128 ? -128 : v0 > 127 ? 127 : v0;
+      v1 = v1 < -128 ? -128 : v1 > 127 ? 127 : v1;
+      S32 last = 0;
+      for (S64 v = v0; v <= v1 && n < LFX_C; v++) {
+        const S32 x = clip23((v * st) >> 27);
+        if (v > v0 && x == last) continue;
+        last = x;
+        if (near((double)x)) c[n++] = x;
+      }
+    } else {
+      const S64 x0 = (S64)lo - 1, x1 = (S64)hi + 1, xa = x0 < -8388608 ? -8388608 : x0, xz = x1 < 8388607 ? x1 : 8388607;
+      S64 wa[3], wz[3];  // (the windows' integers, each a few past its ends, by their starts)
+      int nw = 0;
+      auto win = [&](double x, double k) {
+        S64 a = (S64)(x - k) - 2, z = (S64)(x + k) + 2;
+        a = a < xa ? xa : a, z = z > xz ? xz : z;
+        int q = nw++;
+        for (; q > 0 && wa[q - 1] > a; q--) wa[q] = wa[q - 1], wz[q] = wz[q - 1];
+        wa[q] = a, wz[q] = z;
+      };
+      win(el, K), win(ed, K);
+      if (K3 > 0.0) win(ep, K3);
+      S64 x = xa;
+      for (int q = 0; q < nw; q++)
+        for (x = x > wa[q] ? x : wa[q]; x <= wz[q] && n < LFX_C; x++)
+          if (near((double)x)) c[n++] = (S32)x;
+    }
+    auto dmin = [&](S32 x) {  // (the distance to the nearer inversion)
+      const double d1 = (double)x - el, d2 = (double)x - ed, a1 = d1 < 0 ? -d1 : d1, a2 = d2 < 0 ? -d2 : d2;
+      return a1 < a2 ? a1 : a2;
+    };
+    for (int a = 1; a < n; a++) {  // (the nearer first; a tie as found)
+      const S32 x = c[a];
+      const double dx = dmin(x);
+      int b = a;
+      for (; b > 0 && dmin(c[b - 1]) > dx; b--) c[b] = c[b - 1];
+      c[b] = x;
+    }
+    return n;
+  }
+  // the deepest block (to LFX_L past value n's) some continuation of the candidates hx[7..7 + d]
+  // (hx[0..6]: values n - 7 to n - 1) makes the WAV's, from block n + d's (value i of the
+  // subframe's, n's; past the subframe's values each a value of any step)
+  int lfx_deep(S64 n, int d, S32* hx, int i) {
+    S32 h[8];
+    for (int k = 0; k < 8; k++) h[k] = hx[7 + d - k];
+    if (!lfx_block(n + d, h, lfx_o)) return d - 1;
+    if (d == LFX_L || lfx_nb > lfx_bud) return d;
+    double el, ed;
+    lfx_base(n + d + 1, &el, &ed);
+    for (int k = 0; k < 7; k++) {
+      const double x = (double)hx[7 + d - k];
+      el -= (double)LFE_LSU[k] / 1099511627776.0 * x, ed -= (double)LFE_LDU[k] / 1099511627776.0 * x;
+    }
+    S32 c[LFX_C];
+    const int nc = lfx_cands(el, ed, i + d + 1 < lfe_n ? lfe_st : 0, c, lfx_k);
+    int best = d;
+    for (int a = 0; a < nc && best < LFX_L; a++) {
+      hx[8 + d] = c[a];
+      const int g = lfx_deep(n, d + 1, hx, i);
+      best = g > best ? g : best;
+    }
+    return best;
+  }
+  // value i's candidates (FFmpeg's values) with a continuation to LFX_L (lfx_deep()), xp the
+  // prediction's: up to LFX_S of them into sv, the nearer to either inversion first; how many (-1
+  // where the search's checks passed lfx_bud)
+  int lfx_search(int i, S32* sv, double xp) {
+    S32 hx[8 + LFX_L];
+    for (int k = 0; k < 7; k++) hx[6 - k] = clip23(lfe_past[k] >> 27);
+    const S64 n = lfe_n0 + i;
+    double el, ed;
+    lfx_base(n, &el, &ed);
+    for (int k = 0; k < 7; k++) {
+      const double x = (double)hx[6 - k];
+      el -= (double)LFE_LSU[k] / 1099511627776.0 * x, ed -= (double)LFE_LDU[k] / 1099511627776.0 * x;
+    }
+    S32 c[LFX_C];
+    const int nc = lfx_cands(el, ed, lfe_st, c, lfx_k, xp, LFX_K3);
+    lfx_el = el, lfx_ed = ed;
+    lfx_nb = 0;
+    int ns = 0;
+    for (int a = 0; a < nc; a++) {
+      hx[7] = c[a];
+      if (lfx_deep(n, 0, hx, i) == LFX_L) {
+        if (ns < LFX_S) sv[ns] = c[a];
+        ns++;
+      }
+      if (lfx_nb > lfx_bud) return -1;
+    }
+    return ns < LFX_S ? ns : LFX_S;
+  }
+  // whether value i (the subframe's) is searched: its step under LFX_TS times the inversion's RMS
+  // error, its own block within the WAV
+  bool lfx_gate(int i) const {
+    if (lfe_e5 >= 0.0 && (double)lfe_st * (double)lfe_st >= LFX_TS * LFX_TS * lfe_e5) return false;
+    const S64 s0 = 64 * (lfe_n0 + i) + bind.off - 512;
+    return s0 >= 0 && s0 + 64 <= (S64)wav->nsamp;
+  }
+  // after value n (its X): block n by each order where none has made LFX_T in a row, else by the
+  // one in use, all again from 0 where it misses; the longest run's order in use from LFX_T
+  void lfx_track(S64 n, S32 x) {
+    S32 h[8];
+    h[0] = x;
+    for (int k = 1; k < 8; k++) h[k] = clip23(lfe_past[k - 1] >> 27);
+    if (lfx_o >= 0) {
+      if (lfx_block(n, h, lfx_o)) {
+        lfx_run[lfx_o] += lfx_run[lfx_o] < 255;
+        return;
+      }
+      memset(lfx_run, 0, sizeof lfx_run), lfx_o = -1;
+    }
+    int b = 0;
+    for (int o = 0; o < 4; o++) {
+      lfx_run[o] = lfx_block(n, h, o) ? (U8)(lfx_run[o] + (lfx_run[o] < 255)) : 0;
+      if (lfx_run[o] > lfx_run[b]) b = o;
+    }
+    lfx_o = lfx_run[b] >= LFX_T ? b : -1;
+  }
   // LFE sample i of the subframe (its value v): against its prediction at the scale factor's step
   S64 code_lfe(int i, S64 v) {
     S64 alt;
@@ -11688,23 +12005,96 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const bool x5 = ss_rule() && bind.up == 1;
     const bool sure = x5 && lfe_e5 >= 0.0 && (double)lfe_st * (double)lfe_st >= LFE_T5 * LFE_T5 * lfe_e5;
     const int kk = sure ? 4 : lsw[1] > lsw[0] + LSW_M ? kc : lb;
-    int bk = -1, bw = 0;  // (the bucket, and how many quarters of the way to the inversion's)
+    int bk = -1, bw = 0, kb = kk;  // (the bucket, the prediction, its 16ths toward the inversion's)
     if (x5 && lfe_e5 >= 0.0 && !sure) {
       const double r2 = (double)lfe_st * (double)lfe_st, e = lfe_e5;
       bk = r2 < e ? 0 : r2 < 2.25 * e ? 1 : r2 < 4.0 * e ? 2 : r2 < 9.0 * e ? 3 : r2 < 16.0 * e ? 4 : 5;
+      kb = 0;
+      for (int k = 1; k < LFE_NC; k++)
+        if (k % 6 != 4 && lfh[k] > lfh[kb]) kb = k;
       const U32* const bc = lfe_bc[bk];
-      int k = 0;
-      for (int j = 1; j < 4; j++)
-        if (bc[j] > bc[k]) k = j;
-      if (k > 0 && bc[k] > bc[0] + 2) bw = k;
+      for (int j = 1; j < LFE_BL; j++)
+        if (bc[j] > bc[bw]) bw = j;
     }
-    lfe_p[i] = bw ? lfe_mix(pc[kk], p5, bw) : pc[kk];
-    const S64 qp = requant(lfe_p[i], lfe_st << 6, -128, 127, &dist, &alt);
+    lfe_p[i] = bw ? lfe_mix(pc[kb], p5, bw) : pc[kb];
+    S64 qp = requant(lfe_p[i], lfe_st << 6, -128, 127, &dist, &alt);
+    // (since format 247, where FFmpeg made the WAV's LFE, by the search's candidates (lfx_search();
+    // lx, the hit flag's lk: 12 where it has none, none passing or its checks spent, else 9 where
+    // one passes whose value one index makes, 10 where several make it, 11 several): the index the
+    // nearest the prediction of those of the candidate nearest it, as a value the prediction's
+    // floor (the second the next nearest of them, else the nearest of the second nearest
+    // candidate's, where several, else the nearer of the indexes either side). With their 24-bit
+    // decodes, FFmpeg's, `dtswavsample14.wav`'s LFE 716 bytes smaller, `dtswavsample16.wav`'s 178,
+    // `padded.dts`'s 206)
+    const bool xo = x5 && wav->bps >= 3 && lfe_st > 0;
+    int lx = 0;
+    S64 xlo = 1, xhi = 0;  // (the nearest candidate's indexes, where several: xlo under xhi)
+    if (xo && lfx_o >= 0 && lfx_gate(i)) {
+      lfx_tok = lfx_tok + LFX_TB < LFX_TC ? lfx_tok + LFX_TB : LFX_TC;
+      lfx_bud = lfx_tok < LFX_B ? lfx_tok : LFX_B;
+      lfx_k = lfx_er > LFX_ET ? LFX_KW : LFX_K;
+      S32 sv[LFX_S];
+      const double xp = (double)lfe_p[i] / 134217728.0, pv = (double)lfe_p[i] / (double)lfe_st;
+      const int xs = lfx_search(i, sv, xp);
+      lfx_tok -= lfx_nb;
+      lx = 12;
+      if (xs >= 1) {
+        auto dp = [&](S32 x) {  // (the prediction's distance from x's middle)
+          const double d = (double)x + 0.5 - xp;
+          return d < 0 ? -d : d;
+        };
+        int b = 0;
+        for (int a = 1; a < xs; a++)
+          if (dp(sv[a]) < dp(sv[b])) b = a;
+        auto vrange = [&](S32 x, S64* lo, S64* hi) {  // (the indexes whose value is x)
+          const S64 a0 = shl64(x, 27), a1 = shl64((S64)x + 1, 27), st = lfe_st;
+          *lo = x <= -(1 << 23) ? -128 : (a0 >= 0 ? (a0 + st - 1) / st : -((-a0) / st));
+          *hi = x >= (1 << 23) - 1 ? 127 : (a1 >= 0 ? (a1 + st - 1) / st : -((-a1) / st)) - 1;
+          *lo = *lo < -128 ? -128 : *lo, *hi = *hi > 127 ? 127 : *hi;
+        };
+        auto nearest = [&](S64 lo, S64 hi) {
+          const double pc = pv < -256.0 ? -256.0 : pv > 256.0 ? 256.0 : pv;  // (lo, hi: -128..127)
+          const S64 q = (S64)(pc < 0 ? pc - 0.5 : pc + 0.5);
+          return q < lo ? lo : q > hi ? hi : q;
+        };
+        S64 lo, hi;
+        vrange(sv[b], &lo, &hi);
+        xlo = lo, xhi = hi;
+        if (lo <= hi) {
+          qp = nearest(lo, hi);
+          if (hi > lo) {
+            alt = qp + 1 <= hi && (qp - 1 < lo || pv > (double)qp) ? qp + 1 : qp - 1;
+            lx = xs == 1 ? 10 : 11;
+          } else if (xs >= 2) {
+            int b2 = b == 0 ? 1 : 0;
+            for (int a = 0; a < xs; a++)
+              if (a != b && dp(sv[a]) < dp(sv[b2])) b2 = a;
+            S64 l2, h2;
+            vrange(sv[b2], &l2, &h2);
+            alt = l2 <= h2 ? nearest(l2, h2) : (qp < 127 ? qp + 1 : qp - 1);
+            lx = 11;
+          } else {
+            if (alt == qp) alt = qp < 127 ? qp + 1 : qp - 1;
+            lx = 9;
+          }
+        }
+      }
+    }
+    // (where several indexes make the candidate's value or several candidates pass, xn: how near
+    // the half way to the second the prediction lies, D.nr; where several make it, xc, D.nl's
+    // predictions' indexes taken within them)
+    const bool xn = lx == 10 || lx == 11, xc = xn && xlo < xhi;
     M_smp_v D;
     D.ab = 27;
     D.hw = 0;
     D.pk = 1;
     D.nr = near_bucket(dist, (S128)lfe_st << 22, 17);
+    if (xn && alt != qp) {
+      const double pv = (double)lfe_p[i] / (double)lfe_st, m = 0.5 * (double)(qp + alt);
+      double dv = alt > qp ? m - pv : pv - m;
+      dv = dv < 0.0 ? 0.0 : dv > 64.0 ? 64.0 : dv;
+      D.nr = near_bucket((S128)(dv * (double)lfe_st * 4194304.0), (S128)lfe_st << 22, 17);
+    }
     // (since format 139 nl, a subband sample's loudness nearness, which an LFE value has no use for,
     // how many of the 24 predictions make qp too, each weighed by how often it has been the value
     // lately (lfh's counts, which the choice above goes by, plus 1), in 0-15: where all 24 agree the
@@ -11719,7 +12109,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         S64 al;
         const U64 w = (U64)lfh[k] + 1;
         wt += w;
-        if (requant(pc[k], lfe_st << 6, -128, 127, &dd, &al) == qp) wa += w;
+        S64 rq = requant(pc[k], lfe_st << 6, -128, 127, &dd, &al);
+        if (xc) rq = rq < xlo ? xlo : rq > xhi ? xhi : rq;  // (since format 247 in xlo..xhi)
+        if (rq == qp) wa += w;
       }
       D.nl = (int)(wa * 15 / wt);
     }
@@ -11731,7 +12123,19 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     D.m2 = lq2 ? imin(lq2 - 1, 21) : 22;
     D.sq = svar(qp);
     D.s1 = lqs;
+    // (since format 247 the hit flag's lk, lj: the search's lx where it ran, else 8 where the
+    // inversion's is sure, else 1 + the bucket, 0 where none: with the blend's weighed ones taken
+    // by any more, `dtswavsample14.wav`'s with its 24-bit decode 54 bytes smaller,
+    // `dtswavsample16.wav`'s 13, `padded.dts`'s 29)
+    D.bk = lx ? lx : bk >= 0 ? 1 + bk : sure ? 8 : 0;
     v = code_index(D, v, 1, qp, alt, -128, 127, &how);
+    if (lx) {  // (the nearer inversion's error, into lfx_er)
+      const double xv = (double)clip23((v * lfe_st) >> 27), e1 = lfx_el - xv, e2 = lfx_ed - xv;
+      double e = (e1 < 0 ? -e1 : e1) < (e2 < 0 ? -e2 : e2) ? e1 : e2;
+      e = e * e > 64.0 ? 64.0 : e * e;
+      lfx_er += (e - lfx_er) / 16.0;
+    }
+    if (xo) lfx_track(lfe_n0 + i, clip23((v * lfe_st) >> 27));
     lmiss = (U8)(lmiss << 1 | (how != 0));
     lq2 = lq1;
     lq1 = 1 + bit_len((U64)(v < 0 ? -v : v));
@@ -11776,15 +12180,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       lsw[0] += hk[lb], lsw[1] += hk[kc];
       if (++lswn >= LSW_N) lsw[0] >>= 1, lsw[1] >>= 1, lswn >>= 1;
     }
-    if (bk >= 0) {  // (the bucket's counts: which of the four was the value)
+    if (bk >= 0) {  // (the bucket's counts: which of the 17 was the value)
       U32* const bc = lfe_bc[bk];
-      for (int j = 0; j < 4; j++) {
+      bool hf = false;
+      for (int j = 0; j < LFE_BL; j++) {
         S128 dd;
         S64 al;
-        bc[j] += requant(j ? lfe_mix(pc[kk], p5, j) : pc[kk], lfe_st << 6, -128, 127, &dd, &al) == v;
+        bc[j] += requant(j ? lfe_mix(pc[kb], p5, j) : pc[kb], lfe_st << 6, -128, 127, &dd, &al) == v;
+        hf |= bc[j] >= LFE_BH;
       }
-      if (bc[0] >= LFE_BH || bc[1] >= LFE_BH || bc[2] >= LFE_BH || bc[3] >= LFE_BH)
-        for (int j = 0; j < 4; j++) bc[j] >>= 1;
+      if (hf)
+        for (int j = 0; j < LFE_BL; j++) bc[j] >>= 1;
     }
     if (x5) {  // (the inversion's error, into its mean square)
       const double e = (double)(p5 - v * lfe_st), e2 = e * e;

@@ -1,8 +1,11 @@
 
+static const byte D9_hid_a_lk[16+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
 
 static const byte D9_hid_b_nr[15+1]={ 0,0,1,1,2,3,3,3,3,4,5,6,7,8,9,10 };
 static const byte D9_hid_b_nl[15+1]={ 0,0,1,1,2,3,4,4,5,6,7,8,9,9,10,11 };
+static const byte D9_hid_b_lj[16+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
 
+static const byte D9_hid_c_lk[16+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
 
 static const byte D9_hid_d_nl[15+1]={ 0,0,0,1,2,2,2,2,2,2,2,3,3,3,4,4 };
 
@@ -25,6 +28,7 @@ static const byte D9_hid_k_ql[21+1]={ 0,1,2,3,4,5,5,6,7,8,8,8,8,8,9,9,9,9,9,9,9,
 static const byte D9_hid_l_nr[15+1]={ 0,1,2,2,3,3,4,4,4,4,4,4,4,5,6,6 };
 static const byte D9_hid_l_nl[15+1]={ 0,1,2,3,4,4,4,4,4,5,5,5,6,6,7,7 };
 static const byte D9_hid_l_ab[27+1]={ 0,0,1,1,1,2,2,2,3,4,5,6,6,6,6,6,6,7,7,7,7,7,7,8,8,8,8,8 };
+static const byte D9_hid_l_lj[16+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
 
 static const byte D9_hid_m_nl[15+1]={ 0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,4 };
 
@@ -36,6 +40,7 @@ static const byte D9_hid_s_nr[15+1]={ 0,1,2,2,2,2,2,2,2,2,2,2,2,2,3,4 };
 static const byte D9_hid_x_nl[15+1]={ 0,0,0,0,0,0,0,1,2,2,2,2,2,3,3,3 };
 static const byte D9_hid_x_ab[27+1]={ 0,0,1,1,2,3,4,5,6,7,8,8,8,9,10,10,11,11,11,11,11,12,13,14,15,15,15,15 };
 static const byte D9_hid_x_ql[21+1]={ 0,1,2,3,4,4,4,4,4,4,5,5,5,6,6,6,6,7,7,7,7,7 };
+static const byte D9_hid_x_lk[16+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
 
 
 static const int D9_hid_rA = (0+0) * (1);
@@ -101,9 +106,9 @@ static const int D9_hid_hN = (22+0) * (1);
 static const int D9_hid_hX = (16+0) * (1);
 
 
-static const long long D9_hid_a_Volume = tc_vmul(tc_vmul(1, 1), 1); // 1
-static const long long D9_hid_b_Volume = tc_vmul(tc_vmul(tc_vmul(1, 11), 12), 3); // 396
-static const long long D9_hid_c_Volume = tc_vmul(tc_vmul(1, 2), 3); // 6
+static const long long D9_hid_a_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 17); // 17
+static const long long D9_hid_b_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 11), 12), 3), 17); // 6732
+static const long long D9_hid_c_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 3), 17); // 102
 static const long long D9_hid_d_Volume = tc_vmul(tc_vmul(1, 5), 2); // 10
 static const long long D9_hid_e_Volume = tc_vmul(tc_vmul(1, 2), 17); // 34
 static const long long D9_hid_f_Volume = tc_vmul(tc_vmul(1, 2), 5); // 10
@@ -112,15 +117,15 @@ static const long long D9_hid_h_Volume = tc_vmul(tc_vmul(1, 5), 11); // 55
 static const long long D9_hid_i_Volume = tc_vmul(tc_vmul(tc_vmul(1, 4), 6), 3); // 72
 static const long long D9_hid_j_Volume = tc_vmul(tc_vmul(1, 6), 12); // 72
 static const long long D9_hid_k_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 10), 3); // 90
-static const long long D9_hid_l_Volume = tc_vmul(tc_vmul(tc_vmul(1, 7), 8), 9); // 504
+static const long long D9_hid_l_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 7), 8), 9), 17); // 8568
 static const long long D9_hid_m_Volume = tc_vmul(1, 5); // 5
 static const long long D9_hid_n_Volume = tc_vmul(1, 3); // 3
 static const long long D9_hid_s_Volume = tc_vmul(tc_vmul(1, 5), 3); // 15
 static const long long D9_hid_t_Volume = tc_vmul(1, 3); // 3
 static const long long D9_hid_w_Volume = tc_vmul(1, 3); // 3
-static const long long D9_hid_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 4), 3), 1), 16), 8); // 1536
+static const long long D9_hid_x_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 4), 3), 1), 16), 8), 17); // 26112
 
-#define D9_hid_USES(X) X(nr) X(nl) X(pm) X(hm) X(ab) X(ql)
+#define D9_hid_USES(X) X(lk) X(nr) X(nl) X(pm) X(lj) X(hm) X(ab) X(ql)
 
 struct D9_hid_T {
   cm_cnt2 D9_hid_A[tc_rows(D9_hid_a_Volume, D9_hid_hA) * M_hid_ND];

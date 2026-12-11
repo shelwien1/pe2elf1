@@ -19,7 +19,7 @@ Index a
 Index b
  b_fld: fld, 1!01000000
  b_lv: lv, &110111
- b_pq: pq, &000111
+ b_pq: pq, &011111
 
 Index c
  c_fld: fld, 1!00000000
