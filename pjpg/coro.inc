@@ -54,6 +54,18 @@
 //               offset in the kept one in quarter luma pixels: ctl(kCtlMvX),
 //               ctl(kCtlMvY) 2v, or -2v - 1 if negative (JModel::tmp_open();
 //               version 8)
+//   resized     an image (not cut, not lossless) kept for a DCT one after
+//               it of its precision, components (or either gray) and
+//               shape, smaller or larger (or one nested in it: a camera's
+//               preview after its photograph or before it, its thumbnail)
+//               is a part of kind kPartJpegKeptS; before the coefficients
+//               of a part of as many components (or either gray: the luma
+//               alone), after ctl(kCtlStA) and ctl(kCtlStL), ctl(kCtlTmp) 1
+//               if the kept pixels, resampled to its size, are its context,
+//               then ctl(kCtlKern) the kernel (0 box, 1 triangle, 2 cubic, 3
+//               Lanczos-3: JModel::scaled_open()); then, in the part kept,
+//               ctl(kCtlKeepS) ks: its pixels are kept reduced 2^ks times
+//               (version 9)
 //
 // The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
 // feeds and calls: jp parses a candidate image in the compressor and keeps
@@ -69,9 +81,12 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // without defining them (kCtlQt: TIFF's strips, whose tables a tables-only
 // stream holds); 7: parts that continue earlier ones (kCtlStA, kCtlStL:
 // strips and tiles of one image); 8: images with the frame before as
-// context (kPartJpegKept, kCtlTmp, kCtlMvX, kCtlMvY: Motion JPEG). The
-// decompressor reads versions 1 to 7 too, without what came later.
-const u8 kVersion = 8, kVersionMin = 1;
+// context (kPartJpegKept, kCtlTmp, kCtlMvX, kCtlMvY: Motion JPEG); 9:
+// images with one of another size before as context, resized
+// (kPartJpegKeptS, kCtlKeepS, kCtlKern: a camera's preview and its
+// photograph, the thumbnail within it). The decompressor reads versions 1
+// to 8 too, without what came later.
+const u8 kVersion = 9, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -194,7 +209,12 @@ struct JInfo {
   bool ll_rows;  // version 5: the rows the samples are read in, coded
   bool stitch;   // version 7: a part may continue earlier ones (JModel::stitch_open())
   bool tmp;      // version 8: a part may take a kept one's blocks as context (JModel::tmp_open())
-  bool keep;     // compressing: the next image has this one's frame (PjCoro::next_form())
+  int X, Y;      // the image's size
+  // the image kept for the next (version 8): 1 as it is, the next one with
+  // its frame; 2 (version 9) its pixels, reduced 2^ks times, the next one
+  // of another size (compressing: nx x ny, PjCoro::next_form()) or a
+  // nested one smaller
+  int keep, ks, nx, ny;
   // whether block (bx, by) of component c has no DC, no AC: past the cut
   bool cut_dead(int c, int bx, int by, bool ac) const {
     if (!cut || !(ac ? cut_ac[c] : cut_dc[c])) return false;
@@ -286,7 +306,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   size_t hole_i;
   bool nest_ok;
   bool cut_part, cut_part2;  // the image is cut short (kPartJpegCut); a nested one's (never)
-  bool keep_part;            // decompressing: the image is kept (kPartJpegKept, version 8)
+  int keep_part;             // decompressing: the image is kept (kPartJpegKept 1, version 8; kPartJpegKeptS 2, version 9)
   // Compressing a damaged image (its scan's data decodes to coefficients
   // that do not write it again, or ends early): parse_candidate() sees the
   // input end at plim (from the candidate's start; 0: its own end), so the
@@ -329,7 +349,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     optt.Init(), optf.Init(), fq.Init(), elog.Init();
     holes.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
     hole_i = 0, nest_ok = false, sink = nullptr;
-    cut_part = cut_part2 = keep_part = false;
+    cut_part = cut_part2 = false, keep_part = 0;
     plim = dmg_at = w_bad_at = 0;
     for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
     qs_to = 0, part_s = 0;
@@ -634,6 +654,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (!jq->cap_geometry()) return false;
         ji.lossless = p.sof_lossless, ji.prec = p.data_precision;
         ji.nc = p.num_components;
+        ji.X = (int)p.image_width, ji.Y = (int)p.image_height;
         ji.maxh = p.max_h_samp_factor, ji.maxv = p.max_v_samp_factor;
         for (int c = 0; c < ji.nc; c++) {
           ji.hs[c] = p.comp_info[c].h_samp_factor, ji.vs[c] = p.comp_info[c].v_samp_factor;
@@ -1038,8 +1059,28 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (version 8: kept for the next image if that has this one's frame)
     u64 nb = 0;
     for (int c = 0; c < ji.nc; c++) nb += (u64)ji.pw[c] * (u64)ji.ph[c];
-    ji.keep = !cut_part && !ji.lossless && (u64)ji.pw[0] * (u64)ji.ph[0] >= 256 && nb <= ((u64)1 << 20) && next_form(s, s + len);
-    this->ctl(kCtlPart, cut_part ? kPartJpegCut : ji.keep ? kPartJpegKept : kPartJpeg);
+    // (version 9: kept for the next image if that is of its shape, smaller
+    // or larger, or a nested one smaller: reduced 2^ks times, as many as
+    // the largest of them is smaller by in both directions, to 8; at most
+    // 2^26 pixels kept)
+    int nf = cut_part || ji.lossless ? 0 : next_form(s, s + len, ji.nx, ji.ny);
+    ji.keep = 0;
+    if (nf == 1 && (u64)ji.pw[0] * (u64)ji.ph[0] >= 256 && nb <= ((u64)1 << 20)) ji.keep = 1;
+    if (!cut_part && !ji.lossless && ji.keep != 1) {
+      u8 f[32], g[32];
+      const int n = frame_at(s, f);
+      int ks = nf == 2 ? smaller_by(ji.nx, ji.ny) : -1;
+      for (size_t k = 0; k < holes.size() && n; k++) {
+        if (!frame_at(s + holes[k].from, g) || !dct_frame(f, g)) continue;
+        const int y = g[2] << 8 | g[3], x = g[4] << 8 | g[5];
+        if (x && y && x <= ji.X && y <= ji.Y && same_shape(x, y, ji.X, ji.Y)) {
+          const int t = smaller_by(x, y);
+          if (ks < 0 || t < ks) ks = t;
+        }
+      }
+      if (ks >= 0 && (nb * 64 >> (2 * ks)) <= ((u64)1 << 26)) ji.keep = 2, ji.ks = ks;
+    }
+    this->ctl(kCtlPart, cut_part ? kPartJpegCut : ji.keep == 1 ? kPartJpegKept : ji.keep == 2 ? kPartJpegKeptS : kPartJpeg);
     nest_ok = true;
     code_head();
     nest_ok = false;
@@ -1180,13 +1221,37 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     return 0;
   }
+  // whether frames f and g (of frame_at()) are both of DCT images (baseline,
+  // extended, progressive; Huffman or arithmetic), of one precision and as
+  // many components, or one of them gray
+  static bool dct_frame(const u8* f, const u8* g) {
+    auto dct = [](u8 m) { return m == 0xC0 || m == 0xC1 || m == 0xC2 || m == 0xC9 || m == 0xCA; };
+    return dct(f[0]) && dct(g[0]) && f[1] == g[1] && (f[6] == g[6] || f[6] == 1 || g[6] == 1);
+  }
+  // whether an image of x x y pixels has the shape of one of X x Y (its
+  // sides' ratio within 1/16: a preview, not a TIFF's last strip)
+  static bool same_shape(u64 x, u64 y, u64 X, u64 Y) {
+    const u64 a = x * Y, b = y * X;
+    return (a > b ? a - b : b - a) * 16 <= (a > b ? a : b);
+  }
+  // compressing: how many times (2^k, k to 3) the image is larger than a
+  // smaller one of size x x y, in both directions
+  int smaller_by(int x, int y) const {
+    int k = 0;
+    while (k < 3 && ((u64)x << (k + 1)) <= (u64)ji.X && ((u64)y << (k + 1)) <= (u64)ji.Y) k++;
+    return k;
+  }
   // compressing: whether the image after src[e] (its SOI within 1 MB) has
-  // the frame of the one at src[s], as Motion JPEG's frames do (the model
-  // keeps this one's blocks for it, JModel::tmp_open())
-  bool next_form(size_t s, size_t e) {
+  // the frame of the one at src[s], as Motion JPEG's frames do: 1 (the
+  // model keeps this one's blocks for it, JModel::tmp_open()); or that
+  // frame but for its marker (both DCT), its size (nx x ny: of its shape,
+  // smaller or larger, not either way), the components' sampling (and
+  // their number, where one is gray), as a camera's preview and its
+  // photograph: 2 (this one's pixels kept, reduced if larger); else 0
+  int next_form(size_t s, size_t e, int& nx, int& ny) {
     u8 f[32], g[32];
     int n = frame_at(s, f);
-    if (!n) return false;
+    if (!n) return 0;
     size_t j = e, lim = e + ((size_t)1 << 20);
     while (j < lim) {
       fill(Min(j + ((size_t)1 << 16), lim) + 3);
@@ -1198,10 +1263,17 @@ struct PjCoro : JModel<f_DEC, LV> {
         continue;
       }
       j = (size_t)(p - src.data());
-      if (src[j + 1] == 0xD8 && src[j + 2] == 0xFF) return frame_at(j, g) == n && !memcmp(f, g, (size_t)n);
+      if (src[j + 1] == 0xD8 && src[j + 2] == 0xFF) {
+        const int m = frame_at(j, g);
+        if (m == n && !memcmp(f, g, (size_t)n)) return 1;
+        if (!m || !dct_frame(f, g)) return 0;
+        ny = g[2] << 8 | g[3], nx = g[4] << 8 | g[5];
+        const int y = f[2] << 8 | f[3], x = f[4] << 8 | f[5];
+        return nx && ny && ((nx <= x && ny <= y) || (nx >= x && ny >= y)) && same_shape(nx, ny, x, y) ? 2 : 0;
+      }
       j++;
     }
-    return false;
+    return 0;
   }
   // compressing, a candidate rejected at src[s]: a tables-only stream's
   // tables become qs
@@ -1415,15 +1487,19 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (len > ((size_t)1 << 30)) err_raise("corrupt stream: a header blob of %zu bytes", len);
     code_blob(len);
     if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
-    if (keep_part && ji.lossless) err_raise("corrupt stream: a lossless image kept");
+    if (keep_part && (ji.lossless || ji.cut)) err_raise("corrupt stream: a lossless or cut image kept");
     ji.keep = keep_part;
     ji.cut_mcus = ji.cut ? (u64)this->ctl(kCtlTailLen, 0) : 0;
     if (ji.cut_mcus >= ((u64)1 << 31)) err_raise("corrupt stream: a cut scan of %llu MCUs", (unsigned long long)ji.cut_mcus);
     code_qt();
     short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
     for (int c = 0; c < ji.nc; c++) {
+      // (a buffer much larger than this part takes is let go: a camera's
+      // preview after its photograph)
+      const size_t m = (size_t)ji.pw[c] * ji.ph[c] * (ji.lossless ? 1 : 64);
+      if (planes[c].cap > 2 * m + 65536) planes[c].Quit();
       planes[c].clear();
-      planes[c].fill((size_t)ji.pw[c] * ji.ph[c] * (ji.lossless ? 1 : 64), 0);
+      planes[c].fill(m, 0);
       pl[c] = planes[c].data();
     }
     if (ji.lossless) this->code_ll(ji, pl);
@@ -1462,14 +1538,14 @@ struct PjCoro : JModel<f_DEC, LV> {
         for (size_t i = 0; i < len; i++) rb[i] = (u8)this->byte(kSectRaw, 0, 0);
         outn(rb.data(), len);
         st_raw_bytes += len;
-      } else if (kind == kPartJpeg || (kind == kPartJpegCut && ver >= 3) || (kind == kPartJpegKept && ver >= 8)) {
+      } else if (kind == kPartJpeg || (kind == kPartJpegCut && ver >= 3) || (kind == kPartJpegKept && ver >= 8) || (kind == kPartJpegKeptS && ver >= 9)) {
         cut_part = kind == kPartJpegCut;
-        keep_part = kind == kPartJpegKept;
+        keep_part = kind == kPartJpegKept ? 1 : kind == kPartJpegKeptS ? 2 : 0;
         holes.clear();
         nest_ok = true;
         decode_head();
         nest_ok = false;
-        keep_part = false;
+        keep_part = 0;
         for (size_t k = 0; k < holes.size(); k++) {  // the nested images
           const Hole& h = holes[k];
           nest_swap();

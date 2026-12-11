@@ -28,10 +28,10 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // what ctl codes (kCtlLl*: a lossless image's, JModel::code_ll_group())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
-  kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlN
+  kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern, kCtlN
 };
 // part kinds
-enum { kPartEnd, kPartRaw, kPartJpeg, kPartJpegCut, kPartJpegKept };
+enum { kPartEnd, kPartRaw, kPartJpeg, kPartJpegCut, kPartJpegKept, kPartJpegKeptS };
 // the byte classes of bin (sect): raw bytes, APPn and COM, DQT, DHT, the
 // other segments, scan tails
 enum { kSectRaw, kSectApp, kSectDqt, kSectDht, kSectHdr, kSectTail };

@@ -174,6 +174,185 @@ static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, con
     }
   }
 }
+// version 9: Lanczos-3's kernel, sinc(t) sinc(t/3) at t = i/64, times 2^14
+static const i16 pj_lanczos3[193] = {
+  16384, 16377, 16355, 16318, 16267, 16202, 16122, 16028, 15921, 15799, 15664, 15515, 15354, 15179, 14993, 14794,
+  14583, 14361, 14128, 13884, 13630, 13366, 13093, 12811, 12521, 12223, 11917, 11605, 11287, 10962, 10633, 10299,
+  9960, 9618, 9273, 8926, 8576, 8226, 7874, 7522, 7170, 6819, 6470, 6122, 5776, 5434, 5094, 4758,
+  4427, 4100, 3778, 3462, 3151, 2847, 2549, 2258, 1975, 1699, 1431, 1171, 919, 676, 442, 216,
+  0, -207, -405, -593, -772, -941, -1101, -1251, -1391, -1522, -1643, -1755, -1858, -1951, -2035, -2111,
+  -2177, -2235, -2284, -2325, -2358, -2383, -2400, -2410, -2413, -2409, -2398, -2381, -2359, -2330, -2296, -2257,
+  -2213, -2165, -2113, -2056, -1996, -1933, -1867, -1799, -1728, -1654, -1580, -1504, -1426, -1348, -1269, -1190,
+  -1111, -1032, -953, -875, -798, -721, -646, -573, -501, -431, -362, -296, -232, -170, -111, -54,
+  0, 52, 100, 147, 190, 230, 268, 303, 335, 364, 390, 414, 435, 453, 468, 481,
+  492, 500, 506, 509, 511, 510, 507, 503, 497, 489, 479, 469, 457, 444, 429, 414,
+  398, 382, 365, 347, 329, 311, 292, 274, 256, 237, 219, 202, 184, 167, 151, 136,
+  121, 106, 93, 80, 68, 57, 47, 38, 30, 23, 17, 12, 7, 4, 2, 0, 0};
+// the resampling kernels (version 9, kCtlKern): 0 box, 1 triangle, 2 cubic
+// (Keys, a = -1/2), 3 Lanczos-3; their supports, and a kernel's value at
+// t = T/2^16, times 2^14
+static const int pj_kern_r[4] = {1, 1, 2, 3};
+static i64 j_kern(int k, i64 T) {
+  const i64 A = T < 0 ? -T : T;
+  if (k == 0) return T >= -32768 && T < 32768 ? 16384 : 0;
+  if (A >= ((i64)pj_kern_r[k] << 16)) return 0;
+  if (k == 1) return (65536 - A) >> 2;
+  if (k == 2) {
+    const i64 a2 = A * A >> 16, a3 = a2 * A >> 16;
+    const i64 v = A < 65536 ? (3 * a3 - 5 * a2) / 2 + 65536 : (-a3 + 5 * a2) / 2 - 4 * A + 131072;
+    return v >> 2;
+  }
+  const i64 i = A >> 10, f = A & 1023;  // (in 1/64)
+  return pj_lanczos3[i] + ((pj_lanczos3[i + 1] - pj_lanczos3[i]) * f >> 10);
+}
+// a plane's pixels reduced 2^s times, from a row of w blocks (the top-left
+// (8 >> s)^2 coefficients' DCT of that size, its pixels times 8 >> s:
+// as libjpeg's scaled decoding), into out (8 >> s rows of w (8 >> s))
+static void j_row_reduced(const short* coef, const i32* q, int w, int s, i16* out) {
+  static const i32 b4[4][4] = {{4096, 5352, 4096, 2217}, {4096, 2217, -4096, -5352}, {4096, -2217, -4096, 5352}, {4096, -5352, 4096, -2217}};
+  static const i32 b2[2][2] = {{5793, 5793}, {5793, -5793}};
+  const int k = 8 >> s;
+  const sz W = (sz)w * k;
+  for (int bx = 0; bx < w; bx++) {
+    const short* c = coef + (sz)bx * 64;
+    i64 F[16];
+    for (int v = 0; v < k; v++)
+      for (int u = 0; u < k; u++) F[v * k + u] = (i64)c[v * 8 + u] * q[v * 8 + u];
+    for (int y = 0; y < k; y++)
+      for (int x = 0; x < k; x++) {
+        i64 a = 0;
+        if (k == 1) a = F[0] << 26;
+        for (int v = 0; v < k && k > 1; v++)
+          for (int u = 0; u < k; u++) a += (i64)(k == 4 ? b4[y][v] * b4[x][u] : b2[y][v] * b2[x][u]) * F[v * k + u];
+        // (in 1/8 pixels: k times the k x k DCT's, over 2^26)
+        a *= k;
+        out[(sz)y * W + (sz)bx * k + x] = (i16)q_clamp<i64>(j_div_round(a, (i64)1 << 26), -32768, 32767);
+      }
+  }
+}
+// version 9: the blocks of a plane (w x h blocks, of real size rw x rh
+// pixels) predicted from another plane's pixels px (pw x ph, reduced 2^s
+// times: of real size kw x kh before), larger or smaller, resampled with
+// kernel kern (as image libraries do: its support widened by how many
+// times smaller the plane is; pixels past the real size as the last), each
+// block the DCT of its pixels, quantized by q (rounded), clamped; a row of
+// blocks at a time (row()), from the rows of px it takes, resampled across
+// (in 1/2^4 of 1/8 pixels) into a ring of nr rows, then down
+struct JScaler {
+  struct Span {
+    int j0, n;
+    i32* w;
+  };
+  const i16* px;
+  int pw, w, h, W, nr, rb, re;
+  const i32* q;
+  Span *sx, *sy;
+  i32 *wt, *hz;
+
+  void Init() { sx = nullptr, wt = hz = nullptr; }
+  void Quit() {
+    mem_free(hz), mem_free(wt), mem_free(sx);
+    Init();
+  }
+  void open(const i16* px_, int pw_, int ph, int s, i64 kw, i64 kh, i64 rw, i64 rh, int w_, int h_, const i32* q_, int kern) {
+    px = px_, pw = pw_, w = w_, h = h_, q = q_, W = w * 8;
+    const int H = h * 8, R = pj_kern_r[kern];
+    const int ew = (int)q_clamp<i64>((kw + (1 << s) - 1) >> s, 1, pw), eh = (int)q_clamp<i64>((kh + (1 << s) - 1) >> s, 1, ph);
+    // the weights of px's pixels along one direction for the m pixels of
+    // the plane (k, n: the real sizes; lim px's pixels within the real
+    // size), times 2^14 (summing to that), at most 64 of them
+    auto taps = [&](i64 k, i64 n) {
+      const i64 u = n << s, sup = k > u ? (R * k + u - 1) / u + 1 : R + 1;
+      return (int)q_min<i64>(64, 2 * sup + 1);
+    };
+    const int tx = taps(kw, rw), ty = taps(kh, rh);
+    sx = (Span*)mem_alloc(((sz)W + H) * sizeof(Span)), sy = sx + W;
+    wt = (i32*)mem_alloc(((sz)W * tx + (sz)H * ty) * sizeof(i32));
+    auto spans = [&](int m, i64 k, i64 n, int lim, Span* sp, i32* wp) {
+      const i64 u = n << s;  // (a point's place, times 2u, in px's pixels)
+      const i64 sup = k > u ? (R * k + u - 1) / u + 1 : R + 1;  // (px's pixels each side, at most)
+      i64 ws[64];
+      for (int i = 0; i < m; i++) {
+        const i64 ii = i < n ? i : n - 1, c2 = (2 * ii + 1) * k;  // its centre, times 2u
+        i64 j0 = c2 / (2 * u) - sup, j1 = c2 / (2 * u) + sup;
+        if (j0 < 0) j0 = 0;
+        if (j1 > lim - 1) j1 = lim - 1;
+        i64 tot = 0;
+        int cnt = 0, jf = -1;
+        for (i64 j = j0; j <= j1 && cnt < 64; j++) {
+          // t: (j's centre - i's) over the support's scale
+          const i64 d = (2 * j + 1) * u - c2;
+          const i64 T = k > u ? d * 32768 / k : d * 32768 / u;
+          const i64 v = j_kern(kern, T);
+          if (!v && jf < 0) continue;
+          if (jf < 0) jf = (int)j;
+          ws[cnt++] = v, tot += v;
+        }
+        while (cnt > 1 && !ws[cnt - 1]) cnt--;
+        if (jf < 0 || !tot) jf = (int)q_clamp<i64>(c2 / (2 * u), 0, lim - 1), cnt = 1, ws[0] = tot = 1;
+        sp[i].j0 = jf, sp[i].n = cnt, sp[i].w = wp;
+        i32 sum = 0, big = 0;
+        for (int c = 0; c < cnt; c++) {
+          wp[c] = (i32)j_div_round(ws[c] * 16384, tot), sum += wp[c];
+          if (q_abs(wp[c]) > q_abs(wp[big])) big = c;
+        }
+        wp[big] += 16384 - sum;
+        wp += cnt;
+      }
+    };
+    spans(W, kw, rw, ew, sx, wt), spans(H, kh, rh, eh, sy, wt + (sz)W * tx);
+    nr = 1;
+    for (int by = 0; by < h; by++) {
+      int lo, hi;
+      rows(by, lo, hi);
+      if (hi - lo + 1 > nr) nr = hi - lo + 1;
+    }
+    hz = (i32*)mem_alloc((sz)nr * W * sizeof(i32));
+    rb = re = 0;  // (the rows of px in the ring)
+  }
+  // the rows of px that row by of blocks takes
+  void rows(int by, int& lo, int& hi) const {
+    lo = sy[by * 8].j0, hi = lo;
+    for (int y = by * 8; y < by * 8 + 8; y++) lo = q_min(lo, sy[y].j0), hi = q_max(hi, sy[y].j0 + sy[y].n - 1);
+  }
+  // row by of blocks into out (w blocks)
+  void row(int by, short* out) {
+    int lo, hi;
+    rows(by, lo, hi);
+    if (lo < rb || lo > re) rb = re = lo;
+    for (; re <= hi; re++) {
+      const i16* r = px + (sz)re * pw;
+      i32* o = hz + (sz)(re % nr) * W;
+      for (int x = 0; x < W; x++) {
+        i64 a = 0;
+        for (int k = 0; k < sx[x].n; k++) a += (i64)sx[x].w[k] * r[sx[x].j0 + k];
+        o[x] = (i32)q_clamp<i64>(j_div_round(a, 1 << 10), -((i64)1 << 30), (i64)1 << 30);
+      }
+    }
+    if (re - nr > rb) rb = re - nr;
+    for (int bx = 0; bx < w; bx++) {
+      i32 b[64];
+      for (int y = 0; y < 8; y++) {
+        const Span& v = sy[by * 8 + y];
+        i64 a[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (int k = 0; k < v.n; k++) {
+          const i32* r = hz + (sz)((v.j0 + k) % nr) * W + bx * 8;
+          const i64 m = v.w[k];
+          for (int x = 0; x < 8; x++) a[x] += m * r[x];
+        }
+        for (int x = 0; x < 8; x++) b[y * 8 + x] = (i32)q_clamp<i64>(j_div_round(a[x], (i64)1 << 18), -((i64)1 << 20), (i64)1 << 20);
+      }
+      i64 o[64];
+      j_fdct(b, o);
+      short* d = out + (sz)bx * 64;
+      for (int k = 0; k < 64; k++) {
+        const i32 v = (i32)q_clamp<i64>(o[k], -((i64)1 << 30), (i64)1 << 30), qq = q[k];
+        d[k] = (short)q_clamp<i32>(v >= 0 ? (v + qq / 2) / qq : -((-v + qq / 2) / qq), -32767, 32767);
+      }
+    }
+  }
+};
+
 // compressing: the motion (dx, dy) in quarter pixels by which pixels old
 // (W x H) best match cur (old's at (x + dx/4, y + dy/4) cur's at (x, y)):
 // the least mean absolute difference where they overlap, first of the
@@ -349,6 +528,16 @@ struct JModel : Model<f_DEC, LV> {
   short* kp[4];
   int kp_w[4], kp_h[4], kp_sx[4], kp_sy[4];
   i32 kp_q[4][64];
+  // version 9: kp_mode 1 kp the kept part's coefficients, 2 its pixels
+  // reduced 2^kp_s times (kp_pw x kp_ph each; the planes' real sizes kp_rw
+  // x kp_rh); scl the planes' predictions from them while a part is coded
+  // (sc_on; tmp_row()); cur_rw, cur_rh this part's planes' real sizes;
+  // keep_s the reduction the part coded is kept with
+  int kp_mode, kp_s, keep_s;
+  int kp_pw[4], kp_ph[4];
+  i64 kp_rw[4], kp_rh[4], cur_rw[4], cur_rh[4];
+  JScaler scl[4];
+  bool sc_on;
   // the kept part moved, while a part is coded (tmp_row()): the motion; per
   // plane, its pixels' block rows kb at slot kb % 4 (mvtag kb), and the
   // row of blocks predicted
@@ -388,8 +577,9 @@ struct JModel : Model<f_DEC, LV> {
     lcapb = 0;
     ll_on = false;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
-    tm_on = false, kp_nc = 0;
-    for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvrow[c] = nullptr;
+    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0;
+    for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
+    sc_on = false;
   }
   void tm_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true), tls[i].Init(tlsf[i].n);
@@ -430,7 +620,7 @@ struct JModel : Model<f_DEC, LV> {
       tm_on = false;
     }
     for (int c = 0; c < kp_nc; c++) mem_free(kp[c]);
-    kp_nc = 0;
+    kp_nc = 0, kp_mode = 0;
     tmp_close();
     M::Quit();
   }
@@ -630,8 +820,15 @@ struct JModel : Model<f_DEC, LV> {
   // compressor's choices, tmp_pick()). A part of kind kPartJpegKept (keep:
   // compressing, the next image has this one's frame) is kept in its
   // place, at most 2^20 blocks. Returns keep
-  bool tmp_open(bool keep) {
-    bool can = kp_nc == npl;
+  template <class JI>
+  int tmp_open(const JI& ji) {
+    const int keep = ji.keep;
+    for (int c = 0; c < npl; c++) {
+      cur_rw[c] = ((i64)ji.X * ji.hs[c] + ji.maxh - 1) / ji.maxh;
+      cur_rh[c] = ((i64)ji.Y * ji.vs[c] + ji.maxv - 1) / ji.maxv;
+    }
+    if (kp_mode == 2) scaled_open();
+    bool can = kp_nc == npl && kp_mode == 1;
     for (int c = 0; c < npl && can; c++) {
       const JPlane& p = pl[c];
       can = kp_w[c] == p.w && kp_h[c] == p.h && kp_sx[c] == p.sx && kp_sy[c] == p.sy && !memcmp(kp_q[c], p.q, sizeof p.q);
@@ -664,8 +861,95 @@ struct JModel : Model<f_DEC, LV> {
         }
       }
     }
-    if (keep && j_blocks(npl, pl) > ((u64)1 << 20)) err_raise("corrupt stream: a part of more than 2^20 blocks kept");
+    if (keep == 1 && j_blocks(npl, pl) > ((u64)1 << 20)) err_raise("corrupt stream: a part of more than 2^20 blocks kept");
+    if (keep == 2) {
+      // version 9: the reduction the part is kept with
+      keep_s = (int)this->ctl(kCtlKeepS, ENC ? ji.ks : 0);
+      if (keep_s < 0 || keep_s > 3 || (j_blocks(npl, pl) * 64 >> (2 * keep_s)) > ((u64)1 << 26))
+        err_raise("corrupt stream: a part kept reduced %d times", keep_s);
+    }
     return keep;
+  }
+  // version 9: a part that takes a kept one of its shape, larger or smaller
+  // (a camera's photograph before its preview, a preview before the
+  // photograph) as context, its pixels resampled to this part's size:
+  // where the kept part has as many components (or either is gray: the
+  // luma alone), ctl(kCtlTmp) 1 if it does (the compressor's choice: if
+  // the luma DCs' differences from the prediction are below 0.7 of those
+  // from the left neighbours, on average), then ctl(kCtlKern) the kernel
+  // it is resampled with (JScaler; the compressor's: the one whose luma
+  // prediction differs from this part's by the fewest bits, over every 4th
+  // row of blocks, of 64 rows or more; the context's test over those too)
+  void scaled_open() {
+    const int nk = kp_nc < npl ? kp_nc : npl;
+    bool can = kp_nc == npl || nk == 1;
+    for (int c = 0; c < nk && can; c++) can = cur_rw[c] > 0 && cur_rh[c] > 0;
+    if (!can) return;
+    auto open = [&](int c, int kern) {
+      const JPlane& p = pl[c];
+      scl[c].open((const i16*)kp[c], kp_pw[c], kp_ph[c], kp_s, kp_rw[c], kp_rh[c], cur_rw[c], cur_rh[c], p.w, p.h, p.q, kern);
+    };
+    int on = 0, kern = 0;
+    if (ENC) {
+      const JPlane& p = pl[0];
+      const sz rn = (sz)p.w * 64;
+      short* r = (short*)mem_alloc(rn * sizeof(short));
+      const int bs = p.h >= 64 ? 4 : 1;
+      // (the DCs of those rows: of the kernel the least so far in dc[0])
+      short* dcb = (short*)mem_alloc((sz)p.w * p.h * 2 * sizeof(short));
+      short* dc[2] = {dcb, dcb + (sz)p.w * p.h};
+      i64 best = -1;
+      for (int k = 0; k < 4; k++) {
+        open(0, k);
+        i64 l = 0;
+        for (int by = 0; by < p.h; by += bs) {
+          scl[0].row(by, r);
+          const short* f = p.coef + (sz)by * rn;
+          for (sz i = 0; i < rn; i++) {
+            const u32 d = q_abs((i32)f[i] - r[i]);
+            l += d ? 32 - __builtin_clz(d) : 0;
+          }
+          for (int bx = 0; bx < p.w; bx++) dc[1][(sz)by * p.w + bx] = r[(sz)bx * 64];
+        }
+        scl[0].Quit();
+        if (best < 0 || l < best) {
+          short* t = dc[0];
+          best = l, kern = k, dc[0] = dc[1], dc[1] = t;
+        }
+      }
+      on = tmp_dc_pick(dc[0], bs);
+      mem_free(dcb), mem_free(r);
+    }
+    on = (int)this->ctl(kCtlTmp, on);
+    if (on < 0 || on > 1) err_raise("corrupt stream: a part's context flag %d", on);
+    if (!on) return;
+    kern = (int)this->ctl(kCtlKern, kern);
+    if (kern < 0 || kern > 3) err_raise("corrupt stream: a part's kernel %d", kern);
+    if (!tm_on) tm_init();
+    for (int c = 0; c < nk; c++) {
+      open(c, kern);
+      mvrow[c] = (short*)mem_alloc((sz)pl[c].w * 64 * sizeof(short));
+      pl[c].prev = mvrow[c], pl[c].prow = true;
+    }
+    sc_on = true;
+  }
+  // compressing: whether the luma DCs predicted (dc, one a block, of every
+  // bs-th row of blocks) are nearer this part's than its blocks' DCs are to
+  // their left neighbours' (below 0.7 of that, on average), of 16 luma
+  // blocks at least (before a cut)
+  int tmp_dc_pick(const short* dc, int bs) const {
+    const JPlane& p = pl[0];
+    auto live = [&](int bx, int by) { return !p.cut_on || !p.cut_dc || j_cut_mcu(p.cut_inter, p.cut_hs, p.cut_vs, p.cut_mx, p.cut_bw, bx, by) < p.cut_k; };
+    i64 st = 0, ss = 0, nt = 0, ns = 0;
+    for (int by = 0; by < p.h; by += bs)
+      for (int bx = 0; bx < p.w; bx++) {
+        if (!live(bx, by)) continue;
+        const sz i = ((sz)by * p.w + bx) * 64;
+        st += q_abs64((i64)p.coef[i] - dc[(sz)by * p.w + bx]), nt++;
+        if (bx && live(bx - 1, by)) ss += q_abs64((i64)p.coef[i] - p.coef[i - 64]), ns++;
+      }
+    if (nt < 16) return 0;
+    return 10 * st * ns < 7 * ss * nt || !st;
   }
   // compressing: whether the kept part's luma DCs are nearer this part's
   // than its blocks' DCs are to their left neighbours' (less than 0.7 of
@@ -727,6 +1011,10 @@ struct JModel : Model<f_DEC, LV> {
   }
   // the row by of plane c's blocks predicted by the kept part moved
   void tmp_row(int c, int by) {
+    if (sc_on) {
+      scl[c].row(by, mvrow[c]);
+      return;
+    }
     const JPlane& p = pl[c];
     const sz W = (sz)p.w * 8;
     auto row = [&](int y) -> const i16* {
@@ -738,22 +1026,38 @@ struct JModel : Model<f_DEC, LV> {
     j_moved_row(row, p.w, p.h, p.sx, p.sy, mv_dx, mv_dy, p.q, by, mvrow[c]);
   }
   void tmp_close() {
+    sc_on = false;
     for (int c = 0; c < 4; c++) {
+      scl[c].Quit();
       if (mvpx[c]) mem_free(mvpx[c]), mvpx[c] = nullptr;
       if (mvrow[c]) mem_free(mvrow[c]), mvrow[c] = nullptr;
     }
   }
-  // the part just coded kept (its planes as coded)
-  void tmp_keep() {
+  // the part just coded kept: mode 1 its planes as coded; 2 (version 9)
+  // their pixels reduced 2^keep_s times (j_row_reduced())
+  void tmp_keep(int mode) {
     for (int c = 0; c < kp_nc; c++) mem_free(kp[c]);
-    kp_nc = npl;
+    kp_nc = npl, kp_mode = mode, kp_s = keep_s;
     for (int c = 0; c < npl; c++) {
       const JPlane& p = pl[c];
-      sz n = (sz)p.w * p.h * 64;
-      kp[c] = (short*)mem_alloc(n * sizeof(short));
-      memcpy(kp[c], p.coef, n * sizeof(short));
       kp_w[c] = p.w, kp_h[c] = p.h, kp_sx[c] = p.sx, kp_sy[c] = p.sy;
       memcpy(kp_q[c], p.q, sizeof p.q);
+      kp_rw[c] = cur_rw[c], kp_rh[c] = cur_rh[c];
+      sz n = (sz)p.w * p.h * 64;
+      if (mode == 1) {
+        kp[c] = (short*)mem_alloc(n * sizeof(short));
+        memcpy(kp[c], p.coef, n * sizeof(short));
+        continue;
+      }
+      const int s = keep_s, rs = 8 >> s;
+      kp_pw[c] = (p.w * 8) >> s, kp_ph[c] = (p.h * 8) >> s;
+      i16* o = (i16*)mem_alloc((sz)kp_pw[c] * kp_ph[c] * sizeof(i16));
+      for (int by = 0; by < p.h; by++) {
+        i16* r = o + (sz)by * rs * kp_pw[c];
+        if (s) j_row_reduced(p.coef + (sz)by * p.w * 64, p.q, p.w, s, r);
+        else j_row_pixels(p.coef + (sz)by * p.w * 64, p.q, p.w, r);
+      }
+      kp[c] = (short*)o;
     }
   }
 
@@ -844,7 +1148,7 @@ struct JModel : Model<f_DEC, LV> {
       for (int c = 0; c < npl; c++) pl[c].rsv = (JSide*)mem_alloc((sz)pl[c].h * sizeof(JSide));
       stitch_open();
     }
-    const bool keep = ji.tmp && tmp_open(ji.keep);
+    const int keep = ji.tmp ? tmp_open(ji) : 0;
     for (int c = 0; c < npl; c++) {
       JPlane& P = pl[c];
       for (int by = 0; by < P.h; by++) {
@@ -857,7 +1161,7 @@ struct JModel : Model<f_DEC, LV> {
       }
     }
     if (ji.stitch) edge_push(npl && pl[0].lft);
-    if (keep) tmp_keep();
+    if (keep) tmp_keep(keep);
     tmp_close();
     planes_close();
   }

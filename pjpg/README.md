@@ -30,8 +30,8 @@ three runs of each file, totals over each set:
 |---|---:|---:|---:|---:|---:|---:|---:|
 | photographs not used in tuning | 19 | 940,741 | 653,453 | 635,043 | -2.82 % | 3.26 s, 2.19 s | 3.18 s, 2.13 s |
 | the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,191,056 | -2.03 % | 11.31 s, 7.49 s | 11.55 s, 7.47 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 6,000,890 | -3.71 % | 37.81 s, 23.65 s | 38.08 s, 23.98 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 3,115,732 | -2.77 % | 23.98 s, 14.70 s | 26.65 s, 15.58 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,871,391 | -5.79 % | 37.81 s, 23.65 s | 38.08 s, 23.98 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,986,251 | -6.81 % | 23.98 s, 14.70 s | 26.65 s, 15.58 s |
 | text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 31,027 | -13.30 % | 0.37 s, 0.25 s | 0.36 s, 0.26 s |
 | text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,127 | -1.72 % | 1.40 s, 1.02 s | 1.53 s, 1.06 s |
 
@@ -71,7 +71,7 @@ the kinds komla-jpeg supports:
 | Images | Files | Input | komla-jpeg -3 | pjpg | Size |
 |---|---:|---:|---:|---:|---:|
 | progressive, last refinement scans missing | 9 | 193,272 | 152,855 | 139,645 | -8.64 % |
-| with Exif or JFXX thumbnails | 18 | 4,813,895 | 3,467,529 | 3,412,332 | -1.59 % |
+| with Exif or JFXX thumbnails | 18 | 4,813,895 | 3,467,529 | 3,399,478 | -1.96 % |
 | the same, cut short inside the main image | 6 | 1,595,013 | 1,146,485 | 1,133,084 | -1.17 % |
 
 pjpg's archive is the smaller one for each of them, and pjpg is faster on every file,
@@ -188,7 +188,18 @@ frame, the compressor keeps an image, finds the motion to the next (in quarter p
 the model predicts that one's blocks from the kept one's pixels moved by it too (an AVI of 30
 frames of footage: 306,034 bytes instead of 315,763; made ones of 640x480, a still scene
 733,378 instead of 1,332,480, a pan 658,880 instead of 1,261,007; three photographs of
-3000x2000 a few pixels apart 877,949 instead of 1,255,046). A damaged image, whose scan decodes to what does not
+3000x2000 a few pixels apart 877,949 instead of 1,255,046). An image after one of its shape
+but another size or form (a camera's preview after its photograph or before it, a picture
+saved again with other sampling), or inside it (its thumbnail), takes that one as context: the compressor keeps that
+one's pixels (a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no
+smaller than the other, 8 times at most), and the model predicts the image's blocks from
+them resampled to its size with one of four kernels (box, triangle, cubic, Lanczos-3: the
+compressor picks the one whose luma prediction is nearest). A 4096x3072 photograph with a
+preview of 1638x1228 after it takes 916,209 bytes instead of 1,079,632 (the preview 47,236
+instead of 210,659), with the preview before it 959,375 instead of 1,090,271 (the
+photograph 15 % smaller); with a 640x480 preview after it 880,003 instead of 917,389; a
+picture saved twice (4:2:0, then 4:4:4 progressive) 75,281 instead of 114,414; where one of
+the two is gray, the luma alone (a gray image's colour thumbnail). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
 marker early, is recoded as if the file were cut short where the damage is, the rest of it
 raw bytes (no change in the archive's format): 180 damaged copies of the corpus's images (a bit flipped, 16 bytes zeroed, 5
@@ -201,12 +212,13 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x08 0x03                       magic, format version 8, level 3
+"PJPG" 0x09 0x03                       magic, format version 9, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
   parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image, 3 JPEG image cut short,
-                                       4 JPEG image kept for the next (version 8)
+                                       4 JPEG image kept for the next (version 8),
+                                       5 JPEG image kept as pixels (version 9)
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
                 standard Huffman and quantization tables, and libjpeg's optimal
@@ -236,6 +248,13 @@ range-coded:
                 has the part's form, whether its blocks are the part's context,
                 and if they are, the motion: its pixels' offset in quarter luma
                 pixels, by which they are moved first (version 8)
+    resized:    then, where the image kept (kind 5: kept for one of its shape
+                after it, of another size or form, or for a smaller one inside
+                it) has as many components (or either is gray: the luma
+                alone), whether its pixels, resampled to the part's size, are
+                its context, and if they are, the kernel; then, in the image
+                kept, how many times (1, 2, 4 or 8) its pixels are reduced
+                (version 9)
     lossless:   as a JPEG part, the samples in the coefficients' place: for each
                 group of components of one size (all of them, or one by one),
                 the period of its mosaic (1 to 4: how far along a row the next
@@ -248,18 +267,18 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x08 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x09 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 to 7 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 8 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
 image's tables were given, whose images that do not define a table take 1s for it; version 6:
 before parts continued earlier ones; version 7: before images took the image before as
-context).
+context; version 8: before images took one of another size as context).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

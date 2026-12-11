@@ -32,6 +32,14 @@ static INLINE u32 q_abs(i32 v) { return v < 0 ? 0u - (u32)v : (u32)v; }
 static INLINE u64 q_abs64(i64 v) { return v < 0 ? 0ull - (u64)v : (u64)v; }
 static INLINE i32 q_clip(i32 v, i32 m) { return v < -m ? -m : v > m ? m : v; }
 template <class T>
+static INLINE T q_min(T a, T b) {
+  return a < b ? a : b;
+}
+template <class T>
+static INLINE T q_max(T a, T b) {
+  return a > b ? a : b;
+}
+template <class T>
 static INLINE T q_clamp(T v, T lo, T hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
