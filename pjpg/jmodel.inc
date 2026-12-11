@@ -563,6 +563,9 @@ struct JModel : Model<f_DEC, LV> {
   // (sc_on; tmp_row()); cur_rw, cur_rh this part's planes' real sizes;
   // keep_s the reduction the part coded is kept with
   int kp_mode, kp_s, keep_s;
+  // version 19: whether the kept part is in a transposed part's layout
+  // (kept_orient())
+  bool kp_tr;
   int kp_pw[4], kp_ph[4];
   i64 kp_rw[4], kp_rh[4], cur_rw[4], cur_rh[4];
   JScaler scl[4];
@@ -648,7 +651,7 @@ struct JModel : Model<f_DEC, LV> {
       for (int j = 0; j <= 2 * kLsT; j++) lsr_w[k][j] = j < 2 * kLsT ? 8192 : 0;
     lk_nc = 0, lk2_nc = 0, ltm_on = false;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
-    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0;
+    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
     sc_on = false;
   }
@@ -698,7 +701,7 @@ struct JModel : Model<f_DEC, LV> {
       tm_on = false;
     }
     for (int c = 0; c < kp_nc; c++) mem_free(kp[c]);
-    kp_nc = 0, kp_mode = 0;
+    kp_nc = 0, kp_mode = 0, kp_tr = false;
     tmp_close();
     M::Quit();
   }
@@ -1111,6 +1114,69 @@ struct JModel : Model<f_DEC, LV> {
       scl[c].Quit();
       if (mvpx[c]) mem_free(mvpx[c]), mvpx[c] = nullptr;
       if (mvrow[c]) mem_free(mvrow[c]), mvrow[c] = nullptr;
+    }
+  }
+  // In place, a w x h matrix of e shorts each (e 64: blocks, each
+  // transposed too; 1: samples), row by row, transposed (to h x w):
+  // element i (y w + x) goes to x h + y, i h mod (w h - 1), so each takes
+  // the one at its position w mod (w h - 1), along the cycles, a bit a
+  // position marking those moved (version 19: a plane coded transposed,
+  // PjCoro::code_tr(), and a kept part, kept_orient(): no second copy)
+  static void transpose_in(short* p, int w, int h, int e) {
+    const u64 n = (u64)w * h;
+    if (n < 2) {
+      if (n && e == 64) blk_tr(p, p);
+      return;
+    }
+    u8* seen = (u8*)mem_alloc((sz)(n + 7) / 8);
+    memset(seen, 0, (sz)(n + 7) / 8);
+    short t[64];
+    auto put = [&](short* d, const short* s) {
+      if (e == 64) blk_tr(d, s);
+      else d[0] = s[0];
+    };
+    for (u64 s = 0; s < n; s++) {
+      if (seen[s >> 3] >> (s & 7) & 1) continue;
+      memcpy(t, p + s * e, (sz)e * sizeof(short));
+      u64 cur = s;
+      for (;;) {
+        seen[cur >> 3] |= (u8)(1 << (cur & 7));
+        const u64 src = cur == n - 1 ? cur : cur * (u64)w % (n - 1);
+        if (src == s) {
+          put(p + cur * e, t);
+          break;
+        }
+        put(p + cur * e, p + src * e);
+        cur = src;
+      }
+    }
+    mem_free(seen);
+  }
+  // a block transposed: (u, v) to (v, u) (d may be s)
+  static void blk_tr(short* d, const short* s) {
+    short o[64];
+    for (int r = 0; r < 8; r++)
+      for (int c = 0; c < 8; c++) o[c * 8 + r] = s[r * 8 + c];
+    memcpy(d, o, sizeof o);
+  }
+  // version 19: the kept part in the layout of the part coded next, tr
+  // (transposed, PjCoro::code_tr()) or not: transposed if it is in the
+  // other (a burst of portraits takes the photograph before as context, as
+  // a camera's preview after one does)
+  void kept_orient(bool tr) {
+    if (kp_tr == tr) return;
+    kp_tr = tr;
+    auto sw = [](auto& a, auto& b) {
+      auto x = a;
+      a = b, b = x;
+    };
+    for (int c = 0; c < kp_nc; c++) {
+      if (kp_mode == 1) transpose_in(kp[c], kp_w[c], kp_h[c], 64);
+      else transpose_in(kp[c], kp_pw[c], kp_ph[c], 1), sw(kp_pw[c], kp_ph[c]);
+      i32 q[64];
+      for (int k = 0; k < 64; k++) q[k] = kp_q[c][(k & 7) * 8 + (k >> 3)];
+      memcpy(kp_q[c], q, sizeof q);
+      sw(kp_w[c], kp_h[c]), sw(kp_sx[c], kp_sy[c]), sw(kp_rw[c], kp_rh[c]);
     }
   }
   // the part just coded kept: mode 1 its planes as coded; 2 (version 9)

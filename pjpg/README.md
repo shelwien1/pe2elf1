@@ -73,7 +73,13 @@ both sets learn the first six frames of each plane index, and each family takes,
 next frames, the set that coded the last of them in fewer bits. An AVI of 30 frames is
 292,035 bytes instead of 306,034, a DICOM file of 120 colour frames 2,813,727 instead of
 2,863,648, for 8 to 21 % more time (most for the DICOM file, all of whose families then take
-komla-jpeg's set: 18.7 s instead of 15.9).
+komla-jpeg's set: 18.7 s instead of 15.9). Since version 19 an image stored on its side by its EXIF
+orientation (5 to 8: a camera's portrait photograph) is coded transposed, as it is shown: the
+model's contexts favour one axis (the 56 photographs transposed by jpegtran 0.46 % larger, 49
+of them, by up to 1.27 %). Those 56, so stored, are 37,392,230 bytes instead of 37,562,907
+(the 56 upright, without their EXIF block, 37,389,276), 49 smaller, by up to 1.22 %; a 12.6 MP
+photograph at quality 92 869,032 bytes instead of 879,553, in the same time and memory (its
+planes transposed in place).
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -289,7 +295,9 @@ preview of 1638x1228 after it takes 916,209 bytes instead of 1,079,632 (the prev
 instead of 210,659), with the preview before it 959,375 instead of 1,090,271 (the
 photograph 15 % smaller); with a 640x480 preview after it 880,003 instead of 917,389; a
 picture saved twice (4:2:0, then 4:4:4 progressive) 75,281 instead of 114,414; where one of
-the two is gray, the luma alone (a gray image's colour thumbnail). A damaged image, whose scan decodes to what does not
+the two is gray, the luma alone (a gray image's colour thumbnail). An image stored on its side,
+its EXIF orientation 5 to 8 (a camera's portrait photograph), is coded transposed, as it is
+shown: the model's contexts favour upright content (version 19). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
 marker early, is recoded as if the file were cut short where the damage is, the rest of it
 raw bytes (no change in the archive's format): 180 damaged copies of the corpus's images (a bit flipped, 16 bytes zeroed, 5
@@ -313,7 +321,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x12 0x03                       magic, format version 18, level 3
+"PJPG" 0x13 0x03                       magic, format version 19, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -348,6 +356,10 @@ range-coded:
                 the one given last for its slot, or a new one (a standard one
                 named, or its values); a TIFF's JPEG strips take theirs from
                 the TIFF's JPEGTables (version 6)
+    turned:     after those, of an image neither lossless nor cut, whether its
+                coefficients are coded transposed: block (x, y) as (y, x), its
+                coefficient (u, v) as (v, u) (where its EXIF orientation is 5
+                to 8: stored on its side; version 19)
     continues:  before a JPEG part's coefficients (not a lossless one's): the
                 distance back of the part whose bottom row is the row above
                 its first (0 none; where some part kept has its components,
@@ -391,11 +403,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x11 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x13 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x11 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x13 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -407,7 +419,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 17 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 18 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -418,7 +430,8 @@ JPEG-LS images; version 10: before lossless images took the frame before as cont
 version 11: before cut JPEG-LS images; version 12: before base64 and hex text; version 13:
 before segmented archives; version 14: before the second set of value contexts; version 15:
 before that set was tried only in planes quantized finely; version 16: before a sequence's
-frames were learnt by both sets; version 17: before near-lossless JPEG-LS images).
+frames were learnt by both sets; version 17: before near-lossless JPEG-LS images; version
+18: before images were coded transposed).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

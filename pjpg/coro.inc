@@ -103,9 +103,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // finely (JInfo::vfine); 17: in a sequence of frames, both sets learning
 // the first frames of each index and each family taking the one that
 // coded the last in fewer bits (JInfo::vseq); 18: near-lossless JPEG-LS
-// images (JInfo::lsnear). The decompressor reads versions 1 to 17 too,
-// without what came later.
-const u8 kVersion = 18, kVersionMin = 1;
+// images (JInfo::lsnear); 19: images stored on their side, by their EXIF
+// orientation, coded transposed (kCtlTr, PjCoro::code_dct()). The
+// decompressor reads versions 1 to 18 too, without what came later.
+const u8 kVersion = 19, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
@@ -1724,6 +1725,91 @@ struct PjCoro : JModel<f_DEC, LV> {
     qs_to = src_off + j;
   }
 
+  // compressing: whether an image's header blob (from its SOI) says it is
+  // stored on its side: its first APP1 Exif segment's IFD0 has the
+  // orientation (tag 0x112, one SHORT) 5 to 8 (transposed, turned a
+  // quarter clockwise, transverse, a quarter anticlockwise). A camera holds
+  // its sensor's rows level and writes how the picture was held: a portrait
+  // photograph is stored on its side, and the model, tuned on upright
+  // photographs, codes it transposed in fewer bits (PLAN.md section 16)
+  static int exif_side(const u8* b, size_t n) {
+    size_t i = 2;
+    if (n < 4 || b[0] != 0xFF || b[1] != 0xD8) return 0;
+    while (i + 4 <= n && b[i] == 0xFF) {
+      const int m = b[i + 1];
+      if (m == 0xFF) {  // (a fill byte)
+        i++;
+        continue;
+      }
+      if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) {
+        i += 2;
+        continue;
+      }
+      if (m == 0xDA || m == 0xD9 || (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)) return 0;
+      const size_t len = (size_t)b[i + 2] << 8 | b[i + 3];
+      if (len < 2 || i + 2 + len > n) return 0;
+      if (m == 0xE1 && len >= 16 && !memcmp(b + i + 4, "Exif\0\0", 6)) {
+        const u8* t = b + i + 10;
+        const size_t tn = len - 8;
+        const bool le = t[0] == 'I' && t[1] == 'I';
+        if (!le && !(t[0] == 'M' && t[1] == 'M')) return 0;
+        auto u16at = [&](size_t o) { return le ? (u32)t[o] | (u32)t[o + 1] << 8 : (u32)t[o] << 8 | t[o + 1]; };
+        auto u32at = [&](size_t o) { return le ? u16at(o) | u16at(o + 2) << 16 : u16at(o) << 16 | u16at(o + 2); };
+        if (u16at(2) != 42) return 0;
+        const size_t ifd = u32at(4);
+        if (ifd < 8 || ifd + 2 > tn) return 0;
+        const size_t ne = u16at(ifd);
+        for (size_t e = 0; e < ne && ifd + 2 + 12 * e + 12 <= tn; e++) {
+          const size_t o = ifd + 2 + 12 * e;
+          if (u16at(o) != 0x112) continue;
+          if (u16at(o + 2) != 3 || u32at(o + 4) != 1) return 0;
+          const u32 v = u16at(o + 8);
+          return v >= 5 && v <= 8;
+        }
+        return 0;
+      }
+      i += 2 + len;
+    }
+    return 0;
+  }
+  // version 19: an image neither lossless nor cut: ctl(kCtlTr) 1 if it is
+  // coded transposed (the compressor's choice, exif_side()), its planes
+  // coded from (or decoded into) pl[]
+  void code_dct(short** pl) {
+    int t = 0;
+    if (ver >= 19 && !ji.cut) {
+      t = (int)this->ctl(kCtlTr, ENC ? exif_side(blob.data(), blob.size()) : 0);
+      if (t < 0 || t > 1) err_raise("corrupt stream: an image's transposition flag %d", t);
+    }
+    this->kept_orient(t != 0);
+    if (t) code_tr(pl);
+    else this->code_jpeg(ji, pl);
+  }
+  // an image coded transposed: its planes, their blocks, sampling factors,
+  // sizes and tables transposed (a part kept before it too:
+  // JModel::kept_orient(); it is kept so), neither continuing earlier parts
+  // nor kept for later ones to continue (no edges: a TIFF's strips have no
+  // EXIF orientation)
+  void code_tr(short** pl) {
+    JInfo jt = ji;
+    auto sw = [](int& a, int& b) {
+      const int x = a;
+      a = b, b = x;
+    };
+    sw(jt.maxh, jt.maxv), sw(jt.X, jt.Y);
+    jt.stitch = false;
+    // the planes transposed in place (the decompressor's are zeros: coded
+    // so, then transposed), the compressor's back after
+    for (int c = 0; c < ji.nc; c++) {
+      sw(jt.hs[c], jt.vs[c]), sw(jt.pw[c], jt.ph[c]), sw(jt.bw[c], jt.bh[c]);
+      for (int r = 0; r < 8; r++)
+        for (int k = 0; k < 8; k++) jt.q[c][k * 8 + r] = ji.q[c][r * 8 + k], jt.sh[c][k * 8 + r] = ji.sh[c][r * 8 + k];
+      if (ENC) this->transpose_in(pl[c], ji.pw[c], ji.ph[c], 64);
+    }
+    this->code_jpeg(jt, pl);
+    for (int c = 0; c < ji.nc; c++) this->transpose_in(pl[c], jt.pw[c], jt.ph[c], 64);
+  }
+
   void code_head() {
     this->ctl(kCtlBlobLen, (i64)blob.size());
     code_blob(blob.size());
@@ -1746,7 +1832,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
 #endif
     if (ji.lossless) this->code_ll(ji, pl);
-    else this->code_jpeg(ji, pl);
+    else code_dct(pl);
   }
   void code_tail(size_t s, size_t len) {
     if (!walk_write<kHostCode>(src.data() + s, len)) err_raise("internal: a verified image did not code");
@@ -1937,7 +2023,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       pl[c] = planes[c].data();
     }
     if (ji.lossless) this->code_ll(ji, pl);
-    else this->code_jpeg(ji, pl);
+    else code_dct(pl);
   }
 
   // decompressing: a part of kind (raw bytes or an image) into the output

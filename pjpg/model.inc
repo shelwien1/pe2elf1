@@ -42,11 +42,12 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
                                           "edge counts", "7x7 values", "edge values", "DC values",
                                           "lossless samples"};
 
-// what ctl codes (kCtlLl*: a lossless image's, JModel::code_ll_group())
+// what ctl codes (kCtlLl*: a lossless image's, JModel::code_ll_group();
+// kCtlTr, version 19: an image coded transposed, PjCoro::code_dct())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlN
 };
 // part kinds
 enum { kPartEnd, kPartRaw, kPartJpeg, kPartJpegCut, kPartJpegKept, kPartJpegKeptS, kPartText };
