@@ -577,6 +577,17 @@ struct JModel : Model<f_DEC, LV> {
   i64 gcfl[4][4];
   u64 nblocks;  // blocks coded (the mixers' rate)
   int capb;     // the tables' rows: at most 2^capb (jv_fam::cap())
+  // the set each value family takes in this plane (version 15, vpair(): 0
+  // ac, ed, dc; 1 its other set, ah, eh, dh), and whether the plane's trial
+  // of both is on
+  int vs_[3];
+  bool vt_;
+  // each plane index's sets, as its first trial chose them (-1: none yet);
+  // later planes of that index take them without a trial (one after the
+  // first would be unfair: the other set has learnt only the first trial's
+  // rows, so on an image that repeats them it would seem far better and then
+  // code the rest unlearnt; of a damaged file with an image twice, 1 % lost)
+  signed char vdec_[4][3];
   bool fits_on;  // the fits made (fits_init(), at the first image: an
                  // archive of bytes alone needs none of their 800 KB)
   // lossless images (code_ll()): the fits and the predictions' errors by
@@ -612,6 +623,8 @@ struct JModel : Model<f_DEC, LV> {
     memset(gcfl, 0, sizeof gcfl);
     nblocks = 0;
     capb = 0;
+    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
+    memset(vdec_, -1, sizeof vdec_);
     npl = 0;
     nsamp = 0;
     lcapb = 0;
@@ -684,7 +697,8 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < npl; c++) total += ji.reached(c);
     int b = 64 - __builtin_clzll(total ? total : 1) + PJ_CAPD;
     b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
-    if (b > capb) capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b);
+    if (b > capb) capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b), this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);
+    if (total >= kHugeMin) this->vhuge();
     for (int c = 0; c < npl; c++) {
       JPlane& p = pl[c];
       p.w = ji.pw[c], p.h = ji.ph[c];
@@ -1199,8 +1213,38 @@ struct JModel : Model<f_DEC, LV> {
     const int keep = ji.tmp ? tmp_open(ji) : 0;
     for (int c = 0; c < npl; c++) {
       JPlane& P = pl[c];
+      // (version 15) the archive's first plane of each index with kVtMin
+      // blocks or more: its first eighth of rows (kVtMax blocks at most)
+      // coded by ac, ed and dc, which ah, eh and dh learn too (dry), the bits
+      // each would take counted over the second half of those rows; then
+      // each value family as the one of its two that took fewer, in this
+      // plane and the later ones of its index (komla-jpeg -3's contexts,
+      // finer, win on some images: a smooth photo at quality 99 4 % smaller;
+      // a smaller plane, a thumbnail's, takes ac, ed and dc, whose coarser
+      // contexts learn faster)
+      const bool big = (u64)P.w * (u64)P.h >= kVtMin, known = big && c < 4 && vdec_[c][0] >= 0;
+      int tr = ji.vtry && big && !known && c < 4 ? (P.h + 7) / 8 : 0;
+      if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
+      if (tr == 1) tr = 2;
+      for (int k = 0; k < 3; k++) vs_[k] = known ? vdec_[c][k] : 0;
+      vt_ = tr > 0;
+      if (tr) this->valt_map();
+      this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = vt_;
       for (int by = 0; by < P.h; by++) {
+        if (tr && by == tr / 2) vmeter(true);
+        if (tr && by == tr) {
+          vs_[0] = vpick(this->v_ah.cost, this->v_ac.cost);
+          vs_[1] = vpick(this->v_eh.cost, this->v_ed.cost);
+          vs_[2] = vpick(this->v_dh.cost, this->v_dc.cost);
+          // (kept unless nothing was metered: an image cut in the trial)
+          if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost)
+            for (int k = 0; k < 3; k++) vdec_[c][k] = (signed char)vs_[k];
+          vmeter(false);
+          vt_ = false;
+          this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
+        }
         this->v_ac.boost(nblocks), this->v_ed.boost(nblocks), this->v_dc.boost(nblocks);
+        this->v_ah.boost(nblocks), this->v_eh.boost(nblocks), this->v_dh.boost(nblocks);
         if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
         if (P.prow) tmp_row(c, by);
         for (int bx = 0; bx < P.w; bx++) code_block(c, bx, by);
@@ -1208,10 +1252,50 @@ struct JModel : Model<f_DEC, LV> {
         nblocks += (u64)P.w;
       }
     }
+    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
+    this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
+    vmeter(false);
     if (ji.stitch) edge_push(npl && pl[0].lft);
     if (keep) tmp_keep(keep);
     tmp_close();
     planes_close();
+  }
+  static const u64 kVtMin = 4096;
+  // the trial's blocks at most (rounded up to whole rows): on the 56
+  // photographs as small as with none, a smooth photograph of 20 MP at
+  // quality 99 0.2 % smaller (its other set taken sooner), and the trial
+  // of a large image shorter
+  static const u64 kVtMax = 16384;
+  // an image of this many blocks or more: the value tables on 2 MB pages
+  // (Model::vhuge(); one of fewer reaches too few of their rows, and would
+  // take a page of 2 MB where it took one of 4 KB)
+  static const u64 kHugeMin = (u64)1 << 17;
+  // the other set if it took fewer bits by more than 1/256 (on 56
+  // photographs a margin of 0 took the other set where it then lost, of 2
+  // or 4 left it where it would win)
+  static bool vpick(u64 h, u64 a) { return h * 256 < a * 255; }
+  // the six value families' meters on (their costs from 0) or off
+  void vmeter(bool on) {
+    this->v_ac.meter = this->v_ed.meter = this->v_dc.meter = on;
+    this->v_ah.meter = this->v_eh.meter = this->v_dh.meter = on;
+    this->v_ac.cost = this->v_ed.cost = this->v_dc.cost = 0;
+    this->v_ah.cost = this->v_eh.cost = this->v_dh.cost = 0;
+  }
+  // a value of family a, or of h, its other set, if this plane took it
+  // (vs_[k]); while the plane's trial is on, a codes it and h learns it
+  template <class FA, class FH, class V>
+  INLINE i32 vpair(FA& a, FH& h, int k, const V& D, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
+    if (vs_[k]) {
+      h.make_select(D);
+      return h.value(v, mz, p8, s8, mu8, err);
+    }
+    a.make_select(D);
+    v = a.value(v, mz, p8, s8, mu8, err);
+    if (vt_) {
+      h.make_select(D);
+      h.value(v, mz, p8, s8, mu8, err);
+    }
+    return v;
   }
 
   // a count of nonzeros: 6 bits (the interior) or 3 (an edge)
@@ -1419,8 +1503,7 @@ struct JModel : Model<f_DEC, LV> {
       D.pc = q_clip(prev_c, 8) + 8, D.lnz = (int)q_mb(last_nz);
       D.nb = (int)q_mb(q_abs(va) + q_abs(vl)), D.cc = (int)q_mb(q_abs(c1) + q_abs(c8));
       if (tm) D.pc = q_clip(pv[n], 8) + 8;  // the kept block's value
-      this->v_ac.make_select(D);
-      i32 val = this->v_ac.value(cur[n], left != rem, luma ? 2 * (i32)wavg : px, pls, pls, ls_err[lsi]);
+      i32 val = vpair(this->v_ac, this->v_ah, 0, D, cur[n], left != rem, luma ? 2 * (i32)wavg : px, pls, pls, ls_err[lsi]);
       this->tc_syms[STG_AC]++;
       cur[n] = (short)val;
       j_ls_set(T, n, val, q[n]);
@@ -1509,9 +1592,8 @@ struct JModel : Model<f_DEC, LV> {
         D.lpbl = luma ? D.pbl : 0, D.lact = luma ? D.act : 0;
         D.xpx = luma ? 0 : (int)q_pb(px), D.xpbl = luma ? 0 : D.pbl;
         if (tm) D.svn = q_clip(pv[n], 8) + 8;  // the kept block's value
-        this->v_ed.make_select(D);
         i32 p6 = pr[i][6];
-        i32 val = this->v_ed.value(cur[n], eleft != (u32)(8 - i), p6, p6, p6, econf);
+        i32 val = vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, p6, econf);
         this->tc_syms[STG_ED]++;
         cur[n] = (short)val;
         if (val) eleft--, act += q_abs(val);
@@ -1613,9 +1695,8 @@ struct JModel : Model<f_DEC, LV> {
       D.d2 = q_clip(q_r8(dp[2]) - pred_dc, 15) + 16, D.d3 = q_clip(q_r8(dp[3]) - pred_dc, 15) + 16;
       D.d4 = q_clip(q_r8(dp[4]) - pred_dc, 15) + 16;
       D.aal = (int)q_mb(act_a + act_l);
-      this->v_dc.make_select(D);
       i32 p8 = pdc - 8 * pred_dc;
-      i32 r = this->v_dc.value((i32)cur[0] - pred_dc, true, p8, p8, p8, econf);
+      i32 r = vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, p8, econf);
       this->tc_syms[STG_DC]++;
       i32 v = pred_dc + r;
       P.dcres[rc] = (i16)q_clamp<i32>(r, -32767, 32767);

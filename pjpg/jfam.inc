@@ -209,6 +209,11 @@ struct jv_fam {
   // the parametric model of the value: centre and scale in 1/8 steps
   // (ps8 0: none), and the inputs it gives the decision
   i32 pmu8, ps8, pin, pin2;
+  // a shadow (version 15, Model::vpair()): dry, the values given are learnt
+  // but not coded (decompressing too: the other set decoded them); meter,
+  // the bits each decision would take added to cost (in 1/65536 bits)
+  bool dry, meter;
+  u64 cost;
   i64 pinv;  // 2^32 / ps8, rounded up
   // the tail masses of the value's last few bounds (tail(): one decision's
   // bounds are mostly the last one's), cleared at each value
@@ -230,6 +235,7 @@ struct jv_fam {
     WF = nullptr;
     for (int i = 0; i < 3; i++) A[i].t = nullptr;
     pmu8 = ps8 = pin = pin2 = 0;
+    dry = meter = false, cost = 0;
     lr = C::lr;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
@@ -360,13 +366,19 @@ struct jv_fam {
     u32 p = jv_clamp_p((C::bw0 * p0 + C::bw1 * pa + C::bw2 * pc + C::bw3 * pd + 8) >> 4);
     // the coder takes P(0) in 15 bits
     u32 f = (65536 - p) >> 1;
-    if (!f_DEC && rc->tc_verbose) {
-      u32 p12 = (65536 - p) >> 4;
-      rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
+    if (!dry) {
+      if (!f_DEC && rc->tc_verbose) {
+        u32 p12 = (65536 - p) >> 4;
+        rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
+      }
+      uint bb = b;
+      rc->rc_Process(f, bb);
+      b = bb;
     }
-    uint bb = b;
-    rc->rc_Process(f, bb);
-    b = bb;
+    if (meter) {
+      u32 p12 = (65536 - p) >> 4;
+      cost += pj_cost12[b ? 4096 - p12 : p12];
+    }
 #ifdef H264P_AVX2
     if (vg) {
       alignas(32) u32 o[16];
@@ -390,12 +402,18 @@ struct jv_fam {
   // a mantissa bit below the FULL: P(0) p, coded, learnt
   INLINE u32 lbit(u16& p, u32 b) {
     u32 f = q_clamp<u32>(p >> 1, 64, 32704);
-    if (!f_DEC && rc->tc_verbose) {
-      u32 p12 = f >> 3;
-      rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
-    }
     uint bb = b;
-    rc->rc_Process(f, bb);
+    if (!dry) {
+      if (!f_DEC && rc->tc_verbose) {
+        u32 p12 = f >> 3;
+        rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
+      }
+      rc->rc_Process(f, bb);
+    }
+    if (meter) {
+      u32 p12 = f >> 3;
+      cost += pj_cost12[bb ? 4096 - p12 : p12];
+    }
     if (bb)
       p = (u16)(p - (p >> 6));
     else
@@ -456,7 +474,7 @@ struct jv_fam {
     pmu8 = mu8, ps8 = s8;
     if (s8) pinv = (((i64)1 << 32) + s8 - 1) / s8;
     tk[0] = tk[1] = tk[2] = tk[3] = 0, tn = 0;
-    u32 a = ENC ? q_abs(v) : 0;
+    u32 a = ENC || dry ? q_abs(v) : 0;
     i64 pa = (i64)q_abs(pred8);
     bool on = PARAM && ps8 != 0;
     pin = pin2 = 0;

@@ -23,6 +23,12 @@
 #include "MOD/l3/dc_p.inc"
 #include "MOD/l3/ls_h.inc"
 #include "MOD/l3/ls_p.inc"
+#include "MOD/l3/ah_h.inc"
+#include "MOD/l3/ah_p.inc"
+#include "MOD/l3/eh_h.inc"
+#include "MOD/l3/eh_p.inc"
+#include "MOD/l3/dh_h.inc"
+#include "MOD/l3/dh_p.inc"
 
 struct Lv3 {
   static const int id = 3;  // the archive header's level byte

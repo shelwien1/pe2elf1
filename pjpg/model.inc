@@ -13,10 +13,27 @@
 // (Included by pjpg.inc, inside namespace pj.)
 
 // A family's tables, mapped: zero is every table's starting state, and a
-// page costs memory only once the coder reaches it.
+// page costs memory only once the coder reaches it. (Mapped as pop ones,
+// aligned to 2 MB pages, so that tc_huge() can put a large image's on them.)
 template <class T>
 static T* tc_table() {
-  return (T*)tc_map(sizeof(T));
+  return (T*)tc_map(sizeof(T), "a model table", true);
+}
+template <class T>
+static void tc_untable(T* t) {
+  tc_unmap(t, tc_mapsize(sizeof(T), true));
+}
+// The pages of a table that the coder has not yet reached made 2 MB ones,
+// where the system has them: for an image that reaches nearly all of its
+// rows, as fewer TLB entries then cover it (photographs of 10 and 20 MP
+// coded about 10 % faster)
+template <class T>
+static void tc_huge(T* t) {
+#ifdef TC_HUGE
+  if (t && sizeof(T) >= ((sz)1 << 21)) madvise((void*)t, tc_mapsize(sizeof(T), true), MADV_HUGEPAGE);
+#else
+  (void)t;
+#endif
 }
 
 // where the bits go (-v)
@@ -149,6 +166,7 @@ struct Model : tc_rc<f_DEC> {
   PJ_VFAMS(H_VFAM)
 #undef H_VFAM
   ErrTrap* run_trap;
+  bool vhuge_;  // vhuge() done
 
   MatchModel mb_;
   u64 ctl_last_[kCtlN];
@@ -171,6 +189,7 @@ struct Model : tc_rc<f_DEC> {
     PJ_VFAMS(H_VINIT)
 #undef H_VINIT
     run_trap = nullptr;
+    vhuge_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -221,7 +240,7 @@ struct Model : tc_rc<f_DEC> {
   f_##F.Quit();                                 \
   if (t_##F) {                                  \
     LV::F::quit(t_##F);                         \
-    tc_unmap(t_##F, sizeof(typename LV::F::T)); \
+    tc_untable(t_##F);                          \
     t_##F = nullptr;                            \
   }
     PJ_FAMS(H_QUIT)
@@ -230,7 +249,7 @@ struct Model : tc_rc<f_DEC> {
   v_##F.Quit();                                 \
   if (t_##F) {                                  \
     LV::F::quit(t_##F);                         \
-    tc_unmap(t_##F, sizeof(typename LV::F::T)); \
+    tc_untable(t_##F);                          \
     t_##F = nullptr;                            \
   }
     PJ_VFAMS(H_VQUIT)
@@ -243,16 +262,23 @@ struct Model : tc_rc<f_DEC> {
     PJ_FAMS(H_MAP)
 #undef H_MAP
 #define H_VMAP(F) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, this);
-    PJ_VFAMS(H_VMAP)
-#undef H_VMAP
+    PJ_VMAIN(H_VMAP)
   }
-  u64 table_bytes() const {
-    u64 n = 0;
-#define H_SZ(F) n += sizeof(typename LV::F::T);
-    PJ_FAMS(H_SZ)
-    PJ_VFAMS(H_SZ)
-#undef H_SZ
-    return n;
+  // the other value sets' tables, mapped (once) as a plane first runs its
+  // trial: an archive of small images never takes their memory
+  void valt_map() {
+    if (t_ah) return;
+    PJ_VALT(H_VMAP)
+#undef H_VMAP
+    if (vhuge_) vhuge_ = false, vhuge();
+  }
+  // the value families' tables on 2 MB pages from here on (tc_huge())
+  void vhuge() {
+    if (vhuge_) return;
+    vhuge_ = true;
+#define H_HUGE(F) tc_huge(t_##F);
+    PJ_VFAMS(H_HUGE)
+#undef H_HUGE
   }
   INLINE void stage(int s) { this->tc_stage = s; }
 

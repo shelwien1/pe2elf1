@@ -96,9 +96,12 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // context (kPartJpegKept of a lossless image, kCtlTmp before its samples:
 // a DICOM file's frames); 12: JPEG-LS images cut short (kPartJpegCut,
 // their whole lines); 13: JPEG images inside base64 or hex text
-// (kPartText); 14: segmented archives (kLevelSegs, pj_segments()). The
-// decompressor reads versions 1 to 13 too, without what came later.
-const u8 kVersion = 14, kVersionMin = 1;
+// (kPartText); 14: segmented archives (kLevelSegs, pj_segments()); 15: the
+// value families' other context sets, komla-jpeg -3's, taken where they
+// coded the first rows of the archive's first large plane of an index in
+// fewer bits (JInfo::vtry). The decompressor reads versions 1 to 14 too,
+// without what came later.
+const u8 kVersion = 15, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
@@ -312,6 +315,7 @@ struct JInfo {
   bool ll_rows;  // version 5: the rows the samples are read in, coded
   bool stitch;   // version 7: a part may continue earlier ones (JModel::stitch_open())
   bool tmp;      // version 8: a part may take a kept one's blocks as context (JModel::tmp_open())
+  bool vtry;     // version 15: a plane's value families tried in both sets (JModel::code_planes())
   bool ltmp;     // version 11: a lossless image may take a kept one's samples as context (JModel::code_ll())
   int X, Y;      // the image's size
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -1008,6 +1012,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.ll_rows = ver >= 5;
     ji.stitch = ver >= 7;
     ji.tmp = ver >= 8;
+    ji.vtry = ver >= 15;
     ji.ltmp = ver >= 11;
     jq_start();
     for (;;) {

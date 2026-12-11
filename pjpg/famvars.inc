@@ -9,7 +9,11 @@
 // value is 0 or more.
 
 #define PJ_FAMS(X) X(nz) X(ne) X(sd) X(bin) X(ctl)
-#define PJ_VFAMS(X) X(ac) X(ed) X(dc) X(ls)
+#define PJ_VFAMS(X) X(ac) X(ed) X(dc) X(ls) X(ah) X(eh) X(dh)
+// of them, those mapped as the run starts, and the other sets (version 15),
+// mapped when a plane first runs its trial (jmodel.inc's code_planes)
+#define PJ_VMAIN(X) X(ac) X(ed) X(dc) X(ls)
+#define PJ_VALT(X) X(ah) X(eh) X(dh)
 
 // decision nodes per context: the counts' binary trees (6 bits, 3 bits), the
 // side information's decisions, a byte's tree, ctl's code() nodes
@@ -19,7 +23,7 @@ constexpr int H_sd_ND = 2, H_sd_MND = 1, H_sd_NG = 1;
 constexpr int H_bin_ND = 256, H_bin_MND = 1, H_bin_NG = 1;
 constexpr int H_ctl_ND = TC_NODE, H_ctl_MND = TC_MNODE, H_ctl_NG = 1;
 // the value families: 16 decision slots (jfam.inc)
-constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16;
+constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 16, H_eh_ND = 16, H_dh_ND = 16;
 
 //   nz: the 7x7 count. pred its prediction (0-49), nza nzl the neighbours'
 //       (to 31), lnz the luma blocks' (chroma; 0-49), lact their activity
@@ -87,9 +91,18 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16;
 #define H_FIELD(f, needs) int f;
 #define H_STRUCT(F) struct H_##F##_v { H_##F##_VARS(H_FIELD) };
 PJ_FAMS(H_STRUCT)
-PJ_VFAMS(H_STRUCT)
+H_STRUCT(ac) H_STRUCT(ed) H_STRUCT(dc) H_STRUCT(ls)
 #undef H_STRUCT
 #undef H_FIELD
+//   ah, eh, dh: ac's, ed's and dc's other context sets, komla-jpeg -3's
+//   (version 15: a large plane takes the set that codes its first rows in
+//   fewer bits, JModel::code_planes() and vpair()), with their variables
+#define H_ah_VARS H_ac_VARS
+#define H_eh_VARS H_ed_VARS
+#define H_dh_VARS H_dc_VARS
+typedef H_ac_v H_ah_v;
+typedef H_ed_v H_eh_v;
+typedef H_dc_v H_dh_v;
 
 #ifndef LL_START
 #define LL_START 7

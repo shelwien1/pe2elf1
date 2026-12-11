@@ -50,6 +50,18 @@ the corpus's three frames 14,820 against 25,830 bytes, an AVI of 30 frames (ffmp
 306,034 against 494,232. So are a TIFF's JPEG strips, without their tables (the corpus's
 `x_tiff_jpeg.tif`, since: 36,576 against 51,327).
 
+pjpg's value contexts were tuned on photographs (`PLAN.md` section 15); on some
+high-quality ones komla-jpeg's own contexts do better. Since version 15 both sets are in the
+model, and the first plane of 4,096 blocks or more (luma, and each chroma plane) takes the
+one that coded its first rows in fewer bits, for itself and the later images' planes of that
+size (smaller ones, thumbnails, take pjpg's; the decoder makes the same choice, and nothing
+is coded for it): a smooth 20 MP
+photograph at quality 99 (3,131,701 bytes) is 1,680,054 bytes, komla-jpeg -3's archive
+1,708,298 and version 14's 1,752,942; 56 photographs 0.03 % smaller as a whole, each up to
+1 % smaller or at most 0.1 % larger. That costs 10 to 27 % more time than version 14,
+compressing and decompressing (a 1 MP photograph at quality 99: 1.34 s instead of 1.10;
+komla-jpeg -3 1.68 s), and 40 to 100 MB more memory.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -268,7 +280,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x0E 0x03                       magic, format version 14, level 3
+"PJPG" 0x0F 0x03                       magic, format version 15, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -284,7 +296,11 @@ range-coded:
                 segment, 0 or the length less 2 of a nested image, whose bytes
                 the headers leave out), the coefficients (block by block: the
                 count of nonzero interior coefficients, the interior, the two
-                edges with their counts, the DC), the nested images (each as a
+                edges with their counts, the DC; the values, after the first
+                rows of the archive's first plane of 4,096 blocks or more of
+                each index, with the set of contexts that took fewer bits over
+                them: version 15), the
+                nested images (each as a
                 JPEG part's contents), per scan the side information of the
                 scan writer (end-of-band decisions, then padding bits and tail)
     cut JPEG:   as a JPEG part, its headers ending with the cut scan's header;
@@ -337,11 +353,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x0E 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x0F 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x0E 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x0F 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -353,7 +369,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 13 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 14 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -362,7 +378,7 @@ before parts continued earlier ones; version 7: before images took the image bef
 context; version 8: before images took one of another size as context; version 9: before
 JPEG-LS images; version 10: before lossless images took the frame before as context;
 version 11: before cut JPEG-LS images; version 12: before base64 and hex text; version 13:
-before segmented archives).
+before segmented archives; version 14: before the second set of value contexts).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
