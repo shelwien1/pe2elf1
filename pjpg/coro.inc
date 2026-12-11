@@ -34,6 +34,12 @@
 //               ctl(kCtlLlRow) (version 5), ctl(kCtlLlZero), ctl(kCtlLlBits),
 //               then the samples); the writer recomputes each scan's
 //               differences from them (version 4)
+//   tables      an image that uses a quantization table it does not
+//               define: after the blob (and the cut's MCUs), per such
+//               table, ctl(kCtlQt): 0 none (all 1), 1 the one given last
+//               for its slot, 2 a new one: ctl(kCtlDqt) a standard one as
+//               the blob's, or 0 and its 64 values, ctl(kCtlQtVal) each
+//               (version 6)
 //
 // The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
 // feeds and calls: jp parses a candidate image in the compressor and keeps
@@ -45,9 +51,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // Version 2 (PLAN.md 14, M8): coefficients coded shifted (JInfo's sh) and
 // nested images; 3: cut images; 4: lossless images; 5: a lossless image's
 // rows (kCtlLlRow), and images whose scans take the standard Huffman tables
-// without a DHT (Motion JPEG). The decompressor reads versions 1 to 4 too,
-// without what came later.
-const u8 kVersion = 5, kVersionMin = 1;
+// without a DHT (Motion JPEG); 6: the quantization tables an image uses
+// without defining them (kCtlQt: TIFF's strips, whose tables a tables-only
+// stream holds). The decompressor reads versions 1 to 5 too, without what
+// came later.
+const u8 kVersion = 6, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -141,6 +149,11 @@ struct JInfo {
   bool dc_coded[4], ac_coded[4], dc_int[4], ac_int[4];
   bool q_set[4];
   int q[4][64];  // natural order, at least 1
+  // the slot of the table each component's first scan found (-1: none
+  // possible) and whether the image defined it (version 6: if not, the
+  // archive may give it, PjCoro::code_qt())
+  int qn[4];
+  bool qdef[4];
   int nscans;
   // per component and coefficient (natural order), the scans' last point
   // transform Al: a progressive image whose refinement scans are missing has
@@ -248,10 +261,30 @@ struct PjCoro : JModel<f_DEC, LV> {
     size_t at, len, from;
   };
   static constexpr size_t kMaxNest = 16;  // nested images, at most, of an image
+  static constexpr int kDmgTries = 4;     // a damaged image's parses cut short, at most
+  static constexpr size_t kQtAhead = (size_t)32 << 20;
   Buf<Hole> holes;
   size_t hole_i;
   bool nest_ok;
   bool cut_part, cut_part2;  // the image is cut short (kPartJpegCut); a nested one's (never)
+  // Compressing a damaged image (its scan's data decodes to coefficients
+  // that do not write it again, or ends early): parse_candidate() sees the
+  // input end at plim (from the candidate's start; 0: its own end), so the
+  // image becomes one cut short before the damage, the rest raw bytes.
+  // dmg_at: where verify_jpeg() found the damage (0: none), w_bad_at: where
+  // the verify walk's scan first differed from the source
+  size_t plim, dmg_at, w_bad_at;
+  // Quantization tables an image uses without defining them (version 6):
+  // qa the last the archive gave for each slot (both sides); compressing,
+  // qs those of the latest tables-only stream (T.81 B.5: SOI, tables, EOI)
+  // in the input before the image, else of the first one after it within
+  // kQtAhead bytes (TIFF's strips, whose tables its JPEGTables holds, often
+  // after them), qs_to how far (in the file) that search has looked, part_s
+  // the image's start
+  int qa[4][64], qs[4][64];
+  bool qa_ok[4], qs_ok[4];
+  u64 qs_to;
+  size_t part_s;
   Buf<u8> nbuf;
   Buf<u8>* sink;  // decompressing a nested image: where its output goes
   // a nested image's coding: the image's own state, kept
@@ -277,6 +310,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     holes.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
     hole_i = 0, nest_ok = false, sink = nullptr;
     cut_part = cut_part2 = false;
+    plim = dmg_at = w_bad_at = 0;
+    for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
+    qs_to = 0, part_s = 0;
     for (auto& p : planes) p.Init();
     for (auto& p : planes2) p.Init();
     src_off = 0;
@@ -512,6 +548,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (r != 1) return r;
       if (fp >= src.size()) fill(fp + 1);
       size_t n = Min(src.size() - fp, ib.size());
+      if (plim) n = Min(n, s + plim - fp);
       if (!n) jp->f_quit = 1;
       memcpy(ib.data(), src.data() + fp, n);
       fp += n;
@@ -519,8 +556,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
   }
 
-  // whether jp's parse is an image pjpg codes (PLAN.md section 1)
-  bool supported() const {
+  // whether jp's parse is an image pjpg codes (PLAN.md section 1); with
+  // spans false, whatever its scans' data
+  bool supported(bool spans = true) const {
     pjpg& p = *jp;
     // (cut: the input ended in or after its last scan, which is the only cut one)
     bool cut = p.n_spans && p.spans[p.n_spans - 1].cut;
@@ -530,7 +568,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (p.n_frame != 1 || p.f_hier_seen) return false;
     if (p.num_components < 1 || p.num_components > 4) return false;
     if (!p.n_spans || p.slog_bad || !p.cpl[0]) return false;
-    for (uint i = 0; i < p.n_spans; i++)
+    for (uint i = 0; spans && i < p.n_spans; i++)
       if (!p.spans[i].ok || (p.spans[i].cut && i + 1 < p.n_spans)) return false;
     for (int c = 0; c < p.num_components; c++) {
       const jpeg_component_info& ci = p.comp_info[c];
@@ -626,6 +664,7 @@ struct PjCoro : JModel<f_DEC, LV> {
           int qn = p.comp_info[c].quant_tbl_no;
           bool def = qn >= 0 && qn < 4 && !p.quant_tbl[qn].f_undef;
           for (int k = 0; k < 64; k++) ji.q[c][k] = def && p.quant_tbl[qn].quantval[k] ? p.quant_tbl[qn].quantval[k] : 1;
+          ji.qn[c] = qn >= 0 && qn < 4 ? qn : -1, ji.qdef[c] = def;
         }
       }
     }
@@ -642,6 +681,11 @@ struct PjCoro : JModel<f_DEC, LV> {
     size_t tail_end; // verify, code: where this scan's span ends (in the source)
     int sk;          // the scan kind (sd's sk)
     bool bad;
+    // (verify: where the source first differed, c->w_bad_at)
+    INLINE void fail() {
+      if (M == kHostVerify && !bad) c->w_bad_at = si;
+      bad = true;
+    }
     // code, restore: a scan in two passes. 1: the end-of-band decisions,
     // which no table changes (restore: counting the symbols, its tables
     // perhaps placeholders; the decisions into c->elog); 2: the padding bits
@@ -655,7 +699,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (si < sn && sp[si] == b)
           si++;
         else
-          bad = true;
+          fail();
       } else if (M == kHostRestore)
         c->out1(b);
       else
@@ -664,14 +708,14 @@ struct PjCoro : JModel<f_DEC, LV> {
     u32 pad(u32 n) {
       u32 v = 0;
       if (ph == 1) {  // (the padding comes in pass 2)
-        if (M != kHostRestore) li < ln ? (void)li++ : (void)(bad = true);
+        if (M != kHostRestore) li < ln ? (void)li++ : fail();
         return 0;
       }
       if (M != kHostRestore) {
         if (li < ln)
           v = lg[li++];
         else
-          bad = true, v = 0;
+          fail(), v = 0;
         v &= (1u << n) - 1;
         if (M == kHostVerify) return v;
       }
@@ -688,12 +732,12 @@ struct PjCoro : JModel<f_DEC, LV> {
           if (li < ln)
             v = lg[li++];
           else
-            bad = true;
+            fail();
           return forced >= 0 ? (u32)forced : v;
         }
         if (forced >= 0) return (u32)forced;
         if (ei >= c->elog.size()) {
-          bad = true;
+          fail();
           return 0;
         }
         return c->elog[ei++];
@@ -707,7 +751,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (li < ln)
           v = lg[li++];
         else
-          bad = true;
+          fail();
         if (M == kHostVerify || forced >= 0) return forced >= 0 ? (u32)forced : v;
       } else if (forced >= 0)
         return (u32)forced;
@@ -718,7 +762,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (ph == 1) return;
       if (M == kHostVerify) {
         if (si > tail_end) {
-          bad = true;
+          fail();
           return;
         }
         si = tail_end;
@@ -766,7 +810,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     h.c = this, h.sp = sp, h.sn = sn, h.si = 0, h.bad = false;
     h.lg = M == kHostRestore ? nullptr : jp->slog;
     h.li = 0, h.ln = 0, h.tail_end = 0, h.sk = 0, h.ph = 0, h.ei = 0;
-    if (M == kHostVerify) optt.clear();
+    if (M == kHostVerify) optt.clear(), w_bad_at = 0;
     size_t fix = 0;  // restore: the next of optf
     for (int c = 0; c < ji.nc; c++) {
       jq->cpl[c] = M == kHostRestore ? planes[c].data() : jp->cpl[c];
@@ -850,6 +894,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       if (!jq->enc_scan(h) || h.bad) {
         if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
+        if (M == kHostVerify && !h.bad) w_bad_at = h.si;  // (the bytes written so far were the source's)
         return false;
       }
       if (M == kHostVerify) {
@@ -862,7 +907,10 @@ struct PjCoro : JModel<f_DEC, LV> {
             if (n) t.n = (u16)n, optt.push_back(t);
           }
       }
-      if (M != kHostRestore && h.li != h.ln) return false;
+      if (M != kHostRestore && h.li != h.ln) {
+        if (M == kHostVerify) w_bad_at = h.si;
+        return false;
+      }
       k++;
     }
     if (M == kHostRestore) return true;
@@ -873,6 +921,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // and regenerates exactly (jp's parse, blob, ji and optt its), else 0 and
   // in skip the bytes that become raw.
   size_t verify_jpeg(size_t s, size_t& skip) {
+    dmg_at = 0;
     uint r = parse_candidate(s);
     size_t at = (size_t)jp->at();
     skip = at ? at : 1;
@@ -880,7 +929,18 @@ struct PjCoro : JModel<f_DEC, LV> {
       skip = at >= 4 ? at - 2 : 1;
       return 0;
     }
-    if (r != PJPG_QUIT || !supported()) return 0;
+    if (r != PJPG_QUIT) return 0;
+    if (!supported()) {
+      // a scan whose data ran out early, or will not decode: damage
+      // before its end (the marker after it)
+      if (supported(false))
+        for (uint i = 0; i < jp->n_spans; i++)
+          if (!jp->spans[i].ok) {
+            if (jp->spans[i].end > jp->spans[i].pos) dmg_at = (size_t)jp->spans[i].end;
+            break;
+          }
+      return 0;
+    }
     size_t len = at;
     // the blob: the image without its scans' spans
     blob.clear();
@@ -900,7 +960,13 @@ struct PjCoro : JModel<f_DEC, LV> {
       if ((int)jp->cpw[c] != ji.pw[c] || (int)jp->cph[c] != ji.ph[c]) return 0;
     if (ji.shifted && !this->planes_multiples(ji, jp->cpl)) return 0;
     if (ji.cut && !cut_dead_zero()) return 0;
-    if (!walk_write<kHostVerify>(src.data() + s, len)) return 0;
+    if (!walk_write<kHostVerify>(src.data() + s, len)) {
+      // the scan differed (its data decoded to what does not write it):
+      // damage there
+      for (uint i = 0; i < jp->n_spans; i++)
+        if (w_bad_at > (size_t)jp->spans[i].pos && w_bad_at <= (size_t)jp->spans[i].end) dmg_at = w_bad_at;
+      return 0;
+    }
     return len;
   }
 
@@ -935,7 +1001,17 @@ struct PjCoro : JModel<f_DEC, LV> {
   // length), else 0 and in skip the bytes that become raw.
   size_t try_jpeg(size_t s, size_t& skip) {
     size_t len = verify_jpeg(s, skip);
+    // a damaged image: as if the input ended where the damage is, a few
+    // times (its parse cut short may find damage before that)
+    for (int t = 0; !len && dmg_at && t < kDmgTries; t++) {
+      size_t sk, at = dmg_at;
+      plim = at;
+      len = verify_jpeg(s, sk);
+      plim = 0;
+      if (!len && dmg_at >= at) break;
+    }
     if (!len) return 0;
+    part_s = s;
     nest_find(s);
     this->ctl(kCtlPart, cut_part ? kPartJpegCut : kPartJpeg);
     nest_ok = true;
@@ -959,10 +1035,123 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // The image verified last (verify_jpeg()): its blob and coefficients;
   // then (that at src[s] of len bytes) its side information and tails
+  // The quantization tables the image uses without defining them (version
+  // 6): the archive gives each (into JInfo's q), from qs compressing
+  void code_qt() {
+    if (ver < 6 || ji.lossless) return;
+    int how[4] = {-1, -1, -1, -1};
+    for (int c = 0; c < ji.nc; c++) {
+      int t = ji.qn[c];
+      if (!ji.q_set[c] || ji.qdef[c] || t < 0) continue;
+      if (how[t] < 0) {
+        i64 v = 0;
+        if (ENC) {
+          if (!qs_ok[t]) qs_ahead(part_s);
+          v = !qs_ok[t] ? 0 : qa_ok[t] && !memcmp(qa[t], qs[t], sizeof qa[t]) ? 1 : 2;
+        }
+        v = this->ctl(kCtlQt, v);
+        if (v > 2 || (v == 1 && !qa_ok[t])) err_raise("corrupt stream: a quantization table choice %lld", (long long)v);
+        if (v == 2) {  // as the blob's DQT: a standard table, or the values
+          alignas(8) u8 z[64];
+          i64 b = 0;
+          if (ENC)
+            for (int bb = 0; bb < 2 && !b; bb++)
+              for (int q = 1; q <= 100; q++) {
+                jstd_qtab(bb, q, z);
+                int k = 0;
+                while (k < 64 && z[k] == qs[t][jpeg_natural_order[k]]) k++;
+                if (k == 64) {
+                  b = 1 + bb * 100 + (q - 1);
+                  break;
+                }
+              }
+          b = this->ctl(kCtlDqt, b);
+          if (b > 200) err_raise("corrupt stream: a standard quantization table %lld", (long long)b);
+          if (b) {
+            jstd_qtab((int)(b - 1) / 100, (int)(b - 1) % 100 + 1, z);
+            for (int k = 0; k < 64; k++) qa[t][jpeg_natural_order[k]] = z[k];
+          } else
+            for (int k = 0; k < 64; k++) {
+              i64 x = this->ctl(kCtlQtVal, ENC ? (i64)qs[t][jpeg_natural_order[k]] - 1 : 0) + 1;
+              if (x < 1 || x > 65535) err_raise("corrupt stream: a quantization value %lld", (long long)x);
+              qa[t][jpeg_natural_order[k]] = (int)x;
+            }
+          qa_ok[t] = true;
+        }
+        how[t] = (int)v;
+      }
+      if (how[t]) memcpy(ji.q[c], qa[t], sizeof ji.q[c]);
+    }
+  }
+  // compressing: whether src[s] is a tables-only stream (SOI, table and
+  // miscellaneous segments, EOI) that defines a quantization table; its
+  // tables into q and ok (natural order, a 0 as 1)
+  bool tables_only(size_t s, int (*q)[64], bool* ok) {
+    int tq_[4][64];
+    bool ok_[4] = {false, false, false, false}, any = false;
+    size_t i = s + 2;
+    for (int n = 0; n < 256; n++) {
+      fill(i + 4);
+      if (i + 2 > src.size() || src[i] != 0xFF) return false;
+      u32 m = src[i + 1];
+      if (m == 0xD9) {
+        if (!any) return false;
+        for (int t = 0; t < 4; t++)
+          if (ok_[t]) memcpy(q[t], tq_[t], sizeof tq_[t]), ok[t] = true;
+        return true;
+      }
+      if (i + 4 > src.size()) return false;
+      if (m != 0xDB && m != 0xC4 && m != 0xCC && m != 0xDD && m != 0xFE && (m < 0xE0 || m > 0xEF)) return false;
+      size_t len = (size_t)src[i + 2] << 8 | src[i + 3];
+      if (len < 2) return false;
+      fill(i + 2 + len + 4);
+      if (i + 2 + len > src.size()) return false;
+      if (m == 0xDB)
+        for (size_t j = i + 4, e = i + 2 + len; j < e;) {
+          u32 pq = src[j] >> 4, tq = src[j] & 15;
+          j++;
+          if (pq > 1 || tq > 3 || j + 64 * (pq + 1) > e) return false;
+          for (int k = 0; k < 64; k++, j += pq + 1) {
+            int v = pq ? src[j] << 8 | src[j + 1] : src[j];
+            tq_[tq][jpeg_natural_order[k]] = v ? v : 1;
+          }
+          ok_[tq] = any = true;
+        }
+      i += 2 + len;
+    }
+    return false;
+  }
+  // compressing, a candidate rejected at src[s]: a tables-only stream's
+  // tables become qs
+  void qs_see(size_t s) { tables_only(s, qs, qs_ok); }
+  // compressing, the image at src[s] uses a table no tables-only stream
+  // before it gave: the first one after it, within kQtAhead bytes
+  void qs_ahead(size_t s) {
+    size_t j = (size_t)Max<u64>(src_off + s + 2, qs_to) - (size_t)src_off, e = s + kQtAhead;
+    while (j < e) {
+      fill(Min(j + ((size_t)1 << 20), e) + 3);
+      size_t lim = Min(e, src.size() >= 3 ? src.size() - 3 : (size_t)0);
+      if (j >= lim) break;  // (the input's end)
+      const u8* p = (const u8*)memchr(src.data() + j, 0xFF, lim - j);
+      if (!p) {
+        j = lim;
+        continue;
+      }
+      j = (size_t)(p - src.data());
+      if (src[j + 1] == 0xD8 && src[j + 2] == 0xFF && tables_only(j, qs, qs_ok)) {
+        qs_to = src_off + j + 1;
+        return;
+      }
+      j++;
+    }
+    qs_to = src_off + j;
+  }
+
   void code_head() {
     this->ctl(kCtlBlobLen, (i64)blob.size());
     code_blob(blob.size());
     if (ji.cut) this->ctl(kCtlTailLen, (i64)ji.cut_mcus);
+    code_qt();
     short* pl[4] = {jp->cpl[0], jp->cpl[1], jp->cpl[2], jp->cpl[3]};
 #ifdef PJ_PLANES
     // (test build, test/planes.py: the planes as test/kjplanes.cpp writes them,
@@ -1091,6 +1280,7 @@ struct PjCoro : JModel<f_DEC, LV> {
           this->tell(kYieldTick);
         } else {
           st_rejected++;
+          qs_see(i);
           i += skip;
         }
       } else if (in_eof && i >= lim) {  // the end
@@ -1145,6 +1335,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
     ji.cut_mcus = ji.cut ? (u64)this->ctl(kCtlTailLen, 0) : 0;
     if (ji.cut_mcus >= ((u64)1 << 31)) err_raise("corrupt stream: a cut scan of %llu MCUs", (unsigned long long)ji.cut_mcus);
+    code_qt();
     short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
     for (int c = 0; c < ji.nc; c++) {
       planes[c].clear();

@@ -28,7 +28,7 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // what ctl codes (kCtlLl*: a lossless image's, JModel::code_ll_group())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
-  kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlN
+  kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlN
 };
 // part kinds
 enum { kPartEnd, kPartRaw, kPartJpeg, kPartJpegCut };

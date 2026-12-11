@@ -6,7 +6,7 @@ sequential and progressive images, 4:2:0, 4:2:2, 4:4:4, grey, CMYK,
 restart intervals, optimized Huffman tables, an odd size, a large and a
 small image; and the cases around images: two images back to back (also
 two with optimized tables), an image with an Exif thumbnail, Motion JPEG
-frames without DHT segments, an image with
+frames without DHT segments, a TIFF's JPEG strips without their tables, an image with
 trailing bytes, cut images (sequential, progressive, with restarts), a lone SOI, random bytes after an SOI, text, an
 empty file; lossless (SOF3) images: RGB, a camera's 12-bit Bayer mosaic as
 two components (as a CR2 or DNG holds one), 16-bit grey with a point
@@ -104,6 +104,11 @@ def main():
         d = no_dht(b.getvalue())
         fr += b'00dc' + struct.pack('<I', len(d)) + d + b'\0' * (len(d) & 1)
     w('x_mjpeg_frames.bin', fr)
+    # a TIFF of JPEG strips as libtiff writes one: the strips without their
+    # tables, which a tables-only stream (its JPEGTables) after them holds
+    b = io.BytesIO()
+    im.crop((0, 0, 480, 320)).save(b, 'TIFF', compression='jpeg', quality=80)
+    w('x_tiff_jpeg.tif', b.getvalue())
     # a progressive image and one with restart markers, cut inside a scan
     # (pjpg recodes them up to the cut)
     for n in ('a10_prog_420.jpg', 'a10_rst_420.jpg'):
