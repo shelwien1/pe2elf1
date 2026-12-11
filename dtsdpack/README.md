@@ -4500,6 +4500,89 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   smaller, 25 and 28 bigger; at 0.1 and 0.9995 the margin 32, 4 smaller and 3 bigger, and there the
   scale 0.8 or 0.9 times, 4 and 6 bigger, 1 and 1 smaller, scl's family instead, 43 and 69 bigger
   (FATE's two 14 bigger each), or the scale by the misses in all, 299 and 650 bigger.
+  Since format 251, where the WAV doesn't bind an X96 channel (a stream's all, without its WAV), its
+  indexes in the core's subbands (below 32, where X96 codes the core's residual) go by counts in the
+  context of the core's index at the sample, x96_qr(), not by the families of the core's index coder
+  (code_index(), smp's); its HF VQ indexes by a mixture over the code book as the core's
+  (x96_hfvq_nw(), as code_hfvq_nw()); its ADPCM predictors by the LPC of the subband's decoded
+  values as the core's (x96_pvq_nw(), by code_pvq_nw()'s ranks). The indexes, of ABITS 2 to 4 (as
+  coded) and at most 17 of them: whether 0, the sign, whether the size is past 1, 2 and 3 on (the
+  sizes' counts by the sign), each decision by its odds so far, (2 n0 + 1) / (2 n + 2), halved at
+  4096, in the context of the ABITS, the core's index at the sample (0, 1 or more in size, v's sign
+  taken as the core's; or none, the core's subband VQ'd, without bits or not coded) and the core's
+  step against X96's in quarters of doublings from 2^-4 to 2^4 (lg16()'s). X96's residual is the
+  audio's offset within the core's cell: where neither is 0 it lies against the core's sign 65% of
+  the time (the audio's values thinning out away from 0, more of each cell's lie on its side nearer
+  0); where the core's step is under about 5/4 of X96's, mostly in the core's top two subbands,
+  which its decimation to 48 kHz attenuated (X96's residual there, by least squares, 0.4 and 11
+  times the core's value), with it. The HF VQ indexes: after sid's flag of whether the subband's
+  last one (sdd's where the decoded WAV's rule holds), its 10 bits by the masses of a mixture of
+  count trees (the stream's, the subband's, the channel's subband's, and the stream's by whether the
+  subband's scale factor is 0) and the core's cosine kernels at HV_B0 and HV_B1 about the first 16
+  values of six guesses' entries (the channel before's and the one before it at the subband and
+  pair, the subband's last, the subframe's pair before, the subband below's at the pair, the subband
+  above's last), the weights by the channel and which guesses there are. The predictors: against the
+  LPC of the subband's last 64 decoded values (a ring of its own, an inactive subband's 0), moved
+  toward the last predictor's coefficients and those of the channel before and the one before it at
+  the subband; the three first by how often each has been the predictor in the channel. Without
+  their WAVs the X96 piece 450026 bytes by format 250's build to 448429 (0.35% smaller: its indexes
+  1476, its HF VQ indexes 67, its predictors 54), `96-24.dtsc` 1086375 to 1082445 (0.36%: 3545, 276
+  and 109), FATE's `x96_51_24_96_1509.dtsc` and `xll_x96_51_24_96_1509.dtsc` 4849 and 4862 to 4771
+  and 4784 (5, 73 and 0 each; `x96_xch_61_24_96_3840.dtsc` and `x96_xxch_71_24_96_3840.dtsc` the
+  same); The corpus's 36 WAV runs 272976 bytes to 272978 (`96-24.dtsc`'s X96 subbands 2 bigger, the
+  other 35 the same), its 31 without 55856296 to 55852210 (4086 smaller: `96-24.dtsc` 3930, FATE's
+  two X96 samples 78 each, as above; the other 28 the same). Callgrind: compressing `dts_es.dtsc`
+  without its WAV 13233.2 million instructions and decompressing it 13058.9, as by format 250's
+  build (0.14 and 0.46 million more); FATE's `x96_51_24_96_1509.dtsc` without its WAV 0.31 million
+  fewer compressing (0.14%) and 0.20 decompressing (0.10%), with its WAV 0.16 and 0.21 million more;
+  the other short samples, with their WAVs and without, 12111 fewer to 19723 more each; the minor
+  page faults of the X96 sample without its WAV 1038 more compressing and 1042 decompressing (the
+  new tables, most of them the HF VQ's count trees of each channel's subband, 4 MB), the others'
+  within 27 of format 250's. By 60 runs paired with format 250's build, every sample of the check
+  list takes the same time but FATE's X96 sample without its WAV, 9.0% more compressing (5.0% to
+  11.5% more) and 10.1% more decompressing (8.8% to 12.0% more), its instructions 0.14% and 0.10%
+  fewer (the new tables' page faults, above), and `dts_es.dtsc` with its WAV decompressing, 1.6%
+  more (0.1% to 2.6% more): `dts_es.dtsc` without its WAV 0.2% more compressing (2.4% less to 1.3%
+  more) and 0.2% more decompressing (2.8% less to 2.9% more), the DTS:X sample without its WAV 1.3%
+  more compressing (0.3% less to 4.1% more) and 1.0% less decompressing (3.3% less to 0.2% more),
+  with their WAVs `dts_es.dtsc` 0.4% less compressing (1.6% less to 0.8% more), the DTS:X sample
+  0.4% more compressing (0.2% less to 1.7% more), FATE's X96 sample 0.6% more compressing (1.1% less
+  to 1.4% more) and 0.1% more decompressing (0.2% less to 0.8% more), its XCH sample 0.7% less
+  compressing (1.5% less to 0.1% more). By the medians of 15 runs interleaved with it and with the
+  builds of formats 245 to 249, three times on the host idle (two attempts before the first noisy),
+  every sample of the check list at 300 KB/s or more both ways in the first round; the second and
+  third on the host the container restarted on, slower with the shortest samples (format 245's build
+  there compressing the DTS:X sample with its WAV at 303 and 316 KB/s, 344 in the first round, and
+  without it at 313 and 327, 329 in the first), this build compressing the DTS:X sample with its WAV
+  at 295 and without it at 299 in the second, and with it at 298 in the third: the least
+  `dts_es.dtsc` without its WAV decompressing in the first round, 305 (format 250's build 320,
+  `dts_es.dtsc` without its WAV compressing), the DTS:X sample with its WAV compressing in the
+  second, 295 (format 250's 295), and the DTS:X sample with its WAV compressing in the third, 298
+  (format 250's 308, `dts_es.dtsc` without its WAV decompressing); `dts_es.dtsc` without its WAV
+  330, 315 and 310 compressing and 305, 312 and 309 decompressing (format 250's build 320, 315 and
+  315, and 320, 313 and 308), the DTS:X sample without its WAV 333, 299 and 314 compressing and 340,
+  300 and 318 decompressing (format 250's 330, 308 and 310, and 339, 307 and 320).
+  Not taken (the X96 piece and `96-24.dtsc` without their WAVs). The indexes, from the steps' ratio
+  in half doublings (the piece 1463 bytes smaller, `96-24.dtsc` 3470, FATE's X96 samples 6 each): in
+  quarters, 13 and 75 smaller (FATE's 1 bigger each); ABITS to 3, 23 and 55 bigger (FATE's 4 each);
+  to 6 (in quarters), 1 bigger and the same; one set of the sizes' counts for both signs, 13 and 35
+  bigger (FATE's 2 each); the counts halved at 1024, 3 and 11 bigger, at 16384 1 smaller each. By an
+  offline model of the piece's (the counts as here, 22042 bytes, the coder's 22046): contexts of the
+  subband (27-29, 30 or 31) too, 3 bytes smaller, of the last index's size, 59 bigger, of the core's
+  PMODE, 8 bigger; logistic mixtures of two to five such models, 42 to 91 bigger. Before it, the
+  dump of the piece's indexes in the core's subbands: their cost 23509 bytes; by counts on the ABITS
+  alone 23710, with the core's index in size 23694, its sign taken out of v 23361, and the steps'
+  ratio in half doublings 22347 (`96-24.dtsc`'s 55214, 55626, 55525, 54759 and 52167); the
+  residual's least squares fit on the core's values at the sample and its neighbours in time and
+  frequency as good as on the sample's alone. The core's step as a regressor of the scale factors'
+  fit (x96_sfit(): the scale factor whose step at X96's ABITS is the core's), 2 bytes smaller on the
+  piece, 1 bigger on `96-24.dtsc` (FATE's 3 and 2 smaller). The HF VQ indexes (alone 67 and 276
+  smaller, FATE's 73 each): the kernels by the first 32 values, 8 and 11 bigger (FATE's 4 smaller
+  each); the earlier channels' guesses alone, 1 and 6 smaller (FATE's 8 and 9 bigger), the others
+  alone, 24 and 25 bigger (FATE's 17 each); no count tree by the scale factor's 0, 2 and 8 bigger
+  (FATE's 8 and 9); the weights' steps 1/32, 5 and 6 bigger (FATE's 16 each); the flag against the
+  pair before, the same. The predictors (alone 47 and 97 smaller, FATE's 2 bigger each): the ring
+  kept through an inactive subband, the same.
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -6094,7 +6177,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (250), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (251), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

@@ -5802,8 +5802,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (the weighed sums c[i][j] of y[t - i] y[t - j], t the last NW_NY - 4 values' places, y the
   // values oldest first; whether c[0][0] > 0)
   bool pv_corr(int ch, int b, double (*c)[5]) const {
+    S32 y[NW_NY];
+    for (int k = 0; k < NW_NY; k++) y[k] = nw_y[ch][b][(nw_yp[ch][b] + k) & (NW_NY - 1)];
+    return pv_corr_y(y, c);
+  }
+  // (the same of the values yv: since format 251 X96's too, model_x96.inc's x96_pvq_nw())
+  static bool pv_corr_y(const S32* yv, double (*c)[5]) {
     double y[NW_NY];
-    for (int k = 0; k < NW_NY; k++) y[k] = (double)nw_y[ch][b][(nw_yp[ch][b] + k) & (NW_NY - 1)];
+    for (int k = 0; k < NW_NY; k++) y[k] = (double)yv[k];
     for (int i = 0; i < 5; i++)
       for (int j = 0; j < 5; j++) c[i][j] = 0.0;
     const double lam = pv_lam();
@@ -5842,6 +5848,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   S64 pkz_c0[PKZ_A], pkz_cz[PKZ_A];
   U8 pkz_on[PKZ_A];
   int code_pvq_nw(const S64* al, int fit, int c1, int c2, int v, int ch, int b, int gn, U8& lb, U8& le) {
+    double pc[5][5];
+    const bool ce = pv_corr(ch, b, pc);
+    return code_pvq_nw_c(al, fit, c1, c2, v, ch, b, gn, lb, le, pc, ce, pvt[ch]);
+  }
+  // (the same by the weighed sums pc of the values the LPC al is of (ce whether pc[0][0] > 0), and the counts t of how
+  // often each of the three first has been the predictor: since format 251 X96's too, model_x96.inc's x96_pvq_nw())
+  int code_pvq_nw_c(const S64* al, int fit, int c1, int c2, int v, int ch, int b, int gn, U8& lb, U8& le,
+                    const double (*pc)[5], bool ce, U32* t) {
     S64 alpha[4];
     for (int m = 0; m < 4; m++) {
       S64 a = al[m] * 64;
@@ -5850,14 +5864,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (c2 >= 0) a += PV_B2 * (shl64(ADPCM_VB[c2][m], 11) - al[m]);
       alpha[m] = a >= 0 ? (a + 32) >> 6 : -((-a + 32) >> 6);
     }
-    U32* const t = pvt[ch];
     const U32 a1 = c1 >= 0 ? t[0] : 0, af = fit >= 0 ? t[1] : 0, a2 = c2 >= 0 ? t[2] : 0;
     const S128 k1 = -1 - (a1 >= af) - (a1 >= a2), kf = -1 - (af > a1) - (af >= a2), k2 = -1 - (a2 > a1) - (a2 > af);
     auto put = [&](int i, S128 k) {
       if (cand[i].k > k) cand[i].k = k;
     };
-    double pc[5][5], dk[64], ek[64];
-    const bool ce = pv_corr(ch, b, pc);
+    double dk[64], ek[64];
     for (int k = 0; k < 64; k++) dk[k] = (double)pvq_block_dist(k, alpha), ek[k] = ce ? pv_err(pc, PV_GC[k], 1.0 / 65536.0) : 0.0;
     pv_keys(dk, ek, ce);
     if (fit >= 0) put(fit >> 6, kf);

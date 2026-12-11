@@ -53,6 +53,28 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   S32 hsc2[NCH][NB];
   double sf9_r[3][SF9_N * SF9_N], sf9_c[3][SF9_N], sf9_w[3][SF9_N], sf9_m[3], sf9_mc[3][5];
   U32 sf9_n[3], sf9_nc[3][5], sf9_t[3][2];
+  // (since format 251, a channel the WAV doesn't bind) its HF VQ indexes by a mixture as the core's (x96_hfvq_nw()):
+  // how often each entry has been the index in the stream, in the subband, in the channel's subband and in the stream
+  // where the subband's scale factor is 0 and where it isn't (count trees as the core's hv_t0's, made as first used:
+  // the first three by whether they are, the others by hv9_z0); the weights, by the channel and which of the HV9_G
+  // guesses there are (made as first used: hv9_wz)
+  static constexpr int HV9_G = 6, HV9_K = 4 + 2 * HV9_G;
+  U32 hv9_t0[2 * B::HV_N], hv9_tb[NB][2 * B::HV_N], hv9_tc[NCH][NB][2 * B::HV_N], hv9_tq[2][2 * B::HV_N];
+  U8 hv9_bz[NB], hv9_cz[NCH][NB], hv9_wz[NCH], hv9_z0;
+  double hv9_w[NCH][1 << HV9_G][HV9_K];
+  // its ADPCM predictors by the LPC of the subband's last NW_NY decoded values (x96_pvq_nw()): those (a ring, pyp9
+  // the oldest's place; an inactive subband's 0, as its history) and how often each of the three first has been the
+  // predictor in the channel (as the core's pvt)
+  S32 py9[NCH][NB][B::NW_NY];
+  U8 pyp9[NCH][NB];
+  U32 pvt9[NCH][3];
+  // and its indexes in the core's subbands (x96_qr()): by ABITS 2 up to RQ9_AX (as coded), the class of the core's
+  // index at the sample (0, 1 or more in size, none) and the core's step against X96's (RQ9_NR quarters of doublings
+  // from 2^-4 up), the counts of each decision's 0s and 1s (RQ9_NN of them: v 0, its sign, its size past 1, 2 and 3
+  // on, one set for each sign), halved at RQ9_LIM
+  static constexpr int RQ9_AX = 4, RQ9_NR = 32, RQ9_NN = 8;
+  static constexpr U32 RQ9_LIM = 4096;
+  U16 rq9_n[RQ9_AX - 1][4][RQ9_NR][RQ9_NN][2];
   // A subband without bits is the decoder's noise: FFmpeg's, its generator's draws times the scale
   // factor (FFmpeg's rand_x96(): a linear congruential generator from 1 at the decoder's start, each
   // subframe's subbands without bits drawing their samples in turn, where the scale factor is above
@@ -601,7 +623,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
           return this->code_pvq2(lpc9[ch][b], d, nf ? fl[0] : -1, (int)v, ch, b, lpg9[ch][b], lrank9[ch][b][VK_PVQ],
                                  lrank9[ch][b][VK_PVE], fl + 1, nf > 1 ? nf - 1 : 0);
         }
-        return side_index(SF_PVQ, ch, b, v, 12, hpv[ch][b], 8, 0);
+        return x96_pvq_nw(r, s, ch, b, (int)v);
       case F_ABITS: {  // (0 none, 1 VQ, else the quantizer's ABITS + 1: against the audio's energy, as ModelSmp's)
         int e = bd ? es9[ch][b] : 0;
         if (e && s.pmode[ch][b]) {
@@ -731,9 +753,10 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
           hf_bound_vec(kv, g, n, ov);
           return g * 32 + code_cand(32, 5, (int)v & 31, VK_HFV, ch, b, imin(si >> 3, 15), lrank9[ch][b][VK_HFV], 0, 0, ov);
         }
+        if (!bd) return x96_hfvq_nw(r, s, ch, b, j, v);
         return side_index(SF_HFVQ, ch, b, v, 10, hvq[ch][b], 8, 0);
       case F_q:
-        return x96_q(r, s, ch, b, j, v, lo, hi);
+        return x96_q(r, sf, s, ch, b, j, v, lo, hi);
       default:
         fatal("internal error: a field %s in X96", field_name[fid]);
     }
@@ -1049,6 +1072,146 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
     return v;
   }
 
+  // Since format 251 channel ch's HF VQ index v (unbound) of subband b's pair of subsubframes p, as the core's
+  // code_hfvq_nw(): where the subband has a last one, sid's flag (sdd's where dw_rule()) of whether that one, as
+  // side_index()'s; else by the mixture over the code book's entries, that one left out, of the count trees (hv9_*)
+  // and the guesses' entries near each by the core's kernels at HV_B0 and HV_B1 (hv_row() of the first 16 values,
+  // ni 1): the vectors of the channel before and the one before it at the subband and pair, the subband's last one,
+  // the subframe's pair before, the subband below's at the pair, the subband above's last one; its 10 bits each by
+  // the masses of its node's two halves, then the weights (each a step HV_ETA toward its share of the index's
+  // probability, at least HV_WMIN, the guesses' there and the counts'; all then normalized), from the counts' 0.35
+  // each and the guesses' 0.075 each, and the counts. Without their WAVs the X96 piece 67 bytes smaller, `96-24.dtsc`
+  // 276, FATE's X96 samples 73 each. Against it: the kernels by the first 32 values, 8 and 11 bytes bigger (FATE's
+  // samples 4 smaller each); the earlier channels' guesses alone, 1 and 6 smaller (FATE's 8 and 9 bigger), the others
+  // alone, 24 and 25 bigger (FATE's 17 each); no count by the scale factor's 0, 2 and 8 bigger (FATE's 8 and 9); the
+  // steps toward the shares 1/32, 5 and 6 bigger (FATE's 16 each); the flag against the pair before, the same (README)
+  template <class V, class F>
+  bool hv9_flag(F& f, int ch, int b, S64 v, S32 A) {
+    V D;
+    D.fld = SF_HFVQ, D.cc = chan_class(ch), D.bd = b, D.lv = vvar(A, kVal), D.pq = 0, D.st = this->sst;
+    D.ac = 8, D.ab = 0, D.ec = 9, D.tr = 0, D.sa = D.sb = D.sp = D.sk = 0;
+    B::sel(f, D);
+    return f.bit(SN_SAME, ENC && v == A - 1);
+  }
+  void hv9_make(int ch, int b) {
+    if (!hv9_z0) B::hv_tree0(hv9_t0), B::hv_tree0(hv9_tq[0]), B::hv_tree0(hv9_tq[1]), hv9_z0 = 1;
+    if (!hv9_bz[b]) B::hv_tree0(hv9_tb[b]), hv9_bz[b] = 1;
+    if (!hv9_cz[ch][b]) B::hv_tree0(hv9_tc[ch][b]), hv9_cz[ch][b] = 1;
+    if (!hv9_wz[ch]) {
+      for (int m = 0; m < (1 << HV9_G); m++) {
+        double w[HV9_K], t = 0.0;
+        w[0] = w[1] = w[2] = w[3] = 0.35;
+        for (int g = 0; g < HV9_G; g++) w[4 + 2 * g] = w[5 + 2 * g] = (m >> g & 1) ? 0.075 : 0.0;
+        for (int i = 0; i < HV9_K; i++) t += w[i];
+        for (int i = 0; i < HV9_K; i++) hv9_w[ch][m][i] = w[i] / t;
+      }
+      hv9_wz[ch] = 1;
+    }
+  }
+  void hv9_add(int ch, int b, int z, int u) {
+    B::hv_add(hv9_t0, u), B::hv_add(hv9_tb[b], u), B::hv_add(hv9_tc[ch][b], u), B::hv_add(hv9_tq[z], u);
+  }
+  S64 x96_hfvq_nw(const CoreRec& r, const X96Sub& s, int ch, int b, int p, S64 v) {
+    static constexpr int N = B::HV_N;
+    const S32 A = hvq[ch][b];
+    const int z = s.scale[ch][b] == 0;
+    hv9_make(ch, b);
+    int pv = -1;  // (the last one, left out)
+    if (A) {
+      const bool same =
+          this->dw_rule() ? hv9_flag<M_sdd_v>(this->f_sdd, ch, b, v, A) : hv9_flag<M_sid_v>(this->f_sid, ch, b, v, A);
+      if (same) {
+        this->sst = 1;
+        hv9_add(ch, b, z, (A - 1) & (N - 1));
+        return A - 1;
+      }
+      pv = (A - 1) & (N - 1);
+    }
+    this->sst = A ? 2 : 0;
+    const double* g[HV9_K] = {};
+    int m = 0;
+    auto put = [&](int k, int u) {
+      const auto* h = this->hv_row(u & (N - 1), 1);
+      g[4 + 2 * k] = h->c[0], g[5 + 2 * k] = h->c[1], m |= 1 << k;
+    };
+    const int b0 = r.x96start;
+    for (int k = 0; k < 2; k++) {
+      const int e = ch - 1 - k;
+      if (e >= 0 && b >= b0 && b < r.x96nsubs[e] && s.abits[e][b] == 1) put(k, s.vq[e][b][p]);
+    }
+    if (hvq[ch][b]) put(2, hvq[ch][b] - 1);
+    if (p > 0) put(3, s.vq[ch][b][p - 1]);
+    if (b - 1 >= b0 && s.abits[ch][b - 1] == 1) put(4, s.vq[ch][b - 1][p]);
+    if (b + 1 < NB && hvq[ch][b + 1]) put(5, hvq[ch][b + 1] - 1);
+    double* const w = hv9_w[ch][m];
+    const U32 *const k0 = hv9_t0, *const kb = hv9_tb[b], *const kc = hv9_tc[ch][b], *const kq = hv9_tq[z];
+    const double i0 = 1.0 / (double)k0[1], ib = 1.0 / (double)kb[1], ic = 1.0 / (double)kc[1], iq = 1.0 / (double)kq[1];
+    auto cm = [&](int n) {
+      return w[0] * (double)k0[n] * i0 + w[1] * (double)kb[n] * ib + w[2] * (double)kc[n] * ic +
+             w[3] * (double)kq[n] * iq;
+    };
+    int node = 1, lo = 0;
+    for (int d = B::HV_BITS - 1; d >= 0; d--) {
+      const int h = 1 << d;
+      double L = cm(2 * node), R = cm(2 * node + 1);
+      for (int k = 4; k < HV9_K; k++)
+        if (g[k]) L += w[k] * (g[k][lo + h] - g[k][lo]), R += w[k] * (g[k][lo + 2 * h] - g[k][lo + h]);
+      if (pv >= lo && pv < lo + 2 * h) {
+        double M = cm(N + pv);
+        for (int k = 4; k < HV9_K; k++)
+          if (g[k]) M += w[k] * (g[k][pv + 1] - g[k][pv]);
+        (pv < lo + h ? L : R) -= M;
+        L = L < 0.0 ? 0.0 : L, R = R < 0.0 ? 0.0 : R;
+      }
+      if (!(L + R > 0.0)) L = R = 1.0;
+      U32 q = (U32)(L / (L + R) * (double)CO_ONE + 0.5);
+      q = q < 1 ? 1 : q > CO_ONE - 1 ? CO_ONE - 1 : q;
+      const int bit = c->code_bit(q, ENC && ((v >> d) & 1));
+      node = 2 * node + bit, lo += bit * h;
+    }
+    double P[HV9_K] = {(double)k0[N + lo] * i0, (double)kb[N + lo] * ib, (double)kc[N + lo] * ic,
+                       (double)kq[N + lo] * iq},
+           T = 0.0;
+    for (int k = 4; k < HV9_K; k++)
+      if (g[k]) P[k] = g[k][lo + 1] - g[k][lo];
+    for (int k = 0; k < HV9_K; k++) T += w[k] * P[k];
+    if (T > 0.0) {
+      double sum = 0.0;
+      for (int k = 0; k < HV9_K; k++) {
+        if (k >= 4 && !g[k]) continue;
+        w[k] += B::HV_ETA * (w[k] * P[k] / T - w[k]);
+        w[k] = w[k] < B::HV_WMIN ? B::HV_WMIN : w[k];
+        sum += w[k];
+      }
+      for (int k = 0; k < HV9_K; k++) w[k] /= sum;
+    }
+    hv9_add(ch, b, z, lo);
+    return lo;
+  }
+  // Since format 251 channel ch's ADPCM predictor v (unbound) of subband b, as the core's code_pvq_nw(): against the
+  // LPC of the subband's last NW_NY decoded values (py9), moved toward the last predictor's coefficients and those of
+  // the channel before's and the one before it at the subband (where they predict there), the 64 blocks and then the
+  // block's 64 entries by code_cand()'s ranks, keyed by the distance from it and the prediction error on those values;
+  // the three first by how often each has been the predictor in the channel (pvt9). Without their WAVs (beside
+  // x96_hfvq_nw()'s) the X96 piece 54 bytes smaller, `96-24.dtsc` 109, FATE's X96 samples the same (alone 47 and 97
+  // smaller, FATE's 2 bigger each); the ring kept through an inactive subband, the same (README)
+  int x96_pvq_nw(const CoreRec& r, const X96Sub& s, int ch, int b, int v) {
+    S32 y[B::NW_NY];
+    for (int k = 0; k < B::NW_NY; k++) y[k] = py9[ch][b][(pyp9[ch][b] + k) & (B::NW_NY - 1)];
+    S128 rr[5];
+    B::nw_lpc_r(y, rr);
+    S64 al[4];
+    int g = 0, g4 = 0;
+    lpc4_solve(rr, al, &g, &g4);
+    auto pr = [&](int e) {
+      return e >= 0 && b >= r.x96start && b < r.x96nsubs[e] && s.pmode[e][b] ? (int)s.pvq[e][b] : -1;
+    };
+    double pc[5][5];
+    const bool ce = B::pv_corr_y(y, pc);
+    return this->code_pvq_nw_c(al, hpv[ch][b] - 1, pr(ch - 1), pr(ch - 2), v, ch, b, g, lrank9[ch][b][VK_PVQ],
+                               lrank9[ch][b][VK_PVE], pc, ce, pvt9[ch]);
+  }
+
   // (since format 250) channel ch's subband b's scale factor v (its kind k, its ABITS ba) where the WAV doesn't bind
   // the channel: by the logistic about its kind's fit's value mu (scale_val_n(), scn's, as the core's first ones
   // are), of scale SF9_SC / 2 ln 2 times the fit's residuals' mean magnitude where the subband below lay as far from
@@ -1136,9 +1299,69 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
     for (int i = 0; i < SF9_N; i++) sf9_w[k][i] = w[i];
   }
 
+  // Since format 251 the index v (in lo..hi) of sample j of an unbound channel ch's subband b below 32 (the core's,
+  // whose residual X96 codes there), of ABITS RQ9_AX at most (as coded) and lo..hi at most 17 indexes, by counts in
+  // the context of the ABITS, the core's index at the sample (0, 1 or more in size: its sign taken out of v; or none,
+  // where the core codes the subband by VQ, without bits or not at all) and the core's step at the sample against
+  // X96's, in quarters of doublings (lg16()'s): whether v is 0, its sign, whether its size is past 1, 2 and 3 on, the
+  // sizes' counts by its sign, each decision by its odds so far, (2 n0 + 1) / (2 n + 2). X96's residual is the
+  // audio's offset within the core's cell, so the core's index says which way it lies: where neither is 0, against
+  // the core's sign 65% of the time (the audio's values thinning out away from 0, more of the cell's lie on its side
+  // nearer 0); where the core's step is under about 5/4 of X96's, mostly in the core's top two subbands, which its
+  // decimation to 48 kHz attenuated (X96's residual there 0.4 and 11 times the core's value), with it. Without their
+  // WAVs the X96 piece 1476 bytes smaller (its X96 indexes in the core's subbands 6.3%), `96-24.dtsc` 3545 (6.4%),
+  // FATE's X96 samples 5 each. Against it (from the steps in half doublings: the piece 1463 smaller, `96-24.dtsc`
+  // 3470): those in quarters, 13 and 75 smaller (FATE's samples 1 bigger each); ABITS 3 at most, 23 and 55 bigger
+  // (FATE's 4 each); 6 at most (in quarters), 1 bigger and the same; one set of the sizes' counts for both signs, 13
+  // and 35 bigger; the counts halved at 1024, 3 and 11 bigger, at 16384 1 smaller each. By an offline model of the
+  // piece's: contexts of the subband (27-29, 30 or 31) too, 3 bytes smaller, of the last index's size, 59 bigger, of
+  // the core's PMODE, 8 bigger; mixtures of such models, 42-91 bigger. And the core's step as a regressor of the
+  // scale factors' fit (x96_sfit()), 2 bytes smaller on the piece, 1 bigger on `96-24.dtsc` (README)
+  S64 x96_qr(const CoreRec& r, int sf, const X96Sub& s, int ch, int b, int j, S64 v, S64 lo, S64 hi) {
+    const CoreSub& cs = r.sub[sf];
+    int kz = 3, kr = 0, sg = 1;
+    if (b < r.nsubs[ch] && b < r.nvqsub[ch] && cs.abits[ch][b] > 0) {
+      const S32 q = cs.q[ch][b][j];
+      const S64 css = step_scale(r, cs, ch, b, j >> 3), xss = x96_ss(s, ch, b);
+      kz = q == 0 ? 0 : (q == 1 || q == -1) ? 1 : 2;
+      sg = q < 0 ? -1 : 1;
+      if (css > 0 && xss > 0) {
+        kr = ((lg16((U64)css) - lg16((U64)xss)) >> 2) + RQ9_NR / 2;
+        kr = kr < 0 ? 0 : kr > RQ9_NR - 1 ? RQ9_NR - 1 : kr;
+      }
+    }
+    U16(*const cn)[2] = rq9_n[s.abits[ch][b] - 2][kz][kr];
+    auto bit = [&](int k, int x) {
+      U16* const n = cn[k];
+      U32 p = (U32)((U64)(2 * n[0] + 1) * CO_ONE / (2 * ((U64)n[0] + n[1]) + 2));
+      p = p < 1 ? 1 : p > CO_ONE - 1 ? CO_ONE - 1 : p;
+      const int y = c->code_bit(p, x);
+      if (++n[y] >= RQ9_LIM) n[0] >>= 1, n[1] >>= 1;
+      return y;
+    };
+    // (in v's sign as the core's: u, within vlo..vhi)
+    const S64 vlo = sg > 0 ? lo : -hi, vhi = sg > 0 ? hi : -lo, u = ENC ? sg * v : 0, au = u < 0 ? -u : u;
+    bool nz;
+    if (vlo > 0 || vhi < 0) nz = true;
+    else if (vlo == 0 && vhi == 0) nz = false;
+    else nz = bit(0, ENC && u != 0);
+    S64 w = 0;
+    if (nz) {
+      int neg;
+      if (vhi < 1) neg = 1;
+      else if (vlo > -1) neg = 0;
+      else neg = bit(1, ENC && u < 0);
+      const S64 mx = neg ? -vlo : vhi;
+      S64 m = 1;
+      while (m < mx && bit(2 + 3 * neg + (int)(m - 1 < 2 ? m - 1 : 2), ENC && au > m)) m++;
+      w = neg ? -m : m;
+    }
+    return sg * w;
+  }
   // sample j of channel ch's subband b (its index v in lo..hi): as ModelSmp's code_q(), at X96's
-  // step and scale; then the decoder's sample, for the ADPCM predictions after it
-  S64 x96_q(const CoreRec& r, const X96Sub& s, int ch, int b, int j, S64 v, S64 lo, S64 hi) {
+  // step and scale (since format 251 an unbound channel's below 32 by x96_qr()); then the decoder's sample, for the
+  // ADPCM predictions after it
+  S64 x96_q(const CoreRec& r, int sf, const X96Sub& s, int ch, int b, int j, S64 v, S64 lo, S64 hi) {
     const int a = s.abits[ch][b] - 1, pm = s.pmode[ch][b], bd = bd9[ch] && !B::past_end(B::tframe + fb9 + j);
     const S64 ss = x96_ss(s, ch, b);
     const S32 pred = pm ? adpcm_pred(s.pvq[ch][b], yh9[ch][b]) : 0;
@@ -1160,8 +1383,9 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
     D.m2 = q2_9[ch][b] ? imin(q2_9[ch][b] - 1, 21) : 22;
     D.sq = bd ? svar(qp) : 0;
     D.s1 = qs9[ch][b];
-    int how;
-    v = code_index(D, v, bd, qp, alt, lo, hi, &how, &B::hcal[NSUB + b], dist, lvu, 0, bd ? (S128)ss << AQ_F : 0);
+    int how = 2;
+    if (!bd && b < NSUB && s.abits[ch][b] <= RQ9_AX && hi - lo <= 16) v = x96_qr(r, sf, s, ch, b, j, v, lo, hi);
+    else v = code_index(D, v, bd, qp, alt, lo, hi, &how, &B::hcal[NSUB + b], dist, lvu, 0, bd ? (S128)ss << AQ_F : 0);
     miss9[ch][b] = (U8)(miss9[ch][b] << 1 | (bd && how != 0));
     n_smp9++;
     n_hit9 += bd && how == 0;
@@ -1174,6 +1398,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   INLINE void push9(int ch, int b, S32 y) {
     S32* h = yh9[ch][b];
     h[3] = h[2], h[2] = h[1], h[1] = h[0], h[0] = y;
+    py9[ch][b][pyp9[ch][b]] = y, pyp9[ch][b] = (U8)((pyp9[ch][b] + 1) & (B::NW_NY - 1));
   }
 
   // the subframe done: the decoder's samples of its subbands without indexes (a VQ'd one's vectors,
@@ -1200,6 +1425,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
         hsc2[ch][b] = hsc[ch][b];
         if (!in) {  // (FFmpeg's: an inactive subband's history cleared)
           yh9[ch][b][0] = yh9[ch][b][1] = yh9[ch][b][2] = yh9[ch][b][3] = 0;
+          for (int k = 0; k < B::NW_NY; k++) py9[ch][b][k] = 0;
           hpm[ch][b] = hab[ch][b] = hsc[ch][b] = hps[ch][b] = hen[ch][b] = 0;
         } else {
           if (ba < 2) {
