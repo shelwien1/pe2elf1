@@ -4428,6 +4428,78 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   307 compressing and 335, 301 and 305 decompressing (format 248's build 336, 319 and 315, and 333,
   308 and 312), the DTS:X sample without its WAV 328, 289 and 312 compressing and 337, 306 and 316
   decompressing (format 248's 333, 287 and 313, and 339, 308 and 317).
+  Since format 250, an X96 channel's scale factors where the WAV doesn't bind the channel (a
+  stream's all, without its WAV) go by a logistic about a fit's value (scale_val_n(), as the core's
+  first scale factors do, by scn's family), not by scl's about the last one: a least squares fit for
+  each kind of subband (with bits, VQ'd, or neither), x96_sfit(), on the last scale factor, the
+  subband below's now and its last, the channel before's now, the subband above's last, the last but
+  one, the channel before's below and above now and its last, the subband two below's now (each with
+  whether it is there), the subband's place, its ABITS (where it has bits) and 1, its sums forgotten
+  by 0.999 a scale factor and ridged by 0.03, solved by Cholesky's factors after each of its first
+  255 scale factors and every 16th after. The logistic's scale is 0.85 / 2 ln 2 times the mean
+  magnitude of the fit's misses (each moving it a 64th of the way) where the subband below lay as
+  far from the fit's value (that rounded 0, 1, 2 or more, or no subband below; the misses' in all
+  till the class has had 16); its context the channel before's move at the subband (as the core's
+  pn) and the subband below's distance from the fit's value, rounded, -4 to 4 (nb); the value
+  rounded the first guess where it has been right more often than the last one, by 8 and a fourth of
+  the last one's count. Without their WAVs `96-24.dtsc` 1090499 bytes by format 249's build to
+  1086375 (0.38% smaller), the X96 piece 451699 to 450026 (its X96 subbands 57760 to 56069; its
+  core's scale factors 17 bytes bigger, the scn family's counts shared), FATE's
+  `x96_51_24_96_1509.dtsc` and `xll_x96_51_24_96_1509.dtsc` 5008 and 5021 to 4849 and 4862
+  (`x96_xch_61_24_96_3840.dtsc` and `x96_xxch_71_24_96_3840.dtsc`, whose frames code no X96
+  subbands, the same); The corpus's 36 WAV runs the same (272976 bytes), its 31 without 55860738 to
+  55856296 (4442 smaller: `96-24.dtsc` 4124, FATE's two X96 samples 159 each, as above; the other 28
+  the same). Callgrind: compressing `dts_es.dtsc` without its WAV 13233.1 million instructions and
+  decompressing it 13058.4, as by format 249's build (707 and 888 more); FATE's
+  `x96_51_24_96_1509.dtsc` without its WAV 7.31 million more compressing (3.4%) and 7.29
+  decompressing (3.6%), with its WAV 6617 more and 6323 fewer; the other short samples, with their
+  WAVs and without, 675 to 784 more each; the minor page faults within 15 of format 249's. By 60
+  runs paired with format 249's build, every sample of the check list takes the same time but FATE's
+  X96 sample without its WAV, 4.6% more compressing (3.6% to 6.7% more) and 3.6% more decompressing
+  (0.9% to 6.4% more), as its instructions (3.4% and 3.6% more), the DTS:X sample with its WAV
+  compressing, 0.4% less (1.3% to 0.1% less), and FATE's XCH sample with its WAV compressing, 2.1%
+  less (3.5% to 0.6% less): `dts_es.dtsc` without its WAV 0.8% more compressing (0.9% less to 1.5%
+  more) and 0.2% more decompressing (1.3% less to 4.4% more), the DTS:X sample without its WAV 0.7%
+  less compressing (1.9% less to 1.4% more) and 0.4% less decompressing (1.0% less to 0.8% more),
+  with their WAVs `dts_es.dtsc` 1.2% less compressing (2.1% less to 1.3% more) and 0.5% more
+  decompressing (2.6% less to 2.5% more), FATE's X96 sample 0.8% less compressing (4.5% less to 2.6%
+  more) and 1.6% less decompressing (4.0% less to the same). By the medians of 15 runs interleaved
+  with it and with the builds of formats 245, 246, 247, 248 and 251, three times on the host idle
+  (two attempts before the first noisy), every sample of the check list at 300 KB/s or more both
+  ways in the first round; the second and third on the host the container restarted on, slower with
+  the shortest samples (format 245's build there compressing the DTS:X sample with its WAV at 303
+  and 316 KB/s, 344 in the first round, and without it at 313 and 327, 329 in the first), this build
+  compressing the DTS:X sample with its WAV at 295 in the second: the least `dts_es.dtsc` without
+  its WAV compressing in the first round, 320 (format 249's build 325, FATE's XCH sample with its
+  WAV compressing), the DTS:X sample with its WAV compressing in the second, 295 (format 249's 289,
+  the DTS:X sample without its WAV compressing), and `dts_es.dtsc` without its WAV decompressing in
+  the third, 308 (format 249's 304, the DTS:X sample with its WAV compressing); `dts_es.dtsc`
+  without its WAV 320, 315 and 315 compressing and 320, 313 and 308 decompressing (format 249's
+  build 334, 314 and 307, and 335, 301 and 305), the DTS:X sample without its WAV 330, 308 and 310
+  compressing and 339, 307 and 320 decompressing (format 249's 328, 289 and 312, and 337, 306 and
+  316).
+  Not taken (the X96 piece and `96-24.dtsc` without their WAVs; this format 1673 and 4124 bytes
+  smaller than format 249's build): first the fit on the first six regressors and 1, scl's family,
+  the scale by the misses in all, the ridge 1, 1032 and 2670 smaller; there scn's family, 13 and 19
+  bytes bigger; the scale by the subband below's class, 253 and 562 smaller still, and with it the
+  logistic's centre moved by the class's mean signed miss, 28 and 24 bigger; then the misses
+  forgotten by 0.995 or 0.9997, 66 and 219 bigger, 18 bigger and the same; the scale 0.8 or 1.25
+  times, 21 and 39 smaller, 35 and 77 bigger; the first guess the fit's at no margin, 1 and 5
+  bigger. Then (scn's family and the centre moved: 47 and 93 smaller than scl's) the context pn, 37
+  and 59 smaller, or nb, 11 and 62; the channel before's below and above now and the subband's place
+  as regressors too, 78 and 166 smaller; the scale 0.85 times, 7 and 16 smaller; the centre not
+  moved, 29 and 30 smaller, and the classes signed then (the subband below's rounded distance from
+  the fit's value, -3 to 3), 6 bigger and 2 smaller. With all of those but the centre moved, the
+  channel before's last, the subband two below's now and the ABITS as regressors too, 57 and 195
+  smaller, and then the centre not moved, 46 and 48 smaller; the ridge 0.3 or 3 instead of 1, 112
+  and 215 smaller, 104 and 266 bigger; the forgetting 0.998 or 0.9995, 45 and 180 bigger, 31 and 99
+  smaller; the scale 0.75 times, 8 and 14 bigger; the first guess at a margin of 32, 14 smaller and
+  2 bigger. Then (the centre not moved) the ridge 0.3, 0.1, 0.01 or 0.003 instead of 0.03, 37 and 81
+  bigger, 5 and 12 bigger, 3 bigger and 4 smaller, 2 bigger and 2 smaller (FATE's two X96 samples 5,
+  6, 0 and 3 bytes bigger each); at the ridge 0.1 the forgetting 0.9995 or 0.9998, 6 bigger and 6
+  smaller, 25 and 28 bigger; at 0.1 and 0.9995 the margin 32, 4 smaller and 3 bigger, and there the
+  scale 0.8 or 0.9 times, 4 and 6 bigger, 1 and 1 smaller, scl's family instead, 43 and 69 bigger
+  (FATE's two 14 bigger each), or the scale by the misses in all, 299 and 650 bigger.
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -6022,7 +6094,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (249), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (250), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
