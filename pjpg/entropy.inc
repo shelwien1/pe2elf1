@@ -863,7 +863,18 @@ uint scan_decodable( void ) {
   if( sof_hier || sof_diff ) return 0;
   if( f_SOS==0 ) return 0;
   if( (comps_in_scan<1) || (comps_in_scan>4) ) return 0;
-  if( sof_lossless ) {
+  if( sof_ls ) {
+    // (pjpg) a JPEG-LS scan (jls.inc): lossless (NEAR 0), no point
+    // transform, no restart intervals, no mapping table; interleave mode 0
+    // of one component, 1 or 2 of more; every component a sample per
+    // pixel; the parameters T.87's
+    if( arith_code || Ss || (Se>2) || Ah || Al || restart_interval ) return 0;
+    if( (comps_in_scan>1) != (Se!=0) ) return 0;
+    if( (max_h_samp_factor!=1) || (max_v_samp_factor!=1) ) return 0;
+    for( i=0; i<uint(comps_in_scan); i++ )
+      if( cur_comp_info[i] && (cur_comp_info[i]->dc_tbl_no || cur_comp_info[i]->ac_tbl_no) ) return 0;
+    if( !jl_params() ) return 0;
+  } else if( sof_lossless ) {
     // (pjpg) a lossless scan, Huffman-coded: predictor 1..7, a point
     // transform below the precision (an interleaved one's MCU holds each
     // component's H x V samples, as Canon's sRAW has them)
@@ -885,7 +896,7 @@ uint scan_decodable( void ) {
 // Build the Huffman tables this scan needs.  0 if one was never defined.
 uint scan_tables_ready( void ) {
   uint i,c;
-  if( arith_code ) return 1;
+  if( arith_code || sof_ls ) return 1;
   for( i=0; i<uint(comps_in_scan); i++ ) {
     c = cs_cmp[i];
     if( sof_lossless ) { if( !make_derived(1,uint(comp_info[c].dc_tbl_no)) ) return 0; continue; }
@@ -915,6 +926,7 @@ void scan_bind_tables( void ) {
 // Returns the marker that ended it, or 0 at end of input.
 uint decode_scan( void ) {
   uint row,col,i,mcu_ok;
+  if( sof_ls ) return decode_scan_ls();   // (pjpg) JPEG-LS: jls.inc
 
   bits_init();
   e_bytes = 0; e_blocks = 0; e_mcus = 0; n_rst_seen = 0; e_resync = 0;
@@ -1586,3 +1598,4 @@ uint cap_ar_mcu_ac_refine( void ) {
 }
 
 #include "jwrite.inc"
+#include "jls.inc"

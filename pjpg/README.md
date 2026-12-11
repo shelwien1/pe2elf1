@@ -1,15 +1,15 @@
 # pjpg
 
 A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in it
-with a context-mixing model of their DCT coefficients (of a lossless image's samples: camera
-raw files), and codes every other byte with a byte model; `pjpg d` restores the file bit for
-bit.
+with a context-mixing model of their DCT coefficients (of a lossless or JPEG-LS image's
+samples: camera raw files, medical images), and codes every other byte with a byte model;
+`pjpg d` restores the file bit for bit.
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
 - the JPEG marker parser and coroutine I/O of jpegdet (`pjpg0.inc`, `tag_*.inc`,
   `entropy.inc`, `Lib3/`), extended to keep the coefficients and to write scans again
-  (`jwrite.inc`);
+  (`jwrite.inc`), and to decode and write JPEG-LS scans (`jls.inc`);
 - the range coder, model families and IDX tools of ttf-2 (`rc.inc`, `cm.inc`, `fam.inc`,
   `IDX/`);
 - the coefficient model of komla-jpeg's strongest mode (`-3`): block order, least-squares
@@ -115,6 +115,26 @@ code 4.6 % smaller (the file took 7,947,343 bytes before). Each takes about 1 µ
 compressing or decompressing. The cut CR2 took 5,700,085 bytes when its cut raw image was
 coded as bytes.
 
+Nor does komla-jpeg support JPEG-LS (T.87), which DICOM files use for lossless medical
+images and CharLS, DCMTK and ffmpeg write. pjpg decodes a lossless JPEG-LS image's scans to
+its samples, codes them with the lossless images' model, and writes the scans again by T.87.
+Sizes as bytes are those of the version 9 archive, which coded the image as bytes; times are
+CPU seconds, compressing and decompressing:
+
+| File | Samples | Input | As bytes | pjpg | Size | Compress | Decompress |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1024x768 photograph, gray (ffmpeg) | 786,432 | 331,933 | 330,176 | 296,611 | -10.64 % | 0.53 s | 0.48 s |
+| the same in RGB (DCMTK, DICOM, by lines) | 2,359,296 | 1,071,300 | 1,066,067 | 864,411 | -19.31 % | 1.69 s | 1.53 s |
+| a gray picture stored as RGB (DCMTK) | 90,000 | 39,024 | 38,173 | 14,635 | -62.50 % | 0.06 s | 0.05 s |
+| pydicom's `MR_small_jpeg_ls_lossless.dcm`, 16 bits | 4,096 | 6,124 | 5,165 | 4,568 | -25.41 % | 0.01 s | 0.01 s |
+| pydicom's CT, 16 bits (CharLS) | 16,384 | 14,251 | 14,261 | 12,905 | -9.44 % | 0.02 s | 0.02 s |
+
+A 300x100 RGB picture codes to the same size (its samples 33,867 bytes) whichever way the
+JPEG-LS file interleaves its components: by components (CharLS) 41,700 to 33,909, by lines
+(DCMTK) 42,108 to 34,160, by samples (CharLS) 41,233 to 33,905. Noise takes about 10 bytes
+more than as bytes; so does a flat image, which JPEG-LS codes in runs (5000x40: 69 bytes
+against 50).
+
 Peak memory, compressing and decompressing: 107 and 104 MB for a 1.6 MB progressive 4:4:4
 image (komla-jpeg 178 and 220 MB), 27 MB for a 146 KB image (54 and 50 MB), 13 MB for a
 1 KB one (15 MB). Files coded as bytes take more than in komla-jpeg, whose byte model is
@@ -175,9 +195,11 @@ scans' MCUs that are whole are regenerated, the bytes after them kept as they ar
 blocks no scan reached are not coded. Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
 any predictor, point transform and sampling, with or without restart markers; each component
 in one scan at most) have their samples coded by a model of their own, and are recoded up to
-the cut too (a raw file cut short). A TIFF's JPEG strips or tiles, which leave their tables
-to the TIFF's JPEGTables (a tables-only stream), are recoded with them: the archive gives
-an image's quantization tables it does not define itself (GDAL's GeoTIFFs 1.3 to 2.6 %
+the cut too (a raw file cut short). JPEG-LS images (T.87, lossless: 2 to 16 bits, 1 to 4
+components, by components, lines or samples, with or without preset parameters) are recoded
+too: their scans decoded to the samples, which the same model codes, and written again by
+T.87. A TIFF's JPEG strips or tiles, which leave their tables to the TIFF's JPEGTables
+(a tables-only stream), are recoded with them: the archive gives an image's quantization tables it does not define itself (GDAL's GeoTIFFs 1.3 to 2.6 %
 smaller than with none). Strips and tiles of one image continue each other: a part takes the
 row above its first from an earlier part (the compressor picks the one whose bottom row's
 pixels best continue its first row's) and the column left of its first from the part before
@@ -205,14 +227,15 @@ marker early, is recoded as if the file were cut short where the damage is, the 
 raw bytes (no change in the archive's format): 180 damaged copies of the corpus's images (a bit flipped, 16 bytes zeroed, 5
 inserted or 7 deleted, at random) take 52,023,769 bytes instead of 57,348,105. Anything else
 (hierarchical images, lossless ones arithmetic-coded or with a component in two scans,
-damaged arithmetic-coded images, images cut short elsewhere or arithmetic-coded ones cut
+JPEG-LS ones near-lossless, subsampled, with restart markers or cut short, damaged
+arithmetic-coded images, images cut short elsewhere or arithmetic-coded ones cut
 short, images it cannot reproduce) goes through the byte model as raw bytes, as does
 everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x09 0x03                       magic, format version 9, level 3
+"PJPG" 0x0A 0x03                       magic, format version 10, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -264,21 +287,24 @@ range-coded:
                 version 5), the low bits zero in every sample, the bits the
                 samples use, then the samples row by row, each as its
                 difference from a prediction (version 4)
+    JPEG-LS:    as a lossless image; per scan the side information is the
+                padding bits of its last byte and its tail (version 10)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x09 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x0A 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 to 8 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 9 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
 image's tables were given, whose images that do not define a table take 1s for it; version 6:
 before parts continued earlier ones; version 7: before images took the image before as
-context; version 8: before images took one of another size as context).
+context; version 8: before images took one of another size as context; version 9: before
+JPEG-LS images).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

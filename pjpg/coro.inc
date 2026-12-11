@@ -66,6 +66,12 @@
 //               Lanczos-3: JModel::scaled_open()); then, in the part kept,
 //               ctl(kCtlKeepS) ks: its pixels are kept reduced 2^ks times
 //               (version 9)
+//   JPEG-LS     a JPEG-LS image (T.87: SOF55, LSE; lossless, interleave
+//               mode 0, 1 or 2) is a lossless image's part: its samples
+//               coded as a lossless JPEG image's, the writer coding them
+//               again by T.87 (jls.inc), the padding bits of each scan's
+//               last byte side information, the bytes after them its tail
+//               (version 10)
 //
 // The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
 // feeds and calls: jp parses a candidate image in the compressor and keeps
@@ -84,9 +90,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // context (kPartJpegKept, kCtlTmp, kCtlMvX, kCtlMvY: Motion JPEG); 9:
 // images with one of another size before as context, resized
 // (kPartJpegKeptS, kCtlKeepS, kCtlKern: a camera's preview and its
-// photograph, the thumbnail within it). The decompressor reads versions 1
-// to 8 too, without what came later.
-const u8 kVersion = 9, kVersionMin = 1;
+// photograph, the thumbnail within it); 10: JPEG-LS images (their samples
+// as a lossless image's). The decompressor reads versions 1 to 9 too,
+// without what came later.
+const u8 kVersion = 10, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -203,6 +210,7 @@ struct JInfo {
   // scan codes it, that scan's predictor and point transform. Its planes
   // hold a sample (16 bits) per data unit, its scan's extent bw x bh
   bool lossless;
+  bool jls;  // version 10: a JPEG-LS image (T.87), lossless too
   int prec;
   bool ll_coded[4];
   u8 llsel[4], llpt[4];
@@ -644,7 +652,7 @@ struct PjCoro : JModel<f_DEC, LV> {
             if (ji.sh[c][k] == 0xFF || ver < 2) ji.sh[c][k] = 0;
             ji.shifted |= ji.sh[c][k] != 0;
           }
-        if (ji.lossless && ver < 4) return false;
+        if ((ji.lossless && ver < 4) || (ji.jls && ver < 10)) return false;
         return r == PJPG_QUIT && (cut_part ? !jq->eoi_reached : jq->eoi_reached) && ji.cut == cut_part && ji.nscans > 0 &&
                jq->at() == blob.size();
       }
@@ -652,7 +660,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       const pjpg& p = *jq;
       if (!ji.nscans) {
         if (!jq->cap_geometry()) return false;
-        ji.lossless = p.sof_lossless, ji.prec = p.data_precision;
+        ji.lossless = p.sof_lossless, ji.jls = p.sof_ls, ji.prec = p.data_precision;
         ji.nc = p.num_components;
         ji.X = (int)p.image_width, ji.Y = (int)p.image_height;
         ji.maxh = p.max_h_samp_factor, ji.maxv = p.max_v_samp_factor;

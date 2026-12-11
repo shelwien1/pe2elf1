@@ -48,10 +48,12 @@ struct pjpg0 : cinfo {
   uint n_warn;
   uint n_nonconf;
   uint sof_prog, sof_arith, sof_lossless, sof_diff, sof_hier;
+  uint sof_ls;
+  uint ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset, lse_id;
   void pjpg0_init( void ) {
     bzero(c_tag);
     err_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
-    sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = 0;
+    sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = sof_ls = 0;
     sub_active = 0; sub_n = 0; n_thumb = 0;
     n_thumbs = 0; f_thumbs_lost = 0;
     seg_pos = 0; seg_payload = 0;
@@ -108,13 +110,21 @@ struct pjpg0 : cinfo {
       sof_diff = !sof_hier && ((tag_id&4)!=0);
       sof_prog = !sof_hier && ((tag_id&3)==2);
       sof_lossless = !sof_hier && ((tag_id&3)==3);
+      sof_ls = 0;
       pa_SOF();
       break;
+    case M_SOF55:
+      sof_hier = sof_arith = sof_diff = sof_prog = 0;
+      sof_lossless = sof_ls = 1;
+      pa_SOF();
+      break;
+    case M_LSE: pa_LSE(); break;
     }
     c_tag[byte(tag_id)] += (state==0);
   }
   const char* sof_name( void ) {
     if( sof_hier ) return "Define Hierarchical Progression";
+    if( sof_ls ) return "JPEG-LS frame";
     if( sof_lossless ) return sof_diff ? "Differential lossless frame" : "Lossless frame";
     if( sof_prog ) return sof_diff ? "Differential progressive frame" : "Progressive frame";
     return sof_diff ? "Differential sequential frame" : "Sequential frame";
@@ -504,7 +514,11 @@ state=&&m84;return; m84:   Ss = coro2_c;
 state=&&m85;return; m85:   Se = coro2_c;
 state=&&m86;return; m86:   Ah = (byte(coro2_hl=coro2_c)>>4);
   Al = (byte(coro2_hl&0xF));
-  if( sof_lossless ) {
+  if( sof_ls ) {
+    pf( "  NEAR=%d, ILV=%d, point transform=%d\n", Ss, Se, Al );
+    if( Se>2 ) pjpg_warn( "JPEG-LS interleave mode above 2" );
+    if( Ah!=0 ) pjpg_warn( "JPEG-LS scan has a non-zero Ah" );
+  } else if( sof_lossless ) {
     pf( "  predictor=%d, point transform=%d\n", Ss, Al );
     if( sof_diff ) {
       if( Ss!=0 ) pjpg_warn( "differential lossless predictor selector is not 0" );
@@ -575,6 +589,30 @@ state=&&m92;return; m92:     combuf[comlen] = coro2_c;
   }
   pf( "Comment (%u bytes): %s%s\n", comlen + l_tag, combuf, l_tag ? " ..." : "" );
   state=0;
+}
+void pa_LSE( void ) { if_e1( state!=0 ) goto *state;
+
+  if( l_tag<1 ) { pjpg_err( E_BADLEN, "LSE segment shorter than 1 byte" ); goto coro_done; }
+state=&&m93;return; m93:   lse_id = coro2_c;
+  if( lse_id!=1 ) { pf( "JPEG-LS preset parameters, id %u: skipped\n", lse_id ); goto coro_done; }
+  if( l_tag<10 ) { pjpg_warn( "LSE segment shorter than its parameters" ); goto coro_done; }
+state=&&m94;return; m94: A=coro2_c;
+state=&&m95;return; m95: B=coro2_c;
+  ls_maxval = ((A<<8)|B);
+state=&&m96;return; m96: A=coro2_c;
+state=&&m97;return; m97: B=coro2_c;
+  ls_t1 = ((A<<8)|B);
+state=&&m98;return; m98: A=coro2_c;
+state=&&m99;return; m99: B=coro2_c;
+  ls_t2 = ((A<<8)|B);
+state=&&m100;return; m100: A=coro2_c;
+state=&&m101;return; m101: B=coro2_c;
+  ls_t3 = ((A<<8)|B);
+state=&&m102;return; m102: A=coro2_c;
+state=&&m103;return; m103: B=coro2_c;
+  ls_reset = ((A<<8)|B);
+  pf( "JPEG-LS preset parameters: MAXVAL=%u T1=%u T2=%u T3=%u RESET=%u\n", ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset );
+  coro_done: state=0;
 }
 
 };

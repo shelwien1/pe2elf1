@@ -15,6 +15,7 @@ byte parsedtags[] = {
   M_APP5, M_APP6, M_APP7, M_APP8, M_APP9,
   M_APP10,M_APP11,M_APP12,M_APP13,M_APP14,
   M_APP15,
+  M_SOF55,M_LSE,
 0 };
 
 // Fatal parse errors.  A parser records one and exits; pjpg1.inc then ends the

@@ -58,6 +58,8 @@ typedef enum {
   M_APP15 = 0xef,
 
   M_JPG0  = 0xf0,
+  M_SOF55 = 0xf7,   // (pjpg) JPEG-LS (T.87): its frame
+  M_LSE   = 0xf8,   // (pjpg) JPEG-LS: its preset parameters
   M_JPG13 = 0xfd,
   M_COM   = 0xfe,
 

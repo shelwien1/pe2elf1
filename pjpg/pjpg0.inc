@@ -121,11 +121,17 @@ struct pjpg0 : cinfo {
   // pa_SOF() runs.  They are members rather than parameters so that a resumed
   // parser never depends on its arguments being re-supplied.
   uint sof_prog, sof_arith, sof_lossless, sof_diff, sof_hier;
+  // (pjpg) a JPEG-LS frame (SOF55, T.87): sof_lossless too, a data unit a
+  // sample (its scans: jls.inc)
+  uint sof_ls;
+  // (pjpg) JPEG-LS: the last LSE's preset parameters (0 a default; SOI clears
+  // them), its id
+  uint ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset, lse_id;
 
   void pjpg0_init( void ) {
     bzero(c_tag);
     err_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
-    sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = 0;
+    sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = sof_ls = 0;
     // A parser object is reused across parses by jpegdet, so nothing may
     // survive into the next one.  sub_active in particular: a parse abandoned
     // inside a thumbnail would otherwise leave it set, and the next parse's
@@ -230,8 +236,16 @@ struct pjpg0 : cinfo {
       sof_diff     = !sof_hier && ((tag_id&4)!=0);
       sof_prog     = !sof_hier && ((tag_id&3)==2);
       sof_lossless = !sof_hier && ((tag_id&3)==3);
+      sof_ls       = 0;
       pa_SOF();
       break;
+    // (pjpg) JPEG-LS: its frame (SOF's syntax), its preset parameters
+    case M_SOF55:
+      sof_hier = sof_arith = sof_diff = sof_prog = 0;
+      sof_lossless = sof_ls = 1;
+      pa_SOF();
+      break;
+    case M_LSE: pa_LSE(); break;
     }
 
     c_tag[byte(tag_id)] += (state==0);
@@ -239,6 +253,7 @@ struct pjpg0 : cinfo {
 
   const char* sof_name( void ) {
     if( sof_hier ) return "Define Hierarchical Progression";
+    if( sof_ls ) return "JPEG-LS frame";
     if( sof_lossless ) return sof_diff ? "Differential lossless frame" : "Lossless frame";
     if( sof_prog )     return sof_diff ? "Differential progressive frame" : "Progressive frame";
     return sof_diff ? "Differential sequential frame" : "Sequential frame";
@@ -254,5 +269,6 @@ struct pjpg0 : cinfo {
   #include "tag_SOS.inc"
   #include "tag_DRI.inc"
   #include "tag_misc.inc"
+  #include "tag_LSE.inc"
 
 };

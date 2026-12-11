@@ -466,6 +466,7 @@ template<class H> uint enc_scan( H& h ) {
   int pred[4] = {0,0,0,0};
   if( !scan_ready ) return 0;
   if( !cap_scan_begin() ) return 0;
+  if( sof_ls ) return enc_scan_ls( h );   // (jls.inc)
   if( sof_lossless ) return enc_scan_ll( h );
   if( arith_code ) return w_cut ? 0 : enc_scan_ar( h );
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;

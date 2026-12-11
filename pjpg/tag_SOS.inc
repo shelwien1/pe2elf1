@@ -59,7 +59,13 @@ void pa_SOS( void ) { CORO_START;
   // T.81 B.2.3: in a lossless frame these four bytes are not a spectral
   // selection.  Ss is the predictor selector, Se is 0, Ah is 0 and Al is the
   // point transform, so naming them Ss/Se/Ah/Al there would be misleading.
-  if( sof_lossless ) {
+  if( sof_ls ) {
+    // (pjpg) T.87 C.2.3: NEAR, the interleave mode ILV, 0 and the point
+    // transform
+    pf( "  NEAR=%d, ILV=%d, point transform=%d\n", Ss, Se, Al );
+    if( Se>2 )             pjpg_warn( "JPEG-LS interleave mode above 2" );
+    if( Ah!=0 )            pjpg_warn( "JPEG-LS scan has a non-zero Ah" );
+  } else if( sof_lossless ) {
     pf( "  predictor=%d, point transform=%d\n", Ss, Al );
     // T.81 H.2.2: a differential lossless frame codes the difference against
     // the upsampled reference directly, so it uses no prediction at all and

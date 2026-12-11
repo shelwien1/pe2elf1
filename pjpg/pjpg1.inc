@@ -146,7 +146,7 @@ struct pjpg : Coroutine, pjpg0 {
   // C0..CF are frame headers apart from DHT (C4), JPG (C8) and DAC (CC); DHP
   // shares the SOF syntax and starts a hierarchical frame too.
   uint is_frame_marker( uint m ) {
-    if( m==M_DHP ) return 1;
+    if( (m==M_DHP) || (m==M_SOF55) ) return 1;
     if( (m<M_SOF0) || (m>M_SOF15) ) return 0;
     if( (m==M_DHT) || (m==M_JPG) || (m==M_DAC) ) return 0;
     return 1;
@@ -169,6 +169,7 @@ struct pjpg : Coroutine, pjpg0 {
     // libjpeg's get_soi
     for( k=0; k<16; k++ ) { arith_dc_L[k] = 0; arith_dc_U[k] = 1; arith_ac_K[k] = 5; }
     restart_interval = 0;
+    ls_maxval = ls_t1 = ls_t2 = ls_t3 = ls_reset = 0;
     eoi_reached = 0;
     input_scan_number = 0;
     n_frame = 0; f_hier_seen = 0;
@@ -250,7 +251,8 @@ struct pjpg : Coroutine, pjpg0 {
       // stream carries none of them, and libjpeg gives up on whichever it meets
       // ("Unsupported marker type 0x..", or for C8 "Unsupported JPEG process:
       // SOF type 0xc8").  TEM (01) is legal and handled just below.
-      if( ((c>=0x02) && (c<=0xBF)) || (c==M_JPG) || ((c>=M_JPG0) && (c<=M_JPG13)) ) n_nonconf++;
+      // (pjpg) JPEG-LS's (T.87) SOF55 and LSE excepted
+      if( ((c>=0x02) && (c<=0xBF)) || (c==M_JPG) || ((c>=M_JPG0) && (c<=M_JPG13) && (c!=M_SOF55) && (c!=M_LSE)) ) n_nonconf++;
 
       if( c==M_TEM ) continue;            // TEM has no payload
       if( c==M_SOI ) {
