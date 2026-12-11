@@ -213,7 +213,8 @@ in one scan at most) have their samples coded by a model of their own, and are r
 the cut too (a raw file cut short). JPEG-LS images (T.87, lossless: 2 to 16 bits, 1 to 4
 components, by components, lines or samples, with or without preset parameters) are recoded
 too: their scans decoded to the samples, which the same model codes, and written again by
-T.87. A lossless image whose frame the next image has (a DICOM file's frames) is kept, and
+T.87, and up to the cut or the damage (their whole lines) when cut short or damaged. A
+lossless image whose frame the next image has (a DICOM file's frames) is kept, and
 the next takes its samples, and those of the one kept before it, as context, where the
 compressor finds they predict it. A TIFF's JPEG strips or tiles, which leave their tables to the TIFF's JPEGTables
 (a tables-only stream), are recoded with them: the archive gives an image's quantization tables it does not define itself (GDAL's GeoTIFFs 1.3 to 2.6 %
@@ -244,7 +245,7 @@ marker early, is recoded as if the file were cut short where the damage is, the 
 raw bytes (no change in the archive's format): 180 damaged copies of the corpus's images (a bit flipped, 16 bytes zeroed, 5
 inserted or 7 deleted, at random) take 52,023,769 bytes instead of 57,348,105. Anything else
 (hierarchical images, lossless ones arithmetic-coded or with a component in two scans,
-JPEG-LS ones near-lossless, subsampled, with restart markers or cut short, damaged
+JPEG-LS ones near-lossless, subsampled or with restart markers, damaged
 arithmetic-coded images, images cut short elsewhere or arithmetic-coded ones cut
 short, images it cannot reproduce) goes through the byte model as raw bytes, as does
 everything around the images.
@@ -252,7 +253,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x0B 0x03                       magic, format version 11, level 3
+"PJPG" 0x0C 0x03                       magic, format version 12, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -273,7 +274,8 @@ range-coded:
     cut JPEG:   as a JPEG part, its headers ending with the cut scan's header;
                 after them, the number of that scan's whole MCUs (the writer
                 regenerates them, and that scan's tail is the rest of the input);
-                a lossless image's samples past them are not coded
+                a lossless image's samples past them are not coded (a JPEG-LS
+                image's: its whole lines' samples, version 12)
     tables:     after a JPEG part's headers (and a cut one's MCUs), for each
                 quantization table its scans use that it does not define: none,
                 the one given last for its slot, or a new one (a standard one
@@ -312,19 +314,20 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x0B 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x0C 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 to 10 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 11 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
 image's tables were given, whose images that do not define a table take 1s for it; version 6:
 before parts continued earlier ones; version 7: before images took the image before as
 context; version 8: before images took one of another size as context; version 9: before
-JPEG-LS images; version 10: before lossless images took the frame before as context).
+JPEG-LS images; version 10: before lossless images took the frame before as context;
+version 11: before cut JPEG-LS images).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

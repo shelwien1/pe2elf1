@@ -27,7 +27,8 @@
 //               the blob, ctl(kCtlTailLen) the MCUs that scan holds whole,
 //               which the writer regenerates (without the last byte's
 //               bits of the next MCU); that scan's tail the bytes from
-//               there to the end (version 3)
+//               there to the end (version 3; a JPEG-LS image's, its
+//               whole lines, version 12)
 //   lossless    a lossless image (SOF3, Huffman) is a JPEG part whose
 //               samples take the coefficients' place (JModel::code_ll():
 //               per group of components of one size, ctl(kCtlLlPer),
@@ -93,9 +94,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // photograph, the thumbnail within it); 10: JPEG-LS images (their samples
 // as a lossless image's); 11: lossless images with the frame before as
 // context (kPartJpegKept of a lossless image, kCtlTmp before its samples:
-// a DICOM file's frames). The decompressor reads versions 1 to 10 too,
-// without what came later.
-const u8 kVersion = 11, kVersionMin = 1;
+// a DICOM file's frames); 12: JPEG-LS images cut short (kPartJpegCut,
+// their whole lines). The decompressor reads versions 1 to 11 too, without
+// what came later.
+const u8 kVersion = 12, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -656,7 +658,7 @@ struct PjCoro : JModel<f_DEC, LV> {
             if (ji.sh[c][k] == 0xFF || ver < 2) ji.sh[c][k] = 0;
             ji.shifted |= ji.sh[c][k] != 0;
           }
-        if ((ji.lossless && ver < 4) || (ji.jls && ver < 10)) return false;
+        if ((ji.lossless && ver < 4) || (ji.jls && ver < (ji.cut ? 12 : 10))) return false;
         return r == PJPG_QUIT && (cut_part ? !jq->eoi_reached : jq->eoi_reached) && ji.cut == cut_part && ji.nscans > 0 &&
                jq->at() == blob.size();
       }
@@ -991,7 +993,9 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (supported(false))
         for (uint i = 0; i < jp->n_spans; i++)
           if (!jp->spans[i].ok) {
-            if (jp->spans[i].end > jp->spans[i].pos) dmg_at = (size_t)jp->spans[i].end;
+            // (a JPEG-LS scan's: where its data went bad, if known)
+            const pjpg::pj_span& sp = jp->spans[i];
+            if (sp.end > sp.pos) dmg_at = (size_t)(sp.bad > sp.pos && sp.bad < sp.end ? sp.bad : sp.end);
             break;
           }
       return 0;

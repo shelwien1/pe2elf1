@@ -941,7 +941,7 @@ uint decode_scan( void ) {
   for( i=0; i<4; i++ ) last_dc_val[i] = 0;
   restarts_to_go = restart_interval;
   e_scan_ok = 1;
-  e_cut = 0; e_cut_mcus = 0;
+  e_cut = 0; e_cut_mcus = 0; e_bad_at = 0;
   // (pjpg) capturing a Huffman scan whose data the input's end cuts short:
   // the MCUs it holds whole, and no more (cap_undo_mcu())
   uint cutting = f_capture && f_cut && !arith_code;
@@ -1135,6 +1135,8 @@ struct pj_span {
   uint  ok;                // the scan decoded without complaint
   uint  cut;               // the input ended inside the scan, or before the
   uint  cut_mcus;          // marker after it; the MCUs it holds whole
+  qword bad;               // (a JPEG-LS scan) where the line its data went
+                           // bad in starts (0: not known)
 };
 
 // (pjpg) A scan the input's end cuts short (f_cut, capturing a Huffman
@@ -1144,6 +1146,7 @@ struct pj_span {
 // last whole one to the end as the scan's tail.
 uint f_cut;
 uint e_cut, e_cut_mcus;
+qword e_bad_at;     // (jls.inc) where a JPEG-LS scan's data went bad
 
 // the current MCU's blocks as they were before this scan decoded it: a
 // sequential scan and a first scan found its coefficients zero, a

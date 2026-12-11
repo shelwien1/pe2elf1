@@ -390,13 +390,21 @@ template<int DEC, class H> void jl_line_n( H& h, int** cur, int** prev, int n, i
 }
 
 // the scan's samples: decoded (DEC; into the planes when capturing) or
-// encoded from the planes; 1 if whole
+// encoded from the planes; 1 if whole. Cut short (capturing, the input
+// ending inside the scan's data): the lines read before the one that ran
+// out of bits, e_cut_mcus their samples; encoding a cut scan (w_cut), those
 template<int DEC, class H> uint jl_scan( H& h ) {
   const uint ns = uint(comps_in_scan), ilv = Se;
   const int X = int(image_width), Y = int(image_height);
   uint i, ok = 1;
-  int y, x;
+  int y, x, Ye = Y;
   if( (ns<1) || (ns>4) || (X<1) || (Y<1) ) return 0;
+  const uint cutting = DEC && f_capture && f_cut && (MCUs_per_row==uint(X));
+  if constexpr( !DEC ) if( w_cut ) {
+    const uint k = w_cut - 1;
+    if( (MCUs_per_row!=uint(X)) || (k % uint(X)) || (k / uint(X) > uint(Y)) ) return 0;
+    Ye = int( k / uint(X) );
+  }
   const size_t W = size_t(X) + 2;
   int* buf = (int*)calloc( size_t(ns)*2*W, sizeof(int) );
   if( buf==0 ) return 0;
@@ -411,8 +419,10 @@ template<int DEC, class H> uint jl_scan( H& h ) {
     if( (!DEC || f_capture) && !P[i] ) ok = 0;
   }
   jl_init();
-  for( y=0; ok && y<Y; y++ ) {
+  qword lat = 0;   // (decoding: the input's position at the line's start)
+  for( y=0; ok && y<Ye; y++ ) {
     int* cur[4]; int* prev[4];
+    if constexpr( DEC ) lat = at();
     for( i=0; i<ns; i++ ) {
       cur[i] = L[i][y & 1]; prev[i] = L[i][(y & 1) ^ 1];
       if constexpr( !DEC ) { const word* r = P[i] + size_t(y)*st[i]; for( x=0; x<X; x++ ) cur[i][x] = r[x]; }
@@ -424,8 +434,14 @@ template<int DEC, class H> uint jl_scan( H& h ) {
         jl_line<DEC>( h, cur[i], prev[i], X );
         jl_rix[i] = jl_ri;
       }
+    if constexpr( DEC ) {
+      // the line read past the input's end: cut before it
+      if( cutting && e_short && e_eof && !e_marker ) { e_cut = 1; e_cut_mcus = uint(y)*uint(X); break; }
+    }
     if( jl_bad || w_err ) ok = 0;
     if constexpr( DEC ) {
+      // (bad data: the input cut there would end the scan before this line)
+      if( !ok && !e_bad_at ) e_bad_at = lat;
       if( ok && P[0] )
         for( i=0; i<ns; i++ ) { word* r = P[i] + size_t(y)*st[i]; for( x=0; x<X; x++ ) r[x] = word( cur[i][x] ); }
       e_blocks += uint(X)*ns;
@@ -443,16 +459,17 @@ uint decode_scan_ls( void ) {
   uint c;
   bits_init();
   e_bytes = 0; e_blocks = 0; e_mcus = 0; n_rst_seen = 0; e_resync = 0;
-  e_scan_ok = 1; e_cut = 0; e_cut_mcus = 0; e_pad = 0;
+  e_scan_ok = 1; e_cut = 0; e_cut_mcus = 0; e_pad = 0; e_bad_at = 0;
   jl_cache = 0; jl_cb = 0; jl_pend = -1; jl_bad = 0; w_err = 0;
   if( !per_scan_setup() || !jl_params() ) e_scan_ok = 0;
   else if( f_capture && !cap_scan_begin() ) e_scan_ok = 0;
   else {
     jl_nohost h; h.ph = 0;
     if( !jl_scan<1>( h ) ) e_scan_ok = 0;
-    // the padding bits: the rest of the byte the last code ended in
-    if( e_scan_ok && f_capture ) slog_push( uint( jl_cache & ((qword(1)<<jl_cb) - 1) ) );
   }
+  // the padding bits: the rest of the byte the last code ended in (not of
+  // a cut scan: the tail holds them)
+  const uint pad = uint( jl_cache & ((qword(1)<<jl_cb) - 1) );
   // on to the marker (the bytes past the padding: the tail)
   if( jl_pend>=0 ) jl_pend = -1;
   while( !e_marker && !e_eof ) {
@@ -473,11 +490,16 @@ uint decode_scan_ls( void ) {
     if( c==0 ) continue;
     e_marker = c;
   }
-  if( e_short ) e_scan_ok = 0;
+  // every line whole, and the input ended before a marker: cut after them
+  if( e_scan_ok && f_capture && f_cut && !e_cut && !e_short && e_eof && !e_marker && (MCUs_per_row==image_width) ) {
+    e_cut = 1; e_cut_mcus = uint(image_width) * uint(image_height);
+  }
+  if( e_scan_ok && f_capture && !e_cut ) slog_push( pad );
+  if( e_short && !e_cut ) e_scan_ok = 0;
   n_scan_dec++;
   if( e_scan_ok==0 ) n_scan_bad++;
-  pf( "  scan %u: JPEG-LS, interleave %u, %u samples, %u entropy bytes%s\n", n_scan_dec, Se, e_blocks, e_bytes,
-      e_scan_ok ? "" : "  [INCOMPLETE]" );
+  pf( "  scan %u: JPEG-LS, interleave %u, %u samples, %u entropy bytes%s%s\n", n_scan_dec, Se, e_blocks, e_bytes,
+      e_scan_ok ? "" : "  [INCOMPLETE]", e_cut ? "  [CUT]" : "" );
   return e_eof ? 0 : e_marker;
 }
 
@@ -486,13 +508,15 @@ uint decode_scan_ls( void ) {
 template<class H> uint enc_scan_ls( H& h ) {
   uint n, v;
   if( h.ph==1 ) return 1;
-  if( w_cut || !jl_params() ) return 0;
+  if( !jl_params() ) return 0;
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
   jl_ff = 0; jl_bad = 0;
   if( !jl_scan<0>( h ) || w_err ) return 0;
-  n = w_nbits ? (jl_ff ? 7u : 8u) - w_nbits : 0;
-  v = h.pad( n );
-  jw_put( h, v, int(n) );
+  if( !w_cut ) {
+    n = w_nbits ? (jl_ff ? 7u : 8u) - w_nbits : 0;
+    v = h.pad( n );
+    jw_put( h, v, int(n) );
+  } else w_nbits = 0;   // (a cut scan: the rest of its bits the tail's)
   h.tail();
   return !w_err;
 }
