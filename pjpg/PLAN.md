@@ -1343,6 +1343,7 @@ archives; ASan and UBSan over 20 files in two threads (the planes transposed in 
 more, the sequences and the 12.6 MP photograph among them, and the 30 small ones), 100 damaged
 copies each of the burst and the 4:1:1 image, and (in place) the archives of a sequence of
 three 64x8 images and of two 17x9 progressive ones, on their side and upright, damaged at
-every byte (3,807 archives: 3,806 rejected, 1 decoded to the input), and a 17x9 image's first
+every byte (3,807 archives: 3,806 rejected, 1 decoded to the input), of a 2:1 image on its
+side at every 61st byte (5,667 archives, all rejected), and a 17x9 image's first
 80 bytes, its Exif orientation (II, then MM), each damaged four ways (640 copies, each coded
 and decoded to itself): clean.
