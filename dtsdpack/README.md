@@ -4299,6 +4299,76 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   compressing and 330, 309 and 311 decompressing (format 246's build 335, 312 and 313, and 326, 309
   and 307), the DTS:X sample without its WAV 331, 293 and 316 compressing and 336, 311 and 317
   decompressing (format 246's 329, 307 and 316, and 333, 308 and 312).
+  Since format 248, where the transient rule's TMODE (format 247's r16_rule(): on the rounded-16
+  analysis's values where the rule ran on them, else on the decode's, with the energy before the
+  subframe kept for each) is the search's, a decoded WAV's TMODE has as its second guess the rule's
+  the other way at its nearest comparison (rule_alt()), where that isn't the search's too (else the
+  second guess as before): of the comparisons the rule made, each subsubframe's energy (+ 1) against
+  T times the one's before (+ 1), to the rise it took (all of them where it took none), the one
+  whose ratio lies nearest T (the ratio over T, or its inverse, the least), the TMODE were that
+  comparison the other way: where it is the rise the rule took, the next rise past T (0 where there
+  is none), else a rise there. Where ADPCM is off and the subframe has more than one subsubframe, by
+  format 247's build: of `dtswavsample14.wav`'s 289709 such TMODEs with its 24-bit decode the
+  search's wasn't the core's 9612 times, the second guess the core's then 9313 times, the rule's the
+  other way in its place 9498 (it takes the place 187423 times); Fire's 186128, 7550, 6679 and 7003
+  (116318); `padded.dts`'s 941981, 6119, 4808 and 4957 (381011); and in none of 10 buckets of the
+  nearest comparison's ratio (their bounds' logarithms doubling from 0.005 to 1.28) is the other
+  way's the core's less often than the guess whose place it takes: where the rule all but took a
+  rise, or all but didn't, the encoder (its rule on its own values, which the analysis makes again
+  within a few LSBs) may have gone the other way.
+  And where FFmpeg made a 16-bit decode, an LFE value is searched for as format 247 searches a
+  24-bit decode's (lfx_search()), FFmpeg's samples the interpolation's floats times 2^15 rounded to
+  the nearest, ties to even, and clipped (lrintf()'s and av_clip_int16()'s), where the value's step
+  is 64 units or more (LFX_M16), the windows about the inversions and the prediction 256 times as
+  wide (LFX_K16: in the 16-bit LSB's units), the values past the subframe's last on the step's
+  lattice too (where a 24-bit decode's take every integer of each window), and a value whose search
+  passes none or spends its checks hit-flagged by its bucket, as one not searched (where a 24-bit
+  decode's is lk 12): of `ES_6.1_16bit.dtsc`'s 20800 values with its 16-bit decode, 3748 found with
+  one index (every one the core's) and 13 with several (11 the core's), 89 more of its values hits
+  (18351 before); of `dts_es.dtsc`'s 2000 with its 16-bit decode, 395 with one (394 the core's), 3
+  more hits (1981 before).
+  On `dtswavsample14.wav`, Fire, `padded.dts` and `dtswavsample16.wav` with their 24-bit decodes,
+  7436, 3000, 69436 and 15723 bytes by format 247's build: with the second guess the rule's the
+  other way 7411, 2962, 69436 and 15723; on `ES_6.1_16bit.dtsc` and `dts_es.dtsc` with their 16-bit
+  decodes, 15232 and 6831: with the search 15199 and 6831.
+  Not taken: instead of the swap, the nearest comparison's bucket and the other way's TMODE against
+  the search's (its difference, -3 to 3) in sdd's index j, 7441, 2989, 69439 and 15723; with the
+  swap, those in its index a 7396, 2970, 69437 and 15723 (the bucket in index w too 7401, 2975,
+  69443 and 15724; the buckets in pairs 7396, 2969, 69437 and 15723; in index b instead 7439, 2978,
+  69439 and 15723): within a few bytes of the swap alone, for a variable more in the side families.
+  On `ES_6.1_16bit.dtsc` with its 16-bit decode, each candidate's continuation checked to the
+  subframe's last value alone 1 byte more, and a value searched for in vain at lk 12 2 more; with
+  both, the least step searched 16 or 128 units 2 and 3 more than at 64, the windows 64 times as
+  wide the same, 1024 times 18 more.
+  The corpus's 36 WAV runs 273186 bytes to 273089 (97 smaller: Fire 38, `ES_6.1_16bit.dtsc` with its
+  16-bit decode 33, `dtswavsample14.wav` 25, `96-24.dtsc` 1; the other 32 the same), its 31 without
+  the same. Callgrind: compressing `dts_es.dtsc` without its WAV 13232.3 million instructions to
+  13233.1, decompressing it 13058.1 to 13058.4; without their WAVs the short samples within 0.011%
+  (FATE's XCH sample compressing, more); with their WAVs the DTS:X sample 75.85 compressing and
+  61.38 decompressing both (0.004% more), FATE's XCH sample 170.23 to 170.37 and 143.37 to 143.49
+  (0.079% and 0.087% more), its X96 sample 362.57 to 362.68 and 324.41 to 324.51 (0.032% and
+  0.029%); the minor page faults within 3 of format 247's. By 60 runs paired with format 247's
+  build, every sample of the check list takes the same time: `dts_es.dtsc` without its WAV 2.0% more
+  compressing (0.7% less to 4.3% more) and 0.6% less decompressing (2.4% less to 1.3% more), the
+  DTS:X sample without its WAV 0.2% more compressing (2.5% less to 3.0% more) and 0.8% less
+  decompressing (4.1% less to 2.5% more), with their WAVs `dts_es.dtsc` 1.2% more compressing (0.5%
+  less to 3.2% more) and 1.2% more decompressing (1.8% less to 4.1% more), the DTS:X sample 2.0%
+  more compressing (2.0% less to 6.3% more), FATE's X96 sample 0.4% less compressing (2.0% less to
+  1.2% more) and 1.2% more decompressing (0.8% less to 4.5% more), its XCH sample 1.4% more
+  compressing (0.9% less to 7.7% more). By the medians of 15 runs interleaved with it and with the
+  builds of formats 245, 246, 249, 250 and 251, three times on the host idle (two attempts before
+  the first noisy), every sample of the check list at 300 KB/s or more both ways in the first round;
+  the second and third on the host the container restarted on, slower with the shortest samples
+  (format 245's build there compressing the DTS:X sample with its WAV at 303 and 316 KB/s, 344 in
+  the first round, and without it at 313 and 327, 329 in the first), this build compressing the
+  DTS:X sample without its WAV at 287 and with it at 299 in the second: the least FATE's XCH sample
+  with its WAV compressing in the first round, 325 (format 247's build 327, `dts_es.dtsc` without
+  its WAV compressing), the DTS:X sample without its WAV compressing in the second, 287 (format
+  247's 293), and the DTS:X sample with its WAV compressing in the third, 306 (format 247's 304);
+  `dts_es.dtsc` without its WAV 336, 319 and 315 compressing and 333, 308 and 312 decompressing
+  (format 247's build 327, 314 and 315, and 330, 309 and 311), the DTS:X sample without its WAV 333,
+  287 and 313 compressing and 339, 308 and 317 decompressing (format 247's 331, 293 and 316, and
+  336, 311 and 317).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -5893,7 +5963,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (247), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (248), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the

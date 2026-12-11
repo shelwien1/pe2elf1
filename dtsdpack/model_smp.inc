@@ -3186,8 +3186,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // by 2 to 3, its checks 37% of those without, 17 bytes fewer). A value is searched where its
   // step is under LFX_TS times the root of the inversion's errors' mean square (lfe_e5: where it is
   // coarser the inversion is the index all but always) and its own block lies within the WAV
-  // (outside it every block passes): lfx_gate()
+  // (outside it every block passes): lfx_gate(). Since format 248 a 16-bit decode's too, FFmpeg's
+  // 16-bit samples the same value times 2^15 rounded to the nearest, ties to even, and clipped
+  // (lrintf()'s): where the step is LFX_M16 units or more, the windows LFX_K16 times as wide (the
+  // 16-bit LSB's units), the values after the subframe's last taken on its step too, and a value
+  // searched for in vain hit-flagged by its bucket, as one not searched
   static constexpr int LFX_L = 4, LFX_T = 8, LFX_R = 32, LFX_C = 48, LFX_S = 8;
+  static constexpr double LFX_K16 = 256.0;
+  static constexpr S64 LFX_M16 = 64;
   static constexpr double LFX_K = 4.0, LFX_KW = 8.0, LFX_ET = 2.25, LFX_K3 = 2.0, LFX_TS = 16.0;
   static constexpr S64 LFX_B = 4096, LFX_TB = 128, LFX_TC = 65536;
   U8 lfx_run[4];
@@ -7569,6 +7575,43 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if ((ee[k] + 1) * 19 > ((k ? ee[k - 1] : r16_el[ch][b]) + 1) * (19 + b)) return k;
     return 0;
   }
+  // (since format 248) the transient rule's TMODE (r16_rule()'s, T(b) = 1 + b/19) the other way, on
+  // r16_get()'s values where r16 (r16_rule()'s energies), else on the decode's (elast the energy
+  // before): the TMODE were the nearest of the comparisons that made the rule's the other way (by
+  // the ratio of a subsubframe's energy (+ 1) to T times the one's before, or its inverse): where
+  // that is the rise the rule took, the next rise past T (0 none), else a rise there; *pr the rule's
+  int rule_alt(const CoreSub& s, int ch, int b, bool r16, int* pr) {
+    S128 e[NSSF] = {0, 0, 0, 0}, e0;
+    if (r16) {
+      for (int j = 0; j < nsmp; j++) {
+        const S64 v = r16_get(ch, j)[b];
+        e[j >> 3] += (S128)v * v;
+      }
+      e0 = r16_el[ch][b];
+    } else {
+      for (int j = 0; j < nsmp; j++) e[j >> 3] += (S128)X[ch][b][j] * X[ch][b][j];
+      e0 = elast[ch][b];
+    }
+    const int ns = s.nssc;
+    bool up[NSSF];
+    double rr[NSSF];
+    int first = -1;
+    for (int k = 0; k < ns; k++) {
+      const S128 pv = k ? e[k - 1] : e0;
+      up[k] = (e[k] + 1) * 19 > (pv + 1) * (19 + b);
+      if (up[k] && first < 0) first = k;
+      const double q = (double)(e[k] + 1) * 19.0 / ((double)(pv + 1) * (19.0 + b));
+      rr[k] = q >= 1.0 ? q : 1.0 / q;
+    }
+    *pr = first > 0 ? first : 0;
+    int ks = 0;
+    for (int k = 1; k <= (first >= 0 ? first : ns - 1); k++)
+      if (rr[k] < rr[ks]) ks = k;
+    if (first < 0 || ks != first) return ks;
+    for (int k = first + 1; k < ns; k++)
+      if (up[k]) return k;
+    return 0;
+  }
   static int r16_grp(int b) { return b < 8 ? b >> 1 : b < 16 ? 4 + ((b - 8) >> 2) : b < 24 ? 6 : 7; }
   // (where they differed: whether the search's was the core's, and the rule's)
   void r16_wcount(int b, bool sr, bool rr) {
@@ -11819,6 +11862,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int k = 0; k < 8; k++) y = lfx_fma(c[k], x[k], y);
       }
       const double M = 6755399441055744.0;  // (1.5 2^52: the nearest integer, ties to even)
+      if (wav->bps == 2) {  // (a 16-bit decode's: lrintf(), its 16 bits in the WAV's 24)
+        double u = ((double)y * 32768.0 + M) - M;
+        u = u < -32768.0 ? -32768.0 : u > 32767.0 ? 32767.0 : u;
+        if ((S32)u * 256 != w[j]) return false;
+        continue;
+      }
       double t = ((double)y * 2147483648.0 + M) - M;
       t = t < -2147483648.0 ? -2147483648.0 : t > 2147483647.0 ? 2147483647.0 : t;
       if ((S32)((S64)t >> 8) != w[j]) return false;
@@ -11914,7 +11963,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       el -= (double)LFE_LSU[k] / 1099511627776.0 * x, ed -= (double)LFE_LDU[k] / 1099511627776.0 * x;
     }
     S32 c[LFX_C];
-    const int nc = lfx_cands(el, ed, i + d + 1 < lfe_n ? lfe_st : 0, c, lfx_k);
+    const int nc = lfx_cands(el, ed, i + d + 1 < lfe_n || wav->bps == 2 ? lfe_st : 0, c, lfx_k);
     int best = d;
     for (int a = 0; a < nc && best < LFX_L; a++) {
       hx[8 + d] = c[a];
@@ -11937,7 +11986,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       el -= (double)LFE_LSU[k] / 1099511627776.0 * x, ed -= (double)LFE_LDU[k] / 1099511627776.0 * x;
     }
     S32 c[LFX_C];
-    const int nc = lfx_cands(el, ed, lfe_st, c, lfx_k, xp, LFX_K3);
+    const int nc = lfx_cands(el, ed, lfe_st, c, lfx_k, xp, wav->bps == 2 ? LFX_K3 * LFX_K16 : LFX_K3);
     lfx_el = el, lfx_ed = ed;
     lfx_nb = 0;
     int ns = 0;
@@ -12026,18 +12075,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // candidate's, where several, else the nearer of the indexes either side). With their 24-bit
     // decodes, FFmpeg's, `dtswavsample14.wav`'s LFE 716 bytes smaller, `dtswavsample16.wav`'s 178,
     // `padded.dts`'s 206)
-    const bool xo = x5 && wav->bps >= 3 && lfe_st > 0;
+    const bool xo = x5 && wav->bps >= 2 && lfe_st > 0;
     int lx = 0;
     S64 xlo = 1, xhi = 0;  // (the nearest candidate's indexes, where several: xlo under xhi)
-    if (xo && lfx_o >= 0 && lfx_gate(i)) {
+    if (xo && lfx_o >= 0 && lfx_gate(i) && (wav->bps >= 3 || lfe_st >= LFX_M16 << 27)) {
       lfx_tok = lfx_tok + LFX_TB < LFX_TC ? lfx_tok + LFX_TB : LFX_TC;
       lfx_bud = lfx_tok < LFX_B ? lfx_tok : LFX_B;
-      lfx_k = lfx_er > LFX_ET ? LFX_KW : LFX_K;
+      lfx_k = (lfx_er > LFX_ET ? LFX_KW : LFX_K) * (wav->bps == 2 ? LFX_K16 : 1.0);
       S32 sv[LFX_S];
       const double xp = (double)lfe_p[i] / 134217728.0, pv = (double)lfe_p[i] / (double)lfe_st;
       const int xs = lfx_search(i, sv, xp);
       lfx_tok -= lfx_nb;
-      lx = 12;
+      lx = xs < 1 && wav->bps == 2 ? 0 : 12;
       if (xs >= 1) {
         auto dp = [&](S32 x) {  // (the prediction's distance from x's middle)
           const double d = (double)x + 0.5 - xp;

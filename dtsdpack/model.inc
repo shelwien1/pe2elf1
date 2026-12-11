@@ -811,6 +811,16 @@ struct Model : ModelX96<f_DEC, LV> {
             B::ssa = bk(na), B::ssb = bk(nb);
           }
           B::noise_rule(r, s, ch, b, pt - 1, &this->ssp, &this->ssk);
+          // (since format 248, where the transient rule's TMODE, on the rounded-16 analysis's values
+          // where it ran on them (p6), else on the decode's, is the search's, the second candidate is
+          // the rule's the other way at its nearest comparison where that isn't the search's too
+          // (model_smp.inc's rule_alt()): where the rule took no rise past T but came near one, the
+          // encoder may have taken it, and where it took one near T, the encoder may not have)
+          if (!s.pmode[ch][b] && s.nssc > 1) {
+            int pr;
+            const int p7 = B::rule_alt(s, ch, b, p6 >= 0, &pr);
+            if (pr == gt && p7 != gt) c2 = 1 + p7;
+          }
           B::ssc2 = c2, B::sspq = q6;
           v = side_code(SF_TMSR, ch, b, v, lo, hi, 0, 1 + gt, pt, gc, 1 + imin(s.abits[ch][b], 26),
                         ec[ch][b], 6 + 4 * rel(ch, b - 1) + rel(ch - 1, b));
