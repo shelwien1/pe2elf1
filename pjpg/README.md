@@ -239,16 +239,20 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 ## Use
 
 ```
-pjpg c [-v] [-t N] IN OUT    compress
-pjpg d [-v] [-t N] IN OUT    decompress
-pjpg t [-v] [-t N] IN        compress, decompress in memory, compare
+pjpg c [-v] [-s] [-t N] IN OUT    compress
+pjpg d [-v] [-t N] IN OUT         decompress
+pjpg t [-v] [-s] [-t N] IN        compress, decompress in memory, compare
 ```
 
 `-v` prints what each part of the model costs. Decompression writes its output only when the
 archive decodes completely and its CRC matches. `-t N` sets the threads that make or read a
 segmented archive's segments (default: one per CPU, 8 at most); the archive is the same
 whatever N is, since its cuts are the input's alone. Each thread takes the memory a run on
-its segment does (about 100 to 300 MB for a segment of photographs).
+its segment does (about 100 to 300 MB for a segment of photographs). `-s` makes one archive of the
+whole input, in one thread: each segment starts afresh, so the image after a cut loses the
+one before it as context, which costs a burst of photographs much (12 photographs of
+3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134 bytes in
+30.3 s; in two segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).
 
 ## What is recoded
 

@@ -1,15 +1,17 @@
 // pjpg: a lossless JPEG recompressor -- its command line and file drivers.
 // All the rest is pjpg.inc.
 //
-//   pjpg c [-v] [-t N] IN OUT    compress
-//   pjpg d [-v] [-t N] IN OUT    decompress
-//   pjpg t [-v] [-t N] IN        compress, decompress in memory, compare
+//   pjpg c [-v] [-s] [-t N] IN OUT    compress
+//   pjpg d [-v] [-t N] IN OUT         decompress
+//   pjpg t [-v] [-s] [-t N] IN        compress, decompress in memory, compare
 //   pjpg a OUT IN                as c (the argument order IDX/opt.pl uses)
 //
 // An input of 8 MB or more is cut into segments (pj_segments(), coro.inc),
 // each an archive of its own made in a thread of N (default: one per CPU, 8
 // at most); the cuts are the input's alone, so the archive is the same
-// whatever N is.
+// whatever N is. -s makes one archive of it all, in one thread: each segment
+// starts afresh, so an image after a cut loses the one before it as context
+// (a burst's photograph, a sequence's frame).
 #include "pjpg.inc"
 #ifndef _WIN32
 #include <pthread.h>
@@ -214,11 +216,12 @@ static u64 get_le(const u8* p, int n) {
   return v;
 }
 
-// compressing the input whole, or in segments (kLevelSegs, coro.inc)
-static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st) {
+// compressing the input whole, or in segments (kLevelSegs, coro.inc; whole:
+// never, -s)
+static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st) {
   Buf<u64> cuts;
   cuts.Init();
-  pj_segments(in.p, in.size(), cuts);
+  if (!whole) pj_segments(in.p, in.size(), cuts);
   const size_t nj = cuts.size() + 1;
   Job* jobs = (Job*)mem_alloc(nj * sizeof(Job));
   for (size_t i = 0; i < nj; i++) {
@@ -307,11 +310,13 @@ static bool write_file(const char* fn, const Buf<u8>& b) {
 static int usage() {
   fputs(
       "pjpg - lossless JPEG recompressor\n"
-      "  pjpg c [-v] [-t N] IN OUT    compress\n"
-      "  pjpg d [-v] [-t N] IN OUT    decompress\n"
-      "  pjpg t [-v] [-t N] IN        compress, decompress in memory, compare\n"
+      "  pjpg c [-v] [-s] [-t N] IN OUT    compress\n"
+      "  pjpg d [-v] [-t N] IN OUT         decompress\n"
+      "  pjpg t [-v] [-s] [-t N] IN        compress, decompress in memory, compare\n"
       "  -t N: the threads a segmented archive (an input of 8 MB or more) takes\n"
-      "        (default: one per CPU, 8 at most; the archive is the same for any N)\n",
+      "        (default: one per CPU, 8 at most; the archive is the same for any N)\n"
+      "  -s:   no segments: one archive, in one thread (a burst of photographs\n"
+      "        then keeps each one's context: smaller, slower)\n",
       stderr);
   return 2;
 }
@@ -321,10 +326,12 @@ static int main1(int argc, char** argv) {
   char mode = argv[1][0];
   if (argv[1][1]) return usage();
   int i = 2, nthr = Min(ncpu(), 8);
-  bool verbose = false;
+  bool verbose = false, whole = false;
   for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
     if (!strcmp(argv[i], "-v"))
       verbose = true;
+    else if (!strcmp(argv[i], "-s"))
+      whole = true;
     else if (argv[i][1] == 't') {
       const char* v = argv[i][2] ? argv[i] + 2 : i + 1 < argc ? argv[++i] : "";
       char* e;
@@ -355,7 +362,7 @@ static int main1(int argc, char** argv) {
   Stats st;
   st.Init();
   u64 t0 = now_ms();
-  int rc = mode == 'd' ? decompress(fin, in, out, verbose, nthr, st) : compress(fin, in, out, verbose, nthr, st);
+  int rc = mode == 'd' ? decompress(fin, in, out, verbose, nthr, st) : compress(fin, in, out, verbose, nthr, whole, st);
   u64 t1 = now_ms();
   if (rc) return 1;
   if (verbose) st.report(stderr);
