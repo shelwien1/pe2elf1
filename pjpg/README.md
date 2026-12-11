@@ -1,9 +1,11 @@
 # pjpg
 
-A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in it
-(as bytes, or inside base64 or hex text: an email's attachments) with a context-mixing model of their DCT coefficients (of a lossless or JPEG-LS image's
-samples: camera raw files, medical images), and codes every other byte with a byte model;
-`pjpg d` restores the file bit for bit.
+A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in
+it (as bytes, or inside base64 or hex text: an email's attachments) with a context-mixing
+model of their DCT coefficients (of a lossless or JPEG-LS image's samples: camera raw files,
+medical images), and codes every other byte with a byte model; `pjpg d` restores the file
+bit for bit. An input of 8 MB or more is cut, where an image starts, into segments coded as
+archives of their own, in threads (on four CPUs, 3.3 times as fast).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -186,13 +188,16 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 ## Use
 
 ```
-pjpg c [-v] IN OUT    compress
-pjpg d [-v] IN OUT    decompress
-pjpg t [-v] IN        compress, decompress in memory, compare
+pjpg c [-v] [-t N] IN OUT    compress
+pjpg d [-v] [-t N] IN OUT    decompress
+pjpg t [-v] [-t N] IN        compress, decompress in memory, compare
 ```
 
 `-v` prints what each part of the model costs. Decompression writes its output only when the
-archive decodes completely and its CRC matches.
+archive decodes completely and its CRC matches. `-t N` sets the threads that make or read a
+segmented archive's segments (default: one per CPU, 8 at most); the archive is the same
+whatever N is, since its cuts are the input's alone. Each thread takes the memory a run on
+its segment does (about 100 to 300 MB for a segment of photographs).
 
 ## What is recoded
 
@@ -263,7 +268,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x0D 0x03                       magic, format version 13, level 3
+"PJPG" 0x0E 0x03                       magic, format version 14, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -332,12 +337,23 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x0D 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x0E 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
+
+"PJPG" 0x0E 0x80                       a segmented archive (version 14): an input of
+                                       8 MB or more, cut into N segments of n / 16
+                                       bytes or 4 MB if more, each cut at the first
+                                       image (or image in text) that starts after
+                                       that, else there unless an image holds it
+  N                                    4 bytes, little-endian
+  N times: the segment's length, its archive's length
+                                       8 bytes each, little-endian
+  the N archives                       each a whole archive (level 3 or stored) of its
+                                       segment
 ```
 
-`pjpg d` reads version 1 to 12 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 13 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -345,9 +361,10 @@ image's tables were given, whose images that do not define a table take 1s for i
 before parts continued earlier ones; version 7: before images took the image before as
 context; version 8: before images took one of another size as context; version 9: before
 JPEG-LS images; version 10: before lossless images took the frame before as context;
-version 11: before cut JPEG-LS images; version 12: before base64 and hex text).
+version 11: before cut JPEG-LS images; version 12: before base64 and hex text; version 13:
+before segmented archives).
 
-One model state and one coder run through the whole archive; every value the model codes is
+One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
 the byte model's match model with the same bytes: EXIF's openings and a JPEG header as the
 IJG library writes one, with the standard Huffman tables, so that an image coded as bytes

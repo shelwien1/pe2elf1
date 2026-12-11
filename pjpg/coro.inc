@@ -95,10 +95,101 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // as a lossless image's); 11: lossless images with the frame before as
 // context (kPartJpegKept of a lossless image, kCtlTmp before its samples:
 // a DICOM file's frames); 12: JPEG-LS images cut short (kPartJpegCut,
-// their whole lines); 13: JPEG images inside base64 or hex text (kPartText). The
-// decompressor reads versions 1 to 12 too, without what came later.
-const u8 kVersion = 13, kVersionMin = 1;
+// their whole lines); 13: JPEG images inside base64 or hex text
+// (kPartText); 14: segmented archives (kLevelSegs, pj_segments()). The
+// decompressor reads versions 1 to 13 too, without what came later.
+const u8 kVersion = 14, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
+// The level byte of a segmented archive (version 14): after the six bytes,
+// the number of segments (4 bytes, little-endian), each one's input and
+// archive lengths (8 bytes each), then their archives, each a whole archive
+// of its input, made and read independently (in threads: pjpg.cpp)
+const u8 kLevelSegs = 0x80;
+const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
+
+// where the JPEG image whose SOI is at p[c] ends (after its EOI, or where
+// another SOI or the input's end cuts it short), walking its segments by
+// their lengths and its scans' data to the next marker (FF and a byte of
+// C0 or above, not RST: JPEG-LS's stuffed bytes are below 80)
+inline size_t pj_image_end(const u8* p, size_t n, size_t c) {
+  size_t j = c + 2;
+  bool data = false;
+  for (;;) {
+    const u8* q = j < n ? (const u8*)memchr(p + j, 0xFF, n - j) : nullptr;
+    if (!q || (size_t)(q - p) + 1 >= n) return n;
+    j = (size_t)(q - p);
+    const u8 m = p[j + 1];
+    if (m == 0xFF || (data && (m < 0xC0 || (m >= 0xD0 && m <= 0xD7)))) {
+      j++;
+      continue;
+    }
+    data = false;
+    if (m == 0xD9) return j + 2;
+    if (m == 0xD8) return j;
+    if (m < 0xC0 || (m >= 0xD0 && m <= 0xD7)) {  // (RST, TEM, or not a marker)
+      j += m < 0xC0 ? 1 : 2;
+      continue;
+    }
+    if (j + 4 > n) return n;
+    j += 2 + ((size_t)p[j + 2] << 8 | p[j + 3]);
+    data = m == 0xDA;
+  }
+}
+// is the start of a JPEG image in base64 or hex text at p[c] (as
+// PjCoro::tx_find() finds them)?
+inline bool pj_text_at(const u8* p, size_t n, size_t c) {
+  auto is = [&](const char* s, size_t l) { return c + l <= n && !memcmp(p + c, s, l); };
+  return is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6) || is("ffd8ff", 6) || is("FFD8FF", 6);
+}
+// where the text that holds it ends: the first byte from p[c] on that is
+// not one of base64's or hex's, nor of their line ends and indents
+inline size_t pj_text_end(const u8* p, size_t n, size_t c) {
+  for (; c < n; c++) {
+    const u8 b = p[c];
+    if (!((b | 32) >= 'a' && (b | 32) <= 'z') && !(b >= '0' && b <= '9') && !(b && strchr("+/_-=\\\r\n\t &#;", b))) break;
+  }
+  return c;
+}
+// where the input of n bytes is cut into segments (version 14), into cuts:
+// none if it is shorter than 2 kSegMin; else segments of z = n / kSegN bytes
+// or kSegMin if more, each cut z or more after the one before, at the first
+// image (pj_image_end()'s, or text's: pj_text_at()) that starts within z
+// after that (walked from the start, so that one inside another is passed
+// over), else there unless an image holds it (then at its end); the last
+// segment z / 2 or more. (The cuts are the input's alone, whatever the
+// threads that make the segments' archives.)
+inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
+  cuts.clear();
+  if (n < 2 * kSegMin) return;
+  const size_t z = Max(kSegMin, n / kSegN);
+  size_t last = 0, w = 0, is = 0, ie = 0;  // (w: where the walk is; [is, ie): the last image it walked)
+  for (;;) {
+    const size_t t = last + z, lim = Min(n, t + z);
+    size_t cut = 0;
+    while (w < lim) {
+      size_t c = w;
+      for (; c < lim; c++) {
+        const u8 b = p[c];
+        if (b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
+                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f') && pj_text_at(p, n, c))
+          break;
+      }
+      if (c >= lim) {
+        w = lim;
+        break;
+      }
+      if (c >= t) {
+        cut = c;
+        break;
+      }
+      is = c, ie = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c), w = Max(ie, c + 1);
+    }
+    if (!cut) cut = is < t && t < ie ? ie : t;
+    if (cut + z / 2 > n) break;
+    cuts.push_back((u64)cut);
+    last = cut, w = Max(w, cut);
+  }
+}
 
 // CRC-32 (IEEE, reflected), a table made at start
 struct Crc32 {

@@ -132,7 +132,7 @@ struct jols {
     int s = 63 - __builtin_clzll((u64)md) + 1 - 30;
     if (s < 0) s = 0;
     // a: A >> s in rows of n4 (zeros past n, as w is)
-    alignas(32) static i32 a[JF_MAX * JF_MAX];
+    alignas(32) static thread_local i32 a[JF_MAX * JF_MAX];  // (scratch: each cell read is written first)
     i64 beta[JF_MAX];
     i32 ridge = (JOLS_RIDGE >> s) > 1 ? JOLS_RIDGE >> s : 1;
 #ifdef H264P_AVX2

@@ -98,7 +98,7 @@ build() {
   out=$1
   shift
   $CXX $CXXFLAGS $PARCH -std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++ -Wno-format -ILib3 "$@" \
-    -o "$out" pjpg.cpp -nostdlib++ $LDFLAGS
+    -o "$out" pjpg.cpp -pthread -nostdlib++ $LDFLAGS
 }
 
 case "${1:-}" in
