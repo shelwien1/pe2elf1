@@ -47,8 +47,8 @@ images (72 against 84, 85 against 124), an empty and a 4-byte file (10 and 14 ag
 16). Motion JPEG frames without their Huffman tables, which komla-jpeg codes as bytes (and
 which the test corpus has had since: `x_mjpeg_frames.bin`, not in the table), pjpg recodes:
 the corpus's three frames 14,820 against 25,830 bytes, an AVI of 30 frames (ffmpeg, 640x480)
-306,034 against 494,232. So are a TIFF's JPEG strips, without their tables (the corpus's
-`x_tiff_jpeg.tif`, since: 36,576 against 51,327).
+292,035 against 494,232 (version 16: 306,034). So are a TIFF's JPEG strips, without their
+tables (the corpus's `x_tiff_jpeg.tif`, since: 36,576 against 51,327).
 
 pjpg's value contexts were tuned on photographs (`PLAN.md` section 15); on some
 high-quality ones komla-jpeg's own contexts do better. Since version 15 both sets are in the
@@ -65,7 +65,15 @@ finely (its 63 AC steps summing to 800 or less: a quality of about 90 or more) t
 other set: in a coarser one the trial chose by noise. The 56 photographs are 37,453,723
 bytes, each smaller than komla-jpeg -3's archive (37,861,860 in all), and an image whose
 planes are all coarser takes version 14's time and memory again (a 1 MP photograph at
-quality 85: 0.17 s and 22 MB instead of 0.23 s and 63 MB).
+quality 85: 0.17 s and 22 MB instead of 0.23 s and 63 MB). Since version 17 a sequence's
+frames (those that take the frame before as context: Motion JPEG, a burst, a DICOM file's
+frames) try the other set whatever their size or quantization: komla-jpeg's finer contexts
+lose on a clip's first frame and win, for some families, once they have learnt a few, so
+both sets learn the first six frames of each plane index, and each family takes, for the
+next frames, the set that coded the last of them in fewer bits. An AVI of 30 frames is
+292,035 bytes instead of 306,034, a DICOM file of 120 colour frames 2,813,727 instead of
+2,863,648, for 8 to 21 % more time (most for the DICOM file, all of whose families then take
+komla-jpeg's set: 18.7 s instead of 15.9).
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -285,7 +293,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x10 0x03                       magic, format version 16, level 3
+"PJPG" 0x11 0x03                       magic, format version 17, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -304,7 +312,9 @@ range-coded:
                 edges with their counts, the DC; the values, after the first
                 rows of the archive's first plane of 4,096 blocks or more of
                 each index, with the set of contexts that took fewer bits over
-                them: version 15; only planes quantized finely: version 16), the
+                them: version 15; only planes quantized finely: version 16;
+                in a sequence's first six frames both sets learning, the next
+                taking the one that coded the last in fewer: version 17), the
                 nested images (each as a
                 JPEG part's contents), per scan the side information of the
                 scan writer (end-of-band decisions, then padding bits and tail)
@@ -358,11 +368,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x10 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x11 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x10 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x11 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -374,7 +384,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 15 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 16 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -384,7 +394,8 @@ context; version 8: before images took one of another size as context; version 9
 JPEG-LS images; version 10: before lossless images took the frame before as context;
 version 11: before cut JPEG-LS images; version 12: before base64 and hex text; version 13:
 before segmented archives; version 14: before the second set of value contexts; version 15:
-before that set was tried only in planes quantized finely).
+before that set was tried only in planes quantized finely; version 16: before a sequence's
+frames were learnt by both sets).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

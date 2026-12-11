@@ -100,9 +100,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // value families' other context sets, komla-jpeg -3's, taken where they
 // coded the first rows of the archive's first large plane of an index in
 // fewer bits (JInfo::vtry); 16: that trial only in a plane quantized
-// finely (JInfo::vfine). The decompressor reads versions 1 to 15 too,
-// without what came later.
-const u8 kVersion = 16, kVersionMin = 1;
+// finely (JInfo::vfine); 17: in a sequence of frames, both sets learning
+// the first frames of each index and each family taking the one that
+// coded the last in fewer bits (JInfo::vseq). The decompressor reads
+// versions 1 to 16 too, without what came later.
+const u8 kVersion = 17, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
@@ -318,6 +320,7 @@ struct JInfo {
   bool tmp;      // version 8: a part may take a kept one's blocks as context (JModel::tmp_open())
   bool vtry;     // version 15: a plane's value families tried in both sets (JModel::code_planes())
   bool vfine;    // version 16: only a plane quantized finely tried (JModel::vfine())
+  bool vseq;     // version 17: a sequence's first frames tried in both sets (JModel::code_planes())
   bool ltmp;     // version 11: a lossless image may take a kept one's samples as context (JModel::code_ll())
   int X, Y;      // the image's size
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -1016,6 +1019,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.tmp = ver >= 8;
     ji.vtry = ver >= 15;
     ji.vfine = ver >= 16;
+    ji.vseq = ver >= 17;
     ji.ltmp = ver >= 11;
     jq_start();
     for (;;) {

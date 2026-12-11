@@ -588,6 +588,11 @@ struct JModel : Model<f_DEC, LV> {
   // rows, so on an image that repeats them it would seem far better and then
   // code the rest unlearnt; of a damaged file with an image twice, 1 % lost)
   signed char vdec_[4][3];
+  // version 17: each plane index's planes of a sequence coded in both sets
+  // (at most kVsN), and whether the part takes the kept part's blocks as
+  // context (tmp_open(): the frame after the one before)
+  int vsq_[4];
+  bool tcon_;
   bool fits_on;  // the fits made (fits_init(), at the first image: an
                  // archive of bytes alone needs none of their 800 KB)
   // lossless images (code_ll()): the fits and the predictions' errors by
@@ -625,6 +630,8 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
     memset(vdec_, -1, sizeof vdec_);
+    memset(vsq_, 0, sizeof vsq_);
+    tcon_ = false;
     npl = 0;
     nsamp = 0;
     lcapb = 0;
@@ -901,6 +908,7 @@ struct JModel : Model<f_DEC, LV> {
       on = (int)this->ctl(kCtlTmp, on);
       if (on < 0 || on > 1) err_raise("corrupt stream: a part's context flag %d", on);
       if (on) {
+        tcon_ = true;
         // the motion: the kept part's pixels at (x + dx, y + dy) predict
         // this part's at (x, y), dx and dy in quarter luma pixels (2v, or
         // -2v - 1 if negative); (0, 0) the kept blocks themselves
@@ -1210,6 +1218,7 @@ struct JModel : Model<f_DEC, LV> {
       for (int c = 0; c < npl; c++) pl[c].rsv = (JSide*)mem_alloc((sz)pl[c].h * sizeof(JSide));
       stitch_open();
     }
+    tcon_ = false;
     const int keep = ji.tmp ? tmp_open(ji) : 0;
     for (int c = 0; c < npl; c++) {
       JPlane& P = pl[c];
@@ -1223,15 +1232,29 @@ struct JModel : Model<f_DEC, LV> {
       // finer, win on some images: a smooth photo at quality 99 4 % smaller;
       // a smaller plane, a thumbnail's, takes ac, ed and dc, whose coarser
       // contexts learn faster)
-      const bool big = (u64)P.w * (u64)P.h >= kVtMin && (!ji.vfine || vfine(P, ji.prec)),
-                 known = big && c < 4 && vdec_[c][0] >= 0;
-      int tr = ji.vtry && big && !known && c < 4 ? (P.h + 7) / 8 : 0;
+      // (version 17) a plane of a sequence's frame (one that takes the frame
+      // before as context, and whose next one takes it: Motion JPEG's frames,
+      // a burst's photographs, a DICOM file's), among the first kVsN of its
+      // index: coded in its index's sets as last chosen (or ac, ed and dc),
+      // which the other ones learn too (dry), the bits each would take
+      // counted over the whole plane; then each value family as the one that
+      // took fewer, in the sequence's next frames, of any size or
+      // quantization (komla-jpeg -3's finer contexts learn slower: of a
+      // clip, the frame first tried takes ac, ed and dc, and a later one
+      // often the other: a clip of 30 frames 4.6 % smaller, a DICOM file of
+      // 120 colour frames 1.7 %)
+      const bool sq = ji.vseq && keep == 1 && tcon_ && c < 4 && vsq_[c] < kVsN,
+                 big = (u64)P.w * (u64)P.h >= kVtMin && (!ji.vfine || vfine(P, ji.prec)),
+                 known = c < 4 && vdec_[c][0] >= 0 && (big || (tcon_ && vsq_[c] > 0));
+      int tr = ji.vtry && big && !known && !sq && c < 4 ? (P.h + 7) / 8 : 0;
       if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
       if (tr == 1) tr = 2;
       for (int k = 0; k < 3; k++) vs_[k] = known ? vdec_[c][k] : 0;
-      vt_ = tr > 0;
-      if (tr) this->valt_map();
-      this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = vt_;
+      vt_ = tr > 0 || sq;
+      if (vt_) this->valt_map();
+      this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
+      this->v_ah.dry = vt_ && !vs_[0], this->v_eh.dry = vt_ && !vs_[1], this->v_dh.dry = vt_ && !vs_[2];
+      if (sq) vmeter(true);
       for (int by = 0; by < P.h; by++) {
         if (tr && by == tr / 2) vmeter(true);
         if (tr && by == tr) {
@@ -1253,8 +1276,21 @@ struct JModel : Model<f_DEC, LV> {
         if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
         nblocks += (u64)P.w;
       }
+      if (sq) {
+        if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost | this->v_ah.cost | this->v_eh.cost | this->v_dh.cost) {
+          vdec_[c][0] = (signed char)vpick(this->v_ah.cost, this->v_ac.cost);
+          vdec_[c][1] = (signed char)vpick(this->v_eh.cost, this->v_ed.cost);
+          vdec_[c][2] = (signed char)vpick(this->v_dh.cost, this->v_dc.cost);
+        }
+        vsq_[c]++;
+        vmeter(false);
+        vt_ = false;
+        this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
+        this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
+      }
     }
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
+    this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
     this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
     vmeter(false);
     if (ji.stitch) edge_push(npl && pl[0].lft);
@@ -1268,6 +1304,10 @@ struct JModel : Model<f_DEC, LV> {
   // quality 99 0.2 % smaller (its other set taken sooner), and the trial
   // of a large image shorter
   static const u64 kVtMax = 16384;
+  // a sequence's planes of an index coded in both sets (on 7 sequences 4:
+  // 1.09 % smaller, 6: 1.10 %, 8: 1.10 %, 12: 1.15 %; each such frame takes
+  // about twice its time)
+  static const int kVsN = 6;
   // an image of this many blocks or more: the value tables on 2 MB pages
   // (Model::vhuge(); one of fewer reaches too few of their rows, and would
   // take a page of 2 MB where it took one of 4 KB)
@@ -1297,12 +1337,17 @@ struct JModel : Model<f_DEC, LV> {
     this->v_ah.cost = this->v_eh.cost = this->v_dh.cost = 0;
   }
   // a value of family a, or of h, its other set, if this plane took it
-  // (vs_[k]); while the plane's trial is on, a codes it and h learns it
+  // (vs_[k]); while the plane's trial is on, the other one learns it too
   template <class FA, class FH, class V>
   INLINE i32 vpair(FA& a, FH& h, int k, const V& D, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
     if (vs_[k]) {
       h.make_select(D);
-      return h.value(v, mz, p8, s8, mu8, err);
+      v = h.value(v, mz, p8, s8, mu8, err);
+      if (vt_) {
+        a.make_select(D);
+        a.value(v, mz, p8, s8, mu8, err);
+      }
+      return v;
     }
     a.make_select(D);
     v = a.value(v, mz, p8, s8, mu8, err);
