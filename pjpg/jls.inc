@@ -1,5 +1,6 @@
 //=============================================================================
-// (pjpg) JPEG-LS scans (ITU-T T.87), lossless ones (NEAR 0): the decoder
+// (pjpg) JPEG-LS scans (ITU-T T.87), lossless (NEAR 0) or, since archive
+// version 18, near-lossless (NEAR up to 255 and MAXVAL / 2): the decoder
 // (into the capture's planes, a sample a short) and the encoder (from them,
 // through the scan writer's host), one codec for both, as CharLS codes them
 // (its DoLine, DoRegular, DoRunMode). A sample's gradients Rd - Rb, Rb - Rc,
@@ -15,6 +16,16 @@
 // Rc of it the line above's first sample's Ra, Rd of its last sample Rb;
 // above the first line zeros.
 //
+// Near-lossless (NEAR > 0): the gradients within NEAR count as 0; an error
+// is quantized to Q = 2 NEAR + 1 steps (its range RANGE of them), its
+// sample reconstructed as the prediction plus that many steps (wrapped,
+// clamped), the bias's B adding steps * Q, and k 0 keeps the one mapping;
+// a run's interruption is of the first type where Ra and Rb are within
+// NEAR. The encoder takes the samples reconstructed (the decoder's, as
+// captured): each comes again from the same step (within NEAR of the
+// prediction plus it), and a run's samples are its Ra exactly, the
+// interruption's not, so a run ends where it ended.
+//
 // Bytes: after 0xFF the next byte holds 7 bits (its top one 0); 0xFF then a
 // byte from 0x80 up is a marker. The padding bits of the last byte go
 // through the side log as a Huffman scan's; what follows them before the
@@ -25,6 +36,7 @@
 struct jl_ctx { sqword A; int B, C, N; };
 struct jl_rctx { sqword A; int N, Nn; };
 int jl_maxval, jl_range, jl_qbpp, jl_limit, jl_t1, jl_t2, jl_t3, jl_reset;
+int jl_near, jl_qn;   // NEAR, and Q = 2 NEAR + 1
 jl_ctx jl_c[365];
 jl_rctx jl_r[2];
 int jl_ri;            // RUNindex (of the component being coded)
@@ -42,32 +54,34 @@ static const byte* jl_J( void ) {
 static int jl_log2c( int n ) { int x = 0; while( n > (1<<x) ) x++; return x; }
 static int jl_clampt( int i, int j, int mx ) { return (i>mx || i<j) ? j : i; }
 
-// the scan's parameters (T.87 C.2.4.1.1): MAXVAL and the thresholds the
-// last LSE gave, or their defaults; 0 if they are not T.87's
+// the scan's parameters (T.87 C.2.4.1.1): NEAR (the SOS's), MAXVAL and the
+// thresholds the last LSE gave, or their defaults; 0 if they are not T.87's
 uint jl_params( void ) {
-  int P = data_precision, mx, t1, t2, t3, rs, f;
+  int P = data_precision, mx, t1, t2, t3, rs, f, n = int(Ss);
   if( (P<2) || (P>16) ) return 0;
   mx = ls_maxval ? int(ls_maxval) : (1<<P) - 1;
   if( (mx<1) || (mx>(1<<P)-1) ) return 0;
+  if( (n<0) || (n>255) || (n>mx/2) ) return 0;
   if( mx>=128 ) {
     f = ((mx<4095 ? mx : 4095) + 128) / 256;
-    t1 = jl_clampt( f*(3-2) + 2, 1, mx );
-    t2 = jl_clampt( f*(7-3) + 3, t1, mx );
-    t3 = jl_clampt( f*(21-4) + 4, t2, mx );
+    t1 = jl_clampt( f*(3-2) + 2 + 3*n, n + 1, mx );
+    t2 = jl_clampt( f*(7-3) + 3 + 5*n, t1, mx );
+    t3 = jl_clampt( f*(21-4) + 4 + 7*n, t2, mx );
   } else {
     f = 256 / (mx + 1);
-    t1 = jl_clampt( 3/f>2 ? 3/f : 2, 1, mx );
-    t2 = jl_clampt( 7/f>3 ? 7/f : 3, t1, mx );
-    t3 = jl_clampt( 21/f>4 ? 21/f : 4, t2, mx );
+    t1 = jl_clampt( 3/f + 3*n>2 ? 3/f + 3*n : 2, n + 1, mx );
+    t2 = jl_clampt( 7/f + 5*n>3 ? 7/f + 5*n : 3, t1, mx );
+    t3 = jl_clampt( 21/f + 7*n>4 ? 21/f + 7*n : 4, t2, mx );
   }
-  if( ls_t1 ) { if( (int(ls_t1)<1) || (int(ls_t1)>mx) ) return 0; t1 = int(ls_t1); }
+  if( ls_t1 ) { if( (int(ls_t1)<n+1) || (int(ls_t1)>mx) ) return 0; t1 = int(ls_t1); }
   if( ls_t2 ) { if( (int(ls_t2)<t1) || (int(ls_t2)>mx) ) return 0; t2 = int(ls_t2); }
   if( ls_t3 ) { if( (int(ls_t3)<t2) || (int(ls_t3)>mx) ) return 0; t3 = int(ls_t3); }
   if( (t2<t1) || (t3<t2) ) return 0;
   rs = ls_reset ? int(ls_reset) : 64;
   if( (rs<3) || (rs>(mx>255 ? mx : 255)) ) return 0;
   jl_maxval = mx; jl_t1 = t1; jl_t2 = t2; jl_t3 = t3; jl_reset = rs;
-  jl_range = mx + 1;
+  jl_near = n; jl_qn = 2*n + 1;
+  jl_range = (mx + 2*n) / jl_qn + 1;
   jl_qbpp = jl_log2c( jl_range );
   f = jl_log2c( mx + 1 ); if( f<2 ) f = 2;
   jl_limit = 2*(f + (f>8 ? f : 8));
@@ -87,8 +101,8 @@ int jl_q( int d ) const {
   if( d<=-jl_t3 ) return -4;
   if( d<=-jl_t2 ) return -3;
   if( d<=-jl_t1 ) return -2;
-  if( d<0 ) return -1;
-  if( d==0 ) return 0;
+  if( d<-jl_near ) return -1;
+  if( d<=jl_near ) return 0;
   if( d<jl_t1 ) return 1;
   if( d<jl_t2 ) return 2;
   if( d<jl_t3 ) return 3;
@@ -102,10 +116,12 @@ static int jl_med( int a, int b, int c ) {
 }
 int jl_corr( int v ) const { return v<0 ? 0 : v>jl_maxval ? jl_maxval : v; }
 int jl_fix( int v ) const {
-  if( v<0 ) v += jl_range;
-  else if( v>jl_maxval ) v -= jl_range;
+  if( v<-jl_near ) v += jl_range*jl_qn;
+  else if( v>jl_maxval+jl_near ) v -= jl_range*jl_qn;
   return jl_corr( v );
 }
+// an error quantized: the steps of Q nearest it
+int jl_quant( int e ) const { return e>0 ? (e + jl_near) / jl_qn : -((jl_near - e) / jl_qn); }
 int jl_mod( int e ) const {
   if( e<0 ) e += jl_range;
   if( e>=(jl_range+1)/2 ) e -= jl_range;
@@ -220,7 +236,7 @@ template<class H> void jl_enc_val( H& h, int k, int m, int limit ) {
 // ---- the modes
 void jl_upd( jl_ctx& c, int e ) {
   c.A += e<0 ? -e : e;
-  c.B += e;
+  c.B += e*jl_qn;
   if( c.N==jl_reset ) { c.A >>= 1; c.B >>= 1; c.N >>= 1; }
   c.N++;
   if( c.B + c.N <= 0 ) {
@@ -240,19 +256,19 @@ template<int DEC, class H> int jl_reg( H& h, int qs, int x, int pred ) {
   jl_ctx& c = jl_c[ (qs ^ sg) - sg ];
   const int k = jl_k( c.N, c.A );
   const int px = jl_corr( pred + ((c.C ^ sg) - sg) );
-  const int flip = (k==0) && (2*c.B + c.N - 1 < 0);   // T.87's other mapping
+  const int flip = (k==0) && !jl_near && (2*c.B + c.N - 1 < 0);   // T.87's other mapping
   int e;
   if constexpr( DEC ) {
     int m = jl_dec_val( k, jl_limit );
     e = (m>>1) ^ -(m & 1);
     if( flip ) e = ~e;
   } else {
-    e = jl_mod( ((x - px) ^ sg) - sg );
+    e = jl_mod( jl_quant( ((x - px) ^ sg) - sg ) );
     int ee = flip ? ~e : e;
     jl_enc_val( h, k, (ee>>30) ^ (2*ee), jl_limit );
   }
   jl_upd( c, e );
-  return jl_fix( px + ((e ^ sg) - sg) );
+  return jl_fix( px + ((e ^ sg) - sg)*jl_qn );
 }
 // a run's length (rem samples left in the line): decoded, or coded (n,
 // to the line's end eol)
@@ -302,15 +318,15 @@ template<int DEC, class H> int jl_ri_err( H& h, jl_rctx& c, int rit, int e ) {
 }
 template<int DEC, class H> int jl_ri_pix( H& h, int x, int Ra, int Rb ) {
   int e = 0, s;
-  if( Ra==Rb ) {
-    if( !DEC ) e = jl_mod( x - Ra );
+  if( (Ra-Rb<=jl_near) && (Rb-Ra<=jl_near) ) {
+    if( !DEC ) e = jl_mod( jl_quant( x - Ra ) );
     e = jl_ri_err<DEC>( h, jl_r[1], 1, e );
-    return jl_fix( Ra + e );
+    return jl_fix( Ra + e*jl_qn );
   }
   s = Rb>Ra ? 1 : -1;
-  if( !DEC ) e = jl_mod( (x - Rb)*s );
+  if( !DEC ) e = jl_mod( jl_quant( (x - Rb)*s ) );
   e = jl_ri_err<DEC>( h, jl_r[0], 0, e );
-  return jl_fix( Rb + e*s );
+  return jl_fix( Rb + e*s*jl_qn );
 }
 // a run from x0 in a line of X; the samples it took (its interruption too)
 template<int DEC, class H> int jl_run( H& h, int* cur, const int* prev, int x0, int X ) {
@@ -377,9 +393,9 @@ template<int DEC, class H> void jl_line_n( H& h, int** cur, int** prev, int n, i
         for( i=0; i<n; i++ ) {
           const int b = prev[i][x];
           s = b<Ra[i] ? -1 : 1;
-          e = DEC ? 0 : jl_mod( s*(cur[i][x] - b) );
+          e = DEC ? 0 : jl_mod( jl_quant( s*(cur[i][x] - b) ) );
           e = jl_ri_err<DEC>( h, jl_r[0], 0, e );
-          cur[i][x] = jl_fix( b + e*s );
+          cur[i][x] = jl_fix( b + e*s*jl_qn );
         }
         if( jl_ri>0 ) jl_ri--;
         x++;

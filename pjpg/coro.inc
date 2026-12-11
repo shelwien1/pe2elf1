@@ -102,9 +102,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // fewer bits (JInfo::vtry); 16: that trial only in a plane quantized
 // finely (JInfo::vfine); 17: in a sequence of frames, both sets learning
 // the first frames of each index and each family taking the one that
-// coded the last in fewer bits (JInfo::vseq). The decompressor reads
-// versions 1 to 16 too, without what came later.
-const u8 kVersion = 17, kVersionMin = 1;
+// coded the last in fewer bits (JInfo::vseq); 18: near-lossless JPEG-LS
+// images (JInfo::lsnear). The decompressor reads versions 1 to 17 too,
+// without what came later.
+const u8 kVersion = 18, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
@@ -314,7 +315,13 @@ struct JInfo {
   bool jls;  // version 10: a JPEG-LS image (T.87), lossless too
   int prec;
   bool ll_coded[4];
-  u8 llsel[4], llpt[4];
+  u8 llsel[4], llpt[4];  // (of a JPEG-LS image llsel its scan's NEAR)
+  // version 18: of a JPEG-LS image per component its scan's interleave mode
+  // and parameters (jls.inc's jl_params(): MAXVAL, T1, T2, T3, RESET), and
+  // whether one is near-lossless (NEAR above 0: JModel::code_ll_group())
+  u8 lsilv[4];
+  int lsp[4][5];
+  bool lsnear;
   bool ll_rows;  // version 5: the rows the samples are read in, coded
   bool stitch;   // version 7: a part may continue earlier ones (JModel::stitch_open())
   bool tmp;      // version 8: a part may take a kept one's blocks as context (JModel::tmp_open())
@@ -1050,13 +1057,34 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       ji.nscans++;
       if (ji.lossless) {  // each component in one scan; the samples it codes
+        // (version 18) a near-lossless JPEG-LS scan: of one component, or
+        // interleaved (by lines or samples) of all in their order (the
+        // model codes the samples in the scan's order, code_ll_group())
+        if (ji.jls) {
+          if (!jq->jl_params()) return false;
+          if (p.Ss) {
+            if (ver < 18) return false;
+            if (p.Se) {
+              if (p.comps_in_scan != ji.nc) return false;
+              for (int i = 0; i < p.comps_in_scan; i++)
+                if ((int)p.cs_cmp[i] != i) return false;
+            }
+            ji.lsnear = true;
+          }
+        }
         for (int i = 0; i < p.comps_in_scan; i++) {
           int c = (int)p.cs_cmp[i];
           if (c >= ji.nc || ji.ll_coded[c]) return false;
           ji.ll_coded[c] = true, ji.llsel[c] = (u8)p.Ss, ji.llpt[c] = (u8)p.Al;
+          if (ji.jls) {
+            ji.lsilv[c] = (u8)p.Se;
+            ji.lsp[c][0] = jq->jl_maxval, ji.lsp[c][1] = jq->jl_t1, ji.lsp[c][2] = jq->jl_t2, ji.lsp[c][3] = jq->jl_t3;
+            ji.lsp[c][4] = jq->jl_reset;
+          }
           uint w, h;
           jq->ll_extent((uint)c, w, h);
           if (w > p.cpw[c] || h > p.cph[c]) return false;
+          if (ji.lsnear && (w != p.image_width || h != p.image_height)) return false;
           ji.bw[c] = (int)w, ji.bh[c] = (int)h;
         }
         if (cut_part && (size_t)jq->at() == blob.size()) {  // the cut scan

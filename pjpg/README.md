@@ -156,6 +156,26 @@ CPU seconds, compressing and decompressing:
 | pydicom's `MR_small_jpeg_ls_lossless.dcm`, 16 bits | 4,096 | 6,124 | 5,165 | 4,568 | -25.41 % | 0.01 s | 0.01 s |
 | pydicom's CT, 16 bits (CharLS) | 16,384 | 14,251 | 14,261 | 12,905 | -9.44 % | 0.02 s | 0.02 s |
 
+Near-lossless JPEG-LS images (NEAR above 0, each sample within NEAR of the image's: DICOM's
+transfer syntax .81) are recoded since version 18, interleaved any way. Their samples are the
+decoder's, each on a lattice of values (steps of 2 NEAR + 1 from T.87's prediction there):
+pjpg keeps T.87's decoder state, codes each sample as its steps on that lattice from the
+lossless model's prediction, and in a run whether the run ends (`version 17` coded the file
+as bytes; times as above):
+
+| File | NEAR | Input | Version 17 | pjpg | Size | Compress | Decompress |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1024x768 photograph, gray (CharLS) | 2 | 156,900 | 154,668 | 135,173 | -13.85 % | 0.42 s | 0.38 s |
+| the same, NEAR 7 | 7 | 83,008 | 80,451 | 66,526 | -19.86 % | 0.30 s | 0.28 s |
+| the same in 12 bits | 5 | 101,294 | 98,584 | 83,316 | -17.75 % | 0.33 s | 0.30 s |
+| the same in RGB, by components (CharLS) | 3 | 443,696 | 432,783 | 328,248 | -26.02 % | 1.29 s | 1.19 s |
+| by lines (DCMTK's default, DICOM) | 2 | 530,532 | 519,074 | 402,899 | -24.06 % | 1.41 s | 1.26 s |
+| by samples (DCMTK, DICOM) | 2 | 545,006 | 496,348 | 393,247 | -27.85 % | 1.60 s | 1.41 s |
+| 1536x1536 crop of a photograph, RGB by samples | 2 | 503,076 | 403,190 | 293,615 | -41.64 % | 2.67 s | 2.43 s |
+| pydicom's CT, 16 bits (CharLS) | 3 | 8,570 | 8,574 | 7,159 | -16.46 % | 0.02 s | 0.02 s |
+| 15 frames of footage, 640x480, gray (DICOM) | 2 | 242,928 | 217,036 | 155,651 | -35.93 % | 1.76 s | 1.61 s |
+| 10 frames of it in RGB, by samples (DICOM) | 2 | 482,484 | 439,946 | 345,965 | -28.30 % | 3.95 s | 3.65 s |
+
 A DICOM file holds a series' frames one after another, each a JPEG image. Lossless frames
 (SOF3 or JPEG-LS) take the frame before them, and the one before that, as context where the
 compressor finds they predict it (`version 10` coded each alone):
@@ -240,10 +260,10 @@ scans' MCUs that are whole are regenerated, the bytes after them kept as they ar
 blocks no scan reached are not coded. Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
 any predictor, point transform and sampling, with or without restart markers; each component
 in one scan at most) have their samples coded by a model of their own, and are recoded up to
-the cut too (a raw file cut short). JPEG-LS images (T.87, lossless: 2 to 16 bits, 1 to 4
-components, by components, lines or samples, with or without preset parameters) are recoded
-too: their scans decoded to the samples, which the same model codes, and written again by
-T.87, and up to the cut or the damage (their whole lines) when cut short or damaged. A
+the cut too (a raw file cut short). JPEG-LS images (T.87, lossless or near-lossless: 2 to 16
+bits, 1 to 4 components, by components, lines or samples, with or without preset parameters)
+are recoded too: their scans decoded to the samples, which the same model codes, and written
+again by T.87, and up to the cut or the damage (their whole lines) when cut short or damaged. A
 lossless image whose frame the next image has (a DICOM file's frames) is kept, and
 the next takes its samples, and those of the one kept before it, as context, where the
 compressor finds they predict it. A TIFF's JPEG strips or tiles, which leave their tables to the TIFF's JPEGTables
@@ -285,7 +305,7 @@ and the decompressor writes the text from them (an email with two photographs at
 photograph 916,272 instead of 1,752,563; an RTF picture 9,899 instead of 18,578). Text cut
 short or damaged is recoded up to there, its image as one cut short. Anything else
 (hierarchical images, lossless ones arithmetic-coded or with a component in two scans,
-JPEG-LS ones near-lossless, subsampled or with restart markers, damaged
+JPEG-LS ones subsampled or with restart markers, damaged
 arithmetic-coded images, images cut short elsewhere or arithmetic-coded ones cut
 short, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
 everything around the images.
@@ -293,7 +313,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x11 0x03                       magic, format version 17, level 3
+"PJPG" 0x12 0x03                       magic, format version 18, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -357,7 +377,10 @@ range-coded:
                 the lossless image kept has its size, whether its samples (and
                 those of the one kept before it) are context (version 11)
     JPEG-LS:    as a lossless image; per scan the side information is the
-                padding bits of its last byte and its tail (version 10)
+                padding bits of its last byte and its tail (version 10); a
+                near-lossless one's samples (version 18) each as its steps on
+                the lattice T.87's decoder allows there, or in a run whether
+                the run ends, without the period, rows and low bits
     text:       the length less 1 of the text's bytes, its form (the length of
                 its lines, 0 for one line; the spaces or tabs that start the
                 lines after the first; the encoding: base64, its URL alphabet,
@@ -384,7 +407,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 16 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 17 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -395,7 +418,7 @@ JPEG-LS images; version 10: before lossless images took the frame before as cont
 version 11: before cut JPEG-LS images; version 12: before base64 and hex text; version 13:
 before segmented archives; version 14: before the second set of value contexts; version 15:
 before that set was tried only in planes quantized finely; version 16: before a sequence's
-frames were learnt by both sets).
+frames were learnt by both sets; version 17: before near-lossless JPEG-LS images).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

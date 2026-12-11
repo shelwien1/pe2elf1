@@ -864,11 +864,11 @@ uint scan_decodable( void ) {
   if( f_SOS==0 ) return 0;
   if( (comps_in_scan<1) || (comps_in_scan>4) ) return 0;
   if( sof_ls ) {
-    // (pjpg) a JPEG-LS scan (jls.inc): lossless (NEAR 0), no point
-    // transform, no restart intervals, no mapping table; interleave mode 0
-    // of one component, 1 or 2 of more; every component a sample per
-    // pixel; the parameters T.87's
-    if( arith_code || Ss || (Se>2) || Ah || Al || restart_interval ) return 0;
+    // (pjpg) a JPEG-LS scan (jls.inc): lossless or near-lossless (NEAR,
+    // the Ss, checked by jl_params()), no point transform, no restart
+    // intervals, no mapping table; interleave mode 0 of one component, 1 or
+    // 2 of more; every component a sample per pixel; the parameters T.87's
+    if( arith_code || (Se>2) || Ah || Al || restart_interval ) return 0;
     if( (comps_in_scan>1) != (Se!=0) ) return 0;
     if( (max_h_samp_factor!=1) || (max_v_samp_factor!=1) ) return 0;
     for( i=0; i<uint(comps_in_scan); i++ )
