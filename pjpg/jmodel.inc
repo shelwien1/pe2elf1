@@ -450,6 +450,18 @@ static u64 j_blocks(int n, const JPlane* p) {
 //   LL_WP   the blend's weights: 1 / error^6
 //   LL_HB   0: the samples' range and the contexts' scale from the frame's
 //           precision, not from the bits the samples use
+// and, with the frame before as context (version 11; measured on frames of
+// ultrasound, MR and made ones, PLAN.md 16):
+//   LL_TLOC the predictions from it weighted by their class's error times
+//           the frame's change around (eT) over the residuals' (+ 4 << lsh
+//           each); 0: by the class's error alone
+//   LL_TD2  the contexts' d2 the prediction W + T - TW's, not W + N - NW's
+//   LL_TD3  d3 T's, not the median's
+//   LL_T2   the frame before that one too (its sample an input of the fits,
+//           and the two frames' mean a prediction)
+//   LL_TK   the kept frame taken where the best of seven predictions in
+//           each 8x8 block errs less than LL_TK/32 times the best of the
+//           three that do not use it (ll_tmp_pick())
 #ifndef LL_PAR
 #define LL_PAR (y & 1) | (X >= Xh) << 1
 #endif
@@ -480,7 +492,24 @@ static u64 j_blocks(int n, const JPlane* p) {
 #ifndef LL_KB
 #define LL_KB 2  // LL_PAR's bits
 #endif
-enum { LL_NP = 12, LL_NF = 13 + LL_RIN, LL_NK = 4 << LL_KB };
+#ifndef LL_TLOC
+#define LL_TLOC 4
+#endif
+#ifndef LL_TD2
+#define LL_TD2 1
+#endif
+#ifndef LL_T2
+#define LL_T2 1
+#endif
+#ifndef LL_TK
+#define LL_TK 31  // (in 32nds)
+#endif
+#ifndef LL_TD3
+#define LL_TD3 1
+#endif
+// (LL_NFT, LL_NPT: with the frame before as context, version 11, the fits'
+// inputs from it and the predictions from it)
+enum { LL_NP = 12, LL_NF = 13 + LL_RIN, LL_NK = 4 << LL_KB, LL_NFT = 8, LL_NPT = 6 };
 static_assert((int)LL_NF <= (int)JF_MAX && LL_RIN <= 7, "the lossless fits' inputs");
 // 2^32 / (256 + i): the weights of code_ll_group()'s blend without a division each
 struct LlRcp {
@@ -558,6 +587,17 @@ struct JModel : Model<f_DEC, LV> {
   u64 nsamp;
   int lcapb;
   bool ll_on;
+  // version 11: the lossless image kept (its planes as coded, lk_w x lk_h
+  // samples each); the fits, errors of an image that takes it as context
+  // (ltm_init(), at the first)
+  short* lk[4];
+  int lk_nc, lk_w[4], lk_h[4];
+  short* lk2[4];  // (LL_T2) the one kept before it
+  int lk2_nc, lk2_w[4], lk2_h[4];
+  jols2 tlfit[LL_NK];
+  i32 tll_nl[LL_NK][16];
+  i32 tll_err[LL_NK][LL_NP + LL_NPT];
+  bool ltm_on;
   // --- the part's
   JPlane pl[4];
   int npl;
@@ -576,6 +616,7 @@ struct JModel : Model<f_DEC, LV> {
     nsamp = 0;
     lcapb = 0;
     ll_on = false;
+    lk_nc = 0, lk2_nc = 0, ltm_on = false;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
     tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
@@ -612,6 +653,13 @@ struct JModel : Model<f_DEC, LV> {
       for (auto& f : lfit) f.Quit();
       ll_on = false;
     }
+    if (ltm_on) {
+      for (auto& f : tlfit) f.Quit();
+      ltm_on = false;
+    }
+    for (int c = 0; c < lk_nc; c++) mem_free(lk[c]);
+    for (int c = 0; c < lk2_nc; c++) mem_free(lk2[c]);
+    lk_nc = 0, lk2_nc = 0;
     edges_quit();
     if (tm_on) {
       for (auto& f : tls) f.Quit();
@@ -1633,10 +1681,56 @@ struct JModel : Model<f_DEC, LV> {
     bool one = true;
     for (int i = 1; i < n; i++)
       one = one && ji.bw[cs[i]] == ji.bw[cs[0]] && ji.bh[cs[i]] == ji.bh[cs[0]] && ji.llpt[cs[i]] == ji.llpt[cs[0]];
+    // (version 11) the image kept, where it has this one's planes: its
+    // samples context if ctl(kCtlTmp) 1
+    short** K = nullptr;
+    if (ji.ltmp) {
+      bool can = lk_nc == ji.nc;
+      for (int c = 0; c < ji.nc && can; c++) can = lk_w[c] == ji.pw[c] && lk_h[c] == ji.ph[c];
+      if (can) {
+        int on = ENC ? ll_tmp_pick(ji, pl) : 0;
+        on = (int)this->ctl(kCtlTmp, on);
+        if (on < 0 || on > 1) err_raise("corrupt stream: a lossless image's context flag %d", on);
+        if (on) {
+          if (!ltm_on) {
+            for (int k = 0; k < LL_NK; k++) {
+              tlfit[k].Init(LL_NF + LL_NFT, LL_FD, LL_FD2);
+              for (int j = 0; j < LL_NP + LL_NPT; j++) tll_err[k][j] = 256;
+              for (int j = 0; j < 16; j++) tll_nl[k][j] = 256;
+            }
+            ltm_on = true;
+          }
+          K = lk;
+        }
+      }
+    }
+    short** K2 = nullptr;
+    if (LL_T2 && K && lk2_nc == ji.nc) {
+      bool can = true;
+      for (int c = 0; c < ji.nc && can; c++) can = lk2_w[c] == ji.pw[c] && lk2_h[c] == ji.ph[c];
+      if (can) K2 = lk2;
+    }
     if (one) {
-      if (n) code_ll_group(ji, pl, cs, n);
+      if (n) code_ll_group(ji, pl, cs, n, K, K2);
     } else
-      for (int i = 0; i < n; i++) code_ll_group(ji, pl, cs + i, 1);
+      for (int i = 0; i < n; i++) code_ll_group(ji, pl, cs + i, 1, K, K2);
+    // (version 11) kept for the next, which has its frame
+    if (ji.keep == 1) {
+      for (int c = 0; c < lk2_nc; c++) mem_free(lk2[c]);
+      lk2_nc = 0;
+      if (LL_T2) {
+        lk2_nc = lk_nc;
+        for (int c = 0; c < lk_nc; c++) lk2[c] = lk[c], lk2_w[c] = lk_w[c], lk2_h[c] = lk_h[c];
+      } else
+        for (int c = 0; c < lk_nc; c++) mem_free(lk[c]);
+      lk_nc = ji.nc;
+      for (int c = 0; c < ji.nc; c++) {
+        lk_w[c] = ji.pw[c], lk_h[c] = ji.ph[c];
+        const sz m = (sz)ji.pw[c] * ji.ph[c];
+        lk[c] = (short*)mem_alloc(m * sizeof(short));
+        memcpy(lk[c], pl[c], m * sizeof(short));
+      }
+    }
   }
 
   // n components of one size, coded as one mosaic: a row of it the
@@ -1651,9 +1745,12 @@ struct JModel : Model<f_DEC, LV> {
   // and of the residuals around. The context variables in the units of a
   // 10-bit image's samples. A class (fits and errors) for each colour (the
   // place in the mosaic's period), row parity and half of the row: the
-  // colours of a camera's mosaic, and Canon's slices
+  // colours of a camera's mosaic, and Canon's slices. With K (version 11:
+  // the planes of the image kept, which has this one's frame) its samples
+  // around the sample's place are inputs of the fits too, and four more
+  // predictions (fits and errors of their own)
   template <class JI>
-  void code_ll_group(const JI& ji, short** pl, const int* cs, const int n) {
+  void code_ll_group(const JI& ji, short** pl, const int* cs, const int n, short** K, short** K2) {
     const int w = ji.bw[cs[0]], h0 = ji.bh[cs[0]], pt = ji.llpt[cs[0]];
     const int M0 = w * n, PAD = 10;
     const u64 T = (u64)M0 * (u64)h0;  // the samples
@@ -1715,9 +1812,56 @@ struct JModel : Model<f_DEC, LV> {
     Buf<sz> offs;
     offs.Init(), offs.resize((sz)M);
     sz* off = offs.data();
+    // (K) the kept image's rows y - 1, y, y + 1, as the samples' (their
+    // place in the mosaic's period at the ends)
+    Buf<i32> ksb;
+    ksb.Init();
+    i32* krow[3] = {nullptr, nullptr, nullptr};
+    word* KP[4];
+    auto krow_fill = [&](int yy) {
+      i32* d = krow[yy % 3];
+      u64 t = (u64)yy * (u64)M;
+      int y0 = (int)(t / (u64)M0), X0 = (int)(t % (u64)M0);
+      for (int X = 0; X < M; X++, t++) {
+        const int i = X0 % n, x = X0 / n;
+        d[X] = t < T ? (i32)(KP[i][(sz)y0 * st[i] + (sz)x] >> tz) : 0;
+        if (++X0 == M0) X0 = 0, y0++;
+      }
+      for (int k = 1; k <= PAD; k++) d[-k] = d[(per - k % per) % per];
+      for (int k = 1; k <= PAD; k++) d[M - 1 + k] = d[M - 1 + k - per * ((k + per - 1) / per)];
+    };
+    Buf<i32> k2b;
+    k2b.Init();
+    i32* k2row = nullptr;
+    word* KP2[4];
+    if (K2) {
+      for (int i = 0; i < n; i++) KP2[i] = (word*)K2[cs[i]];
+      k2b.resize((sz)RS);
+      k2row = k2b.data() + PAD;
+    }
+    if (K) {
+      for (int i = 0; i < n; i++) KP[i] = (word*)K[cs[i]];
+      ksb.resize((sz)3 * RS);
+      for (int r = 0; r < 3; r++) krow[r] = ksb.data() + (sz)r * RS + PAD;
+      krow_fill(0);
+      if (h > 1) krow_fill(1);
+    }
     for (int y = 0; y < h; y++) {
       this->v_ls.boost(nsamp >> 6);
       i32* cur = srow[y % 3];
+      if (K && y && y + 1 < h) krow_fill(y + 1);
+      if (K2) {
+        u64 t = (u64)y * (u64)M;
+        int y0 = (int)(t / (u64)M0), X0 = (int)(t % (u64)M0);
+        for (int X = 0; X < M; X++, t++) {
+          const int i = X0 % n, x = X0 / n;
+          k2row[X] = t < T ? (i32)(KP2[i][(sz)y0 * st[i] + (sz)x] >> tz) : 0;
+          if (++X0 == M0) X0 = 0, y0++;
+        }
+      }
+      const i32* kc = K ? krow[y % 3] : nullptr;
+      const i32* ku = K && y ? krow[(y + 2) % 3] : kc;
+      const i32* kd = K && y + 1 < h ? krow[(y + 1) % 3] : kc;
       const i32* u1 = y ? srow[(y + 2) % 3] : mrow;
       const i32* u2 = y > 1 ? srow[(y + 1) % 3] : u1;
       i16* rc = rrow[y & 1];
@@ -1754,10 +1898,12 @@ struct JModel : Model<f_DEC, LV> {
           const i32 NN = u2[X], NNW = u2[X - per], NNE = u2[X + per];
           const i32 L = cur[X - 1], LW = cur[X - 1 - per], LN = u1[X - 1], RN = u1[X + 1];
           const i32 LNN = u2[X - 1], RNN = u2[X + 1];
-          jols& F = lfit[k].f[0];
-          jols& F2 = lfit[k].f[1];
-          i32* errs = ll_err[k];
-          i32 dp[LL_NP];
+          jols2& FF = K ? tlfit[k] : lfit[k];
+          jols& F = FF.f[0];
+          jols& F2 = FF.f[1];
+          i32* errs = K ? tll_err[k] : ll_err[k];
+          int np = LL_NP;
+          i32 dp[LL_NP + LL_NPT];
           dp[0] = 8 * W, dp[1] = 8 * N, dp[2] = 8 * q_clamp<i32>(W + N - NW, 0, maxv);
           {
             i32 mx = W > N ? W : N, mn = W < N ? W : N;
@@ -1767,7 +1913,7 @@ struct JModel : Model<f_DEC, LV> {
           dp[5] = 8 * NN, dp[6] = 8 * q_clamp<i32>(W + NN - NNW, 0, maxv);
           dp[7] = 8 * q_clamp<i32>(W + L - LW, 0, maxv), dp[8] = 8 * q_clamp<i32>(N + L - LN, 0, maxv);
           dp[9] = 4 * (LN + RN);
-          i32 fx[LL_NF + 4] = {j_sat16(N - W), j_sat16(NW - W), j_sat16(NE - W), j_sat16(WW - W), j_sat16(NN - W),
+          i32 fx[LL_NF + LL_NFT + 4] = {j_sat16(N - W), j_sat16(NW - W), j_sat16(NE - W), j_sat16(WW - W), j_sat16(NN - W),
                                j_sat16(NNW - W), j_sat16(NNE - W)};
           if (per > 1)
             fx[7] = j_sat16(L - W), fx[8] = j_sat16(LW - W), fx[9] = j_sat16(LN - W), fx[10] = j_sat16(RN - W),
@@ -1775,6 +1921,21 @@ struct JModel : Model<f_DEC, LV> {
           if (LL_RIN) fx[13] = rc[X - per], fx[14] = ru[X], fx[15] = per > 1 ? rc[X - 1] : 0;
           if (LL_RIN > 3) fx[16] = ru[X - per], fx[17] = ru[X + per];
           if (LL_RIN > 5) fx[18] = per > 1 ? ru[X - 1] : 0, fx[19] = per > 1 ? ru[X + 1] : 0;
+          i32 Tk = 0, eT = 0;
+          if (K) {
+            eT = q_abs(W - kc[X - per]) + q_abs(N - ku[X]) + q_abs(NW - ku[X - per]) + q_abs(NE - ku[X + per]);
+            const i32 TW = kc[X - per], TN = ku[X], TNW = ku[X - per];
+            Tk = kc[X];
+            fx[LL_NF] = j_sat16(Tk - W), fx[LL_NF + 1] = j_sat16(TW - W), fx[LL_NF + 2] = j_sat16(kc[X + per] - W);
+            fx[LL_NF + 3] = j_sat16(TN - W), fx[LL_NF + 4] = j_sat16(kd[X] - W), fx[LL_NF + 5] = j_sat16(TNW - W);
+            dp[12] = 8 * Tk, dp[13] = 8 * q_clamp<i32>(Tk + W - TW, 0, maxv), dp[14] = 8 * q_clamp<i32>(Tk + N - TN, 0, maxv);
+            i32 mx = TW > TN ? TW : TN, mn = TW < TN ? TW : TN;
+            const i32 mt = TNW >= mx ? mn : TNW <= mn ? mx : TW + TN - TNW;
+            dp[15] = 8 * q_clamp<i32>(dp[3] / 8 + Tk - mt, 0, maxv);
+            np = LL_NP + 4;
+            if (per > 1) fx[LL_NF + 6] = j_sat16(kc[X - 1] - W), dp[np++] = 8 * q_clamp<i32>(Tk + L - kc[X - 1], 0, maxv);
+            if (K2) fx[LL_NF + 7] = j_sat16(k2row[X] - W), dp[np++] = 4 * (Tk + k2row[X]);
+          }
           i64 fs = F.predict(fx);
           dp[10] = 8 * W + (i32)q_clamp<i64>(fs >> 13, -((i64)1 << 22), (i64)1 << 22);
           if (LL_TWO) {
@@ -1785,17 +1946,30 @@ struct JModel : Model<f_DEC, LV> {
           // the blend, of the predictions' differences from W (weights 1/err^LL_WP)
           i64 ws = 0, wp = 0, we = 0;
           i32 pmx = INT32_MIN, pmn = INT32_MAX;
-          i32 emin = errs[0];
-          for (int j = 1; j < LL_NP; j++) emin = errs[j] < emin ? errs[j] : emin;
+          i32 ee[LL_NP + LL_NPT];
+          for (int j = 0; j < np; j++) ee[j] = errs[j];
+#if LL_TLOC
+          if (K) {
+            const i64 eS = q_abs((i32)rc[X - per]) + q_abs((i32)ru[X]) + q_abs((i32)ru[X - per]) + q_abs((i32)ru[X + per]);
+            const i64 cc = (i64)LL_TLOC << lsh;
+            for (int j = LL_NP; j < np; j++) {
+              i64 e = (i64)errs[j] * ((i64)eT + cc) / (eS + cc);
+              e = q_clamp<i64>(e, errs[j] / 16, (i64)errs[j] * 16);
+              ee[j] = (i32)q_clamp<i64>(e, 1, 1 << 19);
+            }
+          }
+#endif
+          i32 emin = ee[0];
+          for (int j = 1; j < np; j++) emin = ee[j] < emin ? ee[j] : emin;
           emin = emin > 1 ? emin : 1;
           const u64 einv = ((u64)1 << 40) / (u64)emin;
-          for (int j = 0; j < LL_NP; j++) {
-            i64 e = q_clamp<i32>(errs[j], 1, 1 << 19);
+          for (int j = 0; j < np; j++) {
+            i64 e = q_clamp<i32>(ee[j], 1, 1 << 19);
             const u64 rr = ((u64)e * einv) >> 32;
             i64 wt = ll_weight((u32)(rr < ((u64)1 << 30) ? rr : (u64)1 << 30));
             i64 d = q_clamp<i64>((i64)dp[j] - 8 * W, -((i64)1 << 19), (i64)1 << 19);
             ws += wt, wp += wt * d, we += wt * e;
-            if (j < LL_NP - 1) pmx = dp[j] > pmx ? dp[j] : pmx, pmn = dp[j] < pmn ? dp[j] : pmn;
+            if (j != LL_NP - 1) pmx = dp[j] > pmx ? dp[j] : pmx, pmn = dp[j] < pmn ? dp[j] : pmn;
           }
           const i32 p = 8 * W + (i32)(wp / ws), econf = (i32)(we / ws);
           const i32 pi = q_clamp<i32>((p + 4) >> 3, 0, maxv);
@@ -1813,13 +1987,13 @@ struct JModel : Model<f_DEC, LV> {
           D.lvl = (int)(((u32)pi << 4) >> bits);
           D.frac = p8 + 4;
           D.d0 = (int)q_pb((dp[0] - p) >> lsh), D.d1 = (int)q_pb((dp[1] - p) >> lsh);
-          D.d2 = (int)q_pb((dp[2] - p) >> lsh), D.d3 = (int)q_pb((dp[3] - p) >> lsh);
+          D.d2 = (int)q_pb((dp[LL_TD2 && K ? 13 : 2] - p) >> lsh), D.d3 = (int)q_pb((dp[LL_TD3 && K ? 12 : 3] - p) >> lsh);
           D.d4 = (int)q_pb((dp[LL_NP - 1] - p) >> lsh);
           D.xr = per > 1 ? (int)q_pb((8 * (i32)rc[X - 1]) >> lsh) : 15;
           D.gdir = 2 * dh < dv ? 0 : 2 * dv < dh ? 2 : 1;
           this->stage(STG_LS);
           this->v_ls.make_select(D);
-          i32& nl = ll_nl[k][D.lvl];
+          i32& nl = K ? tll_nl[k][D.lvl] : ll_nl[k][D.lvl];
           const i32 la = 8 * (q_abs(rW) + q_abs(rN) + q_abs(rNW) + q_abs(rNE));
           const i32 es = LL_ES;
           i32 r = this->v_ls.value(ENC ? cur[X] - pi : 0, true, p8, p8, p8, es);
@@ -1833,13 +2007,13 @@ struct JModel : Model<f_DEC, LV> {
             u32 ae = q_abs(v8 - p);
             nl += (4 * (i32)(ae < (1u << 20) ? ae : (1u << 20)) - nl) >> 5;
           }
-          for (int j = 0; j < LL_NP; j++) {
+          for (int j = 0; j < np; j++) {
             u32 ae = q_abs(v8 - dp[j]);
             i32 target = 4 * (i32)(ae < (1u << 20) ? ae : (1u << 20));
             errs[j] += (target - errs[j]) >> LL_TR;
           }
           if (LL_TWO)
-            lfit[k].update(v - W);
+            FF.update(v - W);
           else
             F.update(v - W);
         }
@@ -1848,7 +2022,52 @@ struct JModel : Model<f_DEC, LV> {
       for (int k = 1; k <= PAD; k++) cur[M - 1 + k] = cur[M - 1 + k - per * ((k + per - 1) / per)];
       nsamp += (u64)M;
     }
-    sb.Quit(), rsb.Quit(), offs.Quit();
+    sb.Quit(), rsb.Quit(), offs.Quit(), ksb.Quit(), k2b.Quit();
+  }
+
+  // compressing (version 11): whether the kept image's samples are to be
+  // context (T the kept sample in a sample's place), where predictions
+  // from them would err less than LL_TK/32 as much in blocks (a camera's
+  // tiles, a pan, slices far apart: 0.985 to 1; frames that gain 0 to 0.95)
+  template <class JI>
+  int ll_tmp_pick(const JI& ji, short** pl) {
+    // per block of 8x8 samples (every other row of blocks), the least sum
+    // of errors of the median predictor, W and N against that with T, W +
+    // T - TW, N + T - TN and the median plus T less the kept median too
+    u64 es = 0, ea = 0;
+    for (int c = 0; c < ji.nc; c++) {
+      if (!ji.ll_coded[c]) continue;
+      const int w = ji.bw[c], h = ji.bh[c];
+      const sz st = (sz)ji.pw[c];
+      const word *P = (const word*)pl[c], *Q = (const word*)lk[c];
+      auto med = [](i32 W, i32 N, i32 NW) -> i32 {
+        const i32 mx = W > N ? W : N, mn = W < N ? W : N;
+        return NW >= mx ? mn : NW <= mn ? mx : W + N - NW;
+      };
+      for (int by = 1; by + 8 <= h; by += 16)
+        for (int bx = 1; bx + 8 <= w; bx += 8) {
+          u32 e[7] = {0, 0, 0, 0, 0, 0, 0};
+          for (int y = by; y < by + 8; y++)
+            for (int x = bx; x < bx + 8; x++) {
+              const sz o = (sz)y * st + (sz)x;
+              const i32 v = P[o], W = P[o - 1], N = P[o - st], NW = P[o - st - 1];
+              const i32 T = Q[o], TW = Q[o - 1], TN = Q[o - st], TNW = Q[o - st - 1];
+              const i32 m = med(W, N, NW);
+              e[0] += q_abs(v - m), e[1] += q_abs(v - W), e[2] += q_abs(v - N);
+              e[3] += q_abs(v - T), e[4] += q_abs(v - W - T + TW), e[5] += q_abs(v - N - T + TN);
+              e[6] += q_abs(v - m - T + med(TW, TN, TNW));
+            }
+          u32 s0 = e[0] < e[1] ? e[0] : e[1];
+          s0 = s0 < e[2] ? s0 : e[2];
+          u32 a0 = s0;
+          for (int k = 3; k < 7; k++) a0 = e[k] < a0 ? e[k] : a0;
+          es += s0, ea += a0;
+        }
+    }
+#ifdef LL_TDBG
+    fprintf(stderr, "ll_tmp_pick: spatial %llu with the kept %llu ratio %.3f\n", (unsigned long long)es, (unsigned long long)ea, es ? (double)ea / es : 0.0);
+#endif
+    return ea * 32 < es * (u64)LL_TK;
   }
 
   // the OR of the group's samples

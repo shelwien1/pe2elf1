@@ -129,6 +129,21 @@ CPU seconds, compressing and decompressing:
 | pydicom's `MR_small_jpeg_ls_lossless.dcm`, 16 bits | 4,096 | 6,124 | 5,165 | 4,568 | -25.41 % | 0.01 s | 0.01 s |
 | pydicom's CT, 16 bits (CharLS) | 16,384 | 14,251 | 14,261 | 12,905 | -9.44 % | 0.02 s | 0.02 s |
 
+A DICOM file holds a series' frames one after another, each a JPEG image. Lossless frames
+(SOF3 or JPEG-LS) take the frame before them, and the one before that, as context where the
+compressor finds they predict it (`version 10` coded each alone):
+
+| File | Frames | Input | Version 10 | pjpg | Size |
+|---|---:|---:|---:|---:|---:|
+| ultrasound, 640x480, gray (16 of pydicom's `color3d_jpeg_baseline.dcm`, CharLS) | 16 | 936,768 | 797,044 | 626,209 | -33.15 % |
+| the same in RGB | 16 | 2,747,254 | 1,486,982 | 943,552 | -65.65 % |
+| MR, 64x64, 16 bits (pydicom's `emri_small_jpeg_ls_lossless.dcm`) | 10 | 42,834 | 34,690 | 33,896 | -20.87 % |
+| footage, 640x480, gray (a motion-JPEG AVI's frames, CharLS) | 15 | 384,920 | 280,134 | 265,400 | -31.05 % |
+| a still scene, 512x480, 12 bits, with noise | 10 | 2,399,228 | 2,328,931 | 2,201,128 | -8.26 % |
+
+Where the frames do not predict each other (a pan, CT slices 10 mm apart, a camera's DNG
+tiles, which share a frame) they are coded alone, for up to 3 bytes more each.
+
 A 300x100 RGB picture codes to the same size (its samples 33,867 bytes) whichever way the
 JPEG-LS file interleaves its components: by components (CharLS) 41,700 to 33,909, by lines
 (DCMTK) 42,108 to 34,160, by samples (CharLS) 41,233 to 33,905. Noise takes about 10 bytes
@@ -198,7 +213,9 @@ in one scan at most) have their samples coded by a model of their own, and are r
 the cut too (a raw file cut short). JPEG-LS images (T.87, lossless: 2 to 16 bits, 1 to 4
 components, by components, lines or samples, with or without preset parameters) are recoded
 too: their scans decoded to the samples, which the same model codes, and written again by
-T.87. A TIFF's JPEG strips or tiles, which leave their tables to the TIFF's JPEGTables
+T.87. A lossless image whose frame the next image has (a DICOM file's frames) is kept, and
+the next takes its samples, and those of the one kept before it, as context, where the
+compressor finds they predict it. A TIFF's JPEG strips or tiles, which leave their tables to the TIFF's JPEGTables
 (a tables-only stream), are recoded with them: the archive gives an image's quantization tables it does not define itself (GDAL's GeoTIFFs 1.3 to 2.6 %
 smaller than with none). Strips and tiles of one image continue each other: a part takes the
 row above its first from an earlier part (the compressor picks the one whose bottom row's
@@ -235,12 +252,13 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x0A 0x03                       magic, format version 10, level 3
+"PJPG" 0x0B 0x03                       magic, format version 11, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
   parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image, 3 JPEG image cut short,
-                                       4 JPEG image kept for the next (version 8),
+                                       4 JPEG image kept for the next (version 8; a
+                                         lossless one, version 11),
                                        5 JPEG image kept as pixels (version 9)
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
@@ -286,25 +304,27 @@ range-coded:
                 or quarter of it where one row holds several of the camera's;
                 version 5), the low bits zero in every sample, the bits the
                 samples use, then the samples row by row, each as its
-                difference from a prediction (version 4)
+                difference from a prediction (version 4); before them, where
+                the lossless image kept has its size, whether its samples (and
+                those of the one kept before it) are context (version 11)
     JPEG-LS:    as a lossless image; per scan the side information is the
                 padding bits of its last byte and its tail (version 10)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x0A 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x0B 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 to 9 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 10 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
 image's tables were given, whose images that do not define a table take 1s for it; version 6:
 before parts continued earlier ones; version 7: before images took the image before as
 context; version 8: before images took one of another size as context; version 9: before
-JPEG-LS images).
+JPEG-LS images; version 10: before lossless images took the frame before as context).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

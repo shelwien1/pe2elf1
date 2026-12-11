@@ -91,9 +91,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // images with one of another size before as context, resized
 // (kPartJpegKeptS, kCtlKeepS, kCtlKern: a camera's preview and its
 // photograph, the thumbnail within it); 10: JPEG-LS images (their samples
-// as a lossless image's). The decompressor reads versions 1 to 9 too,
+// as a lossless image's); 11: lossless images with the frame before as
+// context (kPartJpegKept of a lossless image, kCtlTmp before its samples:
+// a DICOM file's frames). The decompressor reads versions 1 to 10 too,
 // without what came later.
-const u8 kVersion = 10, kVersionMin = 1;
+const u8 kVersion = 11, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -217,6 +219,7 @@ struct JInfo {
   bool ll_rows;  // version 5: the rows the samples are read in, coded
   bool stitch;   // version 7: a part may continue earlier ones (JModel::stitch_open())
   bool tmp;      // version 8: a part may take a kept one's blocks as context (JModel::tmp_open())
+  bool ltmp;     // version 11: a lossless image may take a kept one's samples as context (JModel::code_ll())
   int X, Y;      // the image's size
   // the image kept for the next (version 8): 1 as it is, the next one with
   // its frame; 2 (version 9) its pixels, reduced 2^ks times, the next one
@@ -643,6 +646,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.ll_rows = ver >= 5;
     ji.stitch = ver >= 7;
     ji.tmp = ver >= 8;
+    ji.ltmp = ver >= 11;
     jq_start();
     for (;;) {
       uint r = jq->coro_call(jq);
@@ -1071,9 +1075,11 @@ struct PjCoro : JModel<f_DEC, LV> {
     // or larger, or a nested one smaller: reduced 2^ks times, as many as
     // the largest of them is smaller by in both directions, to 8; at most
     // 2^26 pixels kept)
-    int nf = cut_part || ji.lossless ? 0 : next_form(s, s + len, ji.nx, ji.ny);
+    // (version 11: a lossless image kept for the next if that has its
+    // frame: at most 2^24 samples)
+    int nf = cut_part ? 0 : next_form(s, s + len, ji.nx, ji.ny);
     ji.keep = 0;
-    if (nf == 1 && (u64)ji.pw[0] * (u64)ji.ph[0] >= 256 && nb <= ((u64)1 << 20)) ji.keep = 1;
+    if (nf == 1 && (u64)ji.pw[0] * (u64)ji.ph[0] >= 256 && nb <= ((u64)1 << (ji.lossless ? 24 : 20))) ji.keep = 1;
     if (!cut_part && !ji.lossless && ji.keep != 1) {
       u8 f[32], g[32];
       const int n = frame_at(s, f);
@@ -1214,7 +1220,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         continue;
       }
       size_t L = (size_t)src[j + 2] << 8 | src[j + 3];
-      if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+      if ((m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) || m == 0xF7) {
         fill(j + 2 + L);
         if (L < 8 || j + 2 + L > src.size()) return 0;
         int nf = src[j + 9], n = 0;
@@ -1495,7 +1501,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (len > ((size_t)1 << 30)) err_raise("corrupt stream: a header blob of %zu bytes", len);
     code_blob(len);
     if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
-    if (keep_part && (ji.lossless || ji.cut)) err_raise("corrupt stream: a lossless or cut image kept");
+    if (keep_part && (ji.cut || (ji.lossless && (keep_part != 1 || ver < 11))))
+      err_raise("corrupt stream: a cut image kept, or a lossless one so");
     ji.keep = keep_part;
     ji.cut_mcus = ji.cut ? (u64)this->ctl(kCtlTailLen, 0) : 0;
     if (ji.cut_mcus >= ((u64)1 << 31)) err_raise("corrupt stream: a cut scan of %llu MCUs", (unsigned long long)ji.cut_mcus);
