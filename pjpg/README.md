@@ -1,7 +1,7 @@
 # pjpg
 
 A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in it
-with a context-mixing model of their DCT coefficients (of a lossless or JPEG-LS image's
+(as bytes, or inside base64 or hex text: an email's attachments) with a context-mixing model of their DCT coefficients (of a lossless or JPEG-LS image's
 samples: camera raw files, medical images), and codes every other byte with a byte model;
 `pjpg d` restores the file bit for bit.
 
@@ -243,24 +243,35 @@ the two is gray, the luma alone (a gray image's colour thumbnail). A damaged ima
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
 marker early, is recoded as if the file were cut short where the damage is, the rest of it
 raw bytes (no change in the archive's format): 180 damaged copies of the corpus's images (a bit flipped, 16 bytes zeroed, 5
-inserted or 7 deleted, at random) take 52,023,769 bytes instead of 57,348,105. Anything else
+inserted or 7 deleted, at random) take 52,023,769 bytes instead of 57,348,105. Images inside
+base64 or hex text (an email's attachments, a data URI in HTML, CSS or JSON, an XMP packet's
+thumbnail, an XML plist's data, an RTF document's pictures, a hex dump) are recoded too: where
+"/9j/" (FF D8 FF; the URL alphabet's "_9j_"; JSON's "\/9j\/"; hex's "ffd8ff" or "FFD8FF")
+starts text whose lines have one length (the last may be shorter), one ending (LF, CR LF, CR,
+XML's "&#xA;" or "&#10;", a string's "\n" or "\r\n") and one indent, and the text is what base64 (padded or not) or hex writes from
+its bytes, the bytes are coded in its place, the images in them as images and the rest raw,
+and the decompressor writes the text from them (an email with two photographs attached:
+97,521 bytes instead of 130,768, the photographs themselves 97,292; one with a 1.8 MB
+photograph 916,272 instead of 1,752,563; an RTF picture 9,899 instead of 18,578). Text cut
+short or damaged is recoded up to there, its image as one cut short. Anything else
 (hierarchical images, lossless ones arithmetic-coded or with a component in two scans,
 JPEG-LS ones near-lossless, subsampled or with restart markers, damaged
 arithmetic-coded images, images cut short elsewhere or arithmetic-coded ones cut
-short, images it cannot reproduce) goes through the byte model as raw bytes, as does
+short, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
 everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x0C 0x03                       magic, format version 12, level 3
+"PJPG" 0x0D 0x03                       magic, format version 13, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
   parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image, 3 JPEG image cut short,
                                        4 JPEG image kept for the next (version 8; a
                                          lossless one, version 11),
-                                       5 JPEG image kept as pixels (version 9)
+                                       5 JPEG image kept as pixels (version 9),
+                                       6 text: base64 or hex (version 13)
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
                 standard Huffman and quantization tables, and libjpeg's optimal
@@ -311,15 +322,22 @@ range-coded:
                 those of the one kept before it) are context (version 11)
     JPEG-LS:    as a lossless image; per scan the side information is the
                 padding bits of its last byte and its tail (version 10)
+    text:       the length less 1 of the text's bytes, its form (the length of
+                its lines, 0 for one line; the spaces or tabs that start the
+                lines after the first; the encoding: base64, its URL alphabet,
+                hex in lower or upper case, base64 with "\/" for '/'; what
+                ends its lines; whether base64 is padded), then those bytes as parts (raw bytes
+                and images, as above); the decompressor writes the text from
+                them (version 13)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x0C 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x0D 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 to 11 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 12 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -327,7 +345,7 @@ image's tables were given, whose images that do not define a table take 1s for i
 before parts continued earlier ones; version 7: before images took the image before as
 context; version 8: before images took one of another size as context; version 9: before
 JPEG-LS images; version 10: before lossless images took the frame before as context;
-version 11: before cut JPEG-LS images).
+version 11: before cut JPEG-LS images; version 12: before base64 and hex text).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

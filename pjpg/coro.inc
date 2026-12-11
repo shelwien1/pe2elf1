@@ -95,9 +95,9 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // as a lossless image's); 11: lossless images with the frame before as
 // context (kPartJpegKept of a lossless image, kCtlTmp before its samples:
 // a DICOM file's frames); 12: JPEG-LS images cut short (kPartJpegCut,
-// their whole lines). The decompressor reads versions 1 to 11 too, without
-// what came later.
-const u8 kVersion = 12, kVersionMin = 1;
+// their whole lines); 13: JPEG images inside base64 or hex text (kPartText). The
+// decompressor reads versions 1 to 12 too, without what came later.
+const u8 kVersion = 13, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -339,7 +339,16 @@ struct PjCoro : JModel<f_DEC, LV> {
   u64 qs_to;
   size_t part_s;
   Buf<u8> nbuf;
-  Buf<u8>* sink;  // decompressing a nested image: where its output goes
+  Buf<u8>* sink;  // decompressing a nested image or a text's bytes: where the output goes
+  size_t sink_lim;  // (the bytes it takes, at most)
+  // JPEG images inside text (version 13, kPartText, tx_scan()): the text's bytes
+  // (tx_bytes), the parts of which are coded in its place (tx_in;
+  // tx_said: its part begun), its form (tx_form: tx_encode())
+  Buf<u8> tx_bytes, tx_text;
+  Buf<u8> rb;  // decompressing: a raw part's bytes
+  bool tx_in, tx_said;
+  u64 tx_form;
+  size_t tx_raw, tx_k;  // compressing: the raw bytes before the text, src[tx_raw, tx_k), not yet coded
   // a nested image's coding: the image's own state, kept
   Buf<u8> blob2;
   Buf<OptTab> optt2;
@@ -347,7 +356,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<short> planes2[4];
   JInfo ji2;
   // statistics (-v)
-  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested, st_cut;
+  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested, st_cut, st_text;
 
   uint32_t Init(const PjArgs* a) {
     this->coro_init();
@@ -361,7 +370,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init();
     holes.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
-    hole_i = 0, nest_ok = false, sink = nullptr;
+    hole_i = 0, nest_ok = false, sink = nullptr, sink_lim = 0;
+    tx_bytes.Init(), tx_text.Init(), rb.Init();
+    tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0;
     cut_part = cut_part2 = false, keep_part = 0;
     plim = dmg_at = w_bad_at = 0;
     for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
@@ -370,7 +381,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (auto& p : planes2) p.Init();
     src_off = 0;
     in_eof = false;
-    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = st_nested = st_cut = 0;
+    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = st_nested = st_cut = st_text = 0;
     return 0;
   }
   void Quit() {
@@ -379,6 +390,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit();
     holes.Quit(), nbuf.Quit(), blob2.Quit(), optt2.Quit(), optf2.Quit();
+    tx_bytes.Quit(), tx_text.Quit(), rb.Quit();
     for (auto& p : planes2) p.Quit();
     for (auto& p : planes) p.Quit();
     JModel<f_DEC, LV>::Quit();
@@ -575,8 +587,265 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->ctl(kCtlPart, kPartRaw);
     this->ctl(kCtlRawLen, (i64)n - 1);
     for (size_t i = 0; i < n; i++) this->byte(kSectRaw, 0, p[i]);
-    crc = crcs.upd(crc, p, n);
+    if (!tx_in) crc = crcs.upd(crc, p, n);  // (a text's: its text's, tx_try())
     st_raw_bytes += n;
+  }
+
+  // --- text that encodes bytes (version 13): base64 (RFC 4648), its URL's
+  // alphabet ('-' and '_' for '+' and '/'), hex in lower or upper case,
+  // base64 with JSON's "\/" for '/' (as PHP writes it): enc 0 to 4. A
+  // character's value, -1 if not the alphabet's ("\/": tx_sym())
+  static int tx_val(u32 c, u32 enc) {
+    if (enc == 2 || enc == 3) {
+      if (c >= '0' && c <= '9') return (int)(c - '0');
+      const u32 a = enc == 2 ? 'a' : 'A';
+      return c >= a && c <= a + 5 ? (int)(c - a) + 10 : -1;
+    }
+    if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+    if (c >= 'a' && c <= 'z') return (int)(c - 'a') + 26;
+    if (c >= '0' && c <= '9') return (int)(c - '0') + 52;
+    if (c == (enc == 1 ? (u32)'-' : (u32)'+')) return 62;
+    if (c == (enc == 1 ? (u32)'_' : (u32)'/') && enc != 4) return 63;
+    return -1;
+  }
+  // compressing: the characters of the symbol at src[p] (0: none), its value v
+  size_t tx_sym(size_t p, u32 enc, int& v) {
+    if (p + 1 >= src.size()) fill(p + 4096);
+    if (p >= src.size()) return 0;
+    if (enc == 4 && src[p] == '\\') return p + 1 < src.size() && src[p + 1] == '/' ? (v = 63, 2) : 0;
+    v = tx_val(src[p], enc);
+    return v >= 0;
+  }
+  // its form: the length of its lines (0: one line), the spaces or tabs
+  // that start each after the first (ind, 0 to 255: as Apple's XML plists
+  // and YAML indent them), the encoding, what ends its lines (kTxEol's: LF,
+  // CR LF, CR, XML's "&#xA;", "&#10;", a string's "\n", "\r\n"), base64's
+  // last quantum padded with '='
+  static constexpr const char* kTxEol[7] = {"\n", "\r\n", "\r", "&#xA;", "&#10;", "\\n", "\\r\\n"};
+  static u64 tx_mkform(u64 L, u64 ind, bool tab, u32 enc, u64 eol, bool pad) {
+    return ((((L << 8 | ind) << 1 | (u64)tab) << 3 | enc) << 3 | eol) << 1 | (u64)pad;
+  }
+  // n bytes as text of that form, appended to out (a line ends before the
+  // character that would make it longer than L)
+  static void tx_encode(const u8* p, size_t n, u64 form, Buf<u8>& out) {
+    const bool pad = form & 1;
+    const u32 enc = (u32)(form >> 4 & 7);
+    const char* eol = kTxEol[Min<u64>(form >> 1 & 7, 6)];
+    const size_t el = strlen(eol);
+    const u64 L = form >> 16, ind = form >> 8 & 255;
+    const u8 ic = form >> 7 & 1 ? '\t' : ' ';
+    const bool hex = enc == 2 || enc == 3;
+    const char* A = enc == 1   ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                    : enc == 2 ? "0123456789abcdef"
+                    : enc == 3 ? "0123456789ABCDEF"
+                               : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const size_t chars = hex ? 2 * n : n / 3 * 4 + 4;
+    out.reserve(out.size() + chars + (L ? (chars / L + 1) * (el + ind) : 0));
+    u64 col = 0;
+    auto put = [&](u32 c) {
+      if (L && col == L) {
+        out.append((const u8*)eol, el);
+        out.append((size_t)ind, ic);
+        col = 0;
+      }
+      if (enc == 4 && c == '/') out.push_back('\\');
+      out.push_back((u8)c);
+      col++;
+    };
+    if (hex) {
+      for (size_t i = 0; i < n; i++) put((u8)A[p[i] >> 4]), put((u8)A[p[i] & 15]);
+      return;
+    }
+    size_t i = 0;
+    for (; i + 3 <= n; i += 3) {
+      const u32 v = (u32)p[i] << 16 | (u32)p[i + 1] << 8 | p[i + 2];
+      put((u8)A[v >> 18]), put((u8)A[v >> 12 & 63]), put((u8)A[v >> 6 & 63]), put((u8)A[v & 63]);
+    }
+    if (n - i == 1) {
+      const u32 v = (u32)p[i] << 16;
+      put((u8)A[v >> 18]), put((u8)A[v >> 12 & 63]);
+      if (pad) put('='), put('=');
+    } else if (n - i == 2) {
+      const u32 v = (u32)p[i] << 16 | (u32)p[i + 1] << 8;
+      put((u8)A[v >> 18]), put((u8)A[v >> 12 & 63]), put((u8)A[v >> 6 & 63]);
+      if (pad) put('=');
+    }
+  }
+  // compressing: where text of a JPEG image's start (FF D8 FF: base64's
+  // "/9j/", the URL's "_9j_", hex's "ffd8ff" or "FFD8FF") starts in src[a,
+  // b); b if nowhere
+  size_t tx_find(size_t a, size_t b) {
+    fill(b + 6);
+    const size_t n = src.size();
+    size_t r = b;
+    for (size_t t = a + 1; t < Min(b + 1, n);) {  // base64: the '9', at the start + 1
+      const u8* q = (const u8*)memchr(src.data() + t, '9', Min(b + 1, n) - t);
+      if (!q) break;
+      t = (size_t)(q - src.data());
+      if (t + 2 < n && src[t + 1] == 'j' && src[t - 1] == src[t + 2] && (src[t - 1] == '/' || src[t - 1] == '_')) {
+        r = t - 1;
+        break;
+      }
+      if (t >= a + 2 && t + 3 < n && src[t - 1] == '/' && src[t - 2] == '\\' && src[t + 1] == 'j' && src[t + 2] == '\\' && src[t + 3] == '/') {
+        r = t - 2;  // (JSON's "\/9j\/")
+        break;
+      }
+      t++;
+    }
+    for (size_t t = a + 3; t < Min(r + 3, n);) {  // hex: the '8', at the start + 3 (before r)
+      const u8* q = (const u8*)memchr(src.data() + t, '8', Min(r + 3, n) - t);
+      if (!q) break;
+      t = (size_t)(q - src.data());
+      if (t + 2 < n && (!memcmp(src.data() + t - 3, "ffd8ff", 6) || !memcmp(src.data() + t - 3, "FFD8FF", 6))) return t - 3;
+      t++;
+    }
+    return r;
+  }
+  // compressing: the text at src[k] (tx_find()'s), decoded into tx_bytes,
+  // if it is text that tx_encode() writes again: its length (0 if not), its
+  // form; in ext how far it reaches. Its lines are of one length but the
+  // last, which may be shorter; an empty line, a longer one or another line
+  // end ends it. Text that ends inside a quantum (cut short, or a character
+  // not of its alphabet) leaves the characters of its last bytes out.
+  size_t tx_scan(size_t k, u64& form, size_t& ext) {
+    const u32 enc = src[k] == '/' ? 0 : src[k] == '_' ? 1 : src[k] == 'f' ? 2 : src[k] == 'F' ? 3 : 4;
+    const bool hex = enc == 2 || enc == 3;
+    const int bits = hex ? 4 : 6;  // (a symbol's)
+    const size_t qn = hex ? 2 : 4;  // (a quantum's symbols)
+    int v;
+    ext = 0;
+    if (k && (tx_val(src[k - 1], enc) >= 0 || (!hex && src[k - 1] == '=') || (enc == 4 && k > 1 && src[k - 1] == '/' && src[k - 2] == '\\'))) return 0;  // (inside text)
+    const size_t cap = (size_t)1 << 28;  // (symbols, at most)
+    size_t p = k, end = k, L = 0, lines = 0, n = 0, lm = 0;  // (lm: the last line's symbols)
+    size_t at[4] = {0, 0, 0, 0};  // (where the last symbols start, at[symbol & 3])
+    int eol = -1;
+    size_t ind = 0;  // (the spaces or tabs that start the lines after the first)
+    u8 ic = ' ';
+    for (;;) {  // a line
+      size_t m = 0, c;
+      size_t at2[4];
+      memcpy(at2, at, sizeof at);
+      while ((c = tx_sym(p, enc, v))) {
+        at2[(n + m) & 3] = p;
+        p += c, m++;
+        if (n + m > cap) return 0;
+      }
+      if (lines && (m == 0 || m > L)) break;  // (it ended with the line before)
+      n += m, end = p, lines++, lm = m;
+      memcpy(at, at2, sizeof at);
+      if (lines == 1) L = m;
+      if (m < L) break;  // the last line
+      fill(p + 6);
+      int e = 0;  // (the longest that matches)
+      size_t el = 0;
+      for (int t = 0; t < 7; t++) {
+        const size_t l = strlen(kTxEol[t]);
+        if (l > el && p + l <= src.size() && !memcmp(src.data() + p, kTxEol[t], l)) e = t, el = l;
+      }
+      if (!el) break;
+      fill(p + el + 256);
+      const u8 c0 = p + el < src.size() && src[p + el] == '\t' ? '\t' : ' ';
+      size_t id = 0;
+      while (id < 255 && p + el + id < src.size() && src[p + el + id] == c0) id++;
+      if (eol >= 0 && (e != eol || id != ind || (id && c0 != ic))) break;
+      eol = e, ind = id, ic = c0;
+      p += el + id;
+    }
+    fill(end + 2);
+    ext = end - k;
+    size_t q = 0;
+    while (!hex && q < 2 && end + q < src.size() && src[end + q] == '=') q++;
+    if (q && (n + q) % 4) q = 0;  // (not its padding)
+    if (n < 8) return 0;
+    // decoded (the bits past the last byte zero, as tx_encode() writes them)
+    tx_bytes.clear();
+    tx_bytes.reserve(n * (size_t)bits / 8 + 2);
+    u32 acc = 0;
+    int nb = 0;
+    const size_t el = eol < 0 ? 1 : strlen(kTxEol[eol]) + ind;
+    for (size_t i = k; i < end;) {
+      const size_t c = tx_sym(i, enc, v);
+      if (!c) {  // a line's end
+        i += el;
+        continue;
+      }
+      i += c;
+      acc = acc << bits | (u32)v, nb += bits;
+      if (nb >= 8) nb -= 8, tx_bytes.push_back((u8)(acc >> nb));
+      acc &= (1u << nb) - 1;
+    }
+    if (acc || n % qn == 1) {  // (cut short: the characters of its last bytes raw)
+      const size_t r = n % qn;
+      if (q || lm <= r) return 0;
+      n -= r, end = at[n & 3];
+      tx_bytes.resize(n / qn * (qn * (size_t)bits / 8));
+    }
+    form = lines > 1 ? tx_mkform(L, ind, ic == '\t', enc, (u64)eol, q > 0) : tx_mkform(0, 0, false, enc, 0, q > 0);
+    tx_text.clear();
+    tx_encode(tx_bytes.data(), tx_bytes.size(), form, tx_text);
+    if (!tx_text.same(src.data() + k, end + q - k)) return 0;
+    return end + q - k;
+  }
+  // compressing: the text at src[k], a part of kind 6 if its bytes start
+  // with a JPEG image pjpg codes (its parts the images in them that pjpg
+  // codes, and raw bytes): the text's length, else 0 and in skip the bytes
+  // that become raw
+  size_t tx_try(size_t raw, size_t k, size_t& skip) {
+    u64 form = 0;
+    size_t ext;
+    const size_t T = tx_scan(k, form, ext);
+    skip = Max(ext, (size_t)4);  // (no other image starts inside its text but at a line's start)
+    if (!T) return 0;
+    // the bytes in src's place: candidates parsed, and tables-only streams
+    // looked for, in them alone
+    src.swap(tx_bytes);
+    const u64 so = src_off, qt = qs_to;
+    const bool ie = in_eof;
+    int qsv[4][64];
+    bool qso[4];
+    memcpy(qsv, qs, sizeof qs), memcpy(qso, qs_ok, sizeof qs_ok);
+    src_off = 0, in_eof = true, qs_to = 0;
+    tx_in = true, tx_said = false, tx_form = form, tx_raw = raw, tx_k = k;
+    const size_t D = src.size();
+    size_t sk, n = try_jpeg(0, sk);
+    if (n) {
+      size_t i = n, raw = n;
+      while (i + 3 <= D) {
+        const u8* q = (const u8*)memchr(src.data() + i, 0xFF, D - 2 - i);
+        if (!q) break;
+        const size_t j = (size_t)(q - src.data());
+        if (src[j + 1] != 0xD8 || src[j + 2] != 0xFF) {
+          i = j + 1;
+          continue;
+        }
+        for (; raw < j; raw += Min(j - raw, (size_t)65536)) raw_part(src.data() + raw, Min(j - raw, (size_t)65536));
+        const size_t l = try_jpeg(j, sk);
+        if (l)
+          i = j + l, raw = i;
+        else
+          qs_see(j), i = j + sk, st_rejected++;
+      }
+      for (; raw < D; raw += Min(D - raw, (size_t)65536)) raw_part(src.data() + raw, Min(D - raw, (size_t)65536));
+    }
+    tx_in = false;
+    src.swap(tx_bytes);
+    src_off = so, in_eof = ie, qs_to = qt;
+    memcpy(qs, qsv, sizeof qs), memcpy(qs_ok, qso, sizeof qs_ok);
+    if (!n) return 0;
+    crc = crcs.upd(crc, src.data() + k, T);
+    st_text++;
+    return T;
+  }
+  // the text's part begun (before its first image's kind), after the raw
+  // bytes before it (in tx_bytes while src holds the text's bytes)
+  void tx_head() {
+    tx_in = false;
+    for (size_t r = tx_raw; r < tx_k; r += Min(tx_k - r, (size_t)65536)) raw_part(tx_bytes.data() + r, Min(tx_k - r, (size_t)65536));
+    tx_in = true;
+    this->ctl(kCtlPart, kPartText);
+    this->ctl(kCtlTextLen, (i64)src.size() - 1);  // (src: its bytes)
+    this->ctl(kCtlTextForm, (i64)tx_form);
+    tx_said = true;
   }
 
   // the input from src[i] on, as far as it goes, to at least n bytes
@@ -850,7 +1119,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->write(p, n);
   }
   void sink_put(const u8* p, size_t n) {
-    if (sink->size() + n > 65536) err_raise("corrupt stream: a nested image too long");
+    if (sink->size() + n > sink_lim) err_raise("corrupt stream: a nested image, or a text's bytes, too long");
     sink->append(p, n);
   }
 
@@ -1098,6 +1367,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       if (ks >= 0 && (nb * 64 >> (2 * ks)) <= ((u64)1 << 26)) ji.keep = 2, ji.ks = ks;
     }
+    if (tx_in && !tx_said) tx_head();  // (its first image: the text's part begins)
     this->ctl(kCtlPart, cut_part ? kPartJpegCut : ji.keep == 1 ? kPartJpegKept : ji.keep == 2 ? kPartJpegKeptS : kPartJpeg);
     nest_ok = true;
     code_head();
@@ -1113,7 +1383,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       st_nested++;
     }
     code_tail(s, len);
-    crc = crcs.upd(crc, src.data() + s, len);
+    if (!tx_in) crc = crcs.upd(crc, src.data() + s, len);
     st_jpeg++, st_jpeg_bytes += len, st_cut += cut_part;
     return len;
   }
@@ -1213,7 +1483,11 @@ struct PjCoro : JModel<f_DEC, LV> {
     size_t j = s + 2, e = s + ((size_t)1 << 16);
     while (j < e) {
       fill(j + 4);
-      if (j + 4 > src.size() || src[j] != 0xFF) return 0;
+      if (j + 4 > src.size()) return 0;
+      if (src[j] != 0xFF) {  // (a byte before a marker that is not one: libjpeg's decoder skips it)
+        j++;
+        continue;
+      }
       u8 m = src[j + 1];
       if (m == 0xFF) {
         j++;
@@ -1437,8 +1711,18 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (src[j + 1] == 0xD8 && src[j + 2] == 0xFF) break;
         j++;
       }
+      const size_t k = tx_find(i, j);  // (text of one before it)
       i = j;
-      if (i < stop) {  // a candidate: FF D8 FF
+      if (k < j) {  // a candidate: text of FF D8 FF (the raw bytes before it coded if taken)
+        size_t skip;
+        size_t n = tx_try(raw, k, skip);
+        if (n) {
+          i = k + n;
+          raw = i;
+          this->tell(kYieldTick);
+        } else
+          i = k + skip;
+      } else if (i < stop) {  // a candidate: FF D8 FF
         while (raw < i) {
           size_t n = Min(i - raw, (size_t)65536);
           raw_part(src.data() + raw, n);
@@ -1525,6 +1809,49 @@ struct PjCoro : JModel<f_DEC, LV> {
     else this->code_jpeg(ji, pl);
   }
 
+  // decompressing: a part of kind (raw bytes or an image) into the output
+  // (into sink inside a text); false if not a kind of those
+  bool dec_part(int kind) {
+    if (kind == kPartRaw) {
+      size_t len = (size_t)this->ctl(kCtlRawLen, 0) + 1;
+      if (len > 65536) err_raise("corrupt stream: a raw part of %zu bytes", len);
+      rb.resize(len);
+      for (size_t i = 0; i < len; i++) rb[i] = (u8)this->byte(kSectRaw, 0, 0);
+      outn(rb.data(), len);
+      st_raw_bytes += len;
+    } else if (kind == kPartJpeg || (kind == kPartJpegCut && ver >= 3) || (kind == kPartJpegKept && ver >= 8) || (kind == kPartJpegKeptS && ver >= 9)) {
+      cut_part = kind == kPartJpegCut;
+      keep_part = kind == kPartJpegKept ? 1 : kind == kPartJpegKeptS ? 2 : 0;
+      holes.clear();
+      nest_ok = true;
+      decode_head();
+      nest_ok = false;
+      keep_part = 0;
+      for (size_t k = 0; k < holes.size(); k++) {  // the nested images
+        const Hole& h = holes[k];
+        nest_swap();
+        cut_part = false;
+        nbuf.clear();
+        Buf<u8>* const sk = sink;
+        const size_t sl = sink_lim;
+        sink = &nbuf, sink_lim = h.len;
+        decode_head();
+        walk_write<kHostRestore>(nullptr, 0);
+        sink = sk, sink_lim = sl;
+        nest_swap();
+        if (nbuf.size() != h.len || nbuf[0] != 0xFF || nbuf[1] != 0xD8) err_raise("corrupt stream: a nested image that does not fit");
+        memcpy(blob.data() + h.at, nbuf.data(), h.len);
+        st_nested++;
+      }
+      walk_write<kHostRestore>(nullptr, 0);
+      st_jpeg++, st_cut += cut_part;
+      cut_part = false;
+      this->tell(kYieldTick);
+    } else
+      return false;
+    return true;
+  }
+
   // decompressing: the archive in, the output out
   int run(IntTag<1>) {
     u8 head[6];
@@ -1545,48 +1872,28 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->rc_Init();
     this->size_class(0);
     jq = parser_new();
-    Buf<u8> rb;
-    rb.Init();
     for (;;) {
       int kind = (int)this->ctl(kCtlPart, 0);
       if (kind == kPartEnd) break;
-      if (kind == kPartRaw) {
-        size_t len = (size_t)this->ctl(kCtlRawLen, 0) + 1;
-        if (len > 65536) err_raise("corrupt stream: a raw part of %zu bytes", len);
-        rb.resize(len);
-        for (size_t i = 0; i < len; i++) rb[i] = (u8)this->byte(kSectRaw, 0, 0);
-        outn(rb.data(), len);
-        st_raw_bytes += len;
-      } else if (kind == kPartJpeg || (kind == kPartJpegCut && ver >= 3) || (kind == kPartJpegKept && ver >= 8) || (kind == kPartJpegKeptS && ver >= 9)) {
-        cut_part = kind == kPartJpegCut;
-        keep_part = kind == kPartJpegKept ? 1 : kind == kPartJpegKeptS ? 2 : 0;
-        holes.clear();
-        nest_ok = true;
-        decode_head();
-        nest_ok = false;
-        keep_part = 0;
-        for (size_t k = 0; k < holes.size(); k++) {  // the nested images
-          const Hole& h = holes[k];
-          nest_swap();
-          cut_part = false;
-          nbuf.clear();
-          sink = &nbuf;
-          decode_head();
-          walk_write<kHostRestore>(nullptr, 0);
-          sink = nullptr;
-          nest_swap();
-          if (nbuf.size() != h.len || nbuf[0] != 0xFF || nbuf[1] != 0xD8) err_raise("corrupt stream: a nested image that does not fit");
-          memcpy(blob.data() + h.at, nbuf.data(), h.len);
-          st_nested++;
-        }
-        walk_write<kHostRestore>(nullptr, 0);
-        st_jpeg++, st_cut += cut_part;
-        cut_part = false;
+      if (kind == kPartText && ver >= 13) {  // text: its bytes' parts
+        if (sink) err_raise("corrupt stream: text inside text");
+        const u64 D = (u64)this->ctl(kCtlTextLen, 0) + 1, form = (u64)this->ctl(kCtlTextForm, 0);
+        if (D < 2 || D > ((u64)1 << 28) || (form >> 16) > ((u64)1 << 28) || (form >> 16 && form >> 16 < 4) || (!(form >> 16) && form >> 7 & 511) || (form >> 4 & 7) > 4 || (form >> 1 & 7) > 6) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
+        tx_bytes.clear();
+        sink = &tx_bytes, sink_lim = (size_t)D;
+        do {
+          kind = (int)this->ctl(kCtlPart, 0);
+          if (kind == kPartEnd || kind == kPartText || !dec_part(kind)) err_raise("corrupt stream: a part of kind %d in text", kind);
+        } while (tx_bytes.size() < D);
+        sink = nullptr;
+        tx_text.clear();
+        tx_encode(tx_bytes.data(), tx_bytes.size(), form, tx_text);
+        outn(tx_text.data(), tx_text.size());
+        st_text++;
         this->tell(kYieldTick);
-      } else
+      } else if (!dec_part(kind))
         err_raise("corrupt stream: a part of kind %d", kind);
     }
-    rb.Quit();
     u32 want = 0;
     for (int k = 0; k < 4; k++) want |= this->plain_byte(0) << 8 * k;
     if (want != crc) err_raise("corrupt stream: CRC mismatch");
