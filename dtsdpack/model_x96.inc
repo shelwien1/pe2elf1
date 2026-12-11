@@ -1150,7 +1150,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
       return w[0] * (double)k0[n] * i0 + w[1] * (double)kb[n] * ib + w[2] * (double)kc[n] * ic +
              w[3] * (double)kq[n] * iq;
     };
-    int node = 1, lo = 0;
+    int node = 1, lo = 0, f = 1;
     for (int d = B::HV_BITS - 1; d >= 0; d--) {
       const int h = 1 << d;
       double L = cm(2 * node), R = cm(2 * node + 1);
@@ -1166,7 +1166,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
       if (!(L + R > 0.0)) L = R = 1.0;
       U32 q = (U32)(L / (L + R) * (double)CO_ONE + 0.5);
       q = q < 1 ? 1 : q > CO_ONE - 1 ? CO_ONE - 1 : q;
-      const int bit = c->code_bit(q, ENC && ((v >> d) & 1));
+      const int bit = this->hv_bit(q, B::HV_BITS + d, z, f, ENC && ((v >> d) & 1));
       node = 2 * node + bit, lo += bit * h;
     }
     double P[HV9_K] = {(double)k0[N + lo] * i0, (double)kb[N + lo] * ib, (double)kc[N + lo] * ic,

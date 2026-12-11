@@ -9,7 +9,7 @@
 #include "cm_sq.inc"
 struct cm_tabs {
   u16 rec[CM_TMAX + 2];
-  u16 arec[CM_AMAX + 2];
+  u16 arec[CM_APM_CMAX + 2];
   u16 mrec[CM_AMAX + 2];
   i16 st[CM_PONE + 1];  // (and one more, read in pairs)
   u16 sq[2 * CM_STMAX + 1];
@@ -18,7 +18,7 @@ struct cm_tabs {
     int i;
     for(i = 0; i <= CM_TMAX + 1; i++)
       rec[i] = (u16)(CM_CONE / (i + 2));
-    for(i = 0; i <= CM_AMAX + 1; i++)
+    for(i = 0; i <= CM_APM_CMAX + 1; i++)
       arec[i] = (u16)(CM_CONE / (i + 2));
     for(i = 0; i <= CM_AMAX + 1; i++)
       mrec[i] = (u16)((CM_CONE - 1) / (i + 1));

@@ -1798,6 +1798,30 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   U32 hv_tq[2][2 * HV_N];
   U8 hv_tz[NCH][NSUB];  // (whether hv_tc's and hv_tf's trees there are made: as first used)
   U8 hv_bz[NSUB], hv_wz[NCH];  // (and hv_tb's, hv_w's: as first used too, as they started)
+  // (since format 252 each of the ten bits at 3/8 the mixture's probability and 5/8 two APMs' mean of it, their rows
+  // by the bit's place, the core's 0-9 and X96's 10-19 (x96_hfvq_nw()), the first's by whether the subband's scale
+  // factor is 0 too, the second's by whether the index's bits before it have each gone the way the mixture favoured:
+  // width HV_AQ, rate HV_AR, hv_bit(). The 12 test pieces without their WAVs 500 bytes smaller (95 more with the APMs'
+  // steps rounded, cm_apm.inc), FATE's X96 samples 22 each; by one APM by the place, at width 33 and rate 6, 392 and
+  // 17; the APMs' mean, by the place and scale factor and by the place and path, 555 smaller in an offline model of
+  // x728's dump of the bits, against 361 by one by the place, 404 by the place and the guesses' mask with one by the
+  // place, 545 with a third by the place, 525 and 544 at halves and 3/4)
+  static constexpr int HV_AQ = 65, HV_AR = 8;
+  cm_apme hv_ae[2][4 * HV_BITS * cm_apm_q(HV_AQ)];
+  cm_apm hv_ap[2];
+  // (a bit's coded probability of a 0 from the mixture's, p, in row k: z whether the scale factor is 0, f whether the
+  // bits before have been the mixture's favoured, after it this one too)
+  int hv_bit(U32 p, int k, int z, int& f, int bit) {
+    const int pm = (int)(p >> (CO_PBITS - CM_PBITS));
+    const int st = cm_stretch(pm < 1 ? 1 : pm > CM_PONE - 1 ? CM_PONE - 1 : pm);
+    const U32 pa = (U32)(hv_ap[0].pps(st, (u32)(2 * k + z)) + hv_ap[1].pps(st, (u32)(2 * k + f)));
+    U32 q = (3 * p + 5 * (pa << (CO_PBITS - CM_PBITS - 1)) + 4) >> 3;
+    q = q < 1 ? 1 : q > CO_ONE - 1 ? CO_ONE - 1 : q;
+    const int b = c->code_bit(q, bit);
+    hv_ap[0].upd(b, cm_apm_limit(HV_AR)), hv_ap[1].upd(b, cm_apm_limit(HV_AR));
+    f &= (p >= CO_ONE / 2) == (b == 0);
+    return b;
+  }
   double hv_w[NCH][32][HV_K];
   static void hv_tree0(U32* t) {  // (every leaf 1)
     for (int i = HV_N; i < 2 * HV_N; i++) t[i] = 1;
@@ -3840,6 +3864,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int i = 0; i < 14; i++) dpl_mx.set_w0(i, 21 << (CM_WBITS - 8));
     dpl_mx.set_w0(14, 0);
     for (int i = 0; i < 2; i++) dpl_ap[i].init(dpl_ae[i], DPL_AQ);
+    for (int i = 0; i < 2; i++) hv_ap[i].init(hv_ae[i], HV_AQ);
     for (int c = 0; c < NCH; c++)
       for (int k = 0; k < NSUB; k++) dv_le[c][k] = -1.0;
     qff_c[0] = qff_c[1] = qff_n[0] = qff_n[1] = 0;
@@ -11143,7 +11168,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const U32* const tq = hv_tq[z];
     const double i0 = 1.0 / (double)t0[1], ib = 1.0 / (double)tb[1], ic = 1.0 / (double)tc[1], jf = 1.0 / (double)tf[1];
     const double iq = 1.0 / (double)tq[1];
-    int node = 1, lo = 0;
+    int node = 1, lo = 0, f = 1;
     for (int d = HV_BITS - 1; d >= 0; d--) {
       const int h = 1 << d;
       double L = w[0] * (double)t0[2 * node] * i0 + w[1] * (double)tb[2 * node] * ib;
@@ -11165,7 +11190,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
       U32 p = (U32)(L / (L + R) * (double)CO_ONE + 0.5);
       p = p < 1 ? 1 : p > CO_ONE - 1 ? CO_ONE - 1 : p;
-      const int bit = c->code_bit(p, ENC && ((v >> d) & 1));
+      const int bit = hv_bit(p, d, z, f, ENC && ((v >> d) & 1));
       node = 2 * node + bit, lo += bit * h;
     }
     double P[HV_K] = {(double)t0[HV_N + lo] * i0, (double)tb[HV_N + lo] * ib}, T = 0.0;

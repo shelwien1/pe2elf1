@@ -17,8 +17,9 @@ constexpr int CM_QMIN = 3, CM_QMAX = 130;
 // logistic of x / CM_SUNIT
 constexpr int CM_SBITS = 12, CM_SUNIT = 256;
 static_assert(2 * (CM_STMAX + 1) == 1 << CM_SBITS, "cm: the stretched domain");
-// an APM: its interpolation weights' bits; the rates past which it counts to CM_AMAX
-constexpr int CM_APM_WBITS = 7, CM_APM_RATE_MAX = 15, CM_APM_RATE_FULL = 8;
+// an APM: its interpolation weights' bits; the rates past which it counts to CM_APM_CMAX; its values' fraction bits
+// past CM_PBITS (since format 252: 2047 and 3, CM_AMAX and 0 before)
+constexpr int CM_APM_WBITS = 7, CM_APM_RATE_MAX = 15, CM_APM_RATE_FULL = 8, CM_APM_CMAX = 2047, CM_APM_FBITS = 3;
 // cm_cnt2's fast probability: its fixed rate, 1 / 2^CM_FAST_SHIFT
 constexpr int CM_FAST_SHIFT = 3;
 // a mixer: its weights' fraction bits (a weight of 1 is 1 << CM_WBITS), their clamp; its inputs, at
@@ -30,7 +31,7 @@ constexpr int cm_apm_q(int q) { return clip(q, CM_QMIN, CM_QMAX); }
 #include "cm_tabs.inc"  // cm_tabs: the tables they read
 static const cm_tabs cm_tab = cm_make_tabs();
 static const u16 (&cm_rec)[CM_TMAX + 2] = cm_tab.rec;
-static const u16 (&cm_arec)[CM_AMAX + 2] = cm_tab.arec;
+static const u16 (&cm_arec)[CM_APM_CMAX + 2] = cm_tab.arec;
 static const u16 (&cm_mrec)[CM_AMAX + 2] = cm_tab.mrec;
 static const i16 (&cm_st)[CM_PONE + 1] = cm_tab.st;
 static const u16 (&cm_sq)[2 * CM_STMAX + 1] = cm_tab.sq;

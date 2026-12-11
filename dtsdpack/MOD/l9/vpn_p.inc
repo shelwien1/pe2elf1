@@ -18,7 +18,7 @@ void D9_vpn_make( const M_vpn_v & D, tcx & X ) {
 
   a = 0;
   a = a*4 + D9_vpn_a_mg[__min(12,__max(0,(mg)-(1-1)))];
-  a = a*4 + D9_vpn_a_nc[__min(6,__max(0,(nc)-(1-1)))];
+  a = a*3 + (((nc)>1+(1-1))+((nc)>2+(1-1)));
   a = a*7 + D9_vpn_a_ml[__min(15,__max(0,(ml)-(1-1)))];
   a = a*5 + D9_vpn_a_gr[__min(7,__max(0,(gr)-(1-1)))];
 
@@ -28,7 +28,7 @@ void D9_vpn_make( const M_vpn_v & D, tcx & X ) {
 
   c = 0;
   c = c*2 + (((kd)>2+(1-1)));
-  c = c*10 + D9_vpn_c_bd[__min(31,__max(0,(bd)-(1-1)))];
+  c = c*9 + D9_vpn_c_bd[__min(31,__max(0,(bd)-(1-1)))];
 
   d = 0;
   d = d*2 + (((kd)>0+(1-1)));
@@ -93,7 +93,7 @@ void D9_vpn_make( const M_vpn_v & D, tcx & X ) {
   x = x*2 + (((kd)>0+(1-1)));
   x = x*2 + (((mg)>3+(1-1)));
   x = x*7 + D9_vpn_x_ml[__min(15,__max(0,(ml)-(1-1)))];
-  x = x*4 + D9_vpn_x_gn[__min(15,__max(0,(gn)-(1-1)))];
+  x = x*6 + D9_vpn_x_gn[__min(15,__max(0,(gn)-(1-1)))];
   x = x*3 + (((bd)>1+(1-1))+((bd)>4+(1-1)));
   x = x*2 + (((cc)>1+(1-1)));
   X.c[0] = a;  X.c[1] = b;  X.c[2] = c;  X.c[3] = d;  X.c[4] = e;  X.c[5] = h;  X.c[6] = i;  X.c[7] = j;  X.c[8] = k;  X.c[9] = l;  X.s = s;  X.f = f;  X.m = m;  X.w = w;  X.t = t;
