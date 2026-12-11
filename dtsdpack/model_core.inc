@@ -6,8 +6,34 @@ constexpr int kVal = 62;   // a value as a variable (lv, pq): 1 + it, to 1 + kVa
 // what raw bytes are (raw's code)
 enum { RC_CHUNK, RC_BAD, RC_TAIL, RC_GAP };
 // a chunk's kind (code_kind()): the end, a frame as records, bytes between frames, a frame kept as
-// bytes
-enum { CK_END, CK_FRAME, CK_RAW, CK_BAD, CK_N };
+// bytes, a WAV file's header (since format 249: wavh_make()'s, its fields coded)
+enum { CK_END, CK_FRAME, CK_RAW, CK_BAD, CK_WAVH, CK_N };
+constexpr int WAVH_N = 44;  // (a WAV file's header: its bytes)
+// The WAV file's header of a PCM WAV with nch channels of bits bits at rate, a data chunk of ds
+// bytes and a RIFF chunk of rs (put at p): RIFF, WAVE, a fmt chunk of 16 bytes (its tag 1, its byte
+// rate and block align by its channels, rate and bits), the data chunk's header
+static void wavh_make(U8* p, U32 nch, U32 rate, U32 bits, U32 ds, U32 rs) {
+  auto put = [&](int at, U32 v, int n) {
+    for (int i = 0; i < n; i++) p[at + i] = (U8)(v >> (8 * i));
+  };
+  const U32 al = nch * ((bits + 7) / 8);
+  memcpy(p, "RIFF", 4), put(4, rs, 4), memcpy(p + 8, "WAVEfmt ", 8), put(16, 16, 4), put(20, 1, 2);
+  put(22, nch, 2), put(24, rate, 4), put(28, rate * al, 4), put(32, al, 2), put(34, bits, 2);
+  memcpy(p + 36, "data", 4), put(40, ds, 4);
+}
+// the n bytes at p begin with such a header (their fields' values, put in v: nch, rate, bits, ds, rs)
+static bool wavh_is(const U8* p, size_t n, U32* v) {
+  if (n < (size_t)WAVH_N) return false;
+  auto get = [&](int at, int k) {
+    U32 x = 0;
+    for (int i = k - 1; i >= 0; i--) x = x << 8 | p[at + i];
+    return x;
+  };
+  U8 h[WAVH_N];
+  v[0] = get(22, 2), v[1] = get(24, 4), v[2] = get(34, 2), v[3] = get(40, 4), v[4] = get(4, 4);
+  wavh_make(h, v[0], v[1], v[2], v[3], v[4]);
+  return !memcmp(h, p, WAVH_N);
+}
 constexpr S64 kRawLenMax = (S64)1 << 40;  // a chunk's length as decoded (more: damaged data)
 
 // A field's number in the hdr family (-1: not one of its), made as the program starts: the core

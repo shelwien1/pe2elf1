@@ -135,9 +135,17 @@ struct DtsCoro : CoIo<Coder<f_DEC> > {
         st.raw_bytes += (double)len;
       }
       orig[CAT_RAW] += (double)BYTE_BITS * len;
+      size_t at = 0;
+      U32 wv[5];
+      if (kind == CK_RAW && st.in_bytes == (double)len && wavh_is(p, len, wv)) {  // (a WAV file's header first)
+        k.code_kind(CK_WAVH);
+        k.code_wavh(nullptr, wv);
+        at = WAVH_N;
+        if (at == len) continue;
+      }
       k.code_kind(kind);
-      k.code_raw_len(len);
-      k.code_raw_bytes(p, len, kind);
+      k.code_raw_len(len - at);
+      k.code_raw_bytes(p + at, len - at, kind);
       if (kind == CK_BAD) k.skip_blocks(core_blocks(fb, fl));
     }
     k.code_kind(CK_END);
@@ -201,6 +209,10 @@ struct DtsCoro : CoIo<Coder<f_DEC> > {
         if (pk != PK_BE16) pack_pack(pk, back, (size_t)n, pbuf);
         write(pk != PK_BE16 ? pbuf : back, m);
         crc = crc32_upd(crc, pk != PK_BE16 ? pbuf : back, m);
+      } else if (kind == CK_WAVH) {
+        k.code_wavh(pbuf, nullptr);
+        write(pbuf, WAVH_N);
+        crc = crc32_upd(crc, pbuf, WAVH_N);
       } else {
         size_t n = k.code_raw_len(0), done = 0;
         if (!n || n > IBUF_SIZE || (kind == CK_BAD && n > pack_size(pk, MAX_FRAME)) || damaged()) return damaged_data();

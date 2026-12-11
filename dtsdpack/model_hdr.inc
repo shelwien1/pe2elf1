@@ -446,10 +446,44 @@ struct ModelHdr {
       for (int i = 0; i < nb; i++) p[i] = (U8)((q[i] << sh) | (i + 1 < nb && sh ? q[i + 1] >> (8 - sh) : 0));
   }
 
+  // n bits of v (the highest first), each as likely as not
+  U32 flat(int n, U32 v) {
+    U32 r = 0;
+    for (int i = n - 1; i >= 0; i--) r |= (U32)c->code_bit(CO_ONE / 2, ENC && ((v >> i) & 1)) << i;
+    return r;
+  }
+  // (since format 249) A WAV file's header (wavh_is(): its values v; d: made at p), its bits each
+  // as likely as not (a stream has one): the channels 2 by a flag (else 16 bits), the bits 16 by a
+  // flag (else 16 bits), the rate 44100 by a flag, else 48000 by a flag (else 32 bits), the data
+  // chunk's length by its bits' count (6 bits), the place of its last 1 (5 bits) and the bits
+  // between those two 1s (the data a multiple of the frames' blocks, 2048 or 4096 bytes in a
+  // DTS-WAV: 20-24 bits, not 32), the RIFF chunk's the data's and 36 by a flag (else 32 bits)
+  void code_wavh(U8* p, const U32* v) {
+    cat(CAT_RAW);
+    const U32 nch = flat(1, ENC && v[0] == 2) ? 2 : flat(16, ENC ? v[0] : 0);
+    const U32 bits = flat(1, ENC && v[2] == 16) ? 16 : flat(16, ENC ? v[2] : 0);
+    const U32 rate = flat(1, ENC && v[1] == 44100) ? 44100 : flat(1, ENC && v[1] == 48000) ? 48000 : flat(32, ENC ? v[1] : 0);
+    const U32 d = ENC ? v[3] : 0;
+    const int l = (int)checked(flat(6, d ? 32 - __builtin_clz(d) : 0), 0, 32);
+    U32 ds = l ? 1u << (l - 1) : 0;
+    if (l > 1) {
+      const int t = (int)checked(flat(5, d ? __builtin_ctz(d) : 0), 0, l - 1);
+      if (t < l - 1) {
+        const int nb = l - t - 2;
+        ds |= 1u << t | (nb ? flat(nb, (d >> (t + 1)) & ((1u << nb) - 1)) << (t + 1) : 0);
+      }
+    }
+    const U32 rs = flat(1, ENC && v[4] == ds + 36) ? ds + 36 : flat(32, ENC ? v[4] : 0);
+    if (!ENC) wavh_make(p, nch, rate, bits, ds, rs);
+  }
+
   // the container: a chunk's kind (CK_*), the length of one kept as bytes, its bytes
+  // (since format 249 a WAV file's header, CK_WAVH, a kind only where no chunk has come before, and
+  // the kinds after it as the stream's first: other streams' kinds as they were)
   int code_kind(int k) {
     cat(CAT_RAW);
-    k = (int)hdr_code(NHFRAME + HX_KIND, 0, k, lastkind, lastkind2, 0, CK_N - 1);
+    k = (int)hdr_code(NHFRAME + HX_KIND, 0, k, lastkind, lastkind2, 0, lastkind ? CK_BAD : CK_N - 1);
+    if (k == CK_WAVH) return k;
     lastkind2 = lastkind;
     lastkind = k + 1;
     return k;
