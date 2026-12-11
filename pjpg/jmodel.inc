@@ -1214,15 +1214,17 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < npl; c++) {
       JPlane& P = pl[c];
       // (version 15) the archive's first plane of each index with kVtMin
-      // blocks or more: its first eighth of rows (kVtMax blocks at most)
-      // coded by ac, ed and dc, which ah, eh and dh learn too (dry), the bits
-      // each would take counted over the second half of those rows; then
+      // blocks or more (version 16: and quantized finely, vfine()): its
+      // first eighth of rows (kVtMax blocks at most) coded by ac, ed and dc,
+      // which ah, eh and dh learn too (dry), the bits each would take
+      // counted over the second half of those rows; then
       // each value family as the one of its two that took fewer, in this
       // plane and the later ones of its index (komla-jpeg -3's contexts,
       // finer, win on some images: a smooth photo at quality 99 4 % smaller;
       // a smaller plane, a thumbnail's, takes ac, ed and dc, whose coarser
       // contexts learn faster)
-      const bool big = (u64)P.w * (u64)P.h >= kVtMin, known = big && c < 4 && vdec_[c][0] >= 0;
+      const bool big = (u64)P.w * (u64)P.h >= kVtMin && (!ji.vfine || vfine(P, ji.prec)),
+                 known = big && c < 4 && vdec_[c][0] >= 0;
       int tr = ji.vtry && big && !known && c < 4 ? (P.h + 7) / 8 : 0;
       if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
       if (tr == 1) tr = 2;
@@ -1274,6 +1276,19 @@ struct JModel : Model<f_DEC, LV> {
   // photographs a margin of 0 took the other set where it then lost, of 2
   // or 4 left it where it would win)
   static bool vpick(u64 h, u64 a) { return h * 256 < a * 255; }
+  // version 16: whether a plane is quantized finely enough to try the other
+  // set (as the trial and the sets it chose): its 63 AC steps (at 8 bits of
+  // precision) summing to at most kVtQ, a quality of about 90 or more by the
+  // IJG luma table. A plane quantized coarser takes ac, ed and dc: there the
+  // trials chose by the noise of their few rows (on 94 files, 1,381 bytes
+  // smaller, and the other set's memory and the trial's time saved)
+  static const u64 kVtQ = 800;
+  static bool vfine(const JPlane& P, int prec) {
+    u64 s = 0;
+    for (int k = 1; k < 64; k++) s += (u64)(u32)P.q[k];
+    if (prec > 8) s >>= prec - 8;
+    return s <= kVtQ;
+  }
   // the six value families' meters on (their costs from 0) or off
   void vmeter(bool on) {
     this->v_ac.meter = this->v_ed.meter = this->v_dc.meter = on;
