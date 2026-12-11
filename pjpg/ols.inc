@@ -38,12 +38,13 @@ enum { JOLS_INTERVAL = JOLS_IV, JOLS_RIDGE = JOLS_RG, JOLS_NS = JOLS_SW, JOLS_WM
 #ifndef PJ_REF_FLOAT
 struct jols {
   int n, n4, cnt;  // n4: a row's length, n rounded up to a multiple of 4
+  int dec;         // the forgetting: A -= A >> dec at each solve
   i32 w[JF_MAX];
   i32 x[JF_MAX + 4];  // the inputs of the last prediction (zeros past n)
   i64 b[JF_MAX];
   i64* A;  // n rows of n4: the symmetric matrix's upper triangle (zeros past n)
-  void Init(int nn) {
-    n = nn, n4 = (nn + 3) & ~3, cnt = 0;
+  void Init(int nn, int d = JOLS_DECAY) {
+    n = nn, n4 = (nn + 3) & ~3, cnt = 0, dec = d;
     memset(w, 0, sizeof w), memset(x, 0, sizeof x), memset(b, 0, sizeof b);
     A = (i64*)mem_alloc((sz)(n ? n : 1) * n4 * sizeof(i64) + 32);
     memset(A, 0, (sz)n * n4 * sizeof(i64));
@@ -114,15 +115,15 @@ struct jols {
 #ifdef H264P_AVX2
     for (int i = 0; i < n; i++) {
       i64 d = A[(sz)i * n4 + i];
-      d -= d >> JOLS_DECAY;
+      d -= d >> dec;
       md = d > md ? d : md;
     }
 #else
     const sz na = (sz)n * n4;
-    for (sz i = 0; i < na; i++) A[i] -= A[i] >> JOLS_DECAY;
+    for (sz i = 0; i < na; i++) A[i] -= A[i] >> dec;
     for (int i = 0; i < n; i++) md = A[(sz)i * n4 + i] > md ? A[(sz)i * n4 + i] : md;
 #endif
-    for (int i = 0; i < n; i++) b[i] -= b[i] >> JOLS_DECAY;
+    for (int i = 0; i < n; i++) b[i] -= b[i] >> dec;
     int s = 63 - __builtin_clzll((u64)md) + 1 - 30;
     if (s < 0) s = 0;
     // a: A >> s in rows of n4 (zeros past n, as w is)
@@ -134,7 +135,7 @@ struct jols {
     // filled in from the left)
     // (only the cells from i & ~3 on are ever nonzero)
     const __m128i sc = _mm_cvtsi32_si128(s), fc = _mm_cvtsi32_si128(64 - s);
-    const __m128i dc = _mm_cvtsi32_si128(JOLS_DECAY), dfc = _mm_cvtsi32_si128(64 - JOLS_DECAY);
+    const __m128i dc = _mm_cvtsi32_si128(dec), dfc = _mm_cvtsi32_si128(64 - dec);
     const __m256i z = _mm256_setzero_si256(), pk = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
     for (int i = 0; i < n; i++) {
       i64* row = A + (sz)i * n4;
@@ -200,7 +201,7 @@ struct jols {
   int n;
   u32 cnt;
   double a[JF_MAX * JF_MAX], b[JF_MAX], w[JF_MAX], l[JF_MAX * JF_MAX], x[JF_MAX], z[JF_MAX];
-  void Init(int nn) {
+  void Init(int nn, int = 0) {
     n = nn, cnt = 0;
     for (int i = 0; i < JF_MAX * JF_MAX; i++) a[i] = l[i] = 0;
     for (int i = 0; i < JF_MAX; i++) b[i] = w[i] = x[i] = z[i] = 0;

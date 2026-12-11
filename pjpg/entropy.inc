@@ -192,7 +192,7 @@ uint make_derived( uint isDC, uint tblno ) {
   if( isDC ) {
     int k, nsym = 0;
     for( l=1; l<=16; l++ ) nsym += htbl->bits[l];
-    for( k=0; k<nsym; k++ ) if( htbl->huffval[k] > 15 ) return 0;
+    for( k=0; k<nsym; k++ ) if( htbl->huffval[k] > (sof_lossless ? 16 : 15) ) return 0;
   }
 
   // (pjpg) the same table as libjpeg's encoder derives it (jcmaster's
@@ -731,8 +731,8 @@ uint per_scan_setup( void ) {
     MCU_membership[0] = 0;
   } else {
     if( (comps_in_scan<=0) || (comps_in_scan>4) ) return 0;
-    MCUs_per_row     = jdiv_round_up( int(image_width),  max_h_samp_factor*8 );
-    MCU_rows_in_scan = jdiv_round_up( int(image_height), max_v_samp_factor*8 );
+    MCUs_per_row     = jdiv_round_up( int(image_width),  max_h_samp_factor*du_side() );
+    MCU_rows_in_scan = jdiv_round_up( int(image_height), max_v_samp_factor*du_side() );
     blocks_in_MCU = 0;
     for( ci=0; ci<uint(comps_in_scan); ci++ ) {
       jpeg_component_info& c = *cur_comp_info[ci];
@@ -748,6 +748,9 @@ uint per_scan_setup( void ) {
   return 1;
 }
 
+// (pjpg) the side of a data unit: an 8x8 block, a lossless frame's sample
+int du_side( void ) { return sof_lossless ? 1 : 8; }
+
 // Block geometry for the frame, libjpeg's initial_setup.  Called once per SOF.
 uint setup_frame_blocks( void ) {
   uint c;
@@ -755,9 +758,9 @@ uint setup_frame_blocks( void ) {
   if( (max_h_samp_factor<1) || (max_v_samp_factor<1) ) return 0;
   for( c=0; c<uint(num_components); c++ ) {
     comp_info[c].width_in_blocks  =
-      uint(jdiv_round_up( int(image_width) *comp_info[c].h_samp_factor, max_h_samp_factor*8 ));
+      uint(jdiv_round_up( int(image_width) *comp_info[c].h_samp_factor, max_h_samp_factor*du_side() ));
     comp_info[c].height_in_blocks =
-      uint(jdiv_round_up( int(image_height)*comp_info[c].v_samp_factor, max_v_samp_factor*8 ));
+      uint(jdiv_round_up( int(image_height)*comp_info[c].v_samp_factor, max_v_samp_factor*du_side() ));
     comp_info[c].blocks_total = comp_info[c].width_in_blocks * comp_info[c].height_in_blocks;
     if( comp_info[c].blocks_total==0 ) return 0;
   }
@@ -848,12 +851,19 @@ uint scan_decodable( void ) {
   uint i,c;
   if( saw_SOF==0 ) return 0;
   if( !setup_frame_blocks() ) return 0;
-  if( sof_lossless || sof_hier ) return 0;       // not DCT-coded
+  if( sof_hier || sof_diff ) return 0;
   if( f_SOS==0 ) return 0;
   if( (comps_in_scan<1) || (comps_in_scan>4) ) return 0;
-  if( !scan_params_valid() ) return 0;
-  if( (data_precision!=8) && (data_precision!=12) ) return 0;  // (pjpg: 12-bit too, M8)
-  if( Se>63 ) return 0;
+  if( sof_lossless ) {
+    // (pjpg) a lossless scan, Huffman-coded: predictor 1..7, a point
+    // transform below the precision (an interleaved one's MCU holds each
+    // component's H x V samples, as Canon's sRAW has them)
+    if( arith_code || (Ss<1) || (Ss>7) || Se || Ah || (int(Al)>=data_precision) ) return 0;
+  } else {
+    if( !scan_params_valid() ) return 0;
+    if( (data_precision!=8) && (data_precision!=12) ) return 0;  // (pjpg: 12-bit too, M8)
+    if( Se>63 ) return 0;
+  }
   for( i=0; i<uint(comps_in_scan); i++ ) {
     if( cur_comp_info[i]==0 ) return 0;          // header never resolved it
     c = cs_cmp[i];
@@ -869,6 +879,7 @@ uint scan_tables_ready( void ) {
   if( arith_code ) return 1;
   for( i=0; i<uint(comps_in_scan); i++ ) {
     c = cs_cmp[i];
+    if( sof_lossless ) { if( !make_derived(1,uint(comp_info[c].dc_tbl_no)) ) return 0; continue; }
     if( progressive_mode ) {
       if( Ss==0 ) { if( Ah==0 ) if( !make_derived(1,uint(comp_info[c].dc_tbl_no)) ) return 0; }
       else        { if( !make_derived(0,uint(comp_info[c].ac_tbl_no)) ) return 0; }
@@ -912,7 +923,7 @@ uint decode_scan( void ) {
   e_cut = 0; e_cut_mcus = 0;
   // (pjpg) capturing a Huffman scan whose data the input's end cuts short:
   // the MCUs it holds whole, and no more (cap_undo_mcu())
-  uint cutting = f_capture && f_cut && !arith_code;
+  uint cutting = f_capture && f_cut && !arith_code && !sof_lossless;
   uint sl0;
 
   // Every way per_scan_setup() can fail is a hard error in libjpeg -- a zero
@@ -940,6 +951,12 @@ uint decode_scan( void ) {
   }
   nz_ci = cs_cmp[0];
   if( f_capture && !cap_scan_begin() ) { e_scan_ok=0; n_scan_bad++; return next_marker_now(); }
+  // (pjpg) a lossless scan's restart interval is whole MCU rows (libjpeg-turbo
+  // refuses others): the predictions start again at each
+  if( sof_lossless && restart_interval && (restart_interval % MCUs_per_row) ) {
+    pjpg_warn( "lossless restart interval is not a multiple of the MCU row" );
+    e_scan_ok=0; n_scan_bad++; return next_marker_now();
+  }
 
   for( row=0; row<MCU_rows_in_scan; row++ ) {
     for( col=0; col<MCUs_per_row; col++ ) {
@@ -962,7 +979,10 @@ uint decode_scan( void ) {
 
       nz_pos = row*MCUs_per_row + col;    // only meaningful when non-interleaved
 
-      if( f_capture && arith_code ) {
+      if( sof_lossless ) {
+        if( f_capture ) { cap_mcu_at( row, col ); mcu_ok = cap_mcu_ll(); }
+        else mcu_ok = dec_mcu_ll();
+      } else if( f_capture && arith_code ) {
         cap_mcu_at( row, col );
         if( progressive_mode==0 )   mcu_ok = cap_ar_mcu_seq();
         else if( Ss==0 )            mcu_ok = (Ah==0) ? cap_ar_mcu_dc_first() : cap_ar_mcu_dc_refine();
@@ -1027,6 +1047,7 @@ done:
     e_cut = 1; e_cut_mcus = MCUs_per_row * MCU_rows_in_scan;
   }
   if( f_capture && !arith_code && !e_cut ) cap_pad();
+  if( f_capture && sof_lossless ) cap_ll_undiff();
   if( e_short && !e_cut ) { pjpg_warn( "entropy data ran out before the scan was complete" ); e_scan_ok = 0; }
   if( ar_dead )  { pjpg_warn( "bad arithmetic code in the scan" ); e_scan_ok = 0; }
 
@@ -1076,6 +1097,9 @@ uint   cap_own;            // this parser allocated them
 uint   cap_mcux, cap_mcuy; // the frame's MCU grid
 short* cblk[10];           // the current MCU's blocks
 short  cap_junk[64];       // where a block outside the planes goes
+// the shorts of a data unit in the planes: a block's 64, a lossless
+// frame's sample (its 16 bits) 1
+uint du_area( void ) { return sof_lossless ? 1 : 64; }
 byte   cap_bx[10], cap_by[10], cap_c[10];
 enum { CAP_MAX_BLOCKS = 1<<22 };
 
@@ -1156,14 +1180,14 @@ uint cap_geometry( void ) {
   uint c; qword tot = 0;
   if( (num_components<1) || (num_components>4) ) return 0;
   if( (max_h_samp_factor<1) || (max_v_samp_factor<1) ) return 0;
-  cap_mcux = uint( jdiv_round_up( int(image_width),  max_h_samp_factor*8 ) );
-  cap_mcuy = uint( jdiv_round_up( int(image_height), max_v_samp_factor*8 ) );
+  cap_mcux = uint( jdiv_round_up( int(image_width),  max_h_samp_factor*du_side() ) );
+  cap_mcuy = uint( jdiv_round_up( int(image_height), max_v_samp_factor*du_side() ) );
   for( c=0; c<uint(num_components); c++ ) {
     cpw[c] = cap_mcux * uint(comp_info[c].h_samp_factor);
     cph[c] = cap_mcuy * uint(comp_info[c].v_samp_factor);
     tot += qword(cpw[c]) * cph[c];
   }
-  return (tot>0) && (tot<=CAP_MAX_BLOCKS);
+  return (tot>0) && (tot*du_area()<=qword(CAP_MAX_BLOCKS)*64);
 }
 
 uint cap_alloc( void ) {
@@ -1171,7 +1195,7 @@ uint cap_alloc( void ) {
   cap_free();
   if( !cap_geometry() ) return 0;
   for( c=0; c<uint(num_components); c++ ) {
-    cpl[c] = (short*)calloc( size_t(cpw[c])*cph[c], 128 );
+    cpl[c] = (short*)calloc( size_t(cpw[c])*cph[c], 2*du_area() );
     if( cpl[c]==0 ) { cap_own = 1; cap_free(); return 0; }
   }
   cap_own = 1;
@@ -1208,7 +1232,7 @@ void cap_mcu_at( uint row, uint col ) {
       x = col*uint(comp_info[c].h_samp_factor) + cap_bx[blkn];
       y = row*uint(comp_info[c].v_samp_factor) + cap_by[blkn];
     }
-    cblk[blkn] = ( (x<cpw[c]) && (y<cph[c]) ) ? cpl[c] + (size_t(y)*cpw[c]+x)*64 : cap_junk;
+    cblk[blkn] = ( (x<cpw[c]) && (y<cph[c]) ) ? cpl[c] + (size_t(y)*cpw[c]+x)*du_area() : cap_junk;
   }
 }
 
@@ -1246,6 +1270,89 @@ uint cap_mcu_seq( void ) {
     e_blocks++;
   }
   return 1;
+}
+
+// ---- (pjpg) lossless scans (T.81 annex H; libjpeg-turbo's jdlhuff.c) -----
+// A data unit is a sample: its table (the DC ones) codes the difference
+// between the sample and its prediction, symbol 16 32768 with no bits. The
+// capture keeps the differences modulo 2^16 in the planes, a short a sample,
+// and at the scan's end makes them the samples (cap_ll_undiff()); the
+// writer takes the differences from the samples again (enc_scan_ll()).
+
+// libjpeg-turbo's decode_mcus, one MCU
+uint dec_mcu_ll( void ) {
+  uint blkn;
+  int  s;
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    s = huff_decode( *dc_cur[blkn] );
+    if( s && (s<16) ) (void)get_bits(s);
+    e_blocks++;
+  }
+  return 1;
+}
+uint cap_mcu_ll( void ) {
+  uint blkn;
+  int  s,r;
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    s = huff_decode( *dc_cur[blkn] );
+    if( s==16 ) s = 32768;
+    else if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
+    *cblk[blkn] = short( s & 0xFFFF );
+    e_blocks++;
+  }
+  return 1;
+}
+
+// T.81 H.1.2.1 (libjpeg-turbo's jdlossls.c): the prediction of sample
+// (x, y) of a plane w samples across. In the first row of a scan or of a
+// restart interval (first) the sample to the left, the first one's
+// 2^(P-Pt-1); in the first column the one above; else predictor sel of
+// Ra (left), Rb (above), Rc (above left).
+static int ll_pred( const word* p, size_t w, uint x, uint y, uint first, uint sel, int prec, int pt ) {
+  const word* r = p + size_t(y)*w + x;
+  int ra, rb, rc;
+  if( first ) return x ? int(r[-1]) : 1 << (prec - pt - 1);
+  if( x==0 ) return int(*(r - w));
+  ra = r[-1]; rb = *(r - w); rc = *(r - w - 1);
+  switch( sel ) {
+  case 1: return ra;
+  case 2: return rb;
+  case 3: return rc;
+  case 4: return ra + rb - rc;
+  case 5: return ra + ((rb - rc) >> 1);
+  case 6: return rb + ((ra - rc) >> 1);
+  default: return (ra + rb) >> 1;
+  }
+}
+// the samples across and the rows the scan codes of component c (in an
+// interleaved scan its MCUs' H x V each, dummy ones at the edges too)
+void ll_extent( uint c, uint& w, uint& h ) {
+  w = MCUs_per_row; h = MCU_rows_in_scan;
+  if( comps_in_scan>1 ) { w *= uint(comp_info[c].h_samp_factor); h *= uint(comp_info[c].v_samp_factor); }
+}
+// whether row y of component c starts its prediction afresh: the scan's
+// first, or a restart interval's (whole MCU rows: V rows of c each in an
+// interleaved scan)
+uint ll_first( uint c, uint y ) {
+  uint rr = restart_interval ? uint(restart_interval) / MCUs_per_row : 0;
+  if( comps_in_scan>1 ) rr *= uint(comp_info[c].v_samp_factor);
+  return (y==0) || (rr && (y % rr==0));
+}
+// the scan's differences, captured, made samples
+void cap_ll_undiff( void ) {
+  uint ci,c,w,h,x,y,first;
+  for( ci=0; ci<uint(comps_in_scan); ci++ ) {
+    c = cs_cmp[ci];
+    if( (c>=4) || (cpl[c]==0) ) continue;
+    ll_extent( c, w, h );
+    if( (w>cpw[c]) || (h>cph[c]) ) continue;
+    word* p = (word*)cpl[c];
+    for( y=0; y<h; y++ ) {
+      first = ll_first( c, y );
+      word* r = p + size_t(y)*cpw[c];
+      for( x=0; x<w; x++ ) r[x] = word( r[x] + ll_pred( p, cpw[c], x, y, first, Ss, data_precision, Al ) );
+    }
+  }
 }
 
 // jdphuff.c decode_mcu_DC_first

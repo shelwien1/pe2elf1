@@ -9,7 +9,7 @@
 // value is 0 or more.
 
 #define PJ_FAMS(X) X(nz) X(ne) X(sd) X(bin) X(ctl)
-#define PJ_VFAMS(X) X(ac) X(ed) X(dc)
+#define PJ_VFAMS(X) X(ac) X(ed) X(dc) X(ls)
 
 // decision nodes per context: the counts' binary trees (6 bits, 3 bits), the
 // side information's decisions, a byte's tree, ctl's code() nodes
@@ -19,7 +19,7 @@ constexpr int H_sd_ND = 2, H_sd_MND = 1, H_sd_NG = 1;
 constexpr int H_bin_ND = 256, H_bin_MND = 1, H_bin_NG = 1;
 constexpr int H_ctl_ND = TC_NODE, H_ctl_MND = TC_MNODE, H_ctl_NG = 1;
 // the value families: 16 decision slots (jfam.inc)
-constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16;
+constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16;
 
 //   nz: the 7x7 count. pred its prediction (0-49), nza nzl the neighbours'
 //       (to 31), lnz the luma blocks' (chroma; 0-49), lact their activity
@@ -70,6 +70,18 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16;
 #define H_dc_VARS(X)                                                                                             \
   X(cls, 0) X(spread, 0) X(conf, 0) X(nav, 0) X(ctxr, 0) X(sra, 0) X(srl, 0) X(nz, 0) X(nze, 0) X(act, 0)      \
   X(xlact, 0) X(frac, 0) X(d0, 0) X(d1, 0) X(d2, 0) X(d3, 0) X(d4, 0) X(aal, 0)
+//   ls: a lossless image's sample, its residual (PLAN.md 16). cls the
+//       colour (the place in the mosaic's period, from the group's first
+//       component), par the row's parity and half, conf the blend's
+//       expected error, spread the predictions', ctxr the residuals left
+//       and above, sra srl them signed, aal those above left and above
+//       right, act the gradients around, lvl the prediction's level, frac
+//       its eighths, d0-d4 five predictions against it (W, N, W+N-NW, MED,
+//       the slower fit), xr the residual of the sample before in the
+//       mosaic (another component's), gdir the gradients' direction
+#define H_ls_VARS(X)                                                                                            \
+  X(cls, 0) X(par, 0) X(conf, 0) X(spread, 0) X(ctxr, 0) X(sra, 0) X(srl, 0) X(aal, 0) X(act, 0) X(lvl, 0)     \
+  X(frac, 0) X(d0, 0) X(d1, 0) X(d2, 0) X(d3, 0) X(d4, 0) X(xr, 0) X(gdir, 0)
 
 // the variables as the model gives them to a family
 #define H_FIELD(f, needs) int f;
@@ -78,6 +90,29 @@ PJ_FAMS(H_STRUCT)
 PJ_VFAMS(H_STRUCT)
 #undef H_STRUCT
 #undef H_FIELD
+
+#ifndef LL_START
+#define LL_START 7
+#endif
+// how a family's value() binarizes (jv_fam::value()): m the mantissa bits
+// its full model codes, from the top, those below by an adaptive
+// probability of their exponent and place alone; s (0: none) where its
+// exponent starts, the first decision "|value| >= 2^e0" with e0 the
+// predictor's mean error's top bit less s (0 at least); par 0: without
+// the parametric model's inputs (-DLL_PARAM=0 for ls: 0.6 % larger). For a
+// lossless image's residuals, whose low bits are noise, and many, and
+// rarely small
+#ifndef LL_PARAM
+#define LL_PARAM 1
+#endif
+template <class V>
+struct jv_full {
+  static constexpr int m = 16, s = 0, par = 1;
+};
+template <>
+struct jv_full<H_ls_v> {
+  static constexpr int m = 2, s = LL_START, par = LL_PARAM;
+};
 
 // a family's variables as the locals of its index builder (family.inc)
 #define H_LOCAL(f, needs) \

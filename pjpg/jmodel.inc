@@ -62,6 +62,74 @@ struct JPlane {
 #ifndef PJ_CAPD
 #define PJ_CAPD 0
 #endif
+// a lossless image's model (JModel::code_ll_group()); -DLL_* set these for
+// experiments (measured on crops of two CR2 and two DNG files, PLAN.md 16):
+//   LL_PAR  a sample's class with its component, each a fit and errors of
+//           its own: the row's parity and half (Canon's slices put two
+//           sensor rows in one row of the image)
+//   LL_FD   the fast fit's forgetting, A -= A >> 5 at each solve; LL_FD2
+//           the slow one's (9); LL_TWO 0: the fast one alone
+//   LL_RIN  how many of the residuals around are inputs of the fits (7)
+//   LL_ES   the coder's error scale: the blend's, the class's at this level
+//           (nl) and the residuals around (la)
+//   LL_TR   the predictions' errors tracked at the rate 2^-6
+//   LL_WP   the blend's weights: 1 / error^6
+//   LL_HB   0: the samples' range and the contexts' scale from the frame's
+//           precision, not from the bits the samples use
+#ifndef LL_PAR
+#define LL_PAR (y & 1) | (2 * x >= w) << 1
+#endif
+#ifndef LL_FD
+#define LL_FD 5
+#endif
+#ifndef LL_FD2
+#define LL_FD2 9
+#endif
+#ifndef LL_ES
+#define LL_ES (2 * econf + nl + la) / 4
+#endif
+#ifndef LL_RIN
+#define LL_RIN 7
+#endif
+#ifndef LL_TWO
+#define LL_TWO 1
+#endif
+#ifndef LL_TR
+#define LL_TR 6
+#endif
+#ifndef LL_WP
+#define LL_WP 6
+#endif
+#ifndef LL_HB
+#define LL_HB 1
+#endif
+#ifndef LL_KB
+#define LL_KB 2  // LL_PAR's bits
+#endif
+enum { LL_NP = 12, LL_NF = 13 + LL_RIN, LL_NK = 4 << LL_KB };
+static_assert((int)LL_NF <= (int)JF_MAX && LL_RIN <= 7, "the lossless fits' inputs");
+// 2^32 / (256 + i): the weights of code_ll_group()'s blend without a division each
+struct LlRcp {
+  u32 t[256];
+  constexpr LlRcp() : t() {
+    for (int i = 0; i < 256; i++) t[i] = (u32)(((u64)1 << 32) / (u64)(256 + i));
+  }
+};
+static constexpr LlRcp ll_rcp{};
+// the blend's weight of a prediction whose error is r/256 of the least
+// error's (r 256 at least): 2^40 / (r / 256)^LL_WP, to 9 bits, 1 at least
+// (r capped where its power would pass 2^62)
+static INLINE i64 ll_weight(u32 r) {
+  constexpr u32 cap = LL_WP <= 4 ? 1u << 14 : 1u << (62 / LL_WP);
+  u64 q = r < cap ? r : cap, x = q;
+  for (int i = 1; i < LL_WP; i++) q *= x;
+  const int s = 63 - __builtin_clzll(q);
+  const u32 m = (u32)(q >> (s - 8));
+  const i64 t = ll_rcp.t[m - 256];
+  const int d = s - 8 * LL_WP;  // 0 at least
+  const i64 w = d <= 16 ? t << (16 - d) : d - 16 < 40 ? t >> (d - 16) : 0;
+  return w ? w : 1;
+}
 template <int f_DEC, class LV>
 struct JModel : Model<f_DEC, LV> {
   static constexpr int ENC = f_DEC == 0;
@@ -79,6 +147,14 @@ struct JModel : Model<f_DEC, LV> {
   int capb;     // the tables' rows: at most 2^capb (jv_fam::cap())
   bool fits_on;  // the fits made (fits_init(), at the first image: an
                  // archive of bytes alone needs none of their 800 KB)
+  // lossless images (code_ll()): the fits and the predictions' errors by
+  // class, the samples coded (the mixers' rate), the tables' rows
+  jols lfit[LL_NK], lfit2[LL_NK];
+  i32 ll_nl[LL_NK][16];  // the blend's error by class and level (as ll_err's)
+  i32 ll_err[LL_NK][LL_NP];
+  u64 nsamp;
+  int lcapb;
+  bool ll_on;
   // --- the part's
   JPlane pl[4];
   int npl;
@@ -94,6 +170,9 @@ struct JModel : Model<f_DEC, LV> {
     nblocks = 0;
     capb = 0;
     npl = 0;
+    nsamp = 0;
+    lcapb = 0;
+    ll_on = false;
   }
   void fits_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49), ls[i].Init(lsf[i].n), ls_err[i] = 256;
@@ -110,6 +189,11 @@ struct JModel : Model<f_DEC, LV> {
       for (auto& f : els) f.Quit();
       for (auto& f : dls) f.Quit();
       fits_on = false;
+    }
+    if (ll_on) {
+      for (auto& f : lfit) f.Quit();
+      for (auto& f : lfit2) f.Quit();
+      ll_on = false;
     }
     M::Quit();
   }
@@ -628,6 +712,237 @@ struct JModel : Model<f_DEC, LV> {
       }
       for (int j = 0; j < 4; j++) P.cfl[rc][j] = sums[j], gcfl[ci][j] += sums[j] - (gcfl[ci][j] >> 4);
     }
+  }
+
+  // a lossless image: the components coded together when they have one
+  // size and one point transform (code_ll_group()), else one by one
+  template <class JI>
+  void code_ll(const JI& ji, short** pl) {
+    if (!ll_on) {
+      for (int k = 0; k < LL_NK; k++) {
+        lfit[k].Init(LL_NF, LL_FD), lfit2[k].Init(LL_NF, LL_FD2);
+        for (int j = 0; j < LL_NP; j++) ll_err[k][j] = 256;
+        for (int j = 0; j < 16; j++) ll_nl[k][j] = 256;
+      }
+      ll_on = true;
+    }
+    u64 total = 0;
+    int cs[4], n = 0;
+    for (int c = 0; c < ji.nc; c++)
+      if (ji.ll_coded[c]) total += (u64)ji.bw[c] * ji.bh[c], cs[n++] = c;
+    int b = 64 - __builtin_clzll(total ? total : 1);
+    b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
+    if (b > lcapb) lcapb = b, this->v_ls.cap(b);
+    bool one = true;
+    for (int i = 1; i < n; i++)
+      one = one && ji.bw[cs[i]] == ji.bw[cs[0]] && ji.bh[cs[i]] == ji.bh[cs[0]] && ji.llpt[cs[i]] == ji.llpt[cs[0]];
+    if (one) {
+      if (n) code_ll_group(ji, pl, cs, n);
+    } else
+      for (int i = 0; i < n; i++) code_ll_group(ji, pl, cs + i, 1);
+  }
+
+  // n components of one size, coded as one mosaic: a row of it the
+  // components' rows interleaved sample by sample (a camera's raw row, when
+  // its JPEG image holds the sensor's columns as components), in raster
+  // order. Each sample's residual from the blend of LL_NP predictions
+  // (eighths of a sample) by their tracked errors: the neighbours in its
+  // component and gradients of them, the mosaic's neighbours (other
+  // components'), and two least-squares fits (fast and slow) of the
+  // neighbours' differences from the sample to the left in its component
+  // and of the residuals around. The context variables in the units of a
+  // 10-bit image's samples. A class (fits and errors) for each colour (the
+  // place in the mosaic's period), row parity and half of the row: the
+  // colours of a camera's mosaic, and Canon's slices
+  template <class JI>
+  void code_ll_group(const JI& ji, short** pl, const int* cs, const int n) {
+    const int w = ji.bw[cs[0]], h = ji.bh[cs[0]], pt = ji.llpt[cs[0]];
+    const int M = w * n, PAD = 10, RS = M + 2 * PAD;
+    word* P[4];
+    sz st[4];
+    for (int i = 0; i < n; i++) P[i] = (word*)pl[cs[i]], st[i] = (sz)ji.pw[cs[i]];
+    // the mosaic's period per: how far along a row the next sample of the
+    // same colour is (n, or 2 where a camera's mosaic is one component, or
+    // four); the compressor's choice (ll_period()), coded
+    int per = ENC ? ll_period(P, st, n, w, h) : 0;
+    per = (int)this->ctl(kCtlLlPer, per - 1) + 1;
+    if (per < 1 || per > 4 || per > M) err_raise("corrupt stream: a lossless image's period of %d", per);
+    // the low bits zero in every sample (samples of fewer bits stored
+    // shifted up), coded, and the samples coded without them; then the
+    // bits they use (the highest set in any; a 14-bit camera's in a 16-bit
+    // image), coded as the bits less those: the predictions' range and the
+    // contexts' scale (a sample may still pass it: its value is coded whole)
+    const u32 ob = ENC ? ll_or(P, st, n, w, h) : 0;
+    int tz = ob ? __builtin_ctz(ob) : 0;
+    tz = tz < ji.prec - pt - 1 ? tz : ji.prec - pt - 1;
+    tz = (int)this->ctl(kCtlLlZero, tz);
+    if (tz < 0 || tz >= ji.prec - pt) err_raise("corrupt stream: a lossless image's %d zero bits", tz);
+    int bits = ji.prec - pt - tz;
+    if (LL_HB) {
+      const int hb = 32 - __builtin_clz((ob >> tz) | 1);
+      const int less = (int)this->ctl(kCtlLlBits, ENC ? (hb < bits ? bits - hb : 0) : 0);
+      if (less < 0 || less >= bits) err_raise("corrupt stream: a lossless image's samples of %d bits", bits - less);
+      bits -= less;
+    }
+    const int lsh = bits > 10 ? bits - 10 : 0;
+    const i32 mid = 1 << (bits - 1), maxv = (1 << bits) - 1;
+    // rows y, y-1, y-2 in turn, a row of mid (above the first), residuals
+    // of rows y and y-1; PAD cells each side
+    Buf<i32> sb;
+    Buf<i16> rsb;
+    sb.Init(), rsb.Init();
+    sb.resize((sz)4 * RS), rsb.resize((sz)3 * RS);
+    i32* srow[3] = {sb.data() + PAD, sb.data() + RS + PAD, sb.data() + 2 * RS + PAD};
+    i32* mrow = sb.data() + 3 * RS + PAD;
+    for (int X = -PAD; X < M + PAD; X++) mrow[X] = mid;
+    i16* rrow[2] = {rsb.data() + PAD, rsb.data() + RS + PAD};
+    const i16* zrow = rsb.data() + 2 * RS + PAD;
+    for (int y = 0; y < h; y++) {
+      this->v_ls.boost(nsamp >> 6);
+      i32* cur = srow[y % 3];
+      const i32* u1 = y ? srow[(y + 2) % 3] : mrow;
+      const i32* u2 = y > 1 ? srow[(y + 1) % 3] : u1;
+      i16* rc = rrow[y & 1];
+      const i16* ru = y ? rrow[(y & 1) ^ 1] : zrow;
+      memset(rc - PAD, 0, (sz)RS * sizeof(i16));
+      // left of the row: the row above's first samples of each colour
+      for (int k = 1; k <= PAD; k++) cur[-k] = u1[(per - k % per) % per];
+      if (ENC)
+        for (int i = 0; i < n; i++) {
+          const word* pr = P[i] + (sz)y * st[i];
+          for (int x = 0; x < w; x++) cur[x * n + i] = pr[x] >> tz;
+        }
+      for (int x = 0; x < w; x++) {
+        const int par = LL_PAR;
+        for (int i = 0; i < n; i++) {
+          const int X = x * n + i, col = (cs[0] + X % per) & 3, k = col << LL_KB | par;
+          const i32 W = cur[X - per], WW = cur[X - 2 * per], N = u1[X], NW = u1[X - per], NE = u1[X + per];
+          const i32 NN = u2[X], NNW = u2[X - per], NNE = u2[X + per];
+          const i32 L = cur[X - 1], LW = cur[X - 1 - per], LN = u1[X - 1], RN = u1[X + 1];
+          const i32 LNN = u2[X - 1], RNN = u2[X + 1];
+          jols& F = lfit[k];
+          jols& F2 = lfit2[k];
+          i32* errs = ll_err[k];
+          i32 dp[LL_NP];
+          dp[0] = 8 * W, dp[1] = 8 * N, dp[2] = 8 * q_clamp<i32>(W + N - NW, 0, maxv);
+          {
+            i32 mx = W > N ? W : N, mn = W < N ? W : N;
+            dp[3] = 8 * (NW >= mx ? mn : NW <= mn ? mx : W + N - NW);
+          }
+          dp[4] = 4 * (W + NE);
+          dp[5] = 8 * NN, dp[6] = 8 * q_clamp<i32>(W + NN - NNW, 0, maxv);
+          dp[7] = 8 * q_clamp<i32>(W + L - LW, 0, maxv), dp[8] = 8 * q_clamp<i32>(N + L - LN, 0, maxv);
+          dp[9] = 4 * (LN + RN);
+          i32 fx[LL_NF + 4] = {j_sat16(N - W), j_sat16(NW - W), j_sat16(NE - W), j_sat16(WW - W), j_sat16(NN - W),
+                               j_sat16(NNW - W), j_sat16(NNE - W)};
+          if (per > 1)
+            fx[7] = j_sat16(L - W), fx[8] = j_sat16(LW - W), fx[9] = j_sat16(LN - W), fx[10] = j_sat16(RN - W),
+            fx[11] = j_sat16(LNN - W), fx[12] = j_sat16(RNN - W);
+          if (LL_RIN) fx[13] = rc[X - per], fx[14] = ru[X], fx[15] = per > 1 ? rc[X - 1] : 0;
+          if (LL_RIN > 3) fx[16] = ru[X - per], fx[17] = ru[X + per];
+          if (LL_RIN > 5) fx[18] = per > 1 ? ru[X - 1] : 0, fx[19] = per > 1 ? ru[X + 1] : 0;
+          i64 fs = F.predict(fx);
+          dp[10] = 8 * W + (i32)q_clamp<i64>(fs >> 13, -((i64)1 << 22), (i64)1 << 22);
+          if (LL_TWO) {
+            i64 fs2 = F2.predict(fx);
+            dp[11] = 8 * W + (i32)q_clamp<i64>(fs2 >> 13, -((i64)1 << 22), (i64)1 << 22);
+          } else
+            dp[11] = dp[10];
+          // the blend, of the predictions' differences from W (weights 1/err^LL_WP)
+          i64 ws = 0, wp = 0, we = 0;
+          i32 pmx = INT32_MIN, pmn = INT32_MAX;
+          i32 emin = errs[0];
+          for (int j = 1; j < LL_NP; j++) emin = errs[j] < emin ? errs[j] : emin;
+          emin = emin > 1 ? emin : 1;
+          const u64 einv = ((u64)1 << 40) / (u64)emin;
+          for (int j = 0; j < LL_NP; j++) {
+            i64 e = q_clamp<i32>(errs[j], 1, 1 << 19);
+            const u64 rr = ((u64)e * einv) >> 32;
+            i64 wt = ll_weight((u32)(rr < ((u64)1 << 30) ? rr : (u64)1 << 30));
+            i64 d = q_clamp<i64>((i64)dp[j] - 8 * W, -((i64)1 << 19), (i64)1 << 19);
+            ws += wt, wp += wt * d, we += wt * e;
+            if (j < LL_NP - 1) pmx = dp[j] > pmx ? dp[j] : pmx, pmn = dp[j] < pmn ? dp[j] : pmn;
+          }
+          const i32 p = 8 * W + (i32)(wp / ws), econf = (i32)(we / ws);
+          const i32 pi = q_clamp<i32>((p + 4) >> 3, 0, maxv);
+          const i32 p8 = p - 8 * pi;
+          const i32 rW = rc[X - per], rN = ru[X], rNW = ru[X - per], rNE = ru[X + per];
+          u32 dh = q_abs(W - WW) + q_abs(N - NW) + q_abs(NE - N), dv = q_abs(W - NW) + q_abs(N - NN) + q_abs(NE - NNE);
+          H_ls_v D;
+          D.cls = col, D.par = par;
+          D.conf = (int)q_mb((u32)econf >> (5 + lsh));
+          D.spread = (int)q_mb((u32)(pmx - pmn) >> (3 + lsh));
+          D.ctxr = (int)q_mb((q_abs(rW) + q_abs(rN)) >> lsh);
+          D.sra = q_clip(rN >> lsh, 8) + 8, D.srl = q_clip(rW >> lsh, 8) + 8;
+          D.aal = (int)q_mb((q_abs(rNW) + q_abs(rNE)) >> lsh);
+          D.act = (int)q_mb((dh + dv) >> lsh);
+          D.lvl = (int)(((u32)pi << 4) >> bits);
+          D.frac = p8 + 4;
+          D.d0 = (int)q_pb((dp[0] - p) >> lsh), D.d1 = (int)q_pb((dp[1] - p) >> lsh);
+          D.d2 = (int)q_pb((dp[2] - p) >> lsh), D.d3 = (int)q_pb((dp[3] - p) >> lsh);
+          D.d4 = (int)q_pb((dp[LL_NP - 1] - p) >> lsh);
+          D.xr = per > 1 ? (int)q_pb((8 * (i32)rc[X - 1]) >> lsh) : 15;
+          D.gdir = 2 * dh < dv ? 0 : 2 * dv < dh ? 2 : 1;
+          this->stage(STG_LS);
+          this->v_ls.make_select(D);
+          i32& nl = ll_nl[k][D.lvl];
+          const i32 la = 8 * (q_abs(rW) + q_abs(rN) + q_abs(rNW) + q_abs(rNE));
+          const i32 es = LL_ES;
+          i32 r = this->v_ls.value(ENC ? cur[X] - pi : 0, true, p8, p8, p8, es);
+          this->tc_syms[STG_LS]++;
+          const i32 v = (pi + r) & 0xFFFF;
+          cur[X] = v;
+          if (!ENC) P[i][(sz)y * st[i] + x] = (word)(v << tz);
+          rc[X] = (i16)q_clamp<i32>(r, -32767, 32767);
+          const i32 v8 = 8 * v;
+          {
+            u32 ae = q_abs(v8 - p);
+            nl += (4 * (i32)(ae < (1u << 20) ? ae : (1u << 20)) - nl) >> 5;
+          }
+          for (int j = 0; j < LL_NP; j++) {
+            u32 ae = q_abs(v8 - dp[j]);
+            i32 target = 4 * (i32)(ae < (1u << 20) ? ae : (1u << 20));
+            errs[j] += (target - errs[j]) >> LL_TR;
+          }
+          F.update(v - W);
+          if (LL_TWO) F2.update(v - W);
+        }
+      }
+      // right of the row: its last samples of each colour
+      for (int k = 1; k <= PAD; k++) cur[M - 1 + k] = cur[M - 1 + k - per * ((k + per - 1) / per)];
+      nsamp += (u64)M;
+    }
+    sb.Quit(), rsb.Quit();
+  }
+
+  // the OR of the group's samples
+  static u32 ll_or(word* const* P, const sz* st, int n, int w, int h) {
+    u32 o = 0;
+    for (int i = 0; i < n; i++)
+      for (int y = 0; y < h; y++) {
+        const word* r = P[i] + (sz)y * st[i];
+        for (int x = 0; x < w; x++) o |= r[x];
+      }
+    return o;
+  }
+  // the mosaic's period the compressor picks: of 1 to 4 (at most its row),
+  // the one whose samples differ least from the one that far to the left,
+  // over every 8th row, n unless another is 1/16 less
+  static int ll_period(word* const* P, const sz* st, int n, int w, int h) {
+    const int M = w * n;
+    u64 s[5] = {};
+    for (int y = 0; y < h; y += 8)
+      for (int X = 4; X < M; X++) {
+        const i32 v = P[X % n][(sz)y * st[X % n] + X / n];
+        for (int q = 1; q <= 4; q++) {
+          const int Y = X - q;
+          s[q] += q_abs(v - (i32)P[Y % n][(sz)y * st[Y % n] + Y / n]);
+        }
+      }
+    int best = n;
+    for (int q = 1; q <= 4 && q <= M; q++)
+      if (s[q] < s[best] && s[q] * 16 < s[n] * 15) best = q;
+    return best;
   }
 
   // the scale of a prediction from luma (or the first chroma): num / den

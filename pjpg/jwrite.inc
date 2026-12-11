@@ -408,11 +408,62 @@ template<class H> uint enc_scan_ar( H& h ) {
   return !w_err;
 }
 
+// ---- (pjpg) a lossless scan: libjpeg-turbo's jclhuff.c ----------------------
+// Each sample's difference from its prediction (entropy.inc's ll_pred()),
+// modulo 2^16: its magnitude's category with the DC table (16 for 32768,
+// with no bits), then the bits.
+template<class H> uint enc_scan_ll( H& h ) {
+  uint m,mcus,ri,rst,blkn,c,n,v,row,col,x,y,tbl,d;
+  int pr,dv;
+  if( w_cut ) return 0;
+  w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
+  mcus = MCUs_per_row * MCU_rows_in_scan;
+  ri = restart_interval;
+  if( ri % MCUs_per_row ) return 0;
+  rst = 0;
+  for( m=0; m<mcus; m++ ) {
+    if( ri && m && (m%ri==0) ) {
+      n = w_pad_len();
+      v = h.pad( n );
+      w_put( h, v, n );
+      h.put( 0xFF );
+      h.put( byte(0xD0 + (rst&7)) );
+      rst++;
+    }
+    row = m / MCUs_per_row; col = m % MCUs_per_row;
+    for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+      c = cap_c[blkn];
+      x = col; y = row;   // (as cap_mcu_at())
+      if( comps_in_scan>1 ) {
+        x = col*uint(comp_info[c].h_samp_factor) + cap_bx[blkn];
+        y = row*uint(comp_info[c].v_samp_factor) + cap_by[blkn];
+      }
+      if( (x>=cpw[c]) || (y>=cph[c]) ) return 0;
+      const word* p = (const word*)cpl[c];
+      pr = ll_pred( p, cpw[c], x, y, ll_first( c, y ), Ss, data_precision, Al );
+      d = uint( int(p[size_t(y)*cpw[c]+x]) - pr ) & 0xFFFF;
+      tbl = uint(comp_info[c].dc_tbl_no) & 3;
+      if( d==0x8000 ) { w_sym( h, 1, tbl, 16 ); continue; }
+      dv = d>=0x8000 ? int(d) - 0x10000 : int(d);
+      n = w_bitlen( uint(dv<0 ? -dv : dv) );
+      w_sym( h, 1, tbl, n );
+      w_put( h, dv<0 ? uint(dv-1) : uint(dv), n );
+    }
+    if( w_err ) return 0;
+  }
+  n = w_pad_len();
+  v = h.pad( n );
+  w_put( h, v, n );
+  h.tail();
+  return !w_err;
+}
+
 template<class H> uint enc_scan( H& h ) {
   uint m,mcus,ri,rst,blkn,c,ci,n,v,iend,free,acs;
   int pred[4] = {0,0,0,0};
   if( !scan_ready ) return 0;
   if( !cap_scan_begin() ) return 0;
+  if( sof_lossless ) return enc_scan_ll( h );
   if( arith_code ) return w_cut ? 0 : enc_scan_ar( h );
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
   mcus = MCUs_per_row * MCU_rows_in_scan;

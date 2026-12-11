@@ -28,6 +28,12 @@
 //               which the writer regenerates (without the last byte's
 //               bits of the next MCU); that scan's tail the bytes from
 //               there to the end (version 3)
+//   lossless    a lossless image (SOF3, Huffman) is a JPEG part whose
+//               samples take the coefficients' place (JModel::code_ll():
+//               per group of components of one size, ctl(kCtlLlPer),
+//               ctl(kCtlLlZero), ctl(kCtlLlBits), then the samples); the
+//               writer recomputes each scan's differences from them
+//               (version 4)
 //
 // The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
 // feeds and calls: jp parses a candidate image in the compressor and keeps
@@ -37,9 +43,9 @@
 
 static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // Version 2 (PLAN.md 14, M8): coefficients coded shifted (JInfo's sh) and
-// nested images; 3: cut images. The decompressor reads versions 1 and 2
-// too, without what came later.
-const u8 kVersion = 3, kVersionMin = 1;
+// nested images; 3: cut images; 4: lossless images. The decompressor reads
+// versions 1 to 3 too, without what came later.
+const u8 kVersion = 4, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -146,6 +152,13 @@ struct JInfo {
   bool cut, cut_inter;
   bool cut_dc[4], cut_ac[4];
   u64 cut_mcus;
+  // a lossless image (version 4): its precision; per component whether a
+  // scan codes it, that scan's predictor and point transform. Its planes
+  // hold a sample (16 bits) per data unit, its scan's extent bw x bh
+  bool lossless;
+  int prec;
+  bool ll_coded[4];
+  u8 llsel[4], llpt[4];
   // whether block (bx, by) of component c has no DC, no AC: past the cut
   bool cut_dead(int c, int bx, int by, bool ac) const {
     if (!cut || !(ac ? cut_ac[c] : cut_dc[c])) return false;
@@ -498,8 +511,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (cut: the input ended in or after its last scan, which is the only cut one)
     bool cut = p.n_spans && p.spans[p.n_spans - 1].cut;
     if (p.fatal_for_decoding() || !p.saw_SOI || !p.saw_SOF || (!p.eoi_reached && !cut)) return false;
-    if (p.sof_lossless || p.sof_hier || p.sof_diff) return false;  // (arithmetic coding too: M8)
-    if ((p.data_precision != 8 && p.data_precision != 12) || p.n_frame != 1 || p.f_hier_seen) return false;
+    if (p.sof_hier || p.sof_diff) return false;  // (arithmetic coding too: M8)
+    if (p.sof_lossless ? p.arith_code || cut : p.data_precision != 8 && p.data_precision != 12) return false;
+    if (p.n_frame != 1 || p.f_hier_seen) return false;
     if (p.num_components < 1 || p.num_components > 4) return false;
     if (!p.n_spans || p.slog_bad || !p.cpl[0]) return false;
     for (uint i = 0; i < p.n_spans; i++)
@@ -535,6 +549,7 @@ struct PjCoro : JModel<f_DEC, LV> {
             if (ji.sh[c][k] == 0xFF || ver < 2) ji.sh[c][k] = 0;
             ji.shifted |= ji.sh[c][k] != 0;
           }
+        if (ji.lossless && (ver < 4 || ji.cut)) return false;
         return r == PJPG_QUIT && (cut_part ? !jq->eoi_reached : jq->eoi_reached) && ji.cut == cut_part && ji.nscans > 0 &&
                jq->at() == blob.size();
       }
@@ -542,6 +557,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       const pjpg& p = *jq;
       if (!ji.nscans) {
         if (!jq->cap_geometry()) return false;
+        ji.lossless = p.sof_lossless, ji.prec = p.data_precision;
         ji.nc = p.num_components;
         ji.maxh = p.max_h_samp_factor, ji.maxv = p.max_v_samp_factor;
         for (int c = 0; c < ji.nc; c++) {
@@ -551,6 +567,18 @@ struct PjCoro : JModel<f_DEC, LV> {
         }
       }
       ji.nscans++;
+      if (ji.lossless) {  // each component in one scan; the samples it codes
+        for (int i = 0; i < p.comps_in_scan; i++) {
+          int c = (int)p.cs_cmp[i];
+          if (c >= ji.nc || ji.ll_coded[c]) return false;
+          ji.ll_coded[c] = true, ji.llsel[c] = (u8)p.Ss, ji.llpt[c] = (u8)p.Al;
+          uint w, h;
+          jq->ll_extent((uint)c, w, h);
+          if (w > p.cpw[c] || h > p.cph[c]) return false;
+          ji.bw[c] = (int)w, ji.bh[c] = (int)h;
+        }
+        continue;
+      }
       if (cut_part && (size_t)jq->at() == blob.size()) {  // the cut scan: the blob ends with its SOS
         ji.cut = true, ji.cut_inter = p.comps_in_scan > 1;
         for (int i = 0; i < p.comps_in_scan; i++) {
@@ -918,12 +946,13 @@ struct PjCoro : JModel<f_DEC, LV> {
       put32((u32)ji.nc);
       for (int c = 0; c < ji.nc; c++) {
         put32((u32)ji.pw[c]), put32((u32)ji.ph[c]);
-        fwrite(pl[c], 2, (size_t)ji.pw[c] * ji.ph[c] * 64, f);  // (little-endian hosts)
+        fwrite(pl[c], 2, (size_t)ji.pw[c] * ji.ph[c] * (ji.lossless ? 1 : 64), f);  // (little-endian hosts)
       }
       fclose(f);
     }
 #endif
-    this->code_jpeg(ji, pl);
+    if (ji.lossless) this->code_ll(ji, pl);
+    else this->code_jpeg(ji, pl);
   }
   void code_tail(size_t s, size_t len) {
     if (!walk_write<kHostCode>(src.data() + s, len)) err_raise("internal: a verified image did not code");
@@ -1091,10 +1120,11 @@ struct PjCoro : JModel<f_DEC, LV> {
     short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
     for (int c = 0; c < ji.nc; c++) {
       planes[c].clear();
-      planes[c].fill((size_t)ji.pw[c] * ji.ph[c] * 64, 0);
+      planes[c].fill((size_t)ji.pw[c] * ji.ph[c] * (ji.lossless ? 1 : 64), 0);
       pl[c] = planes[c].data();
     }
-    this->code_jpeg(ji, pl);
+    if (ji.lossless) this->code_ll(ji, pl);
+    else this->code_jpeg(ji, pl);
   }
 
   // decompressing: the archive in, the output out

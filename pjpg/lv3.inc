@@ -21,6 +21,8 @@
 #include "MOD/l3/ed_p.inc"
 #include "MOD/l3/dc_h.inc"
 #include "MOD/l3/dc_p.inc"
+#include "MOD/l3/ls_h.inc"
+#include "MOD/l3/ls_p.inc"
 
 struct Lv3 {
   static const int id = 3;  // the archive header's level byte

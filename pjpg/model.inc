@@ -20,12 +20,16 @@ static T* tc_table() {
 }
 
 // where the bits go (-v)
-enum { STG_CTL, STG_BIN, STG_HDR, STG_SD, STG_NZ, STG_NE, STG_AC, STG_ED, STG_DC, STG_N };
+enum { STG_CTL, STG_BIN, STG_HDR, STG_SD, STG_NZ, STG_NE, STG_AC, STG_ED, STG_DC, STG_LS, STG_N };
 static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "side information", "7x7 counts",
-                                          "edge counts", "7x7 values", "edge values", "DC values"};
+                                          "edge counts", "7x7 values", "edge values", "DC values",
+                                          "lossless samples"};
 
-// what ctl codes
-enum { kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest, kCtlN };
+// what ctl codes (kCtlLl*: a lossless image's, JModel::code_ll_group())
+enum {
+  kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
+  kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlN
+};
 // part kinds
 enum { kPartEnd, kPartRaw, kPartJpeg, kPartJpegCut };
 // the byte classes of bin (sect): raw bytes, APPn and COM, DQT, DHT, the

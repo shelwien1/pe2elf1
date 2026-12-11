@@ -7,7 +7,9 @@ restart intervals, optimized Huffman tables, an odd size, a large and a
 small image; and the cases around images: two images back to back (also
 two with optimized tables), an image with an Exif thumbnail, an image with
 trailing bytes, cut images (sequential, progressive, with restarts), a lone SOI, random bytes after an SOI, text, an
-empty file. FIXTURES, if given, is a directory of small JPEGs (e.g.
+empty file; lossless (SOF3) images: RGB, a camera's 12-bit Bayer mosaic as
+two components (as a CR2 or DNG holds one), 16-bit grey with a point
+transform and restarts, a Canon sRAW's YCbCr with Y sampled 2x1. FIXTURES, if given, is a directory of small JPEGs (e.g.
 komla-jpeg's test fixtures), copied in as fx_*.jpg, dmg_*.jpg for those
 under a directory named 'damaged'; the derived cases then use tiny_420.jpg,
 tiny_progressive_444.jpg and tiny_meta.jpg when present."""
@@ -96,6 +98,158 @@ def main():
     for n in ('a10_prog_420.jpg', 'a10_rst_420.jpg'):
         d = open(os.path.join(out, n), 'rb').read()
         w('x_cut_' + n, d[: len(d) * 3 // 5])
+    # lossless images (pjpg recodes them; komla-jpeg stores them)
+    s = im.resize((512, 384), Image.LANCZOS)
+    rgb = [list(s.tobytes()[b::3]) for b in range(3)]
+    w('ll_rgb_p4.jpg', ljpeg([[c[y * 512:(y + 1) * 512] for y in range(384)] for c in rgb], 8, 0, 4, 0))
+    # the mosaic: R G / G B at 12 bits, with noise; component 0 the even columns
+    s = im.resize((768, 512), Image.LANCZOS)
+    px = s.load()
+    nz = random.Random(2)
+    cfa = [[[0] * 384 for _ in range(512)] for _ in range(2)]
+    for y in range(512):
+        for x in range(768):
+            ch = (y & 1) + (x & 1)  # 0 R, 1 G, 2 B
+            v = 256 + px[x, y][ch] * 14 + int(nz.gauss(0, 6))
+            cfa[x & 1][y][x >> 1] = min(max(v, 0), 4095)
+    w('ll_cfa12.jpg', ljpeg(cfa, 12, 0, 1, 0))
+    g = big.convert('L').resize((300, 200), Image.LANCZOS)
+    gd = list(g.tobytes())
+    gray = [[gd[y * 300 + x] * 257 for x in range(300)] for y in range(200)]
+    w('ll_gray16_pt1_rst.jpg', ljpeg([gray], 16, 1, 6, 16))
+    # Canon's sRAW: Y Cb Cr at 15 bits, with noise, Y sampled 2x1, one
+    # interleaved scan (an MCU Y Y Cb Cr); an odd width, so the last MCUs
+    # hold a dummy Y
+    s = im.resize((391, 260), Image.LANCZOS).convert('YCbCr')
+    yc = [list(s.tobytes()[b::3]) for b in range(3)]
+    nz = random.Random(3)
+    sv = lambda v: min(max(v * 120 + 900 + int(nz.gauss(0, 20)), 0), 32767)
+    sraw = [[[sv(yc[0][y * 391 + x]) for x in range(391)] for y in range(260)]]
+    sraw += [[[sv(yc[b][y * 391 + x]) for x in range(0, 391, 2)] for y in range(260)] for b in (1, 2)]
+    w('ll_sraw15.jpg', ljpeg(sraw, 15, 0, 1, 0, [(2, 1), (1, 1), (1, 1)]))
+
+
+def huffman(freq):
+    '''a JPEG Huffman table (bits, values) for the counts freq, no code over
+    16 bits (libjpeg's jpeg_gen_optimal_table)'''
+    freq = list(freq) + [0] * (257 - len(freq))
+    freq[256] = 1
+    size, others = [0] * 257, [-1] * 257
+    while True:
+        live = sorted((f, -i) for i, f in enumerate(freq) if f)
+        if len(live) < 2:
+            break
+        c1, c2 = -live[0][1], -live[1][1]
+        freq[c1] += freq[c2]
+        freq[c2] = 0
+        size[c1] += 1
+        while others[c1] >= 0:
+            c1 = others[c1]
+            size[c1] += 1
+        others[c1] = c2
+        size[c2] += 1
+        while others[c2] >= 0:
+            c2 = others[c2]
+            size[c2] += 1
+    bits = [0] * 33
+    for n in size:
+        if n:
+            bits[n] += 1
+    for i in range(32, 16, -1):
+        while bits[i] > 0:
+            j = i - 2
+            while bits[j] == 0:
+                j -= 1
+            bits[i] -= 2
+            bits[i - 1] += 1
+            bits[j + 1] += 2
+            bits[j] -= 1
+    i = 16
+    while bits[i] == 0:
+        i -= 1
+    bits[i] -= 1
+    return bits[1:17], [s for n in range(1, 33) for s in range(256) if size[s] == n]
+
+
+def ljpeg(planes, prec, pt, sel, rst_rows, samp=None):
+    '''a lossless JPEG (SOF3, Huffman) of planes (lists of rows, samples below
+    2^prec), one interleaved scan: point transform pt, predictor sel, a
+    restart every rst_rows rows of MCUs (0: none). samp: each component's
+    sampling (H, V), 1x1 by default (all planes one size); the frame is the
+    first plane's size, and each plane is padded to whole MCUs (its last
+    column and row repeated), as an MCU holds H x V samples of each'''
+    nc = len(planes)
+    samp = samp or [(1, 1)] * nc
+    hm, vm = max(H for H, _ in samp), max(V for _, V in samp)
+    h, w = len(planes[0]), len(planes[0][0])
+    mw, mh = -(-w // hm), -(-h // vm)  # MCUs across and down
+    pl = []
+    for p, (H, V) in zip(planes, samp):
+        rows = [[v >> pt for v in row] + [row[-1] >> pt] * (mw * H - len(row)) for row in p]
+        pl.append(rows + [rows[-1]] * (mh * V - len(rows)))
+    def pred(p, x, y, first):
+        if first:
+            return p[y][x - 1] if x else 1 << (prec - pt - 1)
+        if x == 0:
+            return p[y - 1][0]
+        a, b, c = p[y][x - 1], p[y - 1][x], p[y - 1][x - 1]
+        return (a, b, c, a + b - c, a + ((b - c) >> 1), b + ((a - c) >> 1), (a + b) >> 1)[sel - 1]
+    def sym(p, x, y, first):  # (category, its bits)
+        d = (p[y][x] - pred(p, x, y, first)) & 0xFFFF
+        d = d - 0x10000 if d > 0x8000 else d
+        n = abs(d).bit_length() if d != 0x8000 else 16
+        return n, (d - 1 if d < 0 else d) & ((1 << n) - 1) if n < 16 else 0
+    syms = []
+    for my in range(mh):
+        for mx in range(mw):
+            for p, (H, V) in zip(pl, samp):
+                for y in range(my * V, my * V + V):
+                    # a component's first row of the scan or of a restart interval
+                    first = y == 0 or (rst_rows and y % (rst_rows * V) == 0)
+                    for x in range(mx * H, mx * H + H):
+                        syms.append(sym(p, x, y, first))
+    freq = [0] * 17
+    for n, _ in syms:
+        freq[n] += 1
+    bits, vals = huffman(freq)
+    code, c, k = {}, 0, 0
+    for n in range(16):
+        for _ in range(bits[n]):
+            code[vals[k]] = (c, n + 1)
+            k += 1
+            c += 1
+        c <<= 1
+    o = bytearray(b'\xff\xd8\xff\xc3' + struct.pack('>HBHHB', 8 + 3 * nc, prec, h, w, nc))
+    o += b''.join(bytes([i + 1, H << 4 | V, 0]) for i, (H, V) in enumerate(samp))
+    o += b'\xff\xc4' + struct.pack('>HB', 19 + len(vals), 0) + bytes(bits) + bytes(vals)
+    if rst_rows:
+        o += b'\xff\xdd' + struct.pack('>HH', 4, rst_rows * mw)
+    o += b'\xff\xda' + struct.pack('>HB', 6 + 2 * nc, nc) + b''.join(bytes([i + 1, 0]) for i in range(nc))
+    o += bytes([sel, 0, pt])
+    acc, na, rst = 0, 0, 0
+    per = rst_rows * mw * sum(H * V for H, V in samp) if rst_rows else 0
+    def out(v, n):
+        nonlocal acc, na
+        acc, na = acc << n | v, na + n
+        while na >= 8:
+            na -= 8
+            b = acc >> na & 255
+            o.append(b)
+            if b == 255:
+                o.append(0)
+        acc &= (1 << na) - 1
+    for i, (n, v) in enumerate(syms):
+        if per and i and i % per == 0:
+            if na:
+                out((1 << (8 - na)) - 1, 8 - na)
+            o += bytes([0xFF, 0xD0 + (rst & 7)])
+            rst += 1
+        out(*code[n])
+        if 0 < n < 16:
+            out(v, n)
+    if na:
+        out((1 << (8 - na)) - 1, 8 - na)
+    return bytes(o + b'\xff\xd9')
 
 
 def exif_app1(th):

@@ -202,6 +202,9 @@ struct jv_fam {
   // (ps8 0: none), and the inputs it gives the decision
   i32 pmu8, ps8, pin, pin2;
   i64 pinv;  // 2^32 / ps8, rounded up
+  static constexpr int FULL = jv_full<typename C::V>::m, START = jv_full<typename C::V>::s,
+                       PARAM = jv_full<typename C::V>::par;
+  u16 lp[16 * 16];  // P(0) of a mantissa bit below the FULL, by exponent and place
 #ifdef H264P_DUMP
   // (the dump, IDX/famtune.cpp: R as the model starts, C a cap(), L a
   // boost(), M the variables of a value at make_select(), V a value() and
@@ -218,6 +221,7 @@ struct jv_fam {
     lr = C::lr;
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
+    for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
 #ifdef H264P_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
@@ -371,6 +375,22 @@ struct jv_fam {
     return b;
   }
 
+  // a mantissa bit below the FULL: P(0) p, coded, learnt
+  INLINE u32 lbit(u16& p, u32 b) {
+    u32 f = q_clamp<u32>(p >> 1, 64, 32704);
+    if (!f_DEC && rc->tc_verbose) {
+      u32 p12 = f >> 3;
+      rc->tc_bits[rc->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
+    }
+    uint bb = b;
+    rc->rc_Process(f, bb);
+    if (bb)
+      p = (u16)(p - (p >> 6));
+    else
+      p = (u16)(p + ((65536 - p) >> 6));
+    return bb;
+  }
+
   // --- the parametric model
   // its CDF at x8 (1/8 steps), 16 bits: logistic (kind 0) or Laplace (1)
   INLINE i64 cdf(i64 x8, int kind) const {
@@ -411,19 +431,43 @@ struct jv_fam {
     if (s8) pinv = (((i64)1 << 32) + s8 - 1) / s8;
     u32 a = ENC ? q_abs(v) : 0;
     i64 pa = (i64)q_abs(pred8);
-    bool on = ps8 != 0;
+    bool on = PARAM && ps8 != 0;
     pin = pin2 = 0;
-    if (may_be_zero) {
-      set_dist(JS_ZERO, pa - 4);
-      if (on) set_param(1, 0, 0);
-      if (!bit(JS_ZERO, a != 0)) {
-        pin = pin2 = 0;
-        return 0;
-      }
-    }
     u32 et = a ? 31 - (u32)__builtin_clz(a) : 0;
     u32 e = 0;
-    while (e < 15) {
+    bool up = true;  // the exponent from e by unary (not known below e0)
+    if (may_be_zero) {
+      int e0 = 0;
+      if (START) {
+        e0 = 31 - __builtin_clz((u32)(err > 1 ? err : 1)) - START;
+        e0 = e0 < 0 ? 0 : e0 > 14 ? 14 : e0;
+      }
+      set_dist(JS_ZERO, pa - ((8 << e0) - 4));
+      if (on) set_param((i64)1 << e0, 0, 0);
+      if (!bit(JS_ZERO, a >= (1u << e0))) {
+        if (!e0) {
+          pin = pin2 = 0;
+          return 0;
+        }
+        // below 2^e0: zero, then the exponent by unary up to e0 - 1
+        set_dist(JS_ZERO, pa - 4);
+        if (on) set_param(1, 0, (i64)1 << e0);
+        if (!bit(JS_ZERO, a != 0)) {
+          pin = pin2 = 0;
+          return 0;
+        }
+        up = false;
+        while ((int)e < e0 - 1) {
+          int slot = JS_EXP + (int)(e < 7 ? e : 7);
+          set_dist(slot, pa - (((i64)16 << e) - 4));
+          if (on) set_param((i64)2 << e, (i64)1 << e, (i64)1 << e0);
+          if (!bit(slot, et > e)) break;
+          e++;
+        }
+      } else
+        e = (u32)e0;
+    }
+    while (up && e < 15) {
       int slot = JS_EXP + (int)(e < 7 ? e : 7);
       set_dist(slot, pa - (((i64)16 << e) - 4));
       if (on) set_param((i64)2 << e, (i64)1 << e, 0);
@@ -432,6 +476,11 @@ struct jv_fam {
     }
     i64 lo = (i64)1 << e;
     for (int i = (int)e - 1; i >= 0; i--) {
+      if (FULL < 16 && (int)e - 1 - i >= FULL) {
+        // (the bits below: lbit())
+        for (; i >= 0; i--) lo |= (i64)lbit(lp[e * 16 + i], a >> i & 1) << i;
+        break;
+      }
       int slot;
       if (e == 1)
         slot = JS_M1;
