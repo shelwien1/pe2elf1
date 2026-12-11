@@ -405,6 +405,7 @@ state=&&m71;return; m71:   num_components = coro2_c;
   if( num_components<1 ) { pjpg_err( E_BADSOF, "frame declares 0 components" ); goto coro_done; }
   if( l_tag < 3*uint(num_components) ) { pjpg_err( E_BADSOF, "frame header shorter than its component count" ); goto coro_done; }
   if( image_width==0 ) { pjpg_err( E_BADSOF, "frame width is 0" ); goto coro_done; }
+  if( image_height==0 ) image_height = dnl_hint;
   if( image_height==0 ) { pjpg_warn( "frame height is 0, expecting DNL" ); }
   if( (data_precision<2) || (data_precision>16) ) { pjpg_err( E_BADSOF, "frame precision out of range" ); goto coro_done; }
   if( !sof_lossless && (data_precision!=8) && (data_precision!=12) ) {

@@ -79,7 +79,11 @@ model's contexts favour one axis (the 56 photographs transposed by jpegtran 0.46
 of them, by up to 1.27 %). Those 56, so stored, are 37,392,230 bytes instead of 37,562,907
 (the 56 upright, without their EXIF block, 37,389,276), 49 smaller, by up to 1.22 %; a 12.6 MP
 photograph at quality 92 869,032 bytes instead of 879,553, in the same time and memory (its
-planes transposed in place).
+planes transposed in place). Since version 20 a cut one is coded so too (every third of those
+56 cut in half: 7,284,241 bytes instead of 7,332,688), and an image whose frame declares 0
+lines, its height in a DNL segment after the first scan (a scanner's or a fax's), is recoded:
+the 4:2:2 test image so, 145,683 bytes, takes 105,013 instead of 143,096 (105,008 with its
+height in its frame).
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -259,7 +263,9 @@ one before it as context, which costs a burst of photographs much (12 photograph
 Baseline, extended and progressive images, Huffman or arithmetic coded, with 8- or 12-bit
 samples, 1 to 4 components, any sampling up to 10 blocks per MCU, with or without restart
 markers; Motion JPEG frames, which leave out the standard Huffman tables (no DHT: pjpg takes
-them, as libjpeg-turbo does). pjpg regenerates each image's scans from the coefficients and
+them, as libjpeg-turbo does); images whose frame declares 0 lines, their height in a DNL
+segment after the first scan (a scanner's or a fax's: libjpeg-turbo rejects them; pjpg finds
+the DNL segment ahead). pjpg regenerates each image's scans from the coefficients and
 the side information it keeps (padding bits, end-of-band runs, bytes after the last scan)
 and recodes the image only if the regeneration equals the original. A progressive image
 whose last refinement scans are missing has its coefficients coded without the low bits no
@@ -316,7 +322,7 @@ and the decompressor writes the text from them (an email with two photographs at
 97,521 bytes instead of 130,768, the photographs themselves 97,292; one with a 1.8 MB
 photograph 916,272 instead of 1,752,563; an RTF picture 9,899 instead of 18,578). Text cut
 short or damaged is recoded up to there, its image as one cut short. Anything else
-(hierarchical images, lossless ones arithmetic-coded or with a component in two scans,
+(hierarchical images, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
 JPEG-LS ones subsampled or with restart markers, damaged
 arithmetic-coded images, images cut short elsewhere or arithmetic-coded ones cut
 short, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
@@ -325,7 +331,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x13 0x03                       magic, format version 19, level 3
+"PJPG" 0x14 0x03                       magic, format version 20, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -339,7 +345,9 @@ range-coded:
                 standard Huffman and quantization tables, and libjpeg's optimal
                 Huffman tables, named instead; where FF D8 is inside an APPn
                 segment, 0 or the length less 2 of a nested image, whose bytes
-                the headers leave out), the coefficients (block by block: the
+                the headers leave out; a frame of 0 lines takes the height of
+                the DNL segment the headers hold after its first scan: version
+                20), the coefficients (block by block: the
                 count of nonzero interior coefficients, the interior, the two
                 edges with their counts, the DC; the values, after the first
                 rows of the archive's first plane of 4,096 blocks or more of
@@ -360,10 +368,10 @@ range-coded:
                 the one given last for its slot, or a new one (a standard one
                 named, or its values); a TIFF's JPEG strips take theirs from
                 the TIFF's JPEGTables (version 6)
-    turned:     after those, of an image neither lossless nor cut, whether its
-                coefficients are coded transposed: block (x, y) as (y, x), its
-                coefficient (u, v) as (v, u) (where its EXIF orientation is 5
-                to 8: stored on its side; version 19)
+    turned:     after those, of an image not lossless (nor cut, before version
+                20), whether its coefficients are coded transposed: block
+                (x, y) as (y, x), its coefficient (u, v) as (v, u) (where its
+                EXIF orientation is 5 to 8: stored on its side; version 19)
     continues:  before a JPEG part's coefficients (not a lossless one's): the
                 distance back of the part whose bottom row is the row above
                 its first (0 none; where some part kept has its components,
@@ -407,11 +415,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x13 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x14 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x13 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x14 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -423,7 +431,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 18 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 19 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -435,7 +443,7 @@ version 11: before cut JPEG-LS images; version 12: before base64 and hex text; v
 before segmented archives; version 14: before the second set of value contexts; version 15:
 before that set was tried only in planes quantized finely; version 16: before a sequence's
 frames were learnt by both sets; version 17: before near-lossless JPEG-LS images; version
-18: before images were coded transposed).
+18: before images were coded transposed; version 19: before DNL images).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

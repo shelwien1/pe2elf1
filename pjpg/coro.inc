@@ -104,9 +104,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // the first frames of each index and each family taking the one that
 // coded the last in fewer bits (JInfo::vseq); 18: near-lossless JPEG-LS
 // images (JInfo::lsnear); 19: images stored on their side, by their EXIF
-// orientation, coded transposed (kCtlTr, PjCoro::code_dct()). The
-// decompressor reads versions 1 to 18 too, without what came later.
-const u8 kVersion = 19, kVersionMin = 1;
+// orientation, coded transposed (kCtlTr, PjCoro::code_dct()); 20: images
+// whose frame declares 0 lines, a DNL segment after the first scan giving
+// them (dnl_walk()). The decompressor reads versions 1 to 19 too, without
+// what came later.
+const u8 kVersion = 20, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
@@ -276,6 +278,60 @@ static void parser_reset(pjpg* p, uint entropy) {
   p->f_cut = entropy == 1;
   p->w_cut = 0;
   p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0;
+  p->dnl_hint = 0;
+}
+
+// The lines a DNL segment gives an image whose frame declares 0 (version
+// 20): its markers walked from its SOI to its first scan, past that scan's
+// data (none in a header blob), to the segment after it, which must be a
+// DNL; 0 if the frame declares its lines, the segment is another, or p[0,
+// n) ends first (then more)
+static uint dnl_walk(const u8* p, size_t n, bool& more) {
+  more = false;
+  if (n < 2 || p[0] != 0xFF || p[1] != 0xD8) return 0;
+  size_t i = 2;
+  bool zero = false;  // (a frame of 0 lines seen)
+  for (;;) {
+    if (i + 4 > n) return more = true, 0;
+    if (p[i] != 0xFF) return 0;
+    const int m = p[i + 1];
+    if (m == 0xFF) {  // (a fill byte)
+      i++;
+      continue;
+    }
+    if (m == 0x01 || (m >= 0xD0 && m <= 0xD7)) {
+      i += 2;
+      continue;
+    }
+    if (m == 0xD8 || m == 0xD9) return 0;
+    const size_t len = (size_t)p[i + 2] << 8 | p[i + 3];
+    if (len < 2) return 0;
+    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+      if (zero || len < 8) return 0;
+      if (i + 7 > n) return more = true, 0;
+      if (p[i + 5] || p[i + 6]) return 0;
+      zero = true;
+    }
+    if (m == 0xDA) {
+      if (!zero) return 0;
+      size_t j = i + 2 + len;
+      for (;;) {  // the scan's data: to a marker not RST
+        if (j + 2 > n) return more = true, 0;
+        const u8* q = (const u8*)memchr(p + j, 0xFF, n - j);
+        if (!q) return more = true, 0;
+        j = (size_t)(q - p);
+        if (j + 2 > n) return more = true, 0;
+        const int c = p[j + 1];
+        if (c == 0xFF) j++;
+        else if (c == 0 || (c >= 0xD0 && c <= 0xD7)) j += 2;
+        else break;
+      }
+      if (j + 6 > n) return more = true, 0;
+      if (p[j + 1] != 0xDC || p[j + 2] || p[j + 3] != 4) return 0;
+      return (uint)p[j + 4] << 8 | p[j + 5];
+    }
+    i += 2 + len;
+  }
 }
 
 // What the coefficient model needs of a frame, from a walk of its header
@@ -331,6 +387,7 @@ struct JInfo {
   bool vseq;     // version 17: a sequence's first frames tried in both sets (JModel::code_planes())
   bool ltmp;     // version 11: a lossless image may take a kept one's samples as context (JModel::code_ll())
   int X, Y;      // the image's size
+  bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
   // its frame; 2 (version 9) its pixels, reduced 2^ks times, the next one
   // of another size (compressing: nx x ny, PjCoro::next_form()) or a
@@ -969,9 +1026,22 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
   }
 
+  // compressing: dnl_walk() of the candidate at src[s] (within plim), the
+  // input read as far as it needs
+  uint dnl_ahead(size_t s) {
+    for (size_t want = (size_t)1 << 16;; want *= 2) {
+      fill(s + want);
+      size_t n = src.size() > s ? src.size() - s : 0;
+      if (plim) n = Min(n, plim);
+      bool more;
+      const uint h = dnl_walk(src.data() + s, n, more);
+      if (!more || src.size() < s + want || (plim && n == plim)) return h;
+    }
+  }
   // jp parses the candidate at src[s]: its PJPG_QUIT or PJPG_ERR
   uint parse_candidate(size_t s) {
     parser_reset(jp, 1);
+    jp->dnl_hint = dnl_ahead(s);
     size_t fp = s;
     for (;;) {
       uint r = jp->coro_call(jp);
@@ -1011,6 +1081,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   // --- walking a header blob with jq
   void jq_start() {
     parser_reset(jq, 2);
+    if (ver >= 20) {
+      bool more;
+      jq->dnl_hint = dnl_walk(blob.data(), blob.size(), more);
+    }
     jq->w_fq = nullptr, jq->w_cnt_only = 0;
     jq->feed(blob.data(), (uint)blob.size());
     jq->f_quit = 1;
@@ -1638,6 +1712,10 @@ struct PjCoro : JModel<f_DEC, LV> {
         f[n++] = m;
         for (int k = 4; k < 10; k++) f[n++] = src[j + k];
         for (int c = 0; c < nf; c++) f[n++] = src[j + 10 + 3 * c], f[n++] = src[j + 11 + 3 * c];
+        if (!f[2] && !f[3]) {  // (version 20: 0 lines, a DNL segment's)
+          const uint h = dnl_ahead(s);
+          f[2] = (u8)(h >> 8), f[3] = (u8)h;
+        }
         return n;
       }
       if (m == 0xDA || m == 0xD9 || L < 2) return 0;
@@ -1772,12 +1850,12 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     return 0;
   }
-  // version 19: an image neither lossless nor cut: ctl(kCtlTr) 1 if it is
-  // coded transposed (the compressor's choice, exif_side()), its planes
-  // coded from (or decoded into) pl[]
+  // version 19: an image not lossless (nor cut: version 20 a cut one too):
+  // ctl(kCtlTr) 1 if it is coded transposed (the compressor's choice,
+  // exif_side()), its planes coded from (or decoded into) pl[]
   void code_dct(short** pl) {
     int t = 0;
-    if (ver >= 19 && !ji.cut) {
+    if (ver >= 19 && (!ji.cut || ver >= 20)) {
       t = (int)this->ctl(kCtlTr, ENC ? exif_side(blob.data(), blob.size()) : 0);
       if (t < 0 || t > 1) err_raise("corrupt stream: an image's transposition flag %d", t);
     }
@@ -1797,7 +1875,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       a = b, b = x;
     };
     sw(jt.maxh, jt.maxv), sw(jt.X, jt.Y);
-    jt.stitch = false;
+    jt.stitch = false, jt.tr = true;  // (a cut one's blocks past the cut, JPlane::cut_mcu(), its own)
     // the planes transposed in place (the decompressor's are zeros: coded
     // so, then transposed), the compressor's back after
     for (int c = 0; c < ji.nc; c++) {

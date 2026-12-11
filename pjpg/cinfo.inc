@@ -136,6 +136,9 @@ struct cinfo {
 
   uint image_width;
   uint image_height;
+  // (pjpg) the height a DNL segment after the first scan gives, found ahead
+  // by the host (PjCoro::dnl_ahead()): the frame's where it declares 0
+  uint dnl_hint;
   int num_components;
 
   J_COLOR_SPACE jpeg_color_space;

@@ -74,9 +74,12 @@ struct JPlane {
   bool dc_coded, ac_coded;
   int dc_w, dc_h, ac_w, ac_h;
   // a cut image (j_cut_mcu()): a block no scan reached is not coded
-  bool cut_on, cut_inter, cut_dc, cut_ac;
+  bool cut_on, cut_inter, cut_dc, cut_ac, cut_tr;
   int cut_hs, cut_vs, cut_mx, cut_bw;
   u64 cut_k;
+  // the cut scan's MCU of block (bx, by), j_cut_mcu() (of an image coded
+  // transposed, version 20: of block (by, bx) as stored)
+  u64 cut_mcu(int bx, int by) const { return cut_tr ? j_cut_mcu(cut_inter, cut_hs, cut_vs, cut_mx, cut_bw, by, bx) : j_cut_mcu(cut_inter, cut_hs, cut_vs, cut_mx, cut_bw, bx, by); }
   short* coef;        // the plane, natural order
   u8* nz77;           // per block
   // per block of two rows (by & 1)
@@ -733,7 +736,9 @@ struct JModel : Model<f_DEC, LV> {
       p.ac_w = ji.ac_w(c) < p.w ? ji.ac_w(c) : p.w;
       p.ac_h = ji.ac_h(c) < p.h ? ji.ac_h(c) : p.h;
       p.cut_on = ji.cut, p.cut_inter = ji.cut_inter, p.cut_dc = ji.cut_dc[c], p.cut_ac = ji.cut_ac[c];
-      p.cut_hs = ji.hs[c], p.cut_vs = ji.vs[c], p.cut_mx = ji.hs[c] ? ji.pw[c] / ji.hs[c] : 0, p.cut_bw = ji.bw[c];
+      p.cut_tr = ji.tr;  // (the cut scan's as stored: ji's sizes and sampling transposed back)
+      if (ji.tr) p.cut_hs = ji.vs[c], p.cut_vs = ji.hs[c], p.cut_mx = ji.vs[c] ? ji.ph[c] / ji.vs[c] : 0, p.cut_bw = ji.bh[c];
+      else p.cut_hs = ji.hs[c], p.cut_vs = ji.vs[c], p.cut_mx = ji.hs[c] ? ji.pw[c] / ji.hs[c] : 0, p.cut_bw = ji.bw[c];
       p.cut_k = ji.cut_mcus;
       p.coef = coef[c];
       sz n = (sz)p.w * p.h, r = ((sz)p.w + 1) * 2;
@@ -1022,7 +1027,7 @@ struct JModel : Model<f_DEC, LV> {
   // blocks at least (before a cut)
   int tmp_dc_pick(const short* dc, int bs) const {
     const JPlane& p = pl[0];
-    auto live = [&](int bx, int by) { return !p.cut_on || !p.cut_dc || j_cut_mcu(p.cut_inter, p.cut_hs, p.cut_vs, p.cut_mx, p.cut_bw, bx, by) < p.cut_k; };
+    auto live = [&](int bx, int by) { return !p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k; };
     i64 st = 0, ss = 0, nt = 0, ns = 0;
     for (int by = 0; by < p.h; by += bs)
       for (int bx = 0; bx < p.w; bx++) {
@@ -1057,7 +1062,7 @@ struct JModel : Model<f_DEC, LV> {
     j_motion(pc, pk, (int)W, (int)H, mx, my);
     mem_free(pc);
     // a block before the cut (its DC coded)
-    auto live = [&](int bx, int by) { return !p.cut_on || !p.cut_dc || j_cut_mcu(p.cut_inter, p.cut_hs, p.cut_vs, p.cut_mx, p.cut_bw, bx, by) < p.cut_k; };
+    auto live = [&](int bx, int by) { return !p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k; };
     i64 st = 0, ss = 0, nt = 0, ns = 0;
     for (int by = 0; by < p.h; by++)
       for (int bx = 0; bx < p.w; bx++) {
@@ -1467,7 +1472,7 @@ struct JModel : Model<f_DEC, LV> {
     const int ra = has_a ? P.ri(bx, by - 1) : 0, rl = has_l ? P.ri(bx - 1, by) : 0, rc = P.ri(bx, by);
     bool dead_ac = false, dead_dc = false;  // a cut image's block past the cut
     if (P.cut_on) {
-      if (j_cut_mcu(P.cut_inter, P.cut_hs, P.cut_vs, P.cut_mx, P.cut_bw, bx, by) >= P.cut_k)
+      if (P.cut_mcu(bx, by) >= P.cut_k)
         dead_ac = P.cut_ac, dead_dc = P.cut_dc;
       // no scan reached it: zero, coded as nothing, and what later blocks
       // read of it zero
