@@ -46,7 +46,7 @@ images (72 against 84, 85 against 124), an empty and a 4-byte file (10 and 14 ag
 which the test corpus has had since: `x_mjpeg_frames.bin`, not in the table), pjpg recodes:
 the corpus's three frames 18,470 against 25,830 bytes, an AVI of 30 frames (ffmpeg, 640x480)
 317,693 against 494,232. So are a TIFF's JPEG strips, without their tables (the corpus's
-`x_tiff_jpeg.tif`, since: 36,886 against 51,327).
+`x_tiff_jpeg.tif`, since: 36,576 against 51,327).
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -178,7 +178,11 @@ in one scan at most) have their samples coded by a model of their own, and are r
 the cut too (a raw file cut short). A TIFF's JPEG strips or tiles, which leave their tables
 to the TIFF's JPEGTables (a tables-only stream), are recoded with them: the archive gives
 an image's quantization tables it does not define itself (GDAL's GeoTIFFs 1.3 to 2.6 %
-smaller than with none). A damaged image, whose scan decodes to what does not
+smaller than with none). Strips and tiles of one image continue each other: a part takes the
+row above its first from an earlier part (the compressor picks the one whose bottom row's
+pixels best continue its first row's) and the column left of its first from the part before
+it, so that GDAL's default strips of 16 rows take 813,619 bytes instead of 883,799, its tiles
+of 256x256 814,983 instead of 828,827 (the image as one JPEG: 811,497). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
 marker early, is recoded as if the file were cut short where the damage is, the rest of it
 raw bytes (no change in the archive's format): 180 damaged copies of the corpus's images (a bit flipped, 16 bytes zeroed, 5
@@ -191,7 +195,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x06 0x03                       magic, format version 6, level 3
+"PJPG" 0x07 0x03                       magic, format version 7, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -215,6 +219,12 @@ range-coded:
                 the one given last for its slot, or a new one (a standard one
                 named, or its values); a TIFF's JPEG strips take theirs from
                 the TIFF's JPEGTables (version 6)
+    continues:  before a JPEG part's coefficients (not a lossless one's): the
+                distance back of the part whose bottom row is the row above
+                its first (0 none; where some part kept has its components,
+                sampling, quantization and width), whether the part before it
+                is to its left (where it has its form and height): a TIFF's
+                strips and tiles (version 7)
     lossless:   as a JPEG part, the samples in the coefficients' place: for each
                 group of components of one size (all of them, or one by one),
                 the period of its mosaic (1 to 4: how far along a row the next
@@ -227,16 +237,17 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x06 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x07 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 to 5 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 6 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
-image's tables were given, whose images that do not define a table take 1s for it).
+image's tables were given, whose images that do not define a table take 1s for it; version 6:
+before parts continued earlier ones).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

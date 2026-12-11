@@ -40,6 +40,12 @@
 //               for its slot, 2 a new one: ctl(kCtlDqt) a standard one as
 //               the blob's, or 0 and its 64 values, ctl(kCtlQtVal) each
 //               (version 6)
+//   continues   before an image's coefficients (not a lossless one's):
+//               where a part kept has its form, ctl(kCtlStA) the distance
+//               back of the part whose bottom row is the row above its
+//               first (0 none); where the part before it has its form and
+//               height, ctl(kCtlStL) 1 if it is to the left (a TIFF's strips
+//               and tiles, JModel::stitch_open(); version 7)
 //
 // The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
 // feeds and calls: jp parses a candidate image in the compressor and keeps
@@ -53,9 +59,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // rows (kCtlLlRow), and images whose scans take the standard Huffman tables
 // without a DHT (Motion JPEG); 6: the quantization tables an image uses
 // without defining them (kCtlQt: TIFF's strips, whose tables a tables-only
-// stream holds). The decompressor reads versions 1 to 5 too, without what
-// came later.
-const u8 kVersion = 6, kVersionMin = 1;
+// stream holds); 7: parts that continue earlier ones (kCtlStA, kCtlStL:
+// strips and tiles of one image). The decompressor reads versions 1 to 6
+// too, without what came later.
+const u8 kVersion = 7, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -176,6 +183,7 @@ struct JInfo {
   bool ll_coded[4];
   u8 llsel[4], llpt[4];
   bool ll_rows;  // version 5: the rows the samples are read in, coded
+  bool stitch;   // version 7: a part may continue earlier ones (JModel::stitch_open())
   // whether block (bx, by) of component c has no DC, no AC: past the cut
   bool cut_dead(int c, int bx, int by, bool ac) const {
     if (!cut || !(ac ? cut_ac[c] : cut_dc[c])) return false;
@@ -593,6 +601,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.cut_mcus = cm;
     memset(ji.sh, 0xFF, sizeof ji.sh);  // (no scan yet)
     ji.ll_rows = ver >= 5;
+    ji.stitch = ver >= 7;
     jq_start();
     for (;;) {
       uint r = jq->coro_call(jq);

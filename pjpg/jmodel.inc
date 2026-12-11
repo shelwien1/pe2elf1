@@ -33,6 +33,37 @@ INLINE u64 j_cut_mcu(bool inter, int hs, int vs, int mx, int bw, int bx, int by)
   return bx < bw ? (u64)by * (u64)bw + (u64)bx : ~(u64)0;
 }
 
+// a block's side information that later blocks read (one entry of
+// JPlane's arrays below)
+struct JSide {
+  i16 border[32];
+  i16 dcres;
+  u8 eerr[14];
+  u64 mask;
+  u16 act;
+  i64 cfl[4];
+};
+
+// a coded part's edges, one component's (version 7: a later part that
+// continues it reads them past its own first row or column, JModel::
+// stitch_open())
+struct JEdgeC {
+  int w, h, sx, sy;
+  i32 q[64];
+  short* bc;  // the bottom row's blocks (w)
+  u8* bnz;
+  JSide* bs;
+  short* rc;  // the right column's (h): only the latest part's
+  u8* rnz;
+  JSide* rs;
+};
+struct JEdge {
+  int nc;
+  bool lst;  // the part continued the one before it to its left
+  sz bytes;
+  JEdgeC c[4];
+};
+
 struct JPlane {
   int w, h;           // blocks (whole MCUs)
   i32 q[64];          // natural order, at least 1
@@ -53,7 +84,24 @@ struct JPlane {
   u64* mask;          // nonzeros by zigzag position
   u16* act;           // the sum of the absolute AC values
   i64 (*cfl)[4];      // chroma: sums for the scales from luma and the first chroma
-  INLINE int ri(int bx, int by) const { return (by & 1) * w + bx; }
+  // (each row has an entry at bx = -1 before it: the left column's)
+  INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
+  // version 7: the blocks past the first row and column, from earlier parts
+  // (JModel::stitch_open()): the row above (w), the column to the left (h),
+  // the blocks above-left and above-right of the corners; null if none
+  const short *top, *lft, *tlc, *trc;
+  const u8 *tnz, *lnz;
+  u8 tlnz, trnz;
+  const JSide* lside;  // the left column's side information
+  JSide* rsv;          // the right column's, kept as the rows are coded
+  void side_get(int r, JSide& s) const {
+    memcpy(s.border, border[r], sizeof s.border), s.dcres = dcres[r], memcpy(s.eerr, eerr[r], sizeof s.eerr);
+    s.mask = mask[r], s.act = act[r], memcpy(s.cfl, cfl[r], sizeof s.cfl);
+  }
+  void side_put(int r, const JSide& s) {
+    memcpy(border[r], s.border, sizeof s.border), dcres[r] = s.dcres, memcpy(eerr[r], s.eerr, sizeof s.eerr);
+    mask[r] = s.mask, act[r] = s.act, memcpy(cfl[r], s.cfl, sizeof s.cfl);
+  }
 };
 
 #ifndef PJ_CAPMIN
@@ -61,6 +109,15 @@ struct JPlane {
 #endif
 #ifndef PJ_CAPD
 #define PJ_CAPD 0
+#endif
+// a part continues an earlier one (JModel::stitch_pick()) if the pixels
+// past its edge differ from its own by at most ST_T/4 times as much as its
+// edge's from the next row's, and ST_E/32 more (each)
+#ifndef ST_T
+#define ST_T 8
+#endif
+#ifndef ST_E
+#define ST_E 32
 #endif
 // a lossless image's model (JModel::code_ll_group()); -DLL_* set these for
 // experiments (measured on crops of two CR2 and two DNG files, PLAN.md 16):
@@ -173,6 +230,7 @@ struct JModel : Model<f_DEC, LV> {
     nsamp = 0;
     lcapb = 0;
     ll_on = false;
+    edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
   }
   void fits_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49), ls[i].Init(lsf[i].n), ls_err[i] = 256;
@@ -194,6 +252,7 @@ struct JModel : Model<f_DEC, LV> {
       for (auto& f : lfit) f.Quit();
       ll_on = false;
     }
+    edges_quit();
     M::Quit();
   }
 
@@ -226,7 +285,7 @@ struct JModel : Model<f_DEC, LV> {
       p.cut_hs = ji.hs[c], p.cut_vs = ji.vs[c], p.cut_mx = ji.hs[c] ? ji.pw[c] / ji.hs[c] : 0, p.cut_bw = ji.bw[c];
       p.cut_k = ji.cut_mcus;
       p.coef = coef[c];
-      sz n = (sz)p.w * p.h, r = (sz)p.w * 2;
+      sz n = (sz)p.w * p.h, r = ((sz)p.w + 1) * 2;
       p.nz77 = (u8*)mem_alloc(n);
       memset(p.nz77, 0, n);
       p.border = (i16(*)[32])mem_alloc(r * sizeof *p.border);
@@ -235,6 +294,11 @@ struct JModel : Model<f_DEC, LV> {
       p.mask = (u64*)mem_alloc(r * sizeof *p.mask);
       p.act = (u16*)mem_alloc(r * sizeof *p.act);
       p.cfl = (i64(*)[4])mem_alloc(r * sizeof *p.cfl);
+      memset(p.border, 0, r * sizeof *p.border), memset(p.dcres, 0, r * sizeof *p.dcres);
+      memset(p.eerr, 0, r * sizeof *p.eerr), memset(p.mask, 0, r * sizeof *p.mask);
+      memset(p.act, 0, r * sizeof *p.act), memset(p.cfl, 0, r * sizeof *p.cfl);
+      p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
+      p.lside = nullptr, p.rsv = nullptr;
     }
   }
   void planes_close() {
@@ -242,8 +306,183 @@ struct JModel : Model<f_DEC, LV> {
       JPlane& p = pl[c];
       mem_free(p.nz77), mem_free(p.border), mem_free(p.dcres), mem_free(p.eerr);
       mem_free(p.mask), mem_free(p.act), mem_free(p.cfl);
+      if (p.rsv) mem_free(p.rsv);
     }
     npl = 0;
+  }
+
+  // --- version 7: parts that continue earlier ones (strips and tiles of
+  // one image, as a TIFF's). Each part's edges are kept (JEdge): its
+  // bottom row, and while it is the latest, its right column; a part may
+  // take the row above its first from a kept part (its distance coded, 0:
+  // none), the column left of its first from the latest (1 or 0). The
+  // compressor picks those whose pixels best continue the part's.
+  static constexpr int kEdgeN = 1024;                 // the parts kept, at most
+  static constexpr sz kEdgeBytes = (sz)8 << 20;       // their bytes (but the latest's)
+  JEdge* edg;  // a ring: edg_n of them, the latest before edg_at
+  int edg_n, edg_at;
+  sz edg_bytes;
+  JEdge& edge_rec(int d) { return edg[(edg_at - d + kEdgeN) % kEdgeN]; }
+  void edge_free_col(JEdge& e) {
+    for (int c = 0; c < e.nc; c++) {
+      JEdgeC& x = e.c[c];
+      if (!x.rc) continue;
+      mem_free(x.rc), mem_free(x.rnz), mem_free(x.rs);
+      sz b = (sz)x.h * (64 * sizeof(short) + 1 + sizeof(JSide));
+      e.bytes -= b, edg_bytes -= b;
+      x.rc = nullptr, x.rnz = nullptr, x.rs = nullptr;
+    }
+  }
+  void edge_free(JEdge& e) {
+    edge_free_col(e);
+    for (int c = 0; c < e.nc; c++) mem_free(e.c[c].bc), mem_free(e.c[c].bnz), mem_free(e.c[c].bs);
+    edg_bytes -= e.bytes;
+    e.nc = 0, e.bytes = 0;
+  }
+  void edges_quit() {
+    if (!edg) return;
+    while (edg_n) edge_free(edge_rec(edg_n)), edg_n--;
+    mem_free(edg);
+    edg = nullptr;
+  }
+  // the part just coded, kept (its planes' right columns' side information
+  // taken over)
+  void edge_push(bool lst) {
+    sz bytes = 0;
+    for (int c = 0; c < npl; c++) {
+      if (!pl[c].w || !pl[c].h || !pl[c].rsv) return;
+      bytes += ((sz)pl[c].w + pl[c].h) * (64 * sizeof(short) + 1 + sizeof(JSide));
+    }
+    if (!edg) {
+      edg = (JEdge*)mem_alloc(kEdgeN * sizeof(JEdge));
+      memset(edg, 0, kEdgeN * sizeof(JEdge));
+    }
+    if (edg_n) edge_free_col(edge_rec(1));
+    while (edg_n && (edg_n == kEdgeN || edg_bytes + bytes > kEdgeBytes)) edge_free(edge_rec(edg_n)), edg_n--;
+    JEdge& e = edg[edg_at];
+    e.nc = npl, e.lst = lst, e.bytes = bytes;
+    for (int c = 0; c < npl; c++) {
+      JPlane& p = pl[c];
+      JEdgeC& x = e.c[c];
+      x.w = p.w, x.h = p.h, x.sx = p.sx, x.sy = p.sy;
+      memcpy(x.q, p.q, sizeof x.q);
+      const sz w = (sz)p.w, h = (sz)p.h;
+      x.bc = (short*)mem_alloc(w * 64 * sizeof(short));
+      memcpy(x.bc, p.coef + (h - 1) * w * 64, w * 64 * sizeof(short));
+      x.bnz = (u8*)mem_alloc(w);
+      memcpy(x.bnz, p.nz77 + (h - 1) * w, w);
+      x.bs = (JSide*)mem_alloc(w * sizeof(JSide));
+      for (int bx = 0; bx < p.w; bx++) p.side_get(p.ri(bx, p.h - 1), x.bs[bx]);
+      x.rc = (short*)mem_alloc(h * 64 * sizeof(short));
+      x.rnz = (u8*)mem_alloc(h);
+      for (sz by = 0; by < h; by++) {
+        memcpy(x.rc + by * 64, p.coef + (by * w + w - 1) * 64, 64 * sizeof(short));
+        x.rnz[by] = p.nz77[by * w + w - 1];
+      }
+      x.rs = p.rsv, p.rsv = nullptr;
+    }
+    edg_bytes += bytes;
+    edg_at = (edg_at + 1) % kEdgeN, edg_n++;
+  }
+  // whether part e has this part's form: its components, their sampling
+  // and quantization (with their shifts), and (wide) their widths or (high)
+  // their heights
+  bool edge_fits(const JEdge& e, bool wide, bool high) const {
+    if (e.nc != npl) return false;
+    for (int c = 0; c < npl; c++) {
+      const JEdgeC& x = e.c[c];
+      const JPlane& p = pl[c];
+      if (x.sx != p.sx || x.sy != p.sy || (wide && x.w != p.w) || (high && (x.h != p.h || !x.rc))) return false;
+    }
+    for (int c = 0; c < npl; c++)
+      if (memcmp(e.c[c].q, pl[c].q, sizeof pl[c].q)) return false;
+    return true;
+  }
+  // the compressor's measure of how well a row (column) of 8n pixels
+  // continues the part's first: the sum of their differences (once past
+  // stop, some sum past it)
+  static i64 edge_diff(const JSide* s, int n, int off, const i32* first, i64 stop) {
+    i64 d = 0;
+    for (int i = 0; i < n && d <= stop; i++)
+      for (int k = 0; k < 8; k++) d += q_abs64((i64)s[i].border[off + k] - first[i * 8 + k]);
+    return d;
+  }
+  // a part's first row and column taken from earlier parts, or not:
+  // compressing, chosen and coded; decompressing, decoded
+  void stitch_open() {
+    int da = 0, dl = 0;
+    bool any_a = false;
+    for (int d = 1; d <= edg_n && !any_a; d++) any_a = edge_fits(edge_rec(d), true, false);
+    const bool any_l = edg_n && edge_fits(edge_rec(1), false, true);
+    if (!any_a && !any_l) return;
+    if (ENC) stitch_pick(any_a, any_l, da, dl);
+    if (any_a) {
+      da = (int)this->ctl(kCtlStA, da);
+      if (da < 0 || da > edg_n || (da && !edge_fits(edge_rec(da), true, false))) err_raise("corrupt stream: a part continuing part %d before it", da);
+    }
+    if (any_l) {
+      dl = (int)this->ctl(kCtlStL, dl);
+      if (dl < 0 || dl > 1) err_raise("corrupt stream: a part continuing its left by %d", dl);
+    }
+    const JEdge* ea = da ? &edge_rec(da) : nullptr;
+    const JEdge* el = dl ? &edge_rec(1) : nullptr;
+    // the corners: the parts beside the one above, if they continued it
+    const JEdge* etl = ea && el && ea->lst && da + 1 <= edg_n && edge_fits(edge_rec(da + 1), false, false) ? &edge_rec(da + 1) : nullptr;
+    const JEdge* etr = ea && da >= 2 && edge_rec(da - 1).lst && edge_fits(edge_rec(da - 1), false, false) ? &edge_rec(da - 1) : nullptr;
+    for (int c = 0; c < npl; c++) {
+      JPlane& p = pl[c];
+      if (ea) {
+        const JEdgeC& x = ea->c[c];
+        p.top = x.bc, p.tnz = x.bnz;
+        for (int bx = 0; bx < p.w; bx++) p.side_put(p.ri(bx, -1), x.bs[bx]);
+      }
+      if (el) p.lft = el->c[c].rc, p.lnz = el->c[c].rnz, p.lside = el->c[c].rs;
+      if (etl) {
+        const JEdgeC& x = etl->c[c];
+        p.tlc = x.bc + ((sz)x.w - 1) * 64, p.tlnz = x.bnz[x.w - 1];
+      }
+      if (etr) p.trc = etr->c[c].bc, p.trnz = etr->c[c].bnz[0];
+    }
+  }
+  // compressing: the kept part whose bottom row's pixels best continue
+  // this part's first row (luma), if well enough, and whether the latest's
+  // right column continues its first column
+  void stitch_pick(bool any_a, bool any_l, int& da, int& dl) {
+    const JPlane& p = pl[0];
+    const int w = p.w, h = p.h;
+    // the first and second rows of the first row's blocks, of the first
+    // column's the first and second columns (x8, as JPlane::border)
+    i32* r0 = (i32*)mem_alloc(((sz)w + h) * 16 * sizeof(i32));
+    i32 *r1 = r0 + (sz)w * 8, *c0 = r1 + (sz)w * 8, *c1 = c0 + (sz)h * 8;
+    i64 in_a = 0, in_l = 0;
+    for (int i = 0; i < w + h; i++) {
+      const bool row = i < w;
+      const short* b = p.coef + (row ? (sz)i : (sz)(i - w) * w) * 64;
+      i32 px[64];
+      j_idct(b, p.q, px);
+      const i32 d8 = (i32)b[0] * p.q[0];
+      for (int k = 0; k < 8; k++) {
+        i32 u = q_clamp<i32>((row ? px[k] : px[k * 8]) + d8, -32768, 32767);
+        i32 v = q_clamp<i32>((row ? px[8 + k] : px[k * 8 + 1]) + d8, -32768, 32767);
+        if (row) r0[i * 8 + k] = u, r1[i * 8 + k] = v, in_a += q_abs64((i64)u - v);
+        else c0[(i - w) * 8 + k] = u, c1[(i - w) * 8 + k] = v, in_l += q_abs64((i64)u - v);
+      }
+    }
+    if (any_a) {
+      i64 best = -1;
+      for (int d = 1; d <= edg_n; d++) {
+        const JEdge& e = edge_rec(d);
+        if (!edge_fits(e, true, false)) continue;
+        i64 s = edge_diff(e.c[0].bs, w, 0, r0, best < 0 ? INT64_MAX : best);
+        if (best < 0 || s < best) best = s, da = d;
+      }
+      if (best * 4 > in_a * ST_T + (i64)w * 8 * ST_E) da = 0;
+    }
+    if (any_l) {
+      i64 s = edge_diff(edge_rec(1).c[0].rs, h, 16, c0, INT64_MAX);
+      dl = s * 4 <= in_l * ST_T + (i64)h * 8 * ST_E;
+    }
+    mem_free(r0);
   }
 
   // Whether every value of each coefficient is a multiple of 2^sh (the
@@ -288,12 +527,21 @@ struct JModel : Model<f_DEC, LV> {
   template <class JI>
   void code_planes(const JI& ji, short** coef) {
     planes_open(ji, coef);
-    for (int c = 0; c < npl; c++)
-      for (int by = 0; by < pl[c].h; by++) {
+    if (ji.stitch) {
+      for (int c = 0; c < npl; c++) pl[c].rsv = (JSide*)mem_alloc((sz)pl[c].h * sizeof(JSide));
+      stitch_open();
+    }
+    for (int c = 0; c < npl; c++) {
+      JPlane& P = pl[c];
+      for (int by = 0; by < P.h; by++) {
         this->v_ac.boost(nblocks), this->v_ed.boost(nblocks), this->v_dc.boost(nblocks);
-        for (int bx = 0; bx < pl[c].w; bx++) code_block(c, bx, by);
-        nblocks += (u64)pl[c].w;
+        if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
+        for (int bx = 0; bx < P.w; bx++) code_block(c, bx, by);
+        if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
+        nblocks += (u64)P.w;
       }
+    }
+    if (ji.stitch) edge_push(npl && pl[0].lft);
     planes_close();
   }
 
@@ -315,11 +563,18 @@ struct JModel : Model<f_DEC, LV> {
     const bool luma = P.luma;
     const sz bi = (sz)by * w + bx;
     short* cur = P.coef + bi * 64;
-    const bool has_a = by > 0, has_l = bx > 0;
-    const short* a = has_a ? cur - (sz)w * 64 : zero;
-    const short* l = has_l ? cur - 64 : zero;
-    const short* al = has_a && has_l ? cur - (sz)w * 64 - 64 : zero;
-    const short* ar = has_a && bx + 1 < w ? cur - (sz)w * 64 + 64 : zero;
+    // the blocks above, to the left, above-left and above-right: of this
+    // part, or past its first row or column of earlier ones (version 7)
+    const bool top = by == 0, lft = bx == 0, rgt = bx + 1 == w;
+    const bool has_a = !top || P.top, has_l = !lft || P.lft;
+    const short* a = !top ? cur - (sz)w * 64 : P.top ? P.top + (sz)bx * 64 : zero;
+    const short* l = !lft ? cur - 64 : P.lft ? P.lft + (sz)by * 64 : zero;
+    const short* al = !top ? (!lft ? cur - (sz)w * 64 - 64 : P.lft ? P.lft + (sz)(by - 1) * 64 : nullptr)
+                           : (!lft ? (P.top ? P.top + (sz)(bx - 1) * 64 : nullptr) : P.tlc);
+    const short* ar = !rgt ? (!top ? cur - (sz)w * 64 + 64 : P.top ? P.top + (sz)(bx + 1) * 64 : nullptr) : top ? P.trc : nullptr;
+    const bool has_al = al, has_ar = ar;
+    if (!al) al = zero;
+    if (!ar) ar = zero;
     const int ra = has_a ? P.ri(bx, by - 1) : 0, rl = has_l ? P.ri(bx - 1, by) : 0, rc = P.ri(bx, by);
     bool dead_ac = false, dead_dc = false;  // a cut image's block past the cut
     if (P.cut_on) {
@@ -393,7 +648,8 @@ struct JModel : Model<f_DEC, LV> {
     }
     const bool ac_on = P.ac_coded && !dead_ac && bx < P.ac_w && by < P.ac_h;
     const bool dc_on = P.dc_coded && !dead_dc && bx < P.dc_w && by < P.dc_h;
-    const u32 nz_a = has_a ? P.nz77[bi - w] : 0, nz_l = has_l ? P.nz77[bi - 1] : 0;
+    const u32 nz_a = !has_a ? 0 : !top ? P.nz77[bi - w] : P.tnz[bx];
+    const u32 nz_l = !has_l ? 0 : !lft ? P.nz77[bi - 1] : P.lnz[by];
     const short* blk5[5] = {a, l, al, ar, zero};
     alignas(32) i32 T[8 * 64];  // the fits' inputs (j_ls_table())
     j_ls_table(T, blk5, q, lc, cc);
@@ -403,8 +659,8 @@ struct JModel : Model<f_DEC, LV> {
     if (ac_on) {
       this->stage(STG_NZ);
       u32 pred = has_a && has_l ? (nz_a + nz_l + 1) / 2 : has_a ? nz_a : has_l ? nz_l : lnz;
-      u32 nz_al = has_a && has_l ? P.nz77[bi - w - 1] : 0;
-      u32 nz_ar = has_a && bx + 1 < w ? P.nz77[bi - w + 1] : 0;
+      u32 nz_al = !has_al ? 0 : !top ? (!lft ? P.nz77[bi - w - 1] : P.lnz[by - 1]) : !lft ? P.tnz[bx - 1] : P.tlnz;
+      u32 nz_ar = !has_ar ? 0 : !rgt ? (!top ? P.nz77[bi - w + 1] : P.tnz[bx + 1]) : P.trnz;
       // how many the fits expect nonzero, from the neighbours alone
       u32 npr = 0, spr = 0;
       for (int j = 0; j < 49; j++) {
@@ -620,7 +876,7 @@ struct JModel : Model<f_DEC, LV> {
     }
     if (has_a || has_l) {
       i32 da = a[0], dl = l[0], dal = al[0], d;
-      if (has_a && has_l) {
+      if (has_al) {
         i32 mx = da > dl ? da : dl, mn = da < dl ? da : dl;
         d = q_clamp<i32>(da + dl - dal, mn, mx);
       } else
@@ -634,8 +890,8 @@ struct JModel : Model<f_DEC, LV> {
                    dp[4],
                    has_a ? 8 * (i32)a[0] : b0,
                    has_l ? 8 * (i32)l[0] : b0,
-                   has_a && has_l ? 8 * (i32)al[0] : b0,
-                   has_a && bx + 1 < w ? 8 * (i32)ar[0] : b0,
+                   has_al ? 8 * (i32)al[0] : b0,
+                   has_ar ? 8 * (i32)ar[0] : b0,
                    64, 0, 0};
       for (int i = 0; i < 10; i++) x[i] = j_sat16(x[i]);
       i64 s = dls[ucls].predict(x);
