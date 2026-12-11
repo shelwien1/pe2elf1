@@ -202,6 +202,10 @@ struct jv_fam {
   // (ps8 0: none), and the inputs it gives the decision
   i32 pmu8, ps8, pin, pin2;
   i64 pinv;  // 2^32 / ps8, rounded up
+  // the tail masses of the value's last few bounds (tail(): one decision's
+  // bounds are mostly the last one's), cleared at each value
+  i64 tk[4], tm[4][2];
+  int tn;
   static constexpr int FULL = jv_full<typename C::V>::m, START = jv_full<typename C::V>::s,
                        PARAM = jv_full<typename C::V>::par;
   u16 lp[16 * 16];  // P(0) of a mantissa bit below the FULL, by exponent and place
@@ -401,20 +405,34 @@ struct jv_fam {
     d = q_clamp<i64>(d, -4095, 4095);
     return d < 0 ? (i64)(pj_lap[-d] >> 1) : 65536 - (i64)(pj_lap[d] >> 1);
   }
-  // its mass of |value| in [a, b) (b 0: unbounded), a >= 1
-  INLINE i64 mass(i64 a, i64 b, int kind) const {
-    i64 hp = 65536, ln = 0;
-    if (b) hp = cdf(8 * b - 4, kind), ln = cdf(-8 * b + 4, kind);
-    return (hp - cdf(8 * a - 4, kind)) + (cdf(-8 * a + 4, kind) - ln);
+  // its mass of |value| >= a (a >= 1; 0: none), of both kinds, in t; the
+  // mass in [a, b) is tail(a) - tail(b)
+  INLINE void tail(i64 a, i64* t) {
+    if (!a) {
+      t[0] = t[1] = 0;
+      return;
+    }
+    for (int i = 0; i < 4; i++)
+      if (tk[i] == a) {
+        t[0] = tm[i][0], t[1] = tm[i][1];
+        return;
+      }
+    for (int k = 0; k < 2; k++) t[k] = (65536 - cdf(8 * a - 4, k)) + cdf(-8 * a + 4, k);
+    const int i = tn++ & 3;
+    tk[i] = a, tm[i][0] = t[0], tm[i][1] = t[1];
   }
   static INLINE i32 stretch_ratio(i64 num, i64 den) {
     if (den <= 0) return 0;
     return jv_stretch((u32)q_clamp<i64>((num << 16) / den, 32, 65504));
   }
-  // the inputs for the decision "|value| in [a, b)" given "in [lo, b)"
+  // the inputs for the decision "|value| in [a, b)" given "in [lo, b)" (b
+  // 0: unbounded)
   INLINE void set_param(i64 a, i64 lo, i64 b) {
-    pin = stretch_ratio(mass(a, b, 0), lo == 0 ? (i64)65536 : mass(lo, b, 0));
-    pin2 = stretch_ratio(mass(a, b, 1), lo == 0 ? (i64)65536 : mass(lo, b, 1));
+    i64 ta[2], tb[2], tl[2] = {65536, 65536};
+    tail(a, ta), tail(b, tb);
+    if (lo) tail(lo, tl), tl[0] -= tb[0], tl[1] -= tb[1];
+    pin = stretch_ratio(ta[0] - tb[0], tl[0]);
+    pin2 = stretch_ratio(ta[1] - tb[1], tl[1]);
   }
   INLINE void set_dist(int n, i64 d) { dc = zrow + q_db(d) * 16 + n, dcx = JV_X0; }
 
@@ -429,6 +447,7 @@ struct jv_fam {
     if (s8 < 2) s8 = 2;
     pmu8 = mu8, ps8 = s8;
     if (s8) pinv = (((i64)1 << 32) + s8 - 1) / s8;
+    tk[0] = tk[1] = tk[2] = tk[3] = 0, tn = 0;
     u32 a = ENC ? q_abs(v) : 0;
     i64 pa = (i64)q_abs(pred8);
     bool on = PARAM && ps8 != 0;

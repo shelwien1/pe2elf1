@@ -52,6 +52,11 @@ namespace h264p {
 
 // --- JPEG layer (jpegdet)
 #include "cinfo.inc"
+// (the codec's standard tables: the parser takes Huffman ones from them)
+namespace pj {
+using namespace h264p;
+#include "jstd.inc"
+}  // namespace pj
 #include "pjpg0j.inc"
 #include "pjpg1.inc"
 
@@ -68,7 +73,6 @@ using h264p::Max;
 #include "levels.inc"
 #include "jpred.inc"
 #include "ols.inc"
-#include "jstd.inc"
 #include "model.inc"
 #include "jmodel.inc"
 #include "coro.inc"

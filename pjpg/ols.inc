@@ -73,6 +73,12 @@ struct jols {
   }
   // the target y of the inputs last predicted from
   void update(i32 y) {
+    accum(x, y);
+    if (++cnt >= JOLS_INTERVAL) cnt = 0, solve();
+  }
+  // the sums of an update of inputs x (as predict() keeps them), without
+  // the solve
+  INLINE void accum(const i32* x, i32 y) {
     y = q_clamp<i32>(y, -32767, 32767);
     // the rows of the nonzero inputs (a zero adds nothing), from the
     // diagonal on (solve() mirrors the upper triangle; the cells left of the
@@ -106,7 +112,6 @@ struct jols {
 #endif
       b[i] += xi * y;
     }
-    if (++cnt >= JOLS_INTERVAL) cnt = 0, solve();
   }
   void solve() {
     // A -= A >> JOLS_DECAY (in the AVX2 path as the cells are copied to a
@@ -253,6 +258,47 @@ struct jols {
   }
 };
 #endif
+
+// two fits of the same inputs and targets that forget at different rates
+// (the lossless model's): an update's products summed once, in s, and
+// added to both at each solve: the same sums as updating each
+struct jols2 {
+  jols f[2];
+  void Init(int n, int d0, int d1) {
+    f[0].Init(n, d0), f[1].Init(n, d1);
+#ifndef PJ_REF_FLOAT
+    s.Init(n, 0), cnt = 0;
+#endif
+  }
+  void Quit() {
+    f[0].Quit(), f[1].Quit();
+#ifndef PJ_REF_FLOAT
+    s.Quit();
+#endif
+  }
+  // the target of the inputs both last predicted from
+  void update(i32 y) {
+#ifndef PJ_REF_FLOAT
+    s.accum(f[0].x, y);
+    if (++cnt >= JOLS_INTERVAL) {
+      // the sums added to both fits' and cleared, then the solves
+      cnt = 0;
+      const sz na = (sz)s.n * s.n4;
+      i64 *a0 = f[0].A, *a1 = f[1].A, *as = s.A;
+      for (sz i = 0; i < na; i++) a0[i] += as[i], a1[i] += as[i], as[i] = 0;
+      for (int i = 0; i < s.n; i++) f[0].b[i] += s.b[i], f[1].b[i] += s.b[i], s.b[i] = 0;
+      f[0].solve(), f[1].solve();
+    }
+#else
+    f[0].update(y), f[1].update(y);
+#endif
+  }
+#ifndef PJ_REF_FLOAT
+ private:
+  jols s;
+  int cnt;
+#endif
+};
 
 // a prediction in 1/8 steps of q from a Q16 one in dequantized units
 // (rounded half away from zero), clamped to +-10^6

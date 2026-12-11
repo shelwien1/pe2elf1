@@ -42,7 +42,10 @@ image cut in half: 307,025 against 411,820 bytes; one cut to 811 bytes: 234 agai
 starts of images in the raw files: 1,118 against 1,948 and 1,518 against 4,030), and the files
 it codes as bytes: text (933 against 947 bytes), random bytes (5,013 against 5,016), damaged
 images (72 against 84, 85 against 124), an empty and a 4-byte file (10 and 14 against 12 and
-16).
+16). Motion JPEG frames without their Huffman tables, which komla-jpeg codes as bytes (and
+which the test corpus has had since: `x_mjpeg_frames.bin`, not in the table), pjpg recodes:
+the corpus's three frames 18,470 against 25,830 bytes, an AVI of 30 frames (ffmpeg, 640x480)
+317,693 against 494,232.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -92,20 +95,22 @@ and the test corpus's lossless images; times are CPU seconds, compressing and de
 
 | File | Samples | Input | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|
-| Canon EOS 350D, CR2 | 8,185,248 | 10,586,467 | 7,947,343 | -24.93 % | 14.89 s | 15.39 s |
-| Canon EOS 20D, CR2 | 8,486,560 | 7,489,116 | 6,285,816 | -16.07 % | 9.15 s | 9.82 s |
-| Google Pixel, DNG (192 tiles) | 12,582,912 | 13,586,704 | 11,161,202 | -17.85 % | 13.78 s | 14.55 s |
-| Canon EOS 5D Mark III, DNG (384 tiles) | 25,165,824 | 23,206,642 | 19,815,987 | -14.61 % | 33.18 s | 34.40 s |
-| the 350D's CR2 cut at 7,000,000 bytes | 3,791,902 | 7,000,000 | 5,113,387 | -26.95 % | 10.12 s | 10.01 s |
-| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 289,253 | -24.16 % | 0.52 s | 0.57 s |
-| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 411,062 | -10.27 % | 0.45 s | 0.49 s |
-| corpus: 16-bit grey, point transform 1, restarts | 60,000 | 88,018 | 81,045 | -7.92 % | 0.07 s | 0.08 s |
-| corpus: 15-bit YCbCr, Y sampled 2x1 (sRAW) | 203,840 | 292,471 | 272,286 | -6.90 % | 0.24 s | 0.26 s |
-| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,542 | -11.39 % | 0.30 s | 0.31 s |
+| Canon EOS 350D, CR2 | 8,185,248 | 10,586,467 | 7,701,422 | -27.25 % | 12.97 s | 14.08 s |
+| Canon EOS 20D, CR2 | 8,486,560 | 7,489,116 | 6,285,816 | -16.07 % | 9.10 s | 8.52 s |
+| Google Pixel, DNG (192 tiles) | 12,582,912 | 13,586,704 | 11,161,202 | -17.85 % | 13.17 s | 12.78 s |
+| Canon EOS 5D Mark III, DNG (384 tiles) | 25,165,824 | 23,206,642 | 19,815,988 | -14.61 % | 30.94 s | 30.05 s |
+| the 350D's CR2 cut at 7,000,000 bytes | 3,791,902 | 7,000,000 | 4,997,448 | -28.61 % | 10.16 s | 10.15 s |
+| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 289,253 | -24.16 % | 0.45 s | 0.48 s |
+| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 411,062 | -10.27 % | 0.39 s | 0.35 s |
+| corpus: 16-bit grey, point transform 1, restarts | 60,000 | 88,018 | 81,045 | -7.92 % | 0.07 s | 0.07 s |
+| corpus: 15-bit YCbCr, Y sampled 2x1 (sRAW) | 203,840 | 292,471 | 272,286 | -6.90 % | 0.22 s | 0.22 s |
+| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,542 | -11.39 % | 0.23 s | 0.27 s |
 
-The raw files' samples take 5.37 (350D), 5.69 (20D), 6.96 (Pixel) and 6.00 (5D Mark III)
+The raw files' samples take 5.13 (350D), 5.69 (20D), 6.96 (Pixel) and 6.00 (5D Mark III)
 bits each; the rest of each file is its JPEG previews, recoded as JPEG images, and in the
-CR2s an uncompressed RGB thumbnail coded as bytes. Each takes about 1.1 µs a sample,
+CR2s an uncompressed RGB thumbnail coded as bytes. The 350D's image holds two of the
+sensor's rows in each of its rows (Canon's slices); read in the sensor's rows, its samples
+code 4.6 % smaller (the file took 7,947,343 bytes before). Each takes about 1 µs a sample,
 compressing or decompressing. The cut CR2 took 5,700,085 bytes when its cut raw image was
 coded as bytes.
 
@@ -157,26 +162,27 @@ archive decodes completely and its CRC matches.
 
 Baseline, extended and progressive images, Huffman or arithmetic coded, with 8- or 12-bit
 samples, 1 to 4 components, any sampling up to 10 blocks per MCU, with or without restart
-markers. pjpg regenerates each image's scans from the coefficients and the side information
-it keeps (padding bits, end-of-band runs, bytes after the last scan) and recodes the image
-only if the regeneration equals the original. A progressive image whose last refinement scans
-are missing has its coefficients coded without the low bits no scan sent. An image inside
-another's APPn segments (an Exif or JFXX thumbnail) is coded as an image too, and the outer
-image's headers leave its bytes out. A Huffman-coded image the end of the file cuts short
-inside a scan (or right after one) is recoded up to the cut: its scans' MCUs that are whole are
-regenerated, the bytes after them kept as they are, and the blocks no scan reached are not
-coded. Lossless images (SOF3, Huffman-coded, 2 to 16 bits, any predictor, point transform
-and sampling, with or without restart markers; each component in one scan at most) have
-their samples coded by a model of their own, and are recoded up to the cut too (a raw file
-cut short). Anything else (hierarchical images, lossless ones arithmetic-coded or with a
-component in two scans, damaged images, images cut short elsewhere or arithmetic-coded ones
-cut short, images it cannot reproduce) goes through the byte model as raw bytes, as does
-everything around the images.
+markers; Motion JPEG frames, which leave out the standard Huffman tables (no DHT: pjpg takes
+them, as libjpeg-turbo does). pjpg regenerates each image's scans from the coefficients and
+the side information it keeps (padding bits, end-of-band runs, bytes after the last scan)
+and recodes the image only if the regeneration equals the original. A progressive image
+whose last refinement scans are missing has its coefficients coded without the low bits no
+scan sent. An image inside another's APPn segments (an Exif or JFXX thumbnail) is coded as
+an image too, and the outer image's headers leave its bytes out. A Huffman-coded image the
+end of the file cuts short inside a scan (or right after one) is recoded up to the cut: its
+scans' MCUs that are whole are regenerated, the bytes after them kept as they are, and the
+blocks no scan reached are not coded. Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
+any predictor, point transform and sampling, with or without restart markers; each component
+in one scan at most) have their samples coded by a model of their own, and are recoded up to
+the cut too (a raw file cut short). Anything else (hierarchical images, lossless ones
+arithmetic-coded or with a component in two scans, damaged images, images cut short
+elsewhere or arithmetic-coded ones cut short, images it cannot reproduce) goes through the
+byte model as raw bytes, as does everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x04 0x03                       magic, format version 4, level 3
+"PJPG" 0x05 0x03                       magic, format version 5, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -198,20 +204,24 @@ range-coded:
     lossless:   as a JPEG part, the samples in the coefficients' place: for each
                 group of components of one size (all of them, or one by one),
                 the period of its mosaic (1 to 4: how far along a row the next
-                sample of the same colour is), the low bits zero in every
-                sample, the bits the samples use, then the samples row by row,
-                each as its difference from a prediction (version 4)
+                sample of the same colour is), the length of the rows the
+                samples are read in (the mosaic's row less it: a half, third
+                or quarter of it where one row holds several of the camera's;
+                version 5), the low bits zero in every sample, the bits the
+                samples use, then the samples row by row, each as its
+                difference from a prediction (version 4)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x04 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x05 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 to 3 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 4 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
-before cut images; version 3: before lossless images).
+before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
+and a lossless image's rows, which it reads as the mosaic's rows).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
@@ -231,7 +241,7 @@ IJG library writes one, with the standard Huffman tables, so that an image coded
 | `make nofp` | `./pjpg-nofp`, built with GCC's `-mgeneral-regs-only`, which refuses any floating-point or vector code; it must write the same archives |
 | `python3 -I test/planes.py FILE...` | the coefficient planes pjpg captures equal those komla-jpeg decodes (`test/kjplanes.cpp`): corpus 46 the same, 6 komla-jpeg does not decode |
 | `python3 -I test/trace.py FILE...` | the predictions, block by block, against komla-jpeg -3 (reference fits; images of one image and one stripe): corpus at least 99.85 % equal, the rest off by 1 or 2 (pjpg's integer DCT and fit outputs) |
-| `test/mkcorpus.py SRC.jpg DIR` | a corpus of variants of one photograph (Pillow), the cases around images, and five lossless images (RGB, a camera's Bayer mosaic, 16-bit grey with a point transform and restarts, a Canon sRAW's YCbCr with Y sampled 2x1, the Bayer mosaic cut short) |
+| `test/mkcorpus.py SRC.jpg DIR` | a corpus of variants of one photograph (Pillow), the cases around images (Motion JPEG frames among them), and five lossless images (RGB, a camera's Bayer mosaic, 16-bit grey with a point transform and restarts, a Canon sRAW's YCbCr with Y sampled 2x1, the Bayer mosaic cut short) |
 | `test/tabcheck.cpp` | `tables.inc` against its definition |
 
 ## Files

@@ -65,8 +65,8 @@ struct JPlane {
 // a lossless image's model (JModel::code_ll_group()); -DLL_* set these for
 // experiments (measured on crops of two CR2 and two DNG files, PLAN.md 16):
 //   LL_PAR  a sample's class with its component, each a fit and errors of
-//           its own: the row's parity and half (Canon's slices put two
-//           sensor rows in one row of the image)
+//           its own: the row's parity and half (X >= Xh; version 4: of the
+//           mosaic's row, whatever rows the samples are read in)
 //   LL_FD   the fast fit's forgetting, A -= A >> 5 at each solve; LL_FD2
 //           the slow one's (9); LL_TWO 0: the fast one alone
 //   LL_RIN  how many of the residuals around are inputs of the fits (7)
@@ -77,7 +77,7 @@ struct JPlane {
 //   LL_HB   0: the samples' range and the contexts' scale from the frame's
 //           precision, not from the bits the samples use
 #ifndef LL_PAR
-#define LL_PAR (y & 1) | (2 * x >= w) << 1
+#define LL_PAR (y & 1) | (X >= Xh) << 1
 #endif
 #ifndef LL_FD
 #define LL_FD 5
@@ -149,7 +149,7 @@ struct JModel : Model<f_DEC, LV> {
                  // archive of bytes alone needs none of their 800 KB)
   // lossless images (code_ll()): the fits and the predictions' errors by
   // class, the samples coded (the mixers' rate), the tables' rows
-  jols lfit[LL_NK], lfit2[LL_NK];
+  jols2 lfit[LL_NK];  // the fast and the slow fit (LL_FD, LL_FD2)
   i32 ll_nl[LL_NK][16];  // the blend's error by class and level (as ll_err's)
   i32 ll_err[LL_NK][LL_NP];
   u64 nsamp;
@@ -192,7 +192,6 @@ struct JModel : Model<f_DEC, LV> {
     }
     if (ll_on) {
       for (auto& f : lfit) f.Quit();
-      for (auto& f : lfit2) f.Quit();
       ll_on = false;
     }
     M::Quit();
@@ -720,7 +719,7 @@ struct JModel : Model<f_DEC, LV> {
   void code_ll(const JI& ji, short** pl) {
     if (!ll_on) {
       for (int k = 0; k < LL_NK; k++) {
-        lfit[k].Init(LL_NF, LL_FD), lfit2[k].Init(LL_NF, LL_FD2);
+        lfit[k].Init(LL_NF, LL_FD, LL_FD2);
         for (int j = 0; j < LL_NP; j++) ll_err[k][j] = 256;
         for (int j = 0; j < 16; j++) ll_nl[k][j] = 256;
       }
@@ -745,7 +744,8 @@ struct JModel : Model<f_DEC, LV> {
   // n components of one size, coded as one mosaic: a row of it the
   // components' rows interleaved sample by sample (a camera's raw row, when
   // its JPEG image holds the sensor's columns as components), in raster
-  // order. Each sample's residual from the blend of LL_NP predictions
+  // order, read in rows of M samples (the mosaic's row, or a part of it:
+  // ll_row()). Each sample's residual from the blend of LL_NP predictions
   // (eighths of a sample) by their tracked errors: the neighbours in its
   // component and gradients of them, the mosaic's neighbours (other
   // components'), and two least-squares fits (fast and slow) of the
@@ -756,23 +756,37 @@ struct JModel : Model<f_DEC, LV> {
   // colours of a camera's mosaic, and Canon's slices
   template <class JI>
   void code_ll_group(const JI& ji, short** pl, const int* cs, const int n) {
-    const int w = ji.bw[cs[0]], h = ji.bh[cs[0]], pt = ji.llpt[cs[0]];
-    const int M = w * n, PAD = 10, RS = M + 2 * PAD;
+    const int w = ji.bw[cs[0]], h0 = ji.bh[cs[0]], pt = ji.llpt[cs[0]];
+    const int M0 = w * n, PAD = 10;
+    const u64 T = (u64)M0 * (u64)h0;  // the samples
     word* P[4];
     sz st[4];
     for (int i = 0; i < n; i++) P[i] = (word*)pl[cs[i]], st[i] = (sz)ji.pw[cs[i]];
     // the mosaic's period per: how far along a row the next sample of the
     // same colour is (n, or 2 where a camera's mosaic is one component, or
     // four); the compressor's choice (ll_period()), coded
-    int per = ENC ? ll_period(P, st, n, w, h) : 0;
+    int per = ENC ? ll_period(P, st, n, w, h0) : 0;
     per = (int)this->ctl(kCtlLlPer, per - 1) + 1;
-    if (per < 1 || per > 4 || per > M) err_raise("corrupt stream: a lossless image's period of %d", per);
+    if (per < 1 || per > 4 || per > M0) err_raise("corrupt stream: a lossless image's period of %d", per);
+    // the row the samples are read in: M of them (the mosaic's row M0, or
+    // a part of it where a row of the image holds several of the sensor's:
+    // Canon's slices); the compressor's choice (ll_row()), coded as M0 less
+    // it. The samples stay in their order
+    int M = M0;
+    if (ji.ll_rows) {
+      M = ENC ? ll_row(P, st, n, w, h0, per) : 0;
+      M = M0 - (int)this->ctl(kCtlLlRow, M0 - M);
+    }
+    if (M < per || M > M0 || 4 * M < M0 || M % n)
+      err_raise("corrupt stream: a lossless image read in rows of %d samples", M);
+    const int h = (int)((T + (u64)M - 1) / (u64)M), RS = M + 2 * PAD;
+    const int Xh = ji.ll_rows ? (M + 1) / 2 : n * ((w + 1) / 2);  // (LL_PAR)
     // the low bits zero in every sample (samples of fewer bits stored
     // shifted up), coded, and the samples coded without them; then the
     // bits they use (the highest set in any; a 14-bit camera's in a 16-bit
     // image), coded as the bits less those: the predictions' range and the
     // contexts' scale (a sample may still pass it: its value is coded whole)
-    const u32 ob = ENC ? ll_or(P, st, n, w, h) : 0;
+    const u32 ob = ENC ? ll_or(P, st, n, w, h0) : 0;
     int tz = ob ? __builtin_ctz(ob) : 0;
     tz = tz < ji.prec - pt - 1 ? tz : ji.prec - pt - 1;
     tz = (int)this->ctl(kCtlLlZero, tz);
@@ -797,6 +811,12 @@ struct JModel : Model<f_DEC, LV> {
     for (int X = -PAD; X < M + PAD; X++) mrow[X] = mid;
     i16* rrow[2] = {rsb.data() + PAD, rsb.data() + RS + PAD};
     const i16* zrow = rsb.data() + 2 * RS + PAD;
+    // per sample of the row, where it is in its plane (kNone: past a cut
+    // image's cut, or past the image's last sample)
+    const sz kNone = ~(sz)0;
+    Buf<sz> offs;
+    offs.Init(), offs.resize((sz)M);
+    sz* off = offs.data();
     for (int y = 0; y < h; y++) {
       this->v_ls.boost(nsamp >> 6);
       i32* cur = srow[y % 3];
@@ -807,20 +827,28 @@ struct JModel : Model<f_DEC, LV> {
       memset(rc - PAD, 0, (sz)RS * sizeof(i16));
       // left of the row: the row above's first samples of each colour
       for (int k = 1; k <= PAD; k++) cur[-k] = u1[(per - k % per) % per];
-      if (ENC)
-        for (int i = 0; i < n; i++) {
-          const word* pr = P[i] + (sz)y * st[i];
-          for (int x = 0; x < w; x++) cur[x * n + i] = pr[x] >> tz;
+      {
+        // (a cut image's samples past the cut are not coded: zero, as the
+        // compressor checked, cut_dead_zero())
+        u64 t = (u64)y * (u64)M;
+        int y0 = (int)(t / (u64)M0), X0 = (int)(t % (u64)M0);
+        int reach[4];
+        for (int i = 0; i < n; i++) reach[i] = ji.ll_reach(cs[i], y0);
+        for (int X = 0; X < M; X++, t++) {
+          const int i = X0 % n, x = X0 / n;  // (M a multiple of n: i is X % n)
+          off[X] = t < T && x < reach[i] ? (sz)y0 * st[i] + (sz)x : kNone;
+          if (++X0 == M0) {
+            X0 = 0, y0++;
+            for (int c = 0; c < n; c++) reach[c] = y0 < h0 ? ji.ll_reach(cs[c], y0) : 0;
+          }
         }
-      // a cut image's samples past the cut are not coded (zero, as the
-      // compressor checked: cut_dead_zero())
-      int reach[4];
-      for (int i = 0; i < n; i++) reach[i] = ji.ll_reach(cs[i], y);
-      for (int x = 0; x < w; x++) {
-        const int par = LL_PAR;
-        for (int i = 0; i < n; i++) {
-          const int X = x * n + i, col = (cs[0] + X % per) & 3, k = col << LL_KB | par;
-          if (x >= reach[i]) {
+        if (ENC)
+          for (int X = 0; X < M; X++) cur[X] = off[X] != kNone ? P[X % n][off[X]] >> tz : 0;
+      }
+      {
+        for (int X = 0; X < M; X++) {
+          const int i = X % n, par = LL_PAR, col = (cs[0] + X % per) & 3, k = col << LL_KB | par;
+          if (off[X] == kNone) {
             cur[X] = 0;
             continue;
           }
@@ -828,8 +856,8 @@ struct JModel : Model<f_DEC, LV> {
           const i32 NN = u2[X], NNW = u2[X - per], NNE = u2[X + per];
           const i32 L = cur[X - 1], LW = cur[X - 1 - per], LN = u1[X - 1], RN = u1[X + 1];
           const i32 LNN = u2[X - 1], RNN = u2[X + 1];
-          jols& F = lfit[k];
-          jols& F2 = lfit2[k];
+          jols& F = lfit[k].f[0];
+          jols& F2 = lfit[k].f[1];
           i32* errs = ll_err[k];
           i32 dp[LL_NP];
           dp[0] = 8 * W, dp[1] = 8 * N, dp[2] = 8 * q_clamp<i32>(W + N - NW, 0, maxv);
@@ -900,7 +928,7 @@ struct JModel : Model<f_DEC, LV> {
           this->tc_syms[STG_LS]++;
           const i32 v = (pi + r) & 0xFFFF;
           cur[X] = v;
-          if (!ENC) P[i][(sz)y * st[i] + x] = (word)(v << tz);
+          if (!ENC) P[i][off[X]] = (word)(v << tz);
           rc[X] = (i16)q_clamp<i32>(r, -32767, 32767);
           const i32 v8 = 8 * v;
           {
@@ -912,15 +940,17 @@ struct JModel : Model<f_DEC, LV> {
             i32 target = 4 * (i32)(ae < (1u << 20) ? ae : (1u << 20));
             errs[j] += (target - errs[j]) >> LL_TR;
           }
-          F.update(v - W);
-          if (LL_TWO) F2.update(v - W);
+          if (LL_TWO)
+            lfit[k].update(v - W);
+          else
+            F.update(v - W);
         }
       }
       // right of the row: its last samples of each colour
       for (int k = 1; k <= PAD; k++) cur[M - 1 + k] = cur[M - 1 + k - per * ((k + per - 1) / per)];
       nsamp += (u64)M;
     }
-    sb.Quit(), rsb.Quit();
+    sb.Quit(), rsb.Quit(), offs.Quit();
   }
 
   // the OR of the group's samples
@@ -950,6 +980,36 @@ struct JModel : Model<f_DEC, LV> {
     int best = n;
     for (int q = 1; q <= 4 && q <= M; q++)
       if (s[q] < s[best] && s[q] * 16 < s[n] * 15) best = q;
+    return best;
+  }
+
+  // the row the compressor reads the group's samples in: of the mosaic's
+  // row M0 and its halves, thirds and quarters (whole periods and
+  // components, at least 512 samples: a texture that repeats along the row
+  // passes the test below in a DNG's tile), the shortest that is a row of
+  // the image: with which W + N - NW (N that far back) predicts every 61st
+  // sample with less than 4/5 of the error it has with N two periods aside;
+  // M0 if none is (the 350D's CR2: half of it, two rows of the sensor in a
+  // row of the image)
+  static int ll_row(word* const* P, const sz* st, int n, int w, int h, int per) {
+    const int M0 = w * n;
+    const u64 T = (u64)M0 * (u64)h;
+    auto at = [&](u64 t) -> i32 {
+      const int X = (int)(t % (u64)M0);
+      return (i32)P[X % n][(sz)(t / (u64)M0) * st[X % n] + (sz)(X / n)];
+    };
+    int best = M0;
+    for (int f = 2; f <= 4; f++) {
+      const int D = M0 / f;
+      if (M0 % f || D % n || D % per || D < 512) continue;
+      u64 s = 0, sm = 0;  // (N that far back; two periods aside)
+      for (u64 t = (u64)D + (u64)3 * per; t < T; t += 61) {
+        const i32 v = at(t), W = at(t - per);
+        s += q_abs(v - (W + at(t - D) - at(t - D - per)));
+        sm += q_abs(v - (W + at(t - D - 2 * per) - at(t - D - 3 * per)));
+      }
+      if (s * 5 < sm * 4) best = D;
+    }
     return best;
   }
 

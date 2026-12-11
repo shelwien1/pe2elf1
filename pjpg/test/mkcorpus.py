@@ -5,7 +5,8 @@ Writes into OUTDIR, from one photograph SRC.jpg (re-encoded with Pillow):
 sequential and progressive images, 4:2:0, 4:2:2, 4:4:4, grey, CMYK,
 restart intervals, optimized Huffman tables, an odd size, a large and a
 small image; and the cases around images: two images back to back (also
-two with optimized tables), an image with an Exif thumbnail, an image with
+two with optimized tables), an image with an Exif thumbnail, Motion JPEG
+frames without DHT segments, an image with
 trailing bytes, cut images (sequential, progressive, with restarts), a lone SOI, random bytes after an SOI, text, an
 empty file; lossless (SOF3) images: RGB, a camera's 12-bit Bayer mosaic as
 two components (as a CR2 or DNG holds one), 16-bit grey with a point
@@ -94,6 +95,15 @@ def main():
     th = b.getvalue()
     th = th[:2] + th[4 + (th[4] << 8 | th[5]):] if th[2:4] == b'\xff\xe0' else th
     w('x_exif_thumb.jpg', a10[:2] + exif_app1(th) + a10[2:])
+    # Motion JPEG frames as a camera's AVI holds them (chunks '00dc'): the
+    # standard Huffman tables, and no DHT (the decoder takes those)
+    fr = b''
+    for k in range(3):
+        b = io.BytesIO()
+        im.crop((8 * k, 4 * k, 8 * k + 320, 4 * k + 240)).save(b, 'JPEG', quality=80, subsampling=1)
+        d = no_dht(b.getvalue())
+        fr += b'00dc' + struct.pack('<I', len(d)) + d + b'\0' * (len(d) & 1)
+    w('x_mjpeg_frames.bin', fr)
     # a progressive image and one with restart markers, cut inside a scan
     # (pjpg recodes them up to the cut)
     for n in ('a10_prog_420.jpg', 'a10_rst_420.jpg'):
@@ -132,6 +142,17 @@ def main():
     sraw = [[[sv(yc[0][y * 391 + x]) for x in range(391)] for y in range(260)]]
     sraw += [[[sv(yc[b][y * 391 + x]) for x in range(0, 391, 2)] for y in range(260)] for b in (1, 2)]
     w('ll_sraw15.jpg', ljpeg(sraw, 15, 0, 1, 0, [(2, 1), (1, 1), (1, 1)]))
+
+
+def no_dht(d):
+    """a JPEG without its DHT segments (those before the first scan)"""
+    out, i = bytearray(d[:2]), 2
+    while d[i + 1] != 0xDA:
+        n = 2 + (d[i + 2] << 8 | d[i + 3])
+        if d[i + 1] != 0xC4:
+            out += d[i:i + n]
+        i += n
+    return bytes(out + d[i:])
 
 
 def huffman(freq):

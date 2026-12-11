@@ -146,7 +146,16 @@ uint make_derived( uint isDC, uint tblno ) {
 
   if( tblno>=4 ) return 0;
   htbl = isDC ? &dc_huff_tbl_ptrs[tblno] : &ac_huff_tbl_ptrs[tblno];
-  if( htbl->sent_table==0 ) return 0;          // never defined by a DHT
+  if( htbl->sent_table==0 ) {
+    // never defined by a DHT: as libjpeg-turbo, the standard table (T.81
+    // K.3) for table 0 or 1 -- Motion JPEG frames leave those out
+    if( tblno>=2 ) return 0;
+    const pj::jstd_huff& s = pj::jstd_huffs[isDC?0:1][tblno];
+    htbl->bits[0] = 0;
+    for( l=1; l<=16; l++ ) htbl->bits[l] = s.p[l-1];
+    memcpy( htbl->huffval, s.p+16, size_t(s.n-16) );
+    htbl->sent_table = 1;
+  }
   t = &dtbl[isDC?0:1][tblno];
   t->pub = htbl;
 

@@ -2,7 +2,9 @@
 // write unchanged: the four Huffman tables of K.3, and the two quantization
 // tables of K.1 as the IJG library scales them by a quality of 1 to 100.
 // A header blob names such a table in a few bits instead of its bytes
-// (coro.inc, code_blob()). (Included by pjpg.inc, inside namespace pj.)
+// (coro.inc, code_blob()), and the parser takes the Huffman ones for a
+// scan's table 0 or 1 that no DHT defined (make_derived()). (Included by
+// pjpg.inc, inside namespace pj, before the parser.)
 
 // a DHT table's bytes after its Tc/Th byte: the 16 counts, then the values;
 // [class][0 luminance, 1 chrominance]

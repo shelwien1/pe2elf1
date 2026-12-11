@@ -31,9 +31,9 @@
 //   lossless    a lossless image (SOF3, Huffman) is a JPEG part whose
 //               samples take the coefficients' place (JModel::code_ll():
 //               per group of components of one size, ctl(kCtlLlPer),
-//               ctl(kCtlLlZero), ctl(kCtlLlBits), then the samples); the
-//               writer recomputes each scan's differences from them
-//               (version 4)
+//               ctl(kCtlLlRow) (version 5), ctl(kCtlLlZero), ctl(kCtlLlBits),
+//               then the samples); the writer recomputes each scan's
+//               differences from them (version 4)
 //
 // The parser objects (pjpg, from jpegdet) are inner coroutines that the codec
 // feeds and calls: jp parses a candidate image in the compressor and keeps
@@ -43,9 +43,11 @@
 
 static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // Version 2 (PLAN.md 14, M8): coefficients coded shifted (JInfo's sh) and
-// nested images; 3: cut images; 4: lossless images. The decompressor reads
-// versions 1 to 3 too, without what came later.
-const u8 kVersion = 4, kVersionMin = 1;
+// nested images; 3: cut images; 4: lossless images; 5: a lossless image's
+// rows (kCtlLlRow), and images whose scans take the standard Huffman tables
+// without a DHT (Motion JPEG). The decompressor reads versions 1 to 4 too,
+// without what came later.
+const u8 kVersion = 5, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -160,6 +162,7 @@ struct JInfo {
   int prec;
   bool ll_coded[4];
   u8 llsel[4], llpt[4];
+  bool ll_rows;  // version 5: the rows the samples are read in, coded
   // whether block (bx, by) of component c has no DC, no AC: past the cut
   bool cut_dead(int c, int bx, int by, bool ac) const {
     if (!cut || !(ac ? cut_ac[c] : cut_dc[c])) return false;
@@ -551,6 +554,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     memset(&ji, 0, sizeof ji);
     ji.cut_mcus = cm;
     memset(ji.sh, 0xFF, sizeof ji.sh);  // (no scan yet)
+    ji.ll_rows = ver >= 5;
     jq_start();
     for (;;) {
       uint r = jq->coro_call(jq);
