@@ -148,7 +148,8 @@ struct JInfo {
   // a cut image (version 3): its last scan, interleaved or not, stopped
   // after cut_mcus MCUs (coded before the coefficients; walk_info() keeps
   // it); cut_dc, cut_ac the components whose DC, AC no scan before it
-  // covered (j_cut_mcu())
+  // covered (j_cut_mcu()); of a lossless image (version 4), cut_dc the
+  // components of the cut scan (ll_reach())
   bool cut, cut_inter;
   bool cut_dc[4], cut_ac[4];
   u64 cut_mcus;
@@ -172,6 +173,16 @@ struct JInfo {
     if (!cut || (dc_coded[c] && !cut_dc[c]) || (ac_coded[c] && !cut_ac[c])) return n;
     u64 k = cut_inter ? cut_mcus * (u64)(hs[c] * vs[c]) : cut_mcus;
     return k < n ? k : n;
+  }
+  // the samples of row y of component c a lossless image's scans reached
+  // (bw[c], or of a cut scan's component those of its whole MCUs, as
+  // entropy.inc's ll_reach())
+  int ll_reach(int c, int y) const {
+    if (!cut || !cut_dc[c]) return bw[c];
+    const int H = cut_inter ? hs[c] : 1, V = cut_inter ? vs[c] : 1, mx = bw[c] / H;
+    if (mx < 1) return 0;
+    const u64 r = (u64)(y / V), full = cut_mcus / (u64)mx;
+    return r < full ? bw[c] : r > full ? 0 : (int)(cut_mcus % (u64)mx) * H;
   }
   // the blocks coded of component c: DC, AC
   int dc_w(int c) const { return dc_int[c] ? pw[c] : bw[c]; }
@@ -512,7 +523,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     bool cut = p.n_spans && p.spans[p.n_spans - 1].cut;
     if (p.fatal_for_decoding() || !p.saw_SOI || !p.saw_SOF || (!p.eoi_reached && !cut)) return false;
     if (p.sof_hier || p.sof_diff) return false;  // (arithmetic coding too: M8)
-    if (p.sof_lossless ? p.arith_code || cut : p.data_precision != 8 && p.data_precision != 12) return false;
+    if (p.sof_lossless ? p.arith_code : p.data_precision != 8 && p.data_precision != 12) return false;
     if (p.n_frame != 1 || p.f_hier_seen) return false;
     if (p.num_components < 1 || p.num_components > 4) return false;
     if (!p.n_spans || p.slog_bad || !p.cpl[0]) return false;
@@ -549,7 +560,7 @@ struct PjCoro : JModel<f_DEC, LV> {
             if (ji.sh[c][k] == 0xFF || ver < 2) ji.sh[c][k] = 0;
             ji.shifted |= ji.sh[c][k] != 0;
           }
-        if (ji.lossless && (ver < 4 || ji.cut)) return false;
+        if (ji.lossless && ver < 4) return false;
         return r == PJPG_QUIT && (cut_part ? !jq->eoi_reached : jq->eoi_reached) && ji.cut == cut_part && ji.nscans > 0 &&
                jq->at() == blob.size();
       }
@@ -576,6 +587,10 @@ struct PjCoro : JModel<f_DEC, LV> {
           jq->ll_extent((uint)c, w, h);
           if (w > p.cpw[c] || h > p.cph[c]) return false;
           ji.bw[c] = (int)w, ji.bh[c] = (int)h;
+        }
+        if (cut_part && (size_t)jq->at() == blob.size()) {  // the cut scan
+          ji.cut = true, ji.cut_inter = p.comps_in_scan > 1;
+          for (int i = 0; i < p.comps_in_scan; i++) ji.cut_dc[p.cs_cmp[i]] = true;
         }
         continue;
       }
@@ -889,6 +904,15 @@ struct PjCoro : JModel<f_DEC, LV> {
   // covers it, or the cut scan stopped before it: JModel::code_block()) is
   // zero in jp's planes, as the decompressor makes it
   bool cut_dead_zero() const {
+    if (ji.lossless) {  // (a sample a short: JModel::code_ll_group())
+      for (int c = 0; c < ji.nc; c++)
+        for (int y = 0; y < ji.bh[c]; y++) {
+          const short* r = jp->cpl[c] + (size_t)y * ji.pw[c];
+          for (int x = ji.ll_reach(c, y); x < ji.bw[c]; x++)
+            if (r[x]) return false;
+        }
+      return true;
+    }
     for (int c = 0; c < ji.nc; c++)
       for (int by = 0; by < ji.ph[c]; by++)
         for (int bx = 0; bx < ji.pw[c]; bx++) {

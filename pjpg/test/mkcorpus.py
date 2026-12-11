@@ -9,7 +9,8 @@ two with optimized tables), an image with an Exif thumbnail, an image with
 trailing bytes, cut images (sequential, progressive, with restarts), a lone SOI, random bytes after an SOI, text, an
 empty file; lossless (SOF3) images: RGB, a camera's 12-bit Bayer mosaic as
 two components (as a CR2 or DNG holds one), 16-bit grey with a point
-transform and restarts, a Canon sRAW's YCbCr with Y sampled 2x1. FIXTURES, if given, is a directory of small JPEGs (e.g.
+transform and restarts, a Canon sRAW's YCbCr with Y sampled 2x1, and the Bayer
+mosaic cut short. FIXTURES, if given, is a directory of small JPEGs (e.g.
 komla-jpeg's test fixtures), copied in as fx_*.jpg, dmg_*.jpg for those
 under a directory named 'damaged'; the derived cases then use tiny_420.jpg,
 tiny_progressive_444.jpg and tiny_meta.jpg when present."""
@@ -113,6 +114,10 @@ def main():
             v = 256 + px[x, y][ch] * 14 + int(nz.gauss(0, 6))
             cfa[x & 1][y][x >> 1] = min(max(v, 0), 4095)
     w('ll_cfa12.jpg', ljpeg(cfa, 12, 0, 1, 0))
+    # the same cut short inside its scan, as a raw file whose copy stopped
+    # (pjpg recodes it up to the cut)
+    d = ljpeg(cfa, 12, 0, 1, 0)
+    w('ll_cut_cfa12.jpg', d[: len(d) * 3 // 5])
     g = big.convert('L').resize((300, 200), Image.LANCZOS)
     gd = list(g.tobytes())
     gray = [[gd[y * 300 + x] * 257 for x in range(300)] for y in range(200)]

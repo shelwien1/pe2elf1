@@ -812,10 +812,18 @@ struct JModel : Model<f_DEC, LV> {
           const word* pr = P[i] + (sz)y * st[i];
           for (int x = 0; x < w; x++) cur[x * n + i] = pr[x] >> tz;
         }
+      // a cut image's samples past the cut are not coded (zero, as the
+      // compressor checked: cut_dead_zero())
+      int reach[4];
+      for (int i = 0; i < n; i++) reach[i] = ji.ll_reach(cs[i], y);
       for (int x = 0; x < w; x++) {
         const int par = LL_PAR;
         for (int i = 0; i < n; i++) {
           const int X = x * n + i, col = (cs[0] + X % per) & 3, k = col << LL_KB | par;
+          if (x >= reach[i]) {
+            cur[X] = 0;
+            continue;
+          }
           const i32 W = cur[X - per], WW = cur[X - 2 * per], N = u1[X], NW = u1[X - per], NE = u1[X + per];
           const i32 NN = u2[X], NNW = u2[X - per], NNE = u2[X + per];
           const i32 L = cur[X - 1], LW = cur[X - 1 - per], LN = u1[X - 1], RN = u1[X + 1];

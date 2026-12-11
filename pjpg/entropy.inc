@@ -923,7 +923,7 @@ uint decode_scan( void ) {
   e_cut = 0; e_cut_mcus = 0;
   // (pjpg) capturing a Huffman scan whose data the input's end cuts short:
   // the MCUs it holds whole, and no more (cap_undo_mcu())
-  uint cutting = f_capture && f_cut && !arith_code && !sof_lossless;
+  uint cutting = f_capture && f_cut && !arith_code;
   uint sl0;
 
   // Every way per_scan_setup() can fail is a hard error in libjpeg -- a zero
@@ -1126,11 +1126,13 @@ uint e_cut, e_cut_mcus;
 
 // the current MCU's blocks as they were before this scan decoded it: a
 // sequential scan and a first scan found its coefficients zero, a
-// refinement scan their bit Al clear (T.81 G.1.2)
+// refinement scan their bit Al clear (T.81 G.1.2); a lossless scan its
+// samples
 void cap_undo_mcu( void ) {
   uint blkn,k;
   for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
     short* b = cblk[blkn];
+    if( sof_lossless ) { *b = 0; continue; }
     if( progressive_mode==0 ) { bzero( b, 64 ); continue; }
     if( Ss==0 ) { b[0] = Ah==0 ? short(0) : short( b[0] & ~(1<<Al) ); continue; }
     for( k=uint(Ss); (k<=uint(Se)) && (k<64); k++ ) {
@@ -1338,9 +1340,20 @@ uint ll_first( uint c, uint y ) {
   if( comps_in_scan>1 ) rr *= uint(comp_info[c].v_samp_factor);
   return (y==0) || (rr && (y % rr==0));
 }
-// the scan's differences, captured, made samples
+// the samples of row y of component c a scan cut after k MCUs reached
+// (as coro.inc's JInfo::ll_reach())
+uint ll_reach( uint c, uint y, uint k ) {
+  uint w,h,H,V,r,full;
+  ll_extent( c, w, h );
+  H = comps_in_scan>1 ? uint(comp_info[c].h_samp_factor) : 1;
+  V = comps_in_scan>1 ? uint(comp_info[c].v_samp_factor) : 1;
+  r = y / V; full = k / MCUs_per_row;
+  return r<full ? w : r>full ? 0 : (k % MCUs_per_row)*H;
+}
+// the scan's differences, captured, made samples (a cut scan's, those of
+// its whole MCUs: the samples their predictions use are of those too)
 void cap_ll_undiff( void ) {
-  uint ci,c,w,h,x,y,first;
+  uint ci,c,w,h,x,y,first,xe;
   for( ci=0; ci<uint(comps_in_scan); ci++ ) {
     c = cs_cmp[ci];
     if( (c>=4) || (cpl[c]==0) ) continue;
@@ -1350,7 +1363,8 @@ void cap_ll_undiff( void ) {
     for( y=0; y<h; y++ ) {
       first = ll_first( c, y );
       word* r = p + size_t(y)*cpw[c];
-      for( x=0; x<w; x++ ) r[x] = word( r[x] + ll_pred( p, cpw[c], x, y, first, Ss, data_precision, Al ) );
+      xe = e_cut ? ll_reach( c, y, e_cut_mcus ) : w;
+      for( x=0; x<xe; x++ ) r[x] = word( r[x] + ll_pred( p, cpw[c], x, y, first, Ss, data_precision, Al ) );
     }
   }
 }

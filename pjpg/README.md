@@ -1,8 +1,9 @@
 # pjpg
 
 A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in it
-with a context-mixing model of their DCT coefficients, and codes every other byte with a
-byte model; `pjpg d` restores the file bit for bit.
+with a context-mixing model of their DCT coefficients (of a lossless image's samples: camera
+raw files), and codes every other byte with a byte model; `pjpg d` restores the file bit for
+bit.
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -29,7 +30,7 @@ three runs of each file, totals over each set:
 |---|---:|---:|---:|---:|---:|---:|---:|
 | photographs not used in tuning | 19 | 940,741 | 653,453 | 635,043 | -2.82 % | 3.26 s, 2.19 s | 3.18 s, 2.13 s |
 | the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,191,056 | -2.03 % | 11.31 s, 7.49 s | 11.55 s, 7.47 s |
-| test corpus | 33 | 9,292,117 | 6,232,316 | 6,000,890 | -3.71 % | 37.81 s, 23.65 s | 38.08 s, 23.98 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 6,000,890 | -3.71 % | 37.81 s, 23.65 s | 38.08 s, 23.98 s |
 | its four largest files | 4 | 5,349,400 | 3,204,600 | 3,115,732 | -2.77 % | 23.98 s, 14.70 s | 26.65 s, 15.58 s |
 | text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 31,027 | -13.30 % | 0.37 s, 0.25 s | 0.36 s, 0.26 s |
 | text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,127 | -1.72 % | 1.40 s, 1.02 s | 1.53 s, 1.06 s |
@@ -84,6 +85,29 @@ against the input:
 
 On the arithmetic-coded images pjpg takes about the time it takes on the same images
 Huffman-coded.
+
+Nor does komla-jpeg support lossless JPEG (SOF3), in which Canon's CR2 and DNG raw files hold
+the sensor's samples. Whole raw files (their previews, thumbnails and other bytes included),
+and the test corpus's lossless images; times are CPU seconds, compressing and decompressing:
+
+| File | Samples | Input | pjpg | Size | Compress | Decompress |
+|---|---:|---:|---:|---:|---:|---:|
+| Canon EOS 350D, CR2 | 8,185,248 | 10,586,467 | 7,947,343 | -24.93 % | 14.89 s | 15.39 s |
+| Canon EOS 20D, CR2 | 8,486,560 | 7,489,116 | 6,285,816 | -16.07 % | 9.15 s | 9.82 s |
+| Google Pixel, DNG (192 tiles) | 12,582,912 | 13,586,704 | 11,161,202 | -17.85 % | 13.78 s | 14.55 s |
+| Canon EOS 5D Mark III, DNG (384 tiles) | 25,165,824 | 23,206,642 | 19,815,987 | -14.61 % | 33.18 s | 34.40 s |
+| the 350D's CR2 cut at 7,000,000 bytes | 3,791,902 | 7,000,000 | 5,113,387 | -26.95 % | 10.12 s | 10.01 s |
+| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 289,253 | -24.16 % | 0.52 s | 0.57 s |
+| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 411,062 | -10.27 % | 0.45 s | 0.49 s |
+| corpus: 16-bit grey, point transform 1, restarts | 60,000 | 88,018 | 81,045 | -7.92 % | 0.07 s | 0.08 s |
+| corpus: 15-bit YCbCr, Y sampled 2x1 (sRAW) | 203,840 | 292,471 | 272,286 | -6.90 % | 0.24 s | 0.26 s |
+| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,542 | -11.39 % | 0.30 s | 0.31 s |
+
+The raw files' samples take 5.37 (350D), 5.69 (20D), 6.96 (Pixel) and 6.00 (5D Mark III)
+bits each; the rest of each file is its JPEG previews, recoded as JPEG images, and in the
+CR2s an uncompressed RGB thumbnail coded as bytes. Each takes about 1.1 µs a sample,
+compressing or decompressing. The cut CR2 took 5,700,085 bytes when its cut raw image was
+coded as bytes.
 
 Peak memory, compressing and decompressing: 107 and 104 MB for a 1.6 MB progressive 4:4:4
 image (komla-jpeg 178 and 220 MB), 27 MB for a 146 KB image (54 and 50 MB), 13 MB for a
@@ -141,14 +165,18 @@ another's APPn segments (an Exif or JFXX thumbnail) is coded as an image too, an
 image's headers leave its bytes out. A Huffman-coded image the end of the file cuts short
 inside a scan (or right after one) is recoded up to the cut: its scans' MCUs that are whole are
 regenerated, the bytes after them kept as they are, and the blocks no scan reached are not
-coded. Anything else (lossless or hierarchical images, damaged images, images cut short
-elsewhere or arithmetic-coded ones cut short, images it cannot reproduce) goes through the
-byte model as raw bytes, as does everything around the images.
+coded. Lossless images (SOF3, Huffman-coded, 2 to 16 bits, any predictor, point transform
+and sampling, with or without restart markers; each component in one scan at most) have
+their samples coded by a model of their own, and are recoded up to the cut too (a raw file
+cut short). Anything else (hierarchical images, lossless ones arithmetic-coded or with a
+component in two scans, damaged images, images cut short elsewhere or arithmetic-coded ones
+cut short, images it cannot reproduce) goes through the byte model as raw bytes, as does
+everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x03 0x03                       magic, format version 3, level 3
+"PJPG" 0x04 0x03                       magic, format version 4, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -165,18 +193,25 @@ range-coded:
                 scan writer (end-of-band decisions, then padding bits and tail)
     cut JPEG:   as a JPEG part, its headers ending with the cut scan's header;
                 after them, the number of that scan's whole MCUs (the writer
-                regenerates them, and that scan's tail is the rest of the input)
+                regenerates them, and that scan's tail is the rest of the input);
+                a lossless image's samples past them are not coded
+    lossless:   as a JPEG part, the samples in the coefficients' place: for each
+                group of components of one size (all of them, or one by one),
+                the period of its mosaic (1 to 4: how far along a row the next
+                sample of the same colour is), the low bits zero in every
+                sample, the bits the samples use, then the samples row by row,
+                each as its difference from a prediction (version 4)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x03 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x04 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 ```
 
-`pjpg d` reads version 1 and 2 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 3 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
-before cut images).
+before cut images; version 3: before lossless images).
 
 One model state and one coder run through the whole archive; every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
@@ -196,7 +231,7 @@ IJG library writes one, with the standard Huffman tables, so that an image coded
 | `make nofp` | `./pjpg-nofp`, built with GCC's `-mgeneral-regs-only`, which refuses any floating-point or vector code; it must write the same archives |
 | `python3 -I test/planes.py FILE...` | the coefficient planes pjpg captures equal those komla-jpeg decodes (`test/kjplanes.cpp`): corpus 46 the same, 6 komla-jpeg does not decode |
 | `python3 -I test/trace.py FILE...` | the predictions, block by block, against komla-jpeg -3 (reference fits; images of one image and one stripe): corpus at least 99.85 % equal, the rest off by 1 or 2 (pjpg's integer DCT and fit outputs) |
-| `test/mkcorpus.py SRC.jpg DIR` | a corpus of variants of one photograph (Pillow), and the cases around images |
+| `test/mkcorpus.py SRC.jpg DIR` | a corpus of variants of one photograph (Pillow), the cases around images, and five lossless images (RGB, a camera's Bayer mosaic, 16-bit grey with a point transform and restarts, a Canon sRAW's YCbCr with Y sampled 2x1, the Bayer mosaic cut short) |
 | `test/tabcheck.cpp` | `tables.inc` against its definition |
 
 ## Files

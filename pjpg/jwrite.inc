@@ -413,15 +413,16 @@ template<class H> uint enc_scan_ar( H& h ) {
 // modulo 2^16: its magnitude's category with the DC table (16 for 32768,
 // with no bits), then the bits.
 template<class H> uint enc_scan_ll( H& h ) {
-  uint m,mcus,ri,rst,blkn,c,n,v,row,col,x,y,tbl,d;
+  uint m,mcus,mend,ri,rst,blkn,c,n,v,row,col,x,y,tbl,d;
   int pr,dv;
-  if( w_cut ) return 0;
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
   mcus = MCUs_per_row * MCU_rows_in_scan;
   ri = restart_interval;
   if( ri % MCUs_per_row ) return 0;
+  mend = mcus;   // (a cut scan: its whole MCUs, as enc_scan())
+  if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
   rst = 0;
-  for( m=0; m<mcus; m++ ) {
+  for( m=0; m<mend; m++ ) {
     if( ri && m && (m%ri==0) ) {
       n = w_pad_len();
       v = h.pad( n );
@@ -451,9 +452,11 @@ template<class H> uint enc_scan_ll( H& h ) {
     }
     if( w_err ) return 0;
   }
-  n = w_pad_len();
-  v = h.pad( n );
-  w_put( h, v, n );
+  if( !w_cut ) {
+    n = w_pad_len();
+    v = h.pad( n );
+    w_put( h, v, n );
+  } else w_nbits = 0;
   h.tail();
   return !w_err;
 }
