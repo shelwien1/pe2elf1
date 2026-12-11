@@ -7,6 +7,7 @@
 #  before format 159), against the residuals' spread and how far the fit's value lies from its
 #  index.  Its parameters start as smd's, tuned on 9 streams' dumps without their WAVs.
 
+#@slow ab hw pk pm bd cv xp wn tr
 Prefix D9_smn
 Debug 1
 Const 0

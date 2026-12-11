@@ -65,6 +65,12 @@ sub use_var {
 
 while( <I1> ) {
   s/\r//g;
+  # `#@slow v ...`: variables that change seldom from one make() to the next (a subband's, not a
+  # sample's), whose terms the folded build sums once for each new set of their values (gen_split())
+  if( /^\s*\#\@slow\s+(.*?)\s*$/ ) {
+    $slow{$_} = 1 for split(/\s+/, $1);
+    next;
+  }
   s/\#(.*)$//g;
   # Strip what the comment left behind.  Every pattern-bearing regex below
   # captures to end of line, so a single trailing space survives into the
@@ -98,6 +104,7 @@ while( <I1> ) {
     $vfactors{$index} = [];
     $count{$index} = 1;
     $maps{$index} = "";
+    $terms{$index} = [];
   } elsif( /^\s*Number\s+(.*?),\s*(.*?)\s*,\s*(.*?)!(.*)/ ) {
     print "Number: <$1><$2><$3><$4>\n";
     binary($4);
@@ -117,6 +124,7 @@ while( <I1> ) {
     if( $const==0 ) {
       push @{$vfactors{$index}}, "${prefix}_${tag}.Size";
       $code{$index} .= "\n${prefix}_${tag}.inc( $index, $var );";
+      $mapped{$index} = 1;
       $maps{$index} .= ($debug>0?'p':'m')."mask( ${prefix}_${tag}, \"$map\" );\n"
     } else {
       if( $ccount>0 ) {
@@ -147,6 +155,7 @@ while( <I1> ) {
           } else { $p++; }
         }
         $code{$index} .= "\n$index = ($index<<$ccount) + (" . join(' + ', @terms) . "); // $map";
+        push @{$terms{$index}}, [1 << $ccount, "(" . join(' + ', @terms) . ")", $var];
       }
     }
   } elsif( /^\s*(.*?):\s*(.*?),\s*(.*?)!(.*?)\s*$/ ) {
@@ -159,6 +168,7 @@ while( <I1> ) {
     if( $const==0 ) {
       push @{$vfactors{$index}}, "${prefix}_${tag}.Size";
       $code{$index} .= "\n${prefix}_${tag}.inc( $index, $var );";
+      $mapped{$index} = 1;
       $maps{$index} .= ($debug>0?'p':'m')."desc( ${prefix}_${tag}, $base, \"$map\" );\n"
     } else {
       push @{$vfactors{$index}}, "$ccount";
@@ -172,6 +182,7 @@ while( <I1> ) {
       # pmap[] regardless, so both builds bucket the same way.
       if( $ccount > 3 ) {
         $code{$index} .= "\n$index = $index*$ccount + ${prefix}_${tag}[__min($lmap,__max(0,($var)-($base-1)))];";
+        push @{$terms{$index}}, [$ccount, "${prefix}_${tag}[__min($lmap,__max(0,($var)-($base-1)))]", $var];
         $j = 0; 
         $q = sprintf( "static const %s ${prefix}_${tag}[$lmap+1]={ ", (($ccount<256)?"byte":"word") );
         $c = "";
@@ -191,6 +202,7 @@ while( <I1> ) {
             $j++;
           }
           $code{$index} .= "\n$index = $index*$ccount + ($c);";
+          push @{$terms{$index}}, [$ccount, "($c)", $var];
         }
       }
     }
@@ -200,6 +212,80 @@ while( <I1> ) {
 }
 
 close I1;
+
+# The folded build's indices where the .idx names slow variables (`#@slow`): an index is the
+# sum of its terms' values each times the sizes of the terms after it, so the terms of slow
+# variables alone sum apart, once for each new set of those variables' values (kept in a static,
+# a pure function of them: none of the model's state), and the rest by Horner's rule with each
+# size the product of its own and the slow terms' before it. The same integers: a mapped index
+# (the tuning build's), one whose sizes pass 2^31, or one of no slow terms is made as before.
+sub names_of {
+  my ($e) = @_; my @n = ();
+  while( $e =~ /\b([A-Za-z_]\w*)\b(\s*\()?/g ) { push @n, $1 unless defined $2; }
+  return @n;
+}
+sub gen_split {
+  my ($ident, @ix) = @_;
+  my (@keys, %iskey, $pre, $post, $nc);
+  $pre = ""; $post = ""; $nc = 0;
+  for my $i (@ix) {
+    my @t = @{$terms{$i} || []};
+    my ($ns, $big) = (0, 0);
+    my $vol = 1;
+    for my $x (@t) {
+      my @n = names_of($x->[2]);
+      $x->[3] = (@n && !grep { !$slow{$_} } @n) ? 1 : 0;
+      $ns += $x->[3];
+      $vol *= $x->[0];
+    }
+    $big = $vol >= 2147483647;
+    if( $mapped{$i} || !$ns || $big ) {
+      my $c = $code{$i};
+      $c =~ s/\n/\n$ident/gs;
+      $post .= "$c\n";
+      next;
+    }
+    for my $x (@t) {
+      next unless $x->[3];
+      for my $n (names_of($x->[2])) { push @keys, $n unless $iskey{$n}++; }
+    }
+    # (Horner's rule over the terms of one kind, k: the sizes of the others folded into the next one's)
+    my $horner = sub {
+      my ($k, $v) = @_;
+      my ($s, $m, $first) = ("", 1, 1);
+      for my $x (@t) {
+        if( $x->[3] != $k ) { $m *= $x->[0]; next; }
+        if( $first ) { $s .= "\n$v = $x->[1];"; $first = 0; }
+        else { $s .= "\n$v = $v*" . ($m * $x->[0]) . " + $x->[1];"; }
+        $m = 1;
+      }
+      return ($s, $m, $first);
+    };
+    my ($ss, $sm) = $horner->(1, "t_");
+    $ss .= "\nK_.c[$nc] = t_*$sm;" if $sm != 1;
+    $ss .= "\nK_.c[$nc] = t_;" if $sm == 1;
+    $ss =~ s/\n/\n$ident  /gs;
+    $pre .= $ss;
+    my ($fs, $fm, $none) = $horner->(0, $i);
+    if( $none ) { $fs = "\n$i = K_.c[$nc];"; }
+    elsif( $fm != 1 ) { $fs .= "\n$i = $i*$fm + K_.c[$nc];"; }
+    else { $fs .= "\n$i += K_.c[$nc];"; }
+    $fs =~ s/\n/\n$ident/gs;
+    $post .= "$fs\n";
+    $nc++;
+  }
+  return join('', map { my $c = $code{$_}; $c =~ s/\n/\n$ident/gs; "$c\n" } @ix) unless $nc;
+  my $nk = scalar @keys;
+  my $cmp = join(' || ', map { "$keys[$_] != K_.k[$_]" } 0 .. $nk - 1);
+  my $set = join(' ', map { "K_.k[$_] = $keys[$_];" } 0 .. $nk - 1);
+  my $o = "\n${ident}static struct { int k[$nk]; int c[$nc]; int ok; } K_;"
+        . "  // (the slow terms' sums: " . join(' ', @keys) . ")";
+  $o .= "\n${ident}if( UNLIKELY( !K_.ok || $cmp ) ) {";
+  $o .= "\n${ident}  int t_;";
+  $o .= "\n${ident}  K_.ok = 1; $set";
+  $o .= "$pre\n${ident}}";
+  return "$o\n$post";
+}
 
 open I2, "<$file1" or die "idx2inc.pl: no template for $file ($file1)\n";
 ($fam = $prefix) =~ s/^[^_]*_//;
@@ -252,6 +338,10 @@ while( <I2> ) {
   if( /^(\s*)MakeIndex\s+([^\s]+)/ ) {
     $ident = $1;
     ($idx=$2) =~ s/\s//;
+    if( %slow ) {
+      $body .= gen_split($ident, split(",",$idx));
+      next;
+    }
     for( split(",",$idx) ) {
       $c = $code{$_};
       $c =~ s/\n/\n$ident/gs;

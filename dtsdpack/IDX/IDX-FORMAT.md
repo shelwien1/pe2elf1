@@ -58,7 +58,16 @@ sed 's/^Const 0/Const 1/' "$f" > "IDX/$b-const.idx"
 Prefix <name>      # prefix for every generated identifier: G0 -> G0_MLR
 Debug <0|1>        # default for the lines that follow
 Const <0|1>        # default for the lines that follow
+#@slow <var>...    # variables that change seldom from one MakeIndex to the next
 ```
+
+`#@slow` (a comment to anything but `idx2inc.pl`) names variables that keep their values over
+many calls of the index builder, a subband's rather than a sample's. In the folded form an index
+is the sum of its terms' values, each times the sizes of the terms after it, so the terms that
+read only those variables can be summed apart: once for each new set of their values, into a
+static that `MakeIndex` checks the variables against, the other terms summed by Horner's rule at
+every call and that sum added. The indices are the same integers. An index still mapped (the
+tuning form's), one whose sizes pass 2^31, or one with no such term is made as without it.
 
 ## 3. Line modifiers
 

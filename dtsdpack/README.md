@@ -4583,6 +4583,46 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   (FATE's 8 and 9); the weights' steps 1/32, 5 and 6 bigger (FATE's 16 each); the flag against the
   pair before, the same. The predictors (alone 47 and 97 smaller, FATE's 2 bigger each): the ring
   kept through an inactive subband, the same.
+  And the same output, sooner without the WAV. A family's index builder (idx2inc.pl's MakeIndex)
+  sums each index's terms by Horner's rule at every call, and smn's is called for every decision of
+  a sample's index that its family codes (D9_smn_make(), 3.0% of the instructions compressing
+  `dts_es.dtsc` without its WAV); its .idx now names the variables that keep their values over many
+  calls, a subband's rather than a sample's (`#@slow ab hw pk pm bd cv xp wn tr`, IDX-FORMAT.md's),
+  and the terms that read only those are summed apart, once for each new set of their values, into a
+  static the builder checks them against, the others by Horner's rule on top of that sum at every
+  call: the same integers (the builder 2.5% of the instructions, the sums' check with it). And where
+  the WAV has no samples, find_alignment() returns after its first search (from the stream's loud
+  start find_bind() would bind none either, and the WAV, never read, needs no rewinding), and
+  align_at() stops gathering probes after the first frame's (find_bind() binds none of a WAV of no
+  samples at once, whatever the probes, and reads none of them): the probes of the rest of the
+  window, the loud start's search and its frames no more. Callgrind: compressing `dts_es.dtsc`
+  without its WAV 13233.2 million instructions to 13076.0 (1.19% fewer: the builder 0.51%, the
+  alignment 0.69%), decompressing it 13058.9 to 12992.0 (0.51%, the builder's); the DTS:X sample
+  without its WAV 80.33 million to 79.40 compressing (1.15%) and 78.69 to 78.33 decompressing
+  (0.46%), FATE's 7-frame XCH sample without its 127.65 to 124.69 (2.32%) and 121.96 to 121.67
+  (0.24%), its `x96_51_24_96_1509.dtsc` without its 222.82 to 217.00 (2.61%) and 210.80 to 210.38
+  (0.20%); the three with their WAVs 559 to 1420 instructions more compressing, the same
+  decompressing; the minor page faults of the X96 sample without its WAV 70 fewer compressing, the
+  others' within 31 of format 251's. By 60 runs paired with format 251's build, every sample of the
+  check list takes the same time but the DTS:X sample without its WAV compressing, 1.7% less (2.9%
+  to 0.6% less), FATE's XCH sample without its WAV compressing, 2.0% less (3.1% to 1.0% less), and
+  FATE's X96 sample without its WAV compressing, 2.3% less (3.7% to 1.8% less): `dts_es.dtsc`
+  without its WAV 0.9% less compressing (2.4% less to 0.9% more) and 0.5% less decompressing (2.3%
+  less to 0.6% more), the DTS:X sample without its WAV 1.1% less decompressing (2.7% less to 0.3%
+  more), FATE's X96 sample without its WAV 0.8% less decompressing (3.0% less to 2.6% more), with
+  their WAVs `dts_es.dtsc` 0.4% more compressing (1.4% less to 3.0% more) and 0.6% less
+  decompressing (2.8% less to 1.3% more), the DTS:X sample the same compressing (2.2% less to 1.1%
+  more), FATE's X96 sample 0.6% less compressing (2.2% less to 2.0% more) and 0.2% less
+  decompressing (0.9% less to 0.8% more), its XCH sample 0.1% more compressing (2.1% less to 1.5%
+  more). By the medians of 15 runs interleaved with it and with the builds of formats 245 and 252,
+  three times on the host idle (an attempt between the first and second noisy), every sample of the
+  check list at 300 KB/s or more both ways: the least `dts_es.dtsc` without its WAV compressing in
+  the first round, 310 (format 251's build 306), `dts_es.dtsc` without its WAV decompressing in the
+  second, 317 (format 251's 314, the DTS:X sample with its WAV compressing), and `dts_es.dtsc`
+  without its WAV compressing in the third, 322 (format 251's 330); `dts_es.dtsc` without its WAV
+  310, 326 and 322 compressing and 315, 317 and 340 decompressing (format 251's build 306, 322 and
+  330, and 312, 316 and 331), the DTS:X sample without its WAV 324, 355 and 370 compressing and 333,
+  340 and 349 decompressing (format 251's 316, 347 and 365, and 318, 341 and 351).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
