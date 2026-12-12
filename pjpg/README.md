@@ -110,7 +110,12 @@ of step without failing (its data running out MCUs short, every MCU after it in 
 place): the 120 copies take 40,441,860 bytes (19 smaller, none larger), the CMYK ones whose
 damage decoded silently 349,057 to 349,555 instead of 359,863 to 379,406, and 52 copies
 damaged in 2 or 3 places 19,194,022 instead of 19,230,323; 42 copies with a stray marker
-written into their scan data take 6,580,529 instead of 8,113,786.
+written into their scan data take 6,580,529 instead of 8,113,786. Since then (the compressor
+alone) a progressive AC first scan that damage left out of step without failing is realigned
+too, and a refinement scan's: the 120 copies take 39,482,402 bytes (17 smaller, one 944
+larger), a 1.5 MB 4:4:4 progressive one with 7 bytes deleted at a fifth 900,784 instead of
+1,093,964 (undamaged 900,495), and the 52 copies damaged in 2 or 3 places 18,849,601 (12
+smaller, one 4 larger).
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -322,6 +327,14 @@ either end of a gap into it (a block whose AC sum is 3 times the greatest of the
 above or more), and where a scan's data runs out MCUs short after damage that decoded
 without failing, finds the row and column where the MCUs went out of step (the rows' ends
 jump by the shift; the column from the DC values above and below) and starts a gap there.
+A progressive AC first scan has no DC values: there the place is where its blocks stop
+agreeing with the image at their own places and agree with it d places on (with coefficients
+1 and 2, against the DC gradients; above them, their counts of values against the magnitudes
+the scans before gave the coefficients below), d from the data left over after the last
+block or the shift that agrees best; a refinement scan's is where the coefficients it makes
+nonzero stop agreeing in sign with the DC gradients. Being guesses, the compressor also
+parses the image without them and keeps them only if they leave at most 512 bytes more as
+they are.
 An SOI inside a scan's data with no marker after it (a byte damaged to FF before a D8) is
 the damage's data, not a second image, and the search for where the data resumes passes
 over such stray markers.

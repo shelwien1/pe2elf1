@@ -184,7 +184,7 @@ struct pjpg : Coroutine, pjpg0 {
     bzero( dtbl_ok[0] ); bzero( dtbl_ok[1] );
     nz_free();
     cap_free();
-    n_spans = 0; slog_n = 0; slog_bad = 0; scan_ready = 0;
+    n_spans = 0; slog_n = 0; slog_bad = 0; scan_ready = 0; e_gapc = 0; bzero( e_rhn ); bzero( e_gbn );
   }
 
   void do_process( void ) {
@@ -200,7 +200,7 @@ struct pjpg : Coroutine, pjpg0 {
     n_restart=0; n_scan=0; n_scan_dec=0; n_scan_bad=0; n_soi=0;
     nz_free();
     cap_free();
-    n_spans = 0; slog_n = 0; slog_bad = 0; scan_ready = 0;
+    n_spans = 0; slog_n = 0; slog_bad = 0; scan_ready = 0; e_gapc = 0; bzero( e_rhn ); bzero( e_gbn );
     coro2_init();
 
     while(1) {
@@ -386,9 +386,13 @@ struct pjpg : Coroutine, pjpg0 {
           pending = decode_scan();
           if( sp ) {
             sp->end = at() - 2; sp->ok = e_scan_ok && (pending!=0); sp->bad = e_bad_at;
-            sp->bad_mcu = e_bad_mcu; sp->ri = uint(restart_interval); sp->dsy = e_dsy; sp->gst = e_gst;
+            sp->bad_mcu = e_bad_mcu; sp->ri = uint(restart_interval); sp->dsy = e_dsy; sp->gst = e_gst; sp->left = e_left; sp->dfl = e_dfl;
             sp->rsok = !arith_code && !restart_interval && !sof_lossless && !sof_ls && (!Ah ? !Ss || progressive_mode : Ss && progressive_mode);
             if( e_cut ) { sp->end = at(); sp->ok = 1; sp->cut = 1; sp->cut_mcus = e_cut_mcus; }
+            if( (e_blame<n_spans) && spans[e_blame].ok && !spans[e_blame].cut ) {   // (a scan before it: its data decoded from damage)
+              pj_span& b = spans[e_blame];
+              b.ok = 0; b.dsy = e_bdsy; b.left = 1; b.gst = ~0u; b.dfl = 0; b.bad_mcu = MCUs_per_row*MCU_rows_in_scan - 1;
+            }
           }
           if( pending==0 ) goto at_eof;
         } else if( arith_code && sof_lossless ) {

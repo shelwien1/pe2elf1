@@ -1261,8 +1261,13 @@ uint rs_ref_blk( uint b, uint& e ) {
 uint rs_find_ref( uint m ) {
   pj_gap& g = gp[gp_i];
   const uint mcus = MCUs_per_row * MCU_rows_in_scan;
-  const uint stop = ((gp_i+1<n_gp) && (gp[gp_i+1].k==g.k) && (gp[gp_i+1].ms<mcus)) ? gp[gp_i+1].ms : mcus;
+  uint stop = ((gp_i+1<n_gp) && (gp[gp_i+1].k==g.k) && (gp[gp_i+1].ms<mcus)) ? gp[gp_i+1].ms : mcus;
   const qword a = at();
+  if( cs_cmp[0]<4 )                    // (or at a gap of an earlier scan of the component, its band's: the history broken there)
+    for( uint j=0; j<e_gbn[cs_cmp[0]]; j++ ) {
+      const pj_gbrk& h = e_gb[cs_cmp[0]][j];
+      if( (h.k<g.k) && (h.ms>m) && (h.ms<stop) && (h.ss<=Se) && (h.se>=Ss) ) stop = h.ms;
+    }
   uint p, nb, lim, n, pos, b, b0, e, v, i, res, lo, hi, found = 0;
   qword work = 0, wmax;
   if( comps_in_scan!=1 || blocks_in_MCU!=1 || (a>=t_len) ) return 0;
@@ -1344,16 +1349,32 @@ uint rs_path( uint p, uint mcus, qword& work, qword wmax ) {
 uint rs_find( uint m ) {
   pj_gap& g = gp[gp_i];
   const uint mcus = MCUs_per_row * MCU_rows_in_scan;
-  const qword a = at();
+  qword a = at();
   uint p, nb, lim, rem, p0 = 0, r0 = 0, found = 0;
   qword work = 0, wmax;
   if( !t_src || e_marker || e_eof || restart_interval || arith_code || sof_lossless || sof_ls ) return 0;
   if( Ah ) return Ss && progressive_mode ? rs_find_ref( m ) : 0;
   if( (Ss && !progressive_mode) || (m+2>mcus) || (mcus>=(1u<<30)) || (a>=t_len) ) return 0;
+  uint kb = 0;
+  if( g.fl>m ) {                       // (a floor: from the decoder's next bit, its buffered bits' bytes before at())
+    uint k = uint(e_bits+7)>>3, q;
+    for( q=0; q<k; q++ ) {
+      if( !a ) return 0;
+      if( (a>=2) && (t_src[a-1]==0) && (t_src[a-2]==0xFF) ) { a -= 2; while( a && (t_src[a-1]==0xFF) ) a--; }
+      else a--;
+    }
+    kb = k*8 - uint(e_bits);
+  }
   if( !rs_destuff( a ) || !rs_n ) { rs_free(); return 0; }
   nb = rs_n*8;
   p = rs_from( a, g.pmin );
   if( p<rs_sp*8 ) p = rs_sp*8;
+  if( g.fl>m ) {                       // (none resuming before the bit the decoder's own path reaches block fl at:
+    uint c = EOBRUN, u;                // the blocks to fl decoded from the damage's zeros, the data after them good)
+    rs_seek( kb );
+    while( c<g.fl-m ) { u = rs_mcu(); if( !u ) break; c += u; }
+    if( (c>=g.fl-m) && (p<rs_pos()) ) p = rs_pos();
+  }
   lim = nb-p<RS_WINDOW ? nb : p+RS_WINDOW;
   wmax = qword(mcus)*4 + (1u<<20);
   for( ; p<lim; p++ ) {
@@ -1544,6 +1565,179 @@ uint rs_desync( uint s ) {
   free( z );
   return res;
 }
+// (compressing) a progressive AC first scan of one component, damage in
+// it decoding to d blocks too many or too few: the blocks after it are the
+// image's d blocks before or after. A block's values agree with what the
+// image has at its place (its own up to the damage, the place d blocks
+// before's after it): with coefficients 1 and 2 (Ss 1), its coefficients
+// 1 and 8 with the DC gradients across it (a smooth ramp: the AC value
+// against the gradient); above them (Ss > 1), its count of values with the
+// magnitude the scans before gave the coefficients below its band there
+// (texture in both).
+enum { RS_ACD_MAX = 64, RS_ACD_TAIL = 4096 };
+// block i has no values in Ss to Se
+uint rs_acempty( uint i ) {
+  const uint R = MCUs_per_row, c = cs_cmp[0], x = i%R, y = i/R;
+  if( (x>=cpw[c]) || (y>=cph[c]) ) return 0;
+  const short* b = cpl[c] + (size_t(y)*cpw[c]+x)*64;
+  for( int k=int(Ss); k<=int(Se); k++ ) if( b[jpeg_natural_order[k]] ) return 0;
+  return 1;
+}
+// block i's coefficients 1 and 8 against the DC gradients at block j
+// (0 at the image's edges); above them, its values counted times the bit
+// length of the sum of block j's magnitudes below Ss
+long long rs_acag( uint i, long long j ) {
+  const uint R = MCUs_per_row, H = MCU_rows_in_scan, c = cs_cmp[0];
+  if( (j<0) || (j>=(long long)R*H) ) return 0;
+  const uint ix = i%R, iy = i/R, jx = uint(j%R), jy = uint(j/R);
+  if( (ix>=cpw[c]) || (iy>=cph[c]) ) return 0;
+  const short* b = cpl[c] + (size_t(iy)*cpw[c]+ix)*64;
+  long long a = 0;
+  if( Ss>1 ) {
+    if( (jx>=cpw[c]) || (jy>=cph[c]) ) return 0;
+    const short* t = cpl[c] + (size_t(jy)*cpw[c]+jx)*64;
+    uint n = 0, e = 0, l = 0;
+    for( int k=int(Ss); k<=int(Se); k++ ) n += b[jpeg_natural_order[k]]!=0;
+    for( int k=1; k<int(Ss); k++ ) e += uint( abs( int(t[jpeg_natural_order[k]]) ) );
+    while( e ) { l++; e >>= 1; }
+    return (long long)n * l;
+  }
+  if( (jx>0) && (jx+1<R) ) a -= (long long)b[1] * ( rs_dc(c,jy,jx+1) - rs_dc(c,jy,jx-1) );
+  if( (Se>=2) && (jy>0) && (jy+1<H) ) a -= (long long)b[8] * ( rs_dc(c,jy+1,jx) - rs_dc(c,jy-1,jx) );
+  return a;
+}
+// the agreement over blocks lo to hi - 1 with each being the image's
+// block s before it
+long long rs_acsum( uint lo, uint hi, int s ) {
+  long long t = 0;
+  for( uint i=lo; i<hi; i++ ) t += rs_acag( i, (long long)i - s );
+  return t;
+}
+// The scan decoded to block n (n - d its data's: d from the data left
+// over, rs_leftn(), else 0: the d of 1 to RS_ACD_MAX times sg its last
+// RS_ACD_TAIL blocks or quarter agree the most with): the block after
+// which the blocks agree with the image's d before them better than with
+// their own places (the cumulated difference's most), back over a run of
+// mostly empty blocks just before it (zeros decoded: half of each 4 empty,
+// to d + 16 blocks), e_dfl then that block; ~0u if none.
+uint rs_acdsy( uint n, int d, int sg ) {
+  const uint R = MCUs_per_row, mcus = R*MCU_rows_in_scan;
+  if( !progressive_mode || !Ss || Ah || (comps_in_scan!=1) || (n<2*R) || (n>mcus) || (Se<Ss) ) return ~0u;
+  const uint T = n/4<RS_ACD_TAIL ? n/4 : RS_ACD_TAIL;
+  long long best = 0;
+  int s, bs = d;
+  if( !d ) for( s=1; s<=int(RS_ACD_MAX); s++ ) { long long t = rs_acsum( n-T, n, s*sg ); if( t>best ) { best = t; bs = s*sg; } }
+  if( !bs ) return ~0u;
+  long long P = 0, bp = 0;
+  uint cp = 0, ps;
+  for( uint i=0; i<n; i++ ) {
+    P += rs_acag( i, i ) - rs_acag( i, (long long)i - bs );
+    if( P>bp ) { bp = P; cp = i+1; }
+  }
+  if( !cp ) return ~0u;
+  const uint pl = uint( bs<0 ? -bs : bs ) + 16;
+  for( ps=cp; (ps>4) && (cp-ps<pl); ps-- ) {
+    uint e = 0;
+    for( uint q=1; q<=4; q++ ) e += rs_acempty( ps-q );
+    if( e<2 ) break;
+  }
+  e_dfl = ps<cp ? cp : 0;
+  return ps;
+}
+// a refinement scan's block i: its coefficients 1 and 2 this scan made
+// nonzero (at 1 << Al: the scans before left them 0) agreeing with the DC
+// gradients there, each its sign against the gradient's, the gradient at
+// most 64
+int rs_refag( uint i, uint al ) {
+  const uint R = MCUs_per_row, H = MCU_rows_in_scan, c = cs_cmp[0];
+  const uint x = i%R, y = i/R;
+  if( (x>=cpw[c]) || (y>=cph[c]) ) return 0;
+  const short* b = cpl[c] + (size_t(y)*cpw[c]+x)*64;
+  const int lo = 1<<al, hi = 2<<al;
+  int a = 0, g, v;
+  v = abs( int(b[1]) );
+  if( (v>=lo) && (v<hi) && (x>0) && (x+1<R) ) {
+    g = rs_dc(c,y,x+1) - rs_dc(c,y,x-1); g = g>64 ? 64 : g<-64 ? -64 : g;
+    a -= b[1]>0 ? g : -g;
+  }
+  v = abs( int(b[8]) );
+  if( (Se>=2) && (v>=lo) && (v<hi) && (y>0) && (y+1<H) ) {
+    g = rs_dc(c,y+1,x) - rs_dc(c,y-1,x); g = g>64 ? 64 : g<-64 ? -64 : g;
+    a -= b[8]>0 ? g : -g;
+  }
+  return a;
+}
+// (compressing) a progressive AC refinement scan with coefficients 1 and
+// 2, decoded to block n with data left over or to its data's end: where
+// its blocks' agreement (rs_refag()) changes from its mean to none, the
+// block the cumulated agreement is the most above its share of the whole
+// at (each its share: P(i)^2 / i the most); ~0u if none
+uint rs_refdsy( uint n, uint al ) {
+  const uint R = MCUs_per_row, mcus = R*MCU_rows_in_scan;
+  if( !progressive_mode || (Ss!=1) || !Ah || (comps_in_scan!=1) || (n<2*R) || (n>mcus) || (n>(1u<<26)) ) return ~0u;
+  long long tot = 0, P = 0, pc = 0;
+  unsigned __int128 bl = 0;
+  uint i, cp = 0, bi = 1;
+  for( i=0; i<n; i++ ) tot += rs_refag( i, al );
+  for( i=0; i<n; i++ ) {               // (the most P^2 / i: the blocks before agreeing, those after not at all)
+    P += rs_refag( i, al );
+    if( P<=0 ) continue;
+    const unsigned __int128 l = (unsigned __int128)(unsigned long long)P * (unsigned long long)P;
+    if( l*bi > bl*(i+1) ) { bl = l; bi = i+1; cp = i+1; pc = P; }
+  }
+  // (a row on each side, and the blocks after agreeing a quarter as much as those before at most)
+  const uint ok = cp && (cp>=R) && (n-cp>=R) && (pc>0) && ( (tot-pc)*4*(long long)cp <= pc*(long long)(n-cp) );
+  return ok ? cp : ~0u;
+}
+// (compressing) a refinement scan of component c (cs_cmp[0]) out of step
+// (data left over, or its data ran out at block n): the earliest of the
+// refinement scans of c before it (none with gaps) and it whose blocks
+// from some on look decoded from damage (rs_refdsy() for the values it
+// made nonzero: those of its Al's magnitude), its index in blame (the
+// scan's own: n_spans - 1) and the block; ~0u if none
+uint rs_refcause( uint n, uint& blame ) {
+  const uint c = cs_cmp[0], mcus = MCUs_per_row*MCU_rows_in_scan;
+  uint j, cp;
+  if( c>=4 ) return ~0u;
+  for( j=0; j<e_rhn[c]; j++ ) {
+    cp = rs_refdsy( mcus, e_rha[c][j] );
+    if( cp!=~0u ) { blame = e_rhk[c][j]; return cp; }
+  }
+  cp = rs_refdsy( n, Al );
+  if( cp!=~0u ) blame = n_spans-1;
+  return cp;
+}
+// (compressing) the blocks the data after the scan's last one decodes to
+// (from the reader's next bit to the marker), RS_DEAD if it does not
+uint rs_leftn( void ) {
+  const uint mcus = MCUs_per_row * MCU_rows_in_scan;
+  qword a = at(), work = 0;
+  uint k = uint(e_bits+7)>>3, q, rem;
+  if( !t_src || (a>t_len) ) return RS_DEAD;
+  for( q=0; q<k; q++ ) {               // (the bytes the buffered bits are from: a stuffed FF's two, and its fill)
+    if( !a ) return RS_DEAD;
+    if( (a>=2) && (t_src[a-1]==0) && (t_src[a-2]==0xFF) ) { a -= 2; while( a && (t_src[a-1]==0xFF) ) a--; }
+    else a--;
+  }
+  if( !rs_destuff( a ) || !rs_n || (k*8<uint(e_bits)) ) { rs_free(); return RS_DEAD; }
+  rem = rs_path( k*8 - uint(e_bits), mcus, work, qword(mcus)*4 + (1u<<20) );
+  rs_free();
+  if( (rem==RS_DEAD) || (rem==RS_FAIL) ) return RS_DEAD;
+  return (rem & ~RS_ODD) + EOBRUN;
+}
+// (compressing) data left after the scan's last block: buffered bits of
+// a byte, or a byte before the marker (not a fill FF's)
+uint rs_left( void ) {
+  if( e_short ) return 0;
+  if( e_bits>=8 ) return 1;
+  if( e_marker || e_eof || !t_src ) return 0;
+  qword q = at();
+  if( q>=t_len ) return 0;
+  if( t_src[q]!=0xFF ) return 1;
+  qword r = q+1;
+  while( (r<t_len) && (t_src[r]==0xFF) ) r++;
+  return (r<t_len) && (t_src[r]==0);
+}
 // (pjpg, version 25) a captured scan with DC values (sequential, or a
 // progressive DC first one), its data to MCU mend: each resynchronising
 // gap's stretch (from the MCU it resumes at to the scan's next gap or
@@ -1689,7 +1883,7 @@ uint gap_resync( uint m ) {
 // Returns the marker that ended it, or 0 at end of input.
 uint decode_scan( void ) {
   uint row,col,i,mcu_ok;
-  e_dsy = ~0u; e_gst = ~0u;
+  e_dsy = ~0u; e_gst = ~0u; e_left = 0; e_dfl = 0; e_blame = ~0u; e_bdsy = ~0u;
   if( sof_ls ) return decode_scan_ls();   // (pjpg) JPEG-LS: jls.inc
 
   bits_init();
@@ -1771,8 +1965,13 @@ uint decode_scan( void ) {
       }
       if( f_capture && gp_i<n_gp && gp[gp_i].k==gk && gp[gp_i].ms==m && !sof_lossless ) {
         pj_gap& g = gp[gp_i];
+        for( uint q=0; q<uint(comps_in_scan); q++ ) e_gapc |= 1u<<cs_cmp[q];
         if( g.rs==2 ) g.rs = rs_find( m ) ? 1 : 0;   // (none found: to the marker)
         if( !(g.rs ? gap_resync( m ) : gap_skip( m )) ) { e_scan_ok = 0; e_bad_mcu = m; goto done; }
+        if( Ss && !Ah && (comps_in_scan==1) && (cs_cmp[0]<4) && (e_gbn[cs_cmp[0]]<RS_GBMAX) ) {   // (an AC first scan: its blocks' history broken for later refinement scans)
+          pj_gbrk& h = e_gb[cs_cmp[0]][e_gbn[cs_cmp[0]]++];
+          h.k = gk; h.ms = m; h.mr = g.mr; h.ss = byte(Ss); h.se = byte(Se);
+        }
         gskip = g.mr - m - 1;
         gp_i++;
         restarts_to_go = 0;
@@ -1857,10 +2056,36 @@ done:
   if( f_capture && sof_lossless ) cap_ll_undiff();
   if( f_capture && n_gp && !arith_code && !restart_interval && !sof_lossless && !Ss && !Ah )
     rs_rebase( gk, e_cut ? e_cut_mcus : MCUs_per_row * MCU_rows_in_scan );
+  if( f_capture && !f_noleft && e_scan_ok && !e_cut && !e_short && !arith_code && !restart_interval && !sof_lossless && progressive_mode && Ss && !Ah && rs_left() ) {
+    const uint ln = rs_leftn();          // (an AC first scan: its blocks out of step by those)
+    e_dsy = rs_acdsy( MCUs_per_row*MCU_rows_in_scan, (ln!=RS_DEAD) && ln && (ln<=MCUs_per_row*MCU_rows_in_scan/2) ? int(ln) : 0, 1 );
+    if( e_dsy!=~0u ) { e_left = 1; e_scan_ok = 0; e_bad_mcu = MCUs_per_row*MCU_rows_in_scan - 1; pjpg_warn( "data left over after the scan's last block, its blocks out of step" ); }
+  }
+  // (a refinement scan, its component's history whole: the damage its or
+  // an earlier refinement scan's, rs_refcause(); one with gaps before in its
+  // component's scans is gap_deps()')
+  if( f_capture && !f_noleft && e_scan_ok && !e_cut && !e_short && !arith_code && !restart_interval && !sof_lossless && progressive_mode && (Ss==1) && Ah && !(e_gapc & (1u<<cs_cmp[0])) && rs_left() ) {
+    uint bl = ~0u;
+    const uint cp = rs_refcause( MCUs_per_row*MCU_rows_in_scan, bl );
+    if( cp!=~0u ) {
+      if( bl==gk ) { e_dsy = cp; e_left = 1; e_scan_ok = 0; e_bad_mcu = MCUs_per_row*MCU_rows_in_scan - 1; }
+      else { e_blame = bl; e_bdsy = cp; }
+      pjpg_warn( "data left over after the scan's last block, its blocks out of step" );
+    }
+  }
   if( e_short && !e_cut ) {
     // (pjpg) damage that decoded but left the MCUs out of step: where
     if( f_capture && e_scan_ok && (short_at!=~0u) && !arith_code && !restart_interval && !sof_lossless && !Ah && !Ss )
       e_dsy = rs_desync( short_at );
+    else if( f_capture && e_scan_ok && (short_at!=~0u) && !arith_code && !restart_interval && !sof_lossless && !Ah && Ss && progressive_mode && !f_noleft
+             && (short_at+RS_ACD_MAX>=MCUs_per_row*MCU_rows_in_scan) )   // (a shift's few short, not a marker's cut)
+      { e_dsy = rs_acdsy( short_at, 0, -1 ); e_left = e_dsy!=~0u; }
+    else if( f_capture && e_scan_ok && (short_at!=~0u) && !arith_code && !restart_interval && !sof_lossless && Ah && (Ss==1) && progressive_mode && !f_noleft
+             && !(e_gapc & (1u<<cs_cmp[0])) ) {   // (a refinement scan: as with data left over)
+      uint bl = ~0u;
+      const uint cp = rs_refcause( short_at, bl );
+      if( cp!=~0u ) { if( bl==gk ) { e_dsy = cp; e_left = 1; } else { e_blame = bl; e_bdsy = cp; } }
+    }
     pjpg_warn( "entropy data ran out before the scan was complete" );
     if( e_scan_ok && short_at!=~0u ) e_bad_mcu = short_at;
     e_scan_ok = 0;
@@ -1873,6 +2098,10 @@ done:
 
   if( f_capture && !e_scan_ok && !arith_code && !sof_lossless && !Ah )
     e_gst = rs_gstart( gk, e_dsy!=~0u ? e_dsy : e_bad_mcu );
+  if( f_capture && progressive_mode && Ss && Ah && (comps_in_scan==1) && (cs_cmp[0]<4) && (e_rhn[cs_cmp[0]]<16) ) {
+    const uint c = cs_cmp[0];
+    e_rhk[c][e_rhn[c]] = gk; e_rha[c][e_rhn[c]] = byte(Al); e_rhn[c]++;
+  }
   n_scan_dec++;
   if( e_scan_ok==0 ) n_scan_bad++;
   pf( "  scan %u: %s%s, %u MCUs, %u blocks, %u entropy bytes",
@@ -1942,6 +2171,10 @@ struct pj_span {
                            // as decode_scan() can tell
   uint  ri;                // its restart interval (0: none)
   uint  rsok;              // a gap in it may resynchronise (version 23: rs_find())
+  uint  left;              // (not ok) dsy a progressive scan's guess from its blocks
+                           // (rs_acdsy(), rs_refcause()), else 0
+  uint  dfl;               // (not ok) where a gap from dsy resumes at the earliest
+                           // (rs_acdsy()'s e_dfl), else 0
   uint  dsy;               // (not ok, its data ran out) the MCU its data went
                            // out of step at, as rs_desync() finds it, else ~0u
   uint  gst;               // (not ok) where a gap over its damage starts (rs_gstart()), else ~0u
@@ -1964,11 +2197,26 @@ struct pj_span {
 // resuming at byte pmin or after (the compressor's, after a try that did
 // not write again).
 struct pj_gap { uint k, ms, mr, got, log; qword end; uint rs, rb, pre, lo, hi; qword pmin;
+                uint fl;           // (rs 2, the compressor's) none resuming before block fl, else 0
+                uint gs;           // (the compressor's) a resynchronising one not yet moved back (gap_add())
                 int dcp[4]; };     // (version 25) a resynchronising one's DC predictions at
                                    // its resume, each component of the scan's (rs_rebase())
 pj_gap* gp;
 uint    n_gp, gp_i;
 uint    e_bad_mcu;         // (decode_scan(), not ok) where the data went bad
+uint    e_gapc;            // (compressing) the components of the scans so far with gaps
+enum { RS_GBMAX = 64 };
+struct pj_gbrk { uint k, ms, mr; byte ss, se; };
+pj_gbrk e_gb[4][RS_GBMAX]; // (compressing) each component's AC first scans' gaps so far (to RS_GBMAX):
+uint    e_gbn[4];          // their scans, MCUs and bands (rs_find_ref()'s stops)
+uint    e_rhn[4], e_rhk[4][16];  // (compressing) each component's refinement scans so far
+byte    e_rha[4][16];      // (to 16): their indexes and Al
+uint    e_blame, e_bdsy;   // (decode_scan()) a scan before whose data decoded from damage
+                           // from block e_bdsy (rs_refcause()), else ~0u
+uint    e_dfl;             // (decode_scan()) rs_acdsy()'s: a gap from e_dsy resumes at
+                           // block e_dfl or after, else 0
+uint    e_left;            // (decode_scan()) e_dsy a progressive scan's guess (rs_acdsy(), rs_refcause())
+uint    f_noleft;          // (compressing) no such guesses: the image as it is
 uint    e_dsy;             // (decode_scan(), its data ran out) rs_desync()'s MCU, else ~0u
 uint    e_gst;             // (decode_scan(), not ok) rs_gstart()'s MCU, else ~0u
 

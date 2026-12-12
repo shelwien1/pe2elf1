@@ -499,6 +499,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   static constexpr size_t kDsyRaw = 512;   // the bytes a gap that realigns a scan out of step (rs_desync()) may leave as they are beyond the cut's
   static constexpr int kGapTries = 16;    // a damaged image's parses with gaps, at most
   static constexpr int kGapDrops = 4;     // (version 24) gaps tried without at the end, at most
+  static constexpr u32 kGapBack = 4;      // a resynchronising gap moved back to a failure this many MCUs before it, at most
   static constexpr u32 kRsWin = 64;       // (version 24) a refinement scan's damaged gap: the blocks after its first it may resume at
   static constexpr size_t kGapMargin = 24;  // the bytes gaps leave as they are fewer than a cut's by, at least, and an eighth of the cut's (their fields cost more, and the planes they leave holes in code worse than a cut's dead blocks)
   static constexpr size_t kQtAhead = (size_t)32 << 20;
@@ -514,6 +515,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // dmg_at: where verify_jpeg() found the damage (0: none), w_bad_at: where
   // the verify walk's scan first differed from the source
   size_t plim, dmg_at, w_bad_at;
+  size_t dmg_cut;      // damaged(): the cut its image verified with (plim), 0 if none
   // Gaps (version 22): a damaged image's stretches of scan data kept as
   // they are, the rest of it recoded (gap_search()): the image's (a nested
   // image's in gaps2), in order. Compressing, the capture (jp) fills in
@@ -529,8 +531,11 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<u8> gmcu;        // (and a scan's MCUs in a gap)
   Buf<u8> gneed;       // (and those to add gaps at)
   Buf<pjpg::pj_gap> gsave;  // gap_search(): the gaps before gap_deps() added to them
+  Buf<pjpg::pj_gap> gplain; // damaged(): the image's as it is (without the data left over test)
   u32 w_bad_k, w_bad_m, gf_k, gf_m, gf_ri, gf_cut;  // (gf_ri: the scan's restart interval; gf_cut: its MCUs, cut, else ~0)
   bool gf_ok, gf_rs, gf_dsy;  // (gf_rs: a gap in the scan may resynchronise, version 23; gf_dsy: gf_m is where its data went out of step, rs_desync())
+  bool gf_left, noleft;  // (gf_left: gf_dsy a progressive scan's, a guess from its blocks: rs_acdsy() or rs_refcause(); noleft: parse_candidate() without those guesses)
+  u32 gf_fl;             // (gf_dsy) the block a gap at gf_m resumes at the earliest (rs_acdsy()'s floor), else 0
   size_t gf_at;       // where the verify walk's output first differed (0: the decoder failed)
   size_t gap_raw, tail_raw;
   // Quantization tables an image uses without defining them (version 6):
@@ -576,16 +581,16 @@ struct PjCoro : JModel<f_DEC, LV> {
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init();
     holes.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
-    gaps.Init(), gaps2.Init(), scm.Init(), scm2.Init(), gmcu.Init(), gneed.Init(), gsave.Init();
+    gaps.Init(), gaps2.Init(), scm.Init(), scm2.Init(), gmcu.Init(), gneed.Init(), gsave.Init(), gplain.Init();
     for (auto& g : gdead) g.Init();
     for (auto& g : gband) g.Init();
     gaps_next = false;
-    w_bad_k = w_bad_m = gf_k = gf_m = gf_ri = gf_cut = 0, gf_ok = false, gap_raw = tail_raw = 0;
+    w_bad_k = w_bad_m = gf_k = gf_m = gf_ri = gf_cut = 0, gf_ok = false, gf_left = noleft = false, gap_raw = tail_raw = 0;
     hole_i = 0, nest_ok = false, sink = nullptr, sink_lim = 0;
     tx_bytes.Init(), tx_text.Init(), rb.Init();
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0;
     cut_part = cut_part2 = false, keep_part = 0;
-    plim = dmg_at = w_bad_at = 0;
+    plim = dmg_at = w_bad_at = dmg_cut = 0;
     for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
     qs_to = 0, part_s = 0;
     for (auto& p : planes) p.Init();
@@ -601,7 +606,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit();
     holes.Quit(), nbuf.Quit(), blob2.Quit(), optt2.Quit(), optf2.Quit();
-    gaps.Quit(), gaps2.Quit(), scm.Quit(), scm2.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit();
+    gaps.Quit(), gaps2.Quit(), scm.Quit(), scm2.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
     for (auto& g : gdead) g.Quit();
     for (auto& g : gband) g.Quit();
     tx_bytes.Quit(), tx_text.Quit(), rb.Quit();
@@ -1096,6 +1101,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     jp->gp = gaps.data(), jp->n_gp = (uint)gaps.size();
     jp->dnl_hint = dnl_ahead(s);
+    jp->f_noleft = noleft;
     size_t fp = s;
     for (;;) {
       jp->t_src = src.data() + s;  // (the bytes read so far, for rs_find())
@@ -1564,7 +1570,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // and regenerates exactly (jp's parse, blob, ji and optt its), else 0 and
   // in skip the bytes that become raw.
   size_t verify_jpeg(size_t s, size_t& skip) {
-    dmg_at = 0, gf_ok = false, gf_dsy = false;
+    dmg_at = 0, gf_ok = false, gf_dsy = false, gf_left = false, gf_fl = 0;
     uint r = parse_candidate(s);
     size_t at = (size_t)jp->at();
     skip = at ? at : 1;
@@ -1585,7 +1591,7 @@ struct PjCoro : JModel<f_DEC, LV> {
             gf_ok = true, gf_k = i, gf_m = sp.bad_mcu, gf_ri = sp.ri, gf_cut = sp.cut ? sp.cut_mcus : ~0u, gf_rs = sp.rsok, gf_at = 0;
             // (its data ran out after damage that decoded but left the
             // MCUs out of step: the gap realigns them from where that is)
-            if (sp.rsok && sp.dsy < sp.bad_mcu) gf_m = sp.dsy, gf_dsy = true;
+            if (sp.rsok && sp.dsy < sp.bad_mcu) gf_m = sp.dsy, gf_dsy = true, gf_left = sp.left, gf_fl = sp.dfl;
             // (and the MCUs before that decoded from the damage too)
             if (sp.gst < gf_m) gf_m = sp.gst;
             break;
@@ -1634,6 +1640,47 @@ struct PjCoro : JModel<f_DEC, LV> {
   // fewer bytes as they are (its state the last verify_jpeg()'s), else 0
   size_t damaged(size_t s) {
     size_t sk, lc = 0, lg = 0, pc = 0, uc = 0, ug = 0;
+    dmg_cut = 0;
+    // (a progressive scan out of step by a guess from its blocks'
+    // statistics, data left over or run out: the image without those
+    // guesses too, the gaps the guess found taken unless they leave more
+    // than kDsyRaw bytes more as they are)
+    if (gf_left && !noleft) {
+      const bool g0 = gf_ok, s0 = gf_rs, d0 = gf_dsy;
+      const size_t a0 = gf_at, m0 = dmg_at;
+      const u32 k0 = gf_k, mm = gf_m, r0 = gf_ri, c0 = gf_cut, f0 = gf_fl;
+      noleft = true;
+      gaps.clear();
+      size_t lp = verify_jpeg(s, sk), up = 0, pp = 0;
+      if (!lp) lp = damaged(s), pp = dmg_cut;
+      if (lp) up = gap_raw + tail_raw;
+      gplain.copy(gaps);
+      noleft = false;
+      gf_ok = g0, gf_rs = s0, gf_dsy = d0, gf_left = true, gf_at = a0, dmg_at = m0, gf_k = k0, gf_m = mm, gf_ri = r0, gf_cut = c0, gf_fl = f0;
+      // (the image as it is resynchronising the guess's scan from an MCU
+      // within kRsWin after the guess's: the damage is before that MCU, so
+      // the guess's gap resumes after it, and is taken only if it leaves
+      // fewer bytes as they are)
+      bool pnear = false;
+      for (const auto& g : gplain)
+        if (g.k == k0 && g.rs == 1 && g.mr > g.ms && g.ms > mm && g.ms <= mm + kRsWin) {
+          pnear = true;
+          if (g.ms > gf_fl) gf_fl = g.ms;
+          break;
+        }
+      lg = gap_search(s);
+      if (lg) ug = gap_raw + tail_raw;
+      if (lg && lp) ug += lp > lg ? lp - lg : 0, up += lg > lp ? lg - lp : 0;  // (to the end of the longer)
+      dmg_cut = 0;
+      if (lg && (!lp || ug <= up + (pnear ? 0 : kDsyRaw))) return lg;
+      gaps.copy(gplain);
+      if (!lp) { gaps.clear(); return 0; }
+      noleft = true, plim = pp;  // (the image as it is: gaps, or a cut)
+      size_t l = verify_jpeg(s, sk);
+      noleft = false, plim = 0, dmg_cut = pp;
+      if (l != lp) err_raise("internal: an image as it is did not verify again");
+      return lp;
+    }
     bool g0 = gf_ok, s0 = gf_rs, d0 = gf_dsy, cs = false;
     size_t a0 = gf_at;
     u32 k0 = gf_k, m0 = gf_m, r0 = gf_ri, c0 = gf_cut, ck = ~0u, cm = 0, cr = 0;
@@ -1668,7 +1715,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (!lc) return 0;
     plim = pc;
     size_t l = verify_jpeg(s, sk);
-    plim = 0;
+    plim = 0, dmg_cut = pc;
     if (l != lc) err_raise("internal: a cut image did not verify again");
     return lc;
   }
@@ -1890,9 +1937,22 @@ struct PjCoro : JModel<f_DEC, LV> {
       gaps[i].ms = m;
       return true;
     }
+    // (the output differing a few MCUs before a resynchronising gap, no gap
+    // of the scan resuming in the kRsWin MCUs before: the gap from there,
+    // searched again, once; a gap of its own would have no blocks to resume
+    // at before it. Gaps one after another, as where a scan's tables are
+    // damaged, each failing at the next MCU, take the gap of their own,
+    // which goes to the marker)
+    if (rs && i < gaps.size() && gaps[i].k == k && gaps[i].rs && gaps[i].gs && gaps[i].ms - m <= kGapBack &&
+        (!i || gaps[i - 1].k != k || gaps[i - 1].mr + kRsWin <= m)) {
+      gaps[i].ms = m, gaps[i].rs = 2, gaps[i].gs = 0;
+      return true;
+    }
     pjpg::pj_gap g;
     bzero(g);
     g.k = k, g.ms = m, g.rs = rs ? 2 : 0;
+    if (gf_dsy && gf_fl > m) g.fl = gf_fl;
+    g.gs = rs;
     if (rs && k < scm.size() && scm[k] >> 24 & 15) g.lo = m + 1, g.hi = m + kRsWin;  // (a refinement scan's: the blocks it may resume at)
     gaps.push_back(g);
     for (size_t j = gaps.size() - 1; j > i; j--) gaps[j] = gaps[j - 1];
