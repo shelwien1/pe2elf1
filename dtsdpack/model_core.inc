@@ -91,7 +91,7 @@ struct Hist {
 // a value as a variable: 0 none (v 0), else 1 + it, to 1 + c (v as Hist keeps it: 1 + the value)
 static INLINE int vvar(S32 v, int c) { return v ? 1 + (v - 1 < c ? v - 1 : c) : 0; }
 // a sign as a variable: 0 none or 0, 1 +, 2 -
-static INLINE int svar(S64 v) { return v > 0 ? 1 : v < 0 ? 2 : 0; }
+static INLINE int svar(S64 v) { return (v > 0) + 2 * (v < 0); }  // (a select, as code_index_nw()'s)
 // a difference as a variable: -4..4 (clipped) as 0-8
 static INLINE int dvar(int d) { return clip(d, -4, 4) + 4; }
 // the bits a magnitude takes (0 for 0)

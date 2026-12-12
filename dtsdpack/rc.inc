@@ -96,9 +96,21 @@ template <int f_DEC> struct Rangecoder : Coroutine {
         FFNum++;
     }
   }
+  // (decoding, the n bytes, 0 to 3 by the range, from one load of 4 where the input's buffer holds
+  // 4 more, not by n of get()'s, a loop whose count the processor mispredicted; where it holds
+  // fewer, get()'s, which waits for more: since format 256's speed-up, with model_smp.inc's
+  // code_index_nw()'s interval's ends by an index, whose note has its times)
   void ShiftCode(uint n) {
     code -= rpre;
     rpre = 0;
+    if(LIKELY(pin[0].end - pin[0].ptr >= 4)) {
+      const byte *q = pin[0].ptr;
+      const uint64_t w = ((uint64_t)q[0] << 24) | ((uint64_t)q[1] << 16) | ((uint64_t)q[2] << 8) | (uint64_t)q[3];
+      code = (uint)(((uint64_t)code << (8 * n)) | (w >> (32 - 8 * n)));
+      pin[0].ptr += n;
+      nsh += n;
+      return;
+    }
     for(; n; n--) {
       nsh++;
       code = (code << 8) + get();

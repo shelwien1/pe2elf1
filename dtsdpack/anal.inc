@@ -330,7 +330,9 @@ static int gain_near(double g, S32* out) {
 
 // step size times scale factor si of channel ch's ABITS a (adjusted where SEL picks a Huffman code)
 static INLINE S64 step_for(const CoreRec& c, int ch, int a, int si) {
-  S64 scale = c.shuff[ch] == 6 ? SF7[si & 127] : SF6[si & 63];
+  const bool s7 = c.shuff[ch] == 6;  // (the table by a select, as code_index_nw()'s)
+  const U32* const st = s7 ? SF7 : SF6;
+  S64 scale = st[si & (s7 ? 127 : 63)];
   if (sample_coding(c, ch, a) == 1) scale = clip23((S64)SF_ADJ[c.adj[ch][a - 1]] * scale >> 22);
   return (S64)LOSSY_QUANT[a] * scale;
 }
@@ -1028,7 +1030,7 @@ struct Lg2Tab {
       for (int b = 0; b < 18; b++) {
         x = (U64)((U128)x * x >> 62);
         f = 2 * f + (int)(x >> 63);
-        if (x >> 63) x >>= 1;
+        x >>= (x >> 63);  // (a shift by the bit, not a branch: as code_index_nw()'s)
       }
       lg[i] = (f + 2) >> 2;
     }
@@ -1038,7 +1040,10 @@ struct Lg2Tab {
     for (int i = 0; i < 256; i++) {
       U64 p = (U64)1 << 62;
       for (int k = 1; k <= 9; k++)
-        if ((2 * i + 1) >> (9 - k) & 1) p = (U64)((U128)p * r[k] >> 62);
+        {
+          const U64 q = (U64)((U128)p * r[k] >> 62), mk = (U64)0 - (U64)((2 * i + 1) >> (9 - k) & 1);
+          p = (q & mk) | (p & ~mk);  // (by the bit's mask, not a branch)
+        }
       ex[i] = (U32)((p + ((U64)1 << 30)) >> 31);
     }
     one = log2x(CO_ONE);

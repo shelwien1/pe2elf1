@@ -10232,8 +10232,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       const double t = fabs(nwd - (double)nwq) / nw_bs[ch][b];  // (nr: how far the fit's value from its index)
       D.ql = 1 + clip(2 * e2 + (mt >= 0.70710678118654752440 ? 1 : 0) + 3, 0, 20);
       D.nr = t < 0.05 ? 15 : t < 0.12 ? 14 : t < 0.25 ? 13 : 12;
-      D.m1 = nw_r1[ch][b] ? imin(nw_r1[ch][b] - 1, 21) : 22;
-      D.m2 = nw_r2[ch][b] ? imin(nw_r2[ch][b] - 1, 21) : 22;
+      D.m1 = imin(nw_r1[ch][b] - 1, 21) + 23 * (nw_r1[ch][b] == 0);  // (22 for 0: a select, as code_index_nw()'s)
+      D.m2 = imin(nw_r2[ch][b] - 1, 21) + 23 * (nw_r2[ch][b] == 0);
       const double q3 = fabs(nwd) / nw_bs[ch][b];
       int e3 = 0;
       const double m3 = q3 > 0.0 ? nw_frexp(q3, &e3) : 0.0;
@@ -10280,8 +10280,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       const double mt = nw_frexp(zsc / NW_LS, &e2);
       D.ql = 1 + clip(2 * e2 + (mt >= 0.70710678118654752440 ? 1 : 0) + 3, 0, 20);
       D.nr = 0;
-      D.m1 = nw_r1[ch][b] ? imin(nw_r1[ch][b] - 1, 21) : 22;
-      D.m2 = nw_r2[ch][b] ? imin(nw_r2[ch][b] - 1, 21) : 22;
+      D.m1 = imin(nw_r1[ch][b] - 1, 21) + 23 * (nw_r1[ch][b] == 0);  // (22 for 0: a select, as code_index_nw()'s)
+      D.m2 = imin(nw_r2[ch][b] - 1, 21) + 23 * (nw_r2[ch][b] == 0);
       const double q3 = fabs(zc) * NW_LS / zsc;
       int e3 = 0;
       const double m3 = q3 > 0.0 ? nw_frexp(q3, &e3) : 0.0;
@@ -10477,7 +10477,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       nw_zx[ch][b][j & 7] = fabs((double)v - nwd) / (lsj * nsh), nw_zxi[ch][b][j & 7] = zxid;
       nw_wput(ch, b, j & 7, zxid, nw_zx[ch][b][j & 7]);
     } else if (nwz) {  // (the same about the shrunk fit's value)
-      const S64 rlo = zs > 0 ? lo - zq : zq - hi, rhi = zs > 0 ? hi - zq : zq - lo;
+      const S64 rlo = zs * ((zs > 0 ? lo : hi) - zq), rhi = zs * ((zs > 0 ? hi : lo) - zq);  // (zs 1 or -1)
       v = zq + zs * code_index_nw(D, ENC ? zs * (v - zq) : 0, rlo, rhi, &how, 1, zs * (zc - (double)zq), zse,
                                   nw_cx(zq, zs, s.pmode[ch][b]), bon ? &bud : nullptr, mxw, mxc, mxs);
       nw_zx[ch][b][j & 7] = fabs((double)v - zc) / zse, nw_zxi[ch][b][j & 7] = zxid;
@@ -10677,7 +10677,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       if (ss > 0 && kpe > kpb && hi > 0) {  // (the peak rule's: the part's peak, where it first reached the cell)
         NwPc& q = nw_pc[nca];
         const S64 av = v < 0 ? -v : v, p0 = ((S64)q.p0 * hi + 63) / 64;
-        if (av > nw_pk[ch][b]) nw_pk[ch][b] = av;
+        nw_pk[ch][b] = av > nw_pk[ch][b] ? av : nw_pk[ch][b];  // (a select, as code_index_nw()'s)
         if (nw_pf[ch][b] < 0 && av >= p0) nw_pf[ch][b] = (S8)(j - kpb * 8);
         if (j == kpe * 8 - 1) {  // (the part's end: the counts, the peak's bin, the cell, the mean square)
           const int n = (kpe - kpb) * 8, f = nw_pf[ch][b] < 0 ? n : nw_pf[ch][b];
@@ -10842,7 +10842,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       nw_n[ch][b] += nw_n[ch][b] < NW_WARM;
       nw_sc[ch][b] += nw_sc[ch][b] < 255;
       nw_r2[ch][b] = nw_r1[ch][b];
-      nw_r1[ch][b] = (U8)(1 + bit_len((U64)(v < nwq ? nwq - v : v - nwq)));
+      const S64 vd = v - nwq, vs = vd >> 63;  // (|v - nwq| by its sign's mask: a select, as code_index_nw()'s)
+      nw_r1[ch][b] = (U8)(1 + bit_len((U64)((vd ^ vs) - vs)));
       nw_rs[ch][b] = nwr ? ((double)v > nwd ? 1 : (double)v < nwd ? -1 : 0) : 0;
     }
     if (lk) bias_learn(b, xu, X[ch][0][j], shl64(pred, AQ_F), ss, lo, hi, v, qp, alt, dist);
@@ -11453,7 +11454,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int d = depth - 1; d >= 0; d--) {
       const int n0 = (t << (d + 1)) - (1 << depth), n1 = n0 + (1 << d);
       f.prp = pr(lens(n0, n1 - 1), lens(n1, n1 + (1 << d) - 1));
-      f.fc_zx = d == 0 && n0 == 0 ? zx : 0;
+      f.fc_zx = zx & -(int)((d == 0) & (n0 == 0));  // (a select, as the interval's ends below)
       t = 2 * t + qbit(0, QN_LEN + t, ENC && ((nb >> d) & 1));
     }
     f.fc_zx = 0;
@@ -11463,13 +11464,24 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       f.prp = -1;
       return checked(-1, 0, mmax);
     }
-    // (the magnitudes' interval so far, m's: the tails at its ends, at its first and past its last, less
-    // 1/2, pa and pz on the positive side, na and nz on the negative; each decision's halves meet at a
-    // midpoint, whose tails are the next interval's end; once every bit after the length's has had its
-    // decision, the last interval m's alone, whose tails the sign's. Since format 228 the bits past
-    // LEN_TOP too by the outside prediction alone, calibrated by the path (kinds 8 and 9), where it has
-    // mass and once the stream has had NW_PW of qbit()'s decisions; else by smn's mantissa counters)
-    double pa = 0.0, pz = 0.0, na = 0.0, nz = 0.0;
+    // (the magnitudes' interval so far, m's: the tails at its ends, at its first and past its last,
+    // less 1/2, pa and pz on the positive side, na and nz on the negative; each decision's halves
+    // meet at a midpoint, whose tails are the next interval's end; once every bit after the
+    // length's has had its decision, the last interval m's alone, whose tails the sign's. Since
+    // format 228 the bits past LEN_TOP too by the outside prediction alone, calibrated by the path
+    // (kinds 8 and 9), where it has mass and once the stream has had NW_PW of qbit()'s decisions;
+    // else by smn's mantissa counters. Since format 256's speed-up the ends in pairs, P pa and pz,
+    // N na and nz, each midpoint stored at the end its bit moves, P[bm ^ 1] and N[bm ^ 1], not by a
+    // branch on the bit, which the processor, decoding, the bit just decoded, mispredicted; with
+    // the range decoder's bytes by one load (rc.inc's ShiftCode()) and other branches on decoded
+    // values made selects (the sign's below, nw_r1's magnitude, nw_pk's, fc_zx's, D.m1's and
+    // D.m2's, rlo's and rhi's, svar()'s, step_for()'s table, Lg2Tab's steps), by 400 runs paired
+    // with format 256's build without it, decoding the DTS:X sample without its WAV 1.7% sooner and
+    // compressing it 1.2% sooner (by 400 more each, decoding, the ends alone 0.8% sooner, the loads
+    // 0.6% more, the selects 0.5% more); by callgrind's simulated branches, decoding it,
+    // mispredicted branches 258565 to 221033, with 1.0% more instructions)
+    double P[2] = {0.0, 0.0}, N[2] = {0.0, 0.0};
+    double &pa = P[0], &pz = P[1], &na = N[0], &nz = N[1];
     if (nb) {
       m = 1;
       const S64 ka = (S64)1 << (nb - 1), kz = (S64)1 << nb;
@@ -11492,8 +11504,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           bm = f.bitm(tc_node_man(nb, p, (u64)m, LV::smn::mt), bt);
         }
         m = 2 * m + bm;
-        if (bm) pa = pm, na = nm;
-        else pz = pm, nz = nm;
+        P[bm ^ 1] = pm, N[bm ^ 1] = nm;  // (1: pa and na, 0: pz and nz)
       }
     }
     int neg = 0;
@@ -11505,7 +11516,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     } else if (m > hi)
       neg = 1;
     f.prp = -1;
-    return neg ? -m : m;
+    return (m ^ -(S64)neg) + neg;  // (-m where neg: a select, as the interval's ends)
   }
   template <class VH, class FH, class FS, class VS>
   S64 code_ix(FH& fh, FS& fs, int mt, const VS& D, S64 v, int pk, S64 qp, S64 alt, S64 lo, S64 hi, int* how, HitCal* hc,
