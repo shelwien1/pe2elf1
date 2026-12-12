@@ -1156,6 +1156,22 @@ As they were settled:
 9. The integer fits (Gauss-Seidel, section 16) cost 0.035 % against komla-jpeg's (doubles,
    Cholesky after every 16 updates, `./mk.sh ref`): 1,057,047 against 1,056,682 bytes on 23
    images.
+10. Open, measured after version 29: a split of an image's planes between two model states,
+   luma in one, the chroma planes in another started afresh (primed tables), each coded in a
+   thread of its own (decompressing: chroma's waiting on luma's rows, which its contexts
+   read). Its archives (the second state started at the first chroma plane, one thread):
+   kj_test 149 bytes more (0.007 %), the 19 138 fewer, `big_420.jpg` 4,020 fewer (0.03 %);
+   with Cb and Cr apart as well, kj_test 1,483 more (0.07 %). Peak memory with both states
+   resident: 19 to 24 MB (a Kodak 4:2:0 image), 164 to 176 (`big_420.jpg`), 267 to 289 (a
+   3840 by 2160 4:4:4 photograph). The time saved is at most the shorter of the two
+   parts: of the model's time luma took 642 of 1,375 ms on `A10.jpg` (so at most 1.78 times
+   faster), 1,689 of 2,535 on `big_420.jpg` (1.45), 1,481 of 3,903 on a progressive 4:4:4
+   one (1.44; Cb and Cr apart, 2.0), 305 of 405 on a 4:4:4 Kodak image (1.30), 104 of 127 on a
+   4:2:0 one (1.19). Not done: section 1 leaves stripes and threads out (one model state
+   through the archive; segments, section 16, are the exception for inputs of 8 MB or more),
+   and every older archive still decodes as it was made, so the split would sit beside the
+   single state, every per-image member of the model sorted into the two states' or the
+   image's.
 
 ## 16. As built
 
