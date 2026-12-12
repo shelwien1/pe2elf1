@@ -55,6 +55,17 @@ static void jstd_qtab(int b, int q, u8* out) {
     out[k] = (u8)(v < 1 ? 1 : v > 255 ? 255 : v);
   }
 }
+// the same with 16-bit values (Pq 1: 128 bytes, each value's high byte
+// first), as the IJG library writes them when not forced to baseline (at
+// most 32767; it writes a table so if a value is above 255)
+static void jstd_qtab16(int b, int q, u8* out) {
+  int s = q < 50 ? 5000 / q : 200 - 2 * q;
+  for (int k = 0; k < 64; k++) {
+    int v = ((int)jstd_q[b][jpeg_natural_order[k]] * s + 50) / 100;
+    v = v < 1 ? 1 : v > 32767 ? 32767 : v;
+    out[2 * k] = (u8)(v >> 8), out[2 * k + 1] = (u8)v;
+  }
+}
 
 // libjpeg's optimal Huffman table for symbol counts f[256] (jchuff.c,
 // jpeg_gen_optimal_table, as libjpeg 6b to 9 and libjpeg-turbo have it):

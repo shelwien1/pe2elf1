@@ -115,9 +115,14 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // refinement scans too (rs_find_ref()); 25: such a gap in a scan with DC
 // values gives the DC predictions it resumes with (kCtlGapDc, entropy.inc's
 // rs_rebase()); 26: a scan header that is libjpeg's (its scan script's)
-// one decision (kCtlSos, code_blob()). The decompressor reads versions 1 to
-// 25 too, without what came later.
-const u8 kVersion = 26, kVersionMin = 1;
+// one decision (kCtlSos, code_blob()); 27: fill bytes (FF) before a
+// restart marker in a scan's data (kCtlRstFill, kCtlRstN, Host::rst()),
+// IJG quantization tables of 16-bit values named (jstd_qtab16()), and an
+// optimal Huffman table that ends its DHT segment named without its number
+// of symbols (code_blob()).
+// The decompressor reads versions 1 to 26 too, without what came later.
+const u8 kVersion = 27, kVersionMin = 1;
+const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // (version 26) libjpeg's jpeg_simple_progression() scripts: for 3 components
 // (YCbCr), each scan's first component, the one after its last, Ss, Se and
@@ -771,8 +776,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   // the blob's bytes, coded or decoded (into blob). After the first byte of
   // a DHT or DQT table, ctl says whether the rest is a standard table's
   // (jstd.inc): which of the four Huffman tables, or which quantization
-  // table at which quality; or that a Huffman table is libjpeg's optimal one
-  // for the next scan, and how many symbols it has. Those bytes are not
+  // table at which quality (16-bit values too, version 27); or that a
+  // Huffman table is libjpeg's optimal one for the next scan, and how many
+  // symbols it has (version 27: or that it fills the rest of its segment,
+  // the number then implied). Those bytes are not
   // coded: the decompressor fills in a standard table at once, an optimal
   // one when it has counted the scan's symbols (walk_write()); until then
   // both sides' models see a placeholder. After an SOS marker (version 26),
@@ -782,7 +789,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     bt_init();
     if (!ENC) blob.resize(n), optf.clear();  // (this blob's placeholders: one image's)
     hole_i = 0;
-    alignas(8) u8 qt[64];
+    alignas(8) u8 qt[128];
     for (size_t i = 0; i < n;) {
       int sect, pos;
       bt_class(sect, pos);
@@ -830,6 +837,7 @@ struct PjCoro : JModel<f_DEC, LV> {
             const OptTab& t = optt[k];
             if (t.scan == bt_scan && t.tc == tc && t.th == th) {
               if (room >= 16 + (size_t)t.n && !memcmp(&blob[i], t.b, 16 + (size_t)t.n)) v = 3, o = &t;
+              if (v == 3 && ver >= 27 && bt_left <= n - i && 16 + (size_t)t.n == bt_left) v = 4;  // (the rest of its segment)
               break;
             }
           }
@@ -840,8 +848,8 @@ struct PjCoro : JModel<f_DEC, LV> {
           const jstd_huff& t = h[v - 1];
           if (room < (size_t)t.n) err_raise("corrupt stream: a standard Huffman table past its segment");
           for (int k = 0; k < t.n; k++) blob_known(i++, t.p[k]);
-        } else if (v == 3) {
-          i64 sn = this->ctl(kCtlHufN, ENC ? (i64)o->n - 1 : 0) + 1;
+        } else if (v == 3 || (v == 4 && ver >= 27)) {
+          i64 sn = v == 4 ? (bt_left <= n - i ? (i64)bt_left - 16 : 0) : this->ctl(kCtlHufN, ENC ? (i64)o->n - 1 : 0) + 1;
           if (sn < 1 || sn > (tc ? 256 : 16) || room < 16 + (size_t)sn)
             err_raise("corrupt stream: an optimal Huffman table of %lld symbols", (long long)sn);
           u8 ph[16 + 256];
@@ -851,13 +859,14 @@ struct PjCoro : JModel<f_DEC, LV> {
         } else
           err_raise("corrupt stream: a Huffman table choice %lld", (long long)v);
       } else {
-        if (c >> 4 || room < 64) continue;
+        const u32 w = c >> 4 ? 128 : 64;  // (a table of 16-bit values, version 27)
+        if (c >> 4 > (ver >= 27 ? 1u : 0u) || room < w) continue;
         i64 v = 0;
         if (ENC)
           for (int b = 0; b < 2 && !v; b++)
             for (int q = 1; q <= 100; q++) {
-              jstd_qtab(b, q, qt);
-              if (!memcmp(&blob[i], qt, 64)) {
+              w == 64 ? jstd_qtab(b, q, qt) : jstd_qtab16(b, q, qt);
+              if (!memcmp(&blob[i], qt, w)) {
                 v = 1 + b * 100 + (q - 1);
                 break;
               }
@@ -865,8 +874,8 @@ struct PjCoro : JModel<f_DEC, LV> {
         v = this->ctl(kCtlDqt, v);
         if (!v) continue;
         if (v > 200) err_raise("corrupt stream: a standard quantization table %lld", (long long)v);
-        jstd_qtab((int)(v - 1) / 100, (int)(v - 1) % 100 + 1, qt);
-        for (int k = 0; k < 64; k++) blob_known(i++, qt[k]);
+        w == 64 ? jstd_qtab((int)(v - 1) / 100, (int)(v - 1) % 100 + 1, qt) : jstd_qtab16((int)(v - 1) / 100, (int)(v - 1) % 100 + 1, qt);
+        for (u32 k = 0; k < w; k++) blob_known(i++, qt[k]);
       }
     }
   }
@@ -1376,6 +1385,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     uint li, ln;     // the next entry, the end of this scan's
     size_t tail_end; // verify, code: where this scan's span ends (in the source)
     int sk;          // the scan kind (sd's sk)
+    int rf;          // (version 27) code, restore: whether fill bytes come before the
+                     // image's restart markers (-1: not yet coded, at its first)
     uint k, cm;      // the scan, (verify) the MCU being written
     bool bad;
     // (verify: where the source first differed, c->w_bad_at, its scan and
@@ -1453,6 +1464,38 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (c->side(kSdPadOnes, (int)n, sk, v == ones)) return ones;
       for (int i = (int)n - 1; i >= 0; i--) v = (v & ~(1u << i)) | (u32)c->side(kSdPadBit, i, sk, v >> i & 1) << i;
       return v;
+    }
+    // the FF fill bytes the source has before the restart marker at its byte
+    // i (T.81 B.1.1.2: any marker may follow fill bytes; libjpeg skips them)
+    u32 fill_at(size_t i) const {
+      size_t j = i;
+      while (j < sn && sp[j] == 0xFF) j++;
+      if (j - i < 2 || j >= sn || sp[j] < 0xD0 || sp[j] > 0xD7) return 0;
+      return (u32)Min(j - i - 1, (size_t)kRstFillMax);
+    }
+    // (version 27) the fill bytes the writer writes before a restart
+    // marker's FF: one decision for the image, at its first restart marker,
+    // whether any of its markers has them (code: in the rest of the part),
+    // and if so their number for each
+    u32 rst() {
+      if (ph == 1 || c->ver < 27) return 0;
+      u32 n = M == kHostRestore ? 0 : fill_at(si);
+      if (M == kHostVerify) return n;
+      if (rf < 0) {
+        i64 v = 0;
+        if (M == kHostCode)
+          for (size_t i = si; i + 2 < sn && !v; i++) v = sp[i] == 0xFF && fill_at(i);
+        v = c->ctl(kCtlRstFill, v);
+        if (v < 0 || v > 1) err_raise("corrupt stream: a choice of fill bytes %lld", (long long)v);
+        rf = (int)v;
+      }
+      if (!rf) {
+        if (n) err_raise("internal: fill bytes before a restart marker not coded");
+        return 0;
+      }
+      i64 v = c->ctl(kCtlRstN, (i64)n);
+      if (v < 0 || v > (i64)kRstFillMax) err_raise("corrupt stream: %lld fill bytes", (long long)v);
+      return (u32)v;
     }
     u32 eob_end(int forced, u32 rule) {
       u32 v = 0;
@@ -1539,7 +1582,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     Host<M> h;
     h.c = this, h.sp = sp, h.sn = sn, h.si = 0, h.bad = false;
     h.lg = M == kHostRestore ? nullptr : jp->slog;
-    h.li = 0, h.ln = 0, h.tail_end = 0, h.sk = 0, h.ph = 0, h.ei = 0, h.k = 0, h.cm = 0;
+    h.li = 0, h.ln = 0, h.tail_end = 0, h.sk = 0, h.rf = -1, h.ph = 0, h.ei = 0, h.k = 0, h.cm = 0;
     if (M == kHostVerify) optt.clear(), w_bad_at = 0, w_bad_k = ~0u, w_bad_m = 0, gap_raw = tail_raw = 0;
     size_t gi = 0;   // the next gap
     size_t fix = 0;  // restore: the next of optf

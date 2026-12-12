@@ -25,6 +25,8 @@
 //                          byte not yet whole, an end-of-band run and its
 //                          correction bits, the arithmetic coder's
 //                          register and the bytes it stacks)
+//   h.rst()                (version 27) the fill bytes (FF) before a
+//                          restart marker
 //   h.at_mcu(m)            the MCU about to be written (a restart marker
 //                          before it belongs to the MCU before)
 //
@@ -411,6 +413,7 @@ template<class H> uint enc_scan_ar( H& h ) {
   for( m=0; m<mend; m++ ) {
     if( ri && m && (m%ri==0) ) {
       if( !fresh ) wa_finish( h );
+      for( uint f=h.rst(); f; f-- ) h.put( 0xFF );   // (fill bytes, version 27)
       h.put( 0xFF );
       h.put( byte(0xD0 + ((m/ri-1)&7)) );
       wa_start(); wa_reset();
@@ -465,6 +468,7 @@ template<class H> uint enc_scan_ll( H& h ) {
       n = w_pad_len();
       v = h.pad( n );
       w_put( h, v, n );
+      for( uint f=h.rst(); f; f-- ) h.put( 0xFF );   // (fill bytes, version 27)
       h.put( 0xFF );
       h.put( byte(0xD0 + (rst&7)) );
       rst++;
@@ -520,6 +524,7 @@ template<class H> uint enc_scan( H& h ) {
       n = w_pad_len();
       v = h.pad( n );
       w_put( h, v, n );
+      for( uint f=h.rst(); f; f-- ) h.put( 0xFF );   // (fill bytes, version 27)
       h.put( 0xFF );
       h.put( byte(0xD0 + ((m/ri-1)&7)) );
       pred[0] = pred[1] = pred[2] = pred[3] = 0;

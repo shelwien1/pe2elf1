@@ -45,11 +45,12 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // what ctl codes (kCtlLl*: a lossless image's, JModel::code_ll_group();
 // kCtlTr, version 19: an image coded transposed, PjCoro::code_dct();
 // kCtlGap*, version 22: an image's gaps, PjCoro::code_gaps(), Host::gap(); kCtlGapRs version 23,
-// kCtlGapDc version 25; kCtlSos, version 26: a scan header libjpeg's, PjCoro::code_blob())
+// kCtlGapDc version 25; kCtlSos, version 26: a scan header libjpeg's, PjCoro::code_blob();
+// kCtlRstFill, kCtlRstN, version 27: fill bytes before restart markers, Host::rst())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps)

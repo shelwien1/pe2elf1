@@ -294,8 +294,9 @@ one before it as context, which costs a burst of photographs much (12 photograph
 
 Baseline, extended and progressive images, Huffman or arithmetic coded, with 8- or 12-bit
 samples, 1 to 4 components, any sampling up to 10 blocks per MCU, with or without restart
-markers; Motion JPEG frames, which leave out the standard Huffman tables (no DHT: pjpg takes
-them, as libjpeg-turbo does); images whose frame declares 0 lines, their height in a DNL
+markers (and fill bytes before them, which libjpeg skips: version 27); Motion JPEG frames,
+which leave out the standard Huffman tables (no DHT: pjpg takes them, as libjpeg-turbo
+does); images whose frame declares 0 lines, their height in a DNL
 segment after the first scan (a scanner's or a fax's: libjpeg-turbo rejects them; pjpg finds
 the DNL segment ahead). pjpg regenerates each image's scans from the coefficients and
 the side information it keeps (padding bits, end-of-band runs, bytes after the last scan)
@@ -395,7 +396,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x1A 0x03                       magic, format version 26, level 3
+"PJPG" 0x1B 0x03                       magic, format version 27, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -407,9 +408,11 @@ range-coded:
                                        7 gaps: the next part's image has them (version 22)
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
-                standard Huffman and quantization tables, and libjpeg's optimal
-                Huffman tables, named instead, and (version 26) a scan header
-                that is libjpeg's scan script's; where FF D8 is inside an APPn
+                standard Huffman and quantization tables (16-bit ones: version
+                27), and libjpeg's optimal Huffman tables, named instead (one
+                that ends its segment without its number of symbols: version
+                27), and (version 26) a scan header that is libjpeg's scan
+                script's; where FF D8 is inside an APPn
                 segment, 0 or the length less 2 of a nested image, whose bytes
                 the headers leave out; a frame of 0 lines takes the height of
                 the DNL segment the headers hold after its first scan: version
@@ -423,7 +426,10 @@ range-coded:
                 taking the one that coded the last in fewer: version 17), the
                 nested images (each as a
                 JPEG part's contents), per scan the side information of the
-                scan writer (end-of-band decisions, then padding bits and tail)
+                scan writer (end-of-band decisions, then padding bits and tail;
+                version 27: at an image's first restart marker whether fill
+                bytes come before its restart markers, if so before each their
+                number)
     cut JPEG:   as a JPEG part, its headers ending with the cut scan's header;
                 after them, the number of that scan's whole MCUs (the writer
                 regenerates them, and that scan's tail is the rest of the input);
@@ -491,11 +497,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x1A 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x1B 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x1A 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x1B 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -507,7 +513,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 25 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 26 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -523,7 +529,8 @@ frames were learnt by both sets; version 17: before near-lossless JPEG-LS images
 cut arithmetic-coded images; version 21: before gaps; version 22: before gaps ended where
 the data resynchronises; version 23: before refinement scans' gaps did; version 24: before
 such a gap resumed with the DC predictions the image gives, rather than 0; version 25:
-before scan headers were named).
+before scan headers were named; version 26: before fill bytes before restart markers were
+recoded and 16-bit quantization tables named).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
