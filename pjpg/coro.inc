@@ -107,9 +107,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // orientation, coded transposed (kCtlTr, PjCoro::code_dct()); 20: images
 // whose frame declares 0 lines, a DNL segment after the first scan giving
 // them (dnl_walk()), and cut images on their side coded transposed; 21:
-// cut arithmetic-coded images (jwrite.inc's enc_scan_ar()). The
-// decompressor reads versions 1 to 20 too, without what came later.
-const u8 kVersion = 21, kVersionMin = 1;
+// cut arithmetic-coded images (jwrite.inc's enc_scan_ar()); 22: gaps,
+// damaged stretches of a scan's data kept as they are, the rest of the
+// image recoded (PjCoro::gap_search(), code_gaps()). The decompressor reads
+// versions 1 to 21 too, without what came later.
+const u8 kVersion = 22, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
@@ -280,6 +282,8 @@ static void parser_reset(pjpg* p, uint entropy) {
   p->w_cut = 0;
   p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0;
   p->dnl_hint = 0;
+  p->gp = nullptr, p->n_gp = 0, p->gp_i = 0;
+  p->w_gp = nullptr, p->w_ngp = 0;
 }
 
 // The lines a DNL segment gives an image whose frame declares 0 (version
@@ -366,6 +370,9 @@ struct JInfo {
   bool cut, cut_inter;
   bool cut_dc[4], cut_ac[4];
   u64 cut_mcus;
+  // version 22, an image with gaps: per component, a byte a block (as
+  // stored), 1 where no scan reached it (PjCoro::gap_dead()); null none
+  const u8* gdead[4];
   // a lossless image (version 4): its precision; per component whether a
   // scan codes it, that scan's predictor and point transform. Its planes
   // hold a sample (16 bits) per data unit, its scan's extent bw x bh
@@ -480,6 +487,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   };
   static constexpr size_t kMaxNest = 16;  // nested images, at most, of an image
   static constexpr int kDmgTries = 4;     // a damaged image's parses cut short, at most
+  static constexpr int kGapTries = 16;    // a damaged image's parses with gaps, at most
+  static constexpr size_t kGapMargin = 24;  // the bytes gaps leave as they are fewer than a cut's by, at least, and an eighth of the cut's (their fields cost more, and the planes they leave holes in code worse than a cut's dead blocks)
   static constexpr size_t kQtAhead = (size_t)32 << 20;
   Buf<Hole> holes;
   size_t hole_i;
@@ -493,6 +502,24 @@ struct PjCoro : JModel<f_DEC, LV> {
   // dmg_at: where verify_jpeg() found the damage (0: none), w_bad_at: where
   // the verify walk's scan first differed from the source
   size_t plim, dmg_at, w_bad_at;
+  // Gaps (version 22): a damaged image's stretches of scan data kept as
+  // they are, the rest of it recoded (gap_search()): the image's (a nested
+  // image's in gaps2), in order. Compressing, the capture (jp) fills in
+  // their ends; the verify walk where it first failed (w_bad_k the scan,
+  // w_bad_m its MCU), verify_jpeg() where the image went bad if it can tell
+  // (gf_ok: in scan gf_k, MCU gf_m), the verify walk the bytes left as they
+  // are (gap_raw in gaps, tail_raw in tails)
+  Buf<pjpg::pj_gap> gaps, gaps2;
+  bool gaps_next;     // decompressing: a kPartGaps part came before this one
+  Buf<u32> scm, scm2;  // walk_info(): each scan's components (bits 0-3), interleaved (bit 4), Ss (8-13), Se (16-21), Ah (24-27)
+  Buf<u8> gdead[4];    // gap_dead()'s
+  Buf<u64> gband[4];   // gap_deps(): each block's coefficients a gap left out
+  Buf<u8> gmcu;        // (and a scan's MCUs in a gap)
+  Buf<u8> gneed;       // (and those to add gaps at)
+  Buf<pjpg::pj_gap> gsave;  // gap_search(): the gaps before gap_deps() added to them
+  u32 w_bad_k, w_bad_m, gf_k, gf_m, gf_ri, gf_cut;  // (gf_ri: the scan's restart interval; gf_cut: its MCUs, cut, else ~0)
+  bool gf_ok;
+  size_t gap_raw, tail_raw;
   // Quantization tables an image uses without defining them (version 6):
   // qa the last the archive gave for each slot (both sides); compressing,
   // qs those of the latest tables-only stream (T.81 B.5: SOI, tables, EOI)
@@ -522,7 +549,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<short> planes2[4];
   JInfo ji2;
   // statistics (-v)
-  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested, st_cut, st_text;
+  u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested, st_cut, st_text, st_gaps, st_gap_bytes;
 
   uint32_t Init(const PjArgs* a) {
     this->coro_init();
@@ -536,6 +563,11 @@ struct PjCoro : JModel<f_DEC, LV> {
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init();
     holes.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
+    gaps.Init(), gaps2.Init(), scm.Init(), scm2.Init(), gmcu.Init(), gneed.Init(), gsave.Init();
+    for (auto& g : gdead) g.Init();
+    for (auto& g : gband) g.Init();
+    gaps_next = false;
+    w_bad_k = w_bad_m = gf_k = gf_m = gf_ri = gf_cut = 0, gf_ok = false, gap_raw = tail_raw = 0;
     hole_i = 0, nest_ok = false, sink = nullptr, sink_lim = 0;
     tx_bytes.Init(), tx_text.Init(), rb.Init();
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0;
@@ -547,7 +579,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (auto& p : planes2) p.Init();
     src_off = 0;
     in_eof = false;
-    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = st_nested = st_cut = st_text = 0;
+    st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = st_nested = st_cut = st_text = st_gaps = st_gap_bytes = 0;
     return 0;
   }
   void Quit() {
@@ -556,6 +588,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit();
     holes.Quit(), nbuf.Quit(), blob2.Quit(), optt2.Quit(), optf2.Quit();
+    gaps.Quit(), gaps2.Quit(), scm.Quit(), scm2.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit();
+    for (auto& g : gdead) g.Quit();
+    for (auto& g : gband) g.Quit();
     tx_bytes.Quit(), tx_text.Quit(), rb.Quit();
     for (auto& p : planes2) p.Quit();
     for (auto& p : planes) p.Quit();
@@ -1042,6 +1077,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   // jp parses the candidate at src[s]: its PJPG_QUIT or PJPG_ERR
   uint parse_candidate(size_t s) {
     parser_reset(jp, 1);
+    for (auto& g : gaps) g.mr = 0, g.got = 0, g.log = 0, g.end = 0;
+    jp->gp = gaps.data(), jp->n_gp = (uint)gaps.size();
     jp->dnl_hint = dnl_ahead(s);
     size_t fp = s;
     for (;;) {
@@ -1104,6 +1141,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.vfine = ver >= 16;
     ji.vseq = ver >= 17;
     ji.ltmp = ver >= 11;
+    scm.clear();
     jq_start();
     for (;;) {
       uint r = jq->coro_call(jq);
@@ -1132,6 +1170,12 @@ struct PjCoro : JModel<f_DEC, LV> {
         }
       }
       ji.nscans++;
+      {
+        uint m = p.comps_in_scan > 1 ? 16 : 0;
+        for (int i = 0; i < p.comps_in_scan; i++) m |= 1u << (p.cs_cmp[i] & 3);
+        m |= (uint)(p.Ss & 63) << 8 | (uint)(p.Se & 63) << 16 | (uint)(p.Ah & 15) << 24;
+        scm.push_back((u32)m);
+      }
       if (ji.lossless) {  // each component in one scan; the samples it codes
         // (version 18) a near-lossless JPEG-LS scan: of one component, or
         // interleaved (by lines or samples) of all in their order (the
@@ -1213,11 +1257,44 @@ struct PjCoro : JModel<f_DEC, LV> {
     uint li, ln;     // the next entry, the end of this scan's
     size_t tail_end; // verify, code: where this scan's span ends (in the source)
     int sk;          // the scan kind (sd's sk)
+    uint k, cm;      // the scan, (verify) the MCU being written
     bool bad;
-    // (verify: where the source first differed, c->w_bad_at)
+    // (verify: where the source first differed, c->w_bad_at, its scan and
+    // MCU)
     INLINE void fail() {
-      if (M == kHostVerify && !bad) c->w_bad_at = si;
+      if (M == kHostVerify && !bad) c->w_bad_at = si, c->w_bad_k = k, c->w_bad_m = cm;
       bad = true;
+    }
+    INLINE void at_mcu(uint m) {
+      if (M == kHostVerify) cm = m;
+    }
+    // a gap's bytes (version 22): from here to the marker after it. The
+    // side log goes on from where the capture's was at the gap: the
+    // entries the writer took before it are those it codes, whatever they
+    // were (damage just before the gap, its bits in the byte the gap
+    // begins with, may have taken more or fewer than the capture made)
+    void gap(const pjpg::pj_gap& g) {
+      size_t n = 0;
+      if (M != kHostRestore) li = g.log;
+      if (ph == 1) return;
+      if (M == kHostVerify) {
+        if ((size_t)g.end < si || (size_t)g.end > sn) {
+          fail();
+          return;
+        }
+        c->gap_raw += (size_t)g.end - si;
+        si = (size_t)g.end;
+        return;
+      }
+      if (M == kHostCode) n = (size_t)g.end - si;
+      n = (size_t)c->ctl(kCtlGapLen, (i64)n);
+      if (M == kHostRestore && n > ((size_t)1 << 30)) err_raise("corrupt stream: a gap of %zu bytes", n);
+      c->st_gaps++, c->st_gap_bytes += n;
+      for (size_t i = 0; i < n; i++) {
+        u32 b = c->byte(kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
+        if (M == kHostRestore) c->out1((u8)b);
+      }
+      si += n;
     }
     // code, restore: a scan in two passes. 1: the end-of-band decisions,
     // which no table changes (restore: counting the symbols, its tables
@@ -1298,6 +1375,7 @@ struct PjCoro : JModel<f_DEC, LV> {
           fail();
           return;
         }
+        c->tail_raw += tail_end - si;
         si = tail_end;
         return;
       }
@@ -1342,8 +1420,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     Host<M> h;
     h.c = this, h.sp = sp, h.sn = sn, h.si = 0, h.bad = false;
     h.lg = M == kHostRestore ? nullptr : jp->slog;
-    h.li = 0, h.ln = 0, h.tail_end = 0, h.sk = 0, h.ph = 0, h.ei = 0;
-    if (M == kHostVerify) optt.clear(), w_bad_at = 0;
+    h.li = 0, h.ln = 0, h.tail_end = 0, h.sk = 0, h.ph = 0, h.ei = 0, h.k = 0, h.cm = 0;
+    if (M == kHostVerify) optt.clear(), w_bad_at = 0, w_bad_k = ~0u, w_bad_m = 0, gap_raw = tail_raw = 0;
+    size_t gi = 0;   // the next gap
     size_t fix = 0;  // restore: the next of optf
     for (int c = 0; c < ji.nc; c++) {
       jq->cpl[c] = M == kHostRestore ? planes[c].data() : jp->cpl[c];
@@ -1386,6 +1465,10 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (cs != (s.cut != 0) || (cs && s.cut_mcus != ji.cut_mcus)) return false;
       }
       jq->w_cut = cs ? (uint)ji.cut_mcus + 1 : 0;
+      // the scan's gaps
+      h.k = k, h.cm = 0;
+      jq->w_gp = gaps.data() + gi, jq->w_ngp = 0;
+      while (gi < gaps.size() && gaps[gi].k == k) gi++, jq->w_ngp++;
       if (M == kHostVerify) {  // and the scan's symbols counted
         fq.resize(2 * 4 * 256);
         memset(fq.data(), 0, fq.size() * sizeof(u32));
@@ -1427,7 +1510,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       if (!jq->enc_scan(h) || h.bad) {
         if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
-        if (M == kHostVerify && !h.bad) w_bad_at = h.si;  // (the bytes written so far were the source's)
+        if (M == kHostVerify && !h.bad) w_bad_at = h.si, w_bad_k = k, w_bad_m = h.cm;  // (the bytes written so far were the source's)
         return false;
       }
       if (M == kHostVerify) {
@@ -1441,10 +1524,14 @@ struct PjCoro : JModel<f_DEC, LV> {
           }
       }
       if (M != kHostRestore && h.li != h.ln) {
-        if (M == kHostVerify) w_bad_at = h.si;
+        if (M == kHostVerify) w_bad_at = h.si, w_bad_k = k, w_bad_m = h.cm;
         return false;
       }
       k++;
+    }
+    if (gi != gaps.size()) {  // (a gap past the last scan)
+      if (M == kHostRestore) err_raise("corrupt stream: a gap in no scan");
+      return false;
     }
     if (M == kHostRestore) return true;
     return k == jp->n_spans && h.si == sn;
@@ -1454,7 +1541,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // and regenerates exactly (jp's parse, blob, ji and optt its), else 0 and
   // in skip the bytes that become raw.
   size_t verify_jpeg(size_t s, size_t& skip) {
-    dmg_at = 0;
+    dmg_at = 0, gf_ok = false;
     uint r = parse_candidate(s);
     size_t at = (size_t)jp->at();
     skip = at ? at : 1;
@@ -1472,10 +1559,13 @@ struct PjCoro : JModel<f_DEC, LV> {
             // (a JPEG-LS scan's: where its data went bad, if known)
             const pjpg::pj_span& sp = jp->spans[i];
             if (sp.end > sp.pos) dmg_at = (size_t)(sp.bad > sp.pos && sp.bad < sp.end ? sp.bad : sp.end);
+            gf_ok = true, gf_k = i, gf_m = sp.bad_mcu, gf_ri = sp.ri, gf_cut = sp.cut ? sp.cut_mcus : ~0u;
             break;
           }
       return 0;
     }
+    for (const auto& g : gaps)
+      if (!g.got) return 0;
     size_t len = at;
     // the blob: the image without its scans' spans
     blob.clear();
@@ -1495,14 +1585,199 @@ struct PjCoro : JModel<f_DEC, LV> {
       if ((int)jp->cpw[c] != ji.pw[c] || (int)jp->cph[c] != ji.ph[c]) return 0;
     if (ji.shifted && !this->planes_multiples(ji, jp->cpl)) return 0;
     if (ji.cut && !cut_dead_zero()) return 0;
+    gap_dead();
+    if (!gap_dead_zero()) return 0;
     if (!walk_write<kHostVerify>(src.data() + s, len)) {
       // the scan differed (its data decoded to what does not write it):
       // damage there
       for (uint i = 0; i < jp->n_spans; i++)
         if (w_bad_at > (size_t)jp->spans[i].pos && w_bad_at <= (size_t)jp->spans[i].end) dmg_at = w_bad_at;
+      if (w_bad_k < jp->n_spans) {
+        const pjpg::pj_span& sp = jp->spans[w_bad_k];
+        gf_ok = true, gf_k = w_bad_k, gf_m = w_bad_m, gf_ri = sp.ri, gf_cut = sp.cut ? sp.cut_mcus : ~0u;
+      }
       return 0;
     }
     return len;
+  }
+
+  // A damaged image at src[s] (verify_jpeg() refused it): its length if
+  // it verifies cut short before the damage or with gaps, whichever leaves
+  // fewer bytes as they are (its state the last verify_jpeg()'s), else 0
+  size_t damaged(size_t s) {
+    size_t sk, lc = 0, lg = 0, pc = 0, uc = 0, ug = 0;
+    bool g0 = gf_ok;
+    u32 k0 = gf_k, m0 = gf_m, r0 = gf_ri, c0 = gf_cut, ck = ~0u, cm = 0, cr = 0;
+    // cut short where the damage is, a few times (its parse cut short may
+    // find damage before that)
+    for (int t = 0; !lc && dmg_at && t < kDmgTries; t++) {
+      size_t at = dmg_at;
+      plim = at;
+      lc = verify_jpeg(s, sk);
+      plim = 0;
+      if (lc) pc = at, uc = tail_raw;
+      if (!lc && dmg_at >= at) break;
+    }
+    if (lc && jp->n_spans) ck = jp->n_spans - 1, cm = jp->spans[ck].cut_mcus, cr = jp->spans[ck].ri;
+    if (ver < 22 || !g0) return lc;
+    gf_ok = g0, gf_k = k0, gf_m = m0, gf_ri = r0, gf_cut = c0;
+    // the first gap where the cut is if that is before (the MCUs decoded
+    // from the damage before the decoder failed, written again the same)
+    if (ck < gf_k) gf_k = ck, gf_m = cm, gf_ri = cr, gf_cut = ~0u;
+    else if (ck == gf_k && cm < gf_m) gf_m = cm;
+    lg = gap_search(s);
+    if (lg) ug = gap_raw + tail_raw;
+    // the bytes either leaves as they are, to the end of the longer
+    if (lg && lc) {
+      ug += lc > lg ? lc - lg : 0;
+      uc += lg > lc ? lg - lc : 0;
+    }
+    if (lg && (!lc || ug + kGapMargin + uc / 8 < uc)) return lg;
+    gaps.clear();
+    if (!lc) return 0;
+    plim = pc;
+    size_t l = verify_jpeg(s, sk);
+    plim = 0;
+    if (l != lc) err_raise("internal: a cut image did not verify again");
+    return lc;
+  }
+
+  // version 22: gaps for a damaged image, one where each verify_jpeg()
+  // failed (gf_k, gf_m), or one moved back to it, kGapTries times at most;
+  // the image's length, 0 if none verified (gaps then none)
+  size_t gap_search(size_t s) {
+    size_t len = 0, sk;
+    gaps.clear();
+    for (int t = 0; t < kGapTries && !len; t++) {
+      if (gf_ok) {
+        if (!gap_add()) break;
+      } else {  // gaps the parse did not reach (a gap before took them in): without them
+        size_t j = 0;
+        for (size_t i = 0; i < gaps.size(); i++)
+          if (gaps[i].got) gaps[j++] = gaps[i];
+        if (j == gaps.size()) break;
+        gaps.resize(j);
+      }
+      len = verify_jpeg(s, sk);
+    }
+    // the refinement scans' data the gaps leave undecodable in gaps too
+    // (their own mr guessed: again with the capture's, a few times), or
+    // without them if they do not verify
+    for (int t = 0; len && t < 4; t++) {
+      gsave.copy(gaps);
+      if (!gap_deps()) break;
+      size_t l = verify_jpeg(s, sk);
+      if (l) {
+        len = l;
+        continue;
+      }
+      gaps.copy(gsave);
+      if (verify_jpeg(s, sk) != len) err_raise("internal: an image with gaps did not verify again");
+      break;
+    }
+    if (!len) gaps.clear();
+    return len;
+  }
+  // version 22: gaps where the scan data decodes with the wrong history:
+  // in a refinement scan (AC, Ah > 0), from the first block a gap before
+  // left coefficients of its band out of (an arithmetic-coded scan's: from
+  // the start of its restart interval) to the end of its interval (that
+  // data, the rest of it too, decodes to what writes it again, which then
+  // costs more coded than as it is); a gap in its interval after that
+  // moved back to it. Their mr the interval's end. True if it added any
+  bool gap_deps() {
+    if (gaps.empty() || ji.lossless || jp->n_spans != scm.size()) return false;
+    for (int c = 0; c < ji.nc; c++) gband[c].fill((size_t)ji.pw[c] * ji.ph[c], 0);
+    bool added = false;
+    size_t gi = 0;
+    for (u32 k = 0; k < (u32)scm.size(); k++) {
+      const u32 sm = scm[k], ss = sm >> 8 & 63, se = sm >> 16 & 63, ah = sm >> 24 & 15, ri = jp->spans[k].ri;
+      const bool inter = sm & 16;
+      if (ss > se) return false;
+      const u64 band = (se == 63 ? ~0ull : (2ull << se) - 1) & ~((1ull << ss) - 1);
+      u64 mcus = 0;  // (the scan's MCUs)
+      for (int c = 0; c < ji.nc && !mcus; c++)
+        if (sm >> c & 1 && ji.hs[c] && ji.vs[c])
+          mcus = inter ? (u64)(ji.pw[c] / ji.hs[c]) * (u64)(ji.ph[c] / ji.vs[c]) : (u64)ji.bw[c] * (u64)ji.bh[c];
+      if (!mcus || mcus >= ((u64)1 << 31)) return false;
+      const size_t g0 = gi;
+      while (gi < gaps.size() && gaps[gi].k == k) gi++;
+      gmcu.fill((size_t)mcus, 0);
+      for (size_t j = g0; j < gi; j++)
+        for (u64 m = gaps[j].ms; m < gaps[j].mr && m < mcus; m++) gmcu[(size_t)m] = 1;
+      for (int pass = 0; pass < 2; pass++) {
+        if (!pass) {
+          if (!ah || !ss) continue;
+          gneed.fill((size_t)mcus, 0);
+        }
+        for (int c = 0; c < ji.nc; c++) {
+          if (!(sm >> c & 1)) continue;
+          const int pw = ji.pw[c], ph = ji.ph[c], hs = ji.hs[c], vs = ji.vs[c];
+          if (!hs || !vs) continue;
+          u64* gb = gband[c].data();
+          for (int by = 0; by < ph; by++)
+            for (int bx = 0; bx < pw; bx++) {
+              const u64 m = j_cut_mcu(inter, hs, vs, pw / hs, ji.bw[c], bx, by);
+              if (m >= mcus) continue;
+              u64& b = gb[(size_t)by * pw + bx];
+              if (pass) {
+                if (gmcu[(size_t)m]) b |= band;
+              } else if (b & band && !gmcu[(size_t)m])
+                gneed[(size_t)m] = 1;
+            }
+        }
+        if (pass) continue;
+        // the first MCU in each interval, a gap from it
+        for (u64 m0 = 0; m0 < mcus; m0++) {
+          u64 m = m0;
+          if (!gneed[(size_t)m] || gmcu[(size_t)m]) continue;
+          const u64 i0 = ri ? m / ri * ri : 0, i1 = ri ? i0 + ri < mcus ? i0 + ri : mcus : mcus;
+          if (jp->arith_code) m = i0;
+          // a gap of the scan in the interval after m: moved back to it
+          size_t j = g0;
+          while (j < gi && gaps[j].ms < m) j++;
+          if (j < gi && gaps[j].ms < i1) {
+            gaps[j].ms = (u32)m;
+          } else {
+            pjpg::pj_gap g;
+            bzero(g);
+            g.k = k, g.ms = (u32)m, g.mr = (u32)i1;
+            gaps.push_back(g);
+            for (size_t q = gaps.size() - 1; q > j; q--) gaps[q] = gaps[q - 1];
+            gaps[j] = g;
+            gi++;
+          }
+          for (u64 q = m; q < i1; q++) gmcu[(size_t)q] = 1;
+          m0 = i1 - 1;
+          added = true;
+        }
+      }
+    }
+    return added;
+  }
+  // a gap where the last verify_jpeg() failed (MCU gf_m of scan gf_k; an
+  // arithmetic-coded scan's at the start of its restart interval: its data
+  // decodes past damage to what writes it again, which then costs more
+  // coded than as it is): a new one, or the scan's next moved back to it
+  // if it starts in its restart interval (the bytes before it are the
+  // damage's too); false if neither can be
+  bool gap_add() {
+    const u32 k = gf_k, ri = gf_ri, m = !jp->arith_code ? gf_m : ri ? gf_m / ri * ri : 0;
+    if (jp->sof_lossless || jp->sof_ls || m >= gf_cut) return false;
+    size_t i = 0;
+    while (i < gaps.size() && (gaps[i].k < k || (gaps[i].k == k && gaps[i].ms <= m))) i++;
+    if (i && gaps[i - 1].k == k && m < gaps[i - 1].mr) return false;  // (in one)
+    if (i < gaps.size() && gaps[i].k == k && (!ri || m / ri == gaps[i].ms / ri)) {
+      gaps[i].ms = m;
+      return true;
+    }
+    pjpg::pj_gap g;
+    bzero(g);
+    g.k = k, g.ms = m;
+    gaps.push_back(g);
+    for (size_t j = gaps.size() - 1; j > i; j--) gaps[j] = gaps[j - 1];
+    gaps[i] = g;
+    return true;
   }
 
   // A cut image: every coefficient the model will not code (no scan
@@ -1535,16 +1810,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // The candidate at src[s]: a JPEG part if verify_jpeg() takes it (its
   // length), else 0 and in skip the bytes that become raw.
   size_t try_jpeg(size_t s, size_t& skip) {
+    gaps.clear();
     size_t len = verify_jpeg(s, skip);
-    // a damaged image: as if the input ended where the damage is, a few
-    // times (its parse cut short may find damage before that)
-    for (int t = 0; !len && dmg_at && t < kDmgTries; t++) {
-      size_t sk, at = dmg_at;
-      plim = at;
-      len = verify_jpeg(s, sk);
-      plim = 0;
-      if (!len && dmg_at >= at) break;
-    }
+    if (!len) len = damaged(s);
     if (!len) return 0;
     part_s = s;
     nest_find(s);
@@ -1575,6 +1843,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (ks >= 0 && (nb * 64 >> (2 * ks)) <= ((u64)1 << 26)) ji.keep = 2, ji.ks = ks;
     }
     if (tx_in && !tx_said) tx_head();  // (its first image: the text's part begins)
+    if (!gaps.empty()) this->ctl(kCtlPart, kPartGaps);  // (version 22)
     this->ctl(kCtlPart, cut_part ? kPartJpegCut : ji.keep == 1 ? kPartJpegKept : ji.keep == 2 ? kPartJpegKeptS : kPartJpeg);
     nest_ok = true;
     code_head();
@@ -1889,10 +2158,88 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (int c = 0; c < ji.nc; c++) this->transpose_in(pl[c], jt.pw[c], jt.ph[c], 64);
   }
 
+  // version 22: the gaps of an image whose part a kPartGaps one came before
+  // (gaps_next): how many, less 1, then each its scan (the difference from
+  // the gap's before), its first MCU (in the scan of the gap before, the
+  // difference from where that one resumed) and its MCUs (the MCU it
+  // resumes at, less its first); the writer refuses those it cannot take
+  void code_gaps() {
+    const bool has = ENC ? !gaps.empty() : gaps_next;
+    gaps_next = false;
+    if (!ENC) gaps.clear();
+    if (!has) {
+      gap_dead();
+      return;
+    }
+    size_t n = (size_t)this->ctl(kCtlGaps, (i64)gaps.size() - 1) + 1;
+    if (n > ((size_t)1 << 20)) err_raise("corrupt stream: %zu gaps", n);
+    if (!ENC) gaps.resize(n);
+    u64 pk = 0, pm = 0;
+    for (size_t i = 0; i < n; i++) {
+      pjpg::pj_gap& g = gaps[i];
+      u64 dk = (u64)this->ctl(kCtlGapScan, ENC ? (i64)(g.k - pk) : 0);
+      if (dk) pm = 0;
+      u64 ms = (u64)this->ctl(kCtlGapMcu, ENC ? (i64)(g.ms - pm) : 0) + pm;
+      u64 mr = (u64)this->ctl(kCtlGapRun, ENC ? (i64)(g.mr - g.ms - 1) : 0) + 1 + ms;
+      if (pk + dk >= ((u64)1 << 16) || mr >= ((u64)1 << 31)) err_raise("corrupt stream: a gap's scan or MCUs");
+      if (!ENC) g.k = (uint)(pk + dk), g.ms = (uint)ms, g.mr = (uint)mr, g.got = 1, g.log = 0, g.end = 0;
+      pk = g.k, pm = g.mr;
+    }
+    gap_dead();
+  }
+  // version 22: the blocks no scan reached for the gaps (ji.gdead): of a
+  // component, those each of its scans left in a gap, or in none of its
+  // MCUs (j_cut_mcu())
+  void gap_dead() {
+    for (int c = 0; c < 4; c++) ji.gdead[c] = nullptr;
+    if (gaps.empty() || ji.lossless) return;
+    for (int c = 0; c < ji.nc; c++) {
+      const int pw = ji.pw[c], ph = ji.ph[c], hs = ji.hs[c], vs = ji.vs[c];
+      if (!hs || !vs) continue;
+      gdead[c].fill((size_t)pw * ph, 1);
+      u8* d = gdead[c].data();
+      size_t gi = 0;
+      bool any = false;  // (a block dead)
+      for (u32 k = 0; k < (u32)scm.size(); k++) {
+        const size_t g0 = gi;
+        while (gi < gaps.size() && gaps[gi].k == k) gi++;
+        if (!(scm[k] >> c & 1)) continue;
+        const bool inter = scm[k] & 16;
+        const u64 mcus = inter ? (u64)(pw / hs) * (u64)(ph / vs) : (u64)ji.bw[c] * (u64)ji.bh[c];
+        for (int by = 0; by < ph; by++)
+          for (int bx = 0; bx < pw; bx++) {
+            u8& x = d[(size_t)by * pw + bx];
+            if (!x) continue;
+            const u64 m = j_cut_mcu(inter, hs, vs, pw / hs, ji.bw[c], bx, by);
+            if (m >= mcus) continue;
+            bool in = false;
+            for (size_t j = g0; j < gi && !in; j++) in = m >= gaps[j].ms && m < gaps[j].mr;
+            if (!in) x = 0;
+          }
+      }
+      for (size_t i = 0; i < gdead[c].size() && !any; i++) any = d[i];
+      if (any) ji.gdead[c] = d;
+    }
+  }
+  // compressing: the blocks gap_dead() found are zero in jp's planes, as
+  // the decompressor makes them
+  bool gap_dead_zero() const {
+    for (int c = 0; c < ji.nc; c++) {
+      if (!ji.gdead[c]) continue;
+      const size_t n = (size_t)ji.pw[c] * ji.ph[c];
+      for (size_t i = 0; i < n; i++)
+        if (ji.gdead[c][i])
+          for (int k = 0; k < 64; k++)
+            if (jp->cpl[c][i * 64 + k]) return false;
+    }
+    return true;
+  }
+
   void code_head() {
     this->ctl(kCtlBlobLen, (i64)blob.size());
     code_blob(blob.size());
     if (ji.cut) this->ctl(kCtlTailLen, (i64)ji.cut_mcus);
+    code_gaps();
     code_qt();
     short* pl[4] = {jp->cpl[0], jp->cpl[1], jp->cpl[2], jp->cpl[3]};
 #ifdef PJ_PLANES
@@ -1927,7 +2274,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     JInfo t = ji;
     ji = ji2, ji2 = t;
-    blob.swap(blob2), optt.swap(optt2), optf.swap(optf2);
+    blob.swap(blob2), optt.swap(optt2), optf.swap(optf2), gaps.swap(gaps2), scm.swap(scm2);
     for (int c = 0; c < 4; c++) planes[c].swap(planes2[c]);
     bool b = cut_part;
     cut_part = cut_part2, cut_part2 = b;
@@ -2090,6 +2437,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.keep = keep_part;
     ji.cut_mcus = ji.cut ? (u64)this->ctl(kCtlTailLen, 0) : 0;
     if (ji.cut_mcus >= ((u64)1 << 31)) err_raise("corrupt stream: a cut scan of %llu MCUs", (unsigned long long)ji.cut_mcus);
+    code_gaps();
     code_qt();
     short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
     for (int c = 0; c < ji.nc; c++) {
@@ -2143,6 +2491,11 @@ struct PjCoro : JModel<f_DEC, LV> {
       st_jpeg++, st_cut += cut_part;
       cut_part = false;
       this->tell(kYieldTick);
+    } else if (kind == kPartGaps && ver >= 22 && !gaps_next) {  // the image after it has gaps
+      gaps_next = true;
+      const int k = (int)this->ctl(kCtlPart, 0);
+      if (k != kPartJpeg && k != kPartJpegCut && k != kPartJpegKept && k != kPartJpegKeptS) err_raise("corrupt stream: gaps before a part of kind %d", k);
+      return dec_part(k);
     } else
       return false;
     return true;

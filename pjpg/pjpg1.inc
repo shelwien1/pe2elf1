@@ -377,6 +377,7 @@ struct pjpg : Coroutine, pjpg0 {
           pending = decode_scan();
           if( sp ) {
             sp->end = at() - 2; sp->ok = e_scan_ok && (pending!=0); sp->bad = e_bad_at;
+            sp->bad_mcu = e_bad_mcu; sp->ri = uint(restart_interval);
             if( e_cut ) { sp->end = at(); sp->ok = 1; sp->cut = 1; sp->cut_mcus = e_cut_mcus; }
           }
           if( pending==0 ) goto at_eof;

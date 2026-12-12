@@ -80,6 +80,10 @@ struct JPlane {
   // the cut scan's MCU of block (bx, by), j_cut_mcu() (of an image coded
   // transposed, version 20: of block (by, bx) as stored)
   u64 cut_mcu(int bx, int by) const { return cut_tr ? j_cut_mcu(cut_inter, cut_hs, cut_vs, cut_mx, cut_bw, by, bx) : j_cut_mcu(cut_inter, cut_hs, cut_vs, cut_mx, cut_bw, bx, by); }
+  // version 22: the blocks no scan reached for the gaps (JInfo::gdead, as
+  // stored: of an image coded transposed, block (by, bx)); null none
+  const u8* gdead;
+  bool gap_dead(int bx, int by) const { return gdead && gdead[cut_tr ? (sz)bx * h + by : (sz)by * w + bx]; }
   short* coef;        // the plane, natural order
   u8* nz77;           // per block
   // per block of two rows (by & 1)
@@ -740,6 +744,7 @@ struct JModel : Model<f_DEC, LV> {
       if (ji.tr) p.cut_hs = ji.vs[c], p.cut_vs = ji.hs[c], p.cut_mx = ji.vs[c] ? ji.ph[c] / ji.vs[c] : 0, p.cut_bw = ji.bh[c];
       else p.cut_hs = ji.hs[c], p.cut_vs = ji.vs[c], p.cut_mx = ji.hs[c] ? ji.pw[c] / ji.hs[c] : 0, p.cut_bw = ji.bw[c];
       p.cut_k = ji.cut_mcus;
+      p.gdead = ji.gdead[c];
       p.coef = coef[c];
       sz n = (sz)p.w * p.h, r = ((sz)p.w + 1) * 2;
       p.nz77 = (u8*)mem_alloc(n);
@@ -1470,9 +1475,12 @@ struct JModel : Model<f_DEC, LV> {
     if (!al) al = zero;
     if (!ar) ar = zero;
     const int ra = has_a ? P.ri(bx, by - 1) : 0, rl = has_l ? P.ri(bx - 1, by) : 0, rc = P.ri(bx, by);
-    bool dead_ac = false, dead_dc = false;  // a cut image's block past the cut
-    if (P.cut_on) {
-      if (P.cut_mcu(bx, by) >= P.cut_k)
+    bool dead_ac = false, dead_dc = false;  // a cut image's block past the cut (or one no scan reached, gaps)
+    const bool gd = P.gap_dead(bx, by);
+    if (P.cut_on || gd) {
+      if (gd)
+        dead_ac = dead_dc = true;
+      else if (P.cut_mcu(bx, by) >= P.cut_k)
         dead_ac = P.cut_ac, dead_dc = P.cut_dc;
       // no scan reached it: zero, coded as nothing, and what later blocks
       // read of it zero

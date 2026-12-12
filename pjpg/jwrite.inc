@@ -19,6 +19,14 @@
 //                          encoder had no choice (that is the answer), -1
 //                          where it had; r is what libjpeg would do
 //   h.tail()               the bytes after the scan's last flush
+//   h.gap(g)               (version 22) a gap's bytes (entropy.inc's
+//                          pj_gap): its MCUs are not written, nor what the
+//                          encoder holds back at its start (the bits of a
+//                          byte not yet whole, an end-of-band run and its
+//                          correction bits, the arithmetic coder's
+//                          register and the bytes it stacks)
+//   h.at_mcu(m)            the MCU about to be written (a restart marker
+//                          before it belongs to the MCU before)
 //
 // Included in struct pjpg (from entropy.inc); a plain call, on the caller's
 // stack, while the parser coroutine is suspended. Needs scan_ready set (the
@@ -31,6 +39,8 @@ uint  scan_ready;          // the last SOS's scan can be written (f_entropy 2)
 uint  w_cut;               // a cut scan (entropy.inc's f_cut): 1 + the MCUs
                            // written, ending without padding, its last
                            // byte's bits the tail's; 0 the whole scan
+const pj_gap* w_gp;        // the scan's gaps (version 22), in order, and
+uint  w_ngp;               // how many (the caller's to set)
 qword w_acc;
 uint  w_nbits;
 uint  w_err;
@@ -369,8 +379,20 @@ template<class H> void wa_ac_refine( H& h, const short* b, uint tbl ) {
   if( k <= int(Se) ) wa_enc( h, wa_acs[tbl] + 3*(k-1), 1 );
 }
 
+// a gap's MCUs: whether the scan's gap gi starts at m, then 1 if it is
+// one a writer can take (it ends after it starts, at a restart marker, or
+// at the scan's end), and m the MCU before the one it resumes at
+template<class H> uint w_gap( H& h, uint& gi, uint& m, uint mcus, uint ri ) {
+  const pj_gap& g = w_gp[gi];
+  if( (g.mr<=m) || (g.mr>mcus) || ((g.mr<mcus) && (!ri || (g.mr % ri))) ) return 0;
+  h.gap( g );
+  m = g.mr - 1;
+  gi++;
+  return 1;
+}
+
 template<class H> uint enc_scan_ar( H& h ) {
-  uint m,mcus,mend,ri,rst,blkn,c,ci;
+  uint m,mcus,mend,ri,blkn,c,ci,gi,fresh;
   byte fb;
   if( h.ph==1 ) return 1;    // (no end-of-band decisions, no tables to count)
   w_err = 0;
@@ -382,15 +404,21 @@ template<class H> uint enc_scan_ar( H& h ) {
   mend = mcus;
   if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
   ri = restart_interval;
-  rst = 0;
+  gi = 0; fresh = 0;   // (fresh: after a gap, the coder has coded nothing)
   for( m=0; m<mend; m++ ) {
     if( ri && m && (m%ri==0) ) {
-      wa_finish( h );
+      if( !fresh ) wa_finish( h );
       h.put( 0xFF );
-      h.put( byte(0xD0 + (rst&7)) );
-      rst++;
+      h.put( byte(0xD0 + ((m/ri-1)&7)) );
       wa_start(); wa_reset();
+      fresh = 0;
     }
+    if( (gi<w_ngp) && (w_gp[gi].ms==m) ) {
+      if( !w_gap( h, gi, m, mcus, ri ) ) return 0;
+      fresh = 1;
+      continue;
+    }
+    h.at_mcu( m );
     cap_mcu_at( m / MCUs_per_row, m % MCUs_per_row );
     for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
       ci = uint(MCU_membership[blkn]);
@@ -408,7 +436,8 @@ template<class H> uint enc_scan_ar( H& h ) {
     }
     if( w_err ) return 0;
   }
-  if( !w_cut ) wa_finish( h );
+  if( gi!=w_ngp ) return 0;   // (a gap the scan does not reach)
+  if( !w_cut && !fresh ) wa_finish( h );
   h.tail();
   return !w_err;
 }
@@ -421,6 +450,7 @@ template<class H> uint enc_scan_ll( H& h ) {
   uint m,mcus,mend,ri,rst,blkn,c,n,v,row,col,x,y,tbl,d;
   int pr,dv;
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
+  if( w_ngp ) return 0;   // (no gaps in a lossless scan)
   mcus = MCUs_per_row * MCU_rows_in_scan;
   ri = restart_interval;
   if( ri % MCUs_per_row ) return 0;
@@ -467,17 +497,17 @@ template<class H> uint enc_scan_ll( H& h ) {
 }
 
 template<class H> uint enc_scan( H& h ) {
-  uint m,mcus,ri,rst,blkn,c,ci,n,v,iend,free,acs;
+  uint m,mcus,ri,blkn,c,ci,n,v,iend,free,acs,gi;
   int pred[4] = {0,0,0,0};
   if( !scan_ready ) return 0;
   if( !cap_scan_begin() ) return 0;
-  if( sof_ls ) return enc_scan_ls( h );   // (jls.inc)
+  if( sof_ls ) return w_ngp ? 0 : enc_scan_ls( h );   // (jls.inc; no gaps)
   if( sof_lossless ) return enc_scan_ll( h );
   if( arith_code ) return enc_scan_ar( h );
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
   mcus = MCUs_per_row * MCU_rows_in_scan;
   ri = restart_interval;
-  rst = 0;
+  gi = 0;
   acs = progressive_mode && (Ss>0);
   uint mend = mcus;
   if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
@@ -488,10 +518,15 @@ template<class H> uint enc_scan( H& h ) {
       v = h.pad( n );
       w_put( h, v, n );
       h.put( 0xFF );
-      h.put( byte(0xD0 + (rst&7)) );
-      rst++;
+      h.put( byte(0xD0 + ((m/ri-1)&7)) );
       pred[0] = pred[1] = pred[2] = pred[3] = 0;
     }
+    if( (gi<w_ngp) && (w_gp[gi].ms==m) ) {
+      w_eobrun = 0; w_nbe = 0; w_nbits = 0;   // (the gap's bytes hold them)
+      if( !w_gap( h, gi, m, mcus, ri ) ) return 0;
+      continue;
+    }
+    h.at_mcu( m );
     cap_mcu_at( m / MCUs_per_row, m % MCUs_per_row );
     free = 0;
     if( acs ) {
@@ -513,6 +548,7 @@ template<class H> uint enc_scan( H& h ) {
     }
     if( w_err ) return 0;
   }
+  if( gi!=w_ngp ) return 0;   // (a gap the scan does not reach)
   w_emit_eobrun( h );
   if( !w_cut ) {
     n = w_pad_len();

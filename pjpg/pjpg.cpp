@@ -46,19 +46,21 @@ static bool read_file(const char* fn, Buf<u8>& b) {
 
 // the -v statistics: a run's, or summed over a segmented archive's
 struct Stats {
-  u64 jpeg, jpeg_bytes, nested, cut, text, raw_bytes, rejected, depth;
+  u64 jpeg, jpeg_bytes, nested, cut, gaps, gap_bytes, text, raw_bytes, rejected, depth;
   u64 bits[STG_N], syms[STG_N];
   bool any;  // (a run said them: not a stored archive's)
   void Init() { memset(this, 0, sizeof *this); }
   template <class C>
   void add(const C& c) {
     jpeg += c.st_jpeg, jpeg_bytes += c.st_jpeg_bytes, nested += c.st_nested, cut += c.st_cut, text += c.st_text;
+    gaps += c.st_gaps, gap_bytes += c.st_gap_bytes;
     raw_bytes += c.st_raw_bytes, rejected += c.st_rejected;
     for (int s = 0; s < STG_N; s++) bits[s] += c.tc_bits[s], syms[s] += c.tc_syms[s];
     any = true;
   }
   void add(const Stats& o) {
     jpeg += o.jpeg, jpeg_bytes += o.jpeg_bytes, nested += o.nested, cut += o.cut, text += o.text;
+    gaps += o.gaps, gap_bytes += o.gap_bytes;
     raw_bytes += o.raw_bytes, rejected += o.rejected, depth = Max(depth, o.depth);
     for (int s = 0; s < STG_N; s++) bits[s] += o.bits[s], syms[s] += o.syms[s];
     any |= o.any;
@@ -67,9 +69,9 @@ struct Stats {
     u64 tot = 0;
     for (int s = 0; s < STG_N; s++) tot += bits[s];
     if (any) {
-      fprintf(f, "  parts: %" PRIu64 " JPEG (%" PRIu64 " bytes, %" PRIu64 " nested, %" PRIu64 " cut; %" PRIu64
-              " texts), %" PRIu64 " raw bytes, %" PRIu64 " candidates rejected\n",
-              jpeg, jpeg_bytes, nested, cut, text, raw_bytes, rejected);
+      fprintf(f, "  parts: %" PRIu64 " JPEG (%" PRIu64 " bytes, %" PRIu64 " nested, %" PRIu64 " cut, %" PRIu64
+              " gaps of %" PRIu64 " bytes; %" PRIu64 " texts), %" PRIu64 " raw bytes, %" PRIu64 " candidates rejected\n",
+              jpeg, jpeg_bytes, nested, cut, gaps, gap_bytes, text, raw_bytes, rejected);
       for (int s = 0; s < STG_N; s++)
         if (bits[s])
           fprintf(f, "  %-18s %12" PRIu64 " bytes  %10" PRIu64 " symbols\n", kStage[s], (bits[s] >> 16) / 8, syms[s]);

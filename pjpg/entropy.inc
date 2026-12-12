@@ -922,6 +922,31 @@ void scan_bind_tables( void ) {
   }
 }
 
+// (pjpg) the gap gp[gp_i], from MCU m: its data to the marker that ends it,
+// unread (the bits and bytes already fetched its too); 0 if the input ends
+// first
+uint gap_skip( uint m ) {
+  pj_gap& g = gp[gp_i];
+  g.log = slog_n;
+  uint mcus = MCUs_per_row * MCU_rows_in_scan, ri = uint(restart_interval), c, d, iv;
+  iv = ri ? m / ri : 0;
+  e_bits = 0; e_buf = 0; e_short = 0;
+  for(;;) {
+    c = next_marker_now();
+    if( c==0 ) return 0;
+    if( (c & 0xF8)==M_RST0 ) {
+      if( ri ) {
+        d = (c - M_RST0 - iv) & 7;            // the intervals after the gap's first it covers
+        if( qword(iv+d+1)*ri < mcus ) { g.mr = (iv+d+1)*ri; break; }
+      }
+    } else if( c>=0xC0 ) { g.mr = mcus; break; }
+    e_marker = 0;                           // damage's: data
+  }
+  g.end = at() - 2;
+  g.got = 1;
+  return 1;
+}
+
 // Decode the entropy-coded segment that follows the SOS just parsed.
 // Returns the marker that ended it, or 0 at end of input.
 uint decode_scan( void ) {
@@ -947,6 +972,10 @@ uint decode_scan( void ) {
   // one, those decoded before the coder fetched a byte past the end
   uint cutting = f_capture && f_cut;
   uint sl0;
+  // (pjpg) gaps: this scan's (the capture's span is spans[n_spans-1]), the
+  // MCUs of the one being skipped still to go, where the scan went bad
+  uint gk = n_spans - 1, gskip = 0, m, short_at = ~0u, dead_at = ~0u;
+  e_bad_mcu = 0;
 
   // Every way per_scan_setup() can fail is a hard error in libjpeg -- a zero
   // dimension, or an MCU carrying more than the 10 data units T.81 A.2.3
@@ -983,20 +1012,30 @@ uint decode_scan( void ) {
   for( row=0; row<MCU_rows_in_scan; row++ ) {
     for( col=0; col<MCUs_per_row; col++ ) {
 
+      if( gskip ) { gskip--; continue; }
+      m = row*MCUs_per_row + col;
       sl0 = slog_n;   // (a cut undoes this MCU's entries, and a restart's before it)
       if( restart_interval ) {
         if( restarts_to_go==0 ) {
           if( !process_restart() ) {
             if( cutting && e_eof && !e_marker ) {   // the input ended at the restart
-              slog_n = sl0; e_cut = 1; e_cut_mcus = row*MCUs_per_row + col;
+              slog_n = sl0; e_cut = 1; e_cut_mcus = m;
               goto done;
             }
             pjpg_warn( "entropy data ended before all MCUs were decoded" );
-            e_scan_ok = 0;
+            e_scan_ok = 0; e_bad_mcu = m ? m-1 : 0;   // (the marker after the interval before)
             goto done;
           }
+          short_at = dead_at = ~0u;
         }
         restarts_to_go--;
+      }
+      if( f_capture && gp_i<n_gp && gp[gp_i].k==gk && gp[gp_i].ms==m && !sof_lossless ) {
+        if( !gap_skip( m ) ) { e_scan_ok = 0; e_bad_mcu = m; goto done; }
+        gskip = gp[gp_i].mr - m - 1;
+        gp_i++;
+        restarts_to_go = 0;
+        continue;
       }
 
       nz_pos = row*MCUs_per_row + col;    // only meaningful when non-interleaved
@@ -1036,8 +1075,9 @@ uint decode_scan( void ) {
         if( mcu_ok==0 ) { e_scan_ok=0; goto done; }
         continue;
       }
-      if( mcu_ok==0 ) { e_scan_ok=0; goto done; }
-      if( e_eof ) { e_scan_ok=0; goto done; }
+      if( e_short && short_at==~0u ) short_at = m;
+      if( ar_dead && dead_at==~0u ) dead_at = m;
+      if( mcu_ok==0 || e_eof ) { e_scan_ok=0; e_bad_mcu = m; goto done; }
 
       // Once the entropy data has run out, every further MCU is decoded
       // against the zero padding fill_bit_buffer() substitutes -- so it
@@ -1056,7 +1096,7 @@ uint decode_scan( void ) {
       // milliseconds.  restarts_to_go is left alone; process_restart() clears
       // e_short, so real data resuming at an RSTn resets the count with it.
       if( e_short ) {
-        if( ++e_pad > E_PAD_LIMIT ) { e_scan_ok=0; goto done; }
+        if( ++e_pad > E_PAD_LIMIT ) { e_scan_ok=0; e_bad_mcu = m; goto done; }
       } else e_pad = 0;
     }
   }
@@ -1074,8 +1114,16 @@ done:
   }
   if( f_capture && !arith_code && !e_cut ) cap_pad();
   if( f_capture && sof_lossless ) cap_ll_undiff();
-  if( e_short && !e_cut ) { pjpg_warn( "entropy data ran out before the scan was complete" ); e_scan_ok = 0; }
-  if( ar_dead )  { pjpg_warn( "bad arithmetic code in the scan" ); e_scan_ok = 0; }
+  if( e_short && !e_cut ) {
+    pjpg_warn( "entropy data ran out before the scan was complete" );
+    if( e_scan_ok && short_at!=~0u ) e_bad_mcu = short_at;
+    e_scan_ok = 0;
+  }
+  if( ar_dead )  {
+    pjpg_warn( "bad arithmetic code in the scan" );
+    if( e_scan_ok && dead_at!=~0u ) e_bad_mcu = dead_at;
+    e_scan_ok = 0;
+  }
 
   n_scan_dec++;
   if( e_scan_ok==0 ) n_scan_bad++;
@@ -1142,7 +1190,24 @@ struct pj_span {
   uint  cut_mcus;          // marker after it; the MCUs it holds whole
   qword bad;               // (a JPEG-LS scan) where the line its data went
                            // bad in starts (0: not known)
+  uint  bad_mcu;           // (not ok) the MCU its data went bad in, as far
+                           // as decode_scan() can tell
+  uint  ri;                // its restart interval (0: none)
 };
+
+// (pjpg) Gaps (version 22): stretches of scan data the capture leaves
+// undecoded, damaged, and the writer copies. The compressor gives each its
+// scan (k, spans[]' index) and its first MCU (ms), in order; the capture
+// skips from that MCU to the marker that ends the gap, a restart marker
+// (whose number says how many intervals it skipped) or the marker after
+// the scan, and fills in the MCU it resumes at (mr: past the restart
+// marker; the scan's MCUs at its end), where that marker's FF is (end),
+// where the side log was at its start (log) and got. Markers below C0
+// damage made (and restart markers out of place) are data to it.
+struct pj_gap { uint k, ms, mr, got, log; qword end; };
+pj_gap* gp;
+uint    n_gp, gp_i;
+uint    e_bad_mcu;         // (decode_scan(), not ok) where the data went bad
 
 // (pjpg) A scan the input's end cuts short (f_cut, capturing a Huffman
 // scan): decode_scan() keeps the MCUs whose bits are all there (e_cut_mcus)
