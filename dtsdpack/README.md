@@ -4808,6 +4808,32 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   fit's where the fit codes (the z path's weight by the same price difference, a bias of its own
   learned as nw_qb is, from 0.1 to 0.7): on 4 of the pieces 3172 bigger (`dtswavsample16.wav` 1694),
   with the price difference on every value 2619, the weight to 0.4 at most 2702, from 0.02 3265.
+  And the same output, sooner without the WAV: format 254's counts of a bin's expected and made
+  (fc_e and fc_m, read and written together for each decision through the mixers) now lie side by
+  side, one line of the cache to load rather than two; and fc_ddk()'s class of dd is the sum of its
+  five comparisons, the kind's offset in it by a table, not a chain of branches (dd falls either
+  side of 0 about as often). By callgrind's simulated caches and branch predictor, compressing
+  `dts_es.dtsc` without its WAV, the first level's data misses 183.5 million to 181.9 and the
+  mispredicted branches 59.9 million to 56.4, for 0.06% more instructions (13207.3 million to
+  13214.6); decompressing it, the misses 182.7 to 183.2 and the mispredicted branches 58.7 to 56.0,
+  the instructions 0.08% more (13108.7 to 13119.0); the DTS:X sample without its WAV 12% fewer
+  mispredicted compressing (274 thousand to 242) and 7% fewer decompressing (263 to 244), its first
+  level data misses 3.6% fewer compressing (659 thousand to 635), its instructions 0.08% and 0.10%
+  more (80.59 million to 80.66 and 79.46 to 79.54). The other short samples' instructions 0.04%
+  (FATE's XCH sample with its WAV) to 1.24% more compressing (FATE's X96 sample without its WAV) and
+  0.07% to 0.42% fewer decompressing, their minor page faults 3 to 18 fewer. By 60 runs paired with
+  format 254's build, every sample of the check list takes the same time but the DTS:X sample
+  without its WAV compressing, 2.3% less (2.9% to 0.9% less): `dts_es.dtsc` without its WAV 1.6%
+  less compressing (2.7% less to 0.2% more) and 0.2% less decompressing (1.0% less to 0.8% more),
+  the DTS:X sample without its WAV 1.1% less decompressing (2.0% less to 0.2% more), FATE's X96
+  sample without its WAV 0.5% more compressing (2.9% less to 4.6% more) and 0.5% less decompressing
+  (1.0% less to 0.2% more), FATE's XCH sample without its WAV 1.2% less compressing (5.7% less to
+  2.1% more), with their WAVs `dts_es.dtsc` 0.1% more compressing (0.9% less to 0.5% more) and 0.7%
+  more decompressing (0.1% less to 1.6% more), the DTS:X sample 0.2% more compressing (0.6% less to
+  1.2% more), FATE's X96 sample 0.9% more compressing (the same to 1.4% more) and 1.6% less
+  decompressing (3.7% less to 2.4% more), its XCH sample 0.3% more compressing (1.3% less to 1.6%
+  more); the medians of the new build's runs 310 KB/s or more, the least `dts_es.dtsc` without its
+  WAV decompressing.
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
