@@ -1354,3 +1354,21 @@ every byte (3,807 archives: 3,806 rejected, 1 decoded to the input), of a 2:1 im
 side at every 61st byte (5,667 archives, all rejected), and a 17x9 image's first
 80 bytes, its Exif orientation (II, then MM), each damaged four ways (640 copies, each coded
 and decoded to itself): clean.
+For version 20: the 308 files of version 19 round-trip and their version 19 archives decode,
+299 coded as by version 19 but for the version bytes, 9 cut ones 1 byte larger or smaller
+(the flag, now coded for a cut image too; 7 bytes in all); round-trip too 20 test images
+given a DNL segment (sequential, progressive, with restarts, arithmetic-coded, CMYK, gray,
+odd sizes, 17x9, four lossless ones, separate scans, a nested pair), three sequences of them
+(an image three times, it between two without, a lossless one twice), a photograph whose
+Exif thumbnail, outer image or both have one, the progressive and the sequential one each
+cut at six places, 25 damaged DNL segments (0, 1, 400, 863, 865, 2000 and 65535 lines, a
+length of 6, moved after the last scan, given twice, a byte before it flipped, and one in an
+image whose frame gives its height), 60 cut images on their side (the transposed photograph
+and the 19 of each sampling, at three cuts each) and 19 of the 56 transposed photographs cut
+in half; `./mk.sh check` over 10 of them (DNL images progressive, lossless, arithmetic-coded,
+in an Exif thumbnail, a sequence, a nested pair; cut ones on their side): the same archives;
+GCC and `make nofp` over 368 files, MinGW under wine over 73: the same archives; ASan and
+UBSan over 71 files in two threads, 100 damaged copies each of a small progressive DNL image
+and a cut one on its side, and the archives of a small DNL image, a cut progressive DNL one on
+its side and a cut one on its side damaged at every byte (11,973 archives: 11,968 rejected, 5
+decoded to the input): clean.
