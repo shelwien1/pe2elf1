@@ -973,8 +973,9 @@ uint  rs_n, rs_dcap;
 uint* rs_st;                // each stuffed FF's index in rs_d, and the raw bytes before it
 uint* rs_sx;                //   more than rs_d's (its 00 and fill bytes; summed)
 uint  rs_ns, rs_scap, rs_xcap;
-uint* rs_hk;                // the memo: an MCU start (its bit + 1) and the MCUs decoded
-uint* rs_hv;                //   from it to the scan's end (RS_DEAD: not to the end)
+qword* rs_hk;               // the memo: an MCU start (its bit + 1; a refinement scan's, its
+uint* rs_hv;                //   block << 32 too) and the MCUs decoded from it to the scan's
+                            //   end (RS_DEAD: not to the end; a refinement scan's 0: to it)
 uint  rs_hcap, rs_hn;
 uint* rs_pl;                // a path's MCU starts
 uint  rs_pcap;
@@ -985,7 +986,7 @@ enum { RS_DEAD = ~0u };
 
 void rs_free( void ) {
   free( rs_d ); free( rs_st ); free( rs_sx ); free( rs_hk ); free( rs_hv ); free( rs_pl );
-  rs_d = 0; rs_st = rs_sx = rs_hk = rs_hv = rs_pl = 0;
+  rs_d = 0; rs_hk = 0; rs_st = rs_sx = rs_hv = rs_pl = 0;
   rs_n = rs_dcap = rs_ns = rs_scap = rs_xcap = rs_hcap = rs_hn = rs_pcap = 0;
 }
 // room for n elements of size z in *p (holding cap): 0 if none
@@ -1030,6 +1031,13 @@ qword rs_raw( qword a, uint j ) {
   while( lo<hi ) { uint md = (lo+hi)/2; if( rs_st[md]<j ) lo = md+1; else hi = md; }
   return a + j + (lo ? rs_sx[lo-1] : 0);
 }
+// the first bit of rs_d (from t_src[a]) at or after raw byte r
+uint rs_from( qword a, qword r ) {
+  uint lo = 0, hi = rs_n;
+  if( r<=a ) return 0;
+  while( lo<hi ) { uint md = (lo+hi)/2; if( rs_raw( a, md )<r ) lo = md+1; else hi = md; }
+  return lo*8;
+}
 void rs_fill( void ) { while( rs_tn<=56 && rs_tp<rs_n ) { rs_tb = (rs_tb<<8) | rs_d[rs_tp++]; rs_tn += 8; } }
 void rs_seek( uint p ) { rs_tp = p>>3; rs_tn = 0; rs_tb = 0; rs_fill(); rs_tn -= int(p&7); }
 uint rs_pos( void ) { return rs_tp*8 - uint(rs_tn); }
@@ -1060,15 +1068,17 @@ int rs_huff( const d_tbl& t ) {
 // (no code, a run past the band's end, the data's end first)
 uint rs_mcu( void ) {
   uint blkn,e;
-  int  s,k,r;
+  int  s,k,r,z;
   if( progressive_mode && Ss ) {         // (an AC first scan: one block)
+    z = 0;
     for( k=int(Ss); k<=int(Se); k++ ) {
       s = rs_huff( *ac_cur[0] );
       if( s<0 ) return 0;
       r = s>>4; s &= 15;
-      if( s ) { k += r; if( (k>int(Se)) || !rs_skip(s) ) return 0; }
-      else if( r==15 ) { k += 15; if( k>=int(Se) ) return 0; }
+      if( s ) { k += r; if( (k>int(Se)) || !rs_skip(s) ) return 0; z = 0; }
+      else if( r==15 ) { k += 15; if( k>=int(Se) ) return 0; z = 1; }
       else {
+        if( z ) return 0;                  // (an encoder writes a ZRL only before a value)
         e = 1u<<r;
         if( r ) { if( rs_tn<r ) rs_fill(); if( rs_tn<r ) return 0; rs_tn -= r; e += uint( (rs_tb>>rs_tn) & ((1u<<r)-1) ); }
         return e;
@@ -1080,44 +1090,129 @@ uint rs_mcu( void ) {
     s = rs_huff( *dc_cur[blkn] );
     if( (s<0) || (s>15) || (s && !rs_skip(s)) ) return 0;
     if( progressive_mode ) continue;
-    for( k=1; k<64; k++ ) {
+    for( z=0, k=1; k<64; k++ ) {
       s = rs_huff( *ac_cur[blkn] );
       if( s<0 ) return 0;
       r = s>>4; s &= 15;
-      if( s ) { k += r; if( (k>63) || !rs_skip(s) ) return 0; }
-      else { if( r!=15 ) break; k += 15; if( k>=63 ) return 0; }   // (a ZRL a coefficient follows)
+      if( s ) { k += r; if( (k>63) || !rs_skip(s) ) return 0; z = 0; }
+      else { if( r!=15 ) { if( z ) return 0; break; } k += 15; if( k>=63 ) return 0; z = 1; }   // (a ZRL a coefficient follows)
     }
   }
   return 1;
 }
-// the memo: key a bit + 1
-uint rs_hget( uint key, uint& v ) {
+// the memo: key a bit + 1 (and a block << 32)
+static uint rs_hash( qword key ) { return uint( (key*0x9E3779B97F4A7C15ull) >> 32 ); }
+uint rs_hget( qword key, uint& v ) {
   if( !rs_hcap ) return 0;
-  uint i = (key*2654435761u) & (rs_hcap-1);
+  uint i = rs_hash(key) & (rs_hcap-1);
   while( rs_hk[i] ) { if( rs_hk[i]==key ) { v = rs_hv[i]; return 1; } i = (i+1) & (rs_hcap-1); }
   return 0;
 }
-uint rs_hput( uint key, uint v ) {
+uint rs_hput( qword key, uint v ) {
   uint i;
   if( 2*(rs_hn+1) > rs_hcap ) {      // (grown, the entries again)
     uint oc = rs_hcap, nc = oc ? 2*oc : 1u<<16;
     if( nc>(1u<<28) ) return 0;
-    uint* nk = (uint*)calloc( nc, 4 );
+    qword* nk = (qword*)calloc( nc, 8 );
     uint* nv = (uint*)calloc( nc, 4 );
     if( !nk || !nv ) { free( nk ); free( nv ); return 0; }
     for( i=0; i<oc; i++ ) if( rs_hk[i] ) {
-      uint j = (rs_hk[i]*2654435761u) & (nc-1);
+      uint j = rs_hash(rs_hk[i]) & (nc-1);
       while( nk[j] ) j = (j+1) & (nc-1);
       nk[j] = rs_hk[i]; nv[j] = rs_hv[i];
     }
     free( rs_hk ); free( rs_hv );
     rs_hk = nk; rs_hv = nv; rs_hcap = nc;
   }
-  i = (key*2654435761u) & (rs_hcap-1);
+  i = rs_hash(key) & (rs_hcap-1);
   while( rs_hk[i] && rs_hk[i]!=key ) i = (i+1) & (rs_hcap-1);
   if( !rs_hk[i] ) rs_hn++;
   rs_hk[i] = key; rs_hv[i] = v;
   return 1;
+}
+// a progressive AC refinement scan's block b (version 24) from the trial
+// reader, into nothing, e its end-of-band run before and after: its band's
+// history the planes' (what the scans before gave it); 0 if it does not
+// decode (no code, a value other than 1, a run past the band's end)
+uint rs_ref_blk( uint b, uint& e ) {
+  const uint c = cs_cmp[0], row = b / MCUs_per_row, col = b % MCUs_per_row;
+  const short* t = ((col<cpw[c]) && (row<cph[c])) ? cpl[c] + (size_t(row)*cpw[c]+col)*64 : 0;
+  int s,k,r,z = 0;
+  k = int(Ss);
+  if( e==0 ) {
+    for( ; k<=int(Se); k++ ) {
+      s = rs_huff( *ac_cur[0] );
+      if( s<0 ) return 0;
+      r = s>>4; s &= 15;
+      if( s ) { if( (s!=1) || !rs_skip(1) ) return 0; z = 0; }
+      else if( r==15 ) z = 1;
+      else {
+        if( z ) return 0;                  // (an encoder writes a ZRL only before a value)
+        e = 1u<<r;
+        if( r ) { if( rs_tn<r ) rs_fill(); if( rs_tn<r ) return 0; rs_tn -= r; e += uint( (rs_tb>>rs_tn) & ((1u<<r)-1) ); }
+        break;
+      }
+      for(;;) {                          // (the zeros the run skips, to the value's or the ZRL's end)
+        if( k>int(Se) ) return 0;
+        if( t && t[ jpeg_natural_order[k] ] ) { if( !rs_skip(1) ) return 0; }
+        else if( --r<0 ) break;
+        k++;
+      }
+    }
+  }
+  if( e>0 ) {
+    for( ; k<=int(Se); k++ ) if( t && t[ jpeg_natural_order[k] ] && !rs_skip(1) ) return 0;
+    e--;
+  }
+  return 1;
+}
+// (compressing, version 24) the gap gp[gp_i] of a progressive AC refinement
+// scan, at block m: where it can end, at a block from its lo to its hi (the
+// blocks its data may resume at: the end of the blocks whose history a gap
+// before broke, or those after the scan's own damage), before the scan's
+// next gap. Each bit from the next unread byte on, in order, with each such
+// block, is decoded from (the block's history known, the block it resumes
+// at is too) to that gap, or to the scan's end with fewer than 8 bits left
+// and no end-of-band run; the memo keeps each (bit, block) start's outcome
+// where no run is open. 1 if found (its end, rb and mr)
+uint rs_find_ref( uint m ) {
+  pj_gap& g = gp[gp_i];
+  const uint mcus = MCUs_per_row * MCU_rows_in_scan;
+  const uint stop = ((gp_i+1<n_gp) && (gp[gp_i+1].k==g.k) && (gp[gp_i+1].ms<mcus)) ? gp[gp_i+1].ms : mcus;
+  const qword a = at();
+  uint p, nb, lim, n, pos, b, b0, e, v, i, res, lo, hi, found = 0;
+  qword work = 0, wmax;
+  if( comps_in_scan!=1 || blocks_in_MCU!=1 || (a>=t_len) ) return 0;
+  lo = g.lo>m+1 ? g.lo : m+1;
+  hi = g.hi>lo ? g.hi : lo;
+  if( hi+1>stop ) hi = stop-1;
+  if( (stop==0) || (lo>hi) ) return 0;
+  if( !rs_destuff( a ) || !rs_n ) { rs_free(); return 0; }
+  nb = rs_n*8;
+  p = rs_from( a, g.pmin );
+  lim = nb-p<RS_WINDOW ? nb : p+RS_WINDOW;
+  wmax = qword(mcus)*8 + (1u<<22);
+  for( ; p<lim && !found; p++ )
+    for( b0=lo; b0<=hi && !found; b0++ ) {
+      n = 0; pos = p; b = b0; e = 0;
+      rs_seek( p );
+      for(;;) {
+        if( b==stop ) { res = ((stop<mcus) || ((e==0) && (nb-pos<8))) ? 0 : RS_DEAD; break; }
+        if( e==0 ) {
+          if( rs_hget( (qword(b)<<32) | (pos+1), v ) ) { res = v; break; }
+          if( !rs_room( (void**)&rs_pl, rs_pcap, 2*n+2, 4 ) ) { rs_free(); return 0; }
+          rs_pl[2*n] = pos; rs_pl[2*n+1] = b; n++;
+        }
+        if( ++work>wmax ) { rs_free(); return 0; }
+        if( !rs_ref_blk( b, e ) ) { res = RS_DEAD; break; }
+        pos = rs_pos(); b++;
+      }
+      for( i=0; i<n; i++ )
+        if( !rs_hput( (qword(rs_pl[2*i+1])<<32) | (rs_pl[2*i]+1), res ) ) { rs_free(); return 0; }
+      if( res==0 ) { g.end = rs_raw( a, p>>3 ); g.rb = p&7; g.mr = b0; found = 1; }
+    }
+  rs_free();
+  return found;
 }
 // (compressing) the gap gp[gp_i], at MCU m of this scan: where it can end
 // (its end, rb and mr), 1 if found
@@ -1128,12 +1223,14 @@ uint rs_find( uint m ) {
   uint p, nb, lim, n, pos, rem, v, i, c, found = 0;
   qword work = 0, wmax;
   if( !t_src || e_marker || e_eof || restart_interval || arith_code || sof_lossless || sof_ls ) return 0;
-  if( Ah || (Ss && !progressive_mode) || (m+2>mcus) || (a>=t_len) ) return 0;
+  if( Ah ) return Ss && progressive_mode ? rs_find_ref( m ) : 0;
+  if( (Ss && !progressive_mode) || (m+2>mcus) || (a>=t_len) ) return 0;
   if( !rs_destuff( a ) || !rs_n ) { rs_free(); return 0; }
   nb = rs_n*8;
-  lim = nb<RS_WINDOW ? nb : RS_WINDOW;
+  p = rs_from( a, g.pmin );
+  lim = nb-p<RS_WINDOW ? nb : p+RS_WINDOW;
   wmax = qword(mcus)*4 + (1u<<20);
-  for( p=0; p<lim && !found; p++ ) {
+  for( ; p<lim && !found; p++ ) {
     // the path from p: its MCU starts and the MCUs each covers, decoded, to
     // one the memo has, or to where it fails (fewer than 8 bits left: the
     // scan's end, rem 0); the memo then the MCUs from each start
@@ -1457,8 +1554,11 @@ struct pj_span {
 // (Version 23) A resynchronising gap (rs 1) ends inside the scan instead,
 // where the compressor's search (rs 2, rs_find()) found the data whole
 // again: at byte end, after its first rb bits (pre: 1 and those bits, the
-// capture's for the writer, gap_resync()).
-struct pj_gap { uint k, ms, mr, got, log; qword end; uint rs, rb, pre; };
+// capture's for the writer, gap_resync()). (Version 24) In a progressive
+// AC refinement scan, at a block from lo to hi (rs_find_ref()); its data
+// resuming at byte pmin or after (the compressor's, after a try that did
+// not write again).
+struct pj_gap { uint k, ms, mr, got, log; qword end; uint rs, rb, pre, lo, hi; qword pmin; };
 pj_gap* gp;
 uint    n_gp, gp_i;
 uint    e_bad_mcu;         // (decode_scan(), not ok) where the data went bad
