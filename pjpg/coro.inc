@@ -125,9 +125,12 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // (kCtlIcc, PjCoro::icc_role()); 29: the model's trained start, the value
 // and count families' mixers and the fits starting from weights learnt on
 // 63 images (prior.inc, Model::start()) and the value families' first
-// rate boosted half as much.
-// The decompressor reads versions 1 to 28 too, without what came later.
-const u8 kVersion = 29, kVersionMin = 1;
+// rate boosted half as much; 30: an ICC profile that one of iccdict.inc's
+// is, or nearly, its bytes coded as that one's or not (kCtlIccKnown,
+// kCtlIccExact, kCtlIccDiff, PjCoro::icc_known()), and an APP2 payload's
+// opening ICC_PROFILE signature named (kCtlIccSig, code_blob()).
+// The decompressor reads versions 1 to 29 too, without what came later.
+const u8 kVersion = 30, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -518,6 +521,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     u32 at, left;  // where it starts; its curves left (0: the grid)
   };
   Buf<u8> icc, icf;
+  const u8* icc_kd;  // (version 30) the known profile its bytes are coded against (none: null),
+  bool icc_ke;       // whether they are all its, and the bytes of the ICC_PROFILE signature
+  u32 icc_sg;        // still to come (named: kCtlIccSig)
   Buf<u64> icc_tags;
   int icc_x, icc_f, icc_ok, icc_nr, icc_ri;
   bool icc_m;
@@ -840,6 +846,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     icc.clear(), icc_tags.clear();
     icc_x = icc_f = -1, icc_ok = 0, icc_m = false, icc_sz = icc_te = icc_es = icc_el = icc_pi = 0, icc_k = 0, icc_nr = icc_ri = 0, icc_ph = 0, icc_ns = 0, icc_mab = false;
     icc_cr = icc_en = icc_cen = 0, icc_pp = 0;
+    icc_kd = nullptr, icc_ke = false, icc_sg = 0;
     int ipend = 0;  // (a 16-bit value's high byte coded, its low one not)
     for (size_t i = 0; i < n;) {
       int sect, pos;
@@ -847,8 +854,11 @@ struct PjCoro : JModel<f_DEC, LV> {
       // (version 28) a byte of an ICC profile's data: a value's byte coded
       // as a residual, where the profile's are (icc_role())
       const bool idat = ver >= 28 && bt_st == 4 && bt_mark == 0xE2 && bt_pos >= 14 && icc_m && (icc_x < 0 || icc_x == 1);
-      if (idat && icc_x < 0) icc_x = 1, icc_f = -1, icc_ok = ENC ? icc_check(i, n) : 0;
-      if (idat && icc_x == 1) {
+      if (idat && icc_x < 0) {
+        icc_x = 1, icc_f = -1, icc_ok = ENC ? icc_check(i, n) : 0;
+        if (ver >= 30) icc_known();
+      }
+      if (idat && icc_x == 1 && !icc_kd) {
         if (const int role = icc_role()) {
           icc_res(i, role);
           ipend = role == 2;
@@ -858,7 +868,16 @@ struct PjCoro : JModel<f_DEC, LV> {
           continue;
         }
       }
-      u32 c = this->byte(sect, pos, ENC ? blob[i] : 0);
+      if (ver >= 30 && bt_st == 4 && bt_mark == 0xE2 && bt_pos == 0) {  // (an APP2 payload: whether it opens with the signature)
+        const i64 v = this->ctl(kCtlIccSig, ENC ? bt_left >= 12 && n - i >= 12 && !memcmp(&blob[i], "ICC_PROFILE", 12) : 0);
+        if (v < 0 || v > 1) err_raise("corrupt stream: an APP2 segment's signature %lld", (long long)v);
+        icc_sg = v ? 12 : 0;
+      }
+      u32 c;
+      if (icc_sg)
+        c = (u8)"ICC_PROFILE"[12 - icc_sg--], this->byte_known(c);
+      else
+        c = idat && icc_x == 1 && icc_kd ? icc_kbyte(i, sect, pos) : this->byte(sect, pos, ENC ? blob[i] : 0);
       if (!ENC) blob[i] = (u8)c;
       if (idat && icc_x == 1) {
         icc.push_back((u8)c);
@@ -1077,6 +1096,42 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (sz < 132) return 0;
     if (hole_i < holes.size() && holes[hole_i].at < j) return 0;  // (the next nested image inside it)
     return 1;
+  }
+  // (version 30) at the profile's first byte: which known profile it is
+  // coded against (0 none; the compressor's: of iccdict.inc's of its size,
+  // the one it differs from in fewest bytes, fewer than an eighth of them,
+  // if the profile is whole) and whether it is that one exactly
+  void icc_known() {
+    u32 k = 0, best = 0;
+    if (ENC && icc_ok) {
+      const u32 sz = (u32)icf[0] << 24 | (u32)icf[1] << 16 | (u32)icf[2] << 8 | icf[3];
+      best = sz / 8;
+      for (u32 j = 0; j < kIccKnownN; j++) {
+        if (kIccKnown[j].n != sz) continue;
+        u32 d = 0;
+        for (u32 o = 0; o < sz && d < best; o++) d += icf[o] != kIccKnown[j].p[o];
+        if (d < best) best = d, k = j + 1;
+      }
+    }
+    const i64 v = this->ctl(kCtlIccKnown, k);
+    if (v < 0 || v > (i64)kIccKnownN) err_raise("corrupt stream: a known ICC profile %lld", (long long)v);
+    if (!v) return;
+    icc_kd = kIccKnown[v - 1].p, icc_sz = kIccKnown[v - 1].n;
+    const i64 e = this->ctl(kCtlIccExact, ENC ? best == 0 : 0);
+    if (e < 0 || e > 1) err_raise("corrupt stream: a known ICC profile's match %lld", (long long)e);
+    icc_ke = e == 1;
+  }
+  // (version 30) the profile's byte at offset icc.size(), coded against the
+  // known profile's: whether it differs (unless none does), and if so the
+  // byte
+  u32 icc_kbyte(size_t i, int sect, int pos) {
+    const u32 kb = icc_kd[icc.size()];
+    if (icc_ke) return this->byte_known(kb), kb;
+    const i64 f = this->ctl(kCtlIccDiff, ENC ? blob[i] != kb : 0);
+    if (f < 0 || f > 1) err_raise("corrupt stream: a known ICC profile's byte %lld", (long long)f);
+    if (f) return this->byte(sect, pos, ENC ? blob[i] : 0);
+    this->byte_known(kb);
+    return kb;
   }
   // the role of the profile's byte at offset icc.size(), the bytes before it
   // known: 0 a byte as any other, 1 an 8-bit value, 2 a 16-bit value's high

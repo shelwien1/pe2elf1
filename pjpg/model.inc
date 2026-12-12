@@ -47,11 +47,13 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // kCtlGap*, version 22: an image's gaps, PjCoro::code_gaps(), Host::gap(); kCtlGapRs version 23,
 // kCtlGapDc version 25; kCtlSos, version 26: a scan header libjpeg's, PjCoro::code_blob();
 // kCtlRstFill, kCtlRstN, version 27: fill bytes before restart markers, Host::rst();
-// kCtlIcc, version 28: an ICC profile's values coded as differences, PjCoro::icc_role())
+// kCtlIcc, version 28: an ICC profile's values coded as differences, PjCoro::icc_role();
+// kCtlIccKnown, kCtlIccExact, kCtlIccDiff, version 30: a profile coded against a known one,
+// iccdict.inc; kCtlIccSig: an APP2 payload opening with the ICC chunks' signature)
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps)

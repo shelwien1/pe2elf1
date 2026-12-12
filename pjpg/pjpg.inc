@@ -76,5 +76,6 @@ using h264p::Max;
 #include "prior.inc"
 #include "model.inc"
 #include "jmodel.inc"
+#include "iccdict.inc"
 #include "coro.inc"
 }  // namespace pj
