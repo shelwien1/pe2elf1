@@ -51,6 +51,8 @@ struct jols {
     if (n > 0) w[0] = 1 << 15;
     if (n > 1) w[1] = 1 << 15;
   }
+  // the trained start's weights (n of them, Q16: prior.inc)
+  void prime(const i32* p) { memcpy(w, p, sizeof(i32) * n); }
   void Quit() { mem_free(A), A = nullptr; }
   // the prediction from the inputs in, Q16 (kept for update()); in holds
   // n4 inputs, zeros past n
@@ -212,6 +214,9 @@ struct jols {
     for (int i = 0; i < JF_MAX; i++) b[i] = w[i] = x[i] = z[i] = 0;
     if (n > 0) w[0] = 0.5;
     if (n > 1) w[1] = 0.5;
+  }
+  void prime(const i32* p) {
+    for (int i = 0; i < n; i++) w[i] = p[i] / 65536.0;
   }
   INLINE i64 predict(const i32* in) {
     double s = 0;

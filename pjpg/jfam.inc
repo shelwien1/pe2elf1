@@ -194,6 +194,7 @@ struct jv_fam {
   i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
   sz ar0, ar1;       // the APMs'
   i32 lr;            // the first mixers' rate now
+  i32 lrb;           // its boost at the start (C::lrb; half that primed)
   u8 hb[16];         // a table's row: its context hashed to hb bits, or (0) the context
 #ifdef H264P_AVX2
   // the counters by gathers: where the tables lie from gbase allows (vg)
@@ -236,7 +237,10 @@ struct jv_fam {
     for (int i = 0; i < 3; i++) A[i].t = nullptr;
     pmu8 = ps8 = pin = pin2 = 0;
     dry = meter = false, cost = 0;
-    lr = C::lr;
+    lr = C::lr, lrb = C::lrb;
+#ifdef PJ_PRIOR_DUMP
+    pri_ = nullptr;
+#endif
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
     for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
@@ -252,6 +256,15 @@ struct jv_fam {
   void Quit() {
 #ifdef H264P_DUMP
     dump_.Quit();
+#endif
+#ifdef PJ_PRIOR_DUMP
+    if (ENC && W[0]) {
+      const sz r[4] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16};
+      const i32* p = pri_;
+      for (int i = 0; i < 4; i++)
+        tc_prior_dump('v', C::name(), i, W[i], r[i] * 16, JV_NIN, 16, JV_WINIT, p ? p + i * 16 * JV_NIN : p);
+      tc_prior_dump('v', C::name(), 4, WF, (sz)C::kM0 * 16, 8, 16, JV_WFINIT, p ? p + 4 * 16 * JV_NIN : p);
+    }
 #endif
     for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
     mem_free(WF), WF = nullptr;
@@ -284,11 +297,31 @@ struct jv_fam {
     A[1].Init((sz)C::kS1 * 16);
     A[2].Init(32 * 16);
   }
+  // the trained start (archive version 29 on; prior.inc): each context's
+  // rows of a slot that slot's weights, in the four mixers and the final
+  // one, and half the boost. (A family without them: nothing.)
+#ifdef PJ_PRIOR_DUMP
+  const i32* pri_;  // (the trainer's build) the start weights primed, or null
+#endif
+  void prime(decltype(nullptr)) {}
+  template <sz N>
+  void prime(const i32 (&p)[N]) {
+    static_assert(N == 16 * (4 * JV_NIN + 8), "prior.inc: a value family's start weights");
+    TC_DUMP(rec('P'));
+#ifdef PJ_PRIOR_DUMP
+    pri_ = p;
+#endif
+    const sz r[4] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16};
+    for (int i = 0; i < 4; i++)
+      for (sz c = 0; c < r[i]; c++) memcpy(W[i] + c * 16 * JV_NIN, p + i * 16 * JV_NIN, sizeof(i32) * 16 * JV_NIN);
+    for (sz c = 0; c < (sz)C::kM0; c++) memcpy(WF + c * 16 * 8, p + 4 * 16 * JV_NIN, sizeof(i32) * 16 * 8);
+    lrb = C::lrb / 2;
+  }
   // the first mixers' rate: lr, and lrb more at the start, falling to none
   // over the first 4000 blocks
   void boost(u64 blocks) {
     TC_DUMP(rec('L', (i64)blocks));
-    lr = C::lr + (blocks < 4000 ? (i32)((u64)C::lrb * (4000 - blocks) / 4000) : 0);
+    lr = C::lr + (blocks < 4000 ? (i32)((u64)lrb * (4000 - blocks) / 4000) : 0);
   }
 
   // the contexts of a value from its variables

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+# prior.py OUT DUMP...: pjpg's trained start (prior.inc) from the dumps of a
+# trainer's build (./mk.sh prior ROUNDS FILE...: built with -DPJ_PRIOR_DUMP,
+# each training image compressed with PJ_PRIOR_DUMP=its dump; a round's
+# models start from the round before's prior.inc, the first's from the plain
+# start, -DPJ_PRIOR_PLAIN).
+#
+# A dump's lines, as each model ended (fam.inc's tc_prior_dump(), jfam.inc's
+# and jmodel.inc's Quit()):
+#   v FAM MIXER SLOT ROWS W...   a value family's mixer (0-3, 4 the final
+#                                one): the mean of a slot's rows that moved
+#                                from their start
+#   s FAM MIXER NODE ROWS W...   a count family's mixer (0-2; 3 the final
+#                                one, keyed by its row, node * 5 + hs)
+#   f SET FIT N W...             a fit's weights (ls, els, dls), Q16
+# The start of each is the mean over the dumps' lines (rounded down; a fit's
+# to the nearest, halves to even); a slot or node no image moved has the
+# plain start. The families and their nodes from famvars.inc.
+import re, sys, os
+
+NIN = 24          # a mixer's inputs (jfam.inc's JV_NIN, fam.inc's TC_MIXN)
+WINIT, WFINIT = 1 << 13, 18000  # a value family's plain start (JV_WINIT, JV_WFINIT)
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit("usage: prior.py OUT DUMP...")
+    here = os.path.dirname(os.path.abspath(__file__))
+    fv = open(os.path.join(here, "..", "famvars.inc")).read()
+    fams = re.search(r"#define PJ_FAMS\(X\) (.*)", fv).group(1)
+    vfams = re.search(r"#define PJ_VFAMS\(X\) (.*)", fv).group(1)
+    fams = re.findall(r"X\((\w+)\)", fams)
+    vfams = re.findall(r"X\((\w+)\)", vfams)
+    fm = open(os.path.join(here, "..", "fam.inc")).read()
+    cst = {m.group(1): int(m.group(2)) for m in re.finditer(r"constexpr int (\w+) = (\d+);", fm)}
+    nd = {m.group(1): int(m.group(2)) if m.group(2).isdigit() else cst[m.group(2)]
+          for m in re.finditer(r"H_(\w+)_ND = (\w+)", fv)}
+    only = os.environ.get("PRIOR_FAMS")  # (experiments: the families primed)
+    skip = set(fams + vfams) - set(only.split()) if only else set()
+
+    acc = {}
+    for fn in sys.argv[2:]:
+        for ln in open(fn):
+            t = ln.split()
+            if not t:
+                continue
+            if t[0] in "vs":
+                key, w = (t[0], t[1], int(t[2]), int(t[3])), [int(x) for x in t[5:]]
+            elif t[0] == "f":
+                key, w = ("f", int(t[1]), int(t[2]), int(t[3])), [int(x) for x in t[4:]]
+                if len(w) != key[3]:
+                    sys.exit("prior.py: %s: a fit of %d weights with %d" % (fn, key[3], len(w)))
+            else:
+                sys.exit("prior.py: %s: a line of kind %r" % (fn, t[0]))
+            acc.setdefault(key, []).append(w)
+
+    def mean(key):
+        v = acc[key]
+        if key[0] == "f":
+            return [round(sum(r[j] for r in v) / len(v)) for j in range(len(v[0]))]
+        return [sum(r[j] for r in v) // len(v) for j in range(len(v[0]))]
+
+    out = []
+    out.append("// pjpg's trained start (archive version 29 on: Model::start(); PLAN.md")
+    out.append("// section 16), written by IDX/prior.py from the dumps of %d images" % (len(sys.argv) - 2))
+    out.append("// (./mk.sh prior FILE...). Not to be edited: the archives depend on it.")
+    out.append("//   jp_FAM, a value family's: mixers 1-4, 16 slots of %d weights each, then" % NIN)
+    out.append("//     the final mixer, 16 slots of 8 (jv_fam::prime())")
+    out.append("//   jp_FAM, a count family's: mixers 1-3, a node's %d weights each, then the" % NIN)
+    out.append("//     final mixer's rows (node * 5 + hs) of 4 (tc_fam::prime())")
+    out.append("//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,")
+    out.append("//     Q16 (JModel::fits_prime())")
+    out.append("// A family without them: nullptr.")
+
+    def table(name, vals):
+        out.append("alignas(32) constexpr i32 %s[%d] = {" % (name, len(vals)))
+        line = " "
+        for x in vals:
+            s = " %d," % x
+            if len(line) + len(s) > 118:
+                out.append(line)
+                line = " "
+            line += s
+        out.append(line)
+        out.append("};")
+
+    for f in fams:
+        if f in skip or not any(k[0] == "s" and k[1] == f for k in acc):
+            out.append("constexpr decltype(nullptr) jp_%s = nullptr;" % f)
+            continue
+        n = nd[f]
+        vals = [0] * (n * (3 * NIN + 5 * 4))
+        for k in acc:
+            if k[0] != "s" or k[1] != f:
+                continue
+            m = mean(k)
+            if k[2] < 3:
+                if len(m) != NIN or k[3] >= n:
+                    sys.exit("prior.py: %s's mixer %d: node %d of %d weights" % (f, k[2], k[3], len(m)))
+                o = (k[2] * n + k[3]) * NIN
+            else:
+                if len(m) != 4 or k[3] >= n * 5:
+                    sys.exit("prior.py: %s's final mixer: row %d of %d weights" % (f, k[3], len(m)))
+                o = 3 * n * NIN + k[3] * 4
+            vals[o:o + len(m)] = m
+        table("jp_" + f, vals)
+
+    for f in vfams:
+        if f in skip or not any(k[0] == "v" and k[1] == f for k in acc):
+            out.append("constexpr decltype(nullptr) jp_%s = nullptr;" % f)
+            continue
+        vals = [WINIT] * (4 * 16 * NIN) + [WFINIT] * (16 * 8)
+        for k in acc:
+            if k[0] != "v" or k[1] != f:
+                continue
+            m = mean(k)
+            if k[2] > 4 or k[3] >= 16 or len(m) != (NIN if k[2] < 4 else 8):
+                sys.exit("prior.py: %s's mixer %d: slot %d of %d weights" % (f, k[2], k[3], len(m)))
+            o = (k[2] * 16 + k[3]) * NIN if k[2] < 4 else 4 * 16 * NIN + k[3] * 8
+            vals[o:o + len(m)] = m
+        table("jp_" + f, vals)
+
+    fits = sorted(k for k in acc if k[0] == "f")
+    vals = []
+    for s in range(3):
+        ks = [k for k in fits if k[1] == s]
+        if [k[2] for k in ks] != list(range(len(ks))) or not ks:
+            sys.exit("prior.py: the fits of set %d are not each there once" % s)
+        for k in ks:
+            vals += [k[3]] + mean(k)
+    table("jp_fits", vals)
+
+    open(sys.argv[1], "w", newline="\n").write("\n".join(out) + "\n")
+    print("prior.py: %s from %d dumps" % (sys.argv[1], len(sys.argv) - 2))
+
+main()

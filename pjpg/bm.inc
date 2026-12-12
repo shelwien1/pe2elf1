@@ -615,6 +615,7 @@ template <int f_DEC, class C> struct bm_fam {
     return b;
   }
   void dump_discard() { TC_DUMP(discard()); }
+  void prime(decltype(nullptr)) {}  // (no trained start: Model::start())
   //  (tc_fam's calls that a family of bytes never makes)
   int bitm(int, int) {
     err_raise("internal: bin has no mantissa");

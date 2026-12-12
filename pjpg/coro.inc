@@ -122,9 +122,12 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // of symbols (code_blob()); 28: an ICC profile's curves and lookup tables
 // (APP2; a v4 profile's lutAtoB and lutBtoA elements too: icc_sub()),
 // their values coded as the differences from their predictions
-// (kCtlIcc, PjCoro::icc_role()).
-// The decompressor reads versions 1 to 27 too, without what came later.
-const u8 kVersion = 28, kVersionMin = 1;
+// (kCtlIcc, PjCoro::icc_role()); 29: the model's trained start, the value
+// and count families' mixers and the fits starting from weights learnt on
+// 63 images (prior.inc, Model::start()) and the value families' first
+// rate boosted half as much.
+// The decompressor reads versions 1 to 28 too, without what came later.
+const u8 kVersion = 29, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -3058,7 +3061,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   int run(IntTag<0>) {
     u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)LV::id};
     this->write(head, sizeof head);
-    this->start();
+    this->start(ver >= 29);
     this->tc_verbose = args.verbose;
     this->rc_Init();
     this->size_class(args.size);
@@ -3247,7 +3250,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       return 1;
     }
     ver = head[4];
-    this->start();
+    this->start(ver >= 29);
     this->rc_Init();
     this->size_class(0);
     jq = parser_new();

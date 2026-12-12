@@ -117,6 +117,14 @@ larger), a 1.5 MB 4:4:4 progressive one with 7 bytes deleted at a fifth 900,784 
 1,093,964 (undamaged 900,495), and the 52 copies damaged in 2 or 3 places 18,849,601 (12
 smaller, one 4 larger).
 
+Since version 29 the model does not start from nothing: its mixers and fits start from
+weights learnt on 63 photographs (the 27 tuning ones and komla-jpeg's 36 training images;
+`prior.inc`, written by `./mk.sh prior 10 FILE...`), each mixer row of a new context from
+its slot's or node's trained weights, so that a photograph's many new contexts start where
+others' ended. komla-jpeg's 36 test images take 2,213,921 bytes instead of 2,221,829 (0.36 %
+smaller, each of them), the 19 photographs not used in tuning 632,327 instead of 634,892
+(0.40 %, each), in the same time.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -270,6 +278,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh tuning` | `./pjpg-tune`, every IDX parameter patchable (`IDX/opt.pl`) |
 | `./mk.sh dump DIR FILE...` | what each family codes, per file (`-DH264P_DUMP`) |
 | `./mk.sh famtune` | `./famtune`, which codes a family's dumps again under patched parameters (`IDX/ftune.py`) |
+| `./mk.sh prior ROUNDS FILE...` | rewrite `prior.inc`, the model's trained start, from the files (`IDX/prior.py`; changes every archive: a new archive version) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -403,7 +412,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x1C 0x03                       magic, format version 28, level 3
+"PJPG" 0x1D 0x03                       magic, format version 29, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -506,11 +515,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x1C 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x1D 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x1C 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x1D 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -522,7 +531,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 27 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 28 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -540,7 +549,7 @@ the data resynchronises; version 23: before refinement scans' gaps did; version 
 such a gap resumed with the DC predictions the image gives, rather than 0; version 25:
 before scan headers were named; version 26: before fill bytes before restart markers were
 recoded and 16-bit quantization tables named; version 27: before ICC profiles' curves and
-tables were coded as differences).
+tables were coded as differences; version 28: before the model's trained start).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

@@ -73,6 +73,7 @@ using h264p::Max;
 #include "levels.inc"
 #include "jpred.inc"
 #include "ols.inc"
+#include "prior.inc"
 #include "model.inc"
 #include "jmodel.inc"
 #include "coro.inc"

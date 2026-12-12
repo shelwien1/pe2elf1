@@ -61,6 +61,7 @@ using h264p::Max;
 #include "../famvars.inc"
 #include "../jfam.inc"
 #include "../levels.inc"
+#include "../prior.inc"
 typedef LvDefault FtLv;
 }  // namespace pj
 
@@ -92,8 +93,8 @@ int hint_state(const char*& p, const char* e) {
 // archive (zero, as tc_table maps them), the hint's counters made at once
 // (code() makes them at its first hint, zero too); the family of bytes by
 // its own class (bm.inc), as tc_fam_of picks it
-template <class C>
-void replay(char** files, int n, tc_rc<0>& rc) {
+template <class C, class P>
+void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
   typedef typename tc_fam_of<0, C>::type F;
   static const int any = 0;  // (prpa only set: what bitm() asks of it)
   F* f = nullptr;              // the family (the last stream's), on zeroed pages
@@ -123,6 +124,9 @@ void replay(char** files, int n, tc_rc<0>& rc) {
       }
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
+        case 'P':  // (archive version 29 on: the trained start, prior.inc)
+          f->prime(prior);
+          break;
         case 'M': {
           int* v = reinterpret_cast<int*>(&D);
           for (size_t k = 0; k < sizeof D / sizeof(int); k++) v[k] = (int)tc_dump_get(p, e);
@@ -173,8 +177,8 @@ void replay(char** files, int n, tc_rc<0>& rc) {
 
 // A value family's dumps (jfam.inc), as JModel codes them: its tables
 // mapped fresh at each archive, its mixers and APMs made anew
-template <class C>
-void vreplay(char** files, int n, tc_rc<0>& rc) {
+template <class C, class P>
+void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior) {
   typedef jv_fam<0, C> F;
   F* f = nullptr;
   typename C::T* t = nullptr;
@@ -198,6 +202,9 @@ void vreplay(char** files, int n, tc_rc<0>& rc) {
       }
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
+        case 'P':
+          f->prime(prior);
+          break;
         case 'C': {
           i64 b = tc_dump_get(p, e);
           if (b < 1 || b > 31) err_raise("a cap of %" PRId64 " bits in a dump", b);
@@ -250,8 +257,8 @@ struct Replay : tc_rc<0> {
     if (!setjmp(t.jb)) {
       err_push(t);
       rc_Init();
-#define FT_FAM(F) !strcmp(argv[1], #F) ? replay<FtLv::F>(argv + 2, argc - 2, *this) :
-#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this) :
+#define FT_FAM(F) !strcmp(argv[1], #F) ? replay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F) :
+#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F) :
       PJ_FAMS(FT_FAM) PJ_VFAMS(FT_VFAM) err_raise("no family %s", argv[1]);
 #undef FT_FAM
 #undef FT_VFAM

@@ -681,8 +681,38 @@ struct JModel : Model<f_DEC, LV> {
     }
     for (int i = 0; i < 2; i++) dls[i].Init(10);
     fits_on = true;
+    if (this->primed_) fits_prime();
+  }
+  // the fits' trained start (archive version 29 on; prior.inc): each fit's
+  // inputs and weights, in the order of ls, els, dls
+  void fits_prime() {
+    const i32* p = jp_fits;
+    auto put = [&](jols& f) {
+      if (p[0] != f.n) err_raise("internal: the fits are not prior.inc's");
+      f.prime(p + 1), p += 1 + p[0];
+    };
+    for (auto& f : ls) put(f);
+    for (auto& f : els) put(f);
+    for (auto& f : dls) put(f);
+    if (p != jp_fits + sizeof jp_fits / sizeof *jp_fits) err_raise("internal: the fits are not prior.inc's");
   }
   void Quit() {
+#if defined(PJ_PRIOR_DUMP) && !defined(PJ_REF_FLOAT)
+    // (the trainer's build: the fits' weights as they end, "f set fit n
+    // weight...", for IDX/prior.py)
+    if (const char* fn = f_DEC || !fits_on ? nullptr : getenv("PJ_PRIOR_DUMP"))
+      if (FILE* f = fopen(fn, "a")) {
+        const jols* sets[3] = {ls, els, dls};
+        const int cnt[3] = {2 * 49, 2 * 2 * 8, 2};
+        for (int s = 0; s < 3; s++)
+          for (int i = 0; i < cnt[s]; i++) {
+            fprintf(f, "f %d %d %d", s, i, sets[s][i].n);
+            for (int k = 0; k < sets[s][i].n; k++) fprintf(f, " %d", sets[s][i].w[k]);
+            fprintf(f, "\n");
+          }
+        fclose(f);
+      }
+#endif
     if (fits_on) {
       for (auto& f : ls) f.Quit();
       for (auto& f : els) f.Quit();

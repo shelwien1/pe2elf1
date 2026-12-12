@@ -16,6 +16,14 @@
 #                             what each family codes, a directory of dumps per
 #                             file in DIR (built with -DH264P_DUMP; fam.inc)
 #      ./mk.sh famtune        ./famtune against the tuning tables (IDX/famtune.cpp)
+#      ./mk.sh prior ROUNDS FILE...
+#                             the trained start, in ROUNDS rounds: each file
+#                             compressed by a build that dumps its mixers' and
+#                             fits' weights as it ends (-DPJ_PRIOR_DUMP), the
+#                             first round from the plain start, each after from
+#                             the round before's; their means written to
+#                             prior.inc (IDX/prior.py). Changes every archive
+#                             from version 29 on: a new archive version
 #      ./mk.sh tables         rebuild tools/gentab with the host compiler and
 #                             rewrite tables.inc (only when a table's
 #                             definition changes)
@@ -178,6 +186,28 @@ case "${1:-}" in
     done
     echo "mk.sh: dumps of $n files in $dir"
     ;;
+  prior)
+    rounds=${2:-}
+    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh prior ROUNDS FILE..." >&2; exit 2 ;; esac
+    shift 2
+    [ $# -gt 0 ] || { echo "usage: ./mk.sh prior ROUNDS FILE..." >&2; exit 2; }
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"; cleanup' EXIT
+    r=1
+    while [ $r -le "$rounds" ]; do
+      if [ $r = 1 ]; then build "$tmp/pjpg" -DPJ_PRIOR_DUMP -DPJ_PRIOR_PLAIN; else build "$tmp/pjpg" -DPJ_PRIOR_DUMP; fi
+      rm -f "$tmp"/d*.txt
+      n=0
+      for s in "$@"; do
+        case $s in /*) ;; *) s=$orig/$s ;; esac
+        PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c "$s" "$tmp/c" 2>/dev/null || true
+        n=$((n + 1))
+      done
+      python3 IDX/prior.py prior.inc "$tmp"/d*.txt
+      echo "mk.sh: prior.inc, round $r of $rounds"
+      r=$((r + 1))
+    done
+    ;;
   famtune)
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"; generate 0 1; cleanup' EXIT
@@ -196,7 +226,7 @@ case "${1:-}" in
     build ./pjpg-ref -DPJ_REF_FLOAT
     ;;
   *)
-    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | famtune | tables | ref" >&2
+    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior ROUNDS FILE... | famtune | tables | ref" >&2
     exit 2
     ;;
 esac
