@@ -190,6 +190,7 @@ struct Call {
   void init(FILE* from, const char* from_name, FILE* wavf, const char* wname, FILE* hfile, const char* hname,
             FILE* to, const char* to_name, int compare, const Opts& o, const char* tag) {
     in = from;
+    pages_huge = file_size(from) >= PAGES_HUGE_INPUT;  // (mem.inc)
     in_name = from_name;
     wf = wavf;
     wav_name = wname;

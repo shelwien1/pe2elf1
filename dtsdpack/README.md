@@ -4925,6 +4925,24 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   smaller, the pieces 1840, 1420, 772, 156 and 33 bigger (`dtswavsample16.wav` 3365 and 1751
   smaller, 1696 bigger, 254 and 77 smaller: the shift where the ABITS are low moves the channel's
   scale's weights and smn's mixers for all of them).
+  And the same output, sooner where the input is 256 KB or more (c's stream, d's compressed file):
+  the run's mappings of 2 MB or more (its coroutine, its families' tables) are asked for in huge
+  pages (madvise(), Linux's transparent huge pages, where the system's setting is `madvise`, as this
+  host's, or `always`), which format 225's note didn't take for every run, so fewer of the model's
+  reads miss the processor's caches of address translations: by 40 runs of format 256's build with
+  them and without, `dts_es.dtsc` without its WAV 3.8% less time compressing (5.9% to 2.2% less) and
+  4.8% less decompressing (5.8% to 3.0% less). It takes 104 MB at its peak rather than 53 (7576
+  minor page faults rather than 12633), and with its WAV 91 MB rather than 22 compressing. A shorter
+  run maps its pages as before (the check list's samples but `dts_es.dtsc`, the corpus's 19 short
+  samples): zeroing bigger pages would cost it more than they save (the DTS:X sample without its WAV
+  13 MB to 67, and 304 KB/s to 221 by format 225's note). By 60 runs paired with format 255's build,
+  `dts_es.dtsc` without its WAV 3.3% less time compressing (4.5% to 1.6% less) and 2.3% less
+  decompressing (4.8% to 0.9% less), with its WAV 1.2% less compressing (4.1% less to 1.3% more) and
+  0.4% less decompressing (2.4% less to 2.3% more; its compressed input too short for them); the
+  short samples the same, within 1.5% (the DTS:X sample without its WAV 0.1% less compressing, 4.1%
+  less to 0.9% more, and 0.6% more decompressing, 0.6% less to 2.4% more; with its WAV 1.1% more
+  compressing, 1.1% less to 3.4% more; FATE's X96 sample without its WAV the same compressing, 1.2%
+  less to 5.3% more, and 1.5% less decompressing, 6.2% less to 2.4% more).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
