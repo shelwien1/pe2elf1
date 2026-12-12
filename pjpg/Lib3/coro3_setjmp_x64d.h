@@ -1,6 +1,9 @@
 
+// rbp too: with frame pointers (-fno-omit-frame-pointer) the code after the
+// jump addresses its locals through rbp; and rbx: the code after setjmp may
+// take the buffer's address from it ("b" below), so the jump passes the same
 struct my_jmpbuf {
-  qword rip,rsp;
+  qword rip,rsp,rbp;
 };
 
 #undef ASM
@@ -13,6 +16,7 @@ INLINE static int my_setjmp( my_jmpbuf* regs ) {
    leaq 0f(%%rip), %%rax; \
    movq %%rax, 0(%1);     \
    movq %%rsp, 8(%1);     \
+   movq %%rbp, 16(%1);    \
    xorl %%eax, %%eax;     \
 0:;                        \
   " : "=a"(r) : "b"(regs) : "%rcx","%rdx","%rsi","%rdi","%rbp","%r8","%r9","%r10","%r11","%r12","%r13","%r14","%r15",
@@ -28,9 +32,10 @@ INLINE static int my_setjmp( my_jmpbuf* regs ) {
 __attribute__((noreturn, used))
 INLINE static void my_jmp( my_jmpbuf* regs, int ) {
   ASM ("\
-  movq %0, %%rsp; \
-  jmp *%1;        \
-  " :  : "r"(regs->rsp),"r"(regs->rip),"a"(1) : "memory" );
+  movq 16(%0), %%rbp; \
+  movq 8(%0), %%rsp;  \
+  jmp *0(%0);         \
+  " :  : "b"(regs),"a"(1) : "memory" );
   __assume(0);
 }
 

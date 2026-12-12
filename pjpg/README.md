@@ -255,7 +255,8 @@ gc.bat                # Windows, with clang
 ```
 
 The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked with
-`-nostdlib++`; `-std=c++23` writes the same archives.
+`-nostdlib++`; `-std=c++23` writes the same archives, and so do builds with frame pointers
+(`-fno-omit-frame-pointer`, as some distributions build packages) and unoptimised ones (`-O0`).
 
 `pjpg0j.inc` and `MOD/` are generated, and kept in the tree, so a build needs only a compiler.
 `./mk.sh` regenerates them (it needs perl) and has the development targets:

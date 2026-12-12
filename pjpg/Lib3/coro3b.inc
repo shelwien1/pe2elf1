@@ -78,7 +78,7 @@ struct Coroutine {
   typedef void (Coroutine::*t_do_process)( void );
   t_do_process p_do_process;
 
-  enum{ STKPAD=4096*16+24 }; // coroutine stack size
+  enum{ STKPAD=4096*64+24 }; // coroutine stack size (a -O0 build's codec copies out 106 kB at a yield)
   enum{ STKPAD0=1<<18 }; // stack padding from frontend to coroutine
 
   ALIGN(8) byte stk[STKPAD];
