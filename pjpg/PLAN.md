@@ -1034,6 +1034,13 @@ Reference results of komla-jpeg -3 (this repository, Clang build):
 
 Speed reference: `big_420.jpg` 4.89 s compress, 4.82 s decompress. Targets are in section 14.
 
+Measured after version 29: the model's code runs at about 3.2 instructions a cycle
+(callgrind and the clock on a 0.8 MB photograph), its time spread over the value families'
+`value()` (38 %), the fits (22 %), the predictors and the count families: no stall or hot
+spot to remove. GCC's profile-guided build (`-fprofile-use`, trained on the 27 tuning
+photographs) writes the same archives within the timing noise (about 10 % run to run) of
+GCC's and Clang's plain ones: not added to the build.
+
 ## 11. Tuning
 
 - Whole codec: `perl IDX/opt.pl corpus-list pjpg-tune` flips pattern bits in the tuning
