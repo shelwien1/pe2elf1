@@ -83,7 +83,12 @@ planes transposed in place). Since version 20 a cut one is coded so too (every t
 56 cut in half: 7,284,241 bytes instead of 7,332,688), and an image whose frame declares 0
 lines, its height in a DNL segment after the first scan (a scanner's or a fax's), is recoded:
 the 4:2:2 test image so, 145,683 bytes, takes 105,013 instead of 143,096 (105,008 with its
-height in its frame).
+height in its frame). Since version 21 an arithmetic-coded image cut short or damaged is
+recoded up to there too: the 292 arithmetic-coded test images each cut at three points, with
+a byte flipped and with 16 bytes zeroed (1,460 inputs) take 140,102,255 bytes instead of
+168,195,554 (25 larger, by 1,106 bytes in all: tiny ones, and damaged ones whose decoder read
+the damage as data to near the scan's end); the 758,340-byte test image cut in half 306,265
+instead of 378,380.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
