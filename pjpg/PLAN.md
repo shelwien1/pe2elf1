@@ -1385,8 +1385,8 @@ progressive 4:2:2 with a restart every 2 MCUs: 10,101 inputs, 8,950,238 bytes by
 6,915,641 by version 21), the 292 arithmetic-coded test images each cut at three points, with
 a byte flipped and with 16 bytes zeroed (1,460 inputs), and two progressive DNL ones cut after
 their DNL segment; `./mk.sh check` over 13 of them (cut and damaged, sequential, progressive,
-with restarts, CMYK, gray, a DNL image, a nested pair): the same archives; MinGW under wine
-over 232: the same archives; ASan and UBSan over 235 files
+with restarts, CMYK, gray, a DNL image, a nested pair): the same archives; GCC and `make nofp`
+over 550 files, MinGW under wine over 232: the same archives; ASan and UBSan over 235 files
 in two threads, 100 damaged copies each of two small arithmetic-coded images, and the
 archives of three cut or damaged ones damaged at every byte (10,056 archives: 10,052
 rejected, 4 decoded to the input): clean.
