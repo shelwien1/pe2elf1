@@ -95,7 +95,12 @@ damaged copies of 15 Huffman-coded test images take 41,189,626 bytes instead of 
 (34 smaller, none larger: the others are sequential without restart markers, where the cut
 is as good), and 27 copies of 9 progressive or restart-marked ones damaged in 3 to 6 places
 6,825,505 instead of 7,692,897 (24 smaller, none larger); the 584 damaged arithmetic-coded
-test images above 73,583,458 instead of 79,646,154.
+test images above 73,583,458 instead of 79,646,154. Since version 23 a gap in a Huffman-coded
+scan without restart markers (sequential, or a progressive first scan) may end where its
+data decodes whole again rather than at the scan's end: the 120 damaged copies take
+40,675,565 bytes instead of 41,189,626 (8 smaller, 2 larger by 1 and 2 bytes), the five
+sequential ones the cut won on before 14 to 26 % less (1,096,355 bytes to 812,567 for a
+1.4 MB one with 16 bytes zeroed half way).
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -290,7 +295,12 @@ blocks no scan reached are not coded. A damaged image is recoded as cut short at
 or (since version 22) with gaps: each stretch of scan data from where it goes bad to the next
 restart marker (whose number says how many intervals it took) or to the scan's end kept as
 it is, the writer dropping its state there, and the rest regenerated; blocks every scan of
-their component skipped are not coded. Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
+their component skipped are not coded. Since version 23 a gap in a Huffman-coded scan
+without restart markers (sequential, or a progressive DC or AC first scan) may end inside
+it: the compressor takes each bit after the damage in turn as an MCU's start and decodes
+from there, the first from which the rest of the scan decodes is where the data resumes
+(the MCUs left counted from the scan's end), and the writer resumes there with the DC
+predictions 0, as after a restart. Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
 any predictor, point transform and sampling, with or without restart markers; each component
 in one scan at most) have their samples coded by a model of their own, and are recoded up to
 the cut too (a raw file cut short). JPEG-LS images (T.87, lossless or near-lossless: 2 to 16
@@ -347,7 +357,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x16 0x03                       magic, format version 22, level 3
+"PJPG" 0x17 0x03                       magic, format version 23, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -383,7 +393,9 @@ range-coded:
     gaps:       in a part after a gaps part, after its headers (and a cut one's
                 MCUs), the number of gaps less 1, then each gap's scan less the
                 one before's, its first MCU less where the one before in its
-                scan resumes, the MCUs it skips less 1; its bytes, as the
+                scan resumes, the MCUs it skips less 1, and (version 23) in a
+                scan that may resynchronise 0, or 1 and the bits of the byte
+                its data resumes in that come before; its bytes, as the
                 writer reaches it: their number, then them (version 22)
     tables:     after a JPEG part's headers (and a cut one's MCUs), for each
                 quantization table its scans use that it does not define: none,
@@ -437,11 +449,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x16 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x17 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x16 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x17 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -453,7 +465,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 21 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 22 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -466,7 +478,8 @@ before segmented archives; version 14: before the second set of value contexts; 
 before that set was tried only in planes quantized finely; version 16: before a sequence's
 frames were learnt by both sets; version 17: before near-lossless JPEG-LS images; version
 18: before images were coded transposed; version 19: before DNL images; version 20: before
-cut arithmetic-coded images; version 21: before gaps).
+cut arithmetic-coded images; version 21: before gaps; version 22: before gaps ended where
+the data resynchronises).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

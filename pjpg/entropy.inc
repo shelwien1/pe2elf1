@@ -947,6 +947,253 @@ uint gap_skip( uint m ) {
   return 1;
 }
 
+// (pjpg) Resynchronising gaps (version 23). In a Huffman-coded scan without
+// restart markers whose MCUs are DC and AC (sequential), DC alone (a
+// progressive DC first scan) or one block's band (a progressive AC first
+// scan; an end-of-band run covers its blocks), a gap may end where the data
+// is whole again rather than at the scan's end. The compressor's search
+// (rs_find(), rs 2) takes each bit from the next unread byte on, in order,
+// as an MCU's start and decodes from there (with the scan's tables, into
+// nothing: rs_mcu())
+// to the marker that ends the scan; the first from which every MCU decodes
+// and fewer than 8 bits are left after the last, with fewer MCUs than are
+// left after the gap's first, is where the gap ends (end its byte, rb the
+// bits of it before; mr the scan's MCUs less those decoded). Huffman codes
+// resynchronise: a path soon reaches an MCU start that one tried before
+// reached, whose outcome the memo keeps (rs_hk, rs_hv), so each MCU start
+// is decoded from once. The capture (gap_resync(), rs 1) skips the bytes
+// to end, takes that byte's bits after the first rb, and resumes at MCU mr
+// with the DC predictions 0 and no end-of-band run, as after a restart; the
+// writer so.
+enum { RS_WINDOW = 1u<<23 };   // bits tried as a gap's end, at most
+const byte* t_src;          // compressing: the candidate's bytes read so far (0: none), how many
+qword t_len;
+byte* rs_d;                 // the scan's data from the next unread byte to its marker, destuffed
+uint  rs_n, rs_dcap;
+uint* rs_st;                // each stuffed FF's index in rs_d, and the raw bytes before it
+uint* rs_sx;                //   more than rs_d's (its 00 and fill bytes; summed)
+uint  rs_ns, rs_scap, rs_xcap;
+uint* rs_hk;                // the memo: an MCU start (its bit + 1) and the MCUs decoded
+uint* rs_hv;                //   from it to the scan's end (RS_DEAD: not to the end)
+uint  rs_hcap, rs_hn;
+uint* rs_pl;                // a path's MCU starts
+uint  rs_pcap;
+qword rs_tb;                // the trial reader: its bits, how many, the next byte of rs_d
+int   rs_tn;
+uint  rs_tp;
+enum { RS_DEAD = ~0u };
+
+void rs_free( void ) {
+  free( rs_d ); free( rs_st ); free( rs_sx ); free( rs_hk ); free( rs_hv ); free( rs_pl );
+  rs_d = 0; rs_st = rs_sx = rs_hk = rs_hv = rs_pl = 0;
+  rs_n = rs_dcap = rs_ns = rs_scap = rs_xcap = rs_hcap = rs_hn = rs_pcap = 0;
+}
+// room for n elements of size z in *p (holding cap): 0 if none
+uint rs_room( void** p, uint& cap, uint n, uint z ) {
+  if( n<=cap ) return 1;
+  uint c = cap ? cap : 4096;
+  while( c<n ) { if( c>(1u<<29) ) return 0; c *= 2; }
+  void* q = realloc( *p, size_t(c)*z );
+  if( !q ) return 0;
+  *p = q; cap = c;
+  return 1;
+}
+// the scan's data from t_src[a] to the marker that ends it, destuffed into
+// rs_d: 0 if the input ends first (or it is too long)
+uint rs_destuff( qword a ) {
+  qword i = a, j;
+  uint x = 0;
+  rs_n = 0; rs_ns = 0;
+  while( i<t_len ) {
+    byte c = t_src[i];
+    if( rs_n>=(1u<<28) || !rs_room( (void**)&rs_d, rs_dcap, rs_n+1, 1 ) ) return 0;
+    if( c==0xFF ) {
+      for( j=i+1; j<t_len && t_src[j]==0xFF; j++ ) ;
+      if( j>=t_len ) return 0;
+      if( t_src[j]!=0 ) return 1;          // the marker
+      if( !rs_room( (void**)&rs_st, rs_scap, rs_ns+1, 4 ) ) return 0;
+      if( !rs_room( (void**)&rs_sx, rs_xcap, rs_ns+1, 4 ) ) return 0;
+      x += uint(j-i);
+      rs_st[rs_ns] = rs_n; rs_sx[rs_ns] = x; rs_ns++;
+      rs_d[rs_n++] = 0xFF;
+      i = j+1;
+      continue;
+    }
+    rs_d[rs_n++] = c;
+    i++;
+  }
+  return 0;
+}
+// the raw index (from t_src[a]) of rs_d[j]
+qword rs_raw( qword a, uint j ) {
+  uint lo = 0, hi = rs_ns;             // (the stuffed FFs before j: rs_st[0..lo))
+  while( lo<hi ) { uint md = (lo+hi)/2; if( rs_st[md]<j ) lo = md+1; else hi = md; }
+  return a + j + (lo ? rs_sx[lo-1] : 0);
+}
+void rs_fill( void ) { while( rs_tn<=56 && rs_tp<rs_n ) { rs_tb = (rs_tb<<8) | rs_d[rs_tp++]; rs_tn += 8; } }
+void rs_seek( uint p ) { rs_tp = p>>3; rs_tn = 0; rs_tb = 0; rs_fill(); rs_tn -= int(p&7); }
+uint rs_pos( void ) { return rs_tp*8 - uint(rs_tn); }
+uint rs_skip( int n ) {
+  if( rs_tn<n ) { rs_fill(); if( rs_tn<n ) return 0; }
+  rs_tn -= n;
+  return 1;
+}
+// a symbol: -1 if no code of the table (or the data ends first)
+int rs_huff( const d_tbl& t ) {
+  int code = 0, l;
+  if( rs_tn<16 ) rs_fill();
+  if( rs_tn>=HUFF_LOOKAHEAD ) {
+    uint look = uint( rs_tb >> (rs_tn-HUFF_LOOKAHEAD) ) & ((1u<<HUFF_LOOKAHEAD)-1);
+    int nb = t.look_nbits[look];
+    if( nb ) { rs_tn -= nb; return t.look_sym[look]; }
+  }
+  for( l=1; l<=16; l++ ) {
+    if( rs_tn<1 ) return -1;
+    rs_tn--;
+    code = (code<<1) | int( (rs_tb>>rs_tn) & 1 );
+    if( code<=t.maxcode[l] ) return t.pub->huffval[ (code + t.valoffset[l]) & 255 ];
+  }
+  return -1;
+}
+// one MCU from the trial reader, into nothing: the MCUs it covers (1, or
+// in an AC first scan an end-of-band run's blocks), 0 if it does not decode
+// (no code, a run past the band's end, the data's end first)
+uint rs_mcu( void ) {
+  uint blkn,e;
+  int  s,k,r;
+  if( progressive_mode && Ss ) {         // (an AC first scan: one block)
+    for( k=int(Ss); k<=int(Se); k++ ) {
+      s = rs_huff( *ac_cur[0] );
+      if( s<0 ) return 0;
+      r = s>>4; s &= 15;
+      if( s ) { k += r; if( (k>int(Se)) || !rs_skip(s) ) return 0; }
+      else if( r==15 ) { k += 15; if( k>=int(Se) ) return 0; }
+      else {
+        e = 1u<<r;
+        if( r ) { if( rs_tn<r ) rs_fill(); if( rs_tn<r ) return 0; rs_tn -= r; e += uint( (rs_tb>>rs_tn) & ((1u<<r)-1) ); }
+        return e;
+      }
+    }
+    return 1;
+  }
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    s = rs_huff( *dc_cur[blkn] );
+    if( (s<0) || (s>15) || (s && !rs_skip(s)) ) return 0;
+    if( progressive_mode ) continue;
+    for( k=1; k<64; k++ ) {
+      s = rs_huff( *ac_cur[blkn] );
+      if( s<0 ) return 0;
+      r = s>>4; s &= 15;
+      if( s ) { k += r; if( (k>63) || !rs_skip(s) ) return 0; }
+      else { if( r!=15 ) break; k += 15; if( k>=63 ) return 0; }   // (a ZRL a coefficient follows)
+    }
+  }
+  return 1;
+}
+// the memo: key a bit + 1
+uint rs_hget( uint key, uint& v ) {
+  if( !rs_hcap ) return 0;
+  uint i = (key*2654435761u) & (rs_hcap-1);
+  while( rs_hk[i] ) { if( rs_hk[i]==key ) { v = rs_hv[i]; return 1; } i = (i+1) & (rs_hcap-1); }
+  return 0;
+}
+uint rs_hput( uint key, uint v ) {
+  uint i;
+  if( 2*(rs_hn+1) > rs_hcap ) {      // (grown, the entries again)
+    uint oc = rs_hcap, nc = oc ? 2*oc : 1u<<16;
+    if( nc>(1u<<28) ) return 0;
+    uint* nk = (uint*)calloc( nc, 4 );
+    uint* nv = (uint*)calloc( nc, 4 );
+    if( !nk || !nv ) { free( nk ); free( nv ); return 0; }
+    for( i=0; i<oc; i++ ) if( rs_hk[i] ) {
+      uint j = (rs_hk[i]*2654435761u) & (nc-1);
+      while( nk[j] ) j = (j+1) & (nc-1);
+      nk[j] = rs_hk[i]; nv[j] = rs_hv[i];
+    }
+    free( rs_hk ); free( rs_hv );
+    rs_hk = nk; rs_hv = nv; rs_hcap = nc;
+  }
+  i = (key*2654435761u) & (rs_hcap-1);
+  while( rs_hk[i] && rs_hk[i]!=key ) i = (i+1) & (rs_hcap-1);
+  if( !rs_hk[i] ) rs_hn++;
+  rs_hk[i] = key; rs_hv[i] = v;
+  return 1;
+}
+// (compressing) the gap gp[gp_i], at MCU m of this scan: where it can end
+// (its end, rb and mr), 1 if found
+uint rs_find( uint m ) {
+  pj_gap& g = gp[gp_i];
+  const uint mcus = MCUs_per_row * MCU_rows_in_scan;
+  const qword a = at();
+  uint p, nb, lim, n, pos, rem, v, i, c, found = 0;
+  qword work = 0, wmax;
+  if( !t_src || e_marker || e_eof || restart_interval || arith_code || sof_lossless || sof_ls ) return 0;
+  if( Ah || (Ss && !progressive_mode) || (m+2>mcus) || (a>=t_len) ) return 0;
+  if( !rs_destuff( a ) || !rs_n ) { rs_free(); return 0; }
+  nb = rs_n*8;
+  lim = nb<RS_WINDOW ? nb : RS_WINDOW;
+  wmax = qword(mcus)*4 + (1u<<20);
+  for( p=0; p<lim && !found; p++ ) {
+    // the path from p: its MCU starts and the MCUs each covers, decoded, to
+    // one the memo has, or to where it fails (fewer than 8 bits left: the
+    // scan's end, rem 0); the memo then the MCUs from each start
+    n = 0; pos = p; rem = RS_DEAD;
+    rs_seek( p );
+    for(;;) {
+      if( rs_hget( pos+1, v ) ) { rem = v; break; }
+      if( ++work>wmax || !rs_room( (void**)&rs_pl, rs_pcap, 2*n+2, 4 ) ) { rs_free(); return 0; }
+      c = rs_mcu();
+      if( !c ) {
+        if( nb-pos<8 ) rem = 0;
+        if( !rs_hput( pos+1, rem ) ) { rs_free(); return 0; }
+        break;
+      }
+      rs_pl[2*n] = pos; rs_pl[2*n+1] = c < mcus ? c : mcus; n++;
+      pos = rs_pos();
+    }
+    for( i=n; i-->0; ) {
+      if( rem!=RS_DEAD ) { rem += rs_pl[2*i+1]; if( rem>mcus ) rem = RS_DEAD; }
+      if( !rs_hput( rs_pl[2*i]+1, rem ) ) { rs_free(); return 0; }
+    }
+    if( rem==RS_DEAD ) continue;       // (rem: the MCUs from p)
+    if( rem && (rem<mcus) && (mcus-rem>m) ) {
+      g.end = rs_raw( a, p>>3 ); g.rb = p&7; g.mr = mcus-rem;
+      found = 1;
+    }
+  }
+  rs_free();
+  return found;
+}
+// (pjpg) the resynchronising gap gp[gp_i] (rs 1), from MCU m: the bytes to
+// its end unread, then that byte's bits after the first rb (pre the byte's
+// first rb bits, after a 1); the predictions 0. 0 if it cannot be
+uint gap_resync( uint m ) {
+  pj_gap& g = gp[gp_i];
+  const uint mcus = MCUs_per_row * MCU_rows_in_scan;
+  uint c, d, i;
+  if( (g.mr<=m) || (g.mr>=mcus) || (g.rb>7) || restart_interval || arith_code || e_marker || e_eof ) return 0;
+  g.log = slog_n;
+  e_bits = 0; e_buf = 0; e_short = 0;
+  if( at()>g.end ) return 0;
+  while( at()<g.end ) { if( get()==uint(-1) ) { e_eof = 1; return 0; } e_bytes++; }
+  g.pre = 1;
+  if( g.rb ) {
+    c = get();
+    if( c==uint(-1) ) { e_eof = 1; return 0; }
+    e_bytes++;
+    if( c==0xFF ) {                      // (a stuffed FF: its 00, and any fill before)
+      do { d = get(); if( d==uint(-1) ) { e_eof = 1; return 0; } e_bytes++; } while( d==0xFF );
+      if( d!=0 ) return 0;
+    }
+    e_buf = c; e_bits = 8 - int(g.rb);
+    g.pre = (1u<<g.rb) | (c >> (8-g.rb));
+  }
+  for( i=0; i<4; i++ ) last_dc_val[i] = 0;
+  EOBRUN = 0;
+  g.got = 1;
+  return 1;
+}
+
 // Decode the entropy-coded segment that follows the SOS just parsed.
 // Returns the marker that ended it, or 0 at end of input.
 uint decode_scan( void ) {
@@ -1031,8 +1278,10 @@ uint decode_scan( void ) {
         restarts_to_go--;
       }
       if( f_capture && gp_i<n_gp && gp[gp_i].k==gk && gp[gp_i].ms==m && !sof_lossless ) {
-        if( !gap_skip( m ) ) { e_scan_ok = 0; e_bad_mcu = m; goto done; }
-        gskip = gp[gp_i].mr - m - 1;
+        pj_gap& g = gp[gp_i];
+        if( g.rs==2 ) g.rs = rs_find( m ) ? 1 : 0;   // (none found: to the marker)
+        if( !(g.rs ? gap_resync( m ) : gap_skip( m )) ) { e_scan_ok = 0; e_bad_mcu = m; goto done; }
+        gskip = g.mr - m - 1;
         gp_i++;
         restarts_to_go = 0;
         continue;
@@ -1193,6 +1442,7 @@ struct pj_span {
   uint  bad_mcu;           // (not ok) the MCU its data went bad in, as far
                            // as decode_scan() can tell
   uint  ri;                // its restart interval (0: none)
+  uint  rsok;              // a gap in it may resynchronise (version 23: rs_find())
 };
 
 // (pjpg) Gaps (version 22): stretches of scan data the capture leaves
@@ -1204,7 +1454,11 @@ struct pj_span {
 // marker; the scan's MCUs at its end), where that marker's FF is (end),
 // where the side log was at its start (log) and got. Markers below C0
 // damage made (and restart markers out of place) are data to it.
-struct pj_gap { uint k, ms, mr, got, log; qword end; };
+// (Version 23) A resynchronising gap (rs 1) ends inside the scan instead,
+// where the compressor's search (rs 2, rs_find()) found the data whole
+// again: at byte end, after its first rb bits (pre: 1 and those bits, the
+// capture's for the writer, gap_resync()).
+struct pj_gap { uint k, ms, mr, got, log; qword end; uint rs, rb, pre; };
 pj_gap* gp;
 uint    n_gp, gp_i;
 uint    e_bad_mcu;         // (decode_scan(), not ok) where the data went bad

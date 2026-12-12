@@ -381,10 +381,13 @@ template<class H> void wa_ac_refine( H& h, const short* b, uint tbl ) {
 
 // a gap's MCUs: whether the scan's gap gi starts at m, then 1 if it is
 // one a writer can take (it ends after it starts, at a restart marker, or
-// at the scan's end), and m the MCU before the one it resumes at
+// at the scan's end; a resynchronising one, version 23, before the scan's
+// end of a Huffman-coded scan without restart markers), and m the MCU
+// before the one it resumes at
 template<class H> uint w_gap( H& h, uint& gi, uint& m, uint mcus, uint ri ) {
   const pj_gap& g = w_gp[gi];
-  if( (g.mr<=m) || (g.mr>mcus) || ((g.mr<mcus) && (!ri || (g.mr % ri))) ) return 0;
+  if( g.rs ) { if( (g.mr<=m) || (g.mr>=mcus) || ri || arith_code || !g.pre || (g.pre>255) ) return 0; }
+  else if( (g.mr<=m) || (g.mr>mcus) || ((g.mr<mcus) && (!ri || (g.mr % ri))) ) return 0;
   h.gap( g );
   m = g.mr - 1;
   gi++;
@@ -524,6 +527,11 @@ template<class H> uint enc_scan( H& h ) {
     if( (gi<w_ngp) && (w_gp[gi].ms==m) ) {
       w_eobrun = 0; w_nbe = 0; w_nbits = 0;   // (the gap's bytes hold them)
       if( !w_gap( h, gi, m, mcus, ri ) ) return 0;
+      if( w_gp[gi-1].rs ) {   // (resynchronising: its last byte's first bits the gap's)
+        uint rb = w_bitlen( w_gp[gi-1].pre ) - 1;
+        w_acc = w_gp[gi-1].pre & ((1u<<rb)-1); w_nbits = rb;
+        pred[0] = pred[1] = pred[2] = pred[3] = 0;
+      }
       continue;
     }
     h.at_mcu( m );
