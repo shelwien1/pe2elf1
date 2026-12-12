@@ -70,6 +70,9 @@ struct FC_NAME {
   static constexpr bool x23q = fc_streq(FC_STR(FC_FAM), "smn") || fc_streq(FC_STR(FC_FAM), "abn") ||
                                fc_streq(FC_STR(FC_FAM), "scn") || fc_streq(FC_STR(FC_FAM), "vpn");
   static constexpr bool f5q = x23q || fc_streq(FC_STR(FC_FAM), "abd") || fc_streq(FC_STR(FC_FAM), "vqr");
+  // (since format 254 whether the family codes code_index_nw()'s decisions, its calibration's tables holding FC_PRP's,
+  // FC_NW's and FC_DD's kinds too: smn's; the others' to FC_PRP, tc_fam's FC_KF)
+  static constexpr bool nwq = fc_streq(FC_STR(FC_FAM), "smn");
   // (the sample families' rows in QN_SLOT's order; the first decision's node, which select() prefetches)
   static constexpr bool qslot = fc_streq(FC_STR(FC_FAM), "smn") || fc_streq(FC_STR(FC_FAM), "smp") || fc_streq(FC_STR(FC_FAM), "smd");
   static INLINE int slot(int node) { return qslot ? QN_SLOT[node] : node; }

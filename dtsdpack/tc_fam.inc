@@ -141,12 +141,36 @@ template <int f_DEC, class C> struct tc_fam {
   //  1/sqrt(2)), 818, 8 (from 1/sqrt(8) to sqrt(8)), 799; by the ABITS too (1-2, 3-6, more), 835,
   //  not 856; by whether a budget weighs the tails, 863; by the centre's offset, |nc| under 1/4 or
   //  not, 390)
-  static constexpr int FC_NSC = 4;
-  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_PRP,
-         FC_NW = FC_PRP + 10 * FC_NSC, FC_K = FC_NW + 16 * FC_NSC };
+  static constexpr int FC_NSC = 4, FC_DDC = 6;
+  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_DDM, FC_PRP = FC_DDM + 2 * (FC_DDC - 1),
+         FC_NW = FC_PRP + 10 * FC_NSC, FC_DD = FC_NW + 16 * FC_NSC, FC_K = FC_DD + (FC_DDC - 1) * 16 * FC_NSC };
+  static constexpr int FC_KF = C::nwq ? FC_K : FC_PRP;  // (the kinds the family's tables hold: since format 254)
   static constexpr int FC_S = 2, FC_B = 8 * FC_S + 1;
-  u64 fc_e[2 * FC_K][FC_B], fc_m[2 * FC_K][FC_B];
-  S64 fc_r[2 * FC_K][FC_B];
+  u64 fc_e[2 * FC_KF][FC_B], fc_m[2 * FC_KF][FC_B];
+  S64 fc_r[2 * FC_KF][FC_B];
+  //  (since format 254 a decision through the mixers with an outside prediction, x21 its stretch (0 none), by dd too,
+  //  the final probability's stretch toward the value it favours less x21's, in FC_DDC classes: under -1 nat, -1/4, 0,
+  //  to 1/4, 1, more (256 a nat), the third (-1/4 to 0) the kind itself; smn's FC_NW kinds, each other class its
+  //  16 FC_NSC from FC_DD, and every family's FC_FIRST and FC_MIX, each other class two from FC_DDM)
+  //  (the 12 test pieces without their WAVs 7752464 bytes by format 253's build to 7749711, 2753 smaller, each 70
+  //  (`dts_es.dtsc`) to 595 (`dtswavsample16.wav`) smaller, smn's FC_NW kinds alone 2353. Against, smn's alone but
+  //  where said: by whether x21 favours the value the mixture does, 125 smaller; by |x21|, 564, and whether x21 favours
+  //  it, 484; 3 classes at +-1/2 nat, 618, every family's too, 849, by |x21| under a nat or not too, 863; at +-1/4,
+  //  1460; at +-1, 278; 5 (-1, -1/4, 1/4, 1), 1639; 4 (-1/2, 0, 1/2), 1948, every family's too, 2291, the top class
+  //  split by whether x21 favours the other value, 1959; 4 (-1/4, 0, 1/4), 2178; 2 at 0, 1583; 8 (-1, -1/2, -1/4, 0,
+  //  1/4, 1/2, 1), 2311, every family's too, 2682; 8 (-1, -1/4, -1/16, 0, 1/16, 1/4, 1), 2267; the thresholds 3/2 as
+  //  far, 2155, 3/4 as far, 2369; (-1, -1/4, 0, 1/8, 1/2), 2333; the classes but the kind's own without the scale's
+  //  class, 2142; with every family's at (-1/2, 0, 1/2), 2698)
+  static INLINE int fc_ddk(int kind, int p, int x21) {
+    const bool nw = kind >= FC_NW && kind < FC_DD, mk = kind == FC_FIRST || kind == FC_MIX;
+    if(!x21 || (!nw && !mk))
+      return kind;
+    const int xs = cm_stretch(p), dd = xs >= 0 ? xs - x21 : x21 - xs;
+    const int c = dd < -256 ? 1 : dd < -64 ? 2 : dd < 0 ? 0 : dd <= 64 ? 3 : dd <= 256 ? 4 : 5;
+    if(!c)
+      return kind;
+    return nw ? FC_DD + (c - 1) * 16 * FC_NSC + (kind - FC_NW) : FC_DDM + 2 * (c - 1) + (kind - FC_FIRST);
+  }
   INLINE int fbit(int p, int b, int kind) {
     const bool lo = p <= 8, hi = p >= CM_PONE - 8;
     if(LIKELY(!lo && !hi)) {
@@ -677,7 +701,8 @@ template <int f_DEC, class C> struct tc_fam {
     int pf = C::NAPM && C::bw < TC_BW_ONE
                  ? (C::bw * pm + (TC_BW_ONE - C::bw) * ap2.pps(C::NMIX > 1 ? mxf.pst : mx.pst, row_f(node)) + TC_BW_ONE / 2) >> TC_BW_BITS
                  : pm;
-    b = fbit(cm_pclip(pf), b, kind >= 0 ? kind : node ? FC_MIX : FC_FIRST);
+    const int pc = cm_pclip(pf);
+    b = fbit(pc, b, fc_ddk(kind >= 0 ? kind : node ? FC_MIX : FC_FIRST, pc, x21));
     mx.upd(b, C::lr, C::mb, mx.x, xq);
     if(C::NMIX > 1) {
       mx2.upd(b, C::lr2, C::mb2, mx.x, xq);

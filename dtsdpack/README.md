@@ -4745,6 +4745,69 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   scale's classes, every family's decisions through its mixers by their node's class too (the small
   values' nodes, the unary length's, the family's own past them: TC_SMALL, TC_NODE), 59 bigger than
   format 253's, each node to 63 its own, 500 bigger.
+  Since format 254, a decision through a family's mixers that has an outside prediction
+  (code_index_nw()'s through smn's, FC_NW's kinds, and every family's others, FC_FIRST's and
+  FC_MIX's, where the prediction is there: the stretch of prp or prpa, x21, not 0) is calibrated by
+  dd too, how far the mixture's stretch toward the value it favours lies past the prediction's
+  toward that value, in six classes (under -1 nat, -1/4, 0, to 1/4, 1, more; 256 a nat: fc_ddk()),
+  the third (-1/4 to 0) by the kind's own tables, each other one by tables of its own (smn's FC_NW
+  kinds' 16 FC_NSC from FC_DD, the others' two from FC_DDM; the families but smn holding no more
+  than FC_PRP's kinds: FC_KF). A kind's tables had pooled the decisions whose mixture strayed far
+  from the prediction, past it or short of it, with those whose mixture kept near it. Without their
+  WAVs the 12 test pieces 7752464 bytes by format 253's build to 7749711 (2753 smaller: smn's FC_NW
+  kinds alone 2353), each piece 70 (`dts_es.dtsc`) to 595 (`dtswavsample16.wav`) smaller. The
+  corpus's 36 WAV runs 272978 bytes either way (`dts_es.dtsc` with its 16-bit decode 4 smaller, Fire
+  with its 24-bit decode 3, `ES_6.1_16bit.dtsc` with its 16-bit decode 2; `padded.dts` and
+  `padded.dtsc` 3 bigger each, `master_audio_7.1_24bit.dtsc` and `open_bitrate.dtsc` with its 16-bit
+  decode 2; 7 others within 1, the other 22 the same), its 31 without 55834310 to 55810748 (23562
+  smaller, 0.042%: `dtswavsample16.wav` 11098, `padded.dtsc` 4431, `dtswavsample14.wav` 2472; every
+  other one smaller but `xll_xch_61_24_48_768.dtsc`, the same). Callgrind: compressing `dts_es.dtsc`
+  without its WAV 13150.2 million instructions by format 253's build to 13207.3 (0.43% more) and
+  decompressing it 13058.1 to 13108.7 (0.39% more): 48 bytes of the test pieces a million
+  instructions; without their WAVs the short samples 0.33% (FATE's X96 sample compressing) to 0.63%
+  more (the DTS:X sample compressing); with their WAVs 0.30% fewer (FATE's XCH sample decompressing)
+  to 0.35% more (FATE's XCH sample compressing); the minor page faults within 70 of format 253's
+  build's. By 60 runs paired with format 253's build, every sample of the check list takes the same
+  time but `dts_es.dtsc` without its WAV, 2.1% more compressing (0.8% to 3.0% more) and 2.4% more
+  decompressing (1.0% to 3.8% more), the DTS:X sample without its WAV, 2.8% more compressing (2.0%
+  to 3.4% more) and 2.4% more decompressing (0.0% to 3.8% more), FATE's X96 sample without its WAV
+  decompressing, 1.1% more (0.6% to 1.5% more), and FATE's X96 sample with its WAV decompressing,
+  1.1% less (1.8% to 0.1% less): FATE's X96 sample without its WAV 1.7% more compressing (1.0% less
+  to 3.8% more), FATE's XCH sample without its WAV 0.1% less compressing (3.1% less to 4.0% more),
+  with their WAVs `dts_es.dtsc` 0.8% less compressing (1.9% less to 0.2% more) and 0.3% less
+  decompressing (1.0% less to 0.5% more), the DTS:X sample 1.1% less compressing (2.5% less to 0.4%
+  more), FATE's X96 sample 0.3% more compressing (0.6% less to 1.6% more), its XCH sample 0.2% less
+  compressing (1.3% less to 0.4% more). By the medians of 15 runs interleaved with it and with
+  format 245's build, three times on the host idle (an attempt between the first and second noisy),
+  every sample of the check list at 300 KB/s or more both ways: the least `dts_es.dtsc` without its
+  WAV decompressing in the first round, 326 (format 253's build 338, `dts_es.dtsc` without its WAV
+  compressing), `dts_es.dtsc` without its WAV decompressing in the second, 308 (format 253's 316),
+  and `dts_es.dtsc` without its WAV decompressing in the third, 305 (format 253's 315, the DTS:X
+  sample without its WAV decompressing); `dts_es.dtsc` without its WAV 337, 329 and 308 compressing
+  and 326, 308 and 305 decompressing (format 253's build 338, 321 and 330, and 338, 316 and 326),
+  the DTS:X sample without its WAV 336, 327 and 350 compressing and 337, 321 and 319 decompressing
+  (format 253's 342, 339 and 347, and 344, 334 and 315).
+  Not taken (against format 253's build; smn's FC_NW kinds alone but where said): by whether the
+  prediction favours the value the mixture does, 125 smaller; by |x21|'s classes, 564, and whether
+  the prediction favours it, 484; dd in three classes at +-1/2 nat, 618, every family's too, 849, by
+  |x21| under a nat or not too, 863; at +-1/4, 1460; at +-1, 278; in five (-1, -1/4, 1/4, 1), 1639;
+  in four (-1/2, 0, 1/2), 1948, every family's too, 2291, the top class split by whether the
+  prediction favours the other value, 1959; in four (-1/4, 0, 1/4), 2178; in two at 0, 1583; in
+  eight (-1, -1/2, -1/4, 0, 1/4, 1/2, 1), 2311, every family's too, 2682; in eight (-1, -1/4, -1/16,
+  0, 1/16, 1/4, 1), 2267; the six classes' thresholds 3/2 as far, 2155, 3/4 as far, 2369; asymmetric
+  (-1, -1/4, 0, 1/8, 1/2), 2333; the classes but the kind's own without the scale's class, 2142;
+  with every family's in four (-1/2, 0, 1/2), 2698. On top of format 254's classes, the decisions
+  through the mixers by how far smn's three mixers' outputs spread too (the largest stretch less the
+  least), in three classes at 1/4 and 1 nat, 870 bigger than format 254's, every family's too, 1125;
+  in two at 1/2, 511; at 1/8 and 1/2, 1053. The fit's top bits (zp 0's, by the prediction alone past
+  NW_PW decisions) through smn's mixers too, the first 52 smaller, the second 105 bigger, both 52
+  bigger. The signs, either path's, and the z path's top bits by the prediction alone, not through
+  the mixers: the signs 2079 bigger (calibrated by cs too, 1965), the top bits 1173, all 3254 (with
+  cs, 3140), for 4.85% fewer instructions compressing `dts_es.dtsc` without its WAV, some 5 bytes a
+  million instructions. Format 226's mixture the other way, the z path's logistic mixed into the
+  fit's where the fit codes (the z path's weight by the same price difference, a bias of its own
+  learned as nw_qb is, from 0.1 to 0.7): on 4 of the pieces 3172 bigger (`dtswavsample16.wav` 1694),
+  with the price difference on every value 2619, the weight to 0.4 at most 2702, from 0.02 3265.
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -6339,7 +6402,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (253), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (254), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
