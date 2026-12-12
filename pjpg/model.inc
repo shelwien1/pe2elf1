@@ -46,11 +46,12 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // kCtlTr, version 19: an image coded transposed, PjCoro::code_dct();
 // kCtlGap*, version 22: an image's gaps, PjCoro::code_gaps(), Host::gap(); kCtlGapRs version 23,
 // kCtlGapDc version 25; kCtlSos, version 26: a scan header libjpeg's, PjCoro::code_blob();
-// kCtlRstFill, kCtlRstN, version 27: fill bytes before restart markers, Host::rst())
+// kCtlRstFill, kCtlRstN, version 27: fill bytes before restart markers, Host::rst();
+// kCtlIcc, version 28: an ICC profile's values coded as differences, PjCoro::icc_role())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps)
@@ -336,7 +337,8 @@ struct Model : tc_rc<f_DEC> {
   }
 
   // --- bytes (bin): sect the class, pos the place in the segment
-  u32 byte(int sect, int pos, u32 c) {
+  // (ab >= 0: a context of the caller's in place of the byte above)
+  u32 byte(int sect, int pos, u32 c, int ab = -1) {
     stage(sect == kSectRaw ? STG_BIN : STG_HDR);
     const MatchModel& m = mb_;
     u8 b1 = m.at(m.pos - 1), b2 = m.at(m.pos - 2), b3 = m.at(m.pos - 3), b4 = m.at(m.pos - 4);
@@ -350,7 +352,7 @@ struct Model : tc_rc<f_DEC> {
     {
       u64 col = m.pos - line_;
       D.col = col > 255 ? 255 : (int)col;
-      D.ab = col < line_ - line0_ ? m.at(line0_ + col) : 0;
+      D.ab = ab >= 0 ? ab : col < line_ - line0_ ? m.at(line0_ + col) : 0;
     }
     D.lc = lc_;
     D.nd = (int)(wnd_ >> 2);

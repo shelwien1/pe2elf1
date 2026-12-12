@@ -119,10 +119,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // restart marker in a scan's data (kCtlRstFill, kCtlRstN, Host::rst()),
 // IJG quantization tables of 16-bit values named (jstd_qtab16()), and an
 // optimal Huffman table that ends its DHT segment named without its number
-// of symbols (code_blob()).
-// The decompressor reads versions 1 to 26 too, without what came later.
-const u8 kVersion = 27, kVersionMin = 1;
+// of symbols (code_blob()); 28: an ICC profile's curves and lookup tables
+// (APP2; a v4 profile's lutAtoB and lutBtoA elements too: icc_sub()),
+// their values coded as the differences from their predictions
+// (kCtlIcc, PjCoro::icc_role()).
+// The decompressor reads versions 1 to 27 too, without what came later.
+const u8 kVersion = 28, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
+const u32 kIccTags = 1024;
+// the most values of an ICC grid whose predictors' errors are kept (a ring)
+const u32 kIccRing = 1 << 16;      // (version 28) the tags of an ICC profile whose elements are read, at most
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // (version 26) libjpeg's jpeg_simple_progression() scripts: for 3 components
 // (YCbCr), each scan's first component, the one after its last, Ss, Se and
@@ -489,6 +495,42 @@ struct PjCoro : JModel<f_DEC, LV> {
   // yet, or more than 4, or a scan header of it not libjpeg's), progressive,
   // and the components' ids
   u8 sf_n, sf_prog, sf_id[4];
+  // (version 28) an ICC profile in the blob's APP2 segments (ICC_PROFILE
+  // chunks): its bytes so far (icc), the compressor's whole profile (icf);
+  // icc_x -1 none yet, 0 coded as bytes, 1 read (its values as residuals
+  // once icc_f is 1, coded at its first values: icc_ok, the compressor's
+  // choice), 2 done; icc_m: this APP2 payload opens with the chunks'
+  // signature; its size
+  // (header) and its tag table's end (0: no elements); the tags' data
+  // (offset << 32 | length) from the table's end on, sorted, and the next;
+  // the element in hand (its start, its end: 0 none), its runs of values
+  // and the one in hand; the value's prediction; the decompressor's 16-bit
+  // value in hand: its high byte's place and residual byte; a
+  // lutAtoB's or lutBtoA's parts still ahead (icc_mab: the element is one)
+  struct IccRun {
+    u32 at, end, n, ni, no;  // its bytes; a curve's entries (n), a table's inputs, outputs
+    u8 g[4], w, clut;        // a table's grid points along its four fastest axes; bytes a value; a table (1) or curves (0)
+  };
+  struct IccSub {
+    u32 at, left;  // where it starts; its curves left (0: the grid)
+  };
+  Buf<u8> icc, icf;
+  Buf<u64> icc_tags;
+  int icc_x, icc_f, icc_ok, icc_nr, icc_ri;
+  bool icc_m;
+  u32 icc_sz, icc_te, icc_es, icc_el, icc_pi;
+  size_t icc_k;
+  i64 icc_pv;
+  u8 icc_ph;
+  IccRun icc_r[3];
+  IccSub icc_s[4];
+  u32 icc_ns;
+  bool icc_mab;
+  Buf<u16> icc_ce;      // a grid's predictors' errors at its last values (icc_cr
+  u32 icc_cr;           // of them, a ring) and their predictions of the value
+  i64 icc_gp[19];       // being coded
+  u32 icc_en, icc_cen;  // the value's error energy; a curve's, decaying
+  i64 icc_pp;           // a curve's prediction of the value before
   // libjpeg's optimal Huffman tables (jstd_optimal()): compressing, those of
   // the source's scans (found by the verify walk); restoring, the tables the
   // blob holds placeholders of, made when their scan's symbols are counted
@@ -607,6 +649,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     w_bad_k = w_bad_m = gf_k = gf_m = gf_ri = gf_cut = 0, gf_ok = false, gf_left = noleft = false, gap_raw = tail_raw = 0;
     hole_i = 0, nest_ok = false, sink = nullptr, sink_lim = 0;
     tx_bytes.Init(), tx_text.Init(), rb.Init();
+    icc.Init(), icf.Init(), icc_tags.Init(), icc_ce.Init();
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0;
     cut_part = cut_part2 = false, keep_part = 0;
     plim = dmg_at = w_bad_at = dmg_cut = 0;
@@ -629,6 +672,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (auto& g : gdead) g.Quit();
     for (auto& g : gband) g.Quit();
     tx_bytes.Quit(), tx_text.Quit(), rb.Quit();
+    icc.Quit(), icf.Quit(), icc_tags.Quit(), icc_ce.Quit();
     for (auto& p : planes2) p.Quit();
     for (auto& p : planes) p.Quit();
     JModel<f_DEC, LV>::Quit();
@@ -790,11 +834,34 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (!ENC) blob.resize(n), optf.clear();  // (this blob's placeholders: one image's)
     hole_i = 0;
     alignas(8) u8 qt[128];
+    icc.clear(), icc_tags.clear();
+    icc_x = icc_f = -1, icc_ok = 0, icc_m = false, icc_sz = icc_te = icc_es = icc_el = icc_pi = 0, icc_k = 0, icc_nr = icc_ri = 0, icc_ph = 0, icc_ns = 0, icc_mab = false;
+    icc_cr = icc_en = icc_cen = 0, icc_pp = 0;
+    int ipend = 0;  // (a 16-bit value's high byte coded, its low one not)
     for (size_t i = 0; i < n;) {
       int sect, pos;
       bt_class(sect, pos);
+      // (version 28) a byte of an ICC profile's data: a value's byte coded
+      // as a residual, where the profile's are (icc_role())
+      const bool idat = ver >= 28 && bt_st == 4 && bt_mark == 0xE2 && bt_pos >= 14 && icc_m && (icc_x < 0 || icc_x == 1);
+      if (idat && icc_x < 0) icc_x = 1, icc_f = -1, icc_ok = ENC ? icc_check(i, n) : 0;
+      if (idat && icc_x == 1) {
+        if (const int role = icc_role()) {
+          icc_res(i, role);
+          ipend = role == 2;
+          if (icc_sz && icc.size() >= icc_sz) icc_x = 2;
+          bt_next(0);  // (an APP2 payload's byte: its value not read)
+          i++;
+          continue;
+        }
+      }
       u32 c = this->byte(sect, pos, ENC ? blob[i] : 0);
       if (!ENC) blob[i] = (u8)c;
+      if (idat && icc_x == 1) {
+        icc.push_back((u8)c);
+        if (icc_sz && icc.size() >= icc_sz) icc_x = 2;
+      }
+      if (bt_st == 4 && bt_mark == 0xE2 && bt_pos < 12) icc_m = (bt_pos == 0 || icc_m) && c == (u8)"ICC_PROFILE"[bt_pos];
       bool head = tb_head(c);
       int dht = bt_sect == kSectDht;
       bt_next(c);
@@ -877,6 +944,335 @@ struct PjCoro : JModel<f_DEC, LV> {
         w == 64 ? jstd_qtab((int)(v - 1) / 100, (int)(v - 1) % 100 + 1, qt) : jstd_qtab16((int)(v - 1) / 100, (int)(v - 1) % 100 + 1, qt);
         for (u32 k = 0; k < w; k++) blob_known(i++, qt[k]);
       }
+    }
+    if (ipend) err_raise("corrupt stream: an ICC profile's value cut short");
+  }
+
+  // --- (version 28) ICC profiles (ICC.1: a 128-byte header, a tag table of
+  // 12-byte entries -- signature, offset, length -- and the tags' data, big-
+  // endian). Their curves ('curv' of 2 or more entries) and the tables of
+  // lut8 and lut16 transforms ('mft1', 'mft2': input curves, a grid of
+  // output values over the inputs, output curves) and of v4's lutAtoB and
+  // lutBtoA ('mAB ', 'mBA ': curves and a grid at offsets of their own, the
+  // grid's points per input, its values of 1 or 2 bytes), and Apple's video
+  // card and native display tables ('vcgt' of a table, 'ndin': curves of 1
+  // or 2 bytes an entry) are smooth: each value is
+  // predicted from those before it (a curve's entry by the line through the
+  // two before; a grid's from its neighbours before it along its first four
+  // axes, the fastest: by the parallelepiped of them all, of each three of
+  // four, the parallelogram of each two, the line along each axis or the
+  // neighbour along it, of a 16-bit grid the one of these with the least
+  // error at the corners of that parallelepiped and the two cells back
+  // along each axis, of an 8-bit one their mean weighted by the fourth
+  // power of the least of those errors over each's), and the byte model
+  // codes the difference mod 2^8 or 2^16 (a 16-bit one's high byte, then
+  // its low one), with the bit length of its value's error energy for
+  // context (a grid's least error, a curve's errors so far, decaying).
+  // Both sides read the structure from the bytes coded before.
+
+  // the profile's w-byte value at offset o (o + w <= icc.size())
+  INLINE u32 icc_be(u32 o, u32 w) const {
+    u32 v = 0;
+    for (u32 k = 0; k < w; k++) v = v << 8 | icc[o + k];
+    return v;
+  }
+  // at the profile's first values: whether they are coded as residuals (if
+  // not, its bytes as any other's from here on)
+  bool icc_go() {
+    if (icc_f < 0) {
+      const i64 v = this->ctl(kCtlIcc, ENC ? icc_ok : 0);
+      if (v < 0 || v > 1) err_raise("corrupt stream: an ICC profile's choice %lld", (long long)v);
+      icc_f = (int)v;
+    }
+    if (!icc_f) icc_x = 0, icc_el = 0, icc_mab = false;
+    return icc_f == 1;
+  }
+  // a lutAtoB's or lutBtoA's part ahead, in its place by start
+  void icc_put(IccSub e) {
+    u32 k = icc_ns++;
+    for (; k && icc_s[k - 1].at > e.at; k--) icc_s[k] = icc_s[k - 1];
+    icc_s[k] = e;
+  }
+  // a lutAtoB's or lutBtoA's run that starts at o, read from the header of
+  // the part before it (a curve's 12 bytes: 'curv', its entries; 'para'
+  // has none, its length its function's; the grid's 20: the grid points
+  // of each input, the first the slowest, and its bytes a value): whether
+  // there is one (icc_r[0]); parts passed are dropped, none left the
+  // element's end
+  bool icc_sub(u32 o) {
+    while (icc_ns && icc_s[0].at + (icc_s[0].left ? 12 : 20) <= o) {
+      const IccSub e = icc_s[0];
+      const u32 dp = e.at + (e.left ? 12 : 20), ni = icc[icc_es + 8], no = icc[icc_es + 9];
+      for (u32 k = 1; k < icc_ns; k++) icc_s[k - 1] = icc_s[k];
+      icc_ns--;
+      if (dp < o) continue;
+      bool run = false;
+      if (e.left) {
+        const u32 ty = icc_be(e.at, 4), kCurv = 0x63757276, kPara = 0x70617261;
+        u64 len = 0;
+        if (ty == kCurv) {
+          const u32 n = icc_be(e.at + 8, 4);
+          len = 12 + 2 * (u64)n;
+          if (n >= 2 && e.at + len <= icc_el) icc_r[0] = IccRun{o, (u32)(e.at + len), n, 0, 0, {}, 2, 0}, run = true;
+        } else if (ty == kPara && icc_be(e.at + 8, 2) <= 4) {
+          len = 12 + 4 * (u64)"\1\3\4\5\7"[icc_be(e.at + 8, 2)];
+        }
+        const u64 next = e.at + (len + 3) / 4 * 4;
+        if (len && e.left > 1 && next < icc_el) icc_put(IccSub{(u32)next, e.left - 1});
+      } else {
+        const u32 w = icc[e.at + 16];
+        u64 n = no;
+        for (u32 k = 0; k < ni && n <= icc_el; k++) n *= icc[e.at + k] >= 2 ? icc[e.at + k] : 0;
+        if ((w == 1 || w == 2) && n && e.at + 20 + w * n <= icc_el) {
+          IccRun r = IccRun{o, (u32)(e.at + 20 + w * n), 0, ni, no, {}, (u8)w, 1};
+          for (u32 k = 0; k < 4 && k < ni; k++) r.g[k] = icc[e.at + ni - 1 - k];
+          icc_r[0] = r, run = true;
+        }
+      }
+      if (run) {
+        icc_nr = 1;
+        return true;
+      }
+    }
+    if (!icc_ns) icc_el = 0, icc_mab = false;
+    return false;
+  }
+  // the byte model's context for a residual byte: its kind (0 an 8-bit
+  // value's, 64 a 16-bit one's high byte, 96 its low byte) and the bit
+  // length of its value's error energy
+  INLINE int icc_ab(int kind) const {
+    u32 l = 0;
+    for (u32 e = icc_en; e && l < 31; e >>= 1) l++;
+    return kind | (int)l;
+  }
+  // a grid's predictors' errors at the value back before the one at tr in
+  // the ring (back < icc_cr), added to sc
+  INLINE void icc_errs(u32* sc, u32 tr, u32 back, u32 nc) const {
+    const u16* e = &icc_ce[(size_t)(tr >= back ? tr - back : tr + icc_cr - back) * nc];
+    for (u32 q = 0; q < nc; q++) sc[q] += e[q];
+  }
+  // compressing: whether the ICC profile whose data starts at blob[i] (its
+  // first chunk's) is whole: its chunks APP2 segments one after another,
+  // numbered in turn, holding its size (its header's, 132 bytes or more),
+  // with no nested image in them; its bytes then in icf
+  int icc_check(size_t i, size_t n) {
+    icf.clear();
+    size_t j = i, left = bt_left;  // (this chunk's data: from i, the rest of its segment)
+    u32 seq = blob[i - 2];
+    u64 sz = 0;
+    for (;;) {
+      if (left > n - j) return 0;
+      icf.append(&blob[j], left);
+      j += left;
+      if (icf.size() >= 4) sz = (u64)icf[0] << 24 | (u64)icf[1] << 16 | (u64)icf[2] << 8 | icf[3];
+      if (icf.size() >= 4 && icf.size() >= sz) break;
+      if (n - j < 18 || blob[j] != 0xFF || blob[j + 1] != 0xE2 || memcmp(&blob[j + 4], "ICC_PROFILE", 12) || blob[j + 16] != (u8)(seq + 1)) return 0;
+      const size_t len = (size_t)blob[j + 2] << 8 | blob[j + 3];
+      if (len < 16 || len - 16 > n - j - 18) return 0;
+      seq = blob[j + 16], left = len - 16, j += 18;
+    }
+    if (sz < 132) return 0;
+    if (hole_i < holes.size() && holes[hole_i].at < j) return 0;  // (the next nested image inside it)
+    return 1;
+  }
+  // the role of the profile's byte at offset icc.size(), the bytes before it
+  // known: 0 a byte as any other, 1 an 8-bit value, 2 a 16-bit value's high
+  // byte, 3 its low byte (the prediction in icc_pv, of 1 and 2)
+  int icc_role() {
+    const u32 o = (u32)icc.size();
+    if (o == 4) icc_sz = icc_be(0, 4);
+    if (o == 132) {
+      const u32 tc = icc_be(128, 4);
+      icc_te = tc <= kIccTags && 132 + 12 * tc <= icc_sz ? 132 + 12 * tc : 0;
+    }
+    if (!icc_te || o < icc_te) return 0;
+    if (o == icc_te) {  // the tags' data past the table, by offset (insertion: few)
+      for (u32 t = 132; t < icc_te; t += 12) {
+        const u32 at = icc_be(t + 4, 4), len = icc_be(t + 8, 4);
+        if (at < icc_te || at >= icc_sz || !len) continue;
+        const u64 e = (u64)at << 32 | len;
+        size_t k = icc_tags.size();
+        icc_tags.push_back(e);
+        for (; k && icc_tags[k - 1] > e; k--) icc_tags[k] = icc_tags[k - 1];
+        icc_tags[k] = e;
+      }
+      icc_k = 0;
+    }
+    if (icc_el && o >= icc_el) icc_el = 0;
+    if (!icc_el) {  // the next element, if it starts here (the longest of the tags there)
+      while (icc_k < icc_tags.size() && (u32)(icc_tags[icc_k] >> 32) < o) icc_k++;
+      u32 len = 0;
+      for (; icc_k < icc_tags.size() && (u32)(icc_tags[icc_k] >> 32) == o; icc_k++) len = (u32)icc_tags[icc_k];
+      if (!len) return 0;
+      icc_es = o, icc_el = len < icc_sz - o ? o + len : icc_sz, icc_nr = icc_ri = 0, icc_mab = false;
+    }
+    const u32 s = icc_es;
+    if (icc_mab) {  // (a lutAtoB's or lutBtoA's run, if one is in hand or starts here)
+      if (icc_nr && o >= icc_r[0].end) icc_nr = 0;
+      if (!icc_nr && !icc_sub(o)) return 0;
+      if (!icc_go()) return 0;
+      icc_ri = 0;
+    } else if (!icc_nr) {  // its runs, where its values start: a curve's, a lut8's or a lut16's
+      const u32 ty = o >= s + 4 ? icc_be(s, 4) : 0;
+      const u32 kCurv = 0x63757276, kMft1 = 0x6D667431, kMft2 = 0x6D667432, kMab = 0x6D414220, kMba = 0x6D424120, kVcgt = 0x76636774, kNdin = 0x6E64696E;
+      const bool v4 = ty == kMab || ty == kMba;
+      if (o >= s + 4 && ty != kCurv && ty != kMft1 && ty != kMft2 && !v4 && ty != kVcgt && ty != kNdin) {
+        icc_el = 0;
+        return 0;
+      }
+      const u32 room = icc_el - o;
+      if (v4 && o == s + 32) {  // (its parts by offset: curves, a grid; their runs found as they come)
+        const u32 ni = icc[s + 8], no = icc[s + 9], ab = ty == kMab;
+        if (ni < 1 || ni > 15 || no < 1 || no > 15) {
+          icc_el = 0;
+          return 0;
+        }
+        // B's curves (at 12): a lutAtoB's outputs, a lutBtoA's inputs; M's (at 20) the same; the
+        // grid (at 24); A's curves (at 28): a lutAtoB's inputs, a lutBtoA's outputs
+        const u32 at[4] = {12, 20, 24, 28}, left[4] = {ab ? no : ni, ab ? no : ni, 0, ab ? ni : no};
+        icc_ns = 0;
+        for (u32 k = 0; k < 4; k++) {
+          const u32 off = icc_be(s + at[k], 4);
+          if (off >= 32 && off < icc_el - s) icc_put(IccSub{s + off, left[k]});
+        }
+        icc_mab = true;
+        return 0;
+      }
+      if ((ty == kVcgt && o == s + 18) || (ty == kNdin && o == s + 62)) {  // (channels, entries, bytes an entry; then the curves)
+        const u32 h = o - 6, ch = icc_be(h, 2), n = icc_be(h + 2, 2), w = icc_be(h + 4, 2);
+        if ((ty == kNdin || !icc_be(s + 8, 4)) && ch >= 1 && ch <= 15 && n >= 2 && (w == 1 || w == 2) && (u64)ch * n * w <= room)
+          icc_r[0] = IccRun{o, o + ch * n * w, n, 0, 0, {}, (u8)w, 0}, icc_nr = 1;
+      } else if (ty == kCurv && o == s + 12) {
+        const u32 n = icc_be(s + 8, 4);
+        if (n >= 2 && n <= room / 2) icc_r[0] = IccRun{o, o + 2 * n, n, 0, 0, {}, 2, 0}, icc_nr = 1;
+      } else if ((ty == kMft1 && o == s + 48) || (ty == kMft2 && o == s + 52)) {
+        const u32 w = ty == kMft2 ? 2 : 1, ni = icc[s + 8], no = icc[s + 9], g = icc[s + 10];
+        const u32 nie = w == 1 ? 256 : icc_be(s + 48, 2), noe = w == 1 ? 256 : icc_be(s + 50, 2);
+        u64 cl = no;
+        for (u32 k = 0; k < ni && cl <= room; k++) cl *= g;
+        const u64 a = (u64)w * nie * ni, b = (u64)w * cl, e = (u64)w * noe * no;
+        if (ni >= 1 && ni <= 15 && no >= 1 && no <= 15 && g >= 2 && nie >= 2 && nie <= 4096 && noe >= 2 && noe <= 4096 && a + b + e <= room) {
+          icc_r[0] = IccRun{o, o + (u32)a, nie, 0, 0, {}, (u8)w, 0};
+          icc_r[1] = IccRun{o + (u32)a, o + (u32)(a + b), 0, ni, no, {(u8)g, (u8)g, (u8)g, (u8)g}, (u8)w, 1};
+          icc_r[2] = IccRun{o + (u32)(a + b), o + (u32)(a + b + e), noe, 0, 0, {}, (u8)w, 0};
+          icc_nr = 3;
+        }
+      }
+      if (!icc_nr) {
+        if (o >= s + (v4 ? 32 : ty == kMft2 ? 52 : ty == kMft1 ? 48 : ty == kVcgt ? 18 : ty == kNdin ? 62 : 12)) icc_el = 0;
+        return 0;
+      }
+      if (!icc_go()) return 0;
+    }
+    while (icc_ri < icc_nr && o >= icc_r[icc_ri].end) icc_ri++;
+    if (icc_ri == icc_nr) {
+      icc_el = 0;
+      return 0;
+    }
+    const IccRun& r = icc_r[icc_ri];
+    const u32 w = r.w, d = o - r.at;
+    if (w == 2 && (d & 1)) return 3;
+    const u32 t = d / w;
+    i64 p = 0;
+    if (!r.clut) {
+      const u32 k = t % r.n;
+      p = k == 0 ? 0 : k == 1 ? (i64)icc_be(o - w, w) : 2 * (i64)icc_be(o - w, w) - (i64)icc_be(o - 2 * w, w);
+      if (!k) {
+        icc_cen = 0;
+      } else {
+        const i64 e = (i64)icc_be(o - w, w) - icc_pp, a = e < 0 ? -e : e;
+        icc_cen = icc_cen - (icc_cen >> 2) + (u32)(a < 65535 ? a : 65535);
+      }
+      icc_pp = p, icc_en = icc_cen;
+    } else {
+      const u32 na = r.ni < 4 ? r.ni : 4, nc = 1 + 2 * na + na * (na - 1) / 2 + (na == 4 ? 4 : 0);
+      u32 c[4], st[4], j = t / r.no, sv = r.no;
+      for (u32 k = 0; k < na; k++) c[k] = j % r.g[k], j /= r.g[k], st[k] = sv, sv *= r.g[k];
+      if (!t || !icc_cr) {  // (the ring: the values back to twice the last axis's step)
+        const u64 want = 2 * (u64)st[na - 1] + 1;
+        icc_cr = want < kIccRing ? (u32)want : kIccRing;
+        icc_ce.clear(), icc_ce.resize((size_t)icc_cr * nc);
+      } else {  // (the predictors' errors at the value before)
+        const i64 v0 = (i64)icc_be(o - w, w);
+        u16* e = &icc_ce[(size_t)((t - 1) % icc_cr) * nc];
+        for (u32 q = 0; q < nc; q++) {
+          const i64 x = v0 - icc_gp[q], a = x < 0 ? -x : x;
+          e[q] = (u16)(a < 65535 ? a : 65535);
+        }
+      }
+      const u32 tr = t % icc_cr;
+      u32 sc[19] = {}, ncell = 0;
+      for (u32 m = 1; m < 1u << na; m++) {
+        u32 back = 0, b = 0;
+        bool ok = true;
+        for (u32 k = 0; k < na && ok; k++)
+          if (m >> k & 1) ok = c[k] != 0, back += st[k], b++;
+        if (!ok) continue;
+        p += (b & 1 ? 1 : -1) * (i64)icc_be(o - w * back, w);
+        if (back < icc_cr) icc_errs(sc, tr, back, nc), ncell++;
+      }
+      for (u32 k = 0; k < na; k++)
+        if (c[k] >= 2 && 2 * st[k] < icc_cr) icc_errs(sc, tr, 2 * st[k], nc), ncell++;
+      i64* gp = icc_gp;
+      u32 q = 0;
+      gp[q++] = p;
+      for (u32 k = 0; k < na; k++)
+        gp[q++] = c[k] >= 2 ? 2 * (i64)icc_be(o - w * st[k], w) - (i64)icc_be(o - 2 * w * st[k], w) : c[k] ? (i64)icc_be(o - w * st[k], w) : p;
+      for (u32 a = 0; a < na; a++)
+        for (u32 b = a + 1; b < na; b++)
+          gp[q++] = c[a] && c[b] ? (i64)icc_be(o - w * st[a], w) + (i64)icc_be(o - w * st[b], w) - (i64)icc_be(o - w * (st[a] + st[b]), w) : p;
+      for (u32 k = 0; k < na; k++) gp[q++] = c[k] ? (i64)icc_be(o - w * st[k], w) : p;
+      for (u32 x = 0; na == 4 && x < 4; x++) {  // (the parallelepiped of the axes but x)
+        i64 s = 0;
+        bool all = true;
+        for (u32 m = 1; m < 16 && all; m++) {
+          if (m >> x & 1) continue;
+          u32 back = 0, b = 0;
+          for (u32 k = 0; k < 4 && all; k++)
+            if (m >> k & 1) all = c[k] != 0, back += st[k], b++;
+          if (all) s += (b & 1 ? 1 : -1) * (i64)icc_be(o - w * back, w);
+        }
+        gp[q++] = all ? s : p;
+      }
+      u32 em = sc[0], b = 0;
+      for (q = 1; q < nc; q++)
+        if (sc[q] < em) em = sc[q], b = q;
+      icc_en = ncell ? em * 4 / ncell : 0;
+      if (w == 2) {
+        p = gp[b];
+      } else {  // (weights in Q16: the least error over each's, to the fourth)
+        i64 num = 0, den = 0;
+        for (q = 0; q < nc; q++) {
+          const u64 x = (((u64)em + 16) << 16) / ((u64)sc[q] + 16), x2 = x * x >> 16, wq = x2 * x2 >> 16;
+          num += (i64)wq * gp[q], den += (i64)wq;
+        }
+        const i64 x = 2 * num + den, y = 2 * den;  // (den >= 2^16: the least error's weight)
+        p = x >= 0 ? x / y : -((-x + y - 1) / y);
+      }
+    }
+    icc_pv = p;
+    return w == 1 ? 1 : 2;
+  }
+  // the profile's byte at offset icc.size() (blob[i]) of role 1 to 3: the
+  // difference from its value's prediction, coded (the decompressor's 16-bit
+  // value into the blob at its low byte)
+  void icc_res(size_t i, int role) {
+    const u32 o = (u32)icc.size();
+    if (role == 1) {
+      const u32 r = this->byte(kSectApp, 3, ENC ? (u32)(blob[i] - icc_pv) & 255 : 0, icc_ab(0));
+      if (!ENC) blob[i] = (u8)(r + (u32)icc_pv);
+      icc.push_back(blob[i]);
+    } else if (role == 2) {
+      const u32 r = this->byte(kSectApp, 3, ENC ? (u32)((i64)(icf[o] << 8 | icf[o + 1]) - icc_pv) >> 8 & 255 : 0, icc_ab(64));
+      icc_ph = (u8)r, icc_pi = (u32)i;
+      icc.push_back(ENC ? blob[i] : 0);
+    } else {
+      const u32 r = this->byte(kSectApp, 3, ENC ? (u32)((i64)(icf[o - 1] << 8 | icf[o]) - icc_pv) & 255 : 0, icc_ab(96));
+      if (!ENC) {
+        const u32 v = ((u32)icc_ph << 8 | r) + (u32)icc_pv;
+        blob[icc_pi] = (u8)(v >> 8), blob[i] = (u8)v, icc[o - 1] = (u8)(v >> 8);
+      }
+      icc.push_back(blob[i]);
     }
   }
 

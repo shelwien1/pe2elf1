@@ -387,7 +387,13 @@ its bytes, the bytes are coded in its place, the images in them as images and th
 and the decompressor writes the text from them (an email with two photographs attached:
 97,521 bytes instead of 130,768, the photographs themselves 97,292; one with a 1.8 MB
 photograph 916,272 instead of 1,752,563; an RTF picture 9,899 instead of 18,578). Text cut
-short or damaged is recoded up to there, its image as one cut short. Anything else
+short or damaged is recoded up to there, its image as one cut short. An ICC profile in an
+image's APP2 segments has its curves and its lookup tables' grids coded value by value, each
+as its difference from a prediction (version 28): a CMYK photograph with a 557,536-byte
+print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too) takes 447,190 bytes
+instead of 606,944, the profile 98,164 instead of 257,983; a photograph with the 3,024-byte
+sRGB2014 profile 105,557 instead of 107,115; 61 profiles of displays, cameras and printers,
+each in a small image, 3,427,732 bytes instead of 7,356,499. Anything else
 (hierarchical images, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
 JPEG-LS ones subsampled or with restart markers, images cut short
 elsewhere, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
@@ -396,7 +402,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x1B 0x03                       magic, format version 27, level 3
+"PJPG" 0x1C 0x03                       magic, format version 28, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -412,7 +418,9 @@ range-coded:
                 27), and libjpeg's optimal Huffman tables, named instead (one
                 that ends its segment without its number of symbols: version
                 27), and (version 26) a scan header that is libjpeg's scan
-                script's; where FF D8 is inside an APPn
+                script's; an ICC profile's curves and lookup tables as each
+                value's difference from its prediction: version 28; where FF
+                D8 is inside an APPn
                 segment, 0 or the length less 2 of a nested image, whose bytes
                 the headers leave out; a frame of 0 lines takes the height of
                 the DNL segment the headers hold after its first scan: version
@@ -497,11 +505,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x1B 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x1C 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x1B 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x1C 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -513,7 +521,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 26 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 27 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -530,7 +538,8 @@ cut arithmetic-coded images; version 21: before gaps; version 22: before gaps en
 the data resynchronises; version 23: before refinement scans' gaps did; version 24: before
 such a gap resumed with the DC predictions the image gives, rather than 0; version 25:
 before scan headers were named; version 26: before fill bytes before restart markers were
-recoded and 16-bit quantization tables named).
+recoded and 16-bit quantization tables named; version 27: before ICC profiles' curves and
+tables were coded as differences).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
