@@ -103,12 +103,13 @@ template <int f_DEC, class C> struct tc_fam {
   //  12 bits say: at 1/4096 a decision that is all but sure costs 3.5e-4 bits, and most of a
   //  stream's are (3 MB of `s.2.dts`'s first 418 thousand of the families' 614 thousand, 9 of them
   //  the other way)
-  u32 cap_n[4], cap_f[4];
+  //  (since format 253 by which end too, k + 4 the unlikely value 1's: 12 bytes smaller on the 12 test pieces)
+  u32 cap_n[8], cap_f[8];
   //  (decoding, each bin's q, less 2^17, which a bin's 0 counts make: made as the bin changes, not as
   //  the next decision asks, so that its division is off the path from the decision's probability
   //  through the coder to the bit, which the next decision's contexts wait for; the same of fc_r,
   //  each bin's (m + a) 2^16 / (e + a) less 2^16. Coding, nothing waits so: each as it is asked)
-  S32 cap_q[4];
+  S32 cap_q[8];
   //  And past the cap (format 105; to 255 of 4096 until format 108): the unlikely value's
   //  probability e times how often the family's such decisions went that way against how often
   //  they were expected to, (made + a) / (expected + a), by e's log2 (in halves until format 107,
@@ -127,11 +128,25 @@ template <int f_DEC, class C> struct tc_fam {
   //  past LEN_TOP too, by the path), and 16 for smn's decisions there through the mixers, FC_NW's
   //  (bit()'s kind: by the path, and the length's by the level of its tree, to 4, the top bits'
   //  first and second, the sign's), and the bins half an octave (FC_S an octave, and the last's end:
-  //  FC_B), a of 1 to 511 of 4096 and 8 past it, halved at 65536 decisions
-  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_PRP, FC_NW = FC_PRP + 10, FC_K = FC_NW + 16 };
+  //  FC_B), a of 1 to 511 of 4096 and 8 past it, halved at 65536 decisions. Since format 253 each
+  //  kind's bins by which value is the unlikely one too (a table of a kind's 0s and one of its 1s,
+  //  2 FC_K: kind 2 k + the unlikely value), and FC_PRP's and FC_NW's kinds by the scale of
+  //  code_index_nw()'s logistic in steps, ns, in FC_NSC classes (under 1/4, 1/2, 1, more: NW_FS)
+  //  (the 12 test pieces without their WAVs 7753370 bytes by format 252's build to 7752464, 906
+  //  smaller: the unlikely value 518, the cap's ends 12, the scale's classes 376; the corpus's 31
+  //  runs without their WAVs, by the unlikely value and the cap's ends alone, 5580 smaller, its 36
+  //  WAV runs 55. Against, with those two: the tables by whether the kind's last decision went the
+  //  unlikely way too, 193 smaller in all, not 530; the bins a quarter of an octave, 259; the scale's
+  //  classes from 1/2 (1/2, 1, 2), 856, from 1/sqrt(8), 889, from 1/sqrt(2), 772, 3 of them (to
+  //  1/sqrt(2)), 818, 8 (from 1/sqrt(8) to sqrt(8)), 799; by the ABITS too (1-2, 3-6, more), 835,
+  //  not 856; by whether a budget weighs the tails, 863; by the centre's offset, |nc| under 1/4 or
+  //  not, 390)
+  static constexpr int FC_NSC = 4;
+  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_PRP,
+         FC_NW = FC_PRP + 10 * FC_NSC, FC_K = FC_NW + 16 * FC_NSC };
   static constexpr int FC_S = 2, FC_B = 8 * FC_S + 1;
-  u64 fc_e[FC_K][FC_B], fc_m[FC_K][FC_B];
-  S64 fc_r[FC_K][FC_B];
+  u64 fc_e[2 * FC_K][FC_B], fc_m[2 * FC_K][FC_B];
+  S64 fc_r[2 * FC_K][FC_B];
   INLINE int fbit(int p, int b, int kind) {
     const bool lo = p <= 8, hi = p >= CM_PONE - 8;
     if(LIKELY(!lo && !hi)) {
@@ -144,8 +159,9 @@ template <int f_DEC, class C> struct tc_fam {
       //  0, 12-15: 1, 16-23: 2, ..., 1536-2047: 15, 2048: 16, and the 256ths toward the next)
       const int g = ((lb - 3) * 256 + ((e << 8) >> lb) - 256) * FC_S;
       const int k = g >> 8, f = g & 255, k1 = k + (f > 0);
-      u64 *const fe = fc_e[kind], *const fm = fc_m[kind];
-      S64 *const fr = fc_r[kind];
+      const int kx = 2 * kind + (int)(um & 1);  // (since format 253: by the unlikely value too)
+      u64 *const fe = fc_e[kx], *const fm = fc_m[kx];
+      S64 *const fr = fc_r[kx];
       const U64 a0 = (U64)(k < 6 * FC_S ? 1 : 8) << CO_PBITS, a1 = (U64)(k1 < 6 * FC_S ? 1 : 8) << CO_PBITS;  // (each bin's a)
       const U64 e18 = (U64)e << (CO_PBITS - CM_PBITS);
       const U64 r0 = ENC ? ((fm[k] + a0) << 16) / (fe[k] + a0) : (U64)(fr[k] + 65536),
@@ -168,7 +184,7 @@ template <int f_DEC, class C> struct tc_fam {
       }
       return b;
     }
-    const int e = lo ? p : CM_PONE - p, k = e <= 2 ? e - 1 : e <= 4 ? 2 : 3;
+    const int e = lo ? p : CM_PONE - p, k = (e <= 2 ? e - 1 : e <= 4 ? 2 : 3) + (lo ? 4 : 0);
     const U32 nom = (U32)e << (CO_PBITS - CM_PBITS);
     U32 q = ENC ? (U32)(((U64)(2 * cap_f[k] + 1) << CO_PBITS) / (2 * (U64)cap_n[k] + 2)) : (U32)(cap_q[k] + (1 << (CO_PBITS - 1)));
     q = q < 1 ? 1 : q > nom ? nom : q;
@@ -389,7 +405,8 @@ template <int f_DEC, class C> struct tc_fam {
     }
     return e - 1;
   }
-  //  (since format 227) a decision by an outside prediction p alone, calibrated as kind FC_PRP + k:
+  //  (since format 227) a decision by an outside prediction p alone, calibrated as kind FC_PRP + k
+  //  (since format 253 k 0-9 by the scale's class, 10 c + k: code_index_nw()'s):
   //  none of the counters', mixers' or APMs' work, nor their training
   INLINE int pbit(int p, int b, int k) { return fbit(cm_pclip(p), b, FC_PRP + k); }
   //  (kind: the decision's calibration's, where not FC_MIX's, or FC_FIRST's for node 0)

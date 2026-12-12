@@ -11218,6 +11218,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // qbit())
   static constexpr int NW_PX = 4;
   static constexpr U32 NW_PW = 100000;
+  // (since format 253 its decisions' calibrations, FC_PRP's and FC_NW's kinds, by the class of its logistic's scale ns
+  // in steps: under NW_FS, twice it, 4 times, more; tc_fam.inc's FC_NSC)
+  static constexpr double NW_FS = 0.25;
   U32 nw_qn;
   S64 code_index_nw(const M_smp_v& D, S64 v, S64 lo, S64 hi, int* how, int zp, double nc, double ns,
                     const NwBud* bd = nullptr, double mw = 0.0, double nc2 = 0.0, double ns2 = 1.0) {
@@ -11229,15 +11232,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     auto& f = f_smn;
     *how = 2;
     B::sel(f, E);
+    const int fsc = ns < NW_FS ? 0 : ns < 2.0 * NW_FS ? 1 : ns < 4.0 * NW_FS ? 2 : 3;
     // (a decision k, 0 the length's, 1 and 3 the top bits' first and second, 2 the sign's: by smn,
     // or by the outside prediction alone (pbit()), calibrated by the path and k, a kind of its own;
     // since format 228 smn's too, by the path and k, the length's by its tree's level, to 4: FC_NW's)
     auto qbit = [&](int k, int node, int bv) -> int {
       const int q = f.prp, t = k < 3 ? 3 * zp + k : 6 + zp;
       if (nw_qn < NW_PW) nw_qn++;
-      else if (q >= 0 && ((!zp && (k == 1 || k == 3)) || q <= NW_PX || q >= CM_PONE - NW_PX)) return f.pbit(q, bv, t);
+      else if (q >= 0 && ((!zp && (k == 1 || k == 3)) || q <= NW_PX || q >= CM_PONE - NW_PX))
+        return f.pbit(q, bv, 10 * fsc + t);
       const int lv = k ? 0 : 31 - __builtin_clz((unsigned)(node - QN_LEN));
-      return f.bit(node, bv, f.FC_NW + 8 * zp + (k == 0 ? (lv < 4 ? lv : 4) : k == 1 ? 5 : k == 3 ? 6 : 7));
+      return f.bit(node, bv, f.FC_NW + 16 * fsc + 8 * zp + (k == 0 ? (lv < 4 ? lv : 4) : k == 1 ? 5 : k == 3 ? 6 : 7));
     };
     const double is = 1.0 / ns, hp = (double)hi + 0.5, hn = 0.5 - (double)lo;
     // (the mass past x, x from 1/2, on either side: the positive's to hi, the negative's to lo; since
@@ -11384,7 +11389,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         if (p < LEN_TOP)
           bm = qbit(p ? 3 : 1, QN_LEN + LEN_NODES + nb * ((1 << LEN_TOP) - 1) + (int)m - 1, bt);
         else if (f.prp >= 0 && nw_qn >= NW_PW)
-          bm = f.pbit(f.prp, bt, 8 + zp);
+          bm = f.pbit(f.prp, bt, 10 * fsc + 8 + zp);
         else {
           f.prp = -1;
 #ifdef DTSD_DUMP  // (as code_len() dumps them)
