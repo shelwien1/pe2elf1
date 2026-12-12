@@ -1507,3 +1507,22 @@ rejected, 6 decoded to the input), and 100 damaged copies each of seven small im
 wrong): clean; every cut of 9 small images (18,876 cuts): round-trip, 4,990 archives other
 than version 26's, 12,837,566 bytes to 12,823,614; `./mk.sh check` over 37 damaged copies,
 the corpus and the 41: the same.
+
+For version 28: the 308 files of version 27 round-trip and their version 27 archives decode,
+each archive the size of version 27's (none has a profile with curves or tables of values);
+round-trip too the 41 of version 27 (the same sizes), 15 images with profiles (3,944,673
+bytes to 3,354,349, 11 smaller) and the 61 profiles of skcms's test set each in a 1 KB JPEG
+(7,356,499 to 3,427,732, 45 smaller), none larger; the 120 damaged copies above, the 52 and
+27 and the 42 with stray markers: the same archives. GCC and no-FP builds give the same
+archives over 563 files and decode the release's to the input; MinGW under wine over 249:
+the same archives (one compression exited with an error once, and gave the same archive on
+the retry and in five more runs); ASan and UBSan over 307 files in two threads, the archives
+of nine small copies damaged at every byte (four with gaps, two with fill bytes, three with
+profiles: curves, v4 lutAtoB and lutBtoA, vcgt and ndin), two at every third byte (a lut8
+profile, a lut16 one), one of 114 KB of lut8 and lut16 grids at every eleventh and a v4
+profile of 61 KB at every 29th (51,687 archives, 51,679 rejected, 8 decoded to the input),
+and 100 damaged copies each of eleven small images, four with profiles (none wrong): clean;
+every cut of the 2 small images with profiles (13,867 cuts): round-trip, 1,188 archives
+other than version 27's (the cuts inside scan data: an image cut inside its headers is
+stored as raw bytes), 39,270,540 bytes to 36,533,865; `./mk.sh check` over 37 damaged
+copies, the corpus, the 41 and the 76 with profiles: the same.
