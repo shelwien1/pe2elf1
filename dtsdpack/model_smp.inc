@@ -62,6 +62,12 @@ static INLINE double nw_log2(double x) {
   const double m = nw_frexp(x, &e);
   return (double)e - 32.0 + (double)lg2tab.log2x((U64)(m * 4294967296.0)) / 65536.0;
 }
+// (since format 255) the knots in up of the shift of the fit's value (model_smp.inc's nw_cs), and
+// the reciprocals of their gaps
+static constexpr double NW_CSU[7] = {-3.0, -1.4, -0.45, 0.0, 0.45, 1.4, 3.0};
+static constexpr double NW_CSR[6] = {1.0 / (NW_CSU[1] - NW_CSU[0]), 1.0 / (NW_CSU[2] - NW_CSU[1]),
+                                     1.0 / (NW_CSU[3] - NW_CSU[2]), 1.0 / (NW_CSU[4] - NW_CSU[3]),
+                                     1.0 / (NW_CSU[5] - NW_CSU[4]), 1.0 / (NW_CSU[6] - NW_CSU[5])};
 // the log2 of the scale factor table tb's (n entries) step at entry si: its next one's over its, or
 // (its last) over the one before; 0 where it is 0 or past the table. Since format 197 by the pair
 // below where the next is 0, as SF6's last entry and SF7's last 3 are (FFmpeg's tables'): its log2
@@ -1682,6 +1688,30 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // pz), within -8..8)
   double nw_qb[NCH][36];
   static constexpr double NW_QBE = 0.01;
+  // (since format 255 the fit's value, shrunk by g, moved toward 0 or away from it by a share of
+  // se, its spread at the logistic's scale (nw_lsc nw_lsj nw_bb), from the channel's table nw_cs,
+  // from 0: by up, where the subband's last part's RMS fell less this part's scale factor in its
+  // steps, and log2 |value| / se, bilinear between knots at up -3, -1.4, -0.45, 0, 0.45, 1.4, 3
+  // (NW_CSU, up within -3..3; a row of its own where no part came before) and at |value| / se 1/4,
+  // 1/2, 1, 2, 4, 8, 16 (within them; its knot by its exponent, its weight the log2 of its mantissa
+  // by a quadratic, within 0.0077), by the side of the subband's transient (none, before, after)
+  // and the PMODE; each value the fit codes a step NW_CSE of the log-loss's gradient, tanh(e / 2)
+  // se / s, e the residual over the scale s it was coded at, shared by the entries' weights, each
+  // within -1..1; the spreads (nw_bs, nw_bf) the residuals of the value unmoved, as before. The
+  // louder this part than the last, the more away; the quieter, the more toward 0, 0.3-0.6 se where
+  // the value is 2-8 se (`dtswavsample16.wav`'s). On the 12 test pieces without their WAVs 1852
+  // bytes smaller, every one smaller (`padded.dtsc` 440, `ma71b.dtsc` 360, `dtswavsample16.wav`
+  // 63), `dts_es.dtsc` compressed without its WAV in 1.0% more instructions. On the corpus's 31
+  // runs without their WAVs 5180 smaller, but the whole `dtswavsample16.wav` 4836 bigger: there the
+  // shift makes the logistic's own price 31 KB lower, but smn's lead over it falls 26 KB
+  // (README.md's note). By classes, up's 1-7 under -2, -0.75, -0.15, 0.15, 0.75, 2, more and
+  // |value| / se's 0-6 under 1/4, 1/2, 1, 2, 4, 8, more: one table for every channel, 1037 smaller
+  // (`dtswavsample16.wav` 427 bigger); by the side and PMODE too, 1410 (291 bigger); the channel's,
+  // 1547 (5 bigger); the spreads of the value unmoved, 1613. Interpolated in log2 |value| / se
+  // alone, 1725, at NW_CSE 0.0025 1762; bilinear at NW_CSE 0.002 and 0.003, 1781 and 1834; the
+  // weight linear in |value| / se between the knots, 1824)
+  double nw_cs[NCH][8 * 7 * 6];
+  static constexpr double NW_CSE = 0.0025;
   static double nw_lmass(double c, double sc, double x) {
     const double is = 1.0 / sc, a = (x - 0.5 - c) * is, z = (x + 0.5 - c) * is;
     const double p = a >= 0.0 ? nw_tail(a) - nw_tail(z) : z <= 0.0 ? nw_tail(-z) - nw_tail(-a) : 1.0 - nw_tail(-a) - nw_tail(z);
@@ -9811,6 +9841,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     double nhw = 0.0, nhw2 = 0.0;  // (since format 239 those under the subband below, at the place and either side)
     S64 nwq = 0;
     bool nwr = false;
+    // (since format 255 nw_cs's entry, -1 none, the weights of the next row's and the next knot's, the value's side,
+    // se, the value unmoved, and nw_lsc nw_lsj)
+    int csk = -1;
+    double csu = 0.0, csw = 0.0, csg = 0.0, cse = 0.0, nwdu = 0.0, lsj = 0.0;
     const bool nrl = nwp && nw_rule();  // (since format 187 the stream's rule held)
     if (nwp) {
       if (!nw_n[ch][b]) {  // (the subband's first)
@@ -9966,6 +10000,25 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         for (int k = 0; k < NW_NC; k++) nwhx3[NW_XN + NW_NB + k] = nwh[oc + k];
         if (!nwcs) nwyx3 = nw_dot(nw_fx3[ch][b].w, nwhx3, NW_X3N);
       }
+      // (since format 255 ahead of the fit's value: the transient's side and the scale factor, nw_lsc nw_lsj,
+      // se and its reciprocal, nw_cs's row by up and the next row's weight)
+      const int tm = s.tmode[ch][b], pzs = tm && (j >> 3) >= tm ? 1 : 0, si = s.scale[ch][b][pzs];
+      lsj = nw_lsc[ch] * nw_lsj(ch, b, j, a);
+      int csr = -1;
+      double rse = 0.0;
+      if (ss > 0 && nw_n[ch][b] >= NW_WARM) {
+        cse = lsj * nw_bb[ch][b];
+        if (cse > 0.0) {
+          rse = 1.0 / cse, csr = (tm ? 1 + pzs : 0) * 2 + (s.pmode[ch][b] ? 1 : 0);
+          if (nw_us[ch][b] > 0) {  // (the knot under up, within -3..3, by a sum, not a search; row 0 where none)
+            const double up = (double)(nw_us[ch][b] - 1) + nw_u[ch][b][0] - (double)si;
+            const double uc = up < -3.0 ? -3.0 : up > 3.0 ? 3.0 : up;
+            const int i = (uc >= NW_CSU[1]) + (uc >= NW_CSU[2]) + (uc >= NW_CSU[3]) + (uc >= NW_CSU[4]) +
+                          (uc >= NW_CSU[5]);
+            csr += (1 + i) * 42, csu = (uc - NW_CSU[i]) * NW_CSR[i];
+          }
+        }
+      }
       nwd = (nwy - (double)pred) / ((double)ss / 4194304.0);  // (the fit's index, in steps: in lo..hi,
       if (ss > 0 && !nwcs) {  // (the cascade's, in steps: its parts where their errors have been the least)
         const double sc = 4194304.0 / (double)ss;
@@ -10058,8 +10111,28 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         } else if (nw_ha[ch][b] <= nw_hb[ch][b])
           nwd = g * nwd;
       }
+      nwdu = nwd;
+      if (csr >= 0) {  // (since format 255 nw_cs's shift)
+        // (|value| / se as (1 + f) 2^E: its knot E + 2 within 0..5 and its weight log2 (1 + f), 0 under 1/4, 1 past
+        // 16)
+        const double x = fabs(nwd) * rse;
+        U64 xb, mb;
+        memcpy(&xb, &x, sizeof xb);
+        mb = (xb & 0xfffffffffffffull) | 0x3ff0000000000000ull;
+        double f;
+        memcpy(&f, &mb, sizeof f);
+        const int k = (int)(xb >> 52 & 2047) - 1021;
+        const double fm = f - 1.0;
+        csw = k < 0 ? 0.0 : k > 5 ? 1.0 : fm + 0.3466 * fm * (1.0 - fm);  // (log2 (1 + fm) within 0.0077)
+        csk = csr + (k < 0 ? 0 : k > 5 ? 5 : k) * 6;  // (the next knot's 6 on, the next row's 42)
+        csg = nwd >= 0.0 ? 1.0 : -1.0;
+        const double* const T = nw_cs[ch] + csk;
+        const double a0 = T[0] + csw * (T[6] - T[0]), a1 = T[42] + csw * (T[48] - T[42]);
+        nwd += csg * (a0 + csu * (a1 - a0)) * cse;
+        nwd = nwd > (double)lo ? nwd : (double)lo;
+        nwd = nwd < (double)hi ? nwd : (double)hi;
+      }
       nwq = (S64)llround(nwd);
-      const int tm = s.tmode[ch][b], si = s.scale[ch][b][tm && (j >> 3) >= tm ? 1 : 0];
       const double sv = (double)(r.shuff[ch] == 6 ? SF7[si & 127] : SF6[si & 63]);
       // (since format 184 over its scale factor's 3/8 power, the root of its root times its root's
       // root, rather than over its root: nw_qr; on 20 streams at 0.3, 0.375, 0.4 or 0.625 3729, 5026
@@ -10365,7 +10438,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
                          nw_hw[ch][wk] * hw + nw_hw2[ch][wk] * hw2;
         nshf = sqrt(t < 0.25 * bb2 ? 0.25 * bb2 : t);
       }
-      sf = nw_lsc[ch] * nw_lsj(ch, b, j, a) * nshf;
+      sf = lsj * nshf;
       zc2 = nwg * nwd0;
       if (!nwz) {
         double ktz = ktq;
@@ -10400,8 +10473,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         D.cs = e > 0.25 ? (sg > 0 ? 1 : 2) : e < -0.25 ? (sg < 0 ? 1 : 2) : 0;
       }
       v = nwq + sg * code_index_nw(D, ENC ? sg * (v - nwq) : 0, rlo, rhi, &how, 0, sg * (nwd - (double)nwq),
-                                   nw_lsc[ch] * nw_lsj(ch, b, j, a) * nsh, bon ? &bud : nullptr);
-      nw_zx[ch][b][j & 7] = fabs((double)v - nwd) / (nw_lsc[ch] * nw_lsj(ch, b, j, a) * nsh), nw_zxi[ch][b][j & 7] = zxid;
+                                   lsj * nsh, bon ? &bud : nullptr);
+      nw_zx[ch][b][j & 7] = fabs((double)v - nwd) / (lsj * nsh), nw_zxi[ch][b][j & 7] = zxid;
       nw_wput(ch, b, j & 7, zxid, nw_zx[ch][b][j & 7]);
     } else if (nwz) {  // (the same about the shrunk fit's value)
       const S64 rlo = zs > 0 ? lo - zq : zq - hi, rhi = zs > 0 ? hi - zq : zq - lo;
@@ -10675,6 +10748,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       nw_hb[ch][b] += fabs((double)v - nwd0) - nw_hb[ch][b] / 64.0;
       nw_hs[ch][b] += (double)v * nwd0 - nw_hs[ch][b] / 64.0, nw_hq[ch][b] += nwd0 * nwd0 - nw_hq[ch][b] / 64.0;
       const double av = (double)(v < 0 ? -v : v), ar = fabs((double)v - nwd);
+      const double aru = csk >= 0 ? fabs((double)v - nwdu) : ar;  // (since format 255 the spreads')
       nw_z[ch][b][j & 7] = nwr ? ar / nw_bb[ch][b] : 1.0;  // (since format 188)
       // (since format 172 the blend's weight by the gradient of the residual's log-loss at the
       // spread s it was coded at: d/dw of -log p, the logistic's density at x = |r| / (c s), c the
@@ -10682,8 +10756,16 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       // nw_bs) / s, tanh(x / 2) as 1 - 2 nw_tail(x); since format 173 c by it too, d/d(log c) of
       // -log p being (1 - x tanh(x / 2)); since format 234 every such gradient that of -log of the
       // logistic's mass over the value's bin, nw_dgs()'s, in that one's place)
+      if (csk >= 0 && nwr) {  // (since format 255 nw_cs's step, each entry's by its weight)
+        const double rsl = 1.0 / (lsj * nsh), e = ((double)v - nwd) * rsl;
+        const double th = e >= 0.0 ? 1.0 - 2.0 * nw_tail(e) : 2.0 * nw_tail(-e) - 1.0;
+        const double g0 = NW_CSE * th * csg * cse * rsl, g1 = csu * g0, gq = g0 - g1;
+        double* const T = nw_cs[ch] + csk;
+        auto step = [](double& q, double dq) { q += dq, q = q < -1.0 ? -1.0 : q > 1.0 ? 1.0 : q; };
+        step(T[42], g1 * (1.0 - csw)), step(T[48], g1 * csw), step(T[0], gq * (1.0 - csw)), step(T[6], gq * csw);
+      }
       if (nwr && ss > 0 && nw_bb[ch][b] >= NW_BM) {
-        const double sb = nsh, sl = nw_lsc[ch] * nw_lsj(ch, b, j, a) * sb, x = ar / sl;
+        const double sb = nsh, sl = lsj * sb, x = ar / sl;
         const double gl = nw_dgs(ar, 1.0 / sl, x);  // (since format 234)
         double& w = nw_bw[ch];
         w -= NW_BE * gl / sb * (nw_bf[ch][b] - nw_bs[ch][b]);
@@ -10750,8 +10832,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         zm *= 1.0 - NW_ZE * g;
         zm = zm < NW_LJL ? NW_LJL : zm > NW_LJH ? NW_LJH : zm;
       }
-      nw_ba[ch][b] += (av - nw_ba[ch][b]) / 64, nw_bs[ch][b] += (ar - nw_bs[ch][b]) / 64;
-      nw_bf[ch][b] += (ar - nw_bf[ch][b]) / NW_BF;
+      nw_ba[ch][b] += (av - nw_ba[ch][b]) / 64, nw_bs[ch][b] += (aru - nw_bs[ch][b]) / 64;
+      nw_bf[ch][b] += (aru - nw_bf[ch][b]) / NW_BF;
       if (nw_ba[ch][b] < 0.3) nw_ba[ch][b] = 0.3;
       if (nw_bs[ch][b] < 0.3) nw_bs[ch][b] = 0.3;
       if (nw_bf[ch][b] < 0.3) nw_bf[ch][b] = 0.3;

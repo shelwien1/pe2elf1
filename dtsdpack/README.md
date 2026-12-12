@@ -4834,6 +4834,97 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   decompressing (3.7% less to 2.4% more), its XCH sample 0.3% more compressing (1.3% less to 1.6%
   more); the medians of the new build's runs 310 KB/s or more, the least `dts_es.dtsc` without its
   WAV decompressing.
+  Since format 255, the fit's value, shrunk by its gain g (code_q_t()'s nwd), is moved toward 0 or
+  away from it by a learned share of se, its spread at the logistic's scale (nw_lsc nw_lsj nw_bb):
+  the channel's table nw_cs, by up, how far the subband's last part's RMS fell against this part's
+  scale factor in its steps (nw_us and nw_u, as the z path's scale goes by since format 184), and by
+  log2 |value| / se, bilinear between knots at up -3, -1.4, -0.45, 0, 0.45, 1.4 and 3 (NW_CSU, up
+  within -3..3; a row of its own where no part came before) and at |value| / se 1/4, 1/2, 1, 2, 4, 8
+  and 16 (within them; the knot by the exponent, the weight the log2 of the mantissa by a quadratic,
+  within 0.0077), by the side of the subband's transient (none, before, after) and the PMODE too;
+  each value the fit codes, a step NW_CSE (0.0025) of the log-loss's gradient, tanh(e / 2) se / s (e
+  the residual over the scale s it was coded at), shared by the four entries by their weights, each
+  within -1..1. The spreads (nw_bs and nw_bf) go by the residuals of the value unmoved, as before.
+  The louder this part than the last, the further from 0; the quieter, the nearer: some 0.3-0.6 se
+  nearer where the value is 2-8 se (`dtswavsample16.wav`'s). Without their WAVs the 12 test pieces
+  7749711 bytes by format 254's build to 7747859 (1852 smaller, 0.024%), each piece 27
+  (`dts_es.dtsc`) to 440 (`padded.dtsc`) smaller (`master_audio_7.1_24bit.dtsc` 360, `96-24.dtsc`
+  227, Fire 184). The corpus's 36 WAV runs the same, each one; its 31 without 55810748 to 55805568
+  (5180 smaller, 0.009%: `padded.dtsc` 6179, `dtswavsample14.wav` 929, `96-24.dtsc` 561,
+  `master_audio_7.1_24bit.dtsc` 547, `open_bitrate.dtsc` 503, Fire 446, every other long one
+  smaller), but `dtswavsample16.wav` 4836 bigger (28024509 to 28029345, 0.017%) and the short
+  samples up to 82 bigger (FATE's X96 ones 51-82, `x96_51_24_96_1509.dtsc` 4732 to 4783; its XBR
+  ones 3-18, its XCH sample 7, its XXCH sample 13; the DTS:X sample the same). The test pieces are
+  cuts from within the streams (starting 26-44% of the way in, but `Master_Audio_7.1.dtsc`'s and
+  `dts_es.dtsc`'s), each coded from the start of the model: where the model has learned less, the
+  shift gains more. `dtswavsample16.wav`'s extra bytes come evenly through it, up to 0.035% of a
+  thousand frames' bytes (three of its 23 thousands a little smaller, its first by 13; its test
+  piece, about its frames 9800 to 11200 coded alone, 63 smaller); by the logistic's own price, -log2
+  of its mass over the value's bin, the shift makes the fit's 31 KB cheaper there, but smn's lead
+  over that price falls 26 KB (498 KB by format 254's build, 472 KB), and 870 thousand of its 52
+  million values go by the fit rather than the z path; in `padded.dtsc` the logistic 14.7 KB
+  cheaper, smn's lead 2.4 KB more (143 KB, 145 KB), 696 thousand by the fit: what the shift learns,
+  smn's mixers had mostly learned in `dtswavsample16.wav` already. Callgrind: compressing
+  `dts_es.dtsc` without its WAV 13214.6 million instructions by format 254's build to 13349.7 (1.02%
+  more) and decompressing it 13119.0 to 13256.7 (1.05% more): 14 bytes of the test pieces a million
+  instructions; without their WAVs the short samples 0.61% (the DTS:X sample decompressing) to 1.92%
+  more (FATE's XCH sample decompressing); with their WAVs within 0.01%; the minor page faults within
+  11 of format 254's build's. By 60 runs paired with format 254's build, every sample of the check
+  list takes the same time but `dts_es.dtsc` without its WAV compressing, 1.5% more (0.8% to 2.4%
+  more), and with their WAVs FATE's X96 sample compressing, 0.9% less (1.2% to 0.2% less), and its
+  XCH sample compressing, 0.9% less (2.5% to 0.1% less): `dts_es.dtsc` without its WAV 0.6% less
+  decompressing (1.3% less to 2.3% more), the DTS:X sample without its WAV 0.2% less compressing
+  (0.7% less to 0.1% more) and 5.3% less decompressing (7.2% less to 1.3% more). By the medians of
+  15 runs interleaved with it and with format 245's build, three times on the host idle, every
+  sample of the check list at 300 KB/s or more both ways: the least `dts_es.dtsc` without its WAV
+  decompressing in each round, 306, 304 and 300 (format 254's build 315, 307 and 301, the same);
+  `dts_es.dtsc` without its WAV 308, 304 and 312 compressing (format 254's 327, 322 and 317), the
+  DTS:X sample without its WAV 338, 359 and 334 compressing and 353, 354 and 330 decompressing
+  (format 254's 350, 355 and 330, and 353, 352 and 325).
+  Not taken (the 12 test pieces' bytes against format 254's build): the table by classes rather than
+  knots, up's under -2, -0.75, -0.15, 0.15, 0.75, 2 or more and |value| / se's under 1/4, 1/2, 1, 2,
+  4, 8 or more: one table for every channel, 1037 smaller (`dtswavsample16.wav`'s piece 427 bigger),
+  by the side and PMODE too, 1410 (291 bigger), the channel's own, 1547 (5 bigger); on that, no
+  shift where up's class says no change or there is none, 1427; the shift only from |value| / se 1/2
+  up, 1411; the z path's mixture with the fit's logistic about the value unmoved, 1375; the paths'
+  prices (nw_dk, nw_dq and the mixture's bias) by the value unmoved, 1530, those and the spreads,
+  1567, and nw_z too, 1571; the spreads alone by the value unmoved, 1613, taken. The z path's centre
+  moved too, by such tables of its own in its scale's units, 1515; the z path's alone, 27 bigger. A
+  learned factor on the fit's spread by the budget's pressure and kind (D.bp, D.bk), 2671 bigger; on
+  the z path's scale so, 828 smaller; on the fit's spread by up's class, 808 smaller. On the classes
+  with the spreads by the value unmoved (1613): at NW_CSE 0.003, 1564, at 0.0015, 1588; the tables
+  by the ABITS' four classes (nw_akc()) too, 1556; interpolated in log2 |value| / se, 1725, and by
+  the ABITS' classes too, 1515; a second table added, the channel's by the ABITS' classes and
+  |value| / se's, 1545, interpolated, 1612 (at 0.0015, 1560); by ABITS 1-6 or more too, 1726 at
+  0.002 and 1783 at 0.0025, by the ABITS' four classes in place of the transient's side, 1676 and
+  1789; bilinear (this format's at 0.0025, 1855 before the code's cheaper form): by ABITS 1-6 or
+  more too, 1878 at 0.0025 and 1907 at 0.003, 8 and 9 of the 12 pieces bigger and
+  `dtswavsample16.wav`'s piece 117 and 142 smaller; by the ABITS' four classes in place of the side,
+  1850; on format 254, the z path's scale by the subband's own recent surprises, on 8 of the pieces
+  226-330 bytes bigger. On this format (against its own bytes, which against format 254's are the
+  pieces' 1852 fewer, the corpus's 31 runs without their WAVs' 5180 fewer and `dtswavsample16.wav`'s
+  4836 more): the fit taken where nw_dk is under -20, -5, 5 or 20 rather than 0, the pieces 339,
+  135, 441 and 2768 bigger; the spreads' rule's NW_TH 0.97 or 1.03 times, 1 and 388 bigger. NW_CSE
+  0.0007, 0.001 or 0.0015: the pieces 549, 351 and 180 bigger, the corpus 458, 679 and 613 smaller
+  (`dtswavsample16.wav` 1346, 956 and 689 smaller, `padded.dtsc` 448, 229 and 71 bigger); a cell's
+  rate the greater of NW_CSE and 0.5 / (n + 10), n its steps so far: at 0.0025, the pieces 162
+  smaller and the corpus 412 bigger (the short samples 382), at 0.0007, 196 and 263 smaller (the
+  short samples 390 bigger). Starts in place of 0 for nw_cs (the mean of the pieces' tables at their
+  ends), nw_hl, nw_hd and nw_qb (theirs) and nw_bw (0.3), and the spreads the mean of a subband's
+  first values (to its 64th; at 1/64 after it, as before), at NW_CSE 0.0007: the pieces 1636 smaller
+  (each piece's tables from the other 11's, 1582), but the corpus 1512 bigger (Fire 644,
+  `master_audio_7.1_24bit.dtsc` 680, the short samples 13-188 each, `dtswavsample16.wav` 1307
+  smaller); nw_cs's starts alone, the corpus 1185 bigger (the short samples 1005), the spreads'
+  means alone, 525 (Fire 472), the others' starts alone, 31. To win `dtswavsample16.wav` back:
+  nw_dk's price by the value unmoved, the corpus 409 smaller (`dtswavsample16.wav` 192) and the
+  pieces 45 bigger, nw_dq's too, 352 and 52, the mixture's bias too, 80 and 54; nw_rs, nw_z and
+  nw_zx by the value unmoved, the corpus 81 bigger and the pieces 25 smaller; all those and the
+  mixture's centre, 730 and 140 bigger; the value unmoved the centre coded about, the moved one the
+  rest's, the corpus 6835 and the pieces 1843 bigger (`dtswavsample16.wav` 3333 smaller); the shift
+  only under ABITS 4, 8, 12, 16 or 20, the corpus 5934, 4444 and 3582 bigger and 274 and 144
+  smaller, the pieces 1840, 1420, 772, 156 and 33 bigger (`dtswavsample16.wav` 3365 and 1751
+  smaller, 1696 bigger, 254 and 77 smaller: the shift where the ABITS are low moves the channel's
+  scale's weights and smn's mixers for all of them).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -6428,7 +6519,7 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (254), the level (9, or 8: above) and above it the stream's packing
+"dtsdpack", the format's version (255), the level (9, or 8: above) and above it the stream's packing
 (since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
 little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
 added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
