@@ -112,9 +112,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // image recoded (PjCoro::gap_search(), code_gaps()); 23: gaps in Huffman-
 // coded scans without restart markers that end where the data is whole
 // again (entropy.inc's rs_find()); 24: such gaps in progressive AC
-// refinement scans too (rs_find_ref()). The decompressor reads versions 1
-// to 23 too, without what came later.
-const u8 kVersion = 24, kVersionMin = 1;
+// refinement scans too (rs_find_ref()); 25: such a gap in a scan with DC
+// values gives the DC predictions it resumes with (kCtlGapDc, entropy.inc's
+// rs_rebase()). The decompressor reads versions 1 to 24 too, without what
+// came later.
+const u8 kVersion = 25, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
@@ -136,6 +138,10 @@ inline size_t pj_image_end(const u8* p, size_t n, size_t c) {
     j = (size_t)(q - p);
     const u8 m = p[j + 1];
     if (m == 0xFF || (data && (m < 0xC0 || (m >= 0xD0 && m <= 0xD7)))) {
+      j++;
+      continue;
+    }
+    if (data && m == 0xD8 && j + 2 < n && p[j + 2] != 0xFF) {  // (an SOI with no FF after it: data)
       j++;
       continue;
     }
@@ -490,6 +496,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   };
   static constexpr size_t kMaxNest = 16;  // nested images, at most, of an image
   static constexpr int kDmgTries = 4;     // a damaged image's parses cut short, at most
+  static constexpr size_t kDsyRaw = 512;   // the bytes a gap that realigns a scan out of step (rs_desync()) may leave as they are beyond the cut's
   static constexpr int kGapTries = 16;    // a damaged image's parses with gaps, at most
   static constexpr int kGapDrops = 4;     // (version 24) gaps tried without at the end, at most
   static constexpr u32 kRsWin = 64;       // (version 24) a refinement scan's damaged gap: the blocks after its first it may resume at
@@ -523,7 +530,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<u8> gneed;       // (and those to add gaps at)
   Buf<pjpg::pj_gap> gsave;  // gap_search(): the gaps before gap_deps() added to them
   u32 w_bad_k, w_bad_m, gf_k, gf_m, gf_ri, gf_cut;  // (gf_ri: the scan's restart interval; gf_cut: its MCUs, cut, else ~0)
-  bool gf_ok, gf_rs;  // (gf_rs: a gap in the scan may resynchronise, version 23)
+  bool gf_ok, gf_rs, gf_dsy;  // (gf_rs: a gap in the scan may resynchronise, version 23; gf_dsy: gf_m is where its data went out of step, rs_desync())
   size_t gf_at;       // where the verify walk's output first differed (0: the decoder failed)
   size_t gap_raw, tail_raw;
   // Quantization tables an image uses without defining them (version 6):
@@ -1557,7 +1564,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // and regenerates exactly (jp's parse, blob, ji and optt its), else 0 and
   // in skip the bytes that become raw.
   size_t verify_jpeg(size_t s, size_t& skip) {
-    dmg_at = 0, gf_ok = false;
+    dmg_at = 0, gf_ok = false, gf_dsy = false;
     uint r = parse_candidate(s);
     size_t at = (size_t)jp->at();
     skip = at ? at : 1;
@@ -1576,6 +1583,11 @@ struct PjCoro : JModel<f_DEC, LV> {
             const pjpg::pj_span& sp = jp->spans[i];
             if (sp.end > sp.pos) dmg_at = (size_t)(sp.bad > sp.pos && sp.bad < sp.end ? sp.bad : sp.end);
             gf_ok = true, gf_k = i, gf_m = sp.bad_mcu, gf_ri = sp.ri, gf_cut = sp.cut ? sp.cut_mcus : ~0u, gf_rs = sp.rsok, gf_at = 0;
+            // (its data ran out after damage that decoded but left the
+            // MCUs out of step: the gap realigns them from where that is)
+            if (sp.rsok && sp.dsy < sp.bad_mcu) gf_m = sp.dsy, gf_dsy = true;
+            // (and the MCUs before that decoded from the damage too)
+            if (sp.gst < gf_m) gf_m = sp.gst;
             break;
           }
       return 0;
@@ -1622,7 +1634,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // fewer bytes as they are (its state the last verify_jpeg()'s), else 0
   size_t damaged(size_t s) {
     size_t sk, lc = 0, lg = 0, pc = 0, uc = 0, ug = 0;
-    bool g0 = gf_ok, s0 = gf_rs, cs = false;
+    bool g0 = gf_ok, s0 = gf_rs, d0 = gf_dsy, cs = false;
     size_t a0 = gf_at;
     u32 k0 = gf_k, m0 = gf_m, r0 = gf_ri, c0 = gf_cut, ck = ~0u, cm = 0, cr = 0;
     // cut short where the damage is, a few times (its parse cut short may
@@ -1649,7 +1661,9 @@ struct PjCoro : JModel<f_DEC, LV> {
       ug += lc > lg ? lc - lg : 0;
       uc += lg > lc ? lg - lc : 0;
     }
-    if (lg && (!lc || ug + kGapMargin + uc / 8 < uc)) return lg;
+    // (a scan out of step realigned: the cut's bytes as they are leave out
+    // what coding its MCUs out of place costs)
+    if (lg && (!lc || ug + kGapMargin + uc / 8 < uc || (d0 && ug <= uc + kDsyRaw))) return lg;
     gaps.clear();
     if (!lc) return 0;
     plim = pc;
@@ -2288,7 +2302,8 @@ struct PjCoro : JModel<f_DEC, LV> {
       u64 ms = (u64)this->ctl(kCtlGapMcu, ENC ? (i64)(g.ms - pm) : 0) + pm;
       u64 mr = (u64)this->ctl(kCtlGapRun, ENC ? (i64)(g.mr - g.ms - 1) : 0) + 1 + ms;
       if (pk + dk >= ((u64)1 << 16) || mr >= ((u64)1 << 31)) err_raise("corrupt stream: a gap's scan or MCUs");
-      if (!ENC) g.k = (uint)(pk + dk), g.ms = (uint)ms, g.mr = (uint)mr, g.got = 1, g.log = 0, g.end = 0, g.rs = 0, g.rb = 0, g.pre = 0;
+      if (!ENC) g.k = (uint)(pk + dk), g.ms = (uint)ms, g.mr = (uint)mr, g.got = 1, g.log = 0, g.end = 0, g.rs = 0, g.rb = 0, g.pre = 0,
+                g.dcp[0] = g.dcp[1] = g.dcp[2] = g.dcp[3] = 0;
       if (ENC && g.rs && !(g.k < scm.size() && (scm[g.k] >> 28 & 1))) err_raise("internal: a resynchronising gap in a scan without");
       if (ver >= 23 && g.k < scm.size() && (scm[g.k] >> 28 & 1)) {  // (its scan's may) resynchronising: 1 and its last byte's first bits, else 0
         u64 pv = (u64)this->ctl(kCtlGapRs, ENC ? (i64)(g.rs ? g.pre : 0) : 0);
@@ -2296,6 +2311,17 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (!ENC && pv) {
           g.rs = 1, g.pre = (uint)pv;
           while ((pv >> (g.rb + 1)) != 0) g.rb++;
+        }
+        // (version 25) its scan's DC values: the DC predictions it resumes
+        // with, each component of the scan's, 2v or -2v - 1 if negative
+        if (ver >= 25 && g.rs && !(scm[g.k] >> 8 & 63) && !(scm[g.k] >> 24 & 15)) {
+          const int nci = __builtin_popcount(scm[g.k] & 15);
+          for (int ci = 0; ci < nci; ci++) {
+            const i64 d = g.dcp[ci];
+            u64 dv = (u64)this->ctl(kCtlGapDc, ENC ? (d >= 0 ? 2 * d : -2 * d - 1) : 0);
+            if (dv > 131071) err_raise("corrupt stream: a gap's DC prediction");
+            if (!ENC) g.dcp[ci] = dv & 1 ? -(int)(dv >> 1) - 1 : (int)(dv >> 1);
+          }
         }
       }
       pk = g.k, pm = g.mr;

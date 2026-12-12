@@ -530,7 +530,7 @@ template<class H> uint enc_scan( H& h ) {
       if( w_gp[gi-1].rs ) {   // (resynchronising: its last byte's first bits the gap's)
         uint rb = w_bitlen( w_gp[gi-1].pre ) - 1;
         w_acc = w_gp[gi-1].pre & ((1u<<rb)-1); w_nbits = rb;
-        pred[0] = pred[1] = pred[2] = pred[3] = 0;
+        for( ci=0; ci<4; ci++ ) pred[ci] = w_gp[gi-1].dcp[ci];   // (version 25; before, 0)
       }
       continue;
     }

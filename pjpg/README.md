@@ -103,7 +103,14 @@ sequential ones the cut won on before 14 to 26 % less (1,096,355 bytes to 812,56
 1.4 MB one with 16 bytes zeroed half way). Since version 24 a progressive AC refinement scan's gap may end
 inside it too: the 120 copies take 40,531,198 bytes (18 smaller, 3 larger by 1 or 2), a
 1.5 MB progressive one with 16 bytes zeroed half way 901,961 instead of 980,056, and the 27
-multi-damaged copies 6,816,589 instead of 6,822,444.
+multi-damaged copies 6,816,589 instead of 6,822,444. Since version 25 such a gap resumes with
+the DC predictions the image's DC values give across it, the compressor widens it over the
+garbage MCUs decoded from the damage at either end, and realigns a scan that damage left out
+of step without failing (its data running out MCUs short, every MCU after it in the wrong
+place): the 120 copies take 40,441,860 bytes (19 smaller, none larger), the CMYK ones whose
+damage decoded silently 349,057 to 349,555 instead of 359,863 to 379,406, and 52 copies
+damaged in 2 or 3 places 19,194,022 instead of 19,230,323; 42 copies with a stray marker
+written into their scan data take 6,580,529 instead of 8,113,786.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -308,7 +315,17 @@ may end inside it too: a block there decodes only with its band's history (which
 coefficients the scans before made nonzero, from the planes), and which block a bit would
 start is not known, so each start is a bit and a block (the 64 blocks after the damage, or
 the end of the blocks whose history a gap in a scan before broke), decoded from to the
-scan's next gap or its end. Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
+scan's next gap or its end. Since version 25 a gap in a scan with DC values resumes with
+the DC predictions the compressor finds across it (the median jump from the blocks above to
+those below, coded with the gap) rather than 0; the compressor takes the garbage MCUs at
+either end of a gap into it (a block whose AC sum is 3 times the greatest of the blocks
+above or more), and where a scan's data runs out MCUs short after damage that decoded
+without failing, finds the row and column where the MCUs went out of step (the rows' ends
+jump by the shift; the column from the DC values above and below) and starts a gap there.
+An SOI inside a scan's data with no marker after it (a byte damaged to FF before a D8) is
+the damage's data, not a second image, and the search for where the data resumes passes
+over such stray markers.
+Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
 any predictor, point transform and sampling, with or without restart markers; each component
 in one scan at most) have their samples coded by a model of their own, and are recoded up to
 the cut too (a raw file cut short). JPEG-LS images (T.87, lossless or near-lossless: 2 to 16
@@ -365,7 +382,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x18 0x03                       magic, format version 24, level 3
+"PJPG" 0x19 0x03                       magic, format version 25, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -404,7 +421,9 @@ range-coded:
                 scan resumes, the MCUs it skips less 1, and (version 23) in a
                 scan that may resynchronise (version 24: refinement scans too)
                 0, or 1 and the bits of the byte
-                its data resumes in that come before; its bytes, as the
+                its data resumes in that come before, then (version 25) if 1
+                in a scan with DC values each of its components' DC prediction
+                there; its bytes, as the
                 writer reaches it: their number, then them (version 22)
     tables:     after a JPEG part's headers (and a cut one's MCUs), for each
                 quantization table its scans use that it does not define: none,
@@ -458,11 +477,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x18 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x19 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x18 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x19 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -474,7 +493,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 23 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 24 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -488,7 +507,8 @@ before that set was tried only in planes quantized finely; version 16: before a 
 frames were learnt by both sets; version 17: before near-lossless JPEG-LS images; version
 18: before images were coded transposed; version 19: before DNL images; version 20: before
 cut arithmetic-coded images; version 21: before gaps; version 22: before gaps ended where
-the data resynchronises; version 23: before refinement scans' gaps did).
+the data resynchronises; version 23: before refinement scans' gaps did; version 24: before
+such a gap resumed with the DC predictions the image gives, rather than 0).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

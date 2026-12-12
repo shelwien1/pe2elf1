@@ -190,6 +190,7 @@ struct pjpg : Coroutine, pjpg0 {
   void do_process( void ) {
     uint c,r,lo,hi,pending,was_sos,was_sof,this_tag;
     uint f_expect_marker;
+    uint from_scan;      // (pjpg) the marker is the one that ended a scan's data
 
     init_lentag();
     pjpg0_init();
@@ -211,7 +212,8 @@ struct pjpg : Coroutine, pjpg0 {
 
       // The entropy decoder consumes the marker that ends a scan, so take that
       // one rather than scanning for the next FF.
-      if( pending ) { c = pending; pending = 0; goto have_marker; }
+      from_scan = 0;
+      if( pending ) { c = pending; pending = 0; from_scan = 1; goto have_marker; }
 
       // --- find the next marker prefix -------------------------------------
       // f_expect_marker is set once a segment has been fully consumed: the very
@@ -257,6 +259,13 @@ struct pjpg : Coroutine, pjpg0 {
       if( c==M_TEM ) continue;            // TEM has no payload
       if( c==M_SOI ) {
         if( saw_SOI && !eoi_reached ) {
+          // (pjpg, compressing) one that ended a scan's data with no marker
+          // after it: the damage's data (a gap takes it in), not an image
+          if( from_scan && soi_stray() ) {
+            pjpg_warn( "SOI inside a scan's data" );
+            n_nonconf++;
+            continue;
+          }
           pjpg_warn( "second SOI before the previous image ended" );
           // Leave before image_reset(), so what the first image established --
           // its frame, its scans, its errors -- is still there to be read.  The
@@ -377,7 +386,7 @@ struct pjpg : Coroutine, pjpg0 {
           pending = decode_scan();
           if( sp ) {
             sp->end = at() - 2; sp->ok = e_scan_ok && (pending!=0); sp->bad = e_bad_at;
-            sp->bad_mcu = e_bad_mcu; sp->ri = uint(restart_interval);
+            sp->bad_mcu = e_bad_mcu; sp->ri = uint(restart_interval); sp->dsy = e_dsy; sp->gst = e_gst;
             sp->rsok = !arith_code && !restart_interval && !sof_lossless && !sof_ls && (!Ah ? !Ss || progressive_mode : Ss && progressive_mode);
             if( e_cut ) { sp->end = at(); sp->ok = 1; sp->cut = 1; sp->cut_mcus = e_cut_mcus; }
           }
