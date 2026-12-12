@@ -395,7 +395,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x19 0x03                       magic, format version 25, level 3
+"PJPG" 0x1A 0x03                       magic, format version 26, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -408,7 +408,8 @@ range-coded:
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
                 standard Huffman and quantization tables, and libjpeg's optimal
-                Huffman tables, named instead; where FF D8 is inside an APPn
+                Huffman tables, named instead, and (version 26) a scan header
+                that is libjpeg's scan script's; where FF D8 is inside an APPn
                 segment, 0 or the length less 2 of a nested image, whose bytes
                 the headers leave out; a frame of 0 lines takes the height of
                 the DNL segment the headers hold after its first scan: version
@@ -490,11 +491,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x19 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x1A 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x19 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x1A 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -506,7 +507,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 24 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 25 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -521,7 +522,8 @@ frames were learnt by both sets; version 17: before near-lossless JPEG-LS images
 18: before images were coded transposed; version 19: before DNL images; version 20: before
 cut arithmetic-coded images; version 21: before gaps; version 22: before gaps ended where
 the data resynchronises; version 23: before refinement scans' gaps did; version 24: before
-such a gap resumed with the DC predictions the image gives, rather than 0).
+such a gap resumed with the DC predictions the image gives, rather than 0; version 25:
+before scan headers were named).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

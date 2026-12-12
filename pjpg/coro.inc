@@ -114,10 +114,19 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // again (entropy.inc's rs_find()); 24: such gaps in progressive AC
 // refinement scans too (rs_find_ref()); 25: such a gap in a scan with DC
 // values gives the DC predictions it resumes with (kCtlGapDc, entropy.inc's
-// rs_rebase()). The decompressor reads versions 1 to 24 too, without what
-// came later.
-const u8 kVersion = 25, kVersionMin = 1;
+// rs_rebase()); 26: a scan header that is libjpeg's (its scan script's)
+// one decision (kCtlSos, code_blob()). The decompressor reads versions 1 to
+// 25 too, without what came later.
+const u8 kVersion = 26, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
+// (version 26) libjpeg's jpeg_simple_progression() scripts: for 3 components
+// (YCbCr), each scan's first component, the one after its last, Ss, Se and
+// Ah Al; for any other number, its passes over the components' AC bands
+// (Ss, Se, Ah Al), between and after the DC scans
+const u8 kSosY[10][5] = {{0, 3, 0, 0, 0x01},   {0, 1, 1, 5, 0x02},   {2, 3, 1, 63, 0x01}, {1, 2, 1, 63, 0x01},
+                         {0, 1, 6, 63, 0x02},  {0, 1, 1, 63, 0x21},  {0, 3, 0, 0, 0x10},  {2, 3, 1, 63, 0x10},
+                         {1, 2, 1, 63, 0x10},  {0, 1, 1, 63, 0x10}};
+const u8 kSosG[4][3] = {{1, 5, 0x02}, {6, 63, 0x02}, {1, 63, 0x21}, {1, 63, 0x10}};
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
 // archive lengths (8 bytes each), then their archives, each a whole archive
@@ -470,6 +479,11 @@ struct PjCoro : JModel<f_DEC, LV> {
   u32 tb_at, tb_sum;
   bool tb_cnt;
   u32 bt_scan;  // the SOS markers so far: a table defined here serves scan bt_scan
+  u32 bt_mark;  // the marker of the segment the blob is in
+  // (version 26) the blob's frame (a DCT one's SOF): its components (0: none
+  // yet, or more than 4, or a scan header of it not libjpeg's), progressive,
+  // and the components' ids
+  u8 sf_n, sf_prog, sf_id[4];
   // libjpeg's optimal Huffman tables (jstd_optimal()): compressing, those of
   // the source's scans (found by the verify walk); restoring, the tables the
   // blob holds placeholders of, made when their scan's symbols are counted
@@ -636,7 +650,10 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // --- the blob's segment classes (both directions): the class and place
   // of the next byte, from the bytes before it; then the state moved on by it
-  void bt_init() { bt_st = 0, bt_sect = kSectHdr, bt_pos = 0, bt_left = 0, tb_at = tb_sum = 0, tb_cnt = false, bt_scan = 0; }
+  void bt_init() {
+    bt_st = 0, bt_sect = kSectHdr, bt_pos = 0, bt_left = 0, tb_at = tb_sum = 0, tb_cnt = false, bt_scan = 0, bt_mark = 0;
+    sf_n = sf_prog = 0, memset(sf_id, 0, sizeof sf_id);
+  }
   INLINE void bt_class(int& sect, int& pos) const {
     if (bt_st < 4)
       sect = kSectHdr, pos = bt_st;
@@ -655,6 +672,8 @@ struct PjCoro : JModel<f_DEC, LV> {
           return;
         }
         if (c == 0xDA) bt_scan++;
+        if (c >= 0xC0 && c <= 0xCF && c != 0xC4 && c != 0xC8 && c != 0xCC) sf_n = 0, memset(sf_id, 0, sizeof sf_id);  // (a frame: its own components)
+        bt_mark = c;
         bt_sect = (c >= 0xE0 && c <= 0xEF) || c == 0xFE ? kSectApp : c == 0xDB ? kSectDqt : c == 0xC4 ? kSectDht : kSectHdr;
         bt_st = 2;
         return;
@@ -669,6 +688,10 @@ struct PjCoro : JModel<f_DEC, LV> {
         bt_st = bt_left ? 4 : 0;
         return;
       default:  // the payload
+        if (bt_mark == 0xC0 || bt_mark == 0xC1 || bt_mark == 0xC2 || bt_mark == 0xC9 || bt_mark == 0xCA) {
+          if (bt_pos == 5) sf_n = c <= 4 ? (u8)c : 0, sf_prog = bt_mark == 0xC2 || bt_mark == 0xCA;
+          else if (bt_pos >= 6 && (bt_pos - 6) % 3 == 0 && (bt_pos - 6) / 3 < sf_n) sf_id[(bt_pos - 6) / 3] = (u8)c;
+        }
         bt_pos++;
         if (!--bt_left) bt_st = 0;
         return;
@@ -692,6 +715,52 @@ struct PjCoro : JModel<f_DEC, LV> {
       tb_at += 17, tb_sum = 0, tb_cnt = true;
     return true;
   }
+  // (version 26) the SOS segment (its length and payload, into p) libjpeg
+  // writes as scan k of the blob's frame: of jpeg_simple_progression()'s
+  // script for a progressive one (s 0: that for 3 components, YCbCr; s 1:
+  // the one for any other), one scan of every component for a sequential
+  // one; each component's tables 0 for the first and 1 for the others (r 0)
+  // or 0 (r 1), as libjpeg-turbo's write_sos() gives them in the scan (no
+  // DC table in a DC refinement scan, arithmetic coded too). Its
+  // length, 0 if the script has no scan k
+  int sos_std(int s, int r, u32 k, u8* p) const {
+    const u32 n = sf_n;
+    u32 c0 = 0, cn = n, ss = 0, se = 63, ah = 0, al = 0;  // (the scan: components c0 to cn - 1)
+    if (!n) return 0;
+    if (!sf_prog) {
+      if (k) return 0;
+    } else if (s == 0) {
+      if (n != 3 || k >= 10) return 0;
+      c0 = kSosY[k][0], cn = kSosY[k][1], ss = kSosY[k][2], se = kSosY[k][3], ah = kSosY[k][4] >> 4, al = kSosY[k][4] & 15;
+    } else {  // (the DC scan, n AC scans in each of 3 passes, the DC refinement, n AC scans)
+      if (k >= 2 + 4 * n) return 0;
+      if (k == 0)
+        se = 0, al = 1;
+      else if (k == 3 * n + 1)
+        se = 0, ah = 1;
+      else {
+        const u32 pass = k <= n ? 0 : k <= 2 * n ? 1 : k <= 3 * n ? 2 : 3;
+        c0 = pass < 3 ? k - 1 - pass * n : k - 2 - 3 * n, cn = c0 + 1;
+        ss = kSosG[pass][0], se = kSosG[pass][1], ah = kSosG[pass][2] >> 4, al = kSosG[pass][2] & 15;
+      }
+    }
+    const u32 ns = cn - c0, len = 6 + 2 * ns;
+    int q = 0;
+    p[q++] = (u8)(len >> 8), p[q++] = (u8)len, p[q++] = (u8)ns;
+    for (u32 c = c0; c < cn; c++) {
+      u32 td = r || !c ? 0 : 1, ta = td;
+      if (sf_prog) {
+        if (!ss) {
+          ta = 0;
+          if (ah) td = 0;
+        } else
+          td = 0;
+      }
+      p[q++] = sf_id[c], p[q++] = (u8)(td << 4 | ta);
+    }
+    p[q++] = (u8)ss, p[q++] = (u8)se, p[q++] = (u8)(ah << 4 | al);
+    return q;
+  }
   // a byte both sides know: into blob (decompressing) and the segment state
   INLINE void blob_known(size_t i, u32 c) {
     if (!ENC) blob[i] = (u8)c;
@@ -706,7 +775,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // for the next scan, and how many symbols it has. Those bytes are not
   // coded: the decompressor fills in a standard table at once, an optimal
   // one when it has counted the scan's symbols (walk_write()); until then
-  // both sides' models see a placeholder.
+  // both sides' models see a placeholder. After an SOS marker (version 26),
+  // ctl says whether its segment is the one libjpeg writes for that scan
+  // (sos_std(), by which rule), and if so its bytes are not coded either.
   void code_blob(size_t n) {
     bt_init();
     if (!ENC) blob.resize(n), optf.clear();  // (this blob's placeholders: one image's)
@@ -724,6 +795,25 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (c == 0xD8 && ver >= 2 && nest_spot(i)) {
         nest_here(i, n);
         continue;
+      }
+      if (c == 0xDA && bt_st == 2 && sf_n && ver >= 26) {  // (an SOS: libjpeg's, by one of 3 rules)
+        alignas(8) u8 ps[3][16];
+        int pl[3];
+        for (int k = 0; k < 3; k++) pl[k] = sos_std(k == 0 ? 0 : 1, k == 1, bt_scan - 1, ps[k]);
+        if (pl[0] || pl[1] || pl[2]) {
+          i64 v = 0;
+          if (ENC)
+            for (int k = 0; k < 3 && !v; k++)
+              if (pl[k] && n - i >= (size_t)pl[k] && !memcmp(&blob[i], ps[k], (size_t)pl[k])) v = k + 1;
+          v = this->ctl(kCtlSos, v);
+          if (v < 0 || v > 3 || (v && (!pl[v - 1] || n - i < (size_t)pl[v - 1])))
+            err_raise("corrupt stream: a scan header choice %lld", (long long)v);
+          if (v)
+            for (int k = 0; k < pl[v - 1]; k++) blob_known(i++, ps[v - 1][k]);
+          else
+            sf_n = 0;  // (none of its scans after one that is not)
+          continue;
+        }
       }
       if (!head || bt_st != 4) continue;
       size_t room = n - i < bt_left ? n - i : bt_left;
