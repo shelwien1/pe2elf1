@@ -10473,13 +10473,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         D.cs = e > 0.25 ? (sg > 0 ? 1 : 2) : e < -0.25 ? (sg < 0 ? 1 : 2) : 0;
       }
       v = nwq + sg * code_index_nw(D, ENC ? sg * (v - nwq) : 0, rlo, rhi, &how, 0, sg * (nwd - (double)nwq),
-                                   lsj * nsh, bon ? &bud : nullptr);
+                                   lsj * nsh, nw_cx(nwq, sg, s.pmode[ch][b]), bon ? &bud : nullptr);
       nw_zx[ch][b][j & 7] = fabs((double)v - nwd) / (lsj * nsh), nw_zxi[ch][b][j & 7] = zxid;
       nw_wput(ch, b, j & 7, zxid, nw_zx[ch][b][j & 7]);
     } else if (nwz) {  // (the same about the shrunk fit's value)
       const S64 rlo = zs > 0 ? lo - zq : zq - hi, rhi = zs > 0 ? hi - zq : zq - lo;
       v = zq + zs * code_index_nw(D, ENC ? zs * (v - zq) : 0, rlo, rhi, &how, 1, zs * (zc - (double)zq), zse,
-                                  bon ? &bud : nullptr, mxw, mxc, mxs);
+                                  nw_cx(zq, zs, s.pmode[ch][b]), bon ? &bud : nullptr, mxw, mxc, mxs);
       nw_zx[ch][b][j & 7] = fabs((double)v - zc) / zse, nw_zxi[ch][b][j & 7] = zxid;
       nw_wput(ch, b, j & 7, zxid, nw_zx[ch][b][j & 7]);
     } else {
@@ -11304,7 +11304,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // in steps: under NW_FS, twice it, 4 times, more; tc_fam.inc's FC_NSC)
   static constexpr double NW_FS = 0.25;
   U32 nw_qn;
-  S64 code_index_nw(const M_smp_v& D, S64 v, S64 lo, S64 hi, int* how, int zp, double nc, double ns,
+  // (since format 256 the class of code_index_nw()'s residual's centre c (its cx): 0 c 0, 1 the residual's positive
+  // way toward 0 from +-1, 2 toward from further, 3 away from +-1, 4 away from further; twice that, and 1 more where
+  // the subband is ADPCM's (pm, PMODE). Its sign's decision through smn's mixers calibrated by cx (tc_fam.inc's
+  // fc_sx), its zero decision's by |c|'s class (0, 1, more) and pm (fc_zx, 1-6))
+  static INLINE int nw_cx(S64 c, S64 sg, int pm) {
+    const int k = c == 0 ? 0 : ((c > 0) == (sg < 0) ? 1 : 3) + (c > 1 || c < -1 ? 1 : 0);
+    return 2 * k + (pm ? 1 : 0);
+  }
+  S64 code_index_nw(const M_smp_v& D, S64 v, S64 lo, S64 hi, int* how, int zp, double nc, double ns, int cx,
                     const NwBud* bd = nullptr, double mw = 0.0, double nc2 = 0.0, double ns2 = 1.0) {
     M_smn_v E;
 #define M_COPY(f) E.f = D.f;
@@ -11440,11 +11448,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const int depth = U32_BITS - __builtin_clz((unsigned)maxnb);
     const S64 av = ENC ? (v < 0 ? -v : v) : 0;
     int nb = ENC ? bit_len((U64)av) : 0, t = 1;
+    // (the zero decision's class, |c|'s and pm: since format 256)
+    const int ck = cx >> 1, zx = 1 + (ck == 0 ? 0 : (ck & 1) ? 2 : 4) + (cx & 1);
     for (int d = depth - 1; d >= 0; d--) {
       const int n0 = (t << (d + 1)) - (1 << depth), n1 = n0 + (1 << d);
       f.prp = pr(lens(n0, n1 - 1), lens(n1, n1 + (1 << d) - 1));
+      f.fc_zx = d == 0 && n0 == 0 ? zx : 0;
       t = 2 * t + qbit(0, QN_LEN + t, ENC && ((nb >> d) & 1));
     }
+    f.fc_zx = 0;
     nb = t - (1 << depth);
     S64 m = 0;
     if (nb > maxnb) {
@@ -11487,7 +11499,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     int neg = 0;
     if (m && m <= hi && m <= -lo) {
       f.prp = pr(pa - pz, na - nz);
+      f.fc_sx = cx;
       neg = qbit(2, QN_SIGN, ENC && v < 0);
+      f.fc_sx = 0;
     } else if (m > hi)
       neg = 1;
     f.prp = -1;

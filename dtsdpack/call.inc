@@ -330,9 +330,9 @@ struct Call {
       pr.say("dtsdpack: %s: not a dtsdpack file\n", in_name);
       return E_DATA;
     }
-    if (head[DP_AT_VERSION] != DP_VERSION) {
+    if (dp_version(head) != DP_VERSION) {
       pr.say("dtsdpack: %s: format version %d, which this dtsdpack (version %d) doesn't read\n", in_name,
-             head[DP_AT_VERSION], DP_VERSION);
+             dp_version(head), DP_VERSION);
       return E_DATA;
     }
     r = with_level<DecodeOne>(head[DP_AT_LEVEL] & 15, *this, (const U8*)head, got);  // (the packing above it)

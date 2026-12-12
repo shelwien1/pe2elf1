@@ -4943,6 +4943,128 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   less to 0.9% more, and 0.6% more decompressing, 0.6% less to 2.4% more; with its WAV 1.1% more
   compressing, 1.1% less to 3.4% more; FATE's X96 sample without its WAV the same compressing, 1.2%
   less to 5.3% more, and 1.5% less decompressing, 6.2% less to 2.4% more).
+  Since format 256, the sign of code_index_nw()'s residual, where smn's mixers code it (either
+  path's), is calibrated by the class of the residual's centre c (the fit's value or the z path's,
+  rounded: nw_cx()) and the subband's PMODE: c 0; the residual's positive way (toward the value
+  unrounded) pointing toward 0, from +-1 or from further; pointing away from 0, from +-1 or from
+  further. Of the ten classes the first (c 0, no PMODE) goes by its kinds' own tables (FC_NW's kind
+  7 of each dd class, scale's class and path), each other one by 48 tables of its own (FC_SXK:
+  tc_fam.inc's fc_sx). And the residual's zero decision, its length's between 0 and 1 (where its
+  bits so far are 0), goes by tables of its own in six classes, |c| 0, 1 or more by the PMODE
+  (FC_ZXK, 240 each: the length's kinds 0-4 of each, fc_zx). By format 255's build on 6 of the test
+  pieces (their 41 million decisions through smn dumped, the mixtures' probabilities before
+  calibration), where the positive way points away from 0 the residual took it 51.6% of 1.66 million
+  times, where smn's mixers said 49.7%; where it points toward 0, 52.0% of 1.94 million, where they
+  said 53.3%; where c is 0, 55.2% of 2.29 million, where they said 54.7%: the values lie further
+  from 0 than their centres say. The format's version is two bytes since: a 0 where format 255's
+  byte was, then the version less 256 (coro.inc's dp_version(); a build before reads version 0, no
+  format's, and refuses the stream). And every family's calibration tables (tc_fam.inc's fc_t) hold
+  a bin's expected and made counts in 32 bits each since, in 2^-15 of a decision rather than in 64
+  bits in 2^-18 (e's steps rounded to the nearest), and the decoder's cached ratios (fc_r) in 32
+  bits, 65536 below the ratio as before (zeroed memory reads 1), both clamped to 2^31 - 1: an entry
+  8 bytes, not 16; smn's tables 0.63 MB, not 1.26, its cached ratios 0.31 MB, not 0.63 (by format
+  255's rates, the corpus's 31 runs without their WAVs and the 12 pieces the same sizes to the byte;
+  by this format's, `3-1.dtsc` 1 byte bigger; the bytes differ). And smn learns faster: its mixers'
+  rates 24, 24, 18 and 9, not 16, 15, 11 and 8 (the first's, lr; the second's and the third's in
+  16ths of the first's, l2 16 and l3 12, not 15 and 11; the final's, lf 6, not 8), its counters'
+  limits but the first's (A's) 4 times their patterns' (the patterns' multiplier 4: to 1020), the
+  mantissa's (rT) 49, not 197. The faster rates help the 16-bit decodes most (by knobs on this
+  format's build with format 255's rates, `dtswavsample16.wav` 3159 bytes smaller, `padded.dtsc`
+  1476, Fire 457, `dtswavsample14.wav` 428) and `master_audio_7.1_24bit.dtsc` (416; the mantissa's
+  limit 49 rather than 99, 175 of it); `96-24.dtsc` 17 bigger, `Master_Audio_5.0_96khz.dtsc` 8,
+  `Master_Audio_7.1.dtsc` 5; of the pieces, the 16-bit decodes' 213 smaller, the others' 73 bigger
+  (`96-24.dtsc`'s 32, `3-1.dtsc`'s 21, `master_audio_7.1_24bit.dtsc`'s 20). Without their WAVs the
+  12 test pieces 7747859 bytes by format 255's build to 7746434 (1425 smaller, 0.018%: the sign's
+  and the zero decision's classes 1285, the rates 140; `dtswavsample16.wav` 757, `padded.dtsc` 461,
+  Fire 122, `open_bitrate.dtsc` 35; `3-1.dtsc` 36 bigger). Of the corpus's 36 WAV runs 35 are each 1
+  byte bigger, the version's, and the DTS:X sample's with its heights in a file of their own 2
+  bigger; its 31 runs without their WAVs 55805568 to 55779643 (25925 smaller, 0.046%: the classes
+  19675, the rates 6250; `dtswavsample16.wav` 16653, `padded.dtsc` 5724, Fire 1037,
+  `dtswavsample14.wav` 958, `master_audio_7.1_24bit.dtsc` 473, `ES_6.1_16bit.dtsc` 396,
+  `open_bitrate.dtsc` 280; every other long one smaller too; the 19 short samples 199 smaller
+  together, all but the DTS:X sample, 2 bigger). Callgrind: compressing `dts_es.dtsc` without its
+  WAV 13349.7 million instructions by format 255's build to 13414.1 (0.48% more; 13384.5 by this
+  format's build with the entries 16 bytes and format 255's rates) and decompressing it 13256.7 to
+  13332.1 (0.57% more; 13294.5): 22 bytes of the test pieces a million instructions; without their
+  WAVs the short samples 0.47% (FATE's XCH sample) to 0.85% more (the DTS:X sample decompressing),
+  and 49 to 111 more minor page faults (smn's calibration tables 0.94 MB rather than 0.4; 1.9 MB
+  with the entries 16 bytes, 140 to 247 more); with their WAVs 0.25% fewer (FATE's XCH sample
+  compressing) to 0.65% more (the DTS:X sample decompressing), and up to 25 fewer minor page faults.
+  By 60 runs paired with this format's build with the entries 16 bytes (with huge pages), the
+  entries 8 bytes compress the DTS:X sample without its WAV 1.2% sooner (0.2% to 2.0% sooner) and
+  decompress it 0.7% sooner (2.6% sooner to 0.1% later); `dts_es.dtsc` without its WAV 0.2% sooner
+  compressing (2.3% sooner to 2.6% later), 0.3% decompressing (2.0% sooner to 0.4% later). By 60
+  runs paired with format 255's build (with huge pages), every sample of the check list takes the
+  same time but `dts_es.dtsc` without its WAV compressing, 1.7% more (0.4% to 3.1% more), and with
+  their WAVs `dts_es.dtsc` decompressing, 1.0% less (2.0% to 0.2% less), and the DTS:X sample
+  compressing, 1.0% less (1.6% to 0.4% less): `dts_es.dtsc` without its WAV 0.9% more decompressing
+  (0.5% less to 3.6% more), the DTS:X sample without its WAV 0.8% more compressing (0.9% less to
+  1.8% more) and 1.0% more decompressing (0.7% less to 2.8% more). By the medians of 15 runs
+  interleaved with it and with format 245's build, three times on the host idle, every sample of the
+  check list at 300 KB/s or more both ways: the least in the three rounds 305 (`dts_es.dtsc` without
+  its WAV decompressing), 301 (the DTS:X sample without its WAV decompressing) and 318 (format 255's
+  build's 302, 308 and 311); `dts_es.dtsc` without its WAV 320, 317 and 321 compressing and 305, 312
+  and 318 decompressing (format 255's 309, 330 and 327, and 302, 324 and 327), the DTS:X sample
+  without its WAV 314, 314 and 322 compressing and 307, 301 and 327 decompressing (format 255's 323,
+  318 and 311, and 311, 308 and 336).
+  Not taken (by knobs on format 255's build, without the version's byte; the corpus's 31 runs
+  without their WAVs and the 12 test pieces, bytes smaller than by format 255's build): the sign by
+  the three classes (c 0, toward 0, away), 14126 and 903; by them and sd (the transient's side and
+  the PMODE), 15531 and 1136; by them and the PMODE, 15285 and 1114; by this format's five and sd,
+  16395 and 1120 (by the five and the PMODE, this format's sign, 16195 and 1125); by sd alone, 355
+  smaller and 14 bigger; every one of smn's kinds through its mixers by the three, 17133 and 378. On
+  the sign by the three and sd: the length's kinds by the three too, 18065 and 663, by whether c is
+  0, 18509 and 1087; the top bits' by the three, 16003 and 1086; every other kind through the mixers
+  by the three, 18541 and 612. On this format's sign: the length's second and third levels by
+  whether c is 0, 18573 and 1145, by |c|'s three classes, 18810 and 1019; every level by whether c
+  is 0, 19176 and 1072, by |c|'s classes, 19427 and 862; the zero decision by whether c is 0, 18676
+  and 1292, by |c|'s classes (c 0 by the level's kinds), 18819 and 1274, by them and the PMODE so,
+  19021 and 1276, by |c| 0, 1, 2 or more, 18784 and 1247; every length decision whose bits so far
+  are 0 by |c|'s classes, 19645 and 1015; the sign's classes by whether toward 0 lands on 0 (the
+  magnitude |c|) in place of whether c is +-1, 18234 and 1218, with every length decision on 0s so,
+  19059 and 959. By a replay of the dumped decisions through format 255's calibration (6 of the
+  pieces, 3994502 bytes of smn's), the sign by the three classes, 777 smaller, and by each of them
+  and a second variable: sd, 903, the PMODE, 882, the side of x21 (the outside prediction's
+  stretch), 830, the budget's kind (bk), 790, hw, 789, tr, 786, xp, 777, wn, 767, pk, 742, nr, 735,
+  cs, 729, bp, 727; format 255's shift's knot, 682, up's class, 568; the decisions by the outside
+  prediction alone (FC_PRP's kinds, not the mantissa's) by the three classes, 38 bigger, by them and
+  sd, 77; the mantissa's, 41 and 99; every length decision by whether c is 0, 80 smaller, its first
+  level's alone 22 bigger, its second's 78 smaller, its third's 32, its fourth's 8 bigger. On this
+  format's decisions (6 of the pieces' dumped, with the neighbours' coded residuals), replayed: the
+  sign's classes and the zero decision's split further by a neighbour's coded residual in 16 classes
+  (the subband below's at the place, before it or after it, the channel before's at the place, the
+  subband's own at the place before; with the parity too, 32; by three classes, 3), by the other
+  path's centre or by the shift, by the ABITS, the joint index or the channel: every one 17 to 1244
+  bytes bigger (of 2656052 of smn's). For smn's adaptation (by knobs on this format's build with
+  format 255's rates; the corpus's 12 long runs without their WAVs, its 19 short ones and the 12
+  pieces, bytes smaller than by those rates, or bigger where said): every mixer's rate 15% faster,
+  2298, 73 and 97; 30%, 3647, 128 and 93; 50%, 4260 and 194, the pieces 32 bigger; 13% slower, the
+  long runs 3372 bigger, 25%, 8888; one mixer's 30% faster, the first's, 728 and 53 (the long runs
+  and the pieces), the second's, 1557 and 96, the third's, 1028 and 44, the final's, 853 smaller and
+  68 bigger; the counters' limits, A's too, twice their patterns', 808 and 60, 4 times, 1066 and 75,
+  8 times, 528 and 32, but A's 4 times, 1393, 0 and 69; A's alone 4 times, 289 and 17 bigger, half,
+  21 bigger; the mantissa's 4 times, 195 bigger (the long runs), half, 157 smaller; the boosts (mb,
+  the others by it) half, 1382 bigger, twice, 1294 and 186 smaller, 19 bigger, 3 times, 1908
+  smaller, 210 bigger, 4 times, 1898 smaller, 492 bigger; the calibration's halving at 131072
+  decisions, 57 bigger (the long runs), at 262144, 102 bigger, at 32768, 53 smaller, at 16384, 49
+  smaller and 16 bigger. With the counters' limits but A's 4 times and the mantissa's 99: the rates
+  22, 20, 15 and 8, 4677, 136 and 224; 22, 22, 16 and 8, 5015, 156 and 231; 22, 22, 16 and 9, 5479,
+  163 and 187; 24, 22, 16 and 9, 5478, 169 and 175; 24, 24, 18 and 9, this format's, 5886, 196 and
+  145, the mantissa's 49 too (this format's), 6055, 196 and 140; 24, 27, 21 and 9, 6174, 231 and
+  103; 24, 24, 18 and 10, 6080, 199 and 109; 26, 26, 19 and 9, 5936, 218 and 125: the faster, the
+  smaller the long runs (the 16-bit decodes'), but the other streams' pieces bigger. On this
+  format's rates (by knobs, the counters' limits as this format's), spread: 24, 30, 18 and 9, the
+  long runs 111 bytes smaller, the short ones 25, the pieces 62 bigger; 20, 32, 18 and 9, 167 and 19
+  smaller, 77 bigger; 24, 40, 18 and 9, 144 bigger, 45 smaller, 240 bigger; 24, 24, 14 and 9, 626
+  and 29 bigger, 7 smaller; 24, 32, 14 and 9, 500 bigger, 8 smaller, 72 bigger; 24, 36, 12 and 9,
+  1044 bigger, the same, 165 bigger. On this format's build (by knobs): smn's counters' margins but
+  A's 3/4 of their patterns', the long runs 185 bytes smaller, the short ones 74, the pieces 118
+  bigger; half, 815 bigger, 149 smaller, 368 bigger; 1.5 times, 1683, 80 and 10 bigger; A's half,
+  265 bigger, 16 smaller, 47 bigger, twice, 368 and 28 bigger, 20 smaller. On every family but smn
+  (by knobs on this format's build): the counters' limits but A's twice their patterns', the long
+  runs 193 bytes bigger, the short ones 65, the pieces 20; 4 times, 931, 135 and 119 bigger, A's
+  too, 1611, 351 and 187; the mixers' rates 30% faster, 706 bigger, 18 smaller and 67 bigger, 23%
+  slower, 539, 129 and 134 bigger.
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -6537,19 +6659,20 @@ files at that level.
 
 ### The format
 
-"dtsdpack", the format's version (255), the level (9, or 8: above) and above it the stream's packing
-(since format 145: 0 the core's own, 1 little-endian, 2 and 3 14 bits a word big- and
-little-endian); what the WAV was (whether it was one, and since format 155 whether a heights WAV was
-added into it, its channels and bytes a sample, its size and the CRC-32 of its first 64 KB; then the
-heights WAV's channels, bytes a sample, size and CRC, where there was one) and the binding (the
-offset; the WAV's samples to the core's, 1, 2 or 4 (its lower band, then 2), and the lower band's
-resolution; the LFE's channel; each core channel's WAV channel, and where it isn't that channel as
-it is, the second of its mix and their gains, a downmix table entry's index where they are one, and
-where it has them, its WAV channels' gains before the mix and a second pair of those), numbers in
-7-bit groups; then the range coded chunks (a frame as records, bytes between frames, a frame kept as
-bytes), the end, and the CRC-32 of the core stream, which `d` checks. The header is 31 bytes for a
-5.1 stream bound channel for channel (111 before format 90, every binding's fields at a fixed size:
-up to a third of a 7-frame DTS-HD MA sample's output).
+"dtsdpack", the format's version (256; a byte to format 255, since format 256 two, a 0 and the
+version less 256), the level (9, or 8: above) and above it the stream's packing (since format 145: 0
+the core's own, 1 little-endian, 2 and 3 14 bits a word big- and little-endian); what the WAV was
+(whether it was one, and since format 155 whether a heights WAV was added into it, its channels and
+bytes a sample, its size and the CRC-32 of its first 64 KB; then the heights WAV's channels, bytes a
+sample, size and CRC, where there was one) and the binding (the offset; the WAV's samples to the
+core's, 1, 2 or 4 (its lower band, then 2), and the lower band's resolution; the LFE's channel; each
+core channel's WAV channel, and where it isn't that channel as it is, the second of its mix and
+their gains, a downmix table entry's index where they are one, and where it has them, its WAV
+channels' gains before the mix and a second pair of those), numbers in 7-bit groups; then the range
+coded chunks (a frame as records, bytes between frames, a frame kept as bytes), the end, and the
+CRC-32 of the core stream, which `d` checks. The header is 32 bytes (31 before format 256) for a 5.1
+stream bound channel for channel (111 before format 90, every binding's fields at a fixed size: up
+to a third of a 7-frame DTS-HD MA sample's output).
 
 ## What it doesn't do
 

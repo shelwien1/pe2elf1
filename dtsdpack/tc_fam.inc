@@ -144,17 +144,36 @@ template <int f_DEC, class C> struct tc_fam {
   static constexpr int FC_NSC = 4, FC_DDC = 6;
   enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_DDM, FC_PRP = FC_DDM + 2 * (FC_DDC - 1),
          FC_NW = FC_PRP + 10 * FC_NSC, FC_DD = FC_NW + 16 * FC_NSC, FC_K = FC_DD + (FC_DDC - 1) * 16 * FC_NSC };
-  static constexpr int FC_KF = C::nwq ? FC_K : FC_PRP;  // (the kinds the family's tables hold: since format 254)
+  //  (since format 256 smn's sign through the mixers by fc_sx too, and its zero decision (code_index_nw()'s length's
+  //  between 0 and 1, where its bits so far are 0) by fc_zx: kinds of their own past FC_K, FC_SXK for each of the
+  //  sign's classes but 0 (FC_NW's kind 7 of each dd class, scale's class and path), FC_ZXK for each of the zero
+  //  decision's (kinds 0-4 of each); the classes model_smp.inc's nw_cx())
+  static constexpr int FC_SXN = 10, FC_ZXN = 6, FC_SXK = (FC_K - FC_NW) / 8, FC_ZXK = 5 * FC_SXK;
+  static constexpr int FC_ZX0 = FC_K + (FC_SXN - 1) * FC_SXK;
+  //  (the kinds the family's tables hold: since format 254)
+  static constexpr int FC_KF = C::nwq ? FC_ZX0 + FC_ZXN * FC_ZXK : FC_PRP;
+  int fc_sx, fc_zx;
   static constexpr int FC_S = 2, FC_B = 8 * FC_S + 1;
   //  (a bin's expected and made side by side, e and m, one line to load, not two: since format 254's speed-up;
   //  with fc_ddk()'s class by a sum, compressing `dts_es.dtsc` without its WAV, by callgrind's simulated caches
   //  and branches, first level data misses 183.5 million to 181.9, mispredicted branches 59.9 to 56.4, 0.06% more
   //  instructions)
+  //  (since format 256 e and m 32 bits each, in 2^-15 of a decision (FC_EB), not 64 bits in 2^-18,
+  //  e's steps rounded to the nearest, and the decoder's cached ratio fc_r 32 bits, 65536 below the
+  //  ratio (zeroed memory: 1), both clamped to 2^31 - 1: smn's tables 0.63 MB, not 1.26; by format
+  //  255's rates the corpus's 31 runs without their WAVs and the 12 pieces the same sizes to the
+  //  byte, compressing the DTS:X sample without its WAV 1.2% sooner by 60 paired runs,
+  //  `dts_es.dtsc` 0.2%; against, the ratios by exact double divisions, the same output, no sooner)
   struct fc_em {
-    u64 e, m;
+    u32 e, m;
   };
+  static constexpr int FC_EB = CO_PBITS - 3;
   fc_em fc_t[2 * FC_KF][FC_B];
-  S64 fc_r[2 * FC_KF][FC_B];
+  S32 fc_r[2 * FC_KF][FC_B];
+  static INLINE U64 fc_ratio(U64 m, U64 e, U64 a) {
+    const U64 r = ((m + a) << 16) / (e + a);
+    return r < 0x7fffffffu ? r : 0x7fffffffu;
+  }
   //  (since format 254 a decision through the mixers with an outside prediction, x21 its stretch (0 none), by dd too,
   //  the final probability's stretch toward the value it favours less x21's, in FC_DDC classes: under -1 nat, -1/4, 0,
   //  to 1/4, 1, more (256 a nat), the third (-1/4 to 0) the kind itself; smn's FC_NW kinds, each other class its
@@ -196,26 +215,28 @@ template <int f_DEC, class C> struct tc_fam {
       const int k = g >> 8, f = g & 255, k1 = k + (f > 0);
       const int kx = 2 * kind + (int)(um & 1);  // (since format 253: by the unlikely value too)
       fc_em *const ft = fc_t[kx];
-      S64 *const fr = fc_r[kx];
-      const U64 a0 = (U64)(k < 6 * FC_S ? 1 : 8) << CO_PBITS, a1 = (U64)(k1 < 6 * FC_S ? 1 : 8) << CO_PBITS;  // (each bin's a)
+      S32 *const fr = fc_r[kx];
+      const U64 a0 = (U64)(k < 6 * FC_S ? 1 : 8) << FC_EB,  // (each bin's a)
+                a1 = (U64)(k1 < 6 * FC_S ? 1 : 8) << FC_EB;
       const U64 e18 = (U64)e << (CO_PBITS - CM_PBITS);
-      const U64 r0 = ENC ? ((ft[k].m + a0) << 16) / (ft[k].e + a0) : (U64)(fr[k] + 65536),
-                r1 = ENC ? ((ft[k1].m + a1) << 16) / (ft[k1].e + a1) : (U64)(fr[k1] + 65536);
+      const U64 r0 = ENC ? fc_ratio(ft[k].m, ft[k].e, a0) : (U64)(fr[k] + 65536),
+                r1 = ENC ? fc_ratio(ft[k1].m, ft[k1].e, a1) : (U64)(fr[k1] + 65536);
       U64 q = e18 * (((U64)(256 - f) * r0 + (U64)f * r1) >> 8) >> 16;
       q = q < 1 ? 1 : q > CO_ONE / 2 ? CO_ONE / 2 : q;
       b = rc->code_bit(((U32)q & um) | ((CO_ONE - (U32)q) & ~um), b);
       const U64 hm = (U64)0 - (U64)((U32)b ^ (um & 1));  // (all ones: it went the unlikely way)
-      ft[k].e += e18 * (U64)(256 - f) >> 8;
-      ft[k1].e += e18 * (U64)f >> 8;
-      ft[k].m += ((U64)(256 - f) << (CO_PBITS - 8)) & hm;
-      ft[k1].m += ((U64)f << (CO_PBITS - 8)) & hm;
-      if(ft[k].e + ft[k].m >= (U64)65536 << CO_PBITS)
+      constexpr int ES = 8 + CO_PBITS - FC_EB;  // (e18 w's shift to 2^-FC_EB)
+      ft[k].e += (u32)((e18 * (U64)(256 - f) + (1u << (ES - 1))) >> ES);
+      ft[k1].e += (u32)((e18 * (U64)f + (1u << (ES - 1))) >> ES);
+      ft[k].m += (u32)(((U64)(256 - f) << (FC_EB - 8)) & hm);
+      ft[k1].m += (u32)(((U64)f << (FC_EB - 8)) & hm);
+      if(ft[k].e + ft[k].m >= 65536u << FC_EB)
         ft[k].e >>= 1, ft[k].m >>= 1;
-      if(ft[k1].e + ft[k1].m >= (U64)65536 << CO_PBITS)
+      if(ft[k1].e + ft[k1].m >= 65536u << FC_EB)
         ft[k1].e >>= 1, ft[k1].m >>= 1;
       if(!ENC) {
-        fr[k] = (S64)(((ft[k].m + a0) << 16) / (ft[k].e + a0)) - 65536;
-        fr[k1] = (S64)(((ft[k1].m + a1) << 16) / (ft[k1].e + a1)) - 65536;
+        fr[k] = (S32)fc_ratio(ft[k].m, ft[k].e, a0) - 65536;
+        fr[k1] = (S32)fc_ratio(ft[k1].m, ft[k1].e, a1) - 65536;
       }
       return b;
     }
@@ -713,7 +734,12 @@ template <int f_DEC, class C> struct tc_fam {
                  ? (C::bw * pm + (TC_BW_ONE - C::bw) * ap2.pps(C::NMIX > 1 ? mxf.pst : mx.pst, row_f(node)) + TC_BW_ONE / 2) >> TC_BW_BITS
                  : pm;
     const int pc = cm_pclip(pf);
-    b = fbit(pc, b, fc_ddk(kind >= 0 ? kind : node ? FC_MIX : FC_FIRST, pc, x21));
+    int kd = fc_ddk(kind >= 0 ? kind : node ? FC_MIX : FC_FIRST, pc, x21);
+    if(C::nwq && (fc_sx | fc_zx)) {  // (since format 256 the sign's and the zero decision's kinds by their classes)
+      const int r = kd - FC_NW;
+      kd = fc_sx ? FC_K + (fc_sx - 1) * FC_SXK + (r >> 3) : FC_ZX0 + (fc_zx - 1) * FC_ZXK + (r >> 3) * 5 + (r & 7);
+    }
+    b = fbit(pc, b, kd);
     mx.upd(b, C::lr, C::mb, mx.x, xq);
     if(C::NMIX > 1) {
       mx2.upd(b, C::lr2, C::mb2, mx.x, xq);

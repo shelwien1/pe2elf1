@@ -93,7 +93,8 @@ struct DtsCoro : CoIo<Coder<f_DEC> > {
     if (!rd.init(&scratch)) return fail(E_INTERNAL, "out of memory");
     rd.pk = pk;
     memcpy(head, magic, sizeof magic);
-    head[DP_AT_VERSION] = DP_VERSION;
+    static_assert(DP_VERSION >= 256 && DP_VERSION < 512, "the version's two bytes");
+    head[DP_AT_VERSION] = 0, head[DP_AT_VERSION2] = (U8)(DP_VERSION - 256);
     head[DP_AT_LEVEL] = (U8)(LV::id | pk << 4);  // (the level, and the packing above it)
     const int nb = bind_put(head + DP_AT_BIND, bind, *wav);
     write(head, (size_t)(DP_AT_BIND + nb));
@@ -177,8 +178,9 @@ struct DtsCoro : CoIo<Coder<f_DEC> > {
     BindWav bw;
     crc = 0;
     if (read(h, sizeof h) != sizeof h || memcmp(h, magic, sizeof magic)) return fail(E_DATA, "not a dtsdpack file");
-    if (h[DP_AT_VERSION] != DP_VERSION)
-      return fail(E_DATA, "format version %d, which this dtsdpack (version %d) doesn't read", h[DP_AT_VERSION], DP_VERSION);
+    if (dp_version(h) != DP_VERSION)
+      return fail(E_DATA, "format version %d, which this dtsdpack (version %d) doesn't read", dp_version(h),
+                  DP_VERSION);
     if ((h[DP_AT_LEVEL] & 15) != LV::id)
       return fail(E_INTERNAL, "internal error: a stream of level -%d run at level -%d", h[DP_AT_LEVEL] & 15, LV::id);
     pk = h[DP_AT_LEVEL] >> 4;

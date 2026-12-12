@@ -1,14 +1,18 @@
 // coro.inc -- the compressor and the decompressor, as coroutines (Lib3's, as m4vpack's and
 // ac3pack's): a run, on the buffers of its input and output, at a level.
 
-// The stream: "dtsdpack", the format's version, the model's level; then what the WAV was and how
-// the core lines up with it (bind_put()), in bytes of their own lengths; then the arithmetic coded
-// data: the chunks (kind, then the records of a frame, or a length and the bytes of bytes kept as
-// bytes), the end, and the CRC-32 of the stream (32 bits at 1/2 each).
-enum { DP_MAGIC = 8, DP_AT_VERSION = DP_MAGIC, DP_AT_LEVEL, DP_AT_BIND };  // the header's fixed part
+// The stream: "dtsdpack", the format's version (since format 256 two bytes: dp_version()), the
+// model's level; then what the WAV was and how the core lines up with it (bind_put()), in bytes of
+// their own lengths; then the arithmetic coded data: the chunks (kind, then the records of a frame,
+// or a length and the bytes of bytes kept as bytes), the end, and the CRC-32 of the stream (32 bits
+// at 1/2 each).
+enum { DP_MAGIC = 8, DP_AT_VERSION = DP_MAGIC, DP_AT_VERSION2, DP_AT_LEVEL, DP_AT_BIND };  // the header's fixed part
 enum { DP_BIND_MAX = 3 + 10 + 4 + 2 + 10 + 4 + 5 + 3 + 26 * NCH };       // (and the binding's bytes at most)
 static const U8 magic[DP_MAGIC] = {'d', 't', 's', 'd', 'p', 'a', 'c', 'k'};
-constexpr int DP_VERSION = 255;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
+// (the version a byte to format 255; since format 256 that byte 0 (no format's version), the next the version less
+// 256: a build before reads version 0 and refuses it)
+static inline int dp_version(const U8* h) { return h[DP_AT_VERSION] ? h[DP_AT_VERSION] : 256 + h[DP_AT_VERSION2]; }
+constexpr int DP_VERSION = 256;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
                                // extension as records; 4: a WAV at twice the core's rate, X96 and XXCH; 5: the
                                // scale factor search; 6: the bit allocation search; 7: the bits after the
                                // subframes as the bytes they end in, the energy's quarter of its bucket, the
@@ -549,7 +553,13 @@ constexpr int DP_VERSION = 255;  // the format's (2: a core channel's binding a 
                                // logistic's scale too; 254: the decisions through the mixers
                                // with an outside prediction by how far the mixture strays from it;
                                // 255: the fit's value moved by a learned share of its spread, by
-                               // the scale factor's change and the value's size against the spread)
+                               // the scale factor's change and the value's size against the spread;
+                               // 256: the samples' signs without the WAV calibrated by whether
+                               // their way points toward 0 and the centre's size, their zero
+                               // decisions by the centre's size, both by PMODE too; the
+                               // calibration's counts 32 bits; smn's mixers faster, its counters'
+                               // limits 4 times as high but the first's, the mantissa's half; the
+                               // version two bytes)
 
 static void put_le(U8* p, U64 v, int n) {
   for (int i = 0; i < n; i++) p[i] = (U8)(v >> (8 * i));
