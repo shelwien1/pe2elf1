@@ -408,11 +408,11 @@ as its difference from a prediction (version 28): a CMYK photograph with a 557,5
 print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too) takes 447,190 bytes
 instead of 606,944, the profile 98,164 instead of 257,983; a photograph with the 3,024-byte
 sRGB2014 profile 105,557 instead of 107,115; 61 profiles of displays, cameras and printers,
-each in a small image, 3,427,732 bytes instead of 7,356,499. A profile that is one of seven
-that JPEG images often carry (Hewlett-Packard's sRGB IEC61966-2.1, Adobe RGB (1998),
-Google's Display P3 and sRGB, GIMP's and Little CMS's built-in sRGB, the ICC's sRGB2014:
-`iccdict.inc`), or differs from one in a few bytes (a date, a rendering intent), costs a few
-bytes (version 30): a photograph with HP's 3,144-byte profile takes 402,438 bytes instead of
+each in a small image, 3,427,732 bytes instead of 7,356,499. A profile that is one of eight
+that JPEG images often carry (Hewlett-Packard's sRGB IEC61966-2.1, Adobe RGB (1998), Apple's
+and Google's Display P3, Google's sRGB, GIMP's and Little CMS's built-in sRGB, the ICC's
+sRGB2014: `iccdict.inc`), or differs from one in a few bytes (a date, a rendering intent),
+costs a few bytes (version 30; Apple's Display P3 version 31): a photograph with HP's 3,144-byte profile takes 402,438 bytes instead of
 402,983 (402,431 without the profile), one with Adobe RGB 77,063 instead of 77,302 (77,056),
 a small image with HP's 493 instead of 1,067 (486). Anything else
 (hierarchical images, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
@@ -423,7 +423,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x1E 0x03                       magic, format version 30, level 3
+"PJPG" 0x1F 0x03                       magic, format version 31, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -526,11 +526,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x1E 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x1F 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x1E 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x1F 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -561,7 +561,8 @@ such a gap resumed with the DC predictions the image gives, rather than 0; versi
 before scan headers were named; version 26: before fill bytes before restart markers were
 recoded and 16-bit quantization tables named; version 27: before ICC profiles' curves and
 tables were coded as differences; version 28: before the model's trained start; version
-29: before known ICC profiles were coded against a dictionary of them).
+29: before known ICC profiles were coded against a dictionary of them; version 30: before
+Apple's Display P3 was among them).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

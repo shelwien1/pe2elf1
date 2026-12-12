@@ -128,9 +128,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // rate boosted half as much; 30: an ICC profile that one of iccdict.inc's
 // is, or nearly, its bytes coded as that one's or not (kCtlIccKnown,
 // kCtlIccExact, kCtlIccDiff, PjCoro::icc_known()), and an APP2 payload's
-// opening ICC_PROFILE signature named (kCtlIccSig, code_blob()).
-// The decompressor reads versions 1 to 29 too, without what came later.
-const u8 kVersion = 30, kVersionMin = 1;
+// opening ICC_PROFILE signature named (kCtlIccSig, code_blob()); 31:
+// Apple's Display P3 among the known profiles.
+// The decompressor reads versions 1 to 30 too, without what came later.
+const u8 kVersion = 31, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -1098,15 +1099,17 @@ struct PjCoro : JModel<f_DEC, LV> {
     return 1;
   }
   // (version 30) at the profile's first byte: which known profile it is
-  // coded against (0 none; the compressor's: of iccdict.inc's of its size,
-  // the one it differs from in fewest bytes, fewer than an eighth of them,
-  // if the profile is whole) and whether it is that one exactly
+  // coded against (0 none; the compressor's: of iccdict.inc's that the
+  // archive's version has, of its size, the one it differs from in fewest
+  // bytes, fewer than an eighth of them, if the profile is whole) and
+  // whether it is that one exactly
   void icc_known() {
+    const u32 nk = ver >= 31 ? kIccKnownN : kIccKnown30;
     u32 k = 0, best = 0;
     if (ENC && icc_ok) {
       const u32 sz = (u32)icf[0] << 24 | (u32)icf[1] << 16 | (u32)icf[2] << 8 | icf[3];
       best = sz / 8;
-      for (u32 j = 0; j < kIccKnownN; j++) {
+      for (u32 j = 0; j < nk; j++) {
         if (kIccKnown[j].n != sz) continue;
         u32 d = 0;
         for (u32 o = 0; o < sz && d < best; o++) d += icf[o] != kIccKnown[j].p[o];
@@ -1114,7 +1117,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
     }
     const i64 v = this->ctl(kCtlIccKnown, k);
-    if (v < 0 || v > (i64)kIccKnownN) err_raise("corrupt stream: a known ICC profile %lld", (long long)v);
+    if (v < 0 || v > (i64)nk) err_raise("corrupt stream: a known ICC profile %lld", (long long)v);
     if (!v) return;
     icc_kd = kIccKnown[v - 1].p, icc_sz = kIccKnown[v - 1].n;
     const i64 e = this->ctl(kCtlIccExact, ENC ? best == 0 : 0);
