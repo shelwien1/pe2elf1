@@ -1055,6 +1055,17 @@ Speed reference: `big_420.jpg` 4.89 s compress, 4.82 s decompress. Targets are i
   Tune a family's parameters after it (its dumps record the primed start, `famtune`
   replays it), then train the tables again; a change of a mixer's contexts changes the
   tables' rows (`jv_fam::prime()` and `tc_fam::prime()` refuse tables of other sizes).
+  Measured after version 29, not taken: `ac`, `ed`, `dc`, `nz` and `ne` tuned under a
+  table trained on komla-jpeg's 36 training images alone (on the 46 tuning and
+  validation photographs it codes 600 bytes more than the shipped one, which trained on
+  27 of them), against those 46 photographs' dumps, the mixers' contexts left as they
+  were: 1,878 bytes fewer there (2.81 MB; two thirds from counters' contexts, a third
+  from numbers, most of those the count families' counter limits and APM shares), and
+  with the tables trained again kj_test 1,330 fewer (0.06 %), the 19 785, the 27 1,101.
+  The parameters are folded into the code, and every older archive decodes as it was
+  made, so a retune needs the families compiled twice (the parameters of version 29 and
+  before beside the new ones; the model's code is 0.81 MB of the binary's 1.88) and a
+  second table (0.48 MB): not worth that much binary for 0.06 %.
 
 ## 12. Tests
 
