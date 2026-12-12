@@ -270,9 +270,10 @@ the side information it keeps (padding bits, end-of-band runs, bytes after the l
 and recodes the image only if the regeneration equals the original. A progressive image
 whose last refinement scans are missing has its coefficients coded without the low bits no
 scan sent. An image inside another's APPn segments (an Exif or JFXX thumbnail) is coded as
-an image too, and the outer image's headers leave its bytes out. A Huffman-coded image the
-end of the file cuts short inside a scan (or right after one) is recoded up to the cut: its
-scans' MCUs that are whole are regenerated, the bytes after them kept as they are, and the
+an image too, and the outer image's headers leave its bytes out. An image the end of the
+file cuts short inside a scan (or right after one) is recoded up to the cut: its scans' MCUs
+that are whole are regenerated (an arithmetic-coded one's, since version 21, those decoded
+before its coder reached past the end), the bytes after them kept as they are, and the
 blocks no scan reached are not coded. Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
 any predictor, point transform and sampling, with or without restart markers; each component
 in one scan at most) have their samples coded by a model of their own, and are recoded up to
@@ -323,15 +324,14 @@ and the decompressor writes the text from them (an email with two photographs at
 photograph 916,272 instead of 1,752,563; an RTF picture 9,899 instead of 18,578). Text cut
 short or damaged is recoded up to there, its image as one cut short. Anything else
 (hierarchical images, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
-JPEG-LS ones subsampled or with restart markers, damaged
-arithmetic-coded images, images cut short elsewhere or arithmetic-coded ones cut
-short, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
+JPEG-LS ones subsampled or with restart markers, images cut short
+elsewhere, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
 everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x14 0x03                       magic, format version 20, level 3
+"PJPG" 0x15 0x03                       magic, format version 21, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -415,11 +415,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x14 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x15 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x14 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x15 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -431,7 +431,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 19 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 20 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -443,7 +443,8 @@ version 11: before cut JPEG-LS images; version 12: before base64 and hex text; v
 before segmented archives; version 14: before the second set of value contexts; version 15:
 before that set was tried only in planes quantized finely; version 16: before a sequence's
 frames were learnt by both sets; version 17: before near-lossless JPEG-LS images; version
-18: before images were coded transposed; version 19: before DNL images).
+18: before images were coded transposed; version 19: before DNL images; version 20: before
+cut arithmetic-coded images).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

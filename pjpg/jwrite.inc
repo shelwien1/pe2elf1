@@ -370,15 +370,20 @@ template<class H> void wa_ac_refine( H& h, const short* b, uint tbl ) {
 }
 
 template<class H> uint enc_scan_ar( H& h ) {
-  uint m,mcus,ri,rst,blkn,c,ci;
+  uint m,mcus,mend,ri,rst,blkn,c,ci;
   byte fb;
   if( h.ph==1 ) return 1;    // (no end-of-band decisions, no tables to count)
   w_err = 0;
   wa_start(); wa_reset();
   mcus = MCUs_per_row * MCU_rows_in_scan;
+  // (pjpg) a cut scan: its whole MCUs, and no flush: the bytes the coder
+  // holds back (its register, the byte it buffers, the 0xFF and zero bytes
+  // it stacks) hang on what came after, and the tail is the rest
+  mend = mcus;
+  if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
   ri = restart_interval;
   rst = 0;
-  for( m=0; m<mcus; m++ ) {
+  for( m=0; m<mend; m++ ) {
     if( ri && m && (m%ri==0) ) {
       wa_finish( h );
       h.put( 0xFF );
@@ -403,7 +408,7 @@ template<class H> uint enc_scan_ar( H& h ) {
     }
     if( w_err ) return 0;
   }
-  wa_finish( h );
+  if( !w_cut ) wa_finish( h );
   h.tail();
   return !w_err;
 }
@@ -468,7 +473,7 @@ template<class H> uint enc_scan( H& h ) {
   if( !cap_scan_begin() ) return 0;
   if( sof_ls ) return enc_scan_ls( h );   // (jls.inc)
   if( sof_lossless ) return enc_scan_ll( h );
-  if( arith_code ) return w_cut ? 0 : enc_scan_ar( h );
+  if( arith_code ) return enc_scan_ar( h );
   w_acc = 0; w_nbits = 0; w_err = 0; w_eobrun = 0; w_nbe = 0;
   mcus = MCUs_per_row * MCU_rows_in_scan;
   ri = restart_interval;

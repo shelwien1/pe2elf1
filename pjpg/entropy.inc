@@ -942,9 +942,10 @@ uint decode_scan( void ) {
   restarts_to_go = restart_interval;
   e_scan_ok = 1;
   e_cut = 0; e_cut_mcus = 0; e_bad_at = 0;
-  // (pjpg) capturing a Huffman scan whose data the input's end cuts short:
-  // the MCUs it holds whole, and no more (cap_undo_mcu())
-  uint cutting = f_capture && f_cut && !arith_code;
+  // (pjpg) capturing a scan whose data the input's end cuts short: the MCUs
+  // it holds whole, and no more (cap_undo_mcu()); of an arithmetic-coded
+  // one, those decoded before the coder fetched a byte past the end
+  uint cutting = f_capture && f_cut;
   uint sl0;
 
   // Every way per_scan_setup() can fail is a hard error in libjpeg -- a zero
@@ -1025,8 +1026,9 @@ uint decode_scan( void ) {
       e_mcus++;
       if( cutting && e_eof && !e_marker ) {
         // the input has ended: an MCU that took padding for data is undone,
-        // and the scan is cut before it
-        if( e_short ) {
+        // and the scan is cut before it (arithmetic: any MCU that fetched a
+        // byte past the end, whose decisions may hang on it)
+        if( e_short || arith_code ) {
           cap_undo_mcu(); slog_n = sl0;
           e_cut = 1; e_cut_mcus = row*MCUs_per_row + col;
           goto done;
@@ -1063,7 +1065,10 @@ done:
   // every MCU whole, and the input ended before a marker: cut after them
   // (the bit reader may not have looked that far yet: a read ahead to the
   // marker or the end leaves the padding bits where cap_pad() finds them)
-  if( cutting && !e_cut && e_scan_ok && !e_marker && !e_eof && !e_short ) fill_bit_buffer( 0 );
+  if( cutting && !e_cut && e_scan_ok && !e_marker && !e_eof && !e_short ) {
+    if( !arith_code ) fill_bit_buffer( 0 );
+    else while( !e_marker && !e_eof ) ar_byte();   // (the coder's flush bytes, to the marker or the end)
+  }
   if( cutting && !e_cut && e_scan_ok && e_eof && !e_marker && !e_short ) {
     e_cut = 1; e_cut_mcus = MCUs_per_row * MCU_rows_in_scan;
   }

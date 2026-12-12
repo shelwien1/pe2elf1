@@ -106,9 +106,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // images (JInfo::lsnear); 19: images stored on their side, by their EXIF
 // orientation, coded transposed (kCtlTr, PjCoro::code_dct()); 20: images
 // whose frame declares 0 lines, a DNL segment after the first scan giving
-// them (dnl_walk()). The decompressor reads versions 1 to 19 too, without
-// what came later.
-const u8 kVersion = 20, kVersionMin = 1;
+// them (dnl_walk()), and cut images on their side coded transposed; 21:
+// cut arithmetic-coded images (jwrite.inc's enc_scan_ar()). The
+// decompressor reads versions 1 to 20 too, without what came later.
+const u8 kVersion = 21, kVersionMin = 1;
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
