@@ -84,8 +84,10 @@ Number mwK, 1, 0!00000000
 Number mwL, 1, 0!00000000
 Number rS1, 1, 0!01000
 Number rS2, 1, 0!01000
-Number lr, 1, 0!01111
+! Number lr, 1, 0!01111
 ! Number lrf, 1, 0!0
+Number lrp, 1, 0!01101
+Number lrfp, 1, 0!01011
 ! Number ndt, 1, 0!0
 ! Number lrn, 1, 0!0
 ! Number lfn, 1, 0!0

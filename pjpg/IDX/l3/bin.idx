@@ -136,6 +136,8 @@ Number rS2, 1, 0!01000
 #  probability; bm.inc has no such choice.)
 Number lr, 1, 0!1101101
 Number lrf, 1, 0!00001111
+! Number lrp, 1, 0!0
+! Number lrfp, 1, 0!0
 Number ndt, 1, 0!01100
 Number lrn, 1, 0!00011111
 Number lfn, 1, 0!00011111

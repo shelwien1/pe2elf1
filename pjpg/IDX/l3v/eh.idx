@@ -140,6 +140,8 @@ Number psn, 1, 0!00001100
 Number lr, 1, 0!000100101100
 Number lrb, 1, 0!0001100100000
 Number lrf, 1, 0!000011001000
+! Number lrp, 1, 0!0
+! Number lrfp, 1, 0!0
 Number bw0, 1, 0!00100
 Number bw1, 1, 0!00100
 Number bw2, 1, 0!00100

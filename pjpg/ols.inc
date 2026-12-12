@@ -4,7 +4,9 @@
 //
 //   A[i][j], b[i]   sums of x[i] x[j] and x[i] y, i64; forgetting applied
 //                   once per solve, A -= A >> 6 ((1 - 1/1024)^16)
-//   w[i]            weights, Q16, |w| <= 2^20; start w[0] = w[1] = 1/2
+//   w[i]            weights, Q16, |w| <= 2^20; start w[0] = w[1] = 1/2, or
+//                   primed (version 29 on) the trained weights, with A's
+//                   diagonal R and b R w (as if seen: R 2^11 or 2^10 by set)
 //
 // Inputs and targets are saturated to +-32767, so |A|, |b| < 2^42. An
 // update adds the products of the nonzero inputs only (most inputs, being
@@ -51,8 +53,13 @@ struct jols {
     if (n > 0) w[0] = 1 << 15;
     if (n > 1) w[1] = 1 << 15;
   }
-  // the trained start's weights (n of them, Q16: prior.inc)
-  void prime(const i32* p) { memcpy(w, p, sizeof(i32) * n); }
+  // the trained start: its weights (n of them, Q16: prior.inc), and as
+  // much in the sums as R on A's diagonal says (the solves after start
+  // from them, not from the few targets they have)
+  void prime(const i32* p, i64 R) {
+    memcpy(w, p, sizeof(i32) * n);
+    for (int i = 0; i < n; i++) A[(sz)i * n4 + i] = R, b[i] = (R * w[i]) >> 16;
+  }
   void Quit() { mem_free(A), A = nullptr; }
   // the prediction from the inputs in, Q16 (kept for update()); in holds
   // n4 inputs, zeros past n
@@ -215,8 +222,8 @@ struct jols {
     if (n > 0) w[0] = 0.5;
     if (n > 1) w[1] = 0.5;
   }
-  void prime(const i32* p) {
-    for (int i = 0; i < n; i++) w[i] = p[i] / 65536.0;
+  void prime(const i32* p, i64 R) {
+    for (int i = 0; i < n; i++) w[i] = p[i] / 65536.0, a[i * n + i] = (double)R, b[i] = R * w[i];
   }
   INLINE i64 predict(const i32* in) {
     double s = 0;

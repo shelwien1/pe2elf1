@@ -127,6 +127,11 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
         case 'P':  // (archive version 29 on: the trained start, prior.inc)
           f->prime(prior);
           break;
+        case 'L': {  // (its rates rising: the blocks coded, and all the way or not)
+          const u64 b = (u64)tc_dump_get(p, e);
+          f->rise(b, tc_dump_get(p, e) != 0);
+          break;
+        }
         case 'M': {
           int* v = reinterpret_cast<int*>(&D);
           for (size_t k = 0; k < sizeof D / sizeof(int); k++) v[k] = (int)tc_dump_get(p, e);
@@ -211,9 +216,11 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior) {
           f->cap((int)b);
           break;
         }
-        case 'L':
-          f->boost((u64)tc_dump_get(p, e));
+        case 'L': {
+          const u64 b = (u64)tc_dump_get(p, e);
+          f->boost(b, tc_dump_get(p, e) != 0);
           break;
+        }
         case 'M': {
           int* v = reinterpret_cast<int*>(&D);
           for (size_t k = 0; k < sizeof D / sizeof(int); k++) v[k] = (int)tc_dump_get(p, e);

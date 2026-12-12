@@ -142,9 +142,11 @@ Index z
 Number lim, 1, 0!1111111111
 Number limz, 1, 0!0001100001
 Number psn, 1, 0!00010000
-Number lr, 1, 0!000100000000
+! Number lr, 1, 0!000100000000
 Number lrb, 1, 0!0001000000000
-Number lrf, 1, 0!000010000000
+! Number lrf, 1, 0!000010000000
+Number lrp, 1, 0!000011011010
+Number lrfp, 1, 0!000001100000
 Number bw0, 1, 0!00100
 Number bw1, 1, 0!00100
 Number bw2, 1, 0!00100

@@ -23,6 +23,16 @@ constexpr int TC_MPER = (1 << TC_MTREE) - 1 + 13;
 constexpr int TC_MNODE = 13 * TC_MPER;
 constexpr int TC_NBMAX = 62;
 static INLINE int tc_node_len(int k) { return 3 + (k < 9 ? k : 9); }
+//  A primed start's mixer rate p rising halfway to the plain start's q
+//  (archive version 29 on): from block TC_RISE0 of the archive to TC_RISE1,
+//  as the weights leave the trained ones for the input's; all the way
+//  (full) in a part that takes the one before as context (a sequence's
+//  frame: the input long, and like itself)
+constexpr u64 TC_RISE0 = 4096, TC_RISE1 = 16384;
+static INLINE int tc_rise(int p, int q, u64 b, bool full) {
+  const int m = full ? q : (p + q) / 2;
+  return b <= TC_RISE0 ? p : b >= TC_RISE1 ? m : p + (int)((i64)(m - p) * (i64)(b - TC_RISE0) / (i64)(TC_RISE1 - TC_RISE0));
+}
 //  A mantissa bit's node: by the length, and for the top mt bits (up to
 //  TC_MTREE) by the bits above them (pref, a 1 and those), the rest by
 //  position
@@ -204,10 +214,10 @@ struct tc_dump {
 //  (the trainer's build, ./mk.sh prior: a model's mixer weights as it ends,
 //  appended to $PJ_PRIOR_DUMP, for IDX/prior.py.) rows of n weights; for
 //  each key (a row's index mod nk), the mean of the rows that moved from
-//  their start (init, or primed the key's n of ref): "kind family mixer key
-//  rows weight..."
+//  their start (init, or row r's that of ref's row r mod refnk): "kind
+//  family mixer key rows weight..."
 static void tc_prior_dump(char kind, const char *fam, int id, const i32 *w, sz rows, int n, int nk, i32 init,
-                          const i32 *ref) {
+                          const i32 *ref, sz refnk) {
   const char *fn = getenv("PJ_PRIOR_DUMP");
   FILE *f = fn && w ? fopen(fn, "a") : nullptr;
   if(!f)
@@ -218,7 +228,7 @@ static void tc_prior_dump(char kind, const char *fam, int id, const i32 *w, sz r
       const i32 *q = w + r * n;
       bool mv = false;
       for(int k = 0; k < n; k++)
-        mv |= q[k] != (ref ? ref[(sz)key * n + k] : init);
+        mv |= q[k] != (ref ? ref[r % refnk * n + k] : init);
       if(!mv)
         continue;
       cnt++;
@@ -349,6 +359,8 @@ template <int f_DEC, class C> struct tc_fam {
   u32 s0, s1, f0, f1;  // their runs' bases
   u32 bs, bf, bm, bw2, bt, bn, bg;
   int lrc, lfc;  // the mixers' rates for this value (select(): on noise or not)
+  int rlr[2], rlf[2];  // mixers 1-3's and the final mixer's, as a rule and on noise (rates())
+  bool rpr;            // a primed start's (rise())
   //  the counters' limits and targets (bit 0, 1) as 32-bit lanes, two each
   //  (cn_v: their arrays in this order in memory, coded at once)
   int cn_lim[24], cn_tg[2][24];
@@ -359,11 +371,13 @@ template <int f_DEC, class C> struct tc_fam {
     Z.Init();
     ZM.Init();
     cn_v = false;
+    rates(false);
     for(int k = 0; k < NC; k++)
       cix[k] = nullptr, sb[k] = 0;
     six = fix = nullptr;
 #ifdef PJ_PRIOR_DUMP
-    pri_ = nullptr;
+    for(int i = 0; i < 4; i++)
+      snap_[i] = nullptr;
 #endif
 #ifdef H264P_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
@@ -371,14 +385,22 @@ template <int f_DEC, class C> struct tc_fam {
   }
   void Quit() {
 #ifdef PJ_PRIOR_DUMP
-    if(ENC && C::NMIX > 1) {
-      const i32 *p = pri_;
-      tc_prior_dump('s', C::name(), 0, mx.w, C::kM * ND, NIN, ND, 0, p);
-      tc_prior_dump('s', C::name(), 1, mx2.w, C::kW * ND, NIN, ND, 0, p ? p + ND * NIN : p);
-      tc_prior_dump('s', C::name(), 2, mx3.w, C::kS * ND, NIN, ND, 0, p ? p + 2 * ND * NIN : p);
-      tc_prior_dump('s', C::name(), 3, mxf.w, (sz)ND * 5, 4, ND * 5, 0, p ? p + 3 * ND * NIN : p);
+    // (the trainer's build: each node's mean, 's', and each row's, 'q', of
+    // the rows that moved from their start, and the mixers' contexts, 'h')
+    if(ENC && C::NMIX > 1 && snap_[0]) {
+      i32 *const w[4] = {mx.w, mx2.w, mx3.w, mxf.w};
+      const sz rows[4] = {C::kM * ND, C::kW * ND, C::kS * ND, (sz)ND * 5};
+      for(int i = 0; i < 4; i++) {
+        tc_prior_dump('s', C::name(), i, w[i], rows[i], i < 3 ? NIN : 4, i < 3 ? ND : ND * 5, 0, snap_[i], rows[i]);
+        if(i < 3)
+          tc_prior_dump('q', C::name(), i, w[i], rows[i], NIN, (int)rows[i], 0, snap_[i], rows[i]);
+      }
+      if(FILE *f = fopen(getenv("PJ_PRIOR_DUMP"), "a"))
+        fprintf(f, "h %s %d %d %d\n", C::name(), (int)C::kM, (int)C::kW, (int)C::kS), fclose(f);
       mx.w = mx2.w = mx3.w = mxf.w = nullptr;  // (Quit() again: none)
     }
+    for(int i = 0; i < 4; i++)
+      mem_free(snap_[i]), snap_[i] = nullptr;
 #endif
     Z.Quit();
     ZM.Quit();
@@ -440,26 +462,54 @@ template <int f_DEC, class C> struct tc_fam {
     hint = -1;
     hs = 0;
   }
-  //  The trained start (archive version 29 on; prior.inc): every row of
-  //  mixers 1-3 a node's weights from p, the final mixer's rows (node and
-  //  hs) theirs. (A family without them: nothing.)
-#ifdef PJ_PRIOR_DUMP
-  const i32 *pri_;  // (the trainer's build) the start weights primed, or null
-#endif
-  void prime(decltype(nullptr)) {}
-  template <sz N> void prime(const i32 (&p)[N]) {
-    static_assert(C::NMIX > 1 && N == (sz)ND * (3 * NIN + 5 * 4), "prior.inc: a family's start weights");
-    TC_DUMP(rec('P'));
-#ifdef PJ_PRIOR_DUMP
-    pri_ = p;
-#endif
-    const sz rows[3] = {C::kM * ND, C::kW * ND, C::kS * ND};
-    i32 *const w[3] = {mx.w, mx2.w, mx3.w};
-    for(int i = 0; i < 3; i++)
-      for(sz r = 0; r < rows[i]; r += ND)
-        memcpy(w[i] + r * NIN, p + (sz)i * ND * NIN, sizeof(i32) * ND * NIN);
-    memcpy(mxf.w, p + (sz)3 * ND * NIN, sizeof(i32) * ND * 5 * 4);
+  //  The mixers' rates: a primed start's (C::lrp, ...), or the plain one's,
+  //  which archives before version 29 take
+  void rates(bool primed) {
+    rlr[0] = primed ? C::lrp : C::lr, rlr[1] = primed ? C::lrnp : C::lrn;
+    rlf[0] = primed ? C::lrfp : C::lrf, rlf[1] = primed ? C::lfnp : C::lfn;
+    rpr = primed;
   }
+  //  and a primed start's rising halfway to the plain one's, or all the way
+  //  (tc_rise(); JModel, at each row of blocks, with the blocks coded so far
+  //  and whether the part takes the one before as context)
+  void rise(u64 blocks, bool full) {
+    TC_DUMP(rec('L', (i64)blocks, (i64)full));
+    if(!rpr || blocks <= TC_RISE0)
+      return;
+    rlr[0] = tc_rise(C::lrp, C::lr, blocks, full), rlr[1] = tc_rise(C::lrnp, C::lrn, blocks, full);
+    rlf[0] = tc_rise(C::lrfp, C::lrf, blocks, full), rlf[1] = tc_rise(C::lfnp, C::lfn, blocks, full);
+  }
+  //  The trained start (archive version 29 on; prior.inc): every row of
+  //  mixers 1-3 its own weights, the final mixer's rows (node and hs)
+  //  theirs, and its rates. (A family without them: the rates.)
+  void prime(decltype(nullptr)) {
+    TC_DUMP(rec('P'));
+    rates(true);
+  }
+  template <sz N> void prime(const i32 (&p)[N]) {
+    static_assert(C::NMIX > 1, "prior.inc: start weights of a family of one mixer");
+    const sz rows[3] = {C::kM * ND, C::kW * ND, C::kS * ND};
+    if(N != (rows[0] + rows[1] + rows[2]) * NIN + (sz)ND * 5 * 4)
+      err_raise("internal: %s's start weights in prior.inc are not its mixers'", C::name());
+    TC_DUMP(rec('P'));
+    i32 *const w[3] = {mx.w, mx2.w, mx3.w};
+    const i32 *q = p;
+    for(int i = 0; i < 3; i++)
+      memcpy(w[i], q, sizeof(i32) * rows[i] * NIN), q += rows[i] * NIN;
+    memcpy(mxf.w, q, sizeof(i32) * ND * 5 * 4);
+    rates(true);
+  }
+#ifdef PJ_PRIOR_DUMP
+  i32 *snap_[4];  // (the trainer's build) the mixers' start (prior_snap())
+  void prior_snap() {
+    if(C::NMIX < 2)
+      return;
+    const i32 *const w[4] = {mx.w, mx2.w, mx3.w, mxf.w};
+    const sz n[4] = {C::kM * ND * NIN, C::kW * ND * NIN, C::kS * ND * NIN, (sz)ND * 5 * 4};
+    for(int i = 0; i < 4; i++)
+      snap_[i] = (i32 *)mem_alloc(sizeof(i32) * n[i]), memcpy(snap_[i], w[i], sizeof(i32) * n[i]);
+  }
+#endif
   //  The coding calls of the model: make() a value's indices from its
   //  variables (C::make; a dump records them), select() the rows they
   //  pick, then code it (code(), codes(), bit(), sign())
@@ -625,8 +675,8 @@ template <int f_DEC, class C> struct tc_fam {
     bt = bz * MND;
     bn = (C::hN ? tc_hrow((u32)x.n, C::hN) : (u32)x.n) * MND;
     bg = (u32)x.g;
-    lrc = x.r ? C::lrn : C::lr;
-    lfc = x.r ? C::lfn : C::lrf;
+    lrc = rlr[x.r ? 1 : 0];
+    lfc = rlf[x.r ? 1 : 0];
     if(NIB) {
       //  (likewise, in rows, node 0's row of mixer 3 and the APMs, which a
       //  byte's tree never reads: the page of a new context's first nodes)

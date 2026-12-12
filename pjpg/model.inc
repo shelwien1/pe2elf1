@@ -174,6 +174,7 @@ struct Model : tc_rc<f_DEC> {
   ErrTrap* run_trap;
   bool vhuge_;  // vhuge() done
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
+  bool rated_;   // its rates (the trainer's first round: them alone)
 
   MatchModel mb_;
   u64 ctl_last_[kCtlN];
@@ -196,7 +197,7 @@ struct Model : tc_rc<f_DEC> {
     PJ_VFAMS(H_VINIT)
 #undef H_VINIT
     run_trap = nullptr;
-    vhuge_ = false, primed_ = false;
+    vhuge_ = false, primed_ = rated_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -264,20 +265,28 @@ struct Model : tc_rc<f_DEC> {
     mb_.Quit();
   }
   // the tables, mapped, as the run starts; primed, the mixers' and the
-  // fits' trained weights (prior.inc) in place of their plain start
+  // fits' trained weights (prior.inc) in place of their plain start, and
+  // the mixers' rates of that start (prime(); else rates() of the plain one)
   void start(bool primed) {
-    primed_ = primed;
+    primed_ = rated_ = primed;
 #ifdef PJ_PRIOR_PLAIN
-    primed_ = false;  // (the trainer's first round: from the plain start)
+    primed_ = false;  // (the trainer's first round: from the plain start, at the primed rates)
+#endif
+#ifdef PJ_PRIOR_DUMP
+#define H_SNAP(F) F.prior_snap();  // (the trainer's build: the start, for its dump)
+#else
+#define H_SNAP(F)
 #endif
 #define H_MAP(F)                                                                     \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), f_##F.wire(t_##F, this); \
-  if (primed_) f_##F.prime(jp_##F);
+  if (primed_) f_##F.prime(jp_##F); else f_##F.rates(rated_);                        \
+  H_SNAP(f_##F)
     PJ_FAMS(H_MAP)
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, this); \
-  if (primed_) v_##F.prime(jp_##F);
+  if (primed_) v_##F.prime(jp_##F); else v_##F.rates(rated_);                        \
+  H_SNAP(v_##F)
     PJ_VMAIN(H_VMAP)
   }
   // the other value sets' tables, mapped (once) as a plane first runs its

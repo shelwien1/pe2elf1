@@ -121,8 +121,10 @@ Number mwK, 1, 0!00000101
 Number mwL, 1, 0!00000001
 Number rS1, 1, 0!01000
 Number rS2, 1, 0!01000
-Number lr, 1, 0!01010
+! Number lr, 1, 0!01010
 ! Number lrf, 1, 0!0
+Number lrp, 1, 0!01001
+Number lrfp, 1, 0!00111
 ! Number ndt, 1, 0!0
 ! Number lrn, 1, 0!0
 ! Number lfn, 1, 0!0

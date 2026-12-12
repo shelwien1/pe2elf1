@@ -140,6 +140,7 @@ struct V3_dc {
   // layer, its boost at the start, the final one), the output weights, the
   // APMs' rate
   static const int lim, limz, psn, lr, lrb, lrf, bw0, bw1, bw2, bw3, ar;
+  static const int lrp, lrfp;  // lr and lrf of a primed start (archive version 29 on; 0 in the .idx: lr, lrf)
 };
 #define set const int V3_dc::
 set hc[16] = {
@@ -161,6 +162,8 @@ set psn = tc_clamp(FCX(psn), 1, 255);
 set lr = tc_clamp(FCX(lr), 1, 4095);
 set lrb = tc_clamp(FCX(lrb), 0, 8191);
 set lrf = tc_clamp(FCX(lrf), 1, 4095);
+set lrp = FCX(lrp) ? tc_clamp(FCX(lrp), 1, 4095) : tc_clamp(FCX(lr), 1, 4095);
+set lrfp = FCX(lrfp) ? tc_clamp(FCX(lrfp), 1, 4095) : tc_clamp(FCX(lrf), 1, 4095);
 set bw0 = tc_clamp(FCX(bw0), 0, 16);
 set bw1 = tc_clamp(FCX(bw1), 0, 16);
 set bw2 = tc_clamp(FCX(bw2), 0, 16);

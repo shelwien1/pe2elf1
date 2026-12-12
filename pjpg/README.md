@@ -117,13 +117,18 @@ larger), a 1.5 MB 4:4:4 progressive one with 7 bytes deleted at a fifth 900,784 
 1,093,964 (undamaged 900,495), and the 52 copies damaged in 2 or 3 places 18,849,601 (12
 smaller, one 4 larger).
 
-Since version 29 the model does not start from nothing: its mixers and fits start from
-weights learnt on 63 photographs (the 27 tuning ones and komla-jpeg's 36 training images;
-`prior.inc`, written by `./mk.sh prior 10 FILE...`), each mixer row of a new context from
-its slot's or node's trained weights, so that a photograph's many new contexts start where
-others' ended. komla-jpeg's 36 test images take 2,213,921 bytes instead of 2,221,829 (0.36 %
-smaller, each of them), the 19 photographs not used in tuning 632,327 instead of 634,892
-(0.40 %, each), in the same time.
+Since version 29 the model does not start from nothing: its mixers start from weights
+learnt on 63 photographs (the 27 tuning ones and komla-jpeg's 36 training images;
+`prior.inc`, written by `./mk.sh prior 16 FILE...`), each row of a new context from its own
+trained weights, so that a photograph's many new contexts start where others' ended (the
+other set's, komla-jpeg's contexts, as before: by slot they lost on sequences of frames), and
+its fits from trained weights held in their sums as if seen; its mixers learn more slowly
+for it at first. komla-jpeg's 36 test images take 2,208,368 bytes instead of 2,221,829 (0.61 %
+smaller, each of them), the 19 photographs not used in tuning 630,785 instead of 634,892
+(0.65 %; one 63 bytes larger), 56 high-quality photographs 0.07 % less (one, a film scan of
+5.7 MB at quality 100, 1,267 bytes larger), in about the same time (the tables' copies at
+each archive's start: 0.2 to 0.4 ms); the binary is 1.88 MB instead of 1.40. Archives of
+older versions decode as before.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about

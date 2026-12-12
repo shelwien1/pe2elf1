@@ -85,6 +85,7 @@ struct FC_NAME {
   static const int lr, mb, lrm, mbm;            // the mixers' rates
   static const int lrf;                         // the final mixer's (0 in the .idx: lr)
   static const int ndt, lrn, lfn;               // on noise (nd at ndt or above; ndt 0: never), their rates (0: lr, lrf)
+  static const int lrp, lrfp, lrnp, lfnp;       // the four of a primed start (archive version 29 on; 0 in the .idx: lr, lrf)
   static const int hM, hT, hN;                  // mixer 1's, the mantissa's, its mixer's index
   static const sz kM, kT, kN, kG;               // their rows, and the signs'
   // (0 where the shape has not the part, which tc_fam then never reads)
@@ -138,6 +139,14 @@ set lrf = FCX(lrf) ? tc_clamp(FCX(lrf), 1, 255) : tc_clamp(FCX(lr), 1, 255);
 set ndt = tc_clamp(FCX(ndt), 0, 64);
 set lrn = FCX(lrn) ? tc_clamp(FCX(lrn), 1, 255) : tc_clamp(FCX(lr), 1, 255);
 set lfn = FCX(lfn) ? tc_clamp(FCX(lfn), 1, 255) : (FCX(lrf) ? tc_clamp(FCX(lrf), 1, 255) : tc_clamp(FCX(lr), 1, 255));
+#define FC_LRP (FCX(lrp) ? tc_clamp(FCX(lrp), 1, 255) : tc_clamp(FCX(lr), 1, 255))
+#define FC_LRFP (FCX(lrfp) ? tc_clamp(FCX(lrfp), 1, 255) : FCX(lrf) ? tc_clamp(FCX(lrf), 1, 255) : tc_clamp(FCX(lr), 1, 255))
+set lrp = FC_LRP;
+set lrfp = FC_LRFP;
+set lrnp = FCX(lrn) ? tc_clamp(FCX(lrn), 1, 255) : FC_LRP;
+set lfnp = FCX(lfn) ? tc_clamp(FCX(lfn), 1, 255) : FC_LRFP;
+#undef FC_LRP
+#undef FC_LRFP
 set lrm = tc_clamp(FCX(lrm), 1, 64);
 set mbm = tc_clamp(FCX(mbm), 0, 255);
 set hM = FC_HASH(FCX(m_Volume), FCX(hM));

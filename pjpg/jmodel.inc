@@ -687,13 +687,14 @@ struct JModel : Model<f_DEC, LV> {
   // inputs and weights, in the order of ls, els, dls
   void fits_prime() {
     const i32* p = jp_fits;
-    auto put = [&](jols& f) {
+    // (and in its sums, as if seen R times: R by set, PLAN.md section 16)
+    auto put = [&](jols& f, i64 R) {
       if (p[0] != f.n) err_raise("internal: the fits are not prior.inc's");
-      f.prime(p + 1), p += 1 + p[0];
+      f.prime(p + 1, R), p += 1 + p[0];
     };
-    for (auto& f : ls) put(f);
-    for (auto& f : els) put(f);
-    for (auto& f : dls) put(f);
+    for (auto& f : ls) put(f, 1 << 11);
+    for (auto& f : els) put(f, 1 << 10);
+    for (auto& f : dls) put(f, 1 << 10);
     if (p != jp_fits + sizeof jp_fits / sizeof *jp_fits) err_raise("internal: the fits are not prior.inc's");
   }
   void Quit() {
@@ -1384,8 +1385,9 @@ struct JModel : Model<f_DEC, LV> {
           vt_ = false;
           this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
         }
-        this->v_ac.boost(nblocks), this->v_ed.boost(nblocks), this->v_dc.boost(nblocks);
-        this->v_ah.boost(nblocks), this->v_eh.boost(nblocks), this->v_dh.boost(nblocks);
+        this->v_ac.boost(nblocks, tcon_), this->v_ed.boost(nblocks, tcon_), this->v_dc.boost(nblocks, tcon_);
+        this->v_ah.boost(nblocks, tcon_), this->v_eh.boost(nblocks, tcon_), this->v_dh.boost(nblocks, tcon_);
+        this->f_nz.rise(nblocks, tcon_), this->f_ne.rise(nblocks, tcon_), this->f_sd.rise(nblocks, tcon_), this->f_ctl.rise(nblocks, tcon_);
         if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
         if (P.prow) tmp_row(c, by);
         for (int bx = 0; bx < P.w; bx++) code_block(c, bx, by);
@@ -2215,7 +2217,7 @@ struct JModel : Model<f_DEC, LV> {
       if (h > 1) krow_fill(1);
     }
     for (int y = 0; y < h; y++) {
-      this->v_ls.boost(nsamp >> 6);
+      this->v_ls.boost(nsamp >> 6, false);  // (its rates the same primed: no rise)
       i32* cur = srow[y % 3];
       if (nr)  // (T.87's lines: jl_line())
         for (int i = 0; i < n; i++) {

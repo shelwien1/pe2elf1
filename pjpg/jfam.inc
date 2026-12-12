@@ -194,6 +194,8 @@ struct jv_fam {
   i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
   sz ar0, ar1;       // the APMs'
   i32 lr;            // the first mixers' rate now
+  i32 lr1, lrf1;     // it after the boost, and the final mixer's (rates(), boost())
+  bool rpr;          // a primed start's (rising halfway to the plain one's: tc_rise())
   i32 lrb;           // its boost at the start (C::lrb; half that primed)
   u8 hb[16];         // a table's row: its context hashed to hb bits, or (0) the context
 #ifdef H264P_AVX2
@@ -237,9 +239,9 @@ struct jv_fam {
     for (int i = 0; i < 3; i++) A[i].t = nullptr;
     pmu8 = ps8 = pin = pin2 = 0;
     dry = meter = false, cost = 0;
-    lr = C::lr, lrb = C::lrb;
+    rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
-    pri_ = nullptr;
+    for (int i = 0; i < 5; i++) snap_[i] = nullptr;
 #endif
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
@@ -258,13 +260,20 @@ struct jv_fam {
     dump_.Quit();
 #endif
 #ifdef PJ_PRIOR_DUMP
-    if (ENC && W[0]) {
-      const sz r[4] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16};
-      const i32* p = pri_;
-      for (int i = 0; i < 4; i++)
-        tc_prior_dump('v', C::name(), i, W[i], r[i] * 16, JV_NIN, 16, JV_WINIT, p ? p + i * 16 * JV_NIN : p);
-      tc_prior_dump('v', C::name(), 4, WF, (sz)C::kM0 * 16, 8, 16, JV_WFINIT, p ? p + 4 * 16 * JV_NIN : p);
+    // (the trainer's build: each slot's mean, 'v', and each row's, 'r', of
+    // the rows that moved from their start, and the mixers' contexts, 'g')
+    if (ENC && W[0] && snap_[0]) {
+      const sz r[5] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16, (sz)C::kM0 * 16};
+      for (int i = 0; i < 5; i++) {
+        const int n = i < 4 ? JV_NIN : 8;
+        const i32 in = i < 4 ? JV_WINIT : JV_WFINIT;
+        tc_prior_dump('v', C::name(), i, i < 4 ? W[i] : WF, r[i], n, 16, in, snap_[i], r[i]);
+        tc_prior_dump('r', C::name(), i, i < 4 ? W[i] : WF, r[i], n, (int)r[i], in, snap_[i], r[i]);
+      }
+      if (FILE* f = fopen(getenv("PJ_PRIOR_DUMP"), "a"))
+        fprintf(f, "g %s %d %d %d\n", C::name(), C::kM0, C::kM1, C::kM2), fclose(f);
     }
+    for (int i = 0; i < 5; i++) mem_free(snap_[i]), snap_[i] = nullptr;
 #endif
     for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
     mem_free(WF), WF = nullptr;
@@ -297,31 +306,54 @@ struct jv_fam {
     A[1].Init((sz)C::kS1 * 16);
     A[2].Init(32 * 16);
   }
-  // the trained start (archive version 29 on; prior.inc): each context's
-  // rows of a slot that slot's weights, in the four mixers and the final
-  // one, and half the boost. (A family without them: nothing.)
-#ifdef PJ_PRIOR_DUMP
-  const i32* pri_;  // (the trainer's build) the start weights primed, or null
-#endif
-  void prime(decltype(nullptr)) {}
+  // the trained start (archive version 29 on; prior.inc), in the four
+  // mixers and the final one: each row its own weights (the main set's);
+  // its rates, and half the boost. (A family without them, the other set's
+  // too: the rates.)
+  void prime(decltype(nullptr)) {
+    TC_DUMP(rec('P'));
+    rates(true);
+  }
   template <sz N>
   void prime(const i32 (&p)[N]) {
-    static_assert(N == 16 * (4 * JV_NIN + 8), "prior.inc: a value family's start weights");
+    const sz r[5] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16, (sz)C::kM0};
+    if (N != (r[0] + r[1] + r[2] + r[3]) * 16 * JV_NIN + r[4] * 16 * 8)
+      err_raise("internal: %s's start weights in prior.inc are not its mixers'", C::name());
     TC_DUMP(rec('P'));
-#ifdef PJ_PRIOR_DUMP
-    pri_ = p;
-#endif
-    const sz r[4] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16};
-    for (int i = 0; i < 4; i++)
-      for (sz c = 0; c < r[i]; c++) memcpy(W[i] + c * 16 * JV_NIN, p + i * 16 * JV_NIN, sizeof(i32) * 16 * JV_NIN);
-    for (sz c = 0; c < (sz)C::kM0; c++) memcpy(WF + c * 16 * 8, p + 4 * 16 * JV_NIN, sizeof(i32) * 16 * 8);
-    lrb = C::lrb / 2;
+    const i32* q = p;
+    for (int i = 0; i < 5; i++) {
+      i32* w = i < 4 ? W[i] : WF;
+      const sz n = r[i] * 16 * (sz)(i < 4 ? JV_NIN : 8);  // (each context's 16 rows)
+      memcpy(w, q, sizeof(i32) * n);
+      q += n;
+    }
+    rates(true), lrb = C::lrb / 2;
   }
+  // the rates: a primed start's (C::lrp, lrfp), or the plain one's, which
+  // archives before version 29 take
+  void rates(bool primed) {
+    lr = lr1 = primed ? C::lrp : C::lr;
+    lrf1 = primed ? C::lrfp : C::lrf;
+    rpr = primed;
+  }
+#ifdef PJ_PRIOR_DUMP
+  i32* snap_[5];  // (the trainer's build) the mixers' start (prior_snap())
+  void prior_snap() {
+    const sz r[5] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16, (sz)C::kM0 * 16};
+    for (int i = 0; i < 5; i++) {
+      const sz b = r[i] * (i < 4 ? JV_NIN : 8) * sizeof(i32);
+      snap_[i] = (i32*)mem_alloc(b), memcpy(snap_[i], i < 4 ? W[i] : WF, b);
+    }
+  }
+#endif
   // the first mixers' rate: lr, and lrb more at the start, falling to none
-  // over the first 4000 blocks
-  void boost(u64 blocks) {
-    TC_DUMP(rec('L', (i64)blocks));
-    lr = C::lr + (blocks < 4000 ? (i32)((u64)lrb * (4000 - blocks) / 4000) : 0);
+  // over the first 4000 blocks; a primed start's rates rising halfway to
+  // the plain one's, or all the way in a part that takes the one before as
+  // context (full: tc_rise())
+  void boost(u64 blocks, bool full) {
+    TC_DUMP(rec('L', (i64)blocks, (i64)full));
+    if (rpr && blocks > TC_RISE0) lr1 = tc_rise(C::lrp, C::lr, blocks, full), lrf1 = tc_rise(C::lrfp, C::lrf, blocks, full);
+    lr = lr1 + (blocks < 4000 ? (i32)((u64)lrb * (4000 - blocks) / 4000) : 0);
   }
 
   // the contexts of a value from its variables
@@ -425,7 +457,7 @@ struct jv_fam {
     jv_train<JV_NIN>(w1, x, y[1], b, lr);
     jv_train<JV_NIN>(w2, x, y[2], b, lr);
     jv_train<JV_NIN>(w3, x, y[3], b, lr);
-    jv_train<8>(wf, y, df, b, C::lrf);
+    jv_train<8>(wf, y, df, b, lrf1);
     A[0].upd(b, C::ar);
     A[1].upd(b, C::ar);
     A[2].upd(b, C::ar);

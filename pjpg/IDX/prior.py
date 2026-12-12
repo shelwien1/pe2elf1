@@ -10,12 +10,21 @@
 #   v FAM MIXER SLOT ROWS W...   a value family's mixer (0-3, 4 the final
 #                                one): the mean of a slot's rows that moved
 #                                from their start
+#   r FAM MIXER ROW 1 W...       a row of it that moved: its weights
+#   g FAM M0 M1 M2               its mixers' contexts (16 rows each; the
+#                                fourth mixer's 16, the final one's M0)
 #   s FAM MIXER NODE ROWS W...   a count family's mixer (0-2; 3 the final
 #                                one, keyed by its row, node * 5 + hs)
+#   q FAM MIXER ROW 1 W...       a row of mixers 0-2 that moved: its weights
+#   h FAM KM KW KS               its mixers' contexts (ND rows each)
 #   f SET FIT N W...             a fit's weights (ls, els, dls), Q16
 # The start of each is the mean over the dumps' lines (rounded down; a fit's
 # to the nearest, halves to even); a slot or node no image moved has the
-# plain start. The families and their nodes from famvars.inc.
+# plain start. The count families and the main set's value families
+# (PJ_VMAIN) each row its own (a row no image moved, its node's or slot's);
+# the other set's (PJ_VALT: finely quantized planes, a sequence's frames)
+# none, its plain start (its slots' means lost more than they gained, PLAN.md
+# section 16). The families and their nodes from famvars.inc.
 import re, sys, os
 
 NIN = 24          # a mixer's inputs (jfam.inc's JV_NIN, fam.inc's TC_MIXN)
@@ -30,6 +39,7 @@ def main():
     vfams = re.search(r"#define PJ_VFAMS\(X\) (.*)", fv).group(1)
     fams = re.findall(r"X\((\w+)\)", fams)
     vfams = re.findall(r"X\((\w+)\)", vfams)
+    vmain = re.findall(r"X\((\w+)\)", re.search(r"#define PJ_VMAIN\(X\) (.*)", fv).group(1))
     fm = open(os.path.join(here, "..", "fam.inc")).read()
     cst = {m.group(1): int(m.group(2)) for m in re.finditer(r"constexpr int (\w+) = (\d+);", fm)}
     nd = {m.group(1): int(m.group(2)) if m.group(2).isdigit() else cst[m.group(2)]
@@ -37,13 +47,18 @@ def main():
     only = os.environ.get("PRIOR_FAMS")  # (experiments: the families primed)
     skip = set(fams + vfams) - set(only.split()) if only else set()
 
-    acc = {}
+    acc, geo = {}, {}
     for fn in sys.argv[2:]:
         for ln in open(fn):
             t = ln.split()
             if not t:
                 continue
-            if t[0] in "vs":
+            if t[0] in "gh":
+                g = tuple(int(x) for x in t[2:5])
+                if geo.setdefault(t[1], g) != g:
+                    sys.exit("prior.py: %s: %s's mixers of other contexts" % (fn, t[1]))
+                continue
+            if t[0] in "vsrq":
                 key, w = (t[0], t[1], int(t[2]), int(t[3])), [int(x) for x in t[5:]]
             elif t[0] == "f":
                 key, w = ("f", int(t[1]), int(t[2]), int(t[3])), [int(x) for x in t[4:]]
@@ -62,11 +77,13 @@ def main():
     out = []
     out.append("// pjpg's trained start (archive version 29 on: Model::start(); PLAN.md")
     out.append("// section 16), written by IDX/prior.py from the dumps of %d images" % (len(sys.argv) - 2))
-    out.append("// (./mk.sh prior FILE...). Not to be edited: the archives depend on it.")
-    out.append("//   jp_FAM, a value family's: mixers 1-4, 16 slots of %d weights each, then" % NIN)
-    out.append("//     the final mixer, 16 slots of 8 (jv_fam::prime())")
-    out.append("//   jp_FAM, a count family's: mixers 1-3, a node's %d weights each, then the" % NIN)
-    out.append("//     final mixer's rows (node * 5 + hs) of 4 (tc_fam::prime())")
+    out.append("// (./mk.sh prior ROUNDS FILE...). Not to be edited: the archives depend on it.")
+    out.append("//   jp_FAM, a value family's of the main set: mixers 1-4, every row of %d" % NIN)
+    out.append("//     weights (a context's 16 rows, by context), then the final mixer's rows")
+    out.append("//     of 8 (jv_fam::prime()); of the other set: none")
+    out.append("//   jp_FAM, a count family's: mixers 1-3, every row of %d weights (a" % NIN)
+    out.append("//     context's ND rows, by context), then the final mixer's rows (node * 5")
+    out.append("//     + hs) of 4 (tc_fam::prime())")
     out.append("//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,")
     out.append("//     Q16 (JModel::fits_prime())")
     out.append("// A family without them: nullptr.")
@@ -102,10 +119,26 @@ def main():
                     sys.exit("prior.py: %s's final mixer: row %d of %d weights" % (f, k[3], len(m)))
                 o = 3 * n * NIN + k[3] * 4
             vals[o:o + len(m)] = m
+        # each row its own: one that moved, its mean; else its node's
+        if f not in geo:
+            sys.exit("prior.py: no contexts of %s's mixers" % f)
+        rows = []
+        for i in range(3):
+            for r in range(geo[f][i] * n):
+                k = ("q", f, i, r)
+                if k in acc:
+                    m = mean(k)
+                    if len(m) != NIN:
+                        sys.exit("prior.py: %s's mixer %d: row %d of %d weights" % (f, i, r, len(m)))
+                    rows += m
+                else:
+                    o = (i * n + r % n) * NIN
+                    rows += vals[o:o + NIN]
+        vals = rows + vals[3 * n * NIN:]
         table("jp_" + f, vals)
 
     for f in vfams:
-        if f in skip or not any(k[0] == "v" and k[1] == f for k in acc):
+        if f in skip or f not in vmain or not any(k[0] == "v" and k[1] == f for k in acc):
             out.append("constexpr decltype(nullptr) jp_%s = nullptr;" % f)
             continue
         vals = [WINIT] * (4 * 16 * NIN) + [WFINIT] * (16 * 8)
@@ -117,7 +150,25 @@ def main():
                 sys.exit("prior.py: %s's mixer %d: slot %d of %d weights" % (f, k[2], k[3], len(m)))
             o = (k[2] * 16 + k[3]) * NIN if k[2] < 4 else 4 * 16 * NIN + k[3] * 8
             vals[o:o + len(m)] = m
-        table("jp_" + f, vals)
+        # each row its own: one that moved, its mean; else its slot's
+        if f not in geo:
+            sys.exit("prior.py: no contexts of %s's mixers" % f)
+        g = geo[f]
+        ctx = [g[0], g[1], g[2], 16, g[0]]
+        rows = []
+        for i in range(5):
+            n = NIN if i < 4 else 8
+            so = i * 16 * NIN
+            for r in range(ctx[i] * 16):
+                k = ("r", f, i, r)
+                if k in acc:
+                    m = mean(k)
+                    if len(m) != n:
+                        sys.exit("prior.py: %s's mixer %d: row %d of %d weights" % (f, i, r, len(m)))
+                    rows += m
+                else:
+                    rows += vals[so + (r % 16) * n:so + (r % 16 + 1) * n]
+        table("jp_" + f, rows)
 
     fits = sorted(k for k in acc if k[0] == "f")
     vals = []
