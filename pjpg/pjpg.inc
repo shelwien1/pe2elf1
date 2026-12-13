@@ -74,6 +74,7 @@ using h264p::Max;
 #include "jpred.inc"
 #include "ols.inc"
 #include "prior.inc"
+#include "metaprime.inc"
 #include "model.inc"
 #include "jmodel.inc"
 #include "iccdict.inc"

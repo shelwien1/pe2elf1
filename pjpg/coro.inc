@@ -129,9 +129,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // is, or nearly, its bytes coded as that one's or not (kCtlIccKnown,
 // kCtlIccExact, kCtlIccDiff, PjCoro::icc_known()), and an APP2 payload's
 // opening ICC_PROFILE signature named (kCtlIccSig, code_blob()); 31:
-// Apple's Display P3 among the known profiles.
-// The decompressor reads versions 1 to 30 too, without what came later.
-const u8 kVersion = 31, kVersionMin = 1;
+// Apple's Display P3 among the known profiles; 32: for an input that holds
+// XMP, the match model starting with metadata's text too (metaprime.inc,
+// Model::size_class(), PjCoro::run()).
+// The decompressor reads versions 1 to 31 too, without what came later.
+const u8 kVersion = 32, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -273,6 +275,16 @@ void pj_store(const u8* p, size_t n, B& out) {
   out.append(head, 6);
   out.append(p, n);
   out.append(t, 4);
+}
+
+// whether p's n bytes hold s's k (k > 0)
+static bool holds(const u8* p, size_t n, const char* s, size_t k) {
+  for (const u8* e = p + n; k <= (size_t)(e - p); p++) {
+    p = (const u8*)memchr(p, (u8)s[0], (size_t)(e - p) - k + 1);
+    if (!p) return false;
+    if (!memcmp(p, s, k)) return true;
+  }
+  return false;
 }
 
 struct PjArgs {
@@ -3122,7 +3134,10 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->start(ver >= 29);
     this->tc_verbose = args.verbose;
     this->rc_Init();
-    this->size_class(args.size);
+    // (version 32) XMP in the input's first megabyte (its namespaces'
+    // declarations): the match model starts with metadata's text too
+    fill((size_t)1 << 20);
+    this->size_class(args.size, ver >= 32 ? holds(src.data(), src.size(), "xmlns:", 6) : -1);
     jp = parser_new(), jq = parser_new();
     ib.resize((size_t)1 << 16);
     size_t i = 0, raw = 0;  // the next byte to look at; where the raw bytes not yet coded start
@@ -3310,7 +3325,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ver = head[4];
     this->start(ver >= 29);
     this->rc_Init();
-    this->size_class(0);
+    this->size_class(0, ver >= 32 ? 0 : -1);
     jq = parser_new();
     for (;;) {
       int kind = (int)this->ctl(kCtlPart, 0);

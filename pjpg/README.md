@@ -423,10 +423,13 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x1F 0x03                       magic, format version 31, level 3
+"PJPG" 0x20 0x03                       magic, format version 32, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
+  meta                                 1 bit (version 32): the match model starts with
+                                       metaprime.inc's text too (XMP in the input's
+                                       first megabyte)
   parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image, 3 JPEG image cut short,
                                        4 JPEG image kept for the next (version 8; a
                                          lossless one, version 11),
@@ -526,11 +529,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x1F 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x20 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x1F 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x20 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -542,7 +545,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 28 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 31 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -562,13 +565,18 @@ before scan headers were named; version 26: before fill bytes before restart mar
 recoded and 16-bit quantization tables named; version 27: before ICC profiles' curves and
 tables were coded as differences; version 28: before the model's trained start; version
 29: before known ICC profiles were coded against a dictionary of them; version 30: before
-Apple's Display P3 was among them).
+Apple's Display P3 was among them; version 31: before an input with XMP started the match
+model with XMP's boilerplate).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
 the byte model's match model with the same bytes: EXIF's openings and a JPEG header as the
 IJG library writes one, with the standard Huffman tables, so that an image coded as bytes
-(cut short, damaged) is matched from its start.
+(cut short, damaged) is matched from its start. For an input whose first megabyte holds XMP
+(version 32), a bit says so and `metaprime.inc`'s text follows: XMP's boilerplate (its
+packets' wrappers, namespaces, properties' names in both of its forms, Camera Raw's
+settings), so that a photograph's packet costs some 340 to 710 bytes less (a small image
+with a 6,970-byte packet 1,461 bytes instead of 2,135).
 
 ## Tests
 
