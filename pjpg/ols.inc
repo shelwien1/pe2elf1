@@ -3,7 +3,9 @@
 // 64-bit integer sums and a Gauss-Seidel solve.
 //
 //   A[i][j], b[i]   sums of x[i] x[j] and x[i] y, i64; forgetting applied
-//                   once per solve, A -= A >> 6 ((1 - 1/1024)^16)
+//                   once per solve, A -= A >> 6 ((1 - 1/1024)^16); version
+//                   43 on, >> 7 for the interior's fits and >> 5 for the
+//                   edges' (JModel::fits_dec())
 //   w[i]            weights, Q16, |w| <= 2^20; start w[0] = w[1] = 1/2, or
 //                   primed (version 29 on) the trained weights, with A's
 //                   diagonal R and b R w (as if seen: R 2^11 or 2^10 by set)

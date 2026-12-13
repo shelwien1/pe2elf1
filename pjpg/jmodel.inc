@@ -106,6 +106,7 @@ struct JPlane {
   JLocErr* lerr;      // version 40 (null before): the predictions' errors
   bool lbs;           // version 41: scaled by the block's own (j_loc_scale())
   bool lb4;           // version 42: the edges' and the DC's blends j_blend4()
+  bool lcm;           // version 43: the edges' and the DC's values' centres (code_block())
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -716,6 +717,7 @@ struct JModel : Model<f_DEC, LV> {
   // context (tmp_open(): the frame after the one before)
   int vsq_[4];
   bool tcon_;
+  bool fits_v43;  // version 43: the fits' forgetting by set (fits_init(), tm_init())
   bool fits_on;  // the fits made (fits_init(), at the first image: an
                  // archive of bytes alone needs none of their 800 KB)
   // lossless images (code_ll()): the fits and the predictions' errors by
@@ -764,7 +766,7 @@ struct JModel : Model<f_DEC, LV> {
 
   void Init() {
     M::Init();
-    fits_on = false;
+    fits_on = false, fits_v43 = false;
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
     for (int i = 0; i < 2; i++)
@@ -791,21 +793,24 @@ struct JModel : Model<f_DEC, LV> {
     sc_on = false;
   }
   void tm_init() {
-    for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true), tls[i].Init(tlsf[i].n);
+    for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true), tls[i].Init(tlsf[i].n, fits_dec(0));
     for (int i = 0; i < 2 * 2 * 8; i++) {
       j_edge_feats(telsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, true);
-      tels[i].Init(telsf[i].n);
+      tels[i].Init(telsf[i].n, fits_dec(1));
     }
     for (int i = 0; i < 2; i++) tdls[i].Init(11);
     for (int i = 0; i < 2; i++)
       for (int j = 0; j < 7; j++) tdc_err[i][j] = 256;
     tm_on = true;
   }
+  // a set's forgetting (A -= A >> it at each solve, ols.inc): s 0 the
+  // interior's, 1 the edges'; version 43: 7 and 5 (before, 6 each)
+  int fits_dec(int s) const { return !fits_v43 ? JOLS_DECAY : s ? 5 : 7; }
   void fits_init() {
-    for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49), ls[i].Init(lsf[i].n), ls_err[i] = 256;
+    for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49), ls[i].Init(lsf[i].n, fits_dec(0)), ls_err[i] = 256;
     for (int i = 0; i < 2 * 2 * 8; i++) {
       j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1);
-      els[i].Init(elsf[i].n);
+      els[i].Init(elsf[i].n, fits_dec(1));
     }
     for (int i = 0; i < 2; i++) dls[i].Init(10);
     fits_on = true;
@@ -877,7 +882,7 @@ struct JModel : Model<f_DEC, LV> {
   // --- the part's planes
   template <class JI>
   void planes_open(const JI& ji, short** coef) {
-    if (!fits_on) fits_init();
+    if (!fits_on) fits_v43 = ji.jfd, fits_init();
     npl = ji.nc;
     // the tables' size from the image's (as komla-jpeg; a cut image's from
     // the blocks its scans reached), never shrinking
@@ -923,6 +928,7 @@ struct JModel : Model<f_DEC, LV> {
       if (ji.jloc) p.lerr = (JLocErr*)mem_alloc(r * sizeof *p.lerr), memset(p.lerr, 0, r * sizeof *p.lerr);
       p.lbs = ji.jbs;
       p.lb4 = ji.jb4;
+      p.lcm = ji.jfd;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -1954,8 +1960,16 @@ struct JModel : Model<f_DEC, LV> {
         D.lpbl = luma ? D.pbl : 0, D.lact = luma ? D.act : 0;
         D.xpx = luma ? 0 : (int)q_pb(px), D.xpbl = luma ? 0 : D.pbl;
         if (tm) D.svn = q_clip(pv[n], 8) + 8;  // the kept block's value
-        i32 p6 = pr[i][6];
-        i32 val = vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, p6, econf);
+        i32 p6 = pr[i][6], mu = p6, ev = econf;
+        if (P.lcm) {
+          // version 43: the centre a quarter of the way from the blend to
+          // the fit's prediction, the error 4/5 of the blend's plus half
+          // the two's difference (as the coder's scale 12/64 of that sum
+          // rather than 15/64)
+          mu = (p6 + 3 * pbl) / 4;
+          ev = (i32)(((i64)econf * 2 + q_abs(p6 - pbl)) * 2 / 5);
+        }
+        i32 val = vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
         this->tc_syms[STG_ED]++;
         cur[n] = (short)val;
         if (val) eleft--, act += q_abs(val);
@@ -2070,7 +2084,9 @@ struct JModel : Model<f_DEC, LV> {
       D.d4 = q_clip(q_r8(dp[4]) - pred_dc, 15) + 16;
       D.aal = (int)q_mb(act_a + act_l);
       i32 p8 = pdc - 8 * pred_dc;
-      i32 r = vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, p8, econf);
+      // (version 43: the centre the fit's prediction, where there is one)
+      const i32 mu = P.lcm && dav[5] ? dp[5] - 8 * pred_dc : p8;
+      i32 r = vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
       this->tc_syms[STG_DC]++;
       i32 v = pred_dc + r;
       P.dcres[rc] = (i16)q_clamp<i32>(r, -32767, 32767);
