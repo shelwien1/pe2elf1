@@ -178,6 +178,7 @@ struct Model : tc_rc<f_DEC> {
   bool vhuge_;  // vhuge() done
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
   bool rated_;   // its rates (the trainer's first round: them alone)
+  bool p45_;     // its version 45 weights (archive version 45 on; prior45.inc)
 
   MatchModel mb_;
   u64 ctl_last_[kCtlN];
@@ -200,7 +201,7 @@ struct Model : tc_rc<f_DEC> {
     PJ_VFAMS(H_VINIT)
 #undef H_VINIT
     run_trap = nullptr;
-    vhuge_ = false, primed_ = rated_ = false;
+    vhuge_ = false, primed_ = rated_ = p45_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -274,10 +275,11 @@ struct Model : tc_rc<f_DEC> {
     mb_.Quit();
   }
   // the tables, mapped, as the run starts; primed, the mixers' and the
-  // fits' trained weights (prior.inc) in place of their plain start, and
-  // the mixers' rates of that start (prime(); else rates() of the plain one)
-  void start(bool primed) {
-    primed_ = rated_ = primed;
+  // fits' trained weights (prior.inc; p45, the value families' and the
+  // fits' of prior45.inc) in place of their plain start, and the mixers'
+  // rates of that start (prime(); else rates() of the plain one)
+  void start(bool primed, bool p45) {
+    primed_ = rated_ = primed, p45_ = p45;
 #ifdef PJ_PRIOR_PLAIN
     primed_ = false;  // (the trainer's first round: from the plain start, at the primed rates)
 #endif
@@ -294,7 +296,9 @@ struct Model : tc_rc<f_DEC> {
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, this); \
-  if (primed_) v_##F.prime(jp_##F); else v_##F.rates(rated_);                        \
+  if (primed_ && p45_) v_##F.prime(jp_##F, jq_##F);                                  \
+  else if (primed_) v_##F.prime(jp_##F);                                             \
+  else v_##F.rates(rated_);                                                          \
   H_SNAP(v_##F)
     PJ_VMAIN(H_VMAP)
   }

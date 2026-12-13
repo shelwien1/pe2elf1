@@ -151,9 +151,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // toward the blend and the fit, and the fits forgetting by set
 // (JModel::fits_dec()); 44: a lossless residual's centre the fast fit of
 // the predictions, its scale widened by that fit's distance from the
-// blend, and a luma interior value's distance contexts from the fit.
-// The decompressor reads versions 1 to 43 too, without what came later.
-const u8 kVersion = 44, kVersionMin = 1;
+// blend, and a luma interior value's distance contexts from the fit; 45:
+// the value families' and the fits' trained start learnt again on version
+// 44's model (prior45.inc: differences from prior.inc's).
+// The decompressor reads versions 1 to 44 too, without what came later.
+const u8 kVersion = 45, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -3264,7 +3266,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   int run(IntTag<0>) {
     u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)LV::id};
     this->write(head, sizeof head);
-    this->start(ver >= 29);
+    this->start(ver >= 29, ver >= 45);
     this->tc_verbose = args.verbose;
     this->rc_Init();
     // (version 32) XMP in the input's first megabyte (its namespaces'
@@ -3459,7 +3461,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       return 1;
     }
     ver = head[4];
-    this->start(ver >= 29);
+    this->start(ver >= 29, ver >= 45);
     this->rc_Init();
     this->size_class(0, ver >= 32 ? 0 : -1, ver >= 34 ? 0 : -1);
     jq = parser_new();

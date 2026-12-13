@@ -22,8 +22,10 @@
 #                             fits' weights as it ends (-DPJ_PRIOR_DUMP), the
 #                             first round from the plain start, each after from
 #                             the round before's; their means written to
-#                             prior.inc (IDX/prior.py). Changes every archive
-#                             from version 29 on: a new archive version
+#                             prior45.inc (IDX/prior.py: the value families' and
+#                             the fits', as differences from prior.inc's,
+#                             version 29's, which stays). Changes every archive
+#                             from version 45 on: a new archive version
 #      ./mk.sh tables         rebuild tools/gentab with the host compiler and
 #                             rewrite tables.inc (only when a table's
 #                             definition changes)
@@ -203,8 +205,8 @@ case "${1:-}" in
         PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c "$s" "$tmp/c" 2>/dev/null || true
         n=$((n + 1))
       done
-      python3 IDX/prior.py prior.inc "$tmp"/d*.txt
-      echo "mk.sh: prior.inc, round $r of $rounds"
+      python3 IDX/prior.py --base prior.inc prior45.inc "$tmp"/d*.txt
+      echo "mk.sh: prior45.inc, round $r of $rounds"
       r=$((r + 1))
     done
     ;;

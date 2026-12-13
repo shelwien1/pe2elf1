@@ -316,15 +316,35 @@ struct jv_fam {
   }
   template <sz N>
   void prime(const i32 (&p)[N]) {
+    TC_DUMP(rec('P'));
+    prime_w(p, nullptr);
+  }
+  // archive version 45 on (prior45.inc): each weight plus its difference
+  // from prior.inc's (a family without them: prior.inc's)
+  template <sz N>
+  void prime(const i32 (&p)[N], const i16 (&d)[N]) {
+    TC_DUMP(rec('Q'));
+    prime_w(p, d);
+  }
+  template <sz N>
+  void prime(const i32 (&p)[N], decltype(nullptr)) {
+    prime(p);
+  }
+  void prime(decltype(nullptr), decltype(nullptr)) { prime(nullptr); }
+  template <sz N>
+  void prime_w(const i32 (&p)[N], const i16* d) {
     const sz r[5] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16, (sz)C::kM0};
     if (N != (r[0] + r[1] + r[2] + r[3]) * 16 * JV_NIN + r[4] * 16 * 8)
       err_raise("internal: %s's start weights in prior.inc are not its mixers'", C::name());
-    TC_DUMP(rec('P'));
     const i32* q = p;
     for (int i = 0; i < 5; i++) {
       i32* w = i < 4 ? W[i] : WF;
       const sz n = r[i] * 16 * (sz)(i < 4 ? JV_NIN : 8);  // (each context's 16 rows)
-      memcpy(w, q, sizeof(i32) * n);
+      if (d) {
+        for (sz k = 0; k < n; k++) w[k] = q[k] + d[k];
+        d += n;
+      } else
+        memcpy(w, q, sizeof(i32) * n);
       q += n;
     }
     rates(true), lrb = C::lrb / 2;

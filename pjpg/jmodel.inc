@@ -817,10 +817,13 @@ struct JModel : Model<f_DEC, LV> {
     fits_on = true;
     if (this->primed_) fits_prime();
   }
-  // the fits' trained start (archive version 29 on; prior.inc): each fit's
-  // inputs and weights, in the order of ls, els, dls
+  // the fits' trained start (archive version 29 on; prior.inc, from version
+  // 45 prior45.inc): each fit's inputs and weights, in the order of ls, els,
+  // dls
   void fits_prime() {
-    const i32* p = jp_fits;
+    const bool q45 = this->p45_;
+    const i32* p = q45 ? jq_fits : jp_fits;
+    const i32* const pe = q45 ? jq_fits + sizeof jq_fits / sizeof *jq_fits : jp_fits + sizeof jp_fits / sizeof *jp_fits;
     // (and in its sums, as if seen R times: R by set, PLAN.md section 16)
     auto put = [&](jols& f, i64 R) {
       if (p[0] != f.n) err_raise("internal: the fits are not prior.inc's");
@@ -829,7 +832,7 @@ struct JModel : Model<f_DEC, LV> {
     for (auto& f : ls) put(f, 1 << 11);
     for (auto& f : els) put(f, 1 << 10);
     for (auto& f : dls) put(f, 1 << 10);
-    if (p != jp_fits + sizeof jp_fits / sizeof *jp_fits) err_raise("internal: the fits are not prior.inc's");
+    if (p != pe) err_raise("internal: the fits are not prior.inc's");
   }
   void Quit() {
 #if defined(PJ_PRIOR_DUMP) && !defined(PJ_REF_FLOAT)

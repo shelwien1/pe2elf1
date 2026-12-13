@@ -62,6 +62,7 @@ using h264p::Max;
 #include "../jfam.inc"
 #include "../levels.inc"
 #include "../prior.inc"
+#include "../prior45.inc"
 typedef LvDefault FtLv;
 }  // namespace pj
 
@@ -182,8 +183,8 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
 
 // A value family's dumps (jfam.inc), as JModel codes them: its tables
 // mapped fresh at each archive, its mixers and APMs made anew
-template <class C, class P>
-void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior) {
+template <class C, class P, class Q>
+void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const Q& prior45) {
   typedef jv_fam<0, C> F;
   F* f = nullptr;
   typename C::T* t = nullptr;
@@ -209,6 +210,9 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior) {
       switch (tag) {
         case 'P':
           f->prime(prior);
+          break;
+        case 'Q':  // (archive version 45 on: prior45.inc's)
+          f->prime(prior, prior45);
           break;
         case 'C': {
           i64 b = tc_dump_get(p, e);
@@ -265,7 +269,7 @@ struct Replay : tc_rc<0> {
       err_push(t);
       rc_Init();
 #define FT_FAM(F) !strcmp(argv[1], #F) ? replay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F) :
-#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F) :
+#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F, jq_##F) :
       PJ_FAMS(FT_FAM) PJ_VFAMS(FT_VFAM) err_raise("no family %s", argv[1]);
 #undef FT_FAM
 #undef FT_VFAM
