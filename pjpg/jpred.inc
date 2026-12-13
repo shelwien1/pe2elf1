@@ -45,6 +45,67 @@ static INLINE void j_track(i32& err, i32 e8) {
   i32 target = 4 * (i32)(a < (1u << 20) ? a : (1u << 20));
   err += (target - err) >> 4;
 }
+// version 40 (JModel::code_block()): a prediction's error at the blocks
+// around (JLocErr, + 1; 0 none) -- above and to the left weighing 2,
+// above-left and above-right 1 -- their mean; g (the error tracked over
+// the image) if none has one
+// (the errors are at most 2^22 + 1, the sum s < 2^26: s / k as s times
+// ceil(2^32 / k), shifted right 32, exactly)
+static const u64 j_loc_rcp[8] = {0, (u64)1 << 32, (u64)1 << 31, 0x55555556, (u64)1 << 30, 0x33333334, 0x2AAAAAAB, 0};
+static INLINE i32 j_loc_mean(i32 ea, i32 el, i32 eq, i32 er, i32 g) {
+  u32 s = 0, k = 0;
+  if (ea) s += 2 * (u32)(ea - 1), k += 2;
+  if (el) s += 2 * (u32)(el - 1), k += 2;
+  if (eq) s += (u32)(eq - 1), k++;
+  if (er) s += (u32)(er - 1), k++;
+  return k ? (i32)((s * j_loc_rcp[k]) >> 32) : g;
+}
+// eight at once (rows of 8 of JLocErr; null none), the means into m, and
+// the means of those and g into e (the blend's errors)
+static INLINE void j_loc_mean8(const i32* a, const i32* l, const i32* q, const i32* r, const i32* g, i32* m, i32* e) {
+#ifdef H264P_AVX2
+  const __m256i z = _mm256_setzero_si256();
+  __m256i s = z, k = z;
+  auto add = [&](const i32* p, int sh) {
+    if (!p) return;
+    const __m256i v = _mm256_loadu_si256((const __m256i*)p), h = _mm256_cmpgt_epi32(v, z);
+    s = _mm256_add_epi32(s, _mm256_and_si256(_mm256_slli_epi32(_mm256_sub_epi32(v, _mm256_set1_epi32(1)), sh), h));
+    k = _mm256_add_epi32(k, _mm256_and_si256(_mm256_set1_epi32(1 << sh), h));
+  };
+  add(a, 1), add(l, 1), add(q, 0), add(r, 0);
+  const __m256i rc = _mm256_setr_epi32(0, 0, 1 << 31, 0x55555556, 1 << 30, 0x33333334, 0x2AAAAAAB, 0);
+  const __m256i R = _mm256_permutevar8x32_epi32(rc, k);
+  const __m256i qe = _mm256_srli_epi64(_mm256_mul_epu32(s, R), 32);
+  const __m256i qo = _mm256_mul_epu32(_mm256_srli_epi64(s, 32), _mm256_srli_epi64(R, 32));
+  __m256i d = _mm256_blend_epi32(qe, qo, 0xAA);
+  d = _mm256_blendv_epi8(d, s, _mm256_cmpeq_epi32(k, _mm256_set1_epi32(1)));
+  const __m256i vg = _mm256_loadu_si256((const __m256i*)g);
+  d = _mm256_blendv_epi8(d, vg, _mm256_cmpeq_epi32(k, z));
+  _mm256_storeu_si256((__m256i*)m, d);
+  _mm256_storeu_si256((__m256i*)e, _mm256_srli_epi32(_mm256_add_epi32(vg, d), 1));
+#else
+  for (int j = 0; j < 8; j++) m[j] = j_loc_mean(a ? a[j] : 0, l ? l[j] : 0, q ? q[j] : 0, r ? r[j] : 0, g[j]), e[j] = (g[j] + m[j]) >> 1;
+#endif
+}
+// and this block's, kept for the blocks after: that mean m half way to its
+// own error (as j_track()'s target), + 1
+static INLINE i32 j_loc_keep(i32 m, i32 e8) {
+  u32 a = q_abs(e8);
+  i32 target = 4 * (i32)(a < (1u << 20) ? a : (1u << 20));
+  return m + ((target - m) >> 1) + 1;
+}
+// eight at once: of the value v8 and the predictions p, where av (-1; 0
+// elsewhere)
+static INLINE void j_loc_keep8(const i32* m, i32 v8, const i32* p, const i32* av, i32* out) {
+#ifdef H264P_AVX2
+  const __m256i a = _mm256_min_epu32(_mm256_abs_epi32(_mm256_sub_epi32(_mm256_set1_epi32(v8), _mm256_loadu_si256((const __m256i*)p))), _mm256_set1_epi32(1 << 20));
+  const __m256i vm = _mm256_loadu_si256((const __m256i*)m);
+  const __m256i k = _mm256_add_epi32(_mm256_add_epi32(vm, _mm256_srai_epi32(_mm256_sub_epi32(_mm256_slli_epi32(a, 2), vm), 1)), _mm256_set1_epi32(1));
+  _mm256_storeu_si256((__m256i*)out, _mm256_and_si256(k, _mm256_loadu_si256((const __m256i*)av)));
+#else
+  for (int j = 0; j < 8; j++) out[j] = av[j] ? j_loc_keep(m[j], v8 - p[j]) : 0;
+#endif
+}
 
 // the DCT basis B[x][u] = C(u)/2 cos((2x + 1) u pi/16) 2^13
 #define JB(x, u) pj_dctb[(x) * 8 + (u)]

@@ -64,6 +64,15 @@ struct JEdge {
   JEdgeC c[4];
 };
 
+// version 40: a block's predictions' errors, kept for the blocks after
+// (j_loc_keep(): smoothed over the blocks around); 0 none (a prediction
+// not made, or not coded)
+struct JLocErr {
+  i32 dc[8];        // the DC's predictions (the eighth 0)
+  i32 ed[2][7][8];  // the edges': edge, coefficient 1..7, prediction (the eighth 0)
+  i32 in[49];       // the interior fits', by position
+};
+
 struct JPlane;
 static u64 j_blocks(int n, const JPlane* p);
 struct JPlane {
@@ -93,6 +102,7 @@ struct JPlane {
   u64* mask;          // nonzeros by zigzag position
   u16* act;           // the sum of the absolute AC values
   i64 (*cfl)[4];      // chroma: sums for the scales from luma and the first chroma
+  JLocErr* lerr;      // version 40 (null before): the predictions' errors
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -906,6 +916,8 @@ struct JModel : Model<f_DEC, LV> {
       memset(p.border, 0, r * sizeof *p.border), memset(p.dcres, 0, r * sizeof *p.dcres);
       memset(p.eerr, 0, r * sizeof *p.eerr), memset(p.mask, 0, r * sizeof *p.mask);
       memset(p.act, 0, r * sizeof *p.act), memset(p.cfl, 0, r * sizeof *p.cfl);
+      p.lerr = nullptr;
+      if (ji.jloc) p.lerr = (JLocErr*)mem_alloc(r * sizeof *p.lerr), memset(p.lerr, 0, r * sizeof *p.lerr);
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -915,6 +927,7 @@ struct JModel : Model<f_DEC, LV> {
       JPlane& p = pl[c];
       mem_free(p.nz77), mem_free(p.border), mem_free(p.dcres), mem_free(p.eerr);
       mem_free(p.mask), mem_free(p.act), mem_free(p.cfl);
+      if (p.lerr) mem_free(p.lerr);
       if (p.rsv) mem_free(p.rsv);
     }
     npl = 0;
@@ -1624,6 +1637,18 @@ struct JModel : Model<f_DEC, LV> {
     if (!al) al = zero;
     if (!ar) ar = zero;
     const int ra = has_a ? P.ri(bx, by - 1) : 0, rl = has_l ? P.ri(bx - 1, by) : 0, rc = P.ri(bx, by);
+    // version 40: the predictions' errors kept by this block and by those
+    // above, to the left, above-left and above-right of this part (null
+    // none)
+    JLocErr* const le = P.lerr ? P.lerr + rc : nullptr;
+    const JLocErr* const lea = le && !top ? P.lerr + P.ri(bx, by - 1) : nullptr;
+    const JLocErr* const lel = le && !lft ? P.lerr + P.ri(bx - 1, by) : nullptr;
+    const JLocErr* const leq = le && !top && !lft ? P.lerr + P.ri(bx - 1, by - 1) : nullptr;
+    const JLocErr* const ler = le && !top && !rgt ? P.lerr + P.ri(bx + 1, by - 1) : nullptr;
+    // (the means of theirs, j_loc_mean8(): f picks the row of 8)
+    auto loc8 = [&](auto f, const i32* g, i32* m, i32* e) {
+      j_loc_mean8(lea ? f(*lea) : nullptr, lel ? f(*lel) : nullptr, leq ? f(*leq) : nullptr, ler ? f(*ler) : nullptr, g, m, e);
+    };
     bool dead_ac = false, dead_dc = false;  // a cut image's block past the cut (or one no scan reached, gaps)
     const bool gd = P.gap_dead(bx, by);
     if (P.cut_on || gd) {
@@ -1638,6 +1663,7 @@ struct JModel : Model<f_DEC, LV> {
         P.nz77[bi] = 0, P.dcres[rc] = 0, P.mask[rc] = 0, P.act[rc] = 0;
         memset(P.eerr[rc], 0, sizeof P.eerr[rc]), memset(P.border[rc], 0, sizeof P.border[rc]);
         if (!luma) memset(P.cfl[rc], 0, sizeof P.cfl[rc]);
+        if (le) memset(le, 0, sizeof *le);
         return;
       }
     }
@@ -1760,6 +1786,7 @@ struct JModel : Model<f_DEC, LV> {
     const u64 mask_a = has_a ? P.mask[ra] : 0, mask_l = has_l ? P.mask[rl] : 0;
     u32 left = nz77, rem = 49, act = 0, run = 0, last_nz = 0;
     const short* blk[5] = {a, l, al, ar, cur};
+    if (le) memset(le->in, 0, sizeof le->in);  // (those not coded: none)
     if (left) this->stage(STG_AC);
     for (int j = 0; j < 49; j++) {
       int n = jz.inter[j];
@@ -1780,7 +1807,11 @@ struct JModel : Model<f_DEC, LV> {
       j_ls_x(LSF[lsi], T, x);
       i32 pls = j_ls8(LS[lsi].predict(x), q[n]);
       PJ_TR("L %d %d\n", j, pls);
-      u32 lsconf = q_mb((u32)(ls_err[lsi] >> 5));
+      // version 40: the fit's error the mean of the one tracked and the
+      // blocks around's
+      const i32 lsm = le ? j_loc_mean(lea ? lea->in[j] : 0, lel ? lel->in[j] : 0, leq ? leq->in[j] : 0, ler ? ler->in[j] : 0, ls_err[lsi]) : 0;
+      const i32 lse = le ? (ls_err[lsi] + lsm) / 2 : ls_err[lsi];
+      u32 lsconf = q_mb((u32)(lse >> 5));
       if (lsconf > 7) lsconf = 7;
       i32 prev_c = j > 0 ? cur[jz.inter[j - 1]] : 0;
       u32 ta = (u32)__builtin_popcountll(mask_a >> k), tl = (u32)__builtin_popcountll(mask_l >> k);
@@ -1801,12 +1832,13 @@ struct JModel : Model<f_DEC, LV> {
       D.pc = q_clip(prev_c, 8) + 8, D.lnz = (int)q_mb(last_nz);
       D.nb = (int)q_mb(q_abs(va) + q_abs(vl)), D.cc = (int)q_mb(q_abs(c1) + q_abs(c8));
       if (tm) D.pc = q_clip(pv[n], 8) + 8;  // the kept block's value
-      i32 val = vpair(this->v_ac, this->v_ah, 0, D, cur[n], left != rem, luma ? 2 * (i32)wavg : px, pls, pls, ls_err[lsi]);
+      i32 val = vpair(this->v_ac, this->v_ah, 0, D, cur[n], left != rem, luma ? 2 * (i32)wavg : px, pls, pls, lse);
       this->tc_syms[STG_AC]++;
       cur[n] = (short)val;
       j_ls_set(T, n, val, q[n]);
       LS[lsi].update(val * q[n]);
       j_track(ls_err[lsi], 8 * val - pls);
+      if (le) le->in[j] = j_loc_keep(lsm, 8 * val - pls);
       if (val) {
         left--, act += q_abs(val), run = 0, last_nz = q_abs(val);
       } else
@@ -1824,9 +1856,11 @@ struct JModel : Model<f_DEC, LV> {
       const short* nb = edge == 0 ? a : l;
       const short* side = edge == 0 ? l : a;
       auto idx = [edge](int i) { return edge == 0 ? i : i * 8; };
-      i32 pr[8][7] = {};
+      i32 pr[8][8] = {};  // (the eighth 0: j_loc_keep8())
       const bool avail[7] = {has_n, has_n, has_n, has_s, !luma, has_cc, has_n || has_s};
       jblend bl[8] = {};
+      i32 em[8][8];  // version 40: the blocks around's errors (j_loc_mean8())
+      const i32 eav[8] = {-avail[0], -avail[1], -avail[2], -avail[3], -avail[4], -avail[5], -avail[6], 0};
       u32 npred = 0, spred = 0;
       for (int i = 1; i < 8; i++) {
         int n = idx(i);
@@ -1838,7 +1872,14 @@ struct JModel : Model<f_DEC, LV> {
         i32 pls = j_ls8(ELS[ei].predict(x), q[n]);
         pr[i][0] = p1, pr[i][1] = p2, pr[i][2] = 8 * (i32)nb[n], pr[i][3] = 8 * (i32)side[n];
         pr[i][4] = pc8[n], pr[i][5] = pr8[n], pr[i][6] = pls;
-        bl[i] = j_blend(pr[i], avail, edge_err[(pcls * 2 + edge) * 8 + i], 7);
+        const i32* eg = edge_err[(pcls * 2 + edge) * 8 + i];
+        if (le) {  // version 40: each error the mean of the one tracked and the blocks around's
+          i32 g[8], e[8];
+          memcpy(g, eg, 7 * sizeof *g), g[7] = 0;
+          loc8([edge, i](const JLocErr& b) { return b.ed[edge][i - 1]; }, g, em[i], e);
+          bl[i] = j_blend(pr[i], avail, e, 7);
+        } else
+          bl[i] = j_blend(pr[i], avail, eg, 7);
         npred += q_abs(bl[i].p) >= 4;
         spred += q_abs(bl[i].p) >> 3;
         PJ_TR("E %d %d %d %d\n", edge, i, pls, bl[i].p);
@@ -1906,6 +1947,8 @@ struct JModel : Model<f_DEC, LV> {
         i32 v8 = 8 * (i32)cur[idx(i)];
         for (int j = 0; j < 7; j++)
           if (avail[j]) j_track(errs[i][j], v8 - pr[i][j]);
+        if (le)
+          j_loc_keep8(em[i], v8, pr[i], eav, le->ed[edge][i - 1]);
         u32 e = q_abs(v8 - bl[i].p) >> 3;
         eerr[edge * 7 + i - 1] = (u8)(e < 255 ? e : 255);
       }
@@ -1916,10 +1959,19 @@ struct JModel : Model<f_DEC, LV> {
     j_idct(cur, q, pix0);
     const i32 q0 = q[0];
     // (the kept block's DC: a seventh prediction, with errors of its own)
-    i32 dp[7] = {};
+    i32 dp[8] = {};  // (the eighth 0: j_loc_keep8())
     bool dav[7] = {};
-    i32* const dce = tm ? tdc_err[ucls] : dc_err[ucls];
+    i32* const dcg = tm ? tdc_err[ucls] : dc_err[ucls];
     const int ndp = tm ? 7 : 6;
+    // version 40: each error the mean of the one tracked and the blocks
+    // around's
+    i32 dce[8], dcm[8];
+    if (le) {
+      i32 g[8] = {};
+      memcpy(g, dcg, ndp * sizeof *g);
+      loc8([](const JLocErr& b) { return b.dc; }, g, dcm, dce);
+    } else
+      memcpy(dce, dcg, ndp * sizeof *dce);
     if (tm) dp[6] = 8 * (i32)pv[0], dav[6] = true;
     if (has_a) {
       const i16* ba = P.border[ra];
@@ -2000,11 +2052,17 @@ struct JModel : Model<f_DEC, LV> {
       P.dcres[rc] = (i16)q_clamp<i32>(r, -32767, 32767);
       i32 v8 = 8 * v;
       for (int j = 0; j < ndp; j++)
-        if (dav[j]) j_track(dce[j], v8 - dp[j]);
+        if (dav[j]) j_track(dcg[j], v8 - dp[j]);
+      if (le) {
+        i32 av[8] = {};
+        for (int j = 0; j < ndp; j++) av[j] = -dav[j];
+        j_loc_keep8(dcm, v8, dp, av, le->dc);
+      }
       if (dav[5]) (tm ? tdls : dls)[ucls].update(v8);
       dcv = v;
     } else {
       P.dcres[rc] = 0;
+      if (le) memset(le->dc, 0, sizeof le->dc);
       dcv = cur[0];
     }
     cur[0] = (short)dcv;
