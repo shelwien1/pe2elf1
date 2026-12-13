@@ -75,9 +75,9 @@ using h264p::Max;
 #include "ols.inc"
 #include "prior.inc"
 #include "metaprime.inc"
+#include "iccdict.inc"
 #include "model.inc"
 #include "jmodel.inc"
-#include "iccdict.inc"
 #include "md5.inc"
 #include "coro.inc"
 }  // namespace pj

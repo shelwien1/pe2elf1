@@ -219,10 +219,11 @@ struct Model : tc_rc<f_DEC> {
   // tables of quality 75, a frame header, the four Huffman tables of K.3, a
   // scan header), so that bytes that repeat them -- an image coded as raw
   // bytes, cut short or damaged, or the header blob's own bytes -- are
-  // matched from their start; with meta (version 32), then the text of
-  // metaprime.inc, for an input that holds XMP. Only the match model sees
-  // them.
-  void prime(bool meta) {
+  // matched from their start; with iccp (version 34), then iccdict.inc's
+  // eight profiles, for an input with a profile not among them; with meta
+  // (version 32), then the text of metaprime.inc, for an input that holds
+  // XMP. Only the match model sees them.
+  void prime(bool meta, bool iccp) {
     static const u8 kExif[] = {'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0,   '*', 0, 0, 0, 8, 0,   0,
                                'E', 'x', 'i', 'f', 0, 0, 'I', 'I', '*', 0,   8, 0, 0, 0, 0xFF, 0xD9};
     static const u8 kJfif[] = {0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0};
@@ -247,6 +248,8 @@ struct Model : tc_rc<f_DEC> {
         put(h.p, h.n);
       }
     put(kSos, sizeof kSos);
+    if (iccp)
+      for (u32 k = 0; k < kIccKnown31; k++) put(kIccKnown[k].p, (int)kIccKnown[k].n);
     if (meta) put((const u8*)kMetaPrime, (int)sizeof kMetaPrime - 1);
   }
   void Quit() {
@@ -327,8 +330,10 @@ struct Model : tc_rc<f_DEC> {
   // The byte model's tables are sized by it: the counters' slots and the
   // match model's hash, so that a small input touches few pages. Then
   // (version 32: meta 0 or 1, the compressor's; before it, -1) a bit as it
-  // is: whether the match model starts with metadata's text too (prime()).
-  int size_class(u64 n, int meta) {
+  // is: whether the match model starts with metadata's text too (prime());
+  // then (version 34: iccp, the same) whether it starts with the known ICC
+  // profiles too.
+  int size_class(u64 n, int meta, int iccp) {
     stage(STG_CTL);
     int c = 0;
     while (c < 64 && n >> c) c++;
@@ -337,10 +342,11 @@ struct Model : tc_rc<f_DEC> {
     for (int i = 3; i >= 0; i--) v = v * 2 + tc_bit(this, CM_PHALF, ENC && (c >> i & 1));
     c = v + 10;
     if (meta >= 0) meta = tc_bit(this, CM_PHALF, ENC && meta);
+    if (iccp >= 0) iccp = tc_bit(this, CM_PHALF, ENC && iccp);
     f_bin.size_class(c);
     mb_.Quit();
     mb_.Init(12, 4, 22, c + 1 < 20 ? c + 1 : 20);
-    prime(meta > 0);
+    prime(meta > 0, iccp > 0);
     line_ = line0_ = mb_.pos;
     return c;
   }

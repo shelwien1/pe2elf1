@@ -6,7 +6,9 @@
 // (kCtlIccKnown, kCtlIccExact, kCtlIccDiff), the others as bytes. The order
 // is the decision's (1 the first); append only, a new archive version
 // taking the ones appended (version 30 the first seven, 31 the eighth).
-// (Included by pjpg.inc, inside namespace pj, before coro.inc.)
+// Version 34 on, the eight are the match model's start too, for an input
+// with a profile not among them (Model::prime()). (Included by pjpg.inc,
+// inside namespace pj, before model.inc.)
 
 // "sRGB IEC61966-2.1", Hewlett-Packard's of 1998 (version 2; Photoshop's and most
 // editors' sRGB)
@@ -536,3 +538,4 @@ struct IccKnown {
 static const IccKnown kIccKnown[] = {{kIccHp, 3144}, {kIccAdobe, 560}, {kIccGp3, 584}, {kIccGsrgb, 596}, {kIccGimp, 672}, {kIccS2014, 3024}, {kIccLcms, 656}, {kIccAp3, 536}};
 const u32 kIccKnownN = sizeof kIccKnown / sizeof kIccKnown[0];
 const u32 kIccKnown30 = 7;  // (version 30's: the first seven)
+const u32 kIccKnown31 = 8;  // (version 31's: the first eight; the match model's start, version 34)

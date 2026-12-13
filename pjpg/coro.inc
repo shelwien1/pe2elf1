@@ -133,9 +133,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // XMP, the match model starting with metadata's text too (metaprime.inc,
 // Model::size_class(), PjCoro::run()); 33: an ICC profile's ID, where it is
 // the profile's MD5, computed rather than coded (kCtlIccId, md5.inc,
-// PjCoro::icc_idf()).
-// The decompressor reads versions 1 to 32 too, without what came later.
-const u8 kVersion = 33, kVersionMin = 1;
+// PjCoro::icc_idf()); 34: for an input with an ICC profile not one of
+// iccdict.inc's, the match model starting with those (Model::size_class(),
+// icc_unknown()).
+// The decompressor reads versions 1 to 33 too, without what came later.
+const u8 kVersion = 34, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -285,6 +287,25 @@ static bool holds(const u8* p, size_t n, const char* s, size_t k) {
     p = (const u8*)memchr(p, (u8)s[0], (size_t)(e - p) - k + 1);
     if (!p) return false;
     if (!memcmp(p, s, k)) return true;
+  }
+  return false;
+}
+
+// (version 34) whether p's n bytes hold an ICC profile ('acsp' at its
+// offset 36) that is not one of iccdict.inc's (of its size, the same from
+// its tag table on)
+static bool icc_unknown(const u8* p, size_t n) {
+  for (size_t i = 36; n >= 4 && i <= n - 4; i++) {
+    const u8* q = (const u8*)memchr(p + i, 'a', n - 3 - i);
+    if (!q) return false;
+    i = (size_t)(q - p);
+    if (memcmp(q, "acsp", 4)) continue;
+    const u8* s = q - 36;
+    const u32 sz = (u32)s[0] << 24 | (u32)s[1] << 16 | (u32)s[2] << 8 | s[3];
+    bool known = false;
+    for (u32 k = 0; k < kIccKnown31 && !known; k++)
+      known = kIccKnown[k].n == sz && sz <= n - (size_t)(s - p) && !memcmp(s + 128, kIccKnown[k].p + 128, sz - 128);
+    if (!known) return true;
   }
   return false;
 }
@@ -3171,9 +3192,12 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->tc_verbose = args.verbose;
     this->rc_Init();
     // (version 32) XMP in the input's first megabyte (its namespaces'
-    // declarations): the match model starts with metadata's text too
+    // declarations): the match model starts with metadata's text too;
+    // (version 34) an ICC profile there not one of the known ones: with
+    // those too
     fill((size_t)1 << 20);
-    this->size_class(args.size, ver >= 32 ? holds(src.data(), src.size(), "xmlns:", 6) : -1);
+    this->size_class(args.size, ver >= 32 ? holds(src.data(), src.size(), "xmlns:", 6) : -1,
+                     ver >= 34 ? icc_unknown(src.data(), src.size()) : -1);
     jp = parser_new(), jq = parser_new();
     ib.resize((size_t)1 << 16);
     size_t i = 0, raw = 0;  // the next byte to look at; where the raw bytes not yet coded start
@@ -3361,7 +3385,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ver = head[4];
     this->start(ver >= 29);
     this->rc_Init();
-    this->size_class(0, ver >= 32 ? 0 : -1);
+    this->size_class(0, ver >= 32 ? 0 : -1, ver >= 34 ? 0 : -1);
     jq = parser_new();
     for (;;) {
       int kind = (int)this->ctl(kCtlPart, 0);
