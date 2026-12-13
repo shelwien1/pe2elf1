@@ -377,7 +377,7 @@ value (section 7.4), so there is no later failure path.
 ## 6. Archive format
 
 ```
-"PJPG"  version = 36  level = 3          6 plain bytes
+"PJPG"  version = 37  level = 3          6 plain bytes
 range coder bytes:
   size class                            (as built, section 16) 4 bits at probability 1/2
   meta                                  (version 32) 1 bit at probability 1/2: the match
@@ -474,10 +474,10 @@ range coder bytes:
   rc_Quit                               (as built: the trailing 0xFF bytes left off)
 
 stored (as built, section 16):
-"PJPG"  version = 36  level = 0          then the input, then its CRC-32 (4 bytes, LE)
+"PJPG"  version = 37  level = 0          then the input, then its CRC-32 (4 bytes, LE)
 
 segmented (version 14, section 16):
-"PJPG"  version = 36  level = 0x80       then N (4 bytes, LE), N times a segment's input
+"PJPG"  version = 37  level = 0x80       then N (4 bytes, LE), N times a segment's input
                                         and archive lengths (8 bytes each, LE), then the
                                         N archives, each a whole archive (level 3 or
                                         stored) of its segment
@@ -506,8 +506,9 @@ segmented (version 14, section 16):
   ID computed where it is the profile's MD5 version 33, the match model starting with the
   known profiles for an input with another version 34, the lossless model's predictions on
   the differences between components version 35, its prediction corrected by the mean of its
-  errors in its context version 36; the decoder reads versions 1 to 35 too, without what
-  came later.
+  errors in its context version 36, its blend's weights from its predictions' errors at the
+  samples around too version 37; the decoder reads versions 1 to 36 too, without what came
+  later.
 
 CLI: `pjpg c [-v] [-t N] IN OUT`, `pjpg d [-v] [-t N] IN OUT`, `pjpg t [-v] [-t N] IN`
 (compress, decompress in memory, compare; `-t`: the threads of a segmented archive). `pjpg a OUT IN` is accepted as an alias of `c`, so that `IDX/opt.pl` runs unmodified.
@@ -1192,9 +1193,9 @@ As they were settled:
 ## 16. As built
 
 Where the code departs from the sections above, and why. Everything listed is settled; the
-archive format is version 36 (the lossless model's prediction corrected by the mean of its
-errors in its context, after its predictions on the differences between components; the
-decoder reads versions 1 to 35 too).
+archive format is version 37 (the lossless model's blend weighting its predictions by their
+errors at the samples around too, after its prediction corrected by the mean of its errors in
+its context; the decoder reads versions 1 to 36 too).
 
 | Item | Plan | As built |
 |---|---|---|
@@ -1288,6 +1289,7 @@ decoder reads versions 1 to 35 too).
 | A model of EXIF's and XMP's structure (after predictions on the differences between components) | the byte model's contexts, the match model's start | not taken. The headers (the byte model's share, `pjpg c -v`) of the 23 test photographs of 300 KB or more that carry EXIF: 107 to 4,790 bytes each (a 20 MP photograph's EXIF, maker notes and XMP), 36,835 bytes of their 86,889,521 (0.04 %; 0.03 % without a damaged copy whose thumbnail is coded as bytes, 11,749). A model of IFD entries or of XML's nesting would save a part of that |
 | Lossless fits' sums formed at the solve (after a model of EXIF's and XMP's structure) | each sample's products added to the shared sums (`jols::accum()`: a row for each nonzero input) | the same archives, faster. Callgrind over the 8-bit RGB corpus image: the value family's coding 50 % of the instructions, the fits' updates 13 % (2,000 a sample with their solves, version 35's 23 inputs), their solves 8 %. `jols2` now keeps the 16 samples between solves, each input's 16 values side by side (16-bit: the inputs are within +-32767, `j_sat16()` and the residuals', and so is the target), and at the solve sums each cell's products over them at once, in the AVX2 path four cells by four `_mm256_madd_epi16` (a pair of products is under 2^31), widened and reduced into one register, then added to both fits; the shared sums' matrix goes. The time, compressing and decompressing (the least of 3 runs): the RGB corpus image 0.53 and 0.49 s to 0.46 and 0.46, a_l 1.90 and 1.71 to 1.73 and 1.58, the RGB crop by samples 3.10 and 2.91 to 2.78 and 2.47, the Bayer mosaic 0.40 to 0.38 each, the 20D's CR2 9.13 and 9.07 to 8.60 and 8.89. Checks: the 145 lossless images' archives are the build before's, and decompress; a build without AVX2 (`-march=x86-64-v2`, the plain sums) writes the same over the 140 of them under 2 MB; version 34's archives of them decompress; the sanitizer build's round trip over 10 of them; the build without floating point (`make nofp`) and the Windows build under Wine the same archives over 19 files |
 | Bias correction of the lossless prediction (after lossless fits' sums formed at the solve) | none | archive version 36. CALIC's error feedback on the blend's prediction: `code_ll_group()` keeps, by sample class (k), with and without the frame before, the sum and count of the blend's errors (eighths, each within +-32: `LL_BCC`) in 2,048 contexts, which side of the prediction W, N, NW, NE, WW, NN, 2N - NN and 2W - WW are on (8 bits) by the activity's class (q_mb(dh + dv) / 2), both halved at a count of 256 (`LL_BCL`), and adds the sum over the count plus 16 (`LL_BCK`) to the prediction where the context's errors with that have been no more than without (each kept as a sum less 2^-5 of itself, `LL_BCG`); the coder's contexts and the errors' tracking then take the corrected prediction. The 67 images of 3 components: 14,152,963 bytes to 14,048,708 (0.74 %; 63 smaller, us3d16c 25,656 (2.7 %) and its other copy 18,678, a sample-interleaved near-lossless photograph 4,194, 10 frames of footage in RGB 4,077; 4 larger: the decoded photograph 2,879 (0.9 %), 3 others by 32 to 55); the 78 others 38,523,283 to 38,448,750 (0.19 %; 67 smaller, 8-bit footage frames 15,964, the 5D's DNG 15,504, the 20D's CR2 3,989; 4 larger, by 121 at most; 9 the same). On the way (over the 67 unless named): the plain mean (no count added, errors unbounded, halved at 64, classes by the blend's expected error) 44,976 bytes larger over 9 of them, larger for each (a context seen once moves the prediction by its one error); the count plus 64 and errors within +-16, 49,377 smaller; plus 32, 67,363; halved at 256 instead of 64, 71,000; then classes by the activity, 91,885, and plus 16, 95,831 (the 78: 57,561); a ninth bit, whether the component before's sample is below the prediction, the same; 6 bits of sides (no extrapolations), less; a second table, by the signs of the residuals W, N, NW and NE and the activity, its correction averaged with the first's 11,363 less, added 2,693 less; the gate 3,367 more (the decoded photograph's loss 5,327 to 1,643), and with it errors within +-32 8,424 more. The 425 files: 130,979,625 to 130,796,568 (136 smaller, 7 larger by 1 to 121). Each context's sum, count and the two errors are one 16-byte record (1 MB in all, touched by lossless images only), and the correction's division a product by a table of 2^22 / (n + 16) (exact for every sum it meets); with sides compared with the prediction over 8 rounded up rather than each sample times 8, the instructions (callgrind) 0.9 % more compressing the RGB corpus image and the Bayer mosaic, 1.5 % more decompressing the first; times, the least of 3 runs over 10 images, within the noise here (0.5 to 4.6 % more) |
+| Blend weights from the errors around (after bias correction of the lossless prediction) | none | archive version 37. The blend weighs each prediction by 1/err^6 (`LL_WP`) of its error tracked by class; now that error is 3/4 the tracked error plus 1/4 the mean of the prediction's errors at the six samples around (W, N, NW, NE, WW, NEE: GraLIC's and paq8px's image models' local error), and is tracked at the rate 2^-4 rather than 2^-6 (`LL_LW`, `LL_LTR`); in a camera's mosaic (period 2 or 4, not near-lossless) 1/8 and 2^-7 (`LL_LWM`, `LL_LTRM`). `code_ll_group()` keeps each prediction's error (eighths, to 65,535) at each sample of the row and the row above, a sample's 24 together (0 for those it lacks), and weighs the two parts in 256ths (192 and 43 of the six errors' sum; in a mosaic 224 and 21). The 67 images of 3 components: 14,048,708 bytes to 13,846,516 (1.44 %; 64 smaller, 10 frames of footage in RGB 36,887 (6.4 %), us3d16c 36,325 (4.0 %) and its other copy 24,941, four copies of the near-lossless footage in RGB 9,483 to 10,656 each; 3 larger: the decoded photograph 1,458 (0.5 %), stc 659, a small image 3); the 78 others 38,448,750 to 38,331,739 (0.30 %; 66 smaller, us3d16g 21,454 (3.4 %), 8-bit footage frames 18,733 (7.2 %), a pan 15,180, the 5D's DNG 9,806, the 20D's CR2 8,692; 6 larger: two ECT images by 680 each (1.1 %), the gray photograph 379, three others by 31 to 122; 6 the same). The 425 files: 130,796,568 to 130,476,880 (0.24 %; 130 smaller, 16 larger by 3 to 680); every cut of two small RGB images, 35,557,171 to 29,305,842 (17.6 %; none larger: the faster tracking learns a small image sooner). On the way (over the 67): the six errors weighted as 2W + 2N + NW + NE, a part of 8/16 about 17,000 larger, 4/16 64,831 smaller, 3/16 81,102, 2/16 86,114, 12/16 larger; the six alike, 3/16 97,723, 2/16 93,419, 4/16 90,797; 2W + 2N + NW + NE + WW + NEE, 3/16 97,149; `LL_WP` 5 the same; tracking at 2^-7 larger, 2^-5 alone 40,846 smaller, with the six at 3/16 146,781, at 2^-4 and 3/16 201,519, 4/16 202,333, at 2^-3 and 2^-2 larger; each prediction's errors tracked apart by the activity's class too (3, 4 or 8 classes of q_mb(dh + dv)), 2,972 to 13,528 larger. The same over the 78: 37,484 smaller, but the 5D's DNG 48,378 and the 20D's CR2 12,290 larger, so mosaics apart: at 2^-6 and 4/16 90,128 smaller, 2/16 111,271, 1/16 110,505, 2^-5 and 4/16 75,153, 2^-7 and 2/16 116,588 (the DNG 9,710 and the CR2 8,514 smaller), 3/16 109,207, 2^-8 and 2/16 116,360; gray images at 2^-5, or with 3/16, larger, 5/16 about the same. Near-lossless images of 2 or 4 components (their period the components') in the mosaics' class 627 bytes larger over 2; the parts in 256ths rather than the mean's 2/3 of the sum in 16ths, 141 larger over the 67 and 423 smaller over the 78. Instructions (callgrind): each prediction's errors in a row of their own (strided by the row), 6.4 % more compressing the RGB corpus image; a sample's together, 4.7 %; the error loops written for AVX2 (eight at once, masked to the predictions there; the plain build's loops give the same archives), 0.2 % more compressing and 0.6 % decompressing it, 0.7 % and 1.0 % for the Bayer mosaic. The errors' rows: 144 bytes a sample of a row (about 1 MB for a 7,000-sample row) |
 | Repeated blocks (after images stored on their side) | none | not taken. A block equal to one coded before could be coded as a flag and copied (a match model's skip). Measured on the planes (`-DPJ_PLANES`): in screenshots saved as JPEG (Chromium, 1280x900, a web page and code, quality 75 and 90) 10 to 13 % of the luma blocks with an AC coefficient equal one before (7.6 and 11.7 % of the AC coefficients' cost, taken as 2 + 2 log2 |v| each), the chroma's nearly all (flat), and the last block coded after the same left and above blocks (else the same left, else the same above) is the block for 5 to 8 % of those luma blocks (there is a candidate for half of them, mostly wrong); in text drawn by Pillow at whole pixels, every glyph alike, 76 % equal one before and 58 % are so predicted; in photographs none (a candidate for 1 to 3 % of the blocks, wrong). A browser's text lies at fractions of a pixel, so its glyphs' blocks seldom repeat: at most a few per cent of a screenshot, nothing of a photograph, for a block's bookkeeping (the statistics its neighbours read) made apart from its coding, or a match input to every value decision |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the
@@ -1698,3 +1700,13 @@ corrections still learning); `./mk.sh check` over 25 (13 of them): the same. The
 the reciprocal (after those checks, the same archives): the 145 lossless images' archives
 those of the checked build, decompressing; the no-FP and ASan builds over 9 and wine over 2,
 the same.
+
+For version 37: the version 36 archives of the 425 files decode to them, and their version
+37 archives round-trip; GCC's build and the no-FP build give the same archives over 48 files
+(36 lossless images of 3 components among them), MinGW under wine over 19 (7 of them),
+decoding the release's; ASan and UBSan round-trip 9 of them, and over the archives of two
+small RGB lossless images damaged at every byte and every other byte (9,327 archives: 9,326
+rejected, 1 harmless) and 100 damaged copies of each: clean; every cut of those two (15,859
+cuts): round-trip, 14,181 archives different (35,557,171 bytes to 29,305,842 in all), none
+larger; `./mk.sh check` over 25 (13 of them): the same. The no-FP build has no vector code,
+so its archives are the plain error loops' (the same as the AVX2 ones').

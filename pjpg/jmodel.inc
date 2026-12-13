@@ -484,6 +484,14 @@ static u64 j_blocks(int n, const JPlane* p) {
 //   LL_BCC  an error added in at most +-32 (eighths: 4 sample values)
 //   LL_BCL  the sum and the count halved when the count reaches 256
 //   LL_BCG  the errors with and without it, each sum less 2^-5 of itself
+// and (version 37; measured on the same) each prediction's error for the
+// blend partly the mean of its errors at the six samples around (W, N, NW,
+// NE, WW, NEE), its tracked error the rest:
+//   LL_LW   that part in 64ths: in a camera's mosaic (period 2 or 4, not
+//           near-lossless) 8 (LL_LWM), else 16; the parts in 256ths (the
+//           mean's to the nearest, of the six errors' sum)
+//   LL_LTR  the errors then tracked at the rate 2^-7 in a mosaic (LL_LTRM),
+//           else 2^-4 (LL_TR before)
 #ifndef LL_PAR
 #define LL_PAR (y & 1) | (X >= Xh) << 1
 #endif
@@ -546,6 +554,18 @@ static u64 j_blocks(int n, const JPlane* p) {
 #endif
 #ifndef LL_BCG
 #define LL_BCG 5
+#endif
+#ifndef LL_LWM
+#define LL_LWM 8
+#endif
+#ifndef LL_LW
+#define LL_LW 16
+#endif
+#ifndef LL_LTRM
+#define LL_LTRM 7
+#endif
+#ifndef LL_LTR
+#define LL_LTR 4
 #endif
 // (LL_NFT, LL_NPT: with the frame before as context, version 11, the fits'
 // inputs from it and the predictions from it)
@@ -2231,6 +2251,24 @@ struct JModel : Model<f_DEC, LV> {
     for (int X = -PAD; X < M + PAD; X++) mrow[X] = mid;
     i16* rrow[2] = {rsb.data() + PAD, rsb.data() + RS + PAD};
     const i16* zrow = rsb.data() + 2 * RS + PAD;
+    // (version 37) each prediction's errors (eighths, to 65535) in rows y
+    // and y-1, a row of 0 (above the first), a sample's LL_NE together (0
+    // for those it lacks, to the next multiple of 8); a camera's mosaic's
+    // part of them and its rate of the errors' tracking, else the rest's
+    enum { LL_NE = 24 };
+    static_assert(LL_NP + LL_NPT + LL_ND <= LL_NE && LL_NE % 8 == 0, "a sample's errors");
+    const bool mosaic = !nr && (per == 2 || per == 4);
+    const int lw = mosaic ? LL_LWM : LL_LW, ltr = !ji.llle ? LL_TR : mosaic ? LL_LTRM : LL_LTR;
+    static_assert(LL_LW >= 0 && LL_LW <= 64 && LL_LWM >= 0 && LL_LWM <= 64, "the neighbours' parts");
+    const u32 lka = (u32)(256 - 4 * lw), lkb = (u32)(8 * lw + 1) / 3;  // in 256ths: the error's, the sum's
+    Buf<u16> esb;
+    esb.Init();
+    u16 *erow[2] = {nullptr, nullptr}, *ezrow = nullptr;
+    if (ji.llle) {
+      esb.resize((sz)3 * LL_NE * RS);
+      memset(esb.data(), 0, (sz)3 * LL_NE * RS * sizeof(u16));
+      erow[0] = esb.data() + (sz)LL_NE * PAD, erow[1] = esb.data() + (sz)LL_NE * (RS + PAD), ezrow = esb.data() + (sz)LL_NE * (2 * RS + PAD);
+    }
     // per sample of the row, where it is in its plane (kNone: past a cut
     // image's cut, or past the image's last sample)
     const sz kNone = ~(sz)0;
@@ -2296,6 +2334,8 @@ struct JModel : Model<f_DEC, LV> {
       const i32* u2 = y > 1 ? srow[(y + 1) % 3] : u1;
       i16* rc = rrow[y & 1];
       const i16* ru = y ? rrow[(y & 1) ^ 1] : zrow;
+      u16* ec = erow[y & 1];
+      const u16* eu = y ? erow[(y & 1) ^ 1] : ezrow;
       memset(rc - PAD, 0, (sz)RS * sizeof(i16));
       // left of the row: the row above's first samples of each colour
       for (int k = 1; k <= PAD; k++) cur[-k] = u1[(per - k % per) % per];
@@ -2407,8 +2447,27 @@ struct JModel : Model<f_DEC, LV> {
           // the blend, of the predictions' differences from W (weights 1/err^LL_WP)
           i64 ws = 0, wp = 0, we = 0;
           i32 pmx = INT32_MIN, pmn = INT32_MAX;
-          i32 ee[LL_NP + LL_NPT + LL_ND];
-          for (int j = 0; j < np; j++) ee[j] = errs[j];
+          i32 ee[LL_NE];
+          if (ji.llle) {
+            const u16 *a1 = ec + (X - per) * LL_NE, *a2 = ec + (X - 2 * per) * LL_NE, *b0 = eu + X * LL_NE,
+                      *b1 = eu + (X - per) * LL_NE, *b2 = eu + (X + per) * LL_NE, *b3 = eu + (X + 2 * per) * LL_NE;
+#ifdef H264P_AVX2
+            // (eight at once; errs[] read to np only)
+            const __m256i ka = _mm256_set1_epi32((i32)lka), kb = _mm256_set1_epi32((i32)lkb);
+            auto ld = [](const u16* q) { return _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)q)); };
+            for (int g = 0; g < np; g += 8) {
+              const __m256i m = _mm256_cmpgt_epi32(_mm256_set1_epi32(np - g), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+              const __m256i t = _mm256_add_epi32(_mm256_add_epi32(ld(a1 + g), ld(a2 + g)), _mm256_add_epi32(ld(b0 + g), ld(b1 + g)));
+              const __m256i sm = _mm256_add_epi32(t, _mm256_add_epi32(ld(b2 + g), ld(b3 + g)));
+              const __m256i e = _mm256_mullo_epi32(_mm256_maskload_epi32(errs + g, m), ka);
+              _mm256_storeu_si256((__m256i*)(ee + g), _mm256_srli_epi32(_mm256_add_epi32(e, _mm256_mullo_epi32(sm, kb)), 8));
+            }
+#else
+            for (int j = 0; j < np; j++)
+              ee[j] = (i32)(((u32)errs[j] * lka + ((u32)a1[j] + a2[j] + b0[j] + b1[j] + b2[j] + b3[j]) * lkb) >> 8);
+#endif
+          } else
+            for (int j = 0; j < np; j++) ee[j] = errs[j];
 #if LL_TLOC
           if (K) {
             const i64 eS = q_abs((i32)rc[X - per]) + q_abs((i32)ru[X]) + q_abs((i32)ru[X - per]) + q_abs((i32)ru[X + per]);
@@ -2662,11 +2721,30 @@ struct JModel : Model<f_DEC, LV> {
             bc->ea += (i32)q_abs(v8 - pb) - (bc->ea >> LL_BCG);
             bc->eb += (i32)q_abs(v8 - pc) - (bc->eb >> LL_BCG);
           }
+#ifdef H264P_AVX2
+          {
+            // (eight at once; dp[] and errs[] to np only)
+            const __m256i vv = _mm256_set1_epi32(v8), cap = _mm256_set1_epi32(1 << 20);
+            const __m128i sh = _mm_cvtsi32_si128(ltr);
+            for (int g = 0; g < np; g += 8) {
+              const __m256i m = _mm256_cmpgt_epi32(_mm256_set1_epi32(np - g), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+              const __m256i ae = _mm256_and_si256(_mm256_abs_epi32(_mm256_sub_epi32(vv, _mm256_maskload_epi32(dp + g, m))), m);
+              const __m256i tg = _mm256_slli_epi32(_mm256_min_epi32(ae, cap), 2), e = _mm256_maskload_epi32(errs + g, m);
+              _mm256_maskstore_epi32(errs + g, m, _mm256_add_epi32(e, _mm256_sra_epi32(_mm256_sub_epi32(tg, e), sh)));
+              if (ec)
+                _mm_storeu_si128((__m128i*)(ec + X * LL_NE + g), _mm_packus_epi32(_mm256_castsi256_si128(ae), _mm256_extracti128_si256(ae, 1)));
+            }
+          }
+#else
           for (int j = 0; j < np; j++) {
             u32 ae = q_abs(v8 - dp[j]);
             i32 target = 4 * (i32)(ae < (1u << 20) ? ae : (1u << 20));
-            errs[j] += (target - errs[j]) >> LL_TR;
+            errs[j] += (target - errs[j]) >> ltr;
+            if (ec) ec[X * LL_NE + j] = (u16)(ae < 65535 ? ae : 65535);
           }
+          if (ec)
+            for (int j = np; j < ((np + 7) & ~7); j++) ec[X * LL_NE + j] = 0;
+#endif
           if (LL_TWO)
             FF.update(v - W);
           else
@@ -2677,6 +2755,7 @@ struct JModel : Model<f_DEC, LV> {
       for (int k = 1; k <= PAD; k++) cur[M - 1 + k] = cur[M - 1 + k - per * ((k + per - 1) / per)];
       nsamp += (u64)M;
     }
+    esb.Quit();
     sb.Quit(), rsb.Quit(), offs.Quit(), ksb.Quit(), k2b.Quit(), lsb.Quit(), lsx.Quit();
 #undef LL_IX
 #undef LL_XX
