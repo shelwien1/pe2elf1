@@ -178,16 +178,16 @@ and the test corpus's lossless images; times are CPU seconds, compressing and de
 
 | File | Samples | Input | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|
-| Canon EOS 350D, CR2 | 8,185,248 | 10,586,467 | 7,701,422 | -27.25 % | 12.97 s | 14.08 s |
-| Canon EOS 20D, CR2 | 8,486,560 | 7,489,116 | 6,285,816 | -16.07 % | 9.10 s | 8.52 s |
-| Google Pixel, DNG (192 tiles) | 12,582,912 | 13,586,704 | 11,161,202 | -17.85 % | 13.17 s | 12.78 s |
-| Canon EOS 5D Mark III, DNG (384 tiles) | 25,165,824 | 23,206,642 | 19,815,988 | -14.61 % | 30.94 s | 30.05 s |
-| the 350D's CR2 cut at 7,000,000 bytes | 3,791,902 | 7,000,000 | 4,997,448 | -28.61 % | 10.16 s | 10.15 s |
-| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 289,253 | -24.16 % | 0.45 s | 0.48 s |
-| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 411,062 | -10.27 % | 0.39 s | 0.35 s |
+| Canon EOS 350D, CR2 | 8,185,248 | 10,586,467 | 7,697,966 | -27.28 % | 12.97 s | 14.08 s |
+| Canon EOS 20D, CR2 | 8,486,560 | 7,489,116 | 6,284,238 | -16.09 % | 9.10 s | 8.52 s |
+| Google Pixel, DNG (192 tiles) | 12,582,912 | 13,586,704 | 11,159,742 | -17.86 % | 13.17 s | 12.78 s |
+| Canon EOS 5D Mark III, DNG (384 tiles) | 25,165,824 | 23,206,642 | 19,788,816 | -14.73 % | 30.94 s | 30.05 s |
+| the 350D's CR2 cut at 7,000,000 bytes | 3,791,902 | 7,000,000 | 4,996,290 | -28.62 % | 10.16 s | 10.15 s |
+| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 288,693 | -24.31 % | 0.50 s | 0.49 s |
+| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 411,086 | -10.26 % | 0.40 s | 0.40 s |
 | corpus: 16-bit grey, point transform 1, restarts | 60,000 | 88,018 | 81,045 | -7.92 % | 0.07 s | 0.07 s |
 | corpus: 15-bit YCbCr, Y sampled 2x1 (sRAW) | 203,840 | 292,471 | 272,286 | -6.90 % | 0.22 s | 0.22 s |
-| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,542 | -11.39 % | 0.23 s | 0.27 s |
+| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,556 | -11.39 % | 0.24 s | 0.25 s |
 
 The raw files' samples take 5.13 (350D), 5.69 (20D), 6.96 (Pixel) and 6.00 (5D Mark III)
 bits each; the rest of each file is its JPEG previews, recoded as JPEG images, and in the
@@ -206,7 +206,7 @@ CPU seconds, compressing and decompressing:
 | File | Samples | Input | As bytes | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 1024x768 photograph, gray (ffmpeg) | 786,432 | 331,933 | 330,176 | 296,611 | -10.64 % | 0.53 s | 0.48 s |
-| the same in RGB (DCMTK, DICOM, by lines) | 2,359,296 | 1,071,300 | 1,066,067 | 864,411 | -19.31 % | 1.69 s | 1.53 s |
+| the same in RGB (DCMTK, DICOM, by lines) | 2,359,296 | 1,071,300 | 1,066,067 | 853,573 | -20.32 % | 1.86 s | 1.74 s |
 | a gray picture stored as RGB (DCMTK) | 90,000 | 39,024 | 38,173 | 14,635 | -62.50 % | 0.06 s | 0.05 s |
 | pydicom's `MR_small_jpeg_ls_lossless.dcm`, 16 bits | 4,096 | 6,124 | 5,165 | 4,568 | -25.41 % | 0.01 s | 0.01 s |
 | pydicom's CT, 16 bits (CharLS) | 16,384 | 14,251 | 14,261 | 12,905 | -9.44 % | 0.02 s | 0.02 s |
@@ -223,13 +223,13 @@ as bytes; times as above):
 | 1024x768 photograph, gray (CharLS) | 2 | 156,900 | 154,668 | 135,173 | -13.85 % | 0.42 s | 0.38 s |
 | the same, NEAR 7 | 7 | 83,008 | 80,451 | 66,526 | -19.86 % | 0.30 s | 0.28 s |
 | the same in 12 bits | 5 | 101,294 | 98,584 | 83,316 | -17.75 % | 0.33 s | 0.30 s |
-| the same in RGB, by components (CharLS) | 3 | 443,696 | 432,783 | 328,248 | -26.02 % | 1.29 s | 1.19 s |
-| by lines (DCMTK's default, DICOM) | 2 | 530,532 | 519,074 | 402,899 | -24.06 % | 1.41 s | 1.26 s |
-| by samples (DCMTK, DICOM) | 2 | 545,006 | 496,348 | 393,247 | -27.85 % | 1.60 s | 1.41 s |
-| 1536x1536 crop of a photograph, RGB by samples | 2 | 503,076 | 403,190 | 293,615 | -41.64 % | 2.67 s | 2.43 s |
+| the same in RGB, by components (CharLS) | 3 | 443,696 | 432,783 | 325,059 | -26.74 % | 1.44 s | 1.32 s |
+| by lines (DCMTK's default, DICOM) | 2 | 530,532 | 519,074 | 399,937 | -24.62 % | 1.47 s | 1.33 s |
+| by samples (DCMTK, DICOM) | 2 | 545,006 | 496,348 | 388,744 | -28.67 % | 1.74 s | 1.52 s |
+| 1536x1536 crop of a photograph, RGB by samples | 2 | 503,076 | 403,190 | 292,662 | -41.83 % | 3.05 s | 2.79 s |
 | pydicom's CT, 16 bits (CharLS) | 3 | 8,570 | 8,574 | 7,159 | -16.46 % | 0.02 s | 0.02 s |
 | 15 frames of footage, 640x480, gray (DICOM) | 2 | 242,928 | 217,036 | 155,651 | -35.93 % | 1.76 s | 1.61 s |
-| 10 frames of it in RGB, by samples (DICOM) | 2 | 482,484 | 439,946 | 345,965 | -28.30 % | 3.95 s | 3.65 s |
+| 10 frames of it in RGB, by samples (DICOM) | 2 | 482,484 | 439,946 | 339,191 | -29.70 % | 4.42 s | 4.15 s |
 
 A DICOM file holds a series' frames one after another, each a JPEG image. Lossless frames
 (SOF3 or JPEG-LS) take the frame before them, and the one before that, as context where the
@@ -247,8 +247,8 @@ Where the frames do not predict each other (a pan, CT slices 10 mm apart, a came
 tiles, which share a frame) they are coded alone, for up to 3 bytes more each.
 
 A 300x100 RGB picture codes to the same size (its samples 33,867 bytes) whichever way the
-JPEG-LS file interleaves its components: by components (CharLS) 41,700 to 33,909, by lines
-(DCMTK) 42,108 to 34,160, by samples (CharLS) 41,233 to 33,905. Noise takes about 10 bytes
+JPEG-LS file interleaves its components: by components (CharLS) 41,700 to 33,156, by lines
+(DCMTK) 42,108 to 33,407, by samples (CharLS) 41,233 to 33,152. Noise takes about 10 bytes
 more than as bytes; so does a flat image, which JPEG-LS codes in runs (5000x40: 69 bytes
 against 50).
 
