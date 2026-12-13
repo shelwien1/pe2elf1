@@ -272,33 +272,29 @@ struct jols {
 #endif
 
 // two fits of the same inputs and targets that forget at different rates
-// (the lossless model's): an update's products summed once, in s, and
-// added to both at each solve: the same sums as updating each
+// (the lossless model's): the inputs and targets since the last solve kept
+// (16-bit: the inputs are within +-32767, j_sat16(), and so is the target),
+// their products summed at the solve, each cell's over the samples at once
+// (in the AVX2 path 16 of them by _mm256_madd_epi16: a pair of products is
+// under 2^31), and added to both: the same sums as updating each
 struct jols2 {
   jols f[2];
   void Init(int n, int d0, int d1) {
     f[0].Init(n, d0), f[1].Init(n, d1);
 #ifndef PJ_REF_FLOAT
-    s.Init(n, 0), cnt = 0;
+    cnt = 0, memset(xs, 0, sizeof xs), memset(ys, 0, sizeof ys);
 #endif
   }
-  void Quit() {
-    f[0].Quit(), f[1].Quit();
-#ifndef PJ_REF_FLOAT
-    s.Quit();
-#endif
-  }
+  void Quit() { f[0].Quit(), f[1].Quit(); }
   // the target of the inputs both last predicted from
   void update(i32 y) {
 #ifndef PJ_REF_FLOAT
-    s.accum(f[0].x, y);
+    const i32* x = f[0].x;
+    for (int i = 0; i < f[0].n4; i++) xs[i][cnt] = (i16)x[i];
+    ys[cnt] = (i16)q_clamp<i32>(y, -32767, 32767);
     if (++cnt >= JOLS_INTERVAL) {
-      // the sums added to both fits' and cleared, then the solves
       cnt = 0;
-      const sz na = (sz)s.n * s.n4;
-      i64 *a0 = f[0].A, *a1 = f[1].A, *as = s.A;
-      for (sz i = 0; i < na; i++) a0[i] += as[i], a1[i] += as[i], as[i] = 0;
-      for (int i = 0; i < s.n; i++) f[0].b[i] += s.b[i], f[1].b[i] += s.b[i], s.b[i] = 0;
+      merge();
       f[0].solve(), f[1].solve();
     }
 #else
@@ -307,8 +303,64 @@ struct jols2 {
   }
 #ifndef PJ_REF_FLOAT
  private:
-  jols s;
+  // the samples since the last solve: input i's in xs[i] (zeros past n), the
+  // targets in ys
+  i16 xs[JF_MAX + 4][JOLS_INTERVAL];
+  i16 ys[JOLS_INTERVAL];
   int cnt;
+  static_assert(JOLS_INTERVAL <= 64, "the fits' samples between solves");
+  // the sums of the samples' products into both fits' A (row i from its
+  // group of four on, as jols::accum()) and b
+  void merge() {
+    const int n = f[0].n, n4 = f[0].n4;
+    i64 *a0 = f[0].A, *a1 = f[1].A;
+#ifdef H264P_AVX2
+    if (JOLS_INTERVAL == 16) {
+      // four cells' sums of 16 products: the pairs' (madd), widened and
+      // added in pairs, the four reduced into one register
+      auto sum4 = [](__m256i m0, __m256i m1, __m256i m2, __m256i m3) -> __m256i {
+        auto wide = [](__m256i m) {
+          return _mm256_add_epi64(_mm256_cvtepi32_epi64(_mm256_castsi256_si128(m)),
+                                  _mm256_cvtepi32_epi64(_mm256_extracti128_si256(m, 1)));
+        };
+        const __m256i s0 = wide(m0), s1 = wide(m1), s2 = wide(m2), s3 = wide(m3);
+        const __m256i t0 = _mm256_add_epi64(_mm256_unpacklo_epi64(s0, s1), _mm256_unpackhi_epi64(s0, s1));
+        const __m256i t1 = _mm256_add_epi64(_mm256_unpacklo_epi64(s2, s3), _mm256_unpackhi_epi64(s2, s3));
+        return _mm256_add_epi64(_mm256_permute2x128_si256(t0, t1, 0x20), _mm256_permute2x128_si256(t0, t1, 0x31));
+      };
+      auto ld = [](const i16* p) { return _mm256_loadu_si256((const __m256i*)p); };
+      for (int i = 0; i < n; i++) {
+        const __m256i xi = ld(xs[i]);
+        i64 *r0 = a0 + (sz)i * n4, *r1 = a1 + (sz)i * n4;
+        for (int j = i & ~3; j < n4; j += 4) {
+          const __m256i s = sum4(_mm256_madd_epi16(xi, ld(xs[j])), _mm256_madd_epi16(xi, ld(xs[j + 1])),
+                                 _mm256_madd_epi16(xi, ld(xs[j + 2])), _mm256_madd_epi16(xi, ld(xs[j + 3])));
+          _mm256_storeu_si256((__m256i*)(r0 + j), _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)(r0 + j)), s));
+          _mm256_storeu_si256((__m256i*)(r1 + j), _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)(r1 + j)), s));
+        }
+      }
+      const __m256i vy = ld(ys);
+      for (int i = 0; i < n4; i += 4) {
+        const __m256i s = sum4(_mm256_madd_epi16(ld(xs[i]), vy), _mm256_madd_epi16(ld(xs[i + 1]), vy),
+                               _mm256_madd_epi16(ld(xs[i + 2]), vy), _mm256_madd_epi16(ld(xs[i + 3]), vy));
+        i64 *b0 = f[0].b + i, *b1 = f[1].b + i;
+        _mm256_storeu_si256((__m256i*)b0, _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)b0), s));
+        _mm256_storeu_si256((__m256i*)b1, _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)b1), s));
+      }
+      return;
+    }
+#endif
+    for (int i = 0; i < n; i++) {
+      for (int j = i & ~3; j < n4; j++) {
+        i64 s = 0;
+        for (int k = 0; k < JOLS_INTERVAL; k++) s += (i64)xs[i][k] * xs[j][k];
+        a0[(sz)i * n4 + j] += s, a1[(sz)i * n4 + j] += s;
+      }
+      i64 s = 0;
+      for (int k = 0; k < JOLS_INTERVAL; k++) s += (i64)xs[i][k] * ys[k];
+      f[0].b[i] += s, f[1].b[i] += s;
+    }
+  }
 #endif
 };
 
