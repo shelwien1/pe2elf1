@@ -498,6 +498,15 @@ static u64 j_blocks(int n, const JPlane* p) {
 // from its colour's row (y - 2), the predictions from the kept frame
 // weighted (LL_TLOC) from that error rather than the class's, and the slow
 // fit's forgetting LL_FD2B (8)
+// and (version 39; measured on the same) two predictions more, from fits of
+// the predictions before them (their differences from W; a stacking), fast
+// and slow, at the class:
+//   LL_SFD  the fast one's forgetting, A -= A >> 4 at each solve; LL_SFD2
+//           the slow one's (7)
+//   LL_SFS  both solved at every 4th batch of samples (JOLS_INTERVAL), not
+//           each (the forgetting per solve so 4 times as much)
+//   LL_SGS  the blend without those two taken where it has erred less, by
+//           class and activity: the errors' sums each less 2^-10 of itself
 #ifndef LL_PAR
 #define LL_PAR (y & 1) | (X >= Xh) << 1
 #endif
@@ -579,9 +588,23 @@ static u64 j_blocks(int n, const JPlane* p) {
 #ifndef LL_FD2B
 #define LL_FD2B 8
 #endif
+#ifndef LL_SFD
+#define LL_SFD 4
+#endif
+#ifndef LL_SFD2
+#define LL_SFD2 7
+#endif
+#ifndef LL_SFS
+#define LL_SFS 4
+#endif
+#ifndef LL_SGS
+#define LL_SGS 10
+#endif
 // (LL_NFT, LL_NPT: with the frame before as context, version 11, the fits'
 // inputs from it and the predictions from it)
-enum { LL_NP = 12, LL_NF = 13 + LL_RIN, LL_NK = 4 << LL_KB, LL_NFT = 8, LL_NPT = 6 };
+// (LL_NPX: version 39's, the fits')
+enum { LL_NP = 12, LL_NF = 13 + LL_RIN, LL_NK = 4 << LL_KB, LL_NFT = 8, LL_NPT = 6, LL_NPX = 2 };
+static_assert(LL_SFS >= 1 && LL_SGS >= 1 && LL_SGS <= 12, "version 39's fits");
 static_assert((int)LL_NF + LL_NFT + LL_NX <= (int)JF_MAX && LL_RIN <= 7 && LL_ND >= 2 && LL_ND <= 3 && LL_NX <= 3,
               "the lossless fits' inputs");
 // (version 36) 2^22 / (n + LL_BCK) rounded up: code_ll_group()'s correction,
@@ -685,6 +708,9 @@ struct JModel : Model<f_DEC, LV> {
   // lossless images (code_ll()): the fits and the predictions' errors by
   // class, the samples coded (the mixers' rate), the tables' rows
   jols2 lfit[LL_NK];  // the fast and the slow fit (LL_FD, LL_FD2)
+  // (version 39) the fits of the predictions, without and with the frame
+  // before (each of as many inputs as its class's predictions)
+  jols2 lsfit[2][LL_NK];
   i32 ll_nl[LL_NK][16];  // the blend's error by class and level (as ll_err's)
   // (version 36) by context, without and with the frame before
   // (code_ll_group()): the blend's errors' sum and count, the sums of its
@@ -695,7 +721,10 @@ struct JModel : Model<f_DEC, LV> {
     u32 n;
   };
   LlBc ll_bc[2][LL_NK][2048];
-  i32 ll_err[LL_NK][LL_NP + LL_ND];
+  // (version 39) by context as ll_bc and activity's class: the sums of the
+  // blend's errors' magnitudes with the fits' predictions and without
+  u32 ll_sg[2][LL_NK][16][2];
+  i32 ll_err[LL_NK][LL_NP + LL_ND + LL_NPX];
   u64 nsamp;
   int lcapb;
   bool ll_on;
@@ -714,7 +743,7 @@ struct JModel : Model<f_DEC, LV> {
   int lk2_nc, lk2_w[4], lk2_h[4];
   jols2 tlfit[LL_NK];
   i32 tll_nl[LL_NK][16];
-  i32 tll_err[LL_NK][LL_NP + LL_NPT + LL_ND];
+  i32 tll_err[LL_NK][LL_NP + LL_NPT + LL_ND + LL_NPX];
   bool ltm_on;
   // --- the part's
   JPlane pl[4];
@@ -808,10 +837,12 @@ struct JModel : Model<f_DEC, LV> {
     }
     if (ll_on) {
       for (auto& f : lfit) f.Quit();
+      for (auto& f : lsfit[0]) f.Quit();
       ll_on = false;
     }
     if (ltm_on) {
       for (auto& f : tlfit) f.Quit();
+      for (auto& f : lsfit[1]) f.Quit();
       ltm_on = false;
     }
     for (int c = 0; c < lk_nc; c++) mem_free(lk[c]);
@@ -2043,10 +2074,11 @@ struct JModel : Model<f_DEC, LV> {
     if (!ll_on) {
       for (int k = 0; k < LL_NK; k++) {
         lfit[k].Init(LL_NF + (ji.lldf ? LL_NX : 0), LL_FD, ji.lle2 ? LL_FD2B : LL_FD2);
-        for (int j = 0; j < LL_NP + LL_ND; j++) ll_err[k][j] = 256;
+        lsfit[0][k].Init(0, LL_SFD, LL_SFD2, LL_SFS);  // (its size at its first use)
+        for (int j = 0; j < LL_NP + LL_ND + LL_NPX; j++) ll_err[k][j] = 256;
         for (int j = 0; j < 16; j++) ll_nl[k][j] = 256;
       }
-      memset(ll_bc, 0, sizeof ll_bc);
+      memset(ll_bc, 0, sizeof ll_bc), memset(ll_sg, 0, sizeof ll_sg);
       ll_on = true;
     }
     u64 total = 0;
@@ -2073,7 +2105,8 @@ struct JModel : Model<f_DEC, LV> {
           if (!ltm_on) {
             for (int k = 0; k < LL_NK; k++) {
               tlfit[k].Init(LL_NF + LL_NFT + (ji.lldf ? LL_NX : 0), LL_FD, ji.lle2 ? LL_FD2B : LL_FD2);
-              for (int j = 0; j < LL_NP + LL_NPT + LL_ND; j++) tll_err[k][j] = 256;
+              lsfit[1][k].Init(0, LL_SFD, LL_SFD2, LL_SFS);
+              for (int j = 0; j < LL_NP + LL_NPT + LL_ND + LL_NPX; j++) tll_err[k][j] = 256;
               for (int j = 0; j < 16; j++) tll_nl[k][j] = 256;
             }
             ltm_on = true;
@@ -2268,8 +2301,8 @@ struct JModel : Model<f_DEC, LV> {
     // a sample's LL_NE together (0 for those it lacks, to the next multiple
     // of 8); a camera's mosaic's part of them and its rate of the errors'
     // tracking, else the rest's
-    enum { LL_NE = 24 };
-    static_assert(LL_NP + LL_NPT + LL_ND <= LL_NE && LL_NE % 8 == 0, "a sample's errors");
+    enum { LL_NE = (LL_NP + LL_NPT + LL_ND + LL_NPX + 7) & ~7 };
+    static_assert(LL_NP + LL_NPT + LL_ND + LL_NPX <= LL_NE && LL_NE % 8 == 0 && (int)LL_NE <= (int)JF_MAX, "a sample's errors");
     const bool mosaic = !nr && (per == 2 || per == 4);
     const int lw = mosaic ? LL_LWM : LL_LW, ltr = !ji.llle ? LL_TR : mosaic ? LL_LTRM : LL_LTR;
     static_assert(LL_LW >= 0 && LL_LW <= 64 && LL_LWM >= 0 && LL_LWM <= 64 && LL_LCW >= 0 && LL_LCW <= 4, "the neighbours' parts");
@@ -2401,7 +2434,7 @@ struct JModel : Model<f_DEC, LV> {
           jols& F2 = FF.f[1];
           i32* errs = K ? tll_err[k] : ll_err[k];
           int np = LL_NP;
-          i32 dp[LL_NP + LL_NPT + LL_ND];
+          i32 dp[LL_NP + LL_NPT + LL_ND + LL_NPX];
           dp[0] = 8 * W, dp[1] = 8 * N, dp[2] = 8 * q_clamp<i32>(W + N - NW, 0, maxv);
           {
             i32 mx = W > N ? W : N, mn = W < N ? W : N;
@@ -2464,8 +2497,29 @@ struct JModel : Model<f_DEC, LV> {
             dp[11] = 8 * W + (i32)q_clamp<i64>(fs2 >> 13, -((i64)1 << 22), (i64)1 << 22);
           } else
             dp[11] = dp[10];
+          // (version 39) two more from the fits of those before them, fast and
+          // slow: their differences from W (but W's own, 0) the inputs
+          jols2* SF = nullptr;
+          if (ji.llsf) {
+            SF = &lsfit[K ? 1 : 0][k];
+            const int ns = np - 1;
+            if (SF->f[0].n != ns) {
+              // (a class's predictions change only with the image's kind:
+              // the fits start again)
+              SF->Quit(), SF->Init(ns, LL_SFD, LL_SFD2, LL_SFS);
+              memset(SF->f[0].w, 0, sizeof SF->f[0].w), memset(SF->f[1].w, 0, sizeof SF->f[1].w);
+            }
+            alignas(16) i32 sx[LL_NE];
+            for (int j = 0; j < ns; j++) sx[j] = j_sat16(dp[j + 1] - 8 * W);
+            for (int j = ns; j < ((ns + 3) & ~3); j++) sx[j] = 0;
+            const i64 s0 = SF->f[0].predict(sx), s1 = SF->f[1].predict(sx);
+            dp[np++] = 8 * W + (i32)q_clamp<i64>(s0 >> 16, -((i64)1 << 22), (i64)1 << 22);
+            dp[np++] = 8 * W + (i32)q_clamp<i64>(s1 >> 16, -((i64)1 << 22), (i64)1 << 22);
+          }
           // the blend, of the predictions' differences from W (weights 1/err^LL_WP)
           i64 ws = 0, wp = 0, we = 0;
+          i64 ws2, wp2, we2;  // (version 39) without the fits' two
+          const int nb2 = SF ? np - LL_NPX : np;
           i32 pmx = INT32_MIN, pmn = INT32_MAX;
           i32 ee[LL_NE];
           if (ji.llle) {
@@ -2523,17 +2577,31 @@ struct JModel : Model<f_DEC, LV> {
           for (int j = 1; j < np; j++) emin = ee[j] < emin ? ee[j] : emin;
           emin = emin > 1 ? emin : 1;
           const u64 einv = ((u64)1 << 40) / (u64)emin;
-          for (int j = 0; j < np; j++) {
+          auto blend = [&](int j) {
             i64 e = q_clamp<i32>(ee[j], 1, 1 << 19);
             const u64 rr = ((u64)e * einv) >> 32;
             i64 wt = ll_weight((u32)(rr < ((u64)1 << 30) ? rr : (u64)1 << 30));
             i64 d = q_clamp<i64>((i64)dp[j] - 8 * W, -((i64)1 << 19), (i64)1 << 19);
             ws += wt, wp += wt * d, we += wt * e;
+          };
+          for (int j = 0; j < nb2; j++) blend(j);
+          ws2 = ws, wp2 = wp, we2 = we;
+          for (int j = nb2; j < np; j++) blend(j);
+          for (int j = 0; j < np; j++)
             if (j != LL_NP - 1) pmx = dp[j] > pmx ? dp[j] : pmx, pmn = dp[j] < pmn ? dp[j] : pmn;
-          }
           i32 p = 8 * W + (i32)(wp / ws);
-          const i32 econf = (i32)(we / ws);
+          i32 econf = (i32)(we / ws);
           const u32 dh = q_abs(W - WW) + q_abs(N - NW) + q_abs(NE - N), dv = q_abs(W - NW) + q_abs(N - NN) + q_abs(NE - NNE);
+          // (version 39) the blend without the fits' two where that has
+          // erred less, by class and activity (the weights 1 at least: ws2
+          // is not 0)
+          const i32 pf = p, pn = SF ? 8 * W + (i32)(wp2 / ws2) : p;
+          u32* sg = nullptr;
+          if (SF) {
+            const u32 ga = q_mb((dh + dv) >> lsh);
+            sg = ll_sg[K ? 1 : 0][k][ga < 15 ? ga : 15];
+            if (sg[1] < sg[0]) p = pn, econf = (i32)(we2 / ws2);
+          }
           // (version 36) plus the mean of its errors (before this) in its
           // context, where that has erred less there: which side of it the
           // samples around and two extrapolations are on, and the
@@ -2789,6 +2857,11 @@ struct JModel : Model<f_DEC, LV> {
             FF.update(v - W);
           else
             F.update(v - W);
+          if (SF) {
+            SF->update(v8 - 8 * W);
+            const u32 ef = q_abs(v8 - pf), en = q_abs(v8 - pn), cap = 1u << 19;
+            sg[0] += (ef < cap ? ef : cap) - (sg[0] >> LL_SGS), sg[1] += (en < cap ? en : cap) - (sg[1] >> LL_SGS);
+          }
         }
       }
       // right of the row: its last samples of each colour

@@ -279,10 +279,12 @@ struct jols {
 // under 2^31), and added to both: the same sums as updating each
 struct jols2 {
   jols f[2];
-  void Init(int n, int d0, int d1) {
+  // sd: both solved at every sd-th batch of JOLS_INTERVAL samples, not each
+  // (the reference fits' solve at each)
+  void Init(int n, int d0, int d1, int sd = 1) {
     f[0].Init(n, d0), f[1].Init(n, d1);
 #ifndef PJ_REF_FLOAT
-    cnt = 0, memset(xs, 0, sizeof xs), memset(ys, 0, sizeof ys);
+    cnt = 0, sdiv = sd, nb = 0, memset(xs, 0, sizeof xs), memset(ys, 0, sizeof ys);
 #endif
   }
   void Quit() { f[0].Quit(), f[1].Quit(); }
@@ -295,7 +297,7 @@ struct jols2 {
     if (++cnt >= JOLS_INTERVAL) {
       cnt = 0;
       merge();
-      f[0].solve(), f[1].solve();
+      if (++nb >= sdiv) nb = 0, f[0].solve(), f[1].solve();
     }
 #else
     f[0].update(y), f[1].update(y);
@@ -307,7 +309,7 @@ struct jols2 {
   // targets in ys
   i16 xs[JF_MAX + 4][JOLS_INTERVAL];
   i16 ys[JOLS_INTERVAL];
-  int cnt;
+  int cnt, sdiv, nb;  // (nb: the batches since the last solve)
   static_assert(JOLS_INTERVAL <= 64, "the fits' samples between solves");
   // the sums of the samples' products into both fits' A (row i from its
   // group of four on, as jols::accum()) and b
