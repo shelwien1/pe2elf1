@@ -476,6 +476,14 @@ static u64 j_blocks(int n, const JPlane* p) {
 //           of those) and, in a mosaic of period 3, the one before that
 //           (the sample two to the left: its median)
 //   LL_NX   inputs of the fits from it: LNW, LNE, LWW less W
+// and (version 36; measured on the same) the blend's prediction plus the
+// mean of its errors in its context (CALIC's error feedback), where the
+// context's errors with it have been less than without:
+//   LL_BCK  the sum over the count plus 16 (a context seen seldom moves the
+//           prediction little)
+//   LL_BCC  an error added in at most +-32 (eighths: 4 sample values)
+//   LL_BCL  the sum and the count halved when the count reaches 256
+//   LL_BCG  the errors with and without it, each sum less 2^-5 of itself
 #ifndef LL_PAR
 #define LL_PAR (y & 1) | (X >= Xh) << 1
 #endif
@@ -527,11 +535,34 @@ static u64 j_blocks(int n, const JPlane* p) {
 #ifndef LL_TD3
 #define LL_TD3 1
 #endif
+#ifndef LL_BCK
+#define LL_BCK 16
+#endif
+#ifndef LL_BCC
+#define LL_BCC 32
+#endif
+#ifndef LL_BCL
+#define LL_BCL 256
+#endif
+#ifndef LL_BCG
+#define LL_BCG 5
+#endif
 // (LL_NFT, LL_NPT: with the frame before as context, version 11, the fits'
 // inputs from it and the predictions from it)
 enum { LL_NP = 12, LL_NF = 13 + LL_RIN, LL_NK = 4 << LL_KB, LL_NFT = 8, LL_NPT = 6 };
 static_assert((int)LL_NF + LL_NFT + LL_NX <= (int)JF_MAX && LL_RIN <= 7 && LL_ND >= 2 && LL_ND <= 3 && LL_NX <= 3,
               "the lossless fits' inputs");
+// (version 36) 2^22 / (n + LL_BCK) rounded up: code_ll_group()'s correction,
+// a context's sum over its count n plus LL_BCK (truncated), as a product
+// (exact for every |sum| < 2^13 and divisor 16 to 271, tried in full)
+static_assert(LL_BCK >= 16 && LL_BCK + LL_BCL <= 272 && LL_BCC * (LL_BCL - 1) < 8192, "the correction's reciprocals");
+struct LlBcRcp {
+  u32 t[LL_BCL];
+  constexpr LlBcRcp() : t() {
+    for (int n = 0; n < LL_BCL; n++) t[n] = ((1u << 22) + (u32)(n + LL_BCK) - 1) / (u32)(n + LL_BCK);
+  }
+};
+static constexpr LlBcRcp ll_bc_rcp{};
 // 2^32 / (256 + i): the weights of code_ll_group()'s blend without a division each
 struct LlRcp {
   u32 t[256];
@@ -623,6 +654,15 @@ struct JModel : Model<f_DEC, LV> {
   // class, the samples coded (the mixers' rate), the tables' rows
   jols2 lfit[LL_NK];  // the fast and the slow fit (LL_FD, LL_FD2)
   i32 ll_nl[LL_NK][16];  // the blend's error by class and level (as ll_err's)
+  // (version 36) by context, without and with the frame before
+  // (code_ll_group()): the blend's errors' sum and count, the sums of its
+  // errors' magnitudes without the correction and with it (one record, one
+  // cache line)
+  struct alignas(16) LlBc {
+    i32 s, ea, eb;
+    u32 n;
+  };
+  LlBc ll_bc[2][LL_NK][2048];
   i32 ll_err[LL_NK][LL_NP + LL_ND];
   u64 nsamp;
   int lcapb;
@@ -1974,6 +2014,7 @@ struct JModel : Model<f_DEC, LV> {
         for (int j = 0; j < LL_NP + LL_ND; j++) ll_err[k][j] = 256;
         for (int j = 0; j < 16; j++) ll_nl[k][j] = 256;
       }
+      memset(ll_bc, 0, sizeof ll_bc);
       ll_on = true;
     }
     u64 total = 0;
@@ -2391,11 +2432,29 @@ struct JModel : Model<f_DEC, LV> {
             ws += wt, wp += wt * d, we += wt * e;
             if (j != LL_NP - 1) pmx = dp[j] > pmx ? dp[j] : pmx, pmn = dp[j] < pmn ? dp[j] : pmn;
           }
-          const i32 p = 8 * W + (i32)(wp / ws), econf = (i32)(we / ws);
+          i32 p = 8 * W + (i32)(wp / ws);
+          const i32 econf = (i32)(we / ws);
+          const u32 dh = q_abs(W - WW) + q_abs(N - NW) + q_abs(NE - N), dv = q_abs(W - NW) + q_abs(N - NN) + q_abs(NE - NNE);
+          // (version 36) plus the mean of its errors (before this) in its
+          // context, where that has erred less there: which side of it the
+          // samples around and two extrapolations are on, and the
+          // activity's class
+          const i32 pb = p;
+          i32 pc = p;
+          LlBc* bc = nullptr;
+          if (ji.llbc) {
+            const i32 pu = (p + 7) >> 3;  // 8 x < p: x < pu (p/8 rounded up)
+            const u32 t = (u32)(W < pu) | (u32)(N < pu) << 1 | (u32)(NW < pu) << 2 | (u32)(NE < pu) << 3 | (u32)(WW < pu) << 4 |
+                          (u32)(NN < pu) << 5 | (u32)(2 * N - NN < pu) << 6 | (u32)(2 * W - WW < pu) << 7;
+            const u32 c = t << 3 | q_mb((dh + dv) >> lsh) >> 1;
+            bc = &ll_bc[K ? 1 : 0][k][c];
+            const u32 sa = q_abs(bc->s), qa = (sa * ll_bc_rcp.t[bc->n]) >> 22;
+            pc = q_clamp<i32>(p + (bc->s < 0 ? -(i32)qa : (i32)qa), 0, 8 * maxv);
+            p = bc->eb <= bc->ea ? pc : q_clamp<i32>(p, 0, 8 * maxv);
+          }
           const i32 pi = q_clamp<i32>((p + 4) >> 3, 0, maxv);
           const i32 p8 = p - 8 * pi;
           const i32 rW = rc[X - per], rN = ru[X], rNW = ru[X - per], rNE = ru[X + per];
-          u32 dh = q_abs(W - WW) + q_abs(N - NW) + q_abs(NE - N), dv = q_abs(W - NW) + q_abs(N - NN) + q_abs(NE - NNE);
           H_ls_v D;
           D.cls = col, D.par = par;
           D.conf = (int)q_mb((u32)econf >> (5 + lsh));
@@ -2596,6 +2655,12 @@ struct JModel : Model<f_DEC, LV> {
           {
             u32 ae = q_abs(v8 - p);
             nl += (4 * (i32)(ae < (1u << 20) ? ae : (1u << 20)) - nl) >> 5;
+          }
+          if (bc) {
+            bc->s += q_clamp<i32>(v8 - pb, -LL_BCC, LL_BCC);
+            if (++bc->n >= LL_BCL) bc->s /= 2, bc->n /= 2;
+            bc->ea += (i32)q_abs(v8 - pb) - (bc->ea >> LL_BCG);
+            bc->eb += (i32)q_abs(v8 - pc) - (bc->eb >> LL_BCG);
           }
           for (int j = 0; j < np; j++) {
             u32 ae = q_abs(v8 - dp[j]);
