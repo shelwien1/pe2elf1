@@ -26,16 +26,16 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2 and run
 on one core of the same x86-64 machine; times are user plus system CPU seconds, the least of
-three runs of each file, totals over each set:
+three runs of each file, totals over each set (version 45):
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 629,205 | -3.71 % | 3.06 s, 2.09 s | 3.03 s, 2.06 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,172,967 | -2.84 % | 9.52 s, 6.39 s | 9.55 s, 6.65 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,844,093 | -6.23 % | 29.21 s, 19.06 s | 28.62 s, 19.08 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,975,534 | -7.15 % | 18.43 s, 11.74 s | 17.90 s, 11.73 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,951 | -13.52 % | 0.24 s, 0.19 s | 0.24 s, 0.19 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,124 | -1.72 % | 1.20 s, 0.74 s | 1.23 s, 0.79 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 626,279 | -4.16 % | 3.30 s, 2.33 s | 3.40 s, 2.21 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,165,304 | -3.18 % | 9.85 s, 6.99 s | 9.87 s, 7.00 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,822,216 | -6.58 % | 30.84 s, 20.29 s | 30.12 s, 20.38 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,967,064 | -7.41 % | 18.98 s, 12.16 s | 17.97 s, 12.04 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,899 | -13.66 % | 0.22 s, 0.17 s | 0.21 s, 0.17 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,124 | -1.72 % | 1.00 s, 0.63 s | 1.05 s, 0.67 s |
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -153,47 +153,48 @@ for the 15 decisions of a half-byte in one cache line, the slots of a context's 
 page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one is coded,
 and no learning from decisions it predicted well (`PLAN.md` section 16).
 
-The images M8 added (`PLAN.md` section 14), made from the photographs and the corpus. Of
-the kinds komla-jpeg supports:
+The images M8 added (`PLAN.md` section 14), made from the photographs and the corpus (sizes
+of version 45). Of the kinds komla-jpeg supports:
 
 | Images | Files | Input | komla-jpeg -3 | pjpg | Size |
 |---|---:|---:|---:|---:|---:|
-| progressive, last refinement scans missing | 9 | 193,272 | 152,855 | 139,645 | -8.64 % |
-| with Exif or JFXX thumbnails | 18 | 4,813,895 | 3,467,529 | 3,399,478 | -1.96 % |
-| the same, cut short inside the main image | 6 | 1,595,013 | 1,146,485 | 1,133,084 | -1.17 % |
+| progressive, last refinement scans missing | 9 | 193,272 | 152,855 | 136,847 | -10.47 % |
+| with Exif or JFXX thumbnails | 18 | 4,813,895 | 3,467,529 | 3,366,509 | -2.91 % |
+| the same, cut short inside the main image | 6 | 1,595,013 | 1,146,485 | 1,122,371 | -2.10 % |
 
 pjpg's archive is the smaller one for each of them, and pjpg is faster on every file,
-compressing and decompressing: 0.48 to 0.79 of komla-jpeg's time on the images missing
-refinement scans, 0.65 and 0.70 of it over the images with thumbnails.
+compressing and decompressing: 0.53 to 0.72 of komla-jpeg's time on the images missing
+refinement scans, 0.68 and 0.69 of it over the images with thumbnails (version 45).
 
 komla-jpeg does not support arithmetic coding or 12-bit samples, so these are measured
 against the input:
 
 | Images | Files | Input | pjpg | Size |
 |---|---:|---:|---:|---:|
-| arithmetic coding (`jpegtran -arithmetic`: sequential and progressive, with and without restarts) | 292 | 45,004,031 | 33,510,693 | -25.54 % |
-| 12-bit, sequential | 6 | 801,482 | 647,882 | -19.16 % |
-| 12-bit, progressive | 6 | 802,470 | 681,275 | -15.10 % |
+| arithmetic coding (`jpegtran -arithmetic`: sequential and progressive, with and without restarts) | 292 | 45,004,031 | 33,187,552 | -26.26 % |
+| 12-bit, sequential | 6 | 801,482 | 642,347 | -19.86 % |
+| 12-bit, progressive | 6 | 802,470 | 675,013 | -15.88 % |
 
 On the arithmetic-coded images pjpg takes about the time it takes on the same images
 Huffman-coded.
 
 Nor does komla-jpeg support lossless JPEG (SOF3), in which Canon's CR2 and DNG raw files hold
 the sensor's samples. Whole raw files (their previews, thumbnails and other bytes included),
-and the test corpus's lossless images; times are CPU seconds, compressing and decompressing:
+and the test corpus's lossless images (version 45, as the tables below); times are CPU seconds,
+compressing and decompressing:
 
 | File | Samples | Input | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|
-| Canon EOS 350D, CR2 | 8,185,248 | 10,586,467 | 7,680,811 | -27.45 % | 12.97 s | 14.08 s |
-| Canon EOS 20D, CR2 | 8,486,560 | 7,489,116 | 6,260,976 | -16.40 % | 9.10 s | 8.52 s |
-| Google Pixel, DNG (192 tiles) | 12,582,912 | 13,586,704 | 11,139,554 | -18.01 % | 13.17 s | 12.78 s |
-| Canon EOS 5D Mark III, DNG (384 tiles) | 25,165,824 | 23,206,642 | 19,728,915 | -14.99 % | 30.94 s | 30.05 s |
-| the 350D's CR2 cut at 7,000,000 bytes | 3,791,902 | 7,000,000 | 4,987,356 | -28.75 % | 10.16 s | 10.15 s |
-| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 286,204 | -24.96 % | 0.46 s | 0.46 s |
-| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 410,228 | -10.45 % | 0.37 s | 0.37 s |
-| corpus: 16-bit grey, point transform 1, restarts | 60,000 | 88,018 | 80,581 | -8.45 % | 0.06 s | 0.06 s |
-| corpus: 15-bit YCbCr, Y sampled 2x1 (sRAW) | 203,840 | 292,471 | 271,564 | -7.15 % | 0.20 s | 0.20 s |
-| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,099 | -11.55 % | 0.23 s | 0.23 s |
+| Canon EOS 350D, CR2 | 8,185,248 | 10,586,467 | 7,666,953 | -27.58 % | 13.80 s | 13.42 s |
+| Canon EOS 20D, CR2 | 8,486,560 | 7,489,116 | 6,260,325 | -16.41 % | 9.01 s | 9.07 s |
+| Google Pixel, DNG (192 tiles) | 12,582,912 | 13,586,704 | 11,143,471 | -17.98 % | 13.00 s | 13.35 s |
+| Canon EOS 5D Mark III, DNG (384 tiles) | 25,165,824 | 23,206,642 | 19,722,763 | -15.01 % | 31.86 s | 32.19 s |
+| the 350D's CR2 cut at 7,000,000 bytes | 3,791,902 | 7,000,000 | 4,973,869 | -28.94 % | 9.43 s | 9.48 s |
+| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 286,092 | -24.99 % | 0.51 s | 0.51 s |
+| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 410,124 | -10.47 % | 0.40 s | 0.41 s |
+| corpus: 16-bit grey, point transform 1, restarts | 60,000 | 88,018 | 80,593 | -8.44 % | 0.06 s | 0.07 s |
+| corpus: 15-bit YCbCr, Y sampled 2x1 (sRAW) | 203,840 | 292,471 | 271,700 | -7.10 % | 0.21 s | 0.21 s |
+| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,030 | -11.58 % | 0.25 s | 0.25 s |
 
 The raw files' samples take 5.11 (350D), 5.67 (20D), 6.95 (Pixel) and 5.98 (5D Mark III)
 bits each; the rest of each file is its JPEG previews, recoded as JPEG images, and in the
@@ -211,10 +212,10 @@ CPU seconds, compressing and decompressing:
 
 | File | Samples | Input | As bytes | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1024x768 photograph, gray (ffmpeg) | 786,432 | 331,933 | 330,176 | 294,322 | -11.33 % | 0.54 s | 0.49 s |
-| the same in RGB (DCMTK, DICOM, by lines) | 2,359,296 | 1,071,300 | 1,066,067 | 841,175 | -21.48 % | 1.72 s | 1.55 s |
-| a gray picture stored as RGB (DCMTK) | 90,000 | 39,024 | 38,173 | 14,623 | -62.53 % | 0.06 s | 0.05 s |
-| pydicom's `MR_small_jpeg_ls_lossless.dcm`, 16 bits | 4,096 | 6,124 | 5,165 | 4,537 | -25.91 % | 0.01 s | 0.01 s |
+| 1024x768 photograph, gray (ffmpeg) | 786,432 | 331,933 | 330,176 | 293,898 | -11.46 % | 0.58 s | 0.54 s |
+| the same in RGB (DCMTK, DICOM, by lines) | 2,359,296 | 1,071,300 | 1,066,067 | 840,688 | -21.53 % | 1.89 s | 1.75 s |
+| a gray picture stored as RGB (DCMTK) | 90,000 | 39,024 | 38,173 | 14,498 | -62.85 % | 0.06 s | 0.05 s |
+| pydicom's `MR_small_jpeg_ls_lossless.dcm`, 16 bits | 4,096 | 6,124 | 5,165 | 4,541 | -25.85 % | 0.01 s | 0.01 s |
 | pydicom's CT, 16 bits (CharLS) | 16,384 | 14,251 | 14,261 | 12,830 | -9.97 % | 0.02 s | 0.02 s |
 
 Near-lossless JPEG-LS images (NEAR above 0, each sample within NEAR of the image's: DICOM's
@@ -226,16 +227,16 @@ as bytes; times as above):
 
 | File | NEAR | Input | Version 17 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1024x768 photograph, gray (CharLS) | 2 | 156,900 | 154,668 | 132,414 | -15.61 % | 0.41 s | 0.37 s |
-| the same, NEAR 7 | 7 | 83,008 | 80,451 | 65,274 | -21.36 % | 0.30 s | 0.27 s |
-| the same in 12 bits | 5 | 101,294 | 98,584 | 81,765 | -19.28 % | 0.33 s | 0.30 s |
-| the same in RGB, by components (CharLS) | 3 | 443,696 | 432,783 | 320,053 | -27.87 % | 1.29 s | 1.17 s |
-| by lines (DCMTK's default, DICOM) | 2 | 530,532 | 519,074 | 392,842 | -25.95 % | 1.39 s | 1.21 s |
-| by samples (DCMTK, DICOM) | 2 | 545,006 | 496,348 | 382,066 | -29.90 % | 1.61 s | 1.39 s |
-| 1536x1536 crop of a photograph, RGB by samples | 2 | 503,076 | 403,190 | 281,077 | -44.13 % | 2.79 s | 2.49 s |
+| 1024x768 photograph, gray (CharLS) | 2 | 156,900 | 154,668 | 132,414 | -15.61 % | 0.45 s | 0.42 s |
+| the same, NEAR 7 | 7 | 83,008 | 80,451 | 65,274 | -21.36 % | 0.33 s | 0.32 s |
+| the same in 12 bits | 5 | 101,294 | 98,584 | 81,765 | -19.28 % | 0.36 s | 0.34 s |
+| the same in RGB, by components (CharLS) | 3 | 443,696 | 432,783 | 320,053 | -27.87 % | 1.47 s | 1.38 s |
+| by lines (DCMTK's default, DICOM) | 2 | 530,532 | 519,074 | 392,842 | -25.95 % | 1.50 s | 1.41 s |
+| by samples (DCMTK, DICOM) | 2 | 545,006 | 496,348 | 382,066 | -29.90 % | 1.74 s | 1.59 s |
+| 1536x1536 crop of a photograph, RGB by samples | 2 | 503,076 | 403,190 | 281,077 | -44.13 % | 3.18 s | 3.07 s |
 | pydicom's CT, 16 bits (CharLS) | 3 | 8,570 | 8,574 | 7,089 | -17.28 % | 0.02 s | 0.02 s |
-| 15 frames of footage, 640x480, gray (DICOM) | 2 | 242,928 | 217,036 | 148,372 | -38.92 % | 1.84 s | 1.71 s |
-| 10 frames of it in RGB, by samples (DICOM) | 2 | 482,484 | 439,946 | 317,941 | -34.10 % | 4.17 s | 3.81 s |
+| 15 frames of footage, 640x480, gray (DICOM) | 2 | 242,928 | 217,036 | 148,372 | -38.92 % | 1.83 s | 1.81 s |
+| 10 frames of it in RGB, by samples (DICOM) | 2 | 482,484 | 439,946 | 317,941 | -34.10 % | 4.30 s | 4.24 s |
 
 A DICOM file holds a series' frames one after another, each a JPEG image. Lossless frames
 (SOF3 or JPEG-LS) take the frame before them, and the one before that, as context where the
@@ -243,11 +244,11 @@ compressor finds they predict it (`version 10` coded each alone):
 
 | File | Frames | Input | Version 10 | pjpg | Size |
 |---|---:|---:|---:|---:|---:|
-| ultrasound, 640x480, gray (16 of pydicom's `color3d_jpeg_baseline.dcm`, CharLS) | 16 | 936,768 | 797,044 | 597,395 | -36.23 % |
-| the same in RGB | 16 | 2,747,254 | 1,486,982 | 880,852 | -67.94 % |
-| MR, 64x64, 16 bits (pydicom's `emri_small_jpeg_ls_lossless.dcm`) | 10 | 42,834 | 34,690 | 33,773 | -21.15 % |
-| footage, 640x480, gray (a motion-JPEG AVI's frames, CharLS) | 15 | 384,920 | 280,134 | 240,679 | -37.47 % |
-| a still scene, 512x480, 12 bits, with noise | 10 | 2,399,228 | 2,328,931 | 2,193,448 | -8.58 % |
+| ultrasound, 640x480, gray (16 of pydicom's `color3d_jpeg_baseline.dcm`, CharLS) | 16 | 936,768 | 797,044 | 596,151 | -36.36 % |
+| the same in RGB | 16 | 2,747,254 | 1,486,982 | 871,179 | -68.29 % |
+| MR, 64x64, 16 bits (pydicom's `emri_small_jpeg_ls_lossless.dcm`) | 10 | 42,834 | 34,690 | 33,757 | -21.19 % |
+| footage, 640x480, gray (a motion-JPEG AVI's frames, CharLS) | 15 | 384,920 | 280,134 | 240,469 | -37.53 % |
+| a still scene, 512x480, 12 bits, with noise | 10 | 2,399,228 | 2,328,931 | 2,192,698 | -8.61 % |
 
 Where the frames do not predict each other (a pan, CT slices 10 mm apart, a camera's DNG
 tiles, which share a frame) they are coded alone, for up to 3 bytes more each.
