@@ -39,6 +39,31 @@ static INLINE jblend j_blend(const i32* preds, const bool* avail, const i32* err
   if (!ws) return {0, 1 << 12};
   return {(i32)(wp / ws), (i32)(we / ws)};
 }
+// version 42: the prediction weighted by j_blend()'s weights squared (each
+// w >> s squared, s leaving the largest about 16 bits, from the least
+// error); the error j_blend()'s, plus twice its prediction's distance from
+// this one
+static INLINE jblend j_blend4(const i32* preds, const bool* avail, const i32* errs, int n) {
+  i32 em = INT32_MAX;
+  for (int j = 0; j < n; j++) {
+    const i32 e = avail[j] ? errs[j] : INT32_MAX;
+    em = e < em ? e : em;
+  }
+  em = em > 1 ? em : 1;
+  const int L = 32 - __builtin_clz((u32)em), s = 26 - 2 * L > 0 ? 26 - 2 * L : 0;
+  i64 ws = 0, wp = 0, we = 0, vs = 0, vp = 0;
+  for (int j = 0; j < n; j++) {
+    if (!avail[j]) continue;
+    i64 e = errs[j] > 1 ? errs[j] : 1;
+    i64 w = ((i64)1 << 40) / (e * e + 16), v = w >> s;
+    v *= v;
+    ws += w, wp += w * (i64)preds[j], we += w * e;
+    vs += v, vp += v * (i64)preds[j];
+  }
+  if (!ws) return {0, 1 << 12};  // (vs > 0 then: the least error's v at least 2^11)
+  const i32 p = (i32)(vp / vs), d = p - (i32)(wp / ws);
+  return {p, (i32)(we / ws) + 2 * (d < 0 ? -d : d)};
+}
 // a predictor's error, tracked (4x its absolute error in 1/8 steps)
 static INLINE void j_track(i32& err, i32 e8) {
   u32 a = q_abs(e8);

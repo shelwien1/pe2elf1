@@ -431,7 +431,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x29 0x03                       magic, format version 41, level 3
+"PJPG" 0x2A 0x03                       magic, format version 42, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -466,7 +466,8 @@ range-coded:
                 interior fits' errors, the means of those tracked over the
                 image and of those at the blocks around: version 40; scaled
                 by how the block's coefficients so far erred against theirs:
-                version 41; the values, after the first
+                version 41; the blends' predictions weighted by those errors'
+                fourth powers: version 42; the values, after the first
                 rows of the archive's first plane of 4,096 blocks or more of
                 each index, with the set of contexts that took fewer bits over
                 them: version 15; only planes quantized finely: version 16;
@@ -551,11 +552,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x29 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x2A 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x29 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x2A 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -567,7 +568,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 40 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 41 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -596,7 +597,8 @@ version 36: before its blend weighted its predictions by their errors at the sam
 version 37: before it took their errors at the components before at the pixel, and a mosaic's
 at its colour's row above; version 38: before it took two predictions more, from fits of the
 others; version 39: before a JPEG image's predictions' errors at the blocks around were
-taken; version 40: before they were scaled by the block's own).
+taken; version 40: before they were scaled by the block's own; version 41: before the edges'
+and the DC's blends weighed their predictions by their errors' fourth powers).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

@@ -105,6 +105,7 @@ struct JPlane {
   i64 (*cfl)[4];      // chroma: sums for the scales from luma and the first chroma
   JLocErr* lerr;      // version 40 (null before): the predictions' errors
   bool lbs;           // version 41: scaled by the block's own (j_loc_scale())
+  bool lb4;           // version 42: the edges' and the DC's blends j_blend4()
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -921,6 +922,7 @@ struct JModel : Model<f_DEC, LV> {
       p.lerr = nullptr;
       if (ji.jloc) p.lerr = (JLocErr*)mem_alloc(r * sizeof *p.lerr), memset(p.lerr, 0, r * sizeof *p.lerr);
       p.lbs = ji.jbs;
+      p.lb4 = ji.jb4;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -1898,7 +1900,7 @@ struct JModel : Model<f_DEC, LV> {
           i32 g[8], e[8];
           memcpy(g, eg, 7 * sizeof *g), g[7] = 0;
           loc8([edge, i](const JLocErr& b) { return b.ed[edge][i - 1]; }, g, em[i], e);
-          bl[i] = j_blend(pr[i], avail, e, 7);
+          bl[i] = P.lb4 ? j_blend4(pr[i], avail, e, 7) : j_blend(pr[i], avail, e, 7);
         } else
           bl[i] = j_blend(pr[i], avail, eg, 7);
         npred += q_abs(bl[i].p) >= 4;
@@ -2042,7 +2044,7 @@ struct JModel : Model<f_DEC, LV> {
       dp[5] = (i32)q_clamp<i64>((s + 32768) >> 16, -10000000, 10000000);
       dav[5] = true;
     }
-    jblend pe = j_blend(dp, dav, dce, ndp);
+    jblend pe = P.lb4 ? j_blend4(dp, dav, dce, ndp) : j_blend(dp, dav, dce, ndp);
     const i32 pdc = pe.p, econf = bsc ? j_loc_scale(pe.e, bsa, bsx, 4) : pe.e;
     PJ_TR("D %d\n", pdc);
     const i32 pred_dc = q_clamp<i32>(q_r8(pdc), -32768, 32767);
