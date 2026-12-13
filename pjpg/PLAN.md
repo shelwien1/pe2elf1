@@ -377,7 +377,7 @@ value (section 7.4), so there is no later failure path.
 ## 6. Archive format
 
 ```
-"PJPG"  version = 34  level = 3          6 plain bytes
+"PJPG"  version = 35  level = 3          6 plain bytes
 range coder bytes:
   size class                            (as built, section 16) 4 bits at probability 1/2
   meta                                  (version 32) 1 bit at probability 1/2: the match
@@ -474,10 +474,10 @@ range coder bytes:
   rc_Quit                               (as built: the trailing 0xFF bytes left off)
 
 stored (as built, section 16):
-"PJPG"  version = 34  level = 0          then the input, then its CRC-32 (4 bytes, LE)
+"PJPG"  version = 35  level = 0          then the input, then its CRC-32 (4 bytes, LE)
 
 segmented (version 14, section 16):
-"PJPG"  version = 34  level = 0x80       then N (4 bytes, LE), N times a segment's input
+"PJPG"  version = 35  level = 0x80       then N (4 bytes, LE), N times a segment's input
                                         and archive lengths (8 bytes each, LE), then the
                                         N archives, each a whole archive (level 3 or
                                         stored) of its segment
@@ -504,8 +504,9 @@ segmented (version 14, section 16):
   against them version 30, Apple's Display P3 among them version 31, the match model
   starting with XMP's boilerplate for an input that holds XMP version 32, an ICC profile's
   ID computed where it is the profile's MD5 version 33, the match model starting with the
-  known profiles for an input with another version 34; the decoder reads versions 1 to 33
-  too, without what came later.
+  known profiles for an input with another version 34, the lossless model's predictions on
+  the differences between components version 35; the decoder reads versions 1 to 34 too,
+  without what came later.
 
 CLI: `pjpg c [-v] [-t N] IN OUT`, `pjpg d [-v] [-t N] IN OUT`, `pjpg t [-v] [-t N] IN`
 (compress, decompress in memory, compare; `-t`: the threads of a segmented archive). `pjpg a OUT IN` is accepted as an alias of `c`, so that `IDX/opt.pl` runs unmodified.
@@ -1190,9 +1191,9 @@ As they were settled:
 ## 16. As built
 
 Where the code departs from the sections above, and why. Everything listed is settled; the
-archive format is version 34 (the match model starting with the known ICC profiles for an
-input with another profile, after an ICC profile's ID computed where it is the profile's
-MD5; the decoder reads versions 1 to 33 too).
+archive format is version 35 (the lossless model's predictions on the differences between
+components, after the match model starting with the known ICC profiles for an input with
+another profile; the decoder reads versions 1 to 34 too).
 
 | Item | Plan | As built |
 |---|---|---|
@@ -1281,6 +1282,8 @@ MD5; the decoder reads versions 1 to 33 too).
 | Byte model's tables sized by the bytes it codes (after chroma planes' trials skipped) | the input's size | compressor only (archives of version 34: the decompressor takes the size class the archive gives). The size class sized the byte model's counters' slots and the match model's hash tables by the input's size, though of a JPEG file the byte model codes only the headers: a 9.7 MB photograph with 46 KB of headers took 8 MB of slots for each of its seven hashed contexts, 56 MB made at once (a header blob of 7 KB or more: `bm_fam::reserve()`), as any input of 256 KB or more. Now the compressor gives `size_class()` its guess of the bytes the byte model will code (`PjCoro::bm_guess()`): the input less its images' scans' data (`pj_image_end()` from each FF D8 FF; a hierarchical image's and a lossless arithmetic-coded one's counted with the bytes, as the compressor codes them), the input read for it in doubling steps from 1 MB until 2^18 bytes not of scans are seen (then the input's size: the tables are the largest from there), its end, or 32 MB (then the input's size too). The photograph: 7 MB of slots, its peak compressing 286 to 240 MB, decompressing 275 to 222, its archive 7 bytes larger. The 425 files: 131,099,384 to 131,100,041 bytes (87 larger, by 462 at most: a damaged 16-bit lossless image of 77,657 bytes cut at its damage, 58,094 of its bytes coded as bytes, which the guess counted as scans; 25 smaller, by 32 at most), all decompressed by version 34's decompressor as before; their peaks compressing 12 % lower summed (inputs of 256 KB to 2 MB 97 to 84 MB on average, over 2 MB 192 to 174, 32 to 256 KB 42 to 35, smaller ones the same), 3 DICOM files with about 500 bytes of headers 6.7 MB higher (20 to 27 MB: the 7 MB made at once, where of the 56 MB only the pages reached were made); their time the same. A 1.6 MB progressive image whose headers are under 7 KB 123 to 118 MB (its slots were made only where reached). An image the guess counts and the compressor codes as bytes costs more: A10.jpg with its SOF0 renamed SOF11 (coded as bytes) 823,205 bytes with its data counted, 819,691 as before. A 15 MB input of three photographs and two text files, in segments and in one archive, decompressed by version 34's decompressor (23 bytes larger, 16 smaller); the build without the frame pointer the same archives over 39 files, the Windows build (wine) over 20, `./mk.sh check` over 25; ASan, 200 damaged copies of two images compressed: none wrong |
 | Profile-guided optimisation (after byte model's tables sized by the bytes it codes) | none | not taken. GCC 13's (`-fprofile-generate`, then `-fprofile-use`), trained by compressing and decompressing 6 images and a text file: 4 other photographs compressed in 4.08, 1.72, 7.83 and 1.31 s (user and system, the least of two runs), against 4.07, 1.68, 7.99 and 1.25 for the Clang build and 4.03, 1.68, 7.53 and 1.35 for GCC's without it; the archives the same. The time is in the value families' inner loops, already inlined (Clang's needs its profile runtime, not installed here) |
 | Trial's margin (after profile-guided optimisation) | the other set where it takes under 255/256 of the bits (`vpick()`) | not taken. The trials that chose badly (a chroma plane of two photographs, 1.5 and 2 KB larger) took 0.9951 to 0.9957 of the bits; those that chose well mostly 0.98 or less, some just under the margin too. The 94 test images whose luma plane has a trial, with the other set taken under 254/256: 11,201 bytes larger in all (14 larger, 4 smaller); 253/256 34,281 larger; 251/256 43,084; 256/256 2,208 smaller (14 smaller, 3 larger, one by 3,893); 257/256 61,836 larger |
+| Colour transform for lossless images of 3 components (after trial's margin) | none | not taken. A bit for each lossless image of 3 components (not near-lossless) saying which component, if any, is the base, the others coded as their differences from it modulo 2^bits (and inverted after the image's samples), the compressor's choice by the median predictor's residuals' bits (every fourth row; a base where it saves 1/32). The gain is where the components are the pixels of a YCbCr image (ffmpeg's JPEG-LS of a photograph's decoded pixels, 640x480: 347,296 bytes; G the base 287,616, R 292,359, B 304,678), not in the test sets' RGB images, whose components the cross-component predictions already reach (by base none, R, G, B: a_l 864,411; 872,755; 870,755; 919,102; stc 996,776; 1,002,227; 1,005,757; 1,020,282; ll_rgb_p4 289,252; 294,398; 292,619; 311,002; the gray image stored as RGB 14,635; 16,901; 16,842; 16,854; the 300x100 picture 33,909; 33,625; 33,630; 35,657). The estimate chooses badly: the 66 test images of 3 components 105,702 bytes larger (0.76 %; ultrasound frames in RGB 45,288 and 35,780, a_l 8,344, ll_rgb_p4 5,146); with the residual of the best of the median, W + L - LW and N + L - LN it errs too. With version 35's predictions the transform gains no more where it gained (287,855) and loses as much where it lost; coding G first instead of transforming, 307,093 against 305,288. ffmpeg's encoders (mjpeg 4:2:0, 4:2:2, 4:4:4, default and optimal Huffman tables, q 1; ljpeg bgr24, bgr0, yuvj420p, predictor 7; jpegls gray, rgb24, gray16, pal8): all 14 recoded |
+| Predictions on the differences between components (after the colour transform) | none | archive version 35. Where a lossless sample has the other components' samples (a mosaic's, or a line-interleaved near-lossless image's after its first component: `cr`), `code_ll_group()` blends two more predictions (`LL_ND`), L plus the median of W - LW, N - LN and NW - LNW, and L plus their gradient W - LW + N - LN - (NW - LNW), the fits take three more inputs (`LL_NX`: LNW, LNE and LWW less W), and the coder's activity context is the lesser of the component's own (dh + dv) and that of the differences from the component before (their horizontal sum plus 1.5 times their vertical). The 67 images of 3 components (the 66 and ffmpeg's of the decoded photograph): 14,310,565 bytes to 14,177,464 (0.93 %; 55 smaller, the decoded photograph 39,437 (11 %), 10 frames of footage in RGB 12,721, a_l 10,764; 4 larger, by 453 at most: near-lossless images, NEAR 3); the 78 other lossless images (1 and 2 components: mosaics of cameras' DNG and CR2 files, gray) 38,528,007 to 38,523,283 (the DNG 3,461 smaller, the CR2 1,152, 2 larger by 39, the gray ones the same). Of the gain over the 67: the predictions and activity 85,050, the fits' inputs and predictions 130,703, the three 133,101; a third prediction (L plus the mean of W - LW and N - LN) 119,158, two of the inputs 120,770. Their time 10 % more (4 runs at once) |
 | Repeated blocks (after images stored on their side) | none | not taken. A block equal to one coded before could be coded as a flag and copied (a match model's skip). Measured on the planes (`-DPJ_PLANES`): in screenshots saved as JPEG (Chromium, 1280x900, a web page and code, quality 75 and 90) 10 to 13 % of the luma blocks with an AC coefficient equal one before (7.6 and 11.7 % of the AC coefficients' cost, taken as 2 + 2 log2 |v| each), the chroma's nearly all (flat), and the last block coded after the same left and above blocks (else the same left, else the same above) is the block for 5 to 8 % of those luma blocks (there is a candidate for half of them, mostly wrong); in text drawn by Pillow at whole pixels, every glyph alike, 76 % equal one before and 58 % are so predicted; in photographs none (a candidate for 1 to 3 % of the blocks, wrong). A browser's text lies at fractions of a pixel, so its glyphs' blocks seldom repeat: at most a few per cent of a screenshot, nothing of a photograph, for a block's bookkeeping (the statistics its neighbours read) made apart from its coding, or a match input to every value decision |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the

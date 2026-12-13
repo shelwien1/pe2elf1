@@ -431,7 +431,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x22 0x03                       magic, format version 34, level 3
+"PJPG" 0x23 0x03                       magic, format version 35, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -522,7 +522,8 @@ range-coded:
                 or quarter of it where one row holds several of the camera's;
                 version 5), the low bits zero in every sample, the bits the
                 samples use, then the samples row by row, each as its
-                difference from a prediction (version 4); before them, where
+                difference from a prediction (version 4; version 35: with
+                predictions on the differences between components); before them, where
                 the lossless image kept has its size, whether its samples (and
                 those of the one kept before it) are context (version 11)
     JPEG-LS:    as a lossless image; per scan the side information is the
@@ -540,11 +541,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x22 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x23 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x22 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x23 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -556,7 +557,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 33 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 34 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -578,7 +579,8 @@ tables were coded as differences; version 28: before the model's trained start; 
 29: before known ICC profiles were coded against a dictionary of them; version 30: before
 Apple's Display P3 was among them; version 31: before an input with XMP started the match
 model with XMP's boilerplate; version 32: before an ICC profile's ID was computed; version
-33: before an input with an unknown profile started the match model with the known ones).
+33: before an input with an unknown profile started the match model with the known ones;
+version 34: before the lossless model predicted on the differences between components).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

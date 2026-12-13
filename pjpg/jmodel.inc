@@ -469,6 +469,12 @@ static u64 j_blocks(int n, const JPlane* p) {
 //   LL_TK   the kept frame taken where the best of seven predictions in
 //           each 8x8 block errs less than LL_TK/32 times the best of the
 //           three that do not use it (ll_tmp_pick())
+// and, with the other components' samples (version 35; measured on 67
+// images of 3 components and 78 others, PLAN.md 16):
+//   LL_ND   predictions on the difference from the component before
+//           (L + the median of W - LW, N - LN, NW - LNW; L + the gradient
+//           of those; L + their mean)
+//   LL_NX   inputs of the fits from it: LNW, LNE, LWW less W
 #ifndef LL_PAR
 #define LL_PAR (y & 1) | (X >= Xh) << 1
 #endif
@@ -502,6 +508,12 @@ static u64 j_blocks(int n, const JPlane* p) {
 #ifndef LL_TLOC
 #define LL_TLOC 4
 #endif
+#ifndef LL_ND
+#define LL_ND 2
+#endif
+#ifndef LL_NX
+#define LL_NX 3
+#endif
 #ifndef LL_TD2
 #define LL_TD2 1
 #endif
@@ -517,7 +529,8 @@ static u64 j_blocks(int n, const JPlane* p) {
 // (LL_NFT, LL_NPT: with the frame before as context, version 11, the fits'
 // inputs from it and the predictions from it)
 enum { LL_NP = 12, LL_NF = 13 + LL_RIN, LL_NK = 4 << LL_KB, LL_NFT = 8, LL_NPT = 6 };
-static_assert((int)LL_NF <= (int)JF_MAX && LL_RIN <= 7, "the lossless fits' inputs");
+static_assert((int)LL_NF + LL_NFT + LL_NX <= (int)JF_MAX && LL_RIN <= 7 && LL_ND <= 3 && LL_NX <= 3,
+              "the lossless fits' inputs");
 // 2^32 / (256 + i): the weights of code_ll_group()'s blend without a division each
 struct LlRcp {
   u32 t[256];
@@ -609,7 +622,7 @@ struct JModel : Model<f_DEC, LV> {
   // class, the samples coded (the mixers' rate), the tables' rows
   jols2 lfit[LL_NK];  // the fast and the slow fit (LL_FD, LL_FD2)
   i32 ll_nl[LL_NK][16];  // the blend's error by class and level (as ll_err's)
-  i32 ll_err[LL_NK][LL_NP];
+  i32 ll_err[LL_NK][LL_NP + LL_ND];
   u64 nsamp;
   int lcapb;
   bool ll_on;
@@ -628,7 +641,7 @@ struct JModel : Model<f_DEC, LV> {
   int lk2_nc, lk2_w[4], lk2_h[4];
   jols2 tlfit[LL_NK];
   i32 tll_nl[LL_NK][16];
-  i32 tll_err[LL_NK][LL_NP + LL_NPT];
+  i32 tll_err[LL_NK][LL_NP + LL_NPT + LL_ND];
   bool ltm_on;
   // --- the part's
   JPlane pl[4];
@@ -1956,8 +1969,8 @@ struct JModel : Model<f_DEC, LV> {
   void code_ll(const JI& ji, short** pl) {
     if (!ll_on) {
       for (int k = 0; k < LL_NK; k++) {
-        lfit[k].Init(LL_NF, LL_FD, LL_FD2);
-        for (int j = 0; j < LL_NP; j++) ll_err[k][j] = 256;
+        lfit[k].Init(LL_NF + (ji.lldf ? LL_NX : 0), LL_FD, LL_FD2);
+        for (int j = 0; j < LL_NP + LL_ND; j++) ll_err[k][j] = 256;
         for (int j = 0; j < 16; j++) ll_nl[k][j] = 256;
       }
       ll_on = true;
@@ -1985,8 +1998,8 @@ struct JModel : Model<f_DEC, LV> {
         if (on) {
           if (!ltm_on) {
             for (int k = 0; k < LL_NK; k++) {
-              tlfit[k].Init(LL_NF + LL_NFT, LL_FD, LL_FD2);
-              for (int j = 0; j < LL_NP + LL_NPT; j++) tll_err[k][j] = 256;
+              tlfit[k].Init(LL_NF + LL_NFT + (ji.lldf ? LL_NX : 0), LL_FD, LL_FD2);
+              for (int j = 0; j < LL_NP + LL_NPT + LL_ND; j++) tll_err[k][j] = 256;
               for (int j = 0; j < 16; j++) tll_nl[k][j] = 256;
             }
             ltm_on = true;
@@ -2286,7 +2299,7 @@ struct JModel : Model<f_DEC, LV> {
           jols& F2 = FF.f[1];
           i32* errs = K ? tll_err[k] : ll_err[k];
           int np = LL_NP;
-          i32 dp[LL_NP + LL_NPT];
+          i32 dp[LL_NP + LL_NPT + LL_ND];
           dp[0] = 8 * W, dp[1] = 8 * N, dp[2] = 8 * q_clamp<i32>(W + N - NW, 0, maxv);
           {
             i32 mx = W > N ? W : N, mn = W < N ? W : N;
@@ -2296,7 +2309,7 @@ struct JModel : Model<f_DEC, LV> {
           dp[5] = 8 * NN, dp[6] = 8 * q_clamp<i32>(W + NN - NNW, 0, maxv);
           dp[7] = 8 * q_clamp<i32>(W + L - LW, 0, maxv), dp[8] = 8 * q_clamp<i32>(N + L - LN, 0, maxv);
           dp[9] = 4 * (LN + RN);
-          i32 fx[LL_NF + LL_NFT + 4] = {j_sat16(N - W), j_sat16(NW - W), j_sat16(NE - W), j_sat16(WW - W), j_sat16(NN - W),
+          i32 fx[LL_NF + LL_NFT + LL_NX + 1] = {j_sat16(N - W), j_sat16(NW - W), j_sat16(NE - W), j_sat16(WW - W), j_sat16(NN - W),
                                j_sat16(NNW - W), j_sat16(NNE - W)};
           if (cr)
             fx[7] = j_sat16(L - W), fx[8] = j_sat16(LW - W), fx[9] = j_sat16(LN - W), fx[10] = j_sat16(RN - W),
@@ -2319,6 +2332,23 @@ struct JModel : Model<f_DEC, LV> {
             if (cr) fx[LL_NF + 6] = j_sat16(kc[X - co] - W), dp[np++] = 8 * q_clamp<i32>(Tk + L - kc[X - co], 0, maxv);
             if (K2) fx[LL_NF + 7] = j_sat16(k2row[X] - W), dp[np++] = 4 * (Tk + k2row[X]);
           }
+          // (version 35) with the component before: predictions on the
+          // difference from it, its samples around as inputs (after the
+          // kept frame's)
+          const bool df = cr && ji.lldf;
+          if (ji.lldf) {
+            const int b = K ? LL_NF + LL_NFT : LL_NF;
+            const i32 LNW = u1[X - co - per], LNE = u1[X - co + per], LWW = cur[X - co - 2 * per];
+            const i32 nx[3] = {cr ? j_sat16(LNW - W) : 0, cr ? j_sat16(LNE - W) : 0, cr ? j_sat16(LWW - W) : 0};
+            for (int j = 0; j < LL_NX; j++) fx[b + j] = nx[j];
+            if (df) {
+              const i32 a = W - LW, c = N - LN, d = NW - LNW;
+              const i32 mx = a > c ? a : c, mn = a < c ? a : c;
+              const i32 pd[3] = {8 * q_clamp<i32>(L + (d >= mx ? mn : d <= mn ? mx : a + c - d), 0, maxv),
+                                 8 * q_clamp<i32>(L + a + c - d, 0, maxv), 4 * q_clamp<i32>(2 * L + a + c, 0, 2 * maxv)};
+              for (int j = 0; j < LL_ND; j++) dp[np++] = pd[j];
+            }
+          }
           i64 fs = F.predict(fx);
           dp[10] = 8 * W + (i32)q_clamp<i64>(fs >> 13, -((i64)1 << 22), (i64)1 << 22);
           if (LL_TWO) {
@@ -2329,7 +2359,7 @@ struct JModel : Model<f_DEC, LV> {
           // the blend, of the predictions' differences from W (weights 1/err^LL_WP)
           i64 ws = 0, wp = 0, we = 0;
           i32 pmx = INT32_MIN, pmn = INT32_MAX;
-          i32 ee[LL_NP + LL_NPT];
+          i32 ee[LL_NP + LL_NPT + LL_ND];
           for (int j = 0; j < np; j++) ee[j] = errs[j];
 #if LL_TLOC
           if (K) {
@@ -2366,7 +2396,17 @@ struct JModel : Model<f_DEC, LV> {
           D.ctxr = (int)q_mb((q_abs(rW) + q_abs(rN)) >> lsh);
           D.sra = q_clip(rN >> lsh, 8) + 8, D.srl = q_clip(rW >> lsh, 8) + 8;
           D.aal = (int)q_mb((q_abs(rNW) + q_abs(rNE)) >> lsh);
-          D.act = (int)q_mb((dh + dv) >> lsh);
+          // (version 35) with the component before: the activity the
+          // lesser of its and that of the differences from it
+          u32 act = dh + dv;
+          if (df) {
+            const i32 aW = W - LW, aWW = WW - cur[X - co - 2 * per], aN = N - LN, aNW = NW - u1[X - co - per];
+            const i32 aNE = NE - u1[X - co + per], aNN = NN - u2[X - co];
+            const u32 xh = q_abs(aW - aWW) + q_abs(aN - aNW) + q_abs(aNE - aN), xv = q_abs(aW - aNW) + q_abs(aN - aNN);
+            const u32 xa = xh + xv + xv / 2;
+            act = xa < act ? xa : act;
+          }
+          D.act = (int)q_mb(act >> lsh);
           D.lvl = (int)(((u32)pi << 4) >> bits);
           D.frac = p8 + 4;
           D.d0 = (int)q_pb((dp[0] - p) >> lsh), D.d1 = (int)q_pb((dp[1] - p) >> lsh);
@@ -2510,7 +2550,7 @@ struct JModel : Model<f_DEC, LV> {
               D.ctxr = (int)q_mb(scu(q_abs(rW) + q_abs(rN)));
               D.sra = q_clip(sc(s * rN), 8) + 8, D.srl = q_clip(sc(s * rW), 8) + 8;
               D.aal = (int)q_mb(scu(q_abs(rNW) + q_abs(rNE)));
-              D.act = (int)q_mb(scu(dh + dv));
+              D.act = (int)q_mb(scu(act));
               D.frac = f8 + 4;
               D.d0 = (int)q_pb(sc(s * (dp[0] - p))), D.d1 = (int)q_pb(sc(s * (dp[1] - p)));
               D.d2 = (int)q_pb(sc(s * (dp[LL_TD2 && K ? 13 : 2] - p)));
