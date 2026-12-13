@@ -185,12 +185,27 @@ const u8 kSosG[4][3] = {{1, 5, 0x02}, {6, 63, 0x02}, {1, 63, 0x21}, {1, 63, 0x10
 const u8 kLevelSegs = 0x80;
 const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
 
+// whether the frame of the SOF payload s (l bytes, after its length) is
+// larger than the parser takes (entropy.inc's cap_geometry(): its blocks,
+// a lossless image's samples), so that its image is coded as bytes
+inline bool pj_sof_over(const u8* s, size_t l, bool lossless) {
+  if (l < 6) return false;
+  const u64 y = (u64)s[1] << 8 | s[2], x = (u64)s[3] << 8 | s[4], nf = s[5];
+  if (nf < 1 || nf > 4 || l < 6 + 3 * nf) return false;
+  u64 hm = 1, vm = 1, tot = 0;
+  for (u64 i = 0; i < nf; i++) hm = Max<u64>(hm, s[7 + 3 * i] >> 4), vm = Max<u64>(vm, s[7 + 3 * i] & 15);
+  const u64 du = lossless ? 1 : 8, mx = (x + hm * du - 1) / (hm * du), my = (y + vm * du - 1) / (vm * du);
+  for (u64 i = 0; i < nf; i++) tot += mx * (s[7 + 3 * i] >> 4) * my * (s[7 + 3 * i] & 15);
+  return tot > (u64)(lossless ? pjpg::CAP_MAX_SAMPLES : pjpg::CAP_MAX_BLOCKS);
+}
+
 // where the JPEG image whose SOI is at p[c] ends (after its EOI, or where
 // another SOI or the input's end cuts it short), walking its segments by
 // their lengths and its scans' data to the next marker (FF and a byte of
 // C0 or above, not RST: JPEG-LS's stuffed bytes are below 80); with dn, its
-// scans' data's bytes added to *dn (none of a hierarchical image's or a
-// lossless arithmetic-coded one's: coded as bytes)
+// scans' data's bytes added to *dn (none of a hierarchical image's, a
+// lossless arithmetic-coded one's, or one larger than the parser takes:
+// coded as bytes)
 inline size_t pj_image_end(const u8* p, size_t n, size_t c, size_t* dn = nullptr) {
   size_t j = c + 2, d0 = 0, ds = 0;
   bool data = false, rec = true;
@@ -225,7 +240,11 @@ inline size_t pj_image_end(const u8* p, size_t n, size_t c, size_t* dn = nullptr
       if (dn && rec) *dn += ds;
       return n;
     }
-    j += 2 + ((size_t)p[j + 2] << 8 | p[j + 3]);
+    const size_t L = (size_t)p[j + 2] << 8 | p[j + 3];
+    if (dn && ((m >= 0xC0 && m <= 0xC3) || m == 0xC9 || m == 0xCA || m == 0xF7) && L >= 2 && j + 2 + L <= n &&
+        pj_sof_over(p + j + 4, L - 2, m == 0xC3 || m == 0xF7))
+      rec = false;
+    j += 2 + L;
     data = m == 0xDA, d0 = j;
   }
 }

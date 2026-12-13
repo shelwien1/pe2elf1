@@ -55,7 +55,9 @@ Since version 48 an image of up to 2^24 blocks is recoded (a 1 GP gray image; 71
 4:2:0, 89 MP in 4:4:4) as bytes. A photograph enlarged to 192 MP (16000x12000, 4:2:0,
 8,018,708 bytes) takes 2,858,985 bytes instead of 6,843,232 (komla-jpeg 6,583,900), in 28 s
 and 614 MB each way; to 660 MP (30000x22000, 21,261,454 bytes) 6,067,175, in 87 s compressing
-and 93 s decompressing, and 2.0 GB: about 130 bytes of memory a block.
+and 93 s decompressing, and 2.0 GB: about 130 bytes of memory a block. An image over the cap
+is coded as bytes with the byte model's tables sized for it (a gray one of 1.09 GP, 24,270,314
+bytes: 8,893,165; komla-jpeg 8,771,008).
 
 pjpg's value contexts were tuned on photographs (`PLAN.md` section 15); on some
 high-quality ones komla-jpeg's own contexts do better. Since version 15 both sets are in the
