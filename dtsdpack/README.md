@@ -5091,6 +5091,84 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   By those runs' medians every test of the check list at 314 KB/s or more (format 256's build's, 317
   or more): the DTS:X sample without its WAV 327 compressing and 339 decompressing (format 256's 322
   and 332), `dts_es.dtsc` without its WAV 324 and 314 (329 and 317).
+  Since format 257, every family whose patterns give APM 2 a share of the final probability (bw
+  under 16: at level 9 12 of the 21, smn's, scn's, vpn's and abn's of the five without the WAV)
+  learns that share, each node's, from bw's: tc_fam.inc's fc_bwl, the node's offset from bw's share
+  in 2^-24 of the whole, stepped after each decision along the gradient of the squared error, (t -
+  p)(pm - pa) FC_BWL_RATE 2^-12 of the whole (FC_BWL_RATE 128; t 1 where the decision went 0, else
+  0, p the probability coded, pm the mixers' and pa APM 2's), rounded to the nearest, the share kept
+  within 0 and 1; the probability pa + w (pm - pa), w the mixers' share in 2^-16. And smn's patterns
+  are retuned for it: bw 12, not 14 (APM 2's share at the start 4/16, not 2/16), and its first three
+  mixers' initial weights (wp, wq and wo, in 256ths) a counter's adaptive probability's 8, not 4,
+  its fast one's 12, not 6, the outside prediction's 200, not 243; and scn's bw 11, not 13, abn's
+  12, not 13, and vpn's 13, not 16 (its APM 2 read and trained since). Without their WAVs the 12
+  test pieces 7746434 bytes by format 256's build to 7745735 (699 smaller, 0.009%:
+  `dtswavsample14.wav` 203, `padded.dtsc` 135, `dtswavsample16.wav` 91, Fire 73, `ES_6.1_16bit.dtsc`
+  44, `open_bitrate.dtsc` 38, `96-24.dtsc` 27, `Master_Audio_5.0_96khz.dtsc` 24,
+  `Master_Audio_7.1.dtsc` and `master_audio_7.1_24bit.dtsc` 21 each, `3-1.dtsc` 15, `dts_es.dtsc`
+  7). The corpus's 36 WAV runs 273015 bytes to 272927 (88 smaller: `dtswavsample16.wav` with its
+  24-bit decode 38, `open_bitrate.dtsc` with its 16-bit decode 24, `padded.dts` and `padded.dtsc` 13
+  each; 7 others 1 or 2 smaller, 4 others 1 bigger and the DTS:X sample's with its heights in a file
+  of their own 5 bigger, the other 20 the same), its 31 runs without their WAVs 55779643 to 55772108
+  (7535 smaller, 0.014%: `dtswavsample16.wav` 2241, `padded.dtsc` 2002, `dtswavsample14.wav` 1258,
+  Fire 486, `ES_6.1_16bit.dtsc` 391, `master_audio_7.1_24bit.dtsc` 287, `open_bitrate.dtsc` 242,
+  `3-1.dtsc` 171, `96-24.dtsc` 95, `Master_Audio_5.0_96khz.dtsc` 68, `Master_Audio_7.1.dtsc` 65,
+  `dts_es.dtsc` 7; the 19 short samples 222 smaller together, all but the DTS:X sample, 5 bigger).
+  By knobs on this format's build (the corpus's 31 runs without their WAVs and the 12 pieces, bytes
+  smaller than by format 256's build): smn's patterns alone, the shares fixed, 4513 and 190 (its bw
+  12 alone, 3644 and 121); scn's, vpn's and abn's bw too, 4835 and 237; on those the shares learned,
+  this format, 7535 and 699 (2700 and 462 more: `padded.dtsc` 809 and `dtswavsample16.wav` 607 of
+  the corpus's, `dtswavsample14.wav` 107 and Fire 88 of the pieces'); the shares learned on format
+  256's patterns, 6519 and 650 (this format's patterns 1016 and 49 more on them). The step 64, the
+  corpus's runs 37 bytes bigger and the pieces 47 than by 128 (by knobs with sdn's share too, bw
+  14); 256, 130 and 7 bigger; 32, 117 and 83. Callgrind: compressing `dts_es.dtsc` without its WAV
+  13435.8 million instructions by format 256's build to 13485.3 (0.37% more; 13530.6 as first
+  written, the share clipped in the blend and its step in 64 bits) and decompressing it 13423.7 to
+  13481.9 (0.43% more; 13522.5): 14 bytes of the test pieces a million instructions; without their
+  WAVs the short samples 0.54% (FATE's XCH sample compressing) to 0.84% more (the DTS:X sample
+  decompressing), and 12 to 25 more minor page faults (vpn's APM 2 in use); with their WAVs 0.07%
+  (FATE's XCH sample compressing) to 0.61% more (the DTS:X sample decompressing), and 1 to 24 more.
+  By 60 runs paired with format 256's build (with huge pages), every sample of the check list takes
+  the same time but the DTS:X sample without its WAV decompressing, 1.2% more (0.2% to 2.0% more),
+  and with its WAV compressing, 1.0% less (0.6% to 1.3% less); `dts_es.dtsc` without its WAV 2.4%
+  more compressing (0.3% less to 3.9% more) and 0.6% more decompressing (0.7% less to 2.7% more),
+  the DTS:X sample without its WAV 0.7% more compressing (0.7% less to 1.1% more). By the medians of
+  15 runs interleaved with it and with format 245's build, three times on the host idle, every
+  sample of the check list at 300 KB/s or more both ways: the least in the three rounds 319
+  (`dts_es.dtsc` without its WAV decompressing), 334 (the same) and 307 (it compressing; format
+  256's build's 331, 337 and 314); `dts_es.dtsc` without its WAV 332, 335 and 307 compressing and
+  319, 334 and 312 decompressing (format 256's 331, 338 and 315, and 337, 337 and 314), the DTS:X
+  sample without its WAV 357, 361 and 326 compressing and 336, 356 and 325 decompressing (format
+  256's 365, 365 and 329, and 339, 355 and 337).
+  Not taken (by knobs; the corpus's 31 runs without their WAVs and the 12 pieces, bytes smaller, or
+  bigger where said): on this format's build, sdn's share too (bw 14, not 16), the corpus's runs 4
+  bytes bigger and the pieces 4 smaller (with the shares fixed, 15 and 4 smaller), for 16.7 million
+  more instructions compressing `dts_es.dtsc` without its WAV (by the experiment's build; vpn's, 2.0
+  million); smn's APM 2 by 30 buckets (qf), not 38, 1688 and 19 bigger; its final mixer's rate (lf)
+  8, not 6, 241 smaller and 147 bigger, 4, 3009 and 32 bigger; its bw 13, 5 and 27 smaller, 11, 27
+  and 36 bigger; the calibration's bins halved at 32768 decisions, not 65536, 46 smaller and 1
+  bigger, at 16384, 28 smaller and 15 bigger; the cap's at 16384, 175 and 3 bigger; the bins' priors
+  under 6 FC_S 2, not 1, 171 and 25 bigger, from there 4, not 8, 54 and 201 bigger, 16, 245 bigger
+  and 58 smaller; the share blending the stretches of pm and pa (sm and sa, in nats), not their
+  probabilities, its step by the log loss's gradient, (t - p)(sm - sa) times a rate 2^-16 of the
+  whole, at the rate 128, 1 and 148 bigger, 512, 104 smaller and 95 bigger, 2048, 478 and 274
+  bigger; by the squared error's, (t - p) p (1 - p)(sm - sa) so, at 1024, 59 smaller and 127 bigger.
+  On this format's build with sdn's share too, a third APM (on APM 1's rows, the s context's, by the
+  final mixer's stretch) blended with APM 2 by a learned share of its own: smn's (24 buckets, its
+  share from 8/16), 414 smaller and 79 bigger; by 12 buckets, 72 smaller and 137 bigger; its share
+  from 4/16, 598 and 24 smaller; every family's, 960 and 29 smaller, for a third APM's read and
+  update at every decision. On format 256's build with smn's patterns retuned, smn's share alone
+  learned (against its fixed share, bw 12): each node's at the step 2, 1431 and 70 smaller; 8, 2021
+  and 198; 32, 2300 and 296; 64, 2311 and 310; 128, 2308 and 334; 256, 2150 and 313; one share for
+  the family, at 8, 1760 and 204; by node and the side of the mixers' stretch, at 32, 2417 and 270,
+  by node and its size in classes, 2601 and 257; the step by the log loss's gradient (over p (1 -
+  p)), at 8, 1169 and 89, at 32, 1699 and 205; from bw 14 at 8, 1861 and 232; from bw 10 at 32, 2157
+  and 119, from bw 13, 2313 and 327; every family's share at 32, 2646 and 390. With smn's share
+  fixed, on format 256's build with its bw 12 and the initial weights: bw 11, 870 smaller and 194
+  bigger, 13, 1505 bigger and 43 smaller; wo 180, 39 smaller and 60 bigger, 220, 197 bigger and 4
+  smaller; wq 16, 39 and 64 bigger, 24, 296 and 308; wp 12, 54 smaller and 3 bigger, 16, 52 smaller
+  and 37 bigger; mixer 3's rate (l3) 15 in 16ths of the first's, not 12, 209 smaller and 13 bigger;
+  the first's (lr) 26, not 24, 4 smaller and 13 bigger; APM 2 by 27 buckets, 1291 and 59 bigger.
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
