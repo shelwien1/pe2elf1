@@ -154,17 +154,19 @@ page, 2 MB pages, inputs gathered with AVX2 for the next decision while this one
 and no learning from decisions it predicted well (`PLAN.md` section 16).
 
 The images M8 added (`PLAN.md` section 14), made from the photographs and the corpus (sizes
-of version 45). Of the kinds komla-jpeg supports:
+of version 45; the cut thumbnails', version 47's). Of the kinds komla-jpeg supports:
 
 | Images | Files | Input | komla-jpeg -3 | pjpg | Size |
 |---|---:|---:|---:|---:|---:|
 | progressive, last refinement scans missing | 9 | 193,272 | 152,855 | 136,847 | -10.47 % |
 | with Exif or JFXX thumbnails | 18 | 4,813,895 | 3,467,529 | 3,366,509 | -2.91 % |
-| the same, cut short inside the main image | 6 | 1,595,013 | 1,146,485 | 1,122,371 | -2.10 % |
+| the same, the Exif thumbnail cut short in its segment | 6 | 1,595,013 | 1,146,485 | 1,115,790 | -2.68 % |
 
 pjpg's archive is the smaller one for each of them, and pjpg is faster on every file,
 compressing and decompressing: 0.53 to 0.72 of komla-jpeg's time on the images missing
-refinement scans, 0.68 and 0.69 of it over the images with thumbnails (version 45).
+refinement scans, 0.68 and 0.69 of it over the images with thumbnails (version 45), 0.67
+over those whose thumbnail is cut short (version 47, which recodes that thumbnail: version 46
+took 1,122,371 bytes for them, coding it as bytes).
 
 komla-jpeg does not support arithmetic coding or 12-bit samples, so these are measured
 against the input:
@@ -332,7 +334,8 @@ the side information it keeps (padding bits, end-of-band runs, bytes after the l
 and recodes the image only if the regeneration equals the original. A progressive image
 whose last refinement scans are missing has its coefficients coded without the low bits no
 scan sent. An image inside another's APPn segments (an Exif or JFXX thumbnail) is coded as
-an image too, and the outer image's headers leave its bytes out. An image the end of the
+an image too, and the outer image's headers leave its bytes out; since version 47 one that
+its segment's end cuts short too, recoded as an image cut short there. An image the end of the
 file cuts short inside a scan (or right after one) is recoded up to the cut: its scans' MCUs
 that are whole are regenerated (an arithmetic-coded one's, since version 21, those decoded
 before its coder reached past the end), the bytes after them kept as they are, and the
@@ -441,7 +444,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x2E 0x03                       magic, format version 46, level 3
+"PJPG" 0x2F 0x03                       magic, format version 47, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -467,7 +470,9 @@ range-coded:
                 value's difference from its prediction: version 28; where FF
                 D8 is inside an APPn
                 segment, 0 or the length less 2 of a nested image, whose bytes
-                the headers leave out; a frame of 0 lines takes the height of
+                the headers leave out (version 47: or the rest of the segment
+                plus 1, a nested image to its end that the end cuts short,
+                whose contents are a cut JPEG's); a frame of 0 lines takes the height of
                 the DNL segment the headers hold after its first scan: version
                 20), the coefficients (block by block: the
                 count of nonzero interior coefficients, the interior, the two
@@ -571,11 +576,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x2E 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x2F 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x2E 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x2F 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -587,7 +592,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 45 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 46 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -622,7 +627,8 @@ before an edge value's centre moved toward the blend, a DC value's to the fit's 
 and the fits forgot at a rate by set; version 43: before a lossless residual's centre was
 the faster stacking fit's prediction, and a luma interior value's distance contexts took the
 fit's prediction; version 44: before the value families' and the fits' start was learnt again; version 45: before
-a mosaic's residual's centre moved a learnt fraction of the way to that fit's prediction).
+a mosaic's residual's centre moved a learnt fraction of the way to that fit's prediction;
+version 46: before a nested image that its segment's end cuts short was recoded).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

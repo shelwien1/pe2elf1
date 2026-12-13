@@ -18,9 +18,12 @@
 //               flush (ctl, bin)
 //   nested      images inside APPn segments (thumbnails), which the blob
 //               does not code: where it has FF D8 inside an APPn payload,
-//               ctl(kCtlNest) is 0, or the image's length less 2 (a hole);
-//               after the coefficients, each hole's image as a JPEG part's
-//               contents, without holes of its own (PLAN.md 14, M8)
+//               ctl(kCtlNest) is 0, or the image's length less 2 (a hole),
+//               or (version 47) the rest of the segment plus 1: a hole to
+//               the segment's end, whose image that end cuts short; after
+//               the coefficients, each hole's image as a JPEG part's
+//               contents (a cut one's as a cut JPEG's), without holes of
+//               its own (PLAN.md 14, M8)
 //   cut JPEG    an image the input's end cuts short inside a scan, or
 //               after a scan before the marker that follows it: a JPEG
 //               part whose blob ends with that scan's SOS segment; after
@@ -156,9 +159,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 44's model (prior45.inc: differences from prior.inc's); 46: in a
 // camera's mosaic, a lossless residual's centre moved toward the fast fit
 // a fraction of the way learnt by class (JModel::ll_cw), its scale widened
-// by that fraction of the distance.
-// The decompressor reads versions 1 to 45 too, without what came later.
-const u8 kVersion = 46, kVersionMin = 1;
+// by that fraction of the distance; 47: an image nested in an APPn
+// segment whose end cuts it short recoded up to there (ctl(kCtlNest) the
+// rest of the segment plus 1).
+// The decompressor reads versions 1 to 46 too, without what came later.
+const u8 kVersion = 47, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -642,9 +647,12 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<u8> elog;  // restoring: a scan's end-of-band decisions, from its first pass
   // Nested images (thumbnails): the holes of an image's blob, where it does
   // not code their bytes (at, in the blob; len; compressing, from: where in
-  // the image). The next is hole_i; nest_ok: the blob coded may have holes.
+  // the image, and lim: the input's end for its parse, from there; cut: its
+  // segment's end cuts its image short, version 47). The next is hole_i;
+  // nest_ok: the blob coded may have holes.
   struct Hole {
-    size_t at, len, from;
+    size_t at, len, from, lim;
+    bool cut;
   };
   static constexpr size_t kMaxNest = 16;  // nested images, at most, of an image
   static constexpr int kDmgTries = 4;     // a damaged image's parses cut short, at most
@@ -658,7 +666,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<Hole> holes;
   size_t hole_i;
   bool nest_ok;
-  bool cut_part, cut_part2;  // the image is cut short (kPartJpegCut); a nested one's (never)
+  bool cut_part, cut_part2;  // the image is cut short (kPartJpegCut); a nested one's (by its segment's end, version 47)
   int keep_part;             // decompressing: the image is kept (kPartJpegKept 1, version 8; kPartJpegKeptS 2, version 9)
   // Compressing a damaged image (its scan's data decodes to coefficients
   // that do not write it again, or ends early): parse_candidate() sees the
@@ -1458,13 +1466,19 @@ struct PjCoro : JModel<f_DEC, LV> {
   // decoded)
   void nest_here(size_t& i, size_t n) {
     i64 v = 0;
-    if (ENC && nest_ok && hole_i < holes.size() && holes[hole_i].at == i - 2) v = (i64)holes[hole_i++].len - 2;
+    if (ENC && nest_ok && hole_i < holes.size() && holes[hole_i].at == i - 2) {
+      const Hole& h = holes[hole_i++];
+      v = h.cut ? (i64)bt_left + 1 : (i64)h.len - 2;
+    }
     v = this->ctl(kCtlNest, v);
     if (!v) return;
     if (!nest_ok || v < 0 || (!ENC && holes.size() >= kMaxNest)) err_raise("corrupt stream: a nested image that is not");
-    size_t k = (size_t)v;
+    // (version 47: one past the segment's rest, an image to its end that
+    // the end cuts short)
+    const bool cut = ver >= 47 && v == (i64)bt_left + 1;
+    size_t k = cut ? (size_t)bt_left : (size_t)v;
     if (k > (size_t)bt_left || k > n - i) err_raise("corrupt stream: a nested image past its segment");
-    if (!ENC) memset(blob.data() + i, 0, k), holes.push_back(Hole{i - 2, k + 2, 0});
+    if (!ENC) memset(blob.data() + i, 0, k), holes.push_back(Hole{i - 2, k + 2, 0, 0, cut});
     i += k;
     bt_pos += (int)k, bt_left -= (u32)k;
     if (!bt_left) bt_st = 0;
@@ -2745,8 +2759,10 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (hole_i != holes.size()) err_raise("internal: a nested image's hole was not coded");
     for (size_t k = 0; k < holes.size(); k++) {  // the nested images
       nest_swap();
+      plim = holes[k].lim;
       size_t sk, l = verify_jpeg(s + holes[k].from, sk);
-      if (l != holes[k].len) err_raise("internal: a nested image did not verify again");
+      plim = 0;
+      if (l != holes[k].len || cut_part != holes[k].cut) err_raise("internal: a nested image did not verify again");
       code_head();
       code_tail(s + holes[k].from, l);
       nest_swap();
@@ -3197,9 +3213,11 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // Compressing, the image at src[s] verified: its holes. Each image inside
   // its APPn segments where code_blob() will ask (FF D8 FF in a payload)
-  // that pjpg codes and that ends inside its segment, as long as the blob
-  // with zeros in the holes walks to the same frame (the decompressor's
-  // walk_info() comes before the nested images). jt parses them.
+  // that pjpg codes and that ends inside its segment (its parse's input
+  // ends with the segment: one that end cuts short, version 47, a cut
+  // image to there), as long as the blob with zeros in the holes walks to
+  // the same frame (the decompressor's walk_info() comes before the nested
+  // images). jt parses them.
   void nest_find(size_t s) {
     holes.clear();
     size_t cand[kMaxNest][2];  // in the blob; to the payload's end
@@ -3223,9 +3241,11 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       size_t from = p + (b - bo);
       nest_swap();
+      plim = cand[k][1];
       size_t skip, l = verify_jpeg(s + from, skip);
+      plim = 0;
       nest_swap();
-      if (l && !cut_part2 && l <= cand[k][1]) holes.push_back(Hole{b, l, from}), end = b + l;
+      if (l && l <= cand[k][1] && (!cut_part2 || l == cand[k][1])) holes.push_back(Hole{b, l, from, cand[k][1], cut_part2}), end = b + l;
     }
     if (holes.empty()) return;
     // the decompressor's walk_info(), on the blob with its holes zeros
@@ -3423,7 +3443,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       for (size_t k = 0; k < holes.size(); k++) {  // the nested images
         const Hole& h = holes[k];
         nest_swap();
-        cut_part = false;
+        cut_part = h.cut;
         nbuf.clear();
         Buf<u8>* const sk = sink;
         const size_t sl = sink_lim;
