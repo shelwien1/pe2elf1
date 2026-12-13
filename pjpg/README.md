@@ -30,12 +30,12 @@ three runs of each file, totals over each set:
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 635,043 | -2.82 % | 3.26 s, 2.19 s | 3.18 s, 2.13 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,191,056 | -2.03 % | 11.31 s, 7.49 s | 11.55 s, 7.47 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,871,391 | -5.79 % | 37.81 s, 23.65 s | 38.08 s, 23.98 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,986,251 | -6.81 % | 23.98 s, 14.70 s | 26.65 s, 15.58 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 31,027 | -13.30 % | 0.37 s, 0.25 s | 0.36 s, 0.26 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,127 | -1.72 % | 1.40 s, 1.02 s | 1.53 s, 1.06 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 629,205 | -3.71 % | 3.06 s, 2.09 s | 3.03 s, 2.06 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,172,967 | -2.84 % | 9.52 s, 6.39 s | 9.55 s, 6.65 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,844,093 | -6.23 % | 29.21 s, 19.06 s | 28.62 s, 19.08 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,975,534 | -7.15 % | 18.43 s, 11.74 s | 17.90 s, 11.73 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,951 | -13.52 % | 0.24 s, 0.19 s | 0.24 s, 0.19 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,124 | -1.72 % | 1.20 s, 0.74 s | 1.23 s, 0.79 s |
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
