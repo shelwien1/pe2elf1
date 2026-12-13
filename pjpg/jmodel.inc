@@ -473,7 +473,8 @@ static u64 j_blocks(int n, const JPlane* p) {
 // images of 3 components and 78 others, PLAN.md 16):
 //   LL_ND   predictions on the difference from the component before
 //           (L + the median of W - LW, N - LN, NW - LNW; L + the gradient
-//           of those; L + their mean)
+//           of those) and, in a mosaic of period 3, the one before that
+//           (the sample two to the left: its median)
 //   LL_NX   inputs of the fits from it: LNW, LNE, LWW less W
 #ifndef LL_PAR
 #define LL_PAR (y & 1) | (X >= Xh) << 1
@@ -509,7 +510,7 @@ static u64 j_blocks(int n, const JPlane* p) {
 #define LL_TLOC 4
 #endif
 #ifndef LL_ND
-#define LL_ND 2
+#define LL_ND 3
 #endif
 #ifndef LL_NX
 #define LL_NX 3
@@ -529,7 +530,7 @@ static u64 j_blocks(int n, const JPlane* p) {
 // (LL_NFT, LL_NPT: with the frame before as context, version 11, the fits'
 // inputs from it and the predictions from it)
 enum { LL_NP = 12, LL_NF = 13 + LL_RIN, LL_NK = 4 << LL_KB, LL_NFT = 8, LL_NPT = 6 };
-static_assert((int)LL_NF + LL_NFT + LL_NX <= (int)JF_MAX && LL_RIN <= 7 && LL_ND <= 3 && LL_NX <= 3,
+static_assert((int)LL_NF + LL_NFT + LL_NX <= (int)JF_MAX && LL_RIN <= 7 && LL_ND >= 2 && LL_ND <= 3 && LL_NX <= 3,
               "the lossless fits' inputs");
 // 2^32 / (256 + i): the weights of code_ll_group()'s blend without a division each
 struct LlRcp {
@@ -2342,11 +2343,17 @@ struct JModel : Model<f_DEC, LV> {
             const i32 nx[3] = {cr ? j_sat16(LNW - W) : 0, cr ? j_sat16(LNE - W) : 0, cr ? j_sat16(LWW - W) : 0};
             for (int j = 0; j < LL_NX; j++) fx[b + j] = nx[j];
             if (df) {
+              auto med = [](i32 a, i32 c, i32 d) -> i32 {
+                const i32 mx = a > c ? a : c, mn = a < c ? a : c;
+                return d >= mx ? mn : d <= mn ? mx : a + c - d;
+              };
               const i32 a = W - LW, c = N - LN, d = NW - LNW;
-              const i32 mx = a > c ? a : c, mn = a < c ? a : c;
-              const i32 pd[3] = {8 * q_clamp<i32>(L + (d >= mx ? mn : d <= mn ? mx : a + c - d), 0, maxv),
-                                 8 * q_clamp<i32>(L + a + c - d, 0, maxv), 4 * q_clamp<i32>(2 * L + a + c, 0, 2 * maxv)};
-              for (int j = 0; j < LL_ND; j++) dp[np++] = pd[j];
+              dp[np++] = 8 * q_clamp<i32>(L + med(a, c, d), 0, maxv);
+              dp[np++] = 8 * q_clamp<i32>(L + a + c - d, 0, maxv);
+              if (LL_ND > 2 && per == 3) {
+                const i32 L2 = cur[X - 2];
+                dp[np++] = 8 * q_clamp<i32>(L2 + med(W - cur[X - 2 - per], N - u1[X - 2], NW - u1[X - 2 - per]), 0, maxv);
+              }
             }
           }
           i64 fs = F.predict(fx);
