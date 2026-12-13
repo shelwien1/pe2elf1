@@ -94,6 +94,11 @@ static INLINE i32 j_loc_keep(i32 m, i32 e8) {
   i32 target = 4 * (i32)(a < (1u << 20) ? a : (1u << 20));
   return m + ((target - m) >> 1) + 1;
 }
+// version 41: an expected error e scaled by the block's errors so far over
+// those expected of them (sums a, x), with e weighted w as the prior
+static INLINE i32 j_loc_scale(i32 e, i64 a, i64 x, int w) {
+  return e > 0 ? (i32)q_clamp<i64>((i64)e * (a + (i64)w * e) / (x + (i64)w * e), 0, (i64)1 << 24) : e;
+}
 // eight at once: of the value v8 and the predictions p, where av (-1; 0
 // elsewhere)
 static INLINE void j_loc_keep8(const i32* m, i32 v8, const i32* p, const i32* av, i32* out) {
