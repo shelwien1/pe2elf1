@@ -139,9 +139,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // differences between components (JModel::code_ll_group()); 36: a lossless
 // sample's prediction corrected by the mean of its errors in its context;
 // 37: the lossless blend's weights from its predictions' errors at the
-// samples around too, tracked faster but in a camera's mosaic.
-// The decompressor reads versions 1 to 36 too, without what came later.
-const u8 kVersion = 37, kVersionMin = 1;
+// samples around too, tracked faster but in a camera's mosaic; 38: and at
+// the components before's samples at the pixel, a mosaic's from its colour's
+// row above, the kept frame's predictions' too, the slow fit's forgetting.
+// The decompressor reads versions 1 to 37 too, without what came later.
+const u8 kVersion = 38, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -484,6 +486,7 @@ struct JInfo {
   bool lldf;     // version 35: a lossless image's samples predicted on the differences between components (JModel::code_ll_group())
   bool llbc;     // version 36: a lossless sample's prediction corrected by its context's mean error (JModel::code_ll_group())
   bool llle;     // version 37: the lossless blend's weights from its predictions' errors at the samples around too
+  bool lle2;     // version 38: and at the components before's, a mosaic's colour's row above, the frame's predictions'
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -1813,6 +1816,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.lldf = ver >= 35;
     ji.llbc = ver >= 36;
     ji.llle = ver >= 37;
+    ji.lle2 = ver >= 38;
     scm.clear();
     jq_start();
     for (;;) {
