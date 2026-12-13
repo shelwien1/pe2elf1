@@ -728,6 +728,10 @@ struct JModel : Model<f_DEC, LV> {
   // before (each of as many inputs as its class's predictions)
   jols2 lsfit[2][LL_NK];
   i32 ll_nl[LL_NK][16];  // the blend's error by class and level (as ll_err's)
+  // (version 46) a mosaic's centre's move toward the fast fit, by kept frame
+  // (0, 1) and class: the sums of the blend's error times the fit's distance
+  // from the blend and of that distance squared, forgetting 2^-9
+  i64 ll_cw[2][LL_NK][2];
   // (version 36) by context, without and with the frame before
   // (code_ll_group()): the blend's errors' sum and count, the sums of its
   // errors' magnitudes without the correction and with it (one record, one
@@ -2187,6 +2191,8 @@ struct JModel : Model<f_DEC, LV> {
         for (int j = 0; j < 16; j++) ll_nl[k][j] = 256;
       }
       memset(ll_bc, 0, sizeof ll_bc), memset(ll_sg, 0, sizeof ll_sg);
+      for (auto& a : ll_cw)
+        for (auto& b : a) b[0] = b[1] = (i64)1 << 16;  // (the whole way)
       ll_on = true;
     }
     u64 total = 0;
@@ -2765,13 +2771,32 @@ struct JModel : Model<f_DEC, LV> {
             // (version 44: the centre the fast fit's prediction, the scale
             // widened by its distance from the blend)
             i32 mu8 = p8, es1 = es;
+            i64* cw = nullptr;
+            i64 dfc = 0;
             if (ji.jfc && SF) {
               const i64 dfa = (i64)dp[np - 2] - p;
-              mu8 = p8 + (i32)q_clamp<i64>(dfa, -((i64)1 << 20), (i64)1 << 20);
+              dfc = q_clamp<i64>(dfa, -((i64)1 << 20), (i64)1 << 20);
+              mu8 = p8 + (i32)dfc;
               es1 = es + (i32)q_clamp<i64>(dfa < 0 ? -dfa : dfa, 0, (i64)1 << 22);
+              // (version 46) in a camera's mosaic, a fraction w of the way
+              // (1/4096s, 0 to 1.5): the slope of the blend's error on the
+              // distance, least squares by kept frame and class; the scale
+              // widened by w times the distance (the cameras' raw images
+              // 0.03 to 0.05 % smaller, but the 350D's 0.02 % larger)
+              if (ji.jfw && mosaic) {
+                cw = ll_cw[K ? 1 : 0][k];
+                const i64 w12 = q_clamp<i64>(cw[0] * 4096 / cw[1], 0, 6144);
+                mu8 = p8 + (i32)((dfc * w12) >> 12);
+                es1 = es + (i32)(((dfc < 0 ? -dfc : dfc) * w12) >> 12);
+              }
             }
             r = this->v_ls.value(ENC ? cur[X] - pi : 0, true, p8, p8, mu8, es1);
             v = (pi + r) & 0xFFFF;
+            if (cw) {
+              const i64 t = 8 * (i64)r - p8;
+              cw[0] += t * dfc - (cw[0] >> 9);
+              cw[1] += dfc * dfc - (cw[1] >> 9);  // (at least 1)
+            }
           } else {
             // (version 18) T.87's lattice at the sample: in a run, whether
             // it goes on (mode 1, the run's value) or ends here (mode 2:

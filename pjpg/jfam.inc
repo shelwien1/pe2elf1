@@ -219,8 +219,10 @@ struct jv_fam {
   u64 cost;
   i64 pinv;  // 2^32 / ps8, rounded up
   // the tail masses of the value's last few bounds (tail(): one decision's
-  // bounds are mostly the last one's), cleared at each value
-  i64 tk[4], tm[4][2];
+  // bounds are mostly the last one's), cleared at each value; where every
+  // mantissa bit is coded so, the masses of value <= -a apart too (tml: the
+  // sign's masses from them)
+  i64 tk[4], tm[4][2], tml[4][2];
   int tn;
   static constexpr int FULL = jv_full<typename C::V>::m, START = jv_full<typename C::V>::s,
                        PARAM = jv_full<typename C::V>::par;
@@ -528,8 +530,12 @@ struct jv_fam {
         t[0] = tm[i][0], t[1] = tm[i][1];
         return;
       }
-    for (int k = 0; k < 2; k++) t[k] = (65536 - cdf(8 * a - 4, k)) + cdf(-8 * a + 4, k);
     const int i = tn++ & 3;
+    for (int k = 0; k < 2; k++) {
+      const i64 l = cdf(-8 * a + 4, k);
+      t[k] = (65536 - cdf(8 * a - 4, k)) + l;
+      if constexpr (FULL >= 16) tml[i][k] = l;
+    }
     tk[i] = a, tm[i][0] = t[0], tm[i][1] = t[1];
   }
   static INLINE i32 stretch_ratio(i64 num, i64 den) {
@@ -628,7 +634,19 @@ struct jv_fam {
     u32 close = cl > 255 ? 255 : (u32)cl;
     u32 mc = q_mb(close);
     dc = gt + q_db(spred8) * 8 + (mc < 7 ? mc : 7), dcx = JV_X0;
-    if (on) {
+    // (where every mantissa bit was coded so, the tails at m and m + 1 are
+    // kept: the masses at m and at -m from them)
+    int j0 = -1, j1 = -1;
+    if constexpr (FULL >= 16) {
+      if (on)
+        for (int i = 0; i < 4; i++) j0 = tk[i] == m ? i : j0, j1 = tk[i] == (i64)m + 1 ? i : j1;
+    }
+    if (j0 >= 0 && j1 >= 0) {
+      for (int k = 0; k < 2; k++) {
+        const i64 fn = tml[j0][k] - tml[j1][k], fp = (tm[j0][k] - tml[j0][k]) - (tm[j1][k] - tml[j1][k]);
+        (k ? pin2 : pin) = stretch_ratio(fn, fp + fn);
+      }
+    } else if (on) {
       i64 m8 = 8 * (i64)m;
       i64 fp = cdf(m8 + 4, 0) - cdf(m8 - 4, 0);
       i64 fn = cdf(-m8 + 4, 0) - cdf(-m8 - 4, 0);
