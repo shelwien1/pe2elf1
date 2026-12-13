@@ -50,6 +50,13 @@ the corpus's three frames 14,820 against 25,830 bytes, an AVI of 30 frames (ffmp
 292,035 against 494,232 (version 16: 306,034). So are a TIFF's JPEG strips, without their
 tables (the corpus's `x_tiff_jpeg.tif`, since: 36,576 against 51,327).
 
+Since version 48 an image of up to 2^24 blocks is recoded (a 1 GP gray image; 716 MP in
+4:2:0, 358 MP in 4:4:4); komla-jpeg, and pjpg before, code one of more than 2^22 (179 MP in
+4:2:0, 89 MP in 4:4:4) as bytes. A photograph enlarged to 192 MP (16000x12000, 4:2:0,
+8,018,708 bytes) takes 2,858,985 bytes instead of 6,843,232 (komla-jpeg 6,583,900), in 28 s
+and 614 MB each way; to 660 MP (30000x22000, 21,261,454 bytes) 6,067,175, in 87 s compressing
+and 93 s decompressing, and 2.0 GB: about 130 bytes of memory a block.
+
 pjpg's value contexts were tuned on photographs (`PLAN.md` section 15); on some
 high-quality ones komla-jpeg's own contexts do better. Since version 15 both sets are in the
 model, and the first plane of 4,096 blocks or more (luma, and each chroma plane) takes the
@@ -436,7 +443,7 @@ the profile (v4 profiles), is computed rather than coded (version 33): some 20 b
 For an input with any other profile, the match model starts with the eight (version 34):
 95 images with profiles 5,091 bytes smaller in all, HP's profile cut short 551 bytes
 instead of 2,491. Anything else
-(hierarchical images, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
+(hierarchical images, images of more than 2^24 blocks, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
 JPEG-LS ones subsampled or with restart markers, images cut short
 elsewhere, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
 everything around the images.
@@ -444,7 +451,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x2F 0x03                       magic, format version 47, level 3
+"PJPG" 0x30 0x03                       magic, format version 48, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -576,11 +583,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x2F 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x30 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x2F 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x30 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -592,7 +599,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 46 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 47 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -628,7 +635,8 @@ and the fits forgot at a rate by set; version 43: before a lossless residual's c
 the faster stacking fit's prediction, and a luma interior value's distance contexts took the
 fit's prediction; version 44: before the value families' and the fits' start was learnt again; version 45: before
 a mosaic's residual's centre moved a learnt fraction of the way to that fit's prediction;
-version 46: before a nested image that its segment's end cuts short was recoded).
+version 46: before a nested image that its segment's end cuts short was recoded; version 47:
+before an image of more than 2^22 blocks was).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

@@ -161,9 +161,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // a fraction of the way learnt by class (JModel::ll_cw), its scale widened
 // by that fraction of the distance; 47: an image nested in an APPn
 // segment whose end cuts it short recoded up to there (ctl(kCtlNest) the
-// rest of the segment plus 1).
-// The decompressor reads versions 1 to 46 too, without what came later.
-const u8 kVersion = 47, kVersionMin = 1;
+// rest of the segment plus 1); 48: an image of up to 2^24 blocks (2^22
+// before: entropy.inc's CAP_MAX_BLOCKS).
+// The decompressor reads versions 1 to 47 too, without what came later.
+const u8 kVersion = 48, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)

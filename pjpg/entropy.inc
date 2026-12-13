@@ -2152,7 +2152,10 @@ short  cap_junk[64];       // where a block outside the planes goes
 // frame's sample (its 16 bits) 1
 uint du_area( void ) { return sof_lossless ? 1 : 64; }
 byte   cap_bx[10], cap_by[10], cap_c[10];
-enum { CAP_MAX_BLOCKS = 1<<22 };
+// the planes' size, at most: a DCT image's blocks (2^24 since archive
+// version 48, 2^22 before: indices to 2^30 coefficients), a lossless one's
+// samples
+enum { CAP_MAX_BLOCKS = 1<<24, CAP_MAX_SAMPLES = 1<<28 };
 
 byte*  slog;               // the side log
 uint   slog_n, slog_cap, slog_bad;
@@ -2294,7 +2297,7 @@ uint cap_geometry( void ) {
     cph[c] = cap_mcuy * uint(comp_info[c].v_samp_factor);
     tot += qword(cpw[c]) * cph[c];
   }
-  return (tot>0) && (tot*du_area()<=qword(CAP_MAX_BLOCKS)*64);
+  return (tot>0) && (tot<=qword(sof_lossless ? CAP_MAX_SAMPLES : CAP_MAX_BLOCKS));
 }
 
 uint cap_alloc( void ) {
