@@ -161,13 +161,18 @@ const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
 // where the JPEG image whose SOI is at p[c] ends (after its EOI, or where
 // another SOI or the input's end cuts it short), walking its segments by
 // their lengths and its scans' data to the next marker (FF and a byte of
-// C0 or above, not RST: JPEG-LS's stuffed bytes are below 80)
-inline size_t pj_image_end(const u8* p, size_t n, size_t c) {
-  size_t j = c + 2;
-  bool data = false;
+// C0 or above, not RST: JPEG-LS's stuffed bytes are below 80); with dn, its
+// scans' data's bytes added to *dn (none of a hierarchical image's or a
+// lossless arithmetic-coded one's: coded as bytes)
+inline size_t pj_image_end(const u8* p, size_t n, size_t c, size_t* dn = nullptr) {
+  size_t j = c + 2, d0 = 0, ds = 0;
+  bool data = false, rec = true;
   for (;;) {
     const u8* q = j < n ? (const u8*)memchr(p + j, 0xFF, n - j) : nullptr;
-    if (!q || (size_t)(q - p) + 1 >= n) return n;
+    if (!q || (size_t)(q - p) + 1 >= n) {
+      if (dn && rec) *dn += ds + (data ? n - d0 : 0);
+      return n;
+    }
     j = (size_t)(q - p);
     const u8 m = p[j + 1];
     if (m == 0xFF || (data && (m < 0xC0 || (m >= 0xD0 && m <= 0xD7)))) {
@@ -178,16 +183,23 @@ inline size_t pj_image_end(const u8* p, size_t n, size_t c) {
       j++;
       continue;
     }
+    if (data) ds += j - d0;
     data = false;
-    if (m == 0xD9) return j + 2;
-    if (m == 0xD8) return j;
+    if (m == 0xDE || m == 0xCB || (m >= 0xC5 && m <= 0xC7) || (m >= 0xCD && m <= 0xCF)) rec = false;
+    if (m == 0xD9 || m == 0xD8) {
+      if (dn && rec) *dn += ds;
+      return m == 0xD9 ? j + 2 : j;
+    }
     if (m < 0xC0 || (m >= 0xD0 && m <= 0xD7)) {  // (RST, TEM, or not a marker)
       j += m < 0xC0 ? 1 : 2;
       continue;
     }
-    if (j + 4 > n) return n;
+    if (j + 4 > n) {
+      if (dn && rec) *dn += ds;
+      return n;
+    }
     j += 2 + ((size_t)p[j + 2] << 8 | p[j + 3]);
-    data = m == 0xDA;
+    data = m == 0xDA, d0 = j;
   }
 }
 // is the start of a JPEG image in base64 or hex text at p[c] (as
@@ -3184,6 +3196,34 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (!same) holes.clear();
   }
 
+  // compressing: the size class's input size (Model::size_class(): the
+  // byte model's tables, the match model's), about how many bytes the byte
+  // model will code (raw parts, header blobs) where fewer than 2^18 (the
+  // tables the largest from there on): the input's less its images' scans'
+  // data (pj_image_end()'s), the input read as far as 32 MB for it; else
+  // n, the input's size (a JPEG photograph of 1 to 10 MB: 7 MB of counters'
+  // slots instead of 56; the decompressor takes the class the archive gives)
+  u64 bm_guess(u64 n) {
+    for (size_t want = (size_t)1 << 20;; want *= 2) {
+      fill(want);
+      const u8* p = src.data();
+      const size_t m = src.size();
+      size_t data = 0;
+      for (size_t c = 0; c + 2 < m;) {
+        const u8* q = (const u8*)memchr(p + c, 0xFF, m - c - 2);
+        if (!q) break;
+        c = (size_t)(q - p);
+        if (p[c + 1] == 0xD8 && p[c + 2] == 0xFF)
+          c = Max(pj_image_end(p, m, c, &data), c + 1);
+        else
+          c++;
+      }
+      if (m - data >= ((size_t)1 << 18)) return n;
+      if (in_eof) return m - data;
+      if (want >= ((size_t)1 << 25)) return n;
+    }
+  }
+
   // compressing: the input in, the archive out
   int run(IntTag<0>) {
     u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)LV::id};
@@ -3196,7 +3236,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (version 34) an ICC profile there not one of the known ones: with
     // those too
     fill((size_t)1 << 20);
-    this->size_class(args.size, ver >= 32 ? holds(src.data(), src.size(), "xmlns:", 6) : -1,
+    this->size_class(bm_guess(args.size), ver >= 32 ? holds(src.data(), src.size(), "xmlns:", 6) : -1,
                      ver >= 34 ? icc_unknown(src.data(), src.size()) : -1);
     jp = parser_new(), jq = parser_new();
     ib.resize((size_t)1 << 16);

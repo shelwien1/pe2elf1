@@ -252,10 +252,14 @@ JPEG-LS file interleaves its components: by components (CharLS) 41,700 to 33,909
 more than as bytes; so does a flat image, which JPEG-LS codes in runs (5000x40: 69 bytes
 against 50).
 
-Peak memory, compressing and decompressing: 107 and 104 MB for a 1.6 MB progressive 4:4:4
-image (komla-jpeg 178 and 220 MB), 27 MB for a 146 KB image (54 and 50 MB), 13 MB for a
-1 KB one (15 MB). Files coded as bytes take more than in komla-jpeg, whose byte model is
-smaller: 18 MB for 2 KB of text (15 MB), 75 to 84 MB for 250 KB (69 MB).
+Peak memory, compressing and decompressing: 118 and 113 MB for a 1.6 MB progressive 4:4:4
+image (komla-jpeg 178 and 220 MB), 26 and 25 MB for a 146 KB image (54 and 50 MB), 13 MB for
+a 1 KB one (15 MB); 240 and 222 MB for a 9.7 MB photograph with 46 KB of headers. The
+byte model's tables and the match model's are sized by the bytes the byte model codes, as
+the compressor guesses them (the input less its images' scans' data): before, an image of
+256 KB or more took the largest (the photograph 286 and 275 MB). Files coded as bytes take
+more than in komla-jpeg, whose byte model is smaller: 18 MB for 2 KB of text (15 MB), 75 to
+84 MB for 250 KB (69 MB).
 
 ## Building
 
