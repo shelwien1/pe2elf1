@@ -183,11 +183,11 @@ and the test corpus's lossless images; times are CPU seconds, compressing and de
 | Google Pixel, DNG (192 tiles) | 12,582,912 | 13,586,704 | 11,159,742 | -17.86 % | 13.17 s | 12.78 s |
 | Canon EOS 5D Mark III, DNG (384 tiles) | 25,165,824 | 23,206,642 | 19,788,816 | -14.73 % | 30.94 s | 30.05 s |
 | the 350D's CR2 cut at 7,000,000 bytes | 3,791,902 | 7,000,000 | 4,996,290 | -28.62 % | 10.16 s | 10.15 s |
-| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 288,693 | -24.31 % | 0.50 s | 0.49 s |
-| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 411,086 | -10.26 % | 0.40 s | 0.40 s |
-| corpus: 16-bit grey, point transform 1, restarts | 60,000 | 88,018 | 81,045 | -7.92 % | 0.07 s | 0.07 s |
-| corpus: 15-bit YCbCr, Y sampled 2x1 (sRAW) | 203,840 | 292,471 | 272,286 | -6.90 % | 0.22 s | 0.22 s |
-| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,556 | -11.39 % | 0.24 s | 0.25 s |
+| corpus: 8-bit RGB, predictor 4 | 589,824 | 381,404 | 288,693 | -24.31 % | 0.46 s | 0.46 s |
+| corpus: 12-bit Bayer mosaic | 393,216 | 458,087 | 411,086 | -10.26 % | 0.37 s | 0.37 s |
+| corpus: 16-bit grey, point transform 1, restarts | 60,000 | 88,018 | 81,044 | -7.92 % | 0.06 s | 0.06 s |
+| corpus: 15-bit YCbCr, Y sampled 2x1 (sRAW) | 203,840 | 292,471 | 272,285 | -6.90 % | 0.20 s | 0.20 s |
+| corpus: the Bayer mosaic cut short | 239,812 | 274,852 | 243,556 | -11.39 % | 0.23 s | 0.23 s |
 
 The raw files' samples take 5.13 (350D), 5.69 (20D), 6.96 (Pixel) and 6.00 (5D Mark III)
 bits each; the rest of each file is its JPEG previews, recoded as JPEG images, and in the
@@ -205,10 +205,10 @@ CPU seconds, compressing and decompressing:
 
 | File | Samples | Input | As bytes | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1024x768 photograph, gray (ffmpeg) | 786,432 | 331,933 | 330,176 | 296,611 | -10.64 % | 0.53 s | 0.48 s |
-| the same in RGB (DCMTK, DICOM, by lines) | 2,359,296 | 1,071,300 | 1,066,067 | 853,573 | -20.32 % | 1.86 s | 1.74 s |
+| 1024x768 photograph, gray (ffmpeg) | 786,432 | 331,933 | 330,176 | 296,611 | -10.64 % | 0.54 s | 0.49 s |
+| the same in RGB (DCMTK, DICOM, by lines) | 2,359,296 | 1,071,300 | 1,066,067 | 853,573 | -20.32 % | 1.72 s | 1.55 s |
 | a gray picture stored as RGB (DCMTK) | 90,000 | 39,024 | 38,173 | 14,635 | -62.50 % | 0.06 s | 0.05 s |
-| pydicom's `MR_small_jpeg_ls_lossless.dcm`, 16 bits | 4,096 | 6,124 | 5,165 | 4,568 | -25.41 % | 0.01 s | 0.01 s |
+| pydicom's `MR_small_jpeg_ls_lossless.dcm`, 16 bits | 4,096 | 6,124 | 5,165 | 4,566 | -25.44 % | 0.01 s | 0.01 s |
 | pydicom's CT, 16 bits (CharLS) | 16,384 | 14,251 | 14,261 | 12,905 | -9.44 % | 0.02 s | 0.02 s |
 
 Near-lossless JPEG-LS images (NEAR above 0, each sample within NEAR of the image's: DICOM's
@@ -220,16 +220,16 @@ as bytes; times as above):
 
 | File | NEAR | Input | Version 17 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 1024x768 photograph, gray (CharLS) | 2 | 156,900 | 154,668 | 135,173 | -13.85 % | 0.42 s | 0.38 s |
-| the same, NEAR 7 | 7 | 83,008 | 80,451 | 66,526 | -19.86 % | 0.30 s | 0.28 s |
+| 1024x768 photograph, gray (CharLS) | 2 | 156,900 | 154,668 | 135,173 | -13.85 % | 0.41 s | 0.37 s |
+| the same, NEAR 7 | 7 | 83,008 | 80,451 | 66,526 | -19.86 % | 0.30 s | 0.27 s |
 | the same in 12 bits | 5 | 101,294 | 98,584 | 83,316 | -17.75 % | 0.33 s | 0.30 s |
-| the same in RGB, by components (CharLS) | 3 | 443,696 | 432,783 | 325,059 | -26.74 % | 1.44 s | 1.32 s |
-| by lines (DCMTK's default, DICOM) | 2 | 530,532 | 519,074 | 399,937 | -24.62 % | 1.47 s | 1.33 s |
-| by samples (DCMTK, DICOM) | 2 | 545,006 | 496,348 | 388,744 | -28.67 % | 1.74 s | 1.52 s |
-| 1536x1536 crop of a photograph, RGB by samples | 2 | 503,076 | 403,190 | 292,662 | -41.83 % | 3.05 s | 2.79 s |
-| pydicom's CT, 16 bits (CharLS) | 3 | 8,570 | 8,574 | 7,159 | -16.46 % | 0.02 s | 0.02 s |
-| 15 frames of footage, 640x480, gray (DICOM) | 2 | 242,928 | 217,036 | 155,651 | -35.93 % | 1.76 s | 1.61 s |
-| 10 frames of it in RGB, by samples (DICOM) | 2 | 482,484 | 439,946 | 339,191 | -29.70 % | 4.42 s | 4.15 s |
+| the same in RGB, by components (CharLS) | 3 | 443,696 | 432,783 | 325,059 | -26.74 % | 1.29 s | 1.17 s |
+| by lines (DCMTK's default, DICOM) | 2 | 530,532 | 519,074 | 399,937 | -24.62 % | 1.39 s | 1.21 s |
+| by samples (DCMTK, DICOM) | 2 | 545,006 | 496,348 | 388,744 | -28.67 % | 1.61 s | 1.39 s |
+| 1536x1536 crop of a photograph, RGB by samples | 2 | 503,076 | 403,190 | 292,662 | -41.83 % | 2.79 s | 2.49 s |
+| pydicom's CT, 16 bits (CharLS) | 3 | 8,570 | 8,574 | 7,158 | -16.48 % | 0.02 s | 0.02 s |
+| 15 frames of footage, 640x480, gray (DICOM) | 2 | 242,928 | 217,036 | 155,657 | -35.92 % | 1.84 s | 1.71 s |
+| 10 frames of it in RGB, by samples (DICOM) | 2 | 482,484 | 439,946 | 339,191 | -29.70 % | 4.17 s | 3.81 s |
 
 A DICOM file holds a series' frames one after another, each a JPEG image. Lossless frames
 (SOF3 or JPEG-LS) take the frame before them, and the one before that, as context where the
