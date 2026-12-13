@@ -131,9 +131,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // opening ICC_PROFILE signature named (kCtlIccSig, code_blob()); 31:
 // Apple's Display P3 among the known profiles; 32: for an input that holds
 // XMP, the match model starting with metadata's text too (metaprime.inc,
-// Model::size_class(), PjCoro::run()).
-// The decompressor reads versions 1 to 31 too, without what came later.
-const u8 kVersion = 32, kVersionMin = 1;
+// Model::size_class(), PjCoro::run()); 33: an ICC profile's ID, where it is
+// the profile's MD5, computed rather than coded (kCtlIccId, md5.inc,
+// PjCoro::icc_idf()).
+// The decompressor reads versions 1 to 32 too, without what came later.
+const u8 kVersion = 33, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -537,6 +539,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   const u8* icc_kd;  // (version 30) the known profile its bytes are coded against (none: null),
   bool icc_ke;       // whether they are all its, and the bytes of the ICC_PROFILE signature
   u32 icc_sg;        // still to come (named: kCtlIccSig)
+  u32 icc_md;        // (version 33) the ID's bytes still to come as 0s (icc_idf()), and where
+  size_t icc_mp;     // in the blob the ID starts (none: ~0) until the profile is whole
   Buf<u64> icc_tags;
   int icc_x, icc_f, icc_ok, icc_nr, icc_ri;
   bool icc_m;
@@ -859,7 +863,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     icc.clear(), icc_tags.clear();
     icc_x = icc_f = -1, icc_ok = 0, icc_m = false, icc_sz = icc_te = icc_es = icc_el = icc_pi = 0, icc_k = 0, icc_nr = icc_ri = 0, icc_ph = 0, icc_ns = 0, icc_mab = false;
     icc_cr = icc_en = icc_cen = 0, icc_pp = 0;
-    icc_kd = nullptr, icc_ke = false, icc_sg = 0;
+    icc_kd = nullptr, icc_ke = false, icc_sg = 0, icc_md = 0, icc_mp = ~(size_t)0;
     int ipend = 0;  // (a 16-bit value's high byte coded, its low one not)
     for (size_t i = 0; i < n;) {
       int sect, pos;
@@ -875,7 +879,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (const int role = icc_role()) {
           icc_res(i, role);
           ipend = role == 2;
-          if (icc_sz && icc.size() >= icc_sz) icc_x = 2;
+          if (icc_sz && icc.size() >= icc_sz) icc_x = 2, icc_idw();
           bt_next(0);  // (an APP2 payload's byte: its value not read)
           i++;
           continue;
@@ -886,15 +890,18 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (v < 0 || v > 1) err_raise("corrupt stream: an APP2 segment's signature %lld", (long long)v);
         icc_sg = v ? 12 : 0;
       }
+      if (ver >= 33 && idat && icc_x == 1 && !icc_ke && icc.size() == 84) icc_idf(i, n);
       u32 c;
       if (icc_sg)
         c = (u8)"ICC_PROFILE"[12 - icc_sg--], this->byte_known(c);
+      else if (icc_md)
+        c = 0, icc_md--;  // (not one of the model's bytes)
       else
         c = idat && icc_x == 1 && icc_kd ? icc_kbyte(i, sect, pos) : this->byte(sect, pos, ENC ? blob[i] : 0);
       if (!ENC) blob[i] = (u8)c;
       if (idat && icc_x == 1) {
         icc.push_back((u8)c);
-        if (icc_sz && icc.size() >= icc_sz) icc_x = 2;
+        if (icc_sz && icc.size() >= icc_sz) icc_x = 2, icc_idw();
       }
       if (bt_st == 4 && bt_mark == 0xE2 && bt_pos < 12) icc_m = (bt_pos == 0 || icc_m) && c == (u8)"ICC_PROFILE"[bt_pos];
       bool head = tb_head(c);
@@ -1147,6 +1154,35 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (f) return this->byte(sect, pos, ENC ? blob[i] : 0);
     this->byte_known(kb);
     return kb;
+  }
+  // (version 33) at the profile's offset 84: whether its ID (16 bytes, all
+  // in this segment) is the MD5 that the whole profile gives (icc_md5()).
+  // If so, it is not coded: both sides take 0s in its place, in the blob
+  // and the profile's bytes, until the profile is whole (icc_idw()); the
+  // byte model sees none of them (modelled as 0s, 375 bytes saved over 95
+  // images with profiles rather than 424)
+  void icc_idf(size_t i, size_t n) {
+    int v = 0;
+    if (ENC && icc_ok && bt_left >= 16 && n - i >= 16) {
+      const u32 sz = (u32)icf[0] << 24 | (u32)icf[1] << 16 | (u32)icf[2] << 8 | icf[3];
+      u8 id[16];
+      icc_md5(icf.data(), sz, id);
+      v = !memcmp(id, &blob[i], 16);
+    }
+    const i64 f = this->ctl(kCtlIccId, v);
+    if (f < 0 || f > 1 || (f && (bt_left < 16 || n - i < 16 || icc_sz < 132)))
+      err_raise("corrupt stream: an ICC profile's ID %lld", (long long)f);
+    if (!f) return;
+    icc_md = 16, icc_mp = i;
+    if (ENC) memset(&blob[i], 0, 16);
+  }
+  // (version 33) the profile whole: its ID in place, if computed
+  void icc_idw() {
+    if (icc_mp == ~(size_t)0) return;
+    u8 id[16];
+    icc_md5(icc.data(), icc_sz, id);
+    memcpy(&blob[icc_mp], id, 16), memcpy(&icc[84], id, 16);
+    icc_mp = ~(size_t)0;
   }
   // the role of the profile's byte at offset icc.size(), the bytes before it
   // known: 0 a byte as any other, 1 an 8-bit value, 2 a 16-bit value's high

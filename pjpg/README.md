@@ -414,7 +414,8 @@ and Google's Display P3, Google's sRGB, GIMP's and Little CMS's built-in sRGB, t
 sRGB2014: `iccdict.inc`), or differs from one in a few bytes (a date, a rendering intent),
 costs a few bytes (version 30; Apple's Display P3 version 31): a photograph with HP's 3,144-byte profile takes 402,438 bytes instead of
 402,983 (402,431 without the profile), one with Adobe RGB 77,063 instead of 77,302 (77,056),
-a small image with HP's 493 instead of 1,067 (486). Anything else
+a small image with HP's 493 instead of 1,067 (486). A profile's ID, where it is the MD5 of
+the profile (v4 profiles), is computed rather than coded (version 33): some 20 bytes less. Anything else
 (hierarchical images, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
 JPEG-LS ones subsampled or with restart markers, images cut short
 elsewhere, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
@@ -423,7 +424,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x20 0x03                       magic, format version 32, level 3
+"PJPG" 0x21 0x03                       magic, format version 33, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -529,11 +530,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x20 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x21 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x20 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x21 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -545,7 +546,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 31 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 32 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -566,7 +567,7 @@ recoded and 16-bit quantization tables named; version 27: before ICC profiles' c
 tables were coded as differences; version 28: before the model's trained start; version
 29: before known ICC profiles were coded against a dictionary of them; version 30: before
 Apple's Display P3 was among them; version 31: before an input with XMP started the match
-model with XMP's boilerplate).
+model with XMP's boilerplate; version 32: before an ICC profile's ID was computed).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
