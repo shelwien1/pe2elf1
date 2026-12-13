@@ -107,6 +107,7 @@ struct JPlane {
   bool lbs;           // version 41: scaled by the block's own (j_loc_scale())
   bool lb4;           // version 42: the edges' and the DC's blends j_blend4()
   bool lcm;           // version 43: the edges' and the DC's values' centres (code_block())
+  bool lpd;           // version 44: a luma interior value's distance contexts from pls
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -929,6 +930,7 @@ struct JModel : Model<f_DEC, LV> {
       p.lbs = ji.jbs;
       p.lb4 = ji.jb4;
       p.lcm = ji.jfd;
+      p.lpd = ji.jfc;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -1860,7 +1862,11 @@ struct JModel : Model<f_DEC, LV> {
       D.pc = q_clip(prev_c, 8) + 8, D.lnz = (int)q_mb(last_nz);
       D.nb = (int)q_mb(q_abs(va) + q_abs(vl)), D.cc = (int)q_mb(q_abs(c1) + q_abs(c8));
       if (tm) D.pc = q_clip(pv[n], 8) + 8;  // the kept block's value
-      i32 val = vpair(this->v_ac, this->v_ah, 0, D, cur[n], left != rem, luma ? 2 * (i32)wavg : px, pls, pls, lse);
+      // (the distance contexts' prediction: a luma value's the neighbours'
+      // mean magnitude, from version 44 the fit's; a chroma value's the
+      // cross-component prediction)
+      const i32 pd8 = !luma ? px : P.lpd ? pls : 2 * (i32)wavg;
+      i32 val = vpair(this->v_ac, this->v_ah, 0, D, cur[n], left != rem, pd8, pls, pls, lse);
       this->tc_syms[STG_AC]++;
       cur[n] = (short)val;
       j_ls_set(T, n, val, q[n]);
@@ -2753,7 +2759,15 @@ struct JModel : Model<f_DEC, LV> {
           i32 r, v;
           if (!nr) {
             this->v_ls.make_select(D);
-            r = this->v_ls.value(ENC ? cur[X] - pi : 0, true, p8, p8, p8, es);
+            // (version 44: the centre the fast fit's prediction, the scale
+            // widened by its distance from the blend)
+            i32 mu8 = p8, es1 = es;
+            if (ji.jfc && SF) {
+              const i64 dfa = (i64)dp[np - 2] - p;
+              mu8 = p8 + (i32)q_clamp<i64>(dfa, -((i64)1 << 20), (i64)1 << 20);
+              es1 = es + (i32)q_clamp<i64>(dfa < 0 ? -dfa : dfa, 0, (i64)1 << 22);
+            }
+            r = this->v_ls.value(ENC ? cur[X] - pi : 0, true, p8, p8, mu8, es1);
             v = (pi + r) & 0xFFFF;
           } else {
             // (version 18) T.87's lattice at the sample: in a run, whether

@@ -149,9 +149,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // and the DC's blends weighing their predictions by the errors' fourth
 // powers (j_blend4()); 43: the edges' and the DC's values' centres moved
 // toward the blend and the fit, and the fits forgetting by set
-// (JModel::fits_dec()).
-// The decompressor reads versions 1 to 42 too, without what came later.
-const u8 kVersion = 43, kVersionMin = 1;
+// (JModel::fits_dec()); 44: a lossless residual's centre the fast fit of
+// the predictions, its scale widened by that fit's distance from the
+// blend, and a luma interior value's distance contexts from the fit.
+// The decompressor reads versions 1 to 43 too, without what came later.
+const u8 kVersion = 44, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -500,6 +502,7 @@ struct JInfo {
   bool jbs;      // version 41: and those errors scaled by the block's own errors over the expected ones so far (j_loc_scale())
   bool jb4;      // version 42: the edges' and the DC's blends weigh their predictions by the errors' fourth powers (j_blend4())
   bool jfd;      // version 43: the values' centres partly the blends' (edges) or the fit's (DC); the fits forget 2^-7 (interior), 2^-5 (edges)
+  bool jfc;      // version 44: a lossless residual's centre the fast fit's (version 39's), a luma interior value's distance from the fit's
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -1835,6 +1838,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.jbs = ver >= 41;
     ji.jb4 = ver >= 42;
     ji.jfd = ver >= 43;
+    ji.jfc = ver >= 44;
     scm.clear();
     jq_start();
     for (;;) {

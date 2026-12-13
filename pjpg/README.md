@@ -431,7 +431,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x2B 0x03                       magic, format version 43, level 3
+"PJPG" 0x2C 0x03                       magic, format version 44, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -470,7 +470,8 @@ range-coded:
                 fourth powers: version 42; an edge value's centre a quarter
                 of the way from the blend to the fit's prediction, a DC
                 value's the fit's, and the fits forgetting 2^-7 (interior)
-                and 2^-5 (edges) at each solve: version 43; the values,
+                and 2^-5 (edges) at each solve: version 43; a luma value's
+                distance contexts the fit's prediction's: version 44; the values,
                 after the first rows of the archive's first plane of 4,096
                 blocks or more of
                 each index, with the set of contexts that took fewer bits over
@@ -537,7 +538,9 @@ range-coded:
                 corrected by the mean of its errors in its context; version 37:
                 its predictions weighted by their errors at the samples around
                 too; version 38: and at the components before at the pixel;
-                version 39: two predictions more, from fits of the others);
+                version 39: two predictions more, from fits of the others;
+                version 44: coded about the faster of those fits' prediction,
+                the scale widened by its distance from the prediction);
                 before them, where the lossless image kept has its size,
                 whether its samples (and those of the one kept before it) are
                 context (version 11)
@@ -556,11 +559,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x2B 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x2C 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x2B 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x2C 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -572,7 +575,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 42 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 43 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -604,7 +607,9 @@ others; version 39: before a JPEG image's predictions' errors at the blocks arou
 taken; version 40: before they were scaled by the block's own; version 41: before the edges'
 and the DC's blends weighed their predictions by their errors' fourth powers; version 42:
 before an edge value's centre moved toward the blend, a DC value's to the fit's prediction,
-and the fits forgot at a rate by set).
+and the fits forgot at a rate by set; version 43: before a lossless residual's centre was
+the faster stacking fit's prediction, and a luma interior value's distance contexts took the
+fit's prediction).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
