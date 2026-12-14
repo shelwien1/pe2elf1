@@ -188,9 +188,12 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // another, as a web site's uploads hold them), takes that one's pixels as
 // a preview's (JModel::tmp_open()); 58: an image not of the kept one's
 // shape (a thumbnail cut to a square or to other sides) takes a rectangle
-// of that one's pixels resampled to its size (JModel::ks_open()).
-// The decompressor reads versions 1 to 57 too, without what came later.
-const u8 kVersion = 58, kVersionMin = 1;
+// of that one's pixels resampled to its size (JModel::ks_open()); 59: or
+// a rectangle around them, the kept one its centre (a photograph's square
+// thumbnail before its sizes, as a web site's uploads hold them where it
+// is smaller than 1024: JModel::ks_valid()).
+// The decompressor reads versions 1 to 58 too, without what came later.
+const u8 kVersion = 59, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -781,6 +784,7 @@ struct JInfo {
   bool kgr;      // version 56: a gray part takes a kept part's luma as a gray one's (JModel::kp_luma())
   bool kpx;      // version 57: a kept part no transform fits, of this part's shape, its pixels (JModel::tmp_open())
   bool ksc;      // version 58: a kept part not of this part's shape, a rectangle of its pixels (JModel::ks_open())
+  bool ksx;      // version 59: that rectangle past the kept part's edges, around it (JModel::ks_valid())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -997,6 +1001,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<u8> nf_buf;       // compressing: base64 decoded to find the next image (next_form())
   u8 nf_g[32], kp_f[32];  // compressing: the next image's frame (next_form()), the kept one's
   int nf_m, kp_fn;      // (their lengths, 0 if none)
+  i32 kp_t[256], cu_t[256];  // compressing: the kept image's thumbnail, this one's (thumb())
+  bool cu_tv;                // (whether cu_t is made)
   // a nested image's coding: the image's own state, kept
   Buf<u8> blob2;
   Buf<OptTab> optt2;
@@ -2486,6 +2492,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.kgr = ver >= 56;
     ji.kpx = ver >= 57;
     ji.ksc = ver >= 58;
+    ji.ksx = ver >= 59;
     scm.clear();
     jq_start();
     for (;;) {
@@ -3397,7 +3404,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     // 2^26 pixels kept)
     // (version 11: a lossless image kept for the next if that has its
     // frame: at most 2^24 samples)
+    cu_tv = false;
     int nf = cut_part ? 0 : next_form(s, s + len, ji.nx, ji.ny);
+    const int nf0 = nf;
     // (where the next one is none of those, one after it of this one's
     // shape, smaller or larger: its pixels kept for it, shape_ahead())
     bool ahead = false;
@@ -3457,7 +3466,14 @@ struct PjCoro : JModel<f_DEC, LV> {
       // is seldom its copy turned or cut, its thumbnail always smaller)
       else if ((nf == 3 || nf == 4 || nf == 5) && big) ji.keep = 1;
     }
-    if (ji.keep && !ji.lossless) kp_fn = frame_at(s, kp_f);
+    // (version 59: where the next one is none of those but larger, not of
+    // this one's shape, and the image kept before is not of its shape: its
+    // pixels kept for it, centre_of_next(); a photograph's square
+    // thumbnail before its sizes, the centre of each, as a web site's
+    // uploads hold them where it is smaller than 1024)
+    if (!ji.keep && !nf0 && !ahead && !cut_part && !ji.lossless && (u64)ji.pw[0] * (u64)ji.ph[0] >= 64 && nb <= ((u64)1 << 20) && centre_of_next(s))
+      ji.keep = 2, ji.ks = 0;
+    if (ji.keep && !ji.lossless) kp_fn = frame_at(s, kp_f), memcpy(kp_t, cur_thumb(), sizeof kp_t);
     if (tx_in && !tx_said) tx_head();  // (its first image: the text's part begins)
     if (!gaps.empty()) this->ctl(kCtlPart, kPartGaps);  // (version 22)
     this->ctl(kCtlPart, cut_part ? kPartJpegCut : ji.keep == 1 ? kPartJpegKept : ji.keep == 2 ? kPartJpegKeptS : kPartJpeg);
@@ -3657,10 +3673,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   // larger, this one if they are as large (a photograph's sizes after one
   // another, as a web site's uploads hold them: one reduced predicts better
   // than one enlarged; a photograph's thumbnail after it takes it)
-  bool kept_better(int nx, int ny) const {
+  bool kept_better(int nx, int ny) {
     if (!dct_frame(kp_f, nf_g)) return false;
     const int ky = kp_f[2] << 8 | kp_f[3], kx = kp_f[4] << 8 | kp_f[5];
-    if (!kx || !ky || !nx || !ny || !same_shape(nx, ny, kx, ky)) return false;
+    if (!kx || !ky || !nx || !ny || !same_shape(nx, ny, kx, ky) || kept_diff() >= 300) return false;
     const int ke = this->kp_mode == 2 ? kx >> this->kp_s : kx, be = ji.X >> smaller_by(nx, ny);
     if (ke >= nx) return be < nx || ke < be;
     return be < nx && ke > be;
@@ -3706,7 +3722,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   bool crop_of_kept(size_t e) {
     u8 g[32];
     const int ky = kp_f[2] << 8 | kp_f[3], kx = kp_f[4] << 8 | kp_f[5];
-    if (!kx || !ky || same_shape(ji.X, ji.Y, kx, ky)) return false;
+    if (!kx || !ky || same_shape(ji.X, ji.Y, kx, ky) || kept_diff() > 400) return false;
     const size_t lim = e + ((size_t)1 << 20);
     fill(lim + 3);
     const size_t L = Min(lim, src.size() >= 3 ? src.size() - 3 : (size_t)0);
@@ -3727,6 +3743,85 @@ struct PjCoro : JModel<f_DEC, LV> {
       j += 3;
     }
     return ck > cx;
+  }
+  // compressing: this image's thumbnail (cu_t, made once a part): its
+  // luma's DCs, dequantized, averaged over 16 x 16 cells of the blocks
+  // covering it (a cell without one: the block at its centre's)
+  const i32* cur_thumb() {
+    if (cu_tv) return cu_t;
+    const int w = ji.bw[0], h = ji.bh[0], q = ji.q[0][0];
+    i64 sum[256];
+    i32 n[256];
+    memset(sum, 0, sizeof sum), memset(n, 0, sizeof n);
+    const short* p = jp->cpl[0];
+    for (int by = 0; by < h; by++)
+      for (int bx = 0; bx < w; bx++) {
+        const int k = by * 16 / h * 16 + bx * 16 / w;
+        sum[k] += (i64)p[((size_t)by * ji.pw[0] + bx) * 64] * q, n[k]++;
+      }
+    for (int k = 0; k < 256; k++) {
+      const int bx = (2 * (k & 15) + 1) * w / 32, by = (2 * (k >> 4) + 1) * h / 32;
+      cu_t[k] = n[k] ? (i32)(sum[k] / n[k]) : (i32)p[((size_t)by * ji.pw[0] + bx) * 64] * q;
+    }
+    cu_tv = true;
+    return cu_t;
+  }
+  // compressing: how far thumbnails a (of an image x x y) and b (X x Y)
+  // are from one picture, in 1/1000: their luma's differences over how far
+  // they are from their means (the sums over 8 x 8 of their cells), over
+  // the centred rectangle of each of the narrower one's shape, or of the
+  // wider one's (a crop to a square, to 16:9), the less. Measured: a
+  // photograph's sizes and crops 10 to 310 (to 260 of one shape), other
+  // photographs 360 to 610
+  static i64 scene_diff(const i32* a, i64 x, i64 y, const i32* b, i64 X, i64 Y) {
+    if (x <= 0 || y <= 0 || X <= 0 || Y <= 0) return 1000;
+    const bool aw = x * Y > X * y;  // (a the wider)
+    const i64 lo = Min(x * Y, X * y), hi = Max(x * Y, X * y);
+    i64 best = 1000;
+    for (int m = 0; m < 2 && (m == 0 || lo < hi); m++) {
+      // (in 1/4096 of its sides: m 0 the wider one's narrowed, m 1 the
+      // narrower one's cut lower, the other's whole)
+      i64 ra[4] = {0, 4096, 0, 4096}, rb[4] = {0, 4096, 0, 4096};
+      i64* r = (m == 0) == aw ? ra : rb;
+      const i64 f = lo * 4096 / hi;
+      r[2 * m] = (4096 - f) / 2, r[2 * m + 1] = r[2 * m] + f;
+      i64 va[64], vb[64], ma = 0, mb = 0;
+      for (int k = 0; k < 64; k++) {
+        const i64 u = (2 * (k & 7) + 1) * 256, v = (2 * (k >> 3) + 1) * 256;
+        auto at = [&](const i32* t, const i64* q) {
+          const i64 cx = (q[0] + u * (q[1] - q[0]) / 4096) >> 8, cy = (q[2] + v * (q[3] - q[2]) / 4096) >> 8;
+          return (i64)t[q_clamp<i64>(cy, 0, 15) * 16 + q_clamp<i64>(cx, 0, 15)];
+        };
+        va[k] = at(a, ra), vb[k] = at(b, rb), ma += va[k], mb += vb[k];
+      }
+      ma /= 64, mb /= 64;
+      i64 d = 0, sp = 0;
+      for (int k = 0; k < 64; k++) d += q_abs64(va[k] - vb[k]), sp += q_abs64(va[k] - ma) + q_abs64(vb[k] - mb);
+      best = Min(best, sp ? Min<i64>(d * 1000 / sp, 1000) : (d ? 1000 : 0));
+    }
+    return best;
+  }
+  // compressing: how far the image kept before is from this one's picture
+  // (scene_diff()): of it where under 300 (where taking it for another's
+  // costs most: kept_better()), of another where over 400 (where taking
+  // another photograph's for it costs most: crop_of_kept(),
+  // centre_of_next())
+  i64 kept_diff() {
+    const int ky = kp_f[2] << 8 | kp_f[3], kx = kp_f[4] << 8 | kp_f[5];
+    return kp_fn ? scene_diff(cur_thumb(), ji.X, ji.Y, kp_t, kx, ky) : 1000;
+  }
+  // compressing, version 59: whether the next image (its frame in nf_g,
+  // next_form()'s) is as large as this one (at src[s]) or larger in both
+  // directions, up to 4 times, larger in one, not of its shape (both DCT),
+  // and the image kept before, if any, not of its shape: this one the
+  // centre of a rectangle of its shape, JModel::ks_pick()
+  bool centre_of_next(size_t s) {
+    u8 f[32];
+    if (nf_m <= 0 || !frame_at(s, f) || !dct_frame(f, nf_g)) return false;
+    const u64 gy = nf_g[2] << 8 | nf_g[3], gx = nf_g[4] << 8 | nf_g[5], x = ji.X, y = ji.Y;
+    if (!gx || !gy || gx < x || gy < y || gx > 4 * x || gy > 4 * y || same_shape(gx, gy, x, y)) return false;
+    const u64 ky = kp_f[2] << 8 | kp_f[3], kx = kp_f[4] << 8 | kp_f[5];
+    return !kp_fn || !kx || !ky || !same_shape(gx, gy, kx, ky) || kept_diff() > 400;
   }
   // compressing: the least reduction 2^k (from ks) that leaves this image
   // (of frame f) no smaller than the images of its shape after the next one

@@ -469,7 +469,13 @@ context, a larger one reduced rather than a smaller enlarged: a 4096x3072 photog
 take 1,174,943 bytes instead of 1,390,274 (1,724,153 alone). Since version 58 a thumbnail cut
 to other sides (WordPress's 150x150 square, WooCommerce's 300x300, a theme's 1200x675) takes
 a rectangle of the image kept, resampled: a 3000x2000 photograph's ten sizes, three of them
-cut, take 804,898 bytes instead of 897,966. An image stored on its side,
+cut, take 804,898 bytes instead of 897,966. Since version 59 a photograph's square thumbnail
+coded before its sizes (WordPress's order for one below 1024 wide: photo-150x150.jpg,
+photo-300x225.jpg, ..., photo.jpg) is the centre of a rectangle each takes: an 800x600
+photograph's four take 180,786 bytes instead of 182,587, a 600x800 one's 95,671 instead of
+97,935; and the compressor tells another photograph's image kept from the photograph's by
+their thumbnails, so one's sizes take each other after another's: eight such photographs'
+uploads one after another take 964,112 bytes instead of 1,011,746. An image stored on its side,
 its EXIF orientation 5 to 8 (a camera's portrait photograph), is coded transposed, as it is
 shown: the model's contexts favour upright content (version 19). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
@@ -534,7 +540,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x37 0x03                       magic, format version 58, level 3
+"PJPG" 0x37 0x03                       magic, format version 59, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -661,7 +667,10 @@ range-coded:
                 first whether the part takes a rectangle of it, and if it
                 does, the rectangle's place and size in the luma's pixels, as
                 differences from the centred one of the part's shape, the
-                largest; then as above, of the rectangle (version 58)
+                largest; then as above, of the rectangle (version 58); since
+                version 59 the rectangle may be past the image kept's edges,
+                around it, up to 4 times its size (a square thumbnail kept
+                for the photograph's sizes after it, their centre)
     lossless:   as a JPEG part, the samples in the coefficients' place: for each
                 group of components of one size (all of them, or one by one),
                 the period of its mosaic (1 to 4: how far along a row the next
@@ -719,7 +728,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 57 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 58 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -765,7 +774,8 @@ interval could be another than its DRI's; version 52: before ASCII85 text; versi
 a C array's hex bytes; version 54: before an image kept was turned or cut to the next one's
 frame; version 55: before a gray image took the luma of a colour one kept before it;
 version 56: before an image of the kept one's shape that no transform gave its frame took
-that one's pixels; version 57: before an image of another shape took a rectangle of it).
+that one's pixels; version 57: before an image of another shape took a rectangle of it;
+version 58: before that rectangle could be past its edges).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

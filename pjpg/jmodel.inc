@@ -788,7 +788,7 @@ struct JModel : Model<f_DEC, LV> {
   bool sc_on;
   // version 58: the rectangle of the kept part's pixels resampled to this
   // part (ks_open(); x, y, width, height in its luma's real pixels)
-  bool ks_on;
+  bool ks_on, ks_x;  // (ks_x: version 59's rectangles, JI::ksx)
   i64 ks_r[4];
   // the kept part moved, while a part is coded (tmp_row()): the motion; per
   // plane, its pixels' block rows kb at slot kb % mvn (mvtag kb), and the
@@ -1070,7 +1070,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
     lm_v = nullptr, lm_on = lm_pk = ji_lmv = false, lm_t = 16, lm_nx = lm_ny = 0;
     for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
-    sc_on = false, ks_on = false;
+    sc_on = false, ks_on = ks_x = false;
   }
   void tm_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true), tls[i].Init(tlsf[i].n, fits_dec(0));
@@ -1390,7 +1390,7 @@ struct JModel : Model<f_DEC, LV> {
       cur_cw[c] = q_min(ji.X / (8 * (one ? 1 : ji.maxh)) * cur_ux[c], pl[c].w);
       cur_ch[c] = q_min(ji.Y / (8 * (one ? 1 : ji.maxv)) * cur_uy[c], pl[c].h);
     }
-    ks_on = false;
+    ks_on = false, ks_x = ji.ksx;
     // (version 58: not of its shape, a rectangle of it, ks_open())
     if (kp_mode == 2) {
       if (ji.ksc && !kp_shape()) ks_open();
@@ -1635,7 +1635,9 @@ struct JModel : Model<f_DEC, LV> {
           best = l, kern = k, dc[0] = dc[1], dc[1] = t;
         }
       }
-      on = tmp_dc_pick(dc[0], bs);
+      i64 cv[4];  // (version 59: of the blocks a rectangle around the kept part covers)
+      if (ks_on) ks_cover(ks_r, cv);
+      on = tmp_dc_pick(dc[0], bs, ks_on ? cv : nullptr);
       mem_free(dcb), mem_free(r);
     }
     on = (int)this->ctl(kCtlTmp, on);
@@ -1654,10 +1656,14 @@ struct JModel : Model<f_DEC, LV> {
   // compressing: whether the luma DCs predicted (dc, one a block, of every
   // bs-th row of blocks) are nearer this part's than its blocks' DCs are to
   // their left neighbours' (below 0.7 of that, on average), of 16 luma
-  // blocks at least (before a cut)
-  int tmp_dc_pick(const short* dc, int bs) const {
+  // blocks at least (before a cut; of those cv covers, if given:
+  // ks_cover())
+  int tmp_dc_pick(const short* dc, int bs, const i64* cv = nullptr) const {
     const JPlane& p = pl[0];
-    auto live = [&](int bx, int by) { return !p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k; };
+    auto live = [&](int bx, int by) {
+      if (cv && (bx < cv[0] || bx >= cv[1] || by < cv[2] || by >= cv[3])) return false;
+      return !p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k;
+    };
     i64 st = 0, ss = 0, nt = 0, ns = 0;
     for (int by = 0; by < p.h; by += bs)
       for (int bx = 0; bx < p.w; bx++) {
@@ -2315,11 +2321,38 @@ struct JModel : Model<f_DEC, LV> {
       r[2] = kw, r[3] = q_clamp<i64>((kw * h + w / 2) / w, 1, kh), r[0] = 0, r[1] = (kh - r[3]) / 2;
     }
   }
-  // the rectangle ks_r in plane c's real pixels
+  // the rectangle ks_r in plane c's real pixels (within the plane where
+  // ks_r is within the kept part)
   void ks_plane(int c, i64* r) const {
     const i64 a = kp_rw[c], b = kp_rh[c], A = kp_rw[0], B = kp_rh[0];
     r[0] = ks_r[0] * a / A, r[1] = ks_r[1] * b / B;
-    r[2] = q_clamp<i64>((ks_r[2] * a + A / 2) / A, 1, a - r[0]), r[3] = q_clamp<i64>((ks_r[3] * b + B / 2) / B, 1, b - r[1]);
+    r[2] = (ks_r[2] * a + A / 2) / A, r[3] = (ks_r[3] * b + B / 2) / B;
+    if (ks_in(ks_r)) r[2] = q_clamp<i64>(r[2], 1, a - r[0]), r[3] = q_clamp<i64>(r[3], 1, b - r[1]);
+    else r[2] = q_max<i64>(r[2], 1), r[3] = q_max<i64>(r[3], 1);
+  }
+  // whether the rectangle r (in the kept part's luma's real pixels) is
+  // within the kept part (version 58); or else (version 59) around it or
+  // past one of its edges, overlapping it, up to 4 times its size (a
+  // photograph's square thumbnail kept for its sizes after it, the centre
+  // of each: PjCoro::centre_of_next())
+  bool ks_in(const i64* r) const { return r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= kp_rw[0] && r[1] + r[3] <= kp_rh[0]; }
+  bool ks_valid(const i64* r) const {
+    if (r[2] < 1 || r[3] < 1) return false;
+    if (ks_in(r)) return true;
+    const i64 kw = kp_rw[0], kh = kp_rh[0];
+    return ks_x && r[2] <= 4 * kw && r[3] <= 4 * kh && r[0] > -r[2] && r[0] < kw && r[1] > -r[3] && r[1] < kh;
+  }
+  // compressing: the luma blocks of this part the kept part covers whole,
+  // taken as the rectangle c: columns cv[0] to cv[1] - 1, rows cv[2] to
+  // cv[3] - 1
+  void ks_cover(const i64* c, i64* cv) const {
+    const JPlane& p = pl[0];
+    const i64 W = cur_rw[0], H = cur_rh[0], kw = kp_rw[0], kh = kp_rh[0];
+    cv[0] = 0, cv[1] = p.w, cv[2] = 0, cv[3] = p.h;
+    if (c[0] < 0) cv[0] = ((-c[0] * W + c[2] - 1) / c[2] + 7) / 8;
+    if (c[0] + c[2] > kw) cv[1] = (kw - c[0]) * W / c[2] / 8;
+    if (c[1] < 0) cv[2] = ((-c[1] * H + c[3] - 1) / c[3] + 7) / 8;
+    if (c[1] + c[3] > kh) cv[3] = (kh - c[1]) * H / c[3] / 8;
   }
   // version 58: a part not of the kept part's shape (a thumbnail cut to a
   // square, or to other sides, after the photograph) takes a rectangle of
@@ -2338,6 +2371,7 @@ struct JModel : Model<f_DEC, LV> {
     ks_default(d);
     memcpy(r, d, sizeof r);
     int on = ENC ? ks_pick(r) : 0;
+    if (on && !ks_valid(r)) on = 0;
     on = (int)this->ctl(kCtlKsc, on);
     if (on < 0 || on > 1) err_raise("corrupt stream: a part's rectangle flag %d", on);
     if (!on) return;
@@ -2347,7 +2381,7 @@ struct JModel : Model<f_DEC, LV> {
       if (z < 0 || z > ((i64)1 << 20)) err_raise("corrupt stream: a part's rectangle %lld", (long long)z);
       r[i] = d[i] + (z & 1 ? -(z + 1) / 2 : z / 2);
     }
-    if (r[0] < 0 || r[1] < 0 || r[2] < 1 || r[3] < 1 || r[0] + r[2] > kp_rw[0] || r[1] + r[3] > kp_rh[0])
+    if (!ks_valid(r))
       err_raise("corrupt stream: a part's rectangle %lld %lld %lld %lld", (long long)r[0], (long long)r[1], (long long)r[2], (long long)r[3]);
     memcpy(ks_r, r, sizeof r);
     ks_on = true;
@@ -2358,8 +2392,10 @@ struct JModel : Model<f_DEC, LV> {
   // (kernel 0) differs from this part's by the fewest bits (their sizes',
   // over every 4th row of blocks, of 64 rows or more): of the centred one,
   // it moved 1/4, 1/2, 1, 2 of this part's pixels either way along the
-  // side it is cut on, at either end, and the whole; and whether to take
-  // it (tmp_dc_pick())
+  // side it is cut on, at either end, and the whole; version 59, where the
+  // kept part is no larger than this one: the rectangle of this one's
+  // shape around it, it the centre; and whether to take it (tmp_dc_pick(),
+  // of the blocks the kept part covers)
   int ks_pick(i64* r) {
     // (not where the rectangle is less than 1/4 of this part's size: a
     // thumbnail before the photograph)
@@ -2377,7 +2413,7 @@ struct JModel : Model<f_DEC, LV> {
     const i64 kw = kp_rw[0], kh = kp_rh[0];
     const bool ax = r[2] < kw;  // (cut across)
     const i64 f4 = ax ? (r[2] * 4 + cur_rw[0] / 2) / cur_rw[0] : (r[3] * 4 + cur_rh[0] / 2) / cur_rh[0];  // (4 of this part's pixels)
-    i64 cand[12][4];
+    i64 cand[13][4];
     int nc = 0;
     auto add = [&](i64 o) {
       i64* c = cand[nc];
@@ -2394,6 +2430,13 @@ struct JModel : Model<f_DEC, LV> {
     for (int k = 1; k <= 8; k *= 2) add(o0 - (f4 * k + 8) / 16), add(o0 + (f4 * k + 8) / 16);
     add(0), add(ax ? kw - r[2] : kh - r[3]);
     cand[nc][0] = 0, cand[nc][1] = 0, cand[nc][2] = kw, cand[nc][3] = kh, nc++;
+    if (kw <= cur_rw[0] && kh <= cur_rh[0]) {
+      i64* c = cand[nc];
+      const i64 w = cur_rw[0], h = cur_rh[0];
+      if ((u64)w * (u64)kh > (u64)h * (u64)kw) c[3] = kh, c[2] = (kh * w + h / 2) / h, c[1] = 0, c[0] = -(c[2] - kw) / 2;
+      else c[2] = kw, c[3] = (kw * h + w / 2) / w, c[0] = 0, c[1] = -(c[3] - kh) / 2;
+      if (ks_valid(c)) nc++;
+    }
     const sz rn = (sz)p.w * 64;
     short* row = (short*)mem_alloc(rn * sizeof(short));
     const int bs = p.h >= 64 ? 4 : 1;
@@ -2421,7 +2464,9 @@ struct JModel : Model<f_DEC, LV> {
         best = l, bi = i, dc[0] = dc[1], dc[1] = t;
       }
     }
-    const int on = tmp_dc_pick(dc[0], bs);
+    i64 cv[4];
+    ks_cover(cand[bi], cv);
+    const int on = tmp_dc_pick(dc[0], bs, cv);
     memcpy(r, cand[bi], 4 * sizeof(i64));
     mem_free(dcb), mem_free(row);
     if (tmp) mem_free(tmp);
