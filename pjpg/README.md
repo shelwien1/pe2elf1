@@ -480,7 +480,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x30 0x03                       magic, format version 50, level 3
+"PJPG" 0x33 0x03                       magic, format version 51, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -676,7 +676,9 @@ a mosaic's residual's centre moved a learnt fraction of the way to that fit's pr
 version 46: before a nested image that its segment's end cuts short was recoded; version 47:
 before an image of more than 2^22 blocks was; version 48: before an image took the one before
 of other quantization tables as context, or its pixels through a tone curve; version 49: before
-the image kept moved tile by tile).
+the image kept moved tile by tile; version 50: before a JPEG image's DC took the medians of
+its boundary pixels' predictions, a chroma DC's fit the luma's DC differences, and chroma
+contexts the luma at the chroma's resolution unscaled).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

@@ -109,6 +109,7 @@ struct JPlane {
   bool lb4;           // version 42: the edges' and the DC's blends j_blend4()
   bool lcm;           // version 43: the edges' and the DC's values' centres (code_block())
   bool lpd;           // version 44: a luma interior value's distance contexts from pls
+  bool l51;           // version 51: the DC's boundary medians, chroma's contexts from the luma unscaled (code_block())
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -742,6 +743,7 @@ struct JModel : Model<f_DEC, LV> {
   i32 ls_err[2 * 49];
   i32 edge_err[3 * 2 * 8][7];
   i32 dc_err[2][6];
+  i32 dc_err8[2][8];  // version 51: those of dc_err's six and the two boundary medians (code_block())
   // version 8 (tmp_open()): the fits of a part that takes a kept part's
   // blocks as context, each with that block's coefficient as one more
   // input, made at the first; the DC's predictions' errors, the kept
@@ -965,6 +967,7 @@ struct JModel : Model<f_DEC, LV> {
     mem_free(t);
   }
   bool fits_v43;  // version 43: the fits' forgetting by set (fits_init(), tm_init())
+  bool fits_v51;  // version 51: the DC fits' six inputs more (fits_init(), code_block())
   bool fits_on;  // the fits made (fits_init(), at the first image: an
                  // archive of bytes alone needs none of their 800 KB)
   // lossless images (code_ll()): the fits and the predictions' errors by
@@ -1017,11 +1020,13 @@ struct JModel : Model<f_DEC, LV> {
 
   void Init() {
     M::Init();
-    fits_on = false, fits_v43 = false;
+    fits_on = false, fits_v43 = fits_v51 = false;
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
     for (int i = 0; i < 2; i++)
       for (int j = 0; j < 6; j++) dc_err[i][j] = 256;
+    for (int i = 0; i < 2; i++)
+      for (int j = 0; j < 8; j++) dc_err8[i][j] = 256;
     memset(gcfl, 0, sizeof gcfl);
     nblocks = 0;
     capb = 0;
@@ -1066,7 +1071,7 @@ struct JModel : Model<f_DEC, LV> {
       j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1);
       els[i].Init(elsf[i].n, fits_dec(1));
     }
-    for (int i = 0; i < 2; i++) dls[i].Init(10);
+    for (int i = 0; i < 2; i++) dls[i].Init(fits_v51 ? 16 : 10);
     fits_on = true;
     if (this->primed_) fits_prime();
   }
@@ -1084,7 +1089,17 @@ struct JModel : Model<f_DEC, LV> {
     };
     for (auto& f : ls) put(f, 1 << 11);
     for (auto& f : els) put(f, 1 << 10);
-    for (auto& f : dls) put(f, 1 << 10);
+    for (auto& f : dls) {
+      if (f.n == 16 && p[0] == 10) {
+        // (version 51's from a table of version 45's: the first ten
+        // inputs' weights, the six more 0; their trained means as the start
+        // measured no smaller)
+        i32 w[16] = {};
+        memcpy(w, p + 1, 10 * sizeof *w);
+        f.prime(w, 1 << 10), p += 11;
+      } else
+        put(f, 1 << 10);
+    }
     if (p != pe) err_raise("internal: the fits are not prior.inc's");
   }
   void Quit() {
@@ -1139,7 +1154,7 @@ struct JModel : Model<f_DEC, LV> {
   // --- the part's planes
   template <class JI>
   void planes_open(const JI& ji, short** coef) {
-    if (!fits_on) fits_v43 = ji.jfd, fits_init();
+    if (!fits_on) fits_v43 = ji.jfd, fits_v51 = ji.j51, fits_init();
     npl = ji.nc;
     // the tables' size from the image's (as komla-jpeg; a cut image's from
     // the blocks its scans reached), never shrinking
@@ -1187,6 +1202,7 @@ struct JModel : Model<f_DEC, LV> {
       p.lb4 = ji.jb4;
       p.lcm = ji.jfd;
       p.lpd = ji.jfc;
+      p.l51 = ji.j51 && total >= kL51Min;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -2291,6 +2307,11 @@ struct JModel : Model<f_DEC, LV> {
     planes_close();
   }
   static const u64 kVtMin = 4096;
+  // version 51's predictions and contexts (JPlane::l51) in an image of this
+  // many blocks or more: in fewer their errors and contexts have too few
+  // blocks to learn from (the corpus's images of 72 to 160 blocks 1 to 3
+  // bytes larger with them)
+  static const u64 kL51Min = 512;
   // the trial's blocks at most (rounded up to whole rows): on the 56
   // photographs as small as with none, a smooth photograph of 20 MP at
   // quality 99 0.2 % smaller (its other set taken sooner), and the trial
@@ -2565,6 +2586,21 @@ struct JModel : Model<f_DEC, LV> {
       D.ha = has_a, D.hl = has_l, D.hb = has_a && has_l;
       D.nal = (int)nz_al, D.nar = (int)nz_ar;
       D.npr = (int)npr, D.spr = (int)q_mb(spr);
+      if (P.l51 && !luma) {
+        // (version 51) a chroma block's: the luma's coefficients at this
+        // resolution, their magnitudes' sum rather than the co-located luma
+        // blocks' activity, and the first chroma's count, or how many of
+        // them are a step or more (j_l32() 32 or more)
+        u32 k = 0;
+        u64 s = 0;
+        for (int j = 0; j < 49; j++) {
+          const int m = jz.inter[j];
+          const u64 v = q_abs64(j_l32(lc[m], (u32)q[m], qm[m]));
+          k += v >= 32, s += v;
+        }
+        D.lact = (int)q_mb((u32)q_min<u64>(s >> 3, (u64)1 << 30));
+        D.lnz = has_cc ? (int)pl[1].nz77[bi] : (int)k;
+      }
       nz77 = count(this->f_nz, D, 6, nzt);
       if (nz77 > 49) nz77 = 49;
     }
@@ -2637,6 +2673,14 @@ struct JModel : Model<f_DEC, LV> {
       D.lta = luma ? (int)(ta < 7 ? ta : 7) : 0, D.ltl = luma ? (int)(tl < 7 ? tl : 7) : 0;
       D.lleft = luma ? (int)left : 0;
       D.xpc = luma ? 0 : (int)q_pb(pc8[n]), D.xpr = luma ? 0 : (int)q_pb(pr8[n]);
+      if (P.l51 && !luma) {
+        // (version 51) the luma's coefficient at this resolution, unscaled
+        // (pc8 is scaled by the blocks around's fit, which may be about 0
+        // where the luma still says where the detail is); the first
+        // chroma's coefficient as it is
+        D.xpx = j_l32b(lc[n], (u32)q[n], qm[n]);
+        if (has_cc) D.xpr = (int)q_pb(8 * (i32)pl[1].coef[bi * 64 + n]);
+      }
       D.aa = (int)q_mb(act_a), D.al = (int)q_mb(act_l);
       D.pc = q_clip(prev_c, 8) + 8, D.lnz = (int)q_mb(last_nz);
       D.nb = (int)q_mb(q_abs(va) + q_abs(vl)), D.cc = (int)q_mb(q_abs(c1) + q_abs(c8));
@@ -2751,6 +2795,14 @@ struct JModel : Model<f_DEC, LV> {
         H_ne_v D;
         D.edge = edge, D.cls = ucls, D.nz = (int)nz77, D.nbc = (int)nb_cnt, D.hn = has_n;
         D.npred = (int)npred, D.spred = (int)q_mb(spred), D.nzt = (int)nze_total, D.act = (int)q_mb(act);
+        if (P.l51 && !luma) {
+          // (version 51) a chroma edge's: the luma's coefficients on it at
+          // this resolution, their magnitudes' sum, rather than the block's
+          // activity so far
+          u64 s = 0;
+          for (int i = 1; i < 8; i++) s += q_abs64(j_l32(lc[idx(i)], (u32)q[idx(i)], qm[idx(i)]));
+          D.act = (int)q_mb((u32)q_min<u64>(s >> 4, (u64)1 << 30));
+        }
         cnt = count(this->f_ne, D, 3, ct);
       }
       nze_total += cnt;
@@ -2783,6 +2835,7 @@ struct JModel : Model<f_DEC, LV> {
         D.nz = (int)nz77, D.act = (int)q_mb(act), D.an = (int)q_mb(edge == 0 ? act_a : act_l);
         D.lpbl = luma ? D.pbl : 0, D.lact = luma ? D.act : 0;
         D.xpx = luma ? 0 : (int)q_pb(px), D.xpbl = luma ? 0 : D.pbl;
+        if (P.l51 && !luma) D.xpbl = j_l32b(lc[n], (u32)q[n], qm[n]);  // (version 51: the luma's coefficient, unscaled)
         if (tm) D.svn = q_clip(pv[n], 8) + 8;  // the kept block's value
         i32 p6 = pr[i][6], mu = p6, ev = econf;
         if (P.lcm) {
@@ -2820,11 +2873,15 @@ struct JModel : Model<f_DEC, LV> {
     i32 pix0[64];
     j_idct(cur, q, pix0);
     const i32 q0 = q[0];
-    // (the kept block's DC: a seventh prediction, with errors of its own)
-    i32 dp[8] = {};  // (the eighth 0: j_loc_keep8())
-    bool dav[7] = {};
-    i32* const dcg = tm ? tdc_err[ucls] : dc_err[ucls];
-    const int ndp = tm ? 7 : 6;
+    // (the kept block's DC: a seventh prediction, with errors of its own;
+    // version 51, where there is no kept block and a block above or to the
+    // left: the medians of the boundary pixels' estimates, a seventh and an
+    // eighth)
+    i32 dp[8] = {};  // (the eighth 0 but version 51's: j_loc_keep8())
+    bool dav[8] = {};
+    const bool dmed = P.l51 && !tm && (has_a || has_l);
+    i32* const dcg = tm ? tdc_err[ucls] : dmed ? dc_err8[ucls] : dc_err[ucls];
+    const int ndp = tm ? 7 : dmed ? 8 : 6;
     // version 40: each error the mean of the one tracked and the blocks
     // around's
     i32 dce[8], dcm[8];
@@ -2857,6 +2914,42 @@ struct JModel : Model<f_DEC, LV> {
       dp[1] = (i32)(sg / (2 * (i64)q0)), dp[3] = (i32)(s0 / (i64)q0);
       dav[1] = dav[3] = true;
     }
+    u32 iqr = 0;
+    if (dmed) {
+      // version 51: each boundary pixel's estimate of the DC (twice the
+      // difference across the boundary: pd plain, gd of the values each
+      // side extrapolates; above's 8, then left's 8); their medians in 1/8
+      // steps (dp[2] and dp[0] are their means), and the plain ones'
+      // interquartile range
+      // (each within +-2^30)
+      i32 pd[16], gd[16];
+      int nd = 0;
+      auto put = [&](i64 b7, i64 b6, i64 c0, i64 c1) {
+        pd[nd] = (i32)q_clamp<i64>(2 * (b7 - c0), -((i64)1 << 30), (i64)1 << 30);
+        gd[nd] = (i32)q_clamp<i64>((3 * b7 - b6) - (3 * c0 - c1), -((i64)1 << 30), (i64)1 << 30);
+        nd++;
+      };
+      if (has_a) {
+        const i16* ba = P.border[ra];
+        for (int x = 0; x < 8; x++) put(ba[x], ba[8 + x], pix0[x], pix0[8 + x]);
+      }
+      if (has_l) {
+        const i16* bl = P.border[rl];
+        for (int y = 0; y < 8; y++) put(bl[16 + y], bl[24 + y], pix0[y * 8], pix0[y * 8 + 1]);
+      }
+      // (sorted in place; the mean of the middle two)
+      auto med = [](i32* d, int n) -> i64 {
+        if (n == 16)
+          j_sortn<16>(d);
+        else
+          j_sortn<8>(d);
+        return ((i64)d[n / 2 - 1] + d[n / 2]) / 2;
+      };
+      dp[6] = (i32)q_clamp<i64>(4 * med(pd, nd) / q0, -10000000, 10000000);
+      dp[7] = (i32)q_clamp<i64>(4 * med(gd, nd) / q0, -10000000, 10000000);
+      dav[6] = dav[7] = true;
+      iqr = (u32)q_min<i64>(4 * ((i64)pd[nd - 1 - nd / 4] - pd[nd / 4]) / q0, (i64)1 << 30);
+    }
     if (has_a || has_l) {
       i32 da = a[0], dl = l[0], dal = al[0], d;
       if (has_al) {
@@ -2866,7 +2959,7 @@ struct JModel : Model<f_DEC, LV> {
         d = has_a ? da : dl;
       dp[4] = 8 * d, dav[4] = true;
       i32 b0 = j_blend(dp, dav, dce, 5).p;
-      i32 x[12] = {dav[0] ? dp[0] : b0,
+      i32 x[16] = {dav[0] ? dp[0] : b0,
                    dav[1] ? dp[1] : b0,
                    dav[2] ? dp[2] : b0,
                    dav[3] ? dp[3] : b0,
@@ -2875,9 +2968,38 @@ struct JModel : Model<f_DEC, LV> {
                    has_l ? 8 * (i32)l[0] : b0,
                    has_al ? 8 * (i32)al[0] : b0,
                    has_ar ? 8 * (i32)ar[0] : b0,
-                   64, 0, 0};
+                   64, 0, 0, 0, 0, 0, 0};
       for (int i = 0; i < 10; i++) x[i] = j_sat16(x[i]);
-      if (tm) x[10] = j_sat16(8 * (i32)pv[0]);
+      if (tm)
+        x[10] = j_sat16(8 * (i32)pv[0]);
+      else if (dmed && dls[ucls].n == 16) {
+        // version 51: the two medians; a chroma block's co-located luma's DC
+        // less the blocks above's and to the left's (of this part), in this
+        // plane's 1/8 steps, and the first chroma's likewise
+        x[10] = j_sat16(dp[6]), x[11] = j_sat16(dp[7]);
+        if (!luma) {
+          const JPlane& lp = pl[0];
+          auto ldc = [&](int cx, int cy) -> i64 {
+            i64 s = 0, k = 0;
+            for (int dy = 0; dy < sy; dy++)
+              for (int dx = 0; dx < sx; dx++) {
+                const int xx = cx * sx + dx, yy = cy * sy + dy;
+                if (xx < 0 || yy < 0 || xx >= lp.w || yy >= lp.h) continue;
+                s += (i64)lp.coef[((sz)yy * lp.w + xx) * 64] * lp.q[0], k++;
+              }
+            return k ? s / k : 0;
+          };
+          const i64 lcur = ldc(bx, by);
+          x[12] = has_a && !top ? j_sat16(8 * (lcur - ldc(bx, by - 1)) / q0) : 0;
+          x[13] = has_l && !lft ? j_sat16(8 * (lcur - ldc(bx - 1, by)) / q0) : 0;
+        }
+        if (has_cc) {
+          const JPlane& cp = pl[1];
+          const i64 ccur = (i64)cp.coef[bi * 64] * cp.q[0];
+          x[14] = has_a && !top ? j_sat16(8 * (ccur - (i64)cp.coef[(bi - w) * 64] * cp.q[0]) / q0) : 0;
+          x[15] = has_l && !lft ? j_sat16(8 * (ccur - (i64)cp.coef[(bi - 1) * 64] * cp.q[0]) / q0) : 0;
+        }
+      }
       i64 s = (tm ? tdls : dls)[ucls].predict(x);
       dp[5] = (i32)q_clamp<i64>((s + 32768) >> 16, -10000000, 10000000);
       dav[5] = true;
@@ -2889,7 +3011,8 @@ struct JModel : Model<f_DEC, LV> {
     i32 mx = INT32_MIN, mn = INT32_MAX;
     for (int j = 0; j < 4; j++)
       if (dav[j]) mx = dp[j] > mx ? dp[j] : mx, mn = dp[j] < mn ? dp[j] : mn;
-    const u32 spread = mx >= mn ? (u32)((i64)mx - mn) >> 3 : 0;
+    // (version 51: the boundary estimates' interquartile range)
+    const u32 spread = dmed ? iqr >> 3 : mx >= mn ? (u32)((i64)mx - mn) >> 3 : 0;
     i32 dcv;
     if (dc_on) {
       this->stage(STG_DC);

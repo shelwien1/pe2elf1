@@ -311,6 +311,63 @@ static INLINE u64 j_div(u64 a, u32 d, u64 m) {
   if ((a >> 32) | !m) return a / d;
   return (u64)(((unsigned __int128)m * a) >> 64);
 }
+// version 51: a luma coefficient at a chroma block's resolution (l, as
+// j_fdct() gives it: dequantized) in 1/32 of the chroma's step q (qm:
+// j_divm() of q), truncated toward zero
+static INLINE i64 j_l32(i64 l, u32 q, u64 qm) {
+  const i64 r = (i64)j_div(q_abs64(l) * 32, q, qm);
+  return l < 0 ? -r : r;
+}
+// and as q_pb() (its magnitude at most 2^20)
+static INLINE int j_l32b(i64 l, u32 q, u64 qm) { return (int)q_pb((i32)q_clamp<i64>(j_l32(l, q, qm), -((i64)1 << 20), (i64)1 << 20)); }
+// version 51: N values (8 or 16) sorted ascending by a bitonic network: for
+// k = 2, 4, .. N and j = k / 2 .. 1, each i and i ^ j ordered, ascending
+// where i & k is 0. In AVX2 eight at a time (the same network, the same
+// result)
+#ifdef H264P_AVX2
+// one step of it over 8 values v, elements b.. b + 7 (j < 8)
+static INLINE __m256i j_bitonic8(__m256i v, int j, int k, int b) {
+  const __m256i lane = _mm256_add_epi32(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32(b));
+  const __m256i z = _mm256_setzero_si256();
+  const __m256i up = _mm256_cmpeq_epi32(_mm256_and_si256(lane, _mm256_set1_epi32(j)), z);
+  const __m256i asc = _mm256_cmpeq_epi32(_mm256_and_si256(lane, _mm256_set1_epi32(k)), z);
+  // (the lanes that take the larger: the upper of an ascending pair, the
+  // lower of a descending one)
+  const __m256i mx = _mm256_xor_si256(up, asc);
+  const __m256i w = _mm256_permutevar8x32_epi32(v, _mm256_xor_si256(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32(j)));
+  return _mm256_blendv_epi8(_mm256_min_epi32(v, w), _mm256_max_epi32(v, w), mx);
+}
+#endif
+template <int N>
+static INLINE void j_sortn(i32* d) {
+  static_assert(N == 8 || N == 16, "j_sortn");
+#ifdef H264P_AVX2
+  __m256i a = _mm256_loadu_si256((const __m256i*)d), b = a;
+  if (N == 16) b = _mm256_loadu_si256((const __m256i*)(d + 8));
+  for (int k = 2; k <= 8; k <<= 1)
+    for (int j = k >> 1; j >= 1; j >>= 1) {
+      a = j_bitonic8(a, j, k, 0);
+      if (N == 16) b = j_bitonic8(b, j, k, 8);
+    }
+  if (N == 16) {
+    const __m256i lo = _mm256_min_epi32(a, b), hi = _mm256_max_epi32(a, b);
+    a = lo, b = hi;
+    for (int j = 4; j >= 1; j >>= 1) a = j_bitonic8(a, j, 16, 0), b = j_bitonic8(b, j, 16, 8);
+    _mm256_storeu_si256((__m256i*)(d + 8), b);
+  }
+  _mm256_storeu_si256((__m256i*)d, a);
+#else
+  for (int k = 2; k <= N; k <<= 1)
+    for (int j = k >> 1; j >= 1; j >>= 1)
+      for (int i = 0; i < N; i++) {
+        const int p = i ^ j;
+        if (p < i) continue;
+        const i32 x = d[i], y = d[p];
+        const bool asc = !(i & k);
+        d[i] = asc == (x < y) ? x : y, d[p] = asc == (x < y) ? y : x;
+      }
+#endif
+}
 // predictions of edge coefficient i (row 0 if edge 0, else column 0) of
 // cur from the neighbour nb, in 1/8 steps: continuity at the boundary, and
 // continuity of the linearly extrapolated values (qm: j_divm() of q)
