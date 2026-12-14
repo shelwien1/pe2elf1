@@ -4,7 +4,8 @@ A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images i
 it (as bytes, or inside base64, hex or ASCII85 text or a C array's hex bytes: an email's
 attachments, a PostScript file's or a PDF's pictures, a program's) with a context-mixing
 model of their DCT coefficients (of a lossless or JPEG-LS image's samples: camera raw files,
-medical images), and codes every other byte with a byte model; `pjpg d` restores the file
+medical images), and codes every other byte with a byte model (a base64 block's decoded
+bytes rather than its text); `pjpg d` restores the file
 bit for bit. An input of 8 MB or more is cut, where an image starts, into segments coded as
 archives of their own, in threads (on four CPUs, 3.3 times as fast).
 
@@ -471,7 +472,13 @@ programs hold their pictures): each byte "0x" and two hex digits of one case, a
 comma and a space or not between two, lines of one count of bytes (the first may start further
 on, as where the image starts inside an array; LF, CR LF or CR, a space before or not; one
 indent), a comma after the last or not: xxd -i's array of a 165,608-byte photograph (1,021,311
-bytes) takes 121,886 bytes instead of 167,535. An ICC profile in an
+bytes) takes 121,886 bytes instead of 167,535. Any other block of base64 (64 characters or
+more of either alphabet) is read the same way (no change in the archive's format): the JPEG
+images anywhere in its bytes are recoded, the bytes around them raw, and a block without one,
+of 128 bytes or more, is coded as its bytes where an order-0 estimate finds them cheaper than
+its text: an email with a PDF of two photographs attached takes 632,786 bytes instead of
+1,001,236 (the PDF itself 632,720), a bundle of certificates 92,272 instead of 101,060,
+English text in base64 86,615 instead of 116,675. An ICC profile in an
 image's APP2 segments has its curves and its lookup tables' grids coded value by value, each
 as its difference from a prediction (version 28): a CMYK photograph with a 557,536-byte
 print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too) takes 447,190 bytes

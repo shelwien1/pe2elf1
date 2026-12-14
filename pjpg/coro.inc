@@ -316,11 +316,42 @@ inline bool pj_carr_at(const u8* p, size_t n, size_t c) {
   }
   return true;
 }
+// a block of base64 (an email's attachment, a string in JSON or XML) that
+// may hold JPEG images anywhere in its bytes (a PDF's, an archive's): at
+// p[c], after a character that is not base64's (nor '\\', JSON's "\/"),
+// kTxRun or more of its alphabet's or its URL's
+const size_t kTxRun = 64;
+const size_t kTxRawMin = 128, kTxRawBits = 128;  // (a block of base64 without images taken: its bytes, at least; its part's cost)
+inline bool pj_b64c(u32 b) { return ((b | 32) >= 'a' && (b | 32) <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '-' || b == '_'; }  // (either alphabet's)
+inline bool pj_b64_at(const u8* p, size_t n, size_t c) {
+  if (c + kTxRun > n || (c && (pj_b64c(p[c - 1]) || p[c - 1] == '\\'))) return false;
+  for (size_t i = 0; i < kTxRun; i++)
+    if (!pj_b64c(p[c + i])) return false;
+  return true;
+}
+// log2(x) for x >= 1, in units of 2^-16 (its fraction's within 0.01)
+inline u64 pj_lg(u64 x) {
+  const int e = 63 - __builtin_clzll(x);
+  const u64 f = (e >= 16 ? x >> (e - 16) : x << (16 - e)) - 65536;  // (log2(1 + f) ~ f + 0.34 f (1 - f))
+  return (u64)e << 16 | (f + ((f * (65536 - f) >> 16) * 22282 >> 16));
+}
+// the bits (2^-16) an order-0 code of the bytes p[0, n) takes, of those of
+// them that are base64's (b64) or all
+inline u64 pj_o0(const u8* p, size_t n, bool b64) {
+  u32 c[256] = {};
+  u64 m = 0;
+  for (size_t i = 0; i < n; i++)
+    if (!b64 || pj_b64c(p[i])) c[p[i]]++, m++;
+  u64 s = m ? m * pj_lg(m) : 0;
+  for (int i = 0; i < 256; i++)
+    if (c[i]) s -= c[i] * pj_lg(c[i]);
+  return s;
+}
 // is the start of a JPEG image in base64, hex, ASCII85 or a C array's text
-// at p[c] (as PjCoro::tx_find() finds them)?
+// at p[c] (as PjCoro::tx_find() finds them), or of a block of base64?
 inline bool pj_text_at(const u8* p, size_t n, size_t c) {
   auto is = [&](const char* s, size_t l) { return c + l <= n && !memcmp(p + c, s, l); };
-  return is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6) || is("ffd8ff", 6) || is("FFD8FF", 6) || pj_a85_at(p, n, c) || pj_carr_at(p, n, c);
+  return is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6) || is("ffd8ff", 6) || is("FFD8FF", 6) || pj_a85_at(p, n, c) || pj_carr_at(p, n, c) || pj_b64_at(p, n, c);
 }
 // where the text that holds it ends: the first byte from p[c] on that is
 // not one of base64's or hex's (ASCII85's), nor of their line ends and indents
@@ -360,7 +391,7 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
       for (; c < lim; c++) {
         const u8 b = p[c];
         if (b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
-                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0') && pj_text_at(p, n, c))
+                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && c && !pj_b64c(p[c - 1]))) && pj_text_at(p, n, c))
           break;
       }
       if (c >= lim) {
@@ -822,6 +853,11 @@ struct PjCoro : JModel<f_DEC, LV> {
   bool tx_in, tx_said;
   u64 tx_form;
   size_t tx_raw, tx_k;  // compressing: the raw bytes before the text, src[tx_raw, tx_k), not yet coded
+  size_t tx_lead;       // compressing: its bytes before its first image, raw (tx_head())
+  bool tx_gen;          // compressing: tx_find() found a block of base64 (whatever its bytes start with)
+  u64 tx_gen_to;        // compressing: no block of base64 starts before (in the file; or one tried there and not taken)
+  u64 tf_from, tf_b, tf_r;  // compressing: in the file, the first text of an image's from tf_from on is at tf_r (tf_b: none before it)
+  u64 ff_from, ff_at;   // compressing: in the file, no FF D8 FF in [ff_from, ff_at)
   // a nested image's coding: the image's own state, kept
   Buf<u8> blob2;
   Buf<OptTab> optt2;
@@ -851,7 +887,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     hole_i = 0, nest_ok = false, sink = nullptr, sink_lim = 0;
     tx_bytes.Init(), tx_text.Init(), rb.Init();
     icc.Init(), icf.Init(), icc_tags.Init(), icc_ce.Init();
-    tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0;
+    tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0;
+    tf_from = tf_b = tf_r = 0, ff_from = ff_at = 0;
     cut_part = cut_part2 = false, keep_part = 0;
     plim = dmg_at = w_bad_at = dmg_cut = soi2 = 0;
     for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
@@ -1727,9 +1764,12 @@ struct PjCoro : JModel<f_DEC, LV> {
   // "/9j/", the URL's "_9j_", hex's "ffd8ff" or "FFD8FF", version 53's
   // ASCII85 "s4I" and two digits) starts in src[a, b); b if nowhere
   size_t tx_find(size_t a, size_t b) {
-    fill(b + 6);
+    fill(b + kTxRun + 6);
     const size_t n = src.size();
     size_t r = b;
+    if (tf_b == src_off + b && tf_from <= src_off + a && tf_r >= src_off + a)
+      r = (size_t)(tf_r - src_off);  // (looked for before)
+    else {
     for (size_t t = a + 1; t < Min(b + 1, n);) {  // base64: the '9', at the start + 1
       const u8* q = (const u8*)memchr(src.data() + t, '9', Min(b + 1, n) - t);
       if (!q) break;
@@ -1770,9 +1810,38 @@ struct PjCoro : JModel<f_DEC, LV> {
       t = (size_t)(q - src.data());
       if (src[t - 1] == '0' && t + 2 < src.size() && (src[t + 1] | 32) == 'f' && (src[t + 2] | 32) == 'f') {
         fill(t + 1024);  // (its next two bytes, their separators' indents too)
-        if (pj_carr_at(src.data(), src.size(), t - 1)) return t - 1;
+        if (pj_carr_at(src.data(), src.size(), t - 1)) {
+          r = t - 1;
+          break;
+        }
       }
       t++;
+    }
+    tf_from = src_off + a, tf_b = src_off + b, tf_r = src_off + r;
+    }
+    tx_gen = false;
+    {  // a block of base64 (before r): kTxRun of its characters after one not
+       // its (looked at every kTxRun bytes: a run so long holds one of them)
+      const u8* p = src.data();
+      const size_t e = Min(r, n >= kTxRun ? n - kTxRun + 1 : (size_t)0);
+      for (size_t t = Max(a, (size_t)(Max(tx_gen_to, src_off) - src_off)); t < e;) {
+        const size_t z = t + kTxRun - 1;
+        if (!pj_b64c(p[z])) {
+          t = z + 1;
+          continue;
+        }
+        size_t c = z, m = z + 1;
+        while (c > t && pj_b64c(p[c - 1])) c--;
+        while (m < n && m < c + kTxRun && pj_b64c(p[m])) m++;
+        const bool at = m == c + kTxRun && c < r && pj_b64_at(p, n, c);  // (at r: the text of an image's there)
+        while (m < n && pj_b64c(p[m])) m++;  // (its end; or a run too short, or one that began before)
+        if (at && (m >= n || (m - c) * 3 / 4 >= kTxRawMin || p[m] == '\r' || p[m] == '\n')) {  // (not one line too short to be taken)
+          r = c, tx_gen = true;
+          break;
+        }
+        t = m + 1;
+      }
+      if (!tx_gen) tx_gen_to = Max(tx_gen_to, src_off + e);  // (none before e)
     }
     return r;
   }
@@ -1783,15 +1852,24 @@ struct PjCoro : JModel<f_DEC, LV> {
   // end ends it. Text that ends inside a quantum (cut short, or a character
   // not of its alphabet) leaves the characters of its last bytes out.
   size_t tx_scan(size_t k, u64& form, size_t& ext) {
-    if (src[k] == 's') return tx_scan85(k, form, ext);
-    if (src[k] == '0') return tx_scanc(k, form, ext);
-    const u32 enc = src[k] == '/' ? 0 : src[k] == '_' ? 1 : src[k] == 'f' ? 2 : src[k] == 'F' ? 3 : 4;
+    if (!tx_gen && src[k] == 's') return tx_scan85(k, form, ext);
+    if (!tx_gen && src[k] == '0') return tx_scanc(k, form, ext);
+    u32 g = 0;  // (a block of base64: its URL's alphabet if '-' or '_' comes before '+' or '/' in its next 4096 bytes)
+    for (size_t i = k; tx_gen && i < Min(src.size(), k + 4096); i++) {
+      const u8 b = src[i];
+      if (b == '+' || b == '/' || b == '-' || b == '_') {
+        g = b == '-' || b == '_';
+        break;
+      }
+      if (!pj_b64c(b) && b != '\r' && b != '\n' && !((b == ' ' || b == '\t') && (src[i - 1] == '\n' || src[i - 1] == ' ' || src[i - 1] == '\t'))) break;  // (its end)
+    }
+    const u32 enc = tx_gen ? g : src[k] == '/' ? 0 : src[k] == '_' ? 1 : src[k] == 'f' ? 2 : src[k] == 'F' ? 3 : 4;
     const bool hex = enc == 2 || enc == 3;
     const int bits = hex ? 4 : 6;  // (a symbol's)
     const size_t qn = hex ? 2 : 4;  // (a quantum's symbols)
     int v;
     ext = 0;
-    if (k && (tx_val(src[k - 1], enc) >= 0 || (!hex && src[k - 1] == '=') || (enc == 4 && k > 1 && src[k - 1] == '/' && src[k - 2] == '\\'))) return 0;  // (inside text)
+    if (k && (tx_val(src[k - 1], enc) >= 0 || (!hex && !tx_gen && src[k - 1] == '=') || (enc == 4 && k > 1 && src[k - 1] == '/' && src[k - 2] == '\\'))) return 0;  // (inside text)
     const size_t cap = (size_t)1 << 28;  // (symbols, at most)
     size_t p = k, end = k, L = 0, lines = 0, n = 0, lm = 0;  // (lm: the last line's symbols)
     size_t at[4] = {0, 0, 0, 0};  // (where the last symbols start, at[symbol & 3])
@@ -2078,7 +2156,33 @@ struct PjCoro : JModel<f_DEC, LV> {
     src_off = 0, in_eof = true, qs_to = 0;
     tx_in = true, tx_said = false, tx_form = form, tx_raw = raw, tx_k = k;
     const size_t D = src.size();
-    size_t sk, n = try_jpeg(0, sk);
+    size_t sk, n = 0, i = 0;
+    tx_lead = 0;
+    if (!tx_gen)
+      n = try_jpeg(0, sk);
+    else  // (a block of base64: its first image that pjpg codes, its bytes before it raw)
+      while (i + 3 <= D) {
+        const u8* q = (const u8*)memchr(src.data() + i, 0xFF, D - 2 - i);
+        if (!q) break;
+        const size_t j = (size_t)(q - src.data());
+        if (src[j + 1] != 0xD8 || src[j + 2] != 0xFF) {
+          i = j + 1;
+          continue;
+        }
+        tx_lead = j, n = try_jpeg(j, sk);
+        if (n) {
+          n += j;
+          break;
+        }
+        qs_see(j), i = j + sk, st_rejected++;
+      }
+    // (one with none: its bytes raw if they look no dearer than its text, an
+    // order-0 code's bits and the part's kTxRawBits more, as a block's of
+    // data, not words or hex that look like base64)
+    if (!n && tx_gen && D >= kTxRawMin) {
+      const u64 cb = pj_o0(src.data(), D, false) + ((u64)kTxRawBits << 16), ct = pj_o0(tx_bytes.data() + k, T, true);
+      if (cb <= ct + ct / 64) tx_lead = D, tx_head(), n = D;
+    }
     if (n) {
       size_t i = n, raw = n;
       while (i + 3 <= D) {
@@ -2108,7 +2212,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     return T;
   }
   // the text's part begun (before its first image's kind), after the raw
-  // bytes before it (in tx_bytes while src holds the text's bytes)
+  // bytes before it (in tx_bytes while src holds the text's bytes); its
+  // bytes before that image raw
   void tx_head() {
     tx_in = false;
     for (size_t r = tx_raw; r < tx_k; r += Min(tx_k - r, (size_t)65536)) raw_part(tx_bytes.data() + r, Min(tx_k - r, (size_t)65536));
@@ -2117,6 +2222,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->ctl(kCtlTextLen, (i64)src.size() - 1);  // (src: its bytes)
     this->ctl(kCtlTextForm, (i64)tx_form);
     tx_said = true;
+    for (size_t r = 0; r < tx_lead; r += Min(tx_lead - r, (size_t)65536)) raw_part(src.data() + r, Min(tx_lead - r, (size_t)65536));
   }
 
   // the input from src[i] on, as far as it goes, to at least n bytes
@@ -3725,6 +3831,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       size_t lim = src.size() >= 2 ? src.size() - 2 : 0;  // a candidate needs three bytes
       size_t stop = Max(i, Min(lim, raw + 65536));
       size_t j = i;
+      if (ff_from <= src_off + i && src_off + i <= ff_at) j = Min((size_t)(ff_at - src_off), stop);  // (looked at before)
       while (j < stop) {
         const u8* q = (const u8*)memchr(src.data() + j, 0xFF, stop - j);
         if (!q) {
@@ -3735,16 +3842,20 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (src[j + 1] == 0xD8 && src[j + 2] == 0xFF) break;
         j++;
       }
+      ff_from = src_off + i, ff_at = src_off + j;
       const size_t k = tx_find(i, j);  // (text of one before it)
       i = j;
       if (k < j) {  // a candidate: text of FF D8 FF (the raw bytes before it coded if taken)
         size_t skip;
+        const bool gen = tx_gen;
         size_t n = tx_try(raw, k, skip);
         if (n) {
           i = k + n;
           raw = i;
           this->tell(kYieldTick);
-        } else
+        } else if (gen)
+          i = k + 1, tx_gen_to = src_off + k + skip;  // (the texts of images inside it looked for still)
+        else
           i = k + skip;
       } else if (i < stop) {  // a candidate: FF D8 FF
         while (raw < i) {
