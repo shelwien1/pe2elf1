@@ -186,9 +186,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 57: an image after one kept as it is that no transform turns or cuts to
 // its frame, but of its shape (smaller: a photograph's sizes one after
 // another, as a web site's uploads hold them), takes that one's pixels as
-// a preview's (JModel::tmp_open()).
-// The decompressor reads versions 1 to 56 too, without what came later.
-const u8 kVersion = 57, kVersionMin = 1;
+// a preview's (JModel::tmp_open()); 58: an image not of the kept one's
+// shape (a thumbnail cut to a square or to other sides) takes a rectangle
+// of that one's pixels resampled to its size (JModel::ks_open()).
+// The decompressor reads versions 1 to 57 too, without what came later.
+const u8 kVersion = 58, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -778,6 +780,7 @@ struct JInfo {
   bool ktr;      // version 55: the kept part turned to this part's frame (flips, transposition: JModel::tmp_open())
   bool kgr;      // version 56: a gray part takes a kept part's luma as a gray one's (JModel::kp_luma())
   bool kpx;      // version 57: a kept part no transform fits, of this part's shape, its pixels (JModel::tmp_open())
+  bool ksc;      // version 58: a kept part not of this part's shape, a rectangle of its pixels (JModel::ks_open())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -2482,6 +2485,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.ktr = ver >= 55;
     ji.kgr = ver >= 56;
     ji.kpx = ver >= 57;
+    ji.ksc = ver >= 58;
     scm.clear();
     jq_start();
     for (;;) {
@@ -3408,6 +3412,12 @@ struct PjCoro : JModel<f_DEC, LV> {
     // before, its pixels, is of its shape too and the better context for
     // it: kept_better())
     if (nf == 2 && !ji.lossless && kp_fn && this->kp_mode && kept_better(ji.nx, ji.ny)) nf = 0;
+    // (nor, kept for a smaller one of its sampling or one ahead, where it
+    // is not of the shape of the image kept before and fewer of the images
+    // after it have its shape than that one's: a thumbnail cut from the
+    // photograph, which another cut to other sides takes a rectangle of,
+    // JModel::ks_open(), as the first does)
+    if ((nf == 4 || ahead) && !ji.lossless && kp_fn && this->kp_mode && crop_of_kept(s + len)) nf = 0;
     ji.keep = 0;
     // (of 64 luma blocks or more: 256 before, where the compressor's test
     // for the context took 256)
@@ -3687,6 +3697,36 @@ struct PjCoro : JModel<f_DEC, LV> {
       j += 3;
     }
     return 0;
+  }
+  // compressing: whether this image is not of the shape of the image kept
+  // before (both DCT) and fewer of the images after src[e] (their SOI
+  // within 1 MB, the first 16) have its shape than that one's, the two
+  // counted too: the photograph's shape, of most of its sizes, the kept
+  // one's
+  bool crop_of_kept(size_t e) {
+    u8 g[32];
+    const int ky = kp_f[2] << 8 | kp_f[3], kx = kp_f[4] << 8 | kp_f[5];
+    if (!kx || !ky || same_shape(ji.X, ji.Y, kx, ky)) return false;
+    const size_t lim = e + ((size_t)1 << 20);
+    fill(lim + 3);
+    const size_t L = Min(lim, src.size() >= 3 ? src.size() - 3 : (size_t)0);
+    int ck = 1, cx = 1, seen = 0;
+    for (size_t j = e; j < L && seen < 16;) {
+      const u8* p = (const u8*)memchr(src.data() + j, 0xFF, L - j);
+      if (!p) break;
+      j = (size_t)(p - src.data());
+      if (src[j + 1] != 0xD8 || src[j + 2] != 0xFF) {
+        j++;
+        continue;
+      }
+      seen++;
+      if (frame_at(j, g) && dct_frame(kp_f, g)) {
+        const int y = g[2] << 8 | g[3], x = g[4] << 8 | g[5];
+        if (x && y) ck += same_shape(x, y, kx, ky), cx += same_shape(x, y, ji.X, ji.Y);
+      }
+      j += 3;
+    }
+    return ck > cx;
   }
   // compressing: the least reduction 2^k (from ks) that leaves this image
   // (of frame f) no smaller than the images of its shape after the next one

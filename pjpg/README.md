@@ -466,7 +466,10 @@ its gray copy rotated 90 degrees take 620,154 bytes instead of 925,769, a 600x40
 site's uploads hold them (WordPress's photo-1024x768.jpg, photo-150x150.jpg, ...,
 photo-768x576.jpg, photo-scaled.jpg, photo.jpg), each take the best of those before as
 context, a larger one reduced rather than a smaller enlarged: a 4096x3072 photograph's eight
-take 1,174,943 bytes instead of 1,390,274 (1,724,153 alone). An image stored on its side,
+take 1,174,943 bytes instead of 1,390,274 (1,724,153 alone). Since version 58 a thumbnail cut
+to other sides (WordPress's 150x150 square, WooCommerce's 300x300, a theme's 1200x675) takes
+a rectangle of the image kept, resampled: a 3000x2000 photograph's ten sizes, three of them
+cut, take 804,898 bytes instead of 897,966. An image stored on its side,
 its EXIF orientation 5 to 8 (a camera's portrait photograph), is coded transposed, as it is
 shown: the model's contexts favour upright content (version 19). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
@@ -531,7 +534,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x37 0x03                       magic, format version 57, level 3
+"PJPG" 0x37 0x03                       magic, format version 58, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -633,7 +636,8 @@ range-coded:
                 part after an image kept of more components takes its luma
                 alone, as a gray image's (version 56). Where no transform
                 gives it, but the image kept is of the part's shape, the part
-                takes it as context as kind 5's (version 57)
+                takes it as context as kind 5's (version 57); where it is not
+                of its shape, a rectangle of it as kind 5's (version 58)
     frames:     then, where the image kept (kind 4: the next image has its frame)
                 has the part's form, whether its blocks are the part's context,
                 and if they are, the motion: its pixels' offset in quarter luma
@@ -653,7 +657,11 @@ range-coded:
                 alone), whether its pixels, resampled to the part's size, are
                 its context, and if they are, the kernel; then, in the image
                 kept, how many times (1, 2, 4 or 8) its pixels are reduced
-                (version 9)
+                (version 9). Where the image kept is not of the part's shape,
+                first whether the part takes a rectangle of it, and if it
+                does, the rectangle's place and size in the luma's pixels, as
+                differences from the centred one of the part's shape, the
+                largest; then as above, of the rectangle (version 58)
     lossless:   as a JPEG part, the samples in the coefficients' place: for each
                 group of components of one size (all of them, or one by one),
                 the period of its mosaic (1 to 4: how far along a row the next
@@ -711,7 +719,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 56 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 57 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -757,7 +765,7 @@ interval could be another than its DRI's; version 52: before ASCII85 text; versi
 a C array's hex bytes; version 54: before an image kept was turned or cut to the next one's
 frame; version 55: before a gray image took the luma of a colour one kept before it;
 version 56: before an image of the kept one's shape that no transform gave its frame took
-that one's pixels).
+that one's pixels; version 57: before an image of another shape took a rectangle of it).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

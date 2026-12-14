@@ -274,7 +274,10 @@ static void j_row_reduced(const short* coef, const i32* q, int w, int s, i16* ou
 // times smaller the plane is; pixels past the real size as the last), each
 // block the DCT of its pixels, quantized by q (rounded), clamped; a row of
 // blocks at a time (row()), from the rows of px it takes, resampled across
-// (in 1/2^4 of 1/8 pixels) into a ring of nr rows, then down
+// (in 1/2^4 of 1/8 pixels) into a ring of nr rows, then down. Version
+// 58: rc, if given, the rectangle of px (in its real pixels, before the
+// reduction: x, y, width, height) resampled to the plane, in place of the
+// whole of it
 struct JScaler {
   struct Span {
     int j0, n;
@@ -291,10 +294,12 @@ struct JScaler {
     mem_free(hz), mem_free(wt), mem_free(sx);
     Init();
   }
-  void open(const i16* px_, int pw_, int ph, int s, i64 kw, i64 kh, i64 rw, i64 rh, int w_, int h_, const i32* q_, int kern) {
+  void open(const i16* px_, int pw_, int ph, int s, i64 kw, i64 kh, i64 rw, i64 rh, int w_, int h_, const i32* q_, int kern, const i64* rc = nullptr) {
     px = px_, pw = pw_, w = w_, h = h_, q = q_, W = w * 8;
     const int H = h * 8, R = pj_kern_r[kern];
     const int ew = (int)q_clamp<i64>((kw + (1 << s) - 1) >> s, 1, pw), eh = (int)q_clamp<i64>((kh + (1 << s) - 1) >> s, 1, ph);
+    const i64 ox = rc ? rc[0] : 0, oy = rc ? rc[1] : 0;
+    if (rc) kw = rc[2], kh = rc[3];
     // the weights of px's pixels along one direction for the m pixels of
     // the plane (k, n: the real sizes; lim px's pixels within the real
     // size), times 2^14 (summing to that), at most 64 of them
@@ -305,12 +310,12 @@ struct JScaler {
     const int tx = taps(kw, rw), ty = taps(kh, rh);
     sx = (Span*)mem_alloc(((sz)W + H) * sizeof(Span)), sy = sx + W;
     wt = (i32*)mem_alloc(((sz)W * tx + (sz)H * ty) * sizeof(i32));
-    auto spans = [&](int m, i64 k, i64 n, int lim, Span* sp, i32* wp) {
+    auto spans = [&](int m, i64 k, i64 n, int lim, Span* sp, i32* wp, i64 o) {
       const i64 u = n << s;  // (a point's place, times 2u, in px's pixels)
       const i64 sup = k > u ? (R * k + u - 1) / u + 1 : R + 1;  // (px's pixels each side, at most)
       i64 ws[64];
       for (int i = 0; i < m; i++) {
-        const i64 ii = i < n ? i : n - 1, c2 = (2 * ii + 1) * k;  // its centre, times 2u
+        const i64 ii = i < n ? i : n - 1, c2 = (2 * ii + 1) * k + 2 * n * o;  // its centre, times 2u
         i64 j0 = c2 / (2 * u) - sup, j1 = c2 / (2 * u) + sup;
         if (j0 < 0) j0 = 0;
         if (j1 > lim - 1) j1 = lim - 1;
@@ -337,7 +342,7 @@ struct JScaler {
         wp += cnt;
       }
     };
-    spans(W, kw, rw, ew, sx, wt), spans(H, kh, rh, eh, sy, wt + (sz)W * tx);
+    spans(W, kw, rw, ew, sx, wt, ox), spans(H, kh, rh, eh, sy, wt + (sz)W * tx, oy);
     nr = 1;
     for (int by = 0; by < h; by++) {
       int lo, hi;
@@ -781,6 +786,10 @@ struct JModel : Model<f_DEC, LV> {
   int cur_ux[4], cur_uy[4], cur_cw[4], cur_ch[4], kp_ux[4], kp_uy[4], kp_cw[4], kp_ch[4];
   JScaler scl[4];
   bool sc_on;
+  // version 58: the rectangle of the kept part's pixels resampled to this
+  // part (ks_open(); x, y, width, height in its luma's real pixels)
+  bool ks_on;
+  i64 ks_r[4];
   // the kept part moved, while a part is coded (tmp_row()): the motion; per
   // plane, its pixels' block rows kb at slot kb % mvn (mvtag kb), and the
   // row of blocks predicted
@@ -1061,7 +1070,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
     lm_v = nullptr, lm_on = lm_pk = ji_lmv = false, lm_t = 16, lm_nx = lm_ny = 0;
     for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
-    sc_on = false;
+    sc_on = false, ks_on = false;
   }
   void tm_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true), tls[i].Init(tlsf[i].n, fits_dec(0));
@@ -1381,7 +1390,12 @@ struct JModel : Model<f_DEC, LV> {
       cur_cw[c] = q_min(ji.X / (8 * (one ? 1 : ji.maxh)) * cur_ux[c], pl[c].w);
       cur_ch[c] = q_min(ji.Y / (8 * (one ? 1 : ji.maxv)) * cur_uy[c], pl[c].h);
     }
-    if (kp_mode == 2) scaled_open();
+    ks_on = false;
+    // (version 58: not of its shape, a rectangle of it, ks_open())
+    if (kp_mode == 2) {
+      if (ji.ksc && !kp_shape()) ks_open();
+      else scaled_open();
+    }
     // (version 56: a gray part after a kept part of more components takes
     // its luma alone, as a gray part kept, kp_luma(); then as below)
     if (ji.kgr && kp_mode == 1 && kp_nc > 1 && npl == 1) kp_luma();
@@ -1417,6 +1431,10 @@ struct JModel : Model<f_DEC, LV> {
             kp_pixels();
             scaled_open();
             can = false;
+          } else if (ji.ksc && !kp_shape()) {
+            // (version 58: nor of its shape: a rectangle of it, ks_open())
+            ks_open();
+            can = can && kp_mode == 1;
           }
         }
       } else if (ji.kpx && kp_shape()) {
@@ -1426,6 +1444,9 @@ struct JModel : Model<f_DEC, LV> {
         kp_pixels();
         scaled_open();
         can = false;
+      } else if (ji.ksc && !kp_shape()) {
+        ks_open();
+        can = can && kp_mode == 1;
       }
     }
     for (int c = 0; c < npl && can; c++) {
@@ -1582,7 +1603,9 @@ struct JModel : Model<f_DEC, LV> {
     if (!can) return;
     auto open = [&](int c, int kern) {
       const JPlane& p = pl[c];
-      scl[c].open((const i16*)kp[c], kp_pw[c], kp_ph[c], kp_s, kp_rw[c], kp_rh[c], cur_rw[c], cur_rh[c], p.w, p.h, p.q, kern);
+      i64 rc[4];
+      if (ks_on) ks_plane(c, rc);
+      scl[c].open((const i16*)kp[c], kp_pw[c], kp_ph[c], kp_s, kp_rw[c], kp_rh[c], cur_rw[c], cur_rh[c], p.w, p.h, p.q, kern, ks_on ? rc : nullptr);
     };
     int on = 0, kern = 0;
     if (ENC) {
@@ -2280,6 +2303,129 @@ struct JModel : Model<f_DEC, LV> {
     kp_nc = 1;
     kp_ux[0] = kp_uy[0] = 1;
     kp_cw[0] = (int)q_min<i64>(kp_rw[0] / 8, kp_w[0]), kp_ch[0] = (int)q_min<i64>(kp_rh[0] / 8, kp_h[0]);
+  }
+  // version 58: the centred rectangle of the kept part of this part's
+  // shape, the largest (in its luma's real pixels: x, y, width, height), as
+  // a thumbnail cut to a square or other sides takes it
+  void ks_default(i64* r) const {
+    const i64 kw = kp_rw[0], kh = kp_rh[0], w = cur_rw[0], h = cur_rh[0];
+    if ((u64)w * (u64)kh <= (u64)h * (u64)kw) {
+      r[3] = kh, r[2] = q_clamp<i64>((kh * w + h / 2) / h, 1, kw), r[1] = 0, r[0] = (kw - r[2]) / 2;
+    } else {
+      r[2] = kw, r[3] = q_clamp<i64>((kw * h + w / 2) / w, 1, kh), r[0] = 0, r[1] = (kh - r[3]) / 2;
+    }
+  }
+  // the rectangle ks_r in plane c's real pixels
+  void ks_plane(int c, i64* r) const {
+    const i64 a = kp_rw[c], b = kp_rh[c], A = kp_rw[0], B = kp_rh[0];
+    r[0] = ks_r[0] * a / A, r[1] = ks_r[1] * b / B;
+    r[2] = q_clamp<i64>((ks_r[2] * a + A / 2) / A, 1, a - r[0]), r[3] = q_clamp<i64>((ks_r[3] * b + B / 2) / B, 1, b - r[1]);
+  }
+  // version 58: a part not of the kept part's shape (a thumbnail cut to a
+  // square, or to other sides, after the photograph) takes a rectangle of
+  // its pixels resampled to its size: where scaled_open() can take it,
+  // ctl(kCtlKsc) 1 if it does (the compressor's choice, ks_pick()), then
+  // the rectangle (in the kept part's luma's real pixels), each of x, y,
+  // width and height as its difference from ks_default()'s (kCtlKsX,
+  // kCtlKsY, kCtlKsW, kCtlKsH: 2d, or -2d - 1 if negative); kept blocks
+  // made pixels (kp_pixels()), then as scaled_open()
+  void ks_open() {
+    const int nk = kp_nc < npl ? kp_nc : npl;
+    if (!(kp_nc == npl || nk == 1) || kp_rw[0] <= 0 || kp_rh[0] <= 0) return;
+    for (int c = 0; c < nk; c++)
+      if (cur_rw[c] <= 0 || cur_rh[c] <= 0) return;
+    i64 d[4], r[4];
+    ks_default(d);
+    memcpy(r, d, sizeof r);
+    int on = ENC ? ks_pick(r) : 0;
+    on = (int)this->ctl(kCtlKsc, on);
+    if (on < 0 || on > 1) err_raise("corrupt stream: a part's rectangle flag %d", on);
+    if (!on) return;
+    for (int i = 0; i < 4; i++) {
+      const i64 v = r[i] - d[i];
+      const i64 z = this->ctl(kCtlKsX + i, v >= 0 ? 2 * v : -2 * v - 1);
+      if (z < 0 || z > ((i64)1 << 20)) err_raise("corrupt stream: a part's rectangle %lld", (long long)z);
+      r[i] = d[i] + (z & 1 ? -(z + 1) / 2 : z / 2);
+    }
+    if (r[0] < 0 || r[1] < 0 || r[2] < 1 || r[3] < 1 || r[0] + r[2] > kp_rw[0] || r[1] + r[3] > kp_rh[0])
+      err_raise("corrupt stream: a part's rectangle %lld %lld %lld %lld", (long long)r[0], (long long)r[1], (long long)r[2], (long long)r[3]);
+    memcpy(ks_r, r, sizeof r);
+    ks_on = true;
+    if (kp_mode == 1) kp_pixels();
+    scaled_open();
+  }
+  // compressing: the rectangle (r: ks_default()'s, in) whose luma resampled
+  // (kernel 0) differs from this part's by the fewest bits (their sizes',
+  // over every 4th row of blocks, of 64 rows or more): of the centred one,
+  // it moved 1/4, 1/2, 1, 2 of this part's pixels either way along the
+  // side it is cut on, at either end, and the whole; and whether to take
+  // it (tmp_dc_pick())
+  int ks_pick(i64* r) {
+    // (not where the rectangle is less than 1/4 of this part's size: a
+    // thumbnail before the photograph)
+    if (r[2] * 4 < cur_rw[0] || r[3] * 4 < cur_rh[0]) return 0;
+    const JPlane& p = pl[0];
+    const i16* px = (const i16*)kp[0];
+    int pw = kp_pw[0], ph = kp_ph[0], s = kp_s;
+    i16* tmp = nullptr;
+    if (kp_mode == 1) {  // (the kept blocks' pixels)
+      pw = kp_w[0] * 8, ph = kp_h[0] * 8, s = 0;
+      tmp = (i16*)mem_alloc((sz)pw * ph * sizeof(i16));
+      for (int by = 0; by < kp_h[0]; by++) j_row_pixels(kp[0] + (sz)by * kp_w[0] * 64, kp_q[0], kp_w[0], tmp + (sz)by * 8 * pw);
+      px = tmp;
+    }
+    const i64 kw = kp_rw[0], kh = kp_rh[0];
+    const bool ax = r[2] < kw;  // (cut across)
+    const i64 f4 = ax ? (r[2] * 4 + cur_rw[0] / 2) / cur_rw[0] : (r[3] * 4 + cur_rh[0] / 2) / cur_rh[0];  // (4 of this part's pixels)
+    i64 cand[12][4];
+    int nc = 0;
+    auto add = [&](i64 o) {
+      i64* c = cand[nc];
+      memcpy(c, r, 4 * sizeof(i64));
+      i64& v = c[ax ? 0 : 1];
+      const i64 lim = ax ? kw - c[2] : kh - c[3];
+      v = q_clamp<i64>(o, 0, lim);
+      for (int k = 0; k < nc; k++)
+        if (!memcmp(cand[k], c, 4 * sizeof(i64))) return;
+      nc++;
+    };
+    const i64 o0 = ax ? r[0] : r[1];
+    add(o0);
+    for (int k = 1; k <= 8; k *= 2) add(o0 - (f4 * k + 8) / 16), add(o0 + (f4 * k + 8) / 16);
+    add(0), add(ax ? kw - r[2] : kh - r[3]);
+    cand[nc][0] = 0, cand[nc][1] = 0, cand[nc][2] = kw, cand[nc][3] = kh, nc++;
+    const sz rn = (sz)p.w * 64;
+    short* row = (short*)mem_alloc(rn * sizeof(short));
+    const int bs = p.h >= 64 ? 4 : 1;
+    short* dcb = (short*)mem_alloc((sz)p.w * p.h * 2 * sizeof(short));
+    short* dc[2] = {dcb, dcb + (sz)p.w * p.h};
+    i64 best = -1;
+    int bi = 0;
+    for (int i = 0; i < nc; i++) {
+      JScaler sc;
+      sc.Init();
+      sc.open(px, pw, ph, s, kw, kh, cur_rw[0], cur_rh[0], p.w, p.h, p.q, 0, cand[i]);
+      i64 l = 0;
+      for (int by = 0; by < p.h; by += bs) {
+        sc.row(by, row);
+        const short* f = p.coef + (sz)by * rn;
+        for (sz j = 0; j < rn; j++) {
+          const u32 d = q_abs((i32)f[j] - row[j]);
+          l += d ? 32 - __builtin_clz(d) : 0;
+        }
+        for (int bx = 0; bx < p.w; bx++) dc[1][(sz)by * p.w + bx] = row[(sz)bx * 64];
+      }
+      sc.Quit();
+      if (best < 0 || l < best) {
+        short* t = dc[0];
+        best = l, bi = i, dc[0] = dc[1], dc[1] = t;
+      }
+    }
+    const int on = tmp_dc_pick(dc[0], bs);
+    memcpy(r, cand[bi], 4 * sizeof(i64));
+    mem_free(dcb), mem_free(row);
+    if (tmp) mem_free(tmp);
+    return on;
   }
   // whether this part has the kept part's shape (its real luma size; as
   // PjCoro::same_shape(): the sides' ratio within 1/16)
