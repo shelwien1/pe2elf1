@@ -271,6 +271,11 @@ uint restarts_to_go;
 uint e_blocks;              // blocks decoded in this scan
 uint e_mcus;                // MCUs decoded in this scan
 uint n_rst_seen;
+// (pjpg, version 52) capturing a Huffman scan whose restart markers follow
+// another interval than the DRI's: the intervals tried (rix_c, ascending, to
+// rix_n) until its first restart settles it (rix_check())
+uint f_rix;                 // (compressing) try them
+uint rix_c[6], rix_n;
 
 d_tbl* dc_cur[10];          // per MCU block, as libjpeg's dc_cur_tbls
 d_tbl* ac_cur[10];
@@ -1879,6 +1884,56 @@ uint gap_resync( uint m ) {
   return 1;
 }
 
+// (pjpg, version 52) The intervals a scan's restart markers may follow
+// when not the DRI's: libjpeg turns a restart interval given in MCU rows
+// into each scan's MCUs (per_scan_setup(): the rows times its MCUs in a
+// row), and writes a DRI before a scan whose interval differs; mozjpeg
+// (4.1.5, a progressive file's scans optimised) writes the first scan's
+// alone. Each is the DRI's taken as rows of the frame's MCUs or of a
+// component's blocks, times this scan's MCUs in a row (65535 at most), and
+// not the DRI's.
+void rix_cands( void ) {
+  uint w[5], nw = 0, i, j;
+  rix_n = 0;
+  w[nw++] = uint(jdiv_round_up( int(image_width), max_h_samp_factor*du_side() ));
+  for( i=0; (i<uint(num_components)) && (i<4); i++ ) w[nw++] = comp_info[i].width_in_blocks;
+  for( i=0; i<nw; i++ ) {
+    if( !w[i] || (restart_interval % w[i]) ) continue;
+    qword r = qword(restart_interval / w[i]) * MCUs_per_row;
+    if( r>65535 ) r = 65535;
+    if( !r || (r==restart_interval) ) continue;
+    for( j=0; (j<rix_n) && (rix_c[j]!=uint(r)); j++ ) {}
+    if( j<rix_n ) continue;
+    for( j=rix_n; (j>0) && (rix_c[j-1]>uint(r)); j-- ) rix_c[j] = rix_c[j-1];
+    rix_c[j] = uint(r); rix_n++;
+  }
+}
+// at an MCU's start: only pad bits before a restart marker (the bits
+// fetched to the marker or to a whole byte past them)
+uint rix_rst( void ) {
+  if( (e_bits<8) && !e_marker && !e_eof ) fill_bit_buffer( 0 );
+  return (e_bits<8) && ((e_marker & 0xF8)==M_RST0);
+}
+// before MCU m (no restart yet in the scan): an interval shorter than the
+// DRI's that ends here at a restart marker, no end-of-band run going on;
+// or, where the DRI's ends, the shortest longer one if no marker is next
+// (the data goes on), or the one an end-of-band run going on ends at if
+// one is (no conforming encoder runs past a restart marker); either
+// settles the scan's
+void rix_check( uint m ) {
+  uint i;
+  if( !m ) return;
+  if( restarts_to_go==0 ) {
+    const uint r = rix_rst();
+    for( i=0; i<rix_n; i++ )
+      if( (rix_c[i]>m) && (!r || (EOBRUN==rix_c[i]-m)) ) { restart_interval = rix_c[i]; restarts_to_go = rix_c[i] - m; break; }
+    rix_n = 0;
+    return;
+  }
+  for( i=0; (i<rix_n) && (rix_c[i]<=m); i++ )
+    if( (rix_c[i]==m) && !EOBRUN && rix_rst() ) { restart_interval = m; restarts_to_go = 0; rix_n = 0; return; }
+}
+
 // Decode the entropy-coded segment that follows the SOS just parsed.
 // Returns the marker that ended it, or 0 at end of input.
 uint decode_scan( void ) {
@@ -1927,6 +1982,8 @@ uint decode_scan( void ) {
   }
   if( !arith_code ) scan_bind_tables();
   else { arith_reset_stats(); arith_reset_coder(); }
+  rix_n = 0;
+  if( f_capture && f_rix && restart_interval && !arith_code && !sof_lossless ) rix_cands();
 
   // A refinement scan needs to know which coefficients earlier scans made
   // nonzero; allocate that the first time a progressive frame needs it.
@@ -1949,6 +2006,7 @@ uint decode_scan( void ) {
       m = row*MCUs_per_row + col;
       sl0 = slog_n;   // (a cut undoes this MCU's entries, and a restart's before it)
       if( restart_interval ) {
+        if( rix_n && !n_rst_seen ) rix_check( m );   // (version 52)
         if( restarts_to_go==0 ) {
           if( !process_restart() ) {
             if( cutting && e_eof && !e_marker ) {   // the input ended at the restart
@@ -1975,6 +2033,7 @@ uint decode_scan( void ) {
         gskip = g.mr - m - 1;
         gp_i++;
         restarts_to_go = 0;
+        rix_n = 0;   // (the DRI's interval, as before version 52)
         continue;
       }
 
@@ -2173,6 +2232,7 @@ struct pj_span {
   uint  bad_mcu;           // (not ok) the MCU its data went bad in, as far
                            // as decode_scan() can tell
   uint  ri;                // its restart interval (0: none)
+  uint  rix;               // (version 52) ri not the DRI's (rix_check())
   uint  rsok;              // a gap in it may resynchronise (version 23: rs_find())
   uint  left;              // (not ok) dsy a progressive scan's guess from its blocks
                            // (rs_acdsy(), rs_refcause()), else 0

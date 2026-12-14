@@ -383,10 +383,12 @@ struct pjpg : Coroutine, pjpg0 {
             if( sp==0 ) slog_bad = 1;
             else { sp->pos = at(); sp->log_beg = slog_n; }
           }
+          const uint ri0 = restart_interval;   // (version 52: the scan's may be another, rix_check())
           pending = decode_scan();
           if( sp ) {
             sp->end = at() - 2; sp->ok = e_scan_ok && (pending!=0); sp->bad = e_bad_at;
             sp->bad_mcu = e_bad_mcu; sp->ri = uint(restart_interval); sp->dsy = e_dsy; sp->gst = e_gst; sp->left = e_left; sp->dfl = e_dfl;
+            sp->rix = restart_interval!=ri0;
             sp->rsok = !arith_code && !restart_interval && !sof_lossless && !sof_ls && (!Ah ? !Ss || progressive_mode : Ss && progressive_mode);
             if( e_cut ) { sp->end = at(); sp->ok = 1; sp->cut = 1; sp->cut_mcus = e_cut_mcus; }
             if( (e_blame<n_spans) && spans[e_blame].ok && !spans[e_blame].cut ) {   // (a scan before it: its data decoded from damage)
@@ -394,6 +396,7 @@ struct pjpg : Coroutine, pjpg0 {
               b.ok = 0; b.dsy = e_bdsy; b.left = 1; b.gst = ~0u; b.dfl = 0; b.bad_mcu = MCUs_per_row*MCU_rows_in_scan - 1;
             }
           }
+          restart_interval = ri0;
           if( pending==0 ) goto at_eof;
         } else if( arith_code && sof_lossless ) {
           pjpg_warn( "lossless arithmetic scan, entropy data not decoded" );

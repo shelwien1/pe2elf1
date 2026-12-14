@@ -169,9 +169,12 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // a JPEG image's DC predicted by the medians of its boundary pixels' too,
 // a chroma DC's fit from the luma's (and the first chroma's) DC
 // differences, and chroma contexts from the luma at the chroma's
-// resolution unscaled (JModel::code_block()).
-// The decompressor reads versions 1 to 50 too, without what came later.
-const u8 kVersion = 51, kVersionMin = 1;
+// resolution unscaled (JModel::code_block()); 52: a Huffman-coded scan
+// whose restart markers follow another interval than its DRI's, the rows
+// it declares times the scan's MCUs in a row (mozjpeg's progressive files
+// with -restart in rows: entropy.inc's rix_check(), kCtlRix).
+// The decompressor reads versions 1 to 51 too, without what came later.
+const u8 kVersion = 52, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -418,6 +421,7 @@ static void parser_reset(pjpg* p, uint entropy) {
   p->w_cut = 0;
   p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0;
   p->dnl_hint = 0;
+  p->f_rix = 0, p->rix_n = 0;
   p->gp = nullptr, p->n_gp = 0, p->gp_i = 0, p->t_src = nullptr, p->t_len = 0;
   p->w_gp = nullptr, p->w_ngp = 0;
 }
@@ -544,6 +548,7 @@ struct JInfo {
   bool tqt;      // version 49: a kept part of other quantization as context, through its pixels (JModel::tmp_open())
   bool lmv;      // version 50: the kept part moved tile by tile (JModel::tmp_open())
   bool j51;      // version 51: the DC's boundary medians, chroma from the luma unscaled (JModel::code_block())
+  bool j52;      // version 52: a scan's restart interval not its DRI's (walk_write(), kCtlRix)
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -1816,6 +1821,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     jp->gp = gaps.data(), jp->n_gp = (uint)gaps.size();
     jp->dnl_hint = dnl_ahead(s);
     jp->f_noleft = noleft;
+    jp->f_rix = ver >= 52;
     size_t fp = s;
     for (;;) {
       jp->t_src = src.data() + s;  // (the bytes read so far, for rs_find())
@@ -1894,6 +1900,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.tqt = ver >= 49;
     ji.lmv = ver >= 50;
     ji.j51 = ver >= 51;
+    ji.j52 = ver >= 52;
     scm.clear();
     jq_start();
     for (;;) {
@@ -2215,6 +2222,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (M == kHostVerify) optt.clear(), w_bad_at = 0, w_bad_k = ~0u, w_bad_m = 0, gap_raw = tail_raw = 0;
     size_t gi = 0;   // the next gap
     size_t fix = 0;  // restore: the next of optf
+    int rixf = -1;   // (version 52) code, restore: whether a scan's restart interval is not its DRI's (-1: not yet coded, at the first scan with one)
     for (int c = 0; c < ji.nc; c++) {
       jq->cpl[c] = M == kHostRestore ? planes[c].data() : jp->cpl[c];
       jq->cpw[c] = (uint)ji.pw[c], jq->cph[c] = (uint)ji.ph[c];
@@ -2256,6 +2264,31 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (cs != (s.cut != 0) || (cs && s.cut_mcus != ji.cut_mcus)) return false;
       }
       jq->w_cut = cs ? (uint)ji.cut_mcus + 1 : 0;
+      // (version 52) the scan's restart interval: the DRI's, or the one its
+      // markers follow (rix_check()); one decision for the image, at its
+      // first scan with one, whether any scan's is not its DRI's (code: the
+      // spans'), and if so each such scan's (0: the DRI's)
+      const uint ri0 = jq->restart_interval;
+      if (ji.j52 && ri0 && !p.arith_code && !p.sof_lossless && !p.sof_ls) {
+        uint ri = M == kHostRestore ? ri0 : jp->spans[k].ri;
+        if (M != kHostVerify) {
+          if (rixf < 0) {
+            i64 v = 0;
+            if (M == kHostCode)
+              for (uint i = 0; i < jp->n_spans && !v; i++) v = jp->spans[i].rix != 0;
+            v = this->ctl(kCtlRix, v);
+            if (v < 0 || v > 1) err_raise("corrupt stream: a choice of restart intervals %lld", (long long)v);
+            rixf = (int)v;
+          }
+          if (rixf) {
+            i64 v = this->ctl(kCtlRixV, ri == ri0 ? 0 : (i64)ri);
+            if (v < 0 || v > 65535) err_raise("corrupt stream: a restart interval of %lld", (long long)v);
+            ri = v ? (uint)v : ri0;
+          } else if (ri != ri0)
+            err_raise("internal: a scan's restart interval not coded");
+        }
+        jq->restart_interval = ri;
+      }
       // the scan's gaps
       h.k = k, h.cm = 0;
       jq->w_gp = gaps.data() + gi, jq->w_ngp = 0;
@@ -2318,6 +2351,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (M == kHostVerify) w_bad_at = h.si, w_bad_k = k, w_bad_m = h.cm;
         return false;
       }
+      jq->restart_interval = ri0;
       k++;
     }
     if (gi != gaps.size()) {  // (a gap past the last scan)

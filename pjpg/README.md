@@ -339,7 +339,9 @@ one before it as context, which costs a burst of photographs much (12 photograph
 
 Baseline, extended and progressive images, Huffman or arithmetic coded, with 8- or 12-bit
 samples, 1 to 4 components, any sampling up to 10 blocks per MCU, with or without restart
-markers (and fill bytes before them, which libjpeg skips: version 27); Motion JPEG frames,
+markers (and fill bytes before them, which libjpeg skips: version 27; and markers at another
+interval than the DRI declares, as mozjpeg writes a progressive image's with `-restart` in
+rows: version 52); Motion JPEG frames,
 which leave out the standard Huffman tables (no DHT: pjpg takes them, as libjpeg-turbo
 does); images whose frame declares 0 lines, their height in a DNL
 segment after the first scan (a scanner's or a fax's: libjpeg-turbo rejects them; pjpg finds
@@ -480,7 +482,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x33 0x03                       magic, format version 51, level 3
+"PJPG" 0x34 0x03                       magic, format version 52, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -534,7 +536,9 @@ range-coded:
                 scan writer (end-of-band decisions, then padding bits and tail;
                 version 27: at an image's first restart marker whether fill
                 bytes come before its restart markers, if so before each their
-                number)
+                number; version 52: at its first scan with restart markers
+                whether any scan's interval is not its DRI's, if so each such
+                scan's)
     cut JPEG:   as a JPEG part, its headers ending with the cut scan's header;
                 after them, the number of that scan's whole MCUs (the writer
                 regenerates them, and that scan's tail is the rest of the input);
@@ -678,7 +682,8 @@ before an image of more than 2^22 blocks was; version 48: before an image took t
 of other quantization tables as context, or its pixels through a tone curve; version 49: before
 the image kept moved tile by tile; version 50: before a JPEG image's DC took the medians of
 its boundary pixels' predictions, a chroma DC's fit the luma's DC differences, and chroma
-contexts the luma at the chroma's resolution unscaled).
+contexts the luma at the chroma's resolution unscaled; version 51: before a scan's restart
+interval could be another than its DRI's).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
