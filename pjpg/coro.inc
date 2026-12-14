@@ -174,9 +174,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // it declares times the scan's MCUs in a row (mozjpeg's progressive files
 // with -restart in rows: entropy.inc's rix_check(), kCtlRix); 53: JPEG
 // images inside ASCII85 text (PostScript's and PDF's ASCII85Decode:
-// PjCoro::tx_scan85(), tx_encode()'s enc 5).
-// The decompressor reads versions 1 to 52 too, without what came later.
-const u8 kVersion = 53, kVersionMin = 1;
+// PjCoro::tx_scan85(), tx_encode()'s enc 5); 54: JPEG images inside a C
+// array's hex bytes ("0xff, 0xd8, ...", as xxd -i writes them:
+// PjCoro::tx_scanc(), enc 6).
+// The decompressor reads versions 1 to 53 too, without what came later.
+const u8 kVersion = 54, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -275,17 +277,60 @@ inline bool pj_a85_at(const u8* p, size_t n, size_t c) {
   }
   return w >> 8 == 0xFFD8FF;
 }
-// is the start of a JPEG image in base64, hex or ASCII85 text at p[c] (as
-// PjCoro::tx_find() finds them)?
+// a C array's hex bytes (version 54): a hex digit's value, -1 if not one;
+// the byte "0x" and two hex digits at p[c] make (-1 if not: more letters or
+// digits after them too); the length of a separator at p[c] (a comma, a
+// space or not, a line's end and its indent or not; 0 if none); whether
+// p[c] starts the bytes FF D8 FF
+inline int pj_hexv(u32 c) { return c >= '0' && c <= '9' ? (int)(c - '0') : (c | 32) >= 'a' && (c | 32) <= 'f' ? (int)((c | 32) - 'a') + 10 : -1; }
+inline int pj_ctok(const u8* p, size_t n, size_t c) {
+  if (c + 4 > n || p[c] != '0' || p[c + 1] != 'x') return -1;
+  const int a = pj_hexv(p[c + 2]), b = pj_hexv(p[c + 3]);
+  if (a < 0 || b < 0) return -1;
+  if (c + 4 < n) {
+    const u8 d = p[c + 4];
+    if (((d | 32) >= 'a' && (d | 32) <= 'z') || (d >= '0' && d <= '9') || d == '_') return -1;
+  }
+  return a << 4 | b;
+}
+inline size_t pj_csep(const u8* p, size_t n, size_t c) {
+  if (c >= n || p[c] != ',') return 0;
+  size_t e = c + 1;
+  if (e < n && p[e] == ' ') e++;
+  if (e < n && (p[e] == '\r' || p[e] == '\n')) {
+    e += p[e] == '\r' && e + 1 < n && p[e + 1] == '\n' ? 2 : 1;
+    while (e < n && (p[e] == ' ' || p[e] == '\t')) e++;
+  }
+  return e - c;
+}
+inline bool pj_carr_at(const u8* p, size_t n, size_t c) {
+  static const int want[3] = {0xFF, 0xD8, 0xFF};
+  for (int i = 0; i < 3; i++) {
+    if (pj_ctok(p, n, c) != want[i]) return false;
+    c += 4;
+    if (i < 2) {
+      const size_t l = pj_csep(p, n, c);
+      if (!l) return false;
+      c += l;
+    }
+  }
+  return true;
+}
+// is the start of a JPEG image in base64, hex, ASCII85 or a C array's text
+// at p[c] (as PjCoro::tx_find() finds them)?
 inline bool pj_text_at(const u8* p, size_t n, size_t c) {
   auto is = [&](const char* s, size_t l) { return c + l <= n && !memcmp(p + c, s, l); };
-  return is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6) || is("ffd8ff", 6) || is("FFD8FF", 6) || pj_a85_at(p, n, c);
+  return is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6) || is("ffd8ff", 6) || is("FFD8FF", 6) || pj_a85_at(p, n, c) || pj_carr_at(p, n, c);
 }
 // where the text that holds it ends: the first byte from p[c] on that is
 // not one of base64's or hex's (ASCII85's), nor of their line ends and indents
 inline size_t pj_text_end(const u8* p, size_t n, size_t c) {
   if (pj_a85_at(p, n, c)) {
     while (c < n && (pj_a85(p[c]) >= 0 || p[c] == '\r' || p[c] == '\n' || p[c] == ' ' || p[c] == '\t')) c++;
+    return c;
+  }
+  if (pj_carr_at(p, n, c)) {
+    while (c < n && (pj_hexv(p[c]) >= 0 || p[c] == 'x' || p[c] == ',' || p[c] == '\r' || p[c] == '\n' || p[c] == ' ' || p[c] == '\t')) c++;
     return c;
   }
   for (; c < n; c++) {
@@ -315,7 +360,7 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
       for (; c < lim; c++) {
         const u8 b = p[c];
         if (b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
-                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's') && pj_text_at(p, n, c))
+                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0') && pj_text_at(p, n, c))
           break;
       }
       if (c >= lim) {
@@ -1581,7 +1626,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   // CR LF, CR, XML's "&#xA;", "&#10;", a string's "\n", "\r\n"), base64's
   // last quantum padded with '=' (ASCII85's: four zero bytes as 'z'); and
   // ASCII85's (version 53), the column its first line starts at (c0, form
-  // >> 48: as after "<~")
+  // >> 48: as after "<~"). A C array's (enc 6, version 54): L and c0 in
+  // bytes (c0 form >> 48 & 255), and in form >> 56 whether its hex digits
+  // are upper case (1), a space follows a comma within a line (2), at a
+  // line's end (4), a comma the last byte (8)
   static constexpr const char* kTxEol[7] = {"\n", "\r\n", "\r", "&#xA;", "&#10;", "\\n", "\\r\\n"};
   static u64 tx_mkform(u64 L, u64 ind, bool tab, u32 enc, u64 eol, bool pad) {
     return ((((L << 8 | ind) << 1 | (u64)tab) << 3 | enc) << 3 | eol) << 1 | (u64)pad;
@@ -1595,6 +1643,28 @@ struct PjCoro : JModel<f_DEC, LV> {
     const size_t el = strlen(eol);
     const u64 L = form >> 16 & 0xFFFFFFFF, ind = form >> 8 & 255;
     const u8 ic = form >> 7 & 1 ? '\t' : ' ';
+    if (enc == 6) {  // a C array's bytes
+      const u64 c0 = form >> 48 & 255, fl = form >> 56;
+      const char* H = fl & 1 ? "0123456789ABCDEF" : "0123456789abcdef";
+      out.reserve(out.size() + n * 6 + (L ? (n / L + 1) * (el + ind + 1) : 0) + 1);
+      u64 col = c0;
+      for (size_t i = 0; i < n; i++) {
+        if (i) {
+          out.push_back(',');
+          if (L && col == L) {
+            if (fl & 4) out.push_back(' ');
+            out.append((const u8*)eol, el);
+            out.append((size_t)ind, ic);
+            col = 0;
+          } else if (fl & 2)
+            out.push_back(' ');
+        }
+        out.push_back('0'), out.push_back('x'), out.push_back((u8)H[p[i] >> 4]), out.push_back((u8)H[p[i] & 15]);
+        col++;
+      }
+      if (n && (fl & 8)) out.push_back(',');
+      return;
+    }
     const bool hex = enc == 2 || enc == 3;
     const char* A = enc == 1   ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
                     : enc == 2 ? "0123456789abcdef"
@@ -1688,7 +1758,20 @@ struct PjCoro : JModel<f_DEC, LV> {
       const u8* q = (const u8*)memchr(src.data() + t, '4', Min(r + 1, n) - t);
       if (!q) break;
       t = (size_t)(q - src.data());
-      if (pj_a85_at(src.data(), n, t - 1)) return t - 1;
+      if (pj_a85_at(src.data(), n, t - 1)) {
+        r = t - 1;
+        break;
+      }
+      t++;
+    }
+    for (size_t t = a + 1; ver >= 54 && t < Min(r + 1, src.size());) {  // a C array: the 'x', at the start + 1 (before r)
+      const u8* q = (const u8*)memchr(src.data() + t, 'x', Min(r + 1, src.size()) - t);
+      if (!q) break;
+      t = (size_t)(q - src.data());
+      if (src[t - 1] == '0' && t + 2 < src.size() && (src[t + 1] | 32) == 'f' && (src[t + 2] | 32) == 'f') {
+        fill(t + 1024);  // (its next two bytes, their separators' indents too)
+        if (pj_carr_at(src.data(), src.size(), t - 1)) return t - 1;
+      }
       t++;
     }
     return r;
@@ -1701,6 +1784,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // not of its alphabet) leaves the characters of its last bytes out.
   size_t tx_scan(size_t k, u64& form, size_t& ext) {
     if (src[k] == 's') return tx_scan85(k, form, ext);
+    if (src[k] == '0') return tx_scanc(k, form, ext);
     const u32 enc = src[k] == '/' ? 0 : src[k] == '_' ? 1 : src[k] == 'f' ? 2 : src[k] == 'F' ? 3 : 4;
     const bool hex = enc == 2 || enc == 3;
     const int bits = hex ? 4 : 6;  // (a symbol's)
@@ -1875,6 +1959,103 @@ struct PjCoro : JModel<f_DEC, LV> {
       tx_bytes.resize(whole), end = ge;  // (cut short: the last group's characters raw)
     }
     return 0;
+  }
+  // compressing: tx_scan() of a C array's hex bytes (enc 6, version 54: as
+  // xxd -i writes them, "0xff, 0xd8, ..."): each "0x" and two hex digits of
+  // one case; between two, a comma and a space or not, at a line's end a
+  // comma, a space or not, the line's end (LF, CR LF or CR) and its indent;
+  // lines of one length but the first, which may start further on (c0, as
+  // where the image starts within an array), and the last; a comma after
+  // the last byte or not. The text the first lines' form gives ends where
+  // the input departs from it (the bytes before as text, the rest raw).
+  size_t tx_scanc(size_t k, u64& form, size_t& ext) {
+    ext = 0;
+    const size_t cap = (size_t)1 << 26;  // (bytes, at most)
+    tx_bytes.clear();
+    int up = -1, sp = -1, lsp = -1, eol = -1;
+    size_t ind = 0, L1 = 0, L2 = 0, lines = 1, m = 0, p = k, end = k;
+    u8 ic = ' ';
+    for (bool go = true; go;) {
+      fill(p + 6);
+      const int v = pj_ctok(src.data(), src.size(), p);
+      if (v < 0) break;
+      for (int j = 2; j < 4; j++)
+        if (src[p + j] > '9') {
+          const int u = src[p + j] < 'a';
+          if (up < 0)
+            up = u;
+          else if (up != u)
+            go = false;
+        }
+      if (!go) break;
+      tx_bytes.push_back((u8)v), p += 4, end = p, m++;
+      if (tx_bytes.size() >= cap) break;
+      fill(p + 4 + 256);
+      if (p >= src.size() || src[p] != ',') break;
+      const size_t q = p + 1;
+      const bool s = q < src.size() && src[q] == ' ';
+      fill(q + s + 6);
+      if (pj_ctok(src.data(), src.size(), q + s) >= 0) {  // within the line
+        if (sp < 0) sp = s;
+        p = q + s;
+        continue;
+      }
+      int e = -1;
+      size_t el = 0;
+      for (int t = 0; t < 3; t++) {
+        const size_t l = strlen(kTxEol[t]);
+        if (l > el && q + s + l <= src.size() && !memcmp(src.data() + q + s, kTxEol[t], l)) e = t, el = l;
+      }
+      if (e < 0) break;
+      const size_t r = q + s + el;
+      const u8 c1 = r < src.size() && src[r] == '\t' ? '\t' : ' ';
+      size_t id = 0;
+      while (id < 255 && r + id < src.size() && src[r + id] == c1) id++;
+      fill(r + id + 6);
+      if (pj_ctok(src.data(), src.size(), r + id) < 0) break;
+      if (lines == 1) L1 = m, lsp = s, eol = e, ind = id, ic = c1;
+      if (lines == 2) L2 = m;
+      lines++, m = 0, p = r + id;
+    }
+    ext = end - k;
+    size_t n = tx_bytes.size();
+    if (n < 8) return 0;
+    // the lines' length: the second's (of two, the longer); the first's start
+    size_t L = 0, c0 = 0;
+    if (lines > 1) {
+      L = lines == 2 ? Max(L1, m) : Max(L1, L2);
+      c0 = L - L1;
+      if (L < 4 || c0 > 255) return 0;
+    }
+    const u64 fl = (u64)(up > 0) | (u64)(sp > 0) << 1 | (u64)(lines > 1 && lsp > 0) << 2;
+    form = (lines > 1 ? tx_mkform(L, ind, ic == '\t', 6, (u64)eol, false) : tx_mkform(0, 0, false, 6, 0, false)) | (u64)c0 << 48 | fl << 56;
+    const bool last = end < src.size() && src[end] == ',';
+    tx_text.clear();
+    tx_encode(tx_bytes.data(), n, form | (u64)last << 59, tx_text);
+    if (tx_text.same(src.data() + k, end + last - k)) return form |= (u64)last << 59, end + last - k;
+    // where they part: the most bytes whose text comes before it
+    size_t d = 0;
+    const size_t lim = Min(end + last - k, tx_text.size());
+    while (d < lim && tx_text[d] == src[k + d]) d++;
+    const size_t el = lines > 1 ? strlen(kTxEol[eol]) : 0;
+    auto tlen = [&](size_t t) -> size_t {  // (t bytes' text, no comma after)
+      if (!t) return 0;
+      const size_t br = L ? (c0 + t - 1) / L : 0;
+      return 4 * t + (t - 1 - br) * (1 + (fl >> 1 & 1)) + br * (1 + (fl >> 2 & 1) + el + ind);
+    };
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+      const size_t t = (lo + hi + 1) / 2;
+      if (tlen(t) <= d)
+        lo = t;
+      else
+        hi = t - 1;
+    }
+    if (lo < 8) return 0;
+    n = lo, tx_bytes.resize(n);
+    tx_text.clear();
+    tx_encode(tx_bytes.data(), n, form, tx_text);
+    return tx_text.same(src.data() + k, tlen(n)) ? tlen(n) : 0;
   }
   // compressing: the text at src[k], a part of kind 6 if its bytes start
   // with a JPEG image pjpg codes (its parts the images in them that pjpg
@@ -3727,8 +3908,9 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (kind == kPartText && ver >= 13) {  // text: its bytes' parts
         if (sink) err_raise("corrupt stream: text inside text");
         const u64 D = (u64)this->ctl(kCtlTextLen, 0) + 1, form = (u64)this->ctl(kCtlTextForm, 0);
-        const u64 L = form >> 16 & 0xFFFFFFFF, c0 = form >> 48, enc = form >> 4 & 7;  // (c0: an ASCII85 text's, version 53)
-        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || enc > (ver >= 53 ? 5u : 4u) || (form >> 1 & 7) > (enc == 5 ? 2u : 6u) || (c0 && (enc != 5 || c0 >= L))) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
+        const u64 L = form >> 16 & 0xFFFFFFFF, enc = form >> 4 & 7;
+        const u64 c0 = enc == 6 ? form >> 48 & 255 : form >> 48, fl = enc == 6 ? form >> 56 : 0;  // (c0: an ASCII85 text's, version 53, or a C array's, 54; fl a C array's)
+        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || enc > (ver >= 54 ? 6u : ver >= 53 ? 5u : 4u) || (form >> 1 & 7) > (enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1)) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
         tx_bytes.clear();
         sink = &tx_bytes, sink_lim = (size_t)D;
         do {
