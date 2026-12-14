@@ -1258,14 +1258,34 @@ struct JModel : Model<f_DEC, LV> {
     if (nt < 16) return 0;
     return 10 * st * ns < 7 * ss * nt || !st;
   }
+  // the sum of n DCs' (d[2 i]) differences from those of the kept part
+  // (d[2 i + 1]) fitted to them, g v + o (least squares, g 1/2 to 2): an
+  // exposure change between the two
+  static i64 tmp_dev(const i32* d, i64 n) {
+    i64 sc = 0, sv = 0;
+    for (i64 i = 0; i < n; i++) sc += d[2 * i], sv += d[2 * i + 1];
+    const i64 mc = sc / n, mv = sv / n;
+    i64 sxx = 0, sxy = 0;
+    for (i64 i = 0; i < n; i++) {
+      const i64 a = d[2 * i + 1] - mv;
+      sxx += a * a, sxy += a * (d[2 * i] - mc);
+    }
+    while (sxx > ((i64)1 << 40) || q_abs64(sxy) > ((u64)1 << 40)) sxx >>= 1, sxy >>= 1;
+    const i64 g = sxx ? q_clamp<i64>(sxy * 256 / sxx, 128, 512) : 256;
+    i64 s = 0;
+    for (i64 i = 0; i < n; i++) s += q_abs64(d[2 * i] - mc - ((d[2 * i + 1] - mv) * g >> 8));
+    return s;
+  }
   // compressing: whether the kept part's luma DCs are nearer this part's
   // than its blocks' DCs are to their left neighbours' (less than 0.7 of
-  // that, on average), in a part of 256 luma blocks at least (the fits
-  // that take the kept blocks start untrained; a cut part's blocks before
-  // the cut only). The kept part is taken moved (dx, dy), by the motion
-  // its pixels best match this part's by (j_motion()), if its moved
-  // blocks' coefficients differ from this part's by 1/8 fewer bits (their
-  // sizes'), else as it is
+  // that, on average; the nearer of the DCs as they are and fitted,
+  // tmp_dev()), or its AC coefficients' differences from this part's take
+  // fewer bits than this part's (below 0.95 of them: their sizes'), in a
+  // part of 256 luma blocks at least (the fits that take the kept blocks
+  // start untrained; a cut part's blocks before the cut only). The kept
+  // part is taken moved (dx, dy), by the motion its pixels best match
+  // this part's by (j_motion()), if its moved blocks' coefficients differ
+  // from this part's by 1/8 fewer bits (their sizes'), else as it is
   int tmp_pick(int& dx, int& dy) const {
     const JPlane& p = pl[0];
     dx = dy = 0;
@@ -1282,21 +1302,27 @@ struct JModel : Model<f_DEC, LV> {
     mem_free(pc);
     // a block before the cut (its DC coded)
     auto live = [&](int bx, int by) { return !p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k; };
-    i64 st = 0, ss = 0, nt = 0, ns = 0;
+    // (st, ss the DCs' differences, la, l0 the AC's sizes; dc the DCs'
+    // pairs, this part's and the kept part's)
+    auto bits = [](i32 v) -> i64 { return v ? 32 - __builtin_clz(q_abs(v)) : 0; };
+    i64 st = 0, ss = 0, nt = 0, ns = 0, la = 0, l0 = 0;
+    i32* dc = (i32*)mem_alloc((sz)p.w * p.h * 2 * sizeof(i32));
     for (int by = 0; by < p.h; by++)
       for (int bx = 0; bx < p.w; bx++) {
         if (!live(bx, by)) continue;
         const sz i = ((sz)by * p.w + bx) * 64;
-        st += q_abs64((i64)p.coef[i] - kp[0][i]), nt++;
+        st += q_abs64((i64)p.coef[i] - kp[0][i]), dc[2 * nt] = p.coef[i], dc[2 * nt + 1] = kp[0][i], nt++;
         if (bx && live(bx - 1, by)) ss += q_abs64((i64)p.coef[i] - p.coef[i - 64]), ns++;
+        for (int j = 1; j < 64; j++) la += bits((i32)p.coef[i + j] - kp[0][i + j]), l0 += bits(p.coef[i + j]);
       }
     if (nt < 256) {
-      mem_free(pk);
+      mem_free(dc), mem_free(pk);
       return 0;
     }
+    st = q_min<i64>(st, tmp_dev(dc, nt));
     if (mx || my) {
       short* m = (short*)mem_alloc((sz)p.w * 64 * sizeof(short));
-      i64 lt = 0, lm = 0, sm = 0, sn = 0, sl = 0, sk = 0;
+      i64 lt = 0, lm = 0, sm = 0, sn = 0, sl = 0, sk = 0, ma = 0, m0 = 0;
       // (the DCs' test over the blocks the kept part moved covers: those
       // past its edges have no prediction from it, a large motion's many)
       const int ox = mx >> 2, oy = my >> 2;
@@ -1306,21 +1332,23 @@ struct JModel : Model<f_DEC, LV> {
         for (int bx = 0; bx < p.w; bx++) {
           if (!live(bx, by)) continue;
           const short *c = p.coef + ((sz)by * p.w + bx) * 64, *k = kp[0] + ((sz)by * p.w + bx) * 64, *v = m + (sz)bx * 64;
-          for (int j = 0; j < 64; j++) {
-            u32 a = q_abs((i32)c[j] - k[j]), b = q_abs((i32)c[j] - v[j]);
-            lt += a ? 32 - __builtin_clz(a) : 0, lm += b ? 32 - __builtin_clz(b) : 0;
+          lt += bits((i32)c[0] - k[0]), lm += bits((i32)c[0] - v[0]);
+          for (int j = 1; j < 64; j++) {
+            const i64 b = bits((i32)c[j] - v[j]);
+            lt += bits((i32)c[j] - k[j]), lm += b, ma += b, m0 += bits(c[j]);
           }
           if (!inside(bx, by)) continue;
-          sm += q_abs64((i64)c[0] - v[0]), sn++;
+          sm += q_abs64((i64)c[0] - v[0]), dc[2 * sn] = c[0], dc[2 * sn + 1] = v[0], sn++;
           if (bx && live(bx - 1, by)) sl += q_abs64((i64)c[0] - c[-64]), sk++;
         }
       }
       mem_free(m);
-      if (8 * lm < 7 * lt && sn >= 256) st = sm, nt = sn, ss = sl, ns = sk, dx = mx, dy = my;
+      if (sn) sm = q_min<i64>(sm, tmp_dev(dc, sn));
+      if (8 * lm < 7 * lt && sn >= 256) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, dx = mx, dy = my;
     }
-    mem_free(pk);
+    mem_free(dc), mem_free(pk);
     // (st over nt blocks, ss over ns)
-    return 10 * st * ns < 7 * ss * nt || !st;
+    return 10 * st * ns < 7 * ss * nt || !st || 20 * la < 19 * l0;
   }
   // the row by of plane c's blocks predicted by the kept part moved
   void tmp_row(int c, int by) {

@@ -409,7 +409,10 @@ frames of footage: 306,034 bytes instead of 315,763; made ones of 640x480, a sti
 3000x2000 a few pixels apart 877,949 instead of 1,255,046). The motion is searched within 256
 pixels (before, 32): a pan of 40 pixels a frame (six frames of 1280x720) takes 538,237 bytes
 instead of 888,323, two 3000x1800 crops of a photograph 120 pixels apart (a stereo pair's
-step, or a burst's) 1,561,522 instead of 2,055,304. An image after one of its shape
+step, or a burst's) 1,561,522 instead of 2,055,304. A brighter or darker image (an exposure
+bracket's, a fade's) takes the image before as context too, the compressor's test allowing for
+the change: crops of 896x700 at -1, 0 and +1 EV take 269,678 bytes instead of 377,013 (alone
+378,841), at -2 to +2 EV 380,083 instead of 577,412 (alone 580,659). An image after one of its shape
 but another size or form (a camera's preview after its photograph or before it, a picture
 saved again with other sampling), or inside it (its thumbnail), takes that one as context: the compressor keeps that
 one's pixels (a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no
