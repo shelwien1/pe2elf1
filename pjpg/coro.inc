@@ -347,6 +347,65 @@ inline u64 pj_o0(const u8* p, size_t n, bool b64) {
     if (c[i]) s -= c[i] * pj_lg(c[i]);
   return s;
 }
+// the frame of the image at p[s] (as PjCoro::frame_at() reads it: its SOF's
+// marker, precision, size and components' sampling) from bytes p[0, n) in
+// f: its length; 0 if none within 64 KB, or of 0 lines (a DNL segment's)
+inline int pj_frame_at(const u8* p, size_t n, size_t s, u8* f) {
+  for (size_t j = s + 2; j < s + ((size_t)1 << 16);) {
+    if (j + 4 > n) return 0;
+    if (p[j] != 0xFF || p[j + 1] == 0xFF) {
+      j++;
+      continue;
+    }
+    const u8 m = p[j + 1];
+    if ((m >= 0xD0 && m <= 0xD7) || m == 0x01) {
+      j += 2;
+      continue;
+    }
+    const size_t L = (size_t)p[j + 2] << 8 | p[j + 3];
+    if ((m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) || m == 0xF7) {
+      if (L < 8 || j + 2 + L > n) return 0;
+      const int nf = p[j + 9];
+      if (nf < 1 || nf > 4 || L < 8 + 3 * (size_t)nf) return 0;
+      int k = 0;
+      f[k++] = m;
+      for (int t = 4; t < 10; t++) f[k++] = p[j + t];
+      for (int c = 0; c < nf; c++) f[k++] = p[j + 10 + 3 * c], f[k++] = p[j + 11 + 3 * c];
+      return f[2] || f[3] ? k : 0;
+    }
+    if (m == 0xDA || m == 0xD9 || L < 2) return 0;
+    j += 2 + L;
+  }
+  return 0;
+}
+// base64 (either alphabet) from p[c] decoded into out, its line ends,
+// indents, JSON's "\/" and escaped line ends passed over, to the first
+// other character, p[lim] or max bytes: where it ends
+inline size_t pj_b64_dec(const u8* p, size_t n, size_t c, size_t lim, size_t max, Buf<u8>& out) {
+  out.clear();
+  u32 acc = 0;
+  int nb = 0;
+  size_t i = c;
+  for (; i < Min(n, lim) && out.size() < max; i++) {
+    u32 b = p[i], v;
+    if (b == '\\' && i + 1 < n && (p[i + 1] == '/' || p[i + 1] == 'n' || p[i + 1] == 'r'))
+      if ((b = p[++i]) != '/') continue;
+    if ((b | 32) >= 'a' && (b | 32) <= 'z')
+      v = b >= 'a' ? b - 'a' + 26 : b - 'A';
+    else if (b >= '0' && b <= '9')
+      v = b - '0' + 52;
+    else if (b == '+' || b == '-' || b == '/' || b == '_')
+      v = b == '+' || b == '-' ? 62 : 63;
+    else if (b == '\r' || b == '\n' || b == ' ' || b == '\t')
+      continue;
+    else
+      break;
+    acc = acc << 6 | v, nb += 6;
+    if (nb >= 8) nb -= 8, out.push_back((u8)(acc >> nb));
+    acc &= (1u << nb) - 1;
+  }
+  return i;
+}
 // is the start of a JPEG image in base64, hex, ASCII85 or a C array's text
 // at p[c] (as PjCoro::tx_find() finds them), or of a block of base64?
 inline bool pj_text_at(const u8* p, size_t n, size_t c) {
@@ -858,6 +917,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   u64 tx_gen_to;        // compressing: no block of base64 starts before (in the file; or one tried there and not taken)
   u64 tf_from, tf_b, tf_r;  // compressing: in the file, the first text of an image's from tf_from on is at tf_r (tf_b: none before it)
   u64 ff_from, ff_at;   // compressing: in the file, no FF D8 FF in [ff_from, ff_at)
+  size_t tx_T;          // compressing: the text's length (tx_try())
+  Buf<u8> nf_buf;       // compressing: base64 decoded to find the next image (next_form())
+  u8 nf_g[32], kp_f[32];  // compressing: the next image's frame (next_form()), the kept one's
+  int nf_m, kp_fn;      // (their lengths, 0 if none)
   // a nested image's coding: the image's own state, kept
   Buf<u8> blob2;
   Buf<OptTab> optt2;
@@ -888,7 +951,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     tx_bytes.Init(), tx_text.Init(), rb.Init();
     icc.Init(), icf.Init(), icc_tags.Init(), icc_ce.Init();
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0;
-    tf_from = tf_b = tf_r = 0, ff_from = ff_at = 0;
+    tf_from = tf_b = tf_r = 0, ff_from = ff_at = 0, tx_T = 0, nf_m = kp_fn = 0;
+    nf_buf.Init();
     cut_part = cut_part2 = false, keep_part = 0;
     plim = dmg_at = w_bad_at = dmg_cut = soi2 = 0;
     for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
@@ -909,7 +973,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     gaps.Quit(), gaps2.Quit(), scm.Quit(), scm2.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
     for (auto& g : gdead) g.Quit();
     for (auto& g : gband) g.Quit();
-    tx_bytes.Quit(), tx_text.Quit(), rb.Quit();
+    tx_bytes.Quit(), tx_text.Quit(), rb.Quit(), nf_buf.Quit();
     icc.Quit(), icf.Quit(), icc_tags.Quit(), icc_ce.Quit();
     for (auto& p : planes2) p.Quit();
     for (auto& p : planes) p.Quit();
@@ -2145,6 +2209,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     const size_t T = tx_scan(k, form, ext);
     skip = Max(ext, (size_t)4);  // (no other image starts inside its text but at a line's start)
     if (!T) return 0;
+    fill(k + T + ((size_t)1 << 20) + ((size_t)1 << 16));  // (next_form() looks past the text)
+    tx_T = T;
     // the bytes in src's place: candidates parsed, and tables-only streams
     // looked for, in them alone
     src.swap(tx_bytes);
@@ -3252,6 +3318,10 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (version 11: a lossless image kept for the next if that has its
     // frame: at most 2^24 samples)
     int nf = cut_part ? 0 : next_form(s, s + len, ji.nx, ji.ny);
+    // (not kept where the image kept before has the next one's frame and
+    // this one has not: an attachment again after another, a photograph
+    // after its copy of lower quality)
+    if (nf == 2 && !ji.lossless && kp_fn && kp_fn == nf_m && !memcmp(kp_f, nf_g, (size_t)nf_m)) nf = 0;
     ji.keep = 0;
     if (nf == 1 && (u64)ji.pw[0] * (u64)ji.ph[0] >= 256 && nb <= ((u64)1 << (ji.lossless ? 24 : 20))) ji.keep = 1;
     if (!cut_part && !ji.lossless && ji.keep != 1) {
@@ -3268,6 +3338,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       if (ks >= 0 && (nb * 64 >> (2 * ks)) <= ((u64)1 << 26)) ji.keep = 2, ji.ks = ks;
     }
+    if (ji.keep && !ji.lossless) kp_fn = frame_at(s, kp_f);
     if (tx_in && !tx_said) tx_head();  // (its first image: the text's part begins)
     if (!gaps.empty()) this->ctl(kCtlPart, kPartGaps);  // (version 22)
     this->ctl(kCtlPart, cut_part ? kPartJpegCut : ji.keep == 1 ? kPartJpegKept : ji.keep == 2 ? kPartJpegKeptS : kPartJpeg);
@@ -3450,30 +3521,73 @@ struct PjCoro : JModel<f_DEC, LV> {
   // photograph: 2 (this one's pixels kept, reduced if larger); else 0
   int next_form(size_t s, size_t e, int& nx, int& ny) {
     u8 f[32], g[32];
+    nf_m = 0;
     int n = frame_at(s, f);
     if (!n) return 0;
     size_t j = e, lim = e + ((size_t)1 << 20);
+    int m = -1;  // (the next image's frame's length, if found)
     while (j < lim) {
       fill(Min(j + ((size_t)1 << 16), lim) + 3);
       size_t L = Min(lim, src.size() >= 3 ? src.size() - 3 : (size_t)0);
-      if (j >= L) return false;
+      if (j >= L) break;
       const u8* p = (const u8*)memchr(src.data() + j, 0xFF, L - j);
-      if (!p) {
-        j = L;
+      const size_t z = p ? (size_t)(p - src.data()) : L;
+      size_t te;
+      if ((m = nf_text(src.data(), src.size(), j, z, g, te)) >= 0) break;  // (an image's text before it)
+      if (m == -2) {  // (a block of base64 without one: after it)
+        j = te;
         continue;
       }
-      j = (size_t)(p - src.data());
+      j = z;
+      if (!p) continue;
       if (src[j + 1] == 0xD8 && src[j + 2] == 0xFF) {
-        const int m = frame_at(j, g);
-        if (m == n && !memcmp(f, g, (size_t)n)) return 1;
-        if (!m || !dct_frame(f, g)) return 0;
-        ny = g[2] << 8 | g[3], nx = g[4] << 8 | g[5];
-        const int y = f[2] << 8 | f[3], x = f[4] << 8 | f[5];
-        return nx && ny && ((nx <= x && ny <= y) || (nx >= x && ny >= y)) && same_shape(nx, ny, x, y) ? 2 : 0;
+        m = frame_at(j, g);
+        break;
       }
       j++;
     }
-    return 0;
+    if (m < 0 && tx_in && j >= src.size() - Min(src.size(), (size_t)3)) {  // (inside a text: after its end)
+      const size_t a = tx_k + tx_T, b = Min(tx_bytes.size(), a + (lim - Min(lim, src.size())));
+      for (size_t t = a; t < b && m < 0;) {
+        const u8* p = (const u8*)memchr(tx_bytes.data() + t, 0xFF, b - t);
+        const size_t z = p ? (size_t)(p - tx_bytes.data()) : b;
+        size_t te;
+        if ((m = nf_text(tx_bytes.data(), tx_bytes.size(), t, z, g, te)) >= 0) break;
+        if (m == -2) {
+          t = te, m = -1;
+          continue;
+        }
+        t = z + 1;
+        if (p && z + 2 < tx_bytes.size() && tx_bytes[z + 1] == 0xD8 && tx_bytes[z + 2] == 0xFF) m = pj_frame_at(tx_bytes.data(), tx_bytes.size(), z, g);
+      }
+    }
+    nf_m = Max(m, 0);
+    memcpy(nf_g, g, sizeof g);
+    if (m <= 0) return 0;
+    if (m == n && !memcmp(f, g, (size_t)n)) return 1;
+    if (!dct_frame(f, g)) return 0;
+    ny = g[2] << 8 | g[3], nx = g[4] << 8 | g[5];
+    const int y = f[2] << 8 | f[3], x = f[4] << 8 | f[5];
+    return nx && ny && ((nx <= x && ny <= y) || (nx >= x && ny >= y)) && same_shape(nx, ny, x, y) ? 2 : 0;
+  }
+  // compressing, next_form(): the first base64 text that starts in p[a, b)
+  // (an image's, or a block, as tx_find() finds them): the frame of the
+  // first image in its bytes (its length; 0 if it has no frame, or none in
+  // its first MB), -1 if none starts there, -2 if it holds none (it ends at
+  // p[te])
+  int nf_text(const u8* p, size_t n, size_t a, size_t b, u8* g, size_t& te) {
+    for (size_t t = a; t < b; t++) {
+      const u8 x = p[t];
+      if (!(pj_b64c(x) || x == '\\') || (t && (pj_b64c(p[t - 1]) || p[t - 1] == '\\'))) continue;
+      auto is = [&](const char* q, size_t l) { return t + l <= n && !memcmp(p + t, q, l); };
+      if (!is("/9j/", 4) && !is("_9j_", 4) && !is("\\/9j\\/", 6) && !pj_b64_at(p, n, t)) continue;
+      te = Max(pj_b64_dec(p, n, t, n, (size_t)1 << 20, nf_buf), t + 1);
+      const size_t D = nf_buf.size();
+      for (size_t i = 0; i + 2 < D; i++)
+        if (nf_buf[i] == 0xFF && nf_buf[i + 1] == 0xD8 && nf_buf[i + 2] == 0xFF) return pj_frame_at(nf_buf.data(), D, i, g);
+      return D >= ((size_t)1 << 20) ? 0 : -2;
+    }
+    return -1;
   }
   // compressing, a candidate rejected at src[s]: a tables-only stream's
   // tables become qs
