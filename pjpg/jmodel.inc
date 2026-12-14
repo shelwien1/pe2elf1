@@ -1519,6 +1519,8 @@ struct JModel : Model<f_DEC, LV> {
       for (int k = 0; k < 3; k++) vs_[k] = known ? vdec_[c][k] : 0;
       vt_ = tr > 0 || sq;
       if (vt_) this->valt_map();
+      for (int k = 0; k < 3; k++)
+        if (vs_[k] || sq) this->vtake(k);
       this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
       this->v_ah.dry = vt_ && !vs_[0], this->v_eh.dry = vt_ && !vs_[1], this->v_dh.dry = vt_ && !vs_[2];
       if (sq) vmeter(true);
@@ -1528,6 +1530,8 @@ struct JModel : Model<f_DEC, LV> {
           vs_[0] = vpick(this->v_ah.cost, this->v_ac.cost);
           vs_[1] = vpick(this->v_eh.cost, this->v_ed.cost);
           vs_[2] = vpick(this->v_dh.cost, this->v_dc.cost);
+          for (int k = 0; k < 3; k++)
+            if (vs_[k]) this->vtake(k);
           // (kept unless nothing was metered: an image cut in the trial)
           if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost)
             for (int k = 0; k < 3; k++) vdec_[c][k] = (signed char)vs_[k];

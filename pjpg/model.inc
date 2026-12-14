@@ -35,6 +35,23 @@ static void tc_huge(T* t) {
   (void)t;
 #endif
 }
+// tc_huge() for a table the coder has reached already: the pages made so
+// far collapsed into 2 MB ones too, where the system can (MADV_COLLAPSE,
+// Linux 6.1 on; elsewhere they stay as they are)
+template <class T>
+static void tc_huge_now(T* t) {
+#ifdef TC_HUGE
+  tc_huge(t);
+#if !defined(MADV_COLLAPSE) && defined(__linux__)
+#define MADV_COLLAPSE 25
+#endif
+#ifdef MADV_COLLAPSE
+  if (t && sizeof(T) >= ((sz)1 << 21)) madvise((void*)t, tc_mapsize(sizeof(T), true), MADV_COLLAPSE);
+#endif
+#else
+  (void)t;
+#endif
+}
 
 // where the bits go (-v)
 enum { STG_CTL, STG_BIN, STG_HDR, STG_SD, STG_NZ, STG_NE, STG_AC, STG_ED, STG_DC, STG_LS, STG_N };
@@ -176,6 +193,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VFAM
   ErrTrap* run_trap;
   bool vhuge_;  // vhuge() done
+  u8 vtook_;    // the other set's families a plane took (vtake()), by bit
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
   bool rated_;   // its rates (the trainer's first round: them alone)
   bool p45_;     // its version 45 weights (archive version 45 on; prior45.inc)
@@ -201,7 +219,7 @@ struct Model : tc_rc<f_DEC> {
     PJ_VFAMS(H_VINIT)
 #undef H_VINIT
     run_trap = nullptr;
-    vhuge_ = false, primed_ = rated_ = p45_ = false;
+    vhuge_ = false, vtook_ = 0, primed_ = rated_ = p45_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -308,15 +326,32 @@ struct Model : tc_rc<f_DEC> {
     if (t_ah) return;
     PJ_VALT(H_VMAP)
 #undef H_VMAP
-    if (vhuge_) vhuge_ = false, vhuge();
   }
-  // the value families' tables on 2 MB pages from here on (tc_huge())
+  // the value families' tables on 2 MB pages from here on (tc_huge()); the
+  // other set's (ah, eh, dh) only those a plane takes (vtake()): a trial
+  // that keeps ac, ed and dc reaches few of their pages, which as 2 MB ones
+  // were all made (a 48 MP photograph's peak 271 MB, now 183)
   void vhuge() {
     if (vhuge_) return;
     vhuge_ = true;
 #define H_HUGE(F) tc_huge(t_##F);
-    PJ_VFAMS(H_HUGE)
+    PJ_VMAIN(H_HUGE)
 #undef H_HUGE
+    const u8 k = vtook_;
+    vtook_ = 0;
+    for (int f = 0; f < 3; f++)
+      if (k >> f & 1) vtake(f);
+  }
+  // a plane codes family f (0 ac, 1 ed, 2 dc) in the other set, or learns
+  // it there over all of its blocks (a sequence's frame): that set's table
+  // on 2 MB pages, those made in the trial collapsed, where vhuge()
+  void vtake(int f) {
+    if (vtook_ >> f & 1) return;
+    vtook_ |= (u8)(1 << f);
+    if (!vhuge_) return;
+    if (f == 0) tc_huge_now(t_ah);
+    if (f == 1) tc_huge_now(t_eh);
+    if (f == 2) tc_huge_now(t_dh);
   }
   INLINE void stage(int s) { this->tc_stage = s; }
 
