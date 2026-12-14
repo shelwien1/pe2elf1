@@ -320,6 +320,7 @@ ensemble and from mixing weight sets selected by many contexts plus APM refineme
    at +0.01 %: not repeated.)
 3. **APM outputs as mixer inputs.** paq8px feeds its APMs' changes to the mixer (+0.46 %); pjpg averages
    three APMs with fixed weights after the final mixer (a learnt mixer of the four was measured worse in PLAN.md).
+   *Tested since (PLAN.md section 16): two APMs on the first mixer's output as final-mixer inputs, 0.019 % larger.*
 4. **Counter confidence.** paq8px gives an unseen context 0 and a once-seen one half weight; pjpg's counters
    give stretch(p) whatever their count. *Tested by the session (input scaled by the count): worse.*
 5. **In-block edge coefficients for the interior** (paq8px's strong `lcp[5]`, `lcp[6]` context): pjpg's coding
