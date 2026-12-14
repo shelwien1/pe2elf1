@@ -888,9 +888,9 @@ struct JModel : Model<f_DEC, LV> {
   // the curve takes old nearer cur (the sum of the absolute differences
   // below 0.9 of theirs as they are)
   static i64 tn_bits(i32 v) { return v ? 32 - __builtin_clz(q_abs(v)) : 0; }
-  bool tn_fit(const JPlane& P, const i16* cur, const i16* old, int W, int H, int ox, int oy, int c, i64* r = nullptr) {
-    // (a block before the cut)
-    auto live = [&](int x, int y) { return !P.cut_on || !P.cut_dc || P.cut_mcu(x >> 3, y >> 3) < P.cut_k; };
+  bool tn_fit(const JPlane& P, const i16* cur, const i16* old, int W, int H, int ox, int oy, int c, i64* r = nullptr, const u8* bad = nullptr) {
+    // (a block before the cut, and not one bad marks)
+    auto live = [&](int x, int y) { return (!P.cut_on || !P.cut_dc || P.cut_mcu(x >> 3, y >> 3) < P.cut_k) && (!bad || !bad[(sz)(y >> 3) * (W >> 3) + (x >> 3)]) && !P.gap_dead(x >> 3, y >> 3); };
     i64 m0[17] = {}, m1[17] = {}, b[17] = {};  // (m0 the diagonal, m1 the one right of it)
     const int ds = tn_sh - 7, D = 1 << tn_sh;
     const int y0 = q_max(0, -oy), y1 = q_min(H, H - oy), x0 = q_max(0, -ox), x1 = q_min(W, W - ox);
@@ -930,8 +930,8 @@ struct JModel : Model<f_DEC, LV> {
   // compressing: the sum of the absolute differences (r[0]) over n (r[1])
   // pixels of cur from those of old at x + ox, y + oy as they are, as
   // tn_fit()'s second sum
-  static void tn_err(const JPlane& P, const i16* cur, const i16* old, int W, int H, int ox, int oy, i64* r) {
-    auto live = [&](int x, int y) { return !P.cut_on || !P.cut_dc || P.cut_mcu(x >> 3, y >> 3) < P.cut_k; };
+  static void tn_err(const JPlane& P, const i16* cur, const i16* old, int W, int H, int ox, int oy, i64* r, const u8* bad = nullptr) {
+    auto live = [&](int x, int y) { return (!P.cut_on || !P.cut_dc || P.cut_mcu(x >> 3, y >> 3) < P.cut_k) && (!bad || !bad[(sz)(y >> 3) * (W >> 3) + (x >> 3)]) && !P.gap_dead(x >> 3, y >> 3); };
     const int y0 = q_max(0, -oy), y1 = q_min(H, H - oy), x0 = q_max(0, -ox), x1 = q_min(W, W - ox);
     i64 s = 0, n = 0;
     for (int y = y0; y < y1; y += 2)
@@ -1727,6 +1727,27 @@ struct JModel : Model<f_DEC, LV> {
       }
     mem_free(a), mem_free(mb);
   }
+  // compressing: a flag a block of w x h (of pixels px, as j_row_pixels()
+  // gives them) whose pixels go past the range by more than half it, null
+  // if none does
+  u8* tp_bad(const i16* px, int w, int h) const {
+    const i32 lo = -(1 << (ji_prec + 2)) - (1 << (ji_prec + 1)), hi = (1 << (ji_prec + 2)) + (1 << (ji_prec + 1)) - 1;
+    const sz W = (sz)w * 8;
+    u8* f = nullptr;
+    for (int by = 0; by < h; by++)
+      for (int bx = 0; bx < w; bx++) {
+        bool g = false;
+        for (int y = 0; y < 8 && !g; y++)
+          for (int x = 0; x < 8; x++) {
+            const i32 v = px[((sz)by * 8 + y) * W + (sz)bx * 8 + x];
+            g |= v < lo || v > hi;
+          }
+        if (!g) continue;
+        if (!f) f = (u8*)mem_alloc((sz)w * h), memset(f, 0, (sz)w * h);
+        f[(sz)by * w + bx] = 1;
+      }
+    return f;
+  }
   int tmp_pick(int& dx, int& dy) {
     const JPlane& p = pl[0];
     dx = dy = 0;
@@ -1738,21 +1759,42 @@ struct JModel : Model<f_DEC, LV> {
       j_row_pixels(p.coef + (sz)by * p.w * 64, p.q, p.w, pc + (sz)by * 8 * W);
       j_row_pixels(kp[0] + (sz)by * p.w * 64, kp_q[0], p.w, pk + (sz)by * 8 * W);
     }
+    // (blocks of pixels far past the range, damage's garbage, left out of
+    // the tests: under -1/2 or over 3/2 of it)
+    u8* bad = tp_bad(pc, p.w, p.h);
     int mx = 0, my = 0;
     j_motion(pc, pk, (int)W, (int)H, mx, my);
-    // a block before the cut (its DC coded)
-    auto live = [&](int bx, int by) { return !p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k; };
+    // a block before the cut (its DC coded), not bad
+    auto live = [&](int bx, int by) { return (!p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k) && (!bad || !bad[(sz)by * p.w + bx]) && !p.gap_dead(bx, by); };
     // version 49: a tone curve, each component's, if the luma's takes its
     // pixels 1/10 nearer (tn_fit(), at whole pixels); the luma's pixels
     // through it
     if (ji_tqt && ji_prec >= 8) {
       tn_init(ji_prec);
+      // (the bits of this part's blocks' differences from pixels px moved
+      // by (vx, vy), requantized; px null the kept blocks as they are)
+      auto dbits = [&](const i16* px, int vx, int vy) -> i64 {
+        i64 n = 0;
+        short* m = (short*)mem_alloc((sz)p.w * 64 * sizeof(short));
+        for (int by = 0; by < p.h; by++) {
+          const short* v = kp[0] + (sz)by * p.w * 64;
+          if (px) j_moved_row([&](int y) { return px + (sz)y * W; }, p.w, p.h, 1, 1, vx, vy, p, by, m), v = m;
+          for (int bx = 0; bx < p.w; bx++) {
+            if (!live(bx, by)) continue;
+            const short *c = p.coef + ((sz)by * p.w + bx) * 64, *k = v + (sz)bx * 64;
+            for (int j = 0; j < 64; j++) n += tn_bits(c[j] - k[j]);
+          }
+        }
+        mem_free(m);
+        return n;
+      };
+      const int mx0 = mx, my0 = my;
       // (fitted as the kept part is, at the motion and at the motion of the
       // kept pixels matched to this part's mean and spread, the nearest per
       // pixel taken: an exposure change misleads the motion search, which
       // then runs again on the pixels through the curve)
       i64 r0[2], r1[2];
-      tn_pk = tn_fit(p, pc, pk, (int)W, (int)H, 0, 0, 0, r0);
+      tn_pk = tn_fit(p, pc, pk, (int)W, (int)H, 0, 0, 0, r0, bad);
       int nx = mx, ny = my;
       tn_motion(pc, pk, (int)W, (int)H, nx, ny);
       for (int k = 0; k < 2; k++) {
@@ -1760,10 +1802,13 @@ struct JModel : Model<f_DEC, LV> {
         if ((!vx && !vy) || (k && vx == mx >> 2 && vy == my >> 2)) continue;
         i32 o0[17];
         memcpy(o0, tn_o[0], sizeof o0);
-        const bool t1 = tn_fit(p, pc, pk, (int)W, (int)H, vx, vy, 0, r1);
+        const bool t1 = tn_fit(p, pc, pk, (int)W, (int)H, vx, vy, 0, r1, bad);
         if (r1[0] * r0[1] < r0[0] * r1[1]) tn_pk = t1, r0[0] = r1[0], r0[1] = r1[1];
         else memcpy(tn_o[0], o0, sizeof o0), tn_set(0);
       }
+      // (and the differences' bits without the curve, at the motion found
+      // without it)
+      const i64 bid = tn_pk ? dbits(tm_sq && !mx0 && !my0 ? nullptr : pk, mx0, my0) : 0;
       if (tn_pk) for (sz i = 0; i < W * H; i++) pk[i] = (i16)tn_map(tn_y[0], pk[i]);
       // (not where the image is darker than the kept part (its DCs' sum)
       // and its blocks' AC coefficients differ from the kept ones scaled by
@@ -1803,18 +1848,25 @@ struct JModel : Model<f_DEC, LV> {
         // that takes them nearer)
         const int ox = mx >> 2, oy = my >> 2;
         i64 ra[2], rz[2];
-        if (ox || oy) tn_err(p, pc, pk, (int)W, (int)H, ox, oy, ra), tn_err(p, pc, pk, (int)W, (int)H, 0, 0, rz);
+        if (ox || oy) tn_err(p, pc, pk, (int)W, (int)H, ox, oy, ra, bad), tn_err(p, pc, pk, (int)W, (int)H, 0, 0, rz, bad);
         if ((ox || oy) && ra[0] * rz[1] < rz[0] * ra[1]) {
           i16* pu = (i16*)mem_alloc(W * H * sizeof(i16));
           for (int by = 0; by < p.h; by++) j_row_pixels(kp[0] + (sz)by * p.w * 64, kp_q[0], p.w, pu + (sz)by * 8 * W);
           i32 o0[17];
           memcpy(o0, tn_o[0], sizeof o0);
           i64 rb[2];
-          tn_fit(p, pc, pu, (int)W, (int)H, ox, oy, 0, rb);
+          tn_fit(p, pc, pu, (int)W, (int)H, ox, oy, 0, rb, bad);
           if (rb[0] * ra[1] < ra[0] * rb[1])
             for (sz i = 0; i < W * H; i++) pk[i] = (i16)tn_map(tn_y[0], pu[i]);
           else memcpy(tn_o[0], o0, sizeof o0), tn_set(0);
           mem_free(pu);
+        }
+        // (the curve not taken if they take fewer bits without it: garbage
+        // a damage decoded, a DC shifted after it, misleads the fit)
+        const i64 bc = dbits(pk, mx, my);
+        if (bid <= bc) {
+          tn_pk = false, mx = mx0, my = my0;
+          for (int by = 0; by < p.h; by++) j_row_pixels(kp[0] + (sz)by * p.w * 64, kp_q[0], p.w, pk + (sz)by * 8 * W);
         }
       }
       for (int c = 1; c < npl && tn_pk; c++) {
@@ -1827,8 +1879,9 @@ struct JModel : Model<f_DEC, LV> {
           j_row_pixels(kp[c] + (sz)by * q.w * 64, kp_q[c], q.w, b + (sz)by * 8 * Wc);
         }
         const int ux = 4 * q.sx, uy = 4 * q.sy;
-        tn_fit(q, a, b, (int)Wc, (int)Hc, mx >= 0 ? mx / ux : -((-mx + ux - 1) / ux), my >= 0 ? my / uy : -((-my + uy - 1) / uy), c);
-        mem_free(a), mem_free(b);
+        u8* bq = tp_bad(a, q.w, q.h);
+        tn_fit(q, a, b, (int)Wc, (int)Hc, mx >= 0 ? mx / ux : -((-mx + ux - 1) / ux), my >= 0 ? my / uy : -((-my + uy - 1) / uy), c, nullptr, bq);
+        mem_free(a), mem_free(b), mem_free(bq);
       }
     }
     // (K the kept blocks; of other quantization or through the tone curve,
@@ -1854,7 +1907,7 @@ struct JModel : Model<f_DEC, LV> {
         for (int j = 1; j < 64; j++) la += bits((i32)p.coef[i + j] - K[i + j]), l0 += bits(p.coef[i + j]);
       }
     if (nt < 256) {
-      mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq);
+      mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq), mem_free(bad);
       return 0;
     }
     lz += la;
@@ -1930,7 +1983,7 @@ struct JModel : Model<f_DEC, LV> {
       if (20 * ll < 19 * lc && sn >= 256 && (on || 5 * ma < 4 * m0)) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, lm_pk = true;
       else mem_free(lm_v), lm_v = nullptr;
     }
-    mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq);
+    mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq), mem_free(bad);
     // (st over nt blocks, ss over ns; DCs the kept part gives exactly where
     // the left neighbours do too, a flat image's, are no gain for the
     // motion's and the curve's cost)
