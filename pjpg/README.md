@@ -485,10 +485,12 @@ images anywhere in its bytes are recoded, the bytes around them raw, and a block
 of 128 bytes or more, is coded as its bytes where an order-0 estimate finds them cheaper than
 its text: an email with a PDF of two photographs attached takes 632,786 bytes instead of
 1,001,236 (the PDF itself 632,720), a bundle of certificates 92,272 instead of 101,060,
-English text in base64 86,615 instead of 116,675. Photographs in separate base64 texts
-(the same picture attached twice, a burst sent as attachments) each take the one before as
-context, as in a raw file: the corpus's A10 twice in MIME base64 takes 623,088 bytes instead of
-1,194,386 (once, 613,986). An ICC profile in an
+English text in base64 86,615 instead of 116,675. Photographs in separate texts
+(base64, hex, ASCII85 or C arrays: the same picture attached twice, a burst sent as attachments,
+a PDF's or a PostScript file's pictures) each take the one before as context, as in a raw file:
+the corpus's A10 twice in MIME base64 takes 623,088 bytes instead of 1,194,386 (once, 613,986),
+the ReportLab PDF above 632,696 instead of 736,990 (its two photographs one after the other,
+631,695). An ICC profile in an
 image's APP2 segments has its curves and its lookup tables' grids coded value by value, each
 as its difference from a prediction (version 28): a CMYK photograph with a 557,536-byte
 print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too) takes 447,190 bytes

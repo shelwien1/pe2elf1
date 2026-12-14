@@ -406,6 +406,66 @@ inline size_t pj_b64_dec(const u8* p, size_t n, size_t c, size_t lim, size_t max
   }
   return i;
 }
+// the bytes of hex digits from p[c] (to max), of ASCII85 ('z' four zero
+// bytes; a last group of k digits k - 1 bytes), of a C array's "0x" bytes,
+// as pj_b64_dec() reads base64 (PjCoro::nf_text()): past line ends,
+// spaces and tabs, to another character; returns where it stopped
+inline size_t pj_hex_dec(const u8* p, size_t n, size_t c, size_t max, Buf<u8>& out) {
+  out.clear();
+  int h = -1;
+  size_t i = c;
+  for (; i < n && out.size() < max; i++) {
+    const u8 b = p[i];
+    if (b == '\r' || b == '\n' || b == ' ' || b == '\t') continue;
+    const int v = pj_hexv(b);
+    if (v < 0) break;
+    if (h < 0)
+      h = v;
+    else
+      out.push_back((u8)(h << 4 | v)), h = -1;
+  }
+  return i;
+}
+inline size_t pj_a85_dec(const u8* p, size_t n, size_t c, size_t max, Buf<u8>& out) {
+  out.clear();
+  u64 w = 0;
+  int k = 0;
+  size_t i = c;
+  for (; i < n && out.size() < max; i++) {
+    const u8 b = p[i];
+    if (b == '\r' || b == '\n' || b == ' ' || b == '\t') continue;
+    const int d = pj_a85(b);
+    if (d < 0 || (d == 85 && k)) break;
+    if (d == 85) {
+      for (int j = 0; j < 4; j++) out.push_back(0);
+      continue;
+    }
+    w = w * 85 + (u64)d;
+    if (++k < 5) continue;
+    if (w >> 32) break;
+    for (int j = 3; j >= 0; j--) out.push_back((u8)(w >> (8 * j)));
+    w = 0, k = 0;
+  }
+  if (k > 1) {
+    for (int j = k; j < 5; j++) w = w * 85 + 84;
+    if (!(w >> 32))
+      for (int j = 0; j < k - 1; j++) out.push_back((u8)(w >> (24 - 8 * j)));
+  }
+  return i;
+}
+inline size_t pj_carr_dec(const u8* p, size_t n, size_t c, size_t max, Buf<u8>& out) {
+  out.clear();
+  size_t i = c;
+  while (out.size() < max) {
+    const int v = pj_ctok(p, n, i);
+    if (v < 0) break;
+    out.push_back((u8)v), i += 4;
+    const size_t l = pj_csep(p, n, i);
+    if (!l) break;
+    i += l;
+  }
+  return i;
+}
 // is the start of a JPEG image in base64, hex, ASCII85 or a C array's text
 // at p[c] (as PjCoro::tx_find() finds them), or of a block of base64?
 inline bool pj_text_at(const u8* p, size_t n, size_t c) {
@@ -3570,18 +3630,30 @@ struct PjCoro : JModel<f_DEC, LV> {
     const int y = f[2] << 8 | f[3], x = f[4] << 8 | f[5];
     return nx && ny && ((nx <= x && ny <= y) || (nx >= x && ny >= y)) && same_shape(nx, ny, x, y) ? 2 : 0;
   }
-  // compressing, next_form(): the first base64 text that starts in p[a, b)
-  // (an image's, or a block, as tx_find() finds them): the frame of the
-  // first image in its bytes (its length; 0 if it has no frame, or none in
-  // its first MB), -1 if none starts there, -2 if it holds none (it ends at
-  // p[te])
+  // compressing, next_form(): the first text that starts in p[a, b) (an
+  // image's in base64, hex, ASCII85 or a C array, or a block of base64, as
+  // tx_find() finds them): the frame of the first image in its bytes (its
+  // length; 0 if it has no frame, or none in its first MB), -1 if none
+  // starts there, -2 if it holds none (it ends at p[te])
   int nf_text(const u8* p, size_t n, size_t a, size_t b, u8* g, size_t& te) {
     for (size_t t = a; t < b; t++) {
       const u8 x = p[t];
       if (!(pj_b64c(x) || x == '\\') || (t && (pj_b64c(p[t - 1]) || p[t - 1] == '\\'))) continue;
       auto is = [&](const char* q, size_t l) { return t + l <= n && !memcmp(p + t, q, l); };
-      if (!is("/9j/", 4) && !is("_9j_", 4) && !is("\\/9j\\/", 6) && !pj_b64_at(p, n, t)) continue;
-      te = Max(pj_b64_dec(p, n, t, n, (size_t)1 << 20, nf_buf), t + 1);
+      const size_t M = (size_t)1 << 20;
+      if (is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6))
+        te = pj_b64_dec(p, n, t, n, M, nf_buf);
+      else if (is("ffd8ff", 6) || is("FFD8FF", 6))
+        te = pj_hex_dec(p, n, t, M, nf_buf);
+      else if (pj_a85_at(p, n, t))
+        te = pj_a85_dec(p, n, t, M, nf_buf);
+      else if (pj_carr_at(p, n, t))
+        te = pj_carr_dec(p, n, t, M, nf_buf);
+      else if (pj_b64_at(p, n, t))
+        te = pj_b64_dec(p, n, t, n, M, nf_buf);
+      else
+        continue;
+      te = Max(te, t + 1);
       const size_t D = nf_buf.size();
       for (size_t i = 0; i + 2 < D; i++)
         if (nf_buf[i] == 0xFF && nf_buf[i + 1] == 0xD8 && nf_buf[i + 2] == 0xFF) return pj_frame_at(nf_buf.data(), D, i, g);
