@@ -1382,6 +1382,9 @@ struct JModel : Model<f_DEC, LV> {
       cur_ch[c] = q_min(ji.Y / (8 * (one ? 1 : ji.maxv)) * cur_uy[c], pl[c].h);
     }
     if (kp_mode == 2) scaled_open();
+    // (version 56: a gray part after a kept part of more components takes
+    // its luma alone, as a gray part kept, kp_luma(); then as below)
+    if (ji.kgr && kp_mode == 1 && kp_nc > 1 && npl == 1) kp_luma();
     bool can = kp_nc == npl && kp_mode == 1;
     tm_sq = true, tn_on = tn_pk = false, lm_on = lm_pk = false;
     // (version 55: where a transform takes the kept part to this part's
@@ -2259,6 +2262,17 @@ struct JModel : Model<f_DEC, LV> {
             for (int k = 8; k < 64; k += (k & 7) == 7 ? 9 : 1) b[((sz)y * w + x) * 64 + k] = (short)-b[((sz)y * w + x) * 64 + k];
       }
     }
+  }
+  // version 56: of the kept part (its coefficients, of more components
+  // than this gray part) its luma alone, as a gray image's: of iMCUs of a
+  // block (as jpegtran's -grayscale turns or cuts it), then a gray part's
+  // context as a kept gray part is (its first component's sampling the
+  // largest, the compressor's choice: PjCoro::gray_in())
+  void kp_luma() {
+    for (int c = 1; c < kp_nc; c++) mem_free(kp[c]);
+    kp_nc = 1;
+    kp_ux[0] = kp_uy[0] = 1;
+    kp_cw[0] = (int)q_min<i64>(kp_rw[0] / 8, kp_w[0]), kp_ch[0] = (int)q_min<i64>(kp_rh[0] / 8, kp_h[0]);
   }
   // whether this part has the kept part's shape (its real luma size; as
   // PjCoro::same_shape(): the sides' ratio within 1/16)

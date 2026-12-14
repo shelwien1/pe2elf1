@@ -459,7 +459,10 @@ twice 623,055), flipped 623,078 to 628,256, a 640x480 crop of it 620,099 instead
 802,322, a 1000x750 photograph and its progressive copy 102,030 instead of
 103,406; an image kept for the next stays kept past a portrait photograph between two
 landscape ones (two crops of A10 8 and 4 pixels apart with another photograph between them:
-227,924 instead of 293,543). An image stored on its side,
+227,924 instead of 293,543). Since version 56 a gray copy of a colour image (jpegtran's
+-grayscale, turned or cut too) takes that one's luma blocks as context in the same way: A10 and
+its gray copy rotated 90 degrees take 620,154 bytes instead of 925,769, a 600x400 crop of it
+617,474 instead of 680,199. An image stored on its side,
 its EXIF orientation 5 to 8 (a camera's portrait photograph), is coded transposed, as it is
 shown: the model's contexts favour upright content (version 19). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
@@ -524,7 +527,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x37 0x03                       magic, format version 55, level 3
+"PJPG" 0x37 0x03                       magic, format version 56, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -538,7 +541,8 @@ range-coded:
                                        4 JPEG image kept for the next (version 8; a
                                          lossless one, version 11; for one of its
                                          frame turned, or smaller of its sampling:
-                                         version 55),
+                                         version 55; for a gray one of its luma's
+                                         size or smaller: version 56),
                                        5 JPEG image kept as pixels (version 9),
                                        6 text: base64 or hex (version 13),
                                          ASCII85 (version 53), a C array's hex
@@ -621,7 +625,9 @@ range-coded:
                 sampling and its size or larger, which; where the image kept
                 is then larger, whether the part is a crop of it, and if it
                 is, its place across and down in iMCUs; if it is not, but of
-                its shape, the part takes it as context as kind 5's
+                its shape, the part takes it as context as kind 5's. A gray
+                part after an image kept of more components takes its luma
+                alone, as a gray image's (version 56)
     frames:     then, where the image kept (kind 4: the next image has its frame)
                 has the part's form, whether its blocks are the part's context,
                 and if they are, the motion: its pixels' offset in quarter luma
@@ -699,7 +705,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 54 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 55 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -743,7 +749,7 @@ its boundary pixels' predictions, a chroma DC's fit the luma's DC differences, a
 contexts the luma at the chroma's resolution unscaled; version 51: before a scan's restart
 interval could be another than its DRI's; version 52: before ASCII85 text; version 53: before
 a C array's hex bytes; version 54: before an image kept was turned or cut to the next one's
-frame).
+frame; version 55: before a gray image took the luma of a colour one kept before it).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

@@ -180,9 +180,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // one's frame (jpegtran's -rotate, -flip, -transpose, -transverse) or cut
 // to it (-crop, -trim), or kept for it where the two differ in their
 // frame's marker alone (a progressive image and its baseline copy:
-// JModel::kt_apply(), kc_apply(), kCtlKtr, kCtlKcrop).
-// The decompressor reads versions 1 to 54 too, without what came later.
-const u8 kVersion = 55, kVersionMin = 1;
+// JModel::kt_apply(), kc_apply(), kCtlKtr, kCtlKcrop); 56: a gray
+// image after one of more components (jpegtran's -grayscale, turned or
+// cut too) takes that one's luma as a gray image's: JModel::kp_luma().
+// The decompressor reads versions 1 to 55 too, without what came later.
+const u8 kVersion = 56, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -770,6 +772,7 @@ struct JInfo {
   bool j51;      // version 51: the DC's boundary medians, chroma from the luma unscaled (JModel::code_block())
   bool j52;      // version 52: a scan's restart interval not its DRI's (walk_write(), kCtlRix)
   bool ktr;      // version 55: the kept part turned to this part's frame (flips, transposition: JModel::tmp_open())
+  bool kgr;      // version 56: a gray part takes a kept part's luma as a gray one's (JModel::kp_luma())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -2472,6 +2475,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.j51 = ver >= 51;
     ji.j52 = ver >= 52;
     ji.ktr = ver >= 55;
+    ji.kgr = ver >= 56;
     scm.clear();
     jq_start();
     for (;;) {
@@ -3410,13 +3414,15 @@ struct PjCoro : JModel<f_DEC, LV> {
       // (version 55: a smaller image of this one's shape and sampling, not
       // half its size, kept as it is: a crop of it, or else its pixels as a
       // preview takes them, JModel::tmp_open())
-      if (nf == 2 && ks == 0 && n && nf_m == n && frame_in(f, nf_g) && big) ji.keep = 1;
+      // (version 56: or a gray one of its luma's size or smaller, its
+      // luma kept as a gray image's, JModel::kp_luma())
+      if (nf == 2 && ks == 0 && n && ((nf_m == n && frame_in(f, nf_g)) || gray_in(f, nf_g)) && big) ji.keep = 1;
       else if (ks >= 0 && (nb * 64 >> (2 * ks)) <= ((u64)1 << 26)) ji.keep = 2, ji.ks = ks;
       // (version 55: kept for the next if that has this one's frame
       // transposed, or is smaller of its sampling, unless a nested image
       // takes it reduced: a photograph of other sides or of a smaller size
       // is seldom its copy turned or cut, its thumbnail always smaller)
-      else if ((nf == 3 || nf == 4) && big) ji.keep = 1;
+      else if ((nf == 3 || nf == 4 || nf == 5) && big) ji.keep = 1;
     }
     if (ji.keep && !ji.lossless) kp_fn = frame_at(s, kp_f);
     if (tx_in && !tx_said) tx_head();  // (its first image: the text's part begins)
@@ -3600,6 +3606,17 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     return gx && gy && ((s && gx <= fx && gy <= fy && (gx < fx || gy < fy)) || (t && gx <= fy && gy <= fx && (gx < fy || gy < fx)));
   }
+  // version 56: whether frame g is a gray image (of a DCT frame, its
+  // precision) of frame f's luma size or smaller, as such or transposed,
+  // f of more components, its first of their largest sampling (a luma not
+  // subsampled: jpegtran's -grayscale takes it, turned or cut too)
+  static bool gray_in(const u8* f, const u8* g) {
+    if (!dct_frame(f, g) || f[6] < 2 || g[6] != 1) return false;
+    for (int c = 1; c < f[6]; c++)
+      if ((f[8 + 2 * c] >> 4) > (f[8] >> 4) || (f[8 + 2 * c] & 15) > (f[8] & 15)) return false;
+    const int fy = f[2] << 8 | f[3], fx = f[4] << 8 | f[5], gy = g[2] << 8 | g[3], gx = g[4] << 8 | g[5];
+    return gx && gy && ((gx <= fx && gy <= fy) || (gx <= fy && gy <= fx));
+  }
   // whether an image of x x y pixels has the shape of one of X x Y (its
   // sides' ratio within 1/16: a preview, not a TIFF's last strip)
   static bool same_shape(u64 x, u64 y, u64 X, u64 Y) {
@@ -3621,7 +3638,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   // their number, where one is gray), as a camera's preview and its
   // photograph: 2 (this one's pixels kept, reduced if larger); this one's
   // frame transposed (version 55): 3; smaller, else of its components and
-  // sampling (as such or transposed: a crop, version 55): 4; else 0
+  // sampling (as such or transposed: a crop, version 55): 4; gray, of its
+  // luma's size or smaller, as such or transposed (version 56): 5; else 0
   int next_form(size_t s, size_t e, int& nx, int& ny) {
     u8 f[32], g[32];
     nf_m = 0;
@@ -3681,7 +3699,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (nx && ny && ((nx <= x && ny <= y) || (nx >= x && ny >= y)) && same_shape(nx, ny, x, y)) return 2;
     // (version 55: 4 of a smaller frame of this one's components and
     // sampling, as such or transposed, as jpegtran's -crop and -trim make it)
-    return m == n && frame_in(f, g) ? 4 : 0;
+    if (m == n && frame_in(f, g)) return 4;
+    return gray_in(f, g) ? 5 : 0;
   }
   // compressing, next_form(): the first text that starts in p[a, b) (an
   // image's in base64, hex, ASCII85 or a C array, or a block of base64, as
