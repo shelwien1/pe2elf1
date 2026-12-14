@@ -414,11 +414,13 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
     }
   // the mean absolute difference at (vx/4, vy/4) of images p, q (ww x hh,
   // every st-th pixel; q's between pixels weighed), times 2^16; -1 if
-  // they overlap by less than half
-  auto mad = [](const auto* p, const auto* q, int ww, int hh, int st, int vx, int vy) -> i64 {
+  // they overlap by less than half; lim (if not -1) once it is lim or
+  // more (the sum, row by row, over the count of the pixels it takes)
+  auto mad = [](const auto* p, const auto* q, int ww, int hh, int st, int vx, int vy, i64 lim) -> i64 {
     const int ix = vx >> 2, fx = vx & 3, iy = vy >> 2, fy = vy & 3;
     const int x0 = ix < 0 ? -ix : 0, x1 = ix + 1 > 0 ? ww - ix - 1 : ww, y0 = iy < 0 ? -iy : 0, y1 = iy + 1 > 0 ? hh - iy - 1 : hh;
     if (2 * (x1 - x0) < ww || 2 * (y1 - y0) < hh) return -1;
+    const i64 nt = (i64)((y1 - y0 + st - 1) / st) * ((x1 - x0 + st - 1) / st);
     i64 s = 0, n = 0;
     for (int y = y0; y < y1; y += st) {
       const auto *r = p + (sz)y * ww, *u = q + (sz)(y + iy) * ww + ix, *v = u + ww;
@@ -451,9 +453,14 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
 #endif
       if (st == 1) {
         n += x1 > x ? x1 - x : 0;
-        for (; x < x1; x++) s += d(x);
+        // (at whole pixels o is 16 u[x]: the means' searches)
+        if (!fx && !fy)
+          for (; x < x1; x++) s += (u32)q_abs(16 * ((i32)r[x] - (i32)u[x]));
+        else
+          for (; x < x1; x++) s += d(x);
       } else
         for (; x < x1; x += st) s += d(x), n++;
+      if (lim >= 0 && (s << 12) / nt >= lim) return lim;
     }
     return n ? (s << 12) / n : -1;
   };
@@ -461,7 +468,7 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
   int cx = 0, cy = 0;
   for (int vy = -8; vy <= 8; vy++)
     for (int vx = -8; vx <= 8; vx++) {
-      i64 m = mad(a, b, w, h, cs, 4 * vx, 4 * vy);
+      i64 m = mad(a, b, w, h, cs, 4 * vx, 4 * vy, best);
       if (m >= 0 && (best < 0 || m < best)) best = m, cx = vx, cy = vy;
     }
   // (the 16x16 means: a motion of more than 32 pixels, a burst's, a stereo
@@ -485,14 +492,14 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
     int gx = 0, gy = 0;
     for (int vy = -16; vy <= 16; vy++)
       for (int vx = -16; vx <= 16; vx++) {
-        i64 m = mad(a16, b16, w16, h16, c16, 4 * vx, 4 * vy);
+        i64 m = mad(a16, b16, w16, h16, c16, 4 * vx, 4 * vy, b6);
         if (m >= 0 && (b6 < 0 || m < b6)) b6 = m, gx = vx, gy = vy;
       }
     mem_free(a16);
     if (gx || gy)
       for (int vy = 4 * gy - 6; vy <= 4 * gy + 6; vy++)
         for (int vx = 4 * gx - 6; vx <= 4 * gx + 6; vx++) {
-          i64 m = mad(a, b, w, h, cs, 4 * vx, 4 * vy);
+          i64 m = mad(a, b, w, h, cs, 4 * vx, 4 * vy, best);
           if (m >= 0 && (best < 0 || m < best)) best = m, cx = vx, cy = vy;
         }
   }
@@ -501,13 +508,13 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
   int fx = 16 * cx, fy = 16 * cy;
   for (int vy = 16 * cy - 12; vy <= 16 * cy + 12; vy += 4)
     for (int vx = 16 * cx - 12; vx <= 16 * cx + 12; vx += 4) {
-      i64 m = mad(cur, old, W, H, fs, vx, vy);
+      i64 m = mad(cur, old, W, H, fs, vx, vy, best);
       if (m >= 0 && (best < 0 || m < best)) best = m, fx = vx, fy = vy;
     }
   cx = fx, cy = fy;
   for (int vy = cy - 3; vy <= cy + 3; vy++)
     for (int vx = cx - 3; vx <= cx + 3; vx++) {
-      i64 m = mad(cur, old, W, H, fs, vx, vy);
+      i64 m = mad(cur, old, W, H, fs, vx, vy, best);
       if (m >= 0 && m < best) best = m, fx = vx, fy = vy;
     }
   dx = fx, dy = fy;
@@ -2010,9 +2017,12 @@ struct JModel : Model<f_DEC, LV> {
     // without it or its AC coefficients' differences take under 4/5 their
     // bits (a field fitted to unrelated pixels matches their DCs by chance:
     // the strips of a TIFF image); tiles of 16 pixels, 32 or 64 for an
-    // image of more than 2^12 of them (each's motion costs bits)
+    // image of more than 2^12 of them (each's motion costs bits); not
+    // searched where the part takes no context and its AC coefficients'
+    // differences take over twice their bits (another scene: tile motion
+    // won back 1.17 and 1.32 times in video following a subject, never 2)
     const bool on = 10 * st * ns < 7 * ss * nt || (!st && ss) || 20 * la < 19 * l0;
-    if (ji_lmv && p.sx == 1 && p.sy == 1 && (sz)p.w * p.h >= 64) {
+    if (ji_lmv && p.sx == 1 && p.sy == 1 && (sz)p.w * p.h >= 64 && (on || la <= 2 * l0)) {
       for (lm_t = 16; lm_t < 64 && ((i64)p.w * 8 + lm_t - 1) / lm_t * (((i64)p.h * 8 + lm_t - 1) / lm_t) > 4096;) lm_t *= 2;
       lm_dim();
       lm_v = (i16*)mem_alloc((sz)lm_nx * lm_ny * 2 * sizeof(i16));
