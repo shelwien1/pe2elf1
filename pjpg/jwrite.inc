@@ -51,7 +51,7 @@ uint  w_nbe;               // correction bits buffered with the run
 byte  w_be[1024];
 byte  w_br[64];
 
-static uint w_bitlen( uint a ) { uint n = 0; while( a ) { n++; a >>= 1; } return n; }
+static uint w_bitlen( uint a ) { return a ? 32 - uint(__builtin_clz(a)) : 0; }
 
 template<class H> void w_put( H& h, uint v, uint n ) {
   if( n==0 ) return;
@@ -190,6 +190,8 @@ template<class H> void w_ac_refine( H& h, const short* b, uint free ) {
   }
 }
 
+// (w_pure()) the band's natural indices, Ss..Se, as bits (enc_scan())
+qword w_band;
 // whether block m of a progressive AC scan emits no symbol of its own (it
 // can only extend a run)
 uint w_pure( uint m ) {
@@ -198,6 +200,24 @@ uint w_pure( uint m ) {
   int v;
   if( (col>=cpw[c]) || (row>=cph[c]) ) return 1;
   b = cpl[c] + (size_t(row)*cpw[c]+col)*64;
+#ifdef H264P_AVX2
+  if( uint(Al)<15 ) {
+    // the coefficients that would emit, by natural index: |v| at least
+    // 2^Al (first), or from 2^Al to 2^(Al+1) - 1 (refinement), unsigned
+    // 16-bit compares (|-32768| is 32768)
+    const __m256i t1 = _mm256_set1_epi16( short(1u<<Al) ), t2 = _mm256_set1_epi16( short(2u<<Al) );
+    auto emits = [&]( int i ) {
+      const __m256i x = _mm256_abs_epi16( _mm256_loadu_si256( (const __m256i*)(b + 16*i) ) );
+      __m256i e = _mm256_cmpeq_epi16( _mm256_max_epu16( x, t1 ), x );
+      if( Ah!=0 ) e = _mm256_andnot_si256( _mm256_cmpeq_epi16( _mm256_max_epu16( x, t2 ), x ), e );
+      return e;
+    };
+    auto bits = [&]( int i ) {
+      return qword( uint( _mm256_movemask_epi8( _mm256_permute4x64_epi64( _mm256_packs_epi16( emits(i), emits(i+1) ), 0xD8 ) ) ) );
+    };
+    return ( (bits(0) | (bits(2) << 32)) & w_band ) == 0;
+  }
+#endif
   for( k=uint(Ss); k<=uint(Se); k++ ) {
     v = b[ jpeg_natural_order[k] ];
     a = uint( v<0 ? -v : v ) >> Al;
@@ -516,6 +536,8 @@ template<class H> uint enc_scan( H& h ) {
   ri = restart_interval;
   gi = 0;
   acs = progressive_mode && (Ss>0);
+  w_band = 0;
+  for( n=uint(Ss); acs && n<=uint(Se); n++ ) w_band |= qword(1) << (jpeg_natural_order[n] & 63);
   uint mend = mcus;
   if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
   for( m=0; m<mend; m++ ) {

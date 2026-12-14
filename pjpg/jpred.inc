@@ -169,7 +169,71 @@ static void j_fdct(const i32* px, i64* out) {
 // (only the nonzero coefficients and rows: the sums are exact, so their
 // order does not matter, and the AVX2 path gives the same pixels)
 #ifdef H264P_AVX2
+// the basis in pairs of 16-bit lanes, [p][x]: JB(x, 2p) low, JB(x, 2p + 1)
+// high (j_idct16())
+struct j_idct_k_t {
+  alignas(32) i32 t[4][8];
+  j_idct_k_t() {
+    for (int p = 0; p < 4; p++)
+      for (int x = 0; x < 8; x++) t[p][x] = (i32)(((u32)(u16)JB(x, 2 * p)) | ((u32)(u16)JB(x, 2 * p + 1) << 16));
+  }
+};
+static const j_idct_k_t j_idct_k;
+// j_idct() where every |blk * q| is under 2^15 (c: those, rows of 8, the
+// DC 0), exactly, in 32-bit lanes by _mm256_madd_epi16: a row's sums tmp
+// under 2^30, split into th 2^16 + tl (tl in -2^15..2^15-1, th under
+// 2^14), the sums of JB times th and tl under 2^29 and 2^30; then (s +
+// 2^22) >> 23 = (Sh + (Sl + 2^22) >> 16) >> 7, under 2^23: no clamp
+static INLINE void j_idct16(const __m256i* c, i32* out) {
+  __m256i K[4];
+  for (int p = 0; p < 4; p++) K[p] = _mm256_load_si256((const __m256i*)j_idct_k.t[p]);
+  __m256i t[8];
+  for (int v = 0; v < 8; v++) {
+    if (_mm256_testz_si256(c[v], c[v])) {
+      t[v] = _mm256_setzero_si256();
+      continue;
+    }
+    // (the row's 16-bit pairs, each broadcast)
+    const __m256i r = _mm256_castsi128_si256(_mm_packs_epi32(_mm256_castsi256_si128(c[v]), _mm256_extracti128_si256(c[v], 1)));
+    __m256i s = _mm256_madd_epi16(_mm256_permutevar8x32_epi32(r, _mm256_setzero_si256()), K[0]);
+    for (int p = 1; p < 4; p++) s = _mm256_add_epi32(s, _mm256_madd_epi16(_mm256_permutevar8x32_epi32(r, _mm256_set1_epi32(p)), K[p]));
+    t[v] = s;
+  }
+  // rows 2p and 2p + 1 in pairs of 16-bit lanes: tl, th
+  __m256i pl[4], ph[4];
+  int kp[4], np = 0;
+  const __m256i h15 = _mm256_set1_epi32(1 << 15);
+  for (int p = 0; p < 4; p++) {
+    const __m256i a = t[2 * p], b = t[2 * p + 1];
+    if (_mm256_testz_si256(_mm256_or_si256(a, b), _mm256_or_si256(a, b))) continue;
+    kp[np] = p;
+    pl[np] = _mm256_blend_epi16(a, _mm256_slli_epi32(b, 16), 0xAA);
+    ph[np] = _mm256_blend_epi16(_mm256_srai_epi32(_mm256_add_epi32(a, h15), 16), _mm256_add_epi32(b, h15), 0xAA);
+    np++;
+  }
+  const __m256i rnd = _mm256_set1_epi32(1 << 22);
+  for (int y = 0; y < 8; y++) {
+    __m256i sl = _mm256_setzero_si256(), sh = sl;
+    for (int k = 0; k < np; k++) {
+      const __m256i b = _mm256_set1_epi32(j_idct_k.t[kp[k]][y]);
+      sl = _mm256_add_epi32(sl, _mm256_madd_epi16(pl[k], b));
+      sh = _mm256_add_epi32(sh, _mm256_madd_epi16(ph[k], b));
+    }
+    const __m256i o = _mm256_srai_epi32(_mm256_add_epi32(sh, _mm256_srai_epi32(_mm256_add_epi32(sl, rnd), 16)), 7);
+    _mm256_storeu_si256((__m256i*)(out + y * 8), o);
+  }
+}
 static void j_idct(const short* blk, const i32* q, i32* out) {
+  {
+    // (j_idct16() where every |blk * q| is under 2^15)
+    __m256i c[8], m = _mm256_setzero_si256();
+    for (int v = 0; v < 8; v++) {
+      c[v] = _mm256_mullo_epi32(_mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)(blk + v * 8))), _mm256_loadu_si256((const __m256i*)(q + v * 8)));
+      if (!v) c[0] = _mm256_and_si256(c[0], _mm256_setr_epi32(0, -1, -1, -1, -1, -1, -1, -1));  // (not the DC)
+      m = _mm256_or_si256(m, _mm256_abs_epi32(c[v]));
+    }
+    if (_mm256_testz_si256(m, _mm256_set1_epi32(~0x7FFF))) return j_idct16(c, out);
+  }
   // |blk * q| < 2^31, |JB| < 2^12: a row's sums tmp below 2^46 in size,
   // split into hi = tmp >> 16 (signed, 32 bits) and lo = tmp & 0xFFFF
   __m256i hi[8][2], lo[8][2], bc[8][2];
@@ -240,10 +304,17 @@ static void j_idct(const short* blk, const i32* q, i32* out) {
     }
 }
 #endif
+// a / d by m = 2^64 / d + 1 (j_divm(); exact for a, d under 2^32: Lemire,
+// Kaser and Kurz), or by dividing (a past 2^32, or m 0: d 1)
+static INLINE u64 j_divm(u32 d) { return d > 1 ? ~(u64)0 / d + 1 : 0; }
+static INLINE u64 j_div(u64 a, u32 d, u64 m) {
+  if ((a >> 32) | !m) return a / d;
+  return (u64)(((unsigned __int128)m * a) >> 64);
+}
 // predictions of edge coefficient i (row 0 if edge 0, else column 0) of
 // cur from the neighbour nb, in 1/8 steps: continuity at the boundary, and
-// continuity of the linearly extrapolated values
-static void j_edge_pred(const short* cur, const short* nb, int edge, int i, const i32* q, i32& o1, i32& o2) {
+// continuity of the linearly extrapolated values (qm: j_divm() of q)
+static void j_edge_pred(const short* cur, const short* nb, int edge, int i, const i32* q, const u64* qm, i32& o1, i32& o2) {
   i64 nb7 = 0, nb6 = 0, c0 = 0, c1 = 0;
   for (int g = 0; g < 8; g++) {
     int n = edge == 0 ? g * 8 + i : i * 8 + g;
@@ -257,11 +328,15 @@ static void j_edge_pred(const short* cur, const short* nb, int edge, int i, cons
     }
   }
   int n0 = edge == 0 ? i : i * 8;
-  i64 den = (i64)JB(0, 0) * q[n0];
-  i64 p1 = (nb7 - c0) * 8 / den;
+  // (each / (JB(0, 0) q[n0]) as / JB(0, 0), a constant, then j_div())
+  auto div = [&](i64 v) -> i64 {
+    const i64 r = (i64)j_div(q_abs64(v) / (u64)JB(0, 0), (u32)q[n0], qm[n0]);
+    return v < 0 ? -r : r;
+  };
+  i64 p1 = div((nb7 - c0) * 8);
   i64 ext_nb = nb7 + (nb7 - nb6) / 2;
   i64 ext_c = c0 + (c0 - c1) / 2;
-  i64 p2 = (ext_nb - ext_c) * 8 / den;
+  i64 p2 = div((ext_nb - ext_c) * 8);
   o1 = (i32)q_clamp<i64>(p1, -((i64)1 << 20), (i64)1 << 20);
   o2 = (i32)q_clamp<i64>(p2, -((i64)1 << 20), (i64)1 << 20);
 }

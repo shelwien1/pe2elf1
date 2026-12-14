@@ -963,10 +963,17 @@ template <int f_DEC, class C> struct tc_fam {
     const u32 pn = npos(node);
     int pm;
     if(C::NMIX > 1) {
-      mxf.set(0, cm_stretch(mx.mix(bm + pn, mx.x, xq)));
-      mxf.set(1, cm_stretch(mx2.mix(bw2 + pn, mx.x, xq)));
-      mxf.set(2, cm_stretch(mx3.mix(rs(node), mx.x, xq)));
+      const int f0 = cm_stretch(mx.mix(bm + pn, mx.x, xq)), f1 = cm_stretch(mx2.mix(bw2 + pn, mx.x, xq)),
+                f2 = cm_stretch(mx3.mix(rs(node), mx.x, xq));
+#ifdef H264P_AVX2
+      //  (the four by one store, which mxf's load of them reads)
+      _mm_storeu_si128((__m128i *)mxf.x, _mm_setr_epi32(f0, f1, f2, 256));
+#else
+      mxf.set(0, f0);
+      mxf.set(1, f1);
+      mxf.set(2, f2);
       mxf.set(3, 256);
+#endif
       pm = mxf.mix((u32)node * 5 + (u32)hs);  // by node and hint state
     } else {
       pm = mx.mix(bm + pn, mx.x, xq);

@@ -79,10 +79,7 @@ static u64 j_blocks(int n, const JPlane* p);
 struct JPlane {
   int w, h;           // blocks (whole MCUs)
   i32 q[64];          // natural order, at least 1
-  // (q's reciprocals: n / q[k] = n qm[k] >> qs[k] for 0 <= n < 2^21,
-  // j_qrecip())
-  u64 qm[64];
-  u8 qs[64];
+  u64 qm[64];         // j_divm() of each
   bool luma;
   int sx, sy;         // luma blocks per block, across and down
   bool dc_coded, ac_coded;
@@ -167,17 +164,6 @@ static void j_cubic(i64 f, i64 u, i32* w) {
 // rounded; past the edges, the edges'), and each block the DCT of its
 // pixels, quantized by q (rounded), clamped. The rows asked for are 11 in a
 // row. (Blocks b0 to b1 - 1 of the row only, b1 < 0 its end: version 50)
-// n / d's reciprocals, d >= 1, for 0 <= n < 2^21: with 2^l >= d and s =
-// 21 + l, m = 2^s / d + 1 (rounded down), m d = 2^s + e, 0 < e <= d, and
-// n m / 2^s = n / d + n e / (d 2^s), the second below 1/d: floor(n m /
-// 2^s) = floor(n / d) (and n m < 2^43)
-static void j_qrecip(const i32* q, u64* m, u8* s) {
-  for (int k = 0; k < 64; k++) {
-    int l = 0;
-    while (((i64)1 << l) < q[k]) l++;
-    s[k] = (u8)(21 + l), m[k] = ((u64)1 << s[k]) / (u64)q[k] + 1;
-  }
-}
 // (quantized by the plane qp's q, rounded; the same as dividing)
 template <class R>
 static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, const JPlane& qp, int by, short* out, int b0 = 0, int b1 = -1) {
@@ -219,7 +205,7 @@ static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, con
     for (int k = 0; k < 64; k++) {
       const i32 v = (i32)o[k], qq = q[k];
       const u32 n = (u32)(v >= 0 ? v : -v) + (u32)(qq / 2);
-      const i32 t = n < (1u << 21) ? (i32)((n * qp.qm[k]) >> qp.qs[k]) : (i32)(n / (u32)qq);
+      const i32 t = (i32)j_div(n, (u32)qq, qp.qm[k]);
       d[k] = (short)q_clamp<i32>(v >= 0 ? t : -t, -32767, 32767);
     }
   }
@@ -435,10 +421,38 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
     i64 s = 0, n = 0;
     for (int y = y0; y < y1; y += st) {
       const auto *r = p + (sz)y * ww, *u = q + (sz)(y + iy) * ww + ix, *v = u + ww;
-      for (int x = x0; x < x1; x += st) {
-        i64 o = ((i64)u[x] * (4 - fx) + (i64)u[x + 1] * fx) * (4 - fy) + ((i64)v[x] * (4 - fx) + (i64)v[x + 1] * fx) * fy;
-        s += q_abs64(16 * (i64)r[x] - o), n++;
-      }
+      // (in 32 bits: the 16x16 means' sums are under 2^24, o and 16 r[x]
+      // under 2^28; st 1: a loop the compiler vectorizes)
+      auto d = [&](int x) -> u32 {
+        const i32 o = ((i32)u[x] * (4 - fx) + (i32)u[x + 1] * fx) * (4 - fy) + ((i32)v[x] * (4 - fx) + (i32)v[x + 1] * fx) * fy;
+        return q_abs(16 * (i32)r[x] - o);
+      };
+      int x = x0;
+#ifdef H264P_AVX2
+      if constexpr (sizeof *p == 2 && sizeof *q == 2)
+        if (st == 2) {
+          // (pixels: eight at a time, from 16 of each row, their pairs'
+          // weighted sums by _mm256_madd_epi16, the sums of |d| in 64 bits)
+          const __m256i wx = _mm256_set1_epi32((fx << 16) | (4 - fx)), w16 = _mm256_set1_epi32(16);
+          const __m256i wy0 = _mm256_set1_epi32(4 - fy), wy1 = _mm256_set1_epi32(fy);
+          __m256i acc = _mm256_setzero_si256();
+          for (; x + 16 <= x1; x += 16) {
+            const __m256i hu = _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(u + x)), wx);
+            const __m256i hv = _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(v + x)), wx);
+            const __m256i o = _mm256_add_epi32(_mm256_mullo_epi32(hu, wy0), _mm256_mullo_epi32(hv, wy1));
+            const __m256i e = _mm256_abs_epi32(_mm256_sub_epi32(_mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(r + x)), w16), o));
+            acc = _mm256_add_epi64(acc, _mm256_add_epi64(_mm256_cvtepu32_epi64(_mm256_castsi256_si128(e)), _mm256_cvtepu32_epi64(_mm256_extracti128_si256(e, 1))));
+            n += 8;
+          }
+          const __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+          s += _mm_cvtsi128_si64(h) + _mm_extract_epi64(h, 1);
+        }
+#endif
+      if (st == 1) {
+        n += x1 > x ? x1 - x : 0;
+        for (; x < x1; x++) s += d(x);
+      } else
+        for (; x < x1; x += st) s += d(x), n++;
     }
     return n ? (s << 12) / n : -1;
   };
@@ -1139,8 +1153,7 @@ struct JModel : Model<f_DEC, LV> {
       JPlane& p = pl[c];
       p.w = ji.pw[c], p.h = ji.ph[c];
       // (a coefficient coded shifted right by sh: its step 2^sh times larger)
-      for (int k = 0; k < 64; k++) p.q[k] = (ji.q[c][k] > 0 ? ji.q[c][k] : 1) << ji.sh[c][k];
-      j_qrecip(p.q, p.qm, p.qs);
+      for (int k = 0; k < 64; k++) p.q[k] = (ji.q[c][k] > 0 ? ji.q[c][k] : 1) << ji.sh[c][k], p.qm[k] = j_divm((u32)p.q[k]);
       p.luma = c == 0;
       p.sx = ji.hs[0] / ji.hs[c] > 1 ? ji.hs[0] / ji.hs[c] : 1;
       p.sy = ji.vs[0] / ji.vs[c] > 1 ? ji.vs[0] / ji.vs[c] : 1;
@@ -2280,6 +2293,49 @@ struct JModel : Model<f_DEC, LV> {
     return v;
   }
 
+  // vpair()'s contexts made ahead (of a value to come): X[0] the family's
+  // that codes it, X[1] the other's (while the plane's trial is on); vpre()
+  // their rows on their way into the cache, vpair_x() the value coded
+  template <class FA, class FH, class V>
+  INLINE void vmake(const FA& a, const FH& h, int k, const V& D, jvx* X) const {
+    if (vs_[k]) {
+      h.make_x(D, X[0]);
+      if (vt_) a.make_x(D, X[1]);
+    } else {
+      a.make_x(D, X[0]);
+      if (vt_) h.make_x(D, X[1]);
+    }
+  }
+  template <class FA, class FH>
+  INLINE void vpre(const FA& a, const FH& h, int k, const jvx* X) const {
+    if (vs_[k]) {
+      h.pre(X[0]);
+      if (vt_) a.pre(X[1]);
+    } else {
+      a.pre(X[0]);
+      if (vt_) h.pre(X[1]);
+    }
+  }
+  template <class FA, class FH, class V>
+  INLINE i32 vpair_x(FA& a, FH& h, int k, const V& D, const jvx* X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
+    if (vs_[k]) {
+      h.select_x(D, X[0]);
+      v = h.value(v, mz, p8, s8, mu8, err);
+      if (vt_) {
+        a.select_x(D, X[1]);
+        a.value(v, mz, p8, s8, mu8, err);
+      }
+      return v;
+    }
+    a.select_x(D, X[0]);
+    v = a.value(v, mz, p8, s8, mu8, err);
+    if (vt_) {
+      h.select_x(D, X[1]);
+      h.value(v, mz, p8, s8, mu8, err);
+    }
+    return v;
+  }
+
   // a count of nonzeros: 6 bits (the interior) or 3 (an edge)
   template <class F, class D>
   u32 count(F& f, const D& d, int nbits, u32 v) {
@@ -2342,6 +2398,7 @@ struct JModel : Model<f_DEC, LV> {
       }
     }
     const i32* q = P.q;
+    const u64* qm = P.qm;
     const u32 cls = luma ? 0 : 1;
     const int ucls = (int)cls;
     PJ_TR("B %d %d %d\n", ci, bx, by);
@@ -2432,7 +2489,7 @@ struct JModel : Model<f_DEC, LV> {
         j_ls_x(LSF[lsi], T, x);
         i64 s = LS[lsi].predict(x);
         int n = jz.inter[j];
-        u64 pr64 = q_abs64(s) * 8 / ((u64)q[n] << 16);
+        u64 pr64 = j_div(q_abs64(s) * 8 >> 16, (u32)q[n], qm[n]);
         u32 pr = pr64 > 1000000 ? 1000000 : (u32)pr64;
         npr += pr >= 8;
         spr += pr >> 3;
@@ -2478,12 +2535,17 @@ struct JModel : Model<f_DEC, LV> {
     const short* blk[5] = {a, l, al, ar, cur};
     if (le) memset(le->in, 0, sizeof le->in);  // (those not coded: none)
     if (left) this->stage(STG_AC);
-    for (int j = 0; j < 49; j++) {
-      int n = jz.inter[j];
-      if (!left) {
-        for (int j2 = j; j2 < 49; j2++) cur[jz.inter[j2]] = 0;
-        break;
-      }
+    // a value's context, from the block's state before it (left, rem, act,
+    // run, last_nz, bsa, bsx; this block's values before it in cur and T):
+    // its fit's prediction and errors, its variables and the families'
+    // contexts (vmake())
+    struct AcCtx {
+      i32 pls, lsm, lsx, lse, pd8;
+      H_ac_v D;
+      jvx X[2];
+    };
+    auto actx = [&](int j, u32 left, u32 rem, u32 act, u32 run, u32 last_nz, i64 bsa, i64 bsx, AcCtx& o) __attribute__((always_inline)) {
+      const int n = jz.inter[j];
       int u = n & 7, v = n >> 3;
       u32 k = jz.zz[n];
       i32 va = a[n], vl = l[n], vxl = al[n], vxr = ar[n];
@@ -2495,8 +2557,7 @@ struct JModel : Model<f_DEC, LV> {
       int lsi = ucls * 49 + j;
       i32 x[JF_PAD];
       j_ls_x(LSF[lsi], T, x);
-      i32 pls = j_ls8(LS[lsi].predict(x), q[n]);
-      PJ_TR("L %d %d\n", j, pls);
+      i32 pls = j_ls8m(LS[lsi].predict(x), q[n], qm[n]);
       // version 40: the fit's error the mean of the one tracked and the
       // blocks around's
       const i32 lsm = le ? j_loc_mean(lea ? lea->in[j] : 0, lel ? lel->in[j] : 0, leq ? leq->in[j] : 0, ler ? ler->in[j] : 0, ls_err[lsi]) : 0;
@@ -2506,7 +2567,7 @@ struct JModel : Model<f_DEC, LV> {
       if (lsconf > 7) lsconf = 7;
       i32 prev_c = j > 0 ? cur[jz.inter[j - 1]] : 0;
       u32 ta = (u32)__builtin_popcountll(mask_a >> k), tl = (u32)__builtin_popcountll(mask_l >> k);
-      H_ac_v D;
+      H_ac_v& D = o.D;
       D.j = j, D.kz = (int)(k >> 3 < 7 ? k >> 3 : 7), D.cls = ucls;
       D.left = (int)left, D.nz = (int)nz77, D.nzd = (int)(nz77 - left < 31 ? nz77 - left : 31);
       D.wavg = (int)q_mb(wavg), D.c1 = (int)q_mb(q_abs(c1)), D.c8 = (int)q_mb(q_abs(c8));
@@ -2526,20 +2587,59 @@ struct JModel : Model<f_DEC, LV> {
       // (the distance contexts' prediction: a luma value's the neighbours'
       // mean magnitude, from version 44 the fit's; a chroma value's the
       // cross-component prediction)
-      const i32 pd8 = !luma ? px : P.lpd ? pls : 2 * (i32)wavg;
-      i32 val = vpair(this->v_ac, this->v_ah, 0, D, cur[n], left != rem, pd8, pls, pls, lse);
+      o.pd8 = !luma ? px : P.lpd ? pls : 2 * (i32)wavg;
+      o.pls = pls, o.lsm = lsm, o.lsx = lsx, o.lse = lse;
+      vmake(this->v_ac, this->v_ah, 0, D, o.X);
+    };
+    // Compressing, each value's successor's context is made before the
+    // value is coded, from the block's state after it (the value is cur's),
+    // and its rows fetched; then taken as the successor's (where the value
+    // coded is cur's: every input the same). (Decompressing, the value is
+    // not known: 0, the guess, is wrong too often to gain)
+    AcCtx ctx[2];
+    int cx = 0;
+    bool ahead = false;
+    for (int j = 0; j < 49; j++) {
+      int n = jz.inter[j];
+      if (!left) {
+        for (int j2 = j; j2 < 49; j2++) cur[jz.inter[j2]] = 0;
+        break;
+      }
+      AcCtx& c = ctx[cx];
+      if (!ahead) actx(j, left, rem, act, run, last_nz, bsa, bsx, c);
+      const i32 pls = c.pls, lsx = c.lsx;
+      // (the successor's, the block's state after this value, sv)
+      const i32 sv = cur[n];
+      const u32 sleft = left - (sv != 0);
+      ahead = false;
+      if (ENC && j + 1 < 49 && sleft) {
+        i64 sa = bsa, sx = bsx;
+        if (bsc) {
+          const u32 ae = q_abs(8 * sv - pls);
+          sa += 4 * (i64)(ae < (1u << 20) ? ae : (1u << 20)), sx += lsx;
+        }
+        j_ls_set(T, n, sv, q[n]);
+        actx(j + 1, sleft, rem - 1, sv ? act + q_abs(sv) : act, sv ? 0 : run + 1, sv ? q_abs(sv) : last_nz, sa, sx, ctx[cx ^ 1]);
+        vpre(this->v_ac, this->v_ah, 0, ctx[cx ^ 1].X);
+        ahead = true;
+      }
+      PJ_TR("L %d %d\n", j, pls);
+      const int lsi = ucls * 49 + j;
+      i32 val = vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
       this->tc_syms[STG_AC]++;
       cur[n] = (short)val;
       j_ls_set(T, n, val, q[n]);
       LS[lsi].update(val * q[n]);
       j_track(ls_err[lsi], 8 * val - pls);
-      if (le) le->in[j] = j_loc_keep(lsm, 8 * val - pls);
+      if (le) le->in[j] = j_loc_keep(c.lsm, 8 * val - pls);
       if (bsc) bs_add(8 * val - pls, lsx);
       if (val) {
         left--, act += q_abs(val), run = 0, last_nz = q_abs(val);
       } else
         run++;
       rem--;
+      ahead = ahead && val == sv;
+      if (ahead) cx ^= 1;
     }
 
     // ---- 3. the edges: the first row from the block above, the first
@@ -2561,11 +2661,11 @@ struct JModel : Model<f_DEC, LV> {
       for (int i = 1; i < 8; i++) {
         int n = idx(i);
         i32 p1 = 0, p2 = 0;
-        if (has_n) j_edge_pred(cur, nb, edge, i, q, p1, p2);
+        if (has_n) j_edge_pred(cur, nb, edge, i, q, qm, p1, p2);
         int ei = (ucls * 2 + edge) * 8 + i;
         i32 x[JF_PAD];
         j_ls_x(ELSF[ei], T, x);
-        i32 pls = j_ls8(ELS[ei].predict(x), q[n]);
+        i32 pls = j_ls8m(ELS[ei].predict(x), q[n], qm[n]);
         pr[i][0] = p1, pr[i][1] = p2, pr[i][2] = 8 * (i32)nb[n], pr[i][3] = 8 * (i32)side[n];
         pr[i][4] = pc8[n], pr[i][5] = pr8[n], pr[i][6] = pls;
         const i32* eg = edge_err[(pcls * 2 + edge) * 8 + i];

@@ -116,7 +116,9 @@ struct jols {
   i64* A;  // n rows of n4: the symmetric matrix's upper triangle (zeros past n)
   // the samples since the last solve (keep()): input i's at xs[i *
   // JOLS_INTERVAL] (n4 rows, zeros past n), then the targets' row (none
-  // without own: the second of a jols2)
+  // without own: the second of a jols2). In the AVX2 path sample k's
+  // inputs at xs[k * n4] instead (JOLS_INTERVAL rows of n4), transposed
+  // as merge() reads them (the targets' row the same)
   i16* xs;
   void Init(int nn, int d = JOLS_DECAY, bool own = true) {
     n = nn, n4 = (nn + 3) & ~3, cnt = 0, dec = d;
@@ -164,26 +166,63 @@ struct jols {
   // the inputs last predicted from and their target y as sample k (the
   // target saturated as the inputs are)
   INLINE void keep(i32 y, int k) {
-    i16* c = xs + k;
     const int m = n4;
 #ifdef H264P_AVX2
-    // (four at a time, packed: the inputs are within +-32767)
-    for (int i = 0; i < m; i += 4, c += 4 * JOLS_INTERVAL) {
-      const __m128i v = _mm_packs_epi32(_mm_loadu_si128((const __m128i*)(x + i)), _mm_setzero_si128());
-      c[0] = (i16)_mm_extract_epi16(v, 0), c[JOLS_INTERVAL] = (i16)_mm_extract_epi16(v, 1);
-      c[2 * JOLS_INTERVAL] = (i16)_mm_extract_epi16(v, 2), c[3 * JOLS_INTERVAL] = (i16)_mm_extract_epi16(v, 3);
-    }
+    // (a row, packed eight at a time: the inputs are within +-32767; n4
+    // a multiple of 4)
+    i16* c = xs + k * m;
+    int i = 0;
+    for (; i + 8 <= m; i += 8)
+      _mm_storeu_si128((__m128i*)(c + i), _mm_packs_epi32(_mm_loadu_si128((const __m128i*)(x + i)), _mm_loadu_si128((const __m128i*)(x + i + 4))));
+    if (i < m) _mm_storel_epi64((__m128i*)(c + i), _mm_packs_epi32(_mm_loadu_si128((const __m128i*)(x + i)), _mm_setzero_si128()));
+    xs[JOLS_INTERVAL * m + k] = (i16)q_clamp<i32>(y, -32767, 32767);
 #else
+    i16* c = xs + k;
     for (int i = 0; i < m; i++, c += JOLS_INTERVAL) *c = (i16)x[i];
-#endif
     *c = (i16)q_clamp<i32>(y, -32767, 32767);
+#endif
   }
   // the samples' sums into A and b, and into g's (if g: of the same inputs)
   void merge(jols* g) {
+#ifdef H264P_AVX2
+    // (the rows transposed: input i's JOLS_INTERVAL samples at t[i * 16],
+    // eight inputs at a time, samples k and k + 8 in a register's halves;
+    // the last group of four reads four cells past its rows, the next
+    // row's or the targets', and keeps none of them)
+    static_assert(JOLS_INTERVAL == 16, "jols: the AVX2 path keeps 16 samples");
+    alignas(32) i16 t[(JF_MAX + 4 + 1) * 16];
+    const int m = n4;
+    for (int i = 0; i < m; i += 8) {
+      __m256i r[8];
+      for (int k = 0; k < 8; k++)
+        r[k] = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i*)(xs + k * m + i))),
+                                       _mm_loadu_si128((const __m128i*)(xs + (k + 8) * m + i)), 1);
+      __m256i a[8], b[8];
+      for (int k = 0; k < 4; k++) a[2 * k] = _mm256_unpacklo_epi16(r[2 * k], r[2 * k + 1]), a[2 * k + 1] = _mm256_unpackhi_epi16(r[2 * k], r[2 * k + 1]);
+      for (int k = 0; k < 2; k++)
+        for (int h = 0; h < 2; h++)
+          b[4 * k + h] = _mm256_unpacklo_epi32(a[4 * k + h], a[4 * k + 2 + h]), b[4 * k + 2 + h] = _mm256_unpackhi_epi32(a[4 * k + h], a[4 * k + 2 + h]);
+      // (b[0]: inputs i, i + 1 of samples 0-3; b[2]: i + 2, i + 3; b[1]:
+      // i + 4, i + 5; b[3]: i + 6, i + 7; b[4..7] the same of samples 4-7)
+      static const int o[4] = {0, 4, 2, 6};
+      for (int h = 0; h < 4; h++) {
+        const int c = i + o[h];
+        if (c >= m) continue;  // (n4 a multiple of 4: c + 1 too)
+        _mm256_store_si256((__m256i*)(t + c * 16), _mm256_unpacklo_epi64(b[h], b[4 + h]));
+        _mm256_store_si256((__m256i*)(t + (c + 1) * 16), _mm256_unpackhi_epi64(b[h], b[4 + h]));
+      }
+    }
+    _mm256_store_si256((__m256i*)(t + m * 16), _mm256_loadu_si256((const __m256i*)(xs + JOLS_INTERVAL * m)));
+    if (g)
+      jols_merge<true>(t, t + m * 16, n, m, A, b, g->A, g->b);
+    else
+      jols_merge<false>(t, t + m * 16, n, m, A, b, nullptr, nullptr);
+#else
     if (g)
       jols_merge<true>(xs, xs + n4 * JOLS_INTERVAL, n, n4, A, b, g->A, g->b);
     else
       jols_merge<false>(xs, xs + n4 * JOLS_INTERVAL, n, n4, A, b, nullptr, nullptr);
+#endif
   }
   void solve() {
     // A -= A >> JOLS_DECAY (in the AVX2 path as the cells are copied to a
@@ -408,4 +447,10 @@ static INLINE i32 j_ls8(i64 s, i32 q) {
   i64 num = s * 8, den = (i64)q << 16;
   i64 r = num >= 0 ? (num + den / 2) / den : -((-num + den / 2) / den);
   return (i32)q_clamp<i64>(r, -1000000, 1000000);
+}
+// j_ls8() by j_div(): (|8 s| + 2^15 q) / (2^16 q) as that >> 16, then / q
+static INLINE i32 j_ls8m(i64 s, i32 q, u64 m) {
+  const u64 a = q_abs64(s) * 8 + ((u64)(u32)q << 15);
+  const i64 r = (i64)j_div(a >> 16, (u32)q, m);
+  return (i32)q_clamp<i64>(s >= 0 ? r : -r, -1000000, 1000000);
 }

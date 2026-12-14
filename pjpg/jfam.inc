@@ -386,6 +386,18 @@ struct jv_fam {
     C::make(D, X);
     select(X);
   }
+  // the contexts of a value from its variables, made ahead (select_x()
+  // selects them; the dump records the variables there)
+  INLINE void make_x(const typename C::V& D, jvx& X) const { C::make(D, X); }
+  INLINE void select_x(const typename C::V& D, const jvx& X) {
+    TC_DUMP(vars((const int*)&D, (int)(sizeof D / sizeof(int))));
+    (void)D;
+    select(X);
+  }
+  // the counters' rows of a value to come, on their way into the cache
+  INLINE void pre(const jvx& X) const {
+    for (int i = 0; i < 16; i++) __builtin_prefetch(tab[i] + (sz)(hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i]) * 16);
+  }
   // the rows of the value's contexts
   INLINE void select(const jvx& X) {
     for (int i = 0; i < 16; i++) {
@@ -429,10 +441,15 @@ struct jv_fam {
     } else
 #endif
       for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
+#ifdef H264P_AVX2
+    // (x[16..23] by one store, which the mixers' loads of them read)
+    _mm256_storeu_si256((__m256i*)(x + 16), _mm256_setr_epi32(jv_stretch(jv_p16(*dc, dcx)), 256, pin, pin2, 0, 0, 0, 0));
+#else
     x[16] = jv_stretch(jv_p16(*dc, dcx));
     x[17] = 256;
     x[18] = pin;
     x[19] = pin2;
+#endif
     i32* w0 = W[0] + (sz)(wm[0] + n) * JV_NIN;
     i32* w1 = W[1] + (sz)(wm[1] + n) * JV_NIN;
     i32* w2 = W[2] + (sz)(wm[2] + n) * JV_NIN;
