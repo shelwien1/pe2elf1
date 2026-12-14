@@ -52,6 +52,13 @@ the corpus's three frames 14,820 against 25,830 bytes, an AVI of 30 frames (ffmp
 292,035 against 494,232 (version 16: 306,034). So are a TIFF's JPEG strips, without their
 tables (the corpus's `x_tiff_jpeg.tif`, since: 36,576 against 51,327).
 
+`COMPARE.md` compares version 52 with paq8px -9, Lepton, packJPG and JPEG XL's lossless
+transcoding over the photographs (113 files): pjpg's archives are the smallest in total, paq8px's
+15.6 % larger over the sets not used in tuning (smaller on 11 single baseline images, by up to
+2.1 %), the others' 9 to 48 % larger; pjpg is about 40 times as fast as paq8px and 5 to 10 times
+as slow as Lepton and packJPG. It also splits the costs by component (pjpg's luma AC 1.5 %
+larger than paq8px's, its DC 25 % smaller) and lists what might close that gap.
+
 Since version 48 an image of up to 2^24 blocks is recoded (a 1 GP gray image; 716 MP in
 4:2:0, 358 MP in 4:4:4); komla-jpeg, and pjpg before, code one of more than 2^22 (179 MP in
 4:2:0, 89 MP in 4:4:4) as bytes. A photograph enlarged to 192 MP (16000x12000, 4:2:0,

@@ -115,7 +115,8 @@ Implementation rules:
 
 ```
 pjpg/
-  PLAN.md
+  PLAN.md  README.md
+  COMPARE.md            version 52 against paq8px, Lepton, packJPG and JPEG XL
   gc.bat  mk.sh  Makefile
   pjpg.cpp              CLI and file drivers
   pjpg.inc              include list of the single translation unit
