@@ -140,11 +140,72 @@ static INLINE void j_loc_keep8(const i32* m, i32 v8, const i32* p, const i32* av
 // the DCT basis B[x][u] = C(u)/2 cos((2x + 1) u pi/16) 2^13
 #define JB(x, u) pj_dctb[(x) * 8 + (u)]
 
+#ifdef H264P_AVX2
+// the basis in pairs of 16-bit lanes, [p][u]: JB(2p, u) low, JB(2p + 1, u)
+// high (j_fdct16())
+struct j_fdct_k_t {
+  alignas(32) i32 t[4][8];
+  j_fdct_k_t() {
+    for (int p = 0; p < 4; p++)
+      for (int u = 0; u < 8; u++) t[p][u] = (i32)(((u32)(u16)JB(2 * p, u)) | ((u32)(u16)JB(2 * p + 1, u) << 16));
+  }
+};
+static const j_fdct_k_t j_fdct_k;
+// j_fdct() where every pixel is within 16 bits (else false), exactly, in
+// 32-bit lanes by _mm256_madd_epi16: a row's sums over x tmp (|JB| <
+// 2^12: 8 2^15 4017 < 2^30), split into th 2^16 + tl (tl in -2^15..2^15-1,
+// |th| <= 2^14), the sums over y of JB times th and tl under 2^29 and 2^30;
+// then (s + 2^28) >> 29 = (Sh + (Sl + 2^28) >> 16) >> 13
+static INLINE bool j_fdct16(const i32* px, i64* out) {
+  __m256i row[8], hi = _mm256_set1_epi32(-32768), lo = _mm256_set1_epi32(32767);
+  for (int y = 0; y < 8; y++) {
+    row[y] = _mm256_loadu_si256((const __m256i*)(px + y * 8));
+    hi = _mm256_max_epi32(hi, row[y]), lo = _mm256_min_epi32(lo, row[y]);
+  }
+  const __m256i out16 = _mm256_or_si256(_mm256_cmpgt_epi32(hi, _mm256_set1_epi32(32767)), _mm256_cmpgt_epi32(_mm256_set1_epi32(-32768), lo));
+  if (!_mm256_testz_si256(out16, out16)) return false;
+  __m256i K[4];
+  for (int p = 0; p < 4; p++) K[p] = _mm256_load_si256((const __m256i*)j_fdct_k.t[p]);
+  __m256i t[8];
+  for (int y = 0; y < 8; y++) {
+    // (the row's 16-bit pairs, each broadcast)
+    const __m256i r = _mm256_castsi128_si256(_mm_packs_epi32(_mm256_castsi256_si128(row[y]), _mm256_extracti128_si256(row[y], 1)));
+    __m256i s = _mm256_madd_epi16(_mm256_permutevar8x32_epi32(r, _mm256_setzero_si256()), K[0]);
+    for (int p = 1; p < 4; p++) s = _mm256_add_epi32(s, _mm256_madd_epi16(_mm256_permutevar8x32_epi32(r, _mm256_set1_epi32(p)), K[p]));
+    t[y] = s;
+  }
+  // rows 2p and 2p + 1 in pairs of 16-bit lanes: tl, th
+  __m256i pl[4], ph[4];
+  const __m256i h15 = _mm256_set1_epi32(1 << 15);
+  for (int p = 0; p < 4; p++) {
+    const __m256i a = t[2 * p], b = t[2 * p + 1];
+    pl[p] = _mm256_blend_epi16(a, _mm256_slli_epi32(b, 16), 0xAA);
+    ph[p] = _mm256_blend_epi16(_mm256_srai_epi32(_mm256_add_epi32(a, h15), 16), _mm256_add_epi32(b, h15), 0xAA);
+  }
+  const __m256i rnd = _mm256_set1_epi32(1 << 28);
+  for (int v = 0; v < 8; v++) {
+    __m256i sl = _mm256_setzero_si256(), sh = sl;
+    for (int p = 0; p < 4; p++) {
+      const __m256i b = _mm256_set1_epi32(j_fdct_k.t[p][v]);
+      sl = _mm256_add_epi32(sl, _mm256_madd_epi16(pl[p], b));
+      sh = _mm256_add_epi32(sh, _mm256_madd_epi16(ph[p], b));
+    }
+    const __m256i o = _mm256_srai_epi32(_mm256_add_epi32(sh, _mm256_srai_epi32(_mm256_add_epi32(sl, rnd), 16)), 13);
+    _mm256_storeu_si256((__m256i*)(out + v * 8), _mm256_cvtepi32_epi64(_mm256_castsi256_si128(o)));
+    _mm256_storeu_si256((__m256i*)(out + v * 8 + 4), _mm256_cvtepi32_epi64(_mm256_extracti128_si256(o, 1)));
+  }
+  return true;
+}
+#endif
 // forward DCT of 8x8 pixels (1/8 units) into dequantized coefficients
 // (the basis even in x for even u, odd for odd u: B[7 - x][u] = (-1)^u
 // B[x][u], exactly; so each sum over x is one over x < 4 of the sums or
-// differences of x and 7 - x, the same sum)
+// differences of x and 7 - x, the same sum; pixels within 16 bits by
+// j_fdct16(), the same coefficients)
 static void j_fdct(const i32* px, i64* out) {
+#ifdef H264P_AVX2
+  if (j_fdct16(px, out)) return;
+#endif
   i64 tmp[64];
   for (int y = 0; y < 8; y++) {
     const i32* r = px + y * 8;

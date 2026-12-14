@@ -1696,7 +1696,8 @@ struct JModel : Model<f_DEC, LV> {
         const int x0 = tx * lm_t, y0 = ty * lm_t, x1 = q_min(W, x0 + lm_t), y1 = q_min(H, y0 + lm_t);
         int px, py;
         lm_pred(tx, ty, gx, gy, px, py);
-        // (the sum at (vx, vy) quarter pixels, times 16; past lim, lim)
+        // (the sum at (vx, vy) quarter pixels, times 16; past lim, lim; a
+        // row's in 32 bits: at most 64 pixels' differences under 2^20)
         auto sad = [&](int vx, int vy, i64 lim) -> i64 {
           const int ix = vx >> 2, fx = vx & 3, iy = vy >> 2, fy = vy & 3;
           const i32 w00 = (4 - fx) * (4 - fy), w01 = fx * (4 - fy), w10 = (4 - fx) * fy, w11 = fx * fy;
@@ -1704,19 +1705,22 @@ struct JModel : Model<f_DEC, LV> {
           const bool in = x0 + ix >= 0 && x1 + ix + 1 < W && y0 + iy >= 0 && y1 + iy + 1 < H;
           for (int y = y0; y < y1 && s < lim; y++) {
             const i16* r = cur + (sz)y * W;
+            i32 sr = 0;
             if (in) {
               const i16 *u = old + (sz)(y + iy) * W + ix, *d = u + W;
               if (!fx && !fy)
-                for (int x = x0; x < x1; x++) s += 16 * q_abs((i32)r[x] - u[x]);
+                for (int x = x0; x < x1; x++) sr += 16 * q_abs((i32)r[x] - u[x]);
               else
-                for (int x = x0; x < x1; x++) s += q_abs(16 * (i32)r[x] - (w00 * u[x] + w01 * u[x + 1] + w10 * d[x] + w11 * d[x + 1]));
+                for (int x = x0; x < x1; x++) sr += q_abs(16 * (i32)r[x] - (w00 * u[x] + w01 * u[x + 1] + w10 * d[x] + w11 * d[x + 1]));
+              s += sr;
               continue;
             }
             const i16 *u = old + (sz)q_clamp(y + iy, 0, H - 1) * W, *d = old + (sz)q_clamp(y + iy + 1, 0, H - 1) * W;
             for (int x = x0; x < x1; x++) {
               const int xa = q_clamp(x + ix, 0, W - 1), xb = q_clamp(x + ix + 1, 0, W - 1);
-              s += q_abs(16 * (i32)r[x] - (w00 * u[xa] + w01 * u[xb] + w10 * d[xa] + w11 * d[xb]));
+              sr += q_abs(16 * (i32)r[x] - (w00 * u[xa] + w01 * u[xb] + w10 * d[xa] + w11 * d[xb]));
             }
+            s += sr;
           }
           return s;
         };
@@ -1725,8 +1729,13 @@ struct JModel : Model<f_DEC, LV> {
         // (a tile's vector within 2047, and within 4095 of the one
         // predicted: the first tile's is the global motion, up to 4096)
         auto fits = [&](int vx, int vy) { return q_abs(vx) <= 2047 && q_abs(vy) <= 2047 && q_abs(vx - px) <= 4095 && q_abs(vy - py) <= 4095; };
+        // (a vector tried before not again: its sum is the same)
+        int tv[64][2], ntv = 0;
         auto try_ = [&](int vx, int vy) {
           if (!fits(vx, vy)) return;
+          for (int i = 0; i < ntv; i++)
+            if (tv[i][0] == vx && tv[i][1] == vy) return;
+          if (ntv < 64) tv[ntv][0] = vx, tv[ntv][1] = vy, ntv++;
           const i64 pen = vx == px && vy == py ? 0 : lam + lam2 * (tn_bits(vx - px) + tn_bits(vy - py));
           if (best >= 0 && pen >= best) return;
           const i64 c = sad(vx, vy, best < 0 ? ((i64)1 << 62) : best - pen) + pen;
@@ -1741,14 +1750,23 @@ struct JModel : Model<f_DEC, LV> {
         {
           const int cx = (bx >= 0 ? bx + 8 : bx - 8) / 16, cy = (by >= 0 ? by + 8 : by - 8) / 16;
           const int u0 = x0 / 4, u1 = (x1 + 3) / 4, v0 = y0 / 4, v1 = (y1 + 3) / 4;
+          // (the tile's means and the kept ones within 6 of it at (cx,
+          // cy), past the edges the edges', copied once: at most 16 x 16
+          // and 28 x 28)
+          const int nu = u1 - u0, nv = v1 - v0, kw = nu + 12;
+          i32 rt[16 * 16], kt[28 * 28];
+          for (int y = 0; y < nv; y++)
+            for (int x = 0; x < nu; x++) rt[y * nu + x] = a[(sz)q_min(v0 + y, h4 - 1) * w4 + q_min(u0 + x, w4 - 1)];
+          for (int y = 0; y < nv + 12; y++)
+            for (int x = 0; x < kw; x++) kt[y * kw + x] = b[(sz)q_clamp(v0 + y + cy - 6, 0, h4 - 1) * w4 + q_clamp(u0 + x + cx - 6, 0, w4 - 1)];
           i64 ms = -1;
           int qx = cx, qy = cy;
           for (int oy = cy - 6; oy <= cy + 6; oy++)
             for (int ox = cx - 6; ox <= cx + 6; ox++) {
               i64 s = 0;
-              for (int y = v0; y < v1 && (ms < 0 || s < ms); y++) {
-                const i32 *r = a + (sz)q_min(y, h4 - 1) * w4, *u = b + (sz)q_clamp(y + oy, 0, h4 - 1) * w4;
-                for (int x = u0; x < u1; x++) s += q_abs(r[q_min(x, w4 - 1)] - u[q_clamp(x + ox, 0, w4 - 1)]);
+              for (int y = 0; y < nv && (ms < 0 || s < ms); y++) {
+                const i32 *r = rt + y * nu, *u = kt + (y + oy - cy + 6) * kw + ox - cx + 6;
+                for (int x = 0; x < nu; x++) s += q_abs(r[x] - u[x]);
               }
               if (ms < 0 || s < ms) ms = s, qx = ox, qy = oy;
             }
@@ -1765,7 +1783,6 @@ struct JModel : Model<f_DEC, LV> {
         // from the tile's: what the model sees)
         {
           const int b0 = x0 / 8, b1 = (x1 + 7) / 8;
-          auto bits = [](i32 v) -> i64 { return v ? 32 - __builtin_clz(q_abs(v)) : 0; };
           auto cost = [&](int vx, int vy, i64 lim) -> i64 {
             i64 c = 0;
             for (int yb = y0 / 8; yb < (y1 + 7) / 8 && c < lim; yb++) {
@@ -1773,7 +1790,18 @@ struct JModel : Model<f_DEC, LV> {
               if (!vx && !vy && cp) v = kp[0] + ((sz)yb * P.w + b0) * 64;
               else j_moved_row([&](int y) { return old + (sz)y * W; }, P.w, P.h, 1, 1, vx, vy, P, yb, mb, b0, b1);
               const short* k = P.coef + ((sz)yb * P.w + b0) * 64;
-              for (int i = 0; i < (b1 - b0) * 64; i++) c += bits((i32)k[i] - v[i]);
+              // (the sizes of differences under 2^16 by four steps of a
+              // binary search, without a branch: in vector lanes)
+              i32 cr = 0;
+              for (int i = 0; i < (b1 - b0) * 64; i++) {
+                u32 a = (u32)q_abs((i32)k[i] - v[i]), t;
+                t = (u32)(a > 255) << 3, cr += (i32)t, a >>= t;
+                t = (u32)(a > 15) << 2, cr += (i32)t, a >>= t;
+                t = (u32)(a > 3) << 1, cr += (i32)t, a >>= t;
+                t = (u32)(a > 1), cr += (i32)t, a >>= t;
+                cr += (i32)a;
+              }
+              c += cr;
             }
             return c;
           };
@@ -1781,6 +1809,8 @@ struct JModel : Model<f_DEC, LV> {
           const int cx = bx, cy = by;
           int cv[9][2], nc = 0;
           auto add = [&](int vx, int vy) {
+            for (int i = 0; i < nc; i++)
+              if (cv[i][0] == vx && cv[i][1] == vy) return;
             if (fits(vx, vy)) cv[nc][0] = vx, cv[nc][1] = vy, nc++;
           };
           if (px != cx || py != cy) add(px, py);
