@@ -1419,6 +1419,13 @@ struct JModel : Model<f_DEC, LV> {
             can = false;
           }
         }
+      } else if (ji.kpx && kp_shape()) {
+        // (version 57: none fits, the kept part smaller or of other
+        // sampling, but it is of this part's shape: its pixels, as a part
+        // takes a preview's, version 9's)
+        kp_pixels();
+        scaled_open();
+        can = false;
       }
     }
     for (int c = 0; c < npl && can; c++) {

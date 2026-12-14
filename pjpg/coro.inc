@@ -182,9 +182,13 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // frame's marker alone (a progressive image and its baseline copy:
 // JModel::kt_apply(), kc_apply(), kCtlKtr, kCtlKcrop); 56: a gray
 // image after one of more components (jpegtran's -grayscale, turned or
-// cut too) takes that one's luma as a gray image's: JModel::kp_luma().
-// The decompressor reads versions 1 to 55 too, without what came later.
-const u8 kVersion = 56, kVersionMin = 1;
+// cut too) takes that one's luma as a gray image's: JModel::kp_luma();
+// 57: an image after one kept as it is that no transform turns or cuts to
+// its frame, but of its shape (smaller: a photograph's sizes one after
+// another, as a web site's uploads hold them), takes that one's pixels as
+// a preview's (JModel::tmp_open()).
+// The decompressor reads versions 1 to 56 too, without what came later.
+const u8 kVersion = 57, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -773,6 +777,7 @@ struct JInfo {
   bool j52;      // version 52: a scan's restart interval not its DRI's (walk_write(), kCtlRix)
   bool ktr;      // version 55: the kept part turned to this part's frame (flips, transposition: JModel::tmp_open())
   bool kgr;      // version 56: a gray part takes a kept part's luma as a gray one's (JModel::kp_luma())
+  bool kpx;      // version 57: a kept part no transform fits, of this part's shape, its pixels (JModel::tmp_open())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -2476,6 +2481,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.j52 = ver >= 52;
     ji.ktr = ver >= 55;
     ji.kgr = ver >= 56;
+    ji.kpx = ver >= 57;
     scm.clear();
     jq_start();
     for (;;) {
@@ -3388,12 +3394,20 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (version 11: a lossless image kept for the next if that has its
     // frame: at most 2^24 samples)
     int nf = cut_part ? 0 : next_form(s, s + len, ji.nx, ji.ny);
+    // (where the next one is none of those, one after it of this one's
+    // shape, smaller or larger: its pixels kept for it, shape_ahead())
+    bool ahead = false;
+    if (!nf && !cut_part && !ji.lossless) nf = shape_ahead(s, s + len, ji.nx, ji.ny), ahead = nf != 0;
     // (not kept where the image kept before has the next one's frame and
     // this one has not: an attachment again after another, a photograph
     // after its copy of lower quality; version 55: nor where the next one
     // is this one turned or cut, as a portrait photograph among landscape
     // ones)
     if (nf >= 2 && !ji.lossless && kp_fn && kp_fn == nf_m && !memcmp(kp_f, nf_g, (size_t)nf_m)) nf = 0;
+    // (nor where the next one is of this one's shape and the image kept
+    // before, its pixels, is of its shape too and the better context for
+    // it: kept_better())
+    if (nf == 2 && !ji.lossless && kp_fn && this->kp_mode && kept_better(ji.nx, ji.ny)) nf = 0;
     ji.keep = 0;
     // (of 64 luma blocks or more: 256 before, where the compressor's test
     // for the context took 256)
@@ -3416,8 +3430,17 @@ struct PjCoro : JModel<f_DEC, LV> {
       // preview takes them, JModel::tmp_open())
       // (version 56: or a gray one of its luma's size or smaller, its
       // luma kept as a gray image's, JModel::kp_luma())
-      if (nf == 2 && ks == 0 && n && ((nf_m == n && frame_in(f, nf_g)) || gray_in(f, nf_g)) && big) ji.keep = 1;
-      else if (ks >= 0 && (nb * 64 >> (2 * ks)) <= ((u64)1 << 26)) ji.keep = 2, ji.ks = ks;
+      if (nf == 2 && !ahead && ks == 0 && n && ((nf_m == n && frame_in(f, nf_g)) || gray_in(f, nf_g)) && big) ji.keep = 1;
+      else if (ks >= 0 && (nb * 64 >> (2 * ks)) <= ((u64)1 << 26)) {
+        ji.keep = 2, ji.ks = ks;
+        // (reduced only as far as the images after the next, of its shape
+        // too, allow, up to one larger: those it may be the context of,
+        // kept_better())
+        if (nf == 2 && ks > 0) {
+          const int t = ks_ahead(s + len, f, ks);
+          if ((nb * 64 >> (2 * t)) <= ((u64)1 << 26)) ji.ks = t;
+        }
+      }
       // (version 55: kept for the next if that has this one's frame
       // transposed, or is smaller of its sampling, unless a nested image
       // takes it reduced: a photograph of other sides or of a smaller size
@@ -3616,6 +3639,85 @@ struct PjCoro : JModel<f_DEC, LV> {
       if ((f[8 + 2 * c] >> 4) > (f[8] >> 4) || (f[8 + 2 * c] & 15) > (f[8] & 15)) return false;
     const int fy = f[2] << 8 | f[3], fx = f[4] << 8 | f[5], gy = g[2] << 8 | g[3], gx = g[4] << 8 | g[5];
     return gx && gy && ((gx <= fx && gy <= fy) || (gx <= fy && gy <= fx));
+  }
+  // compressing: whether the image kept before (its pixels, reduced
+  // 2^kp_s times) is a better context than this one would be for the next
+  // (nx x ny, of this one's shape) where it is of its shape too: of the two
+  // as they would be kept, the smallest of its size or larger, else the
+  // larger, this one if they are as large (a photograph's sizes after one
+  // another, as a web site's uploads hold them: one reduced predicts better
+  // than one enlarged; a photograph's thumbnail after it takes it)
+  bool kept_better(int nx, int ny) const {
+    if (!dct_frame(kp_f, nf_g)) return false;
+    const int ky = kp_f[2] << 8 | kp_f[3], kx = kp_f[4] << 8 | kp_f[5];
+    if (!kx || !ky || !nx || !ny || !same_shape(nx, ny, kx, ky)) return false;
+    const int ke = this->kp_mode == 2 ? kx >> this->kp_s : kx, be = ji.X >> smaller_by(nx, ny);
+    if (ke >= nx) return be < nx || ke < be;
+    return be < nx && ke > be;
+  }
+  // compressing: 2 where an image after the next one (its SOI within 1 MB
+  // of src[e], of the first 16) has the frame of the one at src[s] but for
+  // its marker (both DCT) and its size (nx x ny, of its shape, smaller or
+  // larger), as next_form()'s 2, its frame in nf_g; else 0
+  int shape_ahead(size_t s, size_t e, int& nx, int& ny) {
+    u8 f[32], g[32];
+    if (!frame_at(s, f)) return 0;
+    const int y = f[2] << 8 | f[3], x = f[4] << 8 | f[5];
+    const size_t lim = e + ((size_t)1 << 20);
+    fill(lim + 3);
+    const size_t L = Min(lim, src.size() >= 3 ? src.size() - 3 : (size_t)0);
+    int seen = 0;
+    for (size_t j = e; j < L && seen < 17;) {
+      const u8* p = (const u8*)memchr(src.data() + j, 0xFF, L - j);
+      if (!p) break;
+      j = (size_t)(p - src.data());
+      if (src[j + 1] != 0xD8 || src[j + 2] != 0xFF) {
+        j++;
+        continue;
+      }
+      int m;
+      if (seen++ && (m = frame_at(j, g)) > 0 && dct_frame(f, g)) {
+        const int gy = g[2] << 8 | g[3], gx = g[4] << 8 | g[5];
+        if (gx && gy && ((gx <= x && gy <= y) || (gx >= x && gy >= y)) && same_shape(gx, gy, x, y)) {
+          nx = gx, ny = gy, nf_m = m;
+          memcpy(nf_g, g, sizeof g);
+          return 2;
+        }
+      }
+      j += 3;
+    }
+    return 0;
+  }
+  // compressing: the least reduction 2^k (from ks) that leaves this image
+  // (of frame f) no smaller than the images of its shape after the next one
+  // (DCT, of its precision; their SOI within 1 MB of src[e]), up to the
+  // first larger (0 for it) or of its size (a camera's next photograph: not
+  // kept whole for it), at most 16
+  int ks_ahead(size_t e, const u8* f, int ks) {
+    const size_t lim = e + ((size_t)1 << 20);
+    fill(lim + 3);
+    const size_t L = Min(lim, src.size() >= 3 ? src.size() - 3 : (size_t)0);
+    u8 g[32];
+    int seen = 0;
+    for (size_t j = e; j < L && ks > 0 && seen < 17;) {
+      const u8* p = (const u8*)memchr(src.data() + j, 0xFF, L - j);
+      if (!p) break;
+      j = (size_t)(p - src.data());
+      if (src[j + 1] != 0xD8 || src[j + 2] != 0xFF) {
+        j++;
+        continue;
+      }
+      if (seen++ && frame_at(j, g) && dct_frame(f, g)) {
+        const int y = g[2] << 8 | g[3], x = g[4] << 8 | g[5];
+        if (x && y && same_shape(x, y, ji.X, ji.Y)) {
+          if (x > ji.X || y > ji.Y) return 0;
+          if (x == ji.X && y == ji.Y) break;
+          ks = q_min(ks, smaller_by(x, y));
+        }
+      }
+      j += 3;
+    }
+    return ks;
   }
   // whether an image of x x y pixels has the shape of one of X x Y (its
   // sides' ratio within 1/16: a preview, not a TIFF's last strip)
