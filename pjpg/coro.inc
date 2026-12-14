@@ -172,9 +172,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // resolution unscaled (JModel::code_block()); 52: a Huffman-coded scan
 // whose restart markers follow another interval than its DRI's, the rows
 // it declares times the scan's MCUs in a row (mozjpeg's progressive files
-// with -restart in rows: entropy.inc's rix_check(), kCtlRix).
-// The decompressor reads versions 1 to 51 too, without what came later.
-const u8 kVersion = 52, kVersionMin = 1;
+// with -restart in rows: entropy.inc's rix_check(), kCtlRix); 53: JPEG
+// images inside ASCII85 text (PostScript's and PDF's ASCII85Decode:
+// PjCoro::tx_scan85(), tx_encode()'s enc 5).
+// The decompressor reads versions 1 to 52 too, without what came later.
+const u8 kVersion = 53, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -258,15 +260,34 @@ inline size_t pj_image_end(const u8* p, size_t n, size_t c, size_t* dn = nullptr
     data = m == 0xDA, d0 = j;
   }
 }
-// is the start of a JPEG image in base64 or hex text at p[c] (as
+// ASCII85 (version 53): a character's digit (0 to 84; 85: 'z', four zero
+// bytes), -1 if not one
+inline int pj_a85(u32 c) { return c >= '!' && c <= 'u' ? (int)(c - '!') : c == 'z' ? 85 : -1; }
+// is p[c] the start of ASCII85 text of FF D8 FF (its first group's "s4I"
+// and two digits more)?
+inline bool pj_a85_at(const u8* p, size_t n, size_t c) {
+  if (c + 5 > n || p[c] != 's' || p[c + 1] != '4' || p[c + 2] != 'I') return false;
+  u64 w = 0;
+  for (int i = 0; i < 5; i++) {
+    const int d = pj_a85(p[c + i]);
+    if (d < 0 || d > 84) return false;
+    w = w * 85 + (u64)d;
+  }
+  return w >> 8 == 0xFFD8FF;
+}
+// is the start of a JPEG image in base64, hex or ASCII85 text at p[c] (as
 // PjCoro::tx_find() finds them)?
 inline bool pj_text_at(const u8* p, size_t n, size_t c) {
   auto is = [&](const char* s, size_t l) { return c + l <= n && !memcmp(p + c, s, l); };
-  return is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6) || is("ffd8ff", 6) || is("FFD8FF", 6);
+  return is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6) || is("ffd8ff", 6) || is("FFD8FF", 6) || pj_a85_at(p, n, c);
 }
 // where the text that holds it ends: the first byte from p[c] on that is
-// not one of base64's or hex's, nor of their line ends and indents
+// not one of base64's or hex's (ASCII85's), nor of their line ends and indents
 inline size_t pj_text_end(const u8* p, size_t n, size_t c) {
+  if (pj_a85_at(p, n, c)) {
+    while (c < n && (pj_a85(p[c]) >= 0 || p[c] == '\r' || p[c] == '\n' || p[c] == ' ' || p[c] == '\t')) c++;
+    return c;
+  }
   for (; c < n; c++) {
     const u8 b = p[c];
     if (!((b | 32) >= 'a' && (b | 32) <= 'z') && !(b >= '0' && b <= '9') && !(b && strchr("+/_-=\\\r\n\t &#;", b))) break;
@@ -294,7 +315,7 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
       for (; c < lim; c++) {
         const u8 b = p[c];
         if (b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
-                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f') && pj_text_at(p, n, c))
+                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's') && pj_text_at(p, n, c))
           break;
       }
       if (c >= lim) {
@@ -1558,7 +1579,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // that start each after the first (ind, 0 to 255: as Apple's XML plists
   // and YAML indent them), the encoding, what ends its lines (kTxEol's: LF,
   // CR LF, CR, XML's "&#xA;", "&#10;", a string's "\n", "\r\n"), base64's
-  // last quantum padded with '='
+  // last quantum padded with '=' (ASCII85's: four zero bytes as 'z'); and
+  // ASCII85's (version 53), the column its first line starts at (c0, form
+  // >> 48: as after "<~")
   static constexpr const char* kTxEol[7] = {"\n", "\r\n", "\r", "&#xA;", "&#10;", "\\n", "\\r\\n"};
   static u64 tx_mkform(u64 L, u64 ind, bool tab, u32 enc, u64 eol, bool pad) {
     return ((((L << 8 | ind) << 1 | (u64)tab) << 3 | enc) << 3 | eol) << 1 | (u64)pad;
@@ -1570,7 +1593,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     const u32 enc = (u32)(form >> 4 & 7);
     const char* eol = kTxEol[Min<u64>(form >> 1 & 7, 6)];
     const size_t el = strlen(eol);
-    const u64 L = form >> 16, ind = form >> 8 & 255;
+    const u64 L = form >> 16 & 0xFFFFFFFF, ind = form >> 8 & 255;
     const u8 ic = form >> 7 & 1 ? '\t' : ' ';
     const bool hex = enc == 2 || enc == 3;
     const char* A = enc == 1   ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -1579,7 +1602,7 @@ struct PjCoro : JModel<f_DEC, LV> {
                                : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const size_t chars = hex ? 2 * n : n / 3 * 4 + 4;
     out.reserve(out.size() + chars + (L ? (chars / L + 1) * (el + ind) : 0));
-    u64 col = 0;
+    u64 col = form >> 48;
     auto put = [&](u32 c) {
       if (L && col == L) {
         out.append((const u8*)eol, el);
@@ -1592,6 +1615,27 @@ struct PjCoro : JModel<f_DEC, LV> {
     };
     if (hex) {
       for (size_t i = 0; i < n; i++) put((u8)A[p[i] >> 4]), put((u8)A[p[i] & 15]);
+      return;
+    }
+    if (enc == 5) {  // ASCII85: four bytes as five digits, the last r as r + 1
+      auto grp = [&](u32 v, int k) {
+        u8 d[5];
+        for (int j = 4; j >= 0; j--) d[j] = (u8)('!' + v % 85), v /= 85;
+        for (int j = 0; j < k; j++) put(d[j]);
+      };
+      size_t i = 0;
+      for (; i + 4 <= n; i += 4) {
+        const u32 v = (u32)p[i] << 24 | (u32)p[i + 1] << 16 | (u32)p[i + 2] << 8 | p[i + 3];
+        if (!v && pad)
+          put('z');
+        else
+          grp(v, 5);
+      }
+      if (n > i) {
+        u32 v = 0;
+        for (size_t j = 0; j < n - i; j++) v |= (u32)p[i + j] << (24 - 8 * j);
+        grp(v, (int)(n - i) + 1);
+      }
       return;
     }
     size_t i = 0;
@@ -1610,8 +1654,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
   }
   // compressing: where text of a JPEG image's start (FF D8 FF: base64's
-  // "/9j/", the URL's "_9j_", hex's "ffd8ff" or "FFD8FF") starts in src[a,
-  // b); b if nowhere
+  // "/9j/", the URL's "_9j_", hex's "ffd8ff" or "FFD8FF", version 53's
+  // ASCII85 "s4I" and two digits) starts in src[a, b); b if nowhere
   size_t tx_find(size_t a, size_t b) {
     fill(b + 6);
     const size_t n = src.size();
@@ -1634,7 +1678,17 @@ struct PjCoro : JModel<f_DEC, LV> {
       const u8* q = (const u8*)memchr(src.data() + t, '8', Min(r + 3, n) - t);
       if (!q) break;
       t = (size_t)(q - src.data());
-      if (t + 2 < n && (!memcmp(src.data() + t - 3, "ffd8ff", 6) || !memcmp(src.data() + t - 3, "FFD8FF", 6))) return t - 3;
+      if (t + 2 < n && (!memcmp(src.data() + t - 3, "ffd8ff", 6) || !memcmp(src.data() + t - 3, "FFD8FF", 6))) {
+        r = t - 3;
+        break;
+      }
+      t++;
+    }
+    for (size_t t = a + 1; ver >= 53 && t < Min(r + 1, n);) {  // ASCII85: the '4', at the start + 1 (before r)
+      const u8* q = (const u8*)memchr(src.data() + t, '4', Min(r + 1, n) - t);
+      if (!q) break;
+      t = (size_t)(q - src.data());
+      if (pj_a85_at(src.data(), n, t - 1)) return t - 1;
       t++;
     }
     return r;
@@ -1646,6 +1700,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // end ends it. Text that ends inside a quantum (cut short, or a character
   // not of its alphabet) leaves the characters of its last bytes out.
   size_t tx_scan(size_t k, u64& form, size_t& ext) {
+    if (src[k] == 's') return tx_scan85(k, form, ext);
     const u32 enc = src[k] == '/' ? 0 : src[k] == '_' ? 1 : src[k] == 'f' ? 2 : src[k] == 'F' ? 3 : 4;
     const bool hex = enc == 2 || enc == 3;
     const int bits = hex ? 4 : 6;  // (a symbol's)
@@ -1723,6 +1778,103 @@ struct PjCoro : JModel<f_DEC, LV> {
     tx_encode(tx_bytes.data(), tx_bytes.size(), form, tx_text);
     if (!tx_text.same(src.data() + k, end + q - k)) return 0;
     return end + q - k;
+  }
+  // compressing: tx_scan() of ASCII85 text (enc 5, version 53: Adobe's, as
+  // PostScript's and PDF's ASCII85Decode read it; four zero bytes as 'z' or
+  // in digits, the form's pad), its lines of one length but the first,
+  // which may start further on (as after "<~": c0), and the last; its line
+  // ends LF, CR LF or CR. A group that is none (a 'z' inside one, a value
+  // of 2^32 or more) ends it, as does a last digit alone; a last group of
+  // fewer digits that tx_encode() does not write again (cut short) leaves
+  // its characters out.
+  size_t tx_scan85(size_t k, u64& form, size_t& ext) {
+    ext = 0;
+    if (k && pj_a85(src[k - 1]) >= 0) return 0;  // (inside text)
+    const size_t cap = (size_t)1 << 28;  // (characters, at most)
+    size_t p = k, end = k, L = 0, c0 = 0, lines = 0, n = 0;
+    int eol = -1;
+    size_t ind = 0;
+    u8 ic = ' ';
+    for (;;) {  // a line
+      size_t m = 0;
+      for (;; m++) {
+        if (p + m >= src.size()) fill(p + m + 4096);
+        if (p + m >= src.size() || pj_a85(src[p + m]) < 0) break;
+        if (n + m >= cap) return 0;
+      }
+      if (lines == 1 && m > L && m - L <= 255) c0 = m - L, L = m;  // (the first line started at column c0)
+      if (lines && (m == 0 || m > L)) break;  // (it ended with the line before)
+      n += m, p += m, end = p, lines++;
+      if (lines == 1) L = m;
+      if (m < L) break;  // the last line
+      fill(p + 2 + 256);
+      int e = -1;
+      size_t el = 0;
+      for (int t = 0; t < 3; t++) {
+        const size_t l = strlen(kTxEol[t]);
+        if (l > el && p + l <= src.size() && !memcmp(src.data() + p, kTxEol[t], l)) e = t, el = l;
+      }
+      if (!el) break;
+      const u8 c1 = p + el < src.size() && src[p + el] == '\t' ? '\t' : ' ';
+      size_t id = 0;
+      while (id < 255 && p + el + id < src.size() && src[p + el + id] == c1) id++;
+      if (eol >= 0 && (e != eol || id != ind || (id && c1 != ic))) break;
+      eol = e, ind = id, ic = c1;
+      p += el + id;
+    }
+    fill(end + 2);
+    ext = end - k;
+    if (n < 10) return 0;
+    // decoded, group by group (ge: where the last whole one ends)
+    const size_t el = eol < 0 ? 1 : strlen(kTxEol[eol]) + ind;
+    tx_bytes.clear();
+    tx_bytes.reserve(n / 5 * 4 + 4);
+    bool zs = false, z0 = false;  // ('z' seen; four zero bytes in digits seen)
+    u64 w = 0;
+    int g = 0;  // (the group's digits so far)
+    size_t ge = k, i = k;
+    while (i < end) {
+      const int d = pj_a85(src[i]);
+      if (d < 0) {  // a line's end
+        i += el;
+        continue;
+      }
+      if (d == 85) {
+        if (g) break;
+        zs = true, i++, ge = i;
+        for (int j = 0; j < 4; j++) tx_bytes.push_back(0);
+        continue;
+      }
+      w = w * 85 + (u64)d, g++, i++;
+      if (g == 5) {
+        if (w >> 32) break;
+        z0 |= !w;
+        for (int j = 3; j >= 0; j--) tx_bytes.push_back((u8)(w >> 8 * j));
+        w = 0, g = 0, ge = i;
+      }
+    }
+    if (zs && z0) return 0;
+    const size_t whole = tx_bytes.size();
+    if (i < end || g == 1) {
+      end = ge;
+    } else if (g) {  // the last group: g digits of g - 1 bytes
+      u64 v = w;
+      for (int j = g; j < 5; j++) v = v * 85 + 84;
+      if (v >> 32)
+        end = ge;
+      else
+        for (int j = 3; j > 4 - g; j--) tx_bytes.push_back((u8)(v >> 8 * j));
+    }
+    if (tx_bytes.size() < 8) return 0;
+    form = lines > 1 ? tx_mkform(L, ind, ic == '\t', 5, (u64)eol, zs) | (u64)c0 << 48 : tx_mkform(0, 0, false, 5, 0, zs);
+    for (int t = 0; t < 2; t++) {
+      tx_text.clear();
+      tx_encode(tx_bytes.data(), tx_bytes.size(), form, tx_text);
+      if (tx_text.same(src.data() + k, end - k)) return end - k;
+      if (tx_bytes.size() == whole) break;
+      tx_bytes.resize(whole), end = ge;  // (cut short: the last group's characters raw)
+    }
+    return 0;
   }
   // compressing: the text at src[k], a part of kind 6 if its bytes start
   // with a JPEG image pjpg codes (its parts the images in them that pjpg
@@ -3575,7 +3727,8 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (kind == kPartText && ver >= 13) {  // text: its bytes' parts
         if (sink) err_raise("corrupt stream: text inside text");
         const u64 D = (u64)this->ctl(kCtlTextLen, 0) + 1, form = (u64)this->ctl(kCtlTextForm, 0);
-        if (D < 2 || D > ((u64)1 << 28) || (form >> 16) > ((u64)1 << 28) || (form >> 16 && form >> 16 < 4) || (!(form >> 16) && form >> 7 & 511) || (form >> 4 & 7) > 4 || (form >> 1 & 7) > 6) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
+        const u64 L = form >> 16 & 0xFFFFFFFF, c0 = form >> 48, enc = form >> 4 & 7;  // (c0: an ASCII85 text's, version 53)
+        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || enc > (ver >= 53 ? 5u : 4u) || (form >> 1 & 7) > (enc == 5 ? 2u : 6u) || (c0 && (enc != 5 || c0 >= L))) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
         tx_bytes.clear();
         sink = &tx_bytes, sink_lim = (size_t)D;
         do {

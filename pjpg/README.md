@@ -1,7 +1,8 @@
 # pjpg
 
 A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in
-it (as bytes, or inside base64 or hex text: an email's attachments) with a context-mixing
+it (as bytes, or inside base64, hex or ASCII85 text: an email's attachments, a PostScript
+file's or a PDF's pictures) with a context-mixing
 model of their DCT coefficients (of a lossless or JPEG-LS image's samples: camera raw files,
 medical images), and codes every other byte with a byte model; `pjpg d` restores the file
 bit for bit. An input of 8 MB or more is cut, where an image starts, into segments coded as
@@ -457,7 +458,14 @@ its bytes, the bytes are coded in its place, the images in them as images and th
 and the decompressor writes the text from them (an email with two photographs attached:
 97,521 bytes instead of 130,768, the photographs themselves 97,292; one with a 1.8 MB
 photograph 916,272 instead of 1,752,563; an RTF picture 9,899 instead of 18,578). Text cut
-short or damaged is recoded up to there, its image as one cut short. An ICC profile in an
+short or damaged is recoded up to there, its image as one cut short. Since version 53 so is
+ASCII85 text (PostScript's and PDF's ASCII85Decode: ReportLab's PDFs and cairo's PostScript
+keep their JPEG pictures so): where "s4I" and two digits more (FF D8 FF) start text of one
+line or of lines of one length (the first may start further on in its line, as after "<~"; LF,
+CR LF or CR; one indent), four zero bytes as 'z' or in digits, and the text is what ASCII85
+writes from its bytes: a ReportLab PDF with two photographs takes 736,990 bytes instead of
+1,011,700 (the photographs themselves 735,804), the PostScript pdftocairo makes of it 737,334
+instead of 1,015,685, an EPS of one 215,684-byte page 122,775 instead of 168,040. An ICC profile in an
 image's APP2 segments has its curves and its lookup tables' grids coded value by value, each
 as its difference from a prediction (version 28): a CMYK photograph with a 557,536-byte
 print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too) takes 447,190 bytes
@@ -482,7 +490,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x34 0x03                       magic, format version 52, level 3
+"PJPG" 0x35 0x03                       magic, format version 53, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -497,6 +505,7 @@ range-coded:
                                          lossless one, version 11),
                                        5 JPEG image kept as pixels (version 9),
                                        6 text: base64 or hex (version 13),
+                                         ASCII85 (version 53),
                                        7 gaps: the next part's image has them (version 22)
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
@@ -618,8 +627,10 @@ range-coded:
     text:       the length less 1 of the text's bytes, its form (the length of
                 its lines, 0 for one line; the spaces or tabs that start the
                 lines after the first; the encoding: base64, its URL alphabet,
-                hex in lower or upper case, base64 with "\/" for '/'; what
-                ends its lines; whether base64 is padded), then those bytes as parts (raw bytes
+                hex in lower or upper case, base64 with "\/" for '/', ASCII85
+                (version 53); what ends its lines; whether base64 is padded,
+                ASCII85's four zero bytes 'z'; the column ASCII85's first line
+                starts at), then those bytes as parts (raw bytes
                 and images, as above); the decompressor writes the text from
                 them (version 13)
   CRC-32 of the input
@@ -641,7 +652,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 47 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 52 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -683,7 +694,7 @@ of other quantization tables as context, or its pixels through a tone curve; ver
 the image kept moved tile by tile; version 50: before a JPEG image's DC took the medians of
 its boundary pixels' predictions, a chroma DC's fit the luma's DC differences, and chroma
 contexts the luma at the chroma's resolution unscaled; version 51: before a scan's restart
-interval could be another than its DRI's).
+interval could be another than its DRI's; version 52: before ASCII85 text).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
