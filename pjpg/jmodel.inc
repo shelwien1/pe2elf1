@@ -767,6 +767,11 @@ struct JModel : Model<f_DEC, LV> {
   bool kp_tr;
   int kp_pw[4], kp_ph[4];
   i64 kp_rw[4], kp_rh[4], cur_rw[4], cur_rh[4];
+  // version 55: per plane the blocks of an iMCU (ux, uy: the component's
+  // sampling factors; one block if it is the only one) and of the whole
+  // iMCUs (cw, ch, jpegtran's: past them a partial iMCU), this part's and
+  // the kept part's (kt_apply())
+  int cur_ux[4], cur_uy[4], cur_cw[4], cur_ch[4], kp_ux[4], kp_uy[4], kp_cw[4], kp_ch[4];
   JScaler scl[4];
   bool sc_on;
   // the kept part moved, while a part is coded (tmp_row()): the motion; per
@@ -1364,10 +1369,48 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < npl; c++) {
       cur_rw[c] = ((i64)ji.X * ji.hs[c] + ji.maxh - 1) / ji.maxh;
       cur_rh[c] = ((i64)ji.Y * ji.vs[c] + ji.maxv - 1) / ji.maxv;
+      const bool one = ji.nc == 1;
+      cur_ux[c] = one ? 1 : ji.hs[c], cur_uy[c] = one ? 1 : ji.vs[c];
+      cur_cw[c] = q_min(ji.X / (8 * (one ? 1 : ji.maxh)) * cur_ux[c], pl[c].w);
+      cur_ch[c] = q_min(ji.Y / (8 * (one ? 1 : ji.maxv)) * cur_uy[c], pl[c].h);
     }
     if (kp_mode == 2) scaled_open();
     bool can = kp_nc == npl && kp_mode == 1;
     tm_sq = true, tn_on = tn_pk = false, lm_on = lm_pk = false;
+    // (version 55: where a transform takes the kept part to this part's
+    // sampling and to its size or larger, ctl(kCtlKtr) which, kt_apply();
+    // if it is larger, ctl(kCtlKcrop) whether this part is a crop of it,
+    // then the crop's place, ctl(kCtlKoX) and ctl(kCtlKoY) in iMCUs,
+    // kc_apply(): the compressor's choices, kt_pick())
+    if (can && ji.ktr) {
+      int mask = 0;
+      for (int t = 0; t < 8; t++)
+        if (kt_fits(t)) mask |= 1 << t;
+      if (mask) {
+        int t = 0, cr = 0, ox = 0, oy = 0;
+        if (ENC) kt_pick(mask, t, cr, ox, oy);
+        t = (int)this->ctl(kCtlKtr, t);
+        if (t < 0 || t > 7 || !(mask >> t & 1)) err_raise("corrupt stream: a kept part's transform %d", t);
+        if (t) kt_apply(t);
+        bool same = true;
+        for (int c = 0; c < npl; c++) same = same && kp_w[c] == pl[c].w && kp_h[c] == pl[c].h;
+        if (!same) {
+          cr = (int)this->ctl(kCtlKcrop, cr);
+          if (cr < 0 || cr > 1) err_raise("corrupt stream: a part's crop flag %d", cr);
+          if (cr) {
+            ox = (int)this->ctl(kCtlKoX, ox), oy = (int)this->ctl(kCtlKoY, oy);
+            if (ox < 0 || oy < 0 || ox > kc_max(0) || oy > kc_max(1)) err_raise("corrupt stream: a crop at %d %d", ox, oy);
+            kc_apply(ox, oy);
+          } else if (kp_rw[0] >= cur_rw[0] && kp_rh[0] >= cur_rh[0] && kp_shape()) {
+            // (not a crop, but of the kept part's shape: its pixels, as
+            // the part a preview takes, version 9's)
+            kp_pixels();
+            scaled_open();
+            can = false;
+          }
+        }
+      }
+    }
     for (int c = 0; c < npl && can; c++) {
       const JPlane& p = pl[c];
       can = kp_w[c] == p.w && kp_h[c] == p.h && kp_sx[c] == p.sx && kp_sy[c] == p.sy;
@@ -1771,7 +1814,9 @@ struct JModel : Model<f_DEC, LV> {
   int tmp_pick(int& dx, int& dy) {
     const JPlane& p = pl[0];
     dx = dy = 0;
-    if ((i64)p.w * p.h < 256) return 0;
+    // (the context for a part of 64 blocks or more: 256 before, though a
+    // copy of an image of 216 takes 4/5 its bits as its context)
+    if ((i64)p.w * p.h < 64) return 0;
     const sz W = (sz)p.w * 8, H = (sz)p.h * 8;
     i16* pc = (i16*)mem_alloc(W * H * sizeof(i16));
     i16* pk = (i16*)mem_alloc(W * H * sizeof(i16));
@@ -1926,7 +1971,7 @@ struct JModel : Model<f_DEC, LV> {
         if (bx && live(bx - 1, by)) ss += q_abs64((i64)p.coef[i] - p.coef[i - 64]), ns++;
         for (int j = 1; j < 64; j++) la += bits((i32)p.coef[i + j] - K[i + j]), l0 += bits(p.coef[i + j]);
       }
-    if (nt < 256) {
+    if (nt < 64) {
       mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq), mem_free(bad);
       return 0;
     }
@@ -2104,7 +2149,186 @@ struct JModel : Model<f_DEC, LV> {
       for (int k = 0; k < 64; k++) q[k] = kp_q[c][(k & 7) * 8 + (k >> 3)];
       memcpy(kp_q[c], q, sizeof q);
       sw(kp_w[c], kp_h[c]), sw(kp_sx[c], kp_sy[c]), sw(kp_rw[c], kp_rh[c]);
+      sw(kp_ux[c], kp_uy[c]), sw(kp_cw[c], kp_ch[c]);
     }
+  }
+  // version 55: the kept part (its coefficients, mode 1) taken through a
+  // lossless transform t, as jpegtran's turn it: bit 0 transposed, then bit
+  // 1 mirrored left to right, then bit 2 top to bottom (-flip horizontal 2,
+  // -flip vertical 4, -rotate 180 6, -transpose 1, -rotate 90 3, -rotate
+  // 270 5, -transverse 7). A mirror moves the plane's blocks of whole
+  // iMCUs (kp_cw, kp_ch: those of a partial iMCU at the edge stay, as
+  // jpegtran leaves them, or cuts them off with -trim) and negates their
+  // coefficients of odd frequency across it. Whether t gives the kept
+  // planes this part's sampling and its size or larger:
+  bool kt_fits(int t) const {
+    const bool T = t & 1;
+    for (int c = 0; c < npl; c++) {
+      const JPlane& p = pl[c];
+      if ((T ? kp_h[c] : kp_w[c]) < p.w || (T ? kp_w[c] : kp_h[c]) < p.h || (T ? kp_sy[c] : kp_sx[c]) != p.sx || (T ? kp_sx[c] : kp_sy[c]) != p.sy ||
+          (T ? kp_uy[c] : kp_ux[c]) != cur_ux[c] || (T ? kp_ux[c] : kp_uy[c]) != cur_uy[c])
+        return false;
+    }
+    return true;
+  }
+  // the kept block t puts at block (x, y) of a plane w x h (cw x ch of
+  // whole iMCUs) after it: its index in the plane before
+  static sz kt_src(int t, int x, int y, int w, int h, int cw, int ch) {
+    if ((t & 4) && y < ch) y = ch - 1 - y;
+    if ((t & 2) && x < cw) x = cw - 1 - x;
+    return t & 1 ? (sz)x * h + y : (sz)y * w + x;
+  }
+  void kt_apply(int t) {
+    auto sw = [](auto& a, auto& b) {
+      auto x = a;
+      a = b, b = x;
+    };
+    for (int c = 0; c < kp_nc; c++) {
+      if (t & 1) {
+        transpose_in(kp[c], kp_w[c], kp_h[c], 64);
+        i32 q[64];
+        for (int k = 0; k < 64; k++) q[k] = kp_q[c][(k & 7) * 8 + (k >> 3)];
+        memcpy(kp_q[c], q, sizeof q);
+        sw(kp_w[c], kp_h[c]), sw(kp_sx[c], kp_sy[c]), sw(kp_rw[c], kp_rh[c]);
+        sw(kp_ux[c], kp_uy[c]), sw(kp_cw[c], kp_ch[c]);
+      }
+      const int w = kp_w[c], cw = kp_cw[c], ch = kp_ch[c];
+      short* b = kp[c];
+      short tmp[64];
+      if (t & 2)
+        for (int y = 0; y < kp_h[c]; y++) {
+          short* r = b + (sz)y * w * 64;
+          for (int x = 0; x < cw / 2; x++) {
+            memcpy(tmp, r + (sz)x * 64, sizeof tmp);
+            memcpy(r + (sz)x * 64, r + (sz)(cw - 1 - x) * 64, sizeof tmp);
+            memcpy(r + (sz)(cw - 1 - x) * 64, tmp, sizeof tmp);
+          }
+          for (int x = 0; x < cw; x++)
+            for (int k = 1; k < 64; k += 2) r[(sz)x * 64 + k] = (short)-r[(sz)x * 64 + k];
+        }
+      if (t & 4) {
+        for (int y = 0; y < ch / 2; y++) {
+          short *r0 = b + (sz)y * w * 64, *r1 = b + (sz)(ch - 1 - y) * w * 64;
+          for (sz i = 0; i < (sz)w * 64; i++) {
+            const short v = r0[i];
+            r0[i] = r1[i], r1[i] = v;
+          }
+        }
+        for (int y = 0; y < ch; y++)
+          for (int x = 0; x < w; x++)
+            for (int k = 8; k < 64; k += (k & 7) == 7 ? 9 : 1) b[((sz)y * w + x) * 64 + k] = (short)-b[((sz)y * w + x) * 64 + k];
+      }
+    }
+  }
+  // whether this part has the kept part's shape (its real luma size; as
+  // PjCoro::same_shape(): the sides' ratio within 1/16)
+  bool kp_shape() const {
+    const u64 a = (u64)cur_rw[0] * (u64)kp_rh[0], b = (u64)cur_rh[0] * (u64)kp_rw[0];
+    return (a > b ? a - b : b - a) * 16 <= (a > b ? a : b);
+  }
+  // the kept part's coefficients made its pixels, as tmp_keep(2) keeps a
+  // part not reduced
+  void kp_pixels() {
+    for (int c = 0; c < kp_nc; c++) {
+      kp_pw[c] = kp_w[c] * 8, kp_ph[c] = kp_h[c] * 8;
+      i16* o = (i16*)mem_alloc((sz)kp_pw[c] * kp_ph[c] * sizeof(i16));
+      for (int by = 0; by < kp_h[c]; by++) j_row_pixels(kp[c] + (sz)by * kp_w[c] * 64, kp_q[c], kp_w[c], o + (sz)by * 8 * kp_pw[c]);
+      mem_free(kp[c]);
+      kp[c] = (short*)o;
+    }
+    kp_mode = 2, kp_s = 0;
+  }
+  // the largest place of a crop across (d 0) or down (1), in iMCUs: of the
+  // planes the least
+  int kc_max(int d) const {
+    int m = 1 << 30;
+    for (int c = 0; c < npl; c++) {
+      const int k = d ? (kp_h[c] - pl[c].h) / cur_uy[c] : (kp_w[c] - pl[c].w) / cur_ux[c];
+      m = q_min(m, k);
+    }
+    return m;
+  }
+  // the kept planes cut to this part's size, from (ox, oy) iMCUs on
+  void kc_apply(int ox, int oy) {
+    for (int c = 0; c < kp_nc; c++) {
+      const JPlane& p = pl[c];
+      const sz x0 = (sz)ox * cur_ux[c], y0 = (sz)oy * cur_uy[c];
+      short* o = (short*)mem_alloc((sz)p.w * p.h * 64 * sizeof(short));
+      for (int y = 0; y < p.h; y++) memcpy(o + (sz)y * p.w * 64, kp[c] + ((y0 + y) * kp_w[c] + x0) * 64, (sz)p.w * 64 * sizeof(short));
+      mem_free(kp[c]);
+      kp[c] = o;
+      kp_w[c] = p.w, kp_h[c] = p.h, kp_rw[c] = cur_rw[c], kp_rh[c] = cur_rh[c];
+      kp_cw[c] = q_min(kp_cw[c] - (int)x0, p.w), kp_ch[c] = q_min(kp_ch[c] - (int)y0, p.h);
+    }
+  }
+  // compressing: of the transforms in mask, the one (t) whose kept luma
+  // DCs (times their step) differ least from this part's, at the place
+  // (ox, oy) where they differ least if this part is smaller (cr 1 if they
+  // differ by under half the DC's step on average, a crop: else none); the
+  // kept part as it is unless another halves that
+  void kt_pick(int mask, int& tb, int& cb, int& xb, int& yb) {
+    const JPlane& p = pl[0];
+    const sz n = (sz)p.w * p.h;
+    i32* a = (i32*)mem_alloc(n * sizeof(i32));
+    for (sz i = 0; i < n; i++) a[i] = p.coef[i * 64] * p.q[0];
+    i64 s0 = -1, sb = -1;
+    tb = cb = xb = yb = 0;
+    for (int t = 0; t < 8; t++) {
+      if (!(mask >> t & 1)) continue;
+      const bool T = t & 1;
+      const int W = T ? kp_h[0] : kp_w[0], H = T ? kp_w[0] : kp_h[0], cw = T ? kp_ch[0] : kp_cw[0], ch = T ? kp_cw[0] : kp_ch[0];
+      i32* g = (i32*)mem_alloc((sz)W * H * sizeof(i32));
+      for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) g[(sz)y * W + x] = kp[0][kt_src(t, x, y, W, H, cw, ch) * 64] * kp_q[0][0];
+      // (the differences at a place, given up past lim)
+      auto diff = [&](int x0, int y0, i64 lim) {
+        i64 s = 0;
+        for (int y = 0; y < p.h && (lim < 0 || s <= lim); y++) {
+          const i32 *r = a + (sz)y * p.w, *k = g + (sz)(y0 + y) * W + x0;
+          for (int x = 0; x < p.w; x++) s += r[x] > k[x] ? r[x] - k[x] : k[x] - r[x];
+        }
+        return s;
+      };
+      if (W == p.w && H == p.h) {
+        const i64 s = diff(0, 0, -1);
+        if (!t) s0 = s;
+        if (sb < 0 || s < sb) sb = s, tb = t, cb = 0, xb = yb = 0;
+      } else {
+        // (each place whose 16 blocks spread over the part agree within a
+        // step each, then the differences over the part's)
+        const int ux = cur_ux[0], uy = cur_uy[0];
+        const int mx = q_min((W - p.w) / ux, kc_max_t(t, 0)), my = q_min((H - p.h) / uy, kc_max_t(t, 1));
+        int px[16], py[16];
+        for (int i = 0; i < 16; i++) px[i] = (int)((i64)(2 * (i & 3) + 1) * p.w / 8), py[i] = (int)((i64)(2 * (i >> 2) + 1) * p.h / 8);
+        const i32 st = p.q[0];
+        for (int oy = 0; oy <= my; oy++)
+          for (int ox = 0; ox <= mx; ox++) {
+            const int x0 = ox * ux, y0 = oy * uy;
+            int i = 0;
+            for (; i < 16; i++) {
+              const i32 d = a[(sz)py[i] * p.w + px[i]] - g[(sz)(y0 + py[i]) * W + x0 + px[i]];
+              if (d > st || d < -st) break;
+            }
+            if (i < 16) continue;
+            const i64 s = diff(x0, y0, sb);
+            if (s * 2 < (i64)n * st && (sb < 0 || s < sb)) sb = s, tb = t, cb = 1, xb = ox, yb = oy;
+          }
+      }
+      mem_free(g);
+    }
+    mem_free(a);
+    if (s0 >= 0 && tb && 2 * sb >= s0) tb = 0, cb = 0, xb = yb = 0;
+    if (sb < 0) tb = __builtin_ctz((unsigned)mask), cb = xb = yb = 0;  // (no crop found: none)
+  }
+  // the largest place of a crop of the kept part through transform t
+  int kc_max_t(int t, int d) const {
+    const bool T = t & 1;
+    int m = 1 << 30;
+    for (int c = 0; c < npl; c++) {
+      const int k = (d ? (T ? kp_w[c] : kp_h[c]) - pl[c].h : (T ? kp_h[c] : kp_w[c]) - pl[c].w);
+      m = q_min(m, k / (d ? cur_uy[c] : cur_ux[c]));
+    }
+    return m;
   }
   // the part just coded kept: mode 1 its planes as coded; 2 (version 9)
   // their pixels reduced 2^keep_s times (j_row_reduced())
@@ -2116,6 +2340,7 @@ struct JModel : Model<f_DEC, LV> {
       kp_w[c] = p.w, kp_h[c] = p.h, kp_sx[c] = p.sx, kp_sy[c] = p.sy;
       memcpy(kp_q[c], p.q, sizeof p.q);
       kp_rw[c] = cur_rw[c], kp_rh[c] = cur_rh[c];
+      kp_ux[c] = cur_ux[c], kp_uy[c] = cur_uy[c], kp_cw[c] = cur_cw[c], kp_ch[c] = cur_ch[c];
       sz n = (sz)p.w * p.h * 64;
       if (mode == 1) {
         kp[c] = (short*)mem_alloc(n * sizeof(short));

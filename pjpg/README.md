@@ -450,7 +450,16 @@ preview of 1638x1228 after it takes 916,209 bytes instead of 1,079,632 (the prev
 instead of 210,659), with the preview before it 959,375 instead of 1,090,271 (the
 photograph 15 % smaller); with a 640x480 preview after it 880,003 instead of 917,389; a
 picture saved twice (4:2:0, then 4:4:4 progressive) 75,281 instead of 114,414; where one of
-the two is gray, the luma alone (a gray image's colour thumbnail). An image stored on its side,
+the two is gray, the luma alone (a gray image's colour thumbnail). Since version 55 an image after
+itself turned or cut by jpegtran, which does so without decoding it (-rotate, -flip,
+-transpose, -transverse, -crop, -trim), or recoded baseline or progressive, takes it as
+context turned to its frame, and cut to it where it is a crop (the compressor finds where): the
+corpus's A10 and its copy rotated 90 degrees take 624,433 bytes instead of 1,228,466 (A10
+twice 623,055), flipped 623,078 to 628,256, a 640x480 crop of it 620,099 instead of
+802,322, a 1000x750 photograph and its progressive copy 102,030 instead of
+103,406; an image kept for the next stays kept past a portrait photograph between two
+landscape ones (two crops of A10 8 and 4 pixels apart with another photograph between them:
+227,924 instead of 293,543). An image stored on its side,
 its EXIF orientation 5 to 8 (a camera's portrait photograph), is coded transposed, as it is
 shown: the model's contexts favour upright content (version 19). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
@@ -515,7 +524,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x36 0x03                       magic, format version 54, level 3
+"PJPG" 0x37 0x03                       magic, format version 55, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -527,7 +536,9 @@ range-coded:
                                        them in the input's first megabyte)
   parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image, 3 JPEG image cut short,
                                        4 JPEG image kept for the next (version 8; a
-                                         lossless one, version 11),
+                                         lossless one, version 11; for one of its
+                                         frame turned, or smaller of its sampling:
+                                         version 55),
                                        5 JPEG image kept as pixels (version 9),
                                        6 text: base64 or hex (version 13),
                                          ASCII85 (version 53), a C array's hex
@@ -604,6 +615,13 @@ range-coded:
                 sampling, quantization and width), whether the part before it
                 is to its left (where it has its form and height): a TIFF's
                 strips and tiles (version 7)
+    transform:  (version 55) first, where some of jpegtran's eight lossless
+                transforms (bit 0 transposed, then 1 mirrored left to right,
+                then 2 top to bottom) gives the image kept (kind 4) the part's
+                sampling and its size or larger, which; where the image kept
+                is then larger, whether the part is a crop of it, and if it
+                is, its place across and down in iMCUs; if it is not, but of
+                its shape, the part takes it as context as kind 5's
     frames:     then, where the image kept (kind 4: the next image has its frame)
                 has the part's form, whether its blocks are the part's context,
                 and if they are, the motion: its pixels' offset in quarter luma
@@ -681,7 +699,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 53 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 54 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -724,7 +742,8 @@ the image kept moved tile by tile; version 50: before a JPEG image's DC took the
 its boundary pixels' predictions, a chroma DC's fit the luma's DC differences, and chroma
 contexts the luma at the chroma's resolution unscaled; version 51: before a scan's restart
 interval could be another than its DRI's; version 52: before ASCII85 text; version 53: before
-a C array's hex bytes).
+a C array's hex bytes; version 54: before an image kept was turned or cut to the next one's
+frame).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
