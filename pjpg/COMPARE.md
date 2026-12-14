@@ -312,7 +312,7 @@ ensemble and from mixing weight sets selected by many contexts plus APM refineme
    binary tree, no parametric input), and these cost 12-13 % of every archive; in noisy luma they are a third of
    the AC bits. paq8px's EOBs cost a quarter of that (the rest of the position information is in its run lengths,
    which it predicts from `runPred`). A count's tree that knew the distribution the values' own predictions
-   imply (each coefficient's P(nonzero)) should code it in fewer bits. *Tested by the session; the result was not retrieved.*
+   imply (each coefficient's P(nonzero)) should code it in fewer bits. *Tested by the session, its result not retrieved; tested again since (PLAN.md section 16): 0.013 % smaller, not taken.*
 2. **Mixer weight sets selected by more contexts**, in particular by how much the counters have seen (paq8px's
    "cold count" set: +0.9 % for all its sets collapsed) and by the distance of the decision's threshold from the
    prediction (paq8px's "does the prediction reach the size category"). pjpg selects its four mixers' weights by
