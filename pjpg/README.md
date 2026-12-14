@@ -350,7 +350,8 @@ whose last refinement scans are missing has its coefficients coded without the l
 scan sent. An image inside another's APPn segments (an Exif or JFXX thumbnail) is coded as
 an image too, and the outer image's headers leave its bytes out; since version 47 one that
 its segment's end cuts short too, recoded as an image cut short there. An image the end of the
-file cuts short inside a scan (or right after one) is recoded up to the cut: its scans' MCUs
+file, or another image's start (its SOI), cuts short inside a scan (or right after one) is
+recoded up to the cut: its scans' MCUs
 that are whole are regenerated (an arithmetic-coded one's, since version 21, those decoded
 before its coder reached past the end), the bytes after them kept as they are, and the
 blocks no scan reached are not coded. A damaged image is recoded as cut short at the damage,
@@ -413,7 +414,10 @@ step, or a burst's) 1,561,522 instead of 2,055,304. A brighter or darker image (
 bracket's, a fade's) takes the image before as context too, the compressor's test allowing for
 the change, and (archive version 49) the model can take the kept pixels through a tone curve
 the compressor fits: crops of 896x700 at -1, 0 and +1 EV take 251,106 bytes instead of 377,013
-(alone 378,841), at -2 to +2 EV 343,669 instead of 577,412 (alone 580,659). An image after the
+(alone 378,841), at -2 to +2 EV 343,669 instead of 577,412 (alone 580,659); brighter or
+darker and moved too, the motion is searched with the kept pixels matched to the image's mean
+and spread (an 800x600 crop moved 37 pixels at twice the light takes 49,820 bytes after the
+crop instead of 51,545; 76,810 alone). An image after the
 same scene at another quality (frames re-encoded at alternating quality, a photograph saved
 again) takes it as context through its pixels, requantized (version 49): six 1280x720 frames
 of a pan at quality 80, 85 and 90 in turn take 593,073 bytes instead of 928,061, a crop at
@@ -421,7 +425,7 @@ quality 95 after it at 90 90,699 instead of 194,642. Since version 50 the kept i
 tile by tile: the compressor finds each 16x16 tile's motion (32 or 64 pixels square in an image
 of more than 4096 tiles), and the archive codes each against the median of its neighbours';
 seventeen clips of Xiph's test footage made motion JPEG (CIF at 30 frames, 720p at 12) take
-10,448,022 bytes instead of 11,956,448 (12.6 % less; a bus a camera follows 513,682 instead
+10,448,132 bytes instead of 11,956,448 (12.6 % less; a bus a camera follows 513,682 instead
 of 669,898, a talking head 297,500 instead of 349,603, a pan with trees passing near
 1,553,126 instead of 1,826,427), a 160x120 patch moving over a still photograph (30 frames of
 640x480) 153,660 instead of 194,212. An image after one of its shape

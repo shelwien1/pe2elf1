@@ -701,6 +701,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // the verify walk's scan first differed from the source
   size_t plim, dmg_at, w_bad_at;
   size_t dmg_cut;      // damaged(): the cut its image verified with (plim), 0 if none
+  size_t soi2;         // verify_jpeg(): where the parse stopped at a second image's SOI, 0 if not
   // Gaps (version 22): a damaged image's stretches of scan data kept as
   // they are, the rest of it recoded (gap_search()): the image's (a nested
   // image's in gaps2), in order. Compressing, the capture (jp) fills in
@@ -776,7 +777,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     icc.Init(), icf.Init(), icc_tags.Init(), icc_ce.Init();
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0;
     cut_part = cut_part2 = false, keep_part = 0;
-    plim = dmg_at = w_bad_at = dmg_cut = 0;
+    plim = dmg_at = w_bad_at = dmg_cut = soi2 = 0;
     for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
     qs_to = 0, part_s = 0;
     for (auto& p : planes) p.Init();
@@ -2325,12 +2326,13 @@ struct PjCoro : JModel<f_DEC, LV> {
   // and regenerates exactly (jp's parse, blob, ji and optt its), else 0 and
   // in skip the bytes that become raw.
   size_t verify_jpeg(size_t s, size_t& skip) {
-    dmg_at = 0, gf_ok = false, gf_dsy = false, gf_left = false, gf_fl = 0;
+    dmg_at = 0, soi2 = 0, gf_ok = false, gf_dsy = false, gf_left = false, gf_fl = 0;
     uint r = parse_candidate(s);
     size_t at = (size_t)jp->at();
     skip = at ? at : 1;
     if (r == PJPG_QUIT && jp->n_soi > 1 && !jp->eoi_reached) {  // stopped at a second SOI
       skip = at >= 4 ? at - 2 : 1;
+      if (at >= 4) soi2 = at - 2;
       return 0;
     }
     if (r != PJPG_QUIT) return 0;
@@ -2747,6 +2749,16 @@ struct PjCoro : JModel<f_DEC, LV> {
   size_t try_jpeg(size_t s, size_t& skip) {
     gaps.clear();
     size_t len = verify_jpeg(s, skip);
+    // (an image cut short where another begins, its SOI: cut there, as at
+    // damage)
+    if (!len && soi2) {
+      const size_t at = soi2;
+      size_t sk;
+      plim = at;
+      len = verify_jpeg(s, sk);
+      plim = 0;
+      if (len && !cut_part) len = 0, gaps.clear();
+    }
     if (!len) len = damaged(s);
     if (!len) return 0;
     part_s = s;

@@ -189,14 +189,23 @@ static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, con
   const i16* r[11];
   for (int k = 0; k < 11; k++) r[k] = row((int)q_clamp<i64>((i64)by * 8 + oy - 1 + k, 0, H - 1));
   for (int bx = b0; bx < (b1 < 0 ? w : b1); bx++) {
-    sz xc[11];
-    for (int k = 0; k < 11; k++) xc[k] = (sz)q_clamp<i64>((i64)bx * 8 + ox - 1 + k, 0, W - 1);
     // across, then down (|pixels| < 2^15, the weights' sizes sum below
-    // 2^13: |hz| < 2^28, |s| < 2^41)
+    // 2^13: |hz| < 2^28, |s| < 2^41; a block whose 11 columns are all in
+    // the plane read straight)
     i32 hz[11][8];
-    for (int k = 0; k < 11; k++)
-      for (int x = 0; x < 8; x++)
-        hz[k][x] = wx[0] * r[k][xc[x]] + wx[1] * r[k][xc[x + 1]] + wx[2] * r[k][xc[x + 2]] + wx[3] * r[k][xc[x + 3]];
+    const i64 x0 = (i64)bx * 8 + ox - 1;
+    if (x0 >= 0 && x0 + 10 < W)
+      for (int k = 0; k < 11; k++) {
+        const i16* rk = r[k] + x0;
+        for (int x = 0; x < 8; x++) hz[k][x] = wx[0] * rk[x] + wx[1] * rk[x + 1] + wx[2] * rk[x + 2] + wx[3] * rk[x + 3];
+      }
+    else {
+      sz xc[11];
+      for (int k = 0; k < 11; k++) xc[k] = (sz)q_clamp<i64>(x0 + k, 0, W - 1);
+      for (int k = 0; k < 11; k++)
+        for (int x = 0; x < 8; x++)
+          hz[k][x] = wx[0] * r[k][xc[x]] + wx[1] * r[k][xc[x + 1]] + wx[2] * r[k][xc[x + 2]] + wx[3] * r[k][xc[x + 3]];
+    }
     i32 b[64];
     for (int y = 0; y < 8; y++)
       for (int x = 0; x < 8; x++) {
@@ -903,6 +912,43 @@ struct JModel : Model<f_DEC, LV> {
       }
     if (r) r[0] = s1, r[1] = n;
     return 10 * s1 < 9 * s0;
+  }
+  // compressing: the sum of the absolute differences (r[0]) over n (r[1])
+  // pixels of cur from those of old at x + ox, y + oy as they are, as
+  // tn_fit()'s second sum
+  static void tn_err(const JPlane& P, const i16* cur, const i16* old, int W, int H, int ox, int oy, i64* r) {
+    auto live = [&](int x, int y) { return !P.cut_on || !P.cut_dc || P.cut_mcu(x >> 3, y >> 3) < P.cut_k; };
+    const int y0 = q_max(0, -oy), y1 = q_min(H, H - oy), x0 = q_max(0, -ox), x1 = q_min(W, W - ox);
+    i64 s = 0, n = 0;
+    for (int y = y0; y < y1; y += 2)
+      for (int x = x0; x < x1; x += 2)
+        if (live(x, y)) s += q_abs((i32)cur[(sz)y * W + x] - old[(sz)(y + oy) * W + x + ox]), n++;
+    r[0] = s, r[1] = n ? n : 1;
+  }
+  // compressing: the motion (j_motion()) of old's pixels scaled and shifted
+  // to cur's mean and spread (every 2nd pixel of every 2nd row: a crop's
+  // motion changes them little, an exposure change much)
+  static void tn_motion(const i16* cur, const i16* old, int W, int H, int& dx, int& dy) {
+    i64 sc = 0, sk = 0, qc = 0, qk = 0, n = 0;
+    for (int y = 0; y < H; y += 2)
+      for (int x = 0; x < W; x += 2) {
+        const i64 u = cur[(sz)y * W + x], v = old[(sz)y * W + x];
+        sc += u, sk += v, qc += u * u, qk += v * v, n++;
+      }
+    if (!n) return;
+    const i64 mc = sc / n, mk = sk / n;
+    auto isqrt = [](i64 v) -> i64 {
+      i64 x = 0;
+      for (i64 b = (i64)1 << 31; b; b >>= 1)
+        if ((x + b) * (x + b) <= v) x += b;
+      return x;
+    };
+    const i64 dc = isqrt(q_max<i64>(0, qc / n - mc * mc)), dk = isqrt(q_max<i64>(0, qk / n - mk * mk));
+    const i64 g = dk ? q_clamp<i64>(dc * 256 / dk, 32, 2048) : 256;
+    i16* t = (i16*)mem_alloc((sz)W * H * sizeof(i16));
+    for (sz i = 0; i < (sz)W * H; i++) t[i] = (i16)q_clamp<i64>(((old[i] - mk) * g >> 8) + mc, -32768, 32767);
+    j_motion(cur, t, W, H, dx, dy);
+    mem_free(t);
   }
   bool fits_v43;  // version 43: the fits' forgetting by set (fits_init(), tm_init())
   bool fits_on;  // the fits made (fits_init(), at the first image: an
@@ -1637,9 +1683,9 @@ struct JModel : Model<f_DEC, LV> {
         {
           const int b0 = x0 / 8, b1 = (x1 + 7) / 8;
           auto bits = [](i32 v) -> i64 { return v ? 32 - __builtin_clz(q_abs(v)) : 0; };
-          auto cost = [&](int vx, int vy) -> i64 {
+          auto cost = [&](int vx, int vy, i64 lim) -> i64 {
             i64 c = 0;
-            for (int yb = y0 / 8; yb < (y1 + 7) / 8; yb++) {
+            for (int yb = y0 / 8; yb < (y1 + 7) / 8 && c < lim; yb++) {
               const short* v = mb + (sz)b0 * 64;
               if (!vx && !vy && cp) v = kp[0] + ((sz)yb * P.w + b0) * 64;
               else j_moved_row([&](int y) { return old + (sz)y * W; }, P.w, P.h, 1, 1, vx, vy, P, yb, mb, b0, b1);
@@ -1648,17 +1694,21 @@ struct JModel : Model<f_DEC, LV> {
             }
             return c;
           };
-          i64 bc = cost(bx, by);
+          i64 bc = cost(bx, by, (i64)1 << 62);
           const int cx = bx, cy = by;
-          auto tc = [&](int vx, int vy) {
-            if (vx < -2047 || vx > 2047 || vy < -2047 || vy > 2047) return;
-            const i64 c = cost(vx, vy);
-            if (c < bc) bc = c, bx = vx, by = vy;
+          int cv[9][2], nc = 0;
+          auto add = [&](int vx, int vy) {
+            if (q_abs(vx) <= 2047 && q_abs(vy) <= 2047) cv[nc][0] = vx, cv[nc][1] = vy, nc++;
           };
-          if (px != cx || py != cy) tc(px, py);
+          if (px != cx || py != cy) add(px, py);
           for (int oy = -1; oy <= 1; oy++)
             for (int ox = -1; ox <= 1; ox++)
-              if (ox || oy) tc(cx + ox, cy + oy);
+              if (ox || oy) add(cx + ox, cy + oy);
+          // (a candidate's sum stopped once past the best's)
+          for (int i = 0; i < nc; i++) {
+            const i64 c = cost(cv[i][0], cv[i][1], bc);
+            if (c < bc) bc = c, bx = cv[i][0], by = cv[i][1];
+          }
         }
         lm_v[2 * ((sz)ty * lm_nx + tx)] = (i16)bx, lm_v[2 * ((sz)ty * lm_nx + tx) + 1] = (i16)by;
       }
@@ -1684,16 +1734,21 @@ struct JModel : Model<f_DEC, LV> {
     // through it
     if (ji_tqt && ji_prec >= 8) {
       tn_init(ji_prec);
-      // (fitted as the kept part is and at the motion, the nearer per pixel
-      // taken: an exposure change misleads the motion search, which then
-      // runs again on the pixels through the curve)
+      // (fitted as the kept part is, at the motion and at the motion of the
+      // kept pixels matched to this part's mean and spread, the nearest per
+      // pixel taken: an exposure change misleads the motion search, which
+      // then runs again on the pixels through the curve)
       i64 r0[2], r1[2];
       tn_pk = tn_fit(p, pc, pk, (int)W, (int)H, 0, 0, 0, r0);
-      if (mx >> 2 || my >> 2) {
+      int nx = mx, ny = my;
+      tn_motion(pc, pk, (int)W, (int)H, nx, ny);
+      for (int k = 0; k < 2; k++) {
+        const int vx = (k ? nx : mx) >> 2, vy = (k ? ny : my) >> 2;
+        if ((!vx && !vy) || (k && vx == mx >> 2 && vy == my >> 2)) continue;
         i32 o0[17];
         memcpy(o0, tn_o[0], sizeof o0);
-        const bool t1 = tn_fit(p, pc, pk, (int)W, (int)H, mx >> 2, my >> 2, 0, r1);
-        if (r1[0] * r0[1] < r0[0] * r1[1]) tn_pk = t1;
+        const bool t1 = tn_fit(p, pc, pk, (int)W, (int)H, vx, vy, 0, r1);
+        if (r1[0] * r0[1] < r0[0] * r1[1]) tn_pk = t1, r0[0] = r1[0], r0[1] = r1[1];
         else memcpy(tn_o[0], o0, sizeof o0), tn_set(0);
       }
       if (tn_pk) for (sz i = 0; i < W * H; i++) pk[i] = (i16)tn_map(tn_y[0], pk[i]);
@@ -1730,6 +1785,24 @@ struct JModel : Model<f_DEC, LV> {
       if (tn_pk) {
         mx = my = 0;
         j_motion(pc, pk, (int)W, (int)H, mx, my);
+        // (and the curve fitted again at that motion, from the kept pixels,
+        // where through the curve they are nearer there than in place, if
+        // that takes them nearer)
+        const int ox = mx >> 2, oy = my >> 2;
+        i64 ra[2], rz[2];
+        if (ox || oy) tn_err(p, pc, pk, (int)W, (int)H, ox, oy, ra), tn_err(p, pc, pk, (int)W, (int)H, 0, 0, rz);
+        if ((ox || oy) && ra[0] * rz[1] < rz[0] * ra[1]) {
+          i16* pu = (i16*)mem_alloc(W * H * sizeof(i16));
+          for (int by = 0; by < p.h; by++) j_row_pixels(kp[0] + (sz)by * p.w * 64, kp_q[0], p.w, pu + (sz)by * 8 * W);
+          i32 o0[17];
+          memcpy(o0, tn_o[0], sizeof o0);
+          i64 rb[2];
+          tn_fit(p, pc, pu, (int)W, (int)H, ox, oy, 0, rb);
+          if (rb[0] * ra[1] < ra[0] * rb[1])
+            for (sz i = 0; i < W * H; i++) pk[i] = (i16)tn_map(tn_y[0], pu[i]);
+          else memcpy(tn_o[0], o0, sizeof o0), tn_set(0);
+          mem_free(pu);
+        }
       }
       for (int c = 1; c < npl && tn_pk; c++) {
         const JPlane& q = pl[c];
@@ -1807,14 +1880,14 @@ struct JModel : Model<f_DEC, LV> {
     // bits (a field fitted to unrelated pixels matches their DCs by chance:
     // the strips of a TIFF image); tiles of 16 pixels, 32 or 64 for an
     // image of more than 2^12 of them (each's motion costs bits)
-    const bool on = 10 * st * ns < 7 * ss * nt || !st || 20 * la < 19 * l0;
+    const bool on = 10 * st * ns < 7 * ss * nt || (!st && ss) || 20 * la < 19 * l0;
     if (ji_lmv && p.sx == 1 && p.sy == 1 && (sz)p.w * p.h >= 64) {
       for (lm_t = 16; lm_t < 64 && ((i64)p.w * 8 + lm_t - 1) / lm_t * (((i64)p.h * 8 + lm_t - 1) / lm_t) > 4096;) lm_t *= 2;
       lm_dim();
       lm_v = (i16*)mem_alloc((sz)lm_nx * lm_ny * 2 * sizeof(i16));
       lm_search(pc, pk, (int)W, (int)H, dx, dy, mx, my, tm_sq && !tn_pk);
       short* m = (short*)mem_alloc((sz)p.w * 64 * sizeof(short));
-      i64 ll = 0, sm = 0, sn = 0, sl = 0, sk = 0, ma = 0, m0 = 0;
+      i64 ll = 0, sm = 0, sn = 0, sl = 0, sk = 0, ma = 0, m0 = 0, fc = 0;
       for (int by = 0; by < p.h; by++) {
         lm_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p, kp[0], by, m, tm_sq && !tn_pk);
         for (int bx = 0; bx < p.w; bx++) {
@@ -1831,12 +1904,24 @@ struct JModel : Model<f_DEC, LV> {
       }
       mem_free(m);
       if (sn) sm = q_min<i64>(sm, tmp_dev(dc, sn));
+      // (and the field's motions: a sixteenth per tile of the motion
+      // predicted, else a half and a quarter per bit of each difference)
+      for (int ty = 0; ty < lm_ny; ty++)
+        for (int tx = 0; tx < lm_nx; tx++) {
+          int px, py;
+          lm_pred(tx, ty, dx, dy, px, py);
+          const i16* v = lm_v + 2 * ((sz)ty * lm_nx + tx);
+          fc += v[0] == px && v[1] == py ? 1 : 8 + 4 * (tn_bits(v[0] - px) + tn_bits(v[1] - py));
+        }
+      ll += fc / 16;
       if (20 * ll < 19 * lc && sn >= 256 && (on || 5 * ma < 4 * m0)) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, lm_pk = true;
       else mem_free(lm_v), lm_v = nullptr;
     }
     mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq);
-    // (st over nt blocks, ss over ns)
-    const int r = 10 * st * ns < 7 * ss * nt || !st || 20 * la < 19 * l0;
+    // (st over nt blocks, ss over ns; DCs the kept part gives exactly where
+    // the left neighbours do too, a flat image's, are no gain for the
+    // motion's and the curve's cost)
+    const int r = 10 * st * ns < 7 * ss * nt || (!st && ss) || 20 * la < 19 * l0;
     if (!r && lm_v) mem_free(lm_v), lm_v = nullptr, lm_pk = false;
     return r;
   }
