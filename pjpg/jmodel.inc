@@ -1656,14 +1656,18 @@ struct JModel : Model<f_DEC, LV> {
         };
         i64 best = -1;
         int bx = 0, by = 0;
+        // (a tile's vector within 2047, and within 4095 of the one
+        // predicted: the first tile's is the global motion, up to 4096)
+        auto fits = [&](int vx, int vy) { return q_abs(vx) <= 2047 && q_abs(vy) <= 2047 && q_abs(vx - px) <= 4095 && q_abs(vy - py) <= 4095; };
         auto try_ = [&](int vx, int vy) {
-          if (vx < -2047 || vx > 2047 || vy < -2047 || vy > 2047) return;
+          if (!fits(vx, vy)) return;
           const i64 pen = vx == px && vy == py ? 0 : lam + lam2 * (tn_bits(vx - px) + tn_bits(vy - py));
           if (best >= 0 && pen >= best) return;
           const i64 c = sad(vx, vy, best < 0 ? ((i64)1 << 62) : best - pen) + pen;
           if (best < 0 || c < best) best = c, bx = vx, by = vy;
         };
         try_(px, py), try_(gx, gy), try_(mx, my), try_(0, 0);
+        if (!fits(px, py)) try_(q_clamp(px, -2047, 2047), q_clamp(py, -2047, 2047));
         if (tx) try_(lm_v[2 * ((sz)ty * lm_nx + tx - 1)], lm_v[2 * ((sz)ty * lm_nx + tx - 1) + 1]);
         if (ty) try_(lm_v[2 * ((sz)(ty - 1) * lm_nx + tx)], lm_v[2 * ((sz)(ty - 1) * lm_nx + tx) + 1]);
         if (ty && tx + 1 < lm_nx) try_(lm_v[2 * ((sz)(ty - 1) * lm_nx + tx + 1)], lm_v[2 * ((sz)(ty - 1) * lm_nx + tx + 1) + 1]);
@@ -1711,7 +1715,7 @@ struct JModel : Model<f_DEC, LV> {
           const int cx = bx, cy = by;
           int cv[9][2], nc = 0;
           auto add = [&](int vx, int vy) {
-            if (q_abs(vx) <= 2047 && q_abs(vy) <= 2047) cv[nc][0] = vx, cv[nc][1] = vy, nc++;
+            if (fits(vx, vy)) cv[nc][0] = vx, cv[nc][1] = vy, nc++;
           };
           if (px != cx || py != cy) add(px, py);
           for (int oy = -1; oy <= 1; oy++)
