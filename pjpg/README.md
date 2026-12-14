@@ -406,7 +406,10 @@ frame, the compressor keeps an image, finds the motion to the next (in quarter p
 the model predicts that one's blocks from the kept one's pixels moved by it too (an AVI of 30
 frames of footage: 306,034 bytes instead of 315,763; made ones of 640x480, a still scene
 733,378 instead of 1,332,480, a pan 658,880 instead of 1,261,007; three photographs of
-3000x2000 a few pixels apart 877,949 instead of 1,255,046). An image after one of its shape
+3000x2000 a few pixels apart 877,949 instead of 1,255,046). The motion is searched within 256
+pixels (before, 32): a pan of 40 pixels a frame (six frames of 1280x720) takes 538,237 bytes
+instead of 888,323, two 3000x1800 crops of a photograph 120 pixels apart (a stereo pair's
+step, or a burst's) 1,561,522 instead of 2,055,304. An image after one of its shape
 but another size or form (a camera's preview after its photograph or before it, a picture
 saved again with other sampling), or inside it (its thumbnail), takes that one as context: the compressor keeps that
 one's pixels (a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no

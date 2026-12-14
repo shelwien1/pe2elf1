@@ -378,8 +378,9 @@ struct JScaler {
 // compressing: the motion (dx, dy) in quarter pixels by which pixels old
 // (W x H) best match cur (old's at (x + dx/4, y + dy/4) cur's at (x, y)):
 // the least mean absolute difference where they overlap, first of the
-// 4x4 means within 32 pixels, then within 3 pixels of that, then within
-// 3/4 of that (of at most about 2^18 means and 2^20 pixels)
+// 4x4 means within 32 pixels, and within 24 pixels of the 16x16 means'
+// best within 256 (the better of the two), then within 3 pixels of that,
+// then within 3/4 of that (of at most about 2^18 means and 2^20 pixels)
 static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int& dy) {
   const int w = W / 4, h = H / 4;
   int cs = 1, fs = 2;
@@ -420,6 +421,38 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
       i64 m = mad(a, b, w, h, cs, 4 * vx, 4 * vy);
       if (m >= 0 && (best < 0 || m < best)) best = m, cx = vx, cy = vy;
     }
+  // (the 16x16 means: a motion of more than 32 pixels, a burst's, a stereo
+  // pair's, found within 256)
+  const int w16 = w / 4, h16 = h / 4;
+  if (w16 >= 8 && h16 >= 8) {
+    int c16 = 1;
+    while ((i64)w16 * h16 > ((i64)c16 * c16) << 16) c16 *= 2;
+    i32* a16 = (i32*)mem_alloc((sz)w16 * h16 * 2 * sizeof(i32));
+    i32* b16 = a16 + (sz)w16 * h16;
+    for (int y = 0; y < h16; y++)
+      for (int x = 0; x < w16; x++) {
+        i32 s = 0, t = 0;
+        for (int k = 0; k < 16; k++) {
+          sz i = (sz)(4 * y + k / 4) * w + 4 * x + k % 4;
+          s += a[i], t += b[i];
+        }
+        a16[(sz)y * w16 + x] = s, b16[(sz)y * w16 + x] = t;
+      }
+    i64 b6 = -1;
+    int gx = 0, gy = 0;
+    for (int vy = -16; vy <= 16; vy++)
+      for (int vx = -16; vx <= 16; vx++) {
+        i64 m = mad(a16, b16, w16, h16, c16, 4 * vx, 4 * vy);
+        if (m >= 0 && (b6 < 0 || m < b6)) b6 = m, gx = vx, gy = vy;
+      }
+    mem_free(a16);
+    if (gx || gy)
+      for (int vy = 4 * gy - 6; vy <= 4 * gy + 6; vy++)
+        for (int vx = 4 * gx - 6; vx <= 4 * gx + 6; vx++) {
+          i64 m = mad(a, b, w, h, cs, 4 * vx, 4 * vy);
+          if (m >= 0 && (best < 0 || m < best)) best = m, cx = vx, cy = vy;
+        }
+  }
   mem_free(a);
   best = -1;
   int fx = 16 * cx, fy = 16 * cy;
@@ -1263,7 +1296,11 @@ struct JModel : Model<f_DEC, LV> {
     }
     if (mx || my) {
       short* m = (short*)mem_alloc((sz)p.w * 64 * sizeof(short));
-      i64 lt = 0, lm = 0, sm = 0;
+      i64 lt = 0, lm = 0, sm = 0, sn = 0, sl = 0, sk = 0;
+      // (the DCs' test over the blocks the kept part moved covers: those
+      // past its edges have no prediction from it, a large motion's many)
+      const int ox = mx >> 2, oy = my >> 2;
+      auto inside = [&](int bx, int by) { return 8 * bx + ox >= 0 && 8 * bx + ox + 9 <= (int)W && 8 * by + oy >= 0 && 8 * by + oy + 9 <= (int)H; };
       for (int by = 0; by < p.h; by++) {
         j_moved_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p.w, p.h, 1, 1, mx, my, p.q, by, m);
         for (int bx = 0; bx < p.w; bx++) {
@@ -1273,11 +1310,13 @@ struct JModel : Model<f_DEC, LV> {
             u32 a = q_abs((i32)c[j] - k[j]), b = q_abs((i32)c[j] - v[j]);
             lt += a ? 32 - __builtin_clz(a) : 0, lm += b ? 32 - __builtin_clz(b) : 0;
           }
-          sm += q_abs64((i64)c[0] - v[0]);
+          if (!inside(bx, by)) continue;
+          sm += q_abs64((i64)c[0] - v[0]), sn++;
+          if (bx && live(bx - 1, by)) sl += q_abs64((i64)c[0] - c[-64]), sk++;
         }
       }
       mem_free(m);
-      if (8 * lm < 7 * lt) st = sm, dx = mx, dy = my;
+      if (8 * lm < 7 * lt && sn >= 256) st = sm, nt = sn, ss = sl, ns = sk, dx = mx, dy = my;
     }
     mem_free(pk);
     // (st over nt blocks, ss over ns)
