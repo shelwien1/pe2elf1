@@ -79,6 +79,10 @@ static u64 j_blocks(int n, const JPlane* p);
 struct JPlane {
   int w, h;           // blocks (whole MCUs)
   i32 q[64];          // natural order, at least 1
+  // (q's reciprocals: n / q[k] = n qm[k] >> qs[k] for 0 <= n < 2^21,
+  // j_qrecip())
+  u64 qm[64];
+  u8 qs[64];
   bool luma;
   int sx, sy;         // luma blocks per block, across and down
   bool dc_coded, ac_coded;
@@ -162,16 +166,29 @@ static void j_cubic(i64 f, i64 u, i32* w) {
 // y + dy / (4 sy)) (sx, sy: luma pixels per pixel; between pixels, cubic,
 // rounded; past the edges, the edges'), and each block the DCT of its
 // pixels, quantized by q (rounded), clamped. The rows asked for are 11 in a
-// row.
+// row. (Blocks b0 to b1 - 1 of the row only, b1 < 0 its end: version 50)
+// n / d's reciprocals, d >= 1, for 0 <= n < 2^21: with 2^l >= d and s =
+// 21 + l, m = 2^s / d + 1 (rounded down), m d = 2^s + e, 0 < e <= d, and
+// n m / 2^s = n / d + n e / (d 2^s), the second below 1/d: floor(n m /
+// 2^s) = floor(n / d) (and n m < 2^43)
+static void j_qrecip(const i32* q, u64* m, u8* s) {
+  for (int k = 0; k < 64; k++) {
+    int l = 0;
+    while (((i64)1 << l) < q[k]) l++;
+    s[k] = (u8)(21 + l), m[k] = ((u64)1 << s[k]) / (u64)q[k] + 1;
+  }
+}
+// (quantized by the plane qp's q, rounded; the same as dividing)
 template <class R>
-static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, const i32* q, int by, short* out) {
+static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, const JPlane& qp, int by, short* out, int b0 = 0, int b1 = -1) {
+  const i32* q = qp.q;
   const int W = w * 8, H = h * 8, ux = 4 * sx, uy = 4 * sy;
   const int ox = dx >= 0 ? dx / ux : -((-dx + ux - 1) / ux), oy = dy >= 0 ? dy / uy : -((-dy + uy - 1) / uy);
   i32 wx[4], wy[4];
   j_cubic(dx - ox * ux, ux, wx), j_cubic(dy - oy * uy, uy, wy);
   const i16* r[11];
   for (int k = 0; k < 11; k++) r[k] = row((int)q_clamp<i64>((i64)by * 8 + oy - 1 + k, 0, H - 1));
-  for (int bx = 0; bx < w; bx++) {
+  for (int bx = b0; bx < (b1 < 0 ? w : b1); bx++) {
     sz xc[11];
     for (int k = 0; k < 11; k++) xc[k] = (sz)q_clamp<i64>((i64)bx * 8 + ox - 1 + k, 0, W - 1);
     // across, then down (|pixels| < 2^15, the weights' sizes sum below
@@ -192,7 +209,9 @@ static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, con
     // (|o| < 2^20)
     for (int k = 0; k < 64; k++) {
       const i32 v = (i32)o[k], qq = q[k];
-      d[k] = (short)q_clamp<i32>(v >= 0 ? (v + qq / 2) / qq : -((-v + qq / 2) / qq), -32767, 32767);
+      const u32 n = (u32)(v >= 0 ? v : -v) + (u32)(qq / 2);
+      const i32 t = n < (1u << 21) ? (i32)((n * qp.qm[k]) >> qp.qs[k]) : (i32)(n / (u32)qq);
+      d[k] = (short)q_clamp<i32>(v >= 0 ? t : -t, -32767, 32767);
     }
   }
 }
@@ -726,11 +745,12 @@ struct JModel : Model<f_DEC, LV> {
   JScaler scl[4];
   bool sc_on;
   // the kept part moved, while a part is coded (tmp_row()): the motion; per
-  // plane, its pixels' block rows kb at slot kb % 4 (mvtag kb), and the
+  // plane, its pixels' block rows kb at slot kb % mvn (mvtag kb), and the
   // row of blocks predicted
   int mv_dx, mv_dy;
   i16* mvpx[4];
-  int mvtag[4][4];
+  int mvn[4];
+  int* mvtag[4];
   short* mvrow[4];
   i64 gcfl[4][4];
   u64 nblocks;  // blocks coded (the mixers' rate)
@@ -757,6 +777,15 @@ struct JModel : Model<f_DEC, LV> {
   // pixels), offsets from the line through the knots in units of 2^tn_su;
   // compressing, tn_pk whether to and tn_o the offsets (tmp_pick())
   bool tn_on, tn_pk, ji_tqt;
+  // version 50: the kept part moved tile by tile (lm_on): tiles of lm_t x
+  // lm_t luma pixels (8 to 64; compressing, 16), lm_nx by lm_ny, each's
+  // motion lm_v (x, y; quarter luma pixels, as the part's); compressing,
+  // lm_pk whether to
+  bool lm_on, lm_pk, ji_lmv;
+  static const int kLmN = 152;
+  u16 lmc[kLmN][2];  // (the field's bits' counters, lm_bit())
+  int lm_t, lm_nx, lm_ny;
+  i16* lm_v;
   int ji_prec;
   int tn_lo, tn_sh, tn_su;
   i32 tn_y[4][17], tn_o[4][17];
@@ -767,6 +796,65 @@ struct JModel : Model<f_DEC, LV> {
   }
   void tn_set(int c) {
     for (int k = 0; k < 17; k++) tn_y[c][k] = q_clamp<i32>(tn_lo + (k << tn_sh) + (tn_o[c][k] << tn_su), -32768, 32767);
+  }
+  // version 50: the tiles (over the luma's blocks); a block's tile column
+  void lm_dim() {
+    lm_nx = (int)(((i64)pl[0].w * 8 * pl[0].sx + lm_t - 1) / lm_t), lm_ny = (int)(((i64)pl[0].h * 8 * pl[0].sy + lm_t - 1) / lm_t);
+  }
+  int lm_tx(const JPlane& p, int bx) const { return (int)q_min<i64>((i64)8 * bx * p.sx / lm_t, lm_nx - 1); }
+  int lm_ty(const JPlane& p, int by) const { return (int)q_min<i64>((i64)8 * by * p.sy / lm_t, lm_ny - 1); }
+  // a tile's motion predicted: the median of its left, above and
+  // above-right neighbours' (above-left at the last column), each
+  // missing one the left's or the above's, (gx, gy) the first tile's
+  // (sp: the neighbours' spread, x and y: |left - above| + |above -
+  // above-right|)
+  void lm_pred(int tx, int ty, int gx, int gy, int& px, int& py, int* sp = nullptr) const {
+    auto at = [&](int x, int y) { return lm_v + 2 * ((sz)y * lm_nx + x); };
+    if (sp) sp[0] = sp[1] = 0;
+    if (!ty) {
+      if (tx) px = at(tx - 1, 0)[0], py = at(tx - 1, 0)[1];
+      else px = gx, py = gy;
+      return;
+    }
+    const i16 *b = at(tx, ty - 1), *a = tx ? at(tx - 1, ty) : b, *c = tx + 1 < lm_nx ? at(tx + 1, ty - 1) : tx ? at(tx - 1, ty - 1) : b;
+    auto med = [](int u, int v, int w) { return q_max(q_min(u, v), q_min(q_max(u, v), w)); };
+    px = med(a[0], b[0], c[0]), py = med(a[1], b[1], c[1]);
+    if (sp)
+      for (int k = 0; k < 2; k++) sp[k] = q_abs(a[k] - b[k]) + q_abs(b[k] - c[k]);
+  }
+  // a bit of the field in context k: coded, learnt (two counters, fast
+  // and slow, their mean)
+  int lm_bit(int k, int b) {
+    u16* c = lmc[k];
+    const u32 p1 = ((u32)c[0] + c[1]) >> 1;
+    const u32 f = q_clamp<u32>((65536 - p1) >> 1, 64, 32704);
+    uint bb = (uint)b;
+    if (!f_DEC && this->tc_verbose) {
+      const u32 p12 = f >> 3;
+      this->tc_bits[STG_CTL] += pj_cost12[b ? 4096 - p12 : p12];
+    }
+    this->rc_Process(f, bb);
+    if (bb)
+      c[0] = (u16)(c[0] + ((65535 - c[0]) >> 4)), c[1] = (u16)(c[1] + ((65535 - c[1]) >> 7));
+    else
+      c[0] = (u16)(c[0] - (c[0] >> 4)), c[1] = (u16)(c[1] - (c[1] >> 7));
+    return (int)bb;
+  }
+  // row by of plane p's blocks predicted by the kept part (its pixels
+  // row(y), as j_moved_row()'s; its blocks kc) moved tile by tile: a run
+  // of blocks of one motion together, (0, 0) the kept blocks themselves
+  // if cp
+  template <class R>
+  void lm_row(R row, const JPlane& p, const short* kc, int by, short* out, bool cp) const {
+    const i16* t = lm_v + 2 * (sz)lm_ty(p, by) * lm_nx;
+    for (int bx = 0; bx < p.w;) {
+      const i16* v = t + 2 * lm_tx(p, bx);
+      int b1 = bx + 1;
+      while (b1 < p.w && t[2 * lm_tx(p, b1)] == v[0] && t[2 * lm_tx(p, b1) + 1] == v[1]) b1++;
+      if (!v[0] && !v[1] && cp) memcpy(out + (sz)bx * 64, kc + ((sz)by * p.w + bx) * 64, (sz)(b1 - bx) * 64 * sizeof(short));
+      else j_moved_row(row, p.w, p.h, p.sx, p.sy, v[0], v[1], p, by, out, bx, b1);
+      bx = b1;
+    }
   }
   // compressing: the offsets (tn_o[c]) of the curve that takes pixels of old
   // (at x + ox, y + oy) to those of cur (at x, y), every 2nd row and column
@@ -893,7 +981,9 @@ struct JModel : Model<f_DEC, LV> {
     lk_nc = 0, lk2_nc = 0, ltm_on = false;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
     tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false;
-    for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
+    for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
+    lm_v = nullptr, lm_on = lm_pk = ji_lmv = false, lm_t = 16, lm_nx = lm_ny = 0;
+    for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
     sc_on = false;
   }
   void tm_init() {
@@ -1004,6 +1094,7 @@ struct JModel : Model<f_DEC, LV> {
       p.w = ji.pw[c], p.h = ji.ph[c];
       // (a coefficient coded shifted right by sh: its step 2^sh times larger)
       for (int k = 0; k < 64; k++) p.q[k] = (ji.q[c][k] > 0 ? ji.q[c][k] : 1) << ji.sh[c][k];
+      j_qrecip(p.q, p.qm, p.qs);
       p.luma = c == 0;
       p.sx = ji.hs[0] / ji.hs[c] > 1 ? ji.hs[0] / ji.hs[c] : 1;
       p.sy = ji.vs[0] / ji.vs[c] > 1 ? ji.vs[0] / ji.vs[c] : 1;
@@ -1201,7 +1292,7 @@ struct JModel : Model<f_DEC, LV> {
     }
     if (kp_mode == 2) scaled_open();
     bool can = kp_nc == npl && kp_mode == 1;
-    tm_sq = true, tn_on = tn_pk = false;
+    tm_sq = true, tn_on = tn_pk = false, lm_on = lm_pk = false;
     for (int c = 0; c < npl && can; c++) {
       const JPlane& p = pl[c];
       can = kp_w[c] == p.w && kp_h[c] == p.h && kp_sx[c] == p.sx && kp_sy[c] == p.sy;
@@ -1210,7 +1301,7 @@ struct JModel : Model<f_DEC, LV> {
     if (!tm_sq && !ji.tqt) can = false;
     if (can) {
       int dx = 0, dy = 0;
-      ji_tqt = ji.tqt, ji_prec = ji.prec;
+      ji_tqt = ji.tqt, ji_prec = ji.prec, ji_lmv = ji.lmv;
       int on = ENC ? tmp_pick(dx, dy) : 0;
       on = (int)this->ctl(kCtlTmp, on);
       if (on < 0 || on > 1) err_raise("corrupt stream: a part's context flag %d", on);
@@ -1244,17 +1335,88 @@ struct JModel : Model<f_DEC, LV> {
             tn_set(c);
           }
         }
+        // version 50: whether the kept part moves tile by tile, and each
+        // tile's motion, in rows: whether it is the one predicted
+        // (lm_pred()), and if not, its differences from it (lm_bit())
+        if (ji.lmv) {
+          const i64 t = this->ctl(kCtlLmv, ENC && lm_pk);
+          if (t < 0 || t > 1) err_raise("corrupt stream: a part's motion field flag %lld", (long long)t);
+          lm_on = t;
+          if (lm_on) {
+            // (the tiles' size, 8 << z)
+            const i64 z = this->ctl(kCtlLmvT, ENC ? 31 - __builtin_clz((u32)lm_t) - 3 : 0);
+            if (z < 0 || z > 3) err_raise("corrupt stream: a part's tiles of size %lld", (long long)z);
+            lm_t = 8 << z;
+            lm_dim();
+            if (!lm_v) lm_v = (i16*)mem_alloc((sz)lm_nx * lm_ny * 2 * sizeof(i16));
+            u8* sf = (u8*)mem_alloc((sz)lm_nx * lm_ny);
+            for (int ty = 0; ty < lm_ny; ty++)
+              for (int tx = 0; tx < lm_nx; tx++) {
+                int px, py, sp[2];
+                lm_pred(tx, ty, dx, dy, px, py, sp);
+                const int pv[2] = {px, py};
+                i16* v = lm_v + 2 * ((sz)ty * lm_nx + tx);
+                // (whether the one predicted: in context of the
+                // neighbours' spread and the left's and the above's flags)
+                const int s2 = sp[0] + sp[1], sl = tx ? sf[(sz)ty * lm_nx + tx - 1] : 1, sa = ty ? sf[(sz)(ty - 1) * lm_nx + tx] : 1;
+                const int s = lm_bit((s2 ? s2 < 8 ? 1 : 2 : 0) * 4 + sl * 2 + sa, ENC && v[0] == px && v[1] == py);
+                sf[(sz)ty * lm_nx + tx] = (u8)s;
+                if (s) {
+                  v[0] = (i16)px, v[1] = (i16)py;
+                  continue;
+                }
+                // (else each difference: whether 0 (not y's if x's is), in
+                // context of its spread; its sign; its size's bits, 2^e <=
+                // |d| < 2^(e+1): e in unary, then the bits below its top)
+                i64 e[2];
+                for (int k = 0; k < 2; k++) {
+                  const i64 d = ENC ? (i64)v[k] - pv[k] : 0;
+                  const int cl = sp[k] ? sp[k] < 4 ? 1 : sp[k] < 16 ? 2 : 3 : 0;
+                  e[k] = pv[k];
+                  if (!(k && e[0] == px) && lm_bit(12 + k * 4 + cl, ENC && !d)) continue;
+                  const int ng = lm_bit(20 + k, ENC && d < 0);
+                  const i64 a = d < 0 ? -d : d;
+                  const int E = ENC ? 63 - __builtin_clzll((u64)a) : 0;
+                  int n = 0;
+                  while (n < 12 && lm_bit(22 + (k * 4 + cl) * 12 + q_min(n, 11), ENC && n < E)) n++;
+                  if (n >= 12) err_raise("corrupt stream: a tile's motion");
+                  i64 r = 1;
+                  for (int j = n - 1; j >= 0; j--) r = 2 * r + lm_bit(j == n - 1 ? 118 + k * 16 + n : 150 + k, ENC && (a >> j & 1));
+                  e[k] = pv[k] + (ng ? -r : r);
+                  if (e[k] < -2047 || e[k] > 2047) err_raise("corrupt stream: a tile's motion");
+                }
+                v[0] = (i16)e[0], v[1] = (i16)e[1];
+              }
+            mem_free(sf);
+          }
+        }
         if (!tm_on) tm_init();
         mv_dx = dx, mv_dy = dy;
         for (int c = 0; c < npl; c++) {
           JPlane& p = pl[c];
-          if (!dx && !dy && tm_sq && !tn_on) {
+          if (!dx && !dy && tm_sq && !tn_on && !lm_on) {
             p.prev = kp[c];
             continue;
           }
-          mvpx[c] = (i16*)mem_alloc((sz)p.w * 8 * 8 * 4 * sizeof(i16));
+          // (the block rows kept: 4; moved tile by tile, as many as a row
+          // of blocks takes from, its tiles' motions' rows apart, at most
+          // the plane's)
+          int n = 4;
+          if (lm_on) {
+            int lo = 0, hi = 0;
+            const int uy = 4 * p.sy;
+            for (sz i = 0; i < (sz)lm_nx * lm_ny; i++) {
+              const int v = lm_v[2 * i + 1], oy = v >= 0 ? v / uy : -((-v + uy - 1) / uy);
+              if (!i || oy < lo) lo = oy;
+              if (!i || oy > hi) hi = oy;
+            }
+            n = q_min((hi - lo + 10) / 8 + 2, p.h);
+          }
+          mvn[c] = n;
+          mvpx[c] = (i16*)mem_alloc((sz)p.w * 8 * 8 * n * sizeof(i16));
+          mvtag[c] = (int*)mem_alloc((sz)n * sizeof(int));
           mvrow[c] = (short*)mem_alloc((sz)p.w * 64 * sizeof(short));
-          for (int k = 0; k < 4; k++) mvtag[c][k] = -1;
+          for (int k = 0; k < n; k++) mvtag[c][k] = -1;
           p.prev = mvrow[c], p.prow = true;
         }
       }
@@ -1381,6 +1543,127 @@ struct JModel : Model<f_DEC, LV> {
   // Version 49: a kept part of other quantization is taken through its
   // pixels, requantized (tm_sq false), and its pixels can go through a tone
   // curve (tn_pk, tn_o)
+  // compressing, version 50: each tile's motion (lm_v), by which pixels old
+  // (W x H, the luma's, x8) best match cur: in rows, the least sum of the
+  // absolute differences over the tile (old's between pixels bilinear,
+  // past its edges the edges') and a penalty for a motion not the one
+  // predicted; of (gx, gy) (the motion taken), (mx, my) (found), none, the
+  // one predicted and the neighbours', then within 24 pixels of the best
+  // of them in 4x4 means, then within 2 pixels, a half and a quarter
+  void lm_search(const i16* cur, const i16* old, int W, int H, int gx, int gy, int mx, int my, bool cp) {
+    const JPlane& P = pl[0];
+    short* mb = (short*)mem_alloc((sz)P.w * 64 * sizeof(short));
+    const int w4 = W / 4, h4 = H / 4;
+    i32* a = (i32*)mem_alloc((sz)w4 * h4 * 2 * sizeof(i32));
+    i32* b = a + (sz)w4 * h4;
+    for (int y = 0; y < h4; y++)
+      for (int x = 0; x < w4; x++) {
+        i32 s = 0, t = 0;
+        for (int k = 0; k < 16; k++) {
+          const sz i = (sz)(4 * y + k / 4) * W + 4 * x + k % 4;
+          s += cur[i], t += old[i];
+        }
+        a[(sz)y * w4 + x] = s, b[(sz)y * w4 + x] = t;
+      }
+    const i64 lam = (i64)16 * lm_t * lm_t, lam2 = (i64)8 * lm_t * lm_t;
+    for (int ty = 0; ty < lm_ny; ty++)
+      for (int tx = 0; tx < lm_nx; tx++) {
+        const int x0 = tx * lm_t, y0 = ty * lm_t, x1 = q_min(W, x0 + lm_t), y1 = q_min(H, y0 + lm_t);
+        int px, py;
+        lm_pred(tx, ty, gx, gy, px, py);
+        // (the sum at (vx, vy) quarter pixels, times 16; past lim, lim)
+        auto sad = [&](int vx, int vy, i64 lim) -> i64 {
+          const int ix = vx >> 2, fx = vx & 3, iy = vy >> 2, fy = vy & 3;
+          const i32 w00 = (4 - fx) * (4 - fy), w01 = fx * (4 - fy), w10 = (4 - fx) * fy, w11 = fx * fy;
+          i64 s = 0;
+          const bool in = x0 + ix >= 0 && x1 + ix + 1 < W && y0 + iy >= 0 && y1 + iy + 1 < H;
+          for (int y = y0; y < y1 && s < lim; y++) {
+            const i16* r = cur + (sz)y * W;
+            if (in) {
+              const i16 *u = old + (sz)(y + iy) * W + ix, *d = u + W;
+              if (!fx && !fy)
+                for (int x = x0; x < x1; x++) s += 16 * q_abs((i32)r[x] - u[x]);
+              else
+                for (int x = x0; x < x1; x++) s += q_abs(16 * (i32)r[x] - (w00 * u[x] + w01 * u[x + 1] + w10 * d[x] + w11 * d[x + 1]));
+              continue;
+            }
+            const i16 *u = old + (sz)q_clamp(y + iy, 0, H - 1) * W, *d = old + (sz)q_clamp(y + iy + 1, 0, H - 1) * W;
+            for (int x = x0; x < x1; x++) {
+              const int xa = q_clamp(x + ix, 0, W - 1), xb = q_clamp(x + ix + 1, 0, W - 1);
+              s += q_abs(16 * (i32)r[x] - (w00 * u[xa] + w01 * u[xb] + w10 * d[xa] + w11 * d[xb]));
+            }
+          }
+          return s;
+        };
+        i64 best = -1;
+        int bx = 0, by = 0;
+        auto try_ = [&](int vx, int vy) {
+          if (vx < -2047 || vx > 2047 || vy < -2047 || vy > 2047) return;
+          const i64 pen = vx == px && vy == py ? 0 : lam + lam2 * (tn_bits(vx - px) + tn_bits(vy - py));
+          if (best >= 0 && pen >= best) return;
+          const i64 c = sad(vx, vy, best < 0 ? ((i64)1 << 62) : best - pen) + pen;
+          if (best < 0 || c < best) best = c, bx = vx, by = vy;
+        };
+        try_(px, py), try_(gx, gy), try_(mx, my), try_(0, 0);
+        if (tx) try_(lm_v[2 * ((sz)ty * lm_nx + tx - 1)], lm_v[2 * ((sz)ty * lm_nx + tx - 1) + 1]);
+        if (ty) try_(lm_v[2 * ((sz)(ty - 1) * lm_nx + tx)], lm_v[2 * ((sz)(ty - 1) * lm_nx + tx) + 1]);
+        if (ty && tx + 1 < lm_nx) try_(lm_v[2 * ((sz)(ty - 1) * lm_nx + tx + 1)], lm_v[2 * ((sz)(ty - 1) * lm_nx + tx + 1) + 1]);
+        // (the means: within 6 of the best's)
+        {
+          const int cx = (bx >= 0 ? bx + 8 : bx - 8) / 16, cy = (by >= 0 ? by + 8 : by - 8) / 16;
+          const int u0 = x0 / 4, u1 = (x1 + 3) / 4, v0 = y0 / 4, v1 = (y1 + 3) / 4;
+          i64 ms = -1;
+          int qx = cx, qy = cy;
+          for (int oy = cy - 6; oy <= cy + 6; oy++)
+            for (int ox = cx - 6; ox <= cx + 6; ox++) {
+              i64 s = 0;
+              for (int y = v0; y < v1 && (ms < 0 || s < ms); y++) {
+                const i32 *r = a + (sz)q_min(y, h4 - 1) * w4, *u = b + (sz)q_clamp(y + oy, 0, h4 - 1) * w4;
+                for (int x = u0; x < u1; x++) s += q_abs(r[q_min(x, w4 - 1)] - u[q_clamp(x + ox, 0, w4 - 1)]);
+              }
+              if (ms < 0 || s < ms) ms = s, qx = ox, qy = oy;
+            }
+          try_(16 * qx, 16 * qy);
+        }
+        for (int st = 8; st >= 1; st /= 2) {
+          const int cx = bx, cy = by;
+          for (int oy = -1; oy <= 1; oy++)
+            for (int ox = -1; ox <= 1; ox++)
+              if (ox || oy) try_(cx + st * ox, cy + st * oy);
+        }
+        // (then of that, the one predicted and that's 8 neighbours a quarter
+        // pixel away, the least sum of the sizes of its blocks' differences
+        // from the tile's: what the model sees)
+        {
+          const int b0 = x0 / 8, b1 = (x1 + 7) / 8;
+          auto bits = [](i32 v) -> i64 { return v ? 32 - __builtin_clz(q_abs(v)) : 0; };
+          auto cost = [&](int vx, int vy) -> i64 {
+            i64 c = 0;
+            for (int yb = y0 / 8; yb < (y1 + 7) / 8; yb++) {
+              const short* v = mb + (sz)b0 * 64;
+              if (!vx && !vy && cp) v = kp[0] + ((sz)yb * P.w + b0) * 64;
+              else j_moved_row([&](int y) { return old + (sz)y * W; }, P.w, P.h, 1, 1, vx, vy, P, yb, mb, b0, b1);
+              const short* k = P.coef + ((sz)yb * P.w + b0) * 64;
+              for (int i = 0; i < (b1 - b0) * 64; i++) c += bits((i32)k[i] - v[i]);
+            }
+            return c;
+          };
+          i64 bc = cost(bx, by);
+          const int cx = bx, cy = by;
+          auto tc = [&](int vx, int vy) {
+            if (vx < -2047 || vx > 2047 || vy < -2047 || vy > 2047) return;
+            const i64 c = cost(vx, vy);
+            if (c < bc) bc = c, bx = vx, by = vy;
+          };
+          if (px != cx || py != cy) tc(px, py);
+          for (int oy = -1; oy <= 1; oy++)
+            for (int ox = -1; ox <= 1; ox++)
+              if (ox || oy) tc(cx + ox, cy + oy);
+        }
+        lm_v[2 * ((sz)ty * lm_nx + tx)] = (i16)bx, lm_v[2 * ((sz)ty * lm_nx + tx) + 1] = (i16)by;
+      }
+    mem_free(a), mem_free(mb);
+  }
   int tmp_pick(int& dx, int& dy) {
     const JPlane& p = pl[0];
     dx = dy = 0;
@@ -1431,7 +1714,7 @@ struct JModel : Model<f_DEC, LV> {
             }
         if (n) tmp_dev(d, n, &g);
         for (int by = 0; by < p.h && sc < sv; by++) {
-          j_moved_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p.w, p.h, 1, 1, 0, 0, p.q, by, m);
+          j_moved_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p.w, p.h, 1, 1, 0, 0, p, by, m);
           for (int bx = 0; bx < p.w; bx++) {
             if (!live(bx, by)) continue;
             const short *c = p.coef + ((sz)by * p.w + bx) * 64, *k = kp[0] + ((sz)by * p.w + bx) * 64, *v = m + (sz)bx * 64;
@@ -1462,33 +1745,34 @@ struct JModel : Model<f_DEC, LV> {
         mem_free(a), mem_free(b);
       }
     }
-    mem_free(pc);
     // (K the kept blocks; of other quantization or through the tone curve,
     // their pixels requantized: the context at (0, 0), version 49)
     const short* K = kp[0];
     short* kq = nullptr;
     if (!tm_sq || tn_pk) {
       kq = (short*)mem_alloc((sz)p.w * p.h * 64 * sizeof(short));
-      for (int by = 0; by < p.h; by++) j_moved_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p.w, p.h, 1, 1, 0, 0, p.q, by, kq + (sz)by * p.w * 64);
+      for (int by = 0; by < p.h; by++) j_moved_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p.w, p.h, 1, 1, 0, 0, p, by, kq + (sz)by * p.w * 64);
       K = kq;
     }
     // (st, ss the DCs' differences, la, l0 the AC's sizes; dc the DCs'
     // pairs, this part's and the kept part's)
     auto bits = [](i32 v) -> i64 { return v ? 32 - __builtin_clz(q_abs(v)) : 0; };
-    i64 st = 0, ss = 0, nt = 0, ns = 0, la = 0, l0 = 0;
+    i64 st = 0, ss = 0, nt = 0, ns = 0, la = 0, l0 = 0, lz = 0;
     i32* dc = (i32*)mem_alloc((sz)p.w * p.h * 2 * sizeof(i32));
     for (int by = 0; by < p.h; by++)
       for (int bx = 0; bx < p.w; bx++) {
         if (!live(bx, by)) continue;
         const sz i = ((sz)by * p.w + bx) * 64;
-        st += q_abs64((i64)p.coef[i] - K[i]), dc[2 * nt] = p.coef[i], dc[2 * nt + 1] = K[i], nt++;
+        st += q_abs64((i64)p.coef[i] - K[i]), dc[2 * nt] = p.coef[i], dc[2 * nt + 1] = K[i], nt++, lz += bits((i32)p.coef[i] - K[i]);
         if (bx && live(bx - 1, by)) ss += q_abs64((i64)p.coef[i] - p.coef[i - 64]), ns++;
         for (int j = 1; j < 64; j++) la += bits((i32)p.coef[i + j] - K[i + j]), l0 += bits(p.coef[i + j]);
       }
     if (nt < 256) {
-      mem_free(dc), mem_free(pk), mem_free(kq);
+      mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq);
       return 0;
     }
+    lz += la;
+    i64 lc = lz;  // (the bits of the context taken)
     st = q_min<i64>(st, tmp_dev(dc, nt));
     if (mx || my) {
       short* m = (short*)mem_alloc((sz)p.w * 64 * sizeof(short));
@@ -1498,7 +1782,7 @@ struct JModel : Model<f_DEC, LV> {
       const int ox = mx >> 2, oy = my >> 2;
       auto inside = [&](int bx, int by) { return 8 * bx + ox >= 0 && 8 * bx + ox + 9 <= (int)W && 8 * by + oy >= 0 && 8 * by + oy + 9 <= (int)H; };
       for (int by = 0; by < p.h; by++) {
-        j_moved_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p.w, p.h, 1, 1, mx, my, p.q, by, m);
+        j_moved_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p.w, p.h, 1, 1, mx, my, p, by, m);
         for (int bx = 0; bx < p.w; bx++) {
           if (!live(bx, by)) continue;
           const short *c = p.coef + ((sz)by * p.w + bx) * 64, *k = K + ((sz)by * p.w + bx) * 64, *v = m + (sz)bx * 64;
@@ -1514,11 +1798,47 @@ struct JModel : Model<f_DEC, LV> {
       }
       mem_free(m);
       if (sn) sm = q_min<i64>(sm, tmp_dev(dc, sn));
-      if (8 * lm < 7 * lt && sn >= 256) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, dx = mx, dy = my;
+      if (8 * lm < 7 * lt && sn >= 256) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, dx = mx, dy = my, lc = lm;
     }
-    mem_free(dc), mem_free(pk), mem_free(kq);
+    // version 50: the kept part moved tile by tile (lm_search()), if its
+    // blocks' differences take under 19/20 the bits of those of the
+    // motion taken, and either the part takes the kept one as context
+    // without it or its AC coefficients' differences take under 4/5 their
+    // bits (a field fitted to unrelated pixels matches their DCs by chance:
+    // the strips of a TIFF image); tiles of 16 pixels, 32 or 64 for an
+    // image of more than 2^12 of them (each's motion costs bits)
+    const bool on = 10 * st * ns < 7 * ss * nt || !st || 20 * la < 19 * l0;
+    if (ji_lmv && p.sx == 1 && p.sy == 1 && (sz)p.w * p.h >= 64) {
+      for (lm_t = 16; lm_t < 64 && ((i64)p.w * 8 + lm_t - 1) / lm_t * (((i64)p.h * 8 + lm_t - 1) / lm_t) > 4096;) lm_t *= 2;
+      lm_dim();
+      lm_v = (i16*)mem_alloc((sz)lm_nx * lm_ny * 2 * sizeof(i16));
+      lm_search(pc, pk, (int)W, (int)H, dx, dy, mx, my, tm_sq && !tn_pk);
+      short* m = (short*)mem_alloc((sz)p.w * 64 * sizeof(short));
+      i64 ll = 0, sm = 0, sn = 0, sl = 0, sk = 0, ma = 0, m0 = 0;
+      for (int by = 0; by < p.h; by++) {
+        lm_row([&](int y) { return (const i16*)pk + (sz)y * W; }, p, kp[0], by, m, tm_sq && !tn_pk);
+        for (int bx = 0; bx < p.w; bx++) {
+          if (!live(bx, by)) continue;
+          const short *c = p.coef + ((sz)by * p.w + bx) * 64, *v = m + (sz)bx * 64;
+          ll += bits((i32)c[0] - v[0]);
+          for (int j = 1; j < 64; j++) {
+            const i64 b = bits((i32)c[j] - v[j]);
+            ll += b, ma += b, m0 += bits(c[j]);
+          }
+          sm += q_abs64((i64)c[0] - v[0]), dc[2 * sn] = c[0], dc[2 * sn + 1] = v[0], sn++;
+          if (bx && live(bx - 1, by)) sl += q_abs64((i64)c[0] - c[-64]), sk++;
+        }
+      }
+      mem_free(m);
+      if (sn) sm = q_min<i64>(sm, tmp_dev(dc, sn));
+      if (20 * ll < 19 * lc && sn >= 256 && (on || 5 * ma < 4 * m0)) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, lm_pk = true;
+      else mem_free(lm_v), lm_v = nullptr;
+    }
+    mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq);
     // (st over nt blocks, ss over ns)
-    return 10 * st * ns < 7 * ss * nt || !st || 20 * la < 19 * l0;
+    const int r = 10 * st * ns < 7 * ss * nt || !st || 20 * la < 19 * l0;
+    if (!r && lm_v) mem_free(lm_v), lm_v = nullptr, lm_pk = false;
+    return r;
   }
   // the row by of plane c's blocks predicted by the kept part moved
   void tmp_row(int c, int by) {
@@ -1529,7 +1849,7 @@ struct JModel : Model<f_DEC, LV> {
     const JPlane& p = pl[c];
     const sz W = (sz)p.w * 8;
     auto row = [&](int y) -> const i16* {
-      const int kb = y / 8, s = kb & 3;
+      const int kb = y / 8, s = kb % mvn[c];
       i16* r = mvpx[c] + (sz)s * 8 * W;
       if (mvtag[c][s] != kb) {
         j_row_pixels(kp[c] + (sz)kb * p.w * 64, kp_q[c], p.w, r), mvtag[c][s] = kb;
@@ -1538,13 +1858,17 @@ struct JModel : Model<f_DEC, LV> {
       }
       return r + (sz)(y & 7) * W;
     };
-    j_moved_row(row, p.w, p.h, p.sx, p.sy, mv_dx, mv_dy, p.q, by, mvrow[c]);
+    if (lm_on) lm_row(row, p, kp[c], by, mvrow[c], tm_sq && !tn_on);
+    else j_moved_row(row, p.w, p.h, p.sx, p.sy, mv_dx, mv_dy, p, by, mvrow[c]);
   }
   void tmp_close() {
     sc_on = false;
+    if (lm_v) mem_free(lm_v), lm_v = nullptr;
+    lm_on = lm_pk = false;
     for (int c = 0; c < 4; c++) {
       scl[c].Quit();
       if (mvpx[c]) mem_free(mvpx[c]), mvpx[c] = nullptr;
+      if (mvtag[c]) mem_free(mvtag[c]), mvtag[c] = nullptr;
       if (mvrow[c]) mem_free(mvrow[c]), mvrow[c] = nullptr;
     }
   }

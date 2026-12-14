@@ -162,9 +162,12 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // by that fraction of the distance; 47: an image nested in an APPn
 // segment whose end cuts it short recoded up to there (ctl(kCtlNest) the
 // rest of the segment plus 1); 48: an image of up to 2^24 blocks (2^22
-// before: entropy.inc's CAP_MAX_BLOCKS).
-// The decompressor reads versions 1 to 47 too, without what came later.
-const u8 kVersion = 49, kVersionMin = 1;
+// before: entropy.inc's CAP_MAX_BLOCKS); 49: the image kept taken as
+// context where its quantization tables differ (its pixels requantized),
+// and its pixels through a tone curve (JModel::tmp_open()); 50: the image
+// kept moved tile by tile, each tile's motion coded (JModel::lm_row()).
+// The decompressor reads versions 1 to 49 too, without what came later.
+const u8 kVersion = 50, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;
 // the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -535,6 +538,7 @@ struct JInfo {
   bool jfc;      // version 44: a lossless residual's centre the fast fit's (version 39's), a luma interior value's distance from the fit's
   bool jfw;      // version 46: in a mosaic, that centre a learnt fraction of the way to the fit's (JModel::ll_cw)
   bool tqt;      // version 49: a kept part of other quantization as context, through its pixels (JModel::tmp_open())
+  bool lmv;      // version 50: the kept part moved tile by tile (JModel::tmp_open())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -1882,6 +1886,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.jfc = ver >= 44;
     ji.jfw = ver >= 46;
     ji.tqt = ver >= 49;
+    ji.lmv = ver >= 50;
     scm.clear();
     jq_start();
     for (;;) {

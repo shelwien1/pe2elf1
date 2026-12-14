@@ -417,7 +417,14 @@ the compressor fits: crops of 896x700 at -1, 0 and +1 EV take 251,106 bytes inst
 same scene at another quality (frames re-encoded at alternating quality, a photograph saved
 again) takes it as context through its pixels, requantized (version 49): six 1280x720 frames
 of a pan at quality 80, 85 and 90 in turn take 593,073 bytes instead of 928,061, a crop at
-quality 95 after it at 90 90,699 instead of 194,642. An image after one of its shape
+quality 95 after it at 90 90,699 instead of 194,642. Since version 50 the kept image can move
+tile by tile: the compressor finds each 16x16 tile's motion (32 or 64 pixels square in an image
+of more than 4096 tiles), and the archive codes each against the median of its neighbours';
+seventeen clips of Xiph's test footage made motion JPEG (CIF at 30 frames, 720p at 12) take
+10,448,022 bytes instead of 11,956,448 (12.6 % less; a bus a camera follows 513,682 instead
+of 669,898, a talking head 297,500 instead of 349,603, a pan with trees passing near
+1,553,126 instead of 1,826,427), a 160x120 patch moving over a still photograph (30 frames of
+640x480) 153,660 instead of 194,212. An image after one of its shape
 but another size or form (a camera's preview after its photograph or before it, a picture
 saved again with other sampling), or inside it (its thumbnail), takes that one as context: the compressor keeps that
 one's pixels (a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no
@@ -469,7 +476,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x30 0x03                       magic, format version 49, level 3
+"PJPG" 0x30 0x03                       magic, format version 50, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -561,7 +568,12 @@ range-coded:
                 version 49 also where its quantization tables differ (its
                 pixels then requantized by the part's), and then whether its
                 pixels go through a tone curve, and if they do, each
-                component's 17 knots' offsets, each from the one before
+                component's 17 knots' offsets, each from the one before;
+                since version 50 then whether they move tile by tile, and if
+                they do, the tiles' size (8 to 64 luma pixels) and each
+                tile's motion, in rows: whether it is the median of its left,
+                above and above-right neighbours', and if not, its difference
+                from that
     resized:    then, where the image kept (kind 5: kept for one of its shape
                 after it, of another size or form, or for a smaller one inside
                 it) has as many components (or either is gray: the luma
@@ -659,7 +671,8 @@ fit's prediction; version 44: before the value families' and the fits' start was
 a mosaic's residual's centre moved a learnt fraction of the way to that fit's prediction;
 version 46: before a nested image that its segment's end cuts short was recoded; version 47:
 before an image of more than 2^22 blocks was; version 48: before an image took the one before
-of other quantization tables as context, or its pixels through a tone curve).
+of other quantization tables as context, or its pixels through a tone curve; version 49: before
+the image kept moved tile by tile).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

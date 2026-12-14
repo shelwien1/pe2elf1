@@ -141,20 +141,29 @@ static INLINE void j_loc_keep8(const i32* m, i32 v8, const i32* p, const i32* av
 #define JB(x, u) pj_dctb[(x) * 8 + (u)]
 
 // forward DCT of 8x8 pixels (1/8 units) into dequantized coefficients
+// (the basis even in x for even u, odd for odd u: B[7 - x][u] = (-1)^u
+// B[x][u], exactly; so each sum over x is one over x < 4 of the sums or
+// differences of x and 7 - x, the same sum)
 static void j_fdct(const i32* px, i64* out) {
   i64 tmp[64];
-  for (int y = 0; y < 8; y++)
+  for (int y = 0; y < 8; y++) {
+    const i32* r = px + y * 8;
+    i64 e[4], o[4];
+    for (int x = 0; x < 4; x++) e[x] = (i64)r[x] + r[7 - x], o[x] = (i64)r[x] - r[7 - x];
     for (int u = 0; u < 8; u++) {
-      i64 s = 0;
-      for (int x = 0; x < 8; x++) s += (i64)JB(x, u) * px[y * 8 + x];
-      tmp[y * 8 + u] = s;
+      const i64* a = u & 1 ? o : e;
+      tmp[y * 8 + u] = JB(0, u) * a[0] + JB(1, u) * a[1] + JB(2, u) * a[2] + JB(3, u) * a[3];
     }
-  for (int v = 0; v < 8; v++)
-    for (int u = 0; u < 8; u++) {
-      i64 s = 0;
-      for (int y = 0; y < 8; y++) s += (i64)JB(y, v) * tmp[y * 8 + u];
+  }
+  for (int u = 0; u < 8; u++) {
+    i64 e[4], o[4];
+    for (int y = 0; y < 4; y++) e[y] = tmp[y * 8 + u] + tmp[(7 - y) * 8 + u], o[y] = tmp[y * 8 + u] - tmp[(7 - y) * 8 + u];
+    for (int v = 0; v < 8; v++) {
+      const i64* a = v & 1 ? o : e;
+      const i64 s = JB(0, v) * a[0] + JB(1, v) * a[1] + JB(2, v) * a[2] + JB(3, v) * a[3];
       out[v * 8 + u] = (s + ((i64)1 << 28)) >> 29;
     }
+  }
 }
 // dequantized inverse DCT in 1/8 pixel units, without the DC
 // (only the nonzero coefficients and rows: the sums are exact, so their
