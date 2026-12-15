@@ -991,6 +991,7 @@ struct JModel : Model<f_DEC, LV> {
   bool fits_v51;  // version 51: the DC fits' six inputs more (fits_init(), code_block())
   bool fits_on;  // the fits made (fits_init(), at the first image: an
                  // archive of bytes alone needs none of their 800 KB)
+  u64 fits_prev;  // the blocks of the part before (planes_open(), version 60)
   // lossless images (code_ll()): the fits and the predictions' errors by
   // class, the samples coded (the mixers' rate), the tables' rows
   jols2 lfit[LL_NK];  // the fast and the slow fit (LL_FD, LL_FD2)
@@ -1041,7 +1042,7 @@ struct JModel : Model<f_DEC, LV> {
 
   void Init() {
     M::Init();
-    fits_on = false, fits_v43 = fits_v51 = false;
+    fits_on = false, fits_v43 = fits_v51 = false, fits_prev = 0;
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
     for (int i = 0; i < 2; i++)
@@ -1175,12 +1176,23 @@ struct JModel : Model<f_DEC, LV> {
   // --- the part's planes
   template <class JI>
   void planes_open(const JI& ji, short** coef) {
-    if (!fits_on) fits_v43 = ji.jfd, fits_v51 = ji.j51, fits_init();
     npl = ji.nc;
     // the tables' size from the image's (as komla-jpeg; a cut image's from
     // the blocks its scans reached), never shrinking
     u64 total = 0;
     for (int c = 0; c < npl; c++) total += ji.reached(c);
+    // (version 60: a part of 16 times the blocks of the one before or more
+    // starts the fits' sums again from their weights, as the first part
+    // from the table's: those the small part left weigh as much as a large
+    // part's first blocks would, a small image's before a photograph 1.5 %
+    // of it; PLAN.md section 16)
+    if (ji.jrp && fits_on && total >= 16 * fits_prev) {
+      for (auto& f : ls) f.reprime(1 << 11);
+      for (auto& f : els) f.reprime(1 << 10);
+      for (auto& f : dls) f.reprime(1 << 10);
+    }
+    fits_prev = total;
+    if (!fits_on) fits_v43 = ji.jfd, fits_v51 = ji.j51, fits_init();
     int b = 64 - __builtin_clzll(total ? total : 1) + PJ_CAPD;
     b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
     if (b > capb) capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b), this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);

@@ -138,6 +138,12 @@ struct jols {
     memcpy(w, p, sizeof(i32) * n);
     for (int i = 0; i < n; i++) A[(sz)i * n4 + i] = R, b[i] = (R * w[i]) >> 16;
   }
+  // (version 60) the sums started again from its weights as they are, as
+  // prime() would from a table's
+  void reprime(i64 R) {
+    memset(A, 0, (sz)n * n4 * sizeof(i64)), memset(b, 0, sizeof b);
+    for (int i = 0; i < n; i++) A[(sz)i * n4 + i] = R, b[i] = (R * w[i]) >> 16;
+  }
   void Quit() { mem_free(A), A = nullptr; }
   // the prediction from the inputs in, Q16 (kept for update()); in holds
   // n4 inputs, zeros past n

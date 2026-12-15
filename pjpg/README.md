@@ -1,8 +1,9 @@
 # pjpg
 
 A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in
-it (as bytes, or inside base64, hex or ASCII85 text or a C array's hex bytes: an email's
-attachments, a PostScript file's or a PDF's pictures, a program's) with a context-mixing
+it (as bytes, inside base64, hex or ASCII85 text or a C array's hex bytes, or inside a ZIP
+file's or a gzip file's deflate streams: an email's attachments, a PostScript file's or a
+PDF's pictures, a program's, an archive's) with a context-mixing
 model of their DCT coefficients (of a lossless or JPEG-LS image's samples: camera raw files,
 medical images), and codes every other byte with a byte model (a base64 block's decoded
 bytes rather than its text); `pjpg d` restores the file
@@ -475,7 +476,11 @@ photo-300x225.jpg, ..., photo.jpg) is the centre of a rectangle each takes: an 8
 photograph's four take 180,786 bytes instead of 182,587, a 600x800 one's 95,671 instead of
 97,935; and the compressor tells another photograph's image kept from the photograph's by
 their thumbnails, so one's sizes take each other after another's: eight such photographs'
-uploads one after another take 964,112 bytes instead of 1,011,746. An image stored on its side,
+uploads one after another take 964,112 bytes instead of 1,011,746. Copies of a photograph at
+other qualities one after another keep the finest of them as context for those after it,
+rather than the last (no change in the archive's format): the corpus's copies of A10 (twice,
+CMYK, quality 95 4:4:4, progressive 4:4:4, cut, quality 90 4:2:0), a text and a 4096x3072
+enlargement take 1,599,046 bytes instead of version 59's 2,097,168. An image stored on its side,
 its EXIF orientation 5 to 8 (a camera's portrait photograph), is coded transposed, as it is
 shown: the model's contexts favour upright content (version 19). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
@@ -504,8 +509,20 @@ programs hold their pictures): each byte "0x" and two hex digits of one case, a
 comma and a space or not between two, lines of one count of bytes (the first may start further
 on, as where the image starts inside an array; LF, CR LF or CR, a space before or not; one
 indent), a comma after the last or not: xxd -i's array of a 165,608-byte photograph (1,021,311
-bytes) takes 121,886 bytes instead of 167,535. Any other block of base64 (64 characters or
-more of either alphabet) is read the same way (no change in the archive's format): the JPEG
+bytes) takes 121,886 bytes instead of 167,535. Since version 60 so are the deflate streams of
+a ZIP file's entries and of a gzip file: where a ZIP entry's local header (deflated, not
+encrypted) or a gzip header starts a stream whose bytes hold FF D8 FF, and zlib's deflate()
+writes the stream again from them at one of its levels and memory levels (1 to 9 each; raw
+deflate, a 32 KB window, the default strategy), the bytes are coded in its place, and the
+decompressor deflates them again (`dfl.inc`: zlib 1.3's deflate, exact): a ZIP of three
+photographs that Python's zipfile wrote takes 991,875 bytes instead of 2,228,064 (the
+photographs as a tar, 991,862), as Info-ZIP's zip -6 wrote it 991,909 instead of 2,239,851, a
+tar of them that gzip -6 compressed 991,890 instead of 2,240,392, a 14.7 MB ZIP of 15
+photographs (some twice) and a text 5,405,248 instead of 13,589,565. GNU gzip's and
+Info-ZIP's deflate is the older one zlib's came from: on photographs their levels 6 and 9
+often write zlib's streams, level 1 not; a stream that zlib's deflate does not write stays
+bytes. Any other block of base64 (64 characters or more of either alphabet) is read the same
+way (no change in the archive's format): the JPEG
 images anywhere in its bytes are recoded, the bytes around them raw, and a block without one,
 of 128 bytes or more, is coded as its bytes where an order-0 estimate finds them cheaper than
 its text: an email with a PDF of two photographs attached takes 632,786 bytes instead of
@@ -540,7 +557,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x37 0x03                       magic, format version 59, level 3
+"PJPG" 0x37 0x03                       magic, format version 60, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -559,7 +576,8 @@ range-coded:
                                        5 JPEG image kept as pixels (version 9),
                                        6 text: base64 or hex (version 13),
                                          ASCII85 (version 53), a C array's hex
-                                         bytes (version 54),
+                                         bytes (version 54), a deflate stream
+                                         (version 60),
                                        7 gaps: the next part's image has them (version 22)
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class;
@@ -586,7 +604,9 @@ range-coded:
                 fourth powers: version 42; an edge value's centre a quarter
                 of the way from the blend to the fit's prediction, a DC
                 value's the fit's, and the fits forgetting 2^-7 (interior)
-                and 2^-5 (edges) at each solve: version 43; a luma value's
+                and 2^-5 (edges) at each solve: version 43; their sums started
+                again from their weights at a part of 16 times the blocks of
+                the part before or more: version 60; a luma value's
                 distance contexts the fit's prediction's: version 44; the values,
                 after the first rows of the archive's first plane of 4,096
                 blocks or more of
@@ -702,7 +722,8 @@ range-coded:
                 lines after the first; the encoding: base64, its URL alphabet,
                 hex in lower or upper case, base64 with "\/" for '/', ASCII85
                 (version 53), a C array's hex bytes (version 54: its lines'
-                length in bytes); what ends its lines; whether base64 is padded,
+                length in bytes), deflate (version 60: zlib's level and memory
+                level, which write the stream from the bytes); what ends its lines; whether base64 is padded,
                 ASCII85's four zero bytes 'z'; the column ASCII85's or the
                 array's first line starts at; the array's digits' case, whether
                 a space follows its commas within a line and at a line's end,
@@ -728,7 +749,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 58 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 59 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -775,7 +796,8 @@ a C array's hex bytes; version 54: before an image kept was turned or cut to the
 frame; version 55: before a gray image took the luma of a colour one kept before it;
 version 56: before an image of the kept one's shape that no transform gave its frame took
 that one's pixels; version 57: before an image of another shape took a rectangle of it;
-version 58: before that rectangle could be past its edges).
+version 58: before that rectangle could be past its edges; version 59: before deflate streams,
+and before a part of 16 times the blocks of the one before started the fits' sums again).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
