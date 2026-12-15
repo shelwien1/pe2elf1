@@ -2177,8 +2177,8 @@ bytes more over 37 files (the flag of a resized part's curve, one byte or two ea
 less for one); the web uploads' sets and clips (41) round-trip, 21 bytes more over 20 of them,
 the 19 clips and the 107 pairs, their archives version 63's but for the version byte, and the
 23 other files, 9 bytes more over 8; 36 inputs (version 63's 28, A10 with its log, inverted,
-gamma 2.2 at 576x432 and local gain maps, and 320x240 and 400x300 copies with 160x120 and
-100x75 ones) round-trip, and the no-FP build gives the release's archives of them, which ASan
+gamma 2.2 at 576x432 and local gain maps, two 320x240 copies with 160x120 ones and 400x300
+copies with 200x150 and 100x75 ones) round-trip, and the no-FP build gives the release's archives of them, which ASan
 and UBSan round-trip; 80 damaged copies of the 320x240 copies with their log and inverted maps
 (`test/damage.py input`, N=40, under ASan) and 80 of A10's with its log and local maps (release)
 round-trip; under ASan, the first's archive (21,976 bytes) damaged at every 5th byte: 13,191
