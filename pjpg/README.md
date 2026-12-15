@@ -486,7 +486,12 @@ photo-300x225.jpg, ..., photo.jpg) is the centre of a rectangle each takes: an 8
 photograph's four take 180,786 bytes instead of 182,587, a 600x800 one's 95,671 instead of
 97,935; and the compressor tells another photograph's image kept from the photograph's by
 their thumbnails, so one's sizes take each other after another's: eight such photographs'
-uploads one after another take 964,112 bytes instead of 1,011,746. Copies of a photograph at
+uploads one after another take 964,112 bytes instead of 1,011,746. Since version 64 the image
+kept, resampled, can go through a tone curve too, as one of the image's size can since version
+49: a gain map after its photograph (Ultra HDR's, ISO 21496-1's: a gray image of a quarter of
+its sides, its HDR rendition's gain over it, rising with its brightness) takes it as context
+so: A10 with a 288x216 gain map, the log of its highlights, takes 169,024 bytes instead of
+173,449 (the map 6,538 instead of 10,963; 11,103 alone). Copies of a photograph at
 other qualities one after another keep the finest of them as context for those after it,
 rather than the last (no change in the archive's format): the corpus's copies of A10 (twice,
 CMYK, quality 95 4:4:4, progressive 4:4:4, cut, quality 90 4:2:0), a text and a 4096x3072
@@ -560,7 +565,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x3F 0x03                       magic, format version 63, level 3
+"PJPG" 0x40 0x03                       magic, format version 64, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -695,7 +700,9 @@ range-coded:
                 after it, of another size or form, or for a smaller one inside
                 it) has as many components (or either is gray: the luma
                 alone), whether its pixels, resampled to the part's size, are
-                its context, and if they are, the kernel; then, in the image
+                its context, and if they are, the kernel (since version 64
+                then whether they go through a tone curve, and if they do,
+                each component's knots, as above); then, in the image
                 kept, how many times (1, 2, 4 or 8) its pixels are reduced
                 (version 9). Where the image kept is not of the part's shape,
                 first whether the part takes a rectangle of it, and if it
@@ -762,7 +769,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 62 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 63 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -813,7 +820,8 @@ version 58: before that rectangle could be past its edges; version 59: before a 
 times the blocks of the one before started the fits' sums again; version 60: before an ICC
 profile's 16-bit grid took the residuals of the grid before of its shape; version 61: before
 a nested image that goes on in the APP11 segments after its own was recoded; version 62:
-before an image in an XMP packet's base64 text was recoded).
+before an image in an XMP packet's base64 text was recoded; version 63: before an image kept,
+resampled, went through a tone curve).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

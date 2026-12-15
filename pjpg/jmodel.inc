@@ -267,6 +267,12 @@ static void j_row_reduced(const short* coef, const i32* q, int w, int s, i16* ou
       }
   }
 }
+// version 49: pixel v (x8) through a tone curve: 17 knots' values y at
+// lo + k 2^sh, linear between them (past them the first's or the last's)
+static INLINE i32 j_tone(const i32* y, i32 lo, int sh, i32 v) {
+  const i32 t = q_clamp<i32>(v - lo, 0, (16 << sh) - 1), k = t >> sh, f = t & ((1 << sh) - 1);
+  return y[k] + (((y[k + 1] - y[k]) * f + (1 << (sh - 1))) >> sh);
+}
 // version 9: the blocks of a plane (w x h blocks, of real size rw x rh
 // pixels) predicted from another plane's pixels px (pw x ph, reduced 2^s
 // times: of real size kw x kh before), larger or smaller, resampled with
@@ -277,7 +283,8 @@ static void j_row_reduced(const short* coef, const i32* q, int w, int s, i16* ou
 // (in 1/2^4 of 1/8 pixels) into a ring of nr rows, then down. Version
 // 58: rc, if given, the rectangle of px (in its real pixels, before the
 // reduction: x, y, width, height) resampled to the plane, in place of the
-// whole of it
+// whole of it. Version 64: the pixels through a tone curve (tone()) before
+// their DCT
 struct JScaler {
   struct Span {
     int j0, n;
@@ -288,8 +295,11 @@ struct JScaler {
   const i32* q;
   Span *sx, *sy;
   i32 *wt, *hz;
+  const i32* tny;  // (version 64: the curve's knots' values, null if none)
+  int tlo, tsh;
 
-  void Init() { sx = nullptr, wt = hz = nullptr; }
+  void Init() { sx = nullptr, wt = hz = nullptr, tny = nullptr; }
+  void tone(const i32* y, int lo, int sh) { tny = y, tlo = lo, tsh = sh; }
   void Quit() {
     mem_free(hz), mem_free(wt), mem_free(sx);
     Init();
@@ -359,6 +369,21 @@ struct JScaler {
   }
   // row by of blocks into out (w blocks)
   void row(int by, short* out) {
+    pixels(by, [&](int bx, i32* b) {
+      if (tny)
+        for (int k = 0; k < 64; k++) b[k] = j_tone(tny, tlo, tsh, b[k]);
+      i64 o[64];
+      j_fdct(b, o);
+      short* d = out + (sz)bx * 64;
+      for (int k = 0; k < 64; k++) {
+        const i32 v = (i32)q_clamp<i64>(o[k], -((i64)1 << 30), (i64)1 << 30), qq = q[k];
+        d[k] = (short)q_clamp<i32>(v >= 0 ? (v + qq / 2) / qq : -((-v + qq / 2) / qq), -32767, 32767);
+      }
+    });
+  }
+  // row by of blocks' pixels (x8), each block's to f(bx, its 64)
+  template <class F>
+  void pixels(int by, F f) {
     int lo, hi;
     rows(by, lo, hi);
     if (lo < rb || lo > re) rb = re = lo;
@@ -384,13 +409,7 @@ struct JScaler {
         }
         for (int x = 0; x < 8; x++) b[y * 8 + x] = (i32)q_clamp<i64>(j_div_round(a[x], (i64)1 << 18), -((i64)1 << 20), (i64)1 << 20);
       }
-      i64 o[64];
-      j_fdct(b, o);
-      short* d = out + (sz)bx * 64;
-      for (int k = 0; k < 64; k++) {
-        const i32 v = (i32)q_clamp<i64>(o[k], -((i64)1 << 30), (i64)1 << 30), qq = q[k];
-        d[k] = (short)q_clamp<i32>(v >= 0 ? (v + qq / 2) / qq : -((-v + qq / 2) / qq), -32767, 32767);
-      }
+      f(bx, b);
     }
   }
 };
@@ -822,7 +841,7 @@ struct JModel : Model<f_DEC, LV> {
   // component's 17 knots at tn_lo + k 2^tn_sh, their values tn_y (x8
   // pixels), offsets from the line through the knots in units of 2^tn_su;
   // compressing, tn_pk whether to and tn_o the offsets (tmp_pick())
-  bool tn_on, tn_pk, ji_tqt;
+  bool tn_on, tn_pk, ji_tqt, ji_stn;  // (ji_stn: version 64, a curve for a part resampled too, scaled_open())
   // version 50: the kept part moved tile by tile (lm_on): tiles of lm_t x
   // lm_t luma pixels (8 to 64; compressing, 16), lm_nx by lm_ny, each's
   // motion lm_v (x, y; quarter luma pixels, as the part's); compressing,
@@ -836,12 +855,24 @@ struct JModel : Model<f_DEC, LV> {
   int tn_lo, tn_sh, tn_su;
   i32 tn_y[4][17], tn_o[4][17];
   void tn_init(int prec) { tn_lo = -(1 << (prec + 2)), tn_sh = prec - 1, tn_su = prec - 6; }
-  INLINE i32 tn_map(const i32* y, i32 v) const {
-    const i32 t = q_clamp<i32>(v - tn_lo, 0, (16 << tn_sh) - 1), k = t >> tn_sh, f = t & ((1 << tn_sh) - 1);
-    return y[k] + (((y[k + 1] - y[k]) * f + (1 << (tn_sh - 1))) >> tn_sh);
-  }
+  INLINE i32 tn_map(const i32* y, i32 v) const { return j_tone(y, tn_lo, tn_sh, v); }
   void tn_set(int c) {
     for (int k = 0; k < 17; k++) tn_y[c][k] = q_clamp<i32>(tn_lo + (k << tn_sh) + (tn_o[c][k] << tn_su), -32768, 32767);
+  }
+  // the curve's knots' offsets, of n components (the first, then each from
+  // the one before: 2v, or -2v - 1 if negative; ctl(kCtlToneV))
+  void tn_code(int n) {
+    for (int c = 0; c < n; c++) {
+      i64 o = 0;
+      for (int k = 0; k < 17; k++) {
+        const i64 d = ENC ? (i64)tn_o[c][k] - o : 0;
+        const i64 z = this->ctl(kCtlToneV, d >= 0 ? 2 * d : -2 * d - 1);
+        o += z & 1 ? -(z >> 1) - 1 : z >> 1;
+        if (z < 0 || o < -512 || o > 512) err_raise("corrupt stream: a part's tone curve");
+        tn_o[c][k] = (i32)o;
+      }
+      tn_set(c);
+    }
   }
   // version 50: the tiles (over the luma's blocks); a block's tile column
   void lm_dim() {
@@ -914,6 +945,11 @@ struct JModel : Model<f_DEC, LV> {
   bool tn_fit(const JPlane& P, const i16* cur, const i16* old, int W, int H, int ox, int oy, int c, i64* r = nullptr, const u8* bad = nullptr) {
     // (a block before the cut, and not one bad marks)
     auto live = [&](int x, int y) { return (!P.cut_on || !P.cut_dc || P.cut_mcu(x >> 3, y >> 3) < P.cut_k) && (!bad || !bad[(sz)(y >> 3) * (W >> 3) + (x >> 3)]) && !P.gap_dead(x >> 3, y >> 3); };
+    return tn_fit_px(live, cur, old, W, H, ox, oy, c, r);
+  }
+  // (of the pixels live(x, y) takes)
+  template <class L>
+  bool tn_fit_px(L live, const i16* cur, const i16* old, int W, int H, int ox, int oy, int c, i64* r) {
     i64 m0[17] = {}, m1[17] = {}, b[17] = {};  // (m0 the diagonal, m1 the one right of it)
     const int ds = tn_sh - 7, D = 1 << tn_sh;
     const int y0 = q_max(0, -oy), y1 = q_min(H, H - oy), x0 = q_max(0, -ox), x1 = q_min(W, W - ox);
@@ -1056,7 +1092,7 @@ struct JModel : Model<f_DEC, LV> {
     memset(vdec_, -1, sizeof vdec_);
     memset(vsq_, 0, sizeof vsq_);
     tcon_ = false;
-    tm_sq = true, tn_on = tn_pk = ji_tqt = false, ji_prec = 8;
+    tm_sq = true, tn_on = tn_pk = ji_tqt = ji_stn = false, ji_prec = 8;
     npl = 0;
     nsamp = 0;
     lcapb = 0;
@@ -1394,6 +1430,7 @@ struct JModel : Model<f_DEC, LV> {
   template <class JI>
   int tmp_open(const JI& ji) {
     const int keep = ji.keep;
+    ji_stn = ji.stn, ji_prec = ji.prec;
     for (int c = 0; c < npl; c++) {
       cur_rw[c] = ((i64)ji.X * ji.hs[c] + ji.maxh - 1) / ji.maxh;
       cur_rh[c] = ((i64)ji.Y * ji.vs[c] + ji.maxv - 1) / ji.maxv;
@@ -1490,18 +1527,7 @@ struct JModel : Model<f_DEC, LV> {
           if (t < 0 || t > 1) err_raise("corrupt stream: a part's tone flag %lld", (long long)t);
           tn_on = t;
           if (tn_on && ji.prec < 8) err_raise("corrupt stream: a tone curve at %d bits", ji.prec);
-          if (tn_on) tn_init(ji.prec);
-          for (int c = 0; c < npl && tn_on; c++) {
-            i64 o = 0;
-            for (int k = 0; k < 17; k++) {
-              const i64 d = ENC ? (i64)tn_o[c][k] - o : 0;
-              const i64 z = this->ctl(kCtlToneV, d >= 0 ? 2 * d : -2 * d - 1);
-              o += z & 1 ? -(z >> 1) - 1 : z >> 1;
-              if (z < 0 || o < -512 || o > 512) err_raise("corrupt stream: a part's tone curve");
-              tn_o[c][k] = (i32)o;
-            }
-            tn_set(c);
-          }
+          if (tn_on) tn_init(ji.prec), tn_code(npl);
         }
         // version 50: whether the kept part moves tile by tile, and each
         // tile's motion, in rows: whether it is the one predicted
@@ -1607,7 +1633,12 @@ struct JModel : Model<f_DEC, LV> {
   // from the left neighbours, on average), then ctl(kCtlKern) the kernel
   // it is resampled with (JScaler; the compressor's: the one whose luma
   // prediction differs from this part's by the fewest bits, over every 4th
-  // row of blocks, of 64 rows or more; the context's test over those too)
+  // row of blocks, of 64 rows or more; the context's test over those too).
+  // Version 64: then ctl(kCtlTone) whether its pixels go through a tone
+  // curve, and its knots (tn_code(), each of its components': the
+  // compressor's, the curve tn_fit() fits to every 4th row of blocks, if
+  // the luma's takes the pixels 1/10 nearer and the context's test passes
+  // with it, in a part of 256 luma blocks or more)
   void scaled_open() {
     const int nk = kp_nc < npl ? kp_nc : npl;
     bool can = kp_nc == npl || nk == 1;
@@ -1620,6 +1651,37 @@ struct JModel : Model<f_DEC, LV> {
       scl[c].open((const i16*)kp[c], kp_pw[c], kp_ph[c], kp_s, kp_rw[c], kp_rh[c], cur_rw[c], cur_rh[c], p.w, p.h, p.q, kern, ks_on ? rc : nullptr);
     };
     int on = 0, kern = 0;
+    bool stn = false;
+    // (compressing, version 64: the curve that takes the kept part's pixels
+    // resampled with kernel kern to this part's, over every bs-th row of
+    // blocks, each component's; whether the luma's takes them 1/10 nearer)
+    auto tone_fit = [&](int kern, int bs) {
+      tn_init(ji_prec);
+      for (int c = 0; c < nk; c++) {
+        const JPlane& p = pl[c];
+        const int b = c ? (p.h >= 64 ? 4 : 1) : bs, nr = (p.h + b - 1) / b;
+        const sz W = (sz)p.w * 8;
+        i16* pc = (i16*)mem_alloc(W * 8 * nr * 2 * sizeof(i16));
+        i16* pk = pc + W * 8 * nr;
+        open(c, kern);
+        for (int by = 0, i = 0; by < p.h; by += b, i++) {
+          j_row_pixels(p.coef + (sz)by * p.w * 64, p.q, p.w, pc + (sz)i * 8 * W);
+          i16* o = pk + (sz)i * 8 * W;
+          scl[c].pixels(by, [&](int bx, const i32* px) {
+            for (int k = 0; k < 64; k++) o[(sz)(k >> 3) * W + (sz)bx * 8 + (k & 7)] = (i16)q_clamp<i32>(px[k], -32768, 32767);
+          });
+        }
+        scl[c].Quit();
+        auto live = [&](int x, int y) {
+          const int bx = x >> 3, by = (y >> 3) * b;
+          return (!p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k) && !p.gap_dead(bx, by);
+        };
+        const bool t = tn_fit_px(live, pc, pk, (int)W, 8 * nr, 0, 0, c, nullptr);
+        mem_free(pc);
+        if (!c && !t) return false;
+      }
+      return true;
+    };
     if (ENC) {
       const JPlane& p = pl[0];
       const sz rn = (sz)p.w * 64;
@@ -1650,6 +1712,19 @@ struct JModel : Model<f_DEC, LV> {
       i64 cv[4];  // (version 59: of the blocks a rectangle around the kept part covers)
       if (ks_on) ks_cover(ks_r, cv);
       on = tmp_dc_pick(dc[0], bs, ks_on ? cv : nullptr);
+      // (version 64: in a part of 256 luma blocks at least (a smaller one's
+      // curve takes more bits than it saves), the DCs through the curve,
+      // its context's test)
+      if (ji_stn && ji_prec >= 8 && (i64)p.w * p.h >= 256 && tone_fit(kern, bs)) {
+        open(0, kern);
+        scl[0].tone(tn_y[0], tn_lo, tn_sh);
+        for (int by = 0; by < p.h; by += bs) {
+          scl[0].row(by, r);
+          for (int bx = 0; bx < p.w; bx++) dc[1][(sz)by * p.w + bx] = r[(sz)bx * 64];
+        }
+        scl[0].Quit();
+        if (tmp_dc_pick(dc[1], bs, ks_on ? cv : nullptr)) on = 1, stn = true;
+      }
       mem_free(dcb), mem_free(r);
     }
     on = (int)this->ctl(kCtlTmp, on);
@@ -1657,9 +1732,17 @@ struct JModel : Model<f_DEC, LV> {
     if (!on) return;
     kern = (int)this->ctl(kCtlKern, kern);
     if (kern < 0 || kern > 3) err_raise("corrupt stream: a part's kernel %d", kern);
+    bool tone = false;
+    if (ji_stn && ji_prec >= 8) {
+      const i64 t = this->ctl(kCtlTone, ENC && stn);
+      if (t < 0 || t > 1) err_raise("corrupt stream: a part's tone flag %lld", (long long)t);
+      tone = t;
+      if (tone) tn_init(ji_prec), tn_code(nk);
+    }
     if (!tm_on) tm_init();
     for (int c = 0; c < nk; c++) {
       open(c, kern);
+      if (tone) scl[c].tone(tn_y[c], tn_lo, tn_sh);
       mvrow[c] = (short*)mem_alloc((sz)pl[c].w * 64 * sizeof(short));
       pl[c].prev = mvrow[c], pl[c].prow = true;
     }
