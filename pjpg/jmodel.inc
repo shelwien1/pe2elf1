@@ -2795,7 +2795,26 @@ struct JModel : Model<f_DEC, LV> {
     }
     tcon_ = false;
     const int keep = ji.tmp ? tmp_open(ji) : 0;
-    for (int c = 0; c < npl; c++) {
+    // version 65: where the part takes the kept part's blocks as they are
+    // (not moved, its quantization, through no curve; turned or cut to its
+    // frame or not), ctl(kCtlSame) 1 if its coefficients are those exactly
+    // (an image again, a still frame of footage, a copy whose metadata
+    // alone changed, jpegtran's copy turned or cut), and they are copied
+    // (its edges are then not kept for a later part to continue: they hold
+    // what coding learnt)
+    bool same = false;
+    if (ji.same && tcon_ && !sc_on && !mv_dx && !mv_dy && tm_sq && !tn_on && !lm_on && !ji.cut && kp_mode == 1 && kp_nc == npl) {
+      bool eq = ENC;
+      for (int c = 0; c < npl && eq; c++) eq = !memcmp(pl[c].coef, kp[c], (sz)pl[c].w * pl[c].h * 64 * sizeof(short));
+      const i64 t = this->ctl(kCtlSame, eq);
+      if (t < 0 || t > 1) err_raise("corrupt stream: a part's copy flag %lld", (long long)t);
+      same = t;
+      for (int c = 0; c < npl && same; c++) {
+        if (!ENC) memcpy(pl[c].coef, kp[c], (sz)pl[c].w * pl[c].h * 64 * sizeof(short));
+        nblocks += (u64)pl[c].w * pl[c].h;
+      }
+    }
+    for (int c = 0; c < npl && !same; c++) {
       JPlane& P = pl[c];
       // (version 15) the archive's first plane of each index with kVtMin
       // blocks or more (version 16: and quantized finely, vfine()): its
@@ -2873,7 +2892,7 @@ struct JModel : Model<f_DEC, LV> {
     this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
     this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
     vmeter(false);
-    if (ji.stitch) edge_push(npl && pl[0].lft);
+    if (ji.stitch && !same) edge_push(npl && pl[0].lft);
     if (keep) tmp_keep(keep);
     tmp_close();
     planes_close();

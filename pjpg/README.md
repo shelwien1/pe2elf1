@@ -491,7 +491,13 @@ kept, resampled, can go through a tone curve too, as one of the image's size can
 49: a gain map after its photograph (Ultra HDR's, ISO 21496-1's: a gray image of a quarter of
 its sides, its HDR rendition's gain over it, rising with its brightness) takes it as context
 so: A10 with a 288x216 gain map, the log of its highlights, takes 169,024 bytes instead of
-173,449 (the map 6,538 instead of 10,963; 11,103 alone). Copies of a photograph at
+173,449 (the map 6,538 instead of 10,963; 11,103 alone). Since version 65 an image whose
+coefficients are those of the image kept exactly (the same image again, a copy whose metadata
+alone changed, a still clip's frame, jpegtran's copy turned, flipped or cut on the block grid)
+is copied rather than coded, in the time of a comparison: A10 twice takes 614,036 bytes instead
+of 623,055 (613,986 alone) and half the time, with its copy rotated 90 degrees 614,016 instead
+of 624,433, a clip of a still photograph's 30 frames 33,634 instead of 41,425, decompressed 16
+times as fast. Copies of a photograph at
 other qualities one after another keep the finest of them as context for those after it,
 rather than the last (no change in the archive's format): the corpus's copies of A10 (twice,
 CMYK, quality 95 4:4:4, progressive 4:4:4, cut, quality 90 4:2:0), a text and a 4096x3072
@@ -565,7 +571,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x40 0x03                       magic, format version 64, level 3
+"PJPG" 0x41 0x03                       magic, format version 65, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -695,7 +701,11 @@ range-coded:
                 they do, the tiles' size (8 to 64 luma pixels) and each
                 tile's motion, in rows: whether it is the median of its left,
                 above and above-right neighbours', and if not, its difference
-                from that
+                from that; since version 65 then, where its blocks are the
+                context as they are (not moved, of the part's quantization
+                tables, through no curve, not moving by tiles), whether the
+                part's coefficients are theirs exactly, and if they are,
+                nothing more of them is coded: they are copied
     resized:    then, where the image kept (kind 5: kept for one of its shape
                 after it, of another size or form, or for a smaller one inside
                 it) has as many components (or either is gray: the luma
@@ -769,7 +779,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 63 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 64 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -821,7 +831,8 @@ times the blocks of the one before started the fits' sums again; version 60: bef
 profile's 16-bit grid took the residuals of the grid before of its shape; version 61: before
 a nested image that goes on in the APP11 segments after its own was recoded; version 62:
 before an image in an XMP packet's base64 text was recoded; version 63: before an image kept,
-resampled, went through a tone curve).
+resampled, went through a tone curve; version 64: before an image whose coefficients are those
+of the image kept was copied).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

@@ -208,8 +208,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // xmpGImg thumbnail's): PjCoro::nest_b64(), kCtlNest64, kCtlNest64F.
 // 64: a kept part resampled to a part of another size through a tone
 // curve (a gain map after its photograph: JModel::scaled_open()).
-// The decompressor reads versions 1 to 63 too, without what came later.
-const u8 kVersion = 64, kVersionMin = 1;
+// 65: a part whose coefficients are those of the kept part it takes as
+// context, copied (an image again: JModel::code_planes(), kCtlSame).
+// The decompressor reads versions 1 to 64 too, without what came later.
+const u8 kVersion = 65, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -806,6 +808,7 @@ struct JInfo {
   bool ksx;      // version 59: that rectangle past the kept part's edges, around it (JModel::ks_valid())
   bool jrp;      // version 60: a part of 16 times the blocks of the one before starts the fits' sums again (JModel::planes_open())
   bool stn;      // version 64: a kept part resampled through a tone curve (a gain map after its photograph: JModel::scaled_open())
+  bool same;     // version 65: a part whose coefficients are the kept part's, copied (JModel::code_planes())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -2691,6 +2694,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.ksx = ver >= 59;
     ji.jrp = ver >= 60;
     ji.stn = ver >= 64;
+    ji.same = ver >= 65;
     scm.clear();
     jq_start();
     for (;;) {
