@@ -202,9 +202,12 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // before of its shape and kind, or that grid's bytes where it is that
 // grid exactly (PjCoro::icc_gref(), kCtlIccCopy); 62: a nested image
 // continued in the APP11 segments after its own, a JUMBF box's (JPEG XT's
-// and C2PA's: PjCoro::nest_gather(), nest_next(), kCtlNestK, kCtlNestC).
-// The decompressor reads versions 1 to 61 too, without what came later.
-const u8 kVersion = 62, kVersionMin = 1;
+// and C2PA's: PjCoro::nest_gather(), nest_next(), kCtlNestK, kCtlNestC); 63:
+// a nested image as base64 text in an APP1 segment, an XMP packet's (Google
+// Camera's GImage:Data, going on in the Extended XMP segments after; an
+// xmpGImg thumbnail's): PjCoro::nest_b64(), kCtlNest64, kCtlNest64F.
+// The decompressor reads versions 1 to 62 too, without what came later.
+const u8 kVersion = 63, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -951,6 +954,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // pieces after the first npieces[r0] on, nr of them, each past kh bytes
   // of its segment (the box's header again); compressing, the image
   // gathered (nest_g, from) and its frame (gf, of gfn bytes)
+  // (Version 63) b64: its bytes base64 text of the form form (tx_encode()),
+  // from the '/' at at; tot the text's length, lim the image's; its image
+  // compressing in nest_g as a gathered one's
   struct Hole {
     size_t at, len, from, lim;
     bool cut;
@@ -958,17 +964,19 @@ struct PjCoro : JModel<f_DEC, LV> {
     u32 r0, nr, kh;
     int gfn;
     u8 gf[32];
+    bool b64;
+    u64 form;
   };
   struct NPiece {
     size_t at, len;
   };
   Buf<NPiece> npieces;
-  Buf<u8> nest_g;
+  Buf<u8> nest_g, nest_t, nest_t2;  // (nest_t, nest_t2: version 63's text, gathered and made again)
   // (version 62) in code_blob(): the hole whose image goes on in the next
   // segment (nest_ch), nest_cn 1 before that segment's marker (nest_cm), 2
   // in it before its byte nest_ck; its pieces so far (nest_pi)
   u32 nest_cn, nest_ck, nest_cm, nest_pi;
-  size_t nest_ch;
+  size_t nest_ch, nest_he;  // (nest_he, version 63: past the last hole's bytes so far)
   static constexpr u32 kNestPieces = 1024;  // (version 62) a nested image's pieces after its first, at most
   static constexpr size_t kMaxNest = 16;  // nested images, at most, of an image
   static constexpr int kDmgTries = 4;     // a damaged image's parses cut short, at most
@@ -1070,7 +1078,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ver = kVersion;
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init();
-    holes.Init(), npieces.Init(), nest_g.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
+    holes.Init(), npieces.Init(), nest_g.Init(), nest_t.Init(), nest_t2.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
     gaps.Init(), gaps2.Init(), scm.Init(), scm2.Init(), gmcu.Init(), gneed.Init(), gsave.Init(), gplain.Init();
     for (auto& g : gdead) g.Init();
     for (auto& g : gband) g.Init();
@@ -1098,7 +1106,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     jp = jq = jt = nullptr;
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit();
-    holes.Quit(), npieces.Quit(), nest_g.Quit(), nbuf.Quit(), blob2.Quit(), optt2.Quit(), optf2.Quit();
+    holes.Quit(), npieces.Quit(), nest_g.Quit(), nest_t.Quit(), nest_t2.Quit(), nbuf.Quit(), blob2.Quit(), optt2.Quit(), optf2.Quit();
     gaps.Quit(), gaps2.Quit(), scm.Quit(), scm2.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
     for (auto& g : gdead) g.Quit();
     for (auto& g : gband) g.Quit();
@@ -1263,7 +1271,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   void code_blob(size_t n) {
     bt_init();
     if (!ENC) blob.resize(n), optf.clear();  // (this blob's placeholders: one image's)
-    hole_i = 0, nest_cn = nest_pi = 0;
+    hole_i = 0, nest_cn = nest_pi = 0, nest_he = 0;
     alignas(8) u8 qt[128];
     icc.clear(), icc_tags.clear();
     icc_x = icc_f = -1, icc_ok = 0, icc_m = false, icc_sz = icc_te = icc_es = icc_el = icc_pi = 0, icc_k = 0, icc_nr = icc_ri = 0, icc_ph = 0, icc_ns = 0, icc_mab = false;
@@ -1316,6 +1324,10 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (nest_cn && nest_next(i, n)) continue;
       if (c == 0xD8 && ver >= 2 && nest_spot(i)) {
         nest_here(i, n);
+        continue;
+      }
+      if (c == '/' && ver >= 63 && b64_spot(i)) {
+        nest_here(i, n, true);
         continue;
       }
       if (c == 0xDA && bt_st == 2 && sf_n && ver >= 26) {  // (an SOS: libjpeg's, by one of 3 rules)
@@ -1864,40 +1876,55 @@ struct PjCoro : JModel<f_DEC, LV> {
   // whether the bytes before blob[i] are FF D8 inside an APPn payload (and
   // more of it follows): where code_blob() asks for a nested part
   INLINE bool nest_spot(size_t i) const { return bt_st == 4 && bt_sect == kSectApp && bt_pos >= 2 && blob[i - 2] == 0xFF; }
+  // (version 63) past a '/' in an APP1 payload: where base64 text may start,
+  // an XML attribute's value (="/) or an element's (>/)
+  // (not a hole's: the decompressor has not its bytes yet)
+  INLINE bool b64_spot(size_t i) const {
+    return bt_st == 4 && bt_mark == 0xE1 && bt_pos >= 3 && i >= nest_he + 3 && (blob[i - 2] == '>' || (blob[i - 2] == '"' && blob[i - 3] == '='));
+  }
   // there: whether a hole is the blob's bytes from i - 2 on (its length
   // less 2, or 0), i past them (decompressing, zeros until its image is
-  // decoded)
-  void nest_here(size_t& i, size_t n) {
+  // decoded); (version 63) b64: from i - 1 on, base64 text, its length
+  // less 1, then its form
+  void nest_here(size_t& i, size_t n, bool b64 = false) {
     i64 v = 0;
     const Hole* he = nullptr;
-    if (ENC && nest_ok && hole_i < holes.size() && holes[hole_i].at == i - 2) {
+    const size_t hs = b64 ? 1 : 2;  // (the hole's bytes before i: '/', or FF D8)
+    if (ENC && nest_ok && hole_i < holes.size() && holes[hole_i].at == i - hs && holes[hole_i].b64 == b64) {
       const Hole& h = *(he = &holes[hole_i++]);
-      if (h.nr && h.len != (size_t)bt_left + 2) err_raise("internal: a nested image's first piece short of its segment's end");
-      v = h.nr ? (i64)bt_left + 2 : h.cut ? (i64)bt_left + 1 : (i64)h.len - 2;
+      if (h.nr && h.len != (size_t)bt_left + hs) err_raise("internal: a nested image's first piece short of its segment's end");
+      v = h.nr ? (i64)bt_left + 2 : h.cut ? (i64)bt_left + 1 : (i64)(h.len - hs);
     }
-    v = this->ctl(kCtlNest, v);
+    v = this->ctl(b64 ? kCtlNest64 : kCtlNest, v);
     if (!v) return;
-    if (!nest_ok || v < 0 || (!ENC && holes.size() >= kMaxNest)) err_raise("corrupt stream: a nested image that is not");
+    if (!nest_ok || v < 0 || (!ENC && holes.size() >= kMaxNest) || (ver >= 63 && nest_cn)) err_raise("corrupt stream: a nested image that is not");
     // (version 47: one past the segment's rest, an image to its end that
     // the end cuts short; version 62: two past it, an image to its end
     // that goes on in the segments after, each past kh bytes of its own)
-    const bool cut = ver >= 47 && v == (i64)bt_left + 1, more = ver >= 62 && v == (i64)bt_left + 2;
+    const bool cut = !b64 && ver >= 47 && v == (i64)bt_left + 1, more = ver >= 62 && v == (i64)bt_left + 2;
     size_t k = cut || more ? (size_t)bt_left : (size_t)v;
     if (k > (size_t)bt_left || k > n - i) err_raise("corrupt stream: a nested image past its segment");
+    u64 form = 0;
+    if (b64) {  // (its text's lines, kTxEol, '=': base64's alphabet, its first line from its start)
+      form = (u64)this->ctl(kCtlNest64F, ENC ? (i64)he->form : 0);
+      const u64 L = form >> 16 & 0xFFFFFFFF;
+      if ((form >> 1 & 7) > 6 || (form >> 4 & 15) || (form >> 8 & 255) || form >> 48 || (L && L < 4) || (!L && form >> 1 & 7))
+        err_raise("corrupt stream: a nested image's text of form %llu", (unsigned long long)form);
+    }
     u32 kh = 0;
     if (more) {
       const i64 w = this->ctl(kCtlNestK, ENC ? (i64)he->kh : 0);
-      if (w < 8 || w > 64) err_raise("corrupt stream: a nested image's segments' header %lld", (long long)w);
+      if (w < 8 || w > (ver >= 63 ? 255 : 64)) err_raise("corrupt stream: a nested image's segments' header %lld", (long long)w);
       kh = (u32)w, nest_cn = 1, nest_ck = kh, nest_cm = bt_mark, nest_pi = 0;
       nest_ch = ENC ? hole_i - 1 : holes.size();
     }
     if (!ENC) {
       memset(blob.data() + i, 0, k);
       Hole h{};
-      h.at = i - 2, h.len = h.tot = k + 2, h.cut = cut, h.r0 = (u32)npieces.size(), h.kh = kh;
+      h.at = i - hs, h.len = h.tot = k + hs, h.cut = cut, h.r0 = (u32)npieces.size(), h.kh = kh, h.b64 = b64, h.form = form;
       holes.push_back(h);
     }
-    i += k;
+    i += k, nest_he = i;
     bt_pos += (int)k, bt_left -= (u32)k;
     if (!bt_left) bt_st = 0;
   }
@@ -1928,7 +1955,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     const size_t k = more ? (size_t)bt_left : (size_t)v;
     if (k > n - i || (!ENC && h.nr >= kNestPieces)) err_raise("corrupt stream: a nested image's piece past the blob");
     if (!ENC) memset(blob.data() + i, 0, k), npieces.push_back(NPiece{i, k}), h.nr++, h.tot += k;
-    i += k;
+    i += k, nest_he = i;
     bt_pos += (int)k, bt_left -= (u32)k;
     if (!bt_left) bt_st = 0;
     nest_cn = more ? 1 : 0, nest_pi++;
@@ -3608,8 +3635,9 @@ struct PjCoro : JModel<f_DEC, LV> {
       const int n = frame_at(s, f);
       int ks = nf == 2 ? smaller_by(ji.nx, ji.ny) : -1;
       for (size_t k = 0; k < holes.size() && n; k++) {
-        if (holes[k].nr) memcpy(g, holes[k].gf, sizeof g);  // (version 62: gathered, its frame found then)
-        if (!(holes[k].nr ? holes[k].gfn : frame_at(s + holes[k].from, g)) || !dct_frame(f, g)) continue;
+        const bool hg = holes[k].nr || holes[k].b64;
+        if (hg) memcpy(g, holes[k].gf, sizeof g);  // (version 62: gathered, its frame found then; 63: decoded)
+        if (!(hg ? holes[k].gfn : frame_at(s + holes[k].from, g)) || !dct_frame(f, g)) continue;
         const int y = g[2] << 8 | g[3], x = g[4] << 8 | g[5];
         if (x && y && x <= ji.X && y <= ji.Y && same_shape(x, y, ji.X, ji.Y)) {
           const int t = smaller_by(x, y);
@@ -3655,14 +3683,14 @@ struct PjCoro : JModel<f_DEC, LV> {
     nest_ok = false;
     if (hole_i != holes.size()) err_raise("internal: a nested image's hole was not coded");
     for (size_t k = 0; k < holes.size(); k++) {  // the nested images
-      const bool g = holes[k].nr != 0;  // (version 62: gathered from its pieces)
+      const bool g = holes[k].nr != 0 || holes[k].b64;  // (version 62: gathered from its pieces; 63: decoded)
       const size_t at = (g ? 0 : s) + holes[k].from;
       if (g) nest_src(true);
       nest_swap();
       plim = holes[k].lim;
       size_t sk, l = verify_jpeg(at, sk);
       plim = 0;
-      if (l != holes[k].tot || cut_part != holes[k].cut) err_raise("internal: a nested image did not verify again");
+      if (l != (holes[k].b64 ? holes[k].lim : holes[k].tot) || cut_part != holes[k].cut) err_raise("internal: a nested image did not verify again");
       code_head();
       code_tail(at, l);
       nest_swap();
@@ -4525,6 +4553,106 @@ struct PjCoro : JModel<f_DEC, LV> {
     return true;
   }
   INLINE u32 be32_at(size_t o) const { return (u32)blob[o] << 24 | (u32)blob[o + 1] << 16 | (u32)blob[o + 2] << 8 | blob[o + 3]; }
+  // (version 63) compressing: whether the base64 text at blob[h.at] ('/', in
+  // an APP1 payload from p0 to pe) is a JPEG image that pjpg codes whole: the
+  // text to its end, in its segment and on in the segments after where that
+  // is an Extended XMP one's (each "http://ns.adobe.com/xmp/extension/", the
+  // same GUID and length, the next offset: 75 bytes before its piece),
+  // through its line ends (kTxEol) to its '=' padding, as tx_encode() makes
+  // it of one form. Its pieces (to npieces from h.r0), its image (to nest_g,
+  // h.from) and frame
+  bool nest_b64(Hole& h, size_t p0, size_t pe) {
+    const size_t b = h.at, gs = nest_g.size(), r0 = npieces.size();
+    if (ver < 63 || pe <= b) return false;
+    nest_t.clear();
+    nest_t.append(&blob[b], pe - b);
+    u32 kh = 0;
+    if (pe - p0 >= 75 && !memcmp(&blob[p0], "http://ns.adobe.com/xmp/extension/", 35)) {
+      kh = 75;
+      u32 off = be32_at(p0 + 71), len = (u32)(pe - p0 - 75);
+      for (size_t j = pe; npieces.size() - r0 < kNestPieces;) {
+        if (j + 4 > blob.size() || blob[j] != 0xFF || blob[j + 1] != 0xE1) break;
+        const size_t L = (size_t)blob[j + 2] << 8 | blob[j + 3], q = j + 4;
+        if (L < 2 + 75 + 1 || j + 2 + L > blob.size()) break;
+        if (memcmp(&blob[q], &blob[p0], 71) || be32_at(q + 71) != off + len) break;
+        off += len, len = (u32)(L - 2 - 75);
+        npieces.push_back(NPiece{q + 75, len});
+        nest_t.append(&blob[q + 75], len);
+        j = q + L - 2;
+      }
+    }
+    // the text: base64's characters, line ends between them, '=' at most twice
+    const size_t T = nest_t.size();
+    size_t t = 0, nd = 0, np = 0, last = 0, L = 0;
+    int eol = -1;
+    nest_t2.clear();  // (its characters but the line ends)
+    while (t < T) {
+      const u8 ch = nest_t[t];
+      if (!np && ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/')) {
+        nest_t2.push_back(ch), nd++, last = ++t;
+        continue;
+      }
+      if (ch == '=' && np < 2) {
+        np++, last = ++t;
+        continue;
+      }
+      int e = -1;
+      size_t el = 0;
+      for (int q = 0; q < 7; q++) {
+        const size_t l = strlen(kTxEol[q]);
+        if (l > el && t + l <= T && !memcmp(&nest_t[t], kTxEol[q], l)) e = q, el = l;
+      }
+      if (e < 0 || (eol >= 0 && e != eol)) break;
+      if (eol < 0) eol = e, L = nd + np;
+      t += el;
+    }
+    if (nd < 8 || (np && (nd + np) % 4) || nd % 4 == 1 || (eol >= 0 && L < 4)) return npieces.resize(r0), false;
+    // its bytes
+    const size_t N = nd / 4 * 3 + (nd % 4 ? nd % 4 - 1 : 0);
+    nest_g.resize(gs + N);
+    u32 acc = 0;
+    size_t o = gs, m = 0;
+    for (size_t u = 0; u < nd; u++) {
+      const u8 ch = nest_t2[u];
+      const int v = ch >= 'A' && ch <= 'Z' ? ch - 'A' : ch >= 'a' && ch <= 'z' ? ch - 'a' + 26 : ch >= '0' && ch <= '9' ? ch - '0' + 52 : ch == '+' ? 62 : 63;
+      acc = acc << 6 | (u32)v, m++;
+      if (m == 4) nest_g[o++] = (u8)(acc >> 16), nest_g[o++] = (u8)(acc >> 8), nest_g[o++] = (u8)acc, acc = 0, m = 0;
+    }
+    if (m == 2) nest_g[o++] = (u8)(acc >> 4);
+    if (m == 3) nest_g[o++] = (u8)(acc >> 10), nest_g[o++] = (u8)(acc >> 2);
+    const u64 form = tx_mkform(eol >= 0 ? L : 0, 0, false, 0, eol >= 0 ? (u64)eol : 0, np > 0);
+    nest_t2.clear();
+    tx_encode(&nest_g[gs], N, form, nest_t2);
+    size_t l = 0;
+    if (o == gs + N && nest_t2.same(&nest_t[0], last) && N >= 3 && nest_g[gs] == 0xFF && nest_g[gs + 1] == 0xD8 && nest_g[gs + 2] == 0xFF) {
+      nest_src(true);
+      nest_swap();
+      plim = N;
+      size_t skip;
+      l = verify_jpeg(gs, skip);
+      plim = 0;
+      nest_swap();
+      if (l == N && !cut_part2) h.gfn = frame_at(gs, h.gf);
+      nest_src(false);
+    }
+    if (l != N || cut_part2) {
+      npieces.resize(r0), nest_g.resize(gs);
+      return false;
+    }
+    // (the pieces it takes, the last to its end)
+    u32 nr = 0;
+    if (last > pe - b) {
+      size_t left = last - (pe - b);
+      while (left) {
+        NPiece& pc = npieces[r0 + nr++];
+        if (pc.len >= left) pc.len = left;
+        left -= pc.len;
+      }
+    }
+    npieces.resize(r0 + nr);
+    h.len = nr ? pe - b : last, h.tot = last, h.from = gs, h.lim = N, h.cut = false, h.r0 = (u32)r0, h.nr = nr, h.kh = nr ? kh : 0, h.b64 = true, h.form = form;
+    return true;
+  }
   // Compressing, the image at src[s] verified: its holes. Each image inside
   // its APPn segments where code_blob() will ask (FF D8 FF in a payload)
   // that pjpg codes and that ends inside its segment (its parse's input
@@ -4533,15 +4661,17 @@ struct PjCoro : JModel<f_DEC, LV> {
   // the same frame (the decompressor's walk_info() comes before the nested
   // images). jt parses them.
   void nest_find(size_t s) {
-    holes.clear(), npieces.clear(), nest_g.clear();
-    size_t cand[kMaxNest][4];  // in the blob; to the payload's end; the payload's start; its marker
+    holes.clear(), npieces.clear(), nest_g.clear(), nest_he = 0;
+    size_t cand[kMaxNest][5];  // in the blob; to the payload's end; the payload's start; its marker; base64 (version 63)
     size_t nc = 0;
     bt_init();
     for (size_t i = 0; i < blob.size() && nc < kMaxNest;) {
       u32 c = blob[i++];
       bt_next(c);
       if (c == 0xD8 && nest_spot(i) && i < blob.size() && blob[i] == 0xFF)
-        cand[nc][0] = i - 2, cand[nc][1] = (size_t)bt_left + 2, cand[nc][2] = i - (size_t)bt_pos, cand[nc][3] = bt_mark, nc++;
+        cand[nc][0] = i - 2, cand[nc][1] = (size_t)bt_left + 2, cand[nc][2] = i - (size_t)bt_pos, cand[nc][3] = bt_mark, cand[nc][4] = 0, nc++;
+      else if (c == '/' && ver >= 63 && b64_spot(i) && i + 3 <= blob.size() && !memcmp(&blob[i], "9j/", 3))  // (FF D8 FF's text)
+        cand[nc][0] = i - 1, cand[nc][1] = i + (size_t)bt_left, cand[nc][2] = i - (size_t)bt_pos, cand[nc][3] = bt_mark, cand[nc][4] = 1, nc++;
     }
     if (!nc) return;
     if (!jt) jt = parser_new();
@@ -4549,6 +4679,13 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (size_t k = 0; k < nc; k++) {
       size_t b = cand[k][0], bo = 0, p = 0;  // in the image: past the spans before it
       if (b < end) continue;
+      if (cand[k][4]) {  // (version 63: base64 text, not right after a hole: b64_spot())
+        if (b < end + 2) continue;
+        Hole h{};
+        h.at = b, h.r0 = (u32)npieces.size();
+        if (nest_b64(h, cand[k][2], cand[k][1])) holes.push_back(h), end = h.nr ? npieces[h.r0 + h.nr - 1].at + npieces[h.r0 + h.nr - 1].len : b + h.len;
+        continue;
+      }
       for (uint i = 0; i < jp->n_spans; i++) {
         size_t n = (size_t)jp->spans[i].pos - p;
         if (b < bo + n) break;
@@ -4575,7 +4712,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     // the decompressor's walk_info(), on the blob with its holes zeros
     blob2.copy(blob);
     for (const Hole& h : holes) {
-      memset(blob2.data() + h.at + 2, 0, h.len - 2);
+      memset(blob2.data() + h.at + (h.b64 ? 1 : 2), 0, h.len - (h.b64 ? 1 : 2));
       for (u32 r = 0; r < h.nr; r++) memset(blob2.data() + npieces[h.r0 + r].at, 0, npieces[h.r0 + r].len);
     }
     blob.swap(blob2);
@@ -4784,16 +4921,24 @@ struct PjCoro : JModel<f_DEC, LV> {
         nbuf.clear();
         Buf<u8>* const sk = sink;
         const size_t sl = sink_lim;
-        sink = &nbuf, sink_lim = h.tot;
+        sink = &nbuf, sink_lim = h.b64 ? h.tot / 4 * 3 + 2 : h.tot;
         decode_head();
         walk_write<kHostRestore>(nullptr, 0);
         sink = sk, sink_lim = sl;
         nest_swap();
-        if (nbuf.size() != h.tot || nbuf[0] != 0xFF || nbuf[1] != 0xD8) err_raise("corrupt stream: a nested image that does not fit");
-        memcpy(blob.data() + h.at, nbuf.data(), h.len);
+        const u8* hb = nbuf.data();
+        if (h.b64) {  // (version 63: its text)
+          nest_t.clear();
+          if (nbuf.size() >= 2) tx_encode(nbuf.data(), nbuf.size(), h.form, nest_t);
+          if (nest_t.size() != h.tot || nest_t[0] != '/') err_raise("corrupt stream: a nested image's text that does not fit");
+          hb = nest_t.data();
+        } else if (nbuf.size() != h.tot)
+          err_raise("corrupt stream: a nested image that does not fit");
+        if (nbuf.size() < 2 || nbuf[0] != 0xFF || nbuf[1] != 0xD8) err_raise("corrupt stream: a nested image that does not fit");
+        memcpy(blob.data() + h.at, hb, h.len);
         for (size_t r = 0, o = h.len; r < h.nr; r++) {  // (version 62: its pieces after the first)
           const NPiece& pc = npieces[h.r0 + r];
-          memcpy(blob.data() + pc.at, nbuf.data() + o, pc.len), o += pc.len;
+          memcpy(blob.data() + pc.at, hb + o, pc.len), o += pc.len;
         }
         st_nested++;
       }

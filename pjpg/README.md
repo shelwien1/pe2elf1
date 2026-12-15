@@ -365,7 +365,13 @@ that goes on in the APP11 segments after its own (a C2PA manifest's thumbnail: a
 split over segments as JPEG XT embeds one, each segment repeating the box's header) is
 gathered from them and recoded whole: a 3840x2160 photograph with a C2PA manifest whose
 1024x576 thumbnail (118,980 bytes) spans two segments takes 5,730,316 bytes instead of
-5,821,917 (the photograph alone 5,713,276, the thumbnail alone 86,524). An image the end of the
+5,821,917 (the photograph alone 5,713,276, the thumbnail alone 86,524). Since version 63 an
+image in an XMP packet's base64 text (an APP1 segment's, the text right after `="` or `>`, in
+one line or in lines of one length and ending), going on in the Extended XMP's segments after
+(Google Camera's GImage:Data, the photograph before its lens blur; Photoshop's xmpGImg
+thumbnail) is recoded too, and its text written again from it: a 1152x864 photograph with its
+background blurred (104,069 bytes) holding the sharp one (193,601 bytes) so takes 168,463
+bytes instead of 246,216 (alone, 56,567 and 119,342). An image the end of the
 file, or another image's start (its SOI), cuts short inside a scan (or right after one) is
 recoded up to the cut: its scans' MCUs
 that are whole are regenerated (an arithmetic-coded one's, since version 21, those decoded
@@ -554,7 +560,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x3E 0x03                       magic, format version 62, level 3
+"PJPG" 0x3F 0x03                       magic, format version 63, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -594,7 +600,12 @@ range-coded:
                 segments after, a JUMBF box's, then the length of the box's
                 header each repeats, and in each past it the length of the
                 image's piece there, or the segment's rest plus 1 where it
-                goes on past that segment); a frame of 0 lines takes the height of
+                goes on past that segment; version 63: where '/' follows =" or
+                > inside an APP1 segment, 0 or the length less 1 of an image's
+                base64 text, or the rest plus 2 where it goes on in the
+                Extended XMP's segments after, as version 62's, then the
+                text's lines and padding, the image's contents a nested
+                image's); a frame of 0 lines takes the height of
                 the DNL segment the headers hold after its first scan: version
                 20), the coefficients (block by block: the
                 count of nonzero interior coefficients, the interior, the two
@@ -751,7 +762,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 61 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 62 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -801,7 +812,8 @@ that one's pixels; version 57: before an image of another shape took a rectangle
 version 58: before that rectangle could be past its edges; version 59: before a part of 16
 times the blocks of the one before started the fits' sums again; version 60: before an ICC
 profile's 16-bit grid took the residuals of the grid before of its shape; version 61: before
-a nested image that goes on in the APP11 segments after its own was recoded).
+a nested image that goes on in the APP11 segments after its own was recoded; version 62:
+before an image in an XMP packet's base64 text was recoded).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
