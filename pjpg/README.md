@@ -360,7 +360,12 @@ and recodes the image only if the regeneration equals the original. A progressiv
 whose last refinement scans are missing has its coefficients coded without the low bits no
 scan sent. An image inside another's APPn segments (an Exif or JFXX thumbnail) is coded as
 an image too, and the outer image's headers leave its bytes out; since version 47 one that
-its segment's end cuts short too, recoded as an image cut short there. An image the end of the
+its segment's end cuts short too, recoded as an image cut short there; since version 62 one
+that goes on in the APP11 segments after its own (a C2PA manifest's thumbnail: a JUMBF box
+split over segments as JPEG XT embeds one, each segment repeating the box's header) is
+gathered from them and recoded whole: a 3840x2160 photograph with a C2PA manifest whose
+1024x576 thumbnail (118,980 bytes) spans two segments takes 5,730,316 bytes instead of
+5,821,917 (the photograph alone 5,713,276, the thumbnail alone 86,524). An image the end of the
 file, or another image's start (its SOI), cuts short inside a scan (or right after one) is
 recoded up to the cut: its scans' MCUs
 that are whole are regenerated (an arithmetic-coded one's, since version 21, those decoded
@@ -549,7 +554,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x37 0x03                       magic, format version 61, level 3
+"PJPG" 0x3E 0x03                       magic, format version 62, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -584,7 +589,12 @@ range-coded:
                 segment, 0 or the length less 2 of a nested image, whose bytes
                 the headers leave out (version 47: or the rest of the segment
                 plus 1, a nested image to its end that the end cuts short,
-                whose contents are a cut JPEG's); a frame of 0 lines takes the height of
+                whose contents are a cut JPEG's; version 62: or the rest plus
+                2, a nested image to its end that goes on in the APPn
+                segments after, a JUMBF box's, then the length of the box's
+                header each repeats, and in each past it the length of the
+                image's piece there, or the segment's rest plus 1 where it
+                goes on past that segment); a frame of 0 lines takes the height of
                 the DNL segment the headers hold after its first scan: version
                 20), the coefficients (block by block: the
                 count of nonzero interior coefficients, the interior, the two
@@ -741,7 +751,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 60 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 61 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -790,7 +800,8 @@ version 56: before an image of the kept one's shape that no transform gave its f
 that one's pixels; version 57: before an image of another shape took a rectangle of it;
 version 58: before that rectangle could be past its edges; version 59: before a part of 16
 times the blocks of the one before started the fits' sums again; version 60: before an ICC
-profile's 16-bit grid took the residuals of the grid before of its shape).
+profile's 16-bit grid took the residuals of the grid before of its shape; version 61: before
+a nested image that goes on in the APP11 segments after its own was recoded).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
