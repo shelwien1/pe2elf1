@@ -193,13 +193,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // thumbnail before its sizes, as a web site's uploads hold them where it
 // is smaller than 1024: JModel::ks_valid()); 60: a part of 16 times the
 // blocks of the one before starting the fits' sums again
-// (JModel::planes_open()).
-// The decompressor reads versions 1 to 59 too, without what came later.
-const u8 kVersion = 60, kVersionMin = 1;
+// (JModel::planes_open()); 61: an ICC profile's 16-bit grid predicted
+// also by each predictor plus the residual it leaves in the last grid
+// before of its shape and kind, or that grid's bytes where it is that
+// grid exactly (PjCoro::icc_gref(), kCtlIccCopy).
+// The decompressor reads versions 1 to 60 too, without what came later.
+const u8 kVersion = 61, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
-const u32 kIccTags = 1024;
-// the most values of an ICC grid whose predictors' errors are kept (a ring)
-const u32 kIccRing = 1 << 16;      // (version 28) the tags of an ICC profile whose elements are read, at most
+const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
+const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
+const u32 kIccGrids = 32;          // (version 61) the 16-bit grids of an ICC profile kept for the next of their shape, at most
 const u8 kLevelStored = 0;  // the level byte of a stored archive (pj_store())
 // (version 26) libjpeg's jpeg_simple_progression() scripts: for 3 components
 // (YCbCr), each scan's first component, the one after its last, Ss, Se and
@@ -898,7 +901,17 @@ struct PjCoro : JModel<f_DEC, LV> {
   bool icc_mab;
   Buf<u16> icc_ce;      // a grid's predictors' errors at its last values (icc_cr
   u32 icc_cr;           // of them, a ring) and their predictions of the value
-  i64 icc_gp[19];       // being coded
+  i64 icc_gp[38];       // being coded
+  // (version 61) a profile's 16-bit grids so far (up to kIccGrids), and the
+  // first byte of the one the grid being coded takes its predictors'
+  // residuals from (the last before it of its shape; 0 none)
+  struct IccGrid {
+    u32 at, n, ni, no, cls;  // cls: its element's tag's signature less its last byte ('A2B', 'B2A', 'gam', ...)
+    u8 g[4];
+  };
+  IccGrid icc_gl[kIccGrids];
+  u32 icc_ng, icc_rf;
+  u32 icc_cp;  // (version 61) the first byte of a grid that is icc_rf's exactly (its bytes known), or 0
   u32 icc_en, icc_cen;  // the value's error energy; a curve's, decaying
   i64 icc_pp;           // a curve's prediction of the value before
   // libjpeg's optimal Huffman tables (jstd_optimal()): compressing, those of
@@ -1225,7 +1238,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     alignas(8) u8 qt[128];
     icc.clear(), icc_tags.clear();
     icc_x = icc_f = -1, icc_ok = 0, icc_m = false, icc_sz = icc_te = icc_es = icc_el = icc_pi = 0, icc_k = 0, icc_nr = icc_ri = 0, icc_ph = 0, icc_ns = 0, icc_mab = false;
-    icc_cr = icc_en = icc_cen = 0, icc_pp = 0;
+    icc_cr = icc_en = icc_cen = 0, icc_pp = 0, icc_ng = icc_rf = icc_cp = 0;
     icc_kd = nullptr, icc_ke = false, icc_sg = 0, icc_md = 0, icc_mp = ~(size_t)0;
     int ipend = 0;  // (a 16-bit value's high byte coded, its low one not)
     for (size_t i = 0; i < n;) {
@@ -1456,6 +1469,72 @@ struct PjCoro : JModel<f_DEC, LV> {
     const u16* e = &icc_ce[(size_t)(tr >= back ? tr - back : tr + icc_cr - back) * nc];
     for (u32 q = 0; q < nc; q++) sc[q] += e[q];
   }
+  // a grid's predictors of the w-byte value at offset o, at c along its na
+  // fastest axes (strides st, in values), into gp: Lorenzo's (the sum over
+  // the corners of the cell behind), then the line along each axis (the
+  // neighbour where one is behind), the parallelogram of each two, the
+  // neighbour along each, the parallelepiped of each three of four (each
+  // without its neighbours: Lorenzo's)
+  void icc_preds(u32 o, u32 w, u32 na, const u32* c, const u32* st, i64* gp) const {
+    i64 p = 0;
+    for (u32 m = 1; m < 1u << na; m++) {
+      u32 back = 0, b = 0;
+      bool ok = true;
+      for (u32 k = 0; k < na && ok; k++)
+        if (m >> k & 1) ok = c[k] != 0, back += st[k], b++;
+      if (ok) p += (b & 1 ? 1 : -1) * (i64)icc_be(o - w * back, w);
+    }
+    u32 q = 0;
+    gp[q++] = p;
+    for (u32 k = 0; k < na; k++)
+      gp[q++] = c[k] >= 2 ? 2 * (i64)icc_be(o - w * st[k], w) - (i64)icc_be(o - 2 * w * st[k], w) : c[k] ? (i64)icc_be(o - w * st[k], w) : p;
+    for (u32 a = 0; a < na; a++)
+      for (u32 b = a + 1; b < na; b++)
+        gp[q++] = c[a] && c[b] ? (i64)icc_be(o - w * st[a], w) + (i64)icc_be(o - w * st[b], w) - (i64)icc_be(o - w * (st[a] + st[b]), w) : p;
+    for (u32 k = 0; k < na; k++) gp[q++] = c[k] ? (i64)icc_be(o - w * st[k], w) : p;
+    for (u32 x = 0; na == 4 && x < 4; x++) {  // (the parallelepiped of the axes but x)
+      i64 s = 0;
+      bool all = true;
+      for (u32 m = 1; m < 16 && all; m++) {
+        if (m >> x & 1) continue;
+        u32 back = 0, b = 0;
+        for (u32 k = 0; k < 4 && all; k++)
+          if (m >> k & 1) all = c[k] != 0, back += st[k], b++;
+        if (all) s += (b & 1 ? 1 : -1) * (i64)icc_be(o - w * back, w);
+      }
+      gp[q++] = all ? s : p;
+    }
+  }
+  // (version 61) at a 16-bit grid's first value: icc_rf the first byte of
+  // the last grid before it of its shape (its inputs, outputs, points
+  // along each of the four fastest axes and values) and of its kind (its
+  // element's first tag's signature but the last byte: A2B1's grid takes
+  // A2B0's, not B2A0's of the inverse), wholly before it, or 0; the grid
+  // kept for those after
+  void icc_gref(const IccRun& r) {
+    icc_rf = icc_cp = 0;
+    if (ver < 61 || r.w != 2) return;
+    const u32 n = (r.end - r.at) / 2;
+    u32 cls = 0;
+    for (u32 t = 132; t < icc_te; t += 12)
+      if (icc_be(t + 4, 4) == icc_es) {
+        cls = icc_be(t, 4) >> 8;
+        break;
+      }
+    for (u32 k = icc_ng; k-- > 0;) {
+      const IccGrid& e = icc_gl[k];
+      if (e.n == n && e.ni == r.ni && e.no == r.no && e.cls == cls && !memcmp(e.g, r.g, 4) && e.at + 2 * n <= r.at) {
+        icc_rf = e.at;
+        break;
+      }
+    }
+    if (icc_ng < kIccGrids) icc_gl[icc_ng++] = IccGrid{r.at, n, r.ni, r.no, cls, {r.g[0], r.g[1], r.g[2], r.g[3]}};
+    if (icc_rf) {  // (whether it is that grid exactly: the compressor's, which has the profile whole)
+      const i64 v = this->ctl(kCtlIccCopy, ENC ? !memcmp(&icf[r.at], &icf[icc_rf], 2 * (size_t)n) : 0);
+      if (v < 0 || v > 1) err_raise("corrupt stream: an ICC grid's copy %lld", (long long)v);
+      icc_cp = v ? r.at : 0;
+    }
+  }
   // compressing: whether the ICC profile whose data starts at blob[i] (its
   // first chunk's) is whole: its chunks APP2 segments one after another,
   // numbered in turn, holding its size (its header's, 132 bytes or more),
@@ -1549,7 +1628,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
   // the role of the profile's byte at offset icc.size(), the bytes before it
   // known: 0 a byte as any other, 1 an 8-bit value, 2 a 16-bit value's high
-  // byte, 3 its low byte (the prediction in icc_pv, of 1 and 2)
+  // byte, 3 its low byte (the prediction in icc_pv, of 1 and 2), 4 a byte
+  // of a grid that is the one before's exactly (version 61; the byte in
+  // icc_pv)
   int icc_role() {
     const u32 o = (u32)icc.size();
     if (o == 4) icc_sz = icc_be(0, 4);
@@ -1643,6 +1724,10 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     const IccRun& r = icc_r[icc_ri];
     const u32 w = r.w, d = o - r.at;
+    if (d && icc_cp == r.at) {  // (version 61: a byte of a grid the one before's exactly)
+      icc_pv = icc[icc_rf + d];
+      return 4;
+    }
     if (w == 2 && (d & 1)) return 3;
     const u32 t = d / w;
     i64 p = 0;
@@ -1657,9 +1742,14 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       icc_pp = p, icc_en = icc_cen;
     } else {
-      const u32 na = r.ni < 4 ? r.ni : 4, nc = 1 + 2 * na + na * (na - 1) / 2 + (na == 4 ? 4 : 0);
+      const u32 na = r.ni < 4 ? r.ni : 4, nc0 = 1 + 2 * na + na * (na - 1) / 2 + (na == 4 ? 4 : 0);
       u32 c[4], st[4], j = t / r.no, sv = r.no;
       for (u32 k = 0; k < na; k++) c[k] = j % r.g[k], j /= r.g[k], st[k] = sv, sv *= r.g[k];
+      if (!t && (icc_gref(r), icc_cp == r.at)) {
+        icc_pv = icc[icc_rf];
+        return 4;
+      }
+      const u32 nc = icc_rf ? 2 * nc0 : nc0;
       if (!t || !icc_cr) {  // (the ring: the values back to twice the last axis's step)
         const u64 want = 2 * (u64)st[na - 1] + 1;
         icc_cr = want < kIccRing ? (u32)want : kIccRing;
@@ -1673,40 +1763,28 @@ struct PjCoro : JModel<f_DEC, LV> {
         }
       }
       const u32 tr = t % icc_cr;
-      u32 sc[19] = {}, ncell = 0;
+      u32 sc[38] = {}, ncell = 0;
       for (u32 m = 1; m < 1u << na; m++) {
-        u32 back = 0, b = 0;
+        u32 back = 0;
         bool ok = true;
         for (u32 k = 0; k < na && ok; k++)
-          if (m >> k & 1) ok = c[k] != 0, back += st[k], b++;
-        if (!ok) continue;
-        p += (b & 1 ? 1 : -1) * (i64)icc_be(o - w * back, w);
-        if (back < icc_cr) icc_errs(sc, tr, back, nc), ncell++;
+          if (m >> k & 1) ok = c[k] != 0, back += st[k];
+        if (ok && back < icc_cr) icc_errs(sc, tr, back, nc), ncell++;
       }
       for (u32 k = 0; k < na; k++)
         if (c[k] >= 2 && 2 * st[k] < icc_cr) icc_errs(sc, tr, 2 * st[k], nc), ncell++;
       i64* gp = icc_gp;
-      u32 q = 0;
-      gp[q++] = p;
-      for (u32 k = 0; k < na; k++)
-        gp[q++] = c[k] >= 2 ? 2 * (i64)icc_be(o - w * st[k], w) - (i64)icc_be(o - 2 * w * st[k], w) : c[k] ? (i64)icc_be(o - w * st[k], w) : p;
-      for (u32 a = 0; a < na; a++)
-        for (u32 b = a + 1; b < na; b++)
-          gp[q++] = c[a] && c[b] ? (i64)icc_be(o - w * st[a], w) + (i64)icc_be(o - w * st[b], w) - (i64)icc_be(o - w * (st[a] + st[b]), w) : p;
-      for (u32 k = 0; k < na; k++) gp[q++] = c[k] ? (i64)icc_be(o - w * st[k], w) : p;
-      for (u32 x = 0; na == 4 && x < 4; x++) {  // (the parallelepiped of the axes but x)
-        i64 s = 0;
-        bool all = true;
-        for (u32 m = 1; m < 16 && all; m++) {
-          if (m >> x & 1) continue;
-          u32 back = 0, b = 0;
-          for (u32 k = 0; k < 4 && all; k++)
-            if (m >> k & 1) all = c[k] != 0, back += st[k], b++;
-          if (all) s += (b & 1 ? 1 : -1) * (i64)icc_be(o - w * back, w);
-        }
-        gp[q++] = all ? s : p;
+      icc_preds(o, w, na, c, st, gp);
+      p = gp[0];
+      if (icc_rf) {  // (each predictor plus the residual it leaves at this place in the grid icc_rf)
+        i64 rp[19];
+        const u32 orf = icc_rf + w * t;
+        icc_preds(orf, w, na, c, st, rp);
+        const i64 vr = (i64)icc_be(orf, w);
+        for (u32 q = 0; q < nc0; q++) gp[nc0 + q] = gp[q] + (vr - rp[q]);
+        for (u32 q = nc0; q < nc; q++) sc[q] = sc[q] * 3 >> 1;  // (their sums weighed 3/2: chosen where clearly better)
       }
-      u32 em = sc[0], b = 0;
+      u32 em = sc[0], b = 0, q;
       for (q = 1; q < nc; q++)
         if (sc[q] < em) em = sc[q], b = q;
       icc_en = ncell ? em * 4 / ncell : 0;
@@ -1727,10 +1805,14 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
   // the profile's byte at offset icc.size() (blob[i]) of role 1 to 3: the
   // difference from its value's prediction, coded (the decompressor's 16-bit
-  // value into the blob at its low byte)
+  // value into the blob at its low byte); of role 4, known (version 61:
+  // the grid before's, not one of the model's bytes)
   void icc_res(size_t i, int role) {
     const u32 o = (u32)icc.size();
-    if (role == 1) {
+    if (role == 4) {
+      if (!ENC) blob[i] = (u8)icc_pv;
+      icc.push_back(blob[i]);
+    } else if (role == 1) {
       const u32 r = this->byte(kSectApp, 3, ENC ? (u32)(blob[i] - icc_pv) & 255 : 0, icc_ab(0));
       if (!ENC) blob[i] = (u8)(r + (u32)icc_pv);
       icc.push_back(blob[i]);

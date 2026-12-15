@@ -536,7 +536,11 @@ a small image with HP's 493 instead of 1,067 (486). A profile's ID, where it is 
 the profile (v4 profiles), is computed rather than coded (version 33): some 20 bytes less.
 For an input with any other profile, the match model starts with the eight (version 34):
 95 images with profiles 5,091 bytes smaller in all, HP's profile cut short 551 bytes
-instead of 2,491. Anything else
+instead of 2,491. A 16-bit grid after one of its shape and kind (a rendering intent's after
+another's) is predicted by each predictor plus the residual it leaves at that one's point too,
+and is that one's bytes where it is that one exactly (version 61): the 61 profiles 3,360,994
+bytes instead of version 60's 3,418,909, the CMYK photograph 440,843 instead of 442,767.
+Anything else
 (hierarchical images, images of more than 2^24 blocks, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
 JPEG-LS ones subsampled or with restart markers, images cut short
 elsewhere, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
@@ -545,7 +549,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x37 0x03                       magic, format version 60, level 3
+"PJPG" 0x37 0x03                       magic, format version 61, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -573,7 +577,9 @@ range-coded:
                 that ends its segment without its number of symbols: version
                 27), and (version 26) a scan header that is libjpeg's scan
                 script's; an ICC profile's curves and lookup tables as each
-                value's difference from its prediction: version 28; where FF
+                value's difference from its prediction: version 28; a 16-bit
+                grid's after one of its shape and kind with that one's
+                residuals too, a bit whether it is that one: version 61; where FF
                 D8 is inside an APPn
                 segment, 0 or the length less 2 of a nested image, whose bytes
                 the headers leave out (version 47: or the rest of the segment
@@ -735,7 +741,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 59 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 60 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -783,7 +789,8 @@ frame; version 55: before a gray image took the luma of a colour one kept before
 version 56: before an image of the kept one's shape that no transform gave its frame took
 that one's pixels; version 57: before an image of another shape took a rectangle of it;
 version 58: before that rectangle could be past its edges; version 59: before a part of 16
-times the blocks of the one before started the fits' sums again).
+times the blocks of the one before started the fits' sums again; version 60: before an ICC
+profile's 16-bit grid took the residuals of the grid before of its shape).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
