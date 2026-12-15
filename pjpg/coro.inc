@@ -191,11 +191,9 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // of that one's pixels resampled to its size (JModel::ks_open()); 59: or
 // a rectangle around them, the kept one its centre (a photograph's square
 // thumbnail before its sizes, as a web site's uploads hold them where it
-// is smaller than 1024: JModel::ks_valid()); 60: JPEG images inside
-// deflate streams (a ZIP file's deflated entries, gzip's) that zlib's
-// deflate() writes again (kPartText, tx_encode()'s enc 7: dfl.inc,
-// PjCoro::dfl_scan()), and a part of 16 times the blocks of the one before
-// starting the fits' sums again (JModel::planes_open()).
+// is smaller than 1024: JModel::ks_valid()); 60: a part of 16 times the
+// blocks of the one before starting the fits' sums again
+// (JModel::planes_open()).
 // The decompressor reads versions 1 to 59 too, without what came later.
 const u8 kVersion = 60, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
@@ -508,55 +506,10 @@ inline size_t pj_text_end(const u8* p, size_t n, size_t c) {
   }
   return c;
 }
-// (version 60) the deflate stream whose header starts at p[h] (p's n bytes
-// holding it): a ZIP file's local header of a deflated entry, not encrypted
-// (1), or gzip's (2); 0 if none. d: where its stream starts; cs: its length
-// if the header gives it, else 0
-inline int pj_dfl_at(const u8* p, size_t n, size_t h, size_t& d, u64& cs) {
-  cs = 0;
-  if (h + 30 <= n && p[h] == 'P' && p[h + 1] == 'K' && p[h + 2] == 3 && p[h + 3] == 4) {
-    const u32 fl = p[h + 6] | p[h + 7] << 8, m = p[h + 8] | p[h + 9] << 8;
-    const u32 c = p[h + 18] | p[h + 19] << 8 | p[h + 20] << 16 | (u32)p[h + 21] << 24;
-    if (m != 8 || (fl & 0x41)) return 0;
-    d = h + 30 + (size_t)(p[h + 26] | p[h + 27] << 8) + (size_t)(p[h + 28] | p[h + 29] << 8);
-    if (!(fl & 8) && c != 0xFFFFFFFF) cs = c;
-    return d < n ? 1 : 0;
-  }
-  if (h + 10 <= n && p[h] == 0x1F && p[h + 1] == 0x8B && p[h + 2] == 8 && !(p[h + 3] & 0xE0)) {
-    const u8 f = p[h + 3];
-    size_t i = h + 10;
-    if (f & 4) i = i + 2 <= n ? i + 2 + (size_t)(p[i] | p[i + 1] << 8) : n;
-    for (int z = 8; z <= 16; z += 8)  // (its name, its comment)
-      if (f & z) {
-        while (i < n && p[i]) i++;
-        i++;
-      }
-    if (f & 2) i += 2;
-    if (i >= n) return 0;
-    d = i;
-    return 2;
-  }
-  return 0;
-}
-// where the deflate stream whose header is at p[h] ends (its length the
-// header's, or its bytes inflated); h + 1 if it is none
-inline size_t pj_dfl_end(const u8* p, size_t n, size_t h) {
-  size_t d;
-  u64 cs;
-  if (!pj_dfl_at(p, n, h, d, cs)) return h + 1;
-  if (cs) return (size_t)Min<u64>(n, d + cs);
-  Buf<u8> t;
-  t.Init();
-  bool more;
-  const size_t T = pj_inflate(p + d, n - d, t, Min((size_t)1 << 28, ((size_t)1 << 24) + 8 * (n - d)), more);  // (as PjCoro::dfl_scan())
-  t.Quit();
-  return T ? d + T : h + 1;
-}
 // where the input of n bytes is cut into segments (version 14), into cuts:
 // none if it is shorter than 2 kSegMin; else segments of z = n / kSegN bytes
 // or kSegMin if more, each cut z or more after the one before, at the first
-// image (pj_image_end()'s, or text's: pj_text_at(); or a deflate stream,
-// version 60: pj_dfl_at(), pj_dfl_end()) that starts within z
+// image (pj_image_end()'s, or text's: pj_text_at()) that starts within z
 // after that (walked from the start, so that one inside another is passed
 // over), else there unless an image holds it (then at its end); the last
 // segment z / 2 or more. (The cuts are the input's alone, whatever the
@@ -573,10 +526,8 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
       size_t c = w;
       for (; c < lim; c++) {
         const u8 b = p[c];
-        size_t d;
-        u64 cs;
         if (b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
-                      : ((b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && c && !pj_b64c(p[c - 1]))) && pj_text_at(p, n, c)) || ((b == 'P' || b == 0x1F) && pj_dfl_at(p, n, c, d, cs)))
+                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && c && !pj_b64c(p[c - 1]))) && pj_text_at(p, n, c))
           break;
       }
       if (c >= lim) {
@@ -587,9 +538,7 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
         cut = c;
         break;
       }
-      size_t d;
-      u64 cs;
-      is = c, ie = p[c] == 0xFF ? pj_image_end(p, n, c) : (p[c] == 'P' || p[c] == 0x1F) && pj_dfl_at(p, n, c, d, cs) ? pj_dfl_end(p, n, c) : pj_text_end(p, n, c), w = Max(ie, c + 1);
+      is = c, ie = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c), w = Max(ie, c + 1);
     }
     if (!cut) cut = is < t && t < ie ? ie : t;
     if (cut + z / 2 > n) break;
@@ -1048,8 +997,6 @@ struct PjCoro : JModel<f_DEC, LV> {
   size_t tx_raw, tx_k;  // compressing: the raw bytes before the text, src[tx_raw, tx_k), not yet coded
   size_t tx_lead;       // compressing: its bytes before its first image, raw (tx_head())
   bool tx_gen;          // compressing: tx_find() found a block of base64 (whatever its bytes start with)
-  bool tx_dfl;          // compressing: tx_find() found a deflate stream (version 60: dfl_scan())
-  u64 dfl_to, dfl_cs;   // compressing: no deflate stream's header before dfl_to (in the file); the stream's length its header gives (0 none)
   u64 tx_gen_to;        // compressing: no block of base64 starts before (in the file; or one tried there and not taken)
   u64 tf_from, tf_b, tf_r;  // compressing: in the file, the first text of an image's from tf_from on is at tf_r (tf_b: none before it)
   u64 ff_from, ff_at;   // compressing: in the file, no FF D8 FF in [ff_from, ff_at)
@@ -1090,7 +1037,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     hole_i = 0, nest_ok = false, sink = nullptr, sink_lim = 0;
     tx_bytes.Init(), tx_text.Init(), rb.Init();
     icc.Init(), icf.Init(), icc_tags.Init(), icc_ce.Init();
-    tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0, tx_dfl = false, dfl_to = dfl_cs = 0;
+    tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0;
     tf_from = tf_b = tf_r = 0, ff_from = ff_at = 0, tx_T = 0, nf_m = kp_fn = 0, kp_q = 0, kp_sub = kp_nc = 0;
     nf_buf.Init();
     cut_part = cut_part2 = false, keep_part = 0;
@@ -1880,10 +1827,6 @@ struct PjCoro : JModel<f_DEC, LV> {
   static void tx_encode(const u8* p, size_t n, u64 form, Buf<u8>& out) {
     const bool pad = form & 1;
     const u32 enc = (u32)(form >> 4 & 7);
-    if (enc == 7) {  // (version 60) deflated, as zlib's deflate() does it
-      dfl_run(p, n, (int)(form >> 8 & 15), (int)(form >> 12 & 15), &out, nullptr, 0);
-      return;
-    }
     const char* eol = kTxEol[Min<u64>(form >> 1 & 7, 6)];
     const size_t el = strlen(eol);
     const u64 L = form >> 16 & 0xFFFFFFFF, ind = form >> 8 & 255;
@@ -2051,69 +1994,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       if (!tx_gen) tx_gen_to = Max(tx_gen_to, src_off + e);  // (none before e)
     }
-    tx_dfl = false;
-    if (ver >= 60) {  // (version 60) a deflate stream's header before r: its stream's start
-      const size_t e = Min(r, n);
-      for (size_t t = Max(a, (size_t)(Max(dfl_to, src_off) - src_off)); t < e; t++) {
-        const u8 c = src[t];
-        if (c != 'P' && c != 0x1F) continue;
-        if (!(c == 'P' ? t + 3 < src.size() && src[t + 1] == 'K' && src[t + 2] == 3 && src[t + 3] == 4 : t + 2 < src.size() && src[t + 1] == 0x8B && src[t + 2] == 8)) continue;
-        fill(t + ((size_t)1 << 17) + 64);  // (its name and fields)
-        size_t d;
-        u64 cs;
-        if (pj_dfl_at(src.data(), src.size(), t, d, cs) && d <= r) {
-          r = d, tx_dfl = true, tx_gen = false, dfl_cs = cs;
-          break;
-        }
-      }
-      if (!tx_dfl) dfl_to = Max(dfl_to, src_off + e);  // (none before e)
-    }
     return r;
-  }
-  // compressing (version 60): the deflate stream at src[k] (tx_find()'s;
-  // dfl_cs its length if its header gives it) inflated into tx_bytes, if
-  // they hold an image's start and zlib's deflate() at some level and
-  // memory level writes them as the stream is (dfl_run()): its length (0 if
-  // not), its form (enc 7, the level in form >> 8 & 15, the memory level in
-  // form >> 12). The memory level is the one whose blocks have as many
-  // symbols as its first block that is neither stored nor the last, if it
-  // has one; the levels tried 6 (zlib's default) first
-  size_t dfl_scan(size_t k, u64& form, size_t& ext) {
-    ext = 1;
-    size_t T = 0;
-    u32 fb = 0;
-    for (size_t want = dfl_cs ? (size_t)dfl_cs + 16 : (size_t)1 << 16;; want *= 2) {
-      fill(k + want);
-      bool more;
-      tx_bytes.clear();
-      // (its bytes at most 16 MB and 8 times the input read: no more memory
-      // for a stream of few bytes, as a bomb is)
-      const size_t lim = Min((size_t)1 << 28, ((size_t)1 << 24) + 8 * (src.size() - k));
-      T = pj_inflate(src.data() + k, src.size() - k, tx_bytes, lim, more, &fb);
-      if (T || !more || src.size() < k + want) break;
-    }
-    const size_t D = tx_bytes.size();
-    if (!T || D < 3) return 0;
-    const u8* q = tx_bytes.data();
-    bool img = false;
-    for (size_t i = 0; i + 3 <= D && !img;) {
-      const u8* f = (const u8*)memchr(q + i, 0xFF, D - 2 - i);
-      if (!f) break;
-      i = (size_t)(f - q);
-      img = q[i + 1] == 0xD8 && q[i + 2] == 0xFF, i++;
-    }
-    if (!img) return 0;
-    const int lvs[9] = {6, 9, 1, 5, 4, 7, 8, 2, 3}, mls[9] = {8, 9, 7, 6, 5, 4, 3, 2, 1};
-    for (int a = 0; a < 9; a++) {
-      const int ml = mls[a];
-      if (fb && (1u << (ml + 6)) - 1 != fb) continue;
-      for (int b = 0; b < 9; b++)
-        if (dfl_run(q, D, lvs[b], ml, nullptr, src.data() + k, T)) {
-          form = (u64)7 << 4 | (u64)lvs[b] << 8 | (u64)ml << 12;
-          return T;
-        }
-    }
-    return 0;
   }
   // compressing: the text at src[k] (tx_find()'s), decoded into tx_bytes,
   // if it is text that tx_encode() writes again: its length (0 if not), its
@@ -2122,7 +2003,6 @@ struct PjCoro : JModel<f_DEC, LV> {
   // end ends it. Text that ends inside a quantum (cut short, or a character
   // not of its alphabet) leaves the characters of its last bytes out.
   size_t tx_scan(size_t k, u64& form, size_t& ext) {
-    if (tx_dfl) return dfl_scan(k, form, ext);
     if (!tx_gen && src[k] == 's') return tx_scan85(k, form, ext);
     if (!tx_gen && src[k] == '0') return tx_scanc(k, form, ext);
     u32 g = 0;  // (a block of base64: its URL's alphabet if '-' or '_' comes before '+' or '/' in its next 4096 bytes)
@@ -2431,9 +2311,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     const size_t D = src.size();
     size_t sk, n = 0, i = 0;
     tx_lead = 0;
-    if (!tx_gen && !tx_dfl)
+    if (!tx_gen)
       n = try_jpeg(0, sk);
-    else  // (a block of base64, a deflate stream: its first image that pjpg codes, its bytes before it raw)
+    else  // (a block of base64: its first image that pjpg codes, its bytes before it raw)
       while (i + 3 <= D) {
         const u8* q = (const u8*)memchr(src.data() + i, 0xFF, D - 2 - i);
         if (!q) break;
@@ -3865,8 +3745,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   // compressing: the frames (their lengths in fl, 0 none) of the first max
   // images after src[e], their SOI within 1 MB of it, as next_form()
   // finds the next one: in src, the first image in each text there
-  // (nf_text()), and inside a text, past its end (version 60: a ZIP file's
-  // entries after this one's); how many
+  // (nf_text()), and inside a text, past its end (as next_form()); how
+  // many
   int frames_ahead(size_t e, u8 (*fr)[32], int* fl, int max) {
     int k = 0;
     const size_t lim = e + ((size_t)1 << 20);
@@ -4117,29 +3997,13 @@ struct PjCoro : JModel<f_DEC, LV> {
     return gray_in(f, g) ? 5 : 0;
   }
   // compressing, next_form(): the first text that starts in p[a, b) (an
-  // image's in base64, hex, ASCII85 or a C array, a block of base64, or a
-  // deflate stream, as tx_find() finds them): the frame of the first image
-  // in its bytes (its length; 0 if it has no frame, or none in its first
-  // MB), -1 if none starts there, -2 if it holds none; it ends at p[te]
-  // (where it is not -1; 0 if that is not known, a deflate stream's)
+  // image's in base64, hex, ASCII85 or a C array, or a block of base64, as
+  // tx_find() finds them): the frame of the first image in its bytes (its
+  // length; 0 if it has no frame, or none in its first MB), -1 if none
+  // starts there, -2 if it holds none (it ends at p[te])
   int nf_text(const u8* p, size_t n, size_t a, size_t b, u8* g, size_t& te) {
     for (size_t t = a; t < b; t++) {
       const u8 x = p[t];
-      size_t d;
-      u64 cs;
-      if ((x == 'P' || x == 0x1F) && pj_dfl_at(p, n, t, d, cs)) {  // (version 60: a deflate stream, its first MB)
-        const size_t M = (size_t)1 << 20;
-        bool more;
-        nf_buf.clear();
-        const size_t T = pj_inflate(p + d, n - d, nf_buf, M, more, nullptr, true);
-        const size_t D = nf_buf.size();
-        if (!D) continue;  // (none: its bytes made before it ends, or the limit, looked in)
-        te = T ? d + T : cs ? (size_t)Min<u64>(n, d + cs) : 0;
-        for (size_t i = 0; i + 2 < D; i++)
-          if (nf_buf[i] == 0xFF && nf_buf[i + 1] == 0xD8 && nf_buf[i + 2] == 0xFF) return pj_frame_at(nf_buf.data(), D, i, g);
-        if (!T) return 0;
-        return -2;
-      }
       if (!(pj_b64c(x) || x == '\\') || (t && (pj_b64c(p[t - 1]) || p[t - 1] == '\\'))) continue;
       auto is = [&](const char* q, size_t l) { return t + l <= n && !memcmp(p + t, q, l); };
       const size_t M = (size_t)1 << 20;
@@ -4471,65 +4335,26 @@ struct PjCoro : JModel<f_DEC, LV> {
   // tables the largest from there on): the input's less its images' scans'
   // data (pj_image_end()'s), the input read as far as 32 MB for it; else
   // n, the input's size (a JPEG photograph of 1 to 10 MB: 7 MB of counters'
-  // slots instead of 56; the decompressor takes the class the archive gives).
-  // A deflate stream (version 60) whose bytes hold images: its bytes less
-  // their images' scans' data instead of its own (one the bytes read cut:
-  // its bytes so far; a tar.gz of photographs: its tar's tables, 50 MB of
-  // memory less than its length's; one that stays bytes after all, as
-  // zlib's deflate does not write it, is coded with smaller tables)
+  // slots instead of 56; the decompressor takes the class the archive gives)
   u64 bm_guess(u64 n) {
-    Buf<u8> t;
-    t.Init();
-    u64 r = n;
     for (size_t want = (size_t)1 << 20;; want *= 2) {
       fill(want);
       const u8* p = src.data();
       const size_t m = src.size();
-      size_t data = 0, more = 0;  // (more: the bytes of deflate streams' bytes the byte model codes)
+      size_t data = 0;
       for (size_t c = 0; c + 2 < m;) {
-        const u8 b = p[c];
-        size_t d;
-        u64 cs;
-        if (b == 0xFF && p[c + 1] == 0xD8 && p[c + 2] == 0xFF)
+        const u8* q = (const u8*)memchr(p + c, 0xFF, m - c - 2);
+        if (!q) break;
+        c = (size_t)(q - p);
+        if (p[c + 1] == 0xD8 && p[c + 2] == 0xFF)
           c = Max(pj_image_end(p, m, c, &data), c + 1);
-        else if ((b == 'P' || b == 0x1F) && ver >= 60 && pj_dfl_at(p, m, c, d, cs)) {
-          bool mr;
-          t.clear();
-          size_t T = pj_inflate(p + d, m - d, t, Min((size_t)1 << 28, ((size_t)1 << 24) + 8 * (m - d)), mr, nullptr, true);
-          if (!T && mr && !in_eof) T = m - d;  // (one the bytes read cut: its bytes so far)
-          size_t idata = 0;
-          const u8* q = t.data();
-          const size_t D = T ? t.size() : 0;
-          for (size_t i = 0; i + 2 < D;) {
-            const u8* f = (const u8*)memchr(q + i, 0xFF, D - 2 - i);
-            if (!f) break;
-            i = (size_t)(f - q);
-            if (q[i + 1] == 0xD8 && q[i + 2] == 0xFF)
-              i = Max(pj_image_end(q, D, i, &idata), i + 1);
-            else
-              i++;
-          }
-          if (idata)
-            data += d + T - c, more += D - idata, c = d + T;
-          else
-            c++;
-        } else if (ver >= 60)
+        else
           c++;
-        else {
-          const u8* q = (const u8*)memchr(p + c + 1, 0xFF, m - c - 3);
-          c = q ? (size_t)(q - p) : m;
-        }
       }
-      const size_t coded = m - data + more;
-      if (coded >= ((size_t)1 << 18)) break;
-      if (in_eof) {
-        r = coded;
-        break;
-      }
-      if (want >= ((size_t)1 << 25)) break;
+      if (m - data >= ((size_t)1 << 18)) return n;
+      if (in_eof) return m - data;
+      if (want >= ((size_t)1 << 25)) return n;
     }
-    t.Quit();
-    return r;
   }
 
   // compressing: the input in, the archive out
@@ -4753,8 +4578,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         const u64 D = (u64)this->ctl(kCtlTextLen, 0) + 1, form = (u64)this->ctl(kCtlTextForm, 0);
         const u64 L = form >> 16 & 0xFFFFFFFF, enc = form >> 4 & 7;
         const u64 c0 = enc == 6 ? form >> 48 & 255 : form >> 48, fl = enc == 6 ? form >> 56 : 0;  // (c0: an ASCII85 text's, version 53, or a C array's, 54; fl a C array's)
-        const u64 lv = form >> 8 & 15, ml = form >> 12 & 15;  // (a deflate stream's, version 60)
-        if (D < 2 || D > ((u64)1 << 28) || (enc == 7 ? ver < 60 || (form & ~(u64)0xFF70) || lv < 1 || lv > 9 || ml < 1 || ml > 9 : L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || enc > (ver >= 54 ? 6u : ver >= 53 ? 5u : 4u) || (form >> 1 & 7) > (enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1))) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
+        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || enc > (ver >= 54 ? 6u : ver >= 53 ? 5u : 4u) || (form >> 1 & 7) > (enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1)) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
         tx_bytes.clear();
         sink = &tx_bytes, sink_lim = (size_t)D;
         do {
