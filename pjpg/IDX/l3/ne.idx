@@ -3,8 +3,11 @@
 #  first row 1 the first column, cls, nz the 7x7 count (0-49), nbc the
 #  neighbour's count on that edge, hn the neighbour exists, npred spred the
 #  blended predictions' expected nonzeros and their sum's class, nzt the
-#  first edge's count (0 on edge 0), act the block's activity class.
-#  a-e are komla-jpeg -3's five count contexts.
+#  first edge's count (0 on edge 0), act the block's activity class; from
+#  version 67 (0 before) r1 the interior's row or column beside the edge's
+#  count, sbc the block to the side's count on that edge, xcc a chroma
+#  edge's the other component's (famvars.inc).
+#  a-e are komla-jpeg -3's five count contexts (a, b, e with version 67's).
 #  IDX/IDX-FORMAT.md is the format; ../../mk.sh regenerates MOD/l3.
 
 Prefix H3_ne
@@ -17,12 +20,15 @@ Index a
  a_nbc: nbc, 1!0000011
  a_hn: hn, 1!0
  a_cls: cls, 1!0
+ a_xcc: xcc, 1!1111111
+ a_r1: r1, 1!1111111
 
 Index b
  b_edge: edge, 1!1
  b_npred: npred, 1!1000001
  b_spred: spred, &1110
  b_cls: cls, 1!0
+ b_r1: r1, 1!1111111
 
 Index c
  c_edge: edge, 1!0
@@ -41,6 +47,7 @@ Index e
  e_act: act, &1111
  e_npred: npred, 1!0000000
  e_cls: cls, 1!0
+ e_xcc: xcc, 1!1111111
 
 Index h
  h_edge: edge, 1!0
@@ -53,6 +60,7 @@ Index i
  i_edge: edge, 1!1
  i_nz: nz, 1!1000010010001000000000010001001000000010100000000
  i_cls: cls, 1!1
+ i_xcc: xcc, 1!1111111
 
 Index j
  j_edge: edge, 1!1
@@ -65,6 +73,7 @@ Index k
  k_act: act, &1111
  k_nbc: nbc, 1!1100000
  k_cls: cls, 1!0
+ k_sbc: sbc, 1!1111111
 
 Index l
  l_edge: edge, 1!0
@@ -147,13 +156,13 @@ Number mt, 1, 0!010
 
 #  Rows per table, as log2 (direct where the Volume fits, else hashed).
 #  Frozen.
-! Number hA, 1, 0!01010
+! Number hA, 1, 0!01011
 ! Number hB, 1, 0!01001
 ! Number hC, 1, 0!01000
 ! Number hD, 1, 0!01001
 ! Number hE, 1, 0!01001
 ! Number hH, 1, 0!01010
-! Number hI, 1, 0!01000
+! Number hI, 1, 0!01001
 ! Number hJ, 1, 0!01001
 ! Number hK, 1, 0!01010
 ! Number hL, 1, 0!01010

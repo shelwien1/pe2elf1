@@ -571,7 +571,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x42 0x03                       magic, format version 66, level 3
+"PJPG" 0x42 0x03                       magic, format version 67, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -634,7 +634,11 @@ range-coded:
                 the part before or more: version 60; a luma value's
                 distance contexts the fit's prediction's: version 44; a luma
                 edge value's contexts the two values before it on its edge
-                rather than the block's activity: version 66; the values,
+                rather than the block's activity: version 66; an edge's
+                count's contexts the nonzeros of the interior's row or
+                column beside it, of the block to the side on that edge and
+                a chroma edge's of the other component on it: version 67;
+                the values,
                 after the first rows of the archive's first plane of 4,096
                 blocks or more of
                 each index, with the set of contexts that took fewer bits over
@@ -781,7 +785,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 65 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 66 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -835,7 +839,8 @@ a nested image that goes on in the APP11 segments after its own was recoded; ver
 before an image in an XMP packet's base64 text was recoded; version 63: before an image kept,
 resampled, went through a tone curve; version 64: before an image whose coefficients are those
 of the image kept was copied; version 65: before a luma edge value's context took the two
-values before it on its edge).
+values before it on its edge; version 66: before an edge's count's contexts took the interior
+beside it, the side block's and the other component's counts).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

@@ -36,9 +36,14 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
 //   ne: an edge's count. edge 0 row 1 column, cls, nz the 7x7 count, nbc the
 //       neighbour's count on that edge, hn the neighbour exists, npred spred
 //       the predictions' expected nonzeros and their sum's class, nzt the
-//       first edge's count (0 on edge 0), act the block's activity class
+//       first edge's count (0 on edge 0), act the block's activity class;
+//       from version 67 (0 before) r1 the interior's row or column beside
+//       the edge's count, sbc the block to the side's count on that edge,
+//       xcc a chroma edge's the other component's (Cr's Cb's, Cb's the
+//       luma's at this resolution of two steps or more)
 #define H_ne_VARS(X) \
-  X(edge, 0) X(cls, 0) X(nz, 0) X(nbc, 0) X(hn, 0) X(npred, 0) X(spred, 0) X(nzt, 0) X(act, 0)
+  X(edge, 0) X(cls, 0) X(nz, 0) X(nbc, 0) X(hn, 0) X(npred, 0) X(spred, 0) X(nzt, 0) X(act, 0) X(r1, 0) X(sbc, 0) \
+  X(xcc, 0)
 //   sd: side information. kind 0 padding flag, 1 a padding bit, 2 an end of
 //       band, 3 a tail flag; aux the padding's bit count, or libjpeg's rule;
 //       hist the last two decisions of the kind; sk the scan kind (0-4)

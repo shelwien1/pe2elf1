@@ -111,6 +111,7 @@ struct JPlane {
   bool lpd;           // version 44: a luma interior value's distance contexts from pls
   bool l51;           // version 51: the DC's boundary medians, chroma's contexts from the luma unscaled (code_block())
   bool lpv;           // version 66: a luma edge value's lact from the two before it on its edge (code_block())
+  bool ecx;           // version 67: an edge count's contexts the interior beside it, the side block's and the other component's counts (code_block())
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -1274,6 +1275,7 @@ struct JModel : Model<f_DEC, LV> {
       p.lpd = ji.jfc;
       p.l51 = ji.j51 && total >= kL51Min;
       p.lpv = ji.eprv;
+      p.ecx = ji.ecx;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -3388,6 +3390,24 @@ struct JModel : Model<f_DEC, LV> {
         H_ne_v D;
         D.edge = edge, D.cls = ucls, D.nz = (int)nz77, D.nbc = (int)nb_cnt, D.hn = has_n;
         D.npred = (int)npred, D.spred = (int)q_mb(spred), D.nzt = (int)nze_total, D.act = (int)q_mb(act);
+        D.r1 = D.sbc = D.xcc = 0;
+        if (P.ecx) {
+          // (version 67) the nonzeros of the interior's row or column
+          // beside the edge (PJA's r1), of the block to the side on this
+          // edge (its first row or column: PJA's ec2), and a chroma edge's
+          // of the other component on it: Cr's Cb's, Cb's the luma's at
+          // this resolution of two steps or more (j_l32() 64; PJA's cntP,
+          // cntY). 0.084 % on the tuning photographs
+          u32 r1 = 0, sb = 0, xc = 0;
+          for (int i = 1; i < 8; i++) r1 += cur[idx(i) + (edge == 0 ? 8 : 1)] != 0;
+          if (has_s)
+            for (int i = 1; i < 8; i++) sb += side[idx(i)] != 0;
+          if (has_cc)
+            for (int i = 1; i < 8; i++) xc += pl[1].coef[bi * 64 + idx(i)] != 0;
+          else if (!luma)
+            for (int i = 1; i < 8; i++) xc += q_abs64(j_l32(lc[idx(i)], (u32)q[idx(i)], qm[idx(i)])) >= 64;
+          D.r1 = (int)r1, D.sbc = (int)sb, D.xcc = (int)xc;
+        }
         if (P.l51 && !luma) {
           // (version 51) a chroma edge's: the luma's coefficients on it at
           // this resolution, their magnitudes' sum, rather than the block's
