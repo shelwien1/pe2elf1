@@ -571,7 +571,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x42 0x03                       magic, format version 68, level 3
+"PJPG" 0x45 0x03                       magic, format version 69, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -640,7 +640,9 @@ range-coded:
                 a chroma edge's of the other component on it: version 67;
                 an edge's count's and values' contexts the interior's
                 extent along the edge, and an interior value's the block's
-                orientation so far: version 68;
+                orientation so far: version 68; a DC's contexts which
+                side of its prediction the DCs above, to the left, above
+                left and above right are: version 69;
                 the values,
                 after the first rows of the archive's first plane of 4,096
                 blocks or more of
@@ -788,7 +790,7 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 67 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 1 to 68 archives too (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
@@ -845,7 +847,8 @@ of the image kept was copied; version 65: before a luma edge value's context too
 values before it on its edge; version 66: before an edge's count's contexts took the interior
 beside it, the side block's and the other component's counts; version 67: before an edge's
 count's and values' contexts took the interior's extent along the edge and an interior value's
-the block's orientation so far).
+the block's orientation so far; version 68: before a DC's contexts took which side of its
+prediction the DCs around are).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start

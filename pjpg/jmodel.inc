@@ -113,6 +113,7 @@ struct JPlane {
   bool lpv;           // version 66: a luma edge value's lact from the two before it on its edge (code_block())
   bool ecx;           // version 67: an edge count's contexts the interior beside it, the side block's and the other component's counts (code_block())
   bool eor;           // version 68: an edge's count's and values' contexts the interior's extent along it, an interior value's the block's orientation so far (code_block())
+  bool dsd;           // version 69: a DC's contexts which side of its prediction the neighbours' DCs are (code_block())
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -1236,10 +1237,13 @@ struct JModel : Model<f_DEC, LV> {
     b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
     if (b > capb) {
       // (before version 68 the tables its orb and e2d lead had their rows
-      // without them, a third, a seventh and a fifth)
+      // without them, a third, a seventh and a fifth; before version 69
+      // those gla, gl2 and gd2 lead, a sixteenth)
       static const u8 kAc67[16] = {3, 3, 3, 1, 3, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1};
       static const u8 kEd67[16] = {7, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 1, 1};
-      capb = b, this->v_ac.cap(b, ji.eor ? nullptr : kAc67), this->v_ed.cap(b, ji.eor ? nullptr : kEd67), this->v_dc.cap(b);
+      static const u8 kDc68[16] = {1, 1, 1, 16, 1, 16, 1, 1, 16, 1, 1, 16, 16, 1, 1, 16};
+      capb = b, this->v_ac.cap(b, ji.eor ? nullptr : kAc67), this->v_ed.cap(b, ji.eor ? nullptr : kEd67);
+      this->v_dc.cap(b, ji.dsd ? nullptr : kDc68);
       this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);
     }
     if (total >= kHugeMin) this->vhuge();
@@ -1285,6 +1289,7 @@ struct JModel : Model<f_DEC, LV> {
       p.lpv = ji.eprv;
       p.ecx = ji.ecx;
       p.eor = ji.eor;
+      p.dsd = ji.dsd;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -3696,6 +3701,17 @@ struct JModel : Model<f_DEC, LV> {
       D.d2 = q_clip(q_r8(dp[2]) - pred_dc, 15) + 16, D.d3 = q_clip(q_r8(dp[3]) - pred_dc, 15) + 16;
       D.d4 = q_clip(q_r8(dp[4]) - pred_dc, 15) + 16;
       D.aal = (int)q_mb(act_a + act_l);
+      D.gla = D.gl2 = D.gd2 = 0;
+      if (P.dsd) {
+        // version 69: which side of the prediction the DCs above, to the
+        // left, above left and above right are: 1 below by more than z, 2
+        // above, 3 neither, 0 no block (z half a step, or the spread's)
+        const i32 zs = 8 * q_max<i32>(1, (i32)(spread >> 3));
+        auto sd = [&](bool h, i32 d, i32 z) { const i32 e = 8 * d - pdc; return !h ? 0 : e > z ? 2 : e < -z ? 1 : 3; };
+        D.gla = sd(has_a, a[0], 4) * 4 + sd(has_l, l[0], 4);
+        D.gl2 = sd(has_a, a[0], zs) * 4 + sd(has_l, l[0], zs);
+        D.gd2 = sd(has_al, al[0], zs) * 4 + sd(has_ar, ar[0], zs);
+      }
       i32 p8 = pdc - 8 * pred_dc;
       // (version 43: the centre the fit's prediction, where there is one)
       const i32 mu = P.lcm && dav[5] ? dp[5] - 8 * pred_dc : p8;

@@ -219,8 +219,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 68: an edge's count's and values' contexts the interior's extent along
 // the edge, and an interior value's the block's orientation so far, which
 // side of the diagonal its magnitudes are on (JModel::code_block()).
-// The decompressor reads versions 1 to 67 too, without what came later.
-const u8 kVersion = 68, kVersionMin = 1;
+// 69: a DC's contexts which side of its prediction the DCs above, to the
+// left, above left and above right are (JModel::code_block()).
+// The decompressor reads versions 1 to 68 too, without what came later.
+const u8 kVersion = 69, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -821,6 +823,7 @@ struct JInfo {
   bool eprv;     // version 66: a luma edge value's context from the two before it on its edge (JModel::code_block())
   bool ecx;      // version 67: an edge's count's contexts the interior beside it, the side block's and the other component's counts (JModel::code_block())
   bool eor;      // version 68: an edge's count's and values' contexts the interior's extent along it, an interior value's the block's orientation so far (JModel::code_block())
+  bool dsd;      // version 69: a DC's contexts which side of its prediction the neighbours' DCs are (JModel::code_block())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -2710,6 +2713,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.eprv = ver >= 66;
     ji.ecx = ver >= 67;
     ji.eor = ver >= 68;
+    ji.dsd = ver >= 69;
     scm.clear();
     jq_start();
     for (;;) {

@@ -83,10 +83,14 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
   X(ei, 0) X(edge, 0) X(cls, 0) X(left, 0) X(cnt, 0) X(pbl, 0) X(pbr, 0) X(pbq, 0) X(p1, 0) X(p2, 0) X(pn, 0)    \
   X(ps, 0) X(r1, 0) X(r2, 0) X(conf, 0) X(lconf, 0) X(inn, 0) X(sin, 0) X(svn, 0) X(nz, 0) X(act, 0) X(an, 0)   \
   X(lpbl, 0) X(lact, 0) X(xpx, 0) X(xpbl, 0) X(e2d, 0)
-//   dc: a DC residual (PLAN.md 8.4)
+//   dc: a DC residual (PLAN.md 8.4); from version 69 (0 before) gla which
+//       side of the prediction the DCs above and to the left are (4 times
+//       above's and left's: 1 below by more than half a step, 2 above, 3
+//       neither, 0 no block), gl2 the same with the predictions' spread for
+//       the half step, gd2 that of the DCs above left and above right
 #define H_dc_VARS(X)                                                                                             \
   X(cls, 0) X(spread, 0) X(conf, 0) X(nav, 0) X(ctxr, 0) X(sra, 0) X(srl, 0) X(nz, 0) X(nze, 0) X(act, 0)      \
-  X(xlact, 0) X(frac, 0) X(d0, 0) X(d1, 0) X(d2, 0) X(d3, 0) X(d4, 0) X(aal, 0)
+  X(xlact, 0) X(frac, 0) X(d0, 0) X(d1, 0) X(d2, 0) X(d3, 0) X(d4, 0) X(aal, 0) X(gla, 0) X(gl2, 0) X(gd2, 0)
 //   ls: a lossless image's sample, its residual (PLAN.md 16). cls the
 //       colour (the place in the mosaic's period, from the group's first
 //       component), par the row's parity and half, conf the blend's
