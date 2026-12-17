@@ -18,7 +18,8 @@ process per dump directory.  Writes the
 winners to export.!!! (mdesc lines, for IDX/import.pl; every pattern of
 the level) at each gain, and the progress to ftune.log, both in the
 current directory; with FTUNE_FROM=EXPORT it starts from that export's
-patterns.
+patterns. FTUNE_SKIP=REGEX leaves the patterns whose names it matches as
+they are (pjpg: the mixers' contexts, whose rows the trained start has).
 """
 import errno, glob, os, random, re, shutil, subprocess, sys, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -45,6 +46,8 @@ if os.environ.get('FTUNE_FROM'):
 fams = {}
 for k in pats:
     m = re.match(r'H\d+_([a-z0-9]+)_', k)
+    if m and os.environ.get('FTUNE_SKIP') and re.search(os.environ['FTUNE_SKIP'], k):
+        continue  # ($FTUNE_SKIP: left as they are)
     if m:
         fams.setdefault(m.group(1), []).append(k)
 lock = threading.Lock()

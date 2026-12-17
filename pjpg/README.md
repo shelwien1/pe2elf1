@@ -152,7 +152,14 @@ centres, blends and errors changed since (`prior45.inc`: the mixers' as differen
 `prior.inc`'s, which archives of versions 29 to 44 keep): komla-jpeg's 36 test images
 2,190,748 bytes instead of 2,192,326 (0.07 %, each smaller), the 27 tuning photographs 2,165,304 instead of
 2,166,525, 478 files of every kind 136,595,417 instead of 136,613,651 (16 larger, by 69 bytes
-at most); the binary is 1.91 MB instead of 1.77.
+at most); the binary is 1.91 MB instead of 1.77. Version 70 learnt the whole start again (the
+count families' too, and the mixers' new contexts: the block's surprise so far, its
+orientation, the interior's extent) into `prior.inc` alone, with the families' parameters
+tuned again, and reads its own version alone (version 69's pjpg reads the older ones): the 82
+tuning photographs 4,932,516 bytes instead of version 69's 4,950,980 (0.37 %, each smaller),
+55 photographs it did not learn on 0.34 % less, 478 files of every kind 136,121,434 instead
+of 136,210,822 (228 larger, 214 of them by under 10 bytes, a panning Motion JPEG clip by
+2,992); the binary is 2.29 MB instead of 2.12.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -322,7 +329,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh tuning` | `./pjpg-tune`, every IDX parameter patchable (`IDX/opt.pl`) |
 | `./mk.sh dump DIR FILE...` | what each family codes, per file (`-DH264P_DUMP`) |
 | `./mk.sh famtune` | `./famtune`, which codes a family's dumps again under patched parameters (`IDX/ftune.py`) |
-| `./mk.sh prior ROUNDS FILE...` | rewrite `prior45.inc`, the model's trained start of version 45 on (its value families' and fits'; `prior.inc` stays version 29's), from the files (`IDX/prior.py`; changes every archive: a new archive version) |
+| `./mk.sh prior ROUNDS FILE...` | rewrite `prior.inc`, the model's trained start (its mixers' and fits' weights), from the files (`IDX/prior.py`; changes every archive: a new archive version) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -571,7 +578,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x45 0x03                       magic, format version 69, level 3
+"PJPG" 0x46 0x03                       magic, format version 70, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -642,7 +649,10 @@ range-coded:
                 extent along the edge, and an interior value's the block's
                 orientation so far: version 68; a DC's contexts which
                 side of its prediction the DCs above, to the left, above
-                left and above right are: version 69;
+                left and above right are: version 69; the
+                block's surprise so far in the values' APMs' contexts,
+                the mixers' contexts, the families' parameters and the
+                start learnt again: version 70;
                 the values,
                 after the first rows of the archive's first plane of 4,096
                 blocks or more of
@@ -790,7 +800,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 1 to 68 archives too (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 70 archives alone: it names an older archive's version and stops,
+and version 69's pjpg (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

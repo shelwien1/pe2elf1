@@ -9,41 +9,41 @@ Debug 1
 Const 0
 
 Index a
- a_fld: fld, 1!111
+ a_fld: fld, 1!001
 
 Index b
  b_fld: fld, 1!111
- b_p1: p1, 1!1111111111111111111111111111111
+ b_p1: p1, 1!1001000000000000000000000000000
 
 Index c
- c_fld: fld, 1!111
+ c_fld: fld, 1!001
 
 Index d
- d_fld: fld, 1!111
+ d_fld: fld, 1!001
 
 Index e
- e_fld: fld, 1!111
+ e_fld: fld, 1!001
 
 Index h
- h_fld: fld, 1!111
+ h_fld: fld, 1!001
 
 Index i
- i_fld: fld, 1!111
+ i_fld: fld, 1!000
 
 Index j
- j_fld: fld, 1!111
+ j_fld: fld, 1!001
 
 Index k
- k_fld: fld, 1!111
+ k_fld: fld, 1!001
 
 Index l
- l_fld: fld, 1!111
+ l_fld: fld, 1!000
 
 Index s
  s_fld: fld, 1!111
 
 Index f
- f_fld: fld, 1!111
+ f_fld: fld, 1!000
 
 Index m
  m_fld: fld, 1!111
@@ -62,42 +62,42 @@ Index n
 Index g
 !g_fld: fld, 1!0
 
-Number rA, 1, 0!0011111111
-Number rB, 1, 0!0011111111
+Number rA, 1, 0!0000001011
+Number rB, 1, 0!0000000000
 Number rC, 1, 0!1111111111
 Number rD, 1, 0!0011111111
 Number rE, 1, 0!0001111111
 Number rH, 1, 0!0011111111
-Number rI, 1, 0!0011111111
+Number rI, 1, 0!0000000000
 Number rJ, 1, 0!1111111111
-Number rK, 1, 0!0001111111
+Number rK, 1, 0!0000100000
 Number rL, 1, 0!0011111111
-Number mwA, 1, 0!00000100
+Number mwA, 1, 0!00100011
 Number mwB, 1, 0!00000000
-Number mwC, 1, 0!00000000
-Number mwD, 1, 0!00000000
-Number mwE, 1, 0!00000000
-Number mwH, 1, 0!00000000
-Number mwI, 1, 0!00000000
+Number mwC, 1, 0!00100000
+Number mwD, 1, 0!00011011
+Number mwE, 1, 0!01000001
+Number mwH, 1, 0!00000101
+Number mwI, 1, 0!10100101
 Number mwJ, 1, 0!00000000
-Number mwK, 1, 0!00000000
-Number mwL, 1, 0!00000000
-Number rS1, 1, 0!01000
-Number rS2, 1, 0!01000
+Number mwK, 1, 0!00100100
+Number mwL, 1, 0!00000110
+Number rS1, 1, 0!00000
+Number rS2, 1, 0!00000
 ! Number lr, 1, 0!01111
 ! Number lrf, 1, 0!0
-Number lrp, 1, 0!01101
-Number lrfp, 1, 0!01011
+Number lrp, 1, 0!00100
+Number lrfp, 1, 0!00010
 ! Number ndt, 1, 0!0
 ! Number lrn, 1, 0!0
 ! Number lfn, 1, 0!0
-Number mb, 1, 0!00100000
+Number mb, 1, 0!00000000
 ! Number fa, 1, 0!0
-Number bw, 1, 0!01100
+Number bw, 1, 0!00101
 Number qs, 1, 3!0011110
 Number qf, 1, 3!0010000
 
-Number rT, 1, 0!11111111
+Number rT, 1, 0!00000000
 Number mwT, 1, 0!00000000
 Number mt, 1, 0!010
 

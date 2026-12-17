@@ -114,6 +114,7 @@ struct JPlane {
   bool ecx;           // version 67: an edge count's contexts the interior beside it, the side block's and the other component's counts (code_block())
   bool eor;           // version 68: an edge's count's and values' contexts the interior's extent along it, an interior value's the block's orientation so far (code_block())
   bool dsd;           // version 69: a DC's contexts which side of its prediction the neighbours' DCs are (code_block())
+  bool bsu;           // version 70: the values' APMs' contexts the block's surprise so far (code_block())
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -1137,13 +1138,11 @@ struct JModel : Model<f_DEC, LV> {
     fits_on = true;
     if (this->primed_) fits_prime();
   }
-  // the fits' trained start (archive version 29 on; prior.inc, from version
-  // 45 prior45.inc): each fit's inputs and weights, in the order of ls, els,
-  // dls
+  // the fits' trained start (prior.inc): each fit's inputs and weights, in
+  // the order of ls, els, dls
   void fits_prime() {
-    const bool q45 = this->p45_;
-    const i32* p = q45 ? jq_fits : jp_fits;
-    const i32* const pe = q45 ? jq_fits + sizeof jq_fits / sizeof *jq_fits : jp_fits + sizeof jp_fits / sizeof *jp_fits;
+    const i32* p = jp_fits;
+    const i32* const pe = jp_fits + sizeof jp_fits / sizeof *jp_fits;
     // (and in its sums, as if seen R times: R by set, PLAN.md section 16)
     auto put = [&](jols& f, i64 R) {
       if (p[0] != f.n) err_raise("internal: the fits are not prior.inc's");
@@ -1151,17 +1150,7 @@ struct JModel : Model<f_DEC, LV> {
     };
     for (auto& f : ls) put(f, 1 << 11);
     for (auto& f : els) put(f, 1 << 10);
-    for (auto& f : dls) {
-      if (f.n == 16 && p[0] == 10) {
-        // (version 51's from a table of version 45's: the first ten
-        // inputs' weights, the six more 0; their trained means as the start
-        // measured no smaller)
-        i32 w[16] = {};
-        memcpy(w, p + 1, 10 * sizeof *w);
-        f.prime(w, 1 << 10), p += 11;
-      } else
-        put(f, 1 << 10);
-    }
+    for (auto& f : dls) put(f, 1 << 10);
     if (p != pe) err_raise("internal: the fits are not prior.inc's");
   }
   void Quit() {
@@ -1290,6 +1279,7 @@ struct JModel : Model<f_DEC, LV> {
       p.ecx = ji.ecx;
       p.eor = ji.eor;
       p.dsd = ji.dsd;
+      p.bsu = ji.bsu;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -3235,6 +3225,15 @@ struct JModel : Model<f_DEC, LV> {
       const u32 a = q_abs(e8);
       bsa += 4 * (i64)(a < (1u << 20) ? a : (1u << 20)), bsx += x;
     };
+    // version 70: the block's surprise so far (sur), from those sums once
+    // they are 512 at least: 1 below 13/16 of the errors expected, 2 below
+    // twice, 3 more; 0 before (and before version 70). 0.04 % on the
+    // tuning photographs
+    auto sur_of = [&](i64 sa, i64 sx) {
+      if (!P.bsu || sa + sx < 512) return 0;
+      const i64 r = 16 * sa / (sx + 1);
+      return r < 13 ? 1 : r < 32 ? 2 : 3;
+    };
     const short* blk[5] = {a, l, al, ar, cur};
     if (le) memset(le->in, 0, sizeof le->in);  // (those not coded: none)
     if (left) this->stage(STG_AC);
@@ -3295,7 +3294,7 @@ struct JModel : Model<f_DEC, LV> {
       D.aa = (int)q_mb(act_a), D.al = (int)q_mb(act_l);
       D.pc = q_clip(prev_c, 8) + 8, D.lnz = (int)q_mb(last_nz);
       D.nb = (int)q_mb(q_abs(va) + q_abs(vl)), D.cc = (int)q_mb(q_abs(c1) + q_abs(c8));
-      D.orb = 0;
+      D.orb = 0, D.sur = sur_of(bsa, bsx);
       if (P.eor) {
         // (version 68) the block's orientation so far (paq8px's texRatio,
         // as coefficients): the magnitudes on this position's side of the
@@ -3496,6 +3495,7 @@ struct JModel : Model<f_DEC, LV> {
         // (version 68) this place against the interior's extent along the
         // edge beside it. 0.04 % on the tuning photographs
         D.e2d = P.eor ? q_clip(ex2[edge] - i, 3) + 3 : 0;
+        D.sur = sur_of(bsa, bsx);
         D.pbl = (int)q_pb(pbl), D.pbr = q_clip(q_r8(pbl), 15) + 16, D.pbq = q_clip(pbl >> 2, 63) + 64;
         D.p1 = (int)q_pb(p1), D.p2 = (int)q_pb(p2), D.pn = (int)q_pb(pn), D.ps = (int)q_pb(ps);
         D.r1 = q_clip(q_r8(p1), 15) + 16, D.r2 = q_clip(q_r8(p2), 15) + 16;
@@ -3701,7 +3701,7 @@ struct JModel : Model<f_DEC, LV> {
       D.d2 = q_clip(q_r8(dp[2]) - pred_dc, 15) + 16, D.d3 = q_clip(q_r8(dp[3]) - pred_dc, 15) + 16;
       D.d4 = q_clip(q_r8(dp[4]) - pred_dc, 15) + 16;
       D.aal = (int)q_mb(act_a + act_l);
-      D.gla = D.gl2 = D.gd2 = 0;
+      D.gla = D.gl2 = D.gd2 = 0, D.sur = sur_of(bsa, bsx);
       if (P.dsd) {
         // version 69: which side of the prediction the DCs above, to the
         // left, above left and above right are: 1 below by more than z, 2

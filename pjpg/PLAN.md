@@ -138,10 +138,8 @@ pjpg/
   tables.inc            written by tools/gentab.cpp, kept in the tree: tables from exp, log, cos
   ols.inc               new: fixed-point least-squares fits (section 7.10)
   prior.inc             written by IDX/prior.py (./mk.sh prior), kept in the tree: the
-                        model's trained start (version 29, section 16)
-  prior45.inc           written by IDX/prior.py --base prior.inc (./mk.sh prior), kept
-                        in the tree: the value families' and the fits' start of version
-                        45 on (section 16)
+                        model's trained start (version 29; learnt again whole for
+                        version 70, section 16)
   iccdict.inc           new: ICC profiles JPEG images often carry, the model's dictionary
                         (versions 30 and 31) and the match model's start for others
                         (version 34, section 16)
@@ -155,7 +153,7 @@ pjpg/
   coro.inc              PjCoro<f_DEC, LV>: archive, parts, drivers
 
   IDX/  idx2inc.pl opt.pl import.pl famtune.cpp ftune.py IDX-FORMAT.md   from ttf-2, unmodified
-        prior.py                                                   new: writes prior.inc, prior45.inc
+        prior.py                                                   new: writes prior.inc
         l3/   nz.idx ne.idx sd.idx bin.idx ctl.idx family.inc            stock shape
         l3v/  ac.idx ed.idx dc.idx family.inc                            value shape
         l3p/  par.idx par.inc                                            predictor parameters
@@ -864,6 +862,13 @@ magnitudes coded on this position's side of the diagonal (`u > v` or `u < v`) ar
 twice those on the other side, 1 where they are less than half, 2 otherwise (on the diagonal,
 or none coded yet); in `c0`, `c1`, `c2`, `c4` and `c7`.
 
+From version 70 (0 before; section 16), `sur`, the block's surprise so far: its values' errors
+so far (4 `abs(e8)` each, version 41's sums, which start from a quarter of the mean of the
+blocks above's and to the left's) against the errors expected of them, 0 while the two sums
+together are under 512, then 1 where the errors are under 13/16 of those expected, 2 under
+twice, 3 more. In `a0` (2 classes: under twice or not) and `a1`, each its index's first, and
+`m0` is `orb`, `sur` and `cls` (24 rows; `cls` alone before).
+
 ### 8.3 `ed`
 
 Variables (`H_ed_v`):
@@ -917,6 +922,9 @@ Indices:
 
 A zero flag is not coded when `left == 8 - i`.
 
+From version 70 (section 16), `sur` (section 8.2) in `a0`, `a1` (3 classes: 0 and 1 one) and
+the mixers' `m0` (its `edge` and `cls` tuned away: 4 rows, 1 before) and `m2` (by `pbl`).
+
 From version 68 (0 before; section 16), `e2d`, the interior's extent along the edge in the two
 rows or columns beside it (the place of its farthest nonzero, 0 none) less `i`, clipped to -3..3,
 plus 3: in `c0`, and in `c11` with -3 and -2, 2 and 3 merged.
@@ -968,7 +976,8 @@ Indices:
 | `s1` | `ctxr`, `cls` | 32 |
 | `z` | `conf:m7` | 8 |
 
-`m1` repeats `m0` because komla-jpeg does; a richer selector is a tuning candidate.
+`m1` repeated `m0` because komla-jpeg does; from version 70 (section 16) `m1` is `gla` (below)
+and `cls`, `m0` `sur` (section 8.2) and `cls`, and `a1` takes `sur` too.
 
 From version 69 (0 before; section 16), `gla`, which side of the DC's prediction (`pdc`, in
 1/8 steps) the DCs above and to the left are: 4 times above's plus left's, each 1 where
@@ -1019,6 +1028,10 @@ edge's those of the other component on it (each 0..7): `a` by `xcc` and `r1`, `b
 and `i` by `xcc`, `k` by `sbc`. From version 68, `b` takes `br` in place of `r1`: `r1` before,
 the interior's extent along the edge in the two rows or columns beside it after (the place of
 the farthest nonzero, 0 none); and `d` takes `ixl`, that extent in all of the interior (0 before).
+
+From version 70 (section 16): `ne`'s mixer selectors `m` and `w` take `ixl` too (8 classes
+each); `nz`'s `w` takes `lnz` (6 classes); and `nz`'s `b` takes `nzl` by thresholds, 16 to 31
+among them, where a mask (`&01110`) had folded 16 to 31 onto 0 to 15 (a tuning artifact).
 
 ### 8.6 `sd`, `bin`, `ctl`
 
@@ -1136,11 +1149,13 @@ GCC's and Clang's plain ones: not added to the build.
   mixers learn too fast for an image coded as bytes.
 - The trained start (version 29, section 16): `./mk.sh prior ROUNDS FILE...` writes
   `prior.inc` from the mixers' and fits' weights the files' models end with; it changes
-  every archive, so a new archive version. Since version 45 it writes `prior45.inc` (the
-  value families' and the fits' start of version 45 on, the former as differences from
-  `prior.inc`'s, which stays for older archives); a start learnt again is a version again,
-  with a table of its own. The mixers' rates were lowered for it by hand
-  (`lrp`, `lrfp`: a primed start's; `lr` and `lrf`, frozen: older archives').
+  every archive, so a new archive version. Versions 45 to 69 took the value families' and
+  the fits' start from a second table (`prior45.inc`, differences from `prior.inc`'s, which
+  older archives took alone); from version 70 the decoder reads its own version alone, so a
+  start learnt again replaces `prior.inc`, as a retune replaces the parameters. The mixers'
+  rates were lowered for it by hand (`lrp`, `lrfp`: a primed start's; `lr` and `lrf`,
+  frozen: the plain start's, the trainer's first round's, and those a large part's rise
+  toward).
   Tune a family's parameters after it (its dumps record the primed start, `famtune`
   replays it), then train the tables again; a change of a mixer's contexts changes the
   tables' rows (`jv_fam::prime()` and `tc_fam::prime()` refuse tables of other sizes).
@@ -1151,10 +1166,11 @@ GCC's and Clang's plain ones: not added to the build.
   were: 1,878 bytes fewer there (2.81 MB; two thirds from counters' contexts, a third
   from numbers, most of those the count families' counter limits and APM shares), and
   with the tables trained again kj_test 1,330 fewer (0.06 %), the 19 785, the 27 1,101.
-  The parameters are folded into the code, and every older archive decodes as it was
-  made, so a retune needs the families compiled twice (the parameters of version 29 and
-  before beside the new ones; the model's code is 0.81 MB of the binary's 1.88) and a
-  second table (0.48 MB): not worth that much binary for 0.06 %.
+  The parameters are folded into the code, and every older archive then decoded as it was
+  made, so a retune needed the families compiled twice (the parameters of version 29 and
+  before beside the new ones; the model's code was 0.81 MB of the binary's 1.88) and a
+  second table (0.48 MB): not worth that much binary for 0.06 %. Version 70, reading its
+  own archives alone, retuned them (section 16).
 
 ## 12. Tests
 
@@ -1282,22 +1298,24 @@ As they were settled:
    | 8 | Nonzeros already coded on this row and column of the block (PJA `rcN`, `ccN`) | `rcn`, `ccn` (0..3) | not taken: +305 to +869 (section 16) |
    | 9 | The density `left / rem` (PJA `ratio`) | `dens` (0..16) with `pls` or `wavg`; `m2` by it | not taken: +213 and +380 (section 16) |
    | 10 | North-only and west-only boundary projections as interior contexts (paq8px `advPred`) | `pb(pn8) x pb(pw8)`, `pb(pls) x db(pn8 - pw8)`; A's higher columns as fit inputs | A's column and L's row are the fit's inputs already, and the edges are coded after the interior; the fit's parts from them, their signs or their difference, -8 to +21: not taken (section 16) |
-   | 11 | More mixer selectors: the decision's distance class, density or rank, `ei`, `pbl x conf`, `ed`'s and `dc`'s single-row ones (paq8px's outer mixer sets) | swap single-row selectors; a fifth mixer | to test |
+   | 11 | More mixer selectors: the decision's distance class, density or rank, `ei`, `pbl x conf`, `ed`'s and `dc`'s single-row ones (paq8px's outer mixer sets) | swap single-row selectors; a fifth mixer | taken: version 70, `orb` and `sur` in `ac`'s `m0`, `sur` in `ed`'s `m0` and `m2` and `dc`'s `m0`, `gla` in `dc`'s `m1`, `ixl` in `ne`'s `m` and `w`, `lnz` in `nz`'s `w`, the start learnt again for each (section 16); `nzl` in `nz`'s `m`, `sur` in `ac`'s or `dc`'s `m2`, `gla` in `dc`'s `m2`, `ixl` in `ne`'s `s`, `br` in its `m`, `nz` in its `w`: not taken |
    | 12 | The block's orientation by the position's side of the diagonal (paq8px `texRatio`, as coefficients) | `ori` (3 to 5 classes, signed) with `j`, `left` | taken: version 68, `orb` (3 classes) in five `ac` tables (section 16) |
-   | 13 | A neighbour block's distance to its next nonzero (paq8px `cbN`, `cbW`) | `nda`, `ndl` from `mask` | to test (low) |
+   | 13 | A neighbour block's distance to its next nonzero (paq8px `cbN`, `cbW`) | `nda`, `ndl` from `mask` | not taken: `nda`, `ndl`, their nearer (`ndm`) in `ac` tables +41 to +383 on 8 files (section 16) |
    | 14 | Edge continuity predictions at a learnt scale (PJA's 5/8) | per class, edge and place a one-input slope; `a p2`, `a' p1` blend members | to test (low) |
    | 15 | Mixer rates by slot (PJA) | Numbers `lrz`, `lre`, `lrm`, `lrs` by `ftune.py` | to test (low; rates by row: section 16) |
    | 16 | A deterministic input (paq8px's stationary maps) | a never-contradicted bit in `jv_cnt`, `stretch(p)` again on spare inputs | to test (low) |
-   | 17 | The block's surprise so far as a context (paq8px's APMs by `miss`) | `sur` from `bsa / bsx` in a table or the `a0` APM | to test (low) |
-   | 18 | The sampling class in chroma's contexts (paq8px `HVss`) | `m0` by `cls x sub` in `ac`, `ed`, `dc` | to test (low) |
-   | 19 | The DC's boundary estimates' trimmed means (PJA) | in place of the medians: +142 to +1,100 (section 16); as two more blend members and fit inputs | as members to test (low) |
+   | 17 | The block's surprise so far as a context (paq8px's APMs by `miss`) | `sur` from `bsa / bsx` in a table or the `a0` APM | taken: version 70, `sur` in `ac`'s and `ed`'s `a0` and `a1`, `dc`'s `a1` and the mixers' selectors (section 16) |
+   | 18 | The sampling class in chroma's contexts (paq8px `HVss`) | `m0` by `cls x sub` in `ac`, `ed`, `dc` | not taken: `smp` (luma; chroma as the luma's, halved one way, both) in the three `a0` or `a1` APMs 0 and +3 on 8 files (section 16) |
+   | 19 | The DC's boundary estimates' trimmed means (PJA) | in place of the medians: +142 to +1,100 (section 16); as two more blend members and fit inputs | not taken: as luma DC fit inputs -5 on 8 files (section 16) |
    | 20 | The DC's sign by which side of the prediction A's and L's DCs are; the other component's DC residual (PJA `gl`, `ga`, `dX`, `dS`) | `gla`, `xdr` in `dc` tables | taken: version 69, `gla`, `gl2`, `gd2` in six `dc` tables, -1,075 on 8 files (section 16); `xdr` +1 to +2: not taken |
    | 21 | JPEG-LS's 365 gradient contexts, the sign folded (PJA's lossless model) | `qg` hashed in one `ls` table; the residual times its sign | to test (low) |
 
 ## 16. As built
 
 Where the code departs from the sections above, and why. Everything listed is settled; the
-archive format is version 69 (a DC's contexts which side of its prediction the DCs above, to
+archive format is version 70 (the value coders' APMs' contexts the block's surprise so far,
+the mixers' contexts, the families' parameters and the whole trained start learnt again, the
+decoder reading version 70 alone, after a DC's contexts which side of its prediction the DCs above, to
 the left, above left and above right are, after an edge's count's and values' contexts the
 interior's extent along the edge and an interior value's the block's orientation so far, after an edge's count's
 contexts the nonzeros of the interior's row or column beside it, of the block to the side on that edge and of the other component on it,
@@ -1327,7 +1345,7 @@ and its DC values' to their fit's, and its fits forgot at a rate by set, after i
 and DC's blends weighed their predictions by their errors' fourth powers, its expected errors
 were scaled by how its block's coefficients so far erred against theirs, and its blends
 weighed their predictions, and its interior fits' contexts took their errors, at the blocks
-around too; the decoder reads versions 1 to 68 too).
+around too; version 69's decoder reads versions 1 to 68 too).
 
 | Item | Plan | As built |
 |---|---|---|
@@ -1480,6 +1498,7 @@ around too; the decoder reads versions 1 to 68 too).
 | Interior and edge values' contexts from the ideas (after edge counts by the interior, the side and the other component) | an interior value's contexts (`ac`, `ah`) of its position, the count left, the fit's prediction, the neighbours' values, the in-block neighbours (`c1`, `c8`, `c9`: signed in `x9`, magnitude buckets in `x1` and `cc` in `x14`), luma's run in `x6` (`lrun`, in four buckets) | not taken. Over the 82 tuning photographs (version 66: 4,963,820 bytes), from `doc/pjpg-ideas-1.md` (section 15, 11): an interior value's context its fit's prediction's rank among those of the positions to come (the count's 49 predictions kept; paq8px's `runPred`) in place of luma's `lrun` +228 to +391, in `x6`'s chroma-only slot (`xpx`, 14 thresholds) beside the run, the rank less `left` (-8..7) +532, -12..11 +676, ties counted half +620, the rank alone +722, `left` times the prediction's share of those to come's sum (16ths, 32nds) +869 and +849; the in-block neighbours rescaled to this position's step (`c1 q[n-1] / q[n]`, rounded; paq8px's `lcp`), the signed ones and the magnitudes -87, the signed ones alone -61 (`s9` not: +10; halfway between them -18; truncated +720), the magnitudes alone +8 (at twice the resolution +29), `cc` too +128; the nonzeros already coded on this value's row and column of the block (PJA's `rcN`, `ccN`, 0..3 each) in `x11` (luma's `lta` and `ltl` there, whose thresholds are none) +869, in `x1` +365, in `x6` +305; the density `16 left / rem` (PJA's `ratio`, 0..16) in `x2` +213, in `x15` +380 (as the third mixer's selector in place of `left` not measured: the trained start's rows). Against version 67 (4,959,637), an edge 1 value's context the value at its place on edge 0 (its magnitude's bucket, 0 on edge 0) in `ed`'s `x5` +2,388, `x0` +1,062, `x10` +548, signed in `x5` +2,311. |
 | Edge counts and values by the interior's extent, interior values by the block's orientation (after edge counts by the interior, the side and the other component) | an edge's count's contexts the nonzeros of the interior's row or column beside it (version 67's `r1`) and others, not where they are; an edge value's its place and the predictions; an interior value's its place, its neighbours, the fit and the counts left, not the side of the diagonal its block's magnitudes are on | archive version 68 (`JModel::code_block()`, `JPlane::eor`). The interior is coded before the edges, so its extent along an edge, the place of its farthest nonzero there (0 none), is known: in the two rows or columns beside the edge (`ex2`, a mask of the interior's nonzeros folded) and in all of it (`ex7`). An edge's count's index `b` takes the former (`br`, `r1` before version 68) and `d` the latter (`ixl`, 0 before); an edge value's `c0` and `c11` take the place against the former, `ex2 - i` clipped to -3..3 (`e2d`; in `c11` -3 and -2, 2 and 3 merged). And as paq8px's `texRatio`, with the coefficients: an interior value's contexts which side of the diagonal the magnitudes coded so far in the block are on, against this position's (`orb`: this side's more than twice the other's 0, less than half 1, else, on the diagonal or with none yet, 2), in `ac`'s `c0`, `c1`, `c2`, `c4` and `c7`. All the tables stay direct; in `ac` and `ed` the new variable is its index's first, and for older versions a small image's cap takes those tables' rows without it (section 8.1: appended, the version 67 archives of seven small images did not decode, and with the rows as they are now, of 13 images more). Over the 82 tuning photographs: 4,959,637 bytes to 4,953,372 (-0.126 %), 75 smaller, two the same, five 1 to 9 bytes larger; the nine of the 11 files paq8px codes smaller among them 1,325,275 to 1,324,597. On the way (bytes against version 67's 4,959,637): `b` by the place of the last nonzero on the row beside (`r1l`) for `r1` -426, by the farthest on the two rows beside -886, three -889, four -862, all -808; then `d` by all -1,074 (by `r1l` -53 on `r1l`'s; `r1l` in `a`, `e` or `l`, the across block's last place on the edge in `c` or `h`, the side's in `j`: -39 to +309); an edge value's `c0` by `e2d` -1,915 more (-2,989), by the extent itself +216, by the place against all of the interior's +70 and against the row's beside +592 more than `e2d`, clipped to -2..2 +124, to -4..4 +7, -7..7 +26; `e2d` in `c5` or `c10` +4,957 and +479 (`c5` split by the place already), `c8`, `c9`, `c14` +142, +46, -31, `c11` -187 (-3,176), its ends merged -68 (-3,244); in eh's tables nothing (eh is not chosen on these). The orientation in four classes (none apart): in `c2` -787, then `c0` -877, then `c1`, `c7`, `c15`, `c6`, `c5` -437, -608, -395, -70, +860, `c0`, `c1`, `c2`, `c7` together -743 (-5,651; `c15` too +76); in `c10` alone +762, with the position's side as 12 classes +774, so in `c14` +329; the side's ratio 3 +297, 1.5 -54 (in `c2`), two levels (2 and 4, 6 classes) +360, the nonzeros counted rather than the magnitudes +2,453; with none merged into neither -420 (-6,071, taken); the blocks above's and to the left's orientation, by their nonzeros' places, for a block with none yet: as its own classes +126, merged into neither -297 against four classes, not tried against three; then `c4` -208 (`c15`, `c6`, `c14` +35, +85, +520). The interior's orientation (over all of it) for the edges: `ne`'s `a`, `b`, `d` +104, +400, -19, `ed`'s `c0`, `c10`, `c14` +775, +618, -104 (on three classes -89): not taken. Over the round-trip sets' 478 files 136,279,714 bytes to 136,233,218 (-0.034 %), 188 smaller and 121 larger, three by more than 10 bytes (a raw camera file +33, a 2.9 MB photograph +82, a DICOM file's colour frames +99); version 55's and 56's 107 pairs 8,641,464 to 8,632,681, 85 smaller and 21 larger by 1 to 4 bytes; the web uploads' sets and clips 21,922,244 to 21,909,697, five larger (a clip +64); the 19 clips 10,614,964 to 10,608,685, two larger (+8, +64); the 23 other files 22,968,553 to 22,959,183, 19 smaller. 0.7 to 1.0 % more instructions (callgrind: A10 12,129 M to 12,248 M compressing, 11,536 M to 11,633 M decompressing; a large gray photograph 28,681 M to 28,906 M and 27,851 M to 28,036 M), peak memory A10's 1.0 to 1.1 MB more, the gray photograph's 2.0 to 2.2 MB less. |
 | DC contexts by which side of its prediction the neighbours' DCs are (after edge counts and values by the interior's extent, interior values by the block's orientation) | a DC's contexts its neighbours' residuals, the predictions' spread and their differences from the blend, not which side of it each neighbour's DC is | archive version 69 (`JModel::code_block()`, `JPlane::dsd`). As PJA's `gl` and `ga` (section 15.11's #20): the DCs above and to the left against the DC's blended prediction, each above it or below it by more than half a step, or neither, or no block (`gla`, 16 classes) in `c3`; the same with the dead zone an eighth of the predictions' spread, a step at least (`gl2`), in `c8` and `c15`; the DCs above left and above right so (`gd2`) in `c5`, `c11` and `c12` (section 8.4). Each is its index's first; the six tables stay direct, their rows' bits raised (hashed, 30 bytes more on the 8 files below), and an older version's small-image cap takes their rows without it. Over the 82 tuning photographs: 4,953,372 bytes to 4,950,980 (-0.048 %), 44 smaller, three the same, 35 1 to 21 bytes larger, -1,909 of it the Hubble deep field's three; the nine of the 11 files paq8px codes smaller among them 1,324,597 to 1,322,577. On the way (8 of them, version 68's 897,563 bytes): `gla` alone in `c3` -373, `c9` -340, `c10` -326, `c11` -332, `gl2` in `c10` -340; `gla` in six classes a side (half a step and a step) in `c3` -298; `gla` in `c3` and `c8` -462, with the diagonal ones' sides by half a step in `c9` -600 or `c11` -604; then `gl2` for `gla` in `c8` -634, `gd2` for those in `c11` -663, in `c12` too -736, `gl2` in `c15` -979, `gd2` in `c5` -1,045 (taken; with the tables direct -1,075); then `gla` in `c10` -1,044, `gl2` in `c13` -1,038, in `c2` for `c5`'s -996; the extrapolated DCs' sides (`2A - AA`, `2L - LL`) +43; the four sides as one variable in `c11` -328 (alone); the other component's DC change here (`xdr`, the fit's inputs) in `c6` or `c11` +1 to +2. Against version 68 too: a block's record of whether the predictions' signs held, its last two outcomes over its values (`sag`, #4) in `ed`'s `c1` -41, with `ac`'s `c2` -72; an interior value's A's and L's values' sides of its prediction (`gia`) in `ac`'s `c8`, `c2`, `c5` +40, +18, +294, an edge value's across and side neighbours' sides of its (`gea`) in `ed`'s `c5`, `c14`, `c2` +542, +19, +206; edge 1's fit taking edge 0's value at its frequency (#5) +4, over the tuning photographs -246 (-0.005 %): not taken. And on version 69's: the interior fit's parts from A's column and from L's row (#10's north-only and west-only predictions as far as the fit goes: the edges come after the interior), their signs (9 classes) in `ac`'s `c2` -8, `c8` +21, in 25 classes in `c2` -6, their difference in `c4` +17, `c2` -5: not taken. Over the round-trip sets' 478 files 136,233,218 bytes to 136,210,822 (-0.016 %), 166 smaller and 102 larger, three by more than 10 bytes (a 50 KB photograph +21, a photograph at quality 93 +31, `mma.jpg` +45); version 55's and 56's 107 pairs 8,632,681 to 8,631,298, 79 smaller and 22 larger by 1 to 4 bytes; the web uploads' sets and clips 21,909,697 to 21,907,543, nine larger (a clip +15); the 19 clips 10,608,685 to 10,607,537, two larger (+8, +15); the 23 other files 22,959,183 to 22,958,212, 16 smaller. 0.05 to 0.18 % more instructions (callgrind: A10 12,248 M to 12,254 M compressing, 11,633 M to 11,640 M decompressing; a large gray photograph 28,906 M to 28,959 M and 28,036 M to 28,087 M), peak memory 0.2 to 0.4 MB more. |
+| The block's surprise so far in the value coders' APMs; the mixers' contexts, the families' parameters and the whole trained start learnt again; an archive version read alone (after DC contexts by which side of its prediction the neighbours' DCs are) | the value coders' APMs by place, class and neighbours; the mixers' contexts komla-jpeg's (`dc`'s `m1` repeating `m0`); version 29's start, and from version 45 the value families' and the fits' learnt again as a second table beside it; the parameters version 29's tuning's, every older archive decoded as it was made | archive version 70, which decodes version 70 alone (an older archive is named and refused; version 69's pjpg, commit 48f21bb, reads versions 1 to 69), so its parameters and start replace version 69's rather than sit beside them. (1) `sur`, the block's surprise so far (section 8.2; section 15.11's #17, paq8px's APMs by `miss`): its values' errors so far (version 41's sums, from a quarter of the mean of the blocks above's and to the left's) against those expected, 0 under 512 of the two together, then under 13/16, under twice, more; first in `ac`'s and `ed`'s `a0` and `a1` and `dc`'s `a1` (`JModel::code_block()`, `JPlane::bsu`). (2) The mixers' contexts (#11): `ac`'s `m0` `orb`, `sur` and `cls`, `ed`'s `m0` and `m2` `sur`, `dc`'s `m0` `sur` and `m1` `gla`, `ne`'s `m` and `w` `ixl`, `nz`'s `w` `lnz` (sections 8.2 to 8.5), each chosen with the start learnt again for it. (3) `nz`'s `b` takes `nzl` by thresholds, 16 to 31 among them: its mask (`&01110`) folded them onto 0 to 15. (4) The families' parameters tuned again (`IDX/ftune.py`, its new `FTUNE_SKIP` keeping the mixers' contexts, which the start's rows follow) on the 27 tuning photographs' dumps: `ac` 985,553 bytes to 984,606, `ed` 749,183 to 747,832, `dc` 148,893 to 148,296, `nz` 114,445 to 113,991, `ne` 149,613 to 148,837, `ctl` and `sd` 182 to 168 (2,147,868 to 2,143,728, -0.19 %). (5) The whole start learnt again (`./mk.sh prior 16` on the 63 photographs, the count families' too) into `prior.inc` alone, 188,404 weights (version 69's `prior.inc` and `prior45.inc` 116,264 and 59,132); `prior45.inc`, `Model::start()`'s `p45_` and the parameters of older versions gone (the next commit takes out the version tests left, its archives the same). The binary 2.29 MB instead of 2.12. Over the 82 tuning photographs: 4,950,980 bytes to 4,932,516 (-0.37 %), each smaller (the Hubble deep field's three -2,719); over 55 photographs the start did not learn on: 2,799,117 to 2,789,603 (-0.34 %). On the way (8 of them, version 69's 896,488 bytes): `sur` alone in `ac`'s `a1` -58, `a0` -30, `ed`'s `a0` -84, `a1` -56, `dc`'s `a1` +19, in `ac`'s tables `x2` +39, `x5` +123; in `ac`'s `a1` and `ed`'s `a0` -170, with `ac`'s `a0` and `ed`'s `a1` -280, `dc`'s `a1` too -294; in 7 classes -248; from sums of 16, 256 or 1,024 together -315, -344, -339, of 512 -373 (taken); in `ne`'s APMs too +17, +3. Then, the start learnt again for each, over the 55 (`sur` in the APMs and the start learnt again whole 2,796,851; as version 45's, the count families' kept, 2,797,503): `sur` in `ed`'s `m0` -1,077; then `gla` in `dc`'s `m1` -391; `sur` in `dc`'s `m0` -250; in `ac`'s `m0` -318, `orb` there -433 (on the start alone -427), both -717; `ixl` in `ne`'s `m` -152; `sur` in `ed`'s `m2` -150; `ixl` in `ne`'s `w` -545; `lnz` in `nz`'s `w` -46 (with the parameters -56); `nzl`'s thresholds alone -22; the parameters then -3,917. Not taken: `nzl` in `nz`'s `m` +14, `sur` in `ac`'s `m2` -28 and in `dc`'s `m2` +16, `gla` in `dc`'s `m2` -1, `ixl` in `ne`'s `s` +313, `br` in its `m` -25, `nz` in its `w` +18; and (8 photographs, against 896,115) the distance to the next nonzero of the block above, to the left and the nearer (`nda`, `ndl`, `ndm`, #13) in `ac`'s tables +41 to +383; the sampling class (`smp`, #18) in the three `a0` or `a1` APMs 0 and +3; the DC's trimmed means (#19) as the luma DC fit's inputs -5. Over the round-trip sets' 478 files 136,210,822 bytes to 136,121,434 (-0.066 %), 212 smaller, 228 larger, 214 of those by under 10 bytes (lossless images and other files: the control family's parameters and start), the rest a panning Motion JPEG clip +2,992 (`ed`'s `x14` by `svn`, which a kept block's value takes, retuned on photographs alone: with version 69's pattern there -2,769, but the other panning clip +733), the other +298, a large gray photograph +247, a photograph of 2.9 MB +69, cut images +27 and +35, a pair +25, JPEG-LS images in DICOM +9 to +12; version 55's and 56's 107 pairs 8,631,298 to 8,607,142 (-0.28 %), each smaller; the web uploads' sets and clips 21,907,543 to 21,851,008, eight larger; the 19 clips 10,607,537 to 10,578,222 (-0.28 %), five larger (still-camera clips +53 to +484, one +251); the 23 other files 22,958,212 to 22,922,710, two larger (+13, +14). Instructions (callgrind): A10 compressing 12,254 M to 12,317 M (+0.51 %), decompressing 11,640 M to 11,725 M (+0.73 %), a large gray photograph 28,959 M to 29,065 M (+0.37 %) and 28,087 M to 28,202 M (+0.41 %) (without the version tests, the next commit: 12,284 M, 11,682 M, 28,912 M, 28,061 M); peak memory 3.4 to 3.7 MB less. |
 | Repeated blocks (after images stored on their side) | none | not taken. A block equal to one coded before could be coded as a flag and copied (a match model's skip). Measured on the planes (`-DPJ_PLANES`): in screenshots saved as JPEG (Chromium, 1280x900, a web page and code, quality 75 and 90) 10 to 13 % of the luma blocks with an AC coefficient equal one before (7.6 and 11.7 % of the AC coefficients' cost, taken as 2 + 2 log2 |v| each), the chroma's nearly all (flat), and the last block coded after the same left and above blocks (else the same left, else the same above) is the block for 5 to 8 % of those luma blocks (there is a candidate for half of them, mostly wrong); in text drawn by Pillow at whole pixels, every glyph alike, 76 % equal one before and 58 % are so predicted; in photographs none (a candidate for 1 to 3 % of the blocks, wrong). A browser's text lies at fractions of a pixel, so its glyphs' blocks seldom repeat: at most a few per cent of a screenshot, nothing of a photograph, for a block's bookkeeping (the statistics its neighbours read) made apart from its coding, or a match input to every value decision |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the
@@ -2363,3 +2382,23 @@ Peak memory and instructions (callgrind, version 68's, now): A10 122.4 MB to 122
 compressing and 120.6 MB to 120.9 MB decompressing, 12,248 M to 12,254 M (+0.05 %) and
 11,633 M to 11,640 M (+0.06 %); a large gray photograph 85.6 MB to 85.8 MB and 82.2 MB to
 82.5 MB, 28,906 M to 28,959 M (+0.18 %) and 28,036 M to 28,087 M (+0.18 %).
+
+For version 70: the version 70 archives of the 478 files of the round-trip sets round-trip
+(136,210,822 bytes to 136,121,434: 440 differ, 212 smaller, 228 larger), and the build
+without the version tests (the next commit) writes the same archives and decodes them;
+version 69's archives of them are refused, each named ("an archive of version 69, level
+3"); version 55's and 56's 107 pairs round-trip (8,631,298 to 8,607,142, each smaller); the
+web uploads' sets and clips (41) round-trip, 21,907,543 to 21,851,008, eight larger; the 19
+clips 10,607,537 to 10,578,222, five larger; the 23 other files round-trip, 19 smaller;
+version 65's 44 inputs round-trip, and the no-FP build gives the release's archives of them,
+which ASan and UBSan round-trip; 80 damaged copies of the 400x300 photograph three times and
+of a 2 KB photograph (`test/damage.py input`, N=40, under ASan) and 80 of A10 turned 90
+degrees and of a 4:2:0 photograph (release) round-trip; under ASan, the 2 KB photograph's
+archive (2,360 bytes) damaged at every byte: 7,083 archives, all rejected; `./mk.sh check` over version 65's 59 files: the same; `./mk.sh prior 16` run
+again on the 63 photographs writes `prior.inc` byte for byte; `famtune` replays a
+photograph's `ac`, `ed`, `dc`, `nz` and `ne` dumps to the codec's bytes (651, 3,568, 1,308,
+850 and 1,830).
+Peak memory and instructions (callgrind, version 69's, now): A10 122.7 MB to 119.3 MB
+compressing and 120.9 MB to 117.5 MB decompressing, 12,254 M to 12,317 M (+0.51 %) and
+11,640 M to 11,725 M (+0.73 %); a large gray photograph 85.9 MB to 82.2 MB and 82.5 MB to
+79.0 MB, 28,959 M to 29,065 M (+0.37 %) and 28,087 M to 28,202 M (+0.41 %).

@@ -20,41 +20,38 @@ void H3_ctl_make( const H_ctl_v & D, tcx & X ) {
   H_ctl_VARS(H_LOCAL)
 
   a = 0;
-  a = a*4 + H3_ctl_a_fld[__min(3,__max(0,(fld)-(1-1)))];
+  a = a*2 + (((fld)>2+(1-1)));
 
   b = 0;
   b = b*4 + H3_ctl_b_fld[__min(3,__max(0,(fld)-(1-1)))];
-  b = b*32 + H3_ctl_b_p1[__min(31,__max(0,(p1)-(1-1)))];
+  b = b*3 + (((p1)>0+(1-1))+((p1)>3+(1-1)));
 
   c = 0;
-  c = c*4 + H3_ctl_c_fld[__min(3,__max(0,(fld)-(1-1)))];
+  c = c*2 + (((fld)>2+(1-1)));
 
   d = 0;
-  d = d*4 + H3_ctl_d_fld[__min(3,__max(0,(fld)-(1-1)))];
+  d = d*2 + (((fld)>2+(1-1)));
 
   e = 0;
-  e = e*4 + H3_ctl_e_fld[__min(3,__max(0,(fld)-(1-1)))];
+  e = e*2 + (((fld)>2+(1-1)));
 
   h = 0;
-  h = h*4 + H3_ctl_h_fld[__min(3,__max(0,(fld)-(1-1)))];
+  h = h*2 + (((fld)>2+(1-1)));
 
   i = 0;
-  i = i*4 + H3_ctl_i_fld[__min(3,__max(0,(fld)-(1-1)))];
 
   j = 0;
-  j = j*4 + H3_ctl_j_fld[__min(3,__max(0,(fld)-(1-1)))];
+  j = j*2 + (((fld)>2+(1-1)));
 
   k = 0;
-  k = k*4 + H3_ctl_k_fld[__min(3,__max(0,(fld)-(1-1)))];
+  k = k*2 + (((fld)>2+(1-1)));
 
   l = 0;
-  l = l*4 + H3_ctl_l_fld[__min(3,__max(0,(fld)-(1-1)))];
 
   s = 0;
   s = s*4 + H3_ctl_s_fld[__min(3,__max(0,(fld)-(1-1)))];
 
   f = 0;
-  f = f*4 + H3_ctl_f_fld[__min(3,__max(0,(fld)-(1-1)))];
 
   m = 0;
   m = m*4 + H3_ctl_m_fld[__min(3,__max(0,(fld)-(1-1)))];

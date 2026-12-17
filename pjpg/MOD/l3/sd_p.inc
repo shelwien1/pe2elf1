@@ -20,47 +20,36 @@ void H3_sd_make( const H_sd_v & D, tcx & X ) {
   H_sd_VARS(H_LOCAL)
 
   a = 0;
-  a = a*4 + H3_sd_a_kind[__min(3,__max(0,(kind)-(1-1)))];
-  a = a*8 + H3_sd_a_aux[__min(7,__max(0,(aux)-(1-1)))];
+  a = a*2 + (((aux)>0+(1-1)));
 
   b = 0;
-  b = b*4 + H3_sd_b_kind[__min(3,__max(0,(kind)-(1-1)))];
-  b = b*4 + H3_sd_b_hist[__min(3,__max(0,(hist)-(1-1)))];
+  b = b*2 + (((kind)>1+(1-1)));
 
   c = 0;
   c = c*4 + H3_sd_c_kind[__min(3,__max(0,(kind)-(1-1)))];
-  c = c*8 + H3_sd_c_aux[__min(7,__max(0,(aux)-(1-1)))];
-  c = c*4 + H3_sd_c_hist[__min(3,__max(0,(hist)-(1-1)))];
 
   d = 0;
   d = d*4 + H3_sd_d_kind[__min(3,__max(0,(kind)-(1-1)))];
-  d = d*5 + H3_sd_d_sk[__min(4,__max(0,(sk)-(1-1)))];
 
   e = 0;
-  e = e*4 + H3_sd_e_kind[__min(3,__max(0,(kind)-(1-1)))];
-  e = e*8 + H3_sd_e_aux[__min(7,__max(0,(aux)-(1-1)))];
-  e = e*5 + H3_sd_e_sk[__min(4,__max(0,(sk)-(1-1)))];
+  e = e*2 + (((aux)>0+(1-1)));
 
   h = 0;
-  h = h*4 + H3_sd_h_kind[__min(3,__max(0,(kind)-(1-1)))];
+  h = h*2 + (((kind)>1+(1-1)));
 
   i = 0;
-  i = i*4 + H3_sd_i_kind[__min(3,__max(0,(kind)-(1-1)))];
+  i = i*2 + (((kind)>1+(1-1)));
   i = i*4 + H3_sd_i_hist[__min(3,__max(0,(hist)-(1-1)))];
-  i = i*5 + H3_sd_i_sk[__min(4,__max(0,(sk)-(1-1)))];
 
   j = 0;
   j = j*4 + H3_sd_j_kind[__min(3,__max(0,(kind)-(1-1)))];
-  j = j*8 + H3_sd_j_aux[__min(7,__max(0,(aux)-(1-1)))];
-  j = j*4 + H3_sd_j_hist[__min(3,__max(0,(hist)-(1-1)))];
   j = j*5 + H3_sd_j_sk[__min(4,__max(0,(sk)-(1-1)))];
 
   k = 0;
-  k = k*4 + H3_sd_k_kind[__min(3,__max(0,(kind)-(1-1)))];
-  k = k*2 + (((hist)>0+(1-1)));
+  k = k*2 + (((kind)>0+(1-1)));
 
   l = 0;
-  l = l*4 + H3_sd_l_kind[__min(3,__max(0,(kind)-(1-1)))];
+  l = l*2 + (((kind)>0+(1-1)));
   l = l*2 + (((sk)>0+(1-1)));
 
   s = 0;
@@ -69,7 +58,6 @@ void H3_sd_make( const H_sd_v & D, tcx & X ) {
 
   f = 0;
   f = f*4 + H3_sd_f_kind[__min(3,__max(0,(kind)-(1-1)))];
-  f = f*4 + H3_sd_f_hist[__min(3,__max(0,(hist)-(1-1)))];
 
   m = 0;
   m = m*4 + H3_sd_m_kind[__min(3,__max(0,(kind)-(1-1)))];

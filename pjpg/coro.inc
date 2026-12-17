@@ -221,8 +221,13 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // side of the diagonal its magnitudes are on (JModel::code_block()).
 // 69: a DC's contexts which side of its prediction the DCs above, to the
 // left, above left and above right are (JModel::code_block()).
-// The decompressor reads versions 1 to 68 too, without what came later.
-const u8 kVersion = 69, kVersionMin = 1;
+// 70: the value coders' first two APMs' contexts the block's surprise so
+// far, its errors against those expected (JModel::code_block()); the
+// families' contexts tuned again and the trained start learnt again whole
+// (prior.inc), each mixer's rows by its contexts as the start has them.
+// From version 70 the decompressor reads its own version alone: an older
+// archive needs the pjpg that wrote it (version 69's reads 1 to 69).
+const u8 kVersion = 70, kVersionMin = 70;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -824,6 +829,7 @@ struct JInfo {
   bool ecx;      // version 67: an edge's count's contexts the interior beside it, the side block's and the other component's counts (JModel::code_block())
   bool eor;      // version 68: an edge's count's and values' contexts the interior's extent along it, an interior value's the block's orientation so far (JModel::code_block())
   bool dsd;      // version 69: a DC's contexts which side of its prediction the neighbours' DCs are (JModel::code_block())
+  bool bsu;      // version 70: the values' APMs' contexts the block's surprise so far (JModel::code_block())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -2714,6 +2720,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.ecx = ver >= 67;
     ji.eor = ver >= 68;
     ji.dsd = ver >= 69;
+    ji.bsu = ver >= 70;
     scm.clear();
     jq_start();
     for (;;) {
@@ -4782,7 +4789,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   int run(IntTag<0>) {
     u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)LV::id};
     this->write(head, sizeof head);
-    this->start(ver >= 29, ver >= 45);
+    this->start(true);
     this->tc_verbose = args.verbose;
     this->rc_Init();
     // (version 32) XMP in the input's first megabyte (its namespaces'
@@ -4994,12 +5001,13 @@ struct PjCoro : JModel<f_DEC, LV> {
     bool vok = n >= 5 && head[4] >= kVersionMin && head[4] <= kVersion;
     if (n == 6 && vok && head[5] == kLevelStored) return run_stored();
     if (n < 6 || !vok || head[5] != LV::id) {
-      this->set_note("pjpg: %s: an archive of version %d, level %d (this is versions %d to %d, level %d)", args.name,
-                     n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersionMin, kVersion, LV::id);
+      this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
+                     " an older archive needs the pjpg that wrote it)", args.name,
+                     n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);
       return 1;
     }
     ver = head[4];
-    this->start(ver >= 29, ver >= 45);
+    this->start(true);
     this->rc_Init();
     this->size_class(0, ver >= 32 ? 0 : -1, ver >= 34 ? 0 : -1);
     jq = parser_new();
