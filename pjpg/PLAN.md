@@ -1225,6 +1225,45 @@ As they were settled:
    and every older archive still decodes as it was made, so the split would sit beside the
    single state, every per-image member of the model sorted into the two states' or the
    image's.
+11. Open: the ideas of `doc/pjpg-ideas-1.md`, drawn from PJA's model (`doc/PJA_jpeg_model.md`,
+   YadeWira/PJA's stream version 7) and paq8px's JpegModel (`doc/paq8px_JpegModel_design.md`,
+   version 218), each checked against version 65. Each is to be tested as a prototype first
+   (an environment switch in a scratch copy of the tree), compressed sizes against the
+   current version over the 82 tuning photographs (27 training, 19 validation, 36 of
+   komla-jpeg's test set: 4,966,767 bytes at version 65), and over the 11 baseline files
+   paq8px codes smaller (`COMPARE.md`, "Where pjpg loses") for those aimed at luma AC; a gain
+   is then made a format version (its checks as for any: the corpus's round trip and the old
+   archives', the pairs, web sets and clips, the sanitizers and no-FP build, damage, `./mk.sh
+   check`, callgrind's instructions and peak memory), a loss a section 16 row. A new variable
+   joins an index (or replaces a weak one: `nz`'s and `ne`'s ten counters are all used; a
+   value family has four mixer inputs to spare) and is pruned by `IDX/ftune.py` once taken;
+   the trained start (`./mk.sh prior`) is learnt again only for a version that changes many
+   inputs' meaning, its older start kept for older archives. In the ideas' order of
+   priority:
+
+   | # | Idea (source) | Test | Status |
+   |---|---|---|---|
+   | 1 | An edge count's context the interior's row or column beside it (PJA `r1`) | `ne` variable `r1` (0..7) in index `e` or `d`, `edge x r1 x nz`; `r2`, magnitude-weighted | on edge 0 as `nzt` alone: +138 (section 16); as a variable to test |
+   | 2 | An edge count's context the side neighbour's count on that edge; Cb's (Cr) or the luma's at chroma resolution (PJA `ec2`, `cntY`, `cntP`) | `sbc` in index `w`, `nbc x sbc`; chroma `xcc` | `sbc` on edge 0 as `nzt` alone: +173; as a variable, and `xcc`, to test |
+   | 3 | An interior zero flag's context its prediction's rank among the positions to come, against `left` (paq8px `runPred`) | keep the count's 49 predictions; `rkl`, the mass form `shr`, paq8px's `nxt`; a table `j x rkl x left` on a spare input, `rkl` a mixer selector | to test |
+   | 4 | An edge sign's context whether the predictions' signs held in this block (PJA `agr`) | per edge, three sets of `G`: -234 (section 16); per block the last two outcomes over both edges (and the interior), neighbours' records | per edge not taken; per block to test |
+   | 5 | Edge 1 sees edge 0's coefficient at its frequency (new) | `ed` variable `tr` (signed and magnitude, 0 on edge 0); `cur(i, 0)` an edge-1 fit input | in `lact` beside the values before: -1,674 and -2,095 against -2,947 without; as a variable and fit input to test |
+   | 6 | An edge value's context the values before it on its edge (PJA `prevB`) | luma `lact` | taken: version 66 (section 16), -2,947 (-0.059 %); signed `spe`, chroma in another index to test |
+   | 7 | In-block neighbours rescaled to this position's step, and those two places back (paq8px `lcp`) | `c1`, `c8`, `c9` rescaled by `q`; `c2`, `c16` | to test |
+   | 8 | Nonzeros already coded on this row and column of the block (PJA `rcN`, `ccN`) | `rcn`, `ccn` (0..3) | to test |
+   | 9 | The density `left / rem` (PJA `ratio`) | `dens` (0..16) with `pls` or `wavg`; `m2` by it | to test |
+   | 10 | North-only and west-only boundary projections as interior contexts (paq8px `advPred`) | `pb(pn8) x pb(pw8)`, `pb(pls) x db(pn8 - pw8)`; A's higher columns as fit inputs | to test |
+   | 11 | More mixer selectors: the decision's distance class, density or rank, `ei`, `pbl x conf`, `ed`'s and `dc`'s single-row ones (paq8px's outer mixer sets) | swap single-row selectors; a fifth mixer | to test |
+   | 12 | The block's orientation by the position's side of the diagonal (paq8px `texRatio`, as coefficients) | `ori` (3 to 5 classes, signed) with `j`, `left` | to test |
+   | 13 | A neighbour block's distance to its next nonzero (paq8px `cbN`, `cbW`) | `nda`, `ndl` from `mask` | to test (low) |
+   | 14 | Edge continuity predictions at a learnt scale (PJA's 5/8) | per class, edge and place a one-input slope; `a p2`, `a' p1` blend members | to test (low) |
+   | 15 | Mixer rates by slot (PJA) | Numbers `lrz`, `lre`, `lrm`, `lrs` by `ftune.py` | to test (low; rates by row: section 16) |
+   | 16 | A deterministic input (paq8px's stationary maps) | a never-contradicted bit in `jv_cnt`, `stretch(p)` again on spare inputs | to test (low) |
+   | 17 | The block's surprise so far as a context (paq8px's APMs by `miss`) | `sur` from `bsa / bsx` in a table or the `a0` APM | to test (low) |
+   | 18 | The sampling class in chroma's contexts (paq8px `HVss`) | `m0` by `cls x sub` in `ac`, `ed`, `dc` | to test (low) |
+   | 19 | The DC's boundary estimates' trimmed means (PJA) | in place of the medians: +142 to +1,100 (section 16); as two more blend members and fit inputs | as members to test (low) |
+   | 20 | The DC's sign by which side of the prediction A's and L's DCs are; the other component's DC residual (PJA `gl`, `ga`, `dX`, `dS`) | `gla`, `xdr` in `dc` tables | to test (low) |
+   | 21 | JPEG-LS's 365 gradient contexts, the sign folded (PJA's lossless model) | `qg` hashed in one `ls` table; the residual times its sign | to test (low) |
 
 ## 16. As built
 
