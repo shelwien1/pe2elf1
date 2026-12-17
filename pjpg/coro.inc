@@ -210,8 +210,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // curve (a gain map after its photograph: JModel::scaled_open()).
 // 65: a part whose coefficients are those of the kept part it takes as
 // context, copied (an image again: JModel::code_planes(), kCtlSame).
-// The decompressor reads versions 1 to 64 too, without what came later.
-const u8 kVersion = 65, kVersionMin = 1;
+// 66: a luma edge value's context (ed's and eh's lact) the two values
+// before it on its edge, rather than the block's activity, which other
+// contexts have (JModel::code_block()).
+// The decompressor reads versions 1 to 65 too, without what came later.
+const u8 kVersion = 66, kVersionMin = 1;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -809,6 +812,7 @@ struct JInfo {
   bool jrp;      // version 60: a part of 16 times the blocks of the one before starts the fits' sums again (JModel::planes_open())
   bool stn;      // version 64: a kept part resampled through a tone curve (a gain map after its photograph: JModel::scaled_open())
   bool same;     // version 65: a part whose coefficients are the kept part's, copied (JModel::code_planes())
+  bool eprv;     // version 66: a luma edge value's context from the two before it on its edge (JModel::code_block())
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -2695,6 +2699,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ji.jrp = ver >= 60;
     ji.stn = ver >= 64;
     ji.same = ver >= 65;
+    ji.eprv = ver >= 66;
     scm.clear();
     jq_start();
     for (;;) {

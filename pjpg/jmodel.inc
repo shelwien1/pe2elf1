@@ -110,6 +110,7 @@ struct JPlane {
   bool lcm;           // version 43: the edges' and the DC's values' centres (code_block())
   bool lpd;           // version 44: a luma interior value's distance contexts from pls
   bool l51;           // version 51: the DC's boundary medians, chroma's contexts from the luma unscaled (code_block())
+  bool lpv;           // version 66: a luma edge value's lact from the two before it on its edge (code_block())
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -1272,6 +1273,7 @@ struct JModel : Model<f_DEC, LV> {
       p.lcm = ji.jfd;
       p.lpd = ji.jfc;
       p.l51 = ji.j51 && total >= kL51Min;
+      p.lpv = ji.eprv;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -3401,6 +3403,10 @@ struct JModel : Model<f_DEC, LV> {
       const u8* ea = has_a ? P.eerr[ra] : nullptr;
       const u8* el = has_l ? P.eerr[rl] : nullptr;
       if (eleft) this->stage(STG_ED);
+      // (version 66, luma: 4 |v1| + 2 |v2| + 1 of the two values before on
+      // this edge, 0 at its first; PJA's prevB, the exponent's context with
+      // its prediction's bucket as here, 0.06 % on the tuning photographs)
+      u32 pv1 = 0, pv12 = 0;
       for (int i = 1; i < 8; i++) {
         int n = idx(i);
         if (!eleft) {
@@ -3425,6 +3431,7 @@ struct JModel : Model<f_DEC, LV> {
         D.inn = (int)q_mb(q_abs(inner)), D.sin = q_clip(inner, 8) + 8, D.svn = q_clip(vn, 8) + 8;
         D.nz = (int)nz77, D.act = (int)q_mb(act), D.an = (int)q_mb(edge == 0 ? act_a : act_l);
         D.lpbl = luma ? D.pbl : 0, D.lact = luma ? D.act : 0;
+        if (P.lpv && luma) D.lact = (int)q_mb(pv12);
         D.xpx = luma ? 0 : (int)q_pb(px), D.xpbl = luma ? 0 : D.pbl;
         if (P.l51 && !luma) D.xpbl = j_l32b(lc[n], (u32)q[n], qm[n]);  // (version 51: the luma's coefficient, unscaled)
         if (tm) D.svn = q_clip(pv[n], 8) + 8;  // the kept block's value
@@ -3438,6 +3445,7 @@ struct JModel : Model<f_DEC, LV> {
           ev = (i32)(((i64)econf * 2 + q_abs(p6 - pbl)) * 2 / 5);
         }
         i32 val = vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
+        pv12 = 4 * q_abs(val) + 2 * pv1 + 1, pv1 = q_abs(val);
         this->tc_syms[STG_ED]++;
         cur[n] = (short)val;
         if (val) eleft--, act += q_abs(val);
