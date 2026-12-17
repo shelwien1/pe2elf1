@@ -110,25 +110,25 @@ static const long long H3_ac_a1_Volume = tc_vmul(tc_vmul(1, 5), 8); // 40
 static const long long H3_ac_m0_Volume = tc_vmul(1, 2); // 2
 static const long long H3_ac_m1_Volume = tc_vmul(tc_vmul(1, 29), 1); // 29
 static const long long H3_ac_m2_Volume = tc_vmul(tc_vmul(1, 9), 2); // 18
-static const long long H3_ac_x0_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 17), 8), 1), 1); // 136
-static const long long H3_ac_x1_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 9), 8), 7), 4), 1); // 2016
+static const long long H3_ac_x0_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 17), 8), 1), 1); // 408
+static const long long H3_ac_x1_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 9), 8), 7), 4), 1); // 6048
 static const long long H3_ac_x10_Volume = tc_vmul(tc_vmul(1, 31), 2); // 62
 static const long long H3_ac_x11_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 2), 1), 1), 9), 18), 13); // 8424
 static const long long H3_ac_x12_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 33), 4), 8), 5), 2); // 10560
 static const long long H3_ac_x13_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 29), 15), 16), 16), 1); // 111360
 static const long long H3_ac_x14_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 2), 11), 4), 1); // 176
 static const long long H3_ac_x15_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 41), 19), 6), 1), 2); // 9348
-static const long long H3_ac_x2_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 17), 6), 1), 1); // 102
+static const long long H3_ac_x2_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 1), 17), 6), 1), 1); // 306
 static const long long H3_ac_x3_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 40), 49), 32), 1); // 62720
-static const long long H3_ac_x4_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 23), 12), 4), 1), 1); // 1104
+static const long long H3_ac_x4_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 23), 12), 4), 1), 1); // 3312
 static const long long H3_ac_x5_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 12), 13), 1), 1); // 156
 static const long long H3_ac_x6_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 1), 1), 4), 15), 4); // 240
-static const long long H3_ac_x7_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 41), 14), 6), 2); // 6888
+static const long long H3_ac_x7_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 41), 14), 6), 2); // 20664
 static const long long H3_ac_x8_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 41), 17), 17), 17), 2); // 402866
 static const long long H3_ac_x9_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 11), 7), 7), 7), 2); // 7546
 static const long long H3_ac_z_Volume = tc_vmul(1, 2); // 2
 
-#define H3_ac_USES(X) X(j) X(left) X(c1) X(c8) X(pls) X(wavg) X(nz) X(nzd) X(plr) X(act) X(lrun) X(xpx) X(xleft) X(run) X(cls) X(sa) X(sl) X(sal) X(s1) X(s8) X(s9) X(lleft) X(xpc) X(xpr) X(aa) X(al) X(pc) X(lnz) X(nb) X(cc) X(kz)
+#define H3_ac_USES(X) X(orb) X(j) X(left) X(c1) X(c8) X(pls) X(wavg) X(nz) X(nzd) X(plr) X(act) X(lrun) X(xpx) X(xleft) X(run) X(cls) X(sa) X(sl) X(sal) X(s1) X(s8) X(s9) X(lleft) X(xpc) X(xpr) X(aa) X(al) X(pc) X(lnz) X(nb) X(cc) X(kz)
 
 struct H3_ac_T {
   u32 H3_ac_T0[tc_rows(H3_ac_x0_Volume, H3_ac_h0) * 16];

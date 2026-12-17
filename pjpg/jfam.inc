@@ -252,10 +252,13 @@ struct jv_fam {
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
   }
-  // at most 2^bits rows of each table (a small image touches fewer pages)
-  void cap(int bits) {
+  // at most 2^bits rows of each table (a small image touches fewer pages);
+  // dv (or none): each table's rows divided by it, as an older version's
+  // were (a variable a later version added first in the table's index, 0
+  // before: its values, PLAN.md 8.1)
+  void cap(int bits, const u8* dv = nullptr) {
     TC_DUMP(rec('C', bits));
-    for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > ((sz)1 << bits) ? bits : C::hc[i]);
+    for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] / (dv ? dv[i] : 1) > ((sz)1 << bits) ? bits : C::hc[i]);
   }
   void Quit() {
 #ifdef H264P_DUMP

@@ -40,10 +40,13 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
 //       from version 67 (0 before) r1 the interior's row or column beside
 //       the edge's count, sbc the block to the side's count on that edge,
 //       xcc a chroma edge's the other component's (Cr's Cb's, Cb's the
-//       luma's at this resolution of two steps or more)
+//       luma's at this resolution of two steps or more); br r1, from
+//       version 68 the interior's extent along the edge in the two rows or
+//       columns beside it (the place of the farthest nonzero, 0 none), ixl
+//       that in all of the interior (0 before)
 #define H_ne_VARS(X) \
   X(edge, 0) X(cls, 0) X(nz, 0) X(nbc, 0) X(hn, 0) X(npred, 0) X(spred, 0) X(nzt, 0) X(act, 0) X(r1, 0) X(sbc, 0) \
-  X(xcc, 0)
+  X(xcc, 0) X(br, 0) X(ixl, 0)
 //   sd: side information. kind 0 padding flag, 1 a padding bit, 2 an end of
 //       band, 3 a tail flag; aux the padding's bit count, or libjpeg's rule;
 //       hist the last two decisions of the kind; sk the scan kind (0-4)
@@ -64,17 +67,22 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
 //   ctl: fld the value (kCtl*), p1 the last of it (class)
 #define H_ctl_VARS(X) X(fld, 0) X(p1, 0)
 
-//   ac: an interior coefficient (PLAN.md 8.2)
+//   ac: an interior coefficient (PLAN.md 8.2); from version 68 (0 before)
+//       orb the block's orientation so far: 0 the magnitudes coded on this
+//       position's side of the diagonal more than twice those on the other
+//       side, 1 less than half, 2 neither (or on the diagonal, or none)
 #define H_ac_VARS(X)                                                                                                 \
   X(j, 0) X(kz, 0) X(cls, 0) X(left, 0) X(nz, 0) X(nzd, 0) X(wavg, 0) X(c1, 0) X(c8, 0) X(s1, 0) X(s8, 0) X(s9, 0) \
   X(sa, 0) X(sl, 0) X(sal, 0) X(pls, 0) X(plr, 0) X(lsc, 0) X(act, 0) X(run, 0) X(lrem, 0) X(lrun, 0) X(xpx, 0)    \
   X(xleft, 0) X(lta, 0) X(ltl, 0) X(lleft, 0) X(xpc, 0) X(xpr, 0) X(aa, 0) X(al, 0) X(pc, 0) X(lnz, 0) X(nb, 0)    \
-  X(cc, 0)
-//   ed: an edge coefficient (PLAN.md 8.3)
+  X(cc, 0) X(orb, 0)
+//   ed: an edge coefficient (PLAN.md 8.3); from version 68 (0 before) e2d
+//       the interior's extent along the edge in the two rows or columns
+//       beside it less this place, -3..3, plus 3
 #define H_ed_VARS(X)                                                                                              \
   X(ei, 0) X(edge, 0) X(cls, 0) X(left, 0) X(cnt, 0) X(pbl, 0) X(pbr, 0) X(pbq, 0) X(p1, 0) X(p2, 0) X(pn, 0)    \
   X(ps, 0) X(r1, 0) X(r2, 0) X(conf, 0) X(lconf, 0) X(inn, 0) X(sin, 0) X(svn, 0) X(nz, 0) X(act, 0) X(an, 0)   \
-  X(lpbl, 0) X(lact, 0) X(xpx, 0) X(xpbl, 0)
+  X(lpbl, 0) X(lact, 0) X(xpx, 0) X(xpbl, 0) X(e2d, 0)
 //   dc: a DC residual (PLAN.md 8.4)
 #define H_dc_VARS(X)                                                                                             \
   X(cls, 0) X(spread, 0) X(conf, 0) X(nav, 0) X(ctxr, 0) X(sra, 0) X(srl, 0) X(nz, 0) X(nze, 0) X(act, 0)      \

@@ -112,6 +112,7 @@ struct JPlane {
   bool l51;           // version 51: the DC's boundary medians, chroma's contexts from the luma unscaled (code_block())
   bool lpv;           // version 66: a luma edge value's lact from the two before it on its edge (code_block())
   bool ecx;           // version 67: an edge count's contexts the interior beside it, the side block's and the other component's counts (code_block())
+  bool eor;           // version 68: an edge's count's and values' contexts the interior's extent along it, an interior value's the block's orientation so far (code_block())
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
   // version 7: the blocks past the first row and column, from earlier parts
@@ -1233,7 +1234,14 @@ struct JModel : Model<f_DEC, LV> {
     if (!fits_on) fits_v43 = ji.jfd, fits_v51 = ji.j51, fits_init();
     int b = 64 - __builtin_clzll(total ? total : 1) + PJ_CAPD;
     b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
-    if (b > capb) capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b), this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);
+    if (b > capb) {
+      // (before version 68 the tables its orb and e2d lead had their rows
+      // without them, a third, a seventh and a fifth)
+      static const u8 kAc67[16] = {3, 3, 3, 1, 3, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1};
+      static const u8 kEd67[16] = {7, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 1, 1};
+      capb = b, this->v_ac.cap(b, ji.eor ? nullptr : kAc67), this->v_ed.cap(b, ji.eor ? nullptr : kEd67), this->v_dc.cap(b);
+      this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);
+    }
     if (total >= kHugeMin) this->vhuge();
     for (int c = 0; c < npl; c++) {
       JPlane& p = pl[c];
@@ -1276,6 +1284,7 @@ struct JModel : Model<f_DEC, LV> {
       p.l51 = ji.j51 && total >= kL51Min;
       p.lpv = ji.eprv;
       p.ecx = ji.ecx;
+      p.eor = ji.eor;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
@@ -3204,6 +3213,7 @@ struct JModel : Model<f_DEC, LV> {
     const u32 act_a = has_a ? P.act[ra] : 0, act_l = has_l ? P.act[rl] : 0;
     const u64 mask_a = has_a ? P.mask[ra] : 0, mask_l = has_l ? P.mask[rl] : 0;
     u32 left = nz77, rem = 49, act = 0, run = 0, last_nz = 0;
+    u32 hs = 0, vs = 0;  // the magnitudes so far right of the diagonal (u > v) and below it
     // version 41: this block's errors so far (4 |e8| each, as track's
     // target) and the errors expected of them, starting from a quarter of
     // the mean of the blocks above's and to the left's sums; an error
@@ -3224,7 +3234,8 @@ struct JModel : Model<f_DEC, LV> {
     if (le) memset(le->in, 0, sizeof le->in);  // (those not coded: none)
     if (left) this->stage(STG_AC);
     // a value's context, from the block's state before it (left, rem, act,
-    // run, last_nz, bsa, bsx; this block's values before it in cur and T):
+    // run, last_nz, hs, vs, bsa, bsx; this block's values before it in cur
+    // and T):
     // its fit's prediction and errors, its variables and the families'
     // contexts (vmake())
     struct AcCtx {
@@ -3232,7 +3243,7 @@ struct JModel : Model<f_DEC, LV> {
       H_ac_v D;
       jvx X[2];
     };
-    auto actx = [&](int j, u32 left, u32 rem, u32 act, u32 run, u32 last_nz, i64 bsa, i64 bsx, AcCtx& o) __attribute__((always_inline)) {
+    auto actx = [&](int j, u32 left, u32 rem, u32 act, u32 run, u32 last_nz, u32 hs, u32 vs, i64 bsa, i64 bsx, AcCtx& o) __attribute__((always_inline)) {
       const int n = jz.inter[j];
       int u = n & 7, v = n >> 3;
       u32 k = jz.zz[n];
@@ -3279,6 +3290,16 @@ struct JModel : Model<f_DEC, LV> {
       D.aa = (int)q_mb(act_a), D.al = (int)q_mb(act_l);
       D.pc = q_clip(prev_c, 8) + 8, D.lnz = (int)q_mb(last_nz);
       D.nb = (int)q_mb(q_abs(va) + q_abs(vl)), D.cc = (int)q_mb(q_abs(c1) + q_abs(c8));
+      D.orb = 0;
+      if (P.eor) {
+        // (version 68) the block's orientation so far (paq8px's texRatio,
+        // as coefficients): the magnitudes on this position's side of the
+        // diagonal more than twice the other side's 0, less than half 1,
+        // else 2 (on the diagonal, or none yet, 2). 0.04 % on the tuning
+        // photographs
+        const u32 hv = u > v ? hs : vs, ov = u > v ? vs : hs;
+        D.orb = u == v ? 2 : hv > 2 * ov ? 0 : ov > 2 * hv ? 1 : 2;
+      }
       if (tm) D.pc = q_clip(pv[n], 8) + 8;  // the kept block's value
       // (the distance contexts' prediction: a luma value's the neighbours'
       // mean magnitude, from version 44 the fit's; a chroma value's the
@@ -3302,7 +3323,7 @@ struct JModel : Model<f_DEC, LV> {
         break;
       }
       AcCtx& c = ctx[cx];
-      if (!ahead) actx(j, left, rem, act, run, last_nz, bsa, bsx, c);
+      if (!ahead) actx(j, left, rem, act, run, last_nz, hs, vs, bsa, bsx, c);
       const i32 pls = c.pls, lsx = c.lsx;
       // (the successor's, the block's state after this value, sv)
       const i32 sv = cur[n];
@@ -3315,7 +3336,9 @@ struct JModel : Model<f_DEC, LV> {
           sa += 4 * (i64)(ae < (1u << 20) ? ae : (1u << 20)), sx += lsx;
         }
         j_ls_set(T, n, sv, q[n]);
-        actx(j + 1, sleft, rem - 1, sv ? act + q_abs(sv) : act, sv ? 0 : run + 1, sv ? q_abs(sv) : last_nz, sa, sx, ctx[cx ^ 1]);
+        const u32 sh = (n & 7) > (n >> 3) ? q_abs(sv) : 0, sw = (n & 7) < (n >> 3) ? q_abs(sv) : 0;
+        actx(j + 1, sleft, rem - 1, sv ? act + q_abs(sv) : act, sv ? 0 : run + 1, sv ? q_abs(sv) : last_nz, hs + sh, vs + sw, sa, sx,
+             ctx[cx ^ 1]);
         vpre(this->v_ac, this->v_ah, 0, ctx[cx ^ 1].X);
         ahead = true;
       }
@@ -3331,6 +3354,8 @@ struct JModel : Model<f_DEC, LV> {
       if (bsc) bs_add(8 * val - pls, lsx);
       if (val) {
         left--, act += q_abs(val), run = 0, last_nz = q_abs(val);
+        if ((n & 7) > (n >> 3)) hs += q_abs(val);
+        else if ((n & 7) < (n >> 3)) vs += q_abs(val);
       } else
         run++;
       rem--;
@@ -3342,6 +3367,21 @@ struct JModel : Model<f_DEC, LV> {
     // column from the block to the left
     u32 nze_total = 0;
     u8 eerr[14] = {};
+    // version 68: the interior's extent along each edge (edge 0 the
+    // columns, 1 the rows), the place of its farthest nonzero (0 none), in
+    // the two rows or columns beside the edge (ex2) and in all of it (ex7)
+    int ex2[2] = {0, 0}, ex7[2] = {0, 0};
+    if (P.eor) {
+      u64 inz = 0;  // the interior's nonzeros, bit v * 8 + u
+      for (int j = 0; j < 49; j++) inz |= (u64)(cur[jz.inter[j]] != 0) << jz.inter[j];
+      u64 x = inz >> 8;
+      const u32 r12 = (u32)((x | x >> 8) & 0xFE);
+      x |= x >> 32, x |= x >> 16, x |= x >> 8;
+      const u32 rall = (u32)(x & 0xFE);
+      const u64 c12 = inz & 0x0606060606060606ull;
+      ex2[0] = r12 ? 31 - __builtin_clz(r12) : 0, ex7[0] = rall ? 31 - __builtin_clz(rall) : 0;
+      ex2[1] = c12 ? (63 - __builtin_clzll(c12)) >> 3 : 0, ex7[1] = inz ? (63 - __builtin_clzll(inz)) >> 3 : 0;
+    }
     const int pcls = ci < 2 ? ci : 2;
     for (int edge = 0; edge < 2; edge++) {
       const bool has_n = edge == 0 ? has_a : has_l, has_s = edge == 0 ? has_l : has_a;
@@ -3408,6 +3448,10 @@ struct JModel : Model<f_DEC, LV> {
             for (int i = 1; i < 8; i++) xc += q_abs64(j_l32(lc[idx(i)], (u32)q[idx(i)], qm[idx(i)])) >= 64;
           D.r1 = (int)r1, D.sbc = (int)sb, D.xcc = (int)xc;
         }
+        // (version 68) b's the interior's extent along the edge beside it
+        // rather than r1, d's in all of it. 0.02 % on the tuning
+        // photographs
+        D.br = P.eor ? ex2[edge] : D.r1, D.ixl = P.eor ? ex7[edge] : 0;
         if (P.l51 && !luma) {
           // (version 51) a chroma edge's: the luma's coefficients on it at
           // this resolution, their magnitudes' sum, rather than the block's
@@ -3444,6 +3488,9 @@ struct JModel : Model<f_DEC, LV> {
         H_ed_v D;
         D.ei = edge * 7 + i - 1, D.edge = edge, D.cls = ucls;
         D.left = (int)eleft, D.cnt = (int)cnt;
+        // (version 68) this place against the interior's extent along the
+        // edge beside it. 0.04 % on the tuning photographs
+        D.e2d = P.eor ? q_clip(ex2[edge] - i, 3) + 3 : 0;
         D.pbl = (int)q_pb(pbl), D.pbr = q_clip(q_r8(pbl), 15) + 16, D.pbq = q_clip(pbl >> 2, 63) + 64;
         D.p1 = (int)q_pb(p1), D.p2 = (int)q_pb(p2), D.pn = (int)q_pb(pn), D.ps = (int)q_pb(ps);
         D.r1 = q_clip(q_r8(p1), 15) + 16, D.r2 = q_clip(q_r8(p2), 15) + 16;

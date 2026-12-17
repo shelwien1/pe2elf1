@@ -3,12 +3,13 @@ static const byte H3_ne_a_nz[27+1]={ 0,0,1,1,1,2,2,2,2,2,3,3,3,3,4,4,4,4,4,4,4,5
 static const byte H3_ne_a_xcc[7+1]={ 0,1,2,3,4,5,6,7 };
 static const byte H3_ne_a_r1[7+1]={ 0,1,2,3,4,5,6,7 };
 
-static const byte H3_ne_b_r1[7+1]={ 0,1,2,3,4,5,6,7 };
+static const byte H3_ne_b_br[7+1]={ 0,1,2,3,4,5,6,7 };
 
 static const byte H3_ne_c_nbc[7+1]={ 0,1,1,2,2,3,4,4 };
 static const byte H3_ne_c_npred[7+1]={ 0,0,1,2,3,4,5,5 };
 
 static const byte H3_ne_d_nz[27+1]={ 0,0,0,0,1,1,1,2,2,2,2,2,3,3,3,3,3,4,4,4,5,5,5,5,5,5,6,6 };
+static const byte H3_ne_d_ixl[7+1]={ 0,1,2,3,4,5,6,7 };
 
 static const byte H3_ne_e_xcc[7+1]={ 0,1,2,3,4,5,6,7 };
 
@@ -95,7 +96,7 @@ static const int H3_ne_hN = (0+0) * (1);
 static const long long H3_ne_a_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 6), 3), 1), 1), 8), 8); // 1152
 static const long long H3_ne_b_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 3), (1<<3)), 1), 8); // 384
 static const long long H3_ne_c_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 5), 6), 1); // 30
-static const long long H3_ne_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 3), 7), 1); // 21
+static const long long H3_ne_d_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 3), 7), 1), 8); // 168
 static const long long H3_ne_e_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), (1<<4)), 1), 1), 8); // 128
 static const long long H3_ne_f_Volume = tc_vmul(tc_vmul(1, 2), 4); // 8
 static const long long H3_ne_g_Volume = tc_vmul(1, 1); // 1
@@ -110,7 +111,7 @@ static const long long H3_ne_s_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 6), 2); /
 static const long long H3_ne_t_Volume = tc_vmul(1, 1); // 1
 static const long long H3_ne_w_Volume = tc_vmul(tc_vmul(tc_vmul(1, 1), 6), 1); // 6
 
-#define H3_ne_USES(X) X(nz) X(nbc) X(xcc) X(r1) X(edge) X(npred) X(spred) X(nzt) X(act) X(hn) X(cls) X(sbc)
+#define H3_ne_USES(X) X(nz) X(nbc) X(xcc) X(r1) X(edge) X(npred) X(spred) X(br) X(nzt) X(ixl) X(act) X(hn) X(cls) X(sbc)
 
 struct H3_ne_T {
   cm_cnt2 H3_ne_A[tc_rows(H3_ne_a_Volume, H3_ne_hA) * H_ne_ND];

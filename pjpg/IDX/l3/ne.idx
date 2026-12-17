@@ -6,8 +6,11 @@
 #  first edge's count (0 on edge 0), act the block's activity class; from
 #  version 67 (0 before) r1 the interior's row or column beside the edge's
 #  count, sbc the block to the side's count on that edge, xcc a chroma
-#  edge's the other component's (famvars.inc).
-#  a-e are komla-jpeg -3's five count contexts (a, b, e with version 67's).
+#  edge's the other component's; br r1, from version 68 the interior's
+#  extent along the edge in the two rows or columns beside it, ixl that in
+#  all of the interior (famvars.inc).
+#  a-e are komla-jpeg -3's five count contexts (a, b, e with version 67's,
+#  d with version 68's).
 #  IDX/IDX-FORMAT.md is the format; ../../mk.sh regenerates MOD/l3.
 
 Prefix H3_ne
@@ -28,7 +31,7 @@ Index b
  b_npred: npred, 1!1000001
  b_spred: spred, &1110
  b_cls: cls, 1!0
- b_r1: r1, 1!1111111
+ b_br: br, 1!1111111
 
 Index c
  c_edge: edge, 1!0
@@ -41,6 +44,7 @@ Index d
  d_nzt: nzt, 1!0100010
  d_nz: nz, 1!000100100001000010010000010
  d_cls: cls, 1!0
+ d_ixl: ixl, 1!1111111
 
 Index e
  e_edge: edge, 1!0

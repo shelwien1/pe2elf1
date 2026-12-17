@@ -18,6 +18,7 @@ void H3_ed_make( const H_ed_v & D, jvx & X ) {
   H_ed_VARS(H_LOCAL)
 
   x0 = 0;
+  x0 = x0*7 + H3_ed_x0_e2d[__min(6,__max(0,(e2d)-(1-1)))];
   x0 = x0*6 + H3_ed_x0_left[__min(7,__max(0,(left)-(1-1)))];
 
   x1 = 0;
@@ -72,6 +73,7 @@ void H3_ed_make( const H_ed_v & D, jvx & X ) {
   x10 = x10*10 + H3_ed_x10_lconf[__min(15,__max(0,(lconf)-(1-1)))];
 
   x11 = 0;
+  x11 = x11*5 + H3_ed_x11_e2d[__min(6,__max(0,(e2d)-(1-1)))];
   x11 = x11*16 + H3_ed_x11_r1[__min(31,__max(0,(r1)-(1-1)))];
   x11 = x11*15 + H3_ed_x11_r2[__min(31,__max(0,(r2)-(1-1)))];
 
