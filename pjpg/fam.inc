@@ -462,8 +462,8 @@ template <int f_DEC, class C> struct tc_fam {
     hint = -1;
     hs = 0;
   }
-  //  The mixers' rates: a primed start's (C::lrp, ...), or the plain one's,
-  //  which archives before version 29 take
+  //  The mixers' rates: a primed start's (C::lrp, ...), or the plain one's
+  //  (C::lr, ...: rise()'s aim)
   void rates(bool primed) {
     rlr[0] = primed ? C::lrp : C::lr, rlr[1] = primed ? C::lrnp : C::lrn;
     rlf[0] = primed ? C::lrfp : C::lrf, rlf[1] = primed ? C::lfnp : C::lfn;

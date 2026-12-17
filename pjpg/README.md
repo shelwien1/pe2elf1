@@ -159,7 +159,7 @@ tuned again, and reads its own version alone (version 69's pjpg reads the older 
 tuning photographs 4,932,516 bytes instead of version 69's 4,950,980 (0.37 %, each smaller),
 55 photographs it did not learn on 0.34 % less, 478 files of every kind 136,121,434 instead
 of 136,210,822 (228 larger, 214 of them by under 10 bytes, a panning Motion JPEG clip by
-2,992); the binary is 2.29 MB instead of 2.12.
+2,992); the binary is 2.28 MB instead of 2.12 (the old versions' tests taken out of the decoder, 0.3 to 0.5 % fewer instructions).
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about

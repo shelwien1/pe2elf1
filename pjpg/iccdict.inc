@@ -537,5 +537,4 @@ struct IccKnown {
 };
 static const IccKnown kIccKnown[] = {{kIccHp, 3144}, {kIccAdobe, 560}, {kIccGp3, 584}, {kIccGsrgb, 596}, {kIccGimp, 672}, {kIccS2014, 3024}, {kIccLcms, 656}, {kIccAp3, 536}};
 const u32 kIccKnownN = sizeof kIccKnown / sizeof kIccKnown[0];
-const u32 kIccKnown30 = 7;  // (version 30's: the first seven)
 const u32 kIccKnown31 = 8;  // (version 31's: the first eight; the match model's start, version 34)

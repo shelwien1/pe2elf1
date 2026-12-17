@@ -795,41 +795,7 @@ struct JInfo {
   u8 lsilv[4];
   int lsp[4][5];
   bool lsnear;
-  bool ll_rows;  // version 5: the rows the samples are read in, coded
-  bool stitch;   // version 7: a part may continue earlier ones (JModel::stitch_open())
-  bool tmp;      // version 8: a part may take a kept one's blocks as context (JModel::tmp_open())
-  bool vtry;     // version 15: a plane's value families tried in both sets (JModel::code_planes())
-  bool vfine;    // version 16: only a plane quantized finely tried (JModel::vfine())
-  bool vseq;     // version 17: a sequence's first frames tried in both sets (JModel::code_planes())
-  bool ltmp;     // version 11: a lossless image may take a kept one's samples as context (JModel::code_ll())
-  bool lldf;     // version 35: a lossless image's samples predicted on the differences between components (JModel::code_ll_group())
-  bool llbc;     // version 36: a lossless sample's prediction corrected by its context's mean error (JModel::code_ll_group())
-  bool llle;     // version 37: the lossless blend's weights from its predictions' errors at the samples around too
-  bool lle2;     // version 38: and at the components before's, a mosaic's colour's row above, the frame's predictions'
-  bool llsf;     // version 39: two predictions more, from fits of the predictions (JModel::code_ll_group())
-  bool jloc;     // version 40: a JPEG image's blends weigh their predictions' errors at the blocks around too (JLocErr)
-  bool jbs;      // version 41: and those errors scaled by the block's own errors over the expected ones so far (j_loc_scale())
-  bool jb4;      // version 42: the edges' and the DC's blends weigh their predictions by the errors' fourth powers (j_blend4())
-  bool jfd;      // version 43: the values' centres partly the blends' (edges) or the fit's (DC); the fits forget 2^-7 (interior), 2^-5 (edges)
-  bool jfc;      // version 44: a lossless residual's centre the fast fit's (version 39's), a luma interior value's distance from the fit's
-  bool jfw;      // version 46: in a mosaic, that centre a learnt fraction of the way to the fit's (JModel::ll_cw)
-  bool tqt;      // version 49: a kept part of other quantization as context, through its pixels (JModel::tmp_open())
-  bool lmv;      // version 50: the kept part moved tile by tile (JModel::tmp_open())
-  bool j51;      // version 51: the DC's boundary medians, chroma from the luma unscaled (JModel::code_block())
-  bool j52;      // version 52: a scan's restart interval not its DRI's (walk_write(), kCtlRix)
-  bool ktr;      // version 55: the kept part turned to this part's frame (flips, transposition: JModel::tmp_open())
-  bool kgr;      // version 56: a gray part takes a kept part's luma as a gray one's (JModel::kp_luma())
-  bool kpx;      // version 57: a kept part no transform fits, of this part's shape, its pixels (JModel::tmp_open())
-  bool ksc;      // version 58: a kept part not of this part's shape, a rectangle of its pixels (JModel::ks_open())
-  bool ksx;      // version 59: that rectangle past the kept part's edges, around it (JModel::ks_valid())
-  bool jrp;      // version 60: a part of 16 times the blocks of the one before starts the fits' sums again (JModel::planes_open())
-  bool stn;      // version 64: a kept part resampled through a tone curve (a gain map after its photograph: JModel::scaled_open())
-  bool same;     // version 65: a part whose coefficients are the kept part's, copied (JModel::code_planes())
-  bool eprv;     // version 66: a luma edge value's context from the two before it on its edge (JModel::code_block())
-  bool ecx;      // version 67: an edge's count's contexts the interior beside it, the side block's and the other component's counts (JModel::code_block())
-  bool eor;      // version 68: an edge's count's and values' contexts the interior's extent along it, an interior value's the block's orientation so far (JModel::code_block())
-  bool dsd;      // version 69: a DC's contexts which side of its prediction the neighbours' DCs are (JModel::code_block())
-  bool bsu;      // version 70: the values' APMs' contexts the block's surprise so far (JModel::code_block())
+  bool stitch;   // a part may continue earlier ones (JModel::stitch_open()): not one coded transposed
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
   // the image kept for the next (version 8): 1 as it is, the next one with
@@ -881,7 +847,6 @@ struct PjCoro : JModel<f_DEC, LV> {
   pjpg* jp;  // the compressor's: parses a candidate image
   pjpg* jq;  // walks a header blob
   pjpg* jt;  // the compressor's: parses a thumbnail while jp keeps its image
-  u8 ver;    // the archive's version
   Buf<u8> src;   // compressing: the input from file offset src_off
   u64 src_off;
   bool in_eof;
@@ -1102,7 +1067,6 @@ struct PjCoro : JModel<f_DEC, LV> {
     crcs.Init();
     crc = 0;
     jp = jq = jt = nullptr;
-    ver = kVersion;
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init();
     holes.Init(), npieces.Init(), nest_g.Init(), nest_t.Init(), nest_t2.Init(), nbuf.Init(), blob2.Init(), optt2.Init(), optf2.Init();
@@ -1310,10 +1274,10 @@ struct PjCoro : JModel<f_DEC, LV> {
       bt_class(sect, pos);
       // (version 28) a byte of an ICC profile's data: a value's byte coded
       // as a residual, where the profile's are (icc_role())
-      const bool idat = ver >= 28 && bt_st == 4 && bt_mark == 0xE2 && bt_pos >= 14 && icc_m && (icc_x < 0 || icc_x == 1);
+      const bool idat = bt_st == 4 && bt_mark == 0xE2 && bt_pos >= 14 && icc_m && (icc_x < 0 || icc_x == 1);
       if (idat && icc_x < 0) {
         icc_x = 1, icc_f = -1, icc_ok = ENC ? icc_check(i, n) : 0;
-        if (ver >= 30) icc_known();
+        icc_known();
       }
       if (idat && icc_x == 1 && !icc_kd) {
         if (const int role = icc_role()) {
@@ -1325,12 +1289,12 @@ struct PjCoro : JModel<f_DEC, LV> {
           continue;
         }
       }
-      if (ver >= 30 && bt_st == 4 && bt_mark == 0xE2 && bt_pos == 0) {  // (an APP2 payload: whether it opens with the signature)
+      if (bt_st == 4 && bt_mark == 0xE2 && bt_pos == 0) {  // (an APP2 payload: whether it opens with the signature)
         const i64 v = this->ctl(kCtlIccSig, ENC ? bt_left >= 12 && n - i >= 12 && !memcmp(&blob[i], "ICC_PROFILE", 12) : 0);
         if (v < 0 || v > 1) err_raise("corrupt stream: an APP2 segment's signature %lld", (long long)v);
         icc_sg = v ? 12 : 0;
       }
-      if (ver >= 33 && idat && icc_x == 1 && !icc_ke && icc.size() == 84) icc_idf(i, n);
+      if (idat && icc_x == 1 && !icc_ke && icc.size() == 84) icc_idf(i, n);
       u32 c;
       if (icc_sg)
         c = (u8)"ICC_PROFILE"[12 - icc_sg--], this->byte_known(c);
@@ -1349,15 +1313,15 @@ struct PjCoro : JModel<f_DEC, LV> {
       bt_next(c);
       i++;
       if (nest_cn && nest_next(i, n)) continue;
-      if (c == 0xD8 && ver >= 2 && nest_spot(i)) {
+      if (c == 0xD8 && nest_spot(i)) {
         nest_here(i, n);
         continue;
       }
-      if (c == '/' && ver >= 63 && b64_spot(i)) {
+      if (c == '/' && b64_spot(i)) {
         nest_here(i, n, true);
         continue;
       }
-      if (c == 0xDA && bt_st == 2 && sf_n && ver >= 26) {  // (an SOS: libjpeg's, by one of 3 rules)
+      if (c == 0xDA && bt_st == 2 && sf_n) {  // (an SOS: libjpeg's, by one of 3 rules)
         alignas(8) u8 ps[3][16];
         int pl[3];
         for (int k = 0; k < 3; k++) pl[k] = sos_std(k == 0 ? 0 : 1, k == 1, bt_scan - 1, ps[k]);
@@ -1391,7 +1355,7 @@ struct PjCoro : JModel<f_DEC, LV> {
             const OptTab& t = optt[k];
             if (t.scan == bt_scan && t.tc == tc && t.th == th) {
               if (room >= 16 + (size_t)t.n && !memcmp(&blob[i], t.b, 16 + (size_t)t.n)) v = 3, o = &t;
-              if (v == 3 && ver >= 27 && bt_left <= n - i && 16 + (size_t)t.n == bt_left) v = 4;  // (the rest of its segment)
+              if (v == 3 && bt_left <= n - i && 16 + (size_t)t.n == bt_left) v = 4;  // (the rest of its segment)
               break;
             }
           }
@@ -1402,7 +1366,7 @@ struct PjCoro : JModel<f_DEC, LV> {
           const jstd_huff& t = h[v - 1];
           if (room < (size_t)t.n) err_raise("corrupt stream: a standard Huffman table past its segment");
           for (int k = 0; k < t.n; k++) blob_known(i++, t.p[k]);
-        } else if (v == 3 || (v == 4 && ver >= 27)) {
+        } else if (v == 3 || v == 4) {
           i64 sn = v == 4 ? (bt_left <= n - i ? (i64)bt_left - 16 : 0) : this->ctl(kCtlHufN, ENC ? (i64)o->n - 1 : 0) + 1;
           if (sn < 1 || sn > (tc ? 256 : 16) || room < 16 + (size_t)sn)
             err_raise("corrupt stream: an optimal Huffman table of %lld symbols", (long long)sn);
@@ -1414,7 +1378,7 @@ struct PjCoro : JModel<f_DEC, LV> {
           err_raise("corrupt stream: a Huffman table choice %lld", (long long)v);
       } else {
         const u32 w = c >> 4 ? 128 : 64;  // (a table of 16-bit values, version 27)
-        if (c >> 4 > (ver >= 27 ? 1u : 0u) || room < w) continue;
+        if (c >> 4 > 1u || room < w) continue;
         i64 v = 0;
         if (ENC)
           for (int b = 0; b < 2 && !v; b++)
@@ -1583,7 +1547,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // kept for those after
   void icc_gref(const IccRun& r) {
     icc_rf = icc_cp = 0;
-    if (ver < 61 || r.w != 2) return;
+    if (r.w != 2) return;
     const u32 n = (r.end - r.at) / 2;
     u32 cls = 0;
     for (u32 t = 132; t < icc_te; t += 12)
@@ -1635,7 +1599,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // bytes, fewer than an eighth of them, if the profile is whole) and
   // whether it is that one exactly
   void icc_known() {
-    const u32 nk = ver >= 31 ? kIccKnownN : kIccKnown30;
+    const u32 nk = kIccKnownN;
     u32 k = 0, best = 0;
     if (ENC && icc_ok) {
       const u32 sz = (u32)icf[0] << 24 | (u32)icf[1] << 16 | (u32)icf[2] << 8 | icf[3];
@@ -1924,11 +1888,11 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     v = this->ctl(b64 ? kCtlNest64 : kCtlNest, v);
     if (!v) return;
-    if (!nest_ok || v < 0 || (!ENC && holes.size() >= kMaxNest) || (ver >= 63 && nest_cn)) err_raise("corrupt stream: a nested image that is not");
+    if (!nest_ok || v < 0 || (!ENC && holes.size() >= kMaxNest) || nest_cn) err_raise("corrupt stream: a nested image that is not");
     // (version 47: one past the segment's rest, an image to its end that
     // the end cuts short; version 62: two past it, an image to its end
     // that goes on in the segments after, each past kh bytes of its own)
-    const bool cut = !b64 && ver >= 47 && v == (i64)bt_left + 1, more = ver >= 62 && v == (i64)bt_left + 2;
+    const bool cut = !b64 && v == (i64)bt_left + 1, more = v == (i64)bt_left + 2;
     size_t k = cut || more ? (size_t)bt_left : (size_t)v;
     if (k > (size_t)bt_left || k > n - i) err_raise("corrupt stream: a nested image past its segment");
     u64 form = 0;
@@ -1941,7 +1905,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     u32 kh = 0;
     if (more) {
       const i64 w = this->ctl(kCtlNestK, ENC ? (i64)he->kh : 0);
-      if (w < 8 || w > (ver >= 63 ? 255 : 64)) err_raise("corrupt stream: a nested image's segments' header %lld", (long long)w);
+      if (w < 8 || w > 255) err_raise("corrupt stream: a nested image's segments' header %lld", (long long)w);
       kh = (u32)w, nest_cn = 1, nest_ck = kh, nest_cm = bt_mark, nest_pi = 0;
       nest_ch = ENC ? hole_i - 1 : holes.size();
     }
@@ -2160,7 +2124,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       t++;
     }
-    for (size_t t = a + 1; ver >= 53 && t < Min(r + 1, n);) {  // ASCII85: the '4', at the start + 1 (before r)
+    for (size_t t = a + 1; t < Min(r + 1, n);) {  // ASCII85: the '4', at the start + 1 (before r)
       const u8* q = (const u8*)memchr(src.data() + t, '4', Min(r + 1, n) - t);
       if (!q) break;
       t = (size_t)(q - src.data());
@@ -2170,7 +2134,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       t++;
     }
-    for (size_t t = a + 1; ver >= 54 && t < Min(r + 1, src.size());) {  // a C array: the 'x', at the start + 1 (before r)
+    for (size_t t = a + 1; t < Min(r + 1, src.size());) {  // a C array: the 'x', at the start + 1 (before r)
       const u8* q = (const u8*)memchr(src.data() + t, 'x', Min(r + 1, src.size()) - t);
       if (!q) break;
       t = (size_t)(q - src.data());
@@ -2628,7 +2592,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     jp->gp = gaps.data(), jp->n_gp = (uint)gaps.size();
     jp->dnl_hint = dnl_ahead(s);
     jp->f_noleft = noleft;
-    jp->f_rix = ver >= 52;
+    jp->f_rix = 1;
     size_t fp = s;
     for (;;) {
       jp->t_src = src.data() + s;  // (the bytes read so far, for rs_find())
@@ -2671,10 +2635,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   // --- walking a header blob with jq
   void jq_start() {
     parser_reset(jq, 2);
-    if (ver >= 20) {
-      bool more;
-      jq->dnl_hint = dnl_walk(blob.data(), blob.size(), more);
-    }
+    bool more;
+    jq->dnl_hint = dnl_walk(blob.data(), blob.size(), more);
     jq->w_fq = nullptr, jq->w_cnt_only = 0;
     jq->feed(blob.data(), (uint)blob.size());
     jq->f_quit = 1;
@@ -2686,41 +2648,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     memset(&ji, 0, sizeof ji);
     ji.cut_mcus = cm;
     memset(ji.sh, 0xFF, sizeof ji.sh);  // (no scan yet)
-    ji.ll_rows = ver >= 5;
-    ji.stitch = ver >= 7;
-    ji.tmp = ver >= 8;
-    ji.vtry = ver >= 15;
-    ji.vfine = ver >= 16;
-    ji.vseq = ver >= 17;
-    ji.ltmp = ver >= 11;
-    ji.lldf = ver >= 35;
-    ji.llbc = ver >= 36;
-    ji.llle = ver >= 37;
-    ji.lle2 = ver >= 38;
-    ji.llsf = ver >= 39;
-    ji.jloc = ver >= 40;
-    ji.jbs = ver >= 41;
-    ji.jb4 = ver >= 42;
-    ji.jfd = ver >= 43;
-    ji.jfc = ver >= 44;
-    ji.jfw = ver >= 46;
-    ji.tqt = ver >= 49;
-    ji.lmv = ver >= 50;
-    ji.j51 = ver >= 51;
-    ji.j52 = ver >= 52;
-    ji.ktr = ver >= 55;
-    ji.kgr = ver >= 56;
-    ji.kpx = ver >= 57;
-    ji.ksc = ver >= 58;
-    ji.ksx = ver >= 59;
-    ji.jrp = ver >= 60;
-    ji.stn = ver >= 64;
-    ji.same = ver >= 65;
-    ji.eprv = ver >= 66;
-    ji.ecx = ver >= 67;
-    ji.eor = ver >= 68;
-    ji.dsd = ver >= 69;
-    ji.bsu = ver >= 70;
+    ji.stitch = true;
     scm.clear();
     jq_start();
     for (;;) {
@@ -2728,10 +2656,9 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (r != PJPG_SCAN) {
         for (int c = 0; c < 4; c++)
           for (int k = 0; k < 64; k++) {
-            if (ji.sh[c][k] == 0xFF || ver < 2) ji.sh[c][k] = 0;
+            if (ji.sh[c][k] == 0xFF) ji.sh[c][k] = 0;
             ji.shifted |= ji.sh[c][k] != 0;
           }
-        if ((ji.lossless && ver < 4) || (ji.jls && ver < (ji.cut ? 12 : 10))) return false;
         return r == PJPG_QUIT && (cut_part ? !jq->eoi_reached : jq->eoi_reached) && ji.cut == cut_part && ji.nscans > 0 &&
                jq->at() == blob.size();
       }
@@ -2756,7 +2683,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         m |= (uint)(p.Ss & 63) << 8 | (uint)(p.Se & 63) << 16 | (uint)(p.Ah & 15) << 24;
         // (a gap in it may resynchronise: pjpg's span rsok)
         if (!p.arith_code && !p.restart_interval && !p.sof_lossless && !p.sof_ls &&
-            (!p.Ah ? !p.Ss || p.progressive_mode : ver >= 24 && p.Ss && p.progressive_mode))
+            (!p.Ah ? !p.Ss || p.progressive_mode : p.Ss && p.progressive_mode))
           m |= 1u << 28;
         scm.push_back((u32)m);
       }
@@ -2767,7 +2694,6 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (ji.jls) {
           if (!jq->jl_params()) return false;
           if (p.Ss) {
-            if (ver < 18) return false;
             if (p.Se) {
               if (p.comps_in_scan != ji.nc) return false;
               for (int i = 0; i < p.comps_in_scan; i++)
@@ -2934,7 +2860,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     // whether any of its markers has them (code: in the rest of the part),
     // and if so their number for each
     u32 rst() {
-      if (ph == 1 || c->ver < 27) return 0;
+      if (ph == 1) return 0;
       u32 n = M == kHostRestore ? 0 : fill_at(si);
       if (M == kHostVerify) return n;
       if (rf < 0) {
@@ -3089,7 +3015,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       // first scan with one, whether any scan's is not its DRI's (code: the
       // spans'), and if so each such scan's (0: the DRI's)
       const uint ri0 = jq->restart_interval;
-      if (ji.j52 && ri0 && !p.arith_code && !p.sof_lossless && !p.sof_ls) {
+      if (ri0 && !p.arith_code && !p.sof_lossless && !p.sof_ls) {
         uint ri = M == kHostRestore ? ri0 : jp->spans[k].ri;
         if (M != kHostVerify) {
           if (rixf < 0) {
@@ -3312,7 +3238,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (!lc && dmg_at >= at) break;
     }
     if (lc && jp->n_spans) ck = jp->n_spans - 1, cm = jp->spans[ck].cut_mcus, cr = jp->spans[ck].ri, cs = jp->spans[ck].rsok;
-    if (ver < 22 || !g0) return lc;
+    if (!g0) return lc;
     gf_ok = g0, gf_k = k0, gf_m = m0, gf_ri = r0, gf_cut = c0, gf_rs = s0, gf_at = a0;
     // the first gap where the cut is if that is before (the MCUs decoded
     // from the damage before the decoder failed, written again the same)
@@ -3377,7 +3303,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     // whole): each dropped, from the last (the gap before it searched
     // again, to its new stop), kept dropped if the image still verifies with
     // fewer bytes as they are
-    if (len && ver >= 24) {
+    if (len) {
       size_t u = gap_raw + tail_raw;
       int n = 0;
       for (size_t i = gaps.size(); i-- > 1 && n < kGapDrops;) {
@@ -3466,7 +3392,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         // each run of such blocks, resuming at its end (rs_find_ref()), or
         // the scan's gap that starts in it or right after it, or ends right
         // where it starts, made to
-        if (ver >= 24 && sm >> 28 & 1) {
+        if (sm >> 28 & 1) {
           for (u64 m = 0; m < mcus; m++) {
             if (!gneed[(size_t)m] || gmcu[(size_t)m]) continue;
             u64 e = m;
@@ -3538,7 +3464,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     size_t i = 0;
     while (i < gaps.size() && (gaps[i].k < k || (gaps[i].k == k && gaps[i].ms <= m))) i++;
     if (i && gaps[i - 1].k == k && (m < gaps[i - 1].mr || m == gaps[i - 1].ms)) return false;  // (in one, or at one's start)
-    const bool rs = ver >= 23 && gf_rs;  // (a resynchronising one: always its own)
+    const bool rs = gf_rs;  // (a resynchronising one: always its own)
     // a refinement scan's writer output differing soon after its
     // resynchronising gap resumed: it resumed in the damage (data the damage
     // made that decodes to the scan's end, but that the writer does not
@@ -3742,7 +3668,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // The quantization tables the image uses without defining them (version
   // 6): the archive gives each (into JInfo's q), from qs compressing
   void code_qt() {
-    if (ver < 6 || ji.lossless) return;
+    if (ji.lossless) return;
     int how[4] = {-1, -1, -1, -1};
     for (int c = 0; c < ji.nc; c++) {
       int t = ji.qn[c];
@@ -4336,11 +4262,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   // ctl(kCtlTr) 1 if it is coded transposed (the compressor's choice,
   // exif_side()), its planes coded from (or decoded into) pl[]
   void code_dct(short** pl) {
-    int t = 0;
-    if (ver >= 19 && (!ji.cut || ver >= 20)) {
-      t = (int)this->ctl(kCtlTr, ENC ? exif_side(blob.data(), blob.size()) : 0);
-      if (t < 0 || t > 1) err_raise("corrupt stream: an image's transposition flag %d", t);
-    }
+    const int t = (int)this->ctl(kCtlTr, ENC ? exif_side(blob.data(), blob.size()) : 0);
+    if (t < 0 || t > 1) err_raise("corrupt stream: an image's transposition flag %d", t);
     this->kept_orient(t != 0);
     if (t) code_tr(pl);
     else this->code_jpeg(ji, pl);
@@ -4397,7 +4320,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (!ENC) g.k = (uint)(pk + dk), g.ms = (uint)ms, g.mr = (uint)mr, g.got = 1, g.log = 0, g.end = 0, g.rs = 0, g.rb = 0, g.pre = 0,
                 g.dcp[0] = g.dcp[1] = g.dcp[2] = g.dcp[3] = 0;
       if (ENC && g.rs && !(g.k < scm.size() && (scm[g.k] >> 28 & 1))) err_raise("internal: a resynchronising gap in a scan without");
-      if (ver >= 23 && g.k < scm.size() && (scm[g.k] >> 28 & 1)) {  // (its scan's may) resynchronising: 1 and its last byte's first bits, else 0
+      if (g.k < scm.size() && (scm[g.k] >> 28 & 1)) {  // (its scan's may) resynchronising: 1 and its last byte's first bits, else 0
         u64 pv = (u64)this->ctl(kCtlGapRs, ENC ? (i64)(g.rs ? g.pre : 0) : 0);
         if (pv > 255) err_raise("corrupt stream: a gap's last bits");
         if (!ENC && pv) {
@@ -4406,7 +4329,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         }
         // (version 25) its scan's DC values: the DC predictions it resumes
         // with, each component of the scan's, 2v or -2v - 1 if negative
-        if (ver >= 25 && g.rs && !(scm[g.k] >> 8 & 63) && !(scm[g.k] >> 24 & 15)) {
+        if (g.rs && !(scm[g.k] >> 8 & 63) && !(scm[g.k] >> 24 & 15)) {
           const int nci = __builtin_popcount(scm[g.k] & 15);
           for (int ci = 0; ci < nci; ci++) {
             const i64 d = g.dcp[ci];
@@ -4543,7 +4466,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // an image pjpg codes whole, past its first piece
   bool nest_gather(Hole& h, size_t p0, size_t mark) {
     const size_t b = h.at, e = b + h.lim, gs = nest_g.size(), r0 = npieces.size();
-    if (ver < 62 || e - p0 < 16 || blob[p0] != 'J' || blob[p0 + 1] != 'P') return false;
+    if (e - p0 < 16 || blob[p0] != 'J' || blob[p0 + 1] != 'P') return false;
     const u32 kh = be32_at(p0 + 8) == 1 ? 24 : 16;
     if (b < p0 + kh || e - p0 < kh) return false;
     u32 z = be32_at(p0 + 4);
@@ -4597,7 +4520,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // h.from) and frame
   bool nest_b64(Hole& h, size_t p0, size_t pe) {
     const size_t b = h.at, gs = nest_g.size(), r0 = npieces.size();
-    if (ver < 63 || pe <= b) return false;
+    if (pe <= b) return false;
     nest_t.clear();
     nest_t.append(&blob[b], pe - b);
     u32 kh = 0;
@@ -4704,7 +4627,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       bt_next(c);
       if (c == 0xD8 && nest_spot(i) && i < blob.size() && blob[i] == 0xFF)
         cand[nc][0] = i - 2, cand[nc][1] = (size_t)bt_left + 2, cand[nc][2] = i - (size_t)bt_pos, cand[nc][3] = bt_mark, cand[nc][4] = 0, nc++;
-      else if (c == '/' && ver >= 63 && b64_spot(i) && i + 3 <= blob.size() && !memcmp(&blob[i], "9j/", 3))  // (FF D8 FF's text)
+      else if (c == '/' && b64_spot(i) && i + 3 <= blob.size() && !memcmp(&blob[i], "9j/", 3))  // (FF D8 FF's text)
         cand[nc][0] = i - 1, cand[nc][1] = i + (size_t)bt_left, cand[nc][2] = i - (size_t)bt_pos, cand[nc][3] = bt_mark, cand[nc][4] = 1, nc++;
     }
     if (!nc) return;
@@ -4801,8 +4724,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     // megabyte alone, clang's further, and their archives differ.)
     fill((size_t)1 << 20);
     const u64 guess = bm_guess(args.size);
-    const int meta = ver >= 32 ? holds(src.data(), src.size(), "xmlns:", 6) : -1;
-    const int iccp = ver >= 34 ? icc_unknown(src.data(), src.size()) : -1;
+    const int meta = holds(src.data(), src.size(), "xmlns:", 6);
+    const int iccp = icc_unknown(src.data(), src.size());
     this->size_class(guess, meta, iccp);
     jp = parser_new(), jq = parser_new();
     ib.resize((size_t)1 << 16);
@@ -4909,7 +4832,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (len > ((size_t)1 << 30)) err_raise("corrupt stream: a header blob of %zu bytes", len);
     code_blob(len);
     if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
-    if (keep_part && (ji.cut || (ji.lossless && (keep_part != 1 || ver < 11))))
+    if (keep_part && (ji.cut || (ji.lossless && keep_part != 1)))
       err_raise("corrupt stream: a cut image kept, or a lossless one so");
     ji.keep = keep_part;
     ji.cut_mcus = ji.cut ? (u64)this->ctl(kCtlTailLen, 0) : 0;
@@ -4940,7 +4863,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       for (size_t i = 0; i < len; i++) rb[i] = (u8)this->byte(kSectRaw, 0, 0);
       outn(rb.data(), len);
       st_raw_bytes += len;
-    } else if (kind == kPartJpeg || (kind == kPartJpegCut && ver >= 3) || (kind == kPartJpegKept && ver >= 8) || (kind == kPartJpegKeptS && ver >= 9)) {
+    } else if (kind == kPartJpeg || kind == kPartJpegCut || kind == kPartJpegKept || kind == kPartJpegKeptS) {
       cut_part = kind == kPartJpegCut;
       keep_part = kind == kPartJpegKept ? 1 : kind == kPartJpegKeptS ? 2 : 0;
       holes.clear(), npieces.clear();
@@ -4980,7 +4903,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       st_jpeg++, st_cut += cut_part;
       cut_part = false;
       this->tell(kYieldTick);
-    } else if (kind == kPartGaps && ver >= 22 && !gaps_next) {  // the image after it has gaps
+    } else if (kind == kPartGaps && !gaps_next) {  // the image after it has gaps
       gaps_next = true;
       const int k = (int)this->ctl(kCtlPart, 0);
       if (k != kPartJpeg && k != kPartJpegCut && k != kPartJpegKept && k != kPartJpegKeptS) err_raise("corrupt stream: gaps before a part of kind %d", k);
@@ -5006,20 +4929,19 @@ struct PjCoro : JModel<f_DEC, LV> {
                      n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);
       return 1;
     }
-    ver = head[4];
     this->start(true);
     this->rc_Init();
-    this->size_class(0, ver >= 32 ? 0 : -1, ver >= 34 ? 0 : -1);
+    this->size_class(0, 0, 0);
     jq = parser_new();
     for (;;) {
       int kind = (int)this->ctl(kCtlPart, 0);
       if (kind == kPartEnd) break;
-      if (kind == kPartText && ver >= 13) {  // text: its bytes' parts
+      if (kind == kPartText) {  // text: its bytes' parts
         if (sink) err_raise("corrupt stream: text inside text");
         const u64 D = (u64)this->ctl(kCtlTextLen, 0) + 1, form = (u64)this->ctl(kCtlTextForm, 0);
         const u64 L = form >> 16 & 0xFFFFFFFF, enc = form >> 4 & 7;
         const u64 c0 = enc == 6 ? form >> 48 & 255 : form >> 48, fl = enc == 6 ? form >> 56 : 0;  // (c0: an ASCII85 text's, version 53, or a C array's, 54; fl a C array's)
-        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || enc > (ver >= 54 ? 6u : ver >= 53 ? 5u : 4u) || (form >> 1 & 7) > (enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1)) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
+        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || enc > 6u || (form >> 1 & 7) > (enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1)) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
         tx_bytes.clear();
         sink = &tx_bytes, sink_lim = (size_t)D;
         do {
