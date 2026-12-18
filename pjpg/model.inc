@@ -331,7 +331,17 @@ struct Model : tc_rc<f_DEC> {
   void valt_map() {
     if (t_ah) return;
     PJ_VALT(H_VMAP)
+  }
+  // the lossless family's table, mixers and APMs, mapped (once) as the first
+  // lossless image starts: an archive of JPEG images never takes their
+  // memory (version 72's selectors made them 0.7 MB)
+  void vll_map() {
+    if (t_ls) return;
+    PJ_VLL(H_VMAP)
 #undef H_VMAP
+#define H_HUGE(F) tc_huge(t_##F);
+    if (vhuge_) PJ_VLL(H_HUGE)
+#undef H_HUGE
   }
   // the value families' tables on 2 MB pages from here on (tc_huge()); the
   // other set's (ah, eh, dh) only those a plane takes (vtake()): a trial
@@ -342,6 +352,7 @@ struct Model : tc_rc<f_DEC> {
     vhuge_ = true;
 #define H_HUGE(F) tc_huge(t_##F);
     PJ_VMAIN(H_HUGE)
+    PJ_VLL(H_HUGE)  // (ls's where mapped already; else vll_map())
 #undef H_HUGE
     const u8 k = vtook_;
     vtook_ = 0;

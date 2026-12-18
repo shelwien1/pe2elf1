@@ -3745,6 +3745,7 @@ struct JModel : Model<f_DEC, LV> {
   // size and one point transform (code_ll_group()), else one by one
   template <class JI>
   void code_ll(const JI& ji, short** pl) {
+    this->vll_map();
     if (!ll_on) {
       for (int k = 0; k < LL_NK; k++) {
         lfit[k].Init(LL_NF + LL_NX, LL_FD, LL_FD2B);

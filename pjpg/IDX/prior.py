@@ -22,7 +22,7 @@
 # The start of each is the mean over the dumps' lines (rounded down; a fit's
 # to the nearest, halves to even); a slot or node no image moved has the
 # plain start. The count families and the main set's value families
-# (PJ_VMAIN) each row its own (a row no image moved, its node's or slot's);
+# (PJ_VMAIN, PJ_VLL) each row its own (a row no image moved, its node's or slot's);
 # the other set's (PJ_VALT: finely quantized planes, a sequence's frames)
 # none, its plain start (its slots' means lost more than they gained, PLAN.md
 # section 16). The families and their nodes from famvars.inc.
@@ -42,7 +42,8 @@ def main():
     vfams = re.search(r"#define PJ_VFAMS\(X\) (.*)", fv).group(1)
     fams = re.findall(r"X\((\w+)\)", fams)
     vfams = re.findall(r"X\((\w+)\)", vfams)
-    vmain = re.findall(r"X\((\w+)\)", re.search(r"#define PJ_VMAIN\(X\) (.*)", fv).group(1))
+    vmain = re.findall(r"X\((\w+)\)", re.search(r"#define PJ_VMAIN\(X\) (.*)", fv).group(1) +
+                       re.search(r"#define PJ_VLL\(X\) (.*)", fv).group(1))
     fm = open(os.path.join(here, "..", "fam.inc")).read()
     cst = {m.group(1): int(m.group(2)) for m in re.finditer(r"constexpr int (\w+) = (\d+);", fm)}
     nd = {m.group(1): int(m.group(2)) if m.group(2).isdigit() else cst[m.group(2)]

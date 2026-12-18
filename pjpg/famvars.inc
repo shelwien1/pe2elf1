@@ -10,10 +10,12 @@
 
 #define PJ_FAMS(X) X(nz) X(ne) X(sd) X(bin) X(ctl)
 #define PJ_VFAMS(X) X(ac) X(ed) X(dc) X(ls) X(ah) X(eh) X(dh)
-// of them, those mapped as the run starts, and the other sets (version 15),
-// mapped when a plane first runs its trial (jmodel.inc's code_planes)
-#define PJ_VMAIN(X) X(ac) X(ed) X(dc) X(ls)
+// of them, those mapped as the run starts; the other sets (version 15),
+// mapped when a plane first runs its trial (jmodel.inc's code_planes); and
+// the lossless one, mapped when the first lossless image starts (code_ll)
+#define PJ_VMAIN(X) X(ac) X(ed) X(dc)
 #define PJ_VALT(X) X(ah) X(eh) X(dh)
+#define PJ_VLL(X) X(ls)
 
 // decision nodes per context: the counts' binary trees (6 bits, 3 bits), the
 // side information's decisions, a byte's tree, ctl's code() nodes
