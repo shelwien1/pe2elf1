@@ -244,10 +244,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // ed, dc; IDX/l3: nz, ne), the mixers' contexts kept; ed's svn and ac's pc
 // (a kept block's value) tuned apart, with files that take kept images;
 // komla-jpeg's set (ah, eh, dh) and the trained start version 74's.
+// 76: a JPEG-LS image whose LSE gives a MAXVAL below 2^P - 1 coded as T.87
+// codes it or as CharLS does (RANGE, LIMIT and with RESET 64 the clamp of
+// 2^P - 1, else the clamp a mask at MAXVAL), the compressor's choice
+// (kCtlLsCs, jls.inc's jl_cs); JPEG-LS scans that name a mapping table
+// (their samples its indices) and frames whose size an LSE of id 4 gives
+// (past 65535) recoded.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70).
-const u8 kVersion = 75, kVersionMin = 75;
+const u8 kVersion = 76, kVersionMin = 76;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -709,6 +715,7 @@ static void parser_reset(pjpg* p, uint entropy) {
   p->w_cut = 0;
   p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0;
   p->dnl_hint = 0;
+  p->jl_cs = 0, p->jl_low = 0;
   p->f_rix = 0, p->rix_n = 0;
   p->gp = nullptr, p->n_gp = 0, p->gp_i = 0, p->t_src = nullptr, p->t_len = 0;
   p->w_gp = nullptr, p->w_ngp = 0;
@@ -810,11 +817,15 @@ struct JInfo {
   bool ll_coded[4];
   u8 llsel[4], llpt[4];  // (of a JPEG-LS image llsel its scan's NEAR)
   // version 18: of a JPEG-LS image per component its scan's interleave mode
-  // and parameters (jls.inc's jl_params(): MAXVAL, T1, T2, T3, RESET), and
-  // whether one is near-lossless (NEAR above 0: JModel::code_ll_group())
+  // and parameters (jls.inc's jl_params(): MAXVAL, T1, T2, T3, RESET; the
+  // MAXVAL of RANGE, the clamp a mask), and whether one is near-lossless
+  // (NEAR above 0: JModel::code_ll_group())
   u8 lsilv[4];
-  int lsp[4][5];
+  int lsp[4][7];
   bool lsnear;
+  // version 76: an LSE's MAXVAL below 2^P - 1 (lslow), coded as CharLS
+  // codes it (lscs, kCtlLsCs: jls.inc's jl_cs)
+  bool lslow, lscs;
   u32 lsri[4];   // version 73: its scan's restart interval, in lines (0: none)
   bool stitch;   // a part may continue earlier ones (JModel::stitch_open()): not one coded transposed
   int X, Y;      // the image's size
@@ -2612,6 +2623,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     jp->gp = gaps.data(), jp->n_gp = (uint)gaps.size();
     jp->dnl_hint = dnl_ahead(s);
+    jp->jl_cs = ji.lscs;
     jp->f_noleft = noleft;
     jp->f_rix = 1;
     size_t fp = s;
@@ -2656,6 +2668,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // --- walking a header blob with jq
   void jq_start() {
     parser_reset(jq, 2);
+    jq->jl_cs = ji.lscs;
     bool more;
     jq->dnl_hint = dnl_walk(blob.data(), blob.size(), more);
     jq->w_fq = nullptr, jq->w_cnt_only = 0;
@@ -2666,8 +2679,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // the blob is not one the writer can regenerate from
   bool walk_info() {
     u64 cm = ji.cut_mcus;
+    const bool cs = ji.lscs;
     memset(&ji, 0, sizeof ji);
-    ji.cut_mcus = cm;
+    ji.cut_mcus = cm, ji.lscs = cs;
     memset(ji.sh, 0xFF, sizeof ji.sh);  // (no scan yet)
     ji.stitch = true;
     scm.clear();
@@ -2714,6 +2728,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         // model codes the samples in the scan's order, code_ll_group())
         if (ji.jls) {
           if (!jq->jl_params()) return false;
+          ji.lslow |= jq->jl_low != 0;
           if (p.Ss) {
             if (p.Se) {
               if (p.comps_in_scan != ji.nc) return false;
@@ -2730,7 +2745,7 @@ struct PjCoro : JModel<f_DEC, LV> {
           if (ji.jls) {
             ji.lsilv[c] = (u8)p.Se, ji.lsri[c] = (u32)p.restart_interval;
             ji.lsp[c][0] = jq->jl_maxval, ji.lsp[c][1] = jq->jl_t1, ji.lsp[c][2] = jq->jl_t2, ji.lsp[c][3] = jq->jl_t3;
-            ji.lsp[c][4] = jq->jl_reset;
+            ji.lsp[c][4] = jq->jl_reset, ji.lsp[c][5] = jq->jl_rmx, ji.lsp[c][6] = (int)jq->jl_mask;
           }
           uint w, h;
           jq->ll_extent((uint)c, w, h);
@@ -3157,8 +3172,25 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // The candidate at src[s], parsed: its length if it is an image pjpg codes
   // and regenerates exactly (jp's parse, blob, ji and optt its), else 0 and
-  // in skip the bytes that become raw.
+  // in skip the bytes that become raw. (Version 76) a JPEG-LS image with an
+  // LSE's MAXVAL below 2^P - 1: as T.87 codes it, else as CharLS does
+  // (ji.lscs), whichever verifies; neither, the one whose damage is later.
   size_t verify_jpeg(size_t s, size_t& skip) {
+    ji.lscs = false;
+    size_t l = verify_jpeg1(s, skip);
+    if (l || !jp->jl_low) return l;
+    const size_t d0 = dmg_at;
+    size_t sk = 0;
+    ji.lscs = true;
+    l = verify_jpeg1(s, sk);
+    if (l || dmg_at > d0) {
+      skip = sk;
+      return l;
+    }
+    ji.lscs = false;
+    return verify_jpeg1(s, skip);
+  }
+  size_t verify_jpeg1(size_t s, size_t& skip) {
     dmg_at = 0, soi2 = 0, gf_ok = false, gf_dsy = false, gf_left = false, gf_fl = 0;
     uint r = parse_candidate(s);
     size_t at = (size_t)jp->at();
@@ -4441,6 +4473,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   void code_head() {
     this->ctl(kCtlBlobLen, (i64)blob.size());
     code_blob(blob.size());
+    if (ji.lslow) this->ctl(kCtlLsCs, ji.lscs);
     if (ji.cut) this->ctl(kCtlTailLen, (i64)ji.cut_mcus);
     code_gaps();
     code_qt();
@@ -4878,7 +4911,14 @@ struct PjCoro : JModel<f_DEC, LV> {
     size_t len = (size_t)this->ctl(kCtlBlobLen, 0);
     if (len > ((size_t)1 << 30)) err_raise("corrupt stream: a header blob of %zu bytes", len);
     code_blob(len);
+    ji.lscs = false;
     if (!walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
+    if (ji.lslow) {  // (version 76: T.87's way, or CharLS's)
+      const i64 v = this->ctl(kCtlLsCs, 0);
+      if (v < 0 || v > 1) err_raise("corrupt stream: a JPEG-LS image's MAXVAL flag %lld", (long long)v);
+      ji.lscs = v != 0;
+      if (ji.lscs && !walk_info()) err_raise("corrupt stream: a header blob that is not a JPEG image pjpg writes");
+    }
     if (keep_part && (ji.cut || (ji.lossless && keep_part != 1)))
       err_raise("corrupt stream: a cut image kept, or a lossless one so");
     ji.keep = keep_part;

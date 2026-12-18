@@ -187,6 +187,10 @@ instead of 4,925,940 (0.02 %, 12 larger by 90 bytes in all), 55 photographs it d
 0.02 % less, 41 web-size sets and clips 0.06 % less, 478 files of every kind 135,627,483
 instead of 135,639,411 (88 larger, by 1,368 bytes in all); a lossless image's archive is the
 same size.
+Version 76 recodes JPEG-LS images as CharLS writes them where T.87 and CharLS part: a MAXVAL
+below 2^P - 1 (CharLS codes those as if it were 2^P - 1), scans with mapping tables and frames
+past 65535 samples a side; 478 files of every kind 135,602,764 bytes instead of 135,627,483
+(four JPEG-LS images of such a MAXVAL smaller, the rest the same).
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -302,6 +306,20 @@ the bytes before its marker kept as a scan's end's are: a 576x432 RGB photograph
 restart every 16 lines, 398,825 bytes, takes 318,961 (version 72 coded it as bytes, 393,945;
 the image without them 318,959), with one every line (449,027 bytes) 318,969; near-lossless,
 NEAR 2 by samples every 10 lines, 212,134 bytes to 153,707 (version 74's sizes).
+
+CharLS (GDCM and pydicom's JPEG-LS handler use it) codes an image whose preset parameters give
+a MAXVAL below 2^P - 1 as if MAXVAL were 2^P - 1 (its RANGE, LIMIT and, with RESET 64, the
+clamp), where T.87 takes them from MAXVAL; version 75 recoded such a file only up to where
+T.87's decoding of it failed. Since version 76 pjpg decodes and writes either way, the archive
+naming CharLS's where the image is CharLS's: a 600x400 gray photograph of MAXVAL 200 (80,763
+bytes) takes 72,393 instead of 80,773, in RGB by samples (262,269) 222,374 instead of 262,279,
+16 bits of MAXVAL 60000 (314,410) 231,984 instead of 309,135. Scans whose samples are a
+mapping table's indices (an LSE of id 2, the SOS's Tm) are recoded too, the indices coded as
+samples and the table kept as header bytes (that RGB one with a table 262,517 bytes to
+222,567, version 75 260,798), and frames past 65535 samples a side, whose SOF gives 0 and an
+LSE of id 4 the size (a line of 2^18 samples at most): 70000x12 gray 355,590 bytes to 299,135
+(version 75 348,314), 66000x12 RGB by samples 920,352 to 293,644 (707,815).
+
 
 A DICOM file holds a series' frames one after another, each a JPEG image. Lossless frames
 (SOF3 or JPEG-LS) take the frame before them, and the one before that, as context where the
@@ -455,8 +473,9 @@ any predictor, point transform and sampling, with or without restart markers; ea
 in one scan at most) have their samples coded by a model of their own, and are recoded up to
 the cut too (a raw file cut short). JPEG-LS images (T.87, lossless or near-lossless: 2 to 16
 bits, 1 to 4 components, by components, lines or samples, with or without preset parameters,
-with or without restart intervals since version 73) are recoded too: their scans decoded to the samples, which the same model codes, and written
-again by T.87, and up to the cut or the damage (their whole lines) when cut short or damaged. A
+with or without restart intervals since version 73, mapping tables and sizes past 65535 since
+version 76, CharLS's and T.87's of a MAXVAL below 2^P - 1) are recoded too: their scans decoded to the samples, which the same model codes, and written
+again as they were coded (T.87's way or CharLS's), and up to the cut or the damage (their whole lines) when cut short or damaged. A
 lossless image whose frame the next image has (a DICOM file's frames) is kept, and
 the next takes its samples, and those of the one kept before it, as context, where the
 compressor finds they predict it. A TIFF's JPEG strips or tiles, which leave their tables to the TIFF's JPEGTables
@@ -613,7 +632,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x4B 0x03                       magic, format version 75, level 3
+"PJPG" 0x4C 0x03                       magic, format version 76, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -809,7 +828,9 @@ range-coded:
                 at each restart interval's end (version 73) the same; a
                 near-lossless one's samples (version 18) each as its steps on
                 the lattice T.87's decoder allows there, or in a run whether
-                the run ends, without the period, rows and low bits
+                the run ends, without the period, rows and low bits; an
+                image with a scan of a MAXVAL below 2^P - 1 (version 76) a
+                bit after its header, 1 where it is coded as CharLS codes it
     text:       the length less 1 of the text's bytes, its form (the length of
                 its lines, 0 for one line; the spaces or tabs that start the
                 lines after the first; the encoding: base64, its URL alphabet,
@@ -841,8 +862,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 75 archives alone: it names an older archive's version and stops;
-version 74's pjpg (commit 3162ba2) reads version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 76 archives alone: it names an older archive's version and stops;
+version 75's pjpg (commit 904a252) reads version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

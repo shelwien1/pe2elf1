@@ -127,6 +127,7 @@ struct pjpg0 : cinfo {
   // (pjpg) JPEG-LS: the last LSE's preset parameters (0 a default; SOI clears
   // them), its id
   uint ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset, lse_id;
+  uint ls_wxy, ls_x, ls_y, ls_v;  // (an LSE of id 4: its sizes' width, X and Y; a byte of them)
 
   void pjpg0_init( void ) {
     bzero(c_tag);

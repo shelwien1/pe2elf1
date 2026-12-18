@@ -27,7 +27,10 @@ void pa_SOF( void ) { CORO_START;
   // actually carry the 3 bytes per component it claims.
   if( l_tag < 3*uint(num_components) ) { pjpg_err( E_BADSOF, "frame header shorter than its component count" ); CORO_EXIT; }
 
-  if( image_width==0 ) { pjpg_err( E_BADSOF, "frame width is 0" ); CORO_EXIT; }
+  // (a JPEG-LS frame: X and Y past 65535 given by an LSE of id 4 after it,
+  // its own 0; pjpg version 76)
+  if( (image_width==0) && !sof_ls ) { pjpg_err( E_BADSOF, "frame width is 0" ); CORO_EXIT; }
+  if( image_width==0 ) pjpg_warn( "JPEG-LS frame width is 0, expecting an LSE of id 4" );
   // Y==0 is legal: the true height then arrives in a DNL segment (pjpg: the
   // host may have found it ahead, dnl_hint).
   if( image_height==0 ) image_height = dnl_hint;

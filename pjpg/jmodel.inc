@@ -3907,7 +3907,7 @@ struct JModel : Model<f_DEC, LV> {
     // contexts as a lossless sample's in half the units, the signed ones in
     // the direction of Px's sign; in a run, whether it ends (ls_bit())
     struct LsU {
-      int Q, nr, mx, t1, t2, t3, reset, R, run, ra, rl;
+      int Q, nr, mx, t1, t2, t3, reset, R, run, ra, rl, mask;
       u32 qinv;
       int *L[2];
       i32* c;
@@ -3928,7 +3928,8 @@ struct JModel : Model<f_DEC, LV> {
         U.nr = ji.llsel[c], U.Q = 2 * U.nr + 1, U.mx = ji.lsp[c][0];
         U.t1 = ji.lsp[c][1], U.t2 = ji.lsp[c][2], U.t3 = ji.lsp[c][3], U.reset = ji.lsp[c][4];
         if (U.mx < 1 || U.mx > 65535 || U.reset < 3 || 2 * U.nr > U.mx) err_raise("corrupt stream: a near-lossless image's parameters");
-        U.R = (U.mx + 2 * U.nr) / U.Q + 1;
+        // (version 76: RANGE of 2^P - 1 and the clamp a mask, CharLS's way)
+        U.R = (ji.lsp[c][5] + 2 * U.nr) / U.Q + 1, U.mask = ji.lsp[c][6];
         U.qinv = 65536u / (u32)U.Q;
         U.run = 0, U.ra = 0, U.rl = 0;
         U.L[0] = lsb.data() + (sz)(2 * i) * (sz)(w + 2) + 1, U.L[1] = U.L[0] + (sz)(w + 2);
@@ -3946,12 +3947,16 @@ struct JModel : Model<f_DEC, LV> {
       if (d < U.t3) return 3;
       return 4;
     };
-    auto ls_fix = [](const LsU& U, int v) -> int {
+    auto ls_corr = [](const LsU& U, int v) -> int {  // (jls.inc's jl_corr())
+      if (U.mask) return (v & U.mx) == v ? v : ~(v >> 31) & U.mx;
+      return v < 0 ? 0 : v > U.mx ? U.mx : v;
+    };
+    auto ls_fix = [ls_corr](const LsU& U, int v) -> int {
       if (v < -U.nr)
         v += U.R * U.Q;
       else if (v > U.mx + U.nr)
         v -= U.R * U.Q;
-      return v < 0 ? 0 : v > U.mx ? U.mx : v;
+      return ls_corr(U, v);
     };
     auto ls_mod = [](const LsU& U, int e) -> int {  // (any e)
       e %= U.R;
@@ -4034,6 +4039,18 @@ struct JModel : Model<f_DEC, LV> {
       if (h > 1) krow_fill(1);
     }
     for (int y = 0; y < h; y++) {
+      // (version 76) a cut image's rows past its cut, none of their samples
+      // coded: not walked (a JPEG-LS frame's lines past 65535, an LSE's,
+      // could be 2^28 of one sample), only counted
+      if (ji.cut && y) {
+        const int y0 = (int)((u64)y * (u64)M / (u64)M0);
+        bool past = true;
+        for (int i = 0; i < n && past; i++) past = y0 >= h0 || ji.ll_reach(cs[i], y0) == 0;
+        if (past) {
+          nsamp += (u64)(h - y) * (u64)M;
+          break;
+        }
+      }
       this->v_ls.boost(nsamp >> 6, false);  // (its rates the same primed: no rise)
       i32* cur = srow[y % 3];
       if (nr)  // (T.87's lines: jl_line())
@@ -4471,7 +4488,7 @@ struct JModel : Model<f_DEC, LV> {
                 const int a = lc[x - 1], b = lp[x], c = lp[x - 1];
                 const int mx = a > b ? a : b, mn = a > b ? b : a;
                 Px = (c >= mx ? mn : c <= mn ? mx : a + b - c) + s * cx[1];
-                Px = Px < 0 ? 0 : Px > U.mx ? U.mx : Px;
+                Px = ls_corr(U, Px);
               }
               // the steps e from Px: coded as their difference from the
               // blend's (its fraction of a step f8, in eighths)

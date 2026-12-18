@@ -16,6 +16,14 @@
 // Rc of it the line above's first sample's Ra, Rd of its last sample Rb;
 // above the first line zeros.
 //
+// MAXVAL below 2^P - 1 (an LSE's; version 76): T.87 takes RANGE, LIMIT and
+// the samples' clamp from it; CharLS (jls_codec_factory::create_codec())
+// does not. With RESET 64 its codecs are 2^P - 1's throughout (the LSE's
+// MAXVAL only its thresholds' defaults), with another RESET its RANGE and
+// LIMIT are 2^P - 1's, MAXVAL the clamp's, a mask (a value with a bit
+// MAXVAL lacks becomes MAXVAL: default_traits::correct_prediction()). The
+// compressor tries T.87's way first (jl_cs 0), the archive says which.
+//
 // Restart intervals (version 73; T.87 D.2.4: an MCU a line, of the
 // component, or of each in an interleaved scan, every sampling factor 1):
 // after each interval's last line the data is padded to the byte (the bits
@@ -45,6 +53,10 @@ struct jl_ctx { sqword A; int B, C, N; };
 struct jl_rctx { sqword A; int N, Nn; };
 int jl_maxval, jl_range, jl_qbpp, jl_limit, jl_t1, jl_t2, jl_t3, jl_reset;
 int jl_near, jl_qn;   // NEAR, and Q = 2 NEAR + 1
+int jl_rmx;           // the MAXVAL RANGE and LIMIT are of (CharLS's 2^P - 1)
+uint jl_mask;         // the clamp a mask at jl_maxval (CharLS's, RESET not 64)
+uint jl_cs;           // version 76: a MAXVAL below 2^P - 1 coded as CharLS codes it
+uint jl_low;          // a scan's MAXVAL below 2^P - 1 seen (since parser_reset())
 jl_ctx jl_c[365];
 jl_rctx jl_r[2];
 int jl_ri;            // RUNindex (of the component being coded)
@@ -64,7 +76,8 @@ static int jl_log2c( int n ) { int x = 0; while( n > (1<<x) ) x++; return x; }
 static int jl_clampt( int i, int j, int mx ) { return (i>mx || i<j) ? j : i; }
 
 // the scan's parameters (T.87 C.2.4.1.1): NEAR (the SOS's), MAXVAL and the
-// thresholds the last LSE gave, or their defaults; 0 if they are not T.87's
+// thresholds the last LSE gave, or their defaults (CharLS's way with
+// jl_cs); 0 if they are not T.87's
 uint jl_params( void ) {
   int P = data_precision, mx, t1, t2, t3, rs, f, n = int(Ss);
   if( (P<2) || (P>16) ) return 0;
@@ -90,9 +103,20 @@ uint jl_params( void ) {
   if( (rs<3) || (rs>(mx>255 ? mx : 255)) ) return 0;
   jl_maxval = mx; jl_t1 = t1; jl_t2 = t2; jl_t3 = t3; jl_reset = rs;
   jl_near = n; jl_qn = 2*n + 1;
-  jl_range = (mx + 2*n) / jl_qn + 1;
+  jl_rmx = mx; jl_mask = 0;
+  if( mx < (1<<P) - 1 ) {
+    jl_low = 1;
+    if( jl_cs ) {
+      jl_rmx = (1<<P) - 1;
+      // (CharLS's codecs of 2^P - 1: RESET 64, but not a sample
+      // interleaved scan of other than 3 or 4 components)
+      if( (rs==64) && ((Se!=2) || (num_components==3) || (num_components==4)) ) jl_maxval = jl_rmx;
+      else jl_mask = 1;
+    }
+  }
+  jl_range = (jl_rmx + 2*n) / jl_qn + 1;
   jl_qbpp = jl_log2c( jl_range );
-  f = jl_log2c( mx + 1 ); if( f<2 ) f = 2;
+  f = jl_log2c( jl_rmx + 1 ); if( f<2 ) f = 2;
   jl_limit = 2*(f + (f>8 ? f : 8));
   return 1;
 }
@@ -123,7 +147,10 @@ static int jl_med( int a, int b, int c ) {
   if( c<=mn ) return mx;
   return a + b - c;
 }
-int jl_corr( int v ) const { return v<0 ? 0 : v>jl_maxval ? jl_maxval : v; }
+int jl_corr( int v ) const {
+  if( jl_mask ) return (v & jl_maxval)==v ? v : (~(v>>31)) & jl_maxval;
+  return v<0 ? 0 : v>jl_maxval ? jl_maxval : v;
+}
 int jl_fix( int v ) const {
   if( v<-jl_near ) v += jl_range*jl_qn;
   else if( v>jl_maxval+jl_near ) v -= jl_range*jl_qn;

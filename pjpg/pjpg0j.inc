@@ -50,6 +50,7 @@ struct pjpg0 : cinfo {
   uint sof_prog, sof_arith, sof_lossless, sof_diff, sof_hier;
   uint sof_ls;
   uint ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset, lse_id;
+  uint ls_wxy, ls_x, ls_y, ls_v;
   void pjpg0_init( void ) {
     bzero(c_tag);
     err_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
@@ -404,7 +405,8 @@ state=&&m71;return; m71:   num_components = coro2_c;
   pf( "  %s, %d-bit%s\n", sof_name(), data_precision, sof_arith ? ", arithmetic" : ", Huffman" );
   if( num_components<1 ) { pjpg_err( E_BADSOF, "frame declares 0 components" ); goto coro_done; }
   if( l_tag < 3*uint(num_components) ) { pjpg_err( E_BADSOF, "frame header shorter than its component count" ); goto coro_done; }
-  if( image_width==0 ) { pjpg_err( E_BADSOF, "frame width is 0" ); goto coro_done; }
+  if( (image_width==0) && !sof_ls ) { pjpg_err( E_BADSOF, "frame width is 0" ); goto coro_done; }
+  if( image_width==0 ) pjpg_warn( "JPEG-LS frame width is 0, expecting an LSE of id 4" );
   if( image_height==0 ) image_height = dnl_hint;
   if( image_height==0 ) { pjpg_warn( "frame height is 0, expecting DNL" ); }
   if( (data_precision<2) || (data_precision>16) ) { pjpg_err( E_BADSOF, "frame precision out of range" ); goto coro_done; }
@@ -595,22 +597,40 @@ void pa_LSE( void ) { if_e1( state!=0 ) goto *state;
 
   if( l_tag<1 ) { pjpg_err( E_BADLEN, "LSE segment shorter than 1 byte" ); goto coro_done; }
 state=&&m93;return; m93:   lse_id = coro2_c;
+  if( lse_id==4 ) {
+    if( l_tag<1 ) { pjpg_warn( "LSE segment shorter than its parameters" ); goto coro_done; }
+state=&&m94;return; m94:     ls_wxy = coro2_c;
+    if( (ls_wxy<2) || (ls_wxy>4) || (l_tag<2*ls_wxy) ) { pjpg_warn( "LSE of id 4: its sizes' width not 2 to 4" ); goto coro_done; }
+    ls_y = 0; ls_x = 0;
+    for( i=0; i<2*ls_wxy; i++ ) {
+state=&&m95;return; m95:       ls_v = coro2_c;
+      if( i<ls_wxy ) ls_y = (ls_y<<8) | ls_v;
+      else ls_x = (ls_x<<8) | ls_v;
+    }
+    pf( "JPEG-LS frame size: X=%u Y=%u\n", ls_x, ls_y );
+    if( (ls_x>(1u<<18)) || (ls_y>(1u<<28)) ) { pjpg_warn( "LSE of id 4: a frame size past pjpg's" ); goto coro_done; }
+    if( saw_SOF && sof_ls ) {
+      if( (image_height==0) && ls_y ) image_height = ls_y;
+      if( (image_width==0) && ls_x ) image_width = ls_x;
+    }
+    goto coro_done;
+  }
   if( lse_id!=1 ) { pf( "JPEG-LS preset parameters, id %u: skipped\n", lse_id ); goto coro_done; }
   if( l_tag<10 ) { pjpg_warn( "LSE segment shorter than its parameters" ); goto coro_done; }
-state=&&m94;return; m94: A=coro2_c;
-state=&&m95;return; m95: B=coro2_c;
-  ls_maxval = ((A<<8)|B);
 state=&&m96;return; m96: A=coro2_c;
 state=&&m97;return; m97: B=coro2_c;
-  ls_t1 = ((A<<8)|B);
+  ls_maxval = ((A<<8)|B);
 state=&&m98;return; m98: A=coro2_c;
 state=&&m99;return; m99: B=coro2_c;
-  ls_t2 = ((A<<8)|B);
+  ls_t1 = ((A<<8)|B);
 state=&&m100;return; m100: A=coro2_c;
 state=&&m101;return; m101: B=coro2_c;
-  ls_t3 = ((A<<8)|B);
+  ls_t2 = ((A<<8)|B);
 state=&&m102;return; m102: A=coro2_c;
 state=&&m103;return; m103: B=coro2_c;
+  ls_t3 = ((A<<8)|B);
+state=&&m104;return; m104: A=coro2_c;
+state=&&m105;return; m105: B=coro2_c;
   ls_reset = ((A<<8)|B);
   pf( "JPEG-LS preset parameters: MAXVAL=%u T1=%u T2=%u T3=%u RESET=%u\n", ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset );
   coro_done: state=0;
