@@ -180,6 +180,13 @@ Version 74 gives a lossless colour image's samples, coded on the differences bet
 components, the classes of those differences' gradients too, and tunes the lossless contexts
 again: 145 lossless images 51,583,642 bytes instead of 51,593,719 (63 larger, by 747 bytes in
 all), in up to 1.7 % more instructions; a JPEG image's archive is the same size.
+Version 75 tunes the JPEG families' contexts and parameters again (`ac`, `ed`, `dc`, `nz`,
+`ne`; komla-jpeg's set, the mixers' contexts and the trained start kept), those of a kept
+image's blocks on files that take kept images too: the 82 tuning photographs 4,925,130 bytes
+instead of 4,925,940 (0.02 %, 12 larger by 90 bytes in all), 55 photographs it did not tune on
+0.02 % less, 41 web-size sets and clips 0.06 % less, 478 files of every kind 135,627,483
+instead of 135,639,411 (88 larger, by 1,368 bytes in all); a lossless image's archive is the
+same size.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -606,7 +613,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x48 0x03                       magic, format version 74, level 3
+"PJPG" 0x4B 0x03                       magic, format version 75, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -834,8 +841,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 74 archives alone: it names an older archive's version and stops;
-version 73's pjpg (commit 91e082c) reads version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 75 archives alone: it names an older archive's version and stops;
+version 74's pjpg (commit 3162ba2) reads version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

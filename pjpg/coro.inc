@@ -240,10 +240,14 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // one before, its samples' contexts also the three gradients' classes of
 // those differences (xa, xb, xc), and the contexts tuned again
 // (IDX/l3v/ls.idx).
+// 75: the JPEG families' contexts and parameters tuned again (IDX/l3v: ac,
+// ed, dc; IDX/l3: nz, ne), the mixers' contexts kept; ed's svn and ac's pc
+// (a kept block's value) tuned apart, with files that take kept images;
+// komla-jpeg's set (ah, eh, dh) and the trained start version 74's.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70).
-const u8 kVersion = 74, kVersionMin = 74;
+const u8 kVersion = 75, kVersionMin = 75;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

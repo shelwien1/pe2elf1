@@ -18,21 +18,21 @@ void H3_ac_make( const H_ac_v & D, jvx & X ) {
   H_ac_VARS(H_LOCAL)
 
   x0 = 0;
-  x0 = x0*24 + H3_ac_x0_j[__min(48,__max(0,(j)-(1-1)))];
-  x0 = x0*7 + H3_ac_x0_left[__min(27,__max(0,(left)-(1-1)))];
+  x0 = x0*22 + H3_ac_x0_j[__min(48,__max(0,(j)-(1-1)))];
+  x0 = x0*8 + H3_ac_x0_left[__min(27,__max(0,(left)-(1-1)))];
 
   x1 = 0;
   x1 = x1*3 + (((orb)>0+(1-1))+((orb)>1+(1-1)));
   x1 = x1*16 + H3_ac_x1_j[__min(48,__max(0,(j)-(1-1)))];
   x1 = x1*8 + H3_ac_x1_c1[__min(15,__max(0,(c1)-(1-1)))];
-  x1 = x1*8 + H3_ac_x1_c8[__min(15,__max(0,(c8)-(1-1)))];
+  x1 = x1*6 + H3_ac_x1_c8[__min(15,__max(0,(c8)-(1-1)))];
   x1 = x1*4 + H3_ac_x1_left[__min(7,__max(0,(left)-(1-1)))];
 
   x2 = 0;
   x2 = x2*3 + (((orb)>0+(1-1))+((orb)>1+(1-1)));
-  x2 = x2*3 + (((j)>5+(1-1))+((j)>13+(1-1)));
-  x2 = x2*14 + H3_ac_x2_pls[__min(30,__max(0,(pls)-(1-1)))];
-  x2 = x2*5 + H3_ac_x2_wavg[__min(15,__max(0,(wavg)-(1-1)))];
+  x2 = x2*2 + (((j)>13+(1-1)));
+  x2 = x2*12 + H3_ac_x2_pls[__min(30,__max(0,(pls)-(1-1)))];
+  x2 = x2*6 + H3_ac_x2_wavg[__min(15,__max(0,(wavg)-(1-1)))];
 
   x3 = 0;
   x3 = x3*40 + H3_ac_x3_j[__min(48,__max(0,(j)-(1-1)))];
@@ -41,7 +41,7 @@ void H3_ac_make( const H_ac_v & D, jvx & X ) {
 
   x4 = 0;
   x4 = x4*3 + (((orb)>0+(1-1))+((orb)>1+(1-1)));
-  x4 = x4*24 + H3_ac_x4_j[__min(48,__max(0,(j)-(1-1)))];
+  x4 = x4*23 + H3_ac_x4_j[__min(48,__max(0,(j)-(1-1)))];
   x4 = x4*8 + H3_ac_x4_plr[__min(31,__max(0,(plr)-(1-1)))];
   x4 = x4*4 + H3_ac_x4_left[__min(27,__max(0,(left)-(1-1)))];
   x4 = x4*2 + (((cls)>0+(1-1)));
@@ -53,9 +53,8 @@ void H3_ac_make( const H_ac_v & D, jvx & X ) {
   x6 = 0;
   x6 = x6*3 + (((j)>2+(1-1))+((j)>45+(1-1)));
   x6 = x6*2 + (((cls)>0+(1-1)));
-  x6 = x6*2 + (((lrem)>1+(1-1)));
-  x6 = x6*7 + H3_ac_x6_lrun[__min(15,__max(0,(lrun)-(1-1)))];
-  x6 = x6*20 + H3_ac_x6_xpx[__min(30,__max(0,(xpx)-(1-1)))];
+  x6 = x6*6 + H3_ac_x6_lrun[__min(15,__max(0,(lrun)-(1-1)))];
+  x6 = x6*18 + H3_ac_x6_xpx[__min(30,__max(0,(xpx)-(1-1)))];
 
   x7 = 0;
   x7 = x7*2 + (((orb)>0+(1-1)));
@@ -65,7 +64,7 @@ void H3_ac_make( const H_ac_v & D, jvx & X ) {
   x7 = x7*2 + (((cls)>0+(1-1)));
 
   x8 = 0;
-  x8 = x8*41 + H3_ac_x8_j[__min(48,__max(0,(j)-(1-1)))];
+  x8 = x8*40 + H3_ac_x8_j[__min(48,__max(0,(j)-(1-1)))];
   x8 = x8*17 + H3_ac_x8_sa[__min(16,__max(0,(sa)-(1-1)))];
   x8 = x8*17 + H3_ac_x8_sl[__min(16,__max(0,(sl)-(1-1)))];
   x8 = x8*17 + H3_ac_x8_sal[__min(16,__max(0,(sal)-(1-1)))];
@@ -87,18 +86,18 @@ void H3_ac_make( const H_ac_v & D, jvx & X ) {
   x11 = x11*2 + (((cls)>0+(1-1)));
   x11 = x11*8 + H3_ac_x11_lleft[__min(27,__max(0,(lleft)-(1-1)))];
   x11 = x11*10 + H3_ac_x11_xpc[__min(30,__max(0,(xpc)-(1-1)))];
-  x11 = x11*18 + H3_ac_x11_xpr[__min(30,__max(0,(xpr)-(1-1)))];
+  x11 = x11*20 + H3_ac_x11_xpr[__min(30,__max(0,(xpr)-(1-1)))];
 
   x12 = 0;
-  x12 = x12*34 + H3_ac_x12_j[__min(48,__max(0,(j)-(1-1)))];
-  x12 = x12*4 + H3_ac_x12_aa[__min(15,__max(0,(aa)-(1-1)))];
-  x12 = x12*8 + H3_ac_x12_al[__min(15,__max(0,(al)-(1-1)))];
-  x12 = x12*5 + H3_ac_x12_left[__min(27,__max(0,(left)-(1-1)))];
+  x12 = x12*40 + H3_ac_x12_j[__min(48,__max(0,(j)-(1-1)))];
+  x12 = x12*5 + H3_ac_x12_aa[__min(15,__max(0,(aa)-(1-1)))];
+  x12 = x12*4 + H3_ac_x12_al[__min(15,__max(0,(al)-(1-1)))];
+  x12 = x12*6 + H3_ac_x12_left[__min(27,__max(0,(left)-(1-1)))];
   x12 = x12*2 + (((cls)>0+(1-1)));
 
   x13 = 0;
-  x13 = x13*33 + H3_ac_x13_j[__min(48,__max(0,(j)-(1-1)))];
-  x13 = x13*15 + H3_ac_x13_pc[__min(16,__max(0,(pc)-(1-1)))];
+  x13 = x13*32 + H3_ac_x13_j[__min(48,__max(0,(j)-(1-1)))];
+  x13 = x13*16 + H3_ac_x13_pc[__min(16,__max(0,(pc)-(1-1)))];
   x13 = x13*16 + H3_ac_x13_lnz[__min(15,__max(0,(lnz)-(1-1)))];
   x13 = x13*16 + H3_ac_x13_run[__min(15,__max(0,(run)-(1-1)))];
 
@@ -106,11 +105,12 @@ void H3_ac_make( const H_ac_v & D, jvx & X ) {
   x14 = x14*2 + (((j)>0+(1-1)));
   x14 = x14*13 + H3_ac_x14_cc[__min(15,__max(0,(cc)-(1-1)))];
   x14 = x14*4 + H3_ac_x14_left[__min(27,__max(0,(left)-(1-1)))];
+  x14 = x14*2 + (((cls)>0+(1-1)));
 
   x15 = 0;
-  x15 = x15*34 + H3_ac_x15_j[__min(48,__max(0,(j)-(1-1)))];
+  x15 = x15*33 + H3_ac_x15_j[__min(48,__max(0,(j)-(1-1)))];
   x15 = x15*14 + H3_ac_x15_pls[__min(30,__max(0,(pls)-(1-1)))];
-  x15 = x15*6 + H3_ac_x15_left[__min(27,__max(0,(left)-(1-1)))];
+  x15 = x15*5 + H3_ac_x15_left[__min(27,__max(0,(left)-(1-1)))];
   x15 = x15*2 + (((cls)>0+(1-1)));
 
   m0 = 0;
@@ -127,12 +127,13 @@ void H3_ac_make( const H_ac_v & D, jvx & X ) {
 
   a0 = 0;
   a0 = a0*2 + (((sur)>1+(1-1)));
-  a0 = a0*33 + H3_ac_a0_j[__min(48,__max(0,(j)-(1-1)))];
+  a0 = a0*38 + H3_ac_a0_j[__min(48,__max(0,(j)-(1-1)))];
+  a0 = a0*2 + (((cls)>0+(1-1)));
 
   a1 = 0;
   a1 = a1*4 + H3_ac_a1_sur[__min(3,__max(0,(sur)-(1-1)))];
-  a1 = a1*4 + H3_ac_a1_wavg[__min(15,__max(0,(wavg)-(1-1)))];
-  a1 = a1*7 + H3_ac_a1_left[__min(27,__max(0,(left)-(1-1)))];
+  a1 = a1*6 + H3_ac_a1_wavg[__min(15,__max(0,(wavg)-(1-1)))];
+  a1 = a1*10 + H3_ac_a1_left[__min(27,__max(0,(left)-(1-1)))];
 
   z = 0;
   z = z*3 + (((kz)>1+(1-1))+((kz)>3+(1-1)));
