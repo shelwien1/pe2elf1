@@ -4326,6 +4326,13 @@ struct JModel : Model<f_DEC, LV> {
               return d < 0 ? 4 - q : 4 + q;
             };
             D.qa = gq(NE - N), D.qb = gq(N - NW), D.qc = gq(NW - W);
+            // (version 74) a colour component's on the differences from the
+            // one before at the pixel
+            D.xa = D.qa, D.xb = D.qb, D.xc = D.qc;
+            if (df && !mosaic && !nr) {
+              const i32 bN = N - LN, bW = W - LW, bNW = NW - LNW, bNE = NE - LNE;
+              D.xa = gq(bNE - bN), D.xb = gq(bN - bNW), D.xc = gq(bNW - bW);
+            }
           }
           this->stage(STG_LS);
           i32& nl = K ? tll_nl[k][D.lvl] : ll_nl[k][D.lvl];
@@ -4500,6 +4507,7 @@ struct JModel : Model<f_DEC, LV> {
               if (cx) {  // (version 72) the image's own context's classes, the sign folded as the residual is
                 const int A = (int)((cx - U.c) / 3), c3 = (A + 4) % 9 - 4, A2 = (A - c3) / 9, c2 = (A2 + 4) % 9 - 4;
                 D.qa = (A2 - c2) / 9, D.qb = c2 + 4, D.qc = c3 + 4;
+                D.xa = D.qa, D.xb = D.qb, D.xc = D.qc;
               }
               this->v_ls.make_select(D);
               const i32 rr = this->v_ls.value(ENC ? mod2(e - khm) : 0, true, f8, f8, f8, es2);

@@ -108,10 +108,13 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
 //       mosaic (another component's), gdir the gradients' direction, qa
 //       qb qc (version 72) JPEG-LS's gradients' classes (NE - N, N - NW,
 //       NW - W, each 0..8 with 4 for 0; a near-lossless JPEG-LS image's
-//       the sign folded, as its residual is: qa 0..4)
+//       the sign folded, as its residual is: qa 0..4); xa xb xc (version
+//       74) the same of the differences from the component before at the
+//       pixel, a colour image's component coded on them (else qa qb qc)
 #define H_ls_VARS(X)                                                                                            \
   X(cls, 0) X(par, 0) X(conf, 0) X(spread, 0) X(ctxr, 0) X(sra, 0) X(srl, 0) X(aal, 0) X(act, 0) X(lvl, 0)     \
-  X(frac, 0) X(d0, 0) X(d1, 0) X(d2, 0) X(d3, 0) X(d4, 0) X(xr, 0) X(gdir, 0) X(qa, 0) X(qb, 0) X(qc, 0)
+  X(frac, 0) X(d0, 0) X(d1, 0) X(d2, 0) X(d3, 0) X(d4, 0) X(xr, 0) X(gdir, 0) X(qa, 0) X(qb, 0) X(qc, 0)      \
+  X(xa, 0) X(xb, 0) X(xc, 0)
 
 // the variables as the model gives them to a family
 #define H_FIELD(f, needs) int f;

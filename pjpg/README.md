@@ -176,6 +176,10 @@ and the DICOM files 1.52 %; a JPEG image's archive is the same size; 478 files o
 135,649,648 instead of 135,937,121; it takes 2 to 3 % more instructions on lossless images.
 Version 73 recodes JPEG-LS images with restart intervals (a DRI in the frame, an interval a
 number of lines), which version 72 coded as bytes; an image's archive is otherwise the same.
+Version 74 gives a lossless colour image's samples, coded on the differences between its
+components, the classes of those differences' gradients too, and tunes the lossless contexts
+again: 145 lossless images 51,583,642 bytes instead of 51,593,719 (63 larger, by 747 bytes in
+all), in up to 1.7 % more instructions; a JPEG image's archive is the same size.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -288,9 +292,9 @@ A JPEG-LS scan may have restart intervals (a DRI in the frame, an interval a num
 each starting the coding again as the scan's start does; CharLS decodes them, though no
 encoder at hand writes them. Since version 73 pjpg recodes them, each interval's padding and
 the bytes before its marker kept as a scan's end's are: a 576x432 RGB photograph with a
-restart every 16 lines, 398,825 bytes, takes 319,058 (version 72 coded it as bytes, 393,945;
-the image without them 319,056), with one every line (449,027 bytes) 319,066; near-lossless,
-NEAR 2 by samples every 10 lines, 212,134 bytes to 153,751.
+restart every 16 lines, 398,825 bytes, takes 318,961 (version 72 coded it as bytes, 393,945;
+the image without them 318,959), with one every line (449,027 bytes) 318,969; near-lossless,
+NEAR 2 by samples every 10 lines, 212,134 bytes to 153,707 (version 74's sizes).
 
 A DICOM file holds a series' frames one after another, each a JPEG image. Lossless frames
 (SOF3 or JPEG-LS) take the frame before them, and the one before that, as context where the
@@ -602,7 +606,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x48 0x03                       magic, format version 73, level 3
+"PJPG" 0x48 0x03                       magic, format version 74, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -788,7 +792,8 @@ range-coded:
                 the scale widened by its distance from the prediction; version
                 46: in a mosaic a learnt fraction of the way, and of the
                 distance; version 72: its contexts JPEG-LS's three
-                gradients' classes);
+                gradients' classes; version 74: on a colour image's
+                differences between components, those of the differences);
                 before them, where the lossless image kept has its size,
                 whether its samples (and those of the one kept before it) are
                 context (version 11)
@@ -829,8 +834,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 73 archives alone: it names an older archive's version and stops;
-version 72's pjpg (commit c928cd9) reads version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 74 archives alone: it names an older archive's version and stops;
+version 73's pjpg (commit 91e082c) reads version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
