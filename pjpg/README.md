@@ -167,7 +167,14 @@ but at the sign), and learns the start again: the 82 tuning photographs 4,925,94
 instead of 4,932,516 (0.13 %, 79 smaller), 55 photographs it did not learn on 0.13 % less,
 478 files of every kind 135,937,121 instead of 136,121,434 (60 larger, 56 of them by under
 10 bytes, a photograph at quality 97 by 1,006); it takes 0.5 to 1.2 % more instructions, and
-the binary is 2.29 MB.
+the binary is 2.29 MB. Version 72 gives a lossless image's samples' contexts the classes of
+JPEG-LS's three local gradients, their sign kept (a near-lossless JPEG-LS image's its own
+context's), in three tables and the mixers' and APMs' selectors, and tunes those contexts
+again: 145 lossless images 51,593,042 bytes instead of 51,881,373 (0.56 %, 15 larger by 584
+bytes in all), 16-bit colour ultrasound DICOM files 9 % smaller, the JPEG-LS images 0.72 %
+and the DICOM files 1.52 %; a JPEG image's archive is the same size; 478 files of every kind
+135,649,648 instead of 135,937,121; it takes 2 to 3 % more instructions on lossless images and
+about 0.7 MB more memory on every input.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about

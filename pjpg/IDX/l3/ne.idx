@@ -19,7 +19,7 @@ Const 0
 
 Index a
  a_edge: edge, 1!0
- a_nz: nz, 1!110100000100000000000000000
+ a_nz: nz, 1!110000000100000000000000000
  a_nbc: nbc, 1!0000000
  a_hn: hn, 1!0
  a_cls: cls, 1!1
@@ -31,32 +31,32 @@ Index b
  b_npred: npred, 1!0000000
  b_spred: spred, &1110
  b_cls: cls, 1!0
- b_br: br, 1!0011111
+ b_br: br, 1!0111111
 
 Index c
  c_edge: edge, 1!0
- c_nbc: nbc, 1!0110010
+ c_nbc: nbc, 1!0110011
  c_npred: npred, 1!0110101
  c_cls: cls, 1!0
 
 Index d
  d_edge: edge, 1!0
  d_nzt: nzt, 1!0000000
- d_nz: nz, 1!000000110001000000000000000
+ d_nz: nz, 1!000000100001000000000110000
  d_cls: cls, 1!0
- d_ixl: ixl, 1!0010110
+ d_ixl: ixl, 1!0011111
 
 Index e
  e_edge: edge, 1!0
- e_act: act, &1110
+ e_act: act, &1111
  e_npred: npred, 1!0000000
  e_cls: cls, 1!1
  e_xcc: xcc, 1!1111101
 
 Index h
- h_edge: edge, 1!1
+ h_edge: edge, 1!0
  h_nbc: nbc, 1!1111101
- h_nzt: nzt, 1!1110000
+ h_nzt: nzt, 1!1100000
  h_hn: hn, 1!1
  h_cls: cls, 1!0
 
@@ -77,7 +77,7 @@ Index k
  k_act: act, &1111
  k_nbc: nbc, 1!0000000
  k_cls: cls, 1!1
- k_sbc: sbc, 1!1110101
+ k_sbc: sbc, 1!1110100
 
 Index l
  l_edge: edge, 1!0
@@ -92,7 +92,7 @@ Index s
 
 Index f
  f_edge: edge, 1!1
- f_npred: npred, 1!110
+ f_npred: npred, 1!100
 
 Index m
  m_ixl: ixl, 1!1111111
@@ -114,40 +114,40 @@ Index n
 Index g
 !g_cls: cls, 1!0
 
-Number rA, 1, 0!1111110000
-Number rB, 1, 0!1110000000
-Number rC, 1, 0!1111100000
-Number rD, 1, 0!0001110101
-Number rE, 1, 0!1110100000
-Number rH, 1, 0!0111100100
-Number rI, 1, 0!1111110000
+Number rA, 1, 0!1110110100
+Number rB, 1, 0!1110100000
+Number rC, 1, 0!1111110000
+Number rD, 1, 0!0001111101
+Number rE, 1, 0!1111010000
+Number rH, 1, 0!1111110000
+Number rI, 1, 0!1000010000
 Number rJ, 1, 0!1111110000
-Number rK, 1, 0!0111011010
+Number rK, 1, 0!0101011011
 Number rL, 1, 0!1111100000
 Number mwA, 1, 0!00000110
-Number mwB, 1, 0!00000110
+Number mwB, 1, 0!00000010
 Number mwC, 1, 0!01100001
-Number mwD, 1, 0!00001000
+Number mwD, 1, 0!00001010
 Number mwE, 1, 0!00000000
 Number mwH, 1, 0!10000000
-Number mwI, 1, 0!00100110
+Number mwI, 1, 0!00110011
 Number mwJ, 1, 0!10000000
-Number mwK, 1, 0!00000000
-Number mwL, 1, 0!00100000
+Number mwK, 1, 0!00000001
+Number mwL, 1, 0!00110000
 Number rS1, 1, 0!01000
 Number rS2, 1, 0!01000
 ! Number lr, 1, 0!01010
 ! Number lrf, 1, 0!0
-Number lrp, 1, 0!01001
-Number lrfp, 1, 0!00111
+Number lrp, 1, 0!01101
+Number lrfp, 1, 0!00110
 ! Number ndt, 1, 0!0
 ! Number lrn, 1, 0!0
 ! Number lfn, 1, 0!0
-Number mb, 1, 0!00000000
+Number mb, 1, 0!00000100
 ! Number fa, 1, 0!0
 Number bw, 1, 0!01111
 Number qs, 1, 3!0100010
-Number qf, 1, 3!1110111
+Number qf, 1, 3!1110010
 
 Number rT, 1, 0!11111111
 Number mwT, 1, 0!00000000

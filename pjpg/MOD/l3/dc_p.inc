@@ -18,28 +18,28 @@ void H3_dc_make( const H_dc_v & D, jvx & X ) {
   H_dc_VARS(H_LOCAL)
 
   x0 = 0;
-  x0 = x0*8 + H3_dc_x0_spread[__min(15,__max(0,(spread)-(1-1)))];
-  x0 = x0*3 + (((conf)>10+(1-1))+((conf)>13+(1-1)));
+  x0 = x0*7 + H3_dc_x0_spread[__min(15,__max(0,(spread)-(1-1)))];
+  x0 = x0*4 + H3_dc_x0_conf[__min(15,__max(0,(conf)-(1-1)))];
   x0 = x0*4 + H3_dc_x0_nav[__min(3,__max(0,(nav)-(1-1)))];
 
   x1 = 0;
   x1 = x1*6 + H3_dc_x1_ctxr[__min(15,__max(0,(ctxr)-(1-1)))];
-  x1 = x1*10 + H3_dc_x1_conf[__min(15,__max(0,(conf)-(1-1)))];
+  x1 = x1*9 + H3_dc_x1_conf[__min(15,__max(0,(conf)-(1-1)))];
   x1 = x1*2 + (((cls)>0+(1-1)));
 
   x2 = 0;
   x2 = x2*7 + H3_dc_x2_spread[__min(15,__max(0,(spread)-(1-1)))];
-  x2 = x2*3 + (((ctxr)>5+(1-1))+((ctxr)>13+(1-1)));
+  x2 = x2*4 + H3_dc_x2_ctxr[__min(15,__max(0,(ctxr)-(1-1)))];
   x2 = x2*2 + (((cls)>0+(1-1)));
 
   x3 = 0;
   x3 = x3*14 + H3_dc_x3_gla[__min(15,__max(0,(gla)-(1-1)))];
-  x3 = x3*5 + H3_dc_x3_sra[__min(16,__max(0,(sra)-(1-1)))];
-  x3 = x3*6 + H3_dc_x3_srl[__min(16,__max(0,(srl)-(1-1)))];
+  x3 = x3*6 + H3_dc_x3_sra[__min(16,__max(0,(sra)-(1-1)))];
+  x3 = x3*5 + H3_dc_x3_srl[__min(16,__max(0,(srl)-(1-1)))];
   x3 = x3*2 + (((cls)>0+(1-1)));
 
   x4 = 0;
-  x4 = x4*5 + H3_dc_x4_nz[__min(27,__max(0,(nz)-(1-1)))];
+  x4 = x4*3 + (((nz)>0+(1-1))+((nz)>25+(1-1)));
   x4 = x4*7 + H3_dc_x4_nze[__min(14,__max(0,(nze)-(1-1)))];
   x4 = x4*2 + (((cls)>0+(1-1)));
 
@@ -52,24 +52,25 @@ void H3_dc_make( const H_dc_v & D, jvx & X ) {
   x6 = 0;
   x6 = x6*2 + (((cls)>0+(1-1)));
   x6 = x6*4 + H3_dc_x6_conf[__min(15,__max(0,(conf)-(1-1)))];
-  x6 = x6*7 + H3_dc_x6_xlact[__min(15,__max(0,(xlact)-(1-1)))];
+  x6 = x6*8 + H3_dc_x6_xlact[__min(15,__max(0,(xlact)-(1-1)))];
 
   x7 = 0;
   x7 = x7*4 + H3_dc_x7_frac[__min(8,__max(0,(frac)-(1-1)))];
   x7 = x7*6 + H3_dc_x7_conf[__min(15,__max(0,(conf)-(1-1)))];
 
   x8 = 0;
-  x8 = x8*14 + H3_dc_x8_d4[__min(31,__max(0,(d4)-(1-1)))];
-  x8 = x8*6 + H3_dc_x8_conf[__min(15,__max(0,(conf)-(1-1)))];
+  x8 = x8*2 + (((gl2)>0+(1-1)));
+  x8 = x8*13 + H3_dc_x8_d4[__min(31,__max(0,(d4)-(1-1)))];
+  x8 = x8*5 + H3_dc_x8_conf[__min(15,__max(0,(conf)-(1-1)))];
   x8 = x8*2 + (((cls)>0+(1-1)));
 
   x9 = 0;
   x9 = x9*8 + H3_dc_x9_d2[__min(31,__max(0,(d2)-(1-1)))];
-  x9 = x9*8 + H3_dc_x9_d3[__min(31,__max(0,(d3)-(1-1)))];
+  x9 = x9*9 + H3_dc_x9_d3[__min(31,__max(0,(d3)-(1-1)))];
 
   x10 = 0;
   x10 = x10*9 + H3_dc_x10_d0[__min(31,__max(0,(d0)-(1-1)))];
-  x10 = x10*8 + H3_dc_x10_d1[__min(31,__max(0,(d1)-(1-1)))];
+  x10 = x10*9 + H3_dc_x10_d1[__min(31,__max(0,(d1)-(1-1)))];
 
   x11 = 0;
   x11 = x11*3 + (((gd2)>0+(1-1))+((gd2)>3+(1-1)));
@@ -78,7 +79,7 @@ void H3_dc_make( const H_dc_v & D, jvx & X ) {
   x12 = 0;
   x12 = x12*11 + H3_dc_x12_gd2[__min(15,__max(0,(gd2)-(1-1)))];
   x12 = x12*9 + H3_dc_x12_aal[__min(15,__max(0,(aal)-(1-1)))];
-  x12 = x12*5 + H3_dc_x12_conf[__min(15,__max(0,(conf)-(1-1)))];
+  x12 = x12*4 + H3_dc_x12_conf[__min(15,__max(0,(conf)-(1-1)))];
   x12 = x12*2 + (((cls)>0+(1-1)));
 
   x13 = 0;
@@ -88,13 +89,13 @@ void H3_dc_make( const H_dc_v & D, jvx & X ) {
 
   x14 = 0;
   x14 = x14*7 + H3_dc_x14_frac[__min(8,__max(0,(frac)-(1-1)))];
-  x14 = x14*6 + H3_dc_x14_spread[__min(15,__max(0,(spread)-(1-1)))];
+  x14 = x14*7 + H3_dc_x14_spread[__min(15,__max(0,(spread)-(1-1)))];
   x14 = x14*2 + (((cls)>0+(1-1)));
 
   x15 = 0;
   x15 = x15*13 + H3_dc_x15_gl2[__min(15,__max(0,(gl2)-(1-1)))];
-  x15 = x15*3 + (((ctxr)>9+(1-1))+((ctxr)>13+(1-1)));
-  x15 = x15*7 + H3_dc_x15_act[__min(15,__max(0,(act)-(1-1)))];
+  x15 = x15*4 + H3_dc_x15_ctxr[__min(15,__max(0,(ctxr)-(1-1)))];
+  x15 = x15*8 + H3_dc_x15_act[__min(15,__max(0,(act)-(1-1)))];
   x15 = x15*2 + (((cls)>0+(1-1)));
 
   m0 = 0;
@@ -112,8 +113,7 @@ void H3_dc_make( const H_dc_v & D, jvx & X ) {
 
   a1 = 0;
   a1 = a1*4 + H3_dc_a1_sur[__min(3,__max(0,(sur)-(1-1)))];
-  a1 = a1*5 + H3_dc_a1_ctxr[__min(15,__max(0,(ctxr)-(1-1)))];
-  a1 = a1*2 + (((cls)>0+(1-1)));
+  a1 = a1*6 + H3_dc_a1_ctxr[__min(15,__max(0,(ctxr)-(1-1)))];
 
   z = 0;
   X.c[0] = x0;  X.c[1] = x1;  X.c[2] = x2;  X.c[3] = x3;  X.c[4] = x4;  X.c[5] = x5;  X.c[6] = x6;  X.c[7] = x7;

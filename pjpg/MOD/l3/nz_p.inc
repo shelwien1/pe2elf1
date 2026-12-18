@@ -20,29 +20,29 @@ void H3_nz_make( const H_nz_v & D, tcx & X ) {
   H_nz_VARS(H_LOCAL)
 
   a = 0;
-  a = a*12 + H3_nz_a_pred[__min(49,__max(0,(pred)-(1-1)))];
+  a = a*14 + H3_nz_a_pred[__min(49,__max(0,(pred)-(1-1)))];
 
   b = 0;
   b = (b<<4) + ((((nza)>>1)&15)); // 11110
-  b = b*8 + H3_nz_b_nzl[__min(31,__max(0,(nzl)-(1-1)))];
+  b = b*7 + H3_nz_b_nzl[__min(31,__max(0,(nzl)-(1-1)))];
 
   c = 0;
-  c = c*9 + H3_nz_c_lnz[__min(49,__max(0,(lnz)-(1-1)))];
+  c = c*10 + H3_nz_c_lnz[__min(49,__max(0,(lnz)-(1-1)))];
   c = (c<<4) + (((lact)&15)); // 1111
   c = c*2 + (((cls)>0+(1-1)));
 
   d = 0;
-  d = d*16 + H3_nz_d_nal[__min(49,__max(0,(nal)-(1-1)))];
-  d = d*20 + H3_nz_d_nar[__min(49,__max(0,(nar)-(1-1)))];
+  d = d*18 + H3_nz_d_nal[__min(49,__max(0,(nal)-(1-1)))];
+  d = d*18 + H3_nz_d_nar[__min(49,__max(0,(nar)-(1-1)))];
 
   e = 0;
-  e = e*3 + (((npr)>28+(1-1))+((npr)>29+(1-1)));
+  e = e*2 + (((npr)>31+(1-1)));
   e = (e<<3) + ((((spr)>>1)&7)); // 1110
   e = e*3 + (((pred)>1+(1-1))+((pred)>26+(1-1)));
 
   h = 0;
   h = h*5 + H3_nz_h_pred[__min(27,__max(0,(pred)-(1-1)))];
-  h = h*8 + H3_nz_h_npr[__min(27,__max(0,(npr)-(1-1)))];
+  h = h*9 + H3_nz_h_npr[__min(27,__max(0,(npr)-(1-1)))];
   h = h*2 + (((hl)>0+(1-1)));
 
   i = 0;
@@ -54,7 +54,7 @@ void H3_nz_make( const H_nz_v & D, tcx & X ) {
   j = 0;
   j = j*10 + H3_nz_j_lnz[__min(27,__max(0,(lnz)-(1-1)))];
   j = j*2 + (((pred)>18+(1-1)));
-  j = j*6 + H3_nz_j_npr[__min(27,__max(0,(npr)-(1-1)))];
+  j = j*7 + H3_nz_j_npr[__min(27,__max(0,(npr)-(1-1)))];
   j = j*2 + (((cls)>0+(1-1)));
 
   k = 0;
@@ -62,7 +62,7 @@ void H3_nz_make( const H_nz_v & D, tcx & X ) {
   k = k*2 + (((hb)>0+(1-1)));
 
   l = 0;
-  l = l*17 + H3_nz_l_npr[__min(49,__max(0,(npr)-(1-1)))];
+  l = l*18 + H3_nz_l_npr[__min(49,__max(0,(npr)-(1-1)))];
   l = l*2 + (((cls)>0+(1-1)));
 
   s = 0;
@@ -70,7 +70,7 @@ void H3_nz_make( const H_nz_v & D, tcx & X ) {
   s = s*2 + (((cls)>0+(1-1)));
 
   f = 0;
-  f = f*7 + H3_nz_f_pred[__min(27,__max(0,(pred)-(1-1)))];
+  f = f*6 + H3_nz_f_pred[__min(27,__max(0,(pred)-(1-1)))];
   f = f*2 + (((cls)>0+(1-1)));
 
   m = 0;
