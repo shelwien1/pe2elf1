@@ -149,10 +149,16 @@ struct V3_dc {
   // the mixers' and APMs' rows
   static const int kM0, kM1, kM2, kS0, kS1, kZ;
   // the counters' limits, the parametric scale, the mixers' rates (first
-  // layer, its boost at the start, the final one), the output weights, the
-  // APMs' rate
-  static const int lim, limz, psn, lr, lrb, lrf, bw0, bw1, bw2, bw3, ar;
-  static const int lrp, lrfp;  // lr and lrf of a primed start (archive version 29 on; 0 in the .idx: lr, lrf)
+  // layer, its boost at the start, the final one)
+  static const int lim, limz, psn, lr, lrb, lrf;
+  static const int lrp, lrfp;  // lr and lrf of a primed start (0 in the .idx: lr, lrf)
+  // by the decision's slot (version 71), at a zero (z), the sign (s), an
+  // exponent bit (e) and a mantissa bit (m): the mixers' rates, the first
+  // ones' and the final one's in 16ths of lr and lrf; the APMs' rate; the
+  // output's weights of the final mixer and the first two APMs, in 16ths
+  // (the third APM's 16 less theirs)
+  static const int lkz, lks, lke, lkm, fkz, fks, fke, fkm;
+  static const int arz, ars, are, arm, bz0, bz1, bz2, bs0, bs1, bs2, be0, be1, be2, bm0, bm1, bm2;
 };
 #define set const int V3_dc::
 set hc[16] = {
@@ -176,11 +182,30 @@ set lrb = tc_clamp(FCX(lrb), 0, 8191);
 set lrf = tc_clamp(FCX(lrf), 1, 4095);
 set lrp = FCX(lrp) ? tc_clamp(FCX(lrp), 1, 4095) : tc_clamp(FCX(lr), 1, 4095);
 set lrfp = FCX(lrfp) ? tc_clamp(FCX(lrfp), 1, 4095) : tc_clamp(FCX(lrf), 1, 4095);
-set bw0 = tc_clamp(FCX(bw0), 0, 16);
-set bw1 = tc_clamp(FCX(bw1), 0, 16);
-set bw2 = tc_clamp(FCX(bw2), 0, 16);
-set bw3 = tc_clamp(FCX(bw3), 0, 16);
-set ar = tc_clamp(FCX(ar), 1, 15);
+set arz = tc_clamp(FCX(arz), 1, 15);
+set ars = tc_clamp(FCX(ars), 1, 15);
+set are = tc_clamp(FCX(are), 1, 15);
+set arm = tc_clamp(FCX(arm), 1, 15);
+set bz0 = tc_clamp(FCX(bz0), 0, 16);
+set bz1 = tc_clamp(FCX(bz1), 0, 16);
+set bz2 = tc_clamp(FCX(bz2), 0, 16);
+set bs0 = tc_clamp(FCX(bs0), 0, 16);
+set bs1 = tc_clamp(FCX(bs1), 0, 16);
+set bs2 = tc_clamp(FCX(bs2), 0, 16);
+set be0 = tc_clamp(FCX(be0), 0, 16);
+set be1 = tc_clamp(FCX(be1), 0, 16);
+set be2 = tc_clamp(FCX(be2), 0, 16);
+set bm0 = tc_clamp(FCX(bm0), 0, 16);
+set bm1 = tc_clamp(FCX(bm1), 0, 16);
+set bm2 = tc_clamp(FCX(bm2), 0, 16);
+set lkz = tc_clamp(FCX(lkz), 0, 63);
+set lks = tc_clamp(FCX(lks), 0, 63);
+set lke = tc_clamp(FCX(lke), 0, 63);
+set lkm = tc_clamp(FCX(lkm), 0, 63);
+set fkz = tc_clamp(FCX(fkz), 0, 63);
+set fks = tc_clamp(FCX(fks), 0, 63);
+set fke = tc_clamp(FCX(fke), 0, 63);
+set fkm = tc_clamp(FCX(fkm), 0, 63);
 #undef set
 const sz V3_dc::kc[16] = {
     tc_rows(FCX(x0_Volume), FCX(h0)),   tc_rows(FCX(x1_Volume), FCX(h1)),   tc_rows(FCX(x2_Volume), FCX(h2)),

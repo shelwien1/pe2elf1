@@ -160,6 +160,14 @@ tuning photographs 4,932,516 bytes instead of version 69's 4,950,980 (0.37 %, ea
 55 photographs it did not learn on 0.34 % less, 478 files of every kind 136,121,434 instead
 of 136,210,822 (228 larger, 214 of them by under 10 bytes, a panning Motion JPEG clip by
 2,992); the binary is 2.28 MB instead of 2.12 (the old versions' tests taken out of the decoder, 0.3 to 0.5 % fewer instructions).
+Version 71 rounds the value coders' mixers' and APMs' updates (a floor's half step down at
+each drove the weights down), gives their rates and the output's weights by the decision's
+kind (a zero, the sign, an exponent bit, a mantissa bit: the final mixer is now all but still
+but at the sign), and learns the start again: the 82 tuning photographs 4,925,940 bytes
+instead of 4,932,516 (0.13 %, 79 smaller), 55 photographs it did not learn on 0.13 % less,
+478 files of every kind 135,937,121 instead of 136,121,434 (60 larger, 56 of them by under
+10 bytes, a photograph at quality 97 by 1,006); it takes 0.5 to 1.2 % more instructions, and
+the binary is 2.29 MB.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -578,7 +586,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x46 0x03                       magic, format version 70, level 3
+"PJPG" 0x47 0x03                       magic, format version 71, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -652,7 +660,10 @@ range-coded:
                 left and above right are: version 69; the
                 block's surprise so far in the values' APMs' contexts,
                 the mixers' contexts, the families' parameters and the
-                start learnt again: version 70;
+                start learnt again: version 70; the value coders' mixers'
+                and APMs' updates rounded, their rates and the output's
+                weights by the decision's kind, and the start learnt
+                again: version 71;
                 the values,
                 after the first rows of the archive's first plane of 4,096
                 blocks or more of
@@ -800,8 +811,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 70 archives alone: it names an older archive's version and stops,
-and version 69's pjpg (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 71 archives alone: it names an older archive's version and stops;
+version 70's pjpg (commit 9ead184) reads version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

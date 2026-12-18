@@ -78,7 +78,7 @@ def main():
         return [sum(r[j] for r in v) // len(v) for j in range(len(v[0]))]
 
     out = []
-    out.append("// pjpg's trained start (archive version 70: Model::start(); PLAN.md")
+    out.append("// pjpg's trained start (archive version 71: Model::start(); PLAN.md")
     out.append("// section 16), written by IDX/prior.py from the dumps of %d images" % len(dumps))
     out.append("// (./mk.sh prior ROUNDS FILE...). Not to be edited: the archives depend on it.")
     out.append("//   jp_FAM, a value family's of the main set: mixers 1-4, every row of %d" % NIN)

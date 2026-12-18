@@ -136,16 +136,57 @@ static INLINE i32 jv_dot(const i32* w, const i32* x) {
 template <int N>
 static INLINE void jv_train(i32* w, const i32* x, i32 d, u32 bit, i32 lr) {
   i32 err = ((i32)bit << 16) - (i32)jv_squash(d);
-  i32 e = (err * lr) >> 14;
+  // (rounded: a floor's half step down, at every update, drove the weights
+  // down where the steps are small; version 71)
+  i32 e = (err * lr + 8192) >> 14;
 #ifdef H264P_AVX2
-  const __m256i ve = _mm256_set1_epi32(e), hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX);
+  const __m256i ve = _mm256_set1_epi32(e), hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), vr = _mm256_set1_epi32(512);
   for (int i = 0; i < N; i += 8) {
-    __m256i u = _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(x + i)), ve), 10);
+    __m256i u = _mm256_srai_epi32(_mm256_add_epi32(_mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(x + i)), ve), vr), 10);
     __m256i v = _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(w + i)), u);
     _mm256_storeu_si256((__m256i*)(w + i), _mm256_max_epi32(_mm256_min_epi32(v, hi), lo));
   }
 #else
-  for (int i = 0; i < N; i++) w[i] = q_clamp<i32>(w[i] + ((x[i] * e) >> 10), -JV_WMAX, JV_WMAX);
+  for (int i = 0; i < N; i++) w[i] = q_clamp<i32>(w[i] + ((x[i] * e + 512) >> 10), -JV_WMAX, JV_WMAX);
+#endif
+}
+
+// the four first mixers' dot products (the same inputs) into y[0..3], and
+// their updates: jv_dot() and jv_train() of each, the inputs loaded once
+// and the four sums reduced together (the same sums: wrapping additions
+// in another order)
+static INLINE void jv_dot4(i32* const* w, const i32* x, i32* y) {
+#ifdef H264P_AVX2
+  __m256i s[4];
+  for (int k = 0; k < 4; k++) s[k] = _mm256_setzero_si256();
+  for (int i = 0; i < JV_NIN; i += 8) {
+    const __m256i xv = _mm256_loadu_si256((const __m256i*)(x + i));
+    for (int k = 0; k < 4; k++)
+      s[k] = _mm256_add_epi32(s[k], _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(w[k] + i)), xv), 4));
+  }
+  const __m256i c = _mm256_hadd_epi32(_mm256_hadd_epi32(s[0], s[1]), _mm256_hadd_epi32(s[2], s[3]));
+  __m128i t = _mm_add_epi32(_mm256_castsi256_si128(c), _mm256_extracti128_si256(c, 1));
+  t = _mm_max_epi32(_mm_min_epi32(_mm_srai_epi32(t, 12), _mm_set1_epi32(2047)), _mm_set1_epi32(-2047));
+  _mm_storeu_si128((__m128i*)y, t);
+#else
+  for (int k = 0; k < 4; k++) y[k] = jv_dot<JV_NIN>(w[k], x);
+#endif
+}
+static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit, i32 lr) {
+#ifdef H264P_AVX2
+  __m256i ve[4];
+  for (int k = 0; k < 4; k++) ve[k] = _mm256_set1_epi32(((((i32)bit << 16) - (i32)jv_squash(y[k])) * lr + 8192) >> 14);
+  const __m256i hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), vr = _mm256_set1_epi32(512);
+  for (int i = 0; i < JV_NIN; i += 8) {
+    const __m256i xv = _mm256_loadu_si256((const __m256i*)(x + i));
+    for (int k = 0; k < 4; k++) {
+      __m256i u = _mm256_srai_epi32(_mm256_add_epi32(_mm256_mullo_epi32(xv, ve[k]), vr), 10);
+      __m256i v = _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(w[k] + i)), u);
+      _mm256_storeu_si256((__m256i*)(w[k] + i), _mm256_max_epi32(_mm256_min_epi32(v, hi), lo));
+    }
+  }
+#else
+  for (int k = 0; k < 4; k++) jv_train<JV_NIN>(w[k], x, y[k], bit, lr);
 #endif
 }
 
@@ -174,9 +215,11 @@ struct jv_apm {
     i32 target = bit ? 65535 : 0;
     i32 w = (i32)wt;
     u16& a = t[idx];
-    a = (u16)((i32)a + ((((target - (i32)a) * (128 - w)) >> 7) >> rate));
+    // (rounded, version 71)
+    const i32 h = 64 << rate;
+    a = (u16)((i32)a + ((((target - (i32)a) * (128 - w)) + h) >> (7 + rate)));
     u16& b = t[idx + 1];
-    b = (u16)((i32)b + ((((target - (i32)b) * w) >> 7) >> rate));
+    b = (u16)((i32)b + ((((target - (i32)b) * w) + h) >> (7 + rate)));
   }
 };
 
@@ -412,8 +455,25 @@ struct jv_fam {
   }
 #endif
 
-  // --- one decision of slot n: P(1) from the inputs, coded, learnt
+  // --- one decision of slot n, of class K (0 a zero, 1 the sign, 2 an
+  // exponent bit, 3 a mantissa bit): P(1) from the inputs, coded, learnt.
+  // By the class (version 71; C::lkz ...): the first mixers' rate and the
+  // final one's, 16ths of lr and lrf1; the APMs' rate; the output's
+  // weights, 16ths, of the final mixer and the first two APMs, the third
+  // APM's 16 less theirs (none below 0)
+  template <int K>
   INLINE u32 bit(int n, u32 b) {
+    const int LK = K == 0 ? C::lkz : K == 1 ? C::lks : K == 2 ? C::lke : C::lkm;
+#ifdef PJ_PRIOR_DUMP
+    const int FK = 16;  // (the trainer's build: the final mixer learnt at its rate, which a class's 0 would leave as it starts)
+#else
+    const int FK = K == 0 ? C::fkz : K == 1 ? C::fks : K == 2 ? C::fke : C::fkm;
+#endif
+    const int AR = K == 0 ? C::arz : K == 1 ? C::ars : K == 2 ? C::are : C::arm;
+    const int B0 = K == 0 ? C::bz0 : K == 1 ? C::bs0 : K == 2 ? C::be0 : C::bm0;
+    const int B1 = K == 0 ? C::bz1 : K == 1 ? C::bs1 : K == 2 ? C::be1 : C::bm1;
+    const int B2 = K == 0 ? C::bz2 : K == 1 ? C::bs2 : K == 2 ? C::be2 : C::bm2;
+    const int B3 = 16 - B0 - B1 - B2 > 0 ? 16 - B0 - B1 - B2 : 0;
 #ifdef H264P_AVX2
     if (vg) {
       const __m256i vn = _mm256_set1_epi32(n), X = _mm256_set1_epi32((int)JV_X1);
@@ -433,16 +493,11 @@ struct jv_fam {
     x[18] = pin;
     x[19] = pin2;
 #endif
-    i32* w0 = W[0] + (sz)(wm[0] + n) * JV_NIN;
-    i32* w1 = W[1] + (sz)(wm[1] + n) * JV_NIN;
-    i32* w2 = W[2] + (sz)(wm[2] + n) * JV_NIN;
     int s3 = q_clamp<i32>((pin + 2048) >> 8, 0, 15);
-    i32* w3 = W[3] + (sz)(s3 * 16 + n) * JV_NIN;
-    i32 y[8];
-    y[0] = jv_dot<JV_NIN>(w0, x);
-    y[1] = jv_dot<JV_NIN>(w1, x);
-    y[2] = jv_dot<JV_NIN>(w2, x);
-    y[3] = jv_dot<JV_NIN>(w3, x);
+    i32* const wk[4] = {W[0] + (sz)(wm[0] + n) * JV_NIN, W[1] + (sz)(wm[1] + n) * JV_NIN, W[2] + (sz)(wm[2] + n) * JV_NIN,
+                        W[3] + (sz)(s3 * 16 + n) * JV_NIN};
+    alignas(32) i32 y[8];
+    jv_dot4(wk, x, y);
     y[4] = 256, y[5] = y[6] = y[7] = 0;
     i32* wf = WF + (sz)(wm[0] + n) * 8;
     i32 df = jv_dot<8>(wf, y);
@@ -450,7 +505,7 @@ struct jv_fam {
     u32 pa = A[0].pp(df, ar0 + (sz)n);
     u32 pc = A[1].pp(df, ar1 + (sz)n);
     u32 pd = A[2].pp(df, (sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n);
-    u32 p = jv_clamp_p((C::bw0 * p0 + C::bw1 * pa + C::bw2 * pc + C::bw3 * pd + 8) >> 4);
+    u32 p = jv_clamp_p(((u32)B0 * p0 + (u32)B1 * pa + (u32)B2 * pc + (u32)B3 * pd + 8) >> 4);
     // the coder takes P(0) in 15 bits
     u32 f = (65536 - p) >> 1;
     if (!dry) {
@@ -475,14 +530,13 @@ struct jv_fam {
 #endif
       for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
     jv_upd(*dc, dcx, b, (u32)C::limz);
-    jv_train<JV_NIN>(w0, x, y[0], b, lr);
-    jv_train<JV_NIN>(w1, x, y[1], b, lr);
-    jv_train<JV_NIN>(w2, x, y[2], b, lr);
-    jv_train<JV_NIN>(w3, x, y[3], b, lr);
-    jv_train<8>(wf, y, df, b, lrf1);
-    A[0].upd(b, C::ar);
-    A[1].upd(b, C::ar);
-    A[2].upd(b, C::ar);
+    jv_train4(wk, x, y, b, (lr * LK) >> 4);
+    // (a class's 0 leaves the final mixer as it is: its weights within
+    // the bounds, an update of step 0 changes none)
+    if (FK) jv_train<8>(wf, y, df, b, (lrf1 * FK) >> 4);
+    A[0].upd(b, AR);
+    A[1].upd(b, AR);
+    A[2].upd(b, AR);
     return b;
   }
 
@@ -580,7 +634,7 @@ struct jv_fam {
       }
       set_dist(JS_ZERO, pa - ((8 << e0) - 4));
       if (on) set_param((i64)1 << e0, 0, 0);
-      if (!bit(JS_ZERO, a >= (1u << e0))) {
+      if (!bit<0>(JS_ZERO, a >= (1u << e0))) {
         if (!e0) {
           pin = pin2 = 0;
           return 0;
@@ -588,7 +642,7 @@ struct jv_fam {
         // below 2^e0: zero, then the exponent by unary up to e0 - 1
         set_dist(JS_ZERO, pa - 4);
         if (on) set_param(1, 0, (i64)1 << e0);
-        if (!bit(JS_ZERO, a != 0)) {
+        if (!bit<0>(JS_ZERO, a != 0)) {
           pin = pin2 = 0;
           return 0;
         }
@@ -597,7 +651,7 @@ struct jv_fam {
           int slot = JS_EXP + (int)(e < 7 ? e : 7);
           set_dist(slot, pa - (((i64)16 << e) - 4));
           if (on) set_param((i64)2 << e, (i64)1 << e, (i64)1 << e0);
-          if (!bit(slot, et > e)) break;
+          if (!bit<2>(slot, et > e)) break;
           e++;
         }
       } else
@@ -607,7 +661,7 @@ struct jv_fam {
       int slot = JS_EXP + (int)(e < 7 ? e : 7);
       set_dist(slot, pa - (((i64)16 << e) - 4));
       if (on) set_param((i64)2 << e, (i64)1 << e, 0);
-      if (!bit(slot, et > e)) break;
+      if (!bit<2>(slot, et > e)) break;
       e++;
     }
     i64 lo = (i64)1 << e;
@@ -627,7 +681,7 @@ struct jv_fam {
       i64 mid = lo + ((i64)1 << i);
       set_dist(slot, pa - (8 * mid - 4));
       if (on) set_param(mid, lo, lo + ((i64)2 << i));
-      if (bit(slot, a >> i & 1)) lo = mid;
+      if (bit<3>(slot, a >> i & 1)) lo = mid;
     }
     i32 m = (i32)lo;
     u64 cl = q_abs64((i64)q_abs(pred8) - 8 * (i64)m) >> 3;
@@ -655,7 +709,7 @@ struct jv_fam {
       fn = cdf(-m8 + 4, 1) - cdf(-m8 - 4, 1);
       pin2 = stretch_ratio(fn, fp + fn);
     }
-    u32 neg = bit(JS_SIGN, v < 0);
+    u32 neg = bit<1>(JS_SIGN, v < 0);
     pin = pin2 = 0;
     return neg ? -m : m;
   }

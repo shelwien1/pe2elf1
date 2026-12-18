@@ -148,19 +148,38 @@ Index a1
 Index z
  z_kz: kz, 1!0101000
 
-Number lim, 1, 0!0111111100
-Number limz, 1, 0!0001000101
+Number lim, 1, 0!0111000000
+Number limz, 1, 0!0001000000
 Number psn, 1, 0!00010000
 ! Number lr, 1, 0!000100000000
-Number lrb, 1, 0!0001000000000
+Number lrb, 1, 0!0000010001110
 ! Number lrf, 1, 0!000010000000
-Number lrp, 1, 0!000011001010
-Number lrfp, 1, 0!000001100001
-Number bw0, 1, 0!00100
-Number bw1, 1, 0!00100
-Number bw2, 1, 0!00100
-Number bw3, 1, 0!00100
-Number ar, 1, 0!0111
+Number lrp, 1, 0!000011000000
+Number lrfp, 1, 0!000001110010
+Number lkz, 1, 0!010000
+Number lks, 1, 0!111001
+Number lke, 1, 0!010011
+Number lkm, 1, 0!010000
+Number fkz, 1, 0!000000
+Number fks, 1, 0!000101
+Number fke, 1, 0!000001
+Number fkm, 1, 0!000010
+Number arz, 1, 0!0111
+Number ars, 1, 0!0111
+Number are, 1, 0!0111
+Number arm, 1, 0!0111
+Number bz0, 1, 0!00101
+Number bz1, 1, 0!00110
+Number bz2, 1, 0!00100
+Number bs0, 1, 0!00111
+Number bs1, 1, 0!00100
+Number bs2, 1, 0!00100
+Number be0, 1, 0!00100
+Number be1, 1, 0!00101
+Number be2, 1, 0!00100
+Number bm0, 1, 0!00110
+Number bm1, 1, 0!00100
+Number bm2, 1, 0!00100
 
 #  Rows per table, as log2 (direct where the Volume fits, else hashed).
 #  Frozen.
