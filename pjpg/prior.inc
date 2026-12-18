@@ -1,4 +1,4 @@
-// pjpg's trained start (archive version 71: Model::start(); PLAN.md
+// pjpg's trained start (archive version 72: Model::start(); PLAN.md
 // section 16), written by IDX/prior.py from the dumps of 63 images
 // (./mk.sh prior ROUNDS FILE...). Not to be edited: the archives depend on it.
 //   jp_FAM, a value family's of the main set: mixers 1-4, every row of 24

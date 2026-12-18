@@ -8,29 +8,29 @@ Debug 1
 Const 0
 
 Index x0
- x0_spread: spread, 1!000010100101011
- x0_conf: conf, 1!100000000010010
+ x0_spread: spread, 1!100010100111010
+ x0_conf: conf, 1!000000000010010
  x0_nav: nav, 1!111
  x0_cls: cls, 1!0
 
 Index x1
- x1_ctxr: ctxr, 1!000000000011111
- x1_conf: conf, 1!000111110111000
+ x1_ctxr: ctxr, 1!000000000101111
+ x1_conf: conf, 1!000111110111001
  x1_cls: cls, 1!1
 
 Index x2
  x2_spread: spread, 1!010100001010101
- x2_ctxr: ctxr, 1!000001000001010
+ x2_ctxr: ctxr, 1!000001000000010
  x2_cls: cls, 1!1
 
 Index x3
  x3_gla: gla, 1!011111111110111
- x3_sra: sra, 1!0010010110000001
- x3_srl: srl, 1!0100000110010000
+ x3_sra: sra, 1!0010000110000001
+ x3_srl: srl, 1!0100000110010001
  x3_cls: cls, 1!1
 
 Index x4
- x4_nz: nz, 1!100000000000000000000000010
+ x4_nz: nz, 1!100000000000000000001100010
  x4_nze: nze, 1!10111010000100
  x4_cls: cls, 1!1
 
@@ -43,7 +43,7 @@ Index x5
 Index x6
  x6_cls: cls, 1!1
  x6_conf: conf, 1!000101000000010
- x6_xlact: xlact, 1!101011011010000
+ x6_xlact: xlact, 1!101010101010000
 
 Index x7
  x7_frac: frac, 1!10001010
@@ -51,19 +51,19 @@ Index x7
  x7_cls: cls, 1!0
 
 Index x8
- x8_gl2: gl2, 1!100000000000000
- x8_d4: d4, 1!0000010000101111111100100000001
- x8_conf: conf, 1!000101100100000
+ x8_gl2: gl2, 1!000000000000000
+ x8_d4: d4, 1!0000010000101111111100100010001
+ x8_conf: conf, 1!000101100100010
  x8_cls: cls, 1!1
 
 Index x9
  x9_d2: d2, 1!0010000001000011100010000100000
- x9_d3: d3, 1!0100000000100011110100000010000
+ x9_d3: d3, 1!0100000000100011100100000010000
  x9_cls: cls, 1!0
 
 Index x10
- x10_d0: d0, 1!0000010000001011110100000001000
- x10_d1: d1, 1!0001000000000111110000100000010
+ x10_d0: d0, 1!0001000000001011110100000001000
+ x10_d1: d1, 1!0001000000000111110000000000010
  x10_cls: cls, 1!0
 
 Index x11
@@ -74,7 +74,7 @@ Index x11
 Index x12
  x12_gd2: gd2, 1!000011011111111
  x12_aal: aal, 1!101001101010101
- x12_conf: conf, 1!000010010010000
+ x12_conf: conf, 1!000010000011010
  x12_cls: cls, 1!1
 
 Index x13
@@ -84,13 +84,13 @@ Index x13
 
 Index x14
  x14_frac: frac, 1!10111101
- x14_spread: spread, 1!111000000011001
+ x14_spread: spread, 1!111000000001001
  x14_cls: cls, 1!1
 
 Index x15
  x15_gl2: gl2, 1!011101111111011
- x15_ctxr: ctxr, 1!000000000100110
- x15_act: act, 1!101000101110010
+ x15_ctxr: ctxr, 1!000000000100010
+ x15_act: act, 1!101000100110010
  x15_cls: cls, 1!1
 
 Index m0
@@ -110,23 +110,23 @@ Index a0
 
 Index a1
  a1_sur: sur, 1!111
- a1_ctxr: ctxr, 1!000000100010111
- a1_cls: cls, 1!0
+ a1_ctxr: ctxr, 1!000010100011000
+ a1_cls: cls, 1!1
 
 Index z
  z_conf: conf, 1!0000000
 
-Number lim, 1, 0!1111110000
-Number limz, 1, 0!0100000110
+Number lim, 1, 0!1111010000
+Number limz, 1, 0!0100000100
 Number psn, 1, 0!00001100
 ! Number lr, 1, 0!000100100010
-Number lrb, 1, 0!0000011011100
+Number lrb, 1, 0!0000010101100
 ! Number lrf, 1, 0!000010000000
-Number lrp, 1, 0!000011111110
-Number lrfp, 1, 0!000001000001
-Number lkz, 1, 0!010000
+Number lrp, 1, 0!000011111111
+Number lrfp, 1, 0!000001110110
+Number lkz, 1, 0!010001
 Number lks, 1, 0!111111
-Number lke, 1, 0!010000
+Number lke, 1, 0!010010
 Number lkm, 1, 0!010000
 Number fkz, 1, 0!000001
 Number fks, 1, 0!010000

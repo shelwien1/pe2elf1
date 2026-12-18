@@ -24,7 +24,7 @@ void H3_ed_make( const H_ed_v & D, jvx & X ) {
 
   x1 = 0;
   x1 = x1*19 + H3_ed_x1_p2[__min(30,__max(0,(p2)-(1-1)))];
-  x1 = x1*23 + H3_ed_x1_p1[__min(30,__max(0,(p1)-(1-1)))];
+  x1 = x1*24 + H3_ed_x1_p1[__min(30,__max(0,(p1)-(1-1)))];
 
   x2 = 0;
   x2 = x2*10 + H3_ed_x2_ei[__min(13,__max(0,(ei)-(1-1)))];
@@ -39,7 +39,7 @@ void H3_ed_make( const H_ed_v & D, jvx & X ) {
 
   x4 = 0;
   x4 = x4*14 + H3_ed_x4_ei[__min(13,__max(0,(ei)-(1-1)))];
-  x4 = x4*5 + H3_ed_x4_nz[__min(27,__max(0,(nz)-(1-1)))];
+  x4 = x4*6 + H3_ed_x4_nz[__min(27,__max(0,(nz)-(1-1)))];
   x4 = x4*2 + (((cnt)>6+(1-1)));
   x4 = x4*5 + H3_ed_x4_left[__min(7,__max(0,(left)-(1-1)))];
 
@@ -49,39 +49,39 @@ void H3_ed_make( const H_ed_v & D, jvx & X ) {
 
   x6 = 0;
   x6 = x6*2 + (((cls)>0+(1-1)));
-  x6 = x6*2 + (((lpbl)>14+(1-1)));
   x6 = x6*12 + H3_ed_x6_lact[__min(15,__max(0,(lact)-(1-1)))];
   x6 = x6*17 + H3_ed_x6_xpx[__min(30,__max(0,(xpx)-(1-1)))];
   x6 = x6*13 + H3_ed_x6_xpbl[__min(30,__max(0,(xpbl)-(1-1)))];
 
   x7 = 0;
   x7 = x7*11 + H3_ed_x7_ei[__min(13,__max(0,(ei)-(1-1)))];
-  x7 = x7*5 + H3_ed_x7_pbr[__min(31,__max(0,(pbr)-(1-1)))];
-  x7 = x7*4 + H3_ed_x7_left[__min(7,__max(0,(left)-(1-1)))];
+  x7 = x7*3 + (((pbr)>11+(1-1))+((pbr)>20+(1-1)));
+  x7 = x7*5 + H3_ed_x7_left[__min(7,__max(0,(left)-(1-1)))];
   x7 = x7*2 + (((cls)>0+(1-1)));
 
   x8 = 0;
-  x8 = x8*8 + H3_ed_x8_svn[__min(16,__max(0,(svn)-(1-1)))];
+  x8 = x8*9 + H3_ed_x8_svn[__min(16,__max(0,(svn)-(1-1)))];
   x8 = x8*9 + H3_ed_x8_sin[__min(16,__max(0,(sin)-(1-1)))];
   x8 = x8*2 + (((cls)>0+(1-1)));
 
   x9 = 0;
-  x9 = x9*3 + (((ei)>10+(1-1))+((ei)>12+(1-1)));
-  x9 = x9*25 + H3_ed_x9_pbq[__min(127,__max(0,(pbq)-(1-1)))];
+  x9 = x9*2 + (((ei)>12+(1-1)));
+  x9 = x9*26 + H3_ed_x9_pbq[__min(127,__max(0,(pbq)-(1-1)))];
 
   x10 = 0;
-  x10 = x10*3 + (((lconf)>7+(1-1))+((lconf)>13+(1-1)));
+  x10 = x10*4 + H3_ed_x10_ei[__min(13,__max(0,(ei)-(1-1)))];
+  x10 = x10*4 + H3_ed_x10_lconf[__min(15,__max(0,(lconf)-(1-1)))];
   x10 = x10*4 + H3_ed_x10_conf[__min(7,__max(0,(conf)-(1-1)))];
 
   x11 = 0;
   x11 = x11*3 + (((e2d)>2+(1-1))+((e2d)>3+(1-1)));
-  x11 = x11*15 + H3_ed_x11_r1[__min(31,__max(0,(r1)-(1-1)))];
-  x11 = x11*16 + H3_ed_x11_r2[__min(31,__max(0,(r2)-(1-1)))];
+  x11 = x11*14 + H3_ed_x11_r1[__min(31,__max(0,(r1)-(1-1)))];
+  x11 = x11*14 + H3_ed_x11_r2[__min(31,__max(0,(r2)-(1-1)))];
   x11 = x11*2 + (((cls)>0+(1-1)));
 
   x12 = 0;
   x12 = x12*9 + H3_ed_x12_ei[__min(13,__max(0,(ei)-(1-1)))];
-  x12 = x12*6 + H3_ed_x12_pbl[__min(30,__max(0,(pbl)-(1-1)))];
+  x12 = x12*7 + H3_ed_x12_pbl[__min(30,__max(0,(pbl)-(1-1)))];
   x12 = x12*7 + H3_ed_x12_an[__min(15,__max(0,(an)-(1-1)))];
   x12 = x12*4 + H3_ed_x12_left[__min(7,__max(0,(left)-(1-1)))];
   x12 = x12*2 + (((cls)>0+(1-1)));
@@ -95,7 +95,7 @@ void H3_ed_make( const H_ed_v & D, jvx & X ) {
 
   x14 = 0;
   x14 = x14*8 + H3_ed_x14_svn[__min(16,__max(0,(svn)-(1-1)))];
-  x14 = x14*4 + H3_ed_x14_pbl[__min(30,__max(0,(pbl)-(1-1)))];
+  x14 = x14*3 + (((pbl)>0+(1-1))+((pbl)>29+(1-1)));
   x14 = x14*2 + (((cls)>0+(1-1)));
 
   x15 = 0;
@@ -117,12 +117,12 @@ void H3_ed_make( const H_ed_v & D, jvx & X ) {
 
   a0 = 0;
   a0 = a0*4 + H3_ed_a0_sur[__min(3,__max(0,(sur)-(1-1)))];
-  a0 = a0*9 + H3_ed_a0_pbl[__min(30,__max(0,(pbl)-(1-1)))];
+  a0 = a0*11 + H3_ed_a0_pbl[__min(30,__max(0,(pbl)-(1-1)))];
   a0 = a0*2 + (((cls)>0+(1-1)));
 
   a1 = 0;
-  a1 = a1*3 + (((sur)>1+(1-1))+((sur)>2+(1-1)));
-  a1 = a1*7 + H3_ed_a1_pbl[__min(30,__max(0,(pbl)-(1-1)))];
+  a1 = a1*2 + (((sur)>1+(1-1)));
+  a1 = a1*9 + H3_ed_a1_pbl[__min(30,__max(0,(pbl)-(1-1)))];
   a1 = a1*4 + H3_ed_a1_conf[__min(3,__max(0,(conf)-(1-1)))];
 
   z = 0;

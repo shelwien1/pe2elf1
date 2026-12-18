@@ -4310,6 +4310,15 @@ struct JModel : Model<f_DEC, LV> {
           D.d4 = (int)q_pb((dp[LL_NP - 1] - p) >> lsh);
           D.xr = cr ? (int)q_pb((8 * (i32)rc[X - co]) >> lsh) : 15;
           D.gdir = 2 * dh < dv ? 0 : 2 * dv < dh ? 2 : 1;
+          {  // (version 72) JPEG-LS's gradients' classes, by its default thresholds, the sign kept
+            const i32 f = (q_min<i32>(maxv, 4095) + 128) >> 8, T1 = f + 2, T2 = 4 * f + 3, T3 = 17 * f + 4;
+            auto gq = [T1, T2, T3](i32 d) -> int {
+              const i32 a = d < 0 ? -d : d;
+              const int q = a == 0 ? 0 : a < T1 ? 1 : a < T2 ? 2 : a < T3 ? 3 : 4;
+              return d < 0 ? 4 - q : 4 + q;
+            };
+            D.qa = gq(NE - N), D.qb = gq(N - NW), D.qc = gq(NW - W);
+          }
           this->stage(STG_LS);
           i32& nl = K ? tll_nl[k][D.lvl] : ll_nl[k][D.lvl];
           const i32 la = 8 * (q_abs(rW) + q_abs(rN) + q_abs(rNW) + q_abs(rNE));
@@ -4480,6 +4489,10 @@ struct JModel : Model<f_DEC, LV> {
               D.d3 = (int)q_pb(sc(s * (dp[LL_TD3 && K ? 12 : 3] - p)));
               D.d4 = (int)q_pb(sc(s * (dp[LL_NP - 1] - p)));
               D.xr = cr ? (int)q_pb(sc(8 * s * (i32)rc[X - co])) : 15;
+              if (cx) {  // (version 72) the image's own context's classes, the sign folded as the residual is
+                const int A = (int)((cx - U.c) / 3), c3 = (A + 4) % 9 - 4, A2 = (A - c3) / 9, c2 = (A2 + 4) % 9 - 4;
+                D.qa = (A2 - c2) / 9, D.qb = c2 + 4, D.qc = c3 + 4;
+              }
               this->v_ls.make_select(D);
               const i32 rr = this->v_ls.value(ENC ? mod2(e - khm) : 0, true, f8, f8, f8, es2);
               if (!ENC) e = mod2(khm + rr);

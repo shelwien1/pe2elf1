@@ -1,9 +1,9 @@
 
-static const byte H3_ac_a0_j[48+1]={ 0,1,1,2,3,4,5,6,7,7,8,8,9,10,10,11,12,12,12,12,13,14,15,16,17,17,17,18,19,20,20,21,22,22,23,23,24,24,24,25,26,26,26,27,28,29,30,31,32 };
+static const byte H3_ac_a0_j[48+1]={ 0,1,1,2,3,4,5,6,7,7,8,8,9,10,11,12,13,14,15,15,16,17,18,19,20,20,20,21,22,23,23,24,25,25,26,27,28,29,29,30,31,32,32,33,34,35,36,37,38 };
 
 static const byte H3_ac_a1_sur[3+1]={ 0,1,2,3 };
-static const byte H3_ac_a1_wavg[15+1]={ 0,0,0,0,0,0,1,1,1,1,2,2,2,3,3,3 };
-static const byte H3_ac_a1_left[27+1]={ 0,0,1,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,6 };
+static const byte H3_ac_a1_wavg[15+1]={ 0,1,1,1,1,1,2,2,2,3,3,3,3,4,4,4 };
+static const byte H3_ac_a1_left[27+1]={ 0,0,1,2,2,3,3,4,4,4,4,5,5,5,5,5,5,5,5,5,6,6,6,6,6,6,7,8 };
 
 static const byte H3_ac_m0_sur[3+1]={ 0,1,2,3 };
 
@@ -11,10 +11,10 @@ static const byte H3_ac_m1_j[48+1]={ 0,1,2,3,4,5,6,7,8,9,9,10,11,12,13,13,13,14,
 
 static const byte H3_ac_m2_left[27+1]={ 0,0,0,0,1,1,1,2,2,3,3,3,3,4,4,4,4,5,5,5,5,6,6,6,7,7,7,8 };
 
-static const byte H3_ac_x0_j[48+1]={ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,2,3,3,4,5,6,6,7,8,9,10,11,12,13,14,14,15,16,16,17,18,18,19,19,20,21,22,23 };
+static const byte H3_ac_x0_j[48+1]={ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,2,3,3,4,5,6,7,8,9,10,11,12,13,13,14,14,15,16,16,17,18,18,18,18,19,20,21,22 };
 static const byte H3_ac_x0_left[27+1]={ 0,0,1,1,1,2,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4,5,6,6,6,6,6 };
 
-static const byte H3_ac_x1_j[48+1]={ 0,0,0,1,2,3,4,5,6,7,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,9,9,10,10,10,10,10,10,10,10,10,11,11,12,12,13,13,14,14,14,15,15 };
+static const byte H3_ac_x1_j[48+1]={ 0,0,0,1,2,3,4,5,6,7,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,9,10,11,11,11,11,11,11,11,11,11,12,12,13,13,14,14,15,15,15,16,16 };
 static const byte H3_ac_x1_c1[15+1]={ 0,0,1,1,2,3,3,4,5,5,5,6,6,7,7,7 };
 static const byte H3_ac_x1_c8[15+1]={ 0,0,0,1,1,2,2,3,3,3,3,4,5,6,7,7 };
 static const byte H3_ac_x1_left[7+1]={ 0,0,1,1,2,2,2,3 };
@@ -23,11 +23,11 @@ static const byte H3_ac_x10_j[48+1]={ 0,1,1,2,2,3,4,5,6,7,8,9,10,10,11,11,12,13,
 
 static const byte H3_ac_x11_lleft[27+1]={ 0,0,0,1,1,1,2,2,2,2,3,3,4,4,4,4,5,5,5,6,6,6,6,6,6,7,7,7 };
 static const byte H3_ac_x11_xpc[30+1]={ 0,0,0,0,0,0,0,1,1,1,2,2,3,3,4,4,4,5,5,6,6,7,7,8,8,8,9,9,9,9,9 };
-static const byte H3_ac_x11_xpr[30+1]={ 0,0,1,1,1,2,3,4,5,6,7,7,8,8,9,9,10,10,10,11,11,12,13,14,15,16,16,16,16,17,17 };
+static const byte H3_ac_x11_xpr[30+1]={ 0,0,0,1,2,3,4,5,6,7,8,8,9,9,10,10,11,11,11,12,12,13,14,15,16,17,18,18,18,19,19 };
 
-static const byte H3_ac_x12_j[48+1]={ 0,1,2,3,4,5,6,7,8,8,9,10,11,11,11,12,13,13,14,15,16,17,17,18,19,20,20,21,22,23,23,24,25,25,25,26,26,27,27,27,27,27,27,28,29,30,31,32,33 };
+static const byte H3_ac_x12_j[48+1]={ 0,1,2,3,4,5,6,7,8,8,9,10,11,11,11,12,13,13,13,14,15,16,16,17,18,19,20,21,22,23,23,24,25,25,25,26,26,27,27,27,27,27,27,28,29,29,30,31,32 };
 static const byte H3_ac_x12_aa[15+1]={ 0,0,0,0,0,0,1,1,1,1,1,2,2,2,3,3 };
-static const byte H3_ac_x12_al[15+1]={ 0,0,0,0,1,1,2,2,3,3,4,5,5,6,6,7 };
+static const byte H3_ac_x12_al[15+1]={ 0,0,0,0,1,1,2,2,3,3,3,4,4,4,4,5 };
 static const byte H3_ac_x12_left[27+1]={ 0,1,2,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4 };
 
 static const byte H3_ac_x13_j[48+1]={ 0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,16,17,17,18,19,20,21,22,23,24,25,26,26,26,27,27,28,29,29,29,30,30,30,30,30,30,30,31,31,32,32 };
@@ -38,26 +38,26 @@ static const byte H3_ac_x13_run[15+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
 static const byte H3_ac_x14_cc[15+1]={ 0,1,2,3,4,5,6,7,8,9,10,10,11,12,12,12 };
 static const byte H3_ac_x14_left[27+1]={ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,2,2,2,2,2,2,2,2,2,3 };
 
-static const byte H3_ac_x15_j[48+1]={ 0,0,0,1,2,3,4,5,5,6,7,8,8,8,9,10,11,11,12,12,13,14,15,16,17,18,18,19,20,21,21,22,23,24,25,26,26,26,27,28,29,29,29,30,31,31,32,33,33 };
+static const byte H3_ac_x15_j[48+1]={ 0,0,0,1,2,3,4,5,5,6,7,8,8,8,9,10,11,11,12,12,13,14,15,16,16,17,17,18,19,20,20,21,22,23,24,25,25,25,26,27,28,28,28,29,30,31,32,33,33 };
 static const byte H3_ac_x15_pls[30+1]={ 0,0,1,1,2,2,3,3,4,4,5,5,5,6,6,7,7,8,8,8,9,9,9,10,10,11,11,11,12,13,13 };
-static const byte H3_ac_x15_left[27+1]={ 0,1,2,2,2,2,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5 };
+static const byte H3_ac_x15_left[27+1]={ 0,0,1,1,1,1,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3,4,4,4,4,4,4,4 };
 
-static const byte H3_ac_x2_pls[30+1]={ 0,1,1,2,2,3,3,4,4,5,5,6,6,6,7,7,7,8,9,9,9,10,10,10,11,11,11,12,12,12,13 };
+static const byte H3_ac_x2_pls[30+1]={ 0,1,1,2,2,3,3,4,4,5,5,6,6,6,7,7,7,7,8,8,8,9,9,9,10,10,10,11,11,11,12 };
 static const byte H3_ac_x2_wavg[15+1]={ 0,1,1,1,2,3,3,3,4,4,4,4,4,4,4,4 };
 
 static const byte H3_ac_x3_j[48+1]={ 0,1,2,2,3,3,3,4,5,6,6,7,8,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,34,35,36,37,38,38,39,39,39 };
 static const byte H3_ac_x3_nz[49+1]={ 0,1,2,3,4,5,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48 };
 static const byte H3_ac_x3_nzd[31+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 };
 
-static const byte H3_ac_x4_j[48+1]={ 0,1,1,2,2,2,2,2,2,2,3,3,4,5,6,6,7,8,8,9,10,11,11,12,13,13,14,15,15,15,16,17,18,18,18,18,19,19,20,20,21,21,22,22,22,23,23,23,23 };
-static const byte H3_ac_x4_plr[31+1]={ 0,0,1,1,1,1,1,1,1,1,1,2,2,2,3,4,4,4,5,5,5,6,6,6,6,6,6,6,6,6,6,7 };
+static const byte H3_ac_x4_j[48+1]={ 0,1,1,2,2,2,2,2,2,2,3,3,4,5,6,6,7,8,9,10,11,12,12,13,14,14,15,16,16,16,17,18,19,19,19,19,20,20,21,21,22,22,23,24,24,25,25,25,25 };
+static const byte H3_ac_x4_plr[31+1]={ 0,0,1,1,1,1,1,1,1,1,1,2,2,2,2,3,3,3,4,4,4,5,5,5,5,5,5,5,6,6,6,7 };
 static const byte H3_ac_x4_left[27+1]={ 0,0,0,1,1,2,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3 };
 
 static const byte H3_ac_x5_j[48+1]={ 0,1,1,2,3,4,5,5,5,5,6,6,6,6,6,7,7,7,7,7,7,8,8,8,8,8,8,8,8,8,8,8,8,8,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9 };
 static const byte H3_ac_x5_act[15+1]={ 0,0,0,1,2,2,3,4,5,6,7,8,9,10,11,12 };
 
-static const byte H3_ac_x6_lrun[15+1]={ 0,1,2,2,3,3,3,3,3,3,3,4,4,4,5,6 };
-static const byte H3_ac_x6_xpx[30+1]={ 0,1,1,2,3,4,5,5,6,7,7,8,8,8,9,9,10,10,11,11,12,12,13,13,14,14,15,16,17,18,19 };
+static const byte H3_ac_x6_lrun[15+1]={ 0,1,2,2,3,3,3,3,3,3,3,3,3,3,3,3 };
+static const byte H3_ac_x6_xpx[30+1]={ 0,1,2,3,3,4,4,4,5,6,6,7,7,7,8,8,8,8,9,9,10,10,11,11,12,12,13,14,15,16,17 };
 
 static const byte H3_ac_x7_j[48+1]={ 0,1,2,3,4,5,6,7,8,9,10,11,12,12,13,14,14,15,16,17,17,18,19,19,20,21,22,23,24,24,25,26,27,28,29,29,30,31,32,33,33,34,35,36,36,37,37,38,39 };
 static const byte H3_ac_x7_run[15+1]={ 0,1,1,1,2,3,3,4,5,6,7,8,9,10,11,12 };
@@ -76,15 +76,15 @@ static const byte H3_ac_x9_s9[16+1]={ 0,0,1,1,1,1,1,2,3,4,5,5,5,5,6,6,6 };
 
 
 static const int H3_ac_lim = (448+0) * (1);
-static const int H3_ac_limz = (64+0) * (1);
+static const int H3_ac_limz = (66+0) * (1);
 static const int H3_ac_psn = (16+0) * (1);
 static const int H3_ac_lr = (256+0) * (1);
-static const int H3_ac_lrb = (142+0) * (1);
+static const int H3_ac_lrb = (128+0) * (1);
 static const int H3_ac_lrf = (128+0) * (1);
 static const int H3_ac_lrp = (192+0) * (1);
-static const int H3_ac_lrfp = (114+0) * (1);
+static const int H3_ac_lrfp = (112+0) * (1);
 static const int H3_ac_lkz = (16+0) * (1);
-static const int H3_ac_lks = (57+0) * (1);
+static const int H3_ac_lks = (56+0) * (1);
 static const int H3_ac_lke = (19+0) * (1);
 static const int H3_ac_lkm = (16+0) * (1);
 static const int H3_ac_fkz = (0+0) * (1);
@@ -125,30 +125,30 @@ static const int H3_ac_h14 = (16+0) * (1);
 static const int H3_ac_h15 = (16+0) * (1);
 
 
-static const long long H3_ac_a0_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 33), 1); // 66
-static const long long H3_ac_a1_Volume = tc_vmul(tc_vmul(tc_vmul(1, 4), 4), 7); // 112
+static const long long H3_ac_a0_Volume = tc_vmul(tc_vmul(tc_vmul(1, 2), 39), 2); // 156
+static const long long H3_ac_a1_Volume = tc_vmul(tc_vmul(tc_vmul(1, 4), 5), 9); // 180
 static const long long H3_ac_m0_Volume = tc_vmul(tc_vmul(tc_vmul(1, 3), 4), 2); // 24
 static const long long H3_ac_m1_Volume = tc_vmul(tc_vmul(1, 29), 1); // 29
 static const long long H3_ac_m2_Volume = tc_vmul(tc_vmul(1, 9), 2); // 18
-static const long long H3_ac_x0_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 24), 7), 1), 1); // 168
-static const long long H3_ac_x1_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 16), 8), 8), 4), 1); // 12288
+static const long long H3_ac_x0_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 1), 23), 7), 1), 1); // 161
+static const long long H3_ac_x1_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 17), 8), 8), 4), 1); // 13056
 static const long long H3_ac_x10_Volume = tc_vmul(tc_vmul(1, 31), 2); // 62
-static const long long H3_ac_x11_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 2), 1), 1), 8), 10), 18); // 5760
-static const long long H3_ac_x12_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 34), 4), 8), 5), 2); // 10880
+static const long long H3_ac_x11_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 2), 1), 1), 8), 10), 20); // 6400
+static const long long H3_ac_x12_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 33), 4), 6), 5), 2); // 7920
 static const long long H3_ac_x13_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 33), 15), 16), 16), 1); // 126720
-static const long long H3_ac_x14_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 1), 13), 4), 1); // 104
-static const long long H3_ac_x15_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 34), 14), 6), 1), 2); // 5712
-static const long long H3_ac_x2_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 3), 14), 5), 1), 1); // 630
+static const long long H3_ac_x14_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 1), 13), 4), 2); // 208
+static const long long H3_ac_x15_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 34), 14), 5), 1), 2); // 4760
+static const long long H3_ac_x2_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 3), 13), 5), 1), 1); // 585
 static const long long H3_ac_x3_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 40), 49), 32), 1); // 62720
-static const long long H3_ac_x4_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 24), 8), 4), 1), 2); // 4608
+static const long long H3_ac_x4_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 26), 8), 4), 1), 2); // 4992
 static const long long H3_ac_x5_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 10), 13), 1), 1); // 130
-static const long long H3_ac_x6_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 2), 7), 20), 1); // 1680
+static const long long H3_ac_x6_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 3), 2), 1), 4), 18), 1); // 432
 static const long long H3_ac_x7_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 2), 40), 13), 6), 2); // 12480
 static const long long H3_ac_x8_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 41), 17), 17), 17), 2); // 402866
 static const long long H3_ac_x9_Volume = tc_vmul(tc_vmul(tc_vmul(tc_vmul(tc_vmul(1, 13), 5), 5), 7), 2); // 4550
 static const long long H3_ac_z_Volume = tc_vmul(1, 3); // 3
 
-#define H3_ac_USES(X) X(j) X(left) X(orb) X(c1) X(c8) X(pls) X(wavg) X(nz) X(nzd) X(plr) X(cls) X(act) X(lrem) X(lrun) X(xpx) X(run) X(sa) X(sl) X(sal) X(s1) X(s8) X(s9) X(lleft) X(xpc) X(xpr) X(aa) X(al) X(pc) X(lnz) X(cc) X(sur) X(kz)
+#define H3_ac_USES(X) X(j) X(left) X(orb) X(c1) X(c8) X(pls) X(wavg) X(nz) X(nzd) X(plr) X(cls) X(act) X(lrun) X(xpx) X(run) X(sa) X(sl) X(sal) X(s1) X(s8) X(s9) X(lleft) X(xpc) X(xpr) X(aa) X(al) X(pc) X(lnz) X(cc) X(sur) X(kz)
 
 struct H3_ac_T {
   u32 H3_ac_T0[tc_rows(H3_ac_x0_Volume, H3_ac_h0) * 16];

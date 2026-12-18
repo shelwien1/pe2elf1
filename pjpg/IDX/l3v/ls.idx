@@ -18,8 +18,9 @@ Index x1
  x1_cls: cls, 1!000
 
 Index x2
- x2_spread: spread, 1!000000000001100
- x2_ctxr: ctxr, 1!000000000000000
+ x2_qa: qa, 1!11111111
+ x2_qb: qb, 1!11111111
+ x2_qc: qc, 1!11111111
  x2_cls: cls, 1!100
 
 Index x3
@@ -43,7 +44,9 @@ Index x6
  x6_xr: xr, 1!101001101000000000000111010101
 
 Index x7
- x7_frac: frac, 1!0000000
+ x7_qa: qa, 1!11111111
+ x7_qb: qb, 1!11111111
+ x7_qc: qc, 1!11111111
  x7_conf: conf, 1!110001110010000
  x7_cls: cls, 1!1
 
@@ -75,7 +78,9 @@ Index x12
 Index x13
  x13_gdir: gdir, 1!11
  x13_act: act, 1!101111111011001
- x13_par: par, 1!000
+ x13_qa: qa, 1!11111111
+ x13_qb: qb, 1!11111111
+ x13_qc: qc, 1!11111111
 
 Index x14
  x14_frac: frac, 1!0000001
@@ -89,18 +94,24 @@ Index x15
 
 Index m0
  m0_cls: cls, 1!111
+ m0_qc: qc, 1!11111111
 
 Index m1
  m1_par: par, 1!111
+ m1_qb: qb, 1!11111111
 
 Index m2
  m2_spread: spread, 1!000100001111011
+ m2_qa: qa, 1!11111111
+ m2_qc: qc, 1!11111111
 
 Index a0
+ a0_qa: qa, 1!11111111
  a0_cls: cls, 1!000
  a0_conf: conf, 1!111111101010000
 
 Index a1
+ a1_qb: qb, 1!11111111
  a1_ctxr: ctxr, 1!011110111110100
  a1_cls: cls, 1!0
 

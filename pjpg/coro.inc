@@ -228,10 +228,14 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 71: the value coders' mixers' and APMs' updates rounded (jv_train(),
 // jv_apm), their rates and the output's weights by the decision's slot
 // (zero, sign, exponent, mantissa), and the trained start learnt again.
+// 72: a lossless image's samples' contexts JPEG-LS's three gradients'
+// classes by its default thresholds, the sign kept (a near-lossless JPEG-LS
+// image's its own context's, the sign folded), in the value tables, the
+// mixers' and the APMs' contexts (IDX/l3v/ls.idx).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70).
-const u8 kVersion = 71, kVersionMin = 71;
+const u8 kVersion = 72, kVersionMin = 72;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

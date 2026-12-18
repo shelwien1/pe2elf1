@@ -25,7 +25,9 @@ void H3_ls_make( const H_ls_v & D, jvx & X ) {
   x1 = x1*7 + H3_ls_x1_conf[__min(15,__max(0,(conf)-(1-1)))];
 
   x2 = 0;
-  x2 = x2*3 + (((spread)>11+(1-1))+((spread)>12+(1-1)));
+  x2 = x2*9 + H3_ls_x2_qa[__min(8,__max(0,(qa)-(1-1)))];
+  x2 = x2*9 + H3_ls_x2_qb[__min(8,__max(0,(qb)-(1-1)))];
+  x2 = x2*9 + H3_ls_x2_qc[__min(8,__max(0,(qc)-(1-1)))];
   x2 = x2*2 + (((cls)>0+(1-1)));
 
   x3 = 0;
@@ -48,6 +50,9 @@ void H3_ls_make( const H_ls_v & D, jvx & X ) {
   x6 = x6*12 + H3_ls_x6_xr[__min(30,__max(0,(xr)-(1-1)))];
 
   x7 = 0;
+  x7 = x7*9 + H3_ls_x7_qa[__min(8,__max(0,(qa)-(1-1)))];
+  x7 = x7*9 + H3_ls_x7_qb[__min(8,__max(0,(qb)-(1-1)))];
+  x7 = x7*9 + H3_ls_x7_qc[__min(8,__max(0,(qc)-(1-1)))];
   x7 = x7*7 + H3_ls_x7_conf[__min(15,__max(0,(conf)-(1-1)))];
   x7 = x7*2 + (((cls)>0+(1-1)));
 
@@ -76,6 +81,9 @@ void H3_ls_make( const H_ls_v & D, jvx & X ) {
   x13 = 0;
   x13 = x13*3 + (((gdir)>0+(1-1))+((gdir)>1+(1-1)));
   x13 = x13*12 + H3_ls_x13_act[__min(15,__max(0,(act)-(1-1)))];
+  x13 = x13*9 + H3_ls_x13_qa[__min(8,__max(0,(qa)-(1-1)))];
+  x13 = x13*9 + H3_ls_x13_qb[__min(8,__max(0,(qb)-(1-1)))];
+  x13 = x13*9 + H3_ls_x13_qc[__min(8,__max(0,(qc)-(1-1)))];
 
   x14 = 0;
   x14 = x14*2 + (((frac)>6+(1-1)));
@@ -89,17 +97,23 @@ void H3_ls_make( const H_ls_v & D, jvx & X ) {
 
   m0 = 0;
   m0 = m0*4 + H3_ls_m0_cls[__min(3,__max(0,(cls)-(1-1)))];
+  m0 = m0*9 + H3_ls_m0_qc[__min(8,__max(0,(qc)-(1-1)))];
 
   m1 = 0;
   m1 = m1*4 + H3_ls_m1_par[__min(3,__max(0,(par)-(1-1)))];
+  m1 = m1*9 + H3_ls_m1_qb[__min(8,__max(0,(qb)-(1-1)))];
 
   m2 = 0;
   m2 = m2*8 + H3_ls_m2_spread[__min(15,__max(0,(spread)-(1-1)))];
+  m2 = m2*9 + H3_ls_m2_qa[__min(8,__max(0,(qa)-(1-1)))];
+  m2 = m2*9 + H3_ls_m2_qc[__min(8,__max(0,(qc)-(1-1)))];
 
   a0 = 0;
+  a0 = a0*9 + H3_ls_a0_qa[__min(8,__max(0,(qa)-(1-1)))];
   a0 = a0*10 + H3_ls_a0_conf[__min(15,__max(0,(conf)-(1-1)))];
 
   a1 = 0;
+  a1 = a1*9 + H3_ls_a1_qb[__min(8,__max(0,(qb)-(1-1)))];
   a1 = a1*11 + H3_ls_a1_ctxr[__min(15,__max(0,(ctxr)-(1-1)))];
 
   z = 0;

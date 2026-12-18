@@ -586,7 +586,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x47 0x03                       magic, format version 71, level 3
+"PJPG" 0x48 0x03                       magic, format version 72, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -771,7 +771,8 @@ range-coded:
                 version 44: coded about the faster of those fits' prediction,
                 the scale widened by its distance from the prediction; version
                 46: in a mosaic a learnt fraction of the way, and of the
-                distance);
+                distance; version 72: its contexts JPEG-LS's three
+                gradients' classes);
                 before them, where the lossless image kept has its size,
                 whether its samples (and those of the one kept before it) are
                 context (version 11)
@@ -811,8 +812,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 71 archives alone: it names an older archive's version and stops;
-version 70's pjpg (commit 9ead184) reads version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 72 archives alone: it names an older archive's version and stops;
+version 71's pjpg (commit 110002e) reads version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
