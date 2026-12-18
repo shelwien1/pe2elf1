@@ -174,6 +174,8 @@ again: 145 lossless images 51,593,719 bytes instead of 51,881,373 (0.55 %, 15 la
 bytes in all), 16-bit colour ultrasound DICOM files 9 % smaller, the JPEG-LS images 0.72 %
 and the DICOM files 1.52 %; a JPEG image's archive is the same size; 478 files of every kind
 135,649,648 instead of 135,937,121; it takes 2 to 3 % more instructions on lossless images.
+Version 73 recodes JPEG-LS images with restart intervals (a DRI in the frame, an interval a
+number of lines), which version 72 coded as bytes; an image's archive is otherwise the same.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -281,6 +283,14 @@ as bytes; times as above):
 | pydicom's CT, 16 bits (CharLS) | 3 | 8,570 | 8,574 | 7,089 | -17.28 % | 0.02 s | 0.02 s |
 | 15 frames of footage, 640x480, gray (DICOM) | 2 | 242,928 | 217,036 | 148,372 | -38.92 % | 1.87 s | 1.80 s |
 | 10 frames of it in RGB, by samples (DICOM) | 2 | 482,484 | 439,946 | 317,941 | -34.10 % | 4.37 s | 4.26 s |
+
+A JPEG-LS scan may have restart intervals (a DRI in the frame, an interval a number of lines),
+each starting the coding again as the scan's start does; CharLS decodes them, though no
+encoder at hand writes them. Since version 73 pjpg recodes them, each interval's padding and
+the bytes before its marker kept as a scan's end's are: a 576x432 RGB photograph with a
+restart every 16 lines, 398,825 bytes, takes 319,058 (version 72 coded it as bytes, 393,945;
+the image without them 319,056), with one every line (449,027 bytes) 319,066; near-lossless,
+NEAR 2 by samples every 10 lines, 212,134 bytes to 153,751.
 
 A DICOM file holds a series' frames one after another, each a JPEG image. Lossless frames
 (SOF3 or JPEG-LS) take the frame before them, and the one before that, as context where the
@@ -433,8 +443,8 @@ Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
 any predictor, point transform and sampling, with or without restart markers; each component
 in one scan at most) have their samples coded by a model of their own, and are recoded up to
 the cut too (a raw file cut short). JPEG-LS images (T.87, lossless or near-lossless: 2 to 16
-bits, 1 to 4 components, by components, lines or samples, with or without preset parameters)
-are recoded too: their scans decoded to the samples, which the same model codes, and written
+bits, 1 to 4 components, by components, lines or samples, with or without preset parameters,
+with or without restart intervals since version 73) are recoded too: their scans decoded to the samples, which the same model codes, and written
 again by T.87, and up to the cut or the damage (their whole lines) when cut short or damaged. A
 lossless image whose frame the next image has (a DICOM file's frames) is kept, and
 the next takes its samples, and those of the one kept before it, as context, where the
@@ -585,14 +595,14 @@ and is that one's bytes where it is that one exactly (version 61): the 61 profil
 bytes instead of version 60's 3,418,909, the CMYK photograph 440,843 instead of 442,767.
 Anything else
 (hierarchical images, images of more than 2^24 blocks, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
-JPEG-LS ones subsampled or with restart markers, images cut short
+JPEG-LS ones subsampled, images cut short
 elsewhere, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
 everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x48 0x03                       magic, format version 72, level 3
+"PJPG" 0x48 0x03                       magic, format version 73, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -783,7 +793,8 @@ range-coded:
                 whether its samples (and those of the one kept before it) are
                 context (version 11)
     JPEG-LS:    as a lossless image; per scan the side information is the
-                padding bits of its last byte and its tail (version 10); a
+                padding bits of its last byte and its tail (version 10), and
+                at each restart interval's end (version 73) the same; a
                 near-lossless one's samples (version 18) each as its steps on
                 the lattice T.87's decoder allows there, or in a run whether
                 the run ends, without the period, rows and low bits
@@ -818,8 +829,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 72 archives alone: it names an older archive's version and stops;
-version 71's pjpg (commit 110002e) reads version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 73 archives alone: it names an older archive's version and stops;
+version 72's pjpg (commit c928cd9) reads version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

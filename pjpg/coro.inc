@@ -232,10 +232,14 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // classes by its default thresholds, the sign kept (a near-lossless JPEG-LS
 // image's its own context's, the sign folded), in the value tables, the
 // mixers' and the APMs' contexts (IDX/l3v/ls.idx).
+// 73: a JPEG-LS scan's restart intervals (DRI in a JPEG-LS frame): each
+// interval's padding logged, the bytes before its RSTm (CharLS's zero byte
+// after a last 0xFF) the host's as a scan's tail, and the model's state reset
+// at each interval's start as T.87's (jl_restart(), Host::itail()).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70).
-const u8 kVersion = 72, kVersionMin = 72;
+const u8 kVersion = 73, kVersionMin = 73;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -803,6 +807,7 @@ struct JInfo {
   u8 lsilv[4];
   int lsp[4][5];
   bool lsnear;
+  u32 lsri[4];   // version 73: its scan's restart interval, in lines (0: none)
   bool stitch;   // a part may continue earlier ones (JModel::stitch_open()): not one coded transposed
   int X, Y;      // the image's size
   bool tr;       // version 19: the image coded transposed (PjCoro::code_tr(); version 20: a cut one too)
@@ -2715,7 +2720,7 @@ struct PjCoro : JModel<f_DEC, LV> {
           if (c >= ji.nc || ji.ll_coded[c]) return false;
           ji.ll_coded[c] = true, ji.llsel[c] = (u8)p.Ss, ji.llpt[c] = (u8)p.Al;
           if (ji.jls) {
-            ji.lsilv[c] = (u8)p.Se;
+            ji.lsilv[c] = (u8)p.Se, ji.lsri[c] = (u32)p.restart_interval;
             ji.lsp[c][0] = jq->jl_maxval, ji.lsp[c][1] = jq->jl_t1, ji.lsp[c][2] = jq->jl_t2, ji.lsp[c][3] = jq->jl_t3;
             ji.lsp[c][4] = jq->jl_reset;
           }
@@ -2886,6 +2891,32 @@ struct PjCoro : JModel<f_DEC, LV> {
       i64 v = c->ctl(kCtlRstN, (i64)n);
       if (v < 0 || v > (i64)kRstFillMax) err_raise("corrupt stream: %lld fill bytes", (long long)v);
       return (u32)v;
+    }
+    // (version 73) the bytes after a JPEG-LS restart interval's padding,
+    // before its marker (CharLS a zero byte after a last 0xFF), as a scan's
+    // tail (tail()): to the source's next marker (its fill bytes rst()'s)
+    void itail() {
+      size_t n = 0;
+      if (ph == 1) return;
+      if (M != kHostRestore) {
+        size_t j = si;
+        while (j + 1 < sn && !(sp[j] == 0xFF && sp[j + 1] >= 0x80)) j++;
+        n = j + 1 < sn ? j - si : 0;
+      }
+      if (M == kHostVerify) {
+        c->tail_raw += n;
+        si += n;
+        return;
+      }
+      int has = c->side(kSdTail, 1, sk, n > 0);
+      if (!has) return;
+      n = (size_t)c->ctl(kCtlTailLen, (i64)n - 1) + 1;
+      if (M == kHostRestore && n > ((size_t)1 << 30)) err_raise("corrupt stream: a restart interval's tail of %zu bytes", n);
+      for (size_t i = 0; i < n; i++) {
+        u32 b = c->byte(kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
+        if (M == kHostRestore) c->out1((u8)b);
+      }
+      si += n;
     }
     u32 eob_end(int forced, u32 rule) {
       u32 v = 0;

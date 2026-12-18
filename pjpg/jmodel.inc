@@ -4038,6 +4038,13 @@ struct JModel : Model<f_DEC, LV> {
       i32* cur = srow[y % 3];
       if (nr)  // (T.87's lines: jl_line())
         for (int i = 0; i < n; i++) {
+          // (version 73) a restart: the contexts and the line above as at
+          // the scan's start
+          const u32 ri = ji.lsri[cs[i]];
+          if (ri && y && !((u32)y % ri)) {
+            memset(lu[i].L[0] - 1, 0, (sz)2 * (sz)(w + 2) * sizeof(int));
+            for (sz k = 0; k < (sz)365 * 3; k += 3) lu[i].c[k] = 0, lu[i].c[k + 1] = 0, lu[i].c[k + 2] = 1;
+          }
           int *lc = lu[i].L[y & 1], *lp = lu[i].L[(y & 1) ^ 1];
           lp[w] = lp[w - 1], lc[-1] = lp[0], lu[i].run = 0;
         }
@@ -4515,6 +4522,9 @@ struct JModel : Model<f_DEC, LV> {
               }
               v = ls_fix(U, Px + s * e * U.Q);
             }
+            // (the compressor: the sample T.87's decoder gave, else the
+            // model's state is not the decoder's)
+            if (ENC && v != cur[X]) err_raise("internal: a near-lossless sample off its lattice");
             lc[x] = v;
             r = v - pi;
           }

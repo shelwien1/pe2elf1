@@ -16,6 +16,14 @@
 // Rc of it the line above's first sample's Ra, Rd of its last sample Rb;
 // above the first line zeros.
 //
+// Restart intervals (version 73; T.87 D.2.4: an MCU a line, of the
+// component, or of each in an interleaved scan, every sampling factor 1):
+// after each interval's last line the data is padded to the byte (the bits
+// logged, as at the scan's end), the bytes before the marker (CharLS a zero
+// byte after a last 0xFF) the host's, as a scan's tail, then RSTm; the next
+// interval starts as the scan did (A.2.1's variables, RUNindex, the line
+// above zeros), as CharLS decodes it.
+//
 // Near-lossless (NEAR > 0): the gradients within NEAR count as 0; an error
 // is quantized to Q = 2 NEAR + 1 steps (its range RANGE of them), its
 // sample reconstructed as the prediction plus that many steps (wrapped,
@@ -46,6 +54,7 @@ qword jl_cache;       // the decoder's bits: jl_cb of them, the last byte's
 int jl_cb;
 int jl_pend;          // the byte after a 0xFF, read ahead (-1: none)
 uint jl_ff;           // the encoder: the last byte written was 0xFF
+uint jl_rsn;          // the restart markers read or written in the scan
 
 static const byte* jl_J( void ) {
   static const byte J[32] = {0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,5,5,6,6,7,7,8,9,10,11,12,13,14,15};
@@ -405,12 +414,61 @@ template<int DEC, class H> void jl_line_n( H& h, int** cur, int** prev, int n, i
   }
 }
 
+// on to the marker after the data (decoding): the bytes past the padding
+// (the read-ahead byte after a 0xFF one of them)
+void jl_skip( void ) {
+  uint c;
+  if( jl_pend>=0 ) jl_pend = -1;
+  while( !e_marker && !e_eof ) {
+    c = get();
+    if( c==uint(-1) ) { e_eof = 1; break; }
+    e_bytes++;
+    if( c!=0xFF ) continue;
+    c = get();
+    if( c==uint(-1) ) { e_eof = 1; break; }
+    e_bytes++;
+    if( c<0x80 ) continue;
+    while( c==0xFF ) {
+      c = get();
+      if( c==uint(-1) ) { e_eof = 1; break; }
+      e_bytes++;
+    }
+    if( e_eof ) break;
+    if( c==0 ) continue;
+    e_marker = c;
+  }
+}
+// a restart (decoding, version 73): the interval's padding bits (logged),
+// on to its marker, which must be the next RSTm; 1 if it is
+uint jl_restart( void ) {
+  const uint pad = uint( jl_cache & ((qword(1)<<jl_cb) - 1) );
+  if( f_capture ) slog_push( pad );
+  jl_skip();
+  jl_cache = 0; jl_cb = 0; jl_pend = -1;
+  if( e_marker!=M_RST0 + (jl_rsn & 7) ) return 0;
+  e_marker = 0; n_rst_seen++; jl_rsn++;
+  return 1;
+}
+// a restart (encoding): the padding, the bytes before the marker, its fill
+// bytes and the marker
+template<class H> void jw_restart( H& h ) {
+  const uint n = w_nbits ? (jl_ff ? 7u : 8u) - w_nbits : 0;
+  const uint v = h.pad( n );
+  jw_put( h, v, int(n) );
+  h.itail();
+  for( uint f=h.rst(); f; f-- ) h.put( 0xFF );
+  h.put( 0xFF );
+  h.put( byte(M_RST0 + (jl_rsn & 7)) );
+  jl_rsn++;
+  jl_ff = 0; w_nbits = 0;
+}
+
 // the scan's samples: decoded (DEC; into the planes when capturing) or
 // encoded from the planes; 1 if whole. Cut short (capturing, the input
 // ending inside the scan's data): the lines read before the one that ran
 // out of bits, e_cut_mcus their samples; encoding a cut scan (w_cut), those
 template<int DEC, class H> uint jl_scan( H& h ) {
-  const uint ns = uint(comps_in_scan), ilv = Se;
+  const uint ns = uint(comps_in_scan), ilv = Se, ri = uint(restart_interval);
   const int X = int(image_width), Y = int(image_height);
   uint i, ok = 1;
   int y, x, Ye = Y;
@@ -435,10 +493,27 @@ template<int DEC, class H> uint jl_scan( H& h ) {
     if( (!DEC || f_capture) && !P[i] ) ok = 0;
   }
   jl_init();
+  jl_rsn = 0;
   qword lat = 0;   // (decoding: the input's position at the line's start)
+  uint sl0 = 0;    // (the side log before the interval's restart)
   for( y=0; ok && y<Ye; y++ ) {
     int* cur[4]; int* prev[4];
-    if constexpr( DEC ) lat = at();
+    if constexpr( DEC ) lat = at(), sl0 = slog_n;
+    if( ri && y && !(uint(y) % ri) ) {   // a restart
+      if constexpr( DEC ) {
+        if( !jl_restart() ) {
+          // (the input ended before the marker: cut before the interval)
+          if( cutting && e_eof && !e_marker ) { slog_n = sl0; e_cut = 1; e_cut_mcus = uint(y)*uint(X); break; }
+          if( !e_bad_at ) e_bad_at = lat;
+          ok = 0; break;
+        }
+      } else {
+        jw_restart( h );
+        if( w_err ) { ok = 0; break; }
+      }
+      jl_init();
+      memset( buf, 0, size_t(ns)*2*W*sizeof(int) );
+    }
     for( i=0; i<ns; i++ ) {
       cur[i] = L[i][y & 1]; prev[i] = L[i][(y & 1) ^ 1];
       if constexpr( !DEC ) { const word* r = P[i] + size_t(y)*st[i]; for( x=0; x<X; x++ ) cur[i][x] = r[x]; }
@@ -451,8 +526,9 @@ template<int DEC, class H> uint jl_scan( H& h ) {
         jl_rix[i] = jl_ri;
       }
     if constexpr( DEC ) {
-      // the line read past the input's end: cut before it
-      if( cutting && e_short && e_eof && !e_marker ) { e_cut = 1; e_cut_mcus = uint(y)*uint(X); break; }
+      // the line read past the input's end: cut before it (and before the
+      // restart it starts an interval after)
+      if( cutting && e_short && e_eof && !e_marker ) { slog_n = sl0; e_cut = 1; e_cut_mcus = uint(y)*uint(X); break; }
     }
     if( jl_bad || w_err ) ok = 0;
     if constexpr( DEC ) {
@@ -467,12 +543,11 @@ template<int DEC, class H> uint jl_scan( H& h ) {
   return ok;
 }
 
-struct jl_nohost { int ph; void put( byte ) {} uint pad( uint ) { return 0; } void tail( void ) {} };
+struct jl_nohost { int ph; void put( byte ) {} uint pad( uint ) { return 0; } void tail( void ) {} void itail( void ) {} uint rst( void ) { return 0; } };
 
 // the scan after the SOS just parsed, decoded (entropy.inc's decode_scan()
 // for a JPEG-LS frame): the marker that ended it, 0 at the input's end
 uint decode_scan_ls( void ) {
-  uint c;
   bits_init();
   e_bytes = 0; e_blocks = 0; e_mcus = 0; n_rst_seen = 0; e_resync = 0;
   e_scan_ok = 1; e_cut = 0; e_cut_mcus = 0; e_pad = 0; e_bad_at = 0;
@@ -487,25 +562,7 @@ uint decode_scan_ls( void ) {
   // a cut scan: the tail holds them)
   const uint pad = uint( jl_cache & ((qword(1)<<jl_cb) - 1) );
   // on to the marker (the bytes past the padding: the tail)
-  if( jl_pend>=0 ) jl_pend = -1;
-  while( !e_marker && !e_eof ) {
-    c = get();
-    if( c==uint(-1) ) { e_eof = 1; break; }
-    e_bytes++;
-    if( c!=0xFF ) continue;
-    c = get();
-    if( c==uint(-1) ) { e_eof = 1; break; }
-    e_bytes++;
-    if( c<0x80 ) continue;
-    while( c==0xFF ) {
-      c = get();
-      if( c==uint(-1) ) { e_eof = 1; break; }
-      e_bytes++;
-    }
-    if( e_eof ) break;
-    if( c==0 ) continue;
-    e_marker = c;
-  }
+  jl_skip();
   // every line whole, and the input ended before a marker: cut after them
   if( e_scan_ok && f_capture && f_cut && !e_cut && !e_short && e_eof && !e_marker && (MCUs_per_row==image_width) ) {
     e_cut = 1; e_cut_mcus = uint(image_width) * uint(image_height);
