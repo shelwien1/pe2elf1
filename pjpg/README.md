@@ -289,7 +289,10 @@ the values in its range on either side of the prediction, and its sign the share
 side against the other. The test images saved twice 0.2 to 2.6 % smaller than version 83's
 (at 92 after 75, 238,242 bytes to 232,144: 7.2 % less than version 82's 250,070), the
 photograph of 20 MP at quality 99 2.1 % (1,609,506 bytes to 1,576,040; 1,639,129 as version 82's);
-instructions about 1 % more where a plane takes the histograms, the same where none does.
+instructions about 1 % more where a plane takes the histograms, the same where none does. The
+compressor (after version 84, the format the same) also sets the flag where one place's
+magnitudes from 2 up show the comb, as a JPEG saved again at quality 93 does at a few places
+alone: four photographs saved again at 93 0.10 to 0.29 % smaller, `mma.jpg` 0.095 %.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about

@@ -1446,10 +1446,14 @@ struct JModel : Model<f_DEC, LV> {
   // over this one, the others empty): how much fewer bits an order-0 code
   // of each place's magnitudes (1 to 255) takes than one of the same counts
   // smoothed (each the mean of it and the two beside it), in 2^-16 bits a
-  // nonzero value
-  static const i64 kVhLattice = 32768, kVhMinN = 256;  // (half a bit)
-  static i64 vh_score(const JPlane& P, i64& N) {
-    N = 0;
+  // nonzero value; and K, how many places' magnitudes 2 to 255 (kVhPlaceN
+  // or more) take half a bit a value fewer so, or more: a lattice that
+  // shows at a few places alone (quality 93 after an earlier saving, the
+  // magnitude 1's smoothed count no measure of it, as the counts fall
+  // fastest there)
+  static const i64 kVhLattice = 32768, kVhMinN = 256, kVhPlaceN = 64;  // (half a bit)
+  static i64 vh_score(const JPlane& P, i64& N, int& K) {
+    N = 0, K = 0;
     u32* h = (u32*)calloc((sz)64 * 257, sizeof(u32));
     if (!h) return 0;
     const sz nb = (sz)P.w * (sz)P.h;
@@ -1470,6 +1474,13 @@ struct JModel : Model<f_DEC, LV> {
           S += (i64)c[v] * ((i64)pj_lg(6 * (u64)c[v]) - (i64)pj_lg(s6));
           N += c[v];
         }
+      i64 sk = 0, nk = 0;
+      for (int v = 2; v < 256; v++)
+        if (c[v]) {
+          sk += (i64)c[v] * ((i64)pj_lg(6 * (u64)c[v]) - (i64)pj_lg(2 * ((u64)c[v - 1] + c[v] + c[v + 1])));
+          nk += c[v];
+        }
+      K += nk >= kVhPlaceN && sk * 2 >= nk * 65536;
     }
     free(h);
     return N ? S / N : 0;
@@ -3215,15 +3226,19 @@ struct JModel : Model<f_DEC, LV> {
     // smaller). (Every plane's on: of 208 files, 0.006 % smaller than so,
     // and 2.3 % more instructions decompressing where they are off; of
     // those it leaves off, from 0.18 % smaller, photographs saved again at
-    // quality 93 whose lattice the score misses, to 0.008 % larger.)
+    // quality 93 whose lattice the score misses, to 0.008 % larger.) Or one
+    // where a place shows it (vh_score()'s K; compressor only, after
+    // version 84: of 208 files, 10 smaller by 3,425 bytes, none larger;
+    // every plane's on, 99 smaller by 7,342 and 52 larger by 1,453)
     for (int c = 0; c < 4; c++) {
       vhf_[c] = false;
       if (c < npl && !same) {
         i64 v = 0;
         if (ENC) {
           i64 n;
-          const i64 s = vh_score(pl[c], n);
-          v = (n >= kVhMinN && s >= kVhLattice) || (vlr_ >> c & 1 && !memcmp(vlq_[c], pl[c].q, sizeof vlq_[c]));
+          int k;
+          const i64 s = vh_score(pl[c], n, k);
+          v = (n >= kVhMinN && (s >= kVhLattice || k > 0)) || (vlr_ >> c & 1 && !memcmp(vlq_[c], pl[c].q, sizeof vlq_[c]));
           memcpy(vlq_[c], pl[c].q, sizeof vlq_[c]), vlr_ |= (u8)(1 << c);
         }
         const i64 t = this->ctl(kCtlVh, v);
