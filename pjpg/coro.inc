@@ -276,10 +276,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // in a line of more than 255 bytes or with a control byte among the last
 // 64, the contexts ab, wd, c5 and c6 take the bytes one and two records back
 // (tables, raster images, ICC profiles' CLUTs, executables' structures).
+// 81: sequential Huffman scans whose blocks end their zeros with ZRLs
+// (streaming and hardware encoders): a ZRL each 16 zeros and an EOB for any
+// left, or a ZRL each 16 zeros another follows and always an EOB
+// (entropy.inc's zr_fits(), jwrite.inc's w_zm); an image's first such scan
+// codes whether any of its scans' blocks end so (kCtlZrl), and then each
+// such scan how (kCtlZrlM, walk_write()).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
-// version 70; 79's 78 and 79, 80's version 80).
-const u8 kVersion = 80, kVersionMin = 80;
+// version 70; 79's 78 and 79, 80's 80, 81's version 81).
+const u8 kVersion = 81, kVersionMin = 81;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -752,7 +758,7 @@ static void parser_reset(pjpg* p, uint entropy) {
   p->f_entropy = entropy;
   p->f_capture = entropy == 1;
   p->f_cut = entropy == 1;
-  p->w_cut = 0;
+  p->w_cut = 0, p->w_zm = 0;
   p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0;
   p->dnl_hint = 0;
   p->jl_cs = 0, p->jl_low = 0;
@@ -3094,6 +3100,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     size_t gi = 0;   // the next gap
     size_t fix = 0;  // restore: the next of optf
     int rixf = -1;   // (version 52) code, restore: whether a scan's restart interval is not its DRI's (-1: not yet coded, at the first scan with one)
+    int zmf = -1;    // (version 81) code, restore: whether a sequential scan's blocks end their zeros other than libjpeg's (-1: not yet coded, at the first such scan)
     for (int c = 0; c < ji.nc; c++) {
       jq->cpl[c] = M == kHostRestore ? planes[c].data() : jp->cpl[c];
       jq->cpw[c] = (uint)ji.pw[c], jq->cph[c] = (uint)ji.ph[c];
@@ -3159,6 +3166,32 @@ struct PjCoro : JModel<f_DEC, LV> {
             err_raise("internal: a scan's restart interval not coded");
         }
         jq->restart_interval = ri;
+      }
+      // (version 81) how a sequential Huffman scan's blocks end their zeros
+      // (entropy.inc's zr_fits(), jwrite.inc's w_zm): one decision for the
+      // image, at its first such scan, whether any scan's are not libjpeg's
+      // (code: the spans'), and if so each such scan's way
+      jq->w_zm = 0;
+      if (!p.progressive_mode && !p.arith_code && !p.sof_lossless && !p.sof_ls) {
+        uint zm = M == kHostRestore ? 0 : jp->spans[k].zm;
+        if (zm > 2) zm = 0;
+        if (M != kHostVerify) {
+          if (zmf < 0) {
+            i64 v = 0;
+            if (M == kHostCode)
+              for (uint i = 0; i < jp->n_spans && !v; i++) v = jp->spans[i].zm == 1 || jp->spans[i].zm == 2;
+            v = this->ctl(kCtlZrl, v);
+            if (v < 0 || v > 1) err_raise("corrupt stream: a choice of block ends %lld", (long long)v);
+            zmf = (int)v;
+          }
+          if (zmf) {
+            i64 v = this->ctl(kCtlZrlM, zm);
+            if (v < 0 || v > 2) err_raise("corrupt stream: a way of ending blocks %lld", (long long)v);
+            zm = (uint)v;
+          } else if (zm)
+            err_raise("internal: a scan's block ends not coded");
+        }
+        jq->w_zm = zm;
       }
       // the scan's gaps
       h.k = k, h.cm = 0;

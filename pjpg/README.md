@@ -234,6 +234,20 @@ smaller). 478 files of every kind 135,300,561 bytes instead of 135,601,435 (50 s
 larger by 449 bytes in all, 51 at most); the time the same within the noise of measuring it
 (instructions 0.4 to 0.9 % more on binary data, the same on photographs).
 
+Version 81 recodes images whose blocks end their zeros in ZRLs. libjpeg ends a block's
+zeros after its last nonzero coefficient with an EOB; a streaming or hardware encoder that
+writes a ZRL for each 16 zeros as they come ends them with ZRLs, then an EOB for any zeros
+left (or always an EOB, if it writes a ZRL only when another coefficient follows). libjpeg
+decodes such files, Lepton refuses them, and pjpg until now regenerated them only up to the
+first such block, the rest kept as bytes. The compressor finds which of the three ways each
+scan's blocks follow; the archive holds one decision for the image and, if it is not
+libjpeg's way, each scan's. Test files of A10 (a baseline encoder with the standard tables):
+at quality 85, 4:2:0, 258,045 bytes with 57,065 trailing ZRLs, 185,320 archived before and
+124,889 now, as the same image written libjpeg's way (173,779 bytes) takes; at half size, 4:4:4,
+gray, with restart markers and the other way, 28 to 38 % smaller than before (116,653 bytes:
+83,047 to 55,895), cut and damaged copies too (a damaged one with a gap of 42 bytes: 83,047 to
+55,926). No file of the 478 has such blocks: 42 bytes more in all (the decision).
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -469,7 +483,9 @@ Baseline, extended and progressive images, Huffman or arithmetic coded, with 8- 
 samples, 1 to 4 components, any sampling up to 10 blocks per MCU, with or without restart
 markers (and fill bytes before them, which libjpeg skips: version 27; and markers at another
 interval than the DRI declares, as mozjpeg writes a progressive image's with `-restart` in
-rows: version 52); Motion JPEG frames,
+rows: version 52); blocks that end their zeros in ZRLs, as streaming and hardware encoders
+write them (a ZRL for each 16 zeros, then an EOB for any left, or always one: version 81);
+Motion JPEG frames,
 which leave out the standard Huffman tables (no DHT: pjpg takes them, as libjpeg-turbo
 does); images whose frame declares 0 lines, their height in a DNL
 segment after the first scan (a scanner's or a fax's: libjpeg-turbo rejects them; pjpg finds
@@ -691,7 +707,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x50 0x03                       magic, format version 80, level 3 (0x43 with -r)
+"PJPG" 0x51 0x03                       magic, format version 81, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -790,7 +806,9 @@ range-coded:
                 bytes come before its restart markers, if so before each their
                 number; version 52: at its first scan with restart markers
                 whether any scan's interval is not its DRI's, if so each such
-                scan's)
+                scan's; version 81: at its first sequential Huffman scan
+                whether any scan's blocks end their zeros in ZRLs, if so each
+                such scan's way, 0 to 2)
     cut JPEG:   as a JPEG part, its headers ending with the cut scan's header;
                 after them, the number of that scan's whole MCUs (the writer
                 regenerates them, and that scan's tail is the rest of the input);
@@ -912,11 +930,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x50 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x51 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x50 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x51 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -927,7 +945,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x50 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x51 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -940,8 +958,8 @@ range-coded:
                                        order; never stored
 ```
 
-`pjpg d` reads version 80 archives and no older: it names an older archive's version and
-stops; version 79's pjpg (commit 51716b5) reads versions 79 and 78 (an archive it made
+`pjpg d` reads version 81 archives and no older: it names an older archive's version and
+stops; version 80's pjpg (commit b9aced3) reads version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames

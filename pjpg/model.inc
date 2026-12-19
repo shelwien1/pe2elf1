@@ -77,11 +77,13 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // version 62: a nested image's segments' header, and its piece in each, PjCoro::nest_next(); kCtlNest64,
 // kCtlNest64F, version 63: a nested image as base64 text, and the text's form, PjCoro::nest_here();
 // kCtlSame, version 65: a part's coefficients the kept part's, JModel::code_planes(); kCtlLsCs,
-// version 76: a JPEG-LS image's MAXVAL below 2^P - 1 as CharLS codes it, PjCoro::verify_jpeg())
+// version 76: a JPEG-LS image's MAXVAL below 2^P - 1 as CharLS codes it, PjCoro::verify_jpeg();
+// kCtlZrl, kCtlZrlM, version 81: a sequential scan's blocks ending their zeros with ZRLs,
+// and how, PjCoro::walk_write())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps)

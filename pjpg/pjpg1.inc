@@ -389,6 +389,7 @@ struct pjpg : Coroutine, pjpg0 {
             sp->end = at() - 2; sp->ok = e_scan_ok && (pending!=0); sp->bad = e_bad_at;
             sp->bad_mcu = e_bad_mcu; sp->ri = uint(restart_interval); sp->dsy = e_dsy; sp->gst = e_gst; sp->left = e_left; sp->dfl = e_dfl;
             sp->rix = restart_interval!=ri0;
+            sp->zm = zr_pick();
             sp->rsok = !arith_code && !restart_interval && !sof_lossless && !sof_ls && (!Ah ? !Ss || progressive_mode : Ss && progressive_mode);
             if( e_cut ) { sp->end = at(); sp->ok = 1; sp->cut = 1; sp->cut_mcus = e_cut_mcus; }
             if( (e_blame<n_spans) && spans[e_blame].ok && !spans[e_blame].cut ) {   // (a scan before it: its data decoded from damage)

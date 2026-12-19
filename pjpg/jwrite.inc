@@ -38,6 +38,9 @@
 //=============================================================================
 
 uint  scan_ready;          // the last SOS's scan can be written (f_entropy 2)
+uint  w_zm;                // (version 81) a sequential scan's blocks end their zeros:
+                           // 0 an EOB, 1 a ZRL each 16 and an EOB for any left, 2 a ZRL
+                           // each 16 another follows and an EOB (entropy.inc's zr_fits())
 uint  w_cut;               // a cut scan (entropy.inc's f_cut): 1 + the MCUs
                            // written, ending without padding, its last
                            // byte's bits the tail's; 0 the whole scan
@@ -120,7 +123,10 @@ template<class H> void w_seq( H& h, const short* b, uint c, int& pred ) {
     w_put( h, v<0 ? uint(v-1) : uint(v), n );
     r = 0;
   }
-  if( r>0 ) w_sym( h, 0, at, 0 );
+  if( r>0 ) {
+    if( w_zm ) { uint t = w_zm==1 ? r>>4 : (r-1)>>4; r -= 16*t; for( ; t; t-- ) w_sym( h, 0, at, 0xF0 ); }
+    if( r>0 ) w_sym( h, 0, at, 0 );
+  }
 }
 
 template<class H> void w_end_of_band( H& h, uint free, uint libjpeg ) {

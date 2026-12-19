@@ -1121,7 +1121,7 @@ uint rs_mcu( void ) {
       if( s<0 ) return 0;
       r = s>>4; s &= 15;
       if( s ) { k += r; if( (k>63) || !rs_skip(s) ) return 0; z = 0; }
-      else { if( r!=15 ) { if( z ) return 0; break; } k += 15; if( k>=63 ) return 0; z = 1; }   // (a ZRL a coefficient follows)
+      else { if( r!=15 ) { if( z && (e_zr&1) ) return 0; break; } k += 15; if( k>63 || (k==63 && (e_zr&1)) ) return 0; z = 1; }   // (a ZRL a coefficient follows, unless the scan's blocks so far end otherwise)
     }
   }
   return 1;
@@ -1151,7 +1151,7 @@ uint rs_mcu_e( void ) {
         rs_e[blkn] += v>>(s-1) ? v : (1u<<s)-1-v;
         z = 0;
       }
-      else { if( r!=15 ) { if( z ) return 0; break; } k += 15; if( k>=63 ) return 0; z = 1; }
+      else { if( r!=15 ) { if( z && (e_zr&1) ) return 0; break; } k += 15; if( k>63 || (k==63 && (e_zr&1)) ) return 0; z = 1; }
     }
   }
   return 1;
@@ -1965,6 +1965,7 @@ uint decode_scan( void ) {
   // MCUs of the one being skipped still to go, where the scan went bad
   uint gk = n_spans - 1, gskip = 0, m, short_at = ~0u, dead_at = ~0u;
   e_bad_mcu = 0;
+  e_zr = e_zr0 = 7; e_zrm[0] = e_zrm[1] = e_zrm[2] = ~0u;
 
   // Every way per_scan_setup() can fail is a hard error in libjpeg -- a zero
   // dimension, or an MCU carrying more than the 10 data units T.81 A.2.3
@@ -2050,7 +2051,7 @@ uint decode_scan( void ) {
         else                        mcu_ok = (Ah==0) ? cap_ar_mcu_ac_first() : cap_ar_mcu_ac_refine();
       } else if( f_capture ) {
         cap_mcu_at( row, col );
-        if( progressive_mode==0 )   mcu_ok = cap_mcu_seq();
+        if( progressive_mode==0 ) { mcu_ok = cap_mcu_seq(); if( e_zr!=e_zr0 ) zr_mark( m ); }
         else if( Ss==0 )            mcu_ok = (Ah==0) ? cap_mcu_dc_first() : cap_mcu_dc_refine();
         else                        mcu_ok = (Ah==0) ? cap_mcu_ac_first() : cap_mcu_ac_refine();
       } else if( arith_code ) {
@@ -2068,7 +2069,7 @@ uint decode_scan( void ) {
         // and the scan is cut before it (arithmetic: any MCU that fetched a
         // byte past the end, whose decisions may hang on it)
         if( e_short || arith_code ) {
-          cap_undo_mcu(); slog_n = sl0;
+          cap_undo_mcu(); slog_n = sl0; zr_mark( ~0u );
           e_cut = 1; e_cut_mcus = row*MCUs_per_row + col;
           goto done;
         }
@@ -2242,6 +2243,8 @@ struct pj_span {
   uint  dsy;               // (not ok, its data ran out) the MCU its data went
                            // out of step at, as rs_desync() finds it, else ~0u
   uint  gst;               // (not ok) where a gap over its damage starts (rs_gstart()), else ~0u
+  uint  zm;                // (version 81, a sequential Huffman scan) how its blocks end their
+                           // zeros: 0 libjpeg's, 1, 2 (zr_fits()'s bits 1, 2; zr_pick())
 };
 
 // (pjpg) Gaps (version 22): stretches of scan data the capture leaves
@@ -2268,6 +2271,9 @@ struct pj_gap { uint k, ms, mr, got, log; qword end; uint rs, rb, pre, lo, hi; q
 pj_gap* gp;
 uint    n_gp, gp_i;
 uint    e_bad_mcu;         // (decode_scan(), not ok) where the data went bad
+uint    e_zr, e_zr0;       // (decode_scan(), a sequential Huffman scan, version 81) the ways
+                           // (zr_fits()) its blocks ended, every one; before the last MCU
+uint    e_zrm[3];          // each way's first MCU whose blocks did not (~0u: none)
 uint    e_gapc;            // (compressing) the components of the scans so far with gaps
 enum { RS_GBMAX = 64 };
 struct pj_gbrk { uint k, ms, mr; byte ss, se; };
@@ -2413,10 +2419,44 @@ void cap_pad( void ) {
   slog_push( n ? uint( (e_buf >> (e_bits-n)) & uint((1<<n)-1) ) : 0 );
 }
 
-// jdhuff.c decode_mcu
+// (pjpg, version 81) which ways of ending a block's run of zeros a block
+// with its last nonzero coefficient at zigzag last (0: none), t ZRLs after
+// it and an EOB (eob) or not fits: bit 0 libjpeg's (an EOB, no ZRL), bit 1
+// a ZRL each 16 zeros and an EOB for any left (t z/16), bit 2 a ZRL each 16
+// zeros another follows and an EOB (t (z-1)/16), z 63 - last the zeros
+static uint zr_fits( int last, int t, int eob ) {
+  int z = 63 - last;
+  uint m = 0;
+  if( z<0 ) return 0;
+  if( t==0 && eob==(z>0) ) m |= 1;
+  if( t==(z>>4) && eob==((z&15)!=0) ) m |= 2;
+  if( t==(z ? (z-1)>>4 : 0) && eob==(z>0) ) m |= 4;
+  return m;
+}
+
+// (version 81) the ways the last MCU's blocks cleared from e_zr: their first
+// MCU m; or (m ~0u) that MCU undone, the ways back
+void zr_mark( uint m ) {
+  uint d = e_zr0 & ~e_zr;
+  for( uint i=0; i<3; i++ ) if( (d>>i) & 1 ) e_zrm[i] = m;
+  if( m==~0u ) e_zr = e_zr0;
+}
+// the scan's way of ending its blocks' zeros (pj_span's zm): the one its
+// blocks follow longest, from its first, libjpeg's before the others at a
+// tie (a way all of them follow; a damaged scan's blocks after the damage,
+// decoded from it, follow none in particular)
+uint zr_pick( void ) {
+  uint b = 0;
+  for( uint i=1; i<3; i++ ) if( e_zrm[i] > e_zrm[b] ) b = i;
+  return b;
+}
+
+// jdhuff.c decode_mcu; (version 81) e_zr kept: the ways (zr_fits()) every
+// block so far ended
 uint cap_mcu_seq( void ) {
-  uint blkn;
-  int  s,k,r;
+  uint blkn, zr = e_zr;
+  int  s,k,r,last,t,eob;
+  e_zr0 = zr;
   for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
     uint ci = uint(MCU_membership[blkn]);
     short* b = cblk[blkn];
@@ -2426,20 +2466,23 @@ uint cap_mcu_seq( void ) {
     s += last_dc_val[ci];
     last_dc_val[ci] = s;
     b[0] = short(s);
-    for( k=1; k<64; k++ ) {
+    for( last=0, t=0, eob=0, k=1; k<64; k++ ) {
       s = huff_decode( *ac_cur[blkn] );
       r = s>>4; s &= 15;
       if( s ) {
         k += r;
         r = int(get_bits(s)); s = HUFF_EXTEND(r,s);
         b[ jpeg_natural_order[k] ] = short(s);
+        last = k; t = 0;
       } else {
-        if( r!=15 ) break;
-        k += 15;
+        if( r!=15 ) { eob = 1; break; }
+        k += 15; t++;
       }
     }
+    if( zr ) zr &= zr_fits( last, t, eob );
     e_blocks++;
   }
+  e_zr = zr;
   return 1;
 }
 
