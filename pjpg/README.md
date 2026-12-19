@@ -212,6 +212,16 @@ web-size sets and clips 0.11 % smaller (21,788,694 bytes instead of 21,812,935, 
 2,351 bytes smaller, 478 files of every kind 135,601,435 instead of 135,611,752 (47 smaller,
 2 larger by 67 bytes in all); the binary 0.28 MB larger, peak memory 1 MB more.
 
+Version 79 adds `-r RAW` (see Use): the bytes pjpg has no model of its own for go to a second
+file uncompressed, for a stronger general compressor. Over the 478 files the archives come to
+133,768,638 bytes and RAW to 2,567,486, bytes the plain archives (135,601,435) code in about
+1.85 MB. The archive plus RAW compressed by pjpg itself, against the plain archive: a tar of
+five photographs and 1.1 MB of text 1,927 bytes smaller (16,901,809 instead of 16,903,736), a
+3 MB photograph with EXIF 1,115 smaller, a camera DNG, two PDFs of JPEG images and tars of
+images 20 to 123 bytes larger each (the second file's overhead); with `xz -9e` for RAW, the
+DNG 11,758 smaller (its TIFF tables), the tar with text 49,203 larger. An archive made without
+`-r` is version 78's but for its version byte, and version 79 reads version 78's archives.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -414,9 +424,9 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 ## Use
 
 ```
-pjpg c [-v] [-s] [-t N] IN OUT    compress
-pjpg d [-v] [-t N] IN OUT         decompress
-pjpg t [-v] [-s] [-t N] IN        compress, decompress in memory, compare
+pjpg c [-v] [-s] [-t N] [-r RAW] IN OUT    compress
+pjpg d [-v] [-t N] [-r RAW] IN OUT         decompress
+pjpg t [-v] [-s] [-t N] [-r RAW] IN        compress, decompress in memory, compare
 ```
 
 `-v` prints what each part of the model costs. Decompression writes its output only when the
@@ -429,6 +439,17 @@ whole input, in one run (its chroma still in a thread beside its luma, unless `-
 one before it as context, which costs a burst of photographs much (12 photographs of
 3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134 bytes in
 30.3 s; in two segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).
+
+`-r RAW` (version 79) writes the bytes pjpg has no model of its own for to a second file,
+RAW, as they are, in the input's order, and leaves them out of the archive: everything
+around the images (all of an input without images), a text's bytes that are no image, the
+payloads of an image's APPn segments (EXIF, XMP, Photoshop's, MPF, ...) but an ICC
+profile's, and of its COM segments, and a scan's damaged or extra bytes. The images, their
+headers' tables, markers and lengths, the ICC profiles and the text's form stay in the
+archive. RAW is then for a stronger general compressor (paq8px, cmix, zpaq, ...) to take; it
+holds no header of its own. `pjpg d -r RAW` reads it back, refusing a RAW file of another
+length or CRC-32 than the archive records, and RAW's bytes still serve as context to the
+bytes the archive codes. `t` keeps RAW in memory and writes nothing.
 
 ## What is recoded
 
@@ -658,7 +679,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x4E 0x03                       magic, format version 78, level 3
+"PJPG" 0x4F 0x03                       magic, format version 79, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -879,11 +900,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x30 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x4F 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x30 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x4F 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -893,10 +914,23 @@ range-coded:
                                        8 bytes each, little-endian
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
+
+"PJPG" 0x4F 0x40                       an archive made with -r RAW (version 79)
+  RAW's length, its CRC-32             8 and 4 bytes, little-endian
+  M                                    4 bytes: the archives after (a segmented
+                                       archive's N, else 1)
+  M times: its share of RAW            8 bytes each, little-endian, in order
+  the archive                          as made without -r (level 3, or segmented of
+                                       level 3 ones), each level 3 archive's level byte
+                                       0x43: the bytes of raw parts, of APPn and COM
+                                       payloads (but an ICC profile's) and of gaps and
+                                       tails are not coded but its share of RAW's, in
+                                       order; never stored
 ```
 
-`pjpg d` reads version 78 archives alone: it names an older archive's version and stops;
-version 77's pjpg (commit da4c088) reads version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 79 and 78 archives (an archive made without `-r` is version 78's but
+for its version byte) and no older: it names an older archive's version and stops;
+version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

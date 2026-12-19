@@ -262,10 +262,18 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // blocks as context (their first field: twice the rows), the rows of tm 1
 // in prior.inc trained apart on files that take kept images (./mk.sh
 // kprior; the rest version 74's).
+// 79: -r RAW (kLevelRaw): the bytes no model of pjpg's own understands --
+// raw parts' (all of an input without images), a text's that are no image,
+// the payloads of APPn segments other than an ICC profile's and of COM
+// segments, a scan's damaged or extra bytes (gaps, tails) -- not coded but
+// written to a second file, RAW, in the input's order, for a stronger
+// general compressor to take; the decompressor reads them from it, as
+// context too (byte_known(): the match model's and the byte model's
+// history). An archive without -r is version 78's, which this reads too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
-// version 70).
-const u8 kVersion = 78, kVersionMin = 78;
+// version 70; 79's 78 and 79).
+const u8 kVersion = 79, kVersionMin = 78;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -284,6 +292,13 @@ const u8 kSosG[4][3] = {{1, 5, 0x02}, {6, 63, 0x02}, {1, 63, 0x21}, {1, 63, 0x10
 // archive lengths (8 bytes each), then their archives, each a whole archive
 // of its input, made and read independently (in threads: pjpg.cpp)
 const u8 kLevelSegs = 0x80;
+// (version 79) -r RAW: this flag in the level byte. Of a whole archive
+// (pjpg.cpp): after the six bytes, RAW's length (8 bytes, little-endian),
+// its CRC-32 (4), the number of archives m (4: a segmented one's segments,
+// else 1) and each one's share of RAW, in order (8 each), then the archive
+// as made without -r but for the flag in the level byte of each of its
+// runs' archives (LV::id | kLevelRaw), which takes its share of RAW
+const u8 kLevelRaw = 0x40;
 const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
 
 // whether the frame of the SOF payload s (l bytes, after its length) is
@@ -688,10 +703,17 @@ struct PjArgs {
   const char* name;  // the archive's (its errors say it)
   bool verbose;
   u64 size;  // compressing, the input's size (unknown: ~0, the largest tables)
+  // (version 79) -r: RAW's bytes, written (compressing) or the run's share
+  // of them (decompressing: raw_n of them at raw_in)
+  bool raw;
+  Buf<u8>* raw_out;
+  const u8* raw_in;
+  size_t raw_n;
   void Init() {
     name = "";
     verbose = false;
     size = ~(u64)0;
+    raw = false, raw_out = nullptr, raw_in = nullptr, raw_n = 0;
   }
 };
 
@@ -1102,11 +1124,15 @@ struct PjCoro : JModel<f_DEC, LV> {
   JInfo ji2;
   // statistics (-v)
   u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested, st_cut, st_text, st_gaps, st_gap_bytes;
+  size_t raw_at;  // (version 79, -r) RAW's bytes so far, written or read
+  bool seg_icc;   // (-r) an APP2 segment's: it opens with the ICC signature (its bytes coded)
 
   uint32_t Init(const PjArgs* a) {
     this->coro_init();
     JModel<f_DEC, LV>::Init();
     args = *a;
+    this->rawm_ = args.raw;
+    raw_at = 0, seg_icc = false;
     status = 1;
     crcs.Init();
     crc = 0;
@@ -1285,6 +1311,21 @@ struct PjCoro : JModel<f_DEC, LV> {
     p[q++] = (u8)ss, p[q++] = (u8)se, p[q++] = (u8)(ah << 4 | al);
     return q;
   }
+  // (version 79) a byte of those -r writes to RAW (route; else, or without
+  // -r, coded by bin as byte() codes it): appended to RAW, or the next of
+  // the run's share read, and seen by the models as a known byte
+  INLINE u32 rbyte(bool route, int sect, int pos, u32 c) {
+    if (!route || !args.raw) return this->byte(sect, pos, c);
+    if (ENC)
+      args.raw_out->push_back((u8)c);
+    else {
+      if (raw_at >= args.raw_n) err_raise("corrupt stream: more bytes than its share of RAW (%zu)", args.raw_n);
+      c = args.raw_in[raw_at];
+    }
+    raw_at++;
+    this->byte_known(c);
+    return c;
+  }
   // a byte both sides know: into blob (decompressing) and the segment state
   INLINE void blob_known(size_t i, u32 c) {
     if (!ENC) blob[i] = (u8)c;
@@ -1338,6 +1379,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         const i64 v = this->ctl(kCtlIccSig, ENC ? bt_left >= 12 && n - i >= 12 && !memcmp(&blob[i], "ICC_PROFILE", 12) : 0);
         if (v < 0 || v > 1) err_raise("corrupt stream: an APP2 segment's signature %lld", (long long)v);
         icc_sg = v ? 12 : 0;
+        seg_icc = v != 0;
       }
       if (idat && icc_x == 1 && !icc_ke && icc.size() == 84) icc_idf(i, n);
       u32 c;
@@ -1345,8 +1387,10 @@ struct PjCoro : JModel<f_DEC, LV> {
         c = (u8)"ICC_PROFILE"[12 - icc_sg--], this->byte_known(c);
       else if (icc_md)
         c = 0, icc_md--;  // (not one of the model's bytes)
-      else
-        c = idat && icc_x == 1 && icc_kd ? icc_kbyte(i, sect, pos) : this->byte(sect, pos, ENC ? blob[i] : 0);
+      else if (idat && icc_x == 1 && icc_kd)
+        c = icc_kbyte(i, sect, pos);
+      else  // (-r: an APPn or COM segment's payload is RAW's, but an ICC profile's)
+        c = rbyte(bt_st == 4 && bt_sect == kSectApp && !(bt_mark == 0xE2 && seg_icc), sect, pos, ENC ? blob[i] : 0);
       if (!ENC) blob[i] = (u8)c;
       if (idat && icc_x == 1) {
         icc.push_back((u8)c);
@@ -2002,7 +2046,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   void raw_part(const u8* p, size_t n) {  // n 1..65536 (compressing)
     this->ctl(kCtlPart, kPartRaw);
     this->ctl(kCtlRawLen, (i64)n - 1);
-    for (size_t i = 0; i < n; i++) this->byte(kSectRaw, 0, p[i]);
+    for (size_t i = 0; i < n; i++) rbyte(true, kSectRaw, 0, p[i]);
     if (!tx_in) crc = crcs.upd(crc, p, n);  // (a text's: its text's, tx_try())
     st_raw_bytes += n;
   }
@@ -2852,7 +2896,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (M == kHostRestore && n > ((size_t)1 << 30)) err_raise("corrupt stream: a gap of %zu bytes", n);
       c->st_gaps++, c->st_gap_bytes += n;
       for (size_t i = 0; i < n; i++) {
-        u32 b = c->byte(kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
+        u32 b = c->rbyte(true, kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
         if (M == kHostRestore) c->out1((u8)b);
       }
       si += n;
@@ -2949,7 +2993,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       n = (size_t)c->ctl(kCtlTailLen, (i64)n - 1) + 1;
       if (M == kHostRestore && n > ((size_t)1 << 30)) err_raise("corrupt stream: a restart interval's tail of %zu bytes", n);
       for (size_t i = 0; i < n; i++) {
-        u32 b = c->byte(kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
+        u32 b = c->rbyte(true, kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
         if (M == kHostRestore) c->out1((u8)b);
       }
       si += n;
@@ -3004,7 +3048,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       n = (size_t)c->ctl(kCtlTailLen, (i64)n - 1) + 1;
       if (M == kHostRestore && n > ((size_t)1 << 30)) err_raise("corrupt stream: a scan's tail of %zu bytes", n);
       for (size_t i = 0; i < n; i++) {
-        u32 b = c->byte(kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
+        u32 b = c->rbyte(true, kSectTail, (int)Min(i, (size_t)3), M == kHostCode ? sp[si + i] : 0);
         if (M == kHostRestore) c->out1((u8)b);
       }
       si += n;
@@ -4803,7 +4847,7 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // compressing: the input in, the archive out
   int run(IntTag<0>) {
-    u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)LV::id};
+    u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)(LV::id | (args.raw ? kLevelRaw : 0))};
     this->write(head, sizeof head);
     this->start(true);
     this->tc_verbose = args.verbose;
@@ -4914,6 +4958,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (h < 4) err_raise("the compressed stream is cut short");
     u32 want = (u32)b[0] | (u32)b[1] << 8 | (u32)b[2] << 16 | (u32)b[3] << 24;
     if (want != crc) err_raise("corrupt stream: CRC mismatch");
+    if (args.raw && args.raw_n) err_raise("corrupt stream: a stored archive with a share of RAW (%zu bytes)", args.raw_n);
     this->tell(kYieldStats);
     return 0;
   }
@@ -4960,7 +5005,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       size_t len = (size_t)this->ctl(kCtlRawLen, 0) + 1;
       if (len > 65536) err_raise("corrupt stream: a raw part of %zu bytes", len);
       rb.resize(len);
-      for (size_t i = 0; i < len; i++) rb[i] = (u8)this->byte(kSectRaw, 0, 0);
+      for (size_t i = 0; i < len; i++) rb[i] = (u8)rbyte(true, kSectRaw, 0, 0);
       outn(rb.data(), len);
       st_raw_bytes += len;
     } else if (kind == kPartJpeg || kind == kPartJpegCut || kind == kPartJpegKept || kind == kPartJpegKeptS) {
@@ -5023,7 +5068,11 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     bool vok = n >= 5 && head[4] >= kVersionMin && head[4] <= kVersion;
     if (n == 6 && vok && head[5] == kLevelStored) return run_stored();
-    if (n < 6 || !vok || head[5] != LV::id) {
+    if (n == 6 && vok && head[5] == (LV::id | kLevelRaw) && !args.raw) {
+      this->set_note("pjpg: %s: an archive made with -r alone (its RAW file's length, CRC and shares not before it)", args.name);
+      return 1;
+    }
+    if (n < 6 || !vok || head[5] != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
                      " an older archive needs the pjpg that wrote it)", args.name,
                      n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);
@@ -5061,6 +5110,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (int k = 0; k < 4; k++) want |= this->plain_byte(0) << 8 * k;
     if (want != crc) err_raise("corrupt stream: CRC mismatch");
     if (!this->input_done()) err_raise("corrupt stream: data after its end");
+    if (raw_at != args.raw_n) err_raise("corrupt stream: %zu bytes of its share of RAW left", args.raw_n - raw_at);
     this->tell(kYieldStats);
     return 0;
   }

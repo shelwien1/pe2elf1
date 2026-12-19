@@ -209,6 +209,7 @@ struct Model : tc_rc<f_DEC> {
   u8 vtook_;    // the other set's families a plane took (vtake()), by bit
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
   bool rated_;   // its rates (the trainer's first round: them alone)
+  bool rawm_;    // (version 79) -r: a raw part's bytes are RAW's, not bin's
 
   MatchModel mb_;
   u64 ctl_last_[kCtlN];
@@ -232,7 +233,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VINIT
     run_trap = nullptr;
     rco_ = this;
-    vhuge_ = false, vtook_ = 0, primed_ = rated_ = false;
+    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -433,8 +434,9 @@ struct Model : tc_rc<f_DEC> {
     f_ctl.make(D, X);
     v = f_ctl.code(X, ENC ? v : 0);
     ctl_last_[fld] = (u64)v;
-    //  (the byte model told how many bytes follow: a raw part, a header blob)
-    if (fld == kCtlRawLen || fld == kCtlBlobLen) f_bin.reserve((sz)v + (fld == kCtlRawLen), fld == kCtlRawLen);
+    //  (the byte model told how many bytes follow: a raw part, a header blob;
+    //  with -r a raw part's are none of its own)
+    if ((fld == kCtlRawLen && !rawm_) || fld == kCtlBlobLen) f_bin.reserve((sz)v + (fld == kCtlRawLen), fld == kCtlRawLen);
     return v;
   }
   // a byte as it is (the CRC's)
