@@ -116,20 +116,27 @@ enum { JV_NIN = 24, JV_NX = 20, JV_WMAX = (1 << 18) - 1, JV_WINIT = 1 << 13, JV_
 // the counts as they are (f[257..512]); halved where the total reaches
 // kJhLim. Its input to the value mixers: JV_NH
 enum { JH_N = 257 + 256, JV_NH = 20 };
+// a DC's histogram: of the values -2048 to 2047 (those past as the ends)
+enum { JD_B = 4096, JD_N = JD_B + 1 + JD_B };
 static const u32 kJhLim = (u32)1 << 20;
-static INLINE void jh_add(u32* f, u32 v) {
-  u32* c = f + 257;
+// (B bins, a power of two: f[1..B] the tree, f[B] the total, the counts
+// after it)
+template <u32 B>
+static INLINE void jh_addb(u32* f, u32 v) {
+  u32* c = f + B + 1;
   c[v]++;
-  for (u32 x = v + 1; x <= 256; x += x & (0u - x)) f[x]++;
-  if (f[256] >= kJhLim) {
+  for (u32 x = v + 1; x <= B; x += x & (0u - x)) f[x]++;
+  if (f[B] >= kJhLim) {
     // (halved, the tree built again from the counts)
-    for (int i = 0; i < 256; i++) c[i] = (c[i] + 1) >> 1, f[i + 1] = c[i];
-    for (u32 i = 1; i <= 256; i++) {
+    for (u32 i = 0; i < B; i++) c[i] = (c[i] + 1) >> 1, f[i + 1] = c[i];
+    for (u32 i = 1; i <= B; i++) {
       const u32 j = i + (i & (0u - i));
-      if (j <= 256) f[j] += f[i];
+      if (j <= B) f[j] += f[i];
     }
   }
 }
+static INLINE void jh_add(u32* f, u32 v) { jh_addb<256>(f, v); }
+static INLINE u32 jd_bin(i32 v) { return (u32)q_clamp<i32>(v + JD_B / 2, 0, JD_B - 1); }
 // decision slots
 enum { JS_ZERO = 0, JS_SIGN = 1, JS_EXP = 2, JS_M1 = 10, JS_M2 = 11, JS_M3 = 14 };
 
@@ -279,6 +286,10 @@ struct jv_fam {
   // null: none), whose input to the decision is x[JV_NH] (0 but while a
   // value takes it)
   const u32* hf;
+  // (a DC's family, HDC: version 84) hf a histogram of the values
+  // (jd_bin()), not of the magnitudes, and hpc the prediction the value
+  // coded is from
+  i32 hpc;
   // a shadow (version 15, Model::vpair()): dry, the values given are learnt
   // but not coded (decompressing too: the other set decoded them); meter,
   // the bits each decision would take added to cost (in 1/65536 bits)
@@ -292,7 +303,7 @@ struct jv_fam {
   i64 tk[4], tm[4][2], tml[4][2];
   int tn;
   static constexpr int FULL = jv_full<typename C::V>::m, START = jv_full<typename C::V>::s,
-                       PARAM = jv_full<typename C::V>::par;
+                       PARAM = jv_full<typename C::V>::par, HDC = jv_full<typename C::V>::dc;
   u16 lp[16 * 16];  // P(0) of a mantissa bit below the FULL, by exponent and place
 #ifdef H264P_DUMP
   // (the dump, IDX/famtune.cpp: R as the model starts, C a cap(), L a
@@ -307,7 +318,7 @@ struct jv_fam {
     WF = nullptr;
     for (int i = 0; i < 3; i++) A[i].t = nullptr;
     pmu8 = ps8 = pin = pin2 = 0;
-    hf = nullptr;
+    hf = nullptr, hpc = 0;
     dry = meter = false, cost = 0;
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
@@ -652,7 +663,32 @@ struct jv_fam {
     for (; x; x &= x - 1) s += f[x];
     return s;
   }
+  // (version 84, a DC's: of the values hpc + r of the residuals so far,
+  // the share of those with abs(r) in [a, b) among those in [lo, b),
+  // either side, 0 once; P(x) those below hpc + x, c0 those at hpc. Each
+  // prefix taken once, and out of line: decompressing, 0.2 % fewer
+  // instructions where a plane takes them; HDC known as the family is
+  // compiled rather than a member, 0.3 % fewer where none does)
+  NOINLINE void hset_dc(i64 a, i64 lo, i64 b) {
+    const i64 c = hpc + (i64)JD_B / 2;
+    auto P = [&](i64 x) { return hpre(hf, (u32)q_clamp<i64>(c + x, 0, JD_B)); };
+    const u32 c0 = c >= 0 && c < JD_B ? hf[JD_B + 1 + c] : 0;
+    const u32 pb = b ? P(b) : hf[JD_B], nb = b ? P(1 - b) : 0;
+    const u32 num = pb - P(a) + P(1 - a) - nb - (a ? 0 : c0), den = pb - P(lo) + P(1 - lo) - nb - (lo ? 0 : c0);
+    x[JV_NH] = stretch_ratio((i64)num * 2 + 1, (i64)den * 2 + 2);
+  }
+  // (and the sign's: the share at hpc - m of those at hpc - m and hpc + m;
+  // without it, the 6 test images saved twice 0.14 to 1.45 % larger)
+  NOINLINE i32 hsign(i64 m) const {
+    const u32* n = hf + JD_B + 1;
+    const u32 np = n[jd_bin((i32)(hpc + m))], nn = n[jd_bin((i32)(hpc - m))];
+    return stretch_ratio((i64)nn * 2 + 1, ((i64)np + nn) * 2 + 2);
+  }
   INLINE void hset(i64 a, i64 lo, i64 b) {
+    if constexpr (HDC) {
+      hset_dc(a, lo, b);
+      return;
+    }
     if (a > 255) {
       x[JV_NH] = 0;
       return;
@@ -773,7 +809,10 @@ struct jv_fam {
       fn = cdf(-m8 + 4, 1) - cdf(-m8 - 4, 1);
       pin2 = stretch_ratio(fn, fp + fn);
     }
-    x[JV_NH] = 0;
+    if constexpr (HDC)
+      x[JV_NH] = hh ? hsign(m) : 0;
+    else
+      x[JV_NH] = 0;
     u32 neg = bit<1>(JS_SIGN, v < 0);
     pin = pin2 = 0;
     return neg ? -m : m;

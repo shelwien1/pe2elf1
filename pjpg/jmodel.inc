@@ -1036,6 +1036,9 @@ struct JModel : Model<f_DEC, LV> {
   i32 vlq_[4][64];
   u8 vlr_;
   u32* vh(int c, int n) { return vh_ + ((sz)(c & 3) * 64 + (sz)n) * JH_N; }
+  // (version 84, the DC's: a histogram of its values, jd_bin(), after
+  // each component's 64)
+  u32* vd(int c) { return vh_ + (sz)4 * 64 * JH_N + (sz)(c & 3) * JD_N; }
   u64 fits_prev;  // the blocks of the part before (planes_open(), version 60)
   // lossless images (code_ll()): the fits and the predictions' errors by
   // class, the samples coded (the mixers' rate), the tables' rows
@@ -1472,7 +1475,7 @@ struct JModel : Model<f_DEC, LV> {
     return N ? S / N : 0;
   }
   void vh_make() {
-    vh_ = (u32*)calloc((sz)4 * 64 * JH_N, sizeof(u32));
+    vh_ = (u32*)calloc((sz)4 * 64 * JH_N + (sz)4 * JD_N, sizeof(u32));
     if (!vh_) err_raise("out of memory: the values' histograms");
     memset(vhq_, 0, sizeof vhq_);  // (no step is 0: a component not in this part is started again at its first)
     for (int c = 0; c < npl && c < 4; c++) memcpy(vhq_[c], pl[c].q, sizeof vhq_[c]);
@@ -1486,6 +1489,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < npl && c < 4; c++)
       if (memcmp(vhq_[c], pl[c].q, sizeof vhq_[c])) {
         memset(vh(c, 0), 0, (sz)64 * JH_N * sizeof(u32));
+        memset(vd(c), 0, (sz)JD_N * sizeof(u32));
         memcpy(vhq_[c], pl[c].q, sizeof vhq_[c]);
       }
   }
@@ -3122,7 +3126,7 @@ struct JModel : Model<f_DEC, LV> {
                known = c < 4 && vdec_[c][0] >= 0 && (big || (tcon_ && vsq_[c] > 0));
     vhon_ = c < 4 && vhf_[c];
     if (vhon_ && !vh_) vh_make();
-    if (!vhon_) this->v_ac.hf = this->v_ah.hf = this->v_ed.hf = this->v_eh.hf = nullptr;
+    if (!vhon_) this->v_ac.hf = this->v_ah.hf = this->v_ed.hf = this->v_eh.hf = this->v_dc.hf = this->v_dh.hf = nullptr;
     int tr = big && !known && !sq && c < 4 ? (P.h + 7) / 8 : 0;
     if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
     if (tr == 1) tr = 2;
@@ -4180,9 +4184,14 @@ struct JModel : Model<f_DEC, LV> {
       i32 p8 = pdc - 8 * pred_dc;
       // (version 43: the centre the fit's prediction, where there is one)
       const i32 mu = dav[5] ? dp[5] - 8 * pred_dc : p8;
+      if (vhon_) {
+        this->v_dc.hf = this->v_dh.hf = vd(ci);
+        this->v_dc.hpc = this->v_dh.hpc = pred_dc;
+      }
       i32 r = vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
       this->rco_->tc_syms[STG_DC]++;
       i32 v = pred_dc + r;
+      if (vhon_) jh_addb<JD_B>(vd(ci), jd_bin(v));
       P.dcres[rc] = (i16)q_clamp<i32>(r, -32767, 32767);
       i32 v8 = 8 * v;
       for (int j = 0; j < ndp; j++)

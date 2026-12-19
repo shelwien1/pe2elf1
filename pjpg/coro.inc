@@ -299,10 +299,17 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // input (jv_fam::hset(), JV_NH): a JPEG decoded and saved again at a finer
 // quantization, whose magnitudes fall on the earlier steps' multiples, 1.2
 // to 4.7 % smaller.
+// 84: where a plane takes them, its component keeps a histogram of its DC
+// values too (-2048 to 2047), and each decision of a DC's residual gives
+// the value mixers the share of the values in its range either side of the
+// prediction, and the sign the share at the one side against the other
+// (jv_fam::hset_dc(), hsign()): JPEGs saved again 0.2 to 2.6 % smaller
+// than with version 83.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
-// version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's version 83).
-const u8 kVersion = 83, kVersionMin = 83;
+// version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
+// version 84).
+const u8 kVersion = 84, kVersionMin = 84;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

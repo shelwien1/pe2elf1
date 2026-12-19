@@ -146,17 +146,22 @@ typedef H_dc_v H_dh_v;
 // predictor's mean error's top bit less s (0 at least); par 0: without
 // the parametric model's inputs (-DLL_PARAM=0 for ls: 0.6 % larger). For a
 // lossless image's residuals, whose low bits are noise, and many, and
-// rarely small
+// rarely small. (dc 1: a DC's, whose histogram, version 84, is of its
+// values, jv_fam::hset_dc())
 #ifndef LL_PARAM
 #define LL_PARAM 1
 #endif
 template <class V>
 struct jv_full {
-  static constexpr int m = 16, s = 0, par = 1;
+  static constexpr int m = 16, s = 0, par = 1, dc = 0;
 };
 template <>
 struct jv_full<H_ls_v> {
-  static constexpr int m = 2, s = LL_START, par = LL_PARAM;
+  static constexpr int m = 2, s = LL_START, par = LL_PARAM, dc = 0;
+};
+template <>
+struct jv_full<H_dc_v> {
+  static constexpr int m = 16, s = 0, par = 1, dc = 1;
 };
 
 // a family's variables as the locals of its index builder (family.inc)
