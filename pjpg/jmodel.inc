@@ -751,6 +751,9 @@ static INLINE i64 ll_weight(u32 r) {
   const i64 w = d <= 16 ? t << (16 - d) : d - 16 < 40 ? t >> (d - 16) : 0;
   return w ? w : 1;
 }
+// (version 77) whether a split part's chroma planes are coded in a thread
+// of their own (JModel::split_planes(); -t 1: not)
+static bool pj_split_thr = true;
 template <int f_DEC, class LV>
 struct JModel : Model<f_DEC, LV> {
   static constexpr int ENC = f_DEC == 0;
@@ -1062,6 +1065,25 @@ struct JModel : Model<f_DEC, LV> {
   // --- the part's
   JPlane pl[4];
   int npl;
+  u64 img_total_;  // its blocks (planes_open())
+  u64 img_luma_;   // (version 77) its luma's blocks
+  bool split_;     // and whether it is split (split_planes())
+  // version 77: the chroma planes' state, a JModel of its own (cw_new():
+  // its families, fits, errors and trials), made at the first part with
+  // more than one plane; cw_is_ in it
+  JModel* cw_;
+  bool cw_is_;
+  // (version 77) a split part's: the luma's coder (lrc_, mapped at the
+  // first), the luma rows coded (gate_: this state's gs_, which the chroma
+  // state's thread waits on, and that state's the same), the thread; in
+  // the chroma state, what it codes and the error it ended with, if any
+  tc_rc<f_DEC>* lrc_;
+  Gate* gate_;
+  Gate gs_;
+  Thread thr_;
+  bool thr_on_;
+  int cw_prec_, cw_keep_, cw_err_;
+  char cw_why_[256];
 
   void Init() {
     M::Init();
@@ -1089,6 +1111,8 @@ struct JModel : Model<f_DEC, LV> {
     for (int k = 0; k < 8; k++)
       for (int j = 0; j <= 2 * kLsT; j++) lsr_w[k][j] = j < 2 * kLsT ? 8192 : 0;
     lk_nc = 0, lk2_nc = 0, ltm_on = false;
+    img_total_ = img_luma_ = 0, split_ = false, cw_ = nullptr, cw_is_ = false;
+    lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
     tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
@@ -1181,17 +1205,97 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < kp_nc; c++) mem_free(kp[c]);
     kp_nc = 0, kp_mode = 0, kp_tr = false;
     tmp_close();
+    cw_stop();
+    if (cw_) {
+      cw_->Quit();
+      tc_unmap(cw_, sizeof(JModel));
+      cw_ = nullptr;
+    }
+    if (lrc_) {
+      mem_free(lrc_->mem_take());
+      tc_unmap(lrc_, sizeof(tc_rc<f_DEC>));
+      lrc_ = nullptr;
+    }
     M::Quit();
+  }
+  // version 77: the chroma planes' state (cw_), started as this one was
+  // (its families, its dumps' files <family>.c.dump), coding through a
+  // coder of its own, its base
+  void cw_new() {
+    cw_ = (JModel*)tc_map(sizeof(JModel), "the chroma planes' model");
+#ifdef H264P_DUMP
+    tc_dump_sfx = ".c";
+#endif
+    cw_->Init();
+#ifdef H264P_DUMP
+    tc_dump_sfx = "";
+#endif
+    cw_->cw_is_ = true;
+    cw_->tc_verbose = this->tc_verbose;
+    cw_->start(this->rated_);
+  }
+  // the chroma state's thread, if one runs: stopped (the luma's error, or
+  // the run's) and joined
+  void cw_stop() {
+    if (!thr_on_) return;
+    gs_.halt();
+    thr_.join();
+    thr_on_ = false;
+  }
+  // (the chroma state) its planes of the part, its error kept
+  static void* cw_run(void* a) {
+    JModel* m = (JModel*)a;
+    ErrTrap t;
+    if (!setjmp(t.jb)) {
+      err_push(t);
+      for (int c = 1; c < m->npl; c++) m->code_plane(m->cw_prec_, c, m->cw_keep_);
+      err_pop(t);
+    } else {
+      m->cw_err_ = 1;
+      memcpy(m->cw_why_, t.why, sizeof m->cw_why_);
+    }
+    return nullptr;
+  }
+  // (the chroma planes' state) the part's planes and what it takes from the
+  // kept part, as this state's part p has them (img_clear() lets them go
+  // without freeing them: p's)
+  void img_from(const JModel& p) {
+    npl = p.npl;
+    for (int c = 0; c < 4; c++) pl[c] = p.pl[c];
+    tcon_ = p.tcon_, tm_sq = p.tm_sq;
+    kp_nc = p.kp_nc, kp_mode = p.kp_mode, kp_s = p.kp_s, keep_s = p.keep_s, kp_tr = p.kp_tr;
+    for (int c = 0; c < 4; c++) {
+      kp[c] = p.kp[c], kp_w[c] = p.kp_w[c], kp_h[c] = p.kp_h[c], kp_sx[c] = p.kp_sx[c], kp_sy[c] = p.kp_sy[c];
+      memcpy(kp_q[c], p.kp_q[c], sizeof kp_q[c]);
+      kp_pw[c] = p.kp_pw[c], kp_ph[c] = p.kp_ph[c], kp_rw[c] = p.kp_rw[c], kp_rh[c] = p.kp_rh[c];
+      cur_rw[c] = p.cur_rw[c], cur_rh[c] = p.cur_rh[c];
+      cur_ux[c] = p.cur_ux[c], cur_uy[c] = p.cur_uy[c], cur_cw[c] = p.cur_cw[c], cur_ch[c] = p.cur_ch[c];
+      kp_ux[c] = p.kp_ux[c], kp_uy[c] = p.kp_uy[c], kp_cw[c] = p.kp_cw[c], kp_ch[c] = p.kp_ch[c];
+      scl[c] = p.scl[c];
+      mvpx[c] = p.mvpx[c], mvn[c] = p.mvn[c], mvtag[c] = p.mvtag[c], mvrow[c] = p.mvrow[c];
+      memcpy(tn_y[c], p.tn_y[c], sizeof tn_y[c]);
+      memcpy(tn_o[c], p.tn_o[c], sizeof tn_o[c]);
+    }
+    sc_on = p.sc_on, ks_on = p.ks_on;
+    memcpy(ks_r, p.ks_r, sizeof ks_r);
+    mv_dx = p.mv_dx, mv_dy = p.mv_dy;
+    tn_on = p.tn_on, tn_pk = p.tn_pk, ji_prec = p.ji_prec, tn_lo = p.tn_lo, tn_sh = p.tn_sh, tn_su = p.tn_su;
+    lm_on = p.lm_on, lm_pk = p.lm_pk, lm_t = p.lm_t, lm_nx = p.lm_nx, lm_ny = p.lm_ny, lm_v = p.lm_v;
+    // (the fits of a part that takes a kept part's blocks: this state's own,
+    // made at its first such part)
+    if (p.tm_on && !tm_on) tm_init();
+  }
+  void img_clear() {
+    planes_end();
+    npl = 0;
+    for (int c = 0; c < 4; c++) pl[c] = JPlane{}, kp[c] = nullptr, scl[c].Init(), mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr;
+    kp_nc = 0, kp_mode = 0, kp_tr = false, sc_on = ks_on = false, lm_v = nullptr, lm_on = lm_pk = false, tcon_ = false;
   }
 
   // --- the part's planes
-  template <class JI>
-  void planes_open(const JI& ji, short** coef) {
-    npl = ji.nc;
-    // the tables' size from the image's (as komla-jpeg; a cut image's from
-    // the blocks its scans reached), never shrinking
-    u64 total = 0;
-    for (int c = 0; c < npl; c++) total += ji.reached(c);
+  // a state's part of a part of total blocks (planes_open(); version 77,
+  // the chroma planes' state's too): its fits, its tables' rows, their pages
+  void state_open(u64 total, u64 all = 0) {
     // (version 60: a part of 16 times the blocks of the one before or more
     // starts the fits' sums again from their weights, as the first part
     // from the table's: those the small part left weigh as much as a large
@@ -1204,13 +1308,42 @@ struct JModel : Model<f_DEC, LV> {
     }
     fits_prev = total;
     if (!fits_on) fits_init();
-    int b = 64 - __builtin_clzll(total ? total : 1) + PJ_CAPD;
-    b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
+    state_caps(total, all);
+  }
+  // its tables' rows for total blocks (at most half of all's, if all), and
+  // their pages (state_open(); code_planes(), a part not split after all)
+  void state_caps(u64 total, u64 all) {
+    auto bits = [](u64 n) {
+      const int b = 64 - __builtin_clzll(n ? n : 1) + PJ_CAPD;
+      return b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
+    };
+    int b = bits(total);
+    // (version 77: a split part's two states, each by its own blocks and
+    // at most half the size the whole part's would take: an 8 MP 4:4:4
+    // photograph's peak 292 MB by their own, 224 so, version 76's 201;
+    // its archive 0.007 % larger)
+    if (all && b > bits(all) - 1) b = q_max(bits(all) - 1, PJ_CAPMIN);
     if (b > capb) {
       capb = b, this->v_ac.cap(b), this->v_ed.cap(b), this->v_dc.cap(b);
       this->v_ah.cap(b), this->v_eh.cap(b), this->v_dh.cap(b);
     }
     if (total >= kHugeMin) this->vhuge();
+  }
+  template <class JI>
+  void planes_open(const JI& ji, short** coef) {
+    npl = ji.nc;
+    // the tables' size from the image's (as komla-jpeg; a cut image's from
+    // the blocks its scans reached), never shrinking
+    u64 total = 0;
+    for (int c = 0; c < npl; c++) total += ji.reached(c);
+    img_total_ = total;
+    // (version 77: a part split, kSplitMin, by this state's luma and its
+    // chroma state's blocks; split_planes())
+    u64 cb = 0;
+    for (int c = 1; c < npl; c++) cb += (u64)ji.pw[c] * (u64)ji.ph[c];
+    split_ = npl > 1 && cb >= kSplitMin;
+    img_luma_ = ji.reached(0);
+    state_open(split_ ? img_luma_ : total, split_ ? total : 0);
     for (int c = 0; c < npl; c++) {
       JPlane& p = pl[c];
       p.w = ji.pw[c], p.h = ji.ph[c];
@@ -2753,6 +2886,85 @@ struct JModel : Model<f_DEC, LV> {
     code_planes(ji, coef);
     if (ji.shifted) planes_shift(ji, coef, true);
   }
+  // a plane of the part (code_planes()): coded by this state (version 77:
+  // a split part's luma plane by this one, its chroma planes by cw_, each
+  // row after the luma rows it reads, gate_)
+  void code_plane(int prec, int c, int keep) {
+    JPlane& P = pl[c];
+    // (version 15) the archive's first plane of each index with kVtMin
+    // blocks or more (version 16: and quantized finely, vfine()): its
+    // first eighth of rows (kVtMax blocks at most) coded by ac, ed and dc,
+    // which ah, eh and dh learn too (dry), the bits each would take
+    // counted over the second half of those rows; then
+    // each value family as the one of its two that took fewer, in this
+    // plane and the later ones of its index (komla-jpeg -3's contexts,
+    // finer, win on some images: a smooth photo at quality 99 4 % smaller;
+    // a smaller plane, a thumbnail's, takes ac, ed and dc, whose coarser
+    // contexts learn faster)
+    // (version 17) a plane of a sequence's frame (one that takes the frame
+    // before as context, and whose next one takes it: Motion JPEG's frames,
+    // a burst's photographs, a DICOM file's), among the first kVsN of its
+    // index: coded in its index's sets as last chosen (or ac, ed and dc),
+    // which the other ones learn too (dry), the bits each would take
+    // counted over the whole plane; then each value family as the one that
+    // took fewer, in the sequence's next frames, of any size or
+    // quantization (komla-jpeg -3's finer contexts learn slower: of a
+    // clip, the frame first tried takes ac, ed and dc, and a later one
+    // often the other: a clip of 30 frames 4.6 % smaller, a DICOM file of
+    // 120 colour frames 1.7 %)
+    const bool sq = keep == 1 && tcon_ && c < 4 && vsq_[c] < kVsN,
+               big = (u64)P.w * (u64)P.h >= kVtMin && vfine(P, prec),
+               known = c < 4 && vdec_[c][0] >= 0 && (big || (tcon_ && vsq_[c] > 0));
+    int tr = big && !known && !sq && c < 4 ? (P.h + 7) / 8 : 0;
+    if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
+    if (tr == 1) tr = 2;
+    for (int k = 0; k < 3; k++) vs_[k] = known ? vdec_[c][k] : 0;
+    vt_ = tr > 0 || sq;
+    if (vt_) this->valt_map();
+    for (int k = 0; k < 3; k++)
+      if (vs_[k] || sq) this->vtake(k);
+    this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
+    this->v_ah.dry = vt_ && !vs_[0], this->v_eh.dry = vt_ && !vs_[1], this->v_dh.dry = vt_ && !vs_[2];
+    if (sq) vmeter(true);
+    for (int by = 0; by < P.h; by++) {
+      if (tr && by == tr / 2) vmeter(true);
+      if (tr && by == tr) {
+        vs_[0] = vpick(this->v_ah.cost, this->v_ac.cost);
+        vs_[1] = vpick(this->v_eh.cost, this->v_ed.cost);
+        vs_[2] = vpick(this->v_dh.cost, this->v_dc.cost);
+        for (int k = 0; k < 3; k++)
+          if (vs_[k]) this->vtake(k);
+        // (kept unless nothing was metered: an image cut in the trial)
+        if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost)
+          for (int k = 0; k < 3; k++) vdec_[c][k] = (signed char)vs_[k];
+        vmeter(false);
+        vt_ = false;
+        this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
+      }
+      this->v_ac.boost(nblocks, tcon_), this->v_ed.boost(nblocks, tcon_), this->v_dc.boost(nblocks, tcon_);
+      this->v_ah.boost(nblocks, tcon_), this->v_eh.boost(nblocks, tcon_), this->v_dh.boost(nblocks, tcon_);
+      this->f_nz.rise(nblocks, tcon_), this->f_ne.rise(nblocks, tcon_), this->f_sd.rise(nblocks, tcon_), this->f_ctl.rise(nblocks, tcon_);
+      if (gate_ && c && !gate_->wait(q_min<i64>(pl[0].h, (i64)(by + 1) * P.sy))) err_raise("stopped");
+      if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
+      if (P.prow) tmp_row(c, by);
+      for (int bx = 0; bx < P.w; bx++) code_block(c, bx, by);
+      if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
+      nblocks += (u64)P.w;
+      if (gate_ && !c) gate_->raise(by + 1);
+    }
+    if (sq) {
+      if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost | this->v_ah.cost | this->v_eh.cost | this->v_dh.cost) {
+        vdec_[c][0] = (signed char)vpick(this->v_ah.cost, this->v_ac.cost);
+        vdec_[c][1] = (signed char)vpick(this->v_eh.cost, this->v_ed.cost);
+        vdec_[c][2] = (signed char)vpick(this->v_dh.cost, this->v_dc.cost);
+      }
+      vsq_[c]++;
+      vmeter(false);
+      vt_ = false;
+      this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
+      this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
+    }
+  }
   template <class JI>
   void code_planes(const JI& ji, short** coef) {
     planes_open(ji, coef);
@@ -2781,88 +2993,146 @@ struct JModel : Model<f_DEC, LV> {
         nblocks += (u64)pl[c].w * pl[c].h;
       }
     }
-    for (int c = 0; c < npl && !same; c++) {
-      JPlane& P = pl[c];
-      // (version 15) the archive's first plane of each index with kVtMin
-      // blocks or more (version 16: and quantized finely, vfine()): its
-      // first eighth of rows (kVtMax blocks at most) coded by ac, ed and dc,
-      // which ah, eh and dh learn too (dry), the bits each would take
-      // counted over the second half of those rows; then
-      // each value family as the one of its two that took fewer, in this
-      // plane and the later ones of its index (komla-jpeg -3's contexts,
-      // finer, win on some images: a smooth photo at quality 99 4 % smaller;
-      // a smaller plane, a thumbnail's, takes ac, ed and dc, whose coarser
-      // contexts learn faster)
-      // (version 17) a plane of a sequence's frame (one that takes the frame
-      // before as context, and whose next one takes it: Motion JPEG's frames,
-      // a burst's photographs, a DICOM file's), among the first kVsN of its
-      // index: coded in its index's sets as last chosen (or ac, ed and dc),
-      // which the other ones learn too (dry), the bits each would take
-      // counted over the whole plane; then each value family as the one that
-      // took fewer, in the sequence's next frames, of any size or
-      // quantization (komla-jpeg -3's finer contexts learn slower: of a
-      // clip, the frame first tried takes ac, ed and dc, and a later one
-      // often the other: a clip of 30 frames 4.6 % smaller, a DICOM file of
-      // 120 colour frames 1.7 %)
-      const bool sq = keep == 1 && tcon_ && c < 4 && vsq_[c] < kVsN,
-                 big = (u64)P.w * (u64)P.h >= kVtMin && vfine(P, ji.prec),
-                 known = c < 4 && vdec_[c][0] >= 0 && (big || (tcon_ && vsq_[c] > 0));
-      int tr = big && !known && !sq && c < 4 ? (P.h + 7) / 8 : 0;
-      if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
-      if (tr == 1) tr = 2;
-      for (int k = 0; k < 3; k++) vs_[k] = known ? vdec_[c][k] : 0;
-      vt_ = tr > 0 || sq;
-      if (vt_) this->valt_map();
-      for (int k = 0; k < 3; k++)
-        if (vs_[k] || sq) this->vtake(k);
-      this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
-      this->v_ah.dry = vt_ && !vs_[0], this->v_eh.dry = vt_ && !vs_[1], this->v_dh.dry = vt_ && !vs_[2];
-      if (sq) vmeter(true);
-      for (int by = 0; by < P.h; by++) {
-        if (tr && by == tr / 2) vmeter(true);
-        if (tr && by == tr) {
-          vs_[0] = vpick(this->v_ah.cost, this->v_ac.cost);
-          vs_[1] = vpick(this->v_eh.cost, this->v_ed.cost);
-          vs_[2] = vpick(this->v_dh.cost, this->v_dc.cost);
-          for (int k = 0; k < 3; k++)
-            if (vs_[k]) this->vtake(k);
-          // (kept unless nothing was metered: an image cut in the trial)
-          if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost)
-            for (int k = 0; k < 3; k++) vdec_[c][k] = (signed char)vs_[k];
-          vmeter(false);
-          vt_ = false;
-          this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
-        }
-        this->v_ac.boost(nblocks, tcon_), this->v_ed.boost(nblocks, tcon_), this->v_dc.boost(nblocks, tcon_);
-        this->v_ah.boost(nblocks, tcon_), this->v_eh.boost(nblocks, tcon_), this->v_dh.boost(nblocks, tcon_);
-        this->f_nz.rise(nblocks, tcon_), this->f_ne.rise(nblocks, tcon_), this->f_sd.rise(nblocks, tcon_), this->f_ctl.rise(nblocks, tcon_);
-        if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
-        if (P.prow) tmp_row(c, by);
-        for (int bx = 0; bx < P.w; bx++) code_block(c, bx, by);
-        if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
-        nblocks += (u64)P.w;
-      }
-      if (sq) {
-        if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost | this->v_ah.cost | this->v_eh.cost | this->v_dh.cost) {
-          vdec_[c][0] = (signed char)vpick(this->v_ah.cost, this->v_ac.cost);
-          vdec_[c][1] = (signed char)vpick(this->v_eh.cost, this->v_ed.cost);
-          vdec_[c][2] = (signed char)vpick(this->v_dh.cost, this->v_dc.cost);
-        }
-        vsq_[c]++;
-        vmeter(false);
-        vt_ = false;
-        this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
-        this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
-      }
-    }
-    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
-    this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
-    this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
-    vmeter(false);
+    // (version 77) a part of more than one plane whose chroma planes have
+    // kSplitMin blocks or more: its luma coded by this state and its chroma
+    // by another, in a thread of their own (split_planes()); but not one
+    // that takes the kept part's blocks as context (tcon_), whose chroma
+    // learns from its luma how well the kept blocks predict (a cut copy of
+    // a 1 MP 4:4:4 photograph after it: its Cb by the chroma state 75 %
+    // more; the photograph and seven encodings of it, four of which take
+    // the one before so, that copy among them, 0.40 % larger: PLAN.md
+    // section 16): then coded by this state alone, its tables the whole
+    // part's
+    if (split_ && tcon_) split_ = false, fits_prev = img_total_, state_caps(img_total_, 0);
+    if (split_ && !same)
+      split_planes(ji.prec, keep);
+    else
+      for (int c = 0; c < npl && !same; c++) code_plane(ji.prec, c, keep);
+    planes_end();
     if (ji.stitch && !same) edge_push(npl && pl[0].lft);
     if (keep) tmp_keep(keep);
     tmp_close();
     planes_close();
+  }
+  // (version 77) a split part's planes: the luma by this state, through
+  // lrc_, the chroma by cw_ (its own families, fits, errors and trials),
+  // through its own coder, in a thread (pj_split_thr: -t 1 none; or none
+  // could be made: after the luma), each row of blocks after the luma rows
+  // it reads (gate_). The two coders' streams are in memory, and in the
+  // run's: each one's length (5 bytes as they are), then each one's bytes,
+  // compressing after both are coded, decompressing read before either is.
+  // Compressing, an 8 MP 4:4:4 photograph at quality 99 took 9.9 s
+  // instead of 12.2 (its Cr plane, after Cb, coded alone), a 1 MP one
+  // 0.96 instead of 1.39, a 12.6 MP 4:2:0 one 2.3 instead of 2.7; 1 and
+  // 2 MP 4:2:0 ones 7 to 17 % faster, their archives up to 0.07 % larger
+  // (56 photographs: those of 16384 chroma blocks or more split 0.007 %
+  // larger, 8192 0.009 %). (Cb's and Cr's rows in turn, each after the
+  // luma rows it reads, took 7.6 s for the first, but 0.13 % more of the
+  // 56: the chroma contexts are both planes', and learn Cr best after all
+  // of Cb.)
+  static const u64 kSplitMin = 8192;
+  void split_planes(int prec, int keep) {
+    if (!cw_) cw_new();
+    if (!lrc_) lrc_ = (tc_rc<f_DEC>*)tc_map(sizeof(tc_rc<f_DEC>), "the luma's coder");
+    tc_rc<f_DEC>* rs[2] = {lrc_, cw_};
+    u8* volatile sb[2] = {nullptr, nullptr};  // (set after the setjmp)
+    ErrTrap t;
+    if (setjmp(t.jb)) {
+      // an error (the streams cut short, the luma's): the chroma's thread
+      // stopped, the part's planes the run's alone again, then the error on
+      const bool g = gate_ != nullptr;
+      cw_stop();
+      if (g) gs_.close();
+      gate_ = cw_->gate_ = nullptr;
+      this->rewire(this);
+      cw_->img_clear();
+      for (int i = 0; i < 2; i++) mem_free(sb[i]), mem_free(rs[i]->mem_take());
+      if (t.code != 1 && err_trap_) err_jump(*err_trap_, t.code);
+      err_raise_s(t.why);
+    }
+    err_push(t);
+    cw_->state_open(img_total_ - img_luma_, img_total_);
+    cw_->img_from(*this);
+    cw_->cw_prec_ = prec, cw_->cw_keep_ = keep, cw_->cw_err_ = 0;
+    if (!ENC) {
+      u64 n[2];
+      for (int i = 0; i < 2; i++) {
+        n[i] = 0;
+        for (int k = 0; k < 5; k++) n[i] = n[i] << 8 | this->plain_byte(0);
+      }
+      // (read as it comes: a damaged length cannot ask for more memory than
+      // the bytes there are)
+      for (int i = 0; i < 2; i++) {
+        sz room = 0;
+        for (u64 k = 0; k < n[i]; k++) {
+          if (k == room) {
+            room = room ? 2 * room : 1 << 16;
+            sb[i] = (u8*)mem_realloc(sb[i], room);
+          }
+          sb[i][k] = (u8)this->rc_Byte(0);
+        }
+      }
+      for (int i = 0; i < 2; i++) rs[i]->mem_open(sb[i], (sz)n[i]);
+    } else
+      for (int i = 0; i < 2; i++) rs[i]->mem_open(nullptr, 0);
+    for (int i = 0; i < 2; i++) {
+      const bool v = this->tc_verbose;
+      rs[i]->Init();
+      rs[i]->tc_verbose = v;
+      rs[i]->rc_Init();
+    }
+    this->rewire(lrc_);
+    thr_on_ = false;
+    if (pj_split_thr) {
+      gs_.open();
+      gate_ = cw_->gate_ = &gs_;
+      thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);  // (as the main thread's: Makefile)
+      if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
+    }
+    code_plane(prec, 0, keep);
+    err_pop(t);
+    if (thr_on_) {
+      thr_.join();
+      thr_on_ = false;
+    } else
+      cw_run(cw_);
+    if (gate_) gs_.close();
+    gate_ = cw_->gate_ = nullptr;
+    this->rewire(this);
+    for (int c = 1; c < npl; c++) pl[c] = cw_->pl[c];
+    cw_->img_clear();
+    if (cw_->cw_err_) {
+      for (int i = 0; i < 2; i++) mem_free(sb[i]), mem_free(rs[i]->mem_take());
+      err_raise_s(cw_->cw_why_);
+    }
+    if (ENC) {
+      sz n[2];
+      for (int i = 0; i < 2; i++) rs[i]->rc_Quit(), n[i] = rs[i]->mem_len();
+      for (int i = 0; i < 2; i++)
+        for (int k = 4; k >= 0; k--) this->plain_byte((u32)((u64)n[i] >> (8 * k) & 255));
+      for (int i = 0; i < 2; i++) {
+        const u8* p = rs[i]->mem_b;
+        for (sz k = 0; k < n[i]; k++) this->rc_Byte(p[k]);
+        mem_free(rs[i]->mem_take());
+      }
+    } else {
+      // (each stream's every byte read: no more, as the run's)
+      for (int i = 0; i < 2; i++)
+        if (rs[i]->inpptr < rs[i]->inpend) {
+          for (int j = 0; j < 2; j++) mem_free(sb[j]);
+          err_raise("corrupt stream: a part's %s stream has bytes after its end", i ? "chroma" : "luma");
+        }
+      for (int i = 0; i < 2; i++) mem_free(sb[i]), rs[i]->mem_open(nullptr, 0), rs[i]->memio = false;
+    }
+    for (int i = 0; i < 2; i++)
+      for (int s = 0; s < 32; s++) this->tc_bits[s] += rs[i]->tc_bits[s], this->tc_syms[s] += rs[i]->tc_syms[s];
+  }
+  // the sets' trial and meters off after a part's planes
+  void planes_end() {
+    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
+    this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
+    this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
+    vmeter(false);
   }
   static const u64 kVtMin = 4096;
   // version 51's predictions and contexts (JPlane::l51) in an image of this
@@ -2979,7 +3249,7 @@ struct JModel : Model<f_DEC, LV> {
     f.make(d, X);
     f.select(X);
     v = (u32)this->tree(f, nbits, ENC ? (int)v : 0);
-    this->tc_syms[this->tc_stage]++;
+    this->rco_->tc_syms[this->rco_->tc_stage]++;
     return v;
   }
 
@@ -3305,7 +3575,7 @@ struct JModel : Model<f_DEC, LV> {
       PJ_TR("L %d %d\n", j, pls);
       const int lsi = ucls * 49 + j;
       i32 val = vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
-      this->tc_syms[STG_AC]++;
+      this->rco_->tc_syms[STG_AC]++;
       cur[n] = (short)val;
       j_ls_set(T, n, val, q[n]);
       LS[lsi].update(val * q[n]);
@@ -3466,7 +3736,7 @@ struct JModel : Model<f_DEC, LV> {
         const i32 mu = (p6 + 3 * pbl) / 4, ev = (i32)(((i64)econf * 2 + q_abs(p6 - pbl)) * 2 / 5);
         i32 val = vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
         pv12 = 4 * q_abs(val) + 2 * pv1 + 1, pv1 = q_abs(val);
-        this->tc_syms[STG_ED]++;
+        this->rco_->tc_syms[STG_ED]++;
         cur[n] = (short)val;
         if (val) eleft--, act += q_abs(val);
         if (bsc) bs_add(8 * val - pbl, bl[i].e);
@@ -3662,7 +3932,7 @@ struct JModel : Model<f_DEC, LV> {
       // (version 43: the centre the fit's prediction, where there is one)
       const i32 mu = dav[5] ? dp[5] - 8 * pred_dc : p8;
       i32 r = vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
-      this->tc_syms[STG_DC]++;
+      this->rco_->tc_syms[STG_DC]++;
       i32 v = pred_dc + r;
       P.dcres[rc] = (i16)q_clamp<i32>(r, -32767, 32767);
       i32 v8 = 8 * v;
@@ -4553,7 +4823,7 @@ struct JModel : Model<f_DEC, LV> {
             lc[x] = v;
             r = v - pi;
           }
-          this->tc_syms[STG_LS]++;
+          this->rco_->tc_syms[STG_LS]++;
           cur[X] = v;
           if (!ENC) P[i][off[X]] = (word)(v << tz);
           rc[X] = (i16)q_clamp<i32>(r, -32767, 32767);

@@ -4,7 +4,8 @@
 usage: ftune.py FAMTUNE DUMPDIR [passes] [family...]
 
 FAMTUNE is the replayer (./mk.sh famtune), DUMPDIR what ./mk.sh dump
-wrote (a directory per file, a <family>.dump in each).  Each family is
+wrote (a directory per file, a <family>.dump in each, and a
+<family>.c.dump of a split image's chroma state: version 77).  Each family is
 tuned in a copy of FAMTUNE of its own, its patterns flipped a bit at a
 time, a flip kept when the family codes its dumps smaller (or as small with
 the bit now 0, but such ties only with a pattern that gains, as opt.pl
@@ -69,8 +70,13 @@ def export():
             a, l, o = pats[k]
             f.write('mdesc( %s, %s, "%s" );\n' % (k, o, data[a:a + l].decode()))
 
+# a family's dumps: of each run, its own (<fam>.dump) and, of an image whose
+# chroma planes a second state coded (version 77), that state's (<fam>.c.dump)
+def fam_dumps(fam):
+    return sorted(glob.glob(os.path.join(ddir, '*', fam + '.dump')) + glob.glob(os.path.join(ddir, '*', fam + '.c.dump')))
+
 def tune(fam):
-    dumps = sorted(glob.glob(os.path.join(ddir, '*', fam + '.dump')))
+    dumps = fam_dumps(fam)
     if not dumps:
         return fam, None, None
     mine = 'ftune_' + fam
@@ -161,7 +167,7 @@ def tune_logged(fam):
         return fam, None, None
 
 order = sorted((f for f in fams if not only or f in only),
-               key=lambda f: -sum(os.path.getsize(d) for d in glob.glob(os.path.join(ddir, '*', f + '.dump'))))
+               key=lambda f: -sum(os.path.getsize(d) for d in fam_dumps(f)))
 export()
 tot0 = tot1 = 0.0
 with ThreadPoolExecutor(max_workers=int(os.environ.get('J', '4'))) as ex:

@@ -23,6 +23,7 @@
 #include <io.h>
 #include <windows.h>
 #else
+#include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -39,6 +40,7 @@ inline void* operator new(size_t, void* p) noexcept { return p; }
 
 #include "err.inc"
 #include "mem.inc"
+#include "thr.inc"
 #include "cmbase.inc"
 #include "rcio.inc"
 #include "rc.inc"

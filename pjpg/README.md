@@ -7,7 +7,8 @@ model of their DCT coefficients (of a lossless or JPEG-LS image's samples: camer
 medical images), and codes every other byte with a byte model (a base64 block's decoded
 bytes rather than its text); `pjpg d` restores the file
 bit for bit. An input of 8 MB or more is cut, where an image starts, into segments coded as
-archives of their own, in threads (on four CPUs, 3.3 times as fast).
+archives of their own, in threads (on four CPUs, 3.3 times as fast), and a colour image's
+chroma is coded in a thread of its own beside its luma (an 8 MP photograph in 0.8 of the time).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -191,6 +192,17 @@ Version 76 recodes JPEG-LS images as CharLS writes them where T.87 and CharLS pa
 below 2^P - 1 (CharLS codes those as if it were 2^P - 1), scans with mapping tables and frames
 past 65535 samples a side; 478 files of every kind 135,602,764 bytes instead of 135,627,483
 (four JPEG-LS images of such a MAXVAL smaller, the rest the same).
+Version 77 codes a colour image's chroma (of 8,192 blocks or more: 1 MP at 4:4:4, 2 MP at
+4:2:0) by a second state of the model, in a thread of its own beside the luma, unless the
+image takes the one before it as context: compressing an 8 MP 4:4:4 photograph at quality 99
+took 9.8 s instead of 12.3 and decompressing it 10.1 instead of 12.6, a 1 MP one 0.91 and 1.01
+instead of 1.31 and 1.47, a 12.6 MP 4:2:0 one 2.2 and 2.3 instead of 2.5 and 2.7, a 48 MP
+4:2:0 one 7.0 and 7.0 instead of 8.2 and 8.4 (in CPU time up to 6 % more); 56 photographs
+0.009 % larger, 478 files of every kind 135,611,752 bytes instead of 135,602,764. The model's
+tables are now shared memory wherever threads may code, which spares the system the work
+that threads faulting in a private table's pages make for it: a 15 MB input of three
+photographs and two text files, in four segments, 11.3 s instead of 13.8, the system's time
+0.6 s instead of 2.3.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -342,17 +354,21 @@ JPEG-LS file interleaves its components: by components (CharLS) 41,700 to 32,571
 more than as bytes; so does a flat image, which JPEG-LS codes in runs (5000x40: 69 bytes
 against 50).
 
-Peak memory, compressing and decompressing: 116 and 111 MB for a 1.6 MB progressive 4:4:4
-image (komla-jpeg 174 and 214 MB), 91 and 87 MB for a 1.4 MB 4:2:0 one of 12.6 MP (136 and
-145 MB), 196 and 189 MB for a 4 MB one of 48 MP (300 and 355 MB), 26 and 25 MB for a 146 KB
-image (54 and 50 MB), 13 MB for a 1 KB one (15 MB); 240 and 222 MB for a 9.7 MB photograph
-with 46 KB of headers. A large image's value tables are on 2 MB pages, which saves 1 to 8 %
-of the time; the other set's tables only once a plane takes it, as a trial that keeps the
-first set reaches few of their pages (the 12.6 MP image took 162 and 158 MB, the 48 MP one
-271 and 264 MB). The
+Peak memory, compressing and decompressing (version 77): 106 and 101 MB for a 1.6 MB
+progressive 4:4:4 image (komla-jpeg 174 and 214 MB), 83 and 79 MB for a 1.4 MB 4:2:0 one of
+12.6 MP (136 and 145 MB), 187 and 180 MB for a 4 MB one of 48 MP (300 and 355 MB), 30 and 28
+MB for a 146 KB 4:2:2 image of 1 MP (54 and 50 MB), 13 MB for a 1 KB one (15 MB); 230 and
+220 MB for an 8 MP 4:4:4 photograph of 6.9 MB (version 76: 205 and 195). Each of a colour
+image's two states takes tables of at most half the rows the image's whole would; the second
+state's mixers and fits cost a 1 MP image about 5 MB. A large image's value tables are on 2 MB
+pages, which saves 1 to 8 % of the time, where the system makes them of shared memory (on
+Linux, `shmem_enabled`) or with `-t 1`, which maps them private; the other set's tables only
+once a plane takes it, as a trial that keeps the first set reaches few of their pages (the
+12.6 MP image took 162 and 158 MB, the 48 MP one 271 and 264 MB). The
 byte model's tables and the match model's are sized by the bytes the byte model codes, as
 the compressor guesses them (the input less its images' scans' data): before, an image of
-256 KB or more took the largest (the photograph 286 and 275 MB). Files coded as bytes take
+256 KB or more took the largest (a 9.7 MB photograph with 46 KB of headers 286 and 275 MB,
+then 240 and 222). Files coded as bytes take
 more than in komla-jpeg, whose byte model is smaller: 18 MB for 2 KB of text (15 MB), 75 to
 84 MB for 250 KB (69 MB).
 
@@ -396,8 +412,9 @@ pjpg t [-v] [-s] [-t N] IN        compress, decompress in memory, compare
 
 `-v` prints what each part of the model costs. Decompression writes its output only when the
 archive decodes completely and its CRC matches. `-t N` sets the threads that make or read a
-segmented archive's segments (default: one per CPU, 8 at most); the archive is the same
-whatever N is, since its cuts are the input's alone. Each thread takes the memory a run on
+segmented archive's segments (default: one per CPU, 8 at most), and `-t 1` codes a colour
+image's chroma after its luma rather than in a thread of its own beside it; the archive is
+the same whatever N is, since its cuts are the input's alone. Each thread takes the memory a run on
 its segment does (about 100 to 300 MB for a segment of photographs). `-s` makes one archive of the
 whole input, in one thread: each segment starts afresh, so the image after a cut loses the
 one before it as context, which costs a burst of photographs much (12 photographs of
@@ -632,7 +649,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x4C 0x03                       magic, format version 76, level 3
+"PJPG" 0x4D 0x03                       magic, format version 77, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -716,7 +733,14 @@ range-coded:
                 each index, with the set of contexts that took fewer bits over
                 them: version 15; only planes quantized finely: version 16;
                 in a sequence's first six frames both sets learning, the next
-                taking the one that coded the last in fewer: version 17), the
+                taking the one that coded the last in fewer: version 17; a
+                part of more than one plane whose chroma planes have 8,192
+                blocks or more, unless it takes the kept part's blocks as
+                context, by two states of the model, its luma by the run's
+                and its chroma by a second, the same for the run's every
+                such part, each through a range coder of its own, whose
+                streams follow as their lengths, 5 bytes each, most
+                significant first, then their bytes: version 77), the
                 nested images (each as a
                 JPEG part's contents), per scan the side information of the
                 scan writer (end-of-band decisions, then padding bits and tail;
@@ -862,8 +886,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 76 archives alone: it names an older archive's version and stops;
-version 75's pjpg (commit 904a252) reads version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 77 archives alone: it names an older archive's version and stops;
+version 76's pjpg (commit d1297ab) reads version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

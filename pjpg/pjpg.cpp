@@ -343,6 +343,8 @@ static int main1(int argc, char** argv) {
     } else
       return usage();
   }
+  pj_split_thr = nthr > 1;  // (a split part's chroma in a thread: jmodel.inc)
+  tc_shared(nthr > 1);      // (cmbase.inc)
   const char *fin = nullptr, *fout = nullptr;
   if (mode == 'a') {
     if (argc - i != 2) return usage();

@@ -141,6 +141,8 @@ static INLINE i64 tc_dump_get(const char *&p, const char *e) {
   return (i64)(u >> 1) ^ -(i64)(u & 1);
 }
 #ifdef H264P_DUMP
+//  (version 77: the chroma planes' state's families, ".c": their own files)
+static thread_local const char *tc_dump_sfx = "";
 //  (each family's own, for each model: R as its model starts; none for a
 //  decompressor's, fam null)
 struct tc_dump {
@@ -152,9 +154,9 @@ struct tc_dump {
     const char *dir = getenv("H264P_DUMP");
     if(!fam || !dir || !*dir)
       return;
-    size_t n = strlen(dir) + strlen(fam) + 8;
+    size_t n = strlen(dir) + strlen(fam) + strlen(tc_dump_sfx) + 8;
     char *fn = (char *)mem_alloc(n);
-    snprintf(fn, n, "%s/%s.dump", dir, fam);
+    snprintf(fn, n, "%s/%s%s.dump", dir, fam, tc_dump_sfx);
     f = fopen(fn, "ab");
     if(!f) {
       char why[256];

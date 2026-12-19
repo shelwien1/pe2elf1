@@ -250,10 +250,17 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // (kCtlLsCs, jls.inc's jl_cs); JPEG-LS scans that name a mapping table
 // (their samples its indices) and frames whose size an LSE of id 4 gives
 // (past 65535) recoded.
+// 77: a part of more than one plane whose chroma planes have 8192 blocks or
+// more (JModel::kSplitMin), unless it takes the kept part's blocks as
+// context, split: its luma coded by the run's state, its
+// chroma by a second one (JModel::cw_, with families, fits and trials of
+// its own, its tables each at most half the whole part's), each through a
+// coder of its own whose stream the archive holds after the two streams'
+// lengths (5 bytes each), the chroma in a thread of its own.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70).
-const u8 kVersion = 76, kVersionMin = 76;
+const u8 kVersion = 77, kVersionMin = 77;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -1125,6 +1132,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     return 0;
   }
   void Quit() {
+    this->cw_stop();  // (a split part's chroma thread, before what it reads goes)
     parser_free(jp), parser_free(jq), parser_free(jt);
     jp = jq = jt = nullptr;
     src.Quit(), ib.Quit(), blob.Quit();

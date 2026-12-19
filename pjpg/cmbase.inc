@@ -95,6 +95,23 @@ static inline sz tc_mapsize(sz n, bool pop) {
   (void)pop;
   return n;
 }
+// (Shared, not private, where threads may code (tc_shared(), from the
+// command line): a page that is read before it is written is then made
+// at the read, where a private one would map the zero page, and the
+// write after it copy that, which, with two threads coding (JModel's
+// split parts, version 77), makes the system stop the other CPU too, to
+// drop the zero page's mapping from it: a 1 MP colour photograph's coding
+// took 0.5 s more of the system's time so, and its faults were twice as
+// many. The system makes 2 MB pages of shared memory only where set to
+// (shmem_enabled), so a table on them (tc_huge()) is so only there.)
+#ifndef _WIN32
+static int tc_mapf = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+static void tc_shared(bool on) {
+  tc_mapf = (on ? MAP_SHARED : MAP_PRIVATE) | MAP_ANONYMOUS | MAP_NORESERVE;
+}
+#else
+static void tc_shared(bool) {}
+#endif
 static void* tc_map(sz n, const char* what = "a model table", bool pop = false) {
   void* p;
 #ifdef _WIN32
@@ -106,7 +123,7 @@ static void* tc_map(sz n, const char* what = "a model table", bool pop = false) 
   if (pop && n >= ((sz)1 << 21)) {
     //  (n rounded up to 2 MB pages, the mapping aligned to them)
     const sz H = (sz)1 << 21, m = n;
-    char* q = (char*)mmap(nullptr, m + H, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    char* q = (char*)mmap(nullptr, m + H, PROT_READ | PROT_WRITE, tc_mapf, -1, 0);
     if (q != (char*)MAP_FAILED) {
       char* a = (char*)(((uintptr_t)q + H - 1) & ~(uintptr_t)(H - 1));
       if (a > q) munmap(q, a - q);
@@ -115,7 +132,7 @@ static void* tc_map(sz n, const char* what = "a model table", bool pop = false) 
     }
   }
 #endif
-  p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  p = mmap(nullptr, n, PROT_READ | PROT_WRITE, tc_mapf, -1, 0);
   if (p == MAP_FAILED) p = nullptr;
 #endif
   if (!p && n >> 20) err_raise("cannot map %" PRIu64 " MB for %s", (u64)(n >> 20), what);

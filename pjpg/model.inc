@@ -202,6 +202,9 @@ struct Model : tc_rc<f_DEC> {
   PJ_VFAMS(H_VFAM)
 #undef H_VFAM
   ErrTrap* run_trap;
+  // (version 77) the range coder the families code through: this run's, or
+  // a part's stream of its own (rewire(); JModel's luma and chroma states)
+  tc_rc<f_DEC>* rco_;
   bool vhuge_;  // vhuge() done
   u8 vtook_;    // the other set's families a plane took (vtake()), by bit
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
@@ -228,6 +231,7 @@ struct Model : tc_rc<f_DEC> {
     PJ_VFAMS(H_VINIT)
 #undef H_VINIT
     run_trap = nullptr;
+    rco_ = this;
     vhuge_ = false, vtook_ = 0, primed_ = rated_ = false;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
@@ -315,13 +319,13 @@ struct Model : tc_rc<f_DEC> {
 #define H_SNAP(F)
 #endif
 #define H_MAP(F)                                                                     \
-  t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), f_##F.wire(t_##F, this); \
+  t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), f_##F.wire(t_##F, rco_); \
   if (primed_) f_##F.prime(jp_##F); else f_##F.rates(rated_);                        \
   H_SNAP(f_##F)
     PJ_FAMS(H_MAP)
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
-  t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, this); \
+  t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
   if (primed_) v_##F.prime(jp_##F);                                                  \
   else v_##F.rates(rated_);                                                          \
   H_SNAP(v_##F)
@@ -371,7 +375,20 @@ struct Model : tc_rc<f_DEC> {
     if (f == 1) tc_huge_now(t_eh);
     if (f == 2) tc_huge_now(t_dh);
   }
-  INLINE void stage(int s) { this->tc_stage = s; }
+  INLINE void stage(int s) { rco_->tc_stage = s; }
+  // (version 77) the families' coder from here on r (the families mapped
+  // later are wired to it too)
+  void rewire(tc_rc<f_DEC>* r) {
+    rco_ = r;
+#define H_RW(F) \
+  if (t_##F) f_##F.rc = r;
+    PJ_FAMS(H_RW)
+#undef H_RW
+#define H_VRW(F) \
+  if (t_##F) v_##F.rc = r;
+    PJ_VFAMS(H_VRW)
+#undef H_VRW
+  }
 
   // a tree of nbits decisions of family f (select()ed): v coded, or decoded
   template <class F>
@@ -461,7 +478,7 @@ struct Model : tc_rc<f_DEC> {
     c = byte_tree(f_bin, X, mb_, c);
     word_add(c);
     binpos_++;
-    this->tc_syms[this->tc_stage]++;
+    this->rco_->tc_syms[this->rco_->tc_stage]++;
     return c;
   }
   // a byte that both sides know already (a standard table's): only the
@@ -517,7 +534,7 @@ struct Model : tc_rc<f_DEC> {
     f_sd.select(X);
     bit = f_sd.bit(1, ENC && bit);
     sd_hist_[kind] = (sd_hist_[kind] * 2 + bit) & 3;
-    this->tc_syms[STG_SD]++;
+    this->rco_->tc_syms[STG_SD]++;
     return bit;
   }
 };

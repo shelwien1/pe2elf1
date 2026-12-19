@@ -46,6 +46,12 @@ struct CoroIo : Coroutine {
   uint64_t files;
   char note[512];
   uint past;  // the bytes read past the end (RcIo::get())
+  // (version 77) a stream in memory, not the coroutine's (JModel's luma and
+  // chroma streams): coding, into mem_b, which grows as it fills; decoding,
+  // from the bytes given (inpptr to inpend), their end the input's
+  bool memio;
+  uint8_t* mem_b;
+  size_t mem_n;  // (mem_b's room)
 
   void io_init() {
     eof = false;
@@ -54,6 +60,30 @@ struct CoroIo : Coroutine {
     files = 0;
     note[0] = 0;
     past = 0;
+    memio = false, mem_b = nullptr, mem_n = 0;
+  }
+  // in memory: coding, into a buffer of its own; decoding, from the n bytes
+  // at p (which stay the caller's)
+  void mem_open(const uint8_t* p, size_t n) {
+    if (memio && mem_b) mem_free(mem_b);
+    io_init();
+    memio = true;
+    inpptr = inpbeg = inpend = nullptr, outptr = outbeg = outend = nullptr;
+    if (p) inpptr = inpbeg = (byte*)p, inpend = (byte*)p + n;
+  }
+  // coding in memory: the bytes written, and the buffer given up (the
+  // caller's to mem_free())
+  size_t mem_len() const { return mem_b ? (size_t)(outptr - mem_b) : 0; }
+  uint8_t* mem_take() {
+    uint8_t* b = mem_b;
+    mem_b = nullptr, mem_n = 0, outptr = outbeg = outend = nullptr;
+    return b;
+  }
+  NOINLINE void mem_grow() {
+    const size_t k = mem_len(), n = mem_n ? 2 * mem_n : (size_t)1 << 16;
+    mem_b = (uint8_t*)mem_realloc(mem_b, n);
+    mem_n = n;
+    outbeg = mem_b, outptr = mem_b + k, outend = mem_b + n;
   }
 
   // a yield of code to the driver, which tells it something (above): the
@@ -126,11 +156,17 @@ struct CoroIo : Coroutine {
   }
   bool next_input() {
     if (eof) return false;
+    if (memio) return !(eof = true);
     wait(true);
     if (inpptr >= inpend) eof = true;  // a 0-length input: the end
     return !eof;
   }
-  void next_output() { wait(false); }
+  void next_output() {
+    if (memio)
+      mem_grow();
+    else
+      wait(false);
+  }
 
   // the stack a yield is about to copy out, against Coroutine::stk's room
   void before_yield() {
