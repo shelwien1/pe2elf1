@@ -222,6 +222,18 @@ images 20 to 123 bytes larger each (the second file's overhead); with `xz -9e` f
 DNG 11,758 smaller (its TIFF tables), the tar with text 49,203 larger. An archive made without
 `-r` is version 78's but for its version byte, and version 79 reads version 78's archives.
 
+Version 80 gives the byte model paq8px's record contexts: in binary data whose bytes repeat
+at one distance (a table's rows, a raster image's lines, an ICC profile's colour tables, an
+executable's structures), the bytes one and two records back stand in for contexts that serve
+text. Two JPEGs whose ICC profiles hold large tables other than 16-bit grids 18 and 11 %
+smaller (447,851 bytes to 368,426, 597,729 to 533,928), a 5D Mark III DNG 11,986 bytes smaller (its
+TIFF tables), an uncompressed TIFF 5.1 %, executables 2.6 to 2.8 %, a BMP 1.9 % smaller, a WAV
+2.4 % larger; `-r`'s RAW of a Pixel DNG, as bytes alone, 15 % smaller (58,630 to 49,761; `xz -9e`
+46,852); text and photographs as before (the 46 training and validation photographs one byte
+smaller). 478 files of every kind 135,300,561 bytes instead of 135,601,435 (50 smaller, 78
+larger by 449 bytes in all, 51 at most); the time the same within the noise of measuring it
+(instructions 0.4 to 0.9 % more on binary data, the same on photographs).
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -679,7 +691,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x4F 0x03                       magic, format version 79, level 3 (0x43 with -r)
+"PJPG" 0x50 0x03                       magic, format version 80, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -900,11 +912,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x4F 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x50 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x4F 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x50 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -915,7 +927,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x4F 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x50 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -928,9 +940,9 @@ range-coded:
                                        order; never stored
 ```
 
-`pjpg d` reads version 79 and 78 archives (an archive made without `-r` is version 78's but
-for its version byte) and no older: it names an older archive's version and stops;
-version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 80 archives and no older: it names an older archive's version and
+stops; version 79's pjpg (commit 51716b5) reads versions 79 and 78 (an archive it made
+without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

@@ -269,11 +269,17 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // written to a second file, RAW, in the input's order, for a stronger
 // general compressor to take; the decompressor reads them from it, as
 // context too (byte_known(): the match model's and the byte model's
-// history). An archive without -r is version 78's, which this reads too.
+// history). An archive without -r is version 78's, which 79 reads too.
+// 80: the byte model's records (Model::byte(), word_add()): a byte whose
+// last four places (five, at a distance of 32 or less) lie at one distance
+// r, the same r found five times in a row, gives the records' length; then,
+// in a line of more than 255 bytes or with a control byte among the last
+// 64, the contexts ab, wd, c5 and c6 take the bytes one and two records back
+// (tables, raster images, ICC profiles' CLUTs, executables' structures).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
-// version 70; 79's 78 and 79).
-const u8 kVersion = 79, kVersionMin = 78;
+// version 70; 79's 78 and 79, 80's version 80).
+const u8 kVersion = 80, kVersionMin = 80;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

@@ -5,7 +5,11 @@
 #  byte (256 none) and ml its length, sect, wd the word that ends here
 #  (hashed), col the column and ab the byte above it, lc the line's first
 #  byte that is not a blank, w2 the word before and this one (hashed), nd
-#  the distinct values among the last 64 bytes, by 4.
+#  the distinct values among the last 64 bytes, by 4. In a record (version
+#  80: binary data where a record length r was found, Model::byte()) ab is
+#  the byte r back, wd that byte and the one 2r back, c5 those two and the
+#  byte before (hashed), c6 the byte r back, the byte before and the place
+#  in the record (hashed).
 #  IDX/IDX-FORMAT.md is the format; ../../mk.sh regenerates MOD/l3/bin_h.inc
 #  and _p.inc from this file and family.inc.
 
