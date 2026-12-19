@@ -248,6 +248,20 @@ gray, with restart markers and the other way, 28 to 38 % smaller than before (11
 83,047 to 55,895), cut and damaged copies too (a damaged one with a gap of 42 bytes: 83,047 to
 55,926). No file of the 478 has such blocks: 42 bytes more in all (the decision).
 
+Version 82 lets lossless images continue earlier ones, as version 7 let a TIFF's JPEG strips
+and tiles. A DNG holds the sensor's samples in lossless JPEG tiles (the Pixel's 192 of 256x256,
+the 5D Mark III's 384), a TIFF in strips or tiles, and each was coded alone, its edges'
+samples predicted without the neighbours they have in the whole image. Now each such image is
+kept (its last two rows, and the latest's last samples of each row, with the model's errors and
+residuals there), and the next takes the rows above its first from the kept image whose last
+rows best continue it, and the samples left of its rows from the image before it where they
+continue them. The Pixel's DNG 11,091,370 bytes to 11,027,692 (-0.57 %), the 5D Mark III's
+19,652,212 to 19,519,384 (-0.68 %); as one archive (`-s`), whose tiles all continue each other,
+0.61 and 0.76 % smaller. Most of the gain is in the tiles' inner samples, as the model no longer
+learns from edges predicted without their neighbours. The 478 files 132,380 bytes smaller (DICOM
+files of lossless frames from 533 bytes larger to 362 smaller); instructions on a file of 24
+tiles 0.16 % more compressing, the same decompressing, and the memory the same.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -390,7 +404,8 @@ compressor finds they predict it (`version 10` coded each alone):
 | a still scene, 512x480, 12 bits, with noise | 10 | 2,399,228 | 2,328,931 | 2,192,698 | -8.61 % |
 
 Where the frames do not predict each other (a pan, CT slices 10 mm apart, a camera's DNG
-tiles, which share a frame) they are coded alone, for up to 3 bytes more each.
+tiles, which share a frame) they are coded without it, for up to 3 bytes more each (a DNG's
+tiles continue each other instead: version 82).
 
 A 300x100 RGB picture codes to the same size (its samples 32,528 bytes) whichever way the
 JPEG-LS file interleaves its components: by components (CharLS) 41,700 to 32,571, by lines
@@ -559,7 +574,11 @@ smaller than with none). Strips and tiles of one image continue each other: a pa
 row above its first from an earlier part (the compressor picks the one whose bottom row's
 pixels best continue its first row's) and the column left of its first from the part before
 it, so that GDAL's default strips of 16 rows take 813,619 bytes instead of 883,799, its tiles
-of 256x256 814,983 instead of 828,827 (the image as one JPEG: 811,497). Motion JPEG's frames
+of 256x256 814,983 instead of 828,827 (the image as one JPEG: 811,497). So do lossless strips
+and tiles (version 82: a DNG's): a lossless image takes the rows above its first from an
+earlier one (the compressor picks the one whose last rows best continue its first), and the
+samples left of its rows from the one before it, with the model's errors and residuals there.
+Motion JPEG's frames
 and a burst's photographs take the image before as context: where the next image has its
 frame, the compressor keeps an image, finds the motion to the next (in quarter pixels), and
 the model predicts that one's blocks from the kept one's pixels moved by it too (an AVI of 30
@@ -707,7 +726,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x51 0x03                       magic, format version 81, level 3 (0x43 with -r)
+"PJPG" 0x52 0x03                       magic, format version 82, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -891,7 +910,12 @@ range-coded:
                 samples are read in (the mosaic's row less it: a half, third
                 or quarter of it where one row holds several of the camera's;
                 version 5), the low bits zero in every sample, the bits the
-                samples use, then the samples row by row, each as its
+                samples use (version 82: then, for a group of all the
+                components read in whole rows, where a lossless image kept
+                has its form, how many kept images back the one whose last
+                rows are above its first is, 0 none, and where the one before
+                has its height, whether it is to its left), then the samples
+                row by row, each as its
                 difference from a prediction (version 4; version 35: with
                 predictions on the differences between components; version 36:
                 corrected by the mean of its errors in its context; version 37:
@@ -930,11 +954,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x51 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x52 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x51 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x52 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -945,7 +969,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x51 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x52 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -958,8 +982,8 @@ range-coded:
                                        order; never stored
 ```
 
-`pjpg d` reads version 81 archives and no older: it names an older archive's version and
-stops; version 80's pjpg (commit b9aced3) reads version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
+`pjpg d` reads version 82 archives and no older: it names an older archive's version and
+stops; version 81's pjpg (commit 26d609c) reads version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames

@@ -282,10 +282,19 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // (entropy.inc's zr_fits(), jwrite.inc's w_zm); an image's first such scan
 // codes whether any of its scans' blocks end so (kCtlZrl), and then each
 // such scan how (kCtlZrlM, walk_write()).
+// 82: lossless images that continue earlier ones (a TIFF's strips and
+// tiles, a DNG's): an image coded as one mosaic of all its components, of
+// whole rows, is kept (JModel::LlEdge: its last two rows, their
+// predictions' errors and the last's residuals, and while it is the latest
+// its rows' last samples'); a later one of its form codes the kept image
+// whose rows are above its first (kCtlLlA: the distance, 0 none) and
+// whether the latest is to its left (kCtlLlL), and takes them as its
+// samples' neighbours (code_ll_group(); the compressor's choices
+// ll_stitch_pick()).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
-// version 70; 79's 78 and 79, 80's 80, 81's version 81).
-const u8 kVersion = 81, kVersionMin = 81;
+// version 70; 79's 78 and 79, 80's 80, 81's 81, 82's version 82).
+const u8 kVersion = 82, kVersionMin = 82;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

@@ -1062,6 +1062,133 @@ struct JModel : Model<f_DEC, LV> {
   i32 tll_nl[LL_NK][16];
   i32 tll_err[LL_NK][LL_NP + LL_NPT + LL_ND + LL_NPX];
   bool ltm_on;
+  // version 82: lossless parts that continue earlier ones (a TIFF's
+  // strips and tiles, a DNG's). Each part coded as one mosaic of all its
+  // components, of whole rows (code_ll_group()), is kept (LlEdge): its
+  // last two rows, and while it is the latest, its rows' last kLlPad
+  // samples; a later part of its form may take the rows above its first
+  // from a kept part (ctl(kCtlLlA): the distance, 0 none) and the samples
+  // left of its rows from the latest (ctl(kCtlLlL): 1 or 0). The
+  // compressor picks those whose samples best continue the part's
+  // (ll_stitch_pick())
+  static constexpr int kLlPad = 10;                // code_ll_group()'s PAD
+  static constexpr int kLlNe = (LL_NP + LL_NPT + LL_ND + LL_NPX + 7) & ~7;  // its LL_NE
+  static constexpr int kLeN = 1024;                // the parts kept, at most
+  static constexpr sz kLeBytes = (sz)4 << 20;      // their bytes
+  struct LlEdge {
+    int n, per, M0, h0;
+    bool lst;  // it took the samples left of its rows from the part before
+    bool kon;  // it took the kept image as context (its predictions' order)
+    u16* b;    // its last row (M0 samples), then the row before
+    u16* be;   // their predictions' errors (M0 x kLlNe each)
+    i16* br;   // its last row's residuals
+    u16* rc;   // its rows' last kLlPad samples (h0 x kLlPad): the latest's
+    u16* re;   // their errors (h0 x kLlPad x kLlNe)
+    i16* rr;   // their residuals
+    sz bytes;
+  };
+  static sz le_col_bytes(int h0) { return (sz)h0 * kLlPad * (2 * sizeof(u16) + kLlNe * sizeof(u16)); }
+  static sz le_all_bytes(int M0, int h0) { return (sz)M0 * (2 * sizeof(u16) + 2 * kLlNe * sizeof(u16) + sizeof(i16)) + le_col_bytes(h0); }
+  LlEdge* le;  // a ring: le_n of them, the latest before le_at
+  int le_n, le_at;
+  sz le_bytes;
+  LlEdge& le_rec(int d) { return le[(le_at - d + kLeN) % kLeN]; }
+  void le_free_col(LlEdge& e) {
+    if (!e.rc) return;
+    mem_free(e.rc), mem_free(e.re), mem_free(e.rr);
+    const sz b = le_col_bytes(e.h0);
+    e.bytes -= b, le_bytes -= b, e.rc = nullptr, e.re = nullptr, e.rr = nullptr;
+  }
+  void le_free(LlEdge& e) {
+    le_free_col(e);
+    if (e.b) mem_free(e.b), mem_free(e.be), mem_free(e.br);
+    le_bytes -= e.bytes;
+    e.b = nullptr, e.be = nullptr, e.br = nullptr, e.bytes = 0;
+  }
+  void le_quit() {
+    if (!le) return;
+    while (le_n) le_free(le_rec(le_n)), le_n--;
+    mem_free(le);
+    le = nullptr;
+  }
+  bool le_fits_a(int d, int n, int per, int M0) {
+    const LlEdge& e = le_rec(d);
+    return e.b && e.n == n && e.per == per && e.M0 == M0;
+  }
+  bool le_fits_l(int n, int per, int h0) {
+    if (!le_n) return false;
+    const LlEdge& e = le_rec(1);
+    return e.rc && e.n == n && e.per == per && e.h0 == h0 && e.M0 % per == 0;
+  }
+  // the part just coded (n planes P of rows st, read as a mosaic of M0
+  // samples a row, h0 rows), kept: with its last two rows' errors e1, e2
+  // and its last row's residuals r1 (code_ll_group()'s rows, past their
+  // pads), its rows' last samples' errors re and residuals rr
+  void le_push(int n, int per, int M0, int h0, bool lst, bool kon, word* const* P, const sz* st, const u16* e1, const u16* e2, const i16* r1, const u16* re, const i16* rr) {
+    const sz bytes = le_all_bytes(M0, h0);
+    if (!le) {
+      le = (LlEdge*)mem_alloc(kLeN * sizeof(LlEdge));
+      memset(le, 0, kLeN * sizeof(LlEdge));
+    }
+    if (le_n) le_free_col(le_rec(1));
+    if (bytes > kLeBytes) return;
+    while (le_n && (le_n == kLeN || le_bytes + bytes > kLeBytes)) le_free(le_rec(le_n)), le_n--;
+    LlEdge& e = le[le_at];
+    e.n = n, e.per = per, e.M0 = M0, e.h0 = h0, e.lst = lst, e.kon = kon, e.bytes = bytes;
+    e.b = (u16*)mem_alloc((sz)2 * M0 * sizeof(u16));
+    e.be = (u16*)mem_alloc((sz)2 * M0 * kLlNe * sizeof(u16));
+    e.br = (i16*)mem_alloc((sz)M0 * sizeof(i16));
+    e.rc = (u16*)mem_alloc((sz)h0 * kLlPad * sizeof(u16));
+    e.re = (u16*)mem_alloc((sz)h0 * kLlPad * kLlNe * sizeof(u16));
+    e.rr = (i16*)mem_alloc((sz)h0 * kLlPad * sizeof(i16));
+    memcpy(e.be, e1, (sz)M0 * kLlNe * sizeof(u16)), memcpy(e.be + (sz)M0 * kLlNe, e2, (sz)M0 * kLlNe * sizeof(u16));
+    memcpy(e.br, r1, (sz)M0 * sizeof(i16));
+    memcpy(e.re, re, (sz)h0 * kLlPad * kLlNe * sizeof(u16)), memcpy(e.rr, rr, (sz)h0 * kLlPad * sizeof(i16));
+    for (int r = 0; r < 2; r++)
+      for (int X = 0; X < M0; X++) e.b[(sz)r * M0 + X] = P[X % n][(sz)(h0 - 1 - r) * st[X % n] + X / n];
+    for (int y = 0; y < h0; y++)
+      for (int j = 0; j < kLlPad; j++) {
+        const int X = M0 - kLlPad + j;
+        e.rc[(sz)y * kLlPad + j] = P[X % n][(sz)y * st[X % n] + X / n];
+      }
+    le_bytes += bytes;
+    le_at = (le_at + 1) % kLeN, le_n++;
+  }
+  // compressing: the kept part whose last two rows best continue the
+  // part's first two (the sum of the differences of the samples two rows
+  // apart, as a camera's mosaic repeats), taken if nearer than the rows of
+  // mid (md) the part has above it otherwise: rows of other tiles are still
+  // nearer (two DNGs' tiles 0.034 % smaller than taking the nearest only
+  // where its sum is at most 3/2 of that of the part's own rows 0..3 two
+  // apart, the guard of md 0.003 % smaller than none); and whether the
+  // latest's last samples continue the part's first of each row (a period
+  // apart), taken where their differences' sum is at most four times that
+  // of its own samples a period on (3/2 times 0.004 % larger, any 0.013 %)
+  void ll_stitch_pick(word* const* P, const sz* st, int n, int per, int M0, int h0, i64 md, bool any_a, bool any_l, int& da, int& dl) {
+    auto S = [&](int y, int X) -> i64 { return P[X % n][(sz)y * st[X % n] + X / n]; };
+    const int r2 = h0 < 2 ? h0 : 2;
+    if (any_a) {
+      i64 mm = 0, best = -1;
+      for (int r = 0; r < r2; r++)
+        for (int X = 0; X < M0; X++) mm += q_abs64(S(r, X) - md);
+      for (int d = 1; d <= le_n; d++) {
+        if (!le_fits_a(d, n, per, M0)) continue;
+        const u16* b = le_rec(d).b;
+        i64 s = 0;
+        for (int r = 0; r < r2; r++)
+          for (int X = 0; X < M0 && (best < 0 || s < best); X++) s += q_abs64(S(r, X) - b[(sz)(1 - r) * M0 + X]);
+        if (best < 0 || s < best) best = s, da = d;
+      }
+      if (best >= mm) da = 0;
+    }
+    if (any_l && M0 >= 2 * per) {
+      const u16* r = le_rec(1).rc;
+      i64 self = 0, s = 0;
+      for (int y = 0; y < h0; y++)
+        for (int j = 0; j < per; j++) self += q_abs64(S(y, j) - S(y, j + per)), s += q_abs64(S(y, j) - r[(sz)y * kLlPad + kLlPad - per + j]);
+      dl = s <= 4 * self;
+    }
+  }
   // --- the part's
   JPlane pl[4];
   int npl;
@@ -1111,6 +1238,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int k = 0; k < 8; k++)
       for (int j = 0; j <= 2 * kLsT; j++) lsr_w[k][j] = j < 2 * kLsT ? 8192 : 0;
     lk_nc = 0, lk2_nc = 0, ltm_on = false;
+    le = nullptr, le_n = le_at = 0, le_bytes = 0;
     img_total_ = img_luma_ = 0, split_ = false, cw_ = nullptr, cw_is_ = false;
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
@@ -1195,6 +1323,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < lk_nc; c++) mem_free(lk[c]);
     for (int c = 0; c < lk2_nc; c++) mem_free(lk2[c]);
     lk_nc = 0, lk2_nc = 0;
+    le_quit();
     edges_quit();
     if (tm_on) {
       for (auto& f : tls) f.Quit();
@@ -4111,7 +4240,7 @@ struct JModel : Model<f_DEC, LV> {
   template <class JI>
   void code_ll_group(const JI& ji, short** pl, const int* cs, const int n, short** K, short** K2) {
     const int w = ji.bw[cs[0]], h0 = ji.bh[cs[0]], pt = ji.llpt[cs[0]];
-    const int M0 = w * n, PAD = 10;
+    const int M0 = w * n, PAD = kLlPad;
     const u64 T = (u64)M0 * (u64)h0;  // the samples
     word* P[4];
     sz st[4];
@@ -4167,6 +4296,31 @@ struct JModel : Model<f_DEC, LV> {
     }
     const int lsh = bits > 10 ? bits - 10 : 0;
     const i32 mid = 1 << (bits - 1), maxv = (1 << bits) - 1;
+    // (version 82) the rows above the first and the samples left of each
+    // row from earlier parts (LlEdge), or not: the compressor's choices
+    // (ll_stitch_pick()), coded where a kept part has the part's form
+    const bool st_on = ji.stitch && !nr && !pln && M == M0 && n == ji.nc;
+    int da = 0, dl = 0;
+    if (st_on && le_n) {
+      bool any_a = false;
+      for (int d = 1; d <= le_n && !any_a; d++) any_a = le_fits_a(d, n, per, M0);
+      const bool any_l = le_fits_l(n, per, h0);
+      if (ENC) ll_stitch_pick(P, st, n, per, M0, h0, (i64)mid << tz, any_a, any_l, da, dl);
+      if (any_a) {
+        const i64 t = this->ctl(kCtlLlA, da);
+        if (t < 0 || t > le_n || (t && !le_fits_a((int)t, n, per, M0))) err_raise("corrupt stream: a lossless image continuing image %lld before it", (long long)t);
+        da = (int)t;
+      }
+      if (any_l) {
+        const i64 t = this->ctl(kCtlLlL, dl);
+        if (t < 0 || t > 1) err_raise("corrupt stream: a lossless image continuing its left by %lld", (long long)t);
+        dl = (int)t;
+      }
+    }
+    auto st_cl = [tz, maxv](u16 v) -> i32 {
+      const i32 s = (i32)(v >> tz);
+      return s < maxv ? s : maxv;
+    };
     // (version 18) a near-lossless JPEG-LS image: each sample one of the
     // values T.87's decoder can give it there, the lattice of steps of
     // Q = 2 NEAR + 1 from a prediction Px (the median corrected by its
@@ -4243,10 +4397,29 @@ struct JModel : Model<f_DEC, LV> {
     Buf<i32> sb;
     Buf<i16> rsb;
     sb.Init(), rsb.Init();
-    sb.resize((sz)4 * RS), rsb.resize((sz)3 * RS);
+    sb.resize((sz)6 * RS), rsb.resize((sz)3 * RS);
     i32* srow[3] = {sb.data() + PAD, sb.data() + RS + PAD, sb.data() + 2 * RS + PAD};
     i32* mrow = sb.data() + 3 * RS + PAD;
     for (int X = -PAD; X < M + PAD; X++) mrow[X] = mid;
+    // (version 82) the kept part's last row and the one before, above the
+    // first: at their ends the samples of the part kept before it (if it
+    // continued that one to its left) and of the one after it (if that one
+    // continued it), else their own last of each colour
+    i32* arow[2] = {sb.data() + 4 * RS + PAD, sb.data() + 5 * RS + PAD};
+    const u16* lrc = dl ? le_rec(1).rc : nullptr;
+    if (da) {
+      const LlEdge& e = le_rec(da);
+      const LlEdge* ea = e.lst && da < le_n ? &le_rec(da + 1) : nullptr;
+      const LlEdge* eb = da > 1 && le_rec(da - 1).lst ? &le_rec(da - 1) : nullptr;
+      for (int r = 0; r < 2; r++) {
+        i32* a = arow[r];
+        for (int X = 0; X < M; X++) a[X] = st_cl(e.b[(sz)r * M0 + X]);
+        for (int k = 1; k <= PAD; k++) {
+          a[-k] = ea ? st_cl(ea->b[(sz)r * ea->M0 + ea->M0 - k]) : a[(per - k % per) % per];
+          a[M - 1 + k] = eb ? st_cl(eb->b[(sz)r * eb->M0 + k - 1]) : a[M - 1 + k - per * ((k + per - 1) / per)];
+        }
+      }
+    }
     i16* rrow[2] = {rsb.data() + PAD, rsb.data() + RS + PAD};
     const i16* zrow = rsb.data() + 2 * RS + PAD;
     // (version 37) each prediction's errors (eighths, to 65535) in rows y
@@ -4271,6 +4444,36 @@ struct JModel : Model<f_DEC, LV> {
     memset(esb.data(), 0, (sz)(ner + 1) * LL_NE * RS * sizeof(u16));
     for (int q = 0; q < ner; q++) erow[q] = esb.data() + (sz)LL_NE * ((sz)q * RS + PAD);
     ezrow = esb.data() + (sz)LL_NE * ((sz)ner * RS + PAD);
+    // (version 82) the kept part's last two rows' errors (of its
+    // predictions in this part's order: its kept image as context or not
+    // as this one) and its last row's residuals, above the first (0 at
+    // their ends); the latest's rows' last samples', left of the rows; this
+    // part's, kept as its rows are coded
+    static_assert((int)LL_NE == (int)kLlNe, "a sample's errors");
+    const bool st_keep = st_on && !ji.cut && h0 >= 2 && M0 >= PAD && le_all_bytes(M0, h0) <= kLeBytes;
+    Buf<u16> aeb, kre;
+    Buf<i16> arb, krr;
+    aeb.Init(), kre.Init(), arb.Init(), krr.Init();
+    const u16* aer[2] = {ezrow, ezrow};
+    const i16* aru = rsb.data() + 2 * RS + PAD;  // (zrow)
+    if (da) {
+      const LlEdge& e = le_rec(da);
+      arb.resize((sz)RS);
+      memset(arb.data(), 0, (sz)RS * sizeof(i16));
+      memcpy(arb.data() + PAD, e.br, (sz)M * sizeof(i16));
+      aru = arb.data() + PAD;
+      if (e.kon == (K != nullptr)) {
+        aeb.resize((sz)2 * LL_NE * RS);
+        memset(aeb.data(), 0, (sz)2 * LL_NE * RS * sizeof(u16));
+        for (int r = 0; r < 2; r++) {
+          u16* d = aeb.data() + (sz)LL_NE * ((sz)r * RS + PAD);
+          memcpy(d, e.be + (sz)r * M0 * LL_NE, (sz)M * LL_NE * sizeof(u16));
+          aer[r] = d;
+        }
+      }
+    }
+    const bool lerr = dl && le_rec(1).kon == (K != nullptr);
+    if (st_keep) kre.resize((sz)h0 * PAD * LL_NE), krr.resize((sz)h0 * PAD);
     // per sample of the row, where it is in its plane (kNone: past a cut
     // image's cut, or past the image's last sample)
     const sz kNone = ~(sz)0;
@@ -4351,17 +4554,26 @@ struct JModel : Model<f_DEC, LV> {
       const i32* kc = K ? krow[y % 3] : nullptr;
       const i32* ku = K && y ? krow[(y + 2) % 3] : kc;
       const i32* kd = K && y + 1 < h ? krow[(y + 1) % 3] : kc;
-      const i32* u1 = y ? srow[(y + 2) % 3] : mrow;
-      const i32* u2 = y > 1 ? srow[(y + 1) % 3] : u1;
+      const i32* u1 = y ? srow[(y + 2) % 3] : da ? arow[0] : mrow;
+      const i32* u2 = y > 1 ? srow[(y + 1) % 3] : da ? arow[y ^ 1] : u1;
       i16* rc = rrow[y & 1];
-      const i16* ru = y ? rrow[(y & 1) ^ 1] : zrow;
+      const i16* ru = y ? rrow[(y & 1) ^ 1] : aru;
       u16* ec = erow[y % ner];
-      const u16* eu = y ? erow[(y + ner - 1) % ner] : ezrow;
+      const u16* eu = y ? erow[(y + ner - 1) % ner] : aer[0];
       // (version 38) a mosaic's samples above of its colour: row y-2's
-      const u16* ea = mosaic ? (y > 1 ? erow[(y + ner - 2) % ner] : ezrow) : eu;
+      const u16* ea = mosaic ? (y > 1 ? erow[(y + ner - 2) % ner] : aer[y ^ 1]) : eu;
       memset(rc - PAD, 0, (sz)RS * sizeof(i16));
+      if (lrc) {
+        const LlEdge& e = le_rec(1);
+        for (int k = 1; k <= PAD; k++) rc[-k] = e.rr[(sz)y * PAD + PAD - k];
+        if (lerr) memcpy(ec - (sz)PAD * LL_NE, e.re + (sz)y * PAD * LL_NE, (sz)PAD * LL_NE * sizeof(u16));
+      }
       // left of the row: the row above's first samples of each colour
-      for (int k = 1; k <= PAD; k++) cur[-k] = u1[(per - k % per) % per];
+      // (version 82: or the latest part's row's last samples)
+      if (lrc)
+        for (int k = 1; k <= PAD; k++) cur[-k] = st_cl(lrc[(sz)y * PAD + PAD - k]);
+      else
+        for (int k = 1; k <= PAD; k++) cur[-k] = u1[(per - k % per) % per];
       {
         // (a cut image's samples past the cut are not coded: zero, as the
         // compressor checked, cut_dead_zero())
@@ -4879,7 +5091,18 @@ struct JModel : Model<f_DEC, LV> {
       // right of the row: its last samples of each colour
       for (int k = 1; k <= PAD; k++) cur[M - 1 + k] = cur[M - 1 + k - per * ((k + per - 1) / per)];
       nsamp += (u64)M;
+      if (st_keep) {
+        memcpy(kre.data() + (sz)y * PAD * LL_NE, ec + (sz)(M - PAD) * LL_NE, (sz)PAD * LL_NE * sizeof(u16));
+        memcpy(krr.data() + (sz)y * PAD, rc + M - PAD, (sz)PAD * sizeof(i16));
+      }
     }
+    // (version 82) kept for a later part to continue (else the latest's
+    // last samples are no longer the part's before)
+    if (st_keep)
+      le_push(n, per, M0, h0, dl != 0, K != nullptr, P, st, erow[(h - 1) % ner], erow[(h - 2) % ner], rrow[(h - 1) & 1], kre.data(), krr.data());
+    else if (st_on && le_n)
+      le_free_col(le_rec(1));
+    aeb.Quit(), kre.Quit(), arb.Quit(), krr.Quit();
     esb.Quit();
     sb.Quit(), rsb.Quit(), offs.Quit(), ksb.Quit(), k2b.Quit(), lsb.Quit(), lsx.Quit();
 #undef LL_IX
