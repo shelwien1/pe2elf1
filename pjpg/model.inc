@@ -81,11 +81,12 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // kCtlZrl, kCtlZrlM, version 81: a sequential scan's blocks ending their zeros with ZRLs,
 // and how, PjCoro::walk_write(); kCtlLlA, kCtlLlL, version 82: the lossless image a lossless
 // image continues below, whether it continues the one before to its left, JModel::code_ll_group();
-// kCtlVh, version 83: whether a plane's values take its exact values' histograms, JModel::code_planes())
+// kCtlVh, version 83: whether a plane's values take its exact values' histograms, JModel::code_planes();
+// kCtlVo, version 85: whether a plane's values take komla-jpeg -3's contexts from its first row, JModel::code_planes())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVo, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps)

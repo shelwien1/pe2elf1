@@ -305,11 +305,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // prediction, and the sign the share at the one side against the other
 // (jv_fam::hset_dc(), hsign()): JPEGs saved again 0.2 to 2.6 % smaller
 // than with version 83.
+// 85: a JPEG part codes for each plane whether its values take komla-jpeg
+// -3's finer contexts (ah, eh and dh) from its first row, with no trial
+// (kCtlVo, JModel::code_planes()); the compressor's, where many of its
+// blocks of eight nonzero AC values or more are one before them again
+// (vo_share()): screenshots of text, charts, 5 to 14 % smaller.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
-// version 84).
-const u8 kVersion = 84, kVersionMin = 84;
+// 84, 85's version 85).
+const u8 kVersion = 85, kVersionMin = 85;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

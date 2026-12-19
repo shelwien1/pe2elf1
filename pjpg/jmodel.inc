@@ -1035,6 +1035,10 @@ struct JModel : Model<f_DEC, LV> {
   // of them are known
   i32 vlq_[4][64];
   u8 vlr_;
+  // (version 85) this part's planes' flags: whether each one's values take
+  // komla-jpeg -3's contexts (ah, eh and dh) from its first row, with no
+  // trial (code_planes(), vo_share())
+  bool vof_[4];
   u32* vh(int c, int n) { return vh_ + ((sz)(c & 3) * 64 + (sz)n) * JH_N; }
   // (version 84, the DC's: a histogram of its values, jd_bin(), after
   // each component's 64)
@@ -1438,6 +1442,7 @@ struct JModel : Model<f_DEC, LV> {
     // made at its first such part)
     if (p.tm_on && !tm_on) tm_init();
     memcpy(vhf_, p.vhf_, sizeof vhf_);
+    memcpy(vof_, p.vof_, sizeof vof_);
     vh_open();
   }
   // (version 83) how much the values of a plane show the lattice of an
@@ -1484,6 +1489,47 @@ struct JModel : Model<f_DEC, LV> {
     }
     free(h);
     return N ? S / N : 0;
+  }
+  // (version 85) how many of a plane's blocks of kVoNz nonzero AC values or
+  // more (N, the first kVoCap of them) are one before them again exactly, in
+  // thousandths of N: glyphs, icons and lines drawn again (a screenshot's
+  // text, a chart; a photograph's none). A block of fewer values is no
+  // sign: those repeat by chance (of a smooth grey ramp's blocks of one
+  // value or more, 27 %; of its blocks of eight or more, none)
+  static const i64 kVoNz = 8, kVoMinN = 256, kVoShare = 250;
+  static const sz kVoCap = (sz)1 << 20;
+  static bool vo_dense(const short* s) {
+    int n = 0;
+    for (int k = 1; k < 64; k++) n += s[k] != 0;
+    return n >= kVoNz;
+  }
+  static i64 vo_share(const JPlane& P, i64& N) {
+    N = 0;
+    const sz nb = (sz)P.w * (sz)P.h;
+    sz n = 0;
+    for (sz b = 0; b < nb && n < kVoCap; b++) n += vo_dense(P.coef + b * 64);
+    if (n < (sz)kVoMinN) return 0;
+    sz cap = 1024;
+    while (cap < 2 * n) cap *= 2;
+    u32* t = (u32*)calloc(cap, sizeof(u32));  // (hashes, 0 none: 8 MB at most)
+    if (!t) return 0;
+    i64 r = 0;
+    for (sz b = 0; b < nb && (sz)N < n; b++) {
+      const short* s = P.coef + b * 64;
+      if (!vo_dense(s)) continue;
+      N++;
+      u32 h = 2166136261u;
+      for (int k = 0; k < 64; k++) h = (h ^ (u16)s[k]) * 16777619u;
+      h |= 1;
+      sz i = (sz)(h ^ h >> 16) & (cap - 1);
+      while (t[i] && t[i] != h) i = (i + 1) & (cap - 1);
+      if (t[i])
+        r++;
+      else
+        t[i] = h;
+    }
+    free(t);
+    return r * 1000 / N;
   }
   void vh_make() {
     vh_ = (u32*)calloc((sz)4 * 64 * JH_N + (sz)4 * JD_N, sizeof(u32));
@@ -3142,6 +3188,13 @@ struct JModel : Model<f_DEC, LV> {
     if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
     if (tr == 1) tr = 2;
     for (int k = 0; k < 3; k++) vs_[k] = known ? vdec_[c][k] : 0;
+    // (version 85) a plane whose flag is on: ah, eh and dh from its first
+    // row, no trial (code_planes())
+    if (c < 4 && vof_[c]) {
+      tr = 0;
+      for (int k = 0; k < 3; k++) vs_[k] = 1;
+      this->valt_map();
+    }
     vt_ = tr > 0 || sq;
     if (vt_) this->valt_map();
     for (int k = 0; k < 3; k++)
@@ -3244,6 +3297,35 @@ struct JModel : Model<f_DEC, LV> {
         const i64 t = this->ctl(kCtlVh, v);
         if (t < 0 || t > 1) err_raise("corrupt stream: a plane's histogram flag %lld", (long long)t);
         vhf_[c] = t;
+      }
+    }
+    // version 85: each plane's flag (kCtlVo), whether its values take ah,
+    // eh and dh, komla-jpeg -3's finer contexts, from its first row, with
+    // no trial (code_plane()). The compressor's: a plane of kVoMinN blocks
+    // of kVoNz nonzero AC values or more, of which kVoShare thousandths or
+    // more are one before them again (vo_share()). The trial picks ac, ed
+    // and dc for such a plane (its first rows, few glyphs yet, often show
+    // none again, and the finer contexts learn slower), but they learn what
+    // is drawn again: a screenshot of text at quality 75 14 % smaller, a
+    // terminal's at 4:4:4 5.1 %, a chart 8.7 %, mma.jpg 0.14 %; the other
+    // planes of 478 files the same within 3 bytes. (On for a share of 100
+    // thousandths: mma.jpg's chroma too, 220 bytes fewer, but a screenshot
+    // of code, 136, 0.7 % larger. Every plane's on: of the 478 files, 0.38 %
+    // larger, small images to 7.7 %. On for 250 thousandths of the blocks
+    // of one nonzero AC value or more: a smooth grey ramp 0.26 % larger, a
+    // raw file's previews 3.9 KB.)
+    for (int c = 0; c < 4; c++) {
+      vof_[c] = false;
+      if (c < npl && !same) {
+        i64 v = 0;
+        if (ENC) {
+          i64 n;
+          const i64 s = vo_share(pl[c], n);
+          v = n >= kVoMinN && s >= kVoShare;
+        }
+        const i64 t = this->ctl(kCtlVo, v);
+        if (t < 0 || t > 1) err_raise("corrupt stream: a plane's context set flag %lld", (long long)t);
+        vof_[c] = t;
       }
     }
     // (version 77) a part of more than one plane whose chroma planes have
