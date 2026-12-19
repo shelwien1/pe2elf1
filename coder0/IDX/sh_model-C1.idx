@@ -43,7 +43,7 @@ Number NWk,    1,1!101000001010101000
 Number RKinc,  1,1!010000100011011
 Number kStep,  1,1!0010011010111100101
 Number kMin,   1,1!1001000010101011000000
-Number kMax,   1,1!001101100001000
+Number kMax,   1,1!001110010111000
 
 Const 0
 
@@ -65,14 +65,14 @@ Number G2_k,   1,0!100000011000011
 
 Const 0
 
-Number stP_min,1,1!001100000111000
+Number stP_min,1,1!001001000101010
 
 Number leak1,  1,1!0110101101110110
 Number leak2,  1,1!1111011100000011
 
 Const 0
 
-Number mwP0,   1,1!100111111000011
+Number mwP0,   1,1!011101111010011
 
 Const 0
 
@@ -89,7 +89,7 @@ Number M2_u,  1,0!11111101011
 Number M2_x,  1,0!11010110110   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
 Number NWu,   1,0!001100000100100000000
 Number RUinc, 1,0!111110101000100010
-Number uStep, 1,0!1111000010111111000
+Number uStep, 1,0!1011010011000100010
 Number uMin,  1,0!1100010111
 Number uMax,  1,0!10100101011011110100000
 Number vMin,  1,0!1111001100                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
@@ -107,9 +107,9 @@ Number vStep, 1,0!001001111010000000
 Number G2_v,  1,0!000000110
 Number G3_v,  1,0!01000000000000000000
 Number G4_v,  1,0!00010000001
-Number R0_v,  1,0!00000000
+Number R0_v,  1,0!00000101
 
-Number UVH, 1,0!010001000000
+Number UVH, 1,0!001110111000
 
 Const 0
 
@@ -128,7 +128,7 @@ Const 0
 # stepMax_eff = stepMax*(1 + AGAx/(1 + age/B)) on the mw (AGAm) and K (AGAk)
 # steps and on the u/v ray clip (AGAu, AGAv per axis); AGAx/256, 0 = plain
 # limit.  B = AGB/16 updates (64 = 4 updates) for mw and K, AGBuv/16 for u/v.
-Number AGAu,   1,0!100011101010
+Number AGAu,   1,0!011010110000
 Number AGAv,   1,0!010000000000   # cloned from AGAu (u and v used to share it)
 Number AGAm,   1,0!000001111110
 Number AGAk,   1,0!000001000101
@@ -142,3 +142,15 @@ Const 0
 # E2E for mw and K, E2Euv for the u/v axes.
 Number E2E,    1,0!100000000
 Number E2Euv,  1,0!011001010   # cloned from E2E (u/v used to share it with mw and K)
+
+Const 0
+
+# surprise-scaled retention (Counter::C_Update): the decay of the hit-count
+# rate is wr0*g*(1 + SURPA/256*f(p_o)), of the miss-count rate
+# wr1*g*(1 + SURPB/256*f(p_o)); 0 = plain retention
+!Number SURPA,  1,0!0000000000
+!Number SURPB,  1,0!0000000000
+
+# additive pseudo-counts of the cell's q0 = (n0+PC0)/(n0+n1+PC0+PC1), /1024
+!Number PC0,    1,0!000000000000
+!Number PC1,    1,0!000000000000

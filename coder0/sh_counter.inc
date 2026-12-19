@@ -60,6 +60,19 @@ template<class CP> struct Counter {
     float K;       // exp(k_state.val), or the fixed K
   };
 
+  // CSH: an additive shared tier of the output-shaping parameters, one per
+  // coarser context: mw_x = cell + shared, ln K = cell + shared (clamped to
+  // the cell's boxes), both trained on the same gradient by their own
+  // updaters.  sh = 0: the plain cell.
+  struct Shared {
+    ParamUpdater<Config_MW> mw;
+    ParamUpdater<Config_K>  k;
+    ParamUpdater<Config_U>  u;
+    ParamUpdater<Config_V>  v;
+    uint age;
+    void Init() { mw.Init(0.0f); k.Init(0.0f); u.Init(0.0f); v.Init(0.0f); u.R = 0.0f; v.R = 0.0f; age = 0; }
+  };
+
   static float st( const float p_ ) {
     float p = p_ * 0.999998f + 0.000001f;
     return ::st_schraudolph(p);   // the bit-difference stretch of schrau.inc, no division
@@ -99,15 +112,21 @@ template<class CP> struct Counter {
 
   // The prediction (P(bit==0) in .pK) and its intermediates; the caller
   // keeps the struct for C_Update()
-  Pred PredictF() const {
+  Pred PredictF( const Shared* sh = 0 ) const {
     Pred r;
-    r.mws = sq(mw_state.val);
+    float mwx = mw_state.val, ky = k_state.val;
+    if( sh ) {
+      if( CSH&2 ) mwx = clamp( mwx + sh->mw.val, CP::MWXLO, CP::MWXHI );
+      if( CSH&1 ) ky  = clamp( ky + sh->k.val, CP::KYLO, CP::KYHI );
+    }
+    r.mws = sq(mwx);
     const float cur_mw = Config_MW::minVal + CP::MWspan * r.mws;
-    r.K = this->cur_K();
+    r.K = expf(ky);
 
-    float n_sum = n[0] + n[1] + 1e-8f;
+    // additive pseudo-counts PC0/PC1 (a prior that never decays; 0 = off)
+    float n_sum = (n[0] + CP::PC0) + (n[1] + CP::PC1) + 1e-8f;
     r.inv_n = 1.0f / n_sum;
-    r.q0    = n[0] * r.inv_n;
+    r.q0    = (n[0] + CP::PC0) * r.inv_n;
     r.p_mix = r.q0 * (1.0f - cur_mw) + CP::mwP0 * cur_mw;
     r.stP   = st(r.p_mix);
     r.z     = r.K * r.stP;
@@ -124,7 +143,7 @@ template<class CP> struct Counter {
   // logit output, i.e. (p_final - [bit==0]) * dz_final/dz.  The cell's own
   // error is e = pK - [bit==0]; the gradient uses (1-E2E)*e + E2E*ef, the
   // curvature stays the cell's own.  E2E = 0 ignores ef (bit-identical).
-  void C_Update( const int bit, const Pred& pr, const float g = 1.0f, const float ef = 0.0f ) {
+  void C_Update( const int bit, const Pred& pr, const float g = 1.0f, const float ef = 0.0f, Shared* sh = 0 ) {
     const float pK = pr.pK;
     float sign = 1.0f - float(bit + bit); 
 
@@ -134,6 +153,8 @@ template<class CP> struct Counter {
     float agd   = 1.0f / (1.0f + float(age) * CP::AGiB);
     float agduv = 1.0f / (1.0f + float(age) * CP::AGiBuv);
     if( age != ~0u ) age++;
+    float agds = 1.0f;
+    if( sh ) { agds = 1.0f / (1.0f + float(sh->age) * CP::AGiB); if( sh->age != ~0u ) sh->age++; }
 
     // Logit-domain chain.  z = K*st(p_mix) and pK = sq(z), so the loss
     // gradient w.r.t. z is pK - [bit==0] = -e_o with e_o = sign*p_o, p_o the
@@ -158,8 +179,9 @@ template<class CP> struct Counter {
     // what the previous update's post-step pair was, recomputed rather than
     // kept in the cell)
     float cur_wr[2];
-    cur_wr[0] = expf(clamp(wr0_state.val + wr1_state.val, CP::UVLO, CP::UVHI));
-    cur_wr[1] = expf(clamp(wr0_state.val - wr1_state.val, CP::UVLO, CP::UVHI));
+    const float shu = (sh && (CSH&4)) ? sh->u.val : 0.0f, shv = (sh && (CSH&4)) ? sh->v.val : 0.0f;
+    cur_wr[0] = expf(clamp(wr0_state.val + shu + wr1_state.val + shv, CP::UVLO, CP::UVHI));
+    cur_wr[1] = expf(clamp(wr0_state.val + shu - wr1_state.val - shv, CP::UVLO, CP::MISSHI));
 
     // from PredictF(): sigma(mw), mw, K, q0 and the prior mix
     const float mws = pr.mws;
@@ -189,12 +211,15 @@ template<class CP> struct Counter {
     float inv_n_sum2 = inv_n_sum * inv_n_sum;
     float inv_n_sum3 = inv_n_sum2 * inv_n_sum;
 
-    float dq0_dn0 = n[1] * inv_n_sum2;
-    float dq0_dn1 = -n[0] * inv_n_sum2;
+    // q0 = (n0+PC0)/(n0+n1+PC0+PC1): the same derivative forms in the
+    // shifted counts (the traces dn/dwr are unchanged by a constant shift)
+    const float n0p = n[0] + CP::PC0, n1p = n[1] + CP::PC1;
+    float dq0_dn0 = n1p * inv_n_sum2;
+    float dq0_dn1 = -n0p * inv_n_sum2;
 
-    float d2q0_dn02 = -2.0f * n[1] * inv_n_sum3;
-    float d2q0_dn12 =  2.0f * n[0] * inv_n_sum3;
-    float cross = (n[0] - n[1]) * inv_n_sum3;
+    float d2q0_dn02 = -2.0f * n1p * inv_n_sum3;
+    float d2q0_dn12 =  2.0f * n0p * inv_n_sum3;
+    float cross = (n0p - n1p) * inv_n_sum3;
 
     // Chain to the two wr parameters through the traces, then LOGWR: to
     // log coordinates u_j = ln(wr_j), dz/du = dz/dwr * wr and d2z/du2 =
@@ -224,6 +249,11 @@ template<class CP> struct Counter {
     // trust region. Reduces to the diagonal path when the guard trips.
     wr0_state.Accum(eeuv * g_u, e_o * g_u, h_d, g);
     wr1_state.Accum(eeuv * g_v, e_o * g_v, h_d, g);
+    if( sh && (CSH&4) ) {
+      float agsu = 1.0f + CP::AGAu * agds, agsv = 1.0f + CP::AGAv * agds;
+      sh->u.Update(eeuv * g_u, e_o * g_u, h_d, -CSHBU, CSHBU, g, Config_U::stepMax * agsu);
+      sh->v.Update(eeuv * g_v, e_o * g_v, h_d, -CSHBU, CSHBU, g, Config_V::stepMax * agsv);
+    }
 
     // XHESS: exact rotated cross diagonal h_uv = h00 - h11 (MIXTR-free part),
     // exposed through the signed shaper XHW with its own clip (G2_u/v are 0
@@ -266,7 +296,7 @@ template<class CP> struct Counter {
     // (measured 26-37% of wr updates) while the stored coordinates drift.
     {
       float t0 = clamp(wr0_state.val + wr1_state.val, CP::UVLO, CP::UVHI);
-      float t1 = clamp(wr0_state.val - wr1_state.val, CP::UVLO, CP::UVHI);
+      float t1 = clamp(wr0_state.val - wr1_state.val, CP::UVLO, CP::MISSHI);
       float nu = 0.5f * (t0 + t1);
       float nv = 0.5f * (t0 - t1);
       wr0_state.val = nu;
@@ -291,6 +321,9 @@ template<class CP> struct Counter {
       float h_xm = d2z_dmw2 * (f1m * f1m) + dz_dmw * f2m;
       mw_state.Update(ee * g_xm, e_o * g_xm, e_o * (c2 * (g_xm * g_xm) + h_xm), CP::MWXLO, CP::MWXHI, g,
                       Config_MW::stepMax * (1.0f + CP::AGAm * agd));
+      if( sh && (CSH&2) )
+        sh->mw.Update(ee * g_xm, e_o * g_xm, e_o * (c2 * (g_xm * g_xm) + h_xm), -CSHBM, CSHBM, g,
+                      Config_MW::stepMax * (1.0f + CP::AGAm * agds));
     }
 
     // --- 3. Update K parameter ---
@@ -300,18 +333,38 @@ template<class CP> struct Counter {
       const float zk = pr.z;
       k_state.Update(ee * zk, e_o * zk, e_o * (c2 * (zk * zk) + zk), CP::KYLO, CP::KYHI, g,
                      Config_K::stepMax * (1.0f + CP::AGAk * agd));
+      if( sh && (CSH&1) )
+        sh->k.Update(ee * zk, e_o * zk, e_o * (c2 * (zk * zk) + zk), -CSHBK, CSHBK, g,
+                     Config_K::stepMax * (1.0f + CP::AGAk * agds));
     }
 
 
     // --- 4. Update the derivative states for the NEXT cycle using NEW parameter weights ---
-    cur_wr[0] = expf(clamp(wr0_state.val + wr1_state.val, CP::UVLO, CP::UVHI));
-    cur_wr[1] = expf(clamp(wr0_state.val - wr1_state.val, CP::UVLO, CP::UVHI));
+    {
+      const float su = (sh && (CSH&4)) ? sh->u.val : 0.0f, sv = (sh && (CSH&4)) ? sh->v.val : 0.0f;
+      cur_wr[0] = expf(clamp(wr0_state.val + su + wr1_state.val + sv, CP::UVLO, CP::UVHI));
+      cur_wr[1] = expf(clamp(wr0_state.val + su - wr1_state.val - sv, CP::UVLO, CP::MISSHI));
+    }
     
     // The retention weights (1 - decay_rate) for an observation of weight
     // g: the count of the symbol that occurred (n[bit]) decays by wr0's,
     // the other by wr1's, and every trace of n_i decays with n_i.
-    float w0_retention = 1.0f - cur_wr[0]*g;
-    float w1_retention = 1.0f - cur_wr[1]*g;
+    // Surprise-scaled retention: the decay of rate j is wr_j*g*sf_j with
+    // sf_j = 1 + A_j*f(p_o), f = p_o (SURPF 0) or the surprisal -ln(1-p_o)
+    // (SURPF 1); A_0 = SURPA for the hit count, A_1 = SURPB for the miss
+    // count.  The RTRL injections carry the same factor (dp_o/dn ignored).
+    // A = 0 is the plain retention bit for bit (the 0.05 floor cannot bind
+    // there: wr <= UVHI).
+    float sfj[2] = { 1.0f, 1.0f };
+    if( CP::SURPA != 0.0f || CP::SURPB != 0.0f ) {
+      float fo = p_o;
+      if( SURPF==1 ) fo = -logf( fmaxf( 1.0f - p_o, 1e-6f ) );
+      if( SURPF==2 ) fo = p_o*p_o;
+      sfj[0] = 1.0f + CP::SURPA * fo;
+      sfj[1] = 1.0f + CP::SURPB * fo;
+    }
+    float w0_retention = fmaxf( 1.0f - cur_wr[0]*g*sfj[0], 0.05f );
+    float w1_retention = fmaxf( 1.0f - cur_wr[1]*g*sfj[1], 0.05f );
 
     const float ret[2] = { (bit == 0) ? w0_retention : w1_retention,
                            (bit == 0) ? w1_retention : w0_retention };
@@ -330,8 +383,8 @@ template<class CP> struct Counter {
     for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) {
       const bool inj = ( j == sel[i] );
       rn[i][j]  = ret[i];
-      dw[i][j]  = inj ? n[i] * g : 0.0f;
-      dww[i][j] = inj ? 2.0f * rt.w[i][j] * g : 0.0f;
+      dw[i][j]  = inj ? n[i] * g * sfj[j] : 0.0f;
+      dww[i][j] = inj ? 2.0f * rt.w[i][j] * g * sfj[j] : 0.0f;
     }
     for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) {
       rt.ww[i][j] = rt.ww[i][j] * rn[i][j] - dww[i][j];

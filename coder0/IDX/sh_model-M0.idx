@@ -19,22 +19,22 @@ Index Cx
  cx: cxt, b&00000000  # bit-tree node: b& merges node bits counted from the leading 1 (0 = keep)
 
 # --- weight / bias seeds and boxes --------------------------------------
-Number W0,    1,0!011001111010100   # initial w (weight of p1), /32768
-Number Wclip, 1,0!000100000110   # |W| box in logit coordinates, /256
-Number Bclip, 1,0!00010010110   # |b| box, /256
+Number W0,    1,0!000110011110101   # initial w (weight of p1), /32768
+Number Wclip, 1,0!000010010100   # |W| box in logit coordinates, /256
+Number Bclip, 1,0!00001100011   # |b| box, /256
 Number Pmin,  1,0!101001111100011   # input probability clip, /(SCALE<<16)
 
 Const 0
 
 # --- ParamUpdater of W: newton.inc scalings ------------------------------
 Number M1w,   1,0!1111111111000010000   # momentum_D = 1 - M1w/(SCALE<<9)
-Number M2w,   1,0!10010000100000000   # momentum_R = 1 - M2w/(SCALE<<11)
-Number NWw,   1,0!1001000000000010100   # step gain NW = NWw/(SCALE<<9)
+Number M2w,   1,0!00100100001000000   # momentum_R = 1 - M2w/(SCALE<<11)
+Number NWw,   1,0!0010010000000000110   # step gain NW = NWw/(SCALE<<9)
 Number INCw,  1,0!010100000000000100   # Newton damping inc = INCw/(SCALE<<11)
 Number STEPw, 1,0!1110000100100000000   # step clip = STEPw/(SCALE<<8)
 Number G2w,   1,0!1100010   # curvature clip = G2w/32
 Number DCw,   1,0!001001100   # D clip = DCw/16
-Number RCw,   1,0!000000010000000   # R clip = RCw/16
+Number RCw,   1,0!000000001000000   # R clip = RCw/16
 Number NAGw,  1,0!1   # 1: Nesterov look-ahead (step from momentum_D*D_new - g)
 
 Const 0
@@ -42,7 +42,7 @@ Const 0
 # --- ParamUpdater of the bias --------------------------------------------
 Number M1b,   1,0!1111111100010011001
 Number M2b,   1,0!00100001010110100
-Number NWb,   1,0!11111101000001100000
+Number NWb,   1,0!10111101110001001000
 Number INCb,  1,0!010010101100110010
 Number STEPb, 1,0!1111101000001100000
 Number G2b,   1,0!0000000
@@ -59,11 +59,26 @@ Const 0
 # AGAx/256, 0 = plain limit.  B = AGB/16 updates (64 = 4 updates).
 Number AGAw,   1,0!001111001101
 Number AGAb,   1,0!000111000010
-Number AGB,    1,0!0000001000
+Number AGB,    1,0!0000000100
 
 Const 0
 
 # --- A2 end-to-end objective (sh_mix2.inc Update) --------------------------
 # The W and b gradients use (1-E2E)*(own error) + E2E*(final error chained
 # through the SSE to the mixed logit), E2E/256; the curvature stays own.
-Number E2E,    1,0!011010010
+Number E2E,    1,0!011101100
+
+Const 0
+
+# --- mixer log gain (sh_mix2.inc MIXG): z = exp(gamma)*(w*s1+(1-w)*s2) + b,
+# gamma in +-GBOX/256; its ParamUpdater, cloned from the bias's
+Number GBOX,  1,0!0001001101
+Number M1g,   1,0!1111111100010011001
+Number M2g,   1,0!00101101110110111
+Number NWg,   1,0!11111101000001100000
+Number INCg,  1,0!010010101100110010
+Number STEPg, 1,0!1111101000001100000
+Number G2g,   1,0!0000000
+Number DCg,   1,0!001011000
+Number RCg,   1,0!101010110011001
+Number NAGg,  1,0!1

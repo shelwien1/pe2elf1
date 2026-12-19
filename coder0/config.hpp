@@ -60,6 +60,9 @@ struct CP_NAME {
   // error chained to this cell.
   static const float E2E;      // mw and K
   static const float E2Euv;    // the u/v axes
+  // surprise-scaled retention (hit / miss count), and the miss-rate top
+  static const float SURPA, SURPB, MISSHI;
+  static const float PC0, PC1;   // additive pseudo-counts of q0
 
 #ifdef CP_SSE
   // SSE stage (sh_SSE.inc): the knobs, clamped here so that the SSE only
@@ -219,6 +222,11 @@ set AGiB   = 16.0f/float(CPX(AGB) < 1 ? 1 : CPX(AGB));   // never divides by 0
 set AGiBuv = 16.0f/float(CPX(AGBuv) < 1 ? 1 : CPX(AGBuv));
 set E2E    = clamp( float(CPX(E2E))/256, 0.0f, 1.0f );
 set E2Euv  = clamp( float(CPX(E2Euv))/256, 0.0f, 1.0f );
+set SURPA  = float(CPX(SURPA))/256;
+set PC0    = float(CPX(PC0))/1024;
+set PC1    = float(CPX(PC1))/1024;
+set SURPB  = float(CPX(SURPB))/256;
+set MISSHI = (MISSB & CPX(MISSBIT)) ? CP_NAME::VHI : CP_NAME::UVHI;
 #undef set
 
 #ifdef CP_SSE

@@ -94,6 +94,13 @@ template<class CP, int N> struct MixN : MixN_X<(N-1)*(N-2)/2> {
     this->InitX();
   }
 
+  void Init0() {   // every input at the same weight
+    for( int k=0; k<M; k++ ) W[k].Init( 0.0f );
+    b.Init( 0.0f );
+    age = 0;
+    this->InitX();
+  }
+
   // z[i] = logit of P(bit==0) of input i
   Pred Mix( const float (&z)[N] ) const {
     Pred r;

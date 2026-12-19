@@ -76,8 +76,15 @@ template<class CP> struct SSE {
     if( CP::UPD==1 ) { c0.C_Update(bit, pr.pr0, 1.0f, ef*pr.sh0); c1.C_Update(bit, pr.pr1, 1.0f, ef*pr.sh1); }
     else {
       float g0 = 1.0f-pr.wt, g1 = pr.wt;
-      c0.C_Update( bit, pr.pr0, g0<CP::UPMIN ? CP::UPMIN : g0, ef*pr.sh0 );
-      c1.C_Update( bit, pr.pr1, g1<CP::UPMIN ? CP::UPMIN : g1, ef*pr.sh1 );
+      // SSE_SINGLE: the event weight g already scales the cell's loss, so
+      // the end-to-end error enters unscaled (one interpolation factor, not two)
+      float e0 = ef*pr.sh0, e1 = ef*pr.sh1;
+      if( SSE_SINGLE ) {
+        e0 = ( pr.pr0.z > -CP::ZMAX && pr.pr0.z < CP::ZMAX ) ? ef : 0.0f;
+        e1 = ( pr.pr1.z > -CP::ZMAX && pr.pr1.z < CP::ZMAX ) ? ef : 0.0f;
+      }
+      c0.C_Update( bit, pr.pr0, g0<CP::UPMIN ? CP::UPMIN : g0, e0 );
+      c1.C_Update( bit, pr.pr1, g1<CP::UPMIN ? CP::UPMIN : g1, e1 );
     }
   }
 };

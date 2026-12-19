@@ -102,3 +102,8 @@ book1          wcc386         book1wcc
 
 276789         265187         543284 // full tune pass
 276859         264917         543007 // 
+
+276878         264911         543080 // 068 as delivered, rebuilt with gcc 13.3 (gc.sh)
+276540         259384         537300 // 068r2 A: G0 global + T0 depth SSE tiers in a learned blend (B0), mixer node/mid W,b tiers + log gain, C0 output curve Q0, C0 shared lnK/mw tier; constants untouched
+276138         258365         535703 // 068r2 A: + two optv refit passes (default build) -1.35%
+275790         251415         528229 // 068r2 B option: A + T1 byte-context SSE tiers (c2>>6,c1>>6),(c2>>4,c1>>4),(c2>>2,c1>>2) x node, blend per node, T1/B1 refit -2.71%

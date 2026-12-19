@@ -91,6 +91,40 @@
 //   [0,1] (a leak above 1 overflows the traces, and clip() of inf differs
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
+// -------------------------------------------------------------
+// 068r2 (2026-12), from coder0_component_improvements_r2.md, measured on
+// book1 / wcc386 / book1wcc (baseline 276878 / 264911 / 543080 = 1084869;
+// full table in R2-RESULTS.md).  The model stays S0[node](M0(C0,C1)): every
+// addition below pools what a component already sees, or exposes a cell's
+// own state, and adds no context the component did not have.
+//   SSE stage   S0[node] is one tier of a learned logit blend (B0, MixN,
+//               one cell): + G0, a global row (no context), + T0, a row per
+//               bit depth (a function of the node).  Each tier trains on the
+//               full final error (B0_FULL; the blend share is worse
+//               untuned).  NB per tier: S0 5, G0 11, T0 13.
+//   C0 output   the shared calibration curve of r1 (Q0 cells), rows by
+//               "only one symbol coded so far" in the C0 cell (C0seen[]).
+//   mixer       MIXSH: additive node tier of W and b (W_eff = W + W_node);
+//               MIXAGE 6: a second additive tier at (c2>>6, c1>>6, node);
+//               MIXG: per-cell log gain of the blended logit, |gamma| <=
+//               GBOX/256 (Config_G, own updater knobs).
+//   C0 cell     CSH: additive shared tier of ln K and the mw logit per
+//               (c1, node), trained on the same gradient.
+//   SSE cells   SSE_SINGLE (r1): one interpolation factor on the E2E error.
+//   knobs       G0/Q0/T0/T1 (cloned from S0) and B0/B1 (cloned from M0) are
+//               their own IDX bundles; refit with optv.pl (two passes).
+// Tested and off by default (code kept, 0 = identical stream):
+//   surprise-scaled retention SURPA/SURPB (all forms +0.01..+0.3%),
+//   additive pseudo-counts PC0/PC1 (+), MISSB miss-rate top (+),
+//   CALIB1 C1 output curve, MIXAGE 1-3 (C0 age tiers in the mixer),
+//   SLOPE (unit / clamped slope in the E2E chain), CSH&4 (u/v tier),
+//   TMC 1/2 (blend per node / per depth).
+// Outside the model (more SSE context), measured as an option: NYT/YTSPEC,
+//   T1 tiers keyed by top bits of c2/c1 (R2-RESULTS.md, track B), blended
+//   by B1 instead of B0, so the default stream does not depend on T1/B1:
+//   CXXEXTRA='-DNYT=3 -DYTSPEC={{2,2,1},{4,4,1},{6,6,1}} -DTMC=1' ./gc.sh
+// -------------------------------------------------------------
+
 // C library headers
 #include <stdlib.h>
 #include <cstdio>
@@ -149,6 +183,12 @@ static const float iSCALE = 1.0f/SCALE;
 #include "MOD/sh_model-C1_p.inc"
 #include "MOD/sh_model-S0_p.inc"
 #include "MOD/sh_model-M0_p.inc"
+#include "MOD/sh_model-G0_p.inc"
+#include "MOD/sh_model-Q0_p.inc"
+#include "MOD/sh_model-T0_p.inc"
+#include "MOD/sh_model-T1_p.inc"
+#include "MOD/sh_model-B0_p.inc"
+#include "MOD/sh_model-B1_p.inc"
 
 // Table() element counts of the tuning build (IDX-FORMAT.md sec.9)
 static inline unsigned long long tbl_n( unsigned long long n ) { return n; }
@@ -213,6 +253,80 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 }
 
 
+// --- Component-improvement variants (compile-time; 0 = the baseline) ---
+#ifndef MISSB
+#define MISSB 0          // bit mask C0=1 C1=2 S0=4: the miss rate's top is the v box's vMax
+#endif
+#define C0_MISSBIT 1
+#define C1_MISSBIT 2
+#define S0_MISSBIT 4
+#define G0_MISSBIT 8
+#define Q0_MISSBIT 16
+#define T0_MISSBIT 32
+#define T1_MISSBIT 64
+#ifndef SURPF
+#define SURPF 0          // surprise function of the retention scaling: 0 p_o, 1 -ln(1-p_o), 2 p_o^2
+#endif
+#ifndef SSE_SINGLE
+#define SSE_SINGLE 1     // SSE cells: one interpolation factor on the end-to-end error
+#endif
+#ifndef MIXSH
+#define MIXSH 1          // mixer: additive shared tier per bit-tree node (M0 cell W + node cell W)
+#endif
+#ifndef MIXSH_B
+#define MIXSH_B 1        // ... the bias as well
+#endif
+#ifndef MIXG
+#define MIXG 1           // mixer log gain on the blended logit: 1 per cell, 2 per node tier, 3 both
+#endif
+#ifndef SLOPE
+#define SLOPE 0          // end-to-end chain through the SSE: 0 its slope, 1 slope = 1, 2 slope >= 0
+#endif
+#ifndef CSH
+#define CSH 3            // C0: additive shared tier of K (1), mw (2), both (3); context CSHC: 0 node, 1 (c1,node)
+#endif
+#ifndef CSHC
+#define CSHC 1
+#endif
+#ifndef CSHBK
+#define CSHBK 1.0f       // box of the shared ln K offset
+#endif
+#ifndef CSHBU
+#define CSHBU 1.0f       // box of the shared u/v offsets
+#endif
+#ifndef CSHBM
+#define CSHBM 2.0f       // box of the shared mw-logit offset
+#endif
+#ifndef MIXAGE
+#define MIXAGE 6         // mixer: a second additive tier by C0 cell age bucket: 1 (age), 2 (age, node), 3 (age x det, node)
+#endif
+#ifndef CALIB1
+#define CALIB1 0         // C1 output curve (Q0 cells), rows by det-so-far of the C1 cell
+#endif
+#ifndef CALIB
+#define CALIB 2          // shared C0 output curve (Q0 cells): 0 off, 1 one row, 2 det-so-far, 3 age bucket, 4 age x det
+#endif
+#ifndef GTIER
+#define GTIER 1          // global SSE tier (G0 cells, no context) beside S0[node]
+#endif
+#ifndef NXT
+#define NXT 1            // extra SSE tiers (T0 cells), contexts in XTSPEC: {c2 top bits, c1 top bits, node?}
+#define XTSPEC {{0,0,2}} // default: one tier per bit depth
+#endif
+#if NXT && !defined(XTSPEC)
+#error "NXT > 0 needs XTSPEC"
+#endif
+#ifndef NYT
+#define NYT 0            // byte-context SSE tiers (T1 cells), contexts in YTSPEC: {c2 top bits, c1 top bits, node?}
+#endif
+#if NYT && !defined(YTSPEC)
+#error "NYT > 0 needs YTSPEC"
+#endif
+#define NTIER (1+GTIER+NXT+NYT)
+#ifndef TMC
+#define TMC 0            // context of the tier blend (B0 cells): 0 one, 1 node
+#endif
+
 // --- Configuration Struct Declarations ---
 
 #define def_Config(Config) struct Config {\
@@ -237,10 +351,45 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define CP_SSE      1
 #include "config.hpp"
 
+// Parameter bundles of the other SSE cells, each its own IDX/sh_model-*.idx
+// (cloned from S0): G0 the global tier, Q0 the C0 output curve, T0 the extra
+// tiers.
+#define CP_NAME     CP_G0
+#define CP_PFX      G0_
+#define CP_SSE      1
+#include "config.hpp"
+#define CP_NAME     CP_Q0
+#define CP_PFX      Q0_
+#define CP_SSE      1
+#include "config.hpp"
+#define CP_NAME     CP_T0
+#define CP_PFX      T0_
+#define CP_SSE      1
+#include "config.hpp"
+#define CP_NAME     CP_T1
+#define CP_PFX      T1_
+#define CP_SSE      1
+#include "config.hpp"
+
 // Parameter bundle of the 2-input mixer: M0_* constants from IDX/sh_model-M0.idx.
 #define CP_NAME     CP_M0
 #define CP_PFX      M0_
 #include "config_mix2.hpp"
+// ... and of the tier blend: B0_* from IDX/sh_model-B0.idx (cloned from M0)
+#define CP_NAME     CP_B0
+#define CP_PFX      B0_
+#include "config_mix2.hpp"
+// ... and of the tier blend with the byte-context tiers (NYT > 0): B1_*
+#define CP_NAME     CP_B1
+#define CP_PFX      B1_
+#include "config_mix2.hpp"
+#if NYT
+ #define CP_TB CP_B1
+ static const float B0_FULLf = clamp( float(B1_FULL)/256, 0.0f, 1.0f );
+#else
+ #define CP_TB CP_B0
+ static const float B0_FULLf = clamp( float(B0_FULL)/256, 0.0f, 1.0f );
+#endif
 
 
 #include "sh_pupdater.inc"
@@ -248,6 +397,7 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #include "sh_counter.inc"
 #include "sh_SSE.inc"
 #include "sh_mix2.inc"
+#include "sh_mixN.inc"
 
 // Element types of the tables, then the generated structs that hold them
 // (IDX-FORMAT.md sec.9).  M0_T::M0_tbl is a Table() of mixer cells: a fixed
@@ -259,6 +409,10 @@ typedef Counter<CP_C0> C0_Cell;
 typedef Counter<CP_C1> C1_Cell;
 typedef Counter<CP_S0> SSE_Cell;
 typedef SSE<CP_S0>     S0_SSE;
+typedef Counter<CP_G0> G0_Cell;  typedef SSE<CP_G0> G0_SSE;
+typedef Counter<CP_Q0> Q0_Cell;  typedef SSE<CP_Q0> Q0_SSE;
+typedef Counter<CP_T0> T0_Cell;  typedef SSE<CP_T0> T0_SSE;
+typedef Counter<CP_T1> T1_Cell;  typedef SSE<CP_T1> T1_SSE;
 #include "MOD/sh_model-C0_h.inc"   // C0_T: the C0 cells, one per context (IDX Index Cx of sh_model-C0.idx)
 #include "MOD/sh_model-C1_h.inc"   // C1_T: the C1 cells, one per context (IDX Index Cx of sh_model-C1.idx)
 typedef Mix2<CP_M0> Mix2_Cell;
@@ -266,6 +420,26 @@ typedef Mix2<CP_M0> Mix2_Cell;
 
 #include "MOD/sh_model-S0_h.inc"
 #include "MOD/sh_model-M0_h.inc"
+#include "MOD/sh_model-G0_h.inc"
+#include "MOD/sh_model-Q0_h.inc"
+#include "MOD/sh_model-T0_h.inc"
+#include "MOD/sh_model-T1_h.inc"
+#include "MOD/sh_model-B0_h.inc"
+#include "MOD/sh_model-B1_h.inc"
+#if NXT
+static const int xts[NXT][3] = XTSPEC;   // {c2 bits, c1 bits, node: 0 none, 1 node, 2 bit depth}
+#endif
+#if NYT
+static const int yts[NYT][3] = YTSPEC;
+#endif
+// row of a tier context {c2 top bits, c1 top bits, node: 0 none, 1 node, 2 bit depth}
+static inline qword tier_row( const int* t, uint c2, uint c1, uint cxt ) {
+  qword r = ((qword(c2) >> (8-t[0])) << t[1]) | (qword(c1) >> (8-t[1]));
+  if( t[2]==1 ) r = (r<<8) | cxt;
+  if( t[2]==2 ) r = (r<<3) | (31-__builtin_clz(cxt));
+  return r;
+}
+static inline qword tier_rows( const int* t ) { return qword(1) << (t[0] + t[1] + (t[2]==1 ? 8 : t[2]==2 ? 3 : 0)); }
 
 static const uint CNUM = 256;
 
@@ -322,8 +496,54 @@ int main( int argc, char** argv ) {
   S0.S0_Init(); for( i=0; i<uint(S0_Cx_Volume); i++ ) S0_SSE::Init( &S0.S0_tbl[ qword(i)*CP_S0::NB ] );
 
   int last_c = 0, c2 = 0;
-
-double L = 0.0f;
+#if MIXSH
+  static Mix2_Cell MS[256]; for( i=0; i<256; i++ ) MS[i].Init0();   // the mixer's node tier
+#endif
+#if CSH
+  typedef Counter<CP_C0>::Shared C0Sh;
+  static C0Sh* c0sh = new C0Sh[CSHC ? 65536 : 256]; for( i=0; i<(CSHC ? 65536u : 256u); i++ ) c0sh[i].Init();
+  C0Sh* csh = 0;
+#else
+  Counter<CP_C0>::Shared* csh = 0;
+#endif
+#if MIXAGE
+  static Mix2_Cell MA[16*256]; for( i=0; i<16*256; i++ ) MA[i].Init0();   // the mixer's C0-age tier
+#endif
+#if CALIB1
+  static Q0_Cell Q1r[2*SSE_NB_MAX]; for( i=0; i<2; i++ ) Q0_SSE::Init( &Q1r[i*CP_Q0::NB] );
+  static byte* C1seen = new byte[C1_Cx_Volume]();
+#endif
+#if CALIB || MIXAGE
+  static byte* C0seen = new byte[C0_Cx_Volume]();
+#endif
+#if CALIB
+  // the C0 output curve: 8 rows of Q0 cells (CALIB selects the row), and
+  // per C0 cell which symbols it has coded (bit0: a 0, bit1: a 1)
+  static Q0_Cell Q0r[8*SSE_NB_MAX]; for( i=0; i<8; i++ ) Q0_SSE::Init( &Q0r[i*CP_Q0::NB] );
+#endif
+#if GTIER
+  static G0_Cell G0r[SSE_NB_MAX]; G0_SSE::Init( G0r );             // the global SSE row
+#endif
+#if NXT
+  static T0_Cell* xtt[NXT];
+  for( int k=0; k<NXT; k++ ) {
+    qword rows = tier_rows( xts[k] );
+    xtt[k] = new T0_Cell[rows*CP_T0::NB];
+    for( qword r=0; r<rows; r++ ) T0_SSE::Init( &xtt[k][r*CP_T0::NB] );
+  }
+#endif
+#if NYT
+  static T1_Cell* ytt[NYT];
+  for( int k=0; k<NYT; k++ ) {
+    qword rows = tier_rows( yts[k] );
+    ytt[k] = new T1_Cell[rows*CP_T1::NB];
+    for( qword r=0; r<rows; r++ ) T1_SSE::Init( &ytt[k][r*CP_T1::NB] );
+  }
+#endif
+#if NTIER > 1
+  typedef MixN<CP_TB, NTIER> TMix;                                  // the tier blend, per TMC context
+  static TMix* tmx = new TMix[256]; for( i=0; i<256; i++ ) tmx[i].Init0();
+#endif
 
   for( f_pos=0; f_pos<f_len; f_pos++ ) {
     if( f_DEC==0 ) c = getc(f);
@@ -331,21 +551,89 @@ double L = 0.0f;
     for( cxt=1; cxt<CNUM; ) {
       if( f_DEC==0 ) bit=(c>>7)&1;
 
-      // p = SSE( mix2( C0, C1 ) ): each counter table's cell for this
-      // context predicts, the mixer cell of this context blends the two
-      // logits in the stretch domain, z_m = w*z0 + (1-w)*z1 + b, w = sq(W),
-      // and the SSE row of this context maps z_m to the final logit by
-      // interpolating between its bucket cells.  Logits all the way; the one
-      // squash is the final probability's.
+      // p = SSE( mix2( C0', C1 ) ): each counter table's cell for this
+      // context predicts; C0's logit goes through the shared output curve
+      // (CALIB); the mixer cell of this context (plus its node tier, MIXSH)
+      // blends the two logits in the stretch domain, z_m = w*z0 + (1-w)*z1 + b,
+      // w = sq(W); the SSE stage maps z_m to the final logit: the S0 row of
+      // this node and the other tiers (the global row G0, the T0 rows) each
+      // interpolate between their bucket cells, and the B0 cell of this node
+      // blends the tier logits.  Logits all the way; the one squash is the
+      // final probability's.
       uint ox = C0_MakeCx(c2, last_c, cxt);    // C0 cell
       uint oy = C1_MakeCx(c2, last_c, cxt);    // C1 cell
       uint mx = M0_MakeCx(c2, last_c, cxt);    // mixer cell
       SSE_Cell* sr = &S0.S0_tbl[ qword(S0_MakeCx(last_c, cxt)) * CP_S0::NB ];   // SSE row: its NB cells
-      Counter<CP_C0>::Pred pr0 = C0.C0_tbl[ox].PredictF();
+#if CSH
+      csh = &c0sh[ CSHC ? last_c*256 + cxt : cxt ];
+#endif
+      Counter<CP_C0>::Pred pr0 = C0.C0_tbl[ox].PredictF( csh );
       Counter<CP_C1>::Pred pr1 = C1.C1_tbl[oy].PredictF();
-      Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].Mix( pr0.z, pr1.z );
+      float z0in = pr0.z;
+#if CALIB
+      Q0_Cell* crow;
+      {
+        int det = (C0seen[ox] != 3);           // only one symbol coded so far in this C0 cell
+        uint ag = C0.C0_tbl[ox].age;
+        int ab = ag==0 ? 0 : ag<3 ? 1 : ag<15 ? 2 : 3;
+        int ci = CALIB==1 ? 0 : CALIB==2 ? det : CALIB==3 ? ab : ab*2+det;
+        crow = &Q0r[ci*CP_Q0::NB];
+      }
+      SSE_Pred<CP_Q0>      pc  = Q0_SSE::Predict( crow, pr0.z );
+      z0in = pc.z;
+#endif
+      float z1in = pr1.z;
+#if CALIB1
+      Q0_Cell* crow1 = &Q1r[ (C1seen[oy] != 3) * CP_Q0::NB ];
+      SSE_Pred<CP_Q0>      pc1 = Q0_SSE::Predict( crow1, pr1.z );
+      z1in = pc1.z;
+#endif
+#if MIXAGE
+      Mix2_Cell* mag;
+      {
+        uint ag = C0.C0_tbl[ox].age;
+        int ab = ag==0 ? 0 : ag<3 ? 1 : ag<15 ? 2 : 3;
+        int det = (C0seen[ox] != 3);
+        mag = &MA[ MIXAGE==1 ? ab : MIXAGE==2 ? ab*256+cxt : MIXAGE==3 ? (ab*2+det)*256+cxt :
+                   MIXAGE==4 ? (last_c>>6)*256+cxt : MIXAGE==5 ? (c2>>6)*256+cxt : MIXAGE==6 ? ((c2>>6)*4+(last_c>>6))*256+cxt : 0 ];
+      }
+      Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].MixS( z0in, z1in, MS[cxt], mag );
+#elif MIXSH
+      Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].MixS( z0in, z1in, MS[cxt] );
+#else
+      Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].Mix( z0in, z1in );
+#endif
       SSE_Pred<CP_S0>      ps  = S0_SSE::Predict( sr, pm.z );
-      float pf = sq( ps.z );                   // final P(bit==0)
+      float zf = ps.z, dzf = ps.dzdz;          // final logit, d zf / d z_mix
+#if NTIER > 1
+      float tz[NTIER], tdz[NTIER];
+      tz[0] = ps.z; tdz[0] = ps.dzdz;
+ #if GTIER
+      SSE_Pred<CP_G0>      pg  = G0_SSE::Predict( G0r, pm.z );
+      tz[1] = pg.z; tdz[1] = pg.dzdz;
+ #endif
+ #if NXT
+      T0_Cell* xr[NXT]; SSE_Pred<CP_T0> xp[NXT];
+      for( int k=0; k<NXT; k++ ) {
+        xr[k] = &xtt[k][ tier_row( xts[k], c2, last_c, cxt ) * CP_T0::NB ];
+        xp[k] = T0_SSE::Predict( xr[k], pm.z );
+        tz[1+GTIER+k] = xp[k].z; tdz[1+GTIER+k] = xp[k].dzdz;
+      }
+ #endif
+ #if NYT
+      T1_Cell* yr[NYT]; SSE_Pred<CP_T1> yp[NYT];
+      for( int k=0; k<NYT; k++ ) {
+        yr[k] = &ytt[k][ tier_row( yts[k], c2, last_c, cxt ) * CP_T1::NB ];
+        yp[k] = T1_SSE::Predict( yr[k], pm.z );
+        tz[1+GTIER+NXT+k] = yp[k].z; tdz[1+GTIER+NXT+k] = yp[k].dzdz;
+      }
+ #endif
+      TMix& tm = tmx[ TMC==1 ? cxt : TMC==2 ? (31-__builtin_clz(cxt)) : 0 ];
+      typename TMix::Pred tp = tm.Mix( tz );
+      zf = tp.z; dzf = 0.0f;
+      for( int k=0; k<NTIER; k++ ) dzf += tp.d[k]*tdz[k];
+#endif
+      float pf = sq( zf );                     // final P(bit==0)
       p = uint( clamp( pf*float(SCALE) ) );
 #ifdef TRACE_P
       // -DTRACE_P: per-bit trace of (p_C0, p_C1, p_mix, p_final, p) as
@@ -356,27 +644,64 @@ double L = 0.0f;
 
       bit = rc.rc_BProcess( p, bit );
 
-//L += log(double(SCALE)) - log( double(bit*SCALE+(1-2*bit)*p) );
-
-
       // A2 end to end.  The loss is the coded bit's -ln p_final, so its
-      // gradient w.r.t. the final logit -- the SSE's output -- is
-      // e_f = p_final - [bit==0].  Backwards through the stages:
-      //   SSE cells    e_f times their interpolation share (SSE::Update)
-      //   mixer        e_m = e_f * dz_sse/dz_m = e_f * ps.dzdz, the slope of
-      //                the interpolation (0 where the SSE's input clip +-LIM
-      //                binds: there the final prediction does not depend on
-      //                anything upstream)
-      //   C0, C1       e_m * dz_m/dz0 = e_m*w and e_m * dz_m/dz1 = e_m*(1-w)
-      //                (0 where the mixer's input clip binds)
+      // gradient w.r.t. the final logit is e_f = p_final - [bit==0].
+      // Backwards through the stages:
+      //   SSE tiers    e_f times (FULL + (1-FULL)*w_k), w_k the tier's blend
+      //                weight (FULL = 1: each tier trains as if it were the
+      //                final prediction), times their interpolation share
+      //   mixer        e_m = e_f * dz_f/dz_m, the blend of the tiers' slopes
+      //                (0 where an SSE input clip +-LIM binds)
+      //   C0, C1       e_m * dz_m/dz0 (through the output curve's slope) and
+      //                e_m * dz_m/dz1 (0 where the mixer's input clip binds)
       // Each stage blends its end-to-end error with its own by its E2E knobs;
       // the curvature stays its own.
       float e_f = pf - float(1 - bit);
-      float e_m = e_f * ps.dzdz;
-      C0.C0_tbl[ox].C_Update( bit, pr0, 1.0f, e_m * pm.d1 );
+      if( SLOPE==1 ) dzf = 1.0f;
+      if( SLOPE==2 ) dzf = fmaxf( dzf, 0.0f );
+      float e_m = e_f * dzf;
+#if CALIB
+      C0.C0_tbl[ox].C_Update( bit, pr0, 1.0f, e_m * pm.d1 * pc.dzdz, csh );
+      Q0_SSE::Update( crow, bit, pc, e_m * pm.d1 );
+      C0seen[ox] |= 1u << bit;
+#else
+      C0.C0_tbl[ox].C_Update( bit, pr0, 1.0f, e_m * pm.d1, csh );
+ #if MIXAGE
+      C0seen[ox] |= 1u << bit;
+ #endif
+#endif
+#if CALIB1
+      C1.C1_tbl[oy].C_Update( bit, pr1, 1.0f, e_m * pm.d2 * pc1.dzdz );
+      Q0_SSE::Update( crow1, bit, pc1, e_m * pm.d2 );
+      C1seen[oy] |= 1u << bit;
+#else
       C1.C1_tbl[oy].C_Update( bit, pr1, 1.0f, e_m * pm.d2 );
+#endif
+#if MIXAGE
+      M0.M0_tbl[mx].UpdateS( bit, pm, e_m, MS[cxt], mag );
+#elif MIXSH
+      M0.M0_tbl[mx].UpdateS( bit, pm, e_m, MS[cxt] );
+#else
       M0.M0_tbl[mx].Update( bit, pm, e_m );
+#endif
+#if NTIER > 1
+      {
+        const float F = B0_FULLf, F1 = 1.0f - B0_FULLf;
+        S0_SSE::Update( sr, bit, ps, (F + F1*tp.d[0]) * e_f );
+ #if GTIER
+        G0_SSE::Update( G0r, bit, pg, (F + F1*tp.d[1]) * e_f );
+ #endif
+ #if NXT
+        for( int k=0; k<NXT; k++ ) T0_SSE::Update( xr[k], bit, xp[k], (F + F1*tp.d[1+GTIER+k]) * e_f );
+ #endif
+ #if NYT
+        for( int k=0; k<NYT; k++ ) T1_SSE::Update( yr[k], bit, yp[k], (F + F1*tp.d[1+GTIER+NXT+k]) * e_f );
+ #endif
+        tm.Update( bit, tp, e_f );
+      }
+#else
       S0_SSE::Update( sr, bit, ps, e_f );
+#endif
 
       c<<=1; cxt+=cxt+bit;
     }

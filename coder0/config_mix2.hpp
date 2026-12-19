@@ -19,6 +19,8 @@
 struct CP_NAME {
   def_Config(Config_W)
   def_Config(Config_B)
+  def_Config(Config_G)
+  static const float GB;   // box of the log gain
   static const float W0, Wclip, Bclip, Pmin;
   // what the mixer derives from them: the |logit| bound of its inputs (the
   // [Pmin, 1-Pmin] clip in the stretch domain) and the seed of the weight
@@ -30,6 +32,7 @@ struct CP_NAME {
   // A2 end-to-end objective: the W and b gradients use (1-E2E)*own error +
   // E2E*final error chained to the mixer's logit (the curvature stays own)
   static const float E2E;
+  static const float XW;   // MixN (N > 2): weight of the Gershgorin cross-curvature bound
 };
 
 #define set  const float CP_NAME::Config_W::
@@ -62,6 +65,22 @@ set R0         = 0.0f;
 #undef set
 const int CP_NAME::Config_B::NAG = CPX(NAGb);
 
+#define set  const float CP_NAME::Config_G::
+set momentum_D = 1.0f - float(CPX(M1g)) / (SCALE<<9);
+set momentum_R = 1.0f - float(CPX(M2g)) / (SCALE<<11);
+set NW         = float(CPX(NWg)) / (SCALE<<9);
+set inc        = fmaxf( float(CPX(INCg)) / (SCALE<<11), 1.0f/(SCALE<<11) );
+set stepMax    = float(CPX(STEPg)) / (SCALE<<8);
+set minVal     = 0.0f;
+set maxVal     = 0.0f;
+set grad2_clip = float(CPX(G2g)) / (1<<5);
+set D_clip     = float(CPX(DCg)) / (1<<4);
+set R_clip     = float(CPX(RCg)) / (1<<4);
+set R0         = 0.0f;
+#undef set
+const int CP_NAME::Config_G::NAG = CPX(NAGg);
+const float CP_NAME::GB = float(CPX(GBOX)) / 256;
+
 const float CP_NAME::W0    = float(CPX(W0)) / SCALE;
 const float CP_NAME::Wclip = float(CPX(Wclip)) / (1<<8);
 const float CP_NAME::Bclip = float(CPX(Bclip)) / (1<<8);
@@ -73,6 +92,7 @@ const float CP_NAME::AGAw  = float(CPX(AGAw)) / 256;
 const float CP_NAME::AGAb  = float(CPX(AGAb)) / 256;
 const float CP_NAME::AGiB  = 16.0f / float(CPX(AGB) < 1 ? 1 : CPX(AGB));   // never divides by 0
 const float CP_NAME::E2E   = clamp( float(CPX(E2E))/256, 0.0f, 1.0f );
+const float CP_NAME::XW    = 1.0f;
 
 #undef CPX
 #undef CP_CAT

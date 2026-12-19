@@ -4,63 +4,45 @@
 // a Table(), one per context: a fixed array member of M0_T in the shipping
 // build, a pointer allocated in M0_Init() in the tuning build.
 
-pmask( M0_c2, "11111111" );
-pmask( M0_c1, "11000000" );
-pmask2( M0_cx, "00000000" );
+static const byte M0_cx[256]={ 0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254 };
 
 
-pdesc( M0_W0_, 0, "011001111010100" );
-static const int M0_W0 = M0_W0_.value * (1);
-pdesc( M0_Wclip_, 0, "000100000110" );
-static const int M0_Wclip = M0_Wclip_.value * (1);
-pdesc( M0_Bclip_, 0, "00010010110" );
-static const int M0_Bclip = M0_Bclip_.value * (1);
-pdesc( M0_Pmin_, 0, "101001111100011" );
-static const int M0_Pmin = M0_Pmin_.value * (1);
-pdesc( M0_M1w_, 0, "1111111111000010000" );
-static const int M0_M1w = M0_M1w_.value * (1);
-pdesc( M0_M2w_, 0, "10010000100000000" );
-static const int M0_M2w = M0_M2w_.value * (1);
-pdesc( M0_NWw_, 0, "1001000000000010100" );
-static const int M0_NWw = M0_NWw_.value * (1);
-pdesc( M0_INCw_, 0, "010100000000000100" );
-static const int M0_INCw = M0_INCw_.value * (1);
-pdesc( M0_STEPw_, 0, "1110000100100000000" );
-static const int M0_STEPw = M0_STEPw_.value * (1);
-pdesc( M0_G2w_, 0, "1100010" );
-static const int M0_G2w = M0_G2w_.value * (1);
-pdesc( M0_DCw_, 0, "001001100" );
-static const int M0_DCw = M0_DCw_.value * (1);
-pdesc( M0_RCw_, 0, "000000010000000" );
-static const int M0_RCw = M0_RCw_.value * (1);
-pdesc( M0_NAGw_, 0, "1" );
-static const int M0_NAGw = M0_NAGw_.value * (1);
-pdesc( M0_M1b_, 0, "1111111100010011001" );
-static const int M0_M1b = M0_M1b_.value * (1);
-pdesc( M0_M2b_, 0, "00100001010110100" );
-static const int M0_M2b = M0_M2b_.value * (1);
-pdesc( M0_NWb_, 0, "11111101000001100000" );
-static const int M0_NWb = M0_NWb_.value * (1);
-pdesc( M0_INCb_, 0, "010010101100110010" );
-static const int M0_INCb = M0_INCb_.value * (1);
-pdesc( M0_STEPb_, 0, "1111101000001100000" );
-static const int M0_STEPb = M0_STEPb_.value * (1);
-pdesc( M0_G2b_, 0, "0000000" );
-static const int M0_G2b = M0_G2b_.value * (1);
-pdesc( M0_DCb_, 0, "001011000" );
-static const int M0_DCb = M0_DCb_.value * (1);
-pdesc( M0_RCb_, 0, "101010110011001" );
-static const int M0_RCb = M0_RCb_.value * (1);
-pdesc( M0_NAGb_, 0, "1" );
-static const int M0_NAGb = M0_NAGb_.value * (1);
-pdesc( M0_AGAw_, 0, "001111001101" );
-static const int M0_AGAw = M0_AGAw_.value * (1);
-pdesc( M0_AGAb_, 0, "000111000010" );
-static const int M0_AGAb = M0_AGAb_.value * (1);
-pdesc( M0_AGB_, 0, "0000001000" );
-static const int M0_AGB = M0_AGB_.value * (1);
-pdesc( M0_E2E_, 0, "011010010" );
-static const int M0_E2E = M0_E2E_.value * (1);
+static const int M0_W0 = (3317+0) * (1);
+static const int M0_Wclip = (148+0) * (1);
+static const int M0_Bclip = (99+0) * (1);
+static const int M0_Pmin = (21475+0) * (1);
+static const int M0_M1w = (523792+0) * (1);
+static const int M0_M2w = (18496+0) * (1);
+static const int M0_NWw = (73734+0) * (1);
+static const int M0_INCw = (81924+0) * (1);
+static const int M0_STEPw = (461056+0) * (1);
+static const int M0_G2w = (98+0) * (1);
+static const int M0_DCw = (76+0) * (1);
+static const int M0_RCw = (64+0) * (1);
+static const int M0_NAGw = (1+0) * (1);
+static const int M0_M1b = (522393+0) * (1);
+static const int M0_M2b = (17076+0) * (1);
+static const int M0_NWb = (777288+0) * (1);
+static const int M0_INCb = (76594+0) * (1);
+static const int M0_STEPb = (512096+0) * (1);
+static const int M0_G2b = (0+0) * (1);
+static const int M0_DCb = (88+0) * (1);
+static const int M0_RCb = (21913+0) * (1);
+static const int M0_NAGb = (1+0) * (1);
+static const int M0_AGAw = (973+0) * (1);
+static const int M0_AGAb = (450+0) * (1);
+static const int M0_AGB = (4+0) * (1);
+static const int M0_E2E = (236+0) * (1);
+static const int M0_GBOX = (77+0) * (1);
+static const int M0_M1g = (522393+0) * (1);
+static const int M0_M2g = (23479+0) * (1);
+static const int M0_NWg = (1036384+0) * (1);
+static const int M0_INCg = (76594+0) * (1);
+static const int M0_STEPg = (512096+0) * (1);
+static const int M0_G2g = (0+0) * (1);
+static const int M0_DCg = (88+0) * (1);
+static const int M0_RCg = (21913+0) * (1);
+static const int M0_NAGg = (1+0) * (1);
 
 
 
@@ -68,9 +50,9 @@ static uint M0_MakeCx( uint c2, uint c1, uint cxt ) {
   int Cx;
 
   Cx = 0;
-  M0_c2.inc( Cx, c2 );
-  M0_c1.inc( Cx, c1 );
-  M0_cx.inc( Cx, cxt );
+  Cx = (Cx<<8) + (((c2)&255)); // 11111111
+  Cx = (Cx<<2) + ((((c1)>>6)&3)); // 11000000
+  Cx = (Cx*255) + M0_cx[(cxt)<1?1:((cxt)>255?255:(cxt))]; // 00000000
   return uint(Cx);
 }
 

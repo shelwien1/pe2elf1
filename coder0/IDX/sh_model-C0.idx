@@ -29,7 +29,7 @@ Number G3_m,   1,0!1000000000000000000
 
 Const 0
 
-Number P0,     1,1!010000000000000
+Number P0,     1,1!001100000000000
 Number P1,     1,0!00111001001001
 
 Const 0
@@ -40,14 +40,14 @@ Number wr1b,   1,1!10111111010001   # the base of wr1's delta, cloned from wr: W
 Number mw,     1,1!0011100000000
 Number K,      1,0!0110000001101000
 Number NWk,    1,1!110010010100000000
-Number RKinc,  1,1!010000110000001
+Number RKinc,  1,1!001110101010001
 Number kStep,  1,1!1110011110110110101
 Number kMin,   1,1!1000100000100100000011
 Number kMax,   1,1!001101101100001
 
 Const 0
 
-Number NWm,    1,1!01010100100000011010
+Number NWm,    1,1!00111111011000010100
 Number MWinc,  1,1!000011001000000
 Number mwStep, 1,1!00110111101100001000
 Number mwMin,  1,1!000000000000000
@@ -58,10 +58,10 @@ Number M1_m,   1,1!111111111100000000
 Number M2_m,   1,1!000111010111110
 
 Number M1_k,   1,1!00111110101010111010
-Number M2_k,   1,1!0000001101111000000
+Number M2_k,   1,1!0000001100001001000
 
 Number G2_m,   1,0!1101000001111
-Number G2_k,   1,0!000101000101111
+Number G2_k,   1,0!000011110100100
 
 Const 0
 
@@ -89,14 +89,14 @@ Number M2_u,  1,0!10101010110
 Number M2_x,  1,0!11011000110   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
 Number NWu,   1,0!001101010101111101011
 Number RUinc, 1,0!010011000011010001
-Number uStep, 1,0!1110010011101000000
+Number uStep, 1,0!1111001100110110100
 Number uMin,  1,0!0100100100
 Number uMax,  1,0!01010000111000000000000
 Number vMin,  1,0!1110001101                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
 Number vMax,  1,0!01100101100100000100000   # (it used to be a fraction of the u box)
 Number G2_u,  1,0!000000000
 Number G3_u,  1,0!01000000000000000000
-Number G4_u,  1,0!00001000011
+Number G4_u,  1,0!00000110011
 Number R0_u,  1,0!10111000
 
 Number M1_v,  1,0!101101001001011100
@@ -104,7 +104,7 @@ Number M2_v,  1,0!000001111
 Number NWv,   1,0!01010001000000001001
 Number RVinc, 1,0!00010000010000101011
 Number vStep, 1,0!001001111010000000
-Number G2_v,  1,0!000000010
+Number G2_v,  1,0!000000001
 Number G3_v,  1,0!01000000000000000000
 Number G4_v,  1,0!10101101100
 Number R0_v,  1,0!00000000
@@ -128,11 +128,11 @@ Const 0
 # stepMax_eff = stepMax*(1 + AGAx/(1 + age/B)) on the mw (AGAm) and K (AGAk)
 # steps and on the u/v ray clip (AGAu, AGAv per axis); AGAx/256, 0 = plain
 # limit.  B = AGB/16 updates (64 = 4 updates) for mw and K, AGBuv/16 for u/v.
-Number AGAu,   1,0!000011001000
-Number AGAv,   1,0!111010000010   # cloned from AGAu (u and v used to share it)
-Number AGAm,   1,0!000110101101
-Number AGAk,   1,0!011001100000
-Number AGB,    1,0!1101011100
+Number AGAu,   1,0!000011100001
+Number AGAv,   1,0!111101101010   # cloned from AGAu (u and v used to share it)
+Number AGAm,   1,0!000111100010
+Number AGAk,   1,0!000000000000
+Number AGB,    1,0!0100001100
 Number AGBuv,  1,0!1111000000   # cloned from AGB (u/v used to share it with mw and K)
 
 Const 0
@@ -142,3 +142,15 @@ Const 0
 # E2E for mw and K, E2Euv for the u/v axes.
 Number E2E,    1,0!011010000
 Number E2Euv,  1,0!010011101   # cloned from E2E (u/v used to share it with mw and K)
+
+Const 0
+
+# surprise-scaled retention (Counter::C_Update): the decay of the hit-count
+# rate is wr0*g*(1 + SURPA/256*f(p_o)), of the miss-count rate
+# wr1*g*(1 + SURPB/256*f(p_o)); 0 = plain retention
+!Number SURPA,  1,0!0000000000
+!Number SURPB,  1,0!0000000000
+
+# additive pseudo-counts of the cell's q0 = (n0+PC0)/(n0+n1+PC0+PC1), /1024
+!Number PC0,    1,0!000000000000
+!Number PC1,    1,0!000000000000

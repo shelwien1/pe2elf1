@@ -31,7 +31,7 @@ Index Cx
  cx: cxt, b&00000000  # bit-tree node: b& merges node bits counted from the leading 1 (0 = keep)
 
 # --- table geometry -----------------------------------------------------
-Number NB,     1,2!00111   # interpolation buckets (columns) per row: 2 + pattern
+Number NB,     1,2!00011   # interpolation buckets (columns) per row: 2 + pattern
 Number LIM,    1,0!011100011110   # |stretch(p_in)| clip, /256  (2048 = 8.0)
 
 # --- cell init and update ------------------------------------------------
@@ -44,22 +44,22 @@ Const 0
 # --- cell counter parameters: same meaning as C0_*, seeded from C0 --------
 
 # counts / rates
-Number wr,     1,1!00101011110011
+Number wr,     1,1!11111111111111
 Number wr1,    1,0!111010000100
 Number wr1b,   1,1!11101100111000   # the base of wr1's delta, cloned from wr: W0 (wr) and W1 (wr1b + wr1) are separate knobs
 Number mw,     1,1!1011111000000
-Number K,      1,0!1000000110001010
+Number K,      1,0!0111000101011001
 
 Const 0
 
 # K optimizer
 Number NWk,    1,1!000101011110011100
-Number RKinc,  1,1!100001001001011
+Number RKinc,  1,1!101001011011101
 Number kStep,  1,1!00000110101100011
 Number kMin,   1,1!0001110100000000010000
 Number kMax,   1,1!010101010011010
 Number M1_k,   1,1!10001111101110110010
-Number M2_k,   1,1!000011000011001100
+Number M2_k,   1,1!000011011011100100
 Number G2_k,   1,0!000000000000001
 Number G3_k,   1,0!0011000000000000101
 Number G4_k,   1,0!0000000000000100000
@@ -69,10 +69,10 @@ Const 0
 # mw optimizer
 Number NWm,    1,1!01000100010010001101
 Number MWinc,  1,1!010010110011111
-Number mwStep, 1,1!111010000001100100
-Number mwMin,  1,1!000000011011010
+Number mwStep, 1,1!110010110001011000
+Number mwMin,  1,1!000000011001101
 Number mwMax,  1,1!001011110011001
-Number M1_m,   1,1!011110010011010000
+Number M1_m,   1,1!011100011010000011
 Number M2_m,   1,1!000000010000010
 Number G2_m,   1,0!0000000000010
 Number G3_m,   1,0!1000000000000000000
@@ -87,14 +87,14 @@ Const 0
 Number M1_u,   1,0!111101000011000000
 Number M2_u,   1,0!00000000000
 Number M2_x,   1,0!10001010000   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
-Number NWu,    1,0!001111110110111010010
-Number RUinc,  1,0!001111010000101110
+Number NWu,    1,0!001000111010111000111
+Number RUinc,  1,0!010001001010110011
 Number uStep,  1,0!11110100001101010
 Number uMin,   1,0!0000001101
-Number uMax,   1,0!01010001100011101110000
-Number vMin,   1,0!0000110000                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
+Number uMax,   1,0!10001110101110100000100
+Number vMin,   1,0!0000101101                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
 Number vMax,   1,0!01011110001110111100000   # (it used to be a fraction of the u box)
-Number G2_u,   1,0!100001011
+Number G2_u,   1,0!101001101
 Number G3_u,   1,0!01000000000000000000
 Number G4_u,   1,0!00000010001
 Number R0_u,   1,0!00000010
@@ -104,13 +104,13 @@ Const 0
 # v (hit/miss asymmetry) optimizer
 Number M1_v,   1,0!100011101000000101
 Number M2_v,   1,0!000110011
-Number NWv,    1,0!01000101110100110100
+Number NWv,    1,0!00110100010111100111
 Number RVinc,  1,0!10101000001110100001
 Number vStep,  1,0!1010011110000111
 Number G2_v,   1,0!000100000
 Number G3_v,   1,0!00000000000000001000
 Number G4_v,   1,0!00001001110
-Number R0_v,   1,0!11111110
+Number R0_v,   1,0!11011110
 Number UVH,    1,0!000100000000
 
 Const 0
@@ -132,15 +132,27 @@ Const 0
 # limit.  B = AGB/16 updates (64 = 4 updates) for mw and K, AGBuv/16 for u/v.
 Number AGAu,   1,0!011101001010
 Number AGAv,   1,0!000111111111   # cloned from AGAu (u and v used to share it)
-Number AGAm,   1,0!101110001001
-Number AGAk,   1,0!000000000010
+Number AGAm,   1,0!110011111001
+Number AGAk,   1,0!000000001110
 Number AGB,    1,0!0101000111
-Number AGBuv,  1,0!0010011011   # cloned from AGB (u/v used to share it with mw and K)
+Number AGBuv,  1,0!0010101110   # cloned from AGB (u/v used to share it with mw and K)
 
 Const 0
 
 # A2 end-to-end objective: the parameter gradients use
 # (1-E2E)*(own error) + E2E*(final error chained to this cell), E2E/256;
 # E2E for mw and K, E2Euv for the u/v axes.
-Number E2E,    1,0!111111111
+Number E2E,    1,0!011110011
 Number E2Euv,  1,0!101101010   # cloned from E2E (u/v used to share it with mw and K)
+
+Const 0
+
+# surprise-scaled retention (Counter::C_Update): the decay of the hit-count
+# rate is wr0*g*(1 + SURPA/256*f(p_o)), of the miss-count rate
+# wr1*g*(1 + SURPB/256*f(p_o)); 0 = plain retention
+!Number SURPA,  1,0!0000000000
+!Number SURPB,  1,0!0000000000
+
+# additive pseudo-counts of the cell's q0 = (n0+PC0)/(n0+n1+PC0+PC1), /1024
+!Number PC0,    1,0!000000000000
+!Number PC1,    1,0!000000000000
