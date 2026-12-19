@@ -429,7 +429,9 @@ the compressor guesses them (the input less its images' scans' data): before, an
 256 KB or more took the largest (a 9.7 MB photograph with 46 KB of headers 286 and 275 MB,
 then 240 and 222). Files coded as bytes take
 more than in komla-jpeg, whose byte model is smaller: 18 MB for 2 KB of text (15 MB), 75 to
-84 MB for 250 KB (69 MB).
+84 MB for 250 KB (69 MB). An image cut short, or a large frame with little data, takes memory
+for the blocks its data reaches: a 60 KB JPEG whose frame says 16000x16000 pixels takes 62
+and 61 MB (1.5 GB before; komla-jpeg 66 MB).
 
 ## Building
 

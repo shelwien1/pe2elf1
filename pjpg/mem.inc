@@ -123,6 +123,15 @@ struct Buf {
     if (m > n) memset((void*)(p + n), 0, (m - n) * sizeof(T));
     n = m;
   }
+  // m elements, zero, in memory taken afresh (what was there let go): a
+  // large one mapped by calloc, its pages made only where written (an
+  // image cut short: none past the cut)
+  void zeros(size_t m) {
+    mem_free(p);
+    p = (T*)calloc(m ? m : 1, sizeof(T));
+    if (!p) err_fatal("out of memory");
+    n = cap = m;
+  }
   void resize(size_t m, const T& v) {
     T x = v;  // (v may be one of the elements)
     room(m);

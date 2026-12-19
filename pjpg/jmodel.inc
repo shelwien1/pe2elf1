@@ -3424,7 +3424,15 @@ struct JModel : Model<f_DEC, LV> {
       // no scan reached it: zero, coded as nothing, and what later blocks
       // read of it zero
       if (!(P.ac_coded && !dead_ac && bx < P.ac_w && by < P.ac_h) && !(P.dc_coded && !dead_dc && bx < P.dc_w && by < P.dc_h)) {
-        memset(cur, 0, 64 * sizeof *cur);
+        // (zero already, both ways: the decompressor's planes start so,
+        // the compressor found them so, PjCoro::cut_dead_zero(),
+        // gap_dead_zero(); written only if not, so that an image cut short
+        // makes no pages past the cut)
+        for (int k = 0; k < 64; k++)
+          if (cur[k]) {
+            memset(cur, 0, 64 * sizeof *cur);
+            break;
+          }
         P.nz77[bi] = 0, P.dcres[rc] = 0, P.mask[rc] = 0, P.act[rc] = 0;
         memset(P.eerr[rc], 0, sizeof P.eerr[rc]), memset(P.border[rc], 0, sizeof P.border[rc]);
         if (!luma) memset(P.cfl[rc], 0, sizeof P.cfl[rc]);

@@ -940,6 +940,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<u8> ib;    // what jp is fed from
   Buf<u8> blob;  // a header blob
   Buf<short> planes[4];  // decompressing: the coefficient planes
+  static constexpr size_t kPlaneFresh = (size_t)1 << 23;  // a plane of this many coefficients (16 MB) or more taken afresh for each part, decode_head()
   JInfo ji;
   // the blob's segment classes (bin's sect and pos)
   int bt_st, bt_sect, bt_pos;
@@ -5034,12 +5035,20 @@ struct PjCoro : JModel<f_DEC, LV> {
     code_qt();
     short* pl[4] = {nullptr, nullptr, nullptr, nullptr};
     for (int c = 0; c < ji.nc; c++) {
-      // (a buffer much larger than this part takes is let go: a camera's
-      // preview after its photograph)
+      // A large plane is taken afresh, zero: of an image cut short, or of a
+      // large frame with little data, only the pages written are made, as
+      // the compressor's, pjpg::cap_alloc() (a 60 KB image of 16000x16000
+      // pixels took 1.5 GB decompressing). A smaller one is reused, cleared
+      // (a video's frames: faulting each frame's pages in afresh costs more
+      // than clearing them); one much larger than this part takes is let
+      // go (a camera's preview after its photograph).
       const size_t m = (size_t)ji.pw[c] * ji.ph[c] * (ji.lossless ? 1 : 64);
-      if (planes[c].cap > 2 * m + 65536) planes[c].Quit();
-      planes[c].clear();
-      planes[c].fill(m, 0);
+      if (m >= kPlaneFresh) planes[c].zeros(m);
+      else {
+        if (planes[c].cap > 2 * m + 65536) planes[c].Quit();
+        planes[c].clear();
+        planes[c].fill(m, 0);
+      }
       pl[c] = planes[c].data();
     }
     if (ji.lossless) this->code_ll(ji, pl);
