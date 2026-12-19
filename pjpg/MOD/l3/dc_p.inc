@@ -98,12 +98,15 @@ void H3_dc_make( const H_dc_v & D, jvx & X ) {
   x15 = x15*2 + (((cls)>0+(1-1)));
 
   m0 = 0;
+  m0 = m0*2 + (((tm)>0+(1-1)));
   m0 = m0*4 + H3_dc_m0_sur[__min(3,__max(0,(sur)-(1-1)))];
 
   m1 = 0;
+  m1 = m1*2 + (((tm)>0+(1-1)));
   m1 = m1*16 + H3_dc_m1_gla[__min(15,__max(0,(gla)-(1-1)))];
 
   m2 = 0;
+  m2 = m2*2 + (((tm)>0+(1-1)));
   m2 = m2*10 + H3_dc_m2_spread[__min(15,__max(0,(spread)-(1-1)))];
 
   a0 = 0;

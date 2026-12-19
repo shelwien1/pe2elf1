@@ -3531,6 +3531,7 @@ struct JModel : Model<f_DEC, LV> {
       const u32 hv = u > v ? hs : vs, ov = u > v ? vs : hs;
       D.orb = u == v ? 2 : hv > 2 * ov ? 0 : ov > 2 * hv ? 1 : 2;
       if (tm) D.pc = q_clip(pv[n], 8) + 8;  // the kept block's value
+      D.tm = tm;  // (version 78: the mixers' contexts by it)
       // (the distance contexts' prediction: a luma value's the neighbours'
       // mean magnitude, from version 44 the fit's; a chroma value's the
       // cross-component prediction)
@@ -3728,6 +3729,7 @@ struct JModel : Model<f_DEC, LV> {
         D.xpx = luma ? 0 : (int)q_pb(px), D.xpbl = luma ? 0 : D.pbl;
         if (P.l51 && !luma) D.xpbl = j_l32b(lc[n], (u32)q[n], qm[n]);  // (version 51: the luma's coefficient, unscaled)
         if (tm) D.svn = q_clip(pv[n], 8) + 8;  // the kept block's value
+        D.tm = tm;  // (version 78: the mixers' contexts by it)
         const i32 p6 = pr[i][6];
         // version 43: the centre a quarter of the way from the blend to
         // the fit's prediction, the error 4/5 of the blend's plus half
@@ -3920,6 +3922,7 @@ struct JModel : Model<f_DEC, LV> {
       D.d4 = q_clip(q_r8(dp[4]) - pred_dc, 15) + 16;
       D.aal = (int)q_mb(act_a + act_l);
       D.sur = sur_of(bsa, bsx);
+      D.tm = tm;  // (version 78: the mixers' contexts by it, a kept part's plane)
       // version 69: which side of the prediction the DCs above, to the
       // left, above left and above right are: 1 below by more than z, 2
       // above, 3 neither, 0 no block (z half a step, or the spread's)

@@ -75,19 +75,22 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
 //       side, 1 less than half, 2 neither (or on the diagonal, or none);
 //       from version 70 (0 before) sur the block's surprise so far, its
 //       errors against those expected: 0 too few yet, 1 below 13/16 of
-//       them, 2 below twice, 3 more (in ed and dc too)
+//       them, 2 below twice, 3 more (in ed and dc too); from version 78
+//       tm 1 where the plane takes a kept part's blocks as context (JPlane::
+//       prev), else 0: the first field of the mixers' contexts m0 to m2 (in
+//       ed and dc too), whose rows of 1 prior.inc trains apart (IDX/prior.py)
 #define H_ac_VARS(X)                                                                                                 \
   X(j, 0) X(kz, 0) X(cls, 0) X(left, 0) X(nz, 0) X(nzd, 0) X(wavg, 0) X(c1, 0) X(c8, 0) X(s1, 0) X(s8, 0) X(s9, 0) \
   X(sa, 0) X(sl, 0) X(sal, 0) X(pls, 0) X(plr, 0) X(lsc, 0) X(act, 0) X(run, 0) X(lrem, 0) X(lrun, 0) X(xpx, 0)    \
   X(xleft, 0) X(lta, 0) X(ltl, 0) X(lleft, 0) X(xpc, 0) X(xpr, 0) X(aa, 0) X(al, 0) X(pc, 0) X(lnz, 0) X(nb, 0)    \
-  X(cc, 0) X(orb, 0) X(sur, 0)
+  X(cc, 0) X(orb, 0) X(sur, 0) X(tm, 0)
 //   ed: an edge coefficient (PLAN.md 8.3); from version 68 (0 before) e2d
 //       the interior's extent along the edge in the two rows or columns
 //       beside it less this place, -3..3, plus 3
 #define H_ed_VARS(X)                                                                                              \
   X(ei, 0) X(edge, 0) X(cls, 0) X(left, 0) X(cnt, 0) X(pbl, 0) X(pbr, 0) X(pbq, 0) X(p1, 0) X(p2, 0) X(pn, 0)    \
   X(ps, 0) X(r1, 0) X(r2, 0) X(conf, 0) X(lconf, 0) X(inn, 0) X(sin, 0) X(svn, 0) X(nz, 0) X(act, 0) X(an, 0)   \
-  X(lpbl, 0) X(lact, 0) X(xpx, 0) X(xpbl, 0) X(e2d, 0) X(sur, 0)
+  X(lpbl, 0) X(lact, 0) X(xpx, 0) X(xpbl, 0) X(e2d, 0) X(sur, 0) X(tm, 0)
 //   dc: a DC residual (PLAN.md 8.4); from version 69 (0 before) gla which
 //       side of the prediction the DCs above and to the left are (4 times
 //       above's and left's: 1 below by more than half a step, 2 above, 3
@@ -96,7 +99,7 @@ constexpr int H_ac_ND = 16, H_ed_ND = 16, H_dc_ND = 16, H_ls_ND = 16, H_ah_ND = 
 #define H_dc_VARS(X)                                                                                             \
   X(cls, 0) X(spread, 0) X(conf, 0) X(nav, 0) X(ctxr, 0) X(sra, 0) X(srl, 0) X(nz, 0) X(nze, 0) X(act, 0)      \
   X(xlact, 0) X(frac, 0) X(d0, 0) X(d1, 0) X(d2, 0) X(d3, 0) X(d4, 0) X(aal, 0) X(gla, 0) X(gl2, 0) X(gd2, 0) \
-  X(sur, 0)
+  X(sur, 0) X(tm, 0)
 //   ls: a lossless image's sample, its residual (PLAN.md 16). cls the
 //       colour (the place in the mosaic's period, from the group's first
 //       component), par the row's parity and half, conf the blend's

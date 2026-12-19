@@ -94,14 +94,17 @@ Index x15
  x15_cls: cls, 1!1
 
 Index m0
+ m0_tm: tm, 1!1
  m0_sur: sur, 1!111
  m0_cls: cls, 1!0
 
 Index m1
+ m1_tm: tm, 1!1
  m1_gla: gla, 1!111111111111111
  m1_cls: cls, 1!0
 
 Index m2
+ m2_tm: tm, 1!1
  m2_spread: spread, 1!110111101010010
 
 Index a0

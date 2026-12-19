@@ -26,15 +26,49 @@
 # the other set's (PJ_VALT: finely quantized planes, a sequence's frames)
 # none, its plain start (its slots' means lost more than they gained, PLAN.md
 # section 16). The families and their nodes from famvars.inc.
+#
+# From version 78 a main-set value family's mixers m0, m1 and m2 (and the
+# final mixer, by m0's context) whose first field (IDX/l3v/FAM.idx) is tm
+# hold two halves of rows: tm 0, and tm 1, a plane that takes a kept part's
+# blocks as context (a frame after another, an image after its smaller
+# copy), which none of the photographs has: their rows of tm 1 that no image
+# moved start as their counterparts of tm 0.
+# prior.py --kept OUT DUMP... (./mk.sh kprior ROUNDS FILE...: files that take
+# kept images) rewrites those rows alone in OUT, each that moved to its mean
+# (the rest of OUT as it is); with no dumps, it gives a table of a family
+# without its halves (a mixer's contexts before tm was added) its halves, tm 1
+# rows its counterparts'.
 import re, sys, os
 
 NIN = 24          # a mixer's inputs (jfam.inc's JV_NIN, fam.inc's TC_MIXN)
 WINIT, WFINIT = 1 << 13, 18000  # a value family's plain start (JV_WINIT, JV_WFINIT)
 
+def kept_mixers(here, f):
+    """The mixers (0-2, and 4, the final one, with 0) of family f whose
+    first field is tm (IDX/l3v/f.idx)."""
+    s, cur, first = set(), None, False
+    for ln in open(os.path.join(here, "l3v", f + ".idx")):
+        m = re.match(r"Index m([0-2])\s*$", ln)
+        if m:
+            cur, first = int(m.group(1)), True
+            continue
+        if cur is not None and first and ln.strip():
+            if re.match(r"\s*m%d_tm:\s*tm," % cur, ln):
+                s.add(cur)
+            first = False
+        if not ln.strip():
+            cur = None
+    if 0 in s:
+        s.add(4)
+    return s
+
 def main():
     args = sys.argv[1:]
-    if len(args) < 2:
-        sys.exit("usage: prior.py OUT DUMP...")
+    kept = bool(args) and args[0] == "--kept"
+    if kept:
+        args = args[1:]
+    if len(args) < (1 if kept else 2):
+        sys.exit("usage: prior.py OUT DUMP... | prior.py --kept OUT [DUMP...]")
     outfn, dumps = args[0], args[1:]
     here = os.path.dirname(os.path.abspath(__file__))
     fv = open(os.path.join(here, "..", "famvars.inc")).read()
@@ -78,13 +112,23 @@ def main():
             return [round(sum(r[j] for r in v) / len(v)) for j in range(len(v[0]))]
         return [sum(r[j] for r in v) // len(v) for j in range(len(v[0]))]
 
+    def kept_rows(f, i, ctx):
+        """The first row of mixer i's tm 1 half, or None."""
+        return ctx[i] // 2 * 16 if i in kmix[f] else None
+
+    kmix = {f: kept_mixers(here, f) for f in vmain if f in vfams and
+            os.path.exists(os.path.join(here, "l3v", f + ".idx"))}
+    if kept:
+        return kept_main(here, outfn, dumps, acc, geo, kmix, mean, kept_rows)
+
     out = []
-    out.append("// pjpg's trained start (archive version 74: Model::start(); PLAN.md")
+    out.append("// pjpg's trained start (archive version 78: Model::start(); PLAN.md")
     out.append("// section 16), written by IDX/prior.py from the dumps of %d images" % len(dumps))
     out.append("// (./mk.sh prior ROUNDS FILE...). Not to be edited: the archives depend on it.")
     out.append("//   jp_FAM, a value family's of the main set: mixers 1-4, every row of %d" % NIN)
     out.append("//     weights (a context's 16 rows, by context), then the final mixer's rows")
     out.append("//     of 8 (jv_fam::prime()); of the other set: none")
+    out.append(KEPT_UNTRAINED)
     out.append("//   jp_FAM, a count family's: mixers 1-3, every row of %d weights (a" % NIN)
     out.append("//     context's ND rows, by context), then the final mixer's rows (node * 5")
     out.append("//     + hs) of 4 (tc_fam::prime())")
@@ -164,6 +208,7 @@ def main():
         for i in range(5):
             n = NIN if i < 4 else 8
             so = i * 16 * NIN
+            base, h = len(rows), kept_rows(f, i, ctx)
             for r in range(ctx[i] * 16):
                 k = ("r", f, i, r)
                 if k in acc:
@@ -171,6 +216,8 @@ def main():
                     if len(m) != n:
                         sys.exit("prior.py: %s's mixer %d: row %d of %d weights" % (f, i, r, len(m)))
                     rows += m
+                elif h is not None and r >= h:  # (tm 1: its counterpart's)
+                    rows += rows[base + (r - h) * n:base + (r - h + 1) * n]
                 else:
                     rows += vals[so + (r % 16) * n:so + (r % 16 + 1) * n]
         table("jp_" + f, rows)
@@ -187,5 +234,82 @@ def main():
 
     open(outfn, "w", newline="\n").write("\n".join(out) + "\n")
     print("prior.py: %s from %d dumps" % (outfn, len(dumps)))
+
+KEPT_UNTRAINED = ("//     (version 78: by tm, the rows of a plane that takes a kept part's blocks,\n"
+                  "//     tm 1, those of tm 0)")
+KEPT_HEAD = ("//     (version 78: by tm, the rows of a plane that takes a kept part's blocks,\n"
+             "//     tm 1, from the dumps of %d files that take kept images: ./mk.sh kprior)")
+
+def idx_contexts(here, f):
+    """Mixers m0-m2's contexts of family f, from MOD/l3/f_h.inc (./mk.sh mod)."""
+    h = open(os.path.join(here, "..", "MOD", "l3", f + "_h.inc")).read()
+    return tuple(int(re.search(r"_%s_m%d_Volume = .*; // (\d+)" % (f, i), h).group(1)) for i in range(3))
+
+def kept_main(here, outfn, dumps, acc, geo, kmix, mean, kept_rows):
+    src = open(outfn).read()
+    for f in sorted(kmix):
+        if not kmix[f]:
+            continue
+        m = re.search(r"alignas\(32\) constexpr i32 jp_%s\[(\d+)\] = \{(.*?)\};" % f, src, re.S)
+        if not m:
+            sys.exit("prior.py: no table of %s in %s" % (f, outfn))
+        vals = [int(x) for x in m.group(2).split(",") if x.strip()]
+        if f not in geo:
+            if dumps:
+                sys.exit("prior.py: no contexts of %s's mixers" % f)
+            g = idx_contexts(here, f)
+        else:
+            g = geo[f]
+        ctx = [g[0], g[1], g[2], 16, g[0]]
+        width = [NIN, NIN, NIN, NIN, 8]
+        size = [ctx[i] * 16 * width[i] for i in range(5)]
+        if len(vals) == sum(size):
+            half = set()
+        elif len(vals) == sum(s // 2 if i in kmix[f] else s for i, s in enumerate(size)):
+            half = kmix[f]
+        else:
+            sys.exit("prior.py: %s's table in %s: %d weights, not its mixers'" % (f, outfn, len(vals)))
+        parts, o = [], 0
+        for i in range(5):
+            n = size[i] // 2 if i in half else size[i]
+            p = vals[o:o + n]
+            o += n
+            parts.append(p + p if i in half else p)
+        moved = 0
+        for i in sorted(kmix[f]):
+            h, n = kept_rows(f, i, ctx), width[i]
+            for r in range(h, ctx[i] * 16):
+                k = ("r", f, i, r)
+                if k in acc:
+                    w = mean(k)
+                    if len(w) != n:
+                        sys.exit("prior.py: %s's mixer %d: row %d of %d weights" % (f, i, r, len(w)))
+                    parts[i][r * n:(r + 1) * n] = w
+                    moved += 1
+        vals = sum(parts, [])
+        body, line = [], " "
+        for x in vals:
+            s = " %d," % x
+            if len(line) + len(s) > 118:
+                body.append(line)
+                line = " "
+            line += s
+        body.append(line)
+        src = src[:m.start()] + "alignas(32) constexpr i32 jp_%s[%d] = {\n%s\n};" % (
+            f, len(vals), "\n".join(body)) + src[m.end():]
+        print("prior.py: %s's rows of tm 1: %d moved%s" % (f, moved, ", halves given" if half else ""))
+    if "//     (version 78: by tm," not in src:  # (a table of before version 78)
+        a = src.find("of the other set: none\n")
+        if a < 0:
+            sys.exit("prior.py: %s's header is not prior.py's" % outfn)
+        a += len("of the other set: none\n")
+        src = src[:a] + KEPT_UNTRAINED + "\n" + src[a:]
+        src = re.sub(r"\(archive version \d+:", "(archive version 78:", src, count=1)
+    if dumps:
+        old = re.search(r"//     \(version 78: by tm, .*?\n//     .*?\n", src)
+        if not old:
+            sys.exit("prior.py: %s has no line on its rows of tm 1" % outfn)
+        src = src[:old.start()] + KEPT_HEAD % len(dumps) + "\n" + src[old.end():]
+    open(outfn, "w", newline="\n").write(src)
 
 main()

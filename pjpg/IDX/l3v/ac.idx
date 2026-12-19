@@ -123,15 +123,18 @@ Index x15
  x15_cls: cls, 1!1
 
 Index m0
+ m0_tm: tm, 1!1
  m0_orb: orb, 1!11
  m0_sur: sur, 1!111
  m0_cls: cls, 1!1
 
 Index m1
+ m1_tm: tm, 1!1
  m1_j: j, 1!111111111011110010110010110001101001011001011000
  m1_cls: cls, 1!0
 
 Index m2
+ m2_tm: tm, 1!1
  m2_left: left, 1!000100101000100010001001001
  m2_wavg: wavg, 1!001
 

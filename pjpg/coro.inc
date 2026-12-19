@@ -257,10 +257,15 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // its own, its tables each at most half the whole part's), each through a
 // coder of its own whose stream the archive holds after the two streams'
 // lengths (5 bytes each), the chroma in a thread of its own.
+// 78: the value families' (ac, ed, dc) mixers m0, m1 and m2 (and the final
+// one, by m0's context) by tm too, whether the plane takes a kept part's
+// blocks as context (their first field: twice the rows), the rows of tm 1
+// in prior.inc trained apart on files that take kept images (./mk.sh
+// kprior; the rest version 74's).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70).
-const u8 kVersion = 77, kVersionMin = 77;
+const u8 kVersion = 78, kVersionMin = 78;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

@@ -203,6 +203,14 @@ tables are now shared memory wherever threads may code, which spares the system 
 that threads faulting in a private table's pages make for it: a 15 MB input of three
 photographs and two text files, in four segments, 11.3 s instead of 13.8, the system's time
 0.6 s instead of 2.3.
+Version 78 gives the value coders' mixers rows of their own for an image that takes the one
+before it as context (a clip's frame, a web size after a larger one, a burst's photograph),
+trained apart on 14 files of such images (`./mk.sh kprior`; the rest of the trained start as
+it was, so an archive with no such image is as version 77 wrote it but its version byte): 41
+web-size sets and clips 0.11 % smaller (21,788,694 bytes instead of 21,812,935, none larger),
+19 clips 0.11 % (10,546,762 instead of 10,558,398), 107 pairs of a photograph and a copy
+2,351 bytes smaller, 478 files of every kind 135,601,435 instead of 135,611,752 (47 smaller,
+2 larger by 67 bytes in all); the binary 0.28 MB larger, peak memory 1 MB more.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
@@ -399,6 +407,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh dump DIR FILE...` | what each family codes, per file (`-DH264P_DUMP`) |
 | `./mk.sh famtune` | `./famtune`, which codes a family's dumps again under patched parameters (`IDX/ftune.py`) |
 | `./mk.sh prior ROUNDS FILE...` | rewrite `prior.inc`, the model's trained start (its mixers' and fits' weights), from the files (`IDX/prior.py`; changes every archive: a new archive version) |
+| `./mk.sh kprior ROUNDS FILE...` | after it, train apart the value families' mixer rows of a plane that takes a kept image's blocks as context (`IDX/prior.py --kept`), from files that take kept images (version 78's: `./mk.sh kprior 16` on 14 such files, from version 74's table) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -649,7 +658,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x4D 0x03                       magic, format version 77, level 3
+"PJPG" 0x4E 0x03                       magic, format version 78, level 3
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -886,8 +895,8 @@ range-coded:
                                        segment
 ```
 
-`pjpg d` reads version 77 archives alone: it names an older archive's version and stops;
-version 76's pjpg (commit d1297ab) reads version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
+`pjpg d` reads version 78 archives alone: it names an older archive's version and stops;
+version 77's pjpg (commit da4c088) reads version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
 and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an

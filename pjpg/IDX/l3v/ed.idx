@@ -113,15 +113,18 @@ Index x15
  x15_cls: cls, 1!1
 
 Index m0
+ m0_tm: tm, 1!1
  m0_sur: sur, 1!111
  m0_edge: edge, 1!0
  m0_cls: cls, 1!0
 
 Index m1
+ m1_tm: tm, 1!1
  m1_ei: ei, 1!1111001111110
  m1_cls: cls, 1!1
 
 Index m2
+ m2_tm: tm, 1!1
  m2_sur: sur, 1!111
  m2_pbl: pbl, 1!010100010001010101001000010100
 
