@@ -416,7 +416,7 @@ segmented archive's segments (default: one per CPU, 8 at most), and `-t 1` codes
 image's chroma after its luma rather than in a thread of its own beside it; the archive is
 the same whatever N is, since its cuts are the input's alone. Each thread takes the memory a run on
 its segment does (about 100 to 300 MB for a segment of photographs). `-s` makes one archive of the
-whole input, in one thread: each segment starts afresh, so the image after a cut loses the
+whole input, in one run (its chroma still in a thread beside its luma, unless `-t 1`): each segment starts afresh, so the image after a cut loses the
 one before it as context, which costs a burst of photographs much (12 photographs of
 3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134 bytes in
 30.3 s; in two segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).

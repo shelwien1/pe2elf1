@@ -316,8 +316,9 @@ static int usage() {
       "  pjpg d [-v] [-t N] IN OUT         decompress\n"
       "  pjpg t [-v] [-s] [-t N] IN        compress, decompress in memory, compare\n"
       "  -t N: the threads a segmented archive (an input of 8 MB or more) takes\n"
-      "        (default: one per CPU, 8 at most; the archive is the same for any N)\n"
-      "  -s:   no segments: one archive, in one thread (a burst of photographs\n"
+      "        (default: one per CPU, 8 at most; the archive is the same for any N);\n"
+      "        -t 1 also codes a colour image's chroma after its luma, not beside it\n"
+      "  -s:   no segments: one archive, in one run (a burst of photographs\n"
       "        then keeps each one's context: smaller, slower)\n",
       stderr);
   return 2;
