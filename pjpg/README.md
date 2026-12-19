@@ -262,6 +262,25 @@ learns from edges predicted without their neighbours. The 478 files 132,380 byte
 files of lossless frames from 533 bytes larger to 362 smaller); instructions on a file of 24
 tiles 0.16 % more compressing, the same decompressing, and the memory the same.
 
+Version 83 recodes JPEGs that were decoded and saved again better. A photograph edited and
+saved, or re-encoded by a site or an app at a finer quantization, holds an earlier
+quantization's values requantized: at a place whose step was q0 and is now q, the magnitudes
+fall on the multiples of q0/q, rounded, and those between hardly come. The model's contexts
+are smooth in a value's size and could not learn that comb. Now each component's 64 places
+keep a histogram of the magnitudes coded there (0 to 255), and each decision of a value's
+magnitude (whether it is in a range, given it is in a wider one) takes the histogram's share
+of that range as one input more. Each plane carries a flag whether it uses them: the
+compressor sets it where the plane's values show such a comb, half a bit a value or more, and
+in a clip's or a DICOM file's frames, whose histograms learn each place's values over the
+frames. Test images of two photographs saved once by cjpeg at quality 80, 92 and 95 code to
+the same size; saved at those after 60, 75 and 85, 1.2 to 4.7 % smaller (at 92 after 75,
+250,070 bytes to 238,242). A photograph of 20 MP at quality 99 1.81 % smaller, four of six
+photographs saved at quality 95, 97 and 99 0.8 to 2.6 %, a DICOM file of 120 colour frames
+0.82 %, a Motion JPEG clip 0.85 %. The 478 files 92,990 bytes smaller (41 smaller by 93,171, 112 larger
+by 181 in all: the flags). Decompressing takes 0.5 % more instructions where the flag is off
+and about 2 % more where it is on; the histograms take 0.5 MB in each model state that uses
+them.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -728,7 +747,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x52 0x03                       magic, format version 82, level 3 (0x43 with -r)
+"PJPG" 0x53 0x03                       magic, format version 83, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -805,7 +824,12 @@ range-coded:
                 start learnt again: version 70; the value coders' mixers'
                 and APMs' updates rounded, their rates and the output's
                 weights by the decision's kind, and the start learnt
-                again: version 71;
+                again: version 71; where the part's flag for the plane
+                says so (each plane's, before its coefficients), each
+                decision of a value's magnitude the share of its range
+                in a histogram of the magnitudes coded at its place,
+                kept for each component since its steps last changed:
+                version 83;
                 the values,
                 after the first rows of the archive's first plane of 4,096
                 blocks or more of
@@ -956,11 +980,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x52 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x53 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x52 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x53 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -971,7 +995,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x52 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x53 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -984,8 +1008,8 @@ range-coded:
                                        order; never stored
 ```
 
-`pjpg d` reads version 82 archives and no older: it names an older archive's version and
-stops; version 81's pjpg (commit 26d609c) reads version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
+`pjpg d` reads version 83 archives and no older: it names an older archive's version and
+stops; version 82's pjpg (commit 53e21f1) reads version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames

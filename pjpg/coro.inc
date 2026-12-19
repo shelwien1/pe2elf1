@@ -291,10 +291,18 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // whether the latest is to its left (kCtlLlL), and takes them as its
 // samples' neighbours (code_ll_group(); the compressor's choices
 // ll_stitch_pick()).
+// 83: each component's place keeps a histogram of the magnitudes coded
+// there (jh_add(): 0 to 255, in a Fenwick tree), started again where the
+// component's steps change; a JPEG part codes for each plane whether its
+// values take it (kCtlVh, JModel::code_planes()), and those that do give
+// the value mixers its share of the values in each decision's range as an
+// input (jv_fam::hset(), JV_NH): a JPEG decoded and saved again at a finer
+// quantization, whose magnitudes fall on the earlier steps' multiples, 1.2
+// to 4.7 % smaller.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
-// version 70; 79's 78 and 79, 80's 80, 81's 81, 82's version 82).
-const u8 kVersion = 82, kVersionMin = 82;
+// version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's version 83).
+const u8 kVersion = 83, kVersionMin = 83;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -451,12 +459,6 @@ inline bool pj_b64_at(const u8* p, size_t n, size_t c) {
   for (size_t i = 0; i < kTxRun; i++)
     if (!pj_b64c(p[c + i])) return false;
   return true;
-}
-// log2(x) for x >= 1, in units of 2^-16 (its fraction's within 0.01)
-inline u64 pj_lg(u64 x) {
-  const int e = 63 - __builtin_clzll(x);
-  const u64 f = (e >= 16 ? x >> (e - 16) : x << (16 - e)) - 65536;  // (log2(1 + f) ~ f + 0.34 f (1 - f))
-  return (u64)e << 16 | (f + ((f * (65536 - f) >> 16) * 22282 >> 16));
 }
 // the bits (2^-16) an order-0 code of the bytes p[0, n) takes, of those of
 // them that are base64's (b64) or all

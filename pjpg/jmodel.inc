@@ -74,6 +74,12 @@ struct JLocErr {
   i64 bs[2];        // version 41: the block's errors (4 |e8| each) and those expected (code_block())
 };
 
+// log2(x) for x >= 1, in units of 2^-16 (its fraction's within 0.01)
+inline u64 pj_lg(u64 x) {
+  const int e = 63 - __builtin_clzll(x);
+  const u64 f = (e >= 16 ? x >> (e - 16) : x << (16 - e)) - 65536;  // (log2(1 + f) ~ f + 0.34 f (1 - f))
+  return (u64)e << 16 | (f + ((f * (65536 - f) >> 16) * 22282 >> 16));
+}
 struct JPlane;
 static u64 j_blocks(int n, const JPlane* p);
 struct JPlane {
@@ -1017,6 +1023,19 @@ struct JModel : Model<f_DEC, LV> {
   }
   bool fits_on;  // the fits made (fits_init(), at the first image: an
                  // archive of bytes alone needs none of their 800 KB)
+  // (version 83) the steps each component's exact values' histograms were
+  // started with; the histograms (jh_add()), 4 components by 64 places
+  // (made at the first plane that takes them); this part's planes' flags
+  // (whether each one's values take them: code_planes()) and the coded
+  // plane's
+  i32 vhq_[4][64];
+  u32* vh_;
+  bool vhf_[4], vhon_;
+  // (the compressor's) the steps of each component's last part, and which
+  // of them are known
+  i32 vlq_[4][64];
+  u8 vlr_;
+  u32* vh(int c, int n) { return vh_ + ((sz)(c & 3) * 64 + (sz)n) * JH_N; }
   u64 fits_prev;  // the blocks of the part before (planes_open(), version 60)
   // lossless images (code_ll()): the fits and the predictions' errors by
   // class, the samples coded (the mixers' rate), the tables' rows
@@ -1214,7 +1233,8 @@ struct JModel : Model<f_DEC, LV> {
 
   void Init() {
     M::Init();
-    fits_on = false, fits_prev = 0;
+    fits_on = false, fits_prev = 0, vh_ = nullptr, vhon_ = false, vlr_ = 0;
+    memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
     for (int i = 0; i < 2; i++)
@@ -1310,6 +1330,7 @@ struct JModel : Model<f_DEC, LV> {
       for (auto& f : dls) f.Quit();
       fits_on = false;
     }
+    free(vh_), vh_ = nullptr;
     if (ll_on) {
       for (auto& f : lfit) f.Quit();
       for (auto& f : lsfit[0]) f.Quit();
@@ -1413,6 +1434,60 @@ struct JModel : Model<f_DEC, LV> {
     // (the fits of a part that takes a kept part's blocks: this state's own,
     // made at its first such part)
     if (p.tm_on && !tm_on) tm_init();
+    memcpy(vhf_, p.vhf_, sizeof vhf_);
+    vh_open();
+  }
+  // (version 83) how much the values of a plane show the lattice of an
+  // earlier quantization (a JPEG decoded and saved again at a finer one:
+  // each place's magnitudes falling on the multiples of the step before
+  // over this one, the others empty): how much fewer bits an order-0 code
+  // of each place's magnitudes (1 to 255) takes than one of the same counts
+  // smoothed (each the mean of it and the two beside it), in 2^-16 bits a
+  // nonzero value
+  static const i64 kVhLattice = 32768, kVhMinN = 256;  // (half a bit)
+  static i64 vh_score(const JPlane& P, i64& N) {
+    N = 0;
+    u32* h = (u32*)calloc((sz)64 * 257, sizeof(u32));
+    if (!h) return 0;
+    const sz nb = (sz)P.w * (sz)P.h;
+    for (sz b = 0; b < nb; b++) {
+      const short* s = P.coef + b * 64;
+      for (int k = 1; k < 64; k++)
+        if (s[k]) {
+          const u32 a = q_abs((i32)s[k]);
+          h[k * 257 + (a < 255 ? a : 255)]++;
+        }
+    }
+    i64 S = 0;
+    for (int k = 1; k < 64; k++) {
+      const u32* c = h + k * 257;  // (c[256] 0)
+      for (int v = 1; v < 256; v++)
+        if (c[v]) {
+          const u64 s6 = v == 1 ? 3 * ((u64)c[1] + c[2]) : 2 * ((u64)c[v - 1] + c[v] + c[v + 1]);
+          S += (i64)c[v] * ((i64)pj_lg(6 * (u64)c[v]) - (i64)pj_lg(s6));
+          N += c[v];
+        }
+    }
+    free(h);
+    return N ? S / N : 0;
+  }
+  void vh_make() {
+    vh_ = (u32*)calloc((sz)4 * 64 * JH_N, sizeof(u32));
+    if (!vh_) err_raise("out of memory: the values' histograms");
+    memset(vhq_, 0, sizeof vhq_);  // (no step is 0: a component not in this part is started again at its first)
+    for (int c = 0; c < npl && c < 4; c++) memcpy(vhq_[c], pl[c].q, sizeof vhq_[c]);
+  }
+  // (version 83) the histograms for this part's planes: a component's
+  // started again where its steps are not those they were started with
+  // (each part's own: 0.08 % more of 52 files, the frames of a clip
+  // learning theirs again)
+  void vh_open() {
+    if (!vh_) return;
+    for (int c = 0; c < npl && c < 4; c++)
+      if (memcmp(vhq_[c], pl[c].q, sizeof vhq_[c])) {
+        memset(vh(c, 0), 0, (sz)64 * JH_N * sizeof(u32));
+        memcpy(vhq_[c], pl[c].q, sizeof vhq_[c]);
+      }
   }
   void img_clear() {
     planes_end();
@@ -1510,6 +1585,7 @@ struct JModel : Model<f_DEC, LV> {
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
     }
+    vh_open();
   }
   void planes_close() {
     for (int c = 0; c < npl; c++) {
@@ -3044,6 +3120,9 @@ struct JModel : Model<f_DEC, LV> {
     const bool sq = keep == 1 && tcon_ && c < 4 && vsq_[c] < kVsN,
                big = (u64)P.w * (u64)P.h >= kVtMin && vfine(P, prec),
                known = c < 4 && vdec_[c][0] >= 0 && (big || (tcon_ && vsq_[c] > 0));
+    vhon_ = c < 4 && vhf_[c];
+    if (vhon_ && !vh_) vh_make();
+    if (!vhon_) this->v_ac.hf = this->v_ah.hf = this->v_ed.hf = this->v_eh.hf = nullptr;
     int tr = big && !known && !sq && c < 4 ? (P.h + 7) / 8 : 0;
     if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
     if (tr == 1) tr = 2;
@@ -3120,6 +3199,32 @@ struct JModel : Model<f_DEC, LV> {
       for (int c = 0; c < npl && same; c++) {
         if (!ENC) memcpy(pl[c].coef, kp[c], (sz)pl[c].w * pl[c].h * 64 * sizeof(short));
         nblocks += (u64)pl[c].w * pl[c].h;
+      }
+    }
+    // version 83: each plane's flag (kCtlVh), whether its values take the
+    // exact values' histograms (vh_). The compressor's: a plane whose values
+    // show an earlier quantization's lattice (vh_score() kVhLattice or more,
+    // of kVhMinN nonzero values or more), or one of a part whose steps are
+    // the component's in the part before (the frames of a clip or a DICOM
+    // file, a TIFF's tiles: the histograms learn each place's values over
+    // the frames; on alone, a DICOM file of 120 colour frames 0.82 %
+    // smaller). (Every plane's on: of 208 files, 0.006 % smaller than so,
+    // and 2.3 % more instructions decompressing where they are off; of
+    // those it leaves off, from 0.18 % smaller, photographs saved again at
+    // quality 93 whose lattice the score misses, to 0.008 % larger.)
+    for (int c = 0; c < 4; c++) {
+      vhf_[c] = false;
+      if (c < npl && !same) {
+        i64 v = 0;
+        if (ENC) {
+          i64 n;
+          const i64 s = vh_score(pl[c], n);
+          v = (n >= kVhMinN && s >= kVhLattice) || (vlr_ >> c & 1 && !memcmp(vlq_[c], pl[c].q, sizeof vlq_[c]));
+          memcpy(vlq_[c], pl[c].q, sizeof vlq_[c]), vlr_ |= (u8)(1 << c);
+        }
+        const i64 t = this->ctl(kCtlVh, v);
+        if (t < 0 || t > 1) err_raise("corrupt stream: a plane's histogram flag %lld", (long long)t);
+        vhf_[c] = t;
       }
     }
     // (version 77) a part of more than one plane whose chroma planes have
@@ -3712,7 +3817,9 @@ struct JModel : Model<f_DEC, LV> {
       }
       PJ_TR("L %d %d\n", j, pls);
       const int lsi = ucls * 49 + j;
+      if (vhon_) this->v_ac.hf = this->v_ah.hf = vh(ci, n);
       i32 val = vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
+      if (vhon_) jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
       this->rco_->tc_syms[STG_AC]++;
       cur[n] = (short)val;
       j_ls_set(T, n, val, q[n]);
@@ -3873,7 +3980,9 @@ struct JModel : Model<f_DEC, LV> {
         // the two's difference (as the coder's scale 12/64 of that sum
         // rather than 15/64)
         const i32 mu = (p6 + 3 * pbl) / 4, ev = (i32)(((i64)econf * 2 + q_abs(p6 - pbl)) * 2 / 5);
+        if (vhon_) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
         i32 val = vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
+        if (vhon_) jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
         pv12 = 4 * q_abs(val) + 2 * pv1 + 1, pv1 = q_abs(val);
         this->rco_->tc_syms[STG_ED]++;
         cur[n] = (short)val;

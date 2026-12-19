@@ -110,6 +110,26 @@ static const jv_st32_t jv_st32;
 static INLINE u32 jv_clamp_p(u32 p) { return p < 16 ? 16 : p > 65520 ? 65520 : p; }
 
 enum { JV_NIN = 24, JV_NX = 20, JV_WMAX = (1 << 18) - 1, JV_WINIT = 1 << 13, JV_WFINIT = 18000 };
+// (version 83) an exact values' histogram (JModel::vh_): the magnitudes 0
+// to 255 (255 and up as 255) coded at a component's place, a Fenwick tree
+// of 256 cells (f[1..256], value v's at v + 1; f[256] the total), then
+// the counts as they are (f[257..512]); halved where the total reaches
+// kJhLim. Its input to the value mixers: JV_NH
+enum { JH_N = 257 + 256, JV_NH = 20 };
+static const u32 kJhLim = (u32)1 << 20;
+static INLINE void jh_add(u32* f, u32 v) {
+  u32* c = f + 257;
+  c[v]++;
+  for (u32 x = v + 1; x <= 256; x += x & (0u - x)) f[x]++;
+  if (f[256] >= kJhLim) {
+    // (halved, the tree built again from the counts)
+    for (int i = 0; i < 256; i++) c[i] = (c[i] + 1) >> 1, f[i + 1] = c[i];
+    for (u32 i = 1; i <= 256; i++) {
+      const u32 j = i + (i & (0u - i));
+      if (j <= 256) f[j] += f[i];
+    }
+  }
+}
 // decision slots
 enum { JS_ZERO = 0, JS_SIGN = 1, JS_EXP = 2, JS_M1 = 10, JS_M2 = 11, JS_M3 = 14 };
 
@@ -255,6 +275,10 @@ struct jv_fam {
   // the parametric model of the value: centre and scale in 1/8 steps
   // (ps8 0: none), and the inputs it gives the decision
   i32 pmu8, ps8, pin, pin2;
+  // (version 83) the exact values' histogram of this value's place (jh_add();
+  // null: none), whose input to the decision is x[JV_NH] (0 but while a
+  // value takes it)
+  const u32* hf;
   // a shadow (version 15, Model::vpair()): dry, the values given are learnt
   // but not coded (decompressing too: the other set decoded them); meter,
   // the bits each decision would take added to cost (in 1/65536 bits)
@@ -283,6 +307,7 @@ struct jv_fam {
     WF = nullptr;
     for (int i = 0; i < 3; i++) A[i].t = nullptr;
     pmu8 = ps8 = pin = pin2 = 0;
+    hf = nullptr;
     dry = meter = false, cost = 0;
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
@@ -350,6 +375,15 @@ struct jv_fam {
     A[0].Init((sz)C::kS0 * 16);
     A[1].Init((sz)C::kS1 * 16);
     A[2].Init(32 * 16);
+    hzero();
+  }
+  // (version 83) the histogram's input's weights at the start, in the four
+  // first mixers: 0 (its input at the start is noise: 8192, the other
+  // inputs' start, took 0.003 % more of 52 files; 2048 as much as 0)
+  void hzero() {
+    const sz r[4] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16};
+    for (int i = 0; i < 4; i++)
+      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0;
   }
   // the trained start (prior.inc), in the four mixers and the final one:
   // each row its own weights (the main set's);
@@ -375,6 +409,7 @@ struct jv_fam {
       const sz n = r[i] * 16 * (sz)(i < 4 ? JV_NIN : 8);  // (each context's 16 rows)
       memcpy(w, q, sizeof(i32) * n), q += n;
     }
+    hzero();
     rates(true), lrb = C::lrb / 2;
   }
   // the rates: a primed start's (C::lrp, lrfp), or the plain one's (C::lr,
@@ -485,8 +520,8 @@ struct jv_fam {
 #endif
       for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
 #ifdef H264P_AVX2
-    // (x[16..23] by one store, which the mixers' loads of them read)
-    _mm256_storeu_si256((__m256i*)(x + 16), _mm256_setr_epi32(jv_stretch(jv_p16(*dc, dcx)), 256, pin, pin2, 0, 0, 0, 0));
+    // (x[16..19] by one store, which the mixers' loads of them read)
+    _mm_storeu_si128((__m128i*)(x + 16), _mm_setr_epi32(jv_stretch(jv_p16(*dc, dcx)), 256, pin, pin2));
 #else
     x[16] = jv_stretch(jv_p16(*dc, dcx));
     x[17] = 256;
@@ -606,6 +641,26 @@ struct jv_fam {
     pin2 = stretch_ratio(ta[1] - tb[1], tl[1]);
   }
   INLINE void set_dist(int n, i64 d) { dc = zrow + q_db(d) * 16 + n, dcx = JV_X0; }
+  // (version 83) the histogram's input for the decision "|value| in [a, b)"
+  // given "in [lo, b)" (b 0: unbounded): the stretched share of the values
+  // so far in [lo, b) that were in [a, b) (0 past 255, where it counts
+  // none apart). (A second input, how much that share differs from the
+  // same of the counts smoothed, each the mean of it and the two beside it:
+  // 0.013 % less of 52 files, 1.6 % more instructions.)
+  static INLINE u32 hpre(const u32* f, u32 x) {
+    u32 s = 0;
+    for (; x; x &= x - 1) s += f[x];
+    return s;
+  }
+  INLINE void hset(i64 a, i64 lo, i64 b) {
+    if (a > 255) {
+      x[JV_NH] = 0;
+      return;
+    }
+    const u32 tb = b && b <= 256 ? hpre(hf, (u32)b) : hf[256];
+    const u32 num = tb - hpre(hf, (u32)a), den = tb - (lo ? hpre(hf, (u32)lo) : 0);
+    x[JV_NH] = stretch_ratio((i64)num * 2 + 1, (i64)den * 2 + 2);
+  }
 
   // --- a value: v coded (ENC), or decoded, given the contexts select()ed.
   // pred8 the prediction (1/8 steps; its magnitude), spred8 the sign's,
@@ -622,6 +677,10 @@ struct jv_fam {
     u32 a = ENC || dry ? q_abs(v) : 0;
     i64 pa = (i64)q_abs(pred8);
     bool on = PARAM && ps8 != 0;
+    // (version 83; a value() for each, with the histogram's input and
+    // without, took 0.14 % fewer instructions where there is none, and 13 %
+    // more code)
+    const bool hh = hf != nullptr;
     pin = pin2 = 0;
     u32 et = a ? 31 - (u32)__builtin_clz(a) : 0;
     u32 e = 0;
@@ -634,16 +693,18 @@ struct jv_fam {
       }
       set_dist(JS_ZERO, pa - ((8 << e0) - 4));
       if (on) set_param((i64)1 << e0, 0, 0);
+      if (hh) hset((i64)1 << e0, 0, 0);
       if (!bit<0>(JS_ZERO, a >= (1u << e0))) {
         if (!e0) {
-          pin = pin2 = 0;
+          pin = pin2 = 0, x[JV_NH] = 0;
           return 0;
         }
         // below 2^e0: zero, then the exponent by unary up to e0 - 1
         set_dist(JS_ZERO, pa - 4);
         if (on) set_param(1, 0, (i64)1 << e0);
+        if (hh) hset(1, 0, (i64)1 << e0);
         if (!bit<0>(JS_ZERO, a != 0)) {
-          pin = pin2 = 0;
+          pin = pin2 = 0, x[JV_NH] = 0;
           return 0;
         }
         up = false;
@@ -651,6 +712,7 @@ struct jv_fam {
           int slot = JS_EXP + (int)(e < 7 ? e : 7);
           set_dist(slot, pa - (((i64)16 << e) - 4));
           if (on) set_param((i64)2 << e, (i64)1 << e, (i64)1 << e0);
+          if (hh) hset((i64)2 << e, (i64)1 << e, (i64)1 << e0);
           if (!bit<2>(slot, et > e)) break;
           e++;
         }
@@ -661,6 +723,7 @@ struct jv_fam {
       int slot = JS_EXP + (int)(e < 7 ? e : 7);
       set_dist(slot, pa - (((i64)16 << e) - 4));
       if (on) set_param((i64)2 << e, (i64)1 << e, 0);
+      if (hh) hset((i64)2 << e, (i64)1 << e, 0);
       if (!bit<2>(slot, et > e)) break;
       e++;
     }
@@ -681,6 +744,7 @@ struct jv_fam {
       i64 mid = lo + ((i64)1 << i);
       set_dist(slot, pa - (8 * mid - 4));
       if (on) set_param(mid, lo, lo + ((i64)2 << i));
+      if (hh) hset(mid, lo, lo + ((i64)2 << i));
       if (bit<3>(slot, a >> i & 1)) lo = mid;
     }
     i32 m = (i32)lo;
@@ -709,6 +773,7 @@ struct jv_fam {
       fn = cdf(-m8 + 4, 1) - cdf(-m8 - 4, 1);
       pin2 = stretch_ratio(fn, fp + fn);
     }
+    x[JV_NH] = 0;
     u32 neg = bit<1>(JS_SIGN, v < 0);
     pin = pin2 = 0;
     return neg ? -m : m;
