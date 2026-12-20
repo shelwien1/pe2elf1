@@ -1137,7 +1137,9 @@ struct JModel : Model<f_DEC, LV> {
   // magnitude (mtpm_); whether the block's candidate is
   // an offset's window (mtis_), that window's coefficients, and the
   // offsets' counters (mt_ibc(): from version 89, 212 to 259 whether a
-  // block whose keys found a candidate takes an offset)
+  // block whose keys found a candidate takes an offset; version 91, 260
+  // to 519 whether a block takes one where the luma's took one, 520 to
+  // 523 whether it is the luma's)
   i16* mtpx_;
   u8* mtiu_;
   i16* mtio_;
@@ -1149,7 +1151,21 @@ struct JModel : Model<f_DEC, LV> {
   int mtpm_;
   bool mtis_;
   short mtib_[64];
-  u16 mti_[260][2];
+  u16 mti_[524][2];
+  // (version 91) a part whose luma and a chroma plane of its size take
+  // offsets (code_planes()): the luma's whether each block took one and
+  // its offset (mtlu_, mtlo_: this state's, the luma plane's mtiu_ and
+  // mtio_, kept until the chroma planes are coded); those a chroma plane
+  // reads (mtru_, mtro_: this state's or, split, the luma state's); (the
+  // compressor's, for the luma) the first such chroma plane (mtcc_) and
+  // its pixels (mtcx_), whose windows the luma's offsets favour
+  u8* mtlu_;
+  i16* mtlo_;
+  const u8* mtru_;
+  const i16* mtro_;
+  i16* mtcx_;
+  int mtcc_;
+  void mt_lfree() { free(mtlu_), free(mtlo_), mtlu_ = nullptr, mtlo_ = nullptr, mtru_ = nullptr, mtro_ = nullptr; }
   u32* vh(int c, int n) { return vh_ + ((sz)(c & 3) * 64 + (sz)n) * JH_N; }
   // (version 84, the DC's: a histogram of its values, jd_bin(), after
   // each component's 64)
@@ -1358,6 +1374,7 @@ struct JModel : Model<f_DEC, LV> {
     mtcp_ = false, mtbk_ = -1, mtb0_ = nullptr;
     mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false, mtev_ = nullptr, mtevn_ = 0;
     mtwm_ = nullptr, mtpm_ = 0;
+    mtlu_ = nullptr, mtlo_ = nullptr, mtru_ = nullptr, mtro_ = nullptr, mtcx_ = nullptr, mtcc_ = 0;
     memset(mtif_, 0, sizeof mtif_), memset(mtix_, 0, sizeof mtix_);
     memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
@@ -1456,7 +1473,7 @@ struct JModel : Model<f_DEC, LV> {
       fits_on = false;
     }
     free(vh_), vh_ = nullptr;
-    mt_close();
+    mt_close(), mt_lfree();
     if (ll_on) {
       for (auto& f : lfit) f.Quit();
       for (auto& f : lsfit[0]) f.Quit();
@@ -1564,6 +1581,7 @@ struct JModel : Model<f_DEC, LV> {
     memcpy(vof_, p.vof_, sizeof vof_);
     memcpy(vmf_, p.vmf_, sizeof vmf_);
     memcpy(mtif_, p.mtif_, sizeof mtif_), memcpy(mtix_, p.mtix_, sizeof mtix_);
+    mtru_ = p.mtlu_, mtro_ = p.mtlo_;
     vh_open();
   }
   // (version 83) how much the values of a plane show the lattice of an
@@ -1680,7 +1698,9 @@ struct JModel : Model<f_DEC, LV> {
     // (and no block copied: a plane without the match model reads mtcp_
     // too, after a plane whose last block coded was its candidate's)
     mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr, mtcp_ = false, mtbk_ = -1;
-    free(mtpx_), free(mtiu_), free(mtio_), mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false;
+    if (mtiu_ != mtlu_) free(mtiu_);
+    if (mtio_ != mtlo_) free(mtio_);
+    free(mtpx_), free(mtcx_), mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtcx_ = nullptr, mtis_ = false;
     free(mtev_), mtev_ = nullptr, mtevn_ = 0;
     free(mtwm_), mtwm_ = nullptr, mtpm_ = 0;
     this->v_ac.mon = this->v_ah.mon = this->v_ed.mon = this->v_eh.mon = this->v_dc.mon = this->v_dh.mon = false;
@@ -1699,13 +1719,19 @@ struct JModel : Model<f_DEC, LV> {
     for (int i = 0; i < 40; i++) mtbf_[i][0] = mtbf_[i][1] = 8192;
     if (!mtif_[c]) return;
     mtpx_ = (i16*)calloc(nb ? nb * 64 : 1, sizeof(i16));
-    mtiu_ = (u8*)calloc(nb ? nb : 1, 1);
-    mtio_ = (i16*)calloc(nb ? nb * 2 : 1, sizeof(i16));
+    if (c == 0 && mtlu_)
+      mtiu_ = mtlu_, mtio_ = mtlo_;
+    else
+      mtiu_ = (u8*)calloc(nb ? nb : 1, 1), mtio_ = (i16*)calloc(nb ? nb * 2 : 1, sizeof(i16));
     if (!mtpx_ || !mtiu_ || !mtio_) err_raise("out of memory: the match model's pixels");
+    if (ENC && c == 0 && mtlu_) {
+      if (!(mtcx_ = (i16*)calloc(nb ? nb * 64 : 1, sizeof(i16)))) err_raise("out of memory: the match model's pixels");
+      mt_ipix(mtcc_, mtcx_);
+    }
     if (ENC && !(mtwm_ = (i16*)calloc(nb ? nb * 64 : 1, sizeof(i16)))) err_raise("out of memory: the match model's pixels");
     mtpl_ = c, mtP16_ = mtif_[c] >= 128 ? mtif_[c] : 0, mtX16_ = mtix_[c], mtmn_ = 0;
     mtdy_[0] = 0, mtdy_[1] = -8, mtdy_[2] = -16, mtdy_[3] = -24;
-    for (int i = 0; i < 260; i++) mti_[i][0] = mti_[i][1] = 32768;
+    for (int i = 0; i < 524; i++) mti_[i][0] = mti_[i][1] = 32768;
   }
   // the block's candidate, before it is coded
   void mt_pre(int c, int bx, int by) {
@@ -1827,7 +1853,7 @@ struct JModel : Model<f_DEC, LV> {
   // near a window is taken (kIbcT: its distance under kIbcT/16 of the
   // block's from none), and the rows above a block searched at every
   // column where the characters' pitch is known (kIbcNF)
-  enum { kIbcK = 16, kIbcT = 5, kIbcNF = 8 };
+  enum { kIbcK = 16, kIbcT = 5, kIbcNF = 8, kIbcB = 48 };
   static INLINE bool mt_iok(int x0, int y0, int bx, int by, int W) {
     return x0 >= 0 && y0 >= 0 && x0 + 8 <= W && y0 <= by * 8 && (y0 + 8 <= by * 8 || x0 + 8 <= bx * 8);
   }
@@ -2511,7 +2537,14 @@ struct JModel : Model<f_DEC, LV> {
     const int ax0 = ua ? bx * 8 + mtio_[2 * ba] : 0, ay0 = ua ? by * 8 + mtio_[2 * ba + 1] : 0;
     const bool lok = ul && mt_iok(lx0, ly0, bx, by, W);
     const bool aok = ua && mt_iok(ax0, ay0, bx, by, W) && !(lok && ax0 == lx0 && ay0 == ly0);
-    int use = 0, same = 0, sama = 0, x0 = 0, y0 = 0;
+    // (version 91, a chroma plane of the luma's size where the luma's
+    // offsets are kept: whether the luma's block took one, its window,
+    // and whether that is valid and neither the left's nor the above's)
+    const int ru = mtru_ && mtpl_ && P.w == pl[0].w && P.h == pl[0].h ? mtru_[bi] : 0;
+    const int rx0 = ru ? bx * 8 + mtro_[2 * bi] : 0, ry0 = ru ? by * 8 + mtro_[2 * bi + 1] : 0;
+    const bool rok = ru && mt_iok(rx0, ry0, bx, by, W) && !(lok && rx0 == lx0 && ry0 == ly0) &&
+                     !(aok && rx0 == ax0 && ry0 == ay0);
+    int use = 0, same = 0, sama = 0, x0 = 0, y0 = 0, isr = 0;
     if (ENC) {
       // (the compressor's) the windows of the left block's offset, the
       // block above's, the last eight offsets taken and those nearest
@@ -2529,7 +2562,7 @@ struct JModel : Model<f_DEC, LV> {
       // slower; by distance alone 0.11 % larger, by distance and 1/2 a bit
       // 0.18 %)
       const i64 d0 = mt_idist(cur, nullptr), dK = hasc ? mt_idist(cur, mtc_) : 0;
-      i64 dL = (i64)1 << 40, dU = (i64)1 << 40;
+      i64 dL = (i64)1 << 40, dU = (i64)1 << 40, dR = (i64)1 << 40;
       mtkn_ = 0;
       if (d0 >= 3 && (!hasc || dK)) {
         int sd[22], ns = 0;
@@ -2548,6 +2581,7 @@ struct JModel : Model<f_DEC, LV> {
         short cl[64];
         if (lok) mt_iblock(lx0, ly0, cl), dL = mt_idist(cur, cl);
         if (aok) mt_iblock(ax0, ay0, cl), dU = mt_idist(cur, cl);
+        if (rok) mt_iblock(rx0, ry0, cl), dR = mt_idist(cur, cl);
       }
       const int bw = 32 - __builtin_clz((u32)(W - 8) | 1u);
       auto obits = [&](int cx, int cy) -> int {
@@ -2563,21 +2597,41 @@ struct JModel : Model<f_DEC, LV> {
           b += mtX16_ ? 1 + bw : bw;
         return b + 2;
       };
+      // (version 91, the luma's where its chroma reads its offsets: kIbcB
+      // sixteenths less for a window whose chroma's is near enough the
+      // chroma block's to be taken)
+      const short* cc = mtcx_ ? pl[mtcc_].coef + bi * 64 : nullptr;
+      const i64 dc0 = cc ? mt_idist(cc, nullptr) : 0;
+      auto cbon = [&](int cx, int cy) -> i64 {
+        if (!cc || dc0 < 3) return 0;
+        short cl[64];
+        mt_iblock(cx, cy, cl, mtcx_, mtcc_);
+        return 16 * mt_idist(cc, cl) < kIbcT * dc0 ? kIbcB : 0;
+      };
       i64 bs = (i64)1 << 60;
       int bk = -1;
-      if (lok && 16 * dL < kIbcT * d0) bs = dL * 16 + 4, bk = 1;
-      if (aok && 16 * dU < kIbcT * d0 && dU * 16 + 8 < bs) bs = dU * 16 + 8, bk = 2;
+      if (rok && 16 * dR < kIbcT * d0) bs = dR * 16 + 2, bk = 0;
+      if (lok && 16 * dL < kIbcT * d0) {
+        const i64 s = dL * 16 + 4 - cbon(lx0, ly0);
+        if (s < bs) bs = s, bk = 1;
+      }
+      if (aok && 16 * dU < kIbcT * d0) {
+        const i64 s = dU * 16 + 8 - cbon(ax0, ay0);
+        if (s < bs) bs = s, bk = 2;
+      }
       for (int i = 0; i < mtkn_; i++)
         if (16 * mtkd_[i] < kIbcT * d0) {
-          const i64 s = mtkd_[i] * 16 + 4 * obits(mtkx_[i], mtky_[i]);
+          const i64 s = mtkd_[i] * 16 + 4 * obits(mtkx_[i], mtky_[i]) - cbon(mtkx_[i], mtky_[i]);
           if (s < bs) bs = s, bk = 3 + i;
         }
       if (hasc && bs >= dK * 16 + 128) bk = -1;
-      if (bk == 1) use = 1, x0 = lx0, y0 = ly0;
+      if (bk == 0) use = 1, x0 = rx0, y0 = ry0;
+      else if (bk == 1) use = 1, x0 = lx0, y0 = ly0;
       else if (bk == 2) use = 1, x0 = ax0, y0 = ay0;
       else if (bk >= 3) use = 1, x0 = mtkx_[bk - 3], y0 = mtky_[bk - 3];
-      same = use && lok && x0 == lx0 && y0 == ly0;
-      sama = use && !same && aok && x0 == ax0 && y0 == ay0;
+      isr = use && rok && x0 == rx0 && y0 == ry0;
+      same = use && !isr && lok && x0 == lx0 && y0 == ly0;
+      sama = use && !isr && !same && aok && x0 == ax0 && y0 == ay0;
     }
     int uc = ul * 2 + ua;
     if (hasc) {
@@ -2585,10 +2639,13 @@ struct JModel : Model<f_DEC, LV> {
       for (int i = 1; i < 64; i++) d += mtc_[i] != 0;
       uc += 212 + (mtk_ & 3) * 12 + (d == 0 ? 0 : d < 8 ? 4 : 8);
     }
-    if (!mt_bit(mti_[uc], use)) return;
-    if (lok) same = mt_bit(mti_[4 + ua], ENC && same);
-    if (!same && aok) sama = mt_bit(mti_[6 + ul], ENC && sama);
-    if (same)
+    if (!mt_bit(mti_[uc + (ru ? 260 : 0)], use)) return;
+    if (rok) isr = mt_bit(mti_[520 + lok + 2 * aok], ENC && isr);
+    if (!isr && lok) same = mt_bit(mti_[4 + ua], ENC && same);
+    if (!isr && !same && aok) sama = mt_bit(mti_[6 + ul], ENC && sama);
+    if (isr)
+      x0 = rx0, y0 = ry0;
+    else if (same)
       x0 = lx0, y0 = ly0;
     else if (sama)
       x0 = ax0, y0 = ay0;
@@ -2808,6 +2865,7 @@ struct JModel : Model<f_DEC, LV> {
       if (p.rsv) mem_free(p.rsv);
     }
     npl = 0;
+    mt_lfree();
   }
 
   // --- version 7: parts that continue earlier ones (strips and tiles of
@@ -4529,6 +4587,22 @@ struct JModel : Model<f_DEC, LV> {
           mtix_[c] = (int)u;
         }
       }
+    }
+    // (version 91) a part whose luma takes offsets and a chroma plane of
+    // its size too (4:4:4): the luma's offsets kept for its chroma planes
+    // (mt_ibc(): their blocks' flag whether they take an offset by whether
+    // the luma's took one, and where it did, whether it is the luma's).
+    // A screenshot of code in colour at 4:4:4, quality 75, 2.5 % smaller,
+    // 90 1.6 %; images whose chroma takes no offsets the same
+    mt_lfree();
+    mtcc_ = 0;
+    for (int c = 1; c < npl && !same && mtif_[0] && !mtcc_; c++)
+      if (mtif_[c] && pl[c].w == pl[0].w && pl[c].h == pl[0].h) mtcc_ = c;
+    if (mtcc_) {
+      const sz nb = (sz)pl[0].w * (sz)pl[0].h;
+      mtlu_ = (u8*)calloc(nb ? nb : 1, 1), mtlo_ = (i16*)calloc(nb ? nb * 2 : 1, sizeof(i16));
+      if (!mtlu_ || !mtlo_) err_raise("out of memory: the luma's offsets");
+      mtru_ = mtlu_, mtro_ = mtlo_;
     }
     // (version 77) a part of more than one plane whose chroma planes have
     // kSplitMin blocks or more: its luma coded by this state and its chroma
