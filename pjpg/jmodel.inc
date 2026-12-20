@@ -2664,13 +2664,19 @@ struct JModel : Model<f_DEC, LV> {
   // 0.09 % smaller; version 89: a block with a candidate too, in its place)
   void mt_bflag(short* cur, int bx, int by, int w, bool whole) {
     mtcp_ = false, mtbk_ = -1;
-    if (whole && mtpx_) mt_ibc(cur, bx, by, mtc_ != nullptr);
+    // (-v: the offsets and this flag a stage of their own, "block copies",
+    // a symbol a block; before, the stage of the block before's last)
+    this->stage(STG_MT);
+    const bool off = whole && mtpx_;
+    if (off) mt_ibc(cur, bx, by, mtc_ != nullptr);
+    this->rco_->tc_syms[STG_MT] += off;
     if (!mtc_ || !whole) return;
     int d = 0;
     for (int i = 1; i < 64; i++) d += mtc_[i] != 0;
     if (d < 8) return;
     const int k = mt_cctx(bx, by, w);
     if (((u32)mtbf_[k][0] + mtbf_[k][1]) >> 1 >= 2048) {
+      this->rco_->tc_syms[STG_MT] += !off;
       mtcp_ = mt_bit(mtbf_[k], ENC && !memcmp(mtc_, cur, 64 * sizeof *cur));
       if (!ENC && mtcp_) memcpy(cur, mtc_, 64 * sizeof *cur);
     } else

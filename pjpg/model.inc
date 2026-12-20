@@ -54,10 +54,10 @@ static void tc_huge_now(T* t) {
 }
 
 // where the bits go (-v)
-enum { STG_CTL, STG_BIN, STG_HDR, STG_SD, STG_NZ, STG_NE, STG_AC, STG_ED, STG_DC, STG_LS, STG_N };
+enum { STG_CTL, STG_BIN, STG_HDR, STG_SD, STG_NZ, STG_NE, STG_AC, STG_ED, STG_DC, STG_MT, STG_LS, STG_N };
 static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "side information", "7x7 counts",
                                           "edge counts", "7x7 values", "edge values", "DC values",
-                                          "lossless samples"};
+                                          "block copies", "lossless samples"};
 
 // what ctl codes (kCtlLl*: a lossless image's, JModel::code_ll_group();
 // kCtlTr, version 19: an image coded transposed, PjCoro::code_dct();
