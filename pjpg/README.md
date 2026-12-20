@@ -378,6 +378,13 @@ quality 75 0.72 s instead of 0.51 (komla-jpeg 0.73), code 1.08 instead of 0.76 (
 0.50); decompressing is faster, a copied window's block coded in fewer symbols: the text 0.32 s
 instead of 0.37, code 0.33 instead of 0.34.
 
+Version 90 recodes an image nested in a nested image too: a thumbnail that keeps a thumbnail
+of its own in its Exif segment (a photograph whose site resized it keeping its Exif, the
+resized copy then the thumbnail of another), to 8 levels deep. A photograph of 3,131,701
+bytes whose Exif thumbnail (19,127 bytes) holds the camera's (4,981 bytes; alone 3,390) takes
+1,285,896 bytes instead of 1,289,323, and with `-r` its RAW file 452 bytes instead of 5,417;
+the other 477 of the 478 files byte for byte the same.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -639,7 +646,9 @@ one line or in lines of one length and ending), going on in the Extended XMP's s
 (Google Camera's GImage:Data, the photograph before its lens blur; Photoshop's xmpGImg
 thumbnail) is recoded too, and its text written again from it: a 1152x864 photograph with its
 background blurred (104,069 bytes) holding the sharp one (193,601 bytes) so takes 168,463
-bytes instead of 246,216 (alone, 56,567 and 119,342). An image the end of the
+bytes instead of 246,216 (alone, 56,567 and 119,342). Since version 90 an image nested in a
+nested image (a thumbnail's own thumbnail) is recoded too, to 8 levels deep, though not one
+gathered from segments or in base64 text. An image the end of the
 file, or another image's start (its SOI), cuts short inside a scan (or right after one) is
 recoded up to the cut: its scans' MCUs
 that are whole are regenerated (an arithmetic-coded one's, since version 21, those decoded
@@ -844,7 +853,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x59 0x03                       magic, format version 89, level 3 (0x43 with -r)
+"PJPG" 0x5A 0x03                       magic, format version 90, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -889,7 +898,9 @@ range-coded:
                 base64 text, or the rest plus 2 where it goes on in the
                 Extended XMP's segments after, as version 62's, then the
                 text's lines and padding, the image's contents a nested
-                image's); a frame of 0 lines takes the height of
+                image's; version 90: inside a nested image's APPn segments
+                too, but neither the rest plus 2 nor base64 text); a frame
+                of 0 lines takes the height of
                 the DNL segment the headers hold after its first scan: version
                 20), the coefficients (block by block: the
                 count of nonzero interior coefficients, the interior, the two
@@ -946,7 +957,8 @@ range-coded:
                 streams follow as their lengths, 5 bytes each, most
                 significant first, then their bytes: version 77), the
                 nested images (each as a
-                JPEG part's contents), per scan the side information of the
+                JPEG part's contents, its own nested images in the same
+                place: version 90), per scan the side information of the
                 scan writer (end-of-band decisions, then padding bits and tail;
                 version 27: at an image's first restart marker whether fill
                 bytes come before its restart markers, if so before each their
@@ -1081,11 +1093,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x59 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x5A 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x59 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x5A 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1096,7 +1108,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x59 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x5A 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1109,8 +1121,8 @@ range-coded:
                                        order; never stored
 ```
 
-`pjpg d` reads version 89 archives and no older: it names an older archive's version and
-stops; version 88's pjpg (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
+`pjpg d` reads version 90 archives and no older: it names an older archive's version and
+stops; version 89's pjpg (commit f48eb49) reads version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
