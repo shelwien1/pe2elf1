@@ -4,13 +4,105 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 1. Result
+## 0. Round 2b — components only (default build)
+
+Default build since 2b. No tiers, no shared cells, no new context. All changes are inside `Counter`, `Mix2`, `SSE` and `ParamUpdater`. A and B (§1–§7) add tiers, which counts as a model change; they are at commit 7e81239.
+
+| build | book1 | wcc386 | book1wcc | sum | Δ |
+|---|---:|---:|---:|---:|---:|
+| baseline (068) | 276,878 | 264,911 | 543,080 | 1,084,869 | — |
+| + sse_single, mixer log gain, S0 NB 9 → 7, S0_E2E 1 → 0.95 | 276,646 | 263,558 | 541,556 | 1,081,760 | −0.29% |
+| + mixer-bias prior, SSEJ (optimizer round) | 276,616 | 263,059 | 541,015 | 1,080,690 | −0.39% |
+| + refit of the b updater (10 knobs) | 276,590 | 263,016 | 540,985 | 1,080,591 | −0.39% |
+| + refit of C0 C1 S0 M0, pass 1 (247 knobs) | 276,352 | 262,206 | 540,057 | 1,078,615 | −0.58% |
+| **+ refit pass 2 (two of four knob groups kept): default** | **276,150** | **261,894** | **539,608** | **1,077,652** | **−0.67%** |
+
+- Per file: book1 −0.26%, wcc386 −1.14%, book1wcc −0.64%.
+- Speed and memory are those of 068: book1wcc compresses in 4.6–4.8 s (068: 4.7–4.8 s) and decompresses in 4.8–4.9 s (068: 4.7 s), at ~1.7 GB.
+- Round trip verified on all three files (decoded md5 = original). The tuning build and the shipping build give byte-identical streams (book1, wcc386).
+- Of the −0.67%, the component changes give −0.39% and the refit −0.27% (−2,939 B). The four parallel optv groups of pass 2 each gained, but merged together they lost (+306); groups 2 and 3 alone gave −963, so only they were kept.
+
+### 0.1 What each change is
+
+| change | component | what it does | Δ alone on 068 |
+|---|---|---|---:|
+| sse_single | SSE update | the end-to-end error of a bracketing cell is scaled once by its interpolation weight, not twice | −438 |
+| MIXG | Mix2 | per-cell log gain γ on the blend: `z = e^γ·(w·s1 + (1−w)·s2) + b`, \|γ\| ≤ 0.3, own Newton updater | −523 |
+| S0_E2E 0.95, S0_NB 7 | S0 constants | | −83, −707 |
+| all four | | | −3,109 |
+| **BPRI** | Mix2 b updater | L2 pull toward 0, `D += λ·b`, `R += λ` per event, λ = 90/1024; box 0.59 → 1.95 | −898 (with box 400/256) |
+| **SSEJ** | SSE update | the cells' own error is the interpolated output's, not the cell's own prediction | −85 |
+| BPRI + SSEJ | | | −1,070 |
+
+- The prior's gain survives a refit of the b updater: the same 10 knobs, refit with and without it, give 539,606 against 540,120 on book1+wcc386 (−514).
+- With the pull, b no longer converges to a calibration constant. It becomes a leaky integral of the recent error: its fixed point is mean error / λ. The hard box can then widen; widening it without the pull loses (068 tuning: +0.85% at 2.0).
+
+### 0.2 Optimizer changes measured and dropped
+
+Δ against 1,081,760 (second row of the table). Noise: six builds with negligible perturbations (λ = 1e-7, etc.) gave −17…+35. Treat |Δ| < ~80 as zero.
+
+| change | Δ |
+|---|---:|
+| anti-windup (D scaled by 0 when the box clamp binds): ln K / mw / u,v at own boxes / u,v at the DIAMP clamp | +23 / +4 / +103 / +103 |
+| anti-windup, mixer: W / b / γ / all; b on top of the b prior | +6 / −188 / +290 / −218; +3 |
+| R from the descent gradient (gd², i.e. the E2E-blended error) instead of the own error: ln K / mw / u,v / mixer | +1,616 / +280 / +1,601 / +82 |
+| L2 prior toward the seed: ln K / mw / u / v (C0, C1) | +54…+57 / +660…+2,754 / +278…+1,764 / +101…+348 |
+| L2 prior: mixer W toward W0 / γ toward 0 / S0 K, mw, v | +536…+3,352 / −45…−93 / −21…+1,919 |
+| initial curvature R0 > 0: ln K / mw / W / b | +24…+102 / +667 / +188 / +155 |
+| exact u/v Hessian (doc §4.9): GN part (dz0±dz1)² and z01 from the first-order traces / + cross trace m (2 floats per cell) | +583 / +663 |
+| the same with G2_u reopened to 1.0 (control: reopened alone +2,010) | +2,820 |
+| R role split (doc §5): weight λ_v of v's clipped residual 0.5 / 2 / 4 | +228 / +385 / +1,175 |
+| SSE fractional event: curvature weighted g² instead of g | +169 |
+| per-event gradient clip at k × RMS, u/v, k = 2 / 3 / 5 | +9,917 / +7,795 / +5,592 |
+| per-parameter step multipliers (delta-bar-delta), mixer W / b / both | +87 / +732 / +555 |
+| iterate averaging (predict from an EMA of the parameter), mixer W / b | +241…+292 / +1,417…+1,882 |
+| joint (W, b) Newton step with a cross-curvature EMA, as UV2X2 does for u/v | +767…+3,332 |
+| soft box for b (pull only beyond the old box) instead of the pull toward 0 | −487…+1,442 |
+| second, leaky bias beside b (two time scales) | +331…+2,404 |
+| own error of C0 / C1 / both taken from the mixer output (joint loss) | +393 / +177 / +749 |
+| NW ×0.7 / ×1.25 (C0 K, mw, u, v; M0 W, b) | −33…+298 |
+
+Value of per-cell adaptation (that parameter's NW set to 0, all else as is):
+
+| frozen | C0 ln K | C0 mw | C0 u | C0 v | C0 u+v | C1 ln K | S0 ln K | M0 b |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Δ | +347 | +3,024 | +4,486 | +2,460 | +9,303 | +692 | +1,220 | +5,531 |
+
+### 0.3 Reading
+
+- The ParamUpdater curvature estimator is a hybrid, as the doc says (§5): own-error empirical Fisher for rates and b, exact Hessian for K, mw and W, a clipped residual for v. On these files it is a local optimum. Every principled replacement tried here loses: exact u/v Hessian, E2E-consistent Fisher, role-split λ, g² weighting, joint (W, b) solve.
+- Step size is flat. NW ±30% moves at most 0.03%, and per-file optima barely differ. So online adaptation of step sizes (delta-bar-delta, global or per cell) has nothing to gain.
+- Everything that adds freedom or lengthens steps loses: wider boxes, exact Hessians (smaller R), dual biases, reopened clips. The only gain is shrinkage of the mixer bias. The boxes work as the regulariser; a prior toward the seed does not replace them.
+- C0's K adaptation is worth only 347 B: K sits at kMax most of the time. The rates (u, v: 9.3 KB), the mixer bias (5.5 KB) and mw (3.0 KB) carry the adaptation.
+
+### 0.4 Switches added in 2b
+
+All are off by default except SSEJ, and off reproduces the previous stream bit for bit. The 068 stream is reproduced with `-DMIXG=0 -DSSE_SINGLE=0 -DSSEJ=0`, the 068 IDX values and M0_BPRI = 0. That was checked before the refits.
+
+| macro / knob | default | meaning |
+|---|---|---|
+| SSEJ | 1 | SSE cells: own error = the interpolated output's |
+| M0_BPRI (IDX) | 90 | L2 pull of the mixer bias toward 0, /1024 per event |
+| AWK AWM AWUV AWDI AWMIX, AWF | 0, 0.0 | anti-windup by parameter (bundle masks C0 1, C1 2, S0 4) |
+| RGK RGM RGUV RGMIX | 0 | R's Fisher part from the descent gradient |
+| PRB PRK PRM PRU PRV, PRW PRBB PRG | 0 | L2 priors toward the seed (counters, mixer) |
+| R0MASK R0K R0M, R0W R0BB | 0 | initial curvature sums |
+| UVHX UVHB | 0 | exact u/v Hessian (2: with the cross trace) |
+| LVB LVL | 0, 1.0 | weight of v's clipped curvature residual |
+| SQW, GCLB GCLU GCLV | 0 | g² curvature weight; gradient clip at k × RMS |
+| SMD SMB SML SMDN | 0 | mixer step multipliers (delta-bar-delta) |
+| PAV PAVA | 0 | mixer iterate averaging |
+| MX2 XWB XHB XMB MXDET | 0 | joint (W, b) Newton step |
+| SBL SBW, B2T B2L B2N, CJ | 0 | soft box for b; second leaky bias; joint own error for C0/C1 |
+| GTIER NXT CALIB MIXSH MIXSH_B MIXAGE CSH | 0 | the A tiers (constants: commit 7e81239) |
+
+## 1. Round 2 result: tiers (A, B; commit 7e81239)
 
 | build | book1 | wcc386 | book1wcc | sum | Δ | c / d time, book1wcc |
 |---|---:|---:|---:|---:|---:|---:|
 | baseline (068 as delivered) | 276,878 | 264,911 | 543,080 | 1,084,869 | — | 4.6–5.1 s / 4.7–5.0 s |
 | **A**, structure only, constants untouched | 276,540 | 259,384 | 537,300 | 1,073,224 | −1.07% | |
-| **A**, two optv.pl refit passes (default build) | 276,138 | 258,365 | 535,703 | 1,070,206 | **−1.35%** | 11.0 s / 10.3–10.6 s |
+| **A**, two optv.pl refit passes (round-2 default) | 276,138 | 258,365 | 535,703 | 1,070,206 | **−1.35%** | 11.0 s / 10.3–10.6 s |
 | **B** = A + byte-context SSE tiers, T1/B1 refit (option) | 275,790 | 251,415 | 528,229 | 1,055,434 | −2.71% | 18.6–20.4 s / 18.9–19.2 s |
 
 - **A** adds no context to any component. It pools what a component already sees, or exposes a cell's own state.
@@ -100,7 +192,7 @@ W and b get a second additive tier at (c2>>6, c1>>6, node), a subset of M0's own
 - Unit or clamped slope in the E2E chain: 0.
 - Blend cell per node: +0.05%, per depth: +0.005%, against one global blend cell (A). B wants per node: −0.04%.
 
-## 4. A — what the default build is
+## 4. A — what the round-2 default build was
 
 ```
 z0'  = Q0[det0](z0)                         C0 output curve, det0 = C0 cell coded one symbol only
@@ -157,7 +249,7 @@ Tiers on top of A, keyed by the top bits of c2 and c1 and the node: (c2>>6, c1>>
 ## 7. Code
 
 - New: IDX bundles `G0`, `Q0`, `T0`, `T1` (cloned from S0), `B0`, `B1` (cloned from M0). Each is tuned on its own.
-- Default build = A. Switches, all with 0 = the previous stream where an item is off:
+- Round-2 default build = A (commit 7e81239; since 2b the tier switches default to 0, §0.4). Switches, all with 0 = the previous stream where an item is off:
 
 | macro | default | meaning |
 |---|---|---|

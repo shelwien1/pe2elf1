@@ -32,6 +32,7 @@ struct CP_NAME {
   // A2 end-to-end objective: the W and b gradients use (1-E2E)*own error +
   // E2E*final error chained to the mixer's logit (the curvature stays own)
   static const float E2E;
+  static const float BPRI; // L2 pull of b toward 0 per event (Mix2 plain path)
   static const float XW;   // MixN (N > 2): weight of the Gershgorin cross-curvature bound
 };
 
@@ -93,6 +94,7 @@ const float CP_NAME::AGAb  = float(CPX(AGAb)) / 256;
 const float CP_NAME::AGiB  = 16.0f / float(CPX(AGB) < 1 ? 1 : CPX(AGB));   // never divides by 0
 const float CP_NAME::E2E   = clamp( float(CPX(E2E))/256, 0.0f, 1.0f );
 const float CP_NAME::XW    = 1.0f;
+const float CP_NAME::BPRI  = float(CPX(BPRI))/1024;
 
 #undef CPX
 #undef CP_CAT

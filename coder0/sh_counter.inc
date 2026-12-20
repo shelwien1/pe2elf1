@@ -8,6 +8,9 @@ struct RTRLState {
   float w[2][2];    // [n0|n1][wr0|wr1]
   float ww[2][2];
   float R_uv;       // 2.1: EMA of the rotated (u,v) cross curvature (+1 float)
+#if UVHX >= 2
+  float m[2];       // UVH 2: d2 n_i / d wr0 d wr1, the cross trace of the exact u/v Hessian
+#endif
 };
 
 
@@ -101,6 +104,10 @@ template<class CP> struct Counter {
 
     for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) { rt.w[i][j] = 0.0f; rt.ww[i][j] = 0.0f; }
     rt.R_uv = 0.0f;
+#if UVHX >= 2
+    rt.m[0] = rt.m[1] = 0.0f;
+#endif
+    if( R0MASK & CP::BIT ) { k_state.R = R0K; mw_state.R = R0M; }
   } 
 
   void Init() {
@@ -243,12 +250,38 @@ template<class CP> struct Counter {
     float hz0 = c2 * (dz_dwr[0] * dz_dwr[0]) + d2z_dwr[0];
     float hz1 = c2 * (dz_dwr[1] * dz_dwr[1]) + d2z_dwr[1];
     float h_d = e_o * (hz0 + hz1);
+#if UVHX
+    // UVH: the exact rotated diagonals, z_uu = z00 + 2 z01 + z11 and
+    // z_vv = z00 - 2 z01 + z11 (log coordinates), with the Gauss-Newton
+    // part c2*g_u^2 consistent with gr^2 = (e_o g_u)^2; z01 from the
+    // first-order traces (+ the cross trace m with UVH 2)
+    float h_u, h_v;
+    {
+      float dq0_0 = dq0_dn0 * rt.w[0][0] + dq0_dn1 * rt.w[1][0];
+      float dq0_1 = dq0_dn0 * rt.w[0][1] + dq0_dn1 * rt.w[1][1];
+      float d2q0_01 = d2q0_dn02 * rt.w[0][0] * rt.w[0][1] + d2q0_dn12 * rt.w[1][0] * rt.w[1][1]
+                    + cross * (rt.w[0][0] * rt.w[1][1] + rt.w[1][0] * rt.w[0][1]);
+#if UVHX >= 2
+      d2q0_01 += dq0_dn0 * rt.m[0] + dq0_dn1 * rt.m[1];
+#endif
+      float z01 = (d2z_dq02 * dq0_0 * dq0_1 + dz_dq0 * d2q0_01) * (cur_wr[0] * cur_wr[1]);
+      h_u = e_o * (c2 * (g_u * g_u) + d2z_dwr[0] + d2z_dwr[1] + 2.0f * z01);
+      h_v = e_o * (c2 * (g_v * g_v) + d2z_dwr[0] + d2z_dwr[1] - 2.0f * z01);
+    }
+#else
+    const float h_u = h_d, h_v = h_d;
+#endif
 
     // 2.1 UV2X2 + XHESS + RAYCL: one EMA cross term, 2x2 Newton solve with
     // det guard (or P11 CSHRK soft shrink), joint direction-preserving
     // trust region. Reduces to the diagonal path when the guard trips.
-    wr0_state.Accum(eeuv * g_u, e_o * g_u, h_d, g);
-    wr1_state.Accum(eeuv * g_v, e_o * g_v, h_d, g);
+    const float wR = (SQW & CP::BIT) ? g * g : g;
+    wr0_state.Accum(eeuv * g_u, e_o * g_u, (UVHB & CP::BIT) ? h_u : h_d, g, (RGUV & CP::BIT) != 0, wR, (GCLB & CP::BIT) ? GCLU : 0.0f);
+    wr1_state.Accum(eeuv * g_v, e_o * g_v, (UVHB & CP::BIT) ? h_v : h_d, g, (RGUV & CP::BIT) != 0, wR, (GCLB & CP::BIT) ? GCLV : 0.0f, (LVB & CP::BIT) ? LVL : 1.0f);
+    if( PRB & CP::BIT ) {
+      if( PRU != 0.0f ) wr0_state.Prior( CP::UV_U0, PRU, g );
+      if( PRV != 0.0f ) wr1_state.Prior( CP::UV_V0, PRV, g );
+    }
     if( sh && (CSH&4) ) {
       float agsu = 1.0f + CP::AGAu * agds, agsv = 1.0f + CP::AGAv * agds;
       sh->u.Update(eeuv * g_u, e_o * g_u, h_d, -CSHBU, CSHBU, g, Config_U::stepMax * agsu);
@@ -280,13 +313,13 @@ template<class CP> struct Counter {
         float agv = 1.0f + CP::AGAv * agduv;
         float r = fmaxf( fmaxf( fabsf(s_u)*CP::iStepU / agu, fabsf(s_v)*CP::iStepV / agv ), 1.0f );
         float ir = r > 1.0f ? 1.0f / r : 1.0f;   // the division only when the clip binds
-        wr0_state.Apply(s_u * ir, CP::UVLO, CP::UVHI, Config_U::stepMax * agu);
-        wr1_state.Apply(s_v * ir, -CP::UV_VH, CP::UV_VH, Config_V::stepMax * agv);
+        wr0_state.Apply(s_u * ir, CP::UVLO, CP::UVHI, Config_U::stepMax * agu, (AWUV & CP::BIT) ? AWF : 1.0f);
+        wr1_state.Apply(s_v * ir, -CP::UV_VH, CP::UV_VH, Config_V::stepMax * agv, (AWUV & CP::BIT) ? AWF : 1.0f);
       } else {
         float agu = 1.0f + CP::AGAu * agduv;
         float agv = 1.0f + CP::AGAv * agduv;
-        wr0_state.Apply(wr0_state.StepRaw(), CP::UVLO, CP::UVHI, Config_U::stepMax * agu);
-        wr1_state.Apply(wr1_state.StepRaw(), -CP::UV_VH, CP::UV_VH, Config_V::stepMax * agv);
+        wr0_state.Apply(wr0_state.StepRaw(), CP::UVLO, CP::UVHI, Config_U::stepMax * agu, (AWUV & CP::BIT) ? AWF : 1.0f);
+        wr1_state.Apply(wr1_state.StepRaw(), -CP::UV_VH, CP::UV_VH, Config_V::stepMax * agv, (AWUV & CP::BIT) ? AWF : 1.0f);
       }
     }
 
@@ -299,6 +332,9 @@ template<class CP> struct Counter {
       float t1 = clamp(wr0_state.val - wr1_state.val, CP::UVLO, CP::MISSHI);
       float nu = 0.5f * (t0 + t1);
       float nv = 0.5f * (t0 - t1);
+      if( (AWDI & CP::BIT) && (t0 != wr0_state.val + wr1_state.val || t1 != wr0_state.val - wr1_state.val) ) {
+        wr0_state.D *= AWF; wr1_state.D *= AWF;   // anti-windup at the (ln wr0, ln wr1) clamp
+      }
       wr0_state.val = nu;
       wr1_state.val = nv;
     }
@@ -319,8 +355,9 @@ template<class CP> struct Counter {
       float f2m = f1m * (1.0f - 2.0f * mws);
       float g_xm = dz_dmw * f1m;
       float h_xm = d2z_dmw2 * (f1m * f1m) + dz_dmw * f2m;
+      if( (PRB & CP::BIT) && PRM != 0.0f ) mw_state.Prior( CP::MWX0, PRM, g );
       mw_state.Update(ee * g_xm, e_o * g_xm, e_o * (c2 * (g_xm * g_xm) + h_xm), CP::MWXLO, CP::MWXHI, g,
-                      Config_MW::stepMax * (1.0f + CP::AGAm * agd));
+                      Config_MW::stepMax * (1.0f + CP::AGAm * agd), (AWM & CP::BIT) ? AWF : 1.0f, 1.0f, (RGM & CP::BIT) != 0, wR);
       if( sh && (CSH&2) )
         sh->mw.Update(ee * g_xm, e_o * g_xm, e_o * (c2 * (g_xm * g_xm) + h_xm), -CSHBM, CSHBM, g,
                       Config_MW::stepMax * (1.0f + CP::AGAm * agds));
@@ -331,8 +368,9 @@ template<class CP> struct Counter {
     if( fabsf(stP)>=CP::stP_min ) {
       // P24: y = ln K and z = K*st(p_mix), so dz/dy = d2z/dy2 = z
       const float zk = pr.z;
+      if( (PRB & CP::BIT) && PRK != 0.0f ) k_state.Prior( CP::KY0, PRK, g );
       k_state.Update(ee * zk, e_o * zk, e_o * (c2 * (zk * zk) + zk), CP::KYLO, CP::KYHI, g,
-                     Config_K::stepMax * (1.0f + CP::AGAk * agd));
+                     Config_K::stepMax * (1.0f + CP::AGAk * agd), (AWK & CP::BIT) ? AWF : 1.0f, 1.0f, (RGK & CP::BIT) != 0, wR);
       if( sh && (CSH&1) )
         sh->k.Update(ee * zk, e_o * zk, e_o * (c2 * (zk * zk) + zk), -CSHBK, CSHBK, g,
                      Config_K::stepMax * (1.0f + CP::AGAk * agds));
@@ -379,6 +417,9 @@ template<class CP> struct Counter {
     // The selection first, into lane arrays, so that the update below is a
     // plain elementwise loop the compiler vectorizes.
     const int sel[2] = { bit, bit ^ 1 };
+#if UVHX >= 2
+    for( int i=0; i<2; i++ ) rt.m[i] = rt.m[i] * ret[i] - g * rt.w[i][sel[i]^1];   // old traces
+#endif
     float rn[2][2], dw[2][2], dww[2][2];
     for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) {
       const bool inj = ( j == sel[i] );
@@ -397,6 +438,9 @@ template<class CP> struct Counter {
 
     // the RTRL leaks (clamped to [0,1] in the bundle)
     for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) { rt.w[i][j] *= CP::leakage1; rt.ww[i][j] *= CP::leakage2; }
+#if UVHX >= 2
+    for( int i=0; i<2; i++ ) rt.m[i] *= CP::leakage2;
+#endif
   }
 
 }; // struct

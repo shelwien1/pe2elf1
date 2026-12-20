@@ -63,6 +63,7 @@ struct CP_NAME {
   // surprise-scaled retention (hit / miss count), and the miss-rate top
   static const float SURPA, SURPB, MISSHI;
   static const float PC0, PC1;   // additive pseudo-counts of q0
+  static const int   BIT;        // the bundle's bit (C0 1, C1 2, S0 4, ...): per-bundle switches
 
 #ifdef CP_SSE
   // SSE stage (sh_SSE.inc): the knobs, clamped here so that the SSE only
@@ -228,6 +229,7 @@ set PC1    = float(CPX(PC1))/1024;
 set SURPB  = float(CPX(SURPB))/256;
 set MISSHI = (MISSB & CPX(MISSBIT)) ? CP_NAME::VHI : CP_NAME::UVHI;
 #undef set
+const int CP_NAME::BIT = CPX(MISSBIT);
 
 #ifdef CP_SSE
 #define set  const int CP_NAME::

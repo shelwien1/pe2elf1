@@ -92,37 +92,27 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2 (2026-12), from coder0_component_improvements_r2.md, measured on
-// book1 / wcc386 / book1wcc (baseline 276878 / 264911 / 543080 = 1084869;
-// full table in R2-RESULTS.md).  The model stays S0[node](M0(C0,C1)): every
-// addition below pools what a component already sees, or exposes a cell's
-// own state, and adds no context the component did not have.
-//   SSE stage   S0[node] is one tier of a learned logit blend (B0, MixN,
-//               one cell): + G0, a global row (no context), + T0, a row per
-//               bit depth (a function of the node).  Each tier trains on the
-//               full final error (B0_FULL; the blend share is worse
-//               untuned).  NB per tier: S0 5, G0 11, T0 13.
-//   C0 output   the shared calibration curve of r1 (Q0 cells), rows by
-//               "only one symbol coded so far" in the C0 cell (C0seen[]).
-//   mixer       MIXSH: additive node tier of W and b (W_eff = W + W_node);
-//               MIXAGE 6: a second additive tier at (c2>>6, c1>>6, node);
-//               MIXG: per-cell log gain of the blended logit, |gamma| <=
-//               GBOX/256 (Config_G, own updater knobs).
-//   C0 cell     CSH: additive shared tier of ln K and the mw logit per
-//               (c1, node), trained on the same gradient.
-//   SSE cells   SSE_SINGLE (r1): one interpolation factor on the E2E error.
-//   knobs       G0/Q0/T0/T1 (cloned from S0) and B0/B1 (cloned from M0) are
-//               their own IDX bundles; refit with optv.pl (two passes).
-// Tested and off by default (code kept, 0 = identical stream):
-//   surprise-scaled retention SURPA/SURPB (all forms +0.01..+0.3%),
-//   additive pseudo-counts PC0/PC1 (+), MISSB miss-rate top (+),
-//   CALIB1 C1 output curve, MIXAGE 1-3 (C0 age tiers in the mixer),
-//   SLOPE (unit / clamped slope in the E2E chain), CSH&4 (u/v tier),
-//   TMC 1/2 (blend per node / per depth).
-// Outside the model (more SSE context), measured as an option: NYT/YTSPEC,
-//   T1 tiers keyed by top bits of c2/c1 (R2-RESULTS.md, track B), blended
-//   by B1 instead of B0, so the default stream does not depend on T1/B1:
-//   CXXEXTRA='-DNYT=3 -DYTSPEC={{2,2,1},{4,4,1},{6,6,1}} -DTMC=1' ./gc.sh
+// 068r2b (2026-12), measured on book1 / wcc386 / book1wcc (baseline 276878 /
+// 264911 / 543080 = 1084869; R2-RESULTS.md sec.0).  Default build: the
+// components only -- no tiers, no shared cells, no new context:
+//   SSE cells   SSE_SINGLE: one interpolation factor on the E2E error;
+//               SSEJ: the cells' own error is the interpolated output's.
+//   mixer       MIXG: per-cell log gain of the blend, |gamma| <= GBOX/256
+//               (Config_G, own updater knobs); M0_BPRI: L2 pull of the bias
+//               toward 0 per event (D += lam*b, R += lam), box widened.
+//   knobs       S0 NB 7, S0_E2E 0.95; C0 C1 S0 M0 refit with optv.pl.
+// Optimizer variants measured and off (code kept, 0 = identical stream):
+//   anti-windup AW*, R from the descent gradient RG*, priors toward the
+//   seed PR*, initial curvature R0*, exact u/v Hessian UVHX, v residual
+//   weight LVB, g^2 curvature weight SQW, gradient clip GCL*, step-size
+//   adaptation SMD, iterate averaging PAV, joint (W,b) step MX2, soft box
+//   SBL, dual bias B2T, joint own error CJ (R2-RESULTS.md sec.0.2).
+// 068r2 tiers (a model change; constants of that build: commit 7e81239),
+// off here: GTIER/G0 global and NXT/T0 depth SSE tiers blended by B0,
+//   CALIB/Q0 C0 output curve, MIXSH/MIXSH_B/MIXAGE mixer tiers, CSH shared
+//   C0 K/mw tier, NYT/T1 byte-context tiers (B1).
+// Also measured and off: SURPA/SURPB surprise retention, PC0/PC1
+//   pseudo-counts, MISSB miss-rate top, CALIB1, SLOPE, TMC.
 // -------------------------------------------------------------
 
 // C library headers
@@ -264,6 +254,154 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define Q0_MISSBIT 16
 #define T0_MISSBIT 32
 #define T1_MISSBIT 64
+// optimizer round (0 = the previous stream)
+#ifndef AWK
+#define AWK 0            // anti-windup on ln K: bundle mask (C0 1, C1 2, S0 4)
+#endif
+#ifndef AWM
+#define AWM 0            // ... on the mw logit
+#endif
+#ifndef AWUV
+#define AWUV 0           // ... on u/v at their own boxes
+#endif
+#ifndef AWDI
+#define AWDI 0           // ... on u/v at the (ln wr0, ln wr1) clamp
+#endif
+#ifndef AWMIX
+#define AWMIX 0          // ... mixer: W 1, b 2, gain 4
+#endif
+#ifndef AWF
+#define AWF 0.0f         // D is scaled by AWF when a box binds
+#endif
+#ifndef RGK
+#define RGK 0            // R's Fisher part from the descent gradient: ln K, bundle mask
+#endif
+#ifndef RGM
+#define RGM 0            // ... mw logit
+#endif
+#ifndef RGUV
+#define RGUV 0           // ... u/v
+#endif
+#ifndef RGMIX
+#define RGMIX 0          // ... mixer: W 1, b 2, gain 4
+#endif
+#ifndef SSEJ
+#define SSEJ 1           // SSE cells: own error = the interpolated output's
+#endif
+#ifndef SMD
+#define SMD 0            // mixer step multipliers (delta-bar-delta): W 1, b 2
+#endif
+#ifndef SMB
+#define SMB 0.02f        // ... log step per update
+#endif
+#ifndef SML
+#define SML 1.0f         // ... |log multiplier| bound
+#endif
+#ifndef PRB
+#define PRB 0            // L2 prior toward the seed: bundle mask, strengths PRK PRM PRU PRV
+#endif
+#ifndef PRK
+#define PRK 0.0f
+#endif
+#ifndef PRM
+#define PRM 0.0f
+#endif
+#ifndef PRU
+#define PRU 0.0f
+#endif
+#ifndef PRV
+#define PRV 0.0f
+#endif
+#ifndef PRW
+#define PRW 0.0f         // mixer W toward WX0
+#endif
+#ifndef PRBB
+#define PRBB 0.0f        // mixer b toward 0
+#endif
+#ifndef UVHX
+#define UVHX 0           // exact u/v Hessian: 1 without, 2 with the cross trace (bundle mask UVHB)
+#endif
+#ifndef UVHB
+#define UVHB 0
+#endif
+#ifndef R0MASK
+#define R0MASK 0         // initial curvature sums of ln K and mw (R0K, R0M): bundle mask
+#endif
+#ifndef R0K
+#define R0K 0.0f
+#endif
+#ifndef R0M
+#define R0M 0.0f
+#endif
+#ifndef R0W
+#define R0W 0.0f         // mixer W, b initial curvature sums
+#endif
+#ifndef R0BB
+#define R0BB 0.0f
+#endif
+#ifndef PRG
+#define PRG 0.0f         // mixer log gain toward 0
+#endif
+#ifndef SQW
+#define SQW 0            // curvature of a fractional event weighted g^2, not g: bundle mask
+#endif
+#ifndef GCLB
+#define GCLB 0           // u/v descent gradient clipped at GCLU/GCLV x RMS: bundle mask
+#endif
+#ifndef GCLU
+#define GCLU 3.0f
+#endif
+#ifndef GCLV
+#define GCLV 3.0f
+#endif
+#ifndef SBL
+#define SBL 0.0f         // mixer b: soft box pull beyond +-SBW
+#endif
+#ifndef SBW
+#define SBW 0.59f
+#endif
+#ifndef B2T
+#define B2T 0            // mixer: second, leaky bias (prior B2L, step multiplier B2N)
+#endif
+#ifndef B2L
+#define B2L 0.1f
+#endif
+#ifndef B2N
+#define B2N 1.0f
+#endif
+#ifndef LVB
+#define LVB 0            // v: weight LVL of its clipped curvature residual (R role split): bundle mask
+#endif
+#ifndef LVL
+#define LVL 1.0f
+#endif
+#ifndef CJ
+#define CJ 0             // C0 (1), C1 (2): own error from the mixer output (joint loss)
+#endif
+#ifndef MX2
+#define MX2 0            // mixer: joint (W, b) Newton step with a cross-curvature EMA
+#endif
+#ifndef XWB
+#define XWB 1.0f         // ... weight of the cross term
+#endif
+#ifndef XHB
+#define XHB 0.0f         // ... weight of its exact (residual) part
+#endif
+#ifndef XMB
+#define XMB 0.999f       // ... decay of the cross EMA
+#endif
+#ifndef MXDET
+#define MXDET 0.1f       // ... det guard
+#endif
+#ifndef PAV
+#define PAV 0            // mixer: predict from iterate averages of W (1), b (2), rate PAVA
+#endif
+#ifndef PAVA
+#define PAVA 0.1f
+#endif
+#ifndef SMDN
+#define SMDN 0           // ... 1: normalized correlation instead of the sign
+#endif
 #ifndef SURPF
 #define SURPF 0          // surprise function of the retention scaling: 0 p_o, 1 -ln(1-p_o), 2 p_o^2
 #endif
@@ -271,10 +409,10 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define SSE_SINGLE 1     // SSE cells: one interpolation factor on the end-to-end error
 #endif
 #ifndef MIXSH
-#define MIXSH 1          // mixer: additive shared tier per bit-tree node (M0 cell W + node cell W)
+#define MIXSH 0          // mixer: additive shared tier per bit-tree node (M0 cell W + node cell W)
 #endif
 #ifndef MIXSH_B
-#define MIXSH_B 1        // ... the bias as well
+#define MIXSH_B 0        // ... the bias as well
 #endif
 #ifndef MIXG
 #define MIXG 1           // mixer log gain on the blended logit: 1 per cell, 2 per node tier, 3 both
@@ -283,7 +421,7 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define SLOPE 0          // end-to-end chain through the SSE: 0 its slope, 1 slope = 1, 2 slope >= 0
 #endif
 #ifndef CSH
-#define CSH 3            // C0: additive shared tier of K (1), mw (2), both (3); context CSHC: 0 node, 1 (c1,node)
+#define CSH 0            // C0: additive shared tier of K (1), mw (2), both (3); context CSHC: 0 node, 1 (c1,node)
 #endif
 #ifndef CSHC
 #define CSHC 1
@@ -298,19 +436,19 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define CSHBM 2.0f       // box of the shared mw-logit offset
 #endif
 #ifndef MIXAGE
-#define MIXAGE 6         // mixer: a second additive tier by C0 cell age bucket: 1 (age), 2 (age, node), 3 (age x det, node)
+#define MIXAGE 0         // mixer: a second additive tier by C0 cell age bucket: 1 (age), 2 (age, node), 3 (age x det, node)
 #endif
 #ifndef CALIB1
 #define CALIB1 0         // C1 output curve (Q0 cells), rows by det-so-far of the C1 cell
 #endif
 #ifndef CALIB
-#define CALIB 2          // shared C0 output curve (Q0 cells): 0 off, 1 one row, 2 det-so-far, 3 age bucket, 4 age x det
+#define CALIB 0          // shared C0 output curve (Q0 cells): 0 off, 1 one row, 2 det-so-far, 3 age bucket, 4 age x det
 #endif
 #ifndef GTIER
-#define GTIER 1          // global SSE tier (G0 cells, no context) beside S0[node]
+#define GTIER 0          // global SSE tier (G0 cells, no context) beside S0[node]
 #endif
 #ifndef NXT
-#define NXT 1            // extra SSE tiers (T0 cells), contexts in XTSPEC: {c2 top bits, c1 top bits, node?}
+#define NXT 0            // extra SSE tiers (T0 cells), contexts in XTSPEC: {c2 top bits, c1 top bits, node?}
 #define XTSPEC {{0,0,2}} // default: one tier per bit depth
 #endif
 #if NXT && !defined(XTSPEC)
@@ -665,6 +803,7 @@ int main( int argc, char** argv ) {
       Q0_SSE::Update( crow, bit, pc, e_m * pm.d1 );
       C0seen[ox] |= 1u << bit;
 #else
+      if( CJ&1 ) pr0.pK = pm.p;   // CJ: the cell's own error = the mixer output's
       C0.C0_tbl[ox].C_Update( bit, pr0, 1.0f, e_m * pm.d1, csh );
  #if MIXAGE
       C0seen[ox] |= 1u << bit;
@@ -675,6 +814,7 @@ int main( int argc, char** argv ) {
       Q0_SSE::Update( crow1, bit, pc1, e_m * pm.d2 );
       C1seen[oy] |= 1u << bit;
 #else
+      if( CJ&2 ) pr1.pK = pm.p;
       C1.C1_tbl[oy].C_Update( bit, pr1, 1.0f, e_m * pm.d2 );
 #endif
 #if MIXAGE

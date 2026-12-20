@@ -26,6 +26,7 @@ static const int B0_NAGb = (0+0) * (1);
 static const int B0_AGAw = (973+0) * (1);
 static const int B0_AGAb = (814+0) * (1);
 static const int B0_AGB = (12+0) * (1);
+static const int B0_BPRI = (0+0) * (1);
 static const int B0_E2E = (158+0) * (1);
 static const int B0_FULL = (144+0) * (1);
 static const int B0_GBOX = (77+0) * (1);

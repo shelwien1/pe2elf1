@@ -24,6 +24,18 @@ template<class CP> struct Mix2 {
 #if MIXG
   ParamUpdater<typename CP::Config_G> gm;  // MIXG: log gain of the blended logit, box +-GB
 #endif
+#if SMD
+  float lsw, lsb;   // SMD: log step multipliers of W and b (delta-bar-delta)
+#endif
+#if PAV
+  float wa, ba;     // PAV: iterate averages of W (1) and b (2), what Mix() reads
+#endif
+#if MX2
+  float rwb;        // MX2: EMA of the (W, b) cross curvature
+#endif
+#if B2T
+  ParamUpdater<typename CP::Config_B> bf;   // B2T: a fast, leaky second bias (prior B2L toward 0)
+#endif
   uint age;   // updates seen (saturating): the young-cell step schedule (A1)
 
   // What Mix() computes and Update() needs back: per-query state, kept by
@@ -38,8 +50,48 @@ template<class CP> struct Mix2 {
   };
 
   static float sqf( float x ) { return 1.0f/(1.0f+expf(-x)); }
+#if B2T
+  float bfv() const { return bf.val; }
+#else
+  float bfv() const { return 0.0f; }
+#endif
 
-  void Init() { w.Init(CP::WX0); b.Init(0.0f); age = 0; GInit(); }
+  void Init() { w.Init(CP::WX0); b.Init(0.0f); age = 0; GInit(); w.R = R0W; b.R = R0BB; XInit(); }
+  void XInit() {
+#if B2T
+    bf.Init(0.0f);
+#endif
+#if MX2
+    rwb = 0.0f;
+#endif
+#if SMD
+    lsw = lsb = 0.0f;
+#endif
+#if PAV
+    wa = CP::WX0; ba = 0.0f;
+#endif
+  }
+#if PAV
+  float wread() const { return (PAV&1) ? wa : w.val; }
+  float bread() const { return ((PAV&2) ? ba : b.val) + bfv(); }
+  void pav() { wa += PAVA * (w.val - wa); ba += PAVA * (b.val - ba); }
+#else
+  float wread() const { return w.val; }
+  float bread() const { return b.val + bfv(); }
+  void pav() {}
+#endif
+  // SMD: sign agreement of the new descent gradient with the running D
+  // (D ~ sum of past dL/dtheta): consistent -> longer steps, else shorter
+  static float smd( float& ls, float gd, float D ) {
+    float a = -gd * D;
+#if SMDN
+    ls += SMB * a / ( fabsf(gd) * fabsf(D) + 1e-12f );
+#else
+    ls += a > 0.0f ? SMB : a < 0.0f ? -SMB : 0.0f;
+#endif
+    ls = clamp( ls, -SML, SML );
+    return expf( ls );
+  }
   void Init0() { w.Init(0.0f); b.Init(0.0f); age = 0; GInit(); }
 #if MIXG
   void GInit() { gm.Init(0.0f); }
@@ -52,10 +104,17 @@ template<class CP> struct Mix2 {
     Pred r;
     r.s1 = clamp( z1, -CP::ZM, CP::ZM );
     r.s2 = clamp( z2, -CP::ZM, CP::ZM );
-    r.wv = sqf( w.val );
-    r.d1 = ( z1 > -CP::ZM && z1 < CP::ZM ) ? r.wv : 0.0f;
-    r.d2 = ( z2 > -CP::ZM && z2 < CP::ZM ) ? 1.0f - r.wv : 0.0f;
-    r.z  = r.wv*r.s1 + (1.0f-r.wv)*r.s2 + b.val;
+    r.wv = sqf( wread() );
+#if MIXG&1
+    float G = expf( gm.val );
+#else
+    const float G = 1.0f;
+#endif
+    r.d1 = ( z1 > -CP::ZM && z1 < CP::ZM ) ? G*r.wv : 0.0f;
+    r.d2 = ( z2 > -CP::ZM && z2 < CP::ZM ) ? G*(1.0f - r.wv) : 0.0f;
+    r.zw = r.wv*r.s1 + (1.0f-r.wv)*r.s2;
+    r.G  = G;
+    r.z  = G*r.zw + bread();
     r.p  = sqf( r.z );
     return r;
   }
@@ -142,14 +201,57 @@ template<class CP> struct Mix2 {
     float diff = pr.s1 - pr.s2;
     float w_1  = pr.wv * (1.0f - pr.wv);
     float w_2  = w_1 * (1.0f - 2.0f * pr.wv);
-    float dz_dW   = diff * w_1;
-    float d2z_dW2 = diff * w_2;
+    float dz_dW   = pr.G * diff * w_1;
+    float d2z_dW2 = pr.G * diff * w_2;
+#if MIXG&1
+    {   // z = G*zw + b, G = exp(gamma): dz/dgamma = d2z/dgamma2 = G*zw
+      float zg = pr.G * pr.zw;
+      if( PRG != 0.0f ) gm.Prior( 0.0f, PRG );
+      gm.Update( ee * zg, e_o * zg, e_o * (c2 * (zg * zg) + zg), -CP::GB, CP::GB, 1.0f, CP::Config_G::stepMax, (AWMIX&4) ? AWF : 1.0f, 1.0f, (RGMIX&4) != 0 );
+    }
+#endif
 
+    if( PRW != 0.0f ) w.Prior( CP::WX0, PRW );
+    if( PRBB != 0.0f ) b.Prior( 0.0f, PRBB );
+    if( CP::BPRI != 0.0f ) b.Prior( 0.0f, CP::BPRI );
+    if( SBL != 0.0f ) b.SoftBox( -SBW, SBW, SBL );
+    float smw = 1.0f, smb = 1.0f;
+#if SMD
+    if( SMD&1 ) smw = smd( lsw, ee * dz_dW, w.D );
+    if( SMD&2 ) smb = smd( lsb, ee, b.D );
+#endif
+#if MX2
+    {   // MX2: joint (W, b) Newton step, the two diagonal sums plus an EMA of
+        // the cross term, own error: (e_o dz/dW)(e_o) - XHB * e_o*c2*dz/dW
+      float dpw = w.Accum( ee * dz_dW, e_o * dz_dW, e_o * (c2 * (dz_dW * dz_dW) + d2z_dW2), 1.0f, (RGMIX&1) != 0 );
+      float dpb = b.Accum( ee, e_o, e_o * c2, 1.0f, (RGMIX&2) != 0 );
+      rwb = rwb * XMB + XWB * ( (e_o * dz_dW) * e_o - XHB * e_o * c2 * dz_dW );
+      float Dw = CP::Config_W::NAG ? w.D * CP::Config_W::momentum_D - dpw : w.D;
+      float Db = CP::Config_B::NAG ? b.D * CP::Config_B::momentum_D - dpb : b.D;
+      float bw = CP::Config_W::NW * Dw, bb = CP::Config_B::NW * Db;
+      float a_w = w.Denom(), a_b = b.Denom(), cc = rwb;
+      float det = a_w * a_b - cc * cc;
+      float s_w, s_b;
+      if( det > MXDET * a_w * a_b ) {
+        float idet = 1.0f / det;
+        s_w = (bw * a_b - cc * bb) * idet;
+        s_b = (a_w * bb - cc * bw) * idet;
+      } else { s_w = bw / a_w; s_b = bb / a_b; }
+      w.Apply( s_w, -CP::Wclip, CP::Wclip, CP::Config_W::stepMax * (1.0f + CP::AGAw * agd), (AWMIX&1) ? AWF : 1.0f, smw );
+      b.Apply( s_b, -CP::Bclip, CP::Bclip, CP::Config_B::stepMax * (1.0f + CP::AGAb * agd), (AWMIX&2) ? AWF : 1.0f, smb );
+    }
+#else
     w.Update( ee * dz_dW, e_o * dz_dW, e_o * (c2 * (dz_dW * dz_dW) + d2z_dW2), -CP::Wclip, CP::Wclip, 1.0f,
-              CP::Config_W::stepMax * (1.0f + CP::AGAw * agd) );
+              CP::Config_W::stepMax * (1.0f + CP::AGAw * agd), (AWMIX&1) ? AWF : 1.0f, smw, (RGMIX&1) != 0 );
 
     // bias: dz/db = 1, d2z/db2 = 0
     b.Update( ee, e_o, e_o * c2, -CP::Bclip, CP::Bclip, 1.0f,
-              CP::Config_B::stepMax * (1.0f + CP::AGAb * agd) );
+              CP::Config_B::stepMax * (1.0f + CP::AGAb * agd), (AWMIX&2) ? AWF : 1.0f, smb, (RGMIX&2) != 0 );
+#endif
+#if B2T
+    bf.Prior( 0.0f, B2L );
+    bf.Update( ee, e_o, e_o * c2, -CP::Bclip, CP::Bclip, 1.0f, CP::Config_B::stepMax * (1.0f + CP::AGAb * agd), 1.0f, B2N );
+#endif
+    pav();
   }
 };

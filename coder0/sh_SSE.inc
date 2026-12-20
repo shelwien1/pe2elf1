@@ -83,8 +83,16 @@ template<class CP> struct SSE {
         e0 = ( pr.pr0.z > -CP::ZMAX && pr.pr0.z < CP::ZMAX ) ? ef : 0.0f;
         e1 = ( pr.pr1.z > -CP::ZMAX && pr.pr1.z < CP::ZMAX ) ? ef : 0.0f;
       }
+#if SSEJ
+      // SSEJ: the cells' own error is the interpolated output's
+      typename Cell::Pred q0 = pr.pr0, q1 = pr.pr1;
+      q0.pK = q1.pK = Cell::sq( pr.z );
+      c0.C_Update( bit, q0, g0<CP::UPMIN ? CP::UPMIN : g0, e0 );
+      c1.C_Update( bit, q1, g1<CP::UPMIN ? CP::UPMIN : g1, e1 );
+#else
       c0.C_Update( bit, pr.pr0, g0<CP::UPMIN ? CP::UPMIN : g0, e0 );
       c1.C_Update( bit, pr.pr1, g1<CP::UPMIN ? CP::UPMIN : g1, e1 );
+#endif
     }
   }
 };
