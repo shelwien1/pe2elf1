@@ -1131,8 +1131,10 @@ struct JModel : Model<f_DEC, LV> {
   // its pixels decoded so far (mt_post()), whether each block took an
   // offset and its offset, the plane, its pitches, the last four rows'
   // offsets (mtdy_), (the compressor's) the last eight offsets taken
-  // (mtmo_, mtmn_ of them) and the windows nearest a block (mt_isearch():
-  // mtkx_, mtky_, mtkd_, mtkn_ of them); whether the block's candidate is
+  // (mtmo_, mtmn_ of them), the windows nearest a block (mt_isearch():
+  // mtkx_, mtky_, mtkd_, mtkn_ of them), the means of the windows of the
+  // pixels decoded so far (mtwm_, mt_iwm()) and those pixels' greatest
+  // magnitude (mtpm_); whether the block's candidate is
   // an offset's window (mtis_), that window's coefficients, and the
   // offsets' counters (mt_ibc(): from version 89, 212 to 259 whether a
   // block whose keys found a candidate takes an offset)
@@ -1143,6 +1145,8 @@ struct JModel : Model<f_DEC, LV> {
   i64 mtkd_[16];
   u64* mtev_;
   sz mtevn_;
+  i16* mtwm_;
+  int mtpm_;
   bool mtis_;
   short mtib_[64];
   u16 mti_[260][2];
@@ -1353,6 +1357,7 @@ struct JModel : Model<f_DEC, LV> {
     mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0;
     mtcp_ = false, mtbk_ = -1, mtb0_ = nullptr;
     mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false, mtev_ = nullptr, mtevn_ = 0;
+    mtwm_ = nullptr, mtpm_ = 0;
     memset(mtif_, 0, sizeof mtif_), memset(mtix_, 0, sizeof mtix_);
     memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
@@ -1677,6 +1682,7 @@ struct JModel : Model<f_DEC, LV> {
     mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr, mtcp_ = false, mtbk_ = -1;
     free(mtpx_), free(mtiu_), free(mtio_), mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false;
     free(mtev_), mtev_ = nullptr, mtevn_ = 0;
+    free(mtwm_), mtwm_ = nullptr, mtpm_ = 0;
     this->v_ac.mon = this->v_ah.mon = this->v_ed.mon = this->v_eh.mon = this->v_dc.mon = this->v_dh.mon = false;
   }
   void mt_open(int c) {
@@ -1696,6 +1702,7 @@ struct JModel : Model<f_DEC, LV> {
     mtiu_ = (u8*)calloc(nb ? nb : 1, 1);
     mtio_ = (i16*)calloc(nb ? nb * 2 : 1, sizeof(i16));
     if (!mtpx_ || !mtiu_ || !mtio_) err_raise("out of memory: the match model's pixels");
+    if (ENC && !(mtwm_ = (i16*)calloc(nb ? nb * 64 : 1, sizeof(i16)))) err_raise("out of memory: the match model's pixels");
     mtpl_ = c, mtP16_ = mtif_[c] >= 128 ? mtif_[c] : 0, mtX16_ = mtix_[c], mtmn_ = 0;
     mtdy_[0] = 0, mtdy_[1] = -8, mtdy_[2] = -16, mtdy_[3] = -24;
     for (int i = 0; i < 260; i++) mti_[i][0] = mti_[i][1] = 32768;
@@ -1722,6 +1729,12 @@ struct JModel : Model<f_DEC, LV> {
     const sz bi = (sz)by * (sz)P.w + (sz)bx;
     const short* s = P.coef + bi * 64;
     if (mtpx_) j_block_pixels(s, P.q, mtpx_ + (sz)by * 8 * (sz)P.w * 8 + (sz)bx * 8, (sz)P.w * 8);
+    if (ENC && mtwm_) {
+      mt_iwm(mtpx_, P.w * 8, bx, by, mtwm_);
+      const i16* o = mtpx_ + (sz)by * 8 * (sz)P.w * 8 + (sz)bx * 8;
+      for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) mtpm_ = q_max<int>(mtpm_, q_abs((int)o[(sz)y * (sz)P.w * 8 + (sz)x]));
+    }
     const bool hit = mtc_ && !memcmp(mtc_, s, 64 * sizeof *s);
     if (mtbk_ >= 0) mt_learn(mtbf_[mtbk_], !memcmp(mtb0_, s, 64 * sizeof *s)), mtbk_ = -1;
     mthit_[bi] = hit;
@@ -1884,19 +1897,121 @@ struct JModel : Model<f_DEC, LV> {
     }
     return s;
   }
+#ifdef H264P_AVX2
+  // (the compressor's) mt_issd() where no pixel's nor the block's magnitude is above 8191, the
+  // block's rows (bq) in the order ro: two rows at once in 16 bits, each two's error in 32 (below
+  // 2^32), compared with best after each two (best or more where it is that far)
+  static INLINE u64 mt_issd2(const i16* px, const i16* bq, int x0, int y0, int W, u64 best, const int* ro) {
+    u64 s = 0;
+    for (int i = 0; i < 8; i += 2) {
+      const __m128i r0 = _mm_loadu_si128((const __m128i*)(px + (sz)(y0 + ro[i]) * (sz)W + (sz)x0));
+      const __m128i r1 = _mm_loadu_si128((const __m128i*)(px + (sz)(y0 + ro[i + 1]) * (sz)W + (sz)x0));
+      const __m256i d = _mm256_sub_epi16(_mm256_inserti128_si256(_mm256_castsi128_si256(r0), r1, 1), _mm256_loadu_si256((const __m256i*)(bq + i * 8)));
+      const __m256i m = _mm256_madd_epi16(d, d);
+      __m128i t = _mm_add_epi32(_mm256_castsi256_si128(m), _mm256_extracti128_si256(m, 1));
+      t = _mm_add_epi32(t, _mm_shuffle_epi32(t, 0x4e));
+      t = _mm_add_epi32(t, _mm_shuffle_epi32(t, 0xb1));
+      s += (u32)_mm_cvtsi128_si32(t);
+      if (s >= best) return s;
+    }
+    return s;
+  }
+#endif
+  // (the compressor's) the means of the windows of pixels px (W wide) that block (bx, by) coded
+  // makes whole (those whose last row and column are its), each floor((sum + 32) / 64), in wm (as
+  // px): a window's squared error from a block is at least its sum's difference from the block's
+  // squared over 64
+  static void mt_iwm(const i16* px, int W, int bx, int by, i16* wm) {
+    const int y0 = by * 8 >= 7 ? by * 8 - 7 : 0, x0 = bx * 8 >= 7 ? bx * 8 - 7 : 0, nc = bx * 8 + 8 - x0;
+    i32 cs[15];
+    for (int c = 0; c < nc; c++) {
+      i32 t = 0;
+      for (int i = 0; i < 8; i++) t += px[(sz)(y0 + i) * (sz)W + (sz)(x0 + c)];
+      cs[c] = t;
+    }
+    for (int y = y0;; y++) {
+      i32 t = 0;
+      for (int c = 0; c < 8; c++) t += cs[c];
+      i16* o = wm + (sz)y * (sz)W;
+      for (int c = 0;; c++) {
+        o[x0 + c] = (i16)((t + 32) >> 6);
+        if (c + 8 >= nc) break;
+        t += cs[c + 8] - cs[c];
+      }
+      if (y == by * 8) break;
+      const i16 *a = px + (sz)y * (sz)W + (sz)x0, *b = a + (sz)8 * (sz)W;
+      for (int c = 0; c < nc; c++) cs[c] += b[c] - a[c];
+    }
+  }
+  static u64 mt_isqrt(u64 v) {
+    u64 r = 0, b = (u64)1 << 62;
+    while (b > v) b >>= 2;
+    for (; b; b >>= 2)
+      if (v >= r + b)
+        v -= r + b, r = (r >> 1) + b;
+      else
+        r >>= 1;
+    return r;
+  }
   // (the compressor's) the squared errors of the windows at columns x0 to x1 of row y0 (e[x] that of
   // column x): each exact, or a part of it that is best or more. Sixteen windows at once, a row of
   // them at a time, till none is below best (in vectors: a screenshot of text compressed in 14 % less
-  // time, one of code 5 %)
-  static void mt_irow(const i16* px, const i32* bp, int x0, int x1, int y0, int W, u64 best, const int* ro, u64* e) {
+  // time, one of code 5 %); where the row's windows' means wm are given, sixteen whose means are all
+  // outside mlo to mhi (theirs best or more) skipped; where sm (no pixel's nor the block's magnitude
+  // above 8191), a row's errors in 16 bits, two pixels' at once (_mm256_madd_epi16). Of each sixteen,
+  // gk whether any is below best (the e of those of which none is not written); the number of
+  // sixteens, the windows after them each in e (best or more where its mean is outside)
+  static int mt_irow(const i16* px, const i32* bp, int x0, int x1, int y0, int W, u64 best, const int* ro, u64* e, const i16* wm, int mlo, int mhi, u8* gk, bool sm) {
     int x = x0;
 #ifdef H264P_AVX2
+    const __m256i wlo = _mm256_set1_epi16((short)mlo), whi = _mm256_set1_epi16((short)mhi);
+    const bool b32 = best < ((u64)1 << 31);
+    const __m256i bv32 = _mm256_set1_epi32(b32 ? (int)best : 0);
     // (a row's errors in 32 bits, as mt_issd()'s, by _mm256_mullo_epi32;
     // their sums in 64, compared with best as signed numbers, the sign bit
     // flipped)
     const __m256i sg = _mm256_set1_epi64x((long long)0x8000000000000000ull), bs = _mm256_set1_epi64x((long long)(best ^ 0x8000000000000000ull));
     for (; x + 15 <= x1; x += 16) {
-      __m256i a0 = _mm256_setzero_si256(), a1 = a0, a2 = a0, a3 = a0;
+      if (wm) {
+        const __m256i m = _mm256_loadu_si256((const __m256i*)(wm + x));
+        if (_mm256_movemask_epi8(_mm256_or_si256(_mm256_cmpgt_epi16(wlo, m), _mm256_cmpgt_epi16(m, whi))) == -1) {
+          gk[(x - x0) >> 4] = 0;
+          continue;
+        }
+      }
+      __m256i a0 = _mm256_setzero_si256(), a1 = a0, a2 = a0, a3 = a0, lt = a0;
+      if (sm) {
+        // (a0 to a3 windows 0 to 3, 8 to 11, 4 to 7, 12 to 15: as
+        // _mm256_unpacklo_epi16() and _mm256_unpackhi_epi16() order them;
+        // the first row's errors, below 2^31, compared with best in 32 bits
+        // where it is below 2^31)
+        for (int i = 0; i < 8; i++) {
+          const i16* r = px + (sz)(y0 + ro[i]) * (sz)W + (sz)x;
+          const i32* b = bp + ro[i] * 8;
+          __m256i lo = _mm256_setzero_si256(), hi = lo;
+          for (int j = 0; j < 8; j += 2) {
+            const __m256i d0 = _mm256_sub_epi16(_mm256_loadu_si256((const __m256i*)(r + j)), _mm256_set1_epi16((short)b[j]));
+            const __m256i d1 = _mm256_sub_epi16(_mm256_loadu_si256((const __m256i*)(r + j + 1)), _mm256_set1_epi16((short)b[j + 1]));
+            const __m256i u0 = _mm256_unpacklo_epi16(d0, d1), u1 = _mm256_unpackhi_epi16(d0, d1);
+            lo = _mm256_add_epi32(lo, _mm256_madd_epi16(u0, u0)), hi = _mm256_add_epi32(hi, _mm256_madd_epi16(u1, u1));
+          }
+          if (!i && b32) {
+            const __m256i k = _mm256_or_si256(_mm256_cmpgt_epi32(bv32, lo), _mm256_cmpgt_epi32(bv32, hi));
+            if (_mm256_testz_si256(k, k)) break;
+          }
+          a0 = _mm256_add_epi64(a0, _mm256_cvtepu32_epi64(_mm256_castsi256_si128(lo)));
+          a1 = _mm256_add_epi64(a1, _mm256_cvtepu32_epi64(_mm256_extracti128_si256(lo, 1)));
+          a2 = _mm256_add_epi64(a2, _mm256_cvtepu32_epi64(_mm256_castsi256_si128(hi)));
+          a3 = _mm256_add_epi64(a3, _mm256_cvtepu32_epi64(_mm256_extracti128_si256(hi, 1)));
+          lt = _mm256_or_si256(_mm256_or_si256(_mm256_cmpgt_epi64(bs, _mm256_xor_si256(a0, sg)), _mm256_cmpgt_epi64(bs, _mm256_xor_si256(a1, sg))),
+                               _mm256_or_si256(_mm256_cmpgt_epi64(bs, _mm256_xor_si256(a2, sg)), _mm256_cmpgt_epi64(bs, _mm256_xor_si256(a3, sg))));
+          if (_mm256_testz_si256(lt, lt)) break;
+        }
+        if (!(gk[(x - x0) >> 4] = !_mm256_testz_si256(lt, lt))) continue;
+        _mm256_storeu_si256((__m256i*)(e + x), a0), _mm256_storeu_si256((__m256i*)(e + x + 4), a2);
+        _mm256_storeu_si256((__m256i*)(e + x + 8), a1), _mm256_storeu_si256((__m256i*)(e + x + 12), a3);
+        continue;
+      }
       for (int i = 0; i < 8; i++) {
         const i16* r = px + (sz)(y0 + ro[i]) * (sz)W + (sz)x;
         const i32* b = bp + ro[i] * 8;
@@ -1911,16 +2026,26 @@ struct JModel : Model<f_DEC, LV> {
         a1 = _mm256_add_epi64(a1, _mm256_cvtepu32_epi64(_mm256_extracti128_si256(lo, 1)));
         a2 = _mm256_add_epi64(a2, _mm256_cvtepu32_epi64(_mm256_castsi256_si128(hi)));
         a3 = _mm256_add_epi64(a3, _mm256_cvtepu32_epi64(_mm256_extracti128_si256(hi, 1)));
-        const __m256i lt = _mm256_or_si256(_mm256_or_si256(_mm256_cmpgt_epi64(bs, _mm256_xor_si256(a0, sg)), _mm256_cmpgt_epi64(bs, _mm256_xor_si256(a1, sg))),
-                                           _mm256_or_si256(_mm256_cmpgt_epi64(bs, _mm256_xor_si256(a2, sg)), _mm256_cmpgt_epi64(bs, _mm256_xor_si256(a3, sg))));
+        lt = _mm256_or_si256(_mm256_or_si256(_mm256_cmpgt_epi64(bs, _mm256_xor_si256(a0, sg)), _mm256_cmpgt_epi64(bs, _mm256_xor_si256(a1, sg))),
+                             _mm256_or_si256(_mm256_cmpgt_epi64(bs, _mm256_xor_si256(a2, sg)), _mm256_cmpgt_epi64(bs, _mm256_xor_si256(a3, sg))));
         if (_mm256_testz_si256(lt, lt)) break;
       }
+      if (!(gk[(x - x0) >> 4] = !_mm256_testz_si256(lt, lt))) continue;
       _mm256_storeu_si256((__m256i*)(e + x), a0), _mm256_storeu_si256((__m256i*)(e + x + 4), a1);
       _mm256_storeu_si256((__m256i*)(e + x + 8), a2), _mm256_storeu_si256((__m256i*)(e + x + 12), a3);
     }
 #endif
     for (; x + 15 <= x1; x += 16) {
+      if (wm) {
+        int in = 0;
+        for (int t = 0; t < 16; t++) in |= wm[x + t] >= mlo && wm[x + t] <= mhi;
+        if (!in) {
+          gk[(x - x0) >> 4] = 0;
+          continue;
+        }
+      }
       u64 acc[16] = {};
+      int any = 1;
       for (int i = 0; i < 8; i++) {
         const i16* r = px + (sz)(y0 + ro[i]) * (sz)W + (sz)x;
         const i32* b = bp + ro[i] * 8;
@@ -1930,13 +2055,15 @@ struct JModel : Model<f_DEC, LV> {
             const i32 d = (i32)r[t + j] - b[j];
             rs[t] += d * d;
           }
-        int any = 0;
+        any = 0;
         for (int t = 0; t < 16; t++) acc[t] += (u32)rs[t], any |= acc[t] < best;
         if (!any) break;
       }
-      memcpy(e + x, acc, sizeof acc);
+      if ((gk[(x - x0) >> 4] = (u8)any)) memcpy(e + x, acc, sizeof acc);
     }
-    for (; x <= x1; x++) e[x] = mt_issd(px, bp, x, y0, W, best, ro);
+    const int ng = (x - x0) >> 4;
+    for (; x <= x1; x++) e[x] = wm && (wm[x] < mlo || wm[x] > mhi) ? best : mt_issd(px, bp, x, y0, W, best, ro);
+    return ng;
   }
   // (the compressor's) the windows nearest the block cur at (bx, by) of plane pc, pixels px: of those of
   // the seeds (ns of them), of the band of rows above it and, at a line pitch P16, of the rows within
@@ -1944,13 +2071,15 @@ struct JModel : Model<f_DEC, LV> {
   // X16 its columns', within XR of it: the K of least squared error (none more than 4 times the
   // least's), and their coefficients' distances (mtkx_, mtky_, mtkd_, mtkn_ of them); the least error
   // (0: one exact, the search stopped)
-  u64 mt_isearch(const short* cur, int pc, const i16* px, int bx, int by, int band, int P16, int X16, int K, int XR, const int* seed, int ns) {
+  u64 mt_isearch(const short* cur, int pc, const i16* px, int pm, int bx, int by, int band, int P16, int X16, int K, int XR, const int* seed, int ns) {
     const JPlane& P = pl[pc];
     const int W = P.w * 8;
     i32 bp[64];
     j_idct(cur, P.q, bp);
     const i32 d8 = (i32)cur[0] * P.q[0];
-    for (int k = 0; k < 64; k++) bp[k] = q_clamp<i32>(bp[k] + d8, -32768, 32767);
+    i64 sb = 0;
+    for (int k = 0; k < 64; k++) bp[k] = q_clamp<i32>(bp[k] + d8, -32768, 32767), sb += bp[k], pm = q_max<int>(pm, q_abs(bp[k]));
+    const bool sm = pm <= 8191;
     // its rows by how much they vary, most first: a window not the block's
     // fails sooner (code75.jpg compressed in 35 % less time)
     int ro[8];
@@ -1965,6 +2094,8 @@ struct JModel : Model<f_DEC, LV> {
         const int t = ro[j];
         ro[j] = ro[j - 1], ro[j - 1] = t;
       }
+    i16 bq[64];
+    for (int i = 0; i < 64; i++) bq[i] = (i16)bp[ro[i >> 3] * 8 + (i & 7)];
     u64 ks[kIbcK], best = ~(u64)0;
     int kx[kIbcK], ky[kIbcK], kn = 0;
     auto put = [&](u64 s, int xx, int yy) {
@@ -1989,26 +2120,66 @@ struct JModel : Model<f_DEC, LV> {
       }
     if (mtevn_ < (sz)W) {
       free(mtev_), mtevn_ = 0;
-      if (!(mtev_ = (u64*)malloc((size_t)W * sizeof(u64)))) err_raise("out of memory: the offsets' search");
+      if (!(mtev_ = (u64*)malloc((size_t)(W + W / 128 + 2) * sizeof(u64)))) err_raise("out of memory: the offsets' search");
       mtevn_ = (sz)W;
     }
     u64* ev = mtev_;
+    u8* gk = (u8*)(mtev_ + W);
+    // the windows' means (the coded plane's) and, as best now is, the
+    // means a window's must be within to be below it
+    const i16* wm = px == mtpx_ ? mtwm_ : nullptr;
+    u64 lb = 0;
+    int mlo = -32768, mhi = 32767;
+    auto bounds = [&] {
+      if (best == lb) return;
+      lb = best;
+      if (best >> 50) {
+        mlo = -32768, mhi = 32767;
+        return;
+      }
+      const u64 v = best * 64;
+      u64 r = mt_isqrt(v);
+      if (r * r < v) r++;
+      i64 lo = (sb - (i64)r + 33) >> 6, hi = (sb + (i64)r + 31) >> 6;
+      if (lo < -32768) lo = -32768;
+      if (hi > 32767) hi = 32767;
+      if (lo > hi) lo = 32767, hi = -32768;
+      mlo = (int)lo, mhi = (int)hi;
+    };
     auto row = [&](int yy) {
       int xhi = yy + 8 <= by * 8 ? W - 8 : bx * 8 - 8;
       if (xhi > bx * 8 + XR) xhi = bx * 8 + XR;
+      const i16* wr = wm ? wm + (sz)yy * (sz)W : nullptr;
+      if (wr) bounds();
       if (X16 && yy < by * 8 - kIbcNF) {
-        for (int i = 0; i < nxs; i++)
-          if (xs[i] <= xhi) {
-            const u64 s = mt_issd(px, bp, xs[i], yy, W, best, ro);
-            if (s < best) put(s, xs[i], yy);
+        // (xs[i] <= xhi: the rows' xhi is W - 8 or bx * 8 + XR, xs
+        // within both)
+        int lo = mlo;
+        u32 sp = (u32)(mhi - mlo);
+        for (int i = 0; i < nxs; i++) {
+          const int x = xs[i];
+          if (wr && (u32)(wr[x] - lo) > sp) continue;
+#ifdef H264P_AVX2
+          const u64 s = sm ? mt_issd2(px, bq, x, yy, W, best, ro) : mt_issd(px, bp, x, yy, W, best, ro);
+#else
+          const u64 s = mt_issd(px, bp, x, yy, W, best, ro);
+#endif
+          if (s < best) {
+            put(s, x, yy);
+            if (wr) bounds(), lo = mlo, sp = (u32)(mhi - mlo);
           }
+        }
         return;
       }
       if (xhi < xlo) return;
       // (each window's error as best was at the row's start, then each
       // taken in turn as best is now: as one at a time)
-      mt_irow(px, bp, xlo, xhi, yy, W, best, ro, ev);
-      for (int xx = xlo; xx <= xhi; xx++)
+      const int ng = mt_irow(px, bp, xlo, xhi, yy, W, best, ro, ev, wr, mlo, mhi, gk, sm);
+      for (int g = 0; g < ng; g++)
+        if (gk[g])
+          for (int xx = xlo + 16 * g; xx < xlo + 16 * g + 16; xx++)
+            if (ev[xx] < best) put(ev[xx], xx, yy);
+      for (int xx = xlo + 16 * ng; xx <= xhi; xx++)
         if (ev[xx] < best) put(ev[xx], xx, yy);
     };
     for (int i = 0; i < ns; i++) put(mt_issd(px, bp, seed[2 * i], seed[2 * i + 1], W, ~(u64)0, ro), seed[2 * i], seed[2 * i + 1]);
@@ -2112,6 +2283,8 @@ struct JModel : Model<f_DEC, LV> {
     int* hx = (int*)malloc(256 * sizeof(int));
     if (!px || !hy || !hx) err_raise("out of memory: the offsets' trial");
     mt_ipix(c, px);
+    int pm = 0;
+    for (sz i = 0; i < nb * 64; i++) pm = q_max<int>(pm, q_abs((int)px[i]));
     const sz step = nb / 1024 > 1 ? nb / 1024 : 1;
     int n = 0, g = 0, nh = 0, nx = 0;
     for (sz bi = step / 2; bi < nb && n < 256; bi += step) {
@@ -2119,7 +2292,7 @@ struct JModel : Model<f_DEC, LV> {
       const i64 d0 = mt_idist(s, nullptr);
       if (d0 < 8) continue;
       const int bx = (int)(bi % P.w), by = (int)(bi / P.w);
-      if (!mt_isearch(s, c, px, bx, by, 64, 0, 0, 1, 512, nullptr, 0) || !mtkn_) continue;
+      if (!mt_isearch(s, c, px, pm, bx, by, 64, 0, 0, 1, 512, nullptr, 0) || !mtkn_) continue;
       n++;
       if (16 * mtkd_[0] < kIbcT * d0) {
         g++;
@@ -2220,7 +2393,7 @@ struct JModel : Model<f_DEC, LV> {
           const int ax = (int)(kb % (sz)P.w) * 8, ay = (int)(kb / (sz)P.w) * 8;
           if (mt_iok(ax, ay, bx, by, W)) sd[2 * ns] = ax, sd[2 * ns + 1] = ay, ns++;
         }
-        mt_isearch(cur, mtpl_, mtpx_, bx, by, mtP16_ ? 24 : 64, mtP16_, mtX16_, kIbcK, 1024, sd, ns);
+        mt_isearch(cur, mtpl_, mtpx_, mtpm_, bx, by, mtP16_ ? 24 : 64, mtP16_, mtX16_, kIbcK, 1024, sd, ns);
         short cl[64];
         if (lok) mt_iblock(lx0, ly0, cl), dL = mt_idist(cur, cl);
         if (aok) mt_iblock(ax0, ay0, cl), dU = mt_idist(cur, cl);
