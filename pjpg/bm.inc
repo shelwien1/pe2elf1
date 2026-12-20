@@ -160,6 +160,9 @@ template <int f_DEC, class C> struct bm_fam {
   static const int NC = C::NC, ND = C::ND, NIN = 16, NQ = 4;
   static_assert(NC == 10 && ND == 256, "bm_fam: bin's shape, ten counters and a byte's tree");
   static_assert(C::NMIX == 3 && C::NAPM == 2, "bm_fam: three mixers and two APMs");
+  //  (its tables its own, mapped as wire() and size_class() size them: the
+  //  template's, sized for tc_fam, not mapped, 710 MB of address space)
+  static constexpr bool kOwn = true;
   //  hashed slots: 2^(c + kSlotX) for inputs of under 2^c bytes, at least
   //  2^kSlotMin, at most 2^kSlotMax; the mixers learn from final errors
   //  over kTSkip (of CM_PONE), the counters from those over kCSkip
@@ -269,8 +272,7 @@ template <int f_DEC, class C> struct bm_fam {
     dump_.Quit();
 #endif
   }
-  //  (the template's tables, sized for tc_fam, are left as mapped: bin
-  //  maps its own)
+  //  (the template's tables none: kOwn)
   void wire(typename C::T *, tc_rc<f_DEC> *r) {
     rc = r;
     tc_ifits("mixer", C::kM, (sz)ND * NIN);
@@ -278,12 +280,6 @@ template <int f_DEC, class C> struct bm_fam {
     tc_ifits("mixer 3", C::kS + C::kT, (sz)ND * NIN);
     tc_ifits("the APM", C::kF, (sz)ND * BM_AQ);
     nW1 = C::kM * ND, nW2 = C::kW * ND, nW3 = (C::kS + C::kT) * ND, nA2 = C::kF * ND;
-    W1 = (i32 *)tc_map(nW1 * NIN * 4, "mixer 1"), C1 = (u8 *)tc_map(nW1, "mixer 1");
-    W2 = (i32 *)tc_map(nW2 * NIN * 4, "mixer 2"), C2 = (u8 *)tc_map(nW2, "mixer 2");
-    W3 = (i32 *)tc_map(nW3 * NIN * 4, "mixer 3"), C3 = (u8 *)tc_map(nW3, "mixer 3");
-    WF = (i32 *)tc_map(256 * 4 * 4, "the final mixer"), CF = (u8 *)tc_map(256, "the final mixer");
-    A2 = (u32 *)tc_map(nA2 * BM_AQ * 4, "the APM");
-    ap2.init(A2, C::qf);
     for(int k = 0; k < NC; k++)
       lim[k] = C::lim[k] < 255 ? C::lim[k] : 255, tg[k] = C::tg[k];
     //  (a rate at most 16383: an error times it, by 2^6, under 2^20)
@@ -319,10 +315,21 @@ template <int f_DEC, class C> struct bm_fam {
     TC_DUMP(vars(reinterpret_cast<const int *>(&D), sizeof D / sizeof(int)));
     C::make(D, X);
   }
-  //  The input's size class c (its size's bits): the counters' slots
+  //  The input's size class c (its size's bits): the counters' slots; and
+  //  the mixers and the APM, mapped (once) here, not in wire(): a model
+  //  state that codes no bytes (JModel's chroma state) maps none of them
+  //  (mixer 3 263 MB of address space)
   void size_class(int c) {
     TC_DUMP(rec('Z', c));
     unslot();
+    if(!W1) {
+      W1 = (i32 *)tc_map(nW1 * NIN * 4, "mixer 1"), C1 = (u8 *)tc_map(nW1, "mixer 1");
+      W2 = (i32 *)tc_map(nW2 * NIN * 4, "mixer 2"), C2 = (u8 *)tc_map(nW2, "mixer 2");
+      W3 = (i32 *)tc_map(nW3 * NIN * 4, "mixer 3"), C3 = (u8 *)tc_map(nW3, "mixer 3");
+      WF = (i32 *)tc_map(256 * 4 * 4, "the final mixer"), CF = (u8 *)tc_map(256, "the final mixer");
+      A2 = (u32 *)tc_map(nA2 * BM_AQ * 4, "the APM");
+      ap2.init(A2, C::qf);
+    }
     int hb = c + kSlotX;
     hb = hb < kSlotMin ? kSlotMin : hb > kSlotMax ? kSlotMax : hb;
     ctn = 0;

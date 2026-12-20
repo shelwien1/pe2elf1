@@ -584,6 +584,13 @@ photograph of 1 MP (121 and 119 before; komla-jpeg 88 MB), 39 and 38 MB for a 47
 quality 95 (97 and 95), 15 and 13 MB for a 65 KB image (19 and 18), 69 and 66 MB
 for the 12.6 MP 4:2:0 image (83 and 80), 182 and 174 MB for the 48 MP one (189 and 181).
 
+Since then (the same archives) the byte model's tables are mapped only by a model state that
+codes bytes, and the template table that model states map for each family is not mapped for
+it (it keeps its own): the address space, which Windows counts as commit charge, 326 MB
+instead of 1,037 for a 65 KB image, 650 instead of 2,343 for the 1 MP photograph, 626 instead
+of 2,320 for the 12.6 MP one; under `ulimit -v 400000` the small image is compressed and
+decompressed (it took 1,200,000 before).
+
 ## Building
 
 ```

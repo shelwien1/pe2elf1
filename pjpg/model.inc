@@ -337,9 +337,10 @@ struct Model : tc_rc<f_DEC> {
 #else
 #define H_SNAP(F)
 #endif
-#define H_MAP(F)                                                                     \
-  t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), f_##F.wire(t_##F, rco_); \
-  if (primed_) f_##F.prime(jp_##F); else f_##F.rates(rated_);                        \
+#define H_MAP(F)                                                                       \
+  if (!decltype(f_##F)::kOwn) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F); \
+  f_##F.wire(t_##F, rco_);                                                             \
+  if (primed_) f_##F.prime(jp_##F); else f_##F.rates(rated_);                          \
   H_SNAP(f_##F)
     PJ_FAMS(H_MAP)
 #undef H_MAP
@@ -402,7 +403,7 @@ struct Model : tc_rc<f_DEC> {
   void rewire(tc_rc<f_DEC>* r) {
     rco_ = r;
 #define H_RW(F) \
-  if (t_##F) f_##F.rc = r;
+  if (t_##F || decltype(f_##F)::kOwn) f_##F.rc = r;
     PJ_FAMS(H_RW)
 #undef H_RW
 #define H_VRW(F) \

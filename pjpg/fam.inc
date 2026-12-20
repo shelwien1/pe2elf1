@@ -306,6 +306,7 @@ template <int f_DEC, class C> struct tc_fam {
   static_assert(NC % 2 == 0 && NC >= 2 && NC <= 10, "tc_fam: an even count of counters, up to 10");
   static_assert(C::NMIX == 1 || C::NMIX == 3, "tc_fam: one mixer, or three and the final one");
   static_assert(C::NAPM == 0 || C::NAPM == 2, "tc_fam: no APM, or two");
+  static constexpr bool kOwn = false;  // (its tables the template's: wire())
   typedef typename C::Cnt Cnt;  // cm_cnt2, or cm_cnt2s
   tc_rc<f_DEC> *rc;  // the coder of the model it belongs to
 #ifdef H264P_DUMP
