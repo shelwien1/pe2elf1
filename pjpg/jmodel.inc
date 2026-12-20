@@ -137,18 +137,17 @@ struct JPlane {
 };
 
 // version 8: the pixels (x8, level shifted, as JPlane::border) of a row of
-// w blocks, coef, into out (8 rows of w*8)
+// w blocks, coef, into out (8 rows of w*8); (version 88) of a block, b,
+// into o, its rows W apart
+static INLINE void j_block_pixels(const short* b, const i32* q, i16* o, sz W) {
+  i32 px[64];
+  j_idct(b, q, px);
+  const i32 d8 = (i32)b[0] * q[0];
+  for (int y = 0; y < 8; y++)
+    for (int x = 0; x < 8; x++) o[(sz)y * W + x] = (i16)q_clamp<i32>(px[y * 8 + x] + d8, -32768, 32767);
+}
 static void j_row_pixels(const short* coef, const i32* q, int w, i16* out) {
-  const sz W = (sz)w * 8;
-  for (int bx = 0; bx < w; bx++) {
-    const short* b = coef + (sz)bx * 64;
-    i32 px[64];
-    j_idct(b, q, px);
-    const i32 d8 = (i32)b[0] * q[0];
-    i16* o = out + (sz)bx * 8;
-    for (int y = 0; y < 8; y++)
-      for (int x = 0; x < 8; x++) o[(sz)y * W + x] = (i16)q_clamp<i32>(px[y * 8 + x] + d8, -32768, 32767);
-  }
+  for (int bx = 0; bx < w; bx++) j_block_pixels(coef + (sz)bx * 64, q, out + (sz)bx * 8, (sz)w * 8);
 }
 static INLINE i64 j_div_round(i64 a, i64 d) { return a >= 0 ? (a + d / 2) / d : -((-a + d / 2) / d); }
 // the cubic (Keys, a = -1/2) weights of the pixels at -1, 0, 1, 2 for a
@@ -160,6 +159,16 @@ static void j_cubic(i64 f, i64 u, i32* w) {
   for (int k = 0; k < 4; k++) w[k] = (i32)j_div_round(e[k] * 4096, u3);
   w[1] = 4096 - w[0] - w[2] - w[3];
 }
+// a block's DCT o quantized by the plane qp's steps (rounded; the same as
+// dividing), clamped, into d (|o| < 2^20)
+static INLINE void j_quantize(const i64* o, const JPlane& qp, short* d) {
+  for (int k = 0; k < 64; k++) {
+    const i32 v = (i32)o[k], qq = qp.q[k];
+    const u32 n = (u32)(v >= 0 ? v : -v) + (u32)(qq / 2);
+    const i32 t = (i32)j_div(n, (u32)qq, qp.qm[k]);
+    d[k] = (short)q_clamp<i32>(v >= 0 ? t : -t, -32767, 32767);
+  }
+}
 // row by of the blocks of a plane (w by h blocks) predicted from pixels
 // (row(y) their row y, 0 <= y < h*8) moved by (dx, dy) quarter luma
 // pixels, into out: the plane's pixel (x, y) is theirs at (x + dx / (4 sx),
@@ -170,7 +179,6 @@ static void j_cubic(i64 f, i64 u, i32* w) {
 // (quantized by the plane qp's q, rounded; the same as dividing)
 template <class R>
 static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, const JPlane& qp, int by, short* out, int b0 = 0, int b1 = -1) {
-  const i32* q = qp.q;
   const int W = w * 8, H = h * 8, ux = 4 * sx, uy = 4 * sy;
   const int ox = dx >= 0 ? dx / ux : -((-dx + ux - 1) / ux), oy = dy >= 0 ? dy / uy : -((-dy + uy - 1) / uy);
   i32 wx[4], wy[4];
@@ -203,14 +211,7 @@ static void j_moved_row(R row, int w, int h, int sx, int sy, int dx, int dy, con
       }
     i64 o[64];
     j_fdct(b, o);
-    short* d = out + (sz)bx * 64;
-    // (|o| < 2^20)
-    for (int k = 0; k < 64; k++) {
-      const i32 v = (i32)o[k], qq = q[k];
-      const u32 n = (u32)(v >= 0 ? v : -v) + (u32)(qq / 2);
-      const i32 t = (i32)j_div(n, (u32)qq, qp.qm[k]);
-      d[k] = (short)q_clamp<i32>(v >= 0 ? t : -t, -32767, 32767);
-    }
+    j_quantize(o, qp, out + (sz)bx * 64);
   }
 }
 // version 9: Lanczos-3's kernel, sinc(t) sinc(t/3) at t = i/64, times 2^14
@@ -1110,7 +1111,7 @@ struct JModel : Model<f_DEC, LV> {
   // flag's: whether the block is its candidate's whole (mtcp_: coded so,
   // the rest of it not coded), the context of one not coded where the
   // block's whether it is is to be learnt (-1: none) and its candidate
-  // then (mt_bflag())
+  // then (mt_bflag()); (version 88) mtk_ 4: by an offset (mt_ibc())
   bool vmf_[4];
   JMtTab mtn_, mtp_;
   u32* mth_;
@@ -1118,11 +1119,31 @@ struct JModel : Model<f_DEC, LV> {
   const short* mtc_;
   int mtk_, mtrun_, mtmiss_, mtstk_, mtnp_;
   u32 mtph_, mtpk_[128];
-  u16 mtf_[64][2];
+  u16 mtf_[80][2];
   bool mtcp_;
   int mtbk_;
   const short* mtb0_;
-  u16 mtbf_[32][2];
+  u16 mtbf_[40][2];
+  // (version 88) offsets: this part's planes' flags (code_planes(): mtif_
+  // 0 none, 1, or the plane's text lines' pitch in 1/16 pixel; mtix_ its
+  // characters', 0 none) and, for the coded plane where its flag is on,
+  // its pixels decoded so far (mt_post()), whether each block took an
+  // offset and its offset, the plane, its pitches, the last four rows'
+  // offsets (mtdy_), (the compressor's) the last eight offsets taken
+  // (mtmo_, mtmn_ of them) and the windows nearest a block (mt_isearch():
+  // mtkx_, mtky_, mtkd_, mtkn_ of them); whether the block's candidate is
+  // an offset's window (mtis_), that window's coefficients, and the
+  // offsets' counters (mt_ibc())
+  i16* mtpx_;
+  u8* mtiu_;
+  i16* mtio_;
+  int mtif_[4], mtix_[4], mtpl_, mtP16_, mtX16_, mtdy_[4], mtmo_[16], mtmn_, mtkx_[16], mtky_[16], mtkn_;
+  i64 mtkd_[16];
+  u64* mtev_;
+  sz mtevn_;
+  bool mtis_;
+  short mtib_[64];
+  u16 mti_[212][2];
   u32* vh(int c, int n) { return vh_ + ((sz)(c & 3) * 64 + (sz)n) * JH_N; }
   // (version 84, the DC's: a histogram of its values, jd_bin(), after
   // each component's 64)
@@ -1329,6 +1350,8 @@ struct JModel : Model<f_DEC, LV> {
     mtn_.Init(), mtp_.Init(), mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
     mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0;
     mtcp_ = false, mtbk_ = -1, mtb0_ = nullptr;
+    mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false, mtev_ = nullptr, mtevn_ = 0;
+    memset(mtif_, 0, sizeof mtif_), memset(mtix_, 0, sizeof mtix_);
     memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
@@ -1533,6 +1556,7 @@ struct JModel : Model<f_DEC, LV> {
     memcpy(vhf_, p.vhf_, sizeof vhf_);
     memcpy(vof_, p.vof_, sizeof vof_);
     memcpy(vmf_, p.vmf_, sizeof vmf_);
+    memcpy(mtif_, p.mtif_, sizeof mtif_), memcpy(mtix_, p.mtix_, sizeof mtix_);
     vh_open();
   }
   // (version 83) how much the values of a plane show the lattice of an
@@ -1649,6 +1673,8 @@ struct JModel : Model<f_DEC, LV> {
     // (and no block copied: a plane without the match model reads mtcp_
     // too, after a plane whose last block coded was its candidate's)
     mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr, mtcp_ = false, mtbk_ = -1;
+    free(mtpx_), free(mtiu_), free(mtio_), mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false;
+    free(mtev_), mtev_ = nullptr, mtevn_ = 0;
     this->v_ac.mon = this->v_ah.mon = this->v_ed.mon = this->v_eh.mon = this->v_dc.mon = this->v_dh.mon = false;
   }
   void mt_open(int c) {
@@ -1661,12 +1687,20 @@ struct JModel : Model<f_DEC, LV> {
     if (!mth_ || !mthit_) err_raise("out of memory: the match model's tables");
     mtn_.open(2 * nb), mtp_.open(4 * nb);
     mtstk_ = 0, mtb0_ = nullptr;
-    for (int i = 0; i < 64; i++) mtf_[i][0] = mtf_[i][1] = 32768;
-    for (int i = 0; i < 32; i++) mtbf_[i][0] = mtbf_[i][1] = 8192;
+    for (int i = 0; i < 80; i++) mtf_[i][0] = mtf_[i][1] = 32768;
+    for (int i = 0; i < 40; i++) mtbf_[i][0] = mtbf_[i][1] = 8192;
+    if (!mtif_[c]) return;
+    mtpx_ = (i16*)calloc(nb ? nb * 64 : 1, sizeof(i16));
+    mtiu_ = (u8*)calloc(nb ? nb : 1, 1);
+    mtio_ = (i16*)calloc(nb ? nb * 2 : 1, sizeof(i16));
+    if (!mtpx_ || !mtiu_ || !mtio_) err_raise("out of memory: the match model's pixels");
+    mtpl_ = c, mtP16_ = mtif_[c] >= 128 ? mtif_[c] : 0, mtX16_ = mtix_[c], mtmn_ = 0;
+    mtdy_[0] = 0, mtdy_[1] = -8, mtdy_[2] = -16, mtdy_[3] = -24;
+    for (int i = 0; i < 212; i++) mti_[i][0] = mti_[i][1] = 32768;
   }
   // the block's candidate, before it is coded
   void mt_pre(int c, int bx, int by) {
-    mtc_ = nullptr, mtph_ = 0x3c6ef372u, mtnp_ = 0;
+    mtc_ = nullptr, mtph_ = 0x3c6ef372u, mtnp_ = 0, mtis_ = false;
     if (!mth_) return;
     const JPlane& P = pl[c];
     const sz bi = (sz)by * (sz)P.w + (sz)bx;
@@ -1678,12 +1712,14 @@ struct JModel : Model<f_DEC, LV> {
     if (!f && ha) f = mtn_.find(mt_mix(ha ^ 0x2c1b3c6du)), k = 2;
     if (f) mtc_ = P.coef + (sz)(f - 1) * 64, mtk_ = k, mtrun_ = mtmiss_ = 0;
   }
-  // the block coded: its keys put
+  // the block coded: its keys put (and its pixels, where the plane takes
+  // offsets)
   void mt_post(int c, int bx, int by) {
     if (!mth_) return;
     const JPlane& P = pl[c];
     const sz bi = (sz)by * (sz)P.w + (sz)bx;
     const short* s = P.coef + bi * 64;
+    if (mtpx_) j_block_pixels(s, P.q, mtpx_ + (sz)by * 8 * (sz)P.w * 8 + (sz)bx * 8, (sz)P.w * 8);
     const bool hit = mtc_ && !memcmp(mtc_, s, 64 * sizeof *s);
     if (mtbk_ >= 0) mt_learn(mtbf_[mtbk_], !memcmp(mtb0_, s, 64 * sizeof *s)), mtbk_ = -1;
     mthit_[bi] = hit;
@@ -1701,12 +1737,13 @@ struct JModel : Model<f_DEC, LV> {
   }
   // a symbol of the block coded (sym: its place and value; miss, not the
   // candidate's or no candidate): its prefix's key; a miss takes the last
-  // block of the same prefix as the candidate, where there is one
+  // block of the same prefix as the candidate, where there is one (but not
+  // in place of an offset's window: version 88)
   INLINE void mt_sym(int c, u32 sym, bool miss) {
     if (!mth_) return;
     mtph_ = mt_mix(mtph_ * 0x9e3779b1u ^ sym);
     if (mtnp_ < 128) mtpk_[mtnp_++] = mtph_;
-    if (miss)
+    if (miss && !mtis_)
       if (const u32 f = mtp_.find(mtph_)) mtc_ = pl[c].coef + (sz)(f - 1) * 64, mtk_ = 3, mtrun_ = mtnp_, mtmiss_ = 0;
   }
   // a value's or count's result against the candidate's
@@ -1738,7 +1775,7 @@ struct JModel : Model<f_DEC, LV> {
     const int ha = by ? mthit_[(sz)(by - 1) * (sz)w + (sz)bx] : 0;
     return mtk_ * 8 + (mtstk_ < 3 ? mtstk_ : 3) * 2 + ha;
   }
-  INLINE int mt_ectx(int edge) const { return 32 + mtk_ * 8 + edge * 4 + (mtrun_ < 3 ? mtrun_ : 3); }
+  INLINE int mt_ectx(int edge) const { return 40 + mtk_ * 8 + edge * 4 + (mtrun_ < 3 ? mtrun_ : 3); }
   INLINE bool mt_strong(int k) const { return ((u32)mtf_[k][0] + mtf_[k][1]) >> 1 >= 52428; }
   static INLINE void mt_learn(u16* c, int b) {
     if (b)
@@ -1759,6 +1796,493 @@ struct JModel : Model<f_DEC, LV> {
     mt_learn(c, (int)bb);
     return (int)bb;
   }
+  // (version 88) offsets: a block of a plane that takes them (mtif_) whose
+  // candidate is none, coded whole, takes as its candidate the window of the
+  // plane's pixels decoded so far at an offset (x0, y0) the compressor
+  // picks, the window's coefficients quantized as the block's (mt_iblock()):
+  // text and other drawn content repeat at any place, not on the blocks'
+  // grid. Whether the block takes one, coded by whether the blocks to the
+  // left and above did; then whether its offset is the left block's, or the
+  // block above's; else its rows' offset, one of the four last (most recent
+  // first) or coded, and its columns'. Where the plane's text lines' pitch is
+  // known (kCtlVi above 1, in 1/16 pixel), a rows' offset of k lines and r
+  // rows (r -2 to 2) is coded as that, and where its characters' (kCtlVx) is,
+  // a columns' offset too, with its sign; others as numbers of bits.
+  // (the compressor's) how many windows mt_isearch() keeps (kIbcK), how
+  // near a window is taken (kIbcT: its distance under kIbcT/16 of the
+  // block's from none), and the rows above a block searched at every
+  // column where the characters' pitch is known (kIbcNF)
+  enum { kIbcK = 16, kIbcT = 5, kIbcNF = 8 };
+  static INLINE bool mt_iok(int x0, int y0, int bx, int by, int W) {
+    return x0 >= 0 && y0 >= 0 && x0 + 8 <= W && y0 <= by * 8 && (y0 + 8 <= by * 8 || x0 + 8 <= bx * 8);
+  }
+  // an offset's size ad as k pitches P16 (in 1/16 pixel, rounded) and r; true for k >= kmin and r -2 to 2
+  static INLINE bool mt_ipm(int ad, int P16, int kmin, int& k, int& r) {
+    k = (ad * 16 + P16 / 2) / P16, r = ad - ((k * P16 + 8) >> 4);
+    return k >= kmin && r >= -2 && r <= 2;
+  }
+  // the window at (x0, y0) of plane pc's pixels px (mtpx_ if null), its coefficients quantized
+  void mt_iblock(int x0, int y0, short* out, const i16* px = nullptr, int pc = -1) {
+    const JPlane& P = pl[pc < 0 ? mtpl_ : pc];
+    if (!px) px = mtpx_;
+    const sz W = (sz)P.w * 8;
+    i32 b[64];
+    for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 8; x++) b[y * 8 + x] = px[(sz)(y0 + y) * W + (sz)(x0 + x)];
+    i64 o[64];
+    j_fdct(b, o);
+    j_quantize(o, P, out);
+  }
+  // n bits of v, the first four by those before them, the rest by place (counters c0 to c0 + 31)
+  int mt_ibits(int c0, int n, int v) {
+    int r = 0;
+    for (int i = n - 1; i >= 0; i--) {
+      const int t = n - 1 - i;
+      const int cx = c0 + (t < 4 ? ((1 << t) | (r & ((1 << t) - 1))) : 16 + q_min(t, 15));
+      r = r << 1 | mt_bit(mti_[cx], ENC && ((v >> i) & 1));
+    }
+    return r;
+  }
+  // a pitch-coded size: k (kmax and below) and r
+  int mt_ipc(int c0, int kmax, int P16, int k, int r) {
+    k = mt_ibits(c0, 32 - __builtin_clz((u32)kmax), k);
+    if (mt_bit(mti_[c0 + 32], r != 0)) {
+      const int sg = mt_bit(mti_[c0 + 33], r < 0), m2 = mt_bit(mti_[c0 + 34], r == 2 || r == -2);
+      r = (sg ? -1 : 1) * (1 + m2);
+    } else
+      r = 0;
+    return ((k * P16 + 8) >> 4) + r;
+  }
+  // (the compressor's) the pixels of plane c whole
+  void mt_ipix(int c, i16* px) {
+    const JPlane& P = pl[c];
+    for (int by = 0; by < P.h; by++) j_row_pixels(P.coef + (sz)by * (sz)P.w * 64, P.q, P.w, px + (sz)by * 8 * (sz)P.w * 8);
+  }
+  // (the compressor's) a block's distance from another (null: from none), its AC's
+  static i64 mt_idist(const short* a, const short* b) {
+    i64 d = 0;
+    for (int k = 1; k < 64; k++) d += q_abs((i32)a[k] - (b ? b[k] : 0));
+    return d;
+  }
+  // (the compressor's) a window's squared error from a block's pixels bp, its rows in the order ro, or
+  // best or more where it is that far
+  static u64 mt_issd(const i16* px, const i32* bp, int x0, int y0, int W, u64 best, const int* ro) {
+    u64 s = 0;
+    for (int i = 0; i < 8; i++) {
+      const int y = ro[i];
+      const i16* r = px + (sz)(y0 + y) * (sz)W + (sz)x0;
+      const i32* b = bp + y * 8;
+      i32 t = 0;
+      for (int x = 0; x < 8; x++) {
+        const i32 e = (i32)r[x] - b[x];
+        t += e * e;
+      }
+      s += (u64)(u32)t;
+      if (s >= best) return s;
+    }
+    return s;
+  }
+  // (the compressor's) the squared errors of the windows at columns x0 to x1 of row y0 (e[x] that of
+  // column x): each exact, or a part of it that is best or more. Sixteen windows at once, a row of
+  // them at a time, till none is below best (in vectors: a screenshot of text compressed in 14 % less
+  // time, one of code 5 %)
+  static void mt_irow(const i16* px, const i32* bp, int x0, int x1, int y0, int W, u64 best, const int* ro, u64* e) {
+    int x = x0;
+#ifdef H264P_AVX2
+    // (a row's errors in 32 bits, as mt_issd()'s, by _mm256_mullo_epi32;
+    // their sums in 64, compared with best as signed numbers, the sign bit
+    // flipped)
+    const __m256i sg = _mm256_set1_epi64x((long long)0x8000000000000000ull), bs = _mm256_set1_epi64x((long long)(best ^ 0x8000000000000000ull));
+    for (; x + 15 <= x1; x += 16) {
+      __m256i a0 = _mm256_setzero_si256(), a1 = a0, a2 = a0, a3 = a0;
+      for (int i = 0; i < 8; i++) {
+        const i16* r = px + (sz)(y0 + ro[i]) * (sz)W + (sz)x;
+        const i32* b = bp + ro[i] * 8;
+        __m256i lo = _mm256_setzero_si256(), hi = lo;
+        for (int j = 0; j < 8; j++) {
+          const __m256i v = _mm256_loadu_si256((const __m256i*)(r + j)), bj = _mm256_set1_epi32(b[j]);
+          const __m256i dl = _mm256_sub_epi32(_mm256_cvtepi16_epi32(_mm256_castsi256_si128(v)), bj);
+          const __m256i dh = _mm256_sub_epi32(_mm256_cvtepi16_epi32(_mm256_extracti128_si256(v, 1)), bj);
+          lo = _mm256_add_epi32(lo, _mm256_mullo_epi32(dl, dl)), hi = _mm256_add_epi32(hi, _mm256_mullo_epi32(dh, dh));
+        }
+        a0 = _mm256_add_epi64(a0, _mm256_cvtepu32_epi64(_mm256_castsi256_si128(lo)));
+        a1 = _mm256_add_epi64(a1, _mm256_cvtepu32_epi64(_mm256_extracti128_si256(lo, 1)));
+        a2 = _mm256_add_epi64(a2, _mm256_cvtepu32_epi64(_mm256_castsi256_si128(hi)));
+        a3 = _mm256_add_epi64(a3, _mm256_cvtepu32_epi64(_mm256_extracti128_si256(hi, 1)));
+        const __m256i lt = _mm256_or_si256(_mm256_or_si256(_mm256_cmpgt_epi64(bs, _mm256_xor_si256(a0, sg)), _mm256_cmpgt_epi64(bs, _mm256_xor_si256(a1, sg))),
+                                           _mm256_or_si256(_mm256_cmpgt_epi64(bs, _mm256_xor_si256(a2, sg)), _mm256_cmpgt_epi64(bs, _mm256_xor_si256(a3, sg))));
+        if (_mm256_testz_si256(lt, lt)) break;
+      }
+      _mm256_storeu_si256((__m256i*)(e + x), a0), _mm256_storeu_si256((__m256i*)(e + x + 4), a1);
+      _mm256_storeu_si256((__m256i*)(e + x + 8), a2), _mm256_storeu_si256((__m256i*)(e + x + 12), a3);
+    }
+#endif
+    for (; x + 15 <= x1; x += 16) {
+      u64 acc[16] = {};
+      for (int i = 0; i < 8; i++) {
+        const i16* r = px + (sz)(y0 + ro[i]) * (sz)W + (sz)x;
+        const i32* b = bp + ro[i] * 8;
+        i32 rs[16] = {};
+        for (int j = 0; j < 8; j++)
+          for (int t = 0; t < 16; t++) {
+            const i32 d = (i32)r[t + j] - b[j];
+            rs[t] += d * d;
+          }
+        int any = 0;
+        for (int t = 0; t < 16; t++) acc[t] += (u32)rs[t], any |= acc[t] < best;
+        if (!any) break;
+      }
+      memcpy(e + x, acc, sizeof acc);
+    }
+    for (; x <= x1; x++) e[x] = mt_issd(px, bp, x, y0, W, best, ro);
+  }
+  // (the compressor's) the windows nearest the block cur at (bx, by) of plane pc, pixels px: of those of
+  // the seeds (ns of them), of the band of rows above it and, at a line pitch P16, of the rows within
+  // one of its multiples (first the rows of the last four rows' offsets), there at a characters' pitch
+  // X16 its columns', within XR of it: the K of least squared error (none more than 4 times the
+  // least's), and their coefficients' distances (mtkx_, mtky_, mtkd_, mtkn_ of them); the least error
+  // (0: one exact, the search stopped)
+  u64 mt_isearch(const short* cur, int pc, const i16* px, int bx, int by, int band, int P16, int X16, int K, int XR, const int* seed, int ns) {
+    const JPlane& P = pl[pc];
+    const int W = P.w * 8;
+    i32 bp[64];
+    j_idct(cur, P.q, bp);
+    const i32 d8 = (i32)cur[0] * P.q[0];
+    for (int k = 0; k < 64; k++) bp[k] = q_clamp<i32>(bp[k] + d8, -32768, 32767);
+    // its rows by how much they vary, most first: a window not the block's
+    // fails sooner (code75.jpg compressed in 35 % less time)
+    int ro[8];
+    i64 v[8];
+    for (int y = 0; y < 8; y++) {
+      i64 s = 0, s2 = 0;
+      for (int x = 0; x < 8; x++) s += bp[y * 8 + x], s2 += (i64)bp[y * 8 + x] * bp[y * 8 + x];
+      v[y] = s2 * 8 - s * s, ro[y] = y;
+    }
+    for (int i = 1; i < 8; i++)
+      for (int j = i; j > 0 && v[ro[j]] > v[ro[j - 1]]; j--) {
+        const int t = ro[j];
+        ro[j] = ro[j - 1], ro[j - 1] = t;
+      }
+    u64 ks[kIbcK], best = ~(u64)0;
+    int kx[kIbcK], ky[kIbcK], kn = 0;
+    auto put = [&](u64 s, int xx, int yy) {
+      for (int i = 0; i < kn; i++)
+        if (kx[i] == xx && ky[i] == yy) return;
+      int i = kn < K ? kn++ : K - 1;
+      for (; i > 0 && ks[i - 1] > s; i--) ks[i] = ks[i - 1], kx[i] = kx[i - 1], ky[i] = ky[i - 1];
+      ks[i] = s, kx[i] = xx, ky[i] = yy;
+      if (kn == K) best = ks[K - 1];
+      if (ks[0] * 4 < best) best = ks[0] * 4;
+    };
+    const int xlo = bx * 8 - XR > 0 ? bx * 8 - XR : 0;
+    int xs[1024], nxs = 0;
+    if (X16)
+      for (int k = 0; nxs < 1018; k++) {
+        const int d = (k * X16 + 8) >> 4;
+        if (d - 1 > XR) break;
+        for (int r = -1; r <= 1; r++) {
+          if (bx * 8 + d + r >= xlo && bx * 8 + d + r <= W - 8 && d + r <= XR) xs[nxs++] = bx * 8 + d + r;
+          if (k && bx * 8 - d + r >= xlo && bx * 8 - d + r <= W - 8 && d - r <= XR) xs[nxs++] = bx * 8 - d + r;
+        }
+      }
+    if (mtevn_ < (sz)W) {
+      free(mtev_), mtevn_ = 0;
+      if (!(mtev_ = (u64*)malloc((size_t)W * sizeof(u64)))) err_raise("out of memory: the offsets' search");
+      mtevn_ = (sz)W;
+    }
+    u64* ev = mtev_;
+    auto row = [&](int yy) {
+      int xhi = yy + 8 <= by * 8 ? W - 8 : bx * 8 - 8;
+      if (xhi > bx * 8 + XR) xhi = bx * 8 + XR;
+      if (X16 && yy < by * 8 - kIbcNF) {
+        for (int i = 0; i < nxs; i++)
+          if (xs[i] <= xhi) {
+            const u64 s = mt_issd(px, bp, xs[i], yy, W, best, ro);
+            if (s < best) put(s, xs[i], yy);
+          }
+        return;
+      }
+      if (xhi < xlo) return;
+      // (each window's error as best was at the row's start, then each
+      // taken in turn as best is now: as one at a time)
+      mt_irow(px, bp, xlo, xhi, yy, W, best, ro, ev);
+      for (int xx = xlo; xx <= xhi; xx++)
+        if (ev[xx] < best) put(ev[xx], xx, yy);
+    };
+    for (int i = 0; i < ns; i++) put(mt_issd(px, bp, seed[2 * i], seed[2 * i + 1], W, ~(u64)0, ro), seed[2 * i], seed[2 * i + 1]);
+    const int ylo = by * 8 - band > 0 ? by * 8 - band : 0;
+    int done[4], nd = 0;
+    auto rowok = [&](int yy) {
+      if (yy < 0 || yy > by * 8) return false;
+      if (yy >= ylo) return true;
+      int k, r;
+      return P16 && mt_ipm(by * 8 - yy, P16, 1, k, r) && r >= -1 && r <= 1;
+    };
+    auto isdone = [&](int yy) {
+      for (int i = 0; i < nd; i++)
+        if (done[i] == yy) return true;
+      return false;
+    };
+    if (px == mtpx_)
+      for (int i = 0; i < 4 && (!kn || ks[0]); i++)
+        if (rowok(by * 8 + mtdy_[i]) && !isdone(by * 8 + mtdy_[i])) row(by * 8 + mtdy_[i]), done[nd++] = by * 8 + mtdy_[i];
+    if (!kn || ks[0])
+      for (int yy = by * 8; yy >= ylo; yy--)
+        if (!isdone(yy)) row(yy);
+    if (P16 && (!kn || ks[0]))
+      for (int k = 1;; k++) {
+        const int c = by * 8 - ((k * P16 + 8) >> 4);
+        if (c + 1 < 0) break;
+        for (int r = -1; r <= 1; r++)
+          if (c + r >= 0 && c + r < ylo && !isdone(c + r)) row(c + r);
+      }
+    mtkn_ = 0;
+    for (int i = 0; i < kn; i++) {
+      short cb[64];
+      mt_iblock(kx[i], ky[i], cb, px, pc);
+      mtkx_[mtkn_] = kx[i], mtky_[mtkn_] = ky[i], mtkd_[mtkn_++] = mt_idist(cur, cb);
+      if (!ks[i]) break;
+    }
+    return kn ? ks[0] : ~(u64)0;
+  }
+  // (the compressor's) a plane's text lines' pitch in 1/16 pixel, from its pixel rows' activity (the sum
+  // of their pixels' differences from the one before): of those 8 to 64 pixels, by their rows'
+  // correlation at their multiples up to 200, the best of those to 1/8 above the least whose is 7/8 of
+  // the best's or more; 0 where the best's is below 1/4
+  static int mt_ipitch(const i16* px, sz W, sz H) {
+    if (H < 64 || W < 16) return 0;
+    i64* a = (i64*)malloc((size_t)H * sizeof(i64));
+    if (!a) err_raise("out of memory: the offsets' trial");
+    i64 m = 0;
+    for (sz y = 0; y < H; y++) {
+      const i16* r = px + y * W;
+      i64 s = 0;
+      for (sz x = 1; x < W; x++) s += q_abs((i32)r[x] - r[x - 1]);
+      a[y] = s * 16 / (i64)W, m += a[y];
+    }
+    m /= (i64)H;
+    i64 c0 = 0;
+    for (sz y = 0; y < H; y++) a[y] -= m, c0 += a[y] * a[y];
+    c0 /= (i64)H;
+    const int Lm = H / 2 < 200 ? (int)(H / 2) : 200;
+    i64 cn[201];
+    for (int L = 1; L <= Lm; L++) {
+      i64 s = 0;
+      for (sz y = 0; y + (sz)L < H; y++) s += a[y] * a[y + L];
+      s /= (i64)(H - (sz)L);
+      cn[L] = c0 > 0 ? s * 4096 / c0 : 0;
+    }
+    free(a);
+    if (c0 <= 0) return 0;
+    i64 sc[1025], best = 0;
+    for (int p = 128; p <= 1024; p++) {
+      i64 s = 0, n = 0;
+      for (int k = 1; ((k * p + 8) >> 4) <= Lm; k++) s += cn[(k * p + 8) >> 4], n++;
+      sc[p] = n ? s / n : 0;
+      if (sc[p] > best) best = sc[p];
+    }
+    if (best < 1024) return 0;
+    for (int p = 128; p <= 1024; p++)
+      if (sc[p] * 8 >= best * 7) {
+        int bp = p;
+        for (int q = p; q <= p + p / 8 && q <= 1024; q++)
+          if (sc[q] > sc[bp]) bp = q;
+        return bp;
+      }
+    return 0;
+  }
+  // (the compressor's) whether plane c takes offsets, kCtlVi's value: of its blocks of AC distance 8 or
+  // more from none, 1/1024 of the plane apart, up to 256 whose nearest window in the 64 rows above,
+  // 512 pixels to each side, is not theirs exactly: where there are 16 or more and 1/2 of them or more
+  // are within 5/16 of their distance from it (of eight drawn images 762 thousandths or more, of a
+  // Motion JPEG clip's frames 340 at most, of photographs 275; at 300, the clip 461 bytes larger), the
+  // line pitch (mt_ipitch(), but 0 where fewer than 8 of them are a row or more above or fewer than
+  // half of those within a row of its multiples), else 1; and px16, kCtlVx's: the characters' pitch,
+  // the one of 6 to 32 pixels that most of their columns' offsets are within a pixel of its multiples,
+  // beyond the share that would by chance, where 4/5 of 64 or more are
+  int mt_itrial(int c, int& px16) {
+    px16 = 0;
+    const JPlane& P = pl[c];
+    const sz nb = (sz)P.w * (sz)P.h, W = (sz)P.w * 8;
+    if (nb < 64) return 0;
+    i16* px = (i16*)calloc(nb * 64, sizeof(i16));
+    int* hy = (int*)malloc(256 * sizeof(int));
+    int* hx = (int*)malloc(256 * sizeof(int));
+    if (!px || !hy || !hx) err_raise("out of memory: the offsets' trial");
+    mt_ipix(c, px);
+    const sz step = nb / 1024 > 1 ? nb / 1024 : 1;
+    int n = 0, g = 0, nh = 0, nx = 0;
+    for (sz bi = step / 2; bi < nb && n < 256; bi += step) {
+      const short* s = P.coef + bi * 64;
+      const i64 d0 = mt_idist(s, nullptr);
+      if (d0 < 8) continue;
+      const int bx = (int)(bi % P.w), by = (int)(bi / P.w);
+      if (!mt_isearch(s, c, px, bx, by, 64, 0, 0, 1, 512, nullptr, 0) || !mtkn_) continue;
+      n++;
+      if (16 * mtkd_[0] < kIbcT * d0) {
+        g++;
+        if (mtky_[0] != by * 8) hy[nh++] = by * 8 - mtky_[0];
+        hx[nx++] = q_abs(mtkx_[0] - bx * 8);
+      }
+    }
+    int p16 = 0;
+    const bool on = n >= 16 && g * 2 >= n;
+    if (on) {
+      p16 = mt_ipitch(px, W, (sz)P.h * 8);
+      int e = 0;
+      for (int i = 0; i < nh && p16; i++) {
+        int k, r;
+        e += mt_ipm(hy[i], p16, 1, k, r) && r >= -1 && r <= 1;
+      }
+      if (nh < 8 || e * 2 < nh) p16 = 0;
+      i64 bs = 0;
+      int be = 0;
+      for (int q = 96; q <= 512 && nx >= 64; q++) {
+        int e2 = 0;
+        for (int i = 0; i < nx; i++) {
+          int k, r;
+          mt_ipm(hx[i], q, 0, k, r);
+          e2 += r >= -1 && r <= 1;
+        }
+        const i64 s2 = ((i64)e2 * q - 48 * (i64)nx) * 1024 / q;
+        if (s2 > bs) bs = s2, px16 = q, be = e2;
+      }
+      if (be * 5 < nx * 4) px16 = 0;
+    }
+    free(px), free(hy), free(hx);
+    return on ? (p16 ? p16 : 1) : 0;
+  }
+  // a block's offset, its candidate (mtib_) where it takes one
+  void mt_ibc(const short* cur, int bx, int by) {
+    const JPlane& P = pl[mtpl_];
+    const int W = P.w * 8;
+    const sz bi = (sz)by * (sz)P.w + (sz)bx, ba = bi - (sz)P.w;
+    const int ul = bx ? mtiu_[bi - 1] : 0, ua = by ? mtiu_[ba] : 0;
+    const int lx0 = ul ? bx * 8 + mtio_[2 * (bi - 1)] : 0, ly0 = ul ? by * 8 + mtio_[2 * (bi - 1) + 1] : 0;
+    const int ax0 = ua ? bx * 8 + mtio_[2 * ba] : 0, ay0 = ua ? by * 8 + mtio_[2 * ba + 1] : 0;
+    const bool lok = ul && mt_iok(lx0, ly0, bx, by, W);
+    const bool aok = ua && mt_iok(ax0, ay0, bx, by, W) && !(lok && ax0 == lx0 && ay0 == ly0);
+    int use = 0, same = 0, sama = 0, x0 = 0, y0 = 0;
+    if (ENC) {
+      // (the compressor's) the windows of the left block's offset, the
+      // block above's, the last eight offsets taken and those nearest
+      // (mt_isearch(): the 24 rows above the block and the rows of lines up
+      // to the plane's top, or the 64 rows above where no pitch is known;
+      // 1024 pixels to each side), within 5/16 of the block's distance from
+      // none; of them the least in sixteenths of their distance and 1/4 of
+      // a guess of their offset's bits. (The rows above alone, no lines'
+      // pitch: eight drawn images 5.9 % larger, 128 rows 3.4 %, 256 1.4 %
+      // and code75.jpg compressed in 1.7 times the time, 400 0.62 % and 2.2
+      // times; 512 pixels to each side 0.32 % larger, 15 % faster, 256
+      // 1.4 % larger; the nearest window alone, not that of the 16 nearest
+      // by their coefficients' distance: 1.5 % larger; the lines' rows at
+      // every column, not at the characters' pitch, 0.25 % larger and 46 %
+      // slower; by distance alone 0.11 % larger, by distance and 1/2 a bit
+      // 0.18 %)
+      const i64 d0 = mt_idist(cur, nullptr);
+      i64 dL = (i64)1 << 40, dU = (i64)1 << 40;
+      mtkn_ = 0;
+      if (d0 >= 3) {
+        int sd[20], ns = 0;
+        if (lok) sd[2 * ns] = lx0, sd[2 * ns + 1] = ly0, ns++;
+        if (ua && mt_iok(ax0, ay0, bx, by, W)) sd[2 * ns] = ax0, sd[2 * ns + 1] = ay0, ns++;
+        for (int i = 0; i < mtmn_; i++) {
+          const int ax = bx * 8 + mtmo_[2 * i], ay = by * 8 + mtmo_[2 * i + 1];
+          if (mt_iok(ax, ay, bx, by, W)) sd[2 * ns] = ax, sd[2 * ns + 1] = ay, ns++;
+        }
+        mt_isearch(cur, mtpl_, mtpx_, bx, by, mtP16_ ? 24 : 64, mtP16_, mtX16_, kIbcK, 1024, sd, ns);
+        short cl[64];
+        if (lok) mt_iblock(lx0, ly0, cl), dL = mt_idist(cur, cl);
+        if (aok) mt_iblock(ax0, ay0, cl), dU = mt_idist(cur, cl);
+      }
+      const int bw = 32 - __builtin_clz((u32)(W - 8) | 1u);
+      auto obits = [&](int cx, int cy) -> int {
+        int b = 0, i = 0, k, r;
+        while (i < 4 && mtdy_[i] != cy - by * 8) i++;
+        if (i < 4)
+          b += i + 1;
+        else
+          b += mtP16_ && mt_ipm(by * 8 - cy, mtP16_, 1, k, r) ? 6 : 1 + (32 - __builtin_clz((u32)(by * 8) | 1u));
+        if (mtX16_ && mt_ipm(q_abs(cx - bx * 8), mtX16_, 0, k, r))
+          b += 2 + (32 - __builtin_clz((u32)(k + 1)));
+        else
+          b += mtX16_ ? 1 + bw : bw;
+        return b + 2;
+      };
+      i64 bs = (i64)1 << 60;
+      int bk = -1;
+      if (lok && 16 * dL < kIbcT * d0) bs = dL * 16 + 4, bk = 1;
+      if (aok && 16 * dU < kIbcT * d0 && dU * 16 + 8 < bs) bs = dU * 16 + 8, bk = 2;
+      for (int i = 0; i < mtkn_; i++)
+        if (16 * mtkd_[i] < kIbcT * d0) {
+          const i64 s = mtkd_[i] * 16 + 4 * obits(mtkx_[i], mtky_[i]);
+          if (s < bs) bs = s, bk = 3 + i;
+        }
+      if (bk == 1) use = 1, x0 = lx0, y0 = ly0;
+      else if (bk == 2) use = 1, x0 = ax0, y0 = ay0;
+      else if (bk >= 3) use = 1, x0 = mtkx_[bk - 3], y0 = mtky_[bk - 3];
+      same = use && lok && x0 == lx0 && y0 == ly0;
+      sama = use && !same && aok && x0 == ax0 && y0 == ay0;
+    }
+    if (!mt_bit(mti_[ul * 2 + ua], use)) return;
+    if (lok) same = mt_bit(mti_[4 + ua], ENC && same);
+    if (!same && aok) sama = mt_bit(mti_[6 + ul], ENC && sama);
+    if (same)
+      x0 = lx0, y0 = ly0;
+    else if (sama)
+      x0 = ax0, y0 = ay0;
+    else {
+      int di = 4, k = 0, r = 0;
+      if (ENC)
+        for (int i = 0; i < 4; i++)
+          if (mtdy_[i] == y0 - by * 8) {
+            di = i;
+            break;
+          }
+      int j = 0;
+      while (j < 4 && mt_bit(mti_[8 + j], ENC && j < di)) j++;
+      int dy = 0;
+      if (j < 4)
+        dy = mtdy_[j];
+      else {
+        int ad = ENC ? by * 8 - y0 : 0, pf = 0;
+        if (mtP16_) {
+          if (ENC) pf = mt_ipm(ad, mtP16_, 1, k, r);
+          pf = mt_bit(mti_[12], pf);
+        }
+        if (pf)
+          ad = mt_ipc(128, (by * 8 * 16 + mtP16_ / 2) / mtP16_ + 2, mtP16_, k, r);
+        else
+          ad = mt_ibits(32, 32 - __builtin_clz((u32)(by * 8) | 1u), ad);
+        dy = -ad;
+      }
+      for (j = j < 4 ? j : 3; j > 0; j--) mtdy_[j] = mtdy_[j - 1];
+      mtdy_[0] = dy, y0 = by * 8 + dy;
+      int pf = 0, sx = 0;
+      if (mtX16_) {
+        if (ENC) pf = mt_ipm(q_abs(x0 - bx * 8), mtX16_, 0, k, r), sx = x0 < bx * 8;
+        pf = mt_bit(mti_[13], pf);
+      }
+      if (pf) {
+        const int a = mt_ipc(176, (W * 16 + mtX16_ / 2) / mtX16_ + 2, mtX16_, k, r);
+        if (a < 0) err_raise("corrupt stream: a block's offset");
+        if (a) sx = mt_bit(mti_[14], sx);
+        x0 = bx * 8 + (sx ? -a : a);
+      } else
+        x0 = mt_ibits(64, 32 - __builtin_clz((u32)(W - 8) | 1u), ENC ? x0 : 0);
+    }
+    if (!mt_iok(x0, y0, bx, by, W)) err_raise("corrupt stream: a block's offset");
+    mt_iblock(x0, y0, mtib_);
+    mtiu_[bi] = 1, mtio_[2 * bi] = (i16)(x0 - bx * 8), mtio_[2 * bi + 1] = (i16)(y0 - by * 8);
+    if (ENC) {
+      int j = 0;
+      while (j < mtmn_ && (mtmo_[2 * j] != x0 - bx * 8 || mtmo_[2 * j + 1] != y0 - by * 8)) j++;
+      if (j == mtmn_ && mtmn_ < 8) mtmn_++;
+      for (j = j < 8 ? j : 7; j > 0; j--) mtmo_[2 * j] = mtmo_[2 * j - 2], mtmo_[2 * j + 1] = mtmo_[2 * j - 1];
+      mtmo_[0] = x0 - bx * 8, mtmo_[1] = y0 - by * 8;
+    }
+    mtc_ = mtib_, mtk_ = 4, mtrun_ = mtmiss_ = 0, mtis_ = true;
+  }
   // (version 87) the block flag, before the block's symbols: where the
   // plane takes the match model, the block is coded whole (AC and DC) and
   // its candidate has eight nonzero AC values or more, coded where its
@@ -1773,9 +2297,13 @@ struct JModel : Model<f_DEC, LV> {
   // 0.05 % and the Motion JPEG clip 0.12 % larger. Starting at 1/64, a
   // context's first coded after a block of it was its candidate's: the
   // screenshots 0.12 % larger; at 1/4, 0.02 % smaller, the DICOM clip
-  // 0.01 % larger.)
+  // 0.01 % larger.) (Version 88: a block with no candidate, coded whole,
+  // first takes an offset's window where the plane takes offsets and it
+  // codes one, mt_ibc(); the flag is coded for it too: eight drawn images
+  // 0.09 % smaller)
   void mt_bflag(short* cur, int bx, int by, int w, bool whole) {
     mtcp_ = false, mtbk_ = -1;
+    if (!mtc_ && whole && mtpx_) mt_ibc(cur, bx, by);
     if (!mtc_ || !whole) return;
     int d = 0;
     for (int i = 1; i < 64; i++) d += mtc_[i] != 0;
@@ -3609,6 +4137,30 @@ struct JModel : Model<f_DEC, LV> {
         const i64 t = this->ctl(kCtlVm, ENC && vn[c] >= kVoMinN && vs[c] >= kVmShare);
         if (t < 0 || t > 1) err_raise("corrupt stream: a plane's match flag %lld", (long long)t);
         vmf_[c] = t;
+      }
+    }
+    // version 88: then, of each plane that takes the match model, the flag
+    // (kCtlVi) whether its blocks take offsets (mt_ibc()): 0, 1, or the
+    // plane's text lines' pitch in 1/16 pixel (128 to 1024), and where it is
+    // not 0 its characters' pitch (kCtlVx: 0, or 96 to 512); the
+    // compressor's by mt_itrial(). Of eight images drawn at whole pixels,
+    // text 14 and 17 % smaller, a terminal's 16 to 23 %, code 17 %, a chart
+    // 0.2 and 0.7 %; screenshots of web pages 9 and 10 %; photographs and
+    // the 478 files the same within 5 bytes (the flags). The compressor
+    // 1.3 times as slow on the text, 2.4 times on code (the search), the
+    // decompressor as fast.
+    for (int c = 0; c < 4; c++) {
+      mtif_[c] = mtix_[c] = 0;
+      if (c < npl && vmf_[c]) {
+        int tx = 0;
+        const i64 t = this->ctl(kCtlVi, ENC ? mt_itrial(c, tx) : 0);
+        if (t < 0 || (t > 1 && t < 128) || t > 1024) err_raise("corrupt stream: a plane's offsets flag %lld", (long long)t);
+        mtif_[c] = (int)t;
+        if (t) {
+          const i64 u = this->ctl(kCtlVx, tx);
+          if (u != 0 && (u < 96 || u > 512)) err_raise("corrupt stream: a plane's characters' pitch %lld", (long long)u);
+          mtix_[c] = (int)u;
+        }
       }
     }
     // (version 77) a part of more than one plane whose chroma planes have

@@ -120,7 +120,7 @@ enum { JH_N = 257 + 256, JV_NH = 20 };
 // value at this place of a block before, JModel's mt_); its weights' start
 // in the four first mixers JV_WM, its counters' rate 2^-JV_MR, and its
 // states JV_MS (JModel::mt_state())
-enum { JV_NM = 21, JV_WM = 1 << 14, JV_MR = 5, JV_MS = 64 };
+enum { JV_NM = 21, JV_WM = 1 << 14, JV_MR = 5, JV_MS = 80 };
 // a DC's histogram: of the values -2048 to 2047 (those past as the ends)
 enum { JD_B = 4096, JD_N = JD_B + 1 + JD_B };
 static const u32 kJhLim = (u32)1 << 20;
