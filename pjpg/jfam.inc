@@ -116,6 +116,11 @@ enum { JV_NIN = 24, JV_NX = 20, JV_WMAX = (1 << 18) - 1, JV_WINIT = 1 << 13, JV_
 // the counts as they are (f[257..512]); halved where the total reaches
 // kJhLim. Its input to the value mixers: JV_NH
 enum { JH_N = 257 + 256, JV_NH = 20 };
+// (version 86) the match model's input to the value mixers: JV_NM (the
+// value at this place of a block before, JModel's mt_); its weights' start
+// in the four first mixers JV_WM, its counters' rate 2^-JV_MR, and its
+// states JV_MS (JModel::mt_state())
+enum { JV_NM = 21, JV_WM = 1 << 14, JV_MR = 5, JV_MS = 64 };
 // a DC's histogram: of the values -2048 to 2047 (those past as the ends)
 enum { JD_B = 4096, JD_N = JD_B + 1 + JD_B };
 static const u32 kJhLim = (u32)1 << 20;
@@ -286,6 +291,51 @@ struct jv_fam {
   // null: none), whose input to the decision is x[JV_NH] (0 but while a
   // value takes it)
   const u32* hf;
+  // (version 86) the match model (JModel's mt_), on where mon: mcv the
+  // value at this place of the block taken as the candidate, mb the
+  // match's state (0 to JV_MS - 1); mp, by state and decision class (bit()'s
+  // K; a zero decision's 4 where the candidate's value is not 0),
+  // P(the decision as the candidate's) in 16 bits; mexp the bit that is the
+  // candidate's at the decision (-1: none) and mi its counter. Its input,
+  // x[JV_NM], is that probability stretched, as a vote for mexp (0 where
+  // the candidate's value is outside the decision's range: already wrong)
+  bool mon;
+  i32 mcv;
+  int mb, mexp, mi;
+  u16 mp[JV_MS * 8];
+  // (a decision whether the magnitude is a or more, given lo or more and,
+  // where b, under b)
+  INLINE void mset(int K, i64 a, i64 lo, i64 b) {
+    if (!mon) return;
+    const i64 c = q_abs(mcv);
+    if (c < lo || (b && c >= b)) {
+      x[JV_NM] = 0, mexp = -1;
+      return;
+    }
+    if (K == 0 && mcv) K = 4;
+    mexp = c >= a, mi = mb * 8 + K;
+    const i32 s = jv_stretch(mp[mi]);
+    x[JV_NM] = mexp ? s : -s;
+  }
+  INLINE void mset_sign(i64 m) {
+    if (!mon) return;
+    if (!mcv || q_abs(mcv) != m) {
+      x[JV_NM] = 0, mexp = -1;
+      return;
+    }
+    mexp = mcv < 0, mi = mb * 8 + 1;
+    const i32 s = jv_stretch(mp[mi]);
+    x[JV_NM] = mexp ? s : -s;
+  }
+  INLINE void mupd(u32 b) {
+    if (mexp < 0) return;
+    u16& p = mp[mi];
+    if ((int)b == mexp)
+      p = (u16)(p + ((65535 - p) >> JV_MR));
+    else
+      p = (u16)(p - (p >> JV_MR));
+    mexp = -1, x[JV_NM] = 0;
+  }
   // (a DC's family, HDC: version 84) hf a histogram of the values
   // (jd_bin()), not of the magnitudes, and hpc the prediction the value
   // coded is from
@@ -319,6 +369,8 @@ struct jv_fam {
     for (int i = 0; i < 3; i++) A[i].t = nullptr;
     pmu8 = ps8 = pin = pin2 = 0;
     hf = nullptr, hpc = 0;
+    mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0;
+    for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
     dry = meter = false, cost = 0;
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
@@ -390,11 +442,14 @@ struct jv_fam {
   }
   // (version 83) the histogram's input's weights at the start, in the four
   // first mixers: 0 (its input at the start is noise: 8192, the other
-  // inputs' start, took 0.003 % more of 52 files; 2048 as much as 0)
+  // inputs' start, took 0.003 % more of 52 files; 2048 as much as 0);
+  // (version 86) the match model's, JV_WM (twice the other inputs' start:
+  // 4096 took 0.1 % more of eight images whose blocks repeat, 8192 as
+  // much)
   void hzero() {
     const sz r[4] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16};
     for (int i = 0; i < 4; i++)
-      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0;
+      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM;
   }
   // the trained start (prior.inc), in the four mixers and the final one:
   // each row its own weights (the main set's);
@@ -583,6 +638,7 @@ struct jv_fam {
     A[0].upd(b, AR);
     A[1].upd(b, AR);
     A[2].upd(b, AR);
+    mupd(b);
     return b;
   }
 
@@ -730,6 +786,7 @@ struct jv_fam {
       set_dist(JS_ZERO, pa - ((8 << e0) - 4));
       if (on) set_param((i64)1 << e0, 0, 0);
       if (hh) hset((i64)1 << e0, 0, 0);
+      mset(0, (i64)1 << e0, 0, 0);
       if (!bit<0>(JS_ZERO, a >= (1u << e0))) {
         if (!e0) {
           pin = pin2 = 0, x[JV_NH] = 0;
@@ -739,6 +796,7 @@ struct jv_fam {
         set_dist(JS_ZERO, pa - 4);
         if (on) set_param(1, 0, (i64)1 << e0);
         if (hh) hset(1, 0, (i64)1 << e0);
+        mset(0, 1, 0, (i64)1 << e0);
         if (!bit<0>(JS_ZERO, a != 0)) {
           pin = pin2 = 0, x[JV_NH] = 0;
           return 0;
@@ -749,6 +807,7 @@ struct jv_fam {
           set_dist(slot, pa - (((i64)16 << e) - 4));
           if (on) set_param((i64)2 << e, (i64)1 << e, (i64)1 << e0);
           if (hh) hset((i64)2 << e, (i64)1 << e, (i64)1 << e0);
+          mset(2, (i64)2 << e, (i64)1 << e, (i64)1 << e0);
           if (!bit<2>(slot, et > e)) break;
           e++;
         }
@@ -760,6 +819,7 @@ struct jv_fam {
       set_dist(slot, pa - (((i64)16 << e) - 4));
       if (on) set_param((i64)2 << e, (i64)1 << e, 0);
       if (hh) hset((i64)2 << e, (i64)1 << e, 0);
+      mset(2, (i64)2 << e, (i64)1 << e, 0);
       if (!bit<2>(slot, et > e)) break;
       e++;
     }
@@ -781,6 +841,7 @@ struct jv_fam {
       set_dist(slot, pa - (8 * mid - 4));
       if (on) set_param(mid, lo, lo + ((i64)2 << i));
       if (hh) hset(mid, lo, lo + ((i64)2 << i));
+      mset(3, mid, lo, lo + ((i64)2 << i));
       if (bit<3>(slot, a >> i & 1)) lo = mid;
     }
     i32 m = (i32)lo;
@@ -813,6 +874,7 @@ struct jv_fam {
       x[JV_NH] = hh ? hsign(m) : 0;
     else
       x[JV_NH] = 0;
+    mset_sign(m);
     u32 neg = bit<1>(JS_SIGN, v < 0);
     pin = pin2 = 0;
     return neg ? -m : m;

@@ -312,6 +312,30 @@ the memory of the second set as a finely quantized photograph's does (the text a
 25 MB to 62), and the time of its pages (0.42 s compressing to 0.49, 0.44 decompressing to
 0.53).
 
+Version 86 codes such a plane's blocks against the blocks before them, as a match model codes
+bytes against those before them. Before each block it takes as its candidate the block coded
+last after the same left and above blocks (else after the same left, else the same above); and
+wherever one of the block's counts or values turns out not to be the candidate's, the block
+coded last that began with the same counts and values takes its place. Each decision of a
+value then takes the candidate's bit as one input more, by how often such bits have come true
+after as many symbols alike, and a block's counts equal to the candidate's are coded as a flag
+first where such flags have mostly held. Each plane carries a flag whether it does this, which
+the compressor sets where a thousandth or more of its blocks of eight nonzero AC values or
+more (256 or more such blocks) are one before them again. Text drawn by Pillow at quality 75
+127,271 bytes to 48,811 (62 % smaller; komla-jpeg -3 132,182), at 90 191,354 to 68,939
+(199,228); a terminal's text 24 and 25 %, at 4:4:4 39 % (69,808 to 42,642; komla-jpeg 70,343);
+the bar chart at quality 80 and 95 29 and 36 % (10,384 to 7,378; komla-jpeg 13,044);
+screenshots of code 9.4 and 9.8 % (89,505 to 81,119; komla-jpeg 91,967) and of a web page 5.7
+and 6.0 % (149,128 to 140,573; 153,196); `mma.jpg` (20 MP at quality 99) 18 % (1,572,351 to
+1,289,258), the DICOM file of 120 colour frames 0.40 %, a Motion JPEG clip 0.66 %. The 478
+files 333,589 bytes smaller (30 smaller by 333,666, 63 larger by 77, at most 4: the flags);
+most photographs the same, nothing in them repeating, but one of sea and clouds 0.65 % smaller
+and one saved at quality 95, 97 and 99 2.0, 3.2 and 4.5 %. Such a plane's tables take memory
+(`mma.jpg` 230 MB to 271 compressing, 225 to 264 decompressing) and its blocks time: the text
+at quality 75 1.9 % more instructions decompressing (about 0.51 s to 0.54), `mma.jpg` 2.1 %
+(about 7.4 s to 8.3: its tables' misses, and its chroma's trial now picks komla-jpeg's slower
+contexts); a plane without the flag 0.4 % more.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -778,7 +802,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x55 0x03                       magic, format version 85, level 3 (0x43 with -r)
+"PJPG" 0x56 0x03                       magic, format version 86, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -1015,11 +1039,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x55 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x56 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x55 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x56 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1030,7 +1054,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x55 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x56 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1043,8 +1067,8 @@ range-coded:
                                        order; never stored
 ```
 
-`pjpg d` reads version 85 archives and no older: it names an older archive's version and
-stops; version 84's pjpg (commit b226755) reads version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
+`pjpg d` reads version 86 archives and no older: it names an older archive's version and
+stops; version 85's pjpg (commit fc6565c) reads version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames
@@ -1128,7 +1152,7 @@ with a 6,970-byte packet 1,461 bytes instead of 2,135).
 | `python3 -I test/planes.py FILE...` | the coefficient planes pjpg captures equal those komla-jpeg decodes (`test/kjplanes.cpp`): corpus 46 the same, 6 komla-jpeg does not decode |
 | `python3 -I test/trace.py FILE...` | the predictions, block by block, against komla-jpeg -3 (reference fits; images of one image and one stripe): corpus at least 99.85 % equal, the rest off by 1 or 2 (pjpg's integer DCT and fit outputs) |
 | `test/mkcorpus.py SRC.jpg DIR` | a corpus of variants of one photograph (Pillow), the cases around images (Motion JPEG frames and a TIFF's JPEG strips among them), and five lossless images (RGB, a camera's Bayer mosaic, 16-bit grey with a point transform and restarts, a Canon sRAW's YCbCr with Y sampled 2x1, the Bayer mosaic cut short) |
-| `python3 -I test/mksynth.py DIR` | seven images drawn at whole pixels (text, a terminal's text, a bar chart), whose glyphs' blocks repeat: version 85's flag |
+| `python3 -I test/mksynth.py DIR` | seven images drawn at whole pixels (text, a terminal's text, a bar chart), whose glyphs' blocks repeat: version 85's and 86's flags |
 | `test/tabcheck.cpp` | `tables.inc` against its definition |
 
 ## Files

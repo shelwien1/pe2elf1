@@ -760,6 +760,62 @@ static INLINE i64 ll_weight(u32 r) {
 // (version 77) whether a split part's chroma planes are coded in a thread
 // of their own (JModel::split_planes(); -t 1: not)
 static bool pj_split_thr = true;
+// (version 86) a table of the match model (JModel's mt_): keys (32 bits,
+// not 0) to a block of the plane (its index + 1), the last one put (put():
+// whether the key is new). Open addressing, doubled where three quarters
+// full, up to kMax entries (64 MB), where it takes no new key past three
+// quarters
+struct JMtTab {
+  static const sz kMin = 4096, kMax = (sz)1 << 23;
+  u64* t;
+  sz cap, fill;
+  void Init() { t = nullptr, cap = fill = 0; }
+  void Quit() { free(t), Init(); }
+  // (for about n keys)
+  void open(sz n) {
+    Quit();
+    sz c = kMin;
+    while (c < n && c < kMax) c *= 2;
+    t = (u64*)calloc(c, sizeof(u64));
+    if (!t) err_raise("out of memory: the match model's tables");
+    cap = c;
+  }
+  u32 find(u32 k) const {
+    for (sz i = (sz)k & (cap - 1);; i = (i + 1) & (cap - 1)) {
+      const u64 e = t[i];
+      if (!e) return 0;
+      if ((u32)(e >> 32) == k) return (u32)e;
+    }
+  }
+  bool put(u32 k, u32 b1) {
+    sz i = (sz)k & (cap - 1);
+    for (; t[i]; i = (i + 1) & (cap - 1))
+      if ((u32)(t[i] >> 32) == k) {
+        t[i] = (u64)k << 32 | b1;
+        return false;
+      }
+    if (4 * (fill + 1) > 3 * cap) {
+      if (cap >= kMax) return true;
+      grow();
+      for (i = (sz)k & (cap - 1); t[i]; i = (i + 1) & (cap - 1)) {
+      }
+    }
+    t[i] = (u64)k << 32 | b1, fill++;
+    return true;
+  }
+  void grow() {
+    const sz c = cap * 2;
+    u64* n = (u64*)calloc(c, sizeof(u64));
+    if (!n) err_raise("out of memory: the match model's tables");
+    for (sz j = 0; j < cap; j++)
+      if (t[j]) {
+        sz i = (sz)(t[j] >> 32) & (c - 1);
+        while (n[i]) i = (i + 1) & (c - 1);
+        n[i] = t[j];
+      }
+    free(t), t = n, cap = c;
+  }
+};
 template <int f_DEC, class LV>
 struct JModel : Model<f_DEC, LV> {
   static constexpr int ENC = f_DEC == 0;
@@ -1039,6 +1095,26 @@ struct JModel : Model<f_DEC, LV> {
   // komla-jpeg -3's contexts (ah, eh and dh) from its first row, with no
   // trial (code_planes(), vo_share())
   bool vof_[4];
+  // (version 86) the match model: this part's planes' flags, whether each
+  // one's blocks take it (code_planes(), vo_share()); for the coded plane,
+  // where its flag is on, its tables (mt_open()): of each block's
+  // neighbours' (mt_post()) and of each prefix of the symbols coded of a
+  // block (its counts and values, in order: mt_sym()), each block's hash
+  // (0: not yet coded), and whether it was its candidate's; the block's
+  // candidate (null: none), how it was found (mtk_: 0 by the blocks to the
+  // left and above, 1 by the one to the left, 2 above, 3 by a prefix),
+  // the run of its symbols that were the candidate's (mtrun_) and how many
+  // were not (mtmiss_), the run of blocks of the row that were their
+  // candidate's (mtstk_), its prefix's hash so far and those it had, and
+  // the count flags' counters (mt_bit())
+  bool vmf_[4];
+  JMtTab mtn_, mtp_;
+  u32* mth_;
+  u8* mthit_;
+  const short* mtc_;
+  int mtk_, mtrun_, mtmiss_, mtstk_, mtnp_;
+  u32 mtph_, mtpk_[128];
+  u16 mtf_[64][2];
   u32* vh(int c, int n) { return vh_ + ((sz)(c & 3) * 64 + (sz)n) * JH_N; }
   // (version 84, the DC's: a histogram of its values, jd_bin(), after
   // each component's 64)
@@ -1241,6 +1317,9 @@ struct JModel : Model<f_DEC, LV> {
   void Init() {
     M::Init();
     fits_on = false, fits_prev = 0, vh_ = nullptr, vhon_ = false, vlr_ = 0;
+    memset(vmf_, 0, sizeof vmf_);
+    mtn_.Init(), mtp_.Init(), mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
+    mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0;
     memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
@@ -1338,6 +1417,7 @@ struct JModel : Model<f_DEC, LV> {
       fits_on = false;
     }
     free(vh_), vh_ = nullptr;
+    mt_close();
     if (ll_on) {
       for (auto& f : lfit) f.Quit();
       for (auto& f : lsfit[0]) f.Quit();
@@ -1443,6 +1523,7 @@ struct JModel : Model<f_DEC, LV> {
     if (p.tm_on && !tm_on) tm_init();
     memcpy(vhf_, p.vhf_, sizeof vhf_);
     memcpy(vof_, p.vof_, sizeof vof_);
+    memcpy(vmf_, p.vmf_, sizeof vmf_);
     vh_open();
   }
   // (version 83) how much the values of a plane show the lattice of an
@@ -1496,7 +1577,7 @@ struct JModel : Model<f_DEC, LV> {
   // text, a chart; a photograph's none). A block of fewer values is no
   // sign: those repeat by chance (of a smooth grey ramp's blocks of one
   // value or more, 27 %; of its blocks of eight or more, none)
-  static const i64 kVoNz = 8, kVoMinN = 256, kVoShare = 250;
+  static const i64 kVoNz = 8, kVoMinN = 256, kVoShare = 250, kVmShare = 1;
   static const sz kVoCap = (sz)1 << 20;
   static bool vo_dense(const short* s) {
     int n = 0;
@@ -1530,6 +1611,139 @@ struct JModel : Model<f_DEC, LV> {
     }
     free(t);
     return r * 1000 / N;
+  }
+  // ---- (version 86) the match model
+  // A plane whose blocks repeat (a screenshot's glyphs, a chart's, a
+  // photograph's clipped highlights) codes each block against a candidate,
+  // a block before it: the last one whose neighbours to the left and above
+  // were this block's (their hashes'), else whose neighbour to the left
+  // was, else above; and where a symbol of the block (its counts and
+  // values, in the order coded) is not the candidate's, the last block
+  // whose symbols to there were this one's, where there is one. Each value
+  // takes the candidate's at its place as an input to its decisions (jv_fam's
+  // x[JV_NM]); each count, where the candidate's is not 0 and the flag of
+  // its context has been 4/5 or more the candidate's, a flag whether it is
+  // (mt_bit()).
+  static INLINE u32 mt_hash(const short* s) {
+    u32 h = 2166136261u;
+    for (int k = 0; k < 64; k++) h = (h ^ (u16)s[k]) * 16777619u;
+    return h | 1;
+  }
+  static INLINE u32 mt_mix(u32 h) {
+    h ^= h >> 16, h *= 0x85ebca6bu, h ^= h >> 13, h *= 0xc2b2ae35u, h ^= h >> 16;
+    return h | 1;
+  }
+  void mt_close() {
+    mtn_.Quit(), mtp_.Quit(), free(mth_), free(mthit_);
+    mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
+    this->v_ac.mon = this->v_ah.mon = this->v_ed.mon = this->v_eh.mon = this->v_dc.mon = this->v_dh.mon = false;
+  }
+  void mt_open(int c) {
+    mt_close();
+    if (c >= 4 || !vmf_[c]) return;
+    const JPlane& P = pl[c];
+    const sz nb = (sz)P.w * (sz)P.h;
+    mth_ = (u32*)calloc(nb ? nb : 1, sizeof(u32));
+    mthit_ = (u8*)calloc(nb ? nb : 1, 1);
+    if (!mth_ || !mthit_) err_raise("out of memory: the match model's tables");
+    mtn_.open(2 * nb), mtp_.open(4 * nb);
+    mtstk_ = 0;
+    for (int i = 0; i < 64; i++) mtf_[i][0] = mtf_[i][1] = 32768;
+  }
+  // the block's candidate, before it is coded
+  void mt_pre(int c, int bx, int by) {
+    mtc_ = nullptr, mtph_ = 0x3c6ef372u, mtnp_ = 0;
+    if (!mth_) return;
+    const JPlane& P = pl[c];
+    const sz bi = (sz)by * (sz)P.w + (sz)bx;
+    const u32 hl = bx ? mth_[bi - 1] : 0, ha = by ? mth_[bi - (sz)P.w] : 0;
+    u32 f = 0;
+    int k = 0;
+    if (hl && ha) f = mtn_.find(mt_mix(hl * 0x9e3779b1u ^ ha)), k = 0;
+    if (!f && hl) f = mtn_.find(mt_mix(hl ^ 0x51ed27u)), k = 1;
+    if (!f && ha) f = mtn_.find(mt_mix(ha ^ 0x2c1b3c6du)), k = 2;
+    if (f) mtc_ = P.coef + (sz)(f - 1) * 64, mtk_ = k, mtrun_ = mtmiss_ = 0;
+  }
+  // the block coded: its keys put
+  void mt_post(int c, int bx, int by) {
+    if (!mth_) return;
+    const JPlane& P = pl[c];
+    const sz bi = (sz)by * (sz)P.w + (sz)bx;
+    const short* s = P.coef + bi * 64;
+    const bool hit = mtc_ && !memcmp(mtc_, s, 64 * sizeof *s);
+    mthit_[bi] = hit;
+    mtstk_ = hit && bx ? mtstk_ + 1 : 0;
+    mth_[bi] = mt_hash(s);
+    const u32 hl = bx ? mth_[bi - 1] : 0, ha = by ? mth_[bi - (sz)P.w] : 0, b1 = (u32)(bi + 1);
+    if (hl && ha) mtn_.put(mt_mix(hl * 0x9e3779b1u ^ ha), b1);
+    if (hl) mtn_.put(mt_mix(hl ^ 0x51ed27u), b1);
+    if (ha) mtn_.put(mt_mix(ha ^ 0x2c1b3c6du), b1);
+    // (each prefix's key, but none past the eighth new one: the block's
+    // longer prefixes are its own, which a later block takes only where it
+    // goes on as this one did. All of them: of eight screenshots, 0.04 %
+    // fewer bytes, mma.jpg 0.23 %, but a photograph's tables 90 MB more)
+    for (int i = 0, nn = 0; i < mtnp_ && nn < 8; i++) nn += mtp_.put(mtpk_[i], b1);
+  }
+  // a symbol of the block coded (sym: its place and value; miss, not the
+  // candidate's or no candidate): its prefix's key; a miss takes the last
+  // block of the same prefix as the candidate, where there is one
+  INLINE void mt_sym(int c, u32 sym, bool miss) {
+    if (!mth_) return;
+    mtph_ = mt_mix(mtph_ * 0x9e3779b1u ^ sym);
+    if (mtnp_ < 128) mtpk_[mtnp_++] = mtph_;
+    if (miss)
+      if (const u32 f = mtp_.find(mtph_)) mtc_ = pl[c].coef + (sz)(f - 1) * 64, mtk_ = 3, mtrun_ = mtnp_, mtmiss_ = 0;
+  }
+  // a value's or count's result against the candidate's
+  INLINE void mt_res(i32 v, i32 cv) {
+    if (!mtc_) return;
+    if (v == cv)
+      mtrun_++;
+    else
+      mtmiss_++, mtrun_ = 0;
+  }
+  // the match's state, jv_fam's mb: how the candidate was found, its misses
+  // (0, 1, 2 or more) and its run (0 to 4 or more)
+  INLINE int mt_state() const { return mtk_ * 15 + (mtmiss_ < 2 ? mtmiss_ : 2) * 5 + (mtrun_ < 4 ? mtrun_ : 4); }
+  template <class FA, class FH>
+  INLINE void mt_on(FA& a, FH& h, i32 cv) {
+    const bool on = mtc_;
+    a.mon = h.mon = on;
+    if (on) {
+      const int b = mt_state();
+      a.mcv = h.mcv = cv, a.mb = h.mb = b;
+    }
+  }
+  // the count flags: their contexts (the 7x7 count's by how the candidate
+  // was found, the row's run of blocks that were their candidate's, and
+  // whether the block above was; an edge count's, by how, the edge and the
+  // block's run), whether one is coded (its counters' mean 4/5 or more),
+  // the flag coded and learnt, or learnt alone (the count coded as it was)
+  INLINE int mt_cctx(int bx, int by, int w) const {
+    const int ha = by ? mthit_[(sz)(by - 1) * (sz)w + (sz)bx] : 0;
+    return mtk_ * 8 + (mtstk_ < 3 ? mtstk_ : 3) * 2 + ha;
+  }
+  INLINE int mt_ectx(int edge) const { return 32 + mtk_ * 8 + edge * 4 + (mtrun_ < 3 ? mtrun_ : 3); }
+  INLINE bool mt_strong(int k) const { return ((u32)mtf_[k][0] + mtf_[k][1]) >> 1 >= 52428; }
+  INLINE void mt_learn(int k, int b) {
+    u16* c = mtf_[k];
+    if (b)
+      c[0] = (u16)(c[0] + ((65535 - c[0]) >> 4)), c[1] = (u16)(c[1] + ((65535 - c[1]) >> 7));
+    else
+      c[0] = (u16)(c[0] - (c[0] >> 4)), c[1] = (u16)(c[1] - (c[1] >> 7));
+  }
+  int mt_bit(int k, int b) {
+    const u32 p1 = ((u32)mtf_[k][0] + mtf_[k][1]) >> 1;
+    const u32 f = q_clamp<u32>((65536 - p1) >> 1, 64, 32704);
+    uint bb = (uint)b;
+    auto* r = this->rco_;
+    if (!f_DEC && r->tc_verbose) {
+      const u32 p12 = f >> 3;
+      r->tc_bits[r->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
+    }
+    r->rc_Process(f, bb);
+    mt_learn(k, (int)bb);
+    return (int)bb;
   }
   void vh_make() {
     vh_ = (u32*)calloc((sz)4 * 64 * JH_N + (sz)4 * JD_N, sizeof(u32));
@@ -3187,6 +3401,7 @@ struct JModel : Model<f_DEC, LV> {
     int tr = big && !known && !sq && c < 4 ? (P.h + 7) / 8 : 0;
     if ((u64)tr * (u64)P.w > kVtMax) tr = (int)((kVtMax + (u64)P.w - 1) / (u64)P.w);
     if (tr == 1) tr = 2;
+    mt_open(c);
     for (int k = 0; k < 3; k++) vs_[k] = known ? vdec_[c][k] : 0;
     // (version 85) a plane whose flag is on: ah, eh and dh from its first
     // row, no trial (code_planes())
@@ -3223,11 +3438,12 @@ struct JModel : Model<f_DEC, LV> {
       if (gate_ && c && !gate_->wait(q_min<i64>(pl[0].h, (i64)(by + 1) * P.sy))) err_raise("stopped");
       if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
       if (P.prow) tmp_row(c, by);
-      for (int bx = 0; bx < P.w; bx++) code_block(c, bx, by);
+      for (int bx = 0; bx < P.w; bx++) mt_pre(c, bx, by), code_block(c, bx, by), mt_post(c, bx, by);
       if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
       nblocks += (u64)P.w;
       if (gate_ && !c) gate_->raise(by + 1);
     }
+    mt_close();
     if (sq) {
       if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost | this->v_ah.cost | this->v_eh.cost | this->v_dh.cost) {
         vdec_[c][0] = (signed char)vpick(this->v_ah.cost, this->v_ac.cost);
@@ -3314,18 +3530,43 @@ struct JModel : Model<f_DEC, LV> {
     // larger, small images to 7.7 %. On for 250 thousandths of the blocks
     // of one nonzero AC value or more: a smooth grey ramp 0.26 % larger, a
     // raw file's previews 3.9 KB.)
+    // version 86: then each plane's flag (kCtlVm), whether its blocks take
+    // the match model (mt_open()). The compressor's: a plane of kVoMinN
+    // blocks of kVoNz nonzero AC values or more, of which a thousandth or
+    // more are one before them again (a share of 1, vo_share()). A
+    // screenshot of text at quality 75 62 % smaller, of code 9.4 %, a web
+    // page's 5.7 %, a terminal's at 4:4:4 39 %, a chart 29 %; of 478 files,
+    // 30 smaller by 333,666 bytes (mma.jpg 18 %, a DICOM file's 3D colour
+    // frames 0.40 %, a photograph of sea and clouds 0.65 %, a Motion JPEG
+    // clip 0.66 %) and 63 larger by 77 bytes, 4 at most. (Every plane's on:
+    // photographs to 0.5 % larger, some smaller. No count flags: the text
+    // 6.4 % larger, mma.jpg 2.8 %, the DICOM file's 0.08 % smaller; each
+    // coded wherever there is a candidate: the text 1.0 % smaller, mma.jpg
+    // 2.4 % and the DICOM file's 0.76 % larger; coded where its context's
+    // flags have been the candidate's 3/5 of the time or more, the text
+    // 1.1 % smaller, mma.jpg 0.39 % and the DICOM file's 0.05 % larger than
+    // at 4/5; at 4/5 but where the candidate's count is 0 too, mma.jpg
+    // 0.18 % smaller, the text 0.13 % and the DICOM file's 0.29 % larger)
+    i64 vs[4] = {}, vn[4] = {};
     for (int c = 0; c < 4; c++) {
       vof_[c] = false;
       if (c < npl && !same) {
         i64 v = 0;
         if (ENC) {
-          i64 n;
-          const i64 s = vo_share(pl[c], n);
-          v = n >= kVoMinN && s >= kVoShare;
+          vs[c] = vo_share(pl[c], vn[c]);
+          v = vn[c] >= kVoMinN && vs[c] >= kVoShare;
         }
         const i64 t = this->ctl(kCtlVo, v);
         if (t < 0 || t > 1) err_raise("corrupt stream: a plane's context set flag %lld", (long long)t);
         vof_[c] = t;
+      }
+    }
+    for (int c = 0; c < 4; c++) {
+      vmf_[c] = false;
+      if (c < npl && !same) {
+        const i64 t = this->ctl(kCtlVm, ENC && vn[c] >= kVoMinN && vs[c] >= kVmShare);
+        if (t < 0 || t > 1) err_raise("corrupt stream: a plane's match flag %lld", (long long)t);
+        vmf_[c] = t;
       }
     }
     // (version 77) a part of more than one plane whose chroma planes have
@@ -3772,8 +4013,21 @@ struct JModel : Model<f_DEC, LV> {
         D.lact = (int)q_mb((u32)q_min<u64>(s >> 3, (u64)1 << 30));
         D.lnz = has_cc ? (int)pl[1].nz77[bi] : (int)k;
       }
-      nz77 = count(this->f_nz, D, 6, nzt);
+      // (version 86) the candidate's count, and the flag whether it is
+      // this one's (mt_bit())
+      u32 mc = 0;
+      if (mtc_)
+        for (int j = 0; j < 49; j++) mc += mtc_[jz.inter[j]] != 0;
+      const int mx = mtc_ ? mt_cctx(bx, by, w) : 0;
+      const bool mf = mtc_ && mc && mt_strong(mx);
+      if (mf && mt_bit(mx, ENC && nzt == mc))
+        nz77 = mc;
+      else
+        nz77 = count(this->f_nz, D, 6, nzt);
       if (nz77 > 49) nz77 = 49;
+      if (mtc_ && !mf) mt_learn(mx, nz77 == mc);
+      mt_res((i32)nz77, (i32)mc);
+      mt_sym(ci, 64u << 16 | nz77, !mtc_ || mc != nz77);
     }
 
     // ---- 2. the interior
@@ -3919,7 +4173,10 @@ struct JModel : Model<f_DEC, LV> {
       PJ_TR("L %d %d\n", j, pls);
       const int lsi = ucls * 49 + j;
       if (vhon_) this->v_ac.hf = this->v_ah.hf = vh(ci, n);
+      i32 mcv = 0;  // (version 86: the candidate's, where the plane takes the match model)
+      if (mth_) mcv = mtc_ ? mtc_[n] : 0, mt_on(this->v_ac, this->v_ah, mcv);
       i32 val = vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
+      if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
       if (vhon_) jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
       this->rco_->tc_syms[STG_AC]++;
       cur[n] = (short)val;
@@ -4031,7 +4288,20 @@ struct JModel : Model<f_DEC, LV> {
           for (int i = 1; i < 8; i++) s += q_abs64(j_l32(lc[idx(i)], (u32)q[idx(i)], qm[idx(i)]));
           D.act = (int)q_mb((u32)q_min<u64>(s >> 4, (u64)1 << 30));
         }
-        cnt = count(this->f_ne, D, 3, ct);
+        // (version 86) the candidate's count on this edge, and the flag
+        // where the block's symbols so far were all the candidate's
+        u32 mc = 0;
+        if (mtc_)
+          for (int i = 1; i < 8; i++) mc += mtc_[idx(i)] != 0;
+        const int mx = mt_ectx(edge);
+        const bool mm = mtc_ && !mtmiss_, mf = mm && mc && mt_strong(mx);
+        if (mf && mt_bit(mx, ENC && ct == mc))
+          cnt = mc;
+        else
+          cnt = count(this->f_ne, D, 3, ct);
+        if (mm && !mf) mt_learn(mx, cnt == mc);
+        mt_res((i32)cnt, (i32)mc);
+        mt_sym(ci, (u32)(65 + edge) << 16 | cnt, !mtc_ || mc != cnt);
       }
       nze_total += cnt;
       u32 eleft = cnt;
@@ -4082,7 +4352,10 @@ struct JModel : Model<f_DEC, LV> {
         // rather than 15/64)
         const i32 mu = (p6 + 3 * pbl) / 4, ev = (i32)(((i64)econf * 2 + q_abs(p6 - pbl)) * 2 / 5);
         if (vhon_) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
+        i32 mcv = 0;
+        if (mth_) mcv = mtc_ ? mtc_[n] : 0, mt_on(this->v_ed, this->v_eh, mcv);
         i32 val = vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
+        if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
         if (vhon_) jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
         pv12 = 4 * q_abs(val) + 2 * pv1 + 1, pv1 = q_abs(val);
         this->rco_->tc_syms[STG_ED]++;
@@ -4285,6 +4558,7 @@ struct JModel : Model<f_DEC, LV> {
         this->v_dc.hf = this->v_dh.hf = vd(ci);
         this->v_dc.hpc = this->v_dh.hpc = pred_dc;
       }
+      if (mth_) mt_on(this->v_dc, this->v_dh, mtc_ ? (i32)mtc_[0] - pred_dc : 0);
       i32 r = vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
       this->rco_->tc_syms[STG_DC]++;
       i32 v = pred_dc + r;
