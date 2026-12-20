@@ -4,9 +4,106 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2f — full refit (default build)
+## 0. Round 2g — M0 rows: Kalman filter (default build)
 
-Default build since 2f. Same code as 2e (§0e); only constants changed. The live knobs of C0, C1, S0 and M0 were refitted with optv over three passes.
+Default build since 2g. The mixer cells' (W, b, γ) are learned by one Kalman filter per row of four M0 cells, with a covariance over all of them. A row is the four cells that differ only in c1>>6. Each cell still predicts from its own θ: the row couples only the learning. Everything else is as in 2f (§0f).
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2f |
+|---|---:|---:|---:|---:|---:|---:|
+| 2f default | 275,340 | 258,284 | 535,275 | 1,068,899 | −1.47% | — |
+| row filter, ρ 0.5, 2f constants | 275,385 | 257,620 | 534,681 | 1,067,686 | −1.58% | −1,213 |
+| + M0 refit (the filter's knobs and ρ) | 275,423 | 257,518 | 534,588 | 1,067,529 | −1.60% | −1,370 |
+| **+ C0 C1 S0 refit pass: default** | **275,377** | **257,493** | **534,521** | **1,067,391** | **−1.61%** | **−1,508 (−0.14%)** |
+
+- **Control.** The per-cell filter was already at its optimum: 2f's pass over M0's live knobs gained −2 (§0f.1). With ρ = 0 the row filter is that per-cell filter.
+- **Holdout** (the files of §0f): −2,063 (−0.24%). Binaries gain, and text is flat, here as on the corpus.
+- **Checks.**
+  - Round trip OK on all three files, and the tuning and shipping builds give identical streams.
+  - `-DMRF=0` with the 2f constants gives 1,068,899.
+  - ρ = 0 gives 1,068,899 in both groupings with the update in sequence. The one-pass form below gives 1,068,898, a rounding difference.
+- **Cost.**
+  - Time: about +1,300 instructions per coded bit, on top of 2f's 4,400 (cachegrind on a 256 KB sample): +30% instructions, and +15–25% wall time on book1wcc on a noisy machine.
+  - Memory: +25 MB, 65,280 rows × 384 B. The 17 MB M0 table stays allocated but is not read.
+
+Holdout sizes:
+
+| build | topics.py | bash | make | sum | Δ vs 2f |
+|---|---:|---:|---:|---:|---:|
+| 2f | 167,849 | 572,851 | 104,340 | 845,040 | — |
+| row filter, ρ 0.5 | 167,876 | 571,740 | 103,984 | 843,600 | −1,440 |
+| + M0 refit | 167,882 | 571,365 | 103,909 | 843,156 | −1,884 |
+| + C0 C1 S0 refit | 167,859 | 571,279 | 103,839 | 842,977 | −2,063 |
+
+### 0.1 The filter
+
+A cell is z = e^γ·(σ(W)·s1 + (1−σ(W))·s2) + b, learned by the 2c Kalman filter (§0c.1). The row of cell (c2, c1>>6 = a, node) holds the four cells a = 0…3. Its state is θ = (W, b, γ) × 4, with a 12×12 P.
+
+The prior is exchangeable within each parameter type k: P0 = diag(P0_W, P0_b, P0_γ) ⊗ C_k, with C_k = (1 − ρ_k)·I + ρ_k·11ᵀ. Per event of cell a:
+
+1. Noise q is added on a's own diagonal, capped at P0.
+2. With J on a's three entries, g = PJ and s = JᵀPJ: θ += κ·e·g / (1 + h·s), for all four cells, in the boxes.
+3. P −= h·g·gᵀ / (1 + h·s).
+4. The pseudo-observations b_a = 0 and γ_a = 0 are applied as scalar updates of the row.
+
+This is the 2c filter's math with a larger state. Steps 3 and 4 run as one pass over P: each pseudo-observation reads its column of the updated P as P·e_i minus the pending rank-1 terms.
+
+Equivalently, θ_a = μ + δ_a, with a shared part μ ~ N(0, ρP0) and a cell part δ_a ~ N(0, (1−ρ)P0), integrated exactly. Every event of the row informs μ, but only the cell's own events inform δ_a. No shared parameter enters the prediction.
+
+Layout: one 384 B record per row holds the packed upper triangle of P (78 floats) and the four cells' θ and age. The next bit's two candidate rows are prefetched.
+
+Fitted constants (2f → 2g):
+
+| quantity | 2f | 2g |
+|---|---:|---:|
+| ρ for W, b, γ | — | 0.28, 0.66, 0.53 |
+| P0 for W, b, γ | 0.30, 0.31, 0.077 | 0.28, 0.33, 0.068 |
+| κ | 2.13 | 2.26 |
+| q for b, γ | 8.4e-9, 3.6e-7 | 2.8e-9, 2.7e-7 |
+| precision of the pseudo-observations b = 0, γ = 0 | 0.046, 0.073 | 0.033, 0.042 |
+| γ box | ±1.14 | ±2.28 |
+
+The refit pass of C0, C1 and S0 afterwards (131 knobs, one optv pass, OPT_SCAN 0, four groups) changed 34 knobs. On the tuning pair it went from 532,941 to 532,870 (the groups' gains summed to −102).
+
+### 0.2 Screens
+
+Δ is on all three files against 2f's 1,068,899, with 2f constants.
+
+| row over | ρ for W, b, γ | Δ |
+|---|---|---:|
+| c1>>6 | 0.25 for all | −887 |
+| c1>>6 | 0.5 for all | −1,213 |
+| c1>>6 | 0.75 for all | −1,011 |
+| c1>>6 | 0.9 for all | −201 |
+| c1>>6 | W 0.5 only | −75 |
+| c1>>6 | b 0.5 only | −862 |
+| c1>>6 | γ 0.5 only | −315 |
+| c2 bits 5..6 (case, letter; MRF 2) | 0.25 for all | −246 |
+| c2 bits 5..6 | 0.5 for all | −53 |
+
+Speed variants, all with the same output:
+- 12×12 P with 16-float rows, vectorized: slower.
+- Packed P with the cells left in the M0 table: +2,000 instructions per bit.
+- Cells in the row record, update in one pass: the default.
+
+### 0.3 Reading
+
+- **Coupling across c1>>6 pays on binaries:** wcc386 −791, bash −1,572, make −501.
+  - Those files use all four c1 classes, and M0 has 261k cells, many of them young. A row lends a young cell its siblings' evidence until its own takes over.
+  - Text uses two classes (letters and the rest) whose mixer optima differ, and stays flat: book1 +37, topics.py +10.
+- **b shares most (ρ 0.66), W least (0.28).** The offset of the C0/C1 blend carries across c1 classes; the weight between the two models depends more on c1.
+- **Unlike S0 (§0e.2), M0 profits from a prior across cells.** S0's 1,785 knots each see plenty of events, so coupling them only adds bias. M0's cells are 146× as many and sparse.
+- **Grouping by c2's case bits pays less.** The four members are rarely all active, and 'E' and 'e' differ as much as they share.
+
+### 0.4 Switches added in 2g
+
+| macro / knob | default | meaning |
+|---|---|---|
+| MRF | 1 | M0 row filter: rows over c1>>6 (1), over c2 bits 5..6 (2) |
+| M0_MRRW, M0_MRRB, M0_MRRG (IDX) | 72, 168, 136 | ρ (/256) for W, b, γ |
+
+## 0f. Round 2f — full refit (default before 2g)
+
+Default from 2f to 2g. Same code as 2e (§0e); only constants changed. The live knobs of C0, C1, S0 and M0 were refitted with optv over three passes.
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2e |
 |---|---:|---:|---:|---:|---:|---:|
@@ -29,7 +126,7 @@ Holdout sizes:
 | pass 2 | 167,888 | 573,137 | 104,385 | 845,410 | −1,150 |
 | pass 3 | 167,849 | 572,851 | 104,340 | 845,040 | −1,520 |
 
-### 0.1 Method
+### 0f.1 Method
 
 **Live knobs.** Each of the 291 Number knobs of C0, C1, S0 and M0 was moved once to ×1.5 and once to ×⅔, and wcc386 was compressed after each move. 144 knobs never changed the output, and they keep their values:
 - the Newton updaters that the Kalman filters replaced (C1's mw and K, S0's K, M0's old updater);
@@ -55,7 +152,7 @@ The gains add up in passes 1 and 2, less so in pass 3. A fourth pass would bring
 
 Five of them sat at the top of their range after pass 2: S0 M1_u, C1 M1_v, C0 wr1b, C0 G4_v and S0 AGAu. Two then moved past the old limit: S0 M1_u (262,143 → 327,678, momentum 0.961) and S0 AGAu (16.0 → 17.0).
 
-### 0.2 Filter constants after the refit
+### 0f.2 Filter constants after the refit
 
 | constant | 2e | 2f |
 |---|---:|---:|

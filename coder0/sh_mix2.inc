@@ -20,6 +20,8 @@
 // theta += EKS*P*J*e/(1 + h*J'PJ);  P -= h*P*J*J'P/(1 + h*J'PJ); then the
 // pseudo-observations b = 0, gamma = 0 (precisions EKBP, EKGP).  The
 // ParamUpdaters keep only val; their D, R are unused.  R2-RESULTS.md sec.0c.
+// MRF (default since 068r2g, sh_mixrow.inc) runs this filter over rows of
+// 4 cells with one covariance; the cells then live in its row records.
 //
 // Like Counter, the cell holds model state only: Mix() returns what
 // Update() needs in a Pred the caller keeps, and the table of cells is the

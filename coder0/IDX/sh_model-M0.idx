@@ -22,7 +22,7 @@ Index Cx
  cx: cxt, b&00000000  # bit-tree node: b& merges node bits counted from the leading 1 (0 = keep)
 
 # --- weight / bias seeds and boxes --------------------------------------
-Number W0,    1,0!010111101011111   # initial w (weight of p1), /32768
+Number W0,    1,0!011001001010100   # initial w (weight of p1), /32768
 Number Wclip, 1,0!001010110001   # |W| box in logit coordinates, /256
 Number Bclip, 1,0!01101101100   # |b| box, /256
 Number Pmin,  1,0!101001111100011   # input probability clip, /(SCALE<<16)
@@ -76,7 +76,7 @@ Const 0
 
 # --- mixer log gain (sh_mix2.inc MIXG): z = exp(gamma)*(w*s1+(1-w)*s2) + b,
 # gamma in +-GBOX/256; its ParamUpdater, cloned from the bias's
-Number GBOX,  1,0!0100100100
+Number GBOX,  1,0!1001001000
 Number M1g,   1,0!1111111111111111111
 Number M2g,   1,0!00000000000000000
 Number NWg,   1,0!11111101000001100000
@@ -95,13 +95,20 @@ Const 0
 # E0G/4096) is also the cap of the diagonal; process noise EQ*/2^30 per event;
 # EKS/256 gain scale; EKBP, EKWP, EKGP /4096: precisions of the pseudo-observations
 # b = 0, W = WX0, gamma = 0 per event
-Number E0W,   1,0!000100110100
-Number E0B,   1,0!000100111010
-Number E0G,   1,0!000100111011
+Number E0W,   1,0!000100100001
+Number E0B,   1,0!000101001110
+Number E0G,   1,0!000100010101
 Number EQW,   1,0!0000000110010101
-Number EQB,   1,0!0000000000001001
-Number EQG,   1,0!000101111111
-Number EKS,   1,0!01000100000
-Number EKBP,  1,0!0010111101
+Number EQB,   1,0!0000000000000011
+Number EQG,   1,0!000100100000
+Number EKS,   1,0!01001000010
+Number EKBP,  1,0!0010000110
 Number EKWP,  1,0!0000000000
-Number EKGP,  1,0!0100101001
+Number EKGP,  1,0!0010101110
+
+# --- MRF (sh_mixrow.inc, -DMRF): one Kalman filter per row of 4 M0 cells;
+# exchangeable prior across the row (MRF 1: the 4 cells of one c2, node),
+# correlation /256 for W, b, gamma; fitted in 2g with the filter's knobs above
+Number MRRW,  1,0!01001000
+Number MRRB,  1,0!10101000
+Number MRRG,  1,0!10001000

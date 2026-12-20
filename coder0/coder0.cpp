@@ -92,7 +92,14 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2f (2026-12): full refit, R2-RESULTS.md sec.0.  Same code; three optv
+// 068r2g (2026-12): M0 row round, R2-RESULTS.md sec.0.  MRF: the mixer
+// cells' (W, b, gamma) learned by one Kalman filter per row of the 4 cells
+// that differ only in c1>>6 (sh_mixrow.inc), 12x12 covariance, exchangeable
+// prior (rho W 0.28, b 0.66, gamma 0.53); each cell predicts from its own
+// theta.  275377/257493/535275 = 1067391, -1508 vs. 2f, -1.61% vs. 068;
+// holdout -2063.  rho = 0 is the 2f per-cell filter (1068898, rounding).
+// -------------------------------------------------------------
+// 068r2f (2026-12): full refit, R2-RESULTS.md sec.0f.  Same code; three optv
 // passes over the 142 live knobs of C0 C1 S0 M0 (11 widened by a bit):
 // 275340/258284/535275 = 1068899, -1289 vs. 2e, -1.47% vs. 068; holdout
 // (topics.py, bash, make) -1520.
@@ -495,6 +502,9 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #ifndef CEKH
 #define CEKH 0           // ... h = e_o^2 (empirical Fisher) instead of pK(1-pK)
 #endif
+#ifndef MRF
+#define MRF 1            // M0: one Kalman filter per row of 4 cells: over c1>>6 (1), over c2 bits 5..6 (2)
+#endif
 #ifndef RKF
 #define RKF 1            // S0: one Kalman filter per row over the knots' ln K (1) and/or mw (2)
 #endif
@@ -684,6 +694,10 @@ typedef Mix2<CP_M0> Mix2_Cell;
 
 #include "MOD/sh_model-S0_h.inc"
 #include "MOD/sh_model-M0_h.inc"
+#if MRF
+#include "sh_mixrow.inc"
+static_assert( EKF && EKM == 0.0f && !EKL && EFG == 0.0f && !EKD && !MIXL && !MGT && !BXM && !MIXSH && !MIXAGE, "MRF: the plain mixer EKF path only" );
+#endif
 #include "MOD/sh_model-G0_h.inc"
 #include "MOD/sh_model-Q0_h.inc"
 #include "MOD/sh_model-T0_h.inc"
@@ -713,6 +727,9 @@ C1_T C1;           // the C1 cells: C1.C1_tbl[C1_MakeCx(..)]
 
 S0_T S0;           // the SSE cells, NB per context: row at S0.S0_tbl[S0_MakeCx(..)*CP_S0::NB]
 M0_T M0;           // the mixer cells: M0.M0_tbl[context]
+#if MRF
+static MixRowKF* MRK;   // MRF: the M0 row filters
+#endif
 
 int main( int argc, char** argv ) {
   uint f_DEC, i, c=0, f_len, f_pos, cxt, bit=0, p;
@@ -759,6 +776,9 @@ int main( int argc, char** argv ) {
   M0.M0_Init(); for( i=0; i<uint(M0_Cx_Volume); i++ ) M0.M0_tbl[i].Init();
   S0.S0_Init(); for( i=0; i<uint(S0_Cx_Volume); i++ ) S0_SSE::Init( &S0.S0_tbl[ qword(i)*CP_S0::NB ] );
 #if RKF
+#if MRF
+  MRK = new MixRowKF[M0_Cx_Volume/4]; for( i=0; i<uint(M0_Cx_Volume/4); i++ ) MRK[i].Init();
+#endif
   static RowKF* S0K = new RowKF[S0_Cx_Volume]; for( i=0; i<uint(S0_Cx_Volume); i++ ) S0K[i].Init();
 #endif
 
@@ -830,6 +850,12 @@ int main( int argc, char** argv ) {
       uint ox = C0_MakeCx(c2, last_c, cxt);    // C0 cell
       uint oy = C1_MakeCx(c2, last_c, cxt);    // C1 cell
       uint mx = M0_MakeCx(c2, last_c, cxt);    // mixer cell
+#if MRF
+      int mra; MixRowKF& mrow = MRK[ MixRowKF::RowOf( mx, mra ) ];   // MRF: the row record holds the cell
+      if( cxt < 128 ) for( uint nb=0; nb<2; nb++ ) {   // the next bit's two candidate rows
+        int t; MRK[ MixRowKF::RowOf( M0_MakeCx(c2, last_c, cxt*2 + nb), t ) ].Prefetch();
+      }
+#endif
       const uint s0row = S0_MakeCx(last_c, cxt);
       SSE_Cell* sr = &S0.S0_tbl[ qword(s0row) * CP_S0::NB ];   // SSE row: its NB cells
 #if CSH
@@ -868,6 +894,8 @@ int main( int argc, char** argv ) {
       Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].MixS( z0in, z1in, MS[cxt], mag );
 #elif MIXSH
       Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].MixS( z0in, z1in, MS[cxt] );
+#elif MRF
+      Mix2_Cell::Pred      pm  = mrow.Cell( mra ).Mix( z0in, z1in );
 #else
       Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].Mix( z0in, z1in );
 #endif
@@ -951,6 +979,8 @@ int main( int argc, char** argv ) {
       M0.M0_tbl[mx].UpdateS( bit, pm, e_m, MS[cxt], mag );
 #elif MIXSH
       M0.M0_tbl[mx].UpdateS( bit, pm, e_m, MS[cxt] );
+#elif MRF
+      mrow.Update( mra, bit, pm, e_m, pf * (1.0f - pf) * dzf * dzf );
 #else
       M0.M0_tbl[mx].Update( bit, pm, e_m, pf * (1.0f - pf) * dzf * dzf );
 #endif
@@ -987,7 +1017,7 @@ int main( int argc, char** argv ) {
   }
 
   if( f_DEC==0 ) rc.FinishEncode();
-#ifdef MDIAG
+#if defined(MDIAG) && !MRF   // (MRF keeps the cells in its row records, not in M0)
   {   // -DMDIAG: mixer cell statistics (cells with age > 0), weighted by cells and by age
     double nc=0, na=0, wl=0, wh=0, bl=0, bh=0, gl=0, gh=0, aw=0, ab=0, ag=0;
     int hw[21]={0}, hb[21]={0}, hg[21]={0}, ha[12]={0};

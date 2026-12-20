@@ -14,7 +14,7 @@
 // The cells' own K / mw Newton steps are off for S0 while RKF holds them.
 // Default (2e): RKF 1, rho 0, q at its floor, mw on its Newton step;
 // 1070188 vs. 1070609 (R2-RESULTS.md sec.0e).  Forgetting (S0_RKL) diverges.
-// 2f refit: P0 0.042, RKS 2.04 (sec.0).
+// 2f refit: P0 0.042, RKS 2.04 (sec.0f).
 // -------------------------------------------------------------
 
 struct RowKF {
