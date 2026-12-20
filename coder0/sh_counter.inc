@@ -14,6 +14,28 @@ struct RTRLState {
 };
 
 
+#ifdef CDIAG
+// -DCDIAG: per bundle (C0 C1 S0) and age bucket (0, 1-3, 4-31, 32-1023, 1024+):
+// E[J^2], E[|step|] of u, v, x, y and E[h], E[g]; printed at exit
+struct CDiagAcc {
+  double n[3][5], j2[3][5][4], st[3][5][4], h[3][5], gw[3][5];
+  ~CDiagAcc() {
+    const char* nm[3] = { "C0", "C1", "S0" };
+    for( int b=0; b<3; b++ ) for( int a=0; a<5; a++ ) if( n[b][a] > 0 ) {
+      double c = n[b][a];
+      fprintf( stderr, "%s age%d n %.0f | J2 u %.3g v %.3g x %.3g y %.3g | step u %.3g v %.3g x %.3g y %.3g | h %.3g g %.3g\n", nm[b], a, c,
+        j2[b][a][0]/c, j2[b][a][1]/c, j2[b][a][2]/c, j2[b][a][3]/c, st[b][a][0]/c, st[b][a][1]/c, st[b][a][2]/c, st[b][a][3]/c, h[b][a]/c, gw[b][a]/c );
+    }
+  }
+};
+static CDiagAcc cdiag;
+#endif
+
+// CEKF (068r2d): per bundle, the cell's (u, v, mw logit, ln K) -- or the
+// subset CEKFP -- can be learned by an extended Kalman filter in place of
+// the Newton steps (C_Update, before 2.1); its covariance takes the slots
+// those steps leave unused.  Default: C1's mw and ln K.  R2-RESULTS.md sec.0.
+
 // Counter<CP>: one adaptive binary probability cell.  CP is a parameter
 // bundle made by config.hpp (CP_C0 for the order-1 model, CP_S0 for the SSE
 // cells): it carries the four ParamUpdater configs and every derived
@@ -46,6 +68,9 @@ template<class CP> struct Counter {
   ParamUpdater<Config_V>  wr1_state;
   ParamUpdater<Config_MW> mw_state;
   ParamUpdater<Config_K>  k_state;
+#if CEKF && CEKFX
+  float Pk[10];   // CEKFX: the covariance in its own slots (screening layout, +40 B)
+#endif
 
   // What PredictF() computes and C_Update() needs back.  The caller keeps it
   // between the two calls (per-query state), so nothing is stored in the
@@ -108,11 +133,46 @@ template<class CP> struct Counter {
     rt.m[0] = rt.m[1] = 0.0f;
 #endif
     if( R0MASK & CP::BIT ) { k_state.R = R0K; mw_state.R = R0M; }
+#if CEKF
+    if( CEKF & CP::BIT ) {
+      const float P[10] = { CP::EKP0U, 0.0f, 0.0f, 0.0f, CP::EKP0V, 0.0f, 0.0f, CP::EKP0M, 0.0f, CP::EKP0K };
+      ekf_put( P );
+    }
+#endif
   } 
 
   void Init() {
     InitN( CP::F0_P0, CP::F0_P1 );
   }
+
+#if CEKF
+ #if CEKFX
+  float& Pk_( int i ) { return Pk[i]; }
+  float  Pk_( int i ) const { return Pk[i]; }
+ #else
+  float& Pk_( int i ) { static float d; return d; }
+  float  Pk_( int i ) const { return 0.0f; }
+ #endif
+  // CEKF: the 4x4 covariance of (u, v, x, y) lives in the slots that the
+  // Newton updater and the second-order traces leave unused under it:
+  // rt.ww (4 floats) and the D, R of u, v and mw (6); upper triangle
+  // uu uv ux uy vv vx vy xx xy yy
+  void ekf_get( float* P ) const {
+    if( CEKFX ) { for( int i=0; i<10; i++ ) P[i] = Pk_(i); return; }
+    if( !(CEKFP & 1) ) {   // mw and/or K only: their 2x2 block in the D, R of mw and K
+      for( int i=0; i<10; i++ ) P[i] = 0.0f;
+      P[7] = mw_state.D; P[8] = mw_state.R; P[9] = k_state.D; return;
+    }
+    P[0] = rt.ww[0][0]; P[1] = rt.ww[0][1]; P[2] = rt.ww[1][0]; P[3] = rt.ww[1][1];
+    P[4] = wr0_state.D; P[5] = wr0_state.R; P[6] = wr1_state.D; P[7] = wr1_state.R; P[8] = mw_state.D; P[9] = mw_state.R;
+  }
+  void ekf_put( const float* P ) {
+    if( CEKFX ) { for( int i=0; i<10; i++ ) Pk_(i) = P[i]; return; }
+    if( !(CEKFP & 1) ) { mw_state.D = P[7]; mw_state.R = P[8]; k_state.D = P[9]; return; }
+    rt.ww[0][0] = P[0]; rt.ww[0][1] = P[1]; rt.ww[1][0] = P[2]; rt.ww[1][1] = P[3];
+    wr0_state.D = P[4]; wr0_state.R = P[5]; wr1_state.D = P[6]; wr1_state.R = P[7]; mw_state.D = P[8]; mw_state.R = P[9];
+  }
+#endif
 
   // Current logistic scale
   float cur_K() const { return expf(k_state.val); }
@@ -178,6 +238,10 @@ template<class CP> struct Counter {
     // one.  Making that case a no-event changed nothing on the corpus.)
     const float p_o = bit ? pK : 1.0f - pK;
     const float e_o = sign * p_o;
+#ifdef CDIAG
+    const uint age0 = age - 1;
+    const float th0[4] = { wr0_state.val, wr1_state.val, mw_state.val, k_state.val };
+#endif
     const float ee   = (1.0f - CP::E2E)   * e_o - CP::E2E   * ef;   // mw and K
     const float eeuv = (1.0f - CP::E2Euv) * e_o - CP::E2Euv * ef;   // the u/v axes
     const float c2 = 1.0f - 2.0f * pK;
@@ -272,10 +336,55 @@ template<class CP> struct Counter {
     const float h_u = h_d, h_v = h_d;
 #endif
 
+    const float wR = (SQW & CP::BIT) ? g * g : g;
+    const bool ekf = (CEKF & CP::BIT) != 0;
+    // CEKFP: which parameters the filter takes (u and v 1, mw 2, K 4); the
+    // others keep their Newton updaters (needs CEKFX unless all three)
+    const bool ekfuv = ekf && (CEKFP & 1), ekfm = ekf && (CEKFP & 2), ekfk = ekf && (CEKFP & 4);
+#if CEKF
+    if( ekf ) {
+      // CEKF: one extended-Kalman step on theta = (u, v, x, y), J = dz/dtheta
+      // (u, v through the RTRL traces), the descent gradient with the
+      // axes' own E2E blends, h = pK(1-pK) per unit event weight g:
+      //   P += g*diag(q), capped at P0;  theta += EKSC*g*P*grad/(1 + g*h*J'PJ);
+      //   P -= g*h*P*J*J'P/(1 + g*h*J'PJ).  The boxes clamp; DIAMP follows.
+      const float dpm = CP::mwP0 - q0;
+      const float f1m = CP::MWspan * mws * (1.0f - mws);
+      const float J[4] = { ekfuv ? g_u : 0.0f, ekfuv ? g_v : 0.0f, ekfm ? dz_dpmix * dpm * f1m : 0.0f, ekfk && fabsf(pr.stP) >= CP::stP_min ? pr.z : 0.0f };
+      const float E[4] = { eeuv, eeuv, ee, ee };
+      static const int ix[4][4] = { {0,1,2,3}, {1,4,5,6}, {2,5,7,8}, {3,6,8,9} };
+      float P[10]; ekf_get( P );
+      if( CEFG != 0.0f ) {   // CEFG: exponential forgetting, P *= 1 + CEFG*g while the diagonal stays under P0
+        const float f = 1.0f + CEFG * g;
+        if( P[0]*f <= CP::EKP0U && P[4]*f <= CP::EKP0V && P[7]*f <= CP::EKP0M && P[9]*f <= CP::EKP0K ) for( int i=0; i<10; i++ ) P[i] *= f;
+      }
+      P[0] = fminf( P[0] + CP::EKQU * g, CP::EKP0U ); P[4] = fminf( P[4] + CP::EKQV * g, CP::EKP0V );
+      P[7] = fminf( P[7] + CP::EKQM * g, CP::EKP0M ); P[9] = fminf( P[9] + CP::EKQK * g, CP::EKP0K );
+      float q[4], pg[4], s = 0.0f;
+      for( int i=0; i<4; i++ ) {
+        float a = 0.0f, c = 0.0f;
+        for( int j=0; j<4; j++ ) { const float pij = P[ix[i][j]]; a += pij * J[j]; c += pij * (E[j] * J[j]); }
+        q[i] = a; pg[i] = c;
+      }
+      for( int i=0; i<4; i++ ) s += J[i] * q[i];
+      const float hh = g * ( CEKH ? e_o * e_o : pK * (1.0f - pK) );   // CEKH: empirical Fisher
+      const float k  = 1.0f / (1.0f + hh * fmaxf( s, 0.0f ));
+      const float ks = CP::EKSC * g * k, hk = hh * k;
+      if( ekfuv ) {
+        wr0_state.val = clamp( wr0_state.val + pg[0] * ks, CP::UVLO, CP::UVHI );
+        wr1_state.val = clamp( wr1_state.val + pg[1] * ks, -CP::UV_VH, CP::UV_VH );
+      }
+      if( ekfm ) mw_state.val = clamp( mw_state.val + pg[2] * ks, CP::MWXLO, CP::MWXHI );
+      if( ekfk ) k_state.val  = clamp( k_state.val  + pg[3] * ks, CP::KYLO, CP::KYHI );
+      for( int i=0; i<4; i++ ) for( int j=i; j<4; j++ ) P[ix[i][j]] -= hk * q[i] * q[j];
+      P[0] = fmaxf( P[0], 1e-12f ); P[4] = fmaxf( P[4], 1e-12f ); P[7] = fmaxf( P[7], 1e-12f ); P[9] = fmaxf( P[9], 1e-12f );
+      ekf_put( P );
+    }
+#endif
+    if( !ekfuv ) {
     // 2.1 UV2X2 + XHESS + RAYCL: one EMA cross term, 2x2 Newton solve with
     // det guard (or P11 CSHRK soft shrink), joint direction-preserving
     // trust region. Reduces to the diagonal path when the guard trips.
-    const float wR = (SQW & CP::BIT) ? g * g : g;
     wr0_state.Accum(eeuv * g_u, e_o * g_u, (UVHB & CP::BIT) ? h_u : h_d, g, (RGUV & CP::BIT) != 0, wR, (GCLB & CP::BIT) ? GCLU : 0.0f);
     wr1_state.Accum(eeuv * g_v, e_o * g_v, (UVHB & CP::BIT) ? h_v : h_d, g, (RGUV & CP::BIT) != 0, wR, (GCLB & CP::BIT) ? GCLV : 0.0f, (LVB & CP::BIT) ? LVL : 1.0f);
     if( PRB & CP::BIT ) {
@@ -322,6 +431,7 @@ template<class CP> struct Counter {
         wr1_state.Apply(wr1_state.StepRaw(), -CP::UV_VH, CP::UV_VH, Config_V::stepMax * agv, (AWUV & CP::BIT) ? AWF : 1.0f);
       }
     }
+    }   // !ekfuv
 
     // 2.2 DIAMP: replace the two independent boxes by the clamp in original
     // (ln wr0, ln wr1) coordinates + back-rotation; kills the corner where
@@ -343,6 +453,7 @@ template<class CP> struct Counter {
     // code -- OPT_MKCPL=0, tested as a loss, see the header notes -- and is
     // not carried into the template.)
 
+    if( !ekfm ) {
     // --- 2. Update MW parameter ---
     float dpmix_dmw = CP::mwP0 - q0;
     float dz_dmw = dz_dpmix * dpmix_dmw;
@@ -363,6 +474,8 @@ template<class CP> struct Counter {
                       Config_MW::stepMax * (1.0f + CP::AGAm * agds));
     }
 
+    }   // !ekfm
+    if( !ekfk ) {
     // --- 3. Update K parameter ---
     const float stP = pr.stP;   // st(p_mix), from PredictF()
     if( fabsf(stP)>=CP::stP_min ) {
@@ -377,6 +490,21 @@ template<class CP> struct Counter {
     }
 
 
+    }   // !ekfk
+
+#ifdef CDIAG
+    {
+      int bi = CP::BIT==1 ? 0 : CP::BIT==2 ? 1 : CP::BIT==4 ? 2 : -1;
+      if( bi >= 0 ) {
+        int ab = age0==0 ? 0 : age0<4 ? 1 : age0<32 ? 2 : age0<1024 ? 3 : 4;
+        float f1m = CP::MWspan * mws * (1.0f - mws);
+        float J[4] = { g_u, g_v, dz_dpmix * (CP::mwP0 - q0) * f1m, fabsf(pr.stP)>=CP::stP_min ? pr.z : 0.0f };
+        float th1[4] = { wr0_state.val, wr1_state.val, mw_state.val, k_state.val };
+        cdiag.n[bi][ab] += 1; cdiag.h[bi][ab] += pK*(1.0f-pK); cdiag.gw[bi][ab] += g;
+        for( int i=0; i<4; i++ ) { cdiag.j2[bi][ab][i] += J[i]*J[i]; cdiag.st[bi][ab][i] += fabsf(th1[i]-th0[i]); }
+      }
+    }
+#endif
     // --- 4. Update the derivative states for the NEXT cycle using NEW parameter weights ---
     {
       const float su = (sh && (CSH&4)) ? sh->u.val : 0.0f, sv = (sh && (CSH&4)) ? sh->v.val : 0.0f;
@@ -427,17 +555,16 @@ template<class CP> struct Counter {
       dw[i][j]  = inj ? n[i] * g * sfj[j] : 0.0f;
       dww[i][j] = inj ? 2.0f * rt.w[i][j] * g * sfj[j] : 0.0f;
     }
-    for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) {
-      rt.ww[i][j] = rt.ww[i][j] * rn[i][j] - dww[i][j];
-      rt.w[i][j]  = rt.w[i][j]  * rn[i][j] - dw[i][j];
-    }
+    const bool wwfree = ekf && !CEKFX && (CEKFP & 1);   // ww holds P
+    if( !wwfree ) for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) rt.ww[i][j] = rt.ww[i][j] * rn[i][j] - dww[i][j];
+    for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) rt.w[i][j] = rt.w[i][j] * rn[i][j] - dw[i][j];
 
     // --- 5. Update n0 and n1 model values ---
     const float cnt[2] = { (1.0f - float(bit)) * g, float(bit) * g };
     for( int i=0; i<2; i++ ) n[i] = n[i] * ret[i] + cnt[i];
 
     // the RTRL leaks (clamped to [0,1] in the bundle)
-    for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) { rt.w[i][j] *= CP::leakage1; rt.ww[i][j] *= CP::leakage2; }
+    for( int i=0; i<2; i++ ) for( int j=0; j<2; j++ ) { rt.w[i][j] *= CP::leakage1; if( !wwfree ) rt.ww[i][j] *= CP::leakage2; }
 #if UVHX >= 2
     for( int i=0; i<2; i++ ) rt.m[i] *= CP::leakage2;
 #endif

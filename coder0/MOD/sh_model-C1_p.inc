@@ -76,12 +76,21 @@ static const int C1_AGAm = (1060+0) * (1);
 static const int C1_AGAk = (59+0) * (1);
 static const int C1_AGB = (259+0) * (1);
 static const int C1_AGBuv = (332+0) * (1);
-static const int C1_E2E = (256+0) * (1);
+static const int C1_E2E = (238+0) * (1);
 static const int C1_E2Euv = (202+0) * (1);
 static const int C1_SURPA = (0+0) * (1);
 static const int C1_SURPB = (0+0) * (1);
 static const int C1_PC0 = (0+0) * (1);
 static const int C1_PC1 = (0+0) * (1);
+static const int C1_EP0U = (6720+0) * (1);
+static const int C1_EP0V = (7376+0) * (1);
+static const int C1_EP0M = (245760+0) * (1);
+static const int C1_EP0K = (1392+0) * (1);
+static const int C1_EQU = (48792+0) * (1);
+static const int C1_EQV = (33+0) * (1);
+static const int C1_EQM = (428+0) * (1);
+static const int C1_EQK = (50837+0) * (1);
+static const int C1_EKSC = (864+0) * (1);
 
 
 

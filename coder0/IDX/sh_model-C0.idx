@@ -154,3 +154,19 @@ Const 0
 # additive pseudo-counts of the cell's q0 = (n0+PC0)/(n0+n1+PC0+PC1), /1024
 !Number PC0,    1,0!000000000000
 !Number PC1,    1,0!000000000000
+
+Const 0
+
+# --- CEKF (sh_counter.inc, -DCEKF bundle mask): extended Kalman filter on the
+# cell's (u, v, mw logit, ln K): theta += EKSC*P*grad/(1 + g*h*J'PJ),
+# P -= g*h*P*J*J'P/(1 + g*h*J'PJ), h = pK(1-pK); P0 = diag(EP0*)/65536 is
+# also the cap of the diagonal; process noise EQ*/2^30 per event; EKSC/256
+Number EP0U,  1,0!00000100110101110110
+Number EP0V,  1,0!00000101011011101111
+Number EP0M,  1,0!00010001000000000000
+Number EP0K,  1,0!00000000000010111010
+Number EQU,   1,0!1001001100100000
+Number EQV,   1,0!0000000000000011
+Number EQM,   1,0!0000000001101011
+Number EQK,   1,0!0000000000000001
+Number EKSC,  1,0!001101001000

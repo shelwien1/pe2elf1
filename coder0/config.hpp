@@ -60,6 +60,9 @@ struct CP_NAME {
   // error chained to this cell.
   static const float E2E;      // mw and K
   static const float E2Euv;    // the u/v axes
+  // CEKF (sh_counter.inc): Kalman filter on (u, v, mw logit, ln K) -- prior
+  // variances (also the cap of the diagonal), process noise per event, gain scale
+  static const float EKP0U, EKP0V, EKP0M, EKP0K, EKQU, EKQV, EKQM, EKQK, EKSC;
   // surprise-scaled retention (hit / miss count), and the miss-rate top
   static const float SURPA, SURPB, MISSHI;
   static const float PC0, PC1;   // additive pseudo-counts of q0
@@ -223,6 +226,15 @@ set AGiB   = 16.0f/float(CPX(AGB) < 1 ? 1 : CPX(AGB));   // never divides by 0
 set AGiBuv = 16.0f/float(CPX(AGBuv) < 1 ? 1 : CPX(AGBuv));
 set E2E    = clamp( float(CPX(E2E))/256, 0.0f, 1.0f );
 set E2Euv  = clamp( float(CPX(E2Euv))/256, 0.0f, 1.0f );
+set EKP0U  = fmaxf( float(CPX(EP0U)) / 65536, 1e-9f );
+set EKP0V  = fmaxf( float(CPX(EP0V)) / 65536, 1e-9f );
+set EKP0M  = fmaxf( float(CPX(EP0M)) / 65536, 1e-9f );
+set EKP0K  = fmaxf( float(CPX(EP0K)) / 65536, 1e-9f );
+set EKQU   = float(CPX(EQU)) / float(1<<30);
+set EKQV   = float(CPX(EQV)) / float(1<<30);
+set EKQM   = float(CPX(EQM)) / float(1<<30);
+set EKQK   = float(CPX(EQK)) / float(1<<30);
+set EKSC   = float(CPX(EKSC)) / 256;
 set SURPA  = float(CPX(SURPA))/256;
 set PC0    = float(CPX(PC0))/1024;
 set PC1    = float(CPX(PC1))/1024;

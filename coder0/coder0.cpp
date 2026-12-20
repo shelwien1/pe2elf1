@@ -92,7 +92,14 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2c (2026-12): mixer round, R2-RESULTS.md sec.0.  Same model; the
+// 068r2d (2026-12): counter round, R2-RESULTS.md sec.0.  CEKF: a per-cell
+// extended Kalman filter for a counter's (u, v, mw logit, ln K), P in the
+// slots the Newton step leaves unused (cell stays 96 B).  Default: C1's mw
+// and ln K only (CEKF 2, CEKFP 6): 275565/258895/536149 = 1070609, -243 vs.
+// 2c.  On C0 and S0, and with u/v in the filter, it loses after fitting;
+// forgetting CEFG and empirical Fisher CEKH are off.
+// -------------------------------------------------------------
+// 068r2c (2026-12): mixer round, R2-RESULTS.md sec.0c.  Same model; the
 // mixer cell learns (W, b, gamma) with an extended Kalman filter (EKF,
 // ECM: h = the Fisher information of the blended E2E objective) in place of
 // its three ParamUpdaters; pseudo-observations b = 0 and gamma = 0 replace
@@ -461,6 +468,21 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #endif
 #ifndef AHI
 #define AHI 2.0f
+#endif
+#ifndef CEKF
+#define CEKF 2           // counters: extended Kalman filter on (u, v, mw, K): C0 1, C1 2, S0 4
+#endif
+#ifndef CEKFP
+#define CEKFP 6          // ... parameters in the filter: u,v 1, mw 2, K 4
+#endif
+#ifndef CEKFX
+#define CEKFX 0          // ... covariance in its own slots (screening; required unless CEKFP 7)
+#endif
+#ifndef CEFG
+#define CEFG 0.0f       // ... exponential forgetting of P per unit event
+#endif
+#ifndef CEKH
+#define CEKH 0           // ... h = e_o^2 (empirical Fisher) instead of pK(1-pK)
 #endif
 #ifndef CJ
 #define CJ 0             // C0 (1), C1 (2): own error from the mixer output (joint loss)

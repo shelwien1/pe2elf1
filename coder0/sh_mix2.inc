@@ -19,7 +19,7 @@
 // objective in z (ECM):  P += diag(q), capped at the prior P0;
 // theta += EKS*P*J*e/(1 + h*J'PJ);  P -= h*P*J*J'P/(1 + h*J'PJ); then the
 // pseudo-observations b = 0, gamma = 0 (precisions EKBP, EKGP).  The
-// ParamUpdaters keep only val; their D, R are unused.  R2-RESULTS.md sec.0.
+// ParamUpdaters keep only val; their D, R are unused.  R2-RESULTS.md sec.0c.
 //
 // Like Counter, the cell holds model state only: Mix() returns what
 // Update() needs in a Pred the caller keeps, and the table of cells is the

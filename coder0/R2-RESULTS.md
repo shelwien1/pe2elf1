@@ -4,9 +4,93 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2c — mixer: Kalman-filter updater (default build)
+## 0. Round 2d — counters: Kalman filter (default build)
 
-Default build since 2c. Model, inputs, contexts and coder are unchanged from 2b. The change is how each mixer cell `M0[c2, c1>>6, node]` learns its weight logit W, bias b and log gain γ.
+Default build since 2d. C1's mw and ln K are learned by a per-cell 2×2 Kalman filter; everything else is as in 2c (§0c). The C0 and S0 counters stay on their Newton updaters, because the filter lost there.
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2c |
+|---|---:|---:|---:|---:|---:|---:|
+| 2c default | 275,578 | 258,949 | 536,325 | 1,070,852 | −1.29% | — |
+| **C1 mw, ln K on the filter: default** | **275,565** | **258,895** | **536,149** | **1,070,609** | **−1.32%** | **−243 (−0.02%)** |
+
+- **Control.** The 2c updater with C1_E2E at the filter's fitted value (0.93 instead of 1.0) gives 1,070,947 (+95). So the −243 comes from the filter, not from the E2E change.
+- **Checks.** Round trip OK on all three files, and the tuning and shipping builds give identical streams. `-DCEKF=0` with the 2c constants gives 1,070,852.
+- **Cost.** Speed is unchanged (book1wcc 4.6–4.9 s each way). Memory is unchanged: P sits in slots the Newton step no longer uses, and the cell stays 96 B.
+
+### 0.1 The filter
+
+Each cell holds θ = (u, v, x, y):
+- u, v: the rotated log decay rates;
+- x: the mw logit;
+- y: ln K.
+
+The Jacobian J = dz/dθ:
+- u, v: through the RTRL traces (the same g_u, g_v the Newton step uses);
+- x: K·st′(p_mix)·(mwP0 − q0)·span·σ(1−σ);
+- y: z.
+
+Per event of weight g:
+
+1. P += g·diag(q), with the diagonal capped at P0.
+2. θ += κ·g·P·∇ / (1 + g·h·JᵀPJ). ∇ is the descent gradient with each axis's own E2E blend (E2Euv for u, v; E2E for x, y), and h = pK(1−pK).
+3. P −= g·h·P·J·JᵀP / (1 + g·h·JᵀPJ). The boxes clamp, then DIAMP runs as before.
+
+Where P is stored:
+- Full filter (10 floats): in the second-order traces rt.ww and the D, R of u, v and mw.
+- mw/K-only filter (3 floats): in the D, R of mw and the D of K, while u and v keep their Newton step and traces.
+
+Switches: `CEKF` is the bundle mask (C0 1, C1 2, S0 4) and `CEKFP` the parameter mask (u,v 1; mw 2; K 4). The defaults are CEKF 2, CEKFP 6.
+
+Fitted constants for the C1 default:
+
+| quantity | value |
+|---|---|
+| P0 for mw, ln K | 3.75, 0.021 |
+| q for mw, ln K | 4.0e-7, 4.7e-5 |
+| κ (gain scale) | 3.4 |
+| E2E | 0.93 |
+
+### 0.2 Per bundle
+
+Each filter was fitted with optv on its constants plus that bundle's E2E/E2Euv (2–3 passes, OPT_SCAN 2–3). Δ is on book1+wcc386 against 534,527:
+
+| bundle | filter on (u, v, mw, ln K) | filter on (mw, ln K) |
+|---|---:|---:|
+| C0 | +575 | +166 |
+| C1 | −18 | −67 (all three files: −243) |
+| S0 | +245 | +292 |
+
+**Before fitting** (all three files, vs 1,070,852):
+- Hand-set constants: C0 +4,775 (+1,655 at best after a scale/gain scan), C1 +3,065, S0 +9,371.
+- Unfitted C0 parameter subsets: u,v +1,122; mw +365; K +614; mw+K +782.
+
+**Options on the partly fitted filter** (vs that filter, S0 and C1):
+- Exponential forgetting of P (CEFG, 1e-4 and 1e-3): +17…+421.
+- Empirical Fisher h = e_o² (CEKH): −3…+54.
+
+### 0.3 Reading
+
+- **The counters' Newton updaters were not leaning on one crutch the filter could replace,** unlike the mixer's boxes. They have momentum, a curvature EMA of about 5,000 events, hybrid curvature, a young-cell schedule with step multipliers up to 17×, a ray trust region and DIAMP.
+- **The filter's 1/n schedule is wrong for the counters.** The fitted gain scale κ is 3–5 in every bundle (mixer: 2.1), and process noise does not replace it. Counter parameters keep tracking non-stationary statistics.
+- **For u and v, J is a recurrent sensitivity.** It measures how the current counts depend on the whole decay history. Treating each event as an independent observation overstates the information, and P shrinks too fast.
+- **C1 is the one bundle where the filter pays,** and only for mw and ln K, where J is exact. C1 has 65k cells with many events each.
+
+### 0.4 Switches added in 2d
+
+| macro / knob | default | meaning |
+|---|---|---|
+| CEKF | 2 | counter Kalman filter, bundle mask: C0 1, C1 2, S0 4 |
+| CEKFP | 6 | parameters in the filter: u,v 1; mw 2; K 4 |
+| CEKFX | 0 | covariance in its own 40 B (screening only; for C0 it needs `-mcmodel=medium` and +670 MB) |
+| CEFG, CEKH | 0 | forgetting of P; empirical Fisher |
+| CDIAG | off | counter statistics: J² and step size by cell age |
+| EP0U EP0V EP0M EP0K, EQU EQV EQM EQK, EKSC (IDX, every counter bundle) | see 0.1 | P0 (/65536), q (/2³⁰), κ (/256) |
+
+C0 and S0 hold the filter constants of their full-filter runs. The E2E/E2Euv values of those runs are not imported, since the Newton step uses them.
+
+## 0c. Round 2c — mixer: Kalman-filter updater (default before 2d)
+
+Default build in 2c. Model, inputs, contexts and coder are unchanged from 2b. The change is how each mixer cell `M0[c2, c1>>6, node]` learns its weight logit W, bias b and log gain γ.
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2b |
 |---|---:|---:|---:|---:|---:|---:|
@@ -21,7 +105,7 @@ Default build since 2c. Model, inputs, contexts and coder are unchanged from 2b.
 - Round trip OK on all three files. The tuning and shipping builds give identical streams. `-DEKF=0 -DECM=0` with the 2b constants reproduces 1,077,652.
 - Speed: no measurable change. book1wcc compresses in 4.75–6.0 s on both builds and decompresses in 4.5–5.6 s; run-to-run noise on this machine is about ±10%. Peak memory goes from 1,546 to 1,552 MB.
 
-### 0.1 The change
+### 0c.1 The change
 
 **2b.** W, b and γ are each a ParamUpdater, a diagonal Newton step NW·D/(R+inc):
 - D is a gradient momentum over about 32 events; R is a curvature EMA over about 900 to 6,300 events.
@@ -53,7 +137,7 @@ Fitted constants (IDX M0):
 | E2E | 0.715 |
 | W0 | 0.37 |
 
-### 0.2 Ablations
+### 0c.2 Ablations
 
 Each row knocks one piece out of the build before the last refit pass (1,071,095).
 
@@ -67,7 +151,7 @@ Each row knocks one piece out of the build before the last refit pass (1,071,095
 | h = own p(1−p) only (ECM off) | +193 |
 | no process noise | +125 |
 
-### 0.3 Measured and dropped (code kept, off)
+### 0c.3 Measured and dropped (code kept, off)
 
 On the 2b updater, Δ vs 1,077,652 (noise floor about ±80):
 
@@ -96,7 +180,7 @@ Diagnostic (`-DMDIAG`, 2b):
 - W sat at a box for 22% (book1) and 11% (wcc386) of events.
 - Widening the 2b gain box lost, and widening it only for old cells was flat.
 
-### 0.4 Reading
+### 0c.4 Reading
 
 - 2b's boxes were doing the regularisation its updater lacked: they capped young cells' overshoot. The Kalman covariance does that per cell and per direction:
   - a young cell's P is the prior;
@@ -108,7 +192,7 @@ Diagnostic (`-DMDIAG`, 2b):
 - The parametrisation matters. The same filter on free weights (a1, a2, b) loses 7 kB. (W, γ) separates the blend ratio from the scale, and the two inputs are strongly correlated.
 - Next candidates for the same treatment: the S0 cells, whose interpolated pair is 2 parameters per row, and the counters' K and mw.
 
-### 0.5 Switches added in 2c
+### 0c.5 Switches added in 2c
 
 These are in coder0.cpp; with a switch off, the stream is identical to 2b's.
 
@@ -122,7 +206,7 @@ These are in coder0.cpp; with a switch off, the stream is identical to 2b's.
 | MIXL MLA, MGT MGS MGB | 0 | pool blend; confidence gate |
 | BXM BXK BXY BXT | 0 | age-scheduled boxes |
 | MDIAG | off | print mixer cell statistics |
-| M0 E0W E0B E0G, EQW EQB EQG, EKS, EKBP EKWP EKGP (IDX) | see 0.1 | P0 (/1024, γ /4096), q (/2³⁰), κ (/256), pseudo-observation precisions (/4096); also in the B0/B1 clones |
+| M0 E0W E0B E0G, EQW EQB EQG, EKS, EKBP EKWP EKGP (IDX) | see 0c.1 | P0 (/1024, γ /4096), q (/2³⁰), κ (/256), pseudo-observation precisions (/4096); also in the B0/B1 clones |
 
 With EKF on, M0's W/b/γ ParamUpdater knobs (M1*…NAG*), AGAw, AGAb, AGB and BPRI are not read. `-DEKF=0 -DECM=0` with the 2b IDX (commit 8fe6ec1) plus the EKF knob lines gives 1,077,652.
 

@@ -80,6 +80,15 @@ static const int C0_SURPA = (0+0) * (1);
 static const int C0_SURPB = (0+0) * (1);
 static const int C0_PC0 = (0+0) * (1);
 static const int C0_PC1 = (0+0) * (1);
+static const int C0_EP0U = (19830+0) * (1);
+static const int C0_EP0V = (22255+0) * (1);
+static const int C0_EP0M = (69632+0) * (1);
+static const int C0_EP0K = (186+0) * (1);
+static const int C0_EQU = (37664+0) * (1);
+static const int C0_EQV = (3+0) * (1);
+static const int C0_EQM = (107+0) * (1);
+static const int C0_EQK = (1+0) * (1);
+static const int C0_EKSC = (840+0) * (1);
 
 
 
