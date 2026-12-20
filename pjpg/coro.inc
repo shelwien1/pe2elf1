@@ -328,11 +328,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // so far at an offset the compressor picks, where it codes one
 // (JModel::mt_ibc()): screenshots of text, terminals and code 14
 // to 23 % smaller, of web pages 9 and 10 %.
+// 89: so does a block whose candidate the keys found, in its place, where
+// it codes one (whether, by the blocks to the left and above, how the
+// candidate was found and its nonzero AC values): screenshots of text and
+// terminals 27 to 37 % smaller, of code 17 and 21 %, of web pages 9 and
+// 11 %, charts 4 and 8 %.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
-// 84, 85's 85, 86's 86, 87's 87, 88's version 88).
-const u8 kVersion = 88, kVersionMin = 88;
+// 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's version 89).
+const u8 kVersion = 89, kVersionMin = 89;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

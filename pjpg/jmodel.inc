@@ -1111,7 +1111,8 @@ struct JModel : Model<f_DEC, LV> {
   // flag's: whether the block is its candidate's whole (mtcp_: coded so,
   // the rest of it not coded), the context of one not coded where the
   // block's whether it is is to be learnt (-1: none) and its candidate
-  // then (mt_bflag()); (version 88) mtk_ 4: by an offset (mt_ibc())
+  // then (mt_bflag()); (version 88) mtk_ 4: by an offset (mt_ibc(); from
+  // version 89 also in place of one the keys found)
   bool vmf_[4];
   JMtTab mtn_, mtp_;
   u32* mth_;
@@ -1133,7 +1134,8 @@ struct JModel : Model<f_DEC, LV> {
   // (mtmo_, mtmn_ of them) and the windows nearest a block (mt_isearch():
   // mtkx_, mtky_, mtkd_, mtkn_ of them); whether the block's candidate is
   // an offset's window (mtis_), that window's coefficients, and the
-  // offsets' counters (mt_ibc())
+  // offsets' counters (mt_ibc(): from version 89, 212 to 259 whether a
+  // block whose keys found a candidate takes an offset)
   i16* mtpx_;
   u8* mtiu_;
   i16* mtio_;
@@ -1143,7 +1145,7 @@ struct JModel : Model<f_DEC, LV> {
   sz mtevn_;
   bool mtis_;
   short mtib_[64];
-  u16 mti_[212][2];
+  u16 mti_[260][2];
   u32* vh(int c, int n) { return vh_ + ((sz)(c & 3) * 64 + (sz)n) * JH_N; }
   // (version 84, the DC's: a histogram of its values, jd_bin(), after
   // each component's 64)
@@ -1696,7 +1698,7 @@ struct JModel : Model<f_DEC, LV> {
     if (!mtpx_ || !mtiu_ || !mtio_) err_raise("out of memory: the match model's pixels");
     mtpl_ = c, mtP16_ = mtif_[c] >= 128 ? mtif_[c] : 0, mtX16_ = mtix_[c], mtmn_ = 0;
     mtdy_[0] = 0, mtdy_[1] = -8, mtdy_[2] = -16, mtdy_[3] = -24;
-    for (int i = 0; i < 212; i++) mti_[i][0] = mti_[i][1] = 32768;
+    for (int i = 0; i < 260; i++) mti_[i][0] = mti_[i][1] = 32768;
   }
   // the block's candidate, before it is coded
   void mt_pre(int c, int bx, int by) {
@@ -2152,8 +2154,31 @@ struct JModel : Model<f_DEC, LV> {
     free(px), free(hy), free(hx);
     return on ? (p16 ? p16 : 1) : 0;
   }
-  // a block's offset, its candidate (mtib_) where it takes one
-  void mt_ibc(const short* cur, int bx, int by) {
+  // a block's offset, its candidate (mtib_) where it takes one; (version
+  // 89) hasc: the keys found it a candidate (mtc_), which the window takes
+  // the place of where it takes one, its flag by how that was found (mtk_)
+  // and its nonzero AC values (none, below 8, more) too. (The compressor's:
+  // the windows as for a block with no candidate, the key's block's own
+  // too, of them that of least cost where it is below the candidate's
+  // distance in sixteenths and 128 more; none where the candidate is the
+  // block's. Eight drawn images 27.6 % smaller than where only a block
+  // with no candidate takes one; the window taken wherever it is below the
+  // candidate's distance, not only within 5/16 of the block's from none:
+  // 0.7 % larger; within 4/16 or 6/16, larger; wherever one is, 0.03 %
+  // larger, only below the candidate's distance 0.27 %; the flag by the
+  // blocks to the left and above alone 0.19 %, by how the candidate was
+  // found too 0.05 %; mtk_ 5 for such a window 0.16 %; the left and above
+  // blocks' offsets' windows for a block of distance below 3 from none
+  // 0.9 %; for a block with a candidate, the search's rows above 8 or 16,
+  // not 24: 0.14 % larger, the text at 75 compressed 10 to 14 % faster,
+  // code no faster; 512 pixels to each side 1.3 % larger. The windows at
+  // the lines' and characters' pitch's multiples alone, then those next to
+  // the 8 nearest: code compressed 1.9 times as fast, but 4.3 % larger,
+  // with the rows next to the multiples 2.8 %, the columns 1.7 %; the rows
+  // at the characters' pitch 16 windows at a time as at every column, then
+  // those at it taken: the same, code 23 % slower; the lines up to 64
+  // above, not to the top: the same, up to 32 0.3 % larger, 16 4.6 %)
+  void mt_ibc(const short* cur, int bx, int by, bool hasc) {
     const JPlane& P = pl[mtpl_];
     const int W = P.w * 8;
     const sz bi = (sz)by * (sz)P.w + (sz)bx, ba = bi - (sz)P.w;
@@ -2179,15 +2204,20 @@ struct JModel : Model<f_DEC, LV> {
       // every column, not at the characters' pitch, 0.25 % larger and 46 %
       // slower; by distance alone 0.11 % larger, by distance and 1/2 a bit
       // 0.18 %)
-      const i64 d0 = mt_idist(cur, nullptr);
+      const i64 d0 = mt_idist(cur, nullptr), dK = hasc ? mt_idist(cur, mtc_) : 0;
       i64 dL = (i64)1 << 40, dU = (i64)1 << 40;
       mtkn_ = 0;
-      if (d0 >= 3) {
-        int sd[20], ns = 0;
+      if (d0 >= 3 && (!hasc || dK)) {
+        int sd[22], ns = 0;
         if (lok) sd[2 * ns] = lx0, sd[2 * ns + 1] = ly0, ns++;
         if (ua && mt_iok(ax0, ay0, bx, by, W)) sd[2 * ns] = ax0, sd[2 * ns + 1] = ay0, ns++;
         for (int i = 0; i < mtmn_; i++) {
           const int ax = bx * 8 + mtmo_[2 * i], ay = by * 8 + mtmo_[2 * i + 1];
+          if (mt_iok(ax, ay, bx, by, W)) sd[2 * ns] = ax, sd[2 * ns + 1] = ay, ns++;
+        }
+        if (hasc && mtc_ >= P.coef && mtc_ < P.coef + (sz)P.w * P.h * 64) {
+          const sz kb = (sz)(mtc_ - P.coef) / 64;
+          const int ax = (int)(kb % (sz)P.w) * 8, ay = (int)(kb / (sz)P.w) * 8;
           if (mt_iok(ax, ay, bx, by, W)) sd[2 * ns] = ax, sd[2 * ns + 1] = ay, ns++;
         }
         mt_isearch(cur, mtpl_, mtpx_, bx, by, mtP16_ ? 24 : 64, mtP16_, mtX16_, kIbcK, 1024, sd, ns);
@@ -2218,13 +2248,20 @@ struct JModel : Model<f_DEC, LV> {
           const i64 s = mtkd_[i] * 16 + 4 * obits(mtkx_[i], mtky_[i]);
           if (s < bs) bs = s, bk = 3 + i;
         }
+      if (hasc && bs >= dK * 16 + 128) bk = -1;
       if (bk == 1) use = 1, x0 = lx0, y0 = ly0;
       else if (bk == 2) use = 1, x0 = ax0, y0 = ay0;
       else if (bk >= 3) use = 1, x0 = mtkx_[bk - 3], y0 = mtky_[bk - 3];
       same = use && lok && x0 == lx0 && y0 == ly0;
       sama = use && !same && aok && x0 == ax0 && y0 == ay0;
     }
-    if (!mt_bit(mti_[ul * 2 + ua], use)) return;
+    int uc = ul * 2 + ua;
+    if (hasc) {
+      int d = 0;
+      for (int i = 1; i < 64; i++) d += mtc_[i] != 0;
+      uc += 212 + (mtk_ & 3) * 12 + (d == 0 ? 0 : d < 8 ? 4 : 8);
+    }
+    if (!mt_bit(mti_[uc], use)) return;
     if (lok) same = mt_bit(mti_[4 + ua], ENC && same);
     if (!same && aok) sama = mt_bit(mti_[6 + ul], ENC && sama);
     if (same)
@@ -2300,10 +2337,10 @@ struct JModel : Model<f_DEC, LV> {
   // 0.01 % larger.) (Version 88: a block with no candidate, coded whole,
   // first takes an offset's window where the plane takes offsets and it
   // codes one, mt_ibc(); the flag is coded for it too: eight drawn images
-  // 0.09 % smaller)
+  // 0.09 % smaller; version 89: a block with a candidate too, in its place)
   void mt_bflag(short* cur, int bx, int by, int w, bool whole) {
     mtcp_ = false, mtbk_ = -1;
-    if (!mtc_ && whole && mtpx_) mt_ibc(cur, bx, by);
+    if (whole && mtpx_) mt_ibc(cur, bx, by, mtc_ != nullptr);
     if (!mtc_ || !whole) return;
     int d = 0;
     for (int i = 1; i < 64; i++) d += mtc_[i] != 0;
