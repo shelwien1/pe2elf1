@@ -1984,15 +1984,31 @@ struct JModel : Model<f_DEC, LV> {
         r >>= 1;
     return r;
   }
+#ifdef H264P_AVX2
+  // (mt_irow()'s) the errors of the row r of sixteen windows, from the row of the block's pixels b
+  // (each as 16 lanes): lo, hi of windows 0 to 3 and 8 to 11, 4 to 7 and 12 to 15
+  static INLINE void mt_irow16(const i16* r, const __m256i* b, __m256i& lo, __m256i& hi) {
+    lo = hi = _mm256_setzero_si256();
+    for (int j = 0; j < 8; j += 2) {
+      const __m256i d0 = _mm256_sub_epi16(_mm256_loadu_si256((const __m256i*)(r + j)), b[j]);
+      const __m256i d1 = _mm256_sub_epi16(_mm256_loadu_si256((const __m256i*)(r + j + 1)), b[j + 1]);
+      const __m256i u0 = _mm256_unpacklo_epi16(d0, d1), u1 = _mm256_unpackhi_epi16(d0, d1);
+      lo = _mm256_add_epi32(lo, _mm256_madd_epi16(u0, u0)), hi = _mm256_add_epi32(hi, _mm256_madd_epi16(u1, u1));
+    }
+  }
+#endif
   // (the compressor's) the squared errors of the windows at columns x0 to x1 of row y0 (e[x] that of
   // column x): each exact, or a part of it that is best or more. Sixteen windows at once, a row of
   // them at a time, till none is below best (in vectors: a screenshot of text compressed in 14 % less
   // time, one of code 5 %); where the row's windows' means wm are given, sixteen whose means are all
   // outside mlo to mhi (theirs best or more) skipped; where sm (no pixel's nor the block's magnitude
-  // above 8191), a row's errors in 16 bits, two pixels' at once (_mm256_madd_epi16). Of each sixteen,
+  // above 8191), a row's errors in 16 bits, two pixels' at once (_mm256_madd_epi16), the block's
+  // pixels bw (each as 16 lanes); where best is also below 2^31, the sums in 32 bits and up to 64
+  // sixteens at a time, a row of all of them at a time, each sixteen taken on or not without a branch
+  // (a screenshot of a web page compressed in 16 % less time, one of text 11 %). Of each sixteen,
   // gk whether any is below best (the e of those of which none is not written); the number of
   // sixteens, the windows after them each in e (best or more where its mean is outside)
-  static int mt_irow(const i16* px, const i32* bp, int x0, int x1, int y0, int W, u64 best, const int* ro, u64* e, const i16* wm, int mlo, int mhi, u8* gk, bool sm) {
+  static int mt_irow(const i16* px, const i32* bp, const i16* bw, int x0, int x1, int y0, int W, u64 best, const int* ro, u64* e, const i16* wm, int mlo, int mhi, u8* gk, bool sm) {
     int x = x0;
 #ifdef H264P_AVX2
     const __m256i wlo = _mm256_set1_epi16((short)mlo), whi = _mm256_set1_epi16((short)mhi);
@@ -2002,6 +2018,64 @@ struct JModel : Model<f_DEC, LV> {
     // their sums in 64, compared with best as signed numbers, the sign bit
     // flipped)
     const __m256i sg = _mm256_set1_epi64x((long long)0x8000000000000000ull), bs = _mm256_set1_epi64x((long long)(best ^ 0x8000000000000000ull));
+    if (sm && b32) {
+      // (a row's errors below 2^31, as best is: each window's sum kept at
+      // most best (one at best is above it already), best and a row's below
+      // 2^32; sl, sh windows 0 to 3 and 8 to 11, 4 to 7 and 12 to 15, as
+      // _mm256_unpacklo_epi16() and _mm256_unpackhi_epi16() order them.
+      // The sixteens with a window within the means, then of them those with
+      // one below best after each row, in cg, c2; their sums in s0)
+      const __m256i* bb = (const __m256i*)bw;
+      const int G = (x1 - x0 + 1) >> 4;
+      for (int g0 = 0; g0 < G; g0 += 64) {
+        const int g1 = g0 + 64 < G ? g0 + 64 : G;
+        int cg[64], n = 0;
+        for (int g = g0; g < g1; g++) {
+          int in = 1;
+          if (wm) {
+            const __m256i m = _mm256_loadu_si256((const __m256i*)(wm + x0 + 16 * g));
+            in = _mm256_movemask_epi8(_mm256_or_si256(_mm256_cmpgt_epi16(wlo, m), _mm256_cmpgt_epi16(m, whi))) != -1;
+          }
+          gk[g] = 0, cg[n] = g, n += in;
+        }
+        alignas(32) __m256i s0[128];
+        int c2[64], k = 0;
+        const i16* r0 = px + (sz)(y0 + ro[0]) * (sz)W + (sz)x0;
+        for (int t = 0; t < n; t++) {
+          __m256i lo, hi;
+          mt_irow16(r0 + (sz)(16 * cg[t]), bb, lo, hi);
+          const __m256i sl = _mm256_min_epu32(lo, bv32), sh = _mm256_min_epu32(hi, bv32);
+          const __m256i lt = _mm256_or_si256(_mm256_cmpgt_epi32(bv32, sl), _mm256_cmpgt_epi32(bv32, sh));
+          s0[2 * t] = sl, s0[2 * t + 1] = sh;
+          c2[k] = t, k += !_mm256_testz_si256(lt, lt);
+        }
+        for (int i = 1; i < 8 && k; i++) {
+          const i16* ri = px + (sz)(y0 + ro[i]) * (sz)W + (sz)x0;
+          int k2 = 0;
+          for (int u = 0; u < k; u++) {
+            const int t = c2[u];
+            __m256i lo, hi;
+            mt_irow16(ri + (sz)(16 * cg[t]), bb + i * 8, lo, hi);
+            const __m256i sl = _mm256_min_epu32(_mm256_add_epi32(s0[2 * t], lo), bv32);
+            const __m256i sh = _mm256_min_epu32(_mm256_add_epi32(s0[2 * t + 1], hi), bv32);
+            const __m256i lt = _mm256_or_si256(_mm256_cmpgt_epi32(bv32, sl), _mm256_cmpgt_epi32(bv32, sh));
+            s0[2 * t] = sl, s0[2 * t + 1] = sh;
+            c2[k2] = t, k2 += !_mm256_testz_si256(lt, lt);
+          }
+          k = k2;
+        }
+        for (int u = 0; u < k; u++) {
+          const int t = c2[u], xx = x0 + 16 * cg[t];
+          const __m256i sl = s0[2 * t], sh = s0[2 * t + 1];
+          gk[cg[t]] = 1;
+          _mm256_storeu_si256((__m256i*)(e + xx), _mm256_cvtepu32_epi64(_mm256_castsi256_si128(sl)));
+          _mm256_storeu_si256((__m256i*)(e + xx + 4), _mm256_cvtepu32_epi64(_mm256_castsi256_si128(sh)));
+          _mm256_storeu_si256((__m256i*)(e + xx + 8), _mm256_cvtepu32_epi64(_mm256_extracti128_si256(sl, 1)));
+          _mm256_storeu_si256((__m256i*)(e + xx + 12), _mm256_cvtepu32_epi64(_mm256_extracti128_si256(sh, 1)));
+        }
+      }
+      x = x0 + 16 * G;
+    }
     for (; x + 15 <= x1; x += 16) {
       if (wm) {
         const __m256i m = _mm256_loadu_si256((const __m256i*)(wm + x));
@@ -2014,8 +2088,7 @@ struct JModel : Model<f_DEC, LV> {
       if (sm) {
         // (a0 to a3 windows 0 to 3, 8 to 11, 4 to 7, 12 to 15: as
         // _mm256_unpacklo_epi16() and _mm256_unpackhi_epi16() order them;
-        // the first row's errors, below 2^31, compared with best in 32 bits
-        // where it is below 2^31)
+        // best 2^31 or more)
         for (int i = 0; i < 8; i++) {
           const i16* r = px + (sz)(y0 + ro[i]) * (sz)W + (sz)x;
           const i32* b = bp + ro[i] * 8;
@@ -2025,10 +2098,6 @@ struct JModel : Model<f_DEC, LV> {
             const __m256i d1 = _mm256_sub_epi16(_mm256_loadu_si256((const __m256i*)(r + j + 1)), _mm256_set1_epi16((short)b[j + 1]));
             const __m256i u0 = _mm256_unpacklo_epi16(d0, d1), u1 = _mm256_unpackhi_epi16(d0, d1);
             lo = _mm256_add_epi32(lo, _mm256_madd_epi16(u0, u0)), hi = _mm256_add_epi32(hi, _mm256_madd_epi16(u1, u1));
-          }
-          if (!i && b32) {
-            const __m256i k = _mm256_or_si256(_mm256_cmpgt_epi32(bv32, lo), _mm256_cmpgt_epi32(bv32, hi));
-            if (_mm256_testz_si256(k, k)) break;
           }
           a0 = _mm256_add_epi64(a0, _mm256_cvtepu32_epi64(_mm256_castsi256_si128(lo)));
           a1 = _mm256_add_epi64(a1, _mm256_cvtepu32_epi64(_mm256_extracti128_si256(lo, 1)));
@@ -2127,6 +2196,11 @@ struct JModel : Model<f_DEC, LV> {
       }
     i16 bq[64];
     for (int i = 0; i < 64; i++) bq[i] = (i16)bp[ro[i >> 3] * 8 + (i & 7)];
+    alignas(32) i16 bw[64 * 16];
+#ifdef H264P_AVX2
+    if (sm)
+      for (int i = 0; i < 64; i++) _mm256_store_si256((__m256i*)(bw + 16 * i), _mm256_set1_epi16(bq[i]));
+#endif
     u64 ks[kIbcK], best = ~(u64)0;
     int kx[kIbcK], ky[kIbcK], kn = 0;
     auto put = [&](u64 s, int xx, int yy) {
@@ -2251,7 +2325,7 @@ struct JModel : Model<f_DEC, LV> {
       if (xhi < xlo) return;
       // (each window's error as best was at the row's start, then each
       // taken in turn as best is now: as one at a time)
-      const int ng = mt_irow(px, bp, xlo, xhi, yy, W, best, ro, ev, wr, mlo, mhi, gk, sm);
+      const int ng = mt_irow(px, bp, bw, xlo, xhi, yy, W, best, ro, ev, wr, mlo, mhi, gk, sm);
       for (int g = 0; g < ng; g++)
         if (gk[g])
           for (int xx = xlo + 16 * g; xx < xlo + 16 * g + 16; xx++)
