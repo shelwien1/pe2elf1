@@ -215,6 +215,12 @@ images of smooth content under fine noise or sparse detail** (fundus, deep sky, 
 pjpg's lead is largest on progressive files (paq8px has no progressive model), on multi-image files, on small
 and low-quality images (kodim*_q50 progressive: +8 to +47 %; clock_motion, color_m0 +19 %).
 
+Against the same paq8px sizes (paq8px not run again), version 87 (whose archives of these 11 are version 86's)
+leaves paq8px smaller on four of them: retina_m2 235,870 bytes against 232,963 (0.988), hubble_deep_field_m1
+95,659 against 95,067 (0.994), hubble_deep_field_m4 114,158 against 113,601 (0.995) and retina_m4 80,842 against
+80,771 (0.999). pjpg is now the smaller on the other seven: grace_hopper_m2 68,793, coins_m2 26,265, V5 166,580,
+V2 168,279, retina_orig 179,573, gravel_m2 114,693 and hubble_deep_field_orig 395,666.
+
 ### Why: the costs split by component and kind
 
 paq8px was instrumented (a copy, for measurement only: each coded bit's cost -log2 p added to the

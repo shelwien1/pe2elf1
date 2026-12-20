@@ -317,11 +317,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // flag's (JModel::mt_pre(), mt_sym()); the compressor's, where a thousandth
 // or more of its blocks of eight nonzero AC values or more are one before
 // them again: screenshots of text 6 to 64 % smaller, mma.jpg 18 %.
+// 87: a block of a plane that takes the match model, whose candidate has
+// eight nonzero AC values or more, codes first a flag whether it is the
+// candidate's whole, where that flag of its context has been 1 often
+// enough (JModel::mt_bflag()); where it is, nothing more of it is coded:
+// screenshots of text 0.6 to 2.1 % smaller, and decoded faster.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
-// 84, 85's 85, 86's version 86).
-const u8 kVersion = 86, kVersionMin = 86;
+// 84, 85's 85, 86's 86, 87's version 87).
+const u8 kVersion = 87, kVersionMin = 87;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

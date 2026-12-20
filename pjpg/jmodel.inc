@@ -1106,7 +1106,11 @@ struct JModel : Model<f_DEC, LV> {
   // the run of its symbols that were the candidate's (mtrun_) and how many
   // were not (mtmiss_), the run of blocks of the row that were their
   // candidate's (mtstk_), its prefix's hash so far and those it had, and
-  // the count flags' counters (mt_bit())
+  // the count flags' counters (mt_bit()); and (version 87) the block
+  // flag's: whether the block is its candidate's whole (mtcp_: coded so,
+  // the rest of it not coded), the context of one not coded where the
+  // block's whether it is is to be learnt (-1: none) and its candidate
+  // then (mt_bflag())
   bool vmf_[4];
   JMtTab mtn_, mtp_;
   u32* mth_;
@@ -1115,6 +1119,10 @@ struct JModel : Model<f_DEC, LV> {
   int mtk_, mtrun_, mtmiss_, mtstk_, mtnp_;
   u32 mtph_, mtpk_[128];
   u16 mtf_[64][2];
+  bool mtcp_;
+  int mtbk_;
+  const short* mtb0_;
+  u16 mtbf_[32][2];
   u32* vh(int c, int n) { return vh_ + ((sz)(c & 3) * 64 + (sz)n) * JH_N; }
   // (version 84, the DC's: a histogram of its values, jd_bin(), after
   // each component's 64)
@@ -1320,6 +1328,7 @@ struct JModel : Model<f_DEC, LV> {
     memset(vmf_, 0, sizeof vmf_);
     mtn_.Init(), mtp_.Init(), mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
     mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0;
+    mtcp_ = false, mtbk_ = -1, mtb0_ = nullptr;
     memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
@@ -1623,7 +1632,9 @@ struct JModel : Model<f_DEC, LV> {
   // takes the candidate's at its place as an input to its decisions (jv_fam's
   // x[JV_NM]); each count, where the candidate's is not 0 and the flag of
   // its context has been 4/5 or more the candidate's, a flag whether it is
-  // (mt_bit()).
+  // (mt_bit()). And (version 87) a block whose candidate has eight nonzero
+  // AC values or more, a flag first whether it is the candidate's whole,
+  // where that flag of its context has been 1/32 or more 1 (mt_bflag()).
   static INLINE u32 mt_hash(const short* s) {
     u32 h = 2166136261u;
     for (int k = 0; k < 64; k++) h = (h ^ (u16)s[k]) * 16777619u;
@@ -1635,7 +1646,9 @@ struct JModel : Model<f_DEC, LV> {
   }
   void mt_close() {
     mtn_.Quit(), mtp_.Quit(), free(mth_), free(mthit_);
-    mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
+    // (and no block copied: a plane without the match model reads mtcp_
+    // too, after a plane whose last block coded was its candidate's)
+    mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr, mtcp_ = false, mtbk_ = -1;
     this->v_ac.mon = this->v_ah.mon = this->v_ed.mon = this->v_eh.mon = this->v_dc.mon = this->v_dh.mon = false;
   }
   void mt_open(int c) {
@@ -1647,8 +1660,9 @@ struct JModel : Model<f_DEC, LV> {
     mthit_ = (u8*)calloc(nb ? nb : 1, 1);
     if (!mth_ || !mthit_) err_raise("out of memory: the match model's tables");
     mtn_.open(2 * nb), mtp_.open(4 * nb);
-    mtstk_ = 0;
+    mtstk_ = 0, mtb0_ = nullptr;
     for (int i = 0; i < 64; i++) mtf_[i][0] = mtf_[i][1] = 32768;
+    for (int i = 0; i < 32; i++) mtbf_[i][0] = mtbf_[i][1] = 8192;
   }
   // the block's candidate, before it is coded
   void mt_pre(int c, int bx, int by) {
@@ -1671,6 +1685,7 @@ struct JModel : Model<f_DEC, LV> {
     const sz bi = (sz)by * (sz)P.w + (sz)bx;
     const short* s = P.coef + bi * 64;
     const bool hit = mtc_ && !memcmp(mtc_, s, 64 * sizeof *s);
+    if (mtbk_ >= 0) mt_learn(mtbf_[mtbk_], !memcmp(mtb0_, s, 64 * sizeof *s)), mtbk_ = -1;
     mthit_[bi] = hit;
     mtstk_ = hit && bx ? mtstk_ + 1 : 0;
     mth_[bi] = mt_hash(s);
@@ -1725,15 +1740,14 @@ struct JModel : Model<f_DEC, LV> {
   }
   INLINE int mt_ectx(int edge) const { return 32 + mtk_ * 8 + edge * 4 + (mtrun_ < 3 ? mtrun_ : 3); }
   INLINE bool mt_strong(int k) const { return ((u32)mtf_[k][0] + mtf_[k][1]) >> 1 >= 52428; }
-  INLINE void mt_learn(int k, int b) {
-    u16* c = mtf_[k];
+  static INLINE void mt_learn(u16* c, int b) {
     if (b)
       c[0] = (u16)(c[0] + ((65535 - c[0]) >> 4)), c[1] = (u16)(c[1] + ((65535 - c[1]) >> 7));
     else
       c[0] = (u16)(c[0] - (c[0] >> 4)), c[1] = (u16)(c[1] - (c[1] >> 7));
   }
-  int mt_bit(int k, int b) {
-    const u32 p1 = ((u32)mtf_[k][0] + mtf_[k][1]) >> 1;
+  int mt_bit(u16* c, int b) {
+    const u32 p1 = ((u32)c[0] + c[1]) >> 1;
     const u32 f = q_clamp<u32>((65536 - p1) >> 1, 64, 32704);
     uint bb = (uint)b;
     auto* r = this->rco_;
@@ -1742,8 +1756,36 @@ struct JModel : Model<f_DEC, LV> {
       r->tc_bits[r->tc_stage] += pj_cost12[b ? 4096 - p12 : p12];
     }
     r->rc_Process(f, bb);
-    mt_learn(k, (int)bb);
+    mt_learn(c, (int)bb);
     return (int)bb;
+  }
+  // (version 87) the block flag, before the block's symbols: where the
+  // plane takes the match model, the block is coded whole (AC and DC) and
+  // its candidate has eight nonzero AC values or more, coded where its
+  // context's (mt_cctx()) counters' mean is 1/32 or more 1 (they start at
+  // 1/8), and where it is 1 the block is its candidate's (mtcp_); where it
+  // is not coded, the context and the candidate kept for whether the block
+  // was its candidate's to be learnt (mt_post()). (Of one nonzero AC value
+  // or more: eight screenshots 0.01 % smaller, but a DICOM clip 0.04 % and
+  // a Motion JPEG clip 0.28 % larger. Coded wherever there is such a
+  // candidate, the counters starting at 1/2: the screenshots 0.02 %
+  // smaller, the DICOM clip, its 113 planes' flags each started again,
+  // 0.05 % and the Motion JPEG clip 0.12 % larger. Starting at 1/64, a
+  // context's first coded after a block of it was its candidate's: the
+  // screenshots 0.12 % larger; at 1/4, 0.02 % smaller, the DICOM clip
+  // 0.01 % larger.)
+  void mt_bflag(short* cur, int bx, int by, int w, bool whole) {
+    mtcp_ = false, mtbk_ = -1;
+    if (!mtc_ || !whole) return;
+    int d = 0;
+    for (int i = 1; i < 64; i++) d += mtc_[i] != 0;
+    if (d < 8) return;
+    const int k = mt_cctx(bx, by, w);
+    if (((u32)mtbf_[k][0] + mtbf_[k][1]) >> 1 >= 2048) {
+      mtcp_ = mt_bit(mtbf_[k], ENC && !memcmp(mtc_, cur, 64 * sizeof *cur));
+      if (!ENC && mtcp_) memcpy(cur, mtc_, 64 * sizeof *cur);
+    } else
+      mtbk_ = k, mtb0_ = mtc_;
   }
   void vh_make() {
     vh_ = (u32*)calloc((sz)4 * 64 * JH_N + (sz)4 * JD_N, sizeof(u32));
@@ -3946,6 +3988,10 @@ struct JModel : Model<f_DEC, LV> {
     }
     const bool ac_on = P.ac_coded && !dead_ac && bx < P.ac_w && by < P.ac_h;
     const bool dc_on = P.dc_coded && !dead_dc && bx < P.dc_w && by < P.dc_h;
+    // (version 87) whether the block is its candidate's whole: where it
+    // is, its counts and values are the candidate's, not coded (all else,
+    // the fits, the errors, the match model's keys, as they are coded)
+    if (mth_) mt_bflag(cur, bx, by, w, ac_on && dc_on);
     const u32 nz_a = !has_a ? 0 : !top ? P.nz77[bi - w] : P.tnz[bx];
     const u32 nz_l = !has_l ? 0 : !lft ? P.nz77[bi - 1] : P.lnz[by];
     // version 8: the kept part's block in this place, and the fits that
@@ -4019,13 +4065,13 @@ struct JModel : Model<f_DEC, LV> {
       if (mtc_)
         for (int j = 0; j < 49; j++) mc += mtc_[jz.inter[j]] != 0;
       const int mx = mtc_ ? mt_cctx(bx, by, w) : 0;
-      const bool mf = mtc_ && mc && mt_strong(mx);
-      if (mf && mt_bit(mx, ENC && nzt == mc))
+      const bool mf = mtc_ && mc && mt_strong(mx) && !mtcp_;
+      if (mtcp_ || (mf && mt_bit(mtf_[mx], ENC && nzt == mc)))
         nz77 = mc;
       else
         nz77 = count(this->f_nz, D, 6, nzt);
       if (nz77 > 49) nz77 = 49;
-      if (mtc_ && !mf) mt_learn(mx, nz77 == mc);
+      if (mtc_ && !mf && !mtcp_) mt_learn(mtf_[mx], nz77 == mc);
       mt_res((i32)nz77, (i32)mc);
       mt_sym(ci, 64u << 16 | nz77, !mtc_ || mc != nz77);
     }
@@ -4175,7 +4221,7 @@ struct JModel : Model<f_DEC, LV> {
       if (vhon_) this->v_ac.hf = this->v_ah.hf = vh(ci, n);
       i32 mcv = 0;  // (version 86: the candidate's, where the plane takes the match model)
       if (mth_) mcv = mtc_ ? mtc_[n] : 0, mt_on(this->v_ac, this->v_ah, mcv);
-      i32 val = vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
+      i32 val = mtcp_ ? (i32)cur[n] : vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
       if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
       if (vhon_) jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
       this->rco_->tc_syms[STG_AC]++;
@@ -4294,12 +4340,12 @@ struct JModel : Model<f_DEC, LV> {
         if (mtc_)
           for (int i = 1; i < 8; i++) mc += mtc_[idx(i)] != 0;
         const int mx = mt_ectx(edge);
-        const bool mm = mtc_ && !mtmiss_, mf = mm && mc && mt_strong(mx);
-        if (mf && mt_bit(mx, ENC && ct == mc))
+        const bool mm = mtc_ && !mtmiss_ && !mtcp_, mf = mm && mc && mt_strong(mx);
+        if (mtcp_ || (mf && mt_bit(mtf_[mx], ENC && ct == mc)))
           cnt = mc;
         else
           cnt = count(this->f_ne, D, 3, ct);
-        if (mm && !mf) mt_learn(mx, cnt == mc);
+        if (mm && !mf) mt_learn(mtf_[mx], cnt == mc);
         mt_res((i32)cnt, (i32)mc);
         mt_sym(ci, (u32)(65 + edge) << 16 | cnt, !mtc_ || mc != cnt);
       }
@@ -4354,7 +4400,7 @@ struct JModel : Model<f_DEC, LV> {
         if (vhon_) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
         i32 mcv = 0;
         if (mth_) mcv = mtc_ ? mtc_[n] : 0, mt_on(this->v_ed, this->v_eh, mcv);
-        i32 val = vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
+        i32 val = mtcp_ ? (i32)cur[n] : vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
         if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
         if (vhon_) jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
         pv12 = 4 * q_abs(val) + 2 * pv1 + 1, pv1 = q_abs(val);
@@ -4559,7 +4605,7 @@ struct JModel : Model<f_DEC, LV> {
         this->v_dc.hpc = this->v_dh.hpc = pred_dc;
       }
       if (mth_) mt_on(this->v_dc, this->v_dh, mtc_ ? (i32)mtc_[0] - pred_dc : 0);
-      i32 r = vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
+      i32 r = mtcp_ ? (i32)cur[0] - pred_dc : vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
       this->rco_->tc_syms[STG_DC]++;
       i32 v = pred_dc + r;
       if (vhon_) jh_addb<JD_B>(vd(ci), jd_bin(v));
