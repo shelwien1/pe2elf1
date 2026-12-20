@@ -57,7 +57,7 @@ Number NWk,    1,1!001010010001000100
 Number RKinc,  1,1!100001000001001
 Number kStep,  1,1!00010101101111011
 Number kMin,   1,1!0001110100000000010000
-Number kMax,   1,1!010111111101101
+Number kMax,   1,1!010100111101111
 Number M1_k,   1,1!00110101111001100100
 Number M2_k,   1,1!000001011011000111
 Number G2_k,   1,0!000000000011110
@@ -142,7 +142,7 @@ Const 0
 # A2 end-to-end objective: the parameter gradients use
 # (1-E2E)*(own error) + E2E*(final error chained to this cell), E2E/256;
 # E2E for mw and K, E2Euv for the u/v axes.
-Number E2E,    1,0!100101111
+Number E2E,    1,0!010111110
 Number E2Euv,  1,0!101101010   # cloned from E2E (u/v used to share it with mw and K)
 
 Const 0
@@ -172,3 +172,17 @@ Number EQV,   1,0!0000010111011010
 Number EQM,   1,0!0000000110101100
 Number EQK,   1,0!0000000000010110
 Number EKSC,  1,0!010100000000
+
+Const 0
+
+# --- RKF (sh_rowkf.inc, -DRKF): one Kalman filter per S0 row over the knots'
+# ln K (RK*) and mw logits (RM*): prior variance /65536 (smooth: rho^|i-k|,
+# rho = RKR/256), process noise /2^30 per event, gain scale RKS/256
+# Fitted for RKF 1 (2e): rho 0, q at its floor; kMax and E2E refitted with it
+Number RK0,   1,0!00000000010011101101
+Number RKQ,   1,0!0000000000000001
+Number RM0,   1,0!00011100000000000000
+Number RMQ,   1,0!0000000110101100
+Number RKR,   1,0!00000000
+Number RKS,   1,0!001101001000
+Number RKL,   1,0!0000000000000000   # forgetting: P /= 1 - RKL/2^20 per event (0 = off)

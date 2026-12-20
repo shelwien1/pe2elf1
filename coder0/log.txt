@@ -113,3 +113,4 @@ book1          wcc386         book1wcc
 275726         258950         536419 // 068r2c mixer: Kalman-filter updater for (W, b, gamma) per cell; M0 S0 refit
 275578         258949         536325 // 068r2c default: + refit C0 C1 S0 -1.29% (2b -0.63%)
 275565         258895         536149 // 068r2d default: C1 mw and ln K on a per-cell Kalman filter -1.32% (2c -243 B)
+275496         258745         535947 // 068r2e default: S0 ln K on a per-row Kalman filter -1.35% (2d -421 B)

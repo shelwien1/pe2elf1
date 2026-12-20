@@ -4,9 +4,95 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2d — counters: Kalman filter (default build)
+## 0. Round 2e — S0 rows: Kalman filter (default build)
 
-Default build since 2d. C1's mw and ln K are learned by a per-cell 2×2 Kalman filter; everything else is as in 2c (§0c). The C0 and S0 counters stay on their Newton updaters, because the filter lost there.
+Default build since 2e. The ln K of an S0 row's knots are learned by one Kalman filter per row, with a covariance over all the row's knots. Everything else is as in 2d (§0d).
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2d |
+|---|---:|---:|---:|---:|---:|---:|
+| 2d default | 275,565 | 258,895 | 536,149 | 1,070,609 | −1.32% | — |
+| control: the old S0 K updater refitted | 275,518 | 258,872 | 536,123 | 1,070,513 | −1.32% | −96 |
+| **S0 ln K on the row filter: default** | **275,496** | **258,745** | **535,947** | **1,070,188** | **−1.35%** | **−421 (−0.04%)** |
+
+- **Control.** The control refits the Newton K updater that the filter replaces: 12 knobs (NWk, RKinc, kStep, kMin, kMax, M1_k, M2_k, G2_k, G3_k, G4_k, AGAk, K), with the same optv budget (2 passes, OPT_SCAN 2). It gets −96, so the filter's own share is −325.
+- **Checks.** Round trip OK on all three files, and the tuning and shipping builds give identical streams. `-DRKF=0` with the 2d constants gives 1,070,609.
+- **Cost.**
+  - Time: book1wcc takes 5.1–5.3 s instead of 4.5–4.9 s (about +7%). Per coded bit that is one rank-1 update of a 7×7 P, mirrored from its upper triangle.
+  - Memory: +1 MB, 255 rows × 4 KB (P is sized for the 16-knot bound).
+
+### 0.1 The filter
+
+An S0 row is NB = 7 knots over st(p_in). The output interpolates the two bracketing knots j and j+1:
+- z = (1−wt)·z_j + wt·z_{j+1};
+- z_i = K_i·st(p_mix,i).
+
+The state is θ = (ln K_0 … ln K_6) of the row, with covariance P (7×7). J = dz/dθ has two nonzero entries: (1−wt)·z_j and wt·z_{j+1}.
+
+Per coded bit, with e the final error (S0 is the last stage) and h = pf(1−pf):
+
+1. P += q·ρ^|i−k|, with the diagonal capped at P0. Both steps are skipped when q is 0.
+2. With s = JᵀPJ and g = PJ: θ += κ·e·g / (1 + h·s), over every knot of the row, clamped to the ln K box.
+3. P −= h·g·gᵀ / (1 + h·s).
+
+The prior is P0·ρ^|i−k|. The cells' own K Newton steps are off for S0. Their mw, u and v keep their Newton steps.
+
+Two knots that share an observation end up negatively correlated in P. Each event then splits its evidence between j and j+1 by their uncertainty, not by the interpolation shares alone. The cross terms also carry it along the row.
+
+Fitted constants:
+
+| quantity | value |
+|---|---|
+| P0 for ln K (RK0) | 0.0192 (σ 0.14) |
+| q (RKQ) | 9.3e-10, the knob's floor (0: +10) |
+| ρ (RKR) | 0 (8/256: −6) |
+| κ (RKS) | 3.28 |
+| S0 kMax (box top of K) | −12.5% (12270 → 10736) |
+| S0 E2E (now used by mw only) | 1.18 → 0.74 |
+
+### 0.2 Screens
+
+Δ is on all three files against 1,070,609. The unfitted constants were P0 0.008, q 2.0e-8, κ 5.0.
+
+| filter state | ρ | Δ |
+|---|---:|---:|
+| ln K | 0.5 | −40 |
+| ln K | 0 | −187 |
+| ln K | 0.9 | +303 |
+| mw logit | 0.5 | +907 |
+| mw logit | 0 | +1,030 |
+| ln K and mw (14×14 P; 9.8–11.8 s) | 0.5 / 0 | +977 / +977 |
+
+Fitting went in two steps, both on book1+wcc386 (2d: 534,460):
+1. P0, q and κ: 534,288, which is 1,070,302 on all three files (−307).
+2. Then P0, κ, S0 K, E2E, kMin and kMax: 534,241, which is 1,070,188 on all three files (−421).
+
+Exponential forgetting (RKL: P /= 1 − RKL/2²⁰ per event), on top of step 1:
+- RKL 16: +42.
+- RKL 64: +120,247.
+- RKL 256: +358,608.
+
+The filter diverges with forgetting. P stays at the cap, so the steps stay prior-sized, and dz/d ln K = z grows with K.
+
+### 0.3 Reading
+
+- **The gain comes from the joint update of the two bracketing knots, not from smoothness.** A smoothness prior (ρ > 0) only hurts. Every knot of a node's row sees plenty of events, so coupling the knots adds bias and no information.
+- **S0's K is close to stationary.** q goes to its floor, so P shrinks as 1/n, like recursive least squares. The counters needed process noise or κ instead (§0d.3). κ = 3.3 still scales the steps above the Bayes gain.
+- **mw stays on its Newton step.** Moving it into the filter loses, as with the counters (§0d.2).
+
+### 0.4 Switches added in 2e
+
+| macro / knob | default | meaning |
+|---|---|---|
+| RKF | 1 | S0 row filter: ln K (1), mw logit (2) |
+| S0_RK0, S0_RKQ (IDX) | see 0.1 | P0 (/65536) and q (/2³⁰) for ln K |
+| S0_RM0, S0_RMQ (IDX) | 1.75, 4.0e-7 | P0 and q for the mw logit (RKF 2) |
+| S0_RKR (IDX) | 0 | ρ (/256) of the prior and the process noise |
+| S0_RKS (IDX) | 3.28 | κ (/256) |
+| S0_RKL (IDX) | 0 | forgetting of P (/2²⁰) |
+
+## 0d. Round 2d — counters: Kalman filter (default before 2e)
+
+Default from 2d to 2e. C1's mw and ln K are learned by a per-cell 2×2 Kalman filter; everything else is as in 2c (§0c). The C0 and S0 counters stay on their Newton updaters, because the filter lost there.
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2c |
 |---|---:|---:|---:|---:|---:|---:|
@@ -17,7 +103,7 @@ Default build since 2d. C1's mw and ln K are learned by a per-cell 2×2 Kalman f
 - **Checks.** Round trip OK on all three files, and the tuning and shipping builds give identical streams. `-DCEKF=0` with the 2c constants gives 1,070,852.
 - **Cost.** Speed is unchanged (book1wcc 4.6–4.9 s each way). Memory is unchanged: P sits in slots the Newton step no longer uses, and the cell stays 96 B.
 
-### 0.1 The filter
+### 0d.1 The filter
 
 Each cell holds θ = (u, v, x, y):
 - u, v: the rotated log decay rates;
@@ -50,7 +136,7 @@ Fitted constants for the C1 default:
 | κ (gain scale) | 3.4 |
 | E2E | 0.93 |
 
-### 0.2 Per bundle
+### 0d.2 Per bundle
 
 Each filter was fitted with optv on its constants plus that bundle's E2E/E2Euv (2–3 passes, OPT_SCAN 2–3). Δ is on book1+wcc386 against 534,527:
 
@@ -68,14 +154,14 @@ Each filter was fitted with optv on its constants plus that bundle's E2E/E2Euv (
 - Exponential forgetting of P (CEFG, 1e-4 and 1e-3): +17…+421.
 - Empirical Fisher h = e_o² (CEKH): −3…+54.
 
-### 0.3 Reading
+### 0d.3 Reading
 
 - **The counters' Newton updaters were not leaning on one crutch the filter could replace,** unlike the mixer's boxes. They have momentum, a curvature EMA of about 5,000 events, hybrid curvature, a young-cell schedule with step multipliers up to 17×, a ray trust region and DIAMP.
 - **The filter's 1/n schedule is wrong for the counters.** The fitted gain scale κ is 3–5 in every bundle (mixer: 2.1), and process noise does not replace it. Counter parameters keep tracking non-stationary statistics.
 - **For u and v, J is a recurrent sensitivity.** It measures how the current counts depend on the whole decay history. Treating each event as an independent observation overstates the information, and P shrinks too fast.
 - **C1 is the one bundle where the filter pays,** and only for mw and ln K, where J is exact. C1 has 65k cells with many events each.
 
-### 0.4 Switches added in 2d
+### 0d.4 Switches added in 2d
 
 | macro / knob | default | meaning |
 |---|---|---|

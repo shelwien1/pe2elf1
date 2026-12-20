@@ -92,7 +92,13 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2d (2026-12): counter round, R2-RESULTS.md sec.0.  CEKF: a per-cell
+// 068r2e (2026-12): S0 row round, R2-RESULTS.md sec.0.  RKF: one Kalman
+// filter per S0 row over its knots' ln K (sh_rowkf.inc), 7x7 covariance,
+// joint update of the two bracketing knots, q at its floor, no smoothness
+// prior.  Default RKF 1: 275496/258745/535947 = 1070188, -421 vs. 2d
+// (the refitted old K updater: -96).  mw in the filter and forgetting lose.
+// -------------------------------------------------------------
+// 068r2d (2026-12): counter round, R2-RESULTS.md sec.0d.  CEKF: a per-cell
 // extended Kalman filter for a counter's (u, v, mw logit, ln K), P in the
 // slots the Newton step leaves unused (cell stays 96 B).  Default: C1's mw
 // and ln K only (CEKF 2, CEKFP 6): 275565/258895/536149 = 1070609, -243 vs.
@@ -484,6 +490,9 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #ifndef CEKH
 #define CEKH 0           // ... h = e_o^2 (empirical Fisher) instead of pK(1-pK)
 #endif
+#ifndef RKF
+#define RKF 1            // S0: one Kalman filter per row over the knots' ln K (1) and/or mw (2)
+#endif
 #ifndef CJ
 #define CJ 0             // C0 (1), C1 (2): own error from the mixer output (joint loss)
 #endif
@@ -656,6 +665,9 @@ typedef Counter<CP_C0> C0_Cell;
 typedef Counter<CP_C1> C1_Cell;
 typedef Counter<CP_S0> SSE_Cell;
 typedef SSE<CP_S0>     S0_SSE;
+#if RKF
+#include "sh_rowkf.inc"
+#endif
 typedef Counter<CP_G0> G0_Cell;  typedef SSE<CP_G0> G0_SSE;
 typedef Counter<CP_Q0> Q0_Cell;  typedef SSE<CP_Q0> Q0_SSE;
 typedef Counter<CP_T0> T0_Cell;  typedef SSE<CP_T0> T0_SSE;
@@ -741,6 +753,9 @@ int main( int argc, char** argv ) {
   C1.C1_Init(); for( i=0; i<uint(C1_Cx_Volume); i++ ) C1.C1_tbl[i].Init();
   M0.M0_Init(); for( i=0; i<uint(M0_Cx_Volume); i++ ) M0.M0_tbl[i].Init();
   S0.S0_Init(); for( i=0; i<uint(S0_Cx_Volume); i++ ) S0_SSE::Init( &S0.S0_tbl[ qword(i)*CP_S0::NB ] );
+#if RKF
+  static RowKF* S0K = new RowKF[S0_Cx_Volume]; for( i=0; i<uint(S0_Cx_Volume); i++ ) S0K[i].Init();
+#endif
 
   int last_c = 0, c2 = 0;
 #if MIXSH
@@ -810,7 +825,8 @@ int main( int argc, char** argv ) {
       uint ox = C0_MakeCx(c2, last_c, cxt);    // C0 cell
       uint oy = C1_MakeCx(c2, last_c, cxt);    // C1 cell
       uint mx = M0_MakeCx(c2, last_c, cxt);    // mixer cell
-      SSE_Cell* sr = &S0.S0_tbl[ qword(S0_MakeCx(last_c, cxt)) * CP_S0::NB ];   // SSE row: its NB cells
+      const uint s0row = S0_MakeCx(last_c, cxt);
+      SSE_Cell* sr = &S0.S0_tbl[ qword(s0row) * CP_S0::NB ];   // SSE row: its NB cells
 #if CSH
       csh = &c0sh[ CSHC ? last_c*256 + cxt : cxt ];
 #endif
@@ -950,6 +966,9 @@ int main( int argc, char** argv ) {
       }
 #else
       S0_SSE::Update( sr, bit, ps, e_f );
+ #if RKF
+      S0K[s0row].Update( sr, ps, -e_f, pf * (1.0f - pf) );
+ #endif
 #endif
 
       c<<=1; cxt+=cxt+bit;

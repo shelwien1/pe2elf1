@@ -34,7 +34,7 @@ static CDiagAcc cdiag;
 // CEKF (068r2d): per bundle, the cell's (u, v, mw logit, ln K) -- or the
 // subset CEKFP -- can be learned by an extended Kalman filter in place of
 // the Newton steps (C_Update, before 2.1); its covariance takes the slots
-// those steps leave unused.  Default: C1's mw and ln K.  R2-RESULTS.md sec.0.
+// those steps leave unused.  Default: C1's mw and ln K.  R2-RESULTS.md sec.0d.
 
 // Counter<CP>: one adaptive binary probability cell.  CP is a parameter
 // bundle made by config.hpp (CP_C0 for the order-1 model, CP_S0 for the SSE
@@ -453,7 +453,9 @@ template<class CP> struct Counter {
     // code -- OPT_MKCPL=0, tested as a loss, see the header notes -- and is
     // not carried into the template.)
 
-    if( !ekfm ) {
+    // RKF: the S0 row filter holds K (1) and/or mw (2) of the SSE cells
+    const bool kext = (RKF&1) && CP::BIT==4, mext = (RKF&2) && CP::BIT==4;
+    if( !ekfm && !mext ) {
     // --- 2. Update MW parameter ---
     float dpmix_dmw = CP::mwP0 - q0;
     float dz_dmw = dz_dpmix * dpmix_dmw;
@@ -475,7 +477,7 @@ template<class CP> struct Counter {
     }
 
     }   // !ekfm
-    if( !ekfk ) {
+    if( !ekfk && !kext ) {
     // --- 3. Update K parameter ---
     const float stP = pr.stP;   // st(p_mix), from PredictF()
     if( fabsf(stP)>=CP::stP_min ) {
