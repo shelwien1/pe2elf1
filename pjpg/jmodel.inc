@@ -1899,27 +1899,27 @@ struct JModel : Model<f_DEC, LV> {
   }
 #ifdef H264P_AVX2
   // (the compressor's) where no pixel's nor the block's magnitude is above 8191, the squared errors
-  // of the windows at columns x[0] to x[3] of the rows r0, r1 from the block's rows ro[0], ro[1] (b),
-  // in 16 bits (each below 2^32), in s; which are below best (bt: mt_ibt()), x[u] bit u
-  static INLINE int mt_issd2x4(const i16* r0, const i16* r1, const __m256i b, const int* x, const __m128i bt, u32* s) {
+  // of the windows at columns x[0] to x[7] of the row r from a row of the block's (b, in both
+  // halves), in 16 bits, two windows a register (each below 2^31), added to a's (the row before's:
+  // each sum below 2^32), in s; which are below best (bt: mt_ibt()), x[u] bit u
+  static INLINE int mt_issd8(const i16* r, const __m256i b, const int* x, const __m256i bt, const __m256i a, u32* s) {
     __m256i m[4];
     for (int u = 0; u < 4; u++) {
-      const int c = x[u];
-      const __m256i d = _mm256_sub_epi16(_mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i*)(r0 + c))), _mm_loadu_si128((const __m128i*)(r1 + c)), 1), b);
+      const __m256i w = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i*)(r + x[u]))), _mm_loadu_si128((const __m128i*)(r + x[u + 4])), 1);
+      const __m256i d = _mm256_sub_epi16(w, b);
       m[u] = _mm256_madd_epi16(d, d);
     }
-    // (each lane of the two hadds below 2^31; the halves' sum below 2^32)
-    const __m256i h = _mm256_hadd_epi32(_mm256_hadd_epi32(m[0], m[1]), _mm256_hadd_epi32(m[2], m[3]));
-    const __m128i v = _mm_add_epi32(_mm256_castsi256_si128(h), _mm256_extracti128_si256(h, 1));
-    _mm_storeu_si128((__m128i*)s, v);
-    return _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(bt, _mm_xor_si128(v, _mm_set1_epi32((int)0x80000000)))));
+    // (the low half's lanes the windows x[0] to x[3], the high half's x[4] to x[7])
+    const __m256i h = _mm256_add_epi32(_mm256_hadd_epi32(_mm256_hadd_epi32(m[0], m[1]), _mm256_hadd_epi32(m[2], m[3])), a);
+    _mm256_store_si256((__m256i*)s, h);
+    return _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(bt, _mm256_xor_si256(h, _mm256_set1_epi32((int)0x80000000)))));
   }
-  // (mt_issd2x4()'s bt) best, its sign bit flipped, as 4 lanes; 2^31 - 1 where best is 2^32 or more
+  // (mt_issd8()'s bt) best, its sign bit flipped, as 8 lanes; 2^31 - 1 where best is 2^32 or more
   // (two rows' errors below 2^32 - 1)
-  static INLINE __m128i mt_ibt(u64 best) {
-    return _mm_set1_epi32(best >> 32 ? 0x7fffffff : (int)((u32)best ^ 0x80000000u));
+  static INLINE __m256i mt_ibt(u64 best) {
+    return _mm256_set1_epi32(best >> 32 ? 0x7fffffff : (int)((u32)best ^ 0x80000000u));
   }
-  // (the compressor's) mt_issd2x4()'s window at column x0 of row y0 after its first two rows (their
+  // (the compressor's) mt_issd8()'s window at column x0 of row y0 after its first two rows (their
   // error s): the block's rows bq in the order ro, two at once, each two's error in 32 bits (below
   // 2^32), compared with best after each two (best or more where it is that far)
   static INLINE u64 mt_issd2r(const i16* px, const i16* bq, int x0, int y0, int W, u64 best, const int* ro, u64 s) {
@@ -2252,19 +2252,24 @@ struct JModel : Model<f_DEC, LV> {
         // within both)
 #ifdef H264P_AVX2
         if (sm) {
-          // (in xs's order four windows' first two rows at once, xs made a
-          // multiple of four long with its first; of each four those below
-          // best as it was, then each of them in turn as best is: as one at a
-          // time. The means not tested first, and the four's below best found
-          // at once: code compressed in 19 % less time)
+          // (in xs's order eight windows' first row at once, then, where any
+          // is below best, their second, xs made a multiple of eight long with
+          // its first (which put() then takes for one in its list, or is not
+          // below best, as it was not); of each eight those below best as it
+          // was, then each of them in turn as best is: as one at a time. The
+          // means not tested first, four windows' first two rows at once and
+          // those below best found at once: code compressed in 19 % less time;
+          // eight windows' first row before their second, 8 % less)
           int t = nxs;
-          for (; t & 3; t++) xs[t] = xs[0];
+          for (; t & 7; t++) xs[t] = xs[0];
           const i16 *r0 = px + (sz)(yy + ro[0]) * (sz)W, *r1 = px + (sz)(yy + ro[1]) * (sz)W;
-          const __m256i b01 = _mm256_loadu_si256((const __m256i*)bq);
-          __m128i bt = mt_ibt(best);
-          for (t = 0; t < nxs; t += 4) {
-            u32 s2[4];
-            int mk = mt_issd2x4(r0, r1, b01, xs + t, bt, s2) & (nxs - t < 4 ? (1 << (nxs - t)) - 1 : 15);
+          const __m256i b0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)bq)), b1 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)(bq + 8)));
+          __m256i bt = mt_ibt(best);
+          for (t = 0; t < nxs; t += 8) {
+            alignas(32) u32 s2[8];
+            int mk = mt_issd8(r0, b0, xs + t, bt, _mm256_setzero_si256(), s2);
+            if (!mk) continue;
+            mk &= mt_issd8(r1, b1, xs + t, bt, _mm256_load_si256((const __m256i*)s2), s2);
             while (mk) {
               const int u = __builtin_ctz((u32)mk);
               mk &= mk - 1;

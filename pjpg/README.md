@@ -388,12 +388,12 @@ the other 477 of the 478 files byte for byte the same.
 The compressor's search for a block's offsets then got faster, its archives byte for byte the
 same: a window whose mean is too far from the block's to be nearer than the best found so far
 is skipped without its pixels read, the rest's errors are summed in 16 bits where the pixels
-allow, the windows a character's pitch apart are taken four at a time, those of the four below
-the best found at once, and those of the other rows 64 sixteens at a time, a row of all of them
-at a time, each sixteen kept or dropped without a branch. The text at quality 75 compresses in
-0.44 s instead of 0.66 (komla-jpeg -3 0.67), code in 0.57 instead of 1.11 (komla-jpeg 0.48), the
-web page in 0.78 instead of 1.46 (komla-jpeg 0.63), for 2 MB more memory; decompressing takes the
-same time.
+allow, the windows a character's pitch apart are taken eight at a time, their first row, then
+where any is below the best found their second, those of the eight below it found at once, and
+those of the other rows 64 sixteens at a time, a row of all of them at a time, each sixteen kept
+or dropped without a branch. The text at quality 75 compresses in 0.44 s instead of 0.66
+(komla-jpeg -3 0.67), code in 0.54 instead of 1.11 (komla-jpeg 0.48), the web page in 0.78
+instead of 1.46 (komla-jpeg 0.63), for 2 MB more memory; decompressing takes the same time.
 
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
