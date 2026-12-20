@@ -3751,15 +3751,20 @@ struct JModel : Model<f_DEC, LV> {
       if (8 * lm < 7 * lt && sn >= 256) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, dx = mx, dy = my, lc = lm;
     }
     // version 50: the kept part moved tile by tile (lm_search()), if its
-    // blocks' differences take under 19/20 the bits of those of the
-    // motion taken, and either the part takes the kept one as context
-    // without it or its AC coefficients' differences take under 4/5 their
-    // bits (a field fitted to unrelated pixels matches their DCs by chance:
-    // the strips of a TIFF image); tiles of 16 pixels, 32 or 64 for an
-    // image of more than 2^12 of them (each's motion costs bits); not
-    // searched where the part takes no context and its AC coefficients'
-    // differences take over twice their bits (another scene: tile motion
-    // won back 1.17 and 1.32 times in video following a subject, never 2)
+    // blocks' differences take under 19/20 the bits of those of the motion
+    // taken, and either the part takes the kept one as context without it
+    // or its AC coefficients' differences take under 4/5 their bits (a
+    // field fitted to unrelated pixels matches their DCs by chance: the
+    // strips of a TIFF image), or under 19/20 in a field of 8 x 8 tiles or
+    // more whose blocks' differences take under 10/13 the bits of the
+    // motion taken's (a stereo pair's views: 0.81 to 0.95 and 0.57 to
+    // 0.75; a TIFF image's tiles of 256 pixels, 0.91 and 0.80 at the
+    // least, and its strips of 16 rows a field one tile high); tiles of 16
+    // pixels, 32 or 64 for an image of more than 2^12 of them (each's
+    // motion costs bits); not searched where the part takes no context and
+    // its AC coefficients' differences take over twice their bits (another
+    // scene: tile motion won back 1.17 and 1.32 times in video following a
+    // subject, never 2)
     const bool on = 10 * st * ns < 7 * ss * nt || (!st && ss) || 20 * la < 19 * l0;
     if (p.sx == 1 && p.sy == 1 && (sz)p.w * p.h >= 64 && (on || la <= 2 * l0)) {
       for (lm_t = 16; lm_t < 64 && ((i64)p.w * 8 + lm_t - 1) / lm_t * (((i64)p.h * 8 + lm_t - 1) / lm_t) > 4096;) lm_t *= 2;
@@ -3794,7 +3799,7 @@ struct JModel : Model<f_DEC, LV> {
           fc += v[0] == px && v[1] == py ? 1 : 8 + 4 * (tn_bits(v[0] - px) + tn_bits(v[1] - py));
         }
       ll += fc / 16;
-      if (20 * ll < 19 * lc && sn >= 256 && (on || 5 * ma < 4 * m0)) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, lm_pk = true;
+      if (20 * ll < 19 * lc && sn >= 256 && (on || 5 * ma < 4 * m0 || (lm_nx >= 8 && lm_ny >= 8 && 20 * ma < 19 * m0 && 13 * ll < 10 * lc))) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, lm_pk = true;
       else mem_free(lm_v), lm_v = nullptr;
     }
     mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq), mem_free(bad);

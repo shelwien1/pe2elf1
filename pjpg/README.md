@@ -767,7 +767,12 @@ seventeen clips of Xiph's test footage made motion JPEG (CIF at 30 frames, 720p 
 10,448,132 bytes instead of 11,956,448 (12.6 % less; a bus a camera follows 513,682 instead
 of 669,898, a talking head 297,500 instead of 349,603, a pan with trees passing near
 1,553,126 instead of 1,826,427), a 160x120 patch moving over a still photograph (30 frames of
-640x480) 153,660 instead of 194,212. An image after one of its shape
+640x480) 153,660 instead of 194,212. Since then a stereo pair's views, whose near things
+move more than far ones, take the tiles' motion where the tiles fit far better than one
+motion and the AC coefficients' differences take under 19/20 their bits (before, 4/5):
+views 1 and 5 of Middlebury's Wood1 scene (1372x1110, quality 90) take 251,278 bytes instead
+of 264,770 (alone 265,265), views 1 and 4 of its Art scene 412,322 instead of 427,532
+(alone 428,499). An image after one of its shape
 but another size or form (a camera's preview after its photograph or before it, a picture
 saved again with other sampling), or inside it (its thumbnail), takes that one as context: the compressor keeps that
 one's pixels (a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no
