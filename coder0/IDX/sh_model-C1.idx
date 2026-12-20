@@ -29,7 +29,7 @@ Number G3_m,   1,0!1000000000000000000
 
 Const 0
 
-Number P0,     1,1!100110010000100
+Number P0,     1,1!010111111010011
 Number P1,     1,0!01011000000001
 
 Const 0
@@ -38,19 +38,19 @@ Number wr,     1,1!11100101001111
 Number wr1,    1,0!111010111100
 Number wr1b,   1,1!11001011001110   # the base of wr1's delta, cloned from wr: W0 (wr) and W1 (wr1b + wr1) are separate knobs
 Number mw,     1,1!0111000001010
-Number K,      1,0!0101001100101110
+Number K,      1,0!0101100001100000
 Number NWk,    1,1!101101001011111101
 Number RKinc,  1,1!011101111111110
-Number kStep,  1,1!0010011010111100101
+Number kStep,  1,1!0010100100101000011
 Number kMin,   1,1!0000000000000000000000
-Number kMax,   1,1!001101100001000
+Number kMax,   1,1!001110010111000
 
 Const 0
 
-Number NWm,    1,1!01010100100000011010
+Number NWm,    1,1!01101001101000100000
 Number MWinc,  1,1!111110010010100
 Number mwStep, 1,1!00101111101000000000
-Number mwMin,  1,1!000010100000000
+Number mwMin,  1,1!000001111000000
 
 Const 0
 
@@ -58,7 +58,7 @@ Number M1_m,   1,1!111111111100000000
 Number M2_m,   1,1!001011110111000
 
 Number M1_k,   1,1!01101010100010101001
-Number M2_k,   1,1!0101001010110000000
+Number M2_k,   1,1!0111000110110010000
 
 Number G2_m,   1,0!1101000001111
 Number G2_k,   1,0!100000011000011
@@ -67,7 +67,7 @@ Const 0
 
 Number stP_min,1,1!010010111010111
 
-Number leak1,  1,1!0111001000101101
+Number leak1,  1,1!0111100101001111
 Number leak2,  1,1!1111011100000011
 
 Const 0
@@ -84,14 +84,14 @@ Number G4_k,   1,0!0000000000010000000
 Const 0
 
 # added from sh_model-C0_h.inc
-Number M1_u,  1,0!111111110000000000
+Number M1_u,  1,0!110011110011000000
 Number M2_u,  1,0!11111101011
-Number M2_x,  1,0!11010110110   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
-Number NWu,   1,0!001011010100001110000
+Number M2_x,  1,0!11111111111   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
+Number NWu,   1,0!001010100110111101001
 Number RUinc, 1,0!111110101000100010
 Number uStep, 1,0!1111000011110100000
-Number uMin,  1,0!1000100001
-Number uMax,  1,0!10011011000110000100110
+Number uMin,  1,0!1010101001
+Number uMax,  1,0!10000111101101010100010
 Number vMin,  1,0!1111001100                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
 Number vMax,  1,0!11110011110100000000010   # (it used to be a fraction of the u box)
 Number G2_u,  1,0!000000000
@@ -102,11 +102,11 @@ Number R0_u,  1,0!11011010
 Number M1_v,  1,0!111000000000110011
 Number M2_v,  1,0!000000000
 Number NWv,   1,0!01101010110100100000
-Number RVinc, 1,0!01010000000000000000
-Number vStep, 1,0!001001111010000000
+Number RVinc, 1,0!00111100000000000000
+Number vStep, 1,0!001010100001101000
 Number G2_v,  1,0!000000010
 Number G3_v,  1,0!01000000000000000000
-Number G4_v,  1,0!00001101001
+Number G4_v,  1,0!00010000011
 Number R0_v,  1,0!00000100
 
 Number UVH, 1,0!010001000000
@@ -119,7 +119,7 @@ Number CXW, 1,0!01111110111
 Number XHW, 1,0!01110011000
 Number UVDET, 1,0!010111000
 Number XHC, 1,0!0000000000000
-Number mwXlo, 1,0!011100111
+Number mwXlo, 1,0!100100000
 Number mwXhi, 1,0!1100100010000000
 
 Const 0
@@ -130,9 +130,9 @@ Const 0
 # limit.  B = AGB/16 updates (64 = 4 updates) for mw and K, AGBuv/16 for u/v.
 Number AGAu,   1,0!100011101010
 Number AGAv,   1,0!010000000000   # cloned from AGAu (u and v used to share it)
-Number AGAm,   1,0!010010111011
-Number AGAk,   1,0!000000110100
-Number AGB,    1,0!0100010100
+Number AGAm,   1,0!010000100100
+Number AGAk,   1,0!000000111011
+Number AGB,    1,0!0100000011
 Number AGBuv,  1,0!0101001100   # cloned from AGB (u/v used to share it with mw and K)
 
 Const 0

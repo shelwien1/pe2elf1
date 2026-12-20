@@ -86,3 +86,22 @@ Number G2g,   1,0!0000000
 Number DCg,   1,0!001011000
 Number RCg,   1,0!101010110011001
 Number NAGg,  1,0!1
+
+Const 0
+
+# --- EKF updater (sh_mix2.inc, -DEKF): extended Kalman filter on (W, b, gamma)
+# theta += EKS*P*J*e/(1 + h*J'PJ), P -= h*P*J*J'P/(1 + h*J'PJ), h = own p(1-p)
+# blended with the final stage's Fisher (ECM); P0 = diag(E0W/1024, E0B/1024,
+# E0G/4096) is also the cap of the diagonal; process noise EQ*/2^30 per event;
+# EKS/256 gain scale; EKBP, EKWP, EKGP /4096: precisions of the pseudo-observations
+# b = 0, W = WX0, gamma = 0 per event
+Number E0W,   1,0!000110011010
+Number E0B,   1,0!000110011010
+Number E0G,   1,0!000010100100
+Number EQW,   1,0!0001100100101010
+Number EQB,   1,0!0000001010000100
+Number EQG,   1,0!000000001011
+Number EKS,   1,0!01000000000
+Number EKBP,  1,0!0001111011
+Number EKWP,  1,0!0000000000
+Number EKGP,  1,0!0000000000

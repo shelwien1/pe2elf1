@@ -4,9 +4,131 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2b — components only (default build)
+## 0. Round 2c — mixer: Kalman-filter updater (default build)
 
-Default build since 2b. No tiers, no shared cells, no new context. All changes are inside `Counter`, `Mix2`, `SSE` and `ParamUpdater`. A and B (§1–§7) add tiers, which counts as a model change; they are at commit 7e81239.
+Default build since 2c. Model, inputs, contexts and coder are unchanged from 2b. The change is how each mixer cell `M0[c2, c1>>6, node]` learns its weight logit W, bias b and log gain γ.
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2b |
+|---|---:|---:|---:|---:|---:|---:|
+| 2b default | 276,150 | 261,894 | 539,608 | 1,077,652 | −0.67% | — |
+| EKF, hand-set constants | 275,998 | 259,713 | 537,143 | 1,072,854 | −1.11% | −4,798 |
+| + M0 refit (3 passes), S0 refit (1 pass) | 275,726 | 258,950 | 536,419 | 1,071,095 | −1.27% | −6,557 |
+| **+ C0 C1 S0 refit pass: default** | **275,578** | **258,949** | **536,325** | **1,070,852** | **−1.29%** | **−6,800 (−0.63%)** |
+
+- Per file vs 2b: book1 −0.21%, wcc386 −1.12%, book1wcc −0.61%.
+- The EKF gain is not a refit effect. 2b's M0 had already been through two full refits, and the EKF with hand-set constants is already −4,798.
+- The last refit pass gained −243 (C0 −80, C1 −48, S0 −35 on book1+wcc386; M0 −4 was left out).
+- Round trip OK on all three files. The tuning and shipping builds give identical streams. `-DEKF=0 -DECM=0` with the 2b constants reproduces 1,077,652.
+- Speed: no measurable change. book1wcc compresses in 4.75–6.0 s on both builds and decompresses in 4.5–5.6 s; run-to-run noise on this machine is about ±10%. Peak memory goes from 1,546 to 1,552 MB.
+
+### 0.1 The change
+
+**2b.** W, b and γ are each a ParamUpdater, a diagonal Newton step NW·D/(R+inc):
+- D is a gradient momentum over about 32 events; R is a curvature EMA over about 900 to 6,300 events.
+- The step is clipped, with the young-cell schedule A1.
+- The boxes (±1.02 for W, ±1.71 for b, ±0.25 for γ) act as regularisers, and BPRI adds an L2 pull on b.
+
+**2c (`-DEKF`, default).** Each cell holds θ = (W, b, γ) and a 3×3 covariance P (6 floats). With J = dz/dθ = (G·(s1−s2)·w(1−w), 1, G·zw), every event does:
+
+1. P += diag(q_W, q_b, q_γ), with the diagonal capped at the prior P0.
+2. h = (1−λ)·p(1−p) + λ·p_f(1−p_f)·(dz_f/dz)², with λ = M0_E2E. This is the Fisher information of the blended E2E objective in the cell's logit (ECM).
+3. θ += κ·P·J·e / (1 + h·JᵀPJ), where e is the same E2E-blended descent error as in 2b.
+4. P −= h·P·J·JᵀP / (1 + h·JᵀPJ).
+5. Pseudo-observations b = 0 and γ = 0 (scalar Kalman updates at a fixed precision per event) replace BPRI.
+6. The boxes stay as a clamp. The refit widened them to ±2.69 (W), ±3.42 (b) and ±1.14 (γ).
+
+This is online Bayesian logistic regression (an extended Kalman filter) in the existing parametrisation:
+- The learning rate falls as 1/n per cell, down to a random-walk floor.
+- The curvature is a full 3×3 matrix.
+- There is no momentum, no step clip and no age schedule.
+
+Fitted constants (IDX M0):
+
+| quantity | value |
+|---|---|
+| P0 for W, b, γ | 0.30, 0.31, 0.077 |
+| q for W, b, γ | 3.8e-7, ≈0, 3.4e-7 |
+| κ (gain scale) | 2.125 |
+| pseudo-observation precision, b and γ | 0.041, 0.073 |
+| E2E | 0.715 |
+| W0 | 0.37 |
+
+### 0.2 Ablations
+
+Each row knocks one piece out of the build before the last refit pass (1,071,095).
+
+| knock-out | Δ |
+|---|---:|
+| κ = 1 (exact Bayesian gain) | +2,466 |
+| 2b boxes (±1.02, ±1.71, ±0.25) | +1,027 |
+| no b = 0 pseudo-observation | +553 |
+| diagonal P (`-DEKD`) | +441 |
+| no γ = 0 pseudo-observation | +284 |
+| h = own p(1−p) only (ECM off) | +193 |
+| no process noise | +125 |
+
+### 0.3 Measured and dropped (code kept, off)
+
+On the 2b updater, Δ vs 1,077,652 (noise floor about ±80):
+
+| switch | what | Δ |
+|---|---|---:|
+| E2EW E2EB E2EG | separate E2E for W, b, γ (0.5–1.0) | +11…+256 |
+| ECM 1 / 2 on ParamUpdaters | E2E-consistent Gauss-Newton curvature: R shift / replacement | −74…+534 |
+| MIXL MLA | blend of log-linear and linear pooling, α 0.05–0.5 | −52…+537 |
+| MGT MGS MGB | input-confidence gate W + v·MGS·(\|s1\|−\|s2\|) | −9…+302 |
+| BXM BXK BXY BXT | box widened or narrowed with cell age | −77…+111 |
+| M0_Wclip ×1.5–2 / M0_GBOX ×1.5–2 | wider boxes | −36…−27 / +308…+909 |
+
+On the EKF, Δ vs 1,072,854 (hand-set):
+
+| switch | what | Δ |
+|---|---|---:|
+| EKL | free weights z = a1·s1 + a2·s2 + b in place of (W, γ) | +7,110…+14,343 |
+| EKM | Bayesian moderation z/√(1 + c·JᵀPJ), c = 0.1 and π/8 | +90 / +453 |
+| EFG | exponential forgetting of P, 3e-4–3e-3 | +128…+1,002 |
+| EKH | tempered likelihood 0.25–0.7 | +26…+642 |
+| EKWP | W → W0 pseudo-observation, 0.01 | +815 |
+| MIXL 0.1 | pool blend | +8 |
+
+Diagnostic (`-DMDIAG`, 2b):
+- The gain sat at its upper box for 28% (book1) and 27% (wcc386) of events.
+- W sat at a box for 22% (book1) and 11% (wcc386) of events.
+- Widening the 2b gain box lost, and widening it only for old cells was flat.
+
+### 0.4 Reading
+
+- 2b's boxes were doing the regularisation its updater lacked: they capped young cells' overshoot. The Kalman covariance does that per cell and per direction:
+  - a young cell's P is the prior;
+  - an old cell's P is 1/(n × information), so its step shrinks as 1/n;
+  - a direction with no information keeps its uncertainty (for W, that is s1 ≈ s2, where J_W ≈ 0).
+- So the refit widened the boxes 2.0–4.5×, and putting the 2b boxes back costs 1 kB. This corrects 2b's reading (§0b.3) that the boxes cannot be replaced: a prior toward the seed could not replace them, but the covariance can.
+- κ ≈ 2 > 1: the posterior shrinks faster than the data allow. κ doubles every step at every age. Process noise does not do the same job: q ×4 or ×¼ moves at most 16 B. A plausible reading is that the cell's target moves with the counters it mixes, which also adapt, and a random walk on θ models that poorly.
+- The full covariance is worth 441 B. Most of the gain comes from the per-cell 1/n schedule from the prior P0.
+- The parametrisation matters. The same filter on free weights (a1, a2, b) loses 7 kB. (W, γ) separates the blend ratio from the scale, and the two inputs are strongly correlated.
+- Next candidates for the same treatment: the S0 cells, whose interpolated pair is 2 parameters per row, and the counters' K and mw.
+
+### 0.5 Switches added in 2c
+
+These are in coder0.cpp; with a switch off, the stream is identical to 2b's.
+
+| macro / knob | default | meaning |
+|---|---|---|
+| EKF | 1 | Kalman updater for Mix2 (plain path); the ParamUpdaters keep only val |
+| ECM ECP ECL | 1, 7, −1 | h = Fisher information of the blended objective; with EKF 0, an R shift on W 1, b 2, γ 4 |
+| EKD EKM EFG EKH | 0, 0, 0, 1 | diagonal P, moderation, forgetting, tempered likelihood |
+| EKL ELA ELQ ALO AHI | 0 | free-weight parametrisation |
+| E2EW E2EB E2EG | −1 | per-parameter E2E (−1 = M0_E2E) |
+| MIXL MLA, MGT MGS MGB | 0 | pool blend; confidence gate |
+| BXM BXK BXY BXT | 0 | age-scheduled boxes |
+| MDIAG | off | print mixer cell statistics |
+| M0 E0W E0B E0G, EQW EQB EQG, EKS, EKBP EKWP EKGP (IDX) | see 0.1 | P0 (/1024, γ /4096), q (/2³⁰), κ (/256), pseudo-observation precisions (/4096); also in the B0/B1 clones |
+
+With EKF on, M0's W/b/γ ParamUpdater knobs (M1*…NAG*), AGAw, AGAb, AGB and BPRI are not read. `-DEKF=0 -DECM=0` with the 2b IDX (commit 8fe6ec1) plus the EKF knob lines gives 1,077,652.
+
+## 0b. Round 2b — components only (default before 2c)
+
+Default build in 2b. No tiers, no shared cells, no new context. All changes are inside `Counter`, `Mix2`, `SSE` and `ParamUpdater`. A and B (§1–§7) add tiers, which counts as a model change; they are at commit 7e81239.
 
 | build | book1 | wcc386 | book1wcc | sum | Δ |
 |---|---:|---:|---:|---:|---:|
@@ -22,7 +144,7 @@ Default build since 2b. No tiers, no shared cells, no new context. All changes a
 - Round trip verified on all three files (decoded md5 = original). The tuning build and the shipping build give byte-identical streams (book1, wcc386).
 - Of the −0.67%, the component changes give −0.39% and the refit −0.27% (−2,939 B). The four parallel optv groups of pass 2 each gained, but merged together they lost (+306); groups 2 and 3 alone gave −963, so only they were kept.
 
-### 0.1 What each change is
+### 0b.1 What each change is
 
 | change | component | what it does | Δ alone on 068 |
 |---|---|---|---:|
@@ -37,7 +159,7 @@ Default build since 2b. No tiers, no shared cells, no new context. All changes a
 - The prior's gain survives a refit of the b updater: the same 10 knobs, refit with and without it, give 539,606 against 540,120 on book1+wcc386 (−514).
 - With the pull, b no longer converges to a calibration constant. It becomes a leaky integral of the recent error: its fixed point is mean error / λ. The hard box can then widen; widening it without the pull loses (068 tuning: +0.85% at 2.0).
 
-### 0.2 Optimizer changes measured and dropped
+### 0b.2 Optimizer changes measured and dropped
 
 Δ against 1,081,760 (second row of the table). Noise: six builds with negligible perturbations (λ = 1e-7, etc.) gave −17…+35. Treat |Δ| < ~80 as zero.
 
@@ -68,14 +190,14 @@ Value of per-cell adaptation (that parameter's NW set to 0, all else as is):
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Δ | +347 | +3,024 | +4,486 | +2,460 | +9,303 | +692 | +1,220 | +5,531 |
 
-### 0.3 Reading
+### 0b.3 Reading
 
 - The ParamUpdater curvature estimator is a hybrid, as the doc says (§5): own-error empirical Fisher for rates and b, exact Hessian for K, mw and W, a clipped residual for v. On these files it is a local optimum. Every principled replacement tried here loses: exact u/v Hessian, E2E-consistent Fisher, role-split λ, g² weighting, joint (W, b) solve.
 - Step size is flat. NW ±30% moves at most 0.03%, and per-file optima barely differ. So online adaptation of step sizes (delta-bar-delta, global or per cell) has nothing to gain.
 - Everything that adds freedom or lengthens steps loses: wider boxes, exact Hessians (smaller R), dual biases, reopened clips. The only gain is shrinkage of the mixer bias. The boxes work as the regulariser; a prior toward the seed does not replace them.
 - C0's K adaptation is worth only 347 B: K sits at kMax most of the time. The rates (u, v: 9.3 KB), the mixer bias (5.5 KB) and mw (3.0 KB) carry the adaptation.
 
-### 0.4 Switches added in 2b
+### 0b.4 Switches added in 2b
 
 All are off by default except SSEJ, and off reproduces the previous stream bit for bit. The 068 stream is reproduced with `-DMIXG=0 -DSSE_SINGLE=0 -DSSEJ=0`, the 068 IDX values and M0_BPRI = 0. That was checked before the refits.
 
@@ -249,7 +371,7 @@ Tiers on top of A, keyed by the top bits of c2 and c1 and the node: (c2>>6, c1>>
 ## 7. Code
 
 - New: IDX bundles `G0`, `Q0`, `T0`, `T1` (cloned from S0), `B0`, `B1` (cloned from M0). Each is tuned on its own.
-- Round-2 default build = A (commit 7e81239; since 2b the tier switches default to 0, §0.4). Switches, all with 0 = the previous stream where an item is off:
+- Round-2 default build = A (commit 7e81239; since 2b the tier switches default to 0, §0b.4). Switches, all with 0 = the previous stream where an item is off:
 
 | macro | default | meaning |
 |---|---|---|

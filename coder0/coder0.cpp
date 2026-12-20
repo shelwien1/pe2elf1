@@ -92,8 +92,20 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
+// 068r2c (2026-12): mixer round, R2-RESULTS.md sec.0.  Same model; the
+// mixer cell learns (W, b, gamma) with an extended Kalman filter (EKF,
+// ECM: h = the Fisher information of the blended E2E objective) in place of
+// its three ParamUpdaters; pseudo-observations b = 0 and gamma = 0 replace
+// BPRI; boxes refit 2.0-4.5x wider; C0 C1 S0 M0 refit.
+// 275578/258949/536325 = 1070852, -0.63% vs. 2b, -1.29% vs. 068.
+// Measured and off: per-parameter E2E (E2EW/B/G), ECM on the ParamUpdaters,
+//   linear/log-linear pool blend MIXL, input-confidence gate MGT, age-
+//   scheduled boxes BXM; on EKF: free weights EKL, moderation EKM,
+//   forgetting EFG, tempered likelihood EKH, W prior EKWP, diagonal EKD.
+//   -DEKF=0 -DECM=0 with the 2b constants gives 1077652.
+// -------------------------------------------------------------
 // 068r2b (2026-12), measured on book1 / wcc386 / book1wcc (baseline 276878 /
-// 264911 / 543080 = 1084869; R2-RESULTS.md sec.0).  Default build: the
+// 264911 / 543080 = 1084869; R2-RESULTS.md sec.0b).  Default build: the
 // components only -- no tiers, no shared cells, no new context:
 //   SSE cells   SSE_SINGLE: one interpolation factor on the E2E error;
 //               SSEJ: the cells' own error is the interpolated output's.
@@ -106,7 +118,7 @@
 //   seed PR*, initial curvature R0*, exact u/v Hessian UVHX, v residual
 //   weight LVB, g^2 curvature weight SQW, gradient clip GCL*, step-size
 //   adaptation SMD, iterate averaging PAV, joint (W,b) step MX2, soft box
-//   SBL, dual bias B2T, joint own error CJ (R2-RESULTS.md sec.0.2).
+//   SBL, dual bias B2T, joint own error CJ (R2-RESULTS.md sec.0b.2).
 // 068r2 tiers (a model change; constants of that build: commit 7e81239),
 // off here: GTIER/G0 global and NXT/T0 depth SSE tiers blended by B0,
 //   CALIB/Q0 C0 output curve, MIXSH/MIXSH_B/MIXAGE mixer tiers, CSH shared
@@ -374,6 +386,81 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #endif
 #ifndef LVL
 #define LVL 1.0f
+#endif
+#ifndef E2EW
+#define E2EW -1.0f       // mixer: per-parameter E2E of W, b, gain (< 0: M0_E2E)
+#endif
+#ifndef E2EB
+#define E2EB -1.0f
+#endif
+#ifndef E2EG
+#define E2EG -1.0f
+#endif
+#ifndef ECM
+#define ECM 1            // mixer curvature of the blended objective: 1 shift, 2 Gauss-Newton form
+#endif
+#ifndef ECP
+#define ECP 7            // ... on W 1, b 2, gain 4
+#endif
+#ifndef ECL
+#define ECL -1.0f        // ... lam (< 0: the parameter's E2E)
+#endif
+#ifndef MIXL
+#define MIXL 0           // mixer: blend of log-linear and linear pooling, weight MLA
+#endif
+#ifndef MLA
+#define MLA 0.25f
+#endif
+#ifndef MGT
+#define MGT 0            // mixer: input-confidence gate W_eff = W + v*MGS*(|s1|-|s2|), |v| <= MGB
+#endif
+#ifndef MGS
+#define MGS 0.125f
+#endif
+#ifndef MGB
+#define MGB 1.0f
+#endif
+#ifndef BXM
+#define BXM 0            // mixer: age-scheduled boxes on W 1, b 2, gain 4
+#endif
+#ifndef BXK
+#define BXK 0.0f
+#endif
+#ifndef BXY
+#define BXY 1.0f
+#endif
+#ifndef BXT
+#define BXT 256.0f
+#endif
+#ifndef EKF
+#define EKF 1            // mixer: extended Kalman filter on (W, b, gamma) in place of the ParamUpdaters
+#endif
+#ifndef EFG
+#define EFG 0.0f         // ... exponential forgetting of P per event
+#endif
+#ifndef EKD
+#define EKD 0            // ... diagonal covariance only (diagnostic)
+#endif
+#ifndef EKM
+#define EKM 0.0f         // ... Bayesian moderation of the mixed logit by its variance J'PJ
+#endif
+#ifndef EKH
+#define EKH 1.0f         // ... information scale of an event in the covariance update
+#endif
+#ifndef EKL
+#define EKL 0            // ... free weights z = a1*s1 + a2*s2 + b in place of (W, gamma)
+#endif
+#ifndef ELA
+#define ELA 0.04f        // ... EKL prior variance of a1, a2
+#endif
+#ifndef ELQ
+#define ELQ 1e-7f        // ... EKL process noise of a1, a2
+#endif
+#ifndef ALO
+#define ALO -0.25f       // ... EKL box of a1, a2
+#endif
+#ifndef AHI
+#define AHI 2.0f
 #endif
 #ifndef CJ
 #define CJ 0             // C0 (1), C1 (2): own error from the mixer output (joint loss)
@@ -822,7 +909,7 @@ int main( int argc, char** argv ) {
 #elif MIXSH
       M0.M0_tbl[mx].UpdateS( bit, pm, e_m, MS[cxt] );
 #else
-      M0.M0_tbl[mx].Update( bit, pm, e_m );
+      M0.M0_tbl[mx].Update( bit, pm, e_m, pf * (1.0f - pf) * dzf * dzf );
 #endif
 #if NTIER > 1
       {
@@ -854,6 +941,32 @@ int main( int argc, char** argv ) {
   }
 
   if( f_DEC==0 ) rc.FinishEncode();
+#ifdef MDIAG
+  {   // -DMDIAG: mixer cell statistics (cells with age > 0), weighted by cells and by age
+    double nc=0, na=0, wl=0, wh=0, bl=0, bh=0, gl=0, gh=0, aw=0, ab=0, ag=0;
+    int hw[21]={0}, hb[21]={0}, hg[21]={0}, ha[12]={0};
+    for( uint k=0; k<uint(M0_Cx_Volume); k++ ) {
+      Mix2_Cell& m = M0.M0_tbl[k]; if( m.age==0 ) continue;
+      double a = m.age; nc++; na += a;
+      int lg = 0; while( lg<11 && (1u<<lg) <= m.age ) lg++; ha[lg]++;
+      if( m.w.val <= -CP_M0::Wclip*0.999f ) wl += a; if( m.w.val >= CP_M0::Wclip*0.999f ) wh += a;
+      if( m.b.val <= -CP_M0::Bclip*0.999f ) bl += a; if( m.b.val >= CP_M0::Bclip*0.999f ) bh += a;
+      aw += a*m.w.val; ab += a*m.b.val;
+      hw[ int( (m.w.val/CP_M0::Wclip + 1.0f)*10.0f + 0.5f ) ]++;
+      hb[ int( (m.b.val/CP_M0::Bclip + 1.0f)*10.0f + 0.5f ) ]++;
+ #if MIXG&1
+      if( m.gm.val <= -CP_M0::GB*0.999f ) gl += a; if( m.gm.val >= CP_M0::GB*0.999f ) gh += a;
+      ag += a*m.gm.val; hg[ int( (m.gm.val/CP_M0::GB + 1.0f)*10.0f + 0.5f ) ]++;
+ #endif
+    }
+    fprintf( stderr, "cells %.0f events %.0f | W at -box %.3f +box %.3f mean %.3f (WX0 %.3f box %.3f) | b at -box %.3f +box %.3f mean %.3f (box %.3f) | g at - %.3f + %.3f mean %.3f (box %.3f)\n",
+      nc, na, wl/na, wh/na, aw/na, CP_M0::WX0, CP_M0::Wclip, bl/na, bh/na, ab/na, CP_M0::Bclip, gl/na, gh/na, ag/na, CP_M0::GB );
+    fprintf( stderr, "hist W:" ); for( int k=0;k<21;k++ ) fprintf( stderr, " %d", hw[k] ); fprintf( stderr, "\n" );
+    fprintf( stderr, "hist b:" ); for( int k=0;k<21;k++ ) fprintf( stderr, " %d", hb[k] ); fprintf( stderr, "\n" );
+    fprintf( stderr, "hist g:" ); for( int k=0;k<21;k++ ) fprintf( stderr, " %d", hg[k] ); fprintf( stderr, "\n" );
+    fprintf( stderr, "age log2:" ); for( int k=0;k<12;k++ ) fprintf( stderr, " %d", ha[k] ); fprintf( stderr, "\n" );
+  }
+#endif
   C0.C0_Quit(); C1.C1_Quit(); M0.M0_Quit(); S0.S0_Quit();
 
   fclose(g);

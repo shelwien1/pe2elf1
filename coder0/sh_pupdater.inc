@@ -25,7 +25,8 @@ template<class cfg> struct ParamUpdater {
   // rg: the Fisher part of R from the descent gradient gd instead of gr
   // wR: weight of the curvature terms (< 0: w); gcl: clip of the descent
   // gradient at gcl * its RMS as R sees it (0 = off)
-  INLINE float Accum( float gd, float gr, float hc, float w = 1.0f, bool rg = false, float wR = -1.0f, float gcl = 0.0f, float hl = 1.0f ) {
+  // xr: an extra curvature term added to R as it is (weighted by wR)
+  INLINE float Accum( float gd, float gr, float hc, float w = 1.0f, bool rg = false, float wR = -1.0f, float gcl = 0.0f, float hl = 1.0f, float xr = 0.0f ) {
     GRAD_HOOK( gd, gr, hc );
     if( gcl > 0.0f ) {
       float rms = sqrtf( (R + cfg::inc) * (1.0f - cfg::momentum_R) );
@@ -42,6 +43,7 @@ template<class cfg> struct ParamUpdater {
 
     D = D * cfg::momentum_D - dp_inv;
     R = R * cfg::momentum_R + dp2_inv - d2p_inv;
+    if( xr != 0.0f ) R += xr * wR;
 
     D = clip(D,cfg::D_clip);
     R = clamp(R,0.0f,cfg::R_clip);
@@ -80,8 +82,8 @@ template<class cfg> struct ParamUpdater {
   }
 
   // sm: per-parameter step multiplier (SMD); rg: see Accum
-  void Update( float gd, float gr, float hc, float lo, float hi, float w, float smax, float awf = 1.0f, float sm = 1.0f, bool rg = false, float wR = -1.0f ) {
-    float dp_inv = Accum(gd, gr, hc, w, rg, wR);
+  void Update( float gd, float gr, float hc, float lo, float hi, float w, float smax, float awf = 1.0f, float sm = 1.0f, bool rg = false, float wR = -1.0f, float xr = 0.0f ) {
+    float dp_inv = Accum(gd, gr, hc, w, rg, wR, 0.0f, 1.0f, xr);
     if( cfg::NAG ) {
       // Nesterov look-ahead: the step from momentum_D*D_new - g instead of D_new
       float Dn = D * cfg::momentum_D - dp_inv;

@@ -39,5 +39,15 @@ static const int B1_G2g = (0+0) * (1);
 static const int B1_DCg = (88+0) * (1);
 static const int B1_RCg = (21913+0) * (1);
 static const int B1_NAGg = (1+0) * (1);
+static const int B1_E0W = (410+0) * (1);
+static const int B1_E0B = (410+0) * (1);
+static const int B1_E0G = (164+0) * (1);
+static const int B1_EQW = (6442+0) * (1);
+static const int B1_EQB = (644+0) * (1);
+static const int B1_EQG = (11+0) * (1);
+static const int B1_EKS = (512+0) * (1);
+static const int B1_EKBP = (123+0) * (1);
+static const int B1_EKWP = (0+0) * (1);
+static const int B1_EKGP = (0+0) * (1);
 
 

@@ -34,6 +34,9 @@ struct CP_NAME {
   static const float E2E;
   static const float BPRI; // L2 pull of b toward 0 per event (Mix2 plain path)
   static const float XW;   // MixN (N > 2): weight of the Gershgorin cross-curvature bound
+  // EKF (sh_mix2.inc): prior variances of W, b, gamma; process noise; gain scale;
+  // precision of the b = 0 pseudo-observation
+  static const float EKP0W, EKP0B, EKP0G, EKQW, EKQB, EKQG, EKS, EKBP, EKWP, EKGP;
 };
 
 #define set  const float CP_NAME::Config_W::
@@ -95,6 +98,16 @@ const float CP_NAME::AGiB  = 16.0f / float(CPX(AGB) < 1 ? 1 : CPX(AGB));   // ne
 const float CP_NAME::E2E   = clamp( float(CPX(E2E))/256, 0.0f, 1.0f );
 const float CP_NAME::XW    = 1.0f;
 const float CP_NAME::BPRI  = float(CPX(BPRI))/1024;
+const float CP_NAME::EKP0W = float(CPX(E0W)) / 1024;
+const float CP_NAME::EKP0B = float(CPX(E0B)) / 1024;
+const float CP_NAME::EKP0G = float(CPX(E0G)) / 4096;
+const float CP_NAME::EKQW  = float(CPX(EQW)) / float(1<<30);
+const float CP_NAME::EKQB  = float(CPX(EQB)) / float(1<<30);
+const float CP_NAME::EKQG  = float(CPX(EQG)) / float(1<<30);
+const float CP_NAME::EKS   = float(CPX(EKS)) / 256;
+const float CP_NAME::EKBP  = float(CPX(EKBP)) / 4096;
+const float CP_NAME::EKWP  = float(CPX(EKWP)) / 4096;
+const float CP_NAME::EKGP  = float(CPX(EKGP)) / 4096;
 
 #undef CPX
 #undef CP_CAT

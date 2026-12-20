@@ -110,3 +110,5 @@ book1          wcc386         book1wcc
 276646         263558         541556 // 068r2b components only: sse_single, mixer log gain, S0 NB 7, S0_E2E 0.95; constants 068
 276616         263059         541015 // 068r2b + mixer-bias L2 pull (M0_BPRI) + SSEJ
 276150         261894         539608 // 068r2b default: + refit C0 C1 S0 M0 (two passes) -0.67%
+275726         258950         536419 // 068r2c mixer: Kalman-filter updater for (W, b, gamma) per cell; M0 S0 refit
+275578         258949         536325 // 068r2c default: + refit C0 C1 S0 -1.29% (2b -0.63%)

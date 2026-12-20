@@ -8,6 +8,9 @@ Debug 1
 # p = sq( w*st(p1) + (1-w)*st(p2) + b ),  w = sq(W), per mixer context:
 # W and b are ParamUpdater states (the Newton updater of newton.inc),
 # p1 = the order-1 prediction, p2 = the SSE output.  See SSE-DESIGN.md.
+# Default build (EKF, round 2c): W, b and the log gain are learned by the
+# per-cell Kalman filter of the EKF section at the end; the ParamUpdater
+# knobs (M1*..NAG*), AGAw/AGAb/AGB and BPRI are read only with -DEKF=0.
 # ======================================================================
 
 Const 0
@@ -19,9 +22,9 @@ Index Cx
  cx: cxt, b&00000000  # bit-tree node: b& merges node bits counted from the leading 1 (0 = keep)
 
 # --- weight / bias seeds and boxes --------------------------------------
-Number W0,    1,0!011001111010100   # initial w (weight of p1), /32768
-Number Wclip, 1,0!000100000110   # |W| box in logit coordinates, /256
-Number Bclip, 1,0!00110110110   # |b| box, /256
+Number W0,    1,0!010111101011111   # initial w (weight of p1), /32768
+Number Wclip, 1,0!001010110001   # |W| box in logit coordinates, /256
+Number Bclip, 1,0!01101101100   # |b| box, /256
 Number Pmin,  1,0!101001111100011   # input probability clip, /(SCALE<<16)
 
 Const 0
@@ -67,13 +70,13 @@ Const 0
 # The W and b gradients use (1-E2E)*(own error) + E2E*(final error chained
 # through the SSE to the mixed logit), E2E/256; the curvature stays own.
 Number BPRI,   1,0!0001011111   # L2 pull of b toward 0, /1024 per event (0 = off)
-Number E2E,    1,0!011000011
+Number E2E,    1,0!010110111
 
 Const 0
 
 # --- mixer log gain (sh_mix2.inc MIXG): z = exp(gamma)*(w*s1+(1-w)*s2) + b,
 # gamma in +-GBOX/256; its ParamUpdater, cloned from the bias's
-Number GBOX,  1,0!0001000001
+Number GBOX,  1,0!0100100100
 Number M1g,   1,0!1111111111111111111
 Number M2g,   1,0!00000000000000000
 Number NWg,   1,0!11111101000001100000
@@ -83,3 +86,22 @@ Number G2g,   1,0!0001100
 Number DCg,   1,0!011110010
 Number RCg,   1,0!110101011111111
 Number NAGg,  1,0!1
+
+Const 0
+
+# --- EKF updater (sh_mix2.inc, -DEKF): extended Kalman filter on (W, b, gamma)
+# theta += EKS*P*J*e/(1 + h*J'PJ), P -= h*P*J*J'P/(1 + h*J'PJ), h = own p(1-p)
+# blended with the final stage's Fisher (ECM); P0 = diag(E0W/1024, E0B/1024,
+# E0G/4096) is also the cap of the diagonal; process noise EQ*/2^30 per event;
+# EKS/256 gain scale; EKBP, EKWP, EKGP /4096: precisions of the pseudo-observations
+# b = 0, W = WX0, gamma = 0 per event
+Number E0W,   1,0!000100110100
+Number E0B,   1,0!000100111010
+Number E0G,   1,0!000100111011
+Number EQW,   1,0!0000000110010101
+Number EQB,   1,0!0000000000001001
+Number EQG,   1,0!000101101001
+Number EKS,   1,0!01000100000
+Number EKBP,  1,0!0010101000
+Number EKWP,  1,0!0000000000
+Number EKGP,  1,0!0100101001
