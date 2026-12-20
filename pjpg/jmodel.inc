@@ -1916,6 +1916,37 @@ struct JModel : Model<f_DEC, LV> {
     }
     return s;
   }
+  // (the compressor's) mt_issd2() of the windows at columns x[0] to x[n - 1] (n 1 to 4) of row y0, of
+  // their first two rows (each below 2^32), in s
+  static INLINE void mt_issd2x4(const i16* px, const i16* bq, const int* x, int n, int y0, int W, const int* ro, u32* s) {
+    const __m256i b = _mm256_loadu_si256((const __m256i*)bq);
+    const i16 *r0 = px + (sz)(y0 + ro[0]) * (sz)W, *r1 = px + (sz)(y0 + ro[1]) * (sz)W;
+    __m256i m[4];
+    for (int u = 0; u < 4; u++) {
+      const int c = x[u < n ? u : n - 1];
+      const __m256i d = _mm256_sub_epi16(_mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i*)(r0 + c))), _mm_loadu_si128((const __m128i*)(r1 + c)), 1), b);
+      m[u] = _mm256_madd_epi16(d, d);
+    }
+    // (each lane of the two hadds below 2^31; the halves' sum below 2^32)
+    const __m256i h = _mm256_hadd_epi32(_mm256_hadd_epi32(m[0], m[1]), _mm256_hadd_epi32(m[2], m[3]));
+    _mm_storeu_si128((__m128i*)s, _mm_add_epi32(_mm256_castsi256_si128(h), _mm256_extracti128_si256(h, 1)));
+  }
+  // (the compressor's) mt_issd2() of the window at column x0 of row y0 after its first two rows (their
+  // error s)
+  static INLINE u64 mt_issd2r(const i16* px, const i16* bq, int x0, int y0, int W, u64 best, const int* ro, u64 s) {
+    for (int i = 2; i < 8; i += 2) {
+      const __m128i r0 = _mm_loadu_si128((const __m128i*)(px + (sz)(y0 + ro[i]) * (sz)W + (sz)x0));
+      const __m128i r1 = _mm_loadu_si128((const __m128i*)(px + (sz)(y0 + ro[i + 1]) * (sz)W + (sz)x0));
+      const __m256i d = _mm256_sub_epi16(_mm256_inserti128_si256(_mm256_castsi128_si256(r0), r1, 1), _mm256_loadu_si256((const __m256i*)(bq + i * 8)));
+      const __m256i m = _mm256_madd_epi16(d, d);
+      __m128i t = _mm_add_epi32(_mm256_castsi256_si128(m), _mm256_extracti128_si256(m, 1));
+      t = _mm_add_epi32(t, _mm_shuffle_epi32(t, 0x4e));
+      t = _mm_add_epi32(t, _mm_shuffle_epi32(t, 0xb1));
+      s += (u32)_mm_cvtsi128_si32(t);
+      if (s >= best) return s;
+    }
+    return s;
+  }
 #endif
   // (the compressor's) the means of the windows of pixels px (W wide) that block (bx, by) coded
   // makes whole (those whose last row and column are its), each floor((sum + 32) / 64), in wm (as
@@ -2147,6 +2178,8 @@ struct JModel : Model<f_DEC, LV> {
       mlo = (int)lo, mhi = (int)hi;
     };
     auto row = [&](int yy) {
+      // (best 0: an exact window found, none can be below it)
+      if (!best) return;
       int xhi = yy + 8 <= by * 8 ? W - 8 : bx * 8 - 8;
       if (xhi > bx * 8 + XR) xhi = bx * 8 + XR;
       const i16* wr = wm ? wm + (sz)yy * (sz)W : nullptr;
@@ -2156,7 +2189,51 @@ struct JModel : Model<f_DEC, LV> {
         // within both)
         int lo = mlo;
         u32 sp = (u32)(mhi - mlo);
-        for (int i = 0; i < nxs; i++) {
+        int i = 0;
+        if (wr) {
+          // (those within the means, 32 windows' at a time, without a branch;
+          // then taken in turn in xs's order, as one at a time)
+          int cb[32];
+          while (i < nxs) {
+            const int e = i + 32 < nxs ? i + 32 : nxs;
+            int n = 0;
+            for (; i < e; i++) {
+              const int x = xs[i];
+              cb[n] = x, n += (u32)(wr[x] - lo) <= sp;
+            }
+#ifdef H264P_AVX2
+            if (sm) {
+              // (four windows' first two rows at once; the rest of each
+              // below best as it was, in turn, with best as it is)
+              for (int t = 0; t < n; t += 4) {
+                u32 s2[4];
+                mt_issd2x4(px, bq, cb + t, n - t, yy, W, ro, s2);
+                for (int u = 0; u < 4 && t + u < n; u++) {
+                  if (s2[u] >= best) continue;
+                  const int x = cb[t + u];
+                  const u64 s = mt_issd2r(px, bq, x, yy, W, best, ro, s2[u]);
+                  if (s < best) {
+                    put(s, x, yy);
+                    if (!best) return;
+                    bounds(), lo = mlo, sp = (u32)(mhi - mlo);
+                  }
+                }
+              }
+              continue;
+            }
+#endif
+            for (int t = 0; t < n; t++) {
+              const int x = cb[t];
+              const u64 s = mt_issd(px, bp, x, yy, W, best, ro);
+              if (s < best) {
+                put(s, x, yy);
+                if (!best) return;
+                bounds(), lo = mlo, sp = (u32)(mhi - mlo);
+              }
+            }
+          }
+        }
+        for (; i < nxs; i++) {
           const int x = xs[i];
           if (wr && (u32)(wr[x] - lo) > sp) continue;
 #ifdef H264P_AVX2
