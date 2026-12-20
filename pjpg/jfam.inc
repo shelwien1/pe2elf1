@@ -273,6 +273,22 @@ struct jv_fam {
   bool rpr;          // a primed start's (rising halfway to the plain one's: tc_rise())
   i32 lrb;           // its boost at the start (C::lrb; half that primed)
   u8 hb[16];         // a table's row: its context hashed to hb bits, or (0) the context
+  // a large table's rows (kPackMin or more) placed from its start as the
+  // coder first reaches them: row r of table i (bit i of pkm) at tab[i] +
+  // (dir[i][r] - 1) * 16 (dir[i][r] 0: not yet reached), nsl[i] of them
+  // placed (dirm: the directories' mapping, dirn its bytes; pkm 0 after
+  // unpack(): row r at tab[i] + r * 16, as a smaller table's always). The
+  // rows reached are few and far apart (contexts hashed, or combinations of
+  // variables of which few occur), and each made a page of 4 KB: packed,
+  // A10's tables take about 23 MB of pages with the directories' instead
+  // of 93 (every table packed, 21 MB, but each value's rows looked up in 16
+  // directories, not 0 to 15). Where a row lies changes nothing coded
+  static constexpr sz kPackMin = 4096;
+  u32* dir[16];
+  u32 nsl[16];
+  u32* dirm;
+  sz dirn;
+  u32 pkm;
 #ifdef H264P_AVX2
   // the counters by gathers: where the tables lie from gbase allows (vg)
   bool vg;
@@ -364,6 +380,7 @@ struct jv_fam {
 
   void Init() {
     rc = nullptr, t = nullptr;
+    dirm = nullptr, dirn = 0, pkm = 0;
     for (int i = 0; i < 4; i++) W[i] = nullptr;
     WF = nullptr;
     for (int i = 0; i < 3; i++) A[i].t = nullptr;
@@ -412,6 +429,7 @@ struct jv_fam {
     mem_free(WF), WF = nullptr;
     for (int i = 0; i < 3; i++)
       if (A[i].t) A[i].Quit();
+    if (dirm) tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
   }
   static i32* mixer(sz rows, int n, i32 init) {
     i32* w = (i32*)mem_alloc(rows * n * sizeof(i32));
@@ -421,6 +439,14 @@ struct jv_fam {
   void wire(T* tt, tc_rc<f_DEC>* r) {
     t = tt, rc = r;
     for (int i = 0; i < 16; i++) tab[i] = C::tab(t, i);
+    dirn = 0, pkm = 0;
+    for (int i = 0; i < 16; i++)
+      if (C::kc[i] >= kPackMin) dirn += C::kc[i] * sizeof(u32), pkm |= 1u << i;
+    dirm = pkm ? (u32*)tc_map(dirn, "a value family's rows") : nullptr;
+    for (sz i = 0, o = 0; i < 16; i++) {
+      dir[i] = pkm >> i & 1 ? dirm + o : nullptr, nsl[i] = 0;
+      if (pkm >> i & 1) o += C::kc[i];
+    }
 #ifdef H264P_AVX2
     gbase = tab[0];
     vg = true;
@@ -523,12 +549,42 @@ struct jv_fam {
   }
   // the counters' rows of a value to come, on their way into the cache
   INLINE void pre(const jvx& X) const {
-    for (int i = 0; i < 16; i++) __builtin_prefetch(tab[i] + (sz)(hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i]) * 16);
+    for (int i = 0; i < 16; i++) {
+      u32 r = hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i];
+      if (pkm >> i & 1) {
+        const u32 d = dir[i][r];
+        if (!d) continue;
+        r = d - 1;
+      }
+      __builtin_prefetch(tab[i] + (sz)r * 16);
+    }
+  }
+  // each table's rows where their contexts put them, the directories
+  // dropped: as a large image starts, which reaches most rows of the
+  // tables it codes with (the lookup's time saved)
+  void unpack() {
+    if (!dirm) return;
+    for (int i = 0; i < 16; i++) {
+      const sz n = nsl[i];
+      if (!(pkm >> i & 1) || !n) continue;
+      u32* k = (u32*)mem_alloc(n * 16 * sizeof(u32));
+      memcpy(k, tab[i], n * 16 * sizeof(u32));
+      memset(tab[i], 0, n * 16 * sizeof(u32));
+      for (sz r = 0; r < C::kc[i]; r++)
+        if (const u32 d = dir[i][r]) memcpy(tab[i] + r * 16, k + (sz)(d - 1) * 16, 16 * sizeof(u32));
+      mem_free(k);
+    }
+    tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
   }
   // the rows of the value's contexts
   INLINE void select(const jvx& X) {
     for (int i = 0; i < 16; i++) {
       u32 r = hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i];
+      if (pkm >> i & 1) {
+        u32& d = dir[i][r];
+        if (!d) d = ++nsl[i];
+        r = d - 1;
+      }
       row[i] = tab[i] + (sz)r * 16;
       __builtin_prefetch(row[i]);
 #ifdef H264P_AVX2

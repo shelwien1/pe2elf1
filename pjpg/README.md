@@ -575,6 +575,15 @@ more than in komla-jpeg, whose byte model is smaller: 18 MB for 2 KB of text (15
 for the blocks its data reaches: a 60 KB JPEG whose frame says 16000x16000 pixels takes 62
 and 61 MB (1.5 GB before; komla-jpeg 66 MB).
 
+After version 91 (the same archives), a value table of 4,096 rows or more holds the rows its
+image reaches packed from its start, in the order they are reached, with a directory of where
+each lies: the contexts put those rows far apart, each in a 4 KB page of its own. An image of
+2^17 blocks or more, which reaches most of them, puts them back where their contexts do as it
+starts. Peak memory, compressing and decompressing: 53 and 51 MB for an 842 KB 4:4:4
+photograph of 1 MP (121 and 119 before; komla-jpeg 88 MB), 39 and 38 MB for a 470 KB one at
+quality 95 (97 and 95), 15 and 13 MB for a 65 KB image (19 and 18), 69 and 66 MB
+for the 12.6 MP 4:2:0 image (83 and 80), 182 and 174 MB for the 48 MP one (189 and 181).
+
 ## Building
 
 ```

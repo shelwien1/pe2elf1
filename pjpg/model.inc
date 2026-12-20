@@ -363,18 +363,19 @@ struct Model : tc_rc<f_DEC> {
     if (t_ls) return;
     PJ_VLL(H_VMAP)
 #undef H_VMAP
-#define H_HUGE(F) tc_huge(t_##F);
+#define H_HUGE(F) v_##F.unpack(), tc_huge(t_##F);
     if (vhuge_) PJ_VLL(H_HUGE)
 #undef H_HUGE
   }
-  // the value families' tables on 2 MB pages from here on (tc_huge()); the
-  // other set's (ah, eh, dh) only those a plane takes (vtake()): a trial
-  // that keeps ac, ed and dc reaches few of their pages, which as 2 MB ones
-  // were all made (a 48 MP photograph's peak 271 MB, now 183)
+  // the value families' tables on 2 MB pages from here on (tc_huge()), their
+  // rows where their contexts put them (jv_fam::unpack()); the other set's
+  // (ah, eh, dh) only those a plane takes (vtake()): a trial that keeps ac,
+  // ed and dc reaches few of their pages, which as 2 MB ones were all made
+  // (a 48 MP photograph's peak 271 MB, now 183)
   void vhuge() {
     if (vhuge_) return;
     vhuge_ = true;
-#define H_HUGE(F) tc_huge(t_##F);
+#define H_HUGE(F) v_##F.unpack(), tc_huge(t_##F);
     PJ_VMAIN(H_HUGE)
     PJ_VLL(H_HUGE)  // (ls's where mapped already; else vll_map())
 #undef H_HUGE
@@ -385,14 +386,15 @@ struct Model : tc_rc<f_DEC> {
   }
   // a plane codes family f (0 ac, 1 ed, 2 dc) in the other set, or learns
   // it there over all of its blocks (a sequence's frame): that set's table
-  // on 2 MB pages, those made in the trial collapsed, where vhuge()
+  // on 2 MB pages, those made in the trial collapsed, and its rows where
+  // their contexts put them, where vhuge()
   void vtake(int f) {
     if (vtook_ >> f & 1) return;
     vtook_ |= (u8)(1 << f);
     if (!vhuge_) return;
-    if (f == 0) tc_huge_now(t_ah);
-    if (f == 1) tc_huge_now(t_eh);
-    if (f == 2) tc_huge_now(t_dh);
+    if (f == 0) v_ah.unpack(), tc_huge_now(t_ah);
+    if (f == 1) v_eh.unpack(), tc_huge_now(t_eh);
+    if (f == 2) v_dh.unpack(), tc_huge_now(t_dh);
   }
   INLINE void stage(int s) { rco_->tc_stage = s; }
   // (version 77) the families' coder from here on r (the families mapped
