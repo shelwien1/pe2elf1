@@ -4,9 +4,73 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2e — S0 rows: Kalman filter (default build)
+## 0. Round 2f — full refit (default build)
 
-Default build since 2e. The ln K of an S0 row's knots are learned by one Kalman filter per row, with a covariance over all the row's knots. Everything else is as in 2d (§0d).
+Default build since 2f. Same code as 2e (§0e); only constants changed. The live knobs of C0, C1, S0 and M0 were refitted with optv over three passes.
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2e |
+|---|---:|---:|---:|---:|---:|---:|
+| 2e default | 275,496 | 258,745 | 535,947 | 1,070,188 | −1.35% | — |
+| pass 1 | 275,430 | 258,436 | 535,573 | 1,069,439 | −1.42% | −749 |
+| pass 2 | 275,343 | 258,339 | 535,367 | 1,069,049 | −1.46% | −1,139 |
+| **pass 3: default** | **275,340** | **258,284** | **535,275** | **1,068,899** | **−1.47%** | **−1,289 (−0.12%)** |
+
+- **Holdout.** The tuning corpus is book1+wcc386, and book1wcc is their concatenation, so the table above has no holdout. Three files outside the corpus serve as one: Python 3.12's `pydoc_data/topics.py` (805 KB of text), and the x86-64 ELF binaries `bash` 5.2.21 (1.4 MB) and `make` 4.3 (260 KB) from Ubuntu 24.04. Every pass gains on them as well, −1,520 (−0.18%) in all, a larger share than on the corpus.
+- **Checks.** Round trip OK on all three files, and the tuning and shipping builds give identical streams.
+- **Cost.** Speed is unchanged from 2e (book1wcc 5.4–5.7 s for both).
+
+Holdout sizes:
+
+| build | topics.py | bash | make | sum | Δ vs 2e |
+|---|---:|---:|---:|---:|---:|
+| 2d | 168,177 | 574,076 | 104,574 | 846,827 | +267 |
+| 2e | 168,073 | 573,961 | 104,526 | 846,560 | — |
+| pass 1 | 168,039 | 573,238 | 104,422 | 845,699 | −861 |
+| pass 2 | 167,888 | 573,137 | 104,385 | 845,410 | −1,150 |
+| pass 3 | 167,849 | 572,851 | 104,340 | 845,040 | −1,520 |
+
+### 0.1 Method
+
+**Live knobs.** Each of the 291 Number knobs of C0, C1, S0 and M0 was moved once to ×1.5 and once to ×⅔, and wcc386 was compressed after each move. 144 knobs never changed the output, and they keep their values:
+- the Newton updaters that the Kalman filters replaced (C1's mw and K, S0's K, M0's old updater);
+- the filter constants of bundles without a filter;
+- boxes that never bind.
+
+Of the 147 live knobs, five are left out: S0's NB and UPD (structure), RKL (it diverges), RKR (0) and RKQ (already at its floor).
+
+**Passes.** Each pass is one optv pass (OPT_MINREL 1/16) on book1+wcc386. Groups of knobs ran in parallel from the same state, and their results were then combined.
+
+| pass | knobs | OPT_SCAN | tuning pair | groups' gains added up | combined |
+|---|---|---:|---:|---:|---:|
+| 1 | 142 (C0, C1, S0, M0 as groups) | 1 | 534,241 → 533,866 | −380 (C0 −27, C1 −133, S0 −218, M0 −2) | −375 |
+| 2 | 131 (M0 dropped; four groups) | 0 | 533,866 → 533,682 | −204 | −184 |
+| 3 | 131, after widening 11 knobs | 1 | 533,682 → 533,624 | −96 | −58 |
+
+The gains add up in passes 1 and 2, less so in pass 3. A fourth pass would bring roughly −60 more.
+
+**Widened knobs.** Eleven knobs got one more bit before pass 3; their values did not change:
+- M1_u and M1_v in C0, C1 and S0. At 18 bits the momentum 1 − M1/2²³ could not go below 0.969.
+- wr1b in C0, C1 and S0.
+- C0 G4_v and S0 AGAu.
+
+Five of them sat at the top of their range after pass 2: S0 M1_u, C1 M1_v, C0 wr1b, C0 G4_v and S0 AGAu. Two then moved past the old limit: S0 M1_u (262,143 → 327,678, momentum 0.961) and S0 AGAu (16.0 → 17.0).
+
+### 0.2 Filter constants after the refit
+
+| constant | 2e | 2f |
+|---|---:|---:|
+| S0 row filter P0 for ln K | 0.019 | 0.042 |
+| S0 row filter κ | 3.28 | 2.04 |
+| C1 P0 for mw, ln K | 3.75, 0.021 | 1.23, 0.050 |
+| C1 q for ln K | 4.7e-5 | 5.3e-5 |
+| C1 κ | 3.4 | 3.8 |
+| C1 E2E, E2Euv | 0.93, 0.79 | 0.98, 0.84 |
+
+With the counters refitted around it, the row filter settles at a wider prior and a gain closer to the Bayes value.
+
+## 0e. Round 2e — S0 rows: Kalman filter (default before 2f)
+
+Default from 2e to 2f; its constants were refitted in 2f (§0). The ln K of an S0 row's knots are learned by one Kalman filter per row, with a covariance over all the row's knots. Everything else is as in 2d (§0d).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2d |
 |---|---:|---:|---:|---:|---:|---:|
@@ -20,7 +84,7 @@ Default build since 2e. The ln K of an S0 row's knots are learned by one Kalman 
   - Time: book1wcc takes 5.1–5.3 s instead of 4.5–4.9 s (about +7%). Per coded bit that is one rank-1 update of a 7×7 P, mirrored from its upper triangle.
   - Memory: +1 MB, 255 rows × 4 KB (P is sized for the 16-knot bound).
 
-### 0.1 The filter
+### 0e.1 The filter
 
 An S0 row is NB = 7 knots over st(p_in). The output interpolates the two bracketing knots j and j+1:
 - z = (1−wt)·z_j + wt·z_{j+1};
@@ -49,7 +113,7 @@ Fitted constants:
 | S0 kMax (box top of K) | −12.5% (12270 → 10736) |
 | S0 E2E (now used by mw only) | 1.18 → 0.74 |
 
-### 0.2 Screens
+### 0e.2 Screens
 
 Δ is on all three files against 1,070,609. The unfitted constants were P0 0.008, q 2.0e-8, κ 5.0.
 
@@ -73,13 +137,13 @@ Exponential forgetting (RKL: P /= 1 − RKL/2²⁰ per event), on top of step 1:
 
 The filter diverges with forgetting. P stays at the cap, so the steps stay prior-sized, and dz/d ln K = z grows with K.
 
-### 0.3 Reading
+### 0e.3 Reading
 
 - **The gain comes from the joint update of the two bracketing knots, not from smoothness.** A smoothness prior (ρ > 0) only hurts. Every knot of a node's row sees plenty of events, so coupling the knots adds bias and no information.
 - **S0's K is close to stationary.** q goes to its floor, so P shrinks as 1/n, like recursive least squares. The counters needed process noise or κ instead (§0d.3). κ = 3.3 still scales the steps above the Bayes gain.
 - **mw stays on its Newton step.** Moving it into the filter loses, as with the counters (§0d.2).
 
-### 0.4 Switches added in 2e
+### 0e.4 Switches added in 2e
 
 | macro / knob | default | meaning |
 |---|---|---|

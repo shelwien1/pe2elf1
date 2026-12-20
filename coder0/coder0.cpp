@@ -92,7 +92,12 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2e (2026-12): S0 row round, R2-RESULTS.md sec.0.  RKF: one Kalman
+// 068r2f (2026-12): full refit, R2-RESULTS.md sec.0.  Same code; three optv
+// passes over the 142 live knobs of C0 C1 S0 M0 (11 widened by a bit):
+// 275340/258284/535275 = 1068899, -1289 vs. 2e, -1.47% vs. 068; holdout
+// (topics.py, bash, make) -1520.
+// -------------------------------------------------------------
+// 068r2e (2026-12): S0 row round, R2-RESULTS.md sec.0e.  RKF: one Kalman
 // filter per S0 row over its knots' ln K (sh_rowkf.inc), 7x7 covariance,
 // joint update of the two bracketing knots, q at its floor, no smoothness
 // prior.  Default RKF 1: 275496/258745/535947 = 1070188, -421 vs. 2d

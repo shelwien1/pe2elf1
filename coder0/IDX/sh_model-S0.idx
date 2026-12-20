@@ -32,23 +32,23 @@ Index Cx
 
 # --- table geometry -----------------------------------------------------
 Number NB,     1,2!00101   # interpolation buckets (columns) per row: 2 + pattern
-Number LIM,    1,0!100101010110   # |stretch(p_in)| clip, /256  (2048 = 8.0)
+Number LIM,    1,0!101100101000   # |stretch(p_in)| clip, /256  (2048 = 8.0)
 
 # --- cell init and update ------------------------------------------------
-Number T0,     1,0!1111110111001   # initial mass n0+n1 of a fresh cell, /256
+Number T0,     1,0!1110110111110   # initial mass n0+n1 of a fresh cell, /256
 Number UPD,    1,0!11   # 1: both cells fully; 2: proportional (1-wt, wt), the interpolated update
-Number UPMIN,  1,0!00000000   # floor of the proportional weights, /256 (256 = same as UPD 1)
+Number UPMIN,  1,0!00000001   # floor of the proportional weights, /256 (256 = same as UPD 1)
 
 Const 0
 
 # --- cell counter parameters: same meaning as C0_*, seeded from C0 --------
 
 # counts / rates
-Number wr,     1,1!00101001000100
+Number wr,     1,1!00100011111100
 Number wr1,    1,0!111111111111
-Number wr1b,   1,1!10011011011101   # the base of wr1's delta, cloned from wr: W0 (wr) and W1 (wr1b + wr1) are separate knobs
+Number wr1b,   1,1!010011011011101   # the base of wr1's delta, cloned from wr: W0 (wr) and W1 (wr1b + wr1) are separate knobs
 Number mw,     1,1!1101010111000
-Number K,      1,0!1000100110100011
+Number K,      1,0!1010001101110001
 
 Const 0
 
@@ -57,7 +57,7 @@ Number NWk,    1,1!001010010001000100
 Number RKinc,  1,1!100001000001001
 Number kStep,  1,1!00010101101111011
 Number kMin,   1,1!0001110100000000010000
-Number kMax,   1,1!010100111101111
+Number kMax,   1,1!011010101000000
 Number M1_k,   1,1!00110101111001100100
 Number M2_k,   1,1!000001011011000111
 Number G2_k,   1,0!000000000011110
@@ -67,13 +67,13 @@ Number G4_k,   1,0!0000000000001010110
 Const 0
 
 # mw optimizer
-Number NWm,    1,1!00101001100111000111
+Number NWm,    1,1!00101001011100101101
 Number MWinc,  1,1!000000000000000
-Number mwStep, 1,1!110010111111111000
-Number mwMin,  1,1!000000011100110
-Number mwMax,  1,1!100010100110010
-Number M1_m,   1,1!100000001100011101
-Number M2_m,   1,1!000000010000010
+Number mwStep, 1,1!101100100111111001
+Number mwMin,  1,1!000000111000011
+Number mwMax,  1,1!111100100100000
+Number M1_m,   1,1!110101011100101010
+Number M2_m,   1,1!000110000001110
 Number G2_m,   1,0!0000000100010
 Number G3_m,   1,0!1000000000000000000
 Number G4_m,   1,0!0100000000110100010
@@ -84,40 +84,40 @@ Number mwP0,   1,1!100010110010010
 Const 0
 
 # u (memory length) optimizer
-Number M1_u,   1,0!111101000011000000
+Number M1_u,   1,0!1001111111111111110
 Number M2_u,   1,0!00000000001
-Number M2_x,   1,0!01001011100   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
-Number NWu,    1,0!010001110101110001100
-Number RUinc,  1,0!010000001101110001
+Number M2_x,   1,0!00100001000   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
+Number NWu,    1,0!010010111101001000100
+Number RUinc,  1,0!100000011011100010
 Number uStep,  1,0!10101111010010100
 Number uMin,   1,0!0000001101
-Number uMax,   1,0!10100011011011110101000
+Number uMax,   1,0!11000011010110110000110
 Number vMin,   1,0!0000110110                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
 Number vMax,   1,0!11111111111111111111111   # (it used to be a fraction of the u box)
-Number G2_u,   1,0!010001010
+Number G2_u,   1,0!001101010
 Number G3_u,   1,0!01000000000000000000
 Number G4_u,   1,0!00000010111
-Number R0_u,   1,0!00000110
+Number R0_u,   1,0!00000101
 
 Const 0
 
 # v (hit/miss asymmetry) optimizer
-Number M1_v,   1,0!100001000111110001
+Number M1_v,   1,0!0101100001111111000
 Number M2_v,   1,0!000111111
-Number NWv,    1,0!01100111000110011110
+Number NWv,    1,0!01111000110100100101
 Number RVinc,  1,0!10101000001110100001
 Number vStep,  1,0!1111111111111111
-Number G2_v,   1,0!000001110
-Number G3_v,   1,0!00000000000000001000
-Number G4_v,   1,0!00000111100
+Number G2_v,   1,0!000001001
+Number G3_v,   1,0!00000000000000000110
+Number G4_v,   1,0!00001001011
 Number R0_v,   1,0!11110000
 Number UVH,    1,0!010011010000
 
 Const 0
 
 # UV2X2 cross terms, RTRL leakage
-Number CXW,    1,0!10100010100
-Number XHW,    1,0!01111101100
+Number CXW,    1,0!01101111010
+Number XHW,    1,0!10001101001
 Number UVDET,  1,0!110110000
 Number XHC,    1,0!1100011000101
 Number leak1,  1,1!1111000111110100
@@ -130,12 +130,12 @@ Const 0
 # stepMax_eff = stepMax*(1 + AGAx/(1 + age/B)) on the mw (AGAm) and K (AGAk)
 # steps and on the u/v ray clip (AGAu, AGAv per axis); AGAx/256, 0 = plain
 # limit.  B = AGB/16 updates (64 = 4 updates) for mw and K, AGBuv/16 for u/v.
-Number AGAu,   1,0!111011100000
-Number AGAv,   1,0!011000110110   # cloned from AGAu (u and v used to share it)
-Number AGAm,   1,0!011100011001
+Number AGAu,   1,0!1000011111110
+Number AGAv,   1,0!000000110001   # cloned from AGAu (u and v used to share it)
+Number AGAm,   1,0!100111111011
 Number AGAk,   1,0!000000000001
-Number AGB,    1,0!0010110000
-Number AGBuv,  1,0!0000101101   # cloned from AGB (u/v used to share it with mw and K)
+Number AGB,    1,0!0001111001
+Number AGBuv,  1,0!0000011001   # cloned from AGB (u/v used to share it with mw and K)
 
 Const 0
 
@@ -178,11 +178,12 @@ Const 0
 # --- RKF (sh_rowkf.inc, -DRKF): one Kalman filter per S0 row over the knots'
 # ln K (RK*) and mw logits (RM*): prior variance /65536 (smooth: rho^|i-k|,
 # rho = RKR/256), process noise /2^30 per event, gain scale RKS/256
-# Fitted for RKF 1 (2e): rho 0, q at its floor; kMax and E2E refitted with it
-Number RK0,   1,0!00000000010011101101
+# Fitted for RKF 1 (2e): rho 0, q at its floor; kMax and E2E refitted with it.
+# RK0 and RKS refitted again in 2f with the whole model
+Number RK0,   1,0!00000000101011000101
 Number RKQ,   1,0!0000000000000001
 Number RM0,   1,0!00011100000000000000
 Number RMQ,   1,0!0000000110101100
 Number RKR,   1,0!00000000
-Number RKS,   1,0!001101001000
+Number RKS,   1,0!001000001011
 Number RKL,   1,0!0000000000000000   # forgetting: P /= 1 - RKL/2^20 per event (0 = off)
