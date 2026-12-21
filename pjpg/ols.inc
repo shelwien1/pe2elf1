@@ -53,8 +53,37 @@ enum { JOLS_INTERVAL = JOLS_IV, JOLS_RIDGE = JOLS_RG, JOLS_NS = JOLS_SW, JOLS_WM
 // _mm256_madd_epi16, a pair of products being under 2^31); the rows of
 // inputs zero in all of them, which add nothing, skipped
 template <bool TWO>
-static void jols_merge(const i16* xs, const i16* ys, int n, int n4, i64* a0, i64* b0, i64* a1, i64* b1) {
+static void jols_merge(const i16* xs, const i16* ys, int n, int n4, i64* a0, i64* b0, i64* a1, i64* b1, bool small = false) {
 #ifdef H264P_AVX2
+  if (JOLS_INTERVAL == 16 && small) {
+    // (every input and target below 2^13 in magnitude: a cell's 16
+    // products sum to under 2^30, so its sum is reduced in 32 bits)
+    auto sum4 = [](__m256i m0, __m256i m1, __m256i m2, __m256i m3) -> __m256i {
+      const __m256i h = _mm256_hadd_epi32(_mm256_hadd_epi32(m0, m1), _mm256_hadd_epi32(m2, m3));
+      return _mm256_cvtepi32_epi64(_mm_add_epi32(_mm256_castsi256_si128(h), _mm256_extracti128_si256(h, 1)));
+    };
+    auto ld = [xs](int i) { return _mm256_loadu_si256((const __m256i*)(xs + i * 16)); };
+    auto add = [](i64* p, __m256i s) { _mm256_storeu_si256((__m256i*)p, _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)p), s)); };
+    for (int i = 0; i < n; i++) {
+      const __m256i xi = ld(i);
+      if (_mm256_testz_si256(xi, xi)) continue;
+      i64 *r0 = a0 + (sz)i * n4, *r1 = TWO ? a1 + (sz)i * n4 : nullptr;
+      for (int j = i & ~3; j < n4; j += 4) {
+        const __m256i s = sum4(_mm256_madd_epi16(xi, ld(j)), _mm256_madd_epi16(xi, ld(j + 1)),
+                               _mm256_madd_epi16(xi, ld(j + 2)), _mm256_madd_epi16(xi, ld(j + 3)));
+        add(r0 + j, s);
+        if (TWO) add(r1 + j, s);
+      }
+    }
+    const __m256i vy = _mm256_loadu_si256((const __m256i*)ys);
+    for (int i = 0; i < n4; i += 4) {
+      const __m256i s = sum4(_mm256_madd_epi16(ld(i), vy), _mm256_madd_epi16(ld(i + 1), vy),
+                             _mm256_madd_epi16(ld(i + 2), vy), _mm256_madd_epi16(ld(i + 3), vy));
+      add(b0 + i, s);
+      if (TWO) add(b1 + i, s);
+    }
+    return;
+  }
   if (JOLS_INTERVAL == 16) {
     // four cells' sums of 16 products: the pairs' (madd), widened and added
     // in pairs, the four reduced into one register
@@ -198,11 +227,13 @@ struct jols {
     static_assert(JOLS_INTERVAL == 16, "jols: the AVX2 path keeps 16 samples");
     alignas(32) i16 t[(JF_MAX + 4 + 1) * 16];
     const int m = n4;
+    __m256i big = _mm256_setzero_si256();  // (the magnitudes' bits, ORed)
     for (int i = 0; i < m; i += 8) {
       __m256i r[8];
       for (int k = 0; k < 8; k++)
         r[k] = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i*)(xs + k * m + i))),
-                                       _mm_loadu_si128((const __m128i*)(xs + (k + 8) * m + i)), 1);
+                                       _mm_loadu_si128((const __m128i*)(xs + (k + 8) * m + i)), 1),
+        big = _mm256_or_si256(big, _mm256_abs_epi16(r[k]));
       __m256i a[8], b[8];
       for (int k = 0; k < 4; k++) a[2 * k] = _mm256_unpacklo_epi16(r[2 * k], r[2 * k + 1]), a[2 * k + 1] = _mm256_unpackhi_epi16(r[2 * k], r[2 * k + 1]);
       for (int k = 0; k < 2; k++)
@@ -218,11 +249,14 @@ struct jols {
         _mm256_store_si256((__m256i*)(t + (c + 1) * 16), _mm256_unpackhi_epi64(b[h], b[4 + h]));
       }
     }
-    _mm256_store_si256((__m256i*)(t + m * 16), _mm256_loadu_si256((const __m256i*)(xs + JOLS_INTERVAL * m)));
+    const __m256i ty = _mm256_loadu_si256((const __m256i*)(xs + JOLS_INTERVAL * m));
+    _mm256_store_si256((__m256i*)(t + m * 16), ty);
+    big = _mm256_or_si256(big, _mm256_abs_epi16(ty));
+    const bool small = _mm256_testz_si256(big, _mm256_set1_epi16(-8192));
     if (g)
-      jols_merge<true>(t, t + m * 16, n, m, A, b, g->A, g->b);
+      jols_merge<true>(t, t + m * 16, n, m, A, b, g->A, g->b, small);
     else
-      jols_merge<false>(t, t + m * 16, n, m, A, b, nullptr, nullptr);
+      jols_merge<false>(t, t + m * 16, n, m, A, b, nullptr, nullptr, small);
 #else
     if (g)
       jols_merge<true>(xs, xs + n4 * JOLS_INTERVAL, n, n4, A, b, g->A, g->b);
