@@ -349,12 +349,15 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 95: the DC fit takes the terms of those pushes (a whole step) as four
 // inputs more, the gradients' and the plain differences' above and to the
 // left (chroma's fit 20 inputs, luma's in its four unused).
+// 96: a DQT table (and one an image takes from a tables-only stream) may
+// be named as mozjpeg's table sets 1 to 8 and jpegli's tables give it
+// (jstd_qnamed(): 201 to 2400 after the IJG library's 1 to 200).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
-// 92, 93's 93, 94's version 94).
-const u8 kVersion = 95, kVersionMin = 95;
+// 92, 93's 93, 94's 94, 95's version 95).
+const u8 kVersion = 96, kVersionMin = 96;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -1570,20 +1573,10 @@ struct PjCoro : JModel<f_DEC, LV> {
       } else {
         const u32 w = c >> 4 ? 128 : 64;  // (a table of 16-bit values, version 27)
         if (c >> 4 > 1u || room < w) continue;
-        i64 v = 0;
-        if (ENC)
-          for (int b = 0; b < 2 && !v; b++)
-            for (int q = 1; q <= 100; q++) {
-              w == 64 ? jstd_qtab(b, q, qt) : jstd_qtab16(b, q, qt);
-              if (!memcmp(&blob[i], qt, w)) {
-                v = 1 + b * 100 + (q - 1);
-                break;
-              }
-            }
+        i64 v = ENC ? jstd_qfind(&blob[i], w == 128) : 0;  // (version 96: mozjpeg's and jpegli's too)
         v = this->ctl(kCtlDqt, v);
         if (!v) continue;
-        if (v > 200) err_raise("corrupt stream: a standard quantization table %lld", (long long)v);
-        w == 64 ? jstd_qtab((int)(v - 1) / 100, (int)(v - 1) % 100 + 1, qt) : jstd_qtab16((int)(v - 1) / 100, (int)(v - 1) % 100 + 1, qt);
+        if (!jstd_qnamed(v, w == 128, qt)) err_raise("corrupt stream: a standard quantization table %lld", (long long)v);
         for (u32 k = 0; k < w; k++) blob_known(i++, qt[k]);
       }
     }
@@ -3963,24 +3956,11 @@ struct PjCoro : JModel<f_DEC, LV> {
         v = this->ctl(kCtlQt, v);
         if (v > 2 || (v == 1 && !qa_ok[t])) err_raise("corrupt stream: a quantization table choice %lld", (long long)v);
         if (v == 2) {  // as the blob's DQT: a standard table, or the values
-          alignas(8) u8 z[64];
-          i64 b = 0;
-          if (ENC)
-            for (int bb = 0; bb < 2 && !b; bb++)
-              for (int q = 1; q <= 100; q++) {
-                jstd_qtab(bb, q, z);
-                int k = 0;
-                while (k < 64 && z[k] == qs[t][jpeg_natural_order[k]]) k++;
-                if (k == 64) {
-                  b = 1 + bb * 100 + (q - 1);
-                  break;
-                }
-              }
+          i64 b = ENC ? jstd_qfind(nullptr, false, qs[t]) : 0;
           b = this->ctl(kCtlDqt, b);
-          if (b > 200) err_raise("corrupt stream: a standard quantization table %lld", (long long)b);
+          if (b < 0 || b > kQtNamed) err_raise("corrupt stream: a standard quantization table %lld", (long long)b);
           if (b) {
-            jstd_qtab((int)(b - 1) / 100, (int)(b - 1) % 100 + 1, z);
-            for (int k = 0; k < 64; k++) qa[t][jpeg_natural_order[k]] = z[k];
+            for (int n = 0; n < 64; n++) qa[t][n] = jstd_qval((int)b - 1, n, 255);
           } else
             for (int k = 0; k < 64; k++) {
               i64 x = this->ctl(kCtlQtVal, ENC ? (i64)qs[t][jpeg_natural_order[k]] - 1 : 0) + 1;

@@ -39,6 +39,9 @@
 #      ./mk.sh tables         rebuild tools/gentab with the host compiler and
 #                             rewrite tables.inc (only when a table's
 #                             definition changes)
+#      ./mk.sh qtables        rebuild tools/genqt with the host compiler and
+#                             rewrite qtab.inc (mozjpeg's and jpegli's
+#                             quantization tables; version 96)
 #      ./mk.sh ref            test build with the floating-point reference fits
 #                             (-DPJ_REF_FLOAT): ./pjpg-ref
 #
@@ -259,11 +262,18 @@ case "${1:-}" in
     "$tmp/gentab" > tables.inc
     echo "mk.sh: tables.inc written"
     ;;
+  qtables)
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    ${HOSTCXX:-g++} -O1 -ffp-contract=off -o "$tmp/genqt" tools/genqt.cpp -lm
+    "$tmp/genqt" > qtab.inc
+    echo "mk.sh: qtab.inc written"
+    ;;
   ref)
     build ./pjpg-ref -DPJ_REF_FLOAT
     ;;
   *)
-    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | famtune | tables | ref" >&2
+    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
     exit 2
     ;;
 esac

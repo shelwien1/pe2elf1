@@ -67,6 +67,58 @@ static void jstd_qtab16(int b, int q, u8* out) {
   }
 }
 
+// (version 96) mozjpeg's table sets and jpegli's tables (qtab.inc,
+// written by tools/genqt.cpp)
+#include "qtab.inc"
+// (version 96) the quantization tables a DQT segment names: 1 to 200 the
+// IJG library's (K.1's table (v - 1) / 100 at quality (v - 1) % 100 + 1,
+// as above), 201 to 1800 mozjpeg's table sets 1 to 8 (luminance, then
+// chrominance; its cjpeg's default is set 3) scaled the same way
+// (jpeg_add_quant_table()), 1801 to 2400 jpegli's at quality 1 to 100 (Y,
+// Cb, Cr of 4:2:0, then of any other sampling; jpegli_set_quality() gives
+// its Cr table to both chroma components, cjpegli's jpegli_set_distance()
+// all three their own). The value of table v - 1 (i) at natural place n,
+// at most mx
+enum { kQtNamed = 2400 };
+static int jstd_qval(int i, int n, int mx) {
+  const int t = i / 100, q = i % 100 + 1;
+  int x;
+  if (t < 18) {
+    const int s = q < 50 ? 5000 / q : 200 - 2 * q;
+    x = ((int)(t < 2 ? jstd_q[t][n] : jstd_mq[(t - 2) >> 1][(t - 2) & 1][n]) * s + 50) / 100;
+  } else
+    x = jstd_jq[t - 18][q - 1][n];
+  return x < 1 ? 1 : x > mx ? mx : x;
+}
+// table v's DQT bytes (zigzag order; 16-bit values, high byte first, if
+// w16); false if v names none
+static bool jstd_qnamed(i64 v, bool w16, u8* out) {
+  if (v < 1 || v > kQtNamed) return false;
+  for (int k = 0; k < 64; k++) {
+    const int x = jstd_qval((int)v - 1, jpeg_natural_order[k], w16 ? 32767 : 255);
+    if (w16)
+      out[2 * k] = (u8)(x >> 8), out[2 * k + 1] = (u8)x;
+    else
+      out[k] = (u8)x;
+  }
+  return true;
+}
+// compressing: the first name of a table whose DQT bytes are p (16-bit
+// values if w16), or of one whose values (natural order) are q[64] at most
+// 255; 0 if none
+static i64 jstd_qfind(const u8* p, bool w16, const int* q = nullptr) {
+  const int mx = q || !w16 ? 255 : 32767;
+  for (int i = 0; i < kQtNamed; i++) {
+    int k = 0;
+    for (; k < 64; k++) {
+      const int n = jpeg_natural_order[k], x = jstd_qval(i, n, mx);
+      if (q ? x != q[n] : w16 ? x != (p[2 * k] << 8 | p[2 * k + 1]) : x != p[k]) break;
+    }
+    if (k == 64) return i + 1;
+  }
+  return 0;
+}
+
 // libjpeg's optimal Huffman table for symbol counts f[256] (jchuff.c,
 // jpeg_gen_optimal_table, as libjpeg 6b to 9 and libjpeg-turbo have it):
 // what an encoder that optimizes its tables writes for a scan. Into out:
