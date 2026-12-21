@@ -117,3 +117,4 @@ book1          wcc386         book1wcc
 275340         258284         535275 // 068r2f default: full refit of C0 C1 S0 M0 live knobs, 3 passes -1.47% (2e -1289 B)
 275377         257493         534521 // 068r2g default: M0 (W,b,gamma) on a Kalman filter per row of 4 cells (c1>>6) -1.61% (2f -1508 B)
 275373         257307         534346 // 068r2h default: C1 (mw, ln K) on a Kalman filter per row of 4 cells (c1&3) -1.64% (2g -365 B)
+275378         257358         534404 // 068r2i (not default): S0 mw on the row filter, fitted -1.63% (2h +114 B; holdout +380 B)

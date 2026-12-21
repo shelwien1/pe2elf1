@@ -4,6 +4,79 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
+## 0i. Round 2i — S0 mw on the row filter: measured, dropped
+
+The default build is unchanged: it is still 2h (§0), stream for stream. The S0 row filter of 2e (§0e) learns the knots' ln K. This round put the knots' mw logit into it as well, and fitted it. It loses, and so does every coupling of mw across a row. The code stays in, off.
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 2h | holdout | Δ vs 2h |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2h default (mw on its Newton step) | 275,373 | 257,307 | 534,346 | 1,067,026 | — | 842,626 | — |
+| control: S0 mw Newton step refitted (15 knobs, M1_m a bit wider) | 275,367 | 257,294 | 534,333 | 1,066,994 | −32 | 842,672 | +46 |
+| mw on the row filter, block form, fitted (12 knobs) | 275,378 | 257,358 | 534,404 | 1,067,140 | +114 | 843,006 | +380 |
+
+- **Control.** The Newton step was already at its optimum. Refitting its 15 knobs moved the corpus by −32 and the holdout by +46, so the moves fit noise. M1_m sat at its bound (momentum 0.969). Widened by a bit, it moved to 0.965 for −3.
+- **Filter.** Its own fit took it from +508 to +56 on the tuning pair. On all three files it is +114, and on the holdout +380.
+- **Checks.** Both switches round-trip. The default build gives 2h's streams byte for byte. RKF 1 keeps the 2e rounding.
+
+### 0i.1 Why mw gains nothing from a row filter
+
+Diagnostic run (`-DRKDIAG`, book1wcc, block form with κ ×3). The columns are per event entry, averaged:
+
+| state | h·J² | \|J\| | P at the event | prior P0 |
+|---|---:|---:|---:|---:|
+| ln K | 0.089 | 1.39 | 0.0080 | 0.066 |
+| mw logit | 8.5e-5 | 0.069 | 1.30 | 1.75 |
+
+- **Per event, mw carries 1/1000 of K's information.** mw only shrinks q0 toward mwP0 within [0.001, 0.125], so J is small. A knot sees about 10,300 events in book1wcc, about 0.9 units of information in all, against the prior's 0.57. P stays near its prior.
+- **So the filter is plain SGD at rate κ·P0.**
+  - Process noise changes nothing, from q = 0 to 4e-5.
+  - P0 and κ trade one for the other.
+  - The off-diagonal terms that carried 2e's gain for K (a shared event split between the two bracketing knots by their uncertainty) never build up.
+- **The Newton step does SGD better.** It normalizes by an EMA of the curvature (2,200 events), carries momentum (32 events), and clips each step at 0.027. The fitted filter, by contrast, needed tighter mw boxes (mwMax 0.125 → 0.098, the top of the logit box −12%) to contain its unclipped steps. Their effective rates are of one order: roughly 3.5 for the Newton step (NW·32 / (2,200·h·J²)), and κ·P0 = 9.4 for the fitted filter.
+- **The prior-dominated limit of a row filter is a correlated step: Δx_i += C_ik·Δx_k.** Applied to the Newton step (RKMC), every correlation shape loses (§0i.2). A knot's mw is its own, as 2e found for K's smoothness prior (§0e.3).
+
+### 0i.2 Screens
+
+Δ is on all three files against 2h's 1,067,026. Unfitted: P0 1.75, q 4e-7, κ_mw = κ_K = 2.04, mw error blended with S0's E2E (0.74).
+
+| variant | Δ |
+|---|---:|
+| joint filter (14×14 P), mw error blended | +5,171 |
+| joint, mw error = the final error | +3,212 |
+| joint, P0 0.25, q 4e-8 | +8,811 |
+| block form (two 7×7 filters, RKFB 1) | +1,651 |
+| block, mw error = the final error | +1,673 |
+| block, q ×10 / ×100 | +1,622 / +1,630 |
+| block, κ_mw ×3 | +953 |
+| block, κ_mw ×6 / ×12 / ×24 | +1,070 / +1,428 / +2,960 |
+| block, κ_mw ×3, P0 ×4 | +964 |
+| block, κ_mw ×3, q 3.7e-9 / 4e-8 / 0 | +952 / +952 / +950 |
+| block, fitted (P0 6.1, q 1.4e-6, κ_mw 1.54, mw boxes, ln K's P0 and κ) | +114 |
+
+The coupling of the Newton mw steps (RKMC): after the two bracketing knots j and j+1 update, every other knot of the row moves by the correlation times their steps.
+
+| kernel | ρ | Δ |
+|---|---:|---:|
+| ρ^\|i−k\| (RKMC 1) | 0.125 | +186 |
+| ρ^\|i−k\| | 0.375 | +1,303 |
+| ρ for all (RKMC 2) | 0.0625 | +279 |
+| ρ for all | 0.1875 | +617 |
+| −ρ within the bracketing pair only (RKMC 3) | 0.0625 | −7 |
+| −ρ within the pair only | 0.1875 | +122 |
+
+### 0i.3 Switches added in 2i (all off)
+
+| macro / knob | default | meaning |
+|---|---|---|
+| RKF 3 | (1) | ln K and mw on the row filter; mw's error is (1−E2E)·own + E2E·final |
+| RKFB | 0 | RKF 3: two filters, ln K and mw (block-diagonal P) |
+| S0_RMS (IDX) | 2.04 | κ (/256) for the mw entries |
+| RKMC | 0 | the mw Newton steps move the row: ρ^\|i−k\| (1), ρ (2), −ρ within the pair (3) |
+| S0_RMR (IDX) | 0 | its ρ (/256) |
+| RKDIAG | off | print the filter's mean h·J², \|J\|, P and \|e\| per state |
+
+S0's M1_m is one bit wider (19 bits), with the same value.
+
 ## 0. Round 2h — C1 rows: Kalman filter (default build)
 
 Default build since 2h. C1's mw logit and ln K were learned by a per-cell Kalman filter since 2d (§0d). They are now learned by one Kalman filter per row of four C1 cells, with a covariance over all of them. A row is the four cells [c1, node] that differ only in c1&3. Each cell still predicts from its own θ: the row couples only the learning. Everything else is as in 2g (§0g).

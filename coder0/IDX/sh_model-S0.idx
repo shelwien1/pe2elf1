@@ -72,7 +72,7 @@ Number MWinc,  1,1!000000000000000
 Number mwStep, 1,1!110111110001110111
 Number mwMin,  1,1!000000011111000
 Number mwMax,  1,1!111111111111111
-Number M1_m,   1,1!111111111111111111
+Number M1_m,   1,1!0111111111111111111
 Number M2_m,   1,1!000111100010001
 Number G2_m,   1,0!0000000100010
 Number G3_m,   1,0!1000000000000000000
@@ -180,10 +180,14 @@ Const 0
 # rho = RKR/256), process noise /2^30 per event, gain scale RKS/256
 # Fitted for RKF 1 (2e): rho 0, q at its floor; kMax and E2E refitted with it.
 # RK0 and RKS refitted again in 2f with the whole model
+# 2i: RMS = the gain for the mw entries (RKF 3; S0's E2E blends their error),
+# RMR = RKMC's rho; both unused by default (mw stays on its Newton step)
 Number RK0,   1,0!00000001000011010011
 Number RKQ,   1,0!0000000000000001
 Number RM0,   1,0!00011100000000000000
 Number RMQ,   1,0!0000000110101100
 Number RKR,   1,0!00000000
 Number RKS,   1,0!001000001011
+Number RMS,   1,0!0000001000001011   # gain scale /256 for the mw logits (RKF&2); E2E blends their error
+Number RMR,   1,0!00000000   # RKMC: rho /256 of the mw step coupling across the row
 Number RKL,   1,0!0000000000000000   # forgetting: P /= 1 - RKL/2^20 per event (0 = off)

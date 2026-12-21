@@ -92,6 +92,13 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
+// 068r2i (2026-12): S0 mw on the row filter, R2-RESULTS.md sec.0i; dropped,
+// the default build is 2h's stream for stream.  RKF 3 (+ RKFB 1: ln K and
+// mw as two filters), fitted: +114 on the corpus, +380 on the holdout.  mw's
+// information per event is 1/1000 of K's, so its P stays at the prior and
+// the filter is plain SGD.  Coupling the mw Newton steps across the row
+// (RKMC 1-3) loses too.
+// -------------------------------------------------------------
 // 068r2h (2026-12): C1 row round, R2-RESULTS.md sec.0.  CRF: C1's mw logit
 // and ln K learned by one Kalman filter per row of the 4 cells that differ
 // only in c1&3 (sh_c1row.inc), 8x8 covariance, exchangeable prior (rho mw
@@ -518,6 +525,12 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #endif
 #ifndef MRF
 #define MRF 1            // M0: one Kalman filter per row of 4 cells: over c1>>6 (1), over c2 bits 5..6 (2)
+#endif
+#ifndef RKMC
+#define RKMC 0           // S0: the mw Newton steps of the two bracketing knots move the row's other knots: rho^|i-k| (1), rho (2), -rho within the pair (3)
+#endif
+#ifndef RKFB
+#define RKFB 0           // RKF 3: K and mw as two filters (block-diagonal P)
 #endif
 #ifndef RKF
 #define RKF 1            // S0: one Kalman filter per row over the knots' ln K (1) and/or mw (2)
@@ -1032,9 +1045,26 @@ int main( int argc, char** argv ) {
         tm.Update( bit, tp, e_f );
       }
 #else
+#if RKMC
+      const float mx0 = sr[ps.j].mw_state.val, mx1 = sr[ps.j+1].mw_state.val;
+#endif
       S0_SSE::Update( sr, bit, ps, e_f );
+#if RKMC
+      {  // RKMC: the two knots' mw Newton steps also move the row, by rho^|i-k| (1) or rho (2)
+        const float d0 = sr[ps.j].mw_state.val - mx0, d1 = sr[ps.j+1].mw_state.val - mx1, r = float(S0_RMR) / 256.0f;
+        if( d0 != 0.0f || d1 != 0.0f ) for( int i=0; i<CP_S0::NB; i++ ) {
+          float a;
+          if( i == ps.j )        a = RKMC == 3 ? -d1 * r : d1 * r;
+          else if( i == ps.j+1 ) a = RKMC == 3 ? -d0 * r : d0 * r;
+          else if( RKMC == 3 )   continue;   // 3: the bracketing pair only, opposite sign
+          else if( RKMC == 1 )   { const float r0 = powf( r, float(abs(i - ps.j)) ), r1 = powf( r, float(abs(i - ps.j - 1)) ); a = d0 * r0 + d1 * r1; }
+          else                   a = (d0 + d1) * r;
+          sr[i].mw_state.val = clamp( sr[i].mw_state.val + a, CP_S0::MWXLO, CP_S0::MWXHI );
+        }
+      }
+#endif
  #if RKF
-      S0K[s0row].Update( sr, ps, -e_f, pf * (1.0f - pf) );
+      S0K[s0row].Update( sr, ps, -e_f, pf * (1.0f - pf), float(1 - bit) );
  #endif
 #endif
 

@@ -98,6 +98,8 @@ static const int S0_RM0 = (114688+0) * (1);
 static const int S0_RMQ = (428+0) * (1);
 static const int S0_RKR = (0+0) * (1);
 static const int S0_RKS = (523+0) * (1);
+static const int S0_RMS = (523+0) * (1);
+static const int S0_RMR = (0+0) * (1);
 static const int S0_RKL = (0+0) * (1);
 
 
