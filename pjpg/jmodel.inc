@@ -417,6 +417,49 @@ struct JScaler {
   }
 };
 
+// compressing: the sum over a row of n pixels r of abs(16 r[x] - o[x]), o[x]
+// old's between pixels u (the row) and d (the next) weighed, w00 u[x] +
+// w01 u[x + 1] + w10 d[x] + w11 d[x + 1] (u and d of n + 1); in 32 bits (n
+// at most 64, each under 2^21)
+static INLINE i32 j_row_sad(const i16* r, const i16* u, const i16* d, int n, i32 w00, i32 w01, i32 w10, i32 w11) {
+  i32 s = 0;
+  int x = 0;
+#ifdef H264P_AVX2
+  // (sixteen at a time: each pixel's pair with the next interleaved,
+  // weighed by _mm256_madd_epi16; r's paired with 0, by 16)
+  const __m256i wu = _mm256_set1_epi32((w01 << 16) | (u16)w00), wd = _mm256_set1_epi32((w11 << 16) | (u16)w10);
+  const __m256i w16 = _mm256_set1_epi32(16), z = _mm256_setzero_si256();
+  __m256i acc = z;
+  for (; x + 16 <= n; x += 16) {
+    const __m256i u0 = _mm256_loadu_si256((const __m256i*)(u + x)), u1 = _mm256_loadu_si256((const __m256i*)(u + x + 1));
+    const __m256i d0 = _mm256_loadu_si256((const __m256i*)(d + x)), d1 = _mm256_loadu_si256((const __m256i*)(d + x + 1));
+    const __m256i rr = _mm256_loadu_si256((const __m256i*)(r + x));
+    const __m256i ol = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpacklo_epi16(u0, u1), wu), _mm256_madd_epi16(_mm256_unpacklo_epi16(d0, d1), wd));
+    const __m256i oh = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpackhi_epi16(u0, u1), wu), _mm256_madd_epi16(_mm256_unpackhi_epi16(d0, d1), wd));
+    const __m256i el = _mm256_abs_epi32(_mm256_sub_epi32(_mm256_madd_epi16(_mm256_unpacklo_epi16(rr, z), w16), ol));
+    const __m256i eh = _mm256_abs_epi32(_mm256_sub_epi32(_mm256_madd_epi16(_mm256_unpackhi_epi16(rr, z), w16), oh));
+    acc = _mm256_add_epi32(acc, _mm256_add_epi32(el, eh));
+  }
+  __m128i h = _mm_add_epi32(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+  if (x + 8 <= n) {
+    const __m128i u0 = _mm_loadu_si128((const __m128i*)(u + x)), u1 = _mm_loadu_si128((const __m128i*)(u + x + 1));
+    const __m128i d0 = _mm_loadu_si128((const __m128i*)(d + x)), d1 = _mm_loadu_si128((const __m128i*)(d + x + 1));
+    const __m128i rr = _mm_loadu_si128((const __m128i*)(r + x)), z1 = _mm_setzero_si128();
+    const __m128i wu1 = _mm256_castsi256_si128(wu), wd1 = _mm256_castsi256_si128(wd), w161 = _mm256_castsi256_si128(w16);
+    const __m128i ol = _mm_add_epi32(_mm_madd_epi16(_mm_unpacklo_epi16(u0, u1), wu1), _mm_madd_epi16(_mm_unpacklo_epi16(d0, d1), wd1));
+    const __m128i oh = _mm_add_epi32(_mm_madd_epi16(_mm_unpackhi_epi16(u0, u1), wu1), _mm_madd_epi16(_mm_unpackhi_epi16(d0, d1), wd1));
+    const __m128i el = _mm_abs_epi32(_mm_sub_epi32(_mm_madd_epi16(_mm_unpacklo_epi16(rr, z1), w161), ol));
+    const __m128i eh = _mm_abs_epi32(_mm_sub_epi32(_mm_madd_epi16(_mm_unpackhi_epi16(rr, z1), w161), oh));
+    h = _mm_add_epi32(h, _mm_add_epi32(el, eh));
+    x += 8;
+  }
+  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0x4E)), h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0xB1));
+  s = _mm_cvtsi128_si32(h);
+#endif
+  for (; x < n; x++) s += q_abs(16 * (i32)r[x] - (w00 * u[x] + w01 * u[x + 1] + w10 * d[x] + w11 * d[x + 1]));
+  return s;
+}
+
 // compressing: the motion (dx, dy) in quarter pixels by which pixels old
 // (W x H) best match cur (old's at (x + dx/4, y + dy/4) cur's at (x, y)):
 // the least mean absolute difference where they overlap, first of the
@@ -487,7 +530,7 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
           for (; x < x1; x++) s += d(x);
       } else
         for (; x < x1; x += st) s += d(x), n++;
-      if (lim >= 0 && (s << 12) / nt >= lim) return lim;
+      if (lim >= 0 && (s << 12) >= lim * nt) return lim;  // ((s << 12) / nt >= lim; both under 2^57)
     }
     return n ? (s << 12) / n : -1;
   };
@@ -3412,24 +3455,24 @@ struct JModel : Model<f_DEC, LV> {
           const i32 w00 = (4 - fx) * (4 - fy), w01 = fx * (4 - fy), w10 = (4 - fx) * fy, w11 = fx * fy;
           i64 s = 0;
           const bool in = x0 + ix >= 0 && x1 + ix + 1 < W && y0 + iy >= 0 && y1 + iy + 1 < H;
+          // (past old's edges the edges': its rows and columns clamped,
+          // copied to ub and db)
+          i16 ub[72], db[72];
           for (int y = y0; y < y1 && s < lim; y++) {
-            const i16* r = cur + (sz)y * W;
-            i32 sr = 0;
+            const i16* r = cur + (sz)y * W + x0;
             if (in) {
-              const i16 *u = old + (sz)(y + iy) * W + ix, *d = u + W;
-              if (!fx && !fy)
-                for (int x = x0; x < x1; x++) sr += 16 * q_abs((i32)r[x] - u[x]);
-              else
-                for (int x = x0; x < x1; x++) sr += q_abs(16 * (i32)r[x] - (w00 * u[x] + w01 * u[x + 1] + w10 * d[x] + w11 * d[x + 1]));
-              s += sr;
+              const i16* u = old + (sz)(y + iy) * W + ix + x0;
+              s += j_row_sad(r, u, u + W, x1 - x0, w00, w01, w10, w11);
               continue;
             }
+            // (of its n + 1, kl before old's first column, from kr past
+            // its last)
             const i16 *u = old + (sz)q_clamp(y + iy, 0, H - 1) * W, *d = old + (sz)q_clamp(y + iy + 1, 0, H - 1) * W;
-            for (int x = x0; x < x1; x++) {
-              const int xa = q_clamp(x + ix, 0, W - 1), xb = q_clamp(x + ix + 1, 0, W - 1);
-              sr += q_abs(16 * (i32)r[x] - (w00 * u[xa] + w01 * u[xb] + w10 * d[xa] + w11 * d[xb]));
-            }
-            s += sr;
+            const int n = x1 - x0, kl = q_clamp(-(x0 + ix), 0, n + 1), kr = q_clamp(W - (x0 + ix), kl, n + 1);
+            for (int k = 0; k < kl; k++) ub[k] = u[0], db[k] = d[0];
+            if (kr > kl) memcpy(ub + kl, u + x0 + ix + kl, (sz)(kr - kl) * sizeof *ub), memcpy(db + kl, d + x0 + ix + kl, (sz)(kr - kl) * sizeof *db);
+            for (int k = kr; k <= n; k++) ub[k] = u[W - 1], db[k] = d[W - 1];
+            s += j_row_sad(r, ub, db, n, w00, w01, w10, w11);
           }
           return s;
         };
@@ -3463,13 +3506,33 @@ struct JModel : Model<f_DEC, LV> {
           // cy), past the edges the edges', copied once: at most 16 x 16
           // and 28 x 28)
           const int nu = u1 - u0, nv = v1 - v0, kw = nu + 12;
-          i32 rt[16 * 16], kt[28 * 28];
+          i32 rt[16 * 16], kt[28 * 28 + 8];  // (8 past the last row, read in lanes not taken)
           for (int y = 0; y < nv; y++)
             for (int x = 0; x < nu; x++) rt[y * nu + x] = a[(sz)q_min(v0 + y, h4 - 1) * w4 + q_min(u0 + x, w4 - 1)];
           for (int y = 0; y < nv + 12; y++)
             for (int x = 0; x < kw; x++) kt[y * kw + x] = b[(sz)q_clamp(v0 + y + cy - 6, 0, h4 - 1) * w4 + q_clamp(u0 + x + cx - 6, 0, w4 - 1)];
           i64 ms = -1;
           int qx = cx, qy = cy;
+#ifdef H264P_AVX2
+          // (a row of 13 offsets at a time, in lanes, every sum whole: one
+          // past ms, stopped or not, is not taken; a lane's under 2^28)
+          for (int x = 0; x < 8; x++) kt[(nv + 12) * kw + x] = 0;
+          for (int oy = cy - 6; oy <= cy + 6; oy++) {
+            __m256i s0 = _mm256_setzero_si256(), s1 = s0;
+            for (int y = 0; y < nv; y++) {
+              const i32 *r = rt + y * nu, *u = kt + (y + oy - cy + 6) * kw;
+              for (int x = 0; x < nu; x++) {
+                const __m256i b = _mm256_set1_epi32(r[x]);
+                s0 = _mm256_add_epi32(s0, _mm256_abs_epi32(_mm256_sub_epi32(b, _mm256_loadu_si256((const __m256i*)(u + x)))));
+                s1 = _mm256_add_epi32(s1, _mm256_abs_epi32(_mm256_sub_epi32(b, _mm256_loadu_si256((const __m256i*)(u + x + 8)))));
+              }
+            }
+            alignas(32) i32 sv[16];
+            _mm256_store_si256((__m256i*)sv, s0), _mm256_store_si256((__m256i*)(sv + 8), s1);
+            for (int j = 0; j < 13; j++)
+              if (ms < 0 || sv[j] < ms) ms = sv[j], qx = cx - 6 + j, qy = oy;
+          }
+#else
           for (int oy = cy - 6; oy <= cy + 6; oy++)
             for (int ox = cx - 6; ox <= cx + 6; ox++) {
               i64 s = 0;
@@ -3479,6 +3542,7 @@ struct JModel : Model<f_DEC, LV> {
               }
               if (ms < 0 || s < ms) ms = s, qx = ox, qy = oy;
             }
+#endif
           try_(16 * qx, 16 * qy);
         }
         for (int st = 8; st >= 1; st /= 2) {
