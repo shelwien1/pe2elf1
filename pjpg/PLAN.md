@@ -674,7 +674,8 @@ Ported from komla-jpeg. All of it is integer there already, except where noted:
 - Edges: seven predictions per coefficient `{p1, p2, 8*nb, 8*side, pc8, pr8, pls}`, blended
   with `edge_err` (version 93: an eighth, `p3`, section 16).
 - DC: `dp[0..5]` (boundary continuity from above and left, plain and extrapolated; median of
-  the neighbours' DC; fit), blended with `dc_err`; `spread`.
+  the neighbours' DC; fit), blended with `dc_err`; `spread` (version 94: the coder's `d0` and
+  `d1` from `dp[0]` and `dp[1]` of values pushed from 0, section 16).
 - Version 40 (section 16): each of those errors (`edge_err`, `dc_err`, `ls_err`) taken as the
   mean of itself and the prediction's error at the blocks around (`JLocErr`, `j_loc_mean8()`);
   version 41: the interior fit's, the edge's blended and the DC's blended error then scaled by
@@ -687,7 +688,10 @@ Ported from komla-jpeg. All of it is integer there already, except where noted:
   version 44: a luma interior value's `pred8` (the distance contexts', and the sign's `cl`)
   the fit's `pls` rather than `2 * wavg` (`JPlane::lpd`); version 93: an edge's eighth prediction
   `p3`, `p2` of its values each pushed 3/4 of a step from 0 and extrapolated 3/4 of a pixel
-  (`j_edge_pred()`, the seven coefficients of an edge at once).
+  (`j_edge_pred()`, the seven coefficients of an edge at once); version 94: the DC value
+  coder's `d0` and `d1` from the gradients above and to the left of the values of the block's
+  first row or column and the neighbour's pushed from 0 (a chroma block's a step, a luma
+  block's a quarter: `dpp`), an edge value's `r2` from `p3`.
 
 ### 7.7 State per plane
 
@@ -889,7 +893,7 @@ Variables (`H_ed_v`):
 | `pbr` | `clip(r8(pbl), 15) + 16` | 1..31 |
 | `pbq` | `clip(pbl >> 2, 63) + 64` | 1..127 |
 | `p1`, `p2`, `pn`, `ps` | `pb` of each | 0..30 |
-| `r1`, `r2` | `clip(r8(p1), 15) + 16`, same for `p2` | 1..31 |
+| `r1`, `r2` | `clip(r8(p1), 15) + 16`, same for `p3` (version 94; `p2`'s before) | 1..31 |
 | `conf` | `min(mb(econf >> 5), 7)` | 0..7 |
 | `lconf` | `min(mb(ea + el), 15)` | 0..15 |
 | `inn`, `sin` | `mb(abs(inner))`, `clip(inner, 8) + 8` | 0..15, 0..16 |
@@ -953,7 +957,8 @@ Variables (`H_dc_v`):
 | `act` | `mb(act)` | 0..15 |
 | `xlact` | chroma: `mb(lact)`; luma 0 | 0..15 |
 | `frac` | `pdc - 8 * pred_dc + 4` | 0..8 |
-| `d0`..`d4` | `clip(r8(dp[n]) - pred_dc, 15) + 16` | 1..31 |
+| `d0`, `d1` | `clip(r8(dpp[n]) - pred_dc, 15) + 16` (version 94: `dp[0]`, `dp[1]` of values pushed from 0; `dp[n]`'s before) | 1..31 |
+| `d2`..`d4` | `clip(r8(dp[n]) - pred_dc, 15) + 16` | 1..31 |
 | `aal` | `mb(act_a + act_l)` | 0..15 |
 
 Indices:
@@ -1362,7 +1367,7 @@ As they were settled:
 ## 16. As built
 
 Where the code departs from the sections above, and why. Everything listed is settled; the
-archive format is version 93 (an edge coefficient's eighth prediction, after the trained start learnt for 64 rounds, the value coders' APMs' rows too, after the luma's offsets for chroma planes, after images nested in nested images, after offsets for blocks with a candidate, after windows at an offset as the match model's candidate, after the match model's block flag, after the match model for planes whose blocks repeat, after komla-jpeg's contexts for planes whose blocks repeat, after DC values' histograms for planes saved again, after exact values' histograms per place for planes saved again,
+archive format is version 94 (the DC coder's gradient contexts of values pushed from 0, after an edge coefficient's eighth prediction, after the trained start learnt for 64 rounds, the value coders' APMs' rows too, after the luma's offsets for chroma planes, after images nested in nested images, after offsets for blocks with a candidate, after windows at an offset as the match model's candidate, after the match model's block flag, after the match model for planes whose blocks repeat, after komla-jpeg's contexts for planes whose blocks repeat, after DC values' histograms for planes saved again, after exact values' histograms per place for planes saved again,
 after lossless images that continue earlier ones, a DNG's tiles, after a sequential scan's blocks that end their zeros in ZRLs regenerated, after the byte model's contexts of a record's bytes one and two records
 back, after `-r RAW`, the bytes without a model of pjpg's own written to a
 second file uncompressed, after the value mixers' rows of a kept part's planes by themselves and
@@ -1641,6 +1646,8 @@ around too; version 69's decoder reads versions 1 to 68 too, version 70's versio
 | Edge counts by their places’ chances of a nonzero (after camera raws’ uncompressed previews by the lossless model) | an edge’s count (`ne`) by how many of its blended predictions are half a step or more (`npred`) and their sum’s class (`spred`), the neighbours’ counts, the interior’s | not taken. Each place’s chance of a nonzero learnt by class, edge, place and the buckets (`q_mb()`) of its blend’s prediction and expected error, their sum over the edge (`enz`, the expected count in halves, 0 to 14) a variable of `ne`: placed by hand in `b` beside `spred`, the 27 tuning photographs +40 bytes, the 19 validation ones +18, 28 frames of a video game (3840x2160, quality 90, 4:2:2; 12,340,415 bytes) -3,257; in `c` for `npred` +110, +34 and -1,828. `ne` tuned a pass with it (`ftune.py` over the 27’s dumps, its mixers’ contexts kept): the dumps 147,942.9 bytes to 147,868.6 (-74.3, -55 of it `enz`’s patterns), the three -70, -40 and -1,547 (0.011 % in all). `npred` and `spred`, of the same predictions, say most of what it says. |
 | The DC fit’s DCs two blocks away (after edge counts by their places’ chances of a nonzero) | a luma DC fit’s inputs the four boundary estimates, the neighbours’ median, the DCs above, to the left, above-left and above-right, a constant and the two boundary medians | not taken. The DCs of the blocks two above and two to the left as two inputs more (`x[12]` and `x[13]`, which only chroma fills): the 27 tuning photographs +41 bytes, the 19 validation ones -8, 28 frames of a video game (3840x2160, quality 90, 4:2:2) -154. |
 | An edge coefficient’s eighth prediction (after the DC fit’s DCs two blocks away) | an edge coefficient blended from seven predictions: `p1` continuity at the boundary, `p2` continuity of the values extrapolated half a pixel each side, the neighbour’s value and the side’s, the luma’s two for chroma, the fit’s | archive version 93. `j_edge_pred()`’s third, `p3`: `p2` of the values each nonzero one pushed 3/4 of its step further from 0 (4 v + 3 sign(v) in quarter steps) and extrapolated 3/4 of a pixel, an eighth member of the blend with errors of its own (`edge_err`’s and `JLocErr`’s eighth). Measured against version 92 (the 27 tuning photographs 2,134,497 bytes, the 19 validation ones 614,803, the 28 frames of the video game 12,340,415): `p1`’s and `p2`’s own values pulled in 1/8 of a step +505 in all, 1/4 +4,464; pushed out 1/8 +536, -55, -8,197 (the neighbour’s alone +316, +22, -5,362, the block’s alone +823, +18, -1,055); `p2` replaced by itself of values pushed 1/4 +59, -26, -6,625, 1/2 +380, +9, -8,152. As an eighth: `p1` of values pushed 1/4 +22, -50, +1,532; `p2` of values pushed 1/8 -378, -158, -490, 1/4 -464, -173, -3,847, 1/2 -405, -238, -5,243, 3/4 -372, -202, -5,996, a whole step -314, -183, -6,285; extrapolated a whole pixel, not pushed, -406, -173, -4,191, pushed 1/2 -250, -151, -6,903, 3/4 -178, -130, -7,244, a whole step -120, -104, -6,294; 1 1/2 pixels, not pushed, -263, -151, -5,257, 2 -164, -108, -4,948; 5/4, pushed 3/4, -101, -98, -6,662; 3/4, pushed 3/4, -262, -170, -7,068 (taken; its push then exact rather than rounded, -295, -181, -7,146: 7,622 bytes, 0.05 %); the neighbour’s side alone extrapolated a pixel against the block’s boundary -257, -71, +950, the reverse -101, -92, +1,083. Pushing the values out suits smooth content most, not the game’s encoder: three of the frames re-encoded with cjpeg (quality 90, 4:2:2) kept their gain with `p1`’s and `p2`’s values pushed out (-303 to -373 bytes each). The 478 files of the round-trip sets 134,668,669 bytes to 134,655,447 (185 smaller, 69 larger, by 699 in all; `mma.jpg` +212). An edge’s seven coefficients’ sums are now formed at once, AVX2 across the first row’s columns and the first column’s rows as dot products, in 64-bit lanes from 32-bit products where every step is under 2^16 (plain C++ otherwise and on other targets, the same sums): with the third prediction, A10 decompresses in 11,974 M instructions instead of 11,925 M (+0.41 %; `j_edge_pred()` +16 M, the blend’s eighth member +33 M), compresses in 12,722 M instead of 12,688 M. |
+| A DC’s gradient predictions of values pushed from 0 (after an edge coefficient’s eighth prediction) | a DC blended from its predictions: the gradients across the boundaries above and to the left (`dp[0]`, `dp[1]`: the pixels each side extrapolated), the plain differences across them (`dp[2]`, `dp[3]`), the neighbours’ DCs’ median, the fit’s, the boundary pixels’ medians (version 51) | not taken. The pixels at the boundaries recomputed with each nonzero coefficient pushed further from 0, as version 93’s `p3` (the block’s by `j_idct()` of its coefficients’ signs, the neighbours’ kept beside their boundary pixels). Measured against version 93 (the 27 tuning photographs 2,134,202 bytes, the 19 validation ones 614,622, the 28 frames of the video game 12,333,269), pushed 1/2 a step, 3/4 or a whole step: the gradients `dp[0]` and `dp[1]` of the pushed pixels in their place +226, -43, -5,235; +522, +35, -9,031; +673, +84, -10,977; the plain differences `dp[2]` and `dp[3]` at 3/4 +603, +108, -893, both pairs +1,616, +286, +840; the medians’ estimates at 3/4 +1,519, +362, +6,353; the pushed gradients as a ninth and a tenth prediction with errors of their own, 1/2 +411, +86, +3,251, 3/4 +374, +68, +2,647; as the DC fit’s inputs in the gradients’ place, 3/4 +37, -41, -770. As predictions they help the game’s frames and cost the photographs; as the DC coder’s contexts they help both (version 94, the next row). |
+| The DC coder’s gradient contexts of values pushed from 0 (after a DC’s gradient predictions of values pushed from 0) | the DC value coder’s `d0` and `d1` (index `c10`) the gradients across the boundaries above and to the left (`dp[0]`, `dp[1]`) less the prediction, in steps within 15; an edge value’s `r2` (index `c11`) `p2`’s, in steps within 15 | archive version 94. `d0` and `d1` the gradients (`dpp`) of the values with each nonzero coefficient of the block’s first column (from above) or first row (from the left), and of the neighbour’s, pushed further from 0, a chroma block’s a whole step, a luma block’s a quarter of one: a row’s sum of pixels depends on its block’s first column’s coefficients alone (the sum over x of JB(x, u) is 0 but for u = 0), so the gradient of the boundary rows’ sums takes, for the pushes, seven products a side of the coefficients’ signs (`dg`), not an inverse DCT. Against version 93 (2,134,202, 614,622 and 12,333,269 bytes): of the pixels recomputed (as in the row before), both planes, 1/2 a step -36, -30, -4,210; 3/4 +52, -29, -8,434; a whole step +73, -17, -11,301; 1 1/2 +118, -9, -9,671 (at 3/4 with the fit’s inputs too +180, -24, -8,611; `d2` and `d3` the pushed gradients in the plain differences’ place, alone, +320, +48, -5,153). The rows’ sums, a whole step +86, -20, -10,957 (1 1/4 +108, -20, -8,658, two steps +112, +5, -10,551; the 478 files of the round-trip sets 134,655,447 bytes to 134,651,969); luma’s alone +199, +34, -812; chroma’s alone -98, -58, -10,145 (the 478 -759); chroma a whole step and luma 1/4 -115, -73, -10,332 (taken; the 478 -13,485, 137 smaller, 90 larger), luma 1/2 -23, -54, -11,067 (-10,649), luma two steps +179, +27, -11,152. Then (2,134,087, 614,549 and 12,322,937): `d2` and `d3` too of the values pushed +267, +67, +432; the `dc` family tuned a pass on its dumps (`ftune.py`, the 27’s) 147,061.9 bytes to 147,037.4. An edge value’s contexts from `p3` (version 93’s, of values pushed 3/4 of a step) in `p2`’s place: `p2` (index `c1`) -33, -23, -1,225; `r2` -59, -12, -1,705 (taken; the 478 134,635,350, 171 smaller and 74 larger than version 93’s); both +7, +1, -2,145 (134,634,577, 104 larger). In all the 27 2,134,028, the 19 614,537, the 28 frames 12,321,232 (-0.10 %); A10 compresses in 12,743 M instructions instead of 12,722 M (+0.17 %) and decompresses in 11,985 M instead of 11,974 M (+0.09 %). |
 | Repeated blocks (after images stored on their side) | none | not taken. A block equal to one coded before could be coded as a flag and copied (a match model's skip). Measured on the planes (`-DPJ_PLANES`): in screenshots saved as JPEG (Chromium, 1280x900, a web page and code, quality 75 and 90) 10 to 13 % of the luma blocks with an AC coefficient equal one before (7.6 and 11.7 % of the AC coefficients' cost, taken as 2 + 2 log2 abs(v) each), the chroma's nearly all (flat), and the last block coded after the same left and above blocks (else the same left, else the same above) is the block for 5 to 8 % of those luma blocks (there is a candidate for half of them, mostly wrong); in text drawn by Pillow at whole pixels, every glyph alike, 76 % equal one before and 58 % are so predicted; in photographs none (a candidate for 1 to 3 % of the blocks, wrong). A browser's text lies at fractions of a pixel, so its glyphs' blocks seldom repeat: at most a few per cent of a screenshot, nothing of a photograph, for a block's bookkeeping (the statistics its neighbours read) made apart from its coding, or a match input to every value decision |
 
 Checks run on the result (section 12): round trip of the corpus; the same archives from the
@@ -3088,3 +3095,25 @@ replays the `ac`, `ed` and `dc` dumps of a test image (kodim02 at 75) to its arc
 12,688 M and 12,722 M compressing, 11,925 M and 11,974 M decompressing. Peak memory the same
 (A10 56.1 to 56.5 MB compressing and 54.2 to 54.3 decompressing, either version; a 1 KB image
 13.4 to 13.6 and 12.9); the binary 4 KB larger.
+
+For version 94: the 478 files of the round-trip sets round-trip, 134,635,350 bytes (version
+93's 134,655,447); the 567 small files of the corpora and the 48 training and validation
+photographs too, with `-r` and without (the plain archives 3,884,290 bytes, version 93's
+3,884,555); `./mk.sh check` over version 93's 81 files: the same. The decoder against flags
+chosen at random (as for version 88): 54 runs, every one round-tripping. The no-FP and
+frame-pointer builds give the release's archives, plain and with `-r` (and RAW), of 45
+inputs, which ASan and UBSan make the same and round-trip with no report. The MinGW build
+under wine gives the release's archives of 31, with `-t 1` and with `-r`, and decompresses
+them. Under ASan and UBSan, version 90's eight images and the colour crop damaged at random
+in their bytes (100 copies each) compress and round-trip with no report (none wrong); the
+archives of the colour crop damaged at every 211th byte and cut (531), of `dd_288.jpg` and
+two of the nested images at every 37th (885, 4,218 and 4,194), every one rejected, none
+crashing. The five nested images, the colour crop and the colour screenshot cut at every 5 %
+from 5 to 95 and at six other places each and `mma.jpg` cut at 10 places, 185 cuts, compress
+and round-trip. `famtune` replays the `ac`, `ed` and `dc` dumps of a test image (kodim02 at
+75) to its archive's bytes (14,278, 14,043 and 3,107). Instructions (callgrind, `-t 1`,
+version 93's and now): A10 12,722 M and 12,743 M compressing, 11,974 M and 11,985 M
+decompressing. Peak memory (three runs each) A10 54.8 to 54.9 MB and 55.1 to 55.3
+compressing, 52.9 to 53.0 and 53.2 to 53.4 decompressing (more of the value tables' rows
+touched; nothing more is allocated); a 1 KB image 12.8 to 12.9 and 13.0 to 13.2 compressing,
+12.6 decompressing either version; the binary 176 bytes larger.

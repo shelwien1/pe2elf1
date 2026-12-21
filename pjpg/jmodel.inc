@@ -5456,7 +5456,9 @@ struct JModel : Model<f_DEC, LV> {
         D.sur = sur_of(bsa, bsx);
         D.pbl = (int)q_pb(pbl), D.pbr = q_clip(q_r8(pbl), 15) + 16, D.pbq = q_clip(pbl >> 2, 63) + 64;
         D.p1 = (int)q_pb(p1), D.p2 = (int)q_pb(p2), D.pn = (int)q_pb(pn), D.ps = (int)q_pb(ps);
-        D.r1 = q_clip(q_r8(p1), 15) + 16, D.r2 = q_clip(q_r8(p2), 15) + 16;
+        // (version 94) r2 the eighth prediction's (p3, pushed from 0) rather
+        // than p2's; both 0 without the neighbour
+        D.r1 = q_clip(q_r8(p1), 15) + 16, D.r2 = q_clip(q_r8(pr[i][7]), 15) + 16;
         D.conf = (int)conf, D.lconf = (int)lconf;
         D.inn = (int)q_mb(q_abs(inner)), D.sin = q_clip(inner, 8) + 8, D.svn = q_clip(vn, 8) + 8;
         D.nz = (int)nz77, D.act = (int)q_mb(act), D.an = (int)q_mb(edge == 0 ? act_a : act_l);
@@ -5524,6 +5526,24 @@ struct JModel : Model<f_DEC, LV> {
     } else
       memcpy(dce, dcg, ndp * sizeof *dce);
     if (tm) dp[6] = 8 * (i32)pv[0], dav[6] = true;
+    // version 94: for the DC coder's contexts (D.d0, D.d1), dp[0] and
+    // dp[1] again with each nonzero coefficient of the block's first
+    // column (from above) or first row (from the left), and of the
+    // neighbour's, pushed further from 0, a step in chroma, a quarter of
+    // one in luma (pq quarters): a row's (a column's) sum of pixels
+    // depends on those coefficients alone, the sum over x of JB(x, u)
+    // being 0 but for u = 0 (8 JB(x, 0) = 23168). dg the pushes'
+    // gradient, sg's terms for a quarter step each
+    i32 dpp[2] = {};
+    const i64 pq = luma ? 1 : 4;  // (quarter steps)
+    auto dg = [&](const short* nb, int st) -> i64 {
+      i64 g = 0;
+      for (int k = 1; k < 8; k++) {
+        const int n = nb[k * st], c = cur[k * st];
+        g += (i64)q[k * st] * ((3 * (i64)JB(7, k) - JB(6, k)) * ((n > 0) - (n < 0)) - (3 * (i64)JB(0, k) - JB(1, k)) * ((c > 0) - (c < 0)));
+      }
+      return g;
+    };
     if (has_a) {
       const i16* ba = P.border[ra];
       i64 sg = 0, s0 = 0;
@@ -5534,6 +5554,7 @@ struct JModel : Model<f_DEC, LV> {
       }
       dp[0] = (i32)(sg / (2 * (i64)q0)), dp[2] = (i32)(s0 / (i64)q0);
       dav[0] = dav[2] = true;
+      dpp[0] = (i32)((sg * ((i64)1 << 25) + pq * 23168 * dg(a, 8)) / ((i64)q0 << 26));
     }
     if (has_l) {
       const i16* bl = P.border[rl];
@@ -5545,6 +5566,7 @@ struct JModel : Model<f_DEC, LV> {
       }
       dp[1] = (i32)(sg / (2 * (i64)q0)), dp[3] = (i32)(s0 / (i64)q0);
       dav[1] = dav[3] = true;
+      dpp[1] = (i32)((sg * ((i64)1 << 25) + pq * 23168 * dg(l, 1)) / ((i64)q0 << 26));
     }
     u32 iqr = 0;
     if (dmed) {
@@ -5658,7 +5680,7 @@ struct JModel : Model<f_DEC, LV> {
       D.ctxr = (int)ctxr, D.sra = q_clip(rsa, 8) + 8, D.srl = q_clip(rsl, 8) + 8;
       D.nz = (int)nz77, D.nze = (int)nze_total, D.act = (int)q_mb(act), D.xlact = luma ? 0 : (int)q_mb(lact);
       D.frac = pdc - 8 * pred_dc + 4;
-      D.d0 = q_clip(q_r8(dp[0]) - pred_dc, 15) + 16, D.d1 = q_clip(q_r8(dp[1]) - pred_dc, 15) + 16;
+      D.d0 = q_clip(q_r8(dpp[0]) - pred_dc, 15) + 16, D.d1 = q_clip(q_r8(dpp[1]) - pred_dc, 15) + 16;
       D.d2 = q_clip(q_r8(dp[2]) - pred_dc, 15) + 16, D.d3 = q_clip(q_r8(dp[3]) - pred_dc, 15) + 16;
       D.d4 = q_clip(q_r8(dp[4]) - pred_dc, 15) + 16;
       D.aal = (int)q_mb(act_a + act_l);
