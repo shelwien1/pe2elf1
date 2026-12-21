@@ -89,6 +89,9 @@ static const int C0_EQV = (3+0) * (1);
 static const int C0_EQM = (107+0) * (1);
 static const int C0_EQK = (1+0) * (1);
 static const int C0_EKSC = (840+0) * (1);
+static const int C0_ZRRM = (36+0) * (1);
+static const int C0_ZRRK = (447+0) * (1);
+static const int C0_ZRAG = (9+0) * (1);
 
 
 

@@ -349,6 +349,12 @@ template<class CP> struct Counter {
       crf_fn( ekfm ? dz_dpmix * dpm * f1m : 0.0f, ekfk && fabsf(pr.stP) >= CP::stP_min ? pr.z : 0.0f, ee, g, pK );
      } else
 #endif
+#if ZRF
+     if( CP::BIT == 1 && zrf_fn ) {   // ZRF: C0's mw and ln K on the row filter (sh_c0row.inc)
+      const float dpm = CP::mwP0 - q0, f1m = CP::MWspan * mws * (1.0f - mws);
+      zrf_fn( ekfm ? dz_dpmix * dpm * f1m : 0.0f, ekfk && fabsf(pr.stP) >= CP::stP_min ? pr.z : 0.0f, ee, g, pK );
+     } else
+#endif
      {
       // CEKF: one extended-Kalman step on theta = (u, v, x, y), J = dz/dtheta
       // (u, v through the RTRL traces), the descent gradient with the

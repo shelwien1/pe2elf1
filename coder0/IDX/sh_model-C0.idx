@@ -170,3 +170,12 @@ Number EQV,   1,0!0000000000000011
 Number EQM,   1,0!0000000001101011
 Number EQK,   1,0!0000000000000001
 Number EKSC,  1,0!001101001000
+
+# --- 068r2k ZRMC (coder0.cpp): a C0 cell's Newton step d on its mw logit / ln K
+# also moves each other cell of its row (one node and c1, c2 >> ZRMB) by
+# rho*d/(1 + age*ZRAG/256), age = that cell's; rho = ZRRM/256 (mw), ZRRK/256 (K).
+# Fitted at ZRMB 6: 36 447 9.  ZRF (sh_c0row.inc, -DZRF=n -DZRMC=0, dropped):
+# the same two knobs are the row filter's prior correlations
+Number ZRRM,  1,0!0000100100
+Number ZRRK,  1,0!0110111111
+Number ZRAG,  1,0!0000000000001001

@@ -4,9 +4,125 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2j — S0 row groups: Kalman filter (default build)
+## 0. Round 2k — C0 rows: Newton steps coupled across a row (default build)
 
-Default build since 2j. S0's row filter of 2e (§0e) learned the ln K of one row's 7 knots, a row being one bit-tree node. Now one Kalman filter covers a group of four rows: the four nodes 4m…4m+3, which differ only in the last two coded bits. The covariance spans all 28 knots of the group, and a knot's ln K is correlated a priori across the group's rows. Each cell still predicts from its own K: the group couples only the learning. mw stays on its Newton step (§0i). Everything else is as in 2h (§0h).
+Default build since 2k. C0 learns each cell's mw logit x and ln K y with a Newton step (§0d: on C0, its per-cell Kalman filter loses). Now a cell's step d on x or y also moves the other cells of its row by ρ·d/(1 + a·c). Here a is the age of the cell that receives the step, and a row is the C0 cells of one node and one c1 whose c2 agree in bits 7 and 6. That makes 64 cells. A young cell takes its row's experience, and an old cell keeps its own. Prediction and the rest of the model are unchanged: only C0's learning is coupled. Everything else is as in 2j (§0j).
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2j |
+|---|---:|---:|---:|---:|---:|---:|
+| 2j default | 275,342 | 257,229 | 534,263 | 1,066,834 | −1.66% | — |
+| C0 mw/K on a Kalman filter per row of 4 cells (ZRF 1), ρ 0.5 | 275,613 | 257,153 | 534,441 | 1,067,207 | −1.63% | +373 |
+| steps coupled, rows of 16 (c2's low 4 bits), fitted | 275,337 | 257,124 | 534,164 | 1,066,625 | −1.68% | −209 |
+| **steps coupled, rows of 64 (c2's low 6 bits), fitted: default** | **275,352** | **257,047** | **534,127** | **1,066,526** | **−1.69%** | **−308 (−0.03%)** |
+
+- **Holdout** (the files of §0f): −247 (−0.03%): topics.py −13, bash −194, make −40.
+- **The row filter of 2g/2h/2j does not carry over to C0.** On C0 the Kalman filter starts behind the Newton step: the per-cell filter (ρ 0) is +519. A row filter over 4 cells wins back part of that: ρ 0.5 gives +373 and a 14-knob fit is still +92 on the tuning pair. So it stays off (ZRF), and the coupling moved to the Newton step.
+- **Checks.**
+  - Round trip OK on all three files, and the tuning and shipping builds give identical streams.
+  - `-DZRMC=0` gives 2j's three streams byte for byte (md5).
+  - The lazy form gives what writing every sibling gives: rows of 16, the same constants, 1,066,627 against 1,066,625. The only difference is when the box clamp applies.
+  - `-DZRF=1 -DZRMC=0` still builds and runs (1,067,205 at ρ 0.5/0.66).
+- **Cost.**
+  - Time: +89 instructions per coded bit, from 7,765 to 7,853 (+1.1%; cachegrind on the 300 KB sample, tuning build). User time on book1wcc is unchanged within noise (shipping build).
+  - Memory: peak RSS +110 MB on book1wcc (1,581 → 1,691 MB). That is a 134 MB array of the cells' copies of their row's sums, zero pages until used, plus 2.1 MB of row sums.
+
+Holdout sizes:
+
+| build | topics.py | bash | make | sum | Δ vs 2j |
+|---|---:|---:|---:|---:|---:|
+| 2j | 167,785 | 570,874 | 103,624 | 842,283 | — |
+| rows of 64 (c2's low 6 bits), fitted: default | 167,772 | 570,680 | 103,584 | 842,036 | −247 |
+| rows of 32 (c2's low 5 bits), fitted | 167,756 | 570,691 | 103,585 | 842,032 | −251 |
+| rows of 16 (c2's low 4 bits), 2-pass fit of the 16-row sibling form | 167,763 | 570,679 | 103,586 | 842,028 | −255 |
+| rows of 256 (all of c2), lazy, 2k constants unfitted | 167,787 | 570,796 | 103,588 | 842,171 | −112 |
+| a shared row offset over all of c2 (ZRMC 2), fitted | 167,831 | 570,870 | 103,619 | 842,320 | +37 |
+
+### 0.1 The coupling
+
+Per coded bit, C0's cell takes its Newton step on x (mw logit) and y (ln K) as before, giving steps d_x and d_y (after the box clamp). Then each other cell j of its row moves by:
+
+  x_j += ρ_x · d_x · w_j,   y_j += ρ_y · d_y · w_j,   w_j = 1/(1 + a_j · c),
+
+each clamped to its box, where a_j is cell j's age.
+
+Read as a prior: the row carries a common part, and a cell's own evidence takes over as it ages. This is shrinkage toward the row with weight 1/(1 + c·n), learned online by the same step that learns the cell.
+
+Layout (lazy, exact):
+- A cell's age changes only at its own update. So each row keeps the running sums S = Σ ρ·d of its cells' steps, and each cell keeps its copy s of S from its last update.
+- Before it predicts, a cell takes w·(S − s).
+- After its update, S += ρ·d and s = S, so its own step is not counted twice.
+- The cost is one row record (8 bytes, 2.1 MB for all rows) and one copy (8 bytes per cell) per coded bit, whatever the row size. Writing the 15 siblings of a 16-cell row directly cost +15–25% user time, even with prefetch.
+
+Fitted constants (2 optv passes over the three knobs, tuning pair):
+
+| quantity | value |
+|---|---:|
+| ρ_x for mw (C0_ZRRM/256) | 0.14 |
+| ρ_y for ln K (C0_ZRRK/256) | 1.75 |
+| c, age damping (C0_ZRAG/256) | 0.035 |
+
+The receiving cell's w is 1 at age 0, 0.5 at age 28 and 0.1 at age 256. ρ_y above 1 means that a young cell takes more of a sibling's K step than the sibling did.
+
+### 0.2 Screens
+
+Δ is on all three files against 2j's 1,066,834.
+
+Kalman row filter on C0 (ZRF; C0 mw/K on the filter, CEKF 3):
+
+| row of 4 cells | ρ (mw, K) | Δ |
+|---|---|---:|
+| per-cell filter (CEKF 3 alone) | — | +519 |
+| c2's low 2 bits (ZRF 1) | 0, 0 | +518 |
+| c2's low 2 bits | 0.5, 0.5 | +373 |
+| c2's top 2 bits (ZRF 2) | 0.5, 0.5 | +491 |
+| the node's low 2 bits (ZRF 3) | 0.5, 0.5 | +415 |
+| c1's low 2 bits (ZRF 4) | 0.5, 0.5 | +550 |
+
+A 14-knob fit (the filter's P0, q, κ, E2E and C0's mw/K boxes, 2 passes) takes ZRF 1 to +92 and ZRF 3 to +99 on the tuning pair. ρ_K fits to 0.66 and 0.94, and ρ_mw stays at 0.5.
+
+Newton steps coupled (ρ_x, ρ_y, c ×256):
+
+| row | form | constants | Δ |
+|---|---|---|---:|
+| c2's low 2 bits (4 cells) | siblings written | 32, 32, 0 | −78 |
+| the node's low 2 bits (4) | siblings written | 32, 32, 0 | −53 |
+| c2's low 4 bits (16) | siblings written | 32, 0, 0 | −136 |
+| c2's low 2 bits | siblings written, fitted | 144, 318, 16 | −134 |
+| c2's low 4 bits | siblings written, fitted | 64, 255, 8 | −209 |
+| c2's low 4 bits | shared offset (ZRMC 2) | 64, 255, 0 | +190 |
+| c2's low 4 / 5 / 6 / 8 bits | shared offset | 64, 255, 8 | −113 / −160 / −183 / −272 |
+| c2 and c1's low 2 / 4 bits; node only | shared offset | 64, 255, 8 | +27 / +595 / +1,004 |
+| c2's low 4 / 6 / 8 bits | lazy (ZRMC 1) | 64, 255, 8 | −207 / −227 / −291 |
+| c2's low 5 bits | lazy, fitted | 46, 255, 9 | −255 |
+| **c2's low 6 bits** | **lazy, fitted: default** | **36, 447, 9** | **−308** |
+| c2's low 6 bits, K only / mw only | lazy | 0, 447, 9 / 36, 0, 9 | −176 / −136 |
+
+The shared offset gives a cell x_own + w·offset and splits each step between the two parts. It agrees with the sibling form only at c = 0, and there both lose. With c > 0, an aging cell loses what its row taught it, and it does worse on the holdout (+37 over all of c2).
+
+### 0.3 Reading
+
+- **C0's own learning stays a Newton step; the row informs it.** C0 has 16.7 M cells, and most see few events. A per-cell Kalman filter on C0 starts behind (§0d). Its row coupling helps, but not enough to catch up. Pooling the steps keeps the step that works and adds what the row filter was for.
+- **The age damping is what makes it work.** Without it, every form loses (+190). With it, a new cell starts from its row's experience and then goes its own way. The fitted half-weight age is 28 events.
+- **K pools harder than mw:** ρ_K 1.75 against ρ_mw 0.14, and K alone gives more (−176 against −136). The two add up (−312 against −308 together).
+- **c2's bits 7 and 6 make the row.** c2 grouped by its top two bits means control and digits and punctuation, letters, and two binary halves. Rows over all of c2 win more on the corpus (−291) and less on the holdout (−112). Rows of 16–64 hold on both. Coupling across c1's bits or across the node loses.
+- **Binaries gain,** as with C1 and M0 (§0h, §0g):
+  - corpus: wcc386 −182, book1 +10;
+  - holdout: bash −194, make −40, topics.py −13.
+
+### 0.4 Switches added in 2k
+
+| macro / knob | default | meaning |
+|---|---|---|
+| ZRMC | 1 | C0's mw/ln K Newton steps coupled across a row: lazy sibling form (1), shared row offset (2); 0: off (2j) |
+| ZRMB | 6 | a row is one node and one c1, with c2 >> ZRMB; above 8, c1's low bits are dropped too |
+| C0_ZRRM (IDX) | 36 | ρ (/256) for the mw logit |
+| C0_ZRRK (IDX) | 447 | ρ (/256) for ln K |
+| C0_ZRAG (IDX) | 9 | age damping c (/256): a cell takes ρ·d/(1 + age·c) |
+| ZRF | 0 | dropped: C0 mw/ln K on one Kalman filter per row of 4 cells: c2's low 2 bits (1), c2's top 2 bits (2), the node's low 2 bits (3), c1's low 2 bits (4), in sh_c0row.inc. Needs `-DZRMC=0`. Uses C0_ZRRM/C0_ZRRK as the prior's correlations, and its records are 805 MB of zero pages |
+
+## 0j. Round 2j — S0 row groups: Kalman filter (default before 2k)
+
+Default build from 2j to 2k. S0's row filter of 2e (§0e) learned the ln K of one row's 7 knots, a row being one bit-tree node. Now one Kalman filter covers a group of four rows: the four nodes 4m…4m+3, which differ only in the last two coded bits. The covariance spans all 28 knots of the group, and a knot's ln K is correlated a priori across the group's rows. Each cell still predicts from its own K: the group couples only the learning. mw stays on its Newton step (§0i). Everything else is as in 2h (§0h).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2h |
 |---|---:|---:|---:|---:|---:|---:|
@@ -36,7 +152,7 @@ Holdout sizes:
 | + initial K and K box | 167,803 | 570,877 | 103,622 | 842,302 | −324 |
 | + pass over S0's live knobs (not taken) | 167,773 | 570,974 | 103,612 | 842,359 | −267 |
 
-### 0.1 The filter
+### 0j.1 The filter
 
 2e's filter (§0e.1) on a larger state. The group of node n holds the rows of the nodes 4m + i, i = 0…3, with m = n>>2; nodes 1, 2 and 3 form a group of three. Its state is ln K of the 4 × 7 knots, with a 28×28 P.
 
@@ -63,7 +179,7 @@ Fitted constants (2h → 2j):
 | κ (RKS) | 2.04 | 2.30 |
 | q (RKQ) | 9.3e-10 (floor) | 9.3e-10 (floor) |
 
-### 0.2 Screens
+### 0j.2 Screens
 
 Δ is on all three files against 2h's 1,067,026, with 2h constants.
 
@@ -81,7 +197,7 @@ Fitted constants (2h → 2j):
 
 Cost by group size, before the record layout: user time +20% for 4 rows, +58% for 8. The 8-row group (−227 unfitted) is not worth it.
 
-### 0.3 Reading
+### 0j.3 Reading
 
 - **Coupling S0's rows pays where coupling its knots did not.** Along a row, a smoothness prior only added bias (§0e.3). Across rows, the same knot of nodes that share all but the last two coded bits carries over: ρ fits to 0.80, and the prior per knot narrows (P0 0.066 → 0.041) as the shared part takes the common level.
 - **Both text and binaries gain,** unlike C1 and M0 (§0h, §0g), whose gains were on binaries:
@@ -91,7 +207,7 @@ Cost by group size, before the record layout: user time +20% for 4 rows, +58% fo
 - **The last two bits group best.** Siblings alone (2 rows) give half the gain. Grouping by the prefix's top bits (case and letter for text) gives less. Groups of 8 add a little at about three times the cost.
 - **S0 overfits the tuning pair.** Every refit of S0's Newton-step knobs this round, here and in 2i, gained on book1 + wcc386 and lost on the holdout. Only the filter's own three constants went in.
 
-### 0.4 Switches added in 2j
+### 0j.4 Switches added in 2j
 
 | macro / knob | default | meaning |
 |---|---|---|
@@ -175,7 +291,7 @@ S0's M1_m is one bit wider (19 bits), with the same value.
 
 ## 0h. Round 2h — C1 rows: Kalman filter (default before 2j)
 
-Default from 2h to 2j; since 2j S0's ln K couples across rows (§0). C1's mw logit and ln K were learned by a per-cell Kalman filter since 2d (§0d). They are now learned by one Kalman filter per row of four C1 cells, with a covariance over all of them. A row is the four cells [c1, node] that differ only in c1&3. Each cell still predicts from its own θ: the row couples only the learning. Everything else is as in 2g (§0g).
+Default from 2h to 2j; since 2j S0's ln K couples across rows (§0j). C1's mw logit and ln K were learned by a per-cell Kalman filter since 2d (§0d). They are now learned by one Kalman filter per row of four C1 cells, with a covariance over all of them. A row is the four cells [c1, node] that differ only in c1&3. Each cell still predicts from its own θ: the row couples only the learning. Everything else is as in 2g (§0g).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2g |
 |---|---:|---:|---:|---:|---:|---:|

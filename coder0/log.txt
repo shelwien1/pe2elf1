@@ -119,3 +119,4 @@ book1          wcc386         book1wcc
 275373         257307         534346 // 068r2h default: C1 (mw, ln K) on a Kalman filter per row of 4 cells (c1&3) -1.64% (2g -365 B)
 275378         257358         534404 // 068r2i (not default): S0 mw on the row filter, fitted -1.63% (2h +114 B; holdout +380 B)
 275342         257229         534263 // 068r2j default: S0 ln K on a Kalman filter per group of 4 rows (node&3) -1.66% (2h -192 B)
+275352         257047         534127 // 068r2k default: C0 (mw, ln K) Newton steps coupled across a row of 64 cells (c2>>6), age-damped -1.69% (2j -308 B; holdout -247 B)
