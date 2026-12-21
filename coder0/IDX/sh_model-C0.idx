@@ -57,7 +57,7 @@ Const 0
 Number M1_m,   1,1!111111111100000000
 Number M2_m,   1,1!000001101101101
 
-Number M1_k,   1,1!00111011001011001001
+Number M1_k,   1,1!00110111011110011101
 Number M2_k,   1,1!0000000000010101000
 
 Number G2_m,   1,0!1101000001111
@@ -65,7 +65,7 @@ Number G2_k,   1,0!000101000101111
 
 Const 0
 
-Number stP_min,1,1!011100100110100
+Number stP_min,1,1!011110011000111
 
 Number leak1,  1,1!1001111010100010
 Number leak2,  1,1!1111011100000011
@@ -102,7 +102,7 @@ Number R0_u,  1,0!11101101
 Number M1_v,  1,0!0101001001110010011
 Number M2_v,  1,0!000010011
 Number NWv,   1,0!01100101010000001011
-Number RVinc, 1,0!00010000101011000111
+Number RVinc, 1,0!00010100110101111000
 Number vStep, 1,0!010000010000001010
 Number G2_v,  1,0!000000001
 Number G3_v,  1,0!01000000000000000000
@@ -132,7 +132,7 @@ Number AGAu,   1,0!000011001000
 Number AGAv,   1,0!111000000000   # cloned from AGAu (u and v used to share it)
 Number AGAm,   1,0!010000000100
 Number AGAk,   1,0!010000110100
-Number AGB,    1,0!0010010011
+Number AGB,    1,0!0001101111
 Number AGBuv,  1,0!1111000000   # cloned from AGB (u/v used to share it with mw and K)
 
 Const 0

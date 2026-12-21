@@ -343,6 +343,13 @@ template<class CP> struct Counter {
     const bool ekfuv = ekf && (CEKFP & 1), ekfm = ekf && (CEKFP & 2), ekfk = ekf && (CEKFP & 4);
 #if CEKF
     if( ekf ) {
+#if CRF
+     if( CP::BIT == 2 && crf_fn ) {   // CRF: C1's mw and ln K on the row filter (sh_c1row.inc)
+      const float dpm = CP::mwP0 - q0, f1m = CP::MWspan * mws * (1.0f - mws);
+      crf_fn( ekfm ? dz_dpmix * dpm * f1m : 0.0f, ekfk && fabsf(pr.stP) >= CP::stP_min ? pr.z : 0.0f, ee, g, pK );
+     } else
+#endif
+     {
       // CEKF: one extended-Kalman step on theta = (u, v, x, y), J = dz/dtheta
       // (u, v through the RTRL traces), the descent gradient with the
       // axes' own E2E blends, h = pK(1-pK) per unit event weight g:
@@ -379,6 +386,7 @@ template<class CP> struct Counter {
       for( int i=0; i<4; i++ ) for( int j=i; j<4; j++ ) P[ix[i][j]] -= hk * q[i] * q[j];
       P[0] = fmaxf( P[0], 1e-12f ); P[4] = fmaxf( P[4], 1e-12f ); P[7] = fmaxf( P[7], 1e-12f ); P[9] = fmaxf( P[9], 1e-12f );
       ekf_put( P );
+     }
     }
 #endif
     if( !ekfuv ) {

@@ -46,7 +46,7 @@ Const 0
 # counts / rates
 Number wr,     1,1!00101000011011
 Number wr1,    1,0!111111111111
-Number wr1b,   1,1!010011011011101   # the base of wr1's delta, cloned from wr: W0 (wr) and W1 (wr1b + wr1) are separate knobs
+Number wr1b,   1,1!010100101001010   # the base of wr1's delta, cloned from wr: W0 (wr) and W1 (wr1b + wr1) are separate knobs
 Number mw,     1,1!1101010111000
 Number K,      1,0!1011011111011111
 
@@ -57,7 +57,7 @@ Number NWk,    1,1!001010010001000100
 Number RKinc,  1,1!100001000001001
 Number kStep,  1,1!00010101101111011
 Number kMin,   1,1!0001110100000000010000
-Number kMax,   1,1!011010101000000
+Number kMax,   1,1!011100010010100
 Number M1_k,   1,1!00110101111001100100
 Number M2_k,   1,1!000001011011000111
 Number G2_k,   1,0!000000000011110
@@ -69,9 +69,9 @@ Const 0
 # mw optimizer
 Number NWm,    1,1!00101001011100101101
 Number MWinc,  1,1!000000000000000
-Number mwStep, 1,1!101100100111111001
-Number mwMin,  1,1!000000011000111
-Number mwMax,  1,1!111100100100000
+Number mwStep, 1,1!110111110001110111
+Number mwMin,  1,1!000000011111000
+Number mwMax,  1,1!111111111111111
 Number M1_m,   1,1!111111111111111111
 Number M2_m,   1,1!000111100010001
 Number G2_m,   1,0!0000000100010
@@ -79,7 +79,7 @@ Number G3_m,   1,0!1000000000000000000
 Number G4_m,   1,0!0100000000110100010
 Number mwXlo,  1,0!001000111
 Number mwXhi,  1,0!0011010001100010
-Number mwP0,   1,1!100010110010010
+Number mwP0,   1,1!011110011100000
 
 Const 0
 
@@ -97,14 +97,14 @@ Number vMax,   1,0!11111111111111111111111   # (it used to be a fraction of the 
 Number G2_u,   1,0!001101010
 Number G3_u,   1,0!01000000000000000000
 Number G4_u,   1,0!00000010101
-Number R0_u,   1,0!00000101
+Number R0_u,   1,0!00001010
 
 Const 0
 
 # v (hit/miss asymmetry) optimizer
 Number M1_v,   1,0!0110001110001110111
 Number M2_v,   1,0!000111111
-Number NWv,    1,0!10000000010111110111
+Number NWv,    1,0!10001000011001010110
 Number RVinc,  1,0!10101000001110100001
 Number vStep,  1,0!1111111111111111
 Number G2_v,   1,0!000001001
@@ -180,7 +180,7 @@ Const 0
 # rho = RKR/256), process noise /2^30 per event, gain scale RKS/256
 # Fitted for RKF 1 (2e): rho 0, q at its floor; kMax and E2E refitted with it.
 # RK0 and RKS refitted again in 2f with the whole model
-Number RK0,   1,0!00000000110101110110
+Number RK0,   1,0!00000001000011010011
 Number RKQ,   1,0!0000000000000001
 Number RM0,   1,0!00011100000000000000
 Number RMQ,   1,0!0000000110101100

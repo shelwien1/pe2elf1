@@ -92,11 +92,19 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2g (2026-12): M0 row round, R2-RESULTS.md sec.0.  MRF: the mixer
+// 068r2h (2026-12): C1 row round, R2-RESULTS.md sec.0.  CRF: C1's mw logit
+// and ln K learned by one Kalman filter per row of the 4 cells that differ
+// only in c1&3 (sh_c1row.inc), 8x8 covariance, exchangeable prior (rho mw
+// 0.56, ln K 0.70); each cell predicts from its own theta.  C1 filter refit
+// and one refit pass of the other live knobs: 275373/257307/534346 =
+// 1067026, -365 vs. 2g, -1.64% vs. 068; holdout -351.  rho = 0 is the 2d
+// per-cell filter (1067391 exactly).  +550 instructions per bit.
+// -------------------------------------------------------------
+// 068r2g (2026-12): M0 row round, R2-RESULTS.md sec.0g.  MRF: the mixer
 // cells' (W, b, gamma) learned by one Kalman filter per row of the 4 cells
 // that differ only in c1>>6 (sh_mixrow.inc), 12x12 covariance, exchangeable
 // prior (rho W 0.28, b 0.66, gamma 0.53); each cell predicts from its own
-// theta.  275377/257493/535275 = 1067391, -1508 vs. 2f, -1.61% vs. 068;
+// theta.  275377/257493/534521 = 1067391, -1508 vs. 2f, -1.61% vs. 068;
 // holdout -2063.  rho = 0 is the 2f per-cell filter (1068898, rounding).
 // -------------------------------------------------------------
 // 068r2f (2026-12): full refit, R2-RESULTS.md sec.0f.  Same code; three optv
@@ -502,6 +510,12 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #ifndef CEKH
 #define CEKH 0           // ... h = e_o^2 (empirical Fisher) instead of pK(1-pK)
 #endif
+#ifndef CRFR
+#define CRFR 4           // ... CRF 4: cells per row (4, 8, 16)
+#endif
+#ifndef CRF
+#define CRF 4            // C1: one Kalman filter per row of 4 cells (mw, ln K): over c1>>6 (1), c1 bits 5..6 (2), node&3 (3), c1&3 (4); 0: per-cell (2d)
+#endif
 #ifndef MRF
 #define MRF 1            // M0: one Kalman filter per row of 4 cells: over c1>>6 (1), over c2 bits 5..6 (2)
 #endif
@@ -665,6 +679,10 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 
 #include "sh_pupdater.inc"
 
+#if CRF
+typedef void (*CrfFn)( float Jx, float Jy, float ee, float g, float pK );
+static CrfFn crf_fn = 0;   // CRF: the C1 row filter step (sh_c1row.inc)
+#endif
 #include "sh_counter.inc"
 #include "sh_SSE.inc"
 #include "sh_mix2.inc"
@@ -724,6 +742,10 @@ static const uint CNUM = 256;
 ALIGN(64) Rangecoder rc;
 C0_T C0;           // the C0 cells: C0.C0_tbl[C0_MakeCx(..)]
 C1_T C1;           // the C1 cells: C1.C1_tbl[C1_MakeCx(..)]
+#if CRF
+#include "sh_c1row.inc"
+static_assert( (CEKF & 2) && (CEKFP & 6) == 6 && !(CEKFP & 1) && !CEKFX && !CEKH && CEFG == 0.0f, "CRF: the C1 mw/K filter path only" );
+#endif
 
 S0_T S0;           // the SSE cells, NB per context: row at S0.S0_tbl[S0_MakeCx(..)*CP_S0::NB]
 M0_T M0;           // the mixer cells: M0.M0_tbl[context]
@@ -773,6 +795,9 @@ int main( int argc, char** argv ) {
 
   C0.C0_Init(); for( i=0; i<uint(C0_Cx_Volume); i++ ) C0.C0_tbl[i].Init();
   C1.C1_Init(); for( i=0; i<uint(C1_Cx_Volume); i++ ) C1.C1_tbl[i].Init();
+#if CRF
+  CRK = new C1RowKF[16384]; for( i=0; i<16384u; i++ ) CRK[i].Init(); crf_fn = crf_update;
+#endif
   M0.M0_Init(); for( i=0; i<uint(M0_Cx_Volume); i++ ) M0.M0_tbl[i].Init();
   S0.S0_Init(); for( i=0; i<uint(S0_Cx_Volume); i++ ) S0_SSE::Init( &S0.S0_tbl[ qword(i)*CP_S0::NB ] );
 #if RKF
@@ -973,6 +998,13 @@ int main( int argc, char** argv ) {
       C1seen[oy] |= 1u << bit;
 #else
       if( CJ&2 ) pr1.pK = pm.p;
+#if CRF
+      { int ci[C1RowKF::R]; crf_row = &CRK[ C1RowKF::RowOf( last_c, cxt, crf_a, ci ) ];
+        for( int r=0; r<C1RowKF::R; r++ ) {
+          if( ci[r] < 0 ) { crf_x[r] = &crf_dummy[0]; crf_y[r] = &crf_dummy[1]; continue; }
+          crf_x[r] = &C1.C1_tbl[ci[r]].mw_state.val; crf_y[r] = &C1.C1_tbl[ci[r]].k_state.val;
+        } }
+#endif
       C1.C1_tbl[oy].C_Update( bit, pr1, 1.0f, e_m * pm.d2 );
 #endif
 #if MIXAGE

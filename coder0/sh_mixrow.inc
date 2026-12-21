@@ -22,7 +22,7 @@
 // event and the pseudo-observations update P in one pass (each scalar
 // update reads its column of the updated P as P*e_i minus the pending
 // rank-1 terms): ~1300 instructions per coded bit.  Default (2g): MRF 1,
-// R2-RESULTS.md sec.0.  The sequential form reproduced the per-cell filter
+// R2-RESULTS.md sec.0g.  The sequential form reproduced the per-cell filter
 // bit for bit at rho = 0; the one-pass form differs by rounding (1 B).
 // -------------------------------------------------------------
 

@@ -97,16 +97,16 @@ Number vMax,  1,0!11110011110100000000010   # (it used to be a fraction of the u
 Number G2_u,  1,0!000000000
 Number G3_u,  1,0!01000000000000000000
 Number G4_u,  1,0!00001010000
-Number R0_u,  1,0!11011010
+Number R0_u,  1,0!11111111
 
 Number M1_v,  1,0!0111111111111111111
 Number M2_v,  1,0!000000000
 Number NWv,   1,0!01101010110100100000
 Number RVinc, 1,0!00111100000000000000
-Number vStep, 1,0!001000101000100110
+Number vStep, 1,0!001001001011001000
 Number G2_v,  1,0!000000001
 Number G3_v,  1,0!01000000000000000000
-Number G4_v,  1,0!00100000110
+Number G4_v,  1,0!00101000111
 Number R0_v,  1,0!00000000
 
 Number UVH, 1,0!010001000000
@@ -133,7 +133,7 @@ Number AGAv,   1,0!001110010000   # cloned from AGAu (u and v used to share it)
 Number AGAm,   1,0!010000100100
 Number AGAk,   1,0!000000111011
 Number AGB,    1,0!0100000011
-Number AGBuv,  1,0!0101100000   # cloned from AGB (u/v used to share it with mw and K)
+Number AGBuv,  1,0!0010110000   # cloned from AGB (u/v used to share it with mw and K)
 
 Const 0
 
@@ -163,10 +163,18 @@ Const 0
 # also the cap of the diagonal; process noise EQ*/2^30 per event; EKSC/256
 Number EP0U,  1,0!00000001101001000000
 Number EP0V,  1,0!00000001110011010000
-Number EP0M,  1,0!00010011101100000000
-Number EP0K,  1,0!00000000110010110100
+Number EP0M,  1,0!00001111000100101100
+Number EP0K,  1,0!00000000110101111111
 Number EQU,   1,0!1011111010011000
 Number EQV,   1,0!0000000000100001
 Number EQM,   1,0!0000000110101100
-Number EQK,   1,0!1101111101101000
-Number EKSC,  1,0!001111001111
+Number EQK,   1,0!0111011010101111
+Number EKSC,  1,0!010001001000
+
+# --- CRF (sh_c1row.inc, -DCRF, default 4: rows over c1&3): one Kalman filter
+# per row of 4 C1 cells over their mw logit and ln K; exchangeable prior across
+# the row, correlation /256.  With CRF on, EP0M EP0K EQM EQK EKSC and E2E act
+# on the row filter only (fitted with it in 2h; the 2g values: 80640 3252 428
+# 57192 975 252)
+Number CRRM,  1,0!10010000
+Number CRRK,  1,0!10110100
