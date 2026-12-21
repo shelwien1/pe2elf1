@@ -636,7 +636,9 @@ archive decodes completely and its CRC matches. `-t N` sets the threads that mak
 segmented archive's segments (default: one per CPU, 8 at most), and `-t 1` codes a colour
 image's chroma after its luma rather than in a thread of its own beside it; the archive is
 the same whatever N is, since its cuts are the input's alone. Each thread takes the memory a run on
-its segment does (about 100 to 300 MB for a segment of photographs). `-s` makes one archive of the
+its segment does (about 100 to 300 MB for a segment of photographs); a segment that runs short of
+memory beside the others (gigapixel images, a 32-bit build's address space) is done again alone
+once they are done, so the archive stays the same. `-s` makes one archive of the
 whole input, in one run (its chroma still in a thread beside its luma, unless `-t 1`): each segment starts afresh, so the image after a cut loses the
 one before it as context, which costs a burst of photographs much (12 photographs of
 3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134 bytes in

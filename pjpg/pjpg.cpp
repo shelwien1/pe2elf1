@@ -91,12 +91,13 @@ struct Stats {
 };
 
 // Runs coroutine type C over the n bytes at in, appending what it writes to
-// out; its statistics into st. 0, or 1 after an error (its note printed)
+// out; its statistics into st. 0, or 1 after an error (its note printed;
+// with defer, not where memory ran short: it is to be run again)
 // (-r: raw, RAW's bytes appended to raw_out, compressing; decompressing,
 // the run's share of them, raw_n at raw_in)
 template <class C>
 static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verbose, Stats* st, bool raw = false,
-               Buf<u8>* raw_out = nullptr, const u8* raw_in = nullptr, size_t raw_n = 0) {
+               Buf<u8>* raw_out = nullptr, const u8* raw_in = nullptr, size_t raw_n = 0, bool defer = false) {
   C* c = coro_new<C>();
   PjArgs a;
   a.Init();
@@ -125,7 +126,7 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
       [&](uint code) {
         if (code == kYieldStats && verbose && st)
           st->add(*c);
-        else if (code == kYieldFail)
+        else if (code == kYieldFail && !(defer && mem_short_))
           fputs(c->note, stderr);
       });
   if (st) st->depth = Max(st->depth, (u64)c->depth);
@@ -147,6 +148,7 @@ struct Job {
   size_t rn;
   Stats st;
   int rc;
+  bool again;  // (memory ran short, beside other jobs: to be run again alone)
   char name[96];
 };
 struct Pool {
@@ -154,23 +156,34 @@ struct Pool {
   size_t njobs;
   size_t next;  // (the next job a thread takes, __atomic)
   bool dec, verbose, rawm;  // (rawm: -r)
+  bool shared;  // (more than one thread at the jobs)
+  // job j, afresh; beside others (shared), one that runs short of memory is
+  // marked to be run again alone: an image's planes not to be had then (the
+  // image coded as bytes, a 32-bit build's address space taken by the
+  // others), or a decompressor's run failed, would otherwise make the
+  // archive or its decompression depend on -t
+  void job(Job& j, bool beside) {
+    mem_short_ = false;
+    j.out.clear(), j.raw.clear(), j.st.Init();
+    if (dec) {
+      j.rc = run<Decompressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, nullptr, j.rp, j.rn, beside);
+      if (!j.rc && j.out.size() != j.want) {
+        fprintf(stderr, "pjpg: %s: %zu bytes, not the %" PRIu64 " the table says\n", j.name, j.out.size(), j.want);
+        j.rc = 1;
+      }
+    } else {
+      j.rc = run<Compressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, &j.raw, nullptr, 0, beside);
+      // (pj_store(), coro.inc; with -r never: RAW's bytes are there for
+      // another compressor, whatever the archive's size)
+      if (!j.rc && !rawm && j.out.size() > j.n + kStoredExtra) pj_store(j.p, j.n, j.out);
+    }
+    j.again = beside && mem_short_;
+  }
   void work() {
     for (;;) {
       const size_t i = __atomic_fetch_add(&next, (size_t)1, __ATOMIC_RELAXED);
       if (i >= njobs) return;
-      Job& j = jobs[i];
-      if (dec) {
-        j.rc = run<Decompressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, nullptr, j.rp, j.rn);
-        if (!j.rc && j.out.size() != j.want) {
-          fprintf(stderr, "pjpg: %s: %zu bytes, not the %" PRIu64 " the table says\n", j.name, j.out.size(), j.want);
-          j.rc = 1;
-        }
-      } else {
-        j.rc = run<Compressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, &j.raw);
-        // (pj_store(), coro.inc; with -r never: RAW's bytes are there for
-        // another compressor, whatever the archive's size)
-        if (!j.rc && !rawm && j.out.size() > j.n + kStoredExtra) pj_store(j.p, j.n, j.out);
-      }
+      job(jobs[i], shared);
     }
   }
 };
@@ -185,12 +198,22 @@ static void* pool_thread(void* a) {
   return nullptr;
 }
 #endif
+// the jobs that ran short of memory beside others, again, one at a time
+static void pool_again(Pool& pl) {
+  for (size_t i = 0; i < pl.njobs; i++)
+    if (pl.jobs[i].again) {
+      if (pl.verbose) fprintf(stderr, "pjpg: %s: memory ran short beside other segments: run again alone\n", pl.jobs[i].name);
+      pl.job(pl.jobs[i], false);
+    }
+}
 // Does the jobs in threads, nthr at most (this one among them); a thread
-// that cannot be made leaves its share to the others
+// that cannot be made leaves its share to the others, and those that ran
+// short of memory beside others are done again alone (pool_again())
 static void pool_run(Pool& pl, int nthr) {
   const size_t kStack = (size_t)8 << 20;  // (as the main thread's: Makefile)
   const int nt = (int)Min((size_t)Max(nthr, 1), pl.njobs) - 1;
-  pl.next = 0;
+  pl.next = 0, pl.shared = nt > 0;
+  for (size_t i = 0; i < pl.njobs; i++) pl.jobs[i].again = false;
 #ifdef _WIN32
   HANDLE h[64];
   int k = 0;
@@ -200,6 +223,7 @@ static void pool_run(Pool& pl, int nthr) {
   }
   pl.work();
   for (int i = 0; i < k; i++) WaitForSingleObject(h[i], INFINITE), CloseHandle(h[i]);
+  pool_again(pl);
 #else
   pthread_t t[64];
   pthread_attr_t at;
@@ -211,6 +235,7 @@ static void pool_run(Pool& pl, int nthr) {
   pthread_attr_destroy(&at);
   pl.work();
   for (int i = 0; i < k; i++) pthread_join(t[i], nullptr);
+  pool_again(pl);
 #endif
 }
 

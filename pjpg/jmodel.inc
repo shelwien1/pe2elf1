@@ -1642,7 +1642,7 @@ struct JModel : Model<f_DEC, LV> {
   static i64 vh_score(const JPlane& P, i64& N, int& K) {
     N = 0, K = 0;
     u32* h = (u32*)calloc((sz)64 * 257, sizeof(u32));
-    if (!h) return 0;
+    if (!h) return mem_short_ = true, 0;
     const sz nb = (sz)P.w * (sz)P.h;
     for (sz b = 0; b < nb; b++) {
       const short* s = P.coef + b * 64;
@@ -1694,7 +1694,7 @@ struct JModel : Model<f_DEC, LV> {
     sz cap = 1024;
     while (cap < 2 * n) cap *= 2;
     u32* t = (u32*)calloc(cap, sizeof(u32));  // (hashes, 0 none: 8 MB at most)
-    if (!t) return 0;
+    if (!t) return mem_short_ = true, 0;
     i64 r = 0;
     for (sz b = 0; b < nb && (sz)N < n; b++) {
       const short* s = P.coef + b * 64;

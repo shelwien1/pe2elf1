@@ -244,7 +244,7 @@ uint nz_alloc( void ) {
   for( c=0; c<uint(num_components); c++ ) {
     nz_blocks[c] = comp_info[c].blocks_total;
     nzmap[c] = (qword*)calloc( nz_blocks[c]?nz_blocks[c]:1, 8 );
-    if( nzmap[c]==0 ) { nz_free(); return 0; }
+    if( nzmap[c]==0 ) { nz_free(); h264p::mem_short_ = true; return 0; }
   }
   nz_on = 1;
   return 1;
@@ -2384,7 +2384,7 @@ uint cap_alloc( void ) {
   if( !cap_geometry() ) return 0;
   for( c=0; c<uint(num_components); c++ ) {
     cpl[c] = (short*)calloc( size_t(cpw[c])*cph[c], 2*du_area() );
-    if( cpl[c]==0 ) { cap_own = 1; cap_free(); return 0; }
+    if( cpl[c]==0 ) { cap_own = 1; cap_free(); h264p::mem_short_ = true; return 0; }
   }
   cap_own = 1;
   return 1;

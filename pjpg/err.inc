@@ -37,6 +37,13 @@ struct ErrTrap {
 
 thread_local ErrTrap* err_trap_ = nullptr;  // the innermost
 
+// set where memory (or address space) ran short: an error that says so
+// (err_to()), or an allocation whose failure leaves something out instead
+// (the planes of an image too large to capture: the image coded as bytes);
+// a segment's job (pjpg.cpp) clears it, and one run beside others that
+// set it is run again, alone, once they are done
+thread_local bool mem_short_ = false;
+
 INLINE void err_push(ErrTrap& t) {
   t.up = err_trap_;
   t.code = 0;
@@ -59,6 +66,7 @@ INLINE void err_pop(ErrTrap& t) { err_trap_ = t.up; }
     fprintf(stderr, "h264p: %s\n", why);
     exit(1);
   }
+  if (!strncmp(why, "out of memory", 13) || !strncmp(why, "cannot map", 10)) mem_short_ = true;
   snprintf(t->why, sizeof t->why, "%s", why);
   err_jump(*t, 1);
 }
