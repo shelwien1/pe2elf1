@@ -4,9 +4,105 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
+## 0. Round 2j — S0 row groups: Kalman filter (default build)
+
+Default build since 2j. S0's row filter of 2e (§0e) learned the ln K of one row's 7 knots, a row being one bit-tree node. Now one Kalman filter covers a group of four rows: the four nodes 4m…4m+3, which differ only in the last two coded bits. The covariance spans all 28 knots of the group, and a knot's ln K is correlated a priori across the group's rows. Each cell still predicts from its own K: the group couples only the learning. mw stays on its Newton step (§0i). Everything else is as in 2h (§0h).
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2h |
+|---|---:|---:|---:|---:|---:|---:|
+| 2h default | 275,373 | 257,307 | 534,346 | 1,067,026 | −1.64% | — |
+| groups of 4 rows, ρ 0.75, 2h constants | 275,337 | 257,246 | 534,255 | 1,066,838 | −1.66% | −188 |
+| **+ refit of ρ, P0 and κ: default** | **275,342** | **257,229** | **534,263** | **1,066,834** | **−1.66%** | **−192 (−0.02%)** |
+
+- **Holdout** (the files of §0f): −343 (−0.04%), on all three files: topics.py −56, bash −178, make −109.
+- **Refits not taken.**
+  - The filter's refit also moved S0's initial K and its K box (kMin to the top of its knob): −64 more on the corpus, +19 on the holdout.
+  - One optv pass over S0's other 42 live knobs: −170 more on the corpus, +76 on the holdout. Each of its two groups alone lost on the holdout too (+23, +35).
+  - Neither went in.
+- **Checks.**
+  - Round trip OK on all three files, and the tuning and shipping builds give identical streams.
+  - `-DSRF=0` with the 2h constants gives 1,067,026.
+  - ρ = 0 gives 1,067,026 in two groupings (SRF 1 and 3): the group filter is 2e's row filter, byte for byte.
+- **Cost.**
+  - Time: +1,375 instructions per coded bit, from 6,390 to 7,765 (+21.5%; cachegrind on the 300 KB sample, tuning build). User time on book1wcc is +12% (shipping build, noisy machine).
+  - Memory: 2.2 MB allocated (256 records of 8.6 KB, sized for 16 knots). 64 are used, of which about 110 KB is touched.
+
+Holdout sizes:
+
+| build | topics.py | bash | make | sum | Δ vs 2h |
+|---|---:|---:|---:|---:|---:|
+| 2h | 167,841 | 571,052 | 103,733 | 842,626 | — |
+| groups, refit ρ, P0, κ: default | 167,785 | 570,874 | 103,624 | 842,283 | −343 |
+| + initial K and K box | 167,803 | 570,877 | 103,622 | 842,302 | −324 |
+| + pass over S0's live knobs (not taken) | 167,773 | 570,974 | 103,612 | 842,359 | −267 |
+
+### 0.1 The filter
+
+2e's filter (§0e.1) on a larger state. The group of node n holds the rows of the nodes 4m + i, i = 0…3, with m = n>>2; nodes 1, 2 and 3 form a group of three. Its state is ln K of the 4 × 7 knots, with a 28×28 P.
+
+The prior is P0 · ((1 − ρ)·I₄ + ρ·11ᵀ) ⊗ I₇. Knot i of one row is correlated with knot i of the other rows, and the knots within a row are not (2e: ρ 0 along a row). Per coded bit, with the event in row a:
+
+1. Noise q is added on row a's 7 diagonal entries, each capped at P0.
+2. J sits on row a's two bracketing knots, as in 2e. With g = PJ and s = JᵀPJ: θ += κ·e·g / (1 + h·s), for all 28 knots, in the ln K box.
+3. P −= h·g·gᵀ / (1 + h·s).
+
+Equivalently, θ_{a,i} = μ_i + δ_{a,i}: a part μ_i ~ N(0, ρP0) shared by the group, and a row part δ ~ N(0, (1 − ρ)P0). Every event of the group informs μ, and only row a's events inform δ_a.
+
+Layout:
+- One record per group holds the group's ln K (θ) and the packed upper triangle of P (406 floats). The update writes θ there only.
+- A row's cells get their ln K from the record just before the row predicts. Only Predict reads an S0 cell's K, so that is exact, and it spares an update the 28 cells' cache lines.
+- The gain vector reads P's two columns with an incremental index.
+- Those two changes cut the first version's added instructions by 45%, with the same output.
+
+Fitted constants (2h → 2j):
+
+| quantity | 2h (per row) | 2j (per group) |
+|---|---:|---:|
+| ρ across rows | — | 0.80 |
+| P0 for ln K (RK0) | 0.066 | 0.041 |
+| κ (RKS) | 2.04 | 2.30 |
+| q (RKQ) | 9.3e-10 (floor) | 9.3e-10 (floor) |
+
+### 0.2 Screens
+
+Δ is on all three files against 2h's 1,067,026, with 2h constants.
+
+| group of rows | rows | ρ | Δ |
+|---|---:|---:|---:|
+| the node's low 2 bits (SRF 1) | 4 | 0 | 0 |
+| the prefix's top 2 bits (SRF 3) | 4 | 0 | 0 |
+| the node's low 2 bits | 4 | 0.25 | −124 |
+| the node's low 2 bits | 4 | 0.5 | −179 |
+| the node's low 2 bits | 4 | 0.75 | −188 |
+| the node's low bit (SRF 2) | 2 | 0.5 | −93 |
+| the prefix's top 2 bits, bits 7 and 6 of the byte (SRF 3) | 4 | 0.5 | −71 |
+| the node's low 3 bits (SRF 4) | 8 | 0.5 | −182 |
+| the node's low 3 bits | 8 | 0.75 | −227 |
+
+Cost by group size, before the record layout: user time +20% for 4 rows, +58% for 8. The 8-row group (−227 unfitted) is not worth it.
+
+### 0.3 Reading
+
+- **Coupling S0's rows pays where coupling its knots did not.** Along a row, a smoothness prior only added bias (§0e.3). Across rows, the same knot of nodes that share all but the last two coded bits carries over: ρ fits to 0.80, and the prior per knot narrows (P0 0.066 → 0.041) as the shared part takes the common level.
+- **Both text and binaries gain,** unlike C1 and M0 (§0h, §0g), whose gains were on binaries:
+  - corpus: book1 −31, wcc386 −78;
+  - holdout: topics.py −56, bash −178, make −109.
+  - Deep nodes see few events (a depth-7 node about 1/128 of the bytes, unevenly), and every file has them.
+- **The last two bits group best.** Siblings alone (2 rows) give half the gain. Grouping by the prefix's top bits (case and letter for text) gives less. Groups of 8 add a little at about three times the cost.
+- **S0 overfits the tuning pair.** Every refit of S0's Newton-step knobs this round, here and in 2i, gained on book1 + wcc386 and lost on the holdout. Only the filter's own three constants went in.
+
+### 0.4 Switches added in 2j
+
+| macro / knob | default | meaning |
+|---|---|---|
+| SRF | 1 | S0 ln K on one Kalman filter per group of rows: the node's low 2 bits (1), its low bit (2), the prefix's top 2 bits (3), the node's low 3 bits (4); 0: one filter per row (2e) |
+| S0_RGR (IDX) | 204 | ρ (/256) of a knot's ln K across the group's rows |
+
+SRF needs RKF 1. RK0, RKQ and RKS keep their 2e meaning and act on the group filter.
+
 ## 0i. Round 2i — S0 mw on the row filter: measured, dropped
 
-The default build is unchanged: it is still 2h (§0), stream for stream. The S0 row filter of 2e (§0e) learns the knots' ln K. This round put the knots' mw logit into it as well, and fitted it. It loses, and so does every coupling of mw across a row. The code stays in, off.
+The default build was unchanged: it stayed 2h (§0h), stream for stream. The S0 row filter of 2e (§0e) learns the knots' ln K. This round put the knots' mw logit into it as well, and fitted it. It loses, and so does every coupling of mw across a row. The code stays in, off.
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 2h | holdout | Δ vs 2h |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -77,9 +173,9 @@ The coupling of the Newton mw steps (RKMC): after the two bracketing knots j and
 
 S0's M1_m is one bit wider (19 bits), with the same value.
 
-## 0. Round 2h — C1 rows: Kalman filter (default build)
+## 0h. Round 2h — C1 rows: Kalman filter (default before 2j)
 
-Default build since 2h. C1's mw logit and ln K were learned by a per-cell Kalman filter since 2d (§0d). They are now learned by one Kalman filter per row of four C1 cells, with a covariance over all of them. A row is the four cells [c1, node] that differ only in c1&3. Each cell still predicts from its own θ: the row couples only the learning. Everything else is as in 2g (§0g).
+Default from 2h to 2j; since 2j S0's ln K couples across rows (§0). C1's mw logit and ln K were learned by a per-cell Kalman filter since 2d (§0d). They are now learned by one Kalman filter per row of four C1 cells, with a covariance over all of them. A row is the four cells [c1, node] that differ only in c1&3. Each cell still predicts from its own θ: the row couples only the learning. Everything else is as in 2g (§0g).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2g |
 |---|---:|---:|---:|---:|---:|---:|
@@ -106,7 +202,7 @@ Holdout sizes:
 | row filter + C1 filter refit | 167,853 | 571,126 | 103,755 | 842,734 | −243 |
 | + refit pass | 167,841 | 571,052 | 103,733 | 842,626 | −351 |
 
-### 0.1 The filter
+### 0h.1 The filter
 
 The 2d filter (§0d.1) on a larger state. The row of cell (c1, node) holds the cells (c1 & ~3 | i, node), i = 0…3. Its state is θ = (x, y) × 4, with x the mw logit and y = ln K, and an 8×8 P.
 
@@ -131,7 +227,7 @@ Fitted constants (2g → 2h):
 
 The refit pass afterwards ran over 137 live knobs (one optv pass, OPT_SCAN 2, two groups: M0, S0a and the rest of C1; C0 and S0b). It changed 17 knobs: 4 in C1, 4 in C0 and 9 in S0. On the tuning pair it went from 532,707 to 532,680 (the groups alone: −6 and −31), and on the three files by −56.
 
-### 0.2 Screens
+### 0h.2 Screens
 
 Δ is on all three files against 2g's 1,067,391, with 2g constants.
 
@@ -152,7 +248,7 @@ The refit pass afterwards ran over 137 live knobs (one optv pass, OPT_SCAN 2, tw
 
 Cost by row size (instructions per bit over 2g, same sample): 4 cells +550, 8 cells +1,250, 16 cells +3,050. After its refit, the 4-cell row (−309) matches the untuned 16-cell row.
 
-### 0.3 Reading
+### 0h.3 Reading
 
 - **Coupling across c1&3 pays on binaries:** wcc386 −186, bash −227, make −106. Text is flat: book1 −4, topics.py −18.
   - In x86 code, byte values that differ in their two low bits are often one family: opcode pairs and quads with direction and width bits (00–03 add, 88–8B mov), and ModR/M bytes whose low bits name a register. Their next bytes look alike.
@@ -162,7 +258,7 @@ Cost by row size (instructions per bit over 2g, same sample): 4 cells +550, 8 ce
 - **With the row, each cell needs less of its own.** The fitted prior width of x falls from 1.23 to 0.94 and the noise on y halves, while κ rises 12%.
 - **Smaller than M0's gain (§0g, −1,508).** C1 has 65,280 cells against M0's 261k, so fewer of them are sparse.
 
-### 0.4 Switches added in 2h
+### 0h.4 Switches added in 2h
 
 | macro / knob | default | meaning |
 |---|---|---|
@@ -174,7 +270,7 @@ With CRF on, C1's EP0M, EP0K, EQM, EQK, EKSC and E2E act on the row filter. Thei
 
 ## 0g. Round 2g — M0 rows: Kalman filter (default before 2h)
 
-Default from 2g to 2h; since 2h C1 learns on its own row filter (§0). The mixer cells' (W, b, γ) are learned by one Kalman filter per row of four M0 cells, with a covariance over all of them. A row is the four cells that differ only in c1>>6. Each cell still predicts from its own θ: the row couples only the learning. Everything else is as in 2f (§0f).
+Default from 2g to 2h; since 2h C1 learns on its own row filter (§0h). The mixer cells' (W, b, γ) are learned by one Kalman filter per row of four M0 cells, with a covariance over all of them. A row is the four cells that differ only in c1>>6. Each cell still predicts from its own θ: the row couples only the learning. Everything else is as in 2f (§0f).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2f |
 |---|---:|---:|---:|---:|---:|---:|

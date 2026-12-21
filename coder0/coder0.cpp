@@ -92,14 +92,21 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
+// 068r2j (2026-12): S0 row-group round, R2-RESULTS.md sec.0.  SRF: S0's ln K
+// learned by one Kalman filter per group of the 4 rows (nodes 4m..4m+3)
+// that differ only in the last two coded bits (sh_s0grp.inc), 28x28
+// covariance, prior correlation of a knot across the rows rho 0.80.
+// 275342/257229/534263 = 1066834, -192 vs. 2h, -1.66% vs. 068; holdout -343.
+// rho = 0 is 2e's row filter (1067026 exactly).  +1375 instructions per bit.
+// -------------------------------------------------------------
 // 068r2i (2026-12): S0 mw on the row filter, R2-RESULTS.md sec.0i; dropped,
-// the default build is 2h's stream for stream.  RKF 3 (+ RKFB 1: ln K and
+// the default build stayed 2h's stream for stream.  RKF 3 (+ RKFB 1: ln K and
 // mw as two filters), fitted: +114 on the corpus, +380 on the holdout.  mw's
 // information per event is 1/1000 of K's, so its P stays at the prior and
 // the filter is plain SGD.  Coupling the mw Newton steps across the row
 // (RKMC 1-3) loses too.
 // -------------------------------------------------------------
-// 068r2h (2026-12): C1 row round, R2-RESULTS.md sec.0.  CRF: C1's mw logit
+// 068r2h (2026-12): C1 row round, R2-RESULTS.md sec.0h.  CRF: C1's mw logit
 // and ln K learned by one Kalman filter per row of the 4 cells that differ
 // only in c1&3 (sh_c1row.inc), 8x8 covariance, exchangeable prior (rho mw
 // 0.56, ln K 0.70); each cell predicts from its own theta.  C1 filter refit
@@ -526,6 +533,9 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #ifndef MRF
 #define MRF 1            // M0: one Kalman filter per row of 4 cells: over c1>>6 (1), over c2 bits 5..6 (2)
 #endif
+#ifndef SRF
+#define SRF 1            // S0: one Kalman filter per group of rows (ln K): node&3 (1), node&1 (2), the prefix's top 2 bits (3)
+#endif
 #ifndef RKMC
 #define RKMC 0           // S0: the mw Newton steps of the two bracketing knots move the row's other knots: rho^|i-k| (1), rho (2), -rho within the pair (3)
 #endif
@@ -714,6 +724,9 @@ typedef SSE<CP_S0>     S0_SSE;
 #if RKF
 #include "sh_rowkf.inc"
 #endif
+#if SRF
+#include "sh_s0grp.inc"
+#endif
 typedef Counter<CP_G0> G0_Cell;  typedef SSE<CP_G0> G0_SSE;
 typedef Counter<CP_Q0> Q0_Cell;  typedef SSE<CP_Q0> Q0_SSE;
 typedef Counter<CP_T0> T0_Cell;  typedef SSE<CP_T0> T0_SSE;
@@ -818,6 +831,16 @@ int main( int argc, char** argv ) {
   MRK = new MixRowKF[M0_Cx_Volume/4]; for( i=0; i<uint(M0_Cx_Volume/4); i++ ) MRK[i].Init();
 #endif
   static RowKF* S0K = new RowKF[S0_Cx_Volume]; for( i=0; i<uint(S0_Cx_Volume); i++ ) S0K[i].Init();
+#if SRF
+  static_assert( RKF == 1, "SRF: S0 ln K on the row filter (RKF 1)" );
+  if( S0_Cx_Volume != 255 ) { fprintf( stderr, "SRF: the S0 rows must be the 255 nodes\n" ); exit(1); }
+  SGK = new S0GroupKF[256]; for( i=0; i<256u; i++ ) SGK[i].Init();
+  for( i=1; i<256u; i++ ) {   // the filters' ln K from the seeded cells
+    int a; uint mem[S0GroupKF::R]; S0GroupKF& g = SGK[ S0GroupKF::GroupOf( i, a, mem ) ];
+    const SSE_Cell* row = &S0.S0_tbl[ qword(S0_MakeCx(0, i)) * CP_S0::NB ];
+    for( int k=0; k<CP_S0::NB; k++ ) g.th[a*CP_S0::NB + k] = row[k].k_state.val;
+  }
+#endif
 #endif
 
   int last_c = 0, c2 = 0;
@@ -896,6 +919,10 @@ int main( int argc, char** argv ) {
 #endif
       const uint s0row = S0_MakeCx(last_c, cxt);
       SSE_Cell* sr = &S0.S0_tbl[ qword(s0row) * CP_S0::NB ];   // SSE row: its NB cells
+#if SRF
+      int srf_a; uint srf_mem[S0GroupKF::R]; S0GroupKF& sg = SGK[ S0GroupKF::GroupOf( cxt, srf_a, srf_mem ) ];
+      sg.Sync( srf_a, sr );   // the row's ln K from its group filter
+#endif
 #if CSH
       csh = &c0sh[ CSHC ? last_c*256 + cxt : cxt ];
 #endif
@@ -1063,7 +1090,9 @@ int main( int argc, char** argv ) {
         }
       }
 #endif
- #if RKF
+ #if SRF
+      sg.Update( srf_a, ps, -e_f, pf * (1.0f - pf) );   // SRF: the event row's group filter (sh_s0grp.inc)
+ #elif RKF
       S0K[s0row].Update( sr, ps, -e_f, pf * (1.0f - pf), float(1 - bit) );
  #endif
 #endif

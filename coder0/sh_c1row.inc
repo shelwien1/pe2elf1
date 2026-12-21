@@ -16,7 +16,7 @@
 // diagonal capped at P0), as in the per-cell filter: rho = 0 reproduces it.
 // Counter::C_Update calls crf_fn in place of the per-cell step; the caller
 // points crf_row, crf_a and crf_x/crf_y at the row before C1's update.
-// Default CRF 4, CRFR 4 (R2-RESULTS.md sec.0): rho mw 0.56, ln K 0.70.
+// Default CRF 4, CRFR 4 (R2-RESULTS.md sec.0h): rho mw 0.56, ln K 0.70.
 // On 2g's constants, rho 0.5: CRF 1 +25, CRF 2 -14, CRF 3 -163, CRF 4 -249;
 // CRFR 8 -276, 16 -311 at +1250 / +3050 instructions per bit (CRFR 4: +550).
 // The cells' own 2x2 P slots (mw.D, mw.R, k.D) go unused.
