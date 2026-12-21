@@ -5,6 +5,21 @@
 // may write the scan (enc_scan, jwrite.inc), then calls again.
 enum { PJPG_QUIT=0, PJPG_ERR=3, PJPG_SCAN=4 };
 
+#ifdef H264P_AVX2
+// (jwrite.inc's w_masks()) a block's bits by natural index to the same bits
+// by zigzag index, a byte at a time: t[j][v] the zigzag bits of natural
+// indices 8j to 8j+7 set as in v
+struct pj_zzbits { qword t[8][256]; };
+constexpr pj_zzbits pj_zzbits_make() {
+  pj_zzbits z{};
+  for( uint k=0; k<64; k++ )
+    for( uint v=0; v<256; v++ )
+      if( v >> (jpeg_natural_order[k] & 7) & 1 ) z.t[ jpeg_natural_order[k] >> 3 ][v] |= qword(1) << k;
+  return z;
+}
+constexpr pj_zzbits pj_zz = pj_zzbits_make();
+#endif
+
 struct pjpg : Coroutine, pjpg0 {
 
   byte f_lentag[256];

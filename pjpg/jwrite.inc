@@ -52,7 +52,6 @@ uint  w_err;
 uint  w_eobrun;
 uint  w_nbe;               // correction bits buffered with the run
 byte  w_be[1024];
-byte  w_br[64];
 
 static uint w_bitlen( uint a ) { return a ? 32 - uint(__builtin_clz(a)) : 0; }
 
@@ -67,6 +66,43 @@ template<class H> void w_put( H& h, uint v, uint n ) {
     w_nbits -= 8;
   }
 }
+// n bits of v (to 64), the first v's most significant
+template<class H> void w_putn( H& h, qword v, uint n ) {
+  if( n>32 ) { w_put( h, uint(v>>32), n-32 ); n = 32; }
+  w_put( h, uint(v), n );
+}
+// a block's coefficients in zigzag order k from s0 to s1 as bits: nz those
+// whose magnitude >> al is not 0, one those where it is 1
+static INLINE void w_masks( const short* b, uint s0, uint s1, uint al, qword& nz, qword& one ) {
+#ifdef H264P_AVX2
+  // (by natural index, as w_pure(); unsigned 16-bit, abs(-32768) 32768)
+  const __m256i c1 = _mm256_set1_epi16( 1 );
+  const __m128i sh = _mm_cvtsi32_si128( int(al) );
+  __m256i e[4], f[4];
+  for( int i=0; i<4; i++ ) {
+    const __m256i a = _mm256_srl_epi16( _mm256_abs_epi16( _mm256_loadu_si256( (const __m256i*)(b + 16*i) ) ), sh );
+    e[i] = _mm256_cmpeq_epi16( a, _mm256_setzero_si256() );
+    f[i] = _mm256_cmpeq_epi16( a, c1 );
+  }
+  auto bits = [&]( const __m256i* x ) {
+    return qword( uint( _mm256_movemask_epi8( _mm256_permute4x64_epi64( _mm256_packs_epi16( x[0], x[1] ), 0xD8 ) ) ) )
+      | qword( uint( _mm256_movemask_epi8( _mm256_permute4x64_epi64( _mm256_packs_epi16( x[2], x[3] ), 0xD8 ) ) ) ) << 32;
+  };
+  const qword z = ~bits( e ), o = bits( f ), band = (~qword(0) >> (63-s1)) & (~qword(0) << s0);
+  qword zz = 0, oz = 0;
+  for( uint j=0; j<8; j++ ) zz |= pj_zz.t[j][ byte(z >> 8*j) ], oz |= pj_zz.t[j][ byte(o >> 8*j) ];
+  nz = zz & band, one = oz & band;
+#else
+  qword z = 0, o = 0;
+  for( uint k=s0; k<=s1; k++ ) {
+    const int v = b[ jpeg_natural_order[k] ];
+    const uint a = uint( v<0 ? -v : v ) >> al;
+    z |= qword(a!=0) << k;
+    o |= qword(a==1) << k;
+  }
+  nz = z, one = o;
+#endif
+}
 // (pjpg) w_fq: where the symbols are counted, [class][table][symbol] (class
 // 0 DC, 1 AC), or null; w_cnt_only: counted and not written (the tables may
 // be placeholders: the bits then mean nothing)
@@ -79,6 +115,14 @@ template<class H> void w_sym( H& h, uint isDC, uint tbl, uint s ) {
   if( e_len[isDC?0:1][tbl][s]==0 ) { w_err = 1; return; }
   w_put( h, e_code[isDC?0:1][tbl][s], e_len[isDC?0:1][tbl][s] );
 }
+// a symbol and n bits of v after it, in one w_put()
+template<class H> INLINE void w_symv( H& h, uint isDC, uint tbl, uint s, uint v, uint n ) {
+  if( (s>=256) || (tbl>=4) ) { w_err = 1; w_put( h, v, n ); return; }
+  if( w_fq ) w_fq[ ((isDC?0:1)*4 + tbl)*256 + s ]++;
+  const uint l = e_len[isDC?0:1][tbl][s];
+  if( w_cnt_only || (l==0) ) { if( !w_cnt_only ) w_err = 1; w_put( h, v, n ); return; }
+  w_put( h, (uint(e_code[isDC?0:1][tbl][s]) << n) | (v & ((1u<<n)-1)), l+n );
+}
 uint w_pad_len( void ) { return (8 - (w_nbits & 7)) & 7; }
 
 uint w_actbl( void ) { return uint( comp_info[cs_cmp[0]].ac_tbl_no ) & 3; }
@@ -88,10 +132,14 @@ template<class H> void w_emit_eobrun( H& h ) {
   if( w_eobrun>0 ) {
     n = w_bitlen(w_eobrun) - 1;
     if( n>14 ) { w_err = 1; return; }
-    w_sym( h, 0, w_actbl(), n<<4 );
-    w_put( h, w_eobrun, n );
+    w_symv( h, 0, w_actbl(), n<<4, w_eobrun, n );
     w_eobrun = 0;
-    for( i=0; i<w_nbe; i++ ) w_put( h, w_be[i], 1 );
+    for( i=0; i<w_nbe; ) {
+      uint m = w_nbe-i < 24 ? w_nbe-i : 24, v = 0;
+      for( uint j=0; j<m; j++ ) v = (v<<1) | w_be[i+j];
+      w_put( h, v, m );
+      i += m;
+    }
     w_nbe = 0;
   }
 }
@@ -103,26 +151,27 @@ template<class H> void w_dc( H& h, uint tbl, int v, int& pred ) {
   a = uint( d<0 ? -d : d );
   n = w_bitlen(a);
   if( n>15 ) { w_err = 1; return; }
-  w_sym( h, 1, tbl, n );
-  w_put( h, d<0 ? uint(d-1) : uint(d), n );
+  w_symv( h, 1, tbl, n, d<0 ? uint(d-1) : uint(d), n );
 }
 
 template<class H> void w_seq( H& h, const short* b, uint c, int& pred ) {
-  uint k,r,n,at;
+  uint k,r,n,at,prev;
   int v;
+  qword nz, one;
   w_dc( h, uint(comp_info[c].dc_tbl_no)&3, b[0], pred );
   at = uint(comp_info[c].ac_tbl_no) & 3;
-  r = 0;
-  for( k=1; k<64; k++ ) {
+  w_masks( b, 1, 63, 0, nz, one );
+  prev = 0;
+  for( ; nz; nz &= nz-1 ) {
+    k = uint(__builtin_ctzll(nz));
+    r = k-prev-1, prev = k;
     v = b[ jpeg_natural_order[k] ];
-    if( v==0 ) { r++; continue; }
     while( r>15 ) { w_sym( h, 0, at, 0xF0 ); r -= 16; }
     n = w_bitlen( uint(v<0 ? -v : v) );
     if( n>15 ) { w_err = 1; return; }
-    w_sym( h, 0, at, (r<<4)+n );
-    w_put( h, v<0 ? uint(v-1) : uint(v), n );
-    r = 0;
+    w_symv( h, 0, at, (r<<4)+n, v<0 ? uint(v-1) : uint(v), n );
   }
+  r = 63-prev;
   if( r>0 ) {
     if( w_zm ) { uint t = w_zm==1 ? r>>4 : (r-1)>>4; r -= 16*t; for( ; t; t-- ) w_sym( h, 0, at, 0xF0 ); }
     if( r>0 ) w_sym( h, 0, at, 0 );
@@ -136,22 +185,24 @@ template<class H> void w_end_of_band( H& h, uint free, uint libjpeg ) {
 }
 
 template<class H> void w_ac_first( H& h, const short* b, uint free ) {
-  uint k,r,n,a,at;
+  uint k,r,n,a,at,prev;
   int v;
+  qword nz, one;
   at = w_actbl();
-  r = 0;
-  for( k=uint(Ss); k<=uint(Se); k++ ) {
+  w_masks( b, uint(Ss), uint(Se), uint(Al), nz, one );
+  prev = uint(Ss)-1;
+  for( ; nz; nz &= nz-1 ) {
+    k = uint(__builtin_ctzll(nz));
+    r = k-prev-1, prev = k;
     v = b[ jpeg_natural_order[k] ];
     a = uint( v<0 ? -v : v ) >> Al;
-    if( a==0 ) { r++; continue; }
     w_emit_eobrun( h );
     while( r>15 ) { w_sym( h, 0, at, 0xF0 ); r -= 16; }
     n = w_bitlen(a);
     if( n>15 ) { w_err = 1; return; }
-    w_sym( h, 0, at, (r<<4)+n );
-    w_put( h, v<0 ? ~a : a, n );
-    r = 0;
+    w_symv( h, 0, at, (r<<4)+n, v<0 ? ~a : a, n );
   }
+  r = uint(Se)-prev;
   if( r>0 ) {
     w_eobrun++;
     w_end_of_band( h, free, 0 );
@@ -159,39 +210,43 @@ template<class H> void w_ac_first( H& h, const short* b, uint free ) {
 }
 
 template<class H> void w_ac_refine( H& h, const short* b, uint free ) {
-  uint k,r,a,at,eob,nbr,i;
-  uint ab[64];
+  uint k,r,a,at,eob,nbr,i,prev;
   int v;
+  qword nz, one, br;
   at = w_actbl();
-  eob = 0;
-  for( k=uint(Ss); k<=uint(Se); k++ ) {
-    v = b[ jpeg_natural_order[k] ];
-    ab[k] = uint( v<0 ? -v : v ) >> Al;
-    if( ab[k]==1 ) eob = k;
-  }
-  r = 0; nbr = 0;
-  for( k=uint(Ss); k<=uint(Se); k++ ) {
-    a = ab[k];
-    if( a==0 ) { r++; continue; }
+  w_masks( b, uint(Ss), uint(Se), uint(Al), nz, one );
+  // (the last coefficient newly 1: no ZRL past it)
+  eob = one ? 63-uint(__builtin_clzll(one)) : 0;
+  // (the correction bits since the last symbol, the first the most
+  // significant of br)
+  r = 0; nbr = 0; br = 0; prev = uint(Ss)-1;
+  for( ; nz; nz &= nz-1 ) {
+    k = uint(__builtin_ctzll(nz));
+    r += k-prev-1, prev = k;
     while( (r>15) && (k<=eob) ) {
       w_emit_eobrun( h );
       w_sym( h, 0, at, 0xF0 );
       r -= 16;
-      for( i=0; i<nbr; i++ ) w_put( h, w_br[i], 1 );
-      nbr = 0;
+      w_putn( h, br, nbr );
+      br = 0; nbr = 0;
     }
-    if( a>1 ) { w_br[nbr++] = byte(a&1); continue; }
+    v = b[ jpeg_natural_order[k] ];
+    if( !(one>>k & 1) ) {
+      a = uint( v<0 ? -v : v ) >> Al;
+      br = (br<<1) | (a&1), nbr++;
+      continue;
+    }
     w_emit_eobrun( h );
-    w_sym( h, 0, at, (r<<4)+1 );
-    w_put( h, b[ jpeg_natural_order[k] ]>=0, 1 );
-    for( i=0; i<nbr; i++ ) w_put( h, w_br[i], 1 );
-    nbr = 0;
+    w_symv( h, 0, at, (r<<4)+1, v>=0, 1 );
+    w_putn( h, br, nbr );
+    br = 0; nbr = 0;
     r = 0;
   }
+  r += uint(Se)-prev;
   if( (r>0) || (nbr>0) ) {
     w_eobrun++;
     if( w_nbe+nbr > sizeof(w_be) ) { w_err = 1; return; }
-    for( i=0; i<nbr; i++ ) w_be[w_nbe++] = w_br[i];
+    for( i=0; i<nbr; i++ ) w_be[w_nbe++] = byte(br>>(nbr-1-i) & 1);
     w_end_of_band( h, free, w_nbe>937 );
   }
 }

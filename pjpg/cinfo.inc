@@ -243,7 +243,7 @@ const uint jpeg_zigzag_order[8][8] = {
   { 35, 36, 48, 49, 57, 58, 62, 63 }
 };
 
-const uint jpeg_natural_order[64+16] = {
+constexpr uint jpeg_natural_order[64+16] = {
   0,  1,  8, 16,  9,  2,  3, 10,
  17, 24, 32, 25, 18, 11,  4,  5,
  12, 19, 26, 33, 40, 48, 41, 34,
