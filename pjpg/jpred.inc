@@ -370,7 +370,13 @@ static void j_idct(const short* blk, const i32* q, i32* out) {
 static INLINE u64 j_divm(u32 d) { return d > 1 ? ~(u64)0 / d + 1 : 0; }
 static INLINE u64 j_div(u64 a, u32 d, u64 m) {
   if ((a >> 32) | !m) return a / d;
+#ifdef __SIZEOF_INT128__
   return (u64)(((unsigned __int128)m * a) >> 64);
+#else
+  // (the product's high half from m's halves, a under 2^32: the sum under
+  // 2^64)
+  return ((m >> 32) * a + (((m & 0xFFFFFFFFu) * a) >> 32)) >> 32;
+#endif
 }
 // version 51: a luma coefficient at a chroma block's resolution (l, as
 // j_fdct() gives it: dequantized) in 1/32 of the chroma's step q (qm:

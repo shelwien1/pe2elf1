@@ -241,7 +241,7 @@ template <int N> struct cm_mix {
       const __m256i p = _mm256_mul_epi32(_mm256_cvtepi32_epi64(_mm_add_epi32(_mm_loadu_si128((const __m128i *)(w + row)), _mm_set1_epi32(W0))),
                                          _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)xi)));
       __m128i q = _mm_add_epi64(_mm256_castsi256_si128(p), _mm256_extracti128_si256(p, 1));
-      s = _mm_cvtsi128_si64(_mm_add_epi64(q, _mm_unpackhi_epi64(q, q)));
+      s = h_lo64(_mm_add_epi64(q, _mm_unpackhi_epi64(q, q)));
     } else
 #endif
     {

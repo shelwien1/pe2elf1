@@ -518,7 +518,7 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
             n += 8;
           }
           const __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
-          s += _mm_cvtsi128_si64(h) + _mm_extract_epi64(h, 1);
+          s += h_lo64(h) + h_hi64(h);
         }
 #endif
       if (st == 1) {

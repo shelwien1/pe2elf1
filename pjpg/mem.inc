@@ -110,6 +110,7 @@ struct Buf {
   // room for m elements (what is there stays)
   void reserve(size_t m) {
     if (m <= cap) return;
+    if (m > SIZE_MAX / sizeof(T)) err_fatal("out of memory");  // (a 32-bit target's size_t)
     p = (T*)mem_realloc(p, m * sizeof(T));
     cap = m;
   }

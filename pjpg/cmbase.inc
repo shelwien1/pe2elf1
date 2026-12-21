@@ -188,5 +188,20 @@ constexpr sz tc_rows(long long vol, int h) { return vol <= (1LL << tc_hbits(h)) 
 // A hashed table's row for a context: the index multiplied out, taken from
 // the top. No tag and no check: contexts that land on the same row share it.
 static INLINE u32 tc_hrow(u32 idx, int bits) { return (idx * 0x9E3779B1u) >> (32 - bits); }
+#ifdef H264P_AVX2
+// a vector's 64-bit lanes 0 and 1 (_mm_cvtsi128_si64 and _mm_extract_epi64
+// are x86-64's alone in GCC: on a 32-bit target, stored)
+#if defined(__x86_64__) || defined(_M_X64)
+static INLINE i64 h_lo64(__m128i v) { return _mm_cvtsi128_si64(v); }
+static INLINE i64 h_hi64(__m128i v) { return _mm_extract_epi64(v, 1); }
+#else
+static INLINE i64 h_lo64(__m128i v) {
+  i64 r;
+  _mm_storel_epi64((__m128i*)&r, v);
+  return r;
+}
+static INLINE i64 h_hi64(__m128i v) { return h_lo64(_mm_unpackhi_epi64(v, v)); }
+#endif
+#endif
 
 }  // namespace h264p

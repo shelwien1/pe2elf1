@@ -186,7 +186,7 @@ struct jols {
       acc = _mm256_add_epi64(acc, _mm256_mul_epi32(_mm256_cvtepi32_epi64(v), vw));
     }
     __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
-    return _mm_cvtsi128_si64(h) + _mm_extract_epi64(h, 1);
+    return h_lo64(h) + h_hi64(h);
 #else
     i64 s = 0;
     for (int i = 0; i < n; i++) x[i] = in[i], s += (i64)w[i] * in[i];
@@ -317,7 +317,7 @@ struct jols {
         const i32 d = (i32)t[i] + ridge;
         const i64 bi = q_clamp<i64>(b[i] >> s, -((i64)1 << 46), (i64)1 << 46);
         __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
-        i64 r = (bi << 16) - (lo[i] + _mm_cvtsi128_si64(h) + _mm_extract_epi64(h, 1) + (i64)ridge * w[i]);
+        i64 r = (bi << 16) - (lo[i] + h_lo64(h) + h_hi64(h) + (i64)ridge * w[i]);
         w[i] = (i32)q_clamp<i64>(w[i] + r / d, -JOLS_WMAX, JOLS_WMAX);
         // (lo[] at and left of i is read no more)
         const __m256i wi = _mm256_set1_epi64x(w[i]);
@@ -357,7 +357,7 @@ struct jols {
           acc = _mm256_add_epi64(acc, _mm256_mul_epi32(va, vw));
         }
         __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
-        i64 r = (beta[i] << 16) - (lo[i] + _mm_cvtsi128_si64(h) + _mm_extract_epi64(h, 1));
+        i64 r = (beta[i] << 16) - (lo[i] + h_lo64(h) + h_hi64(h));
         w[i] = (i32)q_clamp<i64>(w[i] + r / ai[i], -JOLS_WMAX, JOLS_WMAX);
         // (lo[] at and left of i is read no more in this sweep)
         const __m256i wi = _mm256_set1_epi64x(w[i]);

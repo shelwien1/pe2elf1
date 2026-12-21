@@ -16,9 +16,12 @@
        #include "coro3_setjmp_x64.h"
     #endif
 //    #include "coro3_setjmp_x64b.h"
-  #else
+  #elif defined(__i386__)
     #include "coro3_setjmp_x32.h"
-//    #include "coro3_setjmp_x32b.h"
+  #else
+    // (any other target: the compiler's __builtin_setjmp, as GCC's x86-64
+    // build)
+    #include "coro3_setjmp_x64.h"
   #endif
 #else 
   #ifndef CORO_NOASM

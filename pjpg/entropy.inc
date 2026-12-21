@@ -1678,18 +1678,29 @@ int rs_refag( uint i, uint al ) {
 // its blocks' agreement (rs_refag()) changes from its mean to none, the
 // block the cumulated agreement is the most above its share of the whole
 // at (each its share: P(i)^2 / i the most); ~0u if none
+// a b in 128 bits: its high and low 64 bits
+static void rs_mul64( unsigned long long a, unsigned long long b, unsigned long long& h, unsigned long long& w ) {
+  const unsigned long long m = 0xFFFFFFFFu, ll = (a&m)*(b&m), lh = (a&m)*(b>>32), hl = (a>>32)*(b&m);
+  const unsigned long long mid = (ll>>32) + (lh&m) + (hl&m);
+  w = (mid<<32) | (ll&m);
+  h = (a>>32)*(b>>32) + (lh>>32) + (hl>>32) + (mid>>32);
+}
 uint rs_refdsy( uint n, uint al ) {
   const uint R = MCUs_per_row, mcus = R*MCU_rows_in_scan;
   if( !progressive_mode || (Ss!=1) || !Ah || (comps_in_scan!=1) || (n<2*R) || (n>mcus) || (n>(1u<<26)) ) return ~0u;
   long long tot = 0, P = 0, pc = 0;
-  unsigned __int128 bl = 0;
+  unsigned long long bh = 0, bw = 0;   // (the best P^2: its high and low 64 bits)
   uint i, cp = 0, bi = 1;
   for( i=0; i<n; i++ ) tot += rs_refag( i, al );
   for( i=0; i<n; i++ ) {               // (the most P^2 / i: the blocks before agreeing, those after not at all)
     P += rs_refag( i, al );
     if( P<=0 ) continue;
-    const unsigned __int128 l = (unsigned __int128)(unsigned long long)P * (unsigned long long)P;
-    if( l*bi > bl*(i+1) ) { bl = l; bi = i+1; cp = i+1; pc = P; }
+    // (P under 2^34, bi and i+1 under 2^27: P^2 bi and the best's times i+1 under 2^95)
+    unsigned long long lh, lw, xh, xw, yh, yw;
+    rs_mul64( (unsigned long long)P, (unsigned long long)P, lh, lw );
+    rs_mul64( lw, bi, xh, xw ); xh += lh*bi;
+    rs_mul64( bw, i+1, yh, yw ); yh += bh*(i+1);
+    if( (xh>yh) || ((xh==yh) && (xw>yw)) ) { bh = lh; bw = lw; bi = i+1; cp = i+1; pc = P; }
   }
   // (a row on each side, and the blocks after agreeing a quarter as much as those before at most)
   const uint ok = cp && (cp>=R) && (n-cp>=R) && (pc>0) && ( (tot-pc)*4*(long long)cp <= pc*(long long)(n-cp) );

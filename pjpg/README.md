@@ -598,6 +598,7 @@ make                  # ./pjpg: Clang if present, AVX2 (x86-64-v3)
 make PARCH=           # the plain C++ paths, for any target: same archives, slower
 make CXX=g++          # GCC: same archives
 make pjpg.exe         # Windows x86-64 with MinGW-w64: same archives
+make pjpg32           # 32-bit x86 (-m32, a multilib compiler): same archives
 gc.bat                # Windows, with clang
 ```
 

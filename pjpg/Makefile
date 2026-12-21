@@ -5,6 +5,8 @@
 #   make PARCH=       the plain C++ paths, any target (same archives, slower)
 #   make CXX=g++      GCC (same archives)
 #   make pjpg.exe     Windows x86-64, MinGW-w64 cross build (same archives)
+#   make pjpg32       32-bit x86 (-m32: a multilib compiler; PARCH= for the
+#                     plain C++ paths; same archives)
 #   make san          ./pjpg-san: GCC with ASan and UBSan, for damage tests
 #   make nofp         ./pjpg-nofp: GCC with -mgeneral-regs-only, which refuses
 #                     any floating-point or vector code (same archives)
@@ -30,6 +32,9 @@ all: pjpg
 pjpg: $(SRC)
 	$(CXX) $(OPT) $(PARCH) $(FLAGS) $(CXXFLAGS) -o $@ pjpg.cpp $(PTHR) $(LIBS) $(LDFLAGS)
 
+pjpg32: $(SRC)
+	$(CXX) $(OPT) -m32 $(PARCH) $(FLAGS) $(CXXFLAGS) -o $@ pjpg.cpp $(PTHR) $(LIBS) $(LDFLAGS)
+
 pjpg.exe: $(SRC)
 	$(MINGW) $(OPT) $(PARCH) $(FLAGS) -static -Wl,--stack,8388608 -o $@ pjpg.cpp $(LIBS)
 
@@ -52,6 +57,6 @@ test: pjpg
 	test/rt.sh ./pjpg $(CORPUS)
 
 clean:
-	rm -f pjpg pjpg.exe pjpg-san pjpg-nofp pjpg-tune pjpg-ref famtune
+	rm -f pjpg pjpg32 pjpg.exe pjpg-san pjpg-nofp pjpg-tune pjpg-ref famtune
 
 .PHONY: all san nofp test clean
