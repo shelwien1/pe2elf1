@@ -16,16 +16,19 @@
 #                             what each family codes, a directory of dumps per
 #                             file in DIR (built with -DH264P_DUMP; fam.inc)
 #      ./mk.sh famtune        ./famtune against the tuning tables (IDX/famtune.cpp)
-#      ./mk.sh prior ROUNDS FILE...
+#      ./mk.sh prior [+]ROUNDS FILE...
 #                             the trained start, in ROUNDS rounds: each file
 #                             compressed by a build that dumps its mixers' and
-#                             fits' weights as it ends (-DPJ_PRIOR_DUMP), the
-#                             first round from the plain start, each after from
-#                             the round before's; their means written to
-#                             prior.inc (IDX/prior.py: the count families', the
-#                             value families' and the fits'; -t 1: the luma's
-#                             and the chroma's model states write their dumps in
-#                             turn). Changes every archive: a new archive version
+#                             fits' weights and its APMs' rows as it ends
+#                             (-DPJ_PRIOR_DUMP), the first round from the plain
+#                             start, each after from the round before's; their
+#                             means written to prior.inc (IDX/prior.py: the
+#                             count families', the value families' and the
+#                             fits'; -t 1: the luma's and the chroma's model
+#                             states write their dumps in turn); +ROUNDS: every
+#                             round from the one before's, the first from
+#                             prior.inc as it is. Changes every archive: a new
+#                             archive version
 #      ./mk.sh kprior ROUNDS FILE...
 #                             after it, the value families' mixer rows of a plane
 #                             that takes a kept part's blocks (tm 1, version 78)
@@ -197,14 +200,16 @@ case "${1:-}" in
     ;;
   prior)
     rounds=${2:-}
-    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh prior ROUNDS FILE..." >&2; exit 2 ;; esac
+    first=1
+    case $rounds in +*) rounds=${rounds#+}; first=0 ;; esac
+    case $rounds in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) echo "usage: ./mk.sh prior [+]ROUNDS FILE..." >&2; exit 2 ;; esac
     shift 2
-    [ $# -gt 0 ] || { echo "usage: ./mk.sh prior ROUNDS FILE..." >&2; exit 2; }
+    [ $# -gt 0 ] || { echo "usage: ./mk.sh prior [+]ROUNDS FILE..." >&2; exit 2; }
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"; cleanup' EXIT
     r=1
     while [ $r -le "$rounds" ]; do
-      if [ $r = 1 ]; then build "$tmp/pjpg" -DPJ_PRIOR_DUMP -DPJ_PRIOR_PLAIN; else build "$tmp/pjpg" -DPJ_PRIOR_DUMP; fi
+      if [ $r = 1 ] && [ $first = 1 ]; then build "$tmp/pjpg" -DPJ_PRIOR_DUMP -DPJ_PRIOR_PLAIN; else build "$tmp/pjpg" -DPJ_PRIOR_DUMP; fi
       rm -f "$tmp"/d*.txt
       n=0
       for s in "$@"; do
@@ -258,7 +263,7 @@ case "${1:-}" in
     build ./pjpg-ref -DPJ_REF_FLOAT
     ;;
   *)
-    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior ROUNDS FILE... | kprior ROUNDS FILE... | famtune | tables | ref" >&2
+    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | famtune | tables | ref" >&2
     exit 2
     ;;
 esac

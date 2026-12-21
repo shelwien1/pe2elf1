@@ -223,17 +223,19 @@ static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit,
 }
 
 // an APM (komla-jpeg's): 33 points a row, the probability interpolated
-// between the two about the stretch domain's d
+// between the two about the stretch domain's d; a row's plain start the
+// identity (plain()), a primed one's (version 92) prior.inc's
 struct jv_apm {
   u16* t;
   u32 idx, wt;
+  static u16 plain(int j) {
+    u32 v = jv_squash((j - 16) * 128);
+    return (u16)(v < 65535 ? v : 65535);
+  }
   void Init(sz rows) {
     t = (u16*)mem_alloc(rows * 33 * sizeof(u16));
     for (sz i = 0; i < rows; i++)
-      for (int j = 0; j < 33; j++) {
-        u32 v = jv_squash((j - 16) * 128);
-        t[i * 33 + j] = (u16)(v < 65535 ? v : 65535);
-      }
+      for (int j = 0; j < 33; j++) t[i * 33 + j] = plain(j);
   }
   void Quit() { mem_free(t), t = nullptr; }
   INLINE u32 pp(i32 d, sz row) {
@@ -392,6 +394,7 @@ struct jv_fam {
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
     for (int i = 0; i < 5; i++) snap_[i] = nullptr;
+    for (int i = 0; i < 3; i++) asnap_[i] = nullptr;
 #endif
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
@@ -411,7 +414,8 @@ struct jv_fam {
 #endif
 #ifdef PJ_PRIOR_DUMP
     // (the trainer's build: each slot's mean, 'v', and each row's, 'r', of
-    // the rows that moved from their start, and the mixers' contexts, 'g')
+    // the rows that moved from their start, and the mixers' contexts, 'g';
+    // the APMs' rows that moved, 'a', and their shape and plain row, 'i')
     if (ENC && W[0] && snap_[0]) {
       const sz r[5] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16, (sz)C::kM0 * 16};
       for (int i = 0; i < 5; i++) {
@@ -420,10 +424,23 @@ struct jv_fam {
         tc_prior_dump('v', C::name(), i, i < 4 ? W[i] : WF, r[i], n, 16, in, snap_[i], r[i]);
         tc_prior_dump('r', C::name(), i, i < 4 ? W[i] : WF, r[i], n, (int)r[i], in, snap_[i], r[i]);
       }
-      if (FILE* f = fopen(getenv("PJ_PRIOR_DUMP"), "a"))
-        fprintf(f, "g %s %d %d %d\n", C::name(), C::kM0, C::kM1, C::kM2), fclose(f);
+      if (FILE* f = fopen(getenv("PJ_PRIOR_DUMP"), "a")) {
+        fprintf(f, "g %s %d %d %d\n", C::name(), C::kM0, C::kM1, C::kM2);
+        fprintf(f, "i %s %d %d", C::name(), C::kS0, C::kS1);
+        for (int j = 0; j < 33; j++) fprintf(f, " %u", (u32)jv_apm::plain(j));
+        fprintf(f, "\n");
+        for (int k = 0; k < 3; k++)
+          for (sz r = 0; r < apm_rows(k); r++) {
+            if (!memcmp(A[k].t + r * 33, asnap_[k] + r * 33, 33 * sizeof(u16))) continue;
+            fprintf(f, "a %s %d %d", C::name(), k, (int)r);
+            for (int j = 0; j < 33; j++) fprintf(f, " %u", (u32)A[k].t[r * 33 + j]);
+            fprintf(f, "\n");
+          }
+        fclose(f);
+      }
     }
     for (int i = 0; i < 5; i++) mem_free(snap_[i]), snap_[i] = nullptr;
+    for (int i = 0; i < 3; i++) mem_free(asnap_[i]), asnap_[i] = nullptr;
 #endif
     for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
     mem_free(WF), WF = nullptr;
@@ -461,11 +478,11 @@ struct jv_fam {
     W[3] = mixer(16 * 16, JV_NIN, JV_WINIT);
     WF = mixer((sz)C::kM0 * 16, 8, JV_WFINIT);
     // (the final mixer's unused inputs are zeros: their weights never move)
-    A[0].Init((sz)C::kS0 * 16);
-    A[1].Init((sz)C::kS1 * 16);
-    A[2].Init(32 * 16);
+    for (int k = 0; k < 3; k++) A[k].Init(apm_rows(k));
     hzero();
   }
+  // the APMs' rows: a0's and a1's contexts' 16 each, the third's 32 x 16
+  static sz apm_rows(int k) { return (sz)(k == 0 ? C::kS0 : k == 1 ? C::kS1 : 32) * 16; }
   // (version 83) the histogram's input's weights at the start, in the four
   // first mixers: 0 (its input at the start is noise: 8192, the other
   // inputs' start, took 0.003 % more of 52 files; 2048 as much as 0);
@@ -490,6 +507,17 @@ struct jv_fam {
     TC_DUMP(rec('P'));
     prime_w(p);
   }
+  // (version 92) the APMs' trained start (prior.inc's ja_FAM: every row of
+  // the three in order, 33 points each), the main set's; a family without
+  // it keeps the plain start
+  void prime_apm(decltype(nullptr)) {}
+  template <sz N>
+  void prime_apm(const u16 (&p)[N]) {
+    if (N != (apm_rows(0) + apm_rows(1) + apm_rows(2)) * 33)
+      err_raise("internal: %s's APM start in prior.inc is not its APMs'", C::name());
+    const u16* q = p;
+    for (int k = 0; k < 3; k++) memcpy(A[k].t, q, apm_rows(k) * 33 * sizeof(u16)), q += apm_rows(k) * 33;
+  }
   template <sz N>
   void prime_w(const i32 (&p)[N]) {
     const sz r[5] = {(sz)C::kM0, (sz)C::kM1, (sz)C::kM2, 16, (sz)C::kM0};
@@ -513,7 +541,12 @@ struct jv_fam {
   }
 #ifdef PJ_PRIOR_DUMP
   i32* snap_[5];  // (the trainer's build) the mixers' start (prior_snap())
+  u16* asnap_[3];  // and the APMs'
   void prior_snap() {
+    for (int k = 0; k < 3; k++) {
+      const sz b = apm_rows(k) * 33 * sizeof(u16);
+      asnap_[k] = (u16*)mem_alloc(b), memcpy(asnap_[k], A[k].t, b);
+    }
     const sz r[5] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16, (sz)C::kM0 * 16};
     for (int i = 0; i < 5; i++) {
       const sz b = r[i] * (i < 4 ? JV_NIN : 8) * sizeof(i32);

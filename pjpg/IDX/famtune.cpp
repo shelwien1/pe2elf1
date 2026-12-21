@@ -182,8 +182,8 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
 
 // A value family's dumps (jfam.inc), as JModel codes them: its tables
 // mapped fresh at each archive, its mixers and APMs made anew
-template <class C, class P>
-void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior) {
+template <class C, class P, class A>
+void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior, const A& aprior) {
   typedef jv_fam<0, C> F;
   F* f = nullptr;
   typename C::T* t = nullptr;
@@ -208,7 +208,7 @@ void vreplay(char** files, int n, tc_rc<0>& rc, const P& prior) {
       if (!f) err_raise("a dump that does not start with a stream");
       switch (tag) {
         case 'P':
-          f->prime(prior);
+          f->prime(prior), f->prime_apm(aprior);
           break;
         case 'C': {
           i64 b = tc_dump_get(p, e);
@@ -265,7 +265,7 @@ struct Replay : tc_rc<0> {
       err_push(t);
       rc_Init();
 #define FT_FAM(F) !strcmp(argv[1], #F) ? replay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F) :
-#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F) :
+#define FT_VFAM(F) !strcmp(argv[1], #F) ? vreplay<FtLv::F>(argv + 2, argc - 2, *this, jp_##F, ja_##F) :
       PJ_FAMS(FT_FAM) PJ_VFAMS(FT_VFAM) err_raise("no family %s", argv[1]);
 #undef FT_FAM
 #undef FT_VFAM

@@ -346,7 +346,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_MAP
 #define H_VMAP(F)                                                                    \
   t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
-  if (primed_) v_##F.prime(jp_##F);                                                  \
+  if (primed_) v_##F.prime(jp_##F), v_##F.prime_apm(ja_##F);                         \
   else v_##F.rates(rated_);                                                          \
   H_SNAP(v_##F)
     PJ_VMAIN(H_VMAP)

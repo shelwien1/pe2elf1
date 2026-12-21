@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # prior.py OUT DUMP...: pjpg's trained start (prior.inc) from the dumps of a
-# trainer's build (./mk.sh prior ROUNDS FILE...: built with -DPJ_PRIOR_DUMP,
+# trainer's build (./mk.sh prior [+]ROUNDS FILE...: built with -DPJ_PRIOR_DUMP,
 # each training image compressed with PJ_PRIOR_DUMP=its dump; a round's
 # models start from the round before's table, the first's from the plain
 # start, -DPJ_PRIOR_PLAIN): the count families', the main set's value
@@ -19,9 +19,14 @@
 #   q FAM MIXER ROW 1 W...       a row of mixers 0-2 that moved: its weights
 #   h FAM KM KW KS               its mixers' contexts (ND rows each)
 #   f SET FIT N W...             a fit's weights (ls, els, dls), Q16
+#   i FAM S0 S1 P...             a value family's APMs: a0's and a1's
+#                                contexts (16 rows each; the third's 32 x
+#                                16), and a row's 33 points at the plain start
+#   a FAM APM ROW P...           a row of an APM (0-2) that moved: its points
 # The start of each is the mean over the dumps' lines (rounded down; a fit's
-# to the nearest, halves to even); a slot or node no image moved has the
-# plain start. The count families and the main set's value families
+# to the nearest, halves to even, and an APM row's to the nearest, halves
+# up); a slot or node no image moved has the plain start, as has an APM row
+# (version 92: the main set's value families' APMs). The count families and the main set's value families
 # (PJ_VMAIN, PJ_VLL) each row its own (a row no image moved, its node's or slot's);
 # the other set's (PJ_VALT: finely quantized planes, a sequence's frames)
 # none, its plain start (its slots' means lost more than they gained, PLAN.md
@@ -85,7 +90,7 @@ def main():
     only = os.environ.get("PRIOR_FAMS")  # (experiments: the families primed)
     skip = set(fams + vfams) - set(only.split()) if only else set()
 
-    acc, geo = {}, {}
+    acc, geo, ageo = {}, {}, {}
     for fn in dumps:
         for ln in open(fn):
             t = ln.split()
@@ -95,6 +100,17 @@ def main():
                 g = tuple(int(x) for x in t[2:5])
                 if geo.setdefault(t[1], g) != g:
                     sys.exit("prior.py: %s: %s's mixers of other contexts" % (fn, t[1]))
+                continue
+            if t[0] == "i":
+                g = tuple(int(x) for x in t[2:])
+                if len(g) != 2 + 33 or ageo.setdefault(t[1], g) != g:
+                    sys.exit("prior.py: %s: %s's APMs of another shape" % (fn, t[1]))
+                continue
+            if t[0] == "a":
+                key, w = ("a", t[1], int(t[2]), int(t[3])), [int(x) for x in t[4:]]
+                if len(w) != 33:
+                    sys.exit("prior.py: %s: an APM row of %d points" % (fn, len(w)))
+                acc.setdefault(key, []).append(w)
                 continue
             if t[0] in "vsrq":
                 key, w = (t[0], t[1], int(t[2]), int(t[3])), [int(x) for x in t[5:]]
@@ -110,6 +126,8 @@ def main():
         v = acc[key]
         if key[0] == "f":
             return [round(sum(r[j] for r in v) / len(v)) for j in range(len(v[0]))]
+        if key[0] == "a":
+            return [(sum(r[j] for r in v) + len(v) // 2) // len(v) for j in range(33)]
         return [sum(r[j] for r in v) // len(v) for j in range(len(v[0]))]
 
     def kept_rows(f, i, ctx):
@@ -122,9 +140,9 @@ def main():
         return kept_main(here, outfn, dumps, acc, geo, kmix, mean, kept_rows)
 
     out = []
-    out.append("// pjpg's trained start (archive version 78: Model::start(); PLAN.md")
+    out.append("// pjpg's trained start (archive version 92: Model::start(); PLAN.md")
     out.append("// section 16), written by IDX/prior.py from the dumps of %d images" % len(dumps))
-    out.append("// (./mk.sh prior ROUNDS FILE...). Not to be edited: the archives depend on it.")
+    out.append("// (./mk.sh prior [+]ROUNDS FILE...). Not to be edited: the archives depend on it.")
     out.append("//   jp_FAM, a value family's of the main set: mixers 1-4, every row of %d" % NIN)
     out.append("//     weights (a context's 16 rows, by context), then the final mixer's rows")
     out.append("//     of 8 (jv_fam::prime()); of the other set: none")
@@ -134,6 +152,9 @@ def main():
     out.append("//     + hs) of 4 (tc_fam::prime())")
     out.append("//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,")
     out.append("//     Q16 (JModel::fits_prime())")
+    out.append("//   ja_FAM, a value family's of the main set (version 92): its three APMs,")
+    out.append("//     every row of 33 points (a0's and a1's contexts' 16 rows, the third's")
+    out.append("//     32 x 16, by context; jv_fam::prime_apm())")
     out.append("// A family without them: nullptr.")
     pre = "jp_"
 
@@ -221,6 +242,22 @@ def main():
                 else:
                     rows += vals[so + (r % 16) * n:so + (r % 16 + 1) * n]
         table("jp_" + f, rows)
+
+    # the APMs' rows: one that moved, its mean; else the plain start
+    for f in vfams:
+        if f in skip or f not in vmain or f not in ageo:
+            out.append("constexpr decltype(nullptr) ja_%s = nullptr;" % f)
+            continue
+        g = ageo[f]
+        nr = (g[0] * 16, g[1] * 16, 32 * 16)
+        if any(k[0] == "a" and k[1] == f and not 0 <= k[3] < nr[k[2]] for k in acc):
+            sys.exit("prior.py: %s: an APM row past its APM's" % f)
+        rows = []
+        for i in range(3):
+            for r in range(nr[i]):
+                k = ("a", f, i, r)
+                rows += mean(k) if k in acc else list(g[2:])
+        table("ja_" + f, rows, "u16")
 
     fits = sorted(k for k in acc if k[0] == "f")
     vals = []
