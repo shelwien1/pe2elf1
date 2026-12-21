@@ -232,10 +232,13 @@ struct jv_apm {
     u32 v = jv_squash((j - 16) * 128);
     return (u16)(v < 65535 ? v : 65535);
   }
+  // every row the plain one (made once, then copied: a small image's
+  // start is mostly such fills)
   void Init(sz rows) {
     t = (u16*)mem_alloc(rows * 33 * sizeof(u16));
-    for (sz i = 0; i < rows; i++)
-      for (int j = 0; j < 33; j++) t[i * 33 + j] = plain(j);
+    if (!rows) return;
+    for (int j = 0; j < 33; j++) t[j] = plain(j);
+    for (sz i = 1; i < rows; i++) memcpy(t + i * 33, t, 33 * sizeof(u16));
   }
   void Quit() { mem_free(t), t = nullptr; }
   INLINE u32 pp(i32 d, sz row) {
