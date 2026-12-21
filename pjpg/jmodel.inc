@@ -5027,8 +5027,11 @@ struct JModel : Model<f_DEC, LV> {
         }
       if (cnt) {
         lnz /= cnt, lact /= cnt;
-        i32 div = sx * sy;
-        for (int k = 0; k < 64; k++) px[k] /= div;
+        const i32 div = sx * sy, sh = __builtin_ctz((u32)div);
+        if (div & (div - 1))
+          for (int k = 0; k < 64; k++) px[k] /= div;
+        else  // (a power of 2: shifted, toward zero)
+          for (int k = 0; k < 64; k++) px[k] = (px[k] + ((px[k] >> 31) & (div - 1))) >> sh;
         j_fdct(px, lc);
       }
       i64 own[4] = {};
@@ -5038,14 +5041,12 @@ struct JModel : Model<f_DEC, LV> {
         for (int j = 0; j < 4; j++) own[j] += P.cfl[ra][j];
       const i64* g = gcfl[ci];
       i64 a1 = cfl_scale(own[0] + g[0] / 8, own[1] + g[1] / 8 + 1);
-      for (int n = 1; n < 64; n++)
-        pc8[n] = (i32)q_clamp<i64>(8 * lc[n] * a1 / (65536 * (i64)q[n]), -((i64)1 << 20), (i64)1 << 20);
+      for (int n = 1; n < 64; n++) pc8[n] = j_cfl8(8 * lc[n] * a1, q[n], qm[n]);
       if (has_cc) {
         const short* cb = pl[1].coef + bi * 64;
         for (int n = 1; n < 64; n++) cc[n] = (i64)cb[n] * pl[1].q[n];
         i64 a2 = cfl_scale(own[2] + g[2] / 8, own[3] + g[3] / 8 + 1);
-        for (int n = 1; n < 64; n++)
-          pr8[n] = (i32)q_clamp<i64>(8 * cc[n] * a2 / (65536 * (i64)q[n]), -((i64)1 << 20), (i64)1 << 20);
+        for (int n = 1; n < 64; n++) pr8[n] = j_cfl8(8 * cc[n] * a2, q[n], qm[n]);
       }
     }
     const bool ac_on = P.ac_coded && !dead_ac && bx < P.ac_w && by < P.ac_h;

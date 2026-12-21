@@ -752,6 +752,10 @@ struct jv_fam {
   }
   static INLINE i32 stretch_ratio(i64 num, i64 den) {
     if (den <= 0) return 0;
+    // (jv_stretch() reads 12 bits, floor(num 2^12 / den) clamped to 2 ..
+    // 4094: in 32 bits where num is under 2^19, as nearly all are)
+    if ((u64)num < ((u64)1 << 19) && den < ((i64)1 << 31))
+      return jv_stretch(q_clamp<u32>(((u32)num << 12) / (u32)den, 2, 4094) << 4);
     return jv_stretch((u32)q_clamp<i64>((num << 16) / den, 32, 65504));
   }
   // the inputs for the decision "|value| in [a, b)" given "in [lo, b)" (b
@@ -820,7 +824,7 @@ struct jv_fam {
     i32 s8 = (i32)((i64)err * C::psn / 64);
     if (s8 < 2) s8 = 2;
     pmu8 = mu8, ps8 = s8;
-    if (s8) pinv = (((i64)1 << 32) + s8 - 1) / s8;
+    pinv = (i64)(0xFFFFFFFFu / (u32)s8) + 1;  // (ceil(2^32 / s8), in 32 bits)
     tk[0] = tk[1] = tk[2] = tk[3] = 0, tn = 0;
     u32 a = ENC || dry ? q_abs(v) : 0;
     i64 pa = (i64)q_abs(pred8);

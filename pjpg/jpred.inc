@@ -28,12 +28,22 @@ static const jz_tabs jz;
 struct jblend {
   i32 p, e;
 };
+// a prediction's weight, 2^40 / (err^2 + 16) (err >= 1): from a table where
+// err is under 2^12, as nearly all are (a 64-bit division costs more)
+struct jw_tab {
+  u64 w[4096];
+  constexpr jw_tab() : w() {
+    for (u64 e = 1; e < 4096; e++) w[e] = ((u64)1 << 40) / (e * e + 16);
+  }
+};
+static constexpr jw_tab jwt{};
+static INLINE i64 j_weight(i64 e) { return e < 4096 ? (i64)jwt.w[e] : ((i64)1 << 40) / (e * e + 16); }
 static INLINE jblend j_blend(const i32* preds, const bool* avail, const i32* errs, int n) {
   i64 ws = 0, wp = 0, we = 0;
   for (int j = 0; j < n; j++) {
     if (!avail[j]) continue;
     i64 e = errs[j] > 1 ? errs[j] : 1;
-    i64 w = ((i64)1 << 40) / (e * e + 16);
+    i64 w = j_weight(e);
     ws += w, wp += w * (i64)preds[j], we += w * e;
   }
   if (!ws) return {0, 1 << 12};
@@ -55,7 +65,7 @@ static INLINE jblend j_blend4(const i32* preds, const bool* avail, const i32* er
   for (int j = 0; j < n; j++) {
     if (!avail[j]) continue;
     i64 e = errs[j] > 1 ? errs[j] : 1;
-    i64 w = ((i64)1 << 40) / (e * e + 16), v = w >> s;
+    i64 w = j_weight(e), v = w >> s;
     v *= v;
     ws += w, wp += w * (i64)preds[j], we += w * e;
     vs += v, vp += v * (i64)preds[j];
@@ -384,6 +394,12 @@ static INLINE u64 j_div(u64 a, u32 d, u64 m) {
 static INLINE i64 j_l32(i64 l, u32 q, u64 qm) {
   const i64 r = (i64)j_div(q_abs64(l) * 32, q, qm);
   return l < 0 ? -r : r;
+}
+// a prediction from luma (or the first chroma), s / (2^16 q) truncated
+// toward zero and clamped to +-2^20: abs(s) / 2^16, then / q by j_div()
+static INLINE i32 j_cfl8(i64 s, i32 q, u64 qm) {
+  const i64 r = (i64)j_div(q_abs64(s) >> 16, (u32)q, qm);
+  return (i32)q_clamp<i64>(s < 0 ? -r : r, -((i64)1 << 20), (i64)1 << 20);
 }
 // and as q_pb() (its magnitude at most 2^20)
 static INLINE int j_l32b(i64 l, u32 q, u64 qm) { return (int)q_pb((i32)q_clamp<i64>(j_l32(l, q, qm), -((i64)1 << 20), (i64)1 << 20)); }
