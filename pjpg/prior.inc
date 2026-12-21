@@ -10,7 +10,8 @@
 //     context's ND rows, by context), then the final mixer's rows (node * 5
 //     + hs) of 4 (tc_fam::prime())
 //   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,
-//     Q16 (JModel::fits_prime())
+//     Q16 (JModel::fits_prime()); (version 95) the chroma DC fit's four
+//     inputs more, its last, with weights 0
 //   ja_FAM, a value family's of the main set (version 92): its three APMs,
 //     every row of 33 points (a0's and a1's contexts' 16 rows, the third's
 //     32 x 16, by context; jv_fam::prime_apm())
@@ -33526,7 +33527,7 @@ constexpr decltype(nullptr) ja_ls = nullptr;
 constexpr decltype(nullptr) ja_ah = nullptr;
 constexpr decltype(nullptr) ja_eh = nullptr;
 constexpr decltype(nullptr) ja_dh = nullptr;
-alignas(32) constexpr i32 jp_fits[3720] = {
+alignas(32) constexpr i32 jp_fits[3724] = {
   19, 8146, 8003, -12064, -14291, 10760, 12824, -13068, -14650, 15203, 15184, -18501, -18167, 19955, 18980, -11101,
   -22314, -1748, 1138, -333, 20, 8940, 2520, -12058, -5284, 11282, 5314, -12233, -5647, 12896, 5667, -13443, -7894,
   16659, 8310, -6661, -9901, -3626, -96, 443, -137, 21, 2496, 9333, -5112, -13745, 5990, 14061, -5616, -13987, 6126,
@@ -33731,6 +33732,6 @@ alignas(32) constexpr i32 jp_fits[3720] = {
   -7197, -2241, 34725, -18173, -7518, 24520, 20489, -14115, 19552, 19571, -5404, 24276, -411, -6168, -3, 28, 14764,
   13, 15364, 44, 20171, 66, 20748, -416, -1798, -1615, 21611, 11907, 19831, 16519, -2954, 17492, 14688, 18503, -3351,
   -2329, 22233, -990, 19724, 20366, -202, -256, -2912, -2, 16, 11279, 12220, -8743, -5897, 5298, 52, 1030, 126, 668,
-  -2450, 24671, 24386, 0, 0, 0, 0, 16, 19118, 18463, 268, 1179, 3509, 1910, 3794, 176, 1248, -448, 18451, -3055, -547,
-  -475, -7790, -7759,
+  -2450, 24671, 24386, 0, 0, 0, 0, 20, 19118, 18463, 268, 1179, 3509, 1910, 3794, 176, 1248, -448, 18451, -3055, -547,
+  -475, -7790, -7759, 0, 0, 0, 0,
 };

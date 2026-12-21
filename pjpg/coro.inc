@@ -346,12 +346,15 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // take the values of the block's first row or column and of the
 // neighbour's pushed from 0, a chroma block's a step, a luma block's a
 // quarter; an edge value's r2 context is the eighth prediction's.
+// 95: the DC fit takes the terms of those pushes (a whole step) as four
+// inputs more, the gradients' and the plain differences' above and to the
+// left (chroma's fit 20 inputs, luma's in its four unused).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
-// 92, 93's version 93).
-const u8 kVersion = 94, kVersionMin = 94;
+// 92, 93's 93, 94's version 94).
+const u8 kVersion = 95, kVersionMin = 95;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)

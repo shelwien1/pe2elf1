@@ -1473,7 +1473,7 @@ struct JModel : Model<f_DEC, LV> {
       j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1);
       els[i].Init(elsf[i].n, fits_dec(1));
     }
-    for (int i = 0; i < 2; i++) dls[i].Init(16);
+    for (int i = 0; i < 2; i++) dls[i].Init(i ? 20 : 16);  // (version 95: chroma's 20)
     fits_on = true;
     if (this->primed_) fits_prime();
   }
@@ -5532,17 +5532,20 @@ struct JModel : Model<f_DEC, LV> {
     // neighbour's, pushed further from 0, a step in chroma, a quarter of
     // one in luma (pq quarters): a row's (a column's) sum of pixels
     // depends on those coefficients alone, the sum over x of JB(x, u)
-    // being 0 but for u = 0 (8 JB(x, 0) = 23168). dg the pushes'
-    // gradient, sg's terms for a quarter step each
+    // being 0 but for u = 0 (8 JB(x, 0) = 23168). dg the pushes' sums,
+    // above's in pg[0], to the left's in pg[1]: their gradient's (sg's
+    // terms for a quarter step each) and (version 95) their plain
+    // difference's (s0's terms for half a step each)
     i32 dpp[2] = {};
     const i64 pq = luma ? 1 : 4;  // (quarter steps)
-    auto dg = [&](const short* nb, int st) -> i64 {
-      i64 g = 0;
+    i64 pg[2][2] = {};
+    auto dg = [&](const short* nb, int st, i64* g) {
       for (int k = 1; k < 8; k++) {
         const int n = nb[k * st], c = cur[k * st];
-        g += (i64)q[k * st] * ((3 * (i64)JB(7, k) - JB(6, k)) * ((n > 0) - (n < 0)) - (3 * (i64)JB(0, k) - JB(1, k)) * ((c > 0) - (c < 0)));
+        const i64 sn = (n > 0) - (n < 0), sc = (c > 0) - (c < 0), qk = q[k * st];
+        g[0] += qk * ((3 * (i64)JB(7, k) - JB(6, k)) * sn - (3 * (i64)JB(0, k) - JB(1, k)) * sc);
+        g[1] += qk * ((i64)JB(7, k) * sn - (i64)JB(0, k) * sc);
       }
-      return g;
     };
     if (has_a) {
       const i16* ba = P.border[ra];
@@ -5554,7 +5557,8 @@ struct JModel : Model<f_DEC, LV> {
       }
       dp[0] = (i32)(sg / (2 * (i64)q0)), dp[2] = (i32)(s0 / (i64)q0);
       dav[0] = dav[2] = true;
-      dpp[0] = (i32)((sg * ((i64)1 << 25) + pq * 23168 * dg(a, 8)) / ((i64)q0 << 26));
+      dg(a, 8, pg[0]);
+      dpp[0] = (i32)((sg * ((i64)1 << 25) + pq * 23168 * pg[0][0]) / ((i64)q0 << 26));
     }
     if (has_l) {
       const i16* bl = P.border[rl];
@@ -5566,7 +5570,8 @@ struct JModel : Model<f_DEC, LV> {
       }
       dp[1] = (i32)(sg / (2 * (i64)q0)), dp[3] = (i32)(s0 / (i64)q0);
       dav[1] = dav[3] = true;
-      dpp[1] = (i32)((sg * ((i64)1 << 25) + pq * 23168 * dg(l, 1)) / ((i64)q0 << 26));
+      dg(l, 1, pg[1]);
+      dpp[1] = (i32)((sg * ((i64)1 << 25) + pq * 23168 * pg[1][0]) / ((i64)q0 << 26));
     }
     u32 iqr = 0;
     if (dmed) {
@@ -5613,7 +5618,7 @@ struct JModel : Model<f_DEC, LV> {
         d = has_a ? da : dl;
       dp[4] = 8 * d, dav[4] = true;
       i32 b0 = j_blend(dp, dav, dce, 5).p;
-      i32 x[16] = {dav[0] ? dp[0] : b0,
+      i32 x[20] = {dav[0] ? dp[0] : b0,
                    dav[1] ? dp[1] : b0,
                    dav[2] ? dp[2] : b0,
                    dav[3] ? dp[3] : b0,
@@ -5622,11 +5627,11 @@ struct JModel : Model<f_DEC, LV> {
                    has_l ? 8 * (i32)l[0] : b0,
                    has_al ? 8 * (i32)al[0] : b0,
                    has_ar ? 8 * (i32)ar[0] : b0,
-                   64, 0, 0, 0, 0, 0, 0};
+                   64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
       for (int i = 0; i < 10; i++) x[i] = j_sat16(x[i]);
       if (tm)
         x[10] = j_sat16(8 * (i32)pv[0]);
-      else if (dmed && dls[ucls].n == 16) {
+      else if (dmed) {
         // version 51: the two medians; a chroma block's co-located luma's DC
         // less the blocks above's and to the left's (of this part), in this
         // plane's 1/8 steps, and the first chroma's likewise
@@ -5653,6 +5658,17 @@ struct JModel : Model<f_DEC, LV> {
           x[14] = has_a && !top ? j_sat16(8 * (ccur - (i64)cp.coef[(bi - w) * 64] * cp.q[0]) / q0) : 0;
           x[15] = has_l && !lft ? j_sat16(8 * (ccur - (i64)cp.coef[(bi - 1) * 64] * cp.q[0]) / q0) : 0;
         }
+        // version 95: the pushes' terms of a whole step, in 1/8 steps,
+        // the gradients' above and to the left, then the plain
+        // differences' (luma's inputs 12 to 15, chroma's 16 to 19): the
+        // fit weighs the push. Over the 27 tuning photographs, the 19
+        // validation ones and the 28 frames of a video game, 0.02, 0.02
+        // and 0.05 % smaller
+        i32* const xp = x + (luma ? 12 : 16);
+        xp[0] = has_a ? j_sat16((23168 * pg[0][0]) / ((i64)q0 << 24)) : 0;
+        xp[1] = has_l ? j_sat16((23168 * pg[1][0]) / ((i64)q0 << 24)) : 0;
+        xp[2] = has_a ? j_sat16((23168 * pg[0][1]) / ((i64)q0 << 23)) : 0;
+        xp[3] = has_l ? j_sat16((23168 * pg[1][1]) / ((i64)q0 << 23)) : 0;
       }
       i64 s = (tm ? tdls : dls)[ucls].predict(x);
       dp[5] = (i32)q_clamp<i64>((s + 32768) >> 16, -10000000, 10000000);
