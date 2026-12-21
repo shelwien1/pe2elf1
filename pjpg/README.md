@@ -419,6 +419,15 @@ instead of 2.81, peak memory 0.7 MB more, the instructions the same. More rounds
 128 the test images and the photographs a little smaller, the corpus and the kept images'
 files larger.
 
+The compressor then sets a plane's offsets flag (version 88) only where the same holds of the
+blocks it tries of strong detail (their AC values times their steps adding up to 256 or more)
+too, archives of version 92 still. Frames of a video game, 3840x2160 at quality 90 and 4:2:2,
+had their smooth chroma take offsets, windows a few pixels off near enough to their weak
+blocks, and five of 28 were 5 to 12 % larger than before version 88; the 28 take 12,340,415
+bytes instead of 12,513,197 (1.4 % fewer, and fewer than versions 84 to 87 took), one of the
+five 444,821 instead of 497,236 and compressed in 3.7 s instead of 15.3. The 478 files, the
+small files, the photographs, and the drawn images at quality 15 to 95 byte for byte the same.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times

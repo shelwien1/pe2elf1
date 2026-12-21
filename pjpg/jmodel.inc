@@ -1894,9 +1894,11 @@ struct JModel : Model<f_DEC, LV> {
   // a columns' offset too, with its sign; others as numbers of bits.
   // (the compressor's) how many windows mt_isearch() keeps (kIbcK), how
   // near a window is taken (kIbcT: its distance under kIbcT/16 of the
-  // block's from none), and the rows above a block searched at every
-  // column where the characters' pitch is known (kIbcNF)
-  enum { kIbcK = 16, kIbcT = 5, kIbcNF = 8, kIbcB = 48 };
+  // block's from none), the rows above a block searched at every column
+  // where the characters' pitch is known (kIbcNF), and the distance from
+  // none in its steps' units (its AC values times their steps) of the
+  // blocks mt_itrial() counts again on their own (kIbcD)
+  enum { kIbcK = 16, kIbcT = 5, kIbcNF = 8, kIbcB = 48, kIbcD = 256 };
   static INLINE bool mt_iok(int x0, int y0, int bx, int by, int W) {
     return x0 >= 0 && y0 >= 0 && x0 + 8 <= W && y0 <= by * 8 && (y0 + 8 <= by * 8 || x0 + 8 <= bx * 8);
   }
@@ -2492,7 +2494,14 @@ struct JModel : Model<f_DEC, LV> {
   // line pitch (mt_ipitch(), but 0 where fewer than 8 of them are a row or more above or fewer than
   // half of those within a row of its multiples), else 1; and px16, kCtlVx's: the characters' pitch,
   // the one of 6 to 32 pixels that most of their columns' offsets are within a pixel of its multiples,
-  // beyond the share that would by chance, where 4/5 of 64 or more are
+  // beyond the share that would by chance, where 4/5 of 64 or more are. (And where the same holds of
+  // those of them whose AC values times their steps add up to kIbcD or more: the chroma planes of
+  // frames of a video game, 3840x2160 at quality 90, took offsets, the windows near their blocks near
+  // enough, and were 5 to 12 % larger, the offsets 68 KB of one of them. Of the blocks sampled, the
+  // median of those sums 48 to 70 there, drawn images' 960 to 3170 at quality 15 to 95, their
+  // distances 11 to 16 and 170 to 780. The frames now the same as before version 88 or smaller, and
+  // the 478 files and 45 drawn images the same. Distance 48 or more, not the sums: drawn images at
+  // quality 15 and 20 took no offsets, 13 to 19 % larger.)
   int mt_itrial(int c, int& px16) {
     px16 = 0;
     const JPlane& P = pl[c];
@@ -2506,7 +2515,7 @@ struct JModel : Model<f_DEC, LV> {
     int pm = 0;
     for (sz i = 0; i < nb * 64; i++) pm = q_max<int>(pm, q_abs((int)px[i]));
     const sz step = nb / 1024 > 1 ? nb / 1024 : 1;
-    int n = 0, g = 0, nh = 0, nx = 0;
+    int n = 0, g = 0, nh = 0, nx = 0, nd = 0, gd = 0;
     for (sz bi = step / 2; bi < nb && n < 256; bi += step) {
       const short* s = P.coef + bi * 64;
       const i64 d0 = mt_idist(s, nullptr);
@@ -2514,6 +2523,9 @@ struct JModel : Model<f_DEC, LV> {
       const int bx = (int)(bi % P.w), by = (int)(bi / P.w);
       if (!mt_isearch(s, c, px, pm, bx, by, 64, 0, 0, 1, 512, nullptr, 0) || !mtkn_) continue;
       n++;
+      i64 dq = 0;
+      for (int k = 1; k < 64; k++) dq += (i64)q_abs((i32)s[k]) * P.q[k];
+      if (dq >= kIbcD) nd++, gd += 16 * mtkd_[0] < kIbcT * d0;
       if (16 * mtkd_[0] < kIbcT * d0) {
         g++;
         if (mtky_[0] != by * 8) hy[nh++] = by * 8 - mtky_[0];
@@ -2521,7 +2533,7 @@ struct JModel : Model<f_DEC, LV> {
       }
     }
     int p16 = 0;
-    const bool on = n >= 16 && g * 2 >= n;
+    const bool on = n >= 16 && g * 2 >= n && nd >= 16 && gd * 2 >= nd;
     if (on) {
       p16 = mt_ipitch(px, W, (sz)P.h * 8);
       int e = 0;
