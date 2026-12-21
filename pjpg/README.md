@@ -428,6 +428,19 @@ bytes instead of 12,513,197 (1.4 % fewer, and fewer than versions 84 to 87 took)
 five 444,821 instead of 497,236 and compressed in 3.7 s instead of 15.3. The 478 files, the
 small files, the photographs, and the drawn images at quality 15 to 95 byte for byte the same.
 
+Version 93 blends an edge coefficient from an eighth prediction: version 51's second, the
+continuity of the values each side extrapolates, of the two blocks' coefficients each pushed
+3/4 of its step further from 0 and extrapolated 3/4 of a pixel instead of half. The 28 frames
+of the video game take 12,333,269 bytes instead of 12,340,415 (0.06 % fewer), the 27 training
+photographs 2,134,202 instead of 2,134,497; komla-jpeg's 36 test images 2,164,117 instead of
+2,164,314, the 19 validation photographs 614,622 instead of 614,803, the 33 files of the
+corpus 5,790,128 instead of 5,791,464, the four files that take kept images 2,843,983 instead
+of 2,844,097; the 478 files of the round-trip sets 134,655,447 instead of 134,668,669 (185
+smaller, 69 larger), the 567 small files 1,132,005 instead of 1,132,095; of the 57
+high-quality files 38 are smaller and 19 larger (2,508 bytes fewer in all), `mma.jpg`
+1,286,421 bytes instead of 1,286,209. Decompressing takes 0.4 % more instructions,
+compressing 0.3 %; memory the same.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -920,7 +933,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x5C 0x03                       magic, format version 92, level 3 (0x43 with -r)
+"PJPG" 0x5D 0x03                       magic, format version 93, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -1160,11 +1173,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x5C 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x5D 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x5C 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x5D 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1175,7 +1188,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x5C 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x5D 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1188,8 +1201,8 @@ range-coded:
                                        order; never stored
 ```
 
-`pjpg d` reads version 92 archives and no older: it names an older archive's version and
-stops; version 91's pjpg (commit dcea8f5) reads version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
+`pjpg d` reads version 93 archives and no older: it names an older archive's version and
+stops; version 92's pjpg (commit 279eca8) reads version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames

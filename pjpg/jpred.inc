@@ -451,34 +451,105 @@ static INLINE void j_sortn(i32* d) {
       }
 #endif
 }
-// predictions of edge coefficient i (row 0 if edge 0, else column 0) of
-// cur from the neighbour nb, in 1/8 steps: continuity at the boundary, and
-// continuity of the linearly extrapolated values (qm: j_divm() of q)
-static void j_edge_pred(const short* cur, const short* nb, int edge, int i, const i32* q, const u64* qm, i32& o1, i32& o2) {
-  i64 nb7 = 0, nb6 = 0, c0 = 0, c1 = 0;
-  for (int g = 0; g < 8; g++) {
-    int n = edge == 0 ? g * 8 + i : i * 8 + g;
-    i64 nv = (i64)nb[n] * q[n];
-    nb7 += (i64)JB(7, g) * nv;
-    nb6 += (i64)JB(6, g) * nv;
-    if (g > 0) {
-      i64 cv = (i64)cur[n] * q[n];
-      c0 += (i64)JB(0, g) * cv;
-      c1 += (i64)JB(1, g) * cv;
+// predictions of the edge coefficients 1..7 (row 0 if edge 0, else column
+// 0) of cur from the neighbour nb, in 1/8 steps, o[k][i]: k 0 continuity at
+// the boundary, 1 continuity of the linearly extrapolated values, 2
+// (version 93) the latter with each nonzero value 3/4 of its step further
+// from 0 and extrapolated 3/4 of a pixel (qm: j_divm() of q)
+static void j_edge_pred(const short* cur, const short* nb, int edge, const i32* q, const u64* qm, i32 (*o)[8]) {
+  // the sums along each coefficient's column (edge 0) or row (1): of nb's
+  // values by the basis at its far side B(7) and the one before B(6), of
+  // their signs times their steps by 7 B(7) - 3 B(6), and the same of
+  // cur's (all but the edge's) by B(0), B(1) and 7 B(0) - 3 B(1)
+  alignas(32) i64 s[6][8];
+  bool done = false;
+#ifdef H264P_AVX2
+  __m256i qor = _mm256_setzero_si256();
+  for (int r = 0; r < 8; r++) qor = _mm256_or_si256(qor, _mm256_loadu_si256((const __m256i*)(q + r * 8)));
+  if (_mm256_testz_si256(qor, _mm256_set1_epi32(~0xFFFF))) {  // (steps under 2^16: each value times its step in 32 bits)
+    done = true;
+    if (edge == 0)  // (the eight columns at once; nb's, then cur's)
+      for (int c = 0; c < 2; c++) {
+        __m256i acc[3][2];
+        for (auto& t : acc) t[0] = t[1] = _mm256_setzero_si256();
+        for (int g = c; g < 8; g++) {  // (cur's edge itself not)
+          const __m256i qr = _mm256_loadu_si256((const __m256i*)(q + g * 8));
+          const int x0 = c ? 0 : 7, x1 = c ? 1 : 6;
+          const __m256i b0 = _mm256_set1_epi64x(JB(x0, g)), b1 = _mm256_set1_epi64x(JB(x1, g)), bx = _mm256_set1_epi64x(7 * JB(x0, g) - 3 * JB(x1, g));
+          const __m256i v = _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)((c ? cur : nb) + g * 8)));
+          const __m256i nv = _mm256_mullo_epi32(v, qr), ns = _mm256_sign_epi32(qr, v);
+          for (int h = 0; h < 2; h++) {
+            const __m256i x = _mm256_cvtepi32_epi64(h ? _mm256_extracti128_si256(nv, 1) : _mm256_castsi256_si128(nv));
+            const __m256i y = _mm256_cvtepi32_epi64(h ? _mm256_extracti128_si256(ns, 1) : _mm256_castsi256_si128(ns));
+            acc[0][h] = _mm256_add_epi64(acc[0][h], _mm256_mul_epi32(x, b0));
+            acc[1][h] = _mm256_add_epi64(acc[1][h], _mm256_mul_epi32(x, b1));
+            acc[2][h] = _mm256_add_epi64(acc[2][h], _mm256_mul_epi32(y, bx));
+          }
+        }
+        for (int k = 0; k < 3; k++)
+          for (int h = 0; h < 2; h++) _mm256_store_si256((__m256i*)(s[3 * c + k] + 4 * h), acc[k][h]);
+      }
+    else {  // (each row's dot products)
+      const __m256i b7 = _mm256_loadu_si256((const __m256i*)(pj_dctb + 56)), b6 = _mm256_loadu_si256((const __m256i*)(pj_dctb + 48));
+      const __m256i m0 = _mm256_setr_epi32(0, -1, -1, -1, -1, -1, -1, -1);
+      const __m256i b0 = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)pj_dctb), m0);
+      const __m256i b1 = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)(pj_dctb + 8)), m0);
+      const __m256i k7 = _mm256_set1_epi32(7), k3 = _mm256_set1_epi32(3);
+      const __m256i bk[6] = {b7, b6, _mm256_sub_epi32(_mm256_mullo_epi32(b7, k7), _mm256_mullo_epi32(b6, k3)),
+                             b0, b1, _mm256_sub_epi32(_mm256_mullo_epi32(b0, k7), _mm256_mullo_epi32(b1, k3))};
+      __m256i bo[6];  // (the odd lanes)
+      for (int k = 0; k < 6; k++) bo[k] = _mm256_srli_epi64(bk[k], 32);
+      for (int i = 1; i < 8; i++) {
+        const __m256i qr = _mm256_loadu_si256((const __m256i*)(q + i * 8));
+        __m128i h[6];
+        for (int c = 0; c < 2; c++) {
+          const __m256i v = _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)((c ? cur : nb) + i * 8)));
+          const __m256i nv = _mm256_mullo_epi32(v, qr), x[3] = {nv, nv, _mm256_sign_epi32(qr, v)};
+          for (int k = 3 * c; k < 3 * c + 3; k++) {
+            const __m256i y = x[k - 3 * c];
+            const __m256i d = _mm256_add_epi64(_mm256_mul_epi32(y, bk[k]), _mm256_mul_epi32(_mm256_srli_epi64(y, 32), bo[k]));
+            h[k] = _mm_add_epi64(_mm256_castsi256_si128(d), _mm256_extracti128_si256(d, 1));
+          }
+        }
+        for (int k = 0; k < 6; k += 2) {
+          const __m128i t = _mm_add_epi64(_mm_unpacklo_epi64(h[k], h[k + 1]), _mm_unpackhi_epi64(h[k], h[k + 1]));
+          s[k][i] = h_lo64(t), s[k + 1][i] = h_hi64(t);
+        }
+      }
     }
   }
-  int n0 = edge == 0 ? i : i * 8;
-  // (each / (JB(0, 0) q[n0]) as / JB(0, 0), a constant, then j_div())
-  auto div = [&](i64 v) -> i64 {
-    const i64 r = (i64)j_div(q_abs64(v) / (u64)JB(0, 0), (u32)q[n0], qm[n0]);
-    return v < 0 ? -r : r;
-  };
-  i64 p1 = div((nb7 - c0) * 8);
-  i64 ext_nb = nb7 + (nb7 - nb6) / 2;
-  i64 ext_c = c0 + (c0 - c1) / 2;
-  i64 p2 = div((ext_nb - ext_c) * 8);
-  o1 = (i32)q_clamp<i64>(p1, -((i64)1 << 20), (i64)1 << 20);
-  o2 = (i32)q_clamp<i64>(p2, -((i64)1 << 20), (i64)1 << 20);
+#endif
+  if (!done)
+    for (int i = 1; i < 8; i++) {
+      i64 t[6] = {};
+      for (int g = 0; g < 8; g++) {
+        const int n = edge == 0 ? g * 8 + i : i * 8 + g;
+        const i64 v = nb[n], nv = v * q[n], ns = v > 0 ? q[n] : v < 0 ? -q[n] : 0;
+        t[0] += JB(7, g) * nv, t[1] += JB(6, g) * nv, t[2] += (7 * JB(7, g) - 3 * JB(6, g)) * ns;
+        if (g > 0) {
+          const i64 w = cur[n], cv = w * q[n], cs = w > 0 ? q[n] : w < 0 ? -q[n] : 0;
+          t[3] += JB(0, g) * cv, t[4] += JB(1, g) * cv, t[5] += (7 * JB(0, g) - 3 * JB(1, g)) * cs;
+        }
+      }
+      for (int k = 0; k < 6; k++) s[k][i] = t[k];
+    }
+  for (int i = 1; i < 8; i++) {
+    const int n0 = edge == 0 ? i : i * 8;
+    // (each / (JB(0, 0) q[n0]) as / JB(0, 0), a constant, then j_div())
+    auto div = [&](i64 v) -> i64 {
+      const i64 r = (i64)j_div(q_abs64(v) / (u64)JB(0, 0), (u32)q[n0], qm[n0]);
+      return v < 0 ? -r : r;
+    };
+    const i64 nb7 = s[0][i], nb6 = s[1][i], c0 = s[3][i], c1 = s[4][i];
+    const i64 p1 = div((nb7 - c0) * 8);
+    const i64 p2 = div(((nb7 + (nb7 - nb6) / 2) - (c0 + (c0 - c1) / 2)) * 8);
+    // (p3's sums 16 times: of the values in quarter steps, 4 v + 3 sign(v),
+    // by 7 B(7) - 3 B(6) and 7 B(0) - 3 B(1))
+    const i64 p3 = div(((4 * (7 * nb7 - 3 * nb6) + 3 * s[2][i]) - (4 * (7 * c0 - 3 * c1) + 3 * s[5][i])) / 2);
+    o[0][i] = (i32)q_clamp<i64>(p1, -((i64)1 << 20), (i64)1 << 20);
+    o[1][i] = (i32)q_clamp<i64>(p2, -((i64)1 << 20), (i64)1 << 20);
+    o[2][i] = (i32)q_clamp<i64>(p3, -((i64)1 << 20), (i64)1 << 20);
+  }
 }
 
 // --- the least-squares fits' features: (source, natural index). Sources:

@@ -69,7 +69,7 @@ struct JEdge {
 // not made, or not coded)
 struct JLocErr {
   i32 dc[8];        // the DC's predictions (the eighth 0)
-  i32 ed[2][7][8];  // the edges': edge, coefficient 1..7, prediction (the eighth 0)
+  i32 ed[2][7][8];  // the edges': edge, coefficient 1..7, prediction
   i32 in[49];       // the interior fits', by position
   i64 bs[2];        // version 41: the block's errors (4 |e8| each) and those expected (code_block())
 };
@@ -870,7 +870,7 @@ struct JModel : Model<f_DEC, LV> {
   jols els[2 * 2 * 8];   // the edge fits (class, edge, position)
   jols dls[2];           // the DC fits (class)
   i32 ls_err[2 * 49];
-  i32 edge_err[3 * 2 * 8][7];
+  i32 edge_err[3 * 2 * 8][8];
   i32 dc_err[2][6];
   i32 dc_err8[2][8];  // version 51: those of dc_err's six and the two boundary medians (code_block())
   // version 8 (tmp_open()): the fits of a part that takes a kept part's
@@ -1421,7 +1421,7 @@ struct JModel : Model<f_DEC, LV> {
     memset(mtif_, 0, sizeof mtif_), memset(mtix_, 0, sizeof mtix_);
     memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
-      for (int j = 0; j < 7; j++) edge_err[i][j] = 256;
+      for (int j = 0; j < 8; j++) edge_err[i][j] = 256;
     for (int i = 0; i < 2; i++)
       for (int j = 0; j < 6; j++) dc_err[i][j] = 256;
     for (int i = 0; i < 2; i++)
@@ -5340,30 +5340,30 @@ struct JModel : Model<f_DEC, LV> {
       const short* nb = edge == 0 ? a : l;
       const short* side = edge == 0 ? l : a;
       auto idx = [edge](int i) { return edge == 0 ? i : i * 8; };
-      i32 pr[8][8] = {};  // (the eighth 0: j_loc_keep8())
-      const bool avail[7] = {has_n, has_n, has_n, has_s, !luma, has_cc, has_n || has_s};
+      i32 pr[8][8] = {};
+      const bool avail[8] = {has_n, has_n, has_n, has_s, !luma, has_cc, has_n || has_s, has_n};
       jblend bl[8] = {};
       i32 em[8][8];  // version 40: the blocks around's errors (j_loc_mean8())
-      const i32 eav[8] = {-avail[0], -avail[1], -avail[2], -avail[3], -avail[4], -avail[5], -avail[6], 0};
+      const i32 eav[8] = {-avail[0], -avail[1], -avail[2], -avail[3], -avail[4], -avail[5], -avail[6], -avail[7]};
       u32 npred = 0, spred = 0;
+      i32 pe[3][8] = {};
+      if (has_n) j_edge_pred(cur, nb, edge, q, qm, pe);
       for (int i = 1; i < 8; i++) {
         int n = idx(i);
-        i32 p1 = 0, p2 = 0;
-        if (has_n) j_edge_pred(cur, nb, edge, i, q, qm, p1, p2);
         int ei = (ucls * 2 + edge) * 8 + i;
         i32 x[JF_PAD];
         j_ls_x(ELSF[ei], T, x);
         i32 pls = j_ls8m(ELS[ei].predict(x), q[n], qm[n]);
-        pr[i][0] = p1, pr[i][1] = p2, pr[i][2] = 8 * (i32)nb[n], pr[i][3] = 8 * (i32)side[n];
-        pr[i][4] = pc8[n], pr[i][5] = pr8[n], pr[i][6] = pls;
+        pr[i][0] = pe[0][i], pr[i][1] = pe[1][i], pr[i][2] = 8 * (i32)nb[n], pr[i][3] = 8 * (i32)side[n];
+        pr[i][4] = pc8[n], pr[i][5] = pr8[n], pr[i][6] = pls, pr[i][7] = pe[2][i];  // (version 93: the eighth)
         const i32* eg = edge_err[(pcls * 2 + edge) * 8 + i];
         if (le) {  // version 40: each error the mean of the one tracked and the blocks around's
           i32 g[8], e[8];
-          memcpy(g, eg, 7 * sizeof *g), g[7] = 0;
+          memcpy(g, eg, 8 * sizeof *g);
           loc8([edge, i](const JLocErr& b) { return b.ed[edge][i - 1]; }, g, em[i], e);
-          bl[i] = j_blend4(pr[i], avail, e, 7);
+          bl[i] = j_blend4(pr[i], avail, e, 8);
         } else
-          bl[i] = j_blend(pr[i], avail, eg, 7);
+          bl[i] = j_blend(pr[i], avail, eg, 8);
         npred += q_abs(bl[i].p) >= 4;
         spred += q_abs(bl[i].p) >> 3;
         PJ_TR("E %d %d %d %d\n", edge, i, pls, bl[i].p);
@@ -5489,10 +5489,10 @@ struct JModel : Model<f_DEC, LV> {
         ELS[(ucls * 2 + edge) * 8 + i].update((i32)cur[n] * q[n]);
       }
       // the predictors' errors, and this block's
-      i32(*errs)[7] = edge_err + (pcls * 2 + edge) * 8;
+      i32(*errs)[8] = edge_err + (pcls * 2 + edge) * 8;
       for (int i = 1; i < 8; i++) {
         i32 v8 = 8 * (i32)cur[idx(i)];
-        for (int j = 0; j < 7; j++)
+        for (int j = 0; j < 8; j++)
           if (avail[j]) j_track(errs[i][j], v8 - pr[i][j]);
         if (le)
           j_loc_keep8(em[i], v8, pr[i], eav, le->ed[edge][i - 1]);
