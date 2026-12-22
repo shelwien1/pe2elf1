@@ -1,0 +1,125 @@
+
+Prefix M0
+Debug 1
+
+# ======================================================================
+# sh_model-M0.idx -- every tunable of the 2-input mixer (sh_mix2.inc).
+#
+# p = sq( w*st(p1) + (1-w)*st(p2) + b ),  w = sq(W), per mixer context:
+# W and b are ParamUpdater states (the Newton updater of newton.inc),
+# p1, p2 = the predictions of the two counter tables, C0 and C1.
+# Default build (EKF, round 2c): W, b and the log gain are learned by the
+# per-cell Kalman filter of the EKF section at the end; the ParamUpdater
+# knobs (M1*..NAG*), AGAw/AGAb/AGB and BPRI are read with -DEKF=0 only.
+# ======================================================================
+
+Const 0
+
+# --- mixer context ------------------------------------------------------
+Index Cx
+ c2: c2, &11111111    # byte before last (bits tunable)
+ c1: c1, &11000000    # last byte (bits tunable)
+ cx: cxt, b&00000000  # bit-tree node: b& merges node bits counted from the leading 1 (0 = keep)
+
+# --- weight / bias seeds and boxes --------------------------------------
+Number W0,    1,0!011001001010100   # initial w (weight of p1), /32768
+Number Wclip, 1,0!001010110001   # |W| box in logit coordinates, /256
+Number Bclip, 1,0!01101101100   # |b| box, /256
+Number Pmin,  1,0!101001111100011   # input probability clip, /(SCALE<<16)
+
+Const 0
+
+# --- ParamUpdater of W: newton.inc scalings ------------------------------
+Number M1w,   1,0!1111111111000010000   # momentum_D = 1 - M1w/(SCALE<<9)
+Number M2w,   1,0!10010000100000000   # momentum_R = 1 - M2w/(SCALE<<11)
+Number NWw,   1,0!0111111000000010010   # step gain NW = NWw/(SCALE<<9)
+Number INCw,  1,0!010101010000000100   # Newton damping inc = INCw/(SCALE<<11)
+Number STEPw, 1,0!0111101100011101100   # step clip = STEPw/(SCALE<<8)
+Number G2w,   1,0!1010110   # curvature clip = G2w/32
+Number DCw,   1,0!001001100   # D clip = DCw/16
+Number RCw,   1,0!000000001111000   # R clip = RCw/16
+Number NAGw,  1,0!1   # 1: Nesterov look-ahead (step from momentum_D*D_new - g)
+
+Const 0
+
+# --- ParamUpdater of the bias --------------------------------------------
+Number M1b,   1,0!1111111100010011001
+Number M2b,   1,0!00010100110110010
+Number NWb,   1,0!011111101000001100000
+Number INCb,  1,0!010100011100111111
+Number STEPb, 1,0!1111111111111111111
+Number G2b,   1,0!0000010
+Number DCb,   1,0!000110111
+Number RCb,   1,0!111011001111101
+Number NAGb,  1,0!1   # 1: Nesterov look-ahead
+
+Const 0
+
+# --- A1 young-cell step schedule (sh_mix2.inc Update) ---------------------
+# stepMax_eff = stepMax*(1 + AGAx/(1 + age/B)) on W (AGAw) and b (AGAb);
+# AGAx/256, 0 = plain limit.  B = AGB/16 updates (64 = 4 updates).
+Number AGAw,   1,0!000010110111
+Number AGAb,   1,0!000010101010
+Number AGB,    1,0!0000001000
+
+Const 0
+
+# --- A2 end-to-end objective (sh_mix2.inc Update) --------------------------
+# The W and b gradients use (1-E2E)*(own error) + E2E*(final error chained
+# through the SSE to the mixed logit), E2E/256; the curvature stays own.
+Number BPRI,   1,0!0001011111   # L2 pull of b toward 0, /1024 per event (0 = off)
+Number E2E,    1,0!010110111
+
+Const 0
+
+# --- mixer log gain (sh_mix2.inc MIXG): z = exp(gamma)*(w*s1+(1-w)*s2) + b,
+# gamma in +-GBOX/256; its ParamUpdater, cloned from the bias's
+Number GBOX,  1,0!1001001000
+Number M1g,   1,0!1111111111111111111
+Number M2g,   1,0!00000000000000000
+Number NWg,   1,0!11111101000001100000
+Number INCg,  1,0!010010101100110010
+Number STEPg, 1,0!1111101000001100000
+Number G2g,   1,0!0001100
+Number DCg,   1,0!011110010
+Number RCg,   1,0!110101011111111
+Number NAGg,  1,0!1
+
+Const 0
+
+# --- EKF updater (sh_mix2.inc, -DEKF): extended Kalman filter on (W, b, gamma)
+# theta += EKS*P*J*e/(1 + h*J'PJ), P -= h*P*J*J'P/(1 + h*J'PJ), h = own p(1-p)
+# blended with the final stage's Fisher; P0 = diag(E0W/1024, E0B/1024,
+# E0G/4096) is also the cap of the diagonal; process noise EQ*/2^30 per event;
+# EKS/256 gain scale; EKBP, EKGP /4096: precisions of the pseudo-observations
+# b = 0, gamma = 0 per event
+Number E0W,   1,0!000100100001
+Number E0B,   1,0!000101001110
+Number E0G,   1,0!000100010101
+Number EQW,   1,0!0000000110010101
+Number EQB,   1,0!0000000000000011
+Number EQG,   1,0!000100100000
+Number EKS,   1,0!01001000010
+Number EKBP,  1,0!0010000110
+Number EKGP,  1,0!0010101110
+
+# --- MRF (sh_mixrow.inc, -DMRF): one Kalman filter per row of 4 M0 cells;
+# exchangeable prior across the row (the 4 cells of one c2, node),
+# correlation /256 for W, b, gamma; fitted in 2g with the filter's knobs above
+Number MRRW,  1,0!01001000
+Number MRRB,  1,0!10101000
+Number MRRG,  1,0!10001000
+
+# XRMC (default since 2m, MRF 0): M0's (W, b, gamma) steps coupled across a row
+# (node, c1>>6, c2>>6: 64 cells), rho = ZRR*/256, age damping ZRAG/256.  2m:
+# 128 128 128 8 (the fit on the tuning pair, 128 91 68 3, loses on the holdout);
+# 2n: 84 128 72 6, fitted on the tuning pair plus the holdout (bash, make,
+# topics.py) and checked on vim's version7.txt, perl5db.pl, tar and gpg.
+# With MRF 0, E0* EQ* EKS EKBP EKGP act on the per-cell filter (2c) at their
+# 2g values (fitted with MRF): the 2f values lose on the corpus (+112), a 2m
+# refit on the holdout (+87); the 2n refit (more noise on W and gamma) gains
+# on binaries and loses on text (+66..+95 per text file), so it is left out
+Number ZRRW,  1,0!0001010100
+Number ZRRB,  1,0!0010000000
+Number ZRRG,  1,0!0001001000
+Number ZRAG,  1,0!0000000000000110

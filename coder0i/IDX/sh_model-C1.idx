@@ -1,0 +1,172 @@
+
+Prefix C1
+Debug 1
+
+# The knobs of the rejected proposals (AWIND/HBETA/EFISH/ALEAK/SMASS/MKCPL/
+# BIASC), the ADAPT_L rates LWw/LWk/LWm and the four grad1_clip knobs G1_*
+# used to sit here frozen with '!' -- 28 entries the coder did not read, so
+# neither opt.pl nor optv.pl could ever score a change to one.  They are
+# deleted; git history has their last values, and the rejections are
+# summarized in coder0.cpp's header.
+
+Const 1
+
+# --- cell context: which bits of the last byte, and the bit-tree node,
+# select the order-1 cell.  With every bit on this is the o1[256][256]
+# array it replaces (255 nodes: the node index starts at 1), simulated
+# exactly; the bits are tunable.
+Index Cx
+ c2: c2, &00000000    # byte before last (all off = order-1 SSE; bits tunable)
+ c1: c1, &11111111    # last byte (bits tunable)
+ cx: cxt, b&00000000  # bit-tree node: b& merges node bits counted from the leading 1 (0 = keep)
+
+Const 0
+
+Number mwMax,  1,1!111111111111111
+
+Number G3_m,   1,0!1000000000000000000
+
+Const 0
+
+Number P0,     1,1!011100011000011
+Number P1,     1,0!01010110101001
+
+Const 0
+
+Number wr,     1,1!10111010010000
+Number wr1,    1,0!111010111100
+Number wr1b,   1,1!011010111111010   # the base of wr1's delta, cloned from wr: W0 (wr) and W1 (wr1b + wr1) are separate knobs
+Number mw,     1,1!0101110000100
+Number K,      1,0!0101100001100000
+Number NWk,    1,1!101101001011111101
+Number RKinc,  1,1!011101111111110
+Number kStep,  1,1!0010100100101000011
+Number kMin,   1,1!0000000000000000000000
+Number kMax,   1,1!010111001111101
+
+Const 0
+
+Number NWm,    1,1!01101001101000100000
+Number MWinc,  1,1!111110010010100
+Number mwStep, 1,1!00101111101000000000
+Number mwMin,  1,1!000010111011100
+
+Const 0
+
+Number M1_m,   1,1!111111111100000000
+Number M2_m,   1,1!001011110111000
+
+Number M1_k,   1,1!01101010100010101001
+Number M2_k,   1,1!0111000110110010000
+
+Number G2_m,   1,0!1101000001111
+Number G2_k,   1,0!100000011000011
+
+Const 0
+
+Number stP_min,1,1!001011110100111
+
+Number leak1,  1,1!0111100101001111
+Number leak2,  1,1!1111011100000011
+
+Const 0
+
+Number mwP0,   1,1!011111110010000
+
+Const 0
+
+Number G3_k,   1,0!0010010001100000111
+                              
+Number G4_m,   1,0!0100000000110100010
+Number G4_k,   1,0!0000000000010000000
+
+Const 0
+
+# added from sh_model-C0_h.inc
+Number M1_u,  1,0!0101010011111010110
+Number M2_u,  1,0!11111101011
+Number M2_x,  1,0!01100010000   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
+Number NWu,   1,0!001010100100010011011
+Number RUinc, 1,0!111110101000100010
+Number uStep, 1,0!1111000011110100000
+Number uMin,  1,0!1111111111
+Number uMax,  1,0!10011000101010111110110
+Number vMin,  1,0!1111001100                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
+Number vMax,  1,0!11110011110100000000010   # (it used to be a fraction of the u box)
+Number G2_u,  1,0!000000000
+Number G3_u,  1,0!01000000000000000000
+Number G4_u,  1,0!00001010000
+Number R0_u,  1,0!11111111
+
+Number M1_v,  1,0!0111111111111111111
+Number M2_v,  1,0!000000000
+Number NWv,   1,0!01101010110100100000
+Number RVinc, 1,0!00111100000000000000
+Number vStep, 1,0!001001001011001000
+Number G2_v,  1,0!000000001
+Number G3_v,  1,0!01000000000000000000
+Number G4_v,  1,0!00101000111
+Number R0_v,  1,0!00000000
+
+Number UVH, 1,0!010001000000
+
+Const 0
+
+# added from sh_model-C0_h.inc
+
+Number CXW, 1,0!01110111000
+Number XHW, 1,0!01110011000
+Number UVDET, 1,0!001100001
+Number XHC, 1,0!0000000000000
+Number mwXlo, 1,0!100100000
+Number mwXhi, 1,0!1100100010000000
+
+Const 0
+
+# A1 young-cell step schedule (coder0.cpp Counter::C_Update):
+# stepMax_eff = stepMax*(1 + AGAx/(1 + age/B)) on the mw (AGAm) and K (AGAk)
+# steps and on the u/v ray clip (AGAu, AGAv per axis); AGAx/256, 0 = plain
+# limit.  B = AGB/16 updates (64 = 4 updates) for mw and K, AGBuv/16 for u/v.
+Number AGAu,   1,0!100011101010
+Number AGAv,   1,0!001110010000   # cloned from AGAu (u and v used to share it)
+Number AGAm,   1,0!010000100100
+Number AGAk,   1,0!000000111011
+Number AGB,    1,0!0100000011
+Number AGBuv,  1,0!0010110000   # cloned from AGB (u/v used to share it with mw and K)
+
+Const 0
+
+# A2 end-to-end objective: the parameter gradients use
+# (1-E2E)*(own error) + E2E*(final error chained to this cell), E2E/256;
+# E2E for mw and K, E2Euv for the u/v axes.
+Number E2E,    1,0!011101101
+Number E2Euv,  1,0!011010111   # cloned from E2E (u/v used to share it with mw and K)
+
+Const 0
+
+# --- CEKF (sh_counter.inc, KF): Kalman filter on the cell's (mw logit, ln K):
+# theta += EKSC*P*J*e/(1 + g*h*J'PJ), P -= g*h*P*J*J'P/(1 + g*h*J'PJ),
+# h = pK(1-pK); P0 = diag(EP0M, EP0K)/65536 is also the cap of the diagonal;
+# process noise EQM, EQK /2^30 per event; EKSC/256.  mw's and K's ParamUpdater
+# knobs above (NWm..G4_m, NWk..G4_k, AGAm, AGAk, AGB) are read with -DCEKF=0 only
+Number EP0M,  1,0!00010000111101010001
+Number EP0K,  1,0!00000000110101111111
+Number EQM,   1,0!0000001000010111
+Number EQK,   1,0!0100101000101111
+Number EKSC,  1,0!010010001101
+
+# --- CRF (sh_c1row.inc, -DCRF=1 -DYRMC=0; the default from 2h to 2l):
+# one Kalman filter per row of 4 C1 cells over their mw logit and ln K;
+# exchangeable prior across the row, correlation /256.  EP0M EP0K EQM EQK EKSC
+# and E2E act on the row filter when CRF is on, else on the per-cell filter.
+# Values: 2g (per cell) 80640 3252 428 57192 975 252; 2h-2l (CRF) 61740 3455
+# 428 30383 1096 252; 2m (per cell, with YRMC) as below
+Number CRRM,  1,0!10010000
+Number CRRK,  1,0!10110100
+
+# YRMC (default since 2m): C1's mw/ln K steps coupled across a row (node,
+# c1 >> YRMB), as C0's ZRMC: rho = ZRRM/256 (mw), ZRRK/256 (K), age damping
+# ZRAG/256; fitted in 2m with C1's filter knobs above
+Number ZRRM,  1,0!0000110000
+Number ZRRK,  1,0!0010100000
+Number ZRAG,  1,0!0000000000000010
