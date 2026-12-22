@@ -120,7 +120,7 @@
 #include <cstring>
 #include <cmath>
 #include <type_traits>
-#include <filesystem>
+#include <sys/stat.h>
 
 // Intel SSE/AVX intrinsics to fix the denormal microcode penalty
 #if defined(__SSE3__) || defined(__x86_64__) || defined(_M_X64)
@@ -262,6 +262,18 @@ static bool flen( FILE* f, qword& len ) {
   if( n<0 || fseek( f, 0, SEEK_SET ) ) return false;
   len = n;
   return true;
+}
+
+// do two paths name one file?  (Not std::filesystem::equivalent: linked
+// statically it makes the executable 2.8 times as large.)
+static bool same_file( const char* a, const char* b ) {
+#ifdef _WIN32
+  char x[4096], y[4096];   // no inode numbers: the full paths, so links are not seen through
+  return _fullpath( x, a, sizeof(x) ) && _fullpath( y, b, sizeof(y) ) && _stricmp( x, y )==0;
+#else
+  struct stat x, y;
+  return stat( a, &x )==0 && stat( b, &y )==0 && x.st_dev==y.st_dev && x.st_ino==y.st_ino;
+#endif
 }
 
 static int fail( int code, const char* what, const char* name ) {
@@ -463,6 +475,9 @@ int main( int argc, char** argv ) {
   }
 
   // everything that can be refused is, before the output file is opened (and truncated)
+  if( SRF && S0_Cx_Volume != 255 ) {   // the tuning build's masks may say otherwise
+    fprintf( stderr, "coder0: SRF: the S0 rows must be the 255 nodes\n" ); return 1;
+  }
   f_DEC = (mode=='d');
   f = fopen(argv[2],"rb"); if( f==0 ) return fail( 2, "cannot open the input", argv[2] );
   if( f_DEC==0 ) {   // the header is the length in 32 bits
@@ -472,8 +487,7 @@ int main( int argc, char** argv ) {
   } else {
     if( fread( &f_len, 1,sizeof(f_len), f ) != sizeof(f_len) ) return fail( 4, "no header: not a coder0 file", argv[2] );
   }
-  std::error_code ec;
-  if( std::filesystem::equivalent( argv[2], argv[3], ec ) ) return fail( 3, "the output is the input file", argv[3] );
+  if( same_file( argv[2], argv[3] ) ) return fail( 3, "the output is the input file", argv[3] );
   g = fopen(argv[3],"wb"); if( g==0 ) return fail( 3, "cannot open the output", argv[3] );
 
   if( f_DEC==0 ) {
@@ -487,7 +501,6 @@ int main( int argc, char** argv ) {
   S0.S0_Init(); for( i=0; i<uint(S0_Cx_Volume); i++ ) S0_SSE::Init( &S0.S0_tbl[ qword(i)*CP_S0::NB ] );
   ZCP.Init( C0_Cx_Volume ); YCP.Init( C1_Cx_Volume ); XCP.Init( M0_Cx_Volume );
 #if RKF
-  if( SRF && S0_Cx_Volume != 255 ) { fprintf( stderr, "SRF: the S0 rows must be the 255 nodes\n" ); exit(1); }
   static S0GroupKF* SGK = new S0GroupKF[S0GroupKF::Groups()]; for( i=0; i<S0GroupKF::Groups(); i++ ) SGK[i].Init();
 #endif
 #if CRF
