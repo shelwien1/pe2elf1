@@ -925,6 +925,7 @@ struct JModel : Model<f_DEC, LV> {
   bool kb_v103_;  // decompressing: an archive of version 103 or later (kCtlKb)
   bool ll_v105_;  // decompressing: an archive of version 105 or later (kCtlLlOff)
   bool ll_v106_;  // decompressing: an archive of version 106 or later (code_ll_group()'s match model)
+  bool ll_v107_;  // decompressing: an archive of version 107 or later (kCtlLlMap)
   JScaler scl[4];
   bool sc_on;
   // version 58: the rectangle of the kept part's pixels resampled to this
@@ -1502,7 +1503,7 @@ struct JModel : Model<f_DEC, LV> {
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
-    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, kb_v103_ = true, ll_v105_ = true, ll_v106_ = true;
+    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, kb_v103_ = true, ll_v105_ = true, ll_v106_ = true, ll_v107_ = true;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
     lm_v = nullptr, lm_on = lm_pk = false, lm_t = 16, lm_nx = lm_ny = 0;
     for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
@@ -6522,10 +6523,58 @@ struct JModel : Model<f_DEC, LV> {
       if (ENC && off) ll_add(ji, pl, cs, n, off);
     }
     llo_off = off;
+    // (version 107) a map of the values the coded samples take, where they
+    // take few of their range's (ll_vmap()): the samples coded as their
+    // values' indices in it, the kept images' samples as context as the
+    // index of the greatest value in it at or below theirs (copies). Not
+    // with an offset
+    Buf<u16> vmap;
+    vmap.Init();
+    u32 nmap = 0;
+    short* km[2][4] = {};
+    if (!ji.lsnear && n && !off && ll_v107_) {
+      nmap = ENC ? ll_vmap(ji, pl, cs, n, vmap) : 0;
+      nmap = (u32)this->ctl(kCtlLlMap, nmap);
+      if (nmap > 0x10000) err_raise("corrupt stream: a lossless image's map of %u values", nmap);
+      if (nmap) ll_vmap_code(ji, pl, cs, n, vmap, nmap);
+      if (nmap && K) {
+        Buf<u16> rk;
+        rk.Init();
+        rk.resize(0x10000);
+        for (u32 v = 0, k = 0; v < 0x10000; v++) {
+          while (k + 1 < nmap && vmap[k + 1] <= v) k++;
+          rk[v] = (u16)k;
+        }
+        for (int t = 0; t < 2; t++) {
+          short** S = t ? K2 : K;
+          if (!S) continue;
+          for (int c = 0; c < ji.nc; c++) {
+            const sz m = (sz)ji.pw[c] * ji.ph[c];
+            km[t][c] = (short*)mem_alloc(m * sizeof(short));
+            for (sz j = 0; j < m; j++) km[t][c][j] = (short)rk[(word)S[c][j]];
+          }
+        }
+        rk.Quit();
+        K = km[0];
+        if (K2) K2 = km[1];
+      }
+    }
     if (one) {
       if (n) code_ll_group(ji, pl, cs, n, K, K2);
     } else
       for (int i = 0; i < n; i++) code_ll_group(ji, pl, cs + i, 1, K, K2);
+    if (nmap)
+      for (int i = 0; i < n; i++) {
+        const int c = cs[i], w = ji.bw[c], h = ji.bh[c];
+        for (int y = 0; y < h; y++) {
+          word* r = (word*)pl[c] + (sz)y * ji.pw[c];
+          for (int x = 0; x < w; x++) r[x] = r[x] < nmap ? vmap[r[x]] : r[x];
+        }
+      }
+    for (auto& a : km)
+      for (short* q : a)
+        if (q) mem_free(q);
+    vmap.Quit();
     if (off) ll_add(ji, pl, cs, n, 0x10000 - off);
     llo_off = 0, llo_bits = 0;
     // (version 11) kept for the next, which has its frame
@@ -7531,6 +7580,102 @@ struct JModel : Model<f_DEC, LV> {
     fprintf(stderr, "ll_tmp_pick: spatial %llu with the kept %llu ratio %.3f\n", (unsigned long long)es, (unsigned long long)ea, es ? (double)ea / es : 0.0);
 #endif
     return ea * 32 < es * (u64)LL_TK;
+  }
+
+  // (version 107) the map of the values the coded samples take that the
+  // compressor picks: those values in order (vmap), their count returned,
+  // or 0 (none) unless they are at least two, have eight samples each on
+  // average (the map would cost about what it saves: noise) and are sparse
+  // where the samples are: within 16 steps (of the low bits zero in every sample) of a
+  // sample's value, fewer than a quarter of the values taken, on average
+  // over the samples (an image whose values are dense but for a few far
+  // off keeps its values)
+  template <class JI>
+  static u32 ll_vmap(const JI& ji, short** pl, const int* cs, int n, Buf<u16>& vmap) {
+    Buf<u32> hist;
+    hist.Init();
+    hist.resize(0x10001);
+    memset(hist.data(), 0, 0x10001 * sizeof(u32));
+    u32 o = 0;
+    u64 tot = 0;
+    for (int i = 0; i < n; i++) {
+      const int c = cs[i], w = ji.bw[c], h = ji.bh[c];
+      for (int y = 0; y < h; y++) {
+        const word* r = (const word*)pl[c] + (sz)y * ji.pw[c];
+        for (int x = 0; x < w; x++) hist[r[x]]++, o |= r[x];
+      }
+      tot += (u64)w * h;
+    }
+    u32 d = 0, mx = 0;
+    for (u32 v = 0; v < 0x10000; v++)
+      if (hist[v]) d++, mx = v;
+    const int tz = o ? __builtin_ctz(o) : 0;
+    if (d < 2 || tot < (u64)d * 8 || (u64)d * 4 > (u64)(mx >> tz) + 1) {
+      hist.Quit();
+      return 0;
+    }
+    // (cum[k]: the values taken among the steps below k)
+    const u32 ns = (mx >> tz) + 1;
+    Buf<u32> cum;
+    cum.Init();
+    cum.resize(ns + 1);
+    cum[0] = 0;
+    for (u32 k = 0; k < ns; k++) cum[k + 1] = cum[k] + (hist[k << tz] ? 1 : 0);
+    u64 den = 0;  // (the samples' density, 2^16 a value taken at every step)
+    for (u32 k = 0; k < ns; k++) {
+      const u32 cnt = hist[k << tz];
+      if (!cnt) continue;
+      const u32 lo = k > 16 ? k - 16 : 0, hi = k + 16 < ns - 1 ? k + 16 : ns - 1;
+      den += (u64)cnt * (((u64)(cum[hi + 1] - cum[lo]) << 16) / (hi - lo + 1));
+    }
+    cum.Quit();
+    if (den / tot * 4 >= 0x10000) {
+      hist.Quit();
+      return 0;
+    }
+    vmap.resize(d);
+    for (u32 v = 0, k = 0; v < 0x10000; v++)
+      if (hist[v]) vmap[k++] = (u16)v;
+    hist.Quit();
+    return d;
+  }
+  // the map coded (each value's distance from the one before: whether it
+  // is the distance before, else ctl(kCtlLlMapG)) and the compressor's
+  // samples made its indices
+  template <class JI>
+  void ll_vmap_code(const JI& ji, short** pl, const int* cs, int n, Buf<u16>& vmap, u32 nmap) {
+    if (!ENC) vmap.resize(nmap);
+    i32 prev = -1;
+    u32 g0 = 0x7FFFFFFF, ps = 1u << 15;
+    for (u32 k = 0; k < nmap; k++) {
+      u32 g = ENC ? (u32)(vmap[k] - prev - 1) : 0;
+      int same = ENC && g == g0;
+      if (k) {
+        const int p12 = (int)(ps >> 4) < 1 ? 1 : (int)(ps >> 4) > 4095 ? 4095 : (int)(ps >> 4);
+        same = tc_bit(this, p12, same);
+        ps += same ? (65535 - ps) >> 4 : 0u - (ps >> 4);
+      }
+      if (same)
+        g = g0;
+      else
+        g = (u32)this->ctl(kCtlLlMapG, g);
+      if (g > 0xFFFF || prev + 1 + (i64)g > 0xFFFF) err_raise("corrupt stream: a lossless image's map past 2^16");
+      prev += 1 + (i32)g, g0 = g;
+      vmap[k] = (u16)prev;
+    }
+    if (!ENC) return;
+    Buf<u16> inv;
+    inv.Init();
+    inv.resize(0x10000);
+    for (u32 k = 0; k < nmap; k++) inv[vmap[k]] = (u16)k;
+    for (int i = 0; i < n; i++) {
+      const int c = cs[i], w = ji.bw[c], h = ji.bh[c];
+      for (int y = 0; y < h; y++) {
+        word* r = (word*)pl[c] + (sz)y * ji.pw[c];
+        for (int x = 0; x < w; x++) r[x] = inv[r[x]];
+      }
+    }
+    inv.Quit();
   }
 
   // (version 105) the coded samples plus off, modulo 2^16

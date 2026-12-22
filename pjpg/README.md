@@ -630,6 +630,19 @@ the 615 small files 3,869,538 instead of 3,870,772. It costs 0.5 % more instruct
 lossless image (times within their noise) and 4 MB more memory on a large one. Version 106
 reads versions 100 to 105 too.
 
+Version 107 codes the samples of a lossless image that takes few of its range's values as
+their places in a map of those values, coded first (each value's distance from the one before,
+mostly the distance before again): 8-bit data scaled to 16 bits, an ultrasound image's
+palette. The compressor takes the map where, near the values of most samples, fewer than a
+quarter of the values are taken; the frame before, as context, has its samples mapped too.
+JPEG-LS images made from pydicom's test images take 52,248 bytes instead of 149,082 (an
+ultrasound image of 67 values) and 4,703 instead of 9,017 (a 12-bit MR image whose values are
+8 apart); four frames of the ultrasound image, a rectangle of each moved, 91,978 instead of
+266,067; a 16-bit test image made from an 8-bit one 29,695 instead of 79,585. The 478 files of
+the round-trip sets take 134,148,844 bytes instead of 134,212,301 (14 smaller, 14 a byte
+larger), the 615 small files 3,869,237 instead of 3,869,538; the time and memory are the same.
+Version 107 reads versions 100 to 106 too.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -1174,7 +1187,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x6A 0x03                       magic, format version 106, level 3 (0x43 with -r;
+"PJPG" 0x6B 0x03                       magic, format version 107, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
@@ -1428,7 +1441,11 @@ range-coded:
                 image the offset added to its samples modulo 2^16 while they
                 are coded (version 105: 0 but where a sample is above the
                 frame's precision, as a damaged image's are; with one, the
-                samples of 16 bits)
+                samples of 16 bits), then but with an offset the count of
+                the values the samples take, 0 for none, and each value's
+                distance from the one before (whether it is the distance
+                before; version 107), the samples then coded as their
+                values' places among them
     JPEG-LS:    as a lossless image; per scan the side information is the
                 padding bits of its last byte and its tail (version 10), and
                 at each restart interval's end (version 73) the same; a
@@ -1453,11 +1470,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x6A 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x6B 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x6A 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x6B 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1468,7 +1485,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x6A 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x6B 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1480,7 +1497,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x6A 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x6B 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1497,11 +1514,12 @@ range-coded:
                                        10 bytes longer than it (never with -r)
 ```
 
-`pjpg d` reads version 106, 105, 104, 103, 102, 101 and 100 archives (version 101's archive
-made without `-b` is version 100's but for its version byte, version 104's without copies
-version 103's, and version 105's and 106's without lossless images version 104's and 105's)
-and no older: it names an older archive's version and stops; version 105's pjpg (commit
-5f2c536) reads versions 100 to 105, version 104's (commit d0c5d02) versions 100 to 104, version 103's (commit 34e3ea7) versions 100 to 103, version 102's (commit d00e4aa) versions 100 to 102, version 101's (commit 4c07b59)
+`pjpg d` reads version 107, 106, 105, 104, 103, 102, 101 and 100 archives (version 101's
+archive made without `-b` is version 100's but for its version byte, version 104's without
+copies version 103's, and version 105's, 106's and 107's without lossless images version
+104's, 105's and 106's) and no older: it names an older archive's version and stops; version
+106's pjpg (commit 4c15217) reads versions 100 to 106, version 105's (commit 5f2c536) versions
+100 to 105, version 104's (commit d0c5d02) versions 100 to 104, version 103's (commit 34e3ea7) versions 100 to 103, version 102's (commit d00e4aa) versions 100 to 102, version 101's (commit 4c07b59)
 versions 101 and 100, version 100's (commit 69f3faa) version 100, version 99's (commit 87469b6) version 99, version 98's (commit 897cb54) version 98, version 97's (commit 8f74834) version 97, version 96's (commit 6190fc7) version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
