@@ -31,7 +31,7 @@ struct CPT : CP_C0 {
   static constexpr float leakage1 = 1.0f, leakage2 = 1.0f;
 };
 typedef Counter<CPT> Cell;
-static_assert( !(CEKF & C0_MISSBIT), "gradtest: C0 on its Newton steps" );
+static_assert( !CPT::KF && !CPT::KEXT, "gradtest: C0 on its Newton steps" );
 
 struct Ev { int bit; double g; };
 struct Ref { double n[2], z; };

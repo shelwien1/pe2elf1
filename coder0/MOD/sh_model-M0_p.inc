@@ -52,7 +52,6 @@ static const int M0_EQB = (3+0) * (1);
 static const int M0_EQG = (288+0) * (1);
 static const int M0_EKS = (578+0) * (1);
 static const int M0_EKBP = (134+0) * (1);
-static const int M0_EKWP = (0+0) * (1);
 static const int M0_EKGP = (174+0) * (1);
 static const int M0_MRRW = (72+0) * (1);
 static const int M0_MRRB = (168+0) * (1);

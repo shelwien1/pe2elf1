@@ -1,10 +1,10 @@
 // schrau.inc -- Schraudolph's bit-trick exp/log/sigmoid/stretch (N. N.
 // Schraudolph, "A fast, compact approximation of the exponential function",
-// 1999) and macros that put them in place of libm's.  coder0.cpp includes
-// it with -DUSE_SCHRAU=1 (after clamp(): the init-time rt_logf/rt_expf are
-// replaced too) or -DUSE_SCHRAU=2 (after them: seeds and box edges stay
-// exact).  Piecewise-linear in the mantissa: up to ~4% relative error on
-// exp, ~0.06 absolute on log.  Measurements: SSE-DESIGN.md sec.6.14.
+// 1999) and macros that put them in place of libm's.  coder0.cpp includes it
+// after clip() and clamp(), before the init-time rt_logf/rt_expf, which it
+// replaces too; the gradient tests take schrau_exact.inc instead.
+// Piecewise-linear in the mantissa: up to ~4% relative error on exp, ~0.06
+// absolute on log.
 
 inline float sq_schraudolph(float x) {
   // 1. Branchless clamp to prevent float exponent overflow/underflow

@@ -17,7 +17,8 @@
 //   Update(bit):  UPD 1: c[j].C_Update(bit); c[j+1].C_Update(bit)
 //                 UPD 2: the same with weights 1-wt and wt (floored at
 //                        UPMIN) -- the interpolated update, each cell
-//                        runs its own Newton step on a fractional event
+//                        runs its own step on a fractional event
+//                 Under RKF the cells' ln K belongs to sh_s0grp.inc.
 //
 // The state is the cells, and the cells are the Table() elements, so the
 // table is allocated like every other one (a fixed array in the shipping
@@ -28,7 +29,7 @@
 // shipping build (it sizes the table, and the loops over a row unroll), a
 // load-time value in the tuning build.  Every other knob is clamped in the
 // bundle too (IDX-FORMAT.md sec.5), so opt.pl may sweep any bit pattern
-// without crashing the coder.  Design notes and measurements: SSE-DESIGN.md.
+// without crashing the coder.
 // -------------------------------------------------------------
 
 
@@ -60,8 +61,8 @@ template<class CP> struct SSE {
     r.pr1 = c[j+1].PredictF();
     float z0 = clamp( r.pr0.z, -CP::ZMAX, CP::ZMAX ), z1 = clamp( r.pr1.z, -CP::ZMAX, CP::ZMAX );
     r.dzdz = ( z > -CP::LIM && z < CP::LIM ) ? CP::QSCALE * (z1 - z0) : 0.0f;
-    r.sh0  = ( r.pr0.z > -CP::ZMAX && r.pr0.z < CP::ZMAX ) ? 1.0f - r.wt : 0.0f;
-    r.sh1  = ( r.pr1.z > -CP::ZMAX && r.pr1.z < CP::ZMAX ) ? r.wt : 0.0f;
+    r.sh0  = Free( r.pr0.z ) ? 1.0f - r.wt : 0.0f;
+    r.sh1  = Free( r.pr1.z ) ? r.wt : 0.0f;
     r.z    = z0 + r.wt*(z1-z0);
     return r;
   }
@@ -70,28 +71,19 @@ template<class CP> struct SSE {
   // it times the derivative of the output w.r.t. its logit (its
   // interpolation share, 0 where its clip binds).
   static void Update( Cell* c, int bit, const SSE_Pred<CP>& pr, float ef ) {
-    Cell& c0 = c[pr.j];
-    Cell& c1 = c[pr.j+1];
-    if( CP::UPD==1 ) { c0.C_Update(bit, pr.pr0, 1.0f, ef*pr.sh0); c1.C_Update(bit, pr.pr1, 1.0f, ef*pr.sh1); }
-    else {
-      float g0 = 1.0f-pr.wt, g1 = pr.wt;
+    float g0 = 1.0f, g1 = 1.0f, e0 = ef*pr.sh0, e1 = ef*pr.sh1;
+    typename Cell::Pred p0 = pr.pr0, p1 = pr.pr1;
+    if( CP::UPD==2 ) {
+      g0 = fmaxf( 1.0f-pr.wt, CP::UPMIN ); g1 = fmaxf( pr.wt, CP::UPMIN );
       // SSE_SINGLE: the event weight g already scales the cell's loss, so
       // the end-to-end error enters unscaled (one interpolation factor, not two)
-      float e0 = ef*pr.sh0, e1 = ef*pr.sh1;
-      if( SSE_SINGLE ) {
-        e0 = ( pr.pr0.z > -CP::ZMAX && pr.pr0.z < CP::ZMAX ) ? ef : 0.0f;
-        e1 = ( pr.pr1.z > -CP::ZMAX && pr.pr1.z < CP::ZMAX ) ? ef : 0.0f;
-      }
-#if SSEJ
+      if( SSE_SINGLE ) { e0 = Free( p0.z ) ? ef : 0.0f; e1 = Free( p1.z ) ? ef : 0.0f; }
       // SSEJ: the cells' own error is the interpolated output's
-      typename Cell::Pred q0 = pr.pr0, q1 = pr.pr1;
-      q0.pK = q1.pK = Cell::sq( pr.z );
-      c0.C_Update( bit, q0, g0<CP::UPMIN ? CP::UPMIN : g0, e0 );
-      c1.C_Update( bit, q1, g1<CP::UPMIN ? CP::UPMIN : g1, e1 );
-#else
-      c0.C_Update( bit, pr.pr0, g0<CP::UPMIN ? CP::UPMIN : g0, e0 );
-      c1.C_Update( bit, pr.pr1, g1<CP::UPMIN ? CP::UPMIN : g1, e1 );
-#endif
+      if( SSEJ ) p0.pK = p1.pK = sq( pr.z );
     }
+    c[pr.j].C_Update( bit, p0, g0, e0 );
+    c[pr.j+1].C_Update( bit, p1, g1, e1 );
   }
+
+  static bool Free( float z ) { return z > -CP::ZMAX && z < CP::ZMAX; }   // the cell's logit clip does not bind
 };

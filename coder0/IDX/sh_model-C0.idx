@@ -22,7 +22,6 @@ Index Cx
 
 Const 0
 
-
 Number mwMax,  1,1!111111111111111
 
 Number G3_m,   1,0!1000000000000000000
@@ -143,44 +142,11 @@ Const 0
 Number E2E,    1,0!011000010
 Number E2Euv,  1,0!010010110   # cloned from E2E (u/v used to share it with mw and K)
 
-Const 0
-
-# surprise-scaled retention (Counter::C_Update): the decay of the hit-count
-# rate is wr0*g*(1 + SURPA/256*f(p_o)), of the miss-count rate
-# wr1*g*(1 + SURPB/256*f(p_o)); 0 = plain retention
-!Number SURPA,  1,0!0000000000
-!Number SURPB,  1,0!0000000000
-
-# additive pseudo-counts of the cell's q0 = (n0+PC0)/(n0+n1+PC0+PC1), /1024
-!Number PC0,    1,0!000000000000
-!Number PC1,    1,0!000000000000
-
-Const 0
-
-# --- CEKF (sh_counter.inc, -DCEKF bundle mask): extended Kalman filter on the
-# cell's (u, v, mw logit, ln K): theta += EKSC*P*grad/(1 + g*h*J'PJ),
-# P -= g*h*P*J*J'P/(1 + g*h*J'PJ), h = pK(1-pK); P0 = diag(EP0*)/65536 is
-# also the cap of the diagonal; process noise EQ*/2^30 per event; EKSC/256
-Number EP0U,  1,0!00000100110101110110
-Number EP0V,  1,0!00000101011011101111
-Number EP0M,  1,0!00010001000000000000
-Number EP0K,  1,0!00000000000010111010
-Number EQU,   1,0!1001001100100000
-Number EQV,   1,0!0000000000000011
-Number EQM,   1,0!0000000001101011
-Number EQK,   1,0!0000000000000001
-Number EKSC,  1,0!001101001000
-
 # --- 068r2k ZRMC (coder0.cpp): a C0 cell's Newton step d on its mw logit / ln K
 # also moves each other cell of its row (one node and c1, c2 >> ZRMB) by
 # rho*d/(1 + age*ZRAG/256), age = that cell's; rho = ZRRM/256 (mw), ZRRK/256 (K).
 # Fitted at ZRMB 6: 36 447 9 (2k); refit in 2m with the C1 and M0 couplers:
-# 36 168 6.  ZRF (sh_c0row.inc, -DZRF=n -DZRMC=0, dropped):
-# the same two knobs are the row filter's prior correlations
+# 36 168 6.
 Number ZRRM,  1,0!0000100100
 Number ZRRK,  1,0!0010101000
 Number ZRAG,  1,0!0000000000000110
-# ZOPT (screens): the pull's lam for mw / K (/1024), the row mean's EMA rate (/65536)
-Number ZOL,  1,0!000000000000
-Number ZOK,  1,0!000000000000
-Number ZOE,  1,0!0000000000000000

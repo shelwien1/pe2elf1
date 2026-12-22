@@ -3,11 +3,11 @@ Prefix B1
 Debug 1
 
 # ======================================================================
-# sh_model-M0.idx -- every tunable of the 2-input mixer (sh_mix2.inc).
+# sh_model-B1.idx -- the tier blend MixN (sh_mixN.inc, sh_tiers.inc), cloned
+# from sh_model-M0.idx.
 #
-# p = sq( w*st(p1) + (1-w)*st(p2) + b ),  w = sq(W), per mixer context:
-# W and b are ParamUpdater states (the Newton updater of newton.inc),
-# p1 = the order-1 prediction, p2 = the SSE output.  See SSE-DESIGN.md.
+# z = sum_k w_k*z_k + b, the logits of S0 and the tiers; the weights and b are
+# ParamUpdater states (the Newton updater of newton.inc).
 # ======================================================================
 
 Const 0
@@ -15,7 +15,6 @@ Const 0
 # --- mixer context ------------------------------------------------------
 
 # --- weight / bias seeds and boxes --------------------------------------
-Number W0,    1,0!011001111010100   # initial w (weight of p1), /32768
 Number Wclip, 1,0!000100000110   # |W| box in logit coordinates, /256
 Number Bclip, 1,0!00001111010   # |b| box, /256
 Number Pmin,  1,0!101001111100011   # input probability clip, /(SCALE<<16)
@@ -48,8 +47,6 @@ Number NAGb,  1,0!0   # 1: Nesterov look-ahead
 
 Const 0
 
-Const 0
-
 # --- A1 young-cell step schedule (sh_mix2.inc Update) ---------------------
 # stepMax_eff = stepMax*(1 + AGAx/(1 + age/B)) on W (AGAw) and b (AGAb);
 # AGAx/256, 0 = plain limit.  B = AGB/16 updates (64 = 4 updates).
@@ -62,7 +59,6 @@ Const 0
 # --- A2 end-to-end objective (sh_mix2.inc Update) --------------------------
 # The W and b gradients use (1-E2E)*(own error) + E2E*(final error chained
 # through the SSE to the mixed logit), E2E/256; the curvature stays own.
-Number BPRI,   1,0!0000000000   # L2 pull of b toward 0, /1024 per event (0 = off)
 Number E2E,    1,0!010010101
 
 Const 0
@@ -71,37 +67,3 @@ Const 0
 # times the final error, w_k its blend weight; FULL/256, 256 = every tier
 # on the full error
 Number FULL,   1,0!110001100
-
-Const 0
-
-# --- mixer log gain (sh_mix2.inc MIXG): z = exp(gamma)*(w*s1+(1-w)*s2) + b,
-# gamma in +-GBOX/256; its ParamUpdater, cloned from the bias's
-Number GBOX,  1,0!0001001101
-Number M1g,   1,0!1111111100010011001
-Number M2g,   1,0!00100001010110100
-Number NWg,   1,0!11111101000001100000
-Number INCg,  1,0!010010101100110010
-Number STEPg, 1,0!1111101000001100000
-Number G2g,   1,0!0000000
-Number DCg,   1,0!001011000
-Number RCg,   1,0!101010110011001
-Number NAGg,  1,0!1
-
-Const 0
-
-# --- EKF updater (sh_mix2.inc, -DEKF): extended Kalman filter on (W, b, gamma)
-# theta += EKS*P*J*e/(1 + h*J'PJ), P -= h*P*J*J'P/(1 + h*J'PJ), h = own p(1-p)
-# blended with the final stage's Fisher (ECM); P0 = diag(E0W/1024, E0B/1024,
-# E0G/4096) is also the cap of the diagonal; process noise EQ*/2^30 per event;
-# EKS/256 gain scale; EKBP, EKWP, EKGP /4096: precisions of the pseudo-observations
-# b = 0, W = WX0, gamma = 0 per event
-Number E0W,   1,0!000110011010
-Number E0B,   1,0!000110011010
-Number E0G,   1,0!000010100100
-Number EQW,   1,0!0001100100101010
-Number EQB,   1,0!0000001010000100
-Number EQG,   1,0!000000001011
-Number EKS,   1,0!01000000000
-Number EKBP,  1,0!0001111011
-Number EKWP,  1,0!0000000000
-Number EKGP,  1,0!0000000000

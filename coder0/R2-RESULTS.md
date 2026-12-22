@@ -4,6 +4,11 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
+**Since the review (REVIEW.md):**
+- **Removed variants.** The variants marked "dropped" or "off" below are gone from the code, except the ones listed as kept in REVIEW.md §3. Their code is in commit 273ee45.
+- **Switch values.** `-DCRF=4`, `-DCEKF=2`, `-DCSH=3`, `-DCALIB=2` and `-DMIXAGE=6` still work: any nonzero value means on. `-DECM=0` and `-DMIXSH_B=1` are no longer needed.
+- **Streams.** A fix to the SSE stage's chained slope changed the default stream. The corpus sizes are the same; the holdout is 839,107 (−4) and the check set 923,924 (−1).
+
 ## 0. Round 2o — S0 refit with the holdout (default build)
 
 Default build since 2o. Same code as 2m. S0's counter-step and row-filter knobs were refit on the same five files as 2n's M0 fit (§0n): book1, wcc386, topics.py, bash and make. The result is judged on 2n's check set: vimv7, perl5db, tar and gpg.
@@ -37,10 +42,10 @@ The fit split into three parts (Δ vs 2n):
 
 | knob | 2n | 2o |
 |---|---:|---:|
-| kMin | 475,152 | 3,207,276 |
-| NWm | 169,773 | 180,383 |
-| mwStep | 228,471 | 199,913 |
-| M1_m | 262,143 | 360,448 |
+| kMin | 475,153 | 3,207,276 |
+| NWm | 169,774 | 180,383 |
+| mwStep | 228,472 | 199,913 |
+| M1_m | 262,144 | 360,448 |
 | mwXlo | 71 | 36 |
 | uStep | 84,139 | 89,397 |
 | E2E | 190 | 114 |

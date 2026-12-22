@@ -3,12 +3,13 @@
 // config.hpp -- parameter bundle for Counter<CP>.
 //
 // Included once per counter component, with that component's generated IDX
-// constants already in scope (MOD/sh_model-<prefix>_h.inc):
+// constants already in scope (MOD/sh_model-<prefix>_p.inc):
 //
 //   #define CP_NAME     CP_C0   // name of the bundle struct to define
 //   #define CP_PFX      C0_     // prefix of the IDX constants (C0_wr, ...)
-
-//   #define CP_SSE      1       // also derive the SSE-stage knobs (S0 only)
+//   #define CP_SSE      1       // also derive the SSE-stage knobs (S0, and the tiers cloned from it)
+//   #define CP_KF       1       // mw and K on the cell's Kalman filter (C1), with its knobs
+//   #define CP_KEXT     1       // K belongs to a filter outside the cell (S0, sh_s0grp.inc)
 //   #include "config.hpp"
 //
 // The bundle holds the four ParamUpdater configs (Config_U/V/MW/K) and every
@@ -26,8 +27,15 @@
 #define CP_CAT(a,b)  CP_CAT2(a,b)
 #define CPX(n)       CP_CAT(CP_PFX, n)
 
-struct CP_NAME {
+#ifndef CP_KF
+ #define CP_KF 0
+#endif
+#ifndef CP_KEXT
+ #define CP_KEXT 0
+#endif
 
+struct CP_NAME {
+  static constexpr bool KF = CP_KF, KEXT = CP_KEXT;   // who learns mw and K (sh_counter.inc)
 
   def_Config(Config_MW)
   def_Config(Config_K)
@@ -60,13 +68,11 @@ struct CP_NAME {
   // error chained to this cell.
   static const float E2E;      // mw and K
   static const float E2Euv;    // the u/v axes
-  // CEKF (sh_counter.inc): Kalman filter on (u, v, mw logit, ln K) -- prior
-  // variances (also the cap of the diagonal), process noise per event, gain scale
-  static const float EKP0U, EKP0V, EKP0M, EKP0K, EKQU, EKQV, EKQM, EKQK, EKSC;
-  // surprise-scaled retention (hit / miss count), and the miss-rate top
-  static const float SURPA, SURPB, MISSHI;
-  static const float PC0, PC1;   // additive pseudo-counts of q0
-  static const int   BIT;        // the bundle's bit (C0 1, C1 2, S0 4, ...): per-bundle switches
+#if CP_KF
+  // the Kalman filter on (mw logit, ln K): prior variances (also the cap of
+  // the diagonal), process noise per event, gain scale
+  static const float EKP0M, EKP0K, EKQM, EKQK, EKSC;
+#endif
 
 #ifdef CP_SSE
   // SSE stage (sh_SSE.inc): the knobs, clamped here so that the SSE only
@@ -74,7 +80,6 @@ struct CP_NAME {
   // them.  In the shipping build these are constant expressions -- NB sizes
   // the S0 Table() -- in the tuning build runtime values opt.pl patches.
   static const int   NB;               // buckets (cells) per row, clamped to [2, SSE_NB_MAX]
-
   static const int   UPD;              // 1: both bracketing cells get a full event; 2: proportional
   static const float LIM;              // |stretch| clip of the input, in [0.25, 16]
   static const float ZMAX;             // |logit| bound of the cells' outputs, = ln 65535
@@ -90,7 +95,7 @@ const int CP_NAME::Config_MW::NAG = 0;   // plain Newton step (the tuned counter
 set momentum_D = 1.0f-float(CPX(M1_m))/(SCALE<<8);
 set momentum_R = 1.0f-float(CPX(M2_m))/(SCALE<<8);
 set NW         = float(CPX(NWm))/(SCALE<<8);
-set inc        = float(CPX(MWinc)) / (SCALE<<8);
+set inc        = fmaxf( float(CPX(MWinc)), 1.0f ) / (SCALE<<8);   // never 0: R+inc divides
 set stepMax    = float(CPX(mwStep)) / (SCALE<<8);
 set minVal     = float(CPX(mwMin)) / (SCALE<<3);
 set maxVal     = float(CPX(mwMax)) / (SCALE<<3);
@@ -105,7 +110,7 @@ const int CP_NAME::Config_K::NAG = 0;   // plain Newton step (the tuned counters
 set momentum_D = 1.0f-float(CPX(M1_k))/(SCALE<<8);
 set momentum_R = 1.0f-float(CPX(M2_k))/(SCALE<<8);
 set NW         = float(CPX(NWk)) / (SCALE<<8);
-set inc        = float(CPX(RKinc)) / (SCALE<<8);
+set inc        = fmaxf( float(CPX(RKinc)), 1.0f ) / (SCALE<<8);
 set stepMax    = float(CPX(kStep)) / (SCALE<<8);
 set minVal     = float(CPX(kMin)) / (SCALE<<8);
 set maxVal     = float(CPX(kMax)) / (SCALE>>2);
@@ -131,7 +136,7 @@ const int CP_NAME::Config_U::NAG = 0;   // plain Newton step (the tuned counters
 set momentum_D = 1.0f-float(CPX(M1_u))/(SCALE<<8);
 set momentum_R = 1.0f-float(CPX(M2_u))/(SCALE<<8);
 set NW         = float(CPX(NWu))/(SCALE<<8);
-set inc        = float(CPX(RUinc)) / (SCALE<<8);
+set inc        = fmaxf( float(CPX(RUinc)), 1.0f ) / (SCALE<<8);
 set stepMax    = float(CPX(uStep)) / (SCALE<<8);
 set minVal     = float(CPX(uMin)) / (SCALE<<3);
 set maxVal     = float(CPX(uMax)) / (SCALE<<8);
@@ -146,7 +151,7 @@ const int CP_NAME::Config_V::NAG = 0;   // plain Newton step (the tuned counters
 set momentum_D = 1.0f-float(CPX(M1_v))/(SCALE<<8);
 set momentum_R = 1.0f-float(CPX(M2_v))/(SCALE<<8);
 set NW         = float(CPX(NWv))/(SCALE<<8);
-set inc        = float(CPX(RVinc)) / (SCALE<<8);
+set inc        = fmaxf( float(CPX(RVinc)), 1.0f ) / (SCALE<<8);
 set stepMax    = float(CPX(vStep)) / (SCALE<<8);
 set minVal     = float(CPX(vMin)) / (SCALE<<3);   // the v box: |v| <= UVH * half its ln width (UV_VH below)
 set maxVal     = float(CPX(vMax)) / (SCALE<<8);
@@ -202,12 +207,12 @@ set XHW   = float(CPX(XHW) - 1024)/1024;   // signed, seed < 0 per r7 evidence
 set UVDET = float(CPX(UVDET))/1024;
 set XHC   = float(CPX(XHC))/(1<<5);
 set XM2   = 1.0f-float(CPX(M2_x))/(SCALE<<8);   // decay of the (u,v) cross EMA
-set iStepU = 1.0f/(float(CPX(uStep))/(SCALE<<8));
-set iStepV = 1.0f/(float(CPX(vStep))/(SCALE<<8));
+set iStepU = 1.0f/(fmaxf( float(CPX(uStep)), 1.0f )/(SCALE<<8));   // never infinite
+set iStepV = 1.0f/(fmaxf( float(CPX(vStep)), 1.0f )/(SCALE<<8));
 
 // mw box and logit seed: a seed on or beyond the box edge (mw >= mwMax,
 // mw <= mwMin, or an empty box) would give MWX0 = log(<= 0) = NaN and every
-// cell a NaN mw; clamp the seed inside as SSE_Ctr::Init does for q0.
+// cell a NaN mw; clamp the seed inside, as sse_seeds() does for q0.
 set MWspan = fmaxf(CP_NAME::Config_MW::maxVal - CP_NAME::Config_MW::minVal, 1.0f/4096);
 set MWs0   = clamp((CP_NAME::M - CP_NAME::Config_MW::minVal) / CP_NAME::MWspan, 1.0f/4096, 1.0f-1.0f/4096);
 set MWX0   = rt_logf(CP_NAME::MWs0/(1.0f-CP_NAME::MWs0));
@@ -226,27 +231,18 @@ set AGiB   = 16.0f/float(CPX(AGB) < 1 ? 1 : CPX(AGB));   // never divides by 0
 set AGiBuv = 16.0f/float(CPX(AGBuv) < 1 ? 1 : CPX(AGBuv));
 set E2E    = clamp( float(CPX(E2E))/256, 0.0f, 1.0f );
 set E2Euv  = clamp( float(CPX(E2Euv))/256, 0.0f, 1.0f );
-set EKP0U  = fmaxf( float(CPX(EP0U)) / 65536, 1e-9f );
-set EKP0V  = fmaxf( float(CPX(EP0V)) / 65536, 1e-9f );
+#if CP_KF
 set EKP0M  = fmaxf( float(CPX(EP0M)) / 65536, 1e-9f );
 set EKP0K  = fmaxf( float(CPX(EP0K)) / 65536, 1e-9f );
-set EKQU   = float(CPX(EQU)) / float(1<<30);
-set EKQV   = float(CPX(EQV)) / float(1<<30);
 set EKQM   = float(CPX(EQM)) / float(1<<30);
 set EKQK   = float(CPX(EQK)) / float(1<<30);
 set EKSC   = float(CPX(EKSC)) / 256;
-set SURPA  = float(CPX(SURPA))/256;
-set PC0    = float(CPX(PC0))/1024;
-set PC1    = float(CPX(PC1))/1024;
-set SURPB  = float(CPX(SURPB))/256;
-set MISSHI = (MISSB & CPX(MISSBIT)) ? CP_NAME::VHI : CP_NAME::UVHI;
+#endif
 #undef set
-const int CP_NAME::BIT = CPX(MISSBIT);
 
 #ifdef CP_SSE
 #define set  const int CP_NAME::
 set NB    = sse_nb_clamp( CPX(NB) );
-
 set UPD   = CPX(UPD) < 1 ? 1 : CPX(UPD) > 2 ? 2 : CPX(UPD);
 #undef set
 #define set  const float CP_NAME::
@@ -266,5 +262,6 @@ const SSE_Seeds CP_NAME::SEEDS = sse_seeds( CP_NAME::NB, CP_NAME::LIM, CP_NAME::
 #undef CP_CAT2
 #undef CP_NAME
 #undef CP_PFX
-
 #undef CP_SSE
+#undef CP_KF
+#undef CP_KEXT

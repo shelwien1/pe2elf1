@@ -73,18 +73,5 @@ static const int T0_AGB = (327+0) * (1);
 static const int T0_AGBuv = (155+0) * (1);
 static const int T0_E2E = (228+0) * (1);
 static const int T0_E2Euv = (362+0) * (1);
-static const int T0_SURPA = (0+0) * (1);
-static const int T0_SURPB = (0+0) * (1);
-static const int T0_PC0 = (0+0) * (1);
-static const int T0_PC1 = (0+0) * (1);
-static const int T0_EP0U = (6554+0) * (1);
-static const int T0_EP0V = (1966+0) * (1);
-static const int T0_EP0M = (131072+0) * (1);
-static const int T0_EP0K = (131+0) * (1);
-static const int T0_EQU = (107+0) * (1);
-static const int T0_EQV = (107+0) * (1);
-static const int T0_EQM = (107+0) * (1);
-static const int T0_EQK = (11+0) * (1);
-static const int T0_EKSC = (256+0) * (1);
 
 

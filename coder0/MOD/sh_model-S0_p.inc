@@ -79,32 +79,10 @@ static const int S0_AGB = (121+0) * (1);
 static const int S0_AGBuv = (25+0) * (1);
 static const int S0_E2E = (114+0) * (1);
 static const int S0_E2Euv = (362+0) * (1);
-static const int S0_SURPA = (0+0) * (1);
-static const int S0_SURPB = (0+0) * (1);
-static const int S0_PC0 = (0+0) * (1);
-static const int S0_PC1 = (0+0) * (1);
-static const int S0_EP0U = (5735+0) * (1);
-static const int S0_EP0V = (4915+0) * (1);
-static const int S0_EP0M = (114688+0) * (1);
-static const int S0_EP0K = (524+0) * (1);
-static const int S0_EQU = (2246+0) * (1);
-static const int S0_EQV = (1498+0) * (1);
-static const int S0_EQM = (428+0) * (1);
-static const int S0_EQK = (22+0) * (1);
-static const int S0_EKSC = (1280+0) * (1);
 static const int S0_RK0 = (2525+0) * (1);
 static const int S0_RKQ = (3+0) * (1);
-static const int S0_RM0 = (114688+0) * (1);
-static const int S0_RMQ = (428+0) * (1);
-static const int S0_RKR = (0+0) * (1);
 static const int S0_RKS = (588+0) * (1);
-static const int S0_RMS = (523+0) * (1);
 static const int S0_RGR = (216+0) * (1);
-static const int S0_RMR = (0+0) * (1);
-static const int S0_RKL = (0+0) * (1);
-static const int S0_ZRRM = (0+0) * (1);
-static const int S0_ZRRK = (0+0) * (1);
-static const int S0_ZRAG = (0+0) * (1);
 
 
 

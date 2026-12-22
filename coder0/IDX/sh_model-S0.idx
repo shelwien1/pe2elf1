@@ -8,11 +8,11 @@ Debug 1
 # from the coder as well, so the entries cannot silently come back.
 
 # ======================================================================
-# sh_model-S0.idx -- every tunable of the SSE/APM stage (sh_SSE2.inc).
+# sh_model-S0.idx -- every tunable of the SSE/APM stage (sh_SSE.inc).
 #
 # The stage is a table of Counter<CP_S0> cells: a row per context Cx
 # (below), a column per bucket of the quantized input probability, and
-# linear interpolation between the two nearest columns.  See SSE-DESIGN.md.
+# linear interpolation between the two nearest columns.
 #
 # The cell counter constants at the end have exactly the meaning of their
 # C0_* namesakes (config.hpp derives the same floats from either prefix)
@@ -152,55 +152,12 @@ Number E2Euv,  1,0!101101010   # cloned from E2E (u/v used to share it with mw a
 
 Const 0
 
-# surprise-scaled retention (Counter::C_Update): the decay of the hit-count
-# rate is wr0*g*(1 + SURPA/256*f(p_o)), of the miss-count rate
-# wr1*g*(1 + SURPB/256*f(p_o)); 0 = plain retention
-!Number SURPA,  1,0!0000000000
-!Number SURPB,  1,0!0000000000
-
-# additive pseudo-counts of the cell's q0 = (n0+PC0)/(n0+n1+PC0+PC1), /1024
-!Number PC0,    1,0!000000000000
-!Number PC1,    1,0!000000000000
-
-Const 0
-
-# --- CEKF (sh_counter.inc, -DCEKF bundle mask): extended Kalman filter on the
-# cell's (u, v, mw logit, ln K): theta += EKSC*P*grad/(1 + g*h*J'PJ),
-# P -= g*h*P*J*J'P/(1 + g*h*J'PJ), h = pK(1-pK); P0 = diag(EP0*)/65536 is
-# also the cap of the diagonal; process noise EQ*/2^30 per event; EKSC/256
-Number EP0U,  1,0!00000001011001100111
-Number EP0V,  1,0!00000001001100110011
-Number EP0M,  1,0!00011100000000000000
-Number EP0K,  1,0!00000000001000001100
-Number EQU,   1,0!0000100011000110
-Number EQV,   1,0!0000010111011010
-Number EQM,   1,0!0000000110101100
-Number EQK,   1,0!0000000000010110
-Number EKSC,  1,0!010100000000
-
-Const 0
-
-# --- RKF (sh_rowkf.inc, -DRKF): one Kalman filter per S0 row over the knots'
-# ln K (RK*) and mw logits (RM*): prior variance /65536 (smooth: rho^|i-k|,
-# rho = RKR/256), process noise /2^30 per event, gain scale RKS/256
-# Fitted for RKF 1 (2e): rho 0, q at its floor; kMax and E2E refitted with it.
-# RK0 and RKS refitted again in 2f with the whole model
-# 2i: RMS = the gain for the mw entries (RKF 3; S0's E2E blends their error),
-# RMR = RKMC's rho; both unused by default (mw stays on its Newton step)
+# --- RKF, SRF (sh_s0grp.inc): Kalman filter on the knots' ln K, per group of 4
+# rows: prior variance and cap RK0/65536, process noise RKQ/2^30 per event,
+# gain scale RKS/256, RGR/256 the prior correlation of a knot's ln K across the
+# group's rows.  K's ParamUpdater knobs above (NWk..G4_k, AGAk) are read with
+# -DRKF=0 only
 Number RK0,   1,0!00000000100111011101
 Number RKQ,   1,0!0000000000000011
-Number RM0,   1,0!00011100000000000000
-Number RMQ,   1,0!0000000110101100
-Number RKR,   1,0!00000000
 Number RKS,   1,0!001001001100
-Number RMS,   1,0!0000001000001011   # gain scale /256 for the mw logits (RKF&2); E2E blends their error
-# 2j: SRF (sh_s0grp.inc, default 1) runs this filter per group of 4 rows;
-# RK0 and RKS refitted with it, RGR = rho /256 of a knot's ln K across the group
 Number RGR,   1,0!11011000
-Number RMR,   1,0!00000000   # RKMC: rho /256 of the mw step coupling across the row
-Number RKL,   1,0!0000000000000000   # forgetting: P /= 1 - RKL/2^20 per event (0 = off)
-# WRMC (screens): S0 knots' steps coupled across nodes, per knot, as C0's ZRMC:
-# rho = ZRRM/256 (mw), ZRRK/256 (ln K), age damping ZRAG/256
-Number ZRRM,  1,0!0000000000
-Number ZRRK,  1,0!0000000000
-Number ZRAG,  1,0!0000000000000000

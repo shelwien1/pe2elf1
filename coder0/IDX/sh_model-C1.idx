@@ -22,7 +22,6 @@ Index Cx
 
 Const 0
 
-
 Number mwMax,  1,1!111111111111111
 
 Number G3_m,   1,0!1000000000000000000
@@ -145,37 +144,22 @@ Number E2Euv,  1,0!011010111   # cloned from E2E (u/v used to share it with mw a
 
 Const 0
 
-# surprise-scaled retention (Counter::C_Update): the decay of the hit-count
-# rate is wr0*g*(1 + SURPA/256*f(p_o)), of the miss-count rate
-# wr1*g*(1 + SURPB/256*f(p_o)); 0 = plain retention
-!Number SURPA,  1,0!0000000000
-!Number SURPB,  1,0!0000000000
-
-# additive pseudo-counts of the cell's q0 = (n0+PC0)/(n0+n1+PC0+PC1), /1024
-!Number PC0,    1,0!000000000000
-!Number PC1,    1,0!000000000000
-
-Const 0
-
-# --- CEKF (sh_counter.inc, -DCEKF bundle mask): extended Kalman filter on the
-# cell's (u, v, mw logit, ln K): theta += EKSC*P*grad/(1 + g*h*J'PJ),
-# P -= g*h*P*J*J'P/(1 + g*h*J'PJ), h = pK(1-pK); P0 = diag(EP0*)/65536 is
-# also the cap of the diagonal; process noise EQ*/2^30 per event; EKSC/256
-Number EP0U,  1,0!00000001101001000000
-Number EP0V,  1,0!00000001110011010000
+# --- CEKF (sh_counter.inc, KF): Kalman filter on the cell's (mw logit, ln K):
+# theta += EKSC*P*J*e/(1 + g*h*J'PJ), P -= g*h*P*J*J'P/(1 + g*h*J'PJ),
+# h = pK(1-pK); P0 = diag(EP0M, EP0K)/65536 is also the cap of the diagonal;
+# process noise EQM, EQK /2^30 per event; EKSC/256.  mw's and K's ParamUpdater
+# knobs above (NWm..G4_m, NWk..G4_k, AGAm, AGAk, AGB) are read with -DCEKF=0 only
 Number EP0M,  1,0!00010000111101010001
 Number EP0K,  1,0!00000000110101111111
-Number EQU,   1,0!1011111010011000
-Number EQV,   1,0!0000000000100001
 Number EQM,   1,0!0000001000010111
 Number EQK,   1,0!0100101000101111
 Number EKSC,  1,0!010010001101
 
-# --- CRF (sh_c1row.inc, -DCRF=4 -DYRMC=0; default 4 from 2h to 2l, 0 since 2m):
+# --- CRF (sh_c1row.inc, -DCRF=1 -DYRMC=0; the default from 2h to 2l):
 # one Kalman filter per row of 4 C1 cells over their mw logit and ln K;
 # exchangeable prior across the row, correlation /256.  EP0M EP0K EQM EQK EKSC
 # and E2E act on the row filter when CRF is on, else on the per-cell filter.
-# Values: 2g (per cell) 80640 3252 428 57192 975 252; 2h-2l (CRF 4) 61740 3455
+# Values: 2g (per cell) 80640 3252 428 57192 975 252; 2h-2l (CRF) 61740 3455
 # 428 30383 1096 252; 2m (per cell, with YRMC) as below
 Number CRRM,  1,0!10010000
 Number CRRK,  1,0!10110100

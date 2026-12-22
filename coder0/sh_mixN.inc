@@ -84,15 +84,7 @@ template<class CP, int N> struct MixN : MixN_X<(N-1)*(N-2)/2> {
     float d[N];     // dz/dz_i (the A2 chain): w[i], or 0 where input i's clip binds
   };
 
-  static float sqf( float x ) { return 1.0f/(1.0f+expf(-x)); }
-
-  void Init() {
-    W[0].Init( CP::WX0 );
-    for( int k=1; k<M; k++ ) W[k].Init( 0.0f );
-    b.Init( 0.0f );
-    age = 0;
-    this->InitX();
-  }
+  void Init() { Init0(); W[0].Init( CP::WX0 ); }
 
   void Init0() {   // every input at the same weight
     for( int k=0; k<M; k++ ) W[k].Init( 0.0f );
@@ -121,7 +113,7 @@ template<class CP, int N> struct MixN : MixN_X<(N-1)*(N-2)/2> {
     float zm = r.w[0]*r.s[0];
     for( int i=1; i<N; i++ ) zm += r.w[i]*r.s[i];
     r.z = zm + b.val;
-    r.p = sqf( r.z );
+    r.p = sq( r.z );
     return r;
   }
 

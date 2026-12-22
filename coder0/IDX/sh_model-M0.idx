@@ -7,10 +7,10 @@ Debug 1
 #
 # p = sq( w*st(p1) + (1-w)*st(p2) + b ),  w = sq(W), per mixer context:
 # W and b are ParamUpdater states (the Newton updater of newton.inc),
-# p1 = the order-1 prediction, p2 = the SSE output.  See SSE-DESIGN.md.
+# p1, p2 = the predictions of the two counter tables, C0 and C1.
 # Default build (EKF, round 2c): W, b and the log gain are learned by the
 # per-cell Kalman filter of the EKF section at the end; the ParamUpdater
-# knobs (M1*..NAG*), AGAw/AGAb/AGB and BPRI are read only with -DEKF=0.
+# knobs (M1*..NAG*), AGAw/AGAb/AGB and BPRI are read with -DEKF=0 only.
 # ======================================================================
 
 Const 0
@@ -55,8 +55,6 @@ Number NAGb,  1,0!1   # 1: Nesterov look-ahead
 
 Const 0
 
-Const 0
-
 # --- A1 young-cell step schedule (sh_mix2.inc Update) ---------------------
 # stepMax_eff = stepMax*(1 + AGAx/(1 + age/B)) on W (AGAw) and b (AGAb);
 # AGAx/256, 0 = plain limit.  B = AGB/16 updates (64 = 4 updates).
@@ -91,10 +89,10 @@ Const 0
 
 # --- EKF updater (sh_mix2.inc, -DEKF): extended Kalman filter on (W, b, gamma)
 # theta += EKS*P*J*e/(1 + h*J'PJ), P -= h*P*J*J'P/(1 + h*J'PJ), h = own p(1-p)
-# blended with the final stage's Fisher (ECM); P0 = diag(E0W/1024, E0B/1024,
+# blended with the final stage's Fisher; P0 = diag(E0W/1024, E0B/1024,
 # E0G/4096) is also the cap of the diagonal; process noise EQ*/2^30 per event;
-# EKS/256 gain scale; EKBP, EKWP, EKGP /4096: precisions of the pseudo-observations
-# b = 0, W = WX0, gamma = 0 per event
+# EKS/256 gain scale; EKBP, EKGP /4096: precisions of the pseudo-observations
+# b = 0, gamma = 0 per event
 Number E0W,   1,0!000100100001
 Number E0B,   1,0!000101001110
 Number E0G,   1,0!000100010101
@@ -103,11 +101,10 @@ Number EQB,   1,0!0000000000000011
 Number EQG,   1,0!000100100000
 Number EKS,   1,0!01001000010
 Number EKBP,  1,0!0010000110
-Number EKWP,  1,0!0000000000
 Number EKGP,  1,0!0010101110
 
 # --- MRF (sh_mixrow.inc, -DMRF): one Kalman filter per row of 4 M0 cells;
-# exchangeable prior across the row (MRF 1: the 4 cells of one c2, node),
+# exchangeable prior across the row (the 4 cells of one c2, node),
 # correlation /256 for W, b, gamma; fitted in 2g with the filter's knobs above
 Number MRRW,  1,0!01001000
 Number MRRB,  1,0!10101000

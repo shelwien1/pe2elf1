@@ -69,7 +69,6 @@ int main( int argc, char** argv ) {
   int last_c=0, c2=0; long nbit=0, nsamp=0, nin=0;
   const double h = 5e-3;
   const float LIM = CP_S0::LIM, knot = 2.0f*LIM/float(CP_S0::NB-1), zm = CP_M0::ZM, zx = CP_S0::ZMAX;
-  const size_t muv0 = (CEKF&1) ? 0 : 2, muv1 = (CEKF&2) ? 0 : 2;   // the hook's records before mw: u and v's Newton steps come first, a Kalman step (mw, ln K) before them
   for( size_t pos=0; pos<len; pos++ ) {
     uint c = buf[pos];
     for( uint cxt=1; cxt<256; ) {
@@ -105,7 +104,7 @@ int main( int argc, char** argv ) {
           if( in1 ) add( sz1, e_m*pm.d2, (Lz(pr0.z,pr1.z+h)-Lz(pr0.z,pr1.z-h))/(2*h) );
           const Losses nW  = fd([](C0_Cell&,C1_Cell&,Mix2_Cell& M,Row&,double d){ M.w.val += d; });
           const Losses nB  = fd([](C0_Cell&,C1_Cell&,Mix2_Cell& M,Row&,double d){ M.b.val += d; });
-#if MIXG&1
+#if MIXG
           const Losses nG  = fd([](C0_Cell&,C1_Cell&,Mix2_Cell& M,Row&,double d){ M.gm.val += d; });
 #endif
           const Losses n0m = fd([](C0_Cell& A,C1_Cell&,Mix2_Cell&,Row&,double d){ A.mw_state.val += d; });
@@ -113,21 +112,21 @@ int main( int argc, char** argv ) {
           const Losses n1m = fd([](C0_Cell&,C1_Cell& B,Mix2_Cell&,Row&,double d){ B.mw_state.val += d; });
           const Losses n1k = fd([](C0_Cell&,C1_Cell& B,Mix2_Cell&,Row&,double d){ B.k_state.val  += d; });
           // the real updates, on copies, capturing each updater's gd = -dL/dtheta:
-          // counter mw, ln K (a Newton step takes ln K only at |stP| >= stP_min); mixer [log gain], W, b
+          // counter u, v, mw, ln K (a Newton step takes ln K only at |stP| >= stP_min); mixer [log gain], W, b
           const bool k0 = fabsf(pr0.stP) >= CP_C0::stP_min, k1 = fabsf(pr1.stP) >= CP_C1::stP_min;
           C0_Cell A=a; C1_Cell B=b; Mix2_Cell M=m;
           hook.clear(); A.C_Update( bit, pr0, 1.0f, e_m*pm.d1 ); const std::vector<float> h0 = hook;
           hook.clear(); B.C_Update( bit, pr1, 1.0f, e_m*pm.d2 ); const std::vector<float> h1 = hook;
           hook.clear(); M.Update( bit, pm, e_m );                 const std::vector<float> hm = hook;
-          const size_t g = MIXG&1;
-          if( h0.size() != 4u-((CEKF&1)==0 && !k0) || h1.size() != 4u-((CEKF&2)==0 && !k1) || hm.size() != 2+g )
+          const size_t g = MIXG;
+          if( h0.size() != 4u-(!CP_C0::KF && !k0) || h1.size() != 4u-(!CP_C1::KF && !k1) || hm.size() != 2+g )
             { printf( "gradtest_mix: unexpected updater calls: %zu %zu %zu\n", h0.size(), h1.size(), hm.size() ); return 1; }
-          if( in0 ) { add( s0m, -h0[muv0], blend( CP_C0::E2E, n0m.c0, n0m.f ) ); if( k0 ) add( s0k, -h0[muv0+1], blend( CP_C0::E2E, n0k.c0, n0k.f ) ); }
-          if( in1 ) { add( s1m, -h1[muv1], blend( CP_C1::E2E, n1m.c1, n1m.f ) ); if( k1 ) add( s1k, -h1[muv1+1], blend( CP_C1::E2E, n1k.c1, n1k.f ) ); }
+          if( in0 ) { add( s0m, -h0[2], blend( CP_C0::E2E, n0m.c0, n0m.f ) ); if( k0 ) add( s0k, -h0[3], blend( CP_C0::E2E, n0k.c0, n0k.f ) ); }
+          if( in1 ) { add( s1m, -h1[2], blend( CP_C1::E2E, n1m.c1, n1m.f ) ); if( k1 ) add( s1k, -h1[3], blend( CP_C1::E2E, n1k.c1, n1k.f ) ); }
           if( in0 && in1 ) {
             add( sW, -hm[g],   blend( CP_M0::E2E, nW.m, nW.f ) );
             add( sB, -hm[g+1], blend( CP_M0::E2E, nB.m, nB.f ) );
-#if MIXG&1
+#if MIXG
             add( sG, -hm[0],   blend( CP_M0::E2E, nG.m, nG.f ) );
 #endif
           }
@@ -141,7 +140,7 @@ int main( int argc, char** argv ) {
     }
     c2 = last_c; last_c = buf[pos];
   }
-  printf("%s, %zu bytes; E2E: C0 %.3f  C1 %.3f  M0 %.3f; Kalman updaters: M0 %i, counters (C0 1, C1 2) %i\n", name, len, CP_C0::E2E, CP_C1::E2E, CP_M0::E2E, EKF, CEKF);
+  printf("%s, %zu bytes; E2E: C0 %.3f  C1 %.3f  M0 %.3f; Kalman updaters: M0 %i, C1 %i\n", name, len, CP_C0::E2E, CP_C1::E2E, CP_M0::E2E, EKF, CEKF);
   printf("%ld bits, %ld sampled, %ld with the mixed logit inside the SSE's range (upstream checks);\n", nbit, nsamp, nin);
   printf("relative error |analytic - FD| / max(|FD|, 1e-3):\n");
   printf("  %-24s %6s %10s %10s %10s %8s\n","quantity","n","median","p99","max","sign-");
