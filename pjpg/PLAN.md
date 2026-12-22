@@ -1377,6 +1377,40 @@ As they were settled:
      compressed by an external compressor against the plain archive (a tar of photographs
      and text, a PDF, a camera's files with large EXIF and maker notes).
 
+13. Open: the two reviews of version 99 (commit `87469b6`): `doc/pjpg_review.md` (bugs, dead
+   code, speed, and lossless images: SOF3 and JPEG-LS) and `doc/pjpg_review_dct.md` (DCT
+   images). The DCT review's neural network (its section 6: a correction learnt offline for
+   each decision's probability) is left to a separate project, not to pjpg. Each item is
+   checked against the current version before it is changed. A bit-exact change is measured by
+   the corpus's archives (the same bytes), callgrind's instructions and the time of paired
+   runs; a format change is tested as in point 11 (a lossless one over the review's 16
+   held-out images and the corpus's lossless files, `ls`'s trained start learnt again where
+   its inputs change); a loss is recorded as a section 16 row. In brackets, the reviews'
+   sections: `L` the lossless review's, `D` the DCT one's.
+
+   | # | Item (sections) | Status |
+   |---|---|---|
+   | 1 | Refuse any two of IN, OUT and RAW that are the same file (`st_dev` and `st_ino`; on Windows the volume and file index): `c -r x.pj a.jpg x.pj` writes RAW, then the archive over it, and returns 0 (L 3.1, D 3 #1) | open |
+   | 2 | `gc.bat mod` regenerates `MOD/l3v` for `ac ed dc` only: loop over `PJ_VFAMS` (`ls ah eh dh` too) (L 3.2, D 3 #2) | open |
+   | 3 | A cut or gapped lossless part can take more than its bytes (a damaged CR2's second SOF3 stream: 3,834,691 against 2,903,348 as bytes): estimate the residuals' order-0 cost against the data's length, and take the bytes where it is higher (compressor only) (L 3.3) | open |
+   | 4 | `-t N` runs up to 2N threads (each segment's job its chroma state's thread too): count them against N, or code the chroma in the job's thread while all N jobs run (L 3.4, D 3 #4) | open |
+   | 5 | A chroma block's luma context by `sx = hs[0] / hs[c]` truncated: with 3:2 sampling, or chroma finer than luma, from the wrong luma block; map positions as `bx * hs[0] / hs[c]` (size only; a format change) (L 3.5a, D 3 #5) | open |
+   | 6 | Small fixes: the segment table's check `p[4] < 14` against `kVersionMin` (`pjpg.cpp`); "h264p:" for "pjpg:" in an untrapped error (`err.inc`); `code_ll_group()`'s error-buffer pointers formed before the buffer's start (formally undefined); OUT written to a temporary file and renamed (L 3.5b to e, D 3 #6) | open |
+   | 7 | `c -y`: compress, decode in memory and compare, then write (as `t`, for archival use) (L 3.5f) | open |
+   | 8 | A compressor's internal check that fails (an image verified once that does not verify again, or does not code: `coro.inc`'s "internal: ...") fails the whole input: store that segment (`pj_store()`) instead (D 3 #3) | open |
+   | 9 | Dead code: the MCU decoders `dec_mcu_*` and `ar_mcu_*` (208 lines; `f_capture` is always 1), the map `nzmap` only they read (8 bytes a block allocated for every progressive image), the `pf()` texts (`f_quiet` always), jpegdet's thumbnail sub-parser, the `f_check_scans` branch; unused symbols and 33 unused libjpeg fields in `cinfo.inc` (`quant_table`, 136 of a component's 232 bytes, the only reason `parser_new()` needs placement new); duplicates (`pool_run()`/`pool_thread()` beside `thr.inc`, six min/max helper families, `jols_merge`'s two AVX2 branches, `jols::solve()`'s multi-sweep path after the `JOLS_NS == 1` return) (L 4, D 4) | open |
+   | 10 | The neighbour half of each of the 49 interior fits made once for the count and the values (its inputs as transposed 64-bit lanes, its sums kept from the count stage; the count stage's `predict()` no longer storing inputs nothing reads): -3.2 % instructions, -1.5 % compressing and -1.8 % decompressing (bit-exact) (L 5.2 #1, 4.4) | open |
+   | 11 | Other bit-exact savings: luma at chroma resolution and its FDCT (`lc`) made once for Cb and Cr; the zigzag nonzero mask by `movemask` (as `w_masks()`); the luma averaging without its divisions by `sx` and `sy` for every pixel; the lossless coder's `X % per` by a counter that wraps; three APMs in one vector (with the mask and averaging in AVX2: -9.0 % instructions over all four of the review's prototypes, no time gain shown) (L 4.4, 5.2 #2 to 4) | open |
+   | 12 | Divisions (954,133 64-bit and 2,680,537 32-bit compressing a 96 KB photograph): `j_blend4()`'s two quotients by `ws` from one reciprocal and a correction step (exact); `solve()`'s diagonal by a reciprocal kept until its exponent changes; the lossless `2^40 / emin` by a table on its top bits and a Newton step; `stretch_ratio` as `lg(num) - lg(den - num)` from a log table (a format change) (L 5.3, D 5.3) | open |
+   | 13 | Other SIMD: slots 0 to 3 of a value's 16 rows by 4x4 transposes, written back once (`jfam.inc` 673 to 721); `ll_weight()`'s sixth power and sums in four 64-bit lanes; the fast and slow fits' dot products in one pass; the edge fits as in 10; a parametric input's four `cdf()` together; `j_ls_x()`'s gathers by permutations; hand-written AVX-512 for `bit()`; mixers' 16-bit weights by `pmaddwd` (a format change) (L 5.4) | open |
+   | 14 | Lossless: a least-squares fit local to a tile (per colour and tile of 8 samples, its 23 inputs' sums decayed by 0.8 a row; a sample's from the tiles left (with this row), its own and right (the rows above); solved once a tile by Cholesky with a ridge of 64 towards the fast fit's weights; in the blend for `(LN + RN) / 2`): held-out -0.59 %, +43 to +49 % time in scalar doubles; in integers, its own blend slot, two decays, near-lossless images too (L 6.2) | open |
+   | 15 | Lossless: a match model for samples (W, N, NW, NE, WW, NN and the colour hashed to the last position with that neighbourhood; its sample the expected value, its confidence from the match's length and recent success; `jv_fam` has the input): two DICOM test images -44 % and -24 %, photographs 0 to -0.3 %, no file more than 9 bytes larger; +16 to +19 % time (L 6.3) | open |
+   | 16 | Lossless: a value map for images that use few of their range's values (a bit a value, coded adaptively; the compressor estimating both ways, the table included): an ultrasound image of 67 values 155,935 to about 52,686 bytes, a CT image 84,608 to 75,528; section 16's survey found it too rare in the corpus, medical images having more (L 6.4) | open |
+   | 17 | Lossless: `ls`'s trained start (`prior.inc` has none: `jp_ls`, `ja_ls`), learnt with lossless files in the training set (`PJ_VLL`): -0.08 %, small images up to -0.76 %, no work a sample (L 6.5) | open |
+   | 18 | Lossless: three or four mantissa bits modelled in `ls` (`jv_full<H_ls_v>::m`, 2): -0.03 % and -0.05 %, about 3 % more time (L 6.6); 14 to 18 together: held-out -1.82 % (2,833,752 to 2,782,301), -0.87 % without the three DICOM test images (L 6.7) | open |
+   | 19 | DCT: the 49 interior fits local to a tile, blended half and half with the running fit: -0.037 % on 8 photographs, not worth its time (measured by the review) (L 6.9, D 6.6) | not taken (by the review) |
+   | 20 | The two-band split for large images (section 16, "An image's lower half as a band of its own") reconsidered (D 5.4) | in progress: `-b`, opt-in (version 101 candidate) |
+
 ## 16. As built
 
 Where the code departs from the sections above, and why. Everything listed is settled; the
