@@ -968,7 +968,10 @@ of 264,770 (alone 265,265), views 1 and 4 of its Art scene 412,322 instead of 42
 (alone 428,499). A screen or a chart (a plane that takes the match model) takes it only
 where its blocks' AC coefficients differ from it in under 17/20 the bits they differ from the
 block to their left or above, or from none: halves of a chart take 8,648 bytes instead of
-9,815, of a screenshot 42,726 instead of 45,504. An image after one of its shape
+9,815, of a screenshot 42,726 instead of 45,504; less 3/4 of those bits of its blocks equal to
+the kept ones, which the kept blocks' flag copies (version 103): a chart drawn again with 80 %
+of its 64x64 tiles changed takes 28,001 bytes instead of 29,193, code with 80 % of its rows
+changed 51,652 instead of 53,110. An image after one of its shape
 but another size or form (a camera's preview after its photograph or before it, a picture
 saved again with other sampling), or inside it (its thumbnail), takes that one as context: the compressor keeps that
 one's pixels (a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no

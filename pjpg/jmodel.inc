@@ -4020,12 +4020,19 @@ struct JModel : Model<f_DEC, LV> {
     // and 0.90 times those bits; the same screens scrolled or a quarter to
     // a half changed 0.18 to 0.59, three quarters 0.68 to 0.80, the same
     // either way within 0.25 % at 0.75 and 0.80; video frames that take
-    // the match model 0.80 at most)
+    // the match model 0.80 at most). Less 3/4 of those bits of the blocks
+    // equal to the kept ones (where its quantization is the part's): those
+    // the kept blocks' flag copies (kb_flag(), version 103) for almost
+    // nothing. Of charts and code drawn again with 70 to 95 % of the rows
+    // or of 64x64 tiles changed, 10 of 11 the context makes smaller take
+    // it (2.5 % smaller; not a chart's 0.4 %), none of 9 it makes larger
+    // (0.4 to 4.5 % larger, their equal blocks 7 to 17 % of those bits);
+    // nor a chart with half of it changed (5.0 % smaller)
     if (r) {
       i64 vn = 0;
       const i64 vs = vo_share(p, vn);
       if (vn >= kVoMinN && vs >= kVmShare) {
-        i64 li = 0;
+        i64 li = 0, le = 0;
         for (int by = 0; by < p.h; by++)
           for (int bx = 0; bx < p.w; bx++) {
             if (!live(bx, by)) continue;
@@ -4036,9 +4043,11 @@ struct JModel : Model<f_DEC, LV> {
               b1 += bits(bx ? (i32)c[j] - c[j - 64] : c[j]);
               b2 += bits(by ? (i32)c[j] - c[j - (sz)p.w * 64] : c[j]);
             }
-            li += q_min(b0, q_min(b1, b2));
+            const i64 b = q_min(b0, q_min(b1, b2));
+            li += b;
+            if (K == kp[0] && !memcmp(c, K + ((sz)by * p.w + bx) * 64, 64 * sizeof *c)) le += b;
           }
-        if (20 * la >= 17 * li) r = 0;
+        if (20 * la >= 17 * li + 15 * le) r = 0;
       }
     }
     mem_free(bad);
