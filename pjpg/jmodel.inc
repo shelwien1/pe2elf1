@@ -804,6 +804,9 @@ static INLINE i64 ll_weight(u32 r) {
 // (version 77) whether a split part's chroma planes are coded in a thread
 // of their own (JModel::split_planes(); -t 1: not)
 static bool pj_split_thr = true;
+// (version 101) -b: a large part coded in two bands, each beside the other
+// (JModel::band_planes(); the archive's level flag kLevelBands)
+static bool pj_bands = false;
 // (version 86) a table of the match model (JModel's mt_): keys (32 bits,
 // not 0) to a block of the plane (its index + 1), the last one put (put():
 // whether the key is new). Open addressing, doubled where three quarters
@@ -1407,6 +1410,21 @@ struct JModel : Model<f_DEC, LV> {
   bool thr_on_;
   int cw_prec_, cw_keep_, cw_err_;
   char cw_why_[256];
+  // (version 101) -b (bands_: the run's level flag, kLevelBands): a part
+  // of kBandMin blocks or more coded in two bands (band_planes()), the
+  // second by bw_, a state of its own (made at the first such part; bw_is_
+  // in it), in a thread (bthr_). bhalt_ set stops it (halt_ in it and in
+  // its chroma state, read at each row); in it, what it codes and the error
+  // it ended with, if any
+  bool bands_;
+  JModel* bw_;
+  bool bw_is_;
+  Thread bthr_;
+  bool bthr_on_;
+  int bhalt_;
+  const int* halt_;
+  int bw_prec_, bw_keep_, bw_err_;
+  char bw_why_[256];
 
   void Init() {
     M::Init();
@@ -1446,6 +1464,8 @@ struct JModel : Model<f_DEC, LV> {
     le = nullptr, le_n = le_at = 0, le_bytes = 0;
     img_total_ = img_luma_ = 0, split_ = false, cw_ = nullptr, cw_is_ = false;
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
+    bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
+    bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
     tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
@@ -1546,6 +1566,11 @@ struct JModel : Model<f_DEC, LV> {
       cw_->Quit();
       tc_unmap(cw_, sizeof(JModel));
       cw_ = nullptr;
+    }
+    if (bw_) {
+      bw_->Quit();
+      tc_unmap(bw_, sizeof(JModel));
+      bw_ = nullptr;
     }
     if (lrc_) {
       mem_free(lrc_->mem_take());
@@ -4601,6 +4626,7 @@ struct JModel : Model<f_DEC, LV> {
     this->v_ah.dry = vt_ && !vs_[0], this->v_eh.dry = vt_ && !vs_[1], this->v_dh.dry = vt_ && !vs_[2];
     if (sq) vmeter(true);
     for (int by = 0; by < P.h; by++) {
+      if (halt_ && __atomic_load_n(halt_, __ATOMIC_ACQUIRE)) err_raise("stopped");
       if (tr && by == tr / 2) vmeter(true);
       if (tr && by == tr) {
         vs_[0] = vpick(this->v_ah.cost, this->v_ac.cost);
@@ -4803,7 +4829,10 @@ struct JModel : Model<f_DEC, LV> {
     // section 16): then coded by this state alone, its tables the whole
     // part's
     if (split_ && tcon_) split_ = false, fits_prev = img_total_, state_caps(img_total_, 0);
-    if (split_ && !same)
+    int br[4];
+    if (!same && band_rows(ji, br))
+      band_planes(ji.prec, keep, br);
+    else if (split_ && !same)
       split_planes(ji.prec, keep);
     else
       for (int c = 0; c < npl && !same; c++) code_plane(ji.prec, c, keep);
@@ -4924,6 +4953,277 @@ struct JModel : Model<f_DEC, LV> {
       for (int i = 0; i < 2; i++) mem_free(sb[i]), rs[i]->mem_open(nullptr, 0), rs[i]->memio = false;
     }
     for (int i = 0; i < 2; i++)
+      for (int s = 0; s < 32; s++) this->tc_bits[s] += rs[i]->tc_bits[s], this->tc_syms[s] += rs[i]->tc_syms[s];
+  }
+  // (version 101) -b: a part coded in two bands, each beside the other. A
+  // part of kBandMin blocks or more, of 2 kBandRows MCU rows or more, each
+  // plane of whole MCU rows, that takes nothing from parts before or after
+  // it but its tables (no kept part's blocks, no edges of parts before it:
+  // a part's own are kept for later ones as ever, edge_push()), not cut,
+  // without gaps or offsets, its luma without the match model (whose
+  // blocks would be each band's own: mma.jpg 2.3 % larger so; a chroma
+  // plane's may, each band's its own): its rows split at its middle MCU row
+  // (each plane's first row of the second band in r, band_rows(): 0, not
+  // so). The first band is coded by this state, the second by bw_, each a
+  // part of its own (the first band's last row no context of the second's
+  // first), each split as the part is (split_planes(): its luma and its
+  // chroma by two states, beside each other) or not. Their streams, in
+  // memory: of the first band, its luma (or all its planes) and its
+  // chroma, then of the second, each one's length (5 bytes as they are),
+  // then each one's bytes, compressing after all are coded, decompressing
+  // read before any is (as split_planes()'s two).
+  static const u64 kBandMin = (u64)1 << 17;
+  static const int kBandRows = 16;
+  template <class JI>
+  bool band_rows(const JI& ji, int* r) const {
+    if (!bands_ || bw_is_ || cw_is_ || tcon_ || sc_on || ks_on || ji.cut || mtcc_ || vmf_[0] || npl < 1 || npl > 4) return false;
+    u64 n = 0;
+    for (int c = 0; c < npl; c++) {
+      const JPlane& p = pl[c];
+      if (p.gdead || mtif_[c] || p.top || p.lft || p.tlc || p.trc || p.lside || p.prev) return false;
+      n += (u64)pl[c].w * (u64)pl[c].h;
+    }
+    if (n < kBandMin) return false;
+    const int v0 = npl > 1 ? ji.vs[0] : 1;
+    if (v0 < 1 || pl[0].h % v0) return false;
+    const int rows = pl[0].h / v0;
+    for (int c = 1; c < npl; c++)
+      if (ji.vs[c] < 1 || (i64)pl[c].h != (i64)rows * ji.vs[c]) return false;
+    if (rows < 2 * kBandRows) return false;
+    for (int c = 0; c < npl; c++) r[c] = rows / 2 * (npl > 1 ? ji.vs[c] : 1);
+    return true;
+  }
+  // the second band's state (bw_), started as this one was
+  void bw_new() {
+    bw_ = (JModel*)tc_map(sizeof(JModel), "the second band's model");
+    bw_->Init();
+    bw_->bw_is_ = true;
+    bw_->tc_verbose = this->tc_verbose;
+    bw_->start(this->rated_);
+  }
+  // a plane's two rows of side information (planes_open()'s), zeroed; and
+  // freed
+  static void band_side(JPlane& p) {
+    const sz r = ((sz)p.w + 1) * 2;
+    p.border = (i16(*)[32])mem_alloc(r * sizeof *p.border), memset(p.border, 0, r * sizeof *p.border);
+    p.dcres = (i16*)mem_alloc(r * sizeof *p.dcres), memset(p.dcres, 0, r * sizeof *p.dcres);
+    p.eerr = (u8(*)[14])mem_alloc(r * sizeof *p.eerr), memset(p.eerr, 0, r * sizeof *p.eerr);
+    p.mask = (u64*)mem_alloc(r * sizeof *p.mask), memset(p.mask, 0, r * sizeof *p.mask);
+    p.act = (u16*)mem_alloc(r * sizeof *p.act), memset(p.act, 0, r * sizeof *p.act);
+    p.cfl = (i64(*)[4])mem_alloc(r * sizeof *p.cfl), memset(p.cfl, 0, r * sizeof *p.cfl);
+    p.lerr = (JLocErr*)mem_alloc(r * sizeof *p.lerr), memset(p.lerr, 0, r * sizeof *p.lerr);
+  }
+  static void band_unside(JPlane& p) {
+    mem_free(p.border), mem_free(p.dcres), mem_free(p.eerr), mem_free(p.mask), mem_free(p.act), mem_free(p.cfl), mem_free(p.lerr);
+    p.border = nullptr, p.dcres = nullptr, p.eerr = nullptr, p.mask = nullptr, p.act = nullptr, p.cfl = nullptr, p.lerr = nullptr;
+  }
+  // (the second band's state) its planes: split, its luma here and its
+  // chroma by its chroma state, in a thread (or after the luma, as
+  // split_planes()); else each here
+  void band_code() {
+    const int prec = bw_prec_, keep = bw_keep_;
+    if (!split_) {
+      for (int c = 0; c < npl; c++) code_plane(prec, c, keep);
+      return;
+    }
+    ErrTrap t;
+    if (setjmp(t.jb)) {
+      const bool g = gate_ != nullptr;
+      cw_stop();
+      if (g) gs_.close();
+      gate_ = cw_->gate_ = nullptr;
+      if (t.code != 1 && err_trap_) err_jump(*err_trap_, t.code);
+      err_raise_s(t.why);
+    }
+    err_push(t);
+    thr_on_ = false;
+    if (pj_split_thr) {
+      gs_.open();
+      gate_ = cw_->gate_ = &gs_;
+      thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);
+      if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
+    }
+    code_plane(prec, 0, keep);
+    err_pop(t);
+    if (thr_on_) {
+      thr_.join();
+      thr_on_ = false;
+    } else
+      cw_run(cw_);
+    if (gate_) gs_.close();
+    gate_ = cw_->gate_ = nullptr;
+    if (cw_->cw_err_) err_raise_s(cw_->cw_why_);
+  }
+  // (the second band's state, in its thread) band_code(), its error kept
+  static void* band_run(void* a) {
+    JModel* m = (JModel*)a;
+    ErrTrap t;
+    if (!setjmp(t.jb)) {
+      err_push(t);
+      m->band_code();
+      err_pop(t);
+    } else {
+      m->bw_err_ = 1;
+      memcpy(m->bw_why_, t.why, sizeof m->bw_why_);
+    }
+    return nullptr;
+  }
+  void band_planes(int prec, int keep, const int* r) {
+    if (!bw_) bw_new();
+    JModel* const B = bw_;
+    JModel* const S[2] = {this, B};
+    const bool sp = split_;
+    for (int b = 0; b < 2; b++) {
+      if (!S[b]->lrc_) S[b]->lrc_ = (tc_rc<f_DEC>*)tc_map(sizeof(tc_rc<f_DEC>), "the luma's coder");
+      if (sp && !S[b]->cw_) S[b]->cw_new();
+    }
+    const int ns = sp ? 4 : 2;
+    tc_rc<f_DEC>* const rs[4] = {lrc_, sp ? (tc_rc<f_DEC>*)cw_ : B->lrc_, sp ? B->lrc_ : nullptr, sp ? (tc_rc<f_DEC>*)B->cw_ : nullptr};
+    u8* volatile sb[4] = {nullptr, nullptr, nullptr, nullptr};
+    // the part's planes; the second band's, B's: its rows of them, its own
+    // side information (set after the setjmp)
+    JPlane full[4];
+    for (int c = 0; c < npl; c++) full[c] = pl[c];
+    B->img_from(*this);
+    for (int c = 0; c < npl; c++) {
+      JPlane& p = B->pl[c];
+      p.border = nullptr, p.dcres = nullptr, p.eerr = nullptr, p.mask = nullptr, p.act = nullptr, p.cfl = nullptr, p.lerr = nullptr;
+    }
+    volatile bool bon = false;  // (B's thread runs)
+    ErrTrap t;
+    if (setjmp(t.jb)) {
+      // an error (the streams cut short, the first band's): the threads
+      // stopped, the part's planes the run's alone again, then the error on
+      __atomic_store_n(&bhalt_, 1, __ATOMIC_RELEASE);
+      const bool g = gate_ != nullptr;
+      cw_stop();
+      if (g) gs_.close();
+      if (bon) bthr_.join();
+      gate_ = nullptr;
+      if (cw_) cw_->gate_ = nullptr;
+      this->rewire(this), B->rewire(B);
+      for (int c = 0; c < npl; c++) band_unside(B->pl[c]), pl[c] = full[c];
+      for (int b = 0; b < 2 && sp; b++) S[b]->cw_->img_clear(), S[b]->cw_->halt_ = nullptr;
+      B->img_clear(), B->halt_ = nullptr;
+      for (int i = 0; i < ns; i++) mem_free(sb[i]), mem_free(rs[i]->mem_take());
+      if (t.code != 1 && err_trap_) err_jump(*err_trap_, t.code);
+      err_raise_s(t.why);
+    }
+    err_push(t);
+    B->img_total_ = B->img_luma_ = 0, B->split_ = sp;
+    for (int c = 0; c < npl; c++) {
+      JPlane& p = B->pl[c];
+      const int r0 = r[c];
+      p.coef = full[c].coef + (sz)r0 * (sz)p.w * 64, p.nz77 = full[c].nz77 + (sz)r0 * (sz)p.w;
+      p.h = full[c].h - r0;
+      p.dc_h = q_max(q_min(full[c].dc_h - r0, p.h), 0), p.ac_h = q_max(q_min(full[c].ac_h - r0, p.h), 0);
+      if (p.rsv) p.rsv += r0;
+      band_side(p);
+      B->img_total_ += (u64)p.w * (u64)p.h;
+      if (!c) B->img_luma_ = B->img_total_;
+      JPlane& q = pl[c];
+      q.h = r0, q.dc_h = q_min(q.dc_h, r0), q.ac_h = q_min(q.ac_h, r0);
+    }
+    B->state_open(sp ? B->img_luma_ : B->img_total_, sp ? B->img_total_ : 0);
+    if (sp)
+      for (int b = 0; b < 2; b++) {
+        JModel* const W = S[b]->cw_;
+        W->state_open(S[b]->img_total_ - S[b]->img_luma_, S[b]->img_total_);
+        W->img_from(*S[b]);
+        W->cw_prec_ = prec, W->cw_keep_ = keep, W->cw_err_ = 0;
+      }
+    if (!ENC) {
+      u64 n[4];
+      for (int i = 0; i < ns; i++) {
+        n[i] = 0;
+        for (int k = 0; k < 5; k++) n[i] = n[i] << 8 | this->plain_byte(0);
+      }
+      for (int i = 0; i < ns; i++) {
+        sz room = 0;
+        for (u64 k = 0; k < n[i]; k++) {
+          if (k == room) {
+            room = room ? 2 * room : 1 << 16;
+            sb[i] = (u8*)mem_realloc(sb[i], room);
+          }
+          sb[i][k] = (u8)this->rc_Byte(0);
+        }
+      }
+      for (int i = 0; i < ns; i++) rs[i]->mem_open(sb[i], (sz)n[i]);
+    } else
+      for (int i = 0; i < ns; i++) rs[i]->mem_open(nullptr, 0);
+    for (int i = 0; i < ns; i++) {
+      const bool v = this->tc_verbose;
+      rs[i]->Init();
+      rs[i]->tc_verbose = v;
+      rs[i]->rc_Init();
+    }
+    this->rewire(lrc_), B->rewire(B->lrc_);
+    // the second band's thread, then the first band's chroma's
+    __atomic_store_n(&bhalt_, 0, __ATOMIC_RELEASE);
+    B->halt_ = &bhalt_;
+    if (sp) B->cw_->halt_ = &bhalt_;
+    B->bw_prec_ = prec, B->bw_keep_ = keep, B->bw_err_ = 0;
+    if (pj_split_thr) bon = bthr_.start(band_run, B, (sz)8 << 20);
+    thr_on_ = false;
+    if (sp && pj_split_thr) {
+      gs_.open();
+      gate_ = cw_->gate_ = &gs_;
+      thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);
+      if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
+    }
+    if (sp)
+      code_plane(prec, 0, keep);
+    else
+      for (int c = 0; c < npl; c++) code_plane(prec, c, keep);
+    err_pop(t);
+    if (thr_on_) {
+      thr_.join();
+      thr_on_ = false;
+    } else if (sp)
+      cw_run(cw_);
+    if (gate_) gs_.close();
+    gate_ = nullptr;
+    if (sp) cw_->gate_ = nullptr;
+    if (bon)
+      bthr_.join();
+    else
+      band_run(B);
+    this->rewire(this), B->rewire(B);
+    // (the part's last row's side information, B's, where edge_push()
+    // reads it)
+    for (int c = 0; c < npl; c++) {
+      JPlane& p = B->pl[c];
+      JSide e;
+      if (p.h)
+        for (int bx = 0; bx < p.w; bx++) p.side_get(p.ri(bx, p.h - 1), e), full[c].side_put(full[c].ri(bx, full[c].h - 1), e);
+      band_unside(p), pl[c] = full[c];
+    }
+    for (int b = 0; b < 2 && sp; b++) S[b]->cw_->img_clear(), S[b]->cw_->halt_ = nullptr;
+    B->img_clear(), B->halt_ = nullptr;
+    const char* why = sp && cw_->cw_err_ ? cw_->cw_why_ : B->bw_err_ ? B->bw_why_ : nullptr;
+    if (why) {
+      for (int i = 0; i < ns; i++) mem_free(sb[i]), mem_free(rs[i]->mem_take());
+      err_raise_s(why);
+    }
+    if (ENC) {
+      sz n[4];
+      for (int i = 0; i < ns; i++) rs[i]->rc_Quit(), n[i] = rs[i]->mem_len();
+      for (int i = 0; i < ns; i++)
+        for (int k = 4; k >= 0; k--) this->plain_byte((u32)((u64)n[i] >> (8 * k) & 255));
+      for (int i = 0; i < ns; i++) {
+        const u8* p = rs[i]->mem_b;
+        for (sz k = 0; k < n[i]; k++) this->rc_Byte(p[k]);
+        mem_free(rs[i]->mem_take());
+      }
+    } else {
+      for (int i = 0; i < ns; i++)
+        if (rs[i]->inpptr < rs[i]->inpend) {
+          for (int j = 0; j < ns; j++) mem_free(sb[j]);
+          err_raise("corrupt stream: a band's stream %d has bytes after its end", i);
+        }
+      for (int i = 0; i < ns; i++) mem_free(sb[i]), rs[i]->mem_open(nullptr, 0), rs[i]->memio = false;
+    }
+    for (int i = 0; i < ns; i++)
       for (int s = 0; s < 32; s++) this->tc_bits[s] += rs[i]->tc_bits[s], this->tc_syms[s] += rs[i]->tc_syms[s];
   }
   // the sets' trial and meters off after a part's planes

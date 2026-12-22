@@ -478,14 +478,19 @@ static bool write_file(const char* fn, const Buf<u8>& b) {
 static int usage() {
   fputs(
       "pjpg - lossless JPEG recompressor\n"
-      "  pjpg c [-v] [-s] [-t N] [-r RAW] IN OUT    compress\n"
+      "  pjpg c [-v] [-s] [-b] [-t N] [-r RAW] IN OUT  compress\n"
       "  pjpg d [-v] [-t N] [-r RAW] IN OUT         decompress\n"
-      "  pjpg t [-v] [-s] [-t N] [-r RAW] IN        compress, decompress in memory, compare\n"
+      "  pjpg t [-v] [-s] [-b] [-t N] [-r RAW] IN   compress, decompress in memory, compare\n"
       "  -t N: the threads a segmented archive (an input of 8 MB or more) takes\n"
       "        (default: one per CPU, 8 at most; the archive is the same for any N);\n"
       "        -t 1 also codes a colour image's chroma after its luma, not beside it\n"
       "  -s:   no segments: one archive, in one run (a burst of photographs\n"
       "        then keeps each one's context: smaller, slower)\n"
+      "  -b:   a large image (2^17 blocks or more: 5.6 MP at 4:2:0) coded in two\n"
+      "        halves by two model states, beside each other (and each one's\n"
+      "        chroma beside it): compressing and decompressing 1.3 to 2 times\n"
+      "        as fast on four CPUs, the archive 0.07 to 0.6 % larger, the peak\n"
+      "        memory 15 to 30 % more\n"
       "  -r RAW: the bytes pjpg has no model of its own for (all but images,\n"
       "        their headers and ICC profiles) written to RAW as they are, not\n"
       "        coded, for another compressor; d reads them from RAW (t: kept in\n"
@@ -507,6 +512,8 @@ static int main1(int argc, char** argv) {
       if (!*rawfn) return usage();
     } else if (!strcmp(argv[i], "-v"))
       verbose = true;
+    else if (!strcmp(argv[i], "-b") && mode != 'd')
+      pj_bands = true;
     else if (!strcmp(argv[i], "-s"))
       whole = true;
     else if (argv[i][1] == 't') {

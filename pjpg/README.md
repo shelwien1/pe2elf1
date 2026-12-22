@@ -8,7 +8,9 @@ medical images), and codes every other byte with a byte model (a base64 block's 
 bytes rather than its text); `pjpg d` restores the file
 bit for bit. An input of 8 MB or more is cut, where an image starts, into segments coded as
 archives of their own, in threads (on four CPUs, 3.3 times as fast), and a colour image's
-chroma is coded in a thread of its own beside its luma (an 8 MP photograph in 0.8 of the time).
+chroma is coded in a thread of its own beside its luma (an 8 MP photograph in 0.8 of the time);
+with `-b` a large image's two halves are coded beside each other too (1.3 to 2 times as fast
+again on four CPUs, the archive 0.07 to 0.6 % larger).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -512,6 +514,25 @@ quality 50, 4.6 % at 95), two TIFFs of RGB JPEG strips 8.5 and 8.9 % fewer, CMYK
 fewer instructions (fewer values to decode). Of the 478 files of the round-trip sets 13 take
 85,538 bytes fewer, the others the same; of the 615 small files one takes 31 fewer.
 
+Version 101 adds `-b` (see Use): a large image coded in two bands, each by a model state of
+its own, beside each other. Of the 478 files of the round-trip sets 28 hold an image it codes
+so (images of 2^17 blocks or more); with `-b` they take 63,598 bytes more (0.071 to 0.64 %
+each; 0.047 % of the 134,515,922 bytes of all 478), and without it each archive is version
+100's but for its version byte. Six of them, without `-b` and with it (the least of three
+runs, four CPUs):
+
+| Image | Archive | with `-b` | Compressing | with `-b` | Decompressing | with `-b` |
+|---|---:|---:|---:|---:|---:|---:|
+| 4096x3072 4:2:0, 1.41 MB | 802,428 | 804,853 | 3.38 s | 2.23 s | 3.99 s | 2.06 s |
+| 6000x4000 gray, 1.31 MB | 641,561 | 643,677 | 4.22 s | 2.80 s | 4.31 s | 2.18 s |
+| 4096x3072 4:4:4 progressive, 1.58 MB | 888,635 | 891,023 | 5.89 s | 3.64 s | 4.61 s | 2.97 s |
+| 3840x2560 4:2:0 progressive, 3.37 MB | 2,889,958 | 2,892,421 | 8.73 s | 5.59 s | 9.75 s | 5.12 s |
+| 3840x2160 4:4:4 progressive, 6.11 MB | 5,202,322 | 5,205,992 | 18.65 s | 10.05 s | 18.44 s | 10.04 s |
+| 3840x2560 gray progressive, 0.88 MB | 564,536 | 568,158 | 2.76 s | 2.08 s | 3.40 s | 1.93 s |
+
+Peak memory, compressing and decompressing: the first 73 and 70 MB without `-b`, 94 and 90
+with it, the second 72 and 69, 84 and 81, the fifth 176 and 165, 231 and 201.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -751,9 +772,9 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 ## Use
 
 ```
-pjpg c [-v] [-s] [-t N] [-r RAW] IN OUT    compress
+pjpg c [-v] [-s] [-b] [-t N] [-r RAW] IN OUT  compress
 pjpg d [-v] [-t N] [-r RAW] IN OUT         decompress
-pjpg t [-v] [-s] [-t N] [-r RAW] IN        compress, decompress in memory, compare
+pjpg t [-v] [-s] [-b] [-t N] [-r RAW] IN   compress, decompress in memory, compare
 ```
 
 `-v` prints what each part of the model costs. Decompression writes its output only when the
@@ -768,6 +789,18 @@ whole input, in one run (its chroma still in a thread beside its luma, unless `-
 one before it as context, which costs a burst of photographs much (12 photographs of
 3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134 bytes in
 30.3 s; in two segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).
+
+`-b` (version 101) codes a large image (of 2^17 blocks or more: 5.6 MP at 4:2:0, 8.4 MP gray,
+2.8 MP at 4:4:4; and 32 rows of MCUs or more) in two bands, its upper half's rows of MCUs and
+the rest, each by a model state of its own and each beside the other (each band's chroma
+beside its luma: four threads), compressing and decompressing. The band below starts with no
+context from the rows above it and each band's model learns from its own blocks alone, which
+costs 0.07 to 0.6 % of the image's archive, for 1.3 to 2 times the speed on four CPUs and 15
+to 30 % more peak memory (version 101's paragraph above has the numbers). An image that takes
+a kept image's blocks or offsets as context, is stitched to the parts before it, is cut or has
+gaps, or whose luma takes the match model, is coded whole as before; `-t 1` codes the second
+band after the first, to the same archive. `d` takes no `-b`: the archive says, and one made
+without `-b` is version 100's but for its version byte.
 
 `-r RAW` (version 79) writes the bytes pjpg has no model of its own for to a second file,
 RAW, as they are, in the input's order, and leaves them out of the archive: everything
@@ -1024,7 +1057,8 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x64 0x03                       magic, format version 100, level 3 (0x43 with -r)
+"PJPG" 0x65 0x03                       magic, format version 101, level 3 (0x43 with -r;
+                                       0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -1138,7 +1172,17 @@ range-coded:
                 and its chroma by a second, the same for the run's every
                 such part, each through a range coder of its own, whose
                 streams follow as their lengths, 5 bytes each, most
-                significant first, then their bytes: version 77), the
+                significant first, then their bytes: version 77; with the
+                level's 0x20, a part of 2^17 blocks or more and 32 rows of
+                MCUs or more, each plane of whole rows of MCUs, neither cut
+                nor with gaps, that takes no kept part's blocks, no edges of
+                parts before it, no offsets and no match model in its luma, in
+                two bands, its upper half's rows of MCUs and the rest, each
+                coded as a part of its own (its chroma by a second state or
+                not, as above), the lower by a third state (and its chroma by
+                a fourth), the same for the run's every such part, whose
+                streams follow as version 77's do, the upper band's then the
+                lower's: version 101), the
                 nested images (each as a
                 JPEG part's contents, its own nested images in the same
                 place: version 90), per scan the side information of the
@@ -1277,11 +1321,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x64 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x65 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x64 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x65 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1292,21 +1336,22 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x64 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x65 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
   M times: its share of RAW            8 bytes each, little-endian, in order
   the archive                          as made without -r (level 3, or segmented of
                                        level 3 ones), each level 3 archive's level byte
-                                       0x43: the bytes of raw parts, of APPn and COM
-                                       payloads (but an ICC profile's) and of gaps and
-                                       tails are not coded but its share of RAW's, in
-                                       order; never stored
+                                       0x43 (0x63 with -b): the bytes of raw parts, of
+                                       APPn and COM payloads (but an ICC profile's) and
+                                       of gaps and tails are not coded but its share of
+                                       RAW's, in order; never stored
 ```
 
-`pjpg d` reads version 100 archives and no older: it names an older archive's version and
-stops; version 99's pjpg (commit 87469b6) reads version 99, version 98's (commit 897cb54) version 98, version 97's (commit 8f74834) version 97, version 96's (commit 6190fc7) version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
+`pjpg d` reads version 101 and 100 archives (an archive made without `-b` is version 100's but
+for its version byte) and no older: it names an older archive's version and stops; version
+100's pjpg (commit 69f3faa) reads version 100, version 99's (commit 87469b6) version 99, version 98's (commit 897cb54) version 98, version 97's (commit 8f74834) version 97, version 96's (commit 6190fc7) version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames

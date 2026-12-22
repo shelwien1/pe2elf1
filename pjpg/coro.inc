@@ -366,12 +366,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 100: a JPEG part's planes alike (an RGB or CMYK image's) may be coded as
 // their differences from an earlier plane, and any of them first (green),
 // before their coefficients (JModel::planes_dif(), kCtlFirst, kCtlDif).
+// 101: -b (kLevelBands): a large part coded in two bands, each by a model
+// state of its own, beside each other (JModel::band_planes()); an archive
+// made without -b is version 100's but for its version byte.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
-// 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's version 99).
-const u8 kVersion = 100, kVersionMin = 100;
+// 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's 99, 100's
+// 100, 101's versions 100 and 101).
+const u8 kVersion = 101, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -479,6 +483,8 @@ const u8 kLevelSegs = 0x80;
 // as made without -r but for the flag in the level byte of each of its
 // runs' archives (LV::id | kLevelRaw), which takes its share of RAW
 const u8 kLevelRaw = 0x40;
+// (version 101) -b: this flag in the level byte (JModel::band_planes())
+const u8 kLevelBands = 0x20;
 const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
 
 // whether the frame of the SOF payload s (l bytes, after its length) is
@@ -5353,7 +5359,8 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // compressing: the input in, the archive out
   int run(IntTag<0>) {
-    u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)(LV::id | (args.raw ? kLevelRaw : 0))};
+    this->bands_ = pj_bands;
+    u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, (u8)(LV::id | (args.raw ? kLevelRaw : 0) | (this->bands_ ? kLevelBands : 0))};
     this->write(head, sizeof head);
     this->start(true);
     this->tc_verbose = args.verbose;
@@ -5594,11 +5601,14 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     bool vok = n >= 5 && head[4] >= kVersionMin && head[4] <= kVersion;
     if (n == 6 && vok && head[5] == kLevelStored) return run_stored();
-    if (n == 6 && vok && head[5] == (LV::id | kLevelRaw) && !args.raw) {
+    // (the level less the bands' flag, version 101's)
+    const int lev = n < 6 ? -1 : head[4] >= 101 ? head[5] & ~kLevelBands : head[5];
+    if (n == 6 && vok && lev == (LV::id | kLevelRaw) && !args.raw) {
       this->set_note("pjpg: %s: an archive made with -r alone (its RAW file's length, CRC and shares not before it)", args.name);
       return 1;
     }
-    if (n < 6 || !vok || head[5] != (LV::id | (args.raw ? kLevelRaw : 0))) {
+    this->bands_ = n == 6 && lev != head[5];
+    if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
                      " an older archive needs the pjpg that wrote it)", args.name,
                      n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);
