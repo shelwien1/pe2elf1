@@ -4439,8 +4439,115 @@ struct JModel : Model<f_DEC, LV> {
   template <class JI>
   void code_jpeg(const JI& ji, short** coef) {
     if (ENC && ji.shifted) planes_shift(ji, coef, false);
-    code_planes(ji, coef);
+    int ref[4];
+    short* pc[4] = {};
+    for (int c = 0; c < ji.nc; c++) pc[c] = coef[c];
+    planes_dif(ji, pc, ref);
+    code_planes(ji, pc);
+    const sz n = (sz)ji.pw[0] * ji.ph[0] * 64;
+    for (int c = 1; c < ji.nc; c++)
+      if (ref[c] >= 0) dif_add(pc[c], pc[ref[c]], n, 1);
     if (ji.shifted) planes_shift(ji, coef, true);
+  }
+  // version 100: a part's planes after the first coded as their differences
+  // from an earlier plane's, as the compressor picks (an RGB or CMYK image's:
+  // its components alike, as a YCbCr image's are not, whose chroma has steps
+  // or sampling of its own). A plane may be one (dif_ok()) whose sampling,
+  // steps (and shifts) and scans' reach are the first plane's, of an image
+  // neither cut nor with gaps (whose blocks past the cut or the gaps are coded
+  // as nothing, where a difference would not be); each such plane's
+  // ctl(kCtlDif) the plane it is the difference from, 1 more, or 0. The values
+  // wrapped to 16 bits (dif_add()), each plane is decoded, after all, from
+  // those it takes (and the compressor's back after coding); its blocks'
+  // contexts are the planes as coded (the chroma's luma and first chroma
+  // planes those too: green less red, then blue less green, of 47 images 5.7 %
+  // smaller, either alone 0.1 and 2.2 %). By the differences alone, of 96
+  // RGB images (cjpeg -rgb, Kodak's at quality 50 to 95) 4.8 % smaller (2.2
+  // to 8.5 %: 5.9 % at quality 50, 4.3 at 95), two TIFFs of RGB JPEG strips
+  // 8.3 and 8.7 %, CMYK ones 1.2 to 4.2 %; of 478 files, 13 smaller by
+  // 84,506 bytes, the others the same. (Each plane taking the plane before, or none: a SWOP CMYK
+  // image's black from yellow, not magenta, 0.5 % larger; where dif_pick()'s
+  // guess finds the difference cheaper at all, not by 10 %: a TIFF's strips
+  // 0.4 % larger than before, against 0.6 % smaller.) Where every plane is
+  // one, ctl(kCtlFirst) first names the plane coded first, the others after
+  // it in their order (coef[] in that order), as the compressor picks
+  // (first_pick()): of the 96 RGB images, green first 0.35 % smaller (85 of
+  // them, up to 3.6 %; two 1.6 and 2.0 % larger), as first_pick() picks
+  // 0.37 % (none more than 0.06 % larger), the better of each 0.43 %; blue
+  // first about 1 % larger than red. Of 36 CMYK images (32 of Kodak's
+  // through four press profiles by littleCMS), black first 1.0 % smaller
+  // and the best first of each 1.5 %, but the corpus's A10 in CMYK 1.3 % and
+  // a small one 2.7 % larger black first, and neither the guess nor the
+  // nonzero values found the best: there the first stays first. With both,
+  // the 96 RGB images 5.2 % smaller than before (2.9 to 9.1 %), of 478 files
+  // 13 smaller by 85,538 bytes. (Weights other than 1 by quarters, green
+  // less 3/4 or 5/4 of red: 2.2 and 2.5 % larger on 16 of the RGB images)
+  template <class JI>
+  static bool dif_ok(const JI& ji, int c) {
+    return ji.hs[c] == ji.hs[0] && ji.vs[c] == ji.vs[0] && ji.pw[c] == ji.pw[0] && ji.ph[c] == ji.ph[0] && !memcmp(ji.q[c], ji.q[0], sizeof ji.q[0]) &&
+           !memcmp(ji.sh[c], ji.sh[0], sizeof ji.sh[0]) && ji.dc_coded[c] == ji.dc_coded[0] && ji.ac_coded[c] == ji.ac_coded[0] && ji.dc_w(c) == ji.dc_w(0) &&
+           ji.dc_h(c) == ji.dc_h(0) && ji.ac_w(c) == ji.ac_w(0) && ji.ac_h(c) == ji.ac_h(0) && !ji.gdead[c];
+  }
+  static void dif_add(short* d, const short* s, sz n, int sg) {
+    for (sz i = 0; i < n; i++) d[i] = (short)(d[i] + sg * s[i]);
+  }
+  template <class JI>
+  void planes_dif(const JI& ji, short** coef, int* ref) {
+    for (int c = 0; c < 4; c++) ref[c] = -1;
+    if (ji.nc < 2 || ji.cut || ji.lossless || ji.gdead[0] || !dif_ok(ji, 1)) return;
+    const sz n = (sz)ji.pw[0] * ji.ph[0] * 64;
+    bool all = true;
+    for (int c = 2; c < ji.nc; c++) all = all && dif_ok(ji, c);
+    if (all) {
+      const i64 f = this->ctl(kCtlFirst, ENC ? first_pick(ji, coef) : 0);
+      if (f < 0 || f >= ji.nc) err_raise("corrupt stream: a part's first plane %lld", (long long)f);
+      short* t = coef[f];
+      for (int c = (int)f; c > 0; c--) coef[c] = coef[c - 1];
+      coef[0] = t;
+    }
+    for (int c = 1; c < ji.nc; c++) {
+      if (!dif_ok(ji, c)) continue;
+      const i64 t = this->ctl(kCtlDif, ENC ? dif_pick(ji, coef, c) + 1 : 0);
+      if (t < 0 || t > c || (t > 1 && !dif_ok(ji, (int)t - 1))) err_raise("corrupt stream: a plane's reference %lld", (long long)t);
+      ref[c] = (int)t - 1;
+    }
+    if (ENC)
+      for (int c = ji.nc - 1; c > 0; c--)
+        if (ref[c] >= 0) dif_add(coef[c], coef[ref[c]], n, -1);
+  }
+  // compressing: the plane coded first, of an image of three planes alike
+  // the second (green) where its difference from the first is cheaper by
+  // dif_pick()'s guess and it has at most 1/256 more nonzero values than the
+  // first, else the first (as green first by the 96 images: a margin of 0
+  // 0.34 % smaller, 1/100 0.39 %, but then the corpus's A10 in RGB larger
+  // than before version 100; by the guess of bits, the plane cheaper by it
+  // first, 0.36 %)
+  template <class JI>
+  int first_pick(const JI& ji, short** coef) {
+    if (ji.nc != 3 || dif_pick(ji, coef, 1)) return 0;
+    const sz n = (sz)ji.pw[0] * ji.ph[0] * 64;
+    u64 a = 0, b = 0;
+    for (sz i = 0; i < n; i++) a += coef[0][i] != 0, b += coef[1][i] != 0;
+    return b * 256 < a * 257;
+  }
+  // compressing: the earlier plane whose difference from plane c is
+  // cheapest by a guess of the bits (a nonzero value 2 floor(log2 abs(v)) +
+  // 3, a zero none), and cheaper than c itself by a tenth; -1 none
+  template <class JI>
+  int dif_pick(const JI& ji, short** coef, int c) {
+    const sz n = (sz)ji.pw[0] * ji.ph[0] * 64;
+    auto lg = [](i32 v) -> u64 { return v ? 2 * (u64)(32 - __builtin_clz((u32)q_abs(v))) + 1 : 0; };
+    u64 b = 0;
+    int r = -1;
+    for (sz i = 0; i < n; i++) b += lg(coef[c][i]);
+    b -= b / 10;
+    for (int k = 0; k < c; k++) {
+      if (!dif_ok(ji, k)) continue;
+      u64 m = 0;
+      for (sz i = 0; i < n && m < b; i++) m += lg((i32)coef[c][i] - coef[k][i]);
+      if (m < b) b = m, r = k;
+    }
+    return r;
   }
   // a plane of the part (code_planes()): coded by this state (version 77:
   // a split part's luma plane by this one, its chroma planes by cw_, each

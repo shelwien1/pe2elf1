@@ -363,12 +363,15 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // frame split into fragments of L bytes, as dcmcjpeg +fs writes them)
 // recoded as a text part of the fragments' bytes (PjCoro::tx_dcm_at(),
 // tx_scand(), tx_encode()'s enc 7).
+// 100: a JPEG part's planes alike (an RGB or CMYK image's) may be coded as
+// their differences from an earlier plane, and any of them first (green),
+// before their coefficients (JModel::planes_dif(), kCtlFirst, kCtlDif).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
-// 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's version 98).
-const u8 kVersion = 99, kVersionMin = 99;
+// 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's version 99).
+const u8 kVersion = 100, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
