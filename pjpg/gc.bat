@@ -13,7 +13,7 @@ set LIBS=-nostdlib++ -static -Wl,--stack,8388608
 
 if "%1"=="mod" (
   for %%f in (nz ne sd bin ctl) do call :gen l3 %%f
-  for %%f in (ac ed dc) do call :gen l3v %%f
+  for %%f in (ac ed dc ls ah eh dh) do call :gen l3v %%f
 )
 if "%1"=="fsm" (
   del pjpg0i.inc pjpg0j.inc 2>nul

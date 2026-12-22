@@ -63,7 +63,7 @@ INLINE void err_pop(ErrTrap& t) { err_trap_ = t.up; }
 // innermost
 [[noreturn]] NOINLINE void err_to(ErrTrap* t, const char* why) {
   if (!t) {
-    fprintf(stderr, "h264p: %s\n", why);
+    fprintf(stderr, "pjpg: %s\n", why);
     exit(1);
   }
   if (!strncmp(why, "out of memory", 13) || !strncmp(why, "cannot map", 10)) mem_short_ = true;

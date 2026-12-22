@@ -778,7 +778,10 @@ headers' tables, markers and lengths, the ICC profiles and the text's form stay 
 archive. RAW is then for a stronger general compressor (paq8px, cmix, zpaq, ...) to take; it
 holds no header of its own. `pjpg d -r RAW` reads it back, refusing a RAW file of another
 length or CRC-32 than the archive records, and RAW's bytes still serve as context to the
-bytes the archive codes. `t` keeps RAW in memory and writes nothing.
+bytes the archive codes. `t` keeps RAW in memory and writes nothing. `c` and `d` refuse
+IN, OUT and RAW where any two of them are one file (by device and inode, or Windows' volume
+and file index, so links and other spellings of a name are caught): RAW written and the
+archive then written over it would lose RAW's bytes.
 
 ## What is recoded
 

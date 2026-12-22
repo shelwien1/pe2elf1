@@ -21,6 +21,7 @@
 #include "pjpg.inc"
 #ifndef _WIN32
 #include <pthread.h>
+#include <sys/stat.h>
 #endif
 
 namespace pj {
@@ -317,7 +318,7 @@ static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbos
 // (rawm) each run's share of RAW, m of them (sh), from rp on
 static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool verbose, int nthr, Stats& st, bool rawm,
                        const u8* rp, const u64* sh, size_t m) {
-  if (n < 6 || memcmp(p, kMagic, 4) || p[4] < 14 || p[4] > kVersion || p[5] != kLevelSegs) {
+  if (n < 6 || memcmp(p, kMagic, 4) || p[4] < kVersionMin || p[4] > kVersion || p[5] != kLevelSegs) {
     if (rawm && m != 1) {
       fprintf(stderr, "pjpg: %s: corrupt stream: %zu shares of RAW for one archive\n", fn, m);
       return 1;
@@ -418,6 +419,55 @@ static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verb
   return rc;
 }
 
+// whether names x and y are of one file (IN, OUT and RAW must be three: RAW
+// written and then the archive over it lost RAW's bytes): two that exist by
+// their device and inode (on Windows, their volume and file index), so that
+// links and other spellings are caught; two that do not yet, by their full
+// paths (the directory's resolved, then the name; Windows' without regard to
+// case)
+#ifdef _WIN32
+static bool file_id(const char* fn, BY_HANDLE_FILE_INFORMATION& fi) {
+  HANDLE h = CreateFileA(fn, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  const bool ok = GetFileInformationByHandle(h, &fi) != 0;
+  CloseHandle(h);
+  return ok;
+}
+static bool same_file(const char* x, const char* y) {
+  BY_HANDLE_FILE_INFORMATION a, b;
+  const bool ea = file_id(x, a), eb = file_id(y, b);
+  if (ea && eb)
+    return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
+           a.nFileIndexLow == b.nFileIndexLow;
+  if (ea != eb) return false;
+  char px[4096], py[4096];
+  const DWORD nx = GetFullPathNameA(x, sizeof px, px, nullptr), ny = GetFullPathNameA(y, sizeof py, py, nullptr);
+  return nx && ny && nx < sizeof px && ny < sizeof py && !lstrcmpiA(px, py);
+}
+#else
+static bool full_path(const char* fn, char* out, size_t room) {
+  const char* sl = strrchr(fn, '/');
+  char dir[4096], res[PATH_MAX];
+  const size_t dn = sl ? (sl == fn ? 1 : (size_t)(sl - fn)) : 1;
+  if (dn >= sizeof dir) return false;
+  if (sl)
+    memcpy(dir, fn, dn), dir[dn] = 0;
+  else
+    dir[0] = '.', dir[1] = 0;
+  if (!realpath(dir, res)) return false;
+  return (size_t)snprintf(out, room, "%s/%s", res, sl ? sl + 1 : fn) < room;
+}
+static bool same_file(const char* x, const char* y) {
+  struct stat a, b;
+  const bool ea = !stat(x, &a), eb = !stat(y, &b);
+  if (ea && eb) return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+  if (ea != eb) return false;
+  char px[PATH_MAX + 256], py[PATH_MAX + 256];
+  return full_path(x, px, sizeof px) && full_path(y, py, sizeof py) && !strcmp(px, py);
+}
+#endif
+
 static bool write_file(const char* fn, const Buf<u8>& b) {
   FILE* f = fopen(fn, "wb");
   if (!f) return false;
@@ -482,6 +532,15 @@ static int main1(int argc, char** argv) {
     fin = argv[i];
   } else
     return usage();
+  if (mode != 't') {
+    const char* nm[3] = {fin, fout, rawfn};
+    for (int a = 0; a < 3; a++)
+      for (int b = a + 1; b < 3; b++)
+        if (nm[a] && nm[b] && same_file(nm[a], nm[b])) {
+          fprintf(stderr, "pjpg: %s and %s are the same file\n", nm[a], nm[b]);
+          return 2;
+        }
+  }
   Buf<u8> in, out, back, raw;
   in.Init(), out.Init(), back.Init(), raw.Init();
   if (!read_file(fin, in)) {
