@@ -683,6 +683,14 @@ static u64 j_blocks(int n, const JPlane* p) {
 #ifndef LL_ES
 #define LL_ES (2 * econf + nl + la) / 4
 #endif
+// LL_MMK0, LL_MMK1 (version 106): the match model's table, 2^k entries:
+// k the bits of the group's count of samples, LL_MMK0 to LL_MMK1
+#ifndef LL_MMK0
+#define LL_MMK0 12
+#endif
+#ifndef LL_MMK1
+#define LL_MMK1 20
+#endif
 #ifndef LL_RIN
 #define LL_RIN 7
 #endif
@@ -916,6 +924,7 @@ struct JModel : Model<f_DEC, LV> {
   bool kp_v102_;  // decompressing: an archive of version 102 or later (kp_by())
   bool kb_v103_;  // decompressing: an archive of version 103 or later (kCtlKb)
   bool ll_v105_;  // decompressing: an archive of version 105 or later (kCtlLlOff)
+  bool ll_v106_;  // decompressing: an archive of version 106 or later (code_ll_group()'s match model)
   JScaler scl[4];
   bool sc_on;
   // version 58: the rectangle of the kept part's pixels resampled to this
@@ -1493,7 +1502,7 @@ struct JModel : Model<f_DEC, LV> {
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
-    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, kb_v103_ = true, ll_v105_ = true;
+    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, kb_v103_ = true, ll_v105_ = true, ll_v106_ = true;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
     lm_v = nullptr, lm_on = lm_pk = false, lm_t = 16, lm_nx = lm_ny = 0;
     for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
@@ -6617,6 +6626,23 @@ struct JModel : Model<f_DEC, LV> {
     }
     const int lsh = bits > 10 ? bits - 10 : 0;
     const i32 mid = 1 << (bits - 1), maxv = (1 << bits) - 1;
+    // (version 106) a match model of the samples: a sample's neighbourhood
+    // (W, N, NW, NE, WW, NN and its colour) hashed to the sample that last
+    // had it (mmt's entry: the sample in 16 bits, 8 of a check of the hash,
+    // 8 the times running it was the sample); where the check holds, that
+    // sample the value coder's candidate (jv_fam's mcv), its state (mb) by
+    // the entry's count and the run of candidates right (mmr)
+    const bool mm_on = !nr && ll_v106_;
+    Buf<u32> mmt;
+    mmt.Init();
+    int mmk = 0;
+    u32 mmr = 0;
+    if (mm_on) {
+      mmk = 64 - __builtin_clzll(T | 1);
+      mmk = mmk < LL_MMK0 ? LL_MMK0 : mmk > LL_MMK1 ? LL_MMK1 : mmk;
+      mmt.resize((sz)1 << mmk);
+      memset(mmt.data(), 0, mmt.size() * sizeof(u32));
+    }
     // (version 82) the rows above the first and the samples left of each
     // row from earlier parts (LlEdge), or not: the compressor's choices
     // (ll_stitch_pick()), coded where a kept part has the part's form
@@ -6929,6 +6955,18 @@ struct JModel : Model<f_DEC, LV> {
           }
           const i32 W = cur[X - per], WW = cur[X - 2 * per], N = u1[X], NW = u1[X - per], NE = u1[X + per];
           const i32 NN = u2[X], NNW = u2[X - per], NNE = u2[X + per];
+          // (version 106) the match model's entry, fetched ahead of the
+          // predictions
+          u32* me = nullptr;
+          u32 mch = 0;
+          if (mm_on) {
+            const u64 ha = (u64)(u16)W | (u64)(u16)N << 16 | (u64)(u16)NW << 32 | (u64)(u16)NE << 48;
+            const u64 hb = (u64)(u16)WW | (u64)(u16)NN << 16 | (u64)col << 32;
+            u64 hh = ha * 0x9E3779B97F4A7C15ull ^ hb * 0xC2B2AE3D27D4EB4Full;
+            hh ^= hh >> 29, hh *= 0xBF58476D1CE4E5B9ull;
+            me = mmt.data() + (sz)(hh >> (64 - mmk)), mch = (u32)(hh >> 8 & 0xFF) | 1;
+            __builtin_prefetch(me, 1);
+          }
           const i32 L = cur[X - co], LW = cur[X - co - per], LN = u1[X - co], RN = u1[X + ro];
           const i32 LNN = u2[X - co], RNN = u2[X + ro];
           jols2& FF = K ? tlfit[k] : lfit[k];
@@ -7166,6 +7204,14 @@ struct JModel : Model<f_DEC, LV> {
           i32 r, v;
           if (!nr) {
             this->v_ls.make_select(D);
+            if (me) {
+              const u32 e = *me;
+              if ((e >> 16 & 0xFF) == mch) {
+                const u32 cnt = e >> 24;
+                this->v_ls.mon = true, this->v_ls.mcv = (i32)(e & 0xFFFF) - pi;
+                this->v_ls.mb = (int)((cnt < 15 ? cnt : 15) * 5 + (mmr < 4 ? mmr : 4));
+              }
+            }
             // (version 44: the centre the fast fit's prediction, the scale
             // widened by its distance from the blend)
             i32 mu8 = p8, es1 = es;
@@ -7190,6 +7236,16 @@ struct JModel : Model<f_DEC, LV> {
             }
             r = this->v_ls.value(ENC ? cur[X] - pi : 0, true, p8, p8, mu8, es1);
             v = (pi + r) & 0xFFFF;
+            if (me) {
+              const u32 e = *me;
+              u32 cnt = 0;
+              if (this->v_ls.mon) {
+                const bool hit = (i32)(e & 0xFFFF) == v;
+                mmr = hit ? mmr + 1 : 0, cnt = hit ? (e >> 24) + ((e >> 24) < 255) : 0;
+              }
+              *me = cnt << 24 | mch << 16 | (u32)v;
+              this->v_ls.mon = false;
+            }
             if (cw) {
               const i64 t = 8 * (i64)r - p8;
               cw[0] += t * dfc - (cw[0] >> 9);
@@ -7427,7 +7483,7 @@ struct JModel : Model<f_DEC, LV> {
       le_free_col(le_rec(1));
     aeb.Quit(), kre.Quit(), arb.Quit(), krr.Quit();
     esb.Quit();
-    sb.Quit(), rsb.Quit(), offs.Quit(), ksb.Quit(), k2b.Quit(), lsb.Quit(), lsx.Quit();
+    sb.Quit(), rsb.Quit(), offs.Quit(), ksb.Quit(), k2b.Quit(), lsb.Quit(), lsx.Quit(), mmt.Quit();
 #undef LL_IX
 #undef LL_XX
   }
