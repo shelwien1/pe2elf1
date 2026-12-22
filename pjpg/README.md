@@ -606,6 +606,15 @@ files 3,870,772 instead of 3,870,937 (three with random bytes in them 47 to 65 b
 the lossless ones within a byte), and 180 damaged copies of the corpus's images the same.
 Version 105 reads versions 100 to 104 too.
 
+After version 105, `-t N` counts every thread pjpg runs against N: each segment's thread
+started its image's chroma thread too (and `-b` its halves' and their chroma's), so a
+segmented input on `-t 4` ran up to 8 threads. A chroma or band thread that finds none left is
+coded by the thread that would have started it, after the part beside it, to the same archive.
+A tar of 9 photographs (22.6 MB, 6 segments) on `-t 4` compresses about 5 % faster (28.3 to
+34.5 s against 29.4 to 35.9 over five runs) and decompresses about 8 % faster (25.6 to 33.4 s
+against 29.7 to 35.4); on `-t 2` it now takes 43 to 46 s instead of 33 to 37, since it ran
+four threads before.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -857,19 +866,22 @@ device, a symbolic link or a file of several names, in place). `-y` decompresses
 in memory and compares it with the input before it is written, as `t` does (about the time
 compressing took again, and memory for a copy of the input); an archive that does not give the
 input back is not written but the input stored as it is, with a note (with `-r`, nothing is
-written and the exit status is 1). `-t N` sets the threads that make or read a segmented
-archive's segments (default: one per CPU, 8 at most), and `-t 1` codes a colour image's chroma
-after its luma rather than in a thread of its own beside it; the archive is the same whatever
-N is, since its cuts are the input's alone. Each thread takes the memory a run on its segment
-does (about 100 to 300 MB for a segment of photographs); a segment that runs short of memory
-beside the others (gigapixel images, a 32-bit build's address space) is done again alone once
-they are done, so the archive stays the same; a segment whose coding fails anyway (an internal
-check that fails, memory) is stored as it is, with a note, rather than the whole input lost
-(but with `-r`). `-s` makes one archive of the whole input, in one run (its chroma still in a
-thread beside its luma, unless `-t 1`): each segment starts afresh, so the image after a cut
-loses the one before it as context, which costs a burst of photographs much (12 photographs of
-3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134 bytes in 30.3
-s; in two segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).
+written and the exit status is 1). `-t N` sets the threads pjpg runs at most (default: one per
+CPU, 8 at most): those that make or read a segmented archive's segments, a colour image's
+chroma coded in a thread of its own beside its luma, and `-b`'s halves, each taking one while
+one is left (since the release after version 105; before, each segment's thread started its
+image's chroma thread too, up to 2N); where none is left, the thread that would start one does
+its work itself (`-t 1` codes a colour image's chroma after its luma). The archive is the same
+whatever N is, since its cuts are the input's alone. Each thread takes the memory a run on its
+segment does (about 100 to 300 MB for a segment of photographs); a segment that runs short of
+memory beside the others (gigapixel images, a 32-bit build's address space) is done again
+alone once they are done, so the archive stays the same; a segment whose coding fails anyway
+(an internal check that fails, memory) is stored as it is, with a note, rather than the whole
+input lost (but with `-r`). `-s` makes one archive of the whole input, in one run (its chroma
+still in a thread beside its luma, unless `-t 1`): each segment starts afresh, so the image
+after a cut loses the one before it as context, which costs a burst of photographs much (12
+photographs of 3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134
+bytes in 30.3 s; in two segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).
 
 `-b` (version 101) codes a large image (of 2^17 blocks or more: 5.6 MP at 4:2:0, 8.4 MP gray,
 2.8 MP at 4:4:4; and 32 rows of MCUs or more) in two bands, its upper half's rows of MCUs and
@@ -879,8 +891,9 @@ context from the rows above it and each band's model learns from its own blocks 
 costs 0.07 to 0.6 % of the image's archive, for 1.3 to 2 times the speed on four CPUs and 15
 to 30 % more peak memory (version 101's paragraph above has the numbers). An image that takes
 a kept image's blocks or offsets as context, is stitched to the parts before it, is cut or has
-gaps, or whose luma takes the match model, is coded whole as before; `-t 1` codes the second
-band after the first, to the same archive. `d` takes no `-b`: the archive says, and one made
+gaps, or whose luma takes the match model, is coded whole as before; a band or a band's
+chroma that finds no thread left (`-t N` of fewer than 4) is coded after the part beside it,
+and `-t 1` codes the second band after the first, to the same archive. `d` takes no `-b`: the archive says, and one made
 without `-b` is version 100's but for its version byte.
 
 `-r RAW` (version 79) writes the bytes pjpg has no model of its own for to a second file,

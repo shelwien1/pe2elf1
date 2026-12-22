@@ -207,8 +207,9 @@ static void pool_again(Pool& pl) {
     }
 }
 // Does the jobs in threads, nthr at most (this one among them); a thread
-// that cannot be made leaves its share to the others, and those that ran
-// short of memory beside others are done again alone (pool_again())
+// that finds none of thr_free's left (thr.inc), or cannot be made, leaves
+// its share to the others, and those that ran short of memory beside
+// others are done again alone (pool_again())
 static void pool_run(Pool& pl, int nthr) {
   const size_t kStack = (size_t)8 << 20;  // (as the main thread's: Makefile)
   const int nt = (int)Min((size_t)Max(nthr, 1), pl.njobs) - 1;
@@ -640,9 +641,9 @@ static int usage() {
       "  pjpg c [-v] [-s] [-b] [-y] [-t N] [-r RAW] IN OUT  compress\n"
       "  pjpg d [-v] [-t N] [-r RAW] IN OUT                 decompress\n"
       "  pjpg t [-v] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare\n"
-      "  -t N: the threads a segmented archive (an input of 8 MB or more) takes\n"
-      "        (default: one per CPU, 8 at most; the archive is the same for any N);\n"
-      "        -t 1 also codes a colour image's chroma after its luma, not beside it\n"
+      "  -t N: the threads pjpg runs at most (default: one per CPU, 8 at most;\n"
+      "        the archive is the same for any N): the segments of an input of\n"
+      "        8 MB or more, a colour image's chroma beside its luma, -b's halves\n"
       "  -s:   no segments: one archive, in one run (a burst of photographs\n"
       "        then keeps each one's context: smaller, slower)\n"
       "  -b:   a large image (2^17 blocks or more: 5.6 MP at 4:2:0) coded in two\n"
@@ -689,7 +690,7 @@ static int main1(int argc, char** argv) {
     } else
       return usage();
   }
-  pj_split_thr = nthr > 1;  // (a split part's chroma in a thread: jmodel.inc)
+  thr_free = nthr - 1;      // (the threads beside this one: thr.inc)
   tc_shared(nthr > 1);      // (cmbase.inc)
   const char *fin = nullptr, *fout = nullptr;
   if (mode == 'a') {

@@ -6,32 +6,59 @@
 
 namespace pjpg_fw {
 
-// a thread running fn(arg), joined by join() (false from start(): none
-// could be made, and the caller does the work itself)
+// the threads that may run beside the main one (-t N: N - 1): a segment's
+// (pjpg.cpp's pool_run()), a split part's chroma's and -b's second half's
+// (JModel) each take one where one is left, and give it back as it ends
+// (Thread::start()); with none left, the thread that would start it does
+// the work itself (the archive the same: -t 1 runs none)
+static int thr_free = 0;
+static bool thr_take() {
+  int v = __atomic_load_n(&thr_free, __ATOMIC_RELAXED);
+  while (v > 0)
+    if (__atomic_compare_exchange_n(&thr_free, &v, v - 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return true;
+  return false;
+}
+static void thr_give() { __atomic_fetch_add(&thr_free, 1, __ATOMIC_ACQ_REL); }
+
+// a thread running fn(arg), joined by join(), if one of thr_free's is left
+// (false from start(): none, or none could be made, and the caller does
+// the work itself)
 struct Thread {
-#ifdef _WIN32
-  HANDLE h;
   void* (*fn)(void*);
   void* arg;
-  static DWORD WINAPI tramp(LPVOID a) {
-    Thread* t = (Thread*)a;
+  static void run(Thread* t) {
     t->fn(t->arg);
+    thr_give();
+  }
+#ifdef _WIN32
+  HANDLE h;
+  static DWORD WINAPI tramp(LPVOID a) {
+    run((Thread*)a);
     return 0;
   }
   bool start(void* (*f)(void*), void* a, size_t stack) {
+    if (!thr_take()) return false;
     fn = f, arg = a;
     h = CreateThread(nullptr, stack, tramp, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    if (!h) thr_give();
     return h != nullptr;
   }
   void join() { WaitForSingleObject(h, INFINITE), CloseHandle(h); }
 #else
   pthread_t t;
+  static void* tramp(void* a) {
+    run((Thread*)a);
+    return nullptr;
+  }
   bool start(void* (*f)(void*), void* a, size_t stack) {
+    if (!thr_take()) return false;
+    fn = f, arg = a;
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, stack);
-    const bool ok = !pthread_create(&t, &at, f, a);
+    const bool ok = !pthread_create(&t, &at, tramp, this);
     pthread_attr_destroy(&at);
+    if (!ok) thr_give();
     return ok;
   }
   void join() { pthread_join(t, nullptr); }

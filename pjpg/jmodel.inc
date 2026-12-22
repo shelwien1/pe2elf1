@@ -801,9 +801,6 @@ static INLINE i64 ll_weight(u32 r) {
   const i64 w = d <= 16 ? t << (16 - d) : d - 16 < 40 ? t >> (d - 16) : 0;
   return w ? w : 1;
 }
-// (version 77) whether a split part's chroma planes are coded in a thread
-// of their own (JModel::split_planes(); -t 1: not)
-static bool pj_split_thr = true;
 // (version 101) -b: a large part coded in two bands, each beside the other
 // (JModel::band_planes(); the archive's level flag kLevelBands)
 static bool pj_bands = false;
@@ -5075,20 +5072,20 @@ struct JModel : Model<f_DEC, LV> {
   }
   // (version 77) a split part's planes: the luma by this state, through
   // lrc_, the chroma by cw_ (its own families, fits, errors and trials),
-  // through its own coder, in a thread (pj_split_thr: -t 1 none; or none
-  // could be made: after the luma), each row of blocks after the luma rows
-  // it reads (gate_). The two coders' streams are in memory, and in the
-  // run's: each one's length (5 bytes as they are), then each one's bytes,
-  // compressing after both are coded, decompressing read before either is.
-  // Compressing, an 8 MP 4:4:4 photograph at quality 99 took 9.9 s
-  // instead of 12.2 (its Cr plane, after Cb, coded alone), a 1 MP one
-  // 0.96 instead of 1.39, a 12.6 MP 4:2:0 one 2.3 instead of 2.7; 1 and
-  // 2 MP 4:2:0 ones 7 to 17 % faster, their archives up to 0.07 % larger
-  // (56 photographs: those of 16384 chroma blocks or more split 0.007 %
-  // larger, 8192 0.009 %). (Cb's and Cr's rows in turn, each after the
-  // luma rows it reads, took 7.6 s for the first, but 0.13 % more of the
-  // 56: the chroma contexts are both planes', and learn Cr best after all
-  // of Cb.)
+  // through its own coder, in a thread (none left of thr_free's, as with
+  // -t 1, or none could be made: after the luma), each row of blocks after
+  // the luma rows it reads (gate_). The two coders' streams are in memory,
+  // and in the run's: each one's length (5 bytes as they are), then each
+  // one's bytes, compressing after both are coded, decompressing read
+  // before either is. Compressing, an 8 MP 4:4:4 photograph at quality 99
+  // took 9.9 s instead of 12.2 (its Cr plane, after Cb, coded alone), a
+  // 1 MP one 0.96 instead of 1.39, a 12.6 MP 4:2:0 one 2.3 instead of 2.7;
+  // 1 and 2 MP 4:2:0 ones 7 to 17 % faster, their archives up to 0.07 %
+  // larger (56 photographs: those of 16384 chroma blocks or more split
+  // 0.007 % larger, 8192 0.009 %). (Cb's and Cr's rows in turn, each after
+  // the luma rows it reads, took 7.6 s for the first, but 0.13 % more of
+  // the 56: the chroma contexts are both planes', and learn Cr best after
+  // all of Cb.)
   static const u64 kSplitMin = 8192;
   void split_planes(int prec, int keep) {
     if (!cw_) cw_new();
@@ -5142,12 +5139,10 @@ struct JModel : Model<f_DEC, LV> {
     }
     this->rewire(lrc_);
     thr_on_ = false;
-    if (pj_split_thr) {
-      gs_.open();
-      gate_ = cw_->gate_ = &gs_;
-      thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);  // (as the main thread's: Makefile)
-      if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
-    }
+    gs_.open();
+    gate_ = cw_->gate_ = &gs_;
+    thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);  // (as the main thread's: Makefile)
+    if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
     code_plane(prec, 0, keep);
     err_pop(t);
     if (thr_on_) {
@@ -5268,12 +5263,10 @@ struct JModel : Model<f_DEC, LV> {
     }
     err_push(t);
     thr_on_ = false;
-    if (pj_split_thr) {
-      gs_.open();
-      gate_ = cw_->gate_ = &gs_;
-      thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);
-      if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
-    }
+    gs_.open();
+    gate_ = cw_->gate_ = &gs_;
+    thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);
+    if (!thr_on_) gate_ = cw_->gate_ = nullptr, gs_.close();
     code_plane(prec, 0, keep);
     err_pop(t);
     if (thr_on_) {
@@ -5394,9 +5387,9 @@ struct JModel : Model<f_DEC, LV> {
     B->halt_ = &bhalt_;
     if (sp) B->cw_->halt_ = &bhalt_;
     B->bw_prec_ = prec, B->bw_keep_ = keep, B->bw_err_ = 0;
-    if (pj_split_thr) bon = bthr_.start(band_run, B, (sz)8 << 20);
+    bon = bthr_.start(band_run, B, (sz)8 << 20);
     thr_on_ = false;
-    if (sp && pj_split_thr) {
+    if (sp) {
       gs_.open();
       gate_ = cw_->gate_ = &gs_;
       thr_on_ = thr_.start(cw_run, cw_, (sz)8 << 20);
