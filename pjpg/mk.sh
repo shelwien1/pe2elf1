@@ -14,7 +14,7 @@
 #                             bytes, and decompress it again
 #      ./mk.sh dump DIR FILE...
 #                             what each family codes, a directory of dumps per
-#                             file in DIR (built with -DH264P_DUMP; fam.inc)
+#                             file in DIR (built with -DPJPG_DUMP; fam.inc)
 #      ./mk.sh famtune        ./famtune against the tuning tables (IDX/famtune.cpp)
 #      ./mk.sh prior [+]ROUNDS FILE...
 #                             the trained start, in ROUNDS rounds: each file
@@ -188,7 +188,7 @@ case "${1:-}" in
     shift 2
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"; cleanup' EXIT
-    build "$tmp/pjpg" -DH264P_DUMP
+    build "$tmp/pjpg" -DPJPG_DUMP
     mkdir -p "$dir"
     n=0
     for s in "$@"; do
@@ -196,7 +196,7 @@ case "${1:-}" in
       d=$dir/$(printf 's%03d' $n)
       rm -rf "$d"
       mkdir -p "$d"
-      H264P_DUMP=$d "$tmp/pjpg" c "$s" "$tmp/c" 2>/dev/null
+      PJPG_DUMP=$d "$tmp/pjpg" c "$s" "$tmp/c" 2>/dev/null
       n=$((n + 1))
     done
     echo "mk.sh: dumps of $n files in $dir"

@@ -424,7 +424,7 @@ struct JScaler {
 static INLINE i32 j_row_sad(const i16* r, const i16* u, const i16* d, int n, i32 w00, i32 w01, i32 w10, i32 w11) {
   i32 s = 0;
   int x = 0;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   // (sixteen at a time: each pixel's pair with the next interleaved,
   // weighed by _mm256_madd_epi16; r's paired with 0, by 16)
   const __m256i wu = _mm256_set1_epi32((w01 << 16) | (u16)w00), wd = _mm256_set1_epi32((w11 << 16) | (u16)w10);
@@ -501,7 +501,7 @@ static void j_motion(const i16* cur, const i16* old, int W, int H, int& dx, int&
         return q_abs(16 * (i32)r[x] - o);
       };
       int x = x0;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
       if constexpr (sizeof *p == 2 && sizeof *q == 2)
         if (st == 2) {
           // (pixels: eight at a time, from 16 of each row, their pairs'
@@ -1598,11 +1598,11 @@ struct JModel : Model<f_DEC, LV> {
   // coder of its own, its base
   void cw_new() {
     cw_ = (JModel*)tc_map(sizeof(JModel), "the chroma planes' model");
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
     tc_dump_sfx = ".c";
 #endif
     cw_->Init();
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
     tc_dump_sfx = "";
 #endif
     cw_->cw_is_ = true;
@@ -2007,7 +2007,7 @@ struct JModel : Model<f_DEC, LV> {
     }
     return s;
   }
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   // (the compressor's) where no pixel's nor the block's magnitude is above 8191, the squared errors
   // of the windows at columns x[0] to x[7] of the row r from a row of the block's (b, in both
   // halves), in 16 bits, two windows a register (each below 2^31), added to a's (the row before's:
@@ -2083,7 +2083,7 @@ struct JModel : Model<f_DEC, LV> {
         r >>= 1;
     return r;
   }
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   // (mt_irow()'s) the errors of the row r of sixteen windows, from the row of the block's pixels b
   // (each as 16 lanes): lo, hi of windows 0 to 3 and 8 to 11, 4 to 7 and 12 to 15
   static INLINE void mt_irow16(const i16* r, const __m256i* b, __m256i& lo, __m256i& hi) {
@@ -2109,7 +2109,7 @@ struct JModel : Model<f_DEC, LV> {
   // sixteens, the windows after them each in e (best or more where its mean is outside)
   static int mt_irow(const i16* px, const i32* bp, const i16* bw, int x0, int x1, int y0, int W, u64 best, const int* ro, u64* e, const i16* wm, int mlo, int mhi, u8* gk, bool sm) {
     int x = x0;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     const __m256i wlo = _mm256_set1_epi16((short)mlo), whi = _mm256_set1_epi16((short)mhi);
     const bool b32 = best < ((u64)1 << 31);
     const __m256i bv32 = _mm256_set1_epi32(b32 ? (int)best : 0);
@@ -2296,7 +2296,7 @@ struct JModel : Model<f_DEC, LV> {
     i16 bq[64];
     for (int i = 0; i < 64; i++) bq[i] = (i16)bp[ro[i >> 3] * 8 + (i & 7)];
     alignas(32) i16 bw[64 * 16];
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     if (sm)
       for (int i = 0; i < 64; i++) _mm256_store_si256((__m256i*)(bw + 16 * i), _mm256_set1_epi16(bq[i]));
 #endif
@@ -2360,7 +2360,7 @@ struct JModel : Model<f_DEC, LV> {
       if (X16 && yy < by * 8 - kIbcNF) {
         // (xs[i] <= xhi: the rows' xhi is W - 8 or bx * 8 + XR, xs
         // within both)
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
         if (sm) {
           // (in xs's order eight windows' first row at once, then, where any
           // is below best, their second, xs made a multiple of eight long with
@@ -3566,7 +3566,7 @@ struct JModel : Model<f_DEC, LV> {
             for (int x = 0; x < kw; x++) kt[y * kw + x] = b[(sz)q_clamp(v0 + y + cy - 6, 0, h4 - 1) * w4 + q_clamp(u0 + x + cx - 6, 0, w4 - 1)];
           i64 ms = -1;
           int qx = cx, qy = cy;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
           // (a row of 13 offsets at a time, in lanes, every sum whole: one
           // past ms, stopped or not, is not taken; a lane's under 2^28)
           for (int x = 0; x < 8; x++) kt[(nv + 12) * kw + x] = 0;
@@ -6860,7 +6860,7 @@ struct JModel : Model<f_DEC, LV> {
           // (X - co, X - 2 co, ...), for the first LL_NP predictions
           const int nb = cr && !mosaic ? i : 0;
           const u16* lb[3] = {ec + (X - co) * LL_NE, ec + (X - 2 * co) * LL_NE, ec + (X - 3 * co) * LL_NE};
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
           // (eight at once; errs[] read to np only)
           const __m256i ka = _mm256_set1_epi32((i32)lka), kb = _mm256_set1_epi32((i32)lkb), kn = _mm256_set1_epi32((i32)lkbn[nb]);
           const __m256i io = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
@@ -7207,7 +7207,7 @@ struct JModel : Model<f_DEC, LV> {
             bc->ea += (i32)q_abs(v8 - pb) - (bc->ea >> LL_BCG);
             bc->eb += (i32)q_abs(v8 - pc) - (bc->eb >> LL_BCG);
           }
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
           {
             // (eight at once; dp[] and errs[] to np only)
             const __m256i vv = _mm256_set1_epi32(v8), cap = _mm256_set1_epi32(1 << 20);

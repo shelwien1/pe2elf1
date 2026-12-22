@@ -4,7 +4,7 @@
 // Plain data, as the rest: open() and close() in place of a constructor
 // and a destructor.
 
-namespace h264p {
+namespace pjpg_fw {
 
 // a thread running fn(arg), joined by join() (false from start(): none
 // could be made, and the caller does the work itself)
@@ -83,4 +83,4 @@ struct Gate {
   }
 };
 
-}  // namespace h264p
+}  // namespace pjpg_fw

@@ -41,7 +41,7 @@
 //
 // (Included by pjpg.inc and IDX/famtune.cpp after fam.inc.)
 
-namespace h264p {
+namespace pjpg_fw {
 
 //  A counter: P(0) in bits 0-15, the count in 16-23 (0: not yet updated,
 //  P and Q then 1/2), Q in 24-31
@@ -77,7 +77,7 @@ static INLINE void bm_touch(void *p) {
 //  Slot s for the tag t: as it was if it holds t, else from zero (without
 //  a branch: whether it does is seldom foreseen)
 static INLINE void bm_claim(u32 *s, u32 t) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   const __m256i keep = _mm256_set1_epi32(-(int)(s[0] == t));
   _mm256_store_si256((__m256i *)s, _mm256_and_si256(_mm256_load_si256((const __m256i *)s), keep));
   _mm256_store_si256((__m256i *)(s + 8), _mm256_and_si256(_mm256_load_si256((const __m256i *)(s + 8)), keep));
@@ -169,7 +169,7 @@ template <int f_DEC, class C> struct bm_fam {
   static constexpr int kSlotX = -1, kSlotMin = 14, kSlotMax = 17, kTSkip = 32, kCSkip = 96;
   static constexpr int W0 = (1 << 16) / NIN, WF0 = (1 << 16) / 4;
   tc_rc<f_DEC> *rc;
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
   tc_dump dump_;
 #endif
   int prp;          // the match model's prediction of P(0), -1 none
@@ -201,7 +201,7 @@ template <int f_DEC, class C> struct bm_fam {
   u32 rm, rw, rs, rf;    // the rows' bases: context * 256
   const int *lrc, *lfc;  // the mixers' rates by count, the final one's (select(): on noise or not)
   int lrt[2][CM_AMAX + 1], lft[2][CM_AMAX + 1];
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   //  a node's inputs: its counters (0-7, and 8 and 9 in lanes 0 and 1), and
   //  the mixers' inputs 0-7 and 8-13 (lanes 0-5), the Ps stretched and the
   //  Qs; pre[ps] this node's if pv, made at the node before
@@ -236,7 +236,7 @@ template <int f_DEC, class C> struct bm_fam {
   }
 #endif
   void Init() {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     pv = ps = 0;
 #endif
     for(int k = 0; k < NC; k++)
@@ -248,7 +248,7 @@ template <int f_DEC, class C> struct bm_fam {
     C1 = C2 = C3 = CF = nullptr;
     A2 = nullptr;
     prp = -1, prpa = nullptr, hint = -1, hs = 0;
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
   }
@@ -268,7 +268,7 @@ template <int f_DEC, class C> struct bm_fam {
       tc_unmap(A2, nA2 * BM_AQ * 4);
       W1 = nullptr;
     }
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
     dump_.Quit();
 #endif
   }
@@ -417,7 +417,7 @@ template <int f_DEC, class C> struct bm_fam {
     rows(1, 1);
     for(int k = 0; k < NC; k++)
       claim(k, cs[k], 0);
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     pv = 0;
 #endif
   }
@@ -461,7 +461,7 @@ template <int f_DEC, class C> struct bm_fam {
     const int n = *cnt;
     *cnt = (u8)(n + (n < CM_AMAX));
     const int e = (er * lr[n]) >> 6;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     const __m256i ve = _mm256_set1_epi32(e), lo = _mm256_set1_epi32(-BM_WLIM), hi = _mm256_set1_epi32(BM_WLIM);
     for(int i = 0; i < 16; i += 8) {
       const __m256i d = _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_load_si256((const __m256i *)(x + i)), ve), 10);
@@ -494,7 +494,7 @@ template <int f_DEC, class C> struct bm_fam {
     alignas(32) u32 v[16];
     alignas(32) int x[NIN];
     const int sp = prp >= 0 ? cm_stretch(prp) : 0;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     //  (this node's inputs made at the node before, or now; then its
     //  children's, decoding both, so that they are on their way while this
     //  node's bit is worked out)
@@ -526,7 +526,7 @@ template <int f_DEC, class C> struct bm_fam {
     //  (a row of mixer 3 not yet trained is zeros: written as such, its
     //  page's first access is a write)
     if(!C3[rs + pn]) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
       _mm256_store_si256((__m256i *)r3, _mm256_setzero_si256());
       _mm256_store_si256((__m256i *)(r3 + 8), _mm256_setzero_si256());
 #else
@@ -537,7 +537,7 @@ template <int f_DEC, class C> struct bm_fam {
     //  the three mixers, then the final one of their outputs and the bias
     alignas(16) int xf[4];
     int zf;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     {
       const __m256i x0 = _mm256_load_si256((const __m256i *)x), x1 = _mm256_load_si256((const __m256i *)(x + 8));
       const __m256i w0 = _mm256_set1_epi32(W0);
@@ -568,7 +568,7 @@ template <int f_DEC, class C> struct bm_fam {
     if(C::bw < 16)
       pf = bm_clampp((C::bw * pm + (16 - C::bw) * ap2.pp(zf, rf + pn) + 8) >> 4);
     b = tc_bit(rc, pf, b);
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     ps = ENC ? 0 : b;
 #endif
     //  (the mixers learn only from a final error over kTSkip: on data
@@ -583,7 +583,7 @@ template <int f_DEC, class C> struct bm_fam {
       const int n = *cf;
       *cf = (u8)(n + (n < CM_AMAX));
       const int e = (ef * lfc[n]) >> 6;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
       const __m128i dw = _mm_srai_epi32(_mm_mullo_epi32(_mm_load_si128((const __m128i *)xf), _mm_set1_epi32(e)), 10);
       const __m128i nw = _mm_add_epi32(_mm_load_si128((const __m128i *)rf4), dw);
       _mm_store_si128((__m128i *)rf4, _mm_max_epi32(_mm_min_epi32(nw, _mm_set1_epi32(BM_WLIM)), _mm_set1_epi32(-BM_WLIM)));
@@ -596,7 +596,7 @@ template <int f_DEC, class C> struct bm_fam {
     //  (the counters likewise, over kCSkip: a context that the model
     //  foresees well enough is left as it is)
     if(ef > kCSkip || ef < -kCSkip) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     //  (bm_upd, eight counters at a time)
     for(int j = 0; j < 2; j++) {
       const __m256i m16 = _mm256_set1_epi32(0xFFFF), m8 = _mm256_set1_epi32(255), z = _mm256_setzero_si256();
@@ -647,4 +647,4 @@ template <int f_DEC, class C> struct tc_fam_of<f_DEC, C, true> {
   typedef bm_fam<f_DEC, C> type;
 };
 
-}  // namespace h264p
+}  // namespace pjpg_fw

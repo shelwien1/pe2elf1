@@ -1,13 +1,13 @@
 // The binary range coder of oggcomp (balrogg-P-hash rc.inc): 15-bit
 // probabilities, 64-bit low with carry propagation -- oggcomp's options as
-// h264p has them: no carryless mode, eight bytes of low. The flush writes
+// pjpg has them: no carryless mode, eight bytes of low. The flush writes
 // low but the 0xFF bytes it ends with, which the decoder reads past the end
 // (rcio.inc, at most LOWBYTES of them): it reads the bytes the coder wrote
 // to the last and none left (d checks that, so that a stream with bytes
 // after it fails, and one cut short by more than those reads too far). The
 // byte I/O is the template base RC_IO_BASE, defined before inclusion.
 
-namespace h264p {
+namespace pjpg_fw {
 
 #ifndef RC_IO_BASE
 #error "rc.inc: name the byte I/O as RC_IO_BASE before including it"
@@ -172,4 +172,4 @@ template <int f_DEC> struct Rangecoder : RC_IO_BASE<Rangecoder<f_DEC>> {
 };
 #undef RC_BSR64
 
-}  // namespace h264p
+}  // namespace pjpg_fw

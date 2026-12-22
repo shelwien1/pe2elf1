@@ -1,4 +1,4 @@
-# opt.pl -- parameter optimizer for ttfcomp's model (h264p's, from oggcomp's).
+# opt.pl -- parameter optimizer for ttfcomp's model (pjpg's, from oggcomp's).
 #
 # Flips the bits of the "!MAP!" pattern strings the tuning build embeds in the
 # executable, keeping whatever shrinks the corpus.  It does not parse or rebuild

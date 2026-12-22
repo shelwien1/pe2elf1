@@ -1,6 +1,6 @@
 // famcfg.inc -- the configuration class of one family at one level: every
 // constant tc_fam<f_DEC, C> reads, wrapped from the family's generated
-// headers (h264p_levels.md section 7).
+// headers (the origin codec's notes on levels, section 7).
 //
 // Included at the end of each family's MOD/l<L>/<family>_p.inc, from the
 // level's template of its families (IDX/l<L>/family.inc), which states the

@@ -14,7 +14,7 @@
 // to traps (err.inc), and the parameters come from a class (the template
 // argument C) whose constants the shipping build folds into the code.
 
-namespace h264p {
+namespace pjpg_fw {
 
 constexpr int TC_MIXN = 24;
 constexpr int TC_NODE = 13;
@@ -116,8 +116,8 @@ template <int f_DEC> static INLINE int tc_bit(tc_rc<f_DEC> *rc, int p, int bit) 
 }
 
 //  The dump (IDX/famtune.cpp): what each family is asked to code as the
-//  compressor runs, written by a build with H264P_DUMP to
-//  $H264P_DUMP/<family>.dump -- R where a stream starts, then the
+//  compressor runs, written by a build with PJPG_DUMP to
+//  $PJPG_DUMP/<family>.dump -- R where a stream starts, then the
 //  variables of each value (M, at make()), each select() (S), and each
 //  decision with what reaches it from outside the family: the outside
 //  prediction and the hint's state (B a decision of bit_x(); m a mantissa
@@ -144,7 +144,7 @@ static INLINE i64 tc_dump_get(const char *&p, const char *e) {
   }
   return (i64)(u >> 1) ^ -(i64)(u & 1);
 }
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
 //  (version 77: the chroma planes' state's families, ".c": their own files)
 static thread_local const char *tc_dump_sfx = "";
 //  (each family's own, for each model: R as its model starts; none for a
@@ -155,7 +155,7 @@ struct tc_dump {
   void Init(const char *fam) {
     f = nullptr;
     start = 0;
-    const char *dir = getenv("H264P_DUMP");
+    const char *dir = getenv("PJPG_DUMP");
     if(!fam || !dir || !*dir)
       return;
     size_t n = strlen(dir) + strlen(fam) + strlen(tc_dump_sfx) + 8;
@@ -258,7 +258,7 @@ static INLINE int tc_sp(const cm_cnt2 &c) { return cm_stretch(c.P()); }
 static INLINE int tc_sq(const cm_cnt2 &c) { return cm_stretch(c.Q()); }
 static INLINE int tc_sp(const cm_cnt2s &c) { return c.sp; }
 static INLINE int tc_sq(const cm_cnt2s &c) { return c.sq; }
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
 //  The same of four counters at once (four false: two, the upper lanes 0),
 //  as the 32-bit lanes P and Q of each in turn (v: P and Q so)
 static INLINE __m256i tc_st4(cm_cnt2 *const *, bool, __m256i v) {
@@ -313,7 +313,7 @@ template <int f_DEC, class C> struct tc_fam {
   static constexpr bool kOwn = false;  // (its tables the template's: wire())
   typedef typename C::Cnt Cnt;  // cm_cnt2, or cm_cnt2s
   tc_rc<f_DEC> *rc;  // the coder of the model it belongs to
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
   tc_dump dump_;
 #endif
   Cnt *cnt[NC];  // the counters' tables: A-E, H-L, the first NC
@@ -386,7 +386,7 @@ template <int f_DEC, class C> struct tc_fam {
     for(int i = 0; i < 4; i++)
       snap_[i] = nullptr;
 #endif
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
   }
@@ -412,7 +412,7 @@ template <int f_DEC, class C> struct tc_fam {
     Z.Quit();
     ZM.Quit();
     unslot();
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
     dump_.Quit();
 #endif
   }
@@ -832,7 +832,7 @@ template <int f_DEC, class C> struct tc_fam {
   //  and cnt_update reads them, both where cn_v, but GCC at -O3 with AVX2
   //  cannot tell that the coding in between leaves cn_v as it was. Reading
   //  cn_v once instead, so that it could, ran 0.05% more instructions at -1
-  //  and measured up to 3% slower there: h264p_review.md, A8.)
+  //  and measured up to 3% slower there: the origin codec's review, A8.)
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
@@ -843,7 +843,7 @@ template <int f_DEC, class C> struct tc_fam {
   struct CntRows {
     Cnt *cp[NC];
     Cnt cn[NC];
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     __m256i cv[(NC + 3) / 4], st[(NC + 3) / 4];
 #endif
   };
@@ -892,7 +892,7 @@ template <int f_DEC, class C> struct tc_fam {
   INLINE int cnt_inputs(CntRows &r) {
     int pa;
     constexpr int NV = (NC + 3) / 4;  // the counters' vectors: four in each, the last two or four
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     //  (cn_v: the counters all at once, as 64-bit lanes p, t, q and the next
     //  counter's p, cm_cnt2s's own P stretched, four to a vector; their
     //  probabilities as 32-bit lanes, P and Q of each in turn)
@@ -929,7 +929,7 @@ template <int f_DEC, class C> struct tc_fam {
   //  the mixers' inputs, the counters' and the four more, packed
   INLINE void mix_inputs(const CntRows &r, int x20, int x21, int x23, cm_x16<NIN> &xp) {
     (void)r;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     if(cn_v) {
       //  the 32-bit lanes in vectors of 8: the counters', then the four
       //  more (after the last two counters' where their count is not a
@@ -962,7 +962,7 @@ template <int f_DEC, class C> struct tc_fam {
   //  the mixing, the bit coded with it, and the mixers and APMs trained
   INLINE int mix_code(int node, int b, const cm_x16<NIN> &xp) {
     (void)xp;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     const cm_x16<NIN> *xq = &xp;
 #else
     const cm_x16<NIN> *xq = nullptr;
@@ -972,7 +972,7 @@ template <int f_DEC, class C> struct tc_fam {
     if(C::NMIX > 1) {
       const int f0 = cm_stretch(mx.mix(bm + pn, mx.x, xq)), f1 = cm_stretch(mx2.mix(bw2 + pn, mx.x, xq)),
                 f2 = cm_stretch(mx3.mix(rs(node), mx.x, xq));
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
       //  (the four by one store, which mxf's load of them reads)
       _mm_storeu_si128((__m128i *)mxf.x, _mm_setr_epi32(f0, f1, f2, 256));
 #else
@@ -1009,7 +1009,7 @@ template <int f_DEC, class C> struct tc_fam {
   //  the counters, trained
   INLINE void cnt_update(CntRows &r, int b) {
     constexpr int NV = (NC + 3) / 4;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     if(cn_v) {
       // as cm_cnt2::upd, each counter's q through its p's arithmetic with
       // the rate 8192 / 65536; written back in the order of the arrays,
@@ -1144,4 +1144,4 @@ template <int f_DEC, class C> struct tc_fam {
   }
 };
 
-}  // namespace h264p
+}  // namespace pjpg_fw

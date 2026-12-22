@@ -149,7 +149,7 @@ enum { JS_ZERO = 0, JS_SIGN = 1, JS_EXP = 2, JS_M1 = 10, JS_M2 = 11, JS_M3 = 14 
 // (N a multiple of 8; the AVX2 path gives the same sums lane by lane)
 template <int N>
 static INLINE i32 jv_dot(const i32* w, const i32* x) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   __m256i s = _mm256_setzero_si256();
   for (int i = 0; i < N; i += 8) {
     __m256i p = _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(w + i)), _mm256_loadu_si256((const __m256i*)(x + i)));
@@ -171,7 +171,7 @@ static INLINE void jv_train(i32* w, const i32* x, i32 d, u32 bit, i32 lr) {
   // (rounded: a floor's half step down, at every update, drove the weights
   // down where the steps are small; version 71)
   i32 e = (err * lr + 8192) >> 14;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   const __m256i ve = _mm256_set1_epi32(e), hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), vr = _mm256_set1_epi32(512);
   for (int i = 0; i < N; i += 8) {
     __m256i u = _mm256_srai_epi32(_mm256_add_epi32(_mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(x + i)), ve), vr), 10);
@@ -188,7 +188,7 @@ static INLINE void jv_train(i32* w, const i32* x, i32 d, u32 bit, i32 lr) {
 // and the four sums reduced together (the same sums: wrapping additions
 // in another order)
 static INLINE void jv_dot4(i32* const* w, const i32* x, i32* y) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   __m256i s[4];
   for (int k = 0; k < 4; k++) s[k] = _mm256_setzero_si256();
   for (int i = 0; i < JV_NIN; i += 8) {
@@ -205,7 +205,7 @@ static INLINE void jv_dot4(i32* const* w, const i32* x, i32* y) {
 #endif
 }
 static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit, i32 lr) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   __m256i ve[4];
   for (int k = 0; k < 4; k++) ve[k] = _mm256_set1_epi32(((((i32)bit << 16) - (i32)jv_squash(y[k])) * lr + 8192) >> 14);
   const __m256i hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), vr = _mm256_set1_epi32(512);
@@ -294,7 +294,7 @@ struct jv_fam {
   u32* dirm;
   sz dirn;
   u32 pkm;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   // the counters by gathers: where the tables lie from gbase allows (vg)
   bool vg;
   u32* gbase;
@@ -376,7 +376,7 @@ struct jv_fam {
   static constexpr int FULL = jv_full<typename C::V>::m, START = jv_full<typename C::V>::s,
                        PARAM = jv_full<typename C::V>::par, HDC = jv_full<typename C::V>::dc;
   u16 lp[16 * 16];  // P(0) of a mantissa bit below the FULL, by exponent and place
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
   // (the dump, IDX/famtune.cpp: R as the model starts, C a cap(), L a
   // boost(), M the variables of a value at make_select(), V a value() and
   // what it is given)
@@ -402,7 +402,7 @@ struct jv_fam {
     for (int i = 0; i < JV_NIN; i++) x[i] = 0;
     for (int i = 0; i < 16; i++) hb[i] = (u8)C::hc[i];
     for (int i = 0; i < 16 * 16; i++) lp[i] = 32768;
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
     dump_.Init(ENC ? C::name() : nullptr);
 #endif
   }
@@ -412,7 +412,7 @@ struct jv_fam {
     for (int i = 0; i < 16; i++) hb[i] = (u8)(C::kc[i] > ((sz)1 << bits) ? bits : C::hc[i]);
   }
   void Quit() {
-#ifdef H264P_DUMP
+#ifdef PJPG_DUMP
     dump_.Quit();
 #endif
 #ifdef PJ_PRIOR_DUMP
@@ -467,7 +467,7 @@ struct jv_fam {
       dir[i] = pkm >> i & 1 ? dirm + o : nullptr, nsl[i] = 0;
       if (pkm >> i & 1) o += C::kc[i];
     }
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     gbase = tab[0];
     vg = true;
     for (int i = 0; i < 16; i++) {
@@ -623,7 +623,7 @@ struct jv_fam {
       }
       row[i] = tab[i] + (sz)r * 16;
       __builtin_prefetch(row[i]);
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
       roff[i] = (i32)(row[i] - gbase);
 #endif
     }
@@ -633,7 +633,7 @@ struct jv_fam {
     ar0 = (sz)X.s[0] * 16, ar1 = (sz)X.s[1] * 16;
   }
 
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   // jv_upd() of 8 counters (e: their states, unxor'ed), into o
   static INLINE void vupd(__m256i e, u32 bit, u32* o) {
     const __m256i m10 = _mm256_set1_epi32(1023), lim = _mm256_set1_epi32(C::lim);
@@ -667,7 +667,7 @@ struct jv_fam {
     const int B1 = K == 0 ? C::bz1 : K == 1 ? C::bs1 : K == 2 ? C::be1 : C::bm1;
     const int B2 = K == 0 ? C::bz2 : K == 1 ? C::bs2 : K == 2 ? C::be2 : C::bm2;
     const int B3 = 16 - B0 - B1 - B2 > 0 ? 16 - B0 - B1 - B2 : 0;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     if (vg) {
       const __m256i vn = _mm256_set1_epi32(n), X = _mm256_set1_epi32((int)JV_X1);
       ve0 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)roff), vn), 4), X);
@@ -677,7 +677,7 @@ struct jv_fam {
     } else
 #endif
       for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     // (x[16..19] by one store, which the mixers' loads of them read)
     _mm_storeu_si128((__m128i*)(x + 16), _mm_setr_epi32(jv_stretch(jv_p16(*dc, dcx)), 256, pin, pin2));
 #else
@@ -714,7 +714,7 @@ struct jv_fam {
       u32 p12 = (65536 - p) >> 4;
       cost += pj_cost12[b ? 4096 - p12 : p12];
     }
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     if (vg) {
       alignas(32) u32 o[16];
       vupd(ve0, b, o), vupd(ve1, b, o + 8);

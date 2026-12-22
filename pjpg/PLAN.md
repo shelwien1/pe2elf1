@@ -185,7 +185,7 @@ Names stay compatible with the tools: `Prefix H3_<family>`, variables `H_<family
 `ftune.py` (name pattern `H\d+_([a-z0-9]+)_`) then work as they are.
 
 Namespaces: the parser stays global as in jpegdet (`struct pjpg0`, `struct pjpg`), the
-framework stays in `h264p`, the codec is in `pj` with `using namespace h264p`.
+framework stays in `pjpg_fw`, the codec is in `pj` with `using namespace pjpg_fw`.
 
 ## 3. Build
 
@@ -207,7 +207,7 @@ build needs only a C++ compiler.
 | `release` | `fsm`, `mod`, compile `pjpg` |
 | `tuning` | IDX step with `Const 0`, UseNew 1 (`!MAP!` patterns in the binary), compile `pjpg-tune` |
 | `check [FILE...]` | build tuning, release, release without AVX2; compress each file with all three; outputs must be byte-identical; decompress and compare |
-| `dump DIR FILE...` | build with `-DH264P_DUMP`, write family dumps |
+| `dump DIR FILE...` | build with `-DPJPG_DUMP`, write family dumps |
 | `famtune` | build `IDX/famtune.cpp` against the tuning tables |
 | `tables` | build `tools/gentab` with the host compiler and rewrite `tables.inc`; run only when a table's definition changes |
 | `ref` | test build with the floating-point reference fits (`-DPJ_REF_FLOAT`, section 7.10) |

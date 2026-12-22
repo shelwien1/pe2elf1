@@ -1,16 +1,16 @@
-// Memory and arrays, and the few other things h264p would take from the
+// Memory and arrays, and the few other things pjpg would take from the
 // C++ library (it takes none): mem_alloc() and its kin end the run when
 // there is no memory (err_fatal(), err.inc), Buf<T> is a growable array of
 // plain data and Map32<V> a map of 32-bit keys; Min() and Max() are
 // std::min's and std::max's, and IntTag, Pick, NoRef, SameType and Extent
-// what h264p used of <type_traits>.
+// what pjpg used of <type_traits>.
 //
-// Like h264p's other structs, a Buf has no constructor or destructor:
+// Like pjpg's other structs, a Buf has no constructor or destructor:
 // Init() sets it up empty, Quit() frees it (and leaves it empty, set up
 // again), and whatever holds one calls them. A Buf is not copied (copy()
 // copies its elements), so neither is a struct that holds one.
 
-namespace h264p {
+namespace pjpg_fw {
 
 // the smaller and the larger of two values of a type (b and a where they
 // are equal, as std::min and std::max)
@@ -224,4 +224,4 @@ struct Map32 {
   }
 };
 
-}  // namespace h264p
+}  // namespace pjpg_fw

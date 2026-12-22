@@ -508,7 +508,7 @@ template<int DEC, class H> uint jl_scan( H& h ) {
   }
   const size_t W = size_t(X) + 2;
   int* buf = (int*)calloc( size_t(ns)*2*W, sizeof(int) );
-  if( buf==0 ) { h264p::mem_short_ = true; return 0; }
+  if( buf==0 ) { pjpg_fw::mem_short_ = true; return 0; }
   int* L[4][2];
   word* P[4];
   size_t st[4];

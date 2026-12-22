@@ -54,7 +54,7 @@ enum { JOLS_INTERVAL = JOLS_IV, JOLS_RIDGE = JOLS_RG, JOLS_NS = JOLS_SW, JOLS_WM
 // inputs zero in all of them, which add nothing, skipped
 template <bool TWO>
 static void jols_merge(const i16* xs, const i16* ys, int n, int n4, i64* a0, i64* b0, i64* a1, i64* b1, bool small = false) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   if (JOLS_INTERVAL == 16 && small) {
     // (every input and target below 2^13 in magnitude: a cell's 16
     // products sum to under 2^30, so its sum is reduced in 32 bits)
@@ -177,7 +177,7 @@ struct jols {
   // the prediction from the inputs in, Q16 (kept for update()); in holds
   // n4 inputs, zeros past n
   INLINE i64 predict(const i32* in) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     __m256i acc = _mm256_setzero_si256();
     for (int i = 0; i < n4; i += 4) {
       __m128i v = _mm_loadu_si128((const __m128i*)(in + i));
@@ -195,7 +195,7 @@ struct jols {
   }
   // the prediction from the inputs in, as predict(), but not kept
   INLINE i64 dot(const i32* in) const {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     __m256i acc = _mm256_setzero_si256();
     for (int i = 0; i < n4; i += 4) {
       const __m256i v = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(in + i)));
@@ -229,7 +229,7 @@ struct jols {
   // target saturated as the inputs are)
   INLINE void keep(i32 y, int k) {
     const int m = n4;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     // (a row, packed eight at a time: the inputs are within +-32767; n4
     // a multiple of 4)
     i16* c = xs + k * m;
@@ -246,7 +246,7 @@ struct jols {
   }
   // the samples' sums into A and b, and into g's (if g: of the same inputs)
   void merge(jols* g) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     // (the rows transposed: input i's JOLS_INTERVAL samples at t[i * 16],
     // eight inputs at a time, samples k and k + 8 in a register's halves;
     // the last group of four reads four cells past its rows, the next
@@ -295,7 +295,7 @@ struct jols {
     // A -= A >> JOLS_DECAY (in the AVX2 path as the cells are copied to a
     // below: the largest diagonal, which sets the shift, is found first)
     i64 md = 1;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     for (int i = 0; i < n; i++) {
       i64 d = A[(sz)i * n4 + i];
       d -= d >> dec;
@@ -313,7 +313,7 @@ struct jols {
     alignas(32) static thread_local i32 a[JF_MAX * JF_MAX];  // (scratch: each cell read is written first)
     i64 beta[JF_MAX];
     i32 ridge = (JOLS_RIDGE >> s) > 1 ? JOLS_RIDGE >> s : 1;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     // (an arithmetic shift of 64-bit lanes: a logical one, the sign
     // filled in from the left)
     // (only the cells from i & ~3 on are ever nonzero)

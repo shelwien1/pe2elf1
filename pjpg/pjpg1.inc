@@ -5,7 +5,7 @@
 // may write the scan (enc_scan, jwrite.inc), then calls again.
 enum { PJPG_QUIT=0, PJPG_ERR=3, PJPG_SCAN=4 };
 
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
 // (jwrite.inc's w_masks()) a block's bits by natural index to the same bits
 // by zigzag index, a byte at a time: t[j][v] the zigzag bits of natural
 // indices 8j to 8j+7 set as in v

@@ -1,17 +1,17 @@
 // The byte streams a compression or a decompression runs between: those of
-// the coroutine the codec is (h264p's rcio.inc, without its video). The
-// model derives from the range coder (with its statistics, fam.inc's
-// tc_rc), the coder from RcIo here (RC_IO_BASE of rc.inc), and RcIo from
-// CoroIo and that from Lib3's Coroutine, whose buffer protocol they follow:
-// the input comes in the buffers addinp() gives, a 0-length one with f_quit
-// set at its end, and yield 1 asks for the next; the output goes into the
-// buffer addout() gave, yield 2 handing it over full. The coder's bytes go
-// the same way: coding, into the output buffer; decoding, from the input
-// buffer -- and past its end the decoder gets 0xFF, which is what the
-// coder's flush leaves off; a few of those end every stream, many more mean
-// the stream was cut short.
+// the coroutine the codec is (the origin codec's rcio.inc, without its
+// video). The model derives from the range coder (with its statistics,
+// fam.inc's tc_rc), the coder from RcIo here (RC_IO_BASE of rc.inc), and RcIo
+// from CoroIo and that from Lib3's Coroutine, whose buffer protocol they
+// follow: the input comes in the buffers addinp() gives, a 0-length one with
+// f_quit set at its end, and yield 1 asks for the next; the output goes into
+// the buffer addout() gave, yield 2 handing it over full. The coder's bytes
+// go the same way: coding, into the output buffer; decoding, from the input
+// buffer -- and past its end the decoder gets 0xFF, which is what the coder's
+// flush leaves off; a few of those end every stream, many more mean the
+// stream was cut short.
 
-namespace h264p {
+namespace pjpg_fw {
 
 // Where bytes come from: a coroutine's input (CoroIo), or a file. read()
 // gives up to n bytes, fewer only at the end of the input (0 there).
@@ -28,8 +28,8 @@ struct ByteSource {
 // its driver, which shows what it will of it (a codec says nothing on its
 // own): kYieldNote, a message (its note), kYieldStats, its statistics are
 // ready to be read (at the end), and kYieldTick, a point at which the
-// driver may show the progress (each file). (h264p's numbers: 4 is MTwrap's,
-// 5 h264p's video.)
+// driver may show the progress (each file). (the origin codec's numbers: 4 is
+// MTwrap's, 5 its video.)
 enum : uint { kYieldEnd = 0, kYieldIn = 1, kYieldOut = 2, kYieldFail = 3, kYieldNote = 6, kYieldStats = 7, kYieldTick = 8 };
 
 // A coroutine's input and output as runs of bytes. Plain data, which
@@ -215,6 +215,6 @@ struct RcIo : CoroIo {
   }
 };
 
-}  // namespace h264p
+}  // namespace pjpg_fw
 
-#define RC_IO_BASE h264p::RcIo
+#define RC_IO_BASE pjpg_fw::RcIo

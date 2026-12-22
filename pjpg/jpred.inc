@@ -98,7 +98,7 @@ static INLINE i32 j_loc_mean(i32 ea, i32 el, i32 eq, i32 er, i32 g) {
 // eight at once (rows of 8 of JLocErr; null none), the means into m, and
 // the means of those and g into e (the blend's errors)
 static INLINE void j_loc_mean8(const i32* a, const i32* l, const i32* q, const i32* r, const i32* g, i32* m, i32* e) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   const __m256i z = _mm256_setzero_si256();
   __m256i s = z, k = z;
   auto add = [&](const i32* p, int sh) {
@@ -137,7 +137,7 @@ static INLINE i32 j_loc_scale(i32 e, i64 a, i64 x, int w) {
 // eight at once: of the value v8 and the predictions p, where av (-1; 0
 // elsewhere)
 static INLINE void j_loc_keep8(const i32* m, i32 v8, const i32* p, const i32* av, i32* out) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   const __m256i a = _mm256_min_epu32(_mm256_abs_epi32(_mm256_sub_epi32(_mm256_set1_epi32(v8), _mm256_loadu_si256((const __m256i*)p))), _mm256_set1_epi32(1 << 20));
   const __m256i vm = _mm256_loadu_si256((const __m256i*)m);
   const __m256i k = _mm256_add_epi32(_mm256_add_epi32(vm, _mm256_srai_epi32(_mm256_sub_epi32(_mm256_slli_epi32(a, 2), vm), 1)), _mm256_set1_epi32(1));
@@ -150,7 +150,7 @@ static INLINE void j_loc_keep8(const i32* m, i32 v8, const i32* p, const i32* av
 // the DCT basis B[x][u] = C(u)/2 cos((2x + 1) u pi/16) 2^13
 #define JB(x, u) pj_dctb[(x) * 8 + (u)]
 
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
 // the basis in pairs of 16-bit lanes, [p][u]: JB(2p, u) low, JB(2p + 1, u)
 // high (j_fdct16())
 struct j_fdct_k_t {
@@ -213,7 +213,7 @@ static INLINE bool j_fdct16(const i32* px, i64* out) {
 // differences of x and 7 - x, the same sum; pixels within 16 bits by
 // j_fdct16(), the same coefficients)
 static void j_fdct(const i32* px, i64* out) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   if (j_fdct16(px, out)) return;
 #endif
   i64 tmp[64];
@@ -239,7 +239,7 @@ static void j_fdct(const i32* px, i64* out) {
 // dequantized inverse DCT in 1/8 pixel units, without the DC
 // (only the nonzero coefficients and rows: the sums are exact, so their
 // order does not matter, and the AVX2 path gives the same pixels)
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
 // the basis in pairs of 16-bit lanes, [p][x]: JB(x, 2p) low, JB(x, 2p + 1)
 // high (j_idct16())
 struct j_idct_k_t {
@@ -407,7 +407,7 @@ static INLINE int j_l32b(i64 l, u32 q, u64 qm) { return (int)q_pb((i32)q_clamp<i
 // k = 2, 4, .. N and j = k / 2 .. 1, each i and i ^ j ordered, ascending
 // where i & k is 0. In AVX2 eight at a time (the same network, the same
 // result)
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
 // one step of it over 8 values v, elements b.. b + 7 (j < 8)
 static INLINE __m256i j_bitonic8(__m256i v, int j, int k, int b) {
   const __m256i lane = _mm256_add_epi32(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32(b));
@@ -424,7 +424,7 @@ static INLINE __m256i j_bitonic8(__m256i v, int j, int k, int b) {
 template <int N>
 static INLINE void j_sortn(i32* d) {
   static_assert(N == 8 || N == 16, "j_sortn");
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   __m256i a = _mm256_loadu_si256((const __m256i*)d), b = a;
   if (N == 16) b = _mm256_loadu_si256((const __m256i*)(d + 8));
   for (int k = 2; k <= 8; k <<= 1)
@@ -463,7 +463,7 @@ static void j_edge_pred(const short* cur, const short* nb, int edge, const i32* 
   // cur's (all but the edge's) by B(0), B(1) and 7 B(0) - 3 B(1)
   alignas(32) i64 s[6][8];
   bool done = false;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   __m256i qor = _mm256_setzero_si256();
   for (int r = 0; r < 8; r++) qor = _mm256_or_si256(qor, _mm256_loadu_si256((const __m256i*)(q + r * 8)));
   if (_mm256_testz_si256(qor, _mm256_set1_epi32(~0xFFFF))) {  // (steps under 2^16: each value times its step in 32 bits)
@@ -624,7 +624,7 @@ static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
 // saturated to +-32767. Source 4 (this block) starts zero and gains each
 // coefficient as it is coded (j_ls_set()).
 static void j_ls_table(i32* T, const short* const* blk, const i32* q, const i64* lc, const i64* cc) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   // (a 16-bit coefficient times a quantizer, 1 to 65535, fits in 32 bits)
   const __m256i hi = _mm256_set1_epi32(32767), lo = _mm256_set1_epi32(-32767), z = _mm256_setzero_si256();
   for (int s = 0; s < 4; s++)
@@ -663,7 +663,7 @@ static void j_ls_table(i32* T, const short* const* blk, const i32* q, const i64*
 static INLINE void j_ls_set(i32* T, int k, i32 v, i32 q) { T[4 * 64 + k] = j_sat16((i64)v * q); }
 // the inputs of f, padded with zeros to a multiple of 8 (x: JF_PAD cells)
 static INLINE void j_ls_x(const jfeats& f, const i32* T, i32* x) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   for (int i = 0; i < f.n; i += 8) {
     __m256i g = _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)(f.g + i)));
     _mm256_storeu_si256((__m256i*)(x + i), _mm256_i32gather_epi32((const int*)T, g, 4));

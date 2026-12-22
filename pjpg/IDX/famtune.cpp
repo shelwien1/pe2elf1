@@ -1,5 +1,5 @@
 // famtune.cpp -- a family's dumps coded again (ttf-2's, for pjpg): what
-// pjpg, built with -DH264P_DUMP, wrote of a family as it compressed files
+// pjpg, built with -DPJPG_DUMP, wrote of a family as it compressed files
 // (fam.inc for the stock families, jfam.inc for the value families), coded
 // by the family as this binary has it -- the tuning build, whose "!MAP!"
 // patterns IDX/ftune.py patches between runs. A trial of a family's
@@ -43,7 +43,7 @@
 #include "../cmbase.inc"
 #include "../rcio.inc"
 #include "../rc.inc"
-namespace h264p {
+namespace pjpg_fw {
 #include "../tables.inc"
 }
 #include "../cm.inc"
@@ -52,12 +52,12 @@ namespace h264p {
 #include "../bm.inc"
 // the level's families, inside the namespace as pjpg.inc includes them
 namespace pj {
-using namespace h264p;
-using h264p::byte;
-using h264p::word;
-using h264p::uint;
-using h264p::Min;
-using h264p::Max;
+using namespace pjpg_fw;
+using pjpg_fw::byte;
+using pjpg_fw::word;
+using pjpg_fw::uint;
+using pjpg_fw::Min;
+using pjpg_fw::Max;
 #include "../famvars.inc"
 #include "../jfam.inc"
 #include "../levels.inc"
@@ -65,7 +65,7 @@ using h264p::Max;
 typedef LvDefault FtLv;
 }  // namespace pj
 
-using namespace h264p;
+using namespace pjpg_fw;
 using namespace pj;
 
 namespace {

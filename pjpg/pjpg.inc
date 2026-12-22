@@ -1,10 +1,10 @@
 // pjpg: the single translation unit's include list (pjpg.cpp includes it).
 //
 // Order: C and platform headers; Lib3 (types, stack-copying coroutines); the
-// model framework from ttf-2 (namespace h264p); the JPEG layer from jpegdet
-// (global namespace: cinfo, the parser pjpg0/pjpg, its scan decoder and the
-// scan writer); then the codec (namespace pj): families, predictors, model,
-// codec coroutine.
+// model framework from ttf-2 (namespace pjpg_fw; an H.264 codec's before
+// it); the JPEG layer from jpegdet (global namespace: cinfo, the parser
+// pjpg0/pjpg, its scan decoder and the scan writer); then the codec
+// (namespace pj): families, predictors, model, codec coroutine.
 //
 // Only C headers: the codec is built with -nostdinc++ and linked without the
 // C++ library (PLAN.md section 3). No floating point (section 9).
@@ -44,7 +44,7 @@ inline void* operator new(size_t, void* p) noexcept { return p; }
 #include "cmbase.inc"
 #include "rcio.inc"
 #include "rc.inc"
-namespace h264p {
+namespace pjpg_fw {
 #include "tables.inc"
 }
 #include "cm.inc"
@@ -56,7 +56,7 @@ namespace h264p {
 #include "cinfo.inc"
 // (the codec's standard tables: the parser takes Huffman ones from them)
 namespace pj {
-using namespace h264p;
+using namespace pjpg_fw;
 #include "jstd.inc"
 }  // namespace pj
 #include "pjpg0j.inc"
@@ -64,12 +64,12 @@ using namespace h264p;
 
 // --- the codec
 namespace pj {
-using namespace h264p;
-using h264p::byte;
-using h264p::word;
-using h264p::uint;
-using h264p::Min;
-using h264p::Max;
+using namespace pjpg_fw;
+using pjpg_fw::byte;
+using pjpg_fw::word;
+using pjpg_fw::uint;
+using pjpg_fw::Min;
+using pjpg_fw::Max;
 #include "famvars.inc"
 #include "jfam.inc"
 #include "levels.inc"

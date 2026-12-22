@@ -13,9 +13,9 @@
     rebuild.  `mdesc` builds the identical object without the marker, which
     is how a knob is frozen out of the search space; `pmask` and `mmask` the
     same for a masking.  (The library's masking_b, for IDX's "b&" lines,
-    which h264p's IDX has none of, is left out.)  */
+    which pjpg's IDX has none of, is left out.)  */
 
-namespace h264p {
+namespace pjpg_fw {
 
 struct mapping {
   int  left;
@@ -123,4 +123,4 @@ NOINLINE masking masking_make(const char* S1) {
 #define mdesc(Desc, Ofs, Map) mapping Desc = mapping_make(Ofs, #Desc "!" #Ofs "\x00" Map)
 #define mmask(Desc, Map) masking Desc = masking_make(#Desc "!0\x00" Map)
 
-}  // namespace h264p
+}  // namespace pjpg_fw

@@ -1,4 +1,4 @@
-// Errors, without C++ exceptions (h264p builds with -fno-exceptions).
+// Errors, without C++ exceptions (pjpg builds with -fno-exceptions).
 //
 // err_raise() says what went wrong; where that goes, the code that called
 // decides, by the traps it set (ErrTrap: a jmp_buf, Lib3's setjmp): the
@@ -22,7 +22,7 @@
 // Running out of memory (mem.inc) is an error of the run, not of what it
 // was parsing: err_fatal() jumps to the outermost trap.
 
-namespace h264p {
+namespace pjpg_fw {
 
 // a run's status when it is to be done again (CodeLv, mt.inc's parts): the
 // model pass's check found a slice that does not come out as it was
@@ -94,4 +94,4 @@ INLINE ErrTrap* err_hold() {
 }
 INLINE void err_resume(ErrTrap* t) { err_trap_ = t; }
 
-}  // namespace h264p
+}  // namespace pjpg_fw

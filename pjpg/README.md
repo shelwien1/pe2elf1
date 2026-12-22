@@ -776,7 +776,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh fsm` | regenerate `pjpg0j.inc` after editing `pjpg0.inc` or a `tag_*.inc` |
 | `./mk.sh check FILE...` | the tuning, release and plain builds must write the same archives, which must decode |
 | `./mk.sh tuning` | `./pjpg-tune`, every IDX parameter patchable (`IDX/opt.pl`) |
-| `./mk.sh dump DIR FILE...` | what each family codes, per file (`-DH264P_DUMP`) |
+| `./mk.sh dump DIR FILE...` | what each family codes, per file (`-DPJPG_DUMP`) |
 | `./mk.sh famtune` | `./famtune`, which codes a family's dumps again under patched parameters (`IDX/ftune.py`) |
 | `./mk.sh prior [+]ROUNDS FILE...` | rewrite `prior.inc`, the model's trained start (its mixers' and fits' weights, the value families' APMs' rows), from the files (`IDX/prior.py`; with `+`, learning on from `prior.inc` as it is; changes every archive: a new archive version) |
 | `./mk.sh kprior ROUNDS FILE...` | after it, train apart the value families' mixer rows of a plane that takes a kept image's blocks as context (`IDX/prior.py --kept`), from files that take kept images (version 78's: `./mk.sh kprior 16` on 14 such files, from version 74's table) |

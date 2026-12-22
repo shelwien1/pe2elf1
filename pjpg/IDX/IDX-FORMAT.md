@@ -129,11 +129,11 @@ which is exactly what a mask has no way to say.
 
 A pattern need not be longer than its variable's range: a threshold past the
 largest value never fires, and only gives `opt.pl` bits to flip for nothing
-(h264p's `fld` of the nal family has 18 values, and 17 bits).
+(the origin codec's `fld` of its nal family had 18 values, and 17 bits).
 
 (The library's other forms -- `b&` masks of incrementally accumulated
 contexts, `ADD` factors with no mapping behind them, `Rate`/`Rate1` -- are
-not in this generator: h264p's IDX has none of them, and a line the
+not in this generator: pjpg's IDX has none of them, and a line the
 generator does not know is an error.)
 
 ---
@@ -168,7 +168,7 @@ The `.inc` template is copied through into `_p.inc` with substitutions:
 `%M%` becomes the prefix plus underscore, `%F%` the family's name (the
 prefix after its first `_`: `H9_skp` gives `skp`). The template of
 `foo.idx` is `foo.inc`, or else `family.inc` beside it, one template for
-every `.idx` of the directory: h264p's levels have one each,
+every `.idx` of the directory: pjpg's levels have one each,
 `IDX/l<L>/family.inc`, since a level's families differ only in their names.
 
 | marker | expands to |
@@ -177,7 +177,7 @@ every `.idx` of the directory: h264p's levels have one each,
 | `Table( T, %M%N, size )` | storage, lifted out into the struct of `_h.inc` — see §9 |
 
 Every other line is copied as it is (`#define` and `#include` lines too:
-h264p's templates end with their family's configuration class).
+pjpg's templates end with their family's configuration class).
 
 For each `Index` a row count is emitted:
 
@@ -260,7 +260,7 @@ Two things to get right when splitting one module into several:
 `import.pl` takes one `.idx` at a time, so importing an export across a split
 model is a loop over the `.idx` files (`mk.sh`'s header has it).
 
-h264p goes one step further: one set of modules per level of its model,
+pjpg goes one step further: one set of modules per level of its model,
 `IDX/l<L>/<family>.idx` with `Prefix H<L>_<family>`, generated into
 `MOD/l<L>/`, so that a level's contexts and parameters are edited and tuned
 without touching another's. The level in the `Prefix` keeps every name,
@@ -274,14 +274,13 @@ level alone, so that its patterns are all `opt.pl` finds.
 
 In the shipping build every value is a literal and can be a template argument
 like any other integer; in the tuning build it is a read of a patchable
-object, which cannot. h264p's families take theirs through a class per level
-and family (`famcfg.inc`, h264p_levels.md §7), whose members are the
-generated constants, clamped, and which `tc_fam<f_DEC, C>` takes as `C`: the
-family's code reads `C::lr`, `C::kM`, ... the same way in both builds, and
-the shipping build folds them. (oggcomp's `IDXP`/`IDXC` macros did the same
-with reference-typed template parameters, keyed on a `USE_NEW` define the
-generated headers carried; h264p uses neither, and the generator writes no
-such define.)
+object, which cannot. pjpg's families take theirs through a class per level
+and family (`famcfg.inc`), whose members are the generated constants, clamped,
+and which `tc_fam<f_DEC, C>` takes as `C`: the family's code reads `C::lr`,
+`C::kM`, ... the same way in both builds, and the shipping build folds them.
+(oggcomp's `IDXP`/`IDXC` macros did the same with reference-typed template
+parameters, keyed on a `USE_NEW` define the generated headers carried; pjpg
+uses neither, and the generator writes no such define.)
 
 ---
 
@@ -374,7 +373,7 @@ Freeze what has little leverage on the corpus in front of you. `xadpcm`'s
 `.idx` recommends the block-header and literal rate schedules, which together
 govern under 1% of a typical output, so the search spends its time on the code
 schedule and the predictor instead. And freeze what the program never reads:
-h264p's families that code with `bit()` alone have no mantissa, no hint and
+pjpg's families that code with `bit()` alone have no mantissa, no hint and
 no signs, so their rates and indices for those are frozen at zero, each
 `.idx` saying why.
 
@@ -384,7 +383,7 @@ no signs, so their rates and indices for those are frozen at zero, each
 
 ```
 ./mk.sh tuning L                          # tuning build of level L: Debug 1, Const 0
-perl IDX/opt.pl opt.lst ../h264p          # hill-climb; writes export.!!!
+perl IDX/opt.pl opt.lst ../pjpg           # hill-climb; writes export.!!!
 cd IDX/lL && for f in *.idx; do           # fold the results back into source
   perl ../import.pl $f ../../export.!!! > t && mv t $f
 done
@@ -459,7 +458,7 @@ read, in the order they first appear, as an X-macro:
 #define H1_skp_USES(X) X(st) X(a3) X(b3) X(c9) X(eq) X(lf) X(af) X(cd) X(cnt) X(c1) X(col) X(run) X(k9)
 ```
 
-so that the program can compute only those (h264p: `famcfg.inc` turns the
+so that the program can compute only those (pjpg: `famcfg.inc` turns the
 list into a bit per field of the family's variables, and the model asserts
 at compile time that a level reads nothing its parts cannot make). In the
 folded build a line counts when its pattern has a 1 (a line of zeros adds

@@ -6,7 +6,7 @@
 // sharing them (cm_x16), to the same results (a family's ten counters of a
 // decision too: tc_fam::bit_x).
 
-namespace h264p {
+namespace pjpg_fw {
 
 constexpr int CM_PBITS = 12;
 constexpr int CM_PONE = 1 << CM_PBITS;
@@ -101,7 +101,8 @@ struct cm_cnt2 {
 };
 // cm_cnt2 with its two probabilities kept stretched, written at each update:
 // a decision reads them with the counter instead of looking them up on its
-// way to the mixer (-1's counters, four a family: h264p_l1_speed.md 6.4)
+// way to the mixer (-1's counters, four a family: the origin codec's notes
+// on -1's speed, 6.4)
 struct cm_cnt2s {
   cm_cnt2 c;
   i16 sp, sq;  // cm_stretch(P()), cm_stretch(Q())
@@ -175,7 +176,7 @@ static void cm_mix_lrt(int *lrt, int lr, int mb) {
 // _mm256_packs_epi32 leaves them (the weights are packed alike), the last 8
 // in a half
 template <int N> struct cm_x16 {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   __m256i v[N / 16 ? N / 16 : 1];
   __m128i t;
   INLINE void pack(const int *x) {
@@ -210,7 +211,7 @@ template <int N> struct cm_mix {
     int i;
     ctxn = (int)ctx;
     row = (int)ctx * N;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     if(xp) {
       // exactly the sum below: each weight (with W0, under 2^29) as hi 2^15
       // + lo, lo in 0..32767, so that both sums of products stay in 32 bits
@@ -270,7 +271,7 @@ template <int N> struct cm_mix {
     err = ((bit ? 0 : CM_PONE) - pr) * lr;
     // (clamped to +-4096, far beyond what data needs: a stream made to drive
     // a weight on and on must not overflow it)
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
     if(xp) {
       // exactly the loop below: with err = eh 65536 + el, el in 0..65535 (and
       // |err| < 2^26: lr is at most 16383), (x err) >> 16 = x eh + ((x el) >> 16),
@@ -331,4 +332,4 @@ template <int N> struct cm_mix {
   }
 };
 
-}  // namespace h264p
+}  // namespace pjpg_fw

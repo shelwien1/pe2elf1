@@ -1,18 +1,18 @@
 // What the coder and the model families need around them: integer types,
 // compiler hints, table allocation and the error of a corrupt stream. From
 // oggcomp (balrogg-P-hash: oc_platform.inc, tc_base.inc), cut down to what
-// h264p uses.
+// pjpg uses.
 
 // (the system headers it needs, <sys/mman.h> or <windows.h>, <cinttypes>,
 // <cmath>, <cstdarg> and with AVX2 <immintrin.h>, come first, before Lib3's,
-// whose setjmp and ALIGN macros must not reach them: h264p.inc,
+// whose setjmp and ALIGN macros must not reach them: pjpg.inc,
 // IDX/famtune.cpp)
 
 // AVX2 (x86-64-v3, what the build targets) for the template matching,
 // motion compensation and the mixers; the plain C++ beside it, for other
 // targets, gives the same results
 #if defined(__AVX2__)
-#define H264P_AVX2 1
+#define PJPG_AVX2 1
 #endif
 
 // (INLINE and NOINLINE as Lib3/common.inc has them, where it came first)
@@ -45,7 +45,7 @@
 #define __max(a, b) ((a) > (b) ? (a) : (b))
 #endif
 
-namespace h264p {
+namespace pjpg_fw {
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -188,7 +188,7 @@ constexpr sz tc_rows(long long vol, int h) { return vol <= (1LL << tc_hbits(h)) 
 // A hashed table's row for a context: the index multiplied out, taken from
 // the top. No tag and no check: contexts that land on the same row share it.
 static INLINE u32 tc_hrow(u32 idx, int bits) { return (idx * 0x9E3779B1u) >> (32 - bits); }
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
 // a vector's 64-bit lanes 0 and 1 (_mm_cvtsi128_si64 and _mm_extract_epi64
 // are x86-64's alone in GCC: on a 32-bit target, stored)
 #if defined(__x86_64__) || defined(_M_X64)
@@ -204,4 +204,4 @@ static INLINE i64 h_hi64(__m128i v) { return h_lo64(_mm_unpackhi_epi64(v, v)); }
 #endif
 #endif
 
-}  // namespace h264p
+}  // namespace pjpg_fw

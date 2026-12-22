@@ -74,7 +74,7 @@ template<class H> void w_putn( H& h, qword v, uint n ) {
 // a block's coefficients in zigzag order k from s0 to s1 as bits: nz those
 // whose magnitude >> al is not 0, one those where it is 1
 static INLINE void w_masks( const short* b, uint s0, uint s1, uint al, qword& nz, qword& one ) {
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   // (by natural index, as w_pure(); unsigned 16-bit, abs(-32768) 32768)
   const __m256i c1 = _mm256_set1_epi16( 1 );
   const __m128i sh = _mm_cvtsi32_si128( int(al) );
@@ -261,7 +261,7 @@ uint w_pure( uint m ) {
   int v;
   if( (col>=cpw[c]) || (row>=cph[c]) ) return 1;
   b = cpl[c] + (size_t(row)*cpw[c]+col)*64;
-#ifdef H264P_AVX2
+#ifdef PJPG_AVX2
   if( uint(Al)<15 ) {
     // the coefficients that would emit, by natural index: |v| at least
     // 2^Al (first), or from 2^Al to 2^(Al+1) - 1 (refinement), unsigned
