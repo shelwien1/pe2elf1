@@ -5487,6 +5487,13 @@ struct JModel : Model<f_DEC, LV> {
     const short* blk5[6] = {a, l, al, ar, zero, tm ? pv : nullptr};
     alignas(32) i32 T[9 * 64];  // the fits' inputs (j_ls_table())
     j_ls_table(T, blk5, q, lc, cc);
+    // each interior fit's inputs, put in its x for the count (this
+    // block's zero in T until the values) and its sum of their products
+    // kept: for its value, its weights the same until its update, the
+    // inputs of this block's values put in x and their products added to
+    // the sum (the same sum and x as predict() of them all; a fit's x is
+    // read by its update() alone)
+    i64 snb[49];
 
     // ---- 1. the 7x7 count
     u32 nz77 = 0;
@@ -5499,13 +5506,13 @@ struct JModel : Model<f_DEC, LV> {
       }
       u32 nz_al = !has_al ? 0 : !top ? (!lft ? P.nz77[bi - w - 1] : P.lnz[by - 1]) : !lft ? P.tnz[bx - 1] : P.tlnz;
       u32 nz_ar = !has_ar ? 0 : !rgt ? (!top ? P.nz77[bi - w + 1] : P.tnz[bx + 1]) : P.trnz;
-      // how many the fits expect nonzero, from the neighbours alone
+      // how many the fits expect nonzero, from the neighbours alone (their
+      // sums kept for the values: snb)
       u32 npr = 0, spr = 0;
       for (int j = 0; j < 49; j++) {
         int lsi = ucls * 49 + j;
-        i32 x[JF_PAD];
-        j_ls_x(LSF[lsi], T, x);
-        i64 s = LS[lsi].predict(x);
+        j_ls_x(LSF[lsi], T, LS[lsi].x);
+        const i64 s = snb[j] = LS[lsi].dot(LS[lsi].x);
         int n = jz.inter[j];
         u64 pr64 = j_div(q_abs64(s) * 8 >> 16, (u32)q[n], qm[n]);
         u32 pr = pr64 > 1000000 ? 1000000 : (u32)pr64;
@@ -5611,9 +5618,8 @@ struct JModel : Model<f_DEC, LV> {
       i32 c9 = u > 1 && v > 1 ? cur[n - 9] : 0;
       i32 px = has_cc ? pr8[n] : pc8[n];
       int lsi = ucls * 49 + j;
-      i32 x[JF_PAD];
-      j_ls_x(LSF[lsi], T, x);
-      i32 pls = j_ls8m(LS[lsi].predict(x), q[n], qm[n]);
+      const jfeats& F = LSF[lsi];
+      i32 pls = j_ls8m(LS[lsi].predict_part(snb[j], T, F.g, F.o0, F.on), q[n], qm[n]);
       // version 40: the fit's error the mean of the one tracked and the
       // blocks around's
       const i32 lsm = le ? j_loc_mean(lea ? lea->in[j] : 0, lel ? lel->in[j] : 0, leq ? leq->in[j] : 0, ler ? ler->in[j] : 0, ls_err[lsi]) : 0;

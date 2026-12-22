@@ -193,6 +193,33 @@ struct jols {
     return s;
 #endif
   }
+  // the prediction from the inputs in, as predict(), but not kept
+  INLINE i64 dot(const i32* in) const {
+#ifdef H264P_AVX2
+    __m256i acc = _mm256_setzero_si256();
+    for (int i = 0; i < n4; i += 4) {
+      const __m256i v = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(in + i)));
+      acc = _mm256_add_epi64(acc, _mm256_mul_epi32(v, _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(w + i)))));
+    }
+    __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+    return h_lo64(h) + h_hi64(h);
+#else
+    i64 s = 0;
+    for (int i = 0; i < n; i++) s += (i64)w[i] * in[i];
+    return s;
+#endif
+  }
+  // the prediction from the inputs in x (kept for update(), zeros past
+  // n) but the o0th to the o0 + on - 1th, T[g[i]], put in x here: s0, the
+  // sum of the others' products, plus theirs
+  INLINE i64 predict_part(i64 s0, const i32* T, const u16* g, int o0, int on) {
+    i64 s = s0;
+    for (int i = o0; i < o0 + on; i++) {
+      const i32 v = T[g[i]];
+      x[i] = v, s += (i64)w[i] * v;
+    }
+    return s;
+  }
   // the target y of the inputs last predicted from
   void update(i32 y) {
     keep(y, cnt);

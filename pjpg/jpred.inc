@@ -561,13 +561,23 @@ enum { JF_MAX = 44 };
 // (g: the inputs' cells in a block's table, j_ls_table(); past n, a cell
 // that is always zero, so that the inputs are read 8 at a time)
 enum { JF_PAD = JF_MAX + 4, JT_ZERO = 7 * 64 + 1 };
+// (o0, on: the inputs of source 4, this block's, the n0th to the n0 + on
+// - 1th: an interior fit's, contiguous; JModel::code_block() adds their
+// products alone to the sum of the others it kept from the count, where
+// they were zero)
 struct jfeats {
-  u8 n;
+  u8 n, o0, on;
   u8 src[JF_MAX], idx[JF_MAX];
   u16 g[JF_PAD];
   void add(int s, int i) { src[n] = (u8)s, idx[n] = (u8)i, g[n] = (u16)(s * 64 + (s == 7 ? 0 : i)), n++; }
   void pad() {
     for (int i = n; i < JF_PAD; i++) g[i] = JT_ZERO;
+    o0 = on = 0;
+    for (int i = 0; i < n; i++)
+      if (src[i] == 4) {
+        if (!on) o0 = (u8)i;
+        on++;
+      }
   }
 };
 // interior position j, class 0 luma 1 chroma
