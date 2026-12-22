@@ -194,17 +194,10 @@ struct Pool {
     }
   }
 };
-#ifdef _WIN32
-static DWORD WINAPI pool_thread(LPVOID a) {
-  ((Pool*)a)->work();
-  return 0;
-}
-#else
 static void* pool_thread(void* a) {
   ((Pool*)a)->work();
   return nullptr;
 }
-#endif
 // the jobs that ran short of memory beside others, again, one at a time
 static void pool_again(Pool& pl) {
   for (size_t i = 0; i < pl.njobs; i++)
@@ -221,29 +214,13 @@ static void pool_run(Pool& pl, int nthr) {
   const int nt = (int)Min((size_t)Max(nthr, 1), pl.njobs) - 1;
   pl.next = 0, pl.shared = nt > 0;
   for (size_t i = 0; i < pl.njobs; i++) pl.jobs[i].again = false;
-#ifdef _WIN32
-  HANDLE h[64];
-  int k = 0;
-  for (; k < Min(nt, 64); k++) {
-    h[k] = CreateThread(nullptr, kStack, pool_thread, &pl, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    if (!h[k]) break;
-  }
-  pl.work();
-  for (int i = 0; i < k; i++) WaitForSingleObject(h[i], INFINITE), CloseHandle(h[i]);
-  pool_again(pl);
-#else
-  pthread_t t[64];
-  pthread_attr_t at;
-  pthread_attr_init(&at);
-  pthread_attr_setstacksize(&at, kStack);
+  Thread t[64];  // (thr.inc)
   int k = 0;
   for (; k < Min(nt, 64); k++)
-    if (pthread_create(&t[k], &at, pool_thread, &pl)) break;
-  pthread_attr_destroy(&at);
+    if (!t[k].start(pool_thread, &pl, kStack)) break;
   pl.work();
-  for (int i = 0; i < k; i++) pthread_join(t[i], nullptr);
+  for (int i = 0; i < k; i++) t[i].join();
   pool_again(pl);
-#endif
 }
 
 static int ncpu() {
@@ -609,11 +586,52 @@ static bool same_file(const char* x, const char* y) {
 }
 #endif
 
-static bool write_file(const char* fn, const Buf<u8>& b) {
+// b's bytes as file fn: 1 written, 0 not, -1 fn could not be opened
+static int put_file(const char* fn, const Buf<u8>& b) {
   FILE* f = fopen(fn, "wb");
-  if (!f) return false;
+  if (!f) return -1;
   bool ok = !b.size() || fwrite(b.p, 1, b.size(), f) == b.size();  // (an empty Buf has no p)
   return fclose(f) == 0 && ok;
+}
+// b's bytes as file fn, written first to a name beside it (fn.pjpg-PID) and
+// then renamed fn, so that fn is either whole or as it was (a full disk, a
+// run stopped); written in place where fn is not a plain file of one name
+// (a device, a pipe, a symbolic link, a file of several names: none of them
+// a rename should replace) or the name beside it cannot be made
+static bool write_file(const char* fn, const Buf<u8>& b) {
+  char tmp[4096 + 32];
+#ifdef _WIN32
+  bool direct = (size_t)snprintf(tmp, sizeof tmp, "%s.pjpg-%u", fn, (unsigned)GetCurrentProcessId()) >= sizeof tmp;
+  HANDLE h = CreateFileA(fn, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (h != INVALID_HANDLE_VALUE) {
+    BY_HANDLE_FILE_INFORMATION fi;
+    direct |= GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &fi) || fi.nNumberOfLinks != 1 ||
+              (fi.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY));
+    CloseHandle(h);
+  } else
+    direct |= GetLastError() != ERROR_FILE_NOT_FOUND;
+#else
+  bool direct = (size_t)snprintf(tmp, sizeof tmp, "%s.pjpg-%u", fn, (unsigned)getpid()) >= sizeof tmp;
+  struct stat st;
+  const bool there = !lstat(fn, &st);
+  direct |= there ? !S_ISREG(st.st_mode) || st.st_nlink != 1 : errno != ENOENT;
+#endif
+  if (!direct) {
+    const int r = put_file(tmp, b);
+    if (r >= 0) {
+      bool ok = r == 1;
+#ifdef _WIN32
+      ok = ok && MoveFileExA(tmp, fn, MOVEFILE_REPLACE_EXISTING);
+#else
+      if (ok && there) chmod(tmp, st.st_mode & 07777);  // (fn's own mode kept)
+      ok = ok && !rename(tmp, fn);
+#endif
+      if (!ok) remove(tmp);
+      return ok;
+    }
+  }
+  return put_file(fn, b) == 1;
 }
 
 static int usage() {

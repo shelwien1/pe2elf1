@@ -7,18 +7,12 @@
 // huff_start_pass.inc, huff_decode_mcu{,_DC,_DCr,_AC,_ACr}.inc, arith.inc,
 // arith_tab.inc, decodeMCU_ari.inc and per_scan_setup.inc.
 //
-// Two deliberate differences, both because pjpg parses rather than decodes:
-//
-//  * djpeg reads the whole file into memory and the bit reader walks
-//    next_input_byte.  pjpg is a single forward pass, so fill_bit_buffer() and
-//    the arithmetic decoder's byte fetch pull from the coroutine input instead,
-//    doing the FF00 unstuffing and marker detection inline.
-//
-//  * There is no coefficient array.  Nothing is reconstructed, so coefficient
-//    values are discarded -- except that a progressive refinement scan's
-//    bitstream shape depends on WHICH coefficients are already nonzero.  That
-//    one bit per coefficient is all this keeps: 8 bytes per block instead of
-//    the 128 a JBLOCK costs.  See nz_get/nz_set.
+// One deliberate difference: djpeg reads the whole file into memory and the
+// bit reader walks next_input_byte.  pjpg is a single forward pass, so
+// fill_bit_buffer() and the arithmetic decoder's byte fetch pull from the
+// coroutine input instead, doing the FF00 unstuffing and marker detection
+// inline. (The scans are decoded only to capture their coefficients, in the
+// planes: the cap_mcu_* functions.)
 //=============================================================================
 
 enum { HUFF_LOOKAHEAD = 8 };
@@ -216,53 +210,6 @@ uint make_derived( uint isDC, uint tblno ) {
   return 1;
 }
 
-// ---- per-coefficient nonzero bitmap ----------------------------------------
-// One qword per block, bit k set once the coefficient at zigzag index k is
-// nonzero.  This is the whole of what a progressive refinement scan needs to
-// know about the scans before it.  Indexing by the zigzag index k rather than
-// jpeg_natural_order[k] is a consistent relabelling: every access goes through
-// the same permutation.
-
-qword* nzmap[4];
-uint   nz_blocks[4];
-uint   nz_on;
-
-void nz_free( void ) {
-  uint c;
-  for( c=0; c<4; c++ ) { if( nzmap[c] ) free(nzmap[c]); nzmap[c]=0; nz_blocks[c]=0; }
-  nz_on = 0;
-}
-
-enum { NZ_MAX_BYTES = 1u<<28 };     // 256 MB ceiling for the whole image
-
-uint nz_alloc( void ) {
-  uint c; qword need;
-  nz_free();
-  need = 0;
-  for( c=0; c<uint(num_components); c++ ) need += qword(comp_info[c].blocks_total)*8;
-  if( (need==0) || (need>NZ_MAX_BYTES) ) return 0;
-  for( c=0; c<uint(num_components); c++ ) {
-    nz_blocks[c] = comp_info[c].blocks_total;
-    nzmap[c] = (qword*)calloc( nz_blocks[c]?nz_blocks[c]:1, 8 );
-    if( nzmap[c]==0 ) { nz_free(); pjpg_fw::mem_short_ = true; return 0; }
-  }
-  nz_on = 1;
-  return 1;
-}
-
-uint  nz_ci;        // component index (into comp_info) of the current block
-uint  nz_pos;       // block index within that component
-qword nz_cur;       // its bits, loaded before a refinement block
-
-void nz_load( void ) {
-  nz_cur = ( nz_on && (nz_ci<4) && nzmap[nz_ci] && (nz_pos<nz_blocks[nz_ci]) )
-           ? nzmap[nz_ci][nz_pos] : 0;
-}
-void nz_store( void ) {
-  if( nz_on && (nz_ci<4) && nzmap[nz_ci] && (nz_pos<nz_blocks[nz_ci]) )
-    nzmap[nz_ci][nz_pos] = nz_cur;
-}
-
 // ---- scan state -------------------------------------------------------------
 
 int  last_dc_val[4];
@@ -279,124 +226,6 @@ uint rix_c[6], rix_n;
 
 d_tbl* dc_cur[10];          // per MCU block, as libjpeg's dc_cur_tbls
 d_tbl* ac_cur[10];
-
-// ---- Huffman MCU decoders ---------------------------------------------------
-// Each returns 0 only when the scan cannot continue.
-
-// libjpeg's decode_mcu (baseline / extended sequential)
-uint dec_mcu_seq( void ) {
-  uint blkn;
-  int  s,k,r;
-  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
-    uint ci = uint(MCU_membership[blkn]);
-    s = huff_decode( *dc_cur[blkn] );
-    if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
-    s += last_dc_val[ci];
-    last_dc_val[ci] = s;
-    for( k=1; k<64; k++ ) {
-      s = huff_decode( *ac_cur[blkn] );
-      r = s>>4; s &= 15;
-      if( s ) { k += r; (void)get_bits(s); }
-      else { if( r!=15 ) break; k += 15; }
-    }
-    e_blocks++;
-  }
-  return 1;
-}
-
-// libjpeg's decode_mcu_DC_first
-uint dec_mcu_dc_first( void ) {
-  uint blkn;
-  int  s,r;
-  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
-    uint ci = uint(MCU_membership[blkn]);
-    s = huff_decode( *dc_cur[blkn] );
-    if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
-    s += last_dc_val[ci];
-    last_dc_val[ci] = s;
-    e_blocks++;
-  }
-  return 1;
-}
-
-// libjpeg's decode_mcu_DC_refine: one bit per block, unconditionally
-uint dec_mcu_dc_refine( void ) {
-  uint blkn;
-  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) { (void)get_bits(1); e_blocks++; }
-  return 1;
-}
-
-// libjpeg's decode_mcu_AC_first.  Always one block per MCU.
-uint dec_mcu_ac_first( void ) {
-  int s,k,r;
-  if( EOBRUN>0 ) { EOBRUN--; e_blocks++; return 1; }
-  nz_load();
-  for( k=int(Ss); k<=int(Se); k++ ) {
-    s = huff_decode( *ac_cur[0] );
-    r = s>>4; s &= 15;
-    if( s ) {
-      k += r;
-      (void)get_bits(s);
-      if( (k>=0) && (k<64) ) nz_cur |= qword(1)<<k;   // now nonzero
-    } else {
-      if( r==15 ) { k += 15; }
-      else {
-        EOBRUN = 1u<<r;
-        if( r ) EOBRUN += get_bits(r);
-        EOBRUN--;
-        break;
-      }
-    }
-  }
-  nz_store();
-  e_blocks++;
-  return 1;
-}
-
-// libjpeg's decode_mcu_AC_refine.  The bitstream shape depends only on which
-// coefficients are already nonzero, which is exactly what nz_cur holds.
-uint dec_mcu_ac_refine( void ) {
-  int s,k,r;
-  nz_load();
-  k = int(Ss);
-  if( EOBRUN==0 ) {
-    for( ; k<=int(Se); k++ ) {
-      s = huff_decode( *ac_cur[0] );
-      r = s>>4; s &= 15;
-      if( s ) {
-        (void)get_bits(1);              // sign of the newly nonzero coefficient
-        s = 1;
-      } else {
-        if( r!=15 ) {
-          EOBRUN = 1u<<r;
-          if( r ) EOBRUN += get_bits(r);
-          break;                        // the EOB logic below finishes the block
-        }
-      }
-      // advance over already-nonzero coefficients (each takes a correction
-      // bit) and r still-zero ones
-      while( k<=int(Se) ) {
-        if( (nz_cur>>k) & 1 ) {
-          (void)get_bits(1);            // correction bit
-        } else {
-          if( r==0 ) break;
-          r--;
-        }
-        k++;
-      }
-      // libjpeg lands an overrun on jpeg_natural_order[64..79], all of which
-      // are 63; under this relabelling that is coefficient 63.
-      if( s ) nz_cur |= qword(1) << ((k>=0 && k<64) ? k : 63);
-    }
-  }
-  if( EOBRUN>0 ) {
-    for( ; k<=int(Se); k++ ) if( (nz_cur>>k)&1 ) (void)get_bits(1);
-    EOBRUN--;
-  }
-  nz_store();
-  e_blocks++;
-  return 1;
-}
 
 // The QM-coder probability estimation table, verbatim from djpeg's
 // arith_tab.inc (JPEG T.81 Table D.3): Qe, next-MPS, switch, next-LPS packed.
@@ -635,98 +464,6 @@ uint ar_decode_ac_val( uint tbl, byte* st, int k ) {
   st += 14;
   while( m >>= 1 ) if( arith_decode(st) ) v |= m;
   v += 1; ar_v = sign ? -v : v;
-  return 1;
-}
-
-uint ar_mcu_seq( void ) {
-  uint blkn,ci,tbl; int k; byte* st;
-  if( ar_dead ) return 1;
-  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
-    ci = uint(MCU_membership[blkn]);
-    tbl = uint(comp_info[cs_cmp[ci]].dc_tbl_no) & 15;
-    if( !ar_decode_dc(ci,tbl) ) return 1;
-    tbl = uint(comp_info[cs_cmp[ci]].ac_tbl_no) & 15;
-    for( k=1; k<64; k++ ) {
-      st = ar_ac_stats[tbl] + 3*(k-1);
-      if( arith_decode(st) ) break;
-      while( arith_decode(st+1)==0 ) {
-        st += 3; k++;
-        if( k>=64 ) { ar_dead=1; return 1; }
-      }
-      if( !ar_decode_ac_val(tbl,st,k) ) return 1;
-    }
-    e_blocks++;
-  }
-  return 1;
-}
-
-uint ar_mcu_dc_first( void ) {
-  uint blkn,ci,tbl;
-  if( ar_dead ) return 1;
-  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
-    ci = uint(MCU_membership[blkn]);
-    tbl = uint(comp_info[cs_cmp[ci]].dc_tbl_no) & 15;
-    if( !ar_decode_dc(ci,tbl) ) return 1;
-    e_blocks++;
-  }
-  return 1;
-}
-
-uint ar_mcu_dc_refine( void ) {
-  uint blkn; byte st[4];
-  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
-    st[0] = 0;
-    (void)arith_decode( st );
-    e_blocks++;
-  }
-  return 1;
-}
-
-uint ar_mcu_ac_first( void ) {
-  uint tbl; int k; byte* st;
-  if( ar_dead ) { e_blocks++; return 1; }
-  tbl = uint(comp_info[cs_cmp[0]].ac_tbl_no) & 15;
-  nz_load();
-  for( k=int(Ss); k<=int(Se); k++ ) {
-    st = ar_ac_stats[tbl] + 3*(k-1);
-    if( arith_decode(st) ) break;
-    while( arith_decode(st+1)==0 ) {
-      st += 3; k++;
-      if( k > int(Se) ) { ar_dead=1; nz_store(); e_blocks++; return 1; }
-    }
-    if( !ar_decode_ac_val(tbl,st,k) ) { nz_store(); e_blocks++; return 1; }
-    if( (k>=0) && (k<64) ) nz_cur |= qword(1)<<k;
-  }
-  nz_store(); e_blocks++;
-  return 1;
-}
-
-uint ar_mcu_ac_refine( void ) {
-  uint tbl; int k,kex; byte* st;
-  if( ar_dead ) { e_blocks++; return 1; }
-  tbl = uint(comp_info[cs_cmp[0]].ac_tbl_no) & 15;
-  nz_load();
-  // libjpeg scans down for the highest nonzero coefficient; the bitmap has it
-  for( kex=int(Se)+1; kex>1; kex-- ) if( (nz_cur>>(kex-1)) & 1 ) break;
-  for( k=int(Ss); k<=int(Se); k++ ) {
-    st = ar_ac_stats[tbl] + 3*(k-1);
-    if( k>=kex ) if( arith_decode(st) ) break;
-    while(1) {
-      if( (nz_cur>>k) & 1 ) {
-        (void)arith_decode( st+2 );          // correction bit
-        break;
-      }
-      if( arith_decode(st+1) ) {
-        ar_ac_stats[tbl][245] = 0;
-        (void)arith_decode( ar_ac_stats[tbl] + 245 );   // sign
-        nz_cur |= qword(1)<<k;                          // newly nonzero
-        break;
-      }
-      st += 3; k++;
-      if( k > int(Se) ) { ar_dead=1; nz_store(); e_blocks++; return 1; }
-    }
-  }
-  nz_store(); e_blocks++;
   return 1;
 }
 
@@ -1998,12 +1735,6 @@ uint decode_scan( void ) {
   rix_n = 0;
   if( f_capture && f_rix && restart_interval && !arith_code && !sof_lossless ) rix_cands();
 
-  // A refinement scan needs to know which coefficients earlier scans made
-  // nonzero; allocate that the first time a progressive frame needs it.
-  if( progressive_mode && (nz_on==0) ) {
-    if( !nz_alloc() ) pjpg_warn( "image too large for the coefficient map, refinement scans will be approximate" );
-  }
-  nz_ci = cs_cmp[0];
   if( f_capture && !cap_scan_begin() ) { e_scan_ok=0; n_scan_bad++; return next_marker_now(); }
   // (pjpg) a lossless scan's restart interval is whole MCU rows (libjpeg-turbo
   // refuses others): the predictions start again at each
@@ -2050,29 +1781,17 @@ uint decode_scan( void ) {
         continue;
       }
 
-      nz_pos = row*MCUs_per_row + col;    // only meaningful when non-interleaved
-
-      if( sof_lossless ) {
-        if( f_capture ) { cap_mcu_at( row, col ); mcu_ok = cap_mcu_ll(); }
-        else mcu_ok = dec_mcu_ll();
-      } else if( f_capture && arith_code ) {
-        cap_mcu_at( row, col );
+      cap_mcu_at( row, col );
+      if( sof_lossless )
+        mcu_ok = cap_mcu_ll();
+      else if( arith_code ) {
         if( progressive_mode==0 )   mcu_ok = cap_ar_mcu_seq();
         else if( Ss==0 )            mcu_ok = (Ah==0) ? cap_ar_mcu_dc_first() : cap_ar_mcu_dc_refine();
         else                        mcu_ok = (Ah==0) ? cap_ar_mcu_ac_first() : cap_ar_mcu_ac_refine();
-      } else if( f_capture ) {
-        cap_mcu_at( row, col );
+      } else {
         if( progressive_mode==0 ) { mcu_ok = cap_mcu_seq(); if( e_zr!=e_zr0 ) zr_mark( m ); }
         else if( Ss==0 )            mcu_ok = (Ah==0) ? cap_mcu_dc_first() : cap_mcu_dc_refine();
         else                        mcu_ok = (Ah==0) ? cap_mcu_ac_first() : cap_mcu_ac_refine();
-      } else if( arith_code ) {
-        if( progressive_mode==0 )   mcu_ok = ar_mcu_seq();
-        else if( Ss==0 )            mcu_ok = (Ah==0) ? ar_mcu_dc_first() : ar_mcu_dc_refine();
-        else                        mcu_ok = (Ah==0) ? ar_mcu_ac_first() : ar_mcu_ac_refine();
-      } else {
-        if( progressive_mode==0 )   mcu_ok = dec_mcu_seq();
-        else if( Ss==0 )            mcu_ok = (Ah==0) ? dec_mcu_dc_first() : dec_mcu_dc_refine();
-        else                        mcu_ok = (Ah==0) ? dec_mcu_ac_first() : dec_mcu_ac_refine();
       }
       e_mcus++;
       if( cutting && e_eof && !e_marker ) {
@@ -2504,17 +2223,6 @@ uint cap_mcu_seq( void ) {
 // and at the scan's end makes them the samples (cap_ll_undiff()); the
 // writer takes the differences from the samples again (enc_scan_ll()).
 
-// libjpeg-turbo's decode_mcus, one MCU
-uint dec_mcu_ll( void ) {
-  uint blkn;
-  int  s;
-  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
-    s = huff_decode( *dc_cur[blkn] );
-    if( s && (s<16) ) (void)get_bits(s);
-    e_blocks++;
-  }
-  return 1;
-}
 uint cap_mcu_ll( void ) {
   uint blkn;
   int  s,r;

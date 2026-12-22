@@ -126,7 +126,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // rs_rebase()); 26: a scan header that is libjpeg's (its scan script's)
 // one decision (kCtlSos, code_blob()); 27: fill bytes (FF) before a
 // restart marker in a scan's data (kCtlRstFill, kCtlRstN, Host::rst()),
-// IJG quantization tables of 16-bit values named (jstd_qtab16()), and an
+// IJG quantization tables of 16-bit values named (jstd_qnamed()), and an
 // optimal Huffman table that ends its DHT segment named without its number
 // of symbols (code_blob()); 28: an ICC profile's curves and lookup tables
 // (APP2; a v4 profile's lutAtoB and lutBtoA elements too: icc_sub()),

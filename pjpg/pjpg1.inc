@@ -197,7 +197,6 @@ struct pjpg : Coroutine, pjpg0 {
     bzero( dc_huff_tbl_ptrs );
     bzero( ac_huff_tbl_ptrs );
     bzero( dtbl_ok[0] ); bzero( dtbl_ok[1] );
-    nz_free();
     cap_free();
     n_spans = 0; slog_n = 0; slog_bad = 0; scan_ready = 0; e_gapc = 0; bzero( e_rhn ); bzero( e_gbn );
   }
@@ -213,7 +212,6 @@ struct pjpg : Coroutine, pjpg0 {
 
     tag_id=0; l_tag=0; pending=0; f_expect_marker=0;
     n_restart=0; n_scan=0; n_scan_dec=0; n_scan_bad=0; n_soi=0;
-    nz_free();
     cap_free();
     n_spans = 0; slog_n = 0; slog_bad = 0; scan_ready = 0; e_gapc = 0; bzero( e_rhn ); bzero( e_gbn );
     coro2_init();
@@ -361,13 +359,10 @@ struct pjpg : Coroutine, pjpg0 {
 
       // Entropy-coded data follows a scan header.  Decode it when we can;
       // otherwise fall through and let scan_FF skip it as before.
-      // A new frame header means new geometry, so the coefficient map sized for
-      // the previous frame is wrong.  A hierarchical stream has several frames
-      // between one SOI and EOI, and image_reset() only runs at SOI, so without
-      // this the second frame's refinement scans decode against a map sized for
-      // the first -- silently, because nz_get/nz_set bounds-check and return 0.
+      // A new frame header means new geometry, so the planes captured for the
+      // previous frame are wrong (a hierarchical stream has several frames
+      // between one SOI and EOI, and image_reset() only runs at SOI).
       if( was_sof ) {
-        nz_free();
         cap_free();
         if( this_tag==M_DHP ) f_hier_seen = 1;
         else {

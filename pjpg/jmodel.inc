@@ -6723,7 +6723,6 @@ struct JModel : Model<f_DEC, LV> {
       }
     }
     i16* rrow[2] = {rsb.data() + PAD, rsb.data() + RS + PAD};
-    const i16* zrow = rsb.data() + 2 * RS + PAD;
     // (version 37) each prediction's errors (eighths, to 65535) in rows y
     // and y-1 (version 38: and y-2, ner rows), a row of 0 (above the first),
     // a sample's LL_NE together (0 for those it lacks, to the next multiple
@@ -6757,7 +6756,7 @@ struct JModel : Model<f_DEC, LV> {
     Buf<i16> arb, krr;
     aeb.Init(), kre.Init(), arb.Init(), krr.Init();
     const u16* aer[2] = {ezrow, ezrow};
-    const i16* aru = rsb.data() + 2 * RS + PAD;  // (zrow)
+    const i16* aru = rsb.data() + 2 * RS + PAD;  // (the row of 0)
     if (da) {
       const LlEdge& e = le_rec(da);
       arb.resize((sz)RS);

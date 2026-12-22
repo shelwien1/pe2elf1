@@ -827,23 +827,25 @@ pjpg t [-v] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memor
 ```
 
 `-v` prints what each part of the model costs. Decompression writes its output only when the
-archive decodes completely and its CRC matches. `-y` decompresses the archive in memory and
-compares it with the input before it is written, as `t` does (about the time compressing took
-again, and memory for a copy of the input); an archive that does not give the input back is
-not written but the input stored as it is, with a note (with `-r`, nothing is written and the
-exit status is 1). `-t N` sets the threads that make or read a segmented archive's segments
-(default: one per CPU, 8 at most), and `-t 1` codes a colour image's chroma after its luma
-rather than in a thread of its own beside it; the archive is the same whatever N is, since its
-cuts are the input's alone. Each thread takes the memory a run on its segment does (about 100
-to 300 MB for a segment of photographs); a segment that runs short of memory beside the others
-(gigapixel images, a 32-bit build's address space) is done again alone once they are done, so
-the archive stays the same; a segment whose coding fails anyway (an internal check that fails,
-memory) is stored as it is, with a note, rather than the whole input lost (but with `-r`).
-`-s` makes one archive of the whole input, in one run (its chroma still in a thread beside its
-luma, unless `-t 1`): each segment starts afresh, so the image after a cut loses the one
-before it as context, which costs a burst of photographs much (12 photographs of 3000x2000 a
-few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134 bytes in 30.3 s; in two
-segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).
+archive decodes completely and its CRC matches. OUT and RAW are written to a name beside them
+(`OUT.pjpg-PID`) and then renamed, so that they are whole or as they were (where they are a
+device, a symbolic link or a file of several names, in place). `-y` decompresses the archive
+in memory and compares it with the input before it is written, as `t` does (about the time
+compressing took again, and memory for a copy of the input); an archive that does not give the
+input back is not written but the input stored as it is, with a note (with `-r`, nothing is
+written and the exit status is 1). `-t N` sets the threads that make or read a segmented
+archive's segments (default: one per CPU, 8 at most), and `-t 1` codes a colour image's chroma
+after its luma rather than in a thread of its own beside it; the archive is the same whatever
+N is, since its cuts are the input's alone. Each thread takes the memory a run on its segment
+does (about 100 to 300 MB for a segment of photographs); a segment that runs short of memory
+beside the others (gigapixel images, a 32-bit build's address space) is done again alone once
+they are done, so the archive stays the same; a segment whose coding fails anyway (an internal
+check that fails, memory) is stored as it is, with a note, rather than the whole input lost
+(but with `-r`). `-s` makes one archive of the whole input, in one run (its chroma still in a
+thread beside its luma, unless `-t 1`): each segment starts afresh, so the image after a cut
+loses the one before it as context, which costs a burst of photographs much (12 photographs of
+3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134 bytes in 30.3
+s; in two segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).
 
 `-b` (version 101) codes a large image (of 2^17 blocks or more: 5.6 MP at 4:2:0, 8.4 MP gray,
 2.8 MP at 4:4:4; and 32 rows of MCUs or more) in two bands, its upper half's rows of MCUs and
