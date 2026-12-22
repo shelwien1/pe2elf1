@@ -169,6 +169,9 @@ Reference points that cannot be stored as they are:
 
 ## Findings
 
+`PLAN.md` is the plan for reaching 190,000 bytes, with prototype measurements: a
+quantized recurrent GSTT cell measured 189,743 B at 64 lanes.
+
 - **The target of 190,000 bytes was not reached.** The best stored result is
   199,459 B (decode-verified; 5 chunks decode on separate threads).
 - **The quantization loss is precision, and the stored network is the cost.**
