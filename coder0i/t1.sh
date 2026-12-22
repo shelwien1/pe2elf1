@@ -10,7 +10,7 @@
 # finish with a log.txt-style summary line.  When the other build is also
 # present (./coder0it next to ./coder0i or vice versa) the file is compressed
 # with it too and the two streams compared: the shipping and the tuning
-# build must be byte-identical (IDX-FORMAT.md sec.1, SSE-DESIGN.md sec.4.1).
+# build must be byte-identical (IDX-FORMAT.md sec.1).
 # Exit status is non-zero if any roundtrip fails or the builds differ.
 
 cd "$(dirname "$0")"

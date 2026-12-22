@@ -17,8 +17,9 @@
 //
 // Bounds.  n0+n1 >= 1/2 (seeds, and it never falls below min(1, itself)), so
 // 1/n <= 2.  2^-16 <= P <= 1-2^-16, so 1/(P(1-P)) <= 2^16.1.  K <= 4, |z| <= 42.
-// The clips below (om 16, oo 128, ddq 64, t1 64, z' 64) are 4 or more times what
-// text and binaries reach; with them every raw product stays under 2^63.
+// The clips below (om 16, oo 128, ddq 64, t1 and z' 64, st'(P)(1-mw)*ddq 512) keep
+// every raw product under 2^63.  They bind in 23 of book1's 12 million updates, 52
+// of gpg's 18 million, none of wcc386's; wider ones change the size by a byte.
 // -------------------------------------------------------------
 
 // functions of a cell's age (its updates so far) by table: exact below 64, then

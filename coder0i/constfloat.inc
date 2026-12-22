@@ -39,15 +39,16 @@ template<int F> constexpr Fx<F> fx( CFloat x ) {
   const int s = -(x.e + F);
   return Fx<F>::raw( x.m == 0 || s > 60 ? 0 : s <= 0 ? x.m * (i64(1) << -s) : (x.m + (i64(1) << (s-1))) >> s );
 }
-// ln x, x > 0: from log2( 1 + i/256 ), linear in between
+// ln x, x > 0, and e^x, |x| < 60: a table (exptab.inc) for the first 8 bits, a
+// series for the rest; within a unit of Q24, and 2^-26 of the value for |x| < 30
+constexpr CFloat LN2( 1488522236, -31 );
 constexpr CFloat ln( CFloat x ) {
   const int i = int( x.m >> 22 ) & 255;
-  const i64 fr = x.m & ((1 << 22) - 1);
-  const i64 l = (i64( x.e + 30 ) << 24) + t_log2[i] + rshift<22>( i64( t_log2[i+1] - t_log2[i] ) * fr );
-  return CFloat( l, -24 ) / CFloat( LOG2E, -24 );
+  const CFloat r = CFloat( x.m & ((1 << 22) - 1) )/CFloat( i64( 256+i ) << 22 );
+  return CFloat( (i64( x.e + 30 ) << 24) + t_log2[i], -24 )*LN2 + r*(CFloat( 1 ) - r*(CFloat( 1,-1 ) - r/CFloat( 3 )));
 }
-constexpr CFloat exp( CFloat x ) {   // |x| < 60
-  int e = 0;
-  const i64 m = exp2m( rshift<24>( fx<24>( x ).v * LOG2E ), e );
-  return CFloat( m, e - 30 );
+constexpr CFloat exp( CFloat x ) {
+  const i64 t = fx<30>( x/LN2 ).v;
+  const CFloat r = CFloat( t & ((1 << 22) - 1), -30 )*LN2;
+  return CFloat( t_exp2[ (t >> 22) & 255 ], int( t >> 30 ) - 30 )*(CFloat( 1 ) + r*(CFloat( 1 ) + r*(CFloat( 1,-1 ) + r/CFloat( 6 ))));
 }

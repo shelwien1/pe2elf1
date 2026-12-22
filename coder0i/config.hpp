@@ -24,8 +24,6 @@
 struct CP_NAME {
   static constexpr int LEARN = CP_LEARN;
   static constexpr bool WW = CP_LEARN != EXTERN;   // second-order traces: worth nothing in the SSE's knots
-  // one Newton axis: decays of D and R, rate, 1/8-bit safe floor of R, clip of
-  // the second-order term, caps of |D| and R
   static const Newton U, V;
   static const AgeTab LIMU, LIMV;              // step limits by age
 #if CP_LEARN != KALMAN

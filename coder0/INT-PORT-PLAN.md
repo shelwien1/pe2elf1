@@ -7,6 +7,12 @@ Every number below was measured, on a float emulator with adjustable precision
 or on an all-integer prototype of the default configuration. Neither is in the
 repository.
 
+**Status: done, in `../coder0i`** (phases 0 to 8; its README.md has the results). Where the
+port differs from this plan: divisions stay, as 32-bit quotients, because on current CPUs
+the hardware divider beats a table reciprocal by 19 %; only the age schedules became
+tables. The knobs were not refit: a trial on the ones the port touched gained nothing on
+unseen files. ARM64, ARM32, big-endian PowerPC64 and Windows were tested under emulation.
+
 ## 1. Result of the feasibility test
 
 | | float (HEAD) | integer prototype |
