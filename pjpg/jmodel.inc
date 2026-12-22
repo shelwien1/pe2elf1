@@ -3919,11 +3919,42 @@ struct JModel : Model<f_DEC, LV> {
       if (20 * ll < 19 * lc && sn >= 256 && (on || 5 * ma < 4 * m0 || (lm_nx >= 8 && lm_ny >= 8 && 20 * ma < 19 * m0 && 13 * ll < 10 * lc))) st = sm, nt = sn, ss = sl, ns = sk, la = ma, l0 = m0, lm_pk = true;
       else mem_free(lm_v), lm_v = nullptr;
     }
-    mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq), mem_free(bad);
+    mem_free(dc), mem_free(pc), mem_free(pk), mem_free(kq);
     // (st over nt blocks, ss over ns; DCs the kept part gives exactly where
     // the left neighbours do too, a flat image's, are no gain for the
     // motion's and the curve's cost)
-    const int r = 10 * st * ns < 7 * ss * nt || (!st && ss) || 20 * la < 19 * l0;
+    int r = 10 * st * ns < 7 * ss * nt || (!st && ss) || 20 * la < 19 * l0;
+    // (and a part that takes the match model (vo_share()), drawn, not where
+    // its blocks' AC coefficients' differences take 17/20 or more the bits
+    // of each block's from the nearest of none, the block to its left and
+    // the one above: drawn blocks cost few bits without the context, and
+    // the kept part's DCs match an unrelated screen's flat ground. Of
+    // halves of a chart, 12 and 8.2 % smaller, of a screenshot 6.1 %, 1.27
+    // and 0.90 times those bits; the same screens scrolled or a quarter to
+    // a half changed 0.18 to 0.59, three quarters 0.68 to 0.80, the same
+    // either way within 0.25 % at 0.75 and 0.80; video frames that take
+    // the match model 0.80 at most)
+    if (r) {
+      i64 vn = 0;
+      const i64 vs = vo_share(p, vn);
+      if (vn >= kVoMinN && vs >= kVmShare) {
+        i64 li = 0;
+        for (int by = 0; by < p.h; by++)
+          for (int bx = 0; bx < p.w; bx++) {
+            if (!live(bx, by)) continue;
+            const short* c = p.coef + ((sz)by * p.w + bx) * 64;
+            i64 b0 = 0, b1 = 0, b2 = 0;
+            for (int j = 1; j < 64; j++) {
+              b0 += bits(c[j]);
+              b1 += bits(bx ? (i32)c[j] - c[j - 64] : c[j]);
+              b2 += bits(by ? (i32)c[j] - c[j - (sz)p.w * 64] : c[j]);
+            }
+            li += q_min(b0, q_min(b1, b2));
+          }
+        if (20 * la >= 17 * li) r = 0;
+      }
+    }
+    mem_free(bad);
     if (!r && lm_v) mem_free(lm_v), lm_v = nullptr, lm_pk = false;
     return r;
   }

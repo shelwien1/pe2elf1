@@ -950,7 +950,10 @@ move more than far ones, take the tiles' motion where the tiles fit far better t
 motion and the AC coefficients' differences take under 19/20 their bits (before, 4/5):
 views 1 and 5 of Middlebury's Wood1 scene (1372x1110, quality 90) take 251,278 bytes instead
 of 264,770 (alone 265,265), views 1 and 4 of its Art scene 412,322 instead of 427,532
-(alone 428,499). An image after one of its shape
+(alone 428,499). A screen or a chart (a plane that takes the match model) takes it only
+where its blocks' AC coefficients differ from it in under 17/20 the bits they differ from the
+block to their left or above, or from none: halves of a chart take 8,648 bytes instead of
+9,815, of a screenshot 42,726 instead of 45,504. An image after one of its shape
 but another size or form (a camera's preview after its photograph or before it, a picture
 saved again with other sampling), or inside it (its thumbnail), takes that one as context: the compressor keeps that
 one's pixels (a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no
