@@ -374,13 +374,18 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // kp_unhold()): a photograph's thumbnail no longer leaves the next image
 // only its pixels; the kept part's pixels a smaller part of its shape
 // takes reduced as far as that allows (JModel::kp_by()).
+// 103: of each plane that takes the kept part's blocks, a flag (kCtlKb)
+// whether its blocks take a flag each whether it is the kept block, which
+// is then copied, none of its symbols coded (JModel::kb_flag(),
+// kb_pick()): an edited copy of an image, a still scene's next frame.
+// Version 103 reads versions 100 to 102 too (JModel::kb_v103_).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
 // 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's 99, 100's
-// 100, 101's versions 100 and 101, 102's 100 to 102).
-const u8 kVersion = 102, kVersionMin = 100;
+// 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103).
+const u8 kVersion = 103, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -5621,7 +5626,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     this->bands_ = n == 6 && lev != head[5];
     arc_ver = n >= 5 ? head[4] : 0;
-    this->kp_v102_ = arc_ver >= 102;
+    this->kp_v102_ = arc_ver >= 102, this->kb_v103_ = arc_ver >= 103;
     if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
                      " an older archive needs the pjpg that wrote it)", args.name,

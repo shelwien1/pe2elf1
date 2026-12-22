@@ -917,6 +917,7 @@ struct JModel : Model<f_DEC, LV> {
   } kph_;
   bool kph_on_;
   bool kp_v102_;  // decompressing: an archive of version 102 or later (kp_by())
+  bool kb_v103_;  // decompressing: an archive of version 103 or later (kCtlKb)
   JScaler scl[4];
   bool sc_on;
   // version 58: the rectangle of the kept part's pixels resampled to this
@@ -1209,7 +1210,15 @@ struct JModel : Model<f_DEC, LV> {
   i16* mtwm_;
   int mtpm_;
   bool mtis_;
+  const short* mtkv_;
   short mtib_[64];
+  // (version 103) of a plane that takes the kept part's blocks where they
+  // are, whether its blocks take the flag whether each is the kept block
+  // (kbf_, kCtlKb), the flags of the row above and this row so far (kbr_)
+  // and the flag's counters (kb_flag())
+  bool kbf_[4];
+  u8* kbr_;
+  u16 kbb_[24][2];
   u16 mti_[524][2];
   // (version 91) a part whose luma and a chroma plane of its size take
   // offsets (code_planes()): the luma's whether each block took one and
@@ -1446,10 +1455,11 @@ struct JModel : Model<f_DEC, LV> {
     mtn_.Init(), mtp_.Init(), mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
     mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0;
     mtcp_ = false, mtbk_ = -1, mtb0_ = nullptr;
-    mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false, mtev_ = nullptr, mtevn_ = 0;
+    mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false, mtkv_ = nullptr, mtev_ = nullptr, mtevn_ = 0;
     mtwm_ = nullptr, mtpm_ = 0;
     mtlu_ = nullptr, mtlo_ = nullptr, mtru_ = nullptr, mtro_ = nullptr, mtcx_ = nullptr, mtcc_ = 0;
     memset(mtif_, 0, sizeof mtif_), memset(mtix_, 0, sizeof mtix_);
+    memset(kbf_, 0, sizeof kbf_), kbr_ = nullptr;
     memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 8; j++) edge_err[i][j] = 256;
@@ -1480,7 +1490,7 @@ struct JModel : Model<f_DEC, LV> {
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
-    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true;
+    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, kb_v103_ = true;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
     lm_v = nullptr, lm_on = lm_pk = false, lm_t = 16, lm_nx = lm_ny = 0;
     for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
@@ -1785,10 +1795,12 @@ struct JModel : Model<f_DEC, LV> {
     free(mtpx_), free(mtcx_), mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtcx_ = nullptr, mtis_ = false;
     free(mtev_), mtev_ = nullptr, mtevn_ = 0;
     free(mtwm_), mtwm_ = nullptr, mtpm_ = 0;
+    free(kbr_), kbr_ = nullptr;
     this->v_ac.mon = this->v_ah.mon = this->v_ed.mon = this->v_eh.mon = this->v_dc.mon = this->v_dh.mon = false;
   }
   void mt_open(int c) {
     mt_close();
+    if (c < 4 && kbf_[c]) kb_open(c);
     if (c >= 4 || !vmf_[c]) return;
     const JPlane& P = pl[c];
     const sz nb = (sz)P.w * (sz)P.h;
@@ -2655,7 +2667,9 @@ struct JModel : Model<f_DEC, LV> {
       // every column, not at the characters' pitch, 0.25 % larger and 46 %
       // slower; by distance alone 0.11 % larger, by distance and 1/2 a bit
       // 0.18 %)
-      const i64 d0 = mt_idist(cur, nullptr), dK = hasc ? mt_idist(cur, mtc_) : 0;
+      i64 d0 = mt_idist(cur, nullptr);
+      const i64 dK = hasc ? mt_idist(cur, mtc_) : 0;
+      if (mtkv_) d0 = q_min<i64>(d0, mt_idist(cur, mtkv_));
       i64 dL = (i64)1 << 40, dU = (i64)1 << 40, dR = (i64)1 << 40;
       mtkn_ = 0;
       if (d0 >= 3 && (!hasc || dK)) {
@@ -2794,6 +2808,79 @@ struct JModel : Model<f_DEC, LV> {
       mtmo_[0] = x0 - bx * 8, mtmo_[1] = y0 - by * 8;
     }
     mtc_ = mtib_, mtk_ = 4, mtrun_ = mtmiss_ = 0, mtis_ = true;
+  }
+  // (version 103) a plane whose blocks take the flag whether each is the
+  // kept block: the flags of the row above taken as 1 at its first row, the
+  // counters starting at 9/10 1
+  void kb_open(int c) {
+    const sz w = (sz)pl[c].w;
+    if (!(kbr_ = (u8*)malloc(w + 1))) err_raise("out of memory: the kept blocks' flags");
+    memset(kbr_, 1, w + 1);
+    for (auto& k : kbb_) k[0] = k[1] = 58982;
+  }
+  // (version 103) the flag, before the block's symbols, of a block coded
+  // whole: whether it is the kept block kv (and then its symbols are not
+  // coded, as a candidate's whole, mt_bflag()), in the context of the
+  // flags of the block to the left, above and above to the right (the one
+  // above where there is none) and of whether the kept block has no
+  // nonzero AC value, 1 to 7 or more
+  bool kb_flag(short* cur, int bx, int w, bool whole, const short* kv) {
+    if (!whole) {
+      kbr_[bx] = 0;
+      return false;
+    }
+    this->stage(STG_MT);
+    this->rco_->tc_syms[STG_MT]++;
+    int d = 0;
+    for (int i = 1; i < 64; i++) d += kv[i] != 0;
+    const int a = kbr_[bx], l = bx ? kbr_[bx - 1] : a, ar = bx + 1 < w ? kbr_[bx + 1] : a;
+    const int k = (d == 0 ? 0 : d < 8 ? 8 : 16) + l + 2 * a + 4 * ar;
+    const int b = mt_bit(kbb_[k], ENC && !memcmp(cur, kv, 64 * sizeof *cur));
+    kbr_[bx] = (u8)b;
+    if (!b) return false;
+    if (!ENC) memcpy(cur, kv, 64 * sizeof *cur);
+    mtcp_ = true;
+    if (mth_) mtc_ = kv, mtbk_ = -1;
+    return true;
+  }
+  // (the compressor's) whether a plane's blocks take the flag: where the
+  // flags would take fewer bits (coded as kb_flag() would, every block
+  // taken as coded whole) than a guess of what the blocks that are the kept
+  // ones take without them, kKbNz/65536 bits a nonzero coefficient of one
+  // of two or more, kKbFlat of one of fewer (the kept blocks moved, each
+  // row of them made as it is coded, tmp_row())
+  static const u64 kKbNz = 19661, kKbFlat = 3277;
+  bool kb_pick(int c) {
+    const JPlane& p = pl[c];
+    const int w = p.w;
+    u8* fr = (u8*)mem_alloc((sz)w + 1);
+    memset(fr, 1, (sz)w + 1);
+    u16 kc[24][2];
+    for (auto& k : kc) k[0] = k[1] = 58982;
+    u64 fb = 0, sb = 0;
+    for (int by = 0; by < p.h; by++) {
+      if (p.prow) tmp_row(c, by);
+      const short* kr = p.prow ? p.prev : p.prev + (sz)by * w * 64;
+      const short* f = p.coef + (sz)by * w * 64;
+      for (int bx = 0; bx < w; bx++) {
+        const short* kv = kr + (sz)bx * 64;
+        const int e = !memcmp(f + (sz)bx * 64, kv, 64 * sizeof(short));
+        int d = 0;
+        for (int i = 1; i < 64; i++) d += kv[i] != 0;
+        const int a = fr[bx], l = bx ? fr[bx - 1] : a, ar = bx + 1 < w ? fr[bx + 1] : a;
+        u16* k = kc[(d == 0 ? 0 : d < 8 ? 8 : 16) + l + 2 * a + 4 * ar];
+        const u32 p1 = ((u32)k[0] + k[1]) >> 1, p12 = q_clamp<u32>((65536 - p1) >> 1, 64, 32704) >> 3;
+        fb += pj_cost12[e ? 4096 - p12 : p12];
+        mt_learn(k, e);
+        fr[bx] = (u8)e;
+        if (e) {
+          const int n = d + (kv[0] != 0);
+          sb += n >= 2 ? kKbNz * (u64)n : kKbFlat;
+        }
+      }
+    }
+    mem_free(fr);
+    return sb > fb;
   }
   // (version 87) the block flag, before the block's symbols: where the
   // plane takes the match model, the block is coded whole (AC and DC) and
@@ -4918,6 +5005,19 @@ struct JModel : Model<f_DEC, LV> {
         }
       }
     }
+    // version 103: then, of each plane that takes the kept part's blocks
+    // (P.prev; moved or not, but not resampled, sc_on), the flag (kCtlKb)
+    // whether its blocks take the flag whether each is the kept block
+    // (kb_flag()); the compressor's by kb_pick(). (Not in an archive of
+    // version 100 to 102, kb_v103_)
+    for (int c = 0; c < 4; c++) {
+      kbf_[c] = false;
+      if (c < npl && !same && pl[c].prev && !sc_on && kb_v103_) {
+        const i64 t = this->ctl(kCtlKb, ENC && kb_pick(c));
+        if (t < 0 || t > 1) err_raise("corrupt stream: a plane's kept blocks' flag %lld", (long long)t);
+        kbf_[c] = t;
+      }
+    }
     // (version 91) a part whose luma takes offsets and a chroma plane of
     // its size too (4:4:4): the luma's offsets kept for its chroma planes
     // (mt_ibc(): their blocks' flag whether they take an offset by whether
@@ -5345,6 +5445,7 @@ struct JModel : Model<f_DEC, LV> {
   // the sets' trial and meters off after a part's planes
   void planes_end() {
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
+    memset(kbf_, 0, sizeof kbf_);
     this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
     this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
     vmeter(false);
@@ -5589,7 +5690,13 @@ struct JModel : Model<f_DEC, LV> {
     // (version 87) whether the block is its candidate's whole: where it
     // is, its counts and values are the candidate's, not coded (all else,
     // the fits, the errors, the match model's keys, as they are coded)
-    if (mth_) mt_bflag(cur, bx, by, w, ac_on && dc_on);
+    mtkv_ = ENC && P.prev ? P.prev + (P.prow ? (sz)bx : bi) * 64 : nullptr;
+    if (kbr_ && kb_flag(cur, bx, w, ac_on && dc_on, P.prev + (P.prow ? (sz)bx : bi) * 64))
+      ;
+    else if (mth_)
+      mt_bflag(cur, bx, by, w, ac_on && dc_on);
+    else
+      mtcp_ = false;
     const u32 nz_a = !has_a ? 0 : !top ? P.nz77[bi - w] : P.tnz[bx];
     const u32 nz_l = !has_l ? 0 : !lft ? P.nz77[bi - 1] : P.lnz[by];
     // version 8: the kept part's block in this place, and the fits that
@@ -5665,10 +5772,11 @@ struct JModel : Model<f_DEC, LV> {
         D.lnz = has_cc ? (int)pl[1].nz77[bi] : (int)k;
       }
       // (version 86) the candidate's count, and the flag whether it is
-      // this one's (mt_bit())
+      // this one's (mt_bit()); (version 103) where the block is copied, its
+      // own (it is the candidate's, or the kept block's, kb_flag())
       u32 mc = 0;
-      if (mtc_)
-        for (int j = 0; j < 49; j++) mc += mtc_[jz.inter[j]] != 0;
+      if (const short* ms = mtcp_ ? cur : mtc_)
+        for (int j = 0; j < 49; j++) mc += ms[jz.inter[j]] != 0;
       const int mx = mtc_ ? mt_cctx(bx, by, w) : 0;
       const bool mf = mtc_ && mc && mt_strong(mx) && !mtcp_;
       if (mtcp_ || (mf && mt_bit(mtf_[mx], ENC && nzt == mc)))
@@ -5941,8 +6049,8 @@ struct JModel : Model<f_DEC, LV> {
         // (version 86) the candidate's count on this edge, and the flag
         // where the block's symbols so far were all the candidate's
         u32 mc = 0;
-        if (mtc_)
-          for (int i = 1; i < 8; i++) mc += mtc_[idx(i)] != 0;
+        if (const short* ms = mtcp_ ? cur : mtc_)
+          for (int i = 1; i < 8; i++) mc += ms[idx(i)] != 0;
         const int mx = mt_ectx(edge);
         const bool mm = mtc_ && !mtmiss_ && !mtcp_, mf = mm && mc && mt_strong(mx);
         if (mtcp_ || (mf && mt_bit(mtf_[mx], ENC && ct == mc)))
