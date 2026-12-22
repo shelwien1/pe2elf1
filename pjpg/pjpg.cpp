@@ -175,8 +175,14 @@ struct Pool {
     } else {
       j.rc = run<Compressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, &j.raw, nullptr, 0, beside);
       // (pj_store(), coro.inc; with -r never: RAW's bytes are there for
-      // another compressor, whatever the archive's size)
-      if (!j.rc && !rawm && j.out.size() > j.n + kStoredExtra) pj_store(j.p, j.n, j.out);
+      // another compressor, whatever the archive's size); a segment whose
+      // coding failed (an internal check, memory), stored as it is rather
+      // than the input lost, but where it is to be run again alone
+      if (j.rc && !rawm && !(beside && mem_short_)) {
+        fprintf(stderr, "pjpg: %s: stored as it is instead\n", j.name);
+        j.out.clear(), j.st.Init(), pj_store(j.p, j.n, j.out), j.rc = 0;
+      } else if (!j.rc && !rawm && j.out.size() > j.n + kStoredExtra)
+        pj_store(j.p, j.n, j.out);
     }
     j.again = beside && mem_short_;
   }
