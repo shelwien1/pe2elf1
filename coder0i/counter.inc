@@ -19,7 +19,8 @@
 // 1/n <= 2.  2^-16 <= P <= 1-2^-16, so 1/(P(1-P)) <= 2^16.1.  K <= 4, |z| <= 42.
 // The clips below (om 16, oo 128, ddq 64, t1 and z' 64, st'(P)(1-mw)*ddq 512) keep
 // every raw product under 2^63.  They bind in 23 of book1's 12 million updates, 52
-// of gpg's 18 million, none of wcc386's; wider ones change the size by a byte.
+// of gpg's 18 million, none of wcc386's; with those three 2 to
+// 4 times as wide the sizes of book1 and gpg are the same.
 // -------------------------------------------------------------
 
 // functions of a cell's age (its updates so far) by table: exact below 64, then
