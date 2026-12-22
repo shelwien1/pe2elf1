@@ -1,0 +1,238 @@
+// lcm.inc - PLAN.md step E: adaptive models SHARED by all lanes of a segment.
+//
+// The lanes of a recurrent segment advance in lockstep.  At step t every lane
+// codes its byte t with the network's distribution, split into the byte's 8
+// binary decisions and mixed with adaptive context models (orders 0-4 and 6,
+// a match model, two weight sets, two APMs).  The tables are one set for all
+// lanes: a prediction at step t sees what every lane coded at steps < t, and
+// the updates of step t are applied after all lanes predicted it, in lane
+// order.  Integer arithmetic only, so encoder and decoder agree on any
+// compiler; the prediction phase runs on all threads, lane by lane.
+//
+// Unlike per-chunk adaptive models this does not degrade with the lane count:
+// every lane learns from all the others.
+
+struct LcmBit {                  // one coded bit, for the deferred update
+  uint* s[7];                    // counters: o0, o1, o2, o3, o4, o6, match (or 0)
+  int inp[9];
+  int e1, e2, wb1, wb2, ia1, ia2;
+  byte y;
+};
+
+struct LcmLane {
+  uint mptr = 0, mlen = 0, h[4] = {}, mthi = 0;
+  int mtset = 0, nrec = 0, sym = 0;
+  LcmBit rec[8];
+  std::vector<int> hs;
+};
+
+enum { LCM_NIN = 9 };            // network, o0, o1, o2, o3, o4, o6, match, bias
+
+static INLINE int ApmAt(const APM& a, int pr, int cx, int& idx) {
+  const int s = Stretch(pr)+2048, w = s&127, j = (s>>7)+cx*33;
+  idx = w>=64 ? j+1 : j;
+  return (a.t[j]*(128-w)+a.t[j+1]*w)>>11;
+}
+static INLINE void ApmUpd(APM& a, int idx, int y, int rate) {
+  const int g = (y<<16)+(y<<rate)-y-y;
+  a.t[idx] = ushort(a.t[idx]+((g-a.t[idx])>>rate));
+}
+static INLINE uint ISqrt(qword x) {
+  qword r = 0, b = qword(1)<<62;
+  while( b>x ) b >>= 2;
+  while( b ) {
+    if( x>=r+b ) { x -= r+b; r = (r>>1)+b; } else r >>= 1;
+    b >>= 2;
+  }
+  return uint(r);
+}
+
+struct Lcm {
+  int hb = 18;
+  uint csize = 0, n = 0;
+  std::vector<uint> t0, t1, th[4], mt;
+  uint mctr[64];
+  std::vector<int> w1, w2;                       // 16.16
+  std::vector<int64_t> acc1, acc2;
+  std::vector<int> cnt1, cnt2, touched1, touched2;
+  std::vector<uint> rsq;
+  APM a1, a2;
+
+  void Init(uint nn, uint cs, int lanes) {
+    n = nn; csize = cs;
+    hb = std::max(16, std::min(22, ilog2up(std::max<uint>(n, 1)*6)));
+    t0.assign(256, CTR_INIT);
+    t1.assign(65536, CTR_INIT);
+    for( auto& t : th ) t.assign(size_t(1)<<hb, CTR_INIT);
+    mt.assign(size_t(1)<<std::max(12, hb-2), 0);
+    for( auto& m : mctr ) m = CTR_INIT;
+    w1.assign(256*LCM_NIN, 0); w2.assign(64*LCM_NIN, 0);
+    for( int i = 0; i<256; i++ ) w1[i*LCM_NIN] = 65536;     // the network, weight 1
+    for( int i = 0; i<64; i++ ) w2[i*LCM_NIN] = 65536;
+    acc1.assign(w1.size(), 0); acc2.assign(w2.size(), 0);
+    cnt1.assign(256, 0); cnt2.assign(64, 0);
+    // rate 0.02/sqrt(uses of the weight set in this step), in units of
+    // stretch/256 * error/4096 -> 16.16 weights, scaled by 2^24
+    rsq.resize(size_t(lanes)*8+1);
+    for( size_t c = 1; c<rsq.size(); c++ ) rsq[c] = uint((qword(20972)<<16)/ISqrt(qword(c)<<32));
+    a1.Init(256);
+    a2.Init(65536);
+  }
+
+  // the byte's context for lane L at in-lane step t, global position i
+  void NewByte(LcmLane& L, const byte* d, uint i, uint t) {
+    const uint m = (1u<<hb)-1;
+    static const int ord[4] = {2, 3, 4, 6};
+    for( int k = 0; k<4; k++ ) {
+      uint x = 0;
+      for( int j = 1; j<=ord[k]; j++ ) x = (x+(t>=uint(j) ? d[i-j] : 0)+1)*0x2F0F3D35u;
+      x ^= x>>15;
+      L.h[k] = ((x*(k*2+1))<<8)&m;
+    }
+    if( L.mlen ) {
+      if( d[L.mptr]==d[i-1] ) {
+        L.mlen++; L.mptr++;
+        const uint in = L.mptr%csize;           // stay inside the source lane,
+        if( in==0 || in>=t ) L.mlen = 0;         // on bytes already coded
+      } else L.mlen = 0;
+    }
+    L.mtset = 0;
+    if( t>=5 ) {
+      uint x = 0;
+      for( int j = 1; j<=5; j++ ) x = (x+d[i-j]+1)*0x3C6EF372u;
+      const uint hi = (x>>8)&uint(mt.size()-1);
+      if( !L.mlen ) {
+        const uint c = mt[hi];
+        if( c ) {
+          const uint cin = c%csize;
+          uint q = 0;
+          while( q<32 && q<cin && q<t && d[c-1-q]==d[i-1-q] ) q++;
+          if( q>=5 ) { L.mlen = q; L.mptr = c; }
+        }
+      }
+      L.mthi = hi; L.mtset = 1;
+    }
+    if( L.mlen>60 ) L.mlen = 60;
+  }
+
+  // codes (dec: decodes) lane L's byte at position i; F: the network's
+  // frequencies over the 256 byte values (0 outside the alphabet)
+  int Code(LcmLane& L, Rangecoder& rc, const byte* d, uint i, uint t, const uint* F, int c, int dec) {
+    uint64_t S[512];
+    for( int k = 0; k<256; k++ ) S[256+k] = F[k];
+    for( int k = 255; k>=1; k-- ) S[k] = S[2*k]+S[2*k+1];
+    NewByte(L, d, i, t);
+    const int c1 = t ? d[i-1] : 0;
+    int c0 = 1;
+    L.nrec = 0;
+    for( int b = 0; b<8; b++ ) {
+      const uint64_t z0 = S[2*c0], z1 = S[2*c0+1];
+      if( !z0 || !z1 ) { c0 = (c0<<1)|(z1 ? 1 : 0); continue; }
+      int pn = int((z1*4096+(z0+z1)/2)/(z0+z1));
+      pn = std::max(1, std::min(4095, pn));
+      LcmBit& R = L.rec[L.nrec++];
+      R.s[0] = &t0[c0];
+      R.s[1] = &t1[(c1<<8)|c0];
+      for( int k = 0; k<4; k++ ) R.s[2+k] = &th[k][L.h[k]+c0];
+      R.inp[0] = Stretch(pn);
+      int cf = 0;
+      for( int k = 0; k<6; k++ ) {
+        const uint s = *R.s[k];
+        R.inp[1+k] = (k>=2 && (s&1023)==0) ? 0 : Stretch(CtrP(s));   // unseen: no vote
+        if( k>=2 ) cf += (s&1023)!=0;
+      }
+      R.s[6] = 0; R.inp[7] = 0;
+      int ms = 0;
+      if( L.mlen ) {
+        const int pb = d[L.mptr];
+        if( ((pb+256)>>(8-b))==c0 ) {
+          const int eb = (pb>>(7-b))&1;
+          R.s[6] = &mctr[std::min<uint>(L.mlen, 31)*2+eb];
+          R.inp[7] = Stretch(CtrP(*R.s[6]));
+          ms = L.mlen>16 ? 2 : 1;
+        }
+      }
+      R.inp[8] = 256;
+      R.wb1 = c0*LCM_NIN;
+      R.wb2 = (ms*5+cf)*LCM_NIN;
+      int64_t x1 = 0, x2 = 0;
+      for( int k = 0; k<LCM_NIN; k++ ) { x1 += int64_t(R.inp[k])*w1[R.wb1+k]; x2 += int64_t(R.inp[k])*w2[R.wb2+k]; }
+      const int s1 = int(std::max<int64_t>(-2047, std::min<int64_t>(2047, x1>>16)));
+      const int s2 = int(std::max<int64_t>(-2047, std::min<int64_t>(2047, x2>>16)));
+      const int p1 = Squash(s1), p2 = Squash(s2), pm = Squash((s1+s2)>>1);
+      const int q1 = ApmAt(a1, pm, c0, R.ia1), q2 = ApmAt(a2, pm, c0|(c1<<8), R.ia2);
+      const int p = std::max(1, std::min(4095, (6*pm+q1+q2+4)>>3));
+      int y = dec ? 0 : (c>>(7-b))&1;
+      y = (int)rc.rc_BProcess(uint(4096-p)<<3, y);
+      R.y = byte(y);
+      R.e1 = (y<<12)-p1;
+      R.e2 = (y<<12)-p2;
+      c0 = (c0<<1)|y;
+    }
+    return c0&255;
+  }
+
+  // the deferred updates of one step, lanes in order
+  void Update(std::vector<LcmLane>& lanes, uint i0, uint t) {
+    for( auto& L : lanes ) for( int r = 0; r<L.nrec; r++ ) {
+      const LcmBit& R = L.rec[r];
+      const int s1 = R.wb1/LCM_NIN, s2 = R.wb2/LCM_NIN;
+      if( !cnt1[s1]++ ) touched1.push_back(s1);
+      if( !cnt2[s2]++ ) touched2.push_back(s2);
+      for( int k = 0; k<LCM_NIN; k++ ) {
+        acc1[R.wb1+k] += int64_t(R.inp[k])*R.e1;
+        acc2[R.wb2+k] += int64_t(R.inp[k])*R.e2;
+      }
+      for( int k = 0; k<6; k++ ) CtrUpdate(*R.s[k], R.y, 255);
+      if( R.s[6] ) CtrUpdate(*R.s[6], R.y, 1023);
+      ApmUpd(a1, R.ia1, R.y, 7);
+      ApmUpd(a2, R.ia2, R.y, 7);
+    }
+    for( int s : touched1 ) {
+      const int64_t f = rsq[cnt1[s]];
+      for( int k = 0; k<LCM_NIN; k++ ) { w1[s*LCM_NIN+k] += int((acc1[s*LCM_NIN+k]*f)>>24); acc1[s*LCM_NIN+k] = 0; }
+      cnt1[s] = 0;
+    }
+    for( int s : touched2 ) {
+      const int64_t f = rsq[cnt2[s]];
+      for( int k = 0; k<LCM_NIN; k++ ) { w2[s*LCM_NIN+k] += int((acc2[s*LCM_NIN+k]*f)>>24); acc2[s*LCM_NIN+k] = 0; }
+      cnt2[s] = 0;
+    }
+    touched1.clear(); touched2.clear();
+    for( size_t b = 0; b<lanes.size(); b++ )
+      if( lanes[b].mtset ) mt[lanes[b].mthi] = i0+uint(b)*csize+t;
+    for( auto& L : lanes ) { L.nrec = 0; L.mtset = 0; }
+  }
+};
+
+// Codes (dec=0) or decodes (dec=1) a segment of n bytes in lanes of csize
+// with the network and the shared models; rc[b] is lane b's coder, already
+// started.  The decoder writes d.
+static void RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte* al, const byte* idx,
+                        std::vector<Rangecoder>& rc, Pool& pool, int dec) {
+  const int nl = (int)((n+csize-1)/csize), na = I.c.A;
+  std::unique_ptr<Lcm> M(new Lcm);
+  M->Init(n, csize, nl);
+  std::vector<LcmLane> lanes(nl);
+  for( auto& L : lanes ) { L.hs.resize(I.c.h); I.Start(L.hs.data()); L.sym = na; }
+  const int nj = std::min(nl, pool.n_threads*4);
+  for( uint t = 0; t<csize; t++ ) {
+    pool.Run(nj, [&](int j, int) {
+      int lg[256];
+      uint f[256], F[256];
+      for( int b = j; b<nl; b += nj ) {
+        const uint i = uint(b)*csize+t;
+        if( t>=csize || i>=n ) continue;
+        LcmLane& L = lanes[b];
+        I.Step(L.hs.data(), L.sym, lg);
+        RnnFreqs(lg, na, f);
+        memset(F, 0, sizeof(F));
+        for( int k = 0; k<na; k++ ) F[al[k]] = f[k];
+        const int c = M->Code(L, rc[b], d, i, t, F, dec ? 0 : d[i], dec);
+        if( dec ) d[i] = byte(c);
+        L.sym = idx[c];
+      }
+    });
+    M->Update(lanes, 0, t);
+  }
+}

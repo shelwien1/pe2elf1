@@ -5,7 +5,26 @@ in the archive. Decoding runs as L independent lanes in lockstep, so it scales a
 GPU threads. No adaptive state may be kept per lane: per-lane adaptive models stop
 helping once there are many lanes (measured in §1).
 
-**Where we are.** The current best is 199,459 B. That is the 5x12:q127 SBT window
+## Status (implemented in `rnn.inc` and `lcm.inc`, `-a rnn`, the default for large segments)
+
+**Result: 187,406 B**, decode-verified, with a separate `gstt d` and `cmp`.
+Compression takes 251 s and decompression 1.65 s, on 4 threads. Archives
+from clang AVX-512, clang AVX2 and g++ builds decode on each other.
+
+| step | outcome |
+|---|---|
+| A: integer decoder | Done as in §3. Fixed-point multipliers (int64, 2^24 scale) replace float steps; the sigmoid and tanh tables are constants in the source. |
+| B: C++ trainer | Done as in §4. 300 epochs take 4 min on 4 threads (the prototype needed 25 min on 1 core for 362). Result 190,344 B. |
+| C1: more training, seeds | 600 epochs: +0.9K; λ = 1.25 / 1.5: +1.3K; a second seed: ±0.1K. Averaging the weights over the last 20% of steps (kept if the exact size is smaller) helps: 190,293 / 190,271 B. |
+| C3: RDO rounding | First-order ranked one-step moves (greedy batches, exact check) found nothing: curvature dominates. Dropped. |
+| C5: weight-coder contexts | Neighbour and row contexts cost more than they gained. The coder is per-tensor zero/sign/unary-to-24 bits, within 0.2% of the geometric fit. |
+| other probes, at 100 epochs | h96: +0.5K. T = 64: +0.5K. Finer activation grids (1/64, 1/4096, 1/2048): ±0. |
+| E: lane-shared adaptive models | Done (§6), integer only, lanes in lockstep. Data 171,464 → 168,576 (−2.9K; the float prototype measured −3.1K). |
+| C2 (GSTT recurrent matrices), C4, D (CUDA) | Not done. |
+
+Final archive: model 18,767 + data 168,576, plus 63 B of headers.
+
+**Where we were.** The best before this work was 199,459 B. That is the 5x12:q127 SBT window
 network, 5 chunks, plus the per-chunk adaptive stage. Without the adaptive stage it is
 201,083 B.
 

@@ -5,11 +5,17 @@ the coder0 framework. It uses coder0's one-translation-unit layout, its range
 coder (`sh_v2f.inc`), its progress display and its alphabet restriction. There
 is no PPMd in it.
 
-For every segment of the input, gstt trains a small network of sums of
-separable bilinear terms (SBT/STT/GSTT, document section 4). It freezes the
-network into integers and stores it next to the data it codes, so the
-compressed segment is model + coded data. The decoder runs integer inference
-only, and its predictions match the encoder's bit for bit on any compiler.
+For every segment of the input, gstt trains a small network and freezes it into
+integers. It stores the network next to the data it codes, so the compressed
+segment is model + coded data. The decoder runs integer inference only, and its
+predictions match the encoder's bit for bit on any compiler. There are two kinds of
+network:
+
+- the document's window network of sums of separable bilinear terms
+  (SBT/STT/GSTT, document section 4);
+- a recurrent cell (`rnn`, `PLAN.md`), the default for segments of 128 KiB and up.
+
+On book1wrt the recurrent mode gives **187,406 bytes** (decode-verified).
 
 ## Build
 
@@ -34,14 +40,23 @@ gstt x <archive> <directory> [-t N]     extract them
 
 Main options:
 
-- `-a` chooses the architectures to try; the smallest result wins. The
-  default is the best measured setting, `5x12:q127`, for segments of
-  128 KiB and up, and `4x4:q127` below that. `-a 5x8 -m 0` runs the
-  document's design as written: a {0,±1,±2} network with no adaptive stage.
-- `-e` sets epochs (200 by default, as in the document).
+- `-a` chooses the architectures to try; the smallest result wins.
+  - The default is `rnn` for segments of 128 KiB and up, and `4x4:q127`
+    below that.
+  - `-a 5x12:q127` is the best window network.
+  - `-a 5x8 -m 0` runs the document's design as written: a {0,±1,±2} network
+    with no adaptive stage.
+- `-e` sets epochs (200 by default, as in the document; 300 for `rnn`).
 - `-t` sets threads.
 - `-m 0` turns off the adaptive stage, leaving the document's pure static predictor.
 - `-v` verifies by decoding.
+- `rnn` only:
+  - `-H h,e[,T]` sets the state size, the embedding size and the BPTT window
+    (default 80,32,32).
+  - `-B` sets the learning rate (0.012).
+  - `-W` sets the decay of the weight average (0.998; 0 turns it off).
+  - `-C` sets the lane-shared models: 2 tries them and keeps the smaller
+    (default), 1 always uses them, 0 turns them off.
 
 Architecture strings look like `LxK[:gG][:dAxB..][:hAxB..][:b][:qQ]`. For example:
 
@@ -135,6 +150,64 @@ on book1wrt (see below).
    because the stage learns within a chunk. Decoding is then one chunk per
    lane, at about 10 KB/s per lane.
 
+## Recurrent mode (`-a rnn`; `rnn.inc`, `lcm.inc`)
+
+This mode implements `PLAN.md`: a recurrent cell, with lanes in place of
+windows.
+
+- **Model.** A GRU with h = 80 and an embedding of e = 32, tied between input
+  and output:
+  - `x = E[c]`;
+  - `z, r = σ(W[x;h] + b)`;
+  - `c = tanh(Wc[x; r⊙h] + bc)`;
+  - `h' = h + z(c − h)`;
+  - `y = Q(O h')`, then `logits = E y + bo`, with the softmax restricted to the
+    segment's alphabet.
+
+  That is 36K weights, stored at about 4.1 bits each.
+- **Integer decoder.**
+  - Weights are int8, biases int16. Each tensor's real step becomes an int64
+    fixed-point multiplier (2^24).
+  - Pre-activations are clamped to [−8, 8) at 1/32. Sigmoid (1/256) and tanh
+    (1/128) come from 512-entry tables in the source.
+  - The state is int8/128.
+  - Logits are in 1/16 bit, and frequencies come from the same exp2 table as
+    the window network.
+  - There is no float anywhere in decoding.
+- **Lanes.**
+  - A segment is cut into lanes: 64 for book1, at least 4 KiB each. Every lane
+    starts from a learned initial state.
+  - Each lane has its own coder0 range coder, and the lanes are stored as
+    `u16 length + bytes`.
+  - Lanes decode in parallel on all threads.
+- **Training (encoder).**
+  - Quantization-aware from step 0: STE rounding, a learned log2 step per
+    tensor, and activations simulated on the decoder's integer grids.
+  - Loss = data bits + model bits. The model bits come from a two-sided
+    geometric fit per tensor, which the rate gradient follows.
+  - Truncated BPTT over 32 steps, with the lanes as the batch, 16 lanes per
+    SIMD vector and one lane group per thread.
+  - Adam, 200 warm-up steps, cosine decay, 300 epochs.
+  - The weights are averaged over the last 20% of training, and the average is
+    kept if its exact coded size is smaller.
+- **Weights coding.** One range-coded stream. For each tensor there are
+  adaptive bits for zero and sign, plus the magnitude in unary up to 24 with an
+  Elias-gamma escape. On trained weights it codes within 0.2% of the best
+  geometric fit; neighbour contexts did not help.
+- **Shared adaptive models (`-C`, PLAN.md step E).**
+  - All lanes advance in lockstep and share one set of adaptive models:
+    - orders 0–4 and 6;
+    - a match model over all lanes' coded bytes;
+    - two mixer weight sets;
+    - two APMs.
+  - At step t every lane predicts with the tables as they were after step
+    t−1. The updates of step t are applied afterwards, in lane order, with
+    integer arithmetic only.
+  - Prediction (the network step included) runs in parallel over lanes, with a
+    short serial update phase per step.
+  - Unlike per-chunk adaptive models, this does not degrade with the number of
+    lanes.
+
 ## Results on book1wrt (468,594 bytes)
 
 Baselines:
@@ -158,6 +231,17 @@ gstt, one segment, 4 threads:
 | 5x16, linear, 200 ep, + adaptive stage (5 chunks) | 179,658 | 21,018 | 200,745 |
 | 5x12, linear, 200 ep, + adaptive stage (5 chunks; the default) | 181,864 | 17,526 | **199,459** |
 
+gstt recurrent mode, one segment, 64 lanes, 4 threads, decode-verified:
+
+| configuration | model | data | archive |
+|---|---|---|---|
+| rnn h80 e32, 300 ep | 18,578 | 171,704 | 190,344 |
+| + weight average over the last 20% | 18,767 | 171,464 | 190,293 |
+| + lane-shared adaptive models (the default) | 18,767 | 168,576 | **187,406** |
+
+The default run takes 251 s to compress and 1.65 s to decompress (4 threads).
+Archives from clang AVX-512, clang AVX2 and g++ builds decode on each other.
+
 Reference points that cannot be stored as they are:
 
 - **Float network:** the 5x16 network trained in float codes the data in
@@ -169,11 +253,22 @@ Reference points that cannot be stored as they are:
 
 ## Findings
 
-`PLAN.md` is the plan for reaching 190,000 bytes, with prototype measurements: a
-quantized recurrent GSTT cell measured 189,743 B at 64 lanes.
+`PLAN.md` is the plan for reaching 190,000 bytes, with prototype measurements.
+The plan's status section has the measured outcome of each step.
 
-- **The target of 190,000 bytes was not reached.** The best stored result is
-  199,459 B (decode-verified; 5 chunks decode on separate threads).
+- **The target of 190,000 bytes is reached by the recurrent mode: 187,406 B.**
+  The plain recurrent net gives 190.3K. The lane-shared adaptive models take
+  2.9K off the data.
+- **Things that did not help the recurrent net on book1** (measured):
+  - 600 epochs instead of 300 (+0.9K);
+  - λ of 1.25 or 1.5 (+1.3K);
+  - h96 or T = 64 (both +0.5K at 100 epochs);
+  - finer activation grids (pre-activations at 1/64, sigmoid at 1/4096,
+    state at 1/2048: no change at 100 epochs);
+  - rate-distortion re-rounding with first-order ranked one-step moves: no move
+    survives the exact check.
+- The rest of this section covers the window network (`-a 5x12:q127`), whose
+  best result is 199,459 B.
 - **The quantization loss is precision, and the stored network is the cost.**
   - The 5x16 network itself has the capacity: in float it codes the data in
     178.5 KB at 60 epochs.
@@ -221,9 +316,12 @@ BMP images of raw int4 symbols plus a text file (6,192,161 bytes in all).
 | `train.inc` | segment context, input layout, trainer (Adam, cosine, penalty) |
 | `intnet.inc` | integer network, export, weight coding |
 | `cm.inc` | the adaptive stage |
+| `rnn.inc` | recurrent mode: integer cell, weight coding, trainer |
+| `lcm.inc` | adaptive models shared by all lanes of a recurrent segment |
 | `seg.inc` | segmentation and clustering |
 | `vec.inc` | 16-lane vectors, sparse mode products, thread pool |
 | `rc.inc` | coder0's range coder (memory I/O) |
 | `common.inc`, `progress.inc` | utilities; coder0's progress display |
 | `tools/gradcheck.cpp` | float backward vs central differences |
 | `tools/segtest.cpp` | the document's FIG. 6 segmentation example, clustering |
+| `proto/` | the JAX prototype and probes behind `PLAN.md` |

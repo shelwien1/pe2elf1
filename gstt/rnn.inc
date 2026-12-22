@@ -1,0 +1,723 @@
+// rnn.inc - the recurrent GSTT cell of PLAN.md (R-GSTT), the main model.
+//
+// Per segment a small GRU is trained on the segment and stored with it:
+//     x  = E[previous symbol]                     (embedding, tied with the output)
+//     z  = sig(Wz [x;h] + bz),  r = sig(Wr [x;h] + br)
+//     c  = tanh(Wc [x; r*h] + bc),  h' = h + z*(c-h)
+//     y  = Q(O h'),  logits = E y + bo            -> restricted softmax
+// Weights are integers times a learned per-tensor step; activations are
+// integers: pre-activations at 1/32 in [-8,8), sigmoid at 1/256, tanh and the
+// state at 1/128.  The decoder runs RnnInt::Step, integer only (fixed-point
+// multipliers stored with the model, lookup tables in this file), so encoder
+// and decoder agree bit for bit on any compiler.  The trainer simulates the
+// same arithmetic in float (fake quantization, straight-through gradients)
+// and minimizes data bits + model bits (two-sided geometric code per matrix).
+//
+// Segments are coded as independent lanes (chunks): every lane starts from the
+// stored initial state, so lanes decode in parallel.
+
+static const short kSigT[512] = {
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2,
+  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+  4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7,
+  8, 8, 8, 8, 8, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 12, 12, 13, 13, 13, 14, 14, 15, 15,
+  15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 21, 21, 22, 22, 23, 24, 24, 25, 26, 27, 27, 28, 29, 30,
+  31, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 46, 47, 48, 49, 50, 52, 53, 54, 56,
+  57, 58, 60, 61, 63, 64, 66, 67, 69, 70, 72, 74, 75, 77, 79, 80, 82, 84, 86, 87, 89, 91, 93, 95,
+  97, 99, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122, 124, 126, 128, 130, 132, 134, 136, 138, 140, 142,
+  144, 146, 148, 150, 152, 154, 156, 157, 159, 161, 163, 165, 167, 169, 170, 172, 174, 176, 177, 179, 181, 182, 184, 186,
+  187, 189, 190, 192, 193, 195, 196, 198, 199, 200, 202, 203, 204, 206, 207, 208, 209, 210, 212, 213, 214, 215, 216, 217,
+  218, 219, 220, 221, 222, 223, 224, 225, 225, 226, 227, 228, 229, 229, 230, 231, 232, 232, 233, 234, 234, 235, 235, 236,
+  237, 237, 238, 238, 239, 239, 240, 240, 241, 241, 241, 242, 242, 243, 243, 243, 244, 244, 245, 245, 245, 246, 246, 246,
+  246, 247, 247, 247, 248, 248, 248, 248, 248, 249, 249, 249, 249, 250, 250, 250, 250, 250, 250, 251, 251, 251, 251, 251,
+  251, 252, 252, 252, 252, 252, 252, 252, 252, 253, 253, 253, 253, 253, 253, 253, 253, 253, 253, 253, 254, 254, 254, 254,
+  254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+  255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+  256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256,
+  256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256,
+  256, 256, 256, 256, 256, 256, 256, 256,
+};
+static const short kTanhT[512] = {
+  -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
+  -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
+  -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
+  -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
+  -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
+  -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
+  -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127, -127,
+  -127, -127, -127, -127, -127, -127, -126, -126, -126, -126, -126, -126, -126, -126, -126, -125, -125, -125, -125, -125, -124, -124, -124, -124,
+  -123, -123, -123, -122, -122, -122, -121, -121, -120, -120, -120, -119, -118, -118, -117, -117, -116, -115, -114, -113, -113, -112, -111, -110,
+  -109, -107, -106, -105, -104, -102, -101, -99, -97, -96, -94, -92, -90, -88, -86, -84, -81, -79, -76, -74, -71, -68, -65, -62,
+  -59, -56, -53, -49, -46, -42, -39, -35, -31, -28, -24, -20, -16, -12, -8, -4, 0, 4, 8, 12, 16, 20, 24, 28,
+  31, 35, 39, 42, 46, 49, 53, 56, 59, 62, 65, 68, 71, 74, 76, 79, 81, 84, 86, 88, 90, 92, 94, 96,
+  97, 99, 101, 102, 104, 105, 106, 107, 109, 110, 111, 112, 113, 113, 114, 115, 116, 117, 117, 118, 118, 119, 120, 120,
+  120, 121, 121, 122, 122, 122, 123, 123, 123, 124, 124, 124, 124, 125, 125, 125, 125, 125, 126, 126, 126, 126, 126, 126,
+  126, 126, 126, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+  127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+  127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+  127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+  127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+  127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+  127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127, 127,
+  127, 127, 127, 127, 127, 127, 127, 127,
+};
+
+enum { RNN_F = 24, RNN_MAXH = 512, RNN_MAXE = 256 };
+enum { RT_E, RT_ZX, RT_RX, RT_CX, RT_ZH, RT_RH, RT_CH, RT_O,   // matrices
+       RT_ZB, RT_RB, RT_CB, RT_OB, RT_S0, RT_N };              // vectors
+static INLINE bool RtMatrix(int k) { return k<=RT_O; }
+static INLINE int RtLim(int k) { return RtMatrix(k) ? 127 : (k==RT_S0 ? 128 : 32767); }
+
+struct RnnCfg { int A = 0, e = 32, h = 80; };
+
+static void RnnShape(const RnnCfg& c, int k, int& rows, int& cols) {
+  rows = 1;
+  switch( k ) {
+    case RT_E: rows = c.A+1; cols = c.e; break;
+    case RT_ZX: case RT_RX: case RT_CX: rows = c.h; cols = c.e; break;
+    case RT_ZH: case RT_RH: case RT_CH: rows = c.h; cols = c.h; break;
+    case RT_O: rows = c.e; cols = c.h; break;
+    case RT_OB: cols = c.A; break;
+    default: cols = c.h; break;
+  }
+}
+static INLINE int RnnSize(const RnnCfg& c, int k) { int r, cl; RnnShape(c, k, r, cl); return r*cl; }
+
+// floor(v / 2^s) for either sign
+static INLINE long long FloorShift(long long v, int s) { return v>=0 ? v>>s : ~((~v)>>s); }
+static INLINE int Clamp(long long v, int lo, int hi) { return v<lo ? lo : (v>hi ? hi : int(v)); }
+
+// One lane's frequencies from logits in 1/16 bit: 2^20 * 2^-(max-z)/16, plus 1.
+static INLINE uint RnnFreqs(const int* z, int na, uint* f) {
+  int zmax = z[0];
+  for( int i = 1; i<na; i++ ) zmax = std::max(zmax, z[i]);
+  uint tot = 0;
+  for( int i = 0; i<na; i++ ) {
+    const int d = zmax-z[i], e = d>>4;
+    const uint u = e>20 ? 0 : kExpT[d&15]>>e;
+    f[i] = u+1;
+    tot += u+1;
+  }
+  return tot;
+}
+
+// ---------------------------------------------------------------------------
+// The stored, integer network
+// ---------------------------------------------------------------------------
+struct RnnInt {
+  RnnCfg c;
+  std::vector<int> t[RT_N];
+  long long Mx[3] = {}, Mh[3] = {}, Mb[3] = {}, My = 0, Ml = 0, Mob = 0;
+
+  // One step of one lane: hs (h values in [-128,127]) is the state, sym the
+  // previous symbol (A at the start of a lane); hs advances, logit[0..A) are
+  // the next symbol's logits in 1/16 bit.
+  void Step(int* hs, int sym, int* logit) const {
+    const int e = c.e, h = c.h, A = c.A;
+    const int* x = &t[RT_E][size_t(sym)*e];
+    int z[RNN_MAXH], r[RNN_MAXH], rh[RNN_MAXH], cc[RNN_MAXH], y[RNN_MAXE];
+    const long long half = 1ll<<(RNN_F-1);
+    for( int g = 0; g<3; g++ ) {
+      const int* WX = t[RT_ZX+g].data();
+      const int* WH = t[RT_ZH+g].data();
+      const int* B = t[RT_ZB+g].data();
+      const int* in = g<2 ? hs : rh;
+      int* out = g==0 ? z : (g==1 ? r : cc);
+      for( int i = 0; i<h; i++ ) {
+        int ax = 0, ah = 0;
+        const int* wx = WX+i*e;
+        const int* wh = WH+i*h;
+        for( int j = 0; j<e; j++ ) ax += wx[j]*x[j];
+        for( int j = 0; j<h; j++ ) ah += wh[j]*in[j];
+        const int P = Clamp(FloorShift(Mx[g]*ax+Mh[g]*ah+Mb[g]*B[i]+half, RNN_F), -256, 255);
+        out[i] = g<2 ? kSigT[P+256] : kTanhT[P+256];
+      }
+      if( g==1 )
+        for( int j = 0; j<h; j++ ) rh[j] = (int)FloorShift(r[j]*hs[j]+128, 8);
+    }
+    for( int i = 0; i<h; i++ ) hs[i] = (int)FloorShift((256-z[i])*hs[i]+z[i]*cc[i]+128, 8);
+    const int* O = t[RT_O].data();
+    for( int i = 0; i<e; i++ ) {
+      int a = 0;
+      for( int j = 0; j<h; j++ ) a += O[i*h+j]*hs[j];
+      y[i] = Clamp(FloorShift(My*a+half, RNN_F), -256, 255);
+    }
+    const int* E = t[RT_E].data();
+    const int* OB = t[RT_OB].data();
+    for( int k = 0; k<A; k++ ) {
+      int a = 0;
+      for( int i = 0; i<e; i++ ) a += E[k*e+i]*y[i];
+      logit[k] = Clamp(FloorShift(Ml*a+Mob*OB[k]+half, RNN_F), -(1<<24), 1<<24);
+    }
+  }
+  void Start(int* hs) const { for( int i = 0; i<c.h; i++ ) hs[i] = t[RT_S0][i]; }
+
+  bool Valid() const {
+    if( c.A<1 || c.A>256 || c.e<16 || c.e>RNN_MAXE || c.e%16 || c.h<16 || c.h>RNN_MAXH || c.h%16 ) return false;
+    for( int k = 0; k<RT_N; k++ ) {
+      if( (int)t[k].size()!=RnnSize(c, k) ) return false;
+      for( int v : t[k] ) if( v<-RtLim(k) || v>RtLim(k) ) return false;
+    }
+    const long long lim = 1ll<<31;
+    const long long* ms[] = {Mx, Mh, Mb};
+    for( auto m : ms ) for( int g = 0; g<3; g++ ) if( m[g]<-lim || m[g]>lim ) return false;
+    for( long long m : {My, Ml, Mob} ) if( m<-lim || m>lim ) return false;
+    return true;
+  }
+
+  void Write(Wr& w) const;
+  bool Read(Rd& r, int A);
+};
+
+// Adaptive bit for the weight stream: P(0) in 15 bits, rate 1/(n+1.5) for
+// the first 255 uses, then 1/256 (the statistics of a tensor do not drift).
+struct RnnBit {
+  uint p = SCALE/2, n = 0;
+  INLINE int Code(Rangecoder& rc, int bit) {
+    bit = rc.rc_BProcess(std::min(std::max(p, 32u), uint(SCALE-32)), bit);
+    const int t = bit ? 0 : SCALE, d = n<255 ? int(131072/(2*n+3)) : 256;
+    p = uint(int(p)+(((t-int(p))*d)>>16));
+    if( n<255 ) n++;
+    return bit;
+  }
+};
+
+// Weight stream: per tensor, zero?, sign, then the magnitude in unary up to
+// 24 (one adaptive bit per step: the tensor's histogram, learned), larger
+// ones escaped in Elias-gamma form.  On trained nets this codes within 0.2%
+// of the best two-sided geometric fit; neighbour contexts did not help.
+struct RnnWCoder {
+  enum { CAP = 24 };
+  RnnBit zero[RT_N], sign[RT_N], un[RT_N][CAP], esc[RT_N][32];
+  int Code(Rangecoder& rc, int k, int v) {
+    if( zero[k].Code(rc, v==0) ) return 0;
+    const int s = sign[k].Code(rc, v<0);
+    const int m = abs(v);
+    int x = 1;
+    while( x<CAP && un[k][x].Code(rc, m>x) ) x++;
+    if( x==CAP ) {
+      const int r = std::max(1, m-CAP+1);   // (decoding: m is 0, r unused)
+      int nb = 0;
+      while( (r>>(nb+1)) ) nb++;
+      int b = 0;
+      while( b<31 && esc[k][b].Code(rc, nb>b) ) b++;
+      int y = 1;
+      for( int i = b-1; i>=0; i-- ) y = 2*y+(int)rc.rc_BProcess(SCALE/2, (r>>i)&1);
+      x = y+CAP-1;
+    }
+    return s ? -x : x;
+  }
+};
+
+void RnnInt::Write(Wr& w) const {
+  w.u8(c.e/16); w.u8(c.h/16);
+  const long long* ms[] = {Mx, Mh, Mb};
+  for( auto m : ms ) for( int g = 0; g<3; g++ ) w.svar(m[g]);
+  w.svar(My); w.svar(Ml); w.svar(Mob);
+  std::unique_ptr<RnnWCoder> wc(new RnnWCoder);
+  std::vector<byte> st;
+  Rangecoder rc;
+  rc.StartEncode(&st);
+  for( int k = 0; k<RT_N; k++ )
+    for( int v : t[k] ) wc->Code(rc, k, v);
+  rc.FinishEncode();
+  w.var(st.size());
+  w.put(st);
+}
+
+bool RnnInt::Read(Rd& r, int A) {
+  c.A = A; c.e = r.u8()*16; c.h = r.u8()*16;
+  if( c.e<16 || c.e>RNN_MAXE || c.h<16 || c.h>RNN_MAXH ) return false;
+  long long* ms[] = {Mx, Mh, Mb};
+  for( auto m : ms ) for( int g = 0; g<3; g++ ) m[g] = r.svar();
+  My = r.svar(); Ml = r.svar(); Mob = r.svar();
+  const size_t len = r.var();
+  const byte* p = r.take(len);
+  std::unique_ptr<RnnWCoder> wc(new RnnWCoder);
+  Rangecoder rc;
+  rc.StartDecode(p, p+len);
+  for( int k = 0; k<RT_N; k++ ) {
+    t[k].resize(RnnSize(c, k));
+    for( int& v : t[k] ) { v = wc->Code(rc, k, 0); if( abs(v)>32767 ) return false; }
+  }
+  return Valid();
+}
+
+// ---------------------------------------------------------------------------
+// Training
+// ---------------------------------------------------------------------------
+struct RnnOpt {
+  int h = 80, e = 32, T = 32, epochs = 300, verbose = 1;
+  float lr = 1.2e-2f;
+  double lam = 1.0;
+  float ema = 0.998f;      // average of the latents over the last 20% of the steps (0: off)
+  qword seed = 1;
+};
+
+// out[i] = (acc ? out[i] : bias[i]) + sum_j W[i][j]*in[j]
+static void RMatVec(const float* W, int rows, int cols, const v16f* in, const float* bias, v16f* out, bool acc) {
+  int i = 0;
+  for( ; i+8<=rows; i += 8 ) {
+    v16f a[8];
+    for( int k = 0; k<8; k++ ) a[k] = acc ? out[i+k] : vset(bias ? bias[i+k] : 0.0f);
+    const float* w = W+size_t(i)*cols;
+    for( int j = 0; j<cols; j++ ) {
+      const v16f x = in[j];
+      a[0] += w[j]*x; a[1] += w[cols+j]*x; a[2] += w[2*cols+j]*x; a[3] += w[3*cols+j]*x;
+      a[4] += w[4*cols+j]*x; a[5] += w[5*cols+j]*x; a[6] += w[6*cols+j]*x; a[7] += w[7*cols+j]*x;
+    }
+    for( int k = 0; k<8; k++ ) out[i+k] = a[k];
+  }
+  for( ; i<rows; i++ ) {
+    v16f a = acc ? out[i] : vset(bias ? bias[i] : 0.0f);
+    const float* w = W+size_t(i)*cols;
+    for( int j = 0; j<cols; j++ ) a += w[j]*in[j];
+    out[i] = a;
+  }
+}
+
+// dW[i][j] += sum_t sum_lanes A[i*as+t] * B[j*bs+t]   (cols a multiple of 16)
+static void ROuterAcc(float* dW, int rows, int cols, const v16f* A, int as, const v16f* B, int bs, int T) {
+  for( int i = 0; i<rows; i++ ) {
+    const v16f* a = A+size_t(i)*as;
+    for( int j = 0; j<cols; j += 16 ) {
+      v16f acc[16];
+      for( int k = 0; k<16; k++ ) acc[k] = vset(0.0f);
+      for( int t = 0; t<T; t++ ) {
+        const v16f av = a[t];
+        const v16f* b = B+size_t(j)*bs+t;
+        for( int k = 0; k<16; k++ ) acc[k] += av*b[size_t(k)*bs];
+      }
+      const v16f s = hsum16(acc);
+      float* d = dW+size_t(i)*cols+j;
+      for( int k = 0; k<16; k++ ) d[k] += s[k];
+    }
+  }
+}
+
+static INLINE v16f vfloorf(v16f x) {
+  v16i i = __builtin_convertvector(x, v16i);
+  i += (__builtin_convertvector(i, v16f)>x);
+  return __builtin_convertvector(i, v16f);
+}
+static INLINE v16f vgather(const float* t, v16i i) {
+#if defined(__AVX512F__)
+  return (v16f)_mm512_i32gather_ps((__m512i)i, t, 4);
+#else
+  v16f r;
+  for( int k = 0; k<LANES; k++ ) r[k] = t[i[k]];
+  return r;
+#endif
+}
+
+// lookup tables as floats, with the derivative at each point (training only)
+struct RnnTabs {
+  // the grids of RnnInt: pre-activations at 1/PS, sigmoid at 1/ZS, tanh
+  // and the state at 1/HS, y at 1/YS.  (Finer grids, 64/4096/2048/64,
+  // measured no better on book1.)
+  int PS = 32, ZS = 256, HS = 128, YS = 32, NT = 512;
+  std::vector<float> sv, sd, tv, td;
+  RnnTabs() {
+    sv.resize(NT); sd.resize(NT); tv.resize(NT); td.resize(NT);
+    for( int i = 0; i<NT; i++ ) {
+      const double x = double(i-NT/2)/PS, s = 1/(1+exp(-x)), t = tanh(x);
+      sv[i] = kSigT[i]/float(ZS); sd[i] = float(s*(1-s));
+      tv[i] = kTanhT[i]/float(HS); td[i] = float(1-t*t);
+    }
+  }
+};
+static const RnnTabs& RTabs() { static RnnTabs t; return t; }
+
+// activation: pre-activation a (real) -> table value and masked derivative
+static INLINE void RAct(v16f a, const RnnTabs& tb, const float* tv, const float* td, v16f& val, v16f& der) {
+  const float lo = -tb.NT/2, hi = tb.NT/2-1;
+  const v16f P = vfloorf(a*float(tb.PS)+0.5f);
+  const v16i in = (P>=lo)&(P<=hi);
+  const v16f Pc = P<lo ? vset(lo) : (P>hi ? vset(hi) : P);
+  const v16i idx = __builtin_convertvector(Pc, v16i)+tb.NT/2;
+  val = vgather(tv, idx);
+  der = (v16f)((v16i)vgather(td, idx)&in);
+}
+
+struct RnnGrp {
+  AVec<v16f> hcur, XT, HT, ZT, RT, CT, RHT, DZT, DRT, DCT, YT, MYT, PRT;
+  AVec<v16f> DAz, DAr, DAc, DYT, DLT, DXT;
+  AVec<v16f> u1, u2, az, ar, ac, ay, lg, yv, dl, dy, dhp, dz, dh, dac, daz, dar, du, du2, dhn;
+  std::vector<int> in, tgt;
+  std::vector<float> g;
+  double loss = 0;
+  void Init(const RnnCfg& c, int T, int np) {
+    const int e = c.e, h = c.h, A = c.A;
+    hcur.resize(h);
+    XT.resize(e*T); HT.resize(h*(T+1)); ZT.resize(h*T); RT.resize(h*T); CT.resize(h*T);
+    RHT.resize(h*T); DZT.resize(h*T); DRT.resize(h*T); DCT.resize(h*T); YT.resize(e*T);
+    MYT.resize(e*T); PRT.resize(size_t(A)*T);
+    DAz.resize(h*T); DAr.resize(h*T); DAc.resize(h*T); DYT.resize(e*T); DLT.resize(size_t(A)*T); DXT.resize(e*T);
+    u1.resize(e+h); u2.resize(e+h); az.resize(h); ar.resize(h); ac.resize(h); ay.resize(e);
+    lg.resize(A); yv.resize(e); dl.resize(A); dy.resize(e); dhp.resize(h); dz.resize(h); dh.resize(h);
+    dac.resize(h); daz.resize(h); dar.resize(h); du.resize(e+h); du2.resize(e+h); dhn.resize(h);
+    in.assign(T*LANES, 0); tgt.assign(T*LANES, -1);
+    g.assign(np, 0.0f);
+  }
+};
+
+struct RnnTrainer {
+  RnnCfg c;
+  RnnOpt o;
+  int off[RT_N+1], NP = 0;
+  std::vector<float> th;           // NP weights, then RT_N log2 steps
+  float st[RT_N];
+  std::vector<int> ri;             // integer weights
+  std::vector<float> q;            // their real values (s0: the state)
+  // the quantized net in the layouts the kernels want
+  std::vector<float> Wg[3], WgT[3], Oq, OqT, Eq, EqT, bg[3], ob, h0;
+  // data
+  std::vector<int> sym;            // lane-major: lane*L + t, the symbol at position t (or -1)
+  int lanes = 0, groups = 0, csize = 0, L = 0, nT = 0;
+  qword nsym = 0;
+  const byte* dat = 0;
+  byte idx[256] = {};
+  std::vector<RnnGrp> G;
+  Pool& pool;
+
+  RnnTrainer(Pool& p) : pool(p) {}
+
+  void Setup(const RnnCfg& cfg, const RnnOpt& opt, const byte* d, uint n, const byte* idx, uint cs) {
+    c = cfg; o = opt;
+    NP = 0;
+    for( int k = 0; k<RT_N; k++ ) { off[k] = NP; NP += RnnSize(c, k); }
+    off[RT_N] = NP;
+    th.assign(NP+RT_N, 0.0f);
+    Rng r(o.seed);
+    auto fill = [&](int k, double sd) { for( int i = off[k]; i<off[k+1]; i++ ) th[i] = float(sd*r.normal()); };
+    fill(RT_E, 0.5);
+    for( int g = 0; g<3; g++ ) { fill(RT_ZX+g, 1/sqrt(c.e)); fill(RT_ZH+g, 1/sqrt(c.h)); }
+    fill(RT_O, 1/sqrt(c.h));
+    for( int i = off[RT_ZB]; i<off[RT_ZB+1]; i++ ) th[i] = -1.0f;
+    for( int k = 0; k<RT_N; k++ ) th[NP+k] = float(log2(RtMatrix(k) ? 0.06 : 0.05));
+    ri.assign(NP, 0); q.assign(NP, 0.0f);
+    csize = cs;
+    lanes = (n+cs-1)/cs;
+    groups = (lanes+LANES-1)/LANES;
+    L = (cs+o.T-1)/o.T*o.T;
+    nT = L/o.T;
+    nsym = n;
+    dat = d;
+    memcpy(this->idx, idx, 256);
+    sym.assign(size_t(groups)*LANES*L, -1);
+    for( int b = 0; b<lanes; b++ )
+      for( uint t = 0; t<cs && size_t(b)*cs+t<n; t++ ) sym[size_t(b)*L+t] = idx[d[size_t(b)*cs+t]];
+    G.resize(groups);
+    for( auto& g : G ) g.Init(c, o.T, NP);
+  }
+
+  void Quantize() { QuantInts(); Build(); }
+  // latent weights -> integers
+  void QuantInts() {
+    for( int k = 0; k<RT_N; k++ ) {
+      if( k==RT_S0 ) {
+        for( int i = off[k]; i<off[k+1]; i++ ) {
+          { const int HS = RTabs().HS; ri[i] = Clamp((long long)floor(HS*tanh(double(th[i]))+0.5), -HS, HS-1); q[i] = ri[i]/float(HS); }
+        }
+        continue;
+      }
+      st[k] = exp2f(th[NP+k]);
+      const int lim = RtLim(k);
+      for( int i = off[k]; i<off[k+1]; i++ ) {
+        ri[i] = Clamp((long long)floorf(th[i]/st[k]+0.5f), -lim, lim);
+        q[i] = ri[i]*st[k];
+      }
+    }
+  }
+  // integers -> the real values and the kernels' layouts
+  void Build() {
+    const int e = c.e, h = c.h, A = c.A, eh = e+h;
+    for( int k = 0; k<RT_N; k++ )
+      for( int i = off[k]; i<off[k+1]; i++ ) q[i] = k==RT_S0 ? ri[i]/float(RTabs().HS) : ri[i]*st[k];
+    for( int g = 0; g<3; g++ ) {
+      Wg[g].resize(size_t(h)*eh); WgT[g].resize(size_t(h)*eh); bg[g].resize(h);
+      for( int i = 0; i<h; i++ ) {
+        for( int j = 0; j<e; j++ ) Wg[g][i*eh+j] = q[off[RT_ZX+g]+i*e+j];
+        for( int j = 0; j<h; j++ ) Wg[g][i*eh+e+j] = q[off[RT_ZH+g]+i*h+j];
+        bg[g][i] = q[off[RT_ZB+g]+i];
+      }
+      for( int i = 0; i<h; i++ ) for( int j = 0; j<eh; j++ ) WgT[g][j*h+i] = Wg[g][i*eh+j];
+    }
+    Oq.assign(q.begin()+off[RT_O], q.begin()+off[RT_O+1]);
+    OqT.resize(size_t(h)*e);
+    for( int i = 0; i<e; i++ ) for( int j = 0; j<h; j++ ) OqT[j*e+i] = Oq[i*h+j];
+    Eq.assign(q.begin()+off[RT_E], q.begin()+off[RT_E+1]);
+    EqT.resize(size_t(e)*A);
+    for( int k = 0; k<A; k++ ) for( int i = 0; i<e; i++ ) EqT[i*A+k] = Eq[k*e+i];
+    ob.assign(q.begin()+off[RT_OB], q.begin()+off[RT_OB+1]);
+    h0.assign(q.begin()+off[RT_S0], q.begin()+off[RT_S0+1]);
+  }
+
+  // forward and backward of one window of T steps for 16 lanes; gradients
+  // with respect to the quantized values go to G[gi].g
+  void Window(int gi, int w, bool first, float invN) {
+    RnnGrp& B = G[gi];
+    const RnnTabs& tb = RTabs();
+    const int e = c.e, h = c.h, A = c.A, eh = e+h, T = o.T, T1 = T+1;
+    const float fZS = float(tb.ZS), fHS = float(tb.HS), fYS = float(tb.YS);
+    for( int t = 0; t<T; t++ )
+      for( int l = 0; l<LANES; l++ ) {
+        const size_t base = size_t(gi*LANES+l)*L;
+        const int p = w*T+t;
+        const int s = p==0 ? A : sym[base+p-1];
+        B.in[t*LANES+l] = s<0 ? A : s;
+        B.tgt[t*LANES+l] = sym[base+p];
+      }
+    if( first ) for( int j = 0; j<h; j++ ) B.hcur[j] = vset(h0[j]);
+    // forward
+    for( int t = 0; t<T; t++ ) {
+      for( int j = 0; j<e; j++ ) {
+        v16f x;
+        for( int l = 0; l<LANES; l++ ) x[l] = Eq[size_t(B.in[t*LANES+l])*e+j];
+        B.u1[j] = B.u2[j] = B.XT[j*T+t] = x;
+      }
+      for( int j = 0; j<h; j++ ) { B.u1[e+j] = B.hcur[j]; B.HT[j*T1+t] = B.hcur[j]; }
+      RMatVec(Wg[0].data(), h, eh, B.u1.data(), bg[0].data(), B.az.data(), false);
+      RMatVec(Wg[1].data(), h, eh, B.u1.data(), bg[1].data(), B.ar.data(), false);
+      for( int i = 0; i<h; i++ ) {
+        v16f v, d;
+        RAct(B.az[i], tb, tb.sv.data(), tb.sd.data(), v, d); B.ZT[i*T+t] = v; B.DZT[i*T+t] = d;
+        RAct(B.ar[i], tb, tb.sv.data(), tb.sd.data(), v, d); B.RT[i*T+t] = v; B.DRT[i*T+t] = d;
+        const v16f rh = vfloorf((v*fZS)*(B.hcur[i]*fHS)*(1.0f/fZS)+0.5f)*(1.0f/fHS);
+        B.u2[e+i] = rh; B.RHT[i*T+t] = rh;
+      }
+      RMatVec(Wg[2].data(), h, eh, B.u2.data(), bg[2].data(), B.ac.data(), false);
+      for( int i = 0; i<h; i++ ) {
+        v16f v, d;
+        RAct(B.ac[i], tb, tb.tv.data(), tb.td.data(), v, d); B.CT[i*T+t] = v; B.DCT[i*T+t] = d;
+        const v16f zi = B.ZT[i*T+t]*fZS, hi = B.hcur[i]*fHS;
+        const v16f hn = vfloorf(((fZS-zi)*hi+zi*(v*fHS)+0.5f*fZS)*(1.0f/fZS))*(1.0f/fHS);
+        B.hcur[i] = hn; B.HT[i*T1+t+1] = hn;
+      }
+      RMatVec(Oq.data(), e, h, B.hcur.data(), 0, B.ay.data(), false);
+      for( int i = 0; i<e; i++ ) {
+        const v16f P = vfloorf(B.ay[i]*fYS+0.5f);
+        const v16i in = (P>=-8*fYS)&(P<=8*fYS-1);
+        const v16f Pc = P<-8*fYS ? vset(-8*fYS) : (P>8*fYS-1 ? vset(8*fYS-1) : P);
+        B.yv[i] = B.YT[i*T+t] = Pc*(1.0f/fYS);
+        B.MYT[i*T+t] = (v16f)(in&(v16i)vset(1.0f));
+      }
+      RMatVec(Eq.data(), A, e, B.yv.data(), ob.data(), B.lg.data(), false);
+      v16f mx = B.lg[0];
+      for( int k = 1; k<A; k++ ) mx = B.lg[k]>mx ? B.lg[k] : mx;
+      v16f sum = vset(0.0f);
+      for( int k = 0; k<A; k++ ) { B.lg[k] = vexp2((B.lg[k]-mx)*1.44269504f); sum += B.lg[k]; }
+      const v16f is = 1.0f/sum;
+      for( int k = 0; k<A; k++ ) B.PRT[size_t(k)*T+t] = B.lg[k]*is;
+      for( int l = 0; l<LANES; l++ ) {
+        const int y = B.tgt[t*LANES+l];
+        if( y>=0 ) B.loss -= log2(std::max(1e-30f, B.PRT[size_t(y)*T+t][l]));
+      }
+    }
+    // backward through time (the gradient stops at the window start)
+    const float sc = invN/0.69314718f;
+    for( int j = 0; j<h; j++ ) B.dhn[j] = vset(0.0f);
+    for( int t = T-1; t>=0; t-- ) {
+      v16f wv;
+      for( int l = 0; l<LANES; l++ ) wv[l] = B.tgt[t*LANES+l]>=0 ? sc : 0.0f;
+      for( int k = 0; k<A; k++ ) B.dl[k] = B.PRT[size_t(k)*T+t]*wv;
+      for( int l = 0; l<LANES; l++ ) { const int y = B.tgt[t*LANES+l]; if( y>=0 ) B.dl[y][l] -= sc; }
+      for( int k = 0; k<A; k++ ) B.DLT[size_t(k)*T+t] = B.dl[k];
+      RMatVec(EqT.data(), e, A, B.dl.data(), 0, B.dy.data(), false);
+      for( int i = 0; i<e; i++ ) { B.dy[i] *= B.MYT[i*T+t]; B.DYT[i*T+t] = B.dy[i]; }
+      RMatVec(OqT.data(), h, e, B.dy.data(), 0, B.dhp.data(), false);
+      for( int i = 0; i<h; i++ ) {
+        const v16f dhp = B.dhp[i]+B.dhn[i], Z = B.ZT[i*T+t], H = B.HT[i*T1+t];
+        B.dz[i] = dhp*(B.CT[i*T+t]-H);
+        B.dh[i] = dhp*(1.0f-Z);
+        B.dac[i] = B.DAc[i*T+t] = dhp*Z*B.DCT[i*T+t];
+      }
+      RMatVec(WgT[2].data(), eh, h, B.dac.data(), 0, B.du.data(), false);
+      for( int j = 0; j<h; j++ ) {
+        const v16f drh = B.du[e+j];
+        B.dh[j] += drh*B.RT[j*T+t];
+        B.dar[j] = B.DAr[j*T+t] = drh*B.HT[j*T1+t]*B.DRT[j*T+t];
+        B.daz[j] = B.DAz[j*T+t] = B.dz[j]*B.DZT[j*T+t];
+      }
+      RMatVec(WgT[0].data(), eh, h, B.daz.data(), 0, B.du2.data(), false);
+      RMatVec(WgT[1].data(), eh, h, B.dar.data(), 0, B.du2.data(), true);
+      for( int j = 0; j<e; j++ ) B.DXT[j*T+t] = B.du[j]+B.du2[j];
+      for( int j = 0; j<h; j++ ) B.dhn[j] = B.dh[j]+B.du2[e+j];
+    }
+    float* g = B.g.data();
+    if( first ) for( int j = 0; j<h; j++ ) g[off[RT_S0]+j] += hsum(B.dhn[j]);
+    for( int gt = 0; gt<3; gt++ ) {
+      const v16f* DA = gt==0 ? B.DAz.data() : (gt==1 ? B.DAr.data() : B.DAc.data());
+      ROuterAcc(g+off[RT_ZX+gt], h, e, DA, T, B.XT.data(), T, T);
+      ROuterAcc(g+off[RT_ZH+gt], h, h, DA, T, gt<2 ? B.HT.data() : B.RHT.data(), gt<2 ? T1 : T, T);
+      for( int i = 0; i<h; i++ ) {
+        v16f s = vset(0.0f);
+        for( int t = 0; t<T; t++ ) s += DA[i*T+t];
+        g[off[RT_ZB+gt]+i] += hsum(s);
+      }
+    }
+    ROuterAcc(g+off[RT_O], e, h, B.DYT.data(), T, B.HT.data()+1, T1, T);
+    ROuterAcc(g+off[RT_E], A, e, B.DLT.data(), T, B.YT.data(), T, T);
+    for( int k = 0; k<A; k++ ) {
+      v16f s = vset(0.0f);
+      for( int t = 0; t<T; t++ ) s += B.DLT[size_t(k)*T+t];
+      g[off[RT_OB]+k] += hsum(s);
+    }
+    for( int t = 0; t<T; t++ )
+      for( int l = 0; l<LANES; l++ ) {
+        float* ge = g+off[RT_E]+size_t(B.in[t*LANES+l])*e;
+        for( int j = 0; j<e; j++ ) ge[j] += B.DXT[j*T+t][l];
+      }
+  }
+
+  // two-sided geometric code length of a matrix's integers, bits; c = -log2(theta)
+  static double GeoBits(const int* r, int n, double* cbit) {
+    double s = 0;
+    for( int i = 0; i<n; i++ ) s += abs(r[i]);
+    const double m = s/n+1e-6, theta = (sqrt(1+m*m)-1)/m;
+    if( cbit ) *cbit = -log2(theta);
+    return -n*log2((1-theta)/(1+theta))-s*log2(theta);
+  }
+  double ModelBits() const {
+    double b = 0;
+    for( int k = 0; k<RT_N; k++ ) {
+      const int n = off[k+1]-off[k];
+      if( k!=RT_S0 ) b += GeoBits(&ri[off[k]], n, 0);
+      else b += 8.0*n;
+    }
+    return b+16*RT_N+8*12*4;
+  }
+
+  // Returns the estimated total size in bits (data + model).
+  double Train(const char* tag) {
+    std::vector<float> m(th.size(), 0.0f), v(th.size(), 0.0f), gr(th.size()), avg;
+    std::vector<float> wc(nT);
+    for( int w = 0; w<nT; w++ ) {   // valid positions per window
+      qword cnt = 0;
+      for( int b = 0; b<groups*LANES; b++ )
+        for( int t = 0; t<o.T; t++ ) cnt += sym[size_t(b)*L+w*o.T+t]>=0;
+      wc[w] = cnt ? 1.0f/cnt : 0.0f;
+    }
+    const long tot = long(o.epochs)*nT;
+    long step = 0;
+    const double t0 = wall();
+    double last = 1e30;
+    for( int ep = 0; ep<o.epochs; ep++ ) {
+      for( auto& g : G ) g.loss = 0;
+      for( int w = 0; w<nT; w++ ) {
+        step++;
+        Quantize();
+        for( auto& g : G ) std::fill(g.g.begin(), g.g.end(), 0.0f);
+        pool.Run(groups, [&](int gi, int) { Window(gi, w, w==0, wc[w]); });
+        // gradients: sum over the groups in order, then from the quantized
+        // values back to the latent weights and the log2 steps
+        std::fill(gr.begin(), gr.end(), 0.0f);
+        for( auto& g : G ) for( int i = 0; i<NP; i++ ) gr[i] += g.g[i];
+        const double ln2 = 0.6931471805599453;
+        for( int k = 0; k<RT_N; k++ ) {
+          if( k==RT_S0 ) {
+            for( int i = off[k]; i<off[k+1]; i++ ) { const float tt = tanhf(th[i]); gr[i] *= 1-tt*tt; }
+            continue;
+          }
+          const float s = st[k];
+          const int lim = RtLim(k);
+          double cb = 0, gls = 0;
+          GeoBits(&ri[off[k]], off[k+1]-off[k], &cb);   // every tensor pays for its bits
+          cb *= o.lam/nsym;
+          for( int i = off[k]; i<off[k+1]; i++ ) {
+            const float u = th[i]/s;
+            const bool clip = fabsf(floorf(u+0.5f))>lim;
+            const float gq = gr[i];
+            if( clip ) { gr[i] = 0; gls += gq*ri[i]*s*ln2; continue; }
+            gls += gq*(ri[i]-u)*s*ln2;
+            if( cb>0 && ri[i] ) {
+              const float sg = ri[i]>0 ? 1.0f : -1.0f;
+              gr[i] += float(cb*sg/s);
+              gls += cb*sg*(-u*ln2);
+            }
+          }
+          gr[NP+k] = float(gls);
+        }
+        double nn = 0;
+        for( float x : gr ) nn += double(x)*x;
+        nn = sqrt(nn);
+        const float clipf = nn>1.0 ? float(1.0/nn) : 1.0f;
+        const double fr = double(step)/tot;
+        const float lr = float(o.lr*std::min(1.0, step/200.0)*(0.5*(1+cos(3.141592653589793*std::min(1.0, fr)))+0.01));
+        const float c1 = 1-powf(0.9f, (float)step), c2 = 1-powf(0.99f, (float)step);
+        for( size_t i = 0; i<th.size(); i++ ) {
+          const float g = gr[i]*clipf;
+          m[i] = 0.9f*m[i]+0.1f*g;
+          v[i] = 0.99f*v[i]+0.01f*g*g;
+          th[i] -= lr*(m[i]/c1)/(sqrtf(v[i]/c2)+1e-8f);
+        }
+        if( o.ema>0 && fr>=0.8 ) {
+          if( avg.empty() ) avg = th;
+          else for( size_t i = 0; i<th.size(); i++ ) avg[i] = o.ema*avg[i]+(1-o.ema)*th[i];
+        }
+      }
+      double loss = 0;
+      for( auto& g : G ) loss += g.loss;
+      if( !std::isfinite(loss) ) return 1e30;
+      Quantize();
+      last = loss+ModelBits();
+      if( o.verbose && (ep%10==9 || ep==o.epochs-1 || ep==0) )
+        fprintf(stderr, "  %s ep %4d/%d  data %.0f B (%.4f bpc)  model %.0f B  total %.0f B  %.0fs\n",
+                tag, ep+1, o.epochs, loss/8, loss/nsym, ModelBits()/8, last/8, wall()-t0);
+    }
+    Quantize();
+    if( !avg.empty() ) {
+      // keep the averaged latents if the exact size says so
+      const double a = Exact();
+      std::vector<float> keep = th;
+      th = avg;
+      Quantize();
+      const double b = Exact();
+      if( o.verbose ) fprintf(stderr, "  exact size: last %.0f B, averaged %.0f B\n", a/8, b/8);
+      if( b<a ) last = b; else { th = keep; Quantize(); last = a; }
+    }
+    return last;
+  }
+
+  // exact size in bits of the integer net: coded model + ideal data bits
+  double Exact() {
+    RnnInt I;
+    Export(I);
+    Wr w;
+    I.Write(w);
+    std::vector<double> lb(lanes, 0.0);
+    pool.Run(lanes, [&](int b, int) {
+      int hs[RNN_MAXH], lg[256];
+      uint f[256];
+      I.Start(hs);
+      int s = c.A;
+      const uint e = std::min<uint>(uint(nsym), uint(b+1)*csize);
+      for( uint i = uint(b)*csize; i<e; i++ ) {
+        I.Step(hs, s, lg);
+        const uint tot = RnnFreqs(lg, c.A, f);
+        s = idx[dat[i]];
+        lb[b] += log2(double(tot)/f[s]);
+      }
+    });
+    double bits = 8.0*w.b.size();
+    for( double x : lb ) bits += x;
+    return bits;
+  }
+
+  void Export(RnnInt& I) const {
+    I.c = c;
+    for( int k = 0; k<RT_N; k++ ) I.t[k].assign(ri.begin()+off[k], ri.begin()+off[k+1]);
+    const double F = double(1<<RNN_F), u = 16/0.6931471805599453;
+    for( int g = 0; g<3; g++ ) {
+      I.Mx[g] = llround(32.0*st[RT_ZX+g]*st[RT_E]*F);
+      I.Mh[g] = llround(32.0*st[RT_ZH+g]/128*F);
+      I.Mb[g] = llround(32.0*st[RT_ZB+g]*F);
+    }
+    I.My = llround(32.0*st[RT_O]/128*F);
+    I.Ml = llround(u*st[RT_E]/32*F);
+    I.Mob = llround(u*st[RT_OB]*F);
+  }
+};
