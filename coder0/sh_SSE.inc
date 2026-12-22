@@ -51,8 +51,7 @@ template<class CP> struct SSE {
   // c = the row's NB cells; z = the input logit of P(bit==0)
   static SSE_Pred<CP> Predict( const Cell* c, float z ) {
     SSE_Pred<CP> r;
-    float s0 = clamp( z, -CP::ZMAX, CP::ZMAX );
-    float s  = clamp( s0, -CP::LIM, CP::LIM );
+    float s  = clamp( z, -CP::LIM, CP::LIM );
     float x  = (s + CP::LIM) * CP::QSCALE;
     int   j  = int(x); if( j > CP::NB-2 ) j = CP::NB-2;
     r.j   = j;
@@ -60,7 +59,7 @@ template<class CP> struct SSE {
     r.pr0 = c[j].PredictF();
     r.pr1 = c[j+1].PredictF();
     float z0 = clamp( r.pr0.z, -CP::ZMAX, CP::ZMAX ), z1 = clamp( r.pr1.z, -CP::ZMAX, CP::ZMAX );
-    r.dzdz = ( s0 > -CP::LIM && s0 < CP::LIM ) ? CP::QSCALE * (z1 - z0) : 0.0f;
+    r.dzdz = ( z > -CP::LIM && z < CP::LIM ) ? CP::QSCALE * (z1 - z0) : 0.0f;
     r.sh0  = ( r.pr0.z > -CP::ZMAX && r.pr0.z < CP::ZMAX ) ? 1.0f - r.wt : 0.0f;
     r.sh1  = ( r.pr1.z > -CP::ZMAX && r.pr1.z < CP::ZMAX ) ? r.wt : 0.0f;
     r.z    = z0 + r.wt*(z1-z0);

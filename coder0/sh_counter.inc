@@ -365,6 +365,7 @@ template<class CP> struct Counter {
       const float f1m = CP::MWspan * mws * (1.0f - mws);
       const float J[4] = { ekfuv ? g_u : 0.0f, ekfuv ? g_v : 0.0f, ekfm ? dz_dpmix * dpm * f1m : 0.0f, ekfk && fabsf(pr.stP) >= CP::stP_min ? pr.z : 0.0f };
       const float E[4] = { eeuv, eeuv, ee, ee };
+      for( int i = ekfuv ? 0 : 2; i<4; i++ ) GRAD_HOOK( E[i]*J[i], e_o*J[i], 0.0f );
       static const int ix[4][4] = { {0,1,2,3}, {1,4,5,6}, {2,5,7,8}, {3,6,8,9} };
       float P[10]; ekf_get( P );
       if( CEFG != 0.0f ) {   // CEFG: exponential forgetting, P *= 1 + CEFG*g while the diagonal stays under P0

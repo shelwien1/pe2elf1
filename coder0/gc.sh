@@ -42,6 +42,9 @@ genmod() {
     mv -f "IDX/${b}_h.inc" "IDX/${b}_p.inc" MOD/
   done
 }
+#    MOD/ is a build input that ships in git (IDX-FORMAT.md sec.12); keep it in
+#    the shipping (folded) state whatever build ran last, also after a failed one.
+[ "$NOCONST" = 1 ] || trap 'genmod 1 0' EXIT
 genmod $NOCONST $USENEW
 
 # 2. Compile.  Mirrors the clang line in gc.bat as far as gcc/linux allow:
@@ -69,7 +72,3 @@ echo "$CXX $INCS $OPTS $ARCH $WARN $CXXEXTRA coder0.cpp -static -s -o $EXE"
 $CXX $INCS $OPTS $ARCH $WARN $CXXEXTRA coder0.cpp -static -s -o "$EXE"
 rm -f ./*.o
 ls -l "$EXE"
-
-# 3. MOD/ is a build input that ships in git (IDX-FORMAT.md sec.12); keep it in
-#    the shipping (folded) state whatever build ran last.
-[ "$NOCONST" = 1 ] || genmod 1 0

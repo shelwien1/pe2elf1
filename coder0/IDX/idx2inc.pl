@@ -27,7 +27,7 @@ $file = $ARGV[0];
 ($fileT=$file) =~ s/\.idx/_t.inc/;
 ($fileH=$file) =~ s/\.idx/_h.inc/;
 
-open I1, "<$file";
+open I1, "<$file" or die "idx2inc.pl: no $file\n";
 
 $index = "";
 $xdesc = "";
@@ -41,6 +41,7 @@ while( <I1> ) {
   s/\s+$//;
 
   $const = s/^\-//; $const ^= $gconst;
+  $const = 1 if $NoConst;   # a '-' line too, and lines before the first Const
   $debug = s/^\!//; $debug ^= $gdebug;
 
   if( /^\s*Prefix\s+([^\s]*)/ ) {

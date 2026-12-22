@@ -219,6 +219,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cmath>
+#include <filesystem>
 
 // Intel SSE/AVX intrinsics to fix the denormal microcode penalty
 #if defined(__SSE3__) || defined(__x86_64__) || defined(_M_X64)
@@ -230,9 +231,11 @@ typedef unsigned int   uint;
 typedef unsigned char  byte;
 typedef unsigned long long qword;
 
-// gradtest.cpp (gt.sh) builds the coder with -DGRAD_TEST and checks every
-// gradient/curvature term handed to ParamUpdater against finite
-// differences; the hook records them and is empty otherwise.
+// gradtest.cpp (gt.sh) and gradtest_mix.cpp (gtm.sh) build the coder with
+// -DGRAD_TEST and check the gradient and curvature terms its updaters take
+// against finite differences; the hook records them (gd = -dL/dtheta as the
+// updater descends it, gr = the own error's, hc the curvature term, 0 from the
+// Kalman filters) and is empty otherwise.
 #ifdef GRAD_TEST
  void grad_test_hook( float gd, float gr, float hc );
  #define GRAD_HOOK(gd,gr,hc) grad_test_hook(gd,gr,hc)
@@ -252,11 +255,23 @@ typedef unsigned long long qword;
  #define ALIGN(n) __declspec(align(n))
 #endif
 
-uint flen( FILE* f ) {
-  fseek( f, 0, SEEK_END );
-  uint len = ftell(f);
-  fseek( f, 0, SEEK_SET );
-  return len;
+// length of a seekable file; false for a pipe
+static bool flen( FILE* f, qword& len ) {
+#ifdef _WIN32
+  if( _fseeki64( f, 0, SEEK_END ) ) return false;
+  const long long n = _ftelli64( f );
+#else
+  if( fseeko( f, 0, SEEK_END ) ) return false;
+  const long long n = ftello( f );
+#endif
+  if( n<0 || fseek( f, 0, SEEK_SET ) ) return false;
+  len = n;
+  return true;
+}
+
+static int fail( int code, const char* what, const char* name ) {
+  fprintf( stderr, "coder0: %s: %s\n", name, what );
+  return code;
 }
 
 #include "sh_v2f.inc"
@@ -300,7 +315,11 @@ static inline float clamp(float x, float min_val, float max_val) {
 
 // Schraudolph's approximations replace logf/expf from here on, the init-time
 // wrappers below included (schrau.inc).
-#include "schrau.inc"
+#ifdef GRAD_TEST
+ #include "schrau_exact.inc"
+#else
+ #include "schrau.inc"
+#endif
 
 // Init-time transcendentals that must not be constant-folded: the shipping
 // build would fold a log/exp of a folded knob at compile time while the
@@ -558,7 +577,7 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define ZOPT 0           // C0's optimizer state by row (rows of ZRMB): curvature R (1), momentum D (2), pull toward the row's mean (4), new cells at the row's mean (8)
 #endif
 #ifndef XRMC
-#define XRMC 1           // M0 (MRF 0): the cells' (W, b, gamma) steps coupled across a row (M0_ZRRW/B/G, M0_ZRAG); default since 2m
+#define XRMC (!(MRF || MIXSH || MIXAGE)) // M0 (MRF 0, no mixer tiers): the cells' (W, b, gamma) steps coupled across a row (M0_ZRRW/B/G, M0_ZRAG); default since 2m
 #endif
 #ifndef XRMB
 #define XRMB 6           // XRMC: row = node, ((c1>>6)*256 + c2) >> XRMB (XRMK 0) or (c2*4 + (c1>>6)) >> XRMB (XRMK 1)
@@ -567,7 +586,7 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define XRMK 0
 #endif
 #ifndef YRMC
-#define YRMC 1           // C1 (CRF 0): the cells' mw/K steps coupled across a row (C1_ZRRM, C1_ZRRK, C1_ZRAG); row = node, c1 >> YRMB; default since 2m
+#define YRMC (!(CRF || CALIB1)) // C1 (CRF 0): the cells' mw/K steps coupled across a row (C1_ZRRM, C1_ZRRK, C1_ZRAG); row = node, c1 >> YRMB; default since 2m
 #endif
 #ifndef YRMB
 #define YRMB 4
@@ -582,7 +601,7 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define WRMB 2
 #endif
 #ifndef ZRMC
-#define ZRMC 1           // C0: a cell's mw/K Newton steps also move its row's cells, by rho (C0_ZRRM, C0_ZRRK) / (1 + age*C0_ZRAG/256) (1); a shared row offset (2)
+#define ZRMC (!(ZRF || CALIB)) // C0: a cell's mw/K Newton steps also move its row's cells, by rho (C0_ZRRM, C0_ZRRK) / (1 + age*C0_ZRAG/256) (1); a shared row offset (2)
 #endif
 #ifndef CEKF
 #define CEKF (ZRF ? 3 : 2) // counters: extended Kalman filter on (u, v, mw, K): C0 1, C1 2, S0 4
@@ -609,7 +628,7 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define MRF 0            // M0: one Kalman filter per row of 4 cells: over c1>>6 (1, 2g-2l), over c2 bits 5..6 (2); 0: per-cell (2c), default since 2m (XRMC); needs -DXRMC=0
 #endif
 #ifndef SRF
-#define SRF 1            // S0: one Kalman filter per group of rows (ln K): node&3 (1), node&1 (2), the prefix's top 2 bits (3)
+#define SRF (RKF == 1)   // S0 (RKF 1): one Kalman filter per group of rows (ln K): node&3 (1), node&1 (2), the prefix's top 2 bits (3)
 #endif
 #ifndef RKMC
 #define RKMC 0           // S0: the mw Newton steps of the two bracketing knots move the row's other knots: rho^|i-k| (1), rho (2), -rho within the pair (3)
@@ -618,7 +637,7 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define RKFB 0           // RKF 3: K and mw as two filters (block-diagonal P)
 #endif
 #ifndef RKF
-#define RKF 1            // S0: one Kalman filter per row over the knots' ln K (1) and/or mw (2)
+#define RKF (NTIER == 1) // S0 (no SSE tiers): one Kalman filter per row over the knots' ln K (1) and/or mw (2); 0: the Newton steps
 #endif
 #ifndef CJ
 #define CJ 0             // C0 (1), C1 (2): own error from the mixer output (joint loss)
@@ -694,10 +713,9 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #endif
 #ifndef NXT
 #define NXT 0            // extra SSE tiers (T0 cells), contexts in XTSPEC: {c2 top bits, c1 top bits, node?}
-#define XTSPEC {{0,0,2}} // default: one tier per bit depth
 #endif
-#if NXT && !defined(XTSPEC)
-#error "NXT > 0 needs XTSPEC"
+#ifndef XTSPEC
+#define XTSPEC {{0,0,2}} // default: one tier per bit depth
 #endif
 #ifndef NYT
 #define NYT 0            // byte-context SSE tiers (T1 cells), contexts in YTSPEC: {c2 top bits, c1 top bits, node?}
@@ -708,6 +726,9 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define NTIER (1+GTIER+NXT+NYT)
 #ifndef TMC
 #define TMC 0            // context of the tier blend (B0 cells): 0 one, 1 node
+#endif
+#if MIXAGE && !MIXSH
+#error "MIXAGE needs MIXSH: the second mixer tier is added to the first"
 #endif
 
 // --- Configuration Struct Declarations ---
@@ -784,7 +805,7 @@ typedef void (*CrfFn)( float Jx, float Jy, float ee, float g, float pK );
 static CrfFn crf_fn = 0;   // CRF: the C1 row filter step (sh_c1row.inc)
 #endif
 #if ZRMC==2
-static float ZRO[ (65536u >> ZRMB) * 255u * 2u ];   // ZRMC 2: the C0 rows' (x, y) offsets
+static float ZRO[ ((65535u >> ZRMB) + 1u) * 255u * 2u ];   // ZRMC 2: the C0 rows' (x, y) offsets
 #endif
 #include "sh_coupler.inc"
 #if ZRMC==1
@@ -794,7 +815,8 @@ static StepCoupler<2> ZCP;   // ZRMC 1: C0's (mw logit, ln K) steps coupled acro
 static float* ZOT;   // ZOPT: C0's optimizer state by row (D, R of mw; D, R of K; the row's mean mw, K)
 #endif
 #if XRMC
-static StepCoupler<3> XCP;   // XRMC: M0's (W, b, gamma) steps coupled across rows
+enum { XNP = (MIXG&1) ? 3 : 2 };
+static StepCoupler<XNP> XCP; // XRMC: M0's (W, b, gamma) steps coupled across rows (MIXG 0: W, b)
 #endif
 #if YRMC
 static StepCoupler<2> YCP;   // YRMC: C1's (mw logit, ln K) steps coupled across rows
@@ -821,8 +843,10 @@ typedef Counter<CP_C0> C0_Cell;
 typedef Counter<CP_C1> C1_Cell;
 typedef Counter<CP_S0> SSE_Cell;
 typedef SSE<CP_S0>     S0_SSE;
-#if RKF
+#if RKF || SRF || CRF || MRF || ZRF
 #include "sh_rowfilter.inc"
+#endif
+#if RKF
 #include "sh_rowkf.inc"
 #endif
 #if SRF
@@ -850,10 +874,12 @@ static_assert( EKF && EKM == 0.0f && !EKL && EFG == 0.0f && !EKD && !MIXL && !MG
 #include "MOD/sh_model-B0_h.inc"
 #include "MOD/sh_model-B1_h.inc"
 #if NXT
-static const int xts[NXT][3] = XTSPEC;   // {c2 bits, c1 bits, node: 0 none, 1 node, 2 bit depth}
+static const int xts[][3] = XTSPEC;   // {c2 bits, c1 bits, node: 0 none, 1 node, 2 bit depth}
+static_assert( sizeof(xts)/sizeof(xts[0]) == NXT, "XTSPEC: one entry per T0 tier" );
 #endif
 #if NYT
-static const int yts[NYT][3] = YTSPEC;
+static const int yts[][3] = YTSPEC;
+static_assert( sizeof(yts)/sizeof(yts[0]) == NYT, "YTSPEC: one entry per T1 tier" );
 #endif
 // row of a tier context {c2 top bits, c1 top bits, node: 0 none, 1 node, 2 bit depth}
 static inline qword tier_row( const int* t, uint c2, uint c1, uint cxt ) {
@@ -876,6 +902,10 @@ static_assert( (CEKF & 2) && (CEKFP & 6) == 6 && !(CEKFP & 1) && !CEKFX && !CEKH
 static_assert( !(ZRMC && (ZRF || CALIB)), "ZRMC: C0's Newton steps, not with ZRF or CALIB" );
 static_assert( !(YRMC && CRF) && !(XRMC && MRF), "YRMC, XRMC: the couplers replace C1's and M0's row filters" );
 static_assert( !(WRMC && NTIER > 1), "WRMC: S0 alone (no tiers)" );
+static_assert( !(RKF && NTIER > 1), "RKF: S0 alone; with SSE tiers its ln K stays on the Newton step" );
+static_assert( !(SRF && RKF != 1), "SRF: S0 ln K on the row filter (RKF 1)" );
+static_assert( !(XRMC && (MIXSH || MIXAGE)), "XRMC: the plain mixer path only" );
+static_assert( !(YRMC && CALIB1), "YRMC: not with CALIB1" );
 #if ZRF
 #include "sh_c0row.inc"
 static_assert( (CEKF & 1) && (CEKFP & 6) == 6 && !(CEKFP & 1) && !CEKFX && !CEKH && CEFG == 0.0f && !CSH, "ZRF: the C0 mw/K filter path only" );
@@ -897,8 +927,8 @@ int main( int argc, char** argv ) {
   _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 #endif
 
-  if( argc < 4 ) {
-    print_usage:
+  const char mode = argc>=4 ? argv[1][0] : 0;
+  if( mode!='c' && mode!='d' ) {
     printf(
       "Counter-mix compressor - SSE( mix2( C0, C1 ) ) of adaptive counter tables\n"
       "\n"
@@ -913,19 +943,24 @@ int main( int argc, char** argv ) {
     return 1;
   }
 
-  f_DEC = (argv[1][0]=='d');
-  f = fopen(argv[2],"rb"); if( f==0 ) return 2;
-  g = fopen(argv[3],"wb"); if( g==0 ) return 3;
+  // everything that can be refused is, before the output file is opened (and truncated)
+  f_DEC = (mode=='d');
+  f = fopen(argv[2],"rb"); if( f==0 ) return fail( 2, "cannot open the input", argv[2] );
+  if( f_DEC==0 ) {   // the header is the length in 32 bits
+    qword len;
+    if( !flen( f, len ) || len>0xFFFFFFFFu ) return fail( 2, "the input must be a seekable file under 4 GB", argv[2] );
+    f_len = uint(len);
+  } else {
+    if( fread( &f_len, 1,sizeof(f_len), f ) != sizeof(f_len) ) return fail( 4, "no header: not a coder0 file", argv[2] );
+  }
+  std::error_code ec;
+  if( std::filesystem::equivalent( argv[2], argv[3], ec ) ) return fail( 3, "the output is the input file", argv[3] );
+  g = fopen(argv[3],"wb"); if( g==0 ) return fail( 3, "cannot open the output", argv[3] );
 
   if( f_DEC==0 ) {
-    f_len = flen(f);
     fwrite( &f_len, 1,sizeof(f_len), g );
     rc.StartEncode(g);
-  } else {
-    f_len = 0;
-    if( fread( &f_len, 1,sizeof(f_len), f ) != sizeof(f_len) ) { fclose(g); fclose(f); return 4; }
-    rc.StartDecode(f);
-  }
+  } else rc.StartDecode(f);
 
   C0.C0_Init(); for( i=0; i<uint(C0_Cx_Volume); i++ ) C0.C0_tbl[i].Init();
   C1.C1_Init(); for( i=0; i<uint(C1_Cx_Volume); i++ ) C1.C1_tbl[i].Init();
@@ -933,20 +968,20 @@ int main( int argc, char** argv ) {
   CRK = new C1RowKF[16384]; for( i=0; i<16384u; i++ ) CRK[i].Init(); crf_fn = crf_update;
 #endif
 #if ZRMC==1
-  ZCP.Init( (65536u >> ZRMB) * 255u, size_t(256u) * 256u * 255u );
+  ZCP.Init( ((65535u >> ZRMB) + 1u) * 255u, C0_Cx_Volume );
 #endif
 #if XRMC
-  XCP.Init( (1024u >> XRMB) * 255u, M0_Cx_Volume );
+  XCP.Init( ((1023u >> XRMB) + 1u) * 255u, M0_Cx_Volume );
 #endif
 #if YRMC
-  YCP.Init( (256u >> YRMB) * 255u, 256u * 255u );
+  YCP.Init( ((255u >> YRMB) + 1u) * 255u, C1_Cx_Volume );
 #endif
 #if WRMC
   WCP.Init( 256u * SSE_NB_MAX, 256u * SSE_NB_MAX );
 #endif
 #if ZOPT
-  ZOT = new float[ (65536u >> ZRMB) * 255u * 6u ];
-  for( i=0; i<(65536u >> ZRMB) * 255u; i++ ) { float* t = &ZOT[i*6];
+  ZOT = new float[ ((65535u >> ZRMB) + 1u) * 255u * 6u ];
+  for( i=0; i<((65535u >> ZRMB) + 1u) * 255u; i++ ) { float* t = &ZOT[i*6];
     t[0] = C0.C0_tbl[0].mw_state.D; t[1] = C0.C0_tbl[0].mw_state.R; t[2] = C0.C0_tbl[0].k_state.D; t[3] = C0.C0_tbl[0].k_state.R;
     t[4] = C0.C0_tbl[0].mw_state.val; t[5] = C0.C0_tbl[0].k_state.val; }
 #endif
@@ -959,13 +994,13 @@ int main( int argc, char** argv ) {
 #endif
   M0.M0_Init(); for( i=0; i<uint(M0_Cx_Volume); i++ ) M0.M0_tbl[i].Init();
   S0.S0_Init(); for( i=0; i<uint(S0_Cx_Volume); i++ ) S0_SSE::Init( &S0.S0_tbl[ qword(i)*CP_S0::NB ] );
-#if RKF
 #if MRF
   MRK = new MixRowKF[M0_Cx_Volume/4]; for( i=0; i<uint(M0_Cx_Volume/4); i++ ) MRK[i].Init();
 #endif
+#if RKF && !SRF
   static RowKF* S0K = new RowKF[S0_Cx_Volume]; for( i=0; i<uint(S0_Cx_Volume); i++ ) S0K[i].Init();
+#endif
 #if SRF
-  static_assert( RKF == 1, "SRF: S0 ln K on the row filter (RKF 1)" );
   if( S0_Cx_Volume != 255 ) { fprintf( stderr, "SRF: the S0 rows must be the 255 nodes\n" ); exit(1); }
   SGK = new S0GroupKF[256]; for( i=0; i<256u; i++ ) SGK[i].Init();
   for( i=1; i<256u; i++ ) {   // the filters' ln K from the seeded cells
@@ -973,7 +1008,6 @@ int main( int argc, char** argv ) {
     const SSE_Cell* row = &S0.S0_tbl[ qword(S0_MakeCx(0, i)) * CP_S0::NB ];
     for( int k=0; k<CP_S0::NB; k++ ) g.th[a*CP_S0::NB + k] = row[k].k_state.val;
   }
-#endif
 #endif
 
   int last_c = 0, c2 = 0;
@@ -1027,7 +1061,10 @@ int main( int argc, char** argv ) {
 #endif
 
   for( f_pos=0; f_pos<f_len; f_pos++ ) {
-    if( f_DEC==0 ) c = getc(f);
+    if( f_DEC==0 ) {
+      const int ch = getc(f); if( ch==EOF ) return fail( 2, "read error", argv[2] );
+      c = ch;
+    }
 
     for( cxt=1; cxt<CNUM; ) {
       if( f_DEC==0 ) bit=(c>>7)&1;
@@ -1147,11 +1184,15 @@ int main( int argc, char** argv ) {
 #else
 #if XRMC
       Mix2_Cell& xc = M0.M0_tbl[mx];
-      float* const xp[3] = { &xc.w.val, &xc.b.val, &xc.gm.val };
-      StepCoupler<3>::Ref xr;
+      float* const xp[XNP] = { &xc.w.val, &xc.b.val,
+ #if MIXG&1
+        &xc.gm.val
+ #endif
+      };
+      StepCoupler<XNP>::Ref xr;
       { const float lo[3] = { -CP_M0::Wclip, -CP_M0::Bclip, -CP_M0::GB }, hi[3] = { CP_M0::Wclip, CP_M0::Bclip, CP_M0::GB };
         const uint key = XRMK ? (c2*4u + (last_c >> 6)) >> XRMB : ((last_c >> 6)*256u + c2) >> XRMB;
-        XCP.Pull( xr, key*255u + cxt - 1, mx, xp, StepCoupler<3>::Age( xc.age, M0_ZRAG ), lo, hi ); }
+        XCP.Pull( xr, key*255u + cxt - 1, mx, xp, StepCoupler<XNP>::Age( xc.age, M0_ZRAG ), lo, hi ); }
 #endif
       Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].Mix( z0in, z1in );
 #endif
@@ -1165,19 +1206,19 @@ int main( int argc, char** argv ) {
       tz[1] = pg.z; tdz[1] = pg.dzdz;
  #endif
  #if NXT
-      T0_Cell* xr[NXT]; SSE_Pred<CP_T0> xp[NXT];
+      T0_Cell* t0r[NXT]; SSE_Pred<CP_T0> t0p[NXT];
       for( int k=0; k<NXT; k++ ) {
-        xr[k] = &xtt[k][ tier_row( xts[k], c2, last_c, cxt ) * CP_T0::NB ];
-        xp[k] = T0_SSE::Predict( xr[k], pm.z );
-        tz[1+GTIER+k] = xp[k].z; tdz[1+GTIER+k] = xp[k].dzdz;
+        t0r[k] = &xtt[k][ tier_row( xts[k], c2, last_c, cxt ) * CP_T0::NB ];
+        t0p[k] = T0_SSE::Predict( t0r[k], pm.z );
+        tz[1+GTIER+k] = t0p[k].z; tdz[1+GTIER+k] = t0p[k].dzdz;
       }
  #endif
  #if NYT
-      T1_Cell* yr[NYT]; SSE_Pred<CP_T1> yp[NYT];
+      T1_Cell* t1r[NYT]; SSE_Pred<CP_T1> t1p[NYT];
       for( int k=0; k<NYT; k++ ) {
-        yr[k] = &ytt[k][ tier_row( yts[k], c2, last_c, cxt ) * CP_T1::NB ];
-        yp[k] = T1_SSE::Predict( yr[k], pm.z );
-        tz[1+GTIER+NXT+k] = yp[k].z; tdz[1+GTIER+NXT+k] = yp[k].dzdz;
+        t1r[k] = &ytt[k][ tier_row( yts[k], c2, last_c, cxt ) * CP_T1::NB ];
+        t1p[k] = T1_SSE::Predict( t1r[k], pm.z );
+        tz[1+GTIER+NXT+k] = t1p[k].z; tdz[1+GTIER+NXT+k] = t1p[k].dzdz;
       }
  #endif
       TMix& tm = tmx[ TMC==1 ? cxt : TMC==2 ? (31-__builtin_clz(cxt)) : 0 ];
@@ -1279,10 +1320,10 @@ int main( int argc, char** argv ) {
         G0_SSE::Update( G0r, bit, pg, (F + F1*tp.d[1]) * e_f );
  #endif
  #if NXT
-        for( int k=0; k<NXT; k++ ) T0_SSE::Update( xr[k], bit, xp[k], (F + F1*tp.d[1+GTIER+k]) * e_f );
+        for( int k=0; k<NXT; k++ ) T0_SSE::Update( t0r[k], bit, t0p[k], (F + F1*tp.d[1+GTIER+k]) * e_f );
  #endif
  #if NYT
-        for( int k=0; k<NYT; k++ ) T1_SSE::Update( yr[k], bit, yp[k], (F + F1*tp.d[1+GTIER+NXT+k]) * e_f );
+        for( int k=0; k<NYT; k++ ) T1_SSE::Update( t1r[k], bit, t1p[k], (F + F1*tp.d[1+GTIER+NXT+k]) * e_f );
  #endif
         tm.Update( bit, tp, e_f );
       }
@@ -1355,10 +1396,12 @@ int main( int argc, char** argv ) {
 #endif
   C0.C0_Quit(); C1.C1_Quit(); M0.M0_Quit(); S0.S0_Quit();
 
-  fclose(g);
+  // a full disk shows here at the latest: the last buffer is written by fclose
+  const bool werr = ferror(g)!=0;
+  if( fclose(g)!=0 || werr ) return fail( 5, "write error", argv[3] );
   fclose(f);
-
-//printf( "L = %.1lf bytes\n", L/log(double(2))/8 );
+  // the coder reads a few bytes past the end of a complete stream, no more
+  if( f_DEC && rc.past>16 ) return fail( 4, "the input is truncated: the output is wrong from there on", argv[2] );
 
   return 0;
 }

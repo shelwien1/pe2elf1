@@ -333,6 +333,10 @@ template<class CP> struct Mix2 {
       const float J2 = 0.0f;
  #endif
       const float p0w = CP::EKP0W, p0g = CP::EKP0G, qw = CP::EKQW, qg = CP::EKQG;
+ #if MIXG&1
+      GRAD_HOOK( ee*J2, e_o*J2, 0.0f );   // in the order of the ParamUpdaters below
+ #endif
+      GRAD_HOOK( ee*J0, e_o*J0, 0.0f ); GRAD_HOOK( ee*J1, e_o*J1, 0.0f );
 #endif
       if( EFG != 0.0f ) {   // exponential forgetting, P *= 1 + EFG while the diagonal stays under the prior
         const float f = 1.0f + EFG;

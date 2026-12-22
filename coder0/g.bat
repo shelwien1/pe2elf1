@@ -17,7 +17,10 @@ set incs=-DNDEBUG -DSTRICT -DWIN32 -I../Lib3 -I../pcre2 -DHAVE_CONFIG_H -DPCRE2_
 -I./mim-include -DMI_BUILD_RELEASE -DMI_CMAKE_BUILD_TYPE=release -DMI_STATIC_LIB 
 
 set opts=-fomit-frame-pointer -fstrict-aliasing -ffast-math -fno-stack-protector -fno-stack-check -fno-check-new ^
--fno-rtti -fno-exceptions -fpermissive 
+-fno-rtti -fno-exceptions -fpermissive ^
+-ffp-contract=off -fno-unsafe-math-optimizations -fno-builtin-logf -fno-builtin-expf
+
+rem the last line as in gc.sh: without it this build and the gc.sh one cannot decode each other's files
 
 set gcc=C:\MinGWG20x\bin\g++.exe -march=haswell
 set path=%gcc%\..\

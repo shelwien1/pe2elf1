@@ -5,11 +5,12 @@ static const int SCALE    = 1<<SCALElog;
 struct Rangecoder {
   uint f_DEC; // 0=encode, 1=decode;
   FILE* f;
-  byte get() { return byte(getc(f)); }
+  uint past;  // decoder: bytes read past the end of the input (the encoder leaves out trailing 1 bits)
+  byte get() { int c = getc(f); if( c==EOF ) past++; return byte(c); }
   void put( byte c ) { putc(c,f); }
   void StartEncode( FILE *F ) { f=F; f_DEC=0; rc_Init(); }
   void FinishEncode( void ) { rc_Quit(); }
-  void StartDecode( FILE *F ) { f=F; f_DEC=1; rc_Init(); }
+  void StartDecode( FILE *F ) { f=F; f_DEC=1; past=0; rc_Init(); }
 
   static const uint NUM   = 32;
   static const uint sTOP  = 0x80000000U;
@@ -54,7 +55,7 @@ struct Rangecoder {
     bits    = 0xFF000000;
     if( f_DEC ) {
       bits  = 0x00000000;
-      for(int _=0; _<NUM-1; _++) inpbit();
+      for( uint i=0; i<NUM-1; i++ ) inpbit();
     }
   }
 

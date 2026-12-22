@@ -37,7 +37,10 @@ rem -DUNICODE -D_UNICODE
 
 set opts=-fomit-frame-pointer -fno-stack-protector -fno-stack-check -fgnu-keywords -fstrict-aliasing -ffast-math ^
 -Wmsvc-not-found -Wno-nonportable-include-path -Wno-pragma-pack -Wno-ignored-pragma-intrinsic ^
--Wno-ignored-attributes -Wno-expansion-to-defined -fno-stack-clash-protection -flto -fuse-ld=lld
+-Wno-ignored-attributes -Wno-expansion-to-defined -fno-stack-clash-protection -flto -fuse-ld=lld ^
+-ffp-contract=off -fno-unsafe-math-optimizations -fno-builtin-logf -fno-builtin-expf
+
+rem the last line as in gc.sh: without it this build and the gc.sh one cannot decode each other's files
 
 rem -fwhole-program -fno-unsafe-math-optimizations 
 

@@ -124,3 +124,4 @@ book1          wcc386         book1wcc
 275073         256229         533247 // 068r2m default: per-cell filters with steps coupled across rows on C1 (c1>>4) and M0 (c2>>6) in place of their Kalman row filters, C0 as 2k; C1/C0 refit -1.87% (2l -1977 B; holdout -2792 B)
 275077         256181         533177 // 068r2n default: M0 coupler refit on the tuning pair + holdout (rho W 0.33, gamma 0.28, c 6/256) -1.88% (2m -114 B; holdout -43 B; check set -110 B)
 275074         256165         533176 // 068r2o default: S0 step/row-filter knobs refit on the tuning pair + holdout -1.89% (2n -20 B; holdout -90 B; check set -24 B)
+275074         256165         533176 // 068r2p default: review; S0's chained slope is 0 where its input clips (LIM > ZMAX since 2f: it was not); stream changes, same sizes (holdout -4 B, check set -1 B)

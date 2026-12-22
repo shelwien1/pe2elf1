@@ -11,11 +11,14 @@ case "$EXE" in */*) ;; *) EXE="./$EXE" ;; esac
 [ $# -gt 0 ] && shift
 [ $# -gt 0 ] || set -- book1 wcc386
 tmp=${TMPDIR:-/tmp}/tm.$$
-for f in "$@"; do "$EXE" c "$f" "$tmp.$(basename "$f")" >/dev/null 2>&1 & done
+for f in "$@"; do ( o="$tmp.$(basename "$f")"; "$EXE" c "$f" "$o" >/dev/null 2>&1 && : > "$o.ok" ) & done
 wait
-total=0; line=""
+total=0; line=""; bad=0
 for f in "$@"; do
-  s=$(wc -c < "$tmp.$(basename "$f")" 2>/dev/null || echo 0); rm -f "$tmp.$(basename "$f")"
+  o="$tmp.$(basename "$f")"
+  if [ -f "$o.ok" ]; then s=$(wc -c < "$o"); else s=0; bad=1; echo "tm.sh: $EXE failed on $f" >&2; fi
+  rm -f "$o" "$o.ok"
   total=$((total + s)); line="$line$(printf '%s %d  ' "$f" "$s")"
 done
-echo "$line total $total"
+[ $bad = 0 ] && echo "$line total $total" || echo "$line total FAILED"
+exit $bad
