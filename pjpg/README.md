@@ -533,6 +533,20 @@ runs, four CPUs):
 Peak memory, compressing and decompressing: the first 73 and 70 MB without `-b`, 94 and 90
 with it, the second 72 and 69, 84 and 81, the fifth 176 and 165, 231 and 201.
 
+Version 102 holds the image kept for the next one while a photograph's nested images (its
+thumbnail) are coded, and gives it back as it was before each of them and after them: a
+thumbnail took the photograph's pixels in place of its coefficients (or cut or turned them),
+and the next image, a copy of the photograph or the next shot of a burst, found only those. A
+1152x864 photograph with an EXIF thumbnail (848,887 bytes; 614,770 alone) twice takes 615,944
+bytes instead of 627,163, four shots of a burst (1600x1200 crops of one photograph, moved and
+with noise added, each with a thumbnail) 346,123 instead of 491,726 (341,580 without the
+thumbnails). A smaller image of the kept one's shape that takes its pixels takes them reduced
+as far as its size allows, as a photograph kept for its own thumbnail is kept: two 4096x3072
+photographs with thumbnails decompress in 119 MB at most (135 before, 152 with the pixels
+whole) and compress in 204 (144 before, when the second took only the first's pixels; 191 for
+the two without thumbnails). The 478 files of the round-trip sets and the 615 small files take
+the same bytes as with version 101.
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -1057,7 +1071,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x65 0x03                       magic, format version 101, level 3 (0x43 with -r;
+"PJPG" 0x66 0x03                       magic, format version 102, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
@@ -1185,7 +1199,9 @@ range-coded:
                 lower's: version 101), the
                 nested images (each as a
                 JPEG part's contents, its own nested images in the same
-                place: version 90), per scan the side information of the
+                place: version 90; version 102: each finds the image kept as
+                it was before the first, and the part after this one finds it
+                so too), per scan the side information of the
                 scan writer (end-of-band decisions, then padding bits and tail;
                 version 27: at an image's first restart marker whether fill
                 bytes come before its restart markers, if so before each their
@@ -1230,7 +1246,9 @@ range-coded:
                 sampling and its size or larger, which; where the image kept
                 is then larger, whether the part is a crop of it, and if it
                 is, its place across and down in iMCUs; if it is not, but of
-                its shape, the part takes it as context as kind 5's. A gray
+                its shape, the part takes it as context as kind 5's (since
+                version 102 its pixels reduced as many times, 1, 2, 4 or 8, as
+                the part's size allows, as a part kept for it is). A gray
                 part after an image kept of more components takes its luma
                 alone, as a gray image's (version 56). Where no transform
                 gives it, but the image kept is of the part's shape, the part
@@ -1321,11 +1339,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x65 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x66 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x65 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x66 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1336,7 +1354,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x65 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x66 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1349,9 +1367,9 @@ range-coded:
                                        RAW's, in order; never stored
 ```
 
-`pjpg d` reads version 101 and 100 archives (an archive made without `-b` is version 100's but
-for its version byte) and no older: it names an older archive's version and stops; version
-100's pjpg (commit 69f3faa) reads version 100, version 99's (commit 87469b6) version 99, version 98's (commit 897cb54) version 98, version 97's (commit 8f74834) version 97, version 96's (commit 6190fc7) version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
+`pjpg d` reads version 102, 101 and 100 archives (an archive made without `-b` is version 100's
+but for its version byte) and no older: it names an older archive's version and stops; version
+101's pjpg (commit 4c07b59) reads versions 101 and 100, version 100's (commit 69f3faa) version 100, version 99's (commit 87469b6) version 99, version 98's (commit 897cb54) version 98, version 97's (commit 8f74834) version 97, version 96's (commit 6190fc7) version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames

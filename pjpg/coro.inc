@@ -369,13 +369,18 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 101: -b (kLevelBands): a large part coded in two bands, each by a model
 // state of its own, beside each other (JModel::band_planes()); an archive
 // made without -b is version 100's but for its version byte.
+// 102: the kept part held while an image's nested images are coded, and
+// given back before each and after them (JModel::kp_hold(), kp_back(),
+// kp_unhold()): a photograph's thumbnail no longer leaves the next image
+// only its pixels; the kept part's pixels a smaller part of its shape
+// takes reduced as far as that allows (JModel::kp_by()).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
 // 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's 99, 100's
-// 100, 101's versions 100 and 101).
-const u8 kVersion = 101, kVersionMin = 100;
+// 100, 101's versions 100 and 101, 102's 100 to 102).
+const u8 kVersion = 102, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -1250,6 +1255,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   bool nest_ok;
   bool cut_part;  // the image is cut short (kPartJpegCut; a nested one by its segment's end, version 47)
   int keep_part;             // decompressing: the image is kept (kPartJpegKept 1, version 8; kPartJpegKeptS 2, version 9)
+  int arc_ver;               // the archive's version (compressing kVersion)
   // Compressing a damaged image (its scan's data decodes to coefficients
   // that do not write it again, or ends early): parse_candidate() sees the
   // input end at plim (from the candidate's start; 0: its own end), so the
@@ -1369,7 +1375,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0;
     tf_from = tf_b = tf_r = 0, ff_from = ff_at = 0, tx_T = 0, nf_m = kp_fn = 0, kp_q = 0, kp_sub = kp_nc = 0;
     nf_buf.Init();
-    cut_part = false, keep_part = 0, nest_d = 0;
+    cut_part = false, keep_part = 0, nest_d = 0, arc_ver = kVersion;
     plim = dmg_at = w_bad_at = dmg_cut = soi2 = 0;
     for (int t = 0; t < 4; t++) qa_ok[t] = qs_ok[t] = false;
     qs_to = 0, part_s = 0;
@@ -4277,7 +4283,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     code_head();
     nest_ok = false;
     if (hole_i != holes.size()) err_raise("internal: a nested image's hole was not coded");
+    if (!holes.empty()) this->kp_hold();  // (version 102)
     code_nested(s);
+    this->kp_unhold();
     code_tail(s, len);
     if (!tx_in) crc = crcs.upd(crc, src.data() + s, len);
     st_jpeg++, st_jpeg_bytes += len, st_cut += cut_part;
@@ -4288,6 +4296,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // (version 90: and theirs, kNestDepth deep)
   void code_nested(size_t s) {
     for (size_t k = 0; k < holes.size(); k++) {
+      if (k && !nest_d) this->kp_back();  // (version 102: as before the first)
       const Hole h = holes[k];
       const bool g = h.nr != 0 || h.b64;  // (version 62: gathered from its pieces; 63: decoded)
       const size_t at = (g ? 0 : s) + h.from;
@@ -5524,6 +5533,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // last, into its blob (version 90: and theirs, kNestDepth deep)
   void dec_nested() {
     for (size_t k = 0; k < holes.size(); k++) {
+      if (k && !nest_d) this->kp_back();
       const Hole h = holes[k];
       Buf<u8>& nb = nbuf[nest_d];
       nest_in();
@@ -5576,7 +5586,9 @@ struct PjCoro : JModel<f_DEC, LV> {
       decode_head();
       nest_ok = false;
       keep_part = 0;
+      if (!holes.empty() && arc_ver >= 102) this->kp_hold();
       dec_nested();
+      this->kp_unhold();
       walk_write<kHostRestore>(nullptr, 0);
       st_jpeg++, st_cut += cut_part;
       cut_part = false;
@@ -5608,6 +5620,8 @@ struct PjCoro : JModel<f_DEC, LV> {
       return 1;
     }
     this->bands_ = n == 6 && lev != head[5];
+    arc_ver = n >= 5 ? head[4] : 0;
+    this->kp_v102_ = arc_ver >= 102;
     if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
                      " an older archive needs the pjpg that wrote it)", args.name,

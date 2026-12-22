@@ -904,6 +904,19 @@ struct JModel : Model<f_DEC, LV> {
   // iMCUs (cw, ch, jpegtran's: past them a partial iMCU), this part's and
   // the kept part's (kt_apply())
   int cur_ux[4], cur_uy[4], cur_cw[4], cur_ch[4], kp_ux[4], kp_uy[4], kp_cw[4], kp_ch[4];
+  // version 102: the kept part as it was before an image's nested images
+  // (kp_hold()), its buffers too, given back before each but the first
+  // (kp_back()) and after them (kp_unhold())
+  struct KpHeld {
+    int nc, mode, s, keep_s;
+    bool tr;
+    short* p[4];
+    int w[4], h[4], sx[4], sy[4], pw[4], ph[4], ux[4], uy[4], cw[4], ch[4];
+    i64 rw[4], rh[4];
+    i32 q[4][64];
+  } kph_;
+  bool kph_on_;
+  bool kp_v102_;  // decompressing: an archive of version 102 or later (kp_by())
   JScaler scl[4];
   bool sc_on;
   // version 58: the rectangle of the kept part's pixels resampled to this
@@ -1467,7 +1480,7 @@ struct JModel : Model<f_DEC, LV> {
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
-    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false;
+    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
     lm_v = nullptr, lm_on = lm_pk = false, lm_t = 16, lm_nx = lm_ny = 0;
     for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
@@ -1558,6 +1571,7 @@ struct JModel : Model<f_DEC, LV> {
       for (auto& f : tdls) f.Quit();
       tm_on = false;
     }
+    kp_unhold();
     for (int c = 0; c < kp_nc; c++) mem_free(kp[c]);
     kp_nc = 0, kp_mode = 0, kp_tr = false;
     tmp_close();
@@ -2842,7 +2856,7 @@ struct JModel : Model<f_DEC, LV> {
     planes_end();
     npl = 0;
     for (int c = 0; c < 4; c++) pl[c] = JPlane{}, kp[c] = nullptr, scl[c].Init(), mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr;
-    kp_nc = 0, kp_mode = 0, kp_tr = false, sc_on = ks_on = false, lm_v = nullptr, lm_on = lm_pk = false, tcon_ = false;
+    kp_nc = 0, kp_mode = 0, kp_tr = false, kph_on_ = false, sc_on = ks_on = false, lm_v = nullptr, lm_on = lm_pk = false, tcon_ = false;
   }
 
   // --- the part's planes
@@ -3137,8 +3151,10 @@ struct JModel : Model<f_DEC, LV> {
             kc_apply(ox, oy);
           } else if (kp_rw[0] >= cur_rw[0] && kp_rh[0] >= cur_rh[0] && kp_shape()) {
             // (not a crop, but of the kept part's shape: its pixels, as
-            // the part a preview takes, version 9's)
-            kp_pixels();
+            // the part a preview takes, version 9's; version 102: reduced
+            // as far as this part allows, kp_by(), as a part kept for it
+            // is)
+            kp_pixels(kp_v102_ ? kp_by() : 0);
             scaled_open();
             can = false;
           } else if (!kp_shape()) {
@@ -3998,6 +4014,7 @@ struct JModel : Model<f_DEC, LV> {
       a = b, b = x;
     };
     for (int c = 0; c < kp_nc; c++) {
+      kp_own(c);
       if (kp_mode == 1) transpose_in(kp[c], kp_w[c], kp_h[c], 64);
       else transpose_in(kp[c], kp_pw[c], kp_ph[c], 1), sw(kp_pw[c], kp_ph[c]);
       i32 q[64];
@@ -4039,6 +4056,7 @@ struct JModel : Model<f_DEC, LV> {
       a = b, b = x;
     };
     for (int c = 0; c < kp_nc; c++) {
+      kp_own(c);
       if (t & 1) {
         transpose_in(kp[c], kp_w[c], kp_h[c], 64);
         i32 q[64];
@@ -4081,7 +4099,7 @@ struct JModel : Model<f_DEC, LV> {
   // context as a kept gray part is (its first component's sampling the
   // largest, the compressor's choice: PjCoro::gray_in())
   void kp_luma() {
-    for (int c = 1; c < kp_nc; c++) mem_free(kp[c]);
+    for (int c = 1; c < kp_nc; c++) kp_drop(kp[c]);
     kp_nc = 1;
     kp_ux[0] = kp_uy[0] = 1;
     kp_cw[0] = (int)q_min<i64>(kp_rw[0] / 8, kp_w[0]), kp_ch[0] = (int)q_min<i64>(kp_rh[0] / 8, kp_h[0]);
@@ -4248,6 +4266,59 @@ struct JModel : Model<f_DEC, LV> {
     if (tmp) mem_free(tmp);
     return on;
   }
+  // version 102: the kept part held while an image's nested images are
+  // coded (a photograph's thumbnail, which takes its pixels, kp_pixels(),
+  // or cuts or turns it), and given back as it was before each (kp_back())
+  // and after them: the image after their image then finds it as their
+  // image left it (a photograph twice, each with its thumbnail: the second
+  // takes the first's coefficients, a copy of them, kCtlSame). Its buffers
+  // are not freed while it is held (kp_drop()), and copied before they are
+  // changed in place (kp_own())
+  void kp_hold() {
+    KpHeld& h = kph_;
+    h.nc = kp_nc, h.mode = kp_mode, h.s = kp_s, h.keep_s = keep_s, h.tr = kp_tr;
+    for (int c = 0; c < 4; c++) {
+      h.p[c] = kp[c], h.w[c] = kp_w[c], h.h[c] = kp_h[c], h.sx[c] = kp_sx[c], h.sy[c] = kp_sy[c];
+      h.pw[c] = kp_pw[c], h.ph[c] = kp_ph[c], h.ux[c] = kp_ux[c], h.uy[c] = kp_uy[c], h.cw[c] = kp_cw[c], h.ch[c] = kp_ch[c];
+      h.rw[c] = kp_rw[c], h.rh[c] = kp_rh[c];
+      memcpy(h.q[c], kp_q[c], sizeof h.q[c]);
+    }
+    kph_on_ = true;
+  }
+  bool kp_held(const short* p) const {
+    if (!kph_on_) return false;
+    for (int c = 0; c < kph_.nc; c++)
+      if (kph_.p[c] == p) return true;
+    return false;
+  }
+  void kp_drop(short* p) {
+    if (!kp_held(p)) mem_free(p);
+  }
+  // the kept plane c this state's own, before it is changed in place
+  void kp_own(int c) {
+    if (!kp_held(kp[c])) return;
+    const sz n = kp_mode == 1 ? (sz)kp_w[c] * kp_h[c] * 64 : (sz)kp_pw[c] * kp_ph[c];
+    short* o = (short*)mem_alloc(n * sizeof(short));
+    memcpy(o, kp[c], n * sizeof(short));
+    kp[c] = o;
+  }
+  void kp_unhold() {
+    if (!kph_on_) return;
+    kp_back();
+    kph_on_ = false;
+  }
+  void kp_back() {
+    if (!kph_on_) return;
+    for (int c = 0; c < kp_nc; c++) kp_drop(kp[c]);
+    const KpHeld& h = kph_;
+    kp_nc = h.nc, kp_mode = h.mode, kp_s = h.s, keep_s = h.keep_s, kp_tr = h.tr;
+    for (int c = 0; c < 4; c++) {
+      kp[c] = h.p[c], kp_w[c] = h.w[c], kp_h[c] = h.h[c], kp_sx[c] = h.sx[c], kp_sy[c] = h.sy[c];
+      kp_pw[c] = h.pw[c], kp_ph[c] = h.ph[c], kp_ux[c] = h.ux[c], kp_uy[c] = h.uy[c], kp_cw[c] = h.cw[c], kp_ch[c] = h.ch[c];
+      kp_rw[c] = h.rw[c], kp_rh[c] = h.rh[c];
+      memcpy(kp_q[c], h.q[c], sizeof h.q[c]);
+    }
+  }
   // whether this part has the kept part's shape (its real luma size; as
   // PjCoro::same_shape(): the sides' ratio within 1/16)
   bool kp_shape() const {
@@ -4255,16 +4326,30 @@ struct JModel : Model<f_DEC, LV> {
     return (a > b ? a - b : b - a) * 16 <= (a > b ? a : b);
   }
   // the kept part's coefficients made its pixels, as tmp_keep(2) keeps a
-  // part not reduced
-  void kp_pixels() {
+  // part, reduced 2^s times (j_row_reduced())
+  void kp_pixels(int s = 0) {
+    const int rs = 8 >> s;
     for (int c = 0; c < kp_nc; c++) {
-      kp_pw[c] = kp_w[c] * 8, kp_ph[c] = kp_h[c] * 8;
+      kp_pw[c] = (kp_w[c] * 8) >> s, kp_ph[c] = (kp_h[c] * 8) >> s;
       i16* o = (i16*)mem_alloc((sz)kp_pw[c] * kp_ph[c] * sizeof(i16));
-      for (int by = 0; by < kp_h[c]; by++) j_row_pixels(kp[c] + (sz)by * kp_w[c] * 64, kp_q[c], kp_w[c], o + (sz)by * 8 * kp_pw[c]);
-      mem_free(kp[c]);
+      for (int by = 0; by < kp_h[c]; by++) {
+        const short* b = kp[c] + (sz)by * kp_w[c] * 64;
+        i16* r = o + (sz)by * rs * kp_pw[c];
+        if (s) j_row_reduced(b, kp_q[c], kp_w[c], s, r);
+        else j_row_pixels(b, kp_q[c], kp_w[c], r);
+      }
+      kp_drop(kp[c]);
       kp[c] = (short*)o;
     }
-    kp_mode = 2, kp_s = 0;
+    kp_mode = 2, kp_s = s;
+  }
+  // (version 102) how many times (2^k, k to 3) the kept part is larger
+  // than this part, in both directions (its luma's real size; as
+  // PjCoro::smaller_by())
+  int kp_by() const {
+    int k = 0;
+    while (k < 3 && (cur_rw[0] << (k + 1)) <= kp_rw[0] && (cur_rh[0] << (k + 1)) <= kp_rh[0]) k++;
+    return k;
   }
   // the largest place of a crop across (d 0) or down (1), in iMCUs: of the
   // planes the least
@@ -4283,7 +4368,7 @@ struct JModel : Model<f_DEC, LV> {
       const sz x0 = (sz)ox * cur_ux[c], y0 = (sz)oy * cur_uy[c];
       short* o = (short*)mem_alloc((sz)p.w * p.h * 64 * sizeof(short));
       for (int y = 0; y < p.h; y++) memcpy(o + (sz)y * p.w * 64, kp[c] + ((y0 + y) * kp_w[c] + x0) * 64, (sz)p.w * 64 * sizeof(short));
-      mem_free(kp[c]);
+      kp_drop(kp[c]);
       kp[c] = o;
       kp_w[c] = p.w, kp_h[c] = p.h, kp_rw[c] = cur_rw[c], kp_rh[c] = cur_rh[c];
       kp_cw[c] = q_min(kp_cw[c] - (int)x0, p.w), kp_ch[c] = q_min(kp_ch[c] - (int)y0, p.h);
@@ -4361,7 +4446,7 @@ struct JModel : Model<f_DEC, LV> {
   // the part just coded kept: mode 1 its planes as coded; 2 (version 9)
   // their pixels reduced 2^keep_s times (j_row_reduced())
   void tmp_keep(int mode) {
-    for (int c = 0; c < kp_nc; c++) mem_free(kp[c]);
+    for (int c = 0; c < kp_nc; c++) kp_drop(kp[c]);
     kp_nc = npl, kp_mode = mode, kp_s = keep_s;
     for (int c = 0; c < npl; c++) {
       const JPlane& p = pl[c];
