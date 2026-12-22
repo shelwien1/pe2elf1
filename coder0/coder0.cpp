@@ -92,7 +92,12 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2n (2026-12): R2-RESULTS.md sec.0.  M0's coupler refit on the tuning pair
+// 068r2o (2026-12): R2-RESULTS.md sec.0.  S0's step and row-filter knobs refit
+// on the tuning pair plus the holdout (10 of 16 move).  275074/256165/533176 =
+// 1064415, -20 vs. 2n, -1.89% vs. 068; holdout -90; check set -24, on every
+// file.  S0 was at its optimum: the objective is flat around its knobs.
+// -------------------------------------------------------------
+// 068r2n (2026-12): R2-RESULTS.md sec.0n.  M0's coupler refit on the tuning pair
 // plus the holdout: rho W 0.33, b 0.5, gamma 0.28, c 6/256.  275077/256181/
 // 533177 = 1064435, -114 vs. 2m, -1.88% vs. 068; holdout -43; a new check set
 // (vim version7.txt, perl5db.pl, tar, gpg) -110.  The per-cell part of the fit

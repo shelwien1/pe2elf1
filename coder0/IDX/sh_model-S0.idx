@@ -30,6 +30,11 @@ Index Cx
  c1: c1, &00000000    # last byte (bits tunable)
  cx: cxt, b&00000000  # bit-tree node: b& merges node bits counted from the leading 1 (0 = keep)
 
+# 2o: kMin, NWm, mwStep, M1_m, mwXlo, uStep, E2E, RK0, RKQ and RGR refit on the
+# tuning pair plus the holdout (bash, make, topics.py), checked on vim's
+# version7.txt, perl5db.pl, tar and gpg.  2n values: 475152 169773 228471
+# 262143 71 84139 190 2693 1 204.
+
 # --- table geometry -----------------------------------------------------
 Number NB,     1,2!00101   # interpolation buckets (columns) per row: 2 + pattern
 Number LIM,    1,0!101111011010   # |stretch(p_in)| clip, /256  (2048 = 8.0)
@@ -56,7 +61,7 @@ Const 0
 Number NWk,    1,1!001010010001000100
 Number RKinc,  1,1!100001000001001
 Number kStep,  1,1!00010101101111011
-Number kMin,   1,1!0001110100000000010000
+Number kMin,   1,1!1100001111000001101011
 Number kMax,   1,1!011100010010100
 Number M1_k,   1,1!00110101111001100100
 Number M2_k,   1,1!000001011011000111
@@ -67,17 +72,17 @@ Number G4_k,   1,0!0000000000001010110
 Const 0
 
 # mw optimizer
-Number NWm,    1,1!00101001011100101101
+Number NWm,    1,1!00101100000010011110
 Number MWinc,  1,1!000000000000000
-Number mwStep, 1,1!110111110001110111
+Number mwStep, 1,1!110000110011101000
 Number mwMin,  1,1!000000011111000
 Number mwMax,  1,1!111111111111111
-Number M1_m,   1,1!0111111111111111111
+Number M1_m,   1,1!1010111111111111111
 Number M2_m,   1,1!000111100010001
 Number G2_m,   1,0!0000000100010
 Number G3_m,   1,0!1000000000000000000
 Number G4_m,   1,0!0100000000110100010
-Number mwXlo,  1,0!001000111
+Number mwXlo,  1,0!000100100
 Number mwXhi,  1,0!0011010001100010
 Number mwP0,   1,1!011110011100000
 
@@ -89,7 +94,7 @@ Number M2_u,   1,0!00000000101
 Number M2_x,   1,0!00100001000   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
 Number NWu,    1,0!010010111101001000100
 Number RUinc,  1,0!100000011011100010
-Number uStep,  1,0!10100100010101011
+Number uStep,  1,0!10101110100110101
 Number uMin,   1,0!0000001101
 Number uMax,   1,0!11000011010110110000110
 Number vMin,   1,0!0000110110                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
@@ -142,7 +147,7 @@ Const 0
 # A2 end-to-end objective: the parameter gradients use
 # (1-E2E)*(own error) + E2E*(final error chained to this cell), E2E/256;
 # E2E for mw and K, E2Euv for the u/v axes.
-Number E2E,    1,0!010111110
+Number E2E,    1,0!001110010
 Number E2Euv,  1,0!101101010   # cloned from E2E (u/v used to share it with mw and K)
 
 Const 0
@@ -182,8 +187,8 @@ Const 0
 # RK0 and RKS refitted again in 2f with the whole model
 # 2i: RMS = the gain for the mw entries (RKF 3; S0's E2E blends their error),
 # RMR = RKMC's rho; both unused by default (mw stays on its Newton step)
-Number RK0,   1,0!00000000101010000101
-Number RKQ,   1,0!0000000000000001
+Number RK0,   1,0!00000000100111011101
+Number RKQ,   1,0!0000000000000011
 Number RM0,   1,0!00011100000000000000
 Number RMQ,   1,0!0000000110101100
 Number RKR,   1,0!00000000
@@ -191,7 +196,7 @@ Number RKS,   1,0!001001001100
 Number RMS,   1,0!0000001000001011   # gain scale /256 for the mw logits (RKF&2); E2E blends their error
 # 2j: SRF (sh_s0grp.inc, default 1) runs this filter per group of 4 rows;
 # RK0 and RKS refitted with it, RGR = rho /256 of a knot's ln K across the group
-Number RGR,   1,0!11001100
+Number RGR,   1,0!11011000
 Number RMR,   1,0!00000000   # RKMC: rho /256 of the mw step coupling across the row
 Number RKL,   1,0!0000000000000000   # forgetting: P /= 1 - RKL/2^20 per event (0 = off)
 # WRMC (screens): S0 knots' steps coupled across nodes, per knot, as C0's ZRMC:

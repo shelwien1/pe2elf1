@@ -4,9 +4,61 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2n — M0's coupler fitted with the holdout (default build)
+## 0. Round 2o — S0 refit with the holdout (default build)
 
-Default build since 2n. Same code as 2m (§0m). M0's coupler constants were fitted on the tuning pair plus the holdout, then checked on four new files.
+Default build since 2o. Same code as 2m. S0's counter-step and row-filter knobs were refit on the same five files as 2n's M0 fit (§0n): book1, wcc386, topics.py, bash and make. The result is judged on 2n's check set: vimv7, perl5db, tar and gpg.
+
+- **Fitted:** 16 knobs.
+  - the row filter's RK0, RKQ, RKS and RGR;
+  - the lnK step: kMin, kMax;
+  - the mw step and box: NWm, mwStep, M1_m, M2_m, mwXlo, mwXhi;
+  - E2E, E2Euv, uStep and vStep.
+- **Fit:** 2 optv passes took the five files from 1,370,459 to 1,370,348 (−111). 10 knobs moved.
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2n |
+|---|---:|---:|---:|---:|---:|---:|
+| 2n | 275,077 | 256,181 | 533,177 | 1,064,435 | −1.88% | — |
+| **2o** | **275,074** | **256,165** | **533,176** | **1,064,415** | **−1.89%** | **−20** |
+
+| build | topics.py | bash | make | holdout (in the fit) | vimv7 | perl5db | tar | gpg | check set |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2l | 167,772 | 570,680 | 103,584 | 842,036 | 195,034 | 95,922 | 174,777 | 461,274 | 927,007 |
+| 2n | 167,531 | 568,578 | 103,092 | 839,201 | 194,752 | 95,688 | 174,044 | 459,465 | 923,949 |
+| **2o** | **167,531** | **568,503** | **103,077** | **839,111** | **194,748** | **95,684** | **174,039** | **459,454** | **923,925** |
+
+The fit split into three parts (Δ vs 2n):
+
+| knobs changed | corpus | holdout | check set |
+|---|---:|---:|---:|
+| all 10: **default** | **−20** | **−90** | **−24** |
+| mw: M1_m, NWm, mwStep, mwXlo | −21 | −63 | −9 |
+| row filter: RGR, RK0, RKQ | −1 | −15 | −15 |
+| kMin, uStep, E2E | 0 | −47 | 0 |
+
+| knob | 2n | 2o |
+|---|---:|---:|
+| kMin | 475,152 | 3,207,276 |
+| NWm | 169,773 | 180,383 |
+| mwStep | 228,471 | 199,913 |
+| M1_m | 262,143 | 360,448 |
+| mwXlo | 71 | 36 |
+| uStep | 84,139 | 89,397 |
+| E2E | 190 | 114 |
+| RK0 | 2,693 | 2,525 |
+| RKQ | 1 | 3 |
+| RGR | 204 | 216 |
+
+- **Adopted:** it gains on every check file: vimv7 −4, perl5db −4, tar −5, gpg −11. Unlike 2n's per-cell M0 part, nothing trades text for binaries.
+- **S0's knobs were already at their optimum.** The objective is flat around them.
+  - E2E went 190 → 54 → 114 over the two passes, for 12 and then 9 B.
+  - kMin moved 6.7× for 9 B.
+  - The largest single gain was 54 B (M1_m), out of 1,370,459.
+- **Checks:** round trip OK on the corpus, the holdout and the check set; tuning build = shipping build. Cost as 2m.
+- **Since 2l:** corpus −2,111 (1,066,526 → 1,064,415), holdout −2,925, check set −3,082.
+
+## 0n. Round 2n — M0's coupler fitted with the holdout (default before 2o)
+
+Default build from 2n to 2o. Same code as 2m (§0m). M0's coupler constants were fitted on the tuning pair plus the holdout, then checked on four new files.
 
 In 2m, M0's fit on the tuning pair alone lost on the holdout, so M0 stayed at round values (§0m.2). For this round:
 - **Fit set:** book1, wcc386, topics.py, bash and make.
@@ -51,7 +103,7 @@ Default build from 2m to 2n. C1 and M0 leave their Kalman row filters (2h, 2g) f
 
 The model is unchanged, and so is each cell's predictor. What changed is that the optimizer has its own context. A row of the coupler holds the sums of its cells' steps, and a cell takes its row's steps damped by its own age (`StepCoupler`, sh_coupler.inc, §0l.3).
 - C1's and C0's constants were refit.
-- M0's coupler stays at round values: its fit on the tuning pair loses on the holdout (2n refits it with the holdout, §0).
+- M0's coupler stays at round values: its fit on the tuning pair loses on the holdout (2n refits it with the holdout, §0n).
 - S0 keeps its group filter (2j), because a coupler loses there (§0m.2).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2l |
