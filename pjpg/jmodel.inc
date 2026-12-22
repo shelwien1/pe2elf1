@@ -7024,8 +7024,11 @@ struct JModel : Model<f_DEC, LV> {
                     *b1 = ea + (X - per) * LL_NE, *b2 = ea + (X + per) * LL_NE, *b3 = ea + (X + 2 * per) * LL_NE;
           // (version 38) the components before at the pixel: nb of them
           // (X - co, X - 2 co, ...), for the first LL_NP predictions
+          // (formed for those nb alone: the others would be before the
+          // rows' start)
           const int nb = cr && !mosaic ? i : 0;
-          const u16* lb[3] = {ec + (X - co) * LL_NE, ec + (X - 2 * co) * LL_NE, ec + (X - 3 * co) * LL_NE};
+          const u16* lb[3] = {ec, ec, ec};
+          for (int c = 0; c < nb; c++) lb[c] = ec + (X - (c + 1) * co) * LL_NE;
 #ifdef PJPG_AVX2
           // (eight at once; errs[] read to np only)
           const __m256i ka = _mm256_set1_epi32((i32)lka), kb = _mm256_set1_epi32((i32)lkb), kn = _mm256_set1_epi32((i32)lkbn[nb]);
