@@ -261,12 +261,30 @@ static u64 get_le(const u8* p, int n) {
   for (int k = 0; k < n; k++) v |= (u64)p[k] << 8 * k;
   return v;
 }
+// a number in 7-bit groups, the low first, the top bit of each byte set
+// where another follows (kLevelDup's table); read back from p[q], before
+// lim, false where it runs past lim or has more than 64 bits
+static void put_vu(Buf<u8>& b, u64 v) {
+  for (; v >= 128; v >>= 7) b.push_back((u8)(v | 128));
+  b.push_back((u8)v);
+}
+static bool get_vu(const u8* p, size_t& q, size_t lim, u64& v) {
+  v = 0;
+  for (int s = 0; s < 64; s += 7) {
+    if (q >= lim) return false;
+    const u8 c = p[q++];
+    if (s == 63 && c > 1) return false;
+    v |= (u64)(c & 127) << s;
+    if (c < 128) return true;
+  }
+  return false;
+}
 
 // compressing the input whole, or in segments (kLevelSegs, coro.inc; whole:
 // never, -s); with raw (-r), RAW's bytes into it and the archive in
 // kLevelRaw's frame (coro.inc)
-static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
-                    Buf<u8>* raw) {
+static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
+                     Buf<u8>* raw) {
   Buf<u64> cuts;
   cuts.Init();
   if (!whole) pj_segments(in.p, in.size(), cuts);
@@ -311,6 +329,38 @@ static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbos
   }
   for (size_t i = 0; i < nj; i++) jobs[i].out.Quit(), jobs[i].raw.Quit();
   mem_free(jobs);
+  return rc;
+}
+
+// compressing: the input's long repeats as copies (version 104,
+// pj_dedup()), where it has any, in kLevelDup's frame (coro.inc) before the
+// archive of the rest, which compress1() makes
+static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
+                    Buf<u8>* raw) {
+  Buf<PjCopy> cp;
+  cp.Init();
+  pj_dedup(in.p, in.size(), cp);
+  if (cp.empty()) return compress1(fn, in, out, verbose, nthr, whole, st, raw);
+  Buf<u8> rest, arc;
+  rest.Init(), arc.Init();
+  u64 at = 0, nc = 0;
+  for (const PjCopy& c : cp) rest.append(in.p + at, (size_t)(c.at - at)), at = c.at + c.len, nc += c.len;
+  rest.append(in.p + at, in.size() - (size_t)at);
+  const int rc = compress1(fn, rest, arc, verbose, nthr, whole, st, raw);
+  if (!rc) {
+    const u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelDup};
+    out.clear();
+    out.append(head, 6);
+    Crc32 cr;
+    cr.Init();
+    put_vu(out, cp.size()), put_vu(out, in.size()), put_le(out, cr.upd(0, in.p, in.size()), 4);
+    at = 0;
+    for (const PjCopy& c : cp) put_vu(out, c.at - at), put_vu(out, c.len), put_vu(out, c.at - c.from), at = c.at + c.len;
+    out.append(arc.p, arc.size());
+    if (verbose) fprintf(stderr, "  copies: %zu of %" PRIu64 " bytes (version 104's long repeats)\n", cp.size(), nc);
+    if (!raw && out.size() > in.size() + kStoredExtra) pj_store(in.p, in.size(), out);
+  }
+  rest.Quit(), arc.Quit(), cp.Quit();
   return rc;
 }
 
@@ -370,8 +420,8 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
 
 // decompressing an archive; with raw (-r RAW, rawfn) RAW's bytes, which
 // must be those its kLevelRaw frame says (coro.inc), checked before
-static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
-                      const Buf<u8>* raw, const char* rawfn) {
+static int decompress2(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
+                       const Buf<u8>* raw, const char* rawfn) {
   const size_t n = in.size();
   const bool pj = n >= 6 && !memcmp(in.p, kMagic, 4) && in.p[4] >= kVersionMin && in.p[4] <= kVersion;
   if (!pj || in.p[5] != kLevelRaw) {
@@ -416,6 +466,91 @@ static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verb
   const size_t at = 22 + 8 * (size_t)m;
   const int rc = decompress1(fn, in.p + at, n - at, out, verbose, nthr, st, true, raw->p, sh, (size_t)m);
   mem_free(sh);
+  return rc;
+}
+
+// decompressing an archive: in kLevelDup's frame (version 104), the
+// archive after its table decompressed (decompress2()) and its copies put
+// in between
+static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
+                      const Buf<u8>* raw, const char* rawfn) {
+  const size_t n = in.size();
+  if (n < 6 || memcmp(in.p, kMagic, 4) || in.p[4] < 104 || in.p[4] > kVersion || in.p[5] != kLevelDup)
+    return decompress2(fn, in, out, verbose, nthr, st, raw, rawfn);
+  // (the table: m copies, each three numbers of a byte or more)
+  size_t q = 6;
+  u64 m = 0, want = 0;
+  Buf<PjCopy> cp;  // (here at: the gap before, from: the distance back)
+  cp.Init();
+  bool ok = get_vu(in.p, q, n, m) && get_vu(in.p, q, n, want) && q + 4 <= n && m >= 1 && m <= (n - q - 4) / 3;
+  const u32 crc = ok ? (u32)get_le(in.p + q, 4) : 0;
+  q += 4;
+  if (ok) cp.reserve((size_t)m);
+  for (u64 i = 0; ok && i < m; i++) {
+    PjCopy c;
+    ok = get_vu(in.p, q, n, c.at) && get_vu(in.p, q, n, c.len) && get_vu(in.p, q, n, c.from);
+    cp.push_back(c);
+  }
+  if (!ok) {
+    fprintf(stderr, "pjpg: %s: corrupt stream: a table of copies that does not fit the archive\n", fn);
+    cp.Quit();
+    return 1;
+  }
+  Buf<u8> arc, rest;
+  arc.Init(), rest.Init();
+  arc.append(in.p + q, n - q);
+  int rc = decompress2(fn, arc, rest, verbose, nthr, st, raw, rawfn);
+  arc.Quit();
+  if (!rc) {
+    // (the output's length: the rest's and the copies', each checked to
+    // fit before it is added)
+    const u64 lim = (u64)1 << 56;
+    u64 tot = rest.size(), g = 0;
+    for (const PjCopy& c : cp) {
+      if (c.at > rest.size() - g || c.len < 1 || c.len > lim - tot) {
+        rc = 1;
+        break;
+      }
+      g += c.at, tot += c.len;
+    }
+    if (rc || tot != want) {
+      fprintf(stderr, "pjpg: %s: corrupt stream: copies that do not fit the rest of the input\n", fn);
+      rc = 1;
+    } else if ((u64)(size_t)tot != tot) {
+      fprintf(stderr, "pjpg: %s: an output of %" PRIu64 " bytes, more than this machine's memory takes\n", fn, tot);
+      rc = 1;
+    }
+    if (!rc) {
+      out.clear();
+      out.reserve((size_t)tot);  // (no reallocation: the copies read the output as it is written)
+      size_t r = 0;
+      for (const PjCopy& c : cp) {
+        const size_t gap = (size_t)c.at, len = (size_t)c.len;
+        const u64 dist = c.from;
+        out.append(rest.p + r, gap), r += gap;
+        const size_t at = out.size();
+        if (dist < 1 || dist > at) {
+          fprintf(stderr, "pjpg: %s: corrupt stream: a copy of bytes before the output's start\n", fn);
+          rc = 1;
+          break;
+        }
+        for (size_t k = 0; k < len;) {  // (in steps of the distance at most: an overlap repeats what is there)
+          const size_t s = Min<size_t>(len - k, (size_t)dist);
+          out.append(out.p + at + k - (size_t)dist, s), k += s;
+        }
+      }
+      if (!rc) {
+        out.append(rest.p + r, rest.size() - r);
+        Crc32 cr;
+        cr.Init();
+        if (cr.upd(0, out.p, out.size()) != crc) {
+          fprintf(stderr, "pjpg: %s: corrupt stream: the output's CRC-32 is not the input's\n", fn);
+          rc = 1;
+        }
+      }
+    }
+  }
+  rest.Quit(), cp.Quit();
   return rc;
 }
 

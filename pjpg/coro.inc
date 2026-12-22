@@ -379,13 +379,20 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // is then copied, none of its symbols coded (JModel::kb_flag(),
 // kb_pick()): an edited copy of an image, a still scene's next frame.
 // Version 103 reads versions 100 to 102 too (JModel::kb_v103_).
+// 104: repeats of 32 KB or more in the input (pj_dedup(): a file stored
+// twice in a tar, the same photograph sent again, a frame repeated in
+// another segment) taken out before it is cut into segments and put back
+// by the decompressor as copies of the bytes before (kLevelDup's frame);
+// an input without them gives version 103's archive but for the version
+// byte. Version 104 reads versions 100 to 103 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
 // 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's 99, 100's
-// 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103).
-const u8 kVersion = 103, kVersionMin = 100;
+// 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
+// 104's 100 to 104).
+const u8 kVersion = 104, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -495,6 +502,14 @@ const u8 kLevelSegs = 0x80;
 const u8 kLevelRaw = 0x40;
 // (version 101) -b: this flag in the level byte (JModel::band_planes())
 const u8 kLevelBands = 0x20;
+// (version 104) the level byte of the frame of copies (pjpg.cpp): after the
+// six bytes, the number of copies m, the input's length and its CRC-32 (4
+// bytes, little-endian), each copy's place in the input after the end of
+// the one before, its length and how far before its place its bytes are,
+// then the archive of the input less the copies' bytes (pj_dedup()), as
+// made without them (the numbers but the CRC in 7-bit groups, the low
+// first, the top bit of each byte set where another follows)
+const u8 kLevelDup = 0x10;
 const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
 
 // whether the frame of the SOF payload s (l bytes, after its length) is
@@ -784,6 +799,13 @@ inline size_t pj_text_end(const u8* p, size_t n, size_t c) {
   }
   return c;
 }
+// whether an image (FF D8 FF) or the text of one (pj_text_at()) starts at
+// p[c], as the walks of pj_segments() and pj_dedup() find them
+inline bool pj_starts_at(const u8* p, size_t n, size_t c) {
+  const u8 b = p[c];
+  return b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
+                   : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && c && !pj_b64c(p[c - 1]))) && pj_text_at(p, n, c);
+}
 // where the input of n bytes is cut into segments (version 14), into cuts:
 // none if it is shorter than 2 kSegMin; else segments of z = n / kSegN bytes
 // or kSegMin if more, each cut z or more after the one before, at the first
@@ -802,12 +824,7 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
     size_t cut = 0;
     while (w < lim) {
       size_t c = w;
-      for (; c < lim; c++) {
-        const u8 b = p[c];
-        if (b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
-                      : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && c && !pj_b64c(p[c - 1]))) && pj_text_at(p, n, c))
-          break;
-      }
+      while (c < lim && !pj_starts_at(p, n, c)) c++;
       if (c >= lim) {
         w = lim;
         break;
@@ -823,6 +840,134 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
     cuts.push_back((u64)cut);
     last = cut, w = Max(w, cut);
   }
+}
+
+// (version 104) the input's long repeats: the len bytes at at are those at
+// from before them (from < at; where they overlap, those at from repeated)
+struct PjCopy {
+  u64 at, len, from;
+};
+const size_t kDupMin = (size_t)1 << 15, kDupWin = 4096;
+// The copies of the input of n bytes, in order, into cp (version 104): runs
+// of kDupMin bytes or more equal to bytes before them, at any distance, of
+// any data, found where a window of kDupWin bytes equals one at a multiple
+// of kDupWin before it (a rolling hash), then grown both ways; but cut so
+// as to leave each image (as pj_segments() walks them) whole or out: a part
+// of a decodable image taken out would leave the rest of it as bytes
+inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
+  cp.clear();
+  if (n < 2 * kDupMin) return;
+  const size_t W = kDupWin;
+  Buf<u64> im;  // (the images' starts and ends, in order: walked at the first repeat found)
+  im.Init();
+  bool walked = false;
+  auto walk = [&]() {
+    for (size_t c = 0; c < n;) {
+      while (c < n && !pj_starts_at(p, n, c)) c++;
+      if (c >= n) break;
+      const size_t e = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c);
+      im.push_back(c), im.push_back(e), c = Max(e, c + 1);
+    }
+    walked = true;
+  };
+  // the windows at multiples of W: their hashes (sum of p[k] K^(W-1-k)),
+  // and a table of the first of each, by the hash (its high half and index)
+  const u64 K = 0x100000001B3ull;
+  u64 kw = 1;
+  for (size_t k = 0; k < W; k++) kw *= K;
+  const size_t nb = n / W;
+  if ((u64)nb >= 0xFFFFFFFFu) {  // (the windows' numbers in the table's 32 bits)
+    im.Quit();
+    return;
+  }
+  int tb = 1;
+  while (((size_t)1 << tb) < 2 * nb) tb++;
+  const size_t tm = ((size_t)1 << tb) - 1;
+  u64* bh = (u64*)mem_alloc(nb * sizeof(u64));
+  u64* tab = (u64*)mem_alloc((tm + 1) * sizeof(u64));
+  memset(tab, 0, (tm + 1) * sizeof(u64));
+  // (and a filter of 8 bits a slot, by other bits of the hash: most windows
+  // looked for are in none, and the test of one bit is cheaper than the table's)
+  const int fb = tb + 3;
+  u64* flt = (u64*)mem_alloc(((size_t)1 << (fb - 6 > 0 ? fb - 6 : 0)) * sizeof(u64) + 8);
+  memset(flt, 0, ((size_t)1 << (fb - 6 > 0 ? fb - 6 : 0)) * sizeof(u64) + 8);
+  auto slot = [&](u64 h) { return (size_t)(((h ^ h >> 29) * 0x9E3779B97F4A7C15ull) >> (64 - tb)); };
+  auto fbit = [&](u64 h) { return (size_t)(((h ^ h >> 31) * 0xC2B2AE3D27D4EB4Full) >> (64 - fb)); };
+  auto hash = [&](size_t a) {
+    u64 h = 0;
+    for (size_t k = 0; k < W; k++) h = h * K + p[a + k];
+    return h;
+  };
+  for (size_t j = 0; j < nb; j++) bh[j] = hash(j * W);
+  size_t ins = 0;  // (the windows put into the table: those that end at the scan or before)
+  auto insert = [&](size_t j) {
+    const u64 h = bh[j];
+    const size_t f = fbit(h);
+    flt[f >> 6] |= (u64)1 << (f & 63);
+    for (size_t s = slot(h);; s = (s + 1) & tm) {
+      const u64 t = tab[s];
+      if (!t) {
+        tab[s] = (h >> 32) << 32 | (u64)(j + 1);
+        return;
+      }
+      const size_t q = (size_t)(t & 0xFFFFFFFFu) - 1;
+      if (t >> 32 == h >> 32 && bh[q] == h && !memcmp(p + q * W, p + j * W, W)) return;  // (the first kept)
+    }
+  };
+  // whether the window at i equals one in the table: the first such one's start
+  auto find = [&](size_t i, u64 h) -> size_t {
+    const size_t f = fbit(h);
+    if (!(flt[f >> 6] >> (f & 63) & 1)) return SIZE_MAX;
+    for (size_t s = slot(h);; s = (s + 1) & tm) {
+      const u64 t = tab[s];
+      if (!t) return SIZE_MAX;
+      const size_t q = (size_t)(t & 0xFFFFFFFFu) - 1;
+      if (t >> 32 == h >> 32 && bh[q] == h && q * W < i && !memcmp(p + q * W, p + i, W)) return q * W;
+    }
+  };
+  // the first image that ends after a (from the ix-th pair on)
+  auto after = [&](size_t ix, size_t a) {
+    size_t lo = ix / 2, hi = im.size() / 2;
+    while (lo < hi) {
+      const size_t m = (lo + hi) / 2;
+      if (im[2 * m + 1] <= a) lo = m + 1;
+      else hi = m;
+    }
+    return 2 * lo;
+  };
+  size_t i = W, last = 0, ix = 0;  // (last: where the copies so far end; ix: the first image that ends after it)
+  u64 h = hash(i);
+  while (i + W <= n) {
+    while (ins < nb && (ins + 1) * W <= i) insert(ins++);
+    const size_t q = find(i, h);
+    size_t next = i + 1;
+    if (q != SIZE_MAX) {
+      const size_t d = i - q;
+      size_t a = i, e = i + W;
+      while (a > last && a > d && p[a - 1] == p[a - 1 - d]) a--;
+      while (e < n && p[e] == p[e - d]) e++;
+      next = e;
+      // (cut to the images: one that starts before it and ends inside, or
+      // starts inside and ends after it, left out)
+      if (!walked) walk();
+      size_t x = after(ix, a);
+      if (x < im.size() && im[x] < a) a = (size_t)Min<u64>(e, im[x + 1]), x += 2;
+      for (; x < im.size() && im[x] < e; x += 2)
+        if (im[x + 1] > e) {
+          e = (size_t)im[x];
+          break;
+        }
+      if (e > a && e - a >= kDupMin) {
+        cp.push_back(PjCopy{a, e - a, a - d});
+        last = e, next = e, ix = after(ix, last);
+      }
+    }
+    if (next == i + 1 && i + W < n)
+      h = h * K - p[i] * kw + p[i + W], i++;
+    else if ((i = next) + W <= n)
+      h = hash(i);
+  }
+  mem_free(bh), mem_free(tab), mem_free(flt), im.Quit();
 }
 
 // CRC-32 (IEEE, reflected), a table made at start
