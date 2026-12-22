@@ -76,7 +76,7 @@ static const int C1_AGAm = (1060+0) * (1);
 static const int C1_AGAk = (59+0) * (1);
 static const int C1_AGB = (259+0) * (1);
 static const int C1_AGBuv = (176+0) * (1);
-static const int C1_E2E = (252+0) * (1);
+static const int C1_E2E = (237+0) * (1);
 static const int C1_E2Euv = (215+0) * (1);
 static const int C1_SURPA = (0+0) * (1);
 static const int C1_SURPB = (0+0) * (1);
@@ -84,18 +84,18 @@ static const int C1_PC0 = (0+0) * (1);
 static const int C1_PC1 = (0+0) * (1);
 static const int C1_EP0U = (6720+0) * (1);
 static const int C1_EP0V = (7376+0) * (1);
-static const int C1_EP0M = (61740+0) * (1);
+static const int C1_EP0M = (69457+0) * (1);
 static const int C1_EP0K = (3455+0) * (1);
 static const int C1_EQU = (48792+0) * (1);
 static const int C1_EQV = (33+0) * (1);
-static const int C1_EQM = (428+0) * (1);
-static const int C1_EQK = (30383+0) * (1);
-static const int C1_EKSC = (1096+0) * (1);
+static const int C1_EQM = (535+0) * (1);
+static const int C1_EQK = (18991+0) * (1);
+static const int C1_EKSC = (1165+0) * (1);
 static const int C1_CRRM = (144+0) * (1);
 static const int C1_CRRK = (180+0) * (1);
-static const int C1_ZRRM = (0+0) * (1);
-static const int C1_ZRRK = (0+0) * (1);
-static const int C1_ZRAG = (0+0) * (1);
+static const int C1_ZRRM = (48+0) * (1);
+static const int C1_ZRRK = (160+0) * (1);
+static const int C1_ZRAG = (2+0) * (1);
 
 
 

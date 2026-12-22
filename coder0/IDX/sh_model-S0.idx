@@ -194,3 +194,8 @@ Number RMS,   1,0!0000001000001011   # gain scale /256 for the mw logits (RKF&2)
 Number RGR,   1,0!11001100
 Number RMR,   1,0!00000000   # RKMC: rho /256 of the mw step coupling across the row
 Number RKL,   1,0!0000000000000000   # forgetting: P /= 1 - RKL/2^20 per event (0 = off)
+# WRMC (screens): S0 knots' steps coupled across nodes, per knot, as C0's ZRMC:
+# rho = ZRRM/256 (mw), ZRRK/256 (ln K), age damping ZRAG/256
+Number ZRRM,  1,0!0000000000
+Number ZRRK,  1,0!0000000000
+Number ZRAG,  1,0!0000000000000000

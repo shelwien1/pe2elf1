@@ -102,6 +102,9 @@ static const int S0_RMS = (523+0) * (1);
 static const int S0_RGR = (204+0) * (1);
 static const int S0_RMR = (0+0) * (1);
 static const int S0_RKL = (0+0) * (1);
+static const int S0_ZRRM = (0+0) * (1);
+static const int S0_ZRRK = (0+0) * (1);
+static const int S0_ZRAG = (0+0) * (1);
 
 
 

@@ -92,7 +92,16 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2l (2026-12): R2-RESULTS.md sec.0.  The five Kalman row filters (MRF,
+// 068r2m (2026-12): coupler round, R2-RESULTS.md sec.0.  C1 and M0 leave their
+// Kalman row filters (CRF 0, MRF 0) for the per-cell filters with their steps
+// coupled across rows (YRMC: node, c1>>4, 16 cells; XRMC: node, c1>>6, c2>>6,
+// 64 cells), as C0's (ZRMC, 2k).  C1's filter and coupler and C0's coupler
+// refit; M0's coupler at rho 0.5, c 8/256 (its fit loses on the holdout).
+// 275073/256229/533247 = 1064549, -1977 vs. 2l, -1.87% vs. 068; holdout
+// -2792.  -21% instructions, -16% user time.  S0 on a coupler (WRMC, per
+// knot across nodes) loses to its group filter: off.
+// -------------------------------------------------------------
+// 068r2l (2026-12): R2-RESULTS.md sec.0l.  The five Kalman row filters (MRF,
 // CRF, SRF, RKF, ZRF) on one template, sh_rowfilter.inc: PackedKF<MMAX> (the
 // packed covariance and its steps) and RowFilter<Traits> (theta and P of R
 // members).  Same streams for every switch (22 configurations, md5); C1's
@@ -538,19 +547,28 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define ZOPT 0           // C0's optimizer state by row (rows of ZRMB): curvature R (1), momentum D (2), pull toward the row's mean (4), new cells at the row's mean (8)
 #endif
 #ifndef XRMC
-#define XRMC 0           // M0 (MRF 0): the cells' (W, b, gamma) steps coupled across a row (M0_ZRRW/B/G, M0_ZRAG)
+#define XRMC 1           // M0 (MRF 0): the cells' (W, b, gamma) steps coupled across a row (M0_ZRRW/B/G, M0_ZRAG); default since 2m
 #endif
 #ifndef XRMB
-#define XRMB 2           // XRMC: row = node, ((c1>>6)*256 + c2) >> XRMB (XRMK 0) or (c2*4 + (c1>>6)) >> XRMB (XRMK 1)
+#define XRMB 6           // XRMC: row = node, ((c1>>6)*256 + c2) >> XRMB (XRMK 0) or (c2*4 + (c1>>6)) >> XRMB (XRMK 1)
 #endif
 #ifndef XRMK
-#define XRMK 1
+#define XRMK 0
 #endif
 #ifndef YRMC
-#define YRMC 0           // C1: the cells' mw/K steps coupled across a row (C1_ZRRM, C1_ZRRK, C1_ZRAG); row = node, c1 >> YRMB
+#define YRMC 1           // C1 (CRF 0): the cells' mw/K steps coupled across a row (C1_ZRRM, C1_ZRRK, C1_ZRAG); row = node, c1 >> YRMB; default since 2m
 #endif
 #ifndef YRMB
-#define YRMB 2
+#define YRMB 4
+#endif
+#ifndef WRMC
+#define WRMC 0           // S0: the knots' (mw logit, ln K) steps coupled across nodes, per knot (S0_ZRRM, S0_ZRRK, S0_ZRAG)
+#endif
+#ifndef WRMK
+#define WRMK 0           // WRMC rows: the nodes with the same cxt >> WRMB (0), the node's depth (1), all nodes (2)
+#endif
+#ifndef WRMB
+#define WRMB 2
 #endif
 #ifndef ZRMC
 #define ZRMC 1           // C0: a cell's mw/K Newton steps also move its row's cells, by rho (C0_ZRRM, C0_ZRRK) / (1 + age*C0_ZRAG/256) (1); a shared row offset (2)
@@ -574,10 +592,10 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #define CRFR 4           // ... CRF 4: cells per row (4, 8, 16)
 #endif
 #ifndef CRF
-#define CRF 4            // C1: one Kalman filter per row of 4 cells (mw, ln K): over c1>>6 (1), c1 bits 5..6 (2), node&3 (3), c1&3 (4); 0: per-cell (2d)
+#define CRF 0            // C1: one Kalman filter per row of 4 cells (mw, ln K): over c1>>6 (1), c1 bits 5..6 (2), node&3 (3), c1&3 (4, 2h-2l); 0: per-cell (2d), default since 2m (YRMC); needs -DYRMC=0
 #endif
 #ifndef MRF
-#define MRF 1            // M0: one Kalman filter per row of 4 cells: over c1>>6 (1), over c2 bits 5..6 (2)
+#define MRF 0            // M0: one Kalman filter per row of 4 cells: over c1>>6 (1, 2g-2l), over c2 bits 5..6 (2); 0: per-cell (2c), default since 2m (XRMC); needs -DXRMC=0
 #endif
 #ifndef SRF
 #define SRF 1            // S0: one Kalman filter per group of rows (ln K): node&3 (1), node&1 (2), the prefix's top 2 bits (3)
@@ -770,6 +788,10 @@ static StepCoupler<3> XCP;   // XRMC: M0's (W, b, gamma) steps coupled across ro
 #if YRMC
 static StepCoupler<2> YCP;   // YRMC: C1's (mw logit, ln K) steps coupled across rows
 #endif
+#if WRMC
+static StepCoupler<2> WCP;   // WRMC: S0's knots' (mw logit, ln K) steps coupled across nodes; slot (row, knot)
+static inline uint wrm_row( uint cxt ) { return WRMK==2 ? 0u : WRMK==1 ? uint(31 - __builtin_clz(cxt)) : (cxt >> WRMB); }
+#endif
 #if ZRF
 static CrfFn zrf_fn = 0;   // ZRF: the C0 row filter step (sh_c0row.inc)
 #endif
@@ -842,6 +864,7 @@ static_assert( (CEKF & 2) && (CEKFP & 6) == 6 && !(CEKFP & 1) && !CEKFX && !CEKH
 #endif
 static_assert( !(ZRMC && (ZRF || CALIB)), "ZRMC: C0's Newton steps, not with ZRF or CALIB" );
 static_assert( !(YRMC && CRF) && !(XRMC && MRF), "YRMC, XRMC: the couplers replace C1's and M0's row filters" );
+static_assert( !(WRMC && NTIER > 1), "WRMC: S0 alone (no tiers)" );
 #if ZRF
 #include "sh_c0row.inc"
 static_assert( (CEKF & 1) && (CEKFP & 6) == 6 && !(CEKFP & 1) && !CEKFX && !CEKH && CEFG == 0.0f && !CSH, "ZRF: the C0 mw/K filter path only" );
@@ -906,6 +929,9 @@ int main( int argc, char** argv ) {
 #endif
 #if YRMC
   YCP.Init( (256u >> YRMB) * 255u, 256u * 255u );
+#endif
+#if WRMC
+  WCP.Init( 256u * SSE_NB_MAX, 256u * SSE_NB_MAX );
 #endif
 #if ZOPT
   ZOT = new float[ (65536u >> ZRMB) * 255u * 6u ];
@@ -1018,6 +1044,16 @@ int main( int argc, char** argv ) {
 #if SRF
       int srf_a; uint srf_mem[S0GroupKF::R]; S0GroupKF& sg = SGK[ S0GroupKF::GroupOf( cxt, srf_a, srf_mem ) ];
       sg.Sync( srf_a, sr );   // the row's ln K from its group filter
+#endif
+#if WRMC
+      // WRMC: each knot k of the row takes w*(its slot's sums - its copy) (sh_coupler.inc), before S0 predicts
+      StepCoupler<2>::Ref wrf[SSE_NB_MAX];
+      { const float lo[2] = { CP_S0::MWXLO, CP_S0::KYLO }, hi[2] = { CP_S0::MWXHI, CP_S0::KYHI };
+        const size_t wrow = size_t( wrm_row( cxt ) ) * SSE_NB_MAX, wcell = size_t( cxt ) * SSE_NB_MAX;
+        for( int k=0; k<CP_S0::NB; k++ ) {
+          float* const p[2] = { &sr[k].mw_state.val, &sr[k].k_state.val };
+          WCP.Pull( wrf[k], wrow + k, wcell + k, p, StepCoupler<2>::Age( sr[k].age, S0_ZRAG ), lo, hi );
+        } }
 #endif
 #if CSH
       csh = &c0sh[ CSHC ? last_c*256 + cxt : cxt ];
@@ -1262,6 +1298,10 @@ int main( int argc, char** argv ) {
       sg.Update( srf_a, ps, -e_f, pf * (1.0f - pf) );   // SRF: the event row's group filter (sh_s0grp.inc)
  #elif RKF
       S0K[s0row].Update( sr, ps, -e_f, pf * (1.0f - pf), float(1 - bit) );
+ #endif
+ #if WRMC
+      { const float rho[2] = { float(S0_ZRRM) / 256.0f, float(S0_ZRRK) / 256.0f };   // every knot's change (RKF writes the whole row)
+        for( int k=0; k<CP_S0::NB; k++ ) { float* const p[2] = { &sr[k].mw_state.val, &sr[k].k_state.val }; WCP.Push( wrf[k], p, rho ); } }
  #endif
 #endif
 

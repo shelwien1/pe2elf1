@@ -140,7 +140,7 @@ Const 0
 # A2 end-to-end objective: the parameter gradients use
 # (1-E2E)*(own error) + E2E*(final error chained to this cell), E2E/256;
 # E2E for mw and K, E2Euv for the u/v axes.
-Number E2E,    1,0!011111100
+Number E2E,    1,0!011101101
 Number E2Euv,  1,0!011010111   # cloned from E2E (u/v used to share it with mw and K)
 
 Const 0
@@ -163,23 +163,26 @@ Const 0
 # also the cap of the diagonal; process noise EQ*/2^30 per event; EKSC/256
 Number EP0U,  1,0!00000001101001000000
 Number EP0V,  1,0!00000001110011010000
-Number EP0M,  1,0!00001111000100101100
+Number EP0M,  1,0!00010000111101010001
 Number EP0K,  1,0!00000000110101111111
 Number EQU,   1,0!1011111010011000
 Number EQV,   1,0!0000000000100001
-Number EQM,   1,0!0000000110101100
-Number EQK,   1,0!0111011010101111
-Number EKSC,  1,0!010001001000
+Number EQM,   1,0!0000001000010111
+Number EQK,   1,0!0100101000101111
+Number EKSC,  1,0!010010001101
 
-# --- CRF (sh_c1row.inc, -DCRF, default 4: rows over c1&3): one Kalman filter
-# per row of 4 C1 cells over their mw logit and ln K; exchangeable prior across
-# the row, correlation /256.  With CRF on, EP0M EP0K EQM EQK EKSC and E2E act
-# on the row filter only (fitted with it in 2h; the 2g values: 80640 3252 428
-# 57192 975 252)
+# --- CRF (sh_c1row.inc, -DCRF=4 -DYRMC=0; default 4 from 2h to 2l, 0 since 2m):
+# one Kalman filter per row of 4 C1 cells over their mw logit and ln K;
+# exchangeable prior across the row, correlation /256.  EP0M EP0K EQM EQK EKSC
+# and E2E act on the row filter when CRF is on, else on the per-cell filter.
+# Values: 2g (per cell) 80640 3252 428 57192 975 252; 2h-2l (CRF 4) 61740 3455
+# 428 30383 1096 252; 2m (per cell, with YRMC) as below
 Number CRRM,  1,0!10010000
 Number CRRK,  1,0!10110100
 
-# YRMC (screens): C1 steps coupled across a row, as C0's ZRMC
-Number ZRRM,  1,0!0000000000
-Number ZRRK,  1,0!0000000000
-Number ZRAG,  1,0!0000000000000000
+# YRMC (default since 2m): C1's mw/ln K steps coupled across a row (node,
+# c1 >> YRMB), as C0's ZRMC: rho = ZRRM/256 (mw), ZRRK/256 (K), age damping
+# ZRAG/256; fitted in 2m with C1's filter knobs above
+Number ZRRM,  1,0!0000110000
+Number ZRRK,  1,0!0010100000
+Number ZRAG,  1,0!0000000000000010

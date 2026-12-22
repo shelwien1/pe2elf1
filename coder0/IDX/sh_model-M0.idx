@@ -113,8 +113,13 @@ Number MRRW,  1,0!01001000
 Number MRRB,  1,0!10101000
 Number MRRG,  1,0!10001000
 
-# XRMC (screens): M0 steps coupled across a row
-Number ZRRW,  1,0!0000000000
-Number ZRRB,  1,0!0000000000
-Number ZRRG,  1,0!0000000000
-Number ZRAG,  1,0!0000000000000000
+# XRMC (default since 2m, MRF 0): M0's (W, b, gamma) steps coupled across a row
+# (node, c1>>6, c2>>6: 64 cells), rho = ZRR*/256, age damping ZRAG/256.  Left
+# at 128 128 128 8: the fit on the tuning pair (128 91 68 3) loses on the holdout.
+# With MRF 0, E0* EQ* EKS EKBP EKGP act on the per-cell filter (2c) at their
+# 2g values (fitted with MRF): the 2f values lose on the corpus (+112), a 2m
+# refit on the holdout (+87)
+Number ZRRW,  1,0!0010000000
+Number ZRRB,  1,0!0010000000
+Number ZRRG,  1,0!0010000000
+Number ZRAG,  1,0!0000000000001000

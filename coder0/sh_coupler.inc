@@ -8,6 +8,9 @@
 // Lazily and exactly (age_j changes only at j's own update): each cell keeps
 // its copy of S from its last update and takes w*(S - copy) before it predicts.
 // Arrays start as zero pages.
+// Default since 2m on C0 (ZRMC, 2k), C1 (YRMC) and M0 (XRMC), in place of C1's
+// and M0's Kalman row filters; S0's (WRMC, per knot across nodes) loses to its
+// group filter and stays off (R2-RESULTS.md sec.0).
 // -------------------------------------------------------------
 
 template<int NP> struct StepCoupler {

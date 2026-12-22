@@ -4,18 +4,162 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2l — the row filters on one template (default build, same streams)
+## 0. Round 2m — couplers on C0, C1 and M0 (default build)
+
+Default build since 2m. C1 and M0 leave their Kalman row filters (2h, 2g) for their per-cell Kalman filters (2d, 2c). Each cell's steps are coupled across a row, as C0's Newton steps have been since 2k (§0k).
+
+The model is unchanged, and so is each cell's predictor. What changed is that the optimizer has its own context. A row of the coupler holds the sums of its cells' steps, and a cell takes its row's steps damped by its own age (`StepCoupler`, sh_coupler.inc, §0l.3).
+- C1's and C0's constants were refit.
+- M0's coupler stays at round values: its fit on the tuning pair loses on the holdout.
+- S0 keeps its group filter (2j), because a coupler loses there (§0.2).
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2l |
+|---|---:|---:|---:|---:|---:|---:|
+| 2l default (2k's streams) | 275,352 | 257,047 | 534,127 | 1,066,526 | −1.69% | — |
+| couplers, unfitted (§0l.3) | 275,125 | 256,266 | 533,343 | 1,064,734 | −1.86% | −1,792 |
+| couplers, M0, C1 and C0 all fitted | 275,043 | 256,138 | 533,118 | 1,064,299 | −1.90% | −2,227 |
+| **couplers, C1 and C0 fitted: default** | **275,073** | **256,229** | **533,247** | **1,064,549** | **−1.87%** | **−1,977 (−0.19%)** |
+
+Holdout (the files of §0f):
+
+| build | topics.py | bash | make | sum | Δ vs 2l |
+|---|---:|---:|---:|---:|---:|
+| 2l | 167,772 | 570,680 | 103,584 | 842,036 | — |
+| couplers, unfitted | 167,548 | 568,621 | 103,123 | 839,292 | −2,744 |
+| couplers, all fitted | 167,488 | 568,831 | 103,103 | 839,422 | −2,614 |
+| **couplers, C1 and C0 fitted: default** | **167,535** | **568,610** | **103,099** | **839,244** | **−2,792 (−0.33%)** |
+
+- **Checks.**
+  - Round trip is OK on all three files, and the tuning build gives the same streams as the shipping build.
+  - The 2l build comes back with `-DMRF=1 -DXRMC=0 -DCRF=4 -DYRMC=0` and the knobs `C1_EP0M=61740 C1_EQK=30383 C1_EQM=428 C1_EKSC=1096 C1_E2E=252 C0_ZRRK=447 C0_ZRAG=9`. That gives 2l's three sizes, and its book1wcc stream byte for byte.
+- **Cost** (cachegrind on the 300 KB sample, tuning build; time and memory on book1wcc, shipping build):
+
+| | 2l | 2m | Δ |
+|---|---:|---:|---:|
+| instructions per coded bit | 7,932 | 6,238 | −21% |
+| D1 misses | 92.8 M | 80.2 M | −14% |
+| LL misses | 26.86 M | 26.46 M | −1.5% |
+| user time, median of 7 alternating runs | 10.08 s | 8.45 s | −16% |
+| peak RSS | 1,691 MB | 1,668 MB | −23 MB |
+
+### 0.1 The change
+
+| component | 2l | 2m |
+|---|---|---|
+| C0 [c2, c1, node] | Newton steps, coupled over rows of 64 (c2's low 6 bits) | the same, refit |
+| C1 [c1, node] | Kalman filter per row of 4 (c1&3), CRF 4 | per-cell Kalman filter, steps coupled over rows of 16 (c1's low 4 bits), YRMC |
+| M0 [c2, c1>>6, node] | Kalman filter per row of 4 (c1>>6), MRF 1 | per-cell Kalman filter, steps coupled over rows of 64 (c2's low 6 bits), XRMC |
+| S0 [node] | Kalman filter per group of 4 rows (SRF 1) | the same |
+
+Constants (ρ and c ×256 in the IDX; the receiving cell takes ρ·d·w, with w = 1/(1 + age·c)):
+
+| constant | 2l | 2m |
+|---|---:|---:|
+| C0 ρ_mw, ρ_K | 0.14, 1.75 | 0.14, 0.66 |
+| C0 c (age at w = 0.5) | 0.035 (28) | 0.023 (43) |
+| C1 ρ_mw, ρ_K | — | 0.19, 0.63 |
+| C1 c (age at w = 0.5) | — | 0.008 (128) |
+| C1 filter P0_mw, q_mw, q_K, κ (EP0M, EQM, EQK, EKSC) | 61,740, 428, 30,383, 1,096 | 69,457, 535, 18,991, 1,165 |
+| C1 E2E | 252 | 237 |
+| M0 ρ_W, ρ_b, ρ_γ | — | 0.5, 0.5, 0.5 |
+| M0 c (age at w = 0.5) | — | 0.031 (32) |
+
+The C1 and C0 constants come from 2 optv passes over 12 knobs on the tuning pair, with M0's coupler at the values above: 531,391 → 531,302.
+
+### 0.2 Screens
+
+Δ is on all three files against the unfitted combined build (1,064,734), unless noted.
+
+S0 on a coupler (WRMC; S0's knots, one slot per knot and row of nodes):
+
+| S0 | rows of nodes | ρ_mw, ρ_K, c (×256) | Δ |
+|---|---|---|---:|
+| zero-ρ control | — | 0, 0, 0 | 0 |
+| SRF on, mw coupled | 4 (cxt>>2) | 64, —, 8 | +43 |
+| SRF on, mw coupled | 2 (cxt>>1) | 16, —, 8 | +2 |
+| SRF on, mw coupled | 4 | 16, —, 64 | +10 |
+| SRF on, mw coupled | 4 | 32, —, 0 | +55 |
+| SRF on, mw coupled | 16 (cxt>>4) / by depth / all | 64, —, 8 | +199 / +206 / +290 |
+| SRF off (RKF 1 alone) | — | — | +277 |
+| SRF off, mw and K coupled | 4 / by depth | 64, 64, 8 | +229 / +453 |
+| SRF off, K coupled | 4 / 8 | 128, —, 8 | +158 / +172 |
+| SRF off, K coupled | 4 | 255, —, 32 | +183 |
+
+Row sizes (unfitted constants of the combined build):
+
+| change | Δ |
+|---|---:|
+| C1 rows of 8 (c1>>3) / 32 (c1>>5) / 64 (c1>>6), instead of 16 | +47 / +81 / +184 |
+| M0 rows of 32 (c2's low 5 bits) / 128 (c2's low 7 bits), instead of 64 | +90 / +971 |
+| M0 rows over c2's low 4 / 6 bits and c1's top 2 bits (XRMK 1, XRMB 6 / 8) | +345 / +1,341 |
+
+C1's and M0's per-cell Kalman constants: with their row filters off, both fall back to the per-cell filter, whose constants were refit together with the row filters in 2g and 2h. Putting back the values from before:
+
+| constants | Δ |
+|---|---:|
+| M0's E0*, EQB, EQG, EKS, EKBP, EKGP from 2f | +112 |
+| the same plus W0 and GBOX from 2f | +151 |
+| C1's EP0M, EP0K, EQK, EKSC from 2g | +8 |
+| the same plus R0_u, vStep, G4_v, AGBuv from 2g | +1 |
+| M0's and C1's first sets together / all four sets | +116 / +149 |
+
+The fits, on the tuning pair, split by component (Δ against the unfitted combined build):
+
+| fitted | corpus Δ | holdout Δ |
+|---|---:|---:|
+| M0: coupler and per-cell filter, 13 knobs (ρ_b 0.36, ρ_γ 0.27, c 3/256; P0, q, κ, pseudo-observations) | −244 | +172 (bash +210) |
+| C1 and C0, 12 knobs: **default** | −185 | −48 |
+| C1 only | −142 | −25 |
+| M0 and C1 | −388 | +201 |
+| all three | −435 | +130 |
+| C1, C0 and M0's coupler | −422 | +90 |
+| C1, C0 and M0's per-cell filter | −199 | +39 |
+
+M0's coupler around ρ 0.5, c 8/256, on top of the C1 and C0 fit (Δ against the default):
+
+| M0 coupler | corpus Δ | holdout Δ |
+|---|---:|---:|
+| ρ 0.625 | +295 | +170 |
+| ρ 0.75 | +807 | +533 |
+| c 16/256 | +251 | +196 |
+| c 4/256 | −60 | +86 |
+
+### 0.3 Reading
+
+- **On C1 and M0, the coupler wins by row size.** On the same rows of 4, the Kalman row filter beats the coupler (§0l.3). But the coupler costs O(1) per coded bit whatever the row size, so its rows can hold 16 (C1) or 64 (M0) cells. The larger rows win, at 21% fewer instructions.
+- **S0 keeps its Kalman filter.** S0 has only 255 × NB cells, and they all age quickly, so a row's prior matters little there. Its group filter, with a full covariance over 4 rows, is cheap at that size and better than any coupler tried.
+- **M0's fit does not carry over.** The tuning pair wants weaker coupling on b and γ and less age damping (ρ_b 0.36, ρ_γ 0.27, c 3/256). The holdout loses with that (bash +210), and ρ 0.5, c 8/256 is a local optimum on the holdout in every direction tried. M0 stays at those values.
+- **C0's K coupling eases** from ρ_K 1.75 to 0.66 once C1 and M0 also pool their steps. Its fit also gains on the holdout: the C1-and-C0 fit is −48 against −25 for C1 alone.
+- **Binaries gain most,** as in 2g, 2h and 2k:
+  - corpus vs 2l: wcc386 −818, book1 −279;
+  - holdout vs 2l: bash −2,070, make −485, topics.py −237.
+
+### 0.4 Switches in 2m
+
+| macro / knob | default | meaning |
+|---|---|---|
+| XRMC, XRMB, XRMK | 1, 6, 0 (were 0, 2, 1) | M0's steps coupled across rows of node, c1>>6, c2>>6 (§0l.4) |
+| YRMC, YRMB | 1, 4 (were 0, 2) | C1's steps coupled across rows of node, c1>>4 |
+| MRF | 0 (was 1) | M0's Kalman row filter (2g); needs `-DXRMC=0` |
+| CRF | 0 (was 4) | C1's Kalman row filter (2h); needs `-DYRMC=0` |
+| M0_ZRRW, M0_ZRRB, M0_ZRRG, M0_ZRAG (IDX) | 128, 128, 128, 8 | XRMC: ρ (/256) for W, b, γ; age damping c (/256) |
+| C1_ZRRM, C1_ZRRK, C1_ZRAG (IDX) | 48, 160, 2 | YRMC: ρ (/256) for mw, ln K; age damping c (/256) |
+| WRMC | 0 (new) | S0's knots' (mw logit, ln K) steps coupled across nodes, one slot per knot and row |
+| WRMK, WRMB | 0, 2 (new) | WRMC rows: nodes with the same cxt >> WRMB (0), the node's depth (1), all nodes (2) |
+| S0_ZRRM, S0_ZRRK, S0_ZRAG (IDX) | 0 (new) | WRMC: ρ (/256) for mw, ln K; age damping c (/256). K coupling acts only with SRF 0 (SRF owns K) |
+
+## 0l. Round 2l — the row filters on one template (default before 2m; 2k's streams)
 
 The default streams are still 2k's (§0k). 2l changes only the code: the five Kalman row filters now share one template, sh_rowfilter.inc. Every switch configuration gives the same bytes as before.
 
-Also measured: the optimizer decoupled from the component. These screens are 2k's step coupler as a template on C1 and M0, and C0's optimizer state by row (§0.3). They stay off.
+Also measured: the optimizer decoupled from the component. These screens are 2k's step coupler as a template on C1 and M0, and C0's optimizer state by row (§0l.3). In 2l they stay off; 2m makes the C1 and M0 couplers the default (§0).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 |
 |---|---:|---:|---:|---:|---:|
 | 2k default | 275,352 | 257,047 | 534,127 | 1,066,526 | −1.69% |
 | **2l default (refactored)** | **275,352** | **257,047** | **534,127** | **1,066,526** | **−1.69%** |
 
-### 0.1 The template
+### 0l.1 The template
 
 `PackedKF<MMAX>` stores the covariance P as a packed upper triangle (M ≤ MMAX at run time) and provides the matrix steps:
 
@@ -43,7 +187,7 @@ Also measured: the optimizer decoupled from the component. These screens are 2k'
 - **C1's θ now lives in its row record**, as M0's and the S0 group's already did. The cell's (x, y) are synced from the record before predict. This removed the per-update pointer setup and the record's index array.
 - **Size:** the five filter files went from 531 lines to 423, plus the 195-line template.
 
-### 0.2 Checks and cost
+### 0l.2 Checks and cost
 
 **Streams.** Each of 22 switch configurations was built from the pre-refactor tree and from the new one, and each build compressed book1wcc. All 22 pairs are md5-identical. The configurations:
 - default;
@@ -72,7 +216,7 @@ Also measured: the optimizer decoupled from the component. These screens are 2k'
 - The fixes: incremental indices, `__restrict`, forced inlining, a one-pass gain for filters of up to 12 entries, uniform downdate rows with the floor afterwards, and a contiguous θ write.
 - User time (shipping build, book1wcc, 11 alternating runs): median 10.35 s against 2k's 10.04 s, +3%. That is within this host's spread of ±0.3 s from run to run.
 
-### 0.3 Decoupled optimizers (screens, off)
+### 0l.3 Decoupled optimizers (screens)
 
 The question: can a component keep its context, parameters, predict function and step rule, while a separate optimizer with its own context does what the row filters did? None of the row filters changes the predictor, since each cell still predicts from its own θ. But the Kalman versions replace each cell's optimizer with a joint one per row, whose state grows as R².
 
@@ -107,7 +251,7 @@ These screens run on top of 2k (the C0 rows on top of 2j). Nothing is fitted. Th
 - **On the same rows, the Kalman filter beats the coupler.** The coupler wins by its cost: its rows can be 16 to 64 cells instead of 4. M0's best rows group c2 by its top 2 bits, not c1.
 - **Not yet done:** S0 (2e, 2j) on the coupler, and any fits.
 
-### 0.4 Switches added in 2l (all off)
+### 0l.4 Switches added in 2l
 
 | macro / knob | default | meaning |
 |---|---|---|
@@ -120,9 +264,9 @@ These screens run on top of 2k (the C0 rows on top of 2j). Nothing is fitted. Th
 | ZOPT | 0 | C0's optimizer state by row (rows of ZRMB), a bit mask: shared R (1), shared D (2), pull toward the row's mean (4), new cells start at the row's mean (8) |
 | C0_ZOL, C0_ZOK, C0_ZOE (IDX) | 0 | ZOPT: the pull's λ for mw and K (/1024, times the age weight); the EMA rate of the row's mean (/65536) |
 
-## 0k. Round 2k — C0 rows: Newton steps coupled across a row (default streams)
+## 0k. Round 2k — C0 rows: Newton steps coupled across a row (default streams before 2m)
 
-Default streams since 2k; 2l moved the code onto the template (§0), same bytes. C0 learns each cell's mw logit x and ln K y with a Newton step (§0d: on C0, its per-cell Kalman filter loses). Now a cell's step d on x or y also moves the other cells of its row by ρ·d/(1 + a·c). Here a is the age of the cell that receives the step, and a row is the C0 cells of one node and one c1 whose c2 agree in bits 7 and 6. That makes 64 cells. A young cell takes its row's experience, and an old cell keeps its own. Prediction and the rest of the model are unchanged: only C0's learning is coupled. Everything else is as in 2j (§0j).
+Default streams from 2k to 2l; 2l moved the code onto the template (§0l), same bytes. C0 learns each cell's mw logit x and ln K y with a Newton step (§0d: on C0, its per-cell Kalman filter loses). Now a cell's step d on x or y also moves the other cells of its row by ρ·d/(1 + a·c). Here a is the age of the cell that receives the step, and a row is the C0 cells of one node and one c1 whose c2 agree in bits 7 and 6. That makes 64 cells. A young cell takes its row's experience, and an old cell keeps its own. Prediction and the rest of the model are unchanged: only C0's learning is coupled. Everything else is as in 2j (§0j).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2j |
 |---|---:|---:|---:|---:|---:|---:|
