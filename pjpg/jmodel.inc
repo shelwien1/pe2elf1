@@ -918,6 +918,7 @@ struct JModel : Model<f_DEC, LV> {
   bool kph_on_;
   bool kp_v102_;  // decompressing: an archive of version 102 or later (kp_by())
   bool kb_v103_;  // decompressing: an archive of version 103 or later (kCtlKb)
+  bool ll_v105_;  // decompressing: an archive of version 105 or later (kCtlLlOff)
   JScaler scl[4];
   bool sc_on;
   // version 58: the rectangle of the kept part's pixels resampled to this
@@ -1266,6 +1267,10 @@ struct JModel : Model<f_DEC, LV> {
   u64 nsamp;
   int lcapb;
   bool ll_on;
+  // (version 105) the offset code_ll() adds to the coded samples, and the
+  // bits the compressor finds most of them use with it (ll_off())
+  u32 llo_off;
+  int llo_bits;
   // (version 18) a near-lossless JPEG-LS image's runs: whether one ends,
   // P(it does) by kLsT contexts at two rates, mixed (ls_bit(): weights by
   // the run's length so far)
@@ -1479,6 +1484,7 @@ struct JModel : Model<f_DEC, LV> {
     nsamp = 0;
     lcapb = 0;
     ll_on = false;
+    llo_off = 0, llo_bits = 0;
     for (int t = 0; t < kLsT; t++)
       for (int k = 0; k < kLsTn; k++) lsr_c[t][k][0] = lsr_c[t][k][1] = 32768;
     for (int k = 0; k < 8; k++)
@@ -1490,7 +1496,7 @@ struct JModel : Model<f_DEC, LV> {
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
-    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, kb_v103_ = true;
+    tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, kb_v103_ = true, ll_v105_ = true;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
     lm_v = nullptr, lm_on = lm_pk = false, lm_t = 16, lm_nx = lm_ny = 0;
     for (int k = 0; k < kLmN; k++) lmc[k][0] = lmc[k][1] = 32768;
@@ -6500,10 +6506,26 @@ struct JModel : Model<f_DEC, LV> {
       for (int c = 0; c < ji.nc && can; c++) can = lk2_w[c] == ji.pw[c] && lk2_h[c] == ji.ph[c];
       if (can) K2 = lk2;
     }
+    // (version 105) an offset added to the coded samples modulo 2^16 while
+    // they are coded (ll_off()): a damaged image's, whose samples after the
+    // damage are off by what its decoder misread in a row's first sample
+    // (each row's first sample predicted from the one above), those of its
+    // dark places wrapped past 0 to 2^16 (versions 100 to 104 none,
+    // ll_v105_)
+    u32 off = 0;
+    if (!ji.lsnear && n && ll_v105_) {
+      off = ENC ? ll_off(ji, pl, cs, n, llo_bits) : 0;
+      off = (u32)this->ctl(kCtlLlOff, off);
+      if (off > 0xFFFF) err_raise("corrupt stream: a lossless image's offset %u", off);
+      if (ENC && off) ll_add(ji, pl, cs, n, off);
+    }
+    llo_off = off;
     if (one) {
       if (n) code_ll_group(ji, pl, cs, n, K, K2);
     } else
       for (int i = 0; i < n; i++) code_ll_group(ji, pl, cs + i, 1, K, K2);
+    if (off) ll_add(ji, pl, cs, n, 0x10000 - off);
+    llo_off = 0, llo_bits = 0;
     // (version 11) kept for the next, which has its frame
     if (ji.keep == 1) {
       for (int c = 0; c < lk2_nc; c++) mem_free(lk2[c]);
@@ -6584,14 +6606,18 @@ struct JModel : Model<f_DEC, LV> {
     // bits they use (the highest set in any; a 14-bit camera's in a 16-bit
     // image), coded as the bits less those: the predictions' range and the
     // contexts' scale (a sample may still pass it: its value is coded whole)
+    // (version 105: with an offset, of 16 bits, the highest bit the
+    // compressor codes that of most samples, the others' values coded whole)
     const u32 ob = ENC ? ll_or(P, st, n, w, h0) : 0;
+    const int prec = llo_off ? 16 : ji.prec;
     int tz = ob ? __builtin_ctz(ob) : 0;
-    tz = tz < ji.prec - pt - 1 ? tz : ji.prec - pt - 1;
+    tz = tz < prec - pt - 1 ? tz : prec - pt - 1;
     tz = nr ? 0 : (int)this->ctl(kCtlLlZero, tz);
-    if (tz < 0 || tz >= ji.prec - pt) err_raise("corrupt stream: a lossless image's %d zero bits", tz);
-    int bits = ji.prec - pt - tz;
+    if (tz < 0 || tz >= prec - pt) err_raise("corrupt stream: a lossless image's %d zero bits", tz);
+    int bits = prec - pt - tz;
     if (LL_HB) {
-      const int hb = 32 - __builtin_clz((ob >> tz) | 1);
+      int hb = 32 - __builtin_clz((ob >> tz) | 1);
+      if (llo_off && llo_bits - tz >= 1 && llo_bits - tz < hb) hb = llo_bits - tz;
       const int less = (int)this->ctl(kCtlLlBits, ENC ? (hb < bits ? bits - hb : 0) : 0);
       if (less < 0 || less >= bits) err_raise("corrupt stream: a lossless image's samples of %d bits", bits - less);
       bits -= less;
@@ -7455,6 +7481,51 @@ struct JModel : Model<f_DEC, LV> {
     return ea * 32 < es * (u64)LL_TK;
   }
 
+  // (version 105) the coded samples plus off, modulo 2^16
+  template <class JI>
+  static void ll_add(const JI& ji, short** pl, const int* cs, int n, u32 off) {
+    for (int i = 0; i < n; i++) {
+      const int c = cs[i], w = ji.bw[c], h = ji.bh[c];
+      for (int y = 0; y < h; y++) {
+        word* r = (word*)pl[c] + (sz)y * ji.pw[c];
+        for (int x = 0; x < w; x++) r[x] = (word)(r[x] + off);
+      }
+    }
+  }
+  // the offset the compressor adds to the coded samples: 0 unless one is
+  // above the frame's precision (a damaged image's), then the one that
+  // starts them after the widest range of values few have (2^-14 of them
+  // at most in each step of 256, circular: those the decoder misread
+  // itself, spread over every value), if that leaves the others fewer
+  // bits; nb, the bits they then use
+  template <class JI>
+  static u32 ll_off(const JI& ji, short** pl, const int* cs, int n, int& nb) {
+    u64 hist[256] = {}, tot = 0;
+    u32 mx = 0;
+    for (int i = 0; i < n; i++) {
+      const int c = cs[i], w = ji.bw[c], h = ji.bh[c];
+      for (int y = 0; y < h; y++) {
+        const word* r = (const word*)pl[c] + (sz)y * ji.pw[c];
+        for (int x = 0; x < w; x++) hist[r[x] >> 8]++, mx = r[x] > mx ? r[x] : mx;
+      }
+      tot += (u64)w * h;
+    }
+    const u32 lim = 1u << (ji.prec - ji.llpt[cs[0]]);
+    if (mx < lim) return 0;
+    const u64 few = tot >> 14;
+    int best = 0, at = 0;  // (the widest run of few, circular, and where it ends)
+    for (int b = 0; b < 256; b++) {
+      if (hist[b] > few) continue;
+      int l = 0;
+      while (l < 256 && hist[(b + l) & 255] <= few) l++;
+      if (l > best) best = l, at = (b + l) & 255;
+      if (l == 256) return 0;
+    }
+    if (!best || !at) return 0;
+    const u32 off = (0x10000 - ((u32)at << 8)) & 0xFFFF, top = (u32)(256 - best) << 8;  // (the samples then below top)
+    nb = 32 - __builtin_clz(top - 1);
+    return nb < 32 - __builtin_clz(mx) ? off : 0;
+  }
   // the OR of the group's samples
   static u32 ll_or(word* const* P, const sz* st, int n, int w, int h) {
     u32 o = 0;

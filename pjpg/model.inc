@@ -88,11 +88,12 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // kCtlSosT, version 97: a jpegli scan header's tables, PjCoro::code_blob(); kCtlDif, kCtlFirst,
 // version 100: the plane a plane is coded as the difference from, and the plane coded first,
 // JModel::planes_dif(); kCtlKb, version 103: whether a plane's blocks take the flag whether each
-// is the kept part's, JModel::code_planes())
+// is the kept part's, JModel::code_planes(); kCtlLlOff, version 105: the offset added to a
+// lossless image's samples while they are coded, JModel::code_ll())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVo, kCtlVm, kCtlVi, kCtlVx, kCtlSosT, kCtlDif, kCtlFirst, kCtlKb, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVo, kCtlVm, kCtlVi, kCtlVx, kCtlSosT, kCtlDif, kCtlFirst, kCtlKb, kCtlLlOff, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps)

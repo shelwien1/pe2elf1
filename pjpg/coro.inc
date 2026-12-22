@@ -385,14 +385,19 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // by the decompressor as copies of the bytes before (kLevelDup's frame);
 // an input without them gives version 103's archive but for the version
 // byte. Version 104 reads versions 100 to 103 too.
+// 105: an offset added to a lossless image's samples modulo 2^16 while
+// they are coded (kCtlLlOff, JModel::ll_off()): a damaged image's, whose
+// samples after the damage are off by a constant and those of its dark
+// places wrapped past 0 to 2^16, coded as an image of fewer bits. Version
+// 105 reads versions 100 to 104 too (JModel::ll_v105_).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
 // 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's 99, 100's
 // 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
-// 104's 100 to 104).
-const u8 kVersion = 104, kVersionMin = 100;
+// 104's 100 to 104, 105's 100 to 105).
+const u8 kVersion = 105, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -3912,7 +3917,20 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (at >= 4) soi2 = at - 2;
       return 0;
     }
-    if (r != PJPG_QUIT) return 0;
+    if (r != PJPG_QUIT) {
+      // (an error after a scan whose data went bad: random bytes over the
+      // image, whose markers parsed as segments, a frame's among them: damage
+      // where the scan's data went bad, the image cut short there, which
+      // verifies as it is)
+      if (r == PJPG_ERR)
+        for (uint i = 0; i < jp->n_spans; i++)
+          if (!jp->spans[i].ok) {
+            const pjpg::pj_span& sp = jp->spans[i];
+            if (sp.end > sp.pos) dmg_at = (size_t)(sp.bad > sp.pos && sp.bad < sp.end ? sp.bad : sp.end);
+            break;
+          }
+      return 0;
+    }
     if (!supported()) {
       // a scan whose data ran out early, or will not decode: damage
       // before its end (the marker after it)
@@ -5771,7 +5789,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     this->bands_ = n == 6 && lev != head[5];
     arc_ver = n >= 5 ? head[4] : 0;
-    this->kp_v102_ = arc_ver >= 102, this->kb_v103_ = arc_ver >= 103;
+    this->kp_v102_ = arc_ver >= 102, this->kb_v103_ = arc_ver >= 103, this->ll_v105_ = arc_ver >= 105;
     if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
                      " an older archive needs the pjpg that wrote it)", args.name,
