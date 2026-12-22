@@ -84,7 +84,6 @@ struct CMOpt {
   int lr = 6;          // mixer learning rate, /2^14 per unit of err*input
   int limit = 255;     // counter adaptation limit
   int hbits = 0;       // hash table bits (0: from the chunk size)
-  int flags = 0;       // TEMP experiments: 1 network SSE input, 2 second mixer
 };
 
 enum { CM_NIN = 10 };  // network, o0, o1, o2, o3, o4, o6, match, bias, network SSE
@@ -100,7 +99,7 @@ struct CM {
   std::vector<byte> buf;
   uint pos = 0, mptr = 0, mlen = 0;
   uint h[4] = {};                             // context hashes, x256
-  int c0 = 1, c4 = 0;
+  int c0 = 1;
 
   void Init(const CMOpt& o, uint csize) {
     O = o;
@@ -120,7 +119,7 @@ struct CM {
     buf.assign(std::max<uint>(csize, 1), 0);
     pos = mptr = mlen = 0;
     memset(h, 0, sizeof(h));
-    c0 = 1; c4 = 0;
+    c0 = 1;
   }
 
   // the byte's context: order-k hashes and the match model
@@ -177,14 +176,15 @@ struct CM {
       }
     }
     inp[8] = 256;
-    inp[9] = (O.flags&1) ? Stretch(an.P(Squash(stnet), c0|(c1<<8))) : 0;
+    inp[9] = Stretch(an.P(Squash(stnet), c0|(c1<<8)));
     wbase = c0*CM_NIN;
     int64_t dot = 0;
     for( int i = 0; i<CM_NIN; i++ ) dot += int64_t(inp[i])*wts[wbase+i];
     int x = int(dot>>16);
     pm1 = Squash(x);
-    if( O.flags&2 ) {
-      // second weight set: bit position, network confidence, match state
+    {
+      // second weight set: bit position, network confidence, match state;
+      // the two mixers are averaged in the logistic domain
       const int conf = std::min(15, abs(stnet)>>7);
       wbase2 = ((bitpos*16+conf)*2+(sm!=0))*CM_NIN;
       int64_t d2 = 0;
@@ -192,7 +192,7 @@ struct CM {
       const int x2 = int(d2>>16);
       pm2 = Squash(x2);
       pmix = Squash((std::max(-2047, std::min(2047, x))+std::max(-2047, std::min(2047, x2)))>>1);
-    } else pmix = pm1;
+    }
     const int pa = a1.P(pmix, c0), pb2 = a2.P(pmix, c0|(c1<<8));
     int p = (2*pmix+pa+pb2+2)>>2;
     return std::max(1, std::min(4095, p));
@@ -201,11 +201,9 @@ struct CM {
   INLINE void Update(int y) {
     const int err = ((y<<12)-pm1)*O.lr;
     for( int i = 0; i<CM_NIN; i++ ) wts[wbase+i] += (inp[i]*err)>>14;
-    if( O.flags&2 ) {
-      const int e2 = ((y<<12)-pm2)*O.lr;
-      for( int i = 0; i<CM_NIN; i++ ) wts2[wbase2+i] += (inp[i]*e2)>>14;
-    }
-    if( O.flags&1 ) an.Update(y, 6);
+    const int e2 = ((y<<12)-pm2)*O.lr;
+    for( int i = 0; i<CM_NIN; i++ ) wts2[wbase2+i] += (inp[i]*e2)>>14;
+    an.Update(y, 6);
     CtrUpdate(*s0, y, O.limit);
     CtrUpdate(*s1, y, O.limit);
     for( int k = 0; k<4; k++ ) CtrUpdate(*sh[k], y, O.limit);

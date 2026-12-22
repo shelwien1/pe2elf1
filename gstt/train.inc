@@ -49,11 +49,6 @@ struct TrainOpt {
   int epochs = 200, batch = 2048, verbose = 1, restarts = 3, quant = 7, ste = 0, clamp = 1;
   float lr0 = 0, lr1 = 0;       // 0: the document's Table 1 by terms per layer
   double penalty = 1.0;         // weight of the model-size term
-  double warm = 0;              // share of the epochs with float weights
-  int srel = 0;                 // weight steps in units of the matrix scale
-  int ladder = 0;               // alternate terms start at 1/4 scale
-  int inq = 0;                  // INQ stages after the float warm-up (0: off)
-  int fit = 0;                  // scales fitted to the latents each step (no TQT)
   qword seed = 1;
 };
 
@@ -163,7 +158,6 @@ struct Trainer {
       const float s = M.sw[m.tw], is = 1.0f/s;
       double dT = 0;
       for( int j = 0; j<m.rows*m.cols; j++ ) {
-        if( M.inq && M.frz[m.off+j] ) continue;
         const float x = M.w[m.off+j], u = fabsf(x)*is;
         float slope = 0;
         for( int i = 0; i<nk-1; i++ )
@@ -174,7 +168,7 @@ struct Trainer {
         G[m.off+j] += float(lam*slope*(x<0 ? -is : is));
         dT += -slope*u*ln2;
       }
-      if( (M.quant&1) && !M.inq ) G[m.tw] += float(lam*dT);
+      if( M.quant&1 ) G[m.tw] += float(lam*dT);
     }
   }
 
@@ -188,17 +182,6 @@ struct Trainer {
       m1[i] = b1*m1[i]+(1-b1)*g;
       m2[i] = b2*m2[i]+(1-b2)*g*g;
       w[i] -= a*m1[i]/(sqrtf(m2[i])+eps*sqrtf(c2));
-    }
-    if( o.srel && (M.quant&1) ) {
-      // undo and redo the weight steps scaled by s/2^-3, i.e. in units of
-      // each matrix's quantization grid
-      for( const auto& m : M.mats ) {
-        const float f = M.sw[m.tw]*8.0f-1.0f;
-        for( int j = 0; j<m.rows*m.cols; j++ ) {
-          const int i = m.off+j;
-          w[i] -= f*a*m1[i]/(sqrtf(m2[i])+eps*sqrtf(c2));
-        }
-      }
     }
   }
 
@@ -229,21 +212,6 @@ struct Trainer {
     for( auto& T : tapes ) loss += T.loss;
     perm.swap(save);
     return loss;
-  }
-
-  // TEMP: the float model's logits (bits) at every position, in order
-  template<class Fn> void ForEachFloat(Fn fn) {
-    M.Quantize();
-    Tape& T = tapes[0];
-    for( uint i0 = 0; i0<C.n; i0 += LANES ) {
-      const int nl = (int)std::min<uint>(LANES, C.n-i0);
-      float* X = (float*)T.X(0);
-      memset(X, 0, sizeof(float)*NIN*LANES);
-      for( int j = 0; j<nl; j++ ) PutInput(C.d, i0+j, C.hs[i0+j], C.pos[i0+j], C.pbits, X, j);
-      Forward(M, T, 0);
-      const v16f* z = T.X(M.cfg.nl);
-      for( int j = 0; j<nl; j++ ) fn(i0+j, z, j);
-    }
   }
 
   // Sets the activation thresholds to log2 of the largest value seen.
@@ -291,36 +259,7 @@ struct Trainer {
       qword step = 0;
       bool fail = false;
       double t0 = wall(), data_bits = 0;
-      const int warm_ep = int(o.warm*o.epochs+0.5);
-      const int qfull = M.quant;
-      if( warm_ep>0 ) { M.quant = qfull&~1; M.Quantize(); }
-      M.inq = 0;
-      const int inq_len = o.inq>0 ? std::max(1, (o.epochs-warm_ep)/(o.inq+1)) : 0;
       for( int ep = 0; ep<o.epochs && !fail; ep++ ) {
-        if( o.inq>0 && ep>=warm_ep ) {
-          // INQ: stages freeze 1/2, 3/4, 7/8.. of each matrix, then a last
-          // stage of plain QAT from the snapped latents
-          const int st = (ep-warm_ep)/inq_len;
-          if( (ep-warm_ep)%inq_len==0 && st<=o.inq ) {
-            if( st==0 ) {
-              M.quant = qfull;
-              M.InitThresholds();
-              M.inq = 1;
-            }
-            if( st<o.inq ) M.Freeze(1.0-ldexp(1.0, -(st+1)));
-            else { M.SnapLatents(); M.inq = 0; }
-            for( int i = 0; i<M.np; i++ ) m1[i] = m2[i] = 0;
-            M.Quantize();
-            WeightCosts(M, cw);
-          }
-        } else if( warm_ep>0 && ep==warm_ep ) {
-          // float warm-up over: thresholds from the trained latents, then QAT
-          M.quant = qfull;
-          M.InitThresholds();
-          for( int t = M.nw; t<M.nw+M.nt; t++ ) m1[t] = m2[t] = 0;
-          M.Quantize();
-          WeightCosts(M, cw);
-        }
         for( uint i = C.n-1; i>0; i-- ) std::swap(perm[i], perm[rng.below(i+1)]);
         double loss = 0;
         for( uint s = 0; s<steps_ep; s++, step++ ) {
@@ -331,8 +270,7 @@ struct Trainer {
           STEGrad(M, G.data());
           Penalty();
           Adam(step+1, lr);
-          if( o.fit && (M.quant&1) && !M.inq ) M.FitThresholds();
-          if( M.clamp && (M.quant&1) && !M.inq ) M.ClampLatents();
+          if( M.clamp && (M.quant&1) ) M.ClampLatents();
           M.Quantize();
         }
         data_bits = loss/(double(steps_ep)*bvec*LANES)*C.n;

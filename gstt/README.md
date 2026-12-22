@@ -1,0 +1,226 @@
+# gstt: lossless compression with a per-segment GSTT network
+
+`gstt` implements the compressor in `lossless_neural_compression.md` on top of
+the coder0 framework. It uses coder0's one-translation-unit layout, its range
+coder (`sh_v2f.inc`), its progress display and its alphabet restriction. There
+is no PPMd in it.
+
+For every segment of the input, gstt trains a small network of sums of
+separable bilinear terms (SBT/STT/GSTT, document section 4). It freezes the
+network into integers and stores it next to the data it codes, so the
+compressed segment is model + coded data. The decoder runs integer inference
+only, and its predictions match the encoder's bit for bit on any compiler.
+
+## Build
+
+```
+./gc.sh            # clang++ -O3 -march=native, Linux
+gc.bat             # coder0's Windows build script (clang + VC2019 headers)
+```
+
+The code uses GCC/clang vector types, 16 floats wide. An AVX-512 target is
+fastest; an AVX2 target also works (`-march=haswell`). Archives move between
+builds: clang AVX-512, clang AVX2 and g++ each decode the others' archives,
+the adaptive stage included.
+
+## Usage
+
+```
+gstt c <input> <output> [options]       compress a file
+gstt d <input> <output> [-t N]          decompress
+gstt a <archive> <files...> [options]   several files (segmentation + clustering)
+gstt x <archive> <directory> [-t N]     extract them
+```
+
+Main options:
+
+- `-a` chooses the architectures to try; the smallest result wins. The
+  default is the best measured setting, `5x12:q127`, for segments of
+  128 KiB and up, and `4x4:q127` below that. `-a 5x8 -m 0` runs the
+  document's design as written: a {0,±1,±2} network with no adaptive stage.
+- `-e` sets epochs (200 by default, as in the document).
+- `-t` sets threads.
+- `-m 0` turns off the adaptive stage, leaving the document's pure static predictor.
+- `-v` verifies by decoding.
+
+Architecture strings look like `LxK[:gG][:dAxB..][:hAxB..][:b][:qQ]`. For example:
+
+- `5x8`: 5 layers of 8 SBT terms, 16×16 matrices, weights in {0,±1,±2}.
+- `5x16:q127`: 16 terms, linear integer weights.
+- `3x2:d8x8x4:g4`: order 3, 4 groups.
+
+## What is implemented, by document section
+
+- **Input (4.1, G1, G2).** The previous 32 bytes are fed newest first, MSB
+  first, as a 16×16 matrix (row = byte pair, column = bit). The position in the
+  run is written on `p = ceil(log2 longest run)` bits, overwriting the oldest
+  bits. Bits enter as −1/+1 rather than 0/1; G1 lists this as the alternative
+  to test, and it measured 0.04–0.08 bpc better.
+- **Layers (4.2, 4.3).** `Y = Σ_k L_k X R_k^T`, generalised to order N
+  (n-mode products, non-square matrices, hidden sizes) and to G groups per mode
+  (GSTT). Each layer has an optional bias. ReLU follows every layer except the
+  last, whose 256 outputs are logits in 1/16 bit.
+- **Softmax (4.1).** A base-2 softmax over the segment's alphabet (coder0's
+  idea), from a 16-entry table. The frequencies (+1 floor) go to the range
+  coder as they are, with no normalisation.
+- **Quantization-aware training (5.5, B FIG. 14).**
+  - Weights are fake-quantized with learned power-of-two scales per (term,
+    mode). The log2 threshold T is learned TQT-style: gradient `(q − x/s)`
+    inside the clip, `q` outside.
+  - Activations are int8 [0,127] with learned power-of-two scales.
+  - Thresholds start at the MSE-optimal scale for the initial Gaussian.
+    Latents are clamped to the clip point, with no gradient past it.
+  - Loss = data bits + model bits / S. The model-bits term is the code length
+    of every weight under the current histogram, piecewise-linear in |w|. For
+    linear grids it is a geometric fit of the histogram; raw class counts made
+    a jagged cost whose gradient herded the weights onto odd levels.
+  - Adam (0.9, 0.999), cosine schedule, batch 2048, Table 1 learning rates by K.
+  - The run restarts with 0.3× the rate if it is not below order-0 by 10% of
+    the epochs.
+- **Integer inference (4.5, G5).**
+  - Every term is computed exactly with small integers held in float lanes
+    (`|B| < 2^24` is checked at export), then shifted by its exponent excess
+    into an int32 accumulator.
+  - The bias is shifted in, then round half up, clip and ReLU.
+  - The encoder decodes its own exported model and codes with that, so both
+    sides run identical code on identical integers.
+- **Segmentation (5.2).** Phase 1 searches cuts top-down with the order-0 proxy
+  and `C = M + proxy`, stopping at 2M. Phase 2 prunes bottom-up. Segments are
+  capped at 4 MiB. Checked on the document's FIG. 6 example (cut at 12000,
+  pruned back to one segment).
+- **Clustering (5.3).** Agglomerative: merge while
+  `n_ab·H_ab − n_a·H_a − n_b·H_b < 8M` bits.
+- **Parallel decoding (5.4)** follows the user's instructions instead of ANS:
+  - Each segment is cut into equal chunks, each coded by its own instance of
+    coder0's range coder.
+  - The history restarts at every chunk, and chunks are stored as
+    `u16 length + bytes`.
+  - The decoder runs up to 16 chunks per thread in SIMD lockstep, one chunk
+    per lane of the network's vectors.
+- **Model storage.**
+  - The header holds dims, K, G, bias flag and the shifts.
+  - The weights are one range-coded stream with adaptive binary models, the
+    way coder0 stores its own network (`tf/weights_io_compressed.inc`,
+    FX2TFWC2), but with contexts: layer and mode, neighbour magnitudes, and the
+    running mean magnitude of the matrix. Biases are raw int8.
+- **Container.** "GSTT", a version byte, a file table (name, size, FNV-1a
+  checksum) and segments. Each segment carries its runs, a mode (raw, static
+  order-0 or network) and a payload.
+
+## Extensions beyond the document
+
+Each extension is decided per segment and recorded in the archive. Measured
+on book1wrt (see below).
+
+1. **Linear weight grids** (`:qQ` with Q not a power of two, e.g. `:q127`).
+   - Weights are the integers −Q..Q times a power-of-two step. Inference stays
+     exact integer arithmetic; only the "shifts only" property of {0,±1,±2,±4}
+     is lost.
+   - The latents grow during training and spread over more levels, at about 4
+     bits per weight instead of about 2. This removes most of the quantization
+     loss: 5x16 at 60 epochs gives 3.16 bpc linear against 3.48 bpc with
+     {0,±1,±2}, where float is 3.05.
+2. **Adaptive stage** (`-m 1`, default: both are coded and the smaller kept).
+   The network's byte distribution is split into its 8 binary decisions. Each
+   decision is mixed in the logistic domain with small adaptive models of the
+   chunk so far:
+   - orders 0–4 and 6, and a match model;
+   - an APM of the network's own probability under an order-1 context;
+   - two mixer weight sets, one per partial byte and one per bit position ×
+     network confidence × match state;
+   - two final APM/SSE stages.
+
+   All of it is integer arithmetic with fixed tables, so it is deterministic
+   across compilers. Chunks become long (up to the 2-byte coded-length limit)
+   because the stage learns within a chunk. Decoding is then one chunk per
+   lane, at about 10 KB/s per lane.
+
+## Results on book1wrt (468,594 bytes)
+
+Baselines:
+
+| coder | bytes | notes |
+|---|---|---|
+| coder0, PPMd + transformer | 168,359 | plus its weights: 2,845,074 (6m-q4 tfwc2) = 3,013,433 |
+| coder0, PPMd only | 197,842 (197,793 reported) | |
+| bzip2 -9 | 214,147 | |
+| xz -9e | 234,804 | |
+| order-1 empirical entropy | 233,824 | no model cost |
+
+gstt, one segment, 4 threads:
+
+| configuration | data | model | total |
+|---|---|---|---|
+| 5x8, {0,±1,±2}, 60 ep (document design) | ≈216,000 | 5,688 | 221,752 |
+| 5x16, {0,±1,±2}, 60 ep | 203,826 | 10,608 | 214,496 |
+| 5x16, linear, ±1 inputs, 60 ep | 185,230 | 20,792 | 206,085 |
+| 5x12, linear, 60 ep, + adaptive stage (5 chunks) | 186,260 | 17,201 | 203,530 |
+| 5x16, linear, 200 ep, + adaptive stage (5 chunks) | 179,658 | 21,018 | 200,745 |
+| 5x12, linear, 200 ep, + adaptive stage (5 chunks; the default) | 181,864 | 17,526 | **199,459** |
+
+Reference points that cannot be stored as they are:
+
+- **Float network:** the 5x16 network trained in float codes the data in
+  178,450 B (3.047 bpc). With the adaptive stage on top it codes it in
+  176,302 B.
+- **Adaptive stage alone:** with a flat network distribution it codes
+  195,783 B in one chunk (about PPMd's level) and 212,135 B in the 5 chunks
+  that parallel decoding uses.
+
+## Findings
+
+- **The target of 190,000 bytes was not reached.** The best stored result is
+  199,459 B (decode-verified; 5 chunks decode on separate threads).
+- **The quantization loss is precision, and the stored network is the cost.**
+  - The 5x16 network itself has the capacity: in float it codes the data in
+    178.5 KB at 60 epochs.
+  - The document's grid ({0,±1,±2(,±4)}) loses about 0.45 bpc (26 KB) of
+    that.
+  - Wider power-of-two sets (up to ±64), INQ-style progressive freezing,
+    statistics-fitted scales and STE/clamp variants recovered little.
+  - Linear integer grids recover it: at 200 epochs the stored network codes
+    at 3.08 bpc, as well as the 60-epoch float one. But the network then
+    costs 21 KB, and that is most of what is left above the target.
+- **The adaptive stage helps the network, and the network helps it more when
+  chunked.**
+  - The adaptive stage gains 6.7% (1 chunk) or 3.6% (4 chunks) on a
+    {0,±1,±2} network, but only 0.5–1.2% on a float-quality one.
+  - In one chunk the adaptive models alone (195.8 KB) are about as good as
+    network + models + the network's 21 KB.
+  - With the chunks that multithreaded decoding needs, adaptive models lose a
+    lot (212.1 KB in 5 chunks) while the static network does not. There the
+    network saves 11.4 KB net.
+- **Why 190 KB is hard here.** A two-part code pays for its model on every
+  segment. On a single 468 KB file that price (17–21 KB for a network good
+  enough to matter) is the gap. The document means the model cost to be
+  amortised over large inputs or clusters of similar files.
+
+## Example: compressing network weights
+
+coder0 ships its transformer as a 2,845,074-byte FX2TFWC2 file: adaptive
+order-0 binary trees per tensor type. coder0's `tfwc` unpacks it into 186
+BMP images of raw int4 symbols plus a text file (6,192,161 bytes in all).
+
+| coder | bytes |
+|---|---|
+| coder0 tfwc2 (its own weight coder) | 2,845,074 |
+| bzip2 -9 (images + text) | 3,005,174 |
+| xz -9e (images + text) | 3,059,112 |
+| order-0 entropy of the bytes | 3,138,695 |
+| gstt, `a` on the 187 files (clustered into 5 segments; 5x8, 10 epochs) | 2,859,248 |
+
+## Files
+
+| file | contents |
+|---|---|
+| `gstt.cpp` | modes, container, segment coding, CLI |
+| `net.inc` | architecture, float model, fake quantization, forward/backward |
+| `train.inc` | segment context, input layout, trainer (Adam, cosine, penalty) |
+| `intnet.inc` | integer network, export, weight coding |
+| `cm.inc` | the adaptive stage |
+| `seg.inc` | segmentation and clustering |
+| `vec.inc` | 16-lane vectors, sparse mode products, thread pool |
+| `rc.inc` | coder0's range coder (memory I/O) |
+| `common.inc`, `progress.inc` | utilities; coder0's progress display |
+| `tools/gradcheck.cpp` | float backward vs central differences |
+| `tools/segtest.cpp` | the document's FIG. 6 segmentation example, clustering |

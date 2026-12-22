@@ -203,10 +203,6 @@ struct Model {
   std::vector<SpMat<float>> sp, spT;
   float sa[MAXL], sb[MAXL];
   std::vector<byte> alpha;  // alphabet mask
-  // incremental quantization (INQ): only the frozen weights are quantized,
-  // the others train in float and make up for them
-  int inq = 0;
-  std::vector<byte> frz;
 
   int Mat(int l, int k, int n, int g) const {
     const LayerCfg& c = cfg.L[l];
@@ -265,17 +261,11 @@ struct Model {
 
   // Kaiming-style init of the document: N(0, (2/K)^(1/N)/fan_in) with fan_in
   // the matrix's row count.  Thresholds: see below.
-  void Init(qword seed, int ladder = 0) {
+  void Init(qword seed) {
     Rng r(seed);
     for( auto& m : mats ) {
       const LayerCfg& L = cfg.L[m.l];
       double var = pow(2.0/L.K, 1.0/L.N)/m.rows;
-      if( ladder ) {
-        // terms alternate between full and 1/4 scale (split over the modes),
-        // the total variance kept: (1 + 1/16)/2 per pair
-        const double f = (m.k&1) ? 1.0/16 : 1.0;
-        var *= pow(f/((1+1.0/16)/2), 1.0/L.N);
-      }
       float sd = (float)sqrt(var);
       for( int i = 0; i<m.rows*m.cols; i++ )
         w[m.off+i] = sd*(float)r.normal();
@@ -311,34 +301,6 @@ struct Model {
         }
   }
 
-  // Sets every threshold to the power-of-two scale with the least squared
-  // quantization error of its matrices' current latents (exponent search
-  // around the present one): the scale follows the weights as they grow.
-  void FitThresholds() {
-    for( int l = 0; l<cfg.nl; l++ )
-      for( int k = 0; k<cfg.L[l].K; k++ )
-        for( int n = 0; n<cfg.L[l].N; n++ ) {
-          const int tw = Tw(l, k, n);
-          const int e0 = (int)ceilf(w[tw]);
-          double best = 1e300;
-          int be = e0;
-          for( int e = e0-2; e<=e0+2; e++ ) {
-            const float s = ldexpf(1.0f, e-qsh);
-            double err = 0;
-            for( int g = 0; g<cfg.L[l].G; g++ ) {
-              const MatInfo& m = mats[Mat(l, k, n, g)];
-              for( int j = 0; j<m.rows*m.cols; j++ ) {
-                const float x = fabsf(w[m.off+j]);
-                const float d = x-(float)WMag(x/s, cfg.qmax)*s;
-                err += d*d;
-              }
-            }
-            if( err<best ) { best = err; be = e; }
-          }
-          w[tw] = be-0.5f;
-        }
-  }
-
   float WScale(int tw) const { return ldexpf(1.0f, (int)ceilf(w[tw])-qsh); }
   float AScale(int l) const { return ldexpf(1.0f, (int)ceilf(w[off_ta[l]])-7); }
   float BScale(int l) const { return ldexpf(1.0f, (int)ceilf(w[off_tb[l]])-7); }
@@ -350,7 +312,7 @@ struct Model {
       const float s = sw[m.tw];
       for( int j = 0; j<m.rows*m.cols; j++ ) {
         const float x = w[m.off+j];
-        if( !(quant&1) || (inq && !frz[m.off+j]) ) { wq[m.off+j] = x; continue; }
+        if( !(quant&1) ) { wq[m.off+j] = x; continue; }
         const float mg = (float)WMag(fabsf(x)/s, cfg.qmax)*s;
         wq[m.off+j] = x<0 ? -mg : mg;
       }
@@ -378,29 +340,6 @@ struct Model {
       const float s = WScale(m.tw);
       for( int j = 0; j<m.rows*m.cols; j++ ) {
         h[QClass(WMag(fabsf(w[m.off+j])/s, cfg.qmax), cfg.qmax)] += 1;
-      }
-    }
-  }
-  // Freezes the largest-magnitude share `frac` of every matrix (INQ order).
-  void Freeze(double frac) {
-    frz.resize(nw, 0);
-    std::vector<std::pair<float, int>> v;
-    for( const auto& m : mats ) {
-      const int sz = m.rows*m.cols, nf = int(frac*sz+0.5);
-      v.clear();
-      for( int j = 0; j<sz; j++ ) v.push_back({-fabsf(w[m.off+j]), j});
-      std::sort(v.begin(), v.end());
-      for( int i = 0; i<sz; i++ ) frz[m.off+v[i].second] = i<nf;
-    }
-  }
-  // Latents onto their quantized values (the start of plain QAT).
-  void SnapLatents() {
-    for( const auto& m : mats ) {
-      const float s = WScale(m.tw);
-      for( int j = 0; j<m.rows*m.cols; j++ ) {
-        float& x = w[m.off+j];
-        const float mg = (float)WMag(fabsf(x)/s, cfg.qmax)*s;
-        x = x<0 ? -mg : mg;
       }
     }
   }
@@ -633,7 +572,6 @@ static void STEGrad(const Model& M, float* G) {
     for( int j = 0; j<m.rows*m.cols; j++ ) {
       const float x = M.w[m.off+j], g = G[m.off+j];
       if( !(M.quant&1) ) continue;
-      if( M.inq ) { if( M.frz[m.off+j] ) G[m.off+j] = 0; continue; }
       const float u = fabsf(x)*is;
       float q = (float)WMag(u, M.cfg.qmax);
       if( x<0 ) q = -q;
@@ -643,7 +581,7 @@ static void STEGrad(const Model& M, float* G) {
     dsw[m.tw] += acc;
   }
   for( int t = M.nw; t<M.nw+M.nt; t++ )
-    G[t] = ((M.quant&1) && !M.inq) ? float(dsw[t]*M.sw[t]*ln2) : 0.0f;
+    G[t] = (M.quant&1) ? float(dsw[t]*M.sw[t]*ln2) : 0.0f;
   for( int l = 0; l<M.cfg.nl; l++ ) {
     const float sa = M.sa[l];
     G[M.off_ta[l]] = ((M.quant&2) && l<M.cfg.nl-1) ? G[M.off_ta[l]]*sa*ln2 : 0.0f;

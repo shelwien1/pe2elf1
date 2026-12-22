@@ -4,4 +4,4 @@
 # integer path it simulates.
 CXX=${CXX:-clang++}
 $CXX -std=c++17 -O3 -march=native -fno-math-errno -ffp-contract=off -pthread \
-  -Wall -Wno-unused-function gstt.cpp -o gstt "$@"
+  -Wall -Wno-unused-function -Wno-psabi gstt.cpp -o gstt "$@"

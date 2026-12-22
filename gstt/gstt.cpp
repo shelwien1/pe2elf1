@@ -27,10 +27,19 @@ struct Opt {
   uint csize = 0, min_net = 4096;
   double ratio = 8;      // a network must have this much data per raw byte
   double M = 0;
-  std::string dump;      // TEMP: write the trained model here
   CMOpt cm;
   int use_cm = 1;        // also try the adaptive stage (extension), keep the smaller
+  int auto_arch = 0;     // no -a given: the architecture follows the segment size
 };
+
+// Without -a: the best measured setting for book1-sized segments, and a
+// small network where that one could not pay for itself.
+static const char* kArchLarge = "5x12:q127";
+static const char* kArchSmall = "4x4:q127";
+static std::vector<std::string> ArchsFor(const Opt& O, uint n) {
+  if( !O.auto_arch ) return O.archs;
+  return {n>=131072 ? kArchLarge : kArchSmall};
+}
 
 static double RawModelBytes(const NetCfg& c) {
   double b = 0;
@@ -344,7 +353,7 @@ static bool EncodeNet(const byte* d, uint n, const std::vector<uint>& runs,
   C.Build(d, n, runs, csize, O.pbits);
   Model M;
   if( !M.Build(cfg) ) die("bad architecture %s", ArchName(cfg).c_str());
-  M.Init(O.t.seed, O.t.ladder);
+  M.Init(O.t.seed);
   M.quant = O.t.quant;
   M.ste = O.t.ste;
   M.clamp = O.t.clamp;
@@ -358,32 +367,6 @@ static bool EncodeNet(const byte* d, uint n, const std::vector<uint>& runs,
   const double t0 = wall();
   const double est = tr.Train(o0bits);
   if( est>=1e30 ) return false;
-  if( getenv("GSTT_CMF") ) {   // TEMP: the float network with the adaptive stage
-    CM* cm = new CM;
-    cm->Init(O.cm, n);
-    std::vector<byte> out;
-    Rangecoder rc;
-    rc.StartEncode(&out);
-    double nb = 0;
-    tr.ForEachFloat([&](uint i, const v16f* z, int j) {
-      float zm = -1e30f;
-      for( int e = 0; e<256; e++ ) if( mask[e] ) zm = std::max(zm, z[e][j]);
-      uint F[256];
-      double tot = 0;
-      for( int e = 0; e<256; e++ ) {
-        F[e] = 0;
-        if( !mask[e] ) continue;
-        const double v = z[e][j]-zm;
-        F[e] = (v<-20 ? 0u : uint(ldexp(1.0, 20)*exp2(v)))+1;
-        tot += F[e];
-      }
-      nb += log2(tot/F[d[i]]);
-      cm->Code(rc, F, d[i], 0);
-    });
-    rc.FinishEncode();
-    fprintf(stderr, "  [float network alone %.0f B, with CM %zu B]\n", nb/8, out.size());
-    delete cm;
-  }
   IntNet I0, I;
   Export(M, I0);
   Wr mw;
@@ -393,14 +376,6 @@ static bool EncodeNet(const byte* d, uint n, const std::vector<uint>& runs,
     // e.g. a linear grid whose products outgrow the exact 2^24 range
     if( !O.quiet ) fprintf(stderr, "  %s: the exported model fails its range checks, skipped\n", ArchName(cfg).c_str());
     return false;
-  }
-  if( !O.dump.empty() ) {
-    Wr dw;
-    dw.u8(C.pbits);
-    dw.var(mw.b.size());
-    dw.put(mw.b);
-    FILE* f = fopen(O.dump.c_str(), "wb");
-    if( f ) { fwrite(dw.b.data(), 1, dw.b.size(), f); fclose(f); }
   }
   std::vector<SymCode> sc;
   std::vector<std::vector<byte>> ch, chc;
@@ -490,7 +465,7 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
     EncodeO0(d.data(), n, AutoChunk(n, o0/n, O.csize), pool, w, &bits);
     if( w.b.size()<best.b.size() ) { best_mode = MODE_O0; best.b.swap(w.b); }
   }
-  for( auto& a : O.archs ) {
+  for( auto& a : ArchsFor(O, n) ) {
     NetCfg cfg;
     if( !ParseArch(a.c_str(), cfg) ) die("bad architecture '%s'", a.c_str());
     if( n<O.min_net || n<O.ratio*RawModelBytes(cfg) ) {
@@ -636,69 +611,6 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
   }
 }
 
-// TEMP experiment: a stored model over a file, the network alone and with
-// the adaptive stage
-static void TestCM(const char* mpath, const char* fpath, Opt& O, Pool& pool) {
-  std::vector<byte> mb = ReadFile(mpath), d = ReadFile(fpath);
-  Rd r(mb.data(), mb.data()+mb.size());
-  const int pbits = r.u8();
-  const size_t ml = r.var();
-  const byte* mp = r.take(ml);
-  IntNet I;
-  Rd mr(mp, mp+ml);
-  if( !I.Read(mr) ) die("bad model");
-  if( getenv("GSTT_WDUMP") ) {   // TEMP: the weights, one int8 per weight, matrix after matrix
-    FILE* f = fopen(getenv("GSTT_WDUMP"), "wb");
-    for( auto& m : I.q ) fwrite(m.data(), 1, m.size(), f);
-    fclose(f);
-    fprintf(stderr, "%zu matrices\n", I.q.size());
-  }
-  const uint n = (uint)d.size();
-  const uint csize = O.csize ? O.csize : n;
-  byte mask[256], al[256];
-  int na;
-  AlphaOf(d.data(), n, mask, al, na);
-  SegCtx C;
-  C.Build(d.data(), n, {n}, csize, pbits);
-  const uint nc = (n+csize-1)/csize;
-  std::vector<InferBufs> B(pool.n_threads);
-  for( auto& b : B ) b.Init(I.maxsz);
-  std::vector<std::vector<byte>> ch(nc);
-  std::vector<double> nb(nc, 0.0);
-  const double t0 = wall();
-  pool.Run(nc, [&](int c, int t) {
-    InferBufs& b = B[t];
-    CM* cm = new CM;
-    cm->Init(O.cm, csize);
-    Rangecoder rc;
-    rc.StartEncode(&ch[c]);
-    uint f[256], F[256];
-    const uint s0 = c*csize, s1 = std::min(n, s0+csize);
-    for( uint i0 = s0; i0<s1; i0 += LANES ) {
-      const int nl = (int)std::min<uint>(LANES, s1-i0);
-      b.X.zero();
-      for( int j = 0; j<nl; j++ )
-        PutInput(d.data(), i0+j, C.hs[i0+j], C.pos[i0+j], pbits, (float*)b.X.data(), j);
-      I.Forward(b.X.data(), b.z.data(), b.s);
-      for( int j = 0; j<nl; j++ ) {
-        const uint tot = LogitFreqs((const int*)b.z.data()+j, al, na, f);
-        memset(F, 0, sizeof(F));
-        int ks = 0;
-        for( int k = 0; k<na; k++ ) { F[al[k]] = getenv("GSTT_NONET") ? 1 : f[k]; if( al[k]==d[i0+j] ) ks = k; }
-        nb[c] += CodeBits(f[ks], tot);
-        cm->Code(rc, F, d[i0+j], 0);
-      }
-    }
-    rc.FinishEncode();
-    delete cm;
-  });
-  double tb = 0;
-  size_t cs = 0;
-  for( uint c = 0; c<nc; c++ ) { tb += nb[c]; cs += ch[c].size()+2; }
-  fprintf(stderr, "model %zu B, %u chunks of %u: network alone %.0f B (%.4f bpc), with CM %zu B (%.4f bpc), %.1fs\n",
-          ml, nc, csize, tb/8, tb/n, cs, cs*8.0/n, wall()-t0);
-}
-
 static void Usage() {
   fprintf(stderr,
     "usage: gstt c <input> <output> [options]     compress a file\n"
@@ -706,10 +618,12 @@ static void Usage() {
     "       gstt a <archive> <files...> [options] compress several files\n"
     "       gstt x <archive> <directory> [-t N]   extract them\n"
     "options:\n"
-    "  -a A[,A..]  architectures to try, the smallest result is kept (5x8):\n"
+    "  -a A[,A..]  architectures to try, the smallest result is kept (default:\n"
+    "              5x12:q127 for segments of 128 KiB and up, else 4x4:q127)\n"
     "              LxK[:gG][:dAxB..][:hAxB..][:b][:qQ]  L layers of K terms,\n"
     "              G groups per mode, dims (product 256), hidden dims, biases,\n"
-    "              weights in {0,+-1,..,+-Q}\n"
+    "              weights: Q a power of two: {0,+-1,+-2,..,+-Q} (the document's\n"
+    "              grids, q2 if not given); any other Q: the integers -Q..Q\n"
     "  -e N        epochs (200)            -b N   batch size (2048)\n"
     "  -l A,B      learning rate, start and end (by terms per layer, Table 1)\n"
     "  -L X        weight of the model-size penalty (1)\n"
@@ -720,6 +634,7 @@ static void Usage() {
     "  -S N        largest segment (4194304)      -n   no segmentation/clustering\n"
     "  -P N        pruning proxy: 0 order-0, 1 adaptive order-1 (0)\n"
     "  -r X        min segment bytes per raw model byte (8)\n"
+    "  -m N        adaptive stage: 1 try it and keep the smaller (default), 0 off\n"
     "  -s N        seed          -v  verify by decoding          -q  quiet\n");
   exit(1);
 }
@@ -760,22 +675,16 @@ int main(int argc, char** argv) {
       case 'n': O.segment = 0; break;
       case 'Q': O.t.quant = atoi(val()); break;
       case 'R': O.t.restarts = atoi(val()); break;
-      case 'W': O.t.warm = atof(val()); break;
-      case 'Z': O.t.srel = atoi(val()); break;
-      case 'I': O.t.ladder = atoi(val()); break;
       case 'X': { int x = atoi(val()); O.t.ste = x&1; O.t.clamp = (x>>1)&1; break; }
       case 'v': O.verify = 1; break;
       case 'q': O.quiet = 1; break;
       case 'V': O.t.verbose = atoi(val()); break;
-      case 'D': O.dump = val(); break;
-      case 'J': O.t.inq = atoi(val()); break;
-      case 'F': O.t.fit = atoi(val()); break;
       case 'm': O.use_cm = atoi(val()); break;
-      case 'Y': sscanf(val(), "%d,%d,%d,%d", &O.cm.lr, &O.cm.limit, &O.cm.hbits, &O.cm.flags); break;
+      case 'Y': sscanf(val(), "%d,%d,%d", &O.cm.lr, &O.cm.limit, &O.cm.hbits); break;
       default: Usage();
     }
   }
-  if( O.archs.empty() ) O.archs.push_back("5x8");
+  if( O.archs.empty() ) { O.auto_arch = 1; O.archs.push_back(kArchLarge); }
   for( auto& a : O.archs ) { NetCfg c; if( !ParseArch(a.c_str(), c) ) die("bad architecture '%s'", a.c_str()); }
   if( O.threads<=0 ) O.threads = (int)std::thread::hardware_concurrency();
   if( O.threads<=0 ) O.threads = 1;
@@ -794,9 +703,6 @@ int main(int argc, char** argv) {
   } else if( cmd=='x' ) {
     if( pos.size()!=2 ) Usage();
     Decompress(pos[0].c_str(), pos[1].c_str(), 1, pool);
-  } else if( cmd=='m' ) {
-    if( pos.size()!=2 ) Usage();
-    TestCM(pos[0].c_str(), pos[1].c_str(), O, pool);
   } else Usage();
   fprintf(stderr, "%.2fs\n", wall()-t0);
   return 0;
