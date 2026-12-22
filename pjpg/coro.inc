@@ -356,12 +356,91 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // for the symbols of all the scans it serves, those that take it from its
 // slot until the slot's next table; the decompressor counts every scan's
 // symbols before it writes the first (PjCoro::walk_write()).
+// 98: the byte model starts taught five typical headers (PjCoro::hdr_prime(),
+// nothing coded), and a header byte's place (hdr_sc()) is its context in
+// place of the byte above and the byte 4 back.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
-// 92, 93's 93, 94's 94, 95's 95, 96's version 96).
-const u8 kVersion = 97, kVersionMin = 97;
+// 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's version 97).
+const u8 kVersion = 98, kVersionMin = 98;
+
+// (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
+// headers' bytes, each coded (v < 256) or known (v | 256: what a name
+// gives, a table's or a scan header's) -- an Adobe (Photoshop) image's,
+// a small JFIF one of 4:2:0, a grey one, a progressive one (libjpeg's
+// script, a DHT before each scan but the DC refinement) and a JFIF one of
+// 4:2:0 as libjpeg writes it; each with quality 75's tables and K.3's.
+// (Not a comment, gd's "CREATOR: gd-jpeg ...": 406 bytes over the 615
+// small files, 1.7 MB more memory, its text's contexts)
+struct HpBuf {
+  u16 v[4608];
+  u32 n = 0;
+  NOINLINE void c(const u8* p, size_t m) {
+    for (size_t i = 0; i < m; i++) v[n++] = p[i];
+  }
+  NOINLINE void k(const u8* p, size_t m) {
+    for (size_t i = 0; i < m; i++) v[n++] = (u16)(256 | p[i]);
+  }
+  void jfif() {
+    static const u8 h[] = {0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0};
+    c(h, sizeof h);
+  }
+  NOINLINE void dqt(u32 nc) {  // (an image of nc components': one for grey, two else)
+    for (int t = 0; t < (nc > 1 ? 2 : 1); t++) {
+      u8 q[64];
+      const u8 h[5] = {0xFF, 0xDB, 0, 0x43, (u8)t};
+      jstd_qtab(t, 75, q);
+      c(h, 5), k(q, 64);
+    }
+  }
+  NOINLINE void dht(int cl, int t) {  // (cl 0 DC, 1 AC; t the table)
+    const jstd_huff& j = jstd_huffs[cl][t];
+    const u8 h[5] = {0xFF, 0xC4, (u8)((j.n + 3) >> 8), (u8)(j.n + 3), (u8)(cl << 4 | t)};
+    c(h, 5), k(j.p, (size_t)j.n);
+  }
+  void dht4() {
+    for (int t = 0; t < 2; t++) dht(0, t), dht(1, t);
+  }
+  NOINLINE void sof(u32 m, u32 hgt, u32 wid, u32 nc, u32 s0) {
+    const u8 h[10] = {0xFF, (u8)m, 0, (u8)(8 + 3 * nc), 8, (u8)(hgt >> 8), (u8)hgt, (u8)(wid >> 8), (u8)wid, (u8)nc};
+    c(h, 10);
+    for (u32 i = 0; i < nc; i++) {
+      const u8 f[3] = {(u8)(i + 1), (u8)(i ? 0x11 : s0), (u8)(i ? 1 : 0)};
+      c(f, 3);
+    }
+  }
+  NOINLINE void sos(u32 c0, u32 nc, u32 ss, u32 se, u32 ahl) {  // (components c0 to c0 + nc - 1)
+    const u8 h[5] = {0xFF, 0xDA, 0, (u8)(6 + 2 * nc), (u8)nc};
+    c(h, 2), k(h + 2, 3);
+    for (u32 i = c0; i < c0 + nc; i++) {
+      const u8 f[2] = {(u8)(i + 1), (u8)(i ? 0x11 : 0)};
+      k(f, 2);
+    }
+    const u8 t[3] = {(u8)ss, (u8)se, (u8)ahl};
+    k(t, 3);
+  }
+  void eoi() {
+    static const u8 h[2] = {0xFF, 0xD9};
+    c(h, 2);
+  }
+};
+static void hp_build(HpBuf& b) {
+  static const u8 kAdobe[] = {0xFF, 0xD8, 0xFF, 0xEE, 0, 0x0E, 'A', 'd', 'o', 'b', 'e', 0, 0x64, 0x80, 0, 0, 0, 1};
+  static const u8 kScans[10][5] = {{0, 3, 0, 0, 0x01}, {0, 1, 1, 5, 0x02}, {2, 1, 1, 63, 0x01}, {1, 1, 1, 63, 0x01}, {0, 1, 6, 63, 0x02},
+                                   {0, 1, 1, 63, 0x21}, {0, 3, 0, 0, 0x10}, {2, 1, 1, 63, 0x11}, {1, 1, 1, 63, 0x11}, {0, 1, 1, 63, 0x10}};
+  b.c(kAdobe, sizeof kAdobe), b.dqt(3), b.sof(0xC0, 400, 600, 3, 0x11), b.dht4(), b.sos(0, 3, 0, 63, 0), b.eoi();
+  b.jfif(), b.dqt(3), b.sof(0xC0, 150, 200, 3, 0x22), b.dht4(), b.sos(0, 3, 0, 63, 0), b.eoi();
+  b.jfif(), b.dqt(1), b.sof(0xC0, 200, 300, 1, 0x11), b.dht(0, 0), b.dht(1, 0), b.sos(0, 1, 0, 63, 0), b.eoi();
+  b.jfif(), b.dqt(3), b.sof(0xC2, 300, 400, 3, 0x22), b.dht(0, 0), b.dht(0, 1);
+  for (const auto& s : kScans) {
+    if (s[2]) b.dht(1, s[0] ? 1 : 0);
+    b.sos(s[0], s[1], s[2], s[3], s[4]);
+  }
+  b.eoi();
+  b.jfif(), b.dqt(3), b.sof(0xC0, 480, 640, 3, 0x22), b.dht4(), b.sos(0, 3, 0, 63, 0), b.eoi();
+}
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -1341,6 +1420,55 @@ struct PjCoro : JModel<f_DEC, LV> {
     sf_n = sf_prog = 0, memset(sf_id, 0, sizeof sf_id);
     sf_mh = sf_mv = 0, memset(sj_td, 0xFF, sizeof sj_td);
   }
+  // (version 98) a header byte's place, the byte model's context in place
+  // of the byte above (the low 8 bits) and the byte 4 back (the high
+  // ones): between segments (where an FF is due), a marker (after the last
+  // segment's), a length's two bytes (the segment's marker), a frame
+  // header's fields (its first six, then each component's three: the
+  // first's, the second's, the others'), the first 14 bytes of an APP0, a
+  // DRI's, a scan header's coded, a table's first byte; -1 where it has
+  // none (the bytes of APPn and COM payloads, tables)
+  int hdr_sc() const {
+    if (bt_st < 4) return bt_st == 0 ? 0x100 : (bt_st + 1) << 8 | (int)bt_mark;
+    const u32 m = bt_mark, p = (u32)bt_pos;
+    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) return (int)(0x500 | (p < 6 ? p : 6 + Min((p - 6) / 3, 2u) * 3 + (p - 6) % 3));
+    if (m == 0xE0) return p < 14 ? (int)(0x600 | p) : -1;
+    if (m == 0xDD) return 0x700 | (int)Min(p, 7u);
+    if (m == 0xDA) return 0x800 | (int)Min(p, 255u);
+    if ((bt_sect == kSectDqt || bt_sect == kSectDht) && (p == 0 || (!tb_cnt && p == tb_at))) return 0x900 | bt_sect;
+    return -1;
+  }
+  // (version 98) the byte model's start, the same on both sides, before
+  // the first byte: five typical headers (hp_build()) through it, nothing
+  // coded -- the bytes code_blob() codes through it, with their classes
+  // and places, and those a name gives (tables, scan headers) as known.
+  // The 615 small files 0.31 % smaller (a 1 KB image's header 30 to 40
+  // bytes less 10 to 14), the 478 9.6 KB; an archive's start 3.2 M
+  // instructions more, 0.3 to 2.7 MB more memory.
+  void hdr_prime() {
+    HpBuf h;
+    hp_build(h);
+    this->tc_dry = true;
+    const u64 ts = this->tc_syms[STG_HDR];
+    bt_init();
+    for (u32 k = 0; k < h.n; k++) {
+      const u32 c = h.v[k] & 255;
+      if (h.v[k] >> 8) {
+        this->byte_known(c);
+      } else {
+        int sect, pos;
+        bt_class(sect, pos);
+        const int sc = hdr_sc();
+        this->byte(sect, pos, c, sc < 0 ? -1 : sc & 255, sc < 0 ? -1 : sc >> 8);
+      }
+      tb_head(c);
+      bt_next(c);
+    }
+    bt_init();
+    this->bin_settle();
+    this->tc_syms[STG_HDR] = ts;
+    this->tc_dry = false;
+  }
   INLINE void bt_class(int& sect, int& pos) const {
     if (bt_st < 4)
       sect = kSectHdr, pos = bt_st;
@@ -1485,8 +1613,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // (version 79) a byte of those -r writes to RAW (route; else, or without
   // -r, coded by bin as byte() codes it): appended to RAW, or the next of
   // the run's share read, and seen by the models as a known byte
-  INLINE u32 rbyte(bool route, int sect, int pos, u32 c) {
-    if (!route || !args.raw) return this->byte(sect, pos, c);
+  // (sc: hdr_sc()'s, or -1)
+  INLINE u32 rbyte(bool route, int sect, int pos, u32 c, int sc = -1) {
+    if (!route || !args.raw) return this->byte(sect, pos, c, sc < 0 ? -1 : sc & 255, sc < 0 ? -1 : sc >> 8);
     if (ENC)
       args.raw_out->push_back((u8)c);
     else {
@@ -1567,7 +1696,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       else if (idat && icc_x == 1 && icc_kd)
         c = icc_kbyte(i, sect, pos);
       else  // (-r: an APPn or COM segment's payload is RAW's, but an ICC profile's)
-        c = rbyte(bt_st == 4 && bt_sect == kSectApp && !(bt_mark == 0xE2 && seg_icc), sect, pos, ENC ? blob[i] : 0);
+        c = rbyte(bt_st == 4 && bt_sect == kSectApp && !(bt_mark == 0xE2 && seg_icc), sect, pos, ENC ? blob[i] : 0, hdr_sc());
       if (!ENC) blob[i] = (u8)c;
       if (idat && icc_x == 1) {
         icc.push_back((u8)c);
@@ -5175,6 +5304,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     const int meta = holds(src.data(), src.size(), "xmlns:", 6);
     const int iccp = icc_unknown(src.data(), src.size());
     this->size_class(guess, meta, iccp);
+    hdr_prime();
     jp = parser_new(), jq = parser_new();
     ib.resize((size_t)1 << 16);
     size_t i = 0, raw = 0;  // the next byte to look at; where the raw bytes not yet coded start
@@ -5411,6 +5541,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->start(true);
     this->rc_Init();
     this->size_class(0, 0, 0);
+    hdr_prime();
     jq = parser_new();
     for (;;) {
       int kind = (int)this->ctl(kCtlPart, 0);

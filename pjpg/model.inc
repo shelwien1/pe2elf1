@@ -469,8 +469,9 @@ struct Model : tc_rc<f_DEC> {
   }
 
   // --- bytes (bin): sect the class, pos the place in the segment
-  // (ab >= 0: a context of the caller's in place of the byte above)
-  u32 byte(int sect, int pos, u32 c, int ab = -1) {
+  // (ab >= 0: a context of the caller's in place of the byte above; b4 >=
+  // 0, another in place of the byte 4 back)
+  u32 byte(int sect, int pos, u32 c, int ab = -1, int b4o = -1) {
     stage(sect == kSectRaw ? STG_BIN : STG_HDR);
     const MatchModel& m = mb_;
     u8 b1 = m.at(m.pos - 1), b2 = m.at(m.pos - 2), b3 = m.at(m.pos - 3), b4 = m.at(m.pos - 4);
@@ -489,7 +490,7 @@ struct Model : tc_rc<f_DEC> {
     D.w2 = (int)((word_ ^ word0_ * 0x2C1B3C6Du) * 0x9E3779B1u >> 16);
     D.pos = sect == kSectRaw ? binpos_ & 3 : pos > 3 ? 3 : pos;
     D.b2 = b2;
-    D.b4 = b4;
+    D.b4 = b4o >= 0 ? b4o : b4;
     int e = m.expected();
     D.mb = e < 0 ? 256 : e;
     D.ml = m.lenc();
@@ -524,6 +525,14 @@ struct Model : tc_rc<f_DEC> {
   // a byte that both sides know already (a standard table's): only the
   // match model sees it
   void byte_known(u32 c) { mb_.update((u8)c), word_add(c); }
+  // (version 98) after the byte model's start (PjCoro::hdr_prime()): no
+  // record length (records as at the start, those of its headers' bytes
+  // forgotten; its words, lines and window kept, as is the match model's
+  // history)
+  void bin_settle() {
+    memset(rcp_, 0, sizeof rcp_);
+    rlen_ = rcand_ = 0, rcnt_ = 0;
+  }
   INLINE void word_add(u32 c) {
     {
       // (version 80) a record length r (paq8px's RecordModel): a byte
@@ -569,7 +578,7 @@ struct Model : tc_rc<f_DEC> {
       int eb = e >= 0 && (u32)(e | 256) >> (i + 1) == node ? e >> i & 1 : -1;
       int pc = m.mc[l].P();
       f.prp = eb < 0 ? -1 : eb ? CM_PONE - pc : pc;
-      int b = f.bit((int)node, ENC && (c >> i & 1));
+      int b = f.bit((int)node, (ENC || this->rco_->tc_dry) && (c >> i & 1));
       if (eb >= 0) m.mc[l].upd(b != eb, 255, 0);
       node = node * 2 + (u32)b;
     }

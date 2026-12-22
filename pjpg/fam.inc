@@ -95,15 +95,19 @@ template <int f_DEC> struct tc_rc : Rangecoder<f_DEC> {
   u64 tc_syms[32];
   int tc_stage;
   bool tc_verbose;
+  bool tc_dry;  // (pjpg, version 98: the byte model's start) bits learnt, not coded
   void Init() {
     for(int i = 0; i < 32; i++)
       tc_bits[i] = 0, tc_syms[i] = 0;
     tc_stage = 0;
     tc_verbose = false;
+    tc_dry = false;
   }
 };
-//  One bit through it
+//  One bit through it (in a dry run, bit as it is, decompressing too)
 template <int f_DEC> static INLINE int tc_bit(tc_rc<f_DEC> *rc, int p, int bit) {
+  if(UNLIKELY(rc->tc_dry))
+    return bit;
   uint b = (uint)bit;
   if(!f_DEC && rc->tc_verbose)
     rc->tc_bits[rc->tc_stage] += pj_cost12[bit ? CM_PONE - p : p];
