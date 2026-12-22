@@ -619,9 +619,9 @@ static bool write_file(const char* fn, const Buf<u8>& b) {
 static int usage() {
   fputs(
       "pjpg - lossless JPEG recompressor\n"
-      "  pjpg c [-v] [-s] [-b] [-t N] [-r RAW] IN OUT  compress\n"
-      "  pjpg d [-v] [-t N] [-r RAW] IN OUT         decompress\n"
-      "  pjpg t [-v] [-s] [-b] [-t N] [-r RAW] IN   compress, decompress in memory, compare\n"
+      "  pjpg c [-v] [-s] [-b] [-y] [-t N] [-r RAW] IN OUT  compress\n"
+      "  pjpg d [-v] [-t N] [-r RAW] IN OUT                 decompress\n"
+      "  pjpg t [-v] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare\n"
       "  -t N: the threads a segmented archive (an input of 8 MB or more) takes\n"
       "        (default: one per CPU, 8 at most; the archive is the same for any N);\n"
       "        -t 1 also codes a colour image's chroma after its luma, not beside it\n"
@@ -632,6 +632,9 @@ static int usage() {
       "        chroma beside it): compressing and decompressing 1.3 to 2 times\n"
       "        as fast on four CPUs, the archive 0.07 to 0.6 % larger, the peak\n"
       "        memory 15 to 30 % more\n"
+      "  -y:   the archive decompressed in memory and compared with IN before\n"
+      "        it is written (one that does not give IN back: IN stored as it\n"
+      "        is instead, with a note; with -r, nothing written)\n"
       "  -r RAW: the bytes pjpg has no model of its own for (all but images,\n"
       "        their headers and ICC profiles) written to RAW as they are, not\n"
       "        coded, for another compressor; d reads them from RAW (t: kept in\n"
@@ -645,7 +648,7 @@ static int main1(int argc, char** argv) {
   char mode = argv[1][0];
   if (argv[1][1]) return usage();
   int i = 2, nthr = Min(ncpu(), 8);
-  bool verbose = false, whole = false;
+  bool verbose = false, whole = false, verify = false;
   const char* rawfn = nullptr;  // (-r)
   for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
     if (argv[i][1] == 'r') {
@@ -657,6 +660,8 @@ static int main1(int argc, char** argv) {
       pj_bands = true;
     else if (!strcmp(argv[i], "-s"))
       whole = true;
+    else if (!strcmp(argv[i], "-y") && mode != 'd' && mode != 't')
+      verify = true;
     else if (argv[i][1] == 't') {
       const char* v = argv[i][2] ? argv[i] + 2 : i + 1 < argc ? argv[++i] : "";
       char* e;
@@ -720,6 +725,26 @@ static int main1(int argc, char** argv) {
             t2 - t1, same ? "ok" : "MISMATCH");
     return same ? 0 : 1;
   }
+  char vs[64] = "";  // (-y: the time it took)
+  if (verify) {
+    // the archive decompressed in memory and compared before it is written;
+    // one that does not give the input back stored instead (pj_store()),
+    // but with -r, whose archive is never stored: nothing written then
+    Stats sb;
+    sb.Init();
+    const bool ok = !decompress("(memory)", out, back, false, nthr, sb, rawfn ? &raw : nullptr, "(RAW in memory)") &&
+                    back.size() == in.size() && (!in.size() || !memcmp(back.p, in.p, in.size()));
+    back.Quit(), back.Init();
+    if (!ok && rawfn) {
+      fprintf(stderr, "pjpg: %s: the archive does not decompress to the input: nothing written\n", fin);
+      return 1;
+    }
+    if (!ok) {
+      fprintf(stderr, "pjpg: %s: the archive does not decompress to the input: stored as it is instead\n", fin);
+      pj_store(in.p, in.size(), out);
+    }
+    snprintf(vs, sizeof vs, ok ? ", verified in %" PRIu64 " ms" : ", stored (%" PRIu64 " ms)", now_ms() - t1);
+  }
   if (rawfn && mode != 'd' && !write_file(rawfn, raw)) {
     fprintf(stderr, "pjpg: cannot write %s\n", rawfn);
     return 2;
@@ -728,7 +753,7 @@ static int main1(int argc, char** argv) {
     fprintf(stderr, "pjpg: cannot write %s\n", fout);
     return 2;
   }
-  fprintf(stderr, "%s: %zu -> %zu%s, %" PRIu64 " ms\n", fin, in.size(), out.size(), mode == 'd' ? "" : rs, t1 - t0);
+  fprintf(stderr, "%s: %zu -> %zu%s, %" PRIu64 " ms%s\n", fin, in.size(), out.size(), mode == 'd' ? "" : rs, t1 - t0, vs);
   return 0;
 }
 
