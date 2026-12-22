@@ -92,7 +92,17 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2k (2026-12): C0 row round, R2-RESULTS.md sec.0.  ZRMC: a C0 cell's
+// 068r2l (2026-12): R2-RESULTS.md sec.0.  The five Kalman row filters (MRF,
+// CRF, SRF, RKF, ZRF) on one template, sh_rowfilter.inc: PackedKF<MMAX> (the
+// packed covariance and its steps) and RowFilter<Traits> (theta and P of R
+// members).  Same streams for every switch (22 configurations, md5); C1's
+// theta now in its row record, synced before predict.  +1.0% instructions,
+// -12% D1 misses.  Screens, off: StepCoupler (sh_coupler.inc) on M0 (XRMC)
+// and C1 (YRMC), C0 optimizer state by row (ZOPT); couplers on C0, C1, M0
+// with M0's and C1's filters off: 1064734, -1792 vs. 2k, holdout -2744,
+// -22% instructions, unfitted.
+// -------------------------------------------------------------
+// 068r2k (2026-12): C0 row round, R2-RESULTS.md sec.0k.  ZRMC: a C0 cell's
 // Newton step d on its mw logit / ln K also moves the other cells of its row
 // (one node and c1, c2>>6: 64 cells) by rho*d/(1 + age*c), age = the
 // receiving cell's; done lazily (row sums of rho*d, a per-cell copy), exact.
@@ -524,6 +534,24 @@ static SSE_Seeds sse_seeds( int nb, float lim, float K, float M, float mwP0, flo
 #ifndef ZRMB
 #define ZRMB 6           // ZRMC: a row = the C0 cells of one node and c1 whose c2 differ only in the low ZRMB bits (> 8: c1's too)
 #endif
+#ifndef ZOPT
+#define ZOPT 0           // C0's optimizer state by row (rows of ZRMB): curvature R (1), momentum D (2), pull toward the row's mean (4), new cells at the row's mean (8)
+#endif
+#ifndef XRMC
+#define XRMC 0           // M0 (MRF 0): the cells' (W, b, gamma) steps coupled across a row (M0_ZRRW/B/G, M0_ZRAG)
+#endif
+#ifndef XRMB
+#define XRMB 2           // XRMC: row = node, ((c1>>6)*256 + c2) >> XRMB (XRMK 0) or (c2*4 + (c1>>6)) >> XRMB (XRMK 1)
+#endif
+#ifndef XRMK
+#define XRMK 1
+#endif
+#ifndef YRMC
+#define YRMC 0           // C1: the cells' mw/K steps coupled across a row (C1_ZRRM, C1_ZRRK, C1_ZRAG); row = node, c1 >> YRMB
+#endif
+#ifndef YRMB
+#define YRMB 2
+#endif
 #ifndef ZRMC
 #define ZRMC 1           // C0: a cell's mw/K Newton steps also move its row's cells, by rho (C0_ZRRM, C0_ZRRK) / (1 + age*C0_ZRAG/256) (1); a shared row offset (2)
 #endif
@@ -729,9 +757,18 @@ static CrfFn crf_fn = 0;   // CRF: the C1 row filter step (sh_c1row.inc)
 #if ZRMC==2
 static float ZRO[ (65536u >> ZRMB) * 255u * 2u ];   // ZRMC 2: the C0 rows' (x, y) offsets
 #endif
+#include "sh_coupler.inc"
 #if ZRMC==1
-static float ZRS[ (65536u >> ZRMB) * 255u * 2u ];   // ZRMC 1: the C0 rows' sums of rho*step
-static float ZSN[ 256u * 256u * 255u * 2u ];       // ZRMC 1: each C0 cell's copy of its row's sums at its last update
+static StepCoupler<2> ZCP;   // ZRMC 1: C0's (mw logit, ln K) steps coupled across rows
+#endif
+#if ZOPT
+static float* ZOT;   // ZOPT: C0's optimizer state by row (D, R of mw; D, R of K; the row's mean mw, K)
+#endif
+#if XRMC
+static StepCoupler<3> XCP;   // XRMC: M0's (W, b, gamma) steps coupled across rows
+#endif
+#if YRMC
+static StepCoupler<2> YCP;   // YRMC: C1's (mw logit, ln K) steps coupled across rows
 #endif
 #if ZRF
 static CrfFn zrf_fn = 0;   // ZRF: the C0 row filter step (sh_c0row.inc)
@@ -752,6 +789,7 @@ typedef Counter<CP_C1> C1_Cell;
 typedef Counter<CP_S0> SSE_Cell;
 typedef SSE<CP_S0>     S0_SSE;
 #if RKF
+#include "sh_rowfilter.inc"
 #include "sh_rowkf.inc"
 #endif
 #if SRF
@@ -803,6 +841,7 @@ C1_T C1;           // the C1 cells: C1.C1_tbl[C1_MakeCx(..)]
 static_assert( (CEKF & 2) && (CEKFP & 6) == 6 && !(CEKFP & 1) && !CEKFX && !CEKH && CEFG == 0.0f, "CRF: the C1 mw/K filter path only" );
 #endif
 static_assert( !(ZRMC && (ZRF || CALIB)), "ZRMC: C0's Newton steps, not with ZRF or CALIB" );
+static_assert( !(YRMC && CRF) && !(XRMC && MRF), "YRMC, XRMC: the couplers replace C1's and M0's row filters" );
 #if ZRF
 #include "sh_c0row.inc"
 static_assert( (CEKF & 1) && (CEKFP & 6) == 6 && !(CEKFP & 1) && !CEKFX && !CEKH && CEFG == 0.0f && !CSH, "ZRF: the C0 mw/K filter path only" );
@@ -858,6 +897,21 @@ int main( int argc, char** argv ) {
   C1.C1_Init(); for( i=0; i<uint(C1_Cx_Volume); i++ ) C1.C1_tbl[i].Init();
 #if CRF
   CRK = new C1RowKF[16384]; for( i=0; i<16384u; i++ ) CRK[i].Init(); crf_fn = crf_update;
+#endif
+#if ZRMC==1
+  ZCP.Init( (65536u >> ZRMB) * 255u, size_t(256u) * 256u * 255u );
+#endif
+#if XRMC
+  XCP.Init( (1024u >> XRMB) * 255u, M0_Cx_Volume );
+#endif
+#if YRMC
+  YCP.Init( (256u >> YRMB) * 255u, 256u * 255u );
+#endif
+#if ZOPT
+  ZOT = new float[ (65536u >> ZRMB) * 255u * 6u ];
+  for( i=0; i<(65536u >> ZRMB) * 255u; i++ ) { float* t = &ZOT[i*6];
+    t[0] = C0.C0_tbl[0].mw_state.D; t[1] = C0.C0_tbl[0].mw_state.R; t[2] = C0.C0_tbl[0].k_state.D; t[3] = C0.C0_tbl[0].k_state.R;
+    t[4] = C0.C0_tbl[0].mw_state.val; t[5] = C0.C0_tbl[0].k_state.val; }
 #endif
 #if ZRF
   {  // zero pages: a record is set up at its first use
@@ -987,18 +1041,28 @@ int main( int argc, char** argv ) {
       // ZRMC 1: a step d of a cell moves each other cell of its row by rho*w*d, w = 1/(1 + age*ZRAG/256)
       // of that cell; lazily: a cell takes w*(its row's sums of rho*d - its copy of them) at its turn,
       // which is exact as its age changes only at its own update
-      float* zrs = &ZRS[ ( ((last_c*256u + c2) >> ZRMB)*255u + cxt - 1 ) * 2 ];
-      float* zsn = &ZSN[ size_t(ox) * 2 ];
       C0_Cell& zc = C0.C0_tbl[ox];
-      {
-        const float zwa = C0_ZRAG ? 1.0f / (1.0f + float(zc.age) * (float(C0_ZRAG) / 256.0f)) : 1.0f;
-        const float gx = zrs[0] - zsn[0], gy = zrs[1] - zsn[1];
-        if( gx != 0.0f ) zc.mw_state.val = clamp( zc.mw_state.val + zwa * gx, CP_C0::MWXLO, CP_C0::MWXHI );
-        if( gy != 0.0f ) zc.k_state.val  = clamp( zc.k_state.val  + zwa * gy, CP_C0::KYLO, CP_C0::KYHI );
-      }
-      const float zex = zc.mw_state.val, zey = zc.k_state.val;
+      float* const zp[2] = { &zc.mw_state.val, &zc.k_state.val };
+      StepCoupler<2>::Ref zr;
+      { const float lo[2] = { CP_C0::MWXLO, CP_C0::KYLO }, hi[2] = { CP_C0::MWXHI, CP_C0::KYHI };
+        ZCP.Pull( zr, ((last_c*256u + c2) >> ZRMB)*255u + cxt - 1, ox, zp, StepCoupler<2>::Age( zc.age, C0_ZRAG ), lo, hi ); }
+#endif
+#if ZOPT & 8
+      { float* t = &ZOT[ ( ((last_c*256u + c2) >> ZRMB)*255u + cxt - 1 ) * 6 ];   // ZOPT 8: a new cell starts at its row's mean
+        C0_Cell& q = C0.C0_tbl[ox]; if( q.age == 0 ) { q.mw_state.val = t[4]; q.k_state.val = t[5]; } }
 #endif
       Counter<CP_C0>::Pred pr0 = C0.C0_tbl[ox].PredictF( csh );
+#if YRMC
+      C1_Cell& yc = C1.C1_tbl[oy];
+      float* const yp[2] = { &yc.mw_state.val, &yc.k_state.val };
+      StepCoupler<2>::Ref yr;
+      { const float lo[2] = { CP_C1::MWXLO, CP_C1::KYLO }, hi[2] = { CP_C1::MWXHI, CP_C1::KYHI };
+        YCP.Pull( yr, (last_c >> YRMB)*255u + cxt - 1, oy, yp, StepCoupler<2>::Age( yc.age, C1_ZRAG ), lo, hi ); }
+#endif
+#if CRF
+      crf_row = &CRK[ C1RowKF::RowOf( last_c, cxt, crf_a ) ];   // CRF: the cell's (x, y) from its row record
+      crf_row->Sync( crf_a, C1.C1_tbl[oy] );
+#endif
       Counter<CP_C1>::Pred pr1 = C1.C1_tbl[oy].PredictF();
       float z0in = pr0.z;
 #if CALIB
@@ -1034,6 +1098,14 @@ int main( int argc, char** argv ) {
 #elif MRF
       Mix2_Cell::Pred      pm  = mrow.Cell( mra ).Mix( z0in, z1in );
 #else
+#if XRMC
+      Mix2_Cell& xc = M0.M0_tbl[mx];
+      float* const xp[3] = { &xc.w.val, &xc.b.val, &xc.gm.val };
+      StepCoupler<3>::Ref xr;
+      { const float lo[3] = { -CP_M0::Wclip, -CP_M0::Bclip, -CP_M0::GB }, hi[3] = { CP_M0::Wclip, CP_M0::Bclip, CP_M0::GB };
+        const uint key = XRMK ? (c2*4u + (last_c >> 6)) >> XRMB : ((last_c >> 6)*256u + c2) >> XRMB;
+        XCP.Pull( xr, key*255u + cxt - 1, mx, xp, StepCoupler<3>::Age( xc.age, M0_ZRAG ), lo, hi ); }
+#endif
       Mix2_Cell::Pred      pm  = M0.M0_tbl[mx].Mix( z0in, z1in );
 #endif
       SSE_Pred<CP_S0>      ps  = S0_SSE::Predict( sr, pm.z );
@@ -1099,13 +1171,24 @@ int main( int argc, char** argv ) {
       C0seen[ox] |= 1u << bit;
 #else
       if( CJ&1 ) pr0.pK = pm.p;   // CJ: the cell's own error = the mixer output's
+#if ZOPT
+      // ZOPT: C0's optimizer state by row: 1 curvature R, 2 momentum D; 4 an L2 pull toward the row's
+      // mean (C0_ZOL, C0_ZOK /1024, times w(age)); the mean an EMA of the row's updated cells (C0_ZOE /65536)
+      float* zot = &ZOT[ ( ((last_c*256u + c2) >> ZRMB)*255u + cxt - 1 ) * 6 ];
+      C0_Cell& zq = C0.C0_tbl[ox];
+      if( ZOPT & 1 ) { zq.mw_state.R = zot[1]; zq.k_state.R = zot[3]; }
+      if( ZOPT & 2 ) { zq.mw_state.D = zot[0]; zq.k_state.D = zot[2]; }
+      if( ZOPT & 4 ) { const float w = StepCoupler<2>::Age( zq.age, C0_ZRAG );
+        zq.mw_state.Prior( zot[4], float(C0_ZOL) / 1024.0f * w ); zq.k_state.Prior( zot[5], float(C0_ZOK) / 1024.0f * w ); }
+#endif
       C0.C0_tbl[ox].C_Update( bit, pr0, 1.0f, e_m * pm.d1, csh );
+#if ZOPT
+      if( ZOPT & 1 ) { zot[1] = zq.mw_state.R; zot[3] = zq.k_state.R; }
+      if( ZOPT & 2 ) { zot[0] = zq.mw_state.D; zot[2] = zq.k_state.D; }
+      if( ZOPT & 12 ) { const float e = float(C0_ZOE) / 65536.0f; zot[4] += e * (zq.mw_state.val - zot[4]); zot[5] += e * (zq.k_state.val - zot[5]); }
+#endif
 #if ZRMC==1
-      {
-        const float dx = zc.mw_state.val - zex, dy = zc.k_state.val - zey;
-        zrs[0] += float(C0_ZRRM) / 256.0f * dx; zrs[1] += float(C0_ZRRK) / 256.0f * dy;
-        zsn[0] = zrs[0]; zsn[1] = zrs[1];
-      }
+      { const float rho[2] = { float(C0_ZRRM) / 256.0f, float(C0_ZRRK) / 256.0f }; ZCP.Push( zr, zp, rho ); }
 #elif ZRMC==2
       {
         const float dx = zc.mw_state.val - zex, dy = zc.k_state.val - zey;
@@ -1124,14 +1207,10 @@ int main( int argc, char** argv ) {
       C1seen[oy] |= 1u << bit;
 #else
       if( CJ&2 ) pr1.pK = pm.p;
-#if CRF
-      { int ci[C1RowKF::R]; crf_row = &CRK[ C1RowKF::RowOf( last_c, cxt, crf_a, ci ) ];
-        for( int r=0; r<C1RowKF::R; r++ ) {
-          if( ci[r] < 0 ) { crf_x[r] = &crf_dummy[0]; crf_y[r] = &crf_dummy[1]; continue; }
-          crf_x[r] = &C1.C1_tbl[ci[r]].mw_state.val; crf_y[r] = &C1.C1_tbl[ci[r]].k_state.val;
-        } }
-#endif
       C1.C1_tbl[oy].C_Update( bit, pr1, 1.0f, e_m * pm.d2 );
+#if YRMC
+      { const float rho[2] = { float(C1_ZRRM) / 256.0f, float(C1_ZRRK) / 256.0f }; YCP.Push( yr, yp, rho ); }
+#endif
 #endif
 #if MIXAGE
       M0.M0_tbl[mx].UpdateS( bit, pm, e_m, MS[cxt], mag );
@@ -1141,6 +1220,9 @@ int main( int argc, char** argv ) {
       mrow.Update( mra, bit, pm, e_m, pf * (1.0f - pf) * dzf * dzf );
 #else
       M0.M0_tbl[mx].Update( bit, pm, e_m, pf * (1.0f - pf) * dzf * dzf );
+#if XRMC
+      { const float rho[3] = { float(M0_ZRRW) / 256.0f, float(M0_ZRRB) / 256.0f, float(M0_ZRRG) / 256.0f }; XCP.Push( xr, xp, rho ); }
+#endif
 #endif
 #if NTIER > 1
       {

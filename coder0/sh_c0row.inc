@@ -1,6 +1,6 @@
 // -------------------------------------------------------------
 // sh_c0row.inc -- ZRF (068r2k, dropped): one Kalman filter across a row of C0 cells.
-// Off by default; build with -DZRF=n -DZRMC=0.  It loses (R2-RESULTS.md sec.0.2):
+// Off by default; build with -DZRF=n -DZRMC=0.  It loses (R2-RESULTS.md sec.0k.2):
 // C0's per-cell filter is +519 against the Newton step, the row filter +92 on
 // the tuning pair after a fit.  The default couples C0's Newton steps instead (ZRMC).
 //
@@ -14,28 +14,21 @@
 // from the record before it predicts (only PredictF reads them), so an
 // update writes the record only.  Records start as zero pages and are set
 // up at first use (P[0] == 0).  rho = 0 is the per-cell filter (CEKF 3).
+// 2l: on RowFilter (sh_rowfilter.inc), same streams.
 // -------------------------------------------------------------
 
-struct ALIGN(64) C0RowKF {
-  enum { R = 4, M = 2*R, MP = M*(M+1)/2 };
-  float th[M];        // x0 y0 x1 y1 ...: the cells' mw logit and ln K
-  float P[MP];        // the upper triangle of P, row by row
-  float pad[48 - M - MP];
-  static int ix( int i, int j ) { if( i > j ) { int t = i; i = j; j = t; } return i*M - (i*(i-1))/2 + (j-i); }
-  float& at( int i, int j ) { return P[ix(i,j)]; }
-
+struct C0RowT {   // RowFilter traits: member = cell, entries (mw logit x, ln K y)
+  enum { R = 4, MMAX = 2*R, PER_ENTRY = 1, CLAMP_S = 1 };
+  static int NE() { return 2; }
+  static float p0( int k )  { return k==0 ? CP_C0::EKP0M : CP_C0::EKP0K; }
   static float rho( int k ) { return float( k==0 ? C0_ZRRM : C0_ZRRK ) / 256.0f; }
-  static float p0( int k ) { return k==0 ? CP_C0::EKP0M : CP_C0::EKP0K; }
+  static float qn( int k )  { return k==0 ? CP_C0::EKQM : CP_C0::EKQK; }
+  static float th0( int k ) { return k==0 ? CP_C0::MWX0 : CP_C0::KY0; }
+  static float lo( int k )  { return k==0 ? CP_C0::MWXLO : CP_C0::KYLO; }
+  static float hi( int k )  { return k==0 ? CP_C0::MWXHI : CP_C0::KYHI; }
+};
 
-  void Touch() {
-    if( P[0] != 0.0f ) return;
-    for( int a=0; a<R; a++ ) { th[a*2] = CP_C0::MWX0; th[a*2+1] = CP_C0::KY0; }
-    for( int i=0; i<MP; i++ ) P[i] = 0.0f;
-    for( int k=0; k<2; k++ ) {
-      const float v = p0(k), r = rho(k);
-      for( int a=0; a<R; a++ ) for( int c=a; c<R; c++ ) at(a*2+k, c*2+k) = a==c ? v : v*r;
-    }
-  }
+struct ALIGN(64) C0RowKF : RowFilter<C0RowT> {
   void Sync( int a, C0_Cell& c ) const { c.mw_state.val = th[a*2]; c.k_state.val = th[a*2+1]; }
 
   // (c2, c1, node) -> row, the cell's place a
@@ -48,24 +41,13 @@ struct ALIGN(64) C0RowKF {
   }
   static const uint ROWS = 65536u*64u;   // the bound over the four groupings
 
-  // the per-cell step of sh_counter.inc (CEKF, mw/K only) on the row's state
+  // the per-cell step of sh_counter.inc (CEKF, mw/K only) on the row's state;
+  // a member is boxed once it moves (C0's initial mw may lie outside the box)
   void Update( int a, float Jx, float Jy, float ee, float g, float pK ) {
-    const int o = a*2;
-    at(o, o)     = fminf( at(o, o)     + CP_C0::EKQM * g, CP_C0::EKP0M );
-    at(o+1, o+1) = fminf( at(o+1, o+1) + CP_C0::EKQK * g, CP_C0::EKP0K );
-    const float ex = ee * Jx, ey = ee * Jy;
-    float q[M], pg[M], s;
-    for( int i=0; i<M; i++ ) { const float p0i = at(i, o), p1i = at(i, o+1); q[i] = p0i * Jx + p1i * Jy; pg[i] = p0i * ex + p1i * ey; }
-    s = Jx * q[o] + Jy * q[o+1];
-    const float hh = g * ( CEKH ? 0.0f : pK * (1.0f - pK) );
-    const float k  = 1.0f / (1.0f + hh * fmaxf( s, 0.0f ));
-    const float ks = CP_C0::EKSC * g * k, hk = hh * k;
-    for( int c=0; c<R; c++ ) {   // a member is boxed once it moves (C0's initial mw may lie outside the box)
-      if( c == a || pg[c*2]   != 0.0f ) th[c*2]   = clamp( th[c*2]   + pg[c*2]   * ks, CP_C0::MWXLO, CP_C0::MWXHI );
-      if( c == a || pg[c*2+1] != 0.0f ) th[c*2+1] = clamp( th[c*2+1] + pg[c*2+1] * ks, CP_C0::KYLO, CP_C0::KYHI );
-    }
-    for( int i=0, t=0; i<M; i++ ) { const float x = hk * q[i]; for( int j=i; j<M; j++, t++ ) P[t] -= x * q[j]; }
-    for( int i=0; i<M; i++ ) at(i, i) = fmaxf( at(i, i), 1e-12f );
+    NoiseMin( a, g );
+    const int c[2] = { a*2, a*2+1 }; const float J[2] = { Jx, Jy }, E[2] = { ee, ee };
+    Step( 2, c, J, E, ee, CP_C0::EKSC * g, g * ( CEKH ? 0.0f : pK * (1.0f - pK) ),
+          [this, a]( int i, int k, float pg, float ks ) { if( i/2 == a || pg != 0.0f ) Put( i, k, pg, ks ); } );
   }
 };
 static_assert( sizeof(C0RowKF) == 192, "C0RowKF: 3 cache lines" );

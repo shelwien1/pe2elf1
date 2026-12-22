@@ -93,6 +93,9 @@ static const int C1_EQK = (30383+0) * (1);
 static const int C1_EKSC = (1096+0) * (1);
 static const int C1_CRRM = (144+0) * (1);
 static const int C1_CRRK = (180+0) * (1);
+static const int C1_ZRRM = (0+0) * (1);
+static const int C1_ZRRK = (0+0) * (1);
+static const int C1_ZRAG = (0+0) * (1);
 
 
 

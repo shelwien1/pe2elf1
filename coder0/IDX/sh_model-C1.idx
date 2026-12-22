@@ -178,3 +178,8 @@ Number EKSC,  1,0!010001001000
 # 57192 975 252)
 Number CRRM,  1,0!10010000
 Number CRRK,  1,0!10110100
+
+# YRMC (screens): C1 steps coupled across a row, as C0's ZRMC
+Number ZRRM,  1,0!0000000000
+Number ZRRK,  1,0!0000000000
+Number ZRAG,  1,0!0000000000000000

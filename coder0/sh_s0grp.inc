@@ -15,30 +15,24 @@
 // correlated across the group's rows (S0_RGR), and the knots of a row are
 // not (2e: rho 0 along the row).  The event, noise and caps are 2e's, on
 // the event row: rho = 0 reproduces RKF 1 exactly.
-// Default SRF 1 (R2-RESULTS.md sec.0): rho 0.80, RK0 0.041, RKS 2.30; -192 on
+// Default SRF 1 (R2-RESULTS.md sec.0j): rho 0.80, RK0 0.041, RKS 2.30; -192 on
 // the corpus, -343 on the holdout.  At rho 0.5 on 2h's constants: SRF 1 -179,
 // 2 -93, 3 -71, 4 -182.
+// 2l: on RowFilter (sh_rowfilter.inc): member = row, entries = its NB knots' ln K.
 // -------------------------------------------------------------
 
-struct S0GroupKF {
-  enum { R = SRF == 2 ? 2 : SRF == 4 ? 8 : 4, MMAX = R*SSE_NB_MAX, MPMAX = MMAX*(MMAX+1)/2 };
-  float th[MMAX];     // the group's ln K, (row a, knot i) at a*NB + i: the filter's own copy; a row's
-                      // cells get theirs (Sync) before the row predicts, so an update writes here only
-  float P[MPMAX];     // the upper triangle of P (M = R*NB), row by row
-  static int ix( int i, int j ) { const int M = R*CP_S0::NB; if( i > j ) { int t = i; i = j; j = t; } return i*M - (i*(i-1))/2 + (j-i); }
-  float& at( int i, int j ) { return P[ix(i,j)]; }
+struct S0GrpT {   // RowFilter traits: member = S0 row, entries = its NB knots' ln K (one type)
+  enum { R = SRF == 2 ? 2 : SRF == 4 ? 8 : 4, MMAX = R*SSE_NB_MAX, PER_ENTRY = 0, CLAMP_S = 1 };
+  static int NE() { return CP_S0::NB; }
+  static float p0( int )  { return fmaxf( float(S0_RK0) / 65536.0f, 1e-9f ); }
+  static float rho( int ) { return float(S0_RGR) / 256.0f; }
+  static float qn( int )  { return float(S0_RKQ) / float(1<<30); }
+  static float th0( int ) { return 0.0f; }   // init loads the cells' ln K
+  static float lo( int )  { return CP_S0::KYLO; }
+  static float hi( int )  { return CP_S0::KYHI; }
+};
 
-  static float rho() { return float(S0_RGR) / 256.0f; }
-  static float s2() { return fmaxf( float(S0_RK0) / 65536.0f, 1e-9f ); }
-  static float qn() { return float(S0_RKQ) / float(1<<30); }
-
-  void Init() {
-    const int NB = CP_S0::NB;
-    for( int i=0; i<MPMAX; i++ ) P[i] = 0.0f;
-    const float v = s2(), r = rho();
-    for( int a=0; a<R; a++ ) for( int c=a; c<R; c++ ) for( int i=0; i<NB; i++ ) at(a*NB+i, c*NB+i) = a==c ? v : v*r;
-  }
-
+struct S0GroupKF : RowFilter<S0GrpT> {
   // node (1..255) -> group, the node's place a, the members' nodes (0: none)
   static uint GroupOf( uint node, int& a, uint* mem ) {
     if( SRF == 3 ) {
@@ -59,39 +53,13 @@ struct S0GroupKF {
 
   // 2e's update (sh_rowkf.inc, RKF 1) on the group's state; a = the event row
   void Update( int a, const SSE_Pred<CP_S0>& pr, float e, float h ) {
-    const int NB = CP_S0::NB, M = R*NB, o = a*NB; const float v = qn();
-    if( v != 0.0f ) {   // noise on the event row's diagonal, capped at P0 (2e: P only shrinks when q = 0)
-      const float cap = s2();
-      for( int i=0; i<NB; i++ ) at(o+i, o+i) += v;
-      for( int i=0; i<NB; i++ ) {
-        const float d = at(o+i, o+i);
-        if( d > cap ) {
-          const float f = sqrtf( cap / d );
-          for( int k=0; k<M; k++ ) if( k != o+i ) at(o+i, k) *= f;
-          float& dd = at(o+i, o+i); dd *= f; dd *= f;
-        }
-      }
-    }
+    const int NB = CP_S0::NB, o = a*NB; const float v = S0GrpT::qn(0);
+    if( v != 0.0f ) kf.NoiseScale( M(), o, NB, v, S0GrpT::p0(0) );   // 2e: P only shrinks when q = 0
     int ixs[2]; float Jv[2]; int nz = 0;
     if( pr.sh0 != 0.0f ) { ixs[nz] = o + pr.j;   Jv[nz] = pr.sh0 * pr.pr0.z; nz++; }
     if( pr.sh1 != 0.0f ) { ixs[nz] = o + pr.j+1; Jv[nz] = pr.sh1 * pr.pr1.z; nz++; }
     if( nz == 0 ) return;
-    float qv[MMAX], s = 0.0f;
-    for( int i=0; i<M; i++ ) qv[i] = 0.0f;
-    for( int k=0; k<nz; k++ ) {   // column c of the packed upper triangle: (i, c) steps by M-1-i, then row c
-      const int c = ixs[k]; const float jv = Jv[k]; int pos = c;
-      for( int i=0; i<c; i++ ) { qv[i] += P[pos] * jv; pos += M - 1 - i; }
-      for( int i=c; i<M; i++ ) qv[i] += P[pos + (i - c)] * jv;
-    }
-    for( int k=0; k<nz; k++ ) s += Jv[k] * qv[ixs[k]];
-    const float kk = 1.0f / (1.0f + h * fmaxf( s, 0.0f ));
-    const float ek = float(S0_RKS) / 256.0f * e * kk, hk = h * kk;
-    for( int i=0; i<M; i++ ) th[i] = clamp( th[i] + qv[i] * ek, CP_S0::KYLO, CP_S0::KYHI );
-    for( int i=0, t=0; i<M; i++ ) {
-      const float x = hk * qv[i];
-      P[t] = fmaxf( P[t] - x * qv[i], 1e-12f ); t++;
-      for( int k=i+1; k<M; k++, t++ ) P[t] -= x * qv[k];
-    }
+    Step( nz, ixs, Jv, 0, e, float(S0_RKS) / 256.0f, h );
   }
 };
 

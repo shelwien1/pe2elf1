@@ -112,3 +112,9 @@ Number EKGP,  1,0!0010101110
 Number MRRW,  1,0!01001000
 Number MRRB,  1,0!10101000
 Number MRRG,  1,0!10001000
+
+# XRMC (screens): M0 steps coupled across a row
+Number ZRRW,  1,0!0000000000
+Number ZRRB,  1,0!0000000000
+Number ZRRG,  1,0!0000000000
+Number ZRAG,  1,0!0000000000000000

@@ -179,3 +179,7 @@ Number EKSC,  1,0!001101001000
 Number ZRRM,  1,0!0000100100
 Number ZRRK,  1,0!0110111111
 Number ZRAG,  1,0!0000000000001001
+# ZOPT (screens): the pull's lam for mw / K (/1024), the row mean's EMA rate (/65536)
+Number ZOL,  1,0!000000000000
+Number ZOK,  1,0!000000000000
+Number ZOE,  1,0!0000000000000000

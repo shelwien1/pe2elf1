@@ -57,6 +57,10 @@ static const int M0_EKGP = (174+0) * (1);
 static const int M0_MRRW = (72+0) * (1);
 static const int M0_MRRB = (168+0) * (1);
 static const int M0_MRRG = (136+0) * (1);
+static const int M0_ZRRW = (0+0) * (1);
+static const int M0_ZRRB = (0+0) * (1);
+static const int M0_ZRRG = (0+0) * (1);
+static const int M0_ZRAG = (0+0) * (1);
 
 
 
