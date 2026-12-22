@@ -22,7 +22,7 @@
 // event and the pseudo-observations update P in one pass (each scalar
 // update reads its column of the updated P as P*e_i minus the pending
 // rank-1 terms): ~1300 instructions per coded bit.  Default from 2g to 2l: MRF 1,
-// R2-RESULTS.md sec.0g; off since 2m (XRMC, sec.0), back with -DMRF=1 -DXRMC=0.  The sequential form reproduced the per-cell filter
+// R2-RESULTS.md sec.0g; off since 2m (XRMC, sec.0m), back with -DMRF=1 -DXRMC=0.  The sequential form reproduced the per-cell filter
 // bit for bit at rho = 0; the one-pass form differs by rounding (1 B).
 // 2l: on RowFilter / PackedKF (sh_rowfilter.inc), same streams.
 // -------------------------------------------------------------

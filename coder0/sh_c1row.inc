@@ -19,7 +19,7 @@
 // predicts, the caller points crf_row, crf_a at the row and syncs the cell.
 // CRF 4, CRFR 4 was the default from 2h to 2l (R2-RESULTS.md sec.0h): rho mw 0.56,
 // ln K 0.70.  Off since 2m: C1's steps are coupled across rows of 16 instead
-// (YRMC, sh_coupler.inc; sec.0).  -DCRF=4 -DYRMC=0 and sec.0's knob values bring it back.
+// (YRMC, sh_coupler.inc; sec.0m).  -DCRF=4 -DYRMC=0 and sec.0m's knob values bring it back.
 // On 2g's constants, rho 0.5: CRF 1 +25, CRF 2 -14, CRF 3 -163, CRF 4 -249;
 // CRFR 8 -276, 16 -311 at +1250 / +3050 instructions per bit (CRFR 4: +550).
 // The cells' own 2x2 P slots (mw.D, mw.R, k.D) go unused.

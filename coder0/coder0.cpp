@@ -92,7 +92,13 @@
 //   between the builds).  -DTRACE_P dumps the per-bit probabilities.
 
 // -------------------------------------------------------------
-// 068r2m (2026-12): coupler round, R2-RESULTS.md sec.0.  C1 and M0 leave their
+// 068r2n (2026-12): R2-RESULTS.md sec.0.  M0's coupler refit on the tuning pair
+// plus the holdout: rho W 0.33, b 0.5, gamma 0.28, c 6/256.  275077/256181/
+// 533177 = 1064435, -114 vs. 2m, -1.88% vs. 068; holdout -43; a new check set
+// (vim version7.txt, perl5db.pl, tar, gpg) -110.  The per-cell part of the fit
+// (more noise on W and gamma) trades text for binaries and is left out.
+// -------------------------------------------------------------
+// 068r2m (2026-12): coupler round, R2-RESULTS.md sec.0m.  C1 and M0 leave their
 // Kalman row filters (CRF 0, MRF 0) for the per-cell filters with their steps
 // coupled across rows (YRMC: node, c1>>4, 16 cells; XRMC: node, c1>>6, c2>>6,
 // 64 cells), as C0's (ZRMC, 2k).  C1's filter and coupler and C0's coupler

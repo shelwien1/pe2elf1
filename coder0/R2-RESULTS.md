@@ -4,14 +4,55 @@ Model kept: `S0[node]( M0[c2, c1>>6, node]( C0[c2,c1,node], C1[c1,node] ) )`, sa
 Source: `coder0_component_improvements_r2.md` (the "doc"), 068-SSE_mix.
 All sizes in bytes. Δ is against the baseline sum. Build: gc.sh (gcc 13.3, `-ffp-contract=off`, LTO, haswell).
 
-## 0. Round 2m — couplers on C0, C1 and M0 (default build)
+## 0. Round 2n — M0's coupler fitted with the holdout (default build)
 
-Default build since 2m. C1 and M0 leave their Kalman row filters (2h, 2g) for their per-cell Kalman filters (2d, 2c). Each cell's steps are coupled across a row, as C0's Newton steps have been since 2k (§0k).
+Default build since 2n. Same code as 2m (§0m). M0's coupler constants were fitted on the tuning pair plus the holdout, then checked on four new files.
+
+In 2m, M0's fit on the tuning pair alone lost on the holdout, so M0 stayed at round values (§0m.2). For this round:
+- **Fit set:** book1, wcc386, topics.py, bash and make.
+- **Fitted:** M0's 13 knobs, the coupler's and the per-cell filter's. 2 optv passes took the five files from 1,370,546 to 1,370,252 (−294).
+- **Check set**, used for nothing else: vim 9.1's `doc/version7.txt` (675 KB of text), Perl 5.38's `perl5db.pl` (318 KB of code), and the Ubuntu 24.04 binaries `tar` 1.35 (440 KB) and `gpg` 2.4.4 (1.1 MB).
+
+| build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2m |
+|---|---:|---:|---:|---:|---:|---:|
+| 2m | 275,073 | 256,229 | 533,247 | 1,064,549 | −1.87% | — |
+| all 13 knobs fitted | 275,169 | 256,150 | 533,198 | 1,064,517 | −1.88% | −32 |
+| **the coupler's 3 changed knobs: default** | **275,077** | **256,181** | **533,177** | **1,064,435** | **−1.88%** | **−114 (−0.01%)** |
+
+| build | holdout (in the fit) | Δ | check set | Δ |
+|---|---:|---:|---:|---:|
+| 2l | 842,036 | — | 927,007 | — |
+| 2m | 839,244 | — | 924,059 | — |
+| all 13 knobs fitted | 838,933 | −311 | 923,825 | −234 |
+| the per-cell filter's 6 changed knobs only | 839,029 | −215 | 923,906 | −153 |
+| **the coupler's 3 changed knobs: default** | **839,201** | **−43** | **923,949** | **−110** |
+
+Check set per file:
+
+| build | vimv7 | perl5db | tar | gpg | sum |
+|---|---:|---:|---:|---:|---:|
+| 2l | 195,034 | 95,922 | 174,777 | 461,274 | 927,007 |
+| 2m | 194,758 | 95,683 | 174,079 | 459,539 | 924,059 |
+| all 13 knobs fitted | 194,841 | 95,753 | 173,942 | 459,289 | 923,825 |
+| the per-cell filter's 6 only | 194,853 | 95,749 | 173,952 | 459,352 | 923,906 |
+| **default** | **194,752** | **95,688** | **174,044** | **459,465** | **923,949** |
+
+- **2m holds on the check set:** −2,948 against 2l (−0.32%). Every file gains: vimv7 −276, perl5db −239, tar −698, gpg −1,735.
+- **The fit splits in two.**
+  - The coupler's part gains on every set: corpus −114, check set −110. Text is flat (book1 +4, vimv7 −6, perl5db +5) and binaries gain.
+  - The per-cell filter's part raises the process noise on W (q ×4) and γ (×3.4), plus small changes to E0B, EKS and EKGP. It gains on binaries (tar −127, gpg −187) and loses on every text file: book1 +92, topics.py +85, vimv7 +95, perl5db +66. The fit set is weighted to binaries by bash's 1.4 MB.
+  - So only the coupler's part is adopted. The full fit would give −234 on the check set and −32 on the corpus, at the cost of text.
+- **The new constants** (IDX M0_ZRRW 84, M0_ZRRB 128, M0_ZRRG 72, M0_ZRAG 6, replacing 2m's 128, 128, 128, 8): ρ_W 0.33, ρ_b 0.5, ρ_γ 0.28, and c 6/256 = 0.023, so w = 0.5 at age 43. The pair-only fit of 2m had moved b and γ instead (ρ_b 0.36, ρ_γ 0.27, c 3/256).
+- **Checks:** round trip OK on the corpus and the check set; tuning build = shipping build. Cost as 2m.
+
+## 0m. Round 2m — couplers on C0, C1 and M0 (default before 2n)
+
+Default build from 2m to 2n. C1 and M0 leave their Kalman row filters (2h, 2g) for their per-cell Kalman filters (2d, 2c). Each cell's steps are coupled across a row, as C0's Newton steps have been since 2k (§0k).
 
 The model is unchanged, and so is each cell's predictor. What changed is that the optimizer has its own context. A row of the coupler holds the sums of its cells' steps, and a cell takes its row's steps damped by its own age (`StepCoupler`, sh_coupler.inc, §0l.3).
 - C1's and C0's constants were refit.
-- M0's coupler stays at round values: its fit on the tuning pair loses on the holdout.
-- S0 keeps its group filter (2j), because a coupler loses there (§0.2).
+- M0's coupler stays at round values: its fit on the tuning pair loses on the holdout (2n refits it with the holdout, §0).
+- S0 keeps its group filter (2j), because a coupler loses there (§0m.2).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 | Δ vs 2l |
 |---|---:|---:|---:|---:|---:|---:|
@@ -42,7 +83,7 @@ Holdout (the files of §0f):
 | user time, median of 7 alternating runs | 10.08 s | 8.45 s | −16% |
 | peak RSS | 1,691 MB | 1,668 MB | −23 MB |
 
-### 0.1 The change
+### 0m.1 The change
 
 | component | 2l | 2m |
 |---|---|---|
@@ -66,7 +107,7 @@ Constants (ρ and c ×256 in the IDX; the receiving cell takes ρ·d·w, with w 
 
 The C1 and C0 constants come from 2 optv passes over 12 knobs on the tuning pair, with M0's coupler at the values above: 531,391 → 531,302.
 
-### 0.2 Screens
+### 0m.2 Screens
 
 Δ is on all three files against the unfitted combined build (1,064,734), unless noted.
 
@@ -124,7 +165,7 @@ M0's coupler around ρ 0.5, c 8/256, on top of the C1 and C0 fit (Δ against the
 | c 16/256 | +251 | +196 |
 | c 4/256 | −60 | +86 |
 
-### 0.3 Reading
+### 0m.3 Reading
 
 - **On C1 and M0, the coupler wins by row size.** On the same rows of 4, the Kalman row filter beats the coupler (§0l.3). But the coupler costs O(1) per coded bit whatever the row size, so its rows can hold 16 (C1) or 64 (M0) cells. The larger rows win, at 21% fewer instructions.
 - **S0 keeps its Kalman filter.** S0 has only 255 × NB cells, and they all age quickly, so a row's prior matters little there. Its group filter, with a full covariance over 4 rows, is cheap at that size and better than any coupler tried.
@@ -134,7 +175,7 @@ M0's coupler around ρ 0.5, c 8/256, on top of the C1 and C0 fit (Δ against the
   - corpus vs 2l: wcc386 −818, book1 −279;
   - holdout vs 2l: bash −2,070, make −485, topics.py −237.
 
-### 0.4 Switches in 2m
+### 0m.4 Switches in 2m
 
 | macro / knob | default | meaning |
 |---|---|---|
@@ -152,7 +193,7 @@ M0's coupler around ρ 0.5, c 8/256, on top of the C1 and C0 fit (Δ against the
 
 The default streams are still 2k's (§0k). 2l changes only the code: the five Kalman row filters now share one template, sh_rowfilter.inc. Every switch configuration gives the same bytes as before.
 
-Also measured: the optimizer decoupled from the component. These screens are 2k's step coupler as a template on C1 and M0, and C0's optimizer state by row (§0l.3). In 2l they stay off; 2m makes the C1 and M0 couplers the default (§0).
+Also measured: the optimizer decoupled from the component. These screens are 2k's step coupler as a template on C1 and M0, and C0's optimizer state by row (§0l.3). In 2l they stay off; 2m makes the C1 and M0 couplers the default (§0m).
 
 | build | book1 | wcc386 | book1wcc | sum | Δ vs 068 |
 |---|---:|---:|---:|---:|---:|

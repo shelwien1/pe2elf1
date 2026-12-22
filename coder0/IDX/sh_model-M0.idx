@@ -114,12 +114,15 @@ Number MRRB,  1,0!10101000
 Number MRRG,  1,0!10001000
 
 # XRMC (default since 2m, MRF 0): M0's (W, b, gamma) steps coupled across a row
-# (node, c1>>6, c2>>6: 64 cells), rho = ZRR*/256, age damping ZRAG/256.  Left
-# at 128 128 128 8: the fit on the tuning pair (128 91 68 3) loses on the holdout.
+# (node, c1>>6, c2>>6: 64 cells), rho = ZRR*/256, age damping ZRAG/256.  2m:
+# 128 128 128 8 (the fit on the tuning pair, 128 91 68 3, loses on the holdout);
+# 2n: 84 128 72 6, fitted on the tuning pair plus the holdout (bash, make,
+# topics.py) and checked on vim's version7.txt, perl5db.pl, tar and gpg.
 # With MRF 0, E0* EQ* EKS EKBP EKGP act on the per-cell filter (2c) at their
 # 2g values (fitted with MRF): the 2f values lose on the corpus (+112), a 2m
-# refit on the holdout (+87)
-Number ZRRW,  1,0!0010000000
+# refit on the holdout (+87); the 2n refit (more noise on W and gamma) gains
+# on binaries and loses on text (+66..+95 per text file), so it is left out
+Number ZRRW,  1,0!0001010100
 Number ZRRB,  1,0!0010000000
-Number ZRRG,  1,0!0010000000
-Number ZRAG,  1,0!0000000000001000
+Number ZRRG,  1,0!0001001000
+Number ZRAG,  1,0!0000000000000110
