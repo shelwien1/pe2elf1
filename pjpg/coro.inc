@@ -359,12 +359,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 98: the byte model starts taught five typical headers (PjCoro::hdr_prime(),
 // nothing coded), and a header byte's place (hdr_sc()) is its context in
 // place of the byte above and the byte 4 back.
+// 99: a JPEG image whose bytes go on in the DICOM items after its own (a
+// frame split into fragments of L bytes, as dcmcjpeg +fs writes them)
+// recoded as a text part of the fragments' bytes (PjCoro::tx_dcm_at(),
+// tx_scand(), tx_encode()'s enc 7).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
-// 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's version 97).
-const u8 kVersion = 98, kVersionMin = 98;
+// 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's version 98).
+const u8 kVersion = 99, kVersionMin = 99;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -2415,7 +2419,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // >> 48: as after "<~"). A C array's (enc 6, version 54): L and c0 in
   // bytes (c0 form >> 48 & 255), and in form >> 56 whether its hex digits
   // are upper case (1), a space follows a comma within a line (2), at a
-  // line's end (4), a comma the last byte (8)
+  // line's end (4), a comma the last byte (8). DICOM items (enc 7, version
+  // 99): L the items' length (the last's what is left), each after its
+  // item tag (FE FF 00 E0) and its length (32 bits, little-endian)
   static constexpr const char* kTxEol[7] = {"\n", "\r\n", "\r", "&#xA;", "&#10;", "\\n", "\\r\\n"};
   static u64 tx_mkform(u64 L, u64 ind, bool tab, u32 enc, u64 eol, bool pad) {
     return ((((L << 8 | ind) << 1 | (u64)tab) << 3 | enc) << 3 | eol) << 1 | (u64)pad;
@@ -2429,6 +2435,17 @@ struct PjCoro : JModel<f_DEC, LV> {
     const size_t el = strlen(eol);
     const u64 L = form >> 16 & 0xFFFFFFFF, ind = form >> 8 & 255;
     const u8 ic = form >> 7 & 1 ? '\t' : ' ';
+    if (enc == 7) {  // (version 99) DICOM items
+      out.reserve(out.size() + n + (n / L + 1) * 8);
+      for (size_t i = 0; i < n;) {
+        const u32 l = (u32)Min<u64>(L, n - i);
+        const u8 h[8] = {0xFE, 0xFF, 0x00, 0xE0, (u8)l, (u8)(l >> 8), (u8)(l >> 16), (u8)(l >> 24)};
+        out.append(h, 8);
+        out.append(p + i, l);
+        i += l;
+      }
+      return;
+    }
     if (enc == 6) {  // a C array's bytes
       const u64 c0 = form >> 48 & 255, fl = form >> 56;
       const char* H = fl & 1 ? "0123456789ABCDEF" : "0123456789abcdef";
@@ -2592,7 +2609,51 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       if (!tx_gen) tx_gen_to = Max(tx_gen_to, src_off + e);  // (none before e)
     }
+    if (r == b && tx_dcm_at(a, b)) r = b - 8;  // (version 99)
     return r;
+  }
+  // (version 99) compressing: whether the image at src[b] (FF D8 FF, b not
+  // before a + 8) starts a DICOM item's bytes (after FE FF 00 E0 and its
+  // length L, little-endian) that the next item's go on from (its length
+  // 1 to L, not a frame's of its own: its bytes not FF D8 FF)
+  bool tx_dcm_at(size_t a, size_t b) {
+    if (b < a + 8 || b + 3 > src.size() || src[b] != 0xFF || src[b + 1] != 0xD8 || src[b + 2] != 0xFF) return false;
+    auto item = [&](size_t q) { return src[q] == 0xFE && src[q + 1] == 0xFF && src[q + 2] == 0x00 && src[q + 3] == 0xE0; };
+    auto len = [&](size_t q) { return (u32)src[q + 4] | (u32)src[q + 5] << 8 | (u32)src[q + 6] << 16 | (u32)src[q + 7] << 24; };
+    if (!item(b - 8)) return false;
+    const u32 L = len(b - 8);
+    if (L < kDcmMin || L > kDcmMax) return false;
+    fill(b + L + 11);
+    if (b + L + 11 > src.size() || !item(b + L)) return false;
+    const u32 l = len(b + L);
+    return l && l <= L && !(src[b + L + 8] == 0xFF && src[b + L + 9] == 0xD8 && src[b + L + 10] == 0xFF);
+  }
+  static constexpr u32 kDcmMin = 64, kDcmMax = (u32)1 << 24;  // (version 99) a DICOM item's length to start a text part, at least and at most
+  // (version 99) compressing: tx_scan() of DICOM items from src[k] (tx_dcm_at()'s):
+  // their bytes while each is as long as the first, to one shorter, an
+  // item cut short or what is not an item
+  size_t tx_scand(size_t k, u64& form, size_t& ext) {
+    auto len = [&](size_t q) { return (u32)src[q + 4] | (u32)src[q + 5] << 8 | (u32)src[q + 6] << 16 | (u32)src[q + 7] << 24; };
+    const u32 L = len(k);
+    tx_bytes.clear();
+    size_t p = k;
+    for (;;) {
+      fill(p + 8);
+      if (p + 8 > src.size() || src[p] != 0xFE || src[p + 1] != 0xFF || src[p + 2] != 0x00 || src[p + 3] != 0xE0) break;
+      const u32 l = len(p);
+      if (!l || l > L || tx_bytes.size() + l > ((size_t)1 << 28)) break;
+      fill(p + 8 + l);
+      if (p + 8 + l > src.size()) break;  // (cut short: that item raw)
+      tx_bytes.append(src.data() + p + 8, l);
+      p += 8 + l;
+      if (l < L) break;
+    }
+    ext = p - k;
+    form = (u64)L << 16 | 7u << 4;
+    // (tx_encode() writes these bytes again as they are: each item L long
+    // but the last, the items read here no longer, the last as long as it
+    // is; no copy made to compare)
+    return tx_bytes.size() < 8 ? 0 : p - k;
   }
   // compressing: the text at src[k] (tx_find()'s), decoded into tx_bytes,
   // if it is text that tx_encode() writes again: its length (0 if not), its
@@ -2603,6 +2664,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   size_t tx_scan(size_t k, u64& form, size_t& ext) {
     if (!tx_gen && src[k] == 's') return tx_scan85(k, form, ext);
     if (!tx_gen && src[k] == '0') return tx_scanc(k, form, ext);
+    if (!tx_gen && src[k] == 0xFE) return tx_scand(k, form, ext);
     u32 g = 0;  // (a block of base64: its URL's alphabet if '-' or '_' comes before '+' or '/' in its next 4096 bytes)
     for (size_t i = k; tx_gen && i < Min(src.size(), k + 4096); i++) {
       const u8 b = src[i];
@@ -2891,8 +2953,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   size_t tx_try(size_t raw, size_t k, size_t& skip) {
     u64 form = 0;
     size_t ext;
+    const bool dcm = !tx_gen && src[k] == 0xFE;
     const size_t T = tx_scan(k, form, ext);
-    skip = Max(ext, (size_t)4);  // (no other image starts inside its text but at a line's start)
+    skip = dcm ? 8 : Max(ext, (size_t)4);  // (no other image starts inside its text but at a line's start; DICOM items': the image then tried alone)
     if (!T) return 0;
     fill(k + T + ((size_t)1 << 20) + ((size_t)1 << 16));  // (next_form() looks past the text)
     tx_T = T;
@@ -5551,7 +5614,8 @@ struct PjCoro : JModel<f_DEC, LV> {
         const u64 D = (u64)this->ctl(kCtlTextLen, 0) + 1, form = (u64)this->ctl(kCtlTextForm, 0);
         const u64 L = form >> 16 & 0xFFFFFFFF, enc = form >> 4 & 7;
         const u64 c0 = enc == 6 ? form >> 48 & 255 : form >> 48, fl = enc == 6 ? form >> 56 : 0;  // (c0: an ASCII85 text's, version 53, or a C array's, 54; fl a C array's)
-        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || enc > 6u || (form >> 1 & 7) > (enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1)) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
+        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || (form >> 1 & 7) > (enc == 7 ? 0u : enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || enc == 7 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1) ||
+            (enc == 7 && (L < kDcmMin || form >> 7 & 511 || form & 1))) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
         tx_bytes.clear();
         sink = &tx_bytes, sink_lim = (size_t)D;
         do {
@@ -5559,9 +5623,18 @@ struct PjCoro : JModel<f_DEC, LV> {
           if (kind == kPartEnd || kind == kPartText || !dec_part(kind)) err_raise("corrupt stream: a part of kind %d in text", kind);
         } while (tx_bytes.size() < D);
         sink = nullptr;
-        tx_text.clear();
-        tx_encode(tx_bytes.data(), tx_bytes.size(), form, tx_text);
-        outn(tx_text.data(), tx_text.size());
+        if (enc == 7)  // (version 99) DICOM items: written as they go, the text's copy saved
+          for (size_t i = 0, n = tx_bytes.size(); i < n;) {
+            const u32 l = (u32)Min<u64>(L, n - i);
+            const u8 h[8] = {0xFE, 0xFF, 0x00, 0xE0, (u8)l, (u8)(l >> 8), (u8)(l >> 16), (u8)(l >> 24)};
+            outn(h, 8), outn(tx_bytes.data() + i, l);
+            i += l;
+          }
+        else {
+          tx_text.clear();
+          tx_encode(tx_bytes.data(), tx_bytes.size(), form, tx_text);
+          outn(tx_text.data(), tx_text.size());
+        }
         st_text++;
         this->tell(kYieldTick);
       } else if (!dec_part(kind))
