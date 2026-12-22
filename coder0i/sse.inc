@@ -16,50 +16,61 @@ typedef Counter<CP_S0> Knot;
 
 struct S0Group {
   typedef CP_S0 CP;
-  enum { ROWS = 4, MMAX = ROWS*NB_MAX };
+  enum { ROWS = 4, MMAX = ROWS*NB_MAX, W = (MMAX + 7) & ~7 };     // a row of P is W wide: whole vectors of 8
   static const Fx<30> P0, Q; static const Fx<24> GAIN; static const CFloat RHO;
-  Sx<24> lnK[MMAX];                    // row a, knot j at a*NB + j
-  Sx<30> P[MMAX*(MMAX+1)/2];           // upper triangle by rows, row i from diag(i)
-
-  static INLINE inline int M() { return ROWS*CP::NB; }
-  static INLINE inline int diag( int i ) { return i*M() - i*(i-1)/2; }
+  alignas(32) i32 P[MMAX][W];          // Q30; symmetric, only [i][j >= i] is kept up to date
+  alignas(32) Sx<24> lnK[W];           // row a, knot j at a*NB + j
 
   void Init() {
+    memset( this, 0, sizeof(*this) );
     const int nb = CP::NB;
-    memset( P, 0, sizeof(P) );
-    const Fx<30> r = mul<30>( P0, fx<30>( RHO ) );
+    const i32 p0 = i32( P0.v ), r = i32( mul<30>( P0, fx<30>( RHO ) ).v );
     for( int j=0; j<nb; j++ ) for( int a=0; a<ROWS; a++ ) {
       lnK[a*nb + j] = CP::SEEDY;
-      for( int c=a; c<ROWS; c++ ) P[ diag( a*nb + j ) + (c-a)*nb ] = c==a ? P0 : r;
+      for( int c=a; c<ROWS; c++ ) P[ a*nb + j ][ c*nb + j ] = c==a ? p0 : r;
     }
   }
 
-  // the event: nz entries i[], J[] = dz/dlnK in Q26, the descent error e, h = pf(1-pf)
-  INLINE void Update( int row, int nz, const int* c, const i32* J, Fx<24> e, Fx<30> h ) {
-    const int m = M(), nb = CP::NB;
-    for( int j=0; j<nb; j++ ) { Sx<30>& d = P[ diag( row*nb + j ) ]; d = min( Fx<30>( d ) + Q, P0 ); }
+  // product of a and b in 32 bits, shifted right by S with rounding.  The low 32
+  // bits of the result are the same with a logical shift, which AVX2 has
+  template<int S> static INLINE inline i32 mulr( i32 a, i32 b ) { return i32( u32( u64( i64( a )*b + (i64(1) << (S-1)) ) >> S ) ); }
+
+  // the event: nz entries c[], J[] = dz/dlnK in Q26, the descent error e, h = pf(1-pf)
+  INLINE inline void Update( const int row, const int nz, const int* c, const i32* J, const Fx<24> e, const Fx<30> h ) {
+    const int nb = CP::NB, m = (ROWS*nb + 7) & ~7;
+    const i32 p0 = i32( P0.v ), dq = i32( Q.v );
+    for( int i=row*nb; i<row*nb+nb; i++ ) P[i][i] = P[i][i] + dq < p0 ? P[i][i] + dq : p0;
     if( nz == 0 ) return;
-    i32 col[2][MMAX], q[MMAX];         // q = P*J, Q30
+    alignas(32) i32 q[W];              // P*J, Q30: two terms of at most ZMAX*P0 = 0.7
     for( int k=0; k<nz; k++ ) {
-      const int cc = c[k];
-      for( int i=0, t=cc; i<cc; t += m-1-i, i++ ) col[k][i] = P[t].v;
-      const int b = diag( cc ) - cc;
-      for( int i=cc; i<m; i++ ) col[k][i] = P[b+i].v;
+      const int t = c[k]; const i32 Jk = J[k];
+      alignas(32) i32 col[W];
+      for( int i=0; i<m; i++ ) col[i] = P[t][i];
+      for( int i=0; i<t; i++ ) col[i] = P[i][t];
+      if( k==0 ) for( int i=0; i<m; i++ ) q[i]  = mulr<26>( col[i], Jk );
+      else       for( int i=0; i<m; i++ ) q[i] += mulr<26>( col[i], Jk );
     }
-    if( nz == 1 ) for( int i=0; i<m; i++ ) q[i] = i32( rshift<26>( i64( col[0][i] )*J[0] ) );
-    else          for( int i=0; i<m; i++ ) q[i] = i32( rshift<26>( i64( col[0][i] )*J[0] + i64( col[1][i] )*J[1] ) );
     i64 s = 0;
     for( int k=0; k<nz; k++ ) s += i64( J[k] )*q[ c[k] ];                 // Q56
     const Fx<24> s24 = max( Fx<24>::raw( rshift<32>( s ) ), Fx<24>::zero() );
-    const Fx<30> k = inv<30>( Fx<24>::one() + mul<24>( h, s24 ) ), hk = mul<30>( h, k );
-    const Fx<24> g = mul<24>( mul<24>( GAIN, e ), k );
-    for( int i=0; i<m; i++ ) lnK[i] = clamp( Fx<24>( lnK[i] ) + mul<24>( Fx<30>::raw( q[i] ), g ), CP::YLO, CP::YHI );
-    for( int i=0, t=0; i<m; i++ ) {                                       // P -= hk*q*q'
-      const i32 x = i32( mul<30>( hk, Fx<30>::raw( q[i] ) ).v );
-      i32* p = &P[t].v - i;
-      for( int j=i; j<m; j++ ) p[j] -= i32( rshift<30>( i64( x )*q[j] ) );
+    const Fx<30> k = inv<30>( Fx<24>::one() + mul<24>( h, s24 ) );
+    const i32 hk = i32( mul<30>( h, k ).v ), g = i32( mul<24>( mul<24>( GAIN, e ), k ).v );
+    const i32 lo = i32( CP::YLO.v ), hi = i32( CP::YHI.v );
+    for( int i=0; i<m; i++ ) {
+      const i32 x = lnK[i].v + mulr<30>( q[i], g );
+      lnK[i].v = x < lo ? lo : x > hi ? hi : x;
+    }
+    // P -= hk*q*q', q as 15-bit mantissas with one exponent: 32-bit products
+    u32 big = 0;
+    for( int i=0; i<m; i++ ) big |= u32( q[i] ^ (q[i] >> 31) );
+    const int sh = 17 - std::countl_zero( big );                          // <= 16
+    if( sh <= 0 ) return;                                                 // q < 2^-15: every term rounds to 0
+    const int r = 32 - 2*sh, rnd = r ? 1 << (r-1) : 0;
+    for( int i=0; i<m; i++ ) q[i] >>= sh;
+    for( int i=0; i<ROWS*nb; i++ ) {
+      const i32 x = mulr<28>( q[i], hk ); i32* const p = P[i];            // |x| <= 2^15
+      for( int j = i & ~7; j<m; j++ ) p[j] -= (q[j]*x + rnd) >> r;
       if( p[i] < 1 ) p[i] = 1;
-      t += m-i;
     }
   }
 };

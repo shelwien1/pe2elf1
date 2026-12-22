@@ -23,23 +23,33 @@
 
 struct CP_NAME {
   static constexpr int LEARN = CP_LEARN;
+  static constexpr bool WW = CP_LEARN != EXTERN;   // second-order traces: worth nothing in the SSE's knots
   // one Newton axis: decays of D and R, rate, 1/8-bit safe floor of R, clip of
   // the second-order term, caps of |D| and R
-  static const Newton U, V, X;
+  static const Newton U, V;
+  static const AgeTab LIMU, LIMV;              // step limits by age
+#if CP_LEARN != KALMAN
+  static const Newton X; static const AgeTab LIMX;
+#endif
 #if CP_LEARN == NEWTON
   static const Newton Y; static const AgeTab LIMY;
 #elif CP_LEARN == KALMAN
   static const Fx<28> P0X, P0Y, QX, QY;        // prior variances = caps; noise per event
   static const Fx<24> GAIN;
 #endif
-  static const AgeTab LIMU, LIMV, LIMX;        // step limits by age (Q24)
   static const Fx<30> MWMIN, MWSPAN, MWP0;     // mw = MWMIN + MWSPAN*squash( x )
   static const CFloat W0, W1, K0, M0, S0, VLN;
-  static const Fx<24> UVLO, UVHI, VBOX, XLO, XHI, YLO, YHI, STMIN;   // boxes; |stretch(P)| below which K does not learn
+  static const Fx<24> UVLO, UVHI, VBOX, XLO, XHI, YLO, YHI;
   static const Fx<24> SEEDU, SEEDV, SEEDX, SEEDY;
+#if CP_LEARN != EXTERN
+  static const Fx<24> STMIN;                   // K does not learn where |stretch( P )| is below
+#endif
   static const Fx<20> SEEDRU; static const Fx<16> SEEDRV;
   static const Fx<30> E2E, E2EUV;              // share of the end-to-end error: x and y; u and v
-  static const Fx<30> DETMIN, KEEPUV, LEAK1, LEAK2;
+  static const Fx<30> DETMIN, KEEPUV, LEAK1;   // LEAK: decay of the traces beyond that of the counts
+#if CP_LEARN != EXTERN
+  static const Fx<30> LEAK2;
+#endif
   static const Fx<24> CROSS, CROSSH;           // R_uv: weight, and that of h_uu - h_vv in it
   static const Fx<20> CLIPH;
 #ifdef CP_SSE
@@ -60,7 +70,9 @@ struct CP_NAME {
     fx<20>( KN(G2)/CFloat(32) ), fx<24>( min( KN(G3), CFloat(DMAX) ) ), fx<24>( KN(G4) ) };
 CP_AXIS( U, M1_u, M2_u, NWu, RUinc, G2_u, G3_u, G4_u, 256 )
 CP_AXIS( V, M1_v, M2_v, NWv, RVinc, G2_v, G3_v, G4_v, 256 )
+#if CP_LEARN != KALMAN
 CP_AXIS( X, M1_m, M2_m, NWm, MWinc, G2_m, G3_m, G4_m, 127 )
+#endif
 #if CP_LEARN == NEWTON
 CP_AXIS( Y, M1_k, M2_k, NWk, RKinc, G2_k, G3_k, G4_k, 127 )
 #elif CP_LEARN == KALMAN
@@ -76,7 +88,9 @@ KCONST Fx<24> CP_NAME::GAIN = fx<24>( min( KN(EKSC)/CFloat(256), CFloat(8) ) );
   KCONST AgeTab CP_NAME::name = age_tab( KN(STEP)/CFloat(1<<23), KN(AGA_)/CFloat(256), CFloat(16)/max( KN(AGB_), CFloat(1) ) );
 CP_LIM( LIMU, uStep, AGAu, AGBuv )
 CP_LIM( LIMV, vStep, AGAv, AGBuv )
+#if CP_LEARN != KALMAN
 CP_LIM( LIMX, mwStep, AGAm, AGB )
+#endif
 #if CP_LEARN == NEWTON
 CP_LIM( LIMY, kStep, AGAk, AGB )
 #endif
@@ -101,7 +115,9 @@ K24( XLO )( (KN(mwXlo) - CFloat(8192))/CFloat(1024) );
 K24( XHI )( (KN(mwXhi) - CFloat(8192))/CFloat(1024) );
 K24( YLO )( ln( max( KN(kMin)/CFloat(1<<23), LOGMIN ) ) );
 K24( YHI )( ln( clamp( KN(kMax)/CFloat(1<<13), LOGMIN, CFloat(4) ) ) );   // K <= 4: counter.inc's bounds
+#if CP_LEARN != EXTERN
 K24( STMIN )( KN(stP_min)/CFloat(SCALE) );
+#endif
 K24( SEEDU )( (ln( CP_NAME::W0 ) + ln( CP_NAME::W1 ))/CFloat(2) );
 K24( SEEDV )( (ln( CP_NAME::W0 ) - ln( CP_NAME::W1 ))/CFloat(2) );
 K24( SEEDX )( ln( CP_NAME::S0/(CFloat(1) - CP_NAME::S0) ) );
@@ -113,7 +129,9 @@ K30( E2EUV )( min( KN(E2Euv)/CFloat(256), CFloat(2) ) );
 K30( DETMIN )( KN(UVDET)/CFloat(1024) );
 K30( KEEPUV )( CFloat(1) - KN(M2_x)/CFloat(1<<23) );
 K30( LEAK1 )( min( KN(leak1)/CFloat(SCALE), CFloat(1) ) );
+#if CP_LEARN != EXTERN
 K30( LEAK2 )( min( KN(leak2)/CFloat(SCALE), CFloat(1) ) );
+#endif
 K24( CROSS )( KN(CXW)/CFloat(1024) );
 K24( CROSSH )( (KN(XHW) - CFloat(1024))/CFloat(1024) );
 KCONST Fx<20> CP_NAME::CLIPH = fx<20>( KN(XHC)/CFloat(32) );

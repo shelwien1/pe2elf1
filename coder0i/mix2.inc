@@ -24,6 +24,10 @@ struct Mix2 {
     Fx<24> d1, d2;             // dz/dz1, dz/dz2: 0 where the input clip binds
   };
 
+  // new[] of the tuning build: zeroed, untouched memory
+  static void* operator new[]( size_t n ) { return calloc( 1, n ); }
+  static void  operator delete[]( void* p ) { free( p ); }
+
   void Init() {
     *this = Mix2{};
     W = CP::SEEDW; P[0] = CP::P0W; P[3] = CP::P0B; P[5] = CP::P0G;
@@ -58,7 +62,7 @@ struct Mix2 {
     }
     // observe t[i] = 0 with precision lam; c0..c2 = column i of P
     INLINE void Zero( int i, C lam, C c0, C c1, C c2, C pii ) {
-      const C k = div<30>( lam, C::one() + mul<30>( lam, max( pii, C::zero() ) ) );
+      const C k = quot<30>( lam, C::one() + mul<30>( lam, max( pii, C::zero() ) ) );
       const V q[3] = { to<28>( c0 ), to<28>( c1 ), to<28>( c2 ) };
       Move( q, -mul<24>( t[i], k ) ); Down( q, to<28>( k ) );
     }
@@ -78,7 +82,7 @@ struct Mix2 {
                      clip( mul<28>( f.P[1], J0 ) + to<28>( f.P[3] ) + mul<28>( f.P[4], J2 ), 16 ),
                      clip( mul<28>( f.P[2], J0 ) + to<28>( f.P[4] ) + mul<28>( f.P[5], J2 ), 16 ) };
     const T s = clamp( mul<24>( J0, q[0] ) + to<24>( q[1] ) + mul<24>( J2, q[2] ), T::zero(), T::num( 256 ) );
-    const Fx<30> k = inv<30>( T::one() + mul<24>( h, s ) );
+    const Fx<30> k = inv<30>( min( T::one() + mul<24>( h, s ), T::num( 255 ) ) );
     f.Move( q, clip( mul<24>( mul<24>( CP::GAIN, ee ), k ), 64 ) );
     f.Down( q, mul<28>( h, k ) );
     if( CP::LAMB.v ) f.Zero( 1, CP::LAMB, f.P[1], f.P[3], f.P[4], f.P[3] );

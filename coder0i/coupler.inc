@@ -17,7 +17,7 @@ template<class T> struct StepCoupler {
   struct Ref { Sx<24> *s, *c; Fx<24> x0[NP]; };
   INLINE Ref Pull( uint c2, uint c1, uint cxt, uint cell, Cell& p ) const {
     Ref r; r.s = S + size_t( T::Row( c2, c1, cxt ) ) * NP; r.c = C + size_t( cell ) * NP;
-    const Fx<24> w = T::DAMP[p.age];
+    const Fx<24> w = T::DAMP[ age_ix( p.age ) ];
     for( int k=0; k<NP; k++ ) {
       Sx<24>& x = T::Par( p, k );
       x = clamp( Fx<24>( x ) + mul<24>( w, Fx<24>( r.s[k] ) - r.c[k] ), T::Lo( k ), T::Hi( k ) );
@@ -29,11 +29,6 @@ template<class T> struct StepCoupler {
     for( int k=0; k<NP; k++ ) { r.s[k] = Fx<24>( r.s[k] ) + mul<24>( T::Rho( k ), Fx<24>( T::Par( p, k ) ) - r.x0[k] ); r.c[k] = r.s[k]; }
   }
 };
-constexpr AgeTab damp_tab( int c ) {           // 1/(1 + age*c/256)
-  AgeTab t{};
-  for( int i=0; i<AGES; i++ ) t.a[i] = i32( fx<24>( CFloat(256)/(CFloat(256) + CFloat(i)*CFloat(c)) ).v );
-  return t;
-}
 constexpr Fx<8> rho( int k ) { return Fx<8>::raw( k ); }
 
 // C0: a row = the cells of one node whose (c1, c2) differ in the low 6 bits of c2

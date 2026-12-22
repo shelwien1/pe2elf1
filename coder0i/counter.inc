@@ -21,17 +21,33 @@
 // text and binaries reach; with them every raw product stays under 2^63.
 // -------------------------------------------------------------
 
-// step limits by age: lim*(1 + boost/(1 + age*rate)), constant from AGES-1 on
-#ifndef AGES
-#define AGES 256
-#endif
+// functions of a cell's age (its updates so far) by table: exact below 64, then
+// 32 steps per octave, constant from 2^20 on
+enum { AGES = 64 + 32*14 };
+INLINE inline uint age_ix( uint age ) {
+  if( age < 64 ) return age;
+  age = std::min( age, (1u << 20) - 1 );
+  const int e = 26 - std::countl_zero( age );                    // age >> e is in [32, 64)
+  return 64 + (e-1)*32 + (age >> e) - 32;
+}
 struct AgeTab {
   i32 a[AGES];
-  INLINE Fx<24> operator[]( uint age ) const { return Fx<24>::raw( a[ age < AGES ? age : AGES-1 ] ); }
+  INLINE inline Fx<24> operator[]( uint ix ) const { return Fx<24>::raw( a[ix] ); }
 };
+constexpr CFloat ix_age( int ix ) {                              // the age an entry stands for: the middle of its step
+  if( ix < 64 ) return CFloat( ix );
+  const int e = (ix-64)/32 + 1;
+  return CFloat( 2*((ix & 31) + 32)*(1 << e) + (1 << e) - 1, -1 );
+}
+// the step limit: lim*(1 + boost/(1 + age*rate)); above 1 it acts as 1 (quot)
 constexpr AgeTab age_tab( CFloat lim, CFloat boost, CFloat rate ) {
   AgeTab t{};
-  for( int i=0; i<AGES; i++ ) t.a[i] = i32( fx<24>( lim*(CFloat(1) + boost/(CFloat(1) + CFloat(i)*rate)) ).v );
+  for( int i=0; i<AGES; i++ ) t.a[i] = i32( fx<24>( min( lim*(CFloat(1) + boost/(CFloat(1) + ix_age( i )*rate)), CFloat(1) ) ).v );
+  return t;
+}
+constexpr AgeTab damp_tab( int c ) {                             // a coupler's damping: 1/(1 + age*c/256)
+  AgeTab t{};
+  for( int i=0; i<AGES; i++ ) t.a[i] = i32( fx<24>( CFloat(256)/(CFloat(256) + ix_age( i )*CFloat(c)) ).v );
   return t;
 }
 
@@ -58,7 +74,7 @@ template<int FD, int FR> struct NewtonParam {
   }
   template<class W> INLINE void Step( const Newton& c, Fx<24> dg, Fx<24> own, Fx<20> h2, W g, Fx<24> lo, Fx<24> hi, Fx<24> lim ) {
     Sums( c, dg, own, h2, g );
-    val = clamp( Fx<24>( val ) - clip( div<24>( mul<24>( c.rate, D ), to<24>( R ) + c.floor ), lim ), lo, hi );
+    val = clamp( Fx<24>( val ) - clip( quot<24>( mul<24>( c.rate, D ), to<24>( R ) + c.floor ), lim ), lo, hi );
   }
 };
 
@@ -79,10 +95,13 @@ template<> struct MwK<EXTERN> {
   template<class CP> void Init() { x.Init( CP::SEEDX ); }
 };
 
+template<bool> struct Traces2 { Sx<8> ww[2][2]; };
+template<> struct Traces2<false> {};
+
 template<class CP> struct Counter {
   Sx<16> n[2];
   Sx<16> w[2][2];           // traces dn_i/dwr_j
-  Sx<8>  ww[2][2];          // d2n_i/dwr_j^2
+  [[no_unique_address]] Traces2<CP::WW> t2;   // d2n_i/dwr_j^2, where the model uses them
   Sx<16> Ruv;               // the cross term of the (u, v) curvature
   NewtonParam<20,20> u;
   NewtonParam<20,16> v;
@@ -95,6 +114,10 @@ template<class CP> struct Counter {
     Fx<24> z, st, K;        // K*stretch( P ), stretch( P ), K
     Fx<16> n;
   };
+
+  // new[] of the tuning build: zeroed, untouched memory
+  static void* operator new[]( size_t n ) { return calloc( 1, n ); }
+  static void  operator delete[]( void* p ) { free( p ); }
 
   void Init( Fx<16> n0, Fx<16> n1 ) {
     *this = Counter{};
@@ -109,7 +132,7 @@ template<class CP> struct Counter {
     r.s   = squash( k.x.val );
     r.mw  = CP::MWMIN + mul<30>( CP::MWSPAN, r.s );
     r.K   = exp<24>( lnK );
-    r.n   = max( Fx<16>( n[0] ) + n[1], Fx<16>::num( 1, 2 ) );
+    r.n   = clamp( Fx<16>( n[0] ) + n[1], Fx<16>::num( 1, 2 ), Fx<16>::num( 65535 ) );
     r.inv = inv<30>( r.n );
     r.q0  = min( mul<30>( n[0], r.inv ), Fx<30>::one() );
     r.P   = clamp( mul<30>( r.q0, Fx<30>::one() - r.mw ) + mul<30>( CP::MWP0, r.mw ), Fx<30>::num( 1, 65536 ), Fx<30>::num( 65535, 65536 ) );
@@ -131,7 +154,7 @@ template<class CP> struct Counter {
     const L24 ee   = mul<24>( one - CP::E2E,   eo ) - mul<24>( CP::E2E,   ef );   // blended with the final one; |.| <= 33
     const L24 eeuv = mul<24>( one - CP::E2EUV, eo ) - mul<24>( CP::E2EUV, ef );
     const P30 c2 = one - own - own;
-    const uint a = age; age += (age != ~0u);
+    const uint a = age_ix( age ); age += (age != ~0u);
 
     const P30 q0 = pr.q0, q1 = one - q0;
     const Fx<14> ipq = inv<14>( mul<30>( pr.P, one - pr.P ) );      // st'(P), <= 2^16.1
@@ -145,10 +168,14 @@ template<class CP> struct Counter {
     for( int j=0; j<2; j++ ) {
       const P30 wr2 = sqr<30>( wr[j] );
       const L24 o0 = mul<24>( clip( mul<24>( w[0][j], wr[j] ), n16 ), pr.inv ), o1 = mul<24>( clip( mul<24>( w[1][j], wr[j] ), n16 ), pr.inv );
-      const C20 oo0 = mul<20>( clip( mul<20>( ww[0][j], wr2 ), n128 ), pr.inv ), oo1 = mul<20>( clip( mul<20>( ww[1][j], wr2 ), n128 ), pr.inv );
       const Fx<28> dq = mul<28>( q1, o0 ) - mul<28>( q0, o1 );
       const L24 ddh = mul<24>( mul<24>( q0, o1 ), o1 ) - mul<24>( mul<24>( q1, o0 ), o0 ) + mul<24>( mul<24>( q0 - q1, o0 ), o1 );
-      const L24 ddq = clip( ddh + ddh + mul<24>( q1, oo0 ) - mul<24>( q0, oo1 ), 64 );
+      L24 ddq = ddh + ddh;
+      if constexpr( CP::WW ) {
+        const C20 oo0 = mul<20>( clip( mul<20>( t2.ww[0][j], wr2 ), n128 ), pr.inv ), oo1 = mul<20>( clip( mul<20>( t2.ww[1][j], wr2 ), n128 ), pr.inv );
+        ddq += mul<24>( q1, oo0 ) - mul<24>( q0, oo1 );
+      }
+      ddq = clip( ddq, 64 );
       const L24 t1 = clip( mul<24>( dst, dq ), 64 ), t2 = clip( mul<24>( dst, ddq ), 512 );
       dz[j] = clip( mul<24>( pr.K, t1 ), 64 );
       hz[j] = clip( mul<20>( KtP, sqr<20>( t1 ) ) + mul<20>( pr.K, t2 ) + to<20>( dz[j] ) + mul<20>( c2, sqr<20>( dz[j] ) ), 2047 );
@@ -164,12 +191,12 @@ template<class CP> struct Counter {
     const P30 f1 = mul<30>( CP::MWSPAN, mul<30>( pr.s, one - pr.s ) );                       // dmw/dx
     const L24 tx = clip( mul<24>( ipq, mul<30>( CP::MWP0 - q0, f1 ) ), 64 );                 // dstretch/dx
     const L24 gx = clip( mul<24>( pr.K, tx ), 64 );                                           // dz/dx
-    const bool kon = abs( pr.st ) >= CP::STMIN;                                              // dz/dy = z
-    if constexpr( CP::LEARN == KALMAN ) KalmanStep( clip( gx, 32 ), kon ? clip( pr.z, 32 ) : L24::zero(), ee, mul<30>( own, one - own ) );
+    if constexpr( CP::LEARN == KALMAN )                                                      // dz/dy = z
+      KalmanStep( clip( gx, 32 ), abs( pr.st ) >= CP::STMIN ? clip( pr.z, 32 ) : L24::zero(), ee, mul<30>( own, one - own ) );
     else {
       const C20 hx2 = mul<20>( KtP, sqr<20>( tx ) ) + mul<20>( gx, one - pr.s - pr.s );       // d2z/dx2
       k.x.Step( CP::X, mul<24>( ee, gx ), mul<24>( eo, gx ), mul<20>( eo, clip( mul<20>( c2, sqr<20>( gx ) ) + hx2, 2047 ) ), g, CP::XLO, CP::XHI, CP::LIMX[a] );
-      if constexpr( CP::LEARN == NEWTON ) if( kon )
+      if constexpr( CP::LEARN == NEWTON ) if( abs( pr.st ) >= CP::STMIN )
         k.y.Step( CP::Y, mul<24>( ee, pr.z ), mul<24>( eo, pr.z ), mul<20>( eo, mul<20>( c2, sqr<20>( pr.z ) ) + to<20>( pr.z ) ), g, CP::YLO, CP::YHI, CP::LIMY[a] );
     }
 
@@ -178,18 +205,21 @@ template<class CP> struct Counter {
     const P30 floor = P30::num( 1, 20 );
     const P30 r0 = max( one - g.template of<30>( Rate( Fx<24>( u.val ) + v.val ) ), floor ), r1 = max( one - g.template of<30>( Rate( Fx<24>( u.val ) - v.val ) ), floor );
     for( int i=0; i<2; i++ ) {
-      const P30 ret = i==bit ? r0 : r1, k1 = mul<30>( ret, CP::LEAK1 ), k2 = mul<30>( ret, CP::LEAK2 );
+      const P30 ret = i==bit ? r0 : r1, k1 = mul<30>( ret, CP::LEAK1 );
       const int j = bit^i, o = j^1;
       const Fx<16> dn = g.template of<16>( n[i] ), dw = g.template of<16>( w[i][j] );
-      ww[i][j] = clip( mul0<8>( ww[i][j], k2 ) - mul<8>( dw + dw, CP::LEAK2 ), 1<<22 );
-      ww[i][o] = mul0<8>( ww[i][o], k2 );
+      if constexpr( CP::WW ) {
+        const P30 k2 = mul<30>( ret, CP::LEAK2 );
+        t2.ww[i][j] = clip( mul0<8>( t2.ww[i][j], k2 ) - mul<8>( dw + dw, CP::LEAK2 ), 1<<22 );
+        t2.ww[i][o] = mul0<8>( t2.ww[i][o], k2 );
+      }
       w[i][j]  = mul0<16>( w[i][j], k1 ) - mul<16>( dn, CP::LEAK1 );
       w[i][o]  = mul0<16>( w[i][o], k1 );
       n[i] = mul<16>( n[i], ret ) + (i==bit ? to<16>( g.v30() ) : Fx<16>::zero());
     }
   }
 
-  // the Newton step on (u, v): [a_u c; c a_v] s = b, a = R + floor, b = rate*D;
+  // the Newton step on (u, v): [a_u c; c a_v] s = b, |s| <= 1, a = R + floor, b = rate*D;
   // the diagonal one where the determinant is small; the pair scaled so that
   // neither exceeds its limit; then u+v and u-v boxed
   INLINE void StepUV( const Fx<24> lu, const Fx<24> lv ) {
@@ -199,24 +229,15 @@ template<class CP> struct Counter {
     const Fx<40> aa = mul<40>( au, av ), det = aa - mul<40>( c, c );      // a, |c| <= 2^11.01, |b| <= 2^8
     Fx<24> su, sv;
     if( det.v > 0 && to<12>( det ) > mul<12>( to<12>( aa ), CP::DETMIN ) ) {
-      // s = num/det through one reciprocal: det scaled into [2^30, 2^31)
-      const int sh = 33 - std::countl_zero( u64( det.v ) );
-      const i64 id = (i64(1) << 61) / (sh >= 0 ? det.v >> sh : det.v << -sh);
-      const auto q = [&]( Fx<40> x ) {
-        i64 y = sh >= 0 ? x.v >> sh : x.v;                                      // |s| <= 1: far beyond any limit
-        const i64 lim = sh >= 0 ? i64(1) << 31 : (i64(1) << 31) >> -sh;
-        y = y < -lim ? -lim : y > lim ? lim : y;
-        return Fx<24>::raw( rshift<37>( (sh >= 0 ? y : y * (i64(1) << -sh)) * id ) );
-      };
-      su = q( mul<40>( bu, av ) - mul<40>( c, bv ) ); sv = q( mul<40>( bv, au ) - mul<40>( c, bu ) );
+      su = quot<24>( mul<40>( bu, av ) - mul<40>( c, bv ), det ); sv = quot<24>( mul<40>( bv, au ) - mul<40>( c, bu ), det );
       const Fx<24> xu = abs( su ), xv = abs( sv );
       if( xu > lu || xv > lv ) {
         Fx<30> r = Fx<30>::one();
-        if( xu > lu ) r = div<30>( lu, xu );
-        if( xv > lv ) r = min( r, div<30>( lv, xv ) );
+        if( xu > lu ) r = quot<30>( lu, xu );
+        if( xv > lv ) r = min( r, quot<30>( lv, xv ) );
         su = mul<24>( su, r ); sv = mul<24>( sv, r );
       }
-    } else { su = clip( div<24>( bu, au ), lu ); sv = clip( div<24>( bv, av ), lv ); }
+    } else { su = clip( quot<24>( bu, au ), lu ); sv = clip( quot<24>( bv, av ), lv ); }
     const Fx<24> nu = clamp( Fx<24>( u.val ) - su, CP::UVLO, CP::UVHI ), nv = clip( Fx<24>( v.val ) - sv, CP::VBOX );
     const Fx<24> a = clamp( nu + nv, CP::UVLO, CP::UVHI ), b = clamp( nu - nv, CP::UVLO, CP::UVHI );
     u.val = Fx<24>::raw( rshift<1>( a.v + b.v ) ); v.val = Fx<24>::raw( rshift<1>( a.v - b.v ) );

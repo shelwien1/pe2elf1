@@ -1,152 +1,115 @@
-
 Prefix C0
 Debug 1
 
-# The knobs of the rejected proposals (AWIND/HBETA/EFISH/ALEAK/SMASS/MKCPL/
-# BIASC), the ADAPT_L rates LWw/LWk/LWm and the four grad1_clip knobs G1_*
-# used to sit here frozen with '!' -- 28 entries the coder did not read, so
-# neither opt.pl nor optv.pl could ever score a change to one.  They are
-# deleted; git history has their last values, and the rejections are
-# summarized in coder0.cpp's header.
+# sh_model-C0.idx -- the counter cells C0[c2][c1][node]
+# Format: IDX-FORMAT.md in ../../coder0/IDX.  config.hpp turns each value into
+# fixed point; the scales are in the comments.
 
 Const 1
-
-# --- cell context: which bits of the last byte, and the bit-tree node,
-# select the order-1 cell.  With every bit on this is the o1[256][256]
-# array it replaces (255 nodes: the node index starts at 1), simulated
-# exactly; the bits are tunable.
+# The cell's context.  Frozen: the couplers, the S0 filter and the node order in
+# memory (coder0i.cpp) rely on it, and the coder refuses to run with another.
 Index Cx
- c2: c2, &11111111    # byte before last (all off = order-1 SSE; bits tunable)
- c1: c1, &11111111    # last byte (bits tunable)
- cx: cxt, b&00000000  # bit-tree node: b& merges node bits counted from the leading 1 (0 = keep)
+ c2: c2, &11111111    # byte before last
+ c1: c1, &11111111    # last byte
+ cx: cxt, b&00000000  # node of the bit tree
 
 Const 0
 
-Number mwMax,  1,1!111111111111111
+# --- counts: n0 = 2*P0, n1 = 2*(P0 + P1'); decay rates wr0 = wr, wr1 = wr1b + wr1';
+# all /32768; P1' and wr1' carry their sign in bit 0 ------------------------------
+Number P0,      1,1!001111000000000
+Number P1,      1,0!00101010110111
+Number wr,      1,1!10011011010000
+Number wr1b,    1,1!011111111111111
+Number wr1,     1,0!111100000000
+# decay of the traces beyond that of the counts, /32768: first and second order
+Number leak1,   1,1!1001111010100010
+Number leak2,   1,1!1111011100000011
 
-Number G3_m,   1,0!1000000000000000000
+# --- u = (ln wr0 + ln wr1)/2 (memory length), v = (ln wr0 - ln wr1)/2 -----------
+# M1, M2 /2^23: decay of the gradient and curvature sums (1 - M);  NW, *inc,
+# *Step /2^23: rate, floor of the curvature, step limit;  G2 /32, G3, G4: clips of
+# the second-order term, the gradient sum and the curvature sum;  R0 /256: the
+# initial curvature
+Number M1_u,    1,0!0101111110100000000
+Number M2_u,    1,0!01010101011
+Number NWu,     1,0!010010010110001100010
+Number RUinc,   1,0!010011000011010001
+Number uStep,   1,0!1111000110110001011
+Number G2_u,    1,0!000000000
+Number G3_u,    1,0!01000000000000000000
+Number G4_u,    1,0!00001000010
+Number R0_u,    1,0!11101101
+Number M1_v,    1,0!0101001001110010011
+Number M2_v,    1,0!000010011
+Number NWv,     1,0!01100101010000001011
+Number RVinc,   1,0!00010100110101111000
+Number vStep,   1,0!010000010000001010
+Number G2_v,    1,0!000000001
+Number G3_v,    1,0!01000000000000000000
+Number G4_v,    1,0!011111111111
+Number R0_v,    1,0!00000000
+# boxes: wr in [uMin/2^18, uMax/2^23];  |v| <= UVH/2048 * ln( (vMax/2^23)/(vMin/2^18) )
+Number uMin,    1,0!0010010010
+Number uMax,    1,0!01010101111011100000000
+Number vMin,    1,0!1110001101
+Number vMax,    1,0!01100101100100000100000
+Number UVH,     1,0!100111111110
+# cross curvature: M2_x /2^23 its decay, CXW/1024 its weight, (XHW-1024)/1024 and
+# XHC/32 weight and clip of h_uu - h_vv in it, UVDET/1024 the smallest det/(a_u a_v)
+# that is solved as 2x2
+Number M2_x,    1,0!11011000110
+Number CXW,     1,0!10010010110
+Number XHW,     1,0!01110011000
+Number XHC,     1,0!0000000000000
+Number UVDET,   1,0!001110110
 
-Const 0
+# --- mw: P = (1-mw)*n0/n + mw*mwP0, mw = mwMin + (mwMax-mwMin)*squash( x ) --------
+# mw its seed, mwP0: /32768;  mwMin, mwMax /2^18;  x in [mwXlo, mwXhi]/1024 - 8
+Number mw,      1,1!0011011100100
+Number mwP0,    1,1!011111100010011
+Number mwMin,   1,1!000000000000000
+Number mwMax,   1,1!111111111111111
+Number mwXlo,   1,0!100000111
+Number mwXhi,   1,0!0011010010000000
+# the updater of x, scales as for u
+Number M1_m,    1,1!111111111100000000
+Number M2_m,    1,1!000001101101101
+Number NWm,     1,1!01011111000100011101
+Number MWinc,   1,1!000011001000000
+Number mwStep,  1,1!00110110111011010000
+Number G2_m,    1,0!1101000001111
+Number G3_m,    1,0!1000000000000000000
+Number G4_m,    1,0!0100000000110100010
 
-Number P0,     1,1!001111000000000
-Number P1,     1,0!00101010110111
+# --- K: z = K*stretch( P ), learned as ln K; seed K/32768, box [kMin/2^23, kMax/2^13] -
+Number K,       1,0!0111101000000011
+Number kMin,    1,1!1000100000100100000011
+Number kMax,    1,1!001110100010111
+Number stP_min, 1,1!011110011000111   # no step where |stretch( P )| is below this, /32768
+Number M1_k,    1,1!00110111011110011101
+Number M2_k,    1,1!0000000000010101000
+Number NWk,     1,1!110010010100000000
+Number RKinc,   1,1!001100100100001
+Number kStep,   1,1!1111111111111111111
+Number G2_k,    1,0!000101000101111
+Number G3_k,    1,0!0010010001100000111
+Number G4_k,    1,0!0010001101000001011
 
-Const 0
+# --- step limits of a young cell: limit*(1 + AGA/256/(1 + age*16/AGB)) ------------
+Number AGAu,    1,0!000011001000
+Number AGAv,    1,0!111000000000
+Number AGBuv,   1,0!1111000000
+Number AGAm,    1,0!010000000100
+Number AGAk,    1,0!010000110100
+Number AGB,     1,0!0001101111
 
-Number wr,     1,1!10011011010000
-Number wr1,    1,0!111100000000
-Number wr1b,   1,1!011111111111111   # the base of wr1's delta, cloned from wr: W0 (wr) and W1 (wr1b + wr1) are separate knobs
-Number mw,     1,1!0011011100100
-Number K,      1,0!0111101000000011
-Number NWk,    1,1!110010010100000000
-Number RKinc,  1,1!001100100100001
-Number kStep,  1,1!1111111111111111111
-Number kMin,   1,1!1000100000100100000011
-Number kMax,   1,1!001110100010111
+# --- share of the final probability's error in the gradients, /256: x and ln K; u, v -
+Number E2E,     1,0!011000010
+Number E2Euv,   1,0!010010110
 
-Const 0
-
-Number NWm,    1,1!01011111000100011101
-Number MWinc,  1,1!000011001000000
-Number mwStep, 1,1!00110110111011010000
-Number mwMin,  1,1!000000000000000
-
-Const 0
-
-Number M1_m,   1,1!111111111100000000
-Number M2_m,   1,1!000001101101101
-
-Number M1_k,   1,1!00110111011110011101
-Number M2_k,   1,1!0000000000010101000
-
-Number G2_m,   1,0!1101000001111
-Number G2_k,   1,0!000101000101111
-
-Const 0
-
-Number stP_min,1,1!011110011000111
-
-Number leak1,  1,1!1001111010100010
-Number leak2,  1,1!1111011100000011
-
-Const 0
-
-Number mwP0,   1,1!011111100010011
-
-Const 0
-
-Number G3_k,   1,0!0010010001100000111
-                              
-Number G4_m,   1,0!0100000000110100010
-Number G4_k,   1,0!0010001101000001011
-
-Const 0
-
-# added from sh_model-C0_h.inc
-Number M1_u,  1,0!0101111110100000000
-Number M2_u,  1,0!01010101011
-Number M2_x,  1,0!11011000110   # decay of the (u,v) cross EMA R_uv, cloned from M2_u (it used to share it)
-Number NWu,   1,0!010010010110001100010
-Number RUinc, 1,0!010011000011010001
-Number uStep, 1,0!1111000110110001011
-Number uMin,  1,0!0010010010
-Number uMax,  1,0!01010101111011100000000
-Number vMin,  1,0!1110001101                # the v box, cloned from uMin/uMax: |v| <= UVH * half its ln width
-Number vMax,  1,0!01100101100100000100000   # (it used to be a fraction of the u box)
-Number G2_u,  1,0!000000000
-Number G3_u,  1,0!01000000000000000000
-Number G4_u,  1,0!00001000010
-Number R0_u,  1,0!11101101
-
-Number M1_v,  1,0!0101001001110010011
-Number M2_v,  1,0!000010011
-Number NWv,   1,0!01100101010000001011
-Number RVinc, 1,0!00010100110101111000
-Number vStep, 1,0!010000010000001010
-Number G2_v,  1,0!000000001
-Number G3_v,  1,0!01000000000000000000
-Number G4_v,  1,0!011111111111
-Number R0_v,  1,0!00000000
-
-Number UVH, 1,0!100111111110
-
-Const 0
-
-# added from sh_model-C0_h.inc
-
-Number CXW, 1,0!10010010110
-Number XHW, 1,0!01110011000
-Number UVDET, 1,0!001110110
-Number XHC, 1,0!0000000000000
-Number mwXlo, 1,0!100000111
-Number mwXhi, 1,0!0011010010000000
-
-Const 0
-
-# A1 young-cell step schedule (coder0.cpp Counter::C_Update):
-# stepMax_eff = stepMax*(1 + AGAx/(1 + age/B)) on the mw (AGAm) and K (AGAk)
-# steps and on the u/v ray clip (AGAu, AGAv per axis); AGAx/256, 0 = plain
-# limit.  B = AGB/16 updates (64 = 4 updates) for mw and K, AGBuv/16 for u/v.
-Number AGAu,   1,0!000011001000
-Number AGAv,   1,0!111000000000   # cloned from AGAu (u and v used to share it)
-Number AGAm,   1,0!010000000100
-Number AGAk,   1,0!010000110100
-Number AGB,    1,0!0001101111
-Number AGBuv,  1,0!1111000000   # cloned from AGB (u/v used to share it with mw and K)
-
-Const 0
-
-# A2 end-to-end objective: the parameter gradients use
-# (1-E2E)*(own error) + E2E*(final error chained to this cell), E2E/256;
-# E2E for mw and K, E2Euv for the u/v axes.
-Number E2E,    1,0!011000010
-Number E2Euv,  1,0!010010110   # cloned from E2E (u/v used to share it with mw and K)
-
-# --- 068r2k ZRMC (coder0.cpp): a C0 cell's Newton step d on its mw logit / ln K
-# also moves each other cell of its row (one node and c1, c2 >> ZRMB) by
-# rho*d/(1 + age*ZRAG/256), age = that cell's; rho = ZRRM/256 (mw), ZRRK/256 (K).
-# Fitted at ZRMB 6: 36 447 9 (2k); refit in 2m with the C1 and M0 couplers:
-# 36 168 6.
-Number ZRRM,  1,0!0000100100
-Number ZRRK,  1,0!0010101000
-Number ZRAG,  1,0!0000000000000110
+# --- coupler (coupler.inc): a cell's steps on x and ln K also move the other cells of
+# its row (c2 >> 6) by rho/(1 + age*ZRAG/256), rho = ZRRM/256 and ZRRK/256 ---------
+Number ZRRM,    1,0!0000100100
+Number ZRRK,    1,0!0010101000
+Number ZRAG,    1,0!0000000000000110

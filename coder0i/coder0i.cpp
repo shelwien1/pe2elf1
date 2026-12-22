@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <algorithm>
 #include <bit>
 #include <utility>
 #include <sys/stat.h>
@@ -27,6 +28,12 @@
 #ifndef INLINE
  #define INLINE   __attribute__((always_inline))
  #define NOINLINE __attribute__((noinline))
+#endif
+
+#if defined(__GNUC__)
+ #define prefetch(p) __builtin_prefetch( p )
+#else
+ #define prefetch(p) ((void)0)
 #endif
 
 static_assert( (-3 >> 1) == -2 && sizeof(int) == 4, "two's complement and 32-bit int expected" );
@@ -116,25 +123,50 @@ static StepCoupler<C0Steps> ZC0;
 static StepCoupler<C1Steps> ZC1;
 static StepCoupler<M0Steps> ZM0;
 
+// The cells of C0, C1 and M0 start as zero pages (.bss, or calloc in the tuning
+// build) and are set up at their first use, when age is 0: a text touches a few
+// percent of C0's 1.6 GB.
 static bool model_init() {
-  C0.C0_Init(); for( uint i=0; i<uint( C0_Cx_Volume ); i++ ) C0.C0_tbl[i].Init( CP_C0::SEEDN0, CP_C0::SEEDN1 );
-  C1.C1_Init(); for( uint i=0; i<uint( C1_Cx_Volume ); i++ ) C1.C1_tbl[i].Init( CP_C1::SEEDN0, CP_C1::SEEDN1 );
-  M0.M0_Init(); for( uint i=0; i<uint( M0_Cx_Volume ); i++ ) M0.M0_tbl[i].Init();
-  S0.S0_Init();
+  C0.C0_Init(); C1.C1_Init(); M0.M0_Init(); S0.S0_Init();
   for( uint i=0; i<uint( S0_Cx_Volume ); i++ ) for( int j=0; j<CP_S0::NB; j++ )
     S0.S0_tbl[ i*CP_S0::NB + j ].Init( Fx<16>::raw( CP_S0::SEEDS.a[j] ), Fx<16>::raw( CP_S0::SEEDS.b[j] ) );
   for( S0Group& g : SG ) g.Init();
   return ZC0.Init( C0_Cx_Volume ) && ZC1.Init( C1_Cx_Volume ) && ZM0.Init( M0_Cx_Volume );
 }
 
+// The order of a context's 255 nodes in memory: the 15 of the first nibble, then
+// each second nibble's 15 together, so that a byte touches two short runs.
+struct NodeOrder {
+  byte slot[256];
+  constexpr NodeOrder() : slot{} {
+    for( uint n=1; n<16; n++ ) slot[n] = byte( n-1 );
+    for( uint h=0; h<16; h++ ) for( uint n=1; n<16; n++ ) {
+      const uint l = std::bit_width( n ) - 1;                    // node n of the subtree under 16+h
+      slot[ ((16+h) << l) + n - (1u << l) ] = byte( 15 + h*15 + n-1 );
+    }
+  }
+};
+static constexpr NodeOrder ORDER;
+
 // code one bit in the context (c2, c1, node); encoding, bit is given
 static INLINE inline uint code_bit( const uint c2, const uint c1, const uint node, uint bit ) {
-  const uint i0 = C0_MakeCx( c2, c1, node ), i1 = C1_MakeCx( c2, c1, node ), im = M0_MakeCx( c2, c1, node );
+  const uint b0 = C0_MakeCx( c2, c1, 1 ), i0 = b0 + ORDER.slot[node], i1 = C1_MakeCx( c2, c1, node ), im = M0_MakeCx( c2, c1, node );
   C0_Cell&   x0 = C0.C0_tbl[i0];
   C1_Cell&   x1 = C1.C1_tbl[i1];
   Mix2_Cell& xm = M0.M0_tbl[im];
   SSE_Cell*  sr = &S0.S0_tbl[ S0_MakeCx( c1, node )*CP_S0::NB ];
   S0Group&   sg = SG[ node >> 2 ];
+
+  if( x0.age==0 ) x0.Init( CP_C0::SEEDN0, CP_C0::SEEDN1 );
+  if( x1.age==0 ) x1.Init( CP_C1::SEEDN0, CP_C1::SEEDN1 );
+  if( xm.age==0 ) xm.Init();
+  if( node < 128 ) {                       // the next bit's two cells of C0
+    for( uint k=0; k<2; k++ ) {
+      const uint in = b0 + ORDER.slot[ node*2 + k ];
+      prefetch( &C0.C0_tbl[in] ); prefetch( (const char*)&C0.C0_tbl[in] + 64 );
+      prefetch( ZC0.C + in*C0Steps::NP );
+    }
+  }
 
   const auto z0 = ZC0.Pull( c2, c1, node, i0, x0 );
   const auto z1 = ZC1.Pull( c2, c1, node, i1, x1 );

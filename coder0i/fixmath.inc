@@ -64,9 +64,27 @@ template<int R, class A> FXI Fx<R> to( A a ) { return Fx<R>::raw( rshift<A::F - 
 template<int R, class A, class B> FXI Fx<R> mul( A a, B b ) { return Fx<R>::raw( rshift<A::F + B::F - R>( i64(a.v) * b.v ) ); }
 template<int R, class A, class B> FXI Fx<R> mul0( A a, B b ) { return Fx<R>::raw( rshift0<A::F + B::F - R>( i64(a.v) * b.v ) ); }
 template<int R, class A> FXI Fx<R> sqr( A a ) { return mul<R>( a, a ); }
-// a/b toward 0; the shifted dividend must fit 63 bits, b != 0
-template<int R, class A, class B> FXI Fx<R> div( A a, B b ) { return Fx<R>::raw( i64(a.v) * (i64(1) << (R + B::F - A::F)) / b.v ); }
-template<int R, class B> FXI Fx<R> inv( B b ) { return Fx<R>::raw( (i64(1) << (R + B::F)) / b.v ); }
+
+// Division: every quotient fits 32 bits, so that x86 can use div r32 (about 26
+// cycles; the 64-bit divide a compiler emits for this takes 40 to 95 on CPUs
+// before Ice Lake).
+INLINE inline u32 udiv( u64 a, u32 b ) {                         // a/b toward 0, for a < b * 2^32
+#if (defined(__x86_64__) || defined(__i386__)) && defined(__GNUC__)
+  u32 q, r; __asm__( "divl %4" : "=a"( q ), "=d"( r ) : "0"( u32( a ) ), "1"( u32( a >> 32 ) ), "rm"( b ) : "cc" ); return q;
+#else
+  return u32( a/b );
+#endif
+}
+template<int R, class B> INLINE inline Fx<R> inv( B b ) {        // 1/b, for 2^(R+F-32) < b < 2^32 (raw)
+  return Fx<R>::raw( udiv( u64( 1 ) << (R + B::F), u32( b.v ) ) );
+}
+template<int R, int F> INLINE inline Fx<R> quot( Fx<F> a, Fx<F> b ) {   // a/b clipped to [-1, 1], b > 0
+  static_assert( R < 32 );
+  const u64 x = u64( abs( a ).v ), y = u64( b.v );
+  const int s = std::max( 32 - std::countl_zero( y ), 0 );       // b to 32 bits
+  const i64 q = x >= y ? i64( 1 ) << R : i64( udiv( (x >> s) << R, u32( y >> s ) ) );
+  return Fx<R>::raw( a.v < 0 ? -q : q );
+}
 
 // --- The three functions of the model -------------------------------------
 // squash( x ) = 1/(1+e^-x) and stretch( p ) = ln( p/(1-p) ) from stgen.cpp's
