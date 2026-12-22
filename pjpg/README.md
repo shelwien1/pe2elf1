@@ -477,6 +477,14 @@ of the round-trip sets one is mozjpeg's (49 bytes fewer), of the 567 small files
 bytes fewer each); the other sets are the same. The binary is 33 KB larger, its time and
 memory the same.
 
+Version 97 names jpegli's Huffman tables, which it optimizes for all the scans that share
+them, and its scan headers: the decompressor counts every scan's symbols before it writes the
+first. The 28 photographs saved by `cjpegli` take 2,168,856 bytes instead of 2,173,535 (110 to
+194 fewer each, a header's 229 bytes 42), twelve of its other settings 1,002,580 instead of
+1,004,104; three of the 478 files of the round-trip sets 13 bytes fewer, three of the small
+files 11; the other sets are the same. Decompressing a jpegli image takes no more instructions
+than before (the second walk over its scans costs less than the header bytes it saves).
+
 The times in the table are those of the release before cut images were recoded (the cut ones
 then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
 the time it takes on the same part of the image whole: the image cut in half about 1.05 times
@@ -969,7 +977,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x60 0x03                       magic, format version 96, level 3 (0x43 with -r)
+"PJPG" 0x61 0x03                       magic, format version 97, level 3 (0x43 with -r)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -996,8 +1004,10 @@ range-coded:
                 27; mozjpeg's and jpegli's quantization tables: version 96),
                 and libjpeg's optimal Huffman tables, named instead (one
                 that ends its segment without its number of symbols: version
-                27), and (version 26) a scan header that is libjpeg's scan
-                script's; an ICC profile's curves and lookup tables as each
+                27; jpegli's for all the scans a table serves: version 97),
+                and (version 26) a scan header that is libjpeg's scan
+                script's (version 97: or jpegli's, but its tables); an ICC
+                profile's curves and lookup tables as each
                 value's difference from its prediction: version 28; a 16-bit
                 grid's after one of its shape and kind with that one's
                 residuals too, a bit whether it is that one: version 61; where FF
@@ -1210,11 +1220,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x60 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x61 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x60 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x61 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1225,7 +1235,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x60 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x61 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1238,8 +1248,8 @@ range-coded:
                                        order; never stored
 ```
 
-`pjpg d` reads version 96 archives and no older: it names an older archive's version and
-stops; version 95's pjpg (commit a0ce8f8) reads version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
+`pjpg d` reads version 97 archives and no older: it names an older archive's version and
+stops; version 96's pjpg (commit 6190fc7) reads version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
 coding, shifted coefficients and nested images, and it has neither of the last two; version 2:
 before cut images; version 3: before lossless images; version 4: before Motion JPEG frames

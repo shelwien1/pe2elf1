@@ -176,6 +176,68 @@ static int jstd_optimal(const u32* f, u8* out) {
       if (codesize[s] == l) out[16 + p++] = (u8)s;
   return p;
 }
+// (version 97) jpegli's optimal table for symbol counts f[256] (its
+// huffman.cc CreateHuffmanTree(), brotli's, over the 256 symbols and a 257th
+// of count 1 that keeps the all-ones code unused): the leaves by count, the
+// larger symbol first among equal counts; two queues, a leaf before a node
+// of the same count; if a code is longer than 16 bits, again with every
+// count raised to at least 1, 3, 7, ... Into out as jstd_optimal() puts its
+// table; the number of symbols (0: none)
+static int jstd_jpegli(const u32* f, u8* out) {
+  u32 cnt[257];
+  int nz = 0;
+  for (int i = 0; i < 256; i++) cnt[i] = f[i], nz += f[i] != 0;
+  if (!nz) return 0;
+  cnt[256] = 1;
+  struct Nd {
+    u64 c;
+    int l, r;  // (a leaf: l -1, r its symbol)
+  };
+  Nd t[2 * 257 + 2];
+  u8 depth[257];
+  int st[2 * 257 + 2], sl[2 * 257 + 2];
+  for (u64 lim = 1;; lim *= 2) {
+    int n = 0;
+    for (int i = 256; i >= 0; i--)
+      if (cnt[i]) t[n++] = Nd{cnt[i] > lim - 1 ? cnt[i] : lim - 1, -1, i};
+    for (int a = 1; a < n; a++) {  // (count ascending, symbol descending)
+      const Nd x = t[a];
+      int b = a - 1;
+      while (b >= 0 && (t[b].c > x.c || (t[b].c == x.c && t[b].r < x.r))) t[b + 1] = t[b], b--;
+      t[b + 1] = x;
+    }
+    for (int i = 0; i < 257; i++) depth[i] = 0;
+    const u64 inf = ~(u64)0 >> 1;
+    int sz = n;
+    t[sz++] = Nd{inf, -1, -1};
+    t[sz++] = Nd{inf, -1, -1};
+    for (int i = 0, j = n + 1, k = n - 1; k; k--) {  // (the parents from n + 1)
+      const int a = t[i].c <= t[j].c ? i++ : j++;
+      const int b = t[i].c <= t[j].c ? i++ : j++;
+      t[sz - 1] = Nd{t[a].c + t[b].c, a, b};
+      t[sz++] = Nd{inf, -1, -1};
+    }
+    int sp = 0, mx = 0;
+    st[sp] = 2 * n - 1, sl[sp++] = 0;
+    while (sp) {
+      sp--;
+      const int q = st[sp], lv = sl[sp];
+      if (t[q].l >= 0)
+        st[sp] = t[q].l, sl[sp++] = lv + 1, st[sp] = t[q].r, sl[sp++] = lv + 1;
+      else
+        depth[t[q].r] = (u8)(lv < 255 ? lv : 255), mx = lv > mx ? lv : mx;
+    }
+    if (mx <= 16) break;
+  }
+  int p = 0;
+  for (int l = 1; l <= 16; l++) {
+    int b = 0;
+    for (int s = 0; s < 256; s++)
+      if (depth[s] == l) out[16 + p++] = (u8)s, b++;
+    out[l - 1] = (u8)b;
+  }
+  return p;
+}
 // what stands in the blob for such a table until the decompressor can make
 // it (coro.inc): n symbols 0..n-1, each with an 8-bit code (n = 256: two of
 // them 9 bits), a table the parser accepts

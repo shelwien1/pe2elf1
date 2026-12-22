@@ -352,12 +352,16 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 96: a DQT table (and one an image takes from a tables-only stream) may
 // be named as mozjpeg's table sets 1 to 8 and jpegli's tables give it
 // (jstd_qnamed(): 201 to 2400 after the IJG library's 1 to 200).
+// 97: a DHT table may be named as jpegli's optimal table (jstd_jpegli())
+// for the symbols of all the scans it serves, those that take it from its
+// slot until the slot's next table; the decompressor counts every scan's
+// symbols before it writes the first (PjCoro::walk_write()).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
 // 84, 85's 85, 86's 86, 87's 87, 88's 88, 89's 89, 90's 90, 91's 91, 92's
-// 92, 93's 93, 94's 94, 95's version 95).
-const u8 kVersion = 96, kVersionMin = 96;
+// 92, 93's 93, 94's 94, 95's 95, 96's version 96).
+const u8 kVersion = 97, kVersionMin = 97;
 const u32 kRstFillMax = 4096;  // (version 27) fill bytes before a restart marker, at most
 const u32 kIccTags = 1024;         // (version 28) the tags of an ICC profile whose elements are read, at most
 const u32 kIccRing = 1 << 16;      // (version 28) the most values of an ICC grid whose predictors' errors are kept (a ring)
@@ -371,6 +375,12 @@ const u8 kSosY[10][5] = {{0, 3, 0, 0, 0x01},   {0, 1, 1, 5, 0x02},   {2, 3, 1, 6
                          {0, 1, 6, 63, 0x02},  {0, 1, 1, 63, 0x21},  {0, 3, 0, 0, 0x10},  {2, 3, 1, 63, 0x10},
                          {1, 2, 1, 63, 0x10},  {0, 1, 1, 63, 0x10}};
 const u8 kSosG[4][3] = {{1, 5, 0x02}, {6, 63, 0x02}, {1, 63, 0x21}, {1, 63, 0x10}};
+// (version 97) jpegli's default scripts (its SetDefaultScanScript()), of
+// progressive levels 2 and 1: each pass's Ss, Se, Ah Al; the first, DC,
+// interleaved when no component is subsampled, the others a scan for each
+// component
+const u8 kSosJ2[5][3] = {{0, 0, 0x00}, {1, 2, 0x00}, {3, 63, 0x02}, {3, 63, 0x21}, {3, 63, 0x10}};
+const u8 kSosJ1[3][3] = {{0, 0, 0x00}, {1, 63, 0x01}, {1, 63, 0x10}};
 // The level byte of a segmented archive (version 14): after the six bytes,
 // the number of segments (4 bytes, little-endian), each one's input and
 // archive lengths (8 bytes each), then their archives, each a whole archive
@@ -831,6 +841,7 @@ static void parser_reset(pjpg* p, uint entropy) {
   p->f_rix = 0, p->rix_n = 0;
   p->gp = nullptr, p->n_gp = 0, p->gp_i = 0, p->t_src = nullptr, p->t_len = 0;
   p->w_gp = nullptr, p->w_ngp = 0;
+  for (uint& o : p->dh_off) o = ~0u;
 }
 
 // The lines a DNL segment gives an image whose frame declares 0 (version
@@ -1011,6 +1022,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   // yet, or more than 4, or a scan header of it not libjpeg's), progressive,
   // and the components' ids
   u8 sf_n, sf_prog, sf_id[4];
+  // (version 97) the frame's largest sampling factors (sf_mh, sf_mv); each
+  // component's DC table in the last jpegli scan header with it (sj_td,
+  // 0xFF none yet)
+  u8 sf_mh, sf_mv, sj_td[4];
   // (version 28) an ICC profile in the blob's APP2 segments (ICC_PROFILE
   // chunks): its bytes so far (icc), the compressor's whole profile (icf);
   // icc_x -1 none yet, 0 coded as bytes, 1 read (its values as residuals
@@ -1065,6 +1080,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   // libjpeg's optimal Huffman tables (jstd_optimal()): compressing, those of
   // the source's scans (found by the verify walk); restoring, the tables the
   // blob holds placeholders of, made when their scan's symbols are counted
+  // (m, version 97: jpegli's for the symbols of all the scans the table
+  // serves, made when every scan's are counted; optf both sides')
   struct OptTab {
     u32 scan;
     u16 n;
@@ -1074,12 +1091,25 @@ struct PjCoro : JModel<f_DEC, LV> {
   struct OptFix {
     u32 scan, off;
     u16 n;
-    u8 tc, th;
+    u8 tc, th, m;
   };
   Buf<OptTab> optt;
   Buf<OptFix> optf;
+  // (version 97) the symbols counted for each of the image's tables (by the
+  // blob offset of its counts, off; its slot, class * 4 + slot) in the
+  // scans that took it, verifying and, if the blob names one as jpegli's,
+  // restoring (dha_add()); dha_cur: the entry of each slot's last table
+  // (~0u none), and kDhaMax the entries, at most
+  struct DhAcc {
+    u32 off, slot;
+    u32 f[256];
+  };
+  static constexpr u32 kDhaMax = 1024;
+  Buf<DhAcc> dha;
+  u32 dha_cur[8];
   Buf<u32> fq;   // a scan's symbol counts, [class][table][symbol]
-  Buf<u8> elog;  // restoring: a scan's end-of-band decisions, from its first pass
+  Buf<u8> elog;  // restoring: a scan's end-of-band decisions, from its first pass (version 97: every scan's, walking twice)
+  Buf<u32> wsc;  // (version 97) walking twice: each scan's restart interval and way of ending blocks, from the first walk
   // Nested images (thumbnails): the holes of an image's blob, where it does
   // not code their bytes (at, in the blob; len; compressing, from: where in
   // the image, and lim: the input's end for its parse, from there; cut: its
@@ -1198,7 +1228,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // Entering a nested one (nest_in()), the state of the image it is inside
   // goes into nlv[nest_d], the state nlv[nest_d] kept (its buffers) comes
   // out; leaving it (nest_out()), back: compressing, the parse (jp); the
-  // blob, ji, optt, optf, gaps, scm, the planes, cut_part, holes and
+  // blob, ji, optt, optf, dha, gaps, scm, the planes, cut_part, holes and
   // npieces. Decompressing, nbuf[nest_d]: the nested image's output.
   static constexpr int kNestDepth = 8;
   struct NestLv {
@@ -1206,6 +1236,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     Buf<u8> blob;
     Buf<OptTab> optt;
     Buf<OptFix> optf;
+    Buf<DhAcc> dha;
     Buf<short> planes[4];
     JInfo ji;
     Buf<pjpg::pj_gap> gaps;
@@ -1233,7 +1264,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     crc = 0;
     jp = jq = nullptr;
     src.Init(), ib.Init(), blob.Init();
-    optt.Init(), optf.Init(), fq.Init(), elog.Init();
+    optt.Init(), optf.Init(), fq.Init(), elog.Init(), dha.Init(), wsc.Init();
     holes.Init(), npieces.Init(), nest_g.Init(), nest_t.Init(), nest_t2.Init();
     gaps.Init(), scm.Init(), gmcu.Init(), gneed.Init(), gsave.Init(), gplain.Init();
     for (auto& g : gdead) g.Init();
@@ -1253,7 +1284,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (auto& p : planes) p.Init();
     for (auto& v : nlv) {
       v.jp = nullptr, v.cut_part = false;
-      v.blob.Init(), v.optt.Init(), v.optf.Init(), v.gaps.Init(), v.scm.Init(), v.holes.Init(), v.npieces.Init();
+      v.blob.Init(), v.optt.Init(), v.optf.Init(), v.dha.Init(), v.gaps.Init(), v.scm.Init(), v.holes.Init(), v.npieces.Init();
       for (auto& p : v.planes) p.Init();
     }
     for (auto& b : nbuf) b.Init();
@@ -1267,7 +1298,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     parser_free(jp), parser_free(jq);
     jp = jq = nullptr;
     src.Quit(), ib.Quit(), blob.Quit();
-    optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit();
+    optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit(), dha.Quit(), wsc.Quit();
     holes.Quit(), npieces.Quit(), nest_g.Quit(), nest_t.Quit(), nest_t2.Quit();
     gaps.Quit(), scm.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
     for (auto& g : gdead) g.Quit();
@@ -1276,7 +1307,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     icc.Quit(), icf.Quit(), icc_tags.Quit(), icc_ce.Quit();
     for (auto& v : nlv) {
       parser_free(v.jp), v.jp = nullptr;
-      v.blob.Quit(), v.optt.Quit(), v.optf.Quit(), v.gaps.Quit(), v.scm.Quit(), v.holes.Quit(), v.npieces.Quit();
+      v.blob.Quit(), v.optt.Quit(), v.optf.Quit(), v.dha.Quit(), v.gaps.Quit(), v.scm.Quit(), v.holes.Quit(), v.npieces.Quit();
       for (auto& p : v.planes) p.Quit();
     }
     for (auto& b : nbuf) b.Quit();
@@ -1308,6 +1339,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   void bt_init() {
     bt_st = 0, bt_sect = kSectHdr, bt_pos = 0, bt_left = 0, tb_at = tb_sum = 0, tb_cnt = false, bt_scan = 0, bt_mark = 0;
     sf_n = sf_prog = 0, memset(sf_id, 0, sizeof sf_id);
+    sf_mh = sf_mv = 0, memset(sj_td, 0xFF, sizeof sj_td);
   }
   INLINE void bt_class(int& sect, int& pos) const {
     if (bt_st < 4)
@@ -1327,7 +1359,8 @@ struct PjCoro : JModel<f_DEC, LV> {
           return;
         }
         if (c == 0xDA) bt_scan++;
-        if (c >= 0xC0 && c <= 0xCF && c != 0xC4 && c != 0xC8 && c != 0xCC) sf_n = 0, memset(sf_id, 0, sizeof sf_id);  // (a frame: its own components)
+        if (c >= 0xC0 && c <= 0xCF && c != 0xC4 && c != 0xC8 && c != 0xCC)  // (a frame: its own components)
+          sf_n = 0, memset(sf_id, 0, sizeof sf_id), sf_mh = sf_mv = 0, memset(sj_td, 0xFF, sizeof sj_td);
         bt_mark = c;
         bt_sect = (c >= 0xE0 && c <= 0xEF) || c == 0xFE ? kSectApp : c == 0xDB ? kSectDqt : c == 0xC4 ? kSectDht : kSectHdr;
         bt_st = 2;
@@ -1346,6 +1379,8 @@ struct PjCoro : JModel<f_DEC, LV> {
         if (bt_mark == 0xC0 || bt_mark == 0xC1 || bt_mark == 0xC2 || bt_mark == 0xC9 || bt_mark == 0xCA) {
           if (bt_pos == 5) sf_n = c <= 4 ? (u8)c : 0, sf_prog = bt_mark == 0xC2 || bt_mark == 0xCA;
           else if (bt_pos >= 6 && (bt_pos - 6) % 3 == 0 && (bt_pos - 6) / 3 < sf_n) sf_id[(bt_pos - 6) / 3] = (u8)c;
+          else if (bt_pos >= 7 && (bt_pos - 7) % 3 == 0 && (bt_pos - 7) / 3 < sf_n)
+            sf_mh = (u8)Max((u32)sf_mh, c >> 4), sf_mv = (u8)Max((u32)sf_mv, c & 15);
         }
         bt_pos++;
         if (!--bt_left) bt_st = 0;
@@ -1416,6 +1451,37 @@ struct PjCoro : JModel<f_DEC, LV> {
     p[q++] = (u8)ss, p[q++] = (u8)se, p[q++] = (u8)(ah << 4 | al);
     return q;
   }
+  // (version 97) the SOS segment jpegli writes as scan k of the blob's frame,
+  // by its default script of level lv (2 or 1; a sequential frame's, 0: one
+  // scan of every component), but for each component's tables, a byte left
+  // 0 at p[4 + 2 * j]: jpegli's DC table of the component and AC table of
+  // the scan's context, as it clusters them. Its length, 0 if the script
+  // has no scan k; c0 the scan's first component
+  int sos_jli(int lv, u32 k, u8* p, u32& c0) const {
+    const u32 n = sf_n;
+    u32 cn = n, ss = 0, se = 63, a = 0;
+    c0 = 0;
+    if (!n || (lv == 0) != !sf_prog) return 0;
+    if (lv == 0) {
+      if (k) return 0;
+    } else {
+      const u8(*g)[3] = lv == 2 ? kSosJ2 : kSosJ1;
+      const u32 np = lv == 2 ? 5 : 3, dc = sf_mh == 1 && sf_mv == 1 ? 1 : n;  // (the DC pass's scans)
+      if (k >= dc + (np - 1) * n) return 0;
+      u32 pass = 0;
+      if (k < dc)
+        c0 = dc == 1 ? 0 : k, cn = dc == 1 ? n : k + 1;
+      else
+        pass = 1 + (k - dc) / n, c0 = (k - dc) % n, cn = c0 + 1;
+      ss = g[pass][0], se = g[pass][1], a = g[pass][2];
+    }
+    const u32 ns = cn - c0, len = 6 + 2 * ns;
+    int q = 0;
+    p[q++] = (u8)(len >> 8), p[q++] = (u8)len, p[q++] = (u8)ns;
+    for (u32 c = c0; c < cn; c++) p[q++] = sf_id[c], p[q++] = 0;
+    p[q++] = (u8)ss, p[q++] = (u8)se, p[q++] = (u8)a;
+    return q;
+  }
   // (version 79) a byte of those -r writes to RAW (route; else, or without
   // -r, coded by bin as byte() codes it): appended to RAW, or the next of
   // the run's share read, and seen by the models as a known byte
@@ -1444,15 +1510,21 @@ struct PjCoro : JModel<f_DEC, LV> {
   // table at which quality (16-bit values too, version 27); or that a
   // Huffman table is libjpeg's optimal one for the next scan, and how many
   // symbols it has (version 27: or that it fills the rest of its segment,
-  // the number then implied). Those bytes are not
-  // coded: the decompressor fills in a standard table at once, an optimal
-  // one when it has counted the scan's symbols (walk_write()); until then
-  // both sides' models see a placeholder. After an SOS marker (version 26),
-  // ctl says whether its segment is the one libjpeg writes for that scan
-  // (sos_std(), by which rule), and if so its bytes are not coded either.
+  // the number then implied; version 97: or that it is jpegli's optimal
+  // table, jstd_jpegli(), for the symbols of every scan that takes it from
+  // its slot). Those bytes are not coded: the decompressor fills in a
+  // standard table at once, an optimal one when it has counted the scan's
+  // symbols, a jpegli one every scan's (walk_write()); until then both
+  // sides' models see a placeholder. After an SOS marker (version 26), ctl
+  // says whether its segment is the one libjpeg writes for that scan
+  // (sos_std(), by which rule; version 97: or jpegli's, sos_jli(), but its
+  // tables, each coded as its AC table and whether its DC table is the
+  // component's in its scan before), and if so its bytes are not coded
+  // either.
   void code_blob(size_t n) {
     bt_init();
-    if (!ENC) blob.resize(n), optf.clear();  // (this blob's placeholders: one image's)
+    if (!ENC) blob.resize(n);
+    optf.clear();  // (this blob's placeholders: one image's)
     hole_i = 0, nest_cn = nest_pi = 0, nest_he = 0;
     alignas(8) u8 qt[128];
     icc.clear(), icc_tags.clear();
@@ -1515,22 +1587,48 @@ struct PjCoro : JModel<f_DEC, LV> {
         nest_here(i, n, true);
         continue;
       }
-      if (c == 0xDA && bt_st == 2 && sf_n) {  // (an SOS: libjpeg's, by one of 3 rules)
-        alignas(8) u8 ps[3][16];
-        int pl[3];
+      if (c == 0xDA && bt_st == 2 && sf_n) {  // (an SOS: libjpeg's, by one of 3 rules; version 97: jpegli's, by one of 2)
+        alignas(8) u8 ps[5][16];
+        int pl[5];
+        u32 jc[2];  // (jpegli's: the scan's first component)
         for (int k = 0; k < 3; k++) pl[k] = sos_std(k == 0 ? 0 : 1, k == 1, bt_scan - 1, ps[k]);
-        if (pl[0] || pl[1] || pl[2]) {
+        for (int k = 0; k < 2; k++) pl[3 + k] = sos_jli(!sf_prog ? (k ? -1 : 0) : 2 - k, bt_scan - 1, ps[3 + k], jc[k]);
+        if (pl[0] || pl[1] || pl[2] || pl[3] || pl[4]) {
           i64 v = 0;
-          if (ENC)
+          if (ENC) {
             for (int k = 0; k < 3 && !v; k++)
               if (pl[k] && n - i >= (size_t)pl[k] && !memcmp(&blob[i], ps[k], (size_t)pl[k])) v = k + 1;
+            for (int k = 3; k < 5 && !v; k++) {  // (all but the tables' bytes, each a DC and an AC table of 0 to 3)
+              bool ok = pl[k] && n - i >= (size_t)pl[k];
+              for (int q = 0; q < pl[k] && ok; q++) ok = q >= 4 && q < pl[k] - 3 && !(q & 1) ? !(blob[i + q] & 0xCC) : blob[i + q] == ps[k][q];
+              if (ok) v = k + 1;
+            }
+          }
           v = this->ctl(kCtlSos, v);
-          if (v < 0 || v > 3 || (v && (!pl[v - 1] || n - i < (size_t)pl[v - 1])))
+          if (v < 0 || v > 5 || (v && (!pl[v - 1] || n - i < (size_t)pl[v - 1])))
             err_raise("corrupt stream: a scan header choice %lld", (long long)v);
-          if (v)
-            for (int k = 0; k < pl[v - 1]; k++) blob_known(i++, ps[v - 1][k]);
-          else
+          if (!v)
             sf_n = 0;  // (none of its scans after one that is not)
+          else if (v <= 3)
+            for (int k = 0; k < pl[v - 1]; k++) blob_known(i++, ps[v - 1][k]);
+          else {  // (each table byte: the AC table, and whether the DC table is the component's in its scan before, else it)
+            const u8* t = ps[v - 1];
+            const int len = pl[v - 1];
+            for (int q = 0; q < len; q++) {
+              u32 b = t[q];
+              if (q >= 4 && q < len - 3 && !(q & 1)) {
+                const u32 cc = jc[v - 4] + (u32)(q - 4) / 2;
+                const u32 e = sj_td[cc] != 0xFF ? sj_td[cc] : cc ? 1 : 0;
+                i64 w = 0;
+                if (ENC) b = blob[i], w = (b & 3) + ((b >> 4) == e ? 0 : 4 * (1 + (b >> 4)));
+                w = this->ctl(kCtlSosT, w);
+                if (w < 0 || w > 19) err_raise("corrupt stream: a scan header's tables %lld", (long long)w);
+                b = (u32)(w < 4 ? e : w / 4 - 1) << 4 | (u32)(w & 3);
+                sj_td[cc] = (u8)(b >> 4);
+              }
+              blob_known(i++, b);
+            }
+          }
           continue;
         }
       }
@@ -1540,7 +1638,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         u32 tc = c >> 4, th = c & 15;
         if (tc > 1 || th > 3 || room < 17) continue;
         const jstd_huff* h = jstd_huffs[tc];
-        const OptTab* o = nullptr;
+        int on = 0;  // (compressing: the optimal table's symbols)
         i64 v = 0;
         if (ENC) {
           for (int b = 0; b < 2 && !v; b++)
@@ -1548,11 +1646,18 @@ struct PjCoro : JModel<f_DEC, LV> {
           for (size_t k = 0; k < optt.size() && !v; k++) {
             const OptTab& t = optt[k];
             if (t.scan == bt_scan && t.tc == tc && t.th == th) {
-              if (room >= 16 + (size_t)t.n && !memcmp(&blob[i], t.b, 16 + (size_t)t.n)) v = 3, o = &t;
-              if (v == 3 && bt_left <= n - i && 16 + (size_t)t.n == bt_left) v = 4;  // (the rest of its segment)
+              if (room >= 16 + (size_t)t.n && !memcmp(&blob[i], t.b, 16 + (size_t)t.n)) v = 3, on = t.n;
               break;
             }
           }
+          for (size_t k = 0; k < dha.size() && !v; k++)  // (version 97: jpegli's for the scans it serves)
+            if (dha[k].off == i && dha[k].slot == tc * 4 + th) {
+              u8 t[16 + 256];
+              const int m = jstd_jpegli(dha[k].f, t);
+              if (m && room >= 16 + (size_t)m && !memcmp(&blob[i], t, 16 + (size_t)m)) v = 5, on = m;
+              break;
+            }
+          if (v >= 3 && bt_left <= n - i && 16 + (size_t)on == bt_left) v++;  // (the rest of its segment)
         }
         v = this->ctl(kCtlDht, v);
         if (!v) continue;
@@ -1560,13 +1665,13 @@ struct PjCoro : JModel<f_DEC, LV> {
           const jstd_huff& t = h[v - 1];
           if (room < (size_t)t.n) err_raise("corrupt stream: a standard Huffman table past its segment");
           for (int k = 0; k < t.n; k++) blob_known(i++, t.p[k]);
-        } else if (v == 3 || v == 4) {
-          i64 sn = v == 4 ? (bt_left <= n - i ? (i64)bt_left - 16 : 0) : this->ctl(kCtlHufN, ENC ? (i64)o->n - 1 : 0) + 1;
+        } else if (v <= 6) {
+          i64 sn = !(v & 1) ? (bt_left <= n - i ? (i64)bt_left - 16 : 0) : this->ctl(kCtlHufN, ENC ? (i64)on - 1 : 0) + 1;
           if (sn < 1 || sn > (tc ? 256 : 16) || room < 16 + (size_t)sn)
             err_raise("corrupt stream: an optimal Huffman table of %lld symbols", (long long)sn);
           u8 ph[16 + 256];
           jstd_placeholder((int)sn, ph);
-          if (!ENC) optf.push_back(OptFix{bt_scan, (u32)i, (u16)sn, (u8)tc, (u8)th});
+          optf.push_back(OptFix{bt_scan, (u32)i, (u16)sn, (u8)tc, (u8)th, (u8)(v >= 5)});
           for (int k = 0; k < 16 + (int)sn; k++) blob_known(i++, ph[k]);
         } else
           err_raise("corrupt stream: a Huffman table choice %lld", (long long)v);
@@ -3167,13 +3272,39 @@ struct PjCoro : JModel<f_DEC, LV> {
     sink->append(p, n);
   }
 
+  // (version 97) after a scan's symbols are counted (fq): each slot's added
+  // to those of the table the parser last defined in it (jq->dh_off), into
+  // a new entry when that is another table than the scan before's, while
+  // there are fewer than kDhaMax
+  void dha_add() {
+    for (u32 s = 0; s < 8; s++) {
+      const u32 off = jq->dh_off[s];
+      if (off == ~0u) continue;
+      u32 x = dha_cur[s];
+      if (x == ~0u || dha[x].off != off) {
+        dha_cur[s] = x = ~0u;
+        if (dha.size() >= kDhaMax) continue;
+        dha.resize(dha.size() + 1);
+        dha.back().off = off, dha.back().slot = s;
+        dha_cur[s] = x = (u32)dha.size() - 1;
+      }
+      const u32* q = fq.data() + s * 256;
+      u32* f = dha[x].f;
+      for (int i = 0; i < 256; i++) f[i] += q[i];
+    }
+  }
+
   // The second walk: the scans written from the planes. Verify compares the
   // whole image (blob and scans) with the source at sp, and finds the scans'
-  // optimal Huffman tables (optt); code codes the side information and
-  // tails, restore writes the image, making the optimal tables the blob
-  // holds placeholders of (optf) before the scan they serve. Verify's
-  // answer: the image regenerated exactly, and the side log was read to its
-  // end.
+  // optimal Huffman tables (optt; dha the symbols of each table's scans);
+  // code codes the side information and tails, restore writes the image,
+  // making the optimal tables the blob holds placeholders of (optf) before
+  // the scan they serve. Verify's answer: the image regenerated exactly,
+  // and the side log was read to its end. (Version 97) code and restore
+  // walk an image that names a table as jpegli's for the scans it serves
+  // twice: 1, every scan's first pass (and its choices of restart interval
+  // and block ends), restore counting its symbols; then the tables made; 2,
+  // every scan's second pass. Else once (0), each scan's two passes
   template <int M>
   bool walk_write(const u8* sp, size_t sn) {
     Host<M> h;
@@ -3181,8 +3312,13 @@ struct PjCoro : JModel<f_DEC, LV> {
     h.lg = M == kHostRestore ? nullptr : jp->slog;
     h.li = 0, h.ln = 0, h.tail_end = 0, h.sk = 0, h.rf = -1, h.ph = 0, h.ei = 0, h.k = 0, h.cm = 0;
     if (M == kHostVerify) optt.clear(), w_bad_at = 0, w_bad_k = ~0u, w_bad_m = 0, gap_raw = tail_raw = 0;
-    size_t gi = 0;   // the next gap
-    size_t fix = 0;  // restore: the next of optf
+    bool two = false;
+    if (M != kHostVerify)
+      for (size_t i = 0; i < optf.size() && !two; i++) two = optf[i].m != 0;
+    if (M == kHostVerify || (M == kHostRestore && two)) {
+      dha.clear();
+      for (u32& x : dha_cur) x = ~0u;
+    }
     int rixf = -1;   // (version 52) code, restore: whether a scan's restart interval is not its DRI's (-1: not yet coded, at the first scan with one)
     int zmf = -1;    // (version 81) code, restore: whether a sequential scan's blocks end their zeros other than libjpeg's (-1: not yet coded, at the first such scan)
     for (int c = 0; c < ji.nc; c++) {
@@ -3190,161 +3326,200 @@ struct PjCoro : JModel<f_DEC, LV> {
       jq->cpw[c] = (uint)ji.pw[c], jq->cph[c] = (uint)ji.ph[c];
     }
     jq->cap_own = 0;
-    jq_start();
-    size_t bp = 0;  // the blob's bytes written (restore) or compared
-    uint k = 0;     // the scan
-    for (;;) {
-      uint r = jq->coro_call(jq);
-      size_t at = (size_t)jq->at();
-      if (at > blob.size() || at < bp) return false;
-      // the blob up to here (restore: once its tables are made)
-      size_t b0 = bp;
-      if (M == kHostVerify) {
-        if (h.si + (at - bp) > sn || memcmp(sp + h.si, blob.data() + bp, at - bp)) return false;
-        h.si += at - bp;
-      } else if (M == kHostCode)
-        h.si += at - bp;
-      bp = at;
-      if (r != PJPG_SCAN) {
-        if (M == kHostRestore) {
-          if (fix != optf.size()) err_raise("corrupt stream: an optimal Huffman table no scan follows");
-          outn(blob.data() + b0, at - b0);
-        }
-        if (r != PJPG_QUIT || bp != blob.size()) return false;
-        break;
-      }
-      const pjpg& p = *jq;
-      h.sk = !p.progressive_mode ? 0 : p.Ss == 0 ? 1 + (p.Ah != 0) : 3 + (p.Ah != 0);
-      bool cs = cut_part && at == blob.size();  // the cut scan: the blob ends with its SOS
-      if (M != kHostRestore) {
-        if (k >= jp->n_spans) return false;
-        const pjpg::pj_span& s = jp->spans[k];
-        h.li = s.log_beg;
-        h.ln = k + 1 < jp->n_spans ? jp->spans[k + 1].log_beg : jp->slog_n;
-        h.tail_end = (size_t)s.end;
-        if (h.si != (size_t)s.pos) return false;
-        if (cs != (s.cut != 0) || (cs && s.cut_mcus != ji.cut_mcus)) return false;
-      }
-      jq->w_cut = cs ? (uint)ji.cut_mcus + 1 : 0;
-      // (version 52) the scan's restart interval: the DRI's, or the one its
-      // markers follow (rix_check()); one decision for the image, at its
-      // first scan with one, whether any scan's is not its DRI's (code: the
-      // spans'), and if so each such scan's (0: the DRI's)
-      const uint ri0 = jq->restart_interval;
-      if (ri0 && !p.arith_code && !p.sof_lossless && !p.sof_ls) {
-        uint ri = M == kHostRestore ? ri0 : jp->spans[k].ri;
-        if (M != kHostVerify) {
-          if (rixf < 0) {
-            i64 v = 0;
-            if (M == kHostCode)
-              for (uint i = 0; i < jp->n_spans && !v; i++) v = jp->spans[i].rix != 0;
-            v = this->ctl(kCtlRix, v);
-            if (v < 0 || v > 1) err_raise("corrupt stream: a choice of restart intervals %lld", (long long)v);
-            rixf = (int)v;
+    uint k = 0;  // the scan
+    for (int wk = two; wk <= 2 * two; wk++) {
+      size_t gi = 0;   // the next gap
+      size_t fix = 0;  // restore: the next of optf
+      size_t bp = 0;   // the blob's bytes written (restore) or compared
+      h.si = 0, h.ei = 0, k = 0;
+      if (wk == 1) elog.clear(), wsc.clear();
+      jq_start();
+      for (;;) {
+        uint r = jq->coro_call(jq);
+        size_t at = (size_t)jq->at();
+        if (at > blob.size() || at < bp) return false;
+        // the blob up to here (restore: once its tables are made)
+        size_t b0 = bp;
+        if (M == kHostVerify) {
+          if (h.si + (at - bp) > sn || memcmp(sp + h.si, blob.data() + bp, at - bp)) return false;
+          h.si += at - bp;
+        } else if (M == kHostCode)
+          h.si += at - bp;
+        bp = at;
+        if (r != PJPG_SCAN) {
+          if (M == kHostRestore) {
+            if (wk < 2 && fix != optf.size()) err_raise("corrupt stream: an optimal Huffman table no scan follows");
+            if (wk != 1) outn(blob.data() + b0, at - b0);
           }
-          if (rixf) {
-            i64 v = this->ctl(kCtlRixV, ri == ri0 ? 0 : (i64)ri);
-            if (v < 0 || v > 65535) err_raise("corrupt stream: a restart interval of %lld", (long long)v);
-            ri = v ? (uint)v : ri0;
-          } else if (ri != ri0)
-            err_raise("internal: a scan's restart interval not coded");
+          if (r != PJPG_QUIT || bp != blob.size()) return false;
+          break;
         }
-        jq->restart_interval = ri;
-      }
-      // (version 81) how a sequential Huffman scan's blocks end their zeros
-      // (entropy.inc's zr_fits(), jwrite.inc's w_zm): one decision for the
-      // image, at its first such scan, whether any scan's are not libjpeg's
-      // (code: the spans'), and if so each such scan's way
-      jq->w_zm = 0;
-      if (!p.progressive_mode && !p.arith_code && !p.sof_lossless && !p.sof_ls) {
-        uint zm = M == kHostRestore ? 0 : jp->spans[k].zm;
-        if (zm > 2) zm = 0;
-        if (M != kHostVerify) {
-          if (zmf < 0) {
-            i64 v = 0;
-            if (M == kHostCode)
-              for (uint i = 0; i < jp->n_spans && !v; i++) v = jp->spans[i].zm == 1 || jp->spans[i].zm == 2;
-            v = this->ctl(kCtlZrl, v);
-            if (v < 0 || v > 1) err_raise("corrupt stream: a choice of block ends %lld", (long long)v);
-            zmf = (int)v;
+        const pjpg& p = *jq;
+        h.sk = !p.progressive_mode ? 0 : p.Ss == 0 ? 1 + (p.Ah != 0) : 3 + (p.Ah != 0);
+        bool cs = cut_part && at == blob.size();  // the cut scan: the blob ends with its SOS
+        if (M != kHostRestore) {
+          if (k >= jp->n_spans) return false;
+          const pjpg::pj_span& s = jp->spans[k];
+          h.li = s.log_beg;
+          h.ln = k + 1 < jp->n_spans ? jp->spans[k + 1].log_beg : jp->slog_n;
+          h.tail_end = (size_t)s.end;
+          if (wk != 1 && h.si != (size_t)s.pos) return false;  // (walk 1 writes no byte)
+          if (cs != (s.cut != 0) || (cs && s.cut_mcus != ji.cut_mcus)) return false;
+        }
+        jq->w_cut = cs ? (uint)ji.cut_mcus + 1 : 0;
+        const uint ri0 = jq->restart_interval;
+        if (wk == 2) {  // (the choices walk 1 made)
+          if (2 * (size_t)k + 1 >= wsc.size()) err_raise("internal: a scan the first walk did not see");
+          jq->restart_interval = wsc[2 * k], jq->w_zm = wsc[2 * k + 1];
+        } else {
+          // (version 52) the scan's restart interval: the DRI's, or the one
+          // its markers follow (rix_check()); one decision for the image, at
+          // its first scan with one, whether any scan's is not its DRI's
+          // (code: the spans'), and if so each such scan's (0: the DRI's)
+          if (ri0 && !p.arith_code && !p.sof_lossless && !p.sof_ls) {
+            uint ri = M == kHostRestore ? ri0 : jp->spans[k].ri;
+            if (M != kHostVerify) {
+              if (rixf < 0) {
+                i64 v = 0;
+                if (M == kHostCode)
+                  for (uint i = 0; i < jp->n_spans && !v; i++) v = jp->spans[i].rix != 0;
+                v = this->ctl(kCtlRix, v);
+                if (v < 0 || v > 1) err_raise("corrupt stream: a choice of restart intervals %lld", (long long)v);
+                rixf = (int)v;
+              }
+              if (rixf) {
+                i64 v = this->ctl(kCtlRixV, ri == ri0 ? 0 : (i64)ri);
+                if (v < 0 || v > 65535) err_raise("corrupt stream: a restart interval of %lld", (long long)v);
+                ri = v ? (uint)v : ri0;
+              } else if (ri != ri0)
+                err_raise("internal: a scan's restart interval not coded");
+            }
+            jq->restart_interval = ri;
           }
-          if (zmf) {
-            i64 v = this->ctl(kCtlZrlM, zm);
-            if (v < 0 || v > 2) err_raise("corrupt stream: a way of ending blocks %lld", (long long)v);
-            zm = (uint)v;
-          } else if (zm)
-            err_raise("internal: a scan's block ends not coded");
+          // (version 81) how a sequential Huffman scan's blocks end their
+          // zeros (entropy.inc's zr_fits(), jwrite.inc's w_zm): one decision
+          // for the image, at its first such scan, whether any scan's are
+          // not libjpeg's (code: the spans'), and if so each such scan's way
+          jq->w_zm = 0;
+          if (!p.progressive_mode && !p.arith_code && !p.sof_lossless && !p.sof_ls) {
+            uint zm = M == kHostRestore ? 0 : jp->spans[k].zm;
+            if (zm > 2) zm = 0;
+            if (M != kHostVerify) {
+              if (zmf < 0) {
+                i64 v = 0;
+                if (M == kHostCode)
+                  for (uint i = 0; i < jp->n_spans && !v; i++) v = jp->spans[i].zm == 1 || jp->spans[i].zm == 2;
+                v = this->ctl(kCtlZrl, v);
+                if (v < 0 || v > 1) err_raise("corrupt stream: a choice of block ends %lld", (long long)v);
+                zmf = (int)v;
+              }
+              if (zmf) {
+                i64 v = this->ctl(kCtlZrlM, zm);
+                if (v < 0 || v > 2) err_raise("corrupt stream: a way of ending blocks %lld", (long long)v);
+                zm = (uint)v;
+              } else if (zm)
+                err_raise("internal: a scan's block ends not coded");
+            }
+            jq->w_zm = zm;
+          }
+          if (wk == 1) wsc.push_back(jq->restart_interval), wsc.push_back(jq->w_zm);
         }
-        jq->w_zm = zm;
-      }
-      // the scan's gaps
-      h.k = k, h.cm = 0;
-      jq->w_gp = gaps.data() + gi, jq->w_ngp = 0;
-      while (gi < gaps.size() && gaps[gi].k == k) gi++, jq->w_ngp++;
-      if (M == kHostVerify) {  // and the scan's symbols counted
-        fq.resize(2 * 4 * 256);
-        memset(fq.data(), 0, fq.size() * sizeof(u32));
-        jq->w_fq = fq.data();
-      } else {  // pass 1
-        size_t si0 = h.si;
-        uint li0 = h.li;
-        h.ph = 1;
-        if (M == kHostRestore) {
-          elog.clear();
+        // the scan's gaps
+        h.k = k, h.cm = 0;
+        jq->w_gp = gaps.data() + gi, jq->w_ngp = 0;
+        while (gi < gaps.size() && gaps[gi].k == k) gi++, jq->w_ngp++;
+        if (M == kHostVerify) {  // and the scan's symbols counted
           fq.resize(2 * 4 * 256);
           memset(fq.data(), 0, fq.size() * sizeof(u32));
-          jq->w_fq = fq.data(), jq->w_cnt_only = 1;
-        }
-        uint ok = jq->enc_scan(h);
-        jq->w_fq = nullptr, jq->w_cnt_only = 0;
-        if (!ok || h.bad) {
-          if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
-          return false;
-        }
-        h.si = si0, h.li = li0, h.ph = 2, h.ei = 0;
-        if (M == kHostRestore) {
-          bool any = false;
-          for (; fix < optf.size() && optf[fix].scan <= k; fix++) {
-            const OptFix& f = optf[fix];
-            u8 t[16 + 256];
-            int n = f.scan == k ? jstd_optimal(fq.data() + (f.tc * 4 + f.th) * 256, t) : 0;
-            if (n != f.n) err_raise("corrupt stream: an optimal Huffman table that is not");
-            memcpy(blob.data() + f.off, t, 16 + (size_t)n);
-            JHUFF_TBL& ht = f.tc ? jq->ac_huff_tbl_ptrs[f.th] : jq->dc_huff_tbl_ptrs[f.th];
-            ht.bits[0] = 0;
-            for (int l = 0; l < 16; l++) ht.bits[l + 1] = t[l];
-            memcpy(ht.huffval, t + 16, (size_t)n);
-            any = true;
+          jq->w_fq = fq.data();
+        } else if (wk < 2) {  // pass 1
+          size_t si0 = h.si;
+          uint li0 = h.li;
+          h.ph = 1;
+          if (M == kHostRestore) {
+            if (!wk) elog.clear();
+            fq.resize(2 * 4 * 256);
+            memset(fq.data(), 0, fq.size() * sizeof(u32));
+            jq->w_fq = fq.data(), jq->w_cnt_only = 1;
           }
-          if (any && !jq->scan_tables_ready()) err_raise("corrupt stream: an optimal Huffman table that is not");
-          outn(blob.data() + b0, at - b0);
+          uint ok = jq->enc_scan(h);
+          jq->w_fq = nullptr, jq->w_cnt_only = 0;
+          if (!ok || h.bad) {
+            if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
+            return false;
+          }
+          h.si = si0, h.li = li0, h.ph = 2;
+          if (!wk) h.ei = 0;
+          if (M == kHostRestore) {
+            bool any = false;
+            for (; fix < optf.size() && optf[fix].scan <= k; fix++) {
+              const OptFix& f = optf[fix];
+              if (f.m) continue;  // (made when every scan's symbols are counted)
+              u8 t[16 + 256];
+              int n = f.scan == k ? jstd_optimal(fq.data() + (f.tc * 4 + f.th) * 256, t) : 0;
+              if (n != f.n) err_raise("corrupt stream: an optimal Huffman table that is not");
+              memcpy(blob.data() + f.off, t, 16 + (size_t)n);
+              if (wk) continue;  // (walk 2's parse takes it)
+              JHUFF_TBL& ht = f.tc ? jq->ac_huff_tbl_ptrs[f.th] : jq->dc_huff_tbl_ptrs[f.th];
+              ht.bits[0] = 0;
+              for (int l = 0; l < 16; l++) ht.bits[l + 1] = t[l];
+              memcpy(ht.huffval, t + 16, (size_t)n);
+              any = true;
+            }
+            if (wk)
+              dha_add();
+            else {
+              if (any && !jq->scan_tables_ready()) err_raise("corrupt stream: an optimal Huffman table that is not");
+              outn(blob.data() + b0, at - b0);
+            }
+          }
+        } else {  // (walk 2: pass 2 as walk 1 left it)
+          h.ph = 2;
+          if (M == kHostRestore) outn(blob.data() + b0, at - b0);
         }
+        if (wk != 1) {
+          if (!jq->enc_scan(h) || h.bad) {
+            if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
+            if (M == kHostVerify && !h.bad) w_bad_at = h.si, w_bad_k = k, w_bad_m = h.cm;  // (the bytes written so far were the source's)
+            return false;
+          }
+          if (M == kHostVerify) {
+            jq->w_fq = nullptr;
+            dha_add();
+            for (u32 tc = 0; tc < 2; tc++)
+              for (u32 th = 0; th < 4; th++) {
+                OptTab t;
+                t.scan = k, t.tc = (u8)tc, t.th = (u8)th;
+                int n = jstd_optimal(fq.data() + (tc * 4 + th) * 256, t.b);
+                if (n) t.n = (u16)n, optt.push_back(t);
+              }
+          }
+          if (M != kHostRestore && h.li != h.ln) {
+            if (M == kHostVerify) w_bad_at = h.si, w_bad_k = k, w_bad_m = h.cm;
+            return false;
+          }
+        }
+        jq->restart_interval = ri0;
+        k++;
       }
-      if (!jq->enc_scan(h) || h.bad) {
-        if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
-        if (M == kHostVerify && !h.bad) w_bad_at = h.si, w_bad_k = k, w_bad_m = h.cm;  // (the bytes written so far were the source's)
+      if (gi != gaps.size()) {  // (a gap past the last scan)
+        if (M == kHostRestore) err_raise("corrupt stream: a gap in no scan");
         return false;
       }
-      if (M == kHostVerify) {
-        jq->w_fq = nullptr;
-        for (u32 tc = 0; tc < 2; tc++)
-          for (u32 th = 0; th < 4; th++) {
-            OptTab t;
-            t.scan = k, t.tc = (u8)tc, t.th = (u8)th;
-            int n = jstd_optimal(fq.data() + (tc * 4 + th) * 256, t.b);
-            if (n) t.n = (u16)n, optt.push_back(t);
-          }
-      }
-      if (M != kHostRestore && h.li != h.ln) {
-        if (M == kHostVerify) w_bad_at = h.si, w_bad_k = k, w_bad_m = h.cm;
-        return false;
-      }
-      jq->restart_interval = ri0;
-      k++;
-    }
-    if (gi != gaps.size()) {  // (a gap past the last scan)
-      if (M == kHostRestore) err_raise("corrupt stream: a gap in no scan");
-      return false;
+      if (M == kHostRestore && wk == 1)  // (version 97) the tables jpegli's for the scans they serve
+        for (size_t i = 0; i < optf.size(); i++) {
+          const OptFix& f = optf[i];
+          if (!f.m) continue;
+          u8 t[16 + 256];
+          int n = 0;
+          for (size_t j = 0; j < dha.size(); j++)
+            if (dha[j].off == f.off && dha[j].slot == f.tc * 4u + f.th) {
+              n = jstd_jpegli(dha[j].f, t);
+              break;
+            }
+          if (n != f.n) err_raise("corrupt stream: an optimal Huffman table that is not");
+          memcpy(blob.data() + f.off, t, 16 + (size_t)n);
+        }
     }
     if (M == kHostRestore) return true;
     return k == jp->n_spans && h.si == sn;
@@ -4691,7 +4866,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     JInfo t = ji;
     ji = o.ji, o.ji = t;
-    blob.swap(o.blob), optt.swap(o.optt), optf.swap(o.optf), gaps.swap(o.gaps), scm.swap(o.scm), holes.swap(o.holes), npieces.swap(o.npieces);
+    blob.swap(o.blob), optt.swap(o.optt), optf.swap(o.optf), dha.swap(o.dha), gaps.swap(o.gaps), scm.swap(o.scm), holes.swap(o.holes), npieces.swap(o.npieces);
     for (int c = 0; c < 4; c++) planes[c].swap(o.planes[c]);
     const bool b = cut_part;
     cut_part = o.cut_part, o.cut_part = b;

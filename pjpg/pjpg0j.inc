@@ -359,6 +359,8 @@ state=&&m62;return; m62:     icc_num = coro2_c;
 }
 uint index;
 uint count;
+uint dh_off[8];
+uint dh_at;
 void pa_DHT( void ) { if_e1( state!=0 ) goto *state;
 
   while(1) {
@@ -367,6 +369,7 @@ void pa_DHT( void ) { if_e1( state!=0 ) goto *state;
       break;
     }
 state=&&m63;return; m63:     index = coro2_c;
+    dh_at = uint( tag_at() );
     pf( "Define Huffman Table 0x%02x\n", index );
     if( (index&15)>=4 ) { pjpg_err( E_BADDHT, "Huffman table index >= 4" ); goto coro_done; }
     if( (index>>4)>=2 ) { pjpg_err( E_BADDHT, "Huffman table class > 1" ); goto coro_done; }
@@ -385,6 +388,7 @@ state=&&m64;return; m64:         ((index & 0x10) ? ac_huff_tbl_ptrs : dc_huff_tb
 state=&&m65;return; m65:       ((index & 0x10) ? ac_huff_tbl_ptrs : dc_huff_tbl_ptrs)[index&15].huffval[i] = coro2_c;
     }
     ((index & 0x10) ? ac_huff_tbl_ptrs : dc_huff_tbl_ptrs)[index&15].sent_table = 1;
+    dh_off[ (index>>4)*4 + (index&15) ] = dh_at;
   }
   coro_done: state=0;
 }

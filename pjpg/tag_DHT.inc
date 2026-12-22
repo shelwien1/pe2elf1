@@ -2,6 +2,11 @@
 //uint i;
 uint index;
 uint count;
+// (pjpg, version 97) where each table slot's table was last defined in the
+// input, the offset of its 16 counts ([class * 4 + slot]; ~0u none yet),
+// and that of the table being read
+uint dh_off[8];
+uint dh_at;
 
 void pa_DHT( void ) { CORO_START;
 
@@ -13,6 +18,7 @@ void pa_DHT( void ) { CORO_START;
     }
 
     index = coro2_get(); 
+    dh_at = uint( tag_at() );
     pf( "Define Huffman Table 0x%02x\n", index );
 
     // Tc (high nibble) selects DC/AC, Th (low nibble) the table slot.
@@ -47,6 +53,7 @@ void pa_DHT( void ) { CORO_START;
     }
 
     h[index&15].sent_table = 1;
+    dh_off[ (index>>4)*4 + (index&15) ] = dh_at;
 
     #undef h
   }
