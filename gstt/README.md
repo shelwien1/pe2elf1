@@ -224,10 +224,17 @@ windows.
       column count.
     - Bit 1, binary: sparse contexts (bytes 2+3, 2+4, 1+3, 4+8, 2, 3).
     - Bit 2: a third weight set, selected by the previous byte.
-    - Bit 3: a third APM under an order-2 hash, with the APMs weighted 3/4
-      in the final probability. The mixer's rate drops from 0.020 to 0.010
-      (0.015 with bit 1). With bit 1 the APMs adapt at 1/64 rather than
-      1/128.
+    - Bit 3:
+      - Hashed contexts indexed per bit node rather than by 256-entry slots
+        per context. A 2^22-entry table held only 16K contexts before, so
+        orders 4 and 6 collided heavily: −0.5% on book1.
+      - The tables share 2^26 entries (256 MB).
+      - A second match model on 8-byte contexts (the first uses 5), and with
+        bit 1 a third on 2-byte contexts.
+      - A third APM under an order-2 hash, with the APMs weighted 3/4 in the
+        final probability.
+      - The mixer's rate drops from 0.020 to 0.010 (0.015 with bit 1). With
+        bit 1 the APMs adapt at 1/64 rather than 1/128.
     - Set 0 is the original coder, and older archives use it.
   - At step t every lane predicts with the tables as they were after step
     t−1. The updates of step t are applied afterwards, in lane order, with
@@ -371,6 +378,55 @@ Reference points that cannot be stored as they are:
 - **Adaptive stage alone:** with a flat network distribution it codes
   195,783 B in one chunk (about PPMd's level) and 212,135 B in the 5 chunks
   that parallel decoding uses.
+
+## Results on book1, wcc386, book1wcc
+
+book1 is English text. wcc386 is an OS/2 LX executable (32-bit x86 code
+and tables). book1wcc is the two concatenated: gstt's segmenter splits it at
+768,640 and trains one model per segment.
+
+Default options, 4 threads, decode-verified (archives byte-identical after
+decompression):
+
+| file | size | ppmonstr | goal | gstt | model + data | compress | decompress |
+|---|---|---|---|---|---|---|---|
+| book1 | 768,771 | 201,039 | 200,000 | **199,867** | 24,955 + 174,849 | 545 s | 4.6 s |
+| wcc386 | 536,624 | 228,565 | 225,000 | **221,004** | 25,968 + 194,973 | 514 s | 4.8 s |
+| book1wcc | 1,305,395 | 430,251 | 425,000 | **419,309** | 48,899 + 370,297 | 1,118 s | 9.8 s |
+
+Steps from the previous version (full archives, except ≈):
+
+| step | book1 | wcc386 |
+|---|---|---|
+| h80, context set 0 (the previous default) | 205,298 | 230,891 |
+| + x86 branch transform | | 225,231 |
+| + text and sparse contexts, a third weight set | 204,069 | 223,242 |
+| + order-2 APM, APMs weighted 3/4 | 203,699 | 222,997 |
+| + h96 state for segments of 500 KB and more | 201,602 | 222,640 |
+| + mixer and APM rates, column + word-length context | ≈201,378 | ≈222,516 |
+| + second match model (8 bytes; with binary sets also 2 bytes) | ≈200,948 | 221,390 |
+| + per-node hashing, 2^26 table entries | **199,867** | **221,004** |
+
+(≈: measured with a cached model, the coding stage alone.)
+
+Notes:
+
+- The network's training curve varies by about 1 KB with the lane split. The
+  text segment of book1wcc (131 bytes shorter than book1) comes to 200,151.
+- Tried without gain:
+  - more epochs (450) or BPTT 48 at h96;
+  - h112 (the model grows faster than the data shrinks);
+  - e16;
+  - learning rates 0.009 / 0.016;
+  - EMA decay 0.9995;
+  - a capitalization transform (worse for the network);
+  - in the shared models: position-mod-4 contexts, word trigrams, an
+    order-5 context, a third match model on text, a learned final mixer,
+    an APM of the network's own probability as an input, a network
+    confidence weight set, counter limits 30–1023.
+- Peak memory when decoding: 298 MB (the shared models' tables, 256 MB).
+- Cost by byte class on book1 (coding stage): letters 153 KB, other
+  (punctuation, digits) 16.5 KB, spaces 9.4 KB, line breaks 2.9 KB.
 
 ## Findings
 

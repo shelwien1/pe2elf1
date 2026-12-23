@@ -18,13 +18,17 @@
 //          column with the previous byte, the column with the word length
 //   bit 1  binary: sparse contexts (bytes 2+3, 2+4, 1+3, 4+8, 2, 3)
 //   bit 2  a third mixer weight set, selected by the previous byte
-//   bit 3  a third APM, under an order-2 hash, and the APMs weighted 3/4
-//          rather than 1/4 in the final probability; the mixer's rate 0.010
-//          (0.015 with bit 1) rather than 0.020, the APMs' 1/64 with bit 1
-enum { LCM_MAXH = 14, LCM_MAXIN = LCM_MAXH+5, LCM_CFGS = 16 };
+//   bit 3  hashed contexts indexed per bit node rather than in 256-entry
+//          slots per context (a 2^22 table held only 16K contexts), with
+//          2^26 entries in all; more match models, on 8-byte contexts (the
+//          first: 5) and with bit 1 on 2-byte ones; a third
+//          APM, under an order-2 hash, and the APMs weighted 3/4 rather than
+//          1/4 in the final probability; the mixer's rate 0.010 (0.015 with
+//          bit 1) rather than 0.020, the APMs' 1/64 with bit 1
+enum { LCM_MAXH = 14, LCM_MAXIN = LCM_MAXH+7, LCM_M2 = 2, LCM_CFGS = 16 };
 
 struct LcmBit {                  // one coded bit, for the deferred update
-  uint* s[LCM_MAXH+3];           // counters: o0, o1, the hashed ones, match (or 0)
+  uint* s[LCM_MAXH+3+LCM_M2];           // counters: o0, o1, the hashed ones, match (or 0)
   int inp[LCM_MAXIN];
   int e1, e2, e3, wb1, wb2, wb3, ia1, ia2, ia3;
   byte y;
@@ -35,6 +39,8 @@ struct LcmLane {
   uint w0 = 0, w1 = 0, wl = 0, ls = 0;         // word hashes, word length, line start
   uint a3b = 0;                                // the order-2 APM's context
   int mtset = 0, nrec = 0, sym = 0;
+  uint mptr2[LCM_M2] = {}, mlen2[LCM_M2] = {}, mthi2[LCM_M2] = {};
+  int mtset2[LCM_M2] = {};
   LcmBit rec[8];
   std::vector<int> hs;
 };
@@ -62,26 +68,39 @@ struct Lcm {
   int hb = 18, cfg = 0, nh = 4, NIN = 9, w3on = 0;
   uint csize = 0, n = 0;
   std::vector<uint> t0, t1, th[LCM_MAXH], mt;
-  uint mctr[64];
+  uint mctr[64], mctr2[LCM_M2][128];
+  std::vector<uint> mt2[LCM_M2];
+  int nm2 = 0, m2len[LCM_M2] = {};
   std::vector<int> w1, w2, w3;                   // 16.16
   std::vector<int64_t> acc1, acc2, acc3;
   std::vector<int> cnt1, cnt2, cnt3, touched1, touched2, touched3;
   std::vector<uint> rsq;
   APM a1, a2, a3;
-  int a3on = 0, arate = 7;
+  int a3on = 0, arate = 7, nodehash = 0;
 
   void Init(uint nn, uint cs, int lanes, int config = 0) {
     n = nn; csize = cs; cfg = config;
     nh = 4+(cfg&1 ? 4 : 0)+(cfg&2 ? 6 : 0);
     w3on = (cfg>>2)&1;
     a3on = (cfg>>3)&1;
-    NIN = nh+5;                                  // network, o0, o1, hashed, match, bias
+    nodehash = a3on;
+    NIN = nh+5+(a3on ? (cfg&2 ? 2 : 1) : 0);     // network, o0, o1, hashed, match, bias, more matches
     hb = std::max(16, std::min(22, ilog2up(std::max<uint>(n, 1)*6)));
+    // per-node hashing fills the tables: give them 2^26 entries in all
+    // (256 MB), so 2^23 each for the 8 of the text set
+    if( a3on ) hb = std::max(16, std::min(26-ilog2up(uint(nh)), ilog2up(std::max<uint>(n, 1)*6)));
     t0.assign(256, CTR_INIT);
     t1.assign(65536, CTR_INIT);
     for( int k = 0; k<nh; k++ ) th[k].assign(size_t(1)<<hb, CTR_INIT);
     mt.assign(size_t(1)<<std::max(12, hb-2), 0);
     for( auto& m : mctr ) m = CTR_INIT;
+    for( auto& mm : mctr2 ) for( auto& m : mm ) m = CTR_INIT;
+    nm2 = 0;
+    if( a3on ) {                                 // more match models, by context length
+      m2len[nm2++] = 8;
+      if( cfg&2 ) m2len[nm2++] = 2;             // binary: the last occurrence of the order-2 context
+    }
+    for( int k = 0; k<nm2; k++ ) mt2[k].assign(mt.size(), 0);
     w1.assign(256*NIN, 0); w2.assign(64*NIN, 0); w3.assign(256*NIN, 0);
     for( int i = 0; i<256; i++ ) w1[i*NIN] = w3[i*NIN] = 65536;     // the network, weight 1
     for( int i = 0; i<64; i++ ) w2[i*NIN] = 65536;
@@ -138,13 +157,13 @@ struct Lcm {
     for( k = 0; k<nh; k++ ) {
       uint x = cx[k];
       x ^= x>>15;
-      L.h[k] = ((x*(k*2+1))<<8)&m;
+      L.h[k] = nodehash ? x*(k*2+1) : ((x*(k*2+1))<<8)&m;
     }
     if( L.mlen ) {
       if( d[L.mptr]==d[i-1] ) {
         L.mlen++; L.mptr++;
         const uint in = L.mptr%csize;           // stay inside the source lane,
-        if( in==0 || in>=t ) L.mlen = 0;         // on bytes already coded
+        if( in==0 || in>=t || L.mptr>=n ) L.mlen = 0;   // on bytes already coded
       } else L.mlen = 0;
     }
     L.mtset = 0;
@@ -164,6 +183,35 @@ struct Lcm {
       L.mthi = hi; L.mtset = 1;
     }
     if( L.mlen>60 ) L.mlen = 60;
+    for( int k = 0; k<nm2; k++ ) {
+      const uint ML = uint(m2len[k]);
+      uint& len = L.mlen2[k];
+      uint& ptr = L.mptr2[k];
+      if( len ) {
+        if( d[ptr]==d[i-1] ) {
+          len++; ptr++;
+          const uint in = ptr%csize;
+          if( in==0 || in>=t || ptr>=n ) len = 0;
+        } else len = 0;
+      }
+      L.mtset2[k] = 0;
+      if( t>=ML ) {
+        uint x = 0;
+        for( uint j = 1; j<=ML; j++ ) x = (x+d[i-j]+1)*0x2F0F3D35u;
+        const uint hi = (x>>8)&uint(mt2[k].size()-1);
+        if( !len ) {
+          const uint c = mt2[k][hi];
+          if( c ) {
+            const uint cin = c%csize;
+            uint q = 0;
+            while( q<64 && q<cin && q<t && d[c-1-q]==d[i-1-q] ) q++;
+            if( q>=ML ) { len = q; ptr = c; }
+          }
+        }
+        L.mthi2[k] = hi; L.mtset2[k] = 1;
+      }
+      if( len>120 ) len = 120;
+    }
   }
 
   // codes (dec: decodes) lane L's byte at position i; F: the network's
@@ -184,7 +232,8 @@ struct Lcm {
       LcmBit& R = L.rec[L.nrec++];
       R.s[0] = &t0[c0];
       R.s[1] = &t1[(c1<<8)|c0];
-      for( int k = 0; k<nh; k++ ) R.s[2+k] = &th[k][L.h[k]+c0];
+      if( nodehash ) for( int k = 0; k<nh; k++ ) R.s[2+k] = &th[k][((L.h[k]+uint(c0))*0x9E3779B1u)>>(32-hb)];
+      else for( int k = 0; k<nh; k++ ) R.s[2+k] = &th[k][L.h[k]+c0];
       R.inp[0] = Stretch(pn);
       int cf = 0;
       for( int k = 0; k<nh+2; k++ ) {
@@ -205,6 +254,19 @@ struct Lcm {
         }
       }
       R.inp[im+1] = 256;
+      for( int k = 0; k<nm2; k++ ) {
+        R.s[nh+3+k] = 0;
+        R.inp[im+2+k] = 0;
+        if( L.mlen2[k] ) {
+          const int pb = d[L.mptr2[k]];
+          if( ((pb+256)>>(8-b))==c0 ) {
+            const int eb = (pb>>(7-b))&1;
+            R.s[nh+3+k] = &mctr2[k][std::min<uint>(L.mlen2[k]/2, 63)*2+eb];
+            R.inp[im+2+k] = Stretch(CtrP(*R.s[nh+3+k]));
+            if( !ms ) ms = 1;
+          }
+        }
+      }
       R.wb1 = c0*NIN;
       R.wb2 = (ms*5+cf)*NIN;
       R.wb3 = c1*NIN;
@@ -251,6 +313,7 @@ struct Lcm {
       }
       for( int k = 0; k<nh+2; k++ ) CtrUpdate(*R.s[k], R.y, 255);
       if( R.s[nh+2] ) CtrUpdate(*R.s[nh+2], R.y, 1023);
+      for( int k = 0; k<nm2; k++ ) if( R.s[nh+3+k] ) CtrUpdate(*R.s[nh+3+k], R.y, 1023);
       ApmUpd(a1, R.ia1, R.y, arate);
       ApmUpd(a2, R.ia2, R.y, arate);
       if( a3on ) ApmUpd(a3, R.ia3, R.y, arate);
@@ -268,7 +331,12 @@ struct Lcm {
     apply(touched3, cnt3, w3, acc3);
     for( size_t b = 0; b<lanes.size(); b++ )
       if( lanes[b].mtset ) mt[lanes[b].mthi] = i0+uint(b)*csize+t;
-    for( auto& L : lanes ) { L.nrec = 0; L.mtset = 0; }
+    for( int k = 0; k<nm2; k++ ) for( size_t b = 0; b<lanes.size(); b++ )
+      if( lanes[b].mtset2[k] ) mt2[k][lanes[b].mthi2[k]] = i0+uint(b)*csize+t;
+    for( auto& L : lanes ) {     // a lane that has ended inserts nothing more
+      L.nrec = 0; L.mtset = 0;
+      for( int k = 0; k<nm2; k++ ) L.mtset2[k] = 0;
+    }
   }
 };
 

@@ -22,6 +22,7 @@ from clang AVX-512, clang AVX2 and g++ builds decode on each other.
 | E: lane-shared adaptive models | Done (§6), integer only, lanes in lockstep. Data 171,464 → 168,576 (−2.9K; the float prototype measured −3.1K). |
 | D: GPU kernels | Done in OpenCL rather than CUDA (`-d N`, `rnn_cl.inc`). Training window, weight gradients, batched integer encode and decode step. The integer kernels are bit-identical to the host on Intel's CPU runtime and PoCL; archives cross-decode. No GPU was available to measure. |
 | C2 (GSTT recurrent matrices), C4 | Not done. |
+| Later: book1, wcc386, book1wcc | All three goals reached (200,000 / 225,000 / 425,000): 199,867 / 221,004 / 419,309. Added: an x86 branch transform, context sets for the lane-shared models (text, sparse, more match models, per-node hashing), and h96 for segments of 500 KB and more. Details in README.md. |
 
 Final archive: model 18,767 + data 168,576, plus 63 B of headers.
 
