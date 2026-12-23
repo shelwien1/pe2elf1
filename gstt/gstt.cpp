@@ -542,10 +542,32 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   // a larger state pays for itself from about 0.5 MB (book1, wcc386: h96
   // beats h80 by 0.2-2%; h112 loses again on book1)
   if( O.rnn_auto_h && n>=500000 ) ro.h = 96;
-  // development: GSTT_ADAMW=wd[,mask] sets the decoupled weight decay
-  // (RnnOpt; GSTT_ADAMW=0 is plain Adam)
+  // development: GSTT_ADAMW=wd[,mask][,NAME=wd...] sets the decoupled
+  // weight decay (RnnOpt; GSTT_ADAMW=0 is plain Adam).  NAME is a tensor
+  // (E ZX RX CX ZH RH CH O ZB RB CB OB S0) or a group: X = ZX RX CX,
+  // H = ZH RH CH, B = ZB RB CB OB.
   if( const char* wv = getenv("GSTT_ADAMW") ) {
-    if( sscanf(wv, "%f,%i", &ro.wd, &ro.wdm)<1 ) die("GSTT_ADAMW: want wd[,mask]");
+    static const char* names[RT_N] = {"E", "ZX", "RX", "CX", "ZH", "RH", "CH", "O", "ZB", "RB", "CB", "OB", "S0"};
+    int used = 0;
+    if( sscanf(wv, "%f%n", &ro.wd, &used)<1 ) die("GSTT_ADAMW: want wd[,mask][,NAME=wd...]");
+    for( const char* p = wv+used; *p==','; ) {
+      p++;
+      char nm[4] = {};
+      float v = 0;
+      int mask = 0;
+      if( sscanf(p, "%3[A-Z0-9]=%f%n", nm, &v, &used)==2 && isalpha(byte(nm[0])) ) {
+        const std::string n = nm;
+        int hit = 0;
+        for( int k = 0; k<RT_N; k++ ) {
+          const bool g = (n=="X" && k>=RT_ZX && k<=RT_CX) || (n=="H" && k>=RT_ZH && k<=RT_CH) ||
+                         (n=="B" && k>=RT_ZB && k<=RT_OB);
+          if( g || n==names[k] ) { ro.wdt[k] = v; hit++; }
+        }
+        if( !hit ) die("GSTT_ADAMW: unknown tensor '%s'", nm);
+      } else if( sscanf(p, "%i%n", &mask, &used)==1 ) ro.wdm = mask;
+      else die("GSTT_ADAMW: want wd[,mask][,NAME=wd...]");
+      p += used;
+    }
   }
   // development: GSTT_NEWTON=1 or GSTT_NEWTON=key=value,... trains the
   // weights with coder0's ParamUpdater: nw, inc, smax, md, mr, dc, rc, r0
@@ -583,9 +605,11 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   if( const char* cd = getenv("GSTT_MODEL_CACHE") ) {
     char k[160];
     const char* nv = getenv("GSTT_NEWTON");
-    snprintf(k, sizeof(k), "/rnn_%08x_%u_%u_%d_%d_%d_%d_%g_%g_%g_%llu_%08x_%g_%x.m", Checksum(d, n), n, csize, cfg.h, cfg.e,
+    float wde[RT_N];
+    for( int t = 0; t<RT_N; t++ ) wde[t] = ro.Wd(t);
+    snprintf(k, sizeof(k), "/rnn_%08x_%u_%u_%d_%d_%d_%d_%g_%g_%g_%llu_%08x_%08x.m", Checksum(d, n), n, csize, cfg.h, cfg.e,
              ro.T, ro.epochs, double(ro.lr), ro.lam, double(ro.ema), (unsigned long long)ro.seed,
-             nv ? Checksum((const byte*)nv, uint(strlen(nv)))^1u : 0u, double(ro.wd), ro.wdm);
+             nv ? Checksum((const byte*)nv, uint(strlen(nv)))^1u : 0u, Checksum((const byte*)wde, sizeof(wde)));
     cpath = std::string(cd)+k;
   }
   Wr mw;

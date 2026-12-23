@@ -310,11 +310,14 @@ struct RnnOpt {
   // limit scaled by the learning-rate schedule (0..1).  F is the empirical
   // Fisher information per target, from the per-lane window gradients.  The
   // defaults are tuned on 250 KB of book1 and of wcc386, 40 epochs.
-  // AdamW: decoupled weight decay, th -= lr*wd*th before the Adam step, on
-  // the tensors in wdm (bit k: tensor RT_k; default the matrices).  0.03:
-  // book1 -0.24%, wcc386 -1.8% at 300 epochs (0.01-0.1 all gain at 100).
+  // AdamW: decoupled weight decay, th -= lr*Wd(k)*th before the Adam step:
+  // wdt[k] for tensor RT_k where it is set (>= 0), else wd on the tensors in
+  // wdm (bit k: tensor RT_k; default the matrices).  0.03: book1 -0.24%,
+  // wcc386 -1.8% at 300 epochs (0.01-0.1 all gain at 100).
   float wd = 0.03f;
   int wdm = 0xFF;
+  float wdt[RT_N] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+  float Wd(int k) const { return wdt[k]>=0 ? wdt[k] : ((wdm>>k&1) ? wd : 0.0f); }
   int newton = 0;
   float nw = 3.84f, inc = 1.5625e-11f, smax = 0.012f, mD = 0.8f, mR = 0.99f, dclip = 1e30f, rclip = 1e30f, r0 = 0;
 };
@@ -916,7 +919,7 @@ struct RnnTrainer {
           };
           int ks[3];
           for( int u = 0, nk = GroupTensors(grp, ks); u<nk; u++ ) {
-            const float wdk = (o.wdm>>ks[u]&1) ? o.wd : 0.0f;
+            const float wdk = o.Wd(ks[u]);
             for( int i = off[ks[u]]; i<off[ks[u]+1]; i++ ) upd(size_t(i), wdk);
             upd(size_t(NP+ks[u]), 0.0f);
           }

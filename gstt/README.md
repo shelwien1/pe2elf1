@@ -255,8 +255,10 @@ windows.
   - AdamW, 200 warm-up steps, cosine decay, 300 epochs.
     - AdamW is Adam with decoupled weight decay: θ −= lr·0.03·θ before
       each step, on the matrices only.
-    - `GSTT_ADAMW=wd[,mask]` sets it (mask bit k is tensor k of `RT_*`);
-      `GSTT_ADAMW=0` is plain Adam.
+    - `GSTT_ADAMW=wd[,mask][,NAME=wd...]` sets it. Mask bit k is tensor k
+      of `RT_*`. NAME is a tensor (E ZX RX CX ZH RH CH O ZB RB CB OB S0) or
+      a group: X = ZX RX CX, H = ZH RH CH, B = ZB RB CB OB.
+    - `GSTT_ADAMW=0` is plain Adam.
     - The decay gains 0.24% on book1 and 1.8% on wcc386 (see Findings).
   - `GSTT_NEWTON=1` trains with coder0's ParamUpdater (`sh_pupdater.inc`,
     branch `claude/nice-volta-emtfal`) instead of Adam. `GSTT_NEWTON=key=value,...`
@@ -603,6 +605,27 @@ The plan's status section has the measured outcome of each step.
     differs by file, by less than the run-to-run variation of the lane
     split (about 1 KB).
   - The default, 0.03, has the better sum (−1.08%, against −0.56%).
+  - Per tensor, at 100 epochs, every departure from 0.03 on all the
+    matrices loses on the sum of both files.
+    - The seed (`-s`, the initial weights) alone moves book1 by 1,095 B
+      and wcc386 by 51 B.
+    - All 10 departures came out worse, which chance alone would rarely
+      give.
+
+    | 100 epochs | book1 | wcc386 | sum |
+    |---|---|---|---|
+    | 0.03 on the matrices | 200,201 | 220,982 | 421,183 |
+    | the same, seed 2 | 199,106 | 220,931 | 420,037 (−1,146) |
+    | E 0 / 0.1 | 199,949 / 200,469 | 221,246 / 220,778 | +12 / +64 |
+    | ZX RX CX 0 / 0.1 | 200,861 / 200,235 | 221,953 / 221,024 | +1,631 / +76 |
+    | ZH RH CH 0 / 0.1 | 200,760 / 201,518 | 221,620 / 221,897 | +1,197 / +2,232 |
+    | O 0 / 0.1 | 200,689 / 201,079 | 221,477 / 221,434 | +983 / +1,330 |
+    | biases and S0 also 0.03 | 200,960 | 222,065 | +1,842 |
+
+    - The input, recurrent and output matrices each lose both ways, so
+      0.03 is near the optimum for each.
+    - The embedding hardly cares.
+    - Decaying the biases loses.
 - The rest of this section covers the window network (`-a 5x12:q127`), whose
   best result is 199,459 B.
 - **The quantization loss is precision, and the stored network is the cost.**
