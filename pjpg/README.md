@@ -9,7 +9,8 @@ bytes rather than its text); `pjpg d` restores the file
 bit for bit. Runs of 32 KB or more that repeat bytes before them (a file twice in a tar, a
 photograph sent again) are taken out first and restored as copies. An input of 8 MB or more is
 cut, where an image starts, into segments coded as archives of their own, in threads (on four
-CPUs, 3.3 times as fast), and a colour image's chroma is coded in a thread of its own beside
+CPUs, 3.3 times as fast; since version 111 an image may take an earlier one of the segments
+before it as context, which its segment's decompression waits for), and a colour image's chroma is coded in a thread of its own beside
 its luma (an 8 MP photograph in 0.8 of the time); with `-b` a large image's two halves are
 coded beside each other too (1.3 to 2 times as fast again on four CPUs, the archive 0.07 to
 0.6 % larger).
@@ -706,6 +707,23 @@ photographs 767,141 instead of 768,641. The 478 files of the round-trip sets, th
 files and the 154 lossless ones take the same bytes as before. Version 110 reads versions 100
 to 109 too.
 
+Since version 111 an image of a segmented archive's segment (an input of 8 MB or more) may
+take as its earlier image one of the segments before it, as it may one of its own: the
+compressor first walks each segment's input for the images it may keep (`PjCoro::ref_scan()`,
+in threads), and each segment's run looks among those of the segments before it too, after its
+own; the decompressor of that segment waits until the segments before it have given the
+image's bytes (their outputs are read as they grow), then parses it as version 110 does.
+Kodak's 96 images by quality and the 24 at qualities 90 and 50 saved progressive by jpegtran
+(11.3 MB, three segments) take 3,704,520 bytes instead of 6,648,049 (one run, `-s`:
+3,701,241), in 12.8 s instead of 12.4 compressing on four CPUs and 25.5 instead of 32.0 on
+one, 17.8 s instead of 10.7 decompressing on four CPUs and 21.0 instead of 26.2 on one; 12
+photographs of 3000x2000 a few pixels apart (9.5 MB, two segments) 2,659,069 instead of
+2,895,889 (`-s`: 2,657,839), in 18.9 s instead of 18.1 compressing and 28.0 instead of 19.3
+decompressing on four CPUs: a segment whose first image takes the last of the segment before
+it waits for nearly all of it, so its decompression loses the threads' speed (and gains the
+archive's bytes). The 478 files of the round-trip sets and the 615 small files take the same
+bytes as before. Version 111 reads versions 100 to 110 too.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -970,10 +988,13 @@ memory beside the others (gigapixel images, a 32-bit build's address space) is d
 alone once they are done, so the archive stays the same; a segment whose coding fails anyway
 (an internal check that fails, memory) is stored as it is, with a note, rather than the whole
 input lost (but with `-r`). `-s` makes one archive of the whole input, in one run (its chroma
-still in a thread beside its luma, unless `-t 1`): each segment starts afresh, so the image
-after a cut loses the one before it as context, which costs a burst of photographs much (12
-photographs of 3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s` 2,933,134
-bytes in 30.3 s; in two segments 3,166,080 bytes in 20.4 s on two CPUs, 37.7 s of CPU).
+still in a thread beside its luma, unless `-t 1`): each segment's model starts afresh, and
+before version 111 the image after a cut lost the images before it as context, which cost a
+burst of photographs much; since then it takes one of the segments before it as its earlier
+image (12 photographs of 3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s`
+2,657,839 bytes in 30.1 s; in two segments 2,659,069 bytes in 18.9 s on four CPUs, 37.7 s of
+CPU, version 110's 2,895,889), though the second segment's decompression then waits for the
+first's last image (28.0 s instead of 19.3, 27.7 with `-s`).
 
 `-b` (version 101) codes a large image (of 2^17 blocks or more: 5.6 MP at 4:2:0, 8.4 MP gray,
 2.8 MP at 4:4:4; and 32 rows of MCUs or more) in two bands, its upper half's rows of MCUs and
@@ -1251,7 +1272,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x6E 0x03                       magic, format version 110, level 3 (0x43 with -r;
+"PJPG" 0x6F 0x03                       magic, format version 111, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
@@ -1423,7 +1444,9 @@ range-coded:
                 neither cut nor with gaps, of 64 luma blocks to 2^20 blocks)
                 and keeps it for the next part, a JPEG part (kind 2, 4 or 5)
                 of a 256th of its blocks or more, instead of the image kept
-                before (version 110)
+                before (version 110); a segment's earlier image may be in the
+                segments before it, the bytes counted in their output too
+                (version 111)
     tables:     after a JPEG part's headers (and a cut one's MCUs), for each
                 quantization table its scans use that it does not define: none,
                 the one given last for its slot, or a new one (a standard one
@@ -1548,11 +1571,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x6E 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x6F 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x6E 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x6F 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1561,9 +1584,12 @@ range-coded:
   N times: the segment's length, its archive's length
                                        8 bytes each, little-endian
   the N archives                       each a whole archive (level 3 or stored) of its
-                                       segment
+                                       segment; since version 111 a segment's image may
+                                       take an earlier image of the segments before it
+                                       (earlier: the bytes back from the next part to
+                                       its end counted in the whole output)
 
-"PJPG" 0x6E 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x6F 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1575,7 +1601,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x6E 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x6F 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1594,12 +1620,13 @@ range-coded:
                                        10 bytes longer than it (never with -r)
 ```
 
-`pjpg d` reads version 110, 109, 108, 107, 106, 105, 104, 103, 102, 101 and 100 archives
-(version 101's archive made without `-b` is version 100's but for its version byte, version
-104's without copies version 103's, version 105's, 106's, 107's and 108's without lossless
-images version 104's, 105's, 106's and 107's, and version 110's without earlier images'
-parts version 109's) and no older: it names an older archive's version and stops; version
-109's pjpg (commit 5374f39) reads versions 100 to 109, version 108's (commit 652e571) versions
+`pjpg d` reads version 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101 and 100
+archives (version 101's archive made without `-b` is version 100's but for its version byte,
+version 104's without copies version 103's, version 105's, 106's, 107's and 108's without
+lossless images version 104's, 105's, 106's and 107's, version 110's without earlier images'
+parts version 109's, and version 111's without segments version 110's) and no older: it
+names an older archive's version and stops; version 110's pjpg (commit 7912044) reads
+versions 100 to 110, version 109's (commit 5374f39) versions 100 to 109, version 108's (commit 652e571) versions
 100 to 108, version 107's (commit
 1067d3e) versions 100 to 107, version 106's (commit
 4c15217) versions 100 to 106, version 105's (commit 5f2c536) versions 100 to 105, version 104's (commit d0c5d02) versions 100 to 104, version 103's (commit 34e3ea7) versions 100 to 103, version 102's (commit d00e4aa) versions 100 to 102, version 101's (commit 4c07b59)

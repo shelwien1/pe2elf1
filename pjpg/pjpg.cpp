@@ -96,17 +96,23 @@ struct Stats {
 // with defer, not where memory ran short: it is to be run again)
 // (-r: raw, RAW's bytes appended to raw_out, compressing; decompressing,
 // the run's share of them, raw_n at raw_in)
+// (version 111: a segment's run, x its place and the other segments' parts
+// it takes; decompressing, with g, the output published as it grows, its
+// length in *prog, under g's lock)
 template <class C>
 static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verbose, Stats* st, bool raw = false,
-               Buf<u8>* raw_out = nullptr, const u8* raw_in = nullptr, size_t raw_n = 0, bool defer = false) {
+               Buf<u8>* raw_out = nullptr, const u8* raw_in = nullptr, size_t raw_n = 0, bool defer = false,
+               const PjArgs* x = nullptr, Gate* g = nullptr, u64* prog = nullptr) {
   C* c = coro_new<C>();
   PjArgs a;
   a.Init();
+  if (x) a = *x;
   a.name = name;
   a.verbose = verbose;
   a.size = n;  // (decompressing, unused)
   a.raw = raw, a.raw_out = raw_out, a.raw_in = raw_in, a.raw_n = raw_n;
-  a.whole = in, a.out = &out, a.out_base = out.size();
+  if (!a.whole) a.whole = in;  // (decompressing, unused)
+  a.out = &out, a.out_base = out.size();
   c->Init(&a);
   const uint kIo = 1 << 16, kFeed = 1 << 20;
   u8* ob = (u8*)mem_alloc(kIo);
@@ -122,13 +128,15 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
       },
       [&](bool more) {
         uint l = c->getoutsize();
+        if (g) g->lock();
         out.append(c->outbeg, l);
+        if (g) *prog = out.size(), g->wake(), g->unlock();
         if (more) c->addout(ob, kIo);
       },
       [&](uint code) {
         if (code == kYieldStats && verbose && st)
           st->add(*c);
-        else if (code == kYieldFail && !(defer && mem_short_))
+        else if (code == kYieldFail && !(defer && mem_short_) && !a.scan)
           fputs(c->note, stderr);
       });
   if (st) st->depth = Max(st->depth, (u64)c->depth);
@@ -144,6 +152,16 @@ struct Job {
   const u8* p;
   size_t n;
   u64 want;  // (decompressing: the output's length the table says)
+  // (version 111) where its input (compressing) or output (decompressing)
+  // starts in the whole one; compressing, its images the segments after it
+  // may take (Pool::scan) and how many of all segments' come before its;
+  // decompressing, its output's length so far and whether it is done (1),
+  // failed (2) or ran short of memory beside others (3), under Pool::g
+  u64 base;
+  Buf<PjRef> refs;
+  size_t ext_n;
+  u64 prog;
+  int done;
   Buf<u8> out;
   Buf<u8> raw;     // (-r, compressing) its RAW bytes
   const u8* rp;    // (-r, decompressing) its share of RAW, rn bytes
@@ -159,6 +177,14 @@ struct Pool {
   size_t next;  // (the next job a thread takes, __atomic)
   bool dec, verbose, rawm;  // (rawm: -r)
   bool shared;  // (more than one thread at the jobs)
+  // (version 111) the whole input (compressing); the run that finds each
+  // segment's images (scan) or, after it, all segments' (ext: Job::ext_n);
+  // decompressing a segmented archive, g the lock the jobs' outputs are
+  // read under by those after them (seg_read())
+  const u8* whole;
+  bool scan;
+  const PjRef* ext;
+  Gate* g;
   // job j, afresh; beside others (shared), one that runs short of memory is
   // marked to be run again alone: an image's planes not to be had then (the
   // image coded as bytes, a 32-bit build's address space taken by the
@@ -166,15 +192,27 @@ struct Pool {
   // archive or its decompression depend on -t
   void job(Job& j, bool beside) {
     mem_short_ = false;
-    j.out.clear(), j.raw.clear(), j.st.Init();
+    if (g) g->lock();
+    j.out.clear(), j.raw.clear(), j.st.Init(), j.prog = 0, j.done = 0;
+    if (g) g->unlock();
+    PjArgs x;
+    x.Init();
+    x.base = j.base, x.whole = whole;
     if (dec) {
-      j.rc = run<Decompressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, nullptr, j.rp, j.rn, beside);
+      x.whole = nullptr, x.seg_read = g ? seg_read : nullptr, x.seg_ctx = this;
+      j.rc = run<Decompressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, nullptr, j.rp, j.rn, beside, &x, g, &j.prog);
       if (!j.rc && j.out.size() != j.want) {
         fprintf(stderr, "pjpg: %s: %zu bytes, not the %" PRIu64 " the table says\n", j.name, j.out.size(), j.want);
         j.rc = 1;
       }
+    } else if (scan) {
+      x.scan = true, x.scan_out = &j.refs, j.refs.clear();
+      j.rc = run<Compressor>(j.name, j.p, j.n, j.out, false, nullptr, false, nullptr, nullptr, 0, beside, &x);
+      if (j.rc) j.refs.clear();  // (none, rather than the segment lost)
+      j.out.clear();
     } else {
-      j.rc = run<Compressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, &j.raw, nullptr, 0, beside);
+      x.ext = ext, x.ext_n = j.ext_n;
+      j.rc = run<Compressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, &j.raw, nullptr, 0, beside, &x);
       // (pj_store(), coro.inc; with -r never: RAW's bytes are there for
       // another compressor, whatever the archive's size); a segment whose
       // coding failed (an internal check, memory), stored as it is rather
@@ -186,6 +224,31 @@ struct Pool {
         pj_store(j.p, j.n, j.out);
     }
     j.again = beside && mem_short_;
+    if (scan) j.rc = 0;
+    if (g) g->lock(), j.done = j.rc ? (j.again ? 3 : 2) : 1, g->wake(), g->unlock();
+  }
+  // (version 111) decompressing, the n bytes of the whole output from at on
+  // into to, out of the jobs' that make them, once they have: 0, or 1 if
+  // one failed or 2 if it ran short of memory beside others (PjArgs)
+  static int seg_read(void* ctx, u64 at, size_t n, u8* to) {
+    Pool& pl = *(Pool*)ctx;
+    int r = 0;
+    for (size_t i = 0; i < pl.njobs && n && !r; i++) {
+      Job& j = pl.jobs[i];
+      if (at >= j.base + j.want) continue;
+      if (at < j.base) return 1;
+      const u64 off = at - j.base;
+      const size_t k = (size_t)Min<u64>(n, j.want - off);
+      pl.g->lock();
+      while (j.prog < off + k && !j.done) pl.g->sleep();
+      if (j.prog >= off + k)
+        memcpy(to, j.out.p + off, k);
+      else
+        r = j.done == 3 ? 2 : 1;
+      pl.g->unlock();
+      at += k, to += k, n -= k;
+    }
+    return r ? r : n ? 1 : 0;
   }
   void work() {
     for (;;) {
@@ -280,12 +343,26 @@ static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbo
     const size_t a = i ? (size_t)cuts[i - 1] : 0, b = i < cuts.size() ? (size_t)cuts[i] : in.size();
     j.p = in.p + a, j.n = b - a, j.want = 0, j.rc = 0;
     j.out.Init(), j.st.Init(), j.raw.Init(), j.rp = nullptr, j.rn = 0;
+    j.base = a, j.refs.Init(), j.ext_n = 0, j.prog = 0, j.done = 0;
     if (nj > 1) snprintf(j.name, sizeof j.name, "%.60s (segment %zu)", fn, i + 1);
     else snprintf(j.name, sizeof j.name, "%.90s", fn);
   }
   cuts.Quit();
   Pool pl = {jobs, nj, 0, false, verbose, raw != nullptr};
+  pl.whole = in.p;
+  // (version 111) first each segment's images (but the last's: no segment
+  // after it), for the segments after it to take (PjCoro::ref_scan())
+  Buf<PjRef> ext;
+  ext.Init();
+  if (nj > 1) {
+    pl.scan = true, pl.njobs = nj - 1;
+    pool_run(pl, nthr);
+    pl.scan = false, pl.njobs = nj;
+    for (size_t i = 0; i < nj; i++) jobs[i].ext_n = ext.size(), ext.append(jobs[i].refs.p, jobs[i].refs.size()), jobs[i].refs.Quit();
+    pl.ext = ext.p;
+  }
   pool_run(pl, nthr);
+  ext.Quit();
   int rc = 0;
   for (size_t i = 0; i < nj; i++) rc |= jobs[i].rc, st.add(jobs[i].st);
   if (!rc && raw) {  // (-r) RAW's length, CRC-32 and shares
@@ -378,6 +455,7 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
     Job& j = jobs[i];
     const u64 w = get_le(p + 10 + 16 * i, 8), l = get_le(p + 18 + 16 * i, 8);
     j.out.Init(), j.st.Init(), j.raw.Init(), j.rc = 0;
+    j.base = total, j.refs.Init(), j.ext_n = 0, j.prog = 0, j.done = 0;
     j.rp = rp, j.rn = rawm ? (size_t)sh[i] : 0;
     if (rawm) rp += j.rn;  // (the shares' sum RAW's length: decompress())
     snprintf(j.name, sizeof j.name, "%.60s (segment %zu)", fn, i + 1);
@@ -394,7 +472,11 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
     return 1;
   }
   Pool pl = {jobs, (size_t)nj, 0, true, verbose, rawm};
+  Gate g;  // (version 111: a segment's earlier images in the segments before it, Pool::seg_read())
+  g.open();
+  pl.g = &g;
   pool_run(pl, nthr);
+  g.close();
   for (size_t i = 0; i < nj; i++) rc |= jobs[i].rc, st.add(jobs[i].st);
   if (!rc)
     for (size_t i = 0; i < nj; i++) out.append(jobs[i].out.p, jobs[i].out.size());
