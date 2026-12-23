@@ -123,8 +123,8 @@ Architecture strings look like `LxK[:gG][:dAxB..][:hAxB..][:b][:qQ]`. For exampl
 - **Parallel decoding (5.4)** follows the user's instructions instead of ANS:
   - Each segment is cut into equal chunks, each coded by its own instance of
     coder0's range coder.
-  - The history restarts at every chunk, and chunks are stored as
-    `u16 length + bytes`.
+  - The history restarts at every chunk. The chunk lengths are stored in the
+    segment header (see "Archive format"), then the chunks back to back.
   - The decoder runs up to 16 chunks per thread in SIMD lockstep, one chunk
     per lane of the network's vectors.
 - **Model storage.**
@@ -165,6 +165,43 @@ on book1wrt (see below).
    because the stage learns within a chunk. Decoding is then one chunk per
    lane, at about 10 KB/s per lane.
 
+## Archive format
+
+Format 2 (written since this version; format 1 archives still decode):
+
+```
+"GSTT" u8 2  var nfiles  { var namelen, name, var size, u32 FNV-1a }  var nsegs
+segment:  var nruns { var file, var off, var rest }   rest = size - off - len
+          u8 mode (0 raw, 1 order-0, 2 network, 3 rnn; +16 x86 transform)
+          payload (raw: the bytes; otherwise:)
+            var csize
+            header:  var lo, var span, var hlen, hlen bytes of one range-coded
+                     stream: the alphabet mask (adaptive bits, context = the
+                     previous bit and the byte's range: < 32, < 128, the rest),
+                     then each chunk length - lo, uniform over [0, span)
+            order-0: u16 frequency per symbol | network: u8 pbits, u8 stage,
+            [stage options], model | rnn: u8 flags, model
+            the chunks back to back
+```
+
+Payloads and models carry no length: their readers stop at their end. Per
+segment this costs ~9 B for a text alphabet, ~1 B for a full one, and ~8.4
+bits a chunk on book1. Format 1 spent 32 B on the mask, 2 B a chunk, and a
+varint each on the payload, the model and the run length:
+
+| archive | format 1 | format 2 |
+|---|---|---|
+| book1 | 199,867 | 199,781 |
+| wcc386 | 221,004 | 220,937 |
+| book1wcc | 419,309 | 419,158 |
+
+Per-chunk alphabet masks were measured and do not pay. Excluding the symbols
+absent from a lane saves 141 B on book1 and 426 B on wcc386, but the masks
+cost about 169 B and 580 B (adaptive estimates, per symbol, with the previous
+lane's bit as context). Masks over blocks of 4–32 byte values are cheap
+(2–70 B), but they save only 0–15 B: the models already give absent blocks
+almost no probability. The gain is in single symbols next to present ones.
+
 ## Recurrent mode (`-a rnn`; `rnn.inc`, `lcm.inc`)
 
 This mode implements `PLAN.md`: a recurrent cell, with lanes in place of
@@ -192,8 +229,8 @@ windows.
 - **Lanes.**
   - A segment is cut into lanes: 64 for book1, at least 4 KiB each. Every lane
     starts from a learned initial state.
-  - Each lane has its own coder0 range coder, and the lanes are stored as
-    `u16 length + bytes`.
+  - Each lane has its own coder0 range coder. The lane lengths are stored in
+    the segment header (see "Archive format"), then the lanes back to back.
   - Lanes decode in parallel on all threads.
 - **Training (encoder).**
   - Quantization-aware from step 0: STE rounding, a learned log2 step per
@@ -401,12 +438,13 @@ decompression):
 
 | file | size | ppmonstr | goal | gstt | model + data | compress | decompress |
 |---|---|---|---|---|---|---|---|
-| book1 | 768,771 | 201,039 | 200,000 | **199,867** | 24,955 + 174,849 | 545 s | 2.0 s |
-| wcc386 | 536,624 | 228,565 | 225,000 | **221,004** | 25,968 + 194,973 | 506 s | 2.1 s |
-| book1wcc | 1,305,395 | 430,251 | 425,000 | **419,309** | 48,899 + 370,297 | 1,118 s | 4.1 s |
+| book1 | 768,771 | 201,039 | 200,000 | **199,781** | 24,955 + 174,849 | 545 s | 2.0 s |
+| wcc386 | 536,624 | 228,565 | 225,000 | **220,937** | 25,968 + 194,973 | 506 s | 2.1 s |
+| book1wcc | 1,305,395 | 430,251 | 425,000 | **419,158** | 48,899 + 370,297 | 1,118 s | 4.1 s |
 
-Decompression was 4.6, 4.8 and 9.8 s before the int16 network step and the
-parallel model update; the archives are the same (REVIEW.md).
+These are format 2 archives, from the same models as the format 1 archives of
+199,867, 221,004 and 419,309 B. Decompression was 4.6, 4.8 and 9.8 s before
+the int16 network step and the parallel model update (REVIEW.md).
 
 Steps from the previous version (full archives, except ≈):
 
@@ -419,7 +457,8 @@ Steps from the previous version (full archives, except ≈):
 | + h96 state for segments of 500 KB and more | 201,602 | 222,640 |
 | + mixer and APM rates, column + word-length context | ≈201,378 | ≈222,516 |
 | + second match model (8 bytes; with binary sets also 2 bytes) | ≈200,948 | 221,390 |
-| + per-node hashing, 2^26 table entries | **199,867** | **221,004** |
+| + per-node hashing, 2^26 table entries | 199,867 | 221,004 |
+| + format 2: alphabet and lane lengths coded, redundant lengths dropped | **199,781** | **220,937** |
 
 (≈: measured with a cached model, the coding stage alone.)
 
