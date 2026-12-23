@@ -5,7 +5,7 @@
 // build, a pointer allocated in M0_Init() in the tuning build.
 MakeTables
 
-static uint M0_MakeCx( uint c2, uint c1, uint cxt ) {
+[[maybe_unused]] static uint M0_MakeCx( uint c2, uint c1, uint cxt ) {
   int Cx;
   MakeIndex Cx
   return uint(Cx);

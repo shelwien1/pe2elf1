@@ -29,7 +29,7 @@ static const int M0_ZRAG = (6+0) * (1);
 
 
 
-static uint M0_MakeCx( uint c2, uint c1, uint cxt ) {
+[[maybe_unused]] static uint M0_MakeCx( uint c2, uint c1, uint cxt ) {
   int Cx;
 
   Cx = 0;

@@ -120,14 +120,16 @@ static void sse2_derivatives() {
   static SSE2::Row row; ld e = 0; int used = 0;
   for( int n=0; n<20000; n++ ) {
     if( n % 100 == 0 ) { row.Init(); for( int k=0; k<CP_S2::NB; k++ ) row.c[k].Init( Fx<16>::num( 1 + random() % 50 ), Fx<16>::num( 1 + random() % 50 ) ); }
-    Fx<24> z[2] = { rnd( 7 ), rnd( 7 ) };
+    Fx<24> z[2] = { rnd( 9 ), rnd( 9 ) };                        // beyond the input clip too
     const SSE2::Pred p = SSE2::Predict( row, z );
     for( int i=0; i<2; i++ ) {
-      const Fx<24> a = z[i]; z[i] = a + STEP; const SSE2::Pred hi = SSE2::Predict( row, z ); z[i] = a - STEP; const SSE2::Pred lo = SSE2::Predict( row, z ); z[i] = a;
-      if( hi.c[0]==p.c[0] && lo.c[0]==p.c[0] ) e = fmaxl( e, diff( hi.z, lo.z, p.d[i] ) ), used++;      // not across a knot
+      const Fx<24> a = z[i]; const Axis& ax = i ? CP_S2::AXB : CP_S2::AXA;
+      z[i] = a + STEP; const SSE2::Pred hi = SSE2::Predict( row, z ); z[i] = a - STEP; const SSE2::Pred lo = SSE2::Predict( row, z ); z[i] = a;
+      if( hi.c[0]==p.c[0] && lo.c[0]==p.c[0] && ax.in( a + STEP )==ax.in( a - STEP ) )      // not across a knot or the clip's edge
+        e = fmaxl( e, diff( hi.z, lo.z, p.d[i] ) ), used++;
     }
   }
-  limit( "SSE2: dz/dz_a, dz/dz_b", used > 30000 ? e : 1, 1e-5L );
+  limit( "SSE2: dz/dz_a, dz/dz_b", used > 30000 ? e : 1, 5e-5L );      // the rounding of the place between knots, half a unit * a step of 22, over 1/32
 }
 
 int main() {

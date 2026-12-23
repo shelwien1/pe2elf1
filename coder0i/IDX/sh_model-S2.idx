@@ -22,18 +22,18 @@ Const 0
 
 # --- geometry: knots over the input logits [-LIMa, LIMa] x [-LIMb, LIMb]/256; a fresh knot
 # predicts VA/1024*z_a + VB/1024*z_b with n0 + n1 = T0/256
-Number LIMa,    1,0!100000000000
-Number LIMb,    1,0!100000000000
-Number VA,      1,0!00110011010
-Number VB,      1,0!01001100110
-Number T0,      1,0!0100000000000
+Number LIMa,    1,0!011100000000
+Number LIMb,    1,0!011111000000
+Number VA,      1,0!01000111111
+Number VB,      1,0!01011000110
+Number T0,      1,0!001111111111111
 Number UPMIN,   1,0!00000001    # floor of a knot's weight in an event, /256
-Number GSKIP,   1,0!00000000    # a knot whose share is below GSKIP/256 is not updated
+Number GSKIP,   1,0!00100000    # a knot whose share is below GSKIP/256 is not updated
 
 # --- decay rates of the counts: wr0 = wr, wr1 = wr1b + wr1', /32768; wr1' has its sign
 # in bit 0 -------------------------------------------------------------------------
-Number wr,      1,1!00101000011011
-Number wr1b,    1,1!010100101001010
+Number wr,      1,1!01010101110110
+Number wr1b,    1,1!010000001000010
 Number wr1,     1,0!111111111111
 Number leak1,   1,1!1111000111110100   # decay of the traces beyond that of the counts, /32768
 
@@ -44,17 +44,17 @@ Number leak1,   1,1!1111000111110100   # decay of the traces beyond that of the 
 # initial curvature
 Number M1_u,    1,0!1001111111111111110
 Number M2_u,    1,0!00000000101
-Number NWu,     1,0!010010111101001000100
-Number RUinc,   1,0!100000011011100010
-Number uStep,   1,0!10101110100110101
+Number NWu,     1,0!100010111100101101101
+Number RUinc,   1,0!000010000001101110
+Number uStep,   1,0!11011111101101011
 Number G2_u,    1,0!001101010
 Number G3_u,    1,0!01000000000000000000
 Number G4_u,    1,0!00000010101
 Number R0_u,    1,0!00001010
 Number M1_v,    1,0!0110001110001110111
 Number M2_v,    1,0!000111111
-Number NWv,     1,0!10001000011001010110
-Number RVinc,   1,0!10101000001110100001
+Number NWv,     1,0!10111111110011101001
+Number RVinc,   1,0!10111101010000010101
 Number vStep,   1,0!1111111111111111
 Number G2_v,    1,0!000001001
 Number G3_v,    1,0!00000000000000000110
@@ -77,8 +77,8 @@ Number UVDET,   1,0!101011111
 
 # --- mw: P = (1-mw)*n0/n + mw*mwP0, mw = mwMin + (mwMax-mwMin)*squash( x ) --------
 # mw its seed, mwP0: /32768;  mwMin, mwMax /2^18;  x in [mwXlo, mwXhi]/1024 - 8
-Number mw,      1,1!1101010111000
-Number mwP0,    1,1!011110011100000
+Number mw,      1,1!1011101100001
+Number mwP0,    1,1!100011001100011
 Number mwMin,   1,1!000000011111000
 Number mwMax,   1,1!111111111111111
 Number mwXlo,   1,0!000100100
@@ -86,7 +86,7 @@ Number mwXhi,   1,0!0011010001100010
 # the updater of x, scales as for u
 Number M1_m,    1,1!1010111111111111111
 Number M2_m,    1,1!000111100010001
-Number NWm,     1,1!00101100000010011110
+Number NWm,     1,1!00001011000000101001
 Number MWinc,   1,1!000000000000000
 Number mwStep,  1,1!110000110011101000
 Number G2_m,    1,0!0000000100010
@@ -94,24 +94,24 @@ Number G3_m,    1,0!1000000000000000000
 Number G4_m,    1,0!0100000000110100010
 
 # --- K: z = K*stretch( P ), learned as ln K; seed K/32768, box [kMin/2^23, kMax/2^13] -
-Number K,       1,0!1011011111011111
-Number kMin,    1,1!1100001111000001101011
+Number K,       1,0!1110000000011000
+Number kMin,    1,1!1010101101001001011110
 Number kMax,    1,1!011100010010100
 
 # --- the Kalman filter of a row's ln K: prior variance, also the cap, RK0/65536; noise
 # per event RKQ/2^30; gain RKS/256 ---------------------------------------------------
-Number RK0,     1,0!00000000100111011101
+Number RK0,     1,0!00000001000101000010
 Number RKQ,     1,0!0000000000000011
-Number RKS,     1,0!001001001100
-Number RKE,     1,0!010000000   # share of the final probability's error in its gradient, /256
+Number RKS,     1,0!001100101001
+Number RKE,     1,0!000101000   # share of the final probability's error in its gradient, /256
 
 # --- step limits of a young knot: limit*(1 + AGA/256/(1 + age*16/AGB)) --------------
-Number AGAu,    1,0!0110010111111
+Number AGAu,    1,0!1111100110100
 Number AGAv,    1,0!000000110001
-Number AGBuv,   1,0!0000011001
-Number AGAm,    1,0!100010111100
+Number AGBuv,   1,0!0000101110
+Number AGAm,    1,0!001000101111
 Number AGB,     1,0!0001111001
 
 # --- share of the end-to-end error in the gradients, /256: x; u, v ------------------
 Number E2E,     1,0!001110010
-Number E2Euv,   1,0!101101010
+Number E2Euv,   1,0!001000101

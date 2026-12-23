@@ -93,6 +93,51 @@ Rules of the code:
 - C0, C1 and M0 cells are set up at their first use, so a run touches only the memory it
   needs. C0's 255 nodes are stored nibble by nibble.
 
+## Other mixer stages
+
+`mixn.inc` and `sse2.inc` are the ports of `../coder0/sh_mixN.inc` and `sh_SSE2.inc`, with
+what `sh_mix2.inc` and `sh_SSE.inc` gained since the 068 delivery. Neither is used by the
+default build; a macro puts one in mix2's place (`mixstage.inc`):
+
+    CXXEXTRA=-DUSE_MIXN=3 OUT=mixn3 ./gc.sh
+    CXXEXTRA=-DUSE_SSE2=1 OUT=sse2 ./gc.sh
+
+- `USE_MIXN=N`: `MixN<CP_M0, N>`, a softmax of N-1 weight logits with one Kalman filter for
+  them, the bias and the log gain. Its knobs are mix2's. N = 2 writes mix2's stream. N = 3
+  adds a counter of order 0 as an input, N = 4 also one of c2 alone: there to test it.
+- `USE_SSE2=1`: a row of 5 x 5 counters per (c2, node), bilinear in their logits; one
+  Kalman filter for the ln K of a row. Its knobs are in `IDX/sh_model-S2.idx`: cloned from
+  S0's, 34 of them fitted in one pass on four pieces of 180 KB of book1 and wcc386.
+
+| bytes | mix2, N = 2 | N = 3 | N = 4 | SSE2 |
+|---|---:|---:|---:|---:|
+| book1 | 275,055 | 274,978 | 274,989 | 276,923 |
+| wcc386 | 256,113 | 255,357 | 250,989 | 256,338 |
+| book1wcc | 533,101 | 532,156 | 527,773 | 534,860 |
+| make | 103,090 | 102,801 | 101,349 | 103,527 |
+| topics | 167,488 | 166,617 | 166,473 | 165,757 |
+| bash | 568,438 | 566,281 | 556,256 | 566,424 |
+| perl5db | 95,641 | 95,367 | 95,259 | 96,803 |
+| tar | 174,000 | 173,434 | 170,546 | 174,369 |
+| vimv7 | 194,694 | 193,452 | 193,175 | 196,291 |
+| gpg | 459,366 | 457,581 | 449,641 | 458,393 |
+| **total** | **2,826,986** | **2,818,024** | **2,786,450** | **2,829,685** |
+| | | -0.32 % | -1.44 % | +0.10 % |
+| time, 300 KB of wcc386 | 3.06 s; 3.27 s | 4.17 s | 4.75 s | 6.07 s |
+
+SSE2's context, grid and `GSKIP` were chosen on wcc386, make, topics and book1; on the five
+files that had no part in it (bash, gpg, vimv7, tar, perl5db) it is 141 bytes larger than mix2.
+
+What the changes since 068 are worth in SSE2, on wcc386 + make + topics (526 KB) with the
+knobs before the fit: the final error without a second factor of the knot's share -3,694;
+the filter of ln K against a fixed K -7,576; the knots' own error taken from the
+interpolated output +559, and -3,105 with the knobs fitted with it on. `MixN`'s prior
+between the weights (none, or that of equal independent logits) makes 0.03 %.
+
+Not ported: `SSE2P`, the other class of `sh_SSE2.inc`, there as a reference (control points
+in the probability domain). A trial port was 3.2 % larger than mix2 at the best of 12
+settings, on the pieces of the fit; SSE2 before its fit 1.5 %.
+
 ## Tests
 
 | script | checks |
