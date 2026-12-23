@@ -16,11 +16,12 @@
 //   t1 = st'(P)(1-mw)*dq,   z' = K*t1,   z'' = K(2P-1)*t1^2 + K*st'(P)(1-mw)*ddq + z'
 //
 // Bounds.  n0+n1 >= 1/2 (seeds, and it never falls below min(1, itself)), so
-// 1/n <= 2.  2^-16 <= P <= 1-2^-16, so 1/(P(1-P)) <= 2^16.1.  K <= 4, |z| <= 42.
+// 1/n <= 2; n0, n1 < 2^15 (Sx), so n fits 32 bits and q0 <= 1.
+// 2^-16 <= P <= 1-2^-16, so 1/(P(1-P)) <= 2^16.1.  K <= 4, |z| <= 42.
 // The clips below (om 16, oo 128, ddq 64, t1 and z' 64, st'(P)(1-mw)*ddq 512) keep
 // every raw product under 2^63.  They bind in 23 of book1's 12 million updates, 52
-// of gpg's 18 million, none of wcc386's; with those three 2 to
-// 4 times as wide the sizes of book1 and gpg are the same.
+// of gpg's 18 million, none of wcc386's; with those three 2 to 4 times as wide the
+// sizes of book1 and gpg are the same.
 // -------------------------------------------------------------
 
 // functions of a cell's age (its updates so far) by table: exact below 64, then
@@ -97,6 +98,13 @@ template<> struct MwK<EXTERN> {
   template<class CP> void Init() { x.Init( CP::SEEDX ); }
 };
 
+// the tables of the tuning build: zeroed, untouched memory
+static inline void* zeroed( size_t n ) {
+  void* p = calloc( 1, n );
+  if( p==0 ) { fprintf( stderr, "coder0i: out of memory\n" ); exit( 6 ); }
+  return p;
+}
+
 template<bool> struct Traces2 { Sx<8> ww[2][2]; };
 template<> struct Traces2<false> {};
 
@@ -117,8 +125,7 @@ template<class CP> struct Counter {
     Fx<16> n;
   };
 
-  // new[] of the tuning build: zeroed, untouched memory
-  static void* operator new[]( size_t n ) { return calloc( 1, n ); }
+  static void* operator new[]( size_t n ) { return zeroed( n ); }
   static void  operator delete[]( void* p ) { free( p ); }
 
   void Init( Fx<16> n0, Fx<16> n1 ) {
@@ -134,9 +141,9 @@ template<class CP> struct Counter {
     r.s   = squash( k.x.val );
     r.mw  = CP::MWMIN + mul<30>( CP::MWSPAN, r.s );
     r.K   = exp<24>( lnK );
-    r.n   = clamp( Fx<16>( n[0] ) + n[1], Fx<16>::num( 1, 2 ), Fx<16>::num( 65535 ) );
+    r.n   = max( Fx<16>( n[0] ) + n[1], Fx<16>::num( 1, 2 ) );
     r.inv = inv<30>( r.n );
-    r.q0  = min( mul<30>( n[0], r.inv ), Fx<30>::one() );
+    r.q0  = mul<30>( n[0], r.inv );
     r.P   = clamp( mul<30>( r.q0, Fx<30>::one() - r.mw ) + mul<30>( CP::MWP0, r.mw ), Fx<30>::num( 1, 65536 ), Fx<30>::num( 65535, 65536 ) );
     r.st  = stretch( r.P );
     r.z   = mul<24>( r.K, r.st );

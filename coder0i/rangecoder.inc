@@ -38,7 +38,9 @@ struct Rangecoder {
     for( int i=0; i<32; i++ ) { if( (l | mask) < high ) l |= mask, n--; mask = mask*2 + 1; }
     low = u32( l );
     if( !(Cache >> 31) && (n!=0 || (Cache ^ Carry)!=1) ) outbit( Cache ^ Carry );
-    if( n==0 && Carry==0 ) FFNum = 0;      // they are also 1s
+    // the pending bits are 1s too: left out, but for a long run (a file that ends in
+    // FF bytes), which the decoder would take for a truncated input
+    if( n==0 && Carry==0 && FFNum<64 ) FFNum = 0;
     for( ; FFNum!=0; FFNum-- ) outbit( Carry ^ 1 );
     for( ; n>0; n-- ) { outbit( low >> 31 ); low <<= 1; }
     while( bits>>24 != 0xFF ) outbit( 1 );

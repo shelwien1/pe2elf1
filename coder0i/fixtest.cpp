@@ -6,8 +6,8 @@
 //
 // 1. squash, stretch, exp, inv, quot of fixmath.inc, ln and exp of
 //    constfloat.inc: the largest error over their range against a limit.
-// 2. every constant of the four parameter bundles, the age tables and the knots'
-//    seeds: the bundles are compiled a second time (namespace ref) with a long
+// 2. every constant of the four parameter bundles and of the S0 filter, the age
+//    tables and the knots' seeds: the bundles are compiled a second time (namespace ref) with a long
 //    double in place of CFloat; the two may differ by a few units in the last
 //    place, stated per format.
 // Exit status 1 if a limit is exceeded.
@@ -35,10 +35,10 @@ static const int SCALElog = 15, SCALE = 1<<SCALElog;
 enum { NB_MAX = 16 };
 #define KCONST const
 
-
 #include "constfloat.inc"
 #include "counter.inc"
 #include "bundles.inc"
+#include "sse.inc"
 
 // the same with a long double instead of CFloat
 namespace ref {
@@ -62,6 +62,7 @@ static CFloat ln( CFloat x ) { return CFloat( logl( x.v ) ); }
 static CFloat exp( CFloat x ) { return CFloat( expl( x.v ) ); }
 #include "counter.inc"
 #include "bundles.inc"
+#include "sse.inc"
 }
 
 static int bad = 0, checked = 0;
@@ -123,7 +124,8 @@ int main() {
   for( int j=0; j<CP_S0::NB; j++ ) { same( "CP_S0::SEEDS.a", CP_S0::SEEDS.a[j], ref::CP_S0::SEEDS.a[j], 2 ); same( "CP_S0::SEEDS.b", CP_S0::SEEDS.b[j], ref::CP_S0::SEEDS.b[j], 2 ); }
   C( CP_M0::WBOX ); C( CP_M0::BBOX ); C( CP_M0::GBOX ); C( CP_M0::ZM ); C( CP_M0::SEEDW ); C( CP_M0::E2E ); C( CP_M0::P0W ); C( CP_M0::P0B ); C( CP_M0::P0G );
   C( CP_M0::QW ); C( CP_M0::QB ); C( CP_M0::QG ); C( CP_M0::GAIN ); C( CP_M0::LAMB ); C( CP_M0::LAMG );
-  cmp( "damp_tab", damp_tab( C0_ZRAG ), ref::damp_tab( C0_ZRAG ) );
+  C( S0Group::P0 ); C( S0Group::Q ); C( S0Group::GAIN ); cmp( "S0Group::RHO", fx<30>( S0Group::RHO ), ref::fx<30>( ref::S0Group::RHO ) );
+  for( int k : { C0_ZRAG, C1_ZRAG, M0_ZRAG } ) cmp( "damp_tab", damp_tab( k ), ref::damp_tab( k ) );
   printf( "%i constants, largest difference %lld units (%s)\n%s\n", checked, (long long)worst, worst ? worst_name : "-", bad ? "FAILED" : "OK" );
   return bad != 0;
 }

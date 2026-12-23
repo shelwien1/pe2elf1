@@ -1,5 +1,4 @@
-# optv.pl -- value-step coordinate descent on the knobs of a tuning build
-# (SSE-DESIGN.md sec.6.10, coder0_optimizer_improvements_v3.md A4).
+# optv.pl -- value-step coordinate descent on the knobs of a tuning build.
 #
 # Same contract as opt.pl: it patches the "!MAP!name!base\0pattern" strings
 # of the executable in place, keeps whatever shrinks the corpus, and writes

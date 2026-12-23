@@ -22,7 +22,6 @@
 #include <string.h>
 #include <algorithm>
 #include <bit>
-#include <utility>
 #include <sys/stat.h>
 
 #ifndef INLINE
@@ -77,12 +76,15 @@ typedef Counter<CP_C0> C0_Cell;
 typedef Counter<CP_C1> C1_Cell;
 typedef Knot           SSE_Cell;
 typedef Mix2           Mix2_Cell;
-static inline unsigned long long tbl_n( unsigned long long n ) { return n; }   // the tuning build's element counts
+[[maybe_unused]] static inline unsigned long long tbl_n( unsigned long long n ) { return n; }   // the tuning build's element counts
 #include "MOD/sh_model-C0_h.inc"
 #include "MOD/sh_model-C1_h.inc"
 #include "MOD/sh_model-S0_h.inc"
 #include "MOD/sh_model-M0_h.inc"
 #include "coupler.inc"
+
+static_assert( C0_Cx_Volume == 65536*255 && C1_Cx_Volume == 256*255 && M0_Cx_Volume == 1024*255 && S0_Cx_Volume == 255,
+               "the contexts are fixed: the couplers and the S0 filter depend on them" );
 
 static Rangecoder rc;
 static C0_T C0;                            // C0.C0_tbl[ C0_MakeCx(..) ]
@@ -211,9 +213,6 @@ int main( int argc, char** argv ) {
   }
 
   // everything that can be refused is, before the output file is opened (and truncated)
-  if( C0_Cx_Volume != 65536*255 || C1_Cx_Volume != 256*255 || M0_Cx_Volume != 1024*255 || S0_Cx_Volume != 255 ) {   // the tuning build's masks may say otherwise
-    fprintf( stderr, "coder0i: the contexts are fixed: the couplers and the S0 filter depend on them\n" ); return 1;
-  }
   const bool dec = mode=='d';
   FILE* f = fopen( argv[2],"rb" ); if( f==0 ) return fail( 2, "cannot open the input", argv[2] );
   byte head[5];
@@ -227,9 +226,9 @@ int main( int argc, char** argv ) {
     for( int i=0; i<4; i++ ) len |= u64( head[1+i] ) << 8*i;
   }
   if( same_file( argv[2], argv[3] ) ) return fail( 3, "the output is the input file", argv[3] );
+  if( !model_init() ) return fail( 6, "out of memory", argv[0] );
   FILE* g = fopen( argv[3],"wb" ); if( g==0 ) return fail( 3, "cannot open the output", argv[3] );
 
-  if( !model_init() ) return fail( 6, "out of memory", argv[0] );
   if( !dec ) fwrite( head, 1,sizeof(head), g );
   rc.Start( dec ? f : g, dec );
 
@@ -239,7 +238,11 @@ int main( int argc, char** argv ) {
     if( !dec ) { c = getc( f ); if( c==EOF ) return fail( 2, "read error", argv[2] ); }
     uint node = 1;
     for( int i=7; i>=0; i-- ) node += node + code_bit( c2, c1, node, (c>>i)&1 );
-    if( dec ) putc( byte( node ), g );
+    if( dec ) {
+      putc( byte( node ), g );
+      // the encoder leaves out at most 12 bytes of 1 bits (64 pending ones and low)
+      if( rc.past>16 ) return fail( 4, "the input is truncated: the output is wrong from there on", argv[2] );
+    }
     c2 = c1; c1 = byte( node );
   }
   if( !dec ) rc.FinishEncode();
@@ -249,7 +252,5 @@ int main( int argc, char** argv ) {
   const bool werr = ferror( g )!=0;
   if( fclose( g )!=0 || werr ) return fail( 5, "write error", argv[3] );
   fclose( f );
-  // the coder reads a few bytes past the end of a complete stream, no more
-  if( dec && rc.past>16 ) return fail( 4, "the input is truncated: the output is wrong from there on", argv[2] );
   return 0;
 }

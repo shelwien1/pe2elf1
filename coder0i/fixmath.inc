@@ -42,7 +42,6 @@ template<int F_> struct Fx {
   FXI Fx& operator-=( Fx b ) { v -= b.v; return *this; }
   FXI bool operator< ( Fx b ) const { return v <  b.v; }
   FXI bool operator> ( Fx b ) const { return v >  b.v; }
-  FXI bool operator<=( Fx b ) const { return v <= b.v; }
   FXI bool operator>=( Fx b ) const { return v >= b.v; }
 };
 

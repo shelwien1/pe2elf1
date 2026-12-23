@@ -1,8 +1,9 @@
 @echo off
 
-rem g.bat -- MinGW build of coder0i.  MOD\ is kept in the shipping state; after a
-rem change in IDX\ remove "goto skip" once.  No floating-point options: the coder
-rem has no floating point, and every build writes the same stream.
+rem g.bat -- MinGW build of coder0i.  MOD\ is generated from IDX\ on every
+rem build (needs perl); remove the colon of ":goto skip" to use MOD\ as it is.
+rem No floating-point options: the coder has no floating point, and every build
+rem writes the same stream.
 
 :goto skip
 

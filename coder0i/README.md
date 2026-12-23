@@ -82,7 +82,7 @@ Rules of the code:
 
 - Default configuration only: no tiers, no row filters except S0's, no switches.
   67 knobs that this configuration does not read are gone from `IDX/`.
-- The contexts are frozen; the program refuses a build with others.
+- The contexts are frozen; it does not compile with others.
 - The SSE's knots have no second-order traces (`ww`): they were worth 0 bytes there.
   C0 and C1 keep them (dropping them cost the prototype 391 bytes).
 - The step limits and the couplers' damping are functions of the age: table lookups, exact

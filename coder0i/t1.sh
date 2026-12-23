@@ -22,7 +22,7 @@ case "$EXE" in */*) ;; *) EXE="./$EXE" ;; esac
 if [ $# -eq 0 ]; then
   # book1wcc (log.txt's third column) is book1 followed by wcc386: it measures
   # re-adaptation across the file boundary.  Built here, not kept in git.
-  [ -f book1wcc ] || cat book1 wcc386 > book1wcc
+  [ -f book1wcc ] || [ ! -f book1 ] || [ ! -f wcc386 ] || cat book1 wcc386 > book1wcc
   set -- book1 wcc386 book1wcc
 fi
 
@@ -39,6 +39,7 @@ fail=0
 summary=""
 total=0
 for f in "$@"; do
+  [ -r "$f" ] || { echo "$f: no such file"; fail=1; continue; }
   rm -f "$f.1" "$f.2"
   t0=$(now); "$EXE" c "$f" "$f.1"; t1=$(now)
   "$EXE" d "$f.1" "$f.2"; t2=$(now)

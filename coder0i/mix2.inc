@@ -24,8 +24,7 @@ struct Mix2 {
     Fx<24> d1, d2;             // dz/dz1, dz/dz2: 0 where the input clip binds
   };
 
-  // new[] of the tuning build: zeroed, untouched memory
-  static void* operator new[]( size_t n ) { return calloc( 1, n ); }
+  static void* operator new[]( size_t n ) { return zeroed( n ); }
   static void  operator delete[]( void* p ) { free( p ); }
 
   void Init() {

@@ -5,6 +5,7 @@
 // -------------------------------------------------------------
 
 #define KNOB(x) CFloat( int( x ) )
+constexpr int sbit0( int x ) { return x & 1 ? -(x >> 1) : x >> 1; }   // a knob with its sign in bit 0
 
 // n0, n1 of a fresh SSE row: knot j predicts squash( s_j ), its own place on the
 // input axis, from its seeds of K and mw; its mass is T0

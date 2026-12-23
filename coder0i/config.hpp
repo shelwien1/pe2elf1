@@ -101,7 +101,7 @@ K30( MWSPAN )( max( (KN(mwMax) - KN(mwMin))/CFloat(1<<18), CFloat(1,-12) ) );
 K30( MWP0 )( KN(mwP0)/CFloat(SCALE) );
 // the decay rates of the two counts, seeds: wr and wr1b + wr1 (sign in its low bit)
 KF( W0 ) clamp( KN(wr)/CFloat(SCALE), LOGMIN, CFloat(1) );
-KF( W1 ) clamp( CFloat( int( CPX(wr1b) ) + ((CPX(wr1) & 1) ? -int( CPX(wr1) >> 1 ) : int( CPX(wr1) >> 1 )) )/CFloat(SCALE), LOGMIN, CFloat(1) );
+KF( W1 ) clamp( CFloat( CPX(wr1b) + sbit0( CPX(wr1) ) )/CFloat(SCALE), LOGMIN, CFloat(1) );
 KF( K0 ) max( KN(K)/CFloat(SCALE), LOGMIN );
 KF( M0 ) KN(mw)/CFloat(SCALE);
 KF( S0 ) clamp( (CP_NAME::M0 - KN(mwMin)/CFloat(1<<18)) / max( (KN(mwMax) - KN(mwMin))/CFloat(1<<18), CFloat(1,-12) ), CFloat(1,-12), CFloat(1) - CFloat(1,-12) );
@@ -145,7 +145,7 @@ KCONST Seeds CP_NAME::SEEDS = knot_seeds( CP_NAME::NB, CP_NAME::LIMF, CP_NAME::K
 #else
 // at least 1/4 each: n0 + n1 >= 1/2 is what keeps 1/n below 2
 KCONST Fx<16> CP_NAME::SEEDN0 = fx<16>( max( KN(P0)*CFloat(2)/CFloat(SCALE), CFloat(1,-2) ) );
-KCONST Fx<16> CP_NAME::SEEDN1 = fx<16>( max( CFloat( int( CPX(P0) ) + ((CPX(P1) & 1) ? -int( CPX(P1) >> 1 ) : int( CPX(P1) >> 1 )) )*CFloat(2)/CFloat(SCALE), CFloat(1,-2) ) );
+KCONST Fx<16> CP_NAME::SEEDN1 = fx<16>( max( CFloat( CPX(P0) + sbit0( CPX(P1) ) )*CFloat(2)/CFloat(SCALE), CFloat(1,-2) ) );
 #endif
 
 #undef CP_AXIS
