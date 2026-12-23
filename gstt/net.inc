@@ -19,10 +19,14 @@ enum {
   NSYM = 256,       // output symbols
   MAXL = 16,        // layers
   MAXN = 8,         // tensor order
-  LUNIT = 4,        // logits in units of 1/16 bit
-  LOGIT_MAX = 2047, // logit clip, +-128 bits
-  ACT_MAX = 127     // activation and bias clip
+  LUNIT = 4         // logits in units of 1/16 bit
 };
+// The clips bound floats (training) more than ints (inference).  As
+// enumerators they mixed enum and float: deprecated in C++20, an error in
+// C++26, and ldexp(enum, int) is ambiguous where the float overloads are
+// global too (MSVC).
+constexpr float LOGIT_MAX = 2047;   // logit clip, +-128 bits
+constexpr float ACT_MAX = 127;      // activation and bias clip
 
 struct LayerCfg {
   int N, K, G, bias;

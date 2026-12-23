@@ -33,6 +33,7 @@ writes byte-identical archives:
 | 9 | Compress | Sizes are 32-bit in the format. | Inputs of 4 GiB or more were silently truncated. | Refused, with a message. |
 | 10 | Lcm::Init | `n*6` in uint wraps above 715,827,882 bytes. | Small tables (hb drops toward 16) on huge segments, so worse compression. No crash. | Computed in 64 bits. Smaller n are unchanged. |
 | 11 | cm.inc, lcm.inc | `ushort` is a glibc typedef. | The Windows build fails. | `word` (uint16_t). |
+| 12 | net.inc | The clips `ACT_MAX` and `LOGIT_MAX` were enumerators, and float code compared, added and selected them with floats. `ldexp(ACT_MAX, g)` got an enum. | Deprecated in C++20 (9 warnings), an error in C++26 (`clang -std=c++2c`: 9 errors). Where the float overloads of `ldexp` are global (MSVC), the call is ambiguous: 2 errors, reproduced with libstdc++'s `<math.h>` forced in. | `constexpr float`. `ldexp(double(ACT_MAX), g)` gives the same precision on every library, with an explicit `int(...)` at the one integer site. Network-mode archives are byte-identical to the old binary's. |
 
 ### Left as they are
 

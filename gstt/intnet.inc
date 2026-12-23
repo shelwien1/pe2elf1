@@ -146,7 +146,7 @@ struct IntNet {
     for( int l = 0; l<cfg.nl; l++ ) {
       const LayerCfg& L = cfg.L[l];
       double xmax = l ? ACT_MAX : 1;
-      double accb = L.bias ? ldexp(ACT_MAX, gb[l]) : 0;
+      double accb = L.bias ? ldexp(double(ACT_MAX), gb[l]) : 0;
       for( int k = 0; k<K[l]; k++ ) {
         double bnd = xmax;
         for( int n = 0; n<L.N; n++ ) {
@@ -195,7 +195,7 @@ struct IntNet {
       }
       if( L.bias )
         for( int e = 0; e<osz; e++ ) acc[e] += ShiftV(vset(bias[l][e]), gb[l]);
-      const int sh = o[l], hi = last ? LOGIT_MAX : ACT_MAX;
+      const int sh = o[l], hi = last ? int(LOGIT_MAX) : int(ACT_MAX);
       const v16i rnd = vset(sh>0 ? 1<<(sh-1) : 0);
       v16f* y = last ? 0 : S.X[l&1].data();
       for( int e = 0; e<osz; e++ ) {
@@ -380,7 +380,7 @@ static void Export(const Model& M, IntNet& I) {
     bool moved = false;
     for( int l = 0; l<c.nl; l++ ) {
       // recompute this layer's bound after the generic Finalize failed
-      double bnd = c.L[l].bias ? ldexp(ACT_MAX, I.gb[l]) : 0;
+      double bnd = c.L[l].bias ? ldexp(double(ACT_MAX), I.gb[l]) : 0;
       double xmax = l ? ACT_MAX : 1;
       for( int k = 0; k<I.K[l]; k++ ) {
         double b = xmax;
