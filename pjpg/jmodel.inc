@@ -934,12 +934,12 @@ struct JModel : Model<f_DEC, LV> {
   bool ks_on;
   i64 ks_r[4];
   // compressing (PjCoro::ref_find()): where an earlier image made the kept
-  // part is one this part's picture is a crop of, at its scale, the place
-  // its thumbnail found (ks_hint[0], [1], in the kept part's luma's real
-  // pixels) for a part of ks_hint[2] x ks_hint[3] luma pixels: ks_pick()
-  // looks around it too
+  // part is one this part's picture is a crop of, at its scale or resized
+  // smaller, the place and sides its thumbnail found (ks_hint[0], [1] and
+  // [4], [5], in the kept part's luma's real pixels) for a part of
+  // ks_hint[2] x ks_hint[3] luma pixels: ks_pick() looks around them too
   bool ks_hint_on;
-  i64 ks_hint[4];
+  i64 ks_hint[6];
   // the kept part moved, while a part is coded (tmp_row()): the motion; per
   // plane, its pixels' block rows kb at slot kb % mvn (mvtag kb), and the
   // row of blocks predicted
@@ -4394,7 +4394,7 @@ struct JModel : Model<f_DEC, LV> {
     // (not where the rectangle is less than 1/4 of this part's size: a
     // thumbnail before the photograph)
     if (r[2] * 4 < cur_rw[0] || r[3] * 4 < cur_rh[0]) return 0;
-    const bool hint = ks_hint_on && ks_hint[2] == cur_rw[0] && ks_hint[3] == cur_rh[0] && cur_rw[0] <= kp_rw[0] && cur_rh[0] <= kp_rh[0] && kp_s == 0;
+    const bool hint = ks_hint_on && ks_hint[2] == cur_rw[0] && ks_hint[3] == cur_rh[0] && ks_hint[4] >= cur_rw[0] && ks_hint[5] >= cur_rh[0] && ks_hint[4] <= kp_rw[0] && ks_hint[5] <= kp_rh[0];
     if (shape && !hint) return 0;
     const JPlane& p = pl[0];
     const i16* px = (const i16*)kp[0];
@@ -4468,41 +4468,154 @@ struct JModel : Model<f_DEC, LV> {
     const i64 lw = shape ? cost(whole) : 0;
     if (!shape)
       for (int i = 0; i < nc; i++) cost(cand[i]);
-    // (a crop at the kept part's scale, its place found by thumbnail,
-    // PjCoro::ref_find(), the kept pixels not reduced: the place whose
-    // pixels differ least from this part's luma's, the sum of their
-    // differences at every 8th pixel of every 8th row, at every 2nd place
-    // within 1/16 of the kept part's sides of it; then at every 4th, the
-    // places within 2 of the nearest)
+    // (a crop of the kept part, resized or not, its place and sides there
+    // found by thumbnail, PjCoro::ref_find(): the place whose pixels differ
+    // least from this part's luma's, the sum of their differences at every
+    // 8th pixel of every 8th row (the kept pixel nearest each), at every
+    // 2nd place within 1/16 of the kept part's sides of it, and, resized,
+    // at sides 1/64 apart, up to 4/64 either way; then at every 4th, the
+    // places within 2 of the nearest, and, resized, sides 1/128 either way)
     if (hint) {
       const i64 W = cur_rw[0], H = cur_rh[0], cw = (i64)p.w * 8;
       i16* cur = (i16*)mem_alloc((sz)cw * p.h * 8 * sizeof(i16));
       for (int by = 0; by < p.h; by++) j_row_pixels(p.coef + (sz)by * rn, p.q, p.w, cur + (sz)by * 8 * cw);
-      auto sad = [&](i64 ox, i64 oy, int st) {
+      i64* xm = (i64*)mem_alloc((sz)(W + H) * sizeof(i64));
+      i64* ym = xm + W;
+      auto sad = [&](i64 ox, i64 oy, i64 rw, i64 rh, int st) {
+        for (i64 x = st / 2; x < W; x += st) xm[x] = q_min<i64>((ox + (2 * x + 1) * rw / (2 * W)) >> s, pw - 1);
+        for (i64 y = st / 2; y < H; y += st) ym[y] = q_min<i64>((oy + (2 * y + 1) * rh / (2 * H)) >> s, ph - 1);
         i64 l = 0;
         for (i64 y = st / 2; y < H; y += st) {
-          const i16 *a = cur + (sz)y * cw, *b = px + (sz)(y + oy) * pw + ox;
-          for (i64 x = st / 2; x < W; x += st) l += q_abs((i32)a[x] - b[x]);
+          const i16 *a = cur + (sz)y * cw, *b = px + (sz)ym[y] * pw;
+          for (i64 x = st / 2; x < W; x += st) l += q_abs((i32)a[x] - b[xm[x]]);
         }
         return l;
       };
-      const i64 hx = q_clamp<i64>(ks_hint[0], 0, kw - W), hy = q_clamp<i64>(ks_hint[1], 0, kh - H), rx = kw / 16, ry = kh / 16;
-      i64 bx = hx, by = hy, bl = -1;
-      for (i64 oy = q_max<i64>(hy - ry, 0); oy <= q_min<i64>(hy + ry, kh - H); oy += 2)
-        for (i64 ox = q_max<i64>(hx - rx, 0); ox <= q_min<i64>(hx + rx, kw - W); ox += 2) {
-          const i64 l = sad(ox, oy, 8);
-          if (bl < 0 || l < bl) bl = l, bx = ox, by = oy;
-        }
-      const i64 x0 = bx, y0 = by;
+      const i64 hw = ks_hint[4], hh = ks_hint[5], rx = kw / 16, ry = kh / 16;
+      const bool rsz = hw != W || hh != H;
+      i64 bx = q_clamp<i64>(ks_hint[0], 0, kw - hw), by = q_clamp<i64>(ks_hint[1], 0, kh - hh), bw = hw, bh = hh, bl = -1;
+      const i64 hx = bx, hy = by;
+      for (int k = rsz ? -4 : 0; k <= (rsz ? 4 : 0); k++) {
+        const i64 rw = (hw * (64 + k) + 32) / 64, rh = (hh * (64 + k) + 32) / 64;
+        if (rw < W || rh < H || rw > kw || rh > kh) continue;
+        for (i64 oy = q_max<i64>(hy - ry, 0); oy <= q_min<i64>(hy + ry, kh - rh); oy += 2)
+          for (i64 ox = q_max<i64>(hx - rx, 0); ox <= q_min<i64>(hx + rx, kw - rw); ox += 2) {
+            const i64 l = sad(ox, oy, rw, rh, 8);
+            if (bl < 0 || l < bl) bl = l, bx = ox, by = oy, bw = rw, bh = rh;
+          }
+      }
+      const i64 x0 = bx, y0 = by, w0 = bw, h0 = bh;
       bl = -1;
-      for (i64 oy = q_max<i64>(y0 - 2, 0); oy <= q_min<i64>(y0 + 2, kh - H); oy++)
-        for (i64 ox = q_max<i64>(x0 - 2, 0); ox <= q_min<i64>(x0 + 2, kw - W); ox++) {
-          const i64 l = sad(ox, oy, 4);
-          if (bl < 0 || l < bl) bl = l, bx = ox, by = oy;
+      for (int k = rsz ? -1 : 0; k <= (rsz ? 1 : 0); k++) {
+        const i64 rw = (w0 * (128 + k) + 64) / 128, rh = (h0 * (128 + k) + 64) / 128;
+        if (rw < W || rh < H || rw > kw || rh > kh) continue;
+        for (i64 oy = q_max<i64>(y0 - 2, 0); oy <= q_min<i64>(y0 + 2, kh - rh); oy++)
+          for (i64 ox = q_max<i64>(x0 - 2, 0); ox <= q_min<i64>(x0 + 2, kw - rw); ox++) {
+            const i64 l = sad(ox, oy, rw, rh, 4);
+            if (bl < 0 || l < bl) bl = l, bx = ox, by = oy, bw = rw, bh = rh;
+          }
+      }
+      mem_free(xm);
+      // (resized, then by the kept pixels' means over the rectangles that
+      // 4 x 4 cells of this part's pixels take, exactly, from their sums
+      // over a window (I, mod 2^32): the place within 2, then the sides
+      // within 2 about the same centre, the height within 1 of the width's
+      // ratio, while either moves, 4 times at most)
+      if (rsz) {
+        const i64 mx = rx + 2 * hw / 32 + 16, my = ry + 2 * hh / 32 + 16;
+        const i64 wx0 = q_max<i64>(bx - mx, 0) >> s, wy0 = q_max<i64>(by - my, 0) >> s;
+        const i64 wx1 = q_min<i64>(((bx + bw + mx) >> s) + 2, pw), wy1 = q_min<i64>(((by + bh + my) >> s) + 2, ph);
+        const sz sw = (sz)(wx1 - wx0) + 1, sh = (sz)(wy1 - wy0) + 1;
+        const i64 nx = W / 4, ny = H / 4;
+        if (sw * sh <= ((sz)1 << 25) && nx >= 4 && ny >= 4) {
+          u32* I = (u32*)mem_alloc(sw * sh * sizeof(u32));
+          memset(I, 0, sw * sizeof(u32));
+          for (sz y = 1; y < sh; y++) {
+            const i16* f = px + (sz)(wy0 + y - 1) * pw + wx0;
+            u32* o = I + y * sw;
+            u32 run = 0;
+            o[0] = 0;
+            for (sz x = 1; x < sw; x++) run += (u32)(i32)f[x - 1], o[x] = o[x - sw] + run;
+          }
+          i32* A = (i32*)mem_alloc((sz)nx * ny * sizeof(i32));
+          for (i64 cy = 0; cy < ny; cy++)
+            for (i64 cx = 0; cx < nx; cx++) {
+              i32 t = 0;
+              for (int y = 0; y < 4; y++)
+                for (int x = 0; x < 4; x++) t += cur[(sz)(4 * cy + y) * cw + 4 * cx + x];
+              A[cy * nx + cx] = t;
+            }
+          const int st = nx * ny > 4096 ? 2 : 1;
+          i64* U = (i64*)mem_alloc((sz)(nx + ny + 2) * sizeof(i64));
+          i64* V = U + nx + 1;
+          const i64 lu = (i64)(sw - 1) * 256, lv = (i64)(sh - 1) * 256;
+          // (I at u, v, in 256ths of the window's pixels: its sum below the
+          // corner's pixel, mod 2^32, and the rest in 65536ths)
+          auto corner = [&](i64 u, i64 v, u32& b, i64& f) {
+            i64 i = u >> 8, j = v >> 8, fu = u & 255, fv = v & 255;
+            if (i >= (i64)sw - 1) i = (i64)sw - 2, fu = 256;
+            if (j >= (i64)sh - 1) j = (i64)sh - 2, fv = 256;
+            const u32 *r0 = I + (sz)j * sw + i, *r1 = r0 + sw;
+            b = r0[0];
+            f = fu * 256 * (i32)(r0[1] - r0[0]) + fv * 256 * (i32)(r1[0] - r0[0]) + fu * fv * (i32)(r1[1] - r1[0] - r0[1] + r0[0]);
+          };
+          auto bsad = [&](i64 ox, i64 oy, i64 rw, i64 rh) {
+            for (i64 k = 0; k <= nx; k++) U[k] = q_clamp<i64>(((ox * W + 4 * k * rw) * 256) / (W << s) - wx0 * 256, 0, lu);
+            for (i64 k = 0; k <= ny; k++) V[k] = q_clamp<i64>(((oy * H + 4 * k * rh) * 256) / (H << s) - wy0 * 256, 0, lv);
+            i64 l = 0, ar = 0;
+            for (i64 cy = 0; cy < ny; cy += st)
+              for (i64 cx = 0; cx < nx; cx += st) {
+                u32 b00, b10, b01, b11;
+                i64 f00, f10, f01, f11;
+                corner(U[cx], V[cy], b00, f00), corner(U[cx + 1], V[cy], b10, f10);
+                corner(U[cx], V[cy + 1], b01, f01), corner(U[cx + 1], V[cy + 1], b11, f11);
+                const i64 box = (i64)(i32)(b11 - b10 - b01 + b00) * 65536 + (f11 - f10 - f01 + f00);
+                const i64 a = (U[cx + 1] - U[cx]) * (V[cy + 1] - V[cy]);
+                l += q_abs64(16 * box - (i64)A[cy * nx + cx] * a), ar += a;
+              }
+            return ar ? l * 256 / (ar >> 8 | 1) : (i64)-1;
+          };
+          auto fits = [&](i64 ox, i64 oy, i64 rw, i64 rh) { return ox >= 0 && oy >= 0 && rw >= W && rh >= H && ox + rw <= kw && oy + rh <= kh; };
+          i64 bb = bsad(bx, by, bw, bh);
+          for (int it = 0, moved = 1; moved && it < 4; it++) {
+            moved = 0;
+            const i64 x0 = bx, y0 = by;
+            for (i64 oy = y0 - 2; oy <= y0 + 2; oy++)
+              for (i64 ox = x0 - 2; ox <= x0 + 2; ox++)
+                if ((ox != x0 || oy != y0) && fits(ox, oy, bw, bh)) {
+                  const i64 l = bsad(ox, oy, bw, bh);
+                  if (l >= 0 && l < bb) bb = l, bx = ox, by = oy, moved = 1;
+                }
+            const i64 cx2 = 2 * bx + bw, cy2 = 2 * by + bh, w0 = bw, h0 = bh;
+            for (i64 rw = w0 - 2; rw <= w0 + 2; rw++) {
+              const i64 ra = (rw * h0 + w0 / 2) / w0;
+              for (i64 rh = ra - 1; rh <= ra + 1; rh++) {
+                const i64 ox = (cx2 - rw) / 2, oy = (cy2 - rh) / 2;
+                if ((rw == w0 && rh == h0) || !fits(ox, oy, rw, rh)) continue;
+                const i64 l = bsad(ox, oy, rw, rh);
+                if (l >= 0 && l < bb) bb = l, bx = ox, by = oy, bw = rw, bh = rh, moved = 1;
+              }
+            }
+          }
+          mem_free(U), mem_free(A), mem_free(I);
         }
+      }
       mem_free(cur);
-      const i64 c[4] = {bx, by, W, H};
-      cost(c);
+      i64 c[4] = {bx, by, bw, bh};
+      i64 lc = cost(c);
+      // (resized, then the rectangle by bits: each of its four moved by a
+      // pixel, its sides both by one, its left or top edge alone by one,
+      // while that takes fewer, 8 moves at most)
+      for (int it = 0, moved = rsz; moved && it < 8; it++) {
+        moved = 0;
+        static constexpr int kd[14][4] = {{-1, 0, 0, 0}, {1, 0, 0, 0}, {0, -1, 0, 0}, {0, 1, 0, 0}, {0, 0, -1, 0}, {0, 0, 1, 0}, {0, 0, 0, -1}, {0, 0, 0, 1}, {0, 0, -1, -1}, {0, 0, 1, 1}, {1, 0, -1, 0}, {-1, 0, 1, 0}, {0, 1, 0, -1}, {0, -1, 0, 1}};
+        for (int m = 0; m < 14 && !moved; m++) {
+          i64 t[4] = {c[0] + kd[m][0], c[1] + kd[m][1], c[2] + kd[m][2], c[3] + kd[m][3]};
+          if (t[0] < 0 || t[1] < 0 || t[2] < W || t[3] < H || t[0] + t[2] > kw || t[1] + t[3] > kh) continue;
+          const i64 l = cost(t);
+          if (l < lc) lc = l, memcpy(c, t, sizeof c), moved = 1;
+        }
+      }
     }
     i64 cv[4];
     ks_cover(rb, cv);

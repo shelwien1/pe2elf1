@@ -766,6 +766,19 @@ ones and the segmented inputs the same bytes; 96 photographs with no copies amon
 compress in 11.8 s instead of 11.9 (the least of two runs). Version 112 reads versions 100 to
 111 too.
 
+Version 112's compressor now also finds a part of an earlier image resized smaller, as a web
+page's sizes of a photograph are (a 16:9 or square part at 480x270 or 300x300): the crop's
+thumbnail is looked for at sides 2^(i/16) times its own too (`PjCoro::scrop_diff()`), and the
+rectangle of the kept pixels it takes is found about the place and sides so found, by the
+sampled pixels, then by the kept pixels' means over the crop's 4x4 cells at fractions of a
+pixel, then by bits (`JModel::ks_pick()`); the archive is version 112's, the rectangle version
+58's. After a photograph at quality 90 (4:4:4), eight parts of it, a half to five sixths of it
+each way, resized to 192x128 up to 480x384 and saved at qualities 80 to 90 take 3,839 to
+11,315 bytes instead of 8,635 to 54,442 (about as each alone); the 41 web-size sets 22,742
+bytes fewer (a page's 480x270 of a photograph 6,393 instead of 21,578). The 478 files of the
+round-trip sets, the 615 small files, the 154 lossless ones and the segmented inputs take the
+same bytes, and the time is about as before.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times

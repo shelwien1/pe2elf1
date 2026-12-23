@@ -4918,7 +4918,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (compressor only: an image this one is a copy of turned or mirrored,
     // one it is a crop of, turned or not)
     size_t xt = nr, xc = nr;
-    i64 cat[2] = {0, 0};  // (the crop's place in that one, where not turned)
+    i64 cat[2] = {0, 0}, csz[2] = {0, 0};  // (the crop's place in that one, where not turned, and its sides there)
     int ct = 0;
     if (x == nr) {
       const i64 kd = kept_diff();
@@ -4942,10 +4942,16 @@ struct PjCoro : JModel<f_DEC, LV> {
           for (int t = 0; t < 8; t++)
             if (tx[t] <= r.X && ty[t] <= r.Y) {
               const bool cr = l <= kRefCrop && (t ? (t & 1) && !c0 : true);
-              i64 at[2] = {0, 0};
-              const i64 dt = t ? scene_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000, dc = cr ? crop_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y, at) : 1000;
+              i64 at[2] = {0, 0}, cs[2] = {tx[t], ty[t]};
+              const i64 dt = t ? scene_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000;
+              i64 dc = cr ? crop_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y, at) : 1000;
+              if (cr && !t) {  // (or a crop resized smaller, of under 15/16 of it one way: else it is that one resized)
+                i64 a2[2], s2[2];
+                const i64 d2 = scrop_diff(tu[0], tx[0], ty[0], r.t, r.X, r.Y, a2, s2);
+                if (d2 < dc && (s2[0] * 16 < r.X * 15 || s2[1] * 16 < r.Y * 15)) dc = d2, at[0] = a2[0], at[1] = a2[1], cs[0] = s2[0], cs[1] = s2[1];
+              }
               if (dt < bt && 2 * dt < kd) bt = dt, xt = k;
-              if (dc < bc && 2 * dc < kd) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1];
+              if (dc < bc && 2 * dc < kd) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1], csz[0] = cs[0], csz[1] = cs[1];
             }
         if (2 * d >= kd) continue;
         if (r.sh == e.sh ? d < bd : d < bs) (r.sh == e.sh ? bd : bs) = d, (r.sh == e.sh ? x : xs) = k;
@@ -4958,7 +4964,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     bool kt = false;
     for (int i = 0; i < 2 && !kt; i++) {  // (their coefficients where they give this image turned, mirrored or cut: else as below)
       const size_t y = i ? xc : xt;
-      if (y == nr) continue;
+      if (y == nr || (i && !ct && (csz[0] != e.X || csz[1] != e.Y))) continue;  // (a crop resized: not by its coefficients)
       const RefEnt& r = ref_at(y);
       int s = -2;
       if (ref_keep(args.whole + r.at, (size_t)r.len, s, true)) kt = true, x = y, px = false;
@@ -4975,6 +4981,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (hc) {
         rs = 0;
         this->ks_hint_on = true, this->ks_hint[0] = cat[0], this->ks_hint[1] = cat[1], this->ks_hint[2] = e.X, this->ks_hint[3] = e.Y;
+        this->ks_hint[4] = csz[0], this->ks_hint[5] = csz[1];
       } else if (px) {
         rs = 0;
         while (rs < 3 && ((u64)e.X << (rs + 1)) <= (u64)r.X && ((u64)e.Y << (rs + 1)) <= (u64)r.Y) rs++;
@@ -5388,6 +5395,29 @@ struct PjCoro : JModel<f_DEC, LV> {
   // spread over the crop, then by all at the places around that one, if
   // under 1.5 kRefSize by 16), where a is a third of b or more each way
   // (1000 else); that place into at (in b's pixels: x, y)
+  // compressing: crop_diff() of a part of b resized smaller: its sides
+  // there x and y times k = 2^(i/16), at every fourth i from 4 while they
+  // fit, then at the six i around the nearest; its sides there into cs
+  // (1000 where none is near)
+  static i64 scrop_diff(const i32* a, i64 x, i64 y, const i32* b, i64 X, i64 Y, i64* at, i64* cs) {
+    static constexpr i64 kP16[16] = {65536, 68438, 71468, 74632, 77936, 81386, 84990, 88752, 92682, 96785, 101070, 105545, 110218, 115098, 120194, 125515};
+    i64 best = 1000;
+    int bi = 0;
+    // (at k = 2^(i/16): false where the sides do not fit)
+    auto try_k = [&](int i) {
+      const i64 f = kP16[i & 15] << (i >> 4), w = (x * f + 32768) >> 16, h = (y * f + 32768) >> 16;
+      if (w > X || h > Y) return false;
+      i64 t[2];
+      const i64 d = crop_diff(a, w, h, b, X, Y, t);
+      if (d < best) best = d, bi = i, at[0] = t[0], at[1] = t[1], cs[0] = w, cs[1] = h;
+      return true;
+    };
+    for (int i = 4; i < 64 && try_k(i); i += 4) {}
+    if (best < 1000)
+      for (int i = bi - 3, c = bi; i <= c + 3; i++)
+        if (i != c && i > 0) try_k(i);
+    return best;
+  }
   static i64 crop_diff(const i32* a, i64 x, i64 y, const i32* b, i64 X, i64 Y, i64* at) {
     if (x <= 0 || y <= 0 || x > X || y > Y || 3 * x < X || 3 * y < Y || (x == X && y == Y)) return 1000;
     i64 P[17][17];  // (a's sums over its cells left of i and above j)
