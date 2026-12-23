@@ -23,13 +23,7 @@
 
 enum { MODE_RAW = 0, MODE_O0 = 1, MODE_NET = 2, MODE_RNN = 3, MODE_X86 = 16 };   // flag: x86.inc
 static const char* const kModeName[4] = {"raw", "order-0", "network", "rnn"};
-enum { CHUNK_MAX = 65535 };   // format 1 gave a coded chunk a 2-byte length
-// The archive format being read; the encoder writes format 2.  Format 2 codes
-// a segment's alphabet and chunk lengths in one small range-coded stream
-// (format 1: a 32-byte mask, 2 bytes a chunk), and drops the lengths a reader
-// does not need: the payload's and the model's (both readers stop at their
-// end), and a run's length is stored as its distance to the end of the file.
-static int g_fmt = 2;
+enum { CHUNK_MAX = 65535 };   // the largest coded chunk
 
 struct Opt {
   std::vector<std::string> archs;
@@ -94,14 +88,6 @@ static void AlphaOf(const byte* d, uint n, byte* mask, byte* al, int& na) {
   for( uint i = 0; i<n; i++ ) mask[d[i]] = 1;
   na = AlphaFromMask(mask, al);
 }
-// format 1
-static void GetAlpha(Rd& r, byte* mask, byte* al, int& na) {
-  for( int i = 0; i<256; i += 8 ) {
-    uint b = r.u8();
-    for( int j = 0; j<8; j++ ) mask[i+j] = (b>>j)&1;
-  }
-  na = AlphaFromMask(mask, al);
-}
 
 // What each position is coded with: start, frequency and total.
 struct SymCode { uint lo, f, tot; };
@@ -148,7 +134,8 @@ static void CodeMask(Rangecoder& rc, byte* mask) {
     prev = mask[i] = byte(m[prev*3+r].Code(rc, mask[i]));
   }
 }
-// format 2: the smallest length and the span as varints, then the stream:
+// A segment's header: the smallest chunk length and the span as varints,
+// then one range-coded stream:
 // the mask, and each length uniform over the span (~8.4 bits a chunk on
 // book1, against 16)
 static void PutHdr(Wr& w, const byte* mask, const std::vector<std::vector<byte>>& ch) {
@@ -192,15 +179,6 @@ static std::vector<std::pair<const byte*, const byte*>> GetChunkData(Rd& r, cons
   for( uint l : len ) { const byte* p = r.take(l); v.push_back({p, p+l}); }
   return v;
 }
-static std::vector<std::pair<const byte*, const byte*>> GetChunks(Rd& r, uint n, uint csize) {
-  std::vector<std::pair<const byte*, const byte*>> v;
-  for( uint c = 0, nc = NChunks(n, csize); c<nc; c++ ) {
-    uint len = r.u16();
-    const byte* p = r.take(len);
-    v.push_back({p, p+len});
-  }
-  return v;
-}
 
 // ---------------------------------------------------------------------------
 // order-0 fallback: a static table over the alphabet, 15-bit frequencies
@@ -232,21 +210,13 @@ static bool EncodeO0(const byte* d, uint n, uint csize, Pool& pool, Wr& w, doubl
 static void DecodeO0(Rd& r, byte* out, uint n, Pool& pool) {
   byte mask[256], al[256];
   int na;
-  uint csize = 0;
-  std::vector<uint> len;
-  if( g_fmt>=2 ) {
-    csize = (uint)r.var();
-    if( !csize ) die("corrupt chunk size");
-    len = GetHdr(r, NChunks(n, csize), mask, al, na);
-  } else GetAlpha(r, mask, al, na);
+  const uint csize = (uint)r.var();
+  if( !csize ) die("corrupt chunk size");
+  const std::vector<uint> len = GetHdr(r, NChunks(n, csize), mask, al, na);
   uint f[256], cum[257] = {0};
   for( int i = 0; i<na; i++ ) { f[i] = r.u16(); cum[i+1] = cum[i]+f[i]; }
   if( na==0 || cum[na]!=(1u<<15) ) die("corrupt order-0 table");
-  if( g_fmt<2 ) {
-    csize = (uint)r.var();
-    if( !csize ) die("corrupt chunk size");
-  }
-  auto ch = g_fmt>=2 ? GetChunkData(r, len) : GetChunks(r, n, csize);
+  auto ch = GetChunkData(r, len);
   pool.Run((int)ch.size(), [&](int c, int) {
     Rangecoder rc;
     rc.StartDecode(ch[c].first, ch[c].second);
@@ -348,35 +318,21 @@ static bool CodeChunksCM(const IntNet& I, const SegCtx& C, const byte* mask,
 static void DecodeNet(Rd& r, byte* out, uint n, const std::vector<uint>& runs,
                       Pool& pool) {
   byte mask[256], al[256];
-  int na, pbits;
-  uint csize;
-  std::vector<uint> len;
-  if( g_fmt>=2 ) {
-    csize = (uint)r.var();
-    if( !csize ) die("corrupt segment header");
-    len = GetHdr(r, NChunks(n, csize), mask, al, na);
-    pbits = r.u8();
-  } else {
-    GetAlpha(r, mask, al, na);
-    pbits = r.u8();
-    csize = (uint)r.var();
-  }
+  int na;
+  const uint csize = (uint)r.var();
+  if( !csize ) die("corrupt segment header");
+  const std::vector<uint> len = GetHdr(r, NChunks(n, csize), mask, al, na);
+  const int pbits = r.u8();
   if( na<1 ) die("corrupt alphabet");
-  if( !csize || pbits>NIN/2 ) die("corrupt segment header");
+  if( pbits>NIN/2 ) die("corrupt segment header");
   const int stage = r.u8();
   CMOpt co;
   if( stage>1 ) die("corrupt segment header");
   if( stage ) { co.lr = r.u8(); co.limit = (int)r.var(); co.hbits = r.u8(); }
   if( co.limit>1023 || co.hbits>24 ) die("corrupt segment header");
   IntNet I;
-  if( g_fmt>=2 ) { if( !I.Read(r) ) die("corrupt model"); }
-  else {
-    size_t ml = r.var();
-    const byte* mp = r.take(ml);
-    Rd mr(mp, mp+ml);
-    if( !I.Read(mr) ) die("corrupt model");
-  }
-  auto ch = g_fmt>=2 ? GetChunkData(r, len) : GetChunks(r, n, csize);
+  if( !I.Read(r) ) die("corrupt model");
+  auto ch = GetChunkData(r, len);
   SegCtx C;
   C.Build(out, n, runs, csize, pbits);
   // chunks run in lockstep, one per SIMD lane, as many lanes per group as
@@ -743,29 +699,15 @@ static bool DecodeRnnDev(const RnnInt& I, const std::vector<std::pair<const byte
 static void DecodeRnn(Rd& r, byte* out, uint n, Pool& pool) {
   byte mask[256], al[256];
   int na;
-  uint csize;
-  std::vector<uint> len;
-  if( g_fmt>=2 ) {
-    csize = (uint)r.var();
-    if( !csize ) die("corrupt segment header");
-    len = GetHdr(r, NChunks(n, csize), mask, al, na);
-  } else {
-    GetAlpha(r, mask, al, na);
-    csize = (uint)r.var();
-  }
-  if( na<1 ) die("corrupt alphabet");
+  const uint csize = (uint)r.var();
   if( !csize ) die("corrupt segment header");
+  const std::vector<uint> len = GetHdr(r, NChunks(n, csize), mask, al, na);
+  if( na<1 ) die("corrupt alphabet");
   const int flags = r.u8();
   if( (flags>>1)>=LCM_CFGS || (flags>1 && !(flags&1)) ) die("corrupt segment header");
   RnnInt I;
-  if( g_fmt>=2 ) { if( !I.Read(r, na) ) die("corrupt model"); }
-  else {
-    const size_t ml = r.var();
-    const byte* mp = r.take(ml);
-    Rd mr(mp, mp+ml);
-    if( !I.Read(mr, na) ) die("corrupt model");
-  }
-  auto ch = g_fmt>=2 ? GetChunkData(r, len) : GetChunks(r, n, csize);
+  if( !I.Read(r, na) ) die("corrupt model");
+  auto ch = GetChunkData(r, len);
   const double t0 = wall();
   if( flags&1 ) {
     byte idx[256] = {};
@@ -967,7 +909,6 @@ static void Compress(const std::vector<std::string>& in, const char* outp, Opt& 
             files.size(), pieces.size(), segs.size(), O.M);
   Wr out;
   out.put("GSTT", 4);
-  out.u8(2);
   out.var(files.size());
   for( uint f = 0; f<files.size(); f++ ) {
     const char* b = in.size()>1 ? BaseName(in[f].c_str()) : "";
@@ -990,8 +931,6 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
   std::vector<byte> a = ReadFile(inp);
   Rd r(a.data(), a.data()+a.size());
   if( memcmp(r.take(4), "GSTT", 4) ) die("%s is not a gstt archive", inp);
-  g_fmt = r.u8();
-  if( g_fmt<1 || g_fmt>2 ) die("%s: unknown archive format %d", inp, g_fmt);
   const size_t nf = r.var();
   if( nf>(1u<<20) ) die("corrupt archive");
   std::vector<std::string> names(nf);
@@ -1015,10 +954,10 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
     std::vector<uint> rl;
     qword n = 0;
     for( auto& p : runs ) {
-      const qword fi = r.var(), off = r.var(), x = r.var();   // x: format 1 the length, 2 the rest
-      // (no sums: off+len could wrap)
-      if( fi>=nf || off>files[fi].size() || x>files[fi].size()-off ) die("corrupt segment table");
-      const qword len = g_fmt>=2 ? files[fi].size()-off-x : x;
+      const qword fi = r.var(), off = r.var(), rest = r.var();   // rest: from the run's end to the file's
+      // (no sums: off+rest could wrap)
+      if( fi>=nf || off>files[fi].size() || rest>files[fi].size()-off ) die("corrupt segment table");
+      const qword len = files[fi].size()-off-rest;
       p.file = uint(fi); p.off = off; p.len = uint(len);
       rl.push_back(p.len);
       n += p.len;
@@ -1027,13 +966,7 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
     const int mode = r.u8();
     if( mode&~(15|MODE_X86) ) die("unknown segment mode %d", mode);
     std::vector<byte> d(n);
-    if( g_fmt>=2 ) DecodePayload(mode&15, r, d.data(), (uint)n, rl, pool);
-    else {
-      const size_t pl = r.var();
-      const byte* pp = r.take(pl);
-      Rd pr(pp, pp+pl);
-      DecodePayload(mode&15, pr, d.data(), (uint)n, rl, pool);
-    }
+    DecodePayload(mode&15, r, d.data(), (uint)n, rl, pool);   // it stops at its end
     if( mode&MODE_X86 ) X86Transform(d.data(), (uint)n, -1);
     if( (mode&15)<4 ) { g_st.nseg[mode&15]++; g_st.bytes[mode&15] += n; }
     qword o = 0;

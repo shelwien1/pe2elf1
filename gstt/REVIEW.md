@@ -268,12 +268,11 @@ if( cfg&32 ) {
 The history is private to its lane, so it parallelizes like the rest of the
 context computation and touches no shared update job.
 
-**Archive overhead** (done later, as archive format 2; README "Archive
-format"):
+**Archive overhead** (done later; README "Archive format"):
 
 - The alphabet mask and the lane lengths are range-coded.
 - The payload, model and run lengths are no longer stored.
-- book1 is 86 B smaller, wcc386 67 B, book1wcc 151 B.
+- book1 is 87 B smaller, wcc386 68 B, book1wcc 152 B (the version byte included).
 - Per-lane alphabet masks were measured and lose: the exclusion gain is
   below the masks' cost.
 

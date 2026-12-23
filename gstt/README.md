@@ -167,10 +167,11 @@ on book1wrt (see below).
 
 ## Archive format
 
-Format 2 (written since this version; format 1 archives still decode):
+A build decodes the archives of its own version only: there is no version
+field.
 
 ```
-"GSTT" u8 2  var nfiles  { var namelen, name, var size, u32 FNV-1a }  var nsegs
+"GSTT"  var nfiles  { var namelen, name, var size, u32 FNV-1a }  var nsegs
 segment:  var nruns { var file, var off, var rest }   rest = size - off - len
           u8 mode (0 raw, 1 order-0, 2 network, 3 rnn; +16 x86 transform)
           payload (raw: the bytes; otherwise:)
@@ -186,14 +187,15 @@ segment:  var nruns { var file, var off, var rest }   rest = size - off - len
 
 Payloads and models carry no length: their readers stop at their end. Per
 segment this costs ~9 B for a text alphabet, ~1 B for a full one, and ~8.4
-bits a chunk on book1. Format 1 spent 32 B on the mask, 2 B a chunk, and a
-varint each on the payload, the model and the run length:
+bits a chunk on book1. The previous format spent 32 B on the mask and 2 B a
+chunk, plus a varint each on the payload, the model and the run length, and a
+version byte:
 
-| archive | format 1 | format 2 |
+| archive | previous format | this format |
 |---|---|---|
-| book1 | 199,867 | 199,781 |
-| wcc386 | 221,004 | 220,937 |
-| book1wcc | 419,309 | 419,158 |
+| book1 | 199,867 | 199,780 |
+| wcc386 | 221,004 | 220,936 |
+| book1wcc | 419,309 | 419,157 |
 
 Per-chunk alphabet masks were measured and do not pay. Excluding the symbols
 absent from a lane saves 141 B on book1 and 426 B on wcc386, but the masks
@@ -438,12 +440,12 @@ decompression):
 
 | file | size | ppmonstr | goal | gstt | model + data | compress | decompress |
 |---|---|---|---|---|---|---|---|
-| book1 | 768,771 | 201,039 | 200,000 | **199,781** | 24,955 + 174,849 | 545 s | 2.0 s |
-| wcc386 | 536,624 | 228,565 | 225,000 | **220,937** | 25,968 + 194,973 | 506 s | 2.1 s |
-| book1wcc | 1,305,395 | 430,251 | 425,000 | **419,158** | 48,899 + 370,297 | 1,118 s | 4.1 s |
+| book1 | 768,771 | 201,039 | 200,000 | **199,780** | 24,955 + 174,849 | 545 s | 2.0 s |
+| wcc386 | 536,624 | 228,565 | 225,000 | **220,936** | 25,968 + 194,973 | 506 s | 2.1 s |
+| book1wcc | 1,305,395 | 430,251 | 425,000 | **419,157** | 48,899 + 370,297 | 1,118 s | 4.1 s |
 
-These are format 2 archives, from the same models as the format 1 archives of
-199,867, 221,004 and 419,309 B. Decompression was 4.6, 4.8 and 9.8 s before
+The models are the same as those of the previous format's archives (199,867,
+221,004 and 419,309 B). Decompression was 4.6, 4.8 and 9.8 s before
 the int16 network step and the parallel model update (REVIEW.md).
 
 Steps from the previous version (full archives, except ≈):
@@ -458,7 +460,7 @@ Steps from the previous version (full archives, except ≈):
 | + mixer and APM rates, column + word-length context | ≈201,378 | ≈222,516 |
 | + second match model (8 bytes; with binary sets also 2 bytes) | ≈200,948 | 221,390 |
 | + per-node hashing, 2^26 table entries | 199,867 | 221,004 |
-| + format 2: alphabet and lane lengths coded, redundant lengths dropped | **199,781** | **220,937** |
+| + archive header: alphabet and lane lengths coded, redundant lengths dropped | **199,780** | **220,936** |
 
 (≈: measured with a cached model, the coding stage alone.)
 
