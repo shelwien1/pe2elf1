@@ -3768,7 +3768,11 @@ struct PjCoro : JModel<f_DEC, LV> {
         bp = at;
         if (r != PJPG_SCAN) {
           if (M == kHostRestore) {
-            if (wk < 2 && fix != optf.size()) err_raise("corrupt stream: an optimal Huffman table no scan follows");
+            // (jpegli's (m) are made after walk 1 whatever scan they were
+            // counted for: garbage bytes FF DA between segments count as an
+            // SOS in the header bytes' count, not in the parse)
+            for (size_t i = fix; wk < 2 && i < optf.size(); i++)
+              if (!optf[i].m) err_raise("corrupt stream: an optimal Huffman table no scan follows");
             if (wk != 1) outn(blob.data() + b0, at - b0);
           }
           if (r != PJPG_QUIT || bp != blob.size()) return false;
