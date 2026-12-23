@@ -39,16 +39,20 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2 and run
 on one core of the same x86-64 machine; times are user plus system CPU seconds, the least of
-three runs of each file, totals over each set (version 109):
+three runs of each file, totals over each set (version 118):
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 613,978 | -6.04 % | 2.73 s, 1.88 s | 2.74 s, 1.89 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,132,888 | -4.63 % | 9.75 s, 6.43 s | 9.56 s, 6.53 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,775,687 | -7.33 % | 33.30 s, 20.31 s | 32.24 s, 20.63 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,944,527 | -8.12 % | 19.27 s, 11.76 s | 19.66 s, 12.00 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,586 | -14.54 % | 0.25 s, 0.22 s | 0.25 s, 0.22 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.19 s, 0.78 s | 1.25 s, 0.82 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 614,003 | -6.04 % | 3.35 s, 2.06 s | 3.17 s, 2.04 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,132,939 | -4.63 % | 10.58 s, 7.10 s | 11.01 s, 6.72 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,775,704 | -7.33 % | 36.58 s, 23.06 s | 36.06 s, 22.27 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,944,511 | -8.12 % | 26.72 s, 14.75 s | 23.33 s, 13.26 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,589 | -14.53 % | 0.29 s, 0.25 s | 0.29 s, 0.26 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.29 s, 0.85 s | 1.33 s, 0.90 s |
+
+The machine ran slower than for version 109's table (komla-jpeg's own times 8 to 39 % longer);
+over the four sets of images pjpg's time as a share of komla-jpeg's went from 61 to 69 % to 55 to
+67 % compressing, and from 61 to 69 % to 57 to 64 % decompressing.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
