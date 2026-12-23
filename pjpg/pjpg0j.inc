@@ -43,6 +43,8 @@ struct pjpg0 : cinfo {
   uint f_check_scans;
   uint f_stop_at_soi2;
   uint err_code;
+  uint fatal_code;
+  uint f_exif_soft;
   const char* err_msg;
   uint n_err;
   uint n_warn;
@@ -53,7 +55,7 @@ struct pjpg0 : cinfo {
   uint ls_wxy, ls_x, ls_y, ls_v;
   void pjpg0_init( void ) {
     bzero(c_tag);
-    err_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
+    err_code = 0; fatal_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
     sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = sof_ls = 0;
     sub_active = 0; sub_n = 0; n_thumb = 0;
     n_thumbs = 0; f_thumbs_lost = 0;
@@ -69,9 +71,11 @@ struct pjpg0 : cinfo {
   void pjpg_err( uint code, const char* msg ) {
     n_err++;
     if( err_code==0 ) { err_code=code; err_msg=msg; }
+    if( fatal_code==0 && code!=E_BADEXIF ) fatal_code=code;
     pf( "ERROR [tag %02X]: %s\n", tag_id, msg );
   }
-  uint fatal_for_decoding( void ) { return err_code && (err_code!=E_BADEXIF); }
+  uint fatal_for_decoding( void ) { return f_exif_soft ? fatal_code : err_code && (err_code!=E_BADEXIF); }
+  uint ends_in_error( void ) { return f_exif_soft ? fatal_code : err_code; }
   byte pr( uint c ) { return ((c>=0x20) && (c<=0x7E)) ? byte(c) : byte('.'); }
   __attribute__((format(printf,2,3)))
   void pf( const char* fmt, ... ) {

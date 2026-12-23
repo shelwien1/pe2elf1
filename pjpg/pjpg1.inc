@@ -446,7 +446,7 @@ struct pjpg : Coroutine, pjpg0 {
     }
 
     // do_process must never return -- the frontend's stack frame is gone.
-    while(1) yield( this, err_code ? PJPG_ERR : PJPG_QUIT );
+    while(1) yield( this, ends_in_error() ? PJPG_ERR : PJPG_QUIT );
   }
 
 };
@@ -494,6 +494,7 @@ uint pjpg0::sub_begin( const char* what, uint nbytes ) {
   sub->level = level+1;
   sub->stream_base = 0;                  // this level counts inside the thumbnail
   sub->f_thumb_spans = f_thumb_spans;    // and records its own, if we record ours
+  sub->f_exif_soft = f_exif_soft;        // (pjpg's version 113) and counts errors as we do
   sub_active = 1;
   sub_n = 0;
   return 1;

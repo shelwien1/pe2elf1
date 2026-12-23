@@ -105,8 +105,13 @@ struct pjpg0 : cinfo {
                        // instead of one file holding the two of them
 
   // Error state.  A parser that detects a malformed field records it here and
-  // exits via CORO_EXIT; the outer loop in pjpg1.inc then yields PJPG_ERR.
+  // exits via CORO_EXIT; the outer loop in pjpg1.inc then yields PJPG_ERR if
+  // any of them stops a decoder (fatal_code).
   uint  err_code;
+  uint  fatal_code;   // the first error that stops a decoder, else 0
+  uint  f_exif_soft;  // (pjpg's version 113) an error that does not stop a
+                      // decoder no error at the end, nor the first error's
+                      // code alone whether one stopped it
   const char* err_msg;
   uint  n_err;
   uint  n_warn;
@@ -131,7 +136,7 @@ struct pjpg0 : cinfo {
 
   void pjpg0_init( void ) {
     bzero(c_tag);
-    err_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
+    err_code = 0; fatal_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
     sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = sof_ls = 0;
     // A parser object is reused across parses by jpegdet, so nothing may
     // survive into the next one.  sub_active in particular: a parse abandoned
@@ -154,10 +159,12 @@ struct pjpg0 : cinfo {
   // A malformed field.  The segment's declared length still tells us where the
   // next marker starts, so parsing continues from there -- we abandon only this
   // segment, and report every problem in the file rather than the first.  The
-  // run still ends with a PJPG_ERR yield and a non-zero exit status.
+  // run still ends with a PJPG_ERR yield and a non-zero exit status, unless
+  // none of them stops a decoder (fatal_for_decoding()).
   void pjpg_err( uint code, const char* msg ) {
     n_err++;
     if( err_code==0 ) { err_code=code; err_msg=msg; }
+    if( fatal_code==0 && code!=E_BADEXIF ) fatal_code=code;
     pf( "ERROR [tag %02X]: %s\n", tag_id, msg );
   }
 
@@ -165,8 +172,12 @@ struct pjpg0 : cinfo {
   // is not: it sits inside an APP1 payload that every decoder skips whole, so
   // the image decodes regardless of what the TIFF structure inside it says.
   // pjpg reports it because describing the file is its job; a detector deciding
-  // whether these bytes are a usable image must not hold it against them.
-  uint fatal_for_decoding( void ) { return err_code && (err_code!=E_BADEXIF); }
+  // whether these bytes are a usable image must not hold it against them, nor
+  // miss an error after one that does not count (before pjpg's version 113,
+  // f_exif_soft 0, the first error's code alone decided this, and the parse
+  // ended in PJPG_ERR at any error).
+  uint fatal_for_decoding( void ) { return f_exif_soft ? fatal_code : err_code && (err_code!=E_BADEXIF); }
+  uint ends_in_error( void ) { return f_exif_soft ? fatal_code : err_code; }
 
   // Marker signatures are arbitrary file bytes; never send them to a terminal raw.
   byte pr( uint c ) { return ((c>=0x20) && (c<=0x7E)) ? byte(c) : byte('.'); }

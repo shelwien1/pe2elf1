@@ -429,7 +429,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
 // 107, 108's 100 to 108, 109's 100 to 109, 110's 100 to 110, 111's 100 to
 // 111, 112's 100 to 112).
-const u8 kVersion = 112, kVersionMin = 100;
+const u8 kVersion = 113, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -1231,8 +1231,8 @@ static void parser_free(pjpg* p) {
   p->slog = nullptr, p->spans = nullptr;
   tc_unmap(p, sizeof(pjpg));
 }
-// ready to parse from its start
-static void parser_reset(pjpg* p, uint entropy) {
+// ready to parse from its start, as an archive of version ver reads it
+static void parser_reset(pjpg* p, uint entropy, int ver) {
   p->coro_init();
   p->sub = nullptr;
   p->level = 0;
@@ -1247,7 +1247,7 @@ static void parser_reset(pjpg* p, uint entropy) {
   p->f_capture = entropy == 1;
   p->f_cut = entropy == 1;
   p->w_cut = 0, p->w_zm = 0;
-  p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0;
+  p->saw_SOI = 0, p->saw_SOF = 0, p->eoi_reached = 0, p->err_code = 0, p->fatal_code = 0, p->f_exif_soft = ver >= 113;
   p->dnl_hint = 0;
   p->jl_cs = 0, p->jl_low = 0;
   p->f_rix = 0, p->rix_n = 0;
@@ -1637,6 +1637,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   u64 tx_gen_to;        // compressing: no block of base64 starts before (in the file; or one tried there and not taken)
   u64 tf_from, tf_b, tf_r;  // compressing: in the file, the first text of an image's from tf_from on is at tf_r (tf_b: none before it)
   u64 ff_from, ff_at;   // compressing: in the file, no FF D8 FF in [ff_from, ff_at)
+  u64 rj_to;            // compressing: in the file, the end of the bytes a candidate rejected parsed, looked at again
   size_t tx_T;          // compressing: the text's length (tx_try())
   Buf<u8> nf_buf;       // compressing: base64 decoded to find the next image (next_form())
   u8 nf_g[32], kp_f[32];  // compressing: the next image's frame (next_form()), the kept one's
@@ -1714,7 +1715,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     tx_bytes.Init(), tx_text.Init(), rb.Init();
     icc.Init(), icf.Init(), icc_tags.Init(), icc_ce.Init();
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0;
-    tf_from = tf_b = tf_r = 0, ff_from = ff_at = 0, tx_T = 0, nf_m = kp_fn = 0, kp_q = 0, kp_sub = kp_nc = 0;
+    tf_from = tf_b = tf_r = 0, ff_from = ff_at = rj_to = 0, tx_T = 0, nf_m = kp_fn = 0, kp_q = 0, kp_sub = kp_nc = 0;
     nf_buf.Init();
     cut_part = false, keep_part = 0, nest_d = 0, arc_ver = kVersion;
     plim = dmg_at = w_bad_at = dmg_cut = soi2 = 0;
@@ -3424,7 +3425,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
   // jp parses the candidate at src[s]: its PJPG_QUIT or PJPG_ERR
   uint parse_candidate(size_t s) {
-    parser_reset(jp, 1);
+    parser_reset(jp, 1, arc_ver);
     for (auto& g : gaps) {  // (a resynchronising one's end the search's)
       g.got = 0, g.log = 0;
       if (g.rs != 1) g.mr = 0, g.end = 0;
@@ -3475,7 +3476,7 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // --- walking a header blob with jq
   void jq_start() {
-    parser_reset(jq, 2);
+    parser_reset(jq, 2, arc_ver);
     jq->jl_cs = ji.lscs;
     bool more;
     jq->dnl_hint = dnl_walk(blob.data(), blob.size(), more);
@@ -4736,7 +4737,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
   // jp parses the n bytes at b: its PJPG_QUIT or PJPG_ERR
   uint parse_at(const u8* b, size_t n) {
-    parser_reset(jp, 1);
+    parser_reset(jp, 1, arc_ver);
     jp->gp = nullptr, jp->n_gp = 0;
     bool more;
     jp->dnl_hint = dnl_walk(b, n, more);
@@ -6329,6 +6330,21 @@ struct PjCoro : JModel<f_DEC, LV> {
         } else {
           st_rejected++;
           qs_see(i);
+          // (an image inside the bytes it parsed, a cut photograph's
+          // thumbnail in its Exif: looked for there, once, the bytes parsed
+          // by candidates inside them not again)
+          if (src_off + i >= rj_to && skip > 3) {
+            rj_to = src_off + i + skip;
+            for (size_t j = i + 2; j + 3 <= i + skip; j++) {
+              const u8* q = (const u8*)memchr(src.data() + j, 0xFF, i + skip - 2 - j);
+              if (!q) break;
+              j = (size_t)(q - src.data());
+              if (src[j + 1] == 0xD8 && src[j + 2] == 0xFF) {
+                skip = j - i;
+                break;
+              }
+            }
+          }
           i += skip;
         }
       } else if (in_eof && i + 2 >= src.size()) {  // the end (src as tx_find() filled it: lim may be short of
