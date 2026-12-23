@@ -1,19 +1,19 @@
 # pjpg
 
-A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in
-it (as bytes, or inside base64, hex or ASCII85 text or a C array's hex bytes: an email's
-attachments, a PostScript file's or a PDF's pictures, a program's) with a context-mixing
-model of their DCT coefficients (of a lossless or JPEG-LS image's samples: camera raw files,
-medical images), and codes every other byte with a byte model (a base64 block's decoded
-bytes rather than its text); `pjpg d` restores the file
-bit for bit. Runs of 32 KB or more that repeat bytes before them (a file twice in a tar, a
+A lossless JPEG recompressor. `pjpg c` takes any file, recodes the JPEG images it finds in it
+(as bytes, or inside base64, hex or ASCII85 text, a C array's hex bytes or an HTTP body's
+chunks: an email's attachments, a PostScript file's or a PDF's pictures, a program's, a WARC
+file's) with a context-mixing model of their DCT coefficients (of a lossless or JPEG-LS
+image's samples: camera raw files, medical images), and codes every other byte with a byte
+model (a base64 block's decoded bytes rather than its text); `pjpg d` restores the file bit
+for bit. Runs of 32 KB or more that repeat bytes before them (a file twice in a tar, a
 photograph sent again) are taken out first and restored as copies. An input of 8 MB or more is
 cut, where an image starts, into segments coded as archives of their own, in threads (on four
 CPUs, 3.3 times as fast; since version 111 an image may take an earlier one of the segments
-before it as context, which its segment's decompression waits for), and a colour image's chroma is coded in a thread of its own beside
-its luma (an 8 MP photograph in 0.8 of the time); with `-b` a large image's two halves are
-coded beside each other too (1.3 to 2 times as fast again on four CPUs, the archive 0.07 to
-0.6 % larger).
+before it as context, which its segment's decompression waits for), and a colour image's
+chroma is coded in a thread of its own beside its luma (an 8 MP photograph in 0.8 of the
+time); with `-b` a large image's two halves are coded beside each other too (1.3 to 2 times as
+fast again on four CPUs, the archive 0.07 to 0.6 % larger).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -808,6 +808,32 @@ of a small image in four APPn segments of an image whose Exif segment holds no T
 1,398 instead of 1,305: each copy recoded, which the byte model took as repeats). Version 113
 reads versions 100 to 112 too, as they were made; version 112's refuses version 113's.
 
+Version 114 recodes a JPEG image in an HTTP body sent in chunks (`Transfer-Encoding: chunked`,
+as a WARC file's responses and a capture's often are), which a chunk's line (its length in
+hex, then CR LF) cuts every few kilobytes, whole: the chunks are a text whose bytes are coded
+as any text's (its images as images), with their lengths (less 1); the last may be cut short
+by the input's end. The image must start a chunk (one starting inside a chunk, as a frame of a
+multipart stream sent in chunks, is not found), the chunks be of 16 bytes to 16 MB and their
+lengths' digits of one case. A photograph of 145,746 bytes in chunks of 4 KB takes 102,547
+bytes instead of 105,441 (alone 102,492), in chunks of 20 to 3,000 bytes 102,555 instead of
+104,271, of 100 bytes 102,532 instead of 143,912, with lengths in upper case 102,544 instead
+of 133,617, cut short in a chunk 50,238 instead of 51,916. An image in a text (base64, hex,
+ASCII85, a C array, DICOM items or HTTP chunks) now also takes an earlier image as the kept
+part (version 110), and is one that a later image takes, in a text or not (the texts' bytes
+are kept for that, at most 256 MB of them): four photographs, the fourth the first again, in
+mails of other line widths take 296,540 bytes instead of 397,340 (as files 296,473), in chunks
+296,633 instead of 458,936, in one base64 block 296,427 instead of 397,227; fourteen
+photographs in base64 and again in reverse order 422,053 instead of 728,399; a WARC file of
+five chunked responses (photographs of 146 and 169 KB, the first again last, and two small
+images) 163,475 instead of 378,053 (its bodies sent whole: 163,193, as before). 25 MB of
+mails, responses chunked and whole and random bytes take 4,888,498 bytes instead of 10,629,987
+with `-s` (44 s compressing instead of 110, 21 decompressing instead of 48), and 8,719,268
+instead of 12,052,438 segmented (a segment now cut before the chunk's line or DICOM item's tag
+before its image). Inputs with no text take the same bytes: the 478 files of the round-trip
+sets, the 615 small files, the 154 lossless ones, the 41 web-size sets and the segmented
+inputs. Version 114 reads versions 100 to 113 too, as they were made; version 113's refuses
+version 114's.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1322,36 +1348,40 @@ itself 632,720), a bundle of certificates 92,272 instead of 101,060, English tex
 the same picture attached twice, a burst sent as attachments, a PDF's or a PostScript file's
 pictures) each take the one before as context, as in a raw file: the corpus's A10 twice in
 MIME base64 takes 623,088 bytes instead of 1,194,386 (once, 613,986), the ReportLab PDF above
-632,696 instead of 736,990 (its two photographs one after the other, 631,695). An ICC profile
-in an image's APP2 segments has its curves and its lookup tables' grids coded value by value,
-each as its difference from a prediction (version 28): a CMYK photograph with a 557,536-byte
-print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too) takes 447,190
-bytes instead of 606,944, the profile 98,164 instead of 257,983; a photograph with the
-3,024-byte sRGB2014 profile 105,557 instead of 107,115; 61 profiles of displays, cameras and
-printers, each in a small image, 3,427,732 bytes instead of 7,356,499. A profile that is one
-of eight that JPEG images often carry (Hewlett-Packard's sRGB IEC61966-2.1, Adobe RGB (1998),
-Apple's and Google's Display P3, Google's sRGB, GIMP's and Little CMS's built-in sRGB, the
-ICC's sRGB2014: `iccdict.inc`), or differs from one in a few bytes (a date, a rendering
-intent), costs a few bytes (version 30; Apple's Display P3 version 31): a photograph with HP's
-3,144-byte profile takes 402,438 bytes instead of 402,983 (402,431 without the profile), one
-with Adobe RGB 77,063 instead of 77,302 (77,056), a small image with HP's 493 instead of 1,067
-(486). A profile's ID, where it is the MD5 of the profile (v4 profiles), is computed rather
-than coded (version 33): some 20 bytes less. For an input with any other profile, the match
-model starts with the eight (version 34): 95 images with profiles 5,091 bytes smaller in all,
-HP's profile cut short 551 bytes instead of 2,491. A 16-bit grid after one of its shape and
-kind (a rendering intent's after another's) is predicted by each predictor plus the residual
-it leaves at that one's point too, and is that one's bytes where it is that one exactly
-(version 61): the 61 profiles 3,360,994 bytes instead of version 60's 3,418,909, the CMYK
-photograph 440,843 instead of 442,767. Anything else (hierarchical images, images of more than
-2^24 blocks, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a
-component in two scans, JPEG-LS ones subsampled, images cut short elsewhere, text inside an
-image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
-everything around the images.
+632,696 instead of 736,990 (its two photographs one after the other, 631,695). Since version
+114 so is an HTTP body sent in chunks (`Transfer-Encoding: chunked`; the chunks' lengths are
+coded), and an image in any text also takes an earlier image of the input as context, and is
+one a later image takes, as images out of text are (version 110): a WARC file of five chunked
+responses, a photograph among them twice, takes 163,475 bytes instead of 378,053. An ICC
+profile in an image's APP2 segments has its curves and its lookup tables' grids coded value by
+value, each as its difference from a prediction (version 28): a CMYK photograph with a
+557,536-byte print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too)
+takes 447,190 bytes instead of 606,944, the profile 98,164 instead of 257,983; a photograph
+with the 3,024-byte sRGB2014 profile 105,557 instead of 107,115; 61 profiles of displays,
+cameras and printers, each in a small image, 3,427,732 bytes instead of 7,356,499. A profile
+that is one of eight that JPEG images often carry (Hewlett-Packard's sRGB IEC61966-2.1, Adobe
+RGB (1998), Apple's and Google's Display P3, Google's sRGB, GIMP's and Little CMS's built-in
+sRGB, the ICC's sRGB2014: `iccdict.inc`), or differs from one in a few bytes (a date, a
+rendering intent), costs a few bytes (version 30; Apple's Display P3 version 31): a photograph
+with HP's 3,144-byte profile takes 402,438 bytes instead of 402,983 (402,431 without the
+profile), one with Adobe RGB 77,063 instead of 77,302 (77,056), a small image with HP's 493
+instead of 1,067 (486). A profile's ID, where it is the MD5 of the profile (v4 profiles), is
+computed rather than coded (version 33): some 20 bytes less. For an input with any other
+profile, the match model starts with the eight (version 34): 95 images with profiles 5,091
+bytes smaller in all, HP's profile cut short 551 bytes instead of 2,491. A 16-bit grid after
+one of its shape and kind (a rendering intent's after another's) is predicted by each
+predictor plus the residual it leaves at that one's point too, and is that one's bytes where
+it is that one exactly (version 61): the 61 profiles 3,360,994 bytes instead of version 60's
+3,418,909, the CMYK photograph 440,843 instead of 442,767. Anything else (hierarchical images,
+images of more than 2^24 blocks, DNL ones cut before their DNL segment, lossless ones
+arithmetic-coded or with a component in two scans, JPEG-LS ones subsampled, images cut short
+elsewhere, text inside an image's headers, images it cannot reproduce) goes through the byte
+model as raw bytes, as does everything around the images.
 
 ## Archive format
 
 ```
-"PJPG" 0x71 0x03                       magic, format version 113, level 3 (0x43 with -r;
+"PJPG" 0x72 0x03                       magic, format version 114, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
@@ -1375,7 +1405,8 @@ range-coded:
                                        6 text: base64 or hex (version 13),
                                          ASCII85 (version 53), a C array's hex
                                          bytes (version 54), DICOM items
-                                         (version 99),
+                                         (version 99), HTTP chunks (version
+                                         114),
                                        7 gaps: the next part's image has them (version 22),
                                        8 earlier: an earlier image kept for the next part
                                          (version 110)
@@ -1516,16 +1547,24 @@ range-coded:
                 there; its bytes, as the
                 writer reaches it: their number, then them (version 22)
     earlier:    the bytes from the end of an earlier image of the output (not
-                nested nor in text) to the next part's start, the image's
-                length less 1, and 0 (its coefficients kept, as kind 4 keeps
-                an image's) or 1 + s (its pixels reduced 2^s times, s up to 3,
-                as kind 5 keeps them); each side parses the image again (whole:
-                neither cut nor with gaps, of 64 luma blocks to 2^20 blocks)
-                and keeps it for the next part, a JPEG part (kind 2, 4 or 5)
-                of a 256th of its blocks or more, instead of the image kept
-                before (version 110); a segment's earlier image may be in the
-                segments before it, the bytes counted in their output too
-                (version 111)
+                nested, nor in text before version 114) to the next part's
+                start, the image's length less 1, and 0 (its coefficients kept,
+                as kind 4 keeps an image's) or 1 + s (its pixels reduced 2^s
+                times, s up to 3, as kind 5 keeps them); each side parses the
+                image again (whole: neither cut nor with gaps, of 64 luma
+                blocks to 2^20 blocks) and keeps it for the next part, a JPEG
+                part (kind 2, 4 or 5) of a 256th of its blocks or more, instead
+                of the image kept before (version 110); a segment's earlier
+                image may be in the segments before it, the bytes counted in
+                their output too (version 111); version 114: the next part may
+                be in a text, and the image may be one of a text's: where
+                texts' bytes come before the next part (the bytes each text
+                writes, its images' too, one after another, at most 256 MB of
+                them kept: past that the oldest dropped down to 128 MB, the new
+                text's with them), first whether the image is a text's; if it
+                is, the bytes are counted in the texts' bytes, up to the next
+                part's start in its text, or to their end; if it is not, the
+                bytes up to the start of the next part's text, if it is in one
     tables:     after a JPEG part's headers (and a cut one's MCUs), for each
                 quantization table its scans use that it does not define: none,
                 the one given last for its slot, or a new one (a standard one
@@ -1644,7 +1683,11 @@ range-coded:
                 hex in lower or upper case, base64 with "\/" for '/', ASCII85
                 (version 53), a C array's hex bytes (version 54: its lines'
                 length in bytes), DICOM items (version 99: their length in
-                bytes, the last's what is left); what ends its lines; whether
+                bytes, the last's what is left), an HTTP body's chunks
+                (version 114: their number, then each one's length less 1, the
+                last's to the text's end or past it, cut short); what ends its
+                lines (HTTP chunks: the case of their lengths' hex digits);
+                whether
                 base64 is padded, ASCII85's four zero bytes 'z'; the column
                 ASCII85's or the array's first line starts at; the array's
                 digits' case, whether a space follows its commas within a line
@@ -1654,15 +1697,18 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x71 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x72 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x71 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x72 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
                                        that, else there unless an image holds it
+                                       (version 114's compressor: before the DICOM
+                                       item's tag or HTTP chunk's line just before
+                                       the image)
   N                                    4 bytes, little-endian
   N times: the segment's length, its archive's length
                                        8 bytes each, little-endian
@@ -1672,7 +1718,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x71 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x72 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1684,7 +1730,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x71 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x72 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1703,17 +1749,19 @@ range-coded:
                                        10 bytes longer than it (never with -r)
 ```
 
-`pjpg d` reads version 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101 and 100
-archives (version 101's archive made without `-b` is version 100's but for its version byte,
-version 104's without copies version 103's, version 105's, 106's, 107's and 108's without
-lossless images version 104's, 105's, 106's and 107's, version 110's without earlier images'
-parts version 109's, version 111's without segments version 110's, version 112's in which no
-image follows an image kept as pixels of its shape and larger version 111's, and version 113's
-in which no image's headers hold an Exif block with no TIFF structure version 112's) and no
-older: it names an older archive's version and stops; version 112's pjpg (commit 3d0c896)
-reads versions 100 to 112, version 111's (commit ae869f7) reads versions 100 to 111, version
-110's (commit 7912044) versions 100 to 110, version 109's (commit 5374f39) versions 100 to
-109, version 108's (commit 652e571) versions 100 to 108, version 107's (commit 1067d3e)
+`pjpg d` reads version 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101
+and 100 archives (version 101's archive made without `-b` is version 100's but for its version
+byte, version 104's without copies version 103's, version 105's, 106's, 107's and 108's
+without lossless images version 104's, 105's, 106's and 107's, version 110's without earlier
+images' parts version 109's, version 111's without segments version 110's, version 112's in
+which no image follows an image kept as pixels of its shape and larger version 111's, version
+113's in which no image's headers hold an Exif block with no TIFF structure version 112's, and
+version 114's with no image in a text taking an earlier image or taken by a later one, nor a
+text of HTTP chunks, version 113's) and no older: it names an older archive's version and
+stops; version 113's pjpg (commit 9f3842b) reads versions 100 to 113, version 112's (commit
+3d0c896) reads versions 100 to 112, version 111's (commit ae869f7) reads versions 100 to 111,
+version 110's (commit 7912044) versions 100 to 110, version 109's (commit 5374f39) versions
+100 to 109, version 108's (commit 652e571) versions 100 to 108, version 107's (commit 1067d3e)
 versions 100 to 107, version 106's (commit 4c15217) versions 100 to 106, version 105's (commit
 5f2c536) versions 100 to 105, version 104's (commit d0c5d02) versions 100 to 104, version
 103's (commit 34e3ea7) versions 100 to 103, version 102's (commit d00e4aa) versions 100 to

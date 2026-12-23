@@ -420,6 +420,14 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // pixels, a rectangle of it if ctl(kCtlKss) (a crop cut off its block lines
 // and saved again: JModel::ks_open(true)). Version 112 reads versions 100
 // to 111 too.
+// 113: an Exif block with no TIFF structure an error no decoder minds, not
+// one that ends the parse (parser_reset(): fatal_code, f_exif_soft).
+// Version 113 reads versions 100 to 112 too.
+// 114: an HTTP chunked body's chunks a text (enc 7, eol 1 or 2: their
+// lengths, kCtlChunk, tx_scanh()); an image in a text takes an earlier image
+// (of the texts' bytes, ts, if ctl(kCtlRefT), else of the output) and is one
+// a later image takes (PjCoro::ref_find()). Version 114 reads versions 100
+// to 113 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -428,8 +436,8 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
 // 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
 // 107, 108's 100 to 108, 109's 100 to 109, 110's 100 to 110, 111's 100 to
-// 111, 112's 100 to 112).
-const u8 kVersion = 113, kVersionMin = 100;
+// 111, 112's 100 to 112, 113's 100 to 113).
+const u8 kVersion = 114, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -883,14 +891,26 @@ inline bool pj_starts_at(const u8* p, size_t n, size_t c) {
   return b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
                    : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && c && !pj_b64c(p[c - 1]))) && pj_text_at(p, n, c);
 }
+// (version 114) the bytes before an image at p[c] (FF D8 FF) that its
+// text starts with, as PjCoro::tx_find() takes them: a DICOM item's tag and
+// length (8), an HTTP chunk's line (its length in hex, CR LF) with the CR
+// LF before it (tx_http_at() looks for that too), else 0
+inline size_t pj_lead(const u8* p, size_t c) {
+  if (c >= 8 && p[c - 8] == 0xFE && p[c - 7] == 0xFF && p[c - 6] == 0x00 && p[c - 5] == 0xE0) return 8;
+  if (c < 5 || p[c - 1] != '\n' || p[c - 2] != '\r') return 0;
+  size_t s = c - 2;
+  while (s > 2 && c - 2 - s < 8 && pj_hexv(p[s - 1]) >= 0) s--;
+  return s < c - 2 && p[s - 1] == '\n' && p[s - 2] == '\r' ? c - s + 2 : 0;
+}
 // where the input of n bytes is cut into segments (version 14), into cuts:
 // none if it is shorter than 2 kSegMin; else segments of z = n / kSegN bytes
 // or kSegMin if more, each cut z or more after the one before, at the first
 // image (pj_image_end()'s, or text's: pj_text_at()) that starts within z
 // after that (walked from the start, so that one inside another is passed
 // over), else there unless an image holds it (then at its end); the last
-// segment z / 2 or more. (The cuts are the input's alone, whatever the
-// threads that make the segments' archives.)
+// segment z / 2 or more; at an image, before the bytes of its text before
+// it (pj_lead(), version 114). (The cuts are the input's alone, whatever
+// the threads that make the segments' archives.)
 inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
   cuts.clear();
   if (n < 2 * kSegMin) return;
@@ -907,7 +927,7 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
         break;
       }
       if (c >= t) {
-        cut = c;
+        cut = p[c] == 0xFF && c - pj_lead(p, c) > last ? c - pj_lead(p, c) : c;
         break;
       }
       is = c, ie = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c), w = Max(ie, c + 1);
@@ -1053,7 +1073,7 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
         if (im[x + 1] > e) {
           if (!(p[im[x]] == 0xFF && pj_image_core(p, n, (size_t)im[x], (size_t)im[x], a2, cs, ce) && ce <= e &&
                 !kept(x, (size_t)im[x] - d)))
-            e = (size_t)im[x];
+            e = (size_t)im[x] - (p[im[x]] == 0xFF && im[x] - pj_lead(p, (size_t)im[x]) > a ? pj_lead(p, (size_t)im[x]) : 0);  // (version 114: before its text's lead)
           break;
         }
       if (e > a && e - a >= kDupMin) {
@@ -1634,6 +1654,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   size_t tx_raw, tx_k;  // compressing: the raw bytes before the text, src[tx_raw, tx_k), not yet coded
   size_t tx_lead;       // compressing: its bytes before its first image, raw (tx_head())
   bool tx_gen;          // compressing: tx_find() found a block of base64 (whatever its bytes start with)
+  size_t tx_http;       // compressing: tx_find() found an HTTP chunk's (version 114): the length of its line (0: none)
+  Buf<u32> tx_chunks;   // (version 114) an HTTP text's chunks' lengths
   u64 tx_gen_to;        // compressing: no block of base64 starts before (in the file; or one tried there and not taken)
   u64 tf_from, tf_b, tf_r;  // compressing: in the file, the first text of an image's from tf_from on is at tf_r (tf_b: none before it)
   u64 ff_from, ff_at;   // compressing: in the file, no FF D8 FF in [ff_from, ff_at)
@@ -1691,6 +1713,12 @@ struct PjCoro : JModel<f_DEC, LV> {
   bool rc0;
   JInfo ji_sv;
   u64 st_refs;
+  // (version 114) the bytes of the texts coded so far, both ways (ts_add()):
+  // the latest kTsMax at most, from place ts_lo on in all of them; an image
+  // in a text one of refs at kTsBase + its place there (ref_ptr())
+  Buf<u8> ts;
+  u64 ts_lo;
+  u64 tx_at;  // compressing: the text's place in the whole input (tx_try())
 
   uint32_t Init(const PjArgs* a) {
     this->coro_init();
@@ -1703,6 +1731,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     crc = 0;
     jp = jq = jr = nullptr;
     refs.Init(), refb.Init(), rblob.Init(), rscm.Init(), st_refs = ref_nb = 0, ref_n = ref_w = 0;
+    ts.Init(), ts_lo = 0, tx_at = 0;
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init(), dha.Init(), wsc.Init();
     holes.Init(), npieces.Init(), nest_g.Init(), nest_t.Init(), nest_t2.Init();
@@ -1712,9 +1741,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     gaps_next = false;
     w_bad_k = w_bad_m = gf_k = gf_m = gf_ri = gf_cut = 0, gf_ok = false, gf_left = noleft = false, gap_raw = tail_raw = 0;
     hole_i = 0, nest_ok = false, sink = nullptr, sink_lim = 0, nest_cn = nest_ck = nest_cm = nest_pi = 0, nest_ch = 0;
-    tx_bytes.Init(), tx_text.Init(), rb.Init();
+    tx_bytes.Init(), tx_text.Init(), rb.Init(), tx_chunks.Init();
     icc.Init(), icf.Init(), icc_tags.Init(), icc_ce.Init();
-    tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0;
+    tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0, tx_http = 0;
     tf_from = tf_b = tf_r = 0, ff_from = ff_at = rj_to = 0, tx_T = 0, nf_m = kp_fn = 0, kp_q = 0, kp_sub = kp_nc = 0;
     nf_buf.Init();
     cut_part = false, keep_part = 0, nest_d = 0, arc_ver = kVersion;
@@ -1737,14 +1766,14 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->cw_stop();  // (a split part's chroma thread, before what it reads goes)
     parser_free(jp), parser_free(jq), parser_free(jr);
     jp = jq = jr = nullptr;
-    refs.Quit(), refb.Quit(), rblob.Quit(), rscm.Quit();
+    refs.Quit(), refb.Quit(), rblob.Quit(), rscm.Quit(), ts.Quit();
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit(), dha.Quit(), wsc.Quit();
     holes.Quit(), npieces.Quit(), nest_g.Quit(), nest_t.Quit(), nest_t2.Quit();
     gaps.Quit(), scm.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
     for (auto& g : gdead) g.Quit();
     for (auto& g : gband) g.Quit();
-    tx_bytes.Quit(), tx_text.Quit(), rb.Quit(), nf_buf.Quit();
+    tx_bytes.Quit(), tx_text.Quit(), rb.Quit(), nf_buf.Quit(), tx_chunks.Quit();
     icc.Quit(), icf.Quit(), icc_tags.Quit(), icc_ce.Quit();
     for (auto& v : nlv) {
       parser_free(v.jp), v.jp = nullptr;
@@ -2780,10 +2809,34 @@ struct PjCoro : JModel<f_DEC, LV> {
   // are upper case (1), a space follows a comma within a line (2), at a
   // line's end (4), a comma the last byte (8). DICOM items (enc 7, version
   // 99): L the items' length (the last's what is left), each after its
-  // item tag (FE FF 00 E0) and its length (32 bits, little-endian)
+  // item tag (FE FF 00 E0) and its length (32 bits, little-endian). HTTP
+  // chunks (enc 7, version 114; what ends lines 1, or 2 where the chunks'
+  // lengths are written in upper case): L the chunks, their lengths coded
+  // after the form (kCtlChunk, tx_http_put()), the last's more than the
+  // bytes left where the input ends inside its bytes
   static constexpr const char* kTxEol[7] = {"\n", "\r\n", "\r", "&#xA;", "&#10;", "\\n", "\\r\\n"};
   static u64 tx_mkform(u64 L, u64 ind, bool tab, u32 enc, u64 eol, bool pad) {
     return ((((L << 8 | ind) << 1 | (u64)tab) << 3 | enc) << 3 | eol) << 1 | (u64)pad;
+  }
+  // (version 114) n bytes as HTTP chunks of the lengths ch, each written
+  // in hex (upper case: up) and CR LF, then its bytes and CR LF, appended
+  // to out; the last chunk's bytes those left (fewer than its length: no
+  // CR LF after them, the input cut short there)
+  static void tx_http_put(const u8* p, size_t n, const u32* ch, size_t nc, bool up, Buf<u8>& out) {
+    const char* H = up ? "0123456789ABCDEF" : "0123456789abcdef";
+    out.reserve(out.size() + n + nc * 12);
+    for (size_t c = 0, i = 0; c < nc && i < n; c++) {
+      const u32 L = ch[c], l = (u32)Min<u64>(L, n - i);
+      u8 h[10];
+      int d = 0;
+      for (u32 v = L; v; v >>= 4) d++;
+      for (int j = 0; j < d; j++) h[j] = (u8)H[L >> 4 * (d - 1 - j) & 15];
+      h[d] = '\r', h[d + 1] = '\n';
+      out.append(h, (size_t)d + 2);
+      out.append(p + i, l);
+      if (l == L) out.push_back('\r'), out.push_back('\n');
+      i += l;
+    }
   }
   // n bytes as text of that form, appended to out (a line ends before the
   // character that would make it longer than L)
@@ -2968,8 +3021,90 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       if (!tx_gen) tx_gen_to = Max(tx_gen_to, src_off + e);  // (none before e)
     }
-    if (r == b && tx_dcm_at(a, b)) r = b - 8;  // (version 99)
+    tx_http = 0;
+    if (r == b && tx_dcm_at(a, b))
+      r = b - 8;  // (version 99)
+    else if (r == b && (tx_http = tx_http_at(a, b)))
+      r = b - tx_http;  // (version 114)
     return r;
+  }
+  // (version 114) a hex digit's value (-1: none), and in up whether it is
+  // an upper-case letter (1), a lower-case one (0) or a digit (-1)
+  static int tx_hexv(u8 c, int& up) {
+    up = -1;
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return up = 0, c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return up = 1, c - 'A' + 10;
+    return -1;
+  }
+  // (version 114) an HTTP chunk's length line at src[s] (its digits, no 0
+  // before them, of one case, then CR LF): its length in l, its case in up
+  // (-1: digits alone), the line's length (0: none)
+  size_t tx_http_line(size_t s, u64& l, int& up) {
+    fill(s + 10);
+    l = 0, up = -1;
+    size_t d = 0;
+    int v, u;
+    for (; d < 8 && s + d < src.size() && (v = tx_hexv(src[s + d], u)) >= 0; d++) {
+      if (u >= 0) {
+        if (up >= 0 && u != up) return 0;
+        up = u;
+      }
+      l = l * 16 + (u64)v;
+    }
+    if (!d || d > 7 || (d > 1 && src[s] == '0') || s + d + 2 > src.size() || src[s + d] != '\r' || src[s + d + 1] != '\n') return 0;
+    return d + 2;
+  }
+  static constexpr u64 kHttpMin = 16, kHttpMax = (u64)1 << 24;  // (version 114) an HTTP chunk's length to start a text part, at least, and any's at most
+  // (version 114) compressing: whether the image at src[b] (FF D8 FF)
+  // starts an HTTP chunk's bytes (chunked transfer coding, RFC 9112 7.1:
+  // after CR LF, its length in hex and CR LF; kHttpMin or more) that the
+  // next chunk's go on from: the length of its line (0 if not)
+  size_t tx_http_at(size_t a, size_t b) {
+    if (b < a + 5 || b + 3 > src.size() || src[b] != 0xFF || src[b + 1] != 0xD8 || src[b + 2] != 0xFF || src[b - 1] != '\n' || src[b - 2] != '\r') return 0;
+    size_t s = b - 2;
+    int u;
+    while (s > a + 2 && b - 2 - s < 8 && tx_hexv(src[s - 1], u) >= 0) s--;
+    if (s == b - 2 || src[s - 1] != '\n' || src[s - 2] != '\r') return 0;
+    u64 L, l;
+    int up, up2;
+    if (tx_http_line(s, L, up) != b - s || L < kHttpMin || L > kHttpMax) return 0;
+    fill(b + L + 2 + 10);
+    if (b + L + 2 > src.size() || src[b + L] != '\r' || src[b + L + 1] != '\n') return 0;
+    return tx_http_line(b + L + 2, l, up2) && l && l <= kHttpMax && !(up >= 0 && up2 >= 0 && up != up2) ? b - s : 0;
+  }
+  // (version 114) compressing: tx_scan() of HTTP chunks from src[k]
+  // (tx_http_at()'s): their bytes up to the last (length 0), a line not a
+  // chunk's, one in the other case, or the input's end (inside a chunk's
+  // bytes: that chunk's taken as cut short)
+  size_t tx_scanh(size_t k, u64& form, size_t& ext) {
+    tx_bytes.clear(), tx_chunks.clear();
+    size_t p = k;
+    int up = -1;
+    for (;;) {
+      u64 l;
+      int u;
+      const size_t h = tx_http_line(p, l, u);
+      if (!h || !l || l > kHttpMax || (u >= 0 && up >= 0 && u != up) || tx_bytes.size() + l > ((size_t)1 << 28) || tx_chunks.size() >= ((size_t)1 << 24)) break;
+      fill(p + h + l + 2);
+      size_t m = (size_t)l + 2;  // (its bytes and CR LF)
+      if (p + h + l + 2 > src.size()) {
+        if (!in_eof || p + h + l <= src.size()) break;  // (its CR LF cut short, or not at the input's end: raw)
+        m = src.size() - p - h;  // (its bytes cut short at the input's end)
+        if (!m) break;
+      } else if (src[p + h + l] != '\r' || src[p + h + l + 1] != '\n')
+        break;
+      if (u >= 0) up = u;
+      tx_bytes.append(src.data() + p + h, Min(m, (size_t)l));
+      tx_chunks.push_back((u32)l);
+      p += h + m;
+      if (m < l) break;
+    }
+    ext = p - k;
+    form = (u64)tx_chunks.size() << 16 | 7u << 4 | (up == 1 ? 2u : 1u) << 1;
+    // (tx_http_put() writes these bytes again as they are: lengths in
+    // hex of one case, no 0 before them; no copy made to compare)
+    return tx_chunks.size() < 2 ? 0 : p - k;
   }
   // (version 99) compressing: whether the image at src[b] (FF D8 FF, b not
   // before a + 8) starts a DICOM item's bytes (after FE FF 00 E0 and its
@@ -3024,6 +3159,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (!tx_gen && src[k] == 's') return tx_scan85(k, form, ext);
     if (!tx_gen && src[k] == '0') return tx_scanc(k, form, ext);
     if (!tx_gen && src[k] == 0xFE) return tx_scand(k, form, ext);
+    if (!tx_gen && tx_http) return tx_scanh(k, form, ext);
     u32 g = 0;  // (a block of base64: its URL's alphabet if '-' or '_' comes before '+' or '/' in its next 4096 bytes)
     for (size_t i = k; tx_gen && i < Min(src.size(), k + 4096); i++) {
       const u8 b = src[i];
@@ -3313,8 +3449,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     u64 form = 0;
     size_t ext;
     const bool dcm = !tx_gen && src[k] == 0xFE;
+    const size_t hl = tx_gen ? 0 : tx_http;
     const size_t T = tx_scan(k, form, ext);
-    skip = dcm ? 8 : Max(ext, (size_t)4);  // (no other image starts inside its text but at a line's start; DICOM items': the image then tried alone)
+    skip = dcm ? 8 : hl ? hl : Max(ext, (size_t)4);  // (no other image starts inside its text but at a line's start; DICOM items' and HTTP chunks': the image then tried alone)
     if (!T) return 0;
     fill(k + T + ((size_t)1 << 20) + ((size_t)1 << 16));  // (next_form() looks past the text)
     tx_T = T;
@@ -3326,6 +3463,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     int qsv[4][64];
     bool qso[4];
     memcpy(qsv, qs, sizeof qs), memcpy(qso, qs_ok, sizeof qs_ok);
+    tx_at = args.base + so + k;
     src_off = 0, in_eof = true, qs_to = 0;
     tx_in = true, tx_said = false, tx_form = form, tx_raw = raw, tx_k = k;
     const size_t D = src.size();
@@ -3380,6 +3518,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     src_off = so, in_eof = ie, qs_to = qt;
     memcpy(qs, qsv, sizeof qs), memcpy(qs_ok, qso, sizeof qs_ok);
     if (!n) return 0;
+    ts_add(tx_bytes.data(), tx_bytes.size());  // (version 114)
     crc = crcs.upd(crc, src.data() + k, T);
     st_text++;
     return T;
@@ -3394,6 +3533,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->ctl(kCtlPart, kPartText);
     this->ctl(kCtlTextLen, (i64)src.size() - 1);  // (src: its bytes)
     this->ctl(kCtlTextForm, (i64)tx_form);
+    if ((tx_form >> 4 & 7) == 7 && (tx_form >> 1 & 7))  // (version 114) HTTP chunks: the lengths of all but the last
+      for (size_t c = 0; c < tx_chunks.size(); c++) this->ctl(kCtlChunk, (i64)tx_chunks[c] - 1);
     tx_said = true;
     for (size_t r = 0; r < tx_lead; r += Min(tx_lead - r, (size_t)65536)) raw_part(src.data() + r, Min(tx_lead - r, (size_t)65536));
   }
@@ -4562,6 +4703,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (version 11: a lossless image kept for the next if that has its
     // frame: at most 2^24 samples)
     cu_tv = false;
+    if (tx_in && !tx_said) tx_head();  // (its first image: the text's part begins; version 114: before an earlier image it takes)
     RefEnt re;
     const bool ra = ref_find(s, len, re);  // (version 110)
     int nf = cut_part ? 0 : next_form(s, s + len, ji.nx, ji.ny);
@@ -4640,7 +4782,6 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (!ji.keep && !nf0 && !ahead && !cut_part && !ji.lossless && (u64)ji.pw[0] * (u64)ji.ph[0] >= 64 && nb <= ((u64)1 << 20) && centre_of_next(s))
       ji.keep = 2, ji.ks = 0;
     if (ji.keep && !ji.lossless) kp_fn = frame_at(s, kp_f), memcpy(kp_t, cur_thumb(), sizeof kp_t), detail(kp_q, kp_sub), kp_nc = ji.nc;
-    if (tx_in && !tx_said) tx_head();  // (its first image: the text's part begins)
     if (!gaps.empty()) this->ctl(kCtlPart, kPartGaps);  // (version 22)
     this->ctl(kCtlPart, cut_part ? kPartJpegCut : ji.keep == 1 ? kPartJpegKept : ji.keep == 2 ? kPartJpegKeptS : kPartJpeg);
     nest_ok = true;
@@ -4900,20 +5041,45 @@ struct PjCoro : JModel<f_DEC, LV> {
     return k < ref_n ? refs[(ref_w + kRefN - 1 - k) % kRefN] : args.ext[args.ext_n - 1 - (k - ref_n)];
   }
   size_t ref_cnt() const { return ref_n + Min(args.ext_n, kRefN - ref_n); }
+  // (version 114) an image in a text: refs' at from kTsBase on, its place
+  // in the texts' bytes (ts, or those of the text being coded); kTsMax of
+  // them kept, a text's at most kRefLen
+  static constexpr u64 kTsBase = (u64)1 << 62, kTsMax = (u64)1 << 28;
+  u64 ts_end() const { return ts_lo + ts.size(); }
+  // the bytes of a text coded, ts's: the oldest dropped where more than
+  // kTsMax (to half as many, its own with them)
+  void ts_add(const u8* p, size_t n) {
+    if (ts.size() + n > kTsMax) {
+      const size_t keep = Min(ts.size(), n >= kTsMax / 2 ? (size_t)0 : (size_t)(kTsMax / 2 - n)), d = ts.size() - keep;
+      memmove(ts.data(), ts.data() + d, keep), ts.resize(keep), ts_lo += d;
+    }
+    ts.append(p, n);
+  }
+  // compressing: whether the image e is still to be had (where in a text,
+  // its bytes still in ts or in the text being coded), and its bytes
+  bool ref_live(const RefEnt& e) const { return e.at < kTsBase || e.at - kTsBase >= ts_lo; }
+  const u8* ref_ptr(const RefEnt& e) const {
+    if (e.at < kTsBase) return args.whole + e.at;
+    const u64 a = e.at - kTsBase;
+    return a >= ts_end() ? src.data() + (size_t)(a - ts_end()) : ts.data() + (size_t)(a - ts_lo);  // (in the text being coded: src its bytes)
+  }
   // compressing: the earlier image the image verified last (at src[s],
   // len bytes) takes as the kept part, if any (its kPartRef part coded); in
   // e that image as one of refs, if it may be one (false if not)
   bool ref_find(size_t s, size_t len, RefEnt& e) {
     this->ks_hint_on = false;
-    if (!args.whole || tx_in || nest_d || !gaps.empty() || len > kRefLen || !ref_ok()) return false;
-    e.at = args.base + src_off + s, e.len = len, e.h = ref_hash(e.sh), e.fn = frame_at(s, e.f);
+    if (!args.whole || nest_d || !gaps.empty() || len > kRefLen || !ref_ok()) return false;
+    // (version 114: in a text, its place in the texts' bytes; an image
+    // before the text, the text's place its, as the decompressor's output
+    // is there till the text's end)
+    e.at = tx_in ? kTsBase + ts_end() + s : args.base + src_off + s, e.len = len, e.h = ref_hash(e.sh), e.fn = frame_at(s, e.f);
     e.X = ji.X, e.Y = ji.Y, e.nc = ji.nc, detail(e.q, e.sub), memcpy(e.t, cur_thumb(), sizeof e.t);
     e.nb = 0;
     for (int c = 0; c < ji.nc; c++) e.nb += (u64)ji.pw[c] * (u64)ji.ph[c];
     const size_t nr = ref_cnt();
     size_t x = nr;
     for (size_t k = 0; k < nr && x == nr; k++)
-      if (ref_at(k).h == e.h) x = k;
+      if (ref_at(k).h == e.h && ref_live(ref_at(k))) x = k;
     if (x < nr && this->kp_is(ji, jp->cpl)) return true;  // (the kept part already: kCtlSame)
     bool px = false;
     // (compressor only: an image this one is a copy of turned or mirrored,
@@ -4936,6 +5102,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         for (int t = 0; t < 8; t++) thumb_turn(e.t, t, e.X, e.Y, tu[t], tx[t], ty[t]);
       for (size_t k = 0, l = 0; k < nr && l < kRefLook && (kd >= kRefFar || ksm) && big; k++) {
         const RefEnt& r = ref_at(k);
+        if (!ref_live(r)) continue;
         l++;
         const i64 kdr = ksm && r.X >= (i64)e.X && r.Y >= (i64)e.Y ? 1000 : kd;
         if (kdr < kRefFar) continue;
@@ -4974,7 +5141,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (y == nr || (i && !ct && (csz[0] != e.X || csz[1] != e.Y))) continue;  // (a crop resized: not by its coefficients)
       const RefEnt& r = ref_at(y);
       int s = -2;
-      if (ref_keep(args.whole + r.at, (size_t)r.len, s, true)) kt = true, x = y, px = false;
+      if (ref_keep(ref_ptr(r), (size_t)r.len, s, true)) kt = true, x = y, px = false;
     }
     if (!kt) {
       // (else a crop as it is of one, also where nearer than a pick of
@@ -4994,11 +5161,15 @@ struct PjCoro : JModel<f_DEC, LV> {
         while (rs < 3 && ((u64)e.X << (rs + 1)) <= (u64)r.X && ((u64)e.Y << (rs + 1)) <= (u64)r.Y) rs++;
         if ((r.nb * 64 >> 2 * rs) > ((u64)1 << 26)) return true;
       }
-      if (!ref_keep(args.whole + r.at, (size_t)r.len, rs, px && r.nc == e.nc)) return true;
+      if (!ref_keep(ref_ptr(r), (size_t)r.len, rs, px && r.nc == e.nc)) return true;
     }
     const RefEnt& r = ref_at(x);
     this->ctl(kCtlPart, kPartRef);
-    this->ctl(kCtlRefG, (i64)(e.at - r.at - r.len));
+    // (version 114: where the texts coded so far hold bytes, whether it is
+    // in a text, and its place back from their end, of this image's)
+    const u64 pt = ts_end() + (tx_in ? s : 0), po = tx_in ? tx_at : e.at;
+    if (pt) this->ctl(kCtlRefT, r.at >= kTsBase);
+    this->ctl(kCtlRefG, (i64)(r.at >= kTsBase ? pt - (r.at - kTsBase) - r.len : po - r.at - r.len));
     this->ctl(kCtlRefL, (i64)r.len - 1);
     this->ctl(kCtlRefS, rs + 1);
     kp_fn = r.fn, memcpy(kp_f, r.f, sizeof kp_f), memcpy(kp_t, r.t, sizeof kp_t), kp_q = r.q, kp_sub = r.sub, kp_nc = r.nc;
@@ -6505,17 +6676,28 @@ struct PjCoro : JModel<f_DEC, LV> {
       st_jpeg++, st_cut += cut_part;
       cut_part = false;
       this->tell(kYieldTick);
-    } else if (kind == kPartRef && !sink && !gaps_next && arc_ver >= 110) {  // (version 110: ref_find())
+    } else if (kind == kPartRef && (!sink || (sink == &tx_bytes && arc_ver >= 114)) && !gaps_next && arc_ver >= 110) {  // (version 110: ref_find())
       // (version 111: of a segment, in the whole output, the segments before
-      // it the earlier image's too)
+      // it the earlier image's too; version 114: or in the texts' bytes, ts
+      // and the text's so far, and the image after it in a text)
       const u64 B = arc_ver >= 111 ? args.base : 0;
-      const u64 g = (u64)this->ctl(kCtlRefG, 0), L = (u64)this->ctl(kCtlRefL, 0) + 1, P = B + this->n_out;
-      if (L > kRefLen || g > P || L > P - g) err_raise("corrupt stream: an earlier image of %llu bytes, %llu bytes before", (unsigned long long)L, (unsigned long long)g);
+      const u64 pt = arc_ver >= 114 ? ts_end() + (sink ? tx_bytes.size() : 0) : 0;
+      const i64 t = pt ? this->ctl(kCtlRefT, 0) : 0;
+      if (t < 0 || t > 1) err_raise("corrupt stream: an earlier image of kind %lld", (long long)t);
+      const u64 g = (u64)this->ctl(kCtlRefG, 0), L = (u64)this->ctl(kCtlRefL, 0) + 1, P = t ? pt : B + this->n_out;
+      if (L > kRefLen || g > P || L > P - g || (t && P - g - L < ts_lo)) err_raise("corrupt stream: an earlier image of %llu bytes, %llu bytes before", (unsigned long long)L, (unsigned long long)g);
       const i64 rs = this->ctl(kCtlRefS, 0) - 1;
       if (rs < -1 || rs > 3) err_raise("corrupt stream: an earlier image kept reduced %lld times", (long long)rs);
       refb.resize((size_t)L);
-      if (B) whole_copy(P - g - L, (size_t)L, refb.data());
-      else out_copy(P - g - L, (size_t)L, refb.data());
+      if (t) {
+        const u64 a = P - g - L, e = ts_end();
+        const size_t k = a < e ? (size_t)Min<u64>(L, e - a) : 0;
+        if (k) memcpy(refb.data(), ts.data() + (size_t)(a - ts_lo), k);
+        if (k < L) memcpy(refb.data() + k, tx_bytes.data() + (size_t)(a + k - e), (size_t)L - k);
+      } else if (B)
+        whole_copy(P - g - L, (size_t)L, refb.data());
+      else
+        out_copy(P - g - L, (size_t)L, refb.data());
       int s = (int)rs;
       if (!ref_keep(refb.data(), refb.size(), s)) err_raise("corrupt stream: an earlier image that is none to keep");
       st_refs++;
@@ -6571,8 +6753,18 @@ struct PjCoro : JModel<f_DEC, LV> {
         const u64 D = (u64)this->ctl(kCtlTextLen, 0) + 1, form = (u64)this->ctl(kCtlTextForm, 0);
         const u64 L = form >> 16 & 0xFFFFFFFF, enc = form >> 4 & 7;
         const u64 c0 = enc == 6 ? form >> 48 & 255 : form >> 48, fl = enc == 6 ? form >> 56 : 0;  // (c0: an ASCII85 text's, version 53, or a C array's, 54; fl a C array's)
-        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 4) || (!L && form >> 7 & 511) || (form >> 1 & 7) > (enc == 7 ? 0u : enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || enc == 7 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1) ||
-            (enc == 7 && (L < kDcmMin || form >> 7 & 511 || form & 1))) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
+        const u64 hs = enc == 7 ? form >> 1 & 7 : 0;  // (version 114: HTTP chunks, 1 or 2)
+        if (D < 2 || D > ((u64)1 << 28) || L > ((u64)1 << 28) || (L && L < 2) || (L && L < 4 && !hs) || (!L && form >> 7 & 511) || (form >> 1 & 7) > (enc == 7 ? (arc_ver >= 114 ? 2u : 0u) : enc >= 5 ? 2u : 6u) || (c0 && (enc < 5 || enc == 7 || c0 >= L)) || fl > 15 || (enc == 6 && form & 1) ||
+            (enc == 7 && ((L < kDcmMin && !hs) || (hs && (L > D || L > ((u64)1 << 24))) || form >> 7 & 511 || form & 1))) err_raise("corrupt stream: text of %llu bytes, form %llu", (unsigned long long)D, (unsigned long long)form);
+        if (hs) {  // (version 114) the chunks' lengths, the last's the bytes left or more
+          tx_chunks.clear();
+          u64 sum = 0;
+          for (u64 c = 0; c < L; c++) {
+            const u64 l = (u64)this->ctl(kCtlChunk, 0) + 1;
+            if (l > kHttpMax || (c + 1 < L ? sum + l >= D : sum + l < D)) err_raise("corrupt stream: an HTTP chunk of %llu bytes", (unsigned long long)l);
+            tx_chunks.push_back((u32)l), sum += l;
+          }
+        }
         tx_bytes.clear();
         sink = &tx_bytes, sink_lim = (size_t)D;
         do {
@@ -6580,7 +6772,12 @@ struct PjCoro : JModel<f_DEC, LV> {
           if (kind == kPartEnd || kind == kPartText || !dec_part(kind)) err_raise("corrupt stream: a part of kind %d in text", kind);
         } while (tx_bytes.size() < D);
         sink = nullptr;
-        if (enc == 7)  // (version 99) DICOM items: written as they go, the text's copy saved
+        if (arc_ver >= 114) ts_add(tx_bytes.data(), tx_bytes.size());
+        if (hs) {  // (version 114) HTTP chunks
+          tx_text.clear();
+          tx_http_put(tx_bytes.data(), tx_bytes.size(), tx_chunks.data(), tx_chunks.size(), hs == 2, tx_text);
+          outn(tx_text.data(), tx_text.size());
+        } else if (enc == 7)  // (version 99) DICOM items: written as they go, the text's copy saved
           for (size_t i = 0, n = tx_bytes.size(); i < n;) {
             const u32 l = (u32)Min<u64>(L, n - i);
             const u8 h[8] = {0xFE, 0xFF, 0x00, 0xE0, (u8)l, (u8)(l >> 8), (u8)(l >> 16), (u8)(l >> 24)};

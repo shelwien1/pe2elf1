@@ -94,11 +94,13 @@ static const char* const kStage[STG_N] = {"archive", "raw bytes", "headers", "si
 // before, JModel::ll_vmap_code(); kCtlRefG, kCtlRefL, kCtlRefS, version 110: the bytes between an
 // earlier image and the part after a kPartRef part, that image's length, and how it is kept,
 // PjCoro::ref_find(); kCtlKss, version 112: whether a part of the kept part's shape takes a
-// rectangle of it, JModel::ks_open())
+// rectangle of it, JModel::ks_open(); kCtlChunk, version 114: the lengths of an HTTP text's
+// chunks, less 1, PjCoro::tx_head(); kCtlRefT, version 114: whether the earlier image a
+// kPartRef part takes is one in a text, PjCoro::ref_find())
 enum {
   kCtlPart, kCtlRawLen, kCtlBlobLen, kCtlTailLen, kCtlDht, kCtlDqt, kCtlHufN, kCtlNest,
   kCtlLlPer, kCtlLlZero, kCtlLlBits, kCtlLlRow, kCtlQt, kCtlQtVal, kCtlStA, kCtlStL, kCtlTmp, kCtlMvX, kCtlMvY, kCtlKeepS, kCtlKern,
-  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVo, kCtlVm, kCtlVi, kCtlVx, kCtlSosT, kCtlDif, kCtlFirst, kCtlKb, kCtlLlOff, kCtlLlMap, kCtlLlMapG, kCtlRefG, kCtlRefL, kCtlRefS, kCtlKss, kCtlN
+  kCtlTextLen, kCtlTextForm, kCtlTr, kCtlGaps, kCtlGapScan, kCtlGapMcu, kCtlGapRun, kCtlGapLen, kCtlGapRs, kCtlGapDc, kCtlSos, kCtlRstFill, kCtlRstN, kCtlIcc, kCtlIccKnown, kCtlIccExact, kCtlIccDiff, kCtlIccSig, kCtlIccId, kCtlTone, kCtlToneV, kCtlLmv, kCtlLmvT, kCtlRix, kCtlRixV, kCtlKtr, kCtlKcrop, kCtlKoX, kCtlKoY, kCtlKsc, kCtlKsX, kCtlKsY, kCtlKsW, kCtlKsH, kCtlIccCopy, kCtlNestK, kCtlNestC, kCtlNest64, kCtlNest64F, kCtlSame, kCtlLsCs, kCtlZrl, kCtlZrlM, kCtlLlA, kCtlLlL, kCtlVh, kCtlVo, kCtlVm, kCtlVi, kCtlVx, kCtlSosT, kCtlDif, kCtlFirst, kCtlKb, kCtlLlOff, kCtlLlMap, kCtlLlMapG, kCtlRefG, kCtlRefL, kCtlRefS, kCtlKss, kCtlChunk, kCtlRefT, kCtlN
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps; kPartRef, version 110: the JPEG part
