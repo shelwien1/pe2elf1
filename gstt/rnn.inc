@@ -95,12 +95,7 @@ static INLINE uint RnnFreqs(const int* z, int na, uint* f) {
   int zmax = z[0];
   for( int i = 1; i<na; i++ ) zmax = std::max(zmax, z[i]);
   uint tot = 0;
-  for( int i = 0; i<na; i++ ) {
-    const int d = zmax-z[i], e = d>>4;
-    const uint u = e>20 ? 0 : kExpT[d&15]>>e;
-    f[i] = u+1;
-    tot += u+1;
-  }
+  for( int i = 0; i<na; i++ ) tot += f[i] = ExpFreq(zmax-z[i]);
   return tot;
 }
 
@@ -203,7 +198,7 @@ struct RnnWCoder {
       int nb = 0;
       while( (r>>(nb+1)) ) nb++;
       int b = 0;
-      while( b<31 && esc[k][b].Code(rc, nb>b) ) b++;
+      while( b<20 && esc[k][b].Code(rc, nb>b) ) b++;   // magnitudes stay below 2^15
       int y = 1;
       for( int i = b-1; i>=0; i-- ) y = 2*y+(int)rc.rc_BProcess(SCALE/2, (r>>i)&1);
       x = y+CAP-1;
@@ -413,7 +408,7 @@ struct RnnTrainer {
     for( int k = 0; k<RT_N; k++ ) th[NP+k] = float(log2(RtMatrix(k) ? 0.06 : 0.05));
     ri.assign(NP, 0); q.assign(NP, 0.0f);
     csize = cs;
-    lanes = (n+cs-1)/cs;
+    lanes = NChunks(n, cs);
     groups = (lanes+LANES-1)/LANES;
     L = (cs+o.T-1)/o.T*o.T;
     nT = L/o.T;

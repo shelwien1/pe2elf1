@@ -45,15 +45,6 @@ struct LcmLane {
   std::vector<int> hs;
 };
 
-static INLINE int ApmAt(const APM& a, int pr, int cx, int& idx) {
-  const int s = Stretch(pr)+2048, w = s&127, j = (s>>7)+cx*33;
-  idx = w>=64 ? j+1 : j;
-  return (a.t[j]*(128-w)+a.t[j+1]*w)>>11;
-}
-static INLINE void ApmUpd(APM& a, int idx, int y, int rate) {
-  const int g = (y<<16)+(y<<rate)-y-y;
-  a.t[idx] = ushort(a.t[idx]+((g-a.t[idx])>>rate));
-}
 static INLINE uint ISqrt(qword x) {
   qword r = 0, b = qword(1)<<62;
   while( b>x ) b >>= 2;
@@ -347,7 +338,7 @@ struct Lcm {
 // caller starts again on the host.
 static bool RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte* al, const byte* idx,
                         std::vector<Rangecoder>& rc, Pool& pool, int dec, int cfg = 0) {
-  const int nl = (int)((n+csize-1)/csize), na = I.c.A;
+  const int nl = (int)NChunks(n, csize), na = I.c.A;
   std::unique_ptr<Lcm> M(new Lcm);
   M->Init(n, csize, nl, cfg);
   std::vector<LcmLane> lanes(nl);
@@ -357,7 +348,7 @@ static bool RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte
   std::vector<int> prev(dev ? nl : 0);
   std::vector<uint> fq(dev ? size_t(nl)*na : 0);
   const int nj = std::min(nl, pool.n_threads*4);
-  for( uint t = 0; t<csize; t++ ) {
+  for( uint t = 0, steps = std::min(csize, n); t<steps; t++ ) {   // lane 0, the longest
     if( dev ) {
       for( int b = 0; b<nl; b++ ) prev[b] = lanes[b].sym;
       if( !dev->Step(prev.data(), t==0, fq.data()) ) return false;

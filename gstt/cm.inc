@@ -57,25 +57,28 @@ static const uint CTR_INIT = (1u<<31);   // p = 1/2, n = 0
 // APM: maps a probability, in a context, to a refined one; 33 buckets over
 // the stretched input, interpolated, the nearer one updated.
 struct APM {
-  std::vector<ushort> t;
+  std::vector<word> t;
   int idx = 0;
   void Init(int n) {
     t.resize(size_t(n)*33);
     for( int i = 0; i<n; i++ )
-      for( int j = 0; j<33; j++ ) t[i*33+j] = ushort(Squash((j-16)*128)*16);
+      for( int j = 0; j<33; j++ ) t[i*33+j] = word(Squash((j-16)*128)*16);
   }
-  INLINE int P(int pr, int cx) {
-    const int s = Stretch(pr)+2048, w = s&127;
-    idx = (s>>7)+cx*33;
-    const int p = (t[idx]*(128-w)+t[idx+1]*w)>>11;
-    if( w>=64 ) idx++;
-    return p;
-  }
-  INLINE void Update(int y, int rate) {
-    const int g = (y<<16)+(y<<rate)-y-y;
-    t[idx] = ushort(t[idx]+((g-t[idx])>>rate));
-  }
+  INLINE int P(int pr, int cx);
+  INLINE void Update(int y, int rate);
 };
+// the lookup, and the bucket to update in idx (lcm.inc defers the update)
+static INLINE int ApmAt(const APM& a, int pr, int cx, int& idx) {
+  const int s = Stretch(pr)+2048, w = s&127, j = (s>>7)+cx*33;
+  idx = w>=64 ? j+1 : j;
+  return (a.t[j]*(128-w)+a.t[j+1]*w)>>11;
+}
+static INLINE void ApmUpd(APM& a, int idx, int y, int rate) {
+  const int g = (y<<16)+(y<<rate)-y-y;
+  a.t[idx] = word(a.t[idx]+((g-a.t[idx])>>rate));
+}
+INLINE int APM::P(int pr, int cx) { return ApmAt(*this, pr, cx, idx); }
+INLINE void APM::Update(int y, int rate) { ApmUpd(*this, idx, y, rate); }
 
 // hash table size for a chunk: about 6 bit contexts per entry, 2^16..2^22
 static int CMHashBits(uint csize) { return std::max(16, std::min(22, ilog2up(std::max<uint>(csize, 1)*6))); }

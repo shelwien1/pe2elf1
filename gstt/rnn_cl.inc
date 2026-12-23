@@ -450,7 +450,7 @@ INLINE_B void int_step(__global const float* Wf, __global const int* Wi, __globa
   barrier(CLK_LOCAL_MEM_FENCE);
 }
 
-inline uint freq_of(int zm, int z) {
+inline uint freq_of(int zm, int z) {   // the host's ExpFreq
   const int d = zm-z, e = d>>4;
   return (e>20 ? 0u : (kExpT[d&15]>>e))+1u;
 }
@@ -688,7 +688,7 @@ struct RnnClInt : RnnClBufs {
   bool Init(OclDev* d, const RnnInt& I, uint n_, uint csize_) {
     D = d;
     n = n_; csize = csize_;
-    lanes = int((n+csize-1)/csize);
+    lanes = int(NChunks(n, csize));
     A = I.c.A;
     const int e = I.c.e, h = I.c.h;
     if( !G.Pick(D, e, h, 32, false) ) return false;

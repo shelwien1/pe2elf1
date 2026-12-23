@@ -55,6 +55,9 @@ typedef uint64_t qword;
   exit(1);
 }
 
+// chunks of c bytes in n (no uint overflow for any c >= 1)
+static INLINE uint NChunks(uint n, uint c) { return uint((qword(n)+c-1)/c); }
+
 static int ilog2up(qword n) {   // smallest p with 2^p >= n
   int p = 0;
   while( (qword(1)<<p)<n ) p++;

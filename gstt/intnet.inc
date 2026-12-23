@@ -13,20 +13,32 @@ static const uint kExpT[16] = {
   1048576, 1004120, 961548, 920782, 881744, 844361, 808563, 774282,
   741455, 710020, 679917, 651091, 623487, 597053, 571740, 547500};
 
-// One lane's distribution over the alphabet al[0..na): f[i] = 2^20 *
-// 2^-(zmax-z)/1 bit, plus 1 as the floor.  Returns the total (< 2^29), which
-// the range coder takes as it is - no normalization step.
+// the frequency of a logit d below the largest, in 1/16 bit: 2^20 *
+// 2^-d/16, plus 1 as the floor
+static INLINE uint ExpFreq(int d) {
+  const int e = d>>4;
+  return (e>20 ? 0 : kExpT[d&15]>>e)+1;
+}
+
+// One lane's distribution over the alphabet al[0..na).  Returns the total
+// (< 2^29), which the range coder takes as it is - no normalization step.
 static INLINE uint LogitFreqs(const int* z, const byte* al, int na, uint* f) {
+  static_assert(LUNIT==4, "ExpFreq takes 1/16 bit");
   int zmax = -(1<<30);
   for( int i = 0; i<na; i++ ) zmax = std::max(zmax, z[al[i]*LANES]);
   uint tot = 0;
-  for( int i = 0; i<na; i++ ) {
-    const int d = zmax-z[al[i]*LANES], e = d>>LUNIT;
-    const uint u = e>20 ? 0 : kExpT[d&((1<<LUNIT)-1)]>>e;
-    f[i] = u+1;
-    tot += u+1;
-  }
+  for( int i = 0; i<na; i++ ) tot += f[i] = ExpFreq(zmax-z[al[i]*LANES]);
   return tot;
+}
+
+// the symbol whose interval holds the decoder's value, coded (decoded)
+static INLINE int DecodeSym(Rangecoder& rc, const uint* f, int na, uint tot) {
+  const uint v = rc.rc_GetFreq(tot);
+  uint lo = 0;
+  int k = 0;
+  while( k<na-1 && lo+f[k]<=v ) lo += f[k++];
+  rc.rc_Process(lo, f[k], tot);
+  return k;
 }
 
 static INLINE v16i ShiftV(v16i x, int s) { return s>=0 ? x<<s : x>>(-s); }
@@ -277,7 +289,6 @@ struct IntNet {
     }
     size_t len = r.var();
     const byte* st = r.take(len);
-    if( !st ) return false;
     Rangecoder rc;
     rc.StartDecode(st, st+len);
     q.assign(nm, {});

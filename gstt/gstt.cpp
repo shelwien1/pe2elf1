@@ -22,6 +22,7 @@
 #include "x86.inc"
 
 enum { MODE_RAW = 0, MODE_O0 = 1, MODE_NET = 2, MODE_RNN = 3, MODE_X86 = 16 };   // flag: x86.inc
+static const char* const kModeName[4] = {"raw", "order-0", "network", "rnn"};
 enum { CHUNK_MAX = 65535 };   // coded chunks carry a 2-byte length
 
 struct Opt {
@@ -76,11 +77,16 @@ static double RawModelBytes(const NetCfg& c) {
   return b;
 }
 
+// the alphabet from its mask: al[0..na), ascending; returns na
+static int AlphaFromMask(const byte* mask, byte* al) {
+  int na = 0;
+  for( int i = 0; i<256; i++ ) if( mask[i] ) al[na++] = byte(i);
+  return na;
+}
 static void AlphaOf(const byte* d, uint n, byte* mask, byte* al, int& na) {
   memset(mask, 0, 256);
   for( uint i = 0; i<n; i++ ) mask[d[i]] = 1;
-  na = 0;
-  for( int i = 0; i<256; i++ ) if( mask[i] ) al[na++] = byte(i);
+  na = AlphaFromMask(mask, al);
 }
 static void PutAlpha(Wr& w, const byte* mask) {
   for( int i = 0; i<256; i += 8 ) {
@@ -90,12 +96,11 @@ static void PutAlpha(Wr& w, const byte* mask) {
   }
 }
 static void GetAlpha(Rd& r, byte* mask, byte* al, int& na) {
-  na = 0;
   for( int i = 0; i<256; i += 8 ) {
     uint b = r.u8();
     for( int j = 0; j<8; j++ ) mask[i+j] = (b>>j)&1;
   }
-  for( int i = 0; i<256; i++ ) if( mask[i] ) al[na++] = byte(i);
+  na = AlphaFromMask(mask, al);
 }
 
 // What each position is coded with: start, frequency and total.
@@ -105,7 +110,7 @@ struct SymCode { uint lo, f, tot; };
 // range coder.  Returns false if a chunk does not fit its 2-byte length.
 static bool CodeChunks(const std::vector<SymCode>& sc, uint csize, Pool& pool,
                        std::vector<std::vector<byte>>& ch) {
-  const uint n = (uint)sc.size(), nc = (n+csize-1)/csize;
+  const uint n = (uint)sc.size(), nc = NChunks(n, csize);
   ch.assign(nc, {});
   pool.Run(nc, [&](int c, int) {
     Rangecoder rc;
@@ -122,7 +127,7 @@ static void PutChunks(Wr& w, const std::vector<std::vector<byte>>& ch) {
 }
 static std::vector<std::pair<const byte*, const byte*>> GetChunks(Rd& r, uint n, uint csize) {
   std::vector<std::pair<const byte*, const byte*>> v;
-  for( uint c = 0; c<(n+csize-1)/csize; c++ ) {
+  for( uint c = 0, nc = NChunks(n, csize); c<nc; c++ ) {
     uint len = r.u16();
     const byte* p = r.take(len);
     v.push_back({p, p+len});
@@ -196,8 +201,7 @@ struct InferBufs {
 static double InferAll(const IntNet& I, const SegCtx& C, const byte* mask,
                        Pool& pool, std::vector<SymCode>& sc) {
   byte al[256];
-  int na = 0;
-  for( int i = 0; i<256; i++ ) if( mask[i] ) al[na++] = byte(i);
+  const int na = AlphaFromMask(mask, al);
   std::vector<InferBufs> B(pool.n_threads);
   for( auto& b : B ) b.Init(I.maxsz);
   sc.resize(C.n);
@@ -235,9 +239,8 @@ static bool CodeChunksCM(const IntNet& I, const SegCtx& C, const byte* mask,
                          uint csize, const CMOpt& co, Pool& pool,
                          std::vector<std::vector<byte>>& ch) {
   byte al[256];
-  int na = 0;
-  for( int i = 0; i<256; i++ ) if( mask[i] ) al[na++] = byte(i);
-  const uint n = C.n, nc = (n+csize-1)/csize;
+  const int na = AlphaFromMask(mask, al);
+  const uint n = C.n, nc = NChunks(n, csize);
   ch.assign(nc, {});
   std::vector<InferBufs> B(pool.n_threads);
   for( auto& b : B ) b.Init(I.maxsz);
@@ -329,22 +332,18 @@ static void DecodeNet(Rd& r, byte* out, uint n, const std::vector<uint>& runs,
           out[i] = byte(cm[j]->Code(rc[j], F, 0, 1));
           continue;
         }
-        const uint v = rc[j].rc_GetFreq(tot);
-        uint lo = 0;
-        int k = 0;
-        while( k<na-1 && lo+f[k]<=v ) lo += f[k++];
-        rc[j].rc_Process(lo, f[k], tot);
-        out[i] = al[k];
+        out[i] = al[DecodeSym(rc[j], f, na, tot)];
       }
     }
   });
   if( !pool.n_threads ) prog.Done(csize);
 }
 
+// 64 chunks (lanes) where they stay >= 4 KiB; a chunk's coded size must fit
+// 2 bytes, judged at order-0
 static uint AutoChunk(uint n, double o0bpc, uint user) {
   if( user ) return user;
   uint c = std::max<uint>(4096, (n+63)/64);
-  // a chunk's coded size must fit 2 bytes; order-0 is a safe guess at it
   uint cap = uint(60000.0*8/std::max(1.0, o0bpc));
   return std::max<uint>(256, std::min(c, cap));
 }
@@ -451,15 +450,6 @@ static bool EncodeNet(const byte* d, uint n, const std::vector<uint>& runs,
 // recurrent mode (PLAN.md): one lane per chunk, every lane from the stored
 // initial state, so lanes code and decode independently, on all threads
 // ---------------------------------------------------------------------------
-static uint AutoChunkRnn(uint n, double o0bpc, uint user) {
-  if( user ) return user;
-  // 64 lanes where the chunks stay >= 4 KiB; a chunk's coded size must fit
-  // 2 bytes, judged at order-0
-  const uint cap = uint(60000.0*8/std::max(1.0, o0bpc));
-  uint c = std::max<uint>(4096, (n+63)/64);
-  return std::max<uint>(256, std::min(c, cap));
-}
-
 static void RnnCodeLane(const RnnInt& I, const byte* d, uint s0, uint s1, const byte* idx,
                         std::vector<byte>& out, double& bits) {
   Rangecoder rc;
@@ -484,7 +474,7 @@ static void RnnCodeLane(const RnnInt& I, const byte* d, uint s0, uint s1, const 
 }
 
 // the shared models' context sets to try on a segment (lcm.inc)
-static std::vector<int> LcmConfigs(const byte* d, uint n) {
+static std::vector<int> LcmConfigs() {
   std::vector<int> r;
   if( const char* e = getenv("GSTT_LCM_CFG") ) {   // development: a list, e.g. 0,1,5
     for( const char* p = e; *p; ) {
@@ -495,7 +485,6 @@ static std::vector<int> LcmConfigs(const byte* d, uint n) {
     }
     if( !r.empty() ) return r;
   }
-  (void)d; (void)n;
   r.push_back(13);   // text contexts, third weight set, order-2 APM
   r.push_back(15);   // and the sparse ones (binary data)
   return r;
@@ -506,7 +495,7 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   int na;
   AlphaOf(d, n, mask, al, na);
   for( int i = 0; i<na; i++ ) idx[al[i]] = byte(i);
-  const uint csize = AutoChunkRnn(n, o0bits/n, O.csize);
+  const uint csize = std::min(n, AutoChunk(n, o0bits/n, O.csize));
   RnnOpt ro = O.rnn;
   // a larger state pays for itself from about 0.5 MB (book1, wcc386: h96
   // beats h80 by 0.2-2%; h112 loses again on book1)
@@ -562,7 +551,7 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   RnnInt I;
   Rd mr(mw.b.data(), mw.b.data()+mw.b.size());
   if( !I.Read(mr, na) ) { if( O.verbose ) fprintf(stderr, "  rnn: the model does not read back\n"); return false; }
-  const int lanes = (int)((n+csize-1)/csize);
+  const int lanes = (int)NChunks(n, csize);
   std::vector<std::vector<byte>> ch(lanes), ch2;
   std::vector<double> lb(lanes);
   auto total = [&](const std::vector<std::vector<byte>>& c) {
@@ -600,7 +589,7 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   size_t cs = O.lcm!=1 ? total(ch) : (size_t(1)<<40);
   int flags = 0;
   if( O.lcm ) {
-    for( int cfg : LcmConfigs(d, n) ) {
+    for( int cfg : LcmConfigs() ) {
       const double t1 = wall();
       std::vector<Rangecoder> rc;
       for( int pass = 0; pass<2; pass++ ) {   // a second pass only if the device failed
@@ -648,7 +637,7 @@ static bool DecodeRnnDev(const RnnInt& I, const std::vector<std::pair<const byte
   std::vector<int> prev(lanes, na);
   std::vector<uint> fq(size_t(lanes)*na);
   const int nj = std::min(lanes, pool.n_threads);
-  for( uint t = 0; t<csize; t++ ) {
+  for( uint t = 0, steps = std::min(csize, n); t<steps; t++ ) {
     if( !dev->Step(prev.data(), t==0, fq.data()) ) return false;
     pool.Run(nj, [&](int j, int) {
       for( int b = j; b<lanes; b += nj ) {
@@ -657,11 +646,7 @@ static bool DecodeRnnDev(const RnnInt& I, const std::vector<std::pair<const byte
         const uint* f = &fq[size_t(b)*na];
         uint tot = 0;
         for( int k = 0; k<na; k++ ) tot += f[k];
-        const uint v = rc[b].rc_GetFreq(tot);
-        uint lo = 0;
-        int k = 0;
-        while( k<na-1 && lo+f[k]<=v ) lo += f[k++];
-        rc[b].rc_Process(lo, f[k], tot);
+        const int k = DecodeSym(rc[b], f, na, tot);
         out[i] = al[k];
         prev[b] = k;
       }
@@ -717,14 +702,8 @@ static void DecodeRnn(Rd& r, byte* out, uint n, Pool& pool) {
     const uint e = std::min<uint>(n, (b+1)*csize);
     for( uint i = b*csize; i<e; i++ ) {
       I.Step(hs, s, lg);
-      const uint tot = RnnFreqs(lg, na, f);
-      const uint v = rc.rc_GetFreq(tot);
-      uint lo = 0;
-      int k = 0;
-      while( k<na-1 && lo+f[k]<=v ) lo += f[k++];
-      rc.rc_Process(lo, f[k], tot);
-      out[i] = al[k];
-      s = k;
+      s = DecodeSym(rc, f, na, RnnFreqs(lg, na, f));
+      out[i] = al[s];
     }
   });
   g_st.decode_s += wall()-t0;
@@ -828,8 +807,7 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
     }
     if( w.b.size()<best.b.size() ) { best_mode = MODE_NET; best.b.swap(w.b); }
   }
-  static const char* mn[] = {"raw", "order-0", "network", "rnn"};
-  if( O.verbose ) fprintf(stderr, "  -> %s, %zu bytes\n", mn[best_mode], best.b.size());
+  if( O.verbose ) fprintf(stderr, "  -> %s, %zu bytes\n", kModeName[best_mode], best.b.size());
   g_st.nseg[best_mode]++;
   g_st.bytes[best_mode] += n;
   out.var(S.runs.size());
@@ -852,8 +830,8 @@ static std::vector<byte> ReadFile(const char* path) {
 static void WriteFile(const char* path, const byte* d, size_t n) {
   FILE* f = fopen(path, "wb");
   if( !f ) die("cannot create %s", path);
-  if( n && fwrite(d, 1, n, f)!=n ) die("cannot write %s", path);
-  fclose(f);
+  const bool ok = !n || fwrite(d, 1, n, f)==n;
+  if( fclose(f)!=0 || !ok ) die("cannot write %s", path);   // a failed flush is a failed write
 }
 static const char* BaseName(const char* p) {
   const char* b = p;
@@ -863,7 +841,10 @@ static const char* BaseName(const char* p) {
 
 static void Compress(const std::vector<std::string>& in, const char* outp, Opt& O, Pool& pool) {
   std::vector<std::vector<byte>> files;
-  for( auto& p : in ) files.push_back(ReadFile(p.c_str()));
+  for( auto& p : in ) {
+    files.push_back(ReadFile(p.c_str()));
+    if( files.back().size()>0xFFFFFFFFu ) die("%s: files of 4 GiB and more are not supported", p.c_str());
+  }
   // M: the coded size of the first architecture's model, guessed at 60% of
   // its raw size (3 bits per weight) unless given
   if( O.M<=0 ) {
@@ -924,23 +905,29 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
     const byte* p = r.take(l);
     names[f].assign((const char*)p, l);
     qword sz = r.var();
-    if( sz>(qword(1)<<32) ) die("corrupt archive");
+    if( sz>0xFFFFFFFFu ) die("corrupt archive");
     files[f].resize(sz);
     sums[f] = r.u32();
   }
   if( !multi && nf!=1 ) die("%s holds %zu files: use x", inp, nf);
   const size_t ns = r.var();
   for( size_t s = 0; s<ns; s++ ) {
-    std::vector<Piece> runs(r.var());
+    const qword nr = r.var();
+    if( nr>size_t(r.e-r.p)/3 ) die("corrupt segment table");   // 3 varints a run
+    std::vector<Piece> runs(nr);
     std::vector<uint> rl;
     qword n = 0;
     for( auto& p : runs ) {
-      p.file = (uint)r.var(); p.off = r.var(); p.len = (uint)r.var();
-      if( p.file>=nf || p.off+p.len>files[p.file].size() ) die("corrupt segment table");
+      const qword fi = r.var(), off = r.var(), len = r.var();
+      // (no sums: off+len could wrap)
+      if( fi>=nf || off>files[fi].size() || len>files[fi].size()-off ) die("corrupt segment table");
+      p.file = uint(fi); p.off = off; p.len = uint(len);
       rl.push_back(p.len);
       n += p.len;
     }
+    if( n>0xFFFFFFFFu ) die("corrupt segment table");
     const int mode = r.u8();
+    if( mode&~(15|MODE_X86) ) die("unknown segment mode %d", mode);
     const size_t pl = r.var();
     const byte* pp = r.take(pl);
     std::vector<byte> d(n);
@@ -957,7 +944,10 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
     if( Checksum(files[f].data(), files[f].size())!=sums[f] )
       die("checksum mismatch in file %zu", f);
     if( multi ) {
-      std::string path = std::string(outp)+"/"+(names[f].empty() ? "file" : names[f]);
+      // the stored name is data: no directories, so nothing lands outside outp
+      std::string nm = BaseName(names[f].c_str());
+      if( nm.empty() || nm=="." || nm==".." || nm.find(':')!=std::string::npos ) nm = "file"+std::to_string(f);
+      std::string path = std::string(outp)+"/"+nm;
       WriteFile(path.c_str(), files[f].data(), files[f].size());
     } else WriteFile(outp, files[0].data(), files[0].size());
   }
@@ -1008,11 +998,10 @@ static void Usage() {
 }
 
 static void Report(char cmd, double secs) {
-  static const char* mn[] = {"raw", "order-0", "network", "rnn"};
   fprintf(stderr, "stats:\n  segments:");
   const char* sep = " ";
   for( int m = 0; m<4; m++ )
-    if( g_st.nseg[m] ) { fprintf(stderr, "%s%d %s (%zu B)", sep, g_st.nseg[m], mn[m], g_st.bytes[m]); sep = ", "; }
+    if( g_st.nseg[m] ) { fprintf(stderr, "%s%d %s (%zu B)", sep, g_st.nseg[m], kModeName[m], g_st.bytes[m]); sep = ", "; }
   fprintf(stderr, "\n");
   if( cmd=='c' || cmd=='a' ) {
     if( g_st.rnn_lanes )
