@@ -48,6 +48,7 @@ const pj_gap* w_gp;        // the scan's gaps (version 22), in order, and
 uint  w_ngp;               // how many (the caller's to set)
 qword w_acc;
 uint  w_nbits;
+uint  w_dry;               // the bits not wanted (the host's pass 1): w_nbits mod 8 alone
 uint  w_err;
 uint  w_eobrun;
 uint  w_nbe;               // correction bits buffered with the run
@@ -57,6 +58,7 @@ static uint w_bitlen( uint a ) { return a ? 32 - uint(__builtin_clz(a)) : 0; }
 
 template<class H> void w_put( H& h, uint v, uint n ) {
   if( n==0 ) return;
+  if( w_dry ) { w_nbits = (w_nbits+n) & 7; return; }
   w_acc = (w_acc<<n) | (qword(v) & ((qword(1)<<n)-1));
   w_nbits += n;
   while( w_nbits>=8 ) {
@@ -71,11 +73,13 @@ template<class H> void w_putn( H& h, qword v, uint n ) {
   if( n>32 ) { w_put( h, uint(v>>32), n-32 ); n = 32; }
   w_put( h, uint(v), n );
 }
-// a block's coefficients in zigzag order k from s0 to s1 as bits: nz those
-// whose magnitude >> al is not 0, one those where it is 1
-static INLINE void w_masks( const short* b, uint s0, uint s1, uint al, qword& nz, qword& one ) {
+// a block's coefficients as bits, z those whose magnitude >> al is not 0, o
+// those where it is 1: with AVX2 all 64, by natural index (w_zz() puts them
+// in zigzag order); without, those in zigzag order k from s0 to s1, by k
+static INLINE void w_nat( const short* b, uint s0, uint s1, uint al, qword& z, qword& o ) {
 #ifdef PJPG_AVX2
-  // (by natural index, as w_pure(); unsigned 16-bit, abs(-32768) 32768)
+  // (unsigned 16-bit, abs(-32768) 32768)
+  (void)s0, (void)s1;
   const __m256i c1 = _mm256_set1_epi16( 1 );
   const __m128i sh = _mm_cvtsi32_si128( int(al) );
   __m256i e[4], f[4];
@@ -88,20 +92,35 @@ static INLINE void w_masks( const short* b, uint s0, uint s1, uint al, qword& nz
     return qword( uint( _mm256_movemask_epi8( _mm256_permute4x64_epi64( _mm256_packs_epi16( x[0], x[1] ), 0xD8 ) ) ) )
       | qword( uint( _mm256_movemask_epi8( _mm256_permute4x64_epi64( _mm256_packs_epi16( x[2], x[3] ), 0xD8 ) ) ) ) << 32;
   };
-  const qword z = ~bits( e ), o = bits( f ), band = (~qword(0) >> (63-s1)) & (~qword(0) << s0);
-  qword zz = 0, oz = 0;
-  for( uint j=0; j<8; j++ ) zz |= pj_zz.t[j][ byte(z >> 8*j) ], oz |= pj_zz.t[j][ byte(o >> 8*j) ];
-  nz = zz & band, one = oz & band;
+  z = ~bits( e ), o = bits( f );
 #else
-  qword z = 0, o = 0;
+  z = 0, o = 0;
   for( uint k=s0; k<=s1; k++ ) {
     const int v = b[ jpeg_natural_order[k] ];
     const uint a = uint( v<0 ? -v : v ) >> al;
     z |= qword(a!=0) << k;
     o |= qword(a==1) << k;
   }
+#endif
+}
+// w_nat()'s bits by zigzag index, of s0 to s1
+static INLINE void w_zz( qword z, qword o, uint s0, uint s1, qword& nz, qword& one ) {
+#ifdef PJPG_AVX2
+  const qword band = (~qword(0) >> (63-s1)) & (~qword(0) << s0);
+  qword zz = 0, oz = 0;
+  for( uint j=0; j<8; j++ ) zz |= pj_zz.t[j][ byte(z >> 8*j) ], oz |= pj_zz.t[j][ byte(o >> 8*j) ];
+  nz = zz & band, one = oz & band;
+#else
+  (void)s0, (void)s1;
   nz = z, one = o;
 #endif
+}
+// a block's coefficients in zigzag order k from s0 to s1 as bits: nz those
+// whose magnitude >> al is not 0, one those where it is 1
+static INLINE void w_masks( const short* b, uint s0, uint s1, uint al, qword& nz, qword& one ) {
+  qword z, o;
+  w_nat( b, s0, s1, al, z, o );
+  w_zz( z, o, s0, s1, nz, one );
 }
 // (pjpg) w_fq: where the symbols are counted, [class][table][symbol] (class
 // 0 DC, 1 AC), or null; w_cnt_only: counted and not written (the tables may
@@ -184,12 +203,13 @@ template<class H> void w_end_of_band( H& h, uint free, uint libjpeg ) {
   if( flush ) w_emit_eobrun( h );
 }
 
-template<class H> void w_ac_first( H& h, const short* b, uint free ) {
+// (z, o: the block's w_nat())
+template<class H> void w_ac_first( H& h, const short* b, qword z, qword o, uint free ) {
   uint k,r,n,a,at,prev;
   int v;
   qword nz, one;
   at = w_actbl();
-  w_masks( b, uint(Ss), uint(Se), uint(Al), nz, one );
+  w_zz( z, o, uint(Ss), uint(Se), nz, one );
   prev = uint(Ss)-1;
   for( ; nz; nz &= nz-1 ) {
     k = uint(__builtin_ctzll(nz));
@@ -209,12 +229,12 @@ template<class H> void w_ac_first( H& h, const short* b, uint free ) {
   }
 }
 
-template<class H> void w_ac_refine( H& h, const short* b, uint free ) {
+template<class H> void w_ac_refine( H& h, const short* b, qword z, qword o, uint free ) {
   uint k,r,a,at,eob,nbr,i,prev;
   int v;
   qword nz, one, br;
   at = w_actbl();
-  w_masks( b, uint(Ss), uint(Se), uint(Al), nz, one );
+  w_zz( z, o, uint(Ss), uint(Se), nz, one );
   // (the last coefficient newly 1: no ZRL past it)
   eob = one ? 63-uint(__builtin_clzll(one)) : 0;
   // (the correction bits since the last symbol, the first the most
@@ -251,41 +271,8 @@ template<class H> void w_ac_refine( H& h, const short* b, uint free ) {
   }
 }
 
-// (w_pure()) the band's natural indices, Ss..Se, as bits (enc_scan())
+// (enc_scan()) the band, Ss..Se, as w_nat()'s bits
 qword w_band;
-// whether block m of a progressive AC scan emits no symbol of its own (it
-// can only extend a run)
-uint w_pure( uint m ) {
-  uint c = cs_cmp[0], row = m / MCUs_per_row, col = m % MCUs_per_row, k, a;
-  const short* b;
-  int v;
-  if( (col>=cpw[c]) || (row>=cph[c]) ) return 1;
-  b = cpl[c] + (size_t(row)*cpw[c]+col)*64;
-#ifdef PJPG_AVX2
-  if( uint(Al)<15 ) {
-    // the coefficients that would emit, by natural index: |v| at least
-    // 2^Al (first), or from 2^Al to 2^(Al+1) - 1 (refinement), unsigned
-    // 16-bit compares (|-32768| is 32768)
-    const __m256i t1 = _mm256_set1_epi16( short(1u<<Al) ), t2 = _mm256_set1_epi16( short(2u<<Al) );
-    auto emits = [&]( int i ) {
-      const __m256i x = _mm256_abs_epi16( _mm256_loadu_si256( (const __m256i*)(b + 16*i) ) );
-      __m256i e = _mm256_cmpeq_epi16( _mm256_max_epu16( x, t1 ), x );
-      if( Ah!=0 ) e = _mm256_andnot_si256( _mm256_cmpeq_epi16( _mm256_max_epu16( x, t2 ), x ), e );
-      return e;
-    };
-    auto bits = [&]( int i ) {
-      return qword( uint( _mm256_movemask_epi8( _mm256_permute4x64_epi64( _mm256_packs_epi16( emits(i), emits(i+1) ), 0xD8 ) ) ) );
-    };
-    return ( (bits(0) | (bits(2) << 32)) & w_band ) == 0;
-  }
-#endif
-  for( k=uint(Ss); k<=uint(Se); k++ ) {
-    v = b[ jpeg_natural_order[k] ];
-    a = uint( v<0 ? -v : v ) >> Al;
-    if( Ah==0 ? (a!=0) : (a==1) ) return 0;
-  }
-  return 1;
-}
 
 // ---- (pjpg) an arithmetic-coded scan: libjpeg's jcarith.c -----------------
 // The encoder makes no choices, so the host sees only put() and tail(); its
@@ -585,8 +572,9 @@ template<class H> uint enc_scan_ll( H& h ) {
 }
 
 template<class H> uint enc_scan( H& h ) {
-  uint m,mcus,ri,blkn,c,ci,n,v,iend,free,acs,gi;
+  uint m,mcus,ri,blkn,c,ci,n,v,iend,free,acs,gi,cv,xm;
   int pred[4] = {0,0,0,0};
+  qword cz,co,xz,xo;
   if( !scan_ready ) return 0;
   if( !cap_scan_begin() ) return 0;
   if( sof_ls ) return w_ngp ? 0 : enc_scan_ls( h );   // (jls.inc; no gaps)
@@ -598,7 +586,15 @@ template<class H> uint enc_scan( H& h ) {
   gi = 0;
   acs = progressive_mode && (Ss>0);
   w_band = 0;
+#ifdef PJPG_AVX2
   for( n=uint(Ss); acs && n<=uint(Se); n++ ) w_band |= qword(1) << (jpeg_natural_order[n] & 63);
+#else
+  for( n=uint(Ss); acs && n<=uint(Se); n++ ) w_band |= qword(1) << (n & 63);
+#endif
+  // (a progressive AC scan, of one component, a block an MCU: cz, co the
+  // block's w_nat() (cv), xz, xo the next block's, made for the block before
+  // (xm its index, or none))
+  cz = co = xz = xo = 0; xm = ~0u;
   uint mend = mcus;
   if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
   for( m=0; m<mend; m++ ) {
@@ -624,11 +620,24 @@ template<class H> uint enc_scan( H& h ) {
     }
     h.at_mcu( m );
     cap_mcu_at( m / MCUs_per_row, m % MCUs_per_row );
-    free = 0;
-    if( acs ) {
+    free = 0; cv = 0;
+    if( acs && (blocks_in_MCU==1) ) {
+      if( xm==m ) cz = xz, co = xo;
+      else w_nat( cblk[0], uint(Ss), uint(Se), uint(Al), cz, co );
+      cv = 1; xm = ~0u;
       iend = ri ? (m/ri+1)*ri : mcus;
       if( iend>mcus ) iend = mcus;
-      free = (m+1<iend) && w_pure(m+1);
+      // (free: whether the next block emits no symbol of its own, and can
+      // only extend a run)
+      if( m+1<iend ) {
+        const uint c0 = cs_cmp[0], row = (m+1) / MCUs_per_row, col = (m+1) % MCUs_per_row;
+        if( (col>=cpw[c0]) || (row>=cph[c0]) ) free = 1;
+        else {
+          w_nat( cpl[c0] + (size_t(row)*cpw[c0]+col)*64, uint(Ss), uint(Se), uint(Al), xz, xo );
+          xm = m+1;
+          free = ( (Ah==0 ? xz : xo) & w_band ) == 0;
+        }
+      }
     }
     for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
       ci = uint(MCU_membership[blkn]);
@@ -639,8 +648,11 @@ template<class H> uint enc_scan( H& h ) {
         if( Ah==0 ) w_dc( h, uint(comp_info[c].dc_tbl_no)&3, b[0]>>Al, pred[ci] );
         else w_put( h, uint(b[0]>>Al) & 1, 1 );
       }
-      else if( Ah==0 ) w_ac_first( h, b, free );
-      else w_ac_refine( h, b, free );
+      else {
+        if( !cv ) w_nat( b, uint(Ss), uint(Se), uint(Al), cz, co );
+        if( Ah==0 ) w_ac_first( h, b, cz, co, free );
+        else w_ac_refine( h, b, cz, co, free );
+      }
     }
     if( w_err ) return 0;
   }

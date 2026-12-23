@@ -6,7 +6,7 @@
 enum { PJPG_QUIT=0, PJPG_ERR=3, PJPG_SCAN=4 };
 
 #ifdef PJPG_AVX2
-// (jwrite.inc's w_masks()) a block's bits by natural index to the same bits
+// (jwrite.inc's w_zz()) a block's bits by natural index to the same bits
 // by zigzag index, a byte at a time: t[j][v] the zigzag bits of natural
 // indices 8j to 8j+7 set as in v
 struct pj_zzbits { qword t[8][256]; };

@@ -4053,7 +4053,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     jq->jl_cs = ji.lscs;
     bool more;
     jq->dnl_hint = dnl_walk(blob.data(), blob.size(), more);
-    jq->w_fq = nullptr, jq->w_cnt_only = 0;
+    jq->w_fq = nullptr, jq->w_cnt_only = 0, jq->w_dry = 0;
     jq->feed(blob.data(), (uint)blob.size());
     jq->f_quit = 1;
   }
@@ -4229,7 +4229,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     // code, restore: a scan in two passes. 1: the end-of-band decisions,
     // which no table changes (restore: counting the symbols, its tables
     // perhaps placeholders; the decisions into c->elog); 2: the padding bits
-    // (their number follows the code lengths) and the tail, writing.
+    // (their number follows the code lengths) and the tail, writing. (Pass 1
+    // left out where it decides nothing and counts nothing, walk_write().)
     // Verify: one pass, 0.
     int ph;
     size_t ei;  // restore, pass 2: the next of c->elog
@@ -4560,6 +4561,12 @@ struct PjCoro : JModel<f_DEC, LV> {
           fq.resize(2 * 4 * 256);
           memset(fq.data(), 0, fq.size() * sizeof(u32));
           jq->w_fq = fq.data();
+        } else if (wk < 2 && !wk && h.sk < 3 && !p.sof_ls &&
+                   !(M == kHostRestore && fix < optf.size() && optf[fix].scan <= k)) {
+          // (no pass 1 where it would decide nothing and count nothing: a
+          // scan with no end-of-band decisions, no table made from it)
+          h.ph = 2, h.ei = 0;
+          if (M == kHostRestore) outn(blob.data() + b0, at - b0);
         } else if (wk < 2) {  // pass 1
           size_t si0 = h.si;
           uint li0 = h.li;
@@ -4570,8 +4577,9 @@ struct PjCoro : JModel<f_DEC, LV> {
             memset(fq.data(), 0, fq.size() * sizeof(u32));
             jq->w_fq = fq.data(), jq->w_cnt_only = 1;
           }
+          jq->w_dry = 1;
           uint ok = jq->enc_scan(h);
-          jq->w_fq = nullptr, jq->w_cnt_only = 0;
+          jq->w_fq = nullptr, jq->w_cnt_only = 0, jq->w_dry = 0;
           if (!ok || h.bad) {
             if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
             return false;
