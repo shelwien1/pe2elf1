@@ -297,4 +297,5 @@ def exif_app1(th):
     return b'\xff\xe1' + struct.pack('>H', len(p) + 2) + p
 
 
-main()
+if __name__ == '__main__':
+    main()

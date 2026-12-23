@@ -43,6 +43,14 @@
 # (the rest of OUT as it is); with no dumps, it gives a table of a family
 # without its halves (a mixer's contexts before tm was added) its halves, tm 1
 # rows its counterparts'.
+#
+# From version 108 the lossless family's (PJ_VLL: ls) mixers have a start
+# of their own, learnt from lossless images alone (the photographs have
+# none): prior.py --ls OUT DUMP... (./mk.sh lsprior ROUNDS FILE..., after
+# ./mk.sh prior and ./mk.sh kprior, which leave it out) rewrites that table
+# alone in OUT, the rest of OUT as it is. Its APMs keep their plain start
+# (their trained rows, 0.47 MB, gained a tenth of what the mixers' did:
+# PLAN.md section 16).
 import re, sys, os
 
 NIN = 24          # a mixer's inputs (jfam.inc's JV_NIN, fam.inc's TC_MIXN)
@@ -70,10 +78,11 @@ def kept_mixers(here, f):
 def main():
     args = sys.argv[1:]
     kept = bool(args) and args[0] == "--kept"
-    if kept:
+    lsm = bool(args) and args[0] == "--ls"
+    if kept or lsm:
         args = args[1:]
     if len(args) < (1 if kept else 2):
-        sys.exit("usage: prior.py OUT DUMP... | prior.py --kept OUT [DUMP...]")
+        sys.exit("usage: prior.py OUT DUMP... | prior.py --kept OUT [DUMP...] | prior.py --ls OUT DUMP...")
     outfn, dumps = args[0], args[1:]
     here = os.path.dirname(os.path.abspath(__file__))
     fv = open(os.path.join(here, "..", "famvars.inc")).read()
@@ -81,14 +90,18 @@ def main():
     vfams = re.search(r"#define PJ_VFAMS\(X\) (.*)", fv).group(1)
     fams = re.findall(r"X\((\w+)\)", fams)
     vfams = re.findall(r"X\((\w+)\)", vfams)
-    vmain = re.findall(r"X\((\w+)\)", re.search(r"#define PJ_VMAIN\(X\) (.*)", fv).group(1) +
-                       re.search(r"#define PJ_VLL\(X\) (.*)", fv).group(1))
+    vll = re.findall(r"X\((\w+)\)", re.search(r"#define PJ_VLL\(X\) (.*)", fv).group(1))
+    vmain = re.findall(r"X\((\w+)\)", re.search(r"#define PJ_VMAIN\(X\) (.*)", fv).group(1)) + vll
     fm = open(os.path.join(here, "..", "fam.inc")).read()
     cst = {m.group(1): int(m.group(2)) for m in re.finditer(r"constexpr int (\w+) = (\d+);", fm)}
     nd = {m.group(1): int(m.group(2)) if m.group(2).isdigit() else cst[m.group(2)]
           for m in re.finditer(r"H_(\w+)_ND = (\w+)", fv)}
     only = os.environ.get("PRIOR_FAMS")  # (experiments: the families primed)
     skip = set(fams + vfams) - set(only.split()) if only else set()
+    if lsm:  # (the lossless family's alone; else theirs left out: version 108)
+        skip = set(fams + vfams) - set(vll)
+    elif not only:
+        skip = set(vll)
 
     acc, geo, ageo = {}, {}, {}
     for fn in dumps:
@@ -245,7 +258,7 @@ def main():
 
     # the APMs' rows: one that moved, its mean; else the plain start
     for f in vfams:
-        if f in skip or f not in vmain or f not in ageo:
+        if f in skip or f not in vmain or f not in ageo or f in vll:
             out.append("constexpr decltype(nullptr) ja_%s = nullptr;" % f)
             continue
         g = ageo[f]
@@ -259,6 +272,8 @@ def main():
                 rows += mean(k) if k in acc else list(g[2:])
         table("ja_" + f, rows, "u16")
 
+    if lsm:
+        return ls_main(outfn, out, vll, len(dumps))
     fits = sorted(k for k in acc if k[0] == "f")
     vals = []
     for s in range(3):
@@ -271,6 +286,30 @@ def main():
 
     open(outfn, "w", newline="\n").write("\n".join(out) + "\n")
     print("prior.py: %s from %d dumps" % (outfn, len(dumps)))
+
+LS_HEAD = ("//   (version 108) jp_ls, the lossless family's mixers: from the dumps of\n"
+           "//     %d lossless images alone (./mk.sh lsprior); its APMs (ja_ls) none\n")
+
+def ls_main(outfn, out, vll, ndumps):
+    """OUT's tables of the lossless family (vll) replaced by those in out."""
+    src, new = open(outfn).read(), "\n".join(out)
+    for f in vll:
+        for name in ("jp_" + f, "ja_" + f):
+            pat = (r"(constexpr decltype\(nullptr\) %s = nullptr;|alignas\(32\) constexpr \w+ %s\[\d+\] = \{.*?\};)"
+                   % (name, name))
+            m, old = re.search(pat, new, re.S), re.findall(pat, src, re.S)
+            if not m or (name[1] == "p" and "nullptr" in m.group(0)):
+                sys.exit("prior.py: no dump moved %s" % name)
+            if len(old) != 1:
+                sys.exit("prior.py: %s has %d tables %s" % (outfn, len(old), name))
+            src = re.sub(pat, lambda _: m.group(0), src, count=1, flags=re.S)
+    src = re.sub(r"//   \(version 108\) jp_ls.*?\n//     .*?\n", "", src)
+    a = src.find("// A family without them: nullptr.\n")
+    if a < 0:
+        sys.exit("prior.py: %s's header is not prior.py's" % outfn)
+    src = src[:a] + LS_HEAD % ndumps + src[a:]
+    open(outfn, "w", newline="\n").write(src)
+    print("prior.py: %s's tables of %s from %d dumps" % (outfn, " ".join(vll), ndumps))
 
 KEPT_UNTRAINED = ("//     (version 78: by tm, the rows of a plane that takes a kept part's blocks,\n"
                   "//     tm 1, those of tm 0)")

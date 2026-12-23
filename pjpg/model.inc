@@ -223,6 +223,7 @@ struct Model : tc_rc<f_DEC> {
   u8 vtook_;    // the other set's families a plane took (vtake()), by bit
   bool primed_;  // the trained start (archive version 29 on; prior.inc)
   bool rated_;   // its rates (the trainer's first round: them alone)
+  bool lsp_;     // (version 108) ls's trained start (an older archive: its plain start)
   bool rawm_;    // (version 79) -r: a raw part's bytes are RAW's, not bin's
 
   MatchModel mb_;
@@ -255,7 +256,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VINIT
     run_trap = nullptr;
     rco_ = this;
-    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false;
+    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false, lsp_ = true;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -366,9 +367,16 @@ struct Model : tc_rc<f_DEC> {
   }
   // the lossless family's table, mixers and APMs, mapped (once) as the first
   // lossless image starts: an archive of JPEG images never takes their
-  // memory (version 72's selectors made them 0.7 MB)
+  // memory (version 72's selectors made them 0.7 MB). Its trained start
+  // from version 108 (lsp_)
   void vll_map() {
     if (t_ls) return;
+#undef H_VMAP
+#define H_VMAP(F)                                                                    \
+  t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F), v_##F.wire(t_##F, rco_); \
+  if (primed_ && lsp_) v_##F.prime(jp_##F), v_##F.prime_apm(ja_##F);                 \
+  else v_##F.rates(rated_);                                                          \
+  H_SNAP(v_##F)
     PJ_VLL(H_VMAP)
 #undef H_VMAP
 #define H_HUGE(F) v_##F.unpack(), tc_huge(t_##F);
