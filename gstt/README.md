@@ -65,11 +65,13 @@ Main options:
 - `-m 0` turns off the adaptive stage, leaving the document's pure static predictor.
 - `rnn` only:
   - `-H h,e[,T]` sets the state size, the embedding size and the BPTT window
-    (default 80,32,32).
+    (default 80,32,32; without `-H`, segments of 500 KB and more get h96).
   - `-B` sets the learning rate (0.012).
   - `-W` sets the decay of the weight average (0.998; 0 turns it off).
   - `-C` sets the lane-shared models: 2 tries them and keeps the smaller
     (default), 1 always uses them, 0 turns them off.
+- `-x` sets the x86 branch transform: 2 applies it to segments that look like
+  x86 code (default), 1 to every segment, 0 never.
 
 Architecture strings look like `LxK[:gG][:dAxB..][:hAxB..][:b][:qQ]`. For example:
 
@@ -213,6 +215,20 @@ windows.
     - a match model over all lanes' coded bytes;
     - two mixer weight sets;
     - two APMs.
+  - A context set, stored with the segment, adds to that base. The encoder
+    tries sets 13 and 15 and keeps the smaller; each try is one coding pass,
+    3–4 s on 0.5–0.8 MB.
+    - Bit 0, text: the current word, the previous word with the current one,
+      the column with the previous byte, the column with the word length.
+      Line breaks in book1 come at columns 47–57, and the network has no
+      column count.
+    - Bit 1, binary: sparse contexts (bytes 2+3, 2+4, 1+3, 4+8, 2, 3).
+    - Bit 2: a third weight set, selected by the previous byte.
+    - Bit 3: a third APM under an order-2 hash, with the APMs weighted 3/4
+      in the final probability. The mixer's rate drops from 0.020 to 0.010
+      (0.015 with bit 1). With bit 1 the APMs adapt at 1/64 rather than
+      1/128.
+    - Set 0 is the original coder, and older archives use it.
   - At step t every lane predicts with the tables as they were after step
     t−1. The updates of step t are applied afterwards, in lane order, with
     integer arithmetic only.
@@ -220,6 +236,29 @@ windows.
     short serial update phase per step.
   - Unlike per-chunk adaptive models, this does not degrade with the number of
     lanes.
+
+## x86 branch transform (`-x`; `x86.inc`)
+
+Executables call the same functions from many places. CALL/JMP rel32
+(E8/E9) and Jcc rel32 (0F 8x) store the target as an offset from the next
+instruction, so each call to a given function has different bytes. The
+transform stores the target's position in the segment instead, so those calls
+become identical strings, which the match model and the network pick up.
+
+- Only offsets in the signed 25-bit range (top byte 00 or FF) are converted,
+  modulo 2^25.
+- After an opcode the scan always skips the 4 offset bytes, converted or not.
+  So no decision of the scan depends on a converted byte, and the decoder
+  repeats it exactly.
+- It is a per-segment flag (16 in the mode byte); the decoder inverts it after
+  decoding the segment.
+- Detection: branches sharing a target, at least 32 of them and one per 400
+  bytes. Calls to one function from many places are typical of code and very
+  rare in other data. A target inside the segment is not required, since a
+  slice of a program calls outside it.
+  - wcc386: 14,607 such branches; random data and text: 0.
+- Tested with 200,000 adversarial random inputs (opcode-heavy alphabets) and
+  the test files.
 
 ## OpenCL (`-d N`; `ocl.inc`, `rnn_cl.inc`)
 
@@ -285,9 +324,10 @@ Measured on the 4-core Xeon of this container, Intel's CPU runtime 2026.3, book1
 On a CPU the host code is the faster trainer: it is written for the CPU's
 16-lane vectors and has no per-step barriers. The OpenCL path is meant for GPUs
 (no GPU here, so that is not measured). On Intel's CPU runtime with LB < 8, the
-vectorizer evaluates some float dot products differently, apparently contracting
-them to FMA despite `FP_CONTRACT OFF`. The training results then drift by about
-1e-3 relative; the integer kernels stay exact.
+vectorizer rounds some forward dot products differently in the last bit. The
+scalar and 4-wide vectorizer modes do not, which is why the CPU default is
+LB = 16. The error compounds through the carried state, to about 1e-3 relative
+by the sixth window. The integer kernels stay exact.
 
 ## Results on book1wrt (468,594 bytes)
 
@@ -401,6 +441,7 @@ BMP images of raw int4 symbols plus a text file (6,192,161 bytes in all).
 | `lcm.inc` | adaptive models shared by all lanes of a recurrent segment |
 | `seg.inc` | segmentation and clustering |
 | `vec.inc` | 16-lane vectors, sparse mode products, thread pool |
+| `x86.inc` | x86 branch transform and its detector |
 | `ocl.inc` | OpenCL loader, device list and geometry, program builds, launches, statistics |
 | `rnn_cl.inc` | the recurrent mode's OpenCL kernels and their host side |
 | `rc.inc` | coder0's range coder (memory I/O) |

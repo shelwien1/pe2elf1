@@ -19,8 +19,9 @@
 #include "ocl.inc"
 #include "rnn_cl.inc"
 #include "lcm.inc"
+#include "x86.inc"
 
-enum { MODE_RAW = 0, MODE_O0 = 1, MODE_NET = 2, MODE_RNN = 3 };
+enum { MODE_RAW = 0, MODE_O0 = 1, MODE_NET = 2, MODE_RNN = 3, MODE_X86 = 16 };   // flag: x86.inc
 enum { CHUNK_MAX = 65535 };   // coded chunks carry a 2-byte length
 
 struct Opt {
@@ -36,7 +37,9 @@ struct Opt {
   int use_cm = 1;        // also try the adaptive stage (extension), keep the smaller
   int auto_arch = 0;     // no -a given: the architecture follows the segment size
   RnnOpt rnn;            // the recurrent net ("-a rnn")
+  int rnn_auto_h = 1;    // no -H: the state size follows the segment size
   int lcm = 2;           // lane-shared adaptive models: 0 off, 1 on, 2 the smaller
+  int x86 = 2;           // x86 branch transform: 0 off, 1 on, 2 detected
 };
 
 // -v: what the run did, printed at the end
@@ -480,15 +483,36 @@ static void RnnCodeLane(const RnnInt& I, const byte* d, uint s0, uint s1, const 
   rc.FinishEncode();
 }
 
+// the shared models' context sets to try on a segment (lcm.inc)
+static std::vector<int> LcmConfigs(const byte* d, uint n) {
+  std::vector<int> r;
+  if( const char* e = getenv("GSTT_LCM_CFG") ) {   // development: a list, e.g. 0,1,5
+    for( const char* p = e; *p; ) {
+      const int c = atoi(p);
+      if( c>=0 && c<LCM_CFGS ) r.push_back(c);
+      while( *p && *p!=',' ) p++;
+      if( *p ) p++;
+    }
+    if( !r.empty() ) return r;
+  }
+  (void)d; (void)n;
+  r.push_back(13);   // text contexts, third weight set, order-2 APM
+  r.push_back(15);   // and the sparse ones (binary data)
+  return r;
+}
+
 static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, Wr& w) {
   byte mask[256], al[256], idx[256] = {};
   int na;
   AlphaOf(d, n, mask, al, na);
   for( int i = 0; i<na; i++ ) idx[al[i]] = byte(i);
   const uint csize = AutoChunkRnn(n, o0bits/n, O.csize);
-  RnnCfg cfg;
-  cfg.A = na; cfg.e = O.rnn.e; cfg.h = O.rnn.h;
   RnnOpt ro = O.rnn;
+  // a larger state pays for itself from about 0.5 MB (book1, wcc386: h96
+  // beats h80 by 0.2-2%; h112 loses again on book1)
+  if( O.rnn_auto_h && n>=500000 ) ro.h = 96;
+  RnnCfg cfg;
+  cfg.A = na; cfg.e = ro.e; cfg.h = ro.h;
   ro.verbose = O.quiet ? 0 : (O.verbose ? 2 : 1);
   RnnTrainer tr(pool);
   tr.Setup(cfg, ro, d, n, idx, csize);
@@ -497,16 +521,45 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
     fprintf(stderr, "  rnn h%d e%d: %d parameters, %d lanes of %u, %d epochs of %d steps, training on the %s\n",
             cfg.h, cfg.e, tr.NP, tr.lanes, csize, ro.epochs, tr.nT, tr.dev ? "device" : "host");
   const double t0 = wall();
-  const double est = tr.Train("rnn");
-  g_st.train_s += tr.train_s;
-  g_st.dev_steps += tr.dev_steps;
-  g_st.host_steps += tr.host_steps;
-  tr.dev.reset();
-  if( est>=1e30 ) { if( O.verbose ) fprintf(stderr, "  rnn: training diverged\n"); return false; }
-  RnnInt I0, I;
-  tr.Export(I0);
+  // development: GSTT_MODEL_CACHE=dir keeps trained models, keyed by the
+  // segment and the training options, to iterate on what follows training
+  std::string cpath;
+  if( const char* cd = getenv("GSTT_MODEL_CACHE") ) {
+    char k[160];
+    snprintf(k, sizeof(k), "/rnn_%08x_%u_%u_%d_%d_%d_%d_%g_%g_%g_%llu.m", Checksum(d, n), n, csize, cfg.h, cfg.e,
+             ro.T, ro.epochs, double(ro.lr), ro.lam, double(ro.ema), (unsigned long long)ro.seed);
+    cpath = std::string(cd)+k;
+  }
   Wr mw;
-  I0.Write(mw);
+  double est = 0;
+  if( !cpath.empty() ) {
+    if( FILE* f = fopen(cpath.c_str(), "rb") ) {
+      byte b[1<<16];
+      size_t k;
+      while( (k = fread(b, 1, sizeof(b), f))>0 ) mw.put(b, k);
+      fclose(f);
+      if( mw.b.size()>8 ) {
+        memcpy(&est, mw.b.data(), 8);
+        mw.b.erase(mw.b.begin(), mw.b.begin()+8);
+        if( O.verbose ) fprintf(stderr, "  rnn: model from %s\n", cpath.c_str());
+      } else mw.b.clear();
+    }
+  }
+  if( mw.b.empty() ) {
+    est = tr.Train("rnn");
+    g_st.train_s += tr.train_s;
+    g_st.dev_steps += tr.dev_steps;
+    g_st.host_steps += tr.host_steps;
+    tr.dev.reset();
+    if( est>=1e30 ) { if( O.verbose ) fprintf(stderr, "  rnn: training diverged\n"); return false; }
+    RnnInt I0;
+    tr.Export(I0);
+    I0.Write(mw);
+    if( !cpath.empty() )
+      if( FILE* f = fopen(cpath.c_str(), "wb") ) { fwrite(&est, 8, 1, f); fwrite(mw.b.data(), 1, mw.b.size(), f); fclose(f); }
+  }
+  tr.dev.reset();
+  RnnInt I;
   Rd mr(mw.b.data(), mw.b.data()+mw.b.size());
   if( !I.Read(mr, na) ) { if( O.verbose ) fprintf(stderr, "  rnn: the model does not read back\n"); return false; }
   const int lanes = (int)((n+csize-1)/csize);
@@ -547,21 +600,23 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   size_t cs = O.lcm!=1 ? total(ch) : (size_t(1)<<40);
   int flags = 0;
   if( O.lcm ) {
-    const double t1 = wall();
-    std::vector<Rangecoder> rc;
-    for( int pass = 0; pass<2; pass++ ) {   // a second pass only if the device failed
-      ch2.assign(lanes, std::vector<byte>());
-      rc.assign(lanes, Rangecoder());
-      for( int b = 0; b<lanes; b++ ) rc[b].StartEncode(&ch2[b]);
-      const int dv = Ocl() ? 1 : 0;
-      if( RnnLockstep(I, const_cast<byte*>(d), n, csize, al, idx, rc, pool, 0) ) { on_dev |= dv; break; }
+    for( int cfg : LcmConfigs(d, n) ) {
+      const double t1 = wall();
+      std::vector<Rangecoder> rc;
+      for( int pass = 0; pass<2; pass++ ) {   // a second pass only if the device failed
+        ch2.assign(lanes, std::vector<byte>());
+        rc.assign(lanes, Rangecoder());
+        for( int b = 0; b<lanes; b++ ) rc[b].StartEncode(&ch2[b]);
+        const int dv = Ocl() ? 1 : 0;
+        if( RnnLockstep(I, const_cast<byte*>(d), n, csize, al, idx, rc, pool, 0, cfg) ) { on_dev |= dv; break; }
+      }
+      for( auto& r : rc ) r.FinishEncode();
+      const size_t cs2 = total(ch2);
+      g_st.shared_s += wall()-t1;
+      if( O.verbose && cs2<(size_t(1)<<40) )
+        fprintf(stderr, "  shared adaptive models, context set %d: data %zu B (%.4f bpc), %.1fs\n", cfg, cs2, cs2*8.0/n, wall()-t1);
+      if( cs2<cs ) { cs = cs2; ch.swap(ch2); flags = 1|cfg<<1; }
     }
-    for( auto& r : rc ) r.FinishEncode();
-    const size_t cs2 = total(ch2);
-    g_st.shared_s += wall()-t1;
-    if( O.verbose && cs2<(size_t(1)<<40) )
-      fprintf(stderr, "  shared adaptive models: data %zu B (%.4f bpc), %.1fs\n", cs2, cs2*8.0/n, wall()-t1);
-    if( cs2<cs ) { cs = cs2; ch.swap(ch2); flags |= 1; }
   }
   if( cs>=(size_t(1)<<40) ) { if( O.verbose ) fprintf(stderr, "  rnn: a lane does not fit its 2-byte length\n"); return false; }
   PutAlpha(w, mask);
@@ -623,7 +678,7 @@ static void DecodeRnn(Rd& r, byte* out, uint n, Pool& pool) {
   const uint csize = (uint)r.var();
   if( !csize ) die("corrupt segment header");
   const int flags = r.u8();
-  if( flags>1 ) die("corrupt segment header");
+  if( (flags>>1)>=LCM_CFGS || (flags>1 && !(flags&1)) ) die("corrupt segment header");
   const size_t ml = r.var();
   const byte* mp = r.take(ml);
   RnnInt I;
@@ -638,7 +693,7 @@ static void DecodeRnn(Rd& r, byte* out, uint n, Pool& pool) {
       std::vector<Rangecoder> rc(ch.size());
       for( size_t b = 0; b<ch.size(); b++ ) rc[b].StartDecode(ch[b].first, ch[b].second);
       const int dv = Ocl() ? 1 : 0;
-      if( RnnLockstep(I, out, n, csize, al, idx, rc, pool, 1) ) { (dv ? g_st.dev_infer : g_st.host_infer)++; break; }
+      if( RnnLockstep(I, out, n, csize, al, idx, rc, pool, 1, flags>>1) ) { (dv ? g_st.dev_infer : g_st.host_infer)++; break; }
     }
     g_st.decode_s += wall()-t0;
     if( g_verbose )
@@ -705,6 +760,15 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
   std::vector<uint> runs;
   Gather(S, files, d, runs);
   const uint n = (uint)d.size();
+  int flags = 0;
+  if( O.x86 ) {
+    const uint nb = X86Detect(d.data(), n);
+    if( O.x86==1 || nb ) {
+      X86Transform(d.data(), n, 1);
+      flags |= MODE_X86;
+      if( O.verbose ) fprintf(stderr, "segment %d/%d: x86 code, %u branches in it: transformed\n", si+1, ns, nb);
+    }
+  }
   uint hist[256] = {0};
   for( byte c : d ) hist[c]++;
   const double o0 = O0Bits(hist, n);
@@ -770,7 +834,7 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
   g_st.bytes[best_mode] += n;
   out.var(S.runs.size());
   for( auto& p : S.runs ) { out.var(p.file); out.var(p.off); out.var(p.len); }
-  out.u8(best_mode);
+  out.u8(best_mode|flags);
   out.var(best.b.size());
   out.put(best.b);
 }
@@ -881,8 +945,9 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
     const byte* pp = r.take(pl);
     std::vector<byte> d(n);
     Rd pr(pp, pp+pl);
-    DecodePayload(mode, pr, d.data(), (uint)n, rl, pool);
-    if( mode<4 ) { g_st.nseg[mode]++; g_st.bytes[mode] += n; }
+    DecodePayload(mode&15, pr, d.data(), (uint)n, rl, pool);
+    if( mode&MODE_X86 ) X86Transform(d.data(), (uint)n, -1);
+    if( (mode&15)<4 ) { g_st.nseg[mode&15]++; g_st.bytes[mode&15] += n; }
     qword o = 0;
     for( auto& p : runs ) { memcpy(files[p.file].data()+p.off, d.data()+o, p.len); o += p.len; }
   }
@@ -931,10 +996,13 @@ static void Usage() {
     "  -m N        adaptive stage: 1 try it and keep the smaller (default), 0 off\n"
     "  -s N        seed          -V N  trainer output of the LxK networks (1)\n"
     "rnn options:\n"
-    "  -H h,e[,T]  state size, embedding size (multiples of 16), BPTT window (80,32,32)\n"
+    "  -H h,e[,T]  state size, embedding size (multiples of 16), BPTT window\n"
+    "              (80,32,32; h 96 for segments of 500 KB and more)\n"
     "  -B X        learning rate (0.012)\n"
     "  -W X        average of the weights over the last 20%% of training, decay (0.998; 0 off)\n"
     "  -C N        adaptive models shared by all lanes: 2 try them, keep the smaller\n"
+    "              (default), 1 always, 0 off\n"
+    "  -x N        x86 branch transform: 2 when the segment looks like x86 code\n"
     "              (default), 1 always, 0 off\n");
   exit(1);
 }
@@ -993,10 +1061,11 @@ int main(int argc, char** argv) {
         break;
       }
       case 'e': O.t.epochs = O.rnn.epochs = atoi(val()); break;
-      case 'H': sscanf(val(), "%d,%d,%d", &O.rnn.h, &O.rnn.e, &O.rnn.T); break;
+      case 'H': sscanf(val(), "%d,%d,%d", &O.rnn.h, &O.rnn.e, &O.rnn.T); O.rnn_auto_h = 0; break;
       case 'B': O.rnn.lr = (float)atof(val()); break;
       case 'W': O.rnn.ema = (float)atof(val()); break;
       case 'C': O.lcm = atoi(val()); break;
+      case 'x': O.x86 = atoi(val()); break;
       case 'b': O.t.batch = atoi(val()); break;
       case 'l': sscanf(val(), "%f,%f", &O.t.lr0, &O.t.lr1); break;
       case 'L': O.t.penalty = O.rnn.lam = atof(val()); break;
