@@ -432,6 +432,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // their cells' bytes, the pages' numbers left out, before the input is
 // compressed (kLevelSql's frame, pj_sql_find()). Version 115 reads versions
 // 100 to 114 too.
+// 116: Ogg pages' headers taken out of packets that hold a JPEG image (a
+// Vorbis or Opus stream's cover art) before the input is compressed
+// (kLevelOgg's frame, pj_ogg_find()). Version 116 reads versions 100 to 115
+// too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -440,8 +444,9 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
 // 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
 // 107, 108's 100 to 108, 109's 100 to 109, 110's 100 to 110, 111's 100 to
-// 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114).
-const u8 kVersion = 115, kVersionMin = 100;
+// 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
+// 115).
+const u8 kVersion = 116, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -573,6 +578,18 @@ const u8 kLevelDup = 0x10;
 // or -2v-1, then the run's length less 1. Numbers in 7-bit groups, as
 // kLevelDup's.
 const u8 kLevelSql = 0x08;
+// (version 116) the level byte of the frame of Ogg pages' headers taken out
+// (pjpg.cpp): after the six bytes, the table's length T, the input's length
+// and its CRC-32 (4 bytes, little-endian), then the archive of the input
+// less the headers (pj_ogg_rest()) and the table after it: the number of
+// runs, then each one's place (of the page before its first header) after
+// the end of the one before (its last page's end; the first's from the
+// input's start), its headers less 1, and each header: its type less its
+// lowest bit times 2, plus 1 where its granule position is not -1 (then the
+// position, 8 bytes, little-endian), its lacing values, how many of them
+// are 255 at their start, and the others. Numbers in 7-bit groups, as
+// kLevelDup's.
+const u8 kLevelOgg = 0x04;
 const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
 
 // whether the frame of the SOF payload s (l bytes, after its length) is
@@ -1351,6 +1368,132 @@ inline bool pj_sql_back(const u8* rest, size_t m, u64 want, const Buf<PjSqlDb>& 
   out.append(rest + r, m - r);
   on.Quit(), cs.Quit();
   return out.size() == want;
+}
+
+// (version 116) Ogg: a packet longer than a page goes on in the next pages,
+// each after a header of its own ("OggS", 27 bytes and a byte for each 255
+// bytes of the body or less), so that a picture in a comment packet (a
+// Vorbis or Opus stream's METADATA_BLOCK_PICTURE, in base64) is cut every
+// page: every 4 KB where mutagen wrote the tags, every 8 KB with TagLib,
+// every 64 KB with libogg. Where a packet holds a JPEG image's start (FF D8
+// FF, or its base64 in any of its three places), the headers of the pages
+// it goes on in are taken out (pj_ogg_rest()) and their types, granule
+// positions and lacing values put in a table; the decompressor makes them
+// again, their stream's number and page number from the page before and
+// their CRC from the page. A run: the place of the page before the first
+// header taken out (at), and the places of the headers (n of them, the
+// list hd's from k on), each one's page right after the one before
+struct PjOggRun {
+  u64 at;
+  size_t k, n;
+};
+// Ogg's CRC-32 (the polynomial 0x04C11DB7, not reflected, from 0), a table
+// made at start
+struct PjOggCrc {
+  u32 t[256];
+  void Init() {
+    for (u32 i = 0; i < 256; i++) {
+      u32 c = i << 24;
+      for (int k = 0; k < 8; k++) c = c & 0x80000000u ? c << 1 ^ 0x04C11DB7u : c << 1;
+      t[i] = c;
+    }
+  }
+  u32 upd(u32 c, const u8* p, size_t n) const {
+    while (n--) c = c << 8 ^ t[(c >> 24 ^ *p++) & 255];
+    return c;
+  }
+};
+inline u32 pj_le32(const u8* q) { return (u32)q[0] | (u32)q[1] << 8 | (u32)q[2] << 16 | (u32)q[3] << 24; }
+// whether the Ogg page at p[j] fits the n bytes, its header's length hl and
+// its body's bl
+inline bool pj_ogg_page(const u8* p, size_t n, size_t j, size_t& hl, size_t& bl) {
+  if (j > n || n - j < 27 || memcmp(p + j, "OggS", 4) || p[j + 4]) return false;
+  hl = 27 + (size_t)p[j + 26], bl = 0;
+  if (hl > n - j) return false;
+  for (size_t i = j + 27; i < j + hl; i++) bl += p[i];
+  return bl <= n - j - hl;
+}
+// the CRC of the page at p[j] (header of hl bytes, its CRC's bytes as 0,
+// and body of bl)
+inline u32 pj_ogg_crc(const PjOggCrc& cr, const u8* p, size_t j, size_t hl, size_t bl) {
+  const u8 z[4] = {0, 0, 0, 0};
+  u32 c = cr.upd(0, p + j, 22);
+  c = cr.upd(c, z, 4);
+  return cr.upd(c, p + j + 26, hl - 26 + bl);
+}
+// The runs of headers to take out of the input of n bytes (version 116):
+// pages each right after the one before, from where "OggS" and a 0 start
+// one; a packet's on pages each of its stream, numbered one after the page
+// before, marked as going on; its header taken out where the packet holds
+// a JPEG image's start and the page's CRC is right
+inline void pj_ogg_find(const u8* p, size_t n, Buf<PjOggRun>& run, Buf<u64>& hd) {
+  run.clear(), hd.clear();
+  PjOggCrc cr;
+  cr.Init();
+  Buf<u64> op;  // (the pages the open packet went on in, after the one it started on)
+  op.Init();
+  for (size_t from = 0; from + 27 <= n;) {
+    const u8* q = (const u8*)memchr(p + from, 'O', n - 27 - from + 1);
+    if (!q) break;
+    size_t j = (size_t)(q - p), hl, bl;
+    from = j + 1;
+    if (!pj_ogg_page(p, n, j, hl, bl)) continue;
+    bool open = false, sig = false;
+    size_t sp = 0, pj = 0;  // (the page the open packet started on; the page before)
+    u64 w = 0;              // (the open packet's last bytes)
+    for (;;) {
+      const bool cont = p[j + 5] & 1;
+      if (open && (!cont || pj_le32(p + pj + 14) != pj_le32(p + j + 14) ||
+                   (u32)(pj_le32(p + pj + 18) + 1) != pj_le32(p + j + 18)))
+        open = false;
+      if (open) op.push_back(j);
+      bool skip = !open && cont;  // (the end of a packet started before the run, or broken)
+      size_t o = j + hl;
+      for (size_t i = j + 27; i < j + hl; i++) {
+        const size_t l = p[i];
+        if (skip) {
+          skip = l == 255, o += l;
+          continue;
+        }
+        if (!open) open = true, sig = false, w = 0, sp = j, op.clear();
+        for (size_t b = o; b < o + l && !sig; b++) {
+          w = w << 8 | p[b];
+          const u32 w4 = (u32)w, w3 = w4 & 0xFFFFFF, x = (u32)(w >> 24) & 255;
+          sig = w3 == 0xFFD8FF || w4 == 0x2F396A2F || w4 == 0x2F32502F ||  // ("/9j/", "/2P/")
+                (w3 == 0x2F592F && (x == 'P' || x == 'f' || x == 'v' || x == '/'));  // ("/Y/" after one of 4)
+        }
+        o += l;
+        if (l == 255) continue;
+        open = false;
+        if (!sig) continue;
+        for (size_t y = 0; y < op.size(); y++) {
+          const size_t x = (size_t)op[y], px = y ? (size_t)op[y - 1] : sp;
+          size_t xh, xb;
+          pj_ogg_page(p, n, x, xh, xb);
+          if (pj_ogg_crc(cr, p, x, xh, xb) != pj_le32(p + x + 22)) continue;
+          if (run.empty() || hd.back() != px) run.push_back(PjOggRun{(u64)px, hd.size(), 0});
+          hd.push_back(x), run.back().n++;
+        }
+      }
+      const size_t nj = j + hl + bl;
+      size_t nh, nb;
+      if (!pj_ogg_page(p, n, nj, nh, nb)) break;
+      pj = j, j = nj, hl = nh, bl = nb;
+    }
+    from = j + hl + bl;
+  }
+  op.Quit();
+}
+// The input of n bytes as it is compressed (rest): the headers hd taken out
+inline void pj_ogg_rest(const u8* p, size_t n, const Buf<u64>& hd, Buf<u8>& rest) {
+  rest.clear();
+  rest.reserve(n);
+  size_t o = 0;
+  for (const u64 x : hd) {
+    rest.append(p + o, (size_t)x - o);
+    o = (size_t)x + 27 + p[x + 26];
+  }
+  rest.append(p + o, n - o);
 }
 
 // CRC-32 (IEEE, reflected), a table made at start
@@ -3439,7 +3582,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     const size_t qn = hex ? 2 : 4;  // (a quantum's symbols)
     int v;
     ext = 0;
-    if (k && (tx_val(src[k - 1], enc) >= 0 || (!hex && !tx_gen && src[k - 1] == '=') || (enc == 4 && k > 1 && src[k - 1] == '/' && src[k - 2] == '\\'))) return 0;  // (inside text)
+    if (k && (tx_val(src[k - 1], enc) >= 0 || (enc == 4 && k > 1 && src[k - 1] == '/' && src[k - 2] == '\\'))) return 0;  // (inside text; after '=', as "key=" before it, not)
     const size_t cap = (size_t)1 << 28;  // (symbols, at most)
     size_t p = k, end = k, L = 0, lines = 0, n = 0, lm = 0;  // (lm: the last line's symbols)
     size_t at[4] = {0, 0, 0, 0};  // (where the last symbols start, at[symbol & 3])

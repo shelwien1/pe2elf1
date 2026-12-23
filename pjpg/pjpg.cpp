@@ -505,8 +505,8 @@ static bool sql_untable(const u8* p, size_t n, u64 want, Buf<PjSqlDb>& db, Buf<P
 // the input has any, in kLevelSql's frame (coro.inc) before the archive of
 // the input with their bytes after their cells' (pj_sql_rest()) and the
 // table after it, which compress_dup() makes
-static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
-                    Buf<u8>* raw) {
+static int compress_sql(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole,
+                        Stats& st, Buf<u8>* raw) {
   Buf<PjSqlDb> db;
   Buf<PjChain> ch;
   Buf<u32> pg;
@@ -537,6 +537,109 @@ static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbos
     if (!raw && out.size() > in.size() + kStoredExtra) pj_store(in.p, in.size(), out);
   }
   rest.Quit(), tab.Quit(), arc.Quit(), db.Quit(), ch.Quit(), pg.Quit();
+  return rc;
+}
+
+// (version 116) the table of Ogg pages' headers taken out (kLevelOgg's,
+// coro.inc) of the input at p into t; and the input (want bytes) made from
+// rest (m bytes) and the table (the tl bytes at t): false where they do not
+// make one
+static void ogg_table(const u8* p, const Buf<PjOggRun>& run, const Buf<u64>& hd, Buf<u8>& t) {
+  put_vu(t, run.size());
+  u64 end = 0;
+  for (const PjOggRun& r : run) {
+    put_vu(t, r.at - end), put_vu(t, r.n - 1);
+    for (size_t i = r.k; i < r.k + r.n; i++) {
+      const u8* h = p + hd[i];
+      const u64 gp = get_le(h + 6, 8);
+      const size_t ns = h[26];
+      size_t f = 0, bl = 0;
+      while (f < ns && h[27 + f] == 255) f++;
+      put_vu(t, (u64)(h[5] >> 1) << 1 | (gp != ~(u64)0));
+      if (gp != ~(u64)0) put_le(t, gp, 8);
+      put_vu(t, ns), put_vu(t, f), t.append(h + 27 + f, ns - f);
+      for (size_t k = 0; k < ns; k++) bl += h[27 + k];
+      end = hd[i] + 27 + ns + bl;
+    }
+  }
+}
+static bool ogg_back(const u8* rest, size_t m, const u8* t, size_t tl, u64 want, Buf<u8>& out) {
+  size_t q = 0, r = 0;
+  u64 nr;
+  if (!get_vu(t, q, tl, nr) || nr < 1 || nr > tl) return false;
+  PjOggCrc cr;
+  cr.Init();
+  out.clear();
+  u8 h[27 + 255];
+  for (u64 i = 0; i < nr; i++) {
+    u64 gap, k1;
+    if (!get_vu(t, q, tl, gap) || !get_vu(t, q, tl, k1) || k1 >= tl - q || gap > m - r) return false;
+    // (the page before the first header, as it is in rest)
+    out.append(rest + r, (size_t)gap), r += (size_t)gap;
+    size_t hl, bl;
+    if (!pj_ogg_page(rest, m, r, hl, bl)) return false;
+    const u32 ser = pj_le32(rest + r + 14);
+    u32 seq = pj_le32(rest + r + 18);
+    out.append(rest + r, hl + bl), r += hl + bl;
+    for (u64 k = 0; k <= k1; k++) {
+      u64 f, gp = ~(u64)0, ns, f2;
+      if (!get_vu(t, q, tl, f) || f > 255 || ((f & 1) && tl - q < 8)) return false;
+      if (f & 1) gp = get_le(t + q, 8), q += 8;
+      if (!get_vu(t, q, tl, ns) || ns > 255 || !get_vu(t, q, tl, f2) || f2 > ns || ns - f2 > tl - q) return false;
+      seq++;
+      memcpy(h, "OggS", 4), h[4] = 0, h[5] = (u8)(f | 1);
+      for (int b = 0; b < 4; b++) h[14 + b] = (u8)(ser >> 8 * b), h[18 + b] = (u8)(seq >> 8 * b), h[22 + b] = 0;
+      for (int b = 0; b < 8; b++) h[6 + b] = (u8)(gp >> 8 * b);
+      h[26] = (u8)ns;
+      memset(h + 27, 255, (size_t)f2), memcpy(h + 27 + f2, t + q, (size_t)(ns - f2)), q += (size_t)(ns - f2);
+      bl = 0;
+      for (size_t b = 0; b < ns; b++) bl += h[27 + b];
+      if (bl > m - r) return false;
+      const u32 c = cr.upd(cr.upd(0, h, 27 + (size_t)ns), rest + r, bl);
+      for (int b = 0; b < 4; b++) h[22 + b] = (u8)(c >> 8 * b);
+      out.append(h, 27 + (size_t)ns), out.append(rest + r, bl), r += bl;
+      if (out.size() > want) return false;
+    }
+  }
+  out.append(rest + r, m - r);
+  return q == tl && out.size() == want;
+}
+
+// compressing: Ogg pages' headers inside packets that hold a JPEG image
+// (version 116, pj_ogg_find()), where the input has any, in kLevelOgg's
+// frame (coro.inc) before the archive of the input less them
+// (pj_ogg_rest()) and the table after it, which compress_sql() makes
+static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
+                    Buf<u8>* raw) {
+  Buf<PjOggRun> run;
+  Buf<u64> hd;
+  run.Init(), hd.Init();
+  pj_ogg_find(in.p, in.size(), run, hd);
+  if (run.empty()) {
+    run.Quit(), hd.Quit();
+    return compress_sql(fn, in, out, verbose, nthr, whole, st, raw);
+  }
+  Buf<u8> rest, tab, arc;
+  rest.Init(), tab.Init(), arc.Init();
+  pj_ogg_rest(in.p, in.size(), hd, rest);
+  ogg_table(in.p, run, hd, tab);
+  rest.append(tab.p, tab.size());
+  const int rc = compress_sql(fn, rest, arc, verbose, nthr, whole, st, raw);
+  if (!rc) {
+    const u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelOgg};
+    out.clear();
+    out.append(head, 6);
+    Crc32 cr;
+    cr.Init();
+    put_vu(out, tab.size()), put_vu(out, in.size()), put_le(out, cr.upd(0, in.p, in.size()), 4);
+    out.append(arc.p, arc.size());
+    if (verbose)
+      fprintf(stderr,
+              "  Ogg: %zu pages' headers in %zu runs taken out of packets holding a JPEG (a table of %zu bytes)\n",
+              hd.size(), run.size(), tab.size());
+    if (!raw && out.size() > in.size() + kStoredExtra) pj_store(in.p, in.size(), out);
+  }
+  rest.Quit(), tab.Quit(), arc.Quit(), run.Quit(), hd.Quit();
   return rc;
 }
 
@@ -738,8 +841,8 @@ static int decompress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
 // decompressing an archive: in kLevelSql's frame (version 115), the
 // archive after its lengths decompressed (decompress_dup()), and the input
 // made from the rest of its output and the table at its end (pj_sql_back())
-static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
-                      const Buf<u8>* raw, const char* rawfn) {
+static int decompress_sql(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
+                          const Buf<u8>* raw, const char* rawfn) {
   const size_t n = in.size();
   if (n < 6 || memcmp(in.p, kMagic, 4) || in.p[4] < 115 || in.p[4] > kVersion || in.p[5] != kLevelSql)
     return decompress_dup(fn, in, out, verbose, nthr, st, raw, rawfn);
@@ -778,6 +881,47 @@ static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verb
       }
     }
     db.Quit(), ch.Quit(), pg.Quit();
+  }
+  rest.Quit();
+  return rc;
+}
+
+// decompressing an archive: in kLevelOgg's frame (version 116), the
+// archive after its lengths decompressed (decompress_sql()), and the input
+// made from the rest of its output and the table at its end (ogg_back())
+static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
+                      const Buf<u8>* raw, const char* rawfn) {
+  const size_t n = in.size();
+  if (n < 6 || memcmp(in.p, kMagic, 4) || in.p[4] < 116 || in.p[4] > kVersion || in.p[5] != kLevelOgg)
+    return decompress_sql(fn, in, out, verbose, nthr, st, raw, rawfn);
+  size_t q = 6;
+  u64 tl = 0, want = 0;
+  if (!get_vu(in.p, q, n, tl) || !get_vu(in.p, q, n, want) || q + 4 > n || tl < 1) {
+    fprintf(stderr, "pjpg: %s: corrupt stream: a frame of Ogg pages' headers that does not fit the archive\n", fn);
+    return 1;
+  }
+  const u32 crc = (u32)get_le(in.p + q, 4);
+  q += 4;
+  Buf<u8> arc, rest;
+  arc.Init(), rest.Init();
+  arc.append(in.p + q, n - q);
+  int rc = decompress_sql(fn, arc, rest, verbose, nthr, st, raw, rawfn);
+  arc.Quit();
+  if (!rc) {
+    // (the input's length at most the rest's and 282 bytes for each header,
+    // each taking 3 bytes of the table at least)
+    const size_t m = tl <= rest.size() ? rest.size() - (size_t)tl : 0;
+    if (tl > rest.size() || want > m + 94 * tl || !ogg_back(rest.p, m, rest.p + m, (size_t)tl, want, out)) {
+      fprintf(stderr, "pjpg: %s: corrupt stream: Ogg pages' headers that do not fit the input\n", fn);
+      rc = 1;
+    } else {
+      Crc32 cr;
+      cr.Init();
+      if (cr.upd(0, out.p, out.size()) != crc) {
+        fprintf(stderr, "pjpg: %s: corrupt stream: the output's CRC-32 is not the input's\n", fn);
+        rc = 1;
+      }
+    }
   }
   rest.Quit();
   return rc;
