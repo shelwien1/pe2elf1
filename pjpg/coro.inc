@@ -416,6 +416,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // before it too (the compressor finds their images first, PjCoro::
 // ref_scan(); the decompressor waits for their output, PjArgs::seg_read).
 // Version 111 reads versions 100 to 110 too.
+// 112: an image of the kept part's shape, smaller, where the kept part is
+// pixels, a rectangle of it if ctl(kCtlKss) (a crop cut off its block lines
+// and saved again: JModel::ks_open(true)). Version 112 reads versions 100
+// to 111 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -424,8 +428,8 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
 // 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
 // 107, 108's 100 to 108, 109's 100 to 109, 110's 100 to 110, 111's 100 to
-// 111).
-const u8 kVersion = 111, kVersionMin = 100;
+// 111, 112's 100 to 112).
+const u8 kVersion = 112, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -4899,6 +4903,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // len bytes) takes as the kept part, if any (its kPartRef part coded); in
   // e that image as one of refs, if it may be one (false if not)
   bool ref_find(size_t s, size_t len, RefEnt& e) {
+    this->ks_hint_on = false;
     if (!args.whole || tx_in || nest_d || !gaps.empty() || len > kRefLen || !ref_ok()) return false;
     e.at = args.base + src_off + s, e.len = len, e.h = ref_hash(e.sh), e.fn = frame_at(s, e.f);
     e.X = ji.X, e.Y = ji.Y, e.nc = ji.nc, detail(e.q, e.sub), memcpy(e.t, cur_thumb(), sizeof e.t);
@@ -4913,6 +4918,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (compressor only: an image this one is a copy of turned or mirrored,
     // one it is a crop of, turned or not)
     size_t xt = nr, xc = nr;
+    i64 cat[2] = {0, 0};  // (the crop's place in that one, where not turned)
+    int ct = 0;
     if (x == nr) {
       const i64 kd = kept_diff();
       i64 bd = kRefNear, bs = kRefSize, bt = kRefNear, bc = kRefSize;
@@ -4935,9 +4942,10 @@ struct PjCoro : JModel<f_DEC, LV> {
           for (int t = 0; t < 8; t++)
             if (tx[t] <= r.X && ty[t] <= r.Y) {
               const bool cr = l <= kRefCrop && (t ? (t & 1) && !c0 : true);
-              const i64 dt = t ? scene_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000, dc = cr ? crop_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000;
+              i64 at[2] = {0, 0};
+              const i64 dt = t ? scene_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000, dc = cr ? crop_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y, at) : 1000;
               if (dt < bt && 2 * dt < kd) bt = dt, xt = k;
-              if (dc < bc && 2 * dc < kd) bc = dc, xc = k;
+              if (dc < bc && 2 * dc < kd) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1];
             }
         if (2 * d >= kd) continue;
         if (r.sh == e.sh ? d < bd : d < bs) (r.sh == e.sh ? bd : bs) = d, (r.sh == e.sh ? x : xs) = k;
@@ -4956,9 +4964,18 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (ref_keep(args.whole + r.at, (size_t)r.len, s, true)) kt = true, x = y, px = false;
     }
     if (!kt) {
+      // (else a crop as it is of one, also where nearer than a pick of
+      // another size, px: its pixels as they are, and the crop's place for
+      // version 58's rectangle, or version 112's of a part of its shape,
+      // JModel::ks_pick())
+      bool hc = false;
+      if ((x == nr || px) && xc != nr && !ct) x = xc, px = hc = true;
       if (x == nr) return true;
       const RefEnt& r = ref_at(x);
-      if (px) {
+      if (hc) {
+        rs = 0;
+        this->ks_hint_on = true, this->ks_hint[0] = cat[0], this->ks_hint[1] = cat[1], this->ks_hint[2] = e.X, this->ks_hint[3] = e.Y;
+      } else if (px) {
         rs = 0;
         while (rs < 3 && ((u64)e.X << (rs + 1)) <= (u64)r.X && ((u64)e.Y << (rs + 1)) <= (u64)r.Y) rs++;
         if ((r.nb * 64 >> 2 * rs) > ((u64)1 << 26)) return true;
@@ -5367,9 +5384,11 @@ struct PjCoro : JModel<f_DEC, LV> {
   // compressing: how far thumbnail a (of an image x x y) is from b's (X x
   // Y, larger) as a crop of it (as scene_diff(): over b's cells that the
   // crop covers whole, 9 or more, a averaged over each), at the place
-  // nearest, across and down in steps of half a cell of b, where a is a
-  // third of b or more each way (1000 else)
-  static i64 crop_diff(const i32* a, i64 x, i64 y, const i32* b, i64 X, i64 Y) {
+  // nearest, across and down in steps of half a cell of b (by 16 cells
+  // spread over the crop, then by all at the places around that one, if
+  // under 1.5 kRefSize by 16), where a is a third of b or more each way
+  // (1000 else); that place into at (in b's pixels: x, y)
+  static i64 crop_diff(const i32* a, i64 x, i64 y, const i32* b, i64 X, i64 Y, i64* at) {
     if (x <= 0 || y <= 0 || x > X || y > Y || 3 * x < X || 3 * y < Y || (x == X && y == Y)) return 1000;
     i64 P[17][17];  // (a's sums over its cells left of i and above j)
     for (int j = 0; j <= 16; j++)
@@ -5413,18 +5432,56 @@ struct PjCoro : JModel<f_DEC, LV> {
       for (int k = 0; k < n; k++) d += q_abs64(va[k] - vb[k]), sp += q_abs64(va[k] - ma) + q_abs64(vb[k] - mb);
       return sp ? Min<i64>(d * 1000 / sp, 1000) : (d ? (i64)1000 : (i64)0);
     };
-    // (the place nearest by 16 cells, a cell's steps apart; then the
-    // places half a cell around it by all)
-    i64 bc = 1000, bx = 0, by = 0;
-    for (i64 oy = 0; oy <= ny + 1; oy += 2)
-      for (i64 ox = 0; ox <= nx + 1; ox += 2) {
-        const i64 d = diff(Min(ox, nx), Min(oy, ny), false);
-        if (d < bc) bc = d, bx = Min(ox, nx), by = Min(oy, ny);
+    // (the place nearest by 16 cells, each place's 4 columns and 4 rows of
+    // cells made first, as diff() makes them; then the places around it by
+    // all)
+    struct Ax {
+      int n, c[4];
+      i64 u0[4], u1[4];
+    };
+    auto axis = [](i64 o, i64 no, i64 L, i64 l, Ax& A) {
+      const i64 p = no ? o * (L - l) / no : 0, i0 = (p * 16 + L - 1) / L, i1 = (p + l) * 16 / L;
+      A.n = 0;
+      if (i1 - i0 < 3) return;
+      const bool s1 = i1 - i0 <= 4;
+      for (int m = 0; m < 4; m++) {
+        const i64 ci = s1 ? i0 + m : i0 + (2 * m + 1) * (i1 - i0) / 8;
+        if (ci >= i1) break;
+        const i64 x0 = ci * L / 16, x1 = (ci + 1) * L / 16;
+        A.c[A.n] = (int)ci, A.u0[A.n] = (x0 - p) * 4096 / l, A.u1[A.n] = (x1 - p) * 4096 / l, A.n++;
       }
-    if (bc >= 1000) return 1000;
+    };
+    Ax ax[33], ay[33];
+    for (i64 o = 0; o <= nx; o++) axis(o, nx, X, x, ax[o]);
+    for (i64 o = 0; o <= ny; o++) axis(o, ny, Y, y, ay[o]);
+    i64 bc = 1000, bx = 0, by = 0;
+    for (i64 oy = 0; oy <= ny; oy++)
+      for (i64 ox = 0; ox <= nx; ox++) {
+        const Ax &A = ax[ox], &B = ay[oy];
+        if (A.n * B.n < 9) continue;
+        i64 va[16], vb[16], ma = 0, mb = 0;
+        int n = 0;
+        for (int k = 0; k < B.n; k++)
+          for (int m = 0; m < A.n; m++) {
+            const i64 ar = (A.u1[m] - A.u0[m]) * (B.u1[k] - B.u0[k]);
+            if (ar <= 0) continue;
+            va[n] = (S(A.u1[m], B.u1[k]) - S(A.u0[m], B.u1[k]) - S(A.u1[m], B.u0[k]) + S(A.u0[m], B.u0[k])) / ar, vb[n] = b[B.c[k] * 16 + A.c[m]];
+            ma += va[n], mb += vb[n], n++;
+          }
+        if (n < 9) continue;
+        ma /= n, mb /= n;
+        i64 dd = 0, sp = 0;
+        for (int k = 0; k < n; k++) dd += q_abs64(va[k] - vb[k]), sp += q_abs64(va[k] - ma) + q_abs64(vb[k] - mb);
+        const i64 d = sp ? Min<i64>(dd * 1000 / sp, 1000) : (dd ? (i64)1000 : (i64)0);
+        if (d < bc) bc = d, bx = ox, by = oy;
+      }
+    if (bc >= 3 * kRefSize / 2) return 1000;  // (by 16 cells too far for a crop taken, kRefSize: none by all)
     i64 best = 1000;
     for (i64 oy = Max<i64>(by - 1, 0); oy <= Min(by + 1, ny); oy++)
-      for (i64 ox = Max<i64>(bx - 1, 0); ox <= Min(bx + 1, nx); ox++) best = Min(best, diff(ox, oy, true));
+      for (i64 ox = Max<i64>(bx - 1, 0); ox <= Min(bx + 1, nx); ox++) {
+        const i64 d = diff(ox, oy, true);
+        if (d < best) best = d, at[0] = nx ? ox * (X - x) / nx : 0, at[1] = ny ? oy * (Y - y) / ny : 0;
+      }
     return best;
   }
   // compressing: how far thumbnails a (of an image x x y) and b (X x Y)
@@ -6441,7 +6498,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     this->bands_ = n == 6 && lev != head[5];
     arc_ver = n >= 5 ? head[4] : 0;
-    this->kp_v102_ = arc_ver >= 102, this->kb_v103_ = arc_ver >= 103, this->ll_v105_ = arc_ver >= 105, this->ll_v106_ = arc_ver >= 106, this->ll_v107_ = arc_ver >= 107, this->lsp_ = arc_ver >= 108;
+    this->kp_v102_ = arc_ver >= 102, this->ks_v112_ = arc_ver >= 112, this->kb_v103_ = arc_ver >= 103, this->ll_v105_ = arc_ver >= 105, this->ll_v106_ = arc_ver >= 106, this->ll_v107_ = arc_ver >= 107, this->lsp_ = arc_ver >= 108;
     if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
                      " an older archive needs the pjpg that wrote it)", args.name,
