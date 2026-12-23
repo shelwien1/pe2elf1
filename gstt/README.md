@@ -253,6 +253,17 @@ windows.
   - Quantization, the rate gradient and Adam run in parallel by tensor
     between windows.
   - Adam, 200 warm-up steps, cosine decay, 300 epochs.
+  - `GSTT_NEWTON=1` trains with coder0's ParamUpdater (`sh_pupdater.inc`,
+    branch `claude/nice-volta-emtfal`) instead of Adam. `GSTT_NEWTON=key=value,...`
+    sets its knobs: nw, inc, smax, md, mr, dc, rc, r0.
+    - Per window: D = clip(mD·D + g), R = clamp(mR·R + F, 0, rc), and
+      step = clip(nw·D/(R+inc), smax), scaled by the learning-rate schedule.
+    - F is the empirical Fisher information per target: the squares of
+      each lane's window gradient, which ROuterAcc gets before it sums the
+      lanes.
+    - It costs about 10% more time and trains on the CPU only.
+    - It is bit-identical for any thread count, like Adam. It is not
+      better than Adam: see Findings.
   - The weights are averaged over the last 20% of training, and the average is
     kept if its exact coded size is smaller.
 - **The estimate shown while training.**
@@ -539,7 +550,27 @@ The plan's status section has the measured outcome of each step.
   - finer activation grids (pre-activations at 1/64, sigmoid at 1/4096,
     state at 1/2048: no change at 100 epochs);
   - rate-distortion re-rounding with first-order ranked one-step moves: no move
-    survives the exact check.
+    survives the exact check;
+  - coder0's ParamUpdater (diagonal Newton) instead of Adam (`GSTT_NEWTON`).
+
+    | archive, B | 100 epochs | 300 epochs |
+    |---|---|---|
+    | book1, Adam | 201,564 | 199,780 |
+    | book1, ParamUpdater | 201,859 (+0.15%) | 203,091 (+1.7%) |
+    | wcc386, Adam | 221,985 | 220,936 |
+    | wcc386, ParamUpdater | 224,146 (+1.0%) | 223,807 (+1.3%) |
+
+    - The knobs were tuned by coordinate search on 250 KB of each file at 40
+      epochs: nw 3.84, mD 0.8, mR 0.99, smax 0.012, inc ≈ 0.
+    - Tuning took the proxy from 188,978 B to 187,224 B, level with Adam
+      there (187,126 B at lr 0.024). It took book1 at 100 epochs from
+      205,329 B to 201,859 B.
+    - The gap grows with training length.
+    - The likely cause is the curvature. coder0's counters have the exact
+      second derivative. Here R is the empirical Fisher, which shrinks as g²
+      when the lanes agree, so the step grows as 1/|g|.
+    - Before tuning, 60–90% of the gate weights' steps hit the smax clip, so
+      the update was mostly a clipped sign step.
 - The rest of this section covers the window network (`-a 5x12:q127`), whose
   best result is 199,459 B.
 - **The quantization loss is precision, and the stored network is the cost.**

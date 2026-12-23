@@ -542,6 +542,26 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   // a larger state pays for itself from about 0.5 MB (book1, wcc386: h96
   // beats h80 by 0.2-2%; h112 loses again on book1)
   if( O.rnn_auto_h && n>=500000 ) ro.h = 96;
+  // development: GSTT_NEWTON=1 or GSTT_NEWTON=key=value,... trains the
+  // weights with coder0's ParamUpdater: nw, inc, smax, md, mr, dc, rc, r0
+  // (RnnOpt)
+  if( const char* nv = getenv("GSTT_NEWTON") ) {
+    ro.newton = 1;
+    for( const char* p = nv; *p; ) {
+      char k[8] = {};
+      double v = 0;
+      int used = 0;
+      if( sscanf(p, "%7[a-z0-9]=%lf%n", k, &v, &used)<2 ) break;
+      const std::string key = k;
+      if( key=="nw" ) ro.nw = float(v); else if( key=="inc" ) ro.inc = float(v);
+      else if( key=="smax" ) ro.smax = float(v); else if( key=="md" ) ro.mD = float(v);
+      else if( key=="mr" ) ro.mR = float(v); else if( key=="dc" ) ro.dclip = float(v);
+      else if( key=="rc" ) ro.rclip = float(v); else if( key=="r0" ) ro.r0 = float(v);
+      else die("GSTT_NEWTON: unknown knob '%s'", k);
+      p += used;
+      if( *p==',' ) p++;
+    }
+  }
   RnnCfg cfg;
   cfg.A = na; cfg.e = ro.e; cfg.h = ro.h;
   ro.verbose = O.quiet ? 0 : (O.verbose ? 2 : 1);
@@ -557,8 +577,10 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   std::string cpath;
   if( const char* cd = getenv("GSTT_MODEL_CACHE") ) {
     char k[160];
-    snprintf(k, sizeof(k), "/rnn_%08x_%u_%u_%d_%d_%d_%d_%g_%g_%g_%llu.m", Checksum(d, n), n, csize, cfg.h, cfg.e,
-             ro.T, ro.epochs, double(ro.lr), ro.lam, double(ro.ema), (unsigned long long)ro.seed);
+    const char* nv = getenv("GSTT_NEWTON");
+    snprintf(k, sizeof(k), "/rnn_%08x_%u_%u_%d_%d_%d_%d_%g_%g_%g_%llu_%08x.m", Checksum(d, n), n, csize, cfg.h, cfg.e,
+             ro.T, ro.epochs, double(ro.lr), ro.lam, double(ro.ema), (unsigned long long)ro.seed,
+             nv ? Checksum((const byte*)nv, uint(strlen(nv)))^1u : 0u);
     cpath = std::string(cd)+k;
   }
   Wr mw;

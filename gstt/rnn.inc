@@ -304,6 +304,14 @@ struct RnnOpt {
   double lam = 1.0;
   float ema = 0.998f;      // average of the latents over the last 20% of the steps (0: off)
   qword seed = 1;
+  // the optimizer of the weights: Adam (newton 0), or coder0's ParamUpdater
+  // (sh_pupdater.inc): per window D = clip(mD*D + g, dclip), R = clamp(mR*R
+  // + F, 0, rclip) from r0, step = clip(nw*D/(R+inc), smax), the step and its
+  // limit scaled by the learning-rate schedule (0..1).  F is the empirical
+  // Fisher information per target, from the per-lane window gradients.  The
+  // defaults are tuned on 250 KB of book1 and of wcc386, 40 epochs.
+  int newton = 0;
+  float nw = 3.84f, inc = 1.5625e-11f, smax = 0.012f, mD = 0.8f, mR = 0.99f, dclip = 1e30f, rclip = 1e30f, r0 = 0;
 };
 
 // out[i] = (acc ? out[i] : bias[i]) + sum_j W[i][j]*in[j]
@@ -329,7 +337,11 @@ static void RMatVec(const float* W, int rows, int cols, const v16f* in, const fl
 }
 
 // dW[i][j] += sum_t sum_lanes A[i*as+t] * B[j*bs+t]   (cols a multiple of 16)
-static void ROuterAcc(float* dW, int rows, int cols, const v16f* A, int as, const v16f* B, int bs, int T) {
+// dW[i][j] += sum over lanes and t of A[i][t]*B[j][t]; with dW2, also
+// dW2[i][j] += sum over lanes of (sum over t)^2; with dL, dL[i][j] += the
+// per-lane sums instead
+static void ROuterAcc(float* dW, int rows, int cols, const v16f* A, int as, const v16f* B, int bs, int T,
+                      float* dW2 = 0, v16f* dL = 0) {
   for( int i = 0; i<rows; i++ ) {
     const v16f* a = A+size_t(i)*as;
     for( int j = 0; j<cols; j += 16 ) {
@@ -340,9 +352,19 @@ static void ROuterAcc(float* dW, int rows, int cols, const v16f* A, int as, cons
         const v16f* b = B+size_t(j)*bs+t;
         for( int k = 0; k<16; k++ ) acc[k] += av*b[size_t(k)*bs];
       }
+      if( dL ) {
+        for( int k = 0; k<16; k++ ) dL[size_t(i)*cols+j+k] += acc[k];
+        continue;
+      }
       const v16f s = hsum16(acc);
       float* d = dW+size_t(i)*cols+j;
       for( int k = 0; k<16; k++ ) d[k] += s[k];
+      if( dW2 ) {
+        for( int k = 0; k<16; k++ ) acc[k] *= acc[k];
+        const v16f q = hsum16(acc);
+        float* d2 = dW2+size_t(i)*cols+j;
+        for( int k = 0; k<16; k++ ) d2[k] += q[k];
+      }
     }
   }
 }
@@ -396,7 +418,8 @@ struct RnnGrp {
   AVec<v16f> DAz, DAr, DAc, DYT, DLT, DXT, DYS;   // DYS: dy by step
   AVec<v16f> u1, u2, az, ar, ac, ay, lg, ex, yv, dhp, dz, dh, dac, daz, dar, du, du2, dhn;
   std::vector<int> in, tgt;
-  std::vector<float> g;
+  std::vector<float> g, g2;        // g2: the squared per-lane gradients (Newton)
+  AVec<v16f> GE;                   // the embedding's per-lane gradient (Newton)
   double loss = 0;
   void Init(const RnnCfg& c, int T, int np) {
     const int e = c.e, h = c.h, A = c.A;
@@ -411,6 +434,7 @@ struct RnnGrp {
     in.assign(T*LANES, 0); tgt.assign(T*LANES, -1);
     g.assign(np, 0.0f);
   }
+  void InitNewton(const RnnCfg& c, int np) { g2.assign(np, 0.0f); GE.resize(size_t(c.A+1)*c.e); }
 };
 
 // The gradient of one training window on a device (rnn_cl.inc).
@@ -483,7 +507,7 @@ struct RnnTrainer {
     seqidx.resize(n);
     for( uint i = 0; i<n; i++ ) seqidx[i] = idx[d[i]];
     G.resize(groups);
-    for( auto& g : G ) g.Init(c, o.T, NP);
+    for( auto& g : G ) { g.Init(c, o.T, NP); if( o.newton>0 ) g.InitNewton(c, NP); }
   }
 
   // The latent weights become integers, the real values and the kernels'
@@ -692,25 +716,33 @@ struct RnnTrainer {
     sync();                                      // every step's gradients whole
     // the weight gradients, each thread its rows of every tensor
     float* g = B.g.data();
-    if( first ) for( int j = ha; j<hb; j++ ) g[off[RT_S0]+j] += hsum(B.dhn[j]);
+    float* g2 = o.newton>0 ? B.g2.data() : 0;   // and the squares of the lanes' sums
+    auto o2 = [&](int k, size_t i) { return g2 ? g2+off[k]+i : (float*)0; };
+    if( first ) for( int j = ha; j<hb; j++ ) {
+      g[off[RT_S0]+j] += hsum(B.dhn[j]);
+      if( g2 ) g2[off[RT_S0]+j] += hsum(B.dhn[j]*B.dhn[j]);
+    }
     for( int gt = 0; gt<3; gt++ ) {
       const v16f* DA = gt==0 ? B.DAz.data() : (gt==1 ? B.DAr.data() : B.DAc.data());
       if( hb>ha ) {
-        ROuterAcc(g+off[RT_ZX+gt]+size_t(ha)*e, hb-ha, e, DA+size_t(ha)*T, T, B.XT.data(), T, T);
-        ROuterAcc(g+off[RT_ZH+gt]+size_t(ha)*h, hb-ha, h, DA+size_t(ha)*T, T, gt<2 ? B.HT.data() : B.RHT.data(), gt<2 ? T1 : T, T);
+        ROuterAcc(g+off[RT_ZX+gt]+size_t(ha)*e, hb-ha, e, DA+size_t(ha)*T, T, B.XT.data(), T, T, o2(RT_ZX+gt, size_t(ha)*e));
+        ROuterAcc(g+off[RT_ZH+gt]+size_t(ha)*h, hb-ha, h, DA+size_t(ha)*T, T, gt<2 ? B.HT.data() : B.RHT.data(), gt<2 ? T1 : T, T,
+                  o2(RT_ZH+gt, size_t(ha)*h));
       }
       for( int i = ha; i<hb; i++ ) {
         v16f s = vset(0.0f);
         for( int t = 0; t<T; t++ ) s += DA[i*T+t];
         g[off[RT_ZB+gt]+i] += hsum(s);
+        if( g2 ) g2[off[RT_ZB+gt]+i] += hsum(s*s);
       }
     }
-    if( eb>ea ) ROuterAcc(g+off[RT_O]+size_t(ea)*h, eb-ea, h, B.DYT.data()+size_t(ea)*T, T, B.HT.data()+1, T1, T);
+    if( eb>ea ) ROuterAcc(g+off[RT_O]+size_t(ea)*h, eb-ea, h, B.DYT.data()+size_t(ea)*T, T, B.HT.data()+1, T1, T, o2(RT_O, size_t(ea)*h));
     if( kb>ka ) ROuterAcc(g+off[RT_E]+size_t(ka)*e, kb-ka, e, B.DLT.data()+size_t(ka)*T, T, B.YT.data(), T, T);
     for( int k = ka; k<kb; k++ ) {
       v16f s = vset(0.0f);
       for( int t = 0; t<T; t++ ) s += B.DLT[size_t(k)*T+t];
       g[off[RT_OB]+k] += hsum(s);
+      if( g2 ) g2[off[RT_OB]+k] += hsum(s*s);
     }
     // the embedding: row s (A, the start, goes with the last share)
     const int sa = ka, sz = sub==nsub-1 ? A+1 : kb;
@@ -721,6 +753,20 @@ struct RnnTrainer {
         float* ge = g+off[RT_E]+size_t(s)*e;
         for( int j = 0; j<e; j++ ) ge[j] += B.DXT[j*T+t][l];
       }
+    if( g2 ) {
+      // the embedding's rows serve the input and the output: its lanes'
+      // sums take both before they are squared
+      v16f* GE = B.GE.data();
+      for( size_t i = size_t(sa)*e; i<size_t(sz)*e; i++ ) GE[i] = vset(0.0f);
+      if( kb>ka ) ROuterAcc(0, kb-ka, e, B.DLT.data()+size_t(ka)*T, T, B.YT.data(), T, T, 0, GE+size_t(ka)*e);
+      for( int t = 0; t<T; t++ )
+        for( int l = 0; l<LANES; l++ ) {
+          const int s = B.in[t*LANES+l];
+          if( s<sa || s>=sz ) continue;
+          for( int j = 0; j<e; j++ ) GE[size_t(s)*e+j][l] += B.DXT[j*T+t][l];
+        }
+      for( size_t i = size_t(sa)*e; i<size_t(sz)*e; i++ ) g2[off[RT_E]+i] += hsum(GE[i]*GE[i]);
+    }
   }
 
   // two-sided geometric code length of a matrix's integers, bits; c = -log2(theta)
@@ -744,6 +790,10 @@ struct RnnTrainer {
   // Returns the estimated total size in bits (data + model).
   double Train(const char* tag) {
     std::vector<float> m(th.size(), 0.0f), v(th.size(), 0.0f), gr(th.size()), avg;
+    const bool nt = o.newton>0;
+    std::vector<float> gr2(nt ? NP : 0);
+    if( nt ) for( int i = 0; i<NP; i++ ) v[i] = o.r0;
+    if( nt ) dev.reset();                         // the device gives no per-lane squares
     std::vector<float> wc(nT);
     for( int w = 0; w<nT; w++ ) {   // valid positions per window
       qword cnt = 0;
@@ -792,15 +842,25 @@ struct RnnTrainer {
         if( dev ) dev_steps++;
         else {
           host_steps++;
-          for( auto& g : G ) std::fill(g.g.begin(), g.g.end(), 0.0f);
+          for( auto& g : G ) { std::fill(g.g.begin(), g.g.end(), 0.0f); std::fill(g.g2.begin(), g.g2.end(), 0.0f); }
           pool.Run(groups*team, [&](int j, int) { Window(j/team, w, w==0, wc[w], j%team, team, bars[j/team].get()); });
         }
         const bool hostg = !dev;
         pool.Run(RT_N, [&](int k, int) {           // per tensor
           const double ln2 = 0.6931471805599453;
           if( hostg ) for( auto& g : G ) for( int i = off[k]; i<off[k+1]; i++ ) gr[i] += g.g[i];
+          if( nt ) {
+            // the per-target Fisher information: N times the squared lane sums
+            for( int i = off[k]; i<off[k+1]; i++ ) gr2[i] = 0;
+            for( auto& g : G ) for( int i = off[k]; i<off[k+1]; i++ ) gr2[i] += g.g2[i];
+            for( int i = off[k]; i<off[k+1]; i++ ) gr2[i] /= wc[w];
+          }
           if( k==RT_S0 ) {
-            for( int i = off[k]; i<off[k+1]; i++ ) { const float tt = tanhf(th[i]); gr[i] *= 1-tt*tt; }
+            for( int i = off[k]; i<off[k+1]; i++ ) {
+              const float tt = tanhf(th[i]);
+              gr[i] *= 1-tt*tt;
+              if( nt ) gr2[i] *= (1-tt*tt)*(1-tt*tt);
+            }
             return;
           }
           const float s = st[k];
@@ -832,12 +892,20 @@ struct RnnTrainer {
         // per layout group: Adam, the average, and the next window's weights
         const bool ema = o.ema>0 && fr>=0.8, ema0 = ema && avg.empty();
         if( ema0 ) avg.resize(th.size());
+        const float sch = lr/o.lr;                 // the schedule, 0..1
         pool.Run(QG, [&](int grp, int) {
           auto upd = [&](size_t i) {
             const float g = gr[i]*clipf;
-            m[i] = 0.9f*m[i]+0.1f*g;
-            v[i] = 0.99f*v[i]+0.01f*g*g;
-            th[i] -= lr*(m[i]/c1)/(sqrtf(v[i]/c2)+1e-8f);
+            if( nt && i<size_t(NP) ) {
+              // ParamUpdater: Accum, StepRaw, Apply
+              m[i] = std::max(-o.dclip, std::min(o.dclip, o.mD*m[i]+g));
+              v[i] = std::max(0.0f, std::min(o.rclip, o.mR*v[i]+gr2[i]));
+              th[i] -= sch*std::max(-o.smax, std::min(o.smax, o.nw*m[i]/(v[i]+o.inc)));
+            } else {
+              m[i] = 0.9f*m[i]+0.1f*g;
+              v[i] = 0.99f*v[i]+0.01f*g*g;
+              th[i] -= lr*(m[i]/c1)/(sqrtf(v[i]/c2)+1e-8f);
+            }
             if( ema ) avg[i] = ema0 ? th[i] : o.ema*avg[i]+(1-o.ema)*th[i];
           };
           int ks[3];
