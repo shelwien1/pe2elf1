@@ -325,8 +325,12 @@ struct jols {
       // read, not kept (a's cells are their low 32 bits, as _mm256_mul_epi32
       // takes them; the diagonal's ridge added to the row's sum apart: a's
       // diagonal is under 2^30); t: the row shifted, for lo[]
+      // (lc: lo[i], carried from the row before in a register: the rows
+      // are a chain through it, w[i] the division of r, which lo[i + 1]
+      // needs at once, so it is not the vector store's and its load's)
       alignas(32) i64 lo[JF_MAX + 4], t[JF_MAX + 4];
       for (int j = 0; j < n4; j++) lo[j] = 0;
+      i64 lc = 0;
       for (int i = 0; i < n; i++) {
         i64* row = A + (sz)i * n4;
         const int j0 = i & ~3;
@@ -344,10 +348,14 @@ struct jols {
         const i32 d = (i32)t[i] + ridge;
         const i64 bi = q_clamp<i64>(b[i] >> s, -((i64)1 << 46), (i64)1 << 46);
         __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
-        i64 r = (bi << 16) - (lo[i] + h_lo64(h) + h_hi64(h) + (i64)ridge * w[i]);
-        w[i] = (i32)q_clamp<i64>(w[i] + r / d, -JOLS_WMAX, JOLS_WMAX);
-        // (lo[] at and left of i is read no more)
-        const __m256i wi = _mm256_set1_epi64x(w[i]);
+        const i64 r0 = (bi << 16) - (h_lo64(h) + h_hi64(h) + (i64)ridge * w[i]);
+        const i32 wn = (i32)q_clamp<i64>(w[i] + (r0 - lc) / d, -JOLS_WMAX, JOLS_WMAX);
+        w[i] = wn;
+        if (i + 1 < n) lc = lo[i + 1] + (i64)(i32)t[i + 1] * wn;
+        // (lo[] at and left of i + 1 is read no more; wn in both halves of
+        // each lane: as a lane's sign extension clang made the product a
+        // 64-bit one's six instructions)
+        const __m256i wi = _mm256_set1_epi32(wn);
         for (int j = j0; j < n4; j += 4) {
           __m256i* l = (__m256i*)(lo + j);
           _mm256_store_si256(l, _mm256_add_epi64(_mm256_load_si256(l), _mm256_mul_epi32(_mm256_load_si256((const __m256i*)(t + j)), wi)));
