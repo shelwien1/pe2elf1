@@ -243,6 +243,15 @@ struct Model : tc_rc<f_DEC> {
   u8 wcnt_[256];      // each value is among them, and how many values are
   u32 wpos_, wnd_;
   int sd_hist_[4];
+  // (version 118) a progressive AC scan's end-of-band decisions (kSdEob):
+  // one adaptive probability each of 16 contexts (the rule, the scan's
+  // kind, the last two decisions), P(1) in 22 bits and how many it has
+  // seen (to kSdLim), not sd's model; sd_v118_ false decompressing an
+  // older archive
+  u32 sdp_[16];
+  u16 sdn_[16];
+  bool sd_v118_;
+  static const int kSdLim = 255;
   // (version 80) bin's records (byte(), word_add()): the last four places
   // of each byte value (rcp_[0] the latest), the record length found
   // (rlen_, 0 none) and the one being counted (rcand_, rcnt_ times), how
@@ -275,6 +284,8 @@ struct Model : tc_rc<f_DEC> {
     wcnt_[0] = 64;  // (the window starts as 64 zeros)
     wpos_ = 0, wnd_ = 1;
     memset(sd_hist_, 0, sizeof sd_hist_);
+    for (int i = 0; i < 16; i++) sdp_[i] = 1u << 21, sdn_[i] = 0;
+    sd_v118_ = true;
     memset(rcp_, 0, sizeof rcp_);
     rlen_ = rcand_ = 0, rcnt_ = 0;
     nbin_ = 64;  // (the window's 64 zeros)
@@ -611,10 +622,34 @@ struct Model : tc_rc<f_DEC> {
     return node & 255;
   }
 
+  // (version 118) an end-of-band decision: aux the rule (libjpeg's
+  // decision), sk the scan's kind
+  int eob_bit(int aux, int sk, int bit) {
+    const int k = (aux ? 8 : 0) + (sk > 3 ? 4 : 0) + sd_hist_[kSdEob];
+    u32& p = sdp_[k];
+    u32 f = ((1u << 22) - p) >> 7;  // P(0) in 15 bits
+    f = f < 1 ? 1 : f > 32767 ? 32767 : f;
+    uint b = (uint)(bit != 0);  // (decompressing, decoded below but in a dry run)
+    tc_rc<f_DEC>* const r = rco_;
+    if (!r->tc_dry) {
+      if (!f_DEC && r->tc_verbose) {
+        const u32 p12 = f >> 3;
+        r->tc_bits[STG_SD] += pj_cost12[b ? 4096 - p12 : p12];
+      }
+      r->rc_Process(f, b);
+    }
+    const i32 t = b ? (i32)(1u << 22) : 0;
+    p = (u32)((i32)p + (t - (i32)p) / (i32)(sdn_[k] + 2));
+    if (sdn_[k] < kSdLim) sdn_[k]++;
+    sd_hist_[kSdEob] = (sd_hist_[kSdEob] * 2 + (int)b) & 3;
+    r->tc_syms[STG_SD]++;
+    return (int)b;
+  }
   // --- side information (sd): one decision of kind, aux its detail, sk the
   // scan kind
   int side(int kind, int aux, int sk, int bit) {
     stage(STG_SD);
+    if (kind == kSdEob && sd_v118_) return eob_bit(aux, sk, bit);
     H_sd_v D;
     D.kind = kind;
     D.aux = aux > 7 ? 7 : aux;
