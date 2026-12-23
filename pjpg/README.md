@@ -775,9 +775,14 @@ pixel, then by bits (`JModel::ks_pick()`); the archive is version 112's, the rec
 58's. After a photograph at quality 90 (4:4:4), eight parts of it, a half to five sixths of it
 each way, resized to 192x128 up to 480x384 and saved at qualities 80 to 90 take 3,839 to
 11,315 bytes instead of 8,635 to 54,442 (about as each alone); the 41 web-size sets 22,742
-bytes fewer (a page's 480x270 of a photograph 6,393 instead of 21,578). The 478 files of the
-round-trip sets, the 615 small files, the 154 lossless ones and the segmented inputs take the
-same bytes, and the time is about as before.
+bytes fewer (a web page's sizes of a photograph 81,275 instead of 98,242). The 478 files of
+the round-trip sets, the 615 small files, the 154 lossless ones and the segmented inputs take
+the same bytes, and the time is about as before.
+
+Where the image kept is a thumbnail smaller than the image, which is then taken resampled up,
+the compressor now also looks for earlier images as large as the image (`PjCoro::ref_find()`):
+two web pages' sizes of a photograph take 68,629 and 35,328 bytes instead of 81,275 and
+38,126; the 41 web-size sets 15,444 fewer, the other sets above the same bytes.
 
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part

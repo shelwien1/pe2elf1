@@ -4921,7 +4921,11 @@ struct PjCoro : JModel<f_DEC, LV> {
     i64 cat[2] = {0, 0}, csz[2] = {0, 0};  // (the crop's place in that one, where not turned, and its sides there)
     int ct = 0;
     if (x == nr) {
-      const i64 kd = kept_diff();
+      // (where the image kept is smaller one way, a thumbnail kept before
+      // it, earlier images as large as this one both ways are looked for as
+      // if none were kept)
+      const i64 kd = kept_diff(), kky = kp_f[2] << 8 | kp_f[3], kkx = kp_f[4] << 8 | kp_f[5];
+      const bool ksm = kp_fn && (kkx < (i64)e.X || kky < (i64)e.Y);
       i64 bd = kRefNear, bs = kRefSize, bt = kRefNear, bc = kRefSize;
       size_t xs = nr;
       const bool big = e.X >= kRefSide && e.Y >= kRefSide;  // (a strip's thumbnail none)
@@ -4929,9 +4933,11 @@ struct PjCoro : JModel<f_DEC, LV> {
       i64 tx[8], ty[8];
       if (big)
         for (int t = 0; t < 8; t++) thumb_turn(e.t, t, e.X, e.Y, tu[t], tx[t], ty[t]);
-      for (size_t k = 0, l = 0; k < nr && l < kRefLook && kd >= kRefFar && big; k++) {
+      for (size_t k = 0, l = 0; k < nr && l < kRefLook && (kd >= kRefFar || ksm) && big; k++) {
         const RefEnt& r = ref_at(k);
         l++;
+        const i64 kdr = ksm && r.X >= (i64)e.X && r.Y >= (i64)e.Y ? 1000 : kd;
+        if (kdr < kRefFar) continue;
         if (r.X < kRefSide || r.Y < kRefSide || r.nb > kRefBlocks * e.nb) continue;
         const i64 d = scene_diff(e.t, e.X, e.Y, r.t, r.X, r.Y);
         // (a crop as it is, and turned (transposed) where it does not fit so
@@ -4950,10 +4956,10 @@ struct PjCoro : JModel<f_DEC, LV> {
                 const i64 d2 = scrop_diff(tu[0], tx[0], ty[0], r.t, r.X, r.Y, a2, s2);
                 if (d2 < dc && (s2[0] * 16 < r.X * 15 || s2[1] * 16 < r.Y * 15)) dc = d2, at[0] = a2[0], at[1] = a2[1], cs[0] = s2[0], cs[1] = s2[1];
               }
-              if (dt < bt && 2 * dt < kd) bt = dt, xt = k;
-              if (dc < bc && 2 * dc < kd) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1], csz[0] = cs[0], csz[1] = cs[1];
+              if (dt < bt && 2 * dt < kdr) bt = dt, xt = k;
+              if (dc < bc && 2 * dc < kdr) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1], csz[0] = cs[0], csz[1] = cs[1];
             }
-        if (2 * d >= kd) continue;
+        if (2 * d >= kdr) continue;
         if (r.sh == e.sh ? d < bd : d < bs) (r.sh == e.sh ? bd : bs) = d, (r.sh == e.sh ? x : xs) = k;
       }
       if (xt != nr && (x != nr ? 2 * bt >= bd : xs != nr && bt >= bs)) xt = nr;
