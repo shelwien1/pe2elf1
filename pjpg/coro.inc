@@ -407,6 +407,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // after the size class: Model::size_class(), pj_has_jpeg()); else its
 // counters' pages private, made at once (2 MB pages). Version 109 reads
 // versions 100 to 108 too.
+// 110: an image takes an earlier image of the run's (not the kept part) as
+// the kept part, parsed again from the output (kPartRef, PjCoro::ref_find()):
+// one of its coefficients, else of its picture (its planes' sizes, as
+// such; another size, its pixels, reduced where it is 2 to 8 times as
+// large). Version 110 reads versions 100 to 109 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -414,8 +419,8 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's 99, 100's
 // 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
 // 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
-// 107, 108's 100 to 108, 109's 100 to 109).
-const u8 kVersion = 109, kVersionMin = 100;
+// 107, 108's 100 to 108, 109's 100 to 109, 110's 100 to 110).
+const u8 kVersion = 110, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -1159,11 +1164,18 @@ struct PjArgs {
   Buf<u8>* raw_out;
   const u8* raw_in;
   size_t raw_n;
+  // (version 110, PjCoro::ref_find()) compressing, the whole input (size
+  // bytes at whole); decompressing, the buffer the run's output is appended
+  // to (from out_base on)
+  const u8* whole;
+  Buf<u8>* out;
+  size_t out_base;
   void Init() {
     name = "";
     verbose = false;
     size = ~(u64)0;
     raw = false, raw_out = nullptr, raw_in = nullptr, raw_n = 0;
+    whole = nullptr, out = nullptr, out_base = 0;
   }
 };
 
@@ -1624,6 +1636,30 @@ struct PjCoro : JModel<f_DEC, LV> {
   u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested, st_cut, st_text, st_gaps, st_gap_bytes;
   size_t raw_at;  // (version 79, -r) RAW's bytes so far, written or read
   bool seg_icc;   // (-r) an APP2 segment's: it opens with the ICC signature (its bytes coded)
+  // version 110 (ref_find()): compressing, the run's images an image after
+  // them may take as the kept part, the latest kRefN (refs a ring of them,
+  // ref_n there, the next at ref_w): each one's place in the input, its
+  // length, the hash of its coefficients and steps (ref_hash()), of its
+  // planes' sizes (sh), its size, its frame (frame_at()), detail (detail())
+  // and thumbnail (cur_thumb()); decompressing, the bytes of such an image;
+  // jr parses it again, ref_keep(), the state it changes saved meanwhile in
+  // ji_sv, rblob and rscm; ref_nb its blocks (the decompressor's check of
+  // the image after it)
+  struct RefEnt {
+    u64 at, len, h, sh, nb;
+    i64 q;
+    int X, Y, nc, sub, fn;
+    u8 f[32];
+    i32 t[256];
+  };
+  Buf<RefEnt> refs;
+  size_t ref_n, ref_w;
+  u64 ref_nb;
+  Buf<u8> refb, rblob;
+  Buf<u32> rscm;
+  pjpg* jr;
+  JInfo ji_sv;
+  u64 st_refs;
 
   uint32_t Init(const PjArgs* a) {
     this->coro_init();
@@ -1634,7 +1670,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     status = 1;
     crcs.Init();
     crc = 0;
-    jp = jq = nullptr;
+    jp = jq = jr = nullptr;
+    refs.Init(), refb.Init(), rblob.Init(), rscm.Init(), st_refs = ref_nb = 0, ref_n = ref_w = 0;
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init(), dha.Init(), wsc.Init();
     holes.Init(), npieces.Init(), nest_g.Init(), nest_t.Init(), nest_t2.Init();
@@ -1667,8 +1704,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
   void Quit() {
     this->cw_stop();  // (a split part's chroma thread, before what it reads goes)
-    parser_free(jp), parser_free(jq);
-    jp = jq = nullptr;
+    parser_free(jp), parser_free(jq), parser_free(jr);
+    jp = jq = jr = nullptr;
+    refs.Quit(), refb.Quit(), rblob.Quit(), rscm.Quit();
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit(), dha.Quit(), wsc.Quit();
     holes.Quit(), npieces.Quit(), nest_g.Quit(), nest_t.Quit(), nest_t2.Quit();
@@ -4493,6 +4531,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     // (version 11: a lossless image kept for the next if that has its
     // frame: at most 2^24 samples)
     cu_tv = false;
+    RefEnt re;
+    const bool ra = ref_find(s, len, re);  // (version 110)
     int nf = cut_part ? 0 : next_form(s, s + len, ji.nx, ji.ny);
     const int nf0 = nf;
     // (where the next one is none of those, one after it of this one's
@@ -4581,8 +4621,198 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->kp_unhold();
     code_tail(s, len);
     if (!tx_in) crc = crcs.upd(crc, src.data() + s, len);
+    if (ra) ref_add(re);
     st_jpeg++, st_jpeg_bytes += len, st_cut += cut_part;
     return len;
+  }
+
+  // Version 110: an earlier image made the kept part. The compressor keeps
+  // (refs) each image of its input it codes whole (not nested nor in text;
+  // neither cut nor with gaps, a DCT image not shifted whose steps are its
+  // own, of 64 luma blocks to 2^20 blocks: ref_ok()). An image after it
+  // takes it, where the kept part is not that already: a kPartRef part,
+  // ctl(kCtlRefG) the bytes from that image's end to its own start,
+  // ctl(kCtlRefL) that image's length, ctl(kCtlRefS) how it is kept (0 its
+  // coefficients, 1 + s its pixels reduced 2^s times), before its own part.
+  // Each side then parses those bytes again (the compressor its input's,
+  // the decompressor its output's: parse_at()) and makes the kept part of
+  // them (ref_keep()); the compressor's keep rules then find it the image
+  // kept (its frame, thumbnail and detail that image's). The image after it
+  // has a kRefBlocks-th of that image's blocks or more (the decompressor
+  // checks it: the parses' work bounded by the images'). The compressor's: an
+  // earlier image whose coefficients and steps are its (the same hash,
+  // ref_hash(): a copy saved with other Huffman tables or progressive, as
+  // jpegtran saves one, another photograph's of its frame between them),
+  // whose blocks its code_planes() then finds its own (kCtlSame); or else
+  // one of its planes' sizes whose picture is all but its (their
+  // thumbnails' scene_diff() under kRefNear, the least among the latest
+  // kRefLook images, both kRefSide pixels or more in each direction: not
+  // a TIFF's strips) where the kept part's is not (kRefFar or more, twice
+  // that one's): the photograph at another quality, others between them;
+  // or else one of other sizes whose picture is its (under kRefSize, as
+  // before): the photograph at another size, its pixels kept (reduced 2^s
+  // times where it is 2^s times as large or more, to 8).
+  static constexpr size_t kRefN = 1024, kRefLook = 256;
+  static constexpr u64 kRefLen = (u64)1 << 28;
+  static constexpr i64 kRefNear = 150, kRefFar = 100, kRefSize = 320;
+  static constexpr int kRefSide = 64;
+  static constexpr u64 kRefBlocks = 256;  // (an earlier image's blocks at most so many times the image's)
+  static INLINE u64 ref_mix(u64 h, u64 v) {
+    h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+    return h ^ h >> 29;
+  }
+  // compressing: the hash of the planes and steps of the image verified
+  // last, in sh that of its planes' sizes
+  u64 ref_hash(u64& sh) const {
+    u64 h = ref_mix(0, (u64)ji.nc);
+    for (int c = 0; c < ji.nc; c++) h = ref_mix(h, (u64)(u32)ji.pw[c] << 32 | (u32)ji.ph[c]);
+    sh = h;
+    for (int c = 0; c < ji.nc; c++) {
+      for (int k = 0; k < 64; k += 2) h = ref_mix(h, (u64)(u32)ji.q[c][k] << 32 | (u32)ji.q[c][k + 1]);
+      const u8* p = (const u8*)jp->cpl[c];
+      const size_t n = (size_t)ji.pw[c] * ji.ph[c] * 128;
+      u64 l[4] = {h, h + 1, h + 2, h + 3};
+      for (size_t i = 0; i < n; i += 32)
+        for (int j = 0; j < 4; j++) {
+          u64 v;
+          memcpy(&v, p + i + 8 * j, 8);
+          l[j] = ref_mix(l[j], v);
+        }
+      h = ref_mix(ref_mix(ref_mix(ref_mix(h, l[0]), l[1]), l[2]), l[3]);
+    }
+    return h;
+  }
+  // whether the image walked last (ji, jp's planes) may be kept so
+  bool ref_ok() const {
+    if (cut_part || ji.cut || ji.lossless || ji.shifted || ji.nc < 1 || ji.nc > 4) return false;
+    u64 nb = 0;
+    for (int c = 0; c < ji.nc; c++) {
+      if (!ji.q_set[c] || !ji.qdef[c] || !jp->cpl[c]) return false;
+      nb += (u64)ji.pw[c] * (u64)ji.ph[c];
+    }
+    return nb <= ((u64)1 << 20) && (u64)ji.pw[0] * (u64)ji.ph[0] >= 64;
+  }
+  // jp parses the n bytes at b: its PJPG_QUIT or PJPG_ERR
+  uint parse_at(const u8* b, size_t n) {
+    parser_reset(jp, 1);
+    jp->gp = nullptr, jp->n_gp = 0;
+    bool more;
+    jp->dnl_hint = dnl_walk(b, n, more);
+    jp->jl_cs = 0;
+    jp->f_noleft = 0;
+    jp->f_rix = 1;
+    jp->t_src = b, jp->t_len = n;
+    size_t fp = 0;
+    for (;;) {
+      uint r = jp->coro_call(jp);
+      if (r != 1) return r;
+      const size_t k = Min(n - fp, (size_t)1 << 20);
+      if (!k) jp->f_quit = 1;
+      jp->feed((u8*)b + fp, (uint)k);  // (the parser reads it alone)
+      fp += k;
+    }
+  }
+  // the image of the n bytes at b made the kept part, if it may be
+  // (ref_ok(): false if not), its coefficients (s -1) or its pixels reduced
+  // 2^s times (2^26 at most); the state its walk changes as it was
+  bool ref_keep(const u8* b, size_t n, int s) {
+    if (!jr) jr = parser_new();
+    pjpg* const p0 = jp;
+    const bool c0 = cut_part;
+    ji_sv = ji;
+    blob.swap(rblob), scm.swap(rscm);
+    jp = jr;
+    bool ok = parse_at(b, n) == PJPG_QUIT && supported() && (size_t)jp->at() == n && !jp->spans[jp->n_spans - 1].cut;
+    u64 nb = 0;
+    if (ok) {  // its blob, as verify_jpeg() makes it
+      blob.clear();
+      size_t p = 0;
+      for (uint i = 0; i < jp->n_spans && ok; i++) {
+        const pjpg::pj_span& sp = jp->spans[i];
+        ok = (size_t)sp.pos >= p && (size_t)sp.end >= (size_t)sp.pos && (size_t)sp.end <= n;
+        if (ok) blob.append(b + p, (size_t)sp.pos - p), p = (size_t)sp.end;
+      }
+      if (ok) blob.append(b + p, n - p);
+    }
+    if (ok) {
+      cut_part = false, ji.cut_mcus = 0, ji.lscs = false;
+      ok = walk_info() && ref_ok();
+      for (int c = 0; c < ji.nc && ok; c++)
+        ok = (int)jp->cpw[c] == ji.pw[c] && (int)jp->cph[c] == ji.ph[c], nb += (u64)ji.pw[c] * (u64)ji.ph[c];
+      if (s >= 0 && (s > 3 || (nb * 64 >> 2 * s) > ((u64)1 << 26))) ok = false;
+    }
+    if (ok) this->kp_set(ji, jp->cpl, s < 0 ? 1 : 2, s < 0 ? 0 : s), ref_nb = nb;
+    jr->cap_free();
+    jp = p0;
+    blob.swap(rblob), scm.swap(rscm);
+    ji = ji_sv, cut_part = c0;
+    return ok;
+  }
+  // refs' k-th latest
+  RefEnt& ref_at(size_t k) { return refs[(ref_w + kRefN - 1 - k) % kRefN]; }
+  // compressing: the earlier image the image verified last (at src[s],
+  // len bytes) takes as the kept part, if any (its kPartRef part coded); in
+  // e that image as one of refs, if it may be one (false if not)
+  bool ref_find(size_t s, size_t len, RefEnt& e) {
+    if (!args.whole || tx_in || nest_d || !gaps.empty() || len > kRefLen || !ref_ok()) return false;
+    e.at = src_off + s, e.len = len, e.h = ref_hash(e.sh), e.fn = frame_at(s, e.f);
+    e.X = ji.X, e.Y = ji.Y, e.nc = ji.nc, detail(e.q, e.sub), memcpy(e.t, cur_thumb(), sizeof e.t);
+    e.nb = 0;
+    for (int c = 0; c < ji.nc; c++) e.nb += (u64)ji.pw[c] * (u64)ji.ph[c];
+    size_t x = ref_n;
+    for (size_t k = 0; k < ref_n && x == ref_n; k++)
+      if (ref_at(k).h == e.h) x = k;
+    if (x < ref_n && this->kp_is(ji, jp->cpl)) return true;  // (the kept part already: kCtlSame)
+    bool px = false;
+    if (x == ref_n) {
+      const i64 kd = kept_diff();
+      i64 bd = kRefNear, bs = kRefSize;
+      size_t xs = ref_n;
+      const bool big = e.X >= kRefSide && e.Y >= kRefSide;  // (a strip's thumbnail none)
+      for (size_t k = 0, l = 0; k < ref_n && l < kRefLook && kd >= kRefFar && big; k++) {
+        const RefEnt& r = ref_at(k);
+        l++;
+        if (r.X < kRefSide || r.Y < kRefSide || r.nb > kRefBlocks * e.nb) continue;
+        const i64 d = scene_diff(e.t, e.X, e.Y, r.t, r.X, r.Y);
+        if (2 * d >= kd) continue;
+        if (r.sh == e.sh ? d < bd : d < bs) (r.sh == e.sh ? bd : bs) = d, (r.sh == e.sh ? x : xs) = k;
+      }
+      if (x == ref_n) x = xs, px = true;
+    }
+    if (x == ref_n) return true;
+    const RefEnt& r = ref_at(x);
+    int rs = -1;  // (its coefficients, or its pixels reduced 2^rs times)
+    if (px) {
+      rs = 0;
+      while (rs < 3 && ((u64)e.X << (rs + 1)) <= (u64)r.X && ((u64)e.Y << (rs + 1)) <= (u64)r.Y) rs++;
+      if ((r.nb * 64 >> 2 * rs) > ((u64)1 << 26)) return true;
+    }
+    if (!ref_keep(args.whole + r.at, (size_t)r.len, rs)) return true;
+    this->ctl(kCtlPart, kPartRef);
+    this->ctl(kCtlRefG, (i64)(e.at - r.at - r.len));
+    this->ctl(kCtlRefL, (i64)r.len - 1);
+    this->ctl(kCtlRefS, rs + 1);
+    kp_fn = r.fn, memcpy(kp_f, r.f, sizeof kp_f), memcpy(kp_t, r.t, sizeof kp_t), kp_q = r.q, kp_sub = r.sub, kp_nc = r.nc;
+    st_refs++;
+    return true;
+  }
+  void ref_add(const RefEnt& e) {
+    if (refs.size() <= ref_w) refs.resize(ref_w + 1);  // (as images come, to kRefN)
+    refs[ref_w] = e, ref_w = (ref_w + 1) % kRefN, ref_n = Min(ref_n + 1, kRefN);
+  }
+  // decompressing: the n bytes of the output from a on (the driver's, then
+  // those not yet given it) into b
+  void out_copy(u64 a, size_t n, Buf<u8>& b) {
+    const size_t cur = (size_t)(this->outptr - this->outbeg);
+    const u64 fl = this->n_out - cur;
+    b.resize(n);
+    size_t k = 0;
+    if (a < fl) {
+      if (!args.out || args.out->size() < args.out_base + fl) err_raise("internal: the output written so far is not to be had");
+      k = (size_t)Min<u64>(n, fl - a);
+      memcpy(b.data(), args.out->data() + args.out_base + (size_t)a, k);
+    }
+    if (k < n) memcpy(b.data() + k, this->outbeg + (size_t)(a + k - fl), n - k);
   }
 
   // compressing: the nested images of the image at src[s], its header coded
@@ -5796,6 +6026,12 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     if (keep_part && (ji.cut || (ji.lossless && keep_part != 1)))
       err_raise("corrupt stream: a cut image kept, or a lossless one so");
+    if (ref_nb) {  // (version 110: the earlier image kept for it, its parse's work bounded by the image's)
+      u64 nb = 0;
+      for (int c = 0; c < ji.nc; c++) nb += (u64)ji.pw[c] * (u64)ji.ph[c];
+      if (ref_nb > kRefBlocks * nb) err_raise("corrupt stream: an earlier image of %llu blocks kept for one of %llu", (unsigned long long)ref_nb, (unsigned long long)nb);
+      ref_nb = 0;
+    }
     ji.keep = keep_part;
     ji.cut_mcus = ji.cut ? (u64)this->ctl(kCtlTailLen, 0) : 0;
     if (ji.cut_mcus >= ((u64)1 << 31)) err_raise("corrupt stream: a cut scan of %llu MCUs", (unsigned long long)ji.cut_mcus);
@@ -5887,6 +6123,17 @@ struct PjCoro : JModel<f_DEC, LV> {
       st_jpeg++, st_cut += cut_part;
       cut_part = false;
       this->tell(kYieldTick);
+    } else if (kind == kPartRef && !sink && !gaps_next && arc_ver >= 110) {  // (version 110: ref_find())
+      const u64 g = (u64)this->ctl(kCtlRefG, 0), L = (u64)this->ctl(kCtlRefL, 0) + 1, P = this->n_out;
+      if (L > kRefLen || g > P || L > P - g) err_raise("corrupt stream: an earlier image of %llu bytes, %llu bytes before", (unsigned long long)L, (unsigned long long)g);
+      const i64 rs = this->ctl(kCtlRefS, 0) - 1;
+      if (rs < -1 || rs > 3) err_raise("corrupt stream: an earlier image kept reduced %lld times", (long long)rs);
+      out_copy(P - g - L, (size_t)L, refb);
+      if (!ref_keep(refb.data(), refb.size(), (int)rs)) err_raise("corrupt stream: an earlier image that is none to keep");
+      st_refs++;
+      const int k = (int)this->ctl(kCtlPart, 0);
+      if (k != kPartJpeg && k != kPartJpegKept && k != kPartJpegKeptS) err_raise("corrupt stream: an earlier image before a part of kind %d", k);
+      return dec_part(k);
     } else if (kind == kPartGaps && !gaps_next) {  // the image after it has gaps
       gaps_next = true;
       const int k = (int)this->ctl(kCtlPart, 0);

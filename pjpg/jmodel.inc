@@ -4612,6 +4612,53 @@ struct JModel : Model<f_DEC, LV> {
     }
   }
 
+  // version 110: the kept part made an image's planes coef of ji (an
+  // earlier image parsed again, PjCoro::ref_keep(): neither cut nor
+  // shifted), as tmp_keep(mode) keeps a part coded in its own layout (mode
+  // 2 its pixels reduced 2^s times)
+  template <class JI>
+  void kp_set(const JI& ji, short* const* coef, int mode, int s) {
+    for (int c = 0; c < kp_nc; c++) kp_drop(kp[c]);
+    kp_nc = ji.nc, kp_mode = mode, kp_s = mode == 2 ? s : 0, kp_tr = false;
+    const bool one = ji.nc == 1;
+    for (int c = 0; c < ji.nc; c++) {
+      const int w = ji.pw[c], h = ji.ph[c];
+      kp_w[c] = w, kp_h[c] = h;
+      kp_sx[c] = ji.hs[0] / ji.hs[c] > 1 ? ji.hs[0] / ji.hs[c] : 1;
+      kp_sy[c] = ji.vs[0] / ji.vs[c] > 1 ? ji.vs[0] / ji.vs[c] : 1;
+      for (int k = 0; k < 64; k++) kp_q[c][k] = (ji.q[c][k] > 0 ? ji.q[c][k] : 1) << ji.sh[c][k];
+      kp_rw[c] = ((i64)ji.X * ji.hs[c] + ji.maxh - 1) / ji.maxh;
+      kp_rh[c] = ((i64)ji.Y * ji.vs[c] + ji.maxv - 1) / ji.maxv;
+      kp_ux[c] = one ? 1 : ji.hs[c], kp_uy[c] = one ? 1 : ji.vs[c];
+      kp_cw[c] = q_min(ji.X / (8 * (one ? 1 : ji.maxh)) * kp_ux[c], w);
+      kp_ch[c] = q_min(ji.Y / (8 * (one ? 1 : ji.maxv)) * kp_uy[c], h);
+      if (mode == 1) {
+        const sz n = (sz)w * h * 64;
+        kp[c] = (short*)mem_alloc(n * sizeof(short));
+        memcpy(kp[c], coef[c], n * sizeof(short));
+        continue;
+      }
+      const int rs = 8 >> kp_s;
+      kp_pw[c] = (w * 8) >> kp_s, kp_ph[c] = (h * 8) >> kp_s;
+      i16* o = (i16*)mem_alloc((sz)kp_pw[c] * kp_ph[c] * sizeof(i16));
+      for (int by = 0; by < h; by++) {
+        i16* r = o + (sz)by * rs * kp_pw[c];
+        if (kp_s) j_row_reduced(coef[c] + (sz)by * w * 64, kp_q[c], w, kp_s, r);
+        else j_row_pixels(coef[c] + (sz)by * w * 64, kp_q[c], w, r);
+      }
+      kp[c] = (short*)o;
+    }
+  }
+  // compressing: whether the kept part is planes coef of ji as they are
+  template <class JI>
+  bool kp_is(const JI& ji, short* const* coef) const {
+    if (kp_mode != 1 || kp_tr || kp_nc != ji.nc) return false;
+    for (int c = 0; c < ji.nc; c++)
+      if (kp_w[c] != ji.pw[c] || kp_h[c] != ji.ph[c] || memcmp(kp[c], coef[c], (sz)ji.pw[c] * ji.ph[c] * 64 * sizeof(short)))
+        return false;
+    return true;
+  }
+
   // compressing: the kept part whose bottom row's pixels best continue
   // this part's first row (luma), if well enough, and whether the latest's
   // right column continues its first column

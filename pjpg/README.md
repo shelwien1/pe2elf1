@@ -681,6 +681,31 @@ date changed (9.0 MB, the two in two segments) 3,482,659 instead of 6,953,860, i
 CPU instead of 34.9. The 478 files of the round-trip sets, the 615 small files and the 154
 lossless ones take the same bytes.
 
+Version 110 lets an image take as its context an earlier image of the run, not only the one
+kept before it: a part of a new kind (8) gives the earlier image's place (the bytes from its
+end to the next part's start, and its length) and how it is kept (its coefficients, or its
+pixels, reduced 2, 4 or 8 times where it is that much larger), and each side parses those
+bytes again, the decompressor from its output, and keeps that image as version 8's or version
+9's kept part would be. The compressor remembers the last 1,024 images it coded whole (not
+nested nor in text, neither cut nor with gaps, of 64 luma blocks to 2^20 blocks) and takes one
+whose coefficients and steps are the image's (a hash of them: the same photograph saved again
+progressive or with other Huffman tables, by jpegtran), else, where the image kept is not of
+the image's picture, the one of the last 256 whose thumbnail (version 57's) is nearest the
+image's, if near enough (both 64 pixels or more each way): one of its planes' sizes (the
+photograph at another quality), else of another size or sampling (its pixels). Kodak's 24
+photographs at qualities 95, 90, 75 and 50 (8.2 MB), the 24 of each quality together, take
+3,700,238 bytes instead of 5,890,018 (each photograph's four together 3,328,940, as before),
+in 21.2 s instead of 20.7 compressing and 17.6 instead of 18.6 decompressing, in 73 MB instead
+of 63; three photographs at quality 90 and the first again saved progressive by jpegtran
+190,381 instead of 301,567; the three and the three at quality 75 278,420 instead of 382,534;
+the three at 768x512 and then at 384x256 266,729 instead of 298,260, at 192x128 and then
+768x512 255,870 instead of 260,560; a gray copy of a photograph, another and the photograph
+212,681 instead of 279,299; a photograph, another and the first at 4:2:2 218,212 instead of
+270,716, at 500x333 209,121 instead of 241,633; 350 overlapping 128x128 crops of five
+photographs 767,141 instead of 768,641. The 478 files of the round-trip sets, the 615 small
+files and the 154 lossless ones take the same bytes as before. Version 110 reads versions 100
+to 109 too.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1226,7 +1251,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x6D 0x03                       magic, format version 109, level 3 (0x43 with -r;
+"PJPG" 0x6E 0x03                       magic, format version 110, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
@@ -1251,7 +1276,9 @@ range-coded:
                                          ASCII85 (version 53), a C array's hex
                                          bytes (version 54), DICOM items
                                          (version 99),
-                                       7 gaps: the next part's image has them (version 22)
+                                       7 gaps: the next part's image has them (version 22),
+                                       8 earlier: an earlier image kept for the next part
+                                         (version 110)
     raw:        length - 1, bytes      up to 65536 bytes, byte model
     JPEG:       length of the headers, the headers (byte model, by segment class
                 and (version 98) place;
@@ -1388,6 +1415,15 @@ range-coded:
                 in a scan with DC values each of its components' DC prediction
                 there; its bytes, as the
                 writer reaches it: their number, then them (version 22)
+    earlier:    the bytes from the end of an earlier image of the output (not
+                nested nor in text) to the next part's start, the image's
+                length less 1, and 0 (its coefficients kept, as kind 4 keeps
+                an image's) or 1 + s (its pixels reduced 2^s times, s up to 3,
+                as kind 5 keeps them); each side parses the image again (whole:
+                neither cut nor with gaps, of 64 luma blocks to 2^20 blocks)
+                and keeps it for the next part, a JPEG part (kind 2, 4 or 5)
+                of a 256th of its blocks or more, instead of the image kept
+                before (version 110)
     tables:     after a JPEG part's headers (and a cut one's MCUs), for each
                 quantization table its scans use that it does not define: none,
                 the one given last for its slot, or a new one (a standard one
@@ -1512,11 +1548,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x6D 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x6E 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x6D 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x6E 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1527,7 +1563,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x6D 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x6E 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1539,7 +1575,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x6D 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x6E 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1558,11 +1594,13 @@ range-coded:
                                        10 bytes longer than it (never with -r)
 ```
 
-`pjpg d` reads version 109, 108, 107, 106, 105, 104, 103, 102, 101 and 100 archives (version
-101's archive made without `-b` is version 100's but for its version byte, version 104's
-without copies version 103's, and version 105's, 106's, 107's and 108's without lossless images
-version 104's, 105's, 106's and 107's) and no older: it names an older archive's version and
-stops; version 108's pjpg (commit 652e571) reads versions 100 to 108, version 107's (commit
+`pjpg d` reads version 110, 109, 108, 107, 106, 105, 104, 103, 102, 101 and 100 archives
+(version 101's archive made without `-b` is version 100's but for its version byte, version
+104's without copies version 103's, version 105's, 106's, 107's and 108's without lossless
+images version 104's, 105's, 106's and 107's, and version 110's without earlier images'
+parts version 109's) and no older: it names an older archive's version and stops; version
+109's pjpg (commit 5374f39) reads versions 100 to 109, version 108's (commit 652e571) versions
+100 to 108, version 107's (commit
 1067d3e) versions 100 to 107, version 106's (commit
 4c15217) versions 100 to 106, version 105's (commit 5f2c536) versions 100 to 105, version 104's (commit d0c5d02) versions 100 to 104, version 103's (commit 34e3ea7) versions 100 to 103, version 102's (commit d00e4aa) versions 100 to 102, version 101's (commit 4c07b59)
 versions 101 and 100, version 100's (commit 69f3faa) version 100, version 99's (commit 87469b6) version 99, version 98's (commit 897cb54) version 98, version 97's (commit 8f74834) version 97, version 96's (commit 6190fc7) version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made

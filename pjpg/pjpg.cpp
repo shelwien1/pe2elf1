@@ -106,6 +106,7 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   a.verbose = verbose;
   a.size = n;  // (decompressing, unused)
   a.raw = raw, a.raw_out = raw_out, a.raw_in = raw_in, a.raw_n = raw_n;
+  a.whole = in, a.out = &out, a.out_base = out.size();
   c->Init(&a);
   const uint kIo = 1 << 16, kFeed = 1 << 20;
   u8* ob = (u8*)mem_alloc(kIo);
