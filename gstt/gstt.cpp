@@ -576,7 +576,56 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
       } else mw.b.clear();
     }
   }
+  std::vector<int> cfgs = LcmConfigs();         // the calibration's context sets
   if( mw.b.empty() ) {
+    if( !O.quiet ) {
+      // the estimate's calibration: the segment coded as below, with the
+      // shared models (every context set the first time, then the better)
+      // or else the independent lanes
+      tr.calib = [&](double& seg, double& data) {
+        RnnInt Ie, Ic;                           // the model as the decoder reads it
+        tr.Export(Ie);
+        Wr mc;
+        Ie.Write(mc);
+        Rd rd(mc.b.data(), mc.b.data()+mc.b.size());
+        if( !Ic.Read(rd, na) ) return false;
+        const int lanes = (int)NChunks(n, csize);
+        std::vector<std::vector<byte>> best;
+        size_t bs = size_t(1)<<40;               // none yet
+        int bc = -1, fl = 0;
+        auto keep = [&](std::vector<std::vector<byte>>& c, int cfg, int f) {
+          size_t s = 0;
+          for( auto& x : c ) s += x.size()>CHUNK_MAX ? (size_t(1)<<40) : x.size();
+          if( s<bs ) { bs = s; best.swap(c); bc = cfg; fl = f; }
+        };
+        if( O.lcm )
+          for( int cfg : cfgs ) {
+            std::vector<std::vector<byte>> c(lanes);
+            std::vector<Rangecoder> rc(lanes);
+            for( int b = 0; b<lanes; b++ ) rc[b].StartEncode(&c[b]);
+            if( !RnnLockstep(Ic, const_cast<byte*>(d), n, csize, al, idx, rc, pool, 0, cfg) ) return false;
+            for( auto& r : rc ) r.FinishEncode();
+            keep(c, cfg, 1|cfg<<1);
+          }
+        else {
+          std::vector<std::vector<byte>> c(lanes);
+          std::vector<double> b0(lanes);
+          pool.Run(lanes, [&](int b, int) { RnnCodeLane(Ic, d, b*csize, std::min<uint>(n, (b+1)*csize), idx, c[b], b0[b]); });
+          keep(c, -1, 0);
+        }
+        if( bs>=(size_t(1)<<40) ) return false;
+        if( bc>=0 ) cfgs.assign(1, bc);
+        Wr sw;
+        sw.var(csize);
+        PutHdr(sw, mask, best);
+        sw.u8(byte(fl));
+        sw.put(mc.b);
+        PutChunkData(sw, best);
+        seg = double(sw.b.size());
+        data = double(bs);
+        return true;
+      };
+    }
     est = tr.Train("rnn");
     g_st.train_s += tr.train_s;
     g_st.dev_steps += tr.dev_steps;
@@ -650,6 +699,7 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
     }
   }
   if( cs>=(size_t(1)<<40) ) { if( O.verbose ) fprintf(stderr, "  rnn: a lane does not fit its 2-byte length\n"); return false; }
+  const size_t w0 = w.b.size();
   w.var(csize);
   PutHdr(w, mask, ch);
   w.u8(byte(flags));
@@ -661,8 +711,8 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   g_st.rnn_data += cs;
   (on_dev ? g_st.dev_infer : g_st.host_infer)++;
   if( O.verbose )
-    fprintf(stderr, "  trained in %.0fs: estimate %.0f B; %zu B model + data %zu B (%.4f bpc, %.0f B ideal), %d lanes\n",
-            wall()-t0, est/8, mw.b.size(), cs, cs*8.0/n, bits/8, lanes);
+    fprintf(stderr, "  trained in %.0fs: estimate %.0f B, coded %zu B; %zu B model + data %zu B (%.4f bpc, %.0f B ideal), %d lanes\n",
+            wall()-t0, tr.est_bytes>0 ? tr.est_bytes : est/8, w.b.size()-w0, mw.b.size(), cs, cs*8.0/n, bits/8, lanes);
   return true;
 }
 

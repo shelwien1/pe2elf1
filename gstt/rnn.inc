@@ -444,6 +444,14 @@ struct RnnTrainer {
   long dev_steps = 0, host_steps = 0;
   double train_s = 0;
   Pool& pool;
+  // The estimate shown while training.  calib codes the segment with the
+  // current weights as the encoder will, and returns its size and its coded
+  // data's, in bytes; false if it cannot.  It runs at 4 epochs, only when
+  // the progress is shown, and does not change the training.
+  std::function<bool(double& seg, double& data)> calib;
+  double est_bytes = 0;            // the final estimate
+  double cal_s = 0;                // time in calib
+  double ModelBytes() const { RnnInt I; Export(I); Wr w; I.Write(w); return double(w.b.size()); }
 
   RnnTrainer(Pool& p) : pool(p) {}
 
@@ -754,6 +762,17 @@ struct RnnTrainer {
     const double t0 = wall();
     double last = 1e30;
     double tp = t0;
+    // the calibrations: at 5%, 30%, 70% and 97% of the epochs.  Each keeps
+    // its coded data per training-loss bit (k) and its header bytes; the
+    // last also its coded data per ideal bit of the network alone (kx), and
+    // the same for the averaged weights (kxa), which the end may keep.
+    int cps[4], ncp = 0;
+    for( double f : {0.05, 0.3, 0.7, 0.97} ) {
+      const int e = std::max(1, int(ceil(f*o.epochs)))-1;
+      if( !ncp || e>cps[ncp-1] ) cps[ncp++] = e;
+    }
+    double k = 0, kx = 0, kxa = 0, hdr = 0, est = 0;
+    cal_s = 0;
     Quantize();                                   // then after every update
     for( int ep = 0; ep<o.epochs; ep++ ) {
       for( auto& g : G ) g.loss = 0;
@@ -832,19 +851,49 @@ struct RnnTrainer {
       double loss = dloss;
       for( auto& g : G ) loss += g.loss;
       if( !std::isfinite(loss) ) return 1e30;
-      Quantize();
       last = loss+ModelBits();
-      if( o.verbose>1 && (ep%10==9 || ep==o.epochs-1 || ep==0) )
-        fprintf(stderr, "  %s ep %4d/%d  data %.0f B (%.4f bpc)  model %.0f B  total %.0f B  %.0fs\n",
-                tag, ep+1, o.epochs, loss/8, loss/nsym, ModelBits()/8, last/8, wall()-t0);
-      else if( o.verbose==1 && (wall()-tp>=1 || ep==o.epochs-1) ) {
-        tp = wall();
-        fprintf(stderr, "\r  training: epoch %d/%d, %.0f B estimated, %.0fs ", ep+1, o.epochs, last/8, tp-t0);
-        if( ep==o.epochs-1 ) fprintf(stderr, "\n");
+      if( o.verbose ) {
+        // the exact model, and the last calibration's header and data,
+        // the data scaled by the training loss
+        const double mb = ModelBytes();
+        if( calib && std::find(cps, cps+ncp, ep)!=cps+ncp ) {
+          const double q = wall();
+          double seg, data;
+          if( calib(seg, data) ) {
+            k = data*8/loss;
+            hdr = seg-data-mb;
+            if( ep==cps[ncp-1] ) {
+              kx = data*8/(Exact()-8*mb);
+              if( !avg.empty() ) {
+                std::vector<float> keep = th;
+                th = avg;
+                Quantize();
+                const double mba = ModelBytes();
+                double sa, da;
+                if( calib(sa, da) ) kxa = da*8/(Exact()-8*mba);
+                th.swap(keep);
+                Quantize();                      // the latents as they were
+              }
+            }
+            if( o.verbose>1 )
+              fprintf(stderr, "  %s ep %4d/%d  coded: %.0f B, of it data %.0f B (%.4f of the training loss), %.1fs\n",
+                      tag, ep+1, o.epochs, seg, data, k, wall()-q);
+          }
+          cal_s += wall()-q;
+        }
+        est = mb+hdr+(k>0 ? k : 1)*loss/8;
+        if( o.verbose>1 && (ep%10==9 || ep==o.epochs-1 || ep==0) )
+          fprintf(stderr, "  %s ep %4d/%d  data %.0f B (%.4f bpc)  model %.0f B  estimate %.0f B  %.0fs\n",
+                  tag, ep+1, o.epochs, loss/8, loss/nsym, mb, est, wall()-t0);
+        else if( o.verbose==1 && (wall()-tp>=1 || ep==o.epochs-1) ) {
+          tp = wall();
+          fprintf(stderr, "\r  training: epoch %d/%d, %.0f B estimated, %.0fs ", ep+1, o.epochs, est, tp-t0);
+        }
       }
     }
-    train_s = wall()-t0;
-    Quantize();
+    train_s = wall()-t0-cal_s;
+    double fin = 0;                               // the chosen weights' exact size, if known
+    bool ua = false;                              // the average is kept
     if( !avg.empty() ) {
       // keep the averaged latents if the exact size says so
       const double a = Exact();
@@ -853,8 +902,19 @@ struct RnnTrainer {
       Quantize();
       const double b = Exact();
       if( o.verbose>1 ) fprintf(stderr, "  exact size: last %.0f B, averaged %.0f B\n", a/8, b/8);
-      if( b<a ) last = b; else { th = keep; Quantize(); last = a; }
+      if( b<a ) { last = b; ua = true; } else { th = keep; Quantize(); last = a; }
+      fin = last;
     }
+    est_bytes = est;
+    if( o.verbose && kx>0 ) {
+      // the chosen weights: their exact model, the ideal bits of the
+      // network alone scaled by the last calibration
+      const double mb = ModelBytes();
+      if( !fin ) fin = Exact();
+      est_bytes = mb+hdr+(ua && kxa>0 ? kxa : kx)*(fin-8*mb)/8;
+    }
+    if( o.verbose==1 )
+      fprintf(stderr, "\r  training: epoch %d/%d, %.0f B estimated, %.0fs \n", o.epochs, o.epochs, est_bytes, wall()-t0);
     return last;
   }
 

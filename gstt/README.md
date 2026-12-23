@@ -54,7 +54,7 @@ Main options:
   - `-a 5x8 -m 0` runs the document's design as written: a {0,±1,±2} network
     with no adaptive stage.
 - `-e` sets epochs (200 by default, as in the document; 300 for `rnn`).
-- `-t` sets threads.
+- `-t` sets threads; the default is every hardware thread.
 - `-d N` runs the recurrent network on OpenCL device N (numbered as `gstt l`
   lists them, across all platforms). Without `-d` everything runs on the host.
   Archives decode the same on either path (see "OpenCL" below).
@@ -255,6 +255,36 @@ windows.
   - Adam, 200 warm-up steps, cosine decay, 300 epochs.
   - The weights are averaged over the last 20% of training, and the average is
     kept if its exact coded size is smaller.
+- **The estimate shown while training.**
+  - The training loss alone overstated the result by 4–8% at the end, and
+    more before. It is the network's bits, as a running mean over an epoch
+    in which the weights change, and it misses what the shared models gain
+    (2.6% on book1, 7.2% on wcc386).
+  - At 5%, 30%, 70% and 97% of the epochs, the segment is coded as the
+    encoder will code it, with the current weights.
+  - Between calibrations the estimate is the exact model size, plus the
+    header, plus the training loss times the last calibration's coded data
+    per loss bit.
+  - After training, the chosen weights' network-alone ideal bits are scaled
+    by the last calibration's coded data per ideal bit. The last calibration
+    also codes the averaged weights, for the case that the end keeps them.
+  - The first calibration tries every context set; the later ones use the
+    better one.
+  - Calibrations run only when the progress is shown (not with `-q`). They
+    cost about 2.5% of the training time, and leave the archive
+    byte-identical.
+
+| file | archive | last line, before | epoch 300, now | final line, now |
+|---|---|---|---|---|
+| book1 | 199,780 | 206,889 (+3.6%) | 200,759 (+0.5%) | 198,911 (−0.4%) |
+| wcc386 | 220,936 | 238,063 (+7.8%) | 222,167 (+0.6%) | 220,980 (+0.02%) |
+
+- The epoch-300 estimate is for the last weights; the end keeps the
+  averaged weights, which code about 1% smaller here.
+- The final line's error is how far the coded data per ideal bit moves
+  between the last calibration (epoch 291) and the end.
+- With up to 33 epochs the last calibration falls on the last epoch, and
+  the final line is the exact coded size.
 - **Weights coding.** One range-coded stream. For each tensor there are
   adaptive bits for zero and sign, plus the magnitude in unary up to 24 with an
   Elias-gamma escape. On trained weights it codes within 0.2% of the best

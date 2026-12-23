@@ -61,6 +61,12 @@ These are robustness or quality notes. None of them corrupts a valid archive.
   still takes the user's number.
 - **`-v` with `-C 1`** prints "0 B ideal" for the shared-model stage, which
   has no ideal estimate. It should print nothing.
+- **rc.inc shifts a negative `int`.** `bits` starts at the sentinel
+  `0xFF000000`, and `bits<<=1` shifts it while it is negative. That is
+  undefined before C++20 and defined (two's complement) since; every
+  compiler does the expected thing. UBSan reports it (`shift-base`).
+  It is the provided coder, so it stays as it is; with `shift-base` off,
+  ASan and UBSan report nothing on an encode and decode.
 
 ## 2. Duplicate code removed
 
