@@ -206,8 +206,16 @@ static INLINE void jv_dot4(i32* const* w, const i32* x, i32* y) {
 }
 static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit, i32 lr) {
 #ifdef PJPG_AVX2
+  // (the four errors together: y[] is jv_dot4()'s, within -2047 .. 2047,
+  // so jv_squash() needs no clamp; each lane's u16 by a 32-bit gather of
+  // the cell before it and itself, the high half)
+  const __m128i y4 = _mm_add_epi32(_mm_loadu_si128((const __m128i*)y), _mm_set1_epi32(2047));
+  const __m128i sq = _mm_srli_epi32(_mm_i32gather_epi32((const int*)pj_sq16, y4, 2), 16);
+  const __m128i e4 = _mm_srai_epi32(
+      _mm_add_epi32(_mm_mullo_epi32(_mm_sub_epi32(_mm_set1_epi32((i32)bit << 16), sq), _mm_set1_epi32(lr)), _mm_set1_epi32(8192)),
+      14);
   __m256i ve[4];
-  for (int k = 0; k < 4; k++) ve[k] = _mm256_set1_epi32(((((i32)bit << 16) - (i32)jv_squash(y[k])) * lr + 8192) >> 14);
+  for (int k = 0; k < 4; k++) ve[k] = _mm256_permutevar8x32_epi32(_mm256_castsi128_si256(e4), _mm256_set1_epi32(k));
   const __m256i hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), vr = _mm256_set1_epi32(512);
   for (int i = 0; i < JV_NIN; i += 8) {
     const __m256i xv = _mm256_loadu_si256((const __m256i*)(x + i));
@@ -273,6 +281,9 @@ struct jv_fam {
   jv_apm A[3];
   i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
   sz ar0, ar1;       // the APMs'
+  i32* wb[3];        // (select()) the first three mixers' rows of slot 0, and the final one's
+  i32* wfb;
+  u16* ab[2];        // and the first two APMs'
   i32 lr;            // the first mixers' rate now
   i32 lr1, lrf1;     // it after the boost, and the final mixer's (rates(), boost())
   bool rpr;          // a primed start's (rising halfway to the plain one's: tc_rise())
@@ -631,6 +642,9 @@ struct jv_fam {
     gt = C::G(t);
     wm[0] = X.m[0] * 16, wm[1] = X.m[1] * 16, wm[2] = X.m[2] * 16;
     ar0 = (sz)X.s[0] * 16, ar1 = (sz)X.s[1] * 16;
+    for (int k = 0; k < 3; k++) wb[k] = W[k] + (sz)wm[k] * JV_NIN;
+    wfb = WF + (sz)wm[0] * 8;
+    ab[0] = A[0].t + ar0 * 33, ab[1] = A[1].t + ar1 * 33;
   }
 
 #ifdef PJPG_AVX2
@@ -687,17 +701,39 @@ struct jv_fam {
     x[19] = pin2;
 #endif
     int s3 = q_clamp<i32>((pin + 2048) >> 8, 0, 15);
-    i32* const wk[4] = {W[0] + (sz)(wm[0] + n) * JV_NIN, W[1] + (sz)(wm[1] + n) * JV_NIN, W[2] + (sz)(wm[2] + n) * JV_NIN,
-                        W[3] + (sz)(s3 * 16 + n) * JV_NIN};
+    const sz nx = (sz)n * JV_NIN;
+    i32* const wk[4] = {wb[0] + nx, wb[1] + nx, wb[2] + nx, W[3] + (sz)(s3 * 16) * JV_NIN + nx};
     alignas(32) i32 y[8];
     jv_dot4(wk, x, y);
     y[4] = 256, y[5] = y[6] = y[7] = 0;
-    i32* wf = WF + (sz)(wm[0] + n) * 8;
+    i32* wf = wfb + (sz)n * 8;
+#ifdef PJPG_AVX2
+    // (jv_dot<8>() a product at a time: on the way to the coder, sooner
+    // than in lanes; the inputs past y[4] are 0)
+    i32 df = q_clamp<i32>((((wf[0] * y[0]) >> 4) + ((wf[1] * y[1]) >> 4) + ((wf[2] * y[2]) >> 4) + ((wf[3] * y[3]) >> 4) +
+                           ((wf[4] * 256) >> 4)) >> 12, -2047, 2047);
+#else
     i32 df = jv_dot<8>(wf, y);
+#endif
     u32 p0 = jv_squash(df);
+#ifdef PJPG_AVX2
+    // the three APMs (jv_apm::pp() and upd()): one d, so one point and
+    // weight; each APM's two cells by one 32-bit load, the low half the
+    // point's (here, on the way to the coder, one at a time: lanes would
+    // take longer; their updates below in lanes)
+    const u32 add = (u32)(q_clamp<i32>(df, -2047, 2047) + 2048), aw = add & 127;
+    u16* const ac0 = ab[0] + (sz)n * 33 + (add >> 7);
+    u16* const ac1 = ab[1] + (sz)n * 33 + (add >> 7);
+    u16* const ac2 = A[2].t + ((sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n) * 33 + (add >> 7);
+    alignas(16) u32 av[4];
+    memcpy(av, ac0, 4), memcpy(av + 1, ac1, 4), memcpy(av + 2, ac2, 4), av[3] = 0;
+    auto ip = [aw](u32 v) { return ((v & 0xffff) * (128 - aw) + (v >> 16) * aw) >> 7; };
+    u32 pa = ip(av[0]), pc = ip(av[1]), pd = ip(av[2]);
+#else
     u32 pa = A[0].pp(df, ar0 + (sz)n);
     u32 pc = A[1].pp(df, ar1 + (sz)n);
     u32 pd = A[2].pp(df, (sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n);
+#endif
     u32 p = jv_clamp_p(((u32)B0 * p0 + (u32)B1 * pa + (u32)B2 * pc + (u32)B3 * pd + 8) >> 4);
     // the coder takes P(0) in 15 bits
     u32 f = (65536 - p) >> 1;
@@ -727,9 +763,26 @@ struct jv_fam {
     // (a class's 0 leaves the final mixer as it is: its weights within
     // the bounds, an update of step 0 changes none)
     if (FK) jv_train<8>(wf, y, df, b, (lrf1 * FK) >> 4);
+#ifdef PJPG_AVX2
+    {
+      // (the two cells' values in lanes 0 to 2 and 4 to 6, their weights)
+      const __m128i a4 = _mm_load_si128((const __m128i*)av);
+      const __m256i a8 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_and_si128(a4, _mm_set1_epi32(0xffff))),
+                                                 _mm_srli_epi32(a4, 16), 1);
+      const __m256i w8 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_set1_epi32(128 - (i32)aw)),
+                                                 _mm_set1_epi32((i32)aw), 1);
+      const __m256i d = _mm256_mullo_epi32(_mm256_sub_epi32(_mm256_set1_epi32(b ? 65535 : 0), a8), w8);
+      const __m256i na = _mm256_add_epi32(a8, _mm256_srai_epi32(_mm256_add_epi32(d, _mm256_set1_epi32(64 << AR)), 7 + AR));
+      const __m128i nv = _mm_or_si128(_mm_and_si128(_mm256_castsi256_si128(na), _mm_set1_epi32(0xffff)),
+                                      _mm_slli_epi32(_mm256_extracti128_si256(na, 1), 16));
+      _mm_store_si128((__m128i*)av, nv);
+      memcpy(ac0, av, 4), memcpy(ac1, av + 1, 4), memcpy(ac2, av + 2, 4);
+    }
+#else
     A[0].upd(b, AR);
     A[1].upd(b, AR);
     A[2].upd(b, AR);
+#endif
     mupd(b);
     return b;
   }
