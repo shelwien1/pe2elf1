@@ -3873,6 +3873,33 @@ struct JModel : Model<f_DEC, LV> {
       }
     }
     mem_free(o);
+    // (as 32-bit lanes for the sums below: a cell's mask, 1 where ok, and
+    // its ranks' squares, under 2^26; its ranks are 0 where not ok)
+    i32* wq = (i32*)mem_alloc((sz)cw * ch * 3 * sizeof(i32));
+    i32 *mq = wq + (sz)cw * ch, *nq = mq + (sz)cw * ch;
+    bool all = true;
+    for (sz i = 0; i < (sz)cw * ch; i++) wq[i] = ok[i], mq[i] = m[i] * m[i], nq[i] = n[i] * n[i], all &= ok[i] != 0;
+    // (where every cell is ok, the sums of the ranks and their squares
+    // over a rectangle from those over the rectangles from the corner, ig:
+    // (cw + 1) x (ch + 1) each, for m, n, mq and nq)
+    const sz gw = (sz)cw + 1, gn = gw * ((sz)ch + 1);
+    i64* ig = all ? (i64*)mem_alloc(gn * 4 * sizeof(i64)) : nullptr;
+    if (all) {
+      const i32* const src[4] = {m, n, mq, nq};
+      for (int t = 0; t < 4; t++) {
+        i64* g = ig + gn * t;
+        for (sz x = 0; x < gw; x++) g[x] = 0;
+        for (int y = 0; y < ch; y++) {
+          i64 r = 0;
+          g[(sz)(y + 1) * gw] = 0;
+          for (int x = 0; x < cw; x++) r += src[t][(sz)y * cw + x], g[(sz)(y + 1) * gw + x + 1] = g[(sz)y * gw + x + 1] + r;
+        }
+      }
+    }
+    auto rect = [&](int t, int xa, int xb, int ya, int yb) {
+      const i64* g = ig + gn * t;
+      return g[(sz)yb * gw + xb] - g[(sz)ya * gw + xb] - g[(sz)yb * gw + xa] + g[(sz)ya * gw + xa];
+    };
     // (the motions in rings about none: a part that takes the context
     // passes at the first few)
     const int R = (int)((256 + c - 1) / c);
@@ -3882,14 +3909,40 @@ struct JModel : Model<f_DEC, LV> {
         for (int vx = -r; vx <= r && apart; vx += (vy == -r || vy == r) ? 1 : 2 * r) {
           if (2 * q_abs(vx) > cw || 2 * q_abs(vy) > ch) continue;
           const int x0 = vx < 0 ? -vx : 0, x1 = vx > 0 ? cw - vx : cw, y0 = vy < 0 ? -vy : 0, y1 = vy > 0 ? ch - vy : ch;
+          // (the cells ok in both, by their masks: k, sa and sb under 2^31,
+          // the others summed 16 cells at a time in 32 bits; where all are,
+          // all but sab from ig)
           i64 k = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
-          for (int y = y0; y < y1; y++)
-            for (int x = x0; x < x1; x++) {
-              const sz i = (sz)y * cw + x, j = (sz)(y + vy) * cw + x + vx;
-              if (!ok[i] || !ok[j]) continue;
-              const i64 a = m[i], b = n[j];
-              k++, sa += a, sb += b, saa += a * a, sbb += b * b, sab += a * b;
+          if (all) {
+            k = (i64)(x1 - x0) * (y1 - y0);
+            sa = rect(0, x0, x1, y0, y1), sb = rect(1, x0 + vx, x1 + vx, y0 + vy, y1 + vy);
+            saa = rect(2, x0, x1, y0, y1), sbb = rect(3, x0 + vx, x1 + vx, y0 + vy, y1 + vy);
+            for (int y = y0; y < y1; y++) {
+              const i32 *ra = m + (sz)y * cw, *rb = n + (sz)(y + vy) * cw + vx;
+              for (int x = x0; x < x1; x += 16) {
+                const int xe = q_min(x + 16, x1);
+                i32 tab = 0;
+                for (int u = x; u < xe; u++) tab += ra[u] * rb[u];
+                sab += tab;
+              }
             }
+          } else {
+            i32 k3 = 0, sa3 = 0, sb3 = 0;
+            for (int y = y0; y < y1; y++) {
+              const sz i = (sz)y * cw, j = (sz)(y + vy) * cw + vx;
+              const i32 *wa = wq + i, *ra = m + i, *qa = mq + i, *wb = wq + j, *rb = n + j, *qb = nq + j;
+              for (int x = x0; x < x1; x += 16) {
+                const int xe = q_min(x + 16, x1);
+                i32 ta = 0, tb = 0, tab = 0;
+                for (int u = x; u < xe; u++) {
+                  k3 += wa[u] * wb[u], sa3 += ra[u] * wb[u], sb3 += rb[u] * wa[u];
+                  ta += qa[u] * wb[u], tb += qb[u] * wa[u], tab += ra[u] * rb[u];
+                }
+                saa += ta, sbb += tb, sab += tab;
+              }
+            }
+            k = k3, sa = sa3, sb = sb3;
+          }
           if (k < 32) continue;
           i64 va = k * saa - sa * sa, vb = k * sbb - sb * sb, cv = k * sab - sa * sb;
           if (va <= 0 || vb <= 0) {
@@ -3902,7 +3955,7 @@ struct JModel : Model<f_DEC, LV> {
           // (|cv| / sqrt(va vb) >= 5/8)
           if ((u64)64 * (u64)(cv * cv) >= (u64)25 * (u64)(va * vb)) apart = false;
         }
-    mem_free(m), mem_free(ok);
+    mem_free(m), mem_free(ok), mem_free(wq), mem_free(ig);
     return apart && judged;
   }
   int tmp_pick(int& dx, int& dy) {

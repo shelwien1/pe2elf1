@@ -786,9 +786,10 @@ two web pages' sizes of a photograph take 68,629 and 35,328 bytes instead of 81,
 
 Where the image kept is of the image's frame but of another picture (unrelated photographs of
 one size), the compressor no longer searches it for a motion, a tone curve and a tile field
-(`JModel::tmp_far()`, by the ranks of the two images' means in cells of 16x16 pixels): eight
-photographs of 768x512 compress in 10.6 G instructions instead of 14.2 G (decompressing them
-takes 9.7 G), in the same bytes, as do the other sets above.
+(`JModel::tmp_far()`, by the ranks of the two images' means in cells of 16x16 pixels, their
+sums over the motions in 32-bit lanes and, where every cell is judged, over rectangles from
+sums from the corner): eight photographs of 768x512 compress in 10.5 G instructions instead of
+14.2 G (decompressing them takes 9.7 G), in the same bytes, as do the other sets above.
 
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
@@ -1097,158 +1098,153 @@ markers (and fill bytes before them, which libjpeg skips: version 27; and marker
 interval than the DRI declares, as mozjpeg writes a progressive image's with `-restart` in
 rows: version 52); blocks that end their zeros in ZRLs, as streaming and hardware encoders
 write them (a ZRL for each 16 zeros, then an EOB for any left, or always one: version 81);
-Motion JPEG frames,
-which leave out the standard Huffman tables (no DHT: pjpg takes them, as libjpeg-turbo
-does); images whose frame declares 0 lines, their height in a DNL
-segment after the first scan (a scanner's or a fax's: libjpeg-turbo rejects them; pjpg finds
-the DNL segment ahead). pjpg regenerates each image's scans from the coefficients and
-the side information it keeps (padding bits, end-of-band runs, bytes after the last scan)
-and recodes the image only if the regeneration equals the original. A progressive image
-whose last refinement scans are missing has its coefficients coded without the low bits no
-scan sent. An image inside another's APPn segments (an Exif or JFXX thumbnail) is coded as
-an image too, and the outer image's headers leave its bytes out; since version 47 one that
-its segment's end cuts short too, recoded as an image cut short there; since version 62 one
-that goes on in the APP11 segments after its own (a C2PA manifest's thumbnail: a JUMBF box
-split over segments as JPEG XT embeds one, each segment repeating the box's header) is
-gathered from them and recoded whole: a 3840x2160 photograph with a C2PA manifest whose
-1024x576 thumbnail (118,980 bytes) spans two segments takes 5,730,316 bytes instead of
-5,821,917 (the photograph alone 5,713,276, the thumbnail alone 86,524). Since version 63 an
-image in an XMP packet's base64 text (an APP1 segment's, the text right after `="` or `>`, in
-one line or in lines of one length and ending), going on in the Extended XMP's segments after
-(Google Camera's GImage:Data, the photograph before its lens blur; Photoshop's xmpGImg
-thumbnail) is recoded too, and its text written again from it: a 1152x864 photograph with its
-background blurred (104,069 bytes) holding the sharp one (193,601 bytes) so takes 168,463
-bytes instead of 246,216 (alone, 56,567 and 119,342). Since version 90 an image nested in a
-nested image (a thumbnail's own thumbnail) is recoded too, to 8 levels deep, though not one
-gathered from segments or in base64 text. An image the end of the
-file, or another image's start (its SOI), cuts short inside a scan (or right after one) is
-recoded up to the cut: its scans' MCUs
-that are whole are regenerated (an arithmetic-coded one's, since version 21, those decoded
-before its coder reached past the end), the bytes after them kept as they are, and the
-blocks no scan reached are not coded. A damaged image is recoded as cut short at the damage,
-or (since version 22) with gaps: each stretch of scan data from where it goes bad to the next
-restart marker (whose number says how many intervals it took) or to the scan's end kept as
-it is, the writer dropping its state there, and the rest regenerated; blocks every scan of
-their component skipped are not coded. Since version 23 a gap in a Huffman-coded scan
-without restart markers (sequential, or a progressive DC or AC first scan) may end inside
-it: the compressor takes each bit after the damage in turn as an MCU's start and decodes
-from there, the first from which the rest of the scan decodes is where the data resumes
-(the MCUs left counted from the scan's end), and the writer resumes there with the DC
-predictions 0, as after a restart. Since version 24 a progressive AC refinement scan's gap
-may end inside it too: a block there decodes only with its band's history (which of its
-coefficients the scans before made nonzero, from the planes), and which block a bit would
-start is not known, so each start is a bit and a block (the 64 blocks after the damage, or
-the end of the blocks whose history a gap in a scan before broke), decoded from to the
-scan's next gap or its end. Since version 25 a gap in a scan with DC values resumes with
-the DC predictions the compressor finds across it (the median jump from the blocks above to
-those below, coded with the gap) rather than 0; the compressor takes the garbage MCUs at
-either end of a gap into it (a block whose AC sum is 3 times the greatest of the blocks
-above or more), and where a scan's data runs out MCUs short after damage that decoded
-without failing, finds the row and column where the MCUs went out of step (the rows' ends
-jump by the shift; the column from the DC values above and below) and starts a gap there.
+Motion JPEG frames, which leave out the standard Huffman tables (no DHT: pjpg takes them, as
+libjpeg-turbo does); images whose frame declares 0 lines, their height in a DNL segment after
+the first scan (a scanner's or a fax's: libjpeg-turbo rejects them; pjpg finds the DNL segment
+ahead). pjpg regenerates each image's scans from the coefficients and the side information it
+keeps (padding bits, end-of-band runs, bytes after the last scan) and recodes the image only
+if the regeneration equals the original. A progressive image whose last refinement scans are
+missing has its coefficients coded without the low bits no scan sent. An image inside
+another's APPn segments (an Exif or JFXX thumbnail) is coded as an image too, and the outer
+image's headers leave its bytes out; since version 47 one that its segment's end cuts short
+too, recoded as an image cut short there; since version 62 one that goes on in the APP11
+segments after its own (a C2PA manifest's thumbnail: a JUMBF box split over segments as JPEG
+XT embeds one, each segment repeating the box's header) is gathered from them and recoded
+whole: a 3840x2160 photograph with a C2PA manifest whose 1024x576 thumbnail (118,980 bytes)
+spans two segments takes 5,730,316 bytes instead of 5,821,917 (the photograph alone 5,713,276,
+the thumbnail alone 86,524). Since version 63 an image in an XMP packet's base64 text (an APP1
+segment's, the text right after `="` or `>`, in one line or in lines of one length and
+ending), going on in the Extended XMP's segments after (Google Camera's GImage:Data, the
+photograph before its lens blur; Photoshop's xmpGImg thumbnail) is recoded too, and its text
+written again from it: a 1152x864 photograph with its background blurred (104,069 bytes)
+holding the sharp one (193,601 bytes) so takes 168,463 bytes instead of 246,216 (alone, 56,567
+and 119,342). Since version 90 an image nested in a nested image (a thumbnail's own thumbnail)
+is recoded too, to 8 levels deep, though not one gathered from segments or in base64 text. An
+image the end of the file, or another image's start (its SOI), cuts short inside a scan (or
+right after one) is recoded up to the cut: its scans' MCUs that are whole are regenerated (an
+arithmetic-coded one's, since version 21, those decoded before its coder reached past the
+end), the bytes after them kept as they are, and the blocks no scan reached are not coded. A
+damaged image is recoded as cut short at the damage, or (since version 22) with gaps: each
+stretch of scan data from where it goes bad to the next restart marker (whose number says how
+many intervals it took) or to the scan's end kept as it is, the writer dropping its state
+there, and the rest regenerated; blocks every scan of their component skipped are not coded.
+Since version 23 a gap in a Huffman-coded scan without restart markers (sequential, or a
+progressive DC or AC first scan) may end inside it: the compressor takes each bit after the
+damage in turn as an MCU's start and decodes from there, the first from which the rest of the
+scan decodes is where the data resumes (the MCUs left counted from the scan's end), and the
+writer resumes there with the DC predictions 0, as after a restart. Since version 24 a
+progressive AC refinement scan's gap may end inside it too: a block there decodes only with
+its band's history (which of its coefficients the scans before made nonzero, from the planes),
+and which block a bit would start is not known, so each start is a bit and a block (the 64
+blocks after the damage, or the end of the blocks whose history a gap in a scan before broke),
+decoded from to the scan's next gap or its end. Since version 25 a gap in a scan with DC
+values resumes with the DC predictions the compressor finds across it (the median jump from
+the blocks above to those below, coded with the gap) rather than 0; the compressor takes the
+garbage MCUs at either end of a gap into it (a block whose AC sum is 3 times the greatest of
+the blocks above or more), and where a scan's data runs out MCUs short after damage that
+decoded without failing, finds the row and column where the MCUs went out of step (the rows'
+ends jump by the shift; the column from the DC values above and below) and starts a gap there.
 A progressive AC first scan has no DC values: there the place is where its blocks stop
-agreeing with the image at their own places and agree with it d places on (with coefficients
-1 and 2, against the DC gradients; above them, their counts of values against the magnitudes
-the scans before gave the coefficients below), d from the data left over after the last
-block or the shift that agrees best; a refinement scan's is where the coefficients it makes
-nonzero stop agreeing in sign with the DC gradients. Being guesses, the compressor also
-parses the image without them and keeps them only if they leave at most 512 bytes more as
-they are.
-An SOI inside a scan's data with no marker after it (a byte damaged to FF before a D8) is
-the damage's data, not a second image, and the search for where the data resumes passes
-over such stray markers. Random bytes written over a scan hold markers that parse as segments
-after it, a bogus table or frame among them; the image is then cut short where its scan's
-data went bad (since version 105; it was taken as bytes whole).
-Lossless images (SOF3, Huffman-coded, 2 to 16 bits,
-any predictor, point transform and sampling, with or without restart markers; each component
-in one scan at most) have their samples coded by a model of their own, and are recoded up to
-the cut too (a raw file cut short). JPEG-LS images (T.87, lossless or near-lossless: 2 to 16
-bits, 1 to 4 components, by components, lines or samples, with or without preset parameters,
-with or without restart intervals since version 73, mapping tables and sizes past 65535 since
-version 76, CharLS's and T.87's of a MAXVAL below 2^P - 1) are recoded too: their scans decoded to the samples, which the same model codes, and written
-again as they were coded (T.87's way or CharLS's), and up to the cut or the damage (their whole lines) when cut short or damaged. A
-lossless image whose frame the next image has (a DICOM file's frames) is kept, and
-the next takes its samples, and those of the one kept before it, as context, where the
-compressor finds they predict it. A TIFF's JPEG strips or tiles, which leave their tables to the TIFF's JPEGTables
-(a tables-only stream), are recoded with them: the archive gives an image's quantization tables it does not define itself (GDAL's GeoTIFFs 1.3 to 2.6 %
-smaller than with none). Strips and tiles of one image continue each other: a part takes the
-row above its first from an earlier part (the compressor picks the one whose bottom row's
+agreeing with the image at their own places and agree with it d places on (with coefficients 1
+and 2, against the DC gradients; above them, their counts of values against the magnitudes the
+scans before gave the coefficients below), d from the data left over after the last block or
+the shift that agrees best; a refinement scan's is where the coefficients it makes nonzero
+stop agreeing in sign with the DC gradients. Being guesses, the compressor also parses the
+image without them and keeps them only if they leave at most 512 bytes more as they are. An
+SOI inside a scan's data with no marker after it (a byte damaged to FF before a D8) is the
+damage's data, not a second image, and the search for where the data resumes passes over such
+stray markers. Random bytes written over a scan hold markers that parse as segments after it,
+a bogus table or frame among them; the image is then cut short where its scan's data went bad
+(since version 105; it was taken as bytes whole). Lossless images (SOF3, Huffman-coded, 2 to
+16 bits, any predictor, point transform and sampling, with or without restart markers; each
+component in one scan at most) have their samples coded by a model of their own, and are
+recoded up to the cut too (a raw file cut short). JPEG-LS images (T.87, lossless or
+near-lossless: 2 to 16 bits, 1 to 4 components, by components, lines or samples, with or
+without preset parameters, with or without restart intervals since version 73, mapping tables
+and sizes past 65535 since version 76, CharLS's and T.87's of a MAXVAL below 2^P - 1) are
+recoded too: their scans decoded to the samples, which the same model codes, and written again
+as they were coded (T.87's way or CharLS's), and up to the cut or the damage (their whole
+lines) when cut short or damaged. A lossless image whose frame the next image has (a DICOM
+file's frames) is kept, and the next takes its samples, and those of the one kept before it,
+as context, where the compressor finds they predict it. A TIFF's JPEG strips or tiles, which
+leave their tables to the TIFF's JPEGTables (a tables-only stream), are recoded with them: the
+archive gives an image's quantization tables it does not define itself (GDAL's GeoTIFFs 1.3 to
+2.6 % smaller than with none). Strips and tiles of one image continue each other: a part takes
+the row above its first from an earlier part (the compressor picks the one whose bottom row's
 pixels best continue its first row's) and the column left of its first from the part before
 it, so that GDAL's default strips of 16 rows take 813,619 bytes instead of 883,799, its tiles
 of 256x256 814,983 instead of 828,827 (the image as one JPEG: 811,497). So do lossless strips
 and tiles (version 82: a DNG's): a lossless image takes the rows above its first from an
 earlier one (the compressor picks the one whose last rows best continue its first), and the
 samples left of its rows from the one before it, with the model's errors and residuals there.
-Motion JPEG's frames
-and a burst's photographs take the image before as context: where the next image has its
-frame, the compressor keeps an image, finds the motion to the next (in quarter pixels), and
-the model predicts that one's blocks from the kept one's pixels moved by it too (an AVI of 30
-frames of footage: 306,034 bytes instead of 315,763; made ones of 640x480, a still scene
-733,378 instead of 1,332,480, a pan 658,880 instead of 1,261,007; three photographs of
-3000x2000 a few pixels apart 877,949 instead of 1,255,046). The motion is searched within 256
-pixels (before, 32): a pan of 40 pixels a frame (six frames of 1280x720) takes 538,237 bytes
-instead of 888,323, two 3000x1800 crops of a photograph 120 pixels apart (a stereo pair's
-step, or a burst's) 1,561,522 instead of 2,055,304. A brighter or darker image (an exposure
-bracket's, a fade's) takes the image before as context too, the compressor's test allowing for
-the change, and (archive version 49) the model can take the kept pixels through a tone curve
-the compressor fits: crops of 896x700 at -1, 0 and +1 EV take 251,106 bytes instead of 377,013
-(alone 378,841), at -2 to +2 EV 343,669 instead of 577,412 (alone 580,659); brighter or
-darker and moved too, the motion is searched with the kept pixels matched to the image's mean
-and spread (an 800x600 crop moved 37 pixels at twice the light takes 49,820 bytes after the
-crop instead of 51,545; 76,810 alone). An image after the
-same scene at another quality (frames re-encoded at alternating quality, a photograph saved
-again) takes it as context through its pixels, requantized (version 49): six 1280x720 frames
-of a pan at quality 80, 85 and 90 in turn take 593,073 bytes instead of 928,061, a crop at
-quality 95 after it at 90 90,699 instead of 194,642. Since version 50 the kept image can move
-tile by tile: the compressor finds each 16x16 tile's motion (32 or 64 pixels square in an image
-of more than 4096 tiles), and the archive codes each against the median of its neighbours';
+Motion JPEG's frames and a burst's photographs take the image before as context: where the
+next image has its frame, the compressor keeps an image, finds the motion to the next (in
+quarter pixels), and the model predicts that one's blocks from the kept one's pixels moved by
+it too (an AVI of 30 frames of footage: 306,034 bytes instead of 315,763; made ones of
+640x480, a still scene 733,378 instead of 1,332,480, a pan 658,880 instead of 1,261,007; three
+photographs of 3000x2000 a few pixels apart 877,949 instead of 1,255,046). The motion is
+searched within 256 pixels (before, 32): a pan of 40 pixels a frame (six frames of 1280x720)
+takes 538,237 bytes instead of 888,323, two 3000x1800 crops of a photograph 120 pixels apart
+(a stereo pair's step, or a burst's) 1,561,522 instead of 2,055,304. A brighter or darker
+image (an exposure bracket's, a fade's) takes the image before as context too, the
+compressor's test allowing for the change, and (archive version 49) the model can take the
+kept pixels through a tone curve the compressor fits: crops of 896x700 at -1, 0 and +1 EV take
+251,106 bytes instead of 377,013 (alone 378,841), at -2 to +2 EV 343,669 instead of 577,412
+(alone 580,659); brighter or darker and moved too, the motion is searched with the kept pixels
+matched to the image's mean and spread (an 800x600 crop moved 37 pixels at twice the light
+takes 49,820 bytes after the crop instead of 51,545; 76,810 alone). An image after the same
+scene at another quality (frames re-encoded at alternating quality, a photograph saved again)
+takes it as context through its pixels, requantized (version 49): six 1280x720 frames of a pan
+at quality 80, 85 and 90 in turn take 593,073 bytes instead of 928,061, a crop at quality 95
+after it at 90 90,699 instead of 194,642. Since version 50 the kept image can move tile by
+tile: the compressor finds each 16x16 tile's motion (32 or 64 pixels square in an image of
+more than 4096 tiles), and the archive codes each against the median of its neighbours';
 seventeen clips of Xiph's test footage made motion JPEG (CIF at 30 frames, 720p at 12) take
-10,448,132 bytes instead of 11,956,448 (12.6 % less; a bus a camera follows 513,682 instead
-of 669,898, a talking head 297,500 instead of 349,603, a pan with trees passing near
-1,553,126 instead of 1,826,427), a 160x120 patch moving over a still photograph (30 frames of
-640x480) 153,660 instead of 194,212. Since then a stereo pair's views, whose near things
-move more than far ones, take the tiles' motion where the tiles fit far better than one
-motion and the AC coefficients' differences take under 19/20 their bits (before, 4/5):
-views 1 and 5 of Middlebury's Wood1 scene (1372x1110, quality 90) take 251,278 bytes instead
-of 264,770 (alone 265,265), views 1 and 4 of its Art scene 412,322 instead of 427,532
-(alone 428,499). A screen or a chart (a plane that takes the match model) takes it only
-where its blocks' AC coefficients differ from it in under 17/20 the bits they differ from the
-block to their left or above, or from none: halves of a chart take 8,648 bytes instead of
-9,815, of a screenshot 42,726 instead of 45,504; less 3/4 of those bits of its blocks equal to
-the kept ones, which the kept blocks' flag copies (version 103): a chart drawn again with 80 %
-of its 64x64 tiles changed takes 28,001 bytes instead of 29,193, code with 80 % of its rows
-changed 51,652 instead of 53,110. An image after one of its shape
-but another size or form (a camera's preview after its photograph or before it, a picture
-saved again with other sampling), or inside it (its thumbnail), takes that one as context: the compressor keeps that
-one's pixels (a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no
-smaller than the other, 8 times at most), and the model predicts the image's blocks from
-them resampled to its size with one of four kernels (box, triangle, cubic, Lanczos-3: the
-compressor picks the one whose luma prediction is nearest). A 4096x3072 photograph with a
-preview of 1638x1228 after it takes 916,209 bytes instead of 1,079,632 (the preview 47,236
-instead of 210,659), with the preview before it 959,375 instead of 1,090,271 (the
-photograph 15 % smaller); with a 640x480 preview after it 880,003 instead of 917,389; a
-picture saved twice (4:2:0, then 4:4:4 progressive) 75,281 instead of 114,414; where one of
-the two is gray, the luma alone (a gray image's colour thumbnail). Since version 55 an image after
-itself turned or cut by jpegtran, which does so without decoding it (-rotate, -flip,
--transpose, -transverse, -crop, -trim), or recoded baseline or progressive, takes it as
-context turned to its frame, and cut to it where it is a crop (the compressor finds where): the
-corpus's A10 and its copy rotated 90 degrees take 624,433 bytes instead of 1,228,466 (A10
-twice 623,055), flipped 623,078 to 628,256, a 640x480 crop of it 620,099 instead of
-802,322, a 1000x750 photograph and its progressive copy 102,030 instead of
-103,406; an image kept for the next stays kept past a portrait photograph between two
-landscape ones (two crops of A10 8 and 4 pixels apart with another photograph between them:
-227,924 instead of 293,543). Since version 56 a gray copy of a colour image (jpegtran's
--grayscale, turned or cut too) takes that one's luma blocks as context in the same way: A10 and
-its gray copy rotated 90 degrees take 620,154 bytes instead of 925,769, a 600x400 crop of it
-617,474 instead of 680,199. Since version 57 a photograph's sizes one after another, as a web
-site's uploads hold them (WordPress's photo-1024x768.jpg, photo-150x150.jpg, ...,
-photo-768x576.jpg, photo-scaled.jpg, photo.jpg), each take the best of those before as
+10,448,132 bytes instead of 11,956,448 (12.6 % less; a bus a camera follows 513,682 instead of
+669,898, a talking head 297,500 instead of 349,603, a pan with trees passing near 1,553,126
+instead of 1,826,427), a 160x120 patch moving over a still photograph (30 frames of 640x480)
+153,660 instead of 194,212. Since then a stereo pair's views, whose near things move more than
+far ones, take the tiles' motion where the tiles fit far better than one motion and the AC
+coefficients' differences take under 19/20 their bits (before, 4/5): views 1 and 5 of
+Middlebury's Wood1 scene (1372x1110, quality 90) take 251,278 bytes instead of 264,770 (alone
+265,265), views 1 and 4 of its Art scene 412,322 instead of 427,532 (alone 428,499). A screen
+or a chart (a plane that takes the match model) takes it only where its blocks' AC
+coefficients differ from it in under 17/20 the bits they differ from the block to their left
+or above, or from none: halves of a chart take 8,648 bytes instead of 9,815, of a screenshot
+42,726 instead of 45,504; less 3/4 of those bits of its blocks equal to the kept ones, which
+the kept blocks' flag copies (version 103): a chart drawn again with 80 % of its 64x64 tiles
+changed takes 28,001 bytes instead of 29,193, code with 80 % of its rows changed 51,652
+instead of 53,110. An image after one of its shape but another size or form (a camera's
+preview after its photograph or before it, a picture saved again with other sampling), or
+inside it (its thumbnail), takes that one as context: the compressor keeps that one's pixels
+(a larger one reduced by its DCT, as libjpeg's scaled decoding does, to no smaller than the
+other, 8 times at most), and the model predicts the image's blocks from them resampled to its
+size with one of four kernels (box, triangle, cubic, Lanczos-3: the compressor picks the one
+whose luma prediction is nearest). A 4096x3072 photograph with a preview of 1638x1228 after it
+takes 916,209 bytes instead of 1,079,632 (the preview 47,236 instead of 210,659), with the
+preview before it 959,375 instead of 1,090,271 (the photograph 15 % smaller); with a 640x480
+preview after it 880,003 instead of 917,389; a picture saved twice (4:2:0, then 4:4:4
+progressive) 75,281 instead of 114,414; where one of the two is gray, the luma alone (a gray
+image's colour thumbnail). Since version 55 an image after itself turned or cut by jpegtran,
+which does so without decoding it (-rotate, -flip, -transpose, -transverse, -crop, -trim), or
+recoded baseline or progressive, takes it as context turned to its frame, and cut to it where
+it is a crop (the compressor finds where): the corpus's A10 and its copy rotated 90 degrees
+take 624,433 bytes instead of 1,228,466 (A10 twice 623,055), flipped 623,078 to 628,256, a
+640x480 crop of it 620,099 instead of 802,322, a 1000x750 photograph and its progressive copy
+102,030 instead of 103,406; an image kept for the next stays kept past a portrait photograph
+between two landscape ones (two crops of A10 8 and 4 pixels apart with another photograph
+between them: 227,924 instead of 293,543). Since version 56 a gray copy of a colour image
+(jpegtran's -grayscale, turned or cut too) takes that one's luma blocks as context in the same
+way: A10 and its gray copy rotated 90 degrees take 620,154 bytes instead of 925,769, a 600x400
+crop of it 617,474 instead of 680,199. Since version 57 a photograph's sizes one after
+another, as a web site's uploads hold them (WordPress's photo-1024x768.jpg, photo-150x150.jpg,
+..., photo-768x576.jpg, photo-scaled.jpg, photo.jpg), each take the best of those before as
 context, a larger one reduced rather than a smaller enlarged: a 4096x3072 photograph's eight
 take 1,174,943 bytes instead of 1,390,274 (1,724,153 alone). Since version 58 a thumbnail cut
-to other sides (WordPress's 150x150 square, WooCommerce's 300x300, a theme's 1200x675) takes
-a rectangle of the image kept, resampled: a 3000x2000 photograph's ten sizes, three of them
-cut, take 804,898 bytes instead of 897,966. Since version 59 a photograph's square thumbnail
-coded before its sizes (WordPress's order for one below 1024 wide: photo-150x150.jpg,
+to other sides (WordPress's 150x150 square, WooCommerce's 300x300, a theme's 1200x675) takes a
+rectangle of the image kept, resampled: a 3000x2000 photograph's ten sizes, three of them cut,
+take 804,898 bytes instead of 897,966. Since version 59 a photograph's square thumbnail coded
+before its sizes (WordPress's order for one below 1024 wide: photo-150x150.jpg,
 photo-300x225.jpg, ..., photo.jpg) is the centre of a rectangle each takes: an 800x600
 photograph's four take 180,786 bytes instead of 182,587, a 600x800 one's 95,671 instead of
 97,935; and the compressor tells another photograph's image kept from the photograph's by
@@ -1261,78 +1257,78 @@ so: A10 with a 288x216 gain map, the log of its highlights, takes 169,024 bytes 
 173,449 (the map 6,538 instead of 10,963; 11,103 alone). Since version 65 an image whose
 coefficients are those of the image kept exactly (the same image again, a copy whose metadata
 alone changed, a still clip's frame, jpegtran's copy turned, flipped or cut on the block grid)
-is copied rather than coded, in the time of a comparison: A10 twice takes 614,036 bytes instead
-of 623,055 (613,986 alone) and half the time, with its copy rotated 90 degrees 614,016 instead
-of 624,433, a clip of a still photograph's 30 frames 33,634 instead of 41,425, decompressed 16
-times as fast. Copies of a photograph at
-other qualities one after another keep the finest of them as context for those after it,
-rather than the last (no change in the archive's format): the corpus's copies of A10 (twice,
-CMYK, quality 95 4:4:4, progressive 4:4:4, cut, quality 90 4:2:0), a text and a 4096x3072
-enlargement take 1,599,046 bytes instead of version 59's 2,097,168. An image stored on its side,
-its EXIF orientation 5 to 8 (a camera's portrait photograph), is coded transposed, as it is
-shown: the model's contexts favour upright content (version 19). A damaged image, whose scan decodes to what does not
+is copied rather than coded, in the time of a comparison: A10 twice takes 614,036 bytes
+instead of 623,055 (613,986 alone) and half the time, with its copy rotated 90 degrees 614,016
+instead of 624,433, a clip of a still photograph's 30 frames 33,634 instead of 41,425,
+decompressed 16 times as fast. Copies of a photograph at other qualities one after another
+keep the finest of them as context for those after it, rather than the last (no change in the
+archive's format): the corpus's copies of A10 (twice, CMYK, quality 95 4:4:4, progressive
+4:4:4, cut, quality 90 4:2:0), a text and a 4096x3072 enlargement take 1,599,046 bytes instead
+of version 59's 2,097,168. An image stored on its side, its EXIF orientation 5 to 8 (a
+camera's portrait photograph), is coded transposed, as it is shown: the model's contexts
+favour upright content (version 19). A damaged image, whose scan decodes to what does not
 write it again (a run past the end of a block, a code the table lacks) or runs into the next
-marker early, is recoded as if the file were cut short where the damage is, the rest of it
-raw bytes (no change in the archive's format): 180 damaged copies of the corpus's images (a bit flipped, 16 bytes zeroed, 5
-inserted or 7 deleted, at random) take 52,023,769 bytes instead of 57,348,105. Images inside
-base64 or hex text (an email's attachments, a data URI in HTML, CSS or JSON, an XMP packet's
-thumbnail, an XML plist's data, an RTF document's pictures, a hex dump) are recoded too: where
-"/9j/" (FF D8 FF; the URL alphabet's "_9j_"; JSON's "\/9j\/"; hex's "ffd8ff" or "FFD8FF")
-starts text whose lines have one length (the last may be shorter), one ending (LF, CR LF, CR,
-XML's "&#xA;" or "&#10;", a string's "\n" or "\r\n") and one indent, and the text is what base64 (padded or not) or hex writes from
-its bytes, the bytes are coded in its place, the images in them as images and the rest raw,
-and the decompressor writes the text from them (an email with two photographs attached:
-97,521 bytes instead of 130,768, the photographs themselves 97,292; one with a 1.8 MB
-photograph 916,272 instead of 1,752,563; an RTF picture 9,899 instead of 18,578). Text cut
-short or damaged is recoded up to there, its image as one cut short. Since version 53 so is
-ASCII85 text (PostScript's and PDF's ASCII85Decode: ReportLab's PDFs and cairo's PostScript
-keep their JPEG pictures so): where "s4I" and two digits more (FF D8 FF) start text of one
-line or of lines of one length (the first may start further on in its line, as after "<~"; LF,
-CR LF or CR; one indent), four zero bytes as 'z' or in digits, and the text is what ASCII85
-writes from its bytes: a ReportLab PDF with two photographs takes 736,990 bytes instead of
-1,011,700 (the photographs themselves 735,804), the PostScript pdftocairo makes of it 737,334
-instead of 1,015,685, an EPS of one 215,684-byte page 122,775 instead of 168,040. Since
-version 54 so is a C array's hex bytes ("0xff, 0xd8, ..." as xxd -i writes them, as embedded
-programs hold their pictures): each byte "0x" and two hex digits of one case, a
-comma and a space or not between two, lines of one count of bytes (the first may start further
-on, as where the image starts inside an array; LF, CR LF or CR, a space before or not; one
-indent), a comma after the last or not: xxd -i's array of a 165,608-byte photograph (1,021,311
-bytes) takes 121,886 bytes instead of 167,535. Deflate streams (ZIP entries, gzip files) are
-coded as bytes: recompressing them is left to tools made for it, run before pjpg. Any other
-block of base64 (64 characters or more of either alphabet) is read the same way (no change in
-the archive's format): the JPEG images anywhere in its bytes are recoded, the bytes around them raw, and a block without one,
-of 128 bytes or more, is coded as its bytes where an order-0 estimate finds them cheaper than
-its text: an email with a PDF of two photographs attached takes 632,786 bytes instead of
-1,001,236 (the PDF itself 632,720), a bundle of certificates 92,272 instead of 101,060,
-English text in base64 86,615 instead of 116,675. Photographs in separate texts
-(base64, hex, ASCII85 or C arrays: the same picture attached twice, a burst sent as attachments,
-a PDF's or a PostScript file's pictures) each take the one before as context, as in a raw file:
-the corpus's A10 twice in MIME base64 takes 623,088 bytes instead of 1,194,386 (once, 613,986),
-the ReportLab PDF above 632,696 instead of 736,990 (its two photographs one after the other,
-631,695). An ICC profile in an
-image's APP2 segments has its curves and its lookup tables' grids coded value by value, each
-as its difference from a prediction (version 28): a CMYK photograph with a 557,536-byte
-print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too) takes 447,190 bytes
-instead of 606,944, the profile 98,164 instead of 257,983; a photograph with the 3,024-byte
-sRGB2014 profile 105,557 instead of 107,115; 61 profiles of displays, cameras and printers,
-each in a small image, 3,427,732 bytes instead of 7,356,499. A profile that is one of eight
-that JPEG images often carry (Hewlett-Packard's sRGB IEC61966-2.1, Adobe RGB (1998), Apple's
-and Google's Display P3, Google's sRGB, GIMP's and Little CMS's built-in sRGB, the ICC's
-sRGB2014: `iccdict.inc`), or differs from one in a few bytes (a date, a rendering intent),
-costs a few bytes (version 30; Apple's Display P3 version 31): a photograph with HP's 3,144-byte profile takes 402,438 bytes instead of
-402,983 (402,431 without the profile), one with Adobe RGB 77,063 instead of 77,302 (77,056),
-a small image with HP's 493 instead of 1,067 (486). A profile's ID, where it is the MD5 of
-the profile (v4 profiles), is computed rather than coded (version 33): some 20 bytes less.
-For an input with any other profile, the match model starts with the eight (version 34):
-95 images with profiles 5,091 bytes smaller in all, HP's profile cut short 551 bytes
-instead of 2,491. A 16-bit grid after one of its shape and kind (a rendering intent's after
-another's) is predicted by each predictor plus the residual it leaves at that one's point too,
-and is that one's bytes where it is that one exactly (version 61): the 61 profiles 3,360,994
-bytes instead of version 60's 3,418,909, the CMYK photograph 440,843 instead of 442,767.
-Anything else
-(hierarchical images, images of more than 2^24 blocks, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a component in two scans,
-JPEG-LS ones subsampled, images cut short
-elsewhere, text inside an image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
+marker early, is recoded as if the file were cut short where the damage is, the rest of it raw
+bytes (no change in the archive's format): 180 damaged copies of the corpus's images (a bit
+flipped, 16 bytes zeroed, 5 inserted or 7 deleted, at random) take 52,023,769 bytes instead of
+57,348,105. Images inside base64 or hex text (an email's attachments, a data URI in HTML, CSS
+or JSON, an XMP packet's thumbnail, an XML plist's data, an RTF document's pictures, a hex
+dump) are recoded too: where "/9j/" (FF D8 FF; the URL alphabet's "_9j_"; JSON's "\/9j\/";
+hex's "ffd8ff" or "FFD8FF") starts text whose lines have one length (the last may be shorter),
+one ending (LF, CR LF, CR, XML's "&#xA;" or "&#10;", a string's "\n" or "\r\n") and one
+indent, and the text is what base64 (padded or not) or hex writes from its bytes, the bytes
+are coded in its place, the images in them as images and the rest raw, and the decompressor
+writes the text from them (an email with two photographs attached: 97,521 bytes instead of
+130,768, the photographs themselves 97,292; one with a 1.8 MB photograph 916,272 instead of
+1,752,563; an RTF picture 9,899 instead of 18,578). Text cut short or damaged is recoded up to
+there, its image as one cut short. Since version 53 so is ASCII85 text (PostScript's and PDF's
+ASCII85Decode: ReportLab's PDFs and cairo's PostScript keep their JPEG pictures so): where
+"s4I" and two digits more (FF D8 FF) start text of one line or of lines of one length (the
+first may start further on in its line, as after "<~"; LF, CR LF or CR; one indent), four zero
+bytes as 'z' or in digits, and the text is what ASCII85 writes from its bytes: a ReportLab PDF
+with two photographs takes 736,990 bytes instead of 1,011,700 (the photographs themselves
+735,804), the PostScript pdftocairo makes of it 737,334 instead of 1,015,685, an EPS of one
+215,684-byte page 122,775 instead of 168,040. Since version 54 so is a C array's hex bytes
+("0xff, 0xd8, ..." as xxd -i writes them, as embedded programs hold their pictures): each byte
+"0x" and two hex digits of one case, a comma and a space or not between two, lines of one
+count of bytes (the first may start further on, as where the image starts inside an array; LF,
+CR LF or CR, a space before or not; one indent), a comma after the last or not: xxd -i's array
+of a 165,608-byte photograph (1,021,311 bytes) takes 121,886 bytes instead of 167,535. Deflate
+streams (ZIP entries, gzip files) are coded as bytes: recompressing them is left to tools made
+for it, run before pjpg. Any other block of base64 (64 characters or more of either alphabet)
+is read the same way (no change in the archive's format): the JPEG images anywhere in its
+bytes are recoded, the bytes around them raw, and a block without one, of 128 bytes or more,
+is coded as its bytes where an order-0 estimate finds them cheaper than its text: an email
+with a PDF of two photographs attached takes 632,786 bytes instead of 1,001,236 (the PDF
+itself 632,720), a bundle of certificates 92,272 instead of 101,060, English text in base64
+86,615 instead of 116,675. Photographs in separate texts (base64, hex, ASCII85 or C arrays:
+the same picture attached twice, a burst sent as attachments, a PDF's or a PostScript file's
+pictures) each take the one before as context, as in a raw file: the corpus's A10 twice in
+MIME base64 takes 623,088 bytes instead of 1,194,386 (once, 613,986), the ReportLab PDF above
+632,696 instead of 736,990 (its two photographs one after the other, 631,695). An ICC profile
+in an image's APP2 segments has its curves and its lookup tables' grids coded value by value,
+each as its difference from a prediction (version 28): a CMYK photograph with a 557,536-byte
+print profile (lut16 and lut8 transforms; v4 profiles' lutAtoB and lutBtoA too) takes 447,190
+bytes instead of 606,944, the profile 98,164 instead of 257,983; a photograph with the
+3,024-byte sRGB2014 profile 105,557 instead of 107,115; 61 profiles of displays, cameras and
+printers, each in a small image, 3,427,732 bytes instead of 7,356,499. A profile that is one
+of eight that JPEG images often carry (Hewlett-Packard's sRGB IEC61966-2.1, Adobe RGB (1998),
+Apple's and Google's Display P3, Google's sRGB, GIMP's and Little CMS's built-in sRGB, the
+ICC's sRGB2014: `iccdict.inc`), or differs from one in a few bytes (a date, a rendering
+intent), costs a few bytes (version 30; Apple's Display P3 version 31): a photograph with HP's
+3,144-byte profile takes 402,438 bytes instead of 402,983 (402,431 without the profile), one
+with Adobe RGB 77,063 instead of 77,302 (77,056), a small image with HP's 493 instead of 1,067
+(486). A profile's ID, where it is the MD5 of the profile (v4 profiles), is computed rather
+than coded (version 33): some 20 bytes less. For an input with any other profile, the match
+model starts with the eight (version 34): 95 images with profiles 5,091 bytes smaller in all,
+HP's profile cut short 551 bytes instead of 2,491. A 16-bit grid after one of its shape and
+kind (a rendering intent's after another's) is predicted by each predictor plus the residual
+it leaves at that one's point too, and is that one's bytes where it is that one exactly
+(version 61): the 61 profiles 3,360,994 bytes instead of version 60's 3,418,909, the CMYK
+photograph 440,843 instead of 442,767. Anything else (hierarchical images, images of more than
+2^24 blocks, DNL ones cut before their DNL segment, lossless ones arithmetic-coded or with a
+component in two scans, JPEG-LS ones subsampled, images cut short elsewhere, text inside an
+image's headers, images it cannot reproduce) goes through the byte model as raw bytes, as does
 everything around the images.
 
 ## Archive format
