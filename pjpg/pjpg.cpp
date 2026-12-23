@@ -397,8 +397,8 @@ static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbo
 // compressing: the input's long repeats as copies (version 104,
 // pj_dedup()), where it has any, in kLevelDup's frame (coro.inc) before the
 // archive of the rest, which compress1() makes
-static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
-                    Buf<u8>* raw) {
+static int compress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole,
+                        Stats& st, Buf<u8>* raw) {
   Buf<PjCopy> cp;
   cp.Init();
   pj_dedup(in.p, in.size(), cp);
@@ -423,6 +423,120 @@ static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbos
     if (!raw && out.size() > in.size() + kStoredExtra) pj_store(in.p, in.size(), out);
   }
   rest.Quit(), arc.Quit(), cp.Quit();
+  return rc;
+}
+
+// (version 115) the table of SQLite databases' chains (kLevelSql's,
+// coro.inc) into t; read back from the n bytes at p (for an input of want
+// bytes), checked as pj_sql_back() needs: false where it is not one
+static void sql_table(const Buf<PjSqlDb>& db, const Buf<PjChain>& ch, const Buf<u32>& pg, Buf<u8>& t) {
+  put_vu(t, db.size());
+  u64 end = 0;
+  for (const PjSqlDb& d : db) {
+    int lg = 0;
+    while ((512u << lg) < d.ps) lg++;
+    put_vu(t, d.base - end), put_vu(t, (u64)lg), put_vu(t, d.ps - d.us), put_vu(t, d.np), put_vu(t, d.c1 - d.c0);
+    u64 at = d.base, nx = 2;
+    for (size_t c = d.c0; c < d.c1; c++) {
+      const PjChain& e = ch[c];
+      put_vu(t, c == d.c0 ? e.at - d.base : e.at - at - 4), put_vu(t, e.len - 1), at = e.at;
+      for (size_t j = 0; j < e.n;) {
+        const u64 a = pg[e.k + j];
+        size_t l = 1;
+        while (j + l < e.n && pg[e.k + j + l] == a + l) l++;
+        put_vu(t, a >= nx ? 2 * (a - nx) : 2 * (nx - a) - 1), put_vu(t, l - 1);
+        nx = a + l, j += l;
+      }
+    }
+    end = d.base + d.np * d.ps;
+  }
+}
+static bool sql_untable(const u8* p, size_t n, u64 want, Buf<PjSqlDb>& db, Buf<PjChain>& ch, Buf<u32>& pg) {
+  size_t q = 0;
+  u64 nd;
+  if (!get_vu(p, q, n, nd) || nd < 1 || nd > n) return false;
+  Buf<u8> own;  // (by page: a chain's)
+  own.Init();
+  u64 end = 0;
+  bool ok = true;
+  for (u64 i = 0; ok && i < nd; i++) {
+    u64 gap, lg, rs, np, nc;
+    ok = get_vu(p, q, n, gap) && get_vu(p, q, n, lg) && get_vu(p, q, n, rs) && get_vu(p, q, n, np) &&
+         get_vu(p, q, n, nc) && gap <= want - end && lg <= 7 && rs <= (512u << lg) - 480 && np >= 2 &&
+         np <= 0xFFFFFFFFu && np <= (want - end - gap) / (512u << lg) && nc >= 1 && nc <= n - q;
+    if (!ok) break;
+    const u32 ps = 512u << lg, us = ps - (u32)rs;
+    const u64 base = end + gap, lim = base + np * ps;
+    own.clear(), own.resize((size_t)np + 1);
+    const size_t c0 = ch.size();
+    u64 at = base, nx = 2;
+    for (u64 c = 0; ok && c < nc; c++) {
+      u64 da, l1;
+      const u64 from = c == 0 ? base : at + 4;
+      ok = get_vu(p, q, n, da) && get_vu(p, q, n, l1) && da < lim - from && l1 < (u64)(us - 4) * np;
+      if (!ok) break;
+      const u64 a = from + da, len = l1 + 1, m = (len + us - 5) / (us - 4);
+      ok = (a - base) % ps + 4 <= us;
+      ch.push_back(PjChain{a, len, pg.size(), (size_t)m});
+      for (u64 j = 0; ok && j < m;) {
+        u64 dv, r1;
+        ok = get_vu(p, q, n, dv) && get_vu(p, q, n, r1) && r1 < m - j && (dv & 1 ? (dv + 1) / 2 <= nx : dv / 2 <= np);
+        if (!ok) break;
+        const u64 s = dv & 1 ? nx - (dv + 1) / 2 : nx + dv / 2;
+        ok = s >= 2 && s <= np && r1 <= np - s;
+        for (u64 k = 0; ok && k <= r1; k++) {
+          const size_t z = (size_t)(s + k);
+          ok = !own[z], own[z] = 1, pg.push_back((u32)z);
+        }
+        nx = s + r1 + 1, j += r1 + 1;
+      }
+      at = a;
+    }
+    // (each chain's place on a page that is none's)
+    for (size_t c = c0; ok && c < ch.size(); c++) ok = !own[(size_t)((ch[c].at - base) / ps + 1)];
+    if (ok) db.push_back(PjSqlDb{base, np, ps, us, c0, ch.size()});
+    end = lim;
+  }
+  own.Quit();
+  return ok && q == n;
+}
+
+// compressing: SQLite databases' chains (version 115, pj_sql_find()), where
+// the input has any, in kLevelSql's frame (coro.inc) before the archive of
+// the input with their bytes after their cells' (pj_sql_rest()) and the
+// table after it, which compress_dup() makes
+static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
+                    Buf<u8>* raw) {
+  Buf<PjSqlDb> db;
+  Buf<PjChain> ch;
+  Buf<u32> pg;
+  db.Init(), ch.Init(), pg.Init();
+  pj_sql_find(in.p, in.size(), db, ch, pg);
+  if (ch.empty()) {
+    db.Quit(), ch.Quit(), pg.Quit();
+    return compress_dup(fn, in, out, verbose, nthr, whole, st, raw);
+  }
+  Buf<u8> rest, tab, arc;
+  rest.Init(), tab.Init(), arc.Init();
+  pj_sql_rest(in.p, in.size(), db, ch, pg, rest);
+  sql_table(db, ch, pg, tab);
+  rest.append(tab.p, tab.size());
+  const int rc = compress_dup(fn, rest, arc, verbose, nthr, whole, st, raw);
+  if (!rc) {
+    const u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelSql};
+    out.clear();
+    out.append(head, 6);
+    Crc32 cr;
+    cr.Init();
+    put_vu(out, tab.size()), put_vu(out, in.size()), put_le(out, cr.upd(0, in.p, in.size()), 4);
+    out.append(arc.p, arc.size());
+    if (verbose)
+      fprintf(stderr,
+              "  SQLite: %zu chains of %zu pages in %zu databases put after their cells (a table of %zu bytes)\n",
+              ch.size(), pg.size(), db.size(), tab.size());
+    if (!raw && out.size() > in.size() + kStoredExtra) pj_store(in.p, in.size(), out);
+  }
+  rest.Quit(), tab.Quit(), arc.Quit(), db.Quit(), ch.Quit(), pg.Quit();
   return rc;
 }
 
@@ -539,8 +653,8 @@ static int decompress2(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool ver
 // decompressing an archive: in kLevelDup's frame (version 104), the
 // archive after its table decompressed (decompress2()) and its copies put
 // in between
-static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
-                      const Buf<u8>* raw, const char* rawfn) {
+static int decompress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
+                          const Buf<u8>* raw, const char* rawfn) {
   const size_t n = in.size();
   if (n < 6 || memcmp(in.p, kMagic, 4) || in.p[4] < 104 || in.p[4] > kVersion || in.p[5] != kLevelDup)
     return decompress2(fn, in, out, verbose, nthr, st, raw, rawfn);
@@ -618,6 +732,54 @@ static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verb
     }
   }
   rest.Quit(), cp.Quit();
+  return rc;
+}
+
+// decompressing an archive: in kLevelSql's frame (version 115), the
+// archive after its lengths decompressed (decompress_dup()), and the input
+// made from the rest of its output and the table at its end (pj_sql_back())
+static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
+                      const Buf<u8>* raw, const char* rawfn) {
+  const size_t n = in.size();
+  if (n < 6 || memcmp(in.p, kMagic, 4) || in.p[4] < 115 || in.p[4] > kVersion || in.p[5] != kLevelSql)
+    return decompress_dup(fn, in, out, verbose, nthr, st, raw, rawfn);
+  size_t q = 6;
+  u64 tl = 0, want = 0;
+  if (!get_vu(in.p, q, n, tl) || !get_vu(in.p, q, n, want) || q + 4 > n || tl < 1) {
+    fprintf(stderr, "pjpg: %s: corrupt stream: a frame of SQLite databases that does not fit the archive\n", fn);
+    return 1;
+  }
+  const u32 crc = (u32)get_le(in.p + q, 4);
+  q += 4;
+  Buf<u8> arc, rest;
+  arc.Init(), rest.Init();
+  arc.append(in.p + q, n - q);
+  int rc = decompress_dup(fn, arc, rest, verbose, nthr, st, raw, rawfn);
+  arc.Quit();
+  if (!rc) {
+    Buf<PjSqlDb> db;
+    Buf<PjChain> ch;
+    Buf<u32> pg;
+    db.Init(), ch.Init(), pg.Init();
+    // (the input's length at most the rest's and 4 bytes of each page of
+    // a chain, all but its last holding 476 bytes at least, and 8 of each
+    // chain, 4 bytes of the table at least)
+    const size_t m = tl <= rest.size() ? rest.size() - (size_t)tl : 0;
+    if (tl > rest.size() || want > m + m / 64 + 2 * tl + 64 ||
+        !sql_untable(rest.p + m, (size_t)tl, want, db, ch, pg) || !pj_sql_back(rest.p, m, want, db, ch, pg, out)) {
+      fprintf(stderr, "pjpg: %s: corrupt stream: SQLite databases' chains that do not fit the input\n", fn);
+      rc = 1;
+    } else {
+      Crc32 cr;
+      cr.Init();
+      if (cr.upd(0, out.p, out.size()) != crc) {
+        fprintf(stderr, "pjpg: %s: corrupt stream: the output's CRC-32 is not the input's\n", fn);
+        rc = 1;
+      }
+    }
+    db.Quit(), ch.Quit(), pg.Quit();
+  }
+  rest.Quit();
   return rc;
 }
 

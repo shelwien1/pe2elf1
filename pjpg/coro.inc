@@ -428,6 +428,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // (of the texts' bytes, ts, if ctl(kCtlRefT), else of the output) and is one
 // a later image takes (PjCoro::ref_find()). Version 114 reads versions 100
 // to 113 too.
+// 115: an SQLite database's payloads that overflow their cells put after
+// their cells' bytes, the pages' numbers left out, before the input is
+// compressed (kLevelSql's frame, pj_sql_find()). Version 115 reads versions
+// 100 to 114 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -436,8 +440,8 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
 // 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
 // 107, 108's 100 to 108, 109's 100 to 109, 110's 100 to 110, 111's 100 to
-// 111, 112's 100 to 112, 113's 100 to 113).
-const u8 kVersion = 114, kVersionMin = 100;
+// 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114).
+const u8 kVersion = 115, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -555,6 +559,20 @@ const u8 kLevelBands = 0x20;
 // made without them (the numbers but the CRC in 7-bit groups, the low
 // first, the top bit of each byte set where another follows)
 const u8 kLevelDup = 0x10;
+// (version 115) the level byte of the frame of SQLite databases' chains
+// (pjpg.cpp): after the six bytes, the table's length T, the input's length
+// and its CRC-32 (4 bytes, little-endian), then the archive of the input
+// with the chains' bytes after their cells' (pj_sql_rest()) and the table
+// after it: the number of databases, then each one's distance from the end
+// of the one before (of the first, from the input's start), its page size
+// (as the power of 2 less 9), its bytes reserved on each page, its pages,
+// its chains; each chain's place (from the database's start, else from 4
+// bytes after the chain's before it), its length less 1, then its pages in
+// runs of consecutive numbers: each run's first's difference from the
+// number after the run before (the database's first run's, from 2) as 2v
+// or -2v-1, then the run's length less 1. Numbers in 7-bit groups, as
+// kLevelDup's.
+const u8 kLevelSql = 0x08;
 const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
 
 // whether the frame of the SOF payload s (l bytes, after its length) is
@@ -1087,6 +1105,252 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
       h = hash(i);
   }
   mem_free(bh), mem_free(tab), mem_free(flt), im.Quit();
+}
+
+// (version 115) SQLite databases: a payload that overflows its cell goes on
+// in a chain of overflow pages, each the number of the next (4 bytes,
+// big-endian; 0 in the last) and the payload's next bytes, so that a JPEG
+// image in a BLOB is cut every page, and its first bytes (in the cell, on a
+// page made later) usually follow the rest. Such a chain's bytes are put
+// after the cell's own (pj_sql_rest()), in place of the number of the
+// chain's first page, and the pages' numbers and their next pages' numbers
+// left out, before the input is compressed; the decompressor puts them back
+// (pj_sql_back()). A database: where its page 1 starts in the input (base),
+// its pages (np), its page size (ps) and the bytes of a page in use (us, ps
+// less those its header reserves), and its chains (the list's c0 to c1); a
+// chain: where the number of its first page is (at), its bytes (len), and
+// its pages' numbers (n of them, the list pg's from k on)
+struct PjSqlDb {
+  u64 base, np;
+  u32 ps, us;
+  size_t c0, c1;
+};
+struct PjChain {
+  u64 at, len;
+  size_t k, n;
+};
+const u8 kSqlMagic[16] = {'S', 'Q', 'L', 'i', 't', 'e', ' ', 'f', 'o', 'r', 'm', 'a', 't', ' ', '3', 0};
+inline u32 pj_be16(const u8* q) { return (u32)q[0] << 8 | q[1]; }
+inline u32 pj_be32(const u8* q) { return (u32)q[0] << 24 | (u32)q[1] << 16 | (u32)q[2] << 8 | q[3]; }
+// SQLite's number at p[i] (1 to 9 bytes, before e): false where it runs past e
+inline bool pj_sql_num(const u8* p, size_t& i, size_t e, u64& v) {
+  v = 0;
+  for (int k = 0; k < 9; k++) {
+    if (i >= e) return false;
+    const u8 c = p[i++];
+    if (k == 8) {
+      v = v << 8 | c;
+      return true;
+    }
+    v = v << 7 | (c & 127);
+    if (c < 128) return true;
+  }
+  return true;
+}
+// a chain's bytes on the k-th of its pages (U: a page's bytes in use)
+inline u64 pj_sql_on(u64 len, u64 U, u64 k) { return Min<u64>(U - 4, len - k * (U - 4)); }
+// The databases in the input of n bytes and their chains (version 115):
+// each where "SQLite format 3" and its NUL start a header SQLite writes (a
+// page size of 512 to 65536 bytes, a power of 2, at least 480 in use, the
+// payload fractions 64, 32 and 32), its pages those of the input after it
+// (or fewer, those its header says, where that is valid), the next looked
+// for after them. A chain: of a cell on a page of a b-tree that keeps
+// payloads (a table's leaf, an index's leaf or inner page), its payload
+// longer than SQLite keeps in a cell, its pages as many as the rest takes,
+// each in the database, not the cell's, nor a page of a chain taken before
+// it, nor one holding the number of one, nor twice in it, the last pointing
+// to none; and an index's only where it holds a JPEG image's start (FF D8
+// FF: an index's key, a text column's, is coded better where its pages are)
+inline void pj_sql_find(const u8* p, size_t n, Buf<PjSqlDb>& db, Buf<PjChain>& ch, Buf<u32>& pg) {
+  db.clear(), ch.clear(), pg.clear();
+  Buf<u32> own, seen;  // (by page: 1 a chain's, 2 holding a chain's first page's number; the walk that saw it last)
+  own.Init(), seen.Init();
+  u32 stamp = 0;
+  u64 walk = 0;  // (the pages the chains' walks went through: at most 4 times a database's pages and 1024)
+  for (size_t from = 0; from + 100 <= n;) {
+    const u8* q = (const u8*)memchr(p + from, 'S', n - 100 - from + 1);
+    if (!q) break;
+    const size_t base = (size_t)(q - p);
+    from = base + 1;
+    if (memcmp(q, kSqlMagic, 16)) continue;
+    const u32 v = pj_be16(q + 16), ps = v == 1 ? 65536 : v;
+    if (ps < 512 || (ps & (ps - 1)) || q[18] < 1 || q[18] > 2 || q[19] < 1 || q[19] > 2 || ps - q[20] < 480 ||
+        q[21] != 64 || q[22] != 32 || q[23] != 32)
+      continue;
+    const u32 U = ps - q[20];
+    u64 np = (n - base) / ps;
+    const u32 hn = pj_be32(q + 28);
+    if (hn && pj_be32(q + 24) == pj_be32(q + 92) && hn < np) np = hn;
+    if (np < 2 || np > 0xFFFFFFFFu) continue;
+    from = base + (size_t)np * ps;
+    own.clear(), own.resize((size_t)np + 1), seen.clear(), seen.resize((size_t)np + 1);
+    const size_t c0 = ch.size();
+    walk = 0;
+    const u64 M = (u64)(U - 12) * 32 / 255 - 23;
+    for (u64 x = 1; x <= np; x++) {
+      const size_t o = base + (size_t)(x - 1) * ps, h = o + (x == 1 ? 100 : 0);
+      const u8 t = p[h];
+      if ((t != 0x0D && t != 0x0A && t != 0x02) || own[x] == 1) continue;
+      const size_t hl = t == 2 ? 12 : 8, nc = pj_be16(p + h + 3), ca = h - o + hl + 2 * nc;
+      if (ca > U) continue;
+      const u64 X = t == 0x0D ? U - 35 : (u64)(U - 12) * 64 / 255 - 23;
+      const size_t cx = ch.size();  // (this page's chains, kept in order of their places)
+      for (size_t c = 0; c < nc; c++) {
+        const size_t co = pj_be16(p + h + hl + 2 * c);
+        if (co < ca || co >= U) continue;
+        size_t i = o + co + (t == 2 ? 4 : 0);
+        u64 P, id;
+        if (!pj_sql_num(p, i, o + U, P) || (t == 0x0D && !pj_sql_num(p, i, o + U, id)) || P <= X) continue;
+        const u64 K = M + (P - M) % (U - 4), L = K <= X ? K : M;
+        if (i + L + 4 > o + U || P - L > (U - 4) * np) continue;
+        const size_t at = i + (size_t)L;
+        const u64 len = P - L, m = (len + U - 5) / (U - 4);
+        // (where it goes among this page's chains: two not within 4 bytes)
+        size_t y = ch.size();
+        while (y > cx && ch[y - 1].at > at) y--;
+        if ((y > cx && ch[y - 1].at + 4 > at) || (y < ch.size() && at + 4 > ch[y].at)) continue;
+        int st = t == 0x0D ? 3 : 0;  // (FF D8 FF's bytes seen in a row)
+        auto scan = [&](const u8* b, size_t l) {
+          for (size_t j = 0; j < l && st < 3; j++) st = b[j] == (st == 1 ? 0xD8 : 0xFF) ? st + 1 : b[j] == 0xFF ? 1 : 0;
+        };
+        scan(p + i, (size_t)L);
+        const size_t k0 = pg.size();
+        u32 z = pj_be32(p + at);
+        bool ok = (walk += m) <= 4 * np + 1024;
+        ++stamp;
+        for (u64 k = 0; k < m && ok; k++) {
+          if (z < 2 || z > np || z == x || own[z] || seen[z] == stamp) {
+            ok = false;
+            break;
+          }
+          seen[z] = stamp, pg.push_back(z);
+          const u8* s = p + base + (size_t)(z - 1) * ps;
+          scan(s + 4, (size_t)pj_sql_on(len, U, k));
+          z = pj_be32(s);
+          if (k + 1 == m) ok = z == 0;
+        }
+        if (!ok || st < 3) {
+          pg.resize(k0);
+          continue;
+        }
+        for (size_t k = k0; k < pg.size(); k++) own[pg[k]] = 1;
+        own[x] = 2;
+        ch.push_back(PjChain{});
+        for (size_t w = ch.size() - 1; w > y; w--) ch[w] = ch[w - 1];
+        ch[y] = PjChain{(u64)at, len, k0, (size_t)m};
+      }
+    }
+    if (ch.size() > c0) db.push_back(PjSqlDb{(u64)base, np, ps, U, c0, ch.size()});
+  }
+  own.Quit(), seen.Quit();
+}
+// The input of n bytes as it is compressed (rest): each chain's bytes where
+// the number of its first page is, in its stead; the bytes of its pages
+// after the chain's (a reserved area, the last page's rest) where they are,
+// their numbers of the next page left out
+inline void pj_sql_rest(const u8* p, size_t n, const Buf<PjSqlDb>& db, const Buf<PjChain>& ch, const Buf<u32>& pg,
+                        Buf<u8>& rest) {
+  rest.clear();
+  rest.reserve(n);
+  Buf<u64> on;  // (by page: 1 + its chain's index << 32 | its place in the chain, of a chain's page)
+  on.Init();
+  size_t r = 0;
+  for (const PjSqlDb& d : db) {
+    on.clear(), on.resize((size_t)d.np + 1);
+    for (size_t c = d.c0; c < d.c1; c++)
+      for (size_t k = 0; k < ch[c].n; k++) on[pg[ch[c].k + k]] = (u64)(c - d.c0 + 1) << 32 | k;
+    size_t c = d.c0;
+    for (u64 x = 1; x <= d.np; x++) {
+      const size_t s = (size_t)(d.base + (x - 1) * d.ps);
+      if (on[x]) {
+        const PjChain& e = ch[d.c0 + (size_t)(on[x] >> 32) - 1];
+        rest.append(p + r, s - r), r = s + 4 + (size_t)pj_sql_on(e.len, d.us, on[x] & 0xFFFFFFFFu);
+        continue;
+      }
+      for (; c < d.c1 && ch[c].at < s + d.ps; c++) {
+        const PjChain& e = ch[c];
+        rest.append(p + r, (size_t)e.at - r), r = (size_t)e.at + 4;
+        for (size_t k = 0; k < e.n; k++)
+          rest.append(p + (size_t)(d.base + (pg[e.k + k] - 1) * (u64)d.ps) + 4, (size_t)pj_sql_on(e.len, d.us, k));
+      }
+    }
+  }
+  rest.append(p + r, n - r);
+  on.Quit();
+}
+// The input (want bytes) from rest's m bytes, as pj_sql_rest() made them,
+// into out, the databases and chains those the table said (checked there:
+// in order, each database's pages in the input, each chain's pages in its
+// database and none twice, its place on a page that is no chain's, inside
+// the page, the places in order 4 bytes apart at least); false where rest
+// is not of the length they take
+inline bool pj_sql_back(const u8* rest, size_t m, u64 want, const Buf<PjSqlDb>& db, const Buf<PjChain>& ch,
+                        const Buf<u32>& pg, Buf<u8>& out) {
+  u64 cut = 0;
+  for (const PjChain& e : ch) cut += 4 * (u64)e.n + 4;
+  if (cut > want || want - cut != m || (u64)(size_t)want != want) return false;
+  out.clear();
+  out.reserve((size_t)want);
+  Buf<u64> on, cs;  // (cs: by chain, where its bytes are in rest)
+  on.Init(), cs.Init();
+  cs.resize(ch.size());
+  size_t r = 0;
+  for (const PjSqlDb& d : db) {
+    on.clear(), on.resize((size_t)d.np + 1);
+    for (size_t c = d.c0; c < d.c1; c++)
+      for (size_t k = 0; k < ch[c].n; k++) on[pg[ch[c].k + k]] = (u64)(c - d.c0 + 1) << 32 | k;
+    // (where each chain's bytes are in rest: rest's place rr as the
+    // output's o goes past the pages)
+    size_t c = d.c0;
+    u64 o = d.base, rr = r + (d.base - (u64)out.size());
+    for (u64 x = 1; x <= d.np; x++) {
+      const u64 s = d.base + (x - 1) * d.ps;
+      if (on[x]) {
+        const PjChain& e = ch[d.c0 + (size_t)(on[x] >> 32) - 1];
+        rr += s - o, o = s + 4 + pj_sql_on(e.len, d.us, on[x] & 0xFFFFFFFFu);
+        continue;
+      }
+      for (; c < d.c1 && ch[c].at < s + d.ps; c++) rr += ch[c].at - o, cs[c] = rr, rr += ch[c].len, o = ch[c].at + 4;
+    }
+    // (the output)
+    c = d.c0;
+    u8 t[4];
+    auto put = [&](u64 a) {  // (rest's bytes up to the output's place a)
+      const size_t l = (size_t)(a - (u64)out.size());
+      if (l > m - r) return false;
+      out.append(rest + r, l), r += l;
+      return true;
+    };
+    for (u64 x = 1; x <= d.np; x++) {
+      const u64 s = d.base + (x - 1) * d.ps;
+      if (on[x]) {
+        const size_t ci = d.c0 + (size_t)(on[x] >> 32) - 1, k = (size_t)(on[x] & 0xFFFFFFFFu);
+        const PjChain& e = ch[ci];
+        const u32 z = k + 1 < e.n ? pg[e.k + k + 1] : 0;
+        const u64 l = pj_sql_on(e.len, d.us, k), a = cs[ci] + k * (u64)(d.us - 4);
+        if (!put(s) || a > m || l > m - a) {
+          on.Quit(), cs.Quit();
+          return false;
+        }
+        t[0] = (u8)(z >> 24), t[1] = (u8)(z >> 16), t[2] = (u8)(z >> 8), t[3] = (u8)z;
+        out.append(t, 4), out.append(rest + a, (size_t)l);
+        continue;
+      }
+      for (; c < d.c1 && ch[c].at < s + d.ps; c++) {
+        const PjChain& e = ch[c];
+        const u32 z = pg[e.k];
+        if (!put(e.at) || cs[c] != r || e.len > m - r) {
+          on.Quit(), cs.Quit();
+          return false;
+        }
+        t[0] = (u8)(z >> 24), t[1] = (u8)(z >> 16), t[2] = (u8)(z >> 8), t[3] = (u8)z;
+        out.append(t, 4), r += (size_t)e.len;
+      }
+    }
+  }
+  out.append(rest + r, m - r);
+  on.Quit(), cs.Quit();
+  return out.size() == want;
 }
 
 // CRC-32 (IEEE, reflected), a table made at start

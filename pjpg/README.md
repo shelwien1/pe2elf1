@@ -7,13 +7,16 @@ file's) with a context-mixing model of their DCT coefficients (of a lossless or 
 image's samples: camera raw files, medical images), and codes every other byte with a byte
 model (a base64 block's decoded bytes rather than its text); `pjpg d` restores the file bit
 for bit. Runs of 32 KB or more that repeat bytes before them (a file twice in a tar, a
-photograph sent again) are taken out first and restored as copies. An input of 8 MB or more is
-cut, where an image starts, into segments coded as archives of their own, in threads (on four
-CPUs, 3.3 times as fast; since version 111 an image may take an earlier one of the segments
-before it as context, which its segment's decompression waits for), and a colour image's
-chroma is coded in a thread of its own beside its luma (an 8 MP photograph in 0.8 of the
-time); with `-b` a large image's two halves are coded beside each other too (1.3 to 2 times as
-fast again on four CPUs, the archive 0.07 to 0.6 % larger).
+photograph sent again) are taken out first and restored as copies. Before that, an SQLite
+database's payloads that overflow their cells into pages of their own (an MBTiles file's map
+tiles, an app's thumbnails in BLOBs), which cut a JPEG image every page, are put together
+again, their pages' links left out (version 115). An input of 8 MB or more is cut, where an
+image starts, into segments coded as archives of their own, in threads (on four CPUs, 3.3
+times as fast; since version 111 an image may take an earlier one of the segments before it as
+context, which its segment's decompression waits for), and a colour image's chroma is coded in
+a thread of its own beside its luma (an 8 MP photograph in 0.8 of the time); with `-b` a large
+image's two halves are coded beside each other too (1.3 to 2 times as fast again on four CPUs,
+the archive 0.07 to 0.6 % larger).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -834,6 +837,32 @@ sets, the 615 small files, the 154 lossless ones, the 41 web-size sets and the s
 inputs. Version 114 reads versions 100 to 113 too, as they were made; version 113's refuses
 version 114's.
 
+Version 115 puts an SQLite database's payloads together again before the input is compressed.
+SQLite keeps a row (or an index's key) too long for a page's cell in a chain of overflow
+pages, each one's first 4 bytes the next one's number, so that a JPEG image in a BLOB is cut
+every page (4 KB by default), its first bytes, in the cell, usually on a page written after
+the others: pjpg coded nearly all of it as bytes. Now each chain's bytes are put after its
+cell's own, where the number of its first page was, and the pages' numbers left out, before
+the input is compressed (with a table of the chains after it: where each one's number was, its
+length, its pages); an index's chains only where they hold a JPEG image's start (an index of a
+text column's keys took 0.2 % more). The databases are found where "SQLite format 3" starts a
+header SQLite writes, the chains in the cells of their table and index pages, each checked to
+the end (its pages' numbers in the database, none twice nor another chain's, the last pointing
+to none). Twelve photographs (596,964 bytes, alone 301,029) in a database of 4 KB pages take
+304,997 bytes instead of 569,018, of 1 KB pages 301,270 instead of 573,420; an MBTiles file of
+409 map tiles of 256x256 (3,272,704 bytes; its tiles alone 1,687,127) 1,705,281 instead of
+2,045,655; databases of photographs with rows deleted and added since, with auto_vacuum
+546,062 instead of 1,036,411, without 669,281 instead of 932,121 (pages left by the rows
+deleted coded as bytes), in a WITHOUT ROWID table 275,601 instead of 506,548, in WAL mode
+172,077 instead of 318,168, of 512-byte pages 218,368 instead of 407,165, of 64 KB pages (most
+of the photographs in their cells) 224,720 instead of 260,312; a tar of three databases
+573,774 instead of 1,190,723. Text gains too: 13.8 MB of text in BLOBs takes 427,112 bytes
+instead of 803,510 (pages of 1 KB) and 428,075 instead of 710,252 (4 KB); PROJ's proj.db (9.1
+MB, two chains) 781,918 instead of 782,016. Inputs with no SQLite database take the same
+bytes: the 478 files of the round-trip sets, the 615 small files, the 154 lossless ones, the
+41 web-size sets and the segmented inputs. Version 115 reads versions 100 to 114 too, as they
+were made; version 114's refuses version 115's.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1381,7 +1410,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x72 0x03                       magic, format version 114, level 3 (0x43 with -r;
+"PJPG" 0x73 0x03                       magic, format version 115, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
@@ -1697,11 +1726,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x72 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x73 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x72 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x73 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1718,7 +1747,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x72 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x73 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1730,7 +1759,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x72 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x73 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1747,99 +1776,129 @@ range-coded:
                                        segmented, -r or stored); pjpg c stores the
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
+
+"PJPG" 0x73 0x08                       an archive of SQLite databases (version 115): an
+                                       input holding databases (where "SQLite format
+                                       3" and a NUL start a header SQLite writes)
+                                       whose payloads overflow their cells into chains
+                                       of pages, coded with each chain's bytes after
+                                       its cell's, in place of the number of its first
+                                       page, and its pages' numbers left out (of an
+                                       index's chain, only where it holds a JPEG
+                                       image's start)
+  T, the input's length                in 7-bit groups, as above
+  the input's CRC-32                   4 bytes, little-endian
+  the archive                          as made of the input so changed, the table of
+                                       T bytes after it (with copies, level 3,
+                                       segmented, -r or stored; pjpg c stores the
+                                       input instead as above)
+  the table                            the number of databases; each one's distance
+                                       from the end of the one before (the first's
+                                       from the input's start), its page size (the
+                                       power of 2 less 9), the bytes reserved at each
+                                       page's end, its pages, its chains; each
+                                       chain's place (from the database's start, else
+                                       from 4 bytes after the place of the chain
+                                       before it), its length less 1, then its pages
+                                       in runs of consecutive numbers: the run's
+                                       first's difference from the number after the
+                                       run before (the database's first run's, from
+                                       2) as 2v or -2v-1, the run's length less 1;
+                                       numbers in 7-bit groups
 ```
 
-`pjpg d` reads version 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101
-and 100 archives (version 101's archive made without `-b` is version 100's but for its version
-byte, version 104's without copies version 103's, version 105's, 106's, 107's and 108's
-without lossless images version 104's, 105's, 106's and 107's, version 110's without earlier
-images' parts version 109's, version 111's without segments version 110's, version 112's in
-which no image follows an image kept as pixels of its shape and larger version 111's, version
-113's in which no image's headers hold an Exif block with no TIFF structure version 112's, and
-version 114's with no image in a text taking an earlier image or taken by a later one, nor a
-text of HTTP chunks, version 113's) and no older: it names an older archive's version and
-stops; version 113's pjpg (commit 9f3842b) reads versions 100 to 113, version 112's (commit
-3d0c896) reads versions 100 to 112, version 111's (commit ae869f7) reads versions 100 to 111,
-version 110's (commit 7912044) versions 100 to 110, version 109's (commit 5374f39) versions
-100 to 109, version 108's (commit 652e571) versions 100 to 108, version 107's (commit 1067d3e)
-versions 100 to 107, version 106's (commit 4c15217) versions 100 to 106, version 105's (commit
-5f2c536) versions 100 to 105, version 104's (commit d0c5d02) versions 100 to 104, version
-103's (commit 34e3ea7) versions 100 to 103, version 102's (commit d00e4aa) versions 100 to
-102, version 101's (commit 4c07b59) versions 101 and 100, version 100's (commit 69f3faa)
-version 100, version 99's (commit 87469b6) version 99, version 98's (commit 897cb54) version
-98, version 97's (commit 8f74834) version 97, version 96's (commit 6190fc7) version 96,
-version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version
-93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's
-(commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit
-f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit
-2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c)
-version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version
-83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81,
-version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an
-archive it made without `-r` is version 78's but for its version byte), version 78's pjpg
-(commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's
-(commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit
-3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9)
-version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version
-70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit,
-arithmetic coding, shifted coefficients and nested images, and it has neither of the last two;
-version 2: before cut images; version 3: before lossless images; version 4: before Motion JPEG
-frames and a lossless image's rows, which it reads as the mosaic's rows; version 5: before an
-image's tables were given, whose images that do not define a table take 1s for it; version 6:
-before parts continued earlier ones; version 7: before images took the image before as
-context; version 8: before images took one of another size as context; version 9: before
-JPEG-LS images; version 10: before lossless images took the frame before as context; version
-11: before cut JPEG-LS images; version 12: before base64 and hex text; version 13: before
-segmented archives; version 14: before the second set of value contexts; version 15: before
-that set was tried only in planes quantized finely; version 16: before a sequence's frames
-were learnt by both sets; version 17: before near-lossless JPEG-LS images; version 18: before
-images were coded transposed; version 19: before DNL images; version 20: before cut
-arithmetic-coded images; version 21: before gaps; version 22: before gaps ended where the data
-resynchronises; version 23: before refinement scans' gaps did; version 24: before such a gap
-resumed with the DC predictions the image gives, rather than 0; version 25: before scan
-headers were named; version 26: before fill bytes before restart markers were recoded and
-16-bit quantization tables named; version 27: before ICC profiles' curves and tables were
-coded as differences; version 28: before the model's trained start; version 29: before known
-ICC profiles were coded against a dictionary of them; version 30: before Apple's Display P3
-was among them; version 31: before an input with XMP started the match model with XMP's
-boilerplate; version 32: before an ICC profile's ID was computed; version 33: before an input
-with an unknown profile started the match model with the known ones; version 34: before the
-lossless model predicted on the differences between components; version 35: before it
-corrected its prediction by the mean of its errors in its context; version 36: before its
-blend weighted its predictions by their errors at the samples around; version 37: before it
-took their errors at the components before at the pixel, and a mosaic's at its colour's row
-above; version 38: before it took two predictions more, from fits of the others; version 39:
-before a JPEG image's predictions' errors at the blocks around were taken; version 40: before
-they were scaled by the block's own; version 41: before the edges' and the DC's blends weighed
-their predictions by their errors' fourth powers; version 42: before an edge value's centre
-moved toward the blend, a DC value's to the fit's prediction, and the fits forgot at a rate by
-set; version 43: before a lossless residual's centre was the faster stacking fit's prediction,
-and a luma interior value's distance contexts took the fit's prediction; version 44: before
-the value families' and the fits' start was learnt again; version 45: before a mosaic's
-residual's centre moved a learnt fraction of the way to that fit's prediction; version 46:
-before a nested image that its segment's end cuts short was recoded; version 47: before an
-image of more than 2^22 blocks was; version 48: before an image took the one before of other
-quantization tables as context, or its pixels through a tone curve; version 49: before the
-image kept moved tile by tile; version 50: before a JPEG image's DC took the medians of its
-boundary pixels' predictions, a chroma DC's fit the luma's DC differences, and chroma contexts
-the luma at the chroma's resolution unscaled; version 51: before a scan's restart interval
-could be another than its DRI's; version 52: before ASCII85 text; version 53: before a C
-array's hex bytes; version 54: before an image kept was turned or cut to the next one's frame;
-version 55: before a gray image took the luma of a colour one kept before it; version 56:
-before an image of the kept one's shape that no transform gave its frame took that one's
-pixels; version 57: before an image of another shape took a rectangle of it; version 58:
-before that rectangle could be past its edges; version 59: before a part of 16 times the
-blocks of the one before started the fits' sums again; version 60: before an ICC profile's
-16-bit grid took the residuals of the grid before of its shape; version 61: before a nested
-image that goes on in the APP11 segments after its own was recoded; version 62: before an
-image in an XMP packet's base64 text was recoded; version 63: before an image kept, resampled,
-went through a tone curve; version 64: before an image whose coefficients are those of the
-image kept was copied; version 65: before a luma edge value's context took the two values
-before it on its edge; version 66: before an edge's count's contexts took the interior beside
-it, the side block's and the other component's counts; version 67: before an edge's count's
-and values' contexts took the interior's extent along the edge and an interior value's the
-block's orientation so far; version 68: before a DC's contexts took which side of its
-prediction the DCs around are).
+`pjpg d` reads version 115, 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102,
+101 and 100 archives (version 101's archive made without `-b` is version 100's but for its
+version byte, version 104's without copies version 103's, version 105's, 106's, 107's and
+108's without lossless images version 104's, 105's, 106's and 107's, version 110's without
+earlier images' parts version 109's, version 111's without segments version 110's, version
+112's in which no image follows an image kept as pixels of its shape and larger version 111's,
+version 113's in which no image's headers hold an Exif block with no TIFF structure version
+112's, and version 114's with no image in a text taking an earlier image or taken by a later
+one, nor a text of HTTP chunks, version 113's, and version 115's of an input with no SQLite
+database's chains version 114's) and no older: it names an older archive's version and stops;
+version 114's pjpg (commit f468aaa) reads versions 100 to 114, version 113's (commit 9f3842b)
+versions 100 to 113, version 112's (commit 3d0c896) reads versions 100 to 112, version 111's
+(commit ae869f7) reads versions 100 to 111, version 110's (commit 7912044) versions 100 to
+110, version 109's (commit 5374f39) versions 100 to 109, version 108's (commit 652e571)
+versions 100 to 108, version 107's (commit 1067d3e) versions 100 to 107, version 106's (commit
+4c15217) versions 100 to 106, version 105's (commit 5f2c536) versions 100 to 105, version
+104's (commit d0c5d02) versions 100 to 104, version 103's (commit 34e3ea7) versions 100 to
+103, version 102's (commit d00e4aa) versions 100 to 102, version 101's (commit 4c07b59)
+versions 101 and 100, version 100's (commit 69f3faa) version 100, version 99's (commit
+87469b6) version 99, version 98's (commit 897cb54) version 98, version 97's (commit 8f74834)
+version 97, version 96's (commit 6190fc7) version 96, version 95's (commit a0ce8f8) version
+95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93,
+version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version
+90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's
+(commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's
+(commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit
+b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1)
+version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version
+80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made without `-r` is
+version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78,
+version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version
+75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's
+(commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit
+110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit
+48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic coding, shifted
+coefficients and nested images, and it has neither of the last two; version 2: before cut
+images; version 3: before lossless images; version 4: before Motion JPEG frames and a lossless
+image's rows, which it reads as the mosaic's rows; version 5: before an image's tables were
+given, whose images that do not define a table take 1s for it; version 6: before parts
+continued earlier ones; version 7: before images took the image before as context; version 8:
+before images took one of another size as context; version 9: before JPEG-LS images; version
+10: before lossless images took the frame before as context; version 11: before cut JPEG-LS
+images; version 12: before base64 and hex text; version 13: before segmented archives; version
+14: before the second set of value contexts; version 15: before that set was tried only in
+planes quantized finely; version 16: before a sequence's frames were learnt by both sets;
+version 17: before near-lossless JPEG-LS images; version 18: before images were coded
+transposed; version 19: before DNL images; version 20: before cut arithmetic-coded images;
+version 21: before gaps; version 22: before gaps ended where the data resynchronises; version
+23: before refinement scans' gaps did; version 24: before such a gap resumed with the DC
+predictions the image gives, rather than 0; version 25: before scan headers were named;
+version 26: before fill bytes before restart markers were recoded and 16-bit quantization
+tables named; version 27: before ICC profiles' curves and tables were coded as differences;
+version 28: before the model's trained start; version 29: before known ICC profiles were coded
+against a dictionary of them; version 30: before Apple's Display P3 was among them; version
+31: before an input with XMP started the match model with XMP's boilerplate; version 32:
+before an ICC profile's ID was computed; version 33: before an input with an unknown profile
+started the match model with the known ones; version 34: before the lossless model predicted
+on the differences between components; version 35: before it corrected its prediction by the
+mean of its errors in its context; version 36: before its blend weighted its predictions by
+their errors at the samples around; version 37: before it took their errors at the components
+before at the pixel, and a mosaic's at its colour's row above; version 38: before it took two
+predictions more, from fits of the others; version 39: before a JPEG image's predictions'
+errors at the blocks around were taken; version 40: before they were scaled by the block's
+own; version 41: before the edges' and the DC's blends weighed their predictions by their
+errors' fourth powers; version 42: before an edge value's centre moved toward the blend, a DC
+value's to the fit's prediction, and the fits forgot at a rate by set; version 43: before a
+lossless residual's centre was the faster stacking fit's prediction, and a luma interior
+value's distance contexts took the fit's prediction; version 44: before the value families'
+and the fits' start was learnt again; version 45: before a mosaic's residual's centre moved a
+learnt fraction of the way to that fit's prediction; version 46: before a nested image that
+its segment's end cuts short was recoded; version 47: before an image of more than 2^22 blocks
+was; version 48: before an image took the one before of other quantization tables as context,
+or its pixels through a tone curve; version 49: before the image kept moved tile by tile;
+version 50: before a JPEG image's DC took the medians of its boundary pixels' predictions, a
+chroma DC's fit the luma's DC differences, and chroma contexts the luma at the chroma's
+resolution unscaled; version 51: before a scan's restart interval could be another than its
+DRI's; version 52: before ASCII85 text; version 53: before a C array's hex bytes; version 54:
+before an image kept was turned or cut to the next one's frame; version 55: before a gray
+image took the luma of a colour one kept before it; version 56: before an image of the kept
+one's shape that no transform gave its frame took that one's pixels; version 57: before an
+image of another shape took a rectangle of it; version 58: before that rectangle could be past
+its edges; version 59: before a part of 16 times the blocks of the one before started the
+fits' sums again; version 60: before an ICC profile's 16-bit grid took the residuals of the
+grid before of its shape; version 61: before a nested image that goes on in the APP11 segments
+after its own was recoded; version 62: before an image in an XMP packet's base64 text was
+recoded; version 63: before an image kept, resampled, went through a tone curve; version 64:
+before an image whose coefficients are those of the image kept was copied; version 65: before
+a luma edge value's context took the two values before it on its edge; version 66: before an
+edge's count's contexts took the interior beside it, the side block's and the other
+component's counts; version 67: before an edge's count's and values' contexts took the
+interior's extent along the edge and an interior value's the block's orientation so far;
+version 68: before a DC's contexts took which side of its prediction the DCs around are).
 
 One model state and one coder run through the whole archive (each segment's); every value the model codes is
 a function of what it coded before, so the decoder repeats the encoder's steps. Both start
