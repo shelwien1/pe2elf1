@@ -4677,12 +4677,24 @@ struct PjCoro : JModel<f_DEC, LV> {
   // that one's): the photograph at another quality, others between them;
   // or else one of other sizes whose picture is its (under kRefSize, as
   // before): the photograph at another size, its pixels kept (reduced 2^s
-  // times where it is 2^s times as large or more, to 8).
+  // times where it is 2^s times as large or more, to 8). Since version
+  // 111's (compressor only), among them too an image whose picture turned
+  // or mirrored as jpegtran turns it is this one's (the thumbnail turned
+  // back, thumb_turn(): under kRefNear), and one whose picture this one's
+  // is a part of, turned or not (crop_diff(): under kRefSize, among the
+  // latest kRefCrop), each where half as far as the nearest of its planes'
+  // sizes and nearer than the nearest of others; of these, and of one
+  // taken for its picture, its coefficients kept (kRefS 0) where the image
+  // is its copy turned or mirrored or a crop of it (of its components and
+  // sampling, kRefCoef blocks at most: ref_keep(), JModel::kt_usable_of()),
+  // as of the image before (version 55).
   static constexpr size_t kRefN = 1024, kRefLook = 256;
   static constexpr u64 kRefLen = (u64)1 << 28;
   static constexpr i64 kRefNear = 150, kRefFar = 100, kRefSize = 320;
   static constexpr int kRefSide = 64;
   static constexpr u64 kRefBlocks = 256;  // (an earlier image's blocks at most so many times the image's)
+  static constexpr u64 kRefCoef = (u64)1 << 20;  // (its blocks at most, kept as coefficients for a turned copy or a crop)
+  static constexpr size_t kRefCrop = 64;         // (a crop's looked for among the latest so many)
   static INLINE u64 ref_mix(u64 h, u64 v) {
     h = (h ^ v) * 0x9E3779B97F4A7C15ull;
     return h ^ h >> 29;
@@ -4776,12 +4788,17 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
   // the image of the n bytes at b made the kept part, if it may be
   // (ref_ok(): false if not), its coefficients (s -1) or its pixels reduced
-  // 2^s times (2^26 at most); the state its walk changes as it was
-  bool ref_keep(const u8* b, size_t n, int s) {
+  // 2^s times (2^26 at most); the state its walk changes as it was. With
+  // turn (compressing), its coefficients where they give this image's
+  // planes as a copy of them turned or mirrored or a crop of them
+  // (JModel::kt_usable_of(), kRefCoef blocks at most): s made -1; else as s
+  // says (-2: none, false)
+  bool ref_keep(const u8* b, size_t n, int& s, bool turn = false) {
     size_t len;
     u64 nb;
     bool ok = ref_begin(b, n, true, len, nb);
-    if (ok && s >= 0 && (s > 3 || (nb * 64 >> 2 * s) > ((u64)1 << 26))) ok = false;
+    if (ok && turn && nb <= kRefCoef && this->kt_usable_of(this->kt_of(ji, jp->cpl), this->kt_of(ji_sv, rp0->cpl))) s = -1;
+    if (ok && (s < -1 || (s >= 0 && (s > 3 || (nb * 64 >> 2 * s) > ((u64)1 << 26))))) ok = false;
     if (ok) this->kp_set(ji, jp->cpl, s < 0 ? 1 : 2, s < 0 ? 0 : s), ref_nb = nb;
     ref_end();
     return ok;
@@ -4893,30 +4910,62 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (ref_at(k).h == e.h) x = k;
     if (x < nr && this->kp_is(ji, jp->cpl)) return true;  // (the kept part already: kCtlSame)
     bool px = false;
+    // (compressor only: an image this one is a copy of turned or mirrored,
+    // one it is a crop of, turned or not)
+    size_t xt = nr, xc = nr;
     if (x == nr) {
       const i64 kd = kept_diff();
-      i64 bd = kRefNear, bs = kRefSize;
+      i64 bd = kRefNear, bs = kRefSize, bt = kRefNear, bc = kRefSize;
       size_t xs = nr;
       const bool big = e.X >= kRefSide && e.Y >= kRefSide;  // (a strip's thumbnail none)
+      i32 tu[8][256];  // (this image's thumbnail turned back by each transform, and its sides)
+      i64 tx[8], ty[8];
+      if (big)
+        for (int t = 0; t < 8; t++) thumb_turn(e.t, t, e.X, e.Y, tu[t], tx[t], ty[t]);
       for (size_t k = 0, l = 0; k < nr && l < kRefLook && kd >= kRefFar && big; k++) {
         const RefEnt& r = ref_at(k);
         l++;
         if (r.X < kRefSide || r.Y < kRefSide || r.nb > kRefBlocks * e.nb) continue;
         const i64 d = scene_diff(e.t, e.X, e.Y, r.t, r.X, r.Y);
+        // (a crop as it is, and turned (transposed) where it does not fit so
+        // or is of the other orientation: a portrait one of a landscape
+        // image)
+        const bool c0 = tx[0] <= r.X && ty[0] <= r.Y && (e.X < e.Y) == (r.X < r.Y);
+        if (r.nc == e.nc && r.nb <= kRefCoef)
+          for (int t = 0; t < 8; t++)
+            if (tx[t] <= r.X && ty[t] <= r.Y) {
+              const bool cr = l <= kRefCrop && (t ? (t & 1) && !c0 : true);
+              const i64 dt = t ? scene_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000, dc = cr ? crop_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000;
+              if (dt < bt && 2 * dt < kd) bt = dt, xt = k;
+              if (dc < bc && 2 * dc < kd) bc = dc, xc = k;
+            }
         if (2 * d >= kd) continue;
         if (r.sh == e.sh ? d < bd : d < bs) (r.sh == e.sh ? bd : bs) = d, (r.sh == e.sh ? x : xs) = k;
       }
+      if (xt != nr && (x != nr ? 2 * bt >= bd : xs != nr && bt >= bs)) xt = nr;
+      if (xc != nr && (x != nr ? 2 * bc >= bd : xs != nr && bc >= bs)) xc = nr;
       if (x == nr) x = xs, px = true;
     }
-    if (x == nr) return true;
-    const RefEnt& r = ref_at(x);
     int rs = -1;  // (its coefficients, or its pixels reduced 2^rs times)
-    if (px) {
-      rs = 0;
-      while (rs < 3 && ((u64)e.X << (rs + 1)) <= (u64)r.X && ((u64)e.Y << (rs + 1)) <= (u64)r.Y) rs++;
-      if ((r.nb * 64 >> 2 * rs) > ((u64)1 << 26)) return true;
+    bool kt = false;
+    for (int i = 0; i < 2 && !kt; i++) {  // (their coefficients where they give this image turned, mirrored or cut: else as below)
+      const size_t y = i ? xc : xt;
+      if (y == nr) continue;
+      const RefEnt& r = ref_at(y);
+      int s = -2;
+      if (ref_keep(args.whole + r.at, (size_t)r.len, s, true)) kt = true, x = y, px = false;
     }
-    if (!ref_keep(args.whole + r.at, (size_t)r.len, rs)) return true;
+    if (!kt) {
+      if (x == nr) return true;
+      const RefEnt& r = ref_at(x);
+      if (px) {
+        rs = 0;
+        while (rs < 3 && ((u64)e.X << (rs + 1)) <= (u64)r.X && ((u64)e.Y << (rs + 1)) <= (u64)r.Y) rs++;
+        if ((r.nb * 64 >> 2 * rs) > ((u64)1 << 26)) return true;
+      }
+      if (!ref_keep(args.whole + r.at, (size_t)r.len, rs, px && r.nc == e.nc)) return true;
+    }
+    const RefEnt& r = ref_at(x);
     this->ctl(kCtlPart, kPartRef);
     this->ctl(kCtlRefG, (i64)(e.at - r.at - r.len));
     this->ctl(kCtlRefL, (i64)r.len - 1);
@@ -5302,6 +5351,81 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     cu_tv = true;
     return cu_t;
+  }
+  // compressing: the thumbnail a (of an image x x y) as the picture turned
+  // back by transform t (JModel::kt_src()'s: bit 0 transposed, then bit 1
+  // mirrored left to right, bit 2 top to bottom) has it, into o (of an
+  // image X x Y)
+  static void thumb_turn(const i32* a, int t, i64 x, i64 y, i32* o, i64& X, i64& Y) {
+    for (int cy = 0; cy < 16; cy++)
+      for (int cx = 0; cx < 16; cx++) {
+        const int u = t & 2 ? 15 - cx : cx, v = t & 4 ? 15 - cy : cy;
+        o[t & 1 ? u * 16 + v : v * 16 + u] = a[cy * 16 + cx];
+      }
+    X = t & 1 ? y : x, Y = t & 1 ? x : y;
+  }
+  // compressing: how far thumbnail a (of an image x x y) is from b's (X x
+  // Y, larger) as a crop of it (as scene_diff(): over b's cells that the
+  // crop covers whole, 9 or more, a averaged over each), at the place
+  // nearest, across and down in steps of half a cell of b, where a is a
+  // third of b or more each way (1000 else)
+  static i64 crop_diff(const i32* a, i64 x, i64 y, const i32* b, i64 X, i64 Y) {
+    if (x <= 0 || y <= 0 || x > X || y > Y || 3 * x < X || 3 * y < Y || (x == X && y == Y)) return 1000;
+    i64 P[17][17];  // (a's sums over its cells left of i and above j)
+    for (int j = 0; j <= 16; j++)
+      for (int i = 0; i <= 16; i++) P[j][i] = i && j ? a[(j - 1) * 16 + i - 1] + P[j - 1][i] + P[j][i - 1] - P[j - 1][i - 1] : 0;
+    // (a's sum left of u and above v, in 1/256 of its cells, times 2^16)
+    auto S = [&](i64 u, i64 v) {
+      int i = (int)(u >> 8), j = (int)(v >> 8);
+      i64 fu = u & 255, fv = v & 255;
+      if (i >= 16) i = 15, fu = 256;
+      if (j >= 16) j = 15, fv = 256;
+      return P[j][i] * 65536 + fu * (P[j][i + 1] - P[j][i]) * 256 + fv * (P[j + 1][i] - P[j][i]) * 256 + fu * fv * (P[j + 1][i + 1] - P[j + 1][i] - P[j][i + 1] + P[j][i]);
+    };
+    const i64 nx = (X - x) * 32 / X, ny = (Y - y) * 32 / Y;
+    // (at the place (ox, oy) steps: over all the cells, or 16 of them
+    // spread over the crop, 4 down and 4 across)
+    auto diff = [&](i64 ox, i64 oy, bool all) {
+      const i64 px = nx ? ox * (X - x) / nx : 0, py = ny ? oy * (Y - y) / ny : 0;
+      // (the cells the crop covers whole: ci in [i0, i1), cj in [j0, j1))
+      const i64 i0 = (px * 16 + X - 1) / X, i1 = (px + x) * 16 / X, j0 = (py * 16 + Y - 1) / Y, j1 = (py + y) * 16 / Y;
+      if (i1 - i0 < 3 || j1 - j0 < 3) return (i64)1000;
+      i64 va[256], vb[256], ma = 0, mb = 0;
+      int n = 0;
+      const i64 si = all || i1 - i0 <= 4 ? 1 : 0, sj = all || j1 - j0 <= 4 ? 1 : 0;
+      for (int k = 0; k < (sj ? 16 : 4); k++) {
+        const i64 cj = sj ? j0 + k : j0 + (2 * k + 1) * (j1 - j0) / 8;
+        if (cj >= j1) break;
+        const i64 y0 = cj * Y / 16, y1 = (cj + 1) * Y / 16;
+        const i64 v0 = (y0 - py) * 4096 / y, v1 = (y1 - py) * 4096 / y;
+        for (int m = 0; m < (si ? 16 : 4); m++) {
+          const i64 ci = si ? i0 + m : i0 + (2 * m + 1) * (i1 - i0) / 8;
+          if (ci >= i1) break;
+          const i64 x0 = ci * X / 16, x1 = (ci + 1) * X / 16;
+          const i64 u0 = (x0 - px) * 4096 / x, u1 = (x1 - px) * 4096 / x, ar = (u1 - u0) * (v1 - v0);
+          if (ar <= 0) continue;
+          va[n] = (S(u1, v1) - S(u0, v1) - S(u1, v0) + S(u0, v0)) / ar, vb[n] = b[cj * 16 + ci], ma += va[n], mb += vb[n], n++;
+        }
+      }
+      if (n < 9) return (i64)1000;
+      ma /= n, mb /= n;
+      i64 d = 0, sp = 0;
+      for (int k = 0; k < n; k++) d += q_abs64(va[k] - vb[k]), sp += q_abs64(va[k] - ma) + q_abs64(vb[k] - mb);
+      return sp ? Min<i64>(d * 1000 / sp, 1000) : (d ? (i64)1000 : (i64)0);
+    };
+    // (the place nearest by 16 cells, a cell's steps apart; then the
+    // places half a cell around it by all)
+    i64 bc = 1000, bx = 0, by = 0;
+    for (i64 oy = 0; oy <= ny + 1; oy += 2)
+      for (i64 ox = 0; ox <= nx + 1; ox += 2) {
+        const i64 d = diff(Min(ox, nx), Min(oy, ny), false);
+        if (d < bc) bc = d, bx = Min(ox, nx), by = Min(oy, ny);
+      }
+    if (bc >= 1000) return 1000;
+    i64 best = 1000;
+    for (i64 oy = Max<i64>(by - 1, 0); oy <= Min(by + 1, ny); oy++)
+      for (i64 ox = Max<i64>(bx - 1, 0); ox <= Min(bx + 1, nx); ox++) best = Min(best, diff(ox, oy, true));
+    return best;
   }
   // compressing: how far thumbnails a (of an image x x y) and b (X x Y)
   // are from one picture, in 1/1000: their luma's differences over how far
@@ -6283,7 +6407,8 @@ struct PjCoro : JModel<f_DEC, LV> {
       refb.resize((size_t)L);
       if (B) whole_copy(P - g - L, (size_t)L, refb.data());
       else out_copy(P - g - L, (size_t)L, refb.data());
-      if (!ref_keep(refb.data(), refb.size(), (int)rs)) err_raise("corrupt stream: an earlier image that is none to keep");
+      int s = (int)rs;
+      if (!ref_keep(refb.data(), refb.size(), s)) err_raise("corrupt stream: an earlier image that is none to keep");
       st_refs++;
       const int k = (int)this->ctl(kCtlPart, 0);
       if (k != kPartJpeg && k != kPartJpegKept && k != kPartJpegKeptS) err_raise("corrupt stream: an earlier image before a part of kind %d", k);

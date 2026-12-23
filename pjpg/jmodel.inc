@@ -4173,12 +4173,55 @@ struct JModel : Model<f_DEC, LV> {
   // jpegtran leaves them, or cuts them off with -trim) and negates their
   // coefficients of odd frequency across it. Whether t gives the kept
   // planes this part's sampling and its size or larger:
-  bool kt_fits(int t) const {
+  bool kt_fits(int t) const { return kt_fits_of(kt_kept(), kt_cur(), t); }
+  // a part's planes as kt_fits_of(), kt_pick_of() and kc_max_of() take
+  // them: the kept part's (kt_kept()), this part's (kt_cur()) or (version
+  // 110's earlier images, compressing: PjCoro::ref_keep()) an image's
+  // (kt_of())
+  struct KtPart {
+    int n, w[4], h[4], sx[4], sy[4], ux[4], uy[4], cw[4], ch[4];
+    const short* luma;  // (its coefficients)
+    i32 q0;             // (its DC's step)
+  };
+  KtPart kt_kept() const {
+    KtPart k;
+    k.n = kp_nc, k.luma = kp[0], k.q0 = kp_q[0][0];
+    for (int c = 0; c < 4; c++)
+      k.w[c] = kp_w[c], k.h[c] = kp_h[c], k.sx[c] = kp_sx[c], k.sy[c] = kp_sy[c], k.ux[c] = kp_ux[c], k.uy[c] = kp_uy[c], k.cw[c] = kp_cw[c], k.ch[c] = kp_ch[c];
+    return k;
+  }
+  KtPart kt_cur() const {
+    KtPart u;
+    u.n = npl, u.luma = pl[0].coef, u.q0 = pl[0].q[0];
+    for (int c = 0; c < 4; c++)
+      u.w[c] = c < npl ? pl[c].w : 0, u.h[c] = c < npl ? pl[c].h : 0, u.sx[c] = c < npl ? pl[c].sx : 0, u.sy[c] = c < npl ? pl[c].sy : 0,
+      u.ux[c] = cur_ux[c], u.uy[c] = cur_uy[c], u.cw[c] = cur_cw[c], u.ch[c] = cur_ch[c];
+    return u;
+  }
+  // (the planes coef of ji, as kp_set() keeps them)
+  template <class JI>
+  static KtPart kt_of(const JI& ji, short* const* coef) {
+    KtPart u;
+    const bool one = ji.nc == 1;
+    u.n = ji.nc, u.luma = coef[0], u.q0 = (ji.q[0][0] > 0 ? ji.q[0][0] : 1) << ji.sh[0][0];
+    for (int c = 0; c < 4; c++) {
+      u.w[c] = u.h[c] = u.sx[c] = u.sy[c] = u.ux[c] = u.uy[c] = u.cw[c] = u.ch[c] = 0;
+      if (c >= ji.nc) continue;
+      u.w[c] = ji.pw[c], u.h[c] = ji.ph[c];
+      u.sx[c] = ji.hs[0] / ji.hs[c] > 1 ? ji.hs[0] / ji.hs[c] : 1;
+      u.sy[c] = ji.vs[0] / ji.vs[c] > 1 ? ji.vs[0] / ji.vs[c] : 1;
+      u.ux[c] = one ? 1 : ji.hs[c], u.uy[c] = one ? 1 : ji.vs[c];
+      u.cw[c] = q_min(ji.X / (8 * (one ? 1 : ji.maxh)) * u.ux[c], u.w[c]);
+      u.ch[c] = q_min(ji.Y / (8 * (one ? 1 : ji.maxv)) * u.uy[c], u.h[c]);
+    }
+    return u;
+  }
+  // whether t takes k's planes to u's sampling and its size or larger
+  static bool kt_fits_of(const KtPart& k, const KtPart& u, int t) {
     const bool T = t & 1;
-    for (int c = 0; c < npl; c++) {
-      const JPlane& p = pl[c];
-      if ((T ? kp_h[c] : kp_w[c]) < p.w || (T ? kp_w[c] : kp_h[c]) < p.h || (T ? kp_sy[c] : kp_sx[c]) != p.sx || (T ? kp_sx[c] : kp_sy[c]) != p.sy ||
-          (T ? kp_uy[c] : kp_ux[c]) != cur_ux[c] || (T ? kp_ux[c] : kp_uy[c]) != cur_uy[c])
+    for (int c = 0; c < u.n; c++) {
+      if ((T ? k.h[c] : k.w[c]) < u.w[c] || (T ? k.w[c] : k.h[c]) < u.h[c] || (T ? k.sy[c] : k.sx[c]) != u.sx[c] || (T ? k.sx[c] : k.sy[c]) != u.sy[c] ||
+          (T ? k.uy[c] : k.ux[c]) != u.ux[c] || (T ? k.ux[c] : k.uy[c]) != u.uy[c])
         return false;
     }
     return true;
@@ -4519,47 +4562,49 @@ struct JModel : Model<f_DEC, LV> {
   // (ox, oy) where they differ least if this part is smaller (cr 1 if they
   // differ by under half the DC's step on average, a crop: else none); the
   // kept part as it is unless another halves that
-  void kt_pick(int mask, int& tb, int& cb, int& xb, int& yb) {
-    const JPlane& p = pl[0];
-    const sz n = (sz)p.w * p.h;
+  void kt_pick(int mask, int& tb, int& cb, int& xb, int& yb) const { kt_pick_of(kt_kept(), kt_cur(), mask, tb, cb, xb, yb); }
+  // (of k's planes, u's)
+  static void kt_pick_of(const KtPart& k, const KtPart& u, int mask, int& tb, int& cb, int& xb, int& yb) {
+    const int pw = u.w[0], ph = u.h[0];
+    const sz n = (sz)pw * ph;
     i32* a = (i32*)mem_alloc(n * sizeof(i32));
-    for (sz i = 0; i < n; i++) a[i] = p.coef[i * 64] * p.q[0];
+    for (sz i = 0; i < n; i++) a[i] = u.luma[i * 64] * u.q0;
     i64 s0 = -1, sb = -1;
     tb = cb = xb = yb = 0;
     for (int t = 0; t < 8; t++) {
       if (!(mask >> t & 1)) continue;
       const bool T = t & 1;
-      const int W = T ? kp_h[0] : kp_w[0], H = T ? kp_w[0] : kp_h[0], cw = T ? kp_ch[0] : kp_cw[0], ch = T ? kp_cw[0] : kp_ch[0];
+      const int W = T ? k.h[0] : k.w[0], H = T ? k.w[0] : k.h[0], cw = T ? k.ch[0] : k.cw[0], ch = T ? k.cw[0] : k.ch[0];
       i32* g = (i32*)mem_alloc((sz)W * H * sizeof(i32));
       for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) g[(sz)y * W + x] = kp[0][kt_src(t, x, y, W, H, cw, ch) * 64] * kp_q[0][0];
+        for (int x = 0; x < W; x++) g[(sz)y * W + x] = k.luma[kt_src(t, x, y, W, H, cw, ch) * 64] * k.q0;
       // (the differences at a place, given up past lim)
       auto diff = [&](int x0, int y0, i64 lim) {
         i64 s = 0;
-        for (int y = 0; y < p.h && (lim < 0 || s <= lim); y++) {
-          const i32 *r = a + (sz)y * p.w, *k = g + (sz)(y0 + y) * W + x0;
-          for (int x = 0; x < p.w; x++) s += r[x] > k[x] ? r[x] - k[x] : k[x] - r[x];
+        for (int y = 0; y < ph && (lim < 0 || s <= lim); y++) {
+          const i32 *r = a + (sz)y * pw, *kr = g + (sz)(y0 + y) * W + x0;
+          for (int x = 0; x < pw; x++) s += r[x] > kr[x] ? r[x] - kr[x] : kr[x] - r[x];
         }
         return s;
       };
-      if (W == p.w && H == p.h) {
+      if (W == pw && H == ph) {
         const i64 s = diff(0, 0, -1);
         if (!t) s0 = s;
         if (sb < 0 || s < sb) sb = s, tb = t, cb = 0, xb = yb = 0;
       } else {
         // (each place whose 16 blocks spread over the part agree within a
         // step each, then the differences over the part's)
-        const int ux = cur_ux[0], uy = cur_uy[0];
-        const int mx = q_min((W - p.w) / ux, kc_max_t(t, 0)), my = q_min((H - p.h) / uy, kc_max_t(t, 1));
+        const int ux = u.ux[0], uy = u.uy[0];
+        const int mx = q_min((W - pw) / ux, kc_max_of(k, u, t, 0)), my = q_min((H - ph) / uy, kc_max_of(k, u, t, 1));
         int px[16], py[16];
-        for (int i = 0; i < 16; i++) px[i] = (int)((i64)(2 * (i & 3) + 1) * p.w / 8), py[i] = (int)((i64)(2 * (i >> 2) + 1) * p.h / 8);
-        const i32 st = p.q[0];
+        for (int i = 0; i < 16; i++) px[i] = (int)((i64)(2 * (i & 3) + 1) * pw / 8), py[i] = (int)((i64)(2 * (i >> 2) + 1) * ph / 8);
+        const i32 st = u.q0;
         for (int oy = 0; oy <= my; oy++)
           for (int ox = 0; ox <= mx; ox++) {
             const int x0 = ox * ux, y0 = oy * uy;
             int i = 0;
             for (; i < 16; i++) {
-              const i32 d = a[(sz)py[i] * p.w + px[i]] - g[(sz)(y0 + py[i]) * W + x0 + px[i]];
+              const i32 d = a[(sz)py[i] * pw + px[i]] - g[(sz)(y0 + py[i]) * W + x0 + px[i]];
               if (d > st || d < -st) break;
             }
             if (i < 16) continue;
@@ -4573,13 +4618,32 @@ struct JModel : Model<f_DEC, LV> {
     if (s0 >= 0 && tb && 2 * sb >= s0) tb = 0, cb = 0, xb = yb = 0;
     if (sb < 0) tb = __builtin_ctz((unsigned)mask), cb = xb = yb = 0;  // (no crop found: none)
   }
+  // compressing (version 110's earlier images, PjCoro::ref_keep()):
+  // whether k's planes, kept as coefficients, give u's (tmp_open()'s) their
+  // size through a transform that fits (kt_fits_of(), kt_pick_of()'s: a
+  // copy turned or mirrored), or a crop
+  static bool kt_usable_of(const KtPart& k, const KtPart& u) {
+    if (k.n != u.n) return false;
+    int mask = 0;
+    for (int t = 0; t < 8; t++)
+      if (kt_fits_of(k, u, t)) mask |= 1 << t;
+    if (!mask) return false;
+    int t, cr, ox, oy;
+    kt_pick_of(k, u, mask, t, cr, ox, oy);
+    if (cr) return true;
+    const bool T = t & 1;
+    for (int c = 0; c < u.n; c++)
+      if ((T ? k.h[c] : k.w[c]) != u.w[c] || (T ? k.w[c] : k.h[c]) != u.h[c]) return false;
+    return true;
+  }
   // the largest place of a crop of the kept part through transform t
-  int kc_max_t(int t, int d) const {
+  int kc_max_t(int t, int d) const { return kc_max_of(kt_kept(), kt_cur(), t, d); }
+  static int kc_max_of(const KtPart& k, const KtPart& u, int t, int d) {
     const bool T = t & 1;
     int m = 1 << 30;
-    for (int c = 0; c < npl; c++) {
-      const int k = (d ? (T ? kp_w[c] : kp_h[c]) - pl[c].h : (T ? kp_h[c] : kp_w[c]) - pl[c].w);
-      m = q_min(m, k / (d ? cur_uy[c] : cur_ux[c]));
+    for (int c = 0; c < u.n; c++) {
+      const int e = (d ? (T ? k.w[c] : k.h[c]) - u.h[c] : (T ? k.h[c] : k.w[c]) - u.w[c]);
+      m = q_min(m, e / (d ? u.uy[c] : u.ux[c]));
     }
     return m;
   }

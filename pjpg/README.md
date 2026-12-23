@@ -724,6 +724,30 @@ it waits for nearly all of it, so its decompression loses the threads' speed (an
 archive's bytes). The 478 files of the round-trip sets and the 615 small files take the same
 bytes as before. Version 111 reads versions 100 to 110 too.
 
+Since then the compressor (its archives version 111's) also takes as an earlier image one
+whose picture the image's is turned or mirrored from, as jpegtran turns it, or cut from,
+turned or not: it turns the image's thumbnail back by each of jpegtran's seven transforms and
+compares it with the earlier images' (`PjCoro::thumb_turn()`), and looks for it as a part of
+the latest 64 images' thumbnails, at places half a cell apart, where it spans a third of their
+sides or more (`crop_diff()`); where the earlier image's coefficients give the image's planes
+through such a transform or as a crop (`JModel::kt_usable_of()`, as version 55 tests the image
+before), they are kept, and version 55's transforms and crops take them. Eight of Kodak's
+photographs at quality 90 (4:4:4), then each turned a quarter, then seven 480x320 crops of
+them (2.8 MB) take 832,302 bytes instead of 1,985,269 (the eight alone 832,058), in 3.5 s
+instead of 5.9 compressing and 2.7 instead of 6.3 decompressing; the eight at quality 75
+(4:2:0), then mirrored, then seven 512x384 crops (1.4 MB) 416,151 instead of 1,031,975 (alone
+415,977). After a photograph at quality 90 and two others, the first turned, transposed or
+mirrored takes 19 to 58 bytes instead of about 140,000; cut on block lines to 260x180 up to
+700x500, baseline or progressive, 19 to 45 instead of 18,237 to 127,848; turned and cut 62
+instead of 46,032; saved again mirrored at quality 85 10,818 instead of 122,471. In a
+segmented input a turned copy and a crop, in the second segment, of a photograph in the first
+take 81 bytes instead of 142,010. Not found: a crop of under a third of a side, one cut off
+block lines and saved again, a turned copy saved again with other sampling. The 478 files of
+the round-trip sets, the 615 small files, the 154 lossless ones, the 41 web-size sets and the
+segmented inputs above take the same bytes as before; 96 photographs with no copies among them
+(4.8 MB) compress in 14.0 s instead of 15.0 (the least of two runs). Version 111's
+decompressor reads the archives.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
