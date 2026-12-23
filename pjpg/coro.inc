@@ -436,6 +436,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // Vorbis or Opus stream's cover art) before the input is compressed
 // (kLevelOgg's frame, pj_ogg_find()). Version 116 reads versions 100 to 115
 // too.
+// 117: the trials' choices of the value-context sets after the archive's
+// first six bytes, where its level byte has kLevelVc (PjCoro::vc_out()):
+// the decompressor runs a trial's other sets only where they code later,
+// and takes its choice from there (JModel::code_plane()). Version 117
+// reads versions 100 to 116 too (JModel::vc117_).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -445,8 +450,8 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
 // 107, 108's 100 to 108, 109's 100 to 109, 110's 100 to 110, 111's 100 to
 // 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
-// 115).
-const u8 kVersion = 116, kVersionMin = 100;
+// 115, 116's 100 to 116).
+const u8 kVersion = 117, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -556,6 +561,17 @@ const u8 kLevelSegs = 0x80;
 const u8 kLevelRaw = 0x40;
 // (version 101) -b: this flag in the level byte (JModel::band_planes())
 const u8 kLevelBands = 0x20;
+// (version 117) this flag in the level byte of an archive (a frame's level
+// byte is read whole, so kLevelOgg's is not this): the trials' choices of
+// the value-context sets follow its first six bytes, before the range
+// coder's stream (PjCoro::vc_out(); without the flag the archive has no
+// trial): the number of the run's states that have any (1 to 4: the run's,
+// its chroma state, the second band's, that one's chroma state), then for
+// each in turn the number of its trials (in 7-bit groups, as kLevelDup's
+// numbers) and a byte for each, in order: bits 0 to 2 the sets it took
+// (vs_), 3 whether its plane index keeps them (vdec_), 4 to 6 whether each
+// family's other set codes after it in that state (JModel::code_plane())
+const u8 kLevelVc = 0x04;
 // (version 104) the level byte of the frame of copies (pjpg.cpp): after the
 // six bytes, the number of copies m, the input's length and its CRC-32 (4
 // bytes, little-endian), each copy's place in the input after the end of
@@ -1634,6 +1650,9 @@ struct PjArgs {
   Buf<PjRef>* scan_out;
   int (*seg_read)(void* ctx, u64 at, size_t n, u8* to);
   void* seg_ctx;
+  // (version 117) compressing, the trials' choices (PjCoro::vc_out()), for
+  // the caller to put after the archive's first six bytes
+  Buf<u8>* vco;
   void Init() {
     name = "";
     verbose = false;
@@ -1641,6 +1660,7 @@ struct PjArgs {
     raw = false, raw_out = nullptr, raw_in = nullptr, raw_n = 0;
     whole = nullptr, out = nullptr, out_base = 0;
     base = 0, ext = nullptr, ext_n = 0, scan = false, scan_out = nullptr, seg_read = nullptr, seg_ctx = nullptr;
+    vco = nullptr;
   }
 };
 
@@ -2007,6 +2027,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   bool cut_part;  // the image is cut short (kPartJpegCut; a nested one by its segment's end, version 47)
   int keep_part;             // decompressing: the image is kept (kPartJpegKept 1, version 8; kPartJpegKeptS 2, version 9)
   int arc_ver;               // the archive's version (compressing kVersion)
+  Buf<u8> vcb_;              // (version 117) decompressing, the trials' choices (vc_in())
   // Compressing a damaged image (its scan's data decodes to coefficients
   // that do not write it again, or ends early): parse_candidate() sees the
   // input end at plim (from the candidate's start; 0: its own end), so the
@@ -2148,7 +2169,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     gaps_next = false;
     w_bad_k = w_bad_m = gf_k = gf_m = gf_ri = gf_cut = 0, gf_ok = false, gf_left = noleft = false, gap_raw = tail_raw = 0;
     hole_i = 0, nest_ok = false, sink = nullptr, sink_lim = 0, nest_cn = nest_ck = nest_cm = nest_pi = 0, nest_ch = 0;
-    tx_bytes.Init(), tx_text.Init(), rb.Init(), tx_chunks.Init();
+    tx_bytes.Init(), tx_text.Init(), rb.Init(), tx_chunks.Init(), vcb_.Init();
     icc.Init(), icf.Init(), icc_tags.Init(), icc_ce.Init();
     tx_in = tx_said = false, tx_form = 0, tx_raw = tx_k = 0, tx_lead = 0, tx_gen = false, tx_gen_to = 0, tx_http = 0;
     tf_from = tf_b = tf_r = 0, ff_from = ff_at = rj_to = 0, tx_T = 0, nf_m = kp_fn = 0, kp_q = 0, kp_sub = kp_nc = 0;
@@ -2180,7 +2201,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     gaps.Quit(), scm.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
     for (auto& g : gdead) g.Quit();
     for (auto& g : gband) g.Quit();
-    tx_bytes.Quit(), tx_text.Quit(), rb.Quit(), nf_buf.Quit(), tx_chunks.Quit();
+    tx_bytes.Quit(), tx_text.Quit(), rb.Quit(), nf_buf.Quit(), tx_chunks.Quit(), vcb_.Quit();
     icc.Quit(), icf.Quit(), icc_tags.Quit(), icc_ce.Quit();
     for (auto& v : nlv) {
       parser_free(v.jp), v.jp = nullptr;
@@ -6945,8 +6966,71 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->ctl(kCtlPart, kPartEnd);
     for (int k = 0; k < 4; k++) this->plain_byte(crc >> 8 * k & 255);
     this->rc_Quit();
+    vc_out();
     this->tell(kYieldStats);
     return 0;
+  }
+
+  // (version 117) the run's states (JModel::vc_out(): the run's, its
+  // chroma state, the second band's, that one's chroma state; those not
+  // made null)
+  void vc_states(JModel<f_DEC, LV>** s) {
+    s[0] = this, s[1] = this->cw_, s[2] = this->bw_, s[3] = this->bw_ ? this->bw_->cw_ : nullptr;
+  }
+  // compressing, at the run's end: the trials' choices (kLevelVc's), into
+  // args.vco, which the run's caller puts after the archive's first six
+  // bytes and flags in its level byte (pjpg.cpp's run()); empty where no
+  // state made any
+  void vc_out() {
+    JModel<f_DEC, LV>* s[4];
+    vc_states(s);
+    int ns = 0;
+    for (int i = 0; i < 4; i++)
+      if (s[i] && s[i]->vcn_) ns = i + 1;
+    Buf<u8>* const o = args.vco;
+    if (!o) return;
+    o->clear();
+    if (!ns) return;
+    o->push_back((u8)ns);
+    for (int i = 0; i < ns; i++) {
+      u32 m = s[i] ? s[i]->vcn_ : 0;
+      if (m) s[i]->vc_need();
+      for (; m >= 128; m >>= 7) o->push_back((u8)(m | 128));
+      o->push_back((u8)m);
+      if (s[i]) o->append(s[i]->vcp_, s[i]->vcn_);
+    }
+  }
+  // decompressing: the trials' choices after the archive's first six bytes
+  // (vc_out()'s), each state's list (JModel::vcq_, vcl_)
+  void vc_in() {
+    auto get = [&]() -> u32 {
+      u8 b;
+      if (this->read(&b, 1) != 1) err_raise("the compressed stream is cut short");
+      return b;
+    };
+    const u32 ns = get();
+    if (ns < 1 || ns > 4) err_raise("corrupt stream: the trials' choices of %u states", ns);
+    u32 m[4] = {0, 0, 0, 0};
+    for (u32 i = 0; i < ns; i++) {
+      for (int sh = 0;; sh += 7) {
+        const u32 b = get();
+        if (sh > 21) err_raise("corrupt stream: the trials' choices of a state too many");
+        m[i] |= (b & 127) << sh;
+        if (b < 128) break;
+      }
+      for (u32 k = 0; k < m[i]; k++) vcb_.push_back((u8)get());  // (as they come)
+    }
+    const u8* p = vcb_.p;
+    this->vcq_ = p, this->vcn_ = m[0], p += m[0];
+    for (int i = 0; i < 3; i++) this->vcl_[i].p = p, this->vcl_[i].n = m[i + 1], p += m[i + 1];
+  }
+  // decompressing, at the run's end: each state's choices all read
+  void vc_done() {
+    JModel<f_DEC, LV>* s[4];
+    vc_states(s);
+    const u32 m[4] = {this->vcn_, this->vcl_[0].n, this->vcl_[1].n, this->vcl_[2].n};
+    for (int i = 0; i < 4; i++)
+      if (m[i] && (!s[i] || s[i]->vci_ != m[i])) err_raise("corrupt stream: trials' choices left over");
   }
 
   // decompressing a stored archive (pj_store()): all of the rest but its
@@ -7131,14 +7215,17 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     bool vok = n >= 5 && head[4] >= kVersionMin && head[4] <= kVersion;
     if (n == 6 && vok && head[5] == kLevelStored) return run_stored();
-    // (the level less the bands' flag, version 101's)
-    const int lev = n < 6 ? -1 : head[4] >= 101 ? head[5] & ~kLevelBands : head[5];
+    // (the level less the bands' flag, version 101's, and the trials'
+    // choices', version 117's)
+    const int fl = n < 6 ? 0 : (head[4] >= 101 ? kLevelBands : 0) | (head[4] >= 117 ? kLevelVc : 0);
+    const int lev = n < 6 ? -1 : head[5] & ~fl;
     if (n == 6 && vok && lev == (LV::id | kLevelRaw) && !args.raw) {
       this->set_note("pjpg: %s: an archive made with -r alone (its RAW file's length, CRC and shares not before it)", args.name);
       return 1;
     }
-    this->bands_ = n == 6 && lev != head[5];
+    this->bands_ = n == 6 && (head[5] & fl & kLevelBands);
     arc_ver = n >= 5 ? head[4] : 0;
+    this->vc117_ = arc_ver >= 117;
     this->kp_v102_ = arc_ver >= 102, this->ks_v112_ = arc_ver >= 112, this->kb_v103_ = arc_ver >= 103, this->ll_v105_ = arc_ver >= 105, this->ll_v106_ = arc_ver >= 106, this->ll_v107_ = arc_ver >= 107, this->lsp_ = arc_ver >= 108;
     if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"
@@ -7146,6 +7233,7 @@ struct PjCoro : JModel<f_DEC, LV> {
                      n > 4 ? head[4] : -1, n > 5 ? head[5] : -1, kVersion, LV::id);
       return 1;
     }
+    if (head[5] & fl & kLevelVc) vc_in();
     this->start(true);
     this->rc_Init();
     int hp = arc_ver >= 109 ? 0 : -1;
@@ -7205,6 +7293,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (int k = 0; k < 4; k++) want |= this->plain_byte(0) << 8 * k;
     if (want != crc) err_raise("corrupt stream: CRC mismatch");
     if (!this->input_done()) err_raise("corrupt stream: data after its end");
+    vc_done();
     if (raw_at != args.raw_n) err_raise("corrupt stream: %zu bytes of its share of RAW left", args.raw_n - raw_at);
     this->tell(kYieldStats);
     return 0;

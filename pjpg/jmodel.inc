@@ -887,6 +887,11 @@ struct JMtTab {
     free(t), t = n, cap = c;
   }
 };
+// (version 117) a state's trials' choices, n of them at p (JModel::vcl_)
+struct JVcList {
+  const u8* p;
+  u32 n;
+};
 template <int f_DEC, class LV>
 struct JModel : Model<f_DEC, LV> {
   static constexpr int ENC = f_DEC == 0;
@@ -971,10 +976,27 @@ struct JModel : Model<f_DEC, LV> {
   u64 nblocks;  // blocks coded (the mixers' rate)
   int capb;     // the tables' rows: at most 2^capb (jv_fam::cap())
   // the set each value family takes in this plane (version 15, vpair(): 0
-  // ac, ed, dc; 1 its other set, ah, eh, dh), and whether the plane's trial
-  // of both is on
+  // ac, ed, dc; 1 its other set, ah, eh, dh), and of each, bit k, whether
+  // the set it does not take runs too (the plane's trial, a sequence's
+  // frame: version 117, decompressing a trial, only where it codes later)
   int vs_[3];
-  bool vt_;
+  u8 vt_;
+  // (version 117) the trials' choices (code_plane(); the archive's, after
+  // its first six bytes: PjCoro::vc_out(), vc_in()). Compressing, this
+  // state's trials' entries in order (vcp_, vcn_ of them, room for vcr_):
+  // bits 0 to 2 the sets the trial took (vs_), 3 whether its index keeps
+  // them (vdec_), 4 to 6 whether each family's other set codes after it in
+  // this state (vc_need(): the entries before vcu_[k]). Decompressing, this
+  // state's (vcq_, vcn_ of them, vci_ read), and the lists of the states it
+  // makes (vcl_: its chroma state's, then the second band's and that one's
+  // chroma state's); vc117_ an archive of version 117 or later (an older
+  // one's trials run both sets, and choose by their bits, as compressing)
+  u8* vcp_;
+  const u8* vcq_;
+  u32 vcn_, vcr_, vci_;
+  u32 vcu_[3];
+  JVcList vcl_[3];
+  bool vc117_;
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1509,7 +1531,9 @@ struct JModel : Model<f_DEC, LV> {
     memset(gcfl, 0, sizeof gcfl);
     nblocks = 0;
     capb = 0;
-    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
+    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
+    vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
+    for (int k = 0; k < 3; k++) vcu_[k] = 0, vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
     memset(vsq_, 0, sizeof vsq_);
     tcon_ = false;
@@ -1641,6 +1665,7 @@ struct JModel : Model<f_DEC, LV> {
       tc_unmap(lrc_, sizeof(tc_rc<f_DEC>));
       lrc_ = nullptr;
     }
+    mem_free(vcp_), vcp_ = nullptr;
     M::Quit();
   }
   // version 77: the chroma planes' state (cw_), started as this one was
@@ -1658,6 +1683,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
     cw_->start(this->rated_);
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -5310,27 +5336,46 @@ struct JModel : Model<f_DEC, LV> {
       for (int k = 0; k < 3; k++) vs_[k] = 1;
       this->valt_map();
     }
-    vt_ = tr > 0 || sq;
+    // (version 117) a trial's entry: compressing, made now and filled at
+    // its end (vcp_); decompressing, read now (vcq_), its other sets run
+    // only where they code later in this state, its choice as it says
+    u32 ve = 0, vi = 0;
+    const bool vrd = !ENC && vc117_ && tr;
+    if (tr && ENC) vi = vc_push();
+    if (vrd) {
+      if (vci_ >= vcn_) err_raise("corrupt stream: a trial without its choice");
+      ve = vcq_[vci_++];
+      if (ve > 127 || (ve & 7 & ~(ve >> 4))) err_raise("corrupt stream: a trial's choice %u", ve);
+    }
+    vt_ = (u8)(sq ? 7 : !tr ? 0 : vrd ? ve >> 4 : 7);
     if (vt_) this->valt_map();
     for (int k = 0; k < 3; k++)
-      if (vs_[k] || sq) this->vtake(k);
+      if (vs_[k] || sq) this->vtake(k), vc_use(k);
     this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
-    this->v_ah.dry = vt_ && !vs_[0], this->v_eh.dry = vt_ && !vs_[1], this->v_dh.dry = vt_ && !vs_[2];
+    this->v_ah.dry = (vt_ & 1) && !vs_[0], this->v_eh.dry = (vt_ & 2) && !vs_[1], this->v_dh.dry = (vt_ & 4) && !vs_[2];
     if (sq) vmeter(true);
     for (int by = 0; by < P.h; by++) {
       if (halt_ && __atomic_load_n(halt_, __ATOMIC_ACQUIRE)) err_raise("stopped");
-      if (tr && by == tr / 2) vmeter(true);
+      if (tr && by == tr / 2 && !vrd) vmeter(true);
       if (tr && by == tr) {
-        vs_[0] = vpick(this->v_ah.cost, this->v_ac.cost);
-        vs_[1] = vpick(this->v_eh.cost, this->v_ed.cost);
-        vs_[2] = vpick(this->v_dh.cost, this->v_dc.cost);
+        bool kept;
+        if (vrd) {
+          for (int k = 0; k < 3; k++) vs_[k] = ve >> k & 1;
+          kept = ve >> 3 & 1;
+        } else {
+          vs_[0] = vpick(this->v_ah.cost, this->v_ac.cost);
+          vs_[1] = vpick(this->v_eh.cost, this->v_ed.cost);
+          vs_[2] = vpick(this->v_dh.cost, this->v_dc.cost);
+          // (kept unless nothing was metered: an image cut in the trial)
+          kept = (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost) != 0;
+          if (ENC) vcp_[vi] = (u8)(vs_[0] | vs_[1] << 1 | vs_[2] << 2 | (int)kept << 3);
+        }
         for (int k = 0; k < 3; k++)
-          if (vs_[k]) this->vtake(k);
-        // (kept unless nothing was metered: an image cut in the trial)
-        if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost)
+          if (vs_[k]) this->vtake(k), vc_use(k);
+        if (kept)
           for (int k = 0; k < 3; k++) vdec_[c][k] = (signed char)vs_[k];
         vmeter(false);
-        vt_ = false;
+        vt_ = 0;
         this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
       }
       this->v_ac.boost(nblocks, tcon_), this->v_ed.boost(nblocks, tcon_), this->v_dc.boost(nblocks, tcon_);
@@ -5353,7 +5398,7 @@ struct JModel : Model<f_DEC, LV> {
       }
       vsq_[c]++;
       vmeter(false);
-      vt_ = false;
+      vt_ = 0;
       this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
       this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
     }
@@ -5703,6 +5748,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
     bw_->start(this->rated_);
+    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2];
   }
   // a plane's two rows of side information (planes_open()'s), zeroed; and
   // freed
@@ -5929,7 +5975,7 @@ struct JModel : Model<f_DEC, LV> {
   }
   // the sets' trial and meters off after a part's planes
   void planes_end() {
-    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = false;
+    vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     memset(kbf_, 0, sizeof kbf_);
     this->v_ac.dry = this->v_ed.dry = this->v_dc.dry = false;
     this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
@@ -5971,6 +6017,25 @@ struct JModel : Model<f_DEC, LV> {
     if (prec > 8) s >>= prec - 8;
     return s <= kVtQ;
   }
+  // (version 117) compressing: a trial's entry (its choice 0 until its
+  // end), its index
+  u32 vc_push() {
+    if (vcn_ == vcr_) vcr_ = vcr_ ? 2 * vcr_ : 8, vcp_ = (u8*)mem_realloc(vcp_, vcr_);
+    vcp_[vcn_] = 0;
+    return vcn_++;
+  }
+  // compressing: family k's other set codes from here on in this state (or
+  // runs in a sequence's frame, whose choice its bits make): each trial's
+  // so far, where it ran, it must have learnt (vc_need())
+  void vc_use(int k) {
+    if (ENC) vcu_[k] = vcn_;
+  }
+  // compressing, at the run's end: each entry's bits 4 to 6
+  void vc_need() {
+    for (u32 i = 0; i < vcn_; i++)
+      for (int k = 0; k < 3; k++)
+        if (i < vcu_[k]) vcp_[i] |= (u8)(16 << k);
+  }
   // the six value families' meters on (their costs from 0) or off
   void vmeter(bool on) {
     this->v_ac.meter = this->v_ed.meter = this->v_dc.meter = on;
@@ -5985,7 +6050,7 @@ struct JModel : Model<f_DEC, LV> {
     if (vs_[k]) {
       h.make_select(D);
       v = h.value(v, mz, p8, s8, mu8, err);
-      if (vt_) {
+      if (vt_ >> k & 1) {
         a.make_select(D);
         a.value(v, mz, p8, s8, mu8, err);
       }
@@ -5993,7 +6058,7 @@ struct JModel : Model<f_DEC, LV> {
     }
     a.make_select(D);
     v = a.value(v, mz, p8, s8, mu8, err);
-    if (vt_) {
+    if (vt_ >> k & 1) {
       h.make_select(D);
       h.value(v, mz, p8, s8, mu8, err);
     }
@@ -6007,20 +6072,20 @@ struct JModel : Model<f_DEC, LV> {
   INLINE void vmake(const FA& a, const FH& h, int k, const V& D, jvx* X) const {
     if (vs_[k]) {
       h.make_x(D, X[0]);
-      if (vt_) a.make_x(D, X[1]);
+      if (vt_ >> k & 1) a.make_x(D, X[1]);
     } else {
       a.make_x(D, X[0]);
-      if (vt_) h.make_x(D, X[1]);
+      if (vt_ >> k & 1) h.make_x(D, X[1]);
     }
   }
   template <class FA, class FH>
   INLINE void vpre(const FA& a, const FH& h, int k, const jvx* X) const {
     if (vs_[k]) {
       h.pre(X[0]);
-      if (vt_) a.pre(X[1]);
+      if (vt_ >> k & 1) a.pre(X[1]);
     } else {
       a.pre(X[0]);
-      if (vt_) h.pre(X[1]);
+      if (vt_ >> k & 1) h.pre(X[1]);
     }
   }
   template <class FA, class FH, class V>
@@ -6028,7 +6093,7 @@ struct JModel : Model<f_DEC, LV> {
     if (vs_[k]) {
       h.select_x(D, X[0]);
       v = h.value(v, mz, p8, s8, mu8, err);
-      if (vt_) {
+      if (vt_ >> k & 1) {
         a.select_x(D, X[1]);
         a.value(v, mz, p8, s8, mu8, err);
       }
@@ -6036,7 +6101,7 @@ struct JModel : Model<f_DEC, LV> {
     }
     a.select_x(D, X[0]);
     v = a.value(v, mz, p8, s8, mu8, err);
-    if (vt_) {
+    if (vt_ >> k & 1) {
       h.select_x(D, X[1]);
       h.value(v, mz, p8, s8, mu8, err);
     }

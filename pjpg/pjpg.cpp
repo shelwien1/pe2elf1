@@ -113,6 +113,9 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   a.raw = raw, a.raw_out = raw_out, a.raw_in = raw_in, a.raw_n = raw_n;
   if (!a.whole) a.whole = in;  // (decompressing, unused)
   a.out = &out, a.out_base = out.size();
+  Buf<u8> vco;  // (version 117, compressing: PjCoro::vc_out())
+  vco.Init();
+  a.vco = &vco;
   c->Init(&a);
   const uint kIo = 1 << 16, kFeed = 1 << 20;
   u8* ob = (u8*)mem_alloc(kIo);
@@ -140,6 +143,16 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
           fputs(c->note, stderr);
       });
   if (st) st->depth = Max(st->depth, (u64)c->depth);
+  // (version 117) compressing, the trials' choices after the archive's
+  // first six bytes, kLevelVc in its level byte (PjCoro::vc_out())
+  const size_t h = a.out_base + 6, k = vco.size();
+  if (C::ENC && r == kYieldEnd && k && out.size() >= h) {
+    out.resize(out.size() + k);
+    memmove(out.p + h + k, out.p + h, out.size() - h - k);
+    memcpy(out.p + h, vco.p, k);
+    out.p[h - 1] |= kLevelVc;
+  }
+  vco.Quit();
   c->Quit();
   coro_free(c);
   mem_free(ob);
