@@ -542,6 +542,11 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   // a larger state pays for itself from about 0.5 MB (book1, wcc386: h96
   // beats h80 by 0.2-2%; h112 loses again on book1)
   if( O.rnn_auto_h && n>=500000 ) ro.h = 96;
+  // development: GSTT_ADAMW=wd[,mask] sets the decoupled weight decay
+  // (RnnOpt; GSTT_ADAMW=0 is plain Adam)
+  if( const char* wv = getenv("GSTT_ADAMW") ) {
+    if( sscanf(wv, "%f,%i", &ro.wd, &ro.wdm)<1 ) die("GSTT_ADAMW: want wd[,mask]");
+  }
   // development: GSTT_NEWTON=1 or GSTT_NEWTON=key=value,... trains the
   // weights with coder0's ParamUpdater: nw, inc, smax, md, mr, dc, rc, r0
   // (RnnOpt)
@@ -578,9 +583,9 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   if( const char* cd = getenv("GSTT_MODEL_CACHE") ) {
     char k[160];
     const char* nv = getenv("GSTT_NEWTON");
-    snprintf(k, sizeof(k), "/rnn_%08x_%u_%u_%d_%d_%d_%d_%g_%g_%g_%llu_%08x.m", Checksum(d, n), n, csize, cfg.h, cfg.e,
+    snprintf(k, sizeof(k), "/rnn_%08x_%u_%u_%d_%d_%d_%d_%g_%g_%g_%llu_%08x_%g_%x.m", Checksum(d, n), n, csize, cfg.h, cfg.e,
              ro.T, ro.epochs, double(ro.lr), ro.lam, double(ro.ema), (unsigned long long)ro.seed,
-             nv ? Checksum((const byte*)nv, uint(strlen(nv)))^1u : 0u);
+             nv ? Checksum((const byte*)nv, uint(strlen(nv)))^1u : 0u, double(ro.wd), ro.wdm);
     cpath = std::string(cd)+k;
   }
   Wr mw;

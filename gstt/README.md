@@ -252,7 +252,12 @@ windows.
     thread count.
   - Quantization, the rate gradient and Adam run in parallel by tensor
     between windows.
-  - Adam, 200 warm-up steps, cosine decay, 300 epochs.
+  - AdamW, 200 warm-up steps, cosine decay, 300 epochs.
+    - AdamW is Adam with decoupled weight decay: θ −= lr·0.03·θ before
+      each step, on the matrices only.
+    - `GSTT_ADAMW=wd[,mask]` sets it (mask bit k is tensor k of `RT_*`);
+      `GSTT_ADAMW=0` is plain Adam.
+    - The decay gains 0.24% on book1 and 1.8% on wcc386 (see Findings).
   - `GSTT_NEWTON=1` trains with coder0's ParamUpdater (`sh_pupdater.inc`,
     branch `claude/nice-volta-emtfal`) instead of Adam. `GSTT_NEWTON=key=value,...`
     sets its knobs: nw, inc, smax, md, mr, dc, rc, r0.
@@ -284,6 +289,8 @@ windows.
   - Calibrations run only when the progress is shown (not with `-q`). They
     cost about 2.5% of the training time, and leave the archive
     byte-identical.
+
+Measured with plain Adam (before the weight decay):
 
 | file | archive | last line, before | epoch 300, now | final line, now |
 |---|---|---|---|---|
@@ -492,13 +499,15 @@ decompression):
 
 | file | size | ppmonstr | goal | gstt | model + data | compress | decompress |
 |---|---|---|---|---|---|---|---|
-| book1 | 768,771 | 201,039 | 200,000 | **199,780** | 24,955 + 174,849 | 545 s | 2.0 s |
-| wcc386 | 536,624 | 228,565 | 225,000 | **220,936** | 25,968 + 194,973 | 506 s | 2.1 s |
-| book1wcc | 1,305,395 | 430,251 | 425,000 | **419,157** | 48,899 + 370,297 | 1,118 s | 4.1 s |
+| book1 | 768,771 | 201,039 | 200,000 | **199,298** | 23,003 + 176,320 | 539 s | 2.0 s |
+| wcc386 | 536,624 | 228,565 | 225,000 | **216,888** | 22,706 + 194,186 | 468 s | 2.3 s |
+| book1wcc | 1,305,395 | 430,251 | 425,000 | **416,040** | 45,754 + 370,324 | 981 s | 4.0 s |
 
-The models are the same as those of the previous format's archives (199,867,
-221,004 and 419,309 B). Decompression was 4.6, 4.8 and 9.8 s before
-the int16 network step and the parallel model update (REVIEW.md).
+- With plain Adam the archives were 199,780 / 220,936 / 419,157 B.
+- The weight decay gains mostly in the model: −2.0K, −3.3K and −3.1K
+  bytes. The data part moves −1.5K to +0.8K.
+- Decompression was 4.6, 4.8 and 9.8 s before the int16 network step and
+  the parallel model update (REVIEW.md).
 
 Steps from the previous version (full archives, except ≈):
 
@@ -512,14 +521,15 @@ Steps from the previous version (full archives, except ≈):
 | + mixer and APM rates, column + word-length context | ≈201,378 | ≈222,516 |
 | + second match model (8 bytes; with binary sets also 2 bytes) | ≈200,948 | 221,390 |
 | + per-node hashing, 2^26 table entries | 199,867 | 221,004 |
-| + archive header: alphabet and lane lengths coded, redundant lengths dropped | **199,780** | **220,936** |
+| + archive header: alphabet and lane lengths coded, redundant lengths dropped | 199,780 | 220,936 |
+| + AdamW: weight decay 0.03 on the matrices | **199,298** | **216,888** |
 
 (≈: measured with a cached model, the coding stage alone.)
 
 Notes:
 
 - The network's training curve varies by about 1 KB with the lane split. The
-  text segment of book1wcc (131 bytes shorter than book1) comes to 200,151.
+  text segment of book1wcc (131 bytes shorter than book1) comes to 198,739.
 - Tried without gain:
   - more epochs (450) or BPTT 48 at h96;
   - h112 (the model grows faster than the data shrinks);
@@ -555,9 +565,9 @@ The plan's status section has the measured outcome of each step.
 
     | archive, B | 100 epochs | 300 epochs |
     |---|---|---|
-    | book1, Adam | 201,564 | 199,780 |
+    | book1, plain Adam | 201,564 | 199,780 |
     | book1, ParamUpdater | 201,859 (+0.15%) | 203,091 (+1.7%) |
-    | wcc386, Adam | 221,985 | 220,936 |
+    | wcc386, plain Adam | 221,985 | 220,936 |
     | wcc386, ParamUpdater | 224,146 (+1.0%) | 223,807 (+1.3%) |
 
     - The knobs were tuned by coordinate search on 250 KB of each file at 40
@@ -571,6 +581,28 @@ The plan's status section has the measured outcome of each step.
       when the lanes agree, so the step grows as 1/|g|.
     - Before tuning, 60–90% of the gate weights' steps hit the smax clip, so
       the update was mostly a clipped sign step.
+- **Weight decay (AdamW) helps the recurrent net.** Decay is applied to the
+  matrices, by the training learning rate, before each Adam step.
+
+  | wd | book1, 100 ep | wcc386, 100 ep | book1, 300 ep | wcc386, 300 ep |
+  |---|---|---|---|---|
+  | 0 (Adam) | 201,564 | 221,985 | 199,780 | 220,936 |
+  | 0.01 | 200,584 | 221,728 | | |
+  | 0.03 | **200,201** | **220,982** | 199,298 | **216,888** |
+  | 0.05 | | | **198,157** | 220,209 |
+  | 0.1 | 202,769 | 221,499 | | |
+  | 0.3 | 206,116 | 225,800 | | |
+  | 1 | 208,620 | 238,482 | | |
+
+  - Adam's normalized step is at most lr, so the decay caps a weight at
+    about 1/wd. The largest stored weight is 127 × 0.06 ≈ 7.6, so the decay
+    starts to bind around wd 0.1.
+  - The decay settles within about 1/(lr·wd) steps: 2,800 steps, or 7
+    epochs of book1 at 0.03.
+  - At 300 epochs 0.03 and 0.05 both gain on both files. Which is better
+    differs by file, by less than the run-to-run variation of the lane
+    split (about 1 KB).
+  - The default, 0.03, has the better sum (−1.08%, against −0.56%).
 - The rest of this section covers the window network (`-a 5x12:q127`), whose
   best result is 199,459 B.
 - **The quantization loss is precision, and the stored network is the cost.**
