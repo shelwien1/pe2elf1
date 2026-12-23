@@ -239,8 +239,14 @@ windows.
   - At step t every lane predicts with the tables as they were after step
     t−1. The updates of step t are applied afterwards, in lane order, with
     integer arithmetic only.
-  - Prediction (the network step included) runs in parallel over lanes, with a
-    short serial update phase per step.
+  - Each step has two parallel phases, with a spin barrier between them:
+    - coding: threads take lanes from an atomic counter, then predict and
+      code each one;
+    - update: threads take jobs from a second counter. There is one job per
+      counter table, mixer weight set and APM, one for the match tables, and
+      one per lane for the next step's network.
+    Each update job applies its lanes in lane order, so the tables are the
+    same for any thread count.
   - Unlike per-chunk adaptive models, this does not degrade with the number of
     lanes.
 
@@ -325,7 +331,7 @@ Measured on the 4-core Xeon of this container, Intel's CPU runtime 2026.3, book1
 |---|---|---|---|
 | training window, 64 lanes | 3.5 ms | 7.7 ms (4.3 train + 3.4 gradients) | ~78 ms |
 | codes of 200 KB, independent lanes | 0.45 s | 0.18 s | 0.55 s |
-| one decode step, 64 lanes | ~0.19 ms | 0.10 ms | 0.9 ms |
+| one decode step, 64 lanes | ~0.19 ms (0.11 ms since the int16 step, coding included) | 0.10 ms | 0.9 ms |
 | book1wrt compress, 4 threads | 251 s | ~600 s | |
 
 On a CPU the host code is the faster trainer: it is written for the CPU's
@@ -370,7 +376,9 @@ gstt recurrent mode, one segment, 64 lanes, 4 threads, decode-verified:
 
 The default run took 251 s to compress and 1.65 s to decompress (4 threads).
 With the context sets it takes 307 s and 3.1 s (the coding stage tries two
-sets, and decoding runs the larger shared models).
+sets, and decoding runs the larger shared models). Since the int16 step and
+the parallel model update (REVIEW.md), the two archives decode in 0.78 s and
+1.53 s.
 Archives from clang AVX-512, clang AVX2 and g++ builds decode on each other.
 
 Reference points that cannot be stored as they are:
@@ -393,9 +401,12 @@ decompression):
 
 | file | size | ppmonstr | goal | gstt | model + data | compress | decompress |
 |---|---|---|---|---|---|---|---|
-| book1 | 768,771 | 201,039 | 200,000 | **199,867** | 24,955 + 174,849 | 545 s | 4.6 s |
-| wcc386 | 536,624 | 228,565 | 225,000 | **221,004** | 25,968 + 194,973 | 506 s | 4.8 s |
-| book1wcc | 1,305,395 | 430,251 | 425,000 | **419,309** | 48,899 + 370,297 | 1,118 s | 9.8 s |
+| book1 | 768,771 | 201,039 | 200,000 | **199,867** | 24,955 + 174,849 | 545 s | 2.0 s |
+| wcc386 | 536,624 | 228,565 | 225,000 | **221,004** | 25,968 + 194,973 | 506 s | 2.1 s |
+| book1wcc | 1,305,395 | 430,251 | 425,000 | **419,309** | 48,899 + 370,297 | 1,118 s | 4.1 s |
+
+Decompression was 4.6, 4.8 and 9.8 s before the int16 network step and the
+parallel model update; the archives are the same (REVIEW.md).
 
 Steps from the previous version (full archives, except ≈):
 

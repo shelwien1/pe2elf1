@@ -99,6 +99,53 @@ static INLINE uint RnnFreqs(const int* z, int na, uint* f) {
   return tot;
 }
 
+// Dot products of int16 vectors, n a multiple of 16, summed in int32.  The
+// network's products are below 2^15 and its sums below 2^24, so this is the
+// int arithmetic of the scalar loop, to the bit; pmaddwd does 16 products per
+// instruction where 32-bit multiplies do 8.  Dot4: four rows of W (stride ws)
+// against one vector.
+static INLINE int Dot16(const int16_t* a, const int16_t* b, int n) {
+#if defined(__AVX2__)
+  __m256i acc = _mm256_setzero_si256();
+  for( int j = 0; j<n; j += 16 )
+    acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(a+j)),
+                                                  _mm256_loadu_si256((const __m256i*)(b+j))));
+  __m128i s = _mm_add_epi32(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+  s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
+  s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
+  return _mm_cvtsi128_si32(s);
+#else
+  int s = 0;
+  for( int j = 0; j<n; j++ ) s += a[j]*b[j];
+  return s;
+#endif
+}
+static INLINE void Dot4(const int16_t* W, int ws, const int16_t* v, int n, int* out) {
+#if defined(__AVX2__)
+  __m256i a0 = _mm256_setzero_si256(), a1 = a0, a2 = a0, a3 = a0;
+  for( int j = 0; j<n; j += 16 ) {
+    const __m256i x = _mm256_loadu_si256((const __m256i*)(v+j));
+    a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(W+j)), x));
+    a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(W+ws+j)), x));
+    a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(W+2*ws+j)), x));
+    a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(W+3*ws+j)), x));
+  }
+  // the four rows' sums, lanes 0..3
+  const __m256i s01 = _mm256_hadd_epi32(a0, a1), s23 = _mm256_hadd_epi32(a2, a3);
+  const __m256i s = _mm256_hadd_epi32(s01, s23);
+  const __m128i r = _mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
+  _mm_storeu_si128((__m128i*)out, r);
+#else
+  for( int k = 0; k<4; k++ ) out[k] = Dot16(W+k*ws, v, n);
+#endif
+}
+// rows of W against v, 4 at a time (rows a multiple of 4, or the rest singly)
+static INLINE void MatVec16(const int16_t* W, int rows, int cols, const int16_t* v, int* out) {
+  int i = 0;
+  for( ; i+4<=rows; i += 4 ) Dot4(W+size_t(i)*cols, cols, v, cols, out+i);
+  for( ; i<rows; i++ ) out[i] = Dot16(W+size_t(i)*cols, v, cols);
+}
+
 // ---------------------------------------------------------------------------
 // The stored, integer network
 // ---------------------------------------------------------------------------
@@ -106,47 +153,52 @@ struct RnnInt {
   RnnCfg c;
   std::vector<int> t[RT_N];
   long long Mx[3] = {}, Mh[3] = {}, Mb[3] = {}, My = 0, Ml = 0, Mob = 0;
+  // the matrices as int16 for Step (Prep): WX[3] h x e, WH[3] h x h, O e x h,
+  // E (A+1) x e
+  std::vector<int16_t> q16;
+  size_t oWX[3] = {}, oWH[3] = {}, oO = 0, oE = 0;
+
+  void Prep() {
+    q16.clear();
+    auto put = [&](int k) { size_t o = q16.size(); for( int v : t[k] ) q16.push_back(int16_t(v)); return o; };
+    for( int g = 0; g<3; g++ ) { oWX[g] = put(RT_ZX+g); oWH[g] = put(RT_ZH+g); }
+    oO = put(RT_O);
+    oE = put(RT_E);
+  }
 
   // One step of one lane: hs (h values in [-128,127]) is the state, sym the
   // previous symbol (A at the start of a lane); hs advances, logit[0..A) are
-  // the next symbol's logits in 1/16 bit.
+  // the next symbol's logits in 1/16 bit.  Prep() first.
   void Step(int* hs, int sym, int* logit) const {
     const int e = c.e, h = c.h, A = c.A;
-    const int* x = &t[RT_E][size_t(sym)*e];
-    int z[RNN_MAXH], r[RNN_MAXH], rh[RNN_MAXH], cc[RNN_MAXH], y[RNN_MAXE];
+    const int16_t* Q = q16.data();
+    const int16_t* x = Q+oE+size_t(sym)*e;
+    ALIGN(32) int16_t hv[RNN_MAXH], rv[RNN_MAXH], yv[RNN_MAXE];
+    int z[RNN_MAXH], r[RNN_MAXH], cc[RNN_MAXH], ax[RNN_MAXH], ah[RNN_MAXH], a[256];
     const long long half = 1ll<<(RNN_F-1);
+    for( int j = 0; j<h; j++ ) hv[j] = int16_t(hs[j]);
     for( int g = 0; g<3; g++ ) {
-      const int* WX = t[RT_ZX+g].data();
-      const int* WH = t[RT_ZH+g].data();
       const int* B = t[RT_ZB+g].data();
-      const int* in = g<2 ? hs : rh;
       int* out = g==0 ? z : (g==1 ? r : cc);
+      MatVec16(Q+oWX[g], h, e, x, ax);
+      MatVec16(Q+oWH[g], h, h, g<2 ? hv : rv, ah);
       for( int i = 0; i<h; i++ ) {
-        int ax = 0, ah = 0;
-        const int* wx = WX+i*e;
-        const int* wh = WH+i*h;
-        for( int j = 0; j<e; j++ ) ax += wx[j]*x[j];
-        for( int j = 0; j<h; j++ ) ah += wh[j]*in[j];
-        const int P = Clamp(FloorShift(Mx[g]*ax+Mh[g]*ah+Mb[g]*B[i]+half, RNN_F), -256, 255);
+        const int P = Clamp(FloorShift(Mx[g]*ax[i]+Mh[g]*ah[i]+Mb[g]*B[i]+half, RNN_F), -256, 255);
         out[i] = g<2 ? kSigT[P+256] : kTanhT[P+256];
       }
       if( g==1 )
-        for( int j = 0; j<h; j++ ) rh[j] = (int)FloorShift(r[j]*hs[j]+128, 8);
+        for( int j = 0; j<h; j++ ) rv[j] = int16_t(FloorShift(r[j]*hs[j]+128, 8));
     }
-    for( int i = 0; i<h; i++ ) hs[i] = (int)FloorShift((256-z[i])*hs[i]+z[i]*cc[i]+128, 8);
-    const int* O = t[RT_O].data();
-    for( int i = 0; i<e; i++ ) {
-      int a = 0;
-      for( int j = 0; j<h; j++ ) a += O[i*h+j]*hs[j];
-      y[i] = Clamp(FloorShift(My*a+half, RNN_F), -256, 255);
+    for( int i = 0; i<h; i++ ) {
+      hs[i] = (int)FloorShift((256-z[i])*hs[i]+z[i]*cc[i]+128, 8);
+      hv[i] = int16_t(hs[i]);
     }
-    const int* E = t[RT_E].data();
+    MatVec16(Q+oO, e, h, hv, a);
+    for( int i = 0; i<e; i++ ) yv[i] = int16_t(Clamp(FloorShift(My*a[i]+half, RNN_F), -256, 255));
+    MatVec16(Q+oE, A, e, yv, a);
     const int* OB = t[RT_OB].data();
-    for( int k = 0; k<A; k++ ) {
-      int a = 0;
-      for( int i = 0; i<e; i++ ) a += E[k*e+i]*y[i];
-      logit[k] = Clamp(FloorShift(Ml*a+Mob*OB[k]+half, RNN_F), -(1<<24), 1<<24);
-    }
+    for( int k = 0; k<A; k++ )
+      logit[k] = Clamp(FloorShift(Ml*a[k]+Mob*OB[k]+half, RNN_F), -(1<<24), 1<<24);
   }
   void Start(int* hs) const { for( int i = 0; i<c.h; i++ ) hs[i] = t[RT_S0][i]; }
 
@@ -238,7 +290,9 @@ bool RnnInt::Read(Rd& r, int A) {
     t[k].resize(RnnSize(c, k));
     for( int& v : t[k] ) { v = wc->Code(rc, k, 0); if( abs(v)>32767 ) return false; }
   }
-  return Valid();
+  if( !Valid() ) return false;
+  Prep();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -754,5 +808,6 @@ struct RnnTrainer {
     I.My = llround(32.0*st[RT_O]/128*F);
     I.Ml = llround(u*st[RT_E]/32*F);
     I.Mob = llround(u*st[RT_OB]*F);
+    I.Prep();
   }
 };

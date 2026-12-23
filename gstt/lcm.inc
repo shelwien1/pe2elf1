@@ -76,10 +76,12 @@ struct Lcm {
     a3on = (cfg>>3)&1;
     nodehash = a3on;
     NIN = nh+5+(a3on ? (cfg&2 ? 2 : 1) : 0);     // network, o0, o1, hashed, match, bias, more matches
-    hb = std::max(16, std::min(22, ilog2up(std::max<uint>(n, 1)*6)));
+    // 6 slots a byte, in 64 bits: n*6 wraps uint above 715 MB
+    const int hn = ilog2up(uint(std::min<qword>(qword(std::max<uint>(n, 1))*6, 1u<<30)));
+    hb = std::max(16, std::min(22, hn));
     // per-node hashing fills the tables: give them 2^26 entries in all
     // (256 MB), so 2^23 each for the 8 of the text set
-    if( a3on ) hb = std::max(16, std::min(26-ilog2up(uint(nh)), ilog2up(std::max<uint>(n, 1)*6)));
+    if( a3on ) hb = std::max(16, std::min(26-ilog2up(uint(nh)), hn));
     t0.assign(256, CTR_INIT);
     t1.assign(65536, CTR_INIT);
     for( int k = 0; k<nh; k++ ) th[k].assign(size_t(1)<<hb, CTR_INIT);
@@ -287,46 +289,76 @@ struct Lcm {
     return c0&255;
   }
 
-  // the deferred updates of one step, lanes in order
-  void Update(std::vector<LcmLane>& lanes, uint i0, uint t) {
-    for( auto& L : lanes ) for( int r = 0; r<L.nrec; r++ ) {
-      const LcmBit& R = L.rec[r];
-      const int s1 = R.wb1/NIN, s2 = R.wb2/NIN, s3 = R.wb3/NIN;
-      if( !cnt1[s1]++ ) touched1.push_back(s1);
-      if( !cnt2[s2]++ ) touched2.push_back(s2);
-      for( int k = 0; k<NIN; k++ ) {
-        acc1[R.wb1+k] += int64_t(R.inp[k])*R.e1;
-        acc2[R.wb2+k] += int64_t(R.inp[k])*R.e2;
-      }
-      if( w3on ) {
-        if( !cnt3[s3]++ ) touched3.push_back(s3);
-        for( int k = 0; k<NIN; k++ ) acc3[R.wb3+k] += int64_t(R.inp[k])*R.e3;
-      }
-      for( int k = 0; k<nh+2; k++ ) CtrUpdate(*R.s[k], R.y, 255);
-      if( R.s[nh+2] ) CtrUpdate(*R.s[nh+2], R.y, 1023);
-      for( int k = 0; k<nm2; k++ ) if( R.s[nh+3+k] ) CtrUpdate(*R.s[nh+3+k], R.y, 1023);
-      ApmUpd(a1, R.ia1, R.y, arate);
-      ApmUpd(a2, R.ia2, R.y, arate);
-      if( a3on ) ApmUpd(a3, R.ia3, R.y, arate);
+  // The deferred updates of step t, as independent jobs: one per counter
+  // table, weight set, APM, and the match tables.  Each job applies its
+  // updates in lane order, then bit order, as one serial pass would: jobs
+  // touch disjoint state, so they can run in any order and on any thread.
+  int UpdateJobs() const { return nh+3+nm2+3+3+1; }
+  void UpdateJob(std::vector<LcmLane>& lanes, int q, uint t) {
+    const int nc = nh+3+nm2;                     // counters: o0, o1, hashed, match models
+    if( q<nc ) {
+      const uint lim = q<nh+2 ? 255 : 1023;
+      for( auto& L : lanes ) for( int r = 0; r<L.nrec; r++ )
+        if( uint* s = L.rec[r].s[q] ) CtrUpdate(*s, L.rec[r].y, lim);
+      return;
     }
-    auto apply = [&](std::vector<int>& touched, std::vector<int>& cnt, std::vector<int>& w, std::vector<int64_t>& acc) {
+    q -= nc;
+    if( q<3 ) {                                  // mixer weight set q
+      if( q==2 && !w3on ) return;
+      std::vector<int>& w = q==0 ? w1 : q==1 ? w2 : w3;
+      std::vector<int64_t>& acc = q==0 ? acc1 : q==1 ? acc2 : acc3;
+      std::vector<int>& cnt = q==0 ? cnt1 : q==1 ? cnt2 : cnt3;
+      std::vector<int>& touched = q==0 ? touched1 : q==1 ? touched2 : touched3;
+      for( auto& L : lanes ) for( int r = 0; r<L.nrec; r++ ) {
+        const LcmBit& R = L.rec[r];
+        const int wb = q==0 ? R.wb1 : q==1 ? R.wb2 : R.wb3, e = q==0 ? R.e1 : q==1 ? R.e2 : R.e3;
+        if( !cnt[wb/NIN]++ ) touched.push_back(wb/NIN);
+        for( int k = 0; k<NIN; k++ ) acc[wb+k] += int64_t(R.inp[k])*e;
+      }
       for( int s : touched ) {
         const int64_t f = rsq[cnt[s]];
         for( int k = 0; k<NIN; k++ ) { w[s*NIN+k] += int((acc[s*NIN+k]*f)>>24); acc[s*NIN+k] = 0; }
         cnt[s] = 0;
       }
       touched.clear();
-    };
-    apply(touched1, cnt1, w1, acc1);
-    apply(touched2, cnt2, w2, acc2);
-    apply(touched3, cnt3, w3, acc3);
-    for( size_t b = 0; b<lanes.size(); b++ )
-      if( lanes[b].mtset ) mt[lanes[b].mthi] = i0+uint(b)*csize+t;
+      return;
+    }
+    q -= 3;
+    if( q<3 ) {                                  // APM q
+      if( q==2 && !a3on ) return;
+      APM& a = q==0 ? a1 : q==1 ? a2 : a3;
+      for( auto& L : lanes ) for( int r = 0; r<L.nrec; r++ ) {
+        const LcmBit& R = L.rec[r];
+        ApmUpd(a, q==0 ? R.ia1 : q==1 ? R.ia2 : R.ia3, R.y, arate);
+      }
+      return;
+    }
+    for( size_t b = 0; b<lanes.size(); b++ )     // the match tables
+      if( lanes[b].mtset ) mt[lanes[b].mthi] = uint(b)*csize+t;
     for( int k = 0; k<nm2; k++ ) for( size_t b = 0; b<lanes.size(); b++ )
-      if( lanes[b].mtset2[k] ) mt2[k][lanes[b].mthi2[k]] = i0+uint(b)*csize+t;
-    for( auto& L : lanes ) {     // a lane that has ended inserts nothing more
-      L.nrec = 0; L.mtset = 0;
-      for( int k = 0; k<nm2; k++ ) L.mtset2[k] = 0;
+      if( lanes[b].mtset2[k] ) mt2[k][lanes[b].mthi2[k]] = uint(b)*csize+t;
+  }
+};
+
+// A spinning barrier for the threads of one Pool::Run: the lockstep loop
+// meets twice per byte, too often for a condition variable.
+struct SpinBarrier {
+  std::atomic<int> count{0}, gen{0};
+  const int n;
+  explicit SpinBarrier(int k) : n(k) {}
+  void Wait() {
+    const int g = gen.load(std::memory_order_acquire);
+    if( count.fetch_add(1, std::memory_order_acq_rel)+1==n ) {
+      count.store(0, std::memory_order_relaxed);
+      gen.fetch_add(1, std::memory_order_release);
+      return;
+    }
+    for( int spin = 0; gen.load(std::memory_order_acquire)==g; spin++ ) {
+      if( spin<256 ) {
+#if defined(__SSE2__)
+        _mm_pause();
+#endif
+      } else std::this_thread::yield();
     }
   }
 };
@@ -336,6 +368,12 @@ struct Lcm {
 // started.  The decoder writes d.  With a device the network steps of all
 // lanes run there, one launch per step; false: the device failed, and the
 // caller starts again on the host.
+//
+// All threads run the loop over the steps.  Per step: phase A codes the
+// lanes' bytes (any thread takes any lane); phase B runs the shared models'
+// update jobs and, as the next step depends only on the bytes just coded,
+// the network steps of the next step (or thread 0 launches the device's).
+// The output does not depend on the thread count.
 static bool RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte* al, const byte* idx,
                         std::vector<Rangecoder>& rc, Pool& pool, int dec, int cfg = 0) {
   const int nl = (int)NChunks(n, csize), na = I.c.A;
@@ -346,33 +384,52 @@ static bool RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte
   std::unique_ptr<RnnClInt> dev(Ocl() ? RnnMakeIntDev(I, n, csize) : 0);
   if( Ocl() && !dev ) return false;
   std::vector<int> prev(dev ? nl : 0);
-  std::vector<uint> fq(dev ? size_t(nl)*na : 0);
-  const int nj = std::min(nl, pool.n_threads*4);
-  for( uint t = 0, steps = std::min(csize, n); t<steps; t++ ) {   // lane 0, the longest
-    if( dev ) {
-      for( int b = 0; b<nl; b++ ) prev[b] = lanes[b].sym;
-      if( !dev->Step(prev.data(), t==0, fq.data()) ) return false;
-    }
-    pool.Run(nj, [&](int j, int) {
-      int lg[256];
-      uint f[256], F[256];
-      for( int b = j; b<nl; b += nj ) {
-        const uint i = uint(b)*csize+t;
-        if( t>=csize || i>=n ) continue;
+  std::vector<uint> fq(size_t(nl)*na);           // every lane's frequencies for its next byte
+  auto net = [&](int b) {
+    int lg[256];
+    I.Step(lanes[b].hs.data(), lanes[b].sym, lg);
+    RnnFreqs(lg, na, &fq[size_t(b)*na]);
+  };
+  auto devstep = [&](uint t) {
+    for( int b = 0; b<nl; b++ ) prev[b] = lanes[b].sym;
+    return dev->Step(prev.data(), t==0, fq.data());
+  };
+  if( dev ) { if( !devstep(0) ) return false; }
+  else pool.Run(nl, [&](int b, int) { net(b); });
+  const int nq = M->UpdateJobs(), nt = pool.n_threads;
+  SpinBarrier bar(nt);
+  std::atomic<int> ca(0), cb(0), fail(0);
+  const uint steps = std::min(csize, n);           // lane 0, the longest
+  pool.Run(nt, [&](int j, int) {
+    uint F[256];
+    for( uint t = 0; t<steps; t++ ) {
+      for( int b; (b = ca.fetch_add(1))<nl; ) {
         LcmLane& L = lanes[b];
-        if( dev ) memcpy(f, &fq[size_t(b)*na], na*4);
-        else {
-          I.Step(L.hs.data(), L.sym, lg);
-          RnnFreqs(lg, na, f);
+        const uint i = uint(b)*csize+t;
+        if( i>=n ) {                             // an ended lane: nothing for the update
+          L.nrec = 0; L.mtset = 0;
+          for( int k = 0; k<M->nm2; k++ ) L.mtset2[k] = 0;
+          continue;
         }
         memset(F, 0, sizeof(F));
+        const uint* f = &fq[size_t(b)*na];
         for( int k = 0; k<na; k++ ) F[al[k]] = f[k];
         const int c = M->Code(L, rc[b], d, i, t, F, dec ? 0 : d[i], dec);
         if( dec ) d[i] = byte(c);
         L.sym = idx[c];
       }
-    });
-    M->Update(lanes, 0, t);
-  }
-  return true;
+      bar.Wait();
+      if( j==0 ) ca = 0;
+      const int nn = t+1<steps && !dev ? nl : 0;   // the host's network steps for t+1
+      if( j==0 && dev && t+1<steps && !devstep(t+1) ) fail = 1;
+      for( int q; (q = cb.fetch_add(1))<nq+nn; ) {
+        if( q<nq ) M->UpdateJob(lanes, q, t);
+        else if( size_t(q-nq)*csize+t+1<n ) net(q-nq);
+      }
+      bar.Wait();
+      if( j==0 ) cb = 0;
+      if( fail ) return;
+    }
+  });
+  return !fail;
 }
