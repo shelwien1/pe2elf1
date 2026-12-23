@@ -667,6 +667,20 @@ the round-trip sets take 134,135,609 bytes instead of 134,135,636, the 615 small
 3,867,742 instead of 3,867,749, with the same time and memory. Version 109 reads versions 100
 to 108 too.
 
+Since version 109 the compressor's pre-pass also takes a run that holds a JPEG image's scans
+whole but starts in its headers, from the segment where the repeat starts: the same photograph
+again with its metadata changed (a date in its EXIF, an XMP packet added, a thumbnail made
+again), its bytes before that segment coded as bytes. Not where the image repeated is the one
+just before it and the two are likely coded in one segment: there it takes that image's
+coefficients (version 65's copy), and its headers and thumbnail their contexts. The archive's
+format is the same (version 109's decompressor reads it). Photographs of 4.5 and 6.1 MB and
+the first again with a date changed in its EXIF (15.1 MB) take 8,685,291 bytes instead of
+12,156,198 (8,679,273 without the third), in 16.2 s instead of 17.9; with an XMP segment added
+instead of the date changed, 8,679,334 instead of 12,156,234; the first and its copy with the
+date changed (9.0 MB, the two in two segments) 3,482,659 instead of 6,953,860, in 16.5 s of
+CPU instead of 34.9. The 478 files of the round-trip sets, the 615 small files and the 154
+lossless ones take the same bytes.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1529,7 +1543,9 @@ range-coded:
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
-                                       at all, coded without those runs
+                                       at all (or a JPEG image's scans whole, from a
+                                       segment of its headers on), coded without those
+                                       runs
   M, the input's length                in 7-bit groups, the low first, the top bit of
                                        each byte set where another follows
   the input's CRC-32                   4 bytes, little-endian

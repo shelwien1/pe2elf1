@@ -598,6 +598,46 @@ inline size_t pj_image_end(const u8* p, size_t n, size_t c, size_t* dn = nullptr
     data = m == 0xDA, d0 = j;
   }
 }
+// The scans of the image at p[c] (as pj_image_end() walks it): cs where
+// its first SOS segment starts, ce where the data of its last scan ends;
+// and a2 where the first of its segments at a or after starts (a <= cs).
+// False where it has no scan. (pj_dedup(): a repeat may cover an image's
+// scans and the segments after a2, its other bytes left as bytes)
+inline bool pj_image_core(const u8* p, size_t n, size_t c, size_t a, size_t& a2, size_t& cs, size_t& ce) {
+  size_t j = c + 2;
+  bool data = false, sos = false;
+  a2 = 0;
+  for (;;) {
+    const u8* q = j < n ? (const u8*)memchr(p + j, 0xFF, n - j) : nullptr;
+    if (!q || (size_t)(q - p) + 1 >= n) {
+      if (data) ce = n;
+      return sos;
+    }
+    j = (size_t)(q - p);
+    const u8 m = p[j + 1];
+    if (m == 0xFF || (data && (m < 0xC0 || (m >= 0xD0 && m <= 0xD7)))) {
+      j++;
+      continue;
+    }
+    if (data && m == 0xD8 && j + 2 < n && p[j + 2] != 0xFF) {
+      j++;
+      continue;
+    }
+    if (data) ce = j;
+    data = false;
+    if (!sos && !a2 && j >= a) a2 = j;
+    if (m == 0xD9 || m == 0xD8) return sos;
+    if (m < 0xC0 || (m >= 0xD0 && m <= 0xD7)) {
+      j += m < 0xC0 ? 1 : 2;
+      continue;
+    }
+    if (j + 4 > n) return sos;
+    const size_t L = (size_t)p[j + 2] << 8 | p[j + 3];
+    if (m == 0xDA && !sos) sos = true, cs = j;
+    j += 2 + L;
+    data = m == 0xDA;
+  }
+}
 // ASCII85 (version 53): a character's digit (0 to 84; 85: 'z', four zero
 // bytes), -1 if not one
 inline int pj_a85(u32 c) { return c >= '!' && c <= 'u' ? (int)(c - '!') : c == 'z' ? 85 : -1; }
@@ -876,7 +916,9 @@ const size_t kDupMin = (size_t)1 << 15, kDupWin = 4096;
 // any data, found where a window of kDupWin bytes equals one at a multiple
 // of kDupWin before it (a rolling hash), then grown both ways; but cut so
 // as to leave each image (as pj_segments() walks them) whole or out: a part
-// of a decodable image taken out would leave the rest of it as bytes
+// of a decodable image taken out would leave the rest of it as bytes (since
+// version 109, but a JPEG image's scans whole with segments of its headers,
+// those before or after them left as bytes: its metadata changed)
 inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
   cp.clear();
   if (n < 2 * kDupMin) return;
@@ -971,13 +1013,33 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
       while (e < n && p[e] == p[e - d]) e++;
       next = e;
       // (cut to the images: one that starts before it and ends inside, or
-      // starts inside and ends after it, left out)
+      // starts inside and ends after it, left out; but one whose scans it
+      // covers taken, from a segment's start: its bytes before then, the
+      // copy's headers that differ, a JPEG image's metadata changed, coded
+      // as bytes, and the parse of them stops where they end. Not where its
+      // copy is of the image just before it and the two are likely coded
+      // in one segment: the image takes that one's coefficients there,
+      // kCtlSame, its headers and nested images their contexts)
       if (!walked) walk();
       size_t x = after(ix, a);
-      if (x < im.size() && im[x] < a) a = (size_t)Min<u64>(e, im[x + 1]), x += 2;
+      size_t a2, cs, ce;
+      auto kept = [&](size_t y, size_t src) {
+        return y >= 2 && im[y - 2] <= src && src < im[y - 1] &&
+               (n < 2 * kSegMin || (im[y - 1] - im[y - 2]) * 16 < Max(kSegMin, n / kSegN));
+      };
+      if (x < im.size() && im[x] < a) {
+        if (p[im[x]] == 0xFF && pj_image_core(p, n, (size_t)im[x], a, a2, cs, ce) && a <= cs && ce <= e && a2 < e &&
+            !kept(x, a2 - d))
+          a = a2;
+        else
+          a = (size_t)Min<u64>(e, im[x + 1]);
+        x += 2;
+      }
       for (; x < im.size() && im[x] < e; x += 2)
         if (im[x + 1] > e) {
-          e = (size_t)im[x];
+          if (!(p[im[x]] == 0xFF && pj_image_core(p, n, (size_t)im[x], (size_t)im[x], a2, cs, ce) && ce <= e &&
+                !kept(x, (size_t)im[x] - d)))
+            e = (size_t)im[x];
           break;
         }
       if (e > a && e - a >= kDupMin) {
