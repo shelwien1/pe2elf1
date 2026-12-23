@@ -56,9 +56,9 @@ These are robustness or quality notes. None of them corrupts a valid archive.
   per file.
 - **`-t` above the core count.** The lockstep barrier spins 256 pauses
   before it yields. On 4 cores, `-t 7` decodes book1 in 1.78 s against
-  1.72 s with `-t 4`, so oversubscription costs little. Still,
-  `std::thread::hardware_concurrency()` would be a better cap than the user's
-  number.
+  1.72 s with `-t 4`, so oversubscription costs little. Training teams
+  (below) are capped at `std::thread::hardware_concurrency()`; the lockstep
+  still takes the user's number.
 - **`-v` with `-C 1`** prints "0 B ideal" for the shared-model stage, which
   has no ideal estimate. It should print nothing.
 
@@ -164,14 +164,25 @@ The proposals, by expected value:
    - gstt is one translation unit, so apply it with
      `#pragma clang fp contract(fast)` in rnn.inc's trainer rather than as
      a global flag.
-2. **More parallel training.**
-   - 64 lanes in 16-wide groups give 4 jobs per window, so 4 threads at
-     most. More cores idle.
-   - A first step is to split each window's backward pass and gradient
-     outer products by gate (3 independent matrices), which gives 12 jobs.
-     The sums keep the same order, so the result is bit-exact.
-   - More lanes would also work, but that changes the model and the chunk
-     size.
+2. **More parallel training. Done.**
+   - Before, 64 lanes in 16-wide groups gave 4 jobs per window, so training
+     used 4 threads at most, and quantization and Adam ran on one.
+   - Each group now trains on a team of threads/4 threads, which split the
+     rows of every product.
+   - The team meets at spin barriers: twice per step forward and twice
+     backward, plus 8 per window. The output layer runs behind the
+     recurrence, so it needs no barriers of its own.
+   - The model is bit-identical for 1–16 threads, including against the
+     previous binary, and ThreadSanitizer reports nothing.
+   - The work between windows (gradient sum, rate gradient, Adam,
+     quantization) runs in parallel by tensor.
+   - Measured with one 16-lane group, book1 `-e 4`, on this 4-core VM:
+     the team of 4 trains a window in 1.8 ms, against 2.9–4.0 ms for the
+     old single thread.
+   - A barrier costs 1–3 K cycles on this VM even with equal work, and
+     waits are about 20% of the window. Bare metal should scale better.
+   - The default 64 lanes on 4 cores are unchanged (team of 1). A 16-core
+     machine runs 4 teams of 4, and should train about 2× faster.
 3. **Shared-model coding vectorized across lanes.** In decode thread time
    the shared models (3.5 s coding, 1.5 s update on book1) now outweigh
    the network (2.6 s) two to one.

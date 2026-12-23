@@ -393,8 +393,8 @@ static INLINE void RAct(v16f a, const RnnTabs& tb, const float* tv, const float*
 
 struct RnnGrp {
   AVec<v16f> hcur, XT, HT, ZT, RT, CT, RHT, DZT, DRT, DCT, YT, MYT, PRT;
-  AVec<v16f> DAz, DAr, DAc, DYT, DLT, DXT;
-  AVec<v16f> u1, u2, az, ar, ac, ay, lg, yv, dl, dy, dhp, dz, dh, dac, daz, dar, du, du2, dhn;
+  AVec<v16f> DAz, DAr, DAc, DYT, DLT, DXT, DYS;   // DYS: dy by step
+  AVec<v16f> u1, u2, az, ar, ac, ay, lg, ex, yv, dhp, dz, dh, dac, daz, dar, du, du2, dhn;
   std::vector<int> in, tgt;
   std::vector<float> g;
   double loss = 0;
@@ -404,9 +404,9 @@ struct RnnGrp {
     XT.resize(e*T); HT.resize(h*(T+1)); ZT.resize(h*T); RT.resize(h*T); CT.resize(h*T);
     RHT.resize(h*T); DZT.resize(h*T); DRT.resize(h*T); DCT.resize(h*T); YT.resize(e*T);
     MYT.resize(e*T); PRT.resize(size_t(A)*T);
-    DAz.resize(h*T); DAr.resize(h*T); DAc.resize(h*T); DYT.resize(e*T); DLT.resize(size_t(A)*T); DXT.resize(e*T);
+    DAz.resize(h*T); DAr.resize(h*T); DAc.resize(h*T); DYT.resize(e*T); DLT.resize(size_t(A)*T); DXT.resize(e*T); DYS.resize(e*T);
     u1.resize(e+h); u2.resize(e+h); az.resize(h); ar.resize(h); ac.resize(h); ay.resize(e);
-    lg.resize(A); yv.resize(e); dl.resize(A); dy.resize(e); dhp.resize(h); dz.resize(h); dh.resize(h);
+    lg.resize(A); ex.resize(A); yv.resize(e); dhp.resize(h); dz.resize(h); dh.resize(h);
     dac.resize(h); daz.resize(h); dar.resize(h); du.resize(e+h); du2.resize(e+h); dhn.resize(h);
     in.assign(T*LANES, 0); tgt.assign(T*LANES, -1);
     g.assign(np, 0.0f);
@@ -478,30 +478,39 @@ struct RnnTrainer {
     for( auto& g : G ) g.Init(c, o.T, NP);
   }
 
-  void Quantize() { QuantInts(); Build(); }
-  // latent weights -> integers
-  void QuantInts() {
-    for( int k = 0; k<RT_N; k++ ) {
-      if( k==RT_S0 ) {
-        for( int i = off[k]; i<off[k+1]; i++ ) {
-          { const int HS = RTabs().HS; ri[i] = Clamp((long long)floor(HS*tanh(double(th[i]))+0.5), -HS, HS-1); q[i] = ri[i]/float(HS); }
-        }
-        continue;
-      }
-      st[k] = exp2f(th[NP+k]);
-      const int lim = RtLim(k);
+  // The latent weights become integers, the real values and the kernels'
+  // layouts in 6 groups, which run in parallel: a gate's three tensors (3
+  // groups), the output layer, the embedding, and the output bias with the
+  // initial state.
+  enum { QG = 6 };
+  static int GroupTensors(int grp, int* ks) {
+    if( grp<3 ) { ks[0] = RT_ZX+grp; ks[1] = RT_ZH+grp; ks[2] = RT_ZB+grp; return 3; }
+    if( grp==3 ) { ks[0] = RT_O; return 1; }
+    if( grp==4 ) { ks[0] = RT_E; return 1; }
+    ks[0] = RT_OB; ks[1] = RT_S0; return 2;
+  }
+  void QuantInts(int k) {
+    if( k==RT_S0 ) {
+      const int HS = RTabs().HS;
       for( int i = off[k]; i<off[k+1]; i++ ) {
-        ri[i] = Clamp((long long)floorf(th[i]/st[k]+0.5f), -lim, lim);
-        q[i] = ri[i]*st[k];
+        ri[i] = Clamp((long long)floor(HS*tanh(double(th[i]))+0.5), -HS, HS-1);
+        q[i] = ri[i]/float(HS);
       }
+      return;
+    }
+    st[k] = exp2f(th[NP+k]);
+    const int lim = RtLim(k);
+    for( int i = off[k]; i<off[k+1]; i++ ) {
+      ri[i] = Clamp((long long)floorf(th[i]/st[k]+0.5f), -lim, lim);
+      q[i] = ri[i]*st[k];
     }
   }
-  // integers -> the real values and the kernels' layouts
-  void Build() {
+  void QuantGroup(int grp) {
     const int e = c.e, h = c.h, A = c.A, eh = e+h;
-    for( int k = 0; k<RT_N; k++ )
-      for( int i = off[k]; i<off[k+1]; i++ ) q[i] = k==RT_S0 ? ri[i]/float(RTabs().HS) : ri[i]*st[k];
-    for( int g = 0; g<3; g++ ) {
+    int ks[3];
+    for( int u = 0, nk = GroupTensors(grp, ks); u<nk; u++ ) QuantInts(ks[u]);
+    if( grp<3 ) {
+      const int g = grp;
       Wg[g].resize(size_t(h)*eh); WgT[g].resize(size_t(h)*eh); bg[g].resize(h);
       for( int i = 0; i<h; i++ ) {
         for( int j = 0; j<e; j++ ) Wg[g][i*eh+j] = q[off[RT_ZX+g]+i*e+j];
@@ -509,25 +518,43 @@ struct RnnTrainer {
         bg[g][i] = q[off[RT_ZB+g]+i];
       }
       for( int i = 0; i<h; i++ ) for( int j = 0; j<eh; j++ ) WgT[g][j*h+i] = Wg[g][i*eh+j];
+    } else if( grp==3 ) {
+      Oq.assign(q.begin()+off[RT_O], q.begin()+off[RT_O+1]);
+      OqT.resize(size_t(h)*e);
+      for( int i = 0; i<e; i++ ) for( int j = 0; j<h; j++ ) OqT[j*e+i] = Oq[i*h+j];
+    } else if( grp==4 ) {
+      Eq.assign(q.begin()+off[RT_E], q.begin()+off[RT_E+1]);
+      EqT.resize(size_t(e)*A);
+      for( int k = 0; k<A; k++ ) for( int i = 0; i<e; i++ ) EqT[i*A+k] = Eq[k*e+i];
+    } else {
+      ob.assign(q.begin()+off[RT_OB], q.begin()+off[RT_OB+1]);
+      h0.assign(q.begin()+off[RT_S0], q.begin()+off[RT_S0+1]);
     }
-    Oq.assign(q.begin()+off[RT_O], q.begin()+off[RT_O+1]);
-    OqT.resize(size_t(h)*e);
-    for( int i = 0; i<e; i++ ) for( int j = 0; j<h; j++ ) OqT[j*e+i] = Oq[i*h+j];
-    Eq.assign(q.begin()+off[RT_E], q.begin()+off[RT_E+1]);
-    EqT.resize(size_t(e)*A);
-    for( int k = 0; k<A; k++ ) for( int i = 0; i<e; i++ ) EqT[i*A+k] = Eq[k*e+i];
-    ob.assign(q.begin()+off[RT_OB], q.begin()+off[RT_OB+1]);
-    h0.assign(q.begin()+off[RT_S0], q.begin()+off[RT_S0+1]);
   }
+  void Quantize() { pool.Run(QG, [&](int g, int) { QuantGroup(g); }); }
 
   // forward and backward of one window of T steps for 16 lanes; gradients
   // with respect to the quantized values go to G[gi].g
-  void Window(int gi, int w, bool first, float invN) {
+  // One group's window, run by a team of nsub threads (this one is sub).
+  // Each thread takes a share of the rows of every product and elementwise
+  // loop, and the team meets at bar where a phase reads rows another thread
+  // wrote: twice per step forward, twice backward, and 8 times more.  A
+  // row's arithmetic does not depend on the share or the schedule, so the
+  // gradients are the same for any team size.
+  void Window(int gi, int w, bool first, float invN, int sub = 0, int nsub = 1, SpinBarrier* bar = 0) {
     RnnGrp& B = G[gi];
     const RnnTabs& tb = RTabs();
     const int e = c.e, h = c.h, A = c.A, eh = e+h, T = o.T, T1 = T+1;
     const float fZS = float(tb.ZS), fHS = float(tb.HS), fYS = float(tb.YS);
-    for( int t = 0; t<T; t++ )
+    auto share = [&](int n, int& a, int& b) { a = int(qword(n)*sub/nsub); b = int(qword(n)*(sub+1)/nsub); };
+    auto sync = [&] { if( nsub>1 ) bar->Wait(); };
+    int ea, eb, ha, hb, ka, kb, ta, tz;           // this thread's rows of e, h, A, and steps
+    share(e, ea, eb); share(h, ha, hb); share(A, ka, kb); share(T, ta, tz);
+    // rows [a,b) of a product
+    auto mv = [&](const float* W, int cols, const v16f* in, const float* bias, v16f* out, int a, int b, bool acc) {
+      if( b>a ) RMatVec(W+size_t(a)*cols, b-a, cols, in, bias ? bias+a : 0, out+a, acc);
+    };
+    for( int t = ta; t<tz; t++ )
       for( int l = 0; l<LANES; l++ ) {
         const size_t base = size_t(gi*LANES+l)*L;
         const int p = w*T+t;
@@ -535,104 +562,155 @@ struct RnnTrainer {
         B.in[t*LANES+l] = s<0 ? A : s;
         B.tgt[t*LANES+l] = sym[base+p];
       }
-    if( first ) for( int j = 0; j<h; j++ ) B.hcur[j] = vset(h0[j]);
-    // forward
-    for( int t = 0; t<T; t++ ) {
-      for( int j = 0; j<e; j++ ) {
+    if( first ) for( int j = ha; j<hb; j++ ) B.hcur[j] = vset(h0[j]);
+    sync();
+    // u1 = [x; h] of step t: the embedded symbol, and the state
+    auto inputs = [&](int t) {
+      for( int j = ea; j<eb; j++ ) {
         v16f x;
         for( int l = 0; l<LANES; l++ ) x[l] = Eq[size_t(B.in[t*LANES+l])*e+j];
-        B.u1[j] = B.u2[j] = B.XT[j*T+t] = x;
+        B.u1[j] = B.XT[j*T+t] = x;
       }
-      for( int j = 0; j<h; j++ ) { B.u1[e+j] = B.hcur[j]; B.HT[j*T1+t] = B.hcur[j]; }
-      RMatVec(Wg[0].data(), h, eh, B.u1.data(), bg[0].data(), B.az.data(), false);
-      RMatVec(Wg[1].data(), h, eh, B.u1.data(), bg[1].data(), B.ar.data(), false);
-      for( int i = 0; i<h; i++ ) {
-        v16f v, d;
-        RAct(B.az[i], tb, tb.sv.data(), tb.sd.data(), v, d); B.ZT[i*T+t] = v; B.DZT[i*T+t] = d;
-        RAct(B.ar[i], tb, tb.sv.data(), tb.sd.data(), v, d); B.RT[i*T+t] = v; B.DRT[i*T+t] = d;
-        const v16f rh = vfloorf((v*fZS)*(B.hcur[i]*fHS)*(1.0f/fZS)+0.5f)*(1.0f/fHS);
-        B.u2[e+i] = rh; B.RHT[i*T+t] = rh;
+      for( int j = ha; j<hb; j++ ) { B.u1[e+j] = B.hcur[j]; B.HT[j*T1+t] = B.hcur[j]; }
+    };
+    inputs(0);
+    sync();
+    // forward: the two phases of step t's state, each followed by a sync.
+    // The output layer does not feed back, and runs behind: y and the
+    // logits of step t-1, the softmax of step t-2.
+    for( int t = 0; t<T+2; t++ ) {
+      const int ty = t-1, ts = t-2;
+      if( t<T ) {                                // the gates, and r*h
+        for( int j = ea; j<eb; j++ ) B.u2[j] = B.u1[j];
+        mv(Wg[0].data(), eh, B.u1.data(), bg[0].data(), B.az.data(), ha, hb, false);
+        mv(Wg[1].data(), eh, B.u1.data(), bg[1].data(), B.ar.data(), ha, hb, false);
+        for( int i = ha; i<hb; i++ ) {
+          v16f v, d;
+          RAct(B.az[i], tb, tb.sv.data(), tb.sd.data(), v, d); B.ZT[i*T+t] = v; B.DZT[i*T+t] = d;
+          RAct(B.ar[i], tb, tb.sv.data(), tb.sd.data(), v, d); B.RT[i*T+t] = v; B.DRT[i*T+t] = d;
+          const v16f rh = vfloorf((v*fZS)*(B.hcur[i]*fHS)*(1.0f/fZS)+0.5f)*(1.0f/fHS);
+          B.u2[e+i] = rh; B.RHT[i*T+t] = rh;
+        }
       }
-      RMatVec(Wg[2].data(), h, eh, B.u2.data(), bg[2].data(), B.ac.data(), false);
-      for( int i = 0; i<h; i++ ) {
-        v16f v, d;
-        RAct(B.ac[i], tb, tb.tv.data(), tb.td.data(), v, d); B.CT[i*T+t] = v; B.DCT[i*T+t] = d;
-        const v16f zi = B.ZT[i*T+t]*fZS, hi = B.hcur[i]*fHS;
-        const v16f hn = vfloorf(((fZS-zi)*hi+zi*(v*fHS)+0.5f*fZS)*(1.0f/fZS))*(1.0f/fHS);
-        B.hcur[i] = hn; B.HT[i*T1+t+1] = hn;
+      if( ty>=0 && ty<T ) {                      // y of the state hcur, until the next phase
+        mv(Oq.data(), h, B.hcur.data(), 0, B.ay.data(), ea, eb, false);
+        for( int i = ea; i<eb; i++ ) {
+          const v16f P = vfloorf(B.ay[i]*fYS+0.5f);
+          const v16i in = (P>=-8*fYS)&(P<=8*fYS-1);
+          const v16f Pc = P<-8*fYS ? vset(-8*fYS) : (P>8*fYS-1 ? vset(8*fYS-1) : P);
+          B.yv[i] = B.YT[i*T+ty] = Pc*(1.0f/fYS);
+          B.MYT[i*T+ty] = (v16f)(in&(v16i)vset(1.0f));
+        }
       }
-      RMatVec(Oq.data(), e, h, B.hcur.data(), 0, B.ay.data(), false);
-      for( int i = 0; i<e; i++ ) {
-        const v16f P = vfloorf(B.ay[i]*fYS+0.5f);
-        const v16i in = (P>=-8*fYS)&(P<=8*fYS-1);
-        const v16f Pc = P<-8*fYS ? vset(-8*fYS) : (P>8*fYS-1 ? vset(8*fYS-1) : P);
-        B.yv[i] = B.YT[i*T+t] = Pc*(1.0f/fYS);
-        B.MYT[i*T+t] = (v16f)(in&(v16i)vset(1.0f));
+      if( ts>=0 ) {                              // every thread finds the maximum itself
+        v16f mx = B.lg[0];
+        for( int k = 1; k<A; k++ ) mx = B.lg[k]>mx ? B.lg[k] : mx;
+        for( int k = ka; k<kb; k++ ) B.ex[k] = vexp2((B.lg[k]-mx)*1.44269504f);
       }
-      RMatVec(Eq.data(), A, e, B.yv.data(), ob.data(), B.lg.data(), false);
-      v16f mx = B.lg[0];
-      for( int k = 1; k<A; k++ ) mx = B.lg[k]>mx ? B.lg[k] : mx;
-      v16f sum = vset(0.0f);
-      for( int k = 0; k<A; k++ ) { B.lg[k] = vexp2((B.lg[k]-mx)*1.44269504f); sum += B.lg[k]; }
-      const v16f is = 1.0f/sum;
-      for( int k = 0; k<A; k++ ) B.PRT[size_t(k)*T+t] = B.lg[k]*is;
+      sync();
+      if( t<T ) {                                // the candidate, and the new state
+        mv(Wg[2].data(), eh, B.u2.data(), bg[2].data(), B.ac.data(), ha, hb, false);
+        for( int i = ha; i<hb; i++ ) {
+          v16f v, d;
+          RAct(B.ac[i], tb, tb.tv.data(), tb.td.data(), v, d); B.CT[i*T+t] = v; B.DCT[i*T+t] = d;
+          const v16f zi = B.ZT[i*T+t]*fZS, hi = B.hcur[i]*fHS;
+          const v16f hn = vfloorf(((fZS-zi)*hi+zi*(v*fHS)+0.5f*fZS)*(1.0f/fZS))*(1.0f/fHS);
+          B.hcur[i] = hn; B.HT[i*T1+t+1] = hn;
+        }
+        if( t+1<T ) inputs(t+1);
+      }
+      if( ty>=0 && ty<T ) mv(Eq.data(), e, B.yv.data(), ob.data(), B.lg.data(), ka, kb, false);
+      if( ts>=0 ) {                              // every thread sums in order
+        v16f sum = vset(0.0f);
+        for( int k = 0; k<A; k++ ) sum += B.ex[k];
+        const v16f is = 1.0f/sum;
+        for( int k = ka; k<kb; k++ ) B.PRT[size_t(k)*T+ts] = B.ex[k]*is;
+        if( sub==0 )
+          for( int l = 0; l<LANES; l++ ) {
+            const int y = B.tgt[ts*LANES+l];
+            if( y>=0 ) B.loss -= log2(std::max(1e-30f, B.ex[y][l]*is[l]));
+          }
+      }
+      sync();
+    }
+    // backward through time (the gradient stops at the window start).  The
+    // output layer's gradients do not depend on the state's: every step's
+    // first.  dl is small, and every thread computes all of it.
+    const float sc = invN/0.69314718f;
+    v16f dl[256];                                // A <= 256
+    for( int t = 0; t<T; t++ ) {
+      v16f wt;
+      for( int l = 0; l<LANES; l++ ) wt[l] = B.tgt[t*LANES+l]>=0 ? sc : 0.0f;
+      for( int k = 0; k<A; k++ ) dl[k] = B.PRT[size_t(k)*T+t]*wt;
       for( int l = 0; l<LANES; l++ ) {
         const int y = B.tgt[t*LANES+l];
-        if( y>=0 ) B.loss -= log2(std::max(1e-30f, B.PRT[size_t(y)*T+t][l]));
+        if( y>=0 ) dl[y][l] -= sc;
       }
+      for( int k = ka; k<kb; k++ ) B.DLT[size_t(k)*T+t] = dl[k];
+      v16f* dy = B.DYS.data()+size_t(t)*e;
+      mv(EqT.data(), A, dl, 0, dy, ea, eb, false);
+      for( int i = ea; i<eb; i++ ) { dy[i] *= B.MYT[i*T+t]; B.DYT[i*T+t] = dy[i]; }
     }
-    // backward through time (the gradient stops at the window start)
-    const float sc = invN/0.69314718f;
-    for( int j = 0; j<h; j++ ) B.dhn[j] = vset(0.0f);
+    sync();                                      // dy whole
+    // A product over x and h rows (eh) is split as [ea,eb) and e+[ha,hb), so
+    // that the thread owning state row j also owns product row e+j.
+    auto mveh = [&](const float* W, const v16f* in, v16f* out, bool acc) {
+      mv(W, h, in, 0, out, ea, eb, acc);
+      mv(W, h, in, 0, out, e+ha, e+hb, acc);
+    };
+    for( int j = ha; j<hb; j++ ) B.dhn[j] = vset(0.0f);
     for( int t = T-1; t>=0; t-- ) {
-      v16f wv;
-      for( int l = 0; l<LANES; l++ ) wv[l] = B.tgt[t*LANES+l]>=0 ? sc : 0.0f;
-      for( int k = 0; k<A; k++ ) B.dl[k] = B.PRT[size_t(k)*T+t]*wv;
-      for( int l = 0; l<LANES; l++ ) { const int y = B.tgt[t*LANES+l]; if( y>=0 ) B.dl[y][l] -= sc; }
-      for( int k = 0; k<A; k++ ) B.DLT[size_t(k)*T+t] = B.dl[k];
-      RMatVec(EqT.data(), e, A, B.dl.data(), 0, B.dy.data(), false);
-      for( int i = 0; i<e; i++ ) { B.dy[i] *= B.MYT[i*T+t]; B.DYT[i*T+t] = B.dy[i]; }
-      RMatVec(OqT.data(), h, e, B.dy.data(), 0, B.dhp.data(), false);
-      for( int i = 0; i<h; i++ ) {
+      mv(OqT.data(), e, B.DYS.data()+size_t(t)*e, 0, B.dhp.data(), ha, hb, false);
+      for( int i = ha; i<hb; i++ ) {
         const v16f dhp = B.dhp[i]+B.dhn[i], Z = B.ZT[i*T+t], H = B.HT[i*T1+t];
         B.dz[i] = dhp*(B.CT[i*T+t]-H);
         B.dh[i] = dhp*(1.0f-Z);
         B.dac[i] = B.DAc[i*T+t] = dhp*Z*B.DCT[i*T+t];
       }
-      RMatVec(WgT[2].data(), eh, h, B.dac.data(), 0, B.du.data(), false);
-      for( int j = 0; j<h; j++ ) {
+      sync();                                    // dac whole
+      mveh(WgT[2].data(), B.dac.data(), B.du.data(), false);
+      for( int j = ha; j<hb; j++ ) {
         const v16f drh = B.du[e+j];
         B.dh[j] += drh*B.RT[j*T+t];
         B.dar[j] = B.DAr[j*T+t] = drh*B.HT[j*T1+t]*B.DRT[j*T+t];
         B.daz[j] = B.DAz[j*T+t] = B.dz[j]*B.DZT[j*T+t];
       }
-      RMatVec(WgT[0].data(), eh, h, B.daz.data(), 0, B.du2.data(), false);
-      RMatVec(WgT[1].data(), eh, h, B.dar.data(), 0, B.du2.data(), true);
-      for( int j = 0; j<e; j++ ) B.DXT[j*T+t] = B.du[j]+B.du2[j];
-      for( int j = 0; j<h; j++ ) B.dhn[j] = B.dh[j]+B.du2[e+j];
+      sync();                                    // daz, dar whole
+      mveh(WgT[0].data(), B.daz.data(), B.du2.data(), false);
+      mveh(WgT[1].data(), B.dar.data(), B.du2.data(), true);
+      for( int j = ea; j<eb; j++ ) B.DXT[j*T+t] = B.du[j]+B.du2[j];
+      for( int j = ha; j<hb; j++ ) B.dhn[j] = B.dh[j]+B.du2[e+j];
     }
+    sync();                                      // every step's gradients whole
+    // the weight gradients, each thread its rows of every tensor
     float* g = B.g.data();
-    if( first ) for( int j = 0; j<h; j++ ) g[off[RT_S0]+j] += hsum(B.dhn[j]);
+    if( first ) for( int j = ha; j<hb; j++ ) g[off[RT_S0]+j] += hsum(B.dhn[j]);
     for( int gt = 0; gt<3; gt++ ) {
       const v16f* DA = gt==0 ? B.DAz.data() : (gt==1 ? B.DAr.data() : B.DAc.data());
-      ROuterAcc(g+off[RT_ZX+gt], h, e, DA, T, B.XT.data(), T, T);
-      ROuterAcc(g+off[RT_ZH+gt], h, h, DA, T, gt<2 ? B.HT.data() : B.RHT.data(), gt<2 ? T1 : T, T);
-      for( int i = 0; i<h; i++ ) {
+      if( hb>ha ) {
+        ROuterAcc(g+off[RT_ZX+gt]+size_t(ha)*e, hb-ha, e, DA+size_t(ha)*T, T, B.XT.data(), T, T);
+        ROuterAcc(g+off[RT_ZH+gt]+size_t(ha)*h, hb-ha, h, DA+size_t(ha)*T, T, gt<2 ? B.HT.data() : B.RHT.data(), gt<2 ? T1 : T, T);
+      }
+      for( int i = ha; i<hb; i++ ) {
         v16f s = vset(0.0f);
         for( int t = 0; t<T; t++ ) s += DA[i*T+t];
         g[off[RT_ZB+gt]+i] += hsum(s);
       }
     }
-    ROuterAcc(g+off[RT_O], e, h, B.DYT.data(), T, B.HT.data()+1, T1, T);
-    ROuterAcc(g+off[RT_E], A, e, B.DLT.data(), T, B.YT.data(), T, T);
-    for( int k = 0; k<A; k++ ) {
+    if( eb>ea ) ROuterAcc(g+off[RT_O]+size_t(ea)*h, eb-ea, h, B.DYT.data()+size_t(ea)*T, T, B.HT.data()+1, T1, T);
+    if( kb>ka ) ROuterAcc(g+off[RT_E]+size_t(ka)*e, kb-ka, e, B.DLT.data()+size_t(ka)*T, T, B.YT.data(), T, T);
+    for( int k = ka; k<kb; k++ ) {
       v16f s = vset(0.0f);
       for( int t = 0; t<T; t++ ) s += B.DLT[size_t(k)*T+t];
       g[off[RT_OB]+k] += hsum(s);
     }
+    // the embedding: row s (A, the start, goes with the last share)
+    const int sa = ka, sz = sub==nsub-1 ? A+1 : kb;
     for( int t = 0; t<T; t++ )
       for( int l = 0; l<LANES; l++ ) {
-        float* ge = g+off[RT_E]+size_t(B.in[t*LANES+l])*e;
+        const int s = B.in[t*LANES+l];
+        if( s<sa || s>=sz ) continue;
+        float* ge = g+off[RT_E]+size_t(s)*e;
         for( int j = 0; j<e; j++ ) ge[j] += B.DXT[j*T+t][l];
       }
   }
@@ -666,16 +744,22 @@ struct RnnTrainer {
       wc[w] = cnt ? 1.0f/cnt : 0.0f;
     }
     const long tot = long(o.epochs)*nT;
+    // the threads beyond one per group join the groups' windows as teams;
+    // a team spins at its barriers, so no more threads than the machine's
+    const int hw = int(std::thread::hardware_concurrency());
+    const int team = std::max(1, (hw>0 ? std::min(pool.n_threads, hw) : pool.n_threads)/std::max(1, groups));
+    std::vector<std::unique_ptr<SpinBarrier>> bars;
+    for( int i = 0; i<groups; i++ ) bars.emplace_back(new SpinBarrier(team));
     long step = 0;
     const double t0 = wall();
     double last = 1e30;
     double tp = t0;
+    Quantize();                                   // then after every update
     for( int ep = 0; ep<o.epochs; ep++ ) {
       for( auto& g : G ) g.loss = 0;
       double dloss = 0;
       for( int w = 0; w<nT; w++ ) {
         step++;
-        Quantize();
         // gradients: on the device, or summed over the host's lane groups
         // in order; then from the quantized values back to the latent
         // weights and the log2 steps
@@ -690,14 +774,15 @@ struct RnnTrainer {
         else {
           host_steps++;
           for( auto& g : G ) std::fill(g.g.begin(), g.g.end(), 0.0f);
-          pool.Run(groups, [&](int gi, int) { Window(gi, w, w==0, wc[w]); });
-          for( auto& g : G ) for( int i = 0; i<NP; i++ ) gr[i] += g.g[i];
+          pool.Run(groups*team, [&](int j, int) { Window(j/team, w, w==0, wc[w], j%team, team, bars[j/team].get()); });
         }
-        const double ln2 = 0.6931471805599453;
-        for( int k = 0; k<RT_N; k++ ) {
+        const bool hostg = !dev;
+        pool.Run(RT_N, [&](int k, int) {           // per tensor
+          const double ln2 = 0.6931471805599453;
+          if( hostg ) for( auto& g : G ) for( int i = off[k]; i<off[k+1]; i++ ) gr[i] += g.g[i];
           if( k==RT_S0 ) {
             for( int i = off[k]; i<off[k+1]; i++ ) { const float tt = tanhf(th[i]); gr[i] *= 1-tt*tt; }
-            continue;
+            return;
           }
           const float s = st[k];
           const int lim = RtLim(k);
@@ -717,7 +802,7 @@ struct RnnTrainer {
             }
           }
           gr[NP+k] = float(gls);
-        }
+        });
         double nn = 0;
         for( float x : gr ) nn += double(x)*x;
         nn = sqrt(nn);
@@ -725,16 +810,24 @@ struct RnnTrainer {
         const double fr = double(step)/tot;
         const float lr = float(o.lr*std::min(1.0, step/200.0)*(0.5*(1+cos(3.141592653589793*std::min(1.0, fr)))+0.01));
         const float c1 = 1-powf(0.9f, (float)step), c2 = 1-powf(0.99f, (float)step);
-        for( size_t i = 0; i<th.size(); i++ ) {
-          const float g = gr[i]*clipf;
-          m[i] = 0.9f*m[i]+0.1f*g;
-          v[i] = 0.99f*v[i]+0.01f*g*g;
-          th[i] -= lr*(m[i]/c1)/(sqrtf(v[i]/c2)+1e-8f);
-        }
-        if( o.ema>0 && fr>=0.8 ) {
-          if( avg.empty() ) avg = th;
-          else for( size_t i = 0; i<th.size(); i++ ) avg[i] = o.ema*avg[i]+(1-o.ema)*th[i];
-        }
+        // per layout group: Adam, the average, and the next window's weights
+        const bool ema = o.ema>0 && fr>=0.8, ema0 = ema && avg.empty();
+        if( ema0 ) avg.resize(th.size());
+        pool.Run(QG, [&](int grp, int) {
+          auto upd = [&](size_t i) {
+            const float g = gr[i]*clipf;
+            m[i] = 0.9f*m[i]+0.1f*g;
+            v[i] = 0.99f*v[i]+0.01f*g*g;
+            th[i] -= lr*(m[i]/c1)/(sqrtf(v[i]/c2)+1e-8f);
+            if( ema ) avg[i] = ema0 ? th[i] : o.ema*avg[i]+(1-o.ema)*th[i];
+          };
+          int ks[3];
+          for( int u = 0, nk = GroupTensors(grp, ks); u<nk; u++ ) {
+            for( int i = off[ks[u]]; i<off[ks[u]+1]; i++ ) upd(size_t(i));
+            upd(size_t(NP+ks[u]));
+          }
+          QuantGroup(grp);
+        });
       }
       double loss = dloss;
       for( auto& g : G ) loss += g.loss;

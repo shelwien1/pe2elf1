@@ -239,8 +239,19 @@ windows.
     tensor, and activations simulated on the decoder's integer grids.
   - Loss = data bits + model bits. The model bits come from a two-sided
     geometric fit per tensor, which the rate gradient follows.
-  - Truncated BPTT over 32 steps, with the lanes as the batch, 16 lanes per
-    SIMD vector and one lane group per thread.
+  - Truncated BPTT over 32 steps, with the lanes as the batch and 16 lanes
+    per SIMD vector.
+  - Each lane group (64 lanes make 4) trains on a team of threads: by
+    default all cores, so a 16-core machine runs 4 teams of 4.
+  - A team splits the rows of every product and meets at spin barriers:
+    twice per step forward and twice backward.
+  - The output layer (y, logits, softmax) does not feed back into the state.
+    It runs two phases behind the state in the forward pass, and its
+    gradients are computed for all steps before the backward recurrence.
+  - Rows keep their arithmetic, so the model is bit-identical for any
+    thread count.
+  - Quantization, the rate gradient and Adam run in parallel by tensor
+    between windows.
   - Adam, 200 warm-up steps, cosine decay, 300 epochs.
   - The weights are averaged over the last 20% of training, and the average is
     kept if its exact coded size is smaller.
@@ -374,7 +385,7 @@ Measured on the 4-core Xeon of this container, Intel's CPU runtime 2026.3, book1
 | book1wrt compress, 4 threads | 251 s | ~600 s | |
 
 On a CPU the host code is the faster trainer: it is written for the CPU's
-16-lane vectors and has no per-step barriers. The OpenCL path is meant for GPUs
+16-lane vectors, and with a thread per lane group it has no per-step barriers. The OpenCL path is meant for GPUs
 (no GPU here, so that is not measured). On Intel's CPU runtime with LB < 8, the
 vectorizer rounds some forward dot products differently in the last bit. The
 scalar and 4-wide vectorizer modes do not, which is why the CPU default is

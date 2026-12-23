@@ -234,3 +234,28 @@ struct Pool {
     cv_done.wait(l, [&] { return active==0; });
   }
 };
+
+// A spinning barrier for the threads of one Pool::Run: the lockstep loop
+// meets twice per byte and a training team several times per step, too often
+// for a condition variable.  The threads must all be running: give Pool::Run
+// no more jobs than it has threads.
+struct SpinBarrier {
+  std::atomic<int> count{0}, gen{0};
+  const int n;
+  explicit SpinBarrier(int k) : n(k) {}
+  void Wait() {
+    const int g = gen.load(std::memory_order_acquire);
+    if( count.fetch_add(1, std::memory_order_acq_rel)+1==n ) {
+      count.store(0, std::memory_order_relaxed);
+      gen.fetch_add(1, std::memory_order_release);
+      return;
+    }
+    for( int spin = 0; gen.load(std::memory_order_acquire)==g; spin++ ) {
+      if( spin<256 ) {
+#if defined(__SSE2__)
+        _mm_pause();
+#endif
+      } else std::this_thread::yield();
+    }
+  }
+};

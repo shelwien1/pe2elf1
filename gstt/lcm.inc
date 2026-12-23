@@ -340,29 +340,6 @@ struct Lcm {
   }
 };
 
-// A spinning barrier for the threads of one Pool::Run: the lockstep loop
-// meets twice per byte, too often for a condition variable.
-struct SpinBarrier {
-  std::atomic<int> count{0}, gen{0};
-  const int n;
-  explicit SpinBarrier(int k) : n(k) {}
-  void Wait() {
-    const int g = gen.load(std::memory_order_acquire);
-    if( count.fetch_add(1, std::memory_order_acq_rel)+1==n ) {
-      count.store(0, std::memory_order_relaxed);
-      gen.fetch_add(1, std::memory_order_release);
-      return;
-    }
-    for( int spin = 0; gen.load(std::memory_order_acquire)==g; spin++ ) {
-      if( spin<256 ) {
-#if defined(__SSE2__)
-        _mm_pause();
-#endif
-      } else std::this_thread::yield();
-    }
-  }
-};
-
 // Codes (dec=0) or decodes (dec=1) a segment of n bytes in lanes of csize
 // with the network and the shared models; rc[b] is lane b's coder, already
 // started.  The decoder writes d.  With a device the network steps of all
