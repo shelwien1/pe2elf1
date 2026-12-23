@@ -365,9 +365,12 @@ gstt recurrent mode, one segment, 64 lanes, 4 threads, decode-verified:
 |---|---|---|---|
 | rnn h80 e32, 300 ep | 18,578 | 171,704 | 190,344 |
 | + weight average over the last 20% | 18,767 | 171,464 | 190,293 |
-| + lane-shared adaptive models (the default) | 18,767 | 168,576 | **187,406** |
+| + lane-shared adaptive models | 18,767 | 168,576 | 187,406 |
+| + context sets 13/15 (later; the default) | 18,767 | 167,535 | **186,365** |
 
-The default run takes 251 s to compress and 1.65 s to decompress (4 threads).
+The default run took 251 s to compress and 1.65 s to decompress (4 threads).
+With the context sets it takes 307 s and 3.1 s (the coding stage tries two
+sets, and decoding runs the larger shared models).
 Archives from clang AVX-512, clang AVX2 and g++ builds decode on each other.
 
 Reference points that cannot be stored as they are:
@@ -391,7 +394,7 @@ decompression):
 | file | size | ppmonstr | goal | gstt | model + data | compress | decompress |
 |---|---|---|---|---|---|---|---|
 | book1 | 768,771 | 201,039 | 200,000 | **199,867** | 24,955 + 174,849 | 545 s | 4.6 s |
-| wcc386 | 536,624 | 228,565 | 225,000 | **221,004** | 25,968 + 194,973 | 514 s | 4.8 s |
+| wcc386 | 536,624 | 228,565 | 225,000 | **221,004** | 25,968 + 194,973 | 506 s | 4.8 s |
 | book1wcc | 1,305,395 | 430,251 | 425,000 | **419,309** | 48,899 + 370,297 | 1,118 s | 9.8 s |
 
 Steps from the previous version (full archives, except ≈):
