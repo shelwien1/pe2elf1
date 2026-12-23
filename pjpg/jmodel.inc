@@ -460,6 +460,25 @@ static INLINE i32 j_row_sad(const i16* r, const i16* u, const i16* d, int n, i32
   return s;
 }
 
+// n keys sorted ascending (heapsort, in place)
+static void j_sort64(u64* a, sz n) {
+  auto down = [&](sz i, sz m) {
+    for (;;) {
+      sz c = 2 * i + 1;
+      if (c >= m) return;
+      if (c + 1 < m && a[c + 1] > a[c]) c++;
+      if (a[i] >= a[c]) return;
+      const u64 t = a[i];
+      a[i] = a[c], a[c] = t, i = c;
+    }
+  };
+  for (sz i = n / 2; i-- > 0;) down(i, n);
+  for (sz m = n; m > 1; m--) {
+    const u64 t = a[0];
+    a[0] = a[m - 1], a[m - 1] = t;
+    down(0, m - 1);
+  }
+}
 // compressing: the motion (dx, dy) in quarter pixels by which pixels old
 // (W x H) best match cur (old's at (x + dx/4, y + dy/4) cur's at (x, y)):
 // the least mean absolute difference where they overlap, first of the
@@ -3787,6 +3806,105 @@ struct JModel : Model<f_DEC, LV> {
       }
     return f;
   }
+  // compressing: whether the kept part is far from this one's picture,
+  // so that tmp_pick() searches no motion, tone curve or tile field for
+  // it (compressor only: it takes no context then): under 1/64 of the
+  // luma blocks (live: before a cut, not garbage) within 2 levels of the
+  // kept ones' pixels on average (drawn images changed in part take the
+  // context for those, of other quantization too, with little else in
+  // common), and the ranks of the means of their pixels in cells of 16x16
+  // (or larger, to at most 4096 cells; of 8x8 cells or more) correlated
+  // under 5/8, either sign, at every motion of whole cells within 256
+  // pixels (overlapping by half or more each way; cells of blocks not
+  // live, or of garbage in the kept part (bk), left out; a flat image's
+  // not judged): ranks, as a tone curve keeps them, rising or falling,
+  // clipped or not. Of the test sets' parts that take the context and are
+  // judged, the least 0.80 (an exposure eight times, a damaged kept part,
+  // a motion of 37 pixels); unrelated photographs 0.26 to 0.49
+  template <class L>
+  bool tmp_far(const i16* pc, const i16* pk, sz W, sz H, const u8* bk, L live) const {
+    const JPlane& p = pl[0];
+    i64 nl = 0, ne = 0;
+    for (int by = 0; by < p.h; by++)
+      for (int bx = 0; bx < p.w; bx++) {
+        if (!live(bx, by)) continue;
+        i32 d = 0;
+        for (int y = 0; y < 8; y++) {
+          const sz i = ((sz)by * 8 + y) * W + (sz)bx * 8;
+          for (int x = 0; x < 8; x++) d += q_abs((i32)pc[i + x] - pk[i + x]);
+        }
+        nl++, ne += d <= 64 * 16;
+      }
+    if (64 * ne >= nl) return false;
+    sz c = 16;
+    while ((W / c) * (H / c) > 4096) c *= 2;
+    const int cw = (int)(W / c), ch = (int)(H / c), nb = (int)(c / 8);
+    if (cw < 8 || ch < 8) return false;
+    i32* m = (i32*)mem_alloc((sz)cw * ch * 2 * sizeof(i32));
+    i32* n = m + (sz)cw * ch;
+    u8* ok = (u8*)mem_alloc((sz)cw * ch);
+    for (int y = 0; y < ch; y++)
+      for (int x = 0; x < cw; x++) {
+        bool g = true;
+        for (int j = 0; j < nb * nb && g; j++) {
+          const int bx = x * nb + j % nb, by = y * nb + j / nb;
+          g = live(bx, by) && (!bk || !bk[(sz)by * p.w + bx]);
+        }
+        i64 s = 0, t = 0;
+        for (sz j = 0; j < c && g; j++) {
+          const i16 *u = pc + ((sz)y * c + j) * W + (sz)x * c, *v = pk + ((sz)y * c + j) * W + (sz)x * c;
+          for (sz k = 0; k < c; k++) s += u[k], t += v[k];
+        }
+        ok[(sz)y * cw + x] = g, m[(sz)y * cw + x] = g ? (i32)(s / (i64)(c * c)) : 0, n[(sz)y * cw + x] = g ? (i32)(t / (i64)(c * c)) : 0;
+      }
+    // (each image's means by their ranks among its cells', twice, ties
+    // the mean of theirs: a tone curve, rising or falling, clipped or not,
+    // keeps them)
+    u64* o = (u64*)mem_alloc((sz)cw * ch * sizeof(u64));
+    i32* const mn[2] = {m, n};
+    for (i32* v : mn) {
+      sz k = 0;
+      for (sz i = 0; i < (sz)cw * ch; i++)
+        if (ok[i]) o[k++] = (u64)(u32)(v[i] + (1 << 30)) << 32 | i;
+      j_sort64(o, k);
+      for (sz i = 0, j; i < k; i = j) {
+        for (j = i + 1; j < k && o[j] >> 32 == o[i] >> 32;) j++;
+        for (sz l = i; l < j; l++) v[(u32)o[l]] = (i32)(i + j - 1);
+      }
+    }
+    mem_free(o);
+    // (the motions in rings about none: a part that takes the context
+    // passes at the first few)
+    const int R = (int)((256 + c - 1) / c);
+    bool apart = true, judged = false;
+    for (int r = 0; r <= R && apart; r++)
+      for (int vy = -r; vy <= r && apart; vy++)
+        for (int vx = -r; vx <= r && apart; vx += (vy == -r || vy == r) ? 1 : 2 * r) {
+          if (2 * q_abs(vx) > cw || 2 * q_abs(vy) > ch) continue;
+          const int x0 = vx < 0 ? -vx : 0, x1 = vx > 0 ? cw - vx : cw, y0 = vy < 0 ? -vy : 0, y1 = vy > 0 ? ch - vy : ch;
+          i64 k = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+          for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++) {
+              const sz i = (sz)y * cw + x, j = (sz)(y + vy) * cw + x + vx;
+              if (!ok[i] || !ok[j]) continue;
+              const i64 a = m[i], b = n[j];
+              k++, sa += a, sb += b, saa += a * a, sbb += b * b, sab += a * b;
+            }
+          if (k < 32) continue;
+          i64 va = k * saa - sa * sa, vb = k * sbb - sb * sb, cv = k * sab - sa * sb;
+          if (va <= 0 || vb <= 0) {
+            apart = false;  // (flat: not judged)
+            break;
+          }
+          judged = true;
+          cv = q_abs64(cv);
+          while (va >= ((i64)1 << 28) || vb >= ((i64)1 << 28) || cv >= ((i64)1 << 28)) va >>= 1, vb >>= 1, cv >>= 1;
+          // (|cv| / sqrt(va vb) >= 5/8)
+          if ((u64)64 * (u64)(cv * cv) >= (u64)25 * (u64)(va * vb)) apart = false;
+        }
+    mem_free(m), mem_free(ok);
+    return apart && judged;
+  }
   int tmp_pick(int& dx, int& dy) {
     const JPlane& p = pl[0];
     dx = dy = 0;
@@ -3800,13 +3918,22 @@ struct JModel : Model<f_DEC, LV> {
       j_row_pixels(p.coef + (sz)by * p.w * 64, p.q, p.w, pc + (sz)by * 8 * W);
       j_row_pixels(kp[0] + (sz)by * p.w * 64, kp_q[0], p.w, pk + (sz)by * 8 * W);
     }
-    // (blocks of pixels far past the range, damage's garbage, left out of
+    // (blocks of pixels apart past the range, damage's garbage, left out of
     // the tests: under -1/2 or over 3/2 of it)
     u8* bad = tp_bad(pc, p.w, p.h);
-    int mx = 0, my = 0;
-    j_motion(pc, pk, (int)W, (int)H, mx, my);
     // a block before the cut (its DC coded), not bad
     auto live = [&](int bx, int by) { return (!p.cut_on || !p.cut_dc || p.cut_mcu(bx, by) < p.cut_k) && (!bad || !bad[(sz)by * p.w + bx]) && !p.gap_dead(bx, by); };
+    {
+      u8* bk = tp_bad(pk, p.w, p.h);
+      const bool apart = tmp_far(pc, pk, W, H, bk, live);
+      mem_free(bk);
+      if (apart) {
+        mem_free(pc), mem_free(pk), mem_free(bad);
+        return 0;
+      }
+    }
+    int mx = 0, my = 0;
+    j_motion(pc, pk, (int)W, (int)H, mx, my);
     // version 49: a tone curve, each component's, if the luma's takes its
     // pixels 1/10 nearer (tn_fit(), at whole pixels); the luma's pixels
     // through it

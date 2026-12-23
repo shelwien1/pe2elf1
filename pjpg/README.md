@@ -784,6 +784,12 @@ the compressor now also looks for earlier images as large as the image (`PjCoro:
 two web pages' sizes of a photograph take 68,629 and 35,328 bytes instead of 81,275 and
 38,126; the 41 web-size sets 15,444 fewer, the other sets above the same bytes.
 
+Where the image kept is of the image's frame but of another picture (unrelated photographs of
+one size), the compressor no longer searches it for a motion, a tone curve and a tile field
+(`JModel::tmp_far()`, by the ranks of the two images' means in cells of 16x16 pixels): eight
+photographs of 768x512 compress in 10.6 G instructions instead of 14.2 G (decompressing them
+takes 9.7 G), in the same bytes, as do the other sets above.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
