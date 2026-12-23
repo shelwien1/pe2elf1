@@ -26,7 +26,7 @@ perl -e 'srand(5); my $d=shift; sub w { open F,">","$d/$_[0].in"; binmode F; pri
   w("zero","\0"x60000); w("alt","\0\xff"x15000); w("random",$r->(30000)); w("empty",""); w("one","x");
   w("jumps",join "", map { $_&1 ? "\0"x3000 : $r->(1500) } 0..15); w("rare",join "", map { rand()<.999 ? "\0" : "\xff" } 1..40000);
   w("period",join "", map { ("ab"x1500).$r->(40) } 1..12);
-  w("fftail",$r->(2000).("\xff"x98000));' "$T"
+  w("fftail",(join "", map { "\xff\xff".$r->(1) } 1..6600).("\xff"x40000));' "$T"
 [ -f book1 ] && head -c 40000 book1 > "$T/text.in"
 for f in "$@"; do cp "$f" "$T/$(basename "$f").in" || exit 1; done
 
