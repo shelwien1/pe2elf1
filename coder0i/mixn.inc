@@ -92,6 +92,16 @@ template<class CP_, int N> struct MixN {
     }
   };
 
+  // dz/dt: by W_k as a sum over pairs; by b 1; by gamma G*zw
+  static INLINE inline void Grad( const Pred& pr, Fx<24>* J ) {
+    for( int k=0; k<M; k++ ) {
+      J[k] = Fx<24>::zero();
+      for( int i=0; i<N; i++ ) if( i != k ) J[k] += mul<24>( mul<24>( pr.G, pr.s[k] - pr.s[i] ), mul<30>( pr.w[k], pr.w[i] ) );
+      J[k] = clip( J[k], 64 );
+    }
+    J[B] = Fx<24>::one(); J[GM] = clip( mul<24>( pr.G, pr.zw ), 64 );
+  }
+
   // ef = dL_final/dz, |ef| <= 16; hf = the final stage's Fisher information in z, <= 4
   INLINE void Update( const int bit, const Pred& pr, const Fx<24> ef, const Fx<28> hf ) {
     typedef Fx<24> T; typedef Fx<28> V;
@@ -100,14 +110,7 @@ template<class CP_, int N> struct MixN {
     const V own = mul<28>( pr.p, one - pr.p ), h = own + mul<28>( CP::E2E, hf - own );
     age += (age != ~0u);
 
-    T J[NP];                     // dz/dW_k as a sum over pairs; dz/db = 1; dz/dgamma = G*zw
-    for( int k=0; k<M; k++ ) {
-      J[k] = T::zero();
-      for( int i=0; i<N; i++ ) if( i != k ) J[k] += mul<24>( mul<24>( pr.G, pr.s[k] - pr.s[i] ), mul<30>( pr.w[k], pr.w[i] ) );
-      J[k] = clip( J[k], 64 );
-    }
-    J[GM] = clip( mul<24>( pr.G, pr.zw ), 64 );
-
+    T J[NP]; Grad( pr, J );
     Filter f;
     for( int k=0; k<NP; k++ ) f.t[k] = t[k];
     for( int k=0; k<NC; k++ ) f.P[k] = P[k];

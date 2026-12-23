@@ -10,6 +10,8 @@
 //    seeds: the bundles are compiled a second time (namespace ref) with a long
 //    double in place of CFloat; the two may differ by a few units in the last
 //    place, stated per format.
+// 3. the derivatives that mixn.inc and sse2.inc hand back and learn from, against
+//    differences of their outputs, at random states.
 // Exit status 1 if a limit is exceeded.
 // -------------------------------------------------------------
 
@@ -65,6 +67,10 @@ static CFloat exp( CFloat x ) { return CFloat( expl( x.v ) ); }
 #include "bundles.inc"
 }
 
+#include "mixn.inc"
+#include "sse.inc"
+#include "sse2.inc"
+
 static int bad = 0, checked = 0;
 static void limit( const char* what, ld err, ld lim ) {
   printf( "%-34s largest error %9.3Lg  limit %8.3Lg%s\n", what, err, lim, err > lim ? "  FAILED" : "" ); bad += err > lim;
@@ -91,6 +97,38 @@ static void cmp( const char* n, const Newton& a, const ref::Newton& b ) {
 #define KNOTS(B) C( B::X ); C( B::LIMX ); C( B::ZMAX ); C( B::GMIN ); C( B::P0K ); C( B::QK ); C( B::GAINK ); \
   cmp( #B "::RHOK", fx<30>( B::RHOK ), ref::fx<30>( ref::B::RHOK ) ); \
   for( int j=0; j<B::NB; j++ ) { same( #B "::SEEDS.a", B::SEEDS.a[j], ref::B::SEEDS.a[j], 2 ); same( #B "::SEEDS.b", B::SEEDS.b[j], ref::B::SEEDS.b[j], 2 ); }
+
+// --- derivatives: d = the claimed one, against (hi - lo)/(2*step)
+static const Fx<24> STEP = Fx<24>::num( 1, 64 );
+static ld diff( Fx<24> hi, Fx<24> lo, Fx<24> d ) { return fabsl( ld( hi.v - lo.v )/(2*STEP.v) - d.v/ldexpl( 1, 24 ) ); }
+static Fx<24> rnd( int lim ) { return Fx<24>::raw( i64( (ld( random() )/RAND_MAX*2 - 1)*lim*(1 << 24) ) ); }
+template<int N> static void mix_derivatives() {
+  typedef MixN<CP_M0, N> X; ld ez = 0, et = 0;
+  for( int n=0; n<20000; n++ ) {
+    X x; x.Init(); Fx<24> z[N], J[X::NP];
+    for( int k=0; k<X::M; k++ ) x.t[k] = rnd( 4 );
+    x.t[X::B] = rnd( 1 ); x.t[X::GM] = clip( rnd( 1 ), CP_M0::GBOX - STEP );
+    for( Fx<24>& a : z ) a = rnd( 8 );
+    const typename X::Pred p = x.Mix( z ); X::Grad( p, J );
+    for( int i=0; i<N; i++ ) { const Fx<24> a = z[i]; z[i] = a + STEP; const Fx<24> hi = x.Mix( z ).z; z[i] = a - STEP; ez = fmaxl( ez, diff( hi, x.Mix( z ).z, p.d[i] ) ); z[i] = a; }
+    for( int k=0; k<X::NP; k++ ) { const Fx<24> a = x.t[k]; x.t[k] = a + STEP; const Fx<24> hi = x.Mix( z ).z; x.t[k] = a - STEP; et = fmaxl( et, diff( hi, x.Mix( z ).z, J[k] ) ); x.t[k] = a; }
+  }
+  printf( "MixN of %i: ", N ); limit( "dz/dz_i", ez, 1e-5L );
+  printf( "MixN of %i: ", N ); limit( "dz/d(W, b, gamma)", et, 5e-3L );    // the third-order term of a difference over 1/32
+}
+static void sse2_derivatives() {
+  static SSE2::Row row; ld e = 0; int used = 0;
+  for( int n=0; n<20000; n++ ) {
+    if( n % 100 == 0 ) { row.Init(); for( int k=0; k<CP_S2::NB; k++ ) row.c[k].Init( Fx<16>::num( 1 + random() % 50 ), Fx<16>::num( 1 + random() % 50 ) ); }
+    Fx<24> z[2] = { rnd( 7 ), rnd( 7 ) };
+    const SSE2::Pred p = SSE2::Predict( row, z );
+    for( int i=0; i<2; i++ ) {
+      const Fx<24> a = z[i]; z[i] = a + STEP; const SSE2::Pred hi = SSE2::Predict( row, z ); z[i] = a - STEP; const SSE2::Pred lo = SSE2::Predict( row, z ); z[i] = a;
+      if( hi.c[0]==p.c[0] && lo.c[0]==p.c[0] ) e = fmaxl( e, diff( hi.z, lo.z, p.d[i] ) ), used++;      // not across a knot
+    }
+  }
+  limit( "SSE2: dz/dz_a, dz/dz_b", used > 30000 ? e : 1, 1e-5L );
+}
 
 int main() {
   // functions
@@ -128,6 +166,7 @@ int main() {
   C( CP_M0::WBOX ); C( CP_M0::BBOX ); C( CP_M0::GBOX ); C( CP_M0::ZM ); C( CP_M0::SEEDW ); C( CP_M0::E2E ); C( CP_M0::P0W ); C( CP_M0::P0B ); C( CP_M0::P0G );
   C( CP_M0::QW ); C( CP_M0::QB ); C( CP_M0::QG ); C( CP_M0::GAIN ); C( CP_M0::LAMB ); C( CP_M0::LAMG );
   for( int k : { C0_ZRAG, C1_ZRAG, M0_ZRAG } ) cmp( "damp_tab", damp_tab( k ), ref::damp_tab( k ) );
+  mix_derivatives<3>(); mix_derivatives<4>(); sse2_derivatives();
   printf( "%i constants, largest difference %lld units (%s)\n%s\n", checked, (long long)worst, worst ? worst_name : "-", bad ? "FAILED" : "OK" );
   return bad != 0;
 }

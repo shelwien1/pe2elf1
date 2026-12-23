@@ -59,7 +59,8 @@ rounding. Reference md5 sums, to see whether a change was one:
 | `coder0i.cpp` | the coding loop, tables, files |
 | `fixmath.inc` | `Fx<F>`, `Sx<F>`: numbers with the format in the type; multiplication, division, squash, stretch, exp |
 | `constfloat.inc` | `CFloat`: mantissa and exponent in two integers, for constants only |
-| `counter.inc`, `mix2.inc`, `sse.inc`, `coupler.inc` | the components; each states the bounds that keep its products under 2^63 |
+| `counter.inc`, `mix2.inc`, `sse.inc`, `coupler.inc`, `mixn.inc`, `sse2.inc` | the components; each states the bounds that keep its products under 2^63 |
+| `mixstage.inc` | the stage between the counters and S0: mix2, or one of the two others by a macro |
 | `config.hpp`, `config_mix2.hpp`, `bundles.inc` | knobs to fixed-point constants |
 | `rangecoder.inc` | `coder0`'s range coder without its endian-dependent union |
 | `logistic_s.inc` | squash and stretch tables, written by `stgen.cpp`; committed, no build runs it |
@@ -98,7 +99,8 @@ Rules of the code:
 |---|---|
 | `t1.sh [exe] [files]` | round trip; shipping build = tuning build |
 | `tp.sh [files]` | one stream from g++, clang++, ARM64, ARM32, big-endian PowerPC64 and Windows builds (those installed); no overflow under UBSan, also with random knobs |
-| `ft.sh` | fixed-point functions and all derived constants against long double |
+| `tb.sh [files]` | the other mixer stages: round trip, shipping = tuning build, `MixN` of 2 inputs = mix2; sizes and times side by side. `DEFS=-DUSE_SSE2=1 ./tp.sh` tests one of them as above |
+| `ft.sh` | fixed-point functions and all derived constants against long double; the derivatives of `MixN` and `SSE2` against differences |
 
 ## Tuning
 
