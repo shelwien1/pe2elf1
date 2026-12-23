@@ -1038,6 +1038,19 @@ static bool holds(const u8* p, size_t n, const char* s, size_t k) {
   return false;
 }
 
+// whether the n shorts at p are all zero
+static bool pj_zeros(const short* p, size_t n) {
+  size_t i = 0;
+  for (; i + 16 <= n; i += 16) {
+    u64 a, b, c, d;
+    memcpy(&a, p + i, 8), memcpy(&b, p + i + 4, 8), memcpy(&c, p + i + 8, 8), memcpy(&d, p + i + 12, 8);
+    if (a | b | c | d) return false;
+  }
+  for (; i < n; i++)
+    if (p[i]) return false;
+  return true;
+}
+
 // (version 109) whether p's n bytes hold the start of a JPEG image, as
 // bytes (FF D8 FF) or as text (pj_text_at()'s, a block of base64 aside):
 // only then does the byte model start taught typical headers
@@ -1268,6 +1281,15 @@ struct JInfo {
     if (mx < 1) return 0;
     const u64 r = (u64)(y / V), full = cut_mcus / (u64)mx;
     return r < full ? bw[c] : r > full ? 0 : (int)(cut_mcus % (u64)mx) * H;
+  }
+  // the rows of component c in which ll_reach() is not 0 (those below are
+  // zero: the compressor's looks over the samples need not read them)
+  int ll_rows(int c) const {
+    if (!cut || !cut_dc[c]) return bh[c];
+    const int H = cut_inter ? hs[c] : 1, V = cut_inter ? vs[c] : 1, mx = bw[c] / H;
+    if (mx < 1) return 0;
+    const u64 r = (cut_mcus / (u64)mx + (cut_mcus % (u64)mx ? 1 : 0)) * (u64)V;
+    return r < (u64)bh[c] ? (int)r : bh[c];
   }
   // the blocks coded of component c: DC, AC
   int dc_w(int c) const { return dc_int[c] ? pw[c] : bw[c]; }
@@ -4353,12 +4375,13 @@ struct PjCoro : JModel<f_DEC, LV> {
   // zero in jp's planes, as the decompressor makes it
   bool cut_dead_zero() const {
     if (ji.lossless) {  // (a sample a short: JModel::code_ll_group())
-      for (int c = 0; c < ji.nc; c++)
+      for (int c = 0; c < ji.nc; c++) {
+        const int hr = ji.ll_rows(c);
         for (int y = 0; y < ji.bh[c]; y++) {
-          const short* r = jp->cpl[c] + (size_t)y * ji.pw[c];
-          for (int x = ji.ll_reach(c, y); x < ji.bw[c]; x++)
-            if (r[x]) return false;
+          const int x0 = y < hr ? ji.ll_reach(c, y) : 0;
+          if (!pj_zeros(jp->cpl[c] + (size_t)y * ji.pw[c] + x0, (size_t)(ji.bw[c] - x0))) return false;
         }
+      }
       return true;
     }
     for (int c = 0; c < ji.nc; c++)

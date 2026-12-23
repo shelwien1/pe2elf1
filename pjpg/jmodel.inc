@@ -6620,6 +6620,11 @@ struct JModel : Model<f_DEC, LV> {
     word* P[4];
     sz st[4];
     for (int i = 0; i < n; i++) P[i] = (word*)pl[cs[i]], st[i] = (sz)ji.pw[cs[i]];
+    // (the compressor's: the rows of samples a cut image's scans reached,
+    // those below them all one value, llo_off: what its looks over the
+    // samples below need not read)
+    int hr = 0;
+    for (int i = 0; ENC && i < n; i++) hr = Max(hr, Min(ji.ll_rows(cs[i]), h0));
     // the mosaic's period per: how far along a row the next sample of the
     // same colour is (n, or 2 where a camera's mosaic is one component, or
     // four); the compressor's choice (ll_period()), coded
@@ -6632,7 +6637,7 @@ struct JModel : Model<f_DEC, LV> {
     const bool pln = nr && ji.lsilv[cs[0]] == 1;
     int per = pln ? 1 : n;
     if (!nr) {
-      per = ENC ? ll_period(P, st, n, w, h0) : 0;
+      per = ENC ? ll_period(P, st, n, w, hr) : 0;
       per = (int)this->ctl(kCtlLlPer, per - 1) + 1;
     }
     if (per < 1 || per > 4 || per > M0) err_raise("corrupt stream: a lossless image's period of %d", per);
@@ -6642,7 +6647,7 @@ struct JModel : Model<f_DEC, LV> {
     // it. The samples stay in their order
     int M = M0;
     if (!nr) {
-      M = ENC ? ll_row(P, st, n, w, h0, per) : 0;
+      M = ENC ? ll_row(P, st, n, w, h0, per, (u64)M0 * (u64)hr) : 0;
       M = M0 - (int)this->ctl(kCtlLlRow, M0 - M);
     }
     if (M < per || M > M0 || 4 * M < M0 || M % n)
@@ -6659,7 +6664,7 @@ struct JModel : Model<f_DEC, LV> {
     // contexts' scale (a sample may still pass it: its value is coded whole)
     // (version 105: with an offset, of 16 bits, the highest bit the
     // compressor codes that of most samples, the others' values coded whole)
-    const u32 ob = ENC ? ll_or(P, st, n, w, h0) : 0;
+    const u32 ob = ENC ? ll_or(P, st, n, w, hr) | (hr < h0 ? llo_off : 0) : 0;
     const int prec = llo_off ? 16 : ji.prec;
     int tz = ob ? __builtin_ctz(ob) : 0;
     tz = tz < prec - pt - 1 ? tz : prec - pt - 1;
@@ -7599,11 +7604,12 @@ struct JModel : Model<f_DEC, LV> {
     u32 o = 0;
     u64 tot = 0;
     for (int i = 0; i < n; i++) {
-      const int c = cs[i], w = ji.bw[c], h = ji.bh[c];
-      for (int y = 0; y < h; y++) {
+      const int c = cs[i], w = ji.bw[c], h = ji.bh[c], hr = ji.ll_rows(c);
+      for (int y = 0; y < hr; y++) {
         const word* r = (const word*)pl[c] + (sz)y * ji.pw[c];
         for (int x = 0; x < w; x++) hist[r[x]]++, o |= r[x];
       }
+      hist[0] += (u32)((u64)w * (h - hr));  // (the rows below a cut's: zero)
       tot += (u64)w * h;
     }
     u32 d = 0, mx = 0;
@@ -7700,11 +7706,12 @@ struct JModel : Model<f_DEC, LV> {
     u64 hist[256] = {}, tot = 0;
     u32 mx = 0;
     for (int i = 0; i < n; i++) {
-      const int c = cs[i], w = ji.bw[c], h = ji.bh[c];
-      for (int y = 0; y < h; y++) {
+      const int c = cs[i], w = ji.bw[c], h = ji.bh[c], hr = ji.ll_rows(c);
+      for (int y = 0; y < hr; y++) {
         const word* r = (const word*)pl[c] + (sz)y * ji.pw[c];
         for (int x = 0; x < w; x++) hist[r[x] >> 8]++, mx = r[x] > mx ? r[x] : mx;
       }
+      hist[0] += (u64)w * (h - hr);  // (the rows below a cut's: zero)
       tot += (u64)w * h;
     }
     const u32 lim = 1u << (ji.prec - ji.llpt[cs[0]]);
@@ -7760,8 +7767,10 @@ struct JModel : Model<f_DEC, LV> {
   // the image: with which W + N - NW (N that far back) predicts every 61st
   // sample with less than 4/5 of the error it has with N two periods aside;
   // M0 if none is (the 350D's CR2: half of it, two rows of the sensor in a
-  // row of the image)
-  static int ll_row(word* const* P, const sz* st, int n, int w, int h, int per) {
+  // row of the image). The samples from te on are all one value (a cut
+  // image's rows below its scans': nothing to sum where every sample a
+  // term takes is of those)
+  static int ll_row(word* const* P, const sz* st, int n, int w, int h, int per, u64 te) {
     const int M0 = w * n;
     const u64 T = (u64)M0 * (u64)h;
     auto at = [&](u64 t) -> i32 {
@@ -7773,7 +7782,8 @@ struct JModel : Model<f_DEC, LV> {
       const int D = M0 / f;
       if (M0 % f || D % n || D % per || D < 512) continue;
       u64 s = 0, sm = 0;  // (N that far back; two periods aside)
-      for (u64 t = (u64)D + (u64)3 * per; t < T; t += 61) {
+      const u64 e = Min(T, te + (u64)D + (u64)3 * per);
+      for (u64 t = (u64)D + (u64)3 * per; t < e; t += 61) {
         const i32 v = at(t), W = at(t - per);
         s += q_abs(v - (W + at(t - D) - at(t - D - per)));
         sm += q_abs(v - (W + at(t - D - 2 * per) - at(t - D - 3 * per)));
