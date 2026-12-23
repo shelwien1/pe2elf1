@@ -402,6 +402,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 108: the lossless family's (ls) mixers take a trained start (prior.inc's
 // jp_ls, learnt from lossless images alone: ./mk.sh lsprior). Version 108
 // reads versions 100 to 107 too, ls from its plain start (Model::lsp_).
+// 109: the byte model starts taught typical headers (hdr_prime(), version
+// 98) only where the input holds a JPEG's start, as bytes or text (a bit
+// after the size class: Model::size_class(), pj_has_jpeg()); else its
+// counters' pages private, made at once (2 MB pages). Version 109 reads
+// versions 100 to 108 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -409,8 +414,8 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 92, 93's 93, 94's 94, 95's 95, 96's 96, 97's 97, 98's 98, 99's 99, 100's
 // 100, 101's versions 100 and 101, 102's 100 to 102, 103's 100 to 103,
 // 104's 100 to 104, 105's 100 to 105, 106's 100 to 106, 107's 100 to
-// 107, 108's 100 to 108).
-const u8 kVersion = 108, kVersionMin = 100;
+// 107, 108's 100 to 108, 109's 100 to 109).
+const u8 kVersion = 109, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -1033,6 +1038,23 @@ static bool holds(const u8* p, size_t n, const char* s, size_t k) {
   return false;
 }
 
+// (version 109) whether p's n bytes hold the start of a JPEG image, as
+// bytes (FF D8 FF) or as text (pj_text_at()'s, a block of base64 aside):
+// only then does the byte model start taught typical headers
+// (PjCoro::hdr_prime()), which cost an archive's start 3.5 ms (its
+// pages) and made other bytes' archives larger (the 21 small files of
+// text and binaries 5 to 18 bytes each)
+static bool pj_has_jpeg(const u8* p, size_t n) {
+  static const char* const sig[] = {"\xFF\xD8\xFF", "/9j/", "_9j_", "\\/9j\\/", "ffd8ff", "FFD8FF"};
+  for (const char* s : sig)
+    if (holds(p, n, s, strlen(s))) return true;
+  for (const u8 *q = p, *e = p + n; (q = (const u8*)memchr(q, 's', (size_t)(e - q))); q++)
+    if (pj_a85_at(p, n, (size_t)(q - p))) return true;
+  for (const u8 *q = p, *e = p + n; (q = (const u8*)memchr(q, '0', (size_t)(e - q))); q++)
+    if (q + 1 < e && q[1] == 'x' && pj_carr_at(p, n, (size_t)(q - p))) return true;
+  return false;
+}
+
 // (version 34) whether p's n bytes hold an ICC profile ('acsp' at its
 // offset 36) that is not one of iccdict.inc's (of its size, the same from
 // its tag table on)
@@ -1631,7 +1653,8 @@ struct PjCoro : JModel<f_DEC, LV> {
   // and places, and those a name gives (tables, scan headers) as known.
   // The 615 small files 0.31 % smaller (a 1 KB image's header 30 to 40
   // bytes less 10 to 14), the 478 9.6 KB; an archive's start 3.2 M
-  // instructions more, 0.3 to 2.7 MB more memory.
+  // instructions more, 0.3 to 2.7 MB more memory, 3.5 ms (its pages).
+  // From version 109 only where the input holds a JPEG (pj_has_jpeg()).
   void hdr_prime() {
     HpBuf h;
     hp_build(h);
@@ -5566,8 +5589,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     const u64 guess = bm_guess(args.size);
     const int meta = holds(src.data(), src.size(), "xmlns:", 6);
     const int iccp = icc_unknown(src.data(), src.size());
-    this->size_class(guess, meta, iccp);
-    hdr_prime();
+    int hp = pj_has_jpeg(src.data(), src.size());
+    this->size_class(guess, meta, iccp, hp);
+    if (hp) hdr_prime();
     jp = parser_new(), jq = parser_new();
     ib.resize((size_t)1 << 16);
     size_t i = 0, raw = 0;  // the next byte to look at; where the raw bytes not yet coded start
@@ -5811,8 +5835,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     this->start(true);
     this->rc_Init();
-    this->size_class(0, 0, 0);
-    hdr_prime();
+    int hp = arc_ver >= 109 ? 0 : -1;
+    this->size_class(0, 0, 0, hp);
+    if (hp) hdr_prime();
     jq = parser_new();
     for (;;) {
       int kind = (int)this->ctl(kCtlPart, 0);

@@ -33,16 +33,16 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2 and run
 on one core of the same x86-64 machine; times are user plus system CPU seconds, the least of
-three runs of each file, totals over each set (version 45):
+three runs of each file, totals over each set (version 109):
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 626,279 | -4.16 % | 3.30 s, 2.33 s | 3.40 s, 2.21 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,165,304 | -3.18 % | 9.85 s, 6.99 s | 9.87 s, 7.00 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,822,216 | -6.58 % | 30.84 s, 20.29 s | 30.12 s, 20.38 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,967,064 | -7.41 % | 18.98 s, 12.16 s | 17.97 s, 12.04 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,899 | -13.66 % | 0.22 s, 0.17 s | 0.21 s, 0.17 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,124 | -1.72 % | 1.00 s, 0.63 s | 1.05 s, 0.67 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 613,978 | -6.04 % | 2.73 s, 1.88 s | 2.74 s, 1.89 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,132,888 | -4.63 % | 9.75 s, 6.43 s | 9.56 s, 6.53 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,775,687 | -7.33 % | 33.30 s, 20.31 s | 32.24 s, 20.63 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,944,527 | -8.12 % | 19.27 s, 11.76 s | 19.66 s, 12.00 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,586 | -14.54 % | 0.25 s, 0.22 s | 0.25 s, 0.22 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.19 s, 0.78 s | 1.25 s, 0.82 s |
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -655,9 +655,21 @@ files 3,867,749 instead of 3,869,237. The table is 0.43 MB of the program's 4.1 
 work a sample. Version 108 reads versions 100 to 107 too, their lossless images from the plain
 start.
 
-The times in the table are those of the release before cut images were recoded (the cut ones
-then coded as bytes); komla-jpeg does not support cut images, and on them pjpg now takes about
-the time it takes on the same part of the image whole: the image cut in half about 1.05 times
+Version 109 teaches the byte model version 98's five typical headers only when the input
+holds a JPEG's start (as bytes, or as base64, hex, ASCII85 or a C array's text), a bit after
+the size class saying so: for other bytes they cost an archive's start 3.5 ms, in the pages
+they reach, and 5 to 18 bytes. The byte model's counters then are private memory made at
+once, in 2 MB pages. An empty input takes 3.0 ms to compress instead of 4.7, a 1 KB text 5.2
+instead of 8.0, 250 KB of text 168 ms instead of 192; the 21 small raw files 0.224 s
+compressing and 0.221 s decompressing instead of 0.304 and 0.295 (komla-jpeg 0.249 and
+0.250), their archives 30,586 bytes instead of 30,752. Images are as before: the 478 files of
+the round-trip sets take 134,135,609 bytes instead of 134,135,636, the 615 small files
+3,867,742 instead of 3,867,749, with the same time and memory. Version 109 reads versions 100
+to 108 too.
+
+The table's times are version 109's, which recodes cut images; komla-jpeg does not support
+them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
+of the image whole: the image cut in half about 1.05 times
 komla-jpeg's time compressing and 1.15 decompressing, the two starts of images in the raw files
 about the same as komla-jpeg's, the 811-byte one 0.8 of it. On every other file pjpg is faster,
 compressing and decompressing: about 1.5 times as
@@ -1200,7 +1212,7 @@ everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x6C 0x03                       magic, format version 108, level 3 (0x43 with -r;
+"PJPG" 0x6D 0x03                       magic, format version 109, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
@@ -1211,6 +1223,9 @@ range-coded:
   iccp                                 1 bit (version 34): the match model starts with
                                        iccdict.inc's profiles too (a profile not among
                                        them in the input's first megabyte)
+  hp                                   1 bit (version 109; 0 at 1/64): the byte model
+                                       starts taught five typical headers (the input
+                                       holds a JPEG's start, as bytes or as text)
   parts, each:  kind                   0 end, 1 raw bytes, 2 JPEG image, 3 JPEG image cut short,
                                        4 JPEG image kept for the next (version 8; a
                                          lossless one, version 11; for one of its
@@ -1483,11 +1498,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x6C 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x6D 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x6C 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x6D 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1498,7 +1513,7 @@ range-coded:
   the N archives                       each a whole archive (level 3 or stored) of its
                                        segment
 
-"PJPG" 0x6C 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x6D 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1510,7 +1525,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x6C 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x6D 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1527,11 +1542,12 @@ range-coded:
                                        10 bytes longer than it (never with -r)
 ```
 
-`pjpg d` reads version 108, 107, 106, 105, 104, 103, 102, 101 and 100 archives (version
+`pjpg d` reads version 109, 108, 107, 106, 105, 104, 103, 102, 101 and 100 archives (version
 101's archive made without `-b` is version 100's but for its version byte, version 104's
 without copies version 103's, and version 105's, 106's, 107's and 108's without lossless images
 version 104's, 105's, 106's and 107's) and no older: it names an older archive's version and
-stops; version 107's pjpg (commit 1067d3e) reads versions 100 to 107, version 106's (commit
+stops; version 108's pjpg (commit 652e571) reads versions 100 to 108, version 107's (commit
+1067d3e) versions 100 to 107, version 106's (commit
 4c15217) versions 100 to 106, version 105's (commit 5f2c536) versions 100 to 105, version 104's (commit d0c5d02) versions 100 to 104, version 103's (commit 34e3ea7) versions 100 to 103, version 102's (commit d00e4aa) versions 100 to 102, version 101's (commit 4c07b59)
 versions 101 and 100, version 100's (commit 69f3faa) version 100, version 99's (commit 87469b6) version 99, version 98's (commit 897cb54) version 98, version 97's (commit 8f74834) version 97, version 96's (commit 6190fc7) version 96, version 95's (commit a0ce8f8) version 95, version 94's (commit 0ef5a5d) version 94, version 93's (commit 37d9106) version 93, version 92's (commit 279eca8) version 92, version 91's (commit dcea8f5) version 91, version 90's (commit a020baa) version 90, version 89's (commit f48eb49) version 89, version 88's (commit 2df9d5e) reads version 88, version 87's (commit 2e06270) version 87, version 86's (commit f9f7ec5) version 86, version 85's (commit fc6565c) version 85, version 84's (commit b226755) version 84, version 83's (commit 21594fd) version 83, version 82's (commit 53e21f1) version 82, version 81's (commit 26d609c) version 81, version 80's (commit b9aced3) version 80, version 79's (commit 51716b5) versions 79 and 78 (an archive it made
 without `-r` is version 78's but for its version byte), version 78's pjpg (commit 09bbe65) reads version 78, version 77's (commit da4c088) version 77, version 76's (commit d1297ab) version 76, version 75's (commit 904a252) version 75, version 74's (commit 3162ba2) version 74, version 73's (commit 91e082c) version 73, version 72's (commit c928cd9) version 72, version 71's (commit 110002e) version 71, version 70's (commit 9ead184) version 70, and version 69's (commit 48f21bb) reads versions 1 to 69 (version 1: pjpg's before 12-bit, arithmetic
@@ -1605,7 +1621,10 @@ settings), so that a photograph's packet costs some 340 to 710 bytes less (a sma
 with a 6,970-byte packet 1,461 bytes instead of 2,135). From version 98 both also run five
 typical headers through the byte model before the first byte, nothing coded (an Adobe image's,
 a small JFIF one, a grey one, a progressive one and a JFIF one as libjpeg writes it), so
-that its counters and mixers start knowing a header's bytes.
+that its counters and mixers start knowing a header's bytes; from version 109 only for an
+input that holds a JPEG's start (FF D8 FF, or base64, hex, ASCII85 or a C array's text of
+it), a bit after the size class saying so, since for other bytes it cost time (the pages it
+reaches) and size.
 
 ## Tests
 

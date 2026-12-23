@@ -443,8 +443,11 @@ struct Model : tc_rc<f_DEC> {
   // (version 32: meta 0 or 1, the compressor's; before it, -1) a bit as it
   // is: whether the match model starts with metadata's text too (prime());
   // then (version 34: iccp, the same) whether it starts with the known ICC
-  // profiles too.
-  int size_class(u64 n, int meta, int iccp) {
+  // profiles too. Then (version 109: hp 0 or 1, the compressor's; before
+  // it, -1, and 1 back) whether the byte model starts taught typical
+  // headers (PjCoro::hdr_prime()): 0 at 1/64 (6 bits; an archive with a
+  // JPEG 0.02 bits).
+  int size_class(u64 n, int meta, int iccp, int& hp) {
     stage(STG_CTL);
     int c = 0;
     while (c < 64 && n >> c) c++;
@@ -454,7 +457,8 @@ struct Model : tc_rc<f_DEC> {
     c = v + 10;
     if (meta >= 0) meta = tc_bit(this, CM_PHALF, ENC && meta);
     if (iccp >= 0) iccp = tc_bit(this, CM_PHALF, ENC && iccp);
-    f_bin.size_class(c);
+    hp = hp >= 0 ? (int)tc_bit(this, CM_PONE / 64, ENC && hp) : 1;
+    f_bin.size_class(c, !hp);
     mb_.Quit();
     mb_.Init(12, 4, 22, c + 1 < 20 ? c + 1 : 20);
     prime(meta > 0, iccp > 0);

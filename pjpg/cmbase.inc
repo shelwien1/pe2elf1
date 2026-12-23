@@ -112,18 +112,22 @@ static void tc_shared(bool on) {
 #else
 static void tc_shared(bool) {}
 #endif
-static void* tc_map(sz n, const char* what = "a model table", bool pop = false) {
+// (priv: private whatever tc_shared() set, for a table that nothing reads
+// before its pages are all made (tc_populate(), fresh): no zero page to
+// drop then, and 2 MB pages where the system has them)
+static void* tc_map(sz n, const char* what = "a model table", bool pop = false, bool priv = false) {
   void* p;
 #ifdef _WIN32
-  (void)pop;
+  (void)pop, (void)priv;
   p = VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
+  const int mf = priv ? MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE : tc_mapf;
 #ifdef TC_HUGE
   n = tc_mapsize(n, pop);
   if (pop && n >= ((sz)1 << 21)) {
     //  (n rounded up to 2 MB pages, the mapping aligned to them)
     const sz H = (sz)1 << 21, m = n;
-    char* q = (char*)mmap(nullptr, m + H, PROT_READ | PROT_WRITE, tc_mapf, -1, 0);
+    char* q = (char*)mmap(nullptr, m + H, PROT_READ | PROT_WRITE, mf, -1, 0);
     if (q != (char*)MAP_FAILED) {
       char* a = (char*)(((uintptr_t)q + H - 1) & ~(uintptr_t)(H - 1));
       if (a > q) munmap(q, a - q);
@@ -132,7 +136,7 @@ static void* tc_map(sz n, const char* what = "a model table", bool pop = false) 
     }
   }
 #endif
-  p = mmap(nullptr, n, PROT_READ | PROT_WRITE, tc_mapf, -1, 0);
+  p = mmap(nullptr, n, PROT_READ | PROT_WRITE, mf, -1, 0);
   if (p == MAP_FAILED) p = nullptr;
 #endif
   if (!p && n >> 20) err_raise("cannot map %" PRIu64 " MB for %s", (u64)(n >> 20), what);

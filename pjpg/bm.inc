@@ -318,8 +318,14 @@ template <int f_DEC, class C> struct bm_fam {
   //  The input's size class c (its size's bits): the counters' slots; and
   //  the mixers and the APM, mapped (once) here, not in wire(): a model
   //  state that codes no bytes (JModel's chroma state) maps none of them
-  //  (mixer 3 263 MB of address space)
-  void size_class(int c) {
+  //  (mixer 3 263 MB of address space). (priv: the counters' slots
+  //  private, where no byte reaches them before reserve() makes them:
+  //  version 109's archive of no JPEG, its bytes not the typical headers'
+  //  (PjCoro::hdr_prime()), and so made by reserve() at once, in 2 MB
+  //  pages where the system has them (shared memory's are 4 KB ones here):
+  //  with the start left out, a 1 KB text 8.0 ms to 5.2, 4,531 faults to
+  //  1,703)
+  void size_class(int c, bool priv = false) {
     TC_DUMP(rec('Z', c));
     unslot();
     if(!W1) {
@@ -343,7 +349,7 @@ template <int f_DEC, class C> struct bm_fam {
     }
     //  (its pages made at once by reserve())
     ctn = tc_mapsize(ctn, true);
-    ct0 = (u32 *)tc_map(ctn, "the counters' slots", true);
+    ct0 = (u32 *)tc_map(ctn, "the counters' slots", true, priv);
     pst = 0;
     for(sz k = 0, o = 0; k < (sz)NC; o += cn[k] * 16, k++)
       ct[k] = ct0 + o;
