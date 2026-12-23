@@ -12,19 +12,16 @@
 // Bounds: P <= P0 <= 1/16, |J| <= ZMAX = 11.1 on two entries, so |P*J| < 1.4.
 // -------------------------------------------------------------
 
-typedef Counter<CP_S0> Knot;
-
-struct S0Group {
-  typedef CP_S0 CP;
-  enum { ROWS = 4, MMAX = ROWS*NB_MAX, W = (MMAX + 7) & ~7 };     // a row of P is W wide: whole vectors of 8
-  static const Fx<30> P0, Q; static const Fx<24> GAIN; static const CFloat RHO;
+// The filter of the ln K of ROWS rows of CP::NB knots
+template<class CP, int ROWS> struct KnotFilter {
+  enum { MMAX = ROWS*CP::KMAX, W = (MMAX + 7) & ~7 };             // a row of P is W wide: whole vectors of 8
   alignas(32) i32 P[MMAX][W];          // Q30; symmetric, only [i][j >= i] is kept up to date
   alignas(32) Sx<24> lnK[W];           // row a, knot j at a*NB + j
 
   void Init() {
     memset( this, 0, sizeof(*this) );
     const int nb = CP::NB;
-    const i32 p0 = i32( P0.v ), r = i32( mul<30>( P0, fx<30>( RHO ) ).v );
+    const i32 p0 = i32( CP::P0K.v ), r = i32( mul<30>( CP::P0K, fx<30>( CP::RHOK ) ).v );
     for( int j=0; j<nb; j++ ) for( int a=0; a<ROWS; a++ ) {
       lnK[a*nb + j] = CP::SEEDY;
       for( int c=a; c<ROWS; c++ ) P[ a*nb + j ][ c*nb + j ] = c==a ? p0 : r;
@@ -38,7 +35,7 @@ struct S0Group {
   // the event: nz entries c[], J[] = dz/dlnK in Q26, the descent error e, h = pf(1-pf)
   INLINE inline void Update( const int row, const int nz, const int* c, const i32* J, const Fx<24> e, const Fx<30> h ) {
     const int nb = CP::NB, m = (ROWS*nb + 7) & ~7;
-    const i32 p0 = i32( P0.v ), dq = i32( Q.v );
+    const i32 p0 = i32( CP::P0K.v ), dq = i32( CP::QK.v );
     for( int i=row*nb; i<row*nb+nb; i++ ) P[i][i] = P[i][i] + dq < p0 ? P[i][i] + dq : p0;
     if( nz == 0 ) return;
     alignas(32) i32 q[W];              // P*J, Q30: two terms of at most ZMAX*P0 = 0.7
@@ -54,7 +51,7 @@ struct S0Group {
     for( int k=0; k<nz; k++ ) s += i64( J[k] )*q[ c[k] ];                 // Q56
     const Fx<24> s24 = max( Fx<24>::raw( rshift<32>( s ) ), Fx<24>::zero() );
     const Fx<30> k = inv<30>( Fx<24>::one() + mul<24>( h, s24 ) );
-    const i32 hk = i32( mul<30>( h, k ).v ), g = i32( mul<24>( mul<24>( GAIN, e ), k ).v );
+    const i32 hk = i32( mul<30>( h, k ).v ), g = i32( mul<24>( mul<24>( CP::GAINK, e ), k ).v );
     const i32 lo = i32( CP::YLO.v ), hi = i32( CP::YHI.v );
     for( int i=0; i<m; i++ ) {
       const i32 x = lnK[i].v + mulr<30>( q[i], g );
@@ -74,10 +71,9 @@ struct S0Group {
     }
   }
 };
-KCONST Fx<30> S0Group::P0   = fx<30>( clamp( KNOB(S0_RK0)/CFloat(65536), CFloat(1,-20), CFloat(1,-4) ) );
-KCONST Fx<30> S0Group::Q    = fx<30>( KNOB(S0_RKQ)/CFloat(1<<30) );
-KCONST Fx<24> S0Group::GAIN = fx<24>( min( KNOB(S0_RKS)/CFloat(256), CFloat(16) ) );
-KCONST CFloat S0Group::RHO  = min( KNOB(S0_RGR)/CFloat(256), CFloat(1) );
+
+typedef Counter<CP_S0> Knot;
+typedef KnotFilter<CP_S0, 4> S0Group;
 
 struct SSE {
   typedef CP_S0 CP;
@@ -91,13 +87,11 @@ struct SSE {
 
   static INLINE inline Pred Predict( const Knot* c, const Sx<24>* lnK, Fx<24> z ) {
     Pred r;
-    const Fx<24> x = mul<24>( clip( z, CP::LIM ) + CP::LIM, CP::SCALEX );
-    r.j = int( x.v >> 24 ); if( r.j > CP::NB-2 ) r.j = CP::NB-2;
-    r.wt = min( to<30>( x - Fx<24>::num( r.j ) ), Fx<30>::one() );
+    r.j = CP::AX.place( z, r.wt );
     r.k0 = c[r.j].Predict( lnK[r.j] ); r.k1 = c[r.j+1].Predict( lnK[r.j+1] );
     const Fx<24> z0 = clip( r.k0.z, CP::ZMAX ), d = clip( r.k1.z, CP::ZMAX ) - z0;
     r.free0 = abs( r.k0.z ) < CP::ZMAX; r.free1 = abs( r.k1.z ) < CP::ZMAX;
-    r.dz = abs( z ) < CP::LIM ? clip( mul<24>( CP::SCALEX, d ), 16 ) : Fx<24>::zero();
+    r.dz = CP::AX.in( z ) ? clip( mul<24>( CP::AX.scale, d ), 16 ) : Fx<24>::zero();
     r.z  = z0 + mul<24>( r.wt, d );
     r.p  = squash( r.z );
     return r;

@@ -6,8 +6,8 @@
 //
 // 1. squash, stretch, exp, inv, quot of fixmath.inc, ln and exp of
 //    constfloat.inc: the largest error over their range against a limit.
-// 2. every constant of the four parameter bundles and of the S0 filter, the age
-//    tables and the knots' seeds: the bundles are compiled a second time (namespace ref) with a long
+// 2. every constant of the five parameter bundles, the age tables and the knots'
+//    seeds: the bundles are compiled a second time (namespace ref) with a long
 //    double in place of CFloat; the two may differ by a few units in the last
 //    place, stated per format.
 // Exit status 1 if a limit is exceeded.
@@ -32,13 +32,14 @@ static const int SCALElog = 15, SCALE = 1<<SCALElog;
 #include "MOD/sh_model-C1_p.inc"
 #include "MOD/sh_model-S0_p.inc"
 #include "MOD/sh_model-M0_p.inc"
-enum { NB_MAX = 16 };
+#include "MOD/sh_model-S2_p.inc"
+#define USE_SSE2 1
+enum { NB_MAX = 16, NBA_MAX = 8, NB2_MAX = 64 };
 #define KCONST const
 
 #include "constfloat.inc"
 #include "counter.inc"
 #include "bundles.inc"
-#include "sse.inc"
 
 // the same with a long double instead of CFloat
 namespace ref {
@@ -62,7 +63,6 @@ static CFloat ln( CFloat x ) { return CFloat( logl( x.v ) ); }
 static CFloat exp( CFloat x ) { return CFloat( expl( x.v ) ); }
 #include "counter.inc"
 #include "bundles.inc"
-#include "sse.inc"
 }
 
 static int bad = 0, checked = 0;
@@ -78,6 +78,7 @@ static void same( const char* n, i64 a, i64 b, i64 tol ) {
 // a constant may differ by 2 units of its format, or by 2^-29 of its value
 template<int F> static void cmp( const char* n, Fx<F> a, Fx<F> b ) { same( n, a.v, b.v, 2 + ((b.v < 0 ? -b.v : b.v) >> 29) ); }
 static void cmp( const char* n, const AgeTab& a, const ref::AgeTab& b ) { for( int i=0; i<AGES; i++ ) same( n, a.a[i], b.a[i], 2 ); }
+static void cmp( const char* n, const Axis& a, const ref::Axis& b ) { same( n, a.nb, b.nb, 0 ); cmp( n, a.lim, b.lim ); cmp( n, a.scale, b.scale ); }
 static void cmp( const char* n, const Newton& a, const ref::Newton& b ) {
   cmp( n, a.keepD, b.keepD ); cmp( n, a.keepR, b.keepR ); cmp( n, a.rate, b.rate ); cmp( n, a.floor, b.floor );
   cmp( n, a.clip2, b.clip2 ); cmp( n, a.capD, b.capD ); cmp( n, a.capR, b.capR );
@@ -87,6 +88,9 @@ static void cmp( const char* n, const Newton& a, const ref::Newton& b ) {
   C( B::UVLO ); C( B::UVHI ); C( B::VBOX ); C( B::XLO ); C( B::XHI ); C( B::YLO ); C( B::YHI ); C( B::SEEDU ); C( B::SEEDV ); C( B::SEEDX ); \
   C( B::SEEDY ); C( B::SEEDRU ); C( B::SEEDRV ); C( B::E2E ); C( B::E2EUV ); C( B::DETMIN ); C( B::KEEPUV ); C( B::LEAK1 ); C( B::CROSS ); \
   C( B::CROSSH ); C( B::CLIPH );
+#define KNOTS(B) C( B::X ); C( B::LIMX ); C( B::ZMAX ); C( B::GMIN ); C( B::P0K ); C( B::QK ); C( B::GAINK ); \
+  cmp( #B "::RHOK", fx<30>( B::RHOK ), ref::fx<30>( ref::B::RHOK ) ); \
+  for( int j=0; j<B::NB; j++ ) { same( #B "::SEEDS.a", B::SEEDS.a[j], ref::B::SEEDS.a[j], 2 ); same( #B "::SEEDS.b", B::SEEDS.b[j], ref::B::SEEDS.b[j], 2 ); }
 
 int main() {
   // functions
@@ -117,14 +121,12 @@ int main() {
   checked = 0;
 
   // constants
-  CELL( CP_C0 ) CELL( CP_C1 ) CELL( CP_S0 )
+  CELL( CP_C0 ) CELL( CP_C1 ) CELL( CP_S0 ) CELL( CP_S2 ) KNOTS( CP_S0 ) KNOTS( CP_S2 )
+  C( CP_S0::AX ); C( CP_S2::AXA ); C( CP_S2::AXB ); C( CP_S2::E2EK ); C( CP_S2::GSKIP );
   C( CP_C0::X ); C( CP_C0::Y ); C( CP_C0::LIMX ); C( CP_C0::LIMY ); C( CP_C0::LEAK2 ); C( CP_C0::STMIN ); C( CP_C0::SEEDN0 ); C( CP_C0::SEEDN1 );
   C( CP_C1::P0X ); C( CP_C1::P0Y ); C( CP_C1::QX ); C( CP_C1::QY ); C( CP_C1::GAIN ); C( CP_C1::LEAK2 ); C( CP_C1::STMIN ); C( CP_C1::SEEDN0 ); C( CP_C1::SEEDN1 );
-  C( CP_S0::X ); C( CP_S0::LIMX ); C( CP_S0::LIM ); C( CP_S0::SCALEX ); C( CP_S0::ZMAX ); C( CP_S0::GMIN );
-  for( int j=0; j<CP_S0::NB; j++ ) { same( "CP_S0::SEEDS.a", CP_S0::SEEDS.a[j], ref::CP_S0::SEEDS.a[j], 2 ); same( "CP_S0::SEEDS.b", CP_S0::SEEDS.b[j], ref::CP_S0::SEEDS.b[j], 2 ); }
   C( CP_M0::WBOX ); C( CP_M0::BBOX ); C( CP_M0::GBOX ); C( CP_M0::ZM ); C( CP_M0::SEEDW ); C( CP_M0::E2E ); C( CP_M0::P0W ); C( CP_M0::P0B ); C( CP_M0::P0G );
   C( CP_M0::QW ); C( CP_M0::QB ); C( CP_M0::QG ); C( CP_M0::GAIN ); C( CP_M0::LAMB ); C( CP_M0::LAMG );
-  C( S0Group::P0 ); C( S0Group::Q ); C( S0Group::GAIN ); cmp( "S0Group::RHO", fx<30>( S0Group::RHO ), ref::fx<30>( ref::S0Group::RHO ) );
   for( int k : { C0_ZRAG, C1_ZRAG, M0_ZRAG } ) cmp( "damp_tab", damp_tab( k ), ref::damp_tab( k ) );
   printf( "%i constants, largest difference %lld units (%s)\n%s\n", checked, (long long)worst, worst ? worst_name : "-", bad ? "FAILED" : "OK" );
   return bad != 0;

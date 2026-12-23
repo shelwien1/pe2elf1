@@ -5,7 +5,7 @@
 //   #define CP_PFX   C0_       // prefix of its IDX constants (C0_wr, ...)
 //   #define CP_LEARN NEWTON    // who learns mw and K: NEWTON (C0), KALMAN (C1),
 //                              // EXTERN: K belongs to the S0 filter (S0)
-//   #define CP_SSE             // S0: also the SSE knobs
+//   #define CP_SSE  1          // also the knobs of an SSE of one input (S0), or 2 (S2)
 //   #include "config.hpp"
 //
 // Same knobs and scales as coder0/config.hpp; here each constant ends in the
@@ -52,10 +52,18 @@ struct CP_NAME {
   static const Fx<20> CLIPH;
 #ifdef CP_SSE
   static const int    NB;                      // knots per row
-  static const CFloat LIMF;
-  static const Fx<24> LIM, SCALEX, ZMAX;       // input clip, knots per unit, clip of a knot's logit
+ #if CP_SSE == 1
+  enum { KMAX = NB_MAX };
+  static const Axis   AX;
+ #else
+  enum { KMAX = NB2_MAX };
+  static const Axis   AXA, AXB;                // the inputs a and b: NB = AXA.nb*AXB.nb
+  static const Fx<30> E2EK, GSKIP;             // the filter's share of the end-to-end error; the least share that is updated
+ #endif
+  static const Fx<24> ZMAX;                    // clip of a knot's logit
   static const Fx<30> GMIN;                    // floor of an event's weight
-  static const Seeds  SEEDS;                   // n0, n1 of a fresh knot
+  static const Seeds<KMAX> SEEDS;              // n0, n1 of a fresh knot
+  static const Fx<30> P0K, QK; static const Fx<24> GAINK; static const CFloat RHOK;   // the filter of the ln K (sse.inc)
 #else
   static const Fx<16> SEEDN0, SEEDN1;
 #endif
@@ -135,13 +143,30 @@ K24( CROSSH )( (KN(XHW) - CFloat(1024))/CFloat(1024) );
 KCONST Fx<20> CP_NAME::CLIPH = fx<20>( KN(XHC)/CFloat(32) );
 
 #ifdef CP_SSE
-KCONST int CP_NAME::NB = CPX(NB) < 2 ? 2 : CPX(NB) > NB_MAX ? NB_MAX : CPX(NB);
-KF( LIMF ) clamp( KN(LIM)/CFloat(256), CFloat(1,-2), CFloat(16) );
-K24( LIM )( CP_NAME::LIMF );
-K24( SCALEX )( CFloat( CP_NAME::NB - 1 )/(CFloat(2)*CP_NAME::LIMF) );
+#define CP_SEED CP_NAME::K0, CP_NAME::M0, KN(mwP0)/CFloat(SCALE), clamp( KN(T0)/CFloat(256), CFloat(1), CFloat(4096) )
+#if CP_SSE == 1
+KCONST Axis CP_NAME::AX = make_axis( axis_nb( CPX(NB), int( NB_MAX ) ), axis_lim( CPX(LIM) ) );
+KCONST int CP_NAME::NB = CP_NAME::AX.nb;
+KCONST Seeds<NB_MAX> CP_NAME::SEEDS = knot_seeds( CP_NAME::NB, axis_lim( CPX(LIM) ), CP_SEED );
+#else
+KCONST Axis CP_NAME::AXA = make_axis( axis_nb( CPX(NBa), int( NBA_MAX ) ), axis_lim( CPX(LIMa) ) );
+KCONST Axis CP_NAME::AXB = make_axis( axis_nb( CPX(NBb), int( NBA_MAX ) ), axis_lim( CPX(LIMb) ) );
+KCONST int CP_NAME::NB = CP_NAME::AXA.nb * CP_NAME::AXB.nb;
+KCONST Seeds<NB2_MAX> CP_NAME::SEEDS = knot_seeds2( CP_NAME::AXA.nb, CP_NAME::AXB.nb, axis_lim( CPX(LIMa) ), axis_lim( CPX(LIMb) ), KN(VA)/CFloat(1024), KN(VB)/CFloat(1024), CP_SEED );
+K30( E2EK )( min( KN(RKE)/CFloat(256), CFloat(1) ) );
+K30( GSKIP )( KN(GSKIP)/CFloat(256) );
+#endif
+#undef CP_SEED
 K24( ZMAX )( ln( CFloat(65535) ) );
 K30( GMIN )( min( KN(UPMIN)/CFloat(256), CFloat(1) ) );
-KCONST Seeds CP_NAME::SEEDS = knot_seeds( CP_NAME::NB, CP_NAME::LIMF, CP_NAME::K0, CP_NAME::M0, KN(mwP0)/CFloat(SCALE), clamp( KN(T0)/CFloat(256), CFloat(1), CFloat(4096) ) );
+K30( P0K )( clamp( KN(RK0)/CFloat(65536), CFloat(1,-20), CFloat(1,-4) ) );
+K30( QK )( KN(RKQ)/CFloat(1<<30) );
+K24( GAINK )( min( KN(RKS)/CFloat(256), CFloat(16) ) );
+#if CP_SSE == 1
+KF( RHOK ) min( KN(RGR)/CFloat(256), CFloat(1) );
+#else
+KF( RHOK ) CFloat( 0 );      // one row per filter
+#endif
 #else
 // at least 1/4 each: n0 + n1 >= 1/2 is what keeps 1/n below 2
 KCONST Fx<16> CP_NAME::SEEDN0 = fx<16>( max( KN(P0)*CFloat(2)/CFloat(SCALE), CFloat(1,-2) ) );

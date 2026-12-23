@@ -22,6 +22,7 @@
 #include <string.h>
 #include <algorithm>
 #include <bit>
+#include <new>
 #include <sys/stat.h>
 
 #ifndef INLINE
@@ -42,7 +43,13 @@ typedef unsigned short     word;
 typedef unsigned int       uint;
 typedef uint32_t           u32;
 
-static const byte VERSION = 1;
+// The stage between the counters and S0: mix2, or one of two others (mixstage.inc)
+#ifndef USE_MIXN
+#define USE_MIXN 0
+#endif
+#ifndef USE_SSE2
+#define USE_SSE2 0
+#endif
 
 static const int SCALElog = 15;            // probabilities of the range coder
 static const int SCALE    = 1<<SCALElog;
@@ -58,30 +65,52 @@ static const int SCALE    = 1<<SCALElog;
 #include "MOD/sh_model-C1_p.inc"
 #include "MOD/sh_model-S0_p.inc"
 #include "MOD/sh_model-M0_p.inc"
+#if USE_SSE2
+#include "MOD/sh_model-S2_p.inc"
+#endif
 
 #ifdef TUNE
  #define KCONST const                      // computed at start-up from the patched knobs
- enum { NB_MAX = 16 };                     // bound on the knots of a row
+ enum { NB_MAX = 16 };                     // bound on the knots of a row of S0
 #else
  #define KCONST constexpr                  // folded; fails to compile otherwise
  enum { NB_MAX = S0_NB < 2 ? 2 : S0_NB > 16 ? 16 : S0_NB };
+#endif
+#if USE_SSE2
+enum { NBA_MAX = 8, NB2_MAX = std::clamp( S2_NBa, 2, 8 )*std::clamp( S2_NBb, 2, 8 ) };   // of an axis and of a row of SSE2: folded in both builds
 #endif
 #include "bundles.inc"
 
 // --- Components and their tables ------------------------------------------
 #include "mix2.inc"
 #include "sse.inc"
+#if USE_MIXN
+#include "mixn.inc"
+#endif
+#if USE_SSE2
+#include "sse2.inc"
+#endif
 
 typedef Counter<CP_C0> C0_Cell;
 typedef Counter<CP_C1> C1_Cell;
 typedef Knot           SSE_Cell;
+#if USE_MIXN
+typedef MixN<CP_M0, USE_MIXN> Mix2_Cell;
+#else
 typedef Mix2           Mix2_Cell;
+#endif
 [[maybe_unused]] static inline unsigned long long tbl_n( unsigned long long n ) { return n; }   // the tuning build's element counts
 #include "MOD/sh_model-C0_h.inc"
 #include "MOD/sh_model-C1_h.inc"
 #include "MOD/sh_model-S0_h.inc"
 #include "MOD/sh_model-M0_h.inc"
+#if USE_SSE2
+#include "MOD/sh_model-S2_h.inc"
+#endif
 #include "coupler.inc"
+#include "mixstage.inc"
+
+static const byte VERSION = MixStage::VERSION;             // 1
 
 static_assert( C0_Cx_Volume == 65536*255 && C1_Cx_Volume == 256*255 && M0_Cx_Volume == 1024*255 && S0_Cx_Volume == 255,
                "the contexts are fixed: the couplers and the S0 filter depend on them" );
@@ -90,21 +119,19 @@ static Rangecoder rc;
 static C0_T C0;                            // C0.C0_tbl[ C0_MakeCx(..) ]
 static C1_T C1;
 static S0_T S0;                            // a row of NB knots at S0.S0_tbl[ S0_MakeCx(..)*NB ]
-static M0_T M0;
 static S0Group SG[64];                     // by node/4
 static StepCoupler<C0Steps> ZC0;
 static StepCoupler<C1Steps> ZC1;
-static StepCoupler<M0Steps> ZM0;
 
 // The cells of C0, C1 and M0 start as zero pages (.bss, or calloc in the tuning
 // build) and are set up at their first use, when age is 0: a text touches a few
 // percent of C0's 1.6 GB.
 static bool model_init() {
-  C0.C0_Init(); C1.C1_Init(); M0.M0_Init(); S0.S0_Init();
+  C0.C0_Init(); C1.C1_Init(); S0.S0_Init();
   for( uint i=0; i<uint( S0_Cx_Volume ); i++ ) for( int j=0; j<CP_S0::NB; j++ )
     S0.S0_tbl[ i*CP_S0::NB + j ].Init( Fx<16>::raw( CP_S0::SEEDS.a[j] ), Fx<16>::raw( CP_S0::SEEDS.b[j] ) );
   for( S0Group& g : SG ) g.Init();
-  return ZC0.Init( C0_Cx_Volume ) && ZC1.Init( C1_Cx_Volume ) && ZM0.Init( M0_Cx_Volume );
+  return ZC0.Init( C0_Cx_Volume ) && ZC1.Init( C1_Cx_Volume ) && MixStage::Init();
 }
 
 // The order of a context's 255 nodes in memory: the 15 of the first nibble, then
@@ -123,16 +150,14 @@ static constexpr NodeOrder ORDER;
 
 // code one bit in the context (c2, c1, node); encoding, bit is given
 static INLINE inline uint code_bit( const uint c2, const uint c1, const uint node, uint bit ) {
-  const uint b0 = C0_MakeCx( c2, c1, 1 ), i0 = b0 + ORDER.slot[node], i1 = C1_MakeCx( c2, c1, node ), im = M0_MakeCx( c2, c1, node );
+  const uint b0 = C0_MakeCx( c2, c1, 1 ), i0 = b0 + ORDER.slot[node], i1 = C1_MakeCx( c2, c1, node );
   C0_Cell&   x0 = C0.C0_tbl[i0];
   C1_Cell&   x1 = C1.C1_tbl[i1];
-  Mix2_Cell& xm = M0.M0_tbl[im];
   SSE_Cell*  sr = &S0.S0_tbl[ S0_MakeCx( c1, node )*CP_S0::NB ];
   S0Group&   sg = SG[ node >> 2 ];
 
   if( x0.age==0 ) x0.Init( CP_C0::SEEDN0, CP_C0::SEEDN1 );
   if( x1.age==0 ) x1.Init( CP_C1::SEEDN0, CP_C1::SEEDN1 );
-  if( xm.age==0 ) xm.Init();
   if( node < 128 ) {                       // the next bit's two cells of C0
     for( uint k=0; k<2; k++ ) {
       const uint in = b0 + ORDER.slot[ node*2 + k ];
@@ -143,11 +168,10 @@ static INLINE inline uint code_bit( const uint c2, const uint c1, const uint nod
 
   const auto z0 = ZC0.Pull( c2, c1, node, i0, x0 );
   const auto z1 = ZC1.Pull( c2, c1, node, i1, x1 );
-  const auto zm = ZM0.Pull( c2, c1, node, im, xm );
+  MixStage xm( c2, c1, node );
   const C0_Cell::Pred   p0 = x0.Predict();
   const C1_Cell::Pred   p1 = x1.Predict();
-  const Mix2_Cell::Pred pm = xm.Mix( p0.z, p1.z );
-  const SSE::Pred       ps = SSE::Predict( sr, &sg.lnK[ (node & 3)*CP_S0::NB ], pm.z );
+  const SSE::Pred       ps = SSE::Predict( sr, &sg.lnK[ (node & 3)*CP_S0::NB ], xm.Predict( p0.z, p1.z ) );
 
   const uint p = uint( ps.p.v >> (30-SCALElog) );
   bit = rc.Code( p < 1 ? 1 : p > uint( SCALE-1 ) ? SCALE-1 : p, bit );
@@ -157,11 +181,11 @@ static INLINE inline uint code_bit( const uint c2, const uint c1, const uint nod
   // output (the E2E knobs).
   const Fx<30> e = ps.p - (bit ? Fx<30>::zero() : Fx<30>::one()), h = mul<30>( ps.p, Fx<30>::one() - ps.p );
   const Fx<24> em = mul<24>( e, ps.dz );
-  x0.Update( bit, p0, p0.p, Whole{}, clip( mul<24>( em, pm.d1 ), 16 ) );
-  x1.Update( bit, p1, p1.p, Whole{}, clip( mul<24>( em, pm.d2 ), 16 ) );
-  xm.Update( bit, pm, em, clip( mul<28>( mul<28>( h, ps.dz ), ps.dz ), 4 ) );
+  x0.Update( bit, p0, p0.p, Whole{}, clip( mul<24>( em, xm.d0() ), 16 ) );
+  x1.Update( bit, p1, p1.p, Whole{}, clip( mul<24>( em, xm.d1() ), 16 ) );
+  xm.Update( bit, em, clip( mul<28>( mul<28>( h, ps.dz ), ps.dz ), 4 ) );
   SSE::Update( sr, sg, node & 3, bit, ps, to<24>( e ), h );
-  ZC0.Push( z0, x0 ); ZC1.Push( z1, x1 ); ZM0.Push( zm, xm );
+  ZC0.Push( z0, x0 ); ZC1.Push( z1, x1 );
   return bit;
 }
 
@@ -246,7 +270,7 @@ int main( int argc, char** argv ) {
     c2 = c1; c1 = byte( node );
   }
   if( !dec ) rc.FinishEncode();
-  C0.C0_Quit(); C1.C1_Quit(); M0.M0_Quit(); S0.S0_Quit();
+  C0.C0_Quit(); C1.C1_Quit(); S0.S0_Quit(); MixStage::Quit();
 
   // a full disk shows here at the latest: the last buffer is written by fclose
   const bool werr = ferror( g )!=0;

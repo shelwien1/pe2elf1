@@ -17,11 +17,14 @@ struct Mix2 {
   Sx<24> W, b, gm;
   Sx<30> P[6];            // WW Wb Wg bb bg gg
   uint   age;
+  enum { NP = 3 };        // for the coupler: the parameters, and which kind each is
+  INLINE Sx<24>& Par( int k ) { return k==0 ? W : k==1 ? b : gm; }
+  static constexpr int Kind( int k ) { return k; }
 
   struct Pred {
     Fx<24> z, s1, s2, zw, G;   // the output logit; the clipped inputs; w*s1 + (1-w)*s2; the gain
     Fx<30> p, wv;              // squash( z ); w
-    Fx<24> d1, d2;             // dz/dz1, dz/dz2: 0 where the input clip binds
+    Fx<24> d[2];               // dz/dz1, dz/dz2: 0 where the input clip binds
   };
 
   static void* operator new[]( size_t n ) { return zeroed( n ); }
@@ -32,13 +35,14 @@ struct Mix2 {
     W = CP::SEEDW; P[0] = CP::P0W; P[3] = CP::P0B; P[5] = CP::P0G;
   }
 
-  INLINE Pred Mix( Fx<24> z1, Fx<24> z2 ) const {
+  INLINE Pred Mix( const Fx<24> (&in)[2] ) const {
+    const Fx<24> z1 = in[0], z2 = in[1];
     const Fx<30> one = Fx<30>::one(); const Fx<24> zero = Fx<24>::zero();
     Pred r;
     r.s1 = clip( z1, CP::ZM ); r.s2 = clip( z2, CP::ZM );
     r.wv = squash( W ); r.G = exp<24>( gm );
-    r.d1 = abs( z1 ) < CP::ZM ? mul<24>( r.G, r.wv ) : zero;
-    r.d2 = abs( z2 ) < CP::ZM ? mul<24>( r.G, one - r.wv ) : zero;
+    r.d[0] = abs( z1 ) < CP::ZM ? mul<24>( r.G, r.wv ) : zero;
+    r.d[1] = abs( z2 ) < CP::ZM ? mul<24>( r.G, one - r.wv ) : zero;
     r.zw = mul<24>( r.wv, r.s1 ) + mul<24>( one - r.wv, r.s2 );
     r.z  = mul<24>( r.G, r.zw ) + b;
     r.p  = squash( r.z );

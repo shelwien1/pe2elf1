@@ -5,6 +5,7 @@
 #                               it is here, and the given files
 #   PART=builds ./tp.sh [files...]      1 and 2 only
 #   PART=knobs  ./tp.sh                 3 only
+#   DEFS=-DUSE_SSE2=1 ./tp.sh ...       the same of another mixer stage (mixstage.inc)
 #
 # 1. Builds coder0i with each compiler, option set and target found (g++, clang++;
 #    ARM64, ARM32, big-endian PowerPC64 under qemu; Windows under Wine), compresses
@@ -18,7 +19,7 @@ cd "$(dirname "$0")" || exit 1
 JOBS=${JOBS:-4} RUNS=${RUNS:-40} PART=${PART:-all}
 T=$(mktemp -d "${TMPDIR:-/tmp}/tp.XXXXXX") || exit 1
 trap 'rm -rf "$T"' EXIT
-SRC="-std=c++23 -DNDEBUG -D_FILE_OFFSET_BITS=64 -w coder0i.cpp"
+SRC="-std=c++23 -DNDEBUG -D_FILE_OFFSET_BITS=64 -w $DEFS coder0i.cpp"
 
 # --- data
 perl -e 'srand(5); my $d=shift; sub w { open F,">","$d/$_[0].in"; binmode F; print F $_[1]; close F }
@@ -76,7 +77,7 @@ fi
 
 # --- random knobs
 if [ "$PART" = builds ]; then :
-elif CXXEXTRA="-O1 -fsanitize=undefined -fno-sanitize-recover=all -fno-lto" OUT="$T/knobs" ./gc.sh tune > "$T/knobs.log" 2>&1; then
+elif CXXEXTRA="$DEFS -O1 -fsanitize=undefined -fno-sanitize-recover=all -fno-lto" OUT="$T/knobs" ./gc.sh tune > "$T/knobs.log" 2>&1; then
   cat "$T/jumps.in" > "$T/mix"; head -c 8000 "$T/rare.in" >> "$T/mix"; [ -f "$T/text.in" ] && head -c 6000 "$T/text.in" >> "$T/mix"
   seq 1 "$RUNS" | xargs -P "$JOBS" -I{} perl -e 'my ($t,$s)=@ARGV; srand($s); local $/; open F,"<","$t/knobs"; binmode F; my $x=<F>; close F;
     my $all = $s%3==0; $x =~ s{(!MAP!.*?!.*?\0)([01]+)\0}{ my ($h,$b)=($1,$2); my $l=length $b;

@@ -55,14 +55,14 @@ struct C1Steps {
 };
 // M0: (W, b, gamma); ... whose (c1>>6, c2) differ in the low 6 bits of c2
 struct M0Steps {
-  enum { NP = 3, BITS = 6, ROWS = (1024 >> BITS)*255 };
-  typedef Mix2 Cell; typedef CP_M0 CP;
+  typedef Mix2_Cell Cell; typedef CP_M0 CP;
+  enum { NP = Cell::NP, BITS = 6, ROWS = (1024 >> BITS)*255 };
   static const AgeTab DAMP;
   static INLINE inline uint Row( uint c2, uint c1, uint cxt ) { return (((c1 >> 6)*256 + c2) >> BITS)*255 + cxt - 1; }
-  static INLINE inline Sx<24>& Par( Cell& c, int k ) { return k==0 ? c.W : k==1 ? c.b : c.gm; }
-  static INLINE inline Fx<24> Hi( int k ) { return k==0 ? CP::WBOX : k==1 ? CP::BBOX : CP::GBOX; }
+  static INLINE inline Sx<24>& Par( Cell& c, int k ) { return c.Par( k ); }
+  static INLINE inline Fx<24> Hi( int k ) { k = Cell::Kind( k ); return k==0 ? CP::WBOX : k==1 ? CP::BBOX : CP::GBOX; }
   static INLINE inline Fx<24> Lo( int k ) { return -Hi( k ); }
-  static INLINE inline Fx<8>  Rho( int k ) { return k==0 ? rho( M0_ZRRW ) : k==1 ? rho( M0_ZRRB ) : rho( M0_ZRRG ); }
+  static INLINE inline Fx<8>  Rho( int k ) { k = Cell::Kind( k ); return k==0 ? rho( M0_ZRRW ) : k==1 ? rho( M0_ZRRB ) : rho( M0_ZRRG ); }
 };
 KCONST AgeTab C0Steps::DAMP = damp_tab( C0_ZRAG );
 KCONST AgeTab C1Steps::DAMP = damp_tab( C1_ZRAG );
