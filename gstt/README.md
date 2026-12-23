@@ -24,6 +24,11 @@ On book1wrt the recurrent mode gives **187,406 bytes** (decode-verified).
 gc.bat             # coder0's Windows build script (clang + VC2019 headers)
 ```
 
+OpenCL support (`gstt l`, `-d N`) is compiled in when `<CL/cl.h>` is found at
+build time (Debian/Ubuntu: `opencl-headers`). The OpenCL library is loaded at run
+time (`libOpenCL.so.1` / `OpenCL.dll`), so the binary still runs, host-only, on a
+machine without OpenCL. Without the headers the build is host-only.
+
 The code uses GCC/clang vector types, 16 floats wide. An AVX-512 target is
 fastest; an AVX2 target also works (`-march=haswell`). Archives move between
 builds: clang AVX-512, clang AVX2 and g++ each decode the others' archives,
@@ -32,11 +37,13 @@ the adaptive stage included.
 ## Usage
 
 ```
-gstt c <input> <output> [options]       compress a file
-gstt d <input> <output> [-t N]          decompress
-gstt a <archive> <files...> [options]   several files (segmentation + clustering)
-gstt x <archive> <directory> [-t N]     extract them
+gstt c|d [options] input output         compress, decompress a file
+gstt a [options] archive files...       several files (segmentation + clustering)
+gstt x [options] archive directory      extract them
+gstt l                                  list the OpenCL devices
 ```
+
+Options may also come after the file names.
 
 Main options:
 
@@ -48,8 +55,14 @@ Main options:
     with no adaptive stage.
 - `-e` sets epochs (200 by default, as in the document; 300 for `rnn`).
 - `-t` sets threads.
+- `-d N` runs the recurrent network on OpenCL device N (numbered as `gstt l`
+  lists them, across all platforms). Without `-d` everything runs on the host.
+  Archives decode the same on either path (see "OpenCL" below).
+- `-v` prints statistics: per-segment details, training progress, a time
+  breakdown and, with `-d`, the device time and launches of each kernel and
+  the bytes transferred. Without `-v` there is one progress line and a summary.
+- `-k` verifies each coded segment by decoding it. `-q` is quiet.
 - `-m 0` turns off the adaptive stage, leaving the document's pure static predictor.
-- `-v` verifies by decoding.
 - `rnn` only:
   - `-H h,e[,T]` sets the state size, the embedding size and the BPTT window
     (default 80,32,32).
@@ -208,6 +221,74 @@ windows.
   - Unlike per-chunk adaptive models, this does not degrade with the number of
     lanes.
 
+## OpenCL (`-d N`; `ocl.inc`, `rnn_cl.inc`)
+
+The recurrent mode runs on an OpenCL device when `-d N` is given. Without `-d`
+nothing changes: the host code is the same as before and gives the same
+archives (book1wrt: 187,406 B, byte-identical).
+
+`gstt l` lists the devices, numbered across all platforms, with their geometry:
+
+- compute units and clock;
+- the preferred work-group multiple (SIMD or warp width) from a probe kernel;
+- work-group and work-item limits, and sub-group sizes;
+- Intel slices × sub-slices × EUs × threads, the NVIDIA warp, and the AMD
+  SIMDs and wavefront, where the driver reports them;
+- whether queues run out of order (so independent kernels may overlap), and
+  sub-devices;
+- the memory hierarchy.
+
+`gstt l -v` also builds gstt's kernels on each device and prints, for each, the
+work-group shape, local and private memory, and how many lanes fill the device.
+
+What runs where:
+
+| work | kernel | host |
+|---|---|---|
+| training window: forward + backward of all lanes, T steps | `rnn_train` (a work-group = LB lanes) | quantization, rate term, Adam |
+| weight gradients, summed over lanes and steps | `rnn_wgrad` (8 weights per work-item) | |
+| network codes of known bytes (independent lanes, exact sizes) | `rnn_int_enc` | range coders |
+| one step of all lanes (decoding, lane-shared models) | `rnn_int_step` | range decoders, shared adaptive models |
+
+- **Integer kernels.** They compute `RnnInt::Step` bit for bit: the products are
+  summed in float, which is exact because every partial sum stays below 2^24.
+  The fixed-point rescaling and the tables are integer. Archives therefore
+  decode on any path. Archives made with `-d` (Intel, PoCL) and made on the
+  host each decode on the host, on Intel and on PoCL.
+- **Training kernels.** These are float. The forward pass adds in the host's
+  order. The softmax, its exp2 and the backward sums do not, so a model trained
+  on a device differs slightly from one trained on the host. With `-d 1`,
+  book1wrt comes to 187,551 B, against 187,406 B on the host.
+- **Work-group layout.** A work-group of LB × RB work-items runs LB lanes.
+  Dimension 0 is the lane, which compilers vectorize and GPUs coalesce;
+  dimension 1 is the row of each matrix-vector product, 4 rows per work-item.
+  The forward products read transposed weights, so neighbouring rows read
+  neighbouring addresses. LB is 16 on CPU devices and 4 elsewhere, halved
+  until the local memory fits. `GSTT_CL_LB` and `GSTT_CL_LS` override LB and
+  the group size, for tests.
+- **Failures.** A device that cannot be opened, or a call that fails, prints
+  the error and the host code carries on.
+
+`tools/clcheck.cpp N file` compares device N with the host: the training
+gradient of the first windows (relative error ~3e-6) and every integer code
+and step (must be equal).
+
+Measured on the 4-core Xeon of this container, Intel's CPU runtime 2026.3, book1wrt:
+
+| | host (AVX-512) | `-d 1` (Intel CPU runtime) | `-d 0` (PoCL 5.0) |
+|---|---|---|---|
+| training window, 64 lanes | 3.5 ms | 7.7 ms (4.3 train + 3.4 gradients) | ~78 ms |
+| codes of 200 KB, independent lanes | 0.45 s | 0.18 s | 0.55 s |
+| one decode step, 64 lanes | ~0.19 ms | 0.10 ms | 0.9 ms |
+| book1wrt compress, 4 threads | 251 s | ~600 s | |
+
+On a CPU the host code is the faster trainer: it is written for the CPU's
+16-lane vectors and has no per-step barriers. The OpenCL path is meant for GPUs
+(no GPU here, so that is not measured). On Intel's CPU runtime with LB < 8, the
+vectorizer evaluates some float dot products differently, apparently contracting
+them to FMA despite `FP_CONTRACT OFF`. The training results then drift by about
+1e-3 relative; the integer kernels stay exact.
+
 ## Results on book1wrt (468,594 bytes)
 
 Baselines:
@@ -320,8 +401,11 @@ BMP images of raw int4 symbols plus a text file (6,192,161 bytes in all).
 | `lcm.inc` | adaptive models shared by all lanes of a recurrent segment |
 | `seg.inc` | segmentation and clustering |
 | `vec.inc` | 16-lane vectors, sparse mode products, thread pool |
+| `ocl.inc` | OpenCL loader, device list and geometry, program builds, launches, statistics |
+| `rnn_cl.inc` | the recurrent mode's OpenCL kernels and their host side |
 | `rc.inc` | coder0's range coder (memory I/O) |
 | `common.inc`, `progress.inc` | utilities; coder0's progress display |
 | `tools/gradcheck.cpp` | float backward vs central differences |
 | `tools/segtest.cpp` | the document's FIG. 6 segmentation example, clustering |
+| `tools/clcheck.cpp` | OpenCL kernels vs the host: gradients, integer codes |
 | `proto/` | the JAX prototype and probes behind `PLAN.md` |

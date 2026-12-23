@@ -20,7 +20,8 @@ from clang AVX-512, clang AVX2 and g++ builds decode on each other.
 | C5: weight-coder contexts | Neighbour and row contexts cost more than they gained. The coder is per-tensor zero/sign/unary-to-24 bits, within 0.2% of the geometric fit. |
 | other probes, at 100 epochs | h96: +0.5K. T = 64: +0.5K. Finer activation grids (1/64, 1/4096, 1/2048): ±0. |
 | E: lane-shared adaptive models | Done (§6), integer only, lanes in lockstep. Data 171,464 → 168,576 (−2.9K; the float prototype measured −3.1K). |
-| C2 (GSTT recurrent matrices), C4, D (CUDA) | Not done. |
+| D: GPU kernels | Done in OpenCL rather than CUDA (`-d N`, `rnn_cl.inc`). Training window, weight gradients, batched integer encode and decode step. The integer kernels are bit-identical to the host on Intel's CPU runtime and PoCL; archives cross-decode. No GPU was available to measure. |
+| C2 (GSTT recurrent matrices), C4 | Not done. |
 
 Final archive: model 18,767 + data 168,576, plus 63 B of headers.
 

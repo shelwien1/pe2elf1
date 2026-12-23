@@ -43,6 +43,9 @@ rem No -Ofast/-ffast-math: the training forward pass has to round exactly
 rem like the integer inference it simulates.  The coded stream does not depend
 rem on the compiler (inference is exact integer arithmetic), so archives made
 rem by this build and by gc.sh decode on either.
+rem OpenCL (gstt l, -d N): add the Khronos headers' directory (the one holding
+rem CL\cl.h) to incs, e.g. -IC:/OpenCL-Headers; OpenCL.dll is loaded at run
+rem time.  Without the headers the build is host-only.
 rem ---------------------------------------------------------------------------
 
 %gcc% -s -std=c++17 -O3 -fno-math-errno -ffp-contract=off -fpermissive -Wno-format ^

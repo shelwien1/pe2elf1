@@ -207,16 +207,26 @@ struct Lcm {
 
 // Codes (dec=0) or decodes (dec=1) a segment of n bytes in lanes of csize
 // with the network and the shared models; rc[b] is lane b's coder, already
-// started.  The decoder writes d.
-static void RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte* al, const byte* idx,
+// started.  The decoder writes d.  With a device the network steps of all
+// lanes run there, one launch per step; false: the device failed, and the
+// caller starts again on the host.
+static bool RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte* al, const byte* idx,
                         std::vector<Rangecoder>& rc, Pool& pool, int dec) {
   const int nl = (int)((n+csize-1)/csize), na = I.c.A;
   std::unique_ptr<Lcm> M(new Lcm);
   M->Init(n, csize, nl);
   std::vector<LcmLane> lanes(nl);
   for( auto& L : lanes ) { L.hs.resize(I.c.h); I.Start(L.hs.data()); L.sym = na; }
+  std::unique_ptr<RnnClInt> dev(Ocl() ? RnnMakeIntDev(I, n, csize) : 0);
+  if( Ocl() && !dev ) return false;
+  std::vector<int> prev(dev ? nl : 0);
+  std::vector<uint> fq(dev ? size_t(nl)*na : 0);
   const int nj = std::min(nl, pool.n_threads*4);
   for( uint t = 0; t<csize; t++ ) {
+    if( dev ) {
+      for( int b = 0; b<nl; b++ ) prev[b] = lanes[b].sym;
+      if( !dev->Step(prev.data(), t==0, fq.data()) ) return false;
+    }
     pool.Run(nj, [&](int j, int) {
       int lg[256];
       uint f[256], F[256];
@@ -224,8 +234,11 @@ static void RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte
         const uint i = uint(b)*csize+t;
         if( t>=csize || i>=n ) continue;
         LcmLane& L = lanes[b];
-        I.Step(L.hs.data(), L.sym, lg);
-        RnnFreqs(lg, na, f);
+        if( dev ) memcpy(f, &fq[size_t(b)*na], na*4);
+        else {
+          I.Step(L.hs.data(), L.sym, lg);
+          RnnFreqs(lg, na, f);
+        }
         memset(F, 0, sizeof(F));
         for( int k = 0; k<na; k++ ) F[al[k]] = f[k];
         const int c = M->Code(L, rc[b], d, i, t, F, dec ? 0 : d[i], dec);
@@ -235,4 +248,5 @@ static void RnnLockstep(const RnnInt& I, byte* d, uint n, uint csize, const byte
     });
     M->Update(lanes, 0, t);
   }
+  return true;
 }

@@ -16,6 +16,8 @@
 #include "seg.inc"
 #include "cm.inc"
 #include "rnn.inc"
+#include "ocl.inc"
+#include "rnn_cl.inc"
 #include "lcm.inc"
 
 enum { MODE_RAW = 0, MODE_O0 = 1, MODE_NET = 2, MODE_RNN = 3 };
@@ -25,7 +27,8 @@ struct Opt {
   std::vector<std::string> archs;
   TrainOpt t;
   SegOpt s;
-  int threads = 0, pbits = -1, verify = 0, segment = 1, quiet = 0;
+  int threads = 0, pbits = -1, verify = 0, segment = 1, quiet = 0, verbose = 0;
+  int device = -1;       // -d: the OpenCL device, or -1 for the host only
   uint csize = 0, min_net = 4096;
   double ratio = 8;      // a network must have this much data per raw byte
   double M = 0;
@@ -35,6 +38,19 @@ struct Opt {
   RnnOpt rnn;            // the recurrent net ("-a rnn")
   int lcm = 2;           // lane-shared adaptive models: 0 off, 1 on, 2 the smaller
 };
+
+// -v: what the run did, printed at the end
+struct Stats {
+  int nseg[4] = {};
+  size_t bytes[4] = {};
+  int rnn_lanes = 0, rnn_shared = 0;
+  size_t rnn_model = 0, rnn_data = 0;
+  long dev_steps = 0, host_steps = 0;
+  double train_s = 0, code_s = 0, shared_s = 0, verify_s = 0, decode_s = 0;
+  int dev_infer = 0, host_infer = 0;   // segments whose network steps ran there
+};
+static Stats g_st;
+static int g_verbose = 0;
 
 // Without -a: the best measured setting for book1-sized segments, and a
 // small network where that one could not pay for itself.
@@ -364,11 +380,11 @@ static bool EncodeNet(const byte* d, uint n, const std::vector<uint>& runs,
   M.ste = O.t.ste;
   M.clamp = O.t.clamp;
   for( int i = 0; i<256; i++ ) M.alpha[i] = mask[i];
-  if( !O.quiet )
+  if( O.verbose )
     fprintf(stderr, "  %s: %d terms, %d weights, %.0f B raw, chunks of %u, %d position bits\n",
             ArchName(cfg).c_str(), M.Terms(), M.nw, RawModelBytes(cfg), csize, C.pbits);
   TrainOpt to = O.t;
-  to.verbose = O.quiet ? 0 : O.t.verbose;
+  to.verbose = O.quiet ? 0 : (O.verbose ? std::max(1, O.t.verbose) : O.t.verbose);
   Trainer tr(M, C, to, pool);
   const double t0 = wall();
   const double est = tr.Train(o0bits);
@@ -380,7 +396,7 @@ static bool EncodeNet(const byte* d, uint n, const std::vector<uint>& runs,
   Rd mr(mw.b.data(), mw.b.data()+mw.b.size());
   if( !I.Read(mr) ) {
     // e.g. a linear grid whose products outgrow the exact 2^24 range
-    if( !O.quiet ) fprintf(stderr, "  %s: the exported model fails its range checks, skipped\n", ArchName(cfg).c_str());
+    if( O.verbose ) fprintf(stderr, "  %s: the exported model fails its range checks, skipped\n", ArchName(cfg).c_str());
     return false;
   }
   std::vector<SymCode> sc;
@@ -419,7 +435,7 @@ static bool EncodeNet(const byte* d, uint n, const std::vector<uint>& runs,
   w.var(mw.b.size());
   w.put(mw.b);
   PutChunks(w, ch);
-  if( !O.quiet ) {
+  if( O.verbose ) {
     fprintf(stderr, "  trained in %.0fs: estimate %.0f B; %zu B model + data %zu B (%.4f bpc, %.0f B ideal) static",
             wall()-t0, est/8, mw.b.size(), cs, cs*8.0/n, bits/8);
     if( O.use_cm ) fprintf(stderr, ", %zu B (%.4f bpc) adaptive", csc, csc*8.0/n);
@@ -473,21 +489,26 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
   RnnCfg cfg;
   cfg.A = na; cfg.e = O.rnn.e; cfg.h = O.rnn.h;
   RnnOpt ro = O.rnn;
-  ro.verbose = O.quiet ? 0 : ro.verbose;
+  ro.verbose = O.quiet ? 0 : (O.verbose ? 2 : 1);
   RnnTrainer tr(pool);
   tr.Setup(cfg, ro, d, n, idx, csize);
-  if( !O.quiet )
-    fprintf(stderr, "  rnn h%d e%d: %d parameters, %d lanes of %u, %d epochs of %d steps\n",
-            cfg.h, cfg.e, tr.NP, tr.lanes, csize, ro.epochs, tr.nT);
+  if( Ocl() ) tr.dev.reset(RnnMakeTrainDev(tr));
+  if( O.verbose )
+    fprintf(stderr, "  rnn h%d e%d: %d parameters, %d lanes of %u, %d epochs of %d steps, training on the %s\n",
+            cfg.h, cfg.e, tr.NP, tr.lanes, csize, ro.epochs, tr.nT, tr.dev ? "device" : "host");
   const double t0 = wall();
   const double est = tr.Train("rnn");
-  if( est>=1e30 ) { if( !O.quiet ) fprintf(stderr, "  rnn: training diverged\n"); return false; }
+  g_st.train_s += tr.train_s;
+  g_st.dev_steps += tr.dev_steps;
+  g_st.host_steps += tr.host_steps;
+  tr.dev.reset();
+  if( est>=1e30 ) { if( O.verbose ) fprintf(stderr, "  rnn: training diverged\n"); return false; }
   RnnInt I0, I;
   tr.Export(I0);
   Wr mw;
   I0.Write(mw);
   Rd mr(mw.b.data(), mw.b.data()+mw.b.size());
-  if( !I.Read(mr, na) ) { if( !O.quiet ) fprintf(stderr, "  rnn: the model does not read back\n"); return false; }
+  if( !I.Read(mr, na) ) { if( O.verbose ) fprintf(stderr, "  rnn: the model does not read back\n"); return false; }
   const int lanes = (int)((n+csize-1)/csize);
   std::vector<std::vector<byte>> ch(lanes), ch2;
   std::vector<double> lb(lanes);
@@ -497,36 +518,100 @@ static bool EncodeRnn(const byte* d, uint n, Opt& O, Pool& pool, double o0bits, 
     return s;
   };
   double bits = 0;
+  int on_dev = 0;
   if( O.lcm!=1 ) {
-    pool.Run(lanes, [&](int b, int) {
-      RnnCodeLane(I, d, b*csize, std::min<uint>(n, (b+1)*csize), idx, ch[b], lb[b]);
-    });
+    // independent lanes: the network's codes for every byte (on the
+    // device if there is one), then one range coder per lane
+    const double t1 = wall();
+    std::vector<uint> res;
+    if( Ocl() && RnnDevCodes(I, tr.seqidx.data(), n, csize, res) ) {
+      on_dev = 1;
+      pool.Run(lanes, [&](int b, int) {
+        Rangecoder rc;
+        rc.StartEncode(&ch[b]);
+        lb[b] = 0;
+        const size_t e = std::min<size_t>(n, size_t(b+1)*csize);
+        for( size_t i = size_t(b)*csize; i<e; i++ ) {
+          rc.rc_Process(res[i*3], res[i*3+1], res[i*3+2]);
+          lb[b] += CodeBits(res[i*3+1], res[i*3+2]);
+        }
+        rc.FinishEncode();
+      });
+    } else
+      pool.Run(lanes, [&](int b, int) {
+        RnnCodeLane(I, d, b*csize, std::min<uint>(n, (b+1)*csize), idx, ch[b], lb[b]);
+      });
     for( double x : lb ) bits += x;
+    g_st.code_s += wall()-t1;
   }
   size_t cs = O.lcm!=1 ? total(ch) : (size_t(1)<<40);
   int flags = 0;
   if( O.lcm ) {
     const double t1 = wall();
-    ch2.resize(lanes);
-    std::vector<Rangecoder> rc(lanes);
-    for( int b = 0; b<lanes; b++ ) rc[b].StartEncode(&ch2[b]);
-    RnnLockstep(I, const_cast<byte*>(d), n, csize, al, idx, rc, pool, 0);
+    std::vector<Rangecoder> rc;
+    for( int pass = 0; pass<2; pass++ ) {   // a second pass only if the device failed
+      ch2.assign(lanes, std::vector<byte>());
+      rc.assign(lanes, Rangecoder());
+      for( int b = 0; b<lanes; b++ ) rc[b].StartEncode(&ch2[b]);
+      const int dv = Ocl() ? 1 : 0;
+      if( RnnLockstep(I, const_cast<byte*>(d), n, csize, al, idx, rc, pool, 0) ) { on_dev |= dv; break; }
+    }
     for( auto& r : rc ) r.FinishEncode();
     const size_t cs2 = total(ch2);
-    if( !O.quiet && cs2<(size_t(1)<<40) )
+    g_st.shared_s += wall()-t1;
+    if( O.verbose && cs2<(size_t(1)<<40) )
       fprintf(stderr, "  shared adaptive models: data %zu B (%.4f bpc), %.1fs\n", cs2, cs2*8.0/n, wall()-t1);
     if( cs2<cs ) { cs = cs2; ch.swap(ch2); flags |= 1; }
   }
-  if( cs>=(size_t(1)<<40) ) { if( !O.quiet ) fprintf(stderr, "  rnn: a lane does not fit its 2-byte length\n"); return false; }
+  if( cs>=(size_t(1)<<40) ) { if( O.verbose ) fprintf(stderr, "  rnn: a lane does not fit its 2-byte length\n"); return false; }
   PutAlpha(w, mask);
   w.var(csize);
   w.u8(byte(flags));
   w.var(mw.b.size());
   w.put(mw.b);
   PutChunks(w, ch);
-  if( !O.quiet )
+  g_st.rnn_lanes += lanes;
+  g_st.rnn_shared += flags&1;
+  g_st.rnn_model += mw.b.size();
+  g_st.rnn_data += cs;
+  (on_dev ? g_st.dev_infer : g_st.host_infer)++;
+  if( O.verbose )
     fprintf(stderr, "  trained in %.0fs: estimate %.0f B; %zu B model + data %zu B (%.4f bpc, %.0f B ideal), %d lanes\n",
             wall()-t0, est/8, mw.b.size(), cs, cs*8.0/n, bits/8, lanes);
+  return true;
+}
+
+// one step of every lane on the device, the range decoders on the host;
+// false: the device failed
+static bool DecodeRnnDev(const RnnInt& I, const std::vector<std::pair<const byte*, const byte*>>& ch,
+                         byte* out, uint n, uint csize, const byte* al, Pool& pool) {
+  std::unique_ptr<RnnClInt> dev(RnnMakeIntDev(I, n, csize));
+  if( !dev ) return false;
+  const int lanes = (int)ch.size(), na = I.c.A;
+  std::vector<Rangecoder> rc(lanes);
+  for( int b = 0; b<lanes; b++ ) rc[b].StartDecode(ch[b].first, ch[b].second);
+  std::vector<int> prev(lanes, na);
+  std::vector<uint> fq(size_t(lanes)*na);
+  const int nj = std::min(lanes, pool.n_threads);
+  for( uint t = 0; t<csize; t++ ) {
+    if( !dev->Step(prev.data(), t==0, fq.data()) ) return false;
+    pool.Run(nj, [&](int j, int) {
+      for( int b = j; b<lanes; b += nj ) {
+        const size_t i = size_t(b)*csize+t;
+        if( i>=n ) continue;
+        const uint* f = &fq[size_t(b)*na];
+        uint tot = 0;
+        for( int k = 0; k<na; k++ ) tot += f[k];
+        const uint v = rc[b].rc_GetFreq(tot);
+        uint lo = 0;
+        int k = 0;
+        while( k<na-1 && lo+f[k]<=v ) lo += f[k++];
+        rc[b].rc_Process(lo, f[k], tot);
+        out[i] = al[k];
+        prev[b] = k;
+      }
+    });
+  }
   return true;
 }
 
@@ -545,14 +630,28 @@ static void DecodeRnn(Rd& r, byte* out, uint n, Pool& pool) {
   Rd mr(mp, mp+ml);
   if( !I.Read(mr, na) ) die("corrupt model");
   auto ch = GetChunks(r, n, csize);
+  const double t0 = wall();
   if( flags&1 ) {
-    std::vector<Rangecoder> rc(ch.size());
-    for( size_t b = 0; b<ch.size(); b++ ) rc[b].StartDecode(ch[b].first, ch[b].second);
     byte idx[256] = {};
     for( int k = 0; k<na; k++ ) idx[al[k]] = byte(k);
-    RnnLockstep(I, out, n, csize, al, idx, rc, pool, 1);
+    for( int pass = 0; pass<2; pass++ ) {   // a second pass only if the device failed
+      std::vector<Rangecoder> rc(ch.size());
+      for( size_t b = 0; b<ch.size(); b++ ) rc[b].StartDecode(ch[b].first, ch[b].second);
+      const int dv = Ocl() ? 1 : 0;
+      if( RnnLockstep(I, out, n, csize, al, idx, rc, pool, 1) ) { (dv ? g_st.dev_infer : g_st.host_infer)++; break; }
+    }
+    g_st.decode_s += wall()-t0;
+    if( g_verbose )
+      fprintf(stderr, "  rnn segment: %u bytes, %zu lanes, shared models, decoded in %.2fs\n", n, ch.size(), wall()-t0);
     return;
   }
+  if( Ocl() && DecodeRnnDev(I, ch, out, n, csize, al, pool) ) {
+    g_st.dev_infer++;
+    g_st.decode_s += wall()-t0;
+    if( g_verbose ) fprintf(stderr, "  rnn segment: %u bytes, %zu lanes, decoded in %.2fs\n", n, ch.size(), wall()-t0);
+    return;
+  }
+  g_st.host_infer++;
   pool.Run((int)ch.size(), [&](int b, int) {
     Rangecoder rc;
     rc.StartDecode(ch[b].first, ch[b].second);
@@ -573,6 +672,8 @@ static void DecodeRnn(Rd& r, byte* out, uint n, Pool& pool) {
       s = k;
     }
   });
+  g_st.decode_s += wall()-t0;
+  if( g_verbose ) fprintf(stderr, "  rnn segment: %u bytes, %zu lanes, decoded in %.2fs\n", n, ch.size(), wall()-t0);
 }
 
 // ---------------------------------------------------------------------------
@@ -607,7 +708,7 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
   uint hist[256] = {0};
   for( byte c : d ) hist[c]++;
   const double o0 = O0Bits(hist, n);
-  if( !O.quiet )
+  if( O.verbose )
     fprintf(stderr, "segment %d/%d: %u bytes in %zu run(s), order-0 %.4f bpc\n",
             si+1, ns, n, runs.size(), n ? o0/n : 0.0);
   int best_mode = MODE_RAW;
@@ -622,7 +723,7 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
   for( auto& a : ArchsFor(O, n) ) {
     if( IsRnn(a) ) {
       if( n<O.min_net || n<O.ratio*RnnParams(O.rnn)/2 ) {
-        if( !O.quiet ) fprintf(stderr, "  rnn skipped: segment too small for its model\n");
+        if( O.verbose ) fprintf(stderr, "  rnn skipped: segment too small for its model\n");
         continue;
       }
       Wr w;
@@ -631,9 +732,15 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
         std::vector<byte> chk(n);
         Rd r(w.b.data(), w.b.data()+w.b.size());
         const double t0 = wall();
+        const int v = g_verbose;
+        g_verbose = 0;
+        const Stats keep = g_st;
         DecodeRnn(r, chk.data(), n, pool);
+        g_st = keep;
+        g_verbose = v;
         if( memcmp(chk.data(), d.data(), n) ) die("verification failed: decoded segment differs");
-        if( !O.quiet ) fprintf(stderr, "  verified by decoding (%.1fs)\n", wall()-t0);
+        g_st.verify_s += wall()-t0;
+        if( O.verbose ) fprintf(stderr, "  verified by decoding (%.1fs)\n", wall()-t0);
       }
       if( w.b.size()<best.b.size() ) { best_mode = MODE_RNN; best.b.swap(w.b); }
       continue;
@@ -641,7 +748,7 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
     NetCfg cfg;
     if( !ParseArch(a.c_str(), cfg) ) die("bad architecture '%s'", a.c_str());
     if( n<O.min_net || n<O.ratio*RawModelBytes(cfg) ) {
-      if( !O.quiet ) fprintf(stderr, "  %s skipped: segment too small for its model\n", a.c_str());
+      if( O.verbose ) fprintf(stderr, "  %s skipped: segment too small for its model\n", a.c_str());
       continue;
     }
     Wr w;
@@ -652,12 +759,15 @@ static void EncodeSegment(const SegPlan& S, const std::vector<std::vector<byte>>
       const double t0 = wall();
       DecodeNet(r, chk.data(), n, runs, pool);
       if( memcmp(chk.data(), d.data(), n) ) die("verification failed: decoded segment differs");
-      if( !O.quiet ) fprintf(stderr, "  verified by decoding (%.1fs)\n", wall()-t0);
+      g_st.verify_s += wall()-t0;
+      if( O.verbose ) fprintf(stderr, "  verified by decoding (%.1fs)\n", wall()-t0);
     }
     if( w.b.size()<best.b.size() ) { best_mode = MODE_NET; best.b.swap(w.b); }
   }
   static const char* mn[] = {"raw", "order-0", "network", "rnn"};
-  if( !O.quiet ) fprintf(stderr, "  -> %s, %zu bytes\n", mn[best_mode], best.b.size());
+  if( O.verbose ) fprintf(stderr, "  -> %s, %zu bytes\n", mn[best_mode], best.b.size());
+  g_st.nseg[best_mode]++;
+  g_st.bytes[best_mode] += n;
   out.var(S.runs.size());
   for( auto& p : S.runs ) { out.var(p.file); out.var(p.off); out.var(p.len); }
   out.u8(best_mode);
@@ -712,7 +822,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, Opt& 
     for( auto& c : Cluster(pieces, files, O.s) ) segs.push_back({c});
   } else
     for( auto& p : pieces ) segs.push_back({{p}});
-  if( !O.quiet )
+  if( O.verbose )
     fprintf(stderr, "%zu file(s), %zu piece(s), %zu segment(s); M = %.0f B\n",
             files.size(), pieces.size(), segs.size(), O.M);
   Wr out;
@@ -731,9 +841,11 @@ static void Compress(const std::vector<std::string>& in, const char* outp, Opt& 
   WriteFile(outp, out.b.data(), out.b.size());
   size_t tot = 0;
   for( auto& f : files ) tot += f.size();
-  fprintf(stderr, "%zu -> %zu bytes (%.4f bpc)\n", tot, out.b.size(), tot ? out.b.size()*8.0/tot : 0.0);
+  if( !O.quiet )
+    fprintf(stderr, "%zu -> %zu bytes (%.4f bpc)", tot, out.b.size(), tot ? out.b.size()*8.0/tot : 0.0);
 }
 
+static size_t g_dsize = 0, g_asize = 0;   // for the summary line
 static void Decompress(const char* inp, const char* outp, int multi, Pool& pool) {
   std::vector<byte> a = ReadFile(inp);
   Rd r(a.data(), a.data()+a.size());
@@ -770,10 +882,13 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
     std::vector<byte> d(n);
     Rd pr(pp, pp+pl);
     DecodePayload(mode, pr, d.data(), (uint)n, rl, pool);
+    if( mode<4 ) { g_st.nseg[mode]++; g_st.bytes[mode] += n; }
     qword o = 0;
     for( auto& p : runs ) { memcpy(files[p.file].data()+p.off, d.data()+o, p.len); o += p.len; }
   }
+  g_asize = a.size();
   for( size_t f = 0; f<nf; f++ ) {
+    g_dsize += files[f].size();
     if( Checksum(files[f].data(), files[f].size())!=sums[f] )
       die("checksum mismatch in file %zu", f);
     if( multi ) {
@@ -785,11 +900,18 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
 
 static void Usage() {
   fprintf(stderr,
-    "usage: gstt c <input> <output> [options]     compress a file\n"
-    "       gstt d <input> <output> [-t N]        decompress a file\n"
-    "       gstt a <archive> <files...> [options] compress several files\n"
-    "       gstt x <archive> <directory> [-t N]   extract them\n"
+    "usage: gstt c|d [options] input output    compress, decompress a file\n"
+    "       gstt a [options] archive files...  compress several files\n"
+    "       gstt x [options] archive directory extract them\n"
+    "       gstt l [-v]                        list the OpenCL devices and their geometry\n"
+    "                                          (-v: and what gstt's kernels get on them)\n"
     "options:\n"
+    "  -d N        run the network on OpenCL device N (gstt l lists them; default:\n"
+    "              the host only).  Archives decode the same with or without -d\n"
+    "  -v          statistics: per-segment details, times, device kernel times\n"
+    "  -q          quiet      -k  verify each coded segment by decoding it\n"
+    "  -t N        threads (all cores)\n"
+    "compression options:\n"
     "  -a A[,A..]  architectures to try, the smallest result is kept (default:\n"
     "              rnn for segments of 128 KiB and up, else 4x4:q127)\n"
     "              rnn: the recurrent net of PLAN.md (a GRU, see -H/-B/-W/-C)\n"
@@ -802,13 +924,12 @@ static void Usage() {
     "  -L X        weight of the model-size penalty (1)\n"
     "  -p N        position bits (-1: as many as the longest run needs)\n"
     "  -c N        bytes per independently coded chunk (auto)\n"
-    "  -t N        threads (all cores)\n"
     "  -M N        model size estimate for segmentation, bytes (auto)\n"
     "  -S N        largest segment (4194304)      -n   no segmentation/clustering\n"
     "  -P N        pruning proxy: 0 order-0, 1 adaptive order-1 (0)\n"
     "  -r X        min segment bytes per raw model byte (8)\n"
     "  -m N        adaptive stage: 1 try it and keep the smaller (default), 0 off\n"
-    "  -s N        seed          -v  verify by decoding          -q  quiet\n"
+    "  -s N        seed          -V N  trainer output of the LxK networks (1)\n"
     "rnn options:\n"
     "  -H h,e[,T]  state size, embedding size (multiples of 16), BPTT window (80,32,32)\n"
     "  -B X        learning rate (0.012)\n"
@@ -818,12 +939,44 @@ static void Usage() {
   exit(1);
 }
 
+static void Report(char cmd, double secs) {
+  static const char* mn[] = {"raw", "order-0", "network", "rnn"};
+  fprintf(stderr, "stats:\n  segments:");
+  const char* sep = " ";
+  for( int m = 0; m<4; m++ )
+    if( g_st.nseg[m] ) { fprintf(stderr, "%s%d %s (%zu B)", sep, g_st.nseg[m], mn[m], g_st.bytes[m]); sep = ", "; }
+  fprintf(stderr, "\n");
+  if( cmd=='c' || cmd=='a' ) {
+    if( g_st.rnn_lanes )
+      fprintf(stderr, "  rnn: %zu B model + %zu B data, %d lanes, %d segment(s) with shared models\n",
+              g_st.rnn_model, g_st.rnn_data, g_st.rnn_lanes, g_st.rnn_shared);
+    if( g_st.dev_steps+g_st.host_steps )
+      fprintf(stderr, "  rnn training %.1fs: %ld windows on the device, %ld on the host (%.1f ms each)\n",
+              g_st.train_s, g_st.dev_steps, g_st.host_steps,
+              1000*g_st.train_s/double(g_st.dev_steps+g_st.host_steps));
+    if( g_st.code_s+g_st.shared_s )
+      fprintf(stderr, "  rnn coding %.1fs: independent lanes %.1fs, shared models %.1fs\n",
+              g_st.code_s+g_st.shared_s, g_st.code_s, g_st.shared_s);
+    if( g_st.verify_s ) fprintf(stderr, "  verification %.1fs\n", g_st.verify_s);
+  } else if( g_st.decode_s )
+    fprintf(stderr, "  rnn decoding %.2fs\n", g_st.decode_s);
+  if( g_st.dev_infer+g_st.host_infer )
+    fprintf(stderr, "  rnn inference: %d segment(s) on the device, %d on the host\n", g_st.dev_infer, g_st.host_infer);
+  fprintf(stderr, "  total %.2fs\n", secs);
+  if( g_ocl && (g_ocl->ok || g_st.dev_steps || g_st.dev_infer) ) g_ocl->Report(stderr);
+}
+
 int main(int argc, char** argv) {
 #if defined(__SSE3__)
   _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
   _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 #endif
-  if( argc<3 ) Usage();
+  if( argc>=2 && !strcmp(argv[1], "l") ) {
+    const bool v = argc>2 && !strcmp(argv[2], "-v");
+    OclList(stdout, v ? RnnClListKernels : 0);
+    return 0;
+  }
+  if( argc<3 || argv[1][1] ) Usage();
   const char cmd = argv[1][0];
   Opt O;
   std::vector<std::string> pos;
@@ -859,7 +1012,9 @@ int main(int argc, char** argv) {
       case 'Q': O.t.quant = atoi(val()); break;
       case 'R': O.t.restarts = atoi(val()); break;
       case 'X': { int x = atoi(val()); O.t.ste = x&1; O.t.clamp = (x>>1)&1; break; }
-      case 'v': O.verify = 1; break;
+      case 'v': O.verbose = 1; break;
+      case 'k': O.verify = 1; break;
+      case 'd': O.device = atoi(val()); break;
       case 'q': O.quiet = 1; break;
       case 'V': O.t.verbose = atoi(val()); break;
       case 'm': O.use_cm = atoi(val()); break;
@@ -873,8 +1028,17 @@ int main(int argc, char** argv) {
     die("-H: h and e must be multiples of 16 (h <= %d, e <= %d)", RNN_MAXH, RNN_MAXE);
   if( O.threads<=0 ) O.threads = (int)std::thread::hardware_concurrency();
   if( O.threads<=0 ) O.threads = 1;
+  if( O.quiet ) O.verbose = 0;
+  g_verbose = O.verbose;
   Pool pool;
   pool.Init(O.threads);
+  OclDev dev;
+  if( O.device>=0 ) {
+    if( dev.Open(O.device, O.verbose) ) {
+      g_ocl = &dev;
+      if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", O.device, dev.name.c_str());
+    } else fprintf(stderr, "gstt: running on the host\n");
+  }
   const double t0 = wall();
   if( cmd=='c' ) {
     if( pos.size()!=2 ) Usage();
@@ -889,6 +1053,11 @@ int main(int argc, char** argv) {
     if( pos.size()!=2 ) Usage();
     Decompress(pos[0].c_str(), pos[1].c_str(), 1, pool);
   } else Usage();
-  fprintf(stderr, "%.2fs\n", wall()-t0);
+  const double secs = wall()-t0;
+  if( (cmd=='d' || cmd=='x') && !O.quiet )
+    fprintf(stderr, "%zu -> %zu bytes", g_asize, g_dsize);
+  if( !O.quiet ) fprintf(stderr, ", %.2fs%s\n", secs, Ocl() ? " (opencl)" : "");
+  if( O.verbose ) Report(cmd, secs);
+  g_ocl = 0;
   return 0;
 }

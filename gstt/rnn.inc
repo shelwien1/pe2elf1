@@ -364,6 +364,15 @@ struct RnnGrp {
   }
 };
 
+// The gradient of one training window on a device (rnn_cl.inc).
+struct RnnTrainer;
+struct RnnTrainDev {
+  virtual ~RnnTrainDev() {}
+  virtual bool Grad(const RnnTrainer& tr, int w, bool first, float invN, float* g, double& loss) = 0;
+};
+// every byte's (lo, f, tot) under I, on the device; false: none, or it failed
+static bool RnnDevCodes(const RnnInt& I, const byte* seq, uint n, uint csize, std::vector<uint>& res);
+
 struct RnnTrainer {
   RnnCfg c;
   RnnOpt o;
@@ -381,6 +390,10 @@ struct RnnTrainer {
   const byte* dat = 0;
   byte idx[256] = {};
   std::vector<RnnGrp> G;
+  std::vector<byte> seqidx;        // the segment as alphabet indices
+  std::unique_ptr<RnnTrainDev> dev;   // -d: windows on the device
+  long dev_steps = 0, host_steps = 0;
+  double train_s = 0;
   Pool& pool;
 
   RnnTrainer(Pool& p) : pool(p) {}
@@ -410,6 +423,8 @@ struct RnnTrainer {
     sym.assign(size_t(groups)*LANES*L, -1);
     for( int b = 0; b<lanes; b++ )
       for( uint t = 0; t<cs && size_t(b)*cs+t<n; t++ ) sym[size_t(b)*L+t] = idx[d[size_t(b)*cs+t]];
+    seqidx.resize(n);
+    for( uint i = 0; i<n; i++ ) seqidx[i] = idx[d[i]];
     G.resize(groups);
     for( auto& g : G ) g.Init(c, o.T, NP);
   }
@@ -605,17 +620,30 @@ struct RnnTrainer {
     long step = 0;
     const double t0 = wall();
     double last = 1e30;
+    double tp = t0;
     for( int ep = 0; ep<o.epochs; ep++ ) {
       for( auto& g : G ) g.loss = 0;
+      double dloss = 0;
       for( int w = 0; w<nT; w++ ) {
         step++;
         Quantize();
-        for( auto& g : G ) std::fill(g.g.begin(), g.g.end(), 0.0f);
-        pool.Run(groups, [&](int gi, int) { Window(gi, w, w==0, wc[w]); });
-        // gradients: sum over the groups in order, then from the quantized
-        // values back to the latent weights and the log2 steps
+        // gradients: on the device, or summed over the host's lane groups
+        // in order; then from the quantized values back to the latent
+        // weights and the log2 steps
         std::fill(gr.begin(), gr.end(), 0.0f);
-        for( auto& g : G ) for( int i = 0; i<NP; i++ ) gr[i] += g.g[i];
+        if( dev && !dev->Grad(*this, w, w==0, wc[w], gr.data(), dloss) ) {
+          dev.reset();
+          std::fill(gr.begin(), gr.end(), 0.0f);
+          // the host's lanes restart from the learned state
+          for( auto& g : G ) for( int j = 0; j<c.h; j++ ) g.hcur[j] = vset(h0[j]);
+        }
+        if( dev ) dev_steps++;
+        else {
+          host_steps++;
+          for( auto& g : G ) std::fill(g.g.begin(), g.g.end(), 0.0f);
+          pool.Run(groups, [&](int gi, int) { Window(gi, w, w==0, wc[w]); });
+          for( auto& g : G ) for( int i = 0; i<NP; i++ ) gr[i] += g.g[i];
+        }
         const double ln2 = 0.6931471805599453;
         for( int k = 0; k<RT_N; k++ ) {
           if( k==RT_S0 ) {
@@ -659,15 +687,21 @@ struct RnnTrainer {
           else for( size_t i = 0; i<th.size(); i++ ) avg[i] = o.ema*avg[i]+(1-o.ema)*th[i];
         }
       }
-      double loss = 0;
+      double loss = dloss;
       for( auto& g : G ) loss += g.loss;
       if( !std::isfinite(loss) ) return 1e30;
       Quantize();
       last = loss+ModelBits();
-      if( o.verbose && (ep%10==9 || ep==o.epochs-1 || ep==0) )
+      if( o.verbose>1 && (ep%10==9 || ep==o.epochs-1 || ep==0) )
         fprintf(stderr, "  %s ep %4d/%d  data %.0f B (%.4f bpc)  model %.0f B  total %.0f B  %.0fs\n",
                 tag, ep+1, o.epochs, loss/8, loss/nsym, ModelBits()/8, last/8, wall()-t0);
+      else if( o.verbose==1 && (wall()-tp>=1 || ep==o.epochs-1) ) {
+        tp = wall();
+        fprintf(stderr, "\r  training: epoch %d/%d, %.0f B estimated, %.0fs ", ep+1, o.epochs, last/8, tp-t0);
+        if( ep==o.epochs-1 ) fprintf(stderr, "\n");
+      }
     }
+    train_s = wall()-t0;
     Quantize();
     if( !avg.empty() ) {
       // keep the averaged latents if the exact size says so
@@ -676,7 +710,7 @@ struct RnnTrainer {
       th = avg;
       Quantize();
       const double b = Exact();
-      if( o.verbose ) fprintf(stderr, "  exact size: last %.0f B, averaged %.0f B\n", a/8, b/8);
+      if( o.verbose>1 ) fprintf(stderr, "  exact size: last %.0f B, averaged %.0f B\n", a/8, b/8);
       if( b<a ) last = b; else { th = keep; Quantize(); last = a; }
     }
     return last;
@@ -689,7 +723,13 @@ struct RnnTrainer {
     Wr w;
     I.Write(w);
     std::vector<double> lb(lanes, 0.0);
-    pool.Run(lanes, [&](int b, int) {
+    std::vector<uint> res;
+    if( RnnDevCodes(I, seqidx.data(), uint(nsym), csize, res) ) {
+      for( int b = 0; b<lanes; b++ ) {
+        const size_t e = std::min<size_t>(nsym, size_t(b+1)*csize);
+        for( size_t i = size_t(b)*csize; i<e; i++ ) lb[b] += log2(double(res[i*3+2])/res[i*3+1]);
+      }
+    } else pool.Run(lanes, [&](int b, int) {
       int hs[RNN_MAXH], lg[256];
       uint f[256];
       I.Start(hs);
