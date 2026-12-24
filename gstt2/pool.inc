@@ -68,8 +68,11 @@ struct Pool {
 // meets twice per byte and a training team several times per step, too often
 // for a condition variable.  The threads must all be running: give Pool::Run
 // no more jobs than it has threads.
+// The two counters are on lines of their own: the waiting threads read gen
+// while the others still arrive at count.
 struct SpinBarrier {
-  std::atomic<int> count{0}, gen{0};
+  alignas(64) std::atomic<int> count{0};
+  alignas(64) std::atomic<int> gen{0};
   const int n;
   explicit SpinBarrier(int k) : n(k) {}
   void Wait() {

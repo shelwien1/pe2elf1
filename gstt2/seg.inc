@@ -1,9 +1,9 @@
-// seg.inc - which bytes share a model (document 5.2, 5.3).
+// seg.inc - which bytes share a model.
 //
 // Large files are cut top-down where the byte statistics change and the cuts
 // are pruned bottom-up; small pieces (whole small files included) are then
 // merged agglomeratively.  Both use the size of a segment as
-//     C(segment) = M + proxy(data)
+//     C(segment) = M + order-0 entropy(data)
 // with M the estimated coded size of a model, so that a split must save more
 // than the model it adds and a merge must cost less than the model it saves.
 
@@ -17,28 +17,10 @@ static double O0Bits(const uint* c, qword n) {
   return s;
 }
 
-// adaptive order-1 code length (order-0 escape blend), a "small custom
-// entropy coder" that, unlike an empirical entropy, pays for what it learns
-static double O1Adaptive(const byte* d, uint n) {
-  std::vector<uint> c1(65536, 0), t1(256, 0), c0(256, 0);
-  double bits = 0;
-  uint t0 = 0, prev = 0;
-  for( uint i = 0; i<n; i++ ) {
-    const uint c = d[i];
-    const double p0 = (c0[c]+0.4)/(t0+0.4*256);
-    const double p = (c1[prev*256+c]+2.0*p0)/(t1[prev]+2.0);
-    bits -= log2(p);
-    c1[prev*256+c]++; t1[prev]++; c0[c]++; t0++;
-    prev = c;
-  }
-  return bits;
-}
-
 struct SegOpt {
-  double M = 4000;        // model size estimate, bytes
+  double M = 12000;       // model size estimate, bytes
   uint step = 256;        // cut candidates every `step` bytes
   uint cap = 4u<<20;      // largest segment
-  int proxy = 0;          // pruning proxy: 0 order-0, 1 adaptive order-1
 };
 
 struct SegTree {
@@ -47,8 +29,7 @@ struct SegTree {
   const byte* d;
   SegOpt o;
 
-  double Proxy(uint lo, uint hi) {
-    if( o.proxy==1 ) return O1Adaptive(d+lo, hi-lo);
+  double Entropy(uint lo, uint hi) const {
     uint c[256] = {0};
     for( uint i = lo; i<hi; i++ ) c[d[i]]++;
     return O0Bits(c, hi-lo);
@@ -63,7 +44,7 @@ struct SegTree {
     if( S<2*M || S<2*o.step ) return id;
     std::vector<double> left, right;
     std::vector<uint> pts;
-    for( uint i = lo+M; i<=hi-M; i += o.step ) pts.push_back(i);
+    for( qword i = qword(lo)+M; i<=hi-M; i += o.step ) pts.push_back(uint(i));
     if( pts.empty() ) return id;
     uint c[256] = {0};
     left.resize(pts.size());
@@ -91,7 +72,7 @@ struct SegTree {
   // phase 2: keep a split only where the children beat the parent
   double Prune(int id) {
     Node& nd = t[id];
-    double own = 8*o.M+Proxy(nd.lo, nd.hi);
+    double own = 8*o.M+Entropy(nd.lo, nd.hi);
     if( nd.l<0 ) return t[id].cost = own;
     double kids = Prune(t[id].l)+Prune(t[id].r);
     if( kids<own || t[id].hi-t[id].lo>o.cap ) return t[id].cost = kids;
@@ -120,7 +101,7 @@ static std::vector<std::pair<uint, uint>> SegmentFile(const byte* d, uint n, con
 // Agglomerative clustering: merge the pair whose merge costs least,
 // Delta = n_ab*H_ab - n_a*H_a - n_b*H_b bits (a size-weighted Jensen-Shannon
 // divergence), while Delta is below the 8*M bits a model costs and the merged
-// size stays under the cap (document G14).
+// size stays under the cap.
 static std::vector<std::vector<Piece>> Cluster(const std::vector<Piece>& ps,
     const std::vector<std::vector<byte>>& files, const SegOpt& o) {
   const int n = (int)ps.size();

@@ -23,13 +23,13 @@ with the input.
 
 | file | size | gstt2 | network | compress | decompress | gstt | gstt compress / decompress |
 |---|---|---|---|---|---|---|---|
-| book1 | 768,771 | **191,936** | 6,038 B | 89 s | **1.59 s** | 199,298 | 509 s / 1.95 s |
-| wcc386 | 536,624 | **203,371** | 11,425 B | 71 s | **1.59 s** | 216,888 | 488 s / 1.98 s |
-| f05_200.bmp | 505,286 | **24,338** | not kept | 51 s | **0.95 s** | 45,323 | 369 s / 1.02 s |
+| book1 | 768,771 | **191,936** | 6,038 B | 92 s | **1.59 s** | 199,298 | 509 s / 1.95 s |
+| wcc386 | 536,624 | **203,371** | 11,425 B | 70 s | **1.59 s** | 216,888 | 488 s / 1.98 s |
+| f05_200.bmp | 505,286 | **24,338** | not kept | 53 s | **0.95 s** | 45,323 | 369 s / 1.02 s |
 
-The gstt figures were measured on the same machine, at the same time.
-Decompression times are medians of repeated runs, interleaved with gstt's;
-this VM varies by about ±10% from minute to minute.
+The gstt figures are from the same machine. Decompression times are medians
+of repeated runs, interleaved with gstt's; compression was timed once each.
+This VM varies by about ±10% from minute to minute.
 
 - **f05_200.bmp.** ppmd gives 44,765 and the target was 40,000. On this file
   the bank alone wins. The 216-byte records are found from the data, and the
@@ -37,11 +37,12 @@ this VM varies by about ±10% from minute to minute.
 - **Threads.** Single-threaded, book1 decodes in 3.1 s against gstt's 4.9 s.
   On 4 threads, gstt2 takes 6.3 CPU-seconds against gstt's 7.5.
 - **Compression time** on book1 breaks down as:
-  - context search 18 s;
-  - bank pass 1.5 s;
-  - network training 65 s (80 epochs; `-e 40` halves it for about +1.4 KB);
-  - coding 3.0 s, both with and without the network;
-  - verification with `-k` 1.5 s.
+  - context search 16 s;
+  - bank pass 1.3 s;
+  - network training 72 s (80 epochs; `-e 40` halves it for about +1.4 KB);
+  - coding 1.5 s (the bank alone is coded too only if the network's code is
+    not already below the bank's cost);
+  - verification with `-k` 1.7 s.
 
   On f05_200.bmp, training stops at 65% because the network cannot beat the
   bank.
@@ -81,11 +82,11 @@ gstt2 l [-v]                         list the OpenCL devices
 | option | meaning |
 |---|---|
 | `-d N` | train the network on OpenCL device N, as `gstt2 l` lists them |
-| `-v` | statistics; `-v -v` adds the chosen contexts and the training curve, `-v -v -v` adds the model by tensor group |
+| `-v` | statistics and the training curve; `-v -v` adds the chosen contexts and the model by tensor group |
 | `-q` | quiet |
 | `-k` | verify each segment by decoding it |
 | `-t N` | threads (default: all) |
-| `-a bank\|net\|auto` | no network; always a network; try one and keep it if smaller (default) |
+| `-a bank\|net\|auto` | no network; always keep the network; keep it if smaller (default). Segments under 64 KB never get one |
 | `-e N` | training epochs (80) |
 | `-H h,e[,T]` | state and embedding size (multiples of 16) and BPTT window (64,32,32) |
 | `-B X` | learning rate (0.012) |
@@ -99,7 +100,8 @@ gstt2 l [-v]                         list the OpenCL devices
 | `-M N` | model size assumed by the segmenter (12000) |
 | `-S N` | largest segment (4 MiB) |
 
-Options may also come after the file names.
+Options may also come after the file names. An archive stores the files'
+names without their directories, so `a` refuses two files of the same name.
 
 ## Design
 
@@ -258,7 +260,7 @@ Training stops early when the network cannot beat the bank.
 
 With `-d N` the whole training loop runs on the device. The latent weights,
 the Adam moments, the weight average and the quantizer steps stay in device
-buffers from the first window to the last. A window takes six or seven
+buffers from the first window to the last. A window takes five to seven
 launches with only scalar arguments, and nothing is read back but the loss,
 once per epoch:
 
@@ -306,7 +308,9 @@ is read back once per epoch only while the check is due.
 
 ## Archive format
 
-There is no version field: a build reads archives of its own format.
+There is no version field: a build reads archives of its own format. The
+decoder refuses a segment whose context tables would exceed 1 GiB, the
+encoder's own limit.
 
 ```
 "GST2"  var nfiles  { var namelen, name, var size, u32 checksum }  var nsegs
@@ -316,8 +320,9 @@ segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16
         u8 K, K × u8 context numbers,
         var lo, var span, var hlen, hlen bytes of one coded stream:
           the alphabet mask, then each lane length - lo,
-        [the network: shape implied, per tensor a log2 step and the coded
-         integer weights],
+        [the network: u8 e/16, u8 h/16, 15 × signed var (each tensor's
+         fixed-point multiplier), var len, len bytes: the coded integer
+         weights],
         the lanes' streams back to back
 ```
 

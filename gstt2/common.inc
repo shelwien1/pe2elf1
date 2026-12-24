@@ -3,7 +3,6 @@
 // #include <...> of their own.
 #define _FILE_OFFSET_BITS 64
 
-#include <cassert>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
@@ -11,7 +10,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 
 #include <algorithm>
 #include <atomic>
@@ -20,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,11 +36,9 @@ typedef uint64_t qword;
 
 #ifdef __GNUC__
 #define INLINE __attribute__((always_inline)) inline
-#define NOINLINE __attribute__((noinline))
 #define ALIGN(n) __attribute__((aligned(n)))
 #else
 #define INLINE __forceinline
-#define NOINLINE __declspec(noinline)
 #define ALIGN(n) __declspec(align(n))
 #endif
 
@@ -69,7 +66,6 @@ template <typename T> struct AVec {
   T* p = 0;
   size_t n = 0;
   AVec() {}
-  explicit AVec(size_t k) { resize(k); }
   ~AVec() { release(); }
   void release() {
 #if defined(_WIN32)
@@ -91,15 +87,14 @@ template <typename T> struct AVec {
 #else
     p = (T*)aligned_alloc(64, bytes ? bytes : 64);
 #endif
+    if( !p ) die("out of memory (%zu MB more needed)", bytes>>20);
     if( clear ) memset((void*)p, 0, bytes ? bytes : 64);
   }
-  void zero() { memset((void*)p, 0, n*sizeof(T)); }
   T& operator[](size_t i) { return p[i]; }
   const T& operator[](size_t i) const { return p[i]; }
-  T* data() { return p; }
 };
 
-// splitmix64, for the initialization and the shuffles
+// splitmix64, for the initial weights
 struct Rng {
   qword s;
   explicit Rng(qword seed) : s(seed) {}
@@ -115,7 +110,6 @@ struct Rng {
     if( u<1e-300 ) u = 1e-300;
     return sqrt(-2*log(u))*cos(6.283185307179586*v);
   }
-  uint below(uint n) { return uint((next()>>32)*n>>32); }
 };
 
 static double wall() {

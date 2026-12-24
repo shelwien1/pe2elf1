@@ -48,7 +48,7 @@ static INLINE v16f vexp(v16f x) {
 static INLINE v16f vsig(v16f x) { return 1.0f/(1.0f+vexp(-x)); }
 
 struct NetOpt {
-  int h = 64, e = 32, T = 32, epochs = 80, verbose = 1;
+  int h = 64, e = 32, T = 32, epochs = 80, verbose = 0;
   float lr = 0.012f, wd = 0.05f, lam = 1, x0 = 0.15f, xa = 0.4f, qf = 0.4f, r0 = 0.4f, r1 = 0.6f, qs = 0.25f, ema = 0.998f;
   qword seed = 1;
 };
@@ -65,7 +65,7 @@ enum { NT_GRPS = 7 };
 struct NetTrainer {
   struct Ten {
     int r = 0, c = 0;
-    std::vector<float> w, q, m, v, avg, wt;   // latent, quantized, Adam, average, q transposed
+    std::vector<float> w, q, m, v, avg, wt;   // latent, quantized, Adam, average; q transposed (the backward pass's matrices)
     std::vector<std::vector<float>> g;        // per group
     float ls = 0, lm = 0, lv = 0;             // log2 step and its Adam state
   };
@@ -74,7 +74,6 @@ struct NetTrainer {
   Tree tree;
   const byte* d = 0;
   const short* st = 0;
-  byte idx[256];
   uint n = 0, cs = 0;
   int nl = 0, ng = 0, nw = 0;
   Ten P[NT_N];
@@ -88,20 +87,22 @@ struct NetTrainer {
   long wins = 0;                              // windows trained by the last Train
 
   struct Grp {                                // a group's activations over a window
-    std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, hs;
+    std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, dz, dr, dc;
     std::vector<int> sym;
     double loss = 0;
   };
   std::vector<Grp> G;
 
   explicit NetTrainer(Pool& p) : pool(p) {}
+  // the matrices the backward pass multiplies by from the other side
+  static bool Transposed(int k) { return (k>=NT_ZX && k<=NT_CH) || k==NT_O; }
+  // the bytes of a lane, 0 past the last one (no uint overflow for any n)
+  uint Len(uint lane) const { return lane<uint(nl) ? std::min(cs, n-lane*cs) : 0; }
 
-  void Setup(const NetOpt& opt, const byte* data, uint nn, uint csize, const short* bank, const byte* mask) {
+  void Setup(const NetOpt& opt, const byte* data, uint nn, uint csize, const short* bank, const Tree& tr) {
     o = opt; d = data; n = nn; cs = csize; st = bank;
-    tree.Build(mask);
-    int A = 0;
-    for( int i = 0; i<256; i++ ) { idx[i] = byte(A); if( mask[i] ) A++; }
-    sh.A = A; sh.e = o.e; sh.h = o.h; sh.nn = tree.nn;
+    tree = tr;
+    sh.A = tree.A; sh.e = o.e; sh.h = o.h; sh.nn = tree.nn;
     nl = int(NChunks(n, cs));
     ng = (nl+15)/16;
     nw = int((cs+o.T-1)/o.T);
@@ -110,7 +111,8 @@ struct NetTrainer {
       Ten& t = P[k];
       sh.Dims(k, t.r, t.c);
       const size_t N = size_t(t.r)*t.c;
-      t.w.assign(N, 0); t.m.assign(N, 0); t.v.assign(N, 0); t.q.assign(N, 0); t.wt.assign(N, 0);
+      t.w.assign(N, 0); t.m.assign(N, 0); t.v.assign(N, 0); t.q.assign(N, 0);
+      if( Transposed(k) ) t.wt.assign(N, 0);
       t.g.assign(ng, std::vector<float>(N, 0));
       float sd = 0;
       switch( k ) {
@@ -126,11 +128,10 @@ struct NetTrainer {
     G.resize(ng);
     const int T = o.T, h = o.h, e = o.e;
     for( auto& g : G ) {
-      for( auto* v : {&g.z, &g.r, &g.rh, &g.c, &g.mz, &g.mr, &g.mc} ) v->assign(size_t(T)*h, vs(0));
+      for( auto* v : {&g.z, &g.r, &g.rh, &g.c, &g.mz, &g.mr, &g.mc, &g.dz, &g.dr, &g.dc} ) v->assign(size_t(T)*h, vs(0));
       g.h.assign(size_t(T+1)*h, vs(0));
       for( auto* v : {&g.x, &g.y, &g.my, &g.dy} ) v->assign(size_t(T)*e, vs(0));
       g.mg.assign(T, vs(0)); g.dg.assign(T, vs(0));
-      g.hs.assign(h, vs(0));
       g.sym.assign(size_t(T)*16, 0);
     }
   }
@@ -173,12 +174,11 @@ struct NetTrainer {
   // forward (and with train, backward) of group gi over window w
   void Window(int gi, int w, bool train) {
     Grp& q = G[gi];
-    const int h = o.h, e = o.e, A = sh.A;
+    const int h = o.h, e = o.e;
     const uint t0 = uint(w)*o.T;
     const int TT = int(std::min<uint>(o.T, cs-t0));
     if( train ) for( int k = 0; k<NT_N; k++ ) std::fill(P[k].g[gi].begin(), P[k].g[gi].end(), 0.f);
-    if( w==0 ) for( int i = 0; i<h; i++ ) q.hs[i] = vs(0);
-    for( int i = 0; i<h; i++ ) q.h[i] = q.hs[i];
+    for( int i = 0; i<h; i++ ) q.h[i] = w ? q.h[size_t(o.T)*h+i] : vs(0);   // where the last window ended
     const float* E = P[NT_E].q.data();
     const float* V = P[NT_V].q.data();
     const float* VB = P[NT_VB].q.data();
@@ -193,7 +193,7 @@ struct NetTrainer {
       v16f* hn = &q.h[size_t(t+1)*h];
       for( int l = 0; l<16; l++ ) {
         const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
-        const int s = lane>=uint(nl) || i>=n || t0+t==0 ? A : idx[d[i-1]];
+        const int s = t0+t>=Len(lane) || t0+t==0 ? sh.A : tree.sym[d[i-1]];
         q.sym[t*16+l] = s;
         for( int k = 0; k<e; k++ ) xb[k*16+l] = E[size_t(s)*e+k];
       }
@@ -239,7 +239,7 @@ struct NetTrainer {
       float* gVB = train ? P[NT_VB].g[gi].data() : 0;
       for( int l = 0; l<16; l++ ) {
         const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
-        if( lane>=uint(nl) || i>=n ) continue;
+        if( t0+t>=Len(lane) ) continue;
         const int sy = d[i];
         const float* Y = yl+l*e;
         float* D = dyl+l*e;
@@ -273,17 +273,16 @@ struct NetTrainer {
       }
     }
     q.loss += ls;
-    for( int i = 0; i<h; i++ ) q.hs[i] = q.h[size_t(TT)*h+i];
     if( !train ) return;
     // backward through the window
-    v16f dh[NET_MAXH], dhn[NET_MAXH], dz[NET_MAXH], dr[NET_MAXH], dc[NET_MAXH], drh[NET_MAXH], dx[NET_MAXE];
-    std::vector<v16f> DZ(size_t(TT)*h), DR(size_t(TT)*h), DC(size_t(TT)*h);
+    v16f dh[NET_MAXH], dhn[NET_MAXH], drh[NET_MAXH], dx[NET_MAXE];
     for( int i = 0; i<h; i++ ) dhn[i] = vs(0);
     const float* OT = P[NT_O].wt.data();
     float* gE = P[NT_E].g[gi].data();
     for( int t = TT-1; t>=0; t-- ) {
       const v16f* z = &q.z[size_t(t)*h]; const v16f* r = &q.r[size_t(t)*h]; const v16f* c = &q.c[size_t(t)*h];
       const v16f* hp = &q.h[size_t(t)*h];
+      v16f* dz = &q.dz[size_t(t)*h]; v16f* dr = &q.dr[size_t(t)*h]; v16f* dc = &q.dc[size_t(t)*h];
       MV(OT, h, e, &q.dy[size_t(t)*e], dhn, true);
       for( int k = 0; k<h; k++ ) dhn[k] += q.dg[t]*Gv[k];
       for( int k = 0; k<h; k++ ) {
@@ -304,23 +303,20 @@ struct NetTrainer {
       MV(P[NT_CX].wt.data(), e, h, dc, dx, true);
       for( int k = 0; k<e; k++ ) memcpy(xb+k*16, &dx[k], 64);
       for( int l = 0; l<16; l++ ) { float* ge = gE+size_t(q.sym[t*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += xb[k*16+l]; }
-      memcpy(&DZ[size_t(t)*h], dz, sizeof(v16f)*h);
-      memcpy(&DR[size_t(t)*h], dr, sizeof(v16f)*h);
-      memcpy(&DC[size_t(t)*h], dc, sizeof(v16f)*h);
       for( int k = 0; k<h; k++ ) dhn[k] = dh[k];
     }
-    OG(P[NT_ZX].g[gi].data(), h, e, DZ.data(), h, q.x.data(), e, TT);
-    OG(P[NT_RX].g[gi].data(), h, e, DR.data(), h, q.x.data(), e, TT);
-    OG(P[NT_CX].g[gi].data(), h, e, DC.data(), h, q.x.data(), e, TT);
-    OG(P[NT_ZH].g[gi].data(), h, h, DZ.data(), h, q.h.data(), h, TT);
-    OG(P[NT_RH].g[gi].data(), h, h, DR.data(), h, q.h.data(), h, TT);
-    OG(P[NT_CH].g[gi].data(), h, h, DC.data(), h, q.rh.data(), h, TT);
+    OG(P[NT_ZX].g[gi].data(), h, e, q.dz.data(), h, q.x.data(), e, TT);
+    OG(P[NT_RX].g[gi].data(), h, e, q.dr.data(), h, q.x.data(), e, TT);
+    OG(P[NT_CX].g[gi].data(), h, e, q.dc.data(), h, q.x.data(), e, TT);
+    OG(P[NT_ZH].g[gi].data(), h, h, q.dz.data(), h, q.h.data(), h, TT);
+    OG(P[NT_RH].g[gi].data(), h, h, q.dr.data(), h, q.h.data(), h, TT);
+    OG(P[NT_CH].g[gi].data(), h, h, q.dc.data(), h, q.rh.data(), h, TT);
     OG(P[NT_O].g[gi].data(), e, h, q.dy.data(), e, &q.h[h], h, TT);
     OG(P[NT_G].g[gi].data(), 1, h, q.dg.data(), 1, &q.h[h], h, TT);
     float* gZB = P[NT_ZB].g[gi].data(); float* gRB = P[NT_RB].g[gi].data(); float* gCB = P[NT_CB].g[gi].data();
     float sgb = 0;
     for( int t = 0; t<TT; t++ ) {
-      for( int k = 0; k<h; k++ ) { gZB[k] += hsum(DZ[size_t(t)*h+k]); gRB[k] += hsum(DR[size_t(t)*h+k]); gCB[k] += hsum(DC[size_t(t)*h+k]); }
+      for( int k = 0; k<h; k++ ) { gZB[k] += hsum(q.dz[size_t(t)*h+k]); gRB[k] += hsum(q.dr[size_t(t)*h+k]); gCB[k] += hsum(q.dc[size_t(t)*h+k]); }
       sgb += hsum(q.dg[t]);
     }
     P[NT_GB].g[gi][0] += sgb;
@@ -370,7 +366,7 @@ struct NetTrainer {
         const float s = exp2f(t.ls), is = 1/s;
         for( size_t i = 0; i<t.w.size(); i++ ) t.q[i] = std::min(float(NET_QLIM), std::max(-float(NET_QLIM), nearbyintf(t.w[i]*is)))*s;
       }
-      for( int i = 0; i<t.r; i++ ) for( int j = 0; j<t.c; j++ ) t.wt[size_t(j)*t.r+i] = t.q[size_t(i)*t.c+j];
+      if( Transposed(k) ) for( int i = 0; i<t.r; i++ ) for( int j = 0; j<t.c; j++ ) t.wt[size_t(j)*t.r+i] = t.q[size_t(i)*t.c+j];
     }
   }
 
@@ -430,11 +426,9 @@ struct NetTrainer {
 
   double Eval() {
     Quantize();
-    for( auto& g : G ) g.loss = 0;
+    TakeLoss();
     for( int w = 0; w<nw; w++ ) pool.Run(ng, [&](int gi, int) { Window(gi, w, false); });
-    double s = 0;
-    for( auto& g : G ) s += g.loss;
-    return s/8;
+    return TakeLoss();
   }
 
   // the schedule at fraction fr of training: the bank's fade-in, the size
@@ -444,27 +438,22 @@ struct NetTrainer {
     lamt = !qon ? 0.f : float(o.lam*std::min(1.0, std::max(0.0, (fr-o.r0)/std::max(1e-9, double(o.r1-o.r0)))));
   }
   static float LrScale(long it, double fr) { return it<200 ? float(it+1)/200 : 0.5f*(1+cosf(3.14159265f*float(fr)))+0.01f; }
-  void ReportEpoch(int E, double loss, double t0) {
-    if( o.verbose>1 && (E%std::max(1, o.epochs/10)==0 || E==o.epochs-1) )
-      fprintf(stderr, "    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, loss, qon ? Model() : 0.0, wall()-t0);
+  // the epochs whose loss is printed (-v), and those that may end the
+  // training: once the size penalty is in full force, is the network still
+  // above the bank alone?  Then it will not be kept (book1 and wcc386 are
+  // well below by then; f05_200.bmp's network never gets there)
+  bool Prints(int E) const { return o.verbose && (E%std::max(1, o.epochs/10)==0 || E==o.epochs-1); }
+  bool Checks(int E) const { return give_up>0 && qon && double(E+1)/o.epochs>=o.r1+0.05 && E<o.epochs-1; }
+  // the end of epoch E at a loss of `loss` bytes; true: give up
+  bool EpochEnd(int E, double loss, double t0) {
+    if( !Prints(E) && !Checks(E) ) return false;
+    const double m = qon ? Model() : 0;
+    if( Prints(E) ) fprintf(stderr, "    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, loss, m, wall()-t0);
+    if( !Checks(E) || loss+m<=give_up ) return false;
+    if( o.verbose ) fprintf(stderr, "    epoch %3d: data %.0f B + model %.0f B, above the bank's %.0f B: stopped\n", E, loss, m, give_up);
+    return gave_up = true;
   }
-  // once the size penalty is in full force: is the network still above the
-  // bank alone?  Then it will not be kept, and training stops (book1 and
-  // wcc386 are well below by then; f05_200.bmp's network never gets there)
-  bool GiveUp(int E, double loss) {
-    if( give_up<=0 || !qon || double(E+1)/o.epochs<o.r1+0.05 || E==o.epochs-1 ) return false;
-    const double m = Model();
-    if( loss+m<=give_up ) return false;
-    if( o.verbose>1 ) fprintf(stderr, "    epoch %3d: data %.0f B + model %.0f B, above the bank's %.0f B: stopped\n", E, loss, m, give_up);
-    gave_up = true;
-    return true;
-  }
-  bool EpochEnd(int E, double t0) {
-    double s = 0;
-    for( auto& g : G ) { s += g.loss; g.loss = 0; }
-    ReportEpoch(E, s/8, t0);
-    return GiveUp(E, s/8);
-  }
+  double TakeLoss() { double s = 0; for( auto& g : G ) { s += g.loss; g.loss = 0; } return s/8; }
 
   // the training loop on the host: a team of threads, one lane group each
   // at a time, meeting at spin barriers
@@ -478,11 +467,10 @@ struct NetTrainer {
     // by everyone after it
     std::atomic<bool> halt(false);
     pool.Run(nt, [&](int j, int) {
-      for( int E = 0; E<o.epochs; E++ ) {
-        bool quit = false;
+      for( int E = 0; E<o.epochs; E++ )
         for( int w = 0; w<nw; w++ ) {
           if( j==0 ) {
-            if( w==0 && E>0 && EpochEnd(E-1, t0) ) halt = true;
+            if( w==0 && E>0 && EpochEnd(E-1, TakeLoss(), t0) ) halt = true;
             const double fr = double(it)/tot;
             if( !qon && fr>=o.qf ) StartQuant();
             Schedule(fr);
@@ -490,7 +478,7 @@ struct NetTrainer {
             cg = 0; ck = 0;
           }
           bar.Wait();
-          if( halt ) { quit = true; break; }
+          if( halt ) return;
           for( int gi; (gi = cg.fetch_add(1))<ng; ) Window(gi, w, true);
           bar.Wait();
           const double fr = double(it)/tot;
@@ -507,9 +495,7 @@ struct NetTrainer {
           bar.Wait();
           if( j==0 ) it++;
         }
-        if( quit ) break;
-      }
-      if( j==0 && !halt ) EpochEnd(o.epochs-1, t0);
+      if( j==0 ) EpochEnd(o.epochs-1, TakeLoss(), t0);
     });
     wins = it;
   }
@@ -521,17 +507,18 @@ struct NetTrainer {
     on_device = Ocl() && NetClTrain(*this);
     if( !on_device ) HostTrain(t0);
     if( gave_up ) { train_s = wall()-t0; dbytes = give_up; mbytes = 0; return 2*give_up+1; }
+    if( !qon ) StartQuant();                    // too few windows: the model is integers anyway
     double a = Eval(), m = Model();
     if( o.ema>0 && !P[0].avg.empty() ) {
       for( auto& t : P ) std::swap(t.w, t.avg);
       const double a2 = Eval(), m2 = Model();
-      if( o.verbose>1 ) fprintf(stderr, "    last %.0f+%.0f, average %.0f+%.0f\n", a, m, a2, m2);
+      if( o.verbose ) fprintf(stderr, "    last %.0f+%.0f, average %.0f+%.0f\n", a, m, a2, m2);
       if( a2+m2<a+m ) { a = a2; m = m2; }
       else { for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); }
     }
     dbytes = a; mbytes = m;
     train_s = wall()-t0;
-    if( o.verbose>2 ) {
+    if( o.verbose>1 ) {
       static const char* nm[NT_GRPS] = {"E", "Z", "R", "C", "O", "V", "G"};
       for( int k = 0; k<NT_GRPS; k++ ) {
         size_t nz = 0, N = 0;
@@ -564,6 +551,5 @@ struct NetTrainer {
     I.M[NT_GB] = m(double(s[NT_GB])*256);
     I.M[NT_V] = m(double(s[NT_V])*8);
     I.M[NT_VB] = m(double(s[NT_VB])*256);
-    I.Prep();
   }
 };

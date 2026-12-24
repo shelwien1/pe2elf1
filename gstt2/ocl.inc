@@ -58,7 +58,7 @@ static void* OclSym(void* h, const char* n) { return dlsym(h, n); }
   F(clBuildProgram) F(clGetProgramBuildInfo) F(clCreateKernel)               \
   F(clGetKernelWorkGroupInfo) F(clCreateBuffer) F(clSetKernelArg)            \
   F(clEnqueueNDRangeKernel) F(clEnqueueReadBuffer) F(clEnqueueWriteBuffer)   \
-  F(clFinish) F(clWaitForEvents) F(clGetEventProfilingInfo) F(clReleaseEvent)\
+  F(clFlush) F(clWaitForEvents) F(clGetEventProfilingInfo) F(clReleaseEvent)\
   F(clReleaseProgram) F(clReleaseKernel) F(clReleaseMemObject)               \
   F(clReleaseCommandQueue) F(clReleaseContext)
 #define OCL_EACH_OPT(F) F(clCreateCommandQueueWithProperties) F(clCreateCommandQueue)
@@ -102,22 +102,16 @@ static const char* OclErr(cl_int e) {
   }
 }
 
-static std::string OclDevStr(cl_device_id d, cl_device_info i) {
-  char b[1024];
-  size_t got = 0;
-  b[0] = 0;
-  if( p_clGetDeviceInfo(d, i, sizeof(b)-1, b, &got)!=CL_SUCCESS ) return "";
-  b[got<sizeof(b) ? got : sizeof(b)-1] = 0;
-  return b;
+// a string property, whatever its length (a GPU's extensions run to kilobytes)
+template<class Id, class Get> static std::string OclStr(Get get, Id id, cl_uint what) {
+  size_t n = 0;
+  if( get(id, what, 0, 0, &n)!=CL_SUCCESS || !n ) return "";
+  std::string s(n, 0);
+  if( get(id, what, n, &s[0], 0)!=CL_SUCCESS ) return "";
+  return s.c_str();
 }
-static std::string OclPlatStr(cl_platform_id p, cl_platform_info i) {
-  char b[1024];
-  size_t got = 0;
-  b[0] = 0;
-  if( p_clGetPlatformInfo(p, i, sizeof(b)-1, b, &got)!=CL_SUCCESS ) return "";
-  b[got<sizeof(b) ? got : sizeof(b)-1] = 0;
-  return b;
-}
+static std::string OclDevStr(cl_device_id d, cl_device_info i) { return OclStr(p_clGetDeviceInfo, d, i); }
+static std::string OclPlatStr(cl_platform_id p, cl_platform_info i) { return OclStr(p_clGetPlatformInfo, p, i); }
 static const char* OclType(cl_device_type t) {
   if( t&CL_DEVICE_TYPE_GPU ) return "GPU";
   if( t&CL_DEVICE_TYPE_CPU ) return "CPU";
@@ -153,7 +147,6 @@ struct OclDev {
   cl_context ctx = 0;
   cl_command_queue q = 0;
   size_t maxwg = 0;
-  cl_ulong lmem = 0;
   cl_device_type type = 0;
   std::string name;
   std::map<std::string, cl_program> progs;
@@ -195,7 +188,6 @@ struct OclDev {
       q = p_clCreateCommandQueue(ctx, dev, prof ? CL_QUEUE_PROFILING_ENABLE : 0, &e);
     if( e!=CL_SUCCESS ) return Fail("clCreateCommandQueue", e);
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(maxwg), &maxwg, 0);
-    p_clGetDeviceInfo(dev, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(lmem), &lmem, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_TYPE, sizeof(type), &type, 0);
     name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
            OclPlatStr(plat, CL_PLATFORM_NAME)+")";
@@ -263,21 +255,28 @@ struct OclDev {
     if( e!=CL_SUCCESS ) { Fail("clCreateBuffer", e); return 0; }
     return m;
   }
-  int Write(cl_mem m, const void* p, size_t n, size_t off = 0) {
+  int Write(cl_mem m, const void* p, size_t n) {
     if( !ok ) return 0;
     if( !n ) return 1;
-    cl_int e = p_clEnqueueWriteBuffer(q, m, CL_TRUE, off, n, p, 0, 0, 0);
+    cl_int e = p_clEnqueueWriteBuffer(q, m, CL_TRUE, 0, n, p, 0, 0, 0);
     if( e!=CL_SUCCESS ) return Fail("clEnqueueWriteBuffer", e);
     up += double(n); nup++;
     return 1;
   }
-  int Read(cl_mem m, void* p, size_t n, size_t off = 0) {
+  int Read(cl_mem m, void* p, size_t n) {
     if( !ok ) return 0;
     if( !n ) return 1;
-    cl_int e = p_clEnqueueReadBuffer(q, m, CL_TRUE, off, n, p, 0, 0, 0);
+    cl_int e = p_clEnqueueReadBuffer(q, m, CL_TRUE, 0, n, p, 0, 0, 0);
     if( e!=CL_SUCCESS ) return Fail("clEnqueueReadBuffer", e);
     down += double(n); ndown++;
     return 1;
+  }
+
+  // starts the queued launches
+  int Flush() {
+    if( !ok ) return 0;
+    const cl_int e = p_clFlush(q);
+    return e==CL_SUCCESS ? 1 : Fail("clFlush", e);
   }
 
   // arguments, in order: cl_mem, int, uint, float as they are given
@@ -289,16 +288,16 @@ struct OclDev {
     Arg(const float& v) : p(&v), n(sizeof(float)) {}
   };
   int Run(cl_kernel k, const char* kname, size_t global, size_t local, std::initializer_list<Arg> args) {
-    return RunN(k, kname, 1, global, 1, local, 1, 1, args);
+    return RunN(k, kname, 1, global, 1, local, 1, args);
   }
   // 2-D: global gx x gy in work-groups of lx x ly
   int Run2(cl_kernel k, const char* kname, size_t gx, size_t gy, size_t lx, size_t ly,
            std::initializer_list<Arg> args) {
-    return RunN(k, kname, 2, gx, gy, lx, ly, 1, args);
+    return RunN(k, kname, 2, gx, gy, lx, ly, args);
   }
-  // up to 3-D: gx x gy x gz in work-groups of lx x ly x 1 (lx 0: any)
+  // lx 0: work-groups of any size
   int RunN(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly,
-           size_t gz, std::initializer_list<Arg> args) {
+           std::initializer_list<Arg> args) {
     if( !ok ) return 0;
     cl_uint i = 0;
     for( auto& a : args ) {
@@ -306,7 +305,7 @@ struct OclDev {
       if( e!=CL_SUCCESS ) return Fail(kname, e);
     }
     cl_event ev = 0;
-    size_t g[3] = {lx ? (gx+lx-1)/lx*lx : gx, ly ? (gy+ly-1)/ly*ly : gy, gz}, lo[3] = {lx, ly, 1};
+    const size_t g[2] = {lx ? (gx+lx-1)/lx*lx : gx, (gy+ly-1)/ly*ly}, lo[2] = {lx, ly};
     cl_int e = p_clEnqueueNDRangeKernel(q, k, dims, 0, g, lx ? lo : 0, 0, 0, prof ? &ev : 0);
     if( e!=CL_SUCCESS ) return Fail(kname, e);
     KStat& s = kst[kname];
@@ -334,7 +333,6 @@ struct OclDev {
         fprintf(f, "  %-14s %9ld launches\n", k.first.c_str(), k.second.n);
   }
 };
-
 
 // vendor queries (from the extensions' headers, which may be missing)
 #define OCL_SUB_GROUP_SIZES_INTEL 0x4108          // cl_intel_required_subgroup_size
@@ -372,7 +370,7 @@ static void OclList(FILE* f, void (*extra)(OclDev*, FILE*) = 0) {
                "   or Intel's CPU Runtime for OpenCL Applications)\n");
     return;
   }
-  fprintf(f, "OpenCL devices (gstt2 c|d -d N ...):\n");
+  fprintf(f, "OpenCL devices (gstt2 c|a -d N ...):\n");
   cl_platform_id last = 0;
   for( size_t i = 0; i<l.dev.size(); i++ ) {
     if( l.plat[i]!=last ) {

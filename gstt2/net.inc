@@ -15,7 +15,7 @@
 // as a fixed-point multiplier (2^-24), so inference is integer only and
 // identical on every compiler and device.
 
-static const short kSigT[512] = {
+static const int kSigT[512] = {
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -39,7 +39,7 @@ static const short kSigT[512] = {
   256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256,
   256, 256, 256, 256, 256, 256, 256, 256,
 };
-static const short kTanhT[512] = {
+static const int kTanhT[512] = {
   -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
   -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
   -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128, -128,
@@ -64,20 +64,12 @@ static const short kTanhT[512] = {
   127, 127, 127, 127, 127, 127, 127, 127,
 };
 
-// the tables as int, for gathers
-struct NetTabs32 {
-  int sig[512], tanh[512];
-  NetTabs32() { for( int i = 0; i<512; i++ ) { sig[i] = kSigT[i]; tanh[i] = kTanhT[i]; } }
-};
-static const NetTabs32& Tabs32() { static const NetTabs32 t; return t; }
-
 enum { NT_E, NT_ZX, NT_RX, NT_CX, NT_ZH, NT_RH, NT_CH, NT_O, NT_V, NT_G,     // matrices
        NT_ZB, NT_RB, NT_CB, NT_VB, NT_GB, NT_N };                           // vectors
 enum { NET_F = 24, NET_QLIM = 2047, NET_MAXH = 256, NET_MAXE = 64 };
 // |M| <= 2^32 and every product sum below 2^28: the three terms of a
 // pre-activation stay below 2^62
 static const long long NET_MLIM = 1ll<<32;
-static INLINE bool NtMatrix(int k) { return k<NT_ZB; }
 
 struct NetShape {
   int A = 0, e = 32, h = 64, nn = 0;     // alphabet, embedding, state, coded tree nodes
@@ -100,13 +92,17 @@ struct NetShape {
 // The tree nodes over an alphabet: node c0 (1..255, the byte's bits so far
 // with a leading 1) is coded when both of its subtrees hold a symbol of the
 // alphabet.  id[c0]: its row in V, or -1; force[c0]: the bit when it is not
-// coded (or -1 if no symbol lies below it at all).
+// coded (or -1 if no symbol lies below it at all).  sym: a byte's index in
+// the alphabet of A symbols.
 struct Tree {
   short id[256];
   signed char force[256];
-  int nn = 0;
+  byte sym[256];
+  int nn = 0, A = 0;
   void Build(const byte* mask) {
     uint s[512];
+    A = 0;
+    for( int i = 0; i<256; i++ ) { sym[i] = byte(A); if( mask[i] ) A++; }
     for( int i = 0; i<256; i++ ) s[256+i] = mask[i] ? 1 : 0;
     for( int k = 255; k>=1; k-- ) s[k] = s[2*k]+s[2*k+1];
     nn = 0;
@@ -151,7 +147,7 @@ static INLINE int Dot16(const int16_t* a, const int16_t* b, int n) {
 #endif
 }
 
-// A matrix for MatVec16: per block of 16 rows, per pair of columns, the 16
+// A matrix for MatVecN: per block of 16 rows, per pair of columns, the 16
 // rows' two weights side by side
 static void Interleave16(const std::vector<int16_t>& W, int R, int C, std::vector<int16_t>& o) {
   o.resize(size_t(R)*C);
@@ -160,49 +156,13 @@ static void Interleave16(const std::vector<int16_t>& W, int R, int C, std::vecto
     for( int j = 0; j<C; j += 2 )
       for( int r = 0; r<16; r++ ) { o[p++] = W[size_t(rb+r)*C+j]; o[p++] = W[size_t(rb+r)*C+j+1]; }
 }
-// out[r] = sum_j W[r][j]*v[j], R and C multiples of 16, exact in int32: 16
-// rows per multiply-add, the column pair broadcast
-static INLINE void MatVec16(const int16_t* Wi, int R, int C, const int16_t* v, int* out) {
-  for( int rb = 0; rb<R; rb += 16 ) {
-    const int16_t* w = Wi+size_t(rb)*C;
-#if defined(__AVX512BW__)
-    __m512i a0 = _mm512_setzero_si512(), a1 = _mm512_setzero_si512();
-    for( int j = 0; j<C; j += 4 ) {
-      int32_t p0, p1;
-      memcpy(&p0, v+j, 4); memcpy(&p1, v+j+2, 4);
-#if defined(__AVX512VNNI__)
-      a0 = _mm512_dpwssd_epi32(a0, _mm512_loadu_si512(w+size_t(j)*16), _mm512_set1_epi32(p0));
-      a1 = _mm512_dpwssd_epi32(a1, _mm512_loadu_si512(w+size_t(j+2)*16), _mm512_set1_epi32(p1));
-#else
-      a0 = _mm512_add_epi32(a0, _mm512_madd_epi16(_mm512_loadu_si512(w+size_t(j)*16), _mm512_set1_epi32(p0)));
-      a1 = _mm512_add_epi32(a1, _mm512_madd_epi16(_mm512_loadu_si512(w+size_t(j+2)*16), _mm512_set1_epi32(p1)));
-#endif
-    }
-    _mm512_storeu_si512(out+rb, _mm512_add_epi32(a0, a1));
-#elif defined(__AVX2__)
-    __m256i a0 = _mm256_setzero_si256(), a1 = _mm256_setzero_si256();
-    for( int j = 0; j<C; j += 2 ) {
-      int32_t p;
-      memcpy(&p, v+j, 4);
-      const __m256i b = _mm256_set1_epi32(p);
-      a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(w+size_t(j)*16)), b));
-      a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(w+size_t(j)*16+16)), b));
-    }
-    _mm256_storeu_si256((__m256i*)(out+rb), a0);
-    _mm256_storeu_si256((__m256i*)(out+rb+8), a1);
-#else
-    for( int r = 0; r<16; r++ ) out[rb+r] = 0;
-    for( int j = 0; j<C; j += 2 )
-      for( int r = 0; r<16; r++ ) out[rb+r] += w[size_t(j)*16+2*r]*v[j]+w[size_t(j)*16+2*r+1]*v[j+1];
-#endif
-  }
-}
-
-// MatVec16 for NB lanes at once: each weight load serves every lane
+// out[l][r] = sum_j W[r][j]*v[l][j] for NB lanes, R and C multiples of 16,
+// exact in int32: 16 rows per multiply-add, the column pair broadcast; each
+// weight load serves every lane
 template <int NB> static INLINE void MatVecN(const int16_t* Wi, int R, int C, const int16_t* const* v, int* const* out) {
-#if defined(__AVX512BW__)
   for( int rb = 0; rb<R; rb += 16 ) {
     const int16_t* w = Wi+size_t(rb)*C;
+#if defined(__AVX512BW__)
     __m512i a[NB];
     for( int l = 0; l<NB; l++ ) a[l] = _mm512_setzero_si512();
     for( int j = 0; j<C; j += 2 ) {
@@ -218,10 +178,28 @@ template <int NB> static INLINE void MatVecN(const int16_t* Wi, int R, int C, co
       }
     }
     for( int l = 0; l<NB; l++ ) _mm512_storeu_si512(out[l]+rb, a[l]);
-  }
+#elif defined(__AVX2__)
+    for( int l = 0; l<NB; l++ ) {
+      __m256i a0 = _mm256_setzero_si256(), a1 = _mm256_setzero_si256();
+      for( int j = 0; j<C; j += 2 ) {
+        int32_t p;
+        memcpy(&p, v[l]+j, 4);
+        const __m256i b = _mm256_set1_epi32(p);
+        a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(w+size_t(j)*16)), b));
+        a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i*)(w+size_t(j)*16+16)), b));
+      }
+      _mm256_storeu_si256((__m256i*)(out[l]+rb), a0);
+      _mm256_storeu_si256((__m256i*)(out[l]+rb+8), a1);
+    }
 #else
-  for( int l = 0; l<NB; l++ ) MatVec16(Wi, R, C, v[l], out[l]);
+    for( int l = 0; l<NB; l++ ) {
+      int* o = out[l]+rb;
+      for( int r = 0; r<16; r++ ) o[r] = 0;
+      for( int j = 0; j<C; j += 2 )
+        for( int r = 0; r<16; r++ ) o[r] += w[size_t(j)*16+2*r]*v[l][j]+w[size_t(j)*16+2*r+1]*v[l][j+1];
+    }
 #endif
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +215,7 @@ struct NetInt {
   NetShape c;
   std::vector<int> q[NT_N];
   long long M[NT_N] = {};        // fixed-point multipliers, by the matrix (or vector) they scale
-  std::vector<int16_t> w16[NT_N], wi[NT_N];   // row-major; interleaved for MatVec16
+  std::vector<int16_t> w16[NT_N], wi[NT_N];   // row-major; interleaved for MatVecN
 
   void Prep() {
     for( int k = 0; k<NT_N; k++ ) {
@@ -250,21 +228,25 @@ struct NetInt {
   }
 
   void Start(NetLane& s) const {
+    NetLane* p = &s;
     memset(s.h, 0, sizeof(s.h));
-    Out(s);
+    Out<1>(&p);
   }
-  // y and g from the state
-  void Out(NetLane& s) const {
+  // y and g from the states
+  template <int NB> INLINE void Out(NetLane* const* s) const {
     const int h = c.h, e = c.e;
     const long long half = 1ll<<(NET_F-1);
-    ALIGN(64) int a[NET_MAXE];
-    MatVec16(wi[NT_O].data(), e, h, s.h, a);
-    for( int k = 0; k<e; k++ ) s.y[k] = int16_t(ClampI(Shr(M[NT_O]*a[k]+half, NET_F), -256, 255));
-    s.g = ClampI(Shr(M[NT_G]*Dot16(w16[NT_G].data(), s.h, h)+M[NT_GB]*q[NT_GB][0]+half, NET_F), -255, 1023);
+    ALIGN(64) int a[NB][NET_MAXE];
+    const int16_t* hv[NB];
+    int* ap[NB];
+    for( int l = 0; l<NB; l++ ) { hv[l] = s[l]->h; ap[l] = a[l]; }
+    MatVecN<NB>(wi[NT_O].data(), e, h, hv, ap);
+    for( int l = 0; l<NB; l++ ) {
+      for( int k = 0; k<e; k++ ) s[l]->y[k] = int16_t(ClampI(Shr(M[NT_O]*a[l][k]+half, NET_F), -256, 255));
+      s[l]->g = ClampI(Shr(M[NT_G]*Dot16(w16[NT_G].data(), s[l]->h, h)+M[NT_GB]*q[NT_GB][0]+half, NET_F), -255, 1023);
+    }
   }
-  // the state after symbol sym (A: none)
-  void Step(NetLane& s, int sym) const { NetLane* p = &s; StepB<1>(&p, &sym); }
-  // Step for nb lanes, sym[l] the symbol of lane s[l]
+  // the states after symbol sym[l] in lane s[l], for nb lanes
   void StepN(NetLane* const* s, const int* sym, int nb) const {
     for( int l0 = 0; l0<nb; l0 += 8 ) {
       const int k = std::min(8, nb-l0);
@@ -294,7 +276,7 @@ struct NetInt {
       const int* B = q[NT_ZB+g].data();
       MatVecN<NB>(wi[NT_ZX+g].data(), h, e, xv, axp);
       MatVecN<NB>(wi[NT_ZH+g].data(), h, h, g<2 ? hv : rv, ahp);
-      const int* tab = g<2 ? Tabs32().sig : Tabs32().tanh;
+      const int* tab = g<2 ? kSigT : kTanhT;
       for( int l = 0; l<NB; l++ ) {
         int i = 0;
 #if defined(__AVX512F__) && defined(__AVX512DQ__) && defined(__AVX512VL__)
@@ -340,13 +322,8 @@ struct NetInt {
       }
 #endif
       for( ; i<h; i++ ) hs[i] = int16_t(Shr((256-z[l][i])*hs[i]+z[l][i]*cc[l][i]+128, 8));
-      axp[l] = ax[l];
     }
-    MatVecN<NB>(wi[NT_O].data(), e, h, hv, axp);
-    for( int l = 0; l<NB; l++ ) {
-      for( int k = 0; k<e; k++ ) s[l]->y[k] = int16_t(ClampI(Shr(M[NT_O]*ax[l][k]+half, NET_F), -256, 255));
-      s[l]->g = ClampI(Shr(M[NT_G]*Dot16(w16[NT_G].data(), s[l]->h, h)+M[NT_GB]*q[NT_GB][0]+half, NET_F), -255, 1023);
-    }
+    Out<NB>(s);
   }
   // the network's part of node nd's logit, 1/256 nat
   INLINE int Node(const NetLane& s, int nd) const {

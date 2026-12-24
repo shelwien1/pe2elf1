@@ -6,7 +6,7 @@ enum { BK_MAXLANES = 256 };     // most lanes in a segment
 // ---------------------------------------------------------------------------
 // Tables, built with integer arithmetic only
 // ---------------------------------------------------------------------------
-enum { ST_ONE = 256, ST_LIM = 2047, ST_FLIM = 3071 };   // the logistic domain, 1/256 nat
+enum { ST_LIM = 2047, ST_FLIM = 3071 };   // the logistic domain, 1/256 nat
 struct BTabs {
   word sq[2*ST_FLIM+2];        // squash: 1/65536, index x+ST_FLIM
   short st[4096];              // stretch of a 12-bit probability
@@ -23,8 +23,12 @@ struct BTabs {
     for( int k = 1; k<12; k++ ) { term = term/256/uint(k); if( k&1 ) e1 -= term; else e1 += term; }
     qword v = one;
     for( int k = 0; k<=ST_FLIM; k++ ) {
-      const qword p = qword((u128(one)<<16)/(u128(one)+v));      // 1/(1+e^-x) in 1/65536
-      const uint hi = uint(std::min<qword>(65535, p));
+      // 1/(1+e^-x) in 1/65536, floor(2^16*one/(one+v)), a bit at a time: a
+      // 128-bit division is a library call that MSVC's libraries do not have
+      uint p = 0;
+      qword rem = one;
+      for( int j = 0; j<16; j++ ) { rem *= 2; p *= 2; if( rem>=one+v ) { rem -= one+v; p++; } }
+      const uint hi = std::min(65535u, p);
       sq[ST_FLIM+k] = word(hi);
       sq[ST_FLIM-k] = word(std::max<uint>(1, 65536-hi));
       v = qword((u128(v)*e1)>>62);
@@ -92,4 +96,3 @@ static INLINE void BTrain(const int* x, int* w, int er, int n) {
   for( int k = 0; k<n; k++ ) w[k] = int(uint(w[k])+uint(((x[k]>>16)*er+2)>>2));
 #endif
 }
-
