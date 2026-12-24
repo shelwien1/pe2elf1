@@ -85,12 +85,13 @@ struct Pipe {
   const Map* map;         // PIX_FREE
 };
 
+enum { SLACK = 32 };                    // pixels that may be read beyond the last
 template <class T> struct PlaneOf {
   T* p; uint w,h;
   void init( void ) { p=0; w=0; h=0; }
   void done( void ) { free(p); init(); }
   void alloc( uint _w, uint _h ) {
-    w=_w; h=_h; p = (T*)malloc( (size_t(w)*h+1)*sizeof(T) );
+    w=_w; h=_h; p = (T*)malloc( (size_t(w)*h+SLACK)*sizeof(T) );
     if( p==0 ) out_of_memory();
   }
   T* row( uint y ) const { return p+size_t(w)*y; }
@@ -98,8 +99,10 @@ template <class T> struct PlaneOf {
 typedef PlaneOf<byte> Plane;
 
 static byte clip8( int x ) { return byte( x<0 ? 0 : x>255 ? 255 : x ); }
-static int  descale( int x, uint n ) { return shr( x+(1<<(n-1)), n ); }
+template<class T> static inline T descale( T x, uint n ) { return (x+(1<<(n-1)))>>n; }
+#if !F_AVX2
 static int  clip15( int x ) { return x<-16384 ? -16384 : x>16383 ? 16383 : x; }     // so that nonsense does not overflow
+#endif
 
 //=============================================================================
 // DCT.
@@ -107,8 +110,8 @@ static int  clip15( int x ) { return x<-16384 ? -16384 : x>16383 ? 16383 : x; } 
 
 #define ONE28 (sqword(1)<<28)
 
-static void idct1( const int* s, int d, int* o ) {
-  int t0,t1,t2,t3,t10,t11,t12,t13,z1,z2,z3,z4,z5;
+template<class T> static inline void idct1( const T* s, int d, T* o ) {
+  T t0,t1,t2,t3,t10,t11,t12,t13,z1,z2,z3,z4,z5;
   z2 = s[2*d]; z3 = s[6*d];
   z1 = (z2+z3)*4433; t2 = z1-z3*15137; t3 = z1+z2*6270;
   t0 = (s[0]+s[4*d])*8192; t1 = (s[0]-s[4*d])*8192;
@@ -121,17 +124,61 @@ static void idct1( const int* s, int d, int* o ) {
   o[0] = t10+t3; o[7] = t10-t3; o[1] = t11+t2; o[6] = t11-t2;
   o[2] = t12+t1; o[5] = t12-t1; o[3] = t13+t0; o[4] = t13-t0;
 }
-static void idct1_4( const int* s, int d, int* o ) {
-  int t0 = s[0]*16384, t2 = s[2*d]*15137-s[6*d]*6270, a = t0+t2, b = t0-t2;
-  int z1 = s[7*d], z2 = s[5*d], z3 = s[3*d], z4 = s[d];
+template<class T> static inline void idct1_4( const T* s, int d, T* o ) {
+  T t0 = s[0]*16384, t2 = s[2*d]*15137-s[6*d]*6270, a = t0+t2, b = t0-t2;
+  T z1 = s[7*d], z2 = s[5*d], z3 = s[3*d], z4 = s[d];
   t0 = z1*-1730+z2*11893-z3*17799+z4*8697;
   t2 = z1*-4176-z2*4926+z3*7373+z4*20995;
   o[0] = a+t2; o[3] = a-t2; o[1] = b+t0; o[2] = b-t0;
 }
-static void idct1_2( const int* s, int d, int* o ) {
-  int a = s[0]*32768, t = s[7*d]*-5906+s[5*d]*6967-s[3*d]*10426+s[d]*29692;
+template<class T> static inline void idct1_2( const T* s, int d, T* o ) {
+  T a = s[0]*32768, t = s[7*d]*-5906+s[5*d]*6967-s[3*d]*10426+s[d]*29692;
   o[0] = a+t; o[1] = a-t;
 }
+
+#if F_AVX2
+
+// The bytes that r[0..7] are rounded down to, r[i] having those of column i
+static inline void store_block( const V8* r, byte* o, uint stride, uint n ) {
+  const I8 m = _mm256_broadcastsi128_si256( _mm_setr_epi8( 0,4,8,12, 1,5,9,13, 2,6,10,14, 3,7,11,15 ) );
+  I8 a = _mm256_packus_epi16( _mm256_packs_epi32( I8(r[0]), I8(r[1]) ), _mm256_packs_epi32( I8(r[2]), I8(r[3]) ) );
+  I8 b = _mm256_packus_epi16( _mm256_packs_epi32( I8(r[4]), I8(r[5]) ), _mm256_packs_epi32( I8(r[6]), I8(r[7]) ) );
+  a = _mm256_shuffle_epi8( a, m ); b = _mm256_shuffle_epi8( b, m );
+  const I8 c = _mm256_unpacklo_epi32( a, b ), d = _mm256_unpackhi_epi32( a, b );
+  if( n==8 ) {
+    const __m128i p = _mm256_castsi256_si128( c ), q = _mm256_castsi256_si128( d ), u = _mm256_extracti128_si256( c, 1 ), v = _mm256_extracti128_si256( d, 1 );
+    _mm_storel_epi64( (__m128i*)o, p );            _mm_storeh_pi( (__m64*)(o+stride), _mm_castsi128_ps( p ) );
+    _mm_storel_epi64( (__m128i*)(o+stride*2), q ); _mm_storeh_pi( (__m64*)(o+stride*3), _mm_castsi128_ps( q ) );
+    _mm_storel_epi64( (__m128i*)(o+stride*4), u ); _mm_storeh_pi( (__m64*)(o+stride*5), _mm_castsi128_ps( u ) );
+    _mm_storel_epi64( (__m128i*)(o+stride*6), v ); _mm_storeh_pi( (__m64*)(o+stride*7), _mm_castsi128_ps( v ) );
+  } else {                                                   // 4 rows at most
+    byte z[32]; uint y; _mm_storeu_si128( (__m128i*)z, _mm256_castsi256_si128( c ) ); _mm_storeu_si128( (__m128i*)(z+16), _mm256_castsi256_si128( d ) );
+    for( y=0; y<n; y++ ) memcpy( o+y*stride, z+y*8, n );
+  }
+}
+
+static void idct( const short* b, const word* q, uint n, byte* o, uint stride ) {
+  V8 s[8],r[8]; uint i; I8 x = _mm256_setzero_si256(); const I8 lo = _mm256_set1_epi32( -4096 ), hi = _mm256_set1_epi32( 4096 );
+  for( i=0; i<8; i++ ) {
+    const I8 v = _mm256_mullo_epi32( _mm256_cvtepi16_epi32( _mm_loadu_si128( (const __m128i*)(b+i*8) ) ), _mm256_cvtepu16_epi32( _mm_loadu_si128( (const __m128i*)(q+i*8) ) ) );
+    s[i] = V8( _mm256_max_epi32( lo, _mm256_min_epi32( hi, v ) ) );
+    x = _mm256_or_si256( x, i ? I8(s[i]) : _mm256_blend_epi32( I8(s[i]), _mm256_setzero_si256(), 1 ) );
+  }
+  if( (n==1) || _mm256_testz_si256( x, x ) ) {
+    const byte c = clip8( descale( s[0][0], 3 )+128 );
+    for( i=0; i<n; i++ ) memset( o+i*stride, c, n );
+    return;
+  }
+  const uint d1 = n==8 ? 11 : n==4 ? 12 : 13;
+  if( n==8 ) idct1( s, 1, r ); else if( n==4 ) idct1_4( s, 1, r ); else idct1_2( s, 1, r );
+  for( i=0; i<8; i++ ) s[i] = i<n ? V8( _mm256_max_epi32( _mm256_set1_epi32( -16384 ), _mm256_min_epi32( _mm256_set1_epi32( 16383 ), I8(descale( r[i], d1 )) ) ) ) : V8( _mm256_setzero_si256() );
+  transpose8( (I8*)s );
+  if( n==8 ) idct1( s, 1, r ); else if( n==4 ) idct1_4( s, 1, r ); else idct1_2( s, 1, r );
+  for( i=0; i<8; i++ ) r[i] = i<n ? descale( r[i], d1+7 )+128 : r[0];
+  store_block( r, o, stride, n );
+}
+
+#else
 
 // A block to nxn pixels, n = 8,4,2,1.
 static void idct( const short* b, const word* q, uint n, byte* o, uint stride ) {
@@ -157,10 +204,12 @@ static void idct( const short* b, const word* q, uint n, byte* o, uint stride ) 
   }
 }
 
-static void fdct1( int* s, int d, uint pass ) {
-  int t0 = s[0]+s[7*d], t7 = s[0]-s[7*d], t1 = s[d]+s[6*d], t6 = s[d]-s[6*d];
-  int t2 = s[2*d]+s[5*d], t5 = s[2*d]-s[5*d], t3 = s[3*d]+s[4*d], t4 = s[3*d]-s[4*d];
-  int t10 = t0+t3, t13 = t0-t3, t11 = t1+t2, t12 = t1-t2, z1,z2,z3,z4,z5;
+#endif
+
+template<class T> static inline void fdct1( T* s, int d, uint pass ) {
+  T t0 = s[0]+s[7*d], t7 = s[0]-s[7*d], t1 = s[d]+s[6*d], t6 = s[d]-s[6*d];
+  T t2 = s[2*d]+s[5*d], t5 = s[2*d]-s[5*d], t3 = s[3*d]+s[4*d], t4 = s[3*d]-s[4*d];
+  T t10 = t0+t3, t13 = t0-t3, t11 = t1+t2, t12 = t1-t2, z1,z2,z3,z4,z5;
   uint n = pass ? 15 : 11;
   if( pass ) { s[0] = descale( t10+t11, 2 ); s[4*d] = descale( t10-t11, 2 ); }
   else       { s[0] = (t10+t11)*4;           s[4*d] = (t10-t11)*4; }
@@ -175,16 +224,16 @@ static void fdct1( int* s, int d, uint pass ) {
 
 // libjpeg's "ifast", which ImageMagick uses.  It leaves factors to the quantiser.
 static const word aan_scale[8] = { 16384,22725,21407,19266,16384,12873,8867,4520 };
-static void fdct1_fast( int* s, int d ) {
-  int t0 = s[0]+s[7*d], t7 = s[0]-s[7*d], t1 = s[d]+s[6*d], t6 = s[d]-s[6*d];
-  int t2 = s[2*d]+s[5*d], t5 = s[2*d]-s[5*d], t3 = s[3*d]+s[4*d], t4 = s[3*d]-s[4*d];
-  int t10 = t0+t3, t13 = t0-t3, t11 = t1+t2, t12 = t1-t2, z1,z2,z3,z4,z5,z11,z13;
+template<class T> static inline void fdct1_fast( T* s, int d ) {
+  T t0 = s[0]+s[7*d], t7 = s[0]-s[7*d], t1 = s[d]+s[6*d], t6 = s[d]-s[6*d];
+  T t2 = s[2*d]+s[5*d], t5 = s[2*d]-s[5*d], t3 = s[3*d]+s[4*d], t4 = s[3*d]-s[4*d];
+  T t10 = t0+t3, t13 = t0-t3, t11 = t1+t2, t12 = t1-t2, z1,z2,z3,z4,z5,z11,z13;
   s[0] = t10+t11; s[4*d] = t10-t11;
-  z1 = shr( (t12+t13)*181, 8 );
+  z1 = (((t12+t13)*181)>>8);
   s[2*d] = t13+z1; s[6*d] = t13-z1;
   t10 = t4+t5; t11 = t5+t6; t12 = t6+t7;
-  z5 = shr( (t10-t12)*98, 8 );
-  z2 = shr( t10*139, 8 )+z5; z4 = shr( t12*334, 8 )+z5; z3 = shr( t11*181, 8 );
+  z5 = (((t10-t12)*98)>>8);
+  z2 = ((t10*139)>>8)+z5; z4 = ((t12*334)>>8)+z5; z3 = ((t11*181)>>8);
   z11 = t7+z3; z13 = t7-z3;
   s[5*d] = z13+z2; s[3*d] = z13-z2; s[d] = z11+z4; s[7*d] = z11-z4;
 }
@@ -201,6 +250,7 @@ static void init_exact( void ) {
 // gives what libjpeg does.
 struct Fdct {
   uint type; int div[64];
+  double inv[64];         // F_AVX2: 1/div
   void init( uint _type, const word* q ) {
     uint i;
     type = _type;
@@ -214,8 +264,62 @@ struct Fdct {
         div[i] = int( (sqword(div[i])*k+1024)>>11 );
         if( div[i]<1 ) div[i] = 1;
       }
+      inv[i] = 1.0/div[i];
     }
   }
+#if F_AVX2
+  // t*k/div, towards 0.  That is not nearer to the next whole number than 1/div (or
+  // k/div), which is far more than what can be wrong here, and than what is added so
+  // that whole numbers do not come out as less.
+  void divide( const I8* t, double k, double least, int* o ) const {
+    uint i; const __m128i* x4 = (const __m128i*)t; const D4 kk = _mm256_set1_pd( k ), e = _mm256_set1_pd( least ), m = _mm256_set1_pd( -0.0 );
+    for( i=0; i<64; i+=4 ) {
+      const D4 x = _mm256_cvtepi32_pd( _mm_loadu_si128( x4+i/4 ) );
+      const D4 y = _mm256_mul_pd( _mm256_mul_pd( x, kk ), _mm256_loadu_pd( inv+i ) );
+      _mm_storeu_si128( (__m128i*)(o+i), _mm256_cvttpd_epi32( _mm256_add_pd( y, _mm256_or_pd( e, _mm256_and_pd( x, m ) ) ) ) );
+    }
+  }
+  // The sums of cosT[k]*t[k], where t are 4 lines of 8 numbers
+  static inline void lines( I8& a, I8& b, const I8* c, const int* t ) {
+    uint k; a = b = _mm256_setzero_si256();
+    for( k=0; k<8; k++ ) { const I8 v = _mm256_set1_epi32( t[k] ); a = _mm256_add_epi64( a, _mm256_mul_epi32( v, c[k*2] ) ); b = _mm256_add_epi64( b, _mm256_mul_epi32( v, c[k*2+1] ) ); }
+  }
+  // DCT_EXACT of t, with f fraction bits
+  void exact( const int* t, uint f, int* o ) const {
+    I8 c[16],h[16],r[8]; uint j,k;
+    for( k=0; k<8; k++ ) { c[k*2] = _mm256_setr_epi64x( exact_cos[0][k], exact_cos[1][k], exact_cos[2][k], exact_cos[3][k] ); c[k*2+1] = _mm256_setr_epi64x( exact_cos[4][k], exact_cos[5][k], exact_cos[6][k], exact_cos[7][k] ); }
+    for( j=0; j<8; j++ ) { lines( h[j*2], h[j*2+1], c, t+j*8 ); h[j*2] = div64<12>( h[j*2] ); h[j*2+1] = div64<12>( h[j*2+1] ); }
+    // Each product is divided on its own.  2^62 makes it positive, for the shift.
+    const I8 big = _mm256_set1_epi64x( sqword(1)<<62 ), all = _mm256_set1_epi64x( sqword(8)<<(62-28) );
+    for( j=0; j<8; j++ ) {
+      I8 s[2]; uint i;
+      for( i=0; i<2; i++ ) {
+        I8 a = _mm256_setzero_si256();
+        for( k=0; k<8; k++ ) {
+          const I8 x = _mm256_mul_epi32( _mm256_set1_epi32( int(exact_cos[j][k]) ), h[k*2+i] );
+          a = _mm256_add_epi64( a, _mm256_srli_epi64( _mm256_add_epi64( _mm256_add_epi64( x, big ), _mm256_srli_epi64( _mm256_srai_epi32( x, 31 ), 64-28 ) ), 28 ) );
+        }
+        s[i] = _mm256_sub_epi64( a, all );
+      }
+      r[j] = pack64( s[0], s[1] );
+    }
+    divide( r, double(PF1)/(65536<<f), 1.0/(sqword(1)<<32), o );
+  }
+  void run( const byte* s, uint stride, int* o ) const {
+    V8 t[8]; uint j;
+    if( type==DCT_EXACT ) { int a[64]; for( j=0; j<8; j++ ) st( a+j*8, _mm256_sub_epi32( ld_bytes( s+j*stride ), _mm256_set1_epi32( 128 ) ) ); exact( a, 0, o ); return; }
+    for( j=0; j<8; j++ ) t[j] = V8( ld_bytes( s+j*stride ) )-128;
+    transpose8( (I8*)t );
+    if( type==DCT_ISLOW ) { fdct1( t, 1, 0 ); transpose8( (I8*)t ); fdct1( t, 1, 1 ); }
+    else                  { fdct1_fast( t, 1 ); transpose8( (I8*)t ); fdct1_fast( t, 1 ); }
+    divide( (const I8*)t, PF1, 1.0/(1<<22), o );
+  }
+  void run_fine( const int* s, uint stride, int* o ) const {
+    int t[64]; uint j;
+    for( j=0; j<8; j++ ) st( t+j*8, _mm256_sub_epi32( ld( s+j*stride ), _mm256_set1_epi32( 128<<MFB ) ) );
+    exact( t, MFB, o );
+  }
+#else
   void run( const byte* s, uint stride, int* o ) const {
     int t[64]; uint i,j,k;
     for( j=0; j<8; j++ ) for( i=0; i<8; i++ ) t[j*8+i] = s[j*stride+i]-128;
@@ -245,6 +349,7 @@ struct Fdct {
       o[j*8+i] = int( a*PF1/(sqword(div[j*8+i])<<(16+MFB)) );
     }
   }
+#endif
 };
 
 //=============================================================================
@@ -308,14 +413,32 @@ static void to_rgb( Plane* P ) {
     r[i] = shr( F16(1.40200)*x+32768, 16 ); b[i] = shr( F16(1.77200)*x+32768, 16 );
     gr[i] = -F16(0.71414)*x+32768; gb[i] = -F16(0.34414)*x;
   }
-  for( i=0; i<n; i++ ) {
+  i = 0;
+#if F_AVX2
+  for( ; i+8<=n; i+=8 ) {
+    const V8 y = V8( ld_bytes( P[0].p+i ) ), c = V8( ld_bytes( P[1].p+i ) )-128, d = V8( ld_bytes( P[2].p+i ) )-128;
+    store_bytes( P[0].p+i, I8( y+((F16(1.40200)*d+32768)>>16) ) );
+    store_bytes( P[1].p+i, I8( y+((-F16(0.34414)*c-F16(0.71414)*d+32768)>>16) ) );
+    store_bytes( P[2].p+i, I8( y+((F16(1.77200)*c+32768)>>16) ) );
+  }
+#endif
+  for( ; i<n; i++ ) {
     y = P[0].p[i]; c = P[1].p[i]; d = P[2].p[i];
     P[0].p[i] = clip8( y+r[d] ); P[1].p[i] = clip8( y+shr( gb[c]+gr[d], 16 ) ); P[2].p[i] = clip8( y+b[c] );
   }
 }
 static void to_ycc( Plane* P, uint f_bgr ) {
-  size_t i,n = size_t(P[0].w)*P[0].h; int r,g,b;
-  for( i=0; i<n; i++ ) {
+  size_t i=0,n = size_t(P[0].w)*P[0].h; int r,g,b;
+#if F_AVX2
+  const byte *R = P[f_bgr ? 2 : 0].p, *G = P[1].p, *B = P[f_bgr ? 0 : 2].p; const int half = (128<<16)+32767;
+  for( ; i+8<=n; i+=8 ) {
+    const V8 r = V8( ld_bytes( R+i ) ), g = V8( ld_bytes( G+i ) ), b = V8( ld_bytes( B+i ) );
+    store_bytes( P[0].p+i, I8( (F16(0.29900)*r+F16(0.58700)*g+F16(0.11400)*b+32768)>>16 ) );
+    store_bytes( P[1].p+i, I8( ((b<<15)-F16(0.16874)*r-F16(0.33126)*g+half)>>16 ) );
+    store_bytes( P[2].p+i, I8( ((r<<15)-F16(0.41869)*g-F16(0.08131)*b+half)>>16 ) );
+  }
+#endif
+  for( ; i<n; i++ ) {
     r = P[f_bgr ? 2 : 0].p[i]; g = P[1].p[i]; b = P[f_bgr ? 0 : 2].p[i];
     P[0].p[i] = byte( (F16(0.29900)*r+F16(0.58700)*g+F16(0.11400)*b+32768)>>16 );
     P[1].p[i] = byte( (-F16(0.16874)*r-F16(0.33126)*g+32768*b+(128<<16)+32767)>>16 );
@@ -347,9 +470,11 @@ static void turn_plane( Plane& P, uint g ) {
 static sqword mul28( sqword a, sqword b ) { return (a*b)/ONE28; }
 static sqword sinpi( sqword x ) {
   static const sqword PI28 = 843314857;
-  sqword n = (x+(x<0 ? -ONE28/2 : ONE28/2))/ONE28, t,r,z; int i;
-  t = mul28( x-n*ONE28, PI28 ); z = mul28( t, t );
-  for( r=t,i=2; i<16; i+=2 ) { t = -mul28( t, z )/(i*(i+1)); r += t; }
+  sqword n = (x+(x<0 ? -ONE28/2 : ONE28/2))/ONE28, t,r,z;
+  t = mul28( x-n*ONE28, PI28 ); z = mul28( t, t ); r = t;
+  #define TERM(i) t = -mul28( t, z )/(i*(i+1)); r += t;      // (a loop would really divide)
+  TERM(2) TERM(4) TERM(6) TERM(8) TERM(10) TERM(12) TERM(14)
+  #undef TERM
   return n&1 ? -r : r;
 }
 static sqword sinc( sqword x ) { return (x>-256) && (x<256) ? ONE28 : sinpi(x)*ONE28/mul28( x, 843314857 ); }
@@ -396,22 +521,49 @@ static uint filter_width( uint f ) {      // in halves
   return w[f];
 }
 
-// The weights that make n pixels of the part x0..x1 (1/FX) of a line of size.
+#if F_AVX2
+// Weights of less than 28 bits as two parts of 16, for each 16 of them: first w&4095, then w>>12
+static short* halves( const int* w, uint n, uint wide ) {
+  uint i,j; const uint m = (wide+15)&~15u; short* h = (short*)calloc( size_t(n)*m*2+1, sizeof(short) ); if( h==0 ) out_of_memory();
+  for( i=0; i<n; i++ ) for( j=0; j<wide; j++ ) {
+    const int x = w[size_t(i)*wide+j]; short* o = h+size_t(i)*m*2+(j&~15u)*2+(j&15);
+    o[0] = short( x&4095 ); o[16] = short( x>>12 );
+  }
+  return h;
+}
+#endif
+
+// The weights that make n pixels of the part x0..x1 (1/FX) of a line of size: wide
+// for each, a multiple of 8, with zeros after those that count.
 struct Weights {
   uint n; int *first,*cnt; int* w; uint wide;
-  uint f_low;             // FLT_POINT: the lower one if it is between two
-  void init( void ) { f_low = 0; }
-  void done( void ) { free(first); free(cnt); free(w); }
-  // n pixels of x0..x1, where a pixel is u and there are size of them.
-  void make( uint f, int x0, int x1, uint _n, uint size, uint u=FX ) {
+  short* h;                 // F_AVX2: w as 2*wide numbers for each, w&4095 and w>>12
+  struct Key { uint f; int x0,x1; uint n,size,u,f_low; } K; uint used;
+
+  // n pixels of x0..x1, where a pixel is u and there are size of them.  f_low, for
+  // FLT_POINT: the lower one if it is between two.
+  static const Weights& get( uint f, int x0, int x1, uint n, uint size, uint u=FX, uint f_low=0 ) {
+    enum { MOST = 16 }; static Weights S[MOST]; static uint at;
+    uint i,j=0; const Key k = { f,x0,x1,n,size,u,f_low };
+    for( i=0; i<MOST; i++ ) {
+      if( S[i].used && (memcmp( &S[i].K, &k, sizeof(k) )==0) ) { S[i].used = ++at; return S[i]; }
+      if( S[i].used<S[j].used ) j = i;
+    }
+    if( S[j].used ) S[j].done();
+    S[j].make( f, x0, x1, n, size, u, f_low ); S[j].K = k; S[j].used = ++at;
+    return S[j];
+  }
+
+  void done( void ) { free(first); free(cnt); free(w); free(h); }
+  void make( uint f, int x0, int x1, uint _n, uint size, uint u, uint f_low ) {
     uint i; int j,a,b; sqword len = x1-x0, c, num, den, sup, t, sum, all, lo, hi;
-    n = _n;
+    n = _n; h = 0;
     den = 2*u*sqword(n);                                    // of the centre c
     uint f_fix = ((f>=FLT_LINEAR) && (f<=FLT_CUBIC_CV)) || (f==FLT_POINT) || (len<=sqword(u)*n);     // the filter is not widened
     sup = f_fix ? sqword(filter_width(f))*den/2 : sqword(filter_width(f))*len;   // in 1/den
     if( f==FLT_LANCZOSSH ) sup = sup/1024*(SHARP28/1024)/256;
-    wide = uint( sup*2/den )+3;
-    first = (int*)malloc( n*sizeof(int) ); cnt = (int*)malloc( n*sizeof(int) ); w = (int*)malloc( size_t(n)*wide*sizeof(int) );
+    const uint most = uint( sup*2/den )+3; wide = up8( most );
+    first = (int*)malloc( n*sizeof(int) ); cnt = (int*)malloc( n*sizeof(int) ); w = (int*)calloc( size_t(n)*wide, sizeof(int) );
     if( !first || !cnt || !w ) out_of_memory();
     for( i=0; i<n; i++ ) {
       int* o = w+size_t(i)*wide;
@@ -429,7 +581,7 @@ struct Weights {
         a = c<1 ? 0 : int((c-f_low)/den); if( a>=int(size) ) a = int(size)-1;
         b = a+1;
       }
-      if( b-a>int(wide) ) b = a+int(wide);
+      if( b-a>int(most) ) b = a+int(most);
       first[i] = a; cnt[i] = b-a; sum = all = 0;
       for( j=a; j<b; j++ ) {
         if( b-a==1 ) t = ONE28;                               // (it may be far away)
@@ -448,19 +600,23 @@ struct Weights {
         bzero( o, b-a ); o[0] = 1<<22; continue; }
       for( j=0; j<b-a; j++ ) { num = (sqword(o[j])<<23)/sum; o[j] = int( num>=0 ? (num+1)/2 : (num-1)/2 ); }
     }
+#if F_AVX2
+    h = halves( w, n, wide );
+#endif
   }
 };
 
 // The weights for axis a of a Map, of what is subsampled by r in the result and has
 // num/den of the pixels of the image in the source, of which there are size.
 struct MapWeights {
-  uint n; int *first,*cnt; int* w; uint wide;
-  void done( void ) { free(first); free(cnt); free(w); }
+  uint n; int *first,*cnt; int* w; uint wide; short* h;
+  void done( void ) { free(first); free(cnt); free(w); free(h); }
   void make( const Map& M, uint a, uint chroma, int skip, uint _n, uint r, uint num, uint den, uint size ) {
     uint i,j,q; int x,x0,x1,k,f; sqword c,z,s,sum,sa; const int* K = M.k[chroma && M.own][a];
     const sqword d = chroma && !M.own ? cmax( sqword(M.dist[0][a])*num/den, 1 ) : M.dist[chroma && M.own][a];
     const sqword sup = (KH+1)*d*(FX>>KSB);                  // it is 0 from here on
-    n = _n; wide = uint( sup*2/FX )+2; if( wide>size ) wide = size;
+    n = _n; uint most = uint( sup*2/FX )+2; if( most>size ) most = size;
+    wide = up8( most );
     first = (int*)malloc( n*sizeof(int) ); cnt = (int*)malloc( n*sizeof(int) ); w = (int*)malloc( size_t(n)*wide*sizeof(int) );
     if( !first || !cnt || !w ) out_of_memory();
     for( i=0; i<n; i++ ) {
@@ -474,7 +630,7 @@ struct MapWeights {
       if( c<-FX ) c = -FX; if( c>sqword(size)*FX ) c = sqword(size)*FX;
       x0 = int( shr64( c-sup, FXB ) )+1; x1 = int( shr64( c+sup, FXB ) )+1;       // before this
       f = x0<0 ? 0 : x0; if( f>int(size)-1 ) f = int(size)-1;
-      j = uint( x1>int(size) ? int(size) : x1<=f ? f+1 : x1 )-uint(f); if( j>wide ) j = wide;
+      j = uint( x1>int(size) ? int(size) : x1<=f ? f+1 : x1 )-uint(f); if( j>most ) j = most;
       first[i] = f; cnt[i] = int(j); memset( o, 0, wide*sizeof(int) );
       for( sum=sa=0,x=x0; x<x1; x++ ) {
         s = (sqword(x)*FX-c+sup)*4096*(1<<KSB)/(d*FX);        // from the 0 before the first of K, 12 fraction bits
@@ -486,6 +642,11 @@ struct MapWeights {
       if( sum*4<sa || sum<=0 ) { memset( o, 0, j*sizeof(int) ); x = int( (c+FX/2)>>FXB )-f; o[x<0 ? 0 : x>=int(j) ? int(j)-1 : x] = 1<<MWB; continue; }
       for( q=0; q<j; q++ ) { z = (sqword(o[q])<<(MWB+1))/sum; o[q] = int( z>=0 ? (z+1)/2 : (z-1)/2 ); }
     }
+#if F_AVX2
+    h = halves( w, n, wide );
+#else
+    h = 0;
+#endif
   }
   static sqword cmax( sqword a, sqword b ) { return a>b ? a : b; }
   static sqword shr64( sqword a, uint n ) { return a>=0 ? a>>n : -((-a-1)>>n)-1; }
@@ -509,10 +670,95 @@ static void reduce( const Plane& S, Plane& D, const int* b, uint fx, uint fy ) {
   free(a);
 }
 
+#if F_AVX2
+
+// Sums of 8 ints for each of a..d
+static inline __m128i sums4( I8 a, I8 b, I8 c, I8 d ) {
+  const I8 s = _mm256_hadd_epi32( _mm256_hadd_epi32( a, b ), _mm256_hadd_epi32( c, d ) );
+  return _mm_add_epi32( _mm256_castsi256_si128( s ), _mm256_extracti128_si256( s, 1 ) );
+}
+static inline I8 sum_bytes( const byte* p, const short* w, int n ) {
+  int j; I8 a = _mm256_setzero_si256(), b = a;
+  for( j=0; j<n; j+=16 ) {
+    const I8 v = _mm256_cvtepu8_epi16( _mm_loadu_si128( (const __m128i*)(p+j) ) );
+    a = _mm256_add_epi32( a, _mm256_madd_epi16( v, ld( w+j*2 ) ) ); b = _mm256_add_epi32( b, _mm256_madd_epi16( v, ld( w+j*2+16 ) ) );
+  }
+  return _mm256_add_epi32( a, _mm256_slli_epi32( b, 12 ) );
+}
+// n pixels, each the sum of X.cnt[x] from s+X.first[x] on, times X.w, shifted by sh
+// and not less than lo or more than hi.
+template<class W> static void across( const byte* s, int* o, uint n, const W& X, uint sh, int lo, int hi ) {
+  uint x; const __m128i half = _mm_set1_epi32( 1<<(sh-1) ), l = _mm_set1_epi32( lo ), h = _mm_set1_epi32( hi ), m = _mm_cvtsi32_si128( int(sh) );
+  const uint wide = (X.wide+15)&~15u;
+  #define ONE(k) sum_bytes( s+X.first[x+k], X.h+size_t(x+k)*wide*2, X.cnt[x+k] )
+  for( x=0; x+4<=n; x+=4 ) {
+    const __m128i z = _mm_sra_epi32( _mm_add_epi32( sums4( ONE(0), ONE(1), ONE(2), ONE(3) ), half ), m );
+    _mm_storeu_si128( (__m128i*)(o+x), _mm_max_epi32( l, _mm_min_epi32( h, z ) ) );
+  }
+  for( ; x<n; x++ ) {
+    const I8 a = ONE(0); const int v = shr( _mm_cvtsi128_si32( sums4( a, a, a, a ) )+(1<<(sh-1)), sh );
+    o[x] = v<lo ? lo : v>hi ? hi : v;
+  }
+  #undef ONE
+}
+static inline I8 ld_int( const word* p ) { return _mm256_cvtepu16_epi32( _mm_loadu_si128( (const __m128i*)p ) ); }
+static inline I8 ld_int( const int* p )  { return ld( p ); }
+// The same with 64 bits for the sums
+template<class T> static void across64( const T* s, int* o, uint n, const Weights& X, uint sh, int lo, int hi ) {
+  uint x; int j;
+  for( x=0; x<n; x++ ) {
+    const T* p = s+X.first[x]; const int* v = X.w+size_t(x)*X.wide; I8 z = _mm256_setzero_si256();
+    for( j=0; j<X.cnt[x]; j+=8 ) {
+      const I8 a = ld_int( p+j ), b = ld( v+j );
+      z = _mm256_add_epi64( z, _mm256_add_epi64( _mm256_mul_epi32( a, b ), _mm256_mul_epi32( _mm256_srli_epi64( a, 32 ), _mm256_srli_epi64( b, 32 ) ) ) );
+    }
+    const sqword q = (sum_64( z )+(sqword(1)<<(sh-1)))>>sh;
+    o[x] = q<lo ? lo : q>hi ? hi : int(q);
+  }
+}
+static inline I8 ld_pixels( const byte* p ) { return ld_bytes( p ); }
+static inline I8 ld_pixels( const int* p )  { return ld( p ); }
+// Each the sum of m lines, stride apart, times w; up to 7 more than n are written.
+template<class T> static void down( const T* s, size_t stride, int* o, uint n, const int* w, int m, uint sh, int lo, int hi ) {
+  uint x; int j; const I8 half = _mm256_set1_epi32( 1<<(sh-1) ), l = _mm256_set1_epi32( lo ), h = _mm256_set1_epi32( hi ); const __m128i c = _mm_cvtsi32_si128( int(sh) );
+  #define OUT(k,v) st( o+x+k, _mm256_max_epi32( l, _mm256_min_epi32( h, _mm256_sra_epi32( v, c ) ) ) )
+  for( x=0; x+24<n; x+=32 ) {
+    I8 z0 = half, z1 = half, z2 = half, z3 = half; const T* p = s+x;
+    for( j=0; j<m; j++,p+=stride ) {
+      const I8 k = _mm256_set1_epi32( w[j] );
+      z0 = _mm256_add_epi32( z0, _mm256_mullo_epi32( k, ld_pixels( p ) ) );    z1 = _mm256_add_epi32( z1, _mm256_mullo_epi32( k, ld_pixels( p+8 ) ) );
+      z2 = _mm256_add_epi32( z2, _mm256_mullo_epi32( k, ld_pixels( p+16 ) ) ); z3 = _mm256_add_epi32( z3, _mm256_mullo_epi32( k, ld_pixels( p+24 ) ) );
+    }
+    OUT(0,z0); OUT(8,z1); OUT(16,z2); OUT(24,z3);
+  }
+  for( ; x<n; x+=8 ) {
+    I8 z = half; const T* p = s+x;
+    for( j=0; j<m; j++,p+=stride ) z = _mm256_add_epi32( z, _mm256_mullo_epi32( _mm256_set1_epi32( w[j] ), ld_pixels( p ) ) );
+    OUT(0,z);
+  }
+  #undef OUT
+}
+// With 64 bits for the sums, which are divided by at least 1<<16; lo is 0
+static void down64( const int* s, size_t stride, int* o, uint n, const int* w, int m, uint sh, int hi ) {
+  uint x; int j; const I8 half = _mm256_set1_epi64x( sqword(1)<<(sh-1) ), h = _mm256_set1_epi32( hi ), zero = _mm256_setzero_si256(); const __m128i c = _mm_cvtsi32_si128( int(sh) );
+  for( x=0; x<n; x+=8 ) {
+    I8 a = half, b = half; const int* p = s+x;
+    for( j=0; j<m; j++,p+=stride ) {
+      const I8 k = _mm256_set1_epi32( w[j] ), v = ld( p );
+      a = _mm256_add_epi64( a, _mm256_mul_epi32( k, v ) ); b = _mm256_add_epi64( b, _mm256_mul_epi32( k, _mm256_srli_epi64( v, 32 ) ) );
+    }
+    a = _mm256_srl_epi64( _mm256_andnot_si256( _mm256_cmpgt_epi64( zero, a ), a ), c ); b = _mm256_srl_epi64( _mm256_andnot_si256( _mm256_cmpgt_epi64( zero, b ), b ), c );
+    st( o+x, _mm256_min_epi32( h, _mm256_or_si256( a, _mm256_slli_epi64( b, 32 ) ) ) );
+  }
+}
+template<class T> static void store_line( T* o, const int* s, uint n ) { uint x; for( x=0; x<n; x++ ) o[x] = T(s[x]); }
+
+#endif
+
 // Part b (1/FX) of S to d (x0,y0,x1,y1) of D, of which only the rows y0..y1 are
 // made.  Pixels are of 8 bits, or of 16 with 8 fraction bits.
 template <class TS, class TD> static void resize( const PlaneOf<TS>& S, PlaneOf<TD>& D, uint f, uint fine, const int* b, const int* d, int y0, int y1, uint ux=FX, uint uy=FX ) {
-  Weights X,Y; int x,y,j,a,e; int* t; sqword* c; const TS* s; int dw = d[2]-d[0], dh = d[3]-d[1];
+  int x,y,j,a,e; int* t; const TS* s; int dw = d[2]-d[0], dh = d[3]-d[1];
   const uint sb = sizeof(TS)==1 ? 0 : 8, db = sizeof(TD)==1 ? 0 : 8;       // fraction bits
   const uint mb = (fine==1) || (fine==2) ? 8 : 0, s1 = 22+sb-mb, s2 = 22+mb-db;              // of the middle, and shifts
   const int  top = sizeof(TD)==1 ? 255 : 65535;
@@ -524,9 +770,44 @@ template <class TS, class TD> static void resize( const PlaneOf<TS>& S, PlaneOf<
     for( y=y0; y<y1; y++ ) memcpy( (void*)(D.row(uint(y))+d[0]), S.row(uint(b[1]/FX+y-d[1]))+b[0]/FX, size_t(dw)*sizeof(TS) );
     return;
   }
-  X.init(); Y.init();
-  X.make( f, b[0], b[2], uint(dw), S.w, ux ); Y.make( f, b[1], b[3], uint(dh), S.h, uy );
-  c = (sqword*)malloc( (size_t(dw)+S.w)*sizeof(sqword) );
+  const Weights &X = Weights::get( f, b[0], b[2], uint(dw), S.w, ux ), &Y = Weights::get( f, b[1], b[3], uint(dh), S.h, uy );
+#if F_AVX2
+  // 32 bits are enough for the sums of bytes, see Weights.make
+  const int none = 0x7FFFFFFF; const uint sw = up8( S.w ), tw = up8( uint(dw) );
+  if( fine>=2 ) {
+    int *q = (int*)malloc( (size_t(sw)+SLACK+tw)*sizeof(int) ), *l = q+sw+SLACK; if( q==0 ) out_of_memory();
+    memset( q, 0, (size_t(sw)+SLACK)*sizeof(int) );
+    for( y=y0; y<y1; y++ ) {
+      const int *w = Y.w+size_t(y-d[1])*Y.wide, m = Y.cnt[y-d[1]]; s = S.row(uint(Y.first[y-d[1]]));
+      const int lo = fine==3 ? 0 : -none, hi = fine==3 ? top : none;
+      if( sizeof(TS)==1 ) down( (const byte*)s, S.w, q, S.w, w, m, s1, lo, hi );
+      else for( x=0; x<int(S.w); x++ ) { sqword z = sqword(1)<<(s1-1); for( j=0; j<m; j++ ) z += sqword(s[size_t(j)*S.w+uint(x)])*w[j]; z >>= s1; q[x] = z<lo ? lo : z>hi ? hi : int(z); }
+      across64( q, l, uint(dw), X, s2, 0, top );
+      store_line( D.row(uint(y))+d[0], l, uint(dw) );
+    }
+    free(q);
+    return;
+  }
+  for( a=int(S.h),e=0,y=y0-d[1]; y<y1-d[1]; y++ ) {
+    if( Y.first[y]<a ) a = Y.first[y];
+    if( Y.first[y]+Y.cnt[y]>e ) e = Y.first[y]+Y.cnt[y];
+  }
+  t = (int*)calloc( size_t(e-a+1)*tw, sizeof(int) ); if( t==0 ) out_of_memory();
+  int* l = t+size_t(e-a)*tw;
+  for( y=a; y<e; y++ ) {
+    int* o = t+size_t(y-a)*tw;
+    if( sizeof(TS)==1 ) across( (const byte*)S.row(uint(y)), o, uint(dw), X, s1, fine ? -none : 0, fine ? none : 255 );
+    else across64( (const word*)S.row(uint(y)), o, uint(dw), X, s1, -none, none );
+  }
+  for( y=y0; y<y1; y++ ) {
+    const int *w = Y.w+size_t(y-d[1])*Y.wide, m = Y.cnt[y-d[1]], *p = t+size_t(Y.first[y-d[1]]-a)*tw;
+    if( (fine==0) && (sizeof(TS)==1) && (sizeof(TD)==1) ) down( p, tw, l, uint(dw), w, m, s2, 0, top );
+    else down64( p, tw, l, uint(dw), w, m, s2, top );
+    store_line( D.row(uint(y))+d[0], l, uint(dw) );
+  }
+  free(t);
+#else
+  sqword* c = (sqword*)malloc( (size_t(dw)+S.w)*sizeof(sqword) );
   if( c==0 ) out_of_memory();
   if( fine>=2 ) {
     int* q = (int*)malloc( S.w*sizeof(int) ); if( q==0 ) out_of_memory();
@@ -555,7 +836,7 @@ template <class TS, class TD> static void resize( const PlaneOf<TS>& S, PlaneOf<
         z = z<0 ? 0 : z>>s2; o[x] = TD( z>top ? top : z );
       }
     }
-    free(c); free(q); X.done(); Y.done();
+    free(c); free(q);
     return;
   }
   for( a=int(S.h),e=0,y=y0-d[1]; y<y1-d[1]; y++ ) {
@@ -589,16 +870,14 @@ template <class TS, class TD> static void resize( const PlaneOf<TS>& S, PlaneOf<
     }
     for( x=0; x<dw; x++ ) { sqword z = c[x]<0 ? 0 : c[x]>>s2; o[x] = TD( z>top ? top : z ); }
   }
-  free(c); free(t); X.done(); Y.done();
+  free(c); free(t);
+#endif
 }
 
 // Of the pixels in part b of S to 1/n of a pixel, without averaging.
 static void sample( const Plane& S, Plane& D, const int* b ) {
-  Weights X,Y; uint x,y;
-  X.init(); Y.init(); X.f_low = Y.f_low = 1;
-  X.make( FLT_POINT, b[0], b[2], D.w, S.w ); Y.make( FLT_POINT, b[1], b[3], D.h, S.h );
+  uint x,y; const Weights &X = Weights::get( FLT_POINT, b[0], b[2], D.w, S.w, FX, 1 ), &Y = Weights::get( FLT_POINT, b[1], b[3], D.h, S.h, FX, 1 );
   for( y=0; y<D.h; y++ ) { const byte* p = S.row(uint(Y.first[y])); byte* o = D.row(y); for( x=0; x<D.w; x++ ) o[x] = p[X.first[x]]; }
-  X.done(); Y.done();
 }
 
 //=============================================================================
@@ -721,7 +1000,7 @@ struct Predictor {
   // As jpegtran does: only whole MCUs are mirrored, the rest stays at its side.
   int* block( uint i, uint x, uint y ) { return p[i]+(size_t(y-at*B->c[i].v)*B->c[i].bw+x)*64; }
 
-  static int limit( int c ) { return c<-32768*PF1 ? -32768*PF1 : c>32767*PF1 ? 32767*PF1 : c; }
+  static int limit( sqword c ) { return c<-32768*PF1 ? -32768*PF1 : c>32767*PF1 ? 32767*PF1 : int(c); }
 
   uint coef( const Pipe& M, uint i, uint m0, uint m1 ) {
     const Comp &a = A->c[i], &b = B->c[i]; uint g = M.turn, x,y,k,u,v;
@@ -732,11 +1011,12 @@ struct Predictor {
     if( (ox<0) || (oy<0) || (uint(ox)%(8*amh)) || (uint(oy)%(8*amv)) ) return 0;
     ox = ox/int(8*amh)*int(ah); oy = oy/int(8*amv)*int(av);
     uint fw = aw/(8*amh)*ah, fh = al/(8*amv)*av;             // whole MCUs, in blocks
-    int sg[64], qq[64], qb[64];
+    int sg[64], qq[64], qb[64]; double qr[64]; (void)qr;
     for( k=0; k<64; k++ ) {
       u = k&7; v = k>>3;
       sg[k] = ((g&1) && (u&1)) != ((g&2) && (v&1)) ? -PF1 : PF1;
       qq[k] = a.q[g&4 ? u*8+v : k]; qb[k] = b.q[k] ? b.q[k] : 1;
+      qr[k] = double(qq[k]*sg[k])*(1+1.0/(sqword(1)<<40))/qb[k];         // (enough for a whole one to stay that)
     }
     for( y=m0*b.v; y<m1*b.v; y++ ) for( x=0; x<b.bw; x++ ) {
       int* o = block( i, x, y );
@@ -746,9 +1026,20 @@ struct Predictor {
       if( xx>=bw ) xx = bw-1;
       if( yy>=bh ) yy = bh-1;
       const short* s = a.p + (g&4 ? size_t(xx)*a.bw+yy : size_t(yy)*a.bw+xx)*64;
+#if F_AVX2
+      if( ((g&4)==0) && (mx || !(g&1)) && (my || !(g&2)) ) {
+        // The product has 38 bits, so not whole quotients are at least 2^-16 from that
+        for( k=0; k<64; k+=4 ) {
+          const D4 c = _mm256_mul_pd( _mm256_cvtepi32_pd( _mm_cvtepi16_epi32( _mm_loadl_epi64( (const __m128i*)(s+k) ) ) ), _mm256_loadu_pd( qr+k ) );
+          const __m128i v = _mm256_cvttpd_epi32( _mm256_max_pd( _mm256_set1_pd( -32768*PF1 ), _mm256_min_pd( _mm256_set1_pd( 32767*PF1 ), c ) ) );
+          _mm_storeu_si128( (__m128i*)(o+k), v );
+        }
+        continue;
+      }
+#endif
       for( k=0; k<64; k++ ) {
-        int c = s[g&4 ? (k&7)*8+(k>>3) : k];
-        c = qq[k]==qb[k] ? c*sg[k] : int( sqword(c)*qq[k]*sg[k]/qb[k] );
+        sqword c = s[g&4 ? (k&7)*8+(k>>3) : k];
+        c = qq[k]==qb[k] ? c*sg[k] : c*qq[k]*sg[k]/qb[k];
         if( !mx && (g&1) && (k&1) ) c = -c;
         if( !my && (g&2) && (k&8) ) c = -c;
         o[k] = limit( c );
@@ -866,7 +1157,7 @@ struct Predictor {
 
   // By a Map.  Its pixels are not rounded to 8 bits.
   void freely( const Pipe& M, uint m0, uint m1, uint comps ) {
-    uint i,j,w,h,y0,y1,nc,rx,ry,t = M.turn&4; int x,y,a,e,n; MapWeights X,Y; Fdct T; int *m,*o; const int* q;
+    uint i,j,w,h,y0,y1,nc,rx,ry,t = M.turn&4; int x,y,a,e; MapWeights X,Y; Fdct T; int *m,*o; const int* q;
     const Plane* src = S->get( M, comps ); uint ns = S->count( M );
     nc = B->nc<ns ? B->nc : ns;
     T.init( DCT_EXACT, B->c[0].q );
@@ -878,24 +1169,33 @@ struct Predictor {
       X.make( *M.map, 0, i>0, M.dst[0], w, rx, t ? c.v : c.h, t ? A->maxv : A->maxh, s.w );
       Y.make( *M.map, 1, i>0, M.dst[1], h, ry, t ? c.h : c.v, t ? A->maxh : A->maxv, s.h );
       for( a=int(s.h),e=0,j=y0; j<y1; j++ ) { if( Y.first[j]<a ) a = Y.first[j]; if( Y.first[j]+Y.cnt[j]>e ) e = Y.first[j]+Y.cnt[j]; }
-      const uint W = b.bw*8, H = (m1-m0)*b.v*8;
-      m = (int*)malloc( size_t(e-a)*w*sizeof(int) ); o = (int*)calloc( size_t(W)*H, sizeof(int) );
+      const uint W = b.bw*8, H = (m1-m0)*b.v*8, mw = up8( w );         // (W>=mw)
+      m = (int*)malloc( size_t(e-a)*mw*sizeof(int) ); o = (int*)calloc( size_t(W)*H, sizeof(int) );
       if( !m || !o ) out_of_memory();
+#if F_AVX2
+      for( y=a; y<e; y++ ) across( s.row(uint(y)), m+size_t(y-a)*mw, w, X, MWB-MFB, -0x7FFFFFFF, 0x7FFFFFFF );
+#else
+      int n;
       for( y=a; y<e; y++ ) for( x=0; x<int(w); x++ ) {
         const byte* p = s.row(uint(y))+X.first[x]; q = X.w+size_t(x)*X.wide; const int k = X.cnt[x];
         int v = 1<<(MWB-MFB-1);
         for( n=0; n<k; n++ ) v += int(p[n])*q[n];
-        m[size_t(y-a)*w+uint(x)] = shr( v, MWB-MFB );
+        m[size_t(y-a)*mw+uint(x)] = shr( v, MWB-MFB );
       }
+#endif
       const int black = i && (nc>=3) ? 128<<MFB : 0;
       const int c0 = int(uint(M.dst[0])/rx), c1 = int(cdiv( uint(M.dst[2]), rx )), r0 = int(uint(M.dst[1])/ry), r1 = int(cdiv( uint(M.dst[3]), ry ));
       for( j=y0; j<y1; j++ ) {
         int* v = o+size_t(j-m0*b.v*8)*W; q = Y.w+size_t(j)*Y.wide;
         if( (int(j)<r0) || (int(j)>=r1) ) for( x=0; x<int(w); x++ ) v[x] = black;
         else {
+#if F_AVX2
+          down( m+size_t(Y.first[j]-a)*mw, mw, v, w, q, Y.cnt[j], MWB, 0, 255<<MFB );
+#else
           for( x=0; x<int(w); x++ ) v[x] = 1<<(MWB-1);
-          for( n=0; n<Y.cnt[j]; n++ ) { const int* p = m+size_t(Y.first[j]+n-a)*w; const int k = q[n]; for( x=0; x<int(w); x++ ) v[x] += p[x]*k; }
+          for( n=0; n<Y.cnt[j]; n++ ) { const int* p = m+size_t(Y.first[j]+n-a)*mw; const int k = q[n]; for( x=0; x<int(w); x++ ) v[x] += p[x]*k; }
           for( x=0; x<int(w); x++ ) { v[x] = shr( v[x], MWB ); v[x] = v[x]<0 ? 0 : v[x]>(255<<MFB) ? 255<<MFB : v[x]; }
+#endif
           for( x=0; x<c0; x++ ) v[x] = black;
           for( x=c1; x<int(w); x++ ) v[x] = black;
         }

@@ -55,7 +55,7 @@ struct Finder {
 
   void init( const Frame& _A, Frame& _B ) {
     Plane Q; uint s;
-    A=&_A; B=&_B; a.init(); b.init(); tried = 0; all_best = 1e30; try_map.init(); real_map.init();
+    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init();
     memset( &P, 0, sizeof(P) );
     P.f_pad = pad_regular( *B );
     P.lw[0] = P.lw[1] = LW_DEF;
@@ -76,7 +76,7 @@ struct Finder {
     decode_plane( *B, 0, 8, Q ); b.make( Q ); Q.done();
     bars();
   }
-  void done( void ) { uint i; a.done(); b.done(); R.done(); SA.done(); try_map.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
+  void done( void ) { uint i; free( cells.v ); free( seen ); a.done(); b.done(); R.done(); SA.done(); try_map.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
 
   void classes( void ) {
     uint i,j,k,x,y; uint *s,*t; size_t n; const short* p;
@@ -101,12 +101,28 @@ struct Finder {
   }
   static int cmp_uint( const void* x, const void* y ) { uint a = *(const uint*)x, b = *(const uint*)y; return a<b ? -1 : a>b; }
 
+  // What was tried: the search often comes back to the same
+  struct Seen { Pipe M; uint comps; double c; } *seen; uint n_seen,m_seen;
+  double estimate( const Pipe& M ) {
+    uint i; double c;
+    tried++;
+    if( M.mode==PIX_FREE ) return estimate1( M );
+    for( i=n_seen; i-->0; ) if( (seen[i].comps==comps) && (memcmp( &seen[i].M, &M, sizeof(M) )==0) ) return seen[i].c;
+    c = estimate1( M );
+    if( n_seen==m_seen ) { m_seen = m_seen*2+256; seen = (Seen*)realloc( seen, m_seen*sizeof(Seen) ); if( seen==0 ) out_of_memory(); }
+    seen[n_seen].M = M; seen[n_seen].comps = comps; seen[n_seen++].c = c;
+    return c;
+  }
+
   // About how many bits the coefficients take: the entropy of what is off by d on
   // the average, for each frequency and class of blocks; with the prediction as it
   // is, or scaled to fit.
-  double estimate( const Pipe& M ) {
-    uint i,j,k,c,x,y; double t0=0,t1=0; static double rr[64],rv[64]; static uint d0[NCLS][64],d1[NCLS][64]; int g[64]; int v,m;
-    R.run( M, m0, comps ); tried++;
+  double estimate1( const Pipe& M ) {
+    uint i,j,k,c,x,y; double t0=0,t1=0; static double rr[64],rv[64]; static uint d0[NCLS][64],d1[NCLS][64]; int g[64];
+#if !F_AVX2
+    int v,m;
+#endif
+    R.run( M, m0, comps );
     for( i=0; i<B->nc; i++ ) {
       if( ((comps>>i)&1)==0 ) continue;
       const Comp& C = B->c[i]; const uint ok = R.ok[i];
@@ -115,17 +131,39 @@ struct Finder {
       if( ok ) for( j=0,y=m0*C.v; y<(m0+mn)*C.v; y++ ) for( x=0; x<C.bw; x++,j++ ) {
         if( cls[i][j]>=NCLS ) continue;
         const int* r = R.block( i, x, y ); const short* p = C.p+(size_t(y)*C.bw+x)*64;
+#if F_AVX2
+        const D4 pf = _mm256_set1_pd( PF1 );                 // (all whole numbers, and less than 2^53)
+        for( k=0; k<64; k+=4 ) {
+          const D4 e = _mm256_cvtepi32_pd( _mm_loadu_si128( (const __m128i*)(r+k) ) ), f = _mm256_cvtepi32_pd( _mm_cvtepi16_epi32( _mm_loadl_epi64( (const __m128i*)(p+k) ) ) );
+          _mm256_storeu_pd( rr+k, _mm256_add_pd( _mm256_loadu_pd( rr+k ), _mm256_mul_pd( e, e ) ) );
+          _mm256_storeu_pd( rv+k, _mm256_add_pd( _mm256_loadu_pd( rv+k ), _mm256_mul_pd( _mm256_mul_pd( e, f ), pf ) ) );
+        }
+#else
         for( k=0; k<64; k++ ) { double e = r[k]; rr[k] += e*e; rv[k] += e*p[k]*PF1; }
+#endif
       }
       for( k=0; k<64; k++ ) { double e = rv[k]/rr[k]; g[k] = int( (e<0 ? 0 : e>4 ? 4 : e)*4096 ); }
       for( j=0,y=m0*C.v; y<(m0+mn)*C.v; y++ ) for( x=0; x<C.bw; x++,j++ ) {
         if( (c=cls[i][j])>=NCLS ) continue;
         const int* r = R.block( i, x, y ); const short* p = C.p+(size_t(y)*C.bw+x)*64;
+#if F_AVX2
+        const I8 half = _mm256_set1_epi64x( sqword(1)<<(PF+11) );
+        for( k=0; k<64; k+=8 ) {
+          const V8 v = V8( _mm256_cvtepi16_epi32( _mm_loadu_si128( (const __m128i*)(p+k) ) ) ), m = ok ? V8( ld( r+k ) ) : V8( _mm256_setzero_si256() );
+          const V8 e = v-((m*2+V8( _mm256_sign_epi32( _mm256_set1_epi32( 1 ), I8(m) ) )+int(PF1))>>(PF+1));
+          st( d0[c]+k, _mm256_add_epi32( ld( d0[c]+k ), _mm256_abs_epi32( I8(e) ) ) );
+          const I8 h = ld( g+k ), a = _mm256_srli_epi64( _mm256_add_epi64( _mm256_mul_epi32( I8(m), h ), half ), PF+12 );
+          const I8 b = _mm256_srli_epi64( _mm256_add_epi64( _mm256_mul_epi32( _mm256_srli_epi64( I8(m), 32 ), _mm256_srli_epi64( h, 32 ) ), half ), PF+12 );
+          const I8 f = _mm256_blend_epi32( a, _mm256_slli_epi64( b, 32 ), 0xAA );         // the low halves, which is all there is
+          st( d1[c]+k, _mm256_add_epi32( ld( d1[c]+k ), _mm256_abs_epi32( _mm256_sub_epi32( I8(v), f ) ) ) );
+        }
+#else
         for( k=0; k<64; k++ ) {
           m = ok ? r[k] : 0; v = p[k];
           d0[c][k] += uint( absi( v-shr( m*2+(m>0)-(m<0)+PF1, PF+1 ) ) );
           d1[c][k] += uint( absi( v-int( (sqword(m)*g[k]+(1<<(PF+11)))>>(PF+12) ) ) );
         }
+#endif
       }
       for( c=0; c<NCLS; c++ ) for( k=0; k<64; k++ ) { t0 += entropy( n_cls[i][c], d0[c][k] ); t1 += entropy( n_cls[i][c], d1[c][k] ); }
     }
@@ -166,11 +204,17 @@ struct Finder {
 
   // How well part q of A turned by g fits part d of B, compared as nx*ny
   // pixels: the correlation.
-  double fit( uint g, const Rect& q, const Rect& d, uint nx, uint ny ) const {
+  struct Cells { Rect d; uint nx,ny; double* v; } cells;    // B's pixels, as they were last time
+  double fit( uint g, const Rect& q, const Rect& d, uint nx, uint ny ) {
     double sa=0,sb=0,aa=0,bb=0,ab=0,u,v,x0,x1,y0,y1,t; uint x,y; double W=tw(g),H=th(g), n=double(nx)*ny;
     const double dx = (q.x1-q.x0)/nx, dy = (q.y1-q.y0)/ny, ex = (d.x1-d.x0)/nx, ey = (d.y1-d.y0)/ny;
+    if( (cells.v==0) || (cells.nx!=nx) || (cells.ny!=ny) || memcmp( &cells.d, &d, sizeof(d) ) ) {
+      free( cells.v ); cells.v = (double*)malloc( size_t(nx)*ny*sizeof(double) ); if( cells.v==0 ) out_of_memory();
+      cells.d = d; cells.nx = nx; cells.ny = ny;
+      for( y=0; y<ny; y++ ) for( x=0; x<nx; x++ ) cells.v[y*nx+x] = b.mean( d.x0+ex*x, d.y0+ey*y, d.x0+ex*(x+1), d.y0+ey*(y+1) );
+    }
     for( y=0; y<ny; y++ ) for( x=0; x<nx; x++ ) {
-      v = b.mean( d.x0+ex*x, d.y0+ey*y, d.x0+ex*(x+1), d.y0+ey*(y+1) );
+      v = cells.v[y*nx+x];
       x0 = q.x0+dx*x; x1 = x0+dx; y0 = q.y0+dy*y; y1 = y0+dy;
       if( g&1 ) { x0 = W-x0; x1 = W-x1; }
       if( g&2 ) { y0 = H-y0; y1 = H-y1; }
@@ -188,7 +232,7 @@ struct Finder {
   }
 
   // Move the sides of q as long as that helps, by step (of B's pixels) and less.
-  double refine( uint g, Rect& q, const Rect& d, uint n, double step, double end ) const {
+  double refine( uint g, Rect& q, const Rect& d, uint n, double step, double end ) {
     uint nx,ny,i,k,ok; Rect t; double c,m, kx = (q.x1-q.x0)/(d.x1-d.x0), ky = (q.y1-q.y0)/(d.y1-d.y0);
     grid( d, n, nx, ny );
     m = fit( g, q, d, nx, ny );
@@ -213,7 +257,7 @@ struct Finder {
   }
 
   // Not the same scale in both directions?
-  double stretched( uint g, Rect& q, const Rect& d ) const {
+  double stretched( uint g, Rect& q, const Rect& d ) {
     uint nx,ny; int i,j; Rect t, o = q; double c,m;
     grid( d, 48, nx, ny ); m = fit( g, q, d, nx, ny );
     for( i=-4; i<=4; i++ ) for( j=0; j<2; j++ ) {
@@ -870,11 +914,14 @@ struct Finder {
   }
 
   void widths( void ) {
-    Params Q; uint i; int j;
+    Params Q; uint i; int j; byte was[64][64];               // (a second time is no better)
+    #define TRY ((Q.lw[0]<64) && (Q.lw[1]<64) && (was[Q.lw[0]][Q.lw[1]]++==0) && judge( Q ))
+    memset( was, 0, sizeof(was) );                           // (not real's: freely() may have judged that otherwise)
     if( exact() && (real.f_fit==0) && (real.M.mode!=PIX_NONE) ) return;
     for( i=0; i<B->nc && i<2; i++ ) for( j=4; j; j/=2 ) {
-      Q = real; Q.lw[i] += uint(j); if( (Q.lw[i]<63) && judge( Q ) ) { j *= 2; continue; }
-      Q = real; if( Q.lw[i]>=uint(j) ) { Q.lw[i] -= uint(j); if( judge( Q ) ) j *= 2; }
+      Q = real; Q.lw[i] += uint(j); if( (Q.lw[i]<63) && TRY ) { j *= 2; continue; }
+      Q = real; if( Q.lw[i]>=uint(j) ) { Q.lw[i] -= uint(j); if( TRY ) j *= 2; }
     }
+    #undef TRY
   }
 };

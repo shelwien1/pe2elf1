@@ -36,25 +36,31 @@ struct Fit {
     double s, k[KN];                    // the filter
   } X[2];
   double *info[2];                      // how well each place is known
-  float  *R[2]; double least;           // 1/(mean square of what is left+least) in the block that L[i][l],x is in
+  // For each x of axis i what L[i] have there, W[i] floats, of which those beyond L[i].n are 0
+  uint   W[2];
+  float  *R[2]; double least;           // 1/(mean square of what is left+least) in the block that x,L[i][l] is in
+  float  *Y[2];                         // b there
+  float  *T[2];                         // a there, scaled in the other direction: N[i] of them
+  double *was[2];                       // and by what: the places, distance and filter of the other axis
   float  *E; int* c0; uint C;           // place(): the squares for each place and grid point from c0 on, C of them
-  float  *T[2];                         // a scaled in the other direction: L[i].n lines of N[i]
 
   void init( const Plane* _a, const Plane* _b, uint _np ) {
     uint i,j,m;
     np=_np; for( i=0; i<np; i++ ) { a[i]=_a[i]; b[i]=_b[i]; }
-    N[0]=a[0].w; N[1]=a[0].h; n[0]=b[0].w; n[1]=b[0].h; least = 64; E = 0; c0 = 0; C = 0;
+    N[0]=a[0].w; N[1]=a[0].h; n[0]=b[0].w; n[1]=b[0].h; least = 64; bzero( X ); E = 0; c0 = 0; C = 0;
     for( i=0; i<2; i++ ) {
       m = n[1-i]; L[i].init();
       uint z = m<LINES ? m : uint(LINES); for( j=0; j<z*np; j++ ) L[i].add( uint( (qword(j%z)*2+1)*m/(z*2) ) );
       z *= np;
       X[i].p = (double*)calloc( n[i], sizeof(double) ); X[i].at = (int*)calloc( n[i], sizeof(int) ); info[i] = (double*)calloc( n[i], sizeof(double) );
-      T[i] = (float*)malloc( size_t(z)*N[i]*sizeof(float) ); R[i] = (float*)malloc( size_t(z)*n[i]*sizeof(float) );
-      if( !X[i].p || !X[i].at || !info[i] || !T[i] || !R[i] ) out_of_memory();
-      for( size_t q=0; q<size_t(z)*n[i]; q++ ) R[i][q] = 0.01f;
+      W[i] = up8( z );
+      T[i] = (float*)calloc( size_t(W[i])*N[i], sizeof(float) ); R[i] = (float*)calloc( size_t(W[i])*n[i], sizeof(float) ); Y[i] = (float*)calloc( size_t(W[i])*n[i], sizeof(float) );
+      was[i] = (double*)calloc( m+1+KN, sizeof(double) );                                       // (there is no distance of 0)
+      if( !X[i].p || !X[i].at || !info[i] || !T[i] || !R[i] || !Y[i] || !was[i] ) out_of_memory();
+      for( j=0; j<n[i]; j++ ) { float *r = R[i]+size_t(j)*W[i], *y = Y[i]+size_t(j)*W[i]; for( m=0; m<z; m++ ) { r[m] = 0.01f; y[m] = float( target( i, m, j ) ); } }
     }
   }
-  void done( void ) { uint i; free(E); free(c0); for( i=0; i<2; i++ ) { L[i].done(); free( X[i].p ); free( X[i].at ); free( info[i] ); free( T[i] ); free( R[i] ); } }
+  void done( void ) { uint i; free(E); free(c0); for( i=0; i<2; i++ ) { L[i].done(); free( X[i].p ); free( X[i].at ); free( info[i] ); free( T[i] ); free( R[i] ); free( Y[i] ); free( was[i] ); } }
 
   static double tri( const double* k, double t ) {           // t in knots
     t += KH+1; if( (t<=0) || (t>=KN+1) ) return 0;
@@ -75,20 +81,38 @@ struct Fit {
     for( j=0; j<int(m); j++ ) w[j] = float( w[j]/sum );
     return m;
   }
-  float* buffer( void ) const { float* w = (float*)malloc( (size_t( (KH+1)*2*(X[0].s>X[1].s ? X[0].s : X[1].s) )+4)*sizeof(float) ); if( w==0 ) out_of_memory(); return w; }
+  uint most_weights( void ) const { return up8( uint( (KH+1)*2*(X[0].s>X[1].s ? X[0].s : X[1].s) )+4 ); }
+  float* buffer( uint k=1 ) const { float* w = (float*)malloc( size_t(most_weights())*k*sizeof(float) ); if( w==0 ) out_of_memory(); return w; }
 
   // A scaled along the other axis than i.
   void side( uint i ) {
-    uint l,j,m,x; int f; float* w = buffer(); const uint o = 1-i;
-    for( l=0; l<L[i].n; l++ ) {
-      const Plane& A = plane( a, i, l );
-      float* t = T[i]+size_t(l)*N[i]; m = weights( o, X[o].p[L[i].p[l]], f, w );
-      if( i==0 ) {
-        memset( t, 0, N[0]*sizeof(float) );
-        for( j=0; j<m; j++ ) { const byte* s = A.row(uint(f)+j); const float v = w[j]; if( v!=0 ) for( x=0; x<N[0]; x++ ) t[x] += v*s[x]; }
-      } else for( x=0; x<N[1]; x++ ) { const byte* s = A.row(x)+f; float v = 0; for( j=0; j<m; j++ ) v += w[j]*s[j]; t[x] = v; }
+    const Axis& o1 = X[1-i]; const uint n1 = n[1-i]; double* z = was[i];
+    if( (z[n1]==o1.s) && (memcmp( z, o1.p, n1*sizeof(double) )==0) && (memcmp( z+n1+1, o1.k, sizeof(o1.k) )==0) ) return;
+    memcpy( z, o1.p, n1*sizeof(double) ); z[n1] = o1.s; memcpy( z+n1+1, o1.k, sizeof(o1.k) );
+    uint l,j,m,x; int f; const uint nl = uint(L[i].n), w1 = W[i], most = most_weights();
+    float *w = buffer( nl ), *t = 0; uint* at = (uint*)malloc( size_t(nl)*2*sizeof(uint) ); if( at==0 ) out_of_memory();
+    for( l=0; l<nl; l++ ) {                                  // what each line is made of
+      float* v = w+size_t(l)*most; m = weights( 1-i, o1.p[L[i].p[l]], f, v ); at[l*2] = uint(f); at[l*2+1] = m;
+      for( ; m&7; m++ ) v[m] = 0;
     }
-    free(w);
+    if( i==0 ) {
+      enum { PART = 64 };                                    // so many pixels of all lines at a time
+      t = (float*)malloc( size_t(PART)*8*sizeof(float) ); if( t==0 ) out_of_memory();
+      for( x=0; x<N[0]; x+=PART ) {
+        const uint k = N[0]-x<PART ? N[0]-x : uint(PART);
+        for( l=0; l<nl; l+=8 ) {
+          for( j=0; j<8; j++ ) {
+            if( l+j>=nl ) { memset( t+j*PART, 0, PART*sizeof(float) ); continue; }
+            const Plane& A = plane( a, 0, l+j ); combine( t+j*PART, A.row(at[(l+j)*2])+x, A.w, w+size_t(l+j)*most, at[(l+j)*2+1], up8( k ) );
+          }
+          to_columns( T[0]+size_t(x)*w1+l, w1, t, PART, k );
+        }
+      }
+    } else for( x=0; x<N[1]; x++ ) {
+      float* s = T[1]+size_t(x)*w1; const byte* o[NP]; for( j=0; j<np; j++ ) o[j] = a[j].row(x);
+      for( l=0; l<nl; l++ ) s[l] = dot( w+size_t(l)*most, o[l*np/nl]+at[l*2], up8( at[l*2+1] ) );
+    }
+    free(w); free(at); free(t);
   }
   const Plane& plane( const Plane* p, uint i, uint l ) const { return p[l*np/uint(L[i].n)]; }
   double target( uint i, uint l, uint x ) const { const uint y = L[i].p[l]; const Plane& B = plane( b, i, l ); return i ? B.row(x)[y] : B.row(y)[x]; }
@@ -104,38 +128,43 @@ struct Fit {
     solve( X[0].k ); memcpy( X[1].k, X[0].k, sizeof(X[1].k) ); X[1].s = X[0].s;
   }
   void normal( uint i ) {
-    Axis& X_ = X[i]; uint x,l,j,k,m; int q; const double s = X_.s; const uint nl = uint(L[i].n);
-    const int sup = int( ceil( (KH+1)*s ) ); double old[KN], norm;
+    enum { PART = 128, PAIRS = M*(M+1)/2+M };                 // so many lines at a time, which fit into the L1 cache with all M+1 rows
+    Axis& X_ = X[i]; uint x,j,k,l,m; int q; const double s = X_.s; const uint w1 = W[i];
+    const int sup = int( ceil( (KH+1)*s ) ), taps = 2*sup+2; double old[KN], norm;
     memcpy( old, X_.k, sizeof(old) );
-    float *F = (float*)malloc( size_t(M+2)*nl*sizeof(float) ), *sw = F+size_t(M+1)*nl; if( F==0 ) out_of_memory();      // what each point of it gives, 1, and what there is
+    // For each point of it, which pixels it is for and how much
+    const uint most = 2*uint( ceil( s ) )+3; uint cnt[KN];
+    const float** tp = (const float**)malloc( size_t(KN)*most*sizeof(float*) ); float *tw = (float*)malloc( (size_t(KN)*most+w1)*sizeof(float) ), *sw = tw+size_t(KN)*most;
+    static float F[(M+1)*PART], Z[PAIRS*8]; static double S[PAIRS*8];                 // what each point gives, 1, and what there is; and their products
+    if( !tp || !tw ) out_of_memory();
+    memset( S, 0, sizeof(S) );
     const uint every = (n[i]+319)/320;                       // enough for so few unknowns
     for( x=every/2; x<n[i]; x+=every ) {
-      const double p = X_.p[x]; const int f = int( floor(p) )-sup, taps = 2*sup+2;
+      const double p = X_.p[x]; const int f = int( floor(p) )-sup;
       for( norm=0,q=0; q<taps; q++ ) norm += tri( old, (f+q-p)/s );
       norm = norm>1e-6 ? 1/norm : 1;
-      memset( F, 0, size_t(KN)*nl*sizeof(float) );
+      memset( cnt, 0, sizeof(cnt) );
       for( q=0; q<taps; q++ ) {
         const double g = (f+q-p)/s+KH; const int e = int( floor(g) );       // it is between these two
-        const float *t = T[i]+(f+q<0 ? 0 : f+q>=int(N[i]) ? int(N[i])-1 : f+q);
+        const float *t = T[i]+size_t(f+q<0 ? 0 : f+q>=int(N[i]) ? int(N[i])-1 : f+q)*w1;
         for( k=0; k<2; k++ ) {
-          if( (e+int(k)<0) || (e+int(k)>=KN) ) continue;
-          const float v = float( (k ? g-e : 1-g+e)*norm ); float* o = F+size_t(e+int(k))*nl; const size_t w = N[i];
-          for( l=0; l<nl; l++ ) o[l] += t[l*w]*v;
+          const int z = e+int(k); if( (z<0) || (z>=KN) || (cnt[z]>=most) ) continue;
+          const size_t o = size_t(z)*most+cnt[z]++; tp[o] = t; tw[o] = float( (k ? g-e : 1-g+e)*norm );
         }
       }
-      for( l=0; l<nl; l++ ) F[size_t(M)*nl+l] = float( target( i, l, x ) );
-      for( l=0; l<nl; l++ ) F[size_t(KN)*nl+l] = 30;
-      for( l=0; l<nl; l++ ) sw[l] = sqrtf( R[i][size_t(l)*n[i]+x] );
-      for( j=0; j<=M; j++ ) { float* u = F+size_t(j)*nl; for( l=0; l<nl; l++ ) u[l] *= sw[l]; }
-      for( j=0; j<M; j++ ) for( k=j; k<=M; k++ ) {
-        const float *u = F+size_t(j)*nl, *v = F+size_t(k)*nl; float z[8] = {0,0,0,0,0,0,0,0}; double y = 0;
-        for( l=0; l+8<=nl; l+=8 ) for( m=0; m<8; m++ ) z[m] += u[l+m]*v[l+m];
-        for( ; l<nl; l++ ) y += u[l]*v[l];
-        for( m=0; m<8; m++ ) y += z[m];
-        G[j][k] += y;
+      roots( sw, R[i]+size_t(x)*w1, w1 );
+      memset( Z, 0, sizeof(Z) );
+      for( l=0; l<w1; l+=PART ) {
+        const uint nl = w1-l<PART ? w1-l : uint(PART);
+        for( k=0; k<KN; k++ ) combine( F+k*PART, tp+size_t(k)*most, l, tw+size_t(k)*most, cnt[k], sw+l, nl );
+        for( j=0; j<nl; j++ ) F[KN*PART+j] = 30*sw[l+j];
+        scale_to( F+M*PART, Y[i]+size_t(x)*w1+l, sw+l, nl );
+        gram( F, PART, M+1, Z, nl );
       }
+      add_lanes( S, Z, PAIRS*8 );
     }
-    free(F);
+    for( l=0,j=0; j<M; j++ ) for( k=j; k<=M; k++,l+=8 ) for( m=0; m<8; m++ ) G[j][k] += S[l+m];
+    free(tp); free(tw);
   }
   void solve( double* r ) {
     uint j,k,m; double norm;
@@ -156,23 +185,16 @@ struct Fit {
   // where they would be without a grid.
   double bits[2],left[2];               // that the steps take, and what is left does, about
   void place( uint i, double win, double* off ) {
-    Axis& x = X[i]; int j,f,g0,g1; uint q,l,m,c; const uint nl = uint(L[i].n), nx = n[i];
-    const int W = int( win/x.pitch+0.5 )>1 ? int( win/x.pitch+0.5 ) : 1;
-    C = uint(2*W+1); free(E); free(c0);
+    Axis& x = X[i]; int j,f,g0,g1; uint q,l,m,c; const uint nl = uint(L[i].n), w1 = W[i], nx = n[i];
+    const int H = int( win/x.pitch+0.5 )>1 ? int( win/x.pitch+0.5 ) : 1;
+    C = uint(2*H+1); free(E); free(c0);
     float* w = buffer(); c0 = (int*)malloc( nx*sizeof(int) );
-    for( g0=1<<30,g1=-(1<<30),q=0; q<nx; q++ ) { c0[q] = int( floor( (x.p[q]-x.from)/x.pitch+0.5 ) )-W; if( c0[q]<g0 ) g0 = c0[q]; if( c0[q]+int(C)>g1 ) g1 = c0[q]+int(C); }
-    E = (float*)malloc( size_t(nx)*C*sizeof(float) ); float *D = (float*)malloc( size_t(nx)*C*sizeof(float) ), *U = (float*)malloc( size_t(nl)*sizeof(float)*size_t(g1-g0) );
+    for( g0=1<<30,g1=-(1<<30),q=0; q<nx; q++ ) { c0[q] = int( floor( (x.p[q]-x.from)/x.pitch+0.5 ) )-H; if( c0[q]<g0 ) g0 = c0[q]; if( c0[q]+int(C)>g1 ) g1 = c0[q]+int(C); }
+    E = (float*)malloc( size_t(nx)*C*sizeof(float) ); float *D = (float*)malloc( size_t(nx)*C*sizeof(float) ), *U = (float*)malloc( size_t(w1)*sizeof(float)*size_t(g1-g0) );
     short* from = (short*)malloc( size_t(nx)*C*sizeof(short) );
     if( !w || !c0 || !E || !D || !U || !from ) out_of_memory();
-    for( j=g0; j<g1; j++ ) {
-      float* u = U+size_t(j-g0)*nl; m = weights( i, x.from+x.pitch*j, f, w );
-      for( l=0; l<nl; l++ ) { const float* t = T[i]+size_t(l)*N[i]+f; float v = 0; for( q=0; q<m; q++ ) v += w[q]*t[q]; u[l] = v; }
-    }
-    float *y = (float*)malloc( nl*2*sizeof(float) ), *v = y+nl; if( y==0 ) out_of_memory();
-    for( q=0; q<nx; q++ ) {
-      for( l=0; l<nl; l++ ) { y[l] = float( target( i, l, q ) ); v[l] = R[i][size_t(l)*nx+q]; }
-      for( c=0; c<C; c++ ) { const float* u = U+size_t(c0[q]+int(c)-g0)*nl; float e = 0; for( l=0; l<nl; l++ ) { const float d = u[l]-y[l]; e += d*d*v[l]; } E[size_t(q)*C+c] = e; }
-    }
+    for( j=g0; j<g1; j++ ) { m = weights( i, x.from+x.pitch*j, f, w ); combine( U+size_t(j-g0)*w1, T[i]+size_t(f)*w1, w1, w, m, w1 ); }
+    for( q=0; q<nx; q++ ) distances( E+size_t(q)*C, U+size_t(c0[q]-g0)*w1, w1, C, Y[i]+size_t(q)*w1, R[i]+size_t(q)*w1, w1 );
     // What steps cost, by how they were
     enum { NS = 1024 }; static double h[NS]; double z=0; const double mid = double(x.at[nx-1]-x.at[0])/(nx-1);
     for( j=0; j<NS; j++ ) h[j] = 0.3*exp( -fabs( j-mid )*1.5 )+1e-4;
@@ -182,10 +204,12 @@ struct Fit {
     // How much of a square is a bit?  Not all of what is left is seen after B's quantisation.
     const double scale = double(n[1-i])*np/nl*0.5*1.44;
     for( c=0; c<C; c++ ) D[c] = float( E[c]*scale );
-    for( q=1; q<nx; q++ ) for( c=0; c<C; c++ ) {
-      double best = 1e30; uint bi = 0; const int d = c0[q]+int(c)-c0[q-1];
-      for( l=0; l<C; l++ ) { j = d-int(l); if( (j<0) || (j>=NS) ) continue; const double e = D[size_t(q-1)*C+l]+h[j]; if( e<best ) { best = e; bi = l; } }
-      from[size_t(q)*C+c] = short(bi); D[size_t(q)*C+c] = float( best+E[size_t(q)*C+c]*scale );
+    double *hh = (double*)malloc( (size_t(C)*5+16)*sizeof(double) ), *dd = hh+size_t(C)*2+4, *bb = dd+C+4; int* bi = (int*)(bb+C+4); if( hh==0 ) out_of_memory();
+    for( q=1; q<nx; q++ ) {
+      for( l=0; l<C*2+4; l++ ) { j = c0[q]-c0[q-1]-int(C-1)+int(l); hh[l] = (j<0) || (j>=NS) ? 1e30 : h[j]; }
+      for( c=0; c<C; c++ ) dd[c] = D[size_t(q-1)*C+c];
+      least_step( bb, bi, dd, hh, C );
+      for( c=0; c<C; c++ ) { from[size_t(q)*C+c] = short(bi[c]); D[size_t(q)*C+c] = float( bb[c]+E[size_t(q)*C+c]*scale ); }
     }
     for( c=0,l=1; l<C; l++ ) if( D[size_t(nx-1)*C+l]<D[size_t(nx-1)*C+c] ) c = l;
     for( q=nx; q-->0; ) {
@@ -196,7 +220,7 @@ struct Fit {
       if( q ) c = uint( from[size_t(q)*C+c] );
     }
     for( bits[i]=0,q=1; q<nx; q++ ) { j = x.at[q]-x.at[q-1]; bits[i] += (j>=0) && (j<NS) ? h[j] : 12; }
-    free(w); free(y); free(D); free(U); free(from);
+    free(w); free(hh); free(D); free(U); free(from);
     x.line = x.even = 0;
   }
 
@@ -213,7 +237,7 @@ struct Fit {
       for( j=-10; j<=10; j++ ) for( ph=-16; ph<=16; ph++ ) {
         const double nn = n0+j*du*(g ? 0.1 : 1), c = p0+ph/(g ? 256.0 : 16.0)-nn*mid;     // floor( nn*q+c )
         double e = 0;
-        for( q=0; q<nx; q++ ) { o = int( floor( nn*q+c ) )-c0[q]; e += E[size_t(q)*C+uint( o<0 ? 0 : o>=int(C) ? int(C)-1 : o )]; }
+        for( q=0; (q<nx) && ((q&15) || (e<best)); q++ ) { o = int( floor( nn*q+c ) )-c0[q]; e += E[size_t(q)*C+uint( o<0 ? 0 : o>=int(C) ? int(C)-1 : o )]; }
         if( e<best ) { best = e; bn = nn; bf = int( floor( c ) ); bp = c-bf; }
       }
     }
@@ -228,18 +252,14 @@ struct Fit {
   uint grids( uint i, const double* p, double lo, double hi, double* pitch, uint most ) const {
     uint q,l,k,m,c=0; const double span = fabs( p[n[i]-1]-p[0] )+1, df = 0.2/span, f0 = 1/hi; double mw=0;
     m = uint( (1/lo-f0)/df )+1; if( m>60000 ) m = 60000;
-    const uint nx = n[i];
-    double *r = (double*)malloc( (m+nx*5)*sizeof(double) ), *w = r+m, *cr = w+nx, *ci = cr+nx, *dr = ci+nx, *di = dr+nx; if( r==0 ) out_of_memory();
+    const uint nx = (n[i]+3)&~3u;
+    double *r = (double*)calloc( m+nx*5, sizeof(double) ), *w = r+m, *cr = w+nx, *ci = cr+nx, *dr = ci+nx, *di = dr+nx; if( r==0 ) out_of_memory();
     for( q=0; q<n[i]; q++ ) mw += info[i][q];
     mw = mw/n[i]+1e-9;
     for( q=0; q<n[i]; q++ ) w[q] = info[i][q]>mw ? 1 : info[i][q]/mw;
     const double tau = 2*3.14159265358979;
-    for( q=0; q<nx; q++ ) { cr[q] = w[q]*cos( tau*f0*p[q] ); ci[q] = w[q]*sin( tau*f0*p[q] ); dr[q] = cos( tau*df*p[q] ); di[q] = sin( tau*df*p[q] ); }
-    for( l=0; l<m; l++ ) {
-      double re=0,im=0;
-      for( q=0; q<nx; q++ ) { const double x = cr[q], y = ci[q]; re += x; im += y; cr[q] = x*dr[q]-y*di[q]; ci[q] = x*di[q]+y*dr[q]; }
-      r[l] = re*re+im*im;
-    }
+    for( q=0; q<n[i]; q++ ) { cr[q] = w[q]*cos( tau*f0*p[q] ); ci[q] = w[q]*sin( tau*f0*p[q] ); dr[q] = cos( tau*df*p[q] ); di[q] = sin( tau*df*p[q] ); }
+    for( l=0; l<m; l++ ) r[l] = turn_all( cr, ci, dr, di, nx );
     for( ; c<most; c++ ) {
       for( k=0,l=1; l<m; l++ ) if( r[l]>r[k] ) k = l;
       if( r[k]<=0 ) break;
@@ -266,22 +286,21 @@ struct Fit {
   // What is left for the places as they are, by blocks of 8x8: about how many bits
   // that takes; and if f_set how much that is, for next time.
   void measure( uint i, uint f_set=0 ) {
-    uint l,q,j,m,z; int f; float* w = buffer(); double s=0; const uint nl = uint(L[i].n), nx = n[i];
+    uint l,q,m,z; int f; double s=0; const uint nl = uint(L[i].n), w1 = W[i], nx = n[i];
     const uint bh = 8*((n[1-i]+LINES*8-1)/(LINES*8)), nb = (nx+7)/8, mb = (n[1-i]+bh-1)/bh*np;       // blocks, in the direction of x and in the other
-    double* e = (double*)calloc( size_t(nb)*mb*2, sizeof(double) ); if( e==0 ) out_of_memory();
-    #define BLOCK(l) (size_t(L[i].p[l]/bh+l*np/nl*(mb/np))*nb)
+    float *w = buffer(), *t = (float*)malloc( size_t(w1)*2*sizeof(float) ); uint* at = (uint*)(t+w1);        // t: what is left; at: the row of blocks
+    double* e = (double*)calloc( size_t(nb)*mb*2, sizeof(double) ); if( !e || !t ) out_of_memory();
+    for( l=0; l<nl; l++ ) at[l] = L[i].p[l]/bh+l*np/nl*(mb/np);
+    #define BLOCK(l) (size_t(at[l])*nb)
     for( q=0; q<nx; q++ ) {
       m = weights( i, X[i].p[q], f, w );
-      for( l=0; l<nl; l++ ) {
-        const float* t = T[i]+size_t(l)*N[i]+f; float v = 0;
-        for( j=0; j<m; j++ ) v += w[j]*t[j];
-        v -= float( target( i, l, q ) ); const size_t o = (BLOCK(l)+q/8)*2; e[o] += v*v; e[o+1]++;
-      }
+      const float* y = Y[i]+size_t(q)*w1; combine( t, T[i]+size_t(f)*w1, w1, w, m, w1 );
+      for( l=0; l<nl; l++ ) { const float v = t[l]-y[l]; const size_t o = (BLOCK(l)+q/8)*2; e[o] += v*v; e[o+1]++; }
     }
     for( z=0; z<nb*mb; z++ ) if( e[z*2+1]>0 ) { s += e[z*2+1]*log2( e[z*2]/e[z*2+1]+least ); e[z*2] = 1/(e[z*2]/e[z*2+1]+least); }
-    if( f_set ) for( l=0; l<nl; l++ ) for( q=0; q<nx; q++ ) R[i][size_t(l)*nx+q] = float( e[(BLOCK(l)+q/8)*2] );
+    if( f_set ) for( q=0; q<nx; q++ ) for( l=0; l<nl; l++ ) R[i][size_t(q)*w1+l] = float( e[(BLOCK(l)+q/8)*2] );
     #undef BLOCK
-    left[i] = (s-log2( least )*nl*nx)*0.5*double(n[1-i])*np/nl; free(w); free(e);
+    left[i] = (s-log2( least )*nl*nx)*0.5*double(n[1-i])*np/nl; free(w); free(t); free(e);
   }
 
   // The line at*pitch+from that is nearest to p.

@@ -445,9 +445,9 @@ static uint read_sos( Frame& F, const Tables& T, const byte* s, uint l, Scan& S 
   return 1;
 }
 
-static uint nbits( uint v ) { uint n=0; while( v ) { v>>=1; n++; } return n; }
+static uint nbits( uint v ) { return v ? 32-uint(__builtin_clz(v)) : 0; }
 static int  absi( int x ) { return x<0 ? -x : x; }
-static int  shr( int x, uint n ) { return x>=0 ? x>>n : -((-x-1)>>n)-1; }
+static int  shr( int x, uint n ) { return x>>n; }                    // (rounds down)
 
 // The coder of one scan's entropy-coded data, any kind of it.  One of these is
 // set: BitIn or QMcoder to decode, BitOut or QMcoder to encode, freq to count
