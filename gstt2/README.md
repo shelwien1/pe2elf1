@@ -382,7 +382,7 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   epochs (12,393 launches), 308.1 at W = 128 (1,274), 295.9 at W = 32
   (513), 87.0 on the short epochs; `bk_upd` 77.7, `bk_apl` 53.5. A full
   epoch takes about 427 µs, so 20 MB/s needs about 1.5 s less. The race,
-  µs a full epoch at W = 128, 64 and 32:
+  µs a full epoch with its updates at W = 128, 64 and 32:
 
   | lanes | W = 128 | 64 | 32 | W = 32's cap |
   |---|---|---|---|---|
@@ -391,10 +391,27 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   | 548 | 338 | 275 | 340 | none |
   | 256 (KP = 48) | 202 | 238 | 297 | none |
 
-  From 548 lanes up, `bk_code`'s time grows about in proportion to the
-  lanes (about 0.45 µs a lane at W = 64), so the GPU is out of issue
-  slots: what counts is the instructions of all warps, not those of a
-  lane's longest path. With the updates launched in parts
+  *Lanes run in waves.* `GSTT2_CL_PROF=1` counts 26,200 clocks a byte of a
+  lane at W = 128 and 39,300 (548 lanes) to 46,900 (812) at W = 64. With
+  the 1,850 MHz that both imply, 17.5 µs a launch, and the measured
+  updates, these numbers give the race's lines if an SM holds 4 lanes at
+  W = 128 and 10 at W = 64, and the rest run as another wave:
+
+  | lanes | W = 128, model | measured | W = 64, model | measured |
+  |---|---|---|---|---|
+  | 548 | 332 | 338 | 274 | 275 |
+  | 812 | 480 | 478 | 344 | 342 |
+  | 1,018 | 620 | 597 | 493 | 506 |
+
+  and 294 µs for `bk_code` at W = 64 over all segments (295 measured). A
+  lane at W = 64 takes about 22,100 clocks a byte plus 2,500 for each lane
+  of its SM: most of it is latency, so a wave of 2 lanes an SM takes
+  nearly as long as one of 10. 82 SMs hold 820 lanes at once, and 20 of
+  enwik8's 29 segments have 840 to 1,018. The kernel's machine code is
+  about as long as the simulator's static count (2,920 instructions at
+  W = 64), so an SM issues about one instruction a clock.
+
+  With the updates launched in parts
   (`GSTT2_CL_SPLIT=1`, 7.37 s): `bk_upd`'s slots 57.6 µs, its final maps
   27.7; `bk_apl`'s slots 40.6, its maps 1–2 15.5; each other part about
   5 µs, mostly the launch's own cost. The slots' random lines are most of
@@ -413,16 +430,27 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   - *Launch labels*: `-v` times the short epochs apart (`bk_code, ramp`).
     `GSTT2_CL_SPLIT=1` launches each part of `bk_upd` and `bk_apl` on its
     own on full epochs, so that `-v` times the parts.
-- **What the present kernels change**, not measured on a GPU: when every
-  weight of the network's products fits a byte, they are stored by bytes
-  and multiplied with `dp4a`, 4 products an instruction instead of 2, with
-  half the loads. A trained network's weights are far smaller than a byte
-  allows (on enwik8's first segment at most 81, book1 26, wcc386 58),
-  since the size penalty keeps them small. `-v` says "by bytes" for such
-  a kernel; with a weight beyond a byte the kernel stays as it was. Also,
-  the offsets of the work-items' loops are unsigned, so their remainder
-  by W is an and (a signed one takes 5 instructions). In the simulator,
-  on an epoch of enwik8 at 128 lanes, all warps take a byte:
+- **What the present kernels change**, not measured on a GPU:
+  - *One wave.* At W = 64 the register cap follows from the lanes an SM has
+    to hold: 96 for 9 or 10, 80 for 11 or 12, 72 for more. (An SM's four
+    parts have 512 registers each for a warp's 32 items.) ptxas 12.9 gets
+    there on clang's PTX with 12, 52 and 84 B of loads from spills in the
+    code. The model above gives 234 µs for `bk_code` instead of 294 if
+    the spills cost nothing. The race times the cap of 128 as well.
+  - *Bytes.* When the weights of the network's products fit a byte, they are
+    stored by bytes and multiplied with `dp4a`, 4 products an instruction
+    instead of 2, with half the loads. A trained network's weights are far
+    smaller than a byte allows (on enwik8's first segment at most 92,
+    book1 26, wcc386 58), since the size penalty keeps them small. Only the
+    gate has had one or two beyond it (277 on 1 MB of enwik8), so the high
+    bytes of its row are apart, and used if there are any. `-v` says "by
+    bytes" for such a kernel; with any other weight beyond a byte the
+    kernel stays as it was.
+  - *Unsigned offsets* for the work-items' loops: their remainder by W is
+    an and (a signed one takes 5 instructions).
+
+  In the simulator, on an epoch of enwik8 at 128 lanes, all warps take a
+  byte:
 
   | W | before | bytes | and unsigned offsets |
   |---|---|---|---|
@@ -431,17 +459,19 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
 
   (The simulator used to count a remainder or a quotient by a constant as
   a division, about 22 instructions: the counts above this one are about
-  330 too high a byte at W = 64.)
+  380 too high a byte at W = 64, 150 at W = 32.)
 - **The race of the widths.** With fewer work-items a lane takes longer over
   a byte, but an SM holds more lanes: its 65536 registers fit 4 lanes of
-  128 items or 8 of 64 at a cap of 128 (`-cl-nv-maxrregcount`), and at
-  W = 32 the cap is set so that all lanes fit. What is best depends on the
-  number of lanes and on the GPU. What a lane codes to does not depend on
-  its width, so once a run has coded 8 MB, gstt2 times 128, 64 and 32 on
-  the next long segment's own full epochs (two heats of 8 epochs each,
-  from the first full epoch) and keeps the fastest for segments of the
-  same shape and about as many lanes. `-v` prints the three times.
-  `GSTT2_CL_W` sets a width and turns the race off.
+  128 items at a cap of 128 (`-cl-nv-maxrregcount`), more with fewer items
+  or registers. What is best depends on the lanes an SM has to hold and on
+  the GPU. What a lane codes to does not depend on it, so once a run has
+  coded 8 MB, gstt2 times the likely ways on the next long segment's own
+  full epochs (two heats of 8 epochs each, from the first full epoch) and
+  keeps the fastest for segments of the same shape with as many lanes an
+  SM. On NVIDIA these are W = 128 and 64 for up to 4 lanes an SM, and for
+  more W = 64 at the cap that fits them all, W = 64 at 128, and W = 32;
+  elsewhere the three widths. The first is what runs before a race. `-v`
+  prints the times. `GSTT2_CL_W` sets a width and turns the race off.
 - **Registers.** A work-item's constants (its contexts, products and their
   addresses) are computed again each half byte instead of held through the
   epoch (`GSTT2_CL_OPT=-DHOLD` holds them; no faster on the 3090). ptxas
@@ -453,7 +483,8 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   prints the clocks a lane spends on a byte in each phase: the byte's
   fields and matches, the slot loads, the node inputs, the first layer,
   the second layer with the network's output, the coder's bits, and the
-  updates.
+  updates. For the last full epoch it prints how many lanes an SM ran at
+  once, how long a lane took, and the clock.
 - `-b 16` halves the epochs. It costs 0.37% on book1 and 0.9% on wcc386
   and f05_200.bmp (bank alone).
 - **Safety net.**
@@ -501,13 +532,13 @@ Nothing is read back except the loss, once per epoch:
   the bank, and with fewer than 32 lanes). `GSTT2_CL_LB` sets the trainer's lanes per
   work-group (1 on a GPU, up to 4 on a CPU). `GSTT2_CL_BV` turns on the
   GPU's blocked loads on another device. `GSTT2_CL_REGS` sets NVIDIA's
-  register cap for the bank (128 from W = 64 up; at 32, what fits all lanes,
-  at least 128; 0: none). `GSTT2_CL_SPLIT=1` launches the update kernels'
+  register cap for the bank (without it, the race's; 0: none). `GSTT2_CL_SPLIT=1` launches the update kernels'
   parts one by one (above). `GSTT2_CL_W8=0` keeps the network's weights
   16-bit. `-v`
   and `gstt2 l -v` print the options the bank's build took (the cap,
   `-DASM=…` when `dp2a` built, `-DWIDE` when the 16-byte loads did,
-  `-DPROF`). `GSTT2_CL_OPT` adds build options to the bank's kernels
+  `-DPROF`) and a hash of the kernels' source, which tells the versions
+  apart in a log. `GSTT2_CL_OPT` adds build options to the bank's kernels
   (`-cl-opt-disable` let oclgrind run them). `GSTT2_CL_PROF=1`: the bank's
   phase clocks, above. `-v` also prints the time to close the device and
   the time from `main`'s start.

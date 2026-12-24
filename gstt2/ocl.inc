@@ -163,6 +163,7 @@ struct OclDev {
   cl_command_queue q = 0;
   size_t maxwg = 0;
   cl_uint cu = 0;                               // compute units
+  bool nvopt = false;                           // NVIDIA's compiler options (the register cap)
   cl_ulong maxbuf = 0, gmem = 0;
   cl_device_type type = 0;
   std::string name;
@@ -210,6 +211,7 @@ struct OclDev {
     p_clGetDeviceInfo(dev, CL_DEVICE_TYPE, sizeof(type), &type, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof(maxbuf), &maxbuf, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(cu), &cu, 0);
+    nvopt = OclDevStr(dev, CL_DEVICE_EXTENSIONS).find("cl_nv_compiler_options")!=std::string::npos;
     p_clGetDeviceInfo(dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(gmem), &gmem, 0);
     open_s = wall()-t0;
     name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
