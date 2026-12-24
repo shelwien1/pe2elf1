@@ -240,6 +240,15 @@ struct OclDev {
     return p;
   }
 
+  // a built program's log (with -cl-nv-verbose: NVIDIA's register use)
+  std::string Log(cl_program p) {
+    size_t n = 0;
+    if( !p || p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, 0, 0, &n)!=CL_SUCCESS || n<2 ) return "";
+    std::string log(n, 0);
+    p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, n, &log[0], 0);
+    return log;
+  }
+
   // a kernel that can run work-groups of ls
   cl_kernel Kernel(cl_program p, const char* name, size_t ls) {
     if( !ok || !p ) return 0;

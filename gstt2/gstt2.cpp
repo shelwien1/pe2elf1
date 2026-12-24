@@ -669,12 +669,15 @@ static void Report(char cmd, double secs) {
   if( g_ocl && g_ocl->ok ) g_ocl->Report(stderr);
 }
 
+// gstt2 l -v: the kernels built on a device
+static void ListKernels(OclDev* d, FILE* f) { BankCl::ListKernels(d, f); NetClListKernels(d, f); }
+
 int main(int argc, char** argv) {
 #if defined(__SSE3__)
   _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
   _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 #endif
-  if( argc>=2 && !strcmp(argv[1], "l") ) { OclList(stdout, argc>2 && !strcmp(argv[2], "-v") ? NetClListKernels : 0); return 0; }
+  if( argc>=2 && !strcmp(argv[1], "l") ) { OclList(stdout, argc>2 && !strcmp(argv[2], "-v") ? ListKernels : 0); return 0; }
   if( argc<3 || strlen(argv[1])!=1 ) Usage();
   std::set_new_handler([] { die("out of memory"); });
   const char cmd = argv[1][0];

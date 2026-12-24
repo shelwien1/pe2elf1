@@ -676,9 +676,9 @@ struct BankCl {
     return (D.type&CL_DEVICE_TYPE_GPU) ? 128 : 0;
   }
   static int Stride(int K) { return MixInputs(K)<=48 ? 48 : 80; }
-  bool Build(int w, int kp, int h, int e) {
-    if( kc && W==w && KP==kp && H==h && E==e ) return true;
-    Drop();
+  // the program for W = w, KP = kp and a network of h, e; nv: NVIDIA's
+  // options (dp2a; verbose: its register use in the log)
+  static cl_program Program(OclDev& D, int w, int kp, int h, int e, bool verbose = false) {
     std::string src = kBankClSrc, o = "-cl-std=CL1.2";
     const size_t p = src.find("SHARED_CODE");
     src.replace(p, 11, kBankShared);
@@ -694,10 +694,17 @@ struct BankCl {
     for( int k = 0; k<F_N; k++ ) def(fn[k], k);
     // NVIDIA's products of 16 with 8 bits, on the devices that have them; the
     // compilers differ in the keyword they take
-    const bool nv = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS).find("cl_nv_")!=std::string::npos;
+    const std::string ext = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS);
+    const bool nv = ext.find("cl_nv_")!=std::string::npos;
+    if( verbose && ext.find("cl_nv_compiler_options")!=std::string::npos ) o += " -cl-nv-verbose";
     cl_program pr = nv ? D.Program(src, o+" -DDP2A=asm", true) : 0;
     if( nv && !pr ) pr = D.Program(src, o+" -DDP2A=__asm__", true);
-    if( !pr ) pr = D.Program(src, o);
+    return pr ? pr : D.Program(src, o);
+  }
+  bool Build(int w, int kp, int h, int e) {
+    if( kc && W==w && KP==kp && H==h && E==e ) return true;
+    Drop();
+    cl_program pr = Program(D, w, kp, h, e);
     kc = D.Kernel(pr, "bk_code", size_t(w)); ku = D.Kernel(pr, "bk_upd", 0); kz = D.Kernel(pr, "bk_zero", 0); ki = D.Kernel(pr, "bk_init", 0);
     if( !D.ok ) return false;
     W = w; KP = kp; H = h; E = e;
@@ -860,6 +867,36 @@ struct BankCl {
     run_s = wall()-t0;
     return D.ok;
   }
+  // gstt2 l -v: the bank's kernels as a segment of up to 22 contexts with
+  // the default network gets them, and what each gets of the device
+  static void ListKernels(OclDev* D, FILE* f) {
+    const int w = Width(*D) ? Width(*D) : 128;
+    cl_program pr = Program(*D, w, 48, 64, 32, true);
+    if( !pr ) { fprintf(f, "        bank kernels       do not build here\n"); return; }
+    fprintf(f, "        bank (%d work-items a lane%s):\n", w, Width(*D) ? "" : "; the host runs the bank on this device");
+    for( const char* nm : {"bk_code", "bk_upd", "bk_init", "bk_zero"} ) {
+      cl_int e = CL_SUCCESS;
+      cl_kernel k = p_clCreateKernel(pr, nm, &e);
+      if( e!=CL_SUCCESS ) { fprintf(f, "          %-11s %s\n", nm, OclErr(e)); continue; }
+      size_t wg = 0;
+      cl_ulong lm = 0, pm = 0;
+      p_clGetKernelWorkGroupInfo(k, D->dev, CL_KERNEL_WORK_GROUP_SIZE, sizeof(wg), &wg, 0);
+      p_clGetKernelWorkGroupInfo(k, D->dev, CL_KERNEL_LOCAL_MEM_SIZE, sizeof(lm), &lm, 0);
+      p_clGetKernelWorkGroupInfo(k, D->dev, CL_KERNEL_PRIVATE_MEM_SIZE, sizeof(pm), &pm, 0);
+      fprintf(f, "          %-11s work-groups up to %zu, local %llu B, private %llu B\n", nm, wg, (unsigned long long)lm, (unsigned long long)pm);
+      p_clReleaseKernel(k);
+    }
+    // NVIDIA's verbose log: registers and spills by kernel
+    const std::string log = D->Log(pr);
+    for( size_t a = 0; a<log.size(); ) {
+      size_t z = log.find('\n', a);
+      if( z==std::string::npos ) z = log.size();
+      const std::string ln = log.substr(a, z-a);
+      if( ln.find("ptxas")!=std::string::npos && (ln.find("registers")!=std::string::npos || ln.find("Compiling")!=std::string::npos || ln.find("spill")!=std::string::npos) )
+        fprintf(f, "          %s\n", ln.c_str());
+      a = z+1;
+    }
+  }
   static int CtxUses2(const BankCfg& c) {
     for( byte k : c.ctx ) { const BCtx x = ParseCtx(k); for( int j = 0; j<3; j++ ) if( x.f[j]==F_I && x.m[j]>>16 ) return 1; }
     return 0;
@@ -878,6 +915,7 @@ static BankCl* DevBank() {
 
 struct BankCl {
   double run_s = 0;
+  static void ListKernels(OclDev*, FILE*) {}
   bool Run(int, const BankCfg&, byte*, uint, const Tree&, const NetInt*, uint, const byte*, const std::vector<uint>&, std::vector<std::vector<byte>>*, short*, double*) { return false; }
 };
 static std::unique_ptr<BankCl> g_bankcl;

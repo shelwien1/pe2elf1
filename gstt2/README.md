@@ -259,8 +259,11 @@ How the kernel was fitted to a GPU, with no GPU here to time it:
 - **Bit-exact.** `tools/clbank.cpp` runs the host bank and the device bank
   on the same input and compares cost, every coded bit's st, the code and
   the decoded bytes. They were identical on Intel's CPU runtime at
-  W = 1, 7, 64, 128 and 256, on PoCL at W = 1 and 16, and under oclgrind's
-  race checker. The cases covered: with and without a network,
+  W = 1, 7, 64, 128 and 256, on PoCL at W = 1, 8 and 16, and under
+  oclgrind at W = 16 (race checker) and 32 (memory checker). PoCL 5.0's
+  default work-group method crashes in `bk_code` from W = 32 up. With
+  `POCL_WORK_GROUP_METHOD=cbs`, W = 32 and 128 are identical too. A CPU
+  device does not run the bank unless `GSTT2_CL_W` is set. The cases covered: with and without a network,
   h/e = 32/16, 64/32 and 96/48, up to 27 contexts, records, B = 2, 4, 8
   and 16, and 32 to 1000 lanes.
 - **Instruction counts.** A warp-level simulator ran the kernel's NVIDIA IR
@@ -321,8 +324,10 @@ Nothing is read back except the loss, once per epoch:
   way, so archives made with `-d` decode on the host.
 - **Failures.** If the device fails at any point, gstt2 prints the error and
   trains on the host from the start.
-- **`gstt2 l -v`** builds the trainer's kernels on each device and prints
-  their work-group limits and their local and private memory.
+- **`gstt2 l -v`** builds the bank's and the trainer's kernels on each
+  device and prints their work-group limits and their local and private
+  memory. On NVIDIA it also prints the bank kernels' register use and
+  spills from the compiler's log (`-cl-nv-verbose`).
 - **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
   lane (64, 128 or 256; it also lets a CPU device run the bank, and with
   fewer than 32 lanes). `GSTT2_CL_LB` sets the trainer's lanes per
