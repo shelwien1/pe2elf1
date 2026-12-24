@@ -108,6 +108,82 @@ struct Gate {
     unlock();
     return ok;
   }
+  // the count now (where it may have grown since: at least this)
+  int64_t now() {
+    lock();
+    const int64_t v = n;
+    unlock();
+    return v;
+  }
+};
+
+// A ring of records one thread writes and another reads in the order
+// written (JModel: a plane's decisions, compressing, handed to the thread
+// that codes them). A record is 8-byte aligned, at most a quarter of the
+// ring, and never wraps: where one would not fit before the ring's end, a
+// pad (a record of kind 0 to the end) goes first. The writer's put() its
+// room (waiting for it), the record written there, then made the reader's
+// by give() (or give_some(): once an eighth of the ring is written; each
+// wakes the reader); the reader's take() the next record (waiting for
+// one), what it took before freed (done(): once it waits, or has taken an
+// eighth of the ring; each wakes the writer). A halt (either side's error)
+// stops both waits: put() and take() null.
+struct Ring {
+  Gate fill, room;  // fill.n: the bytes given; room.n: the bytes freed
+  uint8_t* buf;
+  int64_t cap;            // a power of 2
+  int64_t wr, given, seen;  // the writer's: the bytes written, given, last known freed
+  int64_t rd, freed, left;  // the reader's: the bytes taken, freed, last known given
+  void open(uint8_t* b, int64_t c) {
+    fill.open(), room.open();
+    buf = b, cap = c, wr = given = seen = rd = freed = left = 0;
+  }
+  void close() { fill.close(), room.close(); }
+  void halt() { fill.halt(), room.halt(); }
+  // the writer's: room for a record of n bytes (8 | n), its first 4 bytes
+  // its length, its fifth its kind (not 0); null after a halt
+  uint8_t* put(uint32_t n) {
+    int64_t off = wr & (cap - 1);
+    const int64_t pad = off + n > cap ? cap - off : 0;
+    if (wr + pad + n - seen > cap) {
+      give();
+      // (a quarter of the ring free at least, so that a wait is rare)
+      if (!room.wait(wr + pad + n - cap + cap / 4)) return nullptr;
+      seen = room.now();
+    }
+    if (pad) {
+      const uint32_t m = (uint32_t)pad;  // (below a quarter of the ring)
+      memcpy(buf + off, &m, 4), buf[off + 4] = 0;
+      wr += pad, off = 0;
+    }
+    uint8_t* p = buf + off;
+    memcpy(p, &n, 4);
+    wr += n;
+    return p;
+  }
+  // what was written the reader's: now, or once an eighth of the ring
+  void give() { fill.raise(given = wr); }
+  void give_some() {
+    if (wr - given >= cap / 8) give();
+  }
+  // the reader's: the next record (pads skipped; what it took before, done
+  // with, freed now and then), null after a halt
+  const uint8_t* take() {
+    for (;;) {
+      if (rd == left) {
+        done();
+        if (!fill.wait(rd + 1)) return nullptr;
+        left = fill.now();
+      } else if (rd - freed >= cap / 8)
+        done();
+      const uint8_t* p = buf + (rd & (cap - 1));
+      uint32_t n;
+      memcpy(&n, p, 4);
+      rd += n;
+      if (p[4]) return p;
+    }
+  }
+  void done() { room.raise(freed = rd); }
 };
 
 }  // namespace pjpg_fw

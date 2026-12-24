@@ -1550,6 +1550,24 @@ struct JModel : Model<f_DEC, LV> {
   const int* halt_;
   int bw_prec_, bw_keep_, bw_err_;
   char bw_why_[256];
+  // (compressing) a plane's decisions coded by a thread of their own as
+  // code_block() hands them over (pp_start()): the ring they go by, the
+  // thread, its buffer, the error it ended with, if any
+  Ring pr_;
+  Thread pt_;
+  bool pp_on_;
+  u8* pp_buf_;
+  int pp_err_;
+  char pp_why_[256];
+  // (code_block()'s, handing over) the stage of the -v counts it would
+  // have set, and the next value's extras (pp_value(): xf PX_*, the
+  // match's state, the rest)
+  u8 pp_st_, pq_xf_, pq_mb_;
+  struct PpExt {
+    u32* hf;  // the histogram the value takes (jv_fam's hf), and adds to once coded
+    i32 hpc, mcv;  // a DC's prediction (jv_fam's hpc); the match's candidate value
+    u32 hbin, pad_;  // what it adds (jh_add(), jh_addb())
+  } pq_;
 
   void Init() {
     M::Init();
@@ -1598,6 +1616,7 @@ struct JModel : Model<f_DEC, LV> {
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
+    pp_on_ = false, pp_buf_ = nullptr, pp_err_ = 0, pp_why_[0] = 0, pp_st_ = 0, pq_xf_ = 0, pq_mb_ = 0, pq_ = {};
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
     tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, ks_v112_ = true, kb_v103_ = true, ll_v105_ = true, ll_v106_ = true, ll_v107_ = true;
     for (int c = 0; c < 4; c++) mvpx[c] = nullptr, mvtag[c] = nullptr, mvrow[c] = nullptr, scl[c].Init();
@@ -2125,6 +2144,11 @@ struct JModel : Model<f_DEC, LV> {
     const u32 p1 = ((u32)c[0] + c[1]) >> 1;
     const u32 f = q_clamp<u32>((65536 - p1) >> 1, 64, 32704);
     uint bb = (uint)b;
+    if (ENC && pp_on_) {  // (its coding the coding thread's, pp_bit())
+      pp_bit(f, (int)bb);
+      mt_learn(c, (int)bb);
+      return (int)bb;
+    }
     auto* r = this->rco_;
     if (!f_DEC && r->tc_verbose) {
       const u32 p12 = f >> 3;
@@ -3032,7 +3056,7 @@ struct JModel : Model<f_DEC, LV> {
       kbr_[bx] = 0;
       return false;
     }
-    this->stage(STG_MT);
+    cstage(STG_MT);
     this->rco_->tc_syms[STG_MT]++;
     int d = 0;
     for (int i = 1; i < 64; i++) d += kv[i] != 0;
@@ -3107,7 +3131,7 @@ struct JModel : Model<f_DEC, LV> {
     mtcp_ = false, mtbk_ = -1;
     // (-v: the offsets and this flag a stage of their own, "block copies",
     // a symbol a block; before, the stage of the block before's last)
-    this->stage(STG_MT);
+    cstage(STG_MT);
     const bool off = whole && mtpx_;
     if (off) mt_ibc(cur, bx, by, mtc_ != nullptr);
     this->rco_->tc_syms[STG_MT] += off;
@@ -5496,10 +5520,27 @@ struct JModel : Model<f_DEC, LV> {
     this->v_ac.dry = sq && vs_[0], this->v_ed.dry = sq && vs_[1], this->v_dc.dry = sq && vs_[2];
     this->v_ah.dry = (vt_ & 1) && !vs_[0], this->v_eh.dry = (vt_ & 2) && !vs_[1], this->v_dh.dry = (vt_ & 4) && !vs_[2];
     if (sq) vmeter(true);
+    // (compressing) the decisions coded by a thread of their own, where one
+    // is left (pp_start()), until the plane's end, the trial's counts read
+    // after the decisions before them are coded (pp_drain())
+    ErrTrap pt;
+    const bool pp = pp_start(c);
+    if (pp) {
+      if (setjmp(pt.jb)) {
+        pp_stop(true);
+        if (pt.code != 1 && err_trap_) err_jump(*err_trap_, pt.code);
+        err_raise_s(pt.why);
+      }
+      err_push(pt);
+    }
     for (int by = 0; by < P.h; by++) {
       if (halt_ && __atomic_load_n(halt_, __ATOMIC_ACQUIRE)) err_raise("stopped");
-      if (tr && by == tr / 2 && !vrd) vmeter(true);
+      if (tr && by == tr / 2 && !vrd) {
+        if (pp) pp_drain();
+        vmeter(true);
+      }
       if (tr && by == tr) {
+        if (pp) pp_drain();
         bool kept;
         if (vrd) {
           for (int k = 0; k < 3; k++) vs_[k] = ve >> k & 1;
@@ -5520,19 +5561,24 @@ struct JModel : Model<f_DEC, LV> {
         vt_ = 0;
         this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
       }
-      this->v_ac.boost(nblocks, tcon_), this->v_ed.boost(nblocks, tcon_), this->v_dc.boost(nblocks, tcon_);
-      this->v_ah.boost(nblocks, tcon_), this->v_eh.boost(nblocks, tcon_), this->v_dh.boost(nblocks, tcon_);
-      this->f_nz.rise(nblocks, tcon_), this->f_ne.rise(nblocks, tcon_), this->f_sd.rise(nblocks, tcon_), this->f_ctl.rise(nblocks, tcon_);
+      if (pp)
+        pp_row(nblocks);
+      else
+        row_rates(nblocks);
       if (gate_ && c && !gate_->wait(q_min<i64>(pl[0].h, (i64)(by + 1) * P.sy))) err_raise("stopped");
       if (cbg_ && c > 1 && !cbg_->wait(pl[1].h == P.h ? q_min<i64>(pl[1].h, by + 1) : pl[1].h)) err_raise("stopped");
       if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
       if (P.prow) tmp_row(c, by);
-      for (int bx = 0; bx < P.w; bx++) mt_pre(c, bx, by), code_block(c, bx, by), mt_post(c, bx, by);
+      for (int bx = 0; bx < P.w; bx++) {
+        mt_pre(c, bx, by), code_block(c, bx, by), mt_post(c, bx, by);
+        if (pp) pr_.give_some();
+      }
       if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
       nblocks += (u64)P.w;
       if (gate_ && !c) gate_->raise(by + 1);
       if (crt_on_ && c == 1) crg_.raise(by + 1);
     }
+    if (pp) err_pop(pt), pp_stop(false);
     mt_close();
     if (sq) {
       if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost | this->v_ah.cost | this->v_eh.cost | this->v_dh.cost) {
@@ -6317,6 +6363,278 @@ struct JModel : Model<f_DEC, LV> {
     j_dir_pred(pq, pa, pr, pl_, lp, out);
     return true;
   }
+  // (compressing) a plane's decisions coded by a thread of their own:
+  // code_block() (its predictions, blends and contexts, which need only
+  // the values, all known) hands each decision over (pp_*()), and the
+  // thread codes it (pp_loop(): the families and the coder theirs alone
+  // until pp_stop()), in the same order, each family's state the same at
+  // each, so the archive the same (the coroutine's coder: its bytes past
+  // its buffer put aside until the plane's end, CoroIo::spill_on()). The
+  // match model's flags (mt_bit(): their counters code_block()'s, each bit
+  // handed over with its probability), the value coders' match inputs and
+  // histograms (each value's, PX_*; the histograms the thread's, a copied
+  // block's values added by PP_HADD) go with them. Not for a plane of
+  // fewer than kPpMin blocks, nor in the chroma states (whose threads
+  // would take what is left of thr_free's before the luma)
+  enum { PP_NZ = 1, PP_NE, PP_AC, PP_ED, PP_DC, PP_ROW, PP_BIT, PP_HADD, PP_END };
+  // a value's extras (a PpExt after its jvx): its histogram the families'
+  // (and a DC's prediction), the value added to it once coded (PX_ADDB:
+  // jh_addb()'s), the match model on or off (PX_MON: on, mcv and mb)
+  enum { PX_HF = 1, PX_ADD = 2, PX_ADDB = 4, PX_MT = 8, PX_MON = 16 };
+  struct PpHead {
+    u32 len;
+    u8 t, sel, mz, nx;  // kind; the sets (vpair()'s: vs_[k], and the trial's bit); may be zero; jvx after it
+    i32 v, p8, s8, mu8, err;
+    u8 xf, mb;  // a value's extras (PX_*), the match's state (jv_fam's mb)
+    u16 pad_;
+  };
+  static constexpr int64_t kPpRing = (int64_t)1 << 22;
+  static constexpr u64 kPpMin = 4096;  // a plane's blocks, at least
+  bool pp_start(int c) {
+#if defined(PJPG_DUMP) || defined(PJ_PRIOR_DUMP)
+    (void)c;
+    return false;
+#else
+    if (!ENC || this->cw_is_) return false;
+    if ((u64)pl[c].w * (u64)pl[c].h < kPpMin) return false;
+    pp_buf_ = (u8*)malloc((sz)kPpRing);
+    if (!pp_buf_) return false;
+    pr_.open(pp_buf_, kPpRing);
+    pp_err_ = 0, pp_why_[0] = 0, pp_st_ = (u8)this->rco_->tc_stage, pq_xf_ = 0;
+    // (a coder not in memory: its bytes past the coroutine's buffer put
+    // aside until the plane's end)
+    if (!this->rco_->memio) this->rco_->spill_on();
+    if (!pt_.start(pp_run, this, (sz)1 << 20)) {
+      this->rco_->spill = false;
+      pr_.close(), free(pp_buf_), pp_buf_ = nullptr;
+      return false;
+    }
+    return pp_on_ = true;
+#endif
+  }
+  // the thread stopped: its records all coded (abort: dropped), joined
+  void pp_stop(bool abort) {
+    if (!pp_on_) return;
+    pp_on_ = false;
+    if (!abort) {
+      if (u8* p = pr_.put(sizeof(PpHead))) {
+        PpHead h = {};
+        h.len = sizeof h, h.t = PP_END;
+        memcpy(p, &h, sizeof h);
+      }
+      pr_.give();
+    } else
+      pr_.halt();
+    pt_.join();
+    pr_.close(), free(pp_buf_), pp_buf_ = nullptr;
+    if (this->rco_->spill) this->rco_->spill_off(abort || pp_err_);
+    if (!abort && pp_err_) err_raise_s(pp_why_);
+  }
+  // every record so far coded (the families and the coder this thread's
+  // until the next)
+  void pp_drain() {
+    pr_.give();
+    if (!pr_.room.wait(pr_.wr)) pp_fail();
+  }
+  [[noreturn]] void pp_fail() {
+    pp_stop(true);
+    err_raise_s(pp_err_ ? pp_why_ : "internal: the coding thread stopped");
+  }
+  INLINE u8* pp_put(u32 n) {
+    u8* p = pr_.put(n);
+    if (!p) pp_fail();
+    return p;
+  }
+  // a count's decision: its contexts made here
+  template <class F, class D>
+  INLINE void pp_count(F& f, int t, const D& d, u32 v) {
+    u8* p = pp_put((u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u);
+    PpHead h = {};
+    h.len = (u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u, h.t = (u8)t, h.v = (i32)v;
+    memcpy(p, &h, sizeof h);
+    tcx X;
+    f.make(d, X);
+    memcpy(p + sizeof h, &X, sizeof X);
+  }
+  // a value's (vpair()'s, k its family pair): its contexts made here (X:
+  // made already)
+  template <class FA, class FH, class V>
+  INLINE void pp_value(const FA& a, const FH& h, int k, int t, const V& D, const jvx* X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
+    const int nx = (vt_ >> k & 1) ? 2 : 1;
+    const u32 xo = (u32)(sizeof(PpHead) + nx * sizeof(jvx)), n = (u32)(xo + (pq_xf_ ? sizeof(PpExt) : 0) + 7) & ~7u;
+    u8* p = pp_put(n);
+    PpHead e = {};
+    e.len = n, e.t = (u8)t, e.sel = (u8)(vs_[k] | (vt_ >> k & 1) << 1), e.mz = mz, e.nx = (u8)nx;
+    e.v = v, e.p8 = p8, e.s8 = s8, e.mu8 = mu8, e.err = err;
+    e.xf = pq_xf_, e.mb = pq_mb_;
+    memcpy(p, &e, sizeof e);
+    if (X)
+      memcpy(p + sizeof e, X, nx * sizeof(jvx));
+    else {
+      jvx Y[2];
+      vmake(a, h, k, D, Y);
+      memcpy(p + sizeof e, Y, nx * sizeof(jvx));
+    }
+    if (pq_xf_) memcpy(p + xo, &pq_, sizeof pq_), pq_xf_ = 0;
+  }
+  // (a value code_block() does not code: its block copied) its symbol
+  // counted (the -v counts, at st) and the value added to its histogram
+  void pp_hadd(int st, u32* hf, u32 bin, u8 xf) {
+    const u32 n = (u32)(sizeof(PpHead) + sizeof(PpExt) + 7) & ~7u;
+    u8* p = pp_put(n);
+    PpHead e = {};
+    e.len = n, e.t = PP_HADD, e.sel = (u8)st, e.xf = xf;
+    PpExt x = {};
+    x.hf = hf, x.hbin = bin;
+    memcpy(p, &e, sizeof e), memcpy(p + sizeof e, &x, sizeof x);
+  }
+  // (code_block()'s, before a value) its extras: the match model on or off
+  // (mt_on()'s), its histogram (and its prediction, a DC's) and what it adds
+  INLINE void pp_mt(i32 cv) {
+    pq_xf_ |= PX_MT;
+    if (mtc_) pq_xf_ |= PX_MON, pq_.mcv = cv, pq_mb_ = (u8)mt_state();
+  }
+  INLINE void pp_hf(u32* hf, i32 hpc, u32 bin, bool b) {
+    pq_xf_ |= PX_HF | PX_ADD | (b ? PX_ADDB : 0);
+    pq_.hf = hf, pq_.hpc = hpc, pq_.hbin = bin;
+  }
+  // (after it) a value not coded (its block copied: pp_value() not called)
+  // still counted and added to its histogram
+  INLINE void pp_vdone(bool copied, int st) {
+    if (copied) pp_hadd(st, pq_.hf, pq_.hbin, pq_xf_ & (PX_ADD | PX_ADDB));
+    pq_xf_ = 0;
+  }
+  // a bit of the match model's (mt_bit()): f its probability
+  void pp_bit(u32 f, int b) {
+    u8* p = pp_put(sizeof(PpHead));
+    PpHead e = {};
+    e.len = sizeof e, e.t = PP_BIT, e.sel = pp_st_, e.mz = (u8)b, e.v = (i32)f;
+    memcpy(p, &e, sizeof e);
+  }
+  void pp_row(u64 nb) {
+    u8* p = pp_put(sizeof(PpHead));
+    PpHead h = {};
+    h.len = sizeof h, h.t = PP_ROW, h.v = (i32)(u32)nb, h.p8 = (i32)(u32)(nb >> 32);
+    memcpy(p, &h, sizeof h);
+  }
+  // the rows' rates, at each row (code_plane())
+  void row_rates(u64 nb) {
+    this->v_ac.boost(nb, tcon_), this->v_ed.boost(nb, tcon_), this->v_dc.boost(nb, tcon_);
+    this->v_ah.boost(nb, tcon_), this->v_eh.boost(nb, tcon_), this->v_dh.boost(nb, tcon_);
+    this->f_nz.rise(nb, tcon_), this->f_ne.rise(nb, tcon_), this->f_sd.rise(nb, tcon_), this->f_ctl.rise(nb, tcon_);
+  }
+  static void* pp_run(void* a) {
+    ((JModel*)a)->pp_loop();
+    return nullptr;
+  }
+  // (the thread) each record coded as code_block() would have, its stage
+  // (the -v counts) as it would have set it
+  template <class FA, class FH>
+  static INLINE void pp_xon(FA& a, FH& h, const PpHead& e, const PpExt& x, bool dc) {
+    if (e.xf & PX_HF) {
+      a.hf = h.hf = x.hf;
+      if (dc) a.hpc = h.hpc = x.hpc;
+    }
+    if (e.xf & PX_MT) {
+      const bool on = e.xf & PX_MON;
+      a.mon = h.mon = on;
+      if (on) a.mcv = h.mcv = x.mcv, a.mb = h.mb = e.mb;
+    }
+  }
+  static INLINE void pp_xadd(const PpHead& e, const PpExt& x) {
+    if (!(e.xf & PX_ADD)) return;
+    if (e.xf & PX_ADDB)
+      jh_addb<JD_B>(x.hf, x.hbin);
+    else
+      jh_add(x.hf, x.hbin);
+  }
+  // a value: its extras first, its histogram's addition after
+  template <class FA, class FH>
+  INLINE void pp_vrec(FA& a, FH& h, int st, const PpHead& e, const u8* x, bool dc) {
+    alignas(16) jvx X[2];
+    memcpy(X, x, e.nx * sizeof(jvx));
+    PpExt q = {};
+    if (e.xf) memcpy(&q, x + e.nx * sizeof(jvx), sizeof q), pp_xon(a, h, e, q, dc);
+    this->stage(st), pp_vcode(a, h, e, X), this->rco_->tc_syms[st]++;
+    pp_xadd(e, q);
+  }
+  template <class FA, class FH>
+  INLINE void pp_vcode(FA& a, FH& h, const PpHead& e, const jvx* X) {
+    if (e.sel & 1) {
+      h.select(X[0]);
+      h.value(e.v, e.mz, e.p8, e.s8, e.mu8, e.err);
+      if (e.sel & 2) a.select(X[1]), a.value(e.v, e.mz, e.p8, e.s8, e.mu8, e.err);
+    } else {
+      a.select(X[0]);
+      a.value(e.v, e.mz, e.p8, e.s8, e.mu8, e.err);
+      if (e.sel & 2) h.select(X[1]), h.value(e.v, e.mz, e.p8, e.s8, e.mu8, e.err);
+    }
+  }
+  template <class F>
+  INLINE void pp_ccode(F& f, int nbits, int st, const PpHead& e, const u8* x) {
+    tcx X;
+    memcpy(&X, x, sizeof X);
+    this->stage(st);
+    f.select(X);
+    this->tree(f, nbits, e.v);
+    this->rco_->tc_syms[st]++;
+  }
+  void pp_loop() {
+    ErrTrap t;
+    if (setjmp(t.jb)) {
+      pp_err_ = 1;
+      memcpy(pp_why_, t.why, sizeof pp_why_);
+      pr_.halt();
+      return;
+    }
+    err_push(t);
+    for (;;) {
+      const u8* p = pr_.take();
+      if (!p) break;
+      PpHead e;
+      memcpy(&e, p, sizeof e);
+      const u8* x = p + sizeof e;
+      switch (e.t) {
+        case PP_NZ: pp_ccode(this->f_nz, 6, STG_NZ, e, x); break;
+        case PP_NE: pp_ccode(this->f_ne, 3, STG_NE, e, x); break;
+        case PP_AC: pp_vrec(this->v_ac, this->v_ah, STG_AC, e, x, false); break;
+        case PP_ED: pp_vrec(this->v_ed, this->v_eh, STG_ED, e, x, false); break;
+        case PP_DC: pp_vrec(this->v_dc, this->v_dh, STG_DC, e, x, true); break;
+        case PP_ROW: row_rates((u64)(u32)e.v | (u64)(u32)e.p8 << 32); break;
+        case PP_BIT: {  // (mt_bit()'s)
+          const u32 f = (u32)e.v;
+          uint bb = e.mz;
+          auto* r = this->rco_;
+          this->stage(e.sel);
+          if (r->tc_verbose) {
+            const u32 p12 = f >> 3;
+            r->tc_bits[r->tc_stage] += pj_cost12[bb ? 4096 - p12 : p12];
+          }
+          r->rc_Process(f, bb);
+          break;
+        }
+        case PP_HADD: {
+          PpExt q;
+          memcpy(&q, x, sizeof q);
+          this->rco_->tc_syms[e.sel]++;
+          pp_xadd(e, q);
+          break;
+        }
+        default:  // PP_END
+          pr_.done();
+          err_pop(t);
+          return;
+      }
+    }
+    err_pop(t);
+  }
+  // a stage of the -v counts: the coding thread's to set while it runs
+  INLINE void cstage(int st) {
+    if (ENC && pp_on_)
+      pp_st_ = (u8)st;
+    else
+      this->stage(st);
+  }
   void code_block(int ci, int bx, int by) {
     static const short zero[64] = {};
     JPlane& P = pl[ci];
@@ -6493,7 +6811,7 @@ struct JModel : Model<f_DEC, LV> {
     // ---- 1. the 7x7 count
     u32 nz77 = 0;
     if (ac_on) {
-      this->stage(STG_NZ);
+      cstage(STG_NZ);
       u32 pred = has_a && has_l ? (nz_a + nz_l + 1) / 2 : has_a ? nz_a : has_l ? nz_l : lnz;
       if (tm) {  // the kept block's count
         pred = 0;
@@ -6553,7 +6871,7 @@ struct JModel : Model<f_DEC, LV> {
       if (mtcp_ || (mf && mt_bit(mtf_[mx], ENC && nzt == mc)))
         nz77 = mc;
       else
-        nz77 = count(this->f_nz, D, 6, nzt);
+        nz77 = ENC && pp_on_ ? (pp_count(this->f_nz, PP_NZ, D, nzt), nzt) : count(this->f_nz, D, 6, nzt);
       if (nz77 > 49) nz77 = 49;
       if (mtc_ && !mf && !mtcp_) mt_learn(mtf_[mx], nz77 == mc);
       mt_res((i32)nz77, (i32)mc);
@@ -6591,7 +6909,7 @@ struct JModel : Model<f_DEC, LV> {
       return r < 13 ? 1 : r < 32 ? 2 : 3;
     };
     if (le) memset(le->in, 0, sizeof le->in);  // (those not coded: none)
-    if (left) this->stage(STG_AC);
+    if (left) cstage(STG_AC);
     // a value's context, from the block's state before it (left, rem, act,
     // run, last_nz, hs, vs, bsa, bsx; this block's values before it in cur
     // and T):
@@ -6696,18 +7014,25 @@ struct JModel : Model<f_DEC, LV> {
         const u32 sh = (n & 7) > (n >> 3) ? q_abs(sv) : 0, sw = (n & 7) < (n >> 3) ? q_abs(sv) : 0;
         actx(j + 1, sleft, rem - 1, sv ? act + q_abs(sv) : act, sv ? 0 : run + 1, sv ? q_abs(sv) : last_nz, hs + sh, vs + sw, sa, sx,
              ctx[cx ^ 1]);
-        vpre(this->v_ac, this->v_ah, 0, ctx[cx ^ 1].X);
+        if (!(ENC && pp_on_)) vpre(this->v_ac, this->v_ah, 0, ctx[cx ^ 1].X);
         ahead = true;
       }
       PJ_TR("L %d %d\n", j, pls);
       const int lsi = ucls * 49 + j;
-      if (vhon_) this->v_ac.hf = this->v_ah.hf = vh(ci, n);
+      const bool pq = ENC && pp_on_;
+      if (vhon_ && !pq) this->v_ac.hf = this->v_ah.hf = vh(ci, n);
       i32 mcv = 0;  // (version 86: the candidate's, where the plane takes the match model)
-      if (mth_) mcv = mtc_ ? mtc_[n] : 0, mt_on(this->v_ac, this->v_ah, mcv);
-      i32 val = mtcp_ ? (i32)cur[n] : vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
+      if (mth_) mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ac, this->v_ah, mcv);
+      if (pq && vhon_) pp_hf(vh(ci, n), 0, q_abs((i32)cur[n]) < 255 ? q_abs((i32)cur[n]) : 255, false);
+      i32 val = mtcp_ ? (i32)cur[n]
+                : pq  ? (pp_value(this->v_ac, this->v_ah, 0, PP_AC, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse), (i32)cur[n])
+                      : vpair_x(this->v_ac, this->v_ah, 0, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse);
       if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
-      if (vhon_) jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
-      this->rco_->tc_syms[STG_AC]++;
+      if (pq)
+        pp_vdone(mtcp_, STG_AC);
+      else if (vhon_)
+        jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
+      if (!pq) this->rco_->tc_syms[STG_AC]++;
       cur[n] = (short)val;
       j_ls_set(T, n, val, q[n]);
       LS[lsi].update(val * q[n]);
@@ -6835,7 +7160,7 @@ struct JModel : Model<f_DEC, LV> {
         for (int i = 1; i < 8; i++) nb_cnt += nb[idx(i)] != 0;
       u32 cnt = 0;
       if (ac_on) {
-        this->stage(STG_NE);
+        cstage(STG_NE);
         u32 ct = 0;
         if (ENC)
           for (int i = 1; i < 8; i++) ct += cur[idx(i)] != 0;
@@ -6879,7 +7204,7 @@ struct JModel : Model<f_DEC, LV> {
         if (mtcp_ || (mf && mt_bit(mtf_[mx], ENC && ct == mc)))
           cnt = mc;
         else
-          cnt = count(this->f_ne, D, 3, ct);
+          cnt = ENC && pp_on_ ? (pp_count(this->f_ne, PP_NE, D, ct), ct) : count(this->f_ne, D, 3, ct);
         if (mm && !mf) mt_learn(mtf_[mx], cnt == mc);
         mt_res((i32)cnt, (i32)mc);
         mt_sym(ci, (u32)(65 + edge) << 16 | cnt, !mtc_ || mc != cnt);
@@ -6888,7 +7213,7 @@ struct JModel : Model<f_DEC, LV> {
       u32 eleft = cnt;
       const u8* ea = has_a ? P.eerr[ra] : nullptr;
       const u8* el = has_l ? P.eerr[rl] : nullptr;
-      if (eleft) this->stage(STG_ED);
+      if (eleft) cstage(STG_ED);
       // (version 66, luma: 4 |v1| + 2 |v2| + 1 of the two values before on
       // this edge, 0 at its first; PJA's prevB, the exponent's context with
       // its prediction's bucket as here, 0.06 % on the tuning photographs)
@@ -6936,14 +7261,21 @@ struct JModel : Model<f_DEC, LV> {
         // the two's difference (as the coder's scale 12/64 of that sum
         // rather than 15/64)
         const i32 mu = (p6 + 3 * pbl) / 4, ev = (i32)(((i64)econf * 2 + q_abs(p6 - pbl)) * 2 / 5);
-        if (vhon_) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
+        const bool pq = ENC && pp_on_;
+        if (vhon_ && !pq) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
         i32 mcv = 0;
-        if (mth_) mcv = mtc_ ? mtc_[n] : 0, mt_on(this->v_ed, this->v_eh, mcv);
-        i32 val = mtcp_ ? (i32)cur[n] : vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
+        if (mth_) mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ed, this->v_eh, mcv);
+        if (pq && vhon_) pp_hf(vh(ci, n), 0, q_abs((i32)cur[n]) < 255 ? q_abs((i32)cur[n]) : 255, false);
+        i32 val = mtcp_ ? (i32)cur[n]
+                  : pq  ? (pp_value(this->v_ed, this->v_eh, 1, PP_ED, D, nullptr, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev), (i32)cur[n])
+                        : vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
         if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
-        if (vhon_) jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
+        if (pq)
+          pp_vdone(mtcp_, STG_ED);
+        else if (vhon_)
+          jh_add(vh(ci, n), q_abs(val) < 255 ? q_abs(val) : 255);
         pv12 = 4 * q_abs(val) + 2 * pv1 + 1, pv1 = q_abs(val);
-        this->rco_->tc_syms[STG_ED]++;
+        if (!pq) this->rco_->tc_syms[STG_ED]++;
         cur[n] = (short)val;
         if (val) eleft--, act += q_abs(val);
         if (bsc) bs_add(8 * val - pbl, bl[i].e);
@@ -7160,7 +7492,7 @@ struct JModel : Model<f_DEC, LV> {
     const u32 spread = dmed ? iqr >> 3 : mx >= mn ? (u32)((i64)mx - mn) >> 3 : 0;
     i32 dcv;
     if (dc_on) {
-      this->stage(STG_DC);
+      cstage(STG_DC);
       i32 rsa = has_a ? P.dcres[ra] : 0, rsl = has_l ? P.dcres[rl] : 0;
       u32 ctxr = q_mb(q_abs(rsa) + q_abs(rsl));
       u32 conf = q_mb((u32)(econf >> 5));
@@ -7188,15 +7520,25 @@ struct JModel : Model<f_DEC, LV> {
       i32 p8 = pdc - 8 * pred_dc;
       // (version 43: the centre the fit's prediction, where there is one)
       const i32 mu = dav[5] ? dp[5] - 8 * pred_dc : p8;
-      if (vhon_) {
+      const bool pq = ENC && pp_on_;
+      if (vhon_ && !pq) {
         this->v_dc.hf = this->v_dh.hf = vd(ci);
         this->v_dc.hpc = this->v_dh.hpc = pred_dc;
       }
-      if (mth_) mt_on(this->v_dc, this->v_dh, mtc_ ? (i32)mtc_[0] - pred_dc : 0);
-      i32 r = mtcp_ ? (i32)cur[0] - pred_dc : vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
-      this->rco_->tc_syms[STG_DC]++;
+      if (mth_) {
+        const i32 mcv = mtc_ ? (i32)mtc_[0] - pred_dc : 0;
+        pq ? pp_mt(mcv) : mt_on(this->v_dc, this->v_dh, mcv);
+      }
+      if (pq && vhon_) pp_hf(vd(ci), pred_dc, jd_bin(cur[0]), true);
+      i32 r = mtcp_ ? (i32)cur[0] - pred_dc
+              : pq  ? (pp_value(this->v_dc, this->v_dh, 2, PP_DC, D, nullptr, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf), (i32)cur[0] - pred_dc)
+                    : vpair(this->v_dc, this->v_dh, 2, D, (i32)cur[0] - pred_dc, true, p8, p8, mu, econf);
+      if (!pq) this->rco_->tc_syms[STG_DC]++;
       i32 v = pred_dc + r;
-      if (vhon_) jh_addb<JD_B>(vd(ci), jd_bin(v));
+      if (pq)
+        pp_vdone(mtcp_, STG_DC);
+      else if (vhon_)
+        jh_addb<JD_B>(vd(ci), jd_bin(v));
       P.dcres[rc] = (i16)q_clamp<i32>(r, -32767, 32767);
       i32 v8 = 8 * v;
       for (int j = 0; j < ndp; j++)

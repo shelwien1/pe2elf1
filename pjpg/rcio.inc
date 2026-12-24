@@ -52,6 +52,15 @@ struct CoroIo : Coroutine {
   bool memio;
   uint8_t* mem_b;
   size_t mem_n;  // (mem_b's room)
+  // (compressing) the bytes a plane's coding thread writes past the
+  // coroutine's output buffer, which it cannot yield to have written
+  // (spill_on(): JModel::pp_start()): into a buffer in memory (sp_b, of
+  // room sp_n), which grows as it fills, the full buffer's place kept
+  // (sp_beg, sp_end), until spill_off() writes them out
+  bool spill;
+  uint8_t* sp_b;
+  size_t sp_n;
+  byte *sp_beg, *sp_end;
 
   void io_init() {
     eof = false;
@@ -61,6 +70,7 @@ struct CoroIo : Coroutine {
     note[0] = 0;
     past = 0;
     memio = false, mem_b = nullptr, mem_n = 0;
+    spill = false, sp_b = nullptr, sp_n = 0, sp_beg = sp_end = nullptr;
   }
   // in memory: coding, into a buffer of its own; decoding, from the n bytes
   // at p (which stay the caller's)
@@ -78,6 +88,27 @@ struct CoroIo : Coroutine {
     uint8_t* b = mem_b;
     mem_b = nullptr, mem_n = 0, outptr = outbeg = outend = nullptr;
     return b;
+  }
+  void spill_on() { spill = true, sp_b = nullptr, sp_n = 0; }
+  NOINLINE void spill_grow() {
+    if (!sp_b) sp_beg = outbeg, sp_end = outend;
+    const size_t k = sp_b ? (size_t)(outptr - sp_b) : 0, n = sp_n ? 2 * sp_n : (size_t)1 << 16;
+    sp_b = (uint8_t*)mem_realloc(sp_b, n);
+    sp_n = n;
+    outbeg = sp_b, outptr = sp_b + k, outend = sp_b + n;
+  }
+  // (the coroutine's again) the bytes spilt written out; drop: dropped
+  // (after an error: the output is not to be used)
+  void spill_off(bool drop) {
+    spill = false;
+    uint8_t* b = sp_b;
+    if (!b) return;
+    const size_t k = (size_t)(outptr - b);
+    sp_b = nullptr;
+    outbeg = sp_beg, outptr = outend = sp_end;
+    n_out -= k;
+    if (!drop) write(b, k);
+    mem_free(b);
   }
   NOINLINE void mem_grow() {
     const size_t k = mem_len(), n = mem_n ? 2 * mem_n : (size_t)1 << 16;
@@ -164,6 +195,8 @@ struct CoroIo : Coroutine {
   void next_output() {
     if (memio)
       mem_grow();
+    else if (spill)
+      spill_grow();
     else
       wait(false);
   }

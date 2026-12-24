@@ -17,8 +17,10 @@ coded as archives of their own, in threads (on four CPUs, 3.3 times as fast; sin
 an image may take an earlier one of the segments before it as context, which its segment's
 decompression waits for), and a colour image's chroma is coded in a thread of its own beside
 its luma, since version 125 its Cb in one and its Cr in another (a 12.6 MP photograph in about
-two thirds of the time); with `-b` a large image's two halves are coded beside each other too
-(1.3 to 2 times as fast again on four CPUs, the archive 0.07 to 0.6 % larger).
+two thirds of the time), and compressing, a plane's decisions are coded in a thread beside the
+one that makes their contexts (two thirds of the time again, to the same archive); with `-b`
+a large image's two halves are coded beside each other too (1.3 to 2 times as fast again on
+four CPUs, the archive 0.07 to 0.6 % larger).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -1055,6 +1057,25 @@ the most, 2,231 bytes of 1.26 MB at most; 6 smaller), the 615 small files 3,824,
 Cb's state as before. Version 125 reads versions 100 to 124 too, as they were made; version
 124's refuses version 125's.
 
+After version 125 the compressor codes a plane's decisions in a thread beside the one that
+works out their contexts (bit-exact: the archive is the same, and the decompressor, which needs
+each value before the contexts of the next, is as it was). Compressing, every value is known,
+so `code_block()` makes each decision's predictions, blends and contexts and hands them over
+in a ring of 4 MB, and the second thread does the rest, the families' tables, mixers and APMs
+and the range coder, in the same order, each family's state at each decision as it was, so
+each probability is too; the match model's flags (their probabilities made in the first
+thread, which keeps their counters), its inputs to the value coders and the histograms of a
+plane saved again (version 83's, added to by the second thread) go over with them. It takes
+a thread where one is left (`-t N`) for a plane of 4,096 blocks or more, in the luma's state
+(the chroma's threads, started first, would take what is left before the luma's plane). On
+four CPUs `main.jpg` compresses in 1.54 s instead of 2.43, a 12.6 MP 4:2:0 photograph of
+quality 75 (`m75.jpg`) in 1.10 instead of 1.73, a gray one of quality 90 (`g90.jpg`) in 1.46
+instead of 2.21, A10 in 0.62 instead of 0.78, a 1280x853 photograph in 0.28 instead of 0.36;
+the 56 high-quality photographs in 69.8 s instead of 88.0 (0.57 to 0.95 of the time, but for
+one of quality 99 whose 42 values a block leave the second thread nearly all the work, the
+same time), for 1 to 9 % more CPU time and 4 to 5 MB more memory; with `-t 3` or fewer (no
+thread left beside the luma's, Cb's and Cr's), as before.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1311,7 +1332,9 @@ input back is not written but the input stored as it is, with a note (with `-r`,
 written and the exit status is 1). `-t N` sets the threads pjpg runs at most (default: one per
 CPU, 8 at most): those that make or read a segmented archive's segments, a colour image's
 chroma coded in a thread of its own beside its luma (since version 125 its Cb in one and its Cr
-in another), and `-b`'s halves, each taking one while one is left (since the release after
+in another), `-b`'s halves, and compressing, the thread that codes a plane's decisions beside
+the one that makes their contexts (since the release after version 125), each taking one while
+one is left (since the release after
 version 105; before, each segment's thread started its image's chroma thread too, up to 2N);
 where none is left, the thread that would start one does its work itself (`-t 1` codes a colour
 image's chroma after its luma). The archive is the same whatever N is, since its cuts are the
