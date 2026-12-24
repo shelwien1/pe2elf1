@@ -83,6 +83,8 @@ C:\cygwin\bin\perl.exe coro_fsm.pl
 
 %gcc% -s -std=c++23 -Ofast -O3 -fpermissive -Wno-format %arch% %incs% %opts% %defs% -static "-D__DIRNAM__=%DIRNAM%" jpgfp.cpp -o jpgfp.exe 
 
+%gcc% -s -std=c++23 -Ofast -O3 -fpermissive -Wno-format %arch% %incs% %opts% %defs% -static "-D__DIRNAM__=%DIRNAM%" jpegdiff.cpp -o jpegdiff.exe 
+
 del link.exe
 
 del *.o

@@ -1,0 +1,633 @@
+// How was B made of A?  For jpegdiff, and only for the side that compresses, so
+// that floating point is all right here: what comes out is a Pipe.
+//
+//  1. The turn, and what part of A is what part of B, from small grey images.
+//  2. The rest by trying: what gives the smallest result is right.
+
+struct Grey {                           // with sums, for the mean of any part
+  uint w,h; double* s;
+  void init( void ) { s=0; w=h=0; }
+  void done( void ) { free(s); init(); }
+  void make( const Plane& P ) {
+    uint x,y; double a;
+    w=P.w; h=P.h;
+    s = (double*)calloc( size_t(w+1)*(h+1), sizeof(double) ); if( s==0 ) out_of_memory();
+    for( y=0; y<h; y++ ) for( x=0,a=0; x<w; x++ ) {
+      a += P.row(y)[x];
+      s[size_t(y+1)*(w+1)+x+1] = s[size_t(y)*(w+1)+x+1]+a;
+    }
+  }
+  double at( double x, double y ) const {
+    int i,j; const double* p;
+    x = x<0 ? 0 : x>w ? w : x; y = y<0 ? 0 : y>h ? h : y;
+    i = int(x); j = int(y); if( i>=int(w) ) i = int(w)-1; if( j>=int(h) ) j = int(h)-1;
+    x -= i; y -= j; p = s+size_t(j)*(w+1)+i;
+    return (p[0]*(1-x)+p[1]*x)*(1-y)+(p[w+1]*(1-x)+p[w+2]*x)*y;
+  }
+  double mean( double x0, double y0, double x1, double y1 ) const {
+    if( x0>x1 ) { double t=x0; x0=x1; x1=t; }
+    if( y0>y1 ) { double t=y0; y0=y1; y1=t; }
+    x0 = x0<0 ? 0 : x0>w-1.0 ? w-1.0 : x0; x1 = x1>w ? w : x1<x0+1e-3 ? x0+1e-3 : x1;
+    y0 = y0<0 ? 0 : y0>h-1.0 ? h-1.0 : y0; y1 = y1>h ? h : y1<y0+1e-3 ? y0+1e-3 : y1;
+    double a = (x1-x0)*(y1-y0);
+    return a>0 ? (at(x1,y1)-at(x0,y1)-at(x1,y0)+at(x0,y0))/a : 0;
+  }
+};
+
+struct Rect { double x0,y0,x1,y1; };
+
+enum { NCLS = 4 };
+
+struct Finder {
+  const Frame *A; Frame *B;
+  Grey a,b;                             // of A (not turned) and B
+  double sx,sy;                         // pixels of A in one of a
+  Rect  dst,dst1;                       // the part of B that is not black bars, and what it would be for all of A
+  uint  m0,mn;                          // MCU rows of B to try with
+  Sources SA; Predictor R;
+  byte* cls[4]; uint n_cls[4][NCLS];    // each block of those rows: how much there is in it
+  Params P; double best;                // what is best yet, about how many bits
+  uint  comps;                          // for these components
+  Pipe  all_M; double all_best;         // the best of those tried with all components
+  double near;                          // so few that the way is right
+  uint  tried;
+
+  void init( const Frame& _A, Frame& _B ) {
+    Plane Q; uint s;
+    A=&_A; B=&_B; a.init(); b.init(); tried = 0; all_best = 1e30;
+    memset( &P, 0, sizeof(P) );
+    P.f_pad = pad_regular( *B );
+    P.lw[0] = P.lw[1] = LW_DEF;
+    // At least 1000 blocks, from the middle
+    size_t n = 0;
+    for( s=0; s<B->nc; s++ ) n += size_t(B->c[s].bw)*B->c[s].v;
+    mn = uint( 1000/n )+3;
+    if( mn*5/4>=B->mcuy ) mn = B->mcuy;
+    m0 = (B->mcuy-mn)/2;
+    SA.init( A, 1 ); R.init( A, B, mn, &SA );
+    classes();
+    near = double(n)*mn/2; if( near>200 ) near = 200; near *= double(mn)/B->mcuy;
+    if( A->f_ok==0 ) return;
+    // A about twice as large as B, and not huge
+    for( s=0; (s<3) && (size_t(A->w>>(s+1))*(A->h>>(s+1))>=(size_t(B->w)*B->h*3+60000)); s++ );
+    Q.init(); decode_plane( *A, 0, 8>>s, Q ); a.make( Q ); Q.done();
+    sx = double(A->w)/a.w; sy = double(A->h)/a.h;
+    decode_plane( *B, 0, 8, Q ); b.make( Q ); Q.done();
+    bars();
+  }
+  void done( void ) { uint i; a.done(); b.done(); R.done(); SA.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
+
+  void classes( void ) {
+    uint i,j,k,x,y; uint *s,*t; size_t n; const short* p;
+    memset( n_cls, 0, sizeof(n_cls) );
+    for( i=0; i<4; i++ ) {
+      cls[i] = 0; if( i>=B->nc ) continue;
+      const Comp& C = B->c[i]; n = size_t(C.bw)*C.v*mn;
+      cls[i] = (byte*)malloc( n ); s = (uint*)malloc( n*sizeof(uint)*2 ); t = s+n;
+      if( !cls[i] || !s ) out_of_memory();
+      for( j=0,y=0; y<C.v*mn; y++ ) for( x=0; x<C.bw; x++,j++ ) {
+        p = C.p+(size_t(y+m0*C.v)*C.bw+x)*64;
+        for( s[j]=0,k=1; k<64; k++ ) s[j] += uint(absi(p[k]))*C.q[k];
+      }
+      memcpy( t, s, n*sizeof(uint) ); qsort( t, n, sizeof(uint), cmp_uint );
+      for( j=0,y=0; y<C.v*mn; y++ ) for( x=0; x<C.bw; x++,j++ ) {
+        if( (x>=C.w8) || (y+m0*C.v>=C.h8) ) { cls[i][j] = 255; continue; }
+        for( k=0; (k<NCLS-1) && (s[j]>=t[n*(k+1)/NCLS]) && (s[j]>0); k++ );
+        cls[i][j] = byte(k); n_cls[i][k]++;
+      }
+      free(s);
+    }
+  }
+  static int cmp_uint( const void* x, const void* y ) { uint a = *(const uint*)x, b = *(const uint*)y; return a<b ? -1 : a>b; }
+
+  // About how many bits the coefficients take: the entropy of what is off by d on
+  // the average, for each frequency and class of blocks; with the prediction as it
+  // is, or scaled to fit.
+  double estimate( const Pipe& M ) {
+    uint i,j,k,c,x,y; double t0=0,t1=0; static double rr[64],rv[64]; static uint d0[NCLS][64],d1[NCLS][64]; int g[64]; int v,m;
+    R.run( M, m0, comps ); tried++;
+    for( i=0; i<B->nc; i++ ) {
+      if( ((comps>>i)&1)==0 ) continue;
+      const Comp& C = B->c[i]; const uint ok = R.ok[i];
+      memset( d0, 0, sizeof(d0) ); memset( d1, 0, sizeof(d1) );
+      for( k=0; k<64; k++ ) { rr[k] = rv[k] = 16.0*PF1*PF1; g[k] = PF1; }
+      if( ok ) for( j=0,y=m0*C.v; y<(m0+mn)*C.v; y++ ) for( x=0; x<C.bw; x++,j++ ) {
+        if( cls[i][j]>=NCLS ) continue;
+        const int* r = R.block( i, x, y ); const short* p = C.p+(size_t(y)*C.bw+x)*64;
+        for( k=0; k<64; k++ ) { double e = r[k]; rr[k] += e*e; rv[k] += e*p[k]*PF1; }
+      }
+      for( k=0; k<64; k++ ) { double e = rv[k]/rr[k]; g[k] = int( (e<0 ? 0 : e>4 ? 4 : e)*4096 ); }
+      for( j=0,y=m0*C.v; y<(m0+mn)*C.v; y++ ) for( x=0; x<C.bw; x++,j++ ) {
+        if( (c=cls[i][j])>=NCLS ) continue;
+        const int* r = R.block( i, x, y ); const short* p = C.p+(size_t(y)*C.bw+x)*64;
+        for( k=0; k<64; k++ ) {
+          m = ok ? r[k] : 0; v = p[k];
+          d0[c][k] += uint( absi( v-shr( m*2+(m>0)-(m<0)+PF1, PF+1 ) ) );
+          d1[c][k] += uint( absi( v-int( (sqword(m)*g[k]+(1<<(PF+11)))>>(PF+12) ) ) );
+        }
+      }
+      for( c=0; c<NCLS; c++ ) for( k=0; k<64; k++ ) { t0 += entropy( n_cls[i][c], d0[c][k] ); t1 += entropy( n_cls[i][c], d1[c][k] ); }
+    }
+    return t0<t1+50 ? t0 : t1+50;
+  }
+  static double entropy( uint n, uint d ) {
+    if( d==0 ) return 0;
+    double m = double(d)/n;
+    return n*(log2( 1+m )+m*log2( 1+1/m )+m/(1+m));
+  }
+
+  void bars( void ) {
+    uint t=0,l=0,r=b.w,e=b.h; const double k=20;
+    dst.x0 = 0; dst.y0 = 0; dst.x1 = b.w; dst.y1 = b.h;
+    while( (t<b.h/3) && (b.mean( 0, t, b.w, t+1 )<k) ) t++;
+    while( (e>b.h*2/3) && (b.mean( 0, e-1, b.w, e )<k) ) e--;
+    while( (l<b.w/3) && (b.mean( l, 0, l+1, b.h )<k) ) l++;
+    while( (r>b.w*2/3) && (b.mean( r-1, 0, r, b.h )<k) ) r--;
+    // Not both: the image itself may be dark there.  The one that gives A's shape.
+    const double w = b.w, h = b.h, R = double(A->w)/A->h;
+    double x = (t>1) && (e<b.h-1) ? shape( w/(e-t), R ) : 9, y = (l>1) && (r<b.w-1) ? shape( (double(r)-l)/h, R ) : 9;
+    if( (x>0.3) && (y>0.3) ) return;
+    // There may be a dark line or two next to them
+    if( x<y ) {
+      dst.y0 = t; dst.y1 = e; x = floor( w*(w/(e-t)>1 ? 1/shape_of( R ) : shape_of( R ))+0.5 ); y = floor( (h-x)/2 );
+      dst1 = dst; if( (t>=y-3) && (e<=y+x+3) && (y>=1) ) { dst1.y0 = y; dst1.y1 = y+x; }
+    } else {
+      dst.x0 = l; dst.x1 = r; x = floor( h*((double(r)-l)/h>1 ? shape_of( R ) : 1/shape_of( R ))+0.5 ); y = floor( (w-x)/2 );
+      dst1 = dst; if( (l>=y-3) && (r<=y+x+3) && (y>=1) ) { dst1.x0 = y; dst1.x1 = y+x; }
+    }
+  }
+  static double shape_of( double r ) { return r>1 ? r : 1/r; }
+  static double shape( double r, double R ) { return fabs( log( shape_of( r )/shape_of( R ) ) ); }
+  uint f_bars( void ) const { return (dst.x0>0) || (dst.y0>0); }
+
+  double tw( uint g ) const { return g&4 ? A->h : A->w; }
+  double th( uint g ) const { return g&4 ? A->w : A->h; }
+
+  // How well part q of A turned by g fits part d of B, compared as nx*ny
+  // pixels: the correlation.
+  double fit( uint g, const Rect& q, const Rect& d, uint nx, uint ny ) const {
+    double sa=0,sb=0,aa=0,bb=0,ab=0,u,v,x0,x1,y0,y1,t; uint x,y; double W=tw(g),H=th(g), n=double(nx)*ny;
+    const double dx = (q.x1-q.x0)/nx, dy = (q.y1-q.y0)/ny, ex = (d.x1-d.x0)/nx, ey = (d.y1-d.y0)/ny;
+    for( y=0; y<ny; y++ ) for( x=0; x<nx; x++ ) {
+      v = b.mean( d.x0+ex*x, d.y0+ey*y, d.x0+ex*(x+1), d.y0+ey*(y+1) );
+      x0 = q.x0+dx*x; x1 = x0+dx; y0 = q.y0+dy*y; y1 = y0+dy;
+      if( g&1 ) { x0 = W-x0; x1 = W-x1; }
+      if( g&2 ) { y0 = H-y0; y1 = H-y1; }
+      if( g&4 ) { t=x0; x0=y0; y0=t; t=x1; x1=y1; y1=t; }
+      u = a.mean( x0/sx, y0/sy, x1/sx, y1/sy );
+      sa += u; sb += v; aa += u*u; bb += v*v; ab += u*v;
+    }
+    aa -= sa*sa/n; bb -= sb*sb/n; ab -= sa*sb/n;
+    return (aa>1e-3) && (bb>1e-3) ? ab/sqrt( aa*bb ) : 0;
+  }
+  static void grid( const Rect& d, uint n, uint& nx, uint& ny ) {
+    double w = d.x1-d.x0, h = d.y1-d.y0, k = n/(w>h ? w : h);
+    if( k>1 ) k = 1;
+    nx = uint( w*k+0.5 ); ny = uint( h*k+0.5 ); if( nx<1 ) nx = 1; if( ny<1 ) ny = 1;
+  }
+
+  // Move the sides of q as long as that helps, by step (of B's pixels) and less.
+  double refine( uint g, Rect& q, const Rect& d, uint n, double step, double end ) const {
+    uint nx,ny,i,k,ok; Rect t; double c,m, kx = (q.x1-q.x0)/(d.x1-d.x0), ky = (q.y1-q.y0)/(d.y1-d.y0);
+    grid( d, n, nx, ny );
+    m = fit( g, q, d, nx, ny );
+    for( ; step>=end; step/=2 ) for( k=0,ok=1; ok && (k<40); k++ ) for( ok=0,i=0; i<16; i++ ) {
+      double e = i&1 ? -step : step;
+      t = q;
+      switch( i>>1 ) {
+      case 0: t.x0 += e*kx; t.x1 += e*kx; break;
+      case 1: t.y0 += e*ky; t.y1 += e*ky; break;
+      case 2: t.x0 -= e*kx; t.x1 += e*kx; t.y0 -= e*ky*(d.y1-d.y0)/(d.x1-d.x0); t.y1 += e*ky*(d.y1-d.y0)/(d.x1-d.x0); break;
+      case 3: t.x0 -= e*kx; break;
+      case 4: t.x1 += e*kx; break;
+      case 5: t.y0 -= e*ky; break;
+      case 6: t.y1 += e*ky; break;
+      case 7: continue;
+      }
+      if( (t.x1-t.x0<4) || (t.y1-t.y0<4) || (t.x0<-1-kx) || (t.y0<-1-ky) || (t.x1>tw(g)+1+kx) || (t.y1>th(g)+1+ky) ) continue;
+      c = fit( g, t, d, nx, ny );
+      if( c>m+1e-7 ) { m = c; q = t; ok = 1; }
+    }
+    return m;
+  }
+
+  // Not the same scale in both directions?
+  double stretched( uint g, Rect& q, const Rect& d ) const {
+    uint nx,ny; int i,j; Rect t, o = q; double c,m;
+    grid( d, 48, nx, ny ); m = fit( g, q, d, nx, ny );
+    for( i=-4; i<=4; i++ ) for( j=0; j<2; j++ ) {
+      const double k = pow( 1.07, i )/2, x = (o.x0+o.x1)/2, y = (o.y0+o.y1)/2;
+      t = o; if( j ) { t.x0 = x-(o.x1-o.x0)*k; t.x1 = x+(o.x1-o.x0)*k; } else { t.y0 = y-(o.y1-o.y0)*k; t.y1 = y+(o.y1-o.y0)*k; }
+      if( (t.x0<0) || (t.y0<0) || (t.x1>tw(g)) || (t.y1>th(g)) ) continue;
+      refine( g, t, d, 32, 2, 0.5 );
+      c = fit( g, t, d, nx, ny ); if( c>m ) { m = c; q = t; }
+    }
+    return m;
+  }
+
+  // B anywhere in A, at any scale from that which just fits to 1:1.
+  double anywhere( uint& g0, Rect& q0, const Rect& d ) const {
+    uint g,x,y,i,j,nx,ny,mx,my; int sa,ab,u; uint aa; double s,s1,c,m=0,W,H,sb,bb,v; double w = d.x1-d.x0, h = d.y1-d.y0;
+    short *t,*o;                        // in 1/8, so that sums of 400 squares fit
+    grid( d, 20, nx, ny );
+    t = (short*)malloc( size_t(nx)*ny*sizeof(short) ); if( t==0 ) out_of_memory();
+    for( sb=bb=0,j=0; j<ny; j++ ) for( i=0; i<nx; i++ ) {
+      v = t[j*nx+i] = short( b.mean( d.x0+w*i/nx, d.y0+h*j/ny, d.x0+w*(i+1)/nx, d.y0+h*(j+1)/ny )*8 );
+      sb += v; bb += v*v;
+    }
+    bb -= sb*sb/(nx*ny);
+    for( g=0; g<8; g++ ) {
+      W = tw(g); H = th(g);
+      s1 = W/w<H/h ? W/w : H/h;
+      for( s=s1; ; s/=1.1 ) {
+        if( s<1 ) { if( s>1/1.1 ) s = 1; else break; }
+        // A in cells of the size that those of t have at this scale
+        double cx = s*w/nx, cy = s*h/ny;
+        mx = uint( W/cx+0.01 ); my = uint( H/cy+0.01 );
+        if( (mx<nx) || (my<ny) || (size_t(mx)*my>250000) ) continue;
+        o = (short*)malloc( size_t(mx)*my*sizeof(short) ); if( o==0 ) out_of_memory();
+        for( y=0; y<my; y++ ) for( x=0; x<mx; x++ ) {
+          double x0 = cx*x, x1 = x0+cx, y0 = cy*y, y1 = y0+cy, z;
+          if( g&1 ) { x0 = W-x0; x1 = W-x1; }
+          if( g&2 ) { y0 = H-y0; y1 = H-y1; }
+          if( g&4 ) { z=x0; x0=y0; y0=z; z=x1; x1=y1; y1=z; }
+          o[size_t(y)*mx+x] = short( a.mean( x0/sx, y0/sy, x1/sx, y1/sy )*8 );
+        }
+        for( y=0; y+ny<=my; y++ ) for( x=0; x+nx<=mx; x++ ) {
+          for( sa=aa=ab=0,j=0; j<ny; j++ ) {
+            const short *p = o+size_t(y+j)*mx+x, *r = t+j*nx;
+            for( i=0; i<nx; i++ ) { u = p[i]; sa += u; aa += uint(u*u); ab += u*r[i]; }
+          }
+          const double va = aa-double(sa)*sa/(nx*ny), vab = ab-sa*sb/(nx*ny);
+          c = (va>64) && (bb>64) ? vab/sqrt( va*bb ) : 0;
+          if( c>m ) { m = c; g0 = g; q0.x0 = cx*x; q0.y0 = cy*y; q0.x1 = q0.x0+s*w; q0.y1 = q0.y0+s*h; }
+        }
+        free(o);
+      }
+    }
+    free(t);
+    return m;
+  }
+
+  // --- Trying.
+
+  // Nothing left to gain?
+  uint exact( void ) const { return best<=near; }
+  double estimate_all( const Params& Q ) { if( Q.M.mode==PIX_NONE ) return 1e30; comps = 15; return estimate( Q.M ); }
+
+  uint attempt( const Pipe& M ) {
+    double c;
+    if( (best<=0) || !Predictor::valid( *A, *B, M ) ) return 0;
+    c = estimate( M );
+    if( opt_v>1 ) show( M, c/8 );
+    if( (comps==15) && (c<all_best) ) { all_best = c; all_M = M; }
+    if( c>=best ) return 0;
+    best = c; P.M = M;
+    return 1;
+  }
+  static void show( const Pipe& M, double c ) {
+    if( M.mode==PIX_NONE ) printf( "  no prediction" );
+    else if( M.mode==PIX_COEF ) printf( "  coefficients, turn %s, from %i,%i", turn_name[M.turn], M.box[0]/FX, M.box[1]/FX );
+    else {
+      printf( "  %s, turn %s, 1/%u, %.2f,%.2f-%.2f,%.2f to %i,%i-%i,%i, %s%s%s%s%s%s%s%s", M.planar ? "planes" : "pixels", turn_name[M.turn], 1u<<M.shrink,
+        double(M.box[0])/FX, double(M.box[1])/FX, double(M.box[2])/FX, double(M.box[3])/FX, M.dst[0], M.dst[1], M.dst[2], M.dst[3],
+        M.thumb==TH_IM ? "-thumbnail" : flt_name[M.filter],
+        M.thumb==TH_GAP ? " after averaging" : "", M.fine==1 ? " fine" : M.fine==2 ? " fine, columns first" : M.fine ? " columns first" : "", M.clip ? " of that part alone" : "", M.bgr ? ", red and blue swapped" : "", M.simple ? ", simple upsampling" : "",
+        M.cosited==1 ? ", point chroma" : M.cosited ? ", cosited chroma" : "", M.dct==DCT_IFAST ? ", ifast" : M.dct ? ", exact dct" : "" );
+    }
+    printf( ": %.1f\n", c );
+  }
+
+  static int fx( double x ) { return int( floor( x*FX+0.5 ) ); }
+  static int fx6( double x ) { return int( floor( x*64+0.5 ) )*(FX/64); }      // not finer than makes a difference
+  // The box in the image as it is shrunk.  Its size is rounded up, so that there may
+  // be part of a pixel at the end that is not of the image; f_whole: with that.
+  void set_box( Pipe& M, const Rect& q, const Rect& d, uint f_whole=0 ) const {
+    double k = 1.0/(1u<<M.shrink),ox,oy; uint w,h;
+    default_box( *A, *B, M );
+    if( M.mode==PIX_COEF ) {
+      // Whole MCUs.  jpegtran begins with the last one that is.
+      const int mw = 8*int(M.turn&4 ? A->maxv : A->maxh), mh = 8*int(M.turn&4 ? A->maxh : A->maxv);
+      const int x = int( floor( q.x0+0.5 ) )-(M.turn&1 ? int(tw(M.turn))%mw : 0), y = int( floor( q.y0+0.5 ) )-(M.turn&2 ? int(th(M.turn))%mh : 0);
+      M.box[0] = x<=0 ? 0 : (x+mw/2)/mw*mw*FX; M.box[1] = y<=0 ? 0 : (y+mh/2)/mh*mh*FX;
+      M.box[2] = M.box[0]+int(B->w)*FX; M.box[3] = M.box[1]+int(B->h)*FX;
+      return;
+    }
+    M.dst[0] = int(d.x0); M.dst[1] = int(d.y0); M.dst[2] = int(d.x1); M.dst[3] = int(d.y1);
+    Predictor::source_size( *A, M, w, h );
+    ox = M.turn&1 ? w-tw(M.turn)*k : 0; oy = M.turn&2 ? h-th(M.turn)*k : 0;
+    if( !f_whole || (q.x0!=0) || (q.x1!=tw(M.turn)) ) { M.box[0] = fx( q.x0*k+ox ); M.box[2] = fx( q.x1*k+ox ); }
+    if( !f_whole || (q.y0!=0) || (q.y1!=th(M.turn)) ) { M.box[1] = fx( q.y0*k+oy ); M.box[3] = fx( q.y1*k+oy ); }
+  }
+  // The box in A itself.
+  Rect box_of( const Pipe& M ) const {
+    Rect q; double k = 1u<<M.shrink,ox,oy; uint w,h;
+    Predictor::source_size( *A, M, w, h );
+    ox = M.turn&1 ? w-tw(M.turn)/k : 0; oy = M.turn&2 ? h-th(M.turn)/k : 0;
+    q.x0 = (double(M.box[0])/FX-ox)*k; q.x1 = (double(M.box[2])/FX-ox)*k;
+    q.y0 = (double(M.box[1])/FX-oy)*k; q.y1 = (double(M.box[3])/FX-oy)*k;
+    return q;
+  }
+
+  void run( void ) {
+    uint g,i,nx,ny; double c,m,whole=0; Rect q,full,d,all; uint bg=0; Rect bq,bd; Params none = P;
+    real_best = 1e30; judge( none );
+    if( A->f_ok==0 ) { P = real; return; }
+    all.x0 = all.y0 = 0; all.x1 = B->w; all.y1 = B->h; bq = bd = all;
+    // 1. Which way up, if all of A is all of B, or all but its bars, or the middle of A is
+    for( m=-1,g=0; g<8; g++ ) for( i=0; i<6; i++ ) {
+      if( i==0 ) whole = 0;
+      if( (i%3) && (!f_bars() || ((whole>0.97) && (tw(g)==B->w) && (th(g)==B->h))) ) continue;   // (A has them too)
+      d = i%3==1 ? dst1 : i%3 ? dst : all;
+      full.x0 = full.y0 = 0; full.x1 = tw(g); full.y1 = th(g); q = full;
+      double ra = (full.x1*(d.y1-d.y0))/(full.y1*(d.x1-d.x0));
+      if( i>=3 ) {
+        if( (ra<1.02) && (ra>0.98) ) continue;
+        if( ra>1 ) { q.x0 = floor( (full.x1-full.x1/ra)/2 ); q.x1 = full.x1-q.x0; }
+        else       { q.y0 = floor( (full.y1-full.y1*ra)/2 ); q.y1 = full.y1-q.y0; }
+      } else if( (ra<0.7) || (ra>1.4) ) continue;
+      grid( d, 48, nx, ny );
+      c = fit( g, q, d, nx, ny );
+      if( opt_v>1 ) printf( "  %s %u: %.4f\n", turn_name[g], i, c );
+      if( i==0 ) whole = c;
+      if( c>m ) { m = c; bg = g; bq = q; bd = d; }
+    }
+    q = bq;
+    if( m>0.5 ) m = refine( bg, q, bd, 48, 2, 0.25 );
+    if( m<0.93 ) {
+      Rect t; uint tg=0;
+      c = anywhere( tg, t, f_bars() ? dst : all );
+      if( opt_v>1 ) printf( "  anywhere: %.4f %s %.1f,%.1f-%.1f,%.1f\n", c, turn_name[tg], t.x0, t.y0, t.x1, t.y1 );
+      if( c>m*0.9 ) {
+        c = refine( tg, t, f_bars() ? dst : all, 40, 2, 0.12 );
+        if( c>m ) { m = c; bg = tg; bq = q = t; bd = f_bars() ? dst : all; }
+      }
+    }
+    if( m<0.7 ) {
+      m = stretched( bg, q, bd );
+      if( opt_v>1 ) printf( "  at best %.4f\n", m );
+      if( (m<0.7) && !related( bg, q, bd ) ) { widths(); P = real; if( opt_v ) report(); return; }
+    }
+    m = refine( bg, q, bd, 160, 0.5, 0.03 );
+    if( m<0.97 ) { m = stretched( bg, q, bd ); m = refine( bg, q, bd, 160, 0.5, 0.03 ); }
+    if( opt_v>1 ) printf( "  turn %s, %.2f,%.2f-%.2f,%.2f of %.0fx%.0f to %.0f,%.0f-%.0f,%.0f: %.4f\n", turn_name[bg], q.x0,q.y0,q.x1,q.y1, tw(bg),th(bg), bd.x0,bd.y0,bd.x1,bd.y1, m );
+    // 2.
+    recipes( bg, bq, q, bd );
+    if( (all_best<1e30) && memcmp( &all_M, &real.M, sizeof(all_M) ) ) { P.M = all_M; best = all_best; judge_both( P ); }
+    best = estimate_all( real );
+    widths();
+    P = real;
+    if( opt_v ) report();
+  }
+  void report( void ) const { show( P.M, real_best ); printf( "  %s, widths %u,%u; %u ways tried\n", P.f_fit ? "fitted" : "not fitted", P.lw[0], P.lw[1], tried ); }
+
+  // Does it help at all?
+  uint related( uint g, const Rect& q, const Rect& d ) {
+    Pipe M; double none; memset( &M, 0, sizeof(M) );
+    comps = 1; none = estimate( M );
+    M.mode = PIX_PIXEL; M.planar = 1; M.turn = byte(g); M.filter = FLT_AREA;
+    while( (M.shrink<3) && (q.x1-q.x0>=(d.x1-d.x0)*(2<<M.shrink)) && (q.y1-q.y0>=(d.y1-d.y0)*(2<<M.shrink)) ) M.shrink++;
+    set_box( M, q, d ); best = 1e30; attempt( M );
+    return best<none*0.95;
+  }
+
+  // The real thing, in bytes, for the last few.
+  Params real; double real_best;
+  uint judge( const Params& Q ) {
+    double c; Params T = Q;
+    CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 0;
+    code_coefs( SA, *B, Q, m0, mn );
+    c = double(CO.cost)/65536/8;
+    if( opt_v>1 ) { printf( " *%s %u,%u", Q.f_fit ? " fitted" : "", Q.lw[0], Q.lw[1] ); show( Q.M, c ); }
+    if( c>=real_best ) return 0;
+    real = Q; real_best = c;
+    return 1;
+  }
+  void judge_both( const Params& _Q ) { Params Q = _Q; Q.f_fit = 0; judge( Q ); if( !exact() ) { Q.f_fit = 1; judge( Q ); } }
+
+  // What gives the best result, if part q of A (turned by g) is part d of B; r is
+  // what q would be to fit best.
+  Rect nice[3];                         // where else the box may be
+  void recipes( uint g, Rect q, const Rect& r, Rect d ) {
+    Pipe M; uint i,j,n,s; Params top[4]; double c[4]; Rect t; double was;
+    static const byte first[] = { FLT_AREA, FLT_LANCZOS3, FLT_CATROM, FLT_TRIANGLE, FLT_LINEAR };
+    const double kx = (q.x1-q.x0)/(d.x1-d.x0), ky = (q.y1-q.y0)/(d.y1-d.y0), k = kx<ky ? kx : ky;
+    memset( &M, 0, sizeof(M) ); M.turn = g;
+    if( (fabs(kx-1)<0.02) && (fabs(ky-1)<0.02) ) {
+      // The same size: without a scaler, from whole pixels
+      Rect o[4], e = d; n = 0;
+      e.x0 = e.y0 = 0; e.x1 = B->w; e.y1 = B->h;
+      for( i=0; i<4; i++ ) {
+        const Rect& f = i&1 ? r : q; if( (i&2) && (memcmp( &d, &e, sizeof(e) )==0) ) break;
+        t.x0 = floor( f.x0+0.5 ); t.y0 = floor( f.y0+0.5 );
+        if( i<2 ) { t.x0 -= d.x0; t.y0 -= d.y0; }                                // all of B, or what is between the bars
+        t.x1 = t.x0+(i<2 ? e.x1 : d.x1-d.x0); t.y1 = t.y0+(i<2 ? e.y1 : d.y1-d.y0);
+        o[i] = t; n++;
+      }
+      comps = 15; best = 1e30;
+      M.mode = PIX_COEF; for( i=0; i<2; i++ ) { set_box( M, o[i], e ); attempt( M ); }
+      judge_both( P ); if( exact() ) return;
+      was = best; best = 1e30;
+      M.mode = PIX_PIXEL; for( i=0; i<n; i++ ) { set_box( M, o[i], i<2 ? e : d ); attempt( M ); }
+      details( 0 );
+      judge_both( P ); if( exact() ) return;
+      if( ((kx==1) && (ky==1)) || (was<best*0.7) ) return;
+    }
+    // The scaler, by the first component alone.
+    for( n=1; (n<4) && (k>=(1<<n)*0.99); n++ );
+    M.mode = PIX_PIXEL; M.planar = 1; comps = 1;
+    // All of A, or its middle, cut at whole pixels or not?
+    const double W = tw(g), H = th(g), w = d.x1-d.x0, h = d.y1-d.y0, ra = W*h/(H*w);
+    double oc = 1e30; Rect* o = nice;
+    o[0] = q; o[1].x0 = o[1].y0 = 0; o[1].x1 = W; o[1].y1 = H; o[2] = o[1];
+    if( ra>1 ) { o[1].x0 = floor( (W-W/ra)/2 ); o[1].x1 = o[1].x0+floor( W/ra+0.5 ); o[2].x0 = (W-W/ra)/2; o[2].x1 = o[2].x0+W/ra; }
+    else       { o[1].y0 = floor( (H-H*ra)/2 ); o[1].y1 = o[1].y0+floor( H*ra+0.5 ); o[2].y0 = (H-H*ra)/2; o[2].y1 = o[2].y0+H*ra; }
+    M.shrink = n-1;
+    for( i=0; i<3; i++ ) {
+      if( i && (memcmp( o+i, o, sizeof(Rect) )==0) ) continue;
+      best = 1e30; all_filters( M, first, sizeof(first), o[i], d );
+      if( best<oc*0.98 ) { oc = best; q = o[i]; }
+    }
+    // The bars exactly
+    if( (d.x0>0) || (d.y0>0) ) {
+      const uint f_x = d.x0>0; const Rect o = d; best = 1e30;
+      for( i=0; i<9; i++ ) {
+        Rect e = o; const int x = int(i%3), y = int(i/3);    // 0 first
+        (f_x ? e.x0 : e.y0) += x==2 ? -1 : x; (f_x ? e.x1 : e.y1) += y==2 ? -1 : y;
+        if( (e.x0<0) || (e.y0<0) || (e.x1>B->w) || (e.y1>B->h) ) continue;
+        M.filter = FLT_AREA; set_box( M, q, e ); if( attempt( M ) ) d = e;
+      }
+    }
+    for( s=0; s<n; s++ ) { best = 1e30; M.shrink = s; all_filters( M, first, sizeof(first), q, d ); top[s] = P; c[s] = best; }
+    // Is that all there is to it?
+    was = 1e30; double swapped = 1e30;
+    comps = 15;
+    for( s=0; s<n; s++ ) {
+      best = 1e30; Pipe N = top[s].M; N.planar = 0; attempt( N ); const double usual = best;
+      for( i=0; i<4; i++ ) { N.thumb = i&1 ? uint(TH_GAP) : 0; N.fine = i&2 ? 3 : 0; if( (i<2) || (g&4) ) attempt( N ); }
+      if( !exact() ) {                                       // ImageMagick's
+        N.fine = im_order( M, q, d ); N.dct = DCT_IFAST; N.thumb = TH_IM; attempt( N );
+        N.filter = FLT_LANCZOS3; N.thumb = 0; attempt( N ); N.dct = DCT_ISLOW; attempt( N );
+      }
+      if( exact() || (best<usual*0.1) ) { details( 1 ); judge_both( P ); return; }
+      if( best<was ) was = best;
+      best = 1e30; P = top[s]; P.M.planar = 0; P.M.bgr = 1; attempt( P.M );
+      if( exact() ) { judge_both( P ); return; }
+      if( best<swapped ) swapped = best;
+    }
+    if( swapped<was*0.9 ) { M.planar = 0; M.bgr = 1; }
+    comps = 1;
+    // Each scale to decode at gets its chance: they are much alike.  From the
+    // smallest, which take the least time, so that the box is about right later.
+    was = 1e30;
+    for( t=r,s=n; s-->0; ) {
+      best = 1e30; M.shrink = s;
+      all_filters( M, 0, FLT_ALL, q, d ); all_filters( M, 0, FLT_ALL, t, d );
+      if( best<was*1.2 ) {
+        polish( s==n-1 ? 0.5 : 0.12, s==n-1 ? 0.1 : 0.05 ); t = box_of( P.M );
+        all_filters( M, 0, FLT_ALL, t, d );
+      }
+      top[s] = P; c[s] = best; if( best<was ) was = best;
+    }
+    // With all components, and what else can be different
+    comps = 15;
+    for( was=1e30,s=n; s-->0; ) {
+      P = top[s]; if( M.bgr==0 ) P.M.planar = 0;
+      best = 1e30; attempt( P.M ); top[s] = P; c[s] = best; if( best<was ) was = best;
+    }
+    for( s=n; s-->0; ) {
+      if( c[s]>was*1.1 ) continue;
+      P = top[s]; best = c[s]; details( 1 ); again( q, d );
+      if( exact() ) { judge_both( P ); return; }
+      top[s] = P; c[s] = best; if( best<was ) was = best;
+    }
+    for( i=0; (i<2) && (i<n); i++ ) {
+      for( s=0,j=1; j<n; j++ ) if( c[j]<c[s] ) s = j;
+      P = top[s]; best = c[s]; c[s] = 1e30;
+      polish( 0.12, 0.01 );
+      comps = 15; best = estimate( P.M );
+      snap( d ); details( 1 ); again( box_of( P.M ), d );
+      judge_both( P );
+      if( exact() ) break;
+    }
+  }
+
+  // Now that the rest is known, is it still this filter?
+  void again( const Rect& q, const Rect& d ) {
+    Pipe M,N; uint i,k; const Params was = P; const double c = best;
+    if( exact() || (was.M.thumb==TH_IM) ) return;
+    for( k=0; k<2; k++ ) {
+      N = was.M; set_box( N, q, d, k );
+      if( k && (memcmp( M.box, N.box, sizeof(M.box) )==0) ) break;
+      M = N; P = was; comps = 1; best = 1e30;
+      if( M.bgr==0 ) N.planar = 1;
+      for( i=0; i<FLT_ALL; i++ ) { N.filter = i; attempt( N ); }
+      M.filter = P.M.filter;
+      P = was; best = c; comps = 15; attempt( M );
+      if( best<c ) break;
+    }
+    if( best<c ) details( 1 );
+  }
+
+  // ImageMagick begins with what saves more.
+  static uint im_order( const Pipe& M, const Rect& q, const Rect& d ) {
+    return (q.x1-q.x0)/(d.x1-d.x0)*(q.y1-q.y0)/(d.y1-d.y0)>3.77*(1<<(M.shrink*2)) ? 2 : 1;
+  }
+
+  // Each filter (of the list, or all), in each way that it may be used.
+  void all_filters( Pipe M, const byte* list, uint n, const Rect& q, const Rect& d ) {
+    uint i,j,w; Pipe N; const uint f_big = ((q.x1-q.x0)/(d.x1-d.x0)>=(4<<M.shrink)) || ((q.y1-q.y0)/(d.y1-d.y0)>=(4<<M.shrink));
+    for( w=0; w<2; w++ ) {
+      set_box( M, q, d, w );
+      if( w && (memcmp( N.box, M.box, sizeof(M.box) )==0) ) break;
+      N = M;
+      for( i=0; i<n; i++ ) for( j=0; j<(M.turn&4 ? 4u : 2u); j++ ) {
+        if( (j&1) && !f_big ) continue;
+        N.filter = list ? list[i] : i; N.thumb = j&1 ? uint(TH_GAP) : 0; N.fine = j&2 ? 3 : 0; attempt( N );
+      }
+      if( list ) continue;
+      N = M; N.dct = DCT_IFAST; N.thumb = TH_IM; attempt( N ); // ImageMagick's
+      N.thumb = 0; N.fine = im_order( M, q, d );
+      for( i=0; i<n; i++ ) { N.filter = i; attempt( N ); }
+      N = M;
+    }
+  }
+
+  // Is the box at whole pixels of A?
+  void snap( const Rect& d ) {
+    Pipe M = P.M; Rect q = box_of( M ), t; uint i,ok; int j; double c = best;
+    q.x0 = floor( q.x0+0.5 ); q.y0 = floor( q.y0+0.5 ); q.x1 = floor( q.x1+0.5 ); q.y1 = floor( q.y1+0.5 );
+    set_box( M, q, d ); if( !Predictor::valid( *A, *B, M ) ) return;
+    Params was = P; best = 1e30; attempt( M ); M.clip = 1; attempt( M ); M.clip = P.M.clip;
+    for( i=0; i<3; i++ ) { set_box( M, nice[i], d ); if( attempt( M ) ) q = nice[i]; }
+    for( ok=1; ok && !exact(); ) for( ok=0,i=0; i<4; i++ ) for( j=-1; j<=1; j+=2 ) {
+      t = q; (i<2 ? i ? t.y0 : t.x0 : i==2 ? t.x1 : t.y1) += j;
+      if( (t.x0<0) || (t.y0<0) || (t.x1>tw(M.turn)) || (t.y1>th(M.turn)) ) continue;
+      set_box( M, t, d ); if( attempt( M ) ) { q = t; ok = 1; }
+    }
+    if( best>c+30 ) { P = was; best = c; }
+    // or of what all of it was scaled to?
+    q = box_of( P.M );
+    if( (q.x0>0.01) || (q.y0>0.01) || (q.x1<tw(M.turn)-0.01) || (q.y1<th(M.turn)-0.01) ) {
+      const double w = d.x1-d.x0, h = d.y1-d.y0, W = tw(M.turn), H = th(M.turn);
+      double n[4] = { floor( W*w/(q.x1-q.x0)+0.5 ), floor( H*h/(q.y1-q.y0)+0.5 ), 0, 0 }, m[4];
+      n[2] = floor( q.x0*n[0]/W+0.5 ); n[3] = floor( q.y0*n[1]/H+0.5 );
+      const Params p = P; const double c1 = best; uint first = 1; best = 1e30;
+      for( ok=1; ok && !exact(); ) for( ok=0,i=0; i<4; i++ ) for( j=first ? 0 : -1; j<=1; j+=2 ) {
+        memcpy( m, n, sizeof(m) ); m[i] += j; first = 0;
+        if( (m[2]<0) || (m[3]<0) || (m[2]+w>m[0]) || (m[3]+h>m[1]) ) { if( j==0 ) j = -3; continue; }
+        t.x0 = m[2]*W/m[0]; t.x1 = (m[2]+w)*W/m[0]; t.y0 = m[3]*H/m[1]; t.y1 = (m[3]+h)*H/m[1];
+        M = p.M; set_box( M, t, d ); if( attempt( M ) ) { memcpy( n, m, sizeof(n) ); ok = 1; }
+        if( j==0 ) j = -3;
+      }
+      if( best>c1+30 ) { P = p; best = c1; }
+    }
+    M = P.M; default_box( *A, *B, M );
+    if( memcmp( M.box, P.M.box, sizeof(M.box) ) ) { M = P.M; M.clip = 1; attempt( M ); }
+  }
+
+  // The small things.
+  void details( uint f_scaled ) {
+    uint i,j; Pipe M = P.M;
+    for( i=0; i<3; i++ ) for( j=0; j<(f_scaled && (M.thumb!=TH_IM) ? 4u : 1u); j++ ) { M.dct = i; M.fine = j; attempt( M ); }
+    if( exact() ) return;
+    M = P.M; M.planar ^= 1; attempt( M );
+    M = P.M; M.simple ^= 1; attempt( M );
+    M = P.M; M.planar = 0; M.bgr = 1; attempt( M );
+    for( i=1; i<3; i++ ) { M = P.M; M.cosited = i; attempt( M ); }
+    for( i=0; i<3; i++ ) { M = P.M; M.dct = i; attempt( M ); }
+  }
+
+  // Move the box as long as that helps, by from this to that part of a pixel of B.
+  void polish( double s, double end ) {
+    Pipe M; uint i; double e; int k,j;
+    if( exact() ) return;
+    const uint pl = P.M.planar; if( P.M.bgr==0 ) P.M.planar = 1;
+    comps = 1; best = estimate( P.M );
+    const double kx = double(P.M.box[2]-P.M.box[0])/(P.M.dst[2]-P.M.dst[0])/FX, ky = double(P.M.box[3]-P.M.box[1])/(P.M.dst[3]-P.M.dst[1])/FX;
+    for( ; s>end; s/=2 ) for( i=0; i<6; i++ ) for( j=-1; j<=1; j+=2 ) for( k=0; k<8; k++ ) {
+      M = P.M; e = s*j;
+      const int dx = fx6( e*kx ), dy = fx6( e*ky );
+      switch( i ) {
+      case 0: M.box[0] += dx; M.box[2] += dx; break;
+      case 1: M.box[1] += dy; M.box[3] += dy; break;
+      case 2: M.box[0] += dx; break;
+      case 3: M.box[2] += dx; break;
+      case 4: M.box[1] += dy; break;
+      case 5: M.box[3] += dy; break;
+      }
+      if( (i==0) || (i==2) || (i==3) ? dx==0 : dy==0 ) break;
+      if( !attempt( M ) ) break;
+    }
+    P.M.planar = pl;
+  }
+
+  void widths( void ) {
+    Params Q; uint i; int j;
+    if( exact() && (real.f_fit==0) && (real.M.mode!=PIX_NONE) ) return;
+    for( i=0; i<B->nc && i<2; i++ ) for( j=4; j; j/=2 ) {
+      Q = real; Q.lw[i] += uint(j); if( (Q.lw[i]<63) && judge( Q ) ) { j *= 2; continue; }
+      Q = real; if( Q.lw[i]>=uint(j) ) { Q.lw[i] -= uint(j); if( judge( Q ) ) j *= 2; }
+    }
+  }
+};

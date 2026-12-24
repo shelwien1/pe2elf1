@@ -1,0 +1,802 @@
+// What a program does that makes one JPEG of another: decode, turn, scale,
+// encode.  For jpegdiff, which has to do the same thing to predict its result.
+//
+// The arithmetic is libjpeg's, and Pillow's or ImageMagick's for scaling, done
+// with nothing but integers, so that all builds of jpegdiff come to the same
+// values.
+
+enum {
+  PIX_NONE, PIX_COEF, PIX_PIXEL,           // Pipe.mode
+
+  FLT_AREA=0, FLT_BOX, FLT_TRIANGLE, FLT_HAMMING, FLT_CATROM, FLT_LANCZOS3, FLT_MITCHELL, FLT_LANCZOS2,
+  FLT_GAUSS, FLT_CUBIC75, FLT_CUBIC100, FLT_LINEAR, FLT_CUBIC, FLT_CUBIC_CV, FLT_LANCZOSSH, FLT_POINT, FLT_ALL,
+
+  DCT_ISLOW=0, DCT_IFAST, DCT_EXACT,       // Pipe.dct
+
+  TH_IM=1, TH_GAP,                         // Pipe.thumb
+
+  FXB = 14, FX = 1<<FXB,                   // units of Pipe.box in a pixel
+  SHARP28 = 263402443,                     // how much narrower LanczosSharp is (28 bits)
+  PF = 6, PF1 = 1<<PF,                     // fraction bits of a prediction
+};
+
+// The names are for -v.
+static const char* const flt_name[FLT_ALL] = {
+  "area", "box", "triangle", "hamming", "catrom", "lanczos3", "mitchell", "lanczos2",
+  "gauss", "cubic75", "cubic100", "linear*", "cubic*", "cubic75*", "lanczos-sharp", "point"        // *: not widened
+};
+// As jpgfp has them: transpose if 4, then mirror x if 1, y if 2.
+static const char* const turn_name[8] = { "-","fliph","flipv","rot180","transpose","rot90","rot270","transverse" };
+
+struct Pipe {
+  uint mode;
+  uint turn;
+  uint shrink;            // decode at 1/(1<<this) scale
+  uint simple;            // no smooth upsampling of chroma
+  uint planar;            // the components as they are, not via RGB
+  uint filter;
+  uint fine;              // the scaler: 1 does not round to 8 bits in between, 2 nor does and does
+                          // columns first, 3 rounds and does columns first
+  uint thumb;             // TH_IM: ImageMagick's -thumbnail, which gets to twice the size in simple ways
+                          // first; TH_GAP: Pillow's thumbnail(), which averages NxN pixels to do so
+  uint bgr;               // red and blue are swapped
+  uint clip;              // the box was cut out first: the scaler does not see what is around it
+  uint cosited;           // chroma: every other pixel, not an average
+  uint dct;               // of the encoder
+  int  box[4];            // x0,y0,x1,y1 (FX a pixel): what part of the turned image goes
+  int  dst[4];            // to what part of the result (pixels); the rest is black
+};
+
+template <class T> struct PlaneOf {
+  T* p; uint w,h;
+  void init( void ) { p=0; w=0; h=0; }
+  void done( void ) { free(p); init(); }
+  void alloc( uint _w, uint _h ) {
+    w=_w; h=_h; p = (T*)malloc( (size_t(w)*h+1)*sizeof(T) );
+    if( p==0 ) out_of_memory();
+  }
+  T* row( uint y ) const { return p+size_t(w)*y; }
+};
+typedef PlaneOf<byte> Plane;
+
+static byte clip8( int x ) { return byte( x<0 ? 0 : x>255 ? 255 : x ); }
+static int  descale( int x, uint n ) { return shr( x+(1<<(n-1)), n ); }
+static int  clip15( int x ) { return x<-16384 ? -16384 : x>16383 ? 16383 : x; }     // so that nonsense does not overflow
+
+//=============================================================================
+// DCT.
+//=============================================================================
+
+#define ONE28 (sqword(1)<<28)
+
+static void idct1( const int* s, int d, int* o ) {
+  int t0,t1,t2,t3,t10,t11,t12,t13,z1,z2,z3,z4,z5;
+  z2 = s[2*d]; z3 = s[6*d];
+  z1 = (z2+z3)*4433; t2 = z1-z3*15137; t3 = z1+z2*6270;
+  t0 = (s[0]+s[4*d])*8192; t1 = (s[0]-s[4*d])*8192;
+  t10 = t0+t3; t13 = t0-t3; t11 = t1+t2; t12 = t1-t2;
+  t0 = s[7*d]; t1 = s[5*d]; t2 = s[3*d]; t3 = s[d];
+  z1 = t0+t3; z2 = t1+t2; z3 = t0+t2; z4 = t1+t3; z5 = (z3+z4)*9633;
+  t0 *= 2446; t1 *= 16819; t2 *= 25172; t3 *= 12299;
+  z1 *= -7373; z2 *= -20995; z3 = z3*-16069+z5; z4 = z4*-3196+z5;
+  t0 += z1+z3; t1 += z2+z4; t2 += z2+z3; t3 += z1+z4;
+  o[0] = t10+t3; o[7] = t10-t3; o[1] = t11+t2; o[6] = t11-t2;
+  o[2] = t12+t1; o[5] = t12-t1; o[3] = t13+t0; o[4] = t13-t0;
+}
+static void idct1_4( const int* s, int d, int* o ) {
+  int t0 = s[0]*16384, t2 = s[2*d]*15137-s[6*d]*6270, a = t0+t2, b = t0-t2;
+  int z1 = s[7*d], z2 = s[5*d], z3 = s[3*d], z4 = s[d];
+  t0 = z1*-1730+z2*11893-z3*17799+z4*8697;
+  t2 = z1*-4176-z2*4926+z3*7373+z4*20995;
+  o[0] = a+t2; o[3] = a-t2; o[1] = b+t0; o[2] = b-t0;
+}
+static void idct1_2( const int* s, int d, int* o ) {
+  int a = s[0]*32768, t = s[7*d]*-5906+s[5*d]*6967-s[3*d]*10426+s[d]*29692;
+  o[0] = a+t; o[1] = a-t;
+}
+
+// A block to nxn pixels, n = 8,4,2,1.
+static void idct( const short* b, const word* q, uint n, byte* o, uint stride ) {
+  int s[64], t[64], r[8]; uint i,j,x; int v;
+  for( i=0,x=0; i<64; i++ ) {
+    v = b[i]*int(q[i]); s[i] = v<-4096 ? -4096 : v>4096 ? 4096 : v;
+    if( i ) x |= uint(s[i]);
+  }
+  if( (x==0) || (n==1) ) {
+    byte c = clip8( descale( s[0], 3 )+128 );
+    for( i=0; i<n; i++ ) memset( o+i*stride, c, n );
+    return;
+  }
+  if( n==8 ) {
+    for( i=0; i<8; i++ ) { idct1( s+i, 8, r ); for( j=0; j<8; j++ ) t[j*8+i] = clip15( descale( r[j], 11 ) ); }
+    for( j=0; j<8; j++,o+=stride ) { idct1( t+j*8, 1, r ); for( i=0; i<8; i++ ) o[i] = clip8( descale( r[i], 18 )+128 ); }
+  } else if( n==4 ) {
+    for( i=0; i<8; i++ ) if( i!=4 ) { idct1_4( s+i, 8, r ); for( j=0; j<4; j++ ) t[j*8+i] = clip15( descale( r[j], 12 ) ); }
+    for( j=0; j<4; j++,o+=stride ) { idct1_4( t+j*8, 1, r ); for( i=0; i<4; i++ ) o[i] = clip8( descale( r[i], 19 )+128 ); }
+  } else {
+    for( i=0; i<8; i++ ) { idct1_2( s+i, 8, r ); for( j=0; j<2; j++ ) t[j*8+i] = clip15( descale( r[j], 13 ) ); }
+    for( j=0; j<2; j++,o+=stride ) { idct1_2( t+j*8, 1, r ); for( i=0; i<2; i++ ) o[i] = clip8( descale( r[i], 20 )+128 ); }
+  }
+}
+
+static void fdct1( int* s, int d, uint pass ) {
+  int t0 = s[0]+s[7*d], t7 = s[0]-s[7*d], t1 = s[d]+s[6*d], t6 = s[d]-s[6*d];
+  int t2 = s[2*d]+s[5*d], t5 = s[2*d]-s[5*d], t3 = s[3*d]+s[4*d], t4 = s[3*d]-s[4*d];
+  int t10 = t0+t3, t13 = t0-t3, t11 = t1+t2, t12 = t1-t2, z1,z2,z3,z4,z5;
+  uint n = pass ? 15 : 11;
+  if( pass ) { s[0] = descale( t10+t11, 2 ); s[4*d] = descale( t10-t11, 2 ); }
+  else       { s[0] = (t10+t11)*4;           s[4*d] = (t10-t11)*4; }
+  z1 = (t12+t13)*4433;
+  s[2*d] = descale( z1+t13*6270, n ); s[6*d] = descale( z1-t12*15137, n );
+  z1 = t4+t7; z2 = t5+t6; z3 = t4+t6; z4 = t5+t7; z5 = (z3+z4)*9633;
+  t4 *= 2446; t5 *= 16819; t6 *= 25172; t7 *= 12299;
+  z1 *= -7373; z2 *= -20995; z3 = z3*-16069+z5; z4 = z4*-3196+z5;
+  s[7*d] = descale( t4+z1+z3, n ); s[5*d] = descale( t5+z2+z4, n );
+  s[3*d] = descale( t6+z2+z3, n ); s[d]   = descale( t7+z1+z4, n );
+}
+
+// libjpeg's "ifast", which ImageMagick uses.  It leaves factors to the quantiser.
+static const word aan_scale[8] = { 16384,22725,21407,19266,16384,12873,8867,4520 };
+static void fdct1_fast( int* s, int d ) {
+  int t0 = s[0]+s[7*d], t7 = s[0]-s[7*d], t1 = s[d]+s[6*d], t6 = s[d]-s[6*d];
+  int t2 = s[2*d]+s[5*d], t5 = s[2*d]-s[5*d], t3 = s[3*d]+s[4*d], t4 = s[3*d]-s[4*d];
+  int t10 = t0+t3, t13 = t0-t3, t11 = t1+t2, t12 = t1-t2, z1,z2,z3,z4,z5,z11,z13;
+  s[0] = t10+t11; s[4*d] = t10-t11;
+  z1 = shr( (t12+t13)*181, 8 );
+  s[2*d] = t13+z1; s[6*d] = t13-z1;
+  t10 = t4+t5; t11 = t5+t6; t12 = t6+t7;
+  z5 = shr( (t10-t12)*98, 8 );
+  z2 = shr( t10*139, 8 )+z5; z4 = shr( t12*334, 8 )+z5; z3 = shr( t11*181, 8 );
+  z11 = t7+z3; z13 = t7-z3;
+  s[5*d] = z13+z2; s[3*d] = z13-z2; s[d] = z11+z4; s[7*d] = z11-z4;
+}
+
+static sqword cospi( sqword x );
+static sqword exact_cos[8][8];            // 28 fraction bits
+static void init_exact( void ) {
+  int u,x;
+  for( u=0; u<8; u++ ) for( x=0; x<8; x++ )
+    exact_cos[u][x] = u ? cospi( (sqword(1)<<24)*((2*x+1)*u) )/2 : 94906266;       // /sqrt(8)
+}
+
+// 8x8 pixels to coefficients, as many quantiser steps of 1/PF1.  To round that
+// gives what libjpeg does.
+struct Fdct {
+  uint type; int div[64];
+  void init( uint _type, const word* q ) {
+    uint i;
+    type = _type;
+    if( (type==DCT_EXACT) && (exact_cos[0][0]==0) ) init_exact();
+    for( i=0; i<64; i++ ) {
+      div[i] = q[i] ? q[i] : 1;
+      if( type==DCT_ISLOW ) div[i] *= 8;
+      if( type==DCT_IFAST ) {
+        static const uint one = 1<<13;
+        uint k = (uint(aan_scale[i&7])*aan_scale[i>>3]+one)>>14;   // as jcdctmgr.c has them
+        div[i] = int( (sqword(div[i])*k+1024)>>11 );
+        if( div[i]<1 ) div[i] = 1;
+      }
+    }
+  }
+  void run( const byte* s, uint stride, int* o ) const {
+    int t[64]; uint i,j,k;
+    for( j=0; j<8; j++ ) for( i=0; i<8; i++ ) t[j*8+i] = s[j*stride+i]-128;
+    if( type==DCT_ISLOW ) {
+      for( j=0; j<8; j++ ) fdct1( t+j*8, 1, 0 );
+      for( i=0; i<8; i++ ) fdct1( t+i, 8, 1 );
+    } else if( type==DCT_IFAST ) {
+      for( j=0; j<8; j++ ) fdct1_fast( t+j*8, 1 );
+      for( i=0; i<8; i++ ) fdct1_fast( t+i, 8 );
+    } else {
+      sqword h[64],a;
+      for( j=0; j<8; j++ ) for( i=0; i<8; i++ ) { for( a=0,k=0; k<8; k++ ) a += exact_cos[i][k]*t[j*8+k]; h[j*8+i] = a/4096; }
+      for( j=0; j<8; j++ ) for( i=0; i<8; i++ ) {
+        for( a=0,k=0; k<8; k++ ) a += exact_cos[j][k]*h[k*8+i]/ONE28;                                                    // 16 bits
+        o[j*8+i] = int( a*PF1/(sqword(div[j*8+i])<<16) );
+      }
+      return;
+    }
+    for( i=0; i<64; i++ ) o[i] = t[i]*PF1/div[i];
+  }
+};
+
+//=============================================================================
+// Decoding.
+//=============================================================================
+
+static uint cdiv( uint a, uint b ) { return (a+b-1)/b; }
+
+// Component c, at n/8 scale.
+static void decode_plane( const Frame& F, uint c, uint n, Plane& P ) {
+  const Comp& C = F.c[c]; uint x,y,w,h;
+  Plane Q;
+  w = cdiv( F.w*C.h*n, F.maxh*8 ); h = cdiv( F.h*C.v*n, F.maxv*8 );
+  Q.alloc( C.w8*n, C.h8*n );
+  for( y=0; y<C.h8; y++ ) for( x=0; x<C.w8; x++ )
+    idct( C.p+(size_t(y)*C.bw+x)*64, C.q, n, Q.row(y*n)+x*n, Q.w );
+  P.alloc( w, h );
+  for( y=0; y<h; y++ ) memcpy( P.row(y), Q.row(y), w );
+  Q.done();
+}
+
+// Up to wxh, as jdsample.c does.
+static void upsample( Plane& P, uint rx, uint ry, uint w, uint h, uint simple ) {
+  uint x,y,n = P.w; Plane Q; const byte *a,*b; byte* o; int t,l,r;
+  if( (rx==1) && (ry==1) ) return;
+  Q.alloc( n*rx, h );
+  for( y=0; y<h; y++ ) {
+    uint sy = y/ry; if( sy>=P.h ) sy = P.h-1;
+    a = P.row( sy ); o = Q.row( y );
+    if( simple || (rx>2) || (ry>2) || ((rx==2) && (n<=2)) ) {
+      for( x=0; x<Q.w; x++ ) o[x] = a[x/rx];
+      continue;
+    }
+    b = ry==1 ? a : P.row( y&1 ? (sy+1<P.h ? sy+1 : sy) : (sy ? sy-1 : 0) );
+    if( rx==1 ) { for( x=0; x<n; x++ ) o[x] = byte( (a[x]*3+b[x]+(y&1 ? 2 : 1))>>2 ); continue; }
+    if( ry==1 ) {
+      o[0] = a[0]; o[1] = byte( (a[0]*3+a[1]+2)>>2 );
+      for( x=1; x<n-1; x++ ) { o[x*2] = byte( (a[x]*3+a[x-1]+1)>>2 ); o[x*2+1] = byte( (a[x]*3+a[x+1]+2)>>2 ); }
+      o[x*2] = byte( (a[x]*3+a[x-1]+1)>>2 ); o[x*2+1] = a[x];
+      continue;
+    }
+    t = a[0]*3+b[0]; r = a[1]*3+b[1];
+    o[0] = byte( (t*4+8)>>4 ); o[1] = byte( (t*3+r+7)>>4 );
+    for( l=t,t=r,x=1; x<n-1; x++,l=t,t=r ) {
+      r = a[x+1]*3+b[x+1];
+      o[x*2] = byte( (t*3+l+8)>>4 ); o[x*2+1] = byte( (t*3+r+7)>>4 );
+    }
+    o[x*2] = byte( (t*3+l+8)>>4 ); o[x*2+1] = byte( (t*4+7)>>4 );
+  }
+  P.done(); P.alloc( w, h );
+  for( y=0; y<h; y++ ) for( x=0,o=P.row(y),a=Q.row(y); x<w; x++ ) o[x] = a[x<Q.w ? x : Q.w-1];
+  Q.done();
+}
+
+#define F16(x) int((x)*65536+0.5)
+
+static void to_rgb( Plane* P ) {
+  size_t i,n = size_t(P[0].w)*P[0].h; int r[256],b[256],gr[256],gb[256],x,y,c,d;
+  for( i=0; i<256; i++ ) {
+    x = int(i)-128;
+    r[i] = shr( F16(1.40200)*x+32768, 16 ); b[i] = shr( F16(1.77200)*x+32768, 16 );
+    gr[i] = -F16(0.71414)*x+32768; gb[i] = -F16(0.34414)*x;
+  }
+  for( i=0; i<n; i++ ) {
+    y = P[0].p[i]; c = P[1].p[i]; d = P[2].p[i];
+    P[0].p[i] = clip8( y+r[d] ); P[1].p[i] = clip8( y+shr( gb[c]+gr[d], 16 ) ); P[2].p[i] = clip8( y+b[c] );
+  }
+}
+static void to_ycc( Plane* P, uint f_bgr ) {
+  size_t i,n = size_t(P[0].w)*P[0].h; int r,g,b;
+  for( i=0; i<n; i++ ) {
+    r = P[f_bgr ? 2 : 0].p[i]; g = P[1].p[i]; b = P[f_bgr ? 0 : 2].p[i];
+    P[0].p[i] = byte( (F16(0.29900)*r+F16(0.58700)*g+F16(0.11400)*b+32768)>>16 );
+    P[1].p[i] = byte( (-F16(0.16874)*r-F16(0.33126)*g+32768*b+(128<<16)+32767)>>16 );
+    P[2].p[i] = byte( (32768*r-F16(0.41869)*g-F16(0.08131)*b+(128<<16)+32767)>>16 );
+  }
+}
+
+static void turn_plane( Plane& P, uint g ) {
+  uint x,y; Plane Q; const byte* s; byte* o;
+  if( g==0 ) return;
+  if( g&4 ) Q.alloc( P.h, P.w ); else Q.alloc( P.w, P.h );
+  for( y=0; y<Q.h; y++ ) {
+    uint yy = g&2 ? Q.h-1-y : y;
+    o = Q.row(y);
+    if( g&4 ) { for( x=0; x<Q.w; x++ ) o[x] = P.p[size_t(g&1 ? Q.w-1-x : x)*P.w+yy]; }
+    else {
+      s = P.row(yy);
+      if( g&1 ) for( x=0; x<Q.w; x++ ) o[x] = s[Q.w-1-x]; else memcpy( o, s, Q.w );
+    }
+  }
+  P.done(); P = Q;
+}
+
+//=============================================================================
+// Scaling.
+//=============================================================================
+
+// sin(pi x) and what is made of it; x and results have 28 fraction bits.
+static sqword mul28( sqword a, sqword b ) { return (a*b)/ONE28; }
+static sqword sinpi( sqword x ) {
+  static const sqword PI28 = 843314857;
+  sqword n = (x+(x<0 ? -ONE28/2 : ONE28/2))/ONE28, t,r,z; int i;
+  t = mul28( x-n*ONE28, PI28 ); z = mul28( t, t );
+  for( r=t,i=2; i<16; i+=2 ) { t = -mul28( t, z )/(i*(i+1)); r += t; }
+  return n&1 ? -r : r;
+}
+static sqword sinc( sqword x ) { return (x>-256) && (x<256) ? ONE28 : sinpi(x)*ONE28/mul28( x, 843314857 ); }
+static sqword cospi( sqword x ) { return sinpi( x+ONE28/2 ); }
+
+// The cubic of a = -A/100.
+static sqword cubic( sqword x, int A ) {
+  if( x>=2*ONE28 ) return 0;
+  sqword x2 = mul28( x, x ), x3 = mul28( x2, x );
+  if( x<ONE28 ) return ((200-A)*x3-(300-A)*x2)/100+ONE28;
+  return (-A*x3+5*A*x2-8*A*x+4*A*ONE28)/100;
+}
+
+// The filter at x>=0.
+static sqword filter_at( uint f, sqword x ) {
+  sqword x2,x3;
+  switch( f ) {
+  case FLT_BOX: case FLT_POINT: return x<=ONE28/2 ? ONE28 : 0;
+  case FLT_TRIANGLE: case FLT_LINEAR: return x<ONE28 ? ONE28-x : 0;
+  case FLT_HAMMING:
+    if( x>=ONE28 ) return 0;
+    return mul28( sinc(x), (54*ONE28+46*cospi(x))/100 );
+  case FLT_CATROM: case FLT_CUBIC: return cubic( x, 50 );
+  case FLT_CUBIC75: case FLT_CUBIC_CV: return cubic( x, 75 );
+  case FLT_CUBIC100: return cubic( x, 100 );
+  case FLT_LANCZOSSH: case FLT_LANCZOS3: return x<3*ONE28 ? mul28( sinc(x), sinc(x/3) ) : 0;
+  case FLT_LANCZOS2: return x<2*ONE28 ? mul28( sinc(x), sinc(x/2) ) : 0;
+  case FLT_MITCHELL:
+    if( x>=2*ONE28 ) return 0;
+    x2 = mul28( x, x ); x3 = mul28( x2, x );
+    if( x<ONE28 ) return (21*x3-36*x2+16*ONE28)/18;
+    return (-7*x3+36*x2-60*x+32*ONE28)/18;
+  case FLT_GAUSS:           // a cubic B-spline, which is about that
+    if( x>=2*ONE28 ) return 0;
+    x2 = mul28( x, x ); x3 = mul28( x2, x );
+    if( x<ONE28 ) return (3*x3-6*x2+4*ONE28)/6;
+    x = 2*ONE28-x;
+    return mul28( mul28( x, x ), x )/6;
+  }
+  return 0;
+}
+static uint filter_width( uint f ) {      // in halves
+  static const byte w[FLT_ALL] = { 1,1,2,2,4,6,4,4,4,4,4,2,4,4,6,1 };
+  return w[f];
+}
+
+// The weights that make n pixels of the part x0..x1 (1/FX) of a line of size.
+struct Weights {
+  uint n; int *first,*cnt; int* w; uint wide;
+  uint f_low;             // FLT_POINT: the lower one if it is between two
+  void init( void ) { f_low = 0; }
+  void done( void ) { free(first); free(cnt); free(w); }
+  // n pixels of x0..x1, where a pixel is u and there are size of them.
+  void make( uint f, int x0, int x1, uint _n, uint size, uint u=FX ) {
+    uint i; int j,a,b; sqword len = x1-x0, c, num, den, sup, t, sum, lo, hi;
+    n = _n;
+    den = 2*u*sqword(n);                                    // of the centre c
+    uint f_fix = ((f>=FLT_LINEAR) && (f<=FLT_CUBIC_CV)) || (f==FLT_POINT) || (len<=sqword(u)*n);     // the filter is not widened
+    sup = f_fix ? sqword(filter_width(f))*den/2 : sqword(filter_width(f))*len;   // in 1/den
+    if( f==FLT_LANCZOSSH ) sup = sup/1024*(SHARP28/1024)/256;
+    wide = uint( sup*2/den )+3;
+    first = (int*)malloc( n*sizeof(int) ); cnt = (int*)malloc( n*sizeof(int) ); w = (int*)malloc( size_t(n)*wide*sizeof(int) );
+    if( !first || !cnt || !w ) out_of_memory();
+    for( i=0; i<n; i++ ) {
+      int* o = w+size_t(i)*wide;
+      c = 2*sqword(n)*x0+(2*sqword(i)+1)*len;
+      if( (f==FLT_AREA) && !f_fix ) {                         // how much of a pixel is in it
+        lo = c-len; hi = c+len;
+        if( lo<0 ) lo = 0;
+        if( hi>den*size ) hi = den*size;
+        a = int(lo/den); b = int((hi+den-1)/den);
+      } else {
+        a = c-sup+den/2<0 ? 0 : int((c-sup+den/2)/den); b = c+sup+den/2<0 ? 0 : int((c+sup+den/2)/den);
+        if( b>int(size) ) b = int(size);
+      }
+      if( (f==FLT_POINT) || (b<=a) ) {
+        a = c<1 ? 0 : int((c-f_low)/den); if( a>=int(size) ) a = int(size)-1;
+        b = a+1;
+      }
+      if( b-a>int(wide) ) b = a+int(wide);
+      first[i] = a; cnt[i] = b-a; sum = 0;
+      for( j=a; j<b; j++ ) {
+        if( b-a==1 ) t = ONE28;                               // (it may be far away)
+        else if( (f==FLT_AREA) && !f_fix ) {
+          num = (j+1)*den<hi ? (j+1)*den : hi; num -= j*den>lo ? j*den : lo;
+          t = num*ONE28/den;
+        } else {
+          num = 2*u*sqword(n)*j+u*sqword(n)-c; if( num<0 ) num = -num;
+          t = f_fix ? num*ONE28/den : num*ONE28/(2*len);
+          if( f==FLT_LANCZOSSH ) t = t*ONE28/SHARP28;
+          t = filter_at( f==FLT_AREA ? uint(FLT_TRIANGLE) : f, t );
+        }
+        o[j-a] = int(t); sum += t;
+      }
+      if( sum<=0 ) { bzero( o, b-a ); o[0] = 1<<22; continue; }
+      for( j=0; j<b-a; j++ ) { num = (sqword(o[j])<<23)/sum; o[j] = int( num>=0 ? (num+1)/2 : (num-1)/2 ); }
+    }
+  }
+};
+
+// Pillow's reduce(): the mean of fx*fy pixels, of the part b (in pixels) of S.
+static void reduce( const Plane& S, Plane& D, const int* b, uint fx, uint fy ) {
+  uint x,y,i,j,n,m,w = uint(b[2]-b[0]), h = uint(b[3]-b[1]); uint* a;
+  D.alloc( cdiv( w, fx ), cdiv( h, fy ) );
+  a = (uint*)malloc( w*sizeof(uint) ); if( a==0 ) out_of_memory();
+  for( y=0; y<D.h; y++ ) {
+    m = h-y*fy<fy ? h-y*fy : fy;
+    memset( a, 0, w*sizeof(uint) );
+    for( j=0; j<m; j++ ) { const byte* s = S.row( uint(b[1])+y*fy+j )+b[0]; for( x=0; x<w; x++ ) a[x] += s[x]; }
+    for( x=0; x<D.w; x++ ) {
+      n = w-x*fx<fx ? w-x*fx : fx; uint s = 0;
+      for( i=0; i<n; i++ ) s += a[x*fx+i];
+      n *= m; D.row(y)[x] = byte( ((s+n/2)*qword((1<<24)/n))>>24 );
+    }
+  }
+  free(a);
+}
+
+// Part b (1/FX) of S to d (x0,y0,x1,y1) of D, of which only the rows y0..y1 are
+// made.  Pixels are of 8 bits, or of 16 with 8 fraction bits.
+template <class TS, class TD> static void resize( const PlaneOf<TS>& S, PlaneOf<TD>& D, uint f, uint fine, const int* b, const int* d, int y0, int y1, uint ux=FX, uint uy=FX ) {
+  Weights X,Y; int x,y,j,a,e; int* t; sqword* c; const TS* s; int dw = d[2]-d[0], dh = d[3]-d[1];
+  const uint sb = sizeof(TS)==1 ? 0 : 8, db = sizeof(TD)==1 ? 0 : 8;       // fraction bits
+  const uint mb = (fine==1) || (fine==2) ? 8 : 0, s1 = 22+sb-mb, s2 = 22+mb-db;              // of the middle, and shifts
+  const int  top = sizeof(TD)==1 ? 255 : 65535;
+  if( y0<d[1] ) y0 = d[1];
+  if( y1>d[3] ) y1 = d[3];
+  if( (y0>=y1) || (dw<=0) ) return;
+  if( (sizeof(TS)==sizeof(TD)) && (ux==FX) && (uy==FX) && ((b[0]|b[1])%FX==0) && (b[2]-b[0]==dw*FX) && (b[3]-b[1]==dh*FX) && (b[0]>=0) && (b[1]>=0)
+   && (b[2]<=int(S.w)*FX) && (b[3]<=int(S.h)*FX) ) {
+    for( y=y0; y<y1; y++ ) memcpy( (void*)(D.row(uint(y))+d[0]), S.row(uint(b[1]/FX+y-d[1]))+b[0]/FX, size_t(dw)*sizeof(TS) );
+    return;
+  }
+  X.init(); Y.init();
+  X.make( f, b[0], b[2], uint(dw), S.w, ux ); Y.make( f, b[1], b[3], uint(dh), S.h, uy );
+  c = (sqword*)malloc( (size_t(dw)+S.w)*sizeof(sqword) );
+  if( c==0 ) out_of_memory();
+  if( fine>=2 ) {
+    int* q = (int*)malloc( S.w*sizeof(int) ); if( q==0 ) out_of_memory();
+                                            // columns first
+    for( y=y0; y<y1; y++ ) {
+      const int* w = Y.w+size_t(y-d[1])*Y.wide; TD* o = D.row(uint(y))+d[0];
+      if( sizeof(TS)==1 ) {
+        for( x=0; x<int(S.w); x++ ) q[x] = 1<<(s1-1);
+        for( j=0; j<Y.cnt[y-d[1]]; j++ ) {
+          s = S.row(uint(Y.first[y-d[1]]+j)); int k = w[j];
+          for( x=0; x<int(S.w); x++ ) q[x] += int(s[x])*k;
+        }
+        for( x=0; x<int(S.w); x++ ) q[x] >>= s1;             // (rounds down)
+      } else {
+        for( x=0; x<int(S.w); x++ ) c[x] = sqword(1)<<(s1-1);
+        for( j=0; j<Y.cnt[y-d[1]]; j++ ) {
+          s = S.row(uint(Y.first[y-d[1]]+j)); sqword k = w[j];
+          for( x=0; x<int(S.w); x++ ) c[x] += s[x]*k;
+        }
+        for( x=0; x<int(S.w); x++ ) q[x] = int(c[x]>>s1);
+      }
+      if( fine==3 ) for( x=0; x<int(S.w); x++ ) q[x] = q[x]<0 ? 0 : q[x]>top ? top : q[x];
+      for( x=0; x<dw; x++ ) {
+        const int* v = X.w+size_t(x)*X.wide; const int* p = q+X.first[x]; sqword z = sqword(1)<<(s2-1);
+        for( j=0; j<X.cnt[x]; j++ ) z += sqword(p[j])*v[j];
+        z = z<0 ? 0 : z>>s2; o[x] = TD( z>top ? top : z );
+      }
+    }
+    free(c); free(q); X.done(); Y.done();
+    return;
+  }
+  for( a=int(S.h),e=0,y=y0-d[1]; y<y1-d[1]; y++ ) {
+    if( Y.first[y]<a ) a = Y.first[y];
+    if( Y.first[y]+Y.cnt[y]>e ) e = Y.first[y]+Y.cnt[y];
+  }
+  t = (int*)malloc( size_t(e-a)*size_t(dw)*sizeof(int) );
+  if( t==0 ) out_of_memory();
+  for( y=a; y<e; y++ ) {
+    int* o = t+size_t(y-a)*size_t(dw);
+    s = S.row(uint(y));
+    for( x=0; x<dw; x++ ) {
+      const int* w = X.w+size_t(x)*X.wide; const TS* p = s+X.first[x]; int n = X.cnt[x];
+      if( sizeof(TS)==1 ) {
+        int v = 1<<(s1-1);
+        for( j=0; j<n; j++ ) v += int(p[j])*w[j];
+        v = shr( v, s1 ); o[x] = fine ? v : clip8(v);
+      } else {
+        sqword v = sqword(1)<<(s1-1);
+        for( j=0; j<n; j++ ) v += sqword(p[j])*w[j];
+        o[x] = v<0 ? -int((-v-1)>>s1)-1 : int(v>>s1);
+      }
+    }
+  }
+  for( y=y0; y<y1; y++ ) {
+    const int* w = Y.w+size_t(y-d[1])*Y.wide; TD* o = D.row(uint(y))+d[0];
+    for( x=0; x<dw; x++ ) c[x] = sqword(1)<<(s2-1);
+    for( j=0; j<Y.cnt[y-d[1]]; j++ ) {
+      const int* p = t+size_t(Y.first[y-d[1]]+j-a)*size_t(dw); sqword k = w[j];
+      for( x=0; x<dw; x++ ) c[x] += p[x]*k;
+    }
+    for( x=0; x<dw; x++ ) { sqword z = c[x]<0 ? 0 : c[x]>>s2; o[x] = TD( z>top ? top : z ); }
+  }
+  free(c); free(t); X.done(); Y.done();
+}
+
+// Of the pixels in part b of S to 1/n of a pixel, without averaging.
+static void sample( const Plane& S, Plane& D, const int* b ) {
+  Weights X,Y; uint x,y;
+  X.init(); Y.init(); X.f_low = Y.f_low = 1;
+  X.make( FLT_POINT, b[0], b[2], D.w, S.w ); Y.make( FLT_POINT, b[1], b[3], D.h, S.h );
+  for( y=0; y<D.h; y++ ) { const byte* p = S.row(uint(Y.first[y])); byte* o = D.row(y); for( x=0; x<D.w; x++ ) o[x] = p[X.first[x]]; }
+  X.done(); Y.done();
+}
+
+//=============================================================================
+// All of it: the coefficients of B, as made of A.
+//=============================================================================
+
+// Decoded, turned images of A.  Whoever tries many Pipes needs them again.
+struct Sources {
+  enum { N = 10 };
+  const Frame* A;
+  struct Src { uint key,ok,used; Plane p[4]; } s[N]; uint t;
+  // and what was scaled of them, if f_keep
+  struct Out { Pipe M; uint c,y0,y1,used; Plane p; } o[N]; uint f_keep;
+
+  void init( const Frame* _A, uint _keep=0 ) { bzero( *this ); A=_A; f_keep=_keep; }
+  void done( void ) {
+    uint i,j;
+    for( i=0; i<N; i++ ) { for( j=0; j<4; j++ ) s[i].p[j].done(); o[i].p.done(); }
+    init( A, f_keep );
+  }
+
+  // The place for a scaled plane; f_new if it is not there yet.
+  Plane* out( const Pipe& _M, uint c, uint y0, uint y1, uint& f_new ) {
+    uint i,j; Pipe M = _M;
+    M.cosited = 0; M.dct = 0;
+    for( i=0,j=0; i<N; i++ ) {
+      if( o[i].p.p && (o[i].c==c) && (o[i].y0==y0) && (o[i].y1==y1) && (memcmp( &o[i].M, &M, sizeof(M) )==0) ) break;
+      if( o[i].used<o[j].used ) j = i;
+    }
+    f_new = i==N;
+    if( f_new ) { i = j; o[i].p.done(); o[i].M = M; o[i].c = c; o[i].y0 = y0; o[i].y1 = y1; }
+    o[i].used = ++t;
+    return &o[i].p;
+  }
+  static uint ratio( uint a, uint b ) { return a>b ? a/b : 1; }
+
+  // Of the components with a bit in comps at least.
+  const Plane* get( const Pipe& M, uint comps ) {
+    uint i,j,n,z,w,h,ns, k = (M.turn | (M.shrink<<3) | (M.simple<<5) | (M.planar<<6))+1;
+    ns = count( M ); if( M.planar || (ns<3) ) { k &= ~uint(1<<5); comps &= (1u<<ns)-1; } else comps = 7;
+    for( i=0,j=0; i<N; i++ ) { if( s[i].key==k ) break; if( s[i].used<s[j].used ) j = i; }
+    if( i==N ) { i = j; for( j=0; j<4; j++ ) s[i].p[j].done(); s[i].key = k; s[i].ok = 0; }
+    Src& S = s[i];
+    S.used = ++t;
+    if( (S.ok&comps)==comps ) return S.p;
+    n = 8>>M.shrink; w = cdiv( A->w*n, 8 ); h = cdiv( A->h*n, 8 );
+    for( i=0; i<ns; i++ ) {
+      const Comp& C = A->c[i];
+      if( (((comps&~S.ok)>>i)&1)==0 ) continue;
+      if( M.planar || (ns<3) ) decode_plane( *A, i, n, S.p[i] );
+      else {
+        for( z=n; (z<8) && ((A->maxh*n)%(C.h*z*2)==0) && ((A->maxv*n)%(C.v*z*2)==0); z*=2 );
+        decode_plane( *A, i, z, S.p[i] );
+        upsample( S.p[i], ratio( A->maxh*n, C.h*z ), ratio( A->maxv*n, C.v*z ), w, h, M.simple || (n==1) );
+      }
+    }
+    if( !M.planar && (ns==3) ) to_rgb( S.p );
+    for( i=0; i<ns; i++ ) if( ((comps&~S.ok)>>i)&1 ) turn_plane( S.p[i], M.turn );
+    S.ok |= comps;
+    return S.p;
+  }
+  uint count( const Pipe& M ) const { return (M.planar==0) && (A->nc>=3) ? 3 : A->nc; }
+};
+
+struct Predictor {
+  const Frame *A,*B; Sources* S;
+  int*   p[4];            // the result in quantiser steps, PF fraction bits; as Comp.p
+  uint   ok[4];           // there is one for the component
+  uint   at,band;         // but only of band MCU rows, from this one
+
+  void init( const Frame* _A, const Frame* _B, uint _band, Sources* _S ) {
+    uint i; A=_A; B=_B; S=_S; at=0; band = _band<B->mcuy ? _band : B->mcuy;
+    for( i=0; i<4; i++ ) { p[i]=0; ok[i]=0; }
+    for( i=0; i<B->nc; i++ ) {
+      p[i] = (int*)calloc( size_t(B->c[i].bw)*B->c[i].v*band, 64*sizeof(int) );
+      if( p[i]==0 ) out_of_memory();
+    }
+  }
+  void done( void ) { uint i; for( i=0; i<4; i++ ) { free(p[i]); p[i]=0; } }
+
+  // The size of the source image: what the numbers in Pipe.box are about.
+  static void source_size( const Frame& A, const Pipe& M, uint& w, uint& h ) {
+    uint a = cdiv( A.w, 1u<<M.shrink ), b = cdiv( A.h, 1u<<M.shrink );
+    w = M.turn&4 ? b : a; h = M.turn&4 ? a : b;
+  }
+
+  // Is there any sense to it?  (It may come from a damaged file.)
+  static uint valid( const Frame& A, const Frame& B, const Pipe& M ) {
+    uint i,w,h; int n;
+    if( (M.mode>PIX_PIXEL) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) ) return 0;
+    if( M.mode==PIX_NONE ) return 1;
+    source_size( A, M, w, h );
+    for( i=0; i<4; i++ ) {
+      n = int( (i&1 ? h : w)*FX );
+      if( (M.box[i]<-n/8-4*FX) || (M.box[i]>n+n/8+4*FX) || (M.dst[i]<0) || (uint(M.dst[i])>(i&1 ? B.h : B.w)) ) return 0;
+    }
+    return (M.box[2]>M.box[0]) && (M.box[3]>M.box[1]) && (M.dst[2]>M.dst[0]) && (M.dst[3]>M.dst[1]);
+  }
+
+  // The band from MCU row m0 on, of the components with a bit in comps.
+  void run( const Pipe& M, uint m0, uint comps ) {
+    uint i,m1 = m0+band<B->mcuy ? m0+band : B->mcuy;
+    at = m0;
+    for( i=0; i<4; i++ ) if( (comps>>i)&1 ) ok[i] = 0;
+    if( M.mode==PIX_COEF ) { for( i=0; (i<A->nc) && (i<B->nc); i++ ) if( (comps>>i)&1 ) ok[i] = coef( M, i, m0, m1 ); }
+    if( M.mode==PIX_PIXEL ) pixel( M, m0, m1, comps );
+  }
+
+  // As jpegtran does: only whole MCUs are mirrored, the rest stays at its side.
+  int* block( uint i, uint x, uint y ) { return p[i]+(size_t(y-at*B->c[i].v)*B->c[i].bw+x)*64; }
+
+  static int limit( int c ) { return c<-32768*PF1 ? -32768*PF1 : c>32767*PF1 ? 32767*PF1 : c; }
+
+  uint coef( const Pipe& M, uint i, uint m0, uint m1 ) {
+    const Comp &a = A->c[i], &b = B->c[i]; uint g = M.turn, x,y,k,u,v;
+    uint ah = g&4 ? a.v : a.h, av = g&4 ? a.h : a.v, amh = g&4 ? A->maxv : A->maxh, amv = g&4 ? A->maxh : A->maxv;
+    uint aw = g&4 ? A->h : A->w, al = g&4 ? A->w : A->h, bw = g&4 ? a.bh : a.bw, bh = g&4 ? a.bw : a.bh;
+    if( (ah*B->maxh!=b.h*amh) || (av*B->maxv!=b.v*amv) ) return 0;
+    int ox = M.box[0]/FX, oy = M.box[1]/FX;
+    if( (ox<0) || (oy<0) || (uint(ox)%(8*amh)) || (uint(oy)%(8*amv)) ) return 0;
+    ox = ox/int(8*amh)*int(ah); oy = oy/int(8*amv)*int(av);
+    uint fw = aw/(8*amh)*ah, fh = al/(8*amv)*av;             // whole MCUs, in blocks
+    int sg[64], qq[64], qb[64];
+    for( k=0; k<64; k++ ) {
+      u = k&7; v = k>>3;
+      sg[k] = ((g&1) && (u&1)) != ((g&2) && (v&1)) ? -PF1 : PF1;
+      qq[k] = a.q[g&4 ? u*8+v : k]; qb[k] = b.q[k] ? b.q[k] : 1;
+    }
+    for( y=m0*b.v; y<m1*b.v; y++ ) for( x=0; x<b.bw; x++ ) {
+      int* o = block( i, x, y );
+      uint xx = x+uint(ox), yy = y+uint(oy), mx = (g&1) && (xx<fw), my = (g&2) && (yy<fh);
+      if( mx ) xx = fw-1-xx;
+      if( my ) yy = fh-1-yy;
+      if( xx>=bw ) xx = bw-1;
+      if( yy>=bh ) yy = bh-1;
+      const short* s = a.p + (g&4 ? size_t(xx)*a.bw+yy : size_t(yy)*a.bw+xx)*64;
+      for( k=0; k<64; k++ ) {
+        int c = s[g&4 ? (k&7)*8+(k>>3) : k];
+        c = qq[k]==qb[k] ? c*sg[k] : int( sqword(c)*qq[k]*sg[k]/qb[k] );
+        if( !mx && (g&1) && (k&1) ) c = -c;
+        if( !my && (g&2) && (k&8) ) c = -c;
+        o[k] = limit( c );
+      }
+    }
+    return 1;
+  }
+
+  static int gap( int from, int to ) { int n = from/FX/to/2; return n<1 ? 1 : n; }
+
+  // Scale to a plane of wxh, of which the rows y0..y1 are needed; the size is
+  // 1/rx, 1/ry of the image's, and that of s 1/sx, 1/sy.
+  void scale( const Pipe& M, const Plane& S, Plane& D, uint black, uint y0, uint y1, uint rn, uint rd, uint cn, uint cd, uint sn, uint sd, uint tn, uint td ) {
+    int b[4],d[4]; Plane s = S, Cut;
+    b[0] = int(sqword(M.box[0])*sn/sd); b[2] = int(sqword(M.box[2])*sn/sd);
+    b[1] = int(sqword(M.box[1])*tn/td); b[3] = int(sqword(M.box[3])*tn/td);
+    d[0] = int(uint(M.dst[0])*rn/rd); d[2] = int(cdiv( uint(M.dst[2])*rn, rd ));
+    d[1] = int(uint(M.dst[1])*cn/cd); d[3] = int(cdiv( uint(M.dst[3])*cn, cd ));
+    if( (d[0]!=0) || (d[1]!=0) || (d[2]!=int(D.w)) || (d[3]!=int(D.h)) ) memset( D.row(y0), int(black), size_t(y1-y0)*D.w );
+    Cut.init();
+    if( M.clip ) {
+      int c[4],i; const int w[2] = { int(s.w), int(s.h) };
+      for( i=0; i<4; i++ ) { c[i] = i<2 ? shr( b[i], FXB ) : shr( b[i]+FX-1, FXB ); if( c[i]<0 ) c[i] = 0; if( c[i]>w[i&1] ) c[i] = w[i&1]; }
+      if( (c[2]>c[0]) && (c[3]>c[1]) ) {
+        Cut.alloc( uint(c[2]-c[0]), uint(c[3]-c[1]) );
+        for( i=0; i<int(Cut.h); i++ ) memcpy( Cut.row(uint(i)), S.row(uint(i+c[1]))+c[0], Cut.w );
+        for( i=0; i<4; i++ ) b[i] -= c[i&1]*FX;
+        s = Cut;
+      }
+    }
+    scale_part( M, s, D, b, d, int(y0), int(y1) );
+    Cut.done();
+  }
+  void scale_part( const Pipe& M, const Plane& s, Plane& D, const int* b, const int* d, int y0, int y1 ) {
+    if( M.thumb==TH_GAP ) {
+      int c[4],t[4],i,j; const int f[2] = { gap( b[2]-b[0], d[2]-d[0] ), gap( b[3]-b[1], d[3]-d[1] ) }; Plane T;
+      if( (f[0]>1) || (f[1]>1) ) {
+        for( i=0; i<2; i++ ) {                               // that much, and what the filter needs at the sides
+          sqword n = d[i+2]-d[i], u = sqword(filter_width(M.filter)-1)*(b[i+2]-b[i]);       // of 1/(2*n*FX)
+          sqword lo = 2*n*b[i]-u, hi = 2*n*b[i+2]+u, z = 2*n*FX;
+          c[i] = lo<=0 ? 0 : int( lo/z ); c[i+2] = int( (hi+z-1)/z );
+          j = int(i ? s.h : s.w); if( c[i+2]>j ) c[i+2] = j;
+          if( c[i]>=c[i+2] ) c[i] = c[i+2]-1;
+          t[i] = b[i]-c[i]*FX; t[i+2] = b[i+2]-c[i]*FX;
+        }
+        T.init(); reduce( s, T, c, uint(f[0]), uint(f[1]) );
+        resize( T, D, M.filter, M.fine, t, d, y0, y1, uint(FX*f[0]), uint(FX*f[1]) );
+        T.done();
+        return;
+      }
+    } else if( M.thumb ) {
+      Plane T; PlaneOf<word> U; int t[4],u[4]; uint nx = uint(d[2]-d[0]), ny = uint(d[3]-d[1]);
+      int fx = (b[2]-b[0])/int(nx*FX), fy = (b[3]-b[1])/int(ny*FX);
+      T.init(); U.init(); memcpy( t, b, sizeof(t) );
+      if( (fx>4) && (fy>4) ) {
+        T.alloc( nx*4, ny*4 ); sample( s, T, b );
+        t[0] = t[1] = 0; t[2] = int(T.w*FX); t[3] = int(T.h*FX);
+      }
+      const Plane& R = T.p ? T : s;
+      if( (fx>2) && (fy>2) ) {
+        U.alloc( nx*2, ny*2 );
+        u[0] = u[1] = 0; u[2] = int(U.w); u[3] = int(U.h);
+        resize( R, U, FLT_BOX, 1, t, u, 0, u[3] );
+        u[2] *= FX; u[3] *= FX;
+        resize( U, D, FLT_LANCZOSSH, 1, u, d, y0, y1 );
+      } else resize( R, D, FLT_LANCZOSSH, 1, t, d, y0, y1 );
+      T.done(); U.done();
+      return;
+    }
+    resize( s, D, M.filter, M.fine, b, d, y0, y1 );
+  }
+
+  void pixel( const Pipe& M, uint m0, uint m1, uint comps ) {
+    uint i,w,h,y0,y1,nc; Plane D[3];
+    const Plane* src = S->get( M, comps ); uint ns = S->count( M );
+    nc = B->nc<ns ? B->nc : ns;
+    Plane *P[3], X; uint k, f_new = 1;
+    X.init();
+    if( M.planar || (ns<3) ) {
+      uint t = M.turn&4;
+      for( i=0; i<nc; i++ ) {
+        if( ((comps>>i)&1)==0 ) continue;
+        const Comp &b = B->c[i], &a = A->c[i];
+        w = cdiv( B->w*b.h, B->maxh ); h = cdiv( B->h*b.v, B->maxv );
+        y0 = m0*b.v*8; y1 = m1*b.v*8; if( y0>=h ) y0 = h-1; if( y1>h ) y1 = h;
+        P[0] = S->f_keep ? S->out( M, i, y0, y1, f_new ) : &X;
+        if( f_new ) {
+          P[0]->alloc( w, h );
+          scale( M, src[i], *P[0], i && (nc>=3) ? 128 : 0, y0, y1, b.h, B->maxh, b.v, B->maxv,
+                 t ? a.v : a.h, t ? A->maxv : A->maxh, t ? a.h : a.v, t ? A->maxh : A->maxv );
+        }
+        blocks( M, *P[0], i, m0, m1, 1, 1 );
+        X.done();
+      }
+      return;
+    }
+    y0 = m0*B->maxv*8; y1 = m1*B->maxv*8; if( y1>B->h ) y1 = B->h;
+    for( i=0; i<3; i++ ) D[i].init();
+    if( S->f_keep ) for( f_new=0,i=0; i<3; i++ ) { P[i] = S->out( M, i, y0, y1, k ); f_new |= k; }
+    else for( i=0; i<3; i++ ) P[i] = D+i;
+    if( f_new ) {
+      for( i=0; i<3; i++ ) { P[i]->done(); P[i]->alloc( B->w, B->h ); scale( M, src[i], *P[i], 0, y0, y1, 1,1,1,1,1,1,1,1 ); }
+      Plane V[3];
+      for( i=0; i<3; i++ ) { V[i] = *P[i]; V[i].p = P[i]->row(y0); V[i].h = y1-y0; }
+      to_ycc( V, M.bgr );
+    }
+    for( i=0; i<nc; i++ ) {
+      if( ((comps>>i)&1)==0 ) continue;
+      const Comp& b = B->c[i]; uint rx = B->maxh/b.h, ry = B->maxv/b.v;
+      if( rx*b.h!=B->maxh || ry*b.v!=B->maxv ) continue;
+      blocks( M, *P[i], i, m0, m1, rx, ry );
+    }
+    for( i=0; i<3; i++ ) D[i].done();
+  }
+
+  // Average rx*ry pixels, extend the edges and transform, as libjpeg does.
+  void blocks( const Pipe& M, const Plane& D, uint i, uint m0, uint m1, uint rx, uint ry ) {
+    const Comp& b = B->c[i]; uint x,y,k,j,n,cosited = M.cosited; byte* t; int* a; Fdct T;
+    uint w = b.bw*8, rows = cdiv( D.h, ry );
+    if( (rx>1) || (ry>1) ) rows = cdiv( D.h, B->maxv )*b.v;
+    t = (byte*)malloc( size_t(w)*8 ); a = (int*)malloc( (size_t(w)*rx+2)*sizeof(int) );
+    if( !t || !a ) out_of_memory();
+    T.init( M.dct, b.q );
+    for( y=m0*b.v; y<m1*b.v; y++ ) {
+      for( j=0; j<8; j++ ) {
+        uint yy = y*8+j; byte* o = t+j*w;
+        if( yy>=rows ) yy = rows-1;
+        n = w*rx;
+        for( k=0; k<ry; k++ ) {
+          uint z = yy*ry+k; const byte* s = D.row( z<D.h ? z : D.h-1 );
+          if( k==0 ) for( x=0; x<n; x++ ) a[x] = s[x<D.w ? x : D.w-1];
+          else       for( x=0; x<n; x++ ) a[x] += s[x<D.w ? x : D.w-1];
+        }
+        if( (rx==1) && (ry==1) ) for( x=0; x<w; x++ ) o[x] = byte(a[x]);
+        else if( (rx==2) && cosited ) for( x=0; x<w; x++ ) {
+          if( cosited==1 ) o[x] = byte( (uint(a[x*2])+ry/2)/ry );
+          else o[x] = byte( (uint(a[x ? x*2-1 : 0])+uint(a[x*2])*2+uint(a[x*2+1])+ry*2)/(ry*4) );
+        }
+        else if( (rx==2) && (ry==1) ) for( x=0; x<w; x++ ) o[x] = byte( (uint(a[x*2])+uint(a[x*2+1])+(x&1))>>1 );
+        else if( (rx==2) && (ry==2) ) for( x=0; x<w; x++ ) o[x] = byte( (uint(a[x*2])+uint(a[x*2+1])+1+(x&1))>>2 );
+        else for( x=0; x<w; x++ ) {
+          for( n=0,k=0; k<rx; k++ ) n += uint(a[x*rx+k]);
+          o[x] = byte( (n+rx*ry/2)/(rx*ry) );
+        }
+      }
+      for( x=0; x<b.bw; x++ ) T.run( t+x*8, w, block( i, x, y ) );
+    }
+    free(a); free(t); ok[i] = 1;
+  }
+};
