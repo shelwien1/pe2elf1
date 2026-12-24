@@ -46,7 +46,7 @@ SHARED_CODE
 #define KP2 (KP/2)                      // the first layer's inputs, in pairs
 #define LOC barrier(CLK_LOCAL_MEM_FENCE)
 #define ALL barrier(CLK_LOCAL_MEM_FENCE|CLK_GLOBAL_MEM_FENCE)
-#define OFF(o) ((lid+W-(o)%W)%W)
+#define OFF(o) ((int)(((uint)lid+W-(o)%W)%W))   // (lid is never negative: unsigned, so % by a power of two is an and)
 #define S SETS                          // the first layer's weight sets
 #define TASKS(q, n, o) for( int q = OFF(o); q<(n); q += W )
 // a short loop, unrolled for a GPU's widths: what it indexes then stays in registers

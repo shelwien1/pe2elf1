@@ -418,11 +418,20 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   and multiplied with `dp4a`, 4 products an instruction instead of 2, with
   half the loads. A trained network's weights are far smaller than a byte
   allows (on enwik8's first segment at most 81, book1 26, wcc386 58),
-  since the size penalty keeps them small. In the simulator, on an epoch
-  of enwik8 at 128 lanes, all warps take 5,277 instructions a byte at
-  W = 64 instead of 5,615 (−6.0%), and 4,900 at W = 32 instead of 5,239.
-  `-v` says "by bytes" for such a kernel; with a weight beyond a byte the
-  kernel stays as it was.
+  since the size penalty keeps them small. `-v` says "by bytes" for such
+  a kernel; with a weight beyond a byte the kernel stays as it was. Also,
+  the offsets of the work-items' loops are unsigned, so their remainder
+  by W is an and (a signed one takes 5 instructions). In the simulator,
+  on an epoch of enwik8 at 128 lanes, all warps take a byte:
+
+  | W | before | bytes | and unsigned offsets |
+  |---|---|---|---|
+  | 64 | 5,233 | 4,896 | 4,758 (−9.1%) |
+  | 32 | 5,094 | 4,754 | 4,503 (−11.6%) |
+
+  (The simulator used to count a remainder or a quotient by a constant as
+  a division, about 22 instructions: the counts above this one are about
+  330 too high a byte at W = 64.)
 - **The race of the widths.** With fewer work-items a lane takes longer over
   a byte, but an SM holds more lanes: its 65536 registers fit 4 lanes of
   128 items or 8 of 64 at a cap of 128 (`-cl-nv-maxrregcount`), and at
