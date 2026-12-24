@@ -4,6 +4,11 @@
 // One translation unit, as coder0 and gstt: the .inc files carry no system
 // includes of their own.  See README.md.
 #include "common.inc"
+#if defined(_WIN32)
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 #include "pool.inc"
 #include "ac.inc"
 #include "tabs.inc"
@@ -102,6 +107,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   BankCfg base;
   base.csize = csize;
   base.R = FindRecord(d, n);
+  base.tb = std::min(18, ilog2up(qword(n)*2)+1);
   const uint steps = std::max(std::min(csize, 1024u), csize/4);
   std::vector<BankCfg> cand;
   auto add = [&](const std::string& s, int lr, int lr2) { BankCfg c = base; c.ctx = Ctxs(s.c_str()); c.lr = lr; c.lr2 = lr2; cand.push_back(c); };
@@ -362,6 +368,14 @@ static void WriteFile(const char* path, const byte* d, size_t n) {
   const bool ok = !n || fwrite(d, 1, n, f)==n;
   if( fclose(f)!=0 || !ok ) die("cannot write %s", path);
 }
+// the directory of x, if it is not there yet
+static void MakeDir(const char* path) {
+#if defined(_WIN32)
+  _mkdir(path);
+#else
+  mkdir(path, 0777);
+#endif
+}
 static const char* BaseName(const char* p) {
   const char* b = p;
   for( const char* q = p; *q; q++ ) if( *q=='/' || *q=='\\' ) b = q+1;
@@ -449,6 +463,7 @@ static void Decompress(const char* inp, const char* outp, int multi, Pool& pool)
     for( auto& p : runs ) { memcpy(files[p.file].data()+p.off, d.data()+o, p.len); o += p.len; }
   }
   g_asize = a.size();
+  if( multi ) MakeDir(outp);
   for( size_t f = 0; f<nf; f++ ) {
     g_dsize += files[f].size();
     if( Checksum(files[f].data(), files[f].size())!=sums[f] ) die("checksum mismatch in file %zu", f);
