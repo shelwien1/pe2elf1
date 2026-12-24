@@ -295,8 +295,8 @@ The bank on a device takes three launches per epoch, with nothing read back:
 | kernel | work |
 |---|---|
 | `bk_code` | one work-group of W items per lane: 128, 64 or 32, see the race below. It runs the lane's epoch: fields and context hashes, match lookups, slot loads, node inputs, the first layer, the second layer and the final maps, the network's step when there is one, the arithmetic coder, then the records, the slots' marks and the gradients (as atomics) |
-| `bk_upd` | one item per slot record, map entry, weight, final-map record and counter. It applies the epoch's records as the host's update jobs do. A slot that one record used is updated here; of a shared one the records' counts are summed |
-| `bk_apl` | the shared slots, by the record that came first to each, and the final maps' entries; it clears the marks |
+| `bk_upd` | one item per slot record, map entry, weight, final-map record and counter. It applies the epoch's records as the host's update jobs do. A slot that one record used is updated here; of a shared one the records' counts are summed, first in the work-group, then in a small table |
+| `bk_apl` | the shared slots, from the entries of that table, and the final maps' entries; it clears the marks |
 
 How the kernels were fitted to a GPU, with no GPU here to time them:
 
@@ -316,7 +316,13 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   present ones: the same, plus networks of byte weights at W = 32, 64 and
   128, and four archives decoded by the device on Intel (book1, wcc386 and
   the first segment of enwik8 with byte weights, and one whose weights do
-  not fit a byte).
+  not fit a byte). For the new updates: those cases, the second part of
+  the sums forced by a first part of 4 to 256 entries, no merging, a file
+  of zeros, and decodes of book1, wcc386, f05_200.bmp and enwik8's first
+  segment. oclgrind's race checker reports two things there that are meant:
+  the work-items of a group that meet at a place write their numbers to it
+  and any of them will do, and `bk_apl` clears an entry that another item
+  has read before a local barrier.
   The code that only NVIDIA builds have (inline PTX) ran in the simulator
   below on whole captured epochs at W = 32, 64 and 128, with the same
   buffers as a result. PoCL 5.0's
@@ -409,7 +415,10 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   nearly as long as one of 10. 82 SMs hold 820 lanes at once, and 20 of
   enwik8's 29 segments have 840 to 1,018. The kernel's machine code is
   about as long as the simulator's static count (2,920 instructions at
-  W = 64), so an SM issues about one instruction a clock.
+  W = 64), so an SM issues about one instruction a clock. The races of an
+  encoding, without a network, were not used for the model and agree: at
+  W = 64 the lines for 351, 481 and 703 lanes (one wave) put 963 lanes at
+  264 µs of `bk_code` in two waves and 192 in one; it took 279.
 
   With the updates launched in parts
   (`GSTT2_CL_SPLIT=1`, 7.37 s): `bk_upd`'s slots 57.6 µs, its final maps
@@ -448,6 +457,25 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
     kernel stays as it was.
   - *Unsigned offsets* for the work-items' loops: their remainder by W is
     an and (a signed one takes 5 instructions).
+
+  - *The shared slots' sums* had a line of their own for every slot of the
+    tables, up to 1 GiB at random places. They have a table of 2^16 or so
+    entries of 40 B now, by the slot's hash (a second part with room for
+    every record takes what finds no place in 32 tries), and `bk_apl` goes
+    through that table instead of all records. It also saves the memory:
+    the device needs the slot tables once, not twice.
+  - *Merging.* The records of a text crowd: in an epoch of enwik8 (963
+    lanes, 12 contexts, 184,896 records) 124,660 records share 25,278
+    slots, the busiest has 2,832, and an entry of a final map gets 4,497
+    of 61,632 bits. Each was one or two atomics on the same address. A
+    work-group of 128 adds up its own records first: the busiest slot gets
+    69 atomics, that entry 61 (`GSTT2_CL_OPT=-DNOMERGE`: without this).
+  - *Order.* The records are stored by byte, and `bk_upd` takes the last
+    bytes' first, whose slots are still in the cache.
+
+  In a model of a 6 MB L2 (LRU, 128-byte lines) on that epoch, the slots'
+  updates move 187,000 lines instead of 258,000 (9.2 MB instead of 13.3).
+  What the atomics cost depends on the GPU: `gstt2 l -v` measures it.
 
   In the simulator, on an epoch of enwik8 at 128 lanes, all warps take a
   byte:
@@ -524,7 +552,9 @@ Nothing is read back except the loss, once per epoch:
   device and prints their work-group limits and their local and private
   memory. On NVIDIA it also prints the bank kernels' register use and
   spills from the compiler's log (`-cl-nv-verbose`). The log can be empty
-  when the driver takes the kernels from its cache. The work-group limit
+  when the driver takes the kernels from its cache. Then it times the
+  device's memory with the bank's kinds of access (`mem_cl.inc`): atomics
+  and 64-byte loads at random places of 64 B to 1 GB, and an empty launch. The work-group limit
   says nothing about registers: NVIDIA's driver reports 256 for every
   kernel.
 - **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
@@ -538,7 +568,7 @@ Nothing is read back except the loss, once per epoch:
   and `gstt2 l -v` print the options the bank's build took (the cap,
   `-DASM=…` when `dp2a` built, `-DWIDE` when the 16-byte loads did,
   `-DPROF`) and a hash of the kernels' source, which tells the versions
-  apart in a log. `GSTT2_CL_OPT` adds build options to the bank's kernels
+  apart in a log; `-v` starts with the time gstt2 was built. `GSTT2_CL_OPT` adds build options to the bank's kernels
   (`-cl-opt-disable` let oclgrind run them). `GSTT2_CL_PROF=1`: the bank's
   phase clocks, above. `-v` also prints the time to close the device and
   the time from `main`'s start.
@@ -574,6 +604,7 @@ segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16
 | `net.inc` | the integer network (decoder and encoder) |
 | `train.inc` | the network's trainer on the host |
 | `net_cl.inc` | the trainer on an OpenCL device |
+| `mem_cl.inc` | the memory timings of `gstt2 l -v` |
 | `ocl.inc` | OpenCL loader, device list, buffers and launches |
 | `tabs.inc` | integer tables (stretch, squash, rates), the rules the host and the device share, the dot products |
 | `ac.inc` | binary arithmetic coder |

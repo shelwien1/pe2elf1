@@ -22,6 +22,7 @@
 #include "seg.inc"
 #include "x86.inc"
 #include "net_cl.inc"
+#include "mem_cl.inc"
 
 enum { MODE_RAW = 0, MODE_BANK = 1, MODE_X86 = 16 };
 static const char* const kModeName[2] = {"raw", "bank"};
@@ -693,8 +694,8 @@ static void Report(char cmd, double secs) {
   if( g_ocl && g_ocl->ok ) g_ocl->Report(stderr);
 }
 
-// gstt2 l -v: the kernels built on a device
-static void ListKernels(OclDev* d, FILE* f) { BankCl::ListKernels(d, f); NetClListKernels(d, f); }
+// gstt2 l -v: the kernels built on a device, and its memory's speed
+static void ListKernels(OclDev* d, FILE* f) { BankCl::ListKernels(d, f); NetClListKernels(d, f); MemRates(d, f); }
 
 int main(int argc, char** argv) {
   const double tm = wall();
@@ -748,6 +749,8 @@ int main(int argc, char** argv) {
   if( O.quiet ) O.verbose = 0;
   Pool pool;
   pool.Init(O.threads);
+  // (tells an old executable from a new one in a log)
+  if( O.verbose ) fprintf(stderr, "gstt2 built " __DATE__ " " __TIME__ "\n");
   OclDev dev;
   if( O.device>=0 && strchr("cadx", cmd) ) {
     if( dev.Open(O.device, O.verbose) ) { g_ocl = &dev; if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", O.device, dev.name.c_str()); }
