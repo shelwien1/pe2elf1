@@ -834,15 +834,43 @@ static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16*
   const i64 c2 = sm ? q_min<i64>(((a * a + b * b) << 8) / (sm * sm), 256) : 0;
   for (int i = 0; i < 64; i++) out[64 + i] = (i32)((out[i] * c2) >> 8);
 }
-// the inputs of f, padded with zeros to a multiple of 8 (x: JF_PAD cells)
-static INLINE void j_ls_x(const jfeats& f, const i32* T, i32* x) {
+// source 0's 64 cells of T transposed into At (j_ls_x())
+static INLINE void j_ls_tr0(const i32* T, i32* At) {
 #ifdef PJPG_AVX2
-  for (int i = 0; i < f.n; i += 8) {
+  __m256i r[8], t[8], s[8];
+  for (int i = 0; i < 8; i++) r[i] = _mm256_loadu_si256((const __m256i*)(T + i * 8));
+  for (int i = 0; i < 8; i += 2) t[i] = _mm256_unpacklo_epi32(r[i], r[i + 1]), t[i + 1] = _mm256_unpackhi_epi32(r[i], r[i + 1]);
+  for (int h = 0; h < 8; h += 4) {
+    s[h + 0] = _mm256_unpacklo_epi64(t[h + 0], t[h + 2]), s[h + 1] = _mm256_unpackhi_epi64(t[h + 0], t[h + 2]);
+    s[h + 2] = _mm256_unpacklo_epi64(t[h + 1], t[h + 3]), s[h + 3] = _mm256_unpackhi_epi64(t[h + 1], t[h + 3]);
+  }
+  for (int c = 0; c < 4; c++) {
+    _mm256_storeu_si256((__m256i*)(At + c * 8), _mm256_permute2x128_si256(s[c], s[c + 4], 0x20));
+    _mm256_storeu_si256((__m256i*)(At + (c + 4) * 8), _mm256_permute2x128_si256(s[c], s[c + 4], 0x31));
+  }
+#else
+  for (int y = 0; y < 8; y++)
+    for (int x = 0; x < 8; x++) At[x * 8 + y] = T[y * 8 + x];
+#endif
+}
+// the inputs of f, padded with zeros to a multiple of 8 (x: JF_PAD cells).
+// The first 16 of every fit (j_ls_feats(), j_edge_feats()) are a column
+// or row of source 0 and a row of source 1 or column of source 0,
+// interleaved: p's and q's eight cells (a column of source 0 as a row of
+// At, j_ls_tr0()), loaded, not gathered
+static INLINE void j_ls_x(const jfeats& f, const i32* T, const i32* p, const i32* q, i32* x) {
+#ifdef PJPG_AVX2
+  const __m256i a = _mm256_loadu_si256((const __m256i*)p), b = _mm256_loadu_si256((const __m256i*)q);
+  const __m256i lo = _mm256_unpacklo_epi32(a, b), hi = _mm256_unpackhi_epi32(a, b);
+  _mm256_storeu_si256((__m256i*)x, _mm256_permute2x128_si256(lo, hi, 0x20));
+  _mm256_storeu_si256((__m256i*)(x + 8), _mm256_permute2x128_si256(lo, hi, 0x31));
+  for (int i = 16; i < f.n; i += 8) {
     __m256i g = _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)(f.g + i)));
     _mm256_storeu_si256((__m256i*)(x + i), _mm256_i32gather_epi32((const int*)T, g, 4));
   }
 #else
-  for (int i = 0; i < f.n; i++) x[i] = T[f.g[i]];
+  for (int i = 0; i < 8; i++) x[2 * i] = p[i], x[2 * i + 1] = q[i];
+  for (int i = 16; i < f.n; i++) x[i] = T[f.g[i]];
   for (int i = f.n; i < JF_PAD; i++) x[i] = 0;
 #endif
 }

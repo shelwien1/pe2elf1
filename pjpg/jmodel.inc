@@ -6348,7 +6348,9 @@ struct JModel : Model<f_DEC, LV> {
     jols* ELS = tm ? tels : els;
     const short* blk5[6] = {a, l, al, ar, zero, tm ? pv : nullptr};
     alignas(32) i32 T[12 * 64];  // the fits' inputs (j_ls_table(), dp_fill(), version 121's)
+    alignas(32) i32 At[64];      // T's source 0 transposed (j_ls_x())
     j_ls_table(T, blk5, q, lc, cc);
+    j_ls_tr0(T, At);
     if (cs_v121_ && !luma)
       for (int k = 0; k < 64; k++) T[11 * 64 + k] = j_sat16((lc[k] * cs1) >> 16);
     const bool dpo = dp_v120_ && dp_fill(P, bx, by, has_a ? a : nullptr, has_l ? l : nullptr, has_al ? al : nullptr, has_ar ? ar : nullptr, dl_v122_ && has_px ? px : nullptr, T + 9 * 64);
@@ -6375,10 +6377,9 @@ struct JModel : Model<f_DEC, LV> {
       // sums kept for the values: snb)
       u32 npr = 0, spr = 0;
       for (int j = 0; j < 49; j++) {
-        int lsi = ucls * 49 + j;
-        j_ls_x(LSF[lsi], T, LS[lsi].x);
+        int lsi = ucls * 49 + j, n = jz.inter[j];
+        j_ls_x(LSF[lsi], T, At + n % 8 * 8, T + 64 + n / 8 * 8, LS[lsi].x);
         const i64 s = snb[j] = LS[lsi].dot(LS[lsi].x);
-        int n = jz.inter[j];
         u64 pr64 = j_div(q_abs64(s) * 8 >> 16, (u32)q[n], qm[n]);
         u32 pr = pr64 > 1000000 ? 1000000 : (u32)pr64;
         npr += pr >= 8;
@@ -6631,7 +6632,9 @@ struct JModel : Model<f_DEC, LV> {
         int n = idx(i);
         int ei = (ucls * 2 + edge) * 8 + i;
         i32 x[JF_PAD];
-        j_ls_x(ELSF[ei], T, x);
+        // (edge 0: the above's column i and the left's first row; edge 1:
+        // the left's row i and the above's first column)
+        j_ls_x(ELSF[ei], T, edge ? T + 64 + i * 8 : At + i * 8, edge ? At : T + 64, x);
         i32 pls = j_ls8m(ELS[ei].predict(x), q[n], qm[n]);
         pr[i][0] = pe[0][i], pr[i][1] = pe[1][i], pr[i][2] = 8 * (i32)nb[n], pr[i][3] = 8 * (i32)side[n];
         pr[i][4] = pc8[n], pr[i][5] = pr8[n], pr[i][6] = pls, pr[i][7] = pe[2][i];  // (version 93: the eighth)
