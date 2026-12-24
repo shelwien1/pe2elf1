@@ -58,7 +58,7 @@ static void* OclSym(void* h, const char* n) { return dlsym(h, n); }
   F(clBuildProgram) F(clGetProgramBuildInfo) F(clCreateKernel)               \
   F(clGetKernelWorkGroupInfo) F(clCreateBuffer) F(clSetKernelArg)            \
   F(clEnqueueNDRangeKernel) F(clEnqueueReadBuffer) F(clEnqueueWriteBuffer)   \
-  F(clFlush) F(clWaitForEvents) F(clGetEventProfilingInfo) F(clReleaseEvent)\
+  F(clFlush) F(clFinish) F(clWaitForEvents) F(clGetEventProfilingInfo) F(clReleaseEvent)\
   F(clReleaseProgram) F(clReleaseKernel) F(clReleaseMemObject)               \
   F(clReleaseCommandQueue) F(clReleaseContext)
 #define OCL_EACH_OPT(F) F(clCreateCommandQueueWithProperties) F(clCreateCommandQueue)
@@ -147,13 +147,15 @@ struct OclDev {
   cl_context ctx = 0;
   cl_command_queue q = 0;
   size_t maxwg = 0;
+  cl_ulong maxbuf = 0, gmem = 0;
   cl_device_type type = 0;
   std::string name;
   std::map<std::string, cl_program> progs;
   // -v: device time and launches per kernel, transfers, build time
   struct KStat { double ms = 0; long n = 0; };
   std::map<std::string, KStat> kst;
-  double up = 0, down = 0, build_s = 0;
+  std::vector<std::pair<cl_event, KStat*>> evs;            // launches whose times are not read yet
+  double up = 0, down = 0, build_s = 0, open_s = 0;
   long nup = 0, ndown = 0;
 
   ~OclDev() { Close(); }
@@ -166,6 +168,7 @@ struct OclDev {
   }
 
   int Open(int index, int profile) {
+    const double t0 = wall();
     prof = profile;
     OclDevList l;
     l.Enumerate();
@@ -189,12 +192,16 @@ struct OclDev {
     if( e!=CL_SUCCESS ) return Fail("clCreateCommandQueue", e);
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(maxwg), &maxwg, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_TYPE, sizeof(type), &type, 0);
+    p_clGetDeviceInfo(dev, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof(maxbuf), &maxbuf, 0);
+    p_clGetDeviceInfo(dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(gmem), &gmem, 0);
+    open_s = wall()-t0;
     name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
            OclPlatStr(plat, CL_PLATFORM_NAME)+")";
     return ok = 1;
   }
 
   void Close() {
+    Times();
     for( auto& p : progs ) if( p.second ) p_clReleaseProgram(p.second);
     progs.clear();
     if( q ) p_clReleaseCommandQueue(q);
@@ -203,7 +210,8 @@ struct OclDev {
   }
 
   // one program per source and build options, built once
-  cl_program Program(const std::string& src, const std::string& opts) {
+  // (try_it: a failure to build is no error)
+  cl_program Program(const std::string& src, const std::string& opts, bool try_it = false) {
     if( !ok ) return 0;
     const std::string key = opts+"\n"+src;
     auto it = progs.find(key);
@@ -214,6 +222,7 @@ struct OclDev {
     cl_program p = p_clCreateProgramWithSource(ctx, 1, &s, 0, &e);
     if( e!=CL_SUCCESS ) { Fail("clCreateProgramWithSource", e); return 0; }
     e = p_clBuildProgram(p, 1, &dev, opts.c_str(), 0, 0);
+    if( e!=CL_SUCCESS && try_it ) { p_clReleaseProgram(p); return progs[key] = 0; }
     if( e!=CL_SUCCESS ) {
       size_t n = 0;
       p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, 0, 0, &n);
@@ -278,6 +287,25 @@ struct OclDev {
     const cl_int e = p_clFlush(q);
     return e==CL_SUCCESS ? 1 : Fail("clFlush", e);
   }
+  // waits for them
+  int Finish() {
+    if( !ok ) return 0;
+    const cl_int e = p_clFinish(q);
+    Times();
+    return e==CL_SUCCESS ? 1 : Fail("clFinish", e);
+  }
+  // -v: adds up the times of the launches so far, waiting for them
+  void Times() {
+    for( auto& x : evs ) {
+      cl_ulong t0 = 0, t1 = 0;
+      p_clWaitForEvents(1, &x.first);
+      p_clGetEventProfilingInfo(x.first, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, 0);
+      p_clGetEventProfilingInfo(x.first, CL_PROFILING_COMMAND_END, sizeof(t1), &t1, 0);
+      if( t1>t0 ) x.second->ms += double(t1-t0)/1e6;
+      p_clReleaseEvent(x.first);
+    }
+    evs.clear();
+  }
 
   // arguments, in order: cl_mem, int, uint, float as they are given
   struct Arg {
@@ -286,6 +314,7 @@ struct OclDev {
     Arg(const int& v) : p(&v), n(sizeof(int)) {}
     Arg(const uint& v) : p(&v), n(sizeof(uint)) {}
     Arg(const float& v) : p(&v), n(sizeof(float)) {}
+    Arg(const void* v, size_t k) : p(v), n(k) {}           // a struct
   };
   int Run(cl_kernel k, const char* kname, size_t global, size_t local, std::initializer_list<Arg> args) {
     return RunN(k, kname, 1, global, 1, local, 1, args);
@@ -298,33 +327,34 @@ struct OclDev {
   // lx 0: work-groups of any size
   int RunN(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly,
            std::initializer_list<Arg> args) {
+    return Args(k, kname, 0, args) && Launch(k, kname, dims, gx, gy, lx, ly);
+  }
+  // the arguments from number i on; the kernel keeps them for later launches
+  int Args(cl_kernel k, const char* kname, cl_uint i, std::initializer_list<Arg> args) {
     if( !ok ) return 0;
-    cl_uint i = 0;
     for( auto& a : args ) {
       cl_int e = p_clSetKernelArg(k, i++, a.n, a.p);
       if( e!=CL_SUCCESS ) return Fail(kname, e);
     }
+    return 1;
+  }
+  int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly) {
+    if( !ok ) return 0;
     cl_event ev = 0;
     const size_t g[2] = {lx ? (gx+lx-1)/lx*lx : gx, (gy+ly-1)/ly*ly}, lo[2] = {lx, ly};
     cl_int e = p_clEnqueueNDRangeKernel(q, k, dims, 0, g, lx ? lo : 0, 0, 0, prof ? &ev : 0);
     if( e!=CL_SUCCESS ) return Fail(kname, e);
     KStat& s = kst[kname];
     s.n++;
-    if( prof ) {
-      p_clWaitForEvents(1, &ev);
-      cl_ulong t0 = 0, t1 = 0;
-      p_clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, 0);
-      p_clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_END, sizeof(t1), &t1, 0);
-      s.ms += double(t1-t0)/1e6;
-      p_clReleaseEvent(ev);
-    }
+    if( prof ) { evs.push_back({ev, &s}); if( evs.size()>=4096 ) { p_clFlush(q); Times(); } }
     return 1;
   }
 
-  void Report(FILE* f) const {
+  void Report(FILE* f) {
+    Times();
     fprintf(f, "opencl: %s\n", name.c_str());
-    fprintf(f, "  kernel builds %.2f s; to device %.1f MB in %ld writes, from device %.1f MB in %ld reads\n",
-            build_s, up/1e6, nup, down/1e6, ndown);
+    fprintf(f, "  opened in %.2f s, kernel builds %.2f s; to device %.1f MB in %ld writes, from device %.1f MB in %ld reads\n",
+            open_s, build_s, up/1e6, nup, down/1e6, ndown);
     for( auto& k : kst )
       if( prof )
         fprintf(f, "  %-14s %9.2f s  %9ld launches  %9.1f us each\n", k.first.c_str(),
@@ -479,7 +509,7 @@ struct OclDev {
     fprintf(stderr, "gstt2: built without OpenCL (no <CL/cl.h>): -d is not available\n");
     return 0;
   }
-  void Report(FILE*) const {}
+  void Report(FILE*) {}
 };
 static void OclList(FILE* f, void (*)(OclDev*, FILE*) = 0) {
   fprintf(f, "gstt2 was built without OpenCL (no <CL/cl.h> at build time)\n");

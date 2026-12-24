@@ -6,22 +6,25 @@
 // launches with scalar arguments and nothing is read back until the end
 // (only the loss, and the weights, at the end of the epochs that are
 // printed or may stop the training).  Per window:
-//   quant    the weights onto their grids (and transposed copies for the
-//            forward products)
+//   quant    the weights onto their grids, and copies of the matrices laid
+//            out for the forward and the backward products
 //   stats    the code-length model of each step group (once quantizing)
 //   fwdbwd   forward and backward through the window, a work-group of LB
 //            lanes x H rows; the activations and errors go to global
-//            memory, the embedding and output-node gradients to per-lane
+//            memory, the gradients of all but the matrices to per-lane
 //            partial sums
-//   wgrad    the gradients of the matrices, a tiled product over the
-//            window's steps and lanes (wgemm), and of the rest, one
-//            work-item per weight; all in a fixed order
+//   wgrad    the partial sums added up, one work-item per weight, and the
+//            matrices' gradients, a tiled product over the window's steps
+//            and lanes (wgemm); all in a fixed order
 //   update   the rate term and Adam, per weight; the weight average
 //   step     the steps' gradients summed per group and their Adam update
 // Sums run in a fixed order, so a device gives the same model every run;
 // it is not the host's model to the last bit (other summation orders,
 // exp).  Either way the model is stored as integers and decodes anywhere.
 // The host runs the schedule, the final evaluation and the export.
+// A GPU spends such kernels waiting for loads: its weights are loaded in
+// blocks of BV and the loops over them unrolled, so many are on their way at
+// once (on a CPU BV = 1, and the compiler vectorizes over the work-items).
 
 #if GSTT_OPENCL
 
@@ -29,6 +32,17 @@ static const char* kNetClSrc = R"CLSRC(
 // helpers with barriers must be inlined: called, some compilers (Intel's
 // CPU runtime) take a slow path for every barrier
 #define ACT(t, ln) ((t)*NLP+(ln))
+#if BV==4
+typedef float4 fv;
+#define VL(i, p) vload4(i, p)
+#define VSUM(a) ((a).x+(a).y+(a).z+(a).w)
+#define EACH(j, n) _Pragma("unroll") for( int j = 0; j<(n); j++ )
+#else
+typedef float fv;
+#define VL(i, p) ((p)[i])
+#define VSUM(a) (a)
+#define EACH(j, n) for( int j = 0; j<(n); j++ )
+#endif
 
 inline float sigm(float x) { return 1.0f/(1.0f+exp(-x)); }
 inline int grp_of(int i) {
@@ -41,9 +55,10 @@ inline int grp_end(int g) {
   return g==0 ? GB1 : g==1 ? GB2 : g==2 ? GB3 : g==3 ? GB4 : g==4 ? GB5 : g==5 ? GB6 : NP;
 }
 
-// latent -> quantized weights; the matrices of the forward products also
-// transposed (row r of the output read by work-item r: coalesced)
-__kernel void net_quant(__global const float* W, __global float* Q, __global float* QT,
+// latent -> quantized weights.  A matrix's copies for the products: QF by
+// blocks of BV columns, then rows, for work-item r's row r of the forward
+// one; QB by blocks of BV rows, then columns, for the backward one
+__kernel void net_quant(__global const float* W, __global float* Q, __global float* QF, __global float* QB,
                     __global const float* LSX, int qon) {
   const int i = get_global_id(0);
   if( i>=NP ) return;
@@ -62,7 +77,7 @@ __kernel void net_quant(__global const float* W, __global float* Q, __global flo
   else if( i>=O_RH && i<O_RH+H*H ) { o = O_RH; R = H; C = H; }
   else if( i>=O_CH && i<O_CH+H*H ) { o = O_CH; R = H; C = H; }
   else if( i>=O_O && i<O_O+E*H ) { o = O_O; R = E; C = H; }
-  if( o>=0 ) { const int k = i-o, r = k/C, c = k-r*C; QT[o+c*R+r] = q; }
+  if( o>=0 ) { const int k = i-o, r = k/C, c = k-r*C; QF[o+(c/BV*R+r)*BV+c%BV] = q; QB[o+(r/BV*C+c)*BV+r%BV] = q; }
 }
 
 // per step group: the slope of the code length in |w|/step, near zero and
@@ -90,70 +105,75 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
   }
 }
 
-// forward and backward through window w.  Work-item (r, l): row r of every
-// product for lane l of the group.  Activations go to global memory for
-// wgrad; each lane's embedding and output-node gradients are summed in its
-// own partial buffers (work-item r owns column r: no two work-items add to
-// the same word).
+// forward and backward through window w of the lanes from lo.  Work-item
+// (r, l): row r of every product for lane l of the group.  Activations go to
+// global memory for wgemm; each lane's other gradients are summed in its own
+// partial buffers (work-item r owns column r: no two work-items add to the
+// same word).
 __kernel __attribute__((reqd_work_group_size(H, LB, 1)))
-void net_fwdbwd(__global const float* Q, __global const float* QT,
+void net_fwdbwd(__global const float* Q, __global const float* QF, __global const float* QB,
             __global const uchar* D, __global const short* ST, __global const uchar* IDX, __global const short* TID,
-            __global int* SYM, __global float* AH, __global float* AZ, __global float* AR, __global float* AC,
-            __global float* ARH, __global uchar* AMK,
-            __global float* ADY, __global float* ADG, __global float* ADZ, __global float* ADR, __global float* ADC,
-            __global float* EP, __global float* VP, __global float* VBP, __global float* LOSS,
-            uint w, uint n, uint cs, uint nl, float alpha) {
+            __global float* HS, __global int* SYM, __global float* AH, __global float* AZ, __global float* AR, __global float* AC,
+            __global float* ARH, __global uchar* AMK, __global float* ADY, __global float* ADZ, __global float* ADR, __global float* ADC,
+            __global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP, __global float* LOSS,
+            uint w, uint lo, uint n, uint cs, uint nl, float alpha) {
   const int r = get_local_id(0), l = get_local_id(1), ln = get_global_id(1);
   __local float xs[LB][E], hs[LB][H], rhs[LB][H], ys[LB][E], dys[LB][E];
   __local float dzs[LB][H], drs[LB][H], dcs[LB][H];
   __local float erb[LB][8], sbb[LB][8], lbb[LB][8], gl[LB], dgb[LB][T];
   __local int ndb[LB][8], symb[LB][T];
-  const uint t0 = w*T;
+  const uint t0 = w*T, lane = lo+ln;
   const int TT = (int)min((uint)T, cs-t0);
   // the lane's bytes, none for a padding lane (no overflow for any n)
-  const uint i0 = ln<(int)nl ? (uint)ln*cs : 0, len = ln<(int)nl ? min(cs, n-i0) : 0;
-  // AH: the states before each step and after the last; the last window's end
-  // (a whole window: only an epoch's last one is shorter) starts this one
-  const float h0 = w==0 ? 0.0f : AH[ACT(T, ln)*H+r];
-  hs[l][r] = h0;
-  AH[ACT(0, ln)*H+r] = h0;
+  const uint i0 = lane<nl ? lane*cs : 0, len = lane<nl ? min(cs, n-i0) : 0;
+  // AH: the states before each step and after the last; HS: the last window's
+  // end starts this one
+  float h = w==0 ? 0.0f : HS[lane*H+r];
+  hs[l][r] = h;
+  AH[ACT(0, ln)*H+r] = h;
+  const float zb = Q[O_ZB+r], rb = Q[O_RB+r], cb = Q[O_CB+r], gw = Q[O_G+r];
   float lossacc = 0, my = 0, mg = 0;
-  barrier(CLK_LOCAL_MEM_FENCE);
+  int s = t0==0 || t0>len ? A : IDX[D[i0+t0-1]];
   for( int t = 0; t<TT; t++ ) {
     const uint i = i0+t0+t;
     const bool valid = t0+t<len;
-    const int s = (!valid || t0+t==0) ? A : IDX[D[i-1]];
+    const int sy = valid ? D[i] : 0;
+    if( !valid ) s = A;
     if( r<E ) xs[l][r] = Q[O_E+s*E+r];
     if( r==0 ) { symb[l][t] = s; SYM[ACT(t, ln)] = s; }
+    s = IDX[sy];                        // the next step's
     barrier(CLK_LOCAL_MEM_FENCE);
-    const float hp = hs[l][r];
-    float az = Q[O_ZB+r], ar = Q[O_RB+r];
-    for( int j = 0; j<E; j++ ) { const float x = xs[l][j]; az += QT[O_ZX+j*H+r]*x; ar += QT[O_RX+j*H+r]*x; }
-    for( int k = 0; k<H; k++ ) { const float x = hs[l][k]; az += QT[O_ZH+k*H+r]*x; ar += QT[O_RH+k*H+r]*x; }
+    const int a = ACT(t, ln)*H+r;
+    fv u = 0, v = 0;
+    EACH(j, E/BV) { const fv x = VL(j, xs[l]); u += VL(j*H+r, QF+O_ZX)*x; v += VL(j*H+r, QF+O_RX)*x; }
+    EACH(j, H/BV) { const fv x = VL(j, hs[l]); u += VL(j*H+r, QF+O_ZH)*x; v += VL(j*H+r, QF+O_RH)*x; }
+    const float az = zb+VSUM(u), ar = rb+VSUM(v);
     int mk = (az>-8.0f && az<8.0f ? 1 : 0)|(ar>-8.0f && ar<8.0f ? 2 : 0);
     const float z = sigm(clamp(az, -8.0f, 8.0f)), rr = sigm(clamp(ar, -8.0f, 8.0f));
-    const float rh = rr*hp;
+    const float rh = rr*h;
     rhs[l][r] = rh;
     barrier(CLK_LOCAL_MEM_FENCE);
-    float ac = Q[O_CB+r];
-    for( int j = 0; j<E; j++ ) ac += QT[O_CX+j*H+r]*xs[l][j];
-    for( int k = 0; k<H; k++ ) ac += QT[O_CH+k*H+r]*rhs[l][k];
+    u = 0;
+    EACH(j, E/BV) u += VL(j*H+r, QF+O_CX)*VL(j, xs[l]);
+    EACH(j, H/BV) u += VL(j*H+r, QF+O_CH)*VL(j, rhs[l]);
+    const float ac = cb+VSUM(u);
     mk |= ac>-8.0f && ac<8.0f ? 4 : 0;
     const float c = 2.0f*sigm(2.0f*clamp(ac, -8.0f, 8.0f))-1.0f;
-    const float hn = (1.0f-z)*hp+z*c;
-    const int a = ACT(t, ln)*H+r;
-    AH[ACT(t+1, ln)*H+r] = hn; AZ[a] = z; AR[a] = rr; AC[a] = c; ARH[a] = rh; AMK[a] = (uchar)mk;
-    hs[l][r] = hn;                      // nobody reads hs after the last barrier but its owner
+    h = (1.0f-z)*h+z*c;
+    AH[a+NLP*H] = h; AZ[a] = z; AR[a] = rr; AC[a] = c; ARH[a] = rh; AMK[a] = (uchar)mk;
+    hs[l][r] = h;                       // nobody reads hs after the last barrier but its owner
     barrier(CLK_LOCAL_MEM_FENCE);
     if( r<E ) {
-      float y = 0;
-      for( int k = 0; k<H; k++ ) y += QT[O_O+k*E+r]*hs[l][k];
+      u = 0;
+      EACH(j, H/BV) u += VL(j*E+r, QF+O_O)*VL(j, hs[l]);
+      const float y = VSUM(u);
       my = y>-8.0f && y<8.0f ? 1.0f : 0.0f;
       ys[l][r] = clamp(y, -8.0f, 8.0f);
     }
-    if( r==0 ) {
-      float ga = Q[O_GB];
-      for( int k = 0; k<H; k++ ) ga += Q[O_G+k]*hs[l][k];
+    if( r==H-1 ) {
+      u = 0;
+      EACH(j, H/BV) u += VL(j, Q+O_G)*VL(j, hs[l]);
+      const float ga = Q[O_GB]+VSUM(u);
       mg = ga>-1.0f && ga<4.0f ? 1.0f : 0.0f;
       gl[l] = clamp(ga, -1.0f, 4.0f);
     }
@@ -162,13 +182,13 @@ void net_fwdbwd(__global const float* Q, __global const float* QT,
       int nd = -1;
       float er = 0, sb = 0, lb = 0;
       if( valid ) {
-        const int sy = D[i], bit = (sy>>(7-r))&1;
+        const int bit = (sy>>(7-r))&1;
         nd = TID[(sy|256)>>(8-r)];
         if( nd>=0 ) {
-          float zn = Q[O_VB+nd];
-          for( int j = 0; j<E; j++ ) zn += Q[O_V+nd*E+j]*ys[l][j];
+          u = 0;
+          EACH(j, E/BV) u += VL(j, Q+O_V+nd*E)*VL(j, ys[l]);
           sb = ST[(size_t)i*8+r]*(1.0f/256)*alpha;
-          const float p = sigm(clamp(sb*(1.0f+gl[l])+zn, -12.0f, 12.0f));
+          const float p = sigm(clamp(sb*(1.0f+gl[l])+Q[O_VB+nd]+VSUM(u), -12.0f, 12.0f));
           lb = -log2(bit ? p : 1.0f-p);
           er = p-bit;
         }
@@ -178,15 +198,16 @@ void net_fwdbwd(__global const float* Q, __global const float* QT,
     barrier(CLK_LOCAL_MEM_FENCE);
     if( r<E ) {
       float dy = 0;
-      for( int b = 0; b<8; b++ ) {
+      EACH(b, 8) {
         const int nd = ndb[l][b];
-        if( nd<0 ) continue;
-        dy += erb[l][b]*Q[O_V+nd*E+r];
-        VP[(ln*NN+nd)*E+r] += erb[l][b]*ys[l][r];
+        if( nd>=0 ) {
+          dy += erb[l][b]*Q[O_V+nd*E+r];
+          VP[(ln*NN+nd)*E+r] += erb[l][b]*ys[l][r];
+        }
       }
       ADY[ACT(t, ln)*E+r] = dy*my;
     }
-    if( r==0 ) {
+    if( r==H-1 ) {
       float dg = 0;
       for( int b = 0; b<8; b++ ) {
         dg += erb[l][b]*sbb[l][b];
@@ -194,85 +215,91 @@ void net_fwdbwd(__global const float* Q, __global const float* QT,
         if( ndb[l][b]>=0 ) VBP[ln*NN+ndb[l][b]] += erb[l][b];
       }
       dgb[l][t] = dg*mg;
-      ADG[ACT(t, ln)] = dg*mg;
     }
+    barrier(CLK_LOCAL_MEM_FENCE);
   }
-  if( r==0 ) LOSS[ln] += lossacc;
-  // backward; dh: this row's gradient from the later steps
-  float dh = 0;
+  if( r==H-1 ) LOSS[lane] += lossacc;
+  HS[lane*H+r] = h;
+  // backward; dh: this row's gradient from the later steps.  A step's
+  // activations are loaded while the one after it is worked on
+  float dh = 0, sz = 0, sr = 0, sc = 0, sg = 0, sgb = 0;
+  int a = ACT(TT-1, ln)*H+r, ay = ACT(TT-1, ln)*E+r;
+  float z = AZ[a], c = AC[a], hp = AH[a], rr = AR[a], yd = r<E ? ADY[ay] : 0.0f;
+  int mk = AMK[a];
   for( int t = TT-1; t>=0; t-- ) {
-    if( r<E ) dys[l][r] = ADY[ACT(t, ln)*E+r];
+    if( r<E ) dys[l][r] = yd;
+    const float z1 = z, c1 = c, hp1 = hp, rr1 = rr;
+    const int mk1 = mk, a1 = a;
+    if( t>0 ) { a -= NLP*H; ay -= NLP*E; z = AZ[a]; c = AC[a]; hp = AH[a]; rr = AR[a]; mk = AMK[a]; if( r<E ) yd = ADY[ay]; }
     barrier(CLK_LOCAL_MEM_FENCE);
-    float dhn = dh+dgb[l][t]*Q[O_G+r];
-    for( int i = 0; i<E; i++ ) dhn += Q[O_O+i*H+r]*dys[l][i];
-    const int a = ACT(t, ln)*H+r;
-    const float z = AZ[a], c = AC[a], hp = AH[a], rr = AR[a];
-    const int mk = AMK[a];
-    const float dz = dhn*(c-hp)*z*(1.0f-z)*(float)(mk&1);
-    const float dc = dhn*z*(1.0f-c*c)*(float)((mk>>2)&1);
-    float dhr = dhn*(1.0f-z);
+    const float dg = dgb[l][t];
+    fv u = 0, v = 0;
+    EACH(j, E/BV) u += VL(j*H+r, QB+O_O)*VL(j, dys[l]);
+    const float dhn = dh+dg*gw+VSUM(u);
+    const float dz = dhn*(c1-hp1)*z1*(1.0f-z1)*(float)(mk1&1);
+    const float dc = dhn*z1*(1.0f-c1*c1)*(float)((mk1>>2)&1);
     dcs[l][r] = dc;
+    dzs[l][r] = dz;
     barrier(CLK_LOCAL_MEM_FENCE);
-    float drh = 0;
-    for( int i = 0; i<H; i++ ) drh += Q[O_CH+i*H+r]*dcs[l][i];
-    const float dr = drh*hp*rr*(1.0f-rr)*(float)((mk>>1)&1);
-    dhr += drh*rr;
-    dzs[l][r] = dz; drs[l][r] = dr;
+    EACH(j, H/BV) v += VL(j*H+r, QB+O_CH)*VL(j, dcs[l]);
+    const float drh = VSUM(v);
+    const float dr = drh*hp1*rr1*(1.0f-rr1)*(float)((mk1>>1)&1);
+    drs[l][r] = dr;
     barrier(CLK_LOCAL_MEM_FENCE);
-    for( int i = 0; i<H; i++ ) dhr += Q[O_ZH+i*H+r]*dzs[l][i]+Q[O_RH+i*H+r]*drs[l][i];
+    u = 0;
+    EACH(j, H/BV) u += VL(j*H+r, QB+O_ZH)*VL(j, dzs[l])+VL(j*H+r, QB+O_RH)*VL(j, drs[l]);
+    dh = dhn*(1.0f-z1)+drh*rr1+VSUM(u);
     if( r<E ) {
-      float dx = 0;
-      for( int i = 0; i<H; i++ ) dx += Q[O_ZX+i*E+r]*dzs[l][i]+Q[O_RX+i*E+r]*drs[l][i]+Q[O_CX+i*E+r]*dcs[l][i];
-      EP[(ln*(A+1)+symb[l][t])*E+r] += dx;
+      u = 0;
+      EACH(j, H/BV) u += VL(j*E+r, QB+O_ZX)*VL(j, dzs[l])+VL(j*E+r, QB+O_RX)*VL(j, drs[l])+VL(j*E+r, QB+O_CX)*VL(j, dcs[l]);
+      EP[(ln*(A+1)+symb[l][t])*E+r] += VSUM(u);
     }
-    ADZ[a] = dz; ADR[a] = dr; ADC[a] = dc;
-    dh = dhr;
+    ADZ[a1] = dz; ADR[a1] = dr; ADC[a1] = dc;
+    sz += dz; sr += dr; sc += dc; sg += dg*h; sgb += dg;
+    h = hp1;
     barrier(CLK_LOCAL_MEM_FENCE);
   }
+  __global float* b = BP+ln*4*H+r;
+  b[0] = sz; b[H] = sr; b[2*H] = sc; b[3*H] = sg;
+  if( r==0 ) GBP[ln] = sgb;
 }
 
 // the gradients of all but the matrices (net_wgemm), one work-item a weight:
-// the biases and G summed over the window's steps and lanes, the embedding
-// and the output nodes over the lanes' partial sums (cleared for the next
-// window)
-__kernel void net_wgrad(__global const float* AH, __global const float* ADG,
-                    __global const float* ADZ, __global const float* ADR, __global const float* ADC,
-                    __global float* EP, __global float* VP, __global float* VBP,
-                    __global float* G, int TT, int nl) {
+// the sum of the lanes' partial sums, cleared for the next window
+__kernel void net_wgrad(__global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP,
+                    __global float* G) {
   const int i = get_global_id(0);
   if( i>=NP ) return;
+  __global float* p;
+  int st;                               // a lane's part of the sums
+  if( i<O_E+(A+1)*E ) { p = EP+i-O_E; st = (A+1)*E; }
+  else if( i>=O_V && i<O_V+NN*E ) { p = VP+i-O_V; st = NN*E; }
+  else if( i>=O_VB && i<O_VB+NN ) { p = VBP+i-O_VB; st = NN; }
+  else if( i>=O_GB ) { p = GBP; st = 1; }
+  else if( i>=O_G && i<O_G+H ) { p = BP+3*H+i-O_G; st = 4*H; }
+  else if( i>=O_ZB && i<O_ZB+H ) { p = BP+i-O_ZB; st = 4*H; }
+  else if( i>=O_RB && i<O_RB+H ) { p = BP+H+i-O_RB; st = 4*H; }
+  else if( i>=O_CB && i<O_CB+H ) { p = BP+2*H+i-O_CB; st = 4*H; }
+  else return;
   float s = 0;
-  if( i<O_E+(A+1)*E ) {
-    const int k = i-O_E;
-    for( int ln = 0; ln<nl; ln++ ) { s += EP[ln*(A+1)*E+k]; EP[ln*(A+1)*E+k] = 0; }
-  } else if( i>=O_V && i<O_V+NN*E ) {
-    const int k = i-O_V;
-    for( int ln = 0; ln<nl; ln++ ) { s += VP[ln*NN*E+k]; VP[ln*NN*E+k] = 0; }
-  } else if( i>=O_VB && i<O_VB+NN ) {
-    const int k = i-O_VB;
-    for( int ln = 0; ln<nl; ln++ ) { s += VBP[ln*NN+k]; VBP[ln*NN+k] = 0; }
-  } else if( i>=O_GB ) {
-    for( int t = 0; t<TT; t++ ) for( int ln = 0; ln<nl; ln++ ) s += ADG[ACT(t, ln)];
-  } else if( i>=O_G && i<O_G+H ) {
-    const int k = i-O_G;
-    for( int t = 0; t<TT; t++ ) for( int ln = 0; ln<nl; ln++ ) s += ADG[ACT(t, ln)]*AH[ACT(t+1, ln)*H+k];
-  } else if( (i>=O_ZB && i<O_ZB+H) || (i>=O_RB && i<O_RB+H) || (i>=O_CB && i<O_CB+H) ) {
-    __global const float* DL = i>=O_CB ? ADC : i>=O_RB ? ADR : ADZ;
-    const int k = i-(i>=O_CB ? O_CB : i>=O_RB ? O_RB : O_ZB);
-    for( int t = 0; t<TT; t++ ) for( int ln = 0; ln<nl; ln++ ) s += DL[ACT(t, ln)*H+k];
-  } else return;
+  for( int ln = 0; ln<NLP; ln += 8, p += 8*st ) {
+    const float a = p[0], b = p[st], c = p[2*st], d = p[3*st], e = p[4*st], f = p[5*st], g = p[6*st], h = p[7*st];
+    s += ((a+b)+(c+d))+((e+f)+(g+h));
+    EACH(q, 8) p[q*st] = 0;
+  }
   G[i] = s;
 }
 
 // the matrices' gradients, a 16 x 16 tile per work-group: dW[r][c] = sum over
-// the window's (step, lane) pairs k of DL[k][r]*IN[k][c], 16 pairs at a time
-// through local memory.  Tiles: ZX RX CX, ZH RH CH, then O.
+// the window's (step, lane) pairs k of DL[k][r]*IN[k][c], 64 pairs at a time
+// through local memory (padding lanes hold zeros).  Tiles: ZX RX CX, ZH RH
+// CH, then O.
 #define TS 16
 __kernel __attribute__((reqd_work_group_size(TS, TS, 1)))
 void net_wgemm(__global const float* Q, __global const int* SYM,
                __global const float* AH, __global const float* ARH, __global const float* ADY, __global const float* ADZ, __global const float* ADR, __global const float* ADC,
-               __global float* G, int TT, int nl) {
-  __local float ld[TS][TS+1], li[TS][TS+1];
+               __global float* G, int TT) {
+  __local float ld[4*TS][TS+1], li[4*TS][TS+1];
   const int tx = get_local_id(0), ty = get_local_id(1);
   const int nX = (H/TS)*(E/TS), nH = (H/TS)*(H/TS);
   int tile = get_group_id(0), C, o, ddim, inx = 0;
@@ -291,22 +318,21 @@ void net_wgemm(__global const float* Q, __global const int* SYM,
     tile -= 3*nX+3*nH; C = H; ddim = E; o = O_O; DL = ADY; IN = AH+NLP*H;     // the states after each step
   }
   const int tc = C/TS, r0 = (tile/tc)*TS, c0 = (tile%tc)*TS;
-  const int K = TT*nl;
-  float acc = 0;
-  for( int k0 = 0; k0<K; k0 += TS ) {
-    const int k = k0+ty;
-    float dv = 0, iv = 0;
-    if( k<K ) {
-      const int t = k/nl, a = ACT(t, k-t*nl);
-      dv = DL[a*ddim+r0+tx];
-      iv = inx ? Q[O_E+SYM[a]*E+c0+tx] : IN[a*H+c0+tx];
+  const int K = TT*NLP;                 // a multiple of 16
+  float4 acc = 0;
+  for( int k0 = 0; k0<K; k0 += 4*TS ) {
+    float dv[4], iv[4];
+    EACH(q, 4) {
+      const int a = k0+q*TS+ty;
+      dv[q] = iv[q] = 0;
+      if( a<K ) { dv[q] = DL[a*ddim+r0+tx]; iv[q] = inx ? Q[O_E+SYM[a]*E+c0+tx] : IN[a*H+c0+tx]; }
     }
-    ld[ty][tx] = dv; li[ty][tx] = iv;
+    EACH(q, 4) { ld[q*TS+ty][tx] = dv[q]; li[q*TS+ty][tx] = iv[q]; }
     barrier(CLK_LOCAL_MEM_FENCE);
-    for( int kk = 0; kk<TS; kk++ ) acc += ld[kk][ty]*li[kk][tx];
+    EACH(q, TS) acc += (float4)(ld[q*4][ty], ld[q*4+1][ty], ld[q*4+2][ty], ld[q*4+3][ty])*(float4)(li[q*4][tx], li[q*4+1][tx], li[q*4+2][tx], li[q*4+3][tx]);
     barrier(CLK_LOCAL_MEM_FENCE);
   }
-  G[o+(r0+ty)*C+c0+tx] = acc;
+  G[o+(r0+ty)*C+c0+tx] = (acc.x+acc.y)+(acc.z+acc.w);
 }
 
 // the rate term and Adam, per weight; the weight average.  GSE: each
@@ -363,15 +389,15 @@ __kernel void net_step(__global const float* GSE, __global float* LSX, float lr,
 struct NetCl {
   NetTrainer& T;
   OclDev& D;
-  int LB = 4, NLP = 0, NP = 0;
+  int LB = 4, NLP = 0, NP = 0, NLA = 0;   // lanes of a work-group, of a step (padded), weights, all lanes (padded)
   int off[NT_N] = {};                     // tensor offsets in the flat buffers, by step group
   int gb[NT_GRPS+1] = {};                 // group boundaries
   cl_kernel kq = 0, kst = 0, kfb = 0, kwg = 0, kgm = 0, kup = 0, kstep = 0;
   std::vector<cl_mem> bufs;
-  cl_mem W = 0, Q = 0, QT = 0, M = 0, V = 0, AVG = 0, G = 0, GSE = 0, LSX = 0, STAT = 0;
+  cl_mem W = 0, Q = 0, QF = 0, QB = 0, M = 0, V = 0, AVG = 0, G = 0, GSE = 0, LSX = 0, STAT = 0;
   cl_mem Dd = 0, ST = 0, IDX = 0, TID = 0, SYM = 0;
-  cl_mem AH = 0, AZ = 0, AR = 0, AC = 0, ARH = 0, AMK = 0, ADY = 0, ADG = 0, ADZ = 0, ADR = 0, ADC = 0;
-  cl_mem EP = 0, VP = 0, VBP = 0, LOSS = 0;
+  cl_mem HS = 0, AH = 0, AZ = 0, AR = 0, AC = 0, ARH = 0, AMK = 0, ADY = 0, ADZ = 0, ADR = 0, ADC = 0;
+  cl_mem EP = 0, VP = 0, VBP = 0, BP = 0, GBP = 0, LOSS = 0;
 
   NetCl(NetTrainer& t, OclDev& d) : T(t), D(d) {}
   ~NetCl() {
@@ -404,12 +430,13 @@ struct NetCl {
     return lb;
   }
   // the program's options: the shapes and the offsets
-  static std::string Options(const NetShape& s, int T, int LB, int NLP, const int* off, const int* gb, int NP) {
+  static std::string Options(const OclDev& D, const NetShape& s, int T, int LB, int NLP, const int* off, const int* gb, int NP) {
     static const char* on[NT_N] = {"O_E", "O_ZX", "O_RX", "O_CX", "O_ZH", "O_RH", "O_CH", "O_O", "O_V", "O_G",
                                    "O_ZB", "O_RB", "O_CB", "O_VB", "O_GB"};
     std::string o = "-cl-std=CL1.2 -DH="+std::to_string(s.h)+" -DE="+std::to_string(s.e)+" -DT="+std::to_string(T)+
                     " -DLB="+std::to_string(LB)+" -DNLP="+std::to_string(NLP)+" -DNN="+std::to_string(std::max(1, s.nn))+
-                    " -DA="+std::to_string(s.A)+" -DNP="+std::to_string(NP)+" -DQLIM="+std::to_string(int(NET_QLIM));
+                    " -DA="+std::to_string(s.A)+" -DNP="+std::to_string(NP)+" -DQLIM="+std::to_string(int(NET_QLIM))+
+                    " -DBV="+((D.type&CL_DEVICE_TYPE_GPU) || getenv("GSTT2_CL_BV") ? "4" : "1");
     for( int k = 0; k<NT_N; k++ ) o += std::string(" -D")+on[k]+"="+std::to_string(off[k]);
     for( int g = 1; g<NT_GRPS; g++ ) o += " -DGB"+std::to_string(g)+"="+std::to_string(gb[g]);
     return o;
@@ -420,9 +447,10 @@ struct NetCl {
     if( s.e>s.h ) { fprintf(stderr, "gstt2: opencl: the trainer's kernels need e <= h\n"); return false; }
     if( size_t(s.h)>D.maxwg ) { fprintf(stderr, "gstt2: opencl: work-groups of %d needed, the device runs %zu\n", s.h, D.maxwg); return false; }
     LB = DefaultLB(D, s.h);
-    NLP = (T.nl+LB-1)/LB*LB;
+    NLP = T.nb*16;                               // LB is 1, 2 or 4
+    NLA = T.ns*NLP;
     NP = Layout(s, off, gb);
-    cl_program pr = D.Program(kNetClSrc, Options(s, T.o.T, LB, NLP, off, gb, NP));
+    cl_program pr = D.Program(kNetClSrc, Options(D, s, T.o.T, LB, NLP, off, gb, NP));
     if( !pr ) return false;
     kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(s.h)*LB);
     kwg = D.Kernel(pr, "net_wgrad", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
@@ -433,18 +461,19 @@ struct NetCl {
       for( int k = 0; k<NT_N; k++ ) memcpy(&flat[off[k]], (T.P[k].*f).data(), T.P[k].w.size()*F);
     };
     W = Buf(np*F); pack(&NetTrainer::Ten::w); D.Write(W, flat.data(), np*F);
-    Q = Zeros(np*F); QT = Zeros(np*F); M = Zeros(np*F); V = Zeros(np*F); AVG = Zeros(np*F); G = Zeros(np*F); GSE = Zeros(np*F);
+    Q = Zeros(np*F); QF = Zeros(np*F); QB = Zeros(np*F); M = Zeros(np*F); V = Zeros(np*F); AVG = Zeros(np*F); G = Zeros(np*F); GSE = Zeros(np*F);
     LSX = Zeros(NT_GRPS*3*F); STAT = Zeros(NT_GRPS*2*F);
     Dd = Buf(T.n); D.Write(Dd, T.d, T.n);
     ST = Buf(size_t(T.n)*8*sizeof(short)); D.Write(ST, T.st, size_t(T.n)*8*sizeof(short));
     IDX = Buf(256); D.Write(IDX, T.tree.sym, 256);
     TID = Buf(256*sizeof(short)); D.Write(TID, T.tree.id, 256*sizeof(short));
     const size_t L = size_t(NLP), Tw = size_t(T.o.T), h = size_t(s.h), e = size_t(s.e), nn = size_t(std::max(1, s.nn));
+    HS = Zeros(size_t(NLA)*h*F);
     SYM = Zeros(Tw*L*sizeof(int)); AH = Zeros((Tw+1)*L*h*F);
     for( cl_mem* m : {&AZ, &AR, &AC, &ARH, &ADZ, &ADR, &ADC} ) *m = Zeros(Tw*L*h*F);
     AMK = Zeros(Tw*L*h);
-    ADY = Zeros(Tw*L*e*F); ADG = Zeros(Tw*L*F);
-    EP = Zeros(L*size_t(s.A+1)*e*F); VP = Zeros(L*nn*e*F); VBP = Zeros(L*nn*F); LOSS = Zeros(L*F);
+    ADY = Zeros(Tw*L*e*F); BP = Zeros(L*4*h*F); GBP = Zeros(L*F);
+    EP = Zeros(L*size_t(s.A+1)*e*F); VP = Zeros(L*nn*e*F); VBP = Zeros(L*nn*F); LOSS = Zeros(size_t(NLA)*F);
     return D.ok;
   }
 
@@ -471,16 +500,18 @@ struct NetCl {
 
   bool Train(double t0) {
     const NetOpt& o = T.o;
-    const long tot = long(o.epochs)*T.nw;
+    const int steps = T.nw*T.ns;
+    const long tot = long(o.epochs)*steps;
     long it = 0;
     const size_t np = size_t(NP), h = size_t(T.sh.h), he = h/16*(size_t(T.sh.e)/16);
     const size_t ntiles = 4*he+3*(h/16)*(h/16);                 // net_wgemm's: ZX RX CX and O, ZH RH CH
     const uint n = T.n, cs = T.cs, nl = uint(T.nl);
     int ema_started = 0;
-    std::vector<float> loss(NLP);
-    const std::vector<float> zero(NLP, 0.f);
+    std::vector<float> loss(NLA);
+    const std::vector<float> zero(NLA, 0.f);
     for( int E = 0; E<o.epochs && D.ok; E++ ) {
-      for( int w = 0; w<T.nw && D.ok; w++, it++ ) {
+      for( int q = 0; q<steps && D.ok; q++, it++ ) {
+        const int w = q/T.ns, lo = q%T.ns*NLP;
         const double fr = double(it)/tot;
         if( !T.qon && fr>=o.qf ) {
           if( !Pull(false) ) return false;
@@ -489,23 +520,23 @@ struct NetCl {
         }
         T.Schedule(fr);
         const int qon = T.qon ? 1 : 0;
-        D.Run(kq, "quant", np, 0, {W, Q, QT, LSX, qon});
+        D.Run(kq, "quant", np, 0, {W, Q, QF, QB, LSX, qon});
         if( qon && T.lamt>0 ) D.Run(kst, "stats", NT_GRPS*256, 256, {Q, LSX, STAT});
         const uint TT = std::min<uint>(uint(o.T), cs-uint(w)*o.T);
         const float alpha = T.alpha;
         D.Run2(kfb, "fwdbwd", h, size_t(NLP), h, size_t(LB),
-               {Q, QT, Dd, ST, IDX, TID, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADG, ADZ, ADR, ADC,
-                EP, VP, VBP, LOSS, uint(w), n, cs, nl, alpha});
-        D.Run(kwg, "wgrad", np, 0, {AH, ADG, ADZ, ADR, ADC, EP, VP, VBP, G, int(TT), int(nl)});
-        D.Run2(kgm, "wgemm", ntiles*16, 16, 16, 16, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, int(TT), int(nl)});
+               {Q, QF, QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
+                EP, VP, VBP, BP, GBP, LOSS, uint(w), uint(lo), n, cs, nl, alpha});
+        D.Run(kwg, "wgrad", np, 0, {EP, VP, VBP, BP, GBP, G});
+        D.Run2(kgm, "wgemm", ntiles*16, 16, 16, 16, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, int(TT)});
         const float lr = o.lr*NetTrainer::LrScale(it, fr);
         const float bc1 = 1-powf(0.9f, float(it+1)), bc2 = 1-powf(0.999f, float(it+1));
-        const float rate = qon ? T.lamt*0.693147f/T.nw : 0.f;
+        const float rate = qon ? T.lamt*0.693147f/steps : 0.f;
         const int ema_mode = o.ema>0 && fr>0.8 ? (ema_started++ ? 2 : 1) : 0;
         const float ema = o.ema, wd = o.wd;
         D.Run(kup, "update", np, 0, {W, Q, M, V, AVG, G, GSE, LSX, STAT, lr, bc1, bc2, rate, qon, ema_mode, ema, wd});
         if( qon ) D.Run(kstep, "step", NT_GRPS*256, 256, {GSE, LSX, lr, bc1, bc2});
-        D.Flush();
+        if( q%8==7 ) D.Flush();
       }
       // the loss, and the weights for the model's size, in the epochs that
       // need them
@@ -555,7 +586,7 @@ static void NetClListKernels(OclDev* D, FILE* f) {
   s.A = 256; s.nn = 255;
   int off[NT_N], gb[NT_GRPS+1];
   const int np = NetCl::Layout(s, off, gb), lb = NetCl::DefaultLB(*D, s.h);
-  cl_program pr = D->Program(kNetClSrc, NetCl::Options(s, 32, lb, 64, off, gb, np));
+  cl_program pr = D->Program(kNetClSrc, NetCl::Options(*D, s, 32, lb, 64, off, gb, np));
   if( !pr ) { fprintf(f, "        trainer kernels    do not build here\n"); return; }
   fprintf(f, "        trainer (h%d e%d, 64 lanes, %d per work-group):\n", s.h, s.e, lb);
   static const char* names[] = {"net_quant", "net_stats", "net_fwdbwd", "net_wgrad", "net_wgemm", "net_update", "net_step"};

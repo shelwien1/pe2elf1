@@ -7,7 +7,7 @@
 // activations in float with the decoder's clamps: rounding the activations
 // too trains worse (book1: 194.5K against 193.3K) than the small error the
 // decoder's grids add to a float-trained network.  Truncated BPTT over T
-// steps with the coding lanes as the batch, 16 lanes per vector.
+// steps; a step takes 64 of the coding lanes (-g), 16 per vector.
 //
 // Loss = data bits + lam * model bits.  The model bits are the code length of
 // every weight under a zero flag and a geometric magnitude per step group (a
@@ -49,6 +49,7 @@ static INLINE v16f vsig(v16f x) { return 1.0f/(1.0f+vexp(-x)); }
 
 struct NetOpt {
   int h = 64, e = 32, T = 32, epochs = 80, verbose = 0;
+  int batch = 0;                 // lanes of a step, rounded up to 16 (0: 64)
   float lr = 0.012f, wd = 0.05f, lam = 1, x0 = 0.15f, xa = 0.4f, qf = 0.4f, r0 = 0.4f, r1 = 0.6f, qs = 0.25f, ema = 0.998f;
   qword seed = 1;
 };
@@ -76,6 +77,7 @@ struct NetTrainer {
   const short* st = 0;
   uint n = 0, cs = 0;
   int nl = 0, ng = 0, nw = 0;
+  int nb = 0, ns = 0;                         // lane groups of a step, steps of a window
   Ten P[NT_N];
   bool qon = false;
   float alpha = 0, lamt = 0;
@@ -106,6 +108,9 @@ struct NetTrainer {
     nl = int(NChunks(n, cs));
     ng = (nl+15)/16;
     nw = int((cs+o.T-1)/o.T);
+    // 64 lanes a step by default: 256 at once train worse (book1: +2.4 KB)
+    nb = std::max(1, std::min(ng, o.batch ? (o.batch+15)/16 : 4));
+    ns = (ng+nb-1)/nb;
     Rng R(o.seed);
     for( int k = 0; k<NT_N; k++ ) {
       Ten& t = P[k];
@@ -384,15 +389,15 @@ struct NetTrainer {
     }
   }
 
-  // Adam on step group k, from the groups' gradients
-  void Update(int gk, long it, float lr) {
+  // Adam on step group k, from the gradients of lane groups g0 to g1-1
+  void Update(int gk, long it, float lr, int g0, int g1) {
     const int* mem = kStepGrp[gk];
     std::vector<float> gv[4];
     float* gp[4] = {};
     for( int m = 0; mem[m]>=0; m++ ) {
       const size_t N = P[mem[m]].w.size();
       gv[m].assign(N, 0.f);
-      for( int gi = 0; gi<ng; gi++ ) { const float* s = P[mem[m]].g[gi].data(); for( size_t i = 0; i<N; i++ ) gv[m][i] += s[i]; }
+      for( int gi = g0; gi<g1; gi++ ) { const float* s = P[mem[m]].g[gi].data(); for( size_t i = 0; i<N; i++ ) gv[m][i] += s[i]; }
       gp[m] = gv[m].data();
     }
     Ten& L = P[mem[0]];
@@ -403,7 +408,7 @@ struct NetTrainer {
         const Ten& t = P[mem[m]];
         for( size_t i = 0; i<t.w.size(); i++ ) gs += gp[m][i]*(t.q[i]*is-t.w[i]*is)*s*0.693147f;   // through the rounding
       }
-      if( lamt>0 ) ModelBits(gk, gp, &gs, lamt*0.693147f/nw);
+      if( lamt>0 ) ModelBits(gk, gp, &gs, lamt*0.693147f/(nw*ns));
     }
     const float b1 = 0.9f, b2 = 0.999f, bc1 = 1-powf(b1, float(it+1)), bc2 = 1-powf(b2, float(it+1));
     const float step = lr/bc1, ib2 = 1/bc2, dec = mem[0]!=NT_G ? lr*o.wd : 0;
@@ -458,9 +463,9 @@ struct NetTrainer {
   // the training loop on the host: a team of threads, one lane group each
   // at a time, meeting at spin barriers
   void HostTrain(double t0) {
-    const long tot = long(o.epochs)*nw;
+    const long tot = long(o.epochs)*nw*ns;
     long it = 0;
-    const int nt = std::min(pool.n_threads, ng);
+    const int nt = std::min(pool.n_threads, nb);
     SpinBarrier bar(nt);
     std::atomic<int> cg(0), ck(0);
     // halt: written by thread 0 before a window's first barrier only, read
@@ -468,23 +473,24 @@ struct NetTrainer {
     std::atomic<bool> halt(false);
     pool.Run(nt, [&](int j, int) {
       for( int E = 0; E<o.epochs; E++ )
-        for( int w = 0; w<nw; w++ ) {
+        for( int q = 0; q<nw*ns; q++ ) {
+          const int w = q/ns, g0 = q%ns*nb, g1 = std::min(ng, g0+nb);
           if( j==0 ) {
-            if( w==0 && E>0 && EpochEnd(E-1, TakeLoss(), t0) ) halt = true;
+            if( q==0 && E>0 && EpochEnd(E-1, TakeLoss(), t0) ) halt = true;
             const double fr = double(it)/tot;
             if( !qon && fr>=o.qf ) StartQuant();
             Schedule(fr);
             Quantize();
-            cg = 0; ck = 0;
+            cg = g0; ck = 0;
           }
           bar.Wait();
           if( halt ) return;
-          for( int gi; (gi = cg.fetch_add(1))<ng; ) Window(gi, w, true);
+          for( int gi; (gi = cg.fetch_add(1))<g1; ) Window(gi, w, true);
           bar.Wait();
           const double fr = double(it)/tot;
           const float lrs = LrScale(it, fr);
           for( int k; (k = ck.fetch_add(1))<NT_GRPS; ) {
-            Update(k, it, o.lr*lrs);
+            Update(k, it, o.lr*lrs, g0, g1);
             if( o.ema>0 && fr>0.8 )
               for( int m = 0; kStepGrp[k][m]>=0; m++ ) {
                 Ten& t = P[kStepGrp[k][m]];

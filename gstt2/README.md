@@ -3,9 +3,11 @@
 gstt2 follows on from `gstt` (branch `claude/optimistic-meitner-fkjbz8`). The
 command line is the same. The model and the threading are new:
 
-- A **lockstep context-mixing bank** codes the data. Every lane advances one
-  byte per step, and the shared tables are updated between steps. The
-  result does not depend on the thread count.
+- A **context-mixing bank** codes the data in up to 1024 lanes. Each lane
+  codes 8 bytes (an *epoch*) with the shared models frozen. The updates are
+  then applied in an order-independent way. The result does not depend on
+  the thread count or the device. An OpenCL GPU runs the same bank (encoder
+  and decoder) to the bit, from the same archives.
 - A small **residual GRU** corrects the bank's bit predictions. It is
   trained per segment and stored with it as integers.
 
@@ -18,41 +20,49 @@ which the encoder makes from data and stores.
 ## Results
 
 Default options, 4 threads, on the 4-vCPU Xeon (Sapphire Rapids) of this
-container. Every archive was made with `-k`, then decompressed and compared
-with the input.
+container, which has no GPU. Every archive was made with `-k`, then
+decompressed and compared with the input.
 
-| file | size | gstt2 | network | compress | decompress | gstt | gstt compress / decompress |
-|---|---|---|---|---|---|---|---|
-| book1 | 768,771 | **191,936** | 6,038 B | 92 s | **1.59 s** | 199,298 | 509 s / 1.95 s |
-| wcc386 | 536,624 | **203,371** | 11,425 B | 70 s | **1.59 s** | 216,888 | 488 s / 1.98 s |
-| f05_200.bmp | 505,286 | **24,338** | not kept | 53 s | **0.95 s** | 45,323 | 369 s / 1.02 s |
+| file | size | gstt2 | network | lanes | compress | decompress, 4 / 1 threads | earlier gstt2 | gstt |
+|---|---|---|---|---|---|---|---|---|
+| book1 | 768,771 | **192,805** | 5,800 B | 256 | 75 s | 1.18–1.33 s / 3.7–4.1 s | 191,936 | 199,298 |
+| wcc386 | 536,624 | **207,236** | 11,683 B | 256 | 69 s | 1.34–1.55 s / 4.6–5.1 s | 203,371 | 216,888 |
+| f05_200.bmp | 505,286 | **25,474** | not kept | 123 | 39 s | 0.65–0.75 s / 1.6–1.7 s | 24,338 | 45,323 |
 
-The gstt figures are from the same machine. Decompression times are medians
-of repeated runs, interleaved with gstt's; compression was timed once each.
-This VM varies by about ±10% from minute to minute.
+"Earlier gstt2" is the lockstep bank with 64 lanes ("GST2" archives). On
+this machine it compressed in 92 / 70 / 53 s and decompressed in about
+1.6 / 1.6 / 0.95 s. Decompression times are ranges over three runs. This
+VM varies by about ±10% from minute to minute.
 
+- **The GPU.** The bank was rebuilt so that a GPU can decode: 256 lanes
+  instead of 64, and 8 bytes per lane between model updates instead of 1.
+  That costs 0.45% on book1, 1.9% on wcc386 and 4.7% on f05_200.bmp
+  against the earlier gstt2. The decoding speed on an RTX 3090 is
+  *estimated* below at 20–26 MB/s for book1, more for larger files. It
+  could not be measured here: there is no GPU in this container. `gstt2 d -d 0 -v` prints it, measured as the
+  device's time for the bank's kernels. Setting up the device and building
+  the kernels is counted apart.
+- **Fewer lanes compress better and decode more slowly on a GPU.** The
+  encoder halves the lanes while that gains 3% or more (f05_200.bmp: 246 to
+  123), down to 96. `-c` sets the lane length by hand. From the bank alone:
+  128 lanes instead of 256 gain about 0.45% on book1 and 1.3% on wcc386.
+- **More epochs.** `-e 160 -m 0` gives 191,740 on book1 (80 epochs: 192,580
+  with `-m 0`).
 - **f05_200.bmp.** ppmd gives 44,765 and the target was 40,000. On this file
   the bank alone wins. The 216-byte records are found from the data, and the
   search picks record contexts on its own. There is no image model.
-- **Threads.** Single-threaded, book1 decodes in 3.1 s against gstt's 4.9 s.
-  On 4 threads, gstt2 takes 6.3 CPU-seconds against gstt's 7.5.
 - **Compression time** on book1 breaks down as:
-  - context search 16 s;
-  - bank pass 1.3 s;
-  - network training 72 s (80 epochs; `-e 40` halves it for about +1.4 KB);
-  - coding 1.5 s (the bank alone is coded too only if the network's code is
-    not already below the bank's cost);
-  - verification with `-k` 1.7 s.
+  - context search 14 s;
+  - bank pass 2 s (it includes trying half the lanes);
+  - network training 57 s (80 epochs);
+  - coding 1.1 s;
+  - verification with `-k` 1.1 s.
 
   On f05_200.bmp, training stops at 65% because the network cannot beat the
   bank.
-- **Contexts.** The search charges every context for decoding time. It keeps
-  11 contexts on book1, 17 on wcc386 and 16 on f05_200.bmp. Half that tax
-  keeps 13 / 19 / 19 contexts: about 0.2% smaller on book1 and
-  f05_200.bmp, the same size on wcc386, but 10–17% slower to decode.
-- **Decoder memory** is 0.55–0.8 GB, almost all of it context tables: up to
-  2^20 slots per context, capped at 1 GiB. Tables limited to 2^18 slots, as
-  the search uses, cost 0.35% on book1 and are no faster.
+- **Decoder memory** is up to about 1.2 GB, almost all of it context tables:
+  up to 2^19 slots per context (2^20 above 1 MB), capped at 1 GiB. A device
+  needs twice that.
 
 ## Build
 
@@ -63,8 +73,9 @@ gc.bat             # Windows (clang + VC2019 headers), as gstt's
 
 One translation unit: `gstt2.cpp` includes the `.inc` files. The decoder is
 integer-only. Archives decode the same on AVX-512, AVX2 and plain x86-64
-builds, and on any compiler; this was checked with `-march=x86-64` and
-`-march=x86-64-v3` builds.
+builds, on any compiler, and on an OpenCL device. This was checked with
+`-march=x86-64` and `-march=x86-64-v3` builds, and with Intel's CPU runtime
+and PoCL as devices.
 
 OpenCL is optional. `gc.sh` uses the Khronos headers when they are installed
 (`opencl-headers`). The OpenCL library is loaded at run time, so a build
@@ -81,7 +92,7 @@ gstt2 l [-v]                         list the OpenCL devices
 
 | option | meaning |
 |---|---|
-| `-d N` | train the network on OpenCL device N, as `gstt2 l` lists them |
+| `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, coding, decoding) and the network's training. Without it, or if it fails, the host does the work. Archives are the same format either way, and either side decodes them |
 | `-v` | statistics and the training curve; `-v -v` adds the chosen contexts and the model by tensor group |
 | `-q` | quiet |
 | `-k` | verify each segment by decoding it |
@@ -93,7 +104,9 @@ gstt2 l [-v]                         list the OpenCL devices
 | `-W X` | decay of the weight average (0.998; 0 turns it off) |
 | `-L X` | weight of the model size in the loss (1) |
 | `-m N` | rounds of the context search (1; 0: only the candidate sets) |
-| `-c N` | bytes per lane (default: 64 lanes of at least 4 KB) |
+| `-c N` | bytes per lane (default: 256 lanes; up to 1024 of 4 KB in larger segments; half as many while that gains 3% (images), but at least 96) |
+| `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
+| `-g N` | lanes per training step, rounded up to 16 (64) |
 | `-x N` | x86 branch transform: 2 when the segment looks like x86 code (default), 1 always, 0 never |
 | `-s N` | seed |
 | `-n` | no segmentation |
@@ -114,21 +127,28 @@ Segmentation and clustering are as in gstt (`seg.inc`):
   cheaper.
 - Each segment is coded on its own: raw, or bank (+ network).
 
-### The bank (`bank.inc`)
+### The bank (`bank.inc`, `bank_cl.inc`)
 
-A segment is cut into lanes, by default 64 lanes of at least 4 KB. All lanes
-advance together, one byte per step. A step has two phases:
+A segment is cut into lanes: 256 by default, up to 1024 of 4 KB in larger
+segments. All lanes advance together, one epoch of B = 8 bytes at a time.
+The first epochs are shorter (1, 2, 4 bytes) while the models learn fastest.
+An epoch has two phases:
 
-1. **Predict.** Every lane codes its byte from the models as the previous
-   step left them. Nothing shared is written in this phase, so the lanes can
-   run on any thread in any order. Threads take 4 lanes at a time from an
-   atomic counter.
-2. **Update.** One job per model table applies all the lanes' bytes in lane
-   order. Jobs share no state, so they run in any order. They are claimed
-   from an atomic counter, heaviest first.
+1. **Code.** Every lane codes its bytes from the models as the previous
+   epoch left them. Nothing shared is written, so the lanes can run on any
+   thread or work-group in any order. What a lane learns goes into records.
+2. **Update.** The records are applied, and every rule is
+   order-independent:
+   - counts are summed and applied once;
+   - a weight row's gradients are summed over the epoch and applied as one
+     step, with the rate scaled by 1/sqrt(the row's uses);
+   - a contested slot goes to the record with the highest number (found
+     before new, then the latest).
 
-The archive therefore does not depend on the thread count, the vector width
-or the order the threads run in.
+So the archive does not depend on the thread count, the vector width, the
+order the threads run in, or whether the host or a device does the work.
+Lanes of a match model point only at bytes from before the epoch, or at
+the lane's own bytes.
 
 Models:
 
@@ -142,28 +162,31 @@ Models:
   byte, and the last symbol with its run length.
 - **Mixing.** An adaptive map turns each node into a probability; the counts
   are kept, so a count of 1 or 2 means what it has meant in this file. A run
-  model per context and three match models feed the mixer too.
-- **Two-layer mixer.** Five or six weight sets, selected by:
+  model per context and two match models (from 4 and 8 bytes) feed the mixer
+  too.
+- **Two-layer mixer.** Four or five weight sets, selected by:
   - the partial byte;
-  - order 1 and order 2;
+  - order 1;
   - the confidence of contexts 2–6;
-  - the lane;
+  - order 2;
   - the byte one record back, when there are records.
 
-  A set selected by match length gained nothing and was dropped.
+  The second layer, selected by the partial byte, mixes their outputs.
 - **APMs.** Three of them: order 0, order 1, and hashed order 2.
 - **Encoder's choice.** The encoder picks the contexts and the mixer's rate
-  on a sample, the first quarter of every lane:
+  on a sample, the first quarter of every lane (at least 512 bytes):
   - First it tries the candidate sets: text, binary, record and image.
   - Then, in each round (`-m`), it tries every single change: adding a pool
-    context, removing any context but o1 and o2, or changing the rate. It
-    applies the best change, then every other removal that gained on its
-    own.
+    context (up to 22, which fit the device's faster kernel), removing any
+    context but o1 and o2, or changing the rate. It applies the best change,
+    then every other removal that gained on its own.
   - Each context is charged for decoding time: 0.1% of the sample per unit,
     where a unit is one context plus a quarter of the mixer width it adds.
     A context stays only if it pays for its speed.
 
   The numbers of the chosen contexts are stored in the segment header.
+  With `-d`, each candidate's cost is computed on the device, one after
+  another; on the host, one per thread.
 
 All arithmetic is integer. A binary arithmetic coder per lane codes only the
 bits that the segment's alphabet leaves open.
@@ -204,8 +227,9 @@ Training:
 - **Early stop.** The encoder stops training once the size penalty is in
   full force (65%) if model + data is still above the bank alone. f05_200.bmp
   stops there and saves about 40% of its training time.
-- **Threads.** Truncated BPTT over 32 steps, with the lanes as the batch, 16
-  lanes per SIMD vector. A team of threads takes one lane group each and
+- **Threads.** Truncated BPTT over 32 steps. A training step takes 64 of
+  the lanes (`-g`), 16 per SIMD vector: all 256 at once trained worse
+  (book1: +2.4 KB). A team of threads takes one lane group each and
   meets at spin barriers once per window. Gradients are summed in group
   order, then Adam runs by tensor group. The model is the same for any
   thread count.
@@ -221,102 +245,102 @@ where available. Eight lanes are stepped together, with the activations
 vectorized. There is a scalar fallback, and every path gives the same
 integers.
 
-### Threads: what changed from gstt
+### The bank on a GPU (`bank_cl.inc`)
 
-gstt decodes with a GRU step per byte (h96, softmax over the alphabet), mixed
-with shared adaptive models. gstt2 decodes mostly with the CM bank; its
-network is a small residual (h64, 8 binary nodes per byte, no softmax).
-
-**Decoding.** The lockstep bank does less work per byte than gstt:
-single-threaded, book1 takes 3.1 s against 4.9 s. With threads, the cost is in
-the cache lines that one core writes in one phase and another core reads in
-the next. The first version spent about twice its single-threaded CPU time
-on 4 threads. What brought it down:
-
-- An update job reads one 64-byte record per lane: the two slots, the map
-  and run entries of each bit, the byte. Before, it read about four lines
-  per lane.
-- The jobs prefetch, with write intent, everything they will update: slots,
-  map and run entries, the next lane's mixer rows, APM entries.
-- The lane phase prefetches the next half-byte's mixer rows: the ones fixed
-  by order 1, order 2, the lane and the record.
-- Lanes are handed out 4 at a time, jobs one at a time, so a slow core does
-  not hold up the barrier.
-- The context tables are zeroed by all threads in parallel; at up to 1 GiB
-  this was a visible part of decoding.
-- The tables are read through a global object. The function-local static
-  used before tested its initialization guard in the innermost loops, 3.5%
-  of all instructions.
-
-Together with the speed tax in the context search, book1 now decodes in
-1.6 s on 4 threads, down from 2.0 s.
-
-**Training.** gstt ran 300 epochs at h96, with 4 barriers per step inside a
-team. gstt2 trains a residual network, which converges in 80 epochs at h64.
-A team of threads takes one lane group each, with 3 barriers per window.
-Training stops early when the network cannot beat the bank.
-
-### OpenCL (`-d N`; `ocl.inc`, `net_cl.inc`)
-
-With `-d N` the whole training loop runs on the device. The latent weights,
-the Adam moments, the weight average and the quantizer steps stay in device
-buffers from the first window to the last. A window takes five to seven
-launches with only scalar arguments, and nothing is read back but the loss,
-once per epoch:
+The bank on a device takes two launches per epoch, with nothing read back:
 
 | kernel | work |
 |---|---|
-| `net_quant` | weights onto their grids, plus transposed copies for the forward products |
+| `bk_code` | one work-group of W = 128 items per lane (`GSTT2_CL_W` overrides it). It runs the lane's epoch: fields and context hashes, match lookups, slot loads, node inputs, the first layer, the second layer and the final maps, the network's step when there is one, the arithmetic coder, then the records and the gradients (as atomics) |
+| `bk_upd` | one item per slot record, map entry, weight, APM entry and counter. It applies the epoch's records as the host's update jobs do |
+
+How the kernel was fitted to a GPU, with no GPU here to time it:
+
+- **Bit-exact.** `tools/clbank.cpp` runs the host bank and the device bank
+  on the same input and compares cost, every coded bit's st, the code and
+  the decoded bytes. They were identical on Intel's CPU runtime at
+  W = 1, 7, 64, 128 and 256, on PoCL at W = 1 and 16, and under oclgrind's
+  race checker. The cases covered: with and without a network,
+  h/e = 32/16, 64/32 and 96/48, up to 27 contexts, records, B = 2, 4, 8
+  and 16, and 32 to 1000 lanes.
+- **Instruction counts.** A warp-level simulator ran the kernel's NVIDIA IR
+  on buffers captured from a real decode (wcc386 after the x86 transform,
+  64 lanes, epoch 70). It counted the instructions each warp executes
+  between barriers. Changes made from its counts:
+  - the GRU's state is 8-bit, multiplied by 16-bit weights with `dp2a`
+    (sm_61 and later) on NVIDIA;
+  - node inputs come from table lookups;
+  - weight rows are computed once and reused by the gradient stage.
+
+  The critical path per byte dropped from about 3,750 to 2,920 instructions
+  (all warps: 10,900 to 7,700).
+- **Estimate for the RTX 3090** (82 SMs at 1.7 GHz). This is an estimate,
+  not a measurement.
+  - A lane's byte waits on about 2,900 instructions in series and 12–20
+    dependent memory loads: roughly 12,000 clocks. With all 256
+    work-groups resident (3–4 per SM), an 8-byte epoch of `bk_code` then
+    takes about 55–60 µs.
+  - `bk_upd` and the gaps between launches add an estimated 15–25 µs.
+  - book1 has 424 epochs (the first 128 bytes of a lane take 64 short
+    ones). That makes 768,771 B / (424 × 70–90 µs) ≈ **20–26 MB/s**.
+  - The ceiling set by issue rate is about 7,700 warp-instructions per
+    lane-byte, about 70 MB/s. Files of 4 MB and more get up to 1024 lanes
+    and come closer to it.
+  - `-b 16` halves the epochs, for an estimated 1.6–1.8× the speed. It
+    costs 0.37% on book1 and 0.9% on wcc386 and f05_200.bmp (bank alone).
+- **Safety net.**
+  - Encoding: the host codes the first 64 bytes of every lane and compares
+    them with the device's streams. If they differ, gstt2 warns and the host
+    codes the segment.
+  - Decoding: if a file's checksum fails after the device decoded it, the
+    host decodes the archive again.
+  - `-k` always verifies on the host.
+- **Fallback.** The device is used only with at least 32 lanes, enough
+  memory, and an encoder output that fits. Otherwise the host runs the bank.
+
+### The network's trainer on a GPU (`net_cl.inc`)
+
+The whole training loop runs on the device. The latent weights, Adam's
+moments, the weight average and the quantizer steps stay in device buffers.
+A training step takes five to seven launches with scalar arguments only.
+Nothing is read back except the loss, once per epoch:
+
+| kernel | work |
+|---|---|
+| `net_quant` | weights onto their grids, with copies of the matrices laid out for the forward and the backward products |
 | `net_stats` | the code-length model of each group (once quantizing) |
-| `net_fwdbwd` | forward and backward through the window. A work-group of H × LB items holds LB lanes, one row each; activations go to global memory |
-| `net_wgemm` | gradients of the matrices: a 16 × 16 tiled product over the window's (step, lane) pairs |
+| `net_fwdbwd` | forward and backward through the window for one step's lanes. A work-group of H × LB items holds LB lanes, one row each. Weights are loaded four at a time and the products unrolled, so many loads are in flight on a GPU |
 | `net_wgrad` | gradients of the embedding, output nodes, biases and G, from per-lane partial sums |
+| `net_wgemm` | gradients of the matrices: a 16 × 16 tiled product over the step's (step, lane) pairs, 64 pairs a pass |
 | `net_update` | the rate term, AdamW and the weight average, per weight |
 | `net_step` | the step gradients summed per group, and their Adam update |
 
-gstt ran only the forward/backward pass and the gradients on the device. It
-did quantization and Adam on the host and moved the weights both ways every
-window.
-
-- **Determinism.** Sums run in a fixed order, so a device gives the same model
-  on every run. That model is not bit-identical to the host's: the summation
-  order and `exp` differ. The model is stored as integers either way, so
-  archives made with `-d` decode on the host. This was checked with Intel's
-  CPU runtime and with PoCL.
-- **Quality.** Training on a device costs nothing measurable. book1 with
-  `-d` on Intel's CPU runtime came to 193,471 B (40 epochs), against
-  193,465 B on the host.
-- **Work-group size.** LB is 4 on a CPU device, where 4 lanes share each
-  weight read. On a GPU it is 1, one work-group per lane, to spread over the
-  compute units. `GSTT2_CL_LB` overrides it.
+- **Determinism.** Sums run in a fixed order, so a device gives the same
+  model on every run. That model is not bit-identical to the host's: the
+  summation order and `exp` differ. The model is stored as integers either
+  way, so archives made with `-d` decode on the host.
 - **Failures.** If the device fails at any point, gstt2 prints the error and
   trains on the host from the start.
 - **`gstt2 l -v`** builds the trainer's kernels on each device and prints
   their work-group limits and their local and private memory.
-
-On this container's CPU (there is no GPU here) the host trainer is faster.
-It is written for the CPU's 16-lane vectors and has no per-step barriers.
-Measured with 64 lanes:
-
-| training | host (AVX-512, 4 threads) | `-d` Intel CPU runtime 2026.3 | `-d` PoCL 5.0 |
-|---|---|---|---|
-| book1, 40 epochs | 33 s | 88 s | |
-| first 100 KB of book1, 4 epochs | 1.5 s | 2.2 s | 9.7 s |
-
-The OpenCL path is meant for GPUs. The early stop works there too: the loss
-is read back once per epoch only while the check is due.
+- **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
+  lane (64, 128 or 256; it also lets a CPU device run the bank, and with
+  fewer than 32 lanes). `GSTT2_CL_LB` sets the trainer's lanes per
+  work-group (1 on a GPU, up to 4 on a CPU). `GSTT2_CL_BV` turns on the
+  GPU's blocked loads on another device.
 
 ## Archive format
 
-There is no version field: a build reads archives of its own format. The
-decoder refuses a segment whose context tables would exceed 1 GiB, the
-encoder's own limit.
+There is no version field: a build reads archives of its own format.
+Archives of the earlier gstt2 ("GST2", the lockstep bank) are refused with a
+message. The decoder refuses a segment whose context tables would exceed
+1 GiB, the encoder's own limit.
 
 ```
-"GST2"  var nfiles  { var namelen, name, var size, u32 checksum }  var nsegs
+"GST3"  var nfiles  { var namelen, name, var size, u32 checksum }  var nsegs
 segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16 x86)
   raw:  the bytes
-  bank: var csize, u8 flags (1: network), u8 lr, u8 lr2, u8 tb, var R,
+  bank: var csize, u8 flags (1: network), u8 lr, u8 lr2, u8 tb, u8 B, var R,
         u8 K, K × u8 context numbers,
         var lo, var span, var hlen, hlen bytes of one coded stream:
           the alphabet mask, then each lane length - lo,
@@ -331,15 +355,17 @@ segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16
 | file | contents |
 |---|---|
 | `gstt2.cpp` | command line, segments, context search, archive |
-| `bank.inc` | the lockstep CM bank |
+| `bank.inc` | the CM bank on the host |
+| `bank_cl.inc` | the CM bank on an OpenCL device, bit-exact with `bank.inc` |
 | `net.inc` | the integer network (decoder and encoder) |
 | `train.inc` | the network's trainer on the host |
 | `net_cl.inc` | the trainer on an OpenCL device |
 | `ocl.inc` | OpenCL loader, device list, buffers and launches |
-| `tabs.inc` | integer tables (stretch, squash, rates), the dot products |
+| `tabs.inc` | integer tables (stretch, squash, rates), the rules the host and the device share, the dot products |
 | `ac.inc` | binary arithmetic coder |
 | `seg.inc` | segmentation and clustering |
 | `x86.inc` | x86 branch transform |
 | `pool.inc` | thread pool and spin barrier |
 | `common.inc` | basics |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
+| `tools/clbank.cpp` | the device's bank against the host's: cost, st, code, decoding |

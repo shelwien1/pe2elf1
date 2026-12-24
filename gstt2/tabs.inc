@@ -1,7 +1,87 @@
 // tabs.inc - the logistic tables and the mixer's vector primitives, all
 // integer: built with integer arithmetic only, so the same on every compiler.
 
-enum { BK_MAXLANES = 256 };     // most lanes in a segment
+enum { BK_MAXLANES = 1024 };    // most lanes in a segment
+
+// Code that the host and the OpenCL device share: compiled here, and kept as
+// text for the device's program (bank_cl.inc).  Integer only; i64 and CLZ
+// are defined on both sides.
+typedef long long i64;
+#define CLZ(x) uint(__builtin_clz(x))
+#define SHARED_FN static INLINE
+// 65536/(k+1/2), k up to 1023+4095; the device divides
+struct RateTab { uint r[5120]; RateTab() { for( uint k = 0; k<5120; k++ ) r[k] = 131072/(2*k+1); } };
+static const RateTab g_rate;
+static INLINE uint bk_rate(uint k) { return g_rate.r[k]; }
+#define BK_SHARED(...) __VA_ARGS__ static const char kBankShared[] = #__VA_ARGS__;
+
+BK_SHARED(
+  /* a use count in 16 buckets: 0..7, then two per octave */
+  SHARED_FN uint bk_nq(uint n) {
+    if( n<8 ) return n;
+    const uint z = 31-CLZ(n);
+    const uint q = 2*z+2+((n>>(z-1))&1);
+    return q<15 ? q : 15;
+  }
+  /* a match length, up to 400, in 35 buckets: 0..15, then four per octave */
+  SHARED_FN uint bk_mlq(uint l) {
+    if( l<16 ) return l;
+    const uint z = 31-CLZ(l);
+    return 4*z+((l>>(z-2))&3);
+  }
+  /* a probability of full scale one that has seen u uses, and acc (ones<<16
+     plus uses) more: the mean over all of them */
+  SHARED_FN uint bk_mean(uint p, uint u, uint acc, int one) {
+    uint n = acc&0xFFFF;
+    uint e = acc>>16;
+    if( n>4095 ) { const uint s = 20-CLZ(n); n >>= s; e >>= s; }
+    const i64 d = (i64)e*one-(i64)n*p;
+    const i64 q = (i64)p+((d*(i64)bk_rate(u+n))>>16);
+    return q<0 ? 0 : q>one ? (uint)one : (uint)q;
+  }
+  /* a slot's node: probability 20 bits, uses 10 (at most 255), the last two
+     bits seen; several uses in one epoch have no order: all equal, or the
+     majority last */
+  SHARED_FN uint bk_node(uint v, uint acc) {
+    const uint n = acc&0xFFFF;
+    const uint e = acc>>16;
+    const uint u = (v>>2)&1023;
+    const uint k = u+n<255 ? u+n : 255;
+    const uint l = n==1 ? ((v<<1)&2)|e : e==n ? 3 : e==0 ? 0 : 2*e>=n ? 1 : 2;
+    return (bk_mean(v>>12, u, acc, (1<<20)-1)<<12)|(k<<2)|l;
+  }
+  /* a map entry: probability 22 bits, uses 10 */
+  SHARED_FN uint bk_map(uint v, uint acc) {
+    const uint u = (v&1023)+(acc&0xFFFF);
+    return (bk_mean(v>>10, v&1023, acc, (1<<22)-1)<<10)|(u<1023 ? u : 1023);
+  }
+  /* an entry of the final maps, 16 bits: moves by 1/64 a use at most */
+  SHARED_FN uint bk_apm(uint a, uint acc) { return bk_mean(a, 64, acc, 65535); }
+  /* hashes: a context from its fields, the second half's slot, the final
+     maps' third context */
+  SHARED_FN uint bk_mix(uint h, uint v) { h = (h^v)*0x9E3779B1u; return h^(h>>15); }
+  SHARED_FN uint bk_fin(uint h) { h *= 0x2D0A4C75u; return h^(h>>13); }
+  SHARED_FN uint bk_h2(uint h, uint c0) { h = (h+c0)*0x9E3779B1u; return bk_fin(h^(h>>15)); }
+  SHARED_FN uint bk_tag(uint h) { return (h&0xFFFF) ? (h&0xFFFF) : 1; }
+  SHARED_FN uint bk_ah2(uint c21, uint c0) { return (c21*0x9E3779B1u+c0*0x2F0F3D35u)>>16; }
+  SHARED_FN uint bk_mhash(uint x) { return (x^(x>>15))*0x9E3779B1u; }
+  /* the bytes of the epoch that starts at step t: 1 at first, doubling up
+     to B while the models learn fastest */
+  SHARED_FN uint bk_epoch(uint t, uint B) {
+    uint e = 1;
+    while( e<B && e*32<=t ) e *= 2;
+    return e;
+  }
+  /* the current word */
+  SHARED_FN uint bk_word(uint w, uint lc) { return (w+lc+1)*0x6F4F2A45u; }
+  /* the mixers' weights: an epoch sums its gradients, each input times error,
+     and a weight row steps once: rate lr/1000 over the square root of the
+     row's uses in the epoch (isq: 65536/sqrt(n>>2*bk_isqs(n))) */
+  SHARED_FN int bk_grad(int x, int e) { return (x*(e>>1)+64)>>7; }
+  SHARED_FN uint bk_isqs(uint n) { return n<1024 ? 0 : (23-CLZ(n))/2; }
+  SHARED_FN uint bk_wrate(uint isq, uint sh, uint lr) { return ((isq>>sh)*lr*64/125)<<3; }
+  SHARED_FN int bk_wstep(int g, uint r) { return (int)(((i64)g*(int)r+32768)>>16); }
+)
 
 // ---------------------------------------------------------------------------
 // Tables, built with integer arithmetic only
@@ -10,11 +90,10 @@ enum { ST_LIM = 2047, ST_FLIM = 3071 };   // the logistic domain, 1/256 nat
 struct BTabs {
   word sq[2*ST_FLIM+2];        // squash: 1/65536, index x+ST_FLIM
   short st[4096];              // stretch of a 12-bit probability
-  byte pq[4096];               // stretch in 40 buckets
-  uint rate[1025];             // 65536/(n+1.5)
-  byte nq[1024];               // the use count in 16 buckets
-  uint isq[BK_MAXLANES*8+1];   // 65536/sqrt(n)
-  byte mlq[401];               // the match length in 34 buckets
+  word pq[4096];               // stretch in 40 buckets
+  word nq[1024];               // a slot's node, its low 10 bits: the row of the map |
+                               // the class for the confidence set<<12 | used<<15
+  uint isq[1024];              // 65536/sqrt(n)
   BTabs() {
     // e^(-k/256) in 1/2^62: e^(-1/256) by its series, then products
     typedef unsigned __int128 u128;
@@ -38,19 +117,18 @@ struct BTabs {
     for( int p = 0; p<4096; p++ ) {
       while( x<ST_LIM && int(sq[ST_FLIM+x+1])<=p*16+8 ) x++;
       st[p] = short(x);
-      pq[p] = byte(std::min(39, (x+2048)*40/4096));
+      pq[p] = word(std::min(39, (x+2048)*40/4096));
     }
-    for( int n = 0; n<=1024; n++ ) rate[n] = 131072/(2*n+3);
-    static const int e[16] = {0, 1, 2, 3, 4, 5, 6, 8, 11, 16, 24, 32, 64, 128, 256, 1<<30};
-    for( int n = 0, k = 0; n<1024; n++ ) { while( n>=e[k+1] ) k++; nq[n] = byte(k); }
+    for( uint v = 0; v<1024; v++ ) {
+      const uint u = v>>2;
+      nq[v] = word(((v&3)*16+bk_nq(u))*40|(u==0 ? 0 : u<3 ? 1 : u<8 ? 2 : 3)<<12|(u ? 1 : 0)<<15);
+    }
     isq[0] = 0;
-    for( uint n = 1; n<=BK_MAXLANES*8; n++ ) {
+    for( uint n = 1; n<1024; n++ ) {
       qword lo = 0, hi = 65536;                                  // floor(65536/sqrt(n))
       while( lo<hi ) { const qword m = (lo+hi+1)/2; if( m*m*n<=(qword(1)<<32) ) lo = m; else hi = m-1; }
       isq[n] = uint(lo);
     }
-    for( int l = 0; l<=400; l++ )
-      mlq[l] = byte(l<16 ? l : l<32 ? 16+(l-16)/4 : l<64 ? 20+(l-32)/8 : l<128 ? 24+(l-64)/16 : l<400 ? 28+(l-128)/64 : 33);
   }
 };
 // built before main: a function-local static would test its guard on every
@@ -82,17 +160,39 @@ static INLINE int BDot(const int* x, const int* w, int n) {
   return int(a);
 #endif
 }
-// w += (x*er) >> 2
-static INLINE void BTrain(const int* x, int* w, int er, int n) {
+// g += bk_grad(x, e)
+static INLINE void BGrad(const int* x, int* g, int e, int n) {
 #if defined(__AVX512BW__)
-  const __m512i e = _mm512_set1_epi32(int(uint(er)<<16)), r = _mm512_set1_epi32(2);
+  const __m512i q = _mm512_set1_epi32(int(uint(e>>1)<<16)), r = _mm512_set1_epi32(64);
   for( int k = 0; k<n; k += 16 )
-    _mm512_store_si512(w+k, _mm512_add_epi32(_mm512_load_si512(w+k), _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(_mm512_load_si512(x+k), e), r), 2)));
+    _mm512_store_si512(g+k, _mm512_add_epi32(_mm512_load_si512(g+k), _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(_mm512_load_si512(x+k), q), r), 7)));
 #elif defined(__AVX2__)
-  const __m256i e = _mm256_set1_epi32(int(uint(er)<<16)), r = _mm256_set1_epi32(2);
+  const __m256i q = _mm256_set1_epi32(int(uint(e>>1)<<16)), r = _mm256_set1_epi32(64);
   for( int k = 0; k<n; k += 8 )
-    _mm256_store_si256((__m256i*)(w+k), _mm256_add_epi32(_mm256_load_si256((const __m256i*)(w+k)), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(_mm256_load_si256((const __m256i*)(x+k)), e), r), 2)));
+    _mm256_store_si256((__m256i*)(g+k), _mm256_add_epi32(_mm256_load_si256((const __m256i*)(g+k)), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(_mm256_load_si256((const __m256i*)(x+k)), q), r), 7)));
 #else
-  for( int k = 0; k<n; k++ ) w[k] = int(uint(w[k])+uint(((x[k]>>16)*er+2)>>2));
+  for( int k = 0; k<n; k++ ) g[k] = int(uint(g[k])+uint(bk_grad(x[k]>>16, e)));
+#endif
+}
+// w += bk_wstep(g, r), g = 0
+static INLINE void BStep(int* g, int* w, uint r, int n) {
+#if defined(__AVX512BW__)
+  const __m512i q = _mm512_set1_epi64(r), h = _mm512_set1_epi64(32768);
+  for( int k = 0; k<n; k += 16 ) {
+    const __m512i v = _mm512_load_si512(g+k);
+    const __m512i a = _mm512_srli_epi64(_mm512_add_epi64(_mm512_mul_epi32(v, q), h), 16), b = _mm512_slli_epi64(_mm512_add_epi64(_mm512_mul_epi32(_mm512_srli_epi64(v, 32), q), h), 16);
+    _mm512_store_si512(w+k, _mm512_add_epi32(_mm512_load_si512(w+k), _mm512_mask_blend_epi32(0xAAAA, a, b)));
+    _mm512_store_si512(g+k, _mm512_setzero_si512());
+  }
+#elif defined(__AVX2__)
+  const __m256i q = _mm256_set1_epi64x(r), h = _mm256_set1_epi64x(32768);
+  for( int k = 0; k<n; k += 8 ) {
+    const __m256i v = _mm256_load_si256((const __m256i*)(g+k));
+    const __m256i a = _mm256_srli_epi64(_mm256_add_epi64(_mm256_mul_epi32(v, q), h), 16), b = _mm256_slli_epi64(_mm256_add_epi64(_mm256_mul_epi32(_mm256_srli_epi64(v, 32), q), h), 16);
+    _mm256_store_si256((__m256i*)(w+k), _mm256_add_epi32(_mm256_load_si256((const __m256i*)(w+k)), _mm256_blend_epi32(a, b, 0xAA)));
+    _mm256_store_si256((__m256i*)(g+k), _mm256_setzero_si256());
+  }
+#else
+  for( int k = 0; k<n; k++ ) { w[k] = int(uint(w[k])+uint(bk_wstep(g[k], r))); g[k] = 0; }
 #endif
 }
