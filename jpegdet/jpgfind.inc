@@ -51,10 +51,11 @@ struct Finder {
   Pipe  all_M; double all_best;         // the best of those tried with all components
   double near;                          // so few that the way is right
   uint  tried;
+  Map   try_map,real_map;               // those of what is judged, and of real
 
   void init( const Frame& _A, Frame& _B ) {
     Plane Q; uint s;
-    A=&_A; B=&_B; a.init(); b.init(); tried = 0; all_best = 1e30;
+    A=&_A; B=&_B; a.init(); b.init(); tried = 0; all_best = 1e30; try_map.init(); real_map.init();
     memset( &P, 0, sizeof(P) );
     P.f_pad = pad_regular( *B );
     P.lw[0] = P.lw[1] = LW_DEF;
@@ -75,7 +76,7 @@ struct Finder {
     decode_plane( *B, 0, 8, Q ); b.make( Q ); Q.done();
     bars();
   }
-  void done( void ) { uint i; a.done(); b.done(); R.done(); SA.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
+  void done( void ) { uint i; a.done(); b.done(); R.done(); SA.done(); try_map.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
 
   void classes( void ) {
     uint i,j,k,x,y; uint *s,*t; size_t n; const short* p;
@@ -288,7 +289,14 @@ struct Finder {
   static void show( const Pipe& M, double c ) {
     if( M.mode==PIX_NONE ) printf( "  no prediction" );
     else if( M.mode==PIX_COEF ) printf( "  coefficients, turn %s, from %i,%i", turn_name[M.turn], M.box[0]/FX, M.box[1]/FX );
-    else {
+    else if( M.mode==PIX_FREE ) {
+      const Map& m = *M.map; uint i;
+      printf( "  measured, turn %s, to %i,%i-%i,%i", turn_name[M.turn], M.dst[0], M.dst[1], M.dst[2], M.dst[3] );
+      for( i=0; i<2; i++ ) {
+        const uint n = m.n[i]; const double p = double(m.pitch[i])/(1<<MPB);
+        printf( "%s, %s %.2f-%.2f %s%.4f, filter by %.2f", i ? "" : M.shrink==0 ? "" : M.shrink==1 ? ", from 1/2" : M.shrink==2 ? ", from 1/4" : ", from 1/8", i ? "rows" : "columns", double(m.where( i, 0 ))/FX, double(m.where( i, n-1 ))/FX, m.line[i] ? "each " : m.even[i] ? "evenly on a grid of " : "on a grid of ", p, double(m.dist[0][i])/(1<<KSB) );
+      }
+    } else {
       printf( "  %s, turn %s, 1/%u, %.2f,%.2f-%.2f,%.2f to %i,%i-%i,%i, %s%s%s%s%s%s%s%s", M.planar ? "planes" : "pixels", turn_name[M.turn], 1u<<M.shrink,
         double(M.box[0])/FX, double(M.box[1])/FX, double(M.box[2])/FX, double(M.box[3])/FX, M.dst[0], M.dst[1], M.dst[2], M.dst[3],
         M.thumb==TH_IM ? "-thumbnail" : flt_name[M.filter],
@@ -374,6 +382,7 @@ struct Finder {
     // 2.
     recipes( bg, bq, q, bd );
     if( (all_best<1e30) && memcmp( &all_M, &real.M, sizeof(all_M) ) ) { P.M = all_M; best = all_best; judge_both( P ); }
+    freely();
     best = estimate_all( real );
     widths();
     P = real;
@@ -392,16 +401,36 @@ struct Finder {
   }
 
   // The real thing, in bytes, for the last few.
-  Params real; double real_best;
+  Params real; double real_best, last;  // (last: of what was judged last)
   uint judge( const Params& Q ) {
     double c; Params T = Q;
-    CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 0;
+    last = 1e30; CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 0;
     code_coefs( SA, *B, Q, m0, mn );
-    c = double(CO.cost)/65536/8;
+    last = c = double(CO.cost)/65536/8;
     if( opt_v>1 ) { printf( " *%s %u,%u", Q.f_fit ? " fitted" : "", Q.lw[0], Q.lw[1] ); show( Q.M, c ); }
     if( c>=real_best ) return 0;
     real = Q; real_best = c;
+    if( Q.M.mode==PIX_FREE ) { real_map.copy( *Q.M.map ); real.M.map = &real_map; }
     return 1;
+  }
+  // The same for something else than judge() does: three places.
+  void judge_parts( const Params& Q ) {
+    uint i; Params T = Q; const uint n = mn/3+1;
+    last = 1e30; CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return;
+    for( i=0; i<3; i++ ) code_coefs( SA, *B, Q, uint( (qword(B->mcuy)*(i*2+1)/3-n)/2 ), n );
+    last = double(CO.cost)/65536/8;
+    if( opt_v>1 ) { printf( " **%s %u,%u", Q.f_fit ? " fitted" : "", Q.lw[0], Q.lw[1] ); show( Q.M, last ); }
+  }
+  // Or all of B, or if that is large of parts all over it.
+  double judge_well( const Params& Q ) {
+    enum { MOST = 12000, PARTS = 4 };
+    uint i,n,s=0; Params T = Q;
+    CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 1e30;
+    for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
+    n = MOST/s+1;
+    if( n>=B->mcuy ) code_coefs( SA, *B, Q, 0, B->mcuy );
+    else for( n=n/PARTS+1,i=0; i<PARTS; i++ ) code_coefs( SA, *B, Q, uint( (qword(B->mcuy)*(i*2+1)/PARTS-n)/2 ), n );
+    return double(CO.cost)/65536/8;
   }
   void judge_both( const Params& _Q ) { Params Q = _Q; Q.f_fit = 0; judge( Q ); if( !exact() ) { Q.f_fit = 1; judge( Q ); } }
 
@@ -510,6 +539,224 @@ struct Finder {
       judge_both( P );
       if( exact() ) break;
     }
+  }
+
+  // Without knowing how it is done: by measuring where each column and row is from
+  // (jpgfit.inc).
+  Plane bp[4]; Fit F,G; Params free_P;
+  enum { NBEST = 5 };
+  struct Offer { Params P; Map m; double c; } offers[NBEST];       // the best, best first
+  void freely( void ) {
+    uint i,j,k,c,r; Pipe& M = free_P.M; double* o[2]; Fit::Axis* X = F.X;
+    if( exact() || (real_best<100) || (real.M.mode==PIX_NONE) ) return;
+    const Rect q = box_of( real.M );
+    free_P = real; free_P.f_fit = 1;
+    M.mode = PIX_FREE; M.planar = 1; M.shrink = 0; M.simple = M.filter = M.fine = M.thumb = M.bgr = M.clip = M.cosited = M.dct = 0;
+    default_box( *A, *B, M ); if( real.M.mode==PIX_PIXEL ) memcpy( M.dst, real.M.dst, sizeof(M.dst) );
+    for( i=0; i<B->nc; i++ ) if( (B->maxh%B->c[i].h) || (B->maxv%B->c[i].v) ) return;
+    const uint nc = B->nc>=3 && A->nc>=3 ? 3 : 1;
+    for( i=0; i<nc; i++ ) {                                   // the parts of B
+      Plane Q; Q.init(); decode_plane( *B, i, 8, Q ); bp[i].init();
+      const uint rx = B->maxh/B->c[i].h, ry = B->maxv/B->c[i].v, x0 = cdiv( uint(M.dst[0]), rx ), y0 = cdiv( uint(M.dst[1]), ry );
+      uint x1 = uint(M.dst[2])/rx, y1 = uint(M.dst[3])/ry; if( x1>Q.w ) x1 = Q.w; if( y1>Q.h ) y1 = Q.h;
+      if( (x1<x0+4) || (y1<y0+4) ) { Q.done(); for( j=0; j<i; j++ ) bp[j].done(); return; }
+      bp[i].alloc( x1-x0, y1-y0 );
+      for( j=y0; j<y1; j++ ) memcpy( bp[i].row(j-y0), Q.row(j)+x0, x1-x0 );
+      Q.done();
+    }
+    const Params before = real; const double before_c = real_best; memset( offers, 0, sizeof(offers) ); for( i=0; i<NBEST; i++ ) offers[i].c = 1e30;
+    // From A at each scale, by narrower and narrower filters.  Then a closer look at the best two.
+    enum { TOP = 2 };
+    struct State { double c, kk[2], *o[2]; uint shrink; Fit::Axis x[2]; } top[TOP+1], z; double u;
+    memset( top, 0, sizeof(top) ); for( i=0; i<=TOP; i++ ) top[i].c = 1e30;
+    const uint w = bp[0].w, h = bp[0].h;
+    for( uint sh=0; sh<4; sh++ ) {
+      const double sc = 1.0/(1u<<sh), kk[2] = { (q.x1-q.x0)/w*sc, (q.y1-q.y0)/h*sc };
+      if( sh && ((kk[0]<1.4) || (kk[1]<1.4)) ) break;
+      shrunk( sh );
+      F.init( SA.get( M, 7 ), bp, 1 );
+      for( i=0; i<2; i++ ) {
+        o[i] = (double*)malloc( F.n[i]*sizeof(double) ); if( o[i]==0 ) out_of_memory();
+        X[i].pitch = kk[i]; X[i].from = (i ? q.y0 : q.x0)*sc+kk[i]/2-0.5; X[i].line = 1;
+        for( j=0; j<F.n[i]; j++ ) { X[i].at[j] = int(j); X[i].p[j] = X[i].from+X[i].pitch*j; F.info[i][j] = 1; }
+        X[i].s = kk[i]/4<0.5 ? 0.5 : kk[i]/4;
+        for( k=0; k<KN; k++ ) { const double t = fabs( int(k)-KH )*X[i].s/(kk[i]>1 ? kk[i] : 1); X[i].k[k] = t<1 ? 1-t : 0; }
+      }
+      double least = 1e30;
+      for( c=0; c<6; c++ ) {
+        for( r=0; r<3; r++ ) {
+          for( i=0; i<2; i++ ) { F.side( i ); F.filter( i ); }
+          for( i=0; i<2; i++ ) { F.side( i ); F.measure( i, 1 ); }
+          for( i=0; i<2; i++ ) {
+            double g = X[i].s/4; g = g<0.25 ? 0.25 : g>1 ? 1 : g;
+            F.side( i );
+            regrid( i, g ); F.place( i, kk[i]*0.75>1 ? kk[i]*0.75 : 1, o[i] ); F.filter( i );
+          }
+        }
+        // This, or without steps
+        State& t = top[TOP]; t.shrink = M.shrink; u = 0;
+        for( i=0; i<2; i++ ) {
+          t.kk[i] = kk[i]; F.keep( i, t.x[i], u, u );
+          t.o[i] = (double*)realloc( t.o[i], F.n[i]*sizeof(double) ); if( t.o[i]==0 ) out_of_memory();
+          memcpy( t.o[i], o[i], F.n[i]*sizeof(double) );
+        }
+        offer1( "free", 0 ); t.c = last;
+        for( i=0; i<2; i++ ) {
+          double* p = (double*)malloc( F.n[i]*sizeof(double) ); if( p==0 ) out_of_memory();
+          for( j=0; j<F.n[i]; j++ ) p[j] = X[i].p[j]+o[i][j];
+          F.make_line( i, p ); free(p);
+        }
+        for( j=0; j<2; j++ ) for( i=0; i<2; i++ ) { F.side( i ); F.filter( i ); }
+        offer1( "lines", 0 ); if( last<t.c ) t.c = last;
+        const double now = t.c; if( now<least ) least = now;
+        for( i=0; i<2; i++ ) F.take( i, t.x[i] );
+        for( i=TOP; i && (top[i].c<top[i-1].c); i-- ) { z = top[i]; top[i] = top[i-1]; top[i-1] = z; }
+        if( ((X[0].s<=0.5) && (X[1].s<=0.5)) || (now>least*1.2) ) break;
+        for( i=0; i<2; i++ ) {                               // the same filter
+          double y[KN]; const double s = X[i].s/2<0.5 ? 0.5 : X[i].s/2;
+          for( k=0; k<KN; k++ ) y[k] = Fit::tri( X[i].k, (int(k)-KH)*s/X[i].s );
+          memcpy( X[i].k, y, sizeof(y) ); X[i].s = s;
+        }
+      }
+      for( i=0; i<2; i++ ) free( o[i] );
+      F.done();
+    }
+    for( r=0; r<TOP; r++ ) {
+      if( top[r].c>=1e30 ) break;
+      shrunk( top[r].shrink ); F.init( SA.get( M, 7 ), bp, 1 );
+      for( i=0; i<2; i++ ) { F.take( i, top[r].x[i] ); for( j=0; j<F.n[i]; j++ ) F.info[i][j] = 1; }
+      for( i=0; i<2; i++ ) { F.side( i ); F.measure( i, 1 ); }
+      for( i=0; i<2; i++ ) { F.side( i ); F.place( i, top[r].kk[i]*0.75>1 ? top[r].kk[i]*0.75 : 1, o[i]=top[r].o[i] ); }
+      variants( top[r].kk, o );
+      F.done();
+    }
+    for( r=0; r<=TOP; r++ ) for( i=0; i<2; i++ ) { free( top[r].o[i] ); free( top[r].x[i].p ); free( top[r].x[i].at ); }
+    for( i=0; i<nc; i++ ) bp[i].done();
+    if( mn<B->mcuy ) {                                        // which is best for all of B?
+      double b = judge_well( before ); real = before; real_best = before_c;
+      for( i=0; i<NBEST; i++ ) {
+        if( offers[i].c>=1e30 ) break;
+        offers[i].P.M.map = &offers[i].m; const double d = judge_well( offers[i].P );
+        if( opt_v>1 ) printf( "  %.1f: all %.1f\n", offers[i].c, d );
+        if( d<b ) { b = d; real = offers[i].P; real_best = offers[i].c; real_map.copy( offers[i].m ); real.M.map = &real_map; }
+      }
+    }
+    for( i=0; i<NBEST; i++ ) offers[i].m.done();
+  }
+  // Each axis as a line, or on some grid.
+  void variants( const double* kk, double** o ) {
+    enum { MOST = 10, ALL = MOST*2+2 };                       // free, line, each grid, and with even steps
+    uint i,j,k,m,r,best_v[2]; Fit::Axis v[2][ALL]; double bi[2][ALL], ss[2][ALL], g[MOST]; memset( v, 0, sizeof(v) );
+    double* p = (double*)malloc( (F.n[0]+F.n[1])*sizeof(double) ); if( p==0 ) out_of_memory();
+    for( i=0; i<2; i++ ) F.keep( i, v[i][0], bi[i][0], ss[i][0] );
+    uint cnt[2];
+    m = 0;                                                   // grids: most likely it is the same in both
+    for( i=0; i<2; i++ ) {
+      double h[4]; for( j=0; j<F.n[i]; j++ ) p[j] = v[i][0].p[j]+o[i][j];
+      r = F.grids( i, p, 0.9, kk[i]*0.97>2 ? kk[i]*0.97 : 2, h, 3 );
+      for( k=0; k<r; k++ ) { for( j=0; (j<m) && (fabs( g[j]/h[k]-1 )>5e-4); j++ ) {} if( j==m ) g[m++] = h[k]; }
+    }
+    for( k=1; (k<=8) && (k<kk[0]*0.9); k*=2 ) { for( j=0; (j<m) && (fabs( g[j]/k-1 )>5e-4); j++ ) {} if( j==m ) g[m++] = k; }
+    for( i=0; i<2; i++ ) {
+      for( r=0; r<2; r++ ) F.take( r, v[r][0] );
+      F.side( i );
+      for( j=0; j<F.n[i]; j++ ) p[j] = v[i][0].p[j]+o[i][j];
+      F.make_line( i, p ); F.filter( i ); F.measure( i ); F.keep( i, v[i][1], bi[i][1], ss[i][1] );
+      cnt[i] = 2;
+      for( k=0; k<m; k++ ) for( uint e=0; e<2; e++ ) {
+        F.take( i, v[i][0] ); F.on_grid( i, g[k], p );
+        double* t = (double*)malloc( F.n[i]*sizeof(double) ); if( t==0 ) out_of_memory();
+        for( r=0; r<3; r++ ) {
+          F.place( i, kk[i]*0.75>1 ? kk[i]*0.75 : 1, t );
+          if( e && r ) F.evenly( i ); else { for( j=0; j<F.n[i]; j++ ) t[j] += F.X[i].p[j]; F.straight( i, t ); }
+          F.filter( i );
+        }
+        free(t);
+        F.measure( i ); F.keep( i, v[i][cnt[i]], bi[i][cnt[i]], ss[i][cnt[i]] ); cnt[i]++;
+      }
+      for( best_v[i]=0,k=0; k<cnt[i]; k++ ) {
+        if( opt_v>1 ) printf( "    axis %u, %s %.4f: left %.0f, steps %.0f, about %.0f\n", i, k==0 ? "free" : k==1 ? "line" : k&1 ? "even grid" : "grid", v[i][k].pitch, ss[i][k]/8, bi[i][k]/8, (bi[i][k]+ss[i][k])/8 );
+        if( bi[i][k]+ss[i][k]<bi[i][best_v[i]]+ss[i][best_v[i]] ) best_v[i] = k;
+      }
+    }
+    // The best two of each axis, that which is best for both, and with a line for one
+    #define COST(i,k) (bi[i][k]+ss[i][k])
+    uint second[2], did[8][2], nd=0;
+    for( i=0; i<2; i++ ) for( second[i]=best_v[i]==0,k=0; k<cnt[i]; k++ ) if( (k!=best_v[i]) && (COST( i, k )<COST( i, second[i] )) ) second[i] = k;
+    for( r=0; r<7; r++ ) {
+      uint a = r&1 ? second[0] : best_v[0], b = r&2 ? second[1] : best_v[1];
+      if( r==4 ) { for( a=1,k=1; (k<cnt[0]) && (k<cnt[1]); k++ ) if( COST( 0, k )+COST( 1, k )<COST( 0, a )+COST( 1, a ) ) a = k; b = a; }
+      if( r==5 ) { a = 1; b = best_v[1]; }
+      if( r==6 ) { a = best_v[0]; b = 1; }
+      for( k=0; (k<nd) && ((did[k][0]!=a) || (did[k][1]!=b)); k++ );
+      if( k<nd ) continue;
+      did[nd][0] = a; did[nd++][1] = b;
+      F.take( 0, v[0][a] ); F.take( 1, v[1][b] ); F.bits[0] = bi[0][a]; F.bits[1] = bi[1][b];
+      for( j=0; j<2; j++ ) for( i=0; i<2; i++ ) {
+        F.side( i ); F.filter( i ); if( j || F.X[i].line ) continue;
+        const uint f_even = F.X[i].even; double* t = (double*)malloc( F.n[i]*sizeof(double) ); if( t==0 ) out_of_memory();
+        F.place( i, kk[i]*0.75>1 ? kk[i]*0.75 : 1, t );
+        if( f_even ) F.evenly( i ); else { for( k=0; k<F.n[i]; k++ ) t[k] += F.X[i].p[k]; if( (i ? b : a)>0 ) F.straight( i, t ); }
+        free(t); F.filter( i );
+      }
+      offer( "variant" );
+    }
+    #undef COST
+    for( i=0; i<2; i++ ) { F.take( i, v[i][0] ); for( k=0; k<cnt[i]; k++ ) { free( v[i][k].p ); free( v[i][k].at ); } }
+    free(p);
+  }
+
+  // free_P from A at another scale
+  void shrunk( uint s ) {
+    int d[4]; Pipe& M = free_P.M;
+    memcpy( d, M.dst, sizeof(d) ); M.shrink = s; default_box( *A, *B, M ); memcpy( M.dst, d, sizeof(d) );
+  }
+  // Places that are not on any grid yet, on one of pitch g.
+  void regrid( uint i, double g ) {
+    Fit::Axis& x = F.X[i]; uint q;
+    for( q=0; q<F.n[i]; q++ ) x.at[q] = int( floor( x.p[q]/g+0.5 ) );
+    x.pitch = g; x.from = 0;
+  }
+  void offer( const char* what ) {
+    Fit::Axis& x = F.X[0]; Fit::Axis& y = F.X[1]; double k0[KN], k1[KN]; const double s1 = y.s; uint j;
+    offer1( what, 0 );
+    if( fabs( x.s/y.s-1 )>0.05 ) return;
+    memcpy( k0, x.k, sizeof(k0) ); memcpy( k1, y.k, sizeof(k1) );
+    y.s = x.s; for( j=0; j<3; j++ ) F.filter_both();
+    offer1( what, 1 );
+    memcpy( x.k, k0, sizeof(k0) ); memcpy( y.k, k1, sizeof(k1) ); y.s = s1;
+  }
+  void offer1( const char* what, uint same ) {
+    const Pipe& M = free_P.M; uint i,j; const uint nc = B->nc>=3 && A->nc>=3 ? 3 : 1;
+    F.store( try_map ); free_P.M.map = &try_map; try_map.own = 0; try_map.same = same;
+    if( opt_v>1 ) printf( "  %s: steps %.0f\n", what, (F.bits[0]+F.bits[1])/8 );
+    if( nc==3 ) {                                            // the filter of chroma
+      const Plane* src = SA.get( M, 7 ); const Comp &b = B->c[1], &c = A->c[1]; const uint t = M.turn&4;
+      G.init( src+1, bp+1, 2 );
+      for( i=0; i<2; i++ ) {
+        const uint r = i ? B->maxv/b.v : B->maxh/b.h; Fit::Axis& x = G.X[i];
+        const double k = double( i ? (t ? c.h : c.v) : t ? c.v : c.h )/(i ? (t ? A->maxh : A->maxv) : t ? A->maxv : A->maxh);
+        const uint skip = uint(M.dst[i]), first = cdiv( skip, r );
+        for( j=0; j<G.n[i]; j++ ) {
+          double p = 0; uint l; for( l=0; l<r; l++ ) { uint z = (first+j)*r+l-skip; if( z>=try_map.n[i] ) z = try_map.n[i]-1; p += double( try_map.where( i, z ) )/FX; }
+          x.p[j] = (p/r+0.5)*k-0.5;
+        }
+        x.s = F.X[i].s*k; if( x.s<0.5 ) x.s = 0.5;
+        for( j=0; j<KN; j++ ) x.k[j] = Fit::tri( F.X[i].k, (int(j)-KH)*x.s/k/F.X[i].s );
+      }
+      for( j=0; j<2; j++ ) if( same ) G.filter_both(); else for( i=0; i<2; i++ ) { G.side( i ); G.filter( i ); }
+      G.store_filter( try_map, 1 ); G.done();
+      judge_offer(); try_map.own = 1;
+    }
+    judge_offer();
+  }
+  void judge_offer( void ) {
+    uint i; Offer t;
+    if( mn<B->mcuy ) judge_parts( free_P ); else judge( free_P );
+    if( last>=offers[NBEST-1].c ) return;
+    t = offers[NBEST-1]; t.P = free_P; t.c = last; t.m.copy( try_map );
+    for( i=NBEST-1; i && (t.c<offers[i-1].c); i-- ) offers[i] = offers[i-1];
+    offers[i] = t;
   }
 
   // Now that the rest is known, is it still this filter?

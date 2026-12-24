@@ -6,7 +6,7 @@
 // values.
 
 enum {
-  PIX_NONE, PIX_COEF, PIX_PIXEL,           // Pipe.mode
+  PIX_NONE, PIX_COEF, PIX_PIXEL, PIX_FREE, // Pipe.mode
 
   FLT_AREA=0, FLT_BOX, FLT_TRIANGLE, FLT_HAMMING, FLT_CATROM, FLT_LANCZOS3, FLT_MITCHELL, FLT_LANCZOS2,
   FLT_GAUSS, FLT_CUBIC75, FLT_CUBIC100, FLT_LINEAR, FLT_CUBIC, FLT_CUBIC_CV, FLT_LANCZOSSH, FLT_POINT, FLT_ALL,
@@ -18,6 +18,11 @@ enum {
   FXB = 14, FX = 1<<FXB,                   // units of Pipe.box in a pixel
   SHARP28 = 263402443,                     // how much narrower LanczosSharp is (28 bits)
   PF = 6, PF1 = 1<<PF,                     // fraction bits of a prediction
+
+  KN = 15, KH = KN/2,                      // points of Map.k, and those on each side
+  KSB = 6, KS_MAX = 32<<KSB,               // fraction bits of Map.dist, and its limit
+  MPB = 16, MOB = 6,                       // fraction bits of Map.pitch and Map.from
+  MWB = 14, MFB = 4,                       // and of weights and the pixels made
 };
 
 // The names are for -v.
@@ -27,6 +32,38 @@ static const char* const flt_name[FLT_ALL] = {
 };
 // As jpgfp has them: transpose if 4, then mirror x if 1, y if 2.
 static const char* const turn_name[8] = { "-","fliph","flipv","rot180","transpose","rot90","rot270","transverse" };
+
+// PIX_FREE: how to make each column and row of the result (0: columns, 1: rows)
+// when no known scaler does it, as in cameras, which may leave out pixels here and
+// there.  Where it is in the turned image, and a filter, the same everywhere.
+struct Map {
+  uint n[2];              // the size of the result
+  uint line[2];           // at[i]==i
+  int  pitch[2];          // at[i]*pitch+from is where the middle of a pixel is
+  int  from[2];           // (the middle of the first pixel is at 0)
+  int* at[2];
+  uint even[2];           // at[i] is about (i*num+phase*256)>>16, what differs is coded; or else the steps are
+  uint num[2],phase[2];
+  uint same;              // the filter of rows is that of columns
+  uint own;               // there is another filter for chroma
+  uint dist[2][2];        // [chroma][columns or rows]: the filter is given at so many pixels from each other
+  int  k[2][2][KN];       // and linear in between; any scale
+
+  void init( void ) { bzero( *this ); }
+  void done( void ) { free(at[0]); free(at[1]); init(); }
+  void size( uint w, uint h ) {
+    uint i; done(); n[0] = w; n[1] = h;
+    for( i=0; i<2; i++ ) { at[i] = (int*)calloc( n[i]+1, sizeof(int) ); if( at[i]==0 ) out_of_memory(); }
+  }
+  void copy( const Map& M ) {
+    if( this==&M ) return;
+    size( M.n[0], M.n[1] ); int *x = at[0], *y = at[1];
+    memcpy( x, M.at[0], n[0]*sizeof(int) ); memcpy( y, M.at[1], n[1]*sizeof(int) );
+    *this = M; at[0] = x; at[1] = y;
+  }
+  int evenly( uint a, uint i ) const { return int( (sqword(num[a])*i+phase[a]*256)>>16 ); }
+  sqword where( uint a, uint i ) const { return (sqword(from[a])*(FX>>MOB))+((sqword(pitch[a])*at[a][i])>>(MPB-FXB)); }
+};
 
 struct Pipe {
   uint mode;
@@ -45,6 +82,7 @@ struct Pipe {
   uint dct;               // of the encoder
   int  box[4];            // x0,y0,x1,y1 (FX a pixel): what part of the turned image goes
   int  dst[4];            // to what part of the result (pixels); the rest is black
+  const Map* map;         // PIX_FREE
 };
 
 template <class T> struct PlaneOf {
@@ -197,6 +235,15 @@ struct Fdct {
       return;
     }
     for( i=0; i<64; i++ ) o[i] = t[i]*PF1/div[i];
+  }
+  // Of pixels with MFB fraction bits; DCT_EXACT only.
+  void run_fine( const int* s, uint stride, int* o ) const {
+    uint i,j,k; sqword h[64],a;
+    for( j=0; j<8; j++ ) for( i=0; i<8; i++ ) { for( a=0,k=0; k<8; k++ ) a += exact_cos[i][k]*(s[j*stride+k]-(128<<MFB)); h[j*8+i] = a/4096; }
+    for( j=0; j<8; j++ ) for( i=0; i<8; i++ ) {
+      for( a=0,k=0; k<8; k++ ) a += exact_cos[j][k]*h[k*8+i]/ONE28;
+      o[j*8+i] = int( a*PF1/(sqword(div[j*8+i])<<(16+MFB)) );
+    }
   }
 };
 
@@ -357,7 +404,7 @@ struct Weights {
   void done( void ) { free(first); free(cnt); free(w); }
   // n pixels of x0..x1, where a pixel is u and there are size of them.
   void make( uint f, int x0, int x1, uint _n, uint size, uint u=FX ) {
-    uint i; int j,a,b; sqword len = x1-x0, c, num, den, sup, t, sum, lo, hi;
+    uint i; int j,a,b; sqword len = x1-x0, c, num, den, sup, t, sum, all, lo, hi;
     n = _n;
     den = 2*u*sqword(n);                                    // of the centre c
     uint f_fix = ((f>=FLT_LINEAR) && (f<=FLT_CUBIC_CV)) || (f==FLT_POINT) || (len<=sqword(u)*n);     // the filter is not widened
@@ -383,7 +430,7 @@ struct Weights {
         b = a+1;
       }
       if( b-a>int(wide) ) b = a+int(wide);
-      first[i] = a; cnt[i] = b-a; sum = 0;
+      first[i] = a; cnt[i] = b-a; sum = all = 0;
       for( j=a; j<b; j++ ) {
         if( b-a==1 ) t = ONE28;                               // (it may be far away)
         else if( (f==FLT_AREA) && !f_fix ) {
@@ -395,12 +442,53 @@ struct Weights {
           if( f==FLT_LANCZOSSH ) t = t*ONE28/SHARP28;
           t = filter_at( f==FLT_AREA ? uint(FLT_TRIANGLE) : f, t );
         }
-        o[j-a] = int(t); sum += t;
+        o[j-a] = int(t); sum += t; all += t<0 ? -t : t;
       }
-      if( sum<=0 ) { bzero( o, b-a ); o[0] = 1<<22; continue; }
+      if( sum*7<=all*4 ) {                                   // only the tail of it is in the image; 255*all has to fit, too
+        bzero( o, b-a ); o[0] = 1<<22; continue; }
       for( j=0; j<b-a; j++ ) { num = (sqword(o[j])<<23)/sum; o[j] = int( num>=0 ? (num+1)/2 : (num-1)/2 ); }
     }
   }
+};
+
+// The weights for axis a of a Map, of what is subsampled by r in the result and has
+// num/den of the pixels of the image in the source, of which there are size.
+struct MapWeights {
+  uint n; int *first,*cnt; int* w; uint wide;
+  void done( void ) { free(first); free(cnt); free(w); }
+  void make( const Map& M, uint a, uint chroma, int skip, uint _n, uint r, uint num, uint den, uint size ) {
+    uint i,j,q; int x,x0,x1,k,f; sqword c,z,s,sum,sa; const int* K = M.k[chroma && M.own][a];
+    const sqword d = chroma && !M.own ? cmax( sqword(M.dist[0][a])*num/den, 1 ) : M.dist[chroma && M.own][a];
+    const sqword sup = (KH+1)*d*(FX>>KSB);                  // it is 0 from here on
+    n = _n; wide = uint( sup*2/FX )+2; if( wide>size ) wide = size;
+    first = (int*)malloc( n*sizeof(int) ); cnt = (int*)malloc( n*sizeof(int) ); w = (int*)malloc( size_t(n)*wide*sizeof(int) );
+    if( !first || !cnt || !w ) out_of_memory();
+    for( i=0; i<n; i++ ) {
+      int* o = w+size_t(i)*wide;
+      for( c=0,j=0; j<r; j++ ) {                             // the pixels that this one covers
+        sqword p = sqword(i)*r+j-skip; q = p<0 ? 0 : p>=sqword(M.n[a]) ? M.n[a]-1 : uint(p);
+        c += M.where( a, q );
+      }
+      c = (c*2/int(r)+FX)*num/den-FX;                        // of 1/(2*FX)
+      c = shr64( c, 1 );
+      if( c<-FX ) c = -FX; if( c>sqword(size)*FX ) c = sqword(size)*FX;
+      x0 = int( shr64( c-sup, FXB ) )+1; x1 = int( shr64( c+sup, FXB ) )+1;       // before this
+      f = x0<0 ? 0 : x0; if( f>int(size)-1 ) f = int(size)-1;
+      j = uint( x1>int(size) ? int(size) : x1<=f ? f+1 : x1 )-uint(f); if( j>wide ) j = wide;
+      first[i] = f; cnt[i] = int(j); memset( o, 0, wide*sizeof(int) );
+      for( sum=sa=0,x=x0; x<x1; x++ ) {
+        s = (sqword(x)*FX-c+sup)*4096*(1<<KSB)/(d*FX);        // from the 0 before the first of K, 12 fraction bits
+        k = int( s>>12 ); z = s&4095;
+        z = (k>0 && k<=KN ? K[k-1]*(4096-z) : 0)+(k<KN ? K[k]*z : 0);
+        q = uint( x<f ? 0 : x-f ); if( q>=j ) q = j-1;       // beyond the edge it goes on as at the edge
+        z /= 16; o[q] += int(z); sum += z; sa += z<0 ? -z : z;
+      }
+      if( sum*4<sa || sum<=0 ) { memset( o, 0, j*sizeof(int) ); x = int( (c+FX/2)>>FXB )-f; o[x<0 ? 0 : x>=int(j) ? int(j)-1 : x] = 1<<MWB; continue; }
+      for( q=0; q<j; q++ ) { z = (sqword(o[q])<<(MWB+1))/sum; o[q] = int( z>=0 ? (z+1)/2 : (z-1)/2 ); }
+    }
+  }
+  static sqword cmax( sqword a, sqword b ) { return a>b ? a : b; }
+  static sqword shr64( sqword a, uint n ) { return a>=0 ? a>>n : -((-a-1)>>n)-1; }
 };
 
 // Pillow's reduce(): the mean of fx*fy pixels, of the part b (in pixels) of S.
@@ -600,7 +688,7 @@ struct Predictor {
   // Is there any sense to it?  (It may come from a damaged file.)
   static uint valid( const Frame& A, const Frame& B, const Pipe& M ) {
     uint i,w,h; int n;
-    if( (M.mode>PIX_PIXEL) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) ) return 0;
+    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) ) return 0;
     if( M.mode==PIX_NONE ) return 1;
     source_size( A, M, w, h );
     for( i=0; i<4; i++ ) {
@@ -610,6 +698,16 @@ struct Predictor {
     return (M.box[2]>M.box[0]) && (M.box[3]>M.box[1]) && (M.dst[2]>M.dst[0]) && (M.dst[3]>M.dst[1]);
   }
 
+  // Of the Map, too?
+  static uint valid_map( const Frame& B, const Pipe& M ) {
+    uint i,j; const Map* m = M.map;
+    if( (m==0) || (m->n[0]!=uint(M.dst[2]-M.dst[0])) || (m->n[1]!=uint(M.dst[3]-M.dst[1])) || (m->own>1) ) return 0;
+    for( i=0; i<B.nc; i++ ) if( (B.maxh%B.c[i].h) || (B.maxv%B.c[i].v) ) return 0;
+    for( i=0; i<=m->own; i++ ) for( j=0; j<2; j++ ) if( (m->dist[i][j]==0) || (m->dist[i][j]>KS_MAX) ) return 0;
+    for( j=0; j<2; j++ ) if( (m->from[j]>(1<<24)) || (m->from[j]<-(1<<24)) || (m->pitch[j]<0) || (m->pitch[j]>(1<<24)) ) return 0;
+    return 1;
+  }
+
   // The band from MCU row m0 on, of the components with a bit in comps.
   void run( const Pipe& M, uint m0, uint comps ) {
     uint i,m1 = m0+band<B->mcuy ? m0+band : B->mcuy;
@@ -617,6 +715,7 @@ struct Predictor {
     for( i=0; i<4; i++ ) if( (comps>>i)&1 ) ok[i] = 0;
     if( M.mode==PIX_COEF ) { for( i=0; (i<A->nc) && (i<B->nc); i++ ) if( (comps>>i)&1 ) ok[i] = coef( M, i, m0, m1 ); }
     if( M.mode==PIX_PIXEL ) pixel( M, m0, m1, comps );
+    if( M.mode==PIX_FREE ) freely( M, m0, m1, comps );
   }
 
   // As jpegtran does: only whole MCUs are mirrored, the rest stays at its side.
@@ -763,6 +862,50 @@ struct Predictor {
       blocks( M, *P[i], i, m0, m1, rx, ry );
     }
     for( i=0; i<3; i++ ) D[i].done();
+  }
+
+  // By a Map.  Its pixels are not rounded to 8 bits.
+  void freely( const Pipe& M, uint m0, uint m1, uint comps ) {
+    uint i,j,w,h,y0,y1,nc,rx,ry,t = M.turn&4; int x,y,a,e,n; MapWeights X,Y; Fdct T; int *m,*o; const int* q;
+    const Plane* src = S->get( M, comps ); uint ns = S->count( M );
+    nc = B->nc<ns ? B->nc : ns;
+    T.init( DCT_EXACT, B->c[0].q );
+    for( i=0; i<nc; i++ ) {
+      if( ((comps>>i)&1)==0 ) continue;
+      const Comp &b = B->c[i], &c = A->c[i]; const Plane& s = src[i];
+      rx = B->maxh/b.h; ry = B->maxv/b.v; w = cdiv( B->w, rx ); h = cdiv( B->h, ry );
+      y0 = m0*b.v*8; y1 = m1*b.v*8; if( y0>=h ) y0 = h-1; if( y1>h ) y1 = h;
+      X.make( *M.map, 0, i>0, M.dst[0], w, rx, t ? c.v : c.h, t ? A->maxv : A->maxh, s.w );
+      Y.make( *M.map, 1, i>0, M.dst[1], h, ry, t ? c.h : c.v, t ? A->maxh : A->maxv, s.h );
+      for( a=int(s.h),e=0,j=y0; j<y1; j++ ) { if( Y.first[j]<a ) a = Y.first[j]; if( Y.first[j]+Y.cnt[j]>e ) e = Y.first[j]+Y.cnt[j]; }
+      const uint W = b.bw*8, H = (m1-m0)*b.v*8;
+      m = (int*)malloc( size_t(e-a)*w*sizeof(int) ); o = (int*)calloc( size_t(W)*H, sizeof(int) );
+      if( !m || !o ) out_of_memory();
+      for( y=a; y<e; y++ ) for( x=0; x<int(w); x++ ) {
+        const byte* p = s.row(uint(y))+X.first[x]; q = X.w+size_t(x)*X.wide; const int k = X.cnt[x];
+        int v = 1<<(MWB-MFB-1);
+        for( n=0; n<k; n++ ) v += int(p[n])*q[n];
+        m[size_t(y-a)*w+uint(x)] = shr( v, MWB-MFB );
+      }
+      const int black = i && (nc>=3) ? 128<<MFB : 0;
+      const int c0 = int(uint(M.dst[0])/rx), c1 = int(cdiv( uint(M.dst[2]), rx )), r0 = int(uint(M.dst[1])/ry), r1 = int(cdiv( uint(M.dst[3]), ry ));
+      for( j=y0; j<y1; j++ ) {
+        int* v = o+size_t(j-m0*b.v*8)*W; q = Y.w+size_t(j)*Y.wide;
+        if( (int(j)<r0) || (int(j)>=r1) ) for( x=0; x<int(w); x++ ) v[x] = black;
+        else {
+          for( x=0; x<int(w); x++ ) v[x] = 1<<(MWB-1);
+          for( n=0; n<Y.cnt[j]; n++ ) { const int* p = m+size_t(Y.first[j]+n-a)*w; const int k = q[n]; for( x=0; x<int(w); x++ ) v[x] += p[x]*k; }
+          for( x=0; x<int(w); x++ ) { v[x] = shr( v[x], MWB ); v[x] = v[x]<0 ? 0 : v[x]>(255<<MFB) ? 255<<MFB : v[x]; }
+          for( x=0; x<c0; x++ ) v[x] = black;
+          for( x=c1; x<int(w); x++ ) v[x] = black;
+        }
+        for( x=int(w); x<int(W); x++ ) v[x] = v[w-1];
+      }
+      for( j=y1; j<m1*b.v*8; j++ ) memcpy( o+size_t(j-m0*b.v*8)*W, o+size_t(y1-1-m0*b.v*8)*W, W*sizeof(int) );
+      T.init( DCT_EXACT, b.q );
+      for( j=m0*b.v; j<m1*b.v; j++ ) for( x=0; x<int(b.bw); x++ ) T.run_fine( o+size_t(j-m0*b.v)*8*W+x*8, W, block( i, uint(x), j ) );
+      free(m); free(o); X.done(); Y.done(); ok[i] = 1;
+    }
   }
 
   // Average rx*ry pixels, extend the edges and transform, as libjpeg does.

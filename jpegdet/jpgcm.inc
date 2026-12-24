@@ -174,6 +174,35 @@ template <uint N, uint SETS> struct Mixer {
   }
 };
 
+// Steps of Map.at: there are only a few different ones, and often a pattern to them.
+struct StepModel {
+  enum { N = 5, TOP = 24, SIZE = 8192 };
+  Prob t[N][SIZE]; Mixer<N,1> M; uint h; Number big;
+  void init( void ) {
+    uint i,j; static const int w0[N] = { 14000,14000,14000,14000,10000 };
+    for( i=0; i<N; i++ ) for( j=0; j<SIZE; j++ ) t[i][j].init();
+    M.init( 1, w0 ); M.set[0] = 0; h = 0; big.init();
+  }
+  void done( void ) { M.done(); }
+  uint code( uint v, uint at ) {         // at: where in a pattern that may repeat, 0..15
+    uint j,k,b; Prob* q[N];
+    const uint c[N] = { 0, h&15, h&255, h&0xFFF, at+16*(h&3) };
+    for( j=0; j<TOP; j++ ) {
+      M.start();
+      for( k=0; k<N; k++ ) {
+        q[k] = &t[k][((c[k]*32+j)*0x9E3779B1u)>>19];
+        M.add( stretch( q[k]->p )*int(q[k]->n<4 ? q[k]->n : 4)/4 );
+      }
+      b = CO.bit( squash( M.mix() ), v>j ); M.update( b, 40, 6 );
+      for( k=0; k<N; k++ ) q[k]->update( b, 60 );
+      if( b==0 ) break;
+    }
+    if( j==TOP ) j += big.code( v-TOP );
+    h = h*4+(j<3 ? j : 3);
+    return j;
+  }
+};
+
 //=============================================================================
 // Bytes, given others that may be like them: headers, mostly.
 //=============================================================================

@@ -13,7 +13,7 @@
 //   made of file1 by a program whose way of doing it is      20-600, mostly
 //     known here: compressed again at another quality,       under 100
 //     turned, cropped, scaled, black bars added
-//   thumbnails and previews of cameras and editors           5-50% of file2
+//   thumbnails and previews of cameras and editors           5-45% of file2
 //   nothing in common                                        80-90% of file2
 //
 // How it works:
@@ -25,6 +25,10 @@
 //     it is turned, what part of it was taken, how it was scaled and by what
 //     filter, which IDCT size, upsampling, colour conversion, rounding, DCT.
 //     Only "c" does this.  What it finds goes to the .dif, "-v" shows it.
+//     When none of the known ways gives file2 exactly, it is measured (jpgfit.inc)
+//     where in file1 each column and row was taken from, and by what filter.  That
+//     covers cameras that make a preview of what file1 was made of, by leaving out
+//     pixels here and there, and sharpening, blurring, or scaling in two steps.
 //  3. That is done to file1 (jpgpix.inc), up to the DCT with file2's
 //     quantisation, but without rounding the result.
 //  4. The coefficients of file2 are coded, given those values as a prediction
@@ -44,8 +48,11 @@
 // another version of this program can read it, as every change to what is
 // predicted changes the format.
 //
-// Not found: more than one step of scaling, sharpening (the regression makes some
-// of it good), text or logos on it, colour profile conversion, CMYK to RGB or back.
+// A preview that was not made of file1 but of what file1 was made of too cannot be
+// had exactly: what file1's quantisation lost has to be added.
+//
+// Not found: text or logos on it, colour profile conversion, CMYK to RGB or back,
+// anything that is not the same all over the image.
 //
 #ifndef _FILE_OFFSET_BITS
 #define _FILE_OFFSET_BITS 64
@@ -148,8 +155,56 @@ static void default_box( const Frame& A, const Frame& B, Pipe& M ) {
   M.dst[0] = M.dst[1] = 0; M.dst[2] = int(B.w); M.dst[3] = int(B.h);
 }
 
+// m.at[a]; size pixels are there.
+static uint code_steps( Map& m, uint a, uint size ) {
+  static StepModel S; uint j,k,ok=1; int e, v=0, u=0; int n[256];
+  if( m.even[a] ) {
+    const uint d = m.pitch[a]>0 ? uint( (qword(size)<<32)/m.n[a]/uint(m.pitch[a]) ) : 0;
+    m.num[a] = (d+uint(code_int( int(m.num[a]-d) )))&0xFFFFFFF; m.phase[a] = code_num( m.phase[a] )&255;
+  } else {                                                   // the usual step
+    bzero( n );
+    for( j=1; j<m.n[a]; j++ ) n[uint(m.at[a][j]-m.at[a][j-1])&255]++;
+    for( j=1; j<256; j++ ) if( n[j]>n[u] ) u = int(j);
+    u = int( code_num( uint(u) )&255 );
+  }
+  S.init(); m.at[a][0] = 0;
+  for( j=1; j<m.n[a]; j++ ) {
+    const int p = m.even[a] ? m.evenly( a, j ) : v+u;        // to be expected
+    e = m.at[a][j]-p;
+    k = S.code( e<=0 ? uint(-e)*2 : uint(e)*2-1, m.even[a] ? uint( (qword(m.num[a])*j+m.phase[a]*256)>>12 )&15 : j&15 )&0xFFFF; e = k&1 ? int(k/2)+1 : -int(k/2);
+    v = p+e; if( (v<0) || (v>(1<<24)) ) { ok = 0; break; }
+    m.at[a][j] = v;
+  }
+  S.done();
+  return ok;
+}
+
 // 0 if there is no such thing.
-static uint code_params( Params& P, const Frame& A, const Frame& B ) {
+static uint code_map( Map& m, uint chroma, const Frame& A, const Pipe& M ) {
+  uint i,j,k,x,sz[2]; int v; static Number K;
+  Predictor::source_size( A, M, sz[0], sz[1] );
+  x = code_num( m.line[0]|(m.line[1]<<1)|(m.own<<2)|(m.same<<3)|(m.even[0]<<4)|(m.even[1]<<5) );
+  m.line[0] = x&1; m.line[1] = (x>>1)&1; m.own = (x>>2)&1&chroma; m.same = (x>>3)&1; m.even[0] = (x>>4)&1; m.even[1] = (x>>5)&1;
+  K.init();
+  for( i=0; i<2; i++ ) {
+    const int d = m.line[i] ? int( (qword(sz[i])<<MPB)/m.n[i] ) : 0;
+    m.pitch[i] = int( uint(d)+uint(code_int( m.pitch[i]-d )) ); m.from[i] = code_int( m.from[i] );
+    if( m.line[i] ) { for( j=0; j<m.n[i]; j++ ) m.at[i][j] = int(j); continue; }
+    if( code_steps( m, i, sz[i] )==0 ) return 0;
+  }
+  for( i=0; i<=m.own; i++ ) for( j=0; j<2; j++ ) {
+    if( j && m.same ) { m.dist[i][1] = m.dist[i][0]; memcpy( m.k[i][1], m.k[i][0], sizeof(m.k[i][1]) ); continue; }
+    m.dist[i][j] = code_num( m.dist[i][j] );
+    for( k=0; k<KN; k++ ) {
+      v = m.k[i][j][k]; x = K.code( v<0 ? uint(-v)*2-1 : uint(v)*2 ); if( x>8192 ) return 0;
+      m.k[i][j][k] = x&1 ? -int((x+1)/2) : int(x/2);
+    }
+  }
+  return 1;
+}
+
+// 0 if there is no such thing.  The Map is that of M.map, whatever is in it when decoding.
+static uint code_params( Params& P, const Frame& A, const Frame& B, Map* map=0 ) {
   Pipe& M = P.M; Pipe D; uint i,x,f;
   M.mode = code_num( M.mode );
   P.f_pad = code_num( P.f_pad );
@@ -163,7 +218,8 @@ static uint code_params( Params& P, const Frame& A, const Frame& B ) {
     M.shrink = x&3; M.simple = (x>>2)&1; M.planar = (x>>3)&1; M.fine = (x>>4)&3; M.thumb = (x>>6)&3; M.cosited = (x>>8)&3; M.dct = (x>>10)&3; M.bgr = (x>>12)&1; M.clip = (x>>13)&1;
     M.filter = code_num( M.filter );
   }
-  if( (M.mode>PIX_PIXEL) || (M.turn>7) || (A.f_ok==0) ) return 0;
+  if( M.mode==PIX_FREE ) { M.shrink = code_num( M.shrink )&3; M.planar = 1; }
+  if( (M.mode>PIX_FREE) || (M.turn>7) || (A.f_ok==0) ) return 0;
   D = M; default_box( A, B, D );
   f = (memcmp( D.box, M.box, sizeof(D.box) )!=0)+2*(memcmp( D.dst, M.dst, sizeof(D.dst) )!=0);
   f = code_num( f );
@@ -173,7 +229,11 @@ static uint code_params( Params& P, const Frame& A, const Frame& B ) {
     for( i=0; i<4; i++ ) M.box[i] = D.box[i]+int( uint(code_int( shr( M.box[i]-D.box[i], x ) ))<<x );
   } else memcpy( M.box, D.box, sizeof(M.box) );
   for( i=0; i<4; i++ ) M.dst[i] = f&2 ? D.dst[i]+code_int( M.dst[i]-D.dst[i] ) : D.dst[i];
-  return Predictor::valid( A, B, M );
+  if( Predictor::valid( A, B, M )==0 ) return 0;
+  if( M.mode!=PIX_FREE ) return 1;
+  if( CO.how==CO_DEC ) { map->size( uint(M.dst[2]-M.dst[0]), uint(M.dst[3]-M.dst[1]) ); M.map = map; }
+  else map = (Map*)M.map;                                    // (what is coded is what is there)
+  return code_map( *map, B.nc>1, A, M ) && Predictor::valid_map( B, M );
 }
 
 // Where blocks are needed for whole MCUs only libjpeg repeats the DC of the block
@@ -234,6 +294,7 @@ static void code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
   C.done(); R.done();
 }
 
+#include "jpgfit.inc"
 #include "jpgfind.inc"
 
 //=============================================================================
@@ -342,7 +403,7 @@ static void encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
   BM.init( head_dict, sizeof(head_dict), A.text.p, A.text.n, J.H.n );
   for( i=0; i<J.H.n; i++ ) BM.code( J.H.p[i] );
   for( k=0; k<J.scans.n; k++ ) code_scan( J.scans.p[k] );
-  code_params( P, A.J.F, J.F );
+  if( code_params( P, A.J.F, J.F )==0 ) { fprintf( stderr, "jpegdiff: internal error\n" ); exit(3); }
   SA.init( &A.J.F );
   code_coefs( SA, J.F, P, 0, ~0u );
   SA.done();
@@ -356,7 +417,7 @@ static void encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
 
 // 0 if it cannot be.
 static uint decode( Source& A, const byte* d, size_t n, Bytes& o ) {
-  static ByteModel BM; static Jfile J; Params P; Sources SA; Bytes f; Vec<Patch> L; uint i,k,l,ok=0;
+  static ByteModel BM; static Jfile J; static Map map; Params P; Sources SA; Bytes f; Vec<Patch> L; uint i,k,l,ok=0;
   CO.dec( d, d+n ); NUM.init();
   J.init(); f.init(); L.init();
   J.nseg = code_num( 0 );
@@ -373,10 +434,10 @@ static uint decode( Source& A, const byte* d, size_t n, Bytes& o ) {
   if( J.survey()==0 ) goto Fail;
   for( k=0; k<J.scans.n; k++ ) { code_scan( J.scans.p[k] ); J.F.cover( J.scans.p[k] ); }
   memset( &P, 0, sizeof(P) );
-  if( code_params( P, A.J.F, J.F )==0 ) goto Fail;
+  map.init(); if( code_params( P, A.J.F, J.F, &map )==0 ) { map.done(); goto Fail; }
   SA.init( &A.J.F );
   code_coefs( SA, J.F, P, 0, ~0u );
-  SA.done();
+  SA.done(); map.done();
   if( J.rebuild( f )==0 ) f.n = 0;
   ok = code_patch( BM, f.p, f.n, 0, L, &o );
   if( ok && (o.n==0) ) o.put( f.p, f.n );                    // nothing was changed
