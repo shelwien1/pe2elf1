@@ -162,6 +162,7 @@ struct OclDev {
   cl_context ctx = 0;
   cl_command_queue q = 0;
   size_t maxwg = 0;
+  cl_uint cu = 0;                               // compute units
   cl_ulong maxbuf = 0, gmem = 0;
   cl_device_type type = 0;
   std::string name;
@@ -208,6 +209,7 @@ struct OclDev {
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(maxwg), &maxwg, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_TYPE, sizeof(type), &type, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof(maxbuf), &maxbuf, 0);
+    p_clGetDeviceInfo(dev, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(cu), &cu, 0);
     p_clGetDeviceInfo(dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(gmem), &gmem, 0);
     open_s = wall()-t0;
     name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
@@ -392,10 +394,10 @@ struct OclDev {
             open_s, build_s, up/1e6, nup, down/1e6, ndown);
     for( auto& k : kst )
       if( prof )
-        fprintf(f, "  %-14s %9.2f s  %9ld launches  %9.1f us each\n", k.first.c_str(),
+        fprintf(f, "  %-18s %9.2f s  %9ld launches  %9.1f us each\n", k.first.c_str(),
                 k.second.ms/1000, k.second.n, k.second.ms*1000/std::max(1L, k.second.n));
       else
-        fprintf(f, "  %-14s %9ld launches\n", k.first.c_str(), k.second.n);
+        fprintf(f, "  %-18s %9ld launches\n", k.first.c_str(), k.second.n);
   }
 };
 
