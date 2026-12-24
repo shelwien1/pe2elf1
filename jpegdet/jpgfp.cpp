@@ -9,18 +9,25 @@
 //
 // A line is
 //
-//   fingerprint  coefficient-hash  WxH  name
+//   fingerprint  coefficient-hash.turn  WxH  name
 //
 // The coefficient hash is of the quantised DCT coefficients and the quantisation
 // tables.  It is the same for files that hold the same data and so decode to the
 // same pixels, however that data is coded: Huffman or arithmetic, sequential or
-// progressive, with or without restarts, with whatever metadata.
+// progressive, with or without restarts, with whatever metadata.  It is also the
+// same for one that jpegtran has rotated or mirrored, if it could do that to all
+// of the image: of the hashes for the 8 ways to turn it this is the smallest.
+// Which of them it was is the digit after it, so that both are equal only for
+// two that are the same way up.
 //
 // The fingerprint is 24 hashes of what the image looks like, of 8 hex digits
 // each.  Any one of them that is the same, at the same place, in two files says
 // that they show the same thing, so an index of the 24 columns is all it takes
 // to look a file up.  Two unrelated photographs have an equal one about once in
-// 4 million pairs.
+// 3 million pairs, or in half a million if either can be turned.
+//
+// They are of the image as it is.  What they would be for a rotated or mirrored
+// one follows from them, though, and "m" finds those too (see there).
 //
 // There are three kinds, 8 of each, which differ in the part they look at:
 //
@@ -45,6 +52,8 @@
 //     winner-take-all hash, the kind of minhash that fits values rather than
 //     sets.  Brightness and contrast do not matter to it, and noise only when it
 //     is a close call.
+//  5. Hashes come in pairs.  The second looks at the same coefficients as the
+//     first, with the horizontal and vertical frequencies swapped.
 //
 // A hash of which too many digits had only noise to go by is xxxxxxxx.  An image
 // of one colour, or of stripes, has nothing else.
@@ -113,6 +122,7 @@ struct FP {
   uint  f_bad;          // damaged or cut short
   uint  w,h;
   qword coef;
+  uint  turn;           // which way to turn it, for that coef
 };
 
 //=============================================================================
@@ -140,12 +150,13 @@ struct Hasher {
   sqword sig[FP_COEF];                     // the least that is a signal, weighted
   byte fu[FP_COEF], fv[FP_COEF];           // which frequency coefficient i is
   byte pick[FP_ALL*FP_DIG][FP_PICK];
+  byte odd[FP_ALL*FP_DIG][FP_PICK];        // is fu odd 1, is fv 2
 
   static int rnd( double x ) { return int(floor(x+0.5)); }
 
   void init( void ) {
     const double pi = 3.14159265358979323846;
-    byte  pool[FP_COEF];
+    byte  pool[FP_COEF], turned[FP_COEF];
     uint  u,v,x,n,i,j,k,left;
     qword s;
 
@@ -160,9 +171,13 @@ struct Hasher {
       sig[i++] = sqword(FP_SIGNAL)*rnd( 256*sqrt( double(u*u+v*v)*2 ) ) << (16+PXS+GRS);
     }
 
+    for( i=0; i<FP_COEF; i++ ) for( j=0; j<FP_COEF; j++ ) if( (fu[i]==fv[j]) && (fv[i]==fu[j]) ) turned[i] = byte(j);
+
     // Each coefficient is looked at as often as any other: they are dealt out
-    // from a shuffled pack, and then from the next one.
+    // from a shuffled pack, and then from the next one.  That is for the even
+    // hashes.  The odd ones look at the same with u and v swapped.
     for( i=0,left=0,s=0; i<FP_ALL*FP_DIG; i++ ) for( j=0; j<FP_PICK; ) {
+      if( (i/FP_DIG)&1 ) { pick[i][j] = turned[pick[i-FP_DIG][j]]; j++; continue; }
       if( left==0 ) for( ; left<FP_COEF; left++ ) pool[left] = byte(left);
       k = uint( pjpg::cf_mix( s++ ) % left );
       for( x=0; x<j; x++ ) if( pick[i][x]==pool[k] ) break;
@@ -170,6 +185,16 @@ struct Hasher {
       pick[i][j++] = pool[k];
       pool[k] = pool[--left];
     }
+    for( i=0; i<FP_ALL*FP_DIG; i++ ) for( j=0; j<FP_PICK; j++ ) odd[i][j] = byte( (fu[pick[i][j]]&1) + (fv[pick[i][j]]&1)*2 );
+  }
+
+  // Which digits of hash n change their sign when the image is mirrored: bit 0 of
+  // a digit is set for those that do left to right, and bit 1 top to bottom.
+  uint signs( uint n, uint h ) const {
+    uint q,r = 0;
+    if( h==FP_VOID ) return 0;
+    for( q=0; q<FP_DIG; q++ ) r = r*8 + odd[n*FP_DIG+q][ (h>>((FP_DIG-1-q)*3+1))&3 ];
+    return r;
   }
 
   // Not clipped to what a pixel can be, as at 1/8 that would do nothing, and all
@@ -470,7 +495,7 @@ static uint file_fp( const char* name, FP& F ) {
   else if( !HS.make( P, F ) )                   why = P.cf_fail ? "out of memory" : "a component is missing, or out of memory";
   if( why ) { fprintf( stderr, "jpgfp: %s: %s\n", name, why ); return 0; }
   F.w = P.cf_f.w; F.h = P.cf_f.h;
-  F.coef = P.cf_hash();
+  F.coef = P.cf_hash( F.turn );
   return 1;
 }
 
@@ -481,7 +506,7 @@ static void put_line( FILE* g, const FP& F, const char* name ) {
     if( i ) putc( i%FP_HASH ? '.' : '-', g );
     if( F.hs[i]==FP_VOID ) fputs( "xxxxxxxx", g ); else fprintf( g, "%08X", F.hs[i] );
   }
-  fprintf( g, " %08X%08X %ux%u%s %s\n", uint(F.coef>>32), uint(F.coef), F.w, F.h, F.f_bad ? "!" : "", name );
+  fprintf( g, " %08X%08X.%u %ux%u%s %s\n", uint(F.coef>>32), uint(F.coef), F.turn, F.w, F.h, F.f_bad ? "!" : "", name );
 }
 
 static uint get_line( const char* s, FP& F, const char*& name ) {
@@ -494,7 +519,7 @@ static uint get_line( const char* s, FP& F, const char*& name ) {
     s += 8;
   }
   n = 0;
-  if( (sscanf( s, " %8X%8X %ux%u%n", &hi, &lo, &F.w, &F.h, &n )!=4) || (n==0) ) return 0;
+  if( (sscanf( s, " %8X%8X.%1u %ux%u%n", &hi, &lo, &F.turn, &F.w, &F.h, &n )!=5) || (n==0) || (F.turn>7) ) return 0;
   F.coef = (qword(hi)<<32) | lo;
   s += n;
   if( *s=='!' ) { F.f_bad = 1; s++; }
@@ -578,28 +603,80 @@ static int cmd_h( int argc, char** argv ) {
 //
 // With opt_equal it does go by equal hashes, and takes that many.
 //
+// One of the two can be turned or mirrored.  Its fingerprint tells what that of
+// the image turned any other way would be:
+//
+//  - Mirrored, the odd frequencies in that direction change their sign, and so
+//    do the digits that found one of those the largest.
+//  - Transposed, u and v are swapped, and the hashes of a pair change places,
+//    as one looks at what the other does with these swapped.
+//
 // To not have to compare all with all, one half of some hash has to be the same,
-// 5 digits.  Those that belong together practically always have that.
+// 5 digits.  Those that belong together practically always have that.  What is
+// looked up is the smallest of the 4 that a half can be when mirrored, in one
+// table for both hashes of a pair, so that all 8 ways are in the same place.
 //=============================================================================
 
 struct Item {
-  FP     F;
+  FP     F;                  // turned, by g, so that all 8 ways have the same
+  uint   sg[FP_ALL];         // Hasher::signs() of F.hs
   char*  name;
-  uint   f_query;       // a file named on the command line
-  uint   next;          // another one with the same fingerprint
-  uint   last;          // and the last of them; the files named come after others
+  byte   g;
+  byte   f_query;            // a file named on the command line
+  uint   next;               // another one with the same fingerprint
+  uint   last;               // and the last of them; the files named come after others
 };
 
 static Vec<Item> it;
-static uint opt_min = FP_MATCH, opt_equal;
+static uint opt_min = FP_MATCH, opt_equal, opt_upright;
+
+// Ways to turn an image, numbered as in coefs.inc, with jpegtran's names.
+static const char* const turn_name[8] = { "-", "fliph", "flipv", "rot180", "transpose", "rot90", "rot270", "transverse" };
+static byte turn_mul[8][8];  // [a][b] is a after b
+static byte turn_inv[8];
+
+static void init_turns( void ) {
+  int  to[8][2], g,a,b,x,y;
+  for( g=0; g<8; g++ ) {     // where they put (1,2)
+    x = g&4 ? 2 : 1; y = 3-x;
+    to[g][0] = g&1 ? -x : x; to[g][1] = g&2 ? -y : y;
+  }
+  for( a=0; a<8; a++ ) for( b=0; b<8; b++ ) {
+    x = to[b][a&4 ? 1 : 0]; y = to[b][a&4 ? 0 : 1];
+    if( a&1 ) x = -x;
+    if( a&2 ) y = -y;
+    for( g=0; g<8; g++ ) if( (to[g][0]==x) && (to[g][1]==y) ) turn_mul[a][b] = byte(g);
+    if( turn_mul[a][b]==0 ) turn_inv[a] = byte(b);
+  }
+}
+
+// A hash with the signs changed that sg has for mirroring by f.
+static uint mirror( uint h, uint sg, uint f ) {
+  if( f&1 ) h ^= sg & 0x09249249;
+  if( f&2 ) h ^= (sg>>1) & 0x09249249;
+  return h;
+}
+
+// Hash n of the image turned by g.
+static uint turned( const Item& A, uint n, uint g ) {
+  if( g&4 ) { n ^= 1; g = (g&4) | (g&1)<<1 | (g>>1&1); }    // the signs are of before it
+  return A.F.hs[n]==FP_VOID ? FP_VOID : mirror( A.F.hs[n], A.sg[n], g );
+}
 
 static void add_item( const FP& F, const char* name, uint f_query ) {
-  Item t;
-  t.F = F; t.f_query = f_query; t.next = t.last = ~0u;
+  Item  t,b;
+  uint  i,g,x,y;
+  t.F = F; t.f_query = byte(f_query); t.next = t.last = ~0u; t.g = 0;
   t.name = (char*)malloc( strlen(name)+1 );
   if( t.name==0 ) { fprintf( stderr, "jpgfp: out of memory\n" ); exit(2); }
   strcpy( t.name, name );
-  it.add( t );
+  for( i=0; i<FP_ALL; i++ ) t.sg[i] = HS.signs( i, F.hs[i] );
+  for( b=t,g=1; g<8; g++ ) {
+    for( i=0,x=0,y=0; (i<FP_ALL) && (x==y); i++ ) { x = turned( t, i, g ); y = b.F.hs[i]; }
+    if( x<y ) for( b.g=byte(g),i=0; i<FP_ALL; i++ ) b.F.hs[i] = turned( t, i, g );
+  }
+  for( i=0; i<FP_ALL; i++ ) b.sg[i] = HS.signs( i, b.F.hs[i] );
+  it.add( b );
 }
 
 static void query_file( const char* name, void* ) {
@@ -614,23 +691,19 @@ static uint digits( uint a, uint b ) {      // how many are the same
   return (a*0x01041041u>>24) & 63;          // sums of 5 fields of 6 bits
 }
 
-// The best percentage of any kind, by at least half of its hashes.
-static uint score( const FP& A, const FP& B ) {
-  uint i,j,n,m,v,r = 0;
-  for( i=0; i<FP_KINDS; i++ ) {
-    for( n=0,m=0,j=i*FP_HASH; j<(i+1)*FP_HASH; j++ ) if( (A.hs[j]!=FP_VOID) && (B.hs[j]!=FP_VOID) ) {
-      n += digits( A.hs[j], B.hs[j] ); m++;
-    }
-    if( m<FP_HASH/2 ) continue;
-    v = n*100/(m*FP_DIG);
-    if( v>r ) r = v;
+// The percentage for kind i of A turned by g and B, by at least half of its hashes.
+static uint score1( const Item& A, const Item& B, uint g, uint i ) {
+  uint j,a,b, n=0, m=0;
+  for( j=i*FP_HASH; j<(i+1)*FP_HASH; j++ ) {
+    a = turned( A, j, g ); b = B.F.hs[j];
+    if( (a!=FP_VOID) && (b!=FP_VOID) ) { n += digits( a, b ); m++; }
   }
-  return r;
+  return m<FP_HASH/2 ? 0 : n*100/(m*FP_DIG);
 }
 
-static uint equal( const FP& A, const FP& B ) {
+static uint equal( const Item& A, const Item& B, uint g ) {
   uint i,n = 0;
-  for( i=0; i<FP_ALL; i++ ) n += (A.hs[i]==B.hs[i]) && (A.hs[i]!=FP_VOID);
+  for( i=0; i<FP_ALL; i++ ) n += (B.F.hs[i]!=FP_VOID) && (turned( A, i, g )==B.F.hs[i]);
   return n;
 }
 
@@ -640,36 +713,47 @@ static uint is_void( const FP& A ) {
   return 1;
 }
 
-// Half b of all.  Never the same for two that are void.
-static uint half( const FP& A, uint b, uint i ) {
-  uint h = A.hs[b>>1];
-  if( h==FP_VOID ) return ~i;
-  return b&1 ? h&0x7FFF : h>>15;
-}
-
-struct Pair { uint a,b,n; };    // n percent; SAME for the same coefficients
+struct Pair {
+  uint a,b;
+  byte n;               // percent; SAME for the same coefficients
+  byte g;               // turn a by this to get b
+  byte m;               // equal hashes
+};
 enum { SAME = 101 };
 static Vec<Pair> pr;
 static uint f_queries;
 
-static void add_pair( uint a, uint b, uint n ) {
+// Items a turned by g and b match, for n percent and m equal hashes.
+static void add_pair( uint a, uint b, uint g, uint n, uint m ) {
   const Item& A = it.p[a]; const Item& B = it.p[b];
   Pair q;
   uint f_b1st;
   // With files to look for, only what those match, and they come first.  Else
   // the bigger one does, or the one that was listed first.
   if( f_queries && (A.f_query==B.f_query) ) return;
+  g = turn_mul[ turn_inv[B.g] ][ turn_mul[g][A.g] ];         // for them as they are
+  if( (A.F.coef==B.F.coef) && !A.F.f_bad && !B.F.f_bad ) { n = SAME; g = turn_mul[ turn_inv[B.F.turn] ][ A.F.turn ]; }
+  if( g && opt_upright ) return;
   if( f_queries ) f_b1st = B.f_query;
   else {
     qword sa = qword(A.F.w)*A.F.h, sb = qword(B.F.w)*B.F.h;
     f_b1st = (sb>sa) || ((sb==sa) && (b<a));
   }
-  q.a = f_b1st ? b : a; q.b = f_b1st ? a : b; q.n = n;
-  if( (A.F.coef==B.F.coef) && !A.F.f_bad && !B.F.f_bad ) q.n = SAME;
+  q.a = f_b1st ? b : a; q.b = f_b1st ? a : b; q.n = byte(n); q.m = byte(m);
+  q.g = f_b1st ? turn_inv[g] : byte(g);
   pr.add( q );
 }
 
-static int by_pair( const void* x, const void* y ) {
+static int by_pair( const void* x, const void* y ) {         // and the best way first
+  const Pair *a=(const Pair*)x, *b=(const Pair*)y;
+  if( a->a!=b->a ) return a->a<b->a ? -1 : 1;
+  if( a->b!=b->b ) return a->b<b->b ? -1 : 1;
+  if( a->n!=b->n ) return a->n>b->n ? -1 : 1;
+  if( a->m!=b->m ) return a->m>b->m ? -1 : 1;
+  return a->g<b->g ? -1 : a->g>b->g;
+}
+
+static int by_match( const void* x, const void* y ) {
   const Pair *a=(const Pair*)x, *b=(const Pair*)y;
   if( a->a!=b->a ) return a->a<b->a ? -1 : 1;
   if( a->n!=b->n ) return a->n>b->n ? -1 : 1;
@@ -689,11 +773,62 @@ static int by_print( const void* x, const void* y ) {
   return c ? c : a<b ? -1 : a>b;
 }
 
-struct Key { uint k,i; };
+struct Key { uint k,i; };    // item i>>1, and which hash of the pair
 static int by_key( const void* x, const void* y ) {
   const Key *a=(const Key*)x, *b=(const Key*)y;
   if( a->k!=b->k ) return a->k<b->k ? -1 : 1;
   return a->i<b->i ? -1 : a->i>b->i;
+}
+
+// Have A turned by g and B part of a hash in common, before place number at but
+// in the same kind?  Then they were compared there.  Another kind says nothing, as
+// it can be the one that does not match.
+static uint met_before( const Item& A, const Item& B, uint g, const uint* part, uint parts, uint at ) {
+  uint k,e;
+  for( k=at/(FP_HASH*parts)*FP_HASH; k*parts<at; k++ ) for( e=0; e<parts; e++ )
+    if( ((k>>1)*parts+e)*2+(k&1) < at )
+      if( (B.F.hs[k]!=FP_VOID) && (A.F.hs[g&4 ? k^1 : k]!=FP_VOID) && (((turned( A, k, g )^B.F.hs[k]) & part[e])==0) ) return 1;
+  return 0;
+}
+
+// The items to compare are ord[0..m), and key has room for 2*m.
+static void match( const uint* ord, uint m, Key* key ) {
+  static const uint half[2] = { 0x3FFF8000, 0x00007FFF }, whole[1] = { 0x3FFFFFFF };
+  const uint* part = opt_equal ? whole : half;
+  uint  parts = opt_equal ? 1 : 2, i,j,k,h,p,q,n,g,f,x,y,z,e;
+
+  for( p=0; p<FP_ALL; p+=2 ) for( q=0; q<parts; q++ ) {
+    for( n=0,i=0; i<m; i++ ) for( k=0; k<2; k++ ) {
+      const Item& A = it.p[ord[i]];
+      if( (h=A.F.hs[p+k])==FP_VOID ) continue;
+      key[n].k = ~0u; key[n].i = ord[i]*2+k;
+      for( f=0; f<4; f++ ) { z = mirror( h, A.sg[p+k], f ) & part[q]; if( z<key[n].k ) key[n].k = z; }
+      n++;
+    }
+    qsort( key, n, sizeof(Key), by_key );
+    for( i=0; i<n; i=j ) {
+      for( j=i+1; (j<n) && (key[j].k==key[i].k); j++ );
+      for( x=i; x<j; x++ ) for( y=x+1; y<j; y++ ) {
+        const uint  ia = key[x].i>>1, ib = key[y].i>>1;
+        if( ia==ib ) continue;
+        const Item &A=it.p[ia], &B=it.p[ib];
+        if( f_queries && !it.p[A.last].f_query && !it.p[B.last].f_query ) continue;
+        k = p + (key[y].i&1);
+        for( f=0; f<4; f++ ) {
+          g = ((key[x].i^key[y].i)&1)*4 + f;
+          if( (turned( A, k, g )^B.F.hs[k]) & part[q] ) continue;
+          z = score1( A, B, g, p/FP_HASH );
+          if( !opt_equal && (z<opt_min) ) continue;
+          if( met_before( A, B, g, part, parts, (p/2*parts+q)*2+(k&1) ) ) continue;
+          for( h=0; h<FP_KINDS; h++ ) { e = score1( A, B, g, h ); if( e>z ) z = e; }
+          e = equal( A, B, g );
+          if( e<opt_equal ) continue;
+          if( !f_queries ) { add_pair( ia, ib, g, z, e ); continue; }
+          for( uint a=ia; a!=~0u; a=it.p[a].next ) for( uint b=ib; b!=~0u; b=it.p[b].next ) add_pair( a, b, g, z, e );
+        }
+      }
+    }
+  }
 }
 
 static int cmd_m( const char* list, int argc, char** argv ) {
@@ -703,8 +838,9 @@ static int cmd_m( const char* list, int argc, char** argv ) {
   Key* key;
   uint* ord;
   const char* name;
-  uint i,j,k,b,n,m,s,x,y,line;
+  uint i,j,k,n,m,x,y,line;
 
+  init_turns();
   it.init(); pr.init(); v.init();
   f = strcmp( list, "-" ) ? fopen( list, "rb" ) : stdin;
   if( f==0 ) { fprintf( stderr, "jpgfp: cannot read %s\n", list ); return 2; }
@@ -719,7 +855,7 @@ static int cmd_m( const char* list, int argc, char** argv ) {
 
   n = uint(it.n);
   ord = (uint*)malloc( (size_t(n)+1)*sizeof(uint) );
-  key = (Key*)malloc( (size_t(n)+1)*sizeof(Key) );
+  key = (Key*)malloc( (size_t(n)+1)*2*sizeof(Key) );
   if( (ord==0) || (key==0) ) { fprintf( stderr, "jpgfp: out of memory\n" ); return 2; }
 
   // Any number of files can have the very same fingerprint.  They are chained,
@@ -727,46 +863,34 @@ static int cmd_m( const char* list, int argc, char** argv ) {
   for( i=0; i<n; i++ ) ord[i] = i;
   qsort( ord, n, sizeof(uint), by_print );
   for( i=0,m=0; i<n; i=j ) {
-    const FP& A = it.p[ord[i]].F;
-    for( j=i+1; (j<n) && (cmp_fp( A, it.p[ord[j]].F )==0); j++ ) it.p[ord[j-1]].next = ord[j];
-    it.p[ord[i]].last = ord[j-1];
+    const Item& A = it.p[ord[i]];
+    uint e = equal( A, A, 0 ), f_void = is_void( A.F );
+    for( j=i+1; (j<n) && (cmp_fp( A.F, it.p[ord[j]].F )==0); j++ ) it.p[ord[j-1]].next = ord[j];
     // Without queries it is enough to say what each has in common with one.
-    if( f_queries ) { for( y=j; (y>i) && it.p[ord[y-1]].f_query; y-- ) for( x=i; x<y-1; x++ ) add_pair( ord[x], ord[y-1], 100 ); }
-    else {
+    if( f_queries ) {
+      it.p[ord[i]].last = ord[j-1];
+      for( y=j; (y>i) && it.p[ord[y-1]].f_query; y-- ) for( x=i; x<y-1; x++ ) add_pair( ord[x], ord[y-1], 0, 100, e );
+    } else {
       for( k=i,x=i; x<j; x++ ) {
         const FP &X=it.p[ord[x]].F, &K=it.p[ord[k]].F;
         if( qword(X.w)*X.h > qword(K.w)*K.h ) k = x;
       }
-      for( x=i; x<j; x++ ) if( x!=k ) add_pair( ord[k], ord[x], 100 );
+      for( x=i; x<j; x++ ) if( x!=k ) add_pair( ord[k], ord[x], 0, 100, e );
       ord[i] = ord[k];
     }
-    if( !is_void(A) ) ord[m++] = ord[i];
+    if( !f_void ) ord[m++] = ord[i];
   }
+  match( ord, m, key );
 
-  for( b=0; b<FP_ALL*2; b++ ) {
-    for( i=0; i<m; i++ ) { key[i].i = ord[i]; key[i].k = half( it.p[ord[i]].F, b, ord[i] ); }
-    qsort( key, m, sizeof(Key), by_key );
-    for( i=0; i<m; i=j ) {
-      for( j=i+1; (j<m) && (key[j].k==key[i].k); j++ );
-      for( x=i; x<j; x++ ) for( y=x+1; y<j; y++ ) {
-        const FP &A=it.p[key[x].i].F, &B=it.p[key[y].i].F;
-        if( f_queries && !it.p[it.p[key[x].i].last].f_query && !it.p[it.p[key[y].i].last].f_query ) continue;
-        s = score( A, B );
-        if( opt_equal ? equal( A, B )<opt_equal : s<opt_min ) continue;
-        for( k=0; k<b; k++ ) if( half(A,k,key[x].i)==half(B,k,key[y].i) ) break;    // seen it already
-        if( k<b ) continue;
-        if( !f_queries ) { add_pair( key[x].i, key[y].i, s ); continue; }
-        for( uint p=key[x].i; p!=~0u; p=it.p[p].next )
-          for( uint q=key[y].i; q!=~0u; q=it.p[q].next ) add_pair( p, q, s );
-      }
-    }
-  }
-
+  // Two can match in more than one way.
   qsort( pr.p, pr.n, sizeof(Pair), by_pair );
-  for( i=0; i<pr.n; i++ ) {
-    const Item &A=it.p[pr.p[i].a], &B=it.p[pr.p[i].b];
-    if( pr.p[i].n==SAME ) printf( "same" ); else printf( "%3u%%", pr.p[i].n );
-    printf( "\t%u\t%ux%u\t%ux%u\t%s\t%s\n", equal( A.F, B.F ), A.F.w, A.F.h, B.F.w, B.F.h, A.name, B.name );
+  for( i=0,n=0; i<pr.n; i++ ) if( (n==0) || (pr.p[i].a!=pr.p[n-1].a) || (pr.p[i].b!=pr.p[n-1].b) ) pr.p[n++] = pr.p[i];
+  qsort( pr.p, n, sizeof(Pair), by_match );
+  for( i=0; i<n; i++ ) {
+    const Pair &p=pr.p[i];
+    const Item &A=it.p[p.a], &B=it.p[p.b];
+    if( p.n==SAME ) printf( "same" ); else printf( "%3u%%", p.n );
+    printf( "\t%u\t%s\t%ux%u\t%ux%u\t%s\t%s\n", p.m, turn_name[p.g], A.F.w, A.F.h, B.F.w, B.F.h, A.name, B.name );
   }
   if( fflush( stdout ) || ferror( stdout ) ) { fprintf( stderr, "jpgfp: write error\n" ); return 2; }
   return n_fail ? 1 : 0;
@@ -775,31 +899,36 @@ static int cmd_m( const char* list, int argc, char** argv ) {
 static void usage( void ) {
   fprintf( stderr,
     "usage: jpgfp h <file.jpg | @list> ...                  fingerprint files\n"
-    "       jpgfp [-t N | -e N] m <lines> [<file.jpg | @list> ...]\n"
+    "       jpgfp [-t N | -e N] [-u] m <lines> [<file.jpg | @list> ...]\n"
     "                                                       find what matches\n"
     "\n"
     "\"h\" writes a line for the first image of each file:\n"
-    "  fingerprint  coefficient-hash  WxH[! if damaged]  name\n"
+    "  fingerprint  coefficient-hash.turn  WxH[! if damaged]  name\n"
     "The fingerprint is %u hashes; files with any one of them the same, at the same\n"
     "place, show the same thing.  xxxxxxxx is for nothing to go by.  The coefficient\n"
-    "hash is the same for the same DCT coefficients, however they are coded.\n"
+    "hash is the same for the same DCT coefficients, however they are coded, and if\n"
+    "the image was turned without loss; then the digit after it is another.\n"
     "\n"
     "\"m\" reads such lines and writes the pairs that match, or those of the files\n"
     "given and the lines, one a line, with tabs:\n"
     "  how much of the fingerprint matches, \"same\" for equal coefficient hashes\n"
     "  how many of its hashes are equal\n"
+    "  how the first is to be turned to get the second: - (not at all), rot90,\n"
+    "         rot180, rot270 (clockwise), fliph, flipv, transpose, transverse\n"
     "  WxH, WxH, name, name     the bigger one, or the file given, is first\n"
     "Of lines with equal fingerprints only the biggest is matched with the others.\n"
     "\n"
     "  @list  is a file with a name on each line, @- standard input; so is - for\n"
     "         <lines>\n"
     "  -t N   the percentage that makes a match (default %u)\n"
-    "  -e N   go by equal hashes instead: a match has at least N of the %u\n", uint(FP_ALL), uint(FP_MATCH), uint(FP_ALL) );
+    "  -e N   go by equal hashes instead: a match has at least N of the %u\n"
+    "  -u     only images that are the same way up\n", uint(FP_ALL), uint(FP_MATCH), uint(FP_ALL) );
 }
 
 int main( int argc, char** argv ) {
   int a = 1;
   while( (a<argc) && (argv[a][0]=='-') && argv[a][1] ) {
+    if( strcmp( argv[a], "-u" )==0 ) { opt_upright = 1; a++; continue; }
     uint n = a+1<argc ? uint(strtoul( argv[a+1], 0, 10 )) : 0;
     if( (n<1) || (n>100) ) { usage(); return 2; }
     if( strcmp( argv[a], "-t" )==0 ) opt_min = n;
