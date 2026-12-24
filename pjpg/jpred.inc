@@ -686,7 +686,10 @@ static INLINE void j_ls_set(i32* T, int k, i32 v, i32 q) { T[4 * 64 + k] = j_sat
 // in 256ths (tables.inc's pj_dirx); a flat area's 90 degrees. Then
 // (out + 64) the same coefficients scaled by the orientation's coherence
 // squared, ((jyy - jxx)^2 + 4 jxy^2) / (jxx + jyy)^2, in 256ths: the fit
-// weighs the prediction by how clear an edge the neighbours show. Integers
+// weighs the prediction by how clear an edge the neighbours show. A chroma
+// block's sums take as well the gradients inside the block of the luma's
+// pixels at its resolution (lp, rows and columns 1 to 6; null none):
+// version 122's, for the luma's edges are the chroma's too. Integers
 // alone: the gradients within 2^19, their products' sums within 2^43,
 // the sector tests' products within 2^58
 #ifdef PJPG_AVX2
@@ -701,7 +704,7 @@ static INLINE i64 j_dp_sum(__m256i v) {
   return _mm_cvtsi128_si64(s) + _mm_extract_epi64(s, 1);
 }
 #endif
-static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16* bl, i32* out) {
+static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16* bl, const i32* lp, i32* out) {
   // the region: rows y -5..7, columns x -8..15 (R[y + 5][x + 8]); where y
   // >= 0, x -8..-1 alone
   alignas(32) i32 R[13][24];
@@ -740,6 +743,17 @@ static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16*
     auto hl = [&](int y) { return s121(ld(&C[c - 4][y]), ld(&C[c - 3][y]), ld(&C[c - 2][y])); };
     acc(_mm256_sub_epi32(vl(c + 1), vl(c - 1)), _mm256_sub_epi32(hl(5), hl(3)));
   }
+  if (lp) {
+    // (a row's columns 1 to 6 in lanes 0 to 5, lanes 6 and 7 cleared: lp's
+    // cells 64 to 65 read)
+    const __m256i m6 = _mm256_setr_epi32(-1, -1, -1, -1, -1, -1, 0, 0);
+    for (int r = 1; r <= 6; r++) {
+      const i32 *u = lp + (r - 1) * 8, *m = lp + r * 8, *d = lp + (r + 1) * 8;
+      const __m256i gx = _mm256_sub_epi32(s121(ld(u + 2), ld(m + 2), ld(d + 2)), s121(ld(u), ld(m), ld(d)));
+      const __m256i gy = _mm256_sub_epi32(s121(ld(d), ld(d + 1), ld(d + 2)), s121(ld(u), ld(u + 1), ld(u + 2)));
+      acc(_mm256_and_si256(gx, m6), _mm256_and_si256(gy, m6));
+    }
+  }
   jxx = j_dp_sum(axx), jyy = j_dp_sum(ayy), jxy = j_dp_sum(axy);
 #else
   for (int y = 0; y < 5; y++)
@@ -769,6 +783,13 @@ static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16*
     for (int r = 0; r < 8; r++)
       for (int c = 4; c <= 6; c++) acc(vl[r][c + 1] - vl[r][c - 1], hl[r + 2][c] - hl[r][c]);
   }
+  if (lp)
+    for (int r = 1; r <= 6; r++)
+      for (int c = 1; c <= 6; c++) {
+        auto g = [&](int y, int x) { return lp[y * 8 + x]; };
+        acc((g(r - 1, c + 1) + 2 * g(r, c + 1) + g(r + 1, c + 1)) - (g(r - 1, c - 1) + 2 * g(r, c - 1) + g(r + 1, c - 1)),
+            (g(r + 1, c - 1) + 2 * g(r + 1, c) + g(r + 1, c + 1)) - (g(r - 1, c - 1) + 2 * g(r - 1, c) + g(r - 1, c + 1)));
+      }
 #endif
   const i64 A = jyy - jxx, B = -2 * jxy;
   int k = 32;

@@ -991,6 +991,19 @@ a Kodak photograph at q90 4:4:4 0.9 % more to compress and 1.0 % more to decompr
 instead of 3.26, 3.27 to decompress instead of 3.25. Version 121 reads versions 100 to 120 too,
 as they were made; version 120's refuses version 121's.
 
+Version 122 lets a chroma block's directional prediction (version 120's) see the luma inside
+the block. The orientation came from the gradients of the chroma neighbours' pixels alone; now
+the structure tensor also sums the Sobel gradients of the luma's pixels at the chroma's
+resolution inside the block (its rows and columns 1 to 6), which are known when the chroma is
+coded and show the edges the chroma shares. The 27 tuning photographs take 2,118,063 bytes
+instead of 2,119,037 (-0.05 %), the 19 validation ones 609,314 instead of 609,423 (-0.02 %),
+komla-jpeg's 36 test images 2,149,844 instead of 2,150,458 (-0.03 %); the 478 files of the
+round-trip sets 133,828,171 instead of 133,846,816 (-0.01 %; 51 larger, by 966 bytes at most,
+0.02 % of a 5.7 MB photograph; 160 smaller), the 615 small files 3,844,555 instead of 3,845,710
+(-0.03 %; 75 larger, by 52 at most). Grey images are coded as before; colour ones take 0.1 to
+0.2 % more instructions. Version 122 reads versions 100 to 121 too, as they were made; version
+121's refuses version 122's.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1539,7 +1552,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x79 0x03                       magic, format version 121, level 3 (0x43 with -r;
+"PJPG" 0x7A 0x03                       magic, format version 122, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
@@ -1866,11 +1879,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x79 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x7A 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x79 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x7A 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1887,7 +1900,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x79 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x7A 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1899,7 +1912,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x79 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x7A 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1917,7 +1930,7 @@ range-coded:
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x79 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x7A 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -1946,7 +1959,7 @@ range-coded:
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x79 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x7A 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in
