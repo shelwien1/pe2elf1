@@ -14,18 +14,30 @@ struct pjpg0 : cinfo {
   pjpg* sub;
   uint sub_active;
   uint n_thumb;
-  struct thumb_span {
-    qword pos, len;
-    qword seg, seg_end;
-    qword fixup;
-    uint carrier;
-    uint ok;
+  struct seg_rec {
+    qword pos;
+    qword th_pos;
+    qword th_fix;
+    uint th_len;
+    uint len;
+    uint marker;
   };
-  enum { MAX_THUMBS = 8 };
-  thumb_span thumbs[MAX_THUMBS];
-  uint n_thumbs;
-  uint f_thumb_spans;
-  uint f_thumbs_lost;
+  seg_rec* segs;
+  uint n_segs, segs_cap;
+  uint f_segs;
+  uint f_segs_lost;
+  void seg_add( uint m ) {
+    seg_rec* q;
+    if( n_segs>=segs_cap ) {
+      q = (seg_rec*)realloc( segs, size_t(segs_cap+16)*2*sizeof(seg_rec) );
+      if( q==0 ) { f_segs_lost = 1; return; }
+      segs = q; segs_cap = (segs_cap+16)*2;
+    }
+    q = &segs[n_segs++];
+    q->pos = seg_pos; q->len = seg_payload; q->marker = m;
+    q->th_pos = 0; q->th_fix = 0; q->th_len = 0;
+    if( (m==M_APP1) && f_exif_thumb ) { q->th_pos = thumbAt; q->th_fix = lenTagAt; q->th_len = thumbLen; }
+  }
   byte sub_buf[4096];
   uint sub_n;
   uint sub_begin( const char* what, uint nbytes );
@@ -42,19 +54,26 @@ struct pjpg0 : cinfo {
   uint f_bail_on_err;
   uint f_check_scans;
   uint f_stop_at_soi2;
+  uint f_stray_soi;
   uint err_code;
+  uint fatal_code;
   const char* err_msg;
   uint n_err;
   uint n_warn;
   uint n_nonconf;
   uint sof_prog, sof_arith, sof_lossless, sof_diff, sof_hier;
+  uint sof_ls;
+  uint ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset, lse_id;
+  uint ls_wxy, ls_x, ls_y, ls_v;
   void pjpg0_init( void ) {
     bzero(c_tag);
-    err_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
-    sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = 0;
+    err_code = 0; fatal_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
+    sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = sof_ls = 0;
     sub_active = 0; sub_n = 0; n_thumb = 0;
-    n_thumbs = 0; f_thumbs_lost = 0;
+    n_segs = 0; f_segs_lost = 0;
     seg_pos = 0; seg_payload = 0;
+    f_exif_thumb = 0; thumbAt = 0; lenTagAt = 0;
+    f_dnl = 0;
   }
   void coro2_init( void ) {
     state=0;
@@ -66,10 +85,12 @@ struct pjpg0 : cinfo {
   void pjpg_err( uint code, const char* msg ) {
     n_err++;
     if( err_code==0 ) { err_code=code; err_msg=msg; }
+    if( (fatal_code==0) && (code!=E_BADEXIF) ) fatal_code=code;
     pf( "ERROR [tag %02X]: %s\n", tag_id, msg );
   }
-  uint fatal_for_decoding( void ) { return err_code && (err_code!=E_BADEXIF); }
+  uint fatal_for_decoding( void ) { return fatal_code; }
   byte pr( uint c ) { return ((c>=0x20) && (c<=0x7E)) ? byte(c) : byte('.'); }
+  __attribute__((format(printf,2,3)))
   void pf( const char* fmt, ... ) {
     uint k;
     if( f_quiet ) return;
@@ -107,13 +128,21 @@ struct pjpg0 : cinfo {
       sof_diff = !sof_hier && ((tag_id&4)!=0);
       sof_prog = !sof_hier && ((tag_id&3)==2);
       sof_lossless = !sof_hier && ((tag_id&3)==3);
+      sof_ls = 0;
       pa_SOF();
       break;
+    case M_SOF55:
+      sof_hier = sof_arith = sof_diff = sof_prog = 0;
+      sof_lossless = sof_ls = 1;
+      pa_SOF();
+      break;
+    case M_LSE: pa_LSE(); break;
     }
     c_tag[byte(tag_id)] += (state==0);
   }
   const char* sof_name( void ) {
     if( sof_hier ) return "Define Hierarchical Progression";
+    if( sof_ls ) return "JPEG-LS frame";
     if( sof_lossless ) return sof_diff ? "Differential lossless frame" : "Lossless frame";
     if( sof_prog ) return sof_diff ? "Differential progressive frame" : "Progressive frame";
     return sof_diff ? "Differential sequential frame" : "Sequential frame";
@@ -186,13 +215,16 @@ state=&&m16;return; m16:     ys = coro2_c;
 uint f_LE,pos,len;
 uint tagMark,ofs1st, n_entries,tagnum,format,d_elem,d_ofs,nextofs;
 uint thumbOfs,thumbLen,thumbTyp;
-qword ofsTagAt,lenTagAt;
+qword lenTagAt;
+qword thumbAt;
+qword tiffAt;
+uint f_exif_thumb;
 uint max_entries;
 uint f_thumbjpg;
 void pa_APP1( void ) { if_e1( state!=0 ) goto *state;
 
   thumbOfs = 0; thumbLen = 0; thumbTyp = 10;
-  ofsTagAt = 0; lenTagAt = 0;
+  lenTagAt = 0; thumbAt = 0; f_exif_thumb = 0;
   bzero( d );
   if( l_tag<2 ) { pjpg_warn( "APP1 segment too short for a signature" ); goto coro_done; }
 state=&&m17;return; m17:   d[0] = coro2_c;
@@ -208,7 +240,7 @@ state=&&m22;return; m22:     d[5] = coro2_c;
   }
   pf( "APP1: %c%c%c%c\n", pr(d[0]),pr(d[1]),pr(d[2]),pr(d[3]) );
   if( (d[2]=='i') && (d[3]=='f') && (d[4]==0) && (d[5]==0) ) {
-    pos = 0; len = l_tag;
+    pos = 0; len = l_tag; tiffAt = tag_at();
     if( len<8 ) { pjpg_err( E_BADEXIF, "Exif block shorter than a TIFF header" ); goto coro_done; }
 state=&&m23;return; m23:     d[6] = coro2_c;
 state=&&m24;return; m24:     d[7] = coro2_c;
@@ -262,7 +294,7 @@ state=&&m45;return; m45: D=coro2_c;
         pf( "%04X/%04X: %04X %04X %04X %04X\n", pos,len, tagnum,format,d_elem,d_ofs );
         switch( tagnum ) {
         case 0x0103: thumbTyp = f_LE ? word(d_ofs) : d_ofs>>16; break;
-        case 0x0111: case 0x0201: thumbOfs = d_ofs; ofsTagAt = tag_at()-4; break;
+        case 0x0111: case 0x0201: thumbOfs = d_ofs; break;
         case 0x0117: case 0x0202: thumbLen = d_ofs; lenTagAt = tag_at()-4; break;
         }
       }
@@ -277,13 +309,14 @@ state=&&m49;return; m49: D=coro2_c;
       ofs1st=nextofs;
     }
     pf( "thumbOfs=%X thumbLen=%X thumbTyp=%i; pos=%04X/%04X\n", thumbOfs,thumbLen,thumbTyp, pos,len );
+    if( (thumbLen>0) && (thumbOfs>0) && lenTagAt ) {
+      thumbAt = tiffAt + thumbOfs; f_exif_thumb = 1;
+    }
     if( (thumbLen>0) && (thumbOfs>=pos) && (thumbOfs<=len) && (thumbLen<=len-thumbOfs) ) {
       for(; pos<thumbOfs; pos++ ) {
 state=&&m50;return; m50:         (void)coro2_c;
       }
       f_thumbjpg = (thumbTyp==6) ? sub_begin( "Exif thumbnail", thumbLen ) : 0;
-      if( (thumbTyp==6) && f_thumb_spans && n_thumbs && (n_thumbs <= uint(MAX_THUMBS)) )
-        thumbs[n_thumbs-1].fixup = lenTagAt;
       for( i=0; i<thumbLen; i++,pos++ ) {
 state=&&m51;return; m51:         thumb_byte( coro2_c );
       }
@@ -393,7 +426,9 @@ state=&&m71;return; m71:   num_components = coro2_c;
   pf( "  %s, %d-bit%s\n", sof_name(), data_precision, sof_arith ? ", arithmetic" : ", Huffman" );
   if( num_components<1 ) { pjpg_err( E_BADSOF, "frame declares 0 components" ); goto coro_done; }
   if( l_tag < 3*uint(num_components) ) { pjpg_err( E_BADSOF, "frame header shorter than its component count" ); goto coro_done; }
-  if( image_width==0 ) { pjpg_err( E_BADSOF, "frame width is 0" ); goto coro_done; }
+  if( (image_width==0) && !sof_ls ) { pjpg_err( E_BADSOF, "frame width is 0" ); goto coro_done; }
+  if( image_width==0 ) pjpg_warn( "JPEG-LS frame width is 0, expecting an LSE of id 4" );
+  if( image_height==0 ) image_height = dnl_hint;
   if( image_height==0 ) { pjpg_warn( "frame height is 0, expecting DNL" ); }
   if( (data_precision<2) || (data_precision>16) ) { pjpg_err( E_BADSOF, "frame precision out of range" ); goto coro_done; }
   if( !sof_lossless && (data_precision!=8) && (data_precision!=12) ) {
@@ -503,7 +538,11 @@ state=&&m84;return; m84:   Ss = coro2_c;
 state=&&m85;return; m85:   Se = coro2_c;
 state=&&m86;return; m86:   Ah = (byte(coro2_hl=coro2_c)>>4);
   Al = (byte(coro2_hl&0xF));
-  if( sof_lossless ) {
+  if( sof_ls ) {
+    pf( "  NEAR=%d, ILV=%d, point transform=%d\n", Ss, Se, Al );
+    if( Se>2 ) pjpg_warn( "JPEG-LS interleave mode above 2" );
+    if( Ah!=0 ) pjpg_warn( "JPEG-LS scan has a non-zero Ah" );
+  } else if( sof_lossless ) {
     pf( "  predictor=%d, point transform=%d\n", Ss, Al );
     if( sof_diff ) {
       if( Ss!=0 ) pjpg_warn( "differential lossless predictor selector is not 0" );
@@ -537,6 +576,7 @@ state=&&m88;return; m88: B=coro2_c;
   coro_done: state=0;
 }
 uint dnl_lines;
+uint f_dnl;
 uint exp_h, exp_v;
 byte combuf[256];
 uint comlen;
@@ -548,7 +588,7 @@ state=&&m90;return; m90: B=coro2_c;
   dnl_lines = ((A<<8)|B);
   pf( "Define Number of Lines: %u\n", dnl_lines );
   if( dnl_lines==0 ) pjpg_warn( "DNL declares 0 lines" );
-  if( image_height==0 ) image_height = dnl_lines;
+  if( image_height==0 ) { image_height = dnl_lines; f_dnl = 1; }
   coro_done: state=0;
 }
 void pa_EXP( void ) { if_e1( state!=0 ) goto *state;
@@ -574,6 +614,48 @@ state=&&m92;return; m92:     combuf[comlen] = coro2_c;
   }
   pf( "Comment (%u bytes): %s%s\n", comlen + l_tag, combuf, l_tag ? " ..." : "" );
   state=0;
+}
+void pa_LSE( void ) { if_e1( state!=0 ) goto *state;
+
+  if( l_tag<1 ) { pjpg_err( E_BADLEN, "LSE segment shorter than 1 byte" ); goto coro_done; }
+state=&&m93;return; m93:   lse_id = coro2_c;
+  if( lse_id==4 ) {
+    if( l_tag<1 ) { pjpg_warn( "LSE segment shorter than its parameters" ); goto coro_done; }
+state=&&m94;return; m94:     ls_wxy = coro2_c;
+    if( (ls_wxy<2) || (ls_wxy>4) || (l_tag<2*ls_wxy) ) { pjpg_warn( "LSE of id 4: its sizes are not 2 to 4 bytes wide" ); goto coro_done; }
+    ls_y = 0; ls_x = 0;
+    for( i=0; i<2*ls_wxy; i++ ) {
+state=&&m95;return; m95:       ls_v = coro2_c;
+      if( i<ls_wxy ) ls_y = (ls_y<<8) | ls_v;
+      else ls_x = (ls_x<<8) | ls_v;
+    }
+    pf( "JPEG-LS frame size: X=%u Y=%u\n", ls_x, ls_y );
+    if( (ls_x>(1u<<18)) || (ls_y>(1u<<28)) ) { pjpg_warn( "LSE of id 4: the frame size is out of range" ); goto coro_done; }
+    if( saw_SOF && sof_ls ) {
+      if( (image_height==0) && ls_y ) image_height = ls_y;
+      if( (image_width==0) && ls_x ) image_width = ls_x;
+    }
+    goto coro_done;
+  }
+  if( lse_id!=1 ) { pf( "JPEG-LS preset parameters, id %u: skipped\n", lse_id ); goto coro_done; }
+  if( l_tag<10 ) { pjpg_warn( "LSE segment shorter than its parameters" ); goto coro_done; }
+state=&&m96;return; m96: A=coro2_c;
+state=&&m97;return; m97: B=coro2_c;
+  ls_maxval = ((A<<8)|B);
+state=&&m98;return; m98: A=coro2_c;
+state=&&m99;return; m99: B=coro2_c;
+  ls_t1 = ((A<<8)|B);
+state=&&m100;return; m100: A=coro2_c;
+state=&&m101;return; m101: B=coro2_c;
+  ls_t2 = ((A<<8)|B);
+state=&&m102;return; m102: A=coro2_c;
+state=&&m103;return; m103: B=coro2_c;
+  ls_t3 = ((A<<8)|B);
+state=&&m104;return; m104: A=coro2_c;
+state=&&m105;return; m105: B=coro2_c;
+  ls_reset = ((A<<8)|B);
+  pf( "JPEG-LS preset parameters: MAXVAL=%u T1=%u T2=%u T3=%u RESET=%u\n", ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset );
+  coro_done: state=0;
 }
 
 };

@@ -4,7 +4,10 @@
 uint f_LE,pos,len;
 uint tagMark,ofs1st, n_entries,tagnum,format,d_elem,d_ofs,nextofs;
 uint thumbOfs,thumbLen,thumbTyp;
-qword ofsTagAt,lenTagAt;
+qword lenTagAt;        // where the thumbnail length tag's value field is
+qword thumbAt;         // where the thumbnail offset tag points, in the stream
+qword tiffAt;          // where the TIFF header it counts from starts
+uint f_exif_thumb;     // both are this segment's
 uint max_entries;
 uint f_thumbjpg;
 
@@ -14,7 +17,7 @@ void pa_APP1( void ) { CORO_START;
   // start and never cleared.  A second Exif APP1 with no thumbnail tags then
   // reported -- and acted on -- the first marker's thumbnail offset and length.
   thumbOfs = 0; thumbLen = 0; thumbTyp = 10;
-  ofsTagAt = 0; lenTagAt = 0;
+  lenTagAt = 0; thumbAt = 0; f_exif_thumb = 0;
 
   bzero( d );
 
@@ -37,7 +40,7 @@ void pa_APP1( void ) { CORO_START;
 
   if( (d[2]=='i') && (d[3]=='f') && (d[4]==0) && (d[5]==0) ) {
 
-    pos = 0; len = l_tag;
+    pos = 0; len = l_tag; tiffAt = tag_at();
 
     if( len<8 ) { pjpg_err( E_BADEXIF, "Exif block shorter than a TIFF header" ); CORO_EXIT; }
 
@@ -91,7 +94,7 @@ void pa_APP1( void ) { CORO_START;
         pf( "%04X/%04X: %04X %04X %04X %04X\n", pos,len, tagnum,format,d_elem,d_ofs );
         switch( tagnum ) {
         case 0x0103: thumbTyp = f_LE ? word(d_ofs) : d_ofs>>16; break;
-        case 0x0111: case 0x0201: thumbOfs = d_ofs; ofsTagAt = tag_at()-4; break;
+        case 0x0111: case 0x0201: thumbOfs = d_ofs; break;
         // Where this tag's 4-byte value field is, so a caller lifting the
         // thumbnail out can set the length to zero rather than leave an IFD
         // pointing at bytes that are no longer there.  coro2_get4E has just
@@ -111,6 +114,14 @@ void pa_APP1( void ) { CORO_START;
 
     pf( "thumbOfs=%X thumbLen=%X thumbTyp=%i; pos=%04X/%04X\n",  thumbOfs,thumbLen,thumbTyp, pos,len );
 
+    // For a caller lifting an image out of this segment: if it is the one the
+    // IFD points at, the IFD has to stop pointing at it.  Recorded whatever the
+    // tags say the thumbnail is or how long it is, because it is the caller that
+    // looks at the bytes.
+    if( (thumbLen>0) && (thumbOfs>0) && lenTagAt ) {
+      thumbAt = tiffAt + thumbOfs; f_exif_thumb = 1;
+    }
+
     // typ=6: jpeg; typ=1: uncompressed; others unknown?
     // thumbOfs+thumbLen would wrap 32 bits, so a huge offset with a small
     // length used to pass the bound it should have failed.
@@ -124,11 +135,6 @@ void pa_APP1( void ) { CORO_START;
       // to the next level instead of discarding it.  Type 1 is uncompressed
       // pixels and anything else is unknown; both are skipped as before.
       f_thumbjpg = (thumbTyp==6) ? sub_begin( "Exif thumbnail", thumbLen ) : 0;
-      // sub_begin has already filed the span, so the tag whose value has to be
-      // zeroed for the Exif to still make sense without a thumbnail goes on it.
-      if( (thumbTyp==6) && f_thumb_spans && n_thumbs && (n_thumbs <= uint(MAX_THUMBS)) )
-        thumbs[n_thumbs-1].fixup = lenTagAt;
-
       for( i=0; i<thumbLen; i++,pos++ ) {
         thumb_byte( coro2_get() );
       }

@@ -15,6 +15,7 @@ byte parsedtags[] = {
   M_APP5, M_APP6, M_APP7, M_APP8, M_APP9,
   M_APP10,M_APP11,M_APP12,M_APP13,M_APP14,
   M_APP15,
+  M_SOF55,M_LSE,
 0 };
 
 // Fatal parse errors.  A parser records one and exits; pjpg1.inc then ends the
@@ -58,9 +59,6 @@ template <typename T> T jmin( T a, T b ) { return a<b ? a : b; }
 
 //---------------------------------------------------------
 
-typedef short JBLOCK[64];
-typedef JBLOCK  *JBLOCKROW;
-
 struct JQUANT_TBL {
   word quantval[64];
   int sent_table; 
@@ -81,18 +79,7 @@ struct JHUFF_TBL {
 struct JHUFF_TREE {
   word l[256];
   word r[256];
-  word max_eobrun;
 };
-
-enum J_COLOR_SPACE {
-  JCS_UNKNOWN,
-  JCS_GRAYSCALE,
-  JCS_RGB,
-  JCS_YCbCr,
-  JCS_CMYK,
-  JCS_YCCK
-};
-
 
 struct jpeg_component_info {
 
@@ -109,24 +96,9 @@ struct jpeg_component_info {
   uint height_in_blocks;     // block rows covering the image
   uint blocks_total;         // width_in_blocks * height_in_blocks
 
-  int DCT_h_scaled_size;
-  int DCT_v_scaled_size;
-
-  uint downsampled_width;
-  uint downsampled_height;
-
-  int component_needed;
-
   int MCU_width;
   int MCU_height;
   int MCU_blocks;
-  int MCU_sample_width;
-  int last_col_width;
-  int last_row_height;
-
-  JQUANT_TBL quant_table;
-
-  void * dct_table;
 };
 
 //#include "HUF/huffman.inc"
@@ -135,30 +107,13 @@ struct cinfo {
 
   uint image_width;
   uint image_height;
+  uint dnl_hint;             // the height to take where a frame declares 0: what
+                             // the DNL after its first scan says, which a parser
+                             // going forward learns only once that scan is over.
+                             // Set by the frontend, not cleared by a parse
   int num_components;
 
-  J_COLOR_SPACE jpeg_color_space;
-  J_COLOR_SPACE out_color_space;
-
-  int do_block_smoothing;
-
-  uint output_width;
-  uint output_height;
-  int out_color_components;
-  int output_components;
-
-  int actual_number_of_colors;
-
-  uint output_scanline;
-
   int input_scan_number;
-  uint input_iMCU_row;
-
-  int output_scan_number;
-  uint output_iMCU_row;
-
-//  int (*coef_bits)[64];
-  int coef_bits[4][64];
 
   JQUANT_TBL quant_tbl[4];
 
@@ -188,18 +143,8 @@ struct cinfo {
   int saw_Adobe_marker;
   byte Adobe_transform;
 
-  int CCIR601_sampling;
-
   int max_h_samp_factor;
   int max_v_samp_factor;
-
-  int min_DCT_h_scaled_size;
-  int min_DCT_v_scaled_size;
-
-  uint total_iMCU_rows;
-
-  byte sample_range_limit0[ (255+1) ];
-  byte sample_range_limit[ 4*(255+1)+128 ];
 
   int comps_in_scan;
   jpeg_component_info* cur_comp_info[4];
@@ -213,33 +158,16 @@ struct cinfo {
 
   int Ss, Se, Ah, Al;
 
-  int unread_marker;
-
-  int has_multiple_scans;
   int eoi_reached;
-  int inheaders;
 
   int saw_SOI;
   int saw_SOF;
   int next_restart_num;
-  uint discarded_bytes;
-  uint bytes_read;
 
 //  huff_entropy_decoder huf;
 };
 
-const uint jpeg_zigzag_order[8][8] = {
-  {  0,  1,  5,  6, 14, 15, 27, 28 },
-  {  2,  4,  7, 13, 16, 26, 29, 42 },
-  {  3,  8, 12, 17, 25, 30, 41, 43 },
-  {  9, 11, 18, 24, 31, 40, 44, 53 },
-  { 10, 19, 23, 32, 39, 45, 52, 54 },
-  { 20, 22, 33, 38, 46, 51, 55, 60 },
-  { 21, 34, 37, 47, 50, 56, 59, 61 },
-  { 35, 36, 48, 49, 57, 58, 62, 63 }
-};
-
-const uint jpeg_natural_order[64+16] = {
+constexpr uint jpeg_natural_order[64+16] = {
   0,  1,  8, 16,  9,  2,  3, 10,
  17, 24, 32, 25, 18, 11,  4,  5,
  12, 19, 26, 33, 40, 48, 41, 34,

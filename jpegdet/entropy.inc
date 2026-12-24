@@ -18,7 +18,10 @@
 //    values are discarded -- except that a progressive refinement scan's
 //    bitstream shape depends on WHICH coefficients are already nonzero.  That
 //    one bit per coefficient is all this keeps: 8 bytes per block instead of
-//    the 128 a JBLOCK costs.  See nz_get/nz_set.
+//    the 128 a JBLOCK costs.  See nz_load/nz_store.
+//
+// Lossless scans, alternate restart intervals, the standard Huffman tables and
+// JPEG-LS (jls.inc) follow pjpg's version of this file.
 //=============================================================================
 
 enum { HUFF_LOOKAHEAD = 8 };
@@ -47,6 +50,8 @@ int  e_bits;
 uint e_marker;             // marker that ended the entropy segment (0 = none)
 uint e_eof;
 uint e_short;              // ran out of data inside the segment
+uint e_badcode;            // the data held something no encoder writes: a code no
+                           // table defines, or a run past the end of its band
 uint e_pad;                // consecutive MCUs decoded from padding, not data
 enum { E_PAD_LIMIT = 1<<20 };
 uint e_bytes;              // entropy bytes consumed, for reporting
@@ -111,7 +116,7 @@ int huff_decode_slow( d_tbl& t, int min_bits ) {
     l++;
     if( l>17 ) break;
   }
-  if( l>16 ) return 0;                 // corrupt: libjpeg fakes a zero
+  if( l>16 ) { e_badcode=1; return 0; }   // corrupt: libjpeg fakes a zero
   return t.pub->huffval[ code + t.valoffset[l] ];
 }
 
@@ -144,7 +149,16 @@ uint make_derived( uint isDC, uint tblno ) {
 
   if( tblno>=4 ) return 0;
   htbl = isDC ? &dc_huff_tbl_ptrs[tblno] : &ac_huff_tbl_ptrs[tblno];
-  if( htbl->sent_table==0 ) return 0;          // never defined by a DHT
+  if( htbl->sent_table==0 ) {
+    // Never defined by a DHT.  Motion JPEG frames leave the tables out and mean
+    // the ones of T.81 K.3, and libjpeg-turbo (std_huff_tables) reads them so.
+    if( tblno>=2 ) return 0;
+    const byte* q = jstd_huff( isDC, tblno );
+    htbl->bits[0] = 0;
+    for( l=1,p=0; l<=16; l++ ) p += (htbl->bits[l] = q[l-1]);
+    memcpy( htbl->huffval, q+16, size_t(p) );
+    htbl->sent_table = 1;
+  }
   t = &dtbl[isDC?0:1][tblno];
   t->pub = htbl;
 
@@ -186,11 +200,12 @@ uint make_derived( uint isDC, uint tblno ) {
   }
   // libjpeg's final check: a DC table may only carry symbols 0..15, since the
   // symbol IS the magnitude category.  Without this a corrupt table yields
-  // get_bits(200) and the bit counter leaves any sane range.
+  // get_bits(200) and the bit counter leaves any sane range.  A lossless
+  // frame's may have 16 too (T.81 H.1.2.2).
   if( isDC ) {
     int k, nsym = 0;
     for( l=1; l<=16; l++ ) nsym += htbl->bits[l];
-    for( k=0; k<nsym; k++ ) if( htbl->huffval[k] > 15 ) return 0;
+    for( k=0; k<nsym; k++ ) if( htbl->huffval[k] > (sof_lossless ? 16 : 15) ) return 0;
   }
 
   dtbl_ok[isDC?0:1][tblno] = 1;
@@ -272,9 +287,24 @@ uint dec_mcu_seq( void ) {
     for( k=1; k<64; k++ ) {
       s = huff_decode( *ac_cur[blkn] );
       r = s>>4; s &= 15;
-      if( s ) { k += r; (void)get_bits(s); }
+      if( s ) { k += r; (void)get_bits(s); if( k>63 ) e_badcode = 1; }
       else { if( r!=15 ) break; k += 15; }
     }
+    e_blocks++;
+  }
+  return 1;
+}
+
+// A lossless scan (T.81 annex H).  A data unit is one sample and all that is
+// coded of it is the difference from its prediction, by the DC procedure with
+// one more symbol, 16, which is 32768 and has no bits after it.  What the
+// predictions are does not change how anything is read, so they are not made.
+uint dec_mcu_ll( void ) {
+  uint blkn;
+  int  s;
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    s = huff_decode( *dc_cur[blkn] );
+    if( s && (s<16) ) (void)get_bits(s);
     e_blocks++;
   }
   return 1;
@@ -313,6 +343,7 @@ uint dec_mcu_ac_first( void ) {
     if( s ) {
       k += r;
       (void)get_bits(s);
+      if( k>int(Se) ) e_badcode = 1;
       if( (k>=0) && (k<64) ) nz_cur |= qword(1)<<k;   // now nonzero
     } else {
       if( r==15 ) { k += 15; }
@@ -362,6 +393,7 @@ uint dec_mcu_ac_refine( void ) {
       }
       // libjpeg lands an overrun on jpeg_natural_order[64..79], all of which
       // are 63; under this relabelling that is coefficient 63.
+      if( s && (k>int(Se)) ) e_badcode = 1;
       if( s ) nz_cur |= qword(1) << ((k>=0 && k<64) ? k : 63);
     }
   }
@@ -709,6 +741,9 @@ uint ar_mcu_ac_refine( void ) {
 // libjpeg's per_scan_setup, filling the MCU geometry pjpg's cinfo already has
 // fields for.
 
+// The side of a data unit: an 8x8 block, or a lossless frame's one sample.
+int du_side( void ) { return sof_lossless ? 1 : 8; }
+
 uint per_scan_setup( void ) {
   uint ci,mcublks;
   if( comps_in_scan==1 ) {
@@ -720,8 +755,8 @@ uint per_scan_setup( void ) {
     MCU_membership[0] = 0;
   } else {
     if( (comps_in_scan<=0) || (comps_in_scan>4) ) return 0;
-    MCUs_per_row     = jdiv_round_up( int(image_width),  max_h_samp_factor*8 );
-    MCU_rows_in_scan = jdiv_round_up( int(image_height), max_v_samp_factor*8 );
+    MCUs_per_row     = jdiv_round_up( int(image_width),  max_h_samp_factor*du_side() );
+    MCU_rows_in_scan = jdiv_round_up( int(image_height), max_v_samp_factor*du_side() );
     blocks_in_MCU = 0;
     for( ci=0; ci<uint(comps_in_scan); ci++ ) {
       jpeg_component_info& c = *cur_comp_info[ci];
@@ -744,11 +779,11 @@ uint setup_frame_blocks( void ) {
   if( (max_h_samp_factor<1) || (max_v_samp_factor<1) ) return 0;
   for( c=0; c<uint(num_components); c++ ) {
     comp_info[c].width_in_blocks  =
-      uint(jdiv_round_up( int(image_width) *comp_info[c].h_samp_factor, max_h_samp_factor*8 ));
+      uint(jdiv_round_up( int(image_width) *comp_info[c].h_samp_factor, max_h_samp_factor*du_side() ));
     comp_info[c].height_in_blocks =
-      uint(jdiv_round_up( int(image_height)*comp_info[c].v_samp_factor, max_v_samp_factor*8 ));
+      uint(jdiv_round_up( int(image_height)*comp_info[c].v_samp_factor, max_v_samp_factor*du_side() ));
     comp_info[c].blocks_total = comp_info[c].width_in_blocks * comp_info[c].height_in_blocks;
-    if( comp_info[c].blocks_total==0 ) return 0;
+    if( (comp_info[c].width_in_blocks==0) || (comp_info[c].height_in_blocks==0) ) return 0;
   }
   return 1;
 }
@@ -836,12 +871,28 @@ uint scan_decodable( void ) {
   uint i,c;
   if( saw_SOF==0 ) return 0;
   if( !setup_frame_blocks() ) return 0;
-  if( sof_lossless || sof_hier ) return 0;       // not DCT-coded
+  if( sof_hier || sof_diff ) return 0;           // a differential frame needs the one before it
   if( f_SOS==0 ) return 0;
   if( (comps_in_scan<1) || (comps_in_scan>4) ) return 0;
-  if( !scan_params_valid() ) return 0;
-  if( data_precision!=8 ) return 0;              // libjpeg's decoders are 8-bit
-  if( Se>63 ) return 0;
+  if( sof_ls ) {
+    // NEAR is Ss, checked by jl_params(); no point transform; interleave mode 0
+    // for a scan of one component, 1 (by line) or 2 (by sample) for more.
+    if( (Se>2) || Ah || Al || ((comps_in_scan>1) != (Se!=0)) || !jl_params() ) {
+      pjpg_warn( "invalid JPEG-LS scan parameters" ); n_nonconf++;
+      return 0;
+    }
+    if( (max_h_samp_factor!=1) || (max_v_samp_factor!=1) ) return 0;   // legal, not decoded
+  } else if( sof_lossless ) {
+    if( arith_code ) return 0;                   // legal, not decoded
+    if( (Ss<1) || (Ss>7) || Se || Ah || (int(Al)>=data_precision) ) {
+      pjpg_warn( "invalid lossless scan parameters" ); n_nonconf++;
+      return 0;
+    }
+  } else {
+    if( !scan_params_valid() ) return 0;
+    if( (data_precision!=8) && (data_precision!=12) ) return 0;
+    if( Se>63 ) return 0;
+  }
   for( i=0; i<uint(comps_in_scan); i++ ) {
     if( cur_comp_info[i]==0 ) return 0;          // header never resolved it
     c = cs_cmp[i];
@@ -854,9 +905,10 @@ uint scan_decodable( void ) {
 // Build the Huffman tables this scan needs.  0 if one was never defined.
 uint scan_tables_ready( void ) {
   uint i,c;
-  if( arith_code ) return 1;
+  if( arith_code || sof_ls ) return 1;
   for( i=0; i<uint(comps_in_scan); i++ ) {
     c = cs_cmp[i];
+    if( sof_lossless ) { if( !make_derived(1,uint(comp_info[c].dc_tbl_no)) ) return 0; continue; }
     if( progressive_mode ) {
       if( Ss==0 ) { if( Ah==0 ) if( !make_derived(1,uint(comp_info[c].dc_tbl_no)) ) return 0; }
       else        { if( !make_derived(0,uint(comp_info[c].ac_tbl_no)) ) return 0; }
@@ -879,12 +931,72 @@ void scan_bind_tables( void ) {
   }
 }
 
+// The intervals a scan's restart markers may follow when they do not follow the
+// DRI's.  libjpeg takes an interval given in MCU rows as each scan's own rows --
+// the count times that scan's MCUs in a row -- and writes a DRI before every
+// scan where that comes out different.  mozjpeg, when it has optimised a
+// progressive file's scans, writes only the first.  So: the DRI's interval
+// taken as rows of the frame's MCUs, or of any component's blocks, times this
+// scan's MCUs in a row.
+uint rix_c[5], rix_n;
+
+void rix_cands( void ) {
+  uint w[5], nw = 0, i, j;
+  qword r;
+  rix_n = 0;
+  w[nw++] = uint(jdiv_round_up( int(image_width), max_h_samp_factor*du_side() ));
+  for( i=0; (i<uint(num_components)) && (i<4); i++ ) w[nw++] = comp_info[i].width_in_blocks;
+  for( i=0; i<nw; i++ ) {
+    if( (w[i]==0) || (restart_interval % w[i]) ) continue;
+    r = qword(restart_interval / w[i]) * MCUs_per_row;
+    if( r>65535 ) r = 65535;
+    if( (r==0) || (r==qword(restart_interval)) ) continue;
+    for( j=0; (j<rix_n) && (rix_c[j]!=uint(r)); j++ ) {}
+    if( j<rix_n ) continue;
+    for( j=rix_n; (j>0) && (rix_c[j-1]>uint(r)); j-- ) rix_c[j] = rix_c[j-1];
+    rix_c[j] = uint(r); rix_n++;
+  }
+}
+
+// Whether only pad bits are left before a restart marker.
+uint rix_rst( void ) {
+  if( (e_bits<8) && !e_marker && !e_eof ) fill_bit_buffer( 0 );
+  return (e_bits<8) && ((e_marker & 0xF8)==M_RST0);
+}
+
+// Before MCU m, no restart having been seen yet in the scan: settle on a
+// shorter interval if one ends here at a restart marker, or, where the DRI's
+// ends, on a longer one if there is no marker here or an end-of-band run is
+// still going that ends where that one does.
+void rix_check( uint m ) {
+  uint i,r;
+  if( m==0 ) return;
+  if( restarts_to_go==0 ) {
+    r = rix_rst();
+    for( i=0; i<rix_n; i++ ) {
+      if( (rix_c[i]>m) && (!r || (EOBRUN==rix_c[i]-m)) ) {
+        restart_interval = rix_c[i]; restarts_to_go = rix_c[i]-m; break;
+      }
+    }
+    rix_n = 0;
+    return;
+  }
+  for( i=0; (i<rix_n) && (rix_c[i]<=m); i++ ) {
+    if( (rix_c[i]==m) && (EOBRUN==0) && rix_rst() ) {
+      restart_interval = m; restarts_to_go = 0; rix_n = 0; return;
+    }
+  }
+}
+
 // Decode the entropy-coded segment that follows the SOS just parsed.
 // Returns the marker that ended it, or 0 at end of input.
 uint decode_scan( void ) {
   uint row,col,i,mcu_ok;
 
+  if( sof_ls ) return decode_scan_ls();
+
   bits_init();
+  e_badcode = 0;
   e_bytes = 0; e_blocks = 0; e_mcus = 0; n_rst_seen = 0; e_resync = 0;
   // ar_dead is a verdict on ONE scan, and it was only ever cleared by
   // arith_reset_coder() -- which decode_scan calls on the arithmetic branch
@@ -916,6 +1028,16 @@ uint decode_scan( void ) {
   if( !arith_code ) scan_bind_tables();
   else { arith_reset_stats(); arith_reset_coder(); }
 
+  // A lossless scan restarts its predictions with each interval, which has to be
+  // whole rows for that to mean anything (T.81 H.1.1, and libjpeg-turbo).
+  if( sof_lossless && restart_interval && (restart_interval % MCUs_per_row) ) {
+    pjpg_warn( "lossless restart interval is not a multiple of the MCU row" );
+    n_scan_bad++;
+    e_scan_ok=0; return next_marker_now();
+  }
+  rix_n = 0;
+  if( restart_interval && !arith_code && !sof_lossless ) rix_cands();
+
   // A refinement scan needs to know which coefficients earlier scans made
   // nonzero; allocate that the first time a progressive frame needs it.
   if( progressive_mode && (nz_on==0) ) {
@@ -927,6 +1049,7 @@ uint decode_scan( void ) {
     for( col=0; col<MCUs_per_row; col++ ) {
 
       if( restart_interval ) {
+        if( rix_n && (n_rst_seen==0) ) rix_check( row*MCUs_per_row + col );
         if( restarts_to_go==0 ) {
           if( !process_restart() ) {
             pjpg_warn( "entropy data ended before all MCUs were decoded" );
@@ -939,7 +1062,9 @@ uint decode_scan( void ) {
 
       nz_pos = row*MCUs_per_row + col;    // only meaningful when non-interleaved
 
-      if( arith_code ) {
+      if( sof_lossless ) {
+        mcu_ok = dec_mcu_ll();
+      } else if( arith_code ) {
         if( progressive_mode==0 )   mcu_ok = ar_mcu_seq();
         else if( Ss==0 )            mcu_ok = (Ah==0) ? ar_mcu_dc_first() : ar_mcu_dc_refine();
         else                        mcu_ok = (Ah==0) ? ar_mcu_ac_first() : ar_mcu_ac_refine();
@@ -968,8 +1093,13 @@ uint decode_scan( void ) {
       // data can reach it, low enough that one that does not costs a few
       // milliseconds.  restarts_to_go is left alone; process_restart() clears
       // e_short, so real data resuming at an RSTn resets the count with it.
-      if( e_short ) {
-        if( ++e_pad > E_PAD_LIMIT ) { e_scan_ok=0; goto done; }
+      //
+      // An arithmetic coder past its last byte is not short of data: it reads
+      // zeroes, and the encoder counted on that when it dropped them.  But it
+      // reads nothing either, so it needs the same ceiling.  Four times as high,
+      // because a blank image really does code a great many blocks in few bits.
+      if( e_short || (arith_code && e_marker) ) {
+        if( ++e_pad > (arith_code ? uint(E_PAD_LIMIT)*4 : uint(E_PAD_LIMIT)) ) { e_scan_ok=0; goto done; }
       } else e_pad = 0;
     }
   }
@@ -977,13 +1107,14 @@ uint decode_scan( void ) {
 done:
   if( e_short )  { pjpg_warn( "entropy data ran out before the scan was complete" ); e_scan_ok = 0; }
   if( ar_dead )  { pjpg_warn( "bad arithmetic code in the scan" ); e_scan_ok = 0; }
+  if( e_badcode ){ pjpg_warn( "bad Huffman code in the scan" ); e_scan_ok = 0; }
 
   n_scan_dec++;
   if( e_scan_ok==0 ) n_scan_bad++;
   pf( "  scan %u: %s%s, %u MCUs, %u blocks, %u entropy bytes",
       n_scan_dec,
       arith_code ? "arithmetic" : "Huffman",
-      progressive_mode ? ((Ss==0) ? ((Ah==0)?" progressive DC":" progressive DC refine")
+      sof_lossless ? " lossless" : progressive_mode ? ((Ss==0) ? ((Ah==0)?" progressive DC":" progressive DC refine")
                                   : ((Ah==0)?" progressive AC":" progressive AC refine"))
                        : " sequential",
       e_mcus, e_blocks, e_bytes );
@@ -993,3 +1124,5 @@ done:
 
   return next_marker_now();
 }
+
+#include "jls.inc"

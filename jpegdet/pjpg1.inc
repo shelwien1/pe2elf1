@@ -142,7 +142,7 @@ struct pjpg : Coroutine, pjpg0 {
   // C0..CF are frame headers apart from DHT (C4), JPG (C8) and DAC (CC); DHP
   // shares the SOF syntax and starts a hierarchical frame too.
   uint is_frame_marker( uint m ) {
-    if( m==M_DHP ) return 1;
+    if( (m==M_DHP) || (m==M_SOF55) ) return 1;
     if( (m<M_SOF0) || (m>M_SOF15) ) return 0;
     if( (m==M_DHT) || (m==M_JPG) || (m==M_DAC) ) return 0;
     return 1;
@@ -161,7 +161,12 @@ struct pjpg : Coroutine, pjpg0 {
     saw_Adobe_marker = 0;
     progressive_mode = 0;
     arith_code = 0;
+    // The conditioning a DAC segment would change goes back to T.81's defaults
+    // (F.1.4.4.1.4, F.1.4.4.2.1), as libjpeg's get_soi does.  Most arithmetic
+    // files carry no DAC at all, so without this they decode against zeroes.
+    for( k=0; k<uint(DIM(arith_dc_L)); k++ ) { arith_dc_L[k] = 0; arith_dc_U[k] = 1; arith_ac_K[k] = 5; }
     restart_interval = 0;
+    ls_maxval = ls_t1 = ls_t2 = ls_t3 = ls_reset = 0;
     eoi_reached = 0;
     input_scan_number = 0;
     n_frame = 0; f_hier_seen = 0;
@@ -180,6 +185,8 @@ struct pjpg : Coroutine, pjpg0 {
   void do_process( void ) {
     uint c,r,lo,hi,pending,was_sos,was_sof,this_tag;
     uint f_expect_marker;
+    uint from_scan;      // the marker is the one that ended a scan's data
+    uint ri0;
 
     init_lentag();
     pjpg0_init();
@@ -187,6 +194,7 @@ struct pjpg : Coroutine, pjpg0 {
 
     tag_id=0; l_tag=0; pending=0; f_expect_marker=0;
     n_restart=0; n_scan=0; n_scan_dec=0; n_scan_bad=0; n_soi=0;
+    e_scan_ok=1; jl_low=0;
     nz_free();
     coro2_init();
 
@@ -199,7 +207,8 @@ struct pjpg : Coroutine, pjpg0 {
 
       // The entropy decoder consumes the marker that ends a scan, so take that
       // one rather than scanning for the next FF.
-      if( pending ) { c = pending; pending = 0; goto have_marker; }
+      from_scan = 0;
+      if( pending ) { c = pending; pending = 0; from_scan = 1; goto have_marker; }
 
       // --- find the next marker prefix -------------------------------------
       // f_expect_marker is set once a segment has been fully consumed: the very
@@ -238,12 +247,21 @@ struct pjpg : Coroutine, pjpg0 {
       // for extensions that were never defined.  Between segments a conforming
       // stream carries none of them, and libjpeg gives up on whichever it meets
       // ("Unsupported marker type 0x..", or for C8 "Unsupported JPEG process:
-      // SOF type 0xc8").  TEM (01) is legal and handled just below.
-      if( ((c>=0x02) && (c<=0xBF)) || (c==M_JPG) || ((c>=M_JPG0) && (c<=M_JPG13)) ) n_nonconf++;
+      // SOF type 0xc8").  TEM (01) is legal and handled just below.  JPEG-LS took
+      // two of the JPGn codes, F7 and F8, and those are parsed.
+      if( ((c>=0x02) && (c<=0xBF)) || (c==M_JPG) ||
+          ((c>=M_JPG0) && (c<=M_JPG13) && (c!=M_SOF55) && (c!=M_LSE)) ) n_nonconf++;
 
       if( c==M_TEM ) continue;            // TEM has no payload
       if( c==M_SOI ) {
         if( saw_SOI && !eoi_reached ) {
+          // FF D8 inside a damaged scan is two bytes of the damage, not an
+          // image: every image's SOI has the FF of another marker after it.
+          // Only of interest to a caller that will take a damaged scan at all.
+          if( f_stray_soi && from_scan && !e_scan_ok && soi_stray() ) {
+            pjpg_warn( "SOI inside a scan's data" );
+            continue;
+          }
           pjpg_warn( "second SOI before the previous image ended" );
           // Leave before image_reset(), so what the first image established --
           // its frame, its scans, its errors -- is still there to be read.  The
@@ -312,6 +330,8 @@ struct pjpg : Coroutine, pjpg0 {
         tag_id = 0;
       }
 
+      if( f_segs && (((this_tag>=M_APP0) && (this_tag<=M_APP15)) || (this_tag==M_COM)) ) seg_add( this_tag );
+
       // Whatever the parser did not consume -- trailing bytes, or the whole
       // payload of a marker we do not parse -- is skipped in bulk.
       if( l_tag>0 ) {
@@ -349,10 +369,16 @@ struct pjpg : Coroutine, pjpg0 {
 
       if( was_sos && f_SOS && f_entropy ) {
         if( scan_decodable() ) {
+          // The scan may have been written with another interval than the DRI's
+          // (rix_check() in entropy.inc); the next one starts from the DRI again.
+          ri0 = restart_interval;
           pending = decode_scan();
+          restart_interval = ri0;
           if( pending==0 ) goto at_eof;
         } else if( arith_code && sof_lossless ) {
           pjpg_warn( "lossless arithmetic scan, entropy data not decoded" );
+        } else if( sof_ls ) {
+          pjpg_warn( "JPEG-LS scan, entropy data not decoded" );
         } else if( sof_lossless ) {
           pjpg_warn( "lossless scan, entropy data not decoded" );
         }
@@ -388,8 +414,12 @@ struct pjpg : Coroutine, pjpg0 {
     }
 
     // do_process must never return -- the frontend's stack frame is gone.
-    while(1) yield( this, err_code ? PJPG_ERR : PJPG_QUIT );
+    while(1) yield( this, fatal_code ? PJPG_ERR : PJPG_QUIT );
   }
+
+  // Whether the SOI just read is followed by anything but the FF of another
+  // marker.  Peeks at the next input byte, asking for more input if it has to.
+  uint soi_stray( void ) { return inp_fill() && (*pin[0].ptr!=0xFF); }
 
 };
 
@@ -410,32 +440,12 @@ struct pjpg : Coroutine, pjpg0 {
 
 uint pjpg0::sub_begin( const char* what, uint nbytes ) {
 
-  // Record the span before the depth check, not after: a caller that means to
-  // lift the thumbnail out wants to know it is there whether or not this parser
-  // has a level left to look inside it with.  ok stays 0 until something has
-  // actually read it as a JPEG -- either sub_end below, or the caller itself.
-  if( f_thumb_spans ) {
-    if( n_thumbs >= uint(MAX_THUMBS) ) f_thumbs_lost = 1;
-    else {
-      thumb_span& t = thumbs[n_thumbs];
-      t.pos     = tag_at();              // the next byte the caller will read
-      t.len     = nbytes;
-      t.seg     = seg_pos;
-      t.seg_end = seg_pos + 4 + seg_payload;
-      t.fixup   = 0;
-      t.carrier = tag_id;
-      t.ok      = 0;
-      n_thumbs++;
-    }
-  }
-
   if( sub==0 ) { pjpg_warn( "thumbnail nesting limit reached, not parsing it" ); return 0; }
   n_thumb++;
   pf( ">>> %s: %u bytes, parsing as JPEG at level %u\n", what, nbytes, level+1 );
   sub->coro_init();
   sub->level = level+1;
   sub->stream_base = 0;                  // this level counts inside the thumbnail
-  sub->f_thumb_spans = f_thumb_spans;    // and records its own, if we record ours
   sub_active = 1;
   sub_n = 0;
   return 1;
@@ -471,12 +481,6 @@ void pjpg0::sub_end( void ) {
   // all is a malformed Exif block, not just an empty parse.
   if( sub->saw_SOI==0 )  pjpg_warn( "thumbnail is declared as JPEG but has no SOI marker" );
   else if( sub->err_code ) pjpg_warn( "embedded thumbnail did not parse cleanly" );
-
-  // This level has now read the thumbnail as a JPEG, so it can say whether it
-  // stands up on its own -- which is what decides whether it can be lifted out
-  // and still open.
-  if( f_thumb_spans && n_thumbs && (n_thumbs <= uint(MAX_THUMBS)) )
-    thumbs[n_thumbs-1].ok = sub->saw_SOI && sub->eoi_reached && (sub->err_code==0);
 
   pf( "<<< end of thumbnail (level %u)\n", level+1 );
 }

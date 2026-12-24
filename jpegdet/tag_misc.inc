@@ -2,6 +2,7 @@
 // DNL, EXP, COM -- small segments with no state of their own.
 
 uint dnl_lines;
+uint f_dnl;       // a DNL supplied the height of a frame that declared 0
 uint exp_h, exp_v;
 byte combuf[256];
 uint comlen;
@@ -15,7 +16,7 @@ void pa_DNL( void ) { CORO_START;
   pf( "Define Number of Lines: %u\n", dnl_lines );
 
   if( dnl_lines==0 ) pjpg_warn( "DNL declares 0 lines" );
-  if( image_height==0 ) image_height = dnl_lines;
+  if( image_height==0 ) { image_height = dnl_lines; f_dnl = 1; }
 
   coro_done: CORO_END;
 }

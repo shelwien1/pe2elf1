@@ -16,9 +16,12 @@
        #include "coro3_setjmp_x64.h"
     #endif
 //    #include "coro3_setjmp_x64b.h"
-  #else
+  #elif defined(__i386__)
     #include "coro3_setjmp_x32.h"
-//    #include "coro3_setjmp_x32b.h"
+  #else
+    // (any other target: the compiler's __builtin_setjmp, as GCC's x86-64
+    // build)
+    #include "coro3_setjmp_x64.h"
   #endif
 #else 
   #ifndef CORO_NOASM
@@ -78,7 +81,7 @@ struct Coroutine {
   typedef void (Coroutine::*t_do_process)( void );
   t_do_process p_do_process;
 
-  enum{ STKPAD=4096*16+24 }; // coroutine stack size
+  enum{ STKPAD=4096*64+24 }; // coroutine stack size
   enum{ STKPAD0=1<<18 }; // stack padding from frontend to coroutine
 
   ALIGN(8) byte stk[STKPAD];

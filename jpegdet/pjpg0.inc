@@ -34,27 +34,38 @@ struct pjpg0 : cinfo {
   uint  sub_active;
   uint  n_thumb;
 
-  // Where each thumbnail sits, for a caller that wants to lift it out.  All
-  // offsets are in this parser's own input, so level 0 reports them in the
-  // stream and a nested level reports them inside the thumbnail it is parsing
-  // -- which composes, because that thumbnail's own position is in the record
-  // one level up.
-  //
-  // Only recorded when f_thumb_spans is set, and only for a thumbnail that
-  // parsed as a JPEG: one that hit the depth limit was never checked, so
-  // nothing here vouches for it.
-  struct thumb_span {
-    qword pos, len;      // the thumbnail's bytes
-    qword seg, seg_end;  // the segment carrying it: its FF, and one past its end
-    qword fixup;         // the Exif thumbnail-length tag's value field, else 0
-    uint  carrier;       // M_APP0 (JFXX) or M_APP1 (Exif)
-    uint  ok;            // it parsed cleanly, so it can stand on its own
+  // Every APPn and COM segment, for a caller that wants the images inside them.
+  // Which segments can carry one is not a short list -- Exif and JFXX, but also
+  // Photoshop's 8BIM resources, FlashPix streams, JUMBF boxes, XMP text and any
+  // number of private MakerNotes -- so what is recorded is where the payloads
+  // are, and looking inside them is the caller's.  Offsets are in this parser's
+  // own input.  Only kept when f_segs is set; the list is malloc'd, survives the
+  // parse, and is freed by the next one unless the caller has taken it.
+  struct seg_rec {
+    qword pos;       // the segment's FF
+    qword th_pos;    // an Exif block's: where its thumbnail offset tag points
+    qword th_fix;    //   and the value field of its thumbnail length tag; else 0
+    uint  th_len;    //   and what that says
+    uint  len;       // payload bytes, which start at pos+4
+    uint  marker;
   };
-  enum { MAX_THUMBS = 8 };
-  thumb_span thumbs[MAX_THUMBS];
-  uint n_thumbs;
-  uint f_thumb_spans;
-  uint f_thumbs_lost;    // more than MAX_THUMBS: the list is no longer complete
+  seg_rec* segs;     // must be 0 before the first parse
+  uint  n_segs, segs_cap;
+  uint  f_segs;
+  uint  f_segs_lost;     // out of memory: the list is not complete
+
+  void seg_add( uint m ) {
+    seg_rec* q;
+    if( n_segs>=segs_cap ) {
+      q = (seg_rec*)realloc( segs, size_t(segs_cap+16)*2*sizeof(seg_rec) );
+      if( q==0 ) { f_segs_lost = 1; return; }
+      segs = q; segs_cap = (segs_cap+16)*2;
+    }
+    q = &segs[n_segs++];
+    q->pos = seg_pos; q->len = seg_payload; q->marker = m;
+    q->th_pos = 0; q->th_fix = 0; q->th_len = 0;
+    if( (m==M_APP1) && f_exif_thumb ) { q->th_pos = thumbAt; q->th_fix = lenTagAt; q->th_len = thumbLen; }
+  }
 
   // Thumbnail bytes arrive one at a time, because that is how a marker parser
   // is fed, but handing them over one at a time would cost a coroutine switch
@@ -85,7 +96,7 @@ struct pjpg0 : cinfo {
 
   // Hooks for a caller that parses to locate rather than to report -- jpegdet
   // runs this parser speculatively at every candidate offset in a byte stream.
-  // All three default to 0, which is exactly pjpg's own behaviour, and none of
+  // All of them default to 0, which is exactly pjpg's own behaviour, and none of
   // them is touched by pjpg0_init(): the frontend sets them once, before the
   // parse, the way it sets level and sub.
   uint f_quiet;        // swallow every pf() line
@@ -103,10 +114,14 @@ struct pjpg0 : cinfo {
                        // so the next SOI is the only honest boundary, and
                        // stopping there is what lets both images be recovered
                        // instead of one file holding the two of them
+  uint f_stray_soi;    // an SOI that a damaged scan's data ran into, with no
+                       // marker after it, is part of the damage
 
   // Error state.  A parser that detects a malformed field records it here and
-  // exits via CORO_EXIT; the outer loop in pjpg1.inc then yields PJPG_ERR.
+  // exits via CORO_EXIT; the outer loop in pjpg1.inc then yields PJPG_ERR if
+  // any of them stops a decoder (fatal_code).
   uint  err_code;
+  uint  fatal_code;    // the first error that stops a decoder, else 0
   const char* err_msg;
   uint  n_err;
   uint  n_warn;
@@ -121,18 +136,28 @@ struct pjpg0 : cinfo {
   // pa_SOF() runs.  They are members rather than parameters so that a resumed
   // parser never depends on its arguments being re-supplied.
   uint sof_prog, sof_arith, sof_lossless, sof_diff, sof_hier;
+  // A JPEG-LS frame (SOF55, T.87).  sof_lossless is set with it, since what
+  // that decides -- a data unit is a sample, there is no quantisation -- holds
+  // for both; its scans are jls.inc's.
+  uint sof_ls;
+  // JPEG-LS: the last LSE's preset parameters (0 means the default, and SOI
+  // clears them), and what pa_LSE needs across its reads.
+  uint ls_maxval, ls_t1, ls_t2, ls_t3, ls_reset, lse_id;
+  uint ls_wxy, ls_x, ls_y, ls_v;
 
   void pjpg0_init( void ) {
     bzero(c_tag);
-    err_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
-    sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = 0;
+    err_code = 0; fatal_code = 0; err_msg = 0; n_err = 0; n_warn = 0; n_nonconf = 0;
+    sof_prog = sof_arith = sof_lossless = sof_diff = sof_hier = sof_ls = 0;
     // A parser object is reused across parses by jpegdet, so nothing may
     // survive into the next one.  sub_active in particular: a parse abandoned
     // inside a thumbnail would otherwise leave it set, and the next parse's
     // thumb_byte() would feed a sub-parser that was never sub_begin()'d.
     sub_active = 0; sub_n = 0; n_thumb = 0;
-    n_thumbs = 0; f_thumbs_lost = 0;
+    n_segs = 0; f_segs_lost = 0;
     seg_pos = 0; seg_payload = 0;
+    f_exif_thumb = 0; thumbAt = 0; lenTagAt = 0;
+    f_dnl = 0;
   }
 
   void coro2_init( void ) {
@@ -147,10 +172,12 @@ struct pjpg0 : cinfo {
   // A malformed field.  The segment's declared length still tells us where the
   // next marker starts, so parsing continues from there -- we abandon only this
   // segment, and report every problem in the file rather than the first.  The
-  // run still ends with a PJPG_ERR yield and a non-zero exit status.
+  // run still ends with a PJPG_ERR yield and a non-zero exit status, unless
+  // none of them stops a decoder (fatal_for_decoding()).
   void pjpg_err( uint code, const char* msg ) {
     n_err++;
     if( err_code==0 ) { err_code=code; err_msg=msg; }
+    if( (fatal_code==0) && (code!=E_BADEXIF) ) fatal_code=code;
     pf( "ERROR [tag %02X]: %s\n", tag_id, msg );
   }
 
@@ -158,8 +185,10 @@ struct pjpg0 : cinfo {
   // is not: it sits inside an APP1 payload that every decoder skips whole, so
   // the image decodes regardless of what the TIFF structure inside it says.
   // pjpg reports it because describing the file is its job; a detector deciding
-  // whether these bytes are a usable image must not hold it against them.
-  uint fatal_for_decoding( void ) { return err_code && (err_code!=E_BADEXIF); }
+  // whether these bytes are a usable image must not hold it against them, nor
+  // let one hide a real error behind it, which asking about the first error
+  // alone did.
+  uint fatal_for_decoding( void ) { return fatal_code; }
 
   // Marker signatures are arbitrary file bytes; never send them to a terminal raw.
   byte pr( uint c ) { return ((c>=0x20) && (c<=0x7E)) ? byte(c) : byte('.'); }
@@ -230,8 +259,17 @@ struct pjpg0 : cinfo {
       sof_diff     = !sof_hier && ((tag_id&4)!=0);
       sof_prog     = !sof_hier && ((tag_id&3)==2);
       sof_lossless = !sof_hier && ((tag_id&3)==3);
+      sof_ls       = 0;
       pa_SOF();
       break;
+
+    // JPEG-LS: its frame header, which has SOF's syntax, and its parameters.
+    case M_SOF55:
+      sof_hier = sof_arith = sof_diff = sof_prog = 0;
+      sof_lossless = sof_ls = 1;
+      pa_SOF();
+      break;
+    case M_LSE: pa_LSE(); break;
     }
 
     c_tag[byte(tag_id)] += (state==0);
@@ -239,6 +277,7 @@ struct pjpg0 : cinfo {
 
   const char* sof_name( void ) {
     if( sof_hier ) return "Define Hierarchical Progression";
+    if( sof_ls )       return "JPEG-LS frame";
     if( sof_lossless ) return sof_diff ? "Differential lossless frame" : "Lossless frame";
     if( sof_prog )     return sof_diff ? "Differential progressive frame" : "Progressive frame";
     return sof_diff ? "Differential sequential frame" : "Sequential frame";
@@ -254,5 +293,6 @@ struct pjpg0 : cinfo {
   #include "tag_SOS.inc"
   #include "tag_DRI.inc"
   #include "tag_misc.inc"
+  #include "tag_LSE.inc"
 
 };
