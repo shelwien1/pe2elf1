@@ -97,8 +97,18 @@ typedef struct {
 } Lane;
 // 8- and 16-bit values are stored one by one and loaded by words
 typedef union { short s[16*KP]; int i[16*KP2]; int4 v[2*KP]; } Inputs;
-typedef union { char c[H]; int2 v[H/8]; } State;           // -128..127
+typedef union { char c[H]; int2 v[H/8]; int4 v4[H/16]; } State;   // -128..127
 typedef union { short s[E]; int4 v[E/8]; } Code;
+// W8 (every weight of the network's products in a byte): the code by bytes,
+// its low bytes (0..255) then its high ones (0 or -1)
+typedef union { uchar c[2*E]; int4 v[E/8]; } CodeB;
+#ifdef W8
+#define YB8(r, y) { lyb.c[r] = (uchar)(y); lyb.c[E+(r)] = (uchar)((y)>>8); }
+#define VY &lyb
+#else
+#define YB8(r, y)
+#define VY &ly
+#endif
 typedef union { uchar c[16*8]; uint i[16*2]; } Conf;
 // the matches: one work-item keeps them, in local memory (they cost every
 // work-item registers otherwise)
@@ -126,6 +136,16 @@ inline int hdot8(int z, int4 w, int2 h) {
 inline int hdot4(int a, int b, int h) { return (short)a*(char)h+(a>>16)*(char)(h>>8)+(short)b*(char)(h>>16)+(b>>16)*(h>>24); }
 inline int hdot8(int z, int4 w, int2 h) { return z+hdot4(w.x, w.y, h.x)+hdot4(w.z, w.w, h.y); }
 #endif
+// products of four bytes: signed with signed (ss) or with unsigned (su)
+#ifdef ASM
+inline int dp4ss(int z, int a, int b) { ASM("dp4a.s32.s32 %0, %1, %2, %3;" : "=r"(z) : "r"(a), "r"(b), "r"(z)); return z; }
+inline int dp4su(int z, int a, int b) { ASM("dp4a.s32.u32 %0, %1, %2, %3;" : "=r"(z) : "r"(a), "r"(b), "r"(z)); return z; }
+#else
+inline int dp4ss(int z, int a, int b) { return z+(char)a*(char)b+(char)(a>>8)*(char)(b>>8)+(char)(a>>16)*(char)(b>>16)+(a>>24)*(b>>24); }
+inline int dp4su(int z, int a, int b) { return z+(char)a*(int)(b&255)+(char)(a>>8)*(int)((b>>8)&255)+(char)(a>>16)*(int)((b>>16)&255)+(a>>24)*(int)((uint)b>>24); }
+#endif
+// z plus the products of 16 weights of a byte with 16 values of the state
+inline int hdot16(int z, int4 w, int4 h) { return dp4ss(dp4ss(dp4ss(dp4ss(z, w.x, h.x), w.y, h.y), w.z, h.z), w.w, h.w); }
 // 16 and 8 bytes of memory that the kernel does not write.  Of a plain vector
 // load LLVM makes one of each part when the parts are used one by one, and a
 // load costs an SM's 16 load/store units two clocks whatever its width
@@ -186,6 +206,17 @@ inline int dot16(int4 x, int4 u, int4 v, int4 w) {         // of x, u with v, w
 }
 // the network's part of a node's logit: its weights by bytes, as the first
 // layer's (wpair)
+#ifdef W8
+inline int vdot(__global const int4* NV, __global const i64* NC, int mv, __local const CodeB* yb, int id) {
+  int l = 0, h = 0;
+  EACH2(a, E/16) {
+    const int4 w = ld4(NV+id*(E/16)+a), x = yb->v[a], y = yb->v[E/16+a];
+    l = dp4su(dp4su(dp4su(dp4su(l, w.x, x.x), w.y, x.y), w.z, x.z), w.w, x.w);
+    h = dp4ss(dp4ss(dp4ss(dp4ss(h, w.x, y.x), w.y, y.y), w.z, y.z), w.w, y.w);
+  }
+  return (int)(((i64)mv*(l+h*256)+NC[id])>>NETF);
+}
+#else
 inline int vdot(__global const int4* NV, __global const i64* NC, int mv, __local const Code* ly, int id) {
   int l = 0, h = 0;
   EACH2(a, E/8) {
@@ -195,6 +226,7 @@ inline int vdot(__global const int4* NV, __global const i64* NC, int mv, __local
   }
   return (int)(((i64)mv*(int)((uint)l+((uint)h<<8))+NC[id])>>NETF);
 }
+#endif
 
 #ifdef PROF
 // GSTT2_CL_PROF: NVIDIA's clock as work-item 0 sees it, by phase.  A phase
@@ -219,6 +251,9 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   __local Inputs lx;                    // by node, the first layer's inputs
   __local State lh, lrh;
   __local Code ly;
+#ifdef W8
+  __local CodeB lyb;
+#endif
   __local Conf lcf;
   __local int lps[BLKS*16], lpr[16], lsb[16], lzn[16], lzs[2*H], lsum[2*H], lg[1];
   __local short lo2[16*8], lz[H];
@@ -257,7 +292,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
     x1 = st.x1; x2 = st.x2; xc = st.x; sp = st.sp; lg[0] = st.g;
   }
   TASKS(q, H, 0) lh.c[q] = LS[b].h[q];
-  TASKS(q, E, 0) ly.s[q] = LS[b].y[q];
+  TASKS(q, E, 0) { const short y = LS[b].y[q]; ly.s[q] = y; YB8(q, y); }
   TASKS(q, 2*H, 0) lzs[q] = LS[b].zs[q];
   TASKS(q, 16*KP2, 0) lx.i[q] = q%KP2==K+MAXM/2 ? 77 : 0;
   uint hh[PC], ru[PC];
@@ -392,13 +427,23 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       if( P.net && hf ) TASKS(q, 2*H, 0) {
         const int g = q>=H;
         int s = 0;
+#ifdef W8
+        EACH(j, H/16) s = hdot16(s, ld4(NH+(g*(H/16)+j)*H+q-g*H), lh.v4[j]);
+#else
         EACH(j, H/8) s = hdot8(s, ld4(NH+(g*(H/8)+j)*H+q-g*H), lh.v[j]);
+#endif
         lzs[q] = s;
       }
       if( P.net && !hf && t ) TASKS(q, 2*H, 0) {
+#ifdef W8
+        const int g = q>=H, r = q-g*H, a = g*(H/32);
+        int s = 0;
+        EACH(j, H/32) s = hdot16(s, ld4(NH+(2*(H/16)+a+j)*H+r), lrh.v4[a+j]);
+#else
         const int g = q>=H, r = q-g*H, a = g*(H/16);
         int s = 0;
         EACH(j, H/16) s = hdot8(s, ld4(NH+(2*(H/8)+a+j)*H+r), lrh.v[a+j]);
+#endif
         lsum[q] = s;
       }
       if( hf ) LOC;                                        // the inputs of the first half have been read
@@ -471,7 +516,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       }
       if( P.net && hf ) TASKS(nd, 16, 96) if( nd ) {
         const int id = TID[treenode(c0, nd, depth(nd))];
-        lzn[nd] = id>=0 ? vdot(NV, NC, P.mv, &ly, id) : 0;
+        lzn[nd] = id>=0 ? vdot(NV, NC, P.mv, VY, id) : 0;
       }
       EACH(p, PD) if( dn[p] ) {
         __local const int4* x = lx.v+dn[p]*(KP/8)+dp[p]*2;
@@ -508,14 +553,18 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         // the network's output, then its part of the nodes
         if( t ) TASKS(r, E+1, 32) {
           int s = 0;
+#ifdef W8
+          EACH(j, H/16) s = hdot16(s, ld4(NO+j*(E+1)+r), lh.v4[j]);
+#else
           EACH(j, H/8) s = hdot8(s, ld4(NO+j*(E+1)+r), lh.v[j]);
-          if( r<E ) ly.s[r] = (short)clamp(((i64)P.mo*s+(1<<(NETF-1)))>>NETF, (i64)-256, (i64)255);
+#endif
+          if( r<E ) { const short y = (short)clamp(((i64)P.mo*s+(1<<(NETF-1)))>>NETF, (i64)-256, (i64)255); ly.s[r] = y; YB8(r, y); }
           else lg[0] = (int)clamp(((i64)P.mg*s+P.gb)>>NETF, (i64)-255, (i64)1023);
         }
         LOC;
         TASKS(nd, 16, 0) if( nd ) {
           const int id = TID[treenode(c0, nd, depth(nd))];
-          if( id>=0 ) lpr[nd] = SQ[STFLIM+clip(((lsb[nd]*(256+lg[0]))>>8)+vdot(NV, NC, P.mv, &ly, id), STFLIM)];
+          if( id>=0 ) lpr[nd] = SQ[STFLIM+clip(((lsb[nd]*(256+lg[0]))>>8)+vdot(NV, NC, P.mv, VY, id), STFLIM)];
         }
       }
       LOC;
@@ -857,9 +906,9 @@ struct BankCl {
   // updates, the same for all), the mixer's inputs and weight sets, the
   // network's sizes; with the profile's clock; NVIDIA's register cap
   struct Shape {
-    int w, kp, s, h, e, prof, cap;
-    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap; }
-    bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof; }
+    int w, kp, s, h, e, prof, cap, w8;
+    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8; }
+    bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8; }
   };
   struct Prog { Shape z; cl_kernel k[4]; bool prof; };    // bk_code, or bk_upd, bk_apl, bk_zero, bk_init
   std::vector<Prog> progs;
@@ -899,7 +948,7 @@ struct BankCl {
     src.replace(src.find("SHARED_CODE"), 11, kBankShared);
     const int w = z.w ? z.w : int(AW), mk = MaxK(z.kp), blks = z.s*(z.kp/16);
     auto def = [&](const char* n, int v) { o += std::string(" -D")+n+"="+std::to_string(v); };
-    def("PART", z.w ? 1 : 2); def("W", w); def("KP", z.kp); def("SETS", z.s); def("H", z.h); def("E", z.e); def("AW", AW); def("MKB", MKB);
+    def("PART", z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1); def("KP", z.kp); def("SETS", z.s); def("H", z.h); def("E", z.e); def("AW", AW); def("MKB", MKB);
     def("PC", (4*mk+w-1)/w); def("PD", (blks*16+w-1)/w); def("BLKS", blks); def("MAXK", mk);
     def("PG", (4*z.s*(z.kp/2)+w-1)/w);
     def("MAXM", BK_MAXM); def("ML0", int(BK_ML[0])); def("ML1", int(BK_ML[1])); def("MHB", BK_MHB);
@@ -961,7 +1010,7 @@ struct BankCl {
     cl_program pr = Program(D, z, false, &p.prof, &how);
     if( z.prof && !p.prof && ProfOn() ) say("gstt2: opencl: GSTT2_CL_PROF: this device has no clock to read (NVIDIA only)\n");
     if( z.w ) {
-      if( D.prof && pr ) say("opencl: the bank's kernel for W=%d, KP=%d, %d sets, network %d/%d:%s\n", z.w, z.kp, z.s, z.h, z.e, how.empty() ? " no options beyond the shape" : how.c_str());
+      if( D.prof && pr ) say("opencl: the bank's kernel for W=%d, KP=%d, %d sets, network %d/%d%s:%s\n", z.w, z.kp, z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str());
       p.k[0] = D.Kernel(pr, "bk_code", size_t(z.w));
     } else {
       p.k[0] = D.Kernel(pr, "bk_upd", 0); p.k[1] = D.Kernel(pr, "bk_apl", AW); p.k[2] = D.Kernel(pr, "bk_zero", 0); p.k[3] = D.Kernel(pr, "bk_init", 0);
@@ -1001,7 +1050,12 @@ struct BankCl {
     const int H = net ? net->c.h : 64, E = net ? net->c.e : 32, KP = Stride(K);
     steps = std::min(steps, std::min(c.csize, n));
     const int cu = int(D.cu);
-    Shape sz = {w, KP, S, H, E, ProfOn(), RegCap(w, nl, cu)};
+    // the network's products by bytes (dp4a) when every weight fits one; a
+    // trained network's are far smaller (the size penalty keeps them so)
+    int w8 = net && H%32==0;
+    if( w8 ) for( int k : {int(NT_ZH), NT_ZH+1, NT_ZH+2, int(NT_O), int(NT_G), int(NT_V)} ) for( int x : net->q[k] ) if( x<-128 || x>127 ) w8 = 0;
+    if( getenv("GSTT2_CL_W8") ) w8 = w8 && atoi(getenv("GSTT2_CL_W8"))>0;
+    Shape sz = {w, KP, S, H, E, ProfOn(), RegCap(w, nl, cu), w8};
     // a race if a third of the full epochs hold it
     bool race = !getenv("GSTT2_CL_W") && steps>16u*c.B && (steps-16*c.B)/uint(c.B)>=3u*2*NW*RACE_EP;
     if( !getenv("GSTT2_CL_W") ) for( auto& f : fits ) if( f.z.Like(sz) && abs(nl-f.lanes)*4<=f.lanes ) {
@@ -1012,7 +1066,7 @@ struct BankCl {
     race = race && seen>=(qword(8)<<20);
     // the kernels: of the updates, and of the coder at the widths in the race
     static const int width[NW] = {128, 64, 32};
-    const Prog* pu = Get({0, KP, S, H, E, 0, 0});
+    const Prog* pu = Get({0, KP, S, H, E, 0, 0, 0});
     const Prog* pc[NW] = {};
     const int nw = race ? int(NW) : 1;
     for( int i = 0; i<nw; i++ ) {
@@ -1063,11 +1117,19 @@ struct BankCl {
       // loads are side by side
       std::vector<int> nh, no, nv;
       auto eight = [&](std::vector<int>& o, const int* q) { for( int j = 0; j<8; j += 2 ) o.push_back(pair(q[j], q[j+1])); };
-      for( int g = 0; g<3; g++ ) for( int j = 0; j<h; j += 8 ) for( int r = 0; r<h; r++ ) eight(nh, &net->q[NT_ZH+g][size_t(r)*h+j]);
-      for( int j = 0; j<h; j += 8 ) for( int r = 0; r<=e; r++ ) eight(no, r<e ? &net->q[NT_O][size_t(r)*h+j] : &net->q[NT_G][j]);
-      // (the output products' weights by bytes: a's low byte, b's, a's high byte, b's)
-      auto bytes = [](int x, int y) { return int((uint(x)&255)|((uint(y)&255)<<8)|(((uint(x)>>8)&255)<<16)|(((uint(y)>>8)&255)<<24)); };
-      for( size_t j = 0; j<net->q[NT_V].size(); j += 2 ) nv.push_back(bytes(net->q[NT_V][j], net->q[NT_V][j+1]));
+      auto four = [](const int* q) { return int((uint(q[0])&255)|((uint(q[1])&255)<<8)|((uint(q[2])&255)<<16)|(uint(q[3])<<24)); };
+      auto sixteen = [&](std::vector<int>& o, const int* q) { for( int j = 0; j<16; j += 4 ) o.push_back(four(q+j)); };
+      if( sz.w8 ) {                                        // by 16 columns of bytes
+        for( int g = 0; g<3; g++ ) for( int j = 0; j<h; j += 16 ) for( int r = 0; r<h; r++ ) sixteen(nh, &net->q[NT_ZH+g][size_t(r)*h+j]);
+        for( int j = 0; j<h; j += 16 ) for( int r = 0; r<=e; r++ ) sixteen(no, r<e ? &net->q[NT_O][size_t(r)*h+j] : &net->q[NT_G][j]);
+        for( size_t j = 0; j<net->q[NT_V].size(); j += 4 ) nv.push_back(four(&net->q[NT_V][j]));
+      } else {
+        for( int g = 0; g<3; g++ ) for( int j = 0; j<h; j += 8 ) for( int r = 0; r<h; r++ ) eight(nh, &net->q[NT_ZH+g][size_t(r)*h+j]);
+        for( int j = 0; j<h; j += 8 ) for( int r = 0; r<=e; r++ ) eight(no, r<e ? &net->q[NT_O][size_t(r)*h+j] : &net->q[NT_G][j]);
+        // (the output products' weights by bytes: a's low byte, b's, a's high byte, b's)
+        auto bytes = [](int x, int y) { return int((uint(x)&255)|((uint(y)&255)<<8)|(((uint(x)>>8)&255)<<16)|(((uint(y)>>8)&255)<<24)); };
+        for( size_t j = 0; j<net->q[NT_V].size(); j += 2 ) nv.push_back(bytes(net->q[NT_V][j], net->q[NT_V][j+1]));
+      }
       Put(NX, nx); Put(NC, nc); Put(NH, nh); Put(NO, no); Put(NV, nv);
       net->Start(z0);
     } else for( int x : {NX, NC, NH, NO, NV} ) Need(x, 64);
@@ -1228,7 +1290,7 @@ struct BankCl {
     fprintf(f, "        bank%s:\n", Width(*D) ? "" : " (the host runs it on this device)");
     for( int w : ws ) {
       std::string how;
-      cl_program pr = Program(*D, {w, 48, 5, 64, 32, 0, w ? RegCap(w, 900, int(D->cu)) : 0}, true, 0, &how);
+      cl_program pr = Program(*D, {w, 48, 5, 64, 32, 0, w ? RegCap(w, 900, int(D->cu)) : 0, w ? 1 : 0}, true, 0, &how);
       if( !pr ) { fprintf(f, "          the kernels do not build here\n"); return; }
       if( w ) fprintf(f, "          %d work-items a lane, options:%s\n", w, how.empty() ? " none beyond the shape" : how.c_str());
       for( const char* nm : {"bk_code", "bk_upd", "bk_apl", "bk_init", "bk_zero"} ) if( (nm==std::string("bk_code"))==(w!=0) ) {

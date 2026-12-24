@@ -1,6 +1,6 @@
 // clbank device file "contexts" [key=value...]: the bank on a device against
 // the host's: cost, code and decoding must be the same.  net=1: with a
-// network of random weights
+// network of random weights (net=2: weights that fit a byte)
 #include "../common.inc"
 #include "../progress.inc"
 #include "../pool.inc"
@@ -34,7 +34,7 @@ int main(int ac, char** av) {
   if( rn ) {
     net.c.A = tr.A; net.c.nn = tr.nn; net.c.h = h; net.c.e = e;
     Rng r(5);
-    for( int k = 0; k<NT_N; k++ ) { net.q[k].resize(net.c.Size(k)); for( int& x : net.q[k] ) x = int(r.next()%401)-200; net.M[k] = k==NT_E ? 0 : k==NT_V || k==NT_G || k==NT_VB || k==NT_GB ? 20000 : 60000; }
+    for( int k = 0; k<NT_N; k++ ) { net.q[k].resize(net.c.Size(k)); for( int& x : net.q[k] ) x = rn==2 ? int(r.next()%255)-127 : int(r.next()%401)-200; net.M[k] = k==NT_E ? 0 : k==NT_V || k==NT_G || k==NT_VB || k==NT_GB ? 20000 : 60000; }
     net.Prep();
   }
   const NetInt* np = rn ? &net : 0;

@@ -37,9 +37,11 @@ VM varies by about ±10% from minute to minute.
 - **The GPU.** The bank was rebuilt so that a GPU can decode: 256 lanes
   instead of 64, and 8 bytes per lane between model updates instead of 1.
   That costs 0.45% on book1, 1.9% on wcc386 and 4.7% on f05_200.bmp
-  against the earlier gstt2. An RTX 3090 decoded enwik8 at 15.8 MB/s with
-  the previous kernels (10.3 with the ones before them; book1 8.2, wcc386
-  4.7). The present ones have not been timed on a GPU (below). `gstt2 d -d 0 -v` prints the
+  against the earlier gstt2. An RTX 3090 decoded enwik8 at 15.3 MB/s with
+  the previous kernels, now that every segment runs a network (15.8 with
+  the kernels before them, when 5 of 29 segments ran without one; 10.3
+  with older ones; book1 8.2, wcc386 4.7). The present ones have not been
+  timed on a GPU (below). `gstt2 d -d 0 -v` prints the
   speed, measured as the device's time for the bank's kernels. Setting up
   the device and building the kernels is counted apart.
 - **Fewer lanes compress better and decode more slowly on a GPU.** The
@@ -260,7 +262,9 @@ Training:
   bank alone (875 KB). In an RTX 3090's log the loss jumped on 21 of
   enwik8's 29 segments and 5 of them gave up. At a clamp the gradient now
   passes when it leads back into the range: that segment codes to
-  825 KB (5.7% smaller). On book1 −0.43% (193,662 before), on wcc386
+  825 KB (5.7% smaller). On the 3090 enwik8 codes to 21,005,982 bytes
+  instead of 21,297,128 (−1.37%), and every segment keeps its network
+  without a jump. On book1 −0.43% (193,662 before), on wcc386
   +0.71% (206,850 before: the run jumped once while the size penalty
   ramped up, with the gate in range).
 - **Early stop.** The encoder stops training once the size penalty is in
@@ -307,8 +311,12 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   at W = 16, 32, 64 and 128 and with a race of the widths, PoCL at 32 and
   128, oclgrind's memory checker at 32 and race checker at 64, and a 3.9 MB
   segment of enwik8 (963 lanes), coded by the host and decoded at W = 32.
-  The present ones: Intel at W = 16, 32, 64 and 128, and decodes with the
-  race and with the updates launched in parts (`GSTT2_CL_SPLIT=1`).
+  The previous ones: Intel at W = 16, 32, 64 and 128, and decodes with the
+  race and with the updates launched in parts (`GSTT2_CL_SPLIT=1`). The
+  present ones: the same, plus networks of byte weights at W = 32, 64 and
+  128, and four archives decoded by the device on Intel (book1, wcc386 and
+  the first segment of enwik8 with byte weights, and one whose weights do
+  not fit a byte).
   The code that only NVIDIA builds have (inline PTX) ran in the simulator
   below on whole captured epochs at W = 32, 64 and 128, with the same
   buffers as a result. PoCL 5.0's
@@ -368,7 +376,29 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
     fewer operations. With 64 items a lane, a lane takes 5,800 warp
     instructions a byte (7,100 before these two changes).
   - *Local memory*: 5.2 KB a lane instead of 8.3.
-- **What the present kernels change**, not measured on a GPU:
+- **The previous kernels**, measured on the 3090 at 15.3 MB/s on enwik8
+  (6.52 s decoding; an archive made with the gate fix, so that all 29
+  segments run a network; µs a launch): `bk_code` 295.6 at W = 64 on full
+  epochs (12,393 launches), 308.1 at W = 128 (1,274), 295.9 at W = 32
+  (513), 87.0 on the short epochs; `bk_upd` 77.7, `bk_apl` 53.5. A full
+  epoch takes about 427 µs, so 20 MB/s needs about 1.5 s less. The race,
+  µs a full epoch at W = 128, 64 and 32:
+
+  | lanes | W = 128 | 64 | 32 | W = 32's cap |
+  |---|---|---|---|---|
+  | 1,018 | 597 | 506 | 469 | 152 |
+  | 812 | 478 | 342 | 421 | 200 |
+  | 548 | 338 | 275 | 340 | none |
+  | 256 (KP = 48) | 202 | 238 | 297 | none |
+
+  From 548 lanes up, `bk_code`'s time grows about in proportion to the
+  lanes (about 0.45 µs a lane at W = 64), so the GPU is out of issue
+  slots: what counts is the instructions of all warps, not those of a
+  lane's longest path. With the updates launched in parts
+  (`GSTT2_CL_SPLIT=1`, 7.37 s): `bk_upd`'s slots 57.6 µs, its final maps
+  27.7; `bk_apl`'s slots 40.6, its maps 1–2 15.5; each other part about
+  5 µs, mostly the launch's own cost. The slots' random lines are most of
+  the updates. Their changes:
   - *The race* (below) times full epochs. The previous one began on the
     short epochs at a segment's start, so each width ran on a different
     epoch length. It kept W = 64 (about 285 µs a full epoch) on segments
@@ -383,6 +413,16 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   - *Launch labels*: `-v` times the short epochs apart (`bk_code, ramp`).
     `GSTT2_CL_SPLIT=1` launches each part of `bk_upd` and `bk_apl` on its
     own on full epochs, so that `-v` times the parts.
+- **What the present kernels change**, not measured on a GPU: when every
+  weight of the network's products fits a byte, they are stored by bytes
+  and multiplied with `dp4a`, 4 products an instruction instead of 2, with
+  half the loads. A trained network's weights are far smaller than a byte
+  allows (on enwik8's first segment at most 81, book1 26, wcc386 58),
+  since the size penalty keeps them small. In the simulator, on an epoch
+  of enwik8 at 128 lanes, all warps take 5,277 instructions a byte at
+  W = 64 instead of 5,615 (−6.0%), and 4,900 at W = 32 instead of 5,239.
+  `-v` says "by bytes" for such a kernel; with a weight beyond a byte the
+  kernel stays as it was.
 - **The race of the widths.** With fewer work-items a lane takes longer over
   a byte, but an SM holds more lanes: its 65536 registers fit 4 lanes of
   128 items or 8 of 64 at a cap of 128 (`-cl-nv-maxrregcount`), and at
@@ -454,7 +494,8 @@ Nothing is read back except the loss, once per epoch:
   GPU's blocked loads on another device. `GSTT2_CL_REGS` sets NVIDIA's
   register cap for the bank (128 from W = 64 up; at 32, what fits all lanes,
   at least 128; 0: none). `GSTT2_CL_SPLIT=1` launches the update kernels'
-  parts one by one (above). `-v`
+  parts one by one (above). `GSTT2_CL_W8=0` keeps the network's weights
+  16-bit. `-v`
   and `gstt2 l -v` print the options the bank's build took (the cap,
   `-DASM=…` when `dp2a` built, `-DWIDE` when the 16-byte loads did,
   `-DPROF`). `GSTT2_CL_OPT` adds build options to the bank's kernels
