@@ -1020,6 +1020,9 @@ struct JModel : Model<f_DEC, LV> {
   // plane class
   bool cc_v123_;
   i32 cc_rho[3];
+  // (version 124) the directional prediction among an edge coefficient's
+  // blended predictions: an archive of version 124 or later
+  bool dr_v124_;
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1556,7 +1559,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0, vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
     memset(vsq_, 0, sizeof vsq_);
@@ -1717,7 +1720,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -5786,7 +5789,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
     bw_->start(this->rated_);
-    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_;
+    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_, bw_->dr_v124_ = dr_v124_;
   }
   // a plane's two rows of side information (planes_open()'s), zeroed; and
   // freed
@@ -6642,6 +6645,15 @@ struct JModel : Model<f_DEC, LV> {
       memset(pr, 0, sizeof pr);
       bool* const avail = eb[edge].avail;
       avail[0] = avail[1] = avail[2] = avail[7] = has_n, avail[3] = has_s, avail[4] = !luma, avail[5] = has_cc, avail[6] = has_n || has_s;
+      // version 124: the directional prediction (source 9) where the
+      // places a cross-component prediction takes are free: luma's and
+      // Cb's sixth, luma's fifth the same by its coherence (source 10); Cr
+      // in place of its second (the extrapolated continuity's)
+      const bool dbl = dr_v124_ && dpo;
+      if (dbl) {
+        avail[has_cc ? 1 : 5] = true;
+        if (luma) avail[4] = true;
+      }
       jblend* const bl = eb[edge].bl;
       memset(bl, 0, sizeof eb[edge].bl);
       i32(&em)[8][8] = eb[edge].em;
@@ -6660,6 +6672,10 @@ struct JModel : Model<f_DEC, LV> {
         i32 pls = j_ls8m(ELS[ei].predict(x), q[n], qm[n]);
         pr[i][0] = pe[0][i], pr[i][1] = pe[1][i], pr[i][2] = 8 * (i32)nb[n], pr[i][3] = 8 * (i32)side[n];
         pr[i][4] = pc8[n], pr[i][5] = pr8[n], pr[i][6] = pls, pr[i][7] = pe[2][i];  // (version 93: the eighth)
+        if (dbl) {
+          pr[i][has_cc ? 1 : 5] = j_t8(T[9 * 64 + n], q[n], qm[n]);
+          if (luma) pr[i][4] = j_t8(T[10 * 64 + n], q[n], qm[n]);
+        }
         const i32* eg = edge_err[(pcls * 2 + edge) * 8 + i];
         if (le) {  // version 40: each error the mean of the one tracked and the blocks around's
           i32 g[8], e[8];

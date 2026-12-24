@@ -402,6 +402,12 @@ static INLINE i32 j_cfl8(i64 s, i32 q, u64 qm) {
   return (i32)q_clamp<i64>(s < 0 ? -r : r, -((i64)1 << 20), (i64)1 << 20);
 }
 // and as q_pb() (its magnitude at most 2^20)
+// a fit's input (dequantized, within +-32767) in 1/8 steps of q, truncated
+// toward zero (8 t / q)
+static INLINE i32 j_t8(i32 t, u32 q, u64 qm) {
+  const i32 r = (i32)j_div((u64)8 * (u32)q_abs(t), q, qm);
+  return t < 0 ? -r : r;
+}
 static INLINE int j_l32b(i64 l, u32 q, u64 qm) { return (int)q_pb((i32)q_clamp<i64>(j_l32(l, q, qm), -((i64)1 << 20), (i64)1 << 20)); }
 // version 123 (JModel::code_block()): a block's edges under a constraint
 // across its corner. The mean of the block's first row less the mean of its
