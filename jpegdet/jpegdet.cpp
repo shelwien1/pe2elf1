@@ -1408,6 +1408,32 @@ static uint put_gap( Src& S, qword from, qword to, FILE* g, Fnv* h, uint idx ) {
   return 0;
 }
 
+// Two characters of a file name that are the same for the system.
+static uint same_char( char a, char b ) {
+#ifdef _WIN32
+  if( a=='\\' ) a = '/';
+  if( b=='\\' ) b = '/';
+  if( (a>='A') && (a<='Z') ) a = char(a+32);
+  if( (b>='A') && (b<='Z') ) b = char(b+32);
+#endif
+  return a==b;
+}
+
+// Is it what one of the files that go with the prefix is called?  To write there
+// would destroy it while it is read, as when a file that "c" made is given to
+// "c" again with the prefix it was made with.
+static uint is_ours( const char* name, const char* prefix ) {
+  const char* t; uint i;
+  for( ; *prefix; prefix++,name++ ) if( !same_char( *prefix, *name ) ) return 0;
+  t = ".jdm";
+  if( *name!='.' ) {
+    for( i=0; i<8; i++,name++ ) if( !(((*name>='0') && (*name<='9')) || ((*name>='A') && (*name<='F')) || ((*name>='a') && (*name<='f'))) ) return 0;
+    t = ".jpg";
+  }
+  for( ; *t && same_char( *t, *name ); t++,name++ );
+  return (*t==0) && (*name==0);
+}
+
 static int cmd_c( const char* inpname, const char* prefix, const Opts& O ) {
   char name[1024];
   FILE *f,*g;
@@ -1419,6 +1445,10 @@ static int cmd_c( const char* inpname, const char* prefix, const Opts& O ) {
   Fnv H;
   const char* why;
 
+  if( is_ours( inpname, prefix ) ) {
+    fprintf( stderr, "jpegdet: %s would be written over, as one of the files of this prefix; use another one\n", inpname );
+    return 2;
+  }
   f = fopen( inpname, "rb" );
   if( f==0 ) { fprintf( stderr, "jpegdet: cannot read %s\n", inpname ); return 2; }
   file_size = file_size_of( f );
@@ -1909,6 +1939,10 @@ static int cmd_d( const char* prefix, const char* outname ) {
   KidBuf kb;                    // for the pieces that are in no image
   REdit  E;
 
+  if( is_ours( outname, prefix ) ) {
+    fprintf( stderr, "jpegdet: %s is one of the files to be read; the output needs another name\n", outname );
+    return 2;
+  }
   {
     char name[1024];
     if( snprintf( name, sizeof(name), "%s.jdm", prefix )>=int(sizeof(name)) ) {

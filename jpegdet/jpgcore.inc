@@ -248,14 +248,15 @@ static void code_scan( Scan& S ) {
   S.pad = code_num( S.pad ); S.eobmax = code_num( S.eobmax ); S.stop = code_num( ~S.stop ); S.stop = ~S.stop; S.rst = code_num( S.rst );
 }
 
-static void encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Params& _P, Bytes& o ) {
+// 0 if it cannot be.
+static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Params& _P, Bytes& o ) {
   static ByteModel BM; Params P = _P; Sources SA; Bytes f; Vec<Patch> L; size_t i; uint k;
   CO.enc( &o ); NUM.init();
   code_num( J.nseg ); code_int( int(J.H.n)-81 );             // Pillow's have 81
   BM.init( head_dict, sizeof(head_dict), A.text.p, A.text.n, J.H.n );
   for( i=0; i<J.H.n; i++ ) BM.code( J.H.p[i] );
   for( k=0; k<J.scans.n; k++ ) code_scan( J.scans.p[k] );
-  if( code_params( P, A.J.F, J.F )==0 ) { fprintf( stderr, "jpegdiff: internal error\n" ); exit(3); }
+  if( code_params( P, A.J.F, J.F )==0 ) { BM.done(); return 0; }
   SA.init( &A.J.F );
   code_coefs( SA, J.F, P, 0, ~0u );
   SA.done();
@@ -265,6 +266,7 @@ static void encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
   code_patch( BM, f.p, f.n, b, L, 0 );
   BM.done(); f.done(); L.done();
   CO.flush();
+  return 1;
 }
 
 // 0 if it cannot be.
@@ -298,11 +300,11 @@ Fail:
   return ok;
 }
 
-// file2, parsed as J, of A.
-static void make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o ) {
+// file2, parsed as J, of A.  0 if it cannot be.
+static uint make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o ) {
   static Finder D;
   D.init( A.J.F, J.F ); D.run(); const Params P = D.P; D.done();
-  encode_jpeg( A, J, b, n, P, o );
+  return encode_jpeg( A, J, b, n, P, o );
 }
 
 static const Code code = { init_tables, make_jpeg, encode_bytes, decode };

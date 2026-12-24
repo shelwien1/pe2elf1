@@ -93,6 +93,7 @@ template <class T> struct PlaneOf {
   void alloc( uint _w, uint _h ) {
     w=_w; h=_h; p = (T*)malloc( (size_t(w)*h+SLACK)*sizeof(T) );
     if( p==0 ) out_of_memory();
+    memset( p+size_t(w)*h, 0, SLACK*sizeof(T) );
   }
   T* row( uint y ) const { return p+size_t(w)*y; }
 };
@@ -371,10 +372,17 @@ static void decode_plane( const Frame& F, uint c, uint n, Plane& P ) {
   Q.done();
 }
 
-// Up to wxh, as jdsample.c does.
+// Up to wxh, as jdsample.c does.  rx or ry 0: by a ratio that is not a whole number,
+// which libjpeg does not do.
 static void upsample( Plane& P, uint rx, uint ry, uint w, uint h, uint simple ) {
   uint x,y,n = P.w; Plane Q; const byte *a,*b; byte* o; int t,l,r;
   if( (rx==1) && (ry==1) ) return;
+  if( (rx==0) || (ry==0) ) {
+    Q.alloc( w, h );
+    for( y=0; y<h; y++ ) for( x=0,o=Q.row(y),a=P.row(uint(qword(y)*P.h/h)); x<w; x++ ) o[x] = a[qword(x)*n/w];
+    P.done(); P = Q;
+    return;
+  }
   Q.alloc( n*rx, h );
   for( y=0; y<h; y++ ) {
     uint sy = y/ry; if( sy>=P.h ) sy = P.h-1;
@@ -912,7 +920,7 @@ struct Sources {
     o[i].used = ++t;
     return &o[i].p;
   }
-  static uint ratio( uint a, uint b ) { return a>b ? a/b : 1; }
+  static uint ratio( uint a, uint b ) { return a%b ? 0 : a/b; }
 
   // Of the components with a bit in comps at least.
   const Plane* get( const Pipe& M, uint comps ) {
@@ -1081,7 +1089,7 @@ struct Predictor {
           sqword n = d[i+2]-d[i], u = sqword(filter_width(M.filter)-1)*(b[i+2]-b[i]);       // of 1/(2*n*FX)
           sqword lo = 2*n*b[i]-u, hi = 2*n*b[i+2]+u, z = 2*n*FX;
           c[i] = lo<=0 ? 0 : int( lo/z ); c[i+2] = int( (hi+z-1)/z );
-          j = int(i ? s.h : s.w); if( c[i+2]>j ) c[i+2] = j;
+          j = int(i ? s.h : s.w); if( c[i+2]>j ) c[i+2] = j; if( c[i+2]<1 ) c[i+2] = 1;
           if( c[i]>=c[i+2] ) c[i] = c[i+2]-1;
           t[i] = b[i]-c[i]*FX; t[i+2] = b[i+2]-c[i]*FX;
         }

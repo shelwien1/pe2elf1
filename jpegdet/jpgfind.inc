@@ -457,11 +457,13 @@ struct Finder {
     if( Q.M.mode==PIX_FREE ) { real_map.copy( *Q.M.map ); real.M.map = &real_map; }
     return 1;
   }
+  // Where the i-th of k parts of n MCU rows begins, spread over B
+  uint part( uint i, uint k, uint n ) const { const uint m = uint( qword(B->mcuy)*(i*2+1)/k ); return m>n ? (m-n)/2 : 0; }
   // The same for something else than judge() does: three places.
   void judge_parts( const Params& Q ) {
     uint i; Params T = Q; const uint n = mn/3+1;
     last = 1e30; CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return;
-    for( i=0; i<3; i++ ) code_coefs( SA, *B, Q, uint( (qword(B->mcuy)*(i*2+1)/3-n)/2 ), n );
+    for( i=0; i<3; i++ ) code_coefs( SA, *B, Q, part( i, 3, n ), n );
     last = double(CO.cost)/65536/8;
     if( opt_v>1 ) { printf( " **%s %u,%u", Q.f_fit ? " fitted" : "", Q.lw[0], Q.lw[1] ); show( Q.M, last ); }
   }
@@ -473,7 +475,7 @@ struct Finder {
     for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
     n = MOST/s+1;
     if( n>=B->mcuy ) code_coefs( SA, *B, Q, 0, B->mcuy );
-    else for( n=n/PARTS+1,i=0; i<PARTS; i++ ) code_coefs( SA, *B, Q, uint( (qword(B->mcuy)*(i*2+1)/PARTS-n)/2 ), n );
+    else for( n=n/PARTS+1,i=0; i<PARTS; i++ ) code_coefs( SA, *B, Q, part( i, PARTS, n ), n );
     return double(CO.cost)/65536/8;
   }
   void judge_both( const Params& _Q ) { Params Q = _Q; Q.f_fit = 0; judge( Q ); if( !exact() ) { Q.f_fit = 1; judge( Q ); } }
@@ -590,6 +592,9 @@ struct Finder {
   Plane bp[4]; Fit F,G; Params free_P;
   enum { NBEST = 5 };
   struct Offer { Params P; Map m; double c; } offers[NBEST];       // the best, best first
+  // Components that are measured: 3 if there is chroma, which is taken together
+  static uint alike( const Frame& F ) { return (F.nc>=3) && (F.c[1].h==F.c[2].h) && (F.c[1].v==F.c[2].v); }
+  uint measured( void ) const { return alike( *A ) && alike( *B ) ? 3 : 1; }
   void freely( void ) {
     uint i,j,k,c,r; Pipe& M = free_P.M; double* o[2]; Fit::Axis* X = F.X;
     if( exact() || (real_best<100) || (real.M.mode==PIX_NONE) ) return;
@@ -598,7 +603,7 @@ struct Finder {
     M.mode = PIX_FREE; M.planar = 1; M.shrink = 0; M.simple = M.filter = M.fine = M.thumb = M.bgr = M.clip = M.cosited = M.dct = 0;
     default_box( *A, *B, M ); if( real.M.mode==PIX_PIXEL ) memcpy( M.dst, real.M.dst, sizeof(M.dst) );
     for( i=0; i<B->nc; i++ ) if( (B->maxh%B->c[i].h) || (B->maxv%B->c[i].v) ) return;
-    const uint nc = B->nc>=3 && A->nc>=3 ? 3 : 1;
+    const uint nc = measured();
     for( i=0; i<nc; i++ ) {                                   // the parts of B
       Plane Q; Q.init(); decode_plane( *B, i, 8, Q ); bp[i].init();
       const uint rx = B->maxh/B->c[i].h, ry = B->maxv/B->c[i].v, x0 = cdiv( uint(M.dst[0]), rx ), y0 = cdiv( uint(M.dst[1]), ry );
@@ -771,7 +776,7 @@ struct Finder {
     memcpy( x.k, k0, sizeof(k0) ); memcpy( y.k, k1, sizeof(k1) ); y.s = s1;
   }
   void offer1( const char* what, uint same ) {
-    const Pipe& M = free_P.M; uint i,j; const uint nc = B->nc>=3 && A->nc>=3 ? 3 : 1;
+    const Pipe& M = free_P.M; uint i,j; const uint nc = measured();
     F.store( try_map ); free_P.M.map = &try_map; try_map.own = 0; try_map.same = same;
     if( opt_v>1 ) printf( "  %s: steps %.0f\n", what, (F.bits[0]+F.bits[1])/8 );
     if( nc==3 ) {                                            // the filter of chroma

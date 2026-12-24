@@ -395,7 +395,7 @@ struct CoefModel {
       }
       was[i] = (byte*)calloc( F->c[i].bw+1, 1 );
       act[i] = (int*)calloc( size_t(F->c[i].bw)*F->c[i].v*band, sizeof(int) );
-      keep[i] = f_fit ? (int*)malloc( size_t(F->c[i].bw)*F->c[i].v*band*64*sizeof(int) ) : 0;
+      keep[i] = f_fit ? (int*)calloc( size_t(F->c[i].bw)*F->c[i].v*band, 64*sizeof(int) ) : 0;     // (not all blocks have to be there)
       if( (act[i]==0) || (was[i]==0) || (f_fit && !keep[i]) ) out_of_memory();
     }
     memset( fit, 0, sizeof(fit) );

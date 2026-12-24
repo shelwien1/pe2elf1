@@ -804,7 +804,8 @@ static void count_scan( Frame& F, const Tables& T, const Scan& S, uint (*freq)[2
 //=============================================================================
 
 // Where the header stream has a DQT or DHT segment, a byte follows the marker:
-// the number of tables, or 0 if the segment is there as it was.  Each table is a
+// the number of tables, or 0 if the segment is there as it was: its length and the
+// rest (when it has none, or more than a byte can tell).  Each table is a
 // byte: that of the segment, the class or precision and the number, with this
 // in the high 3 bits:
 enum {
@@ -946,13 +947,21 @@ struct Jfile {
     return 1;
   }
 
+  // How many tables there are in a DQT or DHT segment that seg() took
+  static uint count_tables( const Seg& G ) {
+    uint n,x,j,l=G.l; const byte* s=G.s;
+    for( n=0; l; n++,s+=x,l-=x ) if( G.m==0xC4 ) for( x=17,j=1; j<=16; j++ ) x += s[j]; else x = s[0]>>4 ? 129 : 65;
+    return n;
+  }
+
   // Make the header stream.
   void header( const byte* b, uint n ) {
     uint i,j,k,l,p,x,z; Seg G; Scan S; byte t[16+256], v[256]; word w[64]; const byte* s;
     rewind(); H.n = 0;
     for( p=0,i=0; i<nseg; i++,p=G.next ) {
       get_seg( b, n, p, G );
-      if( ((G.m!=0xDB) && (G.m!=0xC4)) || (G.l==0) ) H.put( b+p, G.next-p );
+      if( (G.m!=0xDB) && (G.m!=0xC4) ) H.put( b+p, G.next-p );
+      else if( x=count_tables( G ), (x==0) || (x>255) ) { H.put( b+p, 2 ); H.put( 0 ); H.put( b+p+2, G.next-p-2 ); }
       else {
         H.put( 0xFF ); H.put( G.m );
         size_t cnt = H.n; H.put( 0 );

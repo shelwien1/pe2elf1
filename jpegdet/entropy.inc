@@ -809,14 +809,14 @@ uint per_scan_setup( void ) {
 
 // Block geometry for the frame, libjpeg's initial_setup.  Called once per SOF.
 uint setup_frame_blocks( void ) {
-  uint c;
+  uint c, dh, dv;
   if( (image_width==0) || (image_height==0) ) return 0;
   if( (max_h_samp_factor<1) || (max_v_samp_factor<1) ) return 0;
+  dh = uint(max_h_samp_factor*du_side()); dv = uint(max_v_samp_factor*du_side());
+  // (in 64 bits: JPEG-LS has sizes of more than 16)
   for( c=0; c<uint(num_components); c++ ) {
-    comp_info[c].width_in_blocks  =
-      uint(jdiv_round_up( int(image_width) *comp_info[c].h_samp_factor, max_h_samp_factor*du_side() ));
-    comp_info[c].height_in_blocks =
-      uint(jdiv_round_up( int(image_height)*comp_info[c].v_samp_factor, max_v_samp_factor*du_side() ));
+    comp_info[c].width_in_blocks  = uint( (qword(image_width) *uint(comp_info[c].h_samp_factor)+dh-1)/dh );
+    comp_info[c].height_in_blocks = uint( (qword(image_height)*uint(comp_info[c].v_samp_factor)+dv-1)/dv );
     comp_info[c].blocks_total = comp_info[c].width_in_blocks * comp_info[c].height_in_blocks;
     if( (comp_info[c].width_in_blocks==0) || (comp_info[c].height_in_blocks==0) ) return 0;
   }

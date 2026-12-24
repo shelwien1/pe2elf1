@@ -198,7 +198,7 @@ static uint rd32( const byte* p ) { return uint(p[0])|(uint(p[1])<<8)|(uint(p[2]
 
 struct Code {
   void (*init)( void );
-  void (*jpeg)( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o );      // what makes b of A; it is parsed as J
+  uint (*jpeg)( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o );      // what makes b of A; it is parsed as J.  0 if it cannot be
   void (*bytes)( const Source& A, const byte* b, size_t n, Bytes& o );         // the same for what is no JPEG file
   uint (*restore)( Source& A, const byte* d, size_t n, Bytes& o );             // b again; 0 if it cannot be
 };
@@ -290,6 +290,15 @@ static byte* read_file( const char* name, size_t& n ) {
 
 static uint same( const byte* a, size_t n, const byte* b, size_t m ) { return (n==m) && ((n==0) || (memcmp( a, b, n )==0)); }
 
+static uint same_name( const char* a, const char* b ) {
+#ifdef _WIN32
+  for( ; *a && *b; a++,b++ ) if( (*a!=*b) && !(strchr( "/\\", *a ) && strchr( "/\\", *b )) && ((*a|32)!=(*b|32) || ((*a|32)<'a') || ((*a|32)>'z')) ) return 0;
+  return *a==*b;
+#else
+  return strcmp( a, b )==0;
+#endif
+}
+
 // With opt_n a file that is there may only have the same in it already.
 static uint may_write( const char* name, const Bytes& o ) {
   FILE* f; byte* p; size_t n; uint r;
@@ -335,8 +344,8 @@ static void make_of( Source& A, const File& B, Jfile& J, uint f_jpg, Bytes& o ) 
   Bytes q;
   o.init();
   if( f_jpg ) {
-    code->jpeg( A, J, B.p, B.n, o );
-    if( f_inside( A.b, A.n, B.p, B.n )==0 ) return;
+    f_jpg = code->jpeg( A, J, B.p, B.n, o );
+    if( f_jpg && (f_inside( A.b, A.n, B.p, B.n )==0) ) return;
   }
   q.init(); code->bytes( A, B.p, B.n, q );
   if( f_jpg && (o.n<=q.n) ) { q.done(); return; }
@@ -387,21 +396,18 @@ static uint coefs_of( const Frame& F ) {
 }
 
 static int cmd_c( File* F, uint n, const char* name ) {
-  static Source A,S; static Jfile J; Bytes o,best,q; Vec<Bytes> R; Vec<qword> px; Vec<uint> co; uint i,j,k,m,c,f_jpg,from,at[OTHERS]; size_t all=0;
+  static Source A,S; static Jfile J; Bytes o,best,q; Vec<Bytes> R,D; Vec<qword> px; Vec<uint> co,W; uint i,j,k,m,c,f_jpg,from,at[OTHERS],redo=~0u; size_t all=0;
   // With the name of the .dif left out it is a file2 that would be written to.
   FILE* f = fopen( name, "rb" );
   if( f ) { i = uint( getc(f) ); j = uint( getc(f) ); fclose(f); if( (i==255) && (j==216) ) { fprintf( stderr, "jpegdiff: %s is a JPEG file, the .dif has to be the last name\n", name ); return 2; } }
+  for( i=0; i<=n; i++ ) if( same_name( name, F[i].name ) ) { fprintf( stderr, "jpegdiff: %s is to be read, the .dif has to have another name\n", name ); return 2; }
   for( i=0; i<=n; i++ ) {
     F[i].p = read_file( F[i].name, F[i].n );
-    if( i && (F[i].n>0x7FFFFFFF) ) { fprintf( stderr, "jpegdiff: %s is too large\n", F[i].name ); return 2; }
+    if( F[i].n>(i ? 0x7FFFFFFFu : 0xFFFFFFF0u) ) { fprintf( stderr, "jpegdiff: %s is too large\n", F[i].name ); return 2; }
   }
   A.init( F[0].p, F[0].n );
   if( opt_v && A.f_jpg ) printf( "%s: %ux%u\n", F[0].name, A.J.F.w, A.J.F.h );
-  o.init(); px.init(); co.init();
-  o.put( n==1 ? uint(MAGIC) : uint(MAGIC_N) );
-  for( c=0,i=1; i<=n; i++ ) c = CRC.of( F[i].p, F[i].n, c );
-  for( i=0; i<4; i++ ) o.put( c>>(i*8) );
-  if( n>1 ) put_num( o, n );
+  o.init(); px.init(); co.init(); D.init(); W.init();
   for( k=0; k<n; k++ ) {
     const File& B = F[k+1];
     J.init(); f_jpg = J.parse( B.p, uint(B.n) );
@@ -427,14 +433,26 @@ static int cmd_c( File* F, uint n, const char* name ) {
       }
     }
     J.done();
-    if( n>1 ) { put_num( o, from ); put_num( o, best.n ); }
-    o.put( best.p, best.n );
     if( opt_v && (n>1) ) printf( " %u bytes, made of %s\n", uint(best.n), F[from].name );
-    best.done(); all += B.n;
+    D.add( best ); W.add( from ); all += B.n;
   }
-  j = restore( A, o.p, o.n, R ) && (R.n==n);
-  for( i=0; j && (i<n); i++ ) j = same( R.p[i].p, R.p[i].n, F[i+1].p, F[i+1].n );
-  if( j==0 ) { fprintf( stderr, "jpegdiff: internal error, %s is not written: it would not give the files again\n", name ); return 3; }
+  for( c=0,i=1; i<=n; i++ ) c = CRC.of( F[i].p, F[i].n, c );
+  while(1) {
+    o.n = 0; o.put( n==1 ? uint(MAGIC) : uint(MAGIC_N) );
+    for( i=0; i<4; i++ ) o.put( c>>(i*8) );
+    if( n>1 ) put_num( o, n );
+    for( k=0; k<n; k++ ) { if( n>1 ) { put_num( o, W.p[k] ); put_num( o, D.p[k].n ); } o.put( D.p[k].p, D.p[k].n ); }
+    j = restore( A, o.p, o.n, R );
+    for( k=0; (k<n) && (k<R.n) && same( R.p[k].p, R.p[k].n, F[k+1].p, F[k+1].n ); k++ );
+    for( i=0; i<R.n; i++ ) R.p[i].done();
+    R.done();
+    if( j && (k==n) ) break;
+    // This is not to happen; but as bytes it can be done
+    if( (k==n) || (k==redo) ) { fprintf( stderr, "jpegdiff: internal error, %s is not written: it would not give the files again\n", name ); return 3; }
+    if( opt_v ) printf( "%s: internal error, it is done as bytes\n", F[k+1].name );
+    from = W.p[k]; redo = k; D.p[k].n = 0;
+    if( from ) { S.init( F[from].p, F[from].n ); code->bytes( S, F[k+1].p, F[k+1].n, D.p[k] ); S.done(); } else code->bytes( A, F[k+1].p, F[k+1].n, D.p[k] );
+  }
   if( may_write( name, o )==0 ) return 2;
   write_file( name, o );
   if( opt_v ) printf( "%s: %.0f -> %.0f bytes\n", name, double(all), double(o.n) );
