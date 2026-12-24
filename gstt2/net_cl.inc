@@ -174,7 +174,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       u = 0;
       EACH(j, H/BV) u += VL(j, Q+O_G)*VL(j, hs[l]);
       const float ga = Q[O_GB]+VSUM(u);
-      mg = ga>-1.0f && ga<4.0f ? 1.0f : 0.0f;
+      mg = ga>-1.0f && ga<4.0f ? 1.0f : ga>=4.0f ? 2.0f : -2.0f;      // as the host's (train.inc)
       gl[l] = clamp(ga, -1.0f, 4.0f);
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -214,7 +214,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
         lossacc += lbb[l][b];
         if( ndb[l][b]>=0 ) VBP[ln*NN+ndb[l][b]] += erb[l][b];
       }
-      dgb[l][t] = dg*mg;
+      dgb[l][t] = mg==1.0f || mg*dg>0.0f ? dg : 0.0f;
     }
     barrier(CLK_LOCAL_MEM_FENCE);
   }

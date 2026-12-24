@@ -233,7 +233,11 @@ struct NetTrainer {
       }
       v16f ga = vs(gb);
       for( int k = 0; k<h; k++ ) ga += hn[k]*Gv[k];
-      q.mg[t] = ga>-1.0f && ga<4.0f ? vs(1) : vs(0);
+      // the gate's gradient: 1 inside its range, and at a clamp (2: above,
+      // -2: below) only what leads back in.  While the bank fades in, more
+      // of it helps and the gate runs to the top; with no way back it held
+      // the bank at 5 times once it was in full
+      q.mg[t] = ga>-1.0f && ga<4.0f ? vs(1) : ga>=4.0f ? vs(2) : vs(-2);
       ga = vmin(vmax(ga, vs(-1)), vs(4));
       ALIGN(64) float gl[16], dgl[16] = {};
       memcpy(gl, &ga, 64);
@@ -274,7 +278,8 @@ struct NetTrainer {
         for( int k = 0; k<e; k++ ) { v16f dv; memcpy(&dv, xb+k*16, 64); q.dy[size_t(t)*e+k] = dv*my[k]; }
         v16f dg;
         memcpy(&dg, dgl, 64);
-        q.dg[t] = dg*q.mg[t];
+        const v16f mg = q.mg[t];
+        q.dg[t] = mg==1.0f || mg*dg>0.0f ? dg : vs(0);
       }
     }
     q.loss += ls;

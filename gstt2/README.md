@@ -25,9 +25,9 @@ decompressed and compared with the input.
 
 | file | size | gstt2 | network | lanes | compress | decompress, 4 / 1 threads | earlier gstt2 | gstt |
 |---|---|---|---|---|---|---|---|---|
-| book1 | 768,771 | **192,805** | 5,800 B | 256 | 75 s | 1.18–1.33 s / 3.7–4.1 s | 191,936 | 199,298 |
-| wcc386 | 536,624 | **207,236** | 11,683 B | 256 | 69 s | 1.34–1.55 s / 4.6–5.1 s | 203,371 | 216,888 |
-| f05_200.bmp | 505,286 | **25,474** | not kept | 123 | 39 s | 0.65–0.75 s / 1.6–1.7 s | 24,338 | 45,323 |
+| book1 | 768,771 | **192,824** | 6,489 B | 256 | 92 s | 1.18–1.33 s / 3.7–4.1 s | 191,936 | 199,298 |
+| wcc386 | 536,624 | **208,323** | 10,708 B | 256 | 81 s | 1.34–1.55 s / 4.6–5.1 s | 203,371 | 216,888 |
+| f05_200.bmp | 505,286 | **25,474** | not kept | 123 | 43 s | 0.65–0.75 s / 1.6–1.7 s | 24,338 | 45,323 |
 
 "Earlier gstt2" is the lockstep bank with 64 lanes ("GST2" archives). On
 this machine it compressed in 92 / 70 / 53 s and decompressed in about
@@ -52,11 +52,11 @@ VM varies by about ±10% from minute to minute.
   the bank alone wins. The 216-byte records are found from the data, and the
   search picks record contexts on its own. There is no image model.
 - **Compression time** on book1 breaks down as:
-  - context search 14 s;
-  - bank pass 2 s (it includes trying half the lanes);
-  - network training 57 s (80 epochs);
-  - coding 1.1 s;
-  - verification with `-k` 1.1 s.
+  - context search 17 s;
+  - bank pass 3 s (it includes trying half the lanes);
+  - network training 70 s (80 epochs);
+  - coding 1.3 s;
+  - verification with `-k` 1.4 s.
 
   On f05_200.bmp, training stops at 65% because the network cannot beat the
   bank.
@@ -247,11 +247,22 @@ Training:
   under a zero flag and a geometric magnitude per group. Weight decay
   (AdamW, 0.05) applies to every group but G.
 - **Schedule:**
-  - the bank's input fades in;
+  - the bank's input fades in from 15% to 40%;
   - the quantizer starts at 40%;
   - the size penalty ramps from 40% to 60%;
   - the weights are averaged (EMA) over the last 20%, and the encoder keeps
     the last or the averaged weights, whichever is smaller.
+- **The gate at its clamps.** g is clamped to [-1, 4]. While the bank fades
+  in, more of it always helps, so g runs to the top. Its gradient used to
+  be cut off there, so it stayed above 4 and the bank counted 5 times once
+  it was in full: on the first segment of enwik8 the data cost went from
+  845 KB to 1,540 KB and never came back, and the segment was coded by the
+  bank alone (875 KB). In an RTX 3090's log the loss jumped on 21 of
+  enwik8's 29 segments and 5 of them gave up. At a clamp the gradient now
+  passes when it leads back into the range: that segment codes to
+  825 KB (5.7% smaller). On book1 −0.43% (193,662 before), on wcc386
+  +0.71% (206,850 before: the run jumped once while the size penalty
+  ramped up, with the gate in range).
 - **Early stop.** The encoder stops training once the size penalty is in
   full force (65%) if model + data is still above the bank alone. f05_200.bmp
   stops there and saves about 40% of its training time.
