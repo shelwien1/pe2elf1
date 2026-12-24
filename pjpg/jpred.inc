@@ -557,7 +557,8 @@ static void j_edge_pred(const short* cur, const short* nb, int edge, const i32* 
 // 4 this block, 5 the luma prediction, 6 the first chroma's, 7 a constant,
 // 8 the kept part's block in this place (version 8: Motion JPEG's frame
 // before), 9 the directional prediction and 10 it by its coherence
-// (version 120, j_dir_pred())
+// (version 120, j_dir_pred()), 11 the luma's coefficient by the scale of
+// the blocks around (version 121)
 enum { JF_MAX = 44 };
 // (g: the inputs' cells in a block's table, j_ls_table(); past n, a cell
 // that is always zero, so that the inputs are read 8 at a time)
@@ -581,9 +582,11 @@ struct jfeats {
       }
   }
 };
-// interior position j, class 0 luma 1 chroma (dir: version 120's last
-// input, the directional prediction's coefficient)
-static void j_ls_feats(jfeats& f, int cls, int j, bool tmp, bool dir) {
+// interior position j, class 0 luma 1 chroma (dir: version 120's inputs,
+// the directional prediction's coefficient and it by its coherence; cfs:
+// version 121's of a chroma fit, its last, the luma's coefficient by its
+// scale)
+static void j_ls_feats(jfeats& f, int cls, int j, bool tmp, bool dir, bool cfs) {
   int n = jz.inter[j], u = n % 8, v = n / 8;
   f.n = 0;
   for (int g = 0; g < 8; g++) f.add(0, g * 8 + u), f.add(1, v * 8 + g);
@@ -602,11 +605,12 @@ static void j_ls_feats(jfeats& f, int cls, int j, bool tmp, bool dir) {
   if (tmp) f.add(8, n);
   f.add(7, 0);
   if (dir) f.add(9, n), f.add(10, n);
+  if (cls == 1 && cfs) f.add(11, n);
   f.pad();
 }
 // edge coefficient i (edge 0: first row, across the top boundary; 1: first
 // column)
-static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp, bool dir) {
+static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp, bool dir, bool cfs) {
   auto at = [edge](int fq, int g) { return edge == 0 ? g * 8 + fq : fq * 8 + g; };
   int across = edge == 0 ? 0 : 1, along = edge == 0 ? 1 : 0;
   f.n = 0;
@@ -617,6 +621,7 @@ static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp, bool dir
   if (tmp) f.add(8, at(i, 0));
   f.add(7, 0);
   if (dir) f.add(9, at(i, 0)), f.add(10, at(i, 0));
+  if (cls == 1 && cfs) f.add(11, at(i, 0));
   f.pad();
 }
 static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
@@ -625,7 +630,8 @@ static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
 // a block's table of the fits' inputs: 64 cells for each source (0..4
 // the blocks, dequantized; 5, 6 the cross-component predictions; 7 the
 // bias, 64, and zeros; 8 the kept part's block, blk[5], dequantized; 9,
-// version 120's, j_dir_pred()'s, which the caller fills), saturated to
+// version 120's, j_dir_pred()'s, and 11, version 121's, which the caller
+// fills), saturated to
 // +-32767. Source 4 (this block) starts zero and gains each
 // coefficient as it is coded (j_ls_set()).
 static void j_ls_table(i32* T, const short* const* blk, const i32* q, const i64* lc, const i64* cc) {

@@ -453,6 +453,13 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // fit's of its DC; the fits' trained start for them (prior.inc's
 // jp_fits120). Version 120 reads versions 100 to 119 too
 // (JModel::dp_v120_).
+// 121: the chroma fits' input of the luma's coefficient by the scale of
+// the blocks around, and that scale and the first chroma's (of the
+// predictions from luma and the first chroma) from the blocks to the left
+// and above three times, above-left and above-right once and the plane's
+// sums by 2^-8; the chroma DC fit's inputs of the luma's and the first
+// chroma's DC differences by them. Version 121 reads versions 100 to 120
+// too (JModel::cs_v121_).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -464,7 +471,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
 // 115, 116's 100 to 116, 117's 100 to 117, 118's 100 to 118, 119's 100 to
 // 119).
-const u8 kVersion = 120, kVersionMin = 100;
+const u8 kVersion = 121, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -7246,7 +7253,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     this->bands_ = n == 6 && (head[5] & fl & kLevelBands);
     arc_ver = n >= 5 ? head[4] : 0;
-    this->vc117_ = arc_ver >= 117, this->sd_v118_ = arc_ver >= 118, this->bs_v119_ = arc_ver >= 119, this->dp_v120_ = arc_ver >= 120;
+    this->vc117_ = arc_ver >= 117, this->sd_v118_ = arc_ver >= 118, this->bs_v119_ = arc_ver >= 119, this->dp_v120_ = arc_ver >= 120, this->cs_v121_ = arc_ver >= 121;
     this->kp_v102_ = arc_ver >= 102, this->ks_v112_ = arc_ver >= 112, this->kb_v103_ = arc_ver >= 103, this->ll_v105_ = arc_ver >= 105, this->ll_v106_ = arc_ver >= 106, this->ll_v107_ = arc_ver >= 107, this->lsp_ = arc_ver >= 108;
     if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"

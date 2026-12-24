@@ -1005,6 +1005,12 @@ struct JModel : Model<f_DEC, LV> {
   // (version 120) the fits' directional prediction (j_dir_pred(): their
   // inputs' sources 9 and 10): an archive of version 120 or later
   bool dp_v120_;
+  // (version 121) the chroma fits' input of the luma's coefficient by the
+  // scale of the blocks around (source 11), the scales of the predictions
+  // from luma and the first chroma from four blocks, and the chroma DC
+  // fit's inputs of DC differences by them: an archive of version 121 or
+  // later
+  bool cs_v121_;
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1541,7 +1547,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true;
+    dp_v120_ = true, cs_v121_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0, vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
     memset(vsq_, 0, sizeof vsq_);
@@ -1570,9 +1576,9 @@ struct JModel : Model<f_DEC, LV> {
     sc_on = false, ks_on = false, ks_hint_on = false;
   }
   void tm_init() {
-    for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true, dp_v120_), tls[i].Init(tlsf[i].n, fits_dec(0));
+    for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true, dp_v120_, cs_v121_), tls[i].Init(tlsf[i].n, fits_dec(0));
     for (int i = 0; i < 2 * 2 * 8; i++) {
-      j_edge_feats(telsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, true, dp_v120_);
+      j_edge_feats(telsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, true, dp_v120_, cs_v121_);
       tels[i].Init(telsf[i].n, fits_dec(1));
     }
     for (int i = 0; i < 2; i++) tdls[i].Init(11);
@@ -1584,31 +1590,37 @@ struct JModel : Model<f_DEC, LV> {
   // interior's, 1 the edges'; version 43: 7 and 5 (before, 6 each)
   int fits_dec(int s) const { return s ? 5 : 7; }
   void fits_init() {
-    for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49, false, dp_v120_), ls[i].Init(lsf[i].n, fits_dec(0)), ls_err[i] = 256;
+    for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49, false, dp_v120_, cs_v121_), ls[i].Init(lsf[i].n, fits_dec(0)), ls_err[i] = 256;
     for (int i = 0; i < 2 * 2 * 8; i++) {
-      j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, false, dp_v120_);
+      j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, false, dp_v120_, cs_v121_);
       els[i].Init(elsf[i].n, fits_dec(1));
     }
     // (version 95: chroma's 20; version 120: one more, the directional
     // prediction's DC)
-    for (int i = 0; i < 2; i++) dls[i].Init((i ? 20 : 16) + dp_v120_);
+    for (int i = 0; i < 2; i++) dls[i].Init((i ? 20 : 16) + dp_v120_ + (i && cs_v121_ ? 4 : 0));
     fits_on = true;
     if (this->primed_) fits_prime();
   }
   // the fits' trained start (prior.inc): each fit's inputs and weights, in
   // the order of ls, els, dls
-  // (version 120: jp_fits120, with the directional prediction's inputs)
+  // (version 120: jp_fits120, with the directional prediction's inputs;
+  // version 121: the same, a chroma ls or els fit's last input, of the
+  // luma's coefficient by its scale, weight 0, and the chroma DC fit's last
+  // four, weights 0)
   void fits_prime() {
     const i32* p = dp_v120_ ? jp_fits120 : jp_fits;
     const i32* const pe = dp_v120_ ? jp_fits120 + sizeof jp_fits120 / sizeof *jp_fits120 : jp_fits + sizeof jp_fits / sizeof *jp_fits;
     // (and in its sums, as if seen R times: R by set, PLAN.md section 16)
-    auto put = [&](jols& f, i64 R) {
-      if (p[0] != f.n) err_raise("internal: the fits are not prior.inc's");
-      f.prime(p + 1, R), p += 1 + p[0];
+    auto put = [&](jols& f, i64 R, int cfs) {
+      const int m = p[0], x = cs_v121_ ? cfs : 0;
+      if (m + x != f.n || f.n > JF_MAX) err_raise("internal: the fits are not prior.inc's");
+      i32 w[JF_MAX] = {};
+      memcpy(w, p + 1, m * sizeof *w);
+      f.prime(w, R), p += 1 + m;
     };
-    for (auto& f : ls) put(f, 1 << 11);
-    for (auto& f : els) put(f, 1 << 10);
-    for (auto& f : dls) put(f, 1 << 10);
+    for (int i = 0; i < 2 * 49; i++) put(ls[i], 1 << 11, i >= 49);
+    for (int i = 0; i < 2 * 2 * 8; i++) put(els[i], 1 << 10, i >= 16);
+    for (int i = 0; i < 2; i++) put(dls[i], 1 << 10, i ? 4 : 0);
     if (p != pe) err_raise("internal: the fits are not prior.inc's");
   }
   void Quit() {
@@ -1695,7 +1707,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -5764,7 +5776,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
     bw_->start(this->rated_);
-    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_;
+    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_;
   }
   // a plane's two rows of side information (planes_open()'s), zeroed; and
   // freed
@@ -6245,6 +6257,7 @@ struct JModel : Model<f_DEC, LV> {
     u32 lnz = 0, lact = 0;
     i64 lc[64] = {}, cc[64] = {};
     i32 pc8[64] = {}, pr8[64] = {};
+    i64 cs1 = 0, cs2 = 0;  // (version 121) the scales (cs1 also source 11's)
     const bool has_cc = ci == 2 && pl[1].w == w && pl[1].h == P.h;
     if (!luma) {
       const JPlane& lp = pl[0];
@@ -6281,12 +6294,24 @@ struct JModel : Model<f_DEC, LV> {
       if (has_a)
         for (int j = 0; j < 4; j++) own[j] += P.cfl[ra][j];
       const i64* g = gcfl[ci];
-      i64 a1 = cfl_scale(own[0] + g[0] / 8, own[1] + g[1] / 8 + 1);
+      if (cs_v121_) {
+        // (version 121) the blocks to the left and above three times,
+        // above-left and above-right once, the plane's sums by 2^-8
+        // (0.10 to 0.20 % on the tuning sets)
+        for (int j = 0; j < 4; j++) own[j] *= 3;
+        if (by > 0 && bx > 0)
+          for (int j = 0; j < 4; j++) own[j] += P.cfl[P.ri(bx - 1, by - 1)][j];
+        if (by > 0 && bx + 1 < w)
+          for (int j = 0; j < 4; j++) own[j] += P.cfl[P.ri(bx + 1, by - 1)][j];
+        cs1 = cfl_scale(own[0] + (g[0] >> 8), own[1] + (g[1] >> 8) + 1);
+        cs2 = cfl_scale(own[2] + (g[2] >> 8), own[3] + (g[3] >> 8) + 1);
+      }
+      i64 a1 = cs_v121_ ? cs1 : cfl_scale(own[0] + g[0] / 8, own[1] + g[1] / 8 + 1);
       for (int n = 1; n < 64; n++) pc8[n] = j_cfl8(8 * lc[n] * a1, q[n], qm[n]);
       if (has_cc) {
         const short* cb = pl[1].coef + bi * 64;
         for (int n = 1; n < 64; n++) cc[n] = (i64)cb[n] * pl[1].q[n];
-        i64 a2 = cfl_scale(own[2] + g[2] / 8, own[3] + g[3] / 8 + 1);
+        i64 a2 = cs_v121_ ? cs2 : cfl_scale(own[2] + g[2] / 8, own[3] + g[3] / 8 + 1);
         for (int n = 1; n < 64; n++) pr8[n] = j_cfl8(8 * cc[n] * a2, q[n], qm[n]);
       }
     }
@@ -6313,8 +6338,10 @@ struct JModel : Model<f_DEC, LV> {
     const jfeats* ELSF = tm ? telsf : elsf;
     jols* ELS = tm ? tels : els;
     const short* blk5[6] = {a, l, al, ar, zero, tm ? pv : nullptr};
-    alignas(32) i32 T[11 * 64];  // the fits' inputs (j_ls_table(), dp_fill())
+    alignas(32) i32 T[12 * 64];  // the fits' inputs (j_ls_table(), dp_fill(), version 121's)
     j_ls_table(T, blk5, q, lc, cc);
+    if (cs_v121_ && !luma)
+      for (int k = 0; k < 64; k++) T[11 * 64 + k] = j_sat16((lc[k] * cs1) >> 16);
     const bool dpo = dp_v120_ && dp_fill(P, bx, by, has_a ? a : nullptr, has_l ? l : nullptr, has_al ? al : nullptr, has_ar ? ar : nullptr, T + 9 * 64);
     // each interior fit's inputs, put in its x for the count (this
     // block's zero in T until the values) and its sum of their products
@@ -6861,7 +6888,7 @@ struct JModel : Model<f_DEC, LV> {
         d = has_a ? da : dl;
       dp[4] = 8 * d, dav[4] = true;
       i32 b0 = j_blend(dp, dav, dce, 5).p;
-      i32 x[24] = {dav[0] ? dp[0] : b0,
+      i32 x[32] = {dav[0] ? dp[0] : b0,
                    dav[1] ? dp[1] : b0,
                    dav[2] ? dp[2] : b0,
                    dav[3] ? dp[3] : b0,
@@ -6870,7 +6897,7 @@ struct JModel : Model<f_DEC, LV> {
                    has_l ? 8 * (i32)l[0] : b0,
                    has_al ? 8 * (i32)al[0] : b0,
                    has_ar ? 8 * (i32)ar[0] : b0,
-                   64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                   64};
       for (int i = 0; i < 10; i++) x[i] = j_sat16(x[i]);
       if (tm)
         x[10] = j_sat16(8 * (i32)pv[0]);
@@ -6892,14 +6919,21 @@ struct JModel : Model<f_DEC, LV> {
             return k ? s / k : 0;
           };
           const i64 lcur = ldc(bx, by);
-          x[12] = has_a && !top ? j_sat16(8 * (lcur - ldc(bx, by - 1)) / q0) : 0;
-          x[13] = has_l && !lft ? j_sat16(8 * (lcur - ldc(bx - 1, by)) / q0) : 0;
+          const i64 lda = has_a && !top ? 8 * (lcur - ldc(bx, by - 1)) / q0 : 0, ldl = has_l && !lft ? 8 * (lcur - ldc(bx - 1, by)) / q0 : 0;
+          x[12] = j_sat16(lda), x[13] = j_sat16(ldl);
+          // (version 121) the same by the luma's scale of the blocks around
+          // (unsaturated), chroma's inputs 21 and 22
+          if (cs_v121_) x[21] = j_sat16((lda * cs1) >> 16), x[22] = j_sat16((ldl * cs1) >> 16);
         }
         if (has_cc) {
           const JPlane& cp = pl[1];
           const i64 ccur = (i64)cp.coef[bi * 64] * cp.q[0];
           x[14] = has_a && !top ? j_sat16(8 * (ccur - (i64)cp.coef[(bi - w) * 64] * cp.q[0]) / q0) : 0;
           x[15] = has_l && !lft ? j_sat16(8 * (ccur - (i64)cp.coef[(bi - 1) * 64] * cp.q[0]) / q0) : 0;
+          // (version 121) the same by the first chroma's scale, inputs 23
+          // and 24. With 21 and 22, 0.014 to 0.026 % smaller over the
+          // tuning, validation and test sets
+          if (cs_v121_) x[23] = j_sat16(((i64)x[14] * cs2) >> 16), x[24] = j_sat16(((i64)x[15] * cs2) >> 16);
         }
         // version 95: the pushes' terms of a whole step, in 1/8 steps,
         // the gradients' above and to the left, then the plain
