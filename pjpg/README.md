@@ -1107,6 +1107,19 @@ instead of 28.5, private memory 240 MB instead of 308; decompressing, 6.0 s inst
 217 MB instead of 321. `-y` and `t` still put the archive together in memory, and an input with
 long repeats (version 104) is still copied without them.
 
+The passes over the whole input before its segments start then ran on one thread, at about 60
+MB/s: the search for long repeats (version 104) and the walk that finds where segments are cut.
+They run in threads since (`par_for()`, thr.inc), the archives the same: the windows' hashes,
+and the places where a window equals one before it, a part of 8 MB a thread, the walk then
+going from one such place to the next (after a match, the places its copy covers left to the
+walk, which looks at them only where it cuts the copy short); where images and texts start, 32
+MB at a time in parts of 2 MB (`PjStarts`); the CRC-32 by eight bytes at a time. The rest of an
+input with long repeats is held to the end, a segment of it stored written from it, and
+decompressing, the output is written from the rest and the copies where they are rather than
+put together. A 2 GB file of random bytes and three copies of 30 MB of mixed files: 43 s instead
+of 91, 2.2 GB of private memory instead of 3.8; decompressing, 32 s instead of 35, 0.3 GB
+instead of 3.8. 256 MB of random bytes: 2.5 s instead of 6.0.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times

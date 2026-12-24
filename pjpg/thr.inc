@@ -65,6 +65,32 @@ struct Thread {
 #endif
 };
 
+// fn(ctx, i) for each i below n, by this thread and as many of thr_free's
+// as are left (15 at most), each i taken by one (in no set order: fn's
+// results by i, the same whatever the threads)
+struct ParFor {
+  size_t n, next;
+  void (*fn)(void*, size_t);
+  void* ctx;
+  static void* work(void* a) {
+    ParFor& f = *(ParFor*)a;
+    for (;;) {
+      const size_t i = __atomic_fetch_add(&f.next, (size_t)1, __ATOMIC_RELAXED);
+      if (i >= f.n) return nullptr;
+      f.fn(f.ctx, i);
+    }
+  }
+};
+static void par_for(size_t n, void (*fn)(void*, size_t), void* ctx) {
+  ParFor f = {n, 0, fn, ctx};
+  Thread t[15];
+  int k = 0;
+  for (; k < 15 && (size_t)k + 1 < n; k++)
+    if (!t[k].start(ParFor::work, &f, (size_t)1 << 20)) break;
+  ParFor::work(&f);
+  for (int i = 0; i < k; i++) t[i].join();
+}
+
 // a count that only grows (raise()), and a stop: wait(n) returns once the
 // count is n or more (true), or the stop is set (false)
 struct Gate {

@@ -980,8 +980,11 @@ inline size_t pj_text_end(const u8* p, size_t n, size_t c) {
 // p[c], as the walks of pj_segments() and pj_dedup() find them
 inline bool pj_starts_at(const u8* p, size_t n, size_t c) {
   const u8 b = p[c];
+  // (each text's start has three ASCII bytes after its first: "/9j/",
+  // "0xff", "s4I" and a digit, 64 of base64's)
   return b == 0xFF ? c + 2 < n && p[c + 1] == 0xD8 && p[c + 2] == 0xFF
-                   : (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && c && !pj_b64c(p[c - 1]))) && pj_text_at(p, n, c);
+                   : c + 4 <= n && !((p[c + 1] | p[c + 2] | p[c + 3]) & 0x80) &&
+                         (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && c && !pj_b64c(p[c - 1]))) && pj_text_at(p, n, c);
 }
 // (version 114) the bytes before an image at p[c] (FF D8 FF) that its
 // text starts with, as PjCoro::tx_find() takes them: a DICOM item's tag and
@@ -994,6 +997,58 @@ inline size_t pj_lead(const u8* p, size_t c) {
   while (s > 2 && c - 2 - s < 8 && pj_hexv(p[s - 1]) >= 0) s--;
   return s < c - 2 && p[s - 1] == '\n' && p[s - 2] == '\r' ? c - s + 2 : 0;
 }
+// where images and texts start (pj_starts_at()) in the input of n bytes at
+// p, found a window at a time in threads (par_for(), thr.inc): next(a, lim)
+// the first from a on below lim, else lim
+struct PjStarts {
+  static constexpr size_t kPart = (size_t)2 << 20, kParts = 16;  // (a window's parts, and their length)
+  const u8* p;
+  size_t n, wa, wb;  // (the window: [wa, wb), its starts' offsets from wa in c)
+  Buf<u32> c, part[kParts];
+  void Init(const u8* p0, size_t n0) {
+    p = p0, n = n0, wa = wb = 0, c.Init();
+    for (size_t i = 0; i < kParts; i++) part[i].Init();
+  }
+  void Quit() {
+    c.Quit();
+    for (size_t i = 0; i < kParts; i++) part[i].Quit();
+  }
+  static void find(void* ctx, size_t i) {
+    PjStarts& s = *(PjStarts*)ctx;
+    Buf<u32>& o = s.part[i];
+    o.clear();
+    const size_t a = s.wa + i * kPart, b = Min(s.wb, a + kPart);
+    for (size_t x = a; x < b; x++)
+      if (pj_starts_at(s.p, s.n, x)) o.push_back((u32)(x - s.wa));
+  }
+  void fill(size_t a) {
+    wa = a, wb = Min(n, a + kPart * kParts);
+    const size_t np = (wb - wa + kPart - 1) / kPart;
+    if (np > 1)
+      par_for(np, find, this);
+    else
+      find(this, 0);
+    c.clear();
+    for (size_t i = 0; i < np; i++) c.append(part[i].p, part[i].size());
+  }
+  size_t next(size_t a, size_t lim) {
+    for (;;) {
+      if (a >= lim) return lim;
+      if (a < wa || a >= wb) fill(a);
+      size_t lo = 0, hi = c.size();
+      const u32 k = (u32)(a - wa);
+      while (lo < hi) {
+        const size_t m = (lo + hi) / 2;
+        if (c[m] < k) lo = m + 1;
+        else hi = m;
+      }
+      if (lo < c.size()) return Min(lim, wa + c[lo]);
+      if (wb >= lim) return lim;
+      a = wb;
+    }
+  }
+};
+
 // where the input of n bytes is cut into segments (version 14), into cuts:
 // none if it is shorter than 2 kSegMin; else segments of z = n / kSegN bytes
 // or kSegMin if more, each cut z or more after the one before, at the first
@@ -1008,12 +1063,13 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
   if (n < 2 * kSegMin) return;
   const size_t z = Max(kSegMin, n / kSegN);
   size_t last = 0, w = 0, is = 0, ie = 0;  // (w: where the walk is; [is, ie): the last image it walked)
+  PjStarts st;
+  st.Init(p, n);
   for (;;) {
     const size_t t = last + z, lim = Min(n, t + z);
     size_t cut = 0;
     while (w < lim) {
-      size_t c = w;
-      while (c < lim && !pj_starts_at(p, n, c)) c++;
+      const size_t c = st.next(w, lim);
       if (c >= lim) {
         w = lim;
         break;
@@ -1029,6 +1085,7 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
     cuts.push_back((u64)cut);
     last = cut, w = Max(w, cut);
   }
+  st.Quit();
 }
 
 // (version 104) the input's long repeats: the len bytes at at are those at
@@ -1053,12 +1110,15 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
   im.Init();
   bool walked = false;
   auto walk = [&]() {
+    PjStarts st;
+    st.Init(p, n);
     for (size_t c = 0; c < n;) {
-      while (c < n && !pj_starts_at(p, n, c)) c++;
+      c = st.next(c, n);
       if (c >= n) break;
       const size_t e = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c);
       im.push_back(c), im.push_back(e), c = Max(e, c + 1);
     }
+    st.Quit();
     walked = true;
   };
   // the windows at multiples of W: their hashes (sum of p[k] K^(W-1-k)),
@@ -1077,24 +1137,50 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
   u64* bh = (u64*)mem_alloc(nb * sizeof(u64));
   u64* tab = (u64*)mem_alloc((tm + 1) * sizeof(u64));
   memset(tab, 0, (tm + 1) * sizeof(u64));
-  // (and a filter of 8 bits a slot, by other bits of the hash: most windows
-  // looked for are in none, and the test of one bit is cheaper than the table's)
-  const int fb = tb + 3;
-  u64* flt = (u64*)mem_alloc(((size_t)1 << (fb - 6 > 0 ? fb - 6 : 0)) * sizeof(u64) + 8);
-  memset(flt, 0, ((size_t)1 << (fb - 6 > 0 ? fb - 6 : 0)) * sizeof(u64) + 8);
+  // (and a filter of 8 bits a slot, by other bits of the hash, each window
+  // three bits of one word: most windows looked for are in none, and the
+  // test of a word is cheaper than the table's)
+  const int fb = tb + 3, fw = fb - 6 > 0 ? fb - 6 : 0;
+  u64* flt = (u64*)mem_alloc(((size_t)1 << fw) * sizeof(u64));
+  memset(flt, 0, ((size_t)1 << fw) * sizeof(u64));
   auto slot = [&](u64 h) { return (size_t)(((h ^ h >> 29) * 0x9E3779B97F4A7C15ull) >> (64 - tb)); };
-  auto fbit = [&](u64 h) { return (size_t)(((h ^ h >> 31) * 0xC2B2AE3D27D4EB4Full) >> (64 - fb)); };
-  auto hash = [&](size_t a) {
-    u64 h = 0;
-    for (size_t k = 0; k < W; k++) h = h * K + p[a + k];
-    return h;
+  auto fmask = [&](u64 h, size_t& w) {
+    const u64 x = (h ^ h >> 31) * 0xC2B2AE3D27D4EB4Full;
+    w = (size_t)(x >> (64 - fw)) & (((size_t)1 << fw) - 1);
+    return (u64)1 << (x & 63) | (u64)1 << (x >> 6 & 63) | (u64)1 << (x >> 12 & 63);
   };
-  for (size_t j = 0; j < nb; j++) bh[j] = hash(j * W);
-  size_t ins = 0;  // (the windows put into the table: those that end at the scan or before)
+  // (the sum in four parts, K^4 apart: four chains of products, not one)
+  u64 k2 = K * K, k3 = k2 * K, k4 = k2 * k2;
+  auto hash = [&](size_t a) {
+    u64 h0 = 0, h1 = 0, h2 = 0, h3 = 0;
+    for (size_t k = 0; k < W; k += 4)
+      h0 = h0 * k4 + p[a + k], h1 = h1 * k4 + p[a + k + 1], h2 = h2 * k4 + p[a + k + 2], h3 = h3 * k4 + p[a + k + 3];
+    return h0 * k3 + h1 * k2 + h2 * K + h3;
+  };
+  // the windows' hashes, in threads (par_for(), thr.inc), and all of them
+  // put in the table in order: one that equals one before it left out
+  struct HashJob {
+    const u8* p;
+    u64* bh;
+    size_t nb;
+    u64 K, k2, k3, k4;
+    static void run(void* c, size_t i) {
+      HashJob& h = *(HashJob*)c;
+      for (size_t j = i * 4096, e = Min(h.nb, j + 4096); j < e; j++) {
+        const u8* q = h.p + j * kDupWin;
+        u64 h0 = 0, h1 = 0, h2 = 0, h3 = 0;
+        for (size_t k = 0; k < kDupWin; k += 4)
+          h0 = h0 * h.k4 + q[k], h1 = h1 * h.k4 + q[k + 1], h2 = h2 * h.k4 + q[k + 2], h3 = h3 * h.k4 + q[k + 3];
+        h.bh[j] = h0 * h.k3 + h1 * h.k2 + h2 * h.K + h3;
+      }
+    }
+  } hj = {p, bh, nb, K, k2, k3, k4};
+  par_for((nb + 4095) / 4096, HashJob::run, &hj);
   auto insert = [&](size_t j) {
     const u64 h = bh[j];
-    const size_t f = fbit(h);
-    flt[f >> 6] |= (u64)1 << (f & 63);
+    size_t w;
+    const u64 fm = fmask(h, w);
+    flt[w] |= fm;
     for (size_t s = slot(h);; s = (s + 1) & tm) {
       const u64 t = tab[s];
       if (!t) {
@@ -1105,16 +1191,105 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
       if (t >> 32 == h >> 32 && bh[q] == h && !memcmp(p + q * W, p + j * W, W)) return;  // (the first kept)
     }
   };
-  // whether the window at i equals one in the table: the first such one's start
+  for (size_t j = 0; j < nb; j++) insert(j);
+  // whether the window at i equals one in the table that ends at i or
+  // before: the first such one's start (as the table held then those alone:
+  // the windows put in it in order, the slots of those before the same)
   auto find = [&](size_t i, u64 h) -> size_t {
-    const size_t f = fbit(h);
-    if (!(flt[f >> 6] >> (f & 63) & 1)) return SIZE_MAX;
+    size_t w;
+    const u64 fm = fmask(h, w);
+    if ((flt[w] & fm) != fm) return SIZE_MAX;
     for (size_t s = slot(h);; s = (s + 1) & tm) {
       const u64 t = tab[s];
       if (!t) return SIZE_MAX;
       const size_t q = (size_t)(t & 0xFFFFFFFFu) - 1;
-      if (t >> 32 == h >> 32 && bh[q] == h && q * W < i && !memcmp(p + q * W, p + i, W)) return q * W;
+      if (t >> 32 == h >> 32 && bh[q] == h && (q + 1) * W <= i && !memcmp(p + q * W, p + i, W)) return q * W;
     }
+  };
+  // the places where find() matches (from W on, a window's length or more
+  // before the end), in threads, a part of kDupPart at a time: each with
+  // the end of the bytes equal to those before it there (the walk goes on
+  // from there, or from before, where it cuts the copy: the places in
+  // between not looked at here, but by the walk where it needs them); a part
+  // with more than kDupRuns of them left to the walk, dense
+  const size_t kDupPart = (size_t)8 << 20, kDupRuns = (size_t)1 << 12;
+  const size_t npart = n - W + 1 > W ? (n - W + 1 - W + kDupPart - 1) / kDupPart : 0;
+  struct Part {
+    Buf<u64> r;  // (pairs: a place where find() matches, the end of its bytes equal, or the part's end)
+    bool dense;
+  };
+  Part* pt = (Part*)mem_alloc(Max(npart, (size_t)1) * sizeof(Part));
+  for (size_t k = 0; k < npart; k++) pt[k].r.Init(), pt[k].dense = false;
+  struct HitJob {
+    const decltype(find)* fnd;
+    const decltype(hash)* hsh;
+    Part* pt;
+    const u8* p;
+    size_t n, part, runs;
+    u64 K, kw;
+    static void run(void* c, size_t k) {
+      HitJob& j = *(HitJob*)c;
+      Part& o = j.pt[k];
+      const size_t a = kDupWin + k * j.part, b = Min(j.n - kDupWin + 1, a + j.part);
+      u64 h = (*j.hsh)(a);
+      for (size_t i = a; i < b;) {
+        const size_t q = (*j.fnd)(i, h);
+        if (q != SIZE_MAX) {
+          if (o.r.size() / 2 >= j.runs) {
+            o.dense = true, o.r.Quit();
+            return;
+          }
+          const size_t d = i - q;
+          size_t e = i + kDupWin;
+          while (e < b && j.p[e] == j.p[e - d]) e++;
+          if (e > b) e = b;
+          o.r.push_back(i), o.r.push_back(e);
+          if ((i = e) < b) h = (*j.hsh)(i);
+          continue;
+        }
+        if (i + kDupWin < j.n) h = h * j.K - j.p[i] * j.kw + j.p[i + kDupWin];
+        i++;
+      }
+    }
+  } hit = {&find, &hash, pt, p, n, kDupPart, kDupRuns, K, kw};
+  if (npart) par_for(npart, HitJob::run, &hit);
+  // the window's hash at i (rolled on from the last one's, where that was
+  // at i - 1)
+  size_t hp = SIZE_MAX;
+  u64 hv = 0;
+  auto hash_at = [&](size_t i) {
+    if (i != hp) hv = hp + 1 == i && hp + W < n ? hv * K - p[hp] * kw + p[hp + W] : hash(i), hp = i;
+    return hv;
+  };
+  // the first place from i on where find() matches (SIZE_MAX if none), and
+  // the window's hash there
+  auto next_hit = [&](size_t i, u64& h) -> size_t {
+    for (size_t k = i < W ? 0 : (i - W) / kDupPart; k < npart; k++) {
+      const size_t a = W + k * kDupPart, b = Min(n - W + 1, a + kDupPart);
+      if (i < a) i = a;
+      if (i >= b) continue;
+      if (pt[k].dense) {
+        for (; i < b; i++)
+          if (find(i, h = hash_at(i)) != SIZE_MAX) return i;
+        continue;
+      }
+      const Buf<u64>& r = pt[k].r;
+      size_t lo = 0, hi = r.size() / 2;
+      while (lo < hi) {
+        const size_t m = (lo + hi) / 2;
+        if (r[2 * m + 1] <= i) lo = m + 1;
+        else hi = m;
+      }
+      for (; lo < r.size() / 2; lo++) {
+        if (i <= r[2 * lo]) {
+          h = hash_at(i = (size_t)r[2 * lo]);
+          return i;
+        }
+        for (const size_t e = (size_t)r[2 * lo + 1]; i < e; i++)  // (places not looked at)
+          if (find(i, h = hash_at(i)) != SIZE_MAX) return i;
+      }
+    }
+    return SIZE_MAX;
   };
   // the first image that ends after a (from the ix-th pair on)
   auto after = [&](size_t ix, size_t a) {
@@ -1127,12 +1302,13 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
     return 2 * lo;
   };
   size_t i = W, last = 0, ix = 0;  // (last: where the copies so far end; ix: the first image that ends after it)
-  u64 h = hash(i);
-  while (i + W <= n) {
-    while (ins < nb && (ins + 1) * W <= i) insert(ins++);
+  u64 h = 0;
+  // (from each place where find() matches to the next: those between, it
+  // matches at none)
+  while ((i = next_hit(i, h)) != SIZE_MAX) {
     const size_t q = find(i, h);
     size_t next = i + 1;
-    if (q != SIZE_MAX) {
+    {
       const size_t d = i - q;
       size_t a = i, e = i + W;
       while (a > last && a > d && p[a - 1] == p[a - 1 - d]) a--;
@@ -1173,12 +1349,10 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
         last = e, next = e, ix = after(ix, last);
       }
     }
-    if (next == i + 1 && i + W < n)
-      h = h * K - p[i] * kw + p[i + W], i++;
-    else if ((i = next) + W <= n)
-      h = hash(i);
+    i = next;
   }
-  mem_free(bh), mem_free(tab), mem_free(flt), im.Quit();
+  for (size_t k = 0; k < npart; k++) pt[k].r.Quit();
+  mem_free(pt), mem_free(bh), mem_free(tab), mem_free(flt), im.Quit();
 }
 
 // (version 115) SQLite databases: a payload that overflows its cell goes on
@@ -1555,17 +1729,27 @@ inline void pj_ogg_rest(const u8* p, size_t n, const Buf<u64>& hd, Buf<u8>& rest
 
 // CRC-32 (IEEE, reflected), a table made at start
 struct Crc32 {
-  u32 t[256];
+  // (t[k][b]: byte b's CRC followed by k zero bytes; eight bytes a step,
+  // "slicing by 8")
+  u32 t[8][256];
   void Init() {
     for (u32 i = 0; i < 256; i++) {
       u32 c = i;
       for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-      t[i] = c;
+      t[0][i] = c;
     }
+    for (int k = 1; k < 8; k++)
+      for (u32 i = 0; i < 256; i++) t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 255];
   }
   u32 upd(u32 crc, const u8* p, size_t n) const {
     crc = ~crc;
-    while (n--) crc = t[(crc ^ *p++) & 255] ^ (crc >> 8);
+    for (; n >= 8; n -= 8, p += 8) {
+      const u32 a = crc ^ ((u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24);
+      const u32 b = (u32)p[4] | (u32)p[5] << 8 | (u32)p[6] << 16 | (u32)p[7] << 24;
+      crc = t[7][a & 255] ^ t[6][a >> 8 & 255] ^ t[5][a >> 16 & 255] ^ t[4][a >> 24] ^ t[3][b & 255] ^ t[2][b >> 8 & 255] ^
+            t[1][b >> 16 & 255] ^ t[0][b >> 24];
+    }
+    while (n--) crc = t[0][(crc ^ *p++) & 255] ^ (crc >> 8);
     return ~crc;
   }
 };

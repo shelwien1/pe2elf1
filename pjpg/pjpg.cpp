@@ -113,7 +113,20 @@ struct Tail {
   u64 n;
   const u8* keep;
   size_t keep_n;
-  void Init() { c.Init(), n = 0, keep = nullptr, keep_n = 0; }
+  // (bytes that outlast the run too: compress_dup()'s input less its
+  // copies, among hold's, the blocks pieces not their own are in, let go
+  // by flat(), or with the run)
+  const u8* keep2;
+  size_t keep2_n;
+  Buf<void*> hold;
+  void Init() { c.Init(), n = 0, keep = nullptr, keep_n = 0, keep2 = nullptr, keep2_n = 0, hold.Init(); }
+  void let_go() {
+    for (void* h : hold) mem_free(h);
+    hold.clear(), keep2 = nullptr, keep2_n = 0;
+  }
+  bool kept(const u8* p, size_t k) const {
+    return (keep && p >= keep && p + k <= keep + keep_n) || (keep2 && p >= keep2 && p + k <= keep2 + keep2_n);
+  }
   void add(const u8* p, size_t k, bool own) {
     if (k) {
       const Chunk x = {p, k, own};
@@ -133,13 +146,15 @@ struct Tail {
   }
   // the pieces after b's bytes, in b (where the whole is read: -y, t)
   void flat(Buf<u8>& b) {
-    if (!n) return;
-    b.reserve(b.size() + (size_t)n);
-    for (Chunk& x : c) {
-      b.append(x.p, x.n);
-      if (x.own) mem_free((void*)x.p);
+    if (n) {
+      b.reserve(b.size() + (size_t)n);
+      for (Chunk& x : c) {
+        b.append(x.p, x.n);
+        if (x.own) mem_free((void*)x.p);
+      }
+      c.clear(), n = 0;
     }
-    c.clear(), n = 0;
+    let_go();
   }
 };
 static u64 tail_n(const Tail* t) { return t ? t->n : 0; }
@@ -147,7 +162,7 @@ static u64 tail_n(const Tail* t) { return t ? t->n : 0; }
 // bytes left where they are where they outlast t
 static void store(const u8* p, size_t n, Buf<u8>& out, Tail* t) {
   if (t) t->drop();
-  if (!t || p < t->keep || p + n > t->keep + t->keep_n) {
+  if (!t || !t->kept(p, n)) {
     pj_store(p, n, out);
     return;
   }
@@ -316,11 +331,11 @@ struct Pool {
   bool scan;
   const PjRef* ext;
   Gate* g;
-  // bytes that outlast the run (Tail::keep): a segment stored, compressing,
-  // or a stored segment's output, decompressing, left there, not copied
-  const u8* keep;
-  size_t keep_n;
-  bool kept(const u8* p, size_t n) const { return keep && p >= keep && p + n <= keep + keep_n; }
+  // bytes that outlast the run (Tail::kept()): a segment stored,
+  // compressing, or a stored segment's output, decompressing, left there,
+  // not copied
+  const Tail* kt;
+  bool kept(const u8* p, size_t n) const { return kt && kt->kept(p, n); }
   // job j, afresh; beside others (shared), one that runs short of memory is
   // marked to be run again alone: an image's planes not to be had then (the
   // image coded as bytes, a 32-bit build's address space taken by the
@@ -523,8 +538,7 @@ static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbo
   }
   cuts.Quit();
   Pool pl = {jobs, nj, 0, false, verbose, raw != nullptr};
-  pl.whole = in.p;
-  if (tl) pl.keep = tl->keep, pl.keep_n = tl->keep_n;
+  pl.whole = in.p, pl.kt = tl;
   // (version 111) first each segment's images (but the last's: no segment
   // after it), for the segments after it to take (PjCoro::ref_scan())
   Buf<PjRef> ext;
@@ -593,9 +607,15 @@ static int compress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool ve
   Buf<u8> rest, arc;
   rest.Init(), arc.Init();
   u64 at = 0, nc = 0;
-  for (const PjCopy& c : cp) rest.append(in.p + at, (size_t)(c.at - at)), at = c.at + c.len, nc += c.len;
+  for (const PjCopy& c : cp) nc += c.len;
+  rest.reserve(in.size() - (size_t)nc);
+  for (const PjCopy& c : cp) rest.append(in.p + at, (size_t)(c.at - at)), at = c.at + c.len;
   rest.append(in.p + at, in.size() - (size_t)at);
+  // (rest held with tl, where there is one: a segment of it stored is
+  // written from it)
+  if (tl && !tl->keep2) tl->keep2 = rest.p, tl->keep2_n = rest.size();
   const int rc = compress1(fn, rest, arc, verbose, nthr, whole, st, raw, tl, rtl);
+  if (tl && tl->keep2 == rest.p) tl->hold.push_back(rest.p), rest.Init();
   if (!rc) {
     const u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelDup};
     out.clear();
@@ -838,7 +858,7 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
     // (a stored archive whose bytes outlast tl: the input's left where
     // they are, their CRC checked)
     if (tl && !rawm && n >= 10 && !memcmp(p, kMagic, 4) && p[4] >= kVersionMin && p[4] <= kVersion &&
-        p[5] == kLevelStored && p >= tl->keep && p + n <= tl->keep + tl->keep_n) {
+        p[5] == kLevelStored && tl->kept(p, n)) {
       Crc32 c;
       c.Init();
       if (c.upd(0, p + 6, n - 10) != (u32)get_le(p + n - 4, 4)) {
@@ -889,7 +909,7 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
     return 1;
   }
   Pool pl = {jobs, (size_t)nj, 0, true, verbose, rawm};
-  if (tl) pl.keep = tl->keep, pl.keep_n = tl->keep_n;
+  pl.kt = tl;
   Gate g;  // (version 111: a segment's earlier images in the segments before it, Pool::seg_read())
   g.open();
   pl.g = &g;
@@ -963,6 +983,98 @@ static int decompress2(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool ver
   return rc;
 }
 
+// decompress_dup()'s output, with a Tail: the copies cp (of the output of
+// want bytes, its CRC-32 crc) between the pieces of the rest of it, the
+// bytes of rest and then of rt's pieces, put in tl as they are, the copies'
+// bytes made, each from the pieces before it, all checked as they go;
+// rest's and rt's blocks held by tl
+static int dup_pieces(const char* fn, const Buf<PjCopy>& cp, u64 want, u32 crc, Buf<u8>& rest, Tail& rt, Tail* tl) {
+  tl->drop();
+  if (rest.cap) tl->hold.push_back(rest.p);
+  for (Chunk& x : rt.c)
+    if (x.own) tl->hold.push_back((void*)x.p);
+  struct Piece {
+    const u8* p;
+    size_t n;
+  };
+  Buf<Piece> rp;  // (the rest's pieces)
+  rp.Init();
+  if (rest.size()) rp.push_back(Piece{rest.p, rest.size()});
+  for (const Chunk& x : rt.c) rp.push_back(Piece{x.p, x.n});
+  struct At {
+    u64 at;
+    const u8* p;
+    size_t n;
+  };
+  Buf<At> ix;  // (the output's pieces, where each starts)
+  ix.Init();
+  u64 r = (u64)rest.size() + rt.n, done = 0;  // (r: the rest's bytes not yet out)
+  size_t pi = 0, po = 0;
+  Crc32 cr;
+  cr.Init();
+  u32 v = 0;
+  auto put = [&](const u8* p, size_t k, bool own) {
+    ix.push_back(At{done, p, k}), tl->add(p, k, own), v = cr.upd(v, p, k), done += k;
+  };
+  const char* bad = nullptr;
+  for (const PjCopy& c : cp) {
+    if (c.at > r || c.len < 1 || c.len > want - done - c.at || done + c.at > want) {
+      bad = "copies that do not fit the rest of the input";
+      break;
+    }
+    for (u64 g = c.at; g;) {  // (the gap before, from the rest's pieces)
+      const size_t k = (size_t)Min<u64>(g, rp[pi].n - po);
+      put(rp[pi].p + po, k, false), g -= k, r -= k;
+      if ((po += k) == rp[pi].n) pi++, po = 0;
+    }
+    if ((u64)(size_t)c.len != c.len) {
+      bad = "a copy longer than this machine's memory takes";
+      break;
+    }
+    const size_t len = (size_t)c.len;
+    if (c.from < 1 || c.from > done) {
+      bad = "a copy of bytes before the output's start";
+      break;
+    }
+    u8* b = (u8*)mem_alloc(len);
+    const u64 at = done, dist = c.from;
+    const size_t self = ix.size();
+    ix.push_back(At{at, b, len});
+    for (size_t k = 0; k < len;) {
+      const u64 o = at + k - dist;  // (the next byte's source)
+      size_t s;
+      if (o >= at) {  // (in the copy itself: its bytes repeat every dist, those from 0 to k there)
+        const size_t m = (size_t)(k / dist * dist);
+        s = Min(len - k, m), memcpy(b + k, b + k - m, s);
+      } else {
+        size_t lo = 0, hi = self;  // (the last piece starting at o or before)
+        while (hi - lo > 1) {
+          const size_t mid = (lo + hi) / 2;
+          if (ix[mid].at <= o) lo = mid;
+          else hi = mid;
+        }
+        const At& a = ix[lo];
+        s = (size_t)Min<u64>(len - k, a.at + a.n - o), memcpy(b + k, a.p + (o - a.at), s);
+      }
+      k += s;
+    }
+    ix.n--, done = at;  // (put() puts it back)
+    put(b, len, true);
+  }
+  if (!bad) {
+    for (; pi < rp.size(); pi++, po = 0) put(rp[pi].p + po, rp[pi].n - po, false);
+    if (done != want) bad = "copies that do not fit the rest of the input";
+    else if (v != crc) bad = "the output's CRC-32 is not the input's";
+  }
+  rp.Quit(), ix.Quit();
+  if (bad) {
+    fprintf(stderr, "pjpg: %s: corrupt stream: %s\n", fn, bad);
+    tl->drop();
+    return 1;
+  }
+  return 0;
+}
+
 // decompressing an archive: in kLevelDup's frame (version 104), the
 // archive after its table decompressed (decompress2()) and its copies put
 // in between
@@ -992,8 +1104,16 @@ static int decompress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
   }
   Buf<u8> arc, rest;  // (arc: the archive's rest, where it is)
   view(arc, in.p + q, n - q), rest.Init();
-  int rc = decompress2(fn, arc, rest, verbose, nthr, st, raw, rawfn, nullptr);
-  if (!rc) {
+  // (with tl, the rest's bytes those of rest and then rt's pieces, and the
+  // output made of pieces of them, not copied, and of the copies, in tl)
+  Tail rt;
+  rt.Init();
+  if (tl) rt.keep = tl->keep, rt.keep_n = tl->keep_n;
+  int rc = decompress2(fn, arc, rest, verbose, nthr, st, raw, rawfn, tl ? &rt : nullptr);
+  if (!rc && tl) {
+    out.clear(), rc = dup_pieces(fn, cp, want, crc, rest, rt, tl);
+    rest.Init(), rt.c.clear();  // (their blocks tl's now)
+  } else if (!rc) {
     // (the output's length: the rest's and the copies', each checked to
     // fit before it is added)
     const u64 lim = (u64)1 << 56;
@@ -1042,7 +1162,7 @@ static int decompress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
       }
     }
   }
-  rest.Quit(), cp.Quit();
+  rest.Quit(), cp.Quit(), rt.drop(), rt.c.Quit();
   return rc;
 }
 
