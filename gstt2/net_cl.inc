@@ -508,20 +508,25 @@ struct NetCl {
         D.Run(kup, "update", np, 0, {W, Q, M, V, AVG, G, GSE, LSX, STAT, lr, bc1, bc2, rate, qon, ema_mode, ema, wd});
         if( qon ) D.Run(kstep, "step", NT_GRPS*256, 256, {GSE, LSX, lr, bc1, bc2});
       }
-      if( o.verbose>1 && D.ok && (E%std::max(1, o.epochs/10)==0 || E==o.epochs-1) ) {
+      // the loss: for -v -v, and for giving up once the size penalty is in
+      // full force (then the weights too, for the model's size)
+      const bool rep = o.verbose>1 && (E%std::max(1, o.epochs/10)==0 || E==o.epochs-1);
+      const bool chk = T.give_up>0 && T.qon && double(E+1)/o.epochs>=o.r1+0.05 && E<o.epochs-1;
+      if( (rep || chk) && D.ok ) {
         if( !D.Read(LOSS, loss.data(), loss.size()*sizeof(float)) ) return false;
         double s = 0;
         for( float x : loss ) s += x;
-        std::vector<float> z(loss.size(), 0.f);
-        D.Write(LOSS, z.data(), z.size()*sizeof(float));
         if( T.qon ) { if( !Pull(false) ) return false; T.Quantize(); }
-        T.ReportEpoch(E, s/8, t0);
-      } else if( o.verbose>1 && D.ok ) {
+        if( rep ) T.ReportEpoch(E, s/8, t0);
+        if( chk && T.GiveUp(E, s/8) ) { T.wins = it; return true; }
+      }
+      if( (o.verbose>1 || T.give_up>0) && D.ok ) {
         std::vector<float> z(loss.size(), 0.f);
         D.Write(LOSS, z.data(), z.size()*sizeof(float));
       }
     }
     if( !D.ok ) return false;
+    T.wins = it;
     if( !Pull(ema_started>0) ) return false;
     if( !ema_started ) for( auto& t : T.P ) t.avg.clear();
     return true;

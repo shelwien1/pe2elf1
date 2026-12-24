@@ -224,10 +224,6 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
   for( auto& l : len ) { l = uint(lo)+io.Raws(0, nb); if( l>lo+span ) die("corrupt segment header"); }
   Tree tr;
   tr.Build(mask);
-  if( !tr.nn && n ) {                          // one symbol: nothing coded
-    int s = 0;
-    while( s<255 && !mask[s] ) s++;
-  }
   std::unique_ptr<NetInt> net;
   byte sidx[256] = {};
   if( flags&1 ) {
@@ -237,6 +233,13 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
     sh.A = A; sh.nn = tr.nn;
     net.reset(new NetInt);
     if( !net->Read(r, sh) ) die("corrupt model");
+  }
+  if( !tr.nn ) {                               // one symbol: nothing coded
+    int s = 0;
+    while( s<255 && !mask[s] ) s++;
+    for( uint b = 0; b<nl; b++ ) r.take(len[b]);
+    memset(out, s, n);
+    return;
   }
   std::unique_ptr<Bank> B(new Bank(c, n, tr, net.get(), sidx));
   for( uint b = 0; b<nl; b++ ) { const byte* p = r.take(len[b]); B->L[b].dec.Start(p, p+len[b]); }
@@ -258,6 +261,12 @@ static bool EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
   uint csize = O.csize ? std::min(O.csize, n) : 0;
   if( !csize ) { const uint nl = std::max(1u, std::min(64u, n/4096)); csize = (n+nl-1)/nl; }
   csize = std::max(csize, (n+BK_MAXLANES-1)/BK_MAXLANES);
+  if( !tr.nn ) {                               // one symbol: the header says it all
+    BankCfg c;
+    c.csize = csize; c.ctx = Ctxs(kBin); c.lr = 12; c.lr2 = 4; c.tb = 10;
+    PutBank(w, c, mask, 0, std::vector<std::vector<byte>>(NChunks(n, csize)));
+    return true;
+  }
   BankCfg cfg = ChooseBank(d, n, csize, tr, O, pool);
   cfg.tb = std::min(18, ilog2up(qword(n)*2)+1);
   // the bank alone, and its st for the trainer
@@ -278,12 +287,14 @@ static bool EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
     if( O.auto_h ) { no.h = 64; no.e = 32; }
     NetTrainer T(pool);
     T.Setup(no, d, n, csize, dump.data(), mask);
+    if( O.net!=1 ) T.give_up = bank_est;
     if( O.verbose ) fprintf(stderr, "  network h%d e%d: %d nodes, %d epochs of %d windows\n", no.h, no.e, T.sh.nn, no.epochs, T.nw);
     const double est = T.Train();
     g_st.train_s += T.train_s;
-    g_st.windows += long(no.epochs)*T.nw*T.ng;
-    if( T.on_device ) g_st.dev_windows += long(no.epochs)*T.nw*T.ng;
-    if( O.verbose ) fprintf(stderr, "  network trained in %.1fs: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.mbytes, T.dbytes);
+    g_st.windows += T.wins*T.ng;
+    if( T.on_device ) g_st.dev_windows += T.wins*T.ng;
+    if( O.verbose && T.gave_up ) fprintf(stderr, "  network: no gain over the bank, stopped after %.1fs\n", T.train_s);
+    else if( O.verbose ) fprintf(stderr, "  network trained in %.1fs: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.mbytes, T.dbytes);
     if( O.net==1 || est<bank_est ) {
       NetInt I;
       T.Export(I);
@@ -299,7 +310,8 @@ static bool EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
   size_t s0 = net && O.net==1 ? ~size_t(0) : CodeBank(cfg, d, n, tr, 0, sidx, pool, lanes);
   if( net ) {
     const size_t s1 = CodeBank(cfg, d, n, tr, net.get(), sidx, pool, l2)+mw.b.size();
-    if( O.verbose ) fprintf(stderr, "  coded: bank %zu B, bank + network %zu B (%zu B model)\n", s0, s1, mw.b.size());
+    if( O.verbose && s0!=~size_t(0) ) fprintf(stderr, "  coded: bank %zu B, bank + network %zu B (%zu B model)\n", s0, s1, mw.b.size());
+    else if( O.verbose ) fprintf(stderr, "  coded: bank + network %zu B (%zu B model)\n", s1, mw.b.size());
     if( s1<s0 ) { lanes.swap(l2); s0 = s1; g_st.nnet++; g_st.model += mw.b.size(); }
     else net.reset();
   }
@@ -489,7 +501,7 @@ static void Usage() {
     "compression options:\n"
     "  -a A        bank: no network; net: always a network; auto: try it, keep\n"
     "              the smaller (default)\n"
-    "  -e N        training epochs (40)\n"
+    "  -e N        training epochs (80)\n"
     "  -H h,e[,T]  network state and embedding size (multiples of 16), BPTT\n"
     "              window (64,32,32)\n"
     "  -B X        learning rate (0.012)     -W X  weight average decay (0.998; 0 off)\n"

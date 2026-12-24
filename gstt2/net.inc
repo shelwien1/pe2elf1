@@ -12,7 +12,7 @@
 // integer on a fixed grid: pre-activations 1/32 in [-8,8), sigmoid 1/256,
 // tanh and the state 1/128, y 1/32, g and logits 1/256 nat.  Weights are
 // integers (|q| <= 2047) times a per-tensor step, which the decoder applies
-// as a fixed-point multiplier (2^-28), so inference is integer only and
+// as a fixed-point multiplier (2^-24), so inference is integer only and
 // identical on every compiler and device.
 
 static const short kSigT[512] = {

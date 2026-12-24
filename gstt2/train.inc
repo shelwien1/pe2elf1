@@ -48,7 +48,7 @@ static INLINE v16f vexp(v16f x) {
 static INLINE v16f vsig(v16f x) { return 1.0f/(1.0f+vexp(-x)); }
 
 struct NetOpt {
-  int h = 64, e = 32, T = 32, epochs = 40, verbose = 1;
+  int h = 64, e = 32, T = 32, epochs = 80, verbose = 1;
   float lr = 0.012f, wd = 0.05f, lam = 1, x0 = 0.15f, xa = 0.4f, qf = 0.4f, r0 = 0.4f, r1 = 0.6f, qs = 0.25f, ema = 0.998f;
   qword seed = 1;
 };
@@ -83,6 +83,9 @@ struct NetTrainer {
   Pool& pool;
   double train_s = 0, mbytes = 0, dbytes = 0;
   bool on_device = false;                     // the last Train ran on the OpenCL device
+  double give_up = 0;                         // stop when model + data stays above this (bytes; 0: never)
+  bool gave_up = false;
+  long wins = 0;                              // windows trained by the last Train
 
   struct Grp {                                // a group's activations over a window
     std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, hs;
@@ -445,6 +448,23 @@ struct NetTrainer {
     if( o.verbose>1 && (E%std::max(1, o.epochs/10)==0 || E==o.epochs-1) )
       fprintf(stderr, "    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, loss, qon ? Model() : 0.0, wall()-t0);
   }
+  // once the size penalty is in full force: is the network still above the
+  // bank alone?  Then it will not be kept, and training stops (book1 and
+  // wcc386 are well below by then; f05_200.bmp's network never gets there)
+  bool GiveUp(int E, double loss) {
+    if( give_up<=0 || !qon || double(E+1)/o.epochs<o.r1+0.05 || E==o.epochs-1 ) return false;
+    const double m = Model();
+    if( loss+m<=give_up ) return false;
+    if( o.verbose>1 ) fprintf(stderr, "    epoch %3d: data %.0f B + model %.0f B, above the bank's %.0f B: stopped\n", E, loss, m, give_up);
+    gave_up = true;
+    return true;
+  }
+  bool EpochEnd(int E, double t0) {
+    double s = 0;
+    for( auto& g : G ) { s += g.loss; g.loss = 0; }
+    ReportEpoch(E, s/8, t0);
+    return GiveUp(E, s/8);
+  }
 
   // the training loop on the host: a team of threads, one lane group each
   // at a time, meeting at spin barriers
@@ -454,10 +474,15 @@ struct NetTrainer {
     const int nt = std::min(pool.n_threads, ng);
     SpinBarrier bar(nt);
     std::atomic<int> cg(0), ck(0);
+    // halt: written by thread 0 before a window's first barrier only, read
+    // by everyone after it
+    std::atomic<bool> halt(false);
     pool.Run(nt, [&](int j, int) {
       for( int E = 0; E<o.epochs; E++ ) {
+        bool quit = false;
         for( int w = 0; w<nw; w++ ) {
           if( j==0 ) {
+            if( w==0 && E>0 && EpochEnd(E-1, t0) ) halt = true;
             const double fr = double(it)/tot;
             if( !qon && fr>=o.qf ) StartQuant();
             Schedule(fr);
@@ -465,6 +490,7 @@ struct NetTrainer {
             cg = 0; ck = 0;
           }
           bar.Wait();
+          if( halt ) { quit = true; break; }
           for( int gi; (gi = cg.fetch_add(1))<ng; ) Window(gi, w, true);
           bar.Wait();
           const double fr = double(it)/tot;
@@ -481,20 +507,20 @@ struct NetTrainer {
           bar.Wait();
           if( j==0 ) it++;
         }
-        if( j==0 ) {
-          double s = 0;
-          for( auto& g : G ) { s += g.loss; g.loss = 0; }
-          ReportEpoch(E, s/8, t0);
-        }
+        if( quit ) break;
       }
+      if( j==0 && !halt ) EpochEnd(o.epochs-1, t0);
     });
+    wins = it;
   }
 
   // trains; returns the estimated segment cost in bytes (model + data)
   double Train() {
     const double t0 = wall();
+    gave_up = false;
     on_device = Ocl() && NetClTrain(*this);
     if( !on_device ) HostTrain(t0);
+    if( gave_up ) { train_s = wall()-t0; dbytes = give_up; mbytes = 0; return 2*give_up+1; }
     double a = Eval(), m = Model();
     if( o.ema>0 && !P[0].avg.empty() ) {
       for( auto& t : P ) std::swap(t.w, t.avg);
