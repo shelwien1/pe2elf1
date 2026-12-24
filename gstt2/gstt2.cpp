@@ -104,12 +104,12 @@ static double BankCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, 
 // (2K+4 inputs, padded to 16): the search charges every change for it, so a
 // context stays only if it gains more than it costs in speed.
 static double SpeedUnits(size_t K) { return double(K)+double((2*K+4+15)&~size_t(15))/4; }
-static const double g_tax = 0.0005;        // per unit, of the sample's size
+static const double g_tax = 0.001;         // per unit, of the sample's size
 
 // Picks the contexts and rates: the candidate sets on a sample (the first
-// part of every lane), then rounds of adding and removing contexts: every
-// single change is tried, the best applied, then each other change that
-// gained on its own, kept if it still gains.
+// quarter of every lane), then rounds of single changes (a pool context
+// added, a context but o1 and o2 removed, the rate): the best is applied,
+// then each other removal that gained on its own, kept if it still gains.
 static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, const Opt& O, Pool& pool) {
   const double t0 = wall();
   BankCfg base;
@@ -135,7 +135,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   if( O.verbose ) fprintf(stderr, "  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), cost[bi], base.R);
   const int nt = std::min(pool.n_threads, int(NChunks(n, csize)));
   for( int round = 0; round<O.search; round++ ) {
-    struct Chg { int add, del, lr; };            // a pool context added, a position removed, a rate
+    struct Chg { int add, del, lr; };            // a pool context added, one removed, a rate
     std::vector<Chg> ch;
     for( int k = 0; k<BK_POOL; k++ ) {
       if( std::find(best.ctx.begin(), best.ctx.end(), byte(k))!=best.ctx.end() ) continue;
