@@ -319,11 +319,15 @@ How the kernel was fitted to a GPU, with no GPU here to time it:
   work-items a group agrees). An SM then holds two work-groups: 164 lanes
   at once on a 3090, and book1's 256 lanes in two rounds. Changes:
   - a work-item's constants (its contexts, products and their addresses)
-    are computed again each half byte instead of held through the epoch;
+    are computed again each half byte instead of held through the epoch.
+    By the warp counter below, that costs 25% more instructions on a
+    lane's critical path (3,615 against 2,890 a byte on its wcc386
+    capture). `GSTT2_CL_OPT=-DHOLD` holds them again (226 registers, which
+    the cap turns into 268 B of spills): one to time against the default;
   - the match model's state is in local memory, kept by one work-item;
   - the network's last products are unrolled by two, not four.
 
-  That makes 133 registers with no spills (KP = 80: 165). NVIDIA builds
+  That makes 130 registers with no spills (KP = 80: 137). NVIDIA builds
   also get `-cl-nv-maxrregcount=128`. ptxas then fits both variants into
   128 with no spills, so an SM holds four work-groups and 256 lanes run
   at once on a GPU of 64 SMs or more. The gain is not measured yet: at

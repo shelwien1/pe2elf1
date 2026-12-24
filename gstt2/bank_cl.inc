@@ -157,7 +157,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   __local Match lm;
   __local Lane st;                      // the lane's state, but for what is below
   __global const uint* D32 = (__global const uint*)D8;
-  const int lid = get_local_id(0);
+  const int lid0 = get_local_id(0), lid = lid0;
   const uint b = get_group_id(0);
   const int K = P.K, S = P.S;
   const uint i0 = b*P.cs, len = min(P.cs, P.n-i0);
@@ -197,13 +197,6 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
 #endif
   LOC;
   for( uint u = 0; u<eb; u++ ) {
-    // Registers.  What a work-item computes from its number would otherwise
-    // be computed once and held through the epoch, with every address that
-    // derives from it (some 300 values on NVIDIA's compilers: two work-groups
-    // an SM, the lanes in two rounds).  Its number plus a zero read from local
-    // memory after a barrier cannot be held: it is computed again each byte
-    // and half byte, from the kernel's arguments, which cost no registers.
-    const int lid = (int)get_local_id(0)+(int)lzz[0];
     // this work-item's contexts: a quarter of the nodes of each
     int ck[PC], cq[PC];
     EACH(p, PC) { const int q = lid+p*W, k = q>>2; ck[p] = k<K ? k : -1; cq[p] = q&3; }
@@ -285,7 +278,19 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
     uint c0 = 1;
     ulong win = 0;
     for( uint hf = 0; hf<2; hf++ ) {
-      const int lid = (int)get_local_id(0)+(int)lzz[0];    // again (see above)
+      // Registers.  What a work-item computes from its number would otherwise
+      // be computed once and held through the epoch, with every address that
+      // derives from it: 226 registers on NVIDIA's compiler, two work-groups
+      // an SM, the lanes in two rounds.  Its number plus a zero read from local
+      // memory cannot be held: it is computed again each half byte, from the
+      // kernel's arguments, which cost no registers (130; some 20% more
+      // instructions).  HOLD (GSTT2_CL_OPT=-DHOLD): held, for a register cap
+      // to spill instead.
+#ifdef HOLD
+      const int lid = lid0;
+#else
+      const int lid = lid0+(int)lzz[0];
+#endif
       // ---- load the slots' two places, and the code ----
       uint a0[PC], a1[PC], u0[PC], u1[PC], va[PC][4], vb[PC][4], ix[PC];
       EACH(p, PC) {
