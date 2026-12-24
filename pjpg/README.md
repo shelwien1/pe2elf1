@@ -1378,7 +1378,11 @@ segments after its own (a C2PA manifest's thumbnail: a JUMBF box split over segm
 XT embeds one, each segment repeating the box's header) is gathered from them and recoded
 whole: a 3840x2160 photograph with a C2PA manifest whose 1024x576 thumbnail (118,980 bytes)
 spans two segments takes 5,730,316 bytes instead of 5,821,917 (the photograph alone 5,713,276,
-the thumbnail alone 86,524). Since version 63 an image in an XMP packet's base64 text (an APP1
+the thumbnail alone 86,524). The compressor gathers in the same way an image in a FlashPix
+stream split over APP2 segments (the 640x480 screen nail that Kodak's cameras put in an `FPXR`
+stream, each segment's 13-byte header naming the stream and the offset of its data): a
+381,808-byte Kodak photograph with an 85,454-byte screen nail over two segments takes 275,796
+bytes instead of 280,957, in archives that version 62's decompressor reads as they are. Since version 63 an image in an XMP packet's base64 text (an APP1
 segment's, the text right after `="` or `>`, in one line or in lines of one length and
 ending), going on in the Extended XMP's segments after (Google Camera's GImage:Data, the
 photograph before its lens blur; Photoshop's xmpGImg thumbnail) is recoded too, and its text
@@ -1664,8 +1668,9 @@ range-coded:
                 plus 1, a nested image to its end that the end cuts short,
                 whose contents are a cut JPEG's; version 62: or the rest plus
                 2, a nested image to its end that goes on in the APPn
-                segments after, a JUMBF box's, then the length of the box's
-                header each repeats, and in each past it the length of the
+                segments after, a JUMBF box's or a FlashPix stream's, then
+                the length of the header each repeats (16 or 24, or 13), and
+                in each past it the length of the
                 image's piece there, or the segment's rest plus 1 where it
                 goes on past that segment; version 63: where '/' follows =" or
                 > inside an APP1 segment, 0 or the length less 1 of an image's

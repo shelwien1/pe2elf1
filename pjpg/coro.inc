@@ -22,8 +22,9 @@
 //               or (version 47) the rest of the segment plus 1: a hole to
 //               the segment's end, whose image that end cuts short, or
 //               (version 62) the rest plus 2: a hole to its end whose image
-//               goes on in the APPn segments after, a JUMBF box's, each
-//               holding ctl(kCtlNestK) bytes of the box's header first, then
+//               goes on in the APPn segments after, a JUMBF box's or a
+//               FlashPix stream's, each holding ctl(kCtlNestK) bytes of its
+//               header first, then
 //               ctl(kCtlNestC) of the image (to the rest plus 1: to the
 //               segment's end, going on); after the coefficients, each
 //               hole's image as a JPEG part's contents (a cut one's as a cut
@@ -204,7 +205,9 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // before of its shape and kind, or that grid's bytes where it is that
 // grid exactly (PjCoro::icc_gref(), kCtlIccCopy); 62: a nested image
 // continued in the APP11 segments after its own, a JUMBF box's (JPEG XT's
-// and C2PA's: PjCoro::nest_gather(), nest_next(), kCtlNestK, kCtlNestC); 63:
+// and C2PA's: PjCoro::nest_gather(), nest_next(), kCtlNestK, kCtlNestC;
+// compressor only, a FlashPix stream's too, Kodak's screen nail in APP2
+// segments, which version 62's decompressor reads as it is); 63:
 // a nested image as base64 text in an APP1 segment, an XMP packet's (Google
 // Camera's GImage:Data, going on in the Extended XMP segments after; an
 // xmpGImg thumbnail's): PjCoro::nest_b64(), kCtlNest64, kCtlNest64F.
@@ -2044,10 +2047,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   // the image, and lim: the input's end for its parse, from there; cut: its
   // segment's end cuts its image short, version 47). The next is hole_i;
   // nest_ok: the blob coded may have holes. (Version 62) a hole whose
-  // image goes on in the APPn segments after its own, a JUMBF box's: len
-  // its first piece's, to its segment's end; tot the image's length; its
-  // pieces after the first npieces[r0] on, nr of them, each past kh bytes
-  // of its segment (the box's header again); compressing, the image
+  // image goes on in the APPn segments after its own, a JUMBF box's or a
+  // FlashPix stream's: len its first piece's, to its segment's end; tot the
+  // image's length; its pieces after the first npieces[r0] on, nr of them,
+  // each past kh bytes of its segment (its header); compressing, the image
   // gathered (nest_g, from) and its frame (gf, of gfn bytes)
   // (Version 63) b64: its bytes base64 text of the form form (tx_encode()),
   // from the '/' at at; tot the text's length, lim the image's; its image
@@ -3222,9 +3225,10 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (!bt_left) bt_st = 0;
   }
   // (version 62) in code_blob(), past blob[i - 1], where a hole's image
-  // goes on in this segment (a JUMBF box's next, nest_ck bytes in, its
-  // header): its piece here, ctl(kCtlNestC) its length (the rest plus 1:
-  // to the segment's end, going on in the next); true where i is past it
+  // goes on in this segment (a JUMBF box's or a FlashPix stream's next,
+  // nest_ck bytes in, its header): its piece here, ctl(kCtlNestC) its
+  // length (the rest plus 1: to the segment's end, going on in the next);
+  // true where i is past it
   bool nest_next(size_t& i, size_t n) {
     if (bt_st == 2) {  // (a marker: the next segment's, of the first's)
       if (nest_cn != 1 || bt_mark != nest_cm) err_raise("corrupt stream: a nested image's next segment");
@@ -6708,22 +6712,34 @@ struct PjCoro : JModel<f_DEC, LV> {
   // segments: each payload "JP", the box's instance, its packet's number,
   // then the box's LBox, TBox, and XLBox where LBox is 1), the image inside
   // the box past the first payload's header, each next payload's header
-  // the first's with the next number. Its pieces (to npieces from h.r0)
-  // and the image whole (to nest_g, h.from) where the gathered bytes are
-  // an image pjpg codes whole, past its first piece
+  // the first's with the next number; or a FlashPix stream's (as Kodak's
+  // cameras put a screen nail in APP2 segments: each payload "FPXR", 0, 0
+  // (its version), 2 (stream data), the stream's index (2 bytes) and the
+  // offset in the stream of its data (4), the image inside the stream past
+  // the first payload's header, each next payload's header the first's
+  // with the offset past the data before). Its pieces (to npieces from
+  // h.r0) and the image whole (to nest_g, h.from) where the gathered bytes
+  // are an image pjpg codes whole, past its first piece
   bool nest_gather(Hole& h, size_t p0, size_t mark) {
     const size_t b = h.at, e = b + h.lim, gs = nest_g.size(), r0 = npieces.size();
-    if (e - p0 < 16 || blob[p0] != 'J' || blob[p0 + 1] != 'P') return false;
-    const u32 kh = be32_at(p0 + 8) == 1 ? 24 : 16;
+    const bool fpx = e - p0 >= 14 && !memcmp(&blob[p0], "FPXR\0\0\2", 7);
+    if (!fpx && (e - p0 < 16 || blob[p0] != 'J' || blob[p0 + 1] != 'P')) return false;
+    const u32 kh = fpx ? 13 : be32_at(p0 + 8) == 1 ? 24 : 16;
     if (b < p0 + kh || e - p0 < kh) return false;
-    u32 z = be32_at(p0 + 4);
+    // (the next payload's number, or its data's offset in the stream)
+    u32 z = fpx ? be32_at(p0 + 9) + (u32)(e - p0 - kh) : be32_at(p0 + 4) + 1;
     nest_g.append(&blob[b], e - b);
     for (size_t j = e; npieces.size() - r0 < kNestPieces;) {  // (the segments after, one after another)
       if (j + 4 > blob.size() || blob[j] != 0xFF || blob[j + 1] != mark) break;
       const size_t L = (size_t)blob[j + 2] << 8 | blob[j + 3], q = j + 4;
       if (L < 2 + kh + 1 || j + 2 + L > blob.size()) break;
-      if (memcmp(&blob[q], &blob[p0], 4) || be32_at(q + 4) != z + 1 || memcmp(&blob[q + 8], &blob[p0 + 8], kh - 8)) break;
-      z++;
+      if (fpx) {
+        if (memcmp(&blob[q], &blob[p0], 9) || be32_at(q + 9) != z) break;
+        z += (u32)(L - 2 - kh);
+      } else {
+        if (memcmp(&blob[q], &blob[p0], 4) || be32_at(q + 4) != z || memcmp(&blob[q + 8], &blob[p0 + 8], kh - 8)) break;
+        z++;
+      }
       npieces.push_back(NPiece{q + kh, L - 2 - kh});
       nest_g.append(&blob[q + kh], L - 2 - kh);
       j = q + L - 2;
@@ -6908,7 +6924,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       h.at = b, h.from = from, h.lim = cand[k][1], h.r0 = (u32)npieces.size();
       // (version 62: an image its segment's end cuts short, or that has
       // not all its headers there, going on in the segments after, a JUMBF
-      // box's: its pieces gathered, verified whole)
+      // box's or a FlashPix stream's: its pieces gathered, verified whole)
       if (!nest_d && (!l || cut2) && nest_gather(h, cand[k][2], cand[k][3])) {
         holes.push_back(h), end = npieces[h.r0 + h.nr - 1].at + npieces[h.r0 + h.nr - 1].len;
         continue;
