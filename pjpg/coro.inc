@@ -997,6 +997,26 @@ inline size_t pj_lead(const u8* p, size_t c) {
   while (s > 2 && c - 2 - s < 8 && pj_hexv(p[s - 1]) >= 0) s--;
   return s < c - 2 && p[s - 1] == '\n' && p[s - 2] == '\r' ? c - s + 2 : 0;
 }
+// (version 126) whether the 65536 bytes at p look random: their counts'
+// squared differences from 256 sum to 116,224 or less, and their pairs of a
+// byte and the one before are 40,000 or more (c and m: room for the counts
+// and the pairs' bits)
+inline bool pj_flat(const u8* p, u32* c, u64* m) {
+  memset(c, 0, 256 * sizeof(u32));
+  for (size_t i = 0; i < 65536; i++) c[p[i]]++;
+  u64 s = 0;
+  for (int v = 0; v < 256; v++) s += (u64)(((i64)c[v] - 256) * ((i64)c[v] - 256));
+  if (s > 116224) return false;
+  memset(m, 0, 1024 * sizeof(u64));
+  for (size_t i = 1; i < 65536; i++) {
+    const u32 k = (u32)p[i - 1] << 8 | p[i];
+    m[k >> 6] |= (u64)1 << (k & 63);
+  }
+  u32 nd = 0;
+  for (int k = 0; k < 1024; k++) nd += (u32)__builtin_popcountll(m[k]);
+  return nd >= 40000;
+}
+
 // where images and texts start (pj_starts_at()) in the input of n bytes at
 // p, found a window at a time in threads (par_for(), thr.inc): next(a, lim)
 // the first from a on below lim, else lim
@@ -1056,17 +1076,76 @@ struct PjStarts {
 // after that (walked from the start, so that one inside another is passed
 // over), else there unless an image holds it (then at its end); the last
 // segment z / 2 or more; at an image, before the bytes of its text before
-// it (pj_lead(), version 114). (The cuts are the input's alone, whatever
-// the threads that make the segments' archives.)
+// it (pj_lead(), version 114). But a segment's z bytes are fewer where they
+// take more work than zw, twice the input's work over kSegN (2 kSegMin if
+// more), and the last segment's z / 2 or zw / 2: bytes counted by the work
+// they take, each 65536 at a multiple of 65536 that look random (pj_flat())
+// and that no image or text the walk finds holds as 1024, others as many
+// as they are (so that no segment takes much more than an eighth of the
+// work: its bytes that compress among many that do not; where none looks
+// random, the cuts are those of bytes alone). (The cuts are the input's
+// alone, whatever the threads that make the segments' archives.)
 inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
   cuts.clear();
   if (n < 2 * kSegMin) return;
+  // each block's flag: whether it looks random (in threads), and no image
+  // or text the walk finds holds any of it (a walk of its own, where any
+  // does)
+  const size_t nb = (n + 65535) >> 16;
+  u8* fl = (u8*)mem_alloc(nb);
+  struct FlatJob {
+    const u8* p;
+    size_t n, nb;
+    u8* fl;
+    static void run(void* ctx, size_t i) {
+      FlatJob& f = *(FlatJob*)ctx;
+      u32 c[256];
+      u64 m[1024];
+      for (size_t k = i * 256, e = Min(f.nb, k + 256); k < e; k++)
+        f.fl[k] = ((u64)k + 1) << 16 <= f.n && pj_flat(f.p + (k << 16), c, m);
+    }
+  } fj = {p, n, nb, fl};
+  par_for((nb + 255) / 256, FlatJob::run, &fj);
+  if (memchr(fl, 1, nb)) {
+    PjStarts st;
+    st.Init(p, n);
+    for (size_t c = 0; c < n;) {
+      c = st.next(c, n);
+      if (c >= n) break;
+      const size_t e = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c);
+      for (size_t k = c >> 16; k < nb && (k == c >> 16 || ((u64)k << 16) < e); k++) fl[k] = 0;
+      c = Max(e, c + 1);
+    }
+    st.Quit();
+  }
+  // the work of the bytes before x (each block's 65536, or 1024 where it
+  // looks random: coded as they are, about 100 times as fast as text); the
+  // first place whose bytes before take v or more, n if none
+  u64* ws = (u64*)mem_alloc((nb + 1) * sizeof(u64));
+  ws[0] = 0;
+  for (size_t k = 0; k < nb; k++) ws[k + 1] = ws[k] + (fl[k] ? 1024 : Min((size_t)65536, n - (k << 16)));
+  auto wk = [&](size_t x) -> u64 {
+    const size_t k = x >> 16;
+    return k >= nb ? ws[nb] : ws[k] + (fl[k] ? (u64)(x & 65535) >> 6 : (u64)(x & 65535));
+  };
+  auto at = [&](u64 v) -> size_t {
+    if (v >= ws[nb]) return n;
+    size_t lo = 0, hi = nb;
+    while (hi - lo > 1) {
+      const size_t m = (lo + hi) / 2;
+      if (ws[m] <= v) lo = m;
+      else hi = m;
+    }
+    const u64 r = v - ws[lo];
+    return Min(n, (lo << 16) + (size_t)(fl[lo] ? r << 6 : r));
+  };
   const size_t z = Max(kSegMin, n / kSegN);
+  const u64 wn = ws[nb], zw = 2 * Max((u64)kSegMin, wn / kSegN);
   size_t last = 0, w = 0, is = 0, ie = 0;  // (w: where the walk is; [is, ie): the last image it walked)
   PjStarts st;
   st.Init(p, n);
   for (;;) {
-    const size_t t = last + z, lim = Min(n, t + z);
+    const size_t t = Min(last + z, at(wk(last) + zw)), lim = Min(Min(n, t + z), at(wk(t) + zw));
     size_t cut = 0;
     while (w < lim) {
       const size_t c = st.next(w, lim);
@@ -1081,11 +1160,11 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
       is = c, ie = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c), w = Max(ie, c + 1);
     }
     if (!cut) cut = is < t && t < ie ? ie : t;
-    if (cut + z / 2 > n) break;
+    if (cut + z / 2 > n && wk(cut) + zw / 2 > wn) break;
     cuts.push_back((u64)cut);
     last = cut, w = Max(w, cut);
   }
-  st.Quit();
+  st.Quit(), mem_free(fl), mem_free(ws);
 }
 
 // (version 104) the input's long repeats: the len bytes at at are those at
@@ -3481,23 +3560,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // nothing on such bytes: those of xz, 7z and random bytes take 10 bytes
   // more as they are, bzip2's 0.8 % and gzip's 0.1 % less by it, most
   // parts of either not taken here
-  bool flat_ok(const u8* p) {
-    u32* c = fl_c;
-    memset(c, 0, sizeof fl_c);
-    for (size_t i = 0; i < 65536; i++) c[p[i]]++;
-    u64 s = 0;
-    for (int v = 0; v < 256; v++) s += (u64)(((i64)c[v] - 256) * ((i64)c[v] - 256));
-    if (s > 116224) return false;
-    u64* m = fl_m;
-    memset(m, 0, sizeof fl_m);
-    for (size_t i = 1; i < 65536; i++) {
-      const u32 k = (u32)p[i - 1] << 8 | p[i];
-      m[k >> 6] |= (u64)1 << (k & 63);
-    }
-    u32 nd = 0;
-    for (int k = 0; k < 1024; k++) nd += (u32)__builtin_popcountll(m[k]);
-    return nd >= 40000;
-  }
+  bool flat_ok(const u8* p) { return pj_flat(p, fl_c, fl_m); }
 
   // --- text that encodes bytes (version 13): base64 (RFC 4648), its URL's
   // alphabet ('-' and '_' for '+' and '/'), hex in lower or upper case,

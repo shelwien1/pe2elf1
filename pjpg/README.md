@@ -1120,6 +1120,18 @@ put together. A 2 GB file of random bytes and three copies of 30 MB of mixed fil
 of 91, 2.2 GB of private memory instead of 3.8; decompressing, 32 s instead of 35, 0.3 GB
 instead of 3.8. 256 MB of random bytes: 2.5 s instead of 6.0.
 
+Segments were cut by bytes alone, so that one of a large input could hold most of its work: in
+that 2 GB file, the last segment (214 MB, its 30 MB of files that compress among random bytes)
+took 22 s of the 43 on one thread, and decompressing most of the 32. The compressor counts each
+64 KB that looks random (coded as it is, about 100 times as fast as text) as 1/64 of its bytes,
+and ends a segment early where it would take more than twice the input's work over 16 (8 MB at
+least): no segment takes much more than an eighth of the work. 35.6 s instead of 44.6,
+decompressing 18.0 instead of 34.0, the archive 4.6 KB longer (of 1.9 GB); 370 MB of random
+bytes with 35 MB of text and JPEGs among them, 15.5 s instead of 24.0, decompressing 12.0
+instead of 18.5, 5.7 KB longer. An input with no random 64 KB, or whose work is spread, is cut
+as before (those tried of 12 to 126 MB, text, JPEGs, random and compressed bytes mixed: the
+archives the same).
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -2020,7 +2032,10 @@ range-coded:
                                        that, else there unless an image holds it
                                        (version 114's compressor: before the DICOM
                                        item's tag or HTTP chunk's line just before
-                                       the image)
+                                       the image; version 126's: a segment's bytes
+                                       fewer where they take more work than twice
+                                       the input's over 16, each 64 KB that looks
+                                       random counted as 1/64 of its bytes)
   N                                    4 bytes, little-endian
   N times: the segment's length, its archive's length
                                        8 bytes each, little-endian
