@@ -41,8 +41,11 @@ SHARED_CODE
 // a short loop, unrolled for a GPU's widths: what it indexes then stays in registers
 #if W<32
 #define EACH(q, n) for( int q = 0; q<(n); q++ )
+#define EACH2(q, n) for( int q = 0; q<(n); q++ )
 #else
 #define EACH(q, n) _Pragma("unroll") for( int q = 0; q<(n); q++ )
+// and by two: fewer loads in flight, fewer registers
+#define EACH2(q, n) _Pragma("unroll 2") for( int q = 0; q<(n); q++ )
 #endif
 #define CODE8(p) ((CODE[(p)>>2]>>(8*((p)&3)))&255)
 
@@ -82,6 +85,9 @@ typedef union { short s[16*KP]; int i[16*KP2]; } Inputs;
 typedef union { char c[H]; int i[H/4]; } State;            // -128..127
 typedef union { short s[E]; int i[E/2]; } Code;
 typedef union { uchar c[16*8]; uint i[16*2]; } Conf;
+// the matches: one work-item keeps them, in local memory (they cost every
+// work-item registers otherwise)
+typedef struct { uint len[MAXM], t[MAXM], b[MAXM], cand[MAXM], sy[MAXM], v[MAXM][5], b1, b5, b9, b13; } Match;
 
 inline uint swap4(uint x) { return as_uint(as_uchar4(x).wzyx); }
 // the four bytes that end at position p, the last one highest
@@ -118,9 +124,18 @@ inline uint rowof(uint s, uint cn, uint bt, uint c1, uint c2, uint rc, uint cr) 
 // the network's part of a node's logit
 inline int vdot(__global const int* NV, __global const i64* NC, i64 mv, __local const Code* ly, int id) {
   int z = 0;
-  EACH(a, E/8) z += dot8(vload4(0, NV+id*(E/2)+a*4), vload4(0, ly->i+a*4));
+  EACH2(a, E/8) z += dot8(vload4(0, NV+id*(E/2)+a*4), vload4(0, ly->i+a*4));
   return (int)((mv*z+NC[id])>>NETF);
 }
+
+#ifdef PROF
+// GSTT2_CL_PROF: NVIDIA's clock as work-item 0 sees it, by phase.  A phase
+// ends at a barrier (or where the half byte's updates end, for its own).
+#define CLOCK(c) PROF volatile("mov.u32 %0, %%clock;" : "=r"(c))
+#define TICK(k) if( lid==0 ) { uint c_; CLOCK(c_); lpf[k] += c_-pc; pc = c_; }
+#else
+#define TICK(k)
+#endif
 
 __kernel __attribute__((reqd_work_group_size(W, 1, 1)))
 void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar* D8, __global const uint* CODE, __global uchar* OUT, __global short* DUMP,
@@ -130,7 +145,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
              __global const ushort* SQ, __global const short* ST, __global const ushort* PQ, __global const ushort* NQ, __global const short* SGT,
              __global const short* TID, __global const char* FORCE, __global const uchar* SYM,
              __global const i64* NX, __global const int* NH, __global const int* NO, __global const int* NV, __global const i64* NC,
-             __global uint* RS, __global ushort* RT, __global uint* RY, __global uint* RA, __global uint* RM,
+             __global uint* RS, __global ushort* RT, __global uint* RY, __global uint* RA, __global uint* RM, __global ulong* PRF,
              uint t0, uint eb, uint ep) {
   __local Inputs lx;                    // by node, the first layer's inputs
   __local State lh, lrh;
@@ -138,7 +153,8 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   __local Conf lcf;
   __local int lps[BLKS*15], lo2[16*8], lpo[16*8], lpr[16], lsb[16], lzn[16], lai[16*3], lrw[16*8], lz[H], lzs[2*H], lsum[2*H], lg[1];
   __local uint lmi[16*MAXK];            // by node and context: the map entry (bit 31: used)<<16, the run entry*2 + its bit (0: none)
-  __local uint lF[F_N], lnib[1], li[16];
+  __local uint lF[F_N], lnib[1], li[16], lzz[1];
+  __local Match lm;
   __local Lane st;                      // the lane's state, but for what is below
   __global const uint* D32 = (__global const uint*)D8;
   const int lid = get_local_id(0);
@@ -147,18 +163,18 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   const uint i0 = b*P.cs, len = min(P.cs, P.n-i0);
   __global uint* const CN = CNT+(ep&1)*P.rows;
   uint y = LS[b].last, c1 = LS[b].b1&255, c2 = (LS[b].b1>>8)&255, c3 = (LS[b].b1>>16)&255;
-  // the matches: 16 work-items hold them
-  const int mq = OFF(32);
-  uint mlen[MAXM], mt[MAXM], mb[MAXM], cand[MAXM], msy[MAXM], v0[MAXM], v1[MAXM], v2[MAXM], v3[MAXM], v4[MAXM], b1 = 0, b5 = 0, b9 = 0, b13 = 0;
-  EACH(m, MAXM) mlen[m] = mt[m] = mb[m] = cand[m] = msy[m] = v0[m] = v1[m] = v2[m] = v3[m] = v4[m] = 0;
-  if( mq<16 ) {
-    b1 = LS[b].b1; b5 = LS[b].b5; b9 = LS[b].b9; b13 = LS[b].b13;
-    EACH(m, MAXM) { mlen[m] = LS[b].mlen[m]; mt[m] = LS[b].mt[m]; mb[m] = LS[b].mb[m]; cand[m] = LS[b].cand[m]; }
-    EACH(m, MAXM) {                                        // what the byte before would have loaded
-      if( mlen[m] ) msy[m] = D8[mb[m]+mt[m]];
-      else if( cand[m] ) {
-        const uint q = cand[m]-1, w = (q%P.nl*P.cs+q/P.nl)>>2;
-        v0[m] = D32[w]; v1[m] = D32[w>1 ? w-1 : 0]; v2[m] = D32[w>2 ? w-2 : 0]; v3[m] = D32[w>3 ? w-3 : 0]; v4[m] = D32[w>4 ? w-4 : 0];
+  // the matches: work-item 32 keeps them
+  if( lid==32%W ) {
+    lm.b1 = LS[b].b1; lm.b5 = LS[b].b5; lm.b9 = LS[b].b9; lm.b13 = LS[b].b13;
+    EACH(m, MAXM) {
+      lm.len[m] = LS[b].mlen[m]; lm.t[m] = LS[b].mt[m]; lm.b[m] = LS[b].mb[m]; lm.cand[m] = LS[b].cand[m];
+      lm.sy[m] = 0;
+      EACH(j, 5) lm.v[m][j] = 0;
+      // what the byte before would have loaded
+      if( lm.len[m] ) lm.sy[m] = D8[lm.b[m]+lm.t[m]];
+      else if( lm.cand[m] ) {
+        const uint q = lm.cand[m]-1, w = (q%P.nl*P.cs+q/P.nl)>>2;
+        EACH(j, 5) lm.v[m][j] = D32[w>j ? w-j : 0];
       }
     }
   }
@@ -171,32 +187,31 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   TASKS(q, E, 0) ly.s[q] = LS[b].y[q];
   TASKS(q, 2*H, 0) lzs[q] = LS[b].zs[q];
   TASKS(q, 16*KP2, 0) lx.i[q] = q%KP2==K+MAXM/2 ? 77 : 0;
-  // this work-item's contexts: a quarter of the nodes of each
-  int ck[PC], cq[PC];
-  uint cb[PC], co[PC], seed[PC], f0[PC], f1[PC], f2[PC], m0[PC], m1[PC], m2[PC];
-  EACH(p, PC) {
-    const int q = lid+p*W;
-    const int k = q>>2;
-    ck[p] = k<K ? k : -1; cq[p] = q&3;
-    const int kk = k<K ? k : 0;
-    cb[p] = 32-CX[kk].bits; co[p] = CX[kk].off; seed[p] = CX[kk].seed;
-    f0[p] = CX[kk].f[0]; f1[p] = CX[kk].f[1]; f2[p] = CX[kk].f[2];
-    m0[p] = CX[kk].m[0]; m1[p] = CX[kk].m[1]; m2[p] = CX[kk].m[2];
-  }
-  // and its products: for a node (0: none), 16 inputs (part dp) of a weight set
-  int dn[PD], ds[PD], dp[PD], dq[PD];
-  EACH(p, PD) {
-    const int q = lid+p*W, s = q/15;
-    dn[p] = s<S*(KP/16) ? q-s*15+1 : 0; dq[p] = q;
-    dp[p] = s/S;
-    ds[p] = s-dp[p]*S;
-  }
   uint hh[PC], s0[PC], h0[PC], ru[PC];
   EACH(p, PC) hh[p] = s0[p] = h0[p] = ru[p] = 0;
+  if( lid==0 ) lzz[0] = 0;
+#ifdef PROF
+  __local uint lpf[8];                  // the phases' cycles, and the bytes
+  uint pc = 0;
+  if( lid==0 ) { EACH(k, 8) lpf[k] = 0; CLOCK(pc); }
+#endif
   LOC;
   for( uint u = 0; u<eb; u++ ) {
+    // Registers.  What a work-item computes from its number would otherwise
+    // be computed once and held through the epoch, with every address that
+    // derives from it (some 300 values on NVIDIA's compilers: two work-groups
+    // an SM, the lanes in two rounds).  Its number plus a zero read from local
+    // memory after a barrier cannot be held: it is computed again each byte
+    // and half byte, from the kernel's arguments, which cost no registers.
+    const int lid = (int)get_local_id(0)+(int)lzz[0];
+    // this work-item's contexts: a quarter of the nodes of each
+    int ck[PC], cq[PC];
+    EACH(p, PC) { const int q = lid+p*W, k = q>>2; ck[p] = k<K ? k : -1; cq[p] = q&3; }
     const uint t = t0+u, i = i0+t, rec = b*(uint)P.B+u;
     if( t>=len ) { if( lid==0 ) RY[rec] = 0; continue; }
+#ifdef PROF
+    if( lid==0 ) lpf[7]++;
+#endif
     // ---- the fields, from the last byte ----
     const uint ch = y, sy3 = P.net && t ? SYM[ch]*3 : 0;
     if( t ) { c3 = c2; c2 = c1; c1 = ch; }
@@ -228,27 +243,32 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       lF[F_R] = r; lF[F_RP] = rp;
     }
     // ---- the matches ----
-    if( mq<16 ) {
+    if( lid==32%W ) {
+      uint b1 = lm.b1, b5 = lm.b5, b9 = lm.b9, b13 = lm.b13;
       if( t ) { b13 = (b13<<8)|(b9>>24); b9 = (b9<<8)|(b5>>24); b5 = (b5<<8)|(b1>>24); b1 = (b1<<8)|ch; }
+      lm.b1 = b1; lm.b5 = b5; lm.b9 = b9; lm.b13 = b13;
       EACH(m, MAXM) {
         const uint ml = m ? ML1 : ML0;
+        uint len = lm.len[m], mt = lm.t[m], mb = lm.b[m];
         if( t ) {
-          if( mlen[m] ) { if( msy[m]==ch ) { mt[m]++; mlen[m] = mlen[m]<400 ? mlen[m]+1 : 400; } else mlen[m] = 0; }
-          if( !mlen[m] && cand[m] ) {
-            const uint q = cand[m]-1, qt = q/P.nl, qb = (q-qt*P.nl)*P.cs, qp = qb+qt;
-            const uint e0 = tail4(v0[m], v1[m], qp)^swap4(b1), e1 = tail4(v1[m], v2[m], qp)^swap4(b5), e2 = tail4(v2[m], v3[m], qp)^swap4(b9), e3 = tail4(v3[m], v4[m], qp)^swap4(b13);
+          if( len ) { if( lm.sy[m]==ch ) { mt++; len = len<400 ? len+1 : 400; } else len = 0; }
+          if( !len && lm.cand[m] ) {
+            const uint q = lm.cand[m]-1, qt = q/P.nl, qb = (q-qt*P.nl)*P.cs, qp = qb+qt;
+            const uint e0 = tail4(lm.v[m][0], lm.v[m][1], qp)^swap4(b1), e1 = tail4(lm.v[m][1], lm.v[m][2], qp)^swap4(b5);
+            const uint e2 = tail4(lm.v[m][2], lm.v[m][3], qp)^swap4(b9), e3 = tail4(lm.v[m][3], lm.v[m][4], qp)^swap4(b13);
             uint z = e0 ? CLZ(e0)>>3 : e1 ? 4+(CLZ(e1)>>3) : e2 ? 8+(CLZ(e2)>>3) : e3 ? 12+(CLZ(e3)>>3) : 16;
             z = min(z, min(qt+1, t));
-            if( z>=ml ) { mlen[m] = z; mt[m] = qt+1; mb[m] = qb; }
+            if( z>=ml ) { len = z; mt = qt+1; mb = qb; }
           }
-          if( mlen[m] && (mt[m]>=P.cs || mb[m]+mt[m]>=P.n || (mt[m]>=t0 && (mb[m]!=i0 || mt[m]>=t))) ) mlen[m] = 0;
+          if( len && (mt>=P.cs || mb+mt>=P.n || (mt>=t0 && (mb!=i0 || mt>=t))) ) len = 0;
         }
         uint x = bk_mix((uint)m, b1);
         if( ml==8 ) x = bk_mix(x, b5);
         x = t>=ml ? bk_mhash(x)>>(32-MHB) : ~0u;
-        if( mq==0 ) RM[rec*MAXM+m] = x;
-        cand[m] = t>=ml && !mlen[m] ? MHT[((uint)m<<MHB)+x] : 0;
-        msy[m] = mlen[m] ? D8[mb[m]+mt[m]] : 0;
+        RM[rec*MAXM+m] = x;
+        lm.cand[m] = t>=ml && !len ? MHT[((uint)m<<MHB)+x] : 0;
+        lm.sy[m] = len ? D8[mb+mt] : 0;
+        lm.len[m] = len; lm.t[m] = mt; lm.b[m] = mb;
       }
     }
     // ---- the network's gates: its products with the state are ready ----
@@ -259,21 +279,24 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       if( g ) lrh.c[r] = (char)((v*lh.c[r]+128)>>8); else lz[r] = v;
     }
     LOC;
+    TICK(0);
     const uint rc = lF[F_R]&255;
     if( P.mode!=2 ) y = D8[i];
     uint c0 = 1;
     ulong win = 0;
     for( uint hf = 0; hf<2; hf++ ) {
+      const int lid = (int)get_local_id(0)+(int)lzz[0];    // again (see above)
       // ---- load the slots' two places, and the code ----
       uint a0[PC], a1[PC], u0[PC], u1[PC], va[PC][4], vb[PC][4], ix[PC];
       EACH(p, PC) {
         ix[p] = a0[p] = a1[p] = u0[p] = u1[p] = 0;
         EACH(j, 4) va[p][j] = vb[p][j] = 0;
         if( ck[p]<0 ) continue;
-        hh[p] = hf ? bk_h2(hh[p], c0) : bk_fin(bk_mix(bk_mix(bk_mix(seed[p], lF[f0[p]]&m0[p]), lF[f1[p]]&m1[p]), lF[f2[p]]&m2[p]));
-        ix[p] = hh[p]>>cb[p];
-        __global const uint* A = TAB+(size_t)(co[p]+ix[p])*16;
-        __global const uint* Z = TAB+(size_t)(co[p]+(ix[p]^1))*16;
+        __constant const Ctx* cx = CX+ck[p];
+        hh[p] = hf ? bk_h2(hh[p], c0) : bk_fin(bk_mix(bk_mix(bk_mix(cx->seed, lF[cx->f[0]]&cx->m[0]), lF[cx->f[1]]&cx->m[1]), lF[cx->f[2]]&cx->m[2]));
+        ix[p] = hh[p]>>(32-cx->bits);
+        __global const uint* A = TAB+(size_t)(cx->off+ix[p])*16;
+        __global const uint* Z = TAB+(size_t)(cx->off+(ix[p]^1))*16;
         a0[p] = A[0]; a1[p] = Z[0]; u0[p] = A[1]; u1[p] = Z[1];
         EACH(j, 4) { const int nd = 1+cq[p]+4*j; if( nd<16 ) { va[p][j] = A[nd]; vb[p][j] = Z[nd]; } }
       }
@@ -298,13 +321,14 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         lsum[q] = s;
       }
       if( hf ) LOC;                                        // the inputs of the first half have been read
+      TICK(1);
       // ---- the inputs of every node ----
       uint en[PC][4], er[PC][4], hit[PC], sl[PC];
       EACH(p, PC) {
         const uint tag = bk_tag(hh[p]);
         const uint g0 = (a0[p]>>16)==tag, g1 = !g0 && (a1[p]>>16)==tag;
         hit[p] = ck[p]>=0 && (g0 || g1);
-        sl[p] = co[p]+(ix[p]^(g0 ? 0 : g1 ? 1 : used(a1[p], u1[p])<used(a0[p], u0[p])));
+        sl[p] = CX[max(ck[p], 0)].off+(ix[p]^(g0 ? 0 : g1 ? 1 : used(a1[p], u1[p])<used(a0[p], u0[p])));
         if( hf==0 ) ru[p] = hit[p] ? (g0 ? a0[p] : a1[p])&0xFFFF : 0;
         // the run's symbol: the nodes of this half on its way
         const uint sy = ru[p]>>8, rn = min(ru[p]&255, 63u), sn = 16|(hf ? sy&15 : sy>>4);
@@ -324,13 +348,22 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         lmi[nd*MAXK+k] = (en[p][j]<<16)|er[p][j];
         if( k>=1 && k<6 ) lcf.c[nd*8+k-1] = (en[p][j]>>12)&3;
       }
-      if( mq<16 ) TASKS(nd, 16, 32) if( nd ) EACH(m, MAXM) {
-        const uint dd = depth(nd), bt = hf*4+dd, sy = msy[m], bit = (sy>>(7-bt))&1;
-        const int r = MST[K*MAPS+m*MATN+bk_mlq(mlen[m])*8+bt];
-        lx.s[nd*KP+2*K+m] = (short)(mlen[m] && ((sy|256)>>(8-bt))==treenode(c0, nd, dd) ? (bit ? r : -r) : 0);
+      TASKS(nd, 16, 32) if( nd ) EACH(m, MAXM) {
+        const uint dd = depth(nd), bt = hf*4+dd, sy = lm.sy[m], ml = lm.len[m], bit = (sy>>(7-bt))&1;
+        const int r = MST[K*MAPS+m*MATN+bk_mlq(ml)*8+bt];
+        lx.s[nd*KP+2*K+m] = (short)(ml && ((sy|256)>>(8-bt))==treenode(c0, nd, dd) ? (bit ? r : -r) : 0);
       }
       LOC;
+      TICK(2);
       // ---- the first layer: load the weights, then the products ----
+      // this work-item's products: for a node (0: none), 16 inputs (part dp) of a weight set
+      int dn[PD], ds[PD], dp[PD], dq[PD];
+      EACH(p, PD) {
+        const int q = lid+p*W, s = q/15;
+        dn[p] = s<S*(KP/16) ? q-s*15+1 : 0; dq[p] = q;
+        dp[p] = s/S;
+        ds[p] = s-dp[p]*S;
+      }
       int4 wa[PD], wb[PD];
       EACH(p, PD) {
         wa[p] = wb[p] = (int4)0;
@@ -357,6 +390,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         lps[dq[p]] = dot8(wa[p], vload4(0, x))+dot8(wb[p], vload4(0, x+4));
       }
       LOC;
+      TICK(3);
       // ---- the second layer and the final maps: the bank's P(1) of each node ----
       TASKS(nd, 16, 0) if( nd ) {
         const uint dd = depth(nd), cn = treenode(c0, nd, dd);
@@ -397,6 +431,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         }
       }
       LOC;
+      TICK(4);
       // ---- the half's four bits ----
       if( lid==0 ) {
         uint nd = 1, got = 0;
@@ -433,6 +468,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         }
       }
       if( hf ) ALL; else LOC;
+      TICK(5);
       const uint nib = lnib[0];                            // 16..31
       if( hf ) y = ((c0&15)<<4)|(nib&15);
       // ---- what the half adds to the shared counts and gradients ----
@@ -474,9 +510,11 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         atomic_add(AACC+id, 1+(bit<<16));
         RA[((size_t)rec*8+hf*4+dd)*3+a] = id;
       }
-      if( mq<16 ) TASKS(dd, 4, 32) EACH(m, MAXM) {
-        const uint nd = nib>>(4-dd), bt = hf*4+dd, bit = (nib>>(3-dd))&1, sy = msy[m];
-        if( mlen[m] && ((sy|256)>>(8-bt))==treenode(c0, nd, dd) ) atomic_add(MACC+K*MAPK+m*MATN+bk_mlq(mlen[m])*8+bt, 1+((uint)(bit==((sy>>(7-bt))&1))<<16));
+      // (by the work-item that keeps the matches: the next byte's changes to
+      // them come with no barrier before)
+      if( lid==32%W ) EACH(dd, 4) EACH(m, MAXM) {
+        const uint nd = nib>>(4-dd), bt = hf*4+dd, bit = (nib>>(3-dd))&1, sy = lm.sy[m], ml = lm.len[m];
+        if( ml && ((sy|256)>>(8-bt))==treenode(c0, nd, dd) ) atomic_add(MACC+K*MAPK+m*MATN+bk_mlq(ml)*8+bt, 1+((uint)(bit==((sy>>(7-bt))&1))<<16));
       }
       if( hf==0 ) {
         // load ahead for the next byte: its indirect entries, one for each
@@ -487,23 +525,27 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
           const uint a = c!=c2 ? I1[b*256+c] : 0, d = P.i2 && o!=((c3<<8)|c2) ? I2[(size_t)b*65536+o] : 0;
           li[q] = a|(d<<16);
         }
-        if( mq<16 ) EACH(m, MAXM) if( cand[m] ) {
-          const uint q = cand[m]-1, w = (q%P.nl*P.cs+q/P.nl)>>2;
-          v0[m] = D32[w]; v1[m] = D32[w>1 ? w-1 : 0]; v2[m] = D32[w>2 ? w-2 : 0]; v3[m] = D32[w>3 ? w-3 : 0]; v4[m] = D32[w>4 ? w-4 : 0];
+        if( lid==32%W ) EACH(m, MAXM) if( lm.cand[m] ) {
+          const uint q = lm.cand[m]-1, w = (q%P.nl*P.cs+q/P.nl)>>2;
+          EACH(j, 5) lm.v[m][j] = D32[w>j ? w-j : 0];
         }
         c0 = nib;
       }
+      TICK(6);
     }
   }
+#ifdef PROF
+  if( lid==0 ) EACH(k, 8) PRF[b*8+k] += lpf[k];
+#endif
   LOC;
   if( lid==0 ) {
     st.last = y; st.x1 = x1; st.x2 = x2; st.x = xc; st.sp = sp; st.g = lg[0];
     LS[b].b1 = st.b1; LS[b].b5 = st.b5; LS[b].w0 = st.w0; LS[b].w1 = st.w1; LS[b].w2 = st.w2; LS[b].wl = st.wl; LS[b].ls = st.ls; LS[b].fi = st.fi;
     LS[b].last = y; LS[b].x1 = x1; LS[b].x2 = x2; LS[b].x = xc; LS[b].sp = sp; LS[b].cost = st.cost; LS[b].g = st.g;
   }
-  if( mq==0 ) {
-    LS[b].b9 = b9; LS[b].b13 = b13;
-    EACH(m, MAXM) { LS[b].mlen[m] = mlen[m]; LS[b].mt[m] = mt[m]; LS[b].mb[m] = mb[m]; LS[b].cand[m] = cand[m]; }
+  if( lid==32%W ) {
+    LS[b].b9 = lm.b9; LS[b].b13 = lm.b13;
+    EACH(m, MAXM) { LS[b].mlen[m] = lm.len[m]; LS[b].mt[m] = lm.t[m]; LS[b].mb[m] = lm.b[m]; LS[b].cand[m] = lm.cand[m]; }
   }
   TASKS(q, H, 0) LS[b].h[q] = lh.c[q];
   TASKS(q, E, 0) LS[b].y[q] = ly.s[q];
@@ -658,11 +700,12 @@ struct BankCl {
     int g, pad[3];                               // zs[2H], int; y[E], short; h[H], char
   };
   enum { LS, CX, D8, CODE, OUT, DUMP, TAB, ACC, MAP, MST, MACC, WT, WS, W2, GR, G2, CNT, APM, AACC, MHT, I1, I2, SQ, ST, PQ, NQ, SGT, ISQ,
-         TID, FORCE, SYM, NX, NH, NO, NV, NC, RS, RT, RY, RA, RM, NB };
+         TID, FORCE, SYM, NX, NH, NO, NV, NC, RS, RT, RY, RA, RM, PRF, NB };
   struct Mem { cl_mem m = 0; size_t cap = 0; };
   OclDev& D;
   Mem b[NB];
   int W = 0, KP = 0, H = 0, E = 0;               // the program's shape
+  bool prof = false;                             // and it has the profile of GSTT2_CL_PROF
   cl_kernel kc = 0, ku = 0, kz = 0, ki = 0;
   double run_s = 0;                              // the last run's time on the device
 
@@ -676,12 +719,10 @@ struct BankCl {
     return (D.type&CL_DEVICE_TYPE_GPU) ? 128 : 0;
   }
   static int Stride(int K) { return MixInputs(K)<=48 ? 48 : 80; }
-  // the program for W = w, KP = kp and a network of h, e; nv: NVIDIA's
-  // options (dp2a; verbose: its register use in the log)
-  static cl_program Program(OclDev& D, int w, int kp, int h, int e, bool verbose = false) {
-    std::string src = kBankClSrc, o = "-cl-std=CL1.2";
-    const size_t p = src.find("SHARED_CODE");
-    src.replace(p, 11, kBankShared);
+  // the source and the build options for W = w, KP = kp and a network of h, e
+  static void Source(int w, int kp, int h, int e, std::string& src, std::string& o) {
+    src = kBankClSrc; o = "-cl-std=CL1.2";
+    src.replace(src.find("SHARED_CODE"), 11, kBankShared);
     const int mk = kp==48 ? 22 : BK_MAXC, blks = BK_SETS*(kp/16);
     auto def = [&](const char* n, int v) { o += std::string(" -D")+n+"="+std::to_string(v); };
     def("W", w); def("KP", kp); def("H", h); def("E", e);
@@ -692,19 +733,45 @@ struct BankCl {
     def("STLIM", ST_LIM); def("STFLIM", ST_FLIM); def("NETF", NET_F); def("F_N", F_N);
     static const char* fn[F_N] = {"F_B1", "F_B5", "F_W0", "F_W1", "F_W2", "F_CL", "F_I", "F_R", "F_RP", "F_LANE"};
     for( int k = 0; k<F_N; k++ ) def(fn[k], k);
-    // NVIDIA's products of 16 with 8 bits, on the devices that have them; the
-    // compilers differ in the keyword they take
+  }
+  // NVIDIA: the registers a work-item may have.  An SM has 65536; at 128
+  // with W = 128 it holds four work-groups, and 256 lanes run at once on a
+  // GPU of 64 SMs or more.  bk_code needs about 130 (it had 253: two
+  // work-groups an SM, the lanes in two rounds).  W = 64 fits four in any
+  // case.  GSTT2_CL_REGS: another cap, 0 for none.
+  static int RegCap(int w) {
+    if( const char* e = getenv("GSTT2_CL_REGS") ) return std::max(0, atoi(e));
+    const int r = 65536/(4*w)/8*8;
+    return r>=255 ? 0 : std::max(r, 128);
+  }
+  static bool ProfOn() { const char* e = getenv("GSTT2_CL_PROF"); return e && atoi(e)>0; }
+  // the program for W = w, KP = kp and a network of h, e.  NVIDIA's options:
+  // the register cap; dp2a (products of 16 with 8 bits) and the clock for
+  // GSTT2_CL_PROF (*prof: it has it), with the keyword its compiler takes;
+  // verbose: the register use in the log.  GSTT2_CL_OPT: more options.
+  static cl_program Program(OclDev& D, int w, int kp, int h, int e, bool verbose = false, bool* prof = 0) {
+    std::string src, o;
+    Source(w, kp, h, e, src, o);
     const std::string ext = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS);
     const bool nv = ext.find("cl_nv_")!=std::string::npos;
-    if( verbose && ext.find("cl_nv_compiler_options")!=std::string::npos ) o += " -cl-nv-verbose";
-    cl_program pr = nv ? D.Program(src, o+" -DDP2A=asm", true) : 0;
-    if( nv && !pr ) pr = D.Program(src, o+" -DDP2A=__asm__", true);
-    return pr ? pr : D.Program(src, o);
+    if( ext.find("cl_nv_compiler_options")!=std::string::npos ) {
+      if( verbose ) o += " -cl-nv-verbose";
+      if( const int r = RegCap(w) ) o += " -cl-nv-maxrregcount="+std::to_string(r);
+    }
+    if( const char* x = getenv("GSTT2_CL_OPT") ) { o += ' '; o += x; }
+    if( prof ) *prof = false;
+    if( nv ) for( int p = ProfOn(); p>=0; p-- ) for( const char* kw : {"asm", "__asm__"} )
+      if( cl_program pr = D.Program(src, o+" -DDP2A="+kw+(p ? std::string(" -DPROF=")+kw : ""), true) ) {
+        if( prof ) *prof = p;
+        return pr;
+      }
+    return D.Program(src, o);
   }
   bool Build(int w, int kp, int h, int e) {
     if( kc && W==w && KP==kp && H==h && E==e ) return true;
     Drop();
-    cl_program pr = Program(D, w, kp, h, e);
+    cl_program pr = Program(D, w, kp, h, e, false, &prof);
+    if( ProfOn() && !prof ) say("gstt2: opencl: GSTT2_CL_PROF: this device has no clock to read (NVIDIA only)\n");
     kc = D.Kernel(pr, "bk_code", size_t(w)); ku = D.Kernel(pr, "bk_upd", 0); kz = D.Kernel(pr, "bk_zero", 0); ki = D.Kernel(pr, "bk_init", 0);
     if( !D.ok ) return false;
     W = w; KP = kp; H = h; E = e;
@@ -814,17 +881,18 @@ struct BankCl {
     Need(APM, apms*2); Need(AACC, apms*4);
     Need(MHT, size_t(4*BK_MAXM)<<BK_MHB); Need(I1, size_t(nl)*512); Need(I2, P.i2 ? size_t(nl)*131072 : 64);
     // the epoch's records
-    Need(RS, nr*K*8); Need(RT, nr*K*4); Need(RY, nr*4); Need(RA, nr*24*4); Need(RM, nr*BK_MAXM*4);
+    Need(RS, nr*K*8); Need(RT, nr*K*4); Need(RY, nr*4); Need(RA, nr*24*4); Need(RM, nr*BK_MAXM*4); Need(PRF, prof ? size_t(nl)*64 : 64);
     if( !D.ok ) return false;
     D.Finish();
     const double t0 = wall();
     Zero(TAB, size_t(slots)*64); Zero(ACC, size_t(slots)*64); Zero(MACC, maps*4); Zero(GR, wts*4); Zero(G2, 256*8*4); Zero(CNT, size_t(P.rows)*8); Zero(AACC, apms*4);
+    if( prof ) Zero(PRF, size_t(nl)*64);
     Zero(MHT, size_t(4*BK_MAXM)<<BK_MHB); Zero(I1, size_t(nl)*512); if( P.i2 ) Zero(I2, size_t(nl)*131072);
     const OclDev::Arg par(&P, sizeof(P));
     D.Run(ki, "bk_init", maps+wts/2+256*8+apms, 0, {par, b[MAP].m, b[MST].m, b[WT].m, b[WS].m, b[W2].m, b[APM].m, b[SQ].m, b[ST].m});
     D.Args(kc, "bk_code", 0, {par, b[LS].m, b[CX].m, b[D8].m, b[CODE].m, b[OUT].m, b[DUMP].m, b[TAB].m, b[ACC].m, b[MST].m, b[MACC].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[APM].m, b[AACC].m,
                                b[MHT].m, b[I1].m, b[I2].m, b[SQ].m, b[ST].m, b[PQ].m, b[NQ].m, b[SGT].m, b[TID].m, b[FORCE].m, b[SYM].m, b[NX].m, b[NH].m, b[NO].m, b[NV].m, b[NC].m,
-                               b[RS].m, b[RT].m, b[RY].m, b[RA].m, b[RM].m});
+                               b[RS].m, b[RT].m, b[RY].m, b[RA].m, b[RM].m, b[PRF].m});
     D.Args(ku, "bk_upd", 0, {par, b[TAB].m, b[ACC].m, b[MAP].m, b[MST].m, b[MACC].m, b[WT].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[APM].m, b[AACC].m, b[MHT].m, b[ST].m, b[ISQ].m,
                              b[RS].m, b[RT].m, b[RY].m, b[RA].m, b[RM].m});
     steps = std::min(steps, std::min(c.csize, n));
@@ -835,7 +903,7 @@ struct BankCl {
     for( uint t = 0, ep = 0, eb; t<steps && D.ok; t += eb, ep++ ) {
       eb = bk_epoch(t, uint(c.B));
       const size_t ne = size_t(nl)*eb;
-      D.Args(kc, "bk_code", 39, {t, eb, ep});
+      D.Args(kc, "bk_code", 40, {t, eb, ep});
       D.Launch(kc, "bk_code", 1, size_t(nl)*W, 1, size_t(W), 1);
       D.Args(ku, "bk_upd", 22, {t, eb, ep});
       D.Launch(ku, "bk_upd", 1, ne*2*K+maps+wts/2+256*8+ne*24+ne*BK_MAXM+P.rows, 1, ug, 1, ep%16==15 ? StepBytes(n, c.csize, t+eb) : 0);
@@ -843,6 +911,7 @@ struct BankCl {
       if( ep%32==31 ) D.Flush();
       if( ep%2048==2047 ) D.Finish();
     }
+    if( prof ) Profile(nl);
     // the results
     if( mode==2 ) D.Read(b[D8].m, d, n);
     else {
@@ -870,6 +939,20 @@ struct BankCl {
     run_s = wall()-t0;
     if( D.ok ) done.u = StepBytes(n, c.csize, steps);
     return D.ok;
+  }
+  // GSTT2_CL_PROF: where bk_code's time goes
+  void Profile(int nl) {
+    std::vector<qword> v(size_t(nl)*8);
+    if( !D.Read(b[PRF].m, v.data(), v.size()*8) ) return;
+    qword s[8] = {}, tot = 0;
+    for( size_t i = 0; i<v.size(); i++ ) s[i%8] += v[i];
+    for( int k = 0; k<7; k++ ) tot += s[k];
+    if( !s[7] || !tot ) return;
+    static const char* nm[7] = {"byte start", "slots", "inputs", "first layer", "second layer", "bits", "updates"};
+    std::string o;
+    char z[96];
+    for( int k = 0; k<7; k++ ) { snprintf(z, sizeof(z), "%s%s %.0f (%.0f%%)", k ? ", " : "", nm[k], double(s[k])/s[7], 100.0*s[k]/tot); o += z; }
+    say("gstt2: bk_code, clocks a byte of a lane (%llu bytes, work-item 0's clock): %s; in all %.0f\n", (unsigned long long)s[7], o.c_str(), double(tot)/s[7]);
   }
   // gstt2 l -v: the bank's kernels as a segment of up to 22 contexts with
   // the default network gets them, and what each gets of the device

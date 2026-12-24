@@ -639,7 +639,8 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     } else WriteFile(outp, files[0].data(), files[0].size());
   }
   if( !quiet ) fprintf(stderr, "%zu -> %zu bytes", a.size(), tot);
-  if( !quiet && g_st.decoded ) fprintf(stderr, " (%.1f MB/s on the %s)", g_st.decoded/1e6/std::max(1e-9, g_st.decode_s),
+  const double mbs = g_st.decoded/1e6/std::max(1e-9, g_st.decode_s);
+  if( !quiet && g_st.decoded ) fprintf(stderr, " (%.*f MB/s on the %s)", mbs<0.1 ? 3 : 1, mbs,
                                        g_st.dev_decoded==g_st.decoded ? "device" : g_st.dev_decoded ? "device and the host" : "host");
 }
 
@@ -696,6 +697,7 @@ static void Report(char cmd, double secs) {
 static void ListKernels(OclDev* d, FILE* f) { BankCl::ListKernels(d, f); NetClListKernels(d, f); }
 
 int main(int argc, char** argv) {
+  const double tm = wall();
 #if defined(__SSE3__)
   _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
   _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
@@ -764,7 +766,15 @@ int main(int argc, char** argv) {
   const double secs = wall()-t0;
   if( !O.quiet ) fprintf(stderr, ", %.2fs\n", secs);
   if( O.verbose ) Report(cmd, secs);
+  const double tc = wall();
   g_bankcl.reset();                              // before the device it runs on
   g_ocl = 0;
+  const bool cl = dev.ctx!=0;
+  dev.Close();
+  if( O.verbose ) {
+    if( cl ) fprintf(stderr, "  closed in %.2f s; ", wall()-tc);
+    else fprintf(stderr, "  ");
+    fprintf(stderr, "%.2f s from main's start (the rest of the wall time: the process's start and exit)\n", wall()-tm);
+  }
   return 0;
 }

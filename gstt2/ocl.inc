@@ -133,16 +133,17 @@ static void CL_CALLBACK OclMark(cl_event, cl_int st, void* p) {
   else g_prog.DevAt(uint(v>>40), v&((qword(1)<<40)-1));
 }
 
-// every (platform, device) pair, in the order -d counts them
+// every (platform, device) pair, in the order -d counts them (upto: up to
+// that one; a platform's devices cost time to list on some)
 struct OclDevList {
   std::vector<cl_platform_id> plat;
   std::vector<cl_device_id> dev;
-  void Enumerate() {
+  void Enumerate(int upto = -1) {
     cl_uint np = 0;
     if( !OclLoad() || p_clGetPlatformIDs(0, 0, &np)!=CL_SUCCESS || !np ) return;
     std::vector<cl_platform_id> ps(np);
     p_clGetPlatformIDs(np, ps.data(), 0);
-    for( cl_uint i = 0; i<np; i++ ) {
+    for( cl_uint i = 0; i<np && (upto<0 || (int)dev.size()<=upto); i++ ) {
       cl_uint nd = 0;
       if( p_clGetDeviceIDs(ps[i], CL_DEVICE_TYPE_ALL, 0, 0, &nd)!=CL_SUCCESS || !nd ) continue;
       std::vector<cl_device_id> ds(nd);
@@ -185,7 +186,7 @@ struct OclDev {
     const double t0 = wall();
     prof = profile;
     OclDevList l;
-    l.Enumerate();
+    l.Enumerate(index);
     if( l.dev.empty() ) { say("gstt2: opencl: no devices (gstt2 l lists them)\n"); return 0; }
     if( index<0 || index>=(int)l.dev.size() ) {
       say("gstt2: opencl: -d %d: there %s %zu device%s (gstt2 l lists them)\n", index,
@@ -538,7 +539,9 @@ static void OclList(FILE* f, void (*extra)(OclDev*, FILE*) = 0) {
 
 struct OclDev {
   int ok = 0;
+  void* ctx = 0;
   std::string name;
+  void Close() {}
   int Open(int, int) {
     say("gstt2: built without OpenCL (no <CL/cl.h>): -d is not available\n");
     return 0;
