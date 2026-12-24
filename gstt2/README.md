@@ -387,7 +387,8 @@ Nothing is read back except the loss, once per epoch:
   work-group (1 on a GPU, up to 4 on a CPU). `GSTT2_CL_BV` turns on the
   GPU's blocked loads on another device. `GSTT2_CL_REGS` sets NVIDIA's
   register cap for the bank (128 at W = 128 and 256, none at W = 64 and
-  below; 0: none). `GSTT2_CL_OPT` adds build options to the bank's kernels
+  below; 0: none). `-v` and `gstt2 l -v` print the options the bank's
+  build took (the cap, `-DDP2A=…` when dp2a built, `-DPROF=…`). `GSTT2_CL_OPT` adds build options to the bank's kernels
   (`-cl-opt-disable` let oclgrind run them). `GSTT2_CL_PROF=1`: the bank's
   phase clocks, above. `-v` also prints the time to close the device and
   the time from `main`'s start.

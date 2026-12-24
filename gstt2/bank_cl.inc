@@ -754,9 +754,11 @@ struct BankCl {
   // the register cap; dp2a (products of 16 with 8 bits) and the clock for
   // GSTT2_CL_PROF (*prof: it has it), with the keyword its compiler takes;
   // verbose: the register use in the log.  GSTT2_CL_OPT: more options.
-  static cl_program Program(OclDev& D, int w, int kp, int h, int e, bool verbose = false, bool* prof = 0) {
+  // *how: the options beyond the shape that the build took.
+  static cl_program Program(OclDev& D, int w, int kp, int h, int e, bool verbose = false, bool* prof = 0, std::string* how = 0) {
     std::string src, o;
     Source(w, kp, h, e, src, o);
+    const size_t base = o.size();
     const std::string ext = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS);
     const bool nv = ext.find("cl_nv_")!=std::string::npos;
     if( ext.find("cl_nv_compiler_options")!=std::string::npos ) {
@@ -765,18 +767,24 @@ struct BankCl {
     }
     if( const char* x = getenv("GSTT2_CL_OPT") ) { o += ' '; o += x; }
     if( prof ) *prof = false;
-    if( nv ) for( int p = ProfOn(); p>=0; p-- ) for( const char* kw : {"asm", "__asm__"} )
-      if( cl_program pr = D.Program(src, o+" -DDP2A="+kw+(p ? std::string(" -DPROF=")+kw : ""), true) ) {
+    if( nv ) for( int p = ProfOn(); p>=0; p-- ) for( const char* kw : {"asm", "__asm__"} ) {
+      const std::string ok = o+" -DDP2A="+kw+(p ? std::string(" -DPROF=")+kw : "");
+      if( cl_program pr = D.Program(src, ok, true) ) {
         if( prof ) *prof = p;
+        if( how ) *how = ok.substr(base);
         return pr;
       }
+    }
+    if( how ) *how = o.substr(base);
     return D.Program(src, o);
   }
   bool Build(int w, int kp, int h, int e) {
     if( kc && W==w && KP==kp && H==h && E==e ) return true;
     Drop();
-    cl_program pr = Program(D, w, kp, h, e, false, &prof);
+    std::string how;
+    cl_program pr = Program(D, w, kp, h, e, false, &prof, &how);
     if( ProfOn() && !prof ) say("gstt2: opencl: GSTT2_CL_PROF: this device has no clock to read (NVIDIA only)\n");
+    if( D.prof && pr ) say("opencl: the bank's kernels for W=%d, KP=%d, network %d/%d:%s\n", w, kp, h, e, how.empty() ? " none beyond the shape" : how.c_str());
     kc = D.Kernel(pr, "bk_code", size_t(w)); ku = D.Kernel(pr, "bk_upd", 0); kz = D.Kernel(pr, "bk_zero", 0); ki = D.Kernel(pr, "bk_init", 0);
     if( !D.ok ) return false;
     W = w; KP = kp; H = h; E = e;
@@ -963,9 +971,11 @@ struct BankCl {
   // the default network gets them, and what each gets of the device
   static void ListKernels(OclDev* D, FILE* f) {
     const int w = Width(*D) ? Width(*D) : 128;
-    cl_program pr = Program(*D, w, 48, 64, 32, true);
+    std::string how;
+    cl_program pr = Program(*D, w, 48, 64, 32, true, 0, &how);
     if( !pr ) { fprintf(f, "        bank kernels       do not build here\n"); return; }
     fprintf(f, "        bank (%d work-items a lane%s):\n", w, Width(*D) ? "" : "; the host runs the bank on this device");
+    fprintf(f, "          options:%s\n", how.empty() ? " none beyond the shape" : how.c_str());
     for( const char* nm : {"bk_code", "bk_upd", "bk_init", "bk_zero"} ) {
       cl_int e = CL_SUCCESS;
       cl_kernel k = p_clCreateKernel(pr, nm, &e);
