@@ -82,7 +82,7 @@ template <typename T> struct AVec {
   AVec(const AVec&) = delete;
   AVec(AVec&& o) noexcept : p(o.p), n(o.n) { o.p = 0; o.n = 0; }
   AVec& operator=(const AVec&) = delete;
-  void resize(size_t k) {
+  void resize(size_t k, bool clear = true) {    // clear = false: the caller zeroes it
     release();
     n = k;
     size_t bytes = (k*sizeof(T)+63)/64*64;
@@ -91,7 +91,7 @@ template <typename T> struct AVec {
 #else
     p = (T*)aligned_alloc(64, bytes ? bytes : 64);
 #endif
-    memset((void*)p, 0, bytes ? bytes : 64);
+    if( clear ) memset((void*)p, 0, bytes ? bytes : 64);
   }
   void zero() { memset((void*)p, 0, n*sizeof(T)); }
   T& operator[](size_t i) { return p[i]; }

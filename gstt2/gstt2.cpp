@@ -88,8 +88,8 @@ static double TextScore(const byte* d, uint n) {     // fraction of letters, spa
   return n ? double(t)/n : 0;
 }
 
-static const char* const kText = "o1 o2 o3 o4 o5 o6 w w+W c P+o2 i2 c+l P+w";
-static const char* const kBin = "o1 o2 o3 o4 o5 o6 b2 b3 b2+b3 b1+b3 b2+b4 i1 i2 P P+o1 P+o2 P+b2 P+b3 b3+b4";
+static const char* const kText = "o1 o2 o3 o4 o6 w w+W c P+o2 i2 c+l P+w";
+static const char* const kBin = "o1 o2 o3 o4 o6 b2 b3 b2+b3 b1+b3 b2+b4 i1 i2 P P+o1 P+o2 P+b2 P+b3 b3+b4";
 static const char* const kRec = " r1,0 r1,0+o1";
 static const char* const kImg = " r1,-1:e0+r1,0+r1,1:7+b1:1f r1,0+r2,0+b1:f r1,0+r2,0+r3,0";
 
@@ -100,8 +100,16 @@ static double BankCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, 
   return B->Cost()/8;
 }
 
+// The decoder's time grows with the contexts and with the mixer's width
+// (2K+4 inputs, padded to 16): the search charges every change for it, so a
+// context stays only if it gains more than it costs in speed.
+static double SpeedUnits(size_t K) { return double(K)+double((2*K+4+15)&~size_t(15))/4; }
+static const double g_tax = 0.0005;        // per unit, of the sample's size
+
 // Picks the contexts and rates: the candidate sets on a sample (the first
-// quarter of every lane), then rounds of adding and removing pool contexts.
+// part of every lane), then rounds of adding and removing contexts: every
+// single change is tried, the best applied, then each other change that
+// gained on its own, kept if it still gains.
 static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, const Opt& O, Pool& pool) {
   const double t0 = wall();
   BankCfg base;
@@ -121,29 +129,45 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   int bi = 0;
   for( size_t k = 1; k<cand.size(); k++ ) if( cost[k]<cost[bi] ) bi = int(k);
   BankCfg best = cand[bi];
-  double bc = cost[bi];
-  if( O.verbose ) fprintf(stderr, "  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), bc, base.R);
+  const double tax = g_tax*cost[bi];
+  auto score = [&](const BankCfg& c, double z) { return z+tax*SpeedUnits(c.ctx.size()); };
+  double bc = score(best, cost[bi]);
+  if( O.verbose ) fprintf(stderr, "  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), cost[bi], base.R);
+  const int nt = std::min(pool.n_threads, int(NChunks(n, csize)));
   for( int round = 0; round<O.search; round++ ) {
-    std::vector<BankCfg> tr2;
+    struct Chg { int add, del, lr; };            // a pool context added, a position removed, a rate
+    std::vector<Chg> ch;
     for( int k = 0; k<BK_POOL; k++ ) {
       if( std::find(best.ctx.begin(), best.ctx.end(), byte(k))!=best.ctx.end() ) continue;
       if( !base.R && (kPool[k][0]=='r' || strstr(kPool[k], "p")==kPool[k] || strstr(kPool[k], "+p")) ) continue;
       if( best.ctx.size()>=BK_MAXC ) break;
-      BankCfg c = best; c.ctx.push_back(byte(k)); tr2.push_back(c);
+      ch.push_back({k, -1, 0});
     }
-    for( size_t k = 6; k<best.ctx.size(); k++ ) { BankCfg c = best; c.ctx.erase(c.ctx.begin()+k); tr2.push_back(c); }
-    for( int lr : {best.lr*2/3, best.lr*3/2} ) if( lr>=2 && lr!=best.lr ) { BankCfg c = best; c.lr = lr; tr2.push_back(c); }
-    std::vector<double> cc(tr2.size());
-    pool.Run(int(tr2.size()), [&](int k, int) { cc[k] = BankCost(tr2[k], d, n, tr, pool, 1, steps); });
-    // apply the best change, then every other change that gained on its own
-    // (each kept only if the sample says it still gains)
-    std::vector<int> ord(tr2.size());
+    if( best.ctx.size()>6 ) for( size_t k = 2; k<best.ctx.size(); k++ ) ch.push_back({-1, best.ctx[k], 0});
+    for( int lr : {best.lr*2/3, best.lr*3/2} ) if( lr>=2 && lr!=best.lr ) ch.push_back({-1, -1, lr});
+    auto apply = [&](BankCfg c, const Chg& x) -> BankCfg {
+      if( x.add>=0 ) { if( c.ctx.size()<BK_MAXC ) c.ctx.push_back(byte(x.add)); }
+      else if( x.del>=0 ) { auto it = std::find(c.ctx.begin()+1, c.ctx.end(), byte(x.del)); if( it!=c.ctx.end() && c.ctx.size()>6 ) c.ctx.erase(it); }
+      else c.lr = x.lr;
+      return c;
+    };
+    std::vector<double> cc(ch.size());
+    pool.Run(int(ch.size()), [&](int k, int) { BankCfg c = apply(best, ch[k]); cc[k] = score(c, BankCost(c, d, n, tr, pool, 1, steps)); });
+    std::vector<int> ord(ch.size());
     for( size_t k = 0; k<ord.size(); k++ ) ord[k] = int(k);
     std::sort(ord.begin(), ord.end(), [&](int a, int b) { return cc[a]<cc[b]; });
     if( ord.empty() || cc[ord[0]]>=bc*0.9995 ) break;
-    best = tr2[ord[0]];
+    const double bc0 = bc;
+    best = apply(best, ch[ord[0]]);
     bc = cc[ord[0]];
-    if( O.verbose ) fprintf(stderr, "  contexts, round %d: %.0f B on the sample, %zu contexts\n", round+1, bc, best.ctx.size());
+    for( size_t j = 1; j<ord.size() && j<=8 && cc[ord[j]]<bc0; j++ ) {
+      if( ch[ord[j]].del<0 ) continue;                         // more removals only
+      BankCfg c = apply(best, ch[ord[j]]);
+      if( c.ctx==best.ctx && c.lr==best.lr ) continue;
+      const double z = score(c, BankCost(c, d, n, tr, pool, nt, steps));
+      if( z<bc ) { best = c; bc = z; }
+    }
+    if( O.verbose ) fprintf(stderr, "  contexts, round %d: %.0f B on the sample, %zu contexts\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size());
   }
   g_st.search_s += wall()-t0;
   return best;
@@ -268,7 +292,15 @@ static bool EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
     return true;
   }
   BankCfg cfg = ChooseBank(d, n, csize, tr, O, pool);
-  cfg.tb = std::min(18, ilog2up(qword(n)*2)+1);
+  // the coding pass gets larger tables than the search (book1: -0.35%):
+  // up to 2^20 slots a context, at most 1 GiB in all
+  cfg.tb = std::min(20, ilog2up(qword(n))+1);
+  auto table_bytes = [&]() {
+    double b = 0;
+    for( byte k : cfg.ctx ) b += 64.0*double(1u<<std::min(cfg.tb, Bank::CtxBits(ParseCtx(kPool[k]), int(NChunks(n, csize)), cfg.R)+5));
+    return b;
+  };
+  while( cfg.tb>12 && table_bytes()>double(1u<<30) ) cfg.tb--;
   // the bank alone, and its st for the trainer
   const int nt = std::min(pool.n_threads, int(NChunks(n, csize)));
   double t0 = wall();

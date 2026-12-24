@@ -49,7 +49,10 @@ struct BTabs {
       mlq[l] = byte(l<16 ? l : l<32 ? 16+(l-16)/4 : l<64 ? 20+(l-32)/8 : l<128 ? 24+(l-64)/16 : l<400 ? 28+(l-128)/64 : 33);
   }
 };
-static const BTabs& Tb() { static const BTabs t; return t; }
+// built before main: a function-local static would test its guard on every
+// use, in the coder's innermost loops
+static const BTabs g_btabs;
+static INLINE const BTabs& Tb() { return g_btabs; }
 
 static INLINE int Clip(int x, int l) { return x<-l ? -l : x>l ? l : x; }
 
