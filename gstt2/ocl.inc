@@ -1,0 +1,493 @@
+// ocl.inc (gstt2) - the OpenCL host side: loading, device listing (gstt2 l), the
+// device chosen with -d, program builds, buffers, launches and the -v
+// device statistics.
+//
+// Nothing here is required.  Without -d gstt2 runs on the host only, and a
+// device that cannot be opened, or any call that fails, reports the error
+// and leaves the work to the host code path, which is still there and is
+// what the device results are checked against.
+//
+// The ICD loader is opened at run time on every platform (dlopen /
+// LoadLibraryA), so a build with OpenCL support still starts on a machine
+// with no OpenCL installed.  The headers are only needed to build: without
+// <CL/cl.h> the program is built with no device support at all.
+
+#if !defined(GSTT_OPENCL)
+#if defined(__has_include)
+#if __has_include(<CL/cl.h>)
+#define GSTT_OPENCL 1
+#endif
+#endif
+#endif
+#if !defined(GSTT_OPENCL)
+#define GSTT_OPENCL 0
+#endif
+
+#if GSTT_OPENCL
+
+#define CL_TARGET_OPENCL_VERSION 300
+#define CL_USE_DEPRECATED_OPENCL_1_2_APIS
+#include <CL/cl.h>
+#include <map>
+#include <string>
+
+#if defined(_WIN32) || defined(_MSC_VER)
+extern "C" {
+typedef int(__stdcall* OCL_PROC)();
+__declspec(dllimport) void* __stdcall LoadLibraryA(const char*);
+__declspec(dllimport) OCL_PROC __stdcall GetProcAddress(void*, const char*);
+}
+static void* OclOpenLib() { return LoadLibraryA("OpenCL.dll"); }
+static void* OclSym(void* h, const char* n) { return (void*)GetProcAddress(h, n); }
+#else
+#include <dlfcn.h>
+static void* OclOpenLib() {
+  static const char* names[] = {"libOpenCL.so.1", "libOpenCL.so",
+                                "/System/Library/Frameworks/OpenCL.framework/OpenCL"};
+  for( const char* n : names )
+    if( void* h = dlopen(n, RTLD_NOW|RTLD_LOCAL) ) return h;
+  return 0;
+}
+static void* OclSym(void* h, const char* n) { return dlsym(h, n); }
+#endif
+
+// every entry point used; of the two queue constructors one has to be there
+#define OCL_EACH(F)                                                          \
+  F(clGetPlatformIDs) F(clGetPlatformInfo) F(clGetDeviceIDs)                 \
+  F(clGetDeviceInfo) F(clCreateContext) F(clCreateProgramWithSource)         \
+  F(clBuildProgram) F(clGetProgramBuildInfo) F(clCreateKernel)               \
+  F(clGetKernelWorkGroupInfo) F(clCreateBuffer) F(clSetKernelArg)            \
+  F(clEnqueueNDRangeKernel) F(clEnqueueReadBuffer) F(clEnqueueWriteBuffer)   \
+  F(clFinish) F(clWaitForEvents) F(clGetEventProfilingInfo) F(clReleaseEvent)\
+  F(clReleaseProgram) F(clReleaseKernel) F(clReleaseMemObject)               \
+  F(clReleaseCommandQueue) F(clReleaseContext)
+#define OCL_EACH_OPT(F) F(clCreateCommandQueueWithProperties) F(clCreateCommandQueue)
+
+#define OCL_PTR(n) static decltype(&::n) p_##n = 0;
+OCL_EACH(OCL_PTR)
+OCL_EACH_OPT(OCL_PTR)
+#undef OCL_PTR
+
+// 1: loaded; 0: no loader, or one without the entry points
+static int OclLoad() {
+  static int state = -1;
+  if( state>=0 ) return state;
+  state = 0;
+  void* h = OclOpenLib();
+  if( !h ) return 0;
+  int ok = 1;
+#define OCL_GET(n) p_##n = (decltype(p_##n))OclSym(h, #n); if( !p_##n ) ok = 0;
+  OCL_EACH(OCL_GET)
+#undef OCL_GET
+#define OCL_GETOPT(n) p_##n = (decltype(p_##n))OclSym(h, #n);
+  OCL_EACH_OPT(OCL_GETOPT)
+#undef OCL_GETOPT
+  if( !p_clCreateCommandQueueWithProperties && !p_clCreateCommandQueue ) ok = 0;
+  return state = ok;
+}
+
+static const char* OclErr(cl_int e) {
+  switch( e ) {
+#define E(x) case x: return #x;
+    E(CL_SUCCESS) E(CL_DEVICE_NOT_FOUND) E(CL_DEVICE_NOT_AVAILABLE) E(CL_COMPILER_NOT_AVAILABLE)
+    E(CL_MEM_OBJECT_ALLOCATION_FAILURE) E(CL_OUT_OF_RESOURCES) E(CL_OUT_OF_HOST_MEMORY)
+    E(CL_BUILD_PROGRAM_FAILURE) E(CL_INVALID_VALUE) E(CL_INVALID_DEVICE) E(CL_INVALID_CONTEXT)
+    E(CL_INVALID_COMMAND_QUEUE) E(CL_INVALID_MEM_OBJECT) E(CL_INVALID_BINARY) E(CL_INVALID_PROGRAM)
+    E(CL_INVALID_PROGRAM_EXECUTABLE) E(CL_INVALID_KERNEL_NAME) E(CL_INVALID_KERNEL)
+    E(CL_INVALID_ARG_INDEX) E(CL_INVALID_ARG_VALUE) E(CL_INVALID_ARG_SIZE) E(CL_INVALID_KERNEL_ARGS)
+    E(CL_INVALID_WORK_DIMENSION) E(CL_INVALID_WORK_GROUP_SIZE) E(CL_INVALID_WORK_ITEM_SIZE)
+    E(CL_INVALID_GLOBAL_WORK_SIZE) E(CL_INVALID_BUFFER_SIZE) E(CL_INVALID_OPERATION)
+#undef E
+    default: return "CL_ERROR";
+  }
+}
+
+static std::string OclDevStr(cl_device_id d, cl_device_info i) {
+  char b[1024];
+  size_t got = 0;
+  b[0] = 0;
+  if( p_clGetDeviceInfo(d, i, sizeof(b)-1, b, &got)!=CL_SUCCESS ) return "";
+  b[got<sizeof(b) ? got : sizeof(b)-1] = 0;
+  return b;
+}
+static std::string OclPlatStr(cl_platform_id p, cl_platform_info i) {
+  char b[1024];
+  size_t got = 0;
+  b[0] = 0;
+  if( p_clGetPlatformInfo(p, i, sizeof(b)-1, b, &got)!=CL_SUCCESS ) return "";
+  b[got<sizeof(b) ? got : sizeof(b)-1] = 0;
+  return b;
+}
+static const char* OclType(cl_device_type t) {
+  if( t&CL_DEVICE_TYPE_GPU ) return "GPU";
+  if( t&CL_DEVICE_TYPE_CPU ) return "CPU";
+  if( t&CL_DEVICE_TYPE_ACCELERATOR ) return "ACC";
+  return "OTHER";
+}
+
+// every (platform, device) pair, in the order -d counts them
+struct OclDevList {
+  std::vector<cl_platform_id> plat;
+  std::vector<cl_device_id> dev;
+  void Enumerate() {
+    cl_uint np = 0;
+    if( !OclLoad() || p_clGetPlatformIDs(0, 0, &np)!=CL_SUCCESS || !np ) return;
+    std::vector<cl_platform_id> ps(np);
+    p_clGetPlatformIDs(np, ps.data(), 0);
+    for( cl_uint i = 0; i<np; i++ ) {
+      cl_uint nd = 0;
+      if( p_clGetDeviceIDs(ps[i], CL_DEVICE_TYPE_ALL, 0, 0, &nd)!=CL_SUCCESS || !nd ) continue;
+      std::vector<cl_device_id> ds(nd);
+      p_clGetDeviceIDs(ps[i], CL_DEVICE_TYPE_ALL, nd, ds.data(), 0);
+      for( auto d : ds ) { plat.push_back(ps[i]); dev.push_back(d); }
+    }
+  }
+};
+
+// The opened device.  Every failure is reported once and turns the device
+// off: the callers then run the host code.
+struct OclDev {
+  int ok = 0, prof = 0;
+  cl_platform_id plat = 0;
+  cl_device_id dev = 0;
+  cl_context ctx = 0;
+  cl_command_queue q = 0;
+  size_t maxwg = 0;
+  cl_ulong lmem = 0;
+  cl_device_type type = 0;
+  std::string name;
+  std::map<std::string, cl_program> progs;
+  // -v: device time and launches per kernel, transfers, build time
+  struct KStat { double ms = 0; long n = 0; };
+  std::map<std::string, KStat> kst;
+  double up = 0, down = 0, build_s = 0;
+  long nup = 0, ndown = 0;
+
+  ~OclDev() { Close(); }
+
+  int Fail(const char* what, cl_int e) {
+    fprintf(stderr, "gstt2: opencl: %s: %s\n", what, OclErr(e));
+    if( ok ) fprintf(stderr, "gstt2: opencl: the device is off, the host code runs from here\n");
+    ok = 0;
+    return 0;
+  }
+
+  int Open(int index, int profile) {
+    prof = profile;
+    OclDevList l;
+    l.Enumerate();
+    if( l.dev.empty() ) { fprintf(stderr, "gstt2: opencl: no devices (gstt2 l lists them)\n"); return 0; }
+    if( index<0 || index>=(int)l.dev.size() ) {
+      fprintf(stderr, "gstt2: opencl: -d %d: there %s %zu device%s (gstt2 l lists them)\n", index,
+              l.dev.size()==1 ? "is" : "are", l.dev.size(), l.dev.size()==1 ? "" : "s");
+      return 0;
+    }
+    plat = l.plat[index];
+    dev = l.dev[index];
+    cl_int e = CL_SUCCESS;
+    cl_context_properties props[] = {CL_CONTEXT_PLATFORM, (cl_context_properties)plat, 0};
+    ctx = p_clCreateContext(props, 1, &dev, 0, 0, &e);
+    if( e!=CL_SUCCESS ) return Fail("clCreateContext", e);
+    if( p_clCreateCommandQueueWithProperties ) {
+      const cl_queue_properties qp[] = {CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0};
+      q = p_clCreateCommandQueueWithProperties(ctx, dev, prof ? qp : 0, &e);
+    } else
+      q = p_clCreateCommandQueue(ctx, dev, prof ? CL_QUEUE_PROFILING_ENABLE : 0, &e);
+    if( e!=CL_SUCCESS ) return Fail("clCreateCommandQueue", e);
+    p_clGetDeviceInfo(dev, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(maxwg), &maxwg, 0);
+    p_clGetDeviceInfo(dev, CL_DEVICE_LOCAL_MEM_SIZE, sizeof(lmem), &lmem, 0);
+    p_clGetDeviceInfo(dev, CL_DEVICE_TYPE, sizeof(type), &type, 0);
+    name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
+           OclPlatStr(plat, CL_PLATFORM_NAME)+")";
+    return ok = 1;
+  }
+
+  void Close() {
+    for( auto& p : progs ) if( p.second ) p_clReleaseProgram(p.second);
+    progs.clear();
+    if( q ) p_clReleaseCommandQueue(q);
+    if( ctx ) p_clReleaseContext(ctx);
+    q = 0; ctx = 0; ok = 0;
+  }
+
+  // one program per source and build options, built once
+  cl_program Program(const std::string& src, const std::string& opts) {
+    if( !ok ) return 0;
+    const std::string key = opts+"\n"+src;
+    auto it = progs.find(key);
+    if( it!=progs.end() ) return it->second;
+    const double t0 = wall();
+    cl_int e = CL_SUCCESS;
+    const char* s = src.c_str();
+    cl_program p = p_clCreateProgramWithSource(ctx, 1, &s, 0, &e);
+    if( e!=CL_SUCCESS ) { Fail("clCreateProgramWithSource", e); return 0; }
+    e = p_clBuildProgram(p, 1, &dev, opts.c_str(), 0, 0);
+    if( e!=CL_SUCCESS ) {
+      size_t n = 0;
+      p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, 0, 0, &n);
+      if( n>1 ) {
+        std::string log(n, 0);
+        p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, n, &log[0], 0);
+        fprintf(stderr, "gstt2: opencl: build log:\n%s\n", log.c_str());
+      }
+      p_clReleaseProgram(p);
+      Fail("clBuildProgram", e);
+      return 0;
+    }
+    build_s += wall()-t0;
+    progs[key] = p;
+    return p;
+  }
+
+  // a kernel that can run work-groups of ls
+  cl_kernel Kernel(cl_program p, const char* name, size_t ls) {
+    if( !ok || !p ) return 0;
+    cl_int e = CL_SUCCESS;
+    cl_kernel k = p_clCreateKernel(p, name, &e);
+    if( e!=CL_SUCCESS ) { Fail(name, e); return 0; }
+    size_t wg = 0;
+    p_clGetKernelWorkGroupInfo(k, dev, CL_KERNEL_WORK_GROUP_SIZE, sizeof(wg), &wg, 0);
+    if( ls && wg<ls ) {
+      fprintf(stderr, "gstt2: opencl: %s runs work-groups of at most %zu, %zu needed\n", name, wg, ls);
+      p_clReleaseKernel(k);
+      ok = 0;
+      return 0;
+    }
+    return k;
+  }
+
+  cl_mem Buf(cl_mem_flags f, size_t n) {
+    if( !ok ) return 0;
+    cl_int e = CL_SUCCESS;
+    cl_mem m = p_clCreateBuffer(ctx, f, n ? n : 4, 0, &e);
+    if( e!=CL_SUCCESS ) { Fail("clCreateBuffer", e); return 0; }
+    return m;
+  }
+  int Write(cl_mem m, const void* p, size_t n, size_t off = 0) {
+    if( !ok ) return 0;
+    if( !n ) return 1;
+    cl_int e = p_clEnqueueWriteBuffer(q, m, CL_TRUE, off, n, p, 0, 0, 0);
+    if( e!=CL_SUCCESS ) return Fail("clEnqueueWriteBuffer", e);
+    up += double(n); nup++;
+    return 1;
+  }
+  int Read(cl_mem m, void* p, size_t n, size_t off = 0) {
+    if( !ok ) return 0;
+    if( !n ) return 1;
+    cl_int e = p_clEnqueueReadBuffer(q, m, CL_TRUE, off, n, p, 0, 0, 0);
+    if( e!=CL_SUCCESS ) return Fail("clEnqueueReadBuffer", e);
+    down += double(n); ndown++;
+    return 1;
+  }
+
+  // arguments, in order: cl_mem, int, uint, float as they are given
+  struct Arg {
+    const void* p; size_t n;
+    Arg(const cl_mem& m) : p(&m), n(sizeof(cl_mem)) {}
+    Arg(const int& v) : p(&v), n(sizeof(int)) {}
+    Arg(const uint& v) : p(&v), n(sizeof(uint)) {}
+    Arg(const float& v) : p(&v), n(sizeof(float)) {}
+  };
+  int Run(cl_kernel k, const char* kname, size_t global, size_t local, std::initializer_list<Arg> args) {
+    return RunN(k, kname, 1, global, 1, local, 1, 1, args);
+  }
+  // 2-D: global gx x gy in work-groups of lx x ly
+  int Run2(cl_kernel k, const char* kname, size_t gx, size_t gy, size_t lx, size_t ly,
+           std::initializer_list<Arg> args) {
+    return RunN(k, kname, 2, gx, gy, lx, ly, 1, args);
+  }
+  // up to 3-D: gx x gy x gz in work-groups of lx x ly x 1 (lx 0: any)
+  int RunN(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly,
+           size_t gz, std::initializer_list<Arg> args) {
+    if( !ok ) return 0;
+    cl_uint i = 0;
+    for( auto& a : args ) {
+      cl_int e = p_clSetKernelArg(k, i++, a.n, a.p);
+      if( e!=CL_SUCCESS ) return Fail(kname, e);
+    }
+    cl_event ev = 0;
+    size_t g[3] = {lx ? (gx+lx-1)/lx*lx : gx, ly ? (gy+ly-1)/ly*ly : gy, gz}, lo[3] = {lx, ly, 1};
+    cl_int e = p_clEnqueueNDRangeKernel(q, k, dims, 0, g, lx ? lo : 0, 0, 0, prof ? &ev : 0);
+    if( e!=CL_SUCCESS ) return Fail(kname, e);
+    KStat& s = kst[kname];
+    s.n++;
+    if( prof ) {
+      p_clWaitForEvents(1, &ev);
+      cl_ulong t0 = 0, t1 = 0;
+      p_clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, 0);
+      p_clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_END, sizeof(t1), &t1, 0);
+      s.ms += double(t1-t0)/1e6;
+      p_clReleaseEvent(ev);
+    }
+    return 1;
+  }
+
+  void Report(FILE* f) const {
+    fprintf(f, "opencl: %s\n", name.c_str());
+    fprintf(f, "  kernel builds %.2f s; to device %.1f MB in %ld writes, from device %.1f MB in %ld reads\n",
+            build_s, up/1e6, nup, down/1e6, ndown);
+    for( auto& k : kst )
+      if( prof )
+        fprintf(f, "  %-14s %9.2f s  %9ld launches  %9.1f us each\n", k.first.c_str(),
+                k.second.ms/1000, k.second.n, k.second.ms*1000/std::max(1L, k.second.n));
+      else
+        fprintf(f, "  %-14s %9ld launches\n", k.first.c_str(), k.second.n);
+  }
+};
+
+
+// vendor queries (from the extensions' headers, which may be missing)
+#define OCL_SUB_GROUP_SIZES_INTEL 0x4108          // cl_intel_required_subgroup_size
+#define OCL_NUM_SLICES_INTEL 0x4252               // cl_intel_device_attribute_query
+#define OCL_NUM_SUB_SLICES_PER_SLICE_INTEL 0x4253
+#define OCL_NUM_EUS_PER_SUB_SLICE_INTEL 0x4254
+#define OCL_NUM_THREADS_PER_EU_INTEL 0x4255
+#define OCL_WARP_SIZE_NV 0x4003                   // cl_nv_device_attribute_query
+#define OCL_SIMD_PER_CU_AMD 0x4040                // cl_amd_device_attribute_query
+#define OCL_SIMD_WIDTH_AMD 0x4041
+#define OCL_WAVEFRONT_WIDTH_AMD 0x4043
+#define OCL_MAX_NUM_SUB_GROUPS 0x105C             // OpenCL 2.1+
+
+template<class V> static bool OclGet(cl_device_id d, cl_uint what, V& v) {
+  return p_clGetDeviceInfo(d, what, sizeof(V), &v, 0)==CL_SUCCESS;
+}
+static std::string OclKiB(cl_ulong b) {
+  char s[64];
+  if( b>=(cl_ulong(1)<<30) ) snprintf(s, sizeof(s), "%.1f GiB", double(b)/(1<<30));
+  else if( b>=(cl_ulong(1)<<20) ) snprintf(s, sizeof(s), "%.1f MiB", double(b)/(1<<20));
+  else snprintf(s, sizeof(s), "%llu KiB", (unsigned long long)(b>>10));
+  return s;
+}
+
+// gstt2 l: every device with its geometry; extra (gstt2 l -v) adds what the
+// program's own kernels get on it
+static void OclList(FILE* f, void (*extra)(OclDev*, FILE*) = 0) {
+  OclDevList l;
+  l.Enumerate();
+  if( l.dev.empty() ) {
+    fprintf(f, "no OpenCL devices found\n"
+               "  (an ICD loader and a runtime have to be installed: on Debian/Ubuntu\n"
+               "   ocl-icd-libopencl1 plus a driver, e.g. intel-oneapi-runtime-opencl\n"
+               "   for the CPU, or the GPU vendor's package; on Windows, a GPU driver\n"
+               "   or Intel's CPU Runtime for OpenCL Applications)\n");
+    return;
+  }
+  fprintf(f, "OpenCL devices (gstt2 c|d -d N ...):\n");
+  cl_platform_id last = 0;
+  for( size_t i = 0; i<l.dev.size(); i++ ) {
+    if( l.plat[i]!=last ) {
+      fprintf(f, "platform: %s, %s\n", OclPlatStr(l.plat[i], CL_PLATFORM_NAME).c_str(),
+              OclPlatStr(l.plat[i], CL_PLATFORM_VERSION).c_str());
+      last = l.plat[i];
+    }
+    cl_device_id d = l.dev[i];
+    cl_device_type t = 0;
+    cl_uint cu = 0, mhz = 0, dims = 0, vf = 0, vi = 0, line = 0, nsub = 0, mxsg = 0;
+    cl_ulong gm = 0, lm = 0, gc = 0, cb = 0, ma = 0;
+    size_t wg = 0, wis[8] = {};
+    cl_device_local_mem_type lt = 0;
+    cl_device_fp_config fp64 = 0;
+    cl_command_queue_properties qp = 0;
+    OclGet(d, CL_DEVICE_TYPE, t);
+    OclGet(d, CL_DEVICE_MAX_COMPUTE_UNITS, cu);
+    OclGet(d, CL_DEVICE_MAX_CLOCK_FREQUENCY, mhz);
+    OclGet(d, CL_DEVICE_GLOBAL_MEM_SIZE, gm);
+    OclGet(d, CL_DEVICE_GLOBAL_MEM_CACHE_SIZE, gc);
+    OclGet(d, CL_DEVICE_GLOBAL_MEM_CACHELINE_SIZE, line);
+    OclGet(d, CL_DEVICE_LOCAL_MEM_SIZE, lm);
+    OclGet(d, CL_DEVICE_LOCAL_MEM_TYPE, lt);
+    OclGet(d, CL_DEVICE_MAX_CONSTANT_BUFFER_SIZE, cb);
+    OclGet(d, CL_DEVICE_MAX_MEM_ALLOC_SIZE, ma);
+    OclGet(d, CL_DEVICE_MAX_WORK_GROUP_SIZE, wg);
+    OclGet(d, CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS, dims);
+    p_clGetDeviceInfo(d, CL_DEVICE_MAX_WORK_ITEM_SIZES, sizeof(wis), wis, 0);
+    OclGet(d, CL_DEVICE_NATIVE_VECTOR_WIDTH_FLOAT, vf);
+    OclGet(d, CL_DEVICE_NATIVE_VECTOR_WIDTH_INT, vi);
+    OclGet(d, CL_DEVICE_DOUBLE_FP_CONFIG, fp64);
+    OclGet(d, CL_DEVICE_QUEUE_PROPERTIES, qp);
+    OclGet(d, CL_DEVICE_PARTITION_MAX_SUB_DEVICES, nsub);
+    if( !OclGet(d, OCL_MAX_NUM_SUB_GROUPS, mxsg) ) mxsg = 0;
+    const std::string ext = OclDevStr(d, CL_DEVICE_EXTENSIONS);
+    auto has = [&](const char* e) { return ext.find(e)!=std::string::npos; };
+
+    fprintf(f, "  -d %-2d [%s] %s\n", (int)i, OclType(t), OclDevStr(d, CL_DEVICE_NAME).c_str());
+    fprintf(f, "        %s, driver %s, vendor %s\n", OclDevStr(d, CL_DEVICE_VERSION).c_str(),
+            OclDevStr(d, CL_DRIVER_VERSION).c_str(), OclDevStr(d, CL_DEVICE_VENDOR).c_str());
+    // what runs at once
+    fprintf(f, "        compute units      %u @ %u MHz\n", cu, mhz);
+    if( has("cl_intel_device_attribute_query") ) {
+      cl_uint sl = 0, ss = 0, eu = 0, th = 0;
+      if( OclGet(d, OCL_NUM_SLICES_INTEL, sl) && OclGet(d, OCL_NUM_SUB_SLICES_PER_SLICE_INTEL, ss) &&
+          OclGet(d, OCL_NUM_EUS_PER_SUB_SLICE_INTEL, eu) && OclGet(d, OCL_NUM_THREADS_PER_EU_INTEL, th) )
+        fprintf(f, "        Intel geometry     %u slices x %u sub-slices x %u EUs x %u threads = %u hardware threads\n",
+                sl, ss, eu, th, sl*ss*eu*th);
+    }
+    if( has("cl_amd_device_attribute_query") ) {
+      cl_uint sp = 0, sw = 0, wf = 0;
+      OclGet(d, OCL_SIMD_PER_CU_AMD, sp); OclGet(d, OCL_SIMD_WIDTH_AMD, sw); OclGet(d, OCL_WAVEFRONT_WIDTH_AMD, wf);
+      fprintf(f, "        AMD geometry       %u SIMDs per unit, %u wide, wavefront %u\n", sp, sw, wf);
+    }
+    if( has("cl_nv_device_attribute_query") ) {
+      cl_uint ws = 0;
+      if( OclGet(d, OCL_WARP_SIZE_NV, ws) ) fprintf(f, "        NVIDIA geometry    warp %u\n", ws);
+    }
+    // the lockstep width: what the compiler picks for a plain kernel
+    size_t simd = 0;
+    {
+      OclDev D;
+      if( D.Open((int)i, 0) ) {
+        cl_program p = D.Program("__kernel void probe(__global float* a) { a[get_global_id(0)] += 1.0f; }", "");
+        if( cl_kernel k = D.Kernel(p, "probe", 0) ) {
+          p_clGetKernelWorkGroupInfo(k, d, CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE, sizeof(simd), &simd, 0);
+          p_clReleaseKernel(k);
+        }
+      }
+    }
+    std::string sg;
+    if( has("cl_intel_required_subgroup_size") ) {
+      size_t sz[16] = {}, got = 0;
+      if( p_clGetDeviceInfo(d, OCL_SUB_GROUP_SIZES_INTEL, sizeof(sz), sz, &got)==CL_SUCCESS )
+        for( size_t k = 0; k<got/sizeof(size_t); k++ ) sg += (k ? "," : " sizes ")+std::to_string(sz[k]);
+    }
+    fprintf(f, "        group multiple     %zu work-items (preferred by the compiler: the SIMD or warp width, or a multiple)\n", simd);
+    fprintf(f, "        work-group         up to %zu work-items, ", wg);
+    for( cl_uint k = 0; k<dims && k<3; k++ ) fprintf(f, "%s%zu", k ? " x " : "dims ", wis[k]);
+    if( mxsg || !sg.empty() ) fprintf(f, "; sub-groups%s%s", mxsg ? (" up to "+std::to_string(mxsg)).c_str() : "", sg.c_str());
+    fprintf(f, "\n");
+    fprintf(f, "        vectors            float %u, int %u lanes native%s\n", vf, vi, fp64 ? "; fp64" : "");
+    fprintf(f, "        concurrency        %s queue%s; %s\n",
+            (qp&CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE) ? "out-of-order" : "in-order",
+            (qp&CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE) ? " (independent kernels may overlap)" : " only (kernels run one after another)",
+            nsub>1 ? ("splits into up to "+std::to_string(nsub)+" sub-devices").c_str() : "no sub-devices");
+    // memory
+    fprintf(f, "        memory             global %s (cache %s, %u B lines), max buffer %s\n",
+            OclKiB(gm).c_str(), OclKiB(gc).c_str(), line, OclKiB(ma).c_str());
+    fprintf(f, "                           local %s per work-group (%s), constant %s\n", OclKiB(lm).c_str(),
+            lt==CL_LOCAL ? "on-chip" : "in global memory", OclKiB(cb).c_str());
+    if( extra ) {
+      OclDev D;
+      if( D.Open((int)i, 0) ) extra(&D, f);
+    }
+  }
+  if( !extra ) fprintf(f, "(gstt2 l -v also builds gstt2's kernels on each device and shows their use of it)\n");
+}
+
+#else  // no OpenCL headers at build time
+
+struct OclDev {
+  int ok = 0;
+  std::string name;
+  int Open(int, int) {
+    fprintf(stderr, "gstt2: built without OpenCL (no <CL/cl.h>): -d is not available\n");
+    return 0;
+  }
+  void Report(FILE*) const {}
+};
+static void OclList(FILE* f, void (*)(OclDev*, FILE*) = 0) {
+  fprintf(f, "gstt2 was built without OpenCL (no <CL/cl.h> at build time)\n");
+}
+
+#endif
+
+static OclDev* g_ocl = 0;   // the device of -d, or none: the host runs everything
+static INLINE OclDev* Ocl() { return g_ocl && g_ocl->ok ? g_ocl : 0; }

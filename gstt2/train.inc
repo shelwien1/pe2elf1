@@ -1,0 +1,524 @@
+// train.inc - the network's trainer (encoder only).
+//
+// The bank is run first; its stretched bit probabilities (st, one per coded
+// bit) are the trainer's input, so the network learns only what the bank
+// misses.  The weights are trained on their integer grid (rounding with
+// straight-through gradients, a learned step per group of tensors) and the
+// activations in float with the decoder's clamps: rounding the activations
+// too trains worse (book1: 194.5K against 193.3K) than the small error the
+// decoder's grids add to a float-trained network.  Truncated BPTT over T
+// steps with the coding lanes as the batch, 16 lanes per vector.
+//
+// Loss = data bits + lam * model bits.  The model bits are the code length of
+// every weight under a zero flag and a geometric magnitude per step group (a
+// gate's input, state and bias parts; a matrix and its bias).
+// Schedule (fractions of training): the bank's input fades in from x0 to xa;
+// the quantizer starts at qf with the steps at qs*rms; the size penalty ramps
+// from r0 to r1; the weights are averaged over the last 20%.
+//
+// Lane groups train on a team of threads that meets at spin barriers: one
+// group per thread at a time, gradients summed in group order, then Adam by
+// tensor.  The model does not depend on the thread count.
+
+typedef float v16f __attribute__((vector_size(64)));
+static INLINE v16f vs(float x) { return x-(v16f){}; }
+static INLINE float hsum(v16f a) { float s = 0; for( int i = 0; i<16; i++ ) s += a[i]; return s; }
+static INLINE v16f vmax(v16f a, v16f b) { return a>b ? a : b; }
+static INLINE v16f vmin(v16f a, v16f b) { return a<b ? a : b; }
+static INLINE v16f vround(v16f x) {           // to nearest, ties up: floor(x+0.5)
+#if defined(__AVX512F__)
+  return (v16f)_mm512_roundscale_ps((__m512)(x+0.5f), _MM_FROUND_TO_NEG_INF|_MM_FROUND_NO_EXC);
+#else
+  v16f r;
+  for( int i = 0; i<16; i++ ) r[i] = floorf(x[i]+0.5f);
+  return r;
+#endif
+}
+// e^x, |x| < 80; relative error ~2e-7
+static INLINE v16f vexp(v16f x) {
+  x = vmin(vmax(x, vs(-80)), vs(80));
+  const v16f k = vround(x*1.44269504f);
+  const v16f r = x-k*0.693147181f;
+  v16f p = vs(1/720.f);
+  p = p*r+1/120.f; p = p*r+1/24.f; p = p*r+1/6.f; p = p*r+0.5f; p = p*r+1.f; p = p*r+1.f;
+  typedef int32_t v16i __attribute__((vector_size(64)));
+  const v16i e = (__builtin_convertvector(k, v16i)+127)<<23;
+  return p*(v16f)e;
+}
+static INLINE v16f vsig(v16f x) { return 1.0f/(1.0f+vexp(-x)); }
+
+struct NetOpt {
+  int h = 64, e = 32, T = 32, epochs = 40, verbose = 1;
+  float lr = 0.012f, wd = 0.05f, lam = 1, x0 = 0.15f, xa = 0.4f, qf = 0.4f, r0 = 0.4f, r1 = 0.6f, qs = 0.25f, ema = 0.998f;
+  qword seed = 1;
+};
+
+// tensors that share one step and one code-length model: a gate's three
+// parts, a matrix and its bias
+static const int kStepGrp[][4] = {{NT_E, -1}, {NT_ZX, NT_ZH, NT_ZB, -1}, {NT_RX, NT_RH, NT_RB, -1},
+                                  {NT_CX, NT_CH, NT_CB, -1}, {NT_O, -1}, {NT_V, NT_VB, -1}, {NT_G, NT_GB, -1}};
+enum { NT_GRPS = 7 };
+
+struct NetTrainer {
+  struct Ten {
+    int r = 0, c = 0;
+    std::vector<float> w, q, m, v, avg, wt;   // latent, quantized, Adam, average, q transposed
+    std::vector<std::vector<float>> g;        // per group
+    float ls = 0, lm = 0, lv = 0;             // log2 step and its Adam state
+  };
+  NetShape sh;
+  NetOpt o;
+  Tree tree;
+  const byte* d = 0;
+  const short* st = 0;
+  byte idx[256];
+  uint n = 0, cs = 0;
+  int nl = 0, ng = 0, nw = 0;
+  Ten P[NT_N];
+  bool qon = false;
+  float alpha = 0, lamt = 0;
+  Pool& pool;
+  double train_s = 0, mbytes = 0, dbytes = 0;
+
+  struct Grp {                                // a group's activations over a window
+    std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, hs;
+    std::vector<int> sym;
+    double loss = 0;
+  };
+  std::vector<Grp> G;
+
+  explicit NetTrainer(Pool& p) : pool(p) {}
+
+  void Setup(const NetOpt& opt, const byte* data, uint nn, uint csize, const short* bank, const byte* mask) {
+    o = opt; d = data; n = nn; cs = csize; st = bank;
+    tree.Build(mask);
+    int A = 0;
+    for( int i = 0; i<256; i++ ) { idx[i] = byte(A); if( mask[i] ) A++; }
+    sh.A = A; sh.e = o.e; sh.h = o.h; sh.nn = tree.nn;
+    nl = int(NChunks(n, cs));
+    ng = (nl+15)/16;
+    nw = int((cs+o.T-1)/o.T);
+    Rng R(o.seed);
+    for( int k = 0; k<NT_N; k++ ) {
+      Ten& t = P[k];
+      sh.Dims(k, t.r, t.c);
+      const size_t N = size_t(t.r)*t.c;
+      t.w.assign(N, 0); t.m.assign(N, 0); t.v.assign(N, 0); t.q.assign(N, 0); t.wt.assign(N, 0);
+      t.g.assign(ng, std::vector<float>(N, 0));
+      float sd = 0;
+      switch( k ) {
+        case NT_E: sd = 0.5f; break;
+        case NT_ZX: case NT_RX: case NT_CX: sd = 1/sqrtf(float(o.e)); break;
+        case NT_ZH: case NT_RH: case NT_CH: case NT_O: sd = 1/sqrtf(float(o.h)); break;
+        case NT_V: sd = 0.02f; break;
+        default: break;
+      }
+      for( auto& x : t.w ) x = float(R.normal()*sd);
+      if( k==NT_ZB ) for( auto& x : t.w ) x = -1;
+    }
+    G.resize(ng);
+    const int T = o.T, h = o.h, e = o.e;
+    for( auto& g : G ) {
+      for( auto* v : {&g.z, &g.r, &g.rh, &g.c, &g.mz, &g.mr, &g.mc} ) v->assign(size_t(T)*h, vs(0));
+      g.h.assign(size_t(T+1)*h, vs(0));
+      for( auto* v : {&g.x, &g.y, &g.my, &g.dy} ) v->assign(size_t(T)*e, vs(0));
+      g.mg.assign(T, vs(0)); g.dg.assign(T, vs(0));
+      g.hs.assign(h, vs(0));
+      g.sym.assign(size_t(T)*16, 0);
+    }
+  }
+
+  // ---- products over 16-lane vectors ----
+  // out[i] (+)= sum_j W[i][j] in[j]
+  static void MV(const float* W, int R, int C, const v16f* in, v16f* out, bool acc) {
+    int i = 0;
+    for( ; i+8<=R; i += 8 ) {
+      v16f a[8];
+      for( int k = 0; k<8; k++ ) a[k] = acc ? out[i+k] : vs(0);
+      const float* w = W+size_t(i)*C;
+      for( int j = 0; j<C; j++ ) {
+        const v16f x = in[j];
+        for( int k = 0; k<8; k++ ) a[k] += x*w[size_t(k)*C+j];
+      }
+      for( int k = 0; k<8; k++ ) out[i+k] = a[k];
+    }
+    for( ; i<R; i++ ) {
+      v16f a = acc ? out[i] : vs(0);
+      for( int j = 0; j<C; j++ ) a += in[j]*W[size_t(i)*C+j];
+      out[i] = a;
+    }
+  }
+  // Gr[i][j] += sum_t sum_lanes a[t][i] b[t][j]
+  static void OG(float* Gr, int R, int C, const v16f* a, int as, const v16f* b, int bs, int T) {
+    for( int i = 0; i<R; i += 4 ) for( int j = 0; j<C; j += 4 ) {
+      const int ri = std::min(4, R-i), cj = std::min(4, C-j);
+      v16f s[4][4] = {};
+      for( int t = 0; t<T; t++ ) {
+        const v16f* A = a+size_t(t)*as+i;
+        const v16f* B = b+size_t(t)*bs+j;
+        if( ri==4 && cj==4 ) { for( int p = 0; p<4; p++ ) for( int q = 0; q<4; q++ ) s[p][q] += A[p]*B[q]; }
+        else for( int p = 0; p<ri; p++ ) for( int q = 0; q<cj; q++ ) s[p][q] += A[p]*B[q];
+      }
+      for( int p = 0; p<ri; p++ ) for( int q = 0; q<cj; q++ ) Gr[size_t(i+p)*C+j+q] += hsum(s[p][q]);
+    }
+  }
+
+  // forward (and with train, backward) of group gi over window w
+  void Window(int gi, int w, bool train) {
+    Grp& q = G[gi];
+    const int h = o.h, e = o.e, A = sh.A;
+    const uint t0 = uint(w)*o.T;
+    const int TT = int(std::min<uint>(o.T, cs-t0));
+    if( train ) for( int k = 0; k<NT_N; k++ ) std::fill(P[k].g[gi].begin(), P[k].g[gi].end(), 0.f);
+    if( w==0 ) for( int i = 0; i<h; i++ ) q.hs[i] = vs(0);
+    for( int i = 0; i<h; i++ ) q.h[i] = q.hs[i];
+    const float* E = P[NT_E].q.data();
+    const float* V = P[NT_V].q.data();
+    const float* VB = P[NT_VB].q.data();
+    const float* Gv = P[NT_G].q.data();
+    const float gb = P[NT_GB].q[0];
+    double ls = 0;
+    ALIGN(64) float xb[NET_MAXE*16], yl[16*NET_MAXE], dyl[16*NET_MAXE];
+    v16f az[NET_MAXH], ar[NET_MAXH], ac[NET_MAXH];
+    for( int t = 0; t<TT; t++ ) {
+      v16f* x = &q.x[size_t(t)*e];
+      v16f* hp = &q.h[size_t(t)*h];
+      v16f* hn = &q.h[size_t(t+1)*h];
+      for( int l = 0; l<16; l++ ) {
+        const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
+        const int s = lane>=uint(nl) || i>=n || t0+t==0 ? A : idx[d[i-1]];
+        q.sym[t*16+l] = s;
+        for( int k = 0; k<e; k++ ) xb[k*16+l] = E[size_t(s)*e+k];
+      }
+      for( int k = 0; k<e; k++ ) memcpy(&x[k], xb+k*16, 64);
+      MV(P[NT_ZX].q.data(), h, e, x, az, false); MV(P[NT_ZH].q.data(), h, h, hp, az, true);
+      MV(P[NT_RX].q.data(), h, e, x, ar, false); MV(P[NT_RH].q.data(), h, h, hp, ar, true);
+      v16f* z = &q.z[size_t(t)*h]; v16f* r = &q.r[size_t(t)*h]; v16f* rh = &q.rh[size_t(t)*h]; v16f* c = &q.c[size_t(t)*h];
+      v16f* mz = &q.mz[size_t(t)*h]; v16f* mr = &q.mr[size_t(t)*h]; v16f* mc = &q.mc[size_t(t)*h];
+      const float* ZB = P[NT_ZB].q.data(); const float* RB = P[NT_RB].q.data(); const float* CB = P[NT_CB].q.data();
+      for( int i = 0; i<h; i++ ) {
+        v16f a = az[i]+ZB[i];
+        mz[i] = a>-8.0f && a<8.0f ? vs(1) : vs(0);
+        z[i] = vsig(vmin(vmax(a, vs(-8)), vs(8)));
+        a = ar[i]+RB[i];
+        mr[i] = a>-8.0f && a<8.0f ? vs(1) : vs(0);
+        r[i] = vsig(vmin(vmax(a, vs(-8)), vs(8)));
+        rh[i] = r[i]*hp[i];
+      }
+      MV(P[NT_CX].q.data(), h, e, x, ac, false); MV(P[NT_CH].q.data(), h, h, rh, ac, true);
+      for( int i = 0; i<h; i++ ) {
+        const v16f a = ac[i]+CB[i];
+        mc[i] = a>-8.0f && a<8.0f ? vs(1) : vs(0);
+        c[i] = 2.0f*vsig(2.0f*vmin(vmax(a, vs(-8)), vs(8)))-1.0f;
+        hn[i] = (1.0f-z[i])*hp[i]+z[i]*c[i];
+      }
+      v16f* y = &q.y[size_t(t)*e];
+      v16f* my = &q.my[size_t(t)*e];
+      MV(P[NT_O].q.data(), e, h, hn, y, false);
+      for( int k = 0; k<e; k++ ) {
+        my[k] = y[k]>-8.0f && y[k]<8.0f ? vs(1) : vs(0);
+        y[k] = vmin(vmax(y[k], vs(-8)), vs(8));
+      }
+      v16f ga = vs(gb);
+      for( int k = 0; k<h; k++ ) ga += hn[k]*Gv[k];
+      q.mg[t] = ga>-1.0f && ga<4.0f ? vs(1) : vs(0);
+      ga = vmin(vmax(ga, vs(-1)), vs(4));
+      ALIGN(64) float gl[16], dgl[16] = {};
+      memcpy(gl, &ga, 64);
+      for( int k = 0; k<e; k++ ) memcpy(xb+k*16, &y[k], 64);
+      for( int l = 0; l<16; l++ ) for( int k = 0; k<e; k++ ) yl[l*e+k] = xb[k*16+l];
+      memset(dyl, 0, sizeof(float)*16*e);
+      float* gV = train ? P[NT_V].g[gi].data() : 0;
+      float* gVB = train ? P[NT_VB].g[gi].data() : 0;
+      for( int l = 0; l<16; l++ ) {
+        const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
+        if( lane>=uint(nl) || i>=n ) continue;
+        const int sy = d[i];
+        const float* Y = yl+l*e;
+        float* D = dyl+l*e;
+        for( int b = 0, c0 = 1; b<8; b++ ) {
+          const int bit = (sy>>(7-b))&1, nd = tree.id[c0];
+          c0 = c0*2+bit;
+          if( nd<0 ) continue;
+          const float* vv = V+size_t(nd)*e;
+          float zn = VB[nd];
+          for( int k = 0; k<e; k++ ) zn += vv[k]*Y[k];
+          const float sb = st[size_t(i)*8+b]*(1/256.f)*alpha;
+          float xf = sb*(1+gl[l])+zn;
+          xf = std::min(12.f, std::max(-12.f, xf));
+          const float p = 1/(1+expf(-xf));
+          ls -= log2f(bit ? p : 1-p);
+          if( train ) {
+            const float er = p-bit;
+            float* gv = gV+size_t(nd)*e;
+            gVB[nd] += er;
+            for( int k = 0; k<e; k++ ) { gv[k] += er*Y[k]; D[k] += er*vv[k]; }
+            dgl[l] += er*sb;
+          }
+        }
+      }
+      if( train ) {
+        for( int l = 0; l<16; l++ ) for( int k = 0; k<e; k++ ) xb[k*16+l] = dyl[l*e+k];
+        for( int k = 0; k<e; k++ ) { v16f dv; memcpy(&dv, xb+k*16, 64); q.dy[size_t(t)*e+k] = dv*my[k]; }
+        v16f dg;
+        memcpy(&dg, dgl, 64);
+        q.dg[t] = dg*q.mg[t];
+      }
+    }
+    q.loss += ls;
+    for( int i = 0; i<h; i++ ) q.hs[i] = q.h[size_t(TT)*h+i];
+    if( !train ) return;
+    // backward through the window
+    v16f dh[NET_MAXH], dhn[NET_MAXH], dz[NET_MAXH], dr[NET_MAXH], dc[NET_MAXH], drh[NET_MAXH], dx[NET_MAXE];
+    std::vector<v16f> DZ(size_t(TT)*h), DR(size_t(TT)*h), DC(size_t(TT)*h);
+    for( int i = 0; i<h; i++ ) dhn[i] = vs(0);
+    const float* OT = P[NT_O].wt.data();
+    float* gE = P[NT_E].g[gi].data();
+    for( int t = TT-1; t>=0; t-- ) {
+      const v16f* z = &q.z[size_t(t)*h]; const v16f* r = &q.r[size_t(t)*h]; const v16f* c = &q.c[size_t(t)*h];
+      const v16f* hp = &q.h[size_t(t)*h];
+      MV(OT, h, e, &q.dy[size_t(t)*e], dhn, true);
+      for( int k = 0; k<h; k++ ) dhn[k] += q.dg[t]*Gv[k];
+      for( int k = 0; k<h; k++ ) {
+        const v16f g = dhn[k];
+        dz[k] = g*(c[k]-hp[k])*z[k]*(1.0f-z[k])*q.mz[size_t(t)*h+k];
+        dc[k] = g*z[k]*(1.0f-c[k]*c[k])*q.mc[size_t(t)*h+k];
+        dh[k] = g*(1.0f-z[k]);
+      }
+      MV(P[NT_CH].wt.data(), h, h, dc, drh, false);
+      for( int k = 0; k<h; k++ ) {
+        dr[k] = drh[k]*hp[k]*r[k]*(1.0f-r[k])*q.mr[size_t(t)*h+k];
+        dh[k] += drh[k]*r[k];
+      }
+      MV(P[NT_ZH].wt.data(), h, h, dz, dh, true);
+      MV(P[NT_RH].wt.data(), h, h, dr, dh, true);
+      MV(P[NT_ZX].wt.data(), e, h, dz, dx, false);
+      MV(P[NT_RX].wt.data(), e, h, dr, dx, true);
+      MV(P[NT_CX].wt.data(), e, h, dc, dx, true);
+      for( int k = 0; k<e; k++ ) memcpy(xb+k*16, &dx[k], 64);
+      for( int l = 0; l<16; l++ ) { float* ge = gE+size_t(q.sym[t*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += xb[k*16+l]; }
+      memcpy(&DZ[size_t(t)*h], dz, sizeof(v16f)*h);
+      memcpy(&DR[size_t(t)*h], dr, sizeof(v16f)*h);
+      memcpy(&DC[size_t(t)*h], dc, sizeof(v16f)*h);
+      for( int k = 0; k<h; k++ ) dhn[k] = dh[k];
+    }
+    OG(P[NT_ZX].g[gi].data(), h, e, DZ.data(), h, q.x.data(), e, TT);
+    OG(P[NT_RX].g[gi].data(), h, e, DR.data(), h, q.x.data(), e, TT);
+    OG(P[NT_CX].g[gi].data(), h, e, DC.data(), h, q.x.data(), e, TT);
+    OG(P[NT_ZH].g[gi].data(), h, h, DZ.data(), h, q.h.data(), h, TT);
+    OG(P[NT_RH].g[gi].data(), h, h, DR.data(), h, q.h.data(), h, TT);
+    OG(P[NT_CH].g[gi].data(), h, h, DC.data(), h, q.rh.data(), h, TT);
+    OG(P[NT_O].g[gi].data(), e, h, q.dy.data(), e, &q.h[h], h, TT);
+    OG(P[NT_G].g[gi].data(), 1, h, q.dg.data(), 1, &q.h[h], h, TT);
+    float* gZB = P[NT_ZB].g[gi].data(); float* gRB = P[NT_RB].g[gi].data(); float* gCB = P[NT_CB].g[gi].data();
+    float sgb = 0;
+    for( int t = 0; t<TT; t++ ) {
+      for( int k = 0; k<h; k++ ) { gZB[k] += hsum(DZ[size_t(t)*h+k]); gRB[k] += hsum(DR[size_t(t)*h+k]); gCB[k] += hsum(DC[size_t(t)*h+k]); }
+      sgb += hsum(q.dg[t]);
+    }
+    P[NT_GB].g[gi][0] += sgb;
+  }
+
+  // the code length of tensor k under the zero flag + geometric model, bits;
+  // with grad, the rate gradient (per unit of lamt/nw) goes to gr and the
+  // step's to gs
+  double ModelBits(int gr_, float* const* gr = 0, double* gs = 0, float scale = 0) const {
+    const int* mem = kStepGrp[gr_];
+    const float s = exp2f(P[mem[0]].ls), is = 1/s;
+    double sa = 0, z = 0, N = 0;
+    for( int m = 0; mem[m]>=0; m++ ) {
+      const Ten& t = P[mem[m]];
+      N += double(t.q.size());
+      for( float x : t.q ) { const float a = fabsf(x)*is; sa += a; z += a<0.5f; }
+    }
+    const double nz = std::max(1.0, N-z);
+    const double th = 1-1/std::max(1.0001, sa/nz);
+    const double pz = std::min(1-1e-4, std::max(1e-4, z/N));
+    const double bits = -z*log2(pz)-nz*log2((1-pz)*0.5)-nz*log2(1-th)-(sa-nz)*log2(th);
+    if( gr ) {
+      const double slope = -log2(th);
+      const double c1 = std::max(slope, log2(pz)-log2((1-pz)*0.5*(1-th)));
+      double g = 0;
+      for( int m = 0; mem[m]>=0; m++ ) {
+        const Ten& t = P[mem[m]];
+        float* G = gr[m];
+        for( size_t i = 0; i<t.w.size(); i++ ) {
+          const float x = t.w[i]*is;
+          const float sl = float(fabsf(x)<1 ? c1 : slope)*scale;
+          G[i] += (x>0 ? sl : -sl)*is;
+          g -= sl*fabsf(x)*0.693147f;
+        }
+      }
+      *gs += g;
+    }
+    return bits;
+  }
+  double Model() const { double s = 0; for( int k = 0; k<NT_GRPS; k++ ) s += ModelBits(k); return s/8; }
+
+  void Quantize() {
+    for( int k = 0; k<NT_N; k++ ) {
+      Ten& t = P[k];
+      if( !qon ) t.q = t.w;
+      else {
+        const float s = exp2f(t.ls), is = 1/s;
+        for( size_t i = 0; i<t.w.size(); i++ ) t.q[i] = std::min(float(NET_QLIM), std::max(-float(NET_QLIM), nearbyintf(t.w[i]*is)))*s;
+      }
+      for( int i = 0; i<t.r; i++ ) for( int j = 0; j<t.c; j++ ) t.wt[size_t(j)*t.r+i] = t.q[size_t(i)*t.c+j];
+    }
+  }
+
+  void StartQuant() {
+    qon = true;
+    for( auto& mem : kStepGrp ) {
+      double s2 = 0, mx = 0, N = 0;
+      for( int m = 0; mem[m]>=0; m++ ) {
+        for( float x : P[mem[m]].w ) { s2 += x*x; mx = std::max(mx, double(fabsf(x))); }
+        N += double(P[mem[m]].w.size());
+      }
+      const double rms = sqrt(s2/N)+1e-6;
+      const float ls = float(log2(std::max(rms*o.qs, mx/NET_QLIM)));
+      for( int m = 0; mem[m]>=0; m++ ) P[mem[m]].ls = ls;
+    }
+  }
+
+  // Adam on step group k, from the groups' gradients
+  void Update(int gk, long it, float lr) {
+    const int* mem = kStepGrp[gk];
+    std::vector<float> gv[4];
+    float* gp[4] = {};
+    for( int m = 0; mem[m]>=0; m++ ) {
+      const size_t N = P[mem[m]].w.size();
+      gv[m].assign(N, 0.f);
+      for( int gi = 0; gi<ng; gi++ ) { const float* s = P[mem[m]].g[gi].data(); for( size_t i = 0; i<N; i++ ) gv[m][i] += s[i]; }
+      gp[m] = gv[m].data();
+    }
+    Ten& L = P[mem[0]];
+    double gs = 0;
+    if( qon ) {
+      const float s = exp2f(L.ls), is = 1/s;
+      for( int m = 0; mem[m]>=0; m++ ) {
+        const Ten& t = P[mem[m]];
+        for( size_t i = 0; i<t.w.size(); i++ ) gs += gp[m][i]*(t.q[i]*is-t.w[i]*is)*s*0.693147f;   // through the rounding
+      }
+      if( lamt>0 ) ModelBits(gk, gp, &gs, lamt*0.693147f/nw);
+    }
+    const float b1 = 0.9f, b2 = 0.999f, bc1 = 1-powf(b1, float(it+1)), bc2 = 1-powf(b2, float(it+1));
+    const float step = lr/bc1, ib2 = 1/bc2, dec = mem[0]!=NT_G ? lr*o.wd : 0;
+    for( int m = 0; mem[m]>=0; m++ ) {
+      Ten& t = P[mem[m]];
+      const float* g = gp[m];
+      for( size_t i = 0; i<t.w.size(); i++ ) {
+        t.m[i] = b1*t.m[i]+(1-b1)*g[i];
+        t.v[i] = b2*t.v[i]+(1-b2)*g[i]*g[i];
+        t.w[i] -= dec*t.w[i]+step*t.m[i]/(sqrtf(t.v[i]*ib2)+1e-6f);
+      }
+    }
+    if( qon ) {
+      L.lm = b1*L.lm+(1-b1)*float(gs);
+      L.lv = b2*L.lv+(1-b2)*float(gs*gs);
+      L.ls -= 0.5f*lr*L.lm/bc1/(sqrtf(L.lv*ib2)+1e-6f);
+      for( int m = 1; mem[m]>=0; m++ ) P[mem[m]].ls = L.ls;
+    }
+  }
+
+  double Eval() {
+    Quantize();
+    for( auto& g : G ) g.loss = 0;
+    for( int w = 0; w<nw; w++ ) pool.Run(ng, [&](int gi, int) { Window(gi, w, false); });
+    double s = 0;
+    for( auto& g : G ) s += g.loss;
+    return s/8;
+  }
+
+  // trains; returns the estimated segment cost in bytes (model + data)
+  double Train() {
+    const double t0 = wall();
+    const long tot = long(o.epochs)*nw;
+    long it = 0;
+    const int nt = std::min(pool.n_threads, ng);
+    SpinBarrier bar(nt);
+    std::atomic<int> cg(0), ck(0);
+    double ep_loss = 0;
+    pool.Run(nt, [&](int j, int) {
+      for( int E = 0; E<o.epochs; E++ ) {
+        for( int w = 0; w<nw; w++ ) {
+          if( j==0 ) {
+            const double fr = double(it)/tot;
+            alpha = fr<o.x0 ? 0.f : float(std::min(1.0, (fr-o.x0)/std::max(1e-9, double(o.xa-o.x0))));
+            if( !qon && fr>=o.qf ) StartQuant();
+            lamt = !qon ? 0.f : float(o.lam*std::min(1.0, std::max(0.0, (fr-o.r0)/std::max(1e-9, double(o.r1-o.r0)))));
+            Quantize();
+            cg = 0; ck = 0;
+          }
+          bar.Wait();
+          for( int gi; (gi = cg.fetch_add(1))<ng; ) Window(gi, w, true);
+          bar.Wait();
+          const double fr = double(it)/tot;
+          const float lrs = it<200 ? float(it+1)/200 : 0.5f*(1+cosf(3.14159265f*float(fr)))+0.01f;
+          for( int k; (k = ck.fetch_add(1))<NT_GRPS; ) {
+            Update(k, it, o.lr*lrs);
+            if( o.ema>0 && fr>0.8 )
+              for( int m = 0; kStepGrp[k][m]>=0; m++ ) {
+                Ten& t = P[kStepGrp[k][m]];
+                if( t.avg.empty() ) t.avg = t.w;
+                else for( size_t i = 0; i<t.w.size(); i++ ) t.avg[i] = o.ema*t.avg[i]+(1-o.ema)*t.w[i];
+              }
+          }
+          bar.Wait();
+          if( j==0 ) it++;
+        }
+        if( j==0 ) {
+          double s = 0;
+          for( auto& g : G ) { s += g.loss; g.loss = 0; }
+          ep_loss = s/8;
+          if( o.verbose>1 && (E%std::max(1, o.epochs/10)==0 || E==o.epochs-1) )
+            fprintf(stderr, "    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, ep_loss, qon ? Model() : 0.0, wall()-t0);
+        }
+      }
+    });
+    double a = Eval(), m = Model();
+    if( o.ema>0 && !P[0].avg.empty() ) {
+      for( auto& t : P ) std::swap(t.w, t.avg);
+      const double a2 = Eval(), m2 = Model();
+      if( o.verbose>1 ) fprintf(stderr, "    last %.0f+%.0f, average %.0f+%.0f\n", a, m, a2, m2);
+      if( a2+m2<a+m ) { a = a2; m = m2; }
+      else { for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); }
+    }
+    dbytes = a; mbytes = m;
+    train_s = wall()-t0;
+    if( o.verbose>2 ) {
+      static const char* nm[NT_GRPS] = {"E", "Z", "R", "C", "O", "V", "G"};
+      for( int k = 0; k<NT_GRPS; k++ ) {
+        size_t nz = 0, N = 0;
+        for( int m = 0; kStepGrp[k][m]>=0; m++ ) { N += P[kStepGrp[k][m]].q.size(); for( float x : P[kStepGrp[k][m]].q ) nz += x!=0; }
+        fprintf(stderr, "      %-2s %6zu w, %6zu nonzero, %6.0f B, step %.5f\n", nm[k], N, nz, ModelBits(k)/8, exp2f(P[kStepGrp[k][0]].ls));
+      }
+    }
+    return a+m;
+  }
+
+  // the integer network of the current weights
+  void Export(NetInt& I) const {
+    I.c = sh;
+    float s[NT_N];
+    for( int k = 0; k<NT_N; k++ ) {
+      s[k] = exp2f(P[k].ls);
+      I.q[k].resize(P[k].w.size());
+      for( size_t i = 0; i<P[k].w.size(); i++ ) I.q[k][i] = int(lrintf(P[k].q[i]/s[k]));
+    }
+    const double F = double(1ll<<NET_F);
+    auto m = [&](double x) { return (long long)llround(std::min(std::max(x*F, -double(1ll<<34)), double(1ll<<34))); };
+    for( int g = 0; g<3; g++ ) {
+      I.M[NT_ZX+g] = m(double(s[NT_ZX+g])*s[NT_E]*32);
+      I.M[NT_ZH+g] = m(double(s[NT_ZH+g])/4);
+      I.M[NT_ZB+g] = m(double(s[NT_ZB+g])*32);
+    }
+    I.M[NT_E] = 0;
+    I.M[NT_O] = m(double(s[NT_O])/4);
+    I.M[NT_G] = m(double(s[NT_G])*2);
+    I.M[NT_GB] = m(double(s[NT_GB])*256);
+    I.M[NT_V] = m(double(s[NT_V])*8);
+    I.M[NT_VB] = m(double(s[NT_VB])*256);
+    I.Prep();
+  }
+};
