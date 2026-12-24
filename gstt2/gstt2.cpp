@@ -263,6 +263,7 @@ static bool EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
   const double bank_est = BankCost(cfg, d, n, tr, pool, nt, ~0u, try_net ? dump.data() : 0);
   g_st.bank_s += wall()-t0;
   if( O.verbose ) fprintf(stderr, "  bank: %zu contexts, %u lanes of %u, %.0f B (%.4f bpc), %.1fs\n", cfg.ctx.size(), NChunks(n, csize), csize, bank_est, bank_est*8/n, wall()-t0);
+  if( O.verbose>1 ) { fprintf(stderr, "  contexts:"); for( int k : cfg.ctx ) fprintf(stderr, " %s", kPool[k]); fprintf(stderr, " (R %u, lr %d)\n", cfg.R, cfg.lr); }
   std::unique_ptr<NetInt> net;
   Wr mw;
   if( try_net ) {

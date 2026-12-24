@@ -507,7 +507,7 @@ struct NetTrainer {
       for( size_t i = 0; i<P[k].w.size(); i++ ) I.q[k][i] = int(lrintf(P[k].q[i]/s[k]));
     }
     const double F = double(1ll<<NET_F);
-    auto m = [&](double x) { return (long long)llround(std::min(std::max(x*F, -double(1ll<<34)), double(1ll<<34))); };
+    auto m = [&](double x) { return (long long)llround(std::min(std::max(x*F, -double(NET_MLIM)), double(NET_MLIM))); };
     for( int g = 0; g<3; g++ ) {
       I.M[NT_ZX+g] = m(double(s[NT_ZX+g])*s[NT_E]*32);
       I.M[NT_ZH+g] = m(double(s[NT_ZH+g])/4);

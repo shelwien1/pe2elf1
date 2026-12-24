@@ -204,6 +204,7 @@ struct Bank {
       l.h[k] = h^(h>>13);
       __builtin_prefetch(&tab[k][size_t(l.h[k]>>(32-tb[k]))*16]);
     }
+    ApmPrefetch(int(B(1)), int(B(2)), 1);
     static const uint ML[BK_MAXM] = {3, 5, 10};
     for( int m = 0; m<BK_MAXM; m++ ) {
       uint& len = l.mlen[m];
@@ -257,6 +258,15 @@ struct Bank {
   }
 
   static INLINE int StP(uint p32) { return Tb().st[p32>>20]; }
+
+  // the rows of APMs 1 and 2 that node c0 of a byte after c2, c1 will read:
+  // APM 2 is hashed over 8.6 MB, a cache miss per bit without this
+  INLINE void ApmPrefetch(int c1, int c2, int c0) const {
+    const uint* r1 = &apm[1][(uint(c1<<8)|uint(c0))*33];
+    const uint* r2 = &apm[2][((uint(c1<<8|c2)*0x9E3779B1u+uint(c0)*0x2F0F3D35u)>>16)*33];
+    __builtin_prefetch(r1); __builtin_prefetch(r1+16); __builtin_prefetch(r1+32);
+    __builtin_prefetch(r2); __builtin_prefetch(r2+16); __builtin_prefetch(r2+32);
+  }
 
   // codes four bits of lane b; half 0 or 1.  bits: the byte (encoding)
   template <int MODE> void Half(int b, const byte* d, uint i, uint t, int half, int y) {
@@ -360,6 +370,7 @@ struct Bank {
         else l.cost -= log2((bit ? p : 65536-p)*(1.0/65536));
       }
       l.c0 = c0*2+bit;
+      if( bt<7 ) ApmPrefetch(c1, c2, l.c0);    // the next bit's rows, a bit ahead
       nd = nd*2+bit;
     }
     if( !half ) for( int k = 0; k<K; k++ ) {
@@ -380,6 +391,12 @@ struct Bank {
       const int k = q;
       uint* mp = &map[size_t(k)*2560];
       uint* rn = &run[size_t(k)*512];
+      // the slots of every lane, for writing, before the first update: the
+      // lanes read them on other cores
+      for( auto& l : L ) if( l.live ) {
+        __builtin_prefetch(&tab[k].p[size_t(l.h[k]>>(32-tb[k]))*16], 1);
+        __builtin_prefetch(&tab[k].p[size_t(l.h2[k]>>(32-tb[k]))*16], 1);
+      }
       for( auto& l : L ) {
         if( !l.live ) continue;
         const int y = l.c0&255;
@@ -448,6 +465,7 @@ struct Bank {
     auto loop = [&](int j, int) {
       const int a = nl*j/nt, z = nl*(j+1)/nt;
       for( uint t = 0; t<steps; t++ ) {
+        if( j==0 ) cj = 0;                       // no thread claims jobs until the next barrier
         for( int b = a; b<z; b++ ) {
           const uint i = uint(b)*cs+t;
           L[b].live = i<n;
@@ -458,16 +476,20 @@ struct Bank {
           for( int k = 0; k<K; k++ ) { const uint* s = Find(k, L[b].h[k]); runs[size_t(b)*BK_MAXC+k] = s ? s[0]&0xFFFF : 0; }
           Half<MODE>(b, d, i, t, 0, MODE==2 ? 0 : d[i]);
         }
+        int nb = 0;
+        NetLane* sl[BK_MAXLANES];
+        int sy[BK_MAXLANES];
         for( int b = a; b<z; b++ ) if( L[b].live ) {
           const uint i = uint(b)*cs+t;
           Half<MODE>(b, d, i, t, 1, MODE==2 ? 0 : d[i]);
           if( MODE==2 ) d[i] = byte(L[b].c0);
-          if( net ) net->Step(ns[b], sidx[d[i]]);
+          if( net ) { sl[nb] = &ns[b]; sy[nb++] = sidx[d[i]]; }
         }
+        if( net ) net->StepN(sl, sy, nb);
         bar.Wait();
-        if( j==0 ) cj = 0;
-        if( nt==1 ) for( int q = 0; q<nj; q++ ) Job(q, t);
-        else for( int q = j; q<nj; q += nt ) Job(q, t);
+        // the jobs, heaviest (the contexts) first, to whichever thread is free:
+        // each job's updates are in lane order, so the result is the same
+        for( int q; (q = cj.fetch_add(1, std::memory_order_relaxed))<nj; ) Job(q, t);
         bar.Wait();
       }
     };
