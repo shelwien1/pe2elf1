@@ -1296,9 +1296,9 @@ static int cmd_m( const char* list, int argc, char** argv ) {
 static void usage( void ) {
   fprintf( stderr,
     "usage: jpgfp h <file.jpg | @list> ...                  fingerprint files\n"
-    "       jpgfp [-t N | -e N] [-p N] [-u] m <lines> [<file.jpg | @list> ...]\n"
+    "       jpgfp m [-t N | -e N] [-p N] [-u] <lines> [<file.jpg | @list> ...]\n"
     "                                                       find what matches\n"
-    "       jpgfp [-t N | -e N] [-p N] [-u] [-bat | -bash] s <file.jpg | @list> ...\n"
+    "       jpgfp s [-t N | -e N] [-p N] [-u] [-bat | -bash] <file.jpg | @list> ...\n"
     "                                                       sort by what matches\n"
     "\n"
     "\"h\" writes a line for the first image of each file:\n"
@@ -1343,26 +1343,28 @@ static void usage( void ) {
 }
 
 int main( int argc, char** argv ) {
-  int a = 1;
-  while( (a<argc) && (argv[a][0]=='-') && argv[a][1] ) {
-    if( strcmp( argv[a], "-u" )==0 ) { opt_upright = 1; a++; continue; }
-    if( strcmp( argv[a], "-bat" )==0 ) { opt_script = BAT; a++; continue; }
-    if( strcmp( argv[a], "-bash" )==0 ) { opt_script = BASH; a++; continue; }
-    uint n = a+1<argc ? uint(strtoul( argv[a+1], 0, 10 )) : 0;
-    if( (strcmp( argv[a], "-p" )==0) && (a+1<argc) && isdigit( byte(argv[a+1][0]) ) ) { opt_placed = n; a += 2; continue; }
+  int a; uint n; char c;
+  if( (argc<3) || (strlen(argv[1])!=1) || (strchr( "hms", argv[1][0] )==0) ) { usage(); return 2; }
+  c = argv[1][0];
+  for( a=2; (a<argc) && (argv[a][0]=='-') && argv[a][1]; a++ ) {
+    const char* o = argv[a];
+    if( strcmp( o, "--" )==0 ) { a++; break; }
+    if( c=='h' ) { usage(); return 2; }
+    if( strcmp( o, "-u" )==0 ) { opt_upright = 1; continue; }
+    if( (c=='s') && (strcmp( o, "-bat" )==0) ) { opt_script = BAT; continue; }
+    if( (c=='s') && (strcmp( o, "-bash" )==0) ) { opt_script = BASH; continue; }
+    // the others have a number
+    if( (++a>=argc) || !isdigit( byte(argv[a][0]) ) ) { usage(); return 2; }
+    n = uint(strtoul( argv[a], 0, 10 ));
+    if( strcmp( o, "-p" )==0 ) { opt_placed = n; continue; }
     if( (n<1) || (n>100) ) { usage(); return 2; }
-    if( strcmp( argv[a], "-t" )==0 ) opt_min = n;
-    else if( strcmp( argv[a], "-e" )==0 ) opt_equal = n;
+    if( strcmp( o, "-t" )==0 ) opt_min = n;
+    else if( strcmp( o, "-e" )==0 ) opt_equal = n;
     else { usage(); return 2; }
-    a += 2;
   }
-  if( argc-a<2 || strlen(argv[a])!=1 || (opt_script && argv[a][0]!='s') ) { usage(); return 2; }
+  if( a>=argc ) { usage(); return 2; }
   HS.init(); PT.init();
-  switch( argv[a][0] ) {
-  case 'h': return cmd_h( argc-a-1, argv+a+1 );
-  case 'm': return cmd_m( argv[a+1], argc-a-2, argv+a+2 );
-  case 's': return cmd_s( argc-a-1, argv+a+1 );
-  }
-  usage();
-  return 2;
+  if( c=='h' ) return cmd_h( argc-a, argv+a );
+  if( c=='m' ) return cmd_m( argv[a], argc-a-1, argv+a+1 );
+  return cmd_s( argc-a, argv+a );
 }
