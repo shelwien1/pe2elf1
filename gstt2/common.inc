@@ -42,7 +42,11 @@ typedef uint64_t qword;
 #define ALIGN(n) __declspec(align(n))
 #endif
 
+// the progress line (progress.inc): ended before a message that exits
+static void (*g_line_stop)() = 0;
+
 [[noreturn]] static void die(const char* fmt, ...) {
+  if( g_line_stop ) g_line_stop();
   va_list ap;
   va_start(ap, fmt);
   fprintf(stderr, "gstt2: ");
@@ -54,6 +58,12 @@ typedef uint64_t qword;
 
 // chunks of c bytes in n (no uint overflow for any c >= 1)
 static INLINE uint NChunks(uint n, uint c) { return uint((qword(n)+c-1)/c); }
+// the bytes coded by the first T steps of every lane of c bytes (the last
+// lane is the shorter): the progress line's units
+static qword StepBytes(uint n, uint c, uint T) {
+  const uint nl = NChunks(n, c);
+  return nl ? qword(T)*(nl-1)+std::min(T, n-(nl-1)*c) : 0;
+}
 
 static int ilog2up(qword n) {   // smallest p with 2^p >= n
   int p = 0;

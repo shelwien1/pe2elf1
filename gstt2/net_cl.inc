@@ -444,8 +444,8 @@ struct NetCl {
 
   bool Setup() {
     const NetShape& s = T.sh;
-    if( s.e>s.h ) { fprintf(stderr, "gstt2: opencl: the trainer's kernels need e <= h\n"); return false; }
-    if( size_t(s.h)>D.maxwg ) { fprintf(stderr, "gstt2: opencl: work-groups of %d needed, the device runs %zu\n", s.h, D.maxwg); return false; }
+    if( s.e>s.h ) { say("gstt2: opencl: the trainer's kernels need e <= h\n"); return false; }
+    if( size_t(s.h)>D.maxwg ) { say("gstt2: opencl: work-groups of %d needed, the device runs %zu\n", s.h, D.maxwg); return false; }
     LB = DefaultLB(D, s.h);
     NLP = T.nb*16;                               // LB is 1, 2 or 4
     NLA = T.ns*NLP;
@@ -534,7 +534,7 @@ struct NetCl {
         const float rate = qon ? T.lamt*0.693147f/steps : 0.f;
         const int ema_mode = o.ema>0 && fr>0.8 ? (ema_started++ ? 2 : 1) : 0;
         const float ema = o.ema, wd = o.wd;
-        D.Run(kup, "update", np, 0, {W, Q, M, V, AVG, G, GSE, LSX, STAT, lr, bc1, bc2, rate, qon, ema_mode, ema, wd});
+        D.Run(kup, "update", np, 0, {W, Q, M, V, AVG, G, GSE, LSX, STAT, lr, bc1, bc2, rate, qon, ema_mode, ema, wd}, q%8==7 ? qword(it+1) : 0);
         if( qon ) D.Run(kstep, "step", NT_GRPS*256, 256, {GSE, LSX, lr, bc1, bc2});
         if( q%8==7 ) D.Flush();
       }
@@ -545,7 +545,7 @@ struct NetCl {
         double s = 0;
         for( float x : loss ) s += x;
         if( T.qon ) { if( !Pull(false) ) return false; T.Quantize(); }
-        if( T.EpochEnd(E, s/8, t0) ) { T.wins = it; return true; }
+        if( T.EpochEnd(E, s/8, t0) ) { T.wins = it; g_prog.DevEnd(qword(it)); return true; }
       }
       // blocking, whether the loss was read or not: the queue holds one epoch
       D.Write(LOSS, zero.data(), zero.size()*sizeof(float));
@@ -554,6 +554,7 @@ struct NetCl {
     T.wins = it;
     if( !Pull(ema_started>0) ) return false;
     if( !ema_started ) for( auto& t : T.P ) t.avg.clear();
+    g_prog.DevEnd(qword(it));
     return true;
   }
 };
@@ -572,7 +573,7 @@ static bool NetClTrain(NetTrainer& T) {
     ok = C.Setup() && C.Train(t0);
   }
   if( !ok ) {
-    fprintf(stderr, "gstt2: opencl: training on the host instead\n");
+    say("gstt2: opencl: training on the host instead\n");
     for( int k = 0; k<NT_N; k++ ) { T.P[k].w = w0[k]; T.P[k].avg.clear(); }
     T.qon = false;
   }

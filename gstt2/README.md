@@ -94,7 +94,7 @@ gstt2 l [-v]                         list the OpenCL devices
 |---|---|
 | `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, coding, decoding) and the network's training. Without it, or if it fails, the host does the work. Archives are the same format either way, and either side decodes them |
 | `-v` | statistics and the training curve; `-v -v` adds the chosen contexts and the model by tensor group |
-| `-q` | quiet |
+| `-q` | quiet: no progress line, no closing line |
 | `-k` | verify each segment by decoding it |
 | `-t N` | threads (default: all) |
 | `-a bank\|net\|auto` | no network; always keep the network; keep it if smaller (default). Segments under 64 KB never get one |
@@ -115,6 +115,34 @@ gstt2 l [-v]                         list the OpenCL devices
 
 Options may also come after the file names. An archive stores the files'
 names without their directories, so `a` refuses two files of the same name.
+
+**Progress.** While it runs, gstt2 keeps a line on stderr, as gstt does:
+the segment (if there are several), the step, how far it is, the speed
+where the step is bytes, the time so far, and the step's remaining time
+(for `d` and `x`, the whole archive's):
+
+```
+  segment 1/3, context search, round 1:  42.1%  811.4 KB/s  elapsed 0:07  remaining 0:06
+  training:  63.7%  epoch 6/8  elapsed 0:26  remaining 0:03
+  decoding:  90.6%  679.5 KB/s  elapsed 0:01  remaining 0:00
+```
+
+The steps are the context search (its candidate sets, then each round),
+the bank pass, training, coding, verifying (`-k`), and decoding or
+extracting. The line appears after one second, only when stderr is a
+terminal, and `-q` turns it off. Messages (`-v`, OpenCL warnings) take it
+away before they print.
+
+A thread of its own prints the line twice a second. The work only adds to
+counters: on the host, once per epoch. On a device it does not wait for
+anything. Every 16th epoch's `bk_upd` launch (every 8th step's `update` in
+training) gets an event callback. When the device has run that launch, the
+callback stores how far the step is, so the line shows the device's
+progress, not what the host has queued. There is no extra `clFinish` or
+read, and nothing on the queue waits for the line. Without a progress line,
+no events are made at all. The device's
+speed on the line is its speed between marks, kernel builds and transfers
+included; the `MB/s` of the closing line is the bank's time on the device.
 
 ## Design
 
@@ -371,6 +399,7 @@ segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16
 | `seg.inc` | segmentation and clustering |
 | `x86.inc` | x86 branch transform |
 | `pool.inc` | thread pool and spin barrier |
+| `progress.inc` | the progress line |
 | `common.inc` | basics |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
 | `tools/clbank.cpp` | the device's bank against the host's: cost, st, code, decoding |

@@ -61,7 +61,7 @@ static void* OclSym(void* h, const char* n) { return dlsym(h, n); }
   F(clFlush) F(clFinish) F(clWaitForEvents) F(clGetEventProfilingInfo) F(clReleaseEvent)\
   F(clReleaseProgram) F(clReleaseKernel) F(clReleaseMemObject)               \
   F(clReleaseCommandQueue) F(clReleaseContext)
-#define OCL_EACH_OPT(F) F(clCreateCommandQueueWithProperties) F(clCreateCommandQueue)
+#define OCL_EACH_OPT(F) F(clCreateCommandQueueWithProperties) F(clCreateCommandQueue) F(clSetEventCallback)
 
 #define OCL_PTR(n) static decltype(&::n) p_##n = 0;
 OCL_EACH(OCL_PTR)
@@ -119,6 +119,20 @@ static const char* OclType(cl_device_type t) {
   return "OTHER";
 }
 
+// the progress line's marks (progress.inc): a launch's event, once it has
+// run, tells how far the step is.  The step's generation and the units go
+// in the callback's pointer, so a late callback needs nothing kept alive.
+static void* OclPack(uint g, qword u) {
+  if( sizeof(void*)<8 ) return (void*)(uintptr_t)std::min<qword>(u, 0xFFFFFFFFu);
+  return (void*)(uintptr_t)((qword(g&0xFFFFFF)<<40)|std::min<qword>(u, (qword(1)<<40)-1));
+}
+static void CL_CALLBACK OclMark(cl_event, cl_int st, void* p) {
+  if( st!=CL_COMPLETE ) return;
+  const qword v = qword(uintptr_t(p));
+  if( sizeof(void*)<8 ) g_prog.DevAt(g_prog.DevGen(), v);
+  else g_prog.DevAt(uint(v>>40), v&((qword(1)<<40)-1));
+}
+
 // every (platform, device) pair, in the order -d counts them
 struct OclDevList {
   std::vector<cl_platform_id> plat;
@@ -161,8 +175,8 @@ struct OclDev {
   ~OclDev() { Close(); }
 
   int Fail(const char* what, cl_int e) {
-    fprintf(stderr, "gstt2: opencl: %s: %s\n", what, OclErr(e));
-    if( ok ) fprintf(stderr, "gstt2: opencl: the device is off, the host code runs from here\n");
+    say("gstt2: opencl: %s: %s\n", what, OclErr(e));
+    if( ok ) say("gstt2: opencl: the device is off, the host code runs from here\n");
     ok = 0;
     return 0;
   }
@@ -172,9 +186,9 @@ struct OclDev {
     prof = profile;
     OclDevList l;
     l.Enumerate();
-    if( l.dev.empty() ) { fprintf(stderr, "gstt2: opencl: no devices (gstt2 l lists them)\n"); return 0; }
+    if( l.dev.empty() ) { say("gstt2: opencl: no devices (gstt2 l lists them)\n"); return 0; }
     if( index<0 || index>=(int)l.dev.size() ) {
-      fprintf(stderr, "gstt2: opencl: -d %d: there %s %zu device%s (gstt2 l lists them)\n", index,
+      say("gstt2: opencl: -d %d: there %s %zu device%s (gstt2 l lists them)\n", index,
               l.dev.size()==1 ? "is" : "are", l.dev.size(), l.dev.size()==1 ? "" : "s");
       return 0;
     }
@@ -229,7 +243,7 @@ struct OclDev {
       if( n>1 ) {
         std::string log(n, 0);
         p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, n, &log[0], 0);
-        fprintf(stderr, "gstt2: opencl: build log:\n%s\n", log.c_str());
+        say("gstt2: opencl: build log:\n%s\n", log.c_str());
       }
       p_clReleaseProgram(p);
       Fail("clBuildProgram", e);
@@ -258,7 +272,7 @@ struct OclDev {
     size_t wg = 0;
     p_clGetKernelWorkGroupInfo(k, dev, CL_KERNEL_WORK_GROUP_SIZE, sizeof(wg), &wg, 0);
     if( ls && wg<ls ) {
-      fprintf(stderr, "gstt2: opencl: %s runs work-groups of at most %zu, %zu needed\n", name, wg, ls);
+      say("gstt2: opencl: %s runs work-groups of at most %zu, %zu needed\n", name, wg, ls);
       p_clReleaseKernel(k);
       ok = 0;
       return 0;
@@ -325,8 +339,9 @@ struct OclDev {
     Arg(const float& v) : p(&v), n(sizeof(float)) {}
     Arg(const void* v, size_t k) : p(v), n(k) {}           // a struct
   };
-  int Run(cl_kernel k, const char* kname, size_t global, size_t local, std::initializer_list<Arg> args) {
-    return RunN(k, kname, 1, global, 1, local, 1, args);
+  // mark: the progress line's units once this launch has run (0: none)
+  int Run(cl_kernel k, const char* kname, size_t global, size_t local, std::initializer_list<Arg> args, qword mark = 0) {
+    return RunN(k, kname, 1, global, 1, local, 1, args, mark);
   }
   // 2-D: global gx x gy in work-groups of lx x ly
   int Run2(cl_kernel k, const char* kname, size_t gx, size_t gy, size_t lx, size_t ly,
@@ -335,8 +350,8 @@ struct OclDev {
   }
   // lx 0: work-groups of any size
   int RunN(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly,
-           std::initializer_list<Arg> args) {
-    return Args(k, kname, 0, args) && Launch(k, kname, dims, gx, gy, lx, ly);
+           std::initializer_list<Arg> args, qword mark = 0) {
+    return Args(k, kname, 0, args) && Launch(k, kname, dims, gx, gy, lx, ly, mark);
   }
   // the arguments from number i on; the kernel keeps them for later launches
   int Args(cl_kernel k, const char* kname, cl_uint i, std::initializer_list<Arg> args) {
@@ -347,15 +362,25 @@ struct OclDev {
     }
     return 1;
   }
-  int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly) {
+  // mark: as in Run.  Its callback only stores the units; nothing waits
+  // for the launch, and without callbacks (OpenCL 1.0) a mark counts when
+  // it is queued
+  int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly, qword mark = 0) {
     if( !ok ) return 0;
     cl_event ev = 0;
+    if( !g_prog.on ) mark = 0;                     // no line, no marks
+    const bool cb = mark && p_clSetEventCallback;
     const size_t g[2] = {lx ? (gx+lx-1)/lx*lx : gx, (gy+ly-1)/ly*ly}, lo[2] = {lx, ly};
-    cl_int e = p_clEnqueueNDRangeKernel(q, k, dims, 0, g, lx ? lo : 0, 0, 0, prof ? &ev : 0);
+    cl_int e = p_clEnqueueNDRangeKernel(q, k, dims, 0, g, lx ? lo : 0, 0, 0, prof || cb ? &ev : 0);
     if( e!=CL_SUCCESS ) return Fail(kname, e);
+    if( mark ) {
+      const uint gn = g_prog.DevGen();
+      if( !cb || p_clSetEventCallback(ev, CL_COMPLETE, OclMark, OclPack(gn, mark))!=CL_SUCCESS ) g_prog.DevAt(gn, mark);
+    }
     KStat& s = kst[kname];
     s.n++;
     if( prof ) { evs.push_back({ev, &s}); if( evs.size()>=4096 ) { p_clFlush(q); Times(); } }
+    else if( ev ) p_clReleaseEvent(ev);
     return 1;
   }
 
@@ -515,7 +540,7 @@ struct OclDev {
   int ok = 0;
   std::string name;
   int Open(int, int) {
-    fprintf(stderr, "gstt2: built without OpenCL (no <CL/cl.h>): -d is not available\n");
+    say("gstt2: built without OpenCL (no <CL/cl.h>): -d is not available\n");
     return 0;
   }
   void Report(FILE*) {}

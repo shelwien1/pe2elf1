@@ -2,6 +2,7 @@
 // the host's: cost, code and decoding must be the same.  net=1: with a
 // network of random weights
 #include "../common.inc"
+#include "../progress.inc"
 #include "../pool.inc"
 #include "../ac.inc"
 #include "../tabs.inc"

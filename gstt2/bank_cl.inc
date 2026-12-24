@@ -829,13 +829,16 @@ struct BankCl {
                              b[RS].m, b[RT].m, b[RY].m, b[RA].m, b[RM].m});
     steps = std::min(steps, std::min(c.csize, n));
     const size_t ug = std::min<size_t>(128, D.maxwg);      // any size: its items are independent
+    // the progress line: the device's bytes as it codes them (every 16th
+    // epoch's event), the run's when it is done; none if it fails
+    struct Done { qword u = 0; ~Done() { g_prog.DevEnd(u); } } done;
     for( uint t = 0, ep = 0, eb; t<steps && D.ok; t += eb, ep++ ) {
       eb = bk_epoch(t, uint(c.B));
       const size_t ne = size_t(nl)*eb;
       D.Args(kc, "bk_code", 39, {t, eb, ep});
       D.Launch(kc, "bk_code", 1, size_t(nl)*W, 1, size_t(W), 1);
       D.Args(ku, "bk_upd", 22, {t, eb, ep});
-      D.Launch(ku, "bk_upd", 1, ne*2*K+maps+wts/2+256*8+ne*24+ne*BK_MAXM+P.rows, 1, ug, 1);
+      D.Launch(ku, "bk_upd", 1, ne*2*K+maps+wts/2+256*8+ne*24+ne*BK_MAXM+P.rows, 1, ug, 1, ep%16==15 ? StepBytes(n, c.csize, t+eb) : 0);
       // keep the device fed, and the queue short
       if( ep%32==31 ) D.Flush();
       if( ep%2048==2047 ) D.Finish();
@@ -865,6 +868,7 @@ struct BankCl {
       if( dump ) D.Read(b[DUMP].m, dump, size_t(n)*8*sizeof(short));
     }
     run_s = wall()-t0;
+    if( D.ok ) done.u = StepBytes(n, c.csize, steps);
     return D.ok;
   }
   // gstt2 l -v: the bank's kernels as a segment of up to 22 contexts with

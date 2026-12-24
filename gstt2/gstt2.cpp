@@ -5,6 +5,7 @@
 // One translation unit, as coder0 and gstt: the .inc files carry no system
 // includes of their own.  See README.md.
 #include "common.inc"
+#include "progress.inc"
 #if defined(_WIN32)
 #include <direct.h>
 #else
@@ -100,7 +101,7 @@ static const char* const kImg = " r1,-1:e0+r1,0+r1,1:7+b1:1f r1,0+r2,0+b1:f";
 static bool g_nodev = false;
 static BankCl* Dev() { return g_nodev ? 0 : DevBank(); }
 static void DropDev(const char* what) {
-  if( !g_nodev ) fprintf(stderr, "gstt2: opencl: %s: the host runs the bank instead\n", what);
+  if( !g_nodev ) say("gstt2: opencl: %s: the host runs the bank instead\n", what);
   g_nodev = true;
 }
 
@@ -158,6 +159,8 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   add(kBin, 22, 8);
   if( base.R ) { add(std::string(kBin)+kRec, 12, 8); add(std::string(kBin)+kRec+kImg, 12, 8); }
   if( ts<=0.6 && ts>0.3 ) add(kText, 18, 8);
+  const qword cu = StepBytes(n, csize, std::min(steps, std::min(csize, n)));   // a configuration's bytes
+  g_prog.Step("context search", cand.size()*cu, true);
   const std::vector<double> cost = BankCosts(cand, d, n, tr, pool, steps);
   int bi = 0;
   for( size_t k = 1; k<cand.size(); k++ ) if( cost[k]<cost[bi] ) bi = int(k);
@@ -165,7 +168,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   const double tax = g_tax*cost[bi];
   auto score = [&](const BankCfg& c, double z) { return z+tax*SpeedUnits(c.ctx.size()); };
   double bc = score(best, cost[bi]);
-  if( O.verbose ) fprintf(stderr, "  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), cost[bi], base.R);
+  if( O.verbose ) say("  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), cost[bi], base.R);
   for( int round = 0; round<O.search; round++ ) {
     struct Chg { int add, del, lr; };            // a pool context added, one removed, a rate
     std::vector<Chg> ch;
@@ -183,6 +186,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     };
     std::vector<BankCfg> cs;
     for( auto& x : ch ) cs.push_back(apply(best, x));
+    g_prog.Step(("context search, round "+std::to_string(round+1)).c_str(), cs.size()*cu, true);
     std::vector<double> cc = BankCosts(cs, d, n, tr, pool, steps);
     for( size_t k = 0; k<cc.size(); k++ ) cc[k] = score(cs[k], cc[k]);
     std::vector<int> ord(ch.size());
@@ -195,10 +199,11 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     for( size_t j = 1; j<ord.size() && j<=8 && cc[ord[j]]<bc0; j++ ) {
       if( ch[ord[j]].del<0 || best.ctx.size()<=6 ) continue;   // more removals only
       const BankCfg c = apply(best, ch[ord[j]]);
+      g_prog.Grow(cu);
       const double z = score(c, BankCosts({c}, d, n, tr, pool, steps)[0]);
       if( z<bc ) { best = c; bc = z; }
     }
-    if( O.verbose ) fprintf(stderr, "  contexts, round %d: %.0f B on the sample, %zu contexts\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size());
+    if( O.verbose ) say("  contexts, round %d: %.0f B on the sample, %zu contexts\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size());
   }
   g_st.search_s += wall()-t0;
   return best;
@@ -243,6 +248,7 @@ static void PutBank(Wr& w, const BankCfg& c, const byte* mask, const std::vector
 static void HostCode(const BankCfg& c, const byte* d, uint n, const Tree& tr, const NetInt* net,
                      Pool& pool, uint steps, std::vector<std::vector<byte>>& out) {
   std::unique_ptr<Bank> B(new Bank(c, n, tr, net));
+  B->prog = steps==~0u;                        // the device's check is not on the progress line
   out.assign(B->nl, std::vector<byte>());
   for( int b = 0; b<B->nl; b++ ) B->L[b].enc.Start(&out[b]);
   B->Run<1>(const_cast<byte*>(d), pool, std::min(pool.n_threads, B->nl), steps);
@@ -252,14 +258,15 @@ static void HostCode(const BankCfg& c, const byte* d, uint n, const Tree& tr, co
 // The device's have to begin as the host's do: a compiler's error shows in
 // the first bytes.
 static size_t CodeBank(const BankCfg& c, const byte* d, uint n, const Tree& tr, const NetInt* net,
-                       Pool& pool, std::vector<std::vector<byte>>& out) {
+                       Pool& pool, std::vector<std::vector<byte>>& out, const char* step) {
+  g_prog.Step(step, n, true);
   bool ok = false;
   if( BankCl* D = Dev() ) if( D->Run(1, c, const_cast<byte*>(d), n, tr, net, ~0u, 0, {}, &out, 0, 0) ) {
     std::vector<std::vector<byte>> h;
     HostCode(c, d, n, tr, net, pool, 64, h);
     ok = true;
     for( size_t b = 0; b<h.size(); b++ ) ok &= out[b].size()>=h[b].size() && std::equal(h[b].begin(), h[b].end(), out[b].begin());
-    if( !ok ) DropDev("the device's code differs from the host's");
+    if( !ok ) { DropDev("the device's code differs from the host's"); g_prog.Restart(); }
   }
   if( !ok ) HostCode(c, d, n, tr, net, pool, ~0u, out);
   size_t s = 0;
@@ -308,6 +315,7 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
     while( s<255 && !mask[s] ) s++;
     for( uint b = 0; b<nl; b++ ) r.take(len[b]);
     memset(out, s, n);
+    g_prog.Add(n);
     return;
   }
   size_t tot = 0;
@@ -354,6 +362,8 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
   std::vector<short> dump;
   double t0 = wall(), est;
   auto run = [&](const BankCfg& c, std::vector<short>& st) {
+    const uint nl = NChunks(n, c.csize);
+    g_prog.Step(nl==NChunks(n, csize) ? "bank pass" : ("bank pass, "+std::to_string(nl)+" lanes").c_str(), n, true);
     double z;
     st.resize(size_t(n)*8);
     if( !DevCost(c, d, n, tr, ~0u, z, st.data()) ) z = BankCost(c, d, n, tr, pool, std::min(pool.n_threads, int(NChunks(n, c.csize))), ~0u, st.data());
@@ -378,12 +388,16 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
   }
   if( try_net ) g_st.bank_s += wall()-t0;
   else {
-    est = double(CodeBank(cfg, d, n, tr, 0, pool, lanes));
+    est = double(CodeBank(cfg, d, n, tr, 0, pool, lanes, "coding"));
     g_st.code_s += wall()-t0;
   }
   const int nl = int(NChunks(n, csize));
-  if( O.verbose ) fprintf(stderr, "  bank: %zu contexts, %d lanes of %u, %.0f B (%.4f bpc), %.1fs\n", cfg.ctx.size(), nl, csize, est, est*8/n, wall()-t0);
-  if( O.verbose>1 ) { fprintf(stderr, "  contexts:"); for( int k : cfg.ctx ) fprintf(stderr, " %s", kPool[k]); fprintf(stderr, " (R %u, lr %d)\n", cfg.R, cfg.lr); }
+  if( O.verbose ) say("  bank: %zu contexts, %d lanes of %u, %.0f B (%.4f bpc), %.1fs\n", cfg.ctx.size(), nl, csize, est, est*8/n, wall()-t0);
+  if( O.verbose>1 ) {
+    std::string l;
+    for( int k : cfg.ctx ) l += std::string(" ")+kPool[k];
+    say("  contexts:%s (R %u, lr %d)\n", l.c_str(), cfg.R, cfg.lr);
+  }
   Wr mw;                                       // the network, if it is kept
   if( try_net ) {
     NetOpt no = O.no;
@@ -391,13 +405,14 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
     NetTrainer T(pool);
     T.Setup(no, d, n, csize, dump.data(), tr);
     if( O.net!=1 ) T.give_up = est;
-    if( O.verbose ) fprintf(stderr, "  network h%d e%d: %d nodes, %d epochs of %d windows\n", no.h, no.e, T.sh.nn, no.epochs, T.nw);
+    if( O.verbose ) say("  network h%d e%d: %d nodes, %d epochs of %d windows\n", no.h, no.e, T.sh.nn, no.epochs, T.nw);
+    g_prog.Step("training", qword(no.epochs)*T.nw*T.ns, false, qword(T.nw)*T.ns, no.epochs);
     const double nest = T.Train();
     g_st.train_s += T.train_s;
     g_st.windows += T.wins*T.ng;
     if( T.on_device ) g_st.dev_windows += T.wins*T.ng;
-    if( O.verbose && T.gave_up ) fprintf(stderr, "  network: no gain over the bank, stopped after %.1fs\n", T.train_s);
-    else if( O.verbose ) fprintf(stderr, "  network trained in %.1fs: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.mbytes, T.dbytes);
+    if( O.verbose && T.gave_up ) say("  network: no gain over the bank, stopped after %.1fs\n", T.train_s);
+    else if( O.verbose ) say("  network trained in %.1fs: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.mbytes, T.dbytes);
     t0 = wall();
     size_t s1 = 0;
     if( O.net==1 || nest<est ) {
@@ -406,15 +421,15 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
       I.Write(mw);
       Rd rd(mw.b.data(), mw.b.data()+mw.b.size());
       if( !net.Read(rd, T.sh) ) die("internal: the model does not read back");
-      s1 = CodeBank(cfg, d, n, tr, &net, pool, lanes)+mw.b.size();
-      if( O.verbose ) fprintf(stderr, "  coded: bank + network %zu B (%zu B model)\n", s1, mw.b.size());
+      s1 = CodeBank(cfg, d, n, tr, &net, pool, lanes, "coding")+mw.b.size();
+      if( O.verbose ) say("  coded: bank + network %zu B (%zu B model)\n", s1, mw.b.size());
     }
     // the bank alone codes to no less than its cost: it is only coded if
     // that could still win
     if( !s1 || (O.net!=1 && double(s1)>=est) ) {
       std::vector<std::vector<byte>> l2;
-      const size_t s0 = CodeBank(cfg, d, n, tr, 0, pool, l2);
-      if( O.verbose ) fprintf(stderr, "  coded: bank %zu B\n", s0);
+      const size_t s0 = CodeBank(cfg, d, n, tr, 0, pool, l2, s1 ? "coding without the network" : "coding");
+      if( O.verbose ) say("  coded: bank %zu B\n", s0);
       if( !s1 || s0<=s1 ) { lanes.swap(l2); mw.b.clear(); }
     }
     g_st.code_s += wall()-t0;
@@ -434,12 +449,13 @@ static std::vector<byte> Gather(const std::vector<Piece>& runs, const Files& fil
 static std::vector<byte> DecodeSegment(Rd& r, int mode, uint n, Pool& pool) {
   std::vector<byte> d(n);
   if( (mode&15)==MODE_BANK ) DecodeBank(r, d.data(), n, pool);
-  else if( n ) memcpy(d.data(), r.take(n), n);
+  else { if( n ) memcpy(d.data(), r.take(n), n); g_prog.Add(n); }
   if( mode&MODE_X86 ) X86Transform(d.data(), n, -1);
   return d;
 }
 
 static void EncodeSegment(const std::vector<Piece>& runs, const Files& files, const Opt& O, Pool& pool, Wr& out, int si, int ns) {
+  g_prog.Segment(si, ns);
   std::vector<byte> d = Gather(runs, files);
   const uint n = uint(d.size());
   int mode = MODE_RAW, flags = 0;
@@ -448,10 +464,10 @@ static void EncodeSegment(const std::vector<Piece>& runs, const Files& files, co
     if( O.x86==1 || nb ) {
       X86Transform(d.data(), n, 1);
       flags = MODE_X86;
-      if( O.verbose ) fprintf(stderr, "segment %d/%d: x86 code, %u shared branch targets: transformed\n", si+1, ns, nb);
+      if( O.verbose ) say("segment %d/%d: x86 code, %u shared branch targets: transformed\n", si+1, ns, nb);
     }
   }
-  if( O.verbose ) fprintf(stderr, "segment %d/%d: %u bytes in %zu run(s)\n", si+1, ns, n, runs.size());
+  if( O.verbose ) say("segment %d/%d: %u bytes in %zu run(s)\n", si+1, ns, n, runs.size());
   Wr w;
   EncodeBank(d.data(), n, O, pool, w);
   if( w.b.size()<n ) { mode = MODE_BANK; d.swap(w.b); }      // d: the segment's code
@@ -461,14 +477,15 @@ static void EncodeSegment(const std::vector<Piece>& runs, const Files& files, co
     const Stats keep = g_st;
     const bool nodev = g_nodev;
     g_nodev = true;                              // by the host, which defines the format
+    g_prog.Step("verifying", n, true);
     const bool ok = DecodeSegment(r, mode|flags, n, pool)==Gather(runs, files) && r.p==r.e;
     g_st = keep;
     g_nodev = nodev;
     if( !ok ) die("verification failed: the decoded segment differs");
     g_st.verify_s += wall()-t0;
-    if( O.verbose ) fprintf(stderr, "  verified by decoding (%.1fs)\n", wall()-t0);
+    if( O.verbose ) say("  verified by decoding (%.1fs)\n", wall()-t0);
   }
-  if( O.verbose ) fprintf(stderr, "  -> %s, %zu bytes\n", kModeName[mode], d.size());
+  if( O.verbose ) say("  -> %s, %zu bytes\n", kModeName[mode], d.size());
   g_st.nseg[mode]++;
   g_st.bytes[mode] += n;
   out.var(runs.size());
@@ -533,7 +550,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   std::vector<std::vector<Piece>> segs;
   if( O.segment ) segs = Cluster(pieces, files, O.s);
   else for( auto& p : pieces ) segs.push_back({p});
-  if( O.verbose ) fprintf(stderr, "%zu file(s), %zu piece(s), %zu segment(s)\n", files.size(), pieces.size(), segs.size());
+  if( O.verbose ) say("%zu file(s), %zu piece(s), %zu segment(s)\n", files.size(), pieces.size(), segs.size());
   Wr out;
   out.put(kMagic, 4);
   out.var(files.size());
@@ -547,6 +564,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   out.var(segs.size());
   for( size_t s = 0; s<segs.size(); s++ ) EncodeSegment(segs[s], files, O, pool, out, int(s), int(segs.size()));
   WriteFile(outp, out.b.data(), out.b.size());
+  g_prog.Stop();
   size_t tot = 0;
   for( auto& f : files ) tot += f.size();
   if( !O.quiet ) fprintf(stderr, "%zu -> %zu bytes (%.4f bpc)", tot, out.b.size(), tot ? out.b.size()*8.0/tot : 0.0);
@@ -575,6 +593,9 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   if( !multi && nf!=1 ) die("%s holds %zu files: use x", inp, nf);
   const size_t ns = size_t(r.var());
   const byte* const segs = r.p;
+  qword all = 0;
+  for( auto& f : files ) all += f.size();
+  g_prog.Step(multi ? "extracting" : "decoding", all, true);
   for( ;; ) {
     for( size_t s = 0; s<ns; s++ ) {
       const qword nr = r.var();
@@ -603,7 +624,9 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     DropDev("the device decoded to a wrong checksum");      // the archive's fault, or the device's?
     g_st = Stats();
     r.p = segs;
+    g_prog.Restart();
   }
+  g_prog.Stop();
   if( multi ) MakeDir(outp);
   size_t tot = 0;
   for( size_t f = 0; f<nf; f++ ) {
@@ -728,12 +751,16 @@ int main(int argc, char** argv) {
     if( dev.Open(O.device, O.verbose) ) { g_ocl = &dev; if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", O.device, dev.name.c_str()); }
     else fprintf(stderr, "gstt2: running on the host\n");
   }
+  // the progress line, on a terminal
+  g_line_stop = [] { g_prog.Stop(); };
+  g_prog.Start(!O.quiet && ErrIsTerminal());
   const double t0 = wall();
   if( cmd=='c' ) { if( pos.size()!=2 ) Usage(); Compress({pos[0]}, pos[1].c_str(), O, pool); }
   else if( cmd=='a' ) { if( pos.size()<2 ) Usage(); Compress(std::vector<std::string>(pos.begin()+1, pos.end()), pos[0].c_str(), O, pool); }
   else if( cmd=='d' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 0, O.quiet, pool); }
   else if( cmd=='x' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 1, O.quiet, pool); }
   else Usage();
+  g_prog.Stop();
   const double secs = wall()-t0;
   if( !O.quiet ) fprintf(stderr, ", %.2fs\n", secs);
   if( O.verbose ) Report(cmd, secs);

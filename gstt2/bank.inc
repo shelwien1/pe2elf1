@@ -183,6 +183,7 @@ struct Bank {
   const NetInt* net;             // the network, or none
   std::vector<NetLane> ns;       // its lane states
   short* dump = 0;               // cost mode: the bank's st of every coded bit
+  bool prog = true;              // counts its bytes on the progress line
   // an update job's scratch: the slots the epoch touched, found by a hash
   struct Ent { uint ix, key, tag, hits, at; ALIGN(64) uint e[16]; };
   struct Scr { std::vector<word> hash; std::vector<uint> ac; std::vector<int> tl; AVec<Ent> en; };
@@ -601,6 +602,7 @@ struct Bank {
         if( j==0 ) cl = 0;                       // no thread claims lanes until the next barrier
         for( int q; (q = cj.fetch_add(1, std::memory_order_relaxed))<nj; ) Job(q);
         bar.Wait();
+        if( j==0 && prog ) g_prog.Add(StepBytes(n, cs, t0+eb)-StepBytes(n, cs, t0));
       }
     };
     if( nt==1 ) loop(0, 0); else pool.Run(nt, loop);

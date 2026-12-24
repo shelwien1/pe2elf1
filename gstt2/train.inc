@@ -453,9 +453,9 @@ struct NetTrainer {
   bool EpochEnd(int E, double loss, double t0) {
     if( !Prints(E) && !Checks(E) ) return false;
     const double m = qon ? Model() : 0;
-    if( Prints(E) ) fprintf(stderr, "    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, loss, m, wall()-t0);
+    if( Prints(E) ) say("    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, loss, m, wall()-t0);
     if( !Checks(E) || loss+m<=give_up ) return false;
-    if( o.verbose ) fprintf(stderr, "    epoch %3d: data %.0f B + model %.0f B, above the bank's %.0f B: stopped\n", E, loss, m, give_up);
+    if( o.verbose ) say("    epoch %3d: data %.0f B + model %.0f B, above the bank's %.0f B: stopped\n", E, loss, m, give_up);
     return gave_up = true;
   }
   double TakeLoss() { double s = 0; for( auto& g : G ) { s += g.loss; g.loss = 0; } return s/8; }
@@ -499,7 +499,7 @@ struct NetTrainer {
               }
           }
           bar.Wait();
-          if( j==0 ) it++;
+          if( j==0 ) { it++; g_prog.Add(1); }
         }
       if( j==0 ) EpochEnd(o.epochs-1, TakeLoss(), t0);
     });
@@ -511,14 +511,14 @@ struct NetTrainer {
     const double t0 = wall();
     gave_up = false;
     on_device = Ocl() && NetClTrain(*this);
-    if( !on_device ) HostTrain(t0);
+    if( !on_device ) { g_prog.Restart(); HostTrain(t0); }
     if( gave_up ) { train_s = wall()-t0; dbytes = give_up; mbytes = 0; return 2*give_up+1; }
     if( !qon ) StartQuant();                    // too few windows: the model is integers anyway
     double a = Eval(), m = Model();
     if( o.ema>0 && !P[0].avg.empty() ) {
       for( auto& t : P ) std::swap(t.w, t.avg);
       const double a2 = Eval(), m2 = Model();
-      if( o.verbose ) fprintf(stderr, "    last %.0f+%.0f, average %.0f+%.0f\n", a, m, a2, m2);
+      if( o.verbose ) say("    last %.0f+%.0f, average %.0f+%.0f\n", a, m, a2, m2);
       if( a2+m2<a+m ) { a = a2; m = m2; }
       else { for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); }
     }
@@ -529,7 +529,7 @@ struct NetTrainer {
       for( int k = 0; k<NT_GRPS; k++ ) {
         size_t nz = 0, N = 0;
         for( int m = 0; kStepGrp[k][m]>=0; m++ ) { N += P[kStepGrp[k][m]].q.size(); for( float x : P[kStepGrp[k][m]].q ) nz += x!=0; }
-        fprintf(stderr, "      %-2s %6zu w, %6zu nonzero, %6.0f B, step %.5f\n", nm[k], N, nz, ModelBits(k)/8, exp2f(P[kStepGrp[k][0]].ls));
+        say("      %-2s %6zu w, %6zu nonzero, %6.0f B, step %.5f\n", nm[k], N, nz, ModelBits(k)/8, exp2f(P[kStepGrp[k][0]].ls));
       }
     }
     return a+m;

@@ -1,5 +1,6 @@
 // banktest file [ctx names] [key=value...]: the bank alone, cost and round trip
 #include "../common.inc"
+#include "../progress.inc"
 #include "../pool.inc"
 #include "../ac.inc"
 #include "../tabs.inc"
