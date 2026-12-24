@@ -403,6 +403,124 @@ static INLINE i32 j_cfl8(i64 s, i32 q, u64 qm) {
 }
 // and as q_pb() (its magnitude at most 2^20)
 static INLINE int j_l32b(i64 l, u32 q, u64 qm) { return (int)q_pb((i32)q_clamp<i64>(j_l32(l, q, qm), -((i64)1 << 20), (i64)1 << 20)); }
+// version 123 (JModel::code_block()): a block's edges under a constraint
+// across its corner. The mean of the block's first row less the mean of its
+// first column, each extrapolated half a pixel outward (3/2 of the first
+// less 1/2 of the second), is about the like difference of the block
+// above's last two rows and the block to the left's last two columns. A
+// row's mean holds the first column's coefficients alone, a column's the
+// first row's, and the DCs cancel: with c_k = 3/2 cos(k pi / 16) - 1/2
+// cos(3 k pi / 16), sum_k c_k (F(0, k) - F(k, 0)) ~ Z, Z of the neighbours'
+// first column and first row by (-1)^k c_k and of their DCs' difference by
+// 1/sqrt 2 (dequantized values). Each edge coefficient's blend is taken for
+// the mean of a Gaussian (its error e, 4x the absolute error in 1/8 steps,
+// as the variance 3 (e q / 4)^2, of 1/8 of a dequantized value), and is
+// replaced by its mean given the constraint and the values known: the
+// blend plus h V r / D, r the constraint's residual with the unknowns at
+// their blends, D the unknowns' h^2 V plus the constraint's noise (a
+// tracked multiple of all fourteen's h^2 V, jc_noise()), h the
+// coefficient's +-c_k; its error e sqrt(1 - h^2 V / D). Unknown j: 0 to 6
+// edge 0's F(j + 1, 0) (h -c), 7 to 13 edge 1's F(0, j - 6) (h c). The
+// variances are scaled by 2^-2s, s putting the largest e q under 2^16
+static constexpr i32 jc_c[8] = {0, 17292, 19570, 22032, 23170, 21688, 16973, 9346};  // c_k, 2^-14
+struct jcorner {
+  i64 z;   // the residual, 2^-14 (1/8 of a dequantized value)
+  i64 dn;  // the unknowns' h^2 V plus the noise
+  i64 sv;  // the sum of all fourteen's h^2 V
+  i32 p[14], e[14];    // the blends
+  i32 hv[14], h2v[14];  // h V and h^2 V
+  int s;
+};
+static INLINE int jc_n(int j) { return j < 7 ? j + 1 : (j - 6) * 8; }
+static INLINE i32 jc_h(int j) { return j < 7 ? -jc_c[j + 1] : jc_c[j - 6]; }
+// (a, l: the neighbours; b0, b1: edge 0's and edge 1's blends, 1 to 7; rho
+// the noise's multiple, 2^-16)
+static void jc_init(jcorner& c, const short* a, const short* l, const i32* q, const jblend* b0, const jblend* b1, i32 rho) {
+  i64 z = (i64)11585 * ((i64)a[0] - l[0]) * q[0];
+  for (int k = 1; k < 8; k++) {
+    const i64 t = (i64)jc_c[k] * ((i64)a[k * 8] * q[k * 8] - (i64)l[k] * q[k]);
+    z += k & 1 ? -t : t;
+  }
+  z *= 8;
+  i64 m4[14], mx = 1;
+  for (int j = 0; j < 14; j++) {
+    const jblend& b = j < 7 ? b0[j + 1] : b1[j - 6];
+    c.p[j] = b.p, c.e[j] = b.e;
+    m4[j] = (i64)b.e * q[jc_n(j)];
+    mx = m4[j] > mx ? m4[j] : mx;
+  }
+  const int s = 48 - __builtin_clzll((u64)mx);
+  i64 sv = 0;
+  for (int j = 0; j < 14; j++) {
+    const i64 m = s >= 0 ? m4[j] >> s : m4[j] << -s, v = 3 * m * m >> 4, h = jc_h(j), hv = h * v >> 14;
+    c.hv[j] = (i32)hv, c.h2v[j] = (i32)(h * hv >> 14);
+    z -= h * ((i64)c.p[j] * q[jc_n(j)]);
+    sv += c.h2v[j];
+  }
+  c.z = z, c.sv = sv, c.dn = sv + ((i64)rho * sv >> 16), c.s = s;
+}
+// the residual at the variances' scale, clamped to +-2^40
+static INLINE i64 jc_res(const jcorner& c) {
+  const i64 r = c.z >> 14;
+  if (c.s >= 0) return q_clamp<i64>(r >> c.s, -((i64)1 << 40), (i64)1 << 40);
+  const i64 m = ((i64)1 << 40) >> -c.s;
+  return q_clamp<i64>(r, -m, m) << -c.s;
+}
+// 1024 sqrt(i / 1024), i 0 to 1024
+struct jc_sqtab {
+  u16 v[1025];
+  constexpr jc_sqtab() : v() {
+    for (u32 i = 0; i <= 1024; i++) {
+      u32 r = 0;
+      while ((r + 1) * (r + 1) <= i * 1024) r++;
+      v[i] = (u16)r;
+    }
+  }
+};
+static constexpr jc_sqtab jc_sq{};
+// unknown j's blend p given the constraint and the values known, g its
+// gain h V / D (2^-20), r jc_res() (qm: j_divm() of q)
+static INLINE i32 jc_p(const jcorner& c, int j, i64 g, i64 r, const i32* q, const u64* qm) {
+  const int n = jc_n(j);
+  i64 d = g * r >> 20;
+  if (c.s > 0) {
+    const i64 m = ((i64)1 << 62) >> c.s;
+    d = q_clamp<i64>(d, -m, m) << c.s;
+  } else
+    d >>= -c.s;
+  const i64 t = (i64)j_div(q_abs64(d) + (u64)q[n] / 2, (u32)q[n], qm[n]);
+  return (i32)q_clamp<i64>(c.p[j] + (d < 0 ? -t : t), -((i64)1 << 22), (i64)1 << 22);
+}
+// a value's: unknown j's blend b (its error too)
+static INLINE void jc_adj(const jcorner& c, int j, const i32* q, const u64* qm, jblend& b) {
+  const i64 g = ((i64)c.hv[j] << 20) / c.dn;
+  b.p = jc_p(c, j, g, jc_res(c), q, qm);
+  const i64 f = ((i64)1 << 20) - (((i64)q_abs(jc_h(j)) * q_abs64(g)) >> 14);
+  const i64 e = (i64)c.e[j] * jc_sq.v[q_clamp<i64>(f, 0, (i64)1 << 20) >> 10] >> 10;
+  b.e = (i32)(e > 1 ? e : 1);
+}
+// a count's: edge's seven blends (bl[1] to bl[7]; their errors are not
+// read), each gain by one reciprocal of D
+static INLINE void jc_count(const jcorner& c, int edge, const i32* q, const u64* qm, jblend* bl) {
+  const i64 inv = ((i64)1 << 56) / c.dn, r = jc_res(c);
+  for (int i = 1; i < 8; i++) {
+    const int j = edge * 7 + i - 1;
+    bl[i].p = jc_p(c, j, (i64)c.hv[j] * inv >> 36, r, q, qm);
+  }
+}
+// unknown j now known: v (quantized)
+static INLINE void jc_known(jcorner& c, int j, i32 v, const i32* q) {
+  const i64 qq = q[jc_n(j)];
+  c.z += jc_h(j) * ((i64)c.p[j] * qq - (i64)v * qq * 8);
+  c.dn -= c.h2v[j];
+}
+// the noise's multiple after a block, all fourteen known: rho += (r^2 / sv -
+// rho) / 32, r^2 / sv at most 64
+static INLINE void jc_noise(const jcorner& c, i32& rho) {
+  const i64 r = q_clamp<i64>(jc_res(c), -((i64)1 << 31), (i64)1 << 31), d = c.sv >> 16 > 0 ? c.sv >> 16 : 1;
+  const i64 t = r * r / d;
+  rho += (i32)(((t < ((i64)1 << 22) ? t : (i64)1 << 22) - rho) >> 5);
+}
 // version 51: N values (8 or 16) sorted ascending by a bitonic network: for
 // k = 2, 4, .. N and j = k / 2 .. 1, each i and i ^ j ordered, ascending
 // where i & k is 0. In AVX2 eight at a time (the same network, the same

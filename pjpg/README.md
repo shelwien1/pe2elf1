@@ -1004,6 +1004,26 @@ round-trip sets 133,828,171 instead of 133,846,816 (-0.01 %; 51 larger, by 966 b
 0.2 % more instructions. Version 122 reads versions 100 to 121 too, as they were made; version
 121's refuses version 122's.
 
+Version 123 codes a block's edges under a constraint across its corner. The mean of the block's
+first row less the mean of its first column, each extrapolated half a pixel outward, is about
+the like difference of the block above's last two rows and the block to the left's last two
+columns. A row's mean holds the first column's coefficients alone, a column's the first row's,
+and the DCs cancel, so this is one linear relation between the fourteen edge coefficients,
+which no prediction used. Each edge coefficient's blend is now taken for the mean of a
+Gaussian, its expected error for the variance, and replaced by its mean given the relation and
+the values known: edge 0's with edge 1's still unknown, edge 1's with edge 0's known, value by
+value, the expected error reduced with it (the relation's noise a tracked multiple of the
+blends' variances); both edges' blends are made before either is coded. The 27 tuning
+photographs take 2,106,680 bytes instead of 2,118,063 (-0.54 %), the 19 validation ones 606,671
+instead of 609,314 (-0.43 %), komla-jpeg's 36 test images 2,141,785 instead of 2,149,844 (-0.37
+%), `main.jpg` 840,068 instead of 856,005 (-1.86 %); the 478 files of the round-trip sets
+133,181,199 instead of 133,828,171 (-0.48 %; 2 larger, by 90 bytes at most; 308 smaller), the
+615 small files 3,827,823 instead of 3,844,555 (-0.44 %; 29 larger, by 23 at most). It takes
+1.0 to 1.3 % more instructions (a Kodak photograph at q90 4:4:4 1.0 % more to compress and to
+decompress, at q75 4:2:0 1.3 and 1.2 % more), `main.jpg` (`-t 1`) about 2 % more time to
+decompress. Version 123 reads versions 100 to 122 too, as they were made; version 122's refuses
+version 123's.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1552,7 +1572,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x7A 0x03                       magic, format version 122, level 3 (0x43 with -r;
+"PJPG" 0x7B 0x03                       magic, format version 123, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
@@ -1879,11 +1899,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x7A 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x7B 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x7A 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x7B 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1900,7 +1920,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x7A 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x7B 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1912,7 +1932,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x7A 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x7B 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1930,7 +1950,7 @@ range-coded:
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x7A 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x7B 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -1959,7 +1979,7 @@ range-coded:
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x7A 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x7B 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in

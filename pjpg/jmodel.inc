@@ -1014,6 +1014,12 @@ struct JModel : Model<f_DEC, LV> {
   // (version 122) a chroma block's directional prediction by the gradients
   // of the luma's pixels inside it too: an archive of version 122 or later
   bool dl_v122_;
+  // (version 123) the edges' blends under the constraint across the block's
+  // corner (jc_init()): an archive of version 123 or later; the
+  // constraint's noise as a multiple of the blends' variances, 2^-16, by
+  // plane class
+  bool cc_v123_;
+  i32 cc_rho[3];
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1550,7 +1556,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0, vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
     memset(vsq_, 0, sizeof vsq_);
@@ -1594,6 +1600,7 @@ struct JModel : Model<f_DEC, LV> {
   int fits_dec(int s) const { return s ? 5 : 7; }
   void fits_init() {
     for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49, false, dp_v120_, cs_v121_), ls[i].Init(lsf[i].n, fits_dec(0)), ls_err[i] = 256;
+    cc_rho[0] = cc_rho[1] = cc_rho[2] = 1 << 16;
     for (int i = 0; i < 2 * 2 * 8; i++) {
       j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, false, dp_v120_, cs_v121_);
       els[i].Init(elsf[i].n, fits_dec(1));
@@ -1710,7 +1717,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -5779,7 +5786,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
     bw_->start(this->rated_);
-    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_;
+    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_;
   }
   // a plane's two rows of side information (planes_open()'s), zeroed; and
   // freed
@@ -6615,17 +6622,32 @@ struct JModel : Model<f_DEC, LV> {
     ex2[0] = r12 ? 31 - __builtin_clz(r12) : 0, ex7[0] = rall ? 31 - __builtin_clz(rall) : 0;
     ex2[1] = c12 ? (63 - __builtin_clzll(c12)) >> 3 : 0, ex7[1] = inz ? (63 - __builtin_clzll(inz)) >> 3 : 0;
     const int pcls = ci < 2 ? ci : 2;
+    // the two edges' predictions and blends first, then their counts and
+    // values (version 123's constraint ties edge 0's to edge 1's blends;
+    // edge 1's predictions read none of edge 0's values)
+    struct {
+      i32 pr[8][8];
+      i32 em[8][8];  // version 40: the blocks around's errors (j_loc_mean8())
+      jblend bl[8];
+      i32 eav[8];
+      bool avail[8];
+      u32 npred, spred;
+    } eb[2];
     for (int edge = 0; edge < 2; edge++) {
       const bool has_n = edge == 0 ? has_a : has_l, has_s = edge == 0 ? has_l : has_a;
       const short* nb = edge == 0 ? a : l;
       const short* side = edge == 0 ? l : a;
       auto idx = [edge](int i) { return edge == 0 ? i : i * 8; };
-      i32 pr[8][8] = {};
-      const bool avail[8] = {has_n, has_n, has_n, has_s, !luma, has_cc, has_n || has_s, has_n};
-      jblend bl[8] = {};
-      i32 em[8][8];  // version 40: the blocks around's errors (j_loc_mean8())
-      const i32 eav[8] = {-avail[0], -avail[1], -avail[2], -avail[3], -avail[4], -avail[5], -avail[6], -avail[7]};
-      u32 npred = 0, spred = 0;
+      i32(&pr)[8][8] = eb[edge].pr;
+      memset(pr, 0, sizeof pr);
+      bool* const avail = eb[edge].avail;
+      avail[0] = avail[1] = avail[2] = avail[7] = has_n, avail[3] = has_s, avail[4] = !luma, avail[5] = has_cc, avail[6] = has_n || has_s;
+      jblend* const bl = eb[edge].bl;
+      memset(bl, 0, sizeof eb[edge].bl);
+      i32(&em)[8][8] = eb[edge].em;
+      for (int k = 0; k < 8; k++) eb[edge].eav[k] = -avail[k];
+      u32 &npred = eb[edge].npred, &spred = eb[edge].spred;
+      npred = 0, spred = 0;
       i32 pe[3][8] = {};
       if (has_n) j_edge_pred(cur, nb, edge, q, qm, pe);
       for (int i = 1; i < 8; i++) {
@@ -6649,6 +6671,28 @@ struct JModel : Model<f_DEC, LV> {
         npred += q_abs(bl[i].p) >= 4;
         spred += q_abs(bl[i].p) >> 3;
         PJ_TR("E %d %d %d %d\n", edge, i, pls, bl[i].p);
+      }
+    }
+    // version 123: the constraint across the corner, where there are both
+    // neighbours
+    const bool ccon = cc_v123_ && has_a && has_l && ac_on;
+    jcorner jcc;
+    if (ccon) jc_init(jcc, a, l, q, eb[0].bl, eb[1].bl, cc_rho[pcls]);
+    for (int edge = 0; edge < 2; edge++) {
+      const bool has_n = edge == 0 ? has_a : has_l, has_s = edge == 0 ? has_l : has_a;
+      const short* nb = edge == 0 ? a : l;
+      const short* side = edge == 0 ? l : a;
+      auto idx = [edge](int i) { return edge == 0 ? i : i * 8; };
+      const i32(&pr)[8][8] = eb[edge].pr;
+      const bool* const avail = eb[edge].avail;
+      jblend* const bl = eb[edge].bl;
+      i32(&em)[8][8] = eb[edge].em;
+      const i32* const eav = eb[edge].eav;
+      u32 npred = eb[edge].npred, spred = eb[edge].spred;
+      if (ccon) {  // (the count's: the edge's values all unknown)
+        jc_count(jcc, edge, q, qm, bl);
+        npred = 0, spred = 0;
+        for (int i = 1; i < 8; i++) npred += q_abs(bl[i].p) >= 4, spred += q_abs(bl[i].p) >> 3;
       }
       u32 nb_cnt = 0;
       if (tm)  // the kept block's count
@@ -6719,8 +6763,10 @@ struct JModel : Model<f_DEC, LV> {
         int n = idx(i);
         if (!eleft) {
           cur[n] = 0;
+          if (ccon) jc_known(jcc, edge * 7 + i - 1, 0, q);
           continue;
         }
+        if (ccon) jc_adj(jcc, edge * 7 + i - 1, q, qm, bl[i]);
         i32 p1 = pr[i][0], p2 = pr[i][1], pn = pr[i][2], ps = pr[i][3];
         i32 px = has_cc ? pr[i][5] : pr[i][4];
         i32 pbl = bl[i].p, econf = bsc ? j_loc_scale(bl[i].e, bsa, bsx, 8) : bl[i].e;
@@ -6767,7 +6813,9 @@ struct JModel : Model<f_DEC, LV> {
         cur[n] = (short)val;
         if (val) eleft--, act += q_abs(val);
         if (bsc) bs_add(8 * val - pbl, bl[i].e);
+        if (ccon) jc_known(jcc, edge * 7 + i - 1, val, q);
       }
+      if (ccon && edge == 1) jc_noise(jcc, cc_rho[pcls]);
       for (int i = 1; i < 8; i++) {
         int n = idx(i);
         ELS[(ucls * 2 + edge) * 8 + i].update((i32)cur[n] * q[n]);
