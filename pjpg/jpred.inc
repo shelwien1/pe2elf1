@@ -683,10 +683,59 @@ static INLINE void j_ls_set(i32* T, int k, i32 v, i32 q) { T[4 * 64 + k] = j_sat
 // weighs the prediction by how clear an edge the neighbours show. Integers
 // alone: the gradients within 2^19, their products' sums within 2^43,
 // the sector tests' products within 2^58
+#ifdef PJPG_AVX2
+// (j_dir_pred()) acc's four 64-bit lanes plus a's and b's 32-bit lanes'
+// products; the sum of v's lanes
+static INLINE __m256i j_dp_acc(__m256i acc, __m256i a, __m256i b) {
+  const __m256i e = _mm256_mul_epi32(a, b), o = _mm256_mul_epi32(_mm256_srli_epi64(a, 32), _mm256_srli_epi64(b, 32));
+  return _mm256_add_epi64(acc, _mm256_add_epi64(e, o));
+}
+static INLINE i64 j_dp_sum(__m256i v) {
+  const __m128i s = _mm_add_epi64(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+  return _mm_cvtsi128_si64(s) + _mm_extract_epi64(s, 1);
+}
+#endif
 static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16* bl, i32* out) {
   // the region: rows y -5..7, columns x -8..15 (R[y + 5][x + 8]); where y
   // >= 0, x -8..-1 alone
-  i32 R[13][24];
+  alignas(32) i32 R[13][24];
+  // the gradients separably: vs (1 2 1) down a column, hs along a row; at
+  // (r, c) gx = vs(r, c + 1) - vs(r, c - 1), gy = hs(r + 1, c) - hs(r - 1,
+  // c): the three rows' rows 1 to 3, columns 4 to 19, then the three
+  // columns' rows 4 to 11, columns 4 to 6
+  i64 jxx = 0, jyy = 0, jxy = 0;
+#ifdef PJPG_AVX2
+  // (eight gradients a vector: the three rows two vectors a row, the three
+  // columns one a column, by C, the columns 3 to 7 of rows 3 to 12
+  // transposed; the same sums)
+  auto ld = [](const i32* p) { return _mm256_loadu_si256((const __m256i*)p); };
+  auto cv = [](const i16* p) { return _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)p)); };
+  for (int y = 0; y < 5; y++) {
+    const int s = (y + 3) * 8;
+    _mm256_store_si256((__m256i*)&R[y][0], cv(bal + s));
+    _mm256_store_si256((__m256i*)&R[y][8], cv(ba + s));
+    _mm256_store_si256((__m256i*)&R[y][16], cv(bar + s));
+  }
+  for (int y = 0; y < 8; y++) _mm256_store_si256((__m256i*)&R[y + 5][0], cv(bl + y * 8));
+  __m256i axx = _mm256_setzero_si256(), ayy = axx, axy = axx;
+  auto acc = [&](__m256i gx, __m256i gy) { axx = j_dp_acc(axx, gx, gx), ayy = j_dp_acc(ayy, gy, gy), axy = j_dp_acc(axy, gx, gy); };
+  auto s121 = [](__m256i a, __m256i b, __m256i c) { return _mm256_add_epi32(_mm256_add_epi32(a, c), _mm256_slli_epi32(b, 1)); };
+  for (int r = 1; r <= 3; r++)
+    for (int c = 4; c <= 12; c += 8) {
+      auto vs = [&](int x) { return s121(ld(&R[r - 1][x]), ld(&R[r][x]), ld(&R[r + 1][x])); };
+      auto hs = [&](int y) { return s121(ld(&R[y][c - 1]), ld(&R[y][c]), ld(&R[y][c + 1])); };
+      acc(_mm256_sub_epi32(vs(c + 1), vs(c - 1)), _mm256_sub_epi32(hs(r + 1), hs(r - 1)));
+    }
+  alignas(32) i32 C[5][16];
+  for (int c = 3; c <= 7; c++)
+    for (int r = 3; r <= 12; r++) C[c - 3][r] = R[r][c];
+  for (int c = 4; c <= 6; c++) {
+    auto vl = [&](int x) { const i32* q = C[x - 3]; return s121(ld(q + 3), ld(q + 4), ld(q + 5)); };
+    auto hl = [&](int y) { return s121(ld(&C[c - 4][y]), ld(&C[c - 3][y]), ld(&C[c - 2][y])); };
+    acc(_mm256_sub_epi32(vl(c + 1), vl(c - 1)), _mm256_sub_epi32(hl(5), hl(3)));
+  }
+  jxx = j_dp_sum(axx), jyy = j_dp_sum(ayy), jxy = j_dp_sum(axy);
+#else
   for (int y = 0; y < 5; y++)
     for (int x = 0; x < 8; x++) {
       const int s = (y + 3) * 8 + x;
@@ -694,12 +743,7 @@ static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16*
     }
   for (int y = 0; y < 8; y++)
     for (int x = 0; x < 8; x++) R[y + 5][x] = bl[y * 8 + x];
-  // the gradients separably: vs (1 2 1) down a column, hs along a row; at
-  // (r, c) gx = vs(r, c + 1) - vs(r, c - 1), gy = hs(r + 1, c) - hs(r - 1,
-  // c): the three rows' rows 1 to 3, columns 4 to 19 (vs[i] row i + 1, hs[i]
-  // row i), then the three columns' rows 4 to 11, columns 4 to 6 (vl[i] row
-  // i + 4, hl[i] row i + 3)
-  i64 jxx = 0, jyy = 0, jxy = 0;
+  // (vs[i] row i + 1, hs[i] row i; vl[i] row i + 4, hl[i] row i + 3)
   auto acc = [&](i32 gx, i32 gy) { jxx += (i64)gx * gx, jyy += (i64)gy * gy, jxy += (i64)gx * gy; };
   {
     i32 vs[3][24], hs[5][24];
@@ -719,9 +763,7 @@ static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16*
     for (int r = 0; r < 8; r++)
       for (int c = 4; c <= 6; c++) acc(vl[r][c + 1] - vl[r][c - 1], hl[r + 2][c] - hl[r][c]);
   }
-  // the double angle of the edges' orientation: of (A, B); its sector of
-  // 64 (5.625 degrees each, the first centred at 0), the edges' angle's
-  // of 64 in 180 degrees
+#endif
   const i64 A = jyy - jxx, B = -2 * jxy;
   int k = 32;
   if (A || B) {
@@ -736,15 +778,26 @@ static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16*
     k = (16 * qd + s) & 63;
   }
   const int th = k <= 48 ? k : k <= 56 ? 48 : 0;
-  i32 ref[33], px[64];
+  alignas(32) i32 ref[33], px[64];
   for (int i = 0; i < 24; i++) ref[i] = R[4][i];
   for (int i = 0; i < 9; i++) ref[24 + i] = R[4 + i][7];
   const u32* tb = pj_dirx + th * 64;
+#ifdef PJPG_AVX2
+  const __m256i m8 = _mm256_set1_epi32(255), c256 = _mm256_set1_epi32(256), c128 = _mm256_set1_epi32(128);
+  for (int i = 0; i < 64; i += 8) {
+    const __m256i e = _mm256_loadu_si256((const __m256i*)(tb + i)), w = _mm256_srli_epi32(e, 16);
+    const __m256i r0 = _mm256_i32gather_epi32((const int*)ref, _mm256_and_si256(e, m8), 4);
+    const __m256i r1 = _mm256_i32gather_epi32((const int*)ref, _mm256_and_si256(_mm256_srli_epi32(e, 8), m8), 4);
+    const __m256i v = _mm256_add_epi32(_mm256_mullo_epi32(r0, _mm256_sub_epi32(c256, w)), _mm256_mullo_epi32(r1, w));
+    _mm256_store_si256((__m256i*)(px + i), _mm256_srai_epi32(_mm256_add_epi32(v, c128), 8));
+  }
+#else
   for (int i = 0; i < 64; i++) {
     const u32 e = tb[i];
     const i32 w = (i32)(e >> 16);
     px[i] = (ref[e & 255] * (256 - w) + ref[(e >> 8) & 255] * w + 128) >> 8;
   }
+#endif
   i64 c[64];
   j_fdct(px, c);
   for (int i = 0; i < 64; i++) out[i] = j_sat16(c[i]);
