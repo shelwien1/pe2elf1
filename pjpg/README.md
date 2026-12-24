@@ -928,6 +928,23 @@ of 134,136,042, the 615 small files 3,866,748 instead of 3,866,741; a sequential
 archive is version 117's but for its version byte. Version 118 reads versions 100 to 117 too,
 as they were made; version 117's refuses version 118's.
 
+Version 119 gives the byte model fewer counters for an input that holds a JPEG image. Of such
+an input the byte model codes only the headers, a few KB, yet each of its ten hashed tables
+had at least 2^14 slots of 64 bytes, 1 MB, and the headers' bytes, with the typical headers
+it is taught at the start, reached most of their pages. Now the least is 2^10 slots (the size
+class gives more where the headers are longer); where the bytes the byte model is told of (raw
+parts, header blobs) come to more than twice the compressor's guess of them, the slots are
+made again as version 118 made them (an image the guess counted as scan data and coded as
+bytes: a damaged lossless image, a JPEG-LS image of a form pjpg does not recode). A 36 KB
+photograph decompresses with 2,902 page faults instead of 3,929, in 5.0 ms of the system's
+time instead of 6.0 (of about 71 ms), and compresses in 7.5 ms of it instead of 8.5; a small
+image's peak memory is about 1.7 MB lower. The archives: the 478 files of the round-trip sets
+134,135,060 bytes instead of 134,135,149 (88 larger, by 12 at most, 58 smaller, by 26 at
+most), the 615 small files 3,866,856 instead of 3,866,748 (116 larger, by 7 at most), the 82
+photographs of the tuning and test sets 15 bytes larger, the 97 high-quality and web files
+43. Version 119 reads versions 100 to 118 too, as they were made; version 118's refuses
+version 119's.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1475,7 +1492,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x76 0x03                       magic, format version 118, level 3 (0x43 with -r;
+"PJPG" 0x76 0x03                       magic, format version 119, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that

@@ -525,7 +525,7 @@ template <int f_DEC, class C> struct tc_fam {
     C::make(D, X);
   }
   //  The input's size class c (its size's bits): the slots (-1: rows)
-  void size_class(int c) {
+  void size_class(int c, bool = false, int = 0) {
     TC_DUMP(rec('Z', c));
     slots(c);
   }

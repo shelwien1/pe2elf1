@@ -251,6 +251,9 @@ struct Model : tc_rc<f_DEC> {
   u32 sdp_[16];
   u16 sdn_[16];
   bool sd_v118_;
+  // (version 119) bin's counters' slots fewer for an input holding a JPEG
+  // (bm_fam::kSlotMinJ); false decompressing an older archive
+  bool bs_v119_;
   static const int kSdLim = 255;
   // (version 80) bin's records (byte(), word_add()): the last four places
   // of each byte value (rcp_[0] the latest), the record length found
@@ -286,6 +289,7 @@ struct Model : tc_rc<f_DEC> {
     memset(sd_hist_, 0, sizeof sd_hist_);
     for (int i = 0; i < 16; i++) sdp_[i] = 1u << 21, sdn_[i] = 0;
     sd_v118_ = true;
+    bs_v119_ = true;
     memset(rcp_, 0, sizeof rcp_);
     rlen_ = rcand_ = 0, rcnt_ = 0;
     nbin_ = 64;  // (the window's 64 zeros)
@@ -475,7 +479,7 @@ struct Model : tc_rc<f_DEC> {
     if (meta >= 0) meta = tc_bit(this, CM_PHALF, ENC && meta);
     if (iccp >= 0) iccp = tc_bit(this, CM_PHALF, ENC && iccp);
     hp = hp >= 0 ? (int)tc_bit(this, CM_PONE / 64, ENC && hp) : 1;
-    f_bin.size_class(c, !hp);
+    f_bin.size_class(c, !hp, hp && bs_v119_ ? f_bin.kSlotMinJ : f_bin.kSlotMin);
     mb_.Quit();
     mb_.Init(12, 4, 22, c + 1 < 20 ? c + 1 : 20);
     prime(meta > 0, iccp > 0);

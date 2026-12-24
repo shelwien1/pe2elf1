@@ -142,9 +142,12 @@ void replay(char** files, int n, tc_rc<0>& rc, const P& prior) {
           f->select(X);
           break;
         case 'Z': {  // the input's size class (a family of bytes: its slots)
-          i64 c = tc_dump_get(p, e);
-          if (c < 0 || c > 64) err_raise("a size class of %" PRId64 " in a dump", c);
-          f->size_class((int)c);
+          i64 c = tc_dump_get(p, e);  // (and from version 119 the slots' least bits, times 256)
+          if (c < 0 || (c & 255) > 64) err_raise("a size class of %" PRId64 " in a dump", c);
+          if (c >> 8)
+            f->size_class((int)(c & 255), false, (int)(c >> 8));
+          else
+            f->size_class((int)c);
           f->reserve(~(sz)0 >> 1, true);  // (as for a long run of bytes: its pages made at once)
           break;
         }

@@ -165,8 +165,14 @@ template <int f_DEC, class C> struct bm_fam {
   static constexpr bool kOwn = true;
   //  hashed slots: 2^(c + kSlotX) for inputs of under 2^c bytes, at least
   //  2^kSlotMin, at most 2^kSlotMax; the mixers learn from final errors
-  //  over kTSkip (of CM_PONE), the counters from those over kCSkip
-  static constexpr int kSlotX = -1, kSlotMin = 14, kSlotMax = 17, kTSkip = 32, kCSkip = 96;
+  //  over kTSkip (of CM_PONE), the counters from those over kCSkip.
+  //  (Version 119: at least 2^kSlotMinJ for an input holding a JPEG, whose
+  //  bytes are its headers', a few KB: a 36 KB photograph's 10 tables in
+  //  2^11 slots, 1.3 MB, not 2^14's 10 MB, 2,902 page faults decompressing
+  //  it, not 3,929, the system's time 5.0 ms, not 6.0, the 97 files'
+  //  archives 43 bytes larger; made again with 2^kSlotMin where more bytes
+  //  come: reserve())
+  static constexpr int kSlotX = -1, kSlotMin = 14, kSlotMinJ = 10, kSlotMax = 17, kTSkip = 32, kCSkip = 96;
   static constexpr int W0 = (1 << 16) / NIN, WF0 = (1 << 16) / 4;
   tc_rc<f_DEC> *rc;
 #ifdef PJPG_DUMP
@@ -180,7 +186,7 @@ template <int f_DEC, class C> struct bm_fam {
   sz ctn;         // (its bytes)
   u32 *ct[NC];    // table k's slots, 16 words each
   sz cn[NC];      // how many
-  int cbits[NC];  // hashed: the slots' bits (at least kSlotMin, 14); 0 direct (17 a context)
+  int cbits[NC];  // hashed: the slots' bits (at least kSlotMin, 14, or kSlotMinJ, 10); 0 direct (17 a context)
   //  the byte's contexts (select()): context k's run r in slot pb[k] +
   //  ((ln[k] + r) & lm[k]) 16, tagged (tb[k] + r 0x27D4EB2F) | 1
   u32 *pb[NC];
@@ -197,6 +203,15 @@ template <int f_DEC, class C> struct bm_fam {
   u32 *A2;
   sz nW1, nW2, nW3, nA2;
   int pst;  // the counters' pages: 1 a byte has reached them, 2 made (reserve())
+  //  (version 119) size_class()'s c, priv and lo, and the bytes reserve()
+  //  was told of since: where lo left the slots fewer than 2^kSlotMin and
+  //  those reach 2^(c+1), more than the guess c came from (an image the
+  //  guess counted as scans, coded as bytes: a damaged lossless image, a
+  //  JPEG-LS image of a form pjpg does not recode), the slots are made
+  //  again, from zero, as before version 119
+  int zc, zlo;
+  bool zpriv;
+  u64 zn;
   bm_apm ap2;
   u32 rm, rw, rs, rf;    // the rows' bases: context * 256
   const int *lrc, *lfc;  // the mixers' rates by count, the final one's (select(): on noise or not)
@@ -324,10 +339,11 @@ template <int f_DEC, class C> struct bm_fam {
   //  (PjCoro::hdr_prime()), and so made by reserve() at once, in 2 MB
   //  pages where the system has them (shared memory's are 4 KB ones here):
   //  with the start left out, a 1 KB text 8.0 ms to 5.2, 4,531 faults to
-  //  1,703)
-  void size_class(int c, bool priv = false) {
-    TC_DUMP(rec('Z', c));
+  //  1,703). (lo: the slots' least bits, kSlotMin or kSlotMinJ)
+  void size_class(int c, bool priv = false, int lo = kSlotMin) {
+    TC_DUMP(rec('Z', c | lo << 8));
     unslot();
+    zc = c, zlo = lo, zpriv = priv, zn = 0;
     if(!W1) {
       W1 = (i32 *)tc_map(nW1 * NIN * 4, "mixer 1"), C1 = (u8 *)tc_map(nW1, "mixer 1");
       W2 = (i32 *)tc_map(nW2 * NIN * 4, "mixer 2"), C2 = (u8 *)tc_map(nW2, "mixer 2");
@@ -337,7 +353,7 @@ template <int f_DEC, class C> struct bm_fam {
       ap2.init(A2, C::qf);
     }
     int hb = c + kSlotX;
-    hb = hb < kSlotMin ? kSlotMin : hb > kSlotMax ? kSlotMax : hb;
+    hb = hb < lo ? lo : hb > kSlotMax ? kSlotMax : hb;
     ctn = 0;
     for(int k = 0; k < NC; k++) {
       const long long v = C::vol[k];
@@ -387,6 +403,8 @@ template <int f_DEC, class C> struct bm_fam {
   //  8 KB, which they seldom are, so that an image's counters cost only the
   //  pages its headers reach
   void reserve(sz n, bool raw) {
+    if(ct0 && zlo < kSlotMin && zc + kSlotX < kSlotMin && (zn += (u64)n) >> (zc + 1))
+      size_class(zc, zpriv, kSlotMin);
     if(!(pst & 2) && ct0 && n >= ctn >> (raw ? 17 : 13))
       tc_populate(ct0, ctn, !(pst & 1)), pst |= 2;
   }
