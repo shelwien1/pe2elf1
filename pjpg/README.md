@@ -1076,6 +1076,37 @@ one of quality 99 whose 42 values a block leave the second thread nearly all the
 same time), for 1 to 9 % more CPU time and 4 to 5 MB more memory; with `-t 3` or fewer (no
 thread left beside the luma's, Cb's and Cr's), as before.
 
+Version 126 codes a raw part of 65536 bytes that look random as it is, each byte one of 256
+equally likely, without the byte model (`kPartFlat`): bytes whose values are no further from
+equally frequent than random bytes' are (the sum of their counts' squared differences from 256
+at most 116,224, an order-0 entropy of 7.995 bits a byte or more) and whose pairs of a byte and
+the one before are as many as random bytes' (40,000 of the 65,536 or more: 41,427 expected; a
+few hundred where bytes repeat or count up). The byte model gained nothing on such bytes, and
+took 1.6 µs a byte: compressing on one thread, xz's and 7z's output and random bytes take 10
+bytes more in 65536 than they are (as they did) in about a twentieth of the time (2.1 MB of
+xz's in 0.14 s instead of 3.5, 3 MB of random bytes in 0.23 instead of 4.0), gzip's
+slightly less (2,881,238 bytes 2,877,632 instead of 2,878,198, its parts that look random
+taken, in 2.4 s instead of 4.4), and bzip2's, text, fonts and JPEG images' parts are as they were
+(no part of them so taken). Not with `-r`, whose RAW bytes are another compressor's. Version
+126 reads versions 100 to 125 too.
+
+With it, inputs of several gigabytes that are mostly another compressor's output (an archive
+of archives) took too long and too much memory: a 6 GB archive ran out of memory after taking
+20 GB. pjpg read its input into a buffer that doubled as it grew, kept each segment's archive
+and then a copy of them all, and copied a segment or an input stored as it is again. Since
+then it maps an input of 16 MB or more into memory rather than reading it (on 64-bit builds;
+a pipe or a device is read as before, into a buffer of the length the file says), a segment's
+archive or output takes room for its length at once rather than doubling, the segments'
+archives and outputs are written one after another from where they are rather than copied into
+one, and a segment or an input stored as it is is written from the input, its archive's bytes
+the input's (decompressing, a stored segment's output is the archive's bytes, checked). 256 MB
+of random bytes on four CPUs: compressing, 268 MB of private memory instead of 778, in 7.8 s
+instead of 119; decompressing, 155 MB of memory in 0.9 s. A 60 MB file of text, random bytes
+and a photograph (8 of its 12 segments stored): 54,684,263 bytes instead of 54,689,688 in 6.2 s
+instead of 28.5, private memory 240 MB instead of 308; decompressing, 6.0 s instead of 8.7,
+217 MB instead of 321. `-y` and `t` still put the archive together in memory, and an input with
+long repeats (version 104) is still copied without them.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1631,7 +1662,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x7D 0x03                       magic, format version 125, level 3 (0x43 with -r;
+"PJPG" 0x7E 0x03                       magic, format version 126, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
@@ -1670,8 +1701,10 @@ range-coded:
                                          114),
                                        7 gaps: the next part's image has them (version 22),
                                        8 earlier: an earlier image kept for the next part
-                                         (version 110)
+                                         (version 110),
+                                       9 flat: 65536 bytes as they are (version 126)
     raw:        length - 1, bytes      up to 65536 bytes, byte model
+    flat:       bytes                  65536, each one of 256 equally likely
     JPEG:       length of the headers, the headers (byte model, by segment class
                 and (version 98) place;
                 standard Huffman and quantization tables (16-bit ones: version

@@ -477,6 +477,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // state, in a thread of its own beside the luma's and the first chroma's
 // (a third stream; that state's trials' choices a fifth list). Version 125
 // reads versions 100 to 124 too (JModel::cr_v125_).
+// 126: a raw part of 65536 bytes that look random (no value more frequent
+// than random bytes' give, pairs of bytes as many) as it is, each byte
+// one of 256 equally likely: kPartFlat (PjCoro::raw_part()). Version 126
+// reads versions 100 to 125 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -488,7 +492,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
 // 115, 116's 100 to 116, 117's 100 to 117, 118's 100 to 118, 119's 100 to
 // 119).
-const u8 kVersion = 125, kVersionMin = 100;
+const u8 kVersion = 126, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -2187,6 +2191,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   int nest_d;
   // statistics (-v)
   u64 st_jpeg, st_jpeg_bytes, st_raw_bytes, st_rejected, st_nested, st_cut, st_text, st_gaps, st_gap_bytes;
+  u64 st_flat;  // (version 126: of st_raw_bytes, those as they are)
+  u32 fl_c[256];  // (flat_ok()'s)
+  u64 fl_m[1024];
   size_t raw_at;  // (version 79, -r) RAW's bytes so far, written or read
   bool seg_icc;   // (-r) an APP2 segment's: it opens with the ICC signature (its bytes coded)
   // version 110 (ref_find()): compressing, the run's images an image after
@@ -2253,6 +2260,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     src_off = 0;
     in_eof = false;
     st_jpeg = st_jpeg_bytes = st_raw_bytes = st_rejected = st_nested = st_cut = st_text = st_gaps = st_gap_bytes = 0;
+    st_flat = 0;
     return 0;
   }
   void Quit() {
@@ -3261,11 +3269,50 @@ struct PjCoro : JModel<f_DEC, LV> {
 
   // --- the parts
   void raw_part(const u8* p, size_t n) {  // n 1..65536 (compressing)
+    // (version 126) a whole part of bytes that look random (flat_ok()) as
+    // they are, the byte model not told them: an xz or 7z archive's take
+    // 10 bytes more in 65536, not 3 less, and are coded 100 times faster
+    // (not with -r: RAW's bytes another compressor's)
+    if (n == 65536 && !args.raw && flat_ok(p)) {
+      this->ctl(kCtlPart, kPartFlat);
+      this->flat_bytes(p, nullptr, n);
+      if (!tx_in) crc = crcs.upd(crc, p, n);
+      st_raw_bytes += n, st_flat += n;
+      return;
+    }
     this->ctl(kCtlPart, kPartRaw);
     this->ctl(kCtlRawLen, (i64)n - 1);
     for (size_t i = 0; i < n; i++) rbyte(true, kSectRaw, 0, p[i]);
     if (!tx_in) crc = crcs.upd(crc, p, n);  // (a text's: its text's, tx_try())
     st_raw_bytes += n;
+  }
+
+  // (version 126) whether the 65536 bytes at p look random: their values'
+  // counts no further from even than random bytes' (the sum of their
+  // squared differences from 256 at most 116224, 8.8 standard deviations
+  // more than random bytes' mean: an order-0 entropy of 7.995 bits a byte
+  // or more), and the pairs of a byte and the one before as many as
+  // random bytes' (40000 or more of the 65536: 41427 expected, a few
+  // hundred where bytes repeat or count up). The byte model gains next to
+  // nothing on such bytes: those of xz, 7z and random bytes take 10 bytes
+  // more as they are, bzip2's 0.8 % and gzip's 0.1 % less by it, most
+  // parts of either not taken here
+  bool flat_ok(const u8* p) {
+    u32* c = fl_c;
+    memset(c, 0, sizeof fl_c);
+    for (size_t i = 0; i < 65536; i++) c[p[i]]++;
+    u64 s = 0;
+    for (int v = 0; v < 256; v++) s += (u64)(((i64)c[v] - 256) * ((i64)c[v] - 256));
+    if (s > 116224) return false;
+    u64* m = fl_m;
+    memset(m, 0, sizeof fl_m);
+    for (size_t i = 1; i < 65536; i++) {
+      const u32 k = (u32)p[i - 1] << 8 | p[i];
+      m[k >> 6] |= (u64)1 << (k & 63);
+    }
+    u32 nd = 0;
+    for (int k = 0; k < 1024; k++) nd += (u32)__builtin_popcountll(m[k]);
+    return nd >= 40000;
   }
 
   // --- text that encodes bytes (version 13): base64 (RFC 4648), its URL's
@@ -7274,7 +7321,12 @@ struct PjCoro : JModel<f_DEC, LV> {
   // decompressing: a part of kind (raw bytes or an image) into the output
   // (into sink inside a text); false if not a kind of those
   bool dec_part(int kind) {
-    if (kind == kPartRaw) {
+    if (kind == kPartFlat && arc_ver >= 126) {
+      rb.resize(65536);
+      this->flat_bytes(nullptr, rb.data(), 65536);
+      outn(rb.data(), 65536);
+      st_raw_bytes += 65536, st_flat += 65536;
+    } else if (kind == kPartRaw) {
       size_t len = (size_t)this->ctl(kCtlRawLen, 0) + 1;
       if (len > 65536) err_raise("corrupt stream: a raw part of %zu bytes", len);
       rb.resize(len);

@@ -104,8 +104,9 @@ enum {
 };
 // part kinds
 // (kPartGaps, version 22: the JPEG part after it has gaps; kPartRef, version 110: the JPEG part
-// after it takes an earlier image of the output as the kept part, PjCoro::ref_find())
-enum { kPartEnd, kPartRaw, kPartJpeg, kPartJpegCut, kPartJpegKept, kPartJpegKeptS, kPartText, kPartGaps, kPartRef };
+// after it takes an earlier image of the output as the kept part, PjCoro::ref_find(); kPartFlat,
+// version 126: 65536 bytes as they are, PjCoro::raw_part())
+enum { kPartEnd, kPartRaw, kPartJpeg, kPartJpegCut, kPartJpegKept, kPartJpegKeptS, kPartText, kPartGaps, kPartRef, kPartFlat };
 // the byte classes of bin (sect): raw bytes, APPn and COM, DQT, DHT, the
 // other segments, scan tails
 enum { kSectRaw, kSectApp, kSectDqt, kSectDht, kSectHdr, kSectTail };
@@ -505,6 +506,16 @@ struct Model : tc_rc<f_DEC> {
     stage(STG_CTL);
     if (ENC && this->tc_verbose) this->tc_bits[STG_CTL] += 8 << 16;
     return this->rc_Byte(b);
+  }
+  // (version 126) n bytes as they are (a kPartFlat part's): the n at p
+  // coded, or decoded into q
+  void flat_bytes(const u8* p, u8* q, size_t n) {
+    stage(STG_BIN);
+    if (ENC && this->tc_verbose) this->tc_bits[STG_BIN] += (u64)n << 19;
+    if (ENC)
+      for (size_t i = 0; i < n; i++) this->rc_Byte(p[i]);
+    else
+      for (size_t i = 0; i < n; i++) q[i] = (u8)this->rc_Byte(0);
   }
 
   // --- bytes (bin): sect the class, pos the place in the segment
