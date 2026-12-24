@@ -6332,7 +6332,7 @@ struct JModel : Model<f_DEC, LV> {
   // (version 120) the pixels (64, 1/8 units, the DC's in, +-32767) of
   // the block whose coefficients are at b, of plane P: those P keeps in
   // place s of its rows (-1 none) if they are b's, else made into o
-  static const i16* dp_px(const JPlane& P, const short* b, sz s, i16* o) {
+  static const i16* dp_px(const JPlane& P, const short* b, int s, i16* o) {
     if (s >= 0 && P.dpt[s] == b) return P.dpx[s];
     i32 px[64];
     j_idct(b, P.q, px);

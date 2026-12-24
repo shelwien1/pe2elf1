@@ -331,6 +331,14 @@ struct Pool {
   bool scan;
   const PjRef* ext;
   Gate* g;
+  // (with g) the jobs' threads that may work at once (cap) and those that
+  // do (act, under g's lock): one waiting in seg_read() leaves its place to
+  // a thread made for the next job not begun (ex, nex of them, live of those
+  // not done: (cap + 1) / 2 at most at once, for the memory each job holds),
+  // and a thread takes no further job while more than cap work
+  static constexpr int kEx = 64;
+  int cap, act, nex, live;
+  Thread ex[kEx];
   // bytes that outlast the run (Tail::kept()): a segment stored,
   // compressing, or a stored segment's output, decompressing, left there,
   // not copied
@@ -429,7 +437,14 @@ struct Pool {
       const u64 off = at - j.base;
       const size_t k = (size_t)Min<u64>(n, j.want - off);
       pl.g->lock();
-      while (j.prog < off + k && !j.done) pl.g->sleep();
+      if (j.prog < off + k && !j.done) {
+        pl.act--;
+        if (pl.act < pl.cap && pl.live < (pl.cap + 1) / 2 && pl.nex < kEx && __atomic_load_n(&pl.next, __ATOMIC_RELAXED) < pl.njobs &&
+            pl.ex[pl.nex].start(ex_thread, &pl, kStack, false))
+          pl.nex++, pl.live++, pl.act++;
+        while (j.prog < off + k && !j.done) pl.g->sleep();
+        pl.act++;
+      }
       if (j.prog >= off + k)
         memcpy(to, j.out.p + off, k);
       else
@@ -441,16 +456,31 @@ struct Pool {
   }
   void work() {
     for (;;) {
+      if (g) {
+        g->lock();
+        const bool over = act > cap;
+        if (over) act--;
+        g->unlock();
+        if (over) return;
+      }
       const size_t i = __atomic_fetch_add(&next, (size_t)1, __ATOMIC_RELAXED);
-      if (i >= njobs) return;
+      if (i >= njobs) break;
       job(jobs[i], shared);
     }
+    if (g) g->lock(), act--, g->unlock();
+  }
+  static constexpr size_t kStack = (size_t)8 << 20;  // (as the main thread's: Makefile)
+  static void* pool_thread(void* a) {
+    ((Pool*)a)->work();
+    return nullptr;
+  }
+  static void* ex_thread(void* a) {
+    Pool& pl = *(Pool*)a;
+    pl.work();
+    pl.g->lock(), pl.live--, pl.g->unlock();
+    return nullptr;
   }
 };
-static void* pool_thread(void* a) {
-  ((Pool*)a)->work();
-  return nullptr;
-}
 // the jobs that ran short of memory beside others, again, one at a time
 static void pool_again(Pool& pl) {
   for (size_t i = 0; i < pl.njobs; i++)
@@ -464,16 +494,26 @@ static void pool_again(Pool& pl) {
 // its share to the others, and those that ran short of memory beside
 // others are done again alone (pool_again())
 static void pool_run(Pool& pl, int nthr) {
-  const size_t kStack = (size_t)8 << 20;  // (as the main thread's: Makefile)
   const int nt = (int)Min((size_t)Max(nthr, 1), pl.njobs) - 1;
   pl.next = 0, pl.shared = nt > 0;
   for (size_t i = 0; i < pl.njobs; i++) pl.jobs[i].again = false;
   Thread t[64];  // (thr.inc)
+  pl.cap = pl.act = Min(nt, 64) + 1, pl.nex = pl.live = 0;
   int k = 0;
   for (; k < Min(nt, 64); k++)
-    if (!t[k].start(pool_thread, &pl, kStack)) break;
+    if (!t[k].start(Pool::pool_thread, &pl, Pool::kStack)) break;
+  if (pl.g) pl.g->lock(), pl.act -= Min(nt, 64) - k, pl.cap = pl.act, pl.g->unlock();
   pl.work();
   for (int i = 0; i < k; i++) t[i].join();
+  // (those made for jobs after one that waited: those may make more, each
+  // after the ones before it)
+  for (int i = 0;; i++) {
+    if (pl.g) pl.g->lock();
+    const int n = pl.nex;
+    if (pl.g) pl.g->unlock();
+    if (i >= n) break;
+    pl.ex[i].join();
+  }
   pool_again(pl);
 }
 

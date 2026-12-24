@@ -1394,8 +1394,13 @@ one is left (since the release after
 version 105; before, each segment's thread started its image's chroma thread too, up to 2N);
 where none is left, the thread that would start one does its work itself (`-t 1` codes a colour
 image's chroma after its luma). The archive is the same whatever N is, since its cuts are the
-input's alone. Each thread takes the memory a run on its segment does (about 100 to 300 MB for
-a segment of photographs); a segment that runs short of memory beside the others (gigapixel
+input's alone. Decompressing, a segment's thread that waits for an image of the segments before
+it (version 111) leaves its place to a thread made for the next segment not yet begun, (N + 1) / 2
+such threads at most beside the N, and once the wait ends, the first of them to finish its
+segment with more than N at work ends (since the release after version 126: 1,259 JPEGs of the
+test sets, 248 MB in 15 segments, on four CPUs 2.97 of them busy instead of 2.65, about 11 %
+less time, the most memory 1,230 to 1,384 MB instead of 1,185). Each thread takes the memory a
+run on its segment does (about 100 to 300 MB for a segment of photographs); a segment that runs short of memory beside the others (gigapixel
 images, a 32-bit build's address space) is done again alone once they are done, so the archive
 stays the same; a segment whose coding fails anyway (an internal check that fails, memory) is
 stored as it is, with a note, rather than the whole input lost (but with `-r`). `-s` makes one

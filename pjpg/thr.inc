@@ -22,13 +22,15 @@ static void thr_give() { __atomic_fetch_add(&thr_free, 1, __ATOMIC_ACQ_REL); }
 
 // a thread running fn(arg), joined by join(), if one of thr_free's is left
 // (false from start(): none, or none could be made, and the caller does
-// the work itself)
+// the work itself); with own false, one made beside them (one waiting in
+// pjpg.cpp's Pool::seg_read() leaves its place to it)
 struct Thread {
   void* (*fn)(void*);
   void* arg;
+  bool own;
   static void run(Thread* t) {
     t->fn(t->arg);
-    thr_give();
+    if (t->own) thr_give();
   }
 #ifdef _WIN32
   HANDLE h;
@@ -36,11 +38,11 @@ struct Thread {
     run((Thread*)a);
     return 0;
   }
-  bool start(void* (*f)(void*), void* a, size_t stack) {
-    if (!thr_take()) return false;
-    fn = f, arg = a;
+  bool start(void* (*f)(void*), void* a, size_t stack, bool take = true) {
+    if (take && !thr_take()) return false;
+    fn = f, arg = a, own = take;
     h = CreateThread(nullptr, stack, tramp, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    if (!h) thr_give();
+    if (!h && take) thr_give();
     return h != nullptr;
   }
   void join() { WaitForSingleObject(h, INFINITE), CloseHandle(h); }
@@ -50,15 +52,15 @@ struct Thread {
     run((Thread*)a);
     return nullptr;
   }
-  bool start(void* (*f)(void*), void* a, size_t stack) {
-    if (!thr_take()) return false;
-    fn = f, arg = a;
+  bool start(void* (*f)(void*), void* a, size_t stack, bool take = true) {
+    if (take && !thr_take()) return false;
+    fn = f, arg = a, own = take;
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, stack);
     const bool ok = !pthread_create(&t, &at, tramp, this);
     pthread_attr_destroy(&at);
-    if (!ok) thr_give();
+    if (!ok && take) thr_give();
     return ok;
   }
   void join() { pthread_join(t, nullptr); }
