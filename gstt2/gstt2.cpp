@@ -9,10 +9,10 @@
 #include "tabs.inc"
 #include "net.inc"
 #include "bank.inc"
+#include "ocl.inc"
 #include "train.inc"
 #include "seg.inc"
 #include "x86.inc"
-#include "ocl.inc"
 #include "net_cl.inc"
 
 enum { MODE_RAW = 0, MODE_BANK = 1, MODE_X86 = 16 };
@@ -276,6 +276,7 @@ static bool EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
     const double est = T.Train();
     g_st.train_s += T.train_s;
     g_st.windows += long(no.epochs)*T.nw*T.ng;
+    if( T.on_device ) g_st.dev_windows += long(no.epochs)*T.nw*T.ng;
     if( O.verbose ) fprintf(stderr, "  network trained in %.1fs: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.mbytes, T.dbytes);
     if( O.net==1 || est<bank_est ) {
       NetInt I;

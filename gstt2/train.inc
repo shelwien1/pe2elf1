@@ -53,6 +53,9 @@ struct NetOpt {
   qword seed = 1;
 };
 
+struct NetTrainer;
+static bool NetClTrain(NetTrainer& T);     // net_cl.inc: the training loop on the device
+
 // tensors that share one step and one code-length model: a gate's three
 // parts, a matrix and its bias
 static const int kStepGrp[][4] = {{NT_E, -1}, {NT_ZX, NT_ZH, NT_ZB, -1}, {NT_RX, NT_RH, NT_RB, -1},
@@ -79,6 +82,7 @@ struct NetTrainer {
   float alpha = 0, lamt = 0;
   Pool& pool;
   double train_s = 0, mbytes = 0, dbytes = 0;
+  bool on_device = false;                     // the last Train ran on the OpenCL device
 
   struct Grp {                                // a group's activations over a window
     std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, hs;
@@ -430,23 +434,33 @@ struct NetTrainer {
     return s/8;
   }
 
-  // trains; returns the estimated segment cost in bytes (model + data)
-  double Train() {
-    const double t0 = wall();
+  // the schedule at fraction fr of training: the bank's fade-in, the size
+  // penalty (the quantizer is started by the caller)
+  void Schedule(double fr) {
+    alpha = fr<o.x0 ? 0.f : float(std::min(1.0, (fr-o.x0)/std::max(1e-9, double(o.xa-o.x0))));
+    lamt = !qon ? 0.f : float(o.lam*std::min(1.0, std::max(0.0, (fr-o.r0)/std::max(1e-9, double(o.r1-o.r0)))));
+  }
+  static float LrScale(long it, double fr) { return it<200 ? float(it+1)/200 : 0.5f*(1+cosf(3.14159265f*float(fr)))+0.01f; }
+  void ReportEpoch(int E, double loss, double t0) {
+    if( o.verbose>1 && (E%std::max(1, o.epochs/10)==0 || E==o.epochs-1) )
+      fprintf(stderr, "    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, loss, qon ? Model() : 0.0, wall()-t0);
+  }
+
+  // the training loop on the host: a team of threads, one lane group each
+  // at a time, meeting at spin barriers
+  void HostTrain(double t0) {
     const long tot = long(o.epochs)*nw;
     long it = 0;
     const int nt = std::min(pool.n_threads, ng);
     SpinBarrier bar(nt);
     std::atomic<int> cg(0), ck(0);
-    double ep_loss = 0;
     pool.Run(nt, [&](int j, int) {
       for( int E = 0; E<o.epochs; E++ ) {
         for( int w = 0; w<nw; w++ ) {
           if( j==0 ) {
             const double fr = double(it)/tot;
-            alpha = fr<o.x0 ? 0.f : float(std::min(1.0, (fr-o.x0)/std::max(1e-9, double(o.xa-o.x0))));
             if( !qon && fr>=o.qf ) StartQuant();
-            lamt = !qon ? 0.f : float(o.lam*std::min(1.0, std::max(0.0, (fr-o.r0)/std::max(1e-9, double(o.r1-o.r0)))));
+            Schedule(fr);
             Quantize();
             cg = 0; ck = 0;
           }
@@ -454,7 +468,7 @@ struct NetTrainer {
           for( int gi; (gi = cg.fetch_add(1))<ng; ) Window(gi, w, true);
           bar.Wait();
           const double fr = double(it)/tot;
-          const float lrs = it<200 ? float(it+1)/200 : 0.5f*(1+cosf(3.14159265f*float(fr)))+0.01f;
+          const float lrs = LrScale(it, fr);
           for( int k; (k = ck.fetch_add(1))<NT_GRPS; ) {
             Update(k, it, o.lr*lrs);
             if( o.ema>0 && fr>0.8 )
@@ -470,12 +484,17 @@ struct NetTrainer {
         if( j==0 ) {
           double s = 0;
           for( auto& g : G ) { s += g.loss; g.loss = 0; }
-          ep_loss = s/8;
-          if( o.verbose>1 && (E%std::max(1, o.epochs/10)==0 || E==o.epochs-1) )
-            fprintf(stderr, "    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, ep_loss, qon ? Model() : 0.0, wall()-t0);
+          ReportEpoch(E, s/8, t0);
         }
       }
     });
+  }
+
+  // trains; returns the estimated segment cost in bytes (model + data)
+  double Train() {
+    const double t0 = wall();
+    on_device = Ocl() && NetClTrain(*this);
+    if( !on_device ) HostTrain(t0);
     double a = Eval(), m = Model();
     if( o.ema>0 && !P[0].avg.empty() ) {
       for( auto& t : P ) std::swap(t.w, t.avg);
