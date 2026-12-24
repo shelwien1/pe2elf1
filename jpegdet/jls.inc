@@ -353,6 +353,7 @@ uint jl_scan( void ) {
   for( i=0; i<ns; i++ ) { L[i][0] = buf+(2*i)*W+1; L[i][1] = buf+(2*i+1)*W+1; }
 
   jl_init();
+  CF( cf_scan(); )
   ok = 1;
   for( y=0; uint(y)<image_height; y++ ) {
     // T.87 D.2.4: an MCU is a line, so an interval is that many of them, and
@@ -374,6 +375,7 @@ uint jl_scan( void ) {
       }
     }
     if( jl_bad ) { ok=0; break; }
+    CF( for( i=0; i<ns; i++ ) cf_line( i, uint(y), cur[i], uint(X) ); )
     e_mcus++; e_blocks += uint(X)*ns;
   }
   free( buf );

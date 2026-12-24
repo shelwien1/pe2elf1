@@ -180,6 +180,7 @@ struct pjpg : Coroutine, pjpg0 {
     bzero( ac_huff_tbl_ptrs );
     bzero( dtbl_ok[0] ); bzero( dtbl_ok[1] );
     nz_free();
+    CF( cf_reset(); )
   }
 
   void do_process( void ) {

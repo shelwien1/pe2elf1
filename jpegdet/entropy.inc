@@ -22,7 +22,19 @@
 //
 // Lossless scans, alternate restart intervals, the standard Huffman tables and
 // JPEG-LS (jls.inc) follow pjpg's version of this file.
+//
+// A frontend that does want the values defines PJPG_COEFS, and coefs.inc gets
+// them.  For any other the CF()s are nothing at all.
 //=============================================================================
+
+#ifdef PJPG_COEFS
+  #define CF(...)  __VA_ARGS__
+  #define CFV(x)   (cf_v = int(x))
+  #include "coefs.inc"
+#else
+  #define CF(...)
+  #define CFV(x)   (x)
+#endif
 
 enum { HUFF_LOOKAHEAD = 8 };
 
@@ -280,14 +292,16 @@ uint dec_mcu_seq( void ) {
   int  s,k,r;
   for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
     uint ci = uint(MCU_membership[blkn]);
+    CF( cf_block( blkn ); )
     s = huff_decode( *dc_cur[blkn] );
     if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
     s += last_dc_val[ci];
     last_dc_val[ci] = s;
+    CF( cf_add( 0, s ); )
     for( k=1; k<64; k++ ) {
       s = huff_decode( *ac_cur[blkn] );
       r = s>>4; s &= 15;
-      if( s ) { k += r; (void)get_bits(s); if( k>63 ) e_badcode = 1; }
+      if( s ) { k += r; (void)CFV(get_bits(s)); if( k>63 ) e_badcode = 1; CF( cf_add( k, HUFF_EXTEND(cf_v,s) ); ) }
       else { if( r!=15 ) break; k += 15; }
     }
     e_blocks++;
@@ -304,7 +318,9 @@ uint dec_mcu_ll( void ) {
   int  s;
   for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
     s = huff_decode( *dc_cur[blkn] );
-    if( s && (s<16) ) (void)get_bits(s);
+    CF( cf_v = 32768; )
+    if( s && (s<16) ) (void)CFV(get_bits(s));
+    CF( cf_diff( blkn, s==0 ? 0 : s<16 ? HUFF_EXTEND(cf_v,s) : cf_v ); )
     e_blocks++;
   }
   return 1;
@@ -316,10 +332,12 @@ uint dec_mcu_dc_first( void ) {
   int  s,r;
   for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
     uint ci = uint(MCU_membership[blkn]);
+    CF( cf_block( blkn ); )
     s = huff_decode( *dc_cur[blkn] );
     if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
     s += last_dc_val[ci];
     last_dc_val[ci] = s;
+    CF( cf_add( 0, s*(1<<Al) ); )
     e_blocks++;
   }
   return 1;
@@ -328,7 +346,7 @@ uint dec_mcu_dc_first( void ) {
 // libjpeg's decode_mcu_DC_refine: one bit per block, unconditionally
 uint dec_mcu_dc_refine( void ) {
   uint blkn;
-  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) { (void)get_bits(1); e_blocks++; }
+  for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) { (void)CFV(get_bits(1)); CF( cf_block( blkn ); cf_add( 0, cf_v<<Al ); ) e_blocks++; }
   return 1;
 }
 
@@ -337,13 +355,15 @@ uint dec_mcu_ac_first( void ) {
   int s,k,r;
   if( EOBRUN>0 ) { EOBRUN--; e_blocks++; return 1; }
   nz_load();
+  CF( cf_block( 0 ); )
   for( k=int(Ss); k<=int(Se); k++ ) {
     s = huff_decode( *ac_cur[0] );
     r = s>>4; s &= 15;
     if( s ) {
       k += r;
-      (void)get_bits(s);
+      (void)CFV(get_bits(s));
       if( k>int(Se) ) e_badcode = 1;
+      CF( cf_new( k, HUFF_EXTEND(cf_v,s)*(1<<Al) ); )
       if( (k>=0) && (k<64) ) nz_cur |= qword(1)<<k;   // now nonzero
     } else {
       if( r==15 ) { k += 15; }
@@ -364,14 +384,17 @@ uint dec_mcu_ac_first( void ) {
 // coefficients are already nonzero, which is exactly what nz_cur holds.
 uint dec_mcu_ac_refine( void ) {
   int s,k,r;
+  CF( int neg = 0; )
   nz_load();
+  CF( cf_block( 0 ); )
   k = int(Ss);
   if( EOBRUN==0 ) {
     for( ; k<=int(Se); k++ ) {
       s = huff_decode( *ac_cur[0] );
       r = s>>4; s &= 15;
       if( s ) {
-        (void)get_bits(1);              // sign of the newly nonzero coefficient
+        (void)CFV(get_bits(1));         // sign of the newly nonzero coefficient
+        CF( neg = !cf_v; )
         s = 1;
       } else {
         if( r!=15 ) {
@@ -384,7 +407,8 @@ uint dec_mcu_ac_refine( void ) {
       // bit) and r still-zero ones
       while( k<=int(Se) ) {
         if( (nz_cur>>k) & 1 ) {
-          (void)get_bits(1);            // correction bit
+          (void)CFV(get_bits(1));       // correction bit
+          CF( if( cf_v ) cf_more( k ); )
         } else {
           if( r==0 ) break;
           r--;
@@ -395,10 +419,11 @@ uint dec_mcu_ac_refine( void ) {
       // are 63; under this relabelling that is coefficient 63.
       if( s && (k>int(Se)) ) e_badcode = 1;
       if( s ) nz_cur |= qword(1) << ((k>=0 && k<64) ? k : 63);
+      CF( if( s && (k<=int(Se)) ) cf_new( k, neg ? -(1<<Al) : 1<<Al ); )
     }
   }
   if( EOBRUN>0 ) {
-    for( ; k<=int(Se); k++ ) if( (nz_cur>>k)&1 ) (void)get_bits(1);
+    for( ; k<=int(Se); k++ ) if( (nz_cur>>k)&1 ) { (void)CFV(get_bits(1)); CF( if( cf_v ) cf_more( k ); ) }
     EOBRUN--;
   }
   nz_store();
@@ -642,6 +667,7 @@ uint ar_decode_ac_val( uint tbl, byte* st, int k ) {
   st += 14;
   while( m >>= 1 ) if( arith_decode(st) ) v |= m;
   (void)v; (void)sign;
+  CF( cf_v = sign ? -(v+1) : v+1; )
   return 1;
 }
 
@@ -652,6 +678,7 @@ uint ar_mcu_seq( void ) {
     ci = uint(MCU_membership[blkn]);
     tbl = uint(comp_info[cs_cmp[ci]].dc_tbl_no) & 15;
     if( !ar_decode_dc(ci,tbl) ) return 1;
+    CF( cf_block( blkn ); cf_add( 0, ar_last_dc[ci] ); )
     tbl = uint(comp_info[cs_cmp[ci]].ac_tbl_no) & 15;
     for( k=1; k<64; k++ ) {
       st = ar_ac_stats[tbl] + 3*(k-1);
@@ -661,6 +688,7 @@ uint ar_mcu_seq( void ) {
         if( k>=64 ) { ar_dead=1; return 1; }
       }
       if( !ar_decode_ac_val(tbl,st,k) ) return 1;
+      CF( cf_add( k, cf_v ); )
     }
     e_blocks++;
   }
@@ -674,6 +702,7 @@ uint ar_mcu_dc_first( void ) {
     ci = uint(MCU_membership[blkn]);
     tbl = uint(comp_info[cs_cmp[ci]].dc_tbl_no) & 15;
     if( !ar_decode_dc(ci,tbl) ) return 1;
+    CF( cf_block( blkn ); cf_add( 0, ar_last_dc[ci]*(1<<Al) ); )
     e_blocks++;
   }
   return 1;
@@ -683,7 +712,8 @@ uint ar_mcu_dc_refine( void ) {
   uint blkn; byte st[4];
   for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
     st[0] = 0;
-    (void)arith_decode( st );
+    (void)CFV(arith_decode( st ));
+    CF( cf_block( blkn ); cf_add( 0, cf_v<<Al ); )
     e_blocks++;
   }
   return 1;
@@ -694,6 +724,7 @@ uint ar_mcu_ac_first( void ) {
   if( ar_dead ) { e_blocks++; return 1; }
   tbl = uint(comp_info[cs_cmp[0]].ac_tbl_no) & 15;
   nz_load();
+  CF( cf_block( 0 ); )
   for( k=int(Ss); k<=int(Se); k++ ) {
     st = ar_ac_stats[tbl] + 3*(k-1);
     if( arith_decode(st) ) break;
@@ -703,6 +734,7 @@ uint ar_mcu_ac_first( void ) {
     }
     if( !ar_decode_ac_val(tbl,st,k) ) { nz_store(); e_blocks++; return 1; }
     if( (k>=0) && (k<64) ) nz_cur |= qword(1)<<k;
+    CF( cf_new( k, cf_v*(1<<Al) ); )
   }
   nz_store(); e_blocks++;
   return 1;
@@ -713,6 +745,7 @@ uint ar_mcu_ac_refine( void ) {
   if( ar_dead ) { e_blocks++; return 1; }
   tbl = uint(comp_info[cs_cmp[0]].ac_tbl_no) & 15;
   nz_load();
+  CF( cf_block( 0 ); )
   // libjpeg scans down for the highest nonzero coefficient; the bitmap has it
   for( kex=int(Se)+1; kex>1; kex-- ) if( (nz_cur>>(kex-1)) & 1 ) break;
   for( k=int(Ss); k<=int(Se); k++ ) {
@@ -720,12 +753,14 @@ uint ar_mcu_ac_refine( void ) {
     if( k>=kex ) if( arith_decode(st) ) break;
     while(1) {
       if( (nz_cur>>k) & 1 ) {
-        (void)arith_decode( st+2 );          // correction bit
+        (void)CFV(arith_decode( st+2 ));     // correction bit
+        CF( if( cf_v ) cf_more( k ); )
         break;
       }
       if( arith_decode(st+1) ) {
         ar_ac_stats[tbl][245] = 0;
-        (void)arith_decode( ar_ac_stats[tbl] + 245 );   // sign
+        (void)CFV(arith_decode( ar_ac_stats[tbl] + 245 ));   // sign
+        CF( cf_new( k, cf_v ? -(1<<Al) : 1<<Al ); )
         nz_cur |= qword(1)<<k;                          // newly nonzero
         break;
       }
@@ -1044,6 +1079,7 @@ uint decode_scan( void ) {
     if( !nz_alloc() ) pjpg_warn( "image too large for the coefficient map, refinement scans will be approximate" );
   }
   nz_ci = cs_cmp[0];
+  CF( cf_scan(); )
 
   for( row=0; row<MCU_rows_in_scan; row++ ) {
     for( col=0; col<MCUs_per_row; col++ ) {
@@ -1057,10 +1093,12 @@ uint decode_scan( void ) {
             goto done;
           }
         }
+        CF( if( restarts_to_go==restart_interval ) cf_row0 = row; )
         restarts_to_go--;
       }
 
       nz_pos = row*MCUs_per_row + col;    // only meaningful when non-interleaved
+      CF( cf_mcu( row, col ); )
 
       if( sof_lossless ) {
         mcu_ok = dec_mcu_ll();
