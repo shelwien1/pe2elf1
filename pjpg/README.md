@@ -941,9 +941,34 @@ time instead of 6.0 (of about 71 ms), and compresses in 7.5 ms of it instead of 
 image's peak memory is about 1.7 MB lower. The archives: the 478 files of the round-trip sets
 134,135,060 bytes instead of 134,135,149 (88 larger, by 12 at most, 58 smaller, by 26 at
 most), the 615 small files 3,866,856 instead of 3,866,748 (116 larger, by 7 at most), the 82
-photographs of the tuning and test sets 15 bytes larger, the 97 high-quality and web files
-43. Version 119 reads versions 100 to 118 too, as they were made; version 118's refuses
+photographs of the tuning and test sets 15 bytes larger, the 97 high-quality and web files 43
+larger. Version 119 reads versions 100 to 118 too, as they were made; version 118's refuses
 version 119's.
+
+Version 120 gives the least-squares fits a directional prediction of each block from its
+neighbours' pixels. Where the blocks above, to the left and above-left are there, the
+structure tensor of the Sobel gradients of their pixels (the three rows above the row next to
+the block, the three columns left of the column next to it) gives the orientation of the
+edges they show; the row above the block and the column to its left are carried along that
+orientation into the block (49 angles, 0 to 135 degrees in steps of 2.8125: from the left,
+straight down, from above-right; each pixel between two of the row or the column by a weight
+in 256ths, tables from `tools/gentab.cpp`; a flat area straight down), and the result's coefficients are an input of each interior and edge
+fit, beside them the same scaled by the orientation's coherence squared (how clear an edge
+the neighbours show: the fit weighs the prediction by it), and the DC fit takes its DC; all
+in integers. The fits' trained start has the new inputs' weights (`./mk.sh fprior`, four
+rounds over the 63 training photographs). The 27 tuning photographs take 2,121,559 bytes
+instead of 2,132,949 (-0.53 %), the 19 validation ones 610,692 instead of 614,004 (-0.54 %),
+komla-jpeg's 36 test images 2,153,816 instead of 2,162,882 (-0.42 %): the prediction alone
+-0.41, -0.40 and -0.29 %, its scaled copy -0.10, -0.09 and -0.10 %, the DC -0.01, -0.01 and
+-0.02 %, the trained start the rest. The 478 files of the round-trip sets take 133,917,924 bytes
+instead of 134,135,060 (-0.16 %; 11 larger, by 199 at most, the most two Motion JPEG files and
+two large high-quality photographs; 293 smaller), the 615 small files 3,850,019 instead of
+3,866,856 (-0.44 %; 46 larger, by 47 at most). It costs about 5 % more instructions to
+compress and to decompress (the prediction, 2 % of the time, and the fits' two more inputs):
+`main.jpg` (`-t 1`) compresses in 3.06 s of CPU time instead of 2.93 and decompresses in 3.21
+instead of 3.03.
+Each plane keeps two rows of its blocks' pixels for it, 136 bytes a block. Version 120 reads
+versions 100 to 119 too, as they were made; version 119's refuses version 120's.
 
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
@@ -1179,6 +1204,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh prior [+]ROUNDS FILE...` | rewrite `prior.inc`, the model's trained start (its mixers' and fits' weights, the value families' APMs' rows), from the files (`IDX/prior.py`; with `+`, learning on from `prior.inc` as it is; changes every archive: a new archive version) |
 | `./mk.sh lsprior ROUNDS FILE...` | after them, train apart the lossless family's mixers (`IDX/prior.py --ls`), from lossless images (version 108's: `./mk.sh lsprior 8` on the 14 of `test/mkll.py`) |
 | `./mk.sh kprior ROUNDS FILE...` | after it, train apart the value families' mixer rows of a plane that takes a kept image's blocks as context (`IDX/prior.py --kept`), from files that take kept images (version 78's: `./mk.sh kprior 16` on 14 such files, from version 74's table) |
+| `./mk.sh fprior ROUNDS FILE...` | rewrite the fits' trained start alone (`prior.inc`'s `jp_fits120`, the means over the files of the fits' weights after each), each round from the one before (the first from `jp_fits` with the new inputs' weights 0) (version 120's: `./mk.sh fprior 4` on the 63 photographs of `./mk.sh prior`) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -1492,7 +1518,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x76 0x03                       magic, format version 119, level 3 (0x43 with -r;
+"PJPG" 0x78 0x03                       magic, format version 120, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
@@ -1819,11 +1845,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x76 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x78 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x76 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x78 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1840,7 +1866,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x76 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x78 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1852,7 +1878,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x76 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x78 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1870,7 +1896,7 @@ range-coded:
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x76 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x78 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -1899,7 +1925,7 @@ range-coded:
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x76 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x78 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in

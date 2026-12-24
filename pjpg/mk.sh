@@ -36,6 +36,12 @@
 #                             that take kept images (IDX/prior.py --kept: those
 #                             rows of prior.inc that moved, their means; a table
 #                             of before version 78 first given its rows of tm 1)
+#      ./mk.sh fprior ROUNDS FILE...
+#                             (version 120) the fits' start alone, jp_fits120
+#                             of prior.inc: as prior, each round from the one
+#                             before's (the first from jp_fits with the
+#                             directional prediction's weights 0), the rest of
+#                             prior.inc as it is (IDX/prior.py --fits)
 #      ./mk.sh lsprior ROUNDS FILE...
 #                             after them, the lossless family's (ls) mixers
 #                             trained alone, in ROUNDS rounds, each from
@@ -254,6 +260,29 @@ case "${1:-}" in
       r=$((r + 1))
     done
     ;;
+  fprior)
+    rounds=${2:-}
+    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh fprior ROUNDS FILE..." >&2; exit 2 ;; esac
+    shift 2
+    [ $# -gt 0 ] || { echo "usage: ./mk.sh fprior ROUNDS FILE..." >&2; exit 2; }
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"; cleanup' EXIT
+    grep -q 'jp_fits120\[' prior.inc || python3 IDX/prior.py --fits prior.inc
+    r=1
+    while [ $r -le "$rounds" ]; do
+      build "$tmp/pjpg" -DPJ_PRIOR_DUMP
+      rm -f "$tmp"/d*.txt
+      n=0
+      for s in "$@"; do
+        case $s in /*) ;; *) s=$orig/$s ;; esac
+        PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c -t 1 "$s" "$tmp/c" 2>/dev/null || true
+        n=$((n + 1))
+      done
+      python3 IDX/prior.py --fits prior.inc "$tmp"/d*.txt
+      echo "mk.sh: prior.inc's jp_fits120, round $r of $rounds"
+      r=$((r + 1))
+    done
+    ;;
   lsprior)
     rounds=${2:-}
     case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh lsprior ROUNDS FILE..." >&2; exit 2 ;; esac
@@ -301,7 +330,7 @@ case "${1:-}" in
     build ./pjpg-ref -DPJ_REF_FLOAT
     ;;
   *)
-    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
+    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | fprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
     exit 2
     ;;
 esac

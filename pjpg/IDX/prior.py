@@ -79,11 +79,15 @@ def main():
     args = sys.argv[1:]
     kept = bool(args) and args[0] == "--kept"
     lsm = bool(args) and args[0] == "--ls"
-    if kept or lsm:
+    fit = bool(args) and args[0] == "--fits"
+    if kept or lsm or fit:
         args = args[1:]
-    if len(args) < (1 if kept else 2):
-        sys.exit("usage: prior.py OUT DUMP... | prior.py --kept OUT [DUMP...] | prior.py --ls OUT DUMP...")
+    if len(args) < (1 if kept or fit else 2):
+        sys.exit("usage: prior.py OUT DUMP... | prior.py --kept OUT [DUMP...] | prior.py --ls OUT DUMP... | "
+                 "prior.py --fits OUT [DUMP...]")
     outfn, dumps = args[0], args[1:]
+    if fit:
+        return fits_main(outfn, dumps)
     here = os.path.dirname(os.path.abspath(__file__))
     fv = open(os.path.join(here, "..", "famvars.inc")).read()
     fams = re.search(r"#define PJ_FAMS\(X\) (.*)", fv).group(1)
@@ -165,6 +169,7 @@ def main():
     out.append("//     + hs) of 4 (tc_fam::prime())")
     out.append("//   jp_fits: each fit (ls, els, dls in order) as its inputs n and n weights,")
     out.append("//     Q16 (JModel::fits_prime())")
+    out.append(FITS_HEAD.rstrip("\n"))
     out.append("//   ja_FAM, a value family's of the main set (version 92): its three APMs,")
     out.append("//     every row of 33 points (a0's and a1's contexts' 16 rows, the third's")
     out.append("//     32 x 16, by context; jv_fam::prime_apm())")
@@ -274,15 +279,13 @@ def main():
 
     if lsm:
         return ls_main(outfn, out, vll, len(dumps))
-    fits = sorted(k for k in acc if k[0] == "f")
-    vals = []
-    for s in range(3):
-        ks = [k for k in fits if k[1] == s]
-        if [k[2] for k in ks] != list(range(len(ks))) or not ks:
-            sys.exit("prior.py: the fits of set %d are not each there once" % s)
-        for k in ks:
-            vals += [k[3]] + mean(k)
-    table(pre + "fits", vals)
+    # (version 120: the dumps' fits are version 120's, jp_fits120; jp_fits,
+    # older archives', as it was)
+    m = re.search(FITS_PAT % "jp_fits", open(outfn).read(), re.S)
+    if not m:
+        sys.exit("prior.py: %s has no jp_fits" % outfn)
+    out.append(m.group(0))
+    table(pre + "fits120", fits_vals(acc, mean))
 
     open(outfn, "w", newline="\n").write("\n".join(out) + "\n")
     print("prior.py: %s from %d dumps" % (outfn, len(dumps)))
@@ -310,6 +313,79 @@ def ls_main(outfn, out, vll, ndumps):
     src = src[:a] + LS_HEAD % ndumps + src[a:]
     open(outfn, "w", newline="\n").write(src)
     print("prior.py: %s's tables of %s from %d dumps" % (outfn, " ".join(vll), ndumps))
+
+FITS_HEAD = ("//   (version 120) jp_fits120: the same with each ls and els fit's inputs of\n"
+             "//     the directional prediction and it by its coherence, its last two,\n"
+             "//     and each dls fit's of its DC, its last (./mk.sh fprior: jp_fits120\n"
+             "//     alone)\n")
+# (the inputs version 120 adds to each ls, els and dls fit)
+DIR_N = (2, 2, 1)
+FITS_PAT = r"alignas\(32\) constexpr i32 %s\[(\d+)\] = \{(.*?)\};"
+
+def fits_vals(acc, mean):
+    """The fits' table: each fit's inputs n and its mean weights, by set."""
+    fits = sorted(k for k in acc if k[0] == "f")
+    vals = []
+    for s in range(3):
+        ks = [k for k in fits if k[1] == s]
+        if [k[2] for k in ks] != list(range(len(ks))) or not ks:
+            sys.exit("prior.py: the fits of set %d are not each there once" % s)
+        for k in ks:
+            vals += [k[3]] + mean(k)
+    return vals
+
+def fits_main(outfn, dumps):
+    """OUT's jp_fits120 (version 120) replaced: the dumps' fits' means; with
+    no dumps, jp_fits with DIR_N weights 0 after each fit's, by set."""
+    src = open(outfn).read()
+    if dumps:
+        acc = {}
+        for fn in dumps:
+            for ln in open(fn):
+                t = ln.split()
+                if t and t[0] == "f":
+                    key, w = (int(t[1]), int(t[2]), int(t[3])), [int(x) for x in t[4:]]
+                    if len(w) != key[2]:
+                        sys.exit("prior.py: %s: a fit of %d weights with %d" % (fn, key[2], len(w)))
+                    acc.setdefault(("f",) + key, []).append(w)
+        vals = fits_vals(acc, lambda k: [round(sum(r[j] for r in acc[k]) / len(acc[k])) for j in range(k[3])])
+    else:
+        m = re.search(FITS_PAT % "jp_fits", src, re.S)
+        if not m:
+            sys.exit("prior.py: %s has no jp_fits" % outfn)
+        old = [int(x) for x in m.group(2).replace(",", " ").split()]
+        vals, p = [], 0
+        for s, cnt in enumerate((2 * 49, 2 * 2 * 8, 2)):
+            for _ in range(cnt):
+                n = old[p]
+                vals += [n + DIR_N[s]] + old[p + 1:p + 1 + n] + [0] * DIR_N[s]
+                p += 1 + n
+        if p != len(old):
+            sys.exit("prior.py: %s's jp_fits is not 98, 32 and 2 fits" % outfn)
+    body, line = [], " "
+    for x in vals:
+        s = " %d," % x
+        if len(line) + len(s) > 118:
+            body.append(line)
+            line = " "
+        line += s
+    body.append(line)
+    tab = "alignas(32) constexpr i32 jp_fits120[%d] = {\n%s\n};" % (len(vals), "\n".join(body))
+    m = re.search(FITS_PAT % "jp_fits120", src, re.S)
+    if m:
+        src = src[:m.start()] + tab + src[m.end():]
+    else:
+        m = re.search(FITS_PAT % "jp_fits", src, re.S)
+        if not m:
+            sys.exit("prior.py: %s has no jp_fits" % outfn)
+        src = src[:m.end()] + "\n" + tab + src[m.end():]
+    if FITS_HEAD not in src:
+        a = src.find("//   ja_FAM, a value family's of the main set (version 92)")
+        if a < 0:
+            sys.exit("prior.py: %s's header is not prior.py's" % outfn)
+        src = src[:a] + FITS_HEAD + src[a:]
+    open(outfn, "w", newline="\n").write(src)
+    print("prior.py: %s's jp_fits120 from %d dumps" % (outfn, len(dumps)))
 
 KEPT_UNTRAINED = ("//     (version 78: by tm, the rows of a plane that takes a kept part's blocks,\n"
                   "//     tm 1, those of tm 0)")

@@ -68,6 +68,46 @@ int main() {
     row("i32", "pj_dctbt", tt, 64, 8);
   }
 
+  // the directional prediction (jpred.inc, j_dir_pred()): the bounds of
+  // the sectors of the double angle, at (j + 1/2) 5.625 degrees, j 0..15,
+  // their cosines and sines 2^14
+  for (int j = 0; j < 16; j++) {
+    long double b = ((long double)j + 0.5L) * 5.625L * 3.14159265358979323846264338327950288L / 180.0L;
+    t[2 * j] = rnd(cosl(b) * 16384.0L), t[2 * j + 1] = rnd(sinl(b) * 16384.0L);
+  }
+  printf("// directional prediction: sector bounds' cos, sin 2^14\n");
+  row("i32", "pj_dirb", t, 32, 8);
+  // for each angle of propagation k 2.8125 degrees (k 0..48) and pixel y x
+  // (k 64 + y 8 + x): the reference cells i0 and i1 (0..23 the row above
+  // at x -8..15, 24..32 the column to the left at y -1..7) and the weight
+  // of i1 in 1/256: i0 | i1 << 8 | w << 16, the pixel along the angle
+  // through y x where it crosses the row above or the column to the left
+  for (int k = 0; k <= 48; k++) {
+    double th = k * 2.8125 * 3.14159265358979323846 / 180.0;
+    double dx = cos(th), dy = sin(th);
+    for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 8; x++) {
+        double tt = dy > 1e-9 ? (y + 1) / dy : 1e9, tl = dx > 1e-9 ? (x + 1) / dx : 1e9;
+        long i0, i1, f;
+        if (tt <= tl) {
+          double xr = x - dx * tt;
+          xr = xr < -8 ? -8 : xr > 15 ? 15 : xr;
+          long j = (long)floor(xr);
+          f = rnd((long double)(xr - j) * 256.0L), i0 = j + 8, i1 = j + 1 > 15 ? 23 : j + 9;
+        } else {
+          double yr = y - dy * tl;
+          yr = yr < -1 ? -1 : yr > 7 ? 7 : yr;
+          long j = (long)floor(yr);
+          f = rnd((long double)(yr - j) * 256.0L), i0 = 25 + j, i1 = j + 1 > 7 ? 32 : 26 + j;
+        }
+        if (f == 256) i0 = i1, f = 0;
+        if (!f) i1 = i0;
+        t[k * 64 + y * 8 + x] = i0 | i1 << 8 | f << 16;
+      }
+  }
+  printf("// directional prediction: [angle][pixel] i0 | i1 << 8 | w << 16\n");
+  row("u32", "pj_dirx", t, 49 * 64, 8);
+
   // cost of a 12-bit probability in 1/65536 bits: -log2(p/4096), p in 1..4095
   t[0] = 0;
   for (int i = 1; i < 4096; i++) t[i] = rnd(-log2l((long double)i / 4096.0L) * 65536.0L);

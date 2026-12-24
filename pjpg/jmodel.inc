@@ -111,6 +111,11 @@ struct JPlane {
   u16* act;           // the sum of the absolute AC values
   i64 (*cfl)[4];      // chroma: sums for the scales from luma and the first chroma
   JLocErr* lerr;      // the predictions' errors
+  // (version 120) the pixels (1/8 units, the DC's in, +-32767) for the
+  // directional prediction (JModel::dp_fill()), and the coefficients they
+  // are of (null none: emptied as the plane starts, JModel::code_plane())
+  i16 (*dpx)[64];
+  const short** dpt;
   bool l51;           // the DC's boundary medians, chroma's contexts from the luma unscaled (code_block(): a part of kL51Min blocks or more)
   // (each row has an entry at bx = -1 before it: the left column's)
   INLINE int ri(int bx, int by) const { return (by & 1) * (w + 1) + bx + 1; }
@@ -997,6 +1002,9 @@ struct JModel : Model<f_DEC, LV> {
   u32 vcu_[3];
   JVcList vcl_[3];
   bool vc117_;
+  // (version 120) the fits' directional prediction (j_dir_pred(): their
+  // inputs' sources 9 and 10): an archive of version 120 or later
+  bool dp_v120_;
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1533,6 +1541,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
+    dp_v120_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0, vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
     memset(vsq_, 0, sizeof vsq_);
@@ -1561,9 +1570,9 @@ struct JModel : Model<f_DEC, LV> {
     sc_on = false, ks_on = false, ks_hint_on = false;
   }
   void tm_init() {
-    for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true), tls[i].Init(tlsf[i].n, fits_dec(0));
+    for (int i = 0; i < 2 * 49; i++) j_ls_feats(tlsf[i], i / 49, i % 49, true, dp_v120_), tls[i].Init(tlsf[i].n, fits_dec(0));
     for (int i = 0; i < 2 * 2 * 8; i++) {
-      j_edge_feats(telsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, true);
+      j_edge_feats(telsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, true, dp_v120_);
       tels[i].Init(telsf[i].n, fits_dec(1));
     }
     for (int i = 0; i < 2; i++) tdls[i].Init(11);
@@ -1575,20 +1584,23 @@ struct JModel : Model<f_DEC, LV> {
   // interior's, 1 the edges'; version 43: 7 and 5 (before, 6 each)
   int fits_dec(int s) const { return s ? 5 : 7; }
   void fits_init() {
-    for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49), ls[i].Init(lsf[i].n, fits_dec(0)), ls_err[i] = 256;
+    for (int i = 0; i < 2 * 49; i++) j_ls_feats(lsf[i], i / 49, i % 49, false, dp_v120_), ls[i].Init(lsf[i].n, fits_dec(0)), ls_err[i] = 256;
     for (int i = 0; i < 2 * 2 * 8; i++) {
-      j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1);
+      j_edge_feats(elsf[i], i / 16, (i / 8) % 2, i % 8 ? i % 8 : 1, false, dp_v120_);
       els[i].Init(elsf[i].n, fits_dec(1));
     }
-    for (int i = 0; i < 2; i++) dls[i].Init(i ? 20 : 16);  // (version 95: chroma's 20)
+    // (version 95: chroma's 20; version 120: one more, the directional
+    // prediction's DC)
+    for (int i = 0; i < 2; i++) dls[i].Init((i ? 20 : 16) + dp_v120_);
     fits_on = true;
     if (this->primed_) fits_prime();
   }
   // the fits' trained start (prior.inc): each fit's inputs and weights, in
   // the order of ls, els, dls
+  // (version 120: jp_fits120, with the directional prediction's inputs)
   void fits_prime() {
-    const i32* p = jp_fits;
-    const i32* const pe = jp_fits + sizeof jp_fits / sizeof *jp_fits;
+    const i32* p = dp_v120_ ? jp_fits120 : jp_fits;
+    const i32* const pe = dp_v120_ ? jp_fits120 + sizeof jp_fits120 / sizeof *jp_fits120 : jp_fits + sizeof jp_fits / sizeof *jp_fits;
     // (and in its sums, as if seen R times: R by set, PLAN.md section 16)
     auto put = [&](jols& f, i64 R) {
       if (p[0] != f.n) err_raise("internal: the fits are not prior.inc's");
@@ -1683,7 +1695,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -3097,6 +3109,8 @@ struct JModel : Model<f_DEC, LV> {
       memset(p.eerr, 0, r * sizeof *p.eerr), memset(p.mask, 0, r * sizeof *p.mask);
       memset(p.act, 0, r * sizeof *p.act), memset(p.cfl, 0, r * sizeof *p.cfl);
       p.lerr = (JLocErr*)mem_alloc(r * sizeof *p.lerr), memset(p.lerr, 0, r * sizeof *p.lerr);
+      p.dpx = (i16(*)[64])mem_alloc(r * sizeof *p.dpx), p.dpt = (const short**)mem_alloc(r * sizeof *p.dpt);
+      memset(p.dpt, 0, r * sizeof *p.dpt);
       p.l51 = total >= kL51Min;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
@@ -3109,6 +3123,7 @@ struct JModel : Model<f_DEC, LV> {
       mem_free(p.nz77), mem_free(p.border), mem_free(p.dcres), mem_free(p.eerr);
       mem_free(p.mask), mem_free(p.act), mem_free(p.cfl);
       if (p.lerr) mem_free(p.lerr);
+      mem_free(p.dpx), mem_free(p.dpt);
       if (p.rsv) mem_free(p.rsv);
     }
     npl = 0;
@@ -5297,6 +5312,7 @@ struct JModel : Model<f_DEC, LV> {
   // row after the luma rows it reads, gate_)
   void code_plane(int prec, int c, int keep) {
     JPlane& P = pl[c];
+    memset(P.dpt, 0, ((sz)P.w + 1) * 2 * sizeof *P.dpt);
     // (version 15) the archive's first plane of each index with kVtMin
     // blocks or more (version 16: and quantized finely, vfine()): its
     // first eighth of rows (kVtMax blocks at most) coded by ac, ed and dc,
@@ -5748,7 +5764,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
     bw_->start(this->rated_);
-    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2];
+    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_;
   }
   // a plane's two rows of side information (planes_open()'s), zeroed; and
   // freed
@@ -5761,10 +5777,14 @@ struct JModel : Model<f_DEC, LV> {
     p.act = (u16*)mem_alloc(r * sizeof *p.act), memset(p.act, 0, r * sizeof *p.act);
     p.cfl = (i64(*)[4])mem_alloc(r * sizeof *p.cfl), memset(p.cfl, 0, r * sizeof *p.cfl);
     p.lerr = (JLocErr*)mem_alloc(r * sizeof *p.lerr), memset(p.lerr, 0, r * sizeof *p.lerr);
+    p.dpx = (i16(*)[64])mem_alloc(r * sizeof *p.dpx);
+    p.dpt = (const short**)mem_alloc(r * sizeof *p.dpt), memset(p.dpt, 0, r * sizeof *p.dpt);
   }
   static void band_unside(JPlane& p) {
     mem_free(p.border), mem_free(p.dcres), mem_free(p.eerr), mem_free(p.mask), mem_free(p.act), mem_free(p.cfl), mem_free(p.lerr);
+    mem_free(p.dpx), mem_free(p.dpt);
     p.border = nullptr, p.dcres = nullptr, p.eerr = nullptr, p.mask = nullptr, p.act = nullptr, p.cfl = nullptr, p.lerr = nullptr;
+    p.dpx = nullptr, p.dpt = nullptr;
   }
   // (the second band's state) its planes: split, its luma here and its
   // chroma by its chroma state, in a thread (or after the luma, as
@@ -5835,6 +5855,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 0; c < npl; c++) {
       JPlane& p = B->pl[c];
       p.border = nullptr, p.dcres = nullptr, p.eerr = nullptr, p.mask = nullptr, p.act = nullptr, p.cfl = nullptr, p.lerr = nullptr;
+      p.dpx = nullptr, p.dpt = nullptr;
     }
     volatile bool bon = false;  // (B's thread runs)
     ErrTrap t;
@@ -6119,6 +6140,39 @@ struct JModel : Model<f_DEC, LV> {
     return v;
   }
 
+  // (version 120) the pixels (64, 1/8 units, the DC's in, +-32767) of
+  // the block whose coefficients are at b, of plane P: those P keeps in
+  // place s of its rows (-1 none) if they are b's, else made into o
+  static const i16* dp_px(const JPlane& P, const short* b, sz s, i16* o) {
+    if (s >= 0 && P.dpt[s] == b) return P.dpx[s];
+    i32 px[64];
+    j_idct(b, P.q, px);
+    const i32 d8 = (i32)b[0] * P.q[0];
+    for (int k = 0; k < 64; k++) o[k] = (i16)q_clamp<i32>(px[k] + d8, -32768, 32767);
+    return o;
+  }
+  // the fits' inputs of sources 9 and 10 (out, 128 cells) of block (bx,
+  // by): the directional prediction from the blocks above, to the left,
+  // above-left and above-right (null none; the one above-right missing,
+  // the one above's last column again), and it by the coherence; 0
+  // without one of the other three (false)
+  static bool dp_fill(const JPlane& P, int bx, int by, const short* a, const short* l, const short* al, const short* ar, i32* out) {
+    if (!a || !l || !al) {
+      memset(out, 0, 128 * sizeof(i32));
+      return false;
+    }
+    alignas(32) i16 ba[64], bl[64], bq[64], br[64];
+    const i16* pa = dp_px(P, a, P.ri(bx, by - 1), ba);
+    const i16* pl_ = dp_px(P, l, P.ri(bx - 1, by), bl);
+    const i16* pq = dp_px(P, al, P.ri(bx - 1, by - 1), bq);
+    const i16* pr = br;
+    if (ar)
+      pr = dp_px(P, ar, bx + 1 < P.w ? P.ri(bx + 1, by - 1) : -1, br);
+    else
+      for (int k = 0; k < 64; k++) br[k] = pa[(k & ~7) + 7];
+    j_dir_pred(pq, pa, pr, pl_, out);
+    return true;
+  }
   void code_block(int ci, int bx, int by) {
     static const short zero[64] = {};
     JPlane& P = pl[ci];
@@ -6172,6 +6226,7 @@ struct JModel : Model<f_DEC, LV> {
           }
         P.nz77[bi] = 0, P.dcres[rc] = 0, P.mask[rc] = 0, P.act[rc] = 0;
         memset(P.eerr[rc], 0, sizeof P.eerr[rc]), memset(P.border[rc], 0, sizeof P.border[rc]);
+        P.dpt[rc] = nullptr;
         if (!luma) memset(P.cfl[rc], 0, sizeof P.cfl[rc]);
         if (le) memset(le, 0, sizeof *le);
         return;
@@ -6258,8 +6313,9 @@ struct JModel : Model<f_DEC, LV> {
     const jfeats* ELSF = tm ? telsf : elsf;
     jols* ELS = tm ? tels : els;
     const short* blk5[6] = {a, l, al, ar, zero, tm ? pv : nullptr};
-    alignas(32) i32 T[9 * 64];  // the fits' inputs (j_ls_table())
+    alignas(32) i32 T[11 * 64];  // the fits' inputs (j_ls_table(), dp_fill())
     j_ls_table(T, blk5, q, lc, cc);
+    const bool dpo = dp_v120_ && dp_fill(P, bx, by, has_a ? a : nullptr, has_l ? l : nullptr, has_al ? al : nullptr, has_ar ? ar : nullptr, T + 9 * 64);
     // each interior fit's inputs, put in its x for the count (this
     // block's zero in T until the values) and its sum of their products
     // kept: for its value, its weights the same until its update, the
@@ -6805,7 +6861,7 @@ struct JModel : Model<f_DEC, LV> {
         d = has_a ? da : dl;
       dp[4] = 8 * d, dav[4] = true;
       i32 b0 = j_blend(dp, dav, dce, 5).p;
-      i32 x[20] = {dav[0] ? dp[0] : b0,
+      i32 x[24] = {dav[0] ? dp[0] : b0,
                    dav[1] ? dp[1] : b0,
                    dav[2] ? dp[2] : b0,
                    dav[3] ? dp[3] : b0,
@@ -6814,7 +6870,7 @@ struct JModel : Model<f_DEC, LV> {
                    has_l ? 8 * (i32)l[0] : b0,
                    has_al ? 8 * (i32)al[0] : b0,
                    has_ar ? 8 * (i32)ar[0] : b0,
-                   64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+                   64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
       for (int i = 0; i < 10; i++) x[i] = j_sat16(x[i]);
       if (tm)
         x[10] = j_sat16(8 * (i32)pv[0]);
@@ -6856,6 +6912,10 @@ struct JModel : Model<f_DEC, LV> {
         xp[1] = has_l ? j_sat16((23168 * pg[1][0]) / ((i64)q0 << 24)) : 0;
         xp[2] = has_a ? j_sat16((23168 * pg[0][1]) / ((i64)q0 << 23)) : 0;
         xp[3] = has_l ? j_sat16((23168 * pg[1][1]) / ((i64)q0 << 23)) : 0;
+        // version 120: the directional prediction's DC, in 1/8 steps (the
+        // blend's without it), luma's input 16, chroma's 20. 0.009, 0.007
+        // and 0.02 % smaller over the tuning, validation and test sets
+        if (dp_v120_) xp[4] = dpo ? j_sat16(8 * (i64)T[9 * 64] / q0) : b0;
       }
       i64 s = (tm ? tdls : dls)[ucls].predict(x);
       dp[5] = (i32)q_clamp<i64>((s + 32768) >> 16, -10000000, 10000000);
@@ -6932,6 +6992,11 @@ struct JModel : Model<f_DEC, LV> {
     P.nz77[bi] = (u8)nz77;
     memcpy(P.eerr[rc], eerr, 14);
     i32 dc8 = dcv * q0;
+    if (dp_v120_) {
+      i16* own = P.dpx[rc];
+      for (int k = 0; k < 64; k++) own[k] = (i16)q_clamp<i32>(pix0[k] + dc8, -32768, 32767);
+      P.dpt[rc] = cur;
+    }
     i16* bd = P.border[rc];
     for (int i = 0; i < 8; i++) {
       bd[i] = (i16)q_clamp<i32>(pix0[56 + i] + dc8, -32768, 32767);

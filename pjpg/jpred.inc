@@ -556,7 +556,8 @@ static void j_edge_pred(const short* cur, const short* nb, int edge, const i32* 
 // 0 the block above, 1 the one to the left, 2 above-left, 3 above-right,
 // 4 this block, 5 the luma prediction, 6 the first chroma's, 7 a constant,
 // 8 the kept part's block in this place (version 8: Motion JPEG's frame
-// before)
+// before), 9 the directional prediction and 10 it by its coherence
+// (version 120, j_dir_pred())
 enum { JF_MAX = 44 };
 // (g: the inputs' cells in a block's table, j_ls_table(); past n, a cell
 // that is always zero, so that the inputs are read 8 at a time)
@@ -580,8 +581,9 @@ struct jfeats {
       }
   }
 };
-// interior position j, class 0 luma 1 chroma
-static void j_ls_feats(jfeats& f, int cls, int j, bool tmp = false) {
+// interior position j, class 0 luma 1 chroma (dir: version 120's last
+// input, the directional prediction's coefficient)
+static void j_ls_feats(jfeats& f, int cls, int j, bool tmp, bool dir) {
   int n = jz.inter[j], u = n % 8, v = n / 8;
   f.n = 0;
   for (int g = 0; g < 8; g++) f.add(0, g * 8 + u), f.add(1, v * 8 + g);
@@ -599,11 +601,12 @@ static void j_ls_feats(jfeats& f, int cls, int j, bool tmp = false) {
   if (cls == 1) f.add(5, n), f.add(6, n);
   if (tmp) f.add(8, n);
   f.add(7, 0);
+  if (dir) f.add(9, n), f.add(10, n);
   f.pad();
 }
 // edge coefficient i (edge 0: first row, across the top boundary; 1: first
 // column)
-static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp = false) {
+static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp, bool dir) {
   auto at = [edge](int fq, int g) { return edge == 0 ? g * 8 + fq : fq * 8 + g; };
   int across = edge == 0 ? 0 : 1, along = edge == 0 ? 1 : 0;
   f.n = 0;
@@ -613,6 +616,7 @@ static void j_edge_feats(jfeats& f, int cls, int edge, int i, bool tmp = false) 
   if (cls == 1) f.add(5, at(i, 0)), f.add(6, at(i, 0));
   if (tmp) f.add(8, at(i, 0));
   f.add(7, 0);
+  if (dir) f.add(9, at(i, 0)), f.add(10, at(i, 0));
   f.pad();
 }
 static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
@@ -620,8 +624,9 @@ static INLINE i32 j_sat16(i64 v) { return (i32)q_clamp<i64>(v, -32767, 32767); }
 // left, above-left, above-right, this one)
 // a block's table of the fits' inputs: 64 cells for each source (0..4
 // the blocks, dequantized; 5, 6 the cross-component predictions; 7 the
-// bias, 64, and zeros; 8 the kept part's block, blk[5], dequantized),
-// saturated to +-32767. Source 4 (this block) starts zero and gains each
+// bias, 64, and zeros; 8 the kept part's block, blk[5], dequantized; 9,
+// version 120's, j_dir_pred()'s, which the caller fills), saturated to
+// +-32767. Source 4 (this block) starts zero and gains each
 // coefficient as it is coded (j_ls_set()).
 static void j_ls_table(i32* T, const short* const* blk, const i32* q, const i64* lc, const i64* cc) {
 #ifdef PJPG_AVX2
@@ -661,6 +666,94 @@ static void j_ls_table(i32* T, const short* const* blk, const i32* q, const i64*
   T[7 * 64] = 64;
 }
 static INLINE void j_ls_set(i32* T, int k, i32 v, i32 q) { T[4 * 64 + k] = j_sat16((i64)v * q); }
+// (version 120) a block's directional prediction: the pixels of the blocks
+// above-left, above, above-right and to the left (each 64, 1/8 units, the
+// DC's included) extrapolated along their edges' orientation into this
+// block, the coefficients of that (out, dequantized, +-32767). The
+// orientation: the structure tensor of their Sobel gradients over the
+// three rows above the row next to the block (x -4..11) and the three
+// columns left of the column next to it (y -1..6); the edges' angle, of
+// 64 in 180 degrees, as one of 49 of propagation (0 the row, 90 down the
+// column, 135 from up right; 136 to 157.5 degrees 135, beyond 0); along
+// it each pixel from the row above (x -8..15) or the column to the left
+// (y -1..7), where its line crosses first, between two pixels by a weight
+// in 256ths (tables.inc's pj_dirx); a flat area's 90 degrees. Then
+// (out + 64) the same coefficients scaled by the orientation's coherence
+// squared, ((jyy - jxx)^2 + 4 jxy^2) / (jxx + jyy)^2, in 256ths: the fit
+// weighs the prediction by how clear an edge the neighbours show. Integers
+// alone: the gradients within 2^19, their products' sums within 2^43,
+// the sector tests' products within 2^58
+static void j_dir_pred(const i16* bal, const i16* ba, const i16* bar, const i16* bl, i32* out) {
+  // the region: rows y -5..7, columns x -8..15 (R[y + 5][x + 8]); where y
+  // >= 0, x -8..-1 alone
+  i32 R[13][24];
+  for (int y = 0; y < 5; y++)
+    for (int x = 0; x < 8; x++) {
+      const int s = (y + 3) * 8 + x;
+      R[y][x] = bal[s], R[y][x + 8] = ba[s], R[y][x + 16] = bar[s];
+    }
+  for (int y = 0; y < 8; y++)
+    for (int x = 0; x < 8; x++) R[y + 5][x] = bl[y * 8 + x];
+  // the gradients separably: vs (1 2 1) down a column, hs along a row; at
+  // (r, c) gx = vs(r, c + 1) - vs(r, c - 1), gy = hs(r + 1, c) - hs(r - 1,
+  // c): the three rows' rows 1 to 3, columns 4 to 19 (vs[i] row i + 1, hs[i]
+  // row i), then the three columns' rows 4 to 11, columns 4 to 6 (vl[i] row
+  // i + 4, hl[i] row i + 3)
+  i64 jxx = 0, jyy = 0, jxy = 0;
+  auto acc = [&](i32 gx, i32 gy) { jxx += (i64)gx * gx, jyy += (i64)gy * gy, jxy += (i64)gx * gy; };
+  {
+    i32 vs[3][24], hs[5][24];
+    for (int r = 0; r < 3; r++)
+      for (int c = 3; c <= 20; c++) vs[r][c] = R[r][c] + 2 * R[r + 1][c] + R[r + 2][c];
+    for (int r = 0; r < 5; r++)
+      for (int c = 4; c <= 19; c++) hs[r][c] = R[r][c - 1] + 2 * R[r][c] + R[r][c + 1];
+    for (int r = 0; r < 3; r++)
+      for (int c = 4; c <= 19; c++) acc(vs[r][c + 1] - vs[r][c - 1], hs[r + 2][c] - hs[r][c]);
+  }
+  {
+    i32 vl[8][8], hl[10][8];
+    for (int r = 0; r < 8; r++)
+      for (int c = 3; c <= 7; c++) vl[r][c] = R[r + 3][c] + 2 * R[r + 4][c] + R[r + 5][c];
+    for (int r = 0; r < 10; r++)
+      for (int c = 4; c <= 6; c++) hl[r][c] = R[r + 3][c - 1] + 2 * R[r + 3][c] + R[r + 3][c + 1];
+    for (int r = 0; r < 8; r++)
+      for (int c = 4; c <= 6; c++) acc(vl[r][c + 1] - vl[r][c - 1], hl[r + 2][c] - hl[r][c]);
+  }
+  // the double angle of the edges' orientation: of (A, B); its sector of
+  // 64 (5.625 degrees each, the first centred at 0), the edges' angle's
+  // of 64 in 180 degrees
+  const i64 A = jyy - jxx, B = -2 * jxy;
+  int k = 32;
+  if (A || B) {
+    int qd;
+    i64 a, b;
+    if (A > 0 && B >= 0) qd = 0, a = A, b = B;
+    else if (A <= 0 && B > 0) qd = 1, a = B, b = -A;
+    else if (A < 0 && B <= 0) qd = 2, a = -A, b = -B;
+    else qd = 3, a = -B, b = A;
+    int s = 0;
+    for (int j = 0; j < 16; j++) s += pj_dirb[2 * j] * b >= pj_dirb[2 * j + 1] * a;
+    k = (16 * qd + s) & 63;
+  }
+  const int th = k <= 48 ? k : k <= 56 ? 48 : 0;
+  i32 ref[33], px[64];
+  for (int i = 0; i < 24; i++) ref[i] = R[4][i];
+  for (int i = 0; i < 9; i++) ref[24 + i] = R[4 + i][7];
+  const u32* tb = pj_dirx + th * 64;
+  for (int i = 0; i < 64; i++) {
+    const u32 e = tb[i];
+    const i32 w = (i32)(e >> 16);
+    px[i] = (ref[e & 255] * (256 - w) + ref[(e >> 8) & 255] * w + 128) >> 8;
+  }
+  i64 c[64];
+  j_fdct(px, c);
+  for (int i = 0; i < 64; i++) out[i] = j_sat16(c[i]);
+  // (the sums scaled below 2^26: |A| and |B| are within jxx + jyy)
+  i64 sm = jxx + jyy, a = A, b = B;
+  while (sm >= ((i64)1 << 26)) sm >>= 1, a >>= 1, b >>= 1;
+  const i64 c2 = sm ? q_min<i64>(((a * a + b * b) << 8) / (sm * sm), 256) : 0;
+  for (int i = 0; i < 64; i++) out[64 + i] = (i32)((out[i] * c2) >> 8);
+}
 // the inputs of f, padded with zeros to a multiple of 8 (x: JF_PAD cells)
 static INLINE void j_ls_x(const jfeats& f, const i32* T, i32* x) {
 #ifdef PJPG_AVX2
