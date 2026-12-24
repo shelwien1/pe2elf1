@@ -37,11 +37,11 @@ VM varies by about ±10% from minute to minute.
 - **The GPU.** The bank was rebuilt so that a GPU can decode: 256 lanes
   instead of 64, and 8 bytes per lane between model updates instead of 1.
   That costs 0.45% on book1, 1.9% on wcc386 and 4.7% on f05_200.bmp
-  against the earlier gstt2. The decoding speed on an RTX 3090 is
-  *estimated* below at 20–26 MB/s for book1, more for larger files. It
-  could not be measured here: there is no GPU in this container. `gstt2 d -d 0 -v` prints it, measured as the
-  device's time for the bank's kernels. Setting up the device and building
-  the kernels is counted apart.
+  against the earlier gstt2. An RTX 3090 decoded book1 at 8.2 MB/s, wcc386
+  at 4.7 and enwik8 at 10.3 with the kernels before the present ones,
+  which have not been timed on a GPU (below). `gstt2 d -d 0 -v` prints the
+  speed, measured as the device's time for the bank's kernels. Setting up
+  the device and building the kernels is counted apart.
 - **Fewer lanes compress better and decode more slowly on a GPU.** The
   encoder halves the lanes while that gains 3% or more (f05_200.bmp: 246 to
   123), down to 96. `-c` sets the lane length by hand. From the bank alone:
@@ -135,7 +135,7 @@ away before they print.
 
 A thread of its own prints the line twice a second. The work only adds to
 counters: on the host, once per epoch. On a device it does not wait for
-anything. Every 16th epoch's `bk_upd` launch (every 8th step's `update` in
+anything. Every 16th epoch's `bk_apl` launch (every 8th step's `update` in
 training) gets an event callback. When the device has run that launch, the
 callback stores how far the step is, so the line shows the device's
 progress, not what the host has queued. There is no extra `clFinish` or
@@ -275,14 +275,15 @@ integers.
 
 ### The bank on a GPU (`bank_cl.inc`)
 
-The bank on a device takes two launches per epoch, with nothing read back:
+The bank on a device takes three launches per epoch, with nothing read back:
 
 | kernel | work |
 |---|---|
-| `bk_code` | one work-group of W = 128 items per lane (`GSTT2_CL_W` overrides it). It runs the lane's epoch: fields and context hashes, match lookups, slot loads, node inputs, the first layer, the second layer and the final maps, the network's step when there is one, the arithmetic coder, then the records and the gradients (as atomics) |
-| `bk_upd` | one item per slot record, map entry, weight, APM entry and counter. It applies the epoch's records as the host's update jobs do |
+| `bk_code` | one work-group of W items per lane: 128, 64 or 32, see the race below. It runs the lane's epoch: fields and context hashes, match lookups, slot loads, node inputs, the first layer, the second layer and the final maps, the network's step when there is one, the arithmetic coder, then the records, the slots' marks and the gradients (as atomics) |
+| `bk_upd` | one item per slot record, map entry, weight, final-map record and counter. It applies the epoch's records as the host's update jobs do. A slot that one record used is updated here; of a shared one the records' counts are summed |
+| `bk_apl` | the shared slots, by the record that came first to each, and the final maps' entries; it clears the marks |
 
-How the kernel was fitted to a GPU, with no GPU here to time it:
+How the kernels were fitted to a GPU, with no GPU here to time them:
 
 - **Bit-exact.** `tools/clbank.cpp` runs the host bank and the device bank
   on the same input and compares cost, every coded bit's st, the code and
@@ -291,7 +292,13 @@ How the kernel was fitted to a GPU, with no GPU here to time it:
   oclgrind at W = 16 (race checker) and 32 (memory checker). After the
   register work: Intel at W = 16, 32, 64 and 128, PoCL at 128, and
   oclgrind's race checker at W = 64 on input with matches (it finds the
-  race that a first version of the change had). PoCL 5.0's
+  race that a first version of the change had). The present kernels: Intel
+  at W = 16, 32, 64 and 128 and with a race of the widths, PoCL at 32 and
+  128, oclgrind's memory checker at 32 and race checker at 64, and a 3.9 MB
+  segment of enwik8 (963 lanes), coded by the host and decoded at W = 32.
+  The code that only NVIDIA builds have (inline PTX) ran in the simulator
+  below on whole captured epochs at W = 32, 64 and 128, with the same
+  buffers as a result. PoCL 5.0's
   default work-group method crashes in `bk_code` from W = 32 up. With
   `POCL_WORK_GROUP_METHOD=cbs`, W = 32 and 128 are identical too. A CPU
   device does not run the bank unless `GSTT2_CL_W` is set. The cases covered: with and without a network,
@@ -308,32 +315,57 @@ How the kernel was fitted to a GPU, with no GPU here to time it:
 
   The critical path per byte dropped from about 3,750 to 2,920 instructions
   (all warps: 10,900 to 7,700).
-- **Measured on an RTX 3090** (82 SMs), the version before the register
-  work below. Decoding book1 took 0.125 s on the device (6.1 MB/s):
-  `bk_code` 424 × 207 µs, `bk_upd` 424 × 47 µs, the rest gaps. The wall
-  time was 0.32 s: opening the device took 0.09–0.13 s, and the process's
-  start and exit most of the rest. No setting of the bank removes that
-  fixed cost; it matters less as files grow.
-- **Registers.** That `bk_code` used 253 registers a work-item (ptxas 12.9
-  for sm_86 on clang's PTX gives 253, and the driver's limit of 256
-  work-items a group agrees). An SM then holds two work-groups: 164 lanes
-  at once on a 3090, and book1's 256 lanes in two rounds. Changes:
-  - a work-item's constants (its contexts, products and their addresses)
-    are computed again each half byte instead of held through the epoch.
-    By the warp counter below, that costs 25% more instructions on a
-    lane's critical path (3,615 against 2,890 a byte on its wcc386
-    capture). `GSTT2_CL_OPT=-DHOLD` holds them again (226 registers, which
-    the cap turns into 268 B of spills): one to time against the default;
-  - the match model's state is in local memory, kept by one work-item;
-  - the network's last products are unrolled by two, not four.
+- **Measured on an RTX 3090** (82 SMs, driver 581.57), decoding, with the
+  version before the present kernels (two launches, W = 128 unless noted;
+  µs a launch):
 
-  That makes 130 registers with no spills (KP = 80: 137). NVIDIA builds
-  also get `-cl-nv-maxrregcount=128`. ptxas then fits both variants into
-  128 with no spills, so an SM holds four work-groups and 256 lanes run
-  at once on a GPU of 64 SMs or more. The gain is not measured yet: at
-  most 2× in `bk_code`, from one round instead of two. To check on a
-  device: `gstt2 l -v` should show `bk_code` with work-groups up to 512
-  (at most 128 registers) and private 0 B (no spills).
+  | file | lanes, contexts | `bk_code` | `bk_upd` | MB/s |
+  |---|---|---|---|---|
+  | book1 | 256, 11 | 132.9 | 47.9 | 8.2 |
+  | book1, W = 64 | | 146.7 | 47.4 | 7.7 |
+  | book1, no register cap | | 133.5 | 48.0 | 8.1 |
+  | wcc386 | 256, 19 | 162.2 | 120.0 | 4.7 |
+  | wcc386, W = 64 | | 168.3 | 120.5 | 4.6 |
+  | wcc386, no register cap | | 152.3 | 120.7 | 4.8 |
+  | enwik8 | 550–1018, 12–13 | 340.7 | 254.0 | 10.3 |
+
+  An epoch of enwik8 codes about 6.2 KB, so 20 MB/s leaves 310 µs for all
+  of its launches. The register cap made no clear difference at 256 lanes.
+  The clocks of `GSTT2_CL_PROF=1` put about 30% of `bk_code` on the
+  network: with its products the phase of the slot loads takes about 2.7
+  times as long as without it and the second layer 1.6 times. Each is a
+  quarter of the time.
+- **What the present kernels change**, by simulation, not measured on a GPU:
+  - *Memory traffic of the updates.* On a segment of enwik8, 42% of the slot
+    records are their slot's only one in the epoch. `bk_code` marks the
+    slots in 2^20 pairs of bits, which stay in the L2 cache, and only
+    records that met another go through the accumulators. In a model of a
+    6 MB L2 the DRAM lines an epoch moves drop from 2.15 to 0.74 million,
+    those of the updates from 1.36 to 0.38 million.
+  - *Loads.* clang's PTX had split every 16-byte load into four, and a load
+    costs an SM's load/store units the same whatever its width. Inline PTX
+    loads 16 bytes at once: the network's matrices take 48 loads a warp and
+    byte instead of 192, and all of L1's traffic is about half.
+  - *Instructions.* The first layer's products use `dp2a` too, on weights
+    split into bytes, and the matches and the network's multipliers need
+    fewer operations. With 64 items a lane, a lane takes 5,800 warp
+    instructions a byte (7,100 before these two changes).
+  - *Local memory*: 5.2 KB a lane instead of 8.3.
+- **The race of the widths.** With fewer work-items a lane takes longer over
+  a byte, but an SM holds more lanes: its 65536 registers fit 4 lanes of
+  128 items, 8 of 64 or 12 of 32 at the caps NVIDIA builds get
+  (`-cl-nv-maxrregcount`: 128, 128 and 168). What is best depends on the
+  number of lanes and on the GPU. What a lane codes to does not depend on
+  its width, so once a run has coded 8 MB, gstt2 times 128, 64 and 32 on
+  the next long segment's own epochs (two heats of 8 epochs each) and keeps
+  the fastest for segments of the same shape and about as many lanes. `-v`
+  prints the three times. `GSTT2_CL_W` sets a width and turns the race off.
+- **Registers.** A work-item's constants (its contexts, products and their
+  addresses) are computed again each half byte instead of held through the
+  epoch (`GSTT2_CL_OPT=-DHOLD` holds them; no faster on the 3090). ptxas
+  12.9 gives the kernels 130 to 240 registers on clang's PTX without a cap.
+  NVIDIA's own compiler took 80 for the previous version under a cap of 128,
+  with 24 B of spills.
 - **Where the time goes.** With `GSTT2_CL_PROF=1`, an NVIDIA build reads
   the SM clock in work-item 0 at each barrier. At the end of a run it
   prints the clocks a lane spends on a byte in each phase: the byte's
@@ -380,15 +412,17 @@ Nothing is read back except the loss, once per epoch:
   memory. On NVIDIA it also prints the bank kernels' register use and
   spills from the compiler's log (`-cl-nv-verbose`). The log can be empty
   when the driver takes the kernels from its cache. The work-group limit
-  tells as much: 65536 registers an SM over the limit.
+  says nothing about registers: NVIDIA's driver reports 256 for every
+  kernel.
 - **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
-  lane (64, 128 or 256; it also lets a CPU device run the bank, and with
-  fewer than 32 lanes). `GSTT2_CL_LB` sets the trainer's lanes per
+  lane, without a race (32, 64, 128 or 256; it also lets a CPU device run
+  the bank, and with fewer than 32 lanes). `GSTT2_CL_LB` sets the trainer's lanes per
   work-group (1 on a GPU, up to 4 on a CPU). `GSTT2_CL_BV` turns on the
   GPU's blocked loads on another device. `GSTT2_CL_REGS` sets NVIDIA's
-  register cap for the bank (128 at W = 128 and 256, none at W = 64 and
-  below; 0: none). `-v` and `gstt2 l -v` print the options the bank's
-  build took (the cap, `-DDP2A=…` when dp2a built, `-DPROF=…`). `GSTT2_CL_OPT` adds build options to the bank's kernels
+  register cap for the bank (128 from W = 64 up, 168 below; 0: none). `-v`
+  and `gstt2 l -v` print the options the bank's build took (the cap,
+  `-DASM=…` when `dp2a` built, `-DWIDE` when the 16-byte loads did,
+  `-DPROF`). `GSTT2_CL_OPT` adds build options to the bank's kernels
   (`-cl-opt-disable` let oclgrind run them). `GSTT2_CL_PROF=1`: the bank's
   phase clocks, above. `-v` also prints the time to close the device and
   the time from `main`'s start.
