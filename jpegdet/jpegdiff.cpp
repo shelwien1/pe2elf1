@@ -35,8 +35,8 @@
 //  5. If the file made of all that still differs from file2, as when that is
 //     damaged or has something after its end, the changes are added.
 //
-// What is not a JPEG file, or not one that is understood (lossless, 12 bits),
-// is coded as bytes, with file1's bytes to copy from.
+// What is not a JPEG file, or a lossless one, is coded as bytes, with file1's
+// bytes to copy from.
 //
 // A .dif has a CRC32 of file2, so "d" says so if file1 is not the one it was made
 // with, or the .dif is damaged.  All that "d" depends on is done with integers:
