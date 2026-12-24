@@ -2012,6 +2012,33 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<u32> fq;   // a scan's symbol counts, [class][table][symbol]
   Buf<u8> elog;  // restoring: a scan's end-of-band decisions, from its first pass (version 97: every scan's, walking twice)
   Buf<u32> wsc;  // (version 97) walking twice: each scan's restart interval and way of ending blocks, from the first walk
+  // (compressor only) what the last verify walk's scans asked of the side
+  // log, for the code walk to code without writing them again (wv_scan()):
+  // its events (t 0: an end-of-band decision, a its rule; 1: a padding
+  // bits; 2: fill bytes before a restart marker; 3: the scan's tail), each
+  // at log entry li and the source's byte si; each scan's events e0..e1
+  // and where its log and source end. wv_ok: they are the walk's, which
+  // took no gap and wrote Huffman-coded DCT scans only, of the part wv_sp
+  // (wv_sn bytes), parse wv_jp
+  struct WvEv {
+    u32 t, a, li;
+    size_t si;
+  };
+  struct WvScan {
+    u32 e0, e1, li;
+    size_t si;
+  };
+  Buf<WvEv> wv_ev;
+  Buf<WvScan> wv_sc;
+  bool wv_ok, wv_bad;
+  const u8* wv_sp;
+  size_t wv_sn;
+  const pjpg* wv_jp;
+  INLINE void wv_add(u32 t, u32 a, u32 li, size_t si) {
+    WvEv e;
+    e.t = t, e.a = a, e.li = li, e.si = si;
+    wv_ev.push_back(e);
+  }
   // Nested images (thumbnails): the holes of an image's blob, where it does
   // not code their bytes (at, in the blob; len; compressing, from: where in
   // the image, and lim: the input's end for its parse, from there; cut: its
@@ -2196,6 +2223,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ts.Init(), ts_lo = 0, tx_at = 0;
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init(), dha.Init(), wsc.Init();
+    wv_ev.Init(), wv_sc.Init(), wv_ok = wv_bad = false, wv_sp = nullptr, wv_sn = 0, wv_jp = nullptr;
     holes.Init(), npieces.Init(), nest_g.Init(), nest_t.Init(), nest_t2.Init();
     gaps.Init(), scm.Init(), gmcu.Init(), gneed.Init(), gsave.Init(), gplain.Init();
     for (auto& g : gdead) g.Init();
@@ -2231,6 +2259,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     refs.Quit(), refb.Quit(), rblob.Quit(), rscm.Quit(), ts.Quit();
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit(), dha.Quit(), wsc.Quit();
+    wv_ev.Quit(), wv_sc.Quit();
     holes.Quit(), npieces.Quit(), nest_g.Quit(), nest_t.Quit(), nest_t2.Quit();
     gaps.Quit(), scm.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
     for (auto& g : gdead) g.Quit();
@@ -4238,6 +4267,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (M != kHostRestore) li = g.log;
       if (ph == 1) return;
       if (M == kHostVerify) {
+        c->wv_bad = true;
         if ((size_t)g.end < si || (size_t)g.end > sn || (g.rs && g.rb && (size_t)g.end >= sn)) {
           fail();
           return;
@@ -4283,6 +4313,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         return 0;
       }
       if (M != kHostRestore) {
+        if (M == kHostVerify && n) c->wv_add(1, n, li, si);
         if (li < ln)
           v = lg[li++];
         else
@@ -4311,7 +4342,10 @@ struct PjCoro : JModel<f_DEC, LV> {
     u32 rst() {
       if (ph == 1) return 0;
       u32 n = M == kHostRestore ? 0 : fill_at(si);
-      if (M == kHostVerify) return n;
+      if (M == kHostVerify) {
+        c->wv_add(2, 0, li, si);
+        return n;
+      }
       if (rf < 0) {
         i64 v = 0;
         if (M == kHostCode)
@@ -4340,6 +4374,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         n = j + 1 < sn ? j - si : 0;
       }
       if (M == kHostVerify) {
+        c->wv_bad = true;
         c->tail_raw += n;
         si += n;
         return;
@@ -4377,6 +4412,7 @@ struct PjCoro : JModel<f_DEC, LV> {
         return d;
       }
       if (M != kHostRestore) {
+        if (M == kHostVerify && forced < 0) c->wv_add(0, rule, li, si);
         if (li < ln)
           v = lg[li++];
         else
@@ -4390,6 +4426,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       size_t n = 0;
       if (ph == 1) return;
       if (M == kHostVerify) {
+        c->wv_add(3, 0, li, si);
         if (si > tail_end) {
           fail();
           return;
@@ -4467,6 +4504,10 @@ struct PjCoro : JModel<f_DEC, LV> {
     h.lg = M == kHostRestore ? nullptr : jp->slog;
     h.li = 0, h.ln = 0, h.tail_end = 0, h.sk = 0, h.rf = -1, h.ph = 0, h.ei = 0, h.k = 0, h.cm = 0;
     if (M == kHostVerify) optt.clear(), w_bad_at = 0, w_bad_k = ~0u, w_bad_m = 0, gap_raw = tail_raw = 0;
+    if (M == kHostVerify) wv_ev.clear(), wv_sc.clear(), wv_ok = wv_bad = false, wv_sp = sp, wv_sn = sn, wv_jp = jp;
+    // (the code walk: the scans' side decisions as the verify walk found
+    // them, if they are this part's)
+    const bool rp = M == kHostCode && wv_ok && wv_sp == sp && wv_sn == sn && wv_jp == jp && wv_sc.size() == jp->n_spans && !gaps.size();
     bool two = false;
     if (M != kHostVerify)
       for (size_t i = 0; i < optf.size() && !two; i++) two = optf[i].m != 0;
@@ -4608,7 +4649,7 @@ struct PjCoro : JModel<f_DEC, LV> {
             jq->w_fq = fq.data(), jq->w_cnt_only = 1;
           }
           jq->w_dry = 1;
-          uint ok = jq->enc_scan(h);
+          uint ok = rp ? wv_scan(h, k) : jq->enc_scan(h);
           jq->w_fq = nullptr, jq->w_cnt_only = 0, jq->w_dry = 0;
           if (!ok || h.bad) {
             if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
@@ -4644,12 +4685,17 @@ struct PjCoro : JModel<f_DEC, LV> {
           if (M == kHostRestore) outn(blob.data() + b0, at - b0);
         }
         if (wk != 1) {
-          if (!jq->enc_scan(h) || h.bad) {
+          const size_t e0 = wv_ev.size();
+          if (M == kHostVerify && (p.arith_code || p.sof_lossless || p.sof_ls)) wv_bad = true;
+          if (!(rp ? wv_scan(h, k) : jq->enc_scan(h)) || h.bad) {
             if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
             if (M == kHostVerify && !h.bad) w_bad_at = h.si, w_bad_k = k, w_bad_m = h.cm;  // (the bytes written so far were the source's)
             return false;
           }
           if (M == kHostVerify) {
+            WvScan w;
+            w.e0 = (u32)e0, w.e1 = (u32)wv_ev.size(), w.li = h.li, w.si = h.si;
+            wv_sc.push_back(w);
             jq->w_fq = nullptr;
             dha_add();
             for (u32 tc = 0; tc < 2; tc++)
@@ -4688,7 +4734,32 @@ struct PjCoro : JModel<f_DEC, LV> {
         }
     }
     if (M == kHostRestore) return true;
-    return k == jp->n_spans && h.si == sn;
+    const bool ok = k == jp->n_spans && h.si == sn;
+    if (M == kHostVerify) wv_ok = ok && !wv_bad && wv_sc.size() == k && (u64)wv_ev.size() < ((u64)1 << 32);
+    return ok;
+  }
+  // (compressor only) the code walk's pass (h.ph) over scan k as the
+  // verify walk's events have it: the side decisions writing it would
+  // code, coded alike, and its log and source as writing it would leave
+  // them (pass 1 codes the end-of-band decisions; 2 the padding bits, fill
+  // bytes and tail)
+  template <int M>
+  uint wv_scan(Host<M>& h, uint k) {
+    const WvScan& w = wv_sc[k];
+    for (u32 i = w.e0; i < w.e1; i++) {
+      const WvEv& e = wv_ev[i];
+      h.li = e.li, h.si = e.si;
+      if (h.ph == 1) {
+        if (e.t == 0) h.eob_end(-1, e.a);
+      } else if (e.t == 1)
+        h.pad(e.a);
+      else if (e.t == 2)
+        h.rst();
+      else if (e.t == 3)
+        h.tail();
+    }
+    h.li = w.li, h.si = w.si;
+    return !h.bad;
   }
 
   // The candidate at src[s], parsed: its length if it is an image pjpg codes

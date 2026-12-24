@@ -1869,6 +1869,19 @@ struct JModel : Model<f_DEC, LV> {
   // magnitude 1's smoothed count no measure of it, as the counts fall
   // fastest there)
   static const i64 kVhLattice = 32768, kVhMinN = 256, kVhPlaceN = 64;  // (half a bit)
+#ifdef PJPG_AVX2
+  // a block's nonzero AC coefficients, bit k coefficient k's
+  static INLINE u64 vh_nz(const short* s) {
+    const __m256i z = _mm256_setzero_si256();
+    const __m256i a = _mm256_cmpeq_epi16(_mm256_loadu_si256((const __m256i*)s), z);
+    const __m256i b = _mm256_cmpeq_epi16(_mm256_loadu_si256((const __m256i*)(s + 16)), z);
+    const __m256i c = _mm256_cmpeq_epi16(_mm256_loadu_si256((const __m256i*)(s + 32)), z);
+    const __m256i d = _mm256_cmpeq_epi16(_mm256_loadu_si256((const __m256i*)(s + 48)), z);
+    const u64 lo = (u32)_mm256_movemask_epi8(_mm256_permute4x64_epi64(_mm256_packs_epi16(a, b), 0xD8));
+    const u64 hi = (u32)_mm256_movemask_epi8(_mm256_permute4x64_epi64(_mm256_packs_epi16(c, d), 0xD8));
+    return ~(lo | hi << 32) & ~(u64)1;
+  }
+#endif
   static i64 vh_score(const JPlane& P, i64& N, int& K) {
     N = 0, K = 0;
     u32* h = (u32*)calloc((sz)64 * 257, sizeof(u32));
@@ -1876,8 +1889,13 @@ struct JModel : Model<f_DEC, LV> {
     const sz nb = (sz)P.w * (sz)P.h;
     for (sz b = 0; b < nb; b++) {
       const short* s = P.coef + b * 64;
+#ifdef PJPG_AVX2
+      for (u64 m = vh_nz(s); m; m &= m - 1) {
+        const int k = (int)__builtin_ctzll(m);
+#else
       for (int k = 1; k < 64; k++)
         if (s[k]) {
+#endif
           const u32 a = q_abs((i32)s[k]);
           h[k * 257 + (a < 255 ? a : 255)]++;
         }
@@ -1910,10 +1928,14 @@ struct JModel : Model<f_DEC, LV> {
   // value or more, 27 %; of its blocks of eight or more, none)
   static const i64 kVoNz = 8, kVoMinN = 256, kVoShare = 250, kVmShare = 1;
   static const sz kVoCap = (sz)1 << 20;
-  static bool vo_dense(const short* s) {
+  static INLINE bool vo_dense(const short* s) {
+#ifdef PJPG_AVX2
+    return __builtin_popcountll(vh_nz(s)) >= kVoNz;
+#else
     int n = 0;
     for (int k = 1; k < 64; k++) n += s[k] != 0;
     return n >= kVoNz;
+#endif
   }
   static i64 vo_share(const JPlane& P, i64& N) {
     N = 0;
