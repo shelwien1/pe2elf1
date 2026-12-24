@@ -1132,6 +1132,26 @@ instead of 18.5, 5.7 KB longer. An input with no random 64 KB, or whose work is 
 as before (those tried of 12 to 126 MB, text, JPEGs, random and compressed bytes mixed: the
 archives the same).
 
+Version 127 lets a cut image, or one with gaps (damaged), take an earlier image as version 110
+lets a whole one (a part of kind 8 before its part of kind 3, or before its gaps part, kind 7),
+but no image after it takes such an image as its earlier image. The test sets hold many such
+copies: a photograph cut short or with bytes zeroed among its scans, after the whole one. Their
+thumbnail (version 57's) is made of the blocks some scan reached, and compared with the earlier
+images' over the cells those blocks are half of or more (none past a cut of the luma's DC: such
+an image is not looked for turned or as a crop); it is looked for though the image kept is near
+(a copy of other quality or sampling is often nearer by thumbnail than the image kept), and an
+earlier image of its planes' sizes whose luma's first row of blocks and steps are the image's (a
+hash of them) is taken before one whose thumbnail is nearer. 111 JPEGs of the test sets (67 MB,
+12 segments) take 33,500,209 bytes instead of 37,081,339 (with `-s` 33,624,278 instead of
+35,825,287: the segments' cuts no longer cost, as most of their 3.4 % was such copies, whose
+earlier image was in a segment before), in 50.0 s instead of 53.3 compressing on four CPUs
+(52.0 to 54.4 instead of 45.3 to 49.6 decompressing: more segments wait); the 1,259 of them (248
+MB) 100,910,827 instead of 103,886,854; a Kodak photograph at quality 90, another, and the first
+with 16 bytes zeroed among its scans 166,157 instead of 260,426; the two and the first at
+quality 75 cut short 173,715 instead of 197,017; three photographs, the first cut short and the
+first damaged 208,413 instead of 303,429. The 3,375 files of the round-trip sets (whole, cut,
+with gaps, lossless) take the same bytes as before. Version 127 reads versions 100 to 126 too.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1692,7 +1712,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x7E 0x03                       magic, format version 126, level 3 (0x43 with -r;
+"PJPG" 0x7F 0x03                       magic, format version 127, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
@@ -1882,8 +1902,9 @@ range-coded:
                 times, s up to 3, as kind 5 keeps them); each side parses the
                 image again (whole: neither cut nor with gaps, of 64 luma
                 blocks to 2^20 blocks) and keeps it for the next part, a JPEG
-                part (kind 2, 4 or 5) of a 256th of its blocks or more, instead
-                of the image kept before (version 110); a segment's earlier
+                part (kind 2, 4 or 5; version 127: or 3, or kind 7 before one
+                of them) of a 256th of its blocks or more, instead of the image
+                kept before (version 110); a segment's earlier
                 image may be in the segments before it, the bytes counted in
                 their output too (version 111); version 114: the next part may
                 be in a text, and the image may be one of a text's: where
@@ -2026,11 +2047,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x7D 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x7F 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x7D 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x7F 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -2050,7 +2071,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x7D 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x7F 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -2062,7 +2083,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x7D 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x7F 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -2080,7 +2101,7 @@ range-coded:
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x7D 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x7F 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -2109,7 +2130,7 @@ range-coded:
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x7D 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x7F 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in
@@ -2134,8 +2155,7 @@ range-coded:
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads version 117, 116, 115, 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104,
-103, 102, 101 and 100 archives (version 101's archive made without `-b` is version 100's but
+`pjpg d` reads archives of versions 100 to 127 (version 101's archive made without `-b` is version 100's but
 for its version byte, version 104's without copies version 103's, version 105's, 106's, 107's
 and 108's without lossless images version 104's, 105's, 106's and 107's, version 110's without
 earlier images' parts version 109's, version 111's without segments version 110's, version
@@ -2144,8 +2164,10 @@ version 113's in which no image's headers hold an Exif block with no TIFF struct
 112's, version 114's with no image in a text taking an earlier image or taken by a later one,
 nor a text of HTTP chunks, version 113's, version 115's of an input with no SQLite database's
 chains version 114's, version 116's of an input with no Ogg page's header taken out version
-115's, and version 117's with no trial version 116's) and no older: it names an older
-archive's version and stops; version 116's pjpg (commit 6c649b5) reads versions 100 to 116,
+115's, version 117's with no trial version 116's, and version 127's in which no cut image nor
+one with gaps takes an earlier image version 126's) and no older: it names an older archive's
+version and stops; version 126's pjpg (commit cca61b3) reads versions 100 to 126, version
+116's pjpg (commit 6c649b5) reads versions 100 to 116,
 version 115's pjpg (commit 92c14f2) reads versions 100 to 115, version 114's pjpg (commit
 f468aaa) reads versions 100 to 114, version 113's (commit 9f3842b) versions 100 to 113,
 version 112's (commit 3d0c896) reads versions 100 to 112, version 111's (commit ae869f7) reads

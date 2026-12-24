@@ -481,6 +481,13 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // than random bytes' give, pairs of bytes as many) as it is, each byte
 // one of 256 equally likely: kPartFlat (PjCoro::raw_part()). Version 126
 // reads versions 100 to 125 too.
+// 127: a cut image, or one with gaps, takes an earlier image as version
+// 110's (a kPartRef part before its kPartJpegCut or kPartGaps one), but
+// is none an image after it takes (PjCoro::ref_find(); compressing, its
+// thumbnail of the blocks some scan reached, compared over the cells they
+// cover, looked for though the image kept is near, and one whose first
+// row of luma blocks is its own first). Version 127 reads versions 100 to
+// 126 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -492,7 +499,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
 // 115, 116's 100 to 116, 117's 100 to 117, 118's 100 to 118, 119's 100 to
 // 119).
-const u8 kVersion = 126, kVersionMin = 100;
+const u8 kVersion = 127, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -1914,9 +1921,10 @@ static bool icc_unknown(const u8* p, size_t n) {
 // as the kept part: its place in the input (whole: of a segmented input
 // too), its length, the hash of its coefficients and steps (ref_hash()),
 // of its planes' sizes (sh), its blocks, its size, its frame
-// (frame_at()), detail (detail()) and thumbnail (cur_thumb())
+// (frame_at()), detail (detail()) and thumbnail (cur_thumb()); version 127,
+// the hash of its first row of luma blocks (h0, ref_hash0())
 struct PjRef {
-  u64 at, len, h, sh, nb;
+  u64 at, len, h, sh, nb, h0;
   i64 q;
   int X, Y, nc, sub, fn;
   u8 f[32];
@@ -2427,6 +2435,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   int kp_sub, kp_nc;
   i32 kp_t[256], cu_t[256];  // compressing: the kept image's thumbnail, this one's (thumb())
   bool cu_tv;                // (whether cu_t is made)
+  // (version 127: whether some of its luma's blocks no scan reached, past a
+  // cut or in a gap, and cu_t's cells such blocks are under half of)
+  bool cu_d;
+  u8 cu_m[256];
   // A nested image's coding (version 90: also one inside a nested image,
   // to kNestDepth deep): nest_d the depth of the image coded (0: a part's).
   // Entering a nested one (nest_in()), the state of the image it is inside
@@ -5705,9 +5717,27 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     return h;
   }
-  // whether the image walked last (ji, jp's planes) may be kept so
-  bool ref_ok() const {
-    if (cut_part || ji.cut || ji.lossless || ji.shifted || ji.nc < 1 || ji.nc > 4) return false;
+  // compressing, version 127: the hash of the planes' sizes (sh, as
+  // ref_hash() gives it), the luma's steps and its first row of blocks (0
+  // where some scan did not reach one of them: past a cut, in a gap)
+  u64 ref_hash0(u64 sh) const {
+    const u8* gd = ji.gdead[0];
+    for (int bx = 0; bx < ji.bw[0]; bx++)
+      if ((gd && gd[bx]) || ji.cut_dead(0, bx, 0, false) || ji.cut_dead(0, bx, 0, true)) return 0;
+    u64 h = sh;
+    for (int k = 0; k < 64; k += 2) h = ref_mix(h, (u64)(u32)ji.q[0][k] << 32 | (u32)ji.q[0][k + 1]);
+    const u8* p = (const u8*)jp->cpl[0];
+    for (size_t i = 0; i < (size_t)ji.bw[0] * 128; i += 8) {
+      u64 v;
+      memcpy(&v, p + i, 8);
+      h = ref_mix(h, v);
+    }
+    return h ? h : 1;
+  }
+  // whether the image walked last (ji, jp's planes) may be kept so (with
+  // dmg, version 127: may take an earlier one, cut as it may be)
+  bool ref_ok(bool dmg = false) const {
+    if ((!dmg && (cut_part || ji.cut)) || ji.lossless || ji.shifted || ji.nc < 1 || ji.nc > 4) return false;
     u64 nb = 0;
     for (int c = 0; c < ji.nc; c++) {
       if (!ji.q_set[c] || !ji.qdef[c] || !jp->cpl[c]) return false;
@@ -5835,7 +5865,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     u64 nb;
     const bool ok = ref_begin(b, n, false, len, nb);
     if (ok) {
-      e.at = args.base + (u64)(b - args.whole - args.base), e.len = len, e.h = ref_hash(e.sh), e.nb = nb;
+      e.at = args.base + (u64)(b - args.whole - args.base), e.len = len, e.h = ref_hash(e.sh), e.h0 = ref_hash0(e.sh), e.nb = nb;
       e.fn = frame_of(b, len, e.f), e.X = ji.X, e.Y = ji.Y, e.nc = ji.nc, detail(e.q, e.sub);
       cu_tv = false, memcpy(e.t, cur_thumb(), sizeof e.t), cu_tv = false;
     }
@@ -5907,11 +5937,16 @@ struct PjCoro : JModel<f_DEC, LV> {
   // e that image as one of refs, if it may be one (false if not)
   bool ref_find(size_t s, size_t len, RefEnt& e) {
     this->ks_hint_on = false;
-    if (!args.whole || nest_d || !gaps.empty() || len > kRefLen || !ref_ok()) return false;
+    if (!args.whole || nest_d || len > kRefLen) return false;
+    // (version 127: a cut image, or one with gaps, takes one too, but is
+    // none an image after it takes)
+    const bool own = gaps.empty() && ref_ok();
+    if (!own && (arc_ver < 127 || !ref_ok(true))) return false;
     // (version 114: in a text, its place in the texts' bytes; an image
     // before the text, the text's place its, as the decompressor's output
     // is there till the text's end)
     e.at = tx_in ? kTsBase + ts_end() + s : args.base + src_off + s, e.len = len, e.h = ref_hash(e.sh), e.fn = frame_at(s, e.f);
+    e.h0 = ref_hash0(e.sh);
     e.X = ji.X, e.Y = ji.Y, e.nc = ji.nc, detail(e.q, e.sub), memcpy(e.t, cur_thumb(), sizeof e.t);
     e.nb = 0;
     for (int c = 0; c < ji.nc; c++) e.nb += (u64)ji.pw[c] * (u64)ji.ph[c];
@@ -5919,7 +5954,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     size_t x = nr;
     for (size_t k = 0; k < nr && x == nr; k++)
       if (ref_at(k).h == e.h && ref_live(ref_at(k))) x = k;
-    if (x < nr && this->kp_is(ji, jp->cpl)) return true;  // (the kept part already: kCtlSame)
+    if (x < nr && this->kp_is(ji, jp->cpl)) return own;  // (the kept part already: kCtlSame)
     bool px = false;
     // (compressor only: an image this one is a copy of turned or mirrored,
     // one it is a crop of, turned or not)
@@ -5930,11 +5965,21 @@ struct PjCoro : JModel<f_DEC, LV> {
       // (where the image kept is smaller one way, a thumbnail kept before
       // it, earlier images as large as this one both ways are looked for as
       // if none were kept)
-      const i64 kd = kept_diff(), kky = kp_f[2] << 8 | kp_f[3], kkx = kp_f[4] << 8 | kp_f[5];
+      // (version 127: for a cut image, or one with gaps, looked for though the
+      // image kept is near, its thumbnail telling too little of which copy is
+      // nearest; one whose first row of luma blocks is the image's, h0,
+      // first)
+      const i64 kd = own ? kept_diff() : 1000, kky = kp_f[2] << 8 | kp_f[3], kkx = kp_f[4] << 8 | kp_f[5];
       const bool ksm = kp_fn && (kkx < (i64)e.X || kky < (i64)e.Y);
       i64 bd = kRefNear, bs = kRefSize, bt = kRefNear, bc = kRefSize;
       size_t xs = nr;
       const bool big = e.X >= kRefSide && e.Y >= kRefSide;  // (a strip's thumbnail none)
+      // (version 127: the thumbnail of an image some of whose blocks no scan
+      // reached compared over its cells they are under half of, cu_m; a cut
+      // one's, past a cut of its luma's DC, not looked for turned or as a
+      // crop)
+      const u8* am = cu_d ? cu_m : nullptr;
+      const bool tc = !ji.cut || !ji.cut_dc[0];
       i32 tu[8][256];  // (this image's thumbnail turned back by each transform, and its sides)
       i64 tx[8], ty[8];
       if (big)
@@ -5946,12 +5991,12 @@ struct PjCoro : JModel<f_DEC, LV> {
         const i64 kdr = ksm && r.X >= (i64)e.X && r.Y >= (i64)e.Y ? 1000 : kd;
         if (kdr < kRefFar) continue;
         if (r.X < kRefSide || r.Y < kRefSide || r.nb > kRefBlocks * e.nb) continue;
-        const i64 d = scene_diff(e.t, e.X, e.Y, r.t, r.X, r.Y);
+        const i64 d = scene_diff(e.t, e.X, e.Y, r.t, r.X, r.Y, am);
         // (a crop as it is, and turned (transposed) where it does not fit so
         // or is of the other orientation: a portrait one of a landscape
         // image)
         const bool c0 = tx[0] <= r.X && ty[0] <= r.Y && (e.X < e.Y) == (r.X < r.Y);
-        if (r.nc == e.nc && r.nb <= kRefCoef)
+        if (r.nc == e.nc && r.nb <= kRefCoef && tc)
           for (int t = 0; t < 8; t++)
             if (tx[t] <= r.X && ty[t] <= r.Y) {
               const bool cr = l <= kRefCrop && (t ? (t & 1) && !c0 : true);
@@ -5967,7 +6012,8 @@ struct PjCoro : JModel<f_DEC, LV> {
               if (dc < bc && 2 * dc < kdr) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1], csz[0] = cs[0], csz[1] = cs[1];
             }
         if (2 * d >= kdr) continue;
-        if (r.sh == e.sh ? d < bd : d < bs) (r.sh == e.sh ? bd : bs) = d, (r.sh == e.sh ? x : xs) = k;
+        const i64 dq = own || !e.h0 || r.h0 != e.h0 ? d : -1;
+        if (r.sh == e.sh ? dq < bd : dq < bs) (r.sh == e.sh ? bd : bs) = dq, (r.sh == e.sh ? x : xs) = k;
       }
       if (xt != nr && (x != nr ? 2 * bt >= bd : xs != nr && bt >= bs)) xt = nr;
       if (xc != nr && (x != nr ? 2 * bc >= bd : xs != nr && bc >= bs)) xc = nr;
@@ -5989,7 +6035,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       // JModel::ks_pick())
       bool hc = false;
       if ((x == nr || px) && xc != nr && !ct) x = xc, px = hc = true;
-      if (x == nr) return true;
+      if (x == nr) return own;
       const RefEnt& r = ref_at(x);
       if (hc) {
         rs = 0;
@@ -5998,9 +6044,9 @@ struct PjCoro : JModel<f_DEC, LV> {
       } else if (px) {
         rs = 0;
         while (rs < 3 && ((u64)e.X << (rs + 1)) <= (u64)r.X && ((u64)e.Y << (rs + 1)) <= (u64)r.Y) rs++;
-        if ((r.nb * 64 >> 2 * rs) > ((u64)1 << 26)) return true;
+        if ((r.nb * 64 >> 2 * rs) > ((u64)1 << 26)) return own;
       }
-      if (!ref_keep(ref_ptr(r), (size_t)r.len, rs, px && r.nc == e.nc)) return true;
+      if (!ref_keep(ref_ptr(r), (size_t)r.len, rs, px && r.nc == e.nc)) return own;
     }
     const RefEnt& r = ref_at(x);
     this->ctl(kCtlPart, kPartRef);
@@ -6013,7 +6059,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     this->ctl(kCtlRefS, rs + 1);
     kp_fn = r.fn, memcpy(kp_f, r.f, sizeof kp_f), memcpy(kp_t, r.t, sizeof kp_t), kp_q = r.q, kp_sub = r.sub, kp_nc = r.nc;
     st_refs++;
-    return true;
+    return own;
   }
   void ref_add(const RefEnt& e) {
     if (refs.size() <= ref_w) refs.resize(ref_w + 1);  // (as images come, to kRefN)
@@ -6373,22 +6419,32 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
   // compressing: this image's thumbnail (cu_t, made once a part): its
   // luma's DCs, dequantized, averaged over 16 x 16 cells of the blocks
-  // covering it (a cell without one: the block at its centre's)
+  // covering it (a cell without one: the block at its centre's); version
+  // 127: of the blocks some scan reached (cu_d, cu_m)
   const i32* cur_thumb() {
     if (cu_tv) return cu_t;
     const int w = ji.bw[0], h = ji.bh[0], q = ji.q[0][0];
     i64 sum[256];
-    i32 n[256];
-    memset(sum, 0, sizeof sum), memset(n, 0, sizeof n);
+    i32 n[256], nl[256];
+    memset(sum, 0, sizeof sum), memset(n, 0, sizeof n), memset(nl, 0, sizeof nl);
     const short* p = jp->cpl[0];
+    const u8* gd = ji.gdead[0];
+    auto dead = [&](int bx, int by) { return (gd && gd[(size_t)by * ji.pw[0] + bx]) || ji.cut_dead(0, bx, by, false); };
+    cu_d = false;
     for (int by = 0; by < h; by++)
       for (int bx = 0; bx < w; bx++) {
         const int k = by * 16 / h * 16 + bx * 16 / w;
-        sum[k] += (i64)p[((size_t)by * ji.pw[0] + bx) * 64] * q, n[k]++;
+        n[k]++;
+        if (dead(bx, by)) {
+          cu_d = true;
+          continue;
+        }
+        sum[k] += (i64)p[((size_t)by * ji.pw[0] + bx) * 64] * q, nl[k]++;
       }
     for (int k = 0; k < 256; k++) {
       const int bx = (2 * (k & 15) + 1) * w / 32, by = (2 * (k >> 4) + 1) * h / 32;
-      cu_t[k] = n[k] ? (i32)(sum[k] / n[k]) : (i32)p[((size_t)by * ji.pw[0] + bx) * 64] * q;
+      cu_t[k] = nl[k] ? (i32)(sum[k] / nl[k]) : (i32)p[((size_t)by * ji.pw[0] + bx) * 64] * q;
+      cu_m[k] = n[k] ? 2 * nl[k] >= n[k] && nl[k] : !dead(bx, by);
     }
     cu_tv = true;
     return cu_t;
@@ -6538,7 +6594,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // wider one's (a crop to a square, to 16:9), the less. Measured: a
   // photograph's sizes and crops 10 to 310 (to 260 of one shape), other
   // photographs 360 to 610
-  static i64 scene_diff(const i32* a, i64 x, i64 y, const i32* b, i64 X, i64 Y) {
+  static i64 scene_diff(const i32* a, i64 x, i64 y, const i32* b, i64 X, i64 Y, const u8* am = nullptr) {
     if (x <= 0 || y <= 0 || X <= 0 || Y <= 0) return 1000;
     const bool aw = x * Y > X * y;  // (a the wider)
     const i64 lo = Min(x * Y, X * y), hi = Max(x * Y, X * y);
@@ -6551,17 +6607,21 @@ struct PjCoro : JModel<f_DEC, LV> {
       const i64 f = lo * 4096 / hi;
       r[2 * m] = (4096 - f) / 2, r[2 * m + 1] = r[2 * m] + f;
       i64 va[64], vb[64], ma = 0, mb = 0;
+      int nk = 0;  // (the points in a's cells am has: version 127, a cut image's, or one with gaps)
       for (int k = 0; k < 64; k++) {
         const i64 u = (2 * (k & 7) + 1) * 256, v = (2 * (k >> 3) + 1) * 256;
-        auto at = [&](const i32* t, const i64* q) {
+        auto cell = [&](const i64* q) {
           const i64 cx = (q[0] + u * (q[1] - q[0]) / 4096) >> 8, cy = (q[2] + v * (q[3] - q[2]) / 4096) >> 8;
-          return (i64)t[q_clamp<i64>(cy, 0, 15) * 16 + q_clamp<i64>(cx, 0, 15)];
+          return q_clamp<i64>(cy, 0, 15) * 16 + q_clamp<i64>(cx, 0, 15);
         };
-        va[k] = at(a, ra), vb[k] = at(b, rb), ma += va[k], mb += vb[k];
+        const i64 ca = cell(ra);
+        if (am && !am[ca]) continue;
+        va[nk] = a[ca], vb[nk] = b[cell(rb)], ma += va[nk], mb += vb[nk], nk++;
       }
-      ma /= 64, mb /= 64;
+      if (nk < 16) continue;
+      ma /= nk, mb /= nk;
       i64 d = 0, sp = 0;
-      for (int k = 0; k < 64; k++) d += q_abs64(va[k] - vb[k]), sp += q_abs64(va[k] - ma) + q_abs64(vb[k] - mb);
+      for (int k = 0; k < nk; k++) d += q_abs64(va[k] - vb[k]), sp += q_abs64(va[k] - ma) + q_abs64(vb[k] - mb);
       best = Min(best, sp ? Min<i64>(d * 1000 / sp, 1000) : (d ? 1000 : 0));
     }
     return best;
@@ -6573,7 +6633,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // centre_of_next())
   i64 kept_diff() {
     const int ky = kp_f[2] << 8 | kp_f[3], kx = kp_f[4] << 8 | kp_f[5];
-    return kp_fn ? scene_diff(cur_thumb(), ji.X, ji.Y, kp_t, kx, ky) : 1000;
+    if (!kp_fn) return 1000;
+    const i32* t = cur_thumb();
+    return scene_diff(t, ji.X, ji.Y, kp_t, kx, ky, cu_d ? cu_m : nullptr);
   }
   // compressing, version 59: whether the next image (its frame in nf_g,
   // next_form()'s) is as large as this one (at src[s]) or larger in both
@@ -7621,7 +7683,9 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (!ref_keep(refb.data(), refb.size(), s)) err_raise("corrupt stream: an earlier image that is none to keep");
       st_refs++;
       const int k = (int)this->ctl(kCtlPart, 0);
-      if (k != kPartJpeg && k != kPartJpegKept && k != kPartJpegKeptS) err_raise("corrupt stream: an earlier image before a part of kind %d", k);
+      // (version 127: or a cut one, or one with gaps)
+      if (k != kPartJpeg && k != kPartJpegKept && k != kPartJpegKeptS && (arc_ver < 127 || (k != kPartJpegCut && k != kPartGaps)))
+        err_raise("corrupt stream: an earlier image before a part of kind %d", k);
       return dec_part(k);
     } else if (kind == kPartGaps && !gaps_next) {  // the image after it has gaps
       gaps_next = true;
