@@ -1,8 +1,15 @@
-// jpegdiff -- keeps a JPEG file as what is different between it and another one
+// jpegdiff -- keeps JPEG files as what is different between them and another one
 // that shows the same thing.
 //
-//   jpegdiff c [-v] file1.jpg file2.jpg file1to2.dif       makes the difference
-//   jpegdiff d file1.jpg file1to2.dif file2restored.jpg    makes file2 of it again
+//   jpegdiff c [-n] [-v] file1.jpg file2.jpg ... file1to2.dif
+//                                            makes the difference
+//   jpegdiff d [-n] file1.jpg file1to2.dif file2restored.jpg ...
+//                                            makes file2 of it again
+//
+// There can be more than one file2, all in one .dif.  Each is made of file1 or of
+// one before it, whichever takes less.  That is why a bigger one should be before
+// those that could be made of it, and why the second of two equal ones takes
+// nothing.  "d" needs only file1, and makes all of them.
 //
 // file2 always comes back bit by bit, whatever the two files are.  How small the
 // difference is depends on how well file1 says what is in file2:
@@ -41,6 +48,9 @@
 //
 // What is not a JPEG file, or a lossless one, is coded as bytes, with file1's
 // bytes to copy from.
+//
+// "c" tries whether the .dif gives file2 before it writes it.  When it says nothing
+// and returns 0 file2 can be deleted.
 //
 // A .dif has a CRC32 of file2, so "d" says so if file1 is not the one it was made
 // with, or the .dif is damaged.  All that "d" depends on is done with integers:
@@ -85,6 +95,7 @@ template <typename T> struct Vec {
 #include "jpgcm.inc"
 
 static uint opt_v = 0;                  // say what was found
+static uint opt_n = 0;                  // write over nothing
 
 // What headers are like, as Jfile.H has them, to start with: libjpeg's (sequential
 // first, as most are, and progressive), ImageMagick's, ffmpeg's, two of cameras for thumbnails, and Photoshop's.
@@ -303,7 +314,20 @@ static void code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
 
 //  byte       MAGIC
 //  4 bytes    CRC32 of file2
-//  then coded by CO, all of it:
+//  what it takes to make it
+//
+// or for more than one
+//
+//  byte       MAGIC_N
+//  4 bytes    CRC32 of all of them, one after the other
+//  number     how many there are.  These are 7 bits to a byte, the lowest first,
+//             with the high bit set when there are more.
+//  for each
+//    number     what it is made of: 0 is file1, 1 the first in here and so on
+//    number     how many bytes it takes to make it
+//    these bytes
+//
+// What it takes to make one is coded by CO, all of it:
 //    nseg     segments of file2 that were understood; 0: there are just its bytes
 //    H        its header stream (jpgio.inc)
 //    scans    what is unusual about how each is coded
@@ -311,16 +335,16 @@ static void code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
 //    the coefficients, given the prediction
 //    a list of what is different still between the file made of these and file2
 
-enum { MAGIC = 0xD1 };
+enum { MAGIC = 0xD1, MAGIC_N = 0xD2 };
 
 struct Crc {
   uint t[256];
   void init( void ) { uint i,j,c; for( i=0; i<256; i++ ) { for( c=i,j=0; j<8; j++ ) c = c&1 ? (c>>1)^0xEDB88320u : c>>1; t[i] = c; } }
-  uint of( const byte* p, size_t n ) const { uint c=~0u; size_t i; for( i=0; i<n; i++ ) c = (c>>8)^t[(c^p[i])&255]; return ~c; }
+  uint of( const byte* p, size_t n, uint c=0 ) const { size_t i; c = ~c; for( i=0; i<n; i++ ) c = (c>>8)^t[(c^p[i])&255]; return ~c; }
 };
 static Crc CRC;
 
-// file1, and what can be had from it
+// A file that others are made of, and what can be had from it
 struct Source {
   const byte* b; size_t n;
   Jfile J; uint f_jpg;
@@ -330,6 +354,7 @@ struct Source {
     f_jpg = n<=0x7FFFFFFF ? J.parse( b, uint(n) ) : 0;
     if( f_jpg ) { text.put( J.H.p, J.H.n ); text.put( b+J.end, n-J.end ); } else J.F.f_ok = 0;
   }
+  void done( void ) { J.done(); text.done(); }
 };
 
 static void code_scan( Scan& S ) {
@@ -461,9 +486,23 @@ static byte* read_file( const char* name, size_t& n ) {
   return p;
 }
 
+static uint same( const byte* a, size_t n, const byte* b, size_t m ) { return (n==m) && ((n==0) || (memcmp( a, b, n )==0)); }
+
+// With opt_n a file that is there may only have the same in it already.
+static uint may_write( const char* name, const Bytes& o ) {
+  FILE* f; byte* p; size_t n; uint r;
+  if( (opt_n==0) || ((f=fopen( name, "rb" ))==0) ) return 1;
+  fclose( f ); p = read_file( name, n );
+  r = same( p, n, o.p, o.n ); free( p );
+  if( r==0 ) fprintf( stderr, "jpegdiff: %s is there already, and has something else in it\n", name );
+  return r;
+}
+
 static void write_file( const char* name, const Bytes& o ) {
   FILE* f = fopen( name, "wb" );
-  if( (f==0) || (fwrite( o.p, 1, o.n, f )!=o.n) || (fclose(f)!=0) ) { fprintf( stderr, "jpegdiff: cannot write %s\n", name ); exit(2); }
+  if( f && ((o.n==0) || (fwrite( o.p, 1, o.n, f )==o.n)) && (fclose(f)==0) ) return;
+  fprintf( stderr, "jpegdiff: cannot write %s\n", name );
+  exit(2);
 }
 
 // Is a piece of b somewhere in a, as it is?
@@ -480,66 +519,173 @@ static uint f_inside( const byte* a, size_t n, const byte* b, size_t m ) {
   return 0;
 }
 
-static int cmd_c( char** argv ) {
-  static Source A; static Jfile J; static Finder D; byte *a,*b; size_t n,m; Bytes o,q; uint i,c,f_jpg; Params P;
-  a = read_file( argv[0], n ); b = read_file( argv[1], m );
-  if( m>0x7FFFFFFF ) { fprintf( stderr, "jpegdiff: %s is too large\n", argv[1] ); return 2; }
-  A.init( a, n );
-  J.init(); f_jpg = J.parse( b, uint(m) );
-  o.init(); q.init();
-  o.put( MAGIC ); c = CRC.of( b, m ); for( i=0; i<4; i++ ) o.put( c>>(i*8) );
-  if( f_jpg ) {
-    if( opt_v && A.f_jpg ) printf( "%s: %ux%u\n", argv[0], A.J.F.w, A.J.F.h );
-    if( opt_v ) printf( "%s: %ux%u, %u bytes, %u of headers\n", argv[1], J.F.w, J.F.h, uint(m), uint(J.H.n) );
-    D.init( A.J.F, J.F ); D.run(); P = D.P; D.done();
-    q.put( o.p, 5 );
-    encode_jpeg( A, J, b, m, P, q );
-  }
-  if( !f_jpg || f_inside( a, n, b, m ) ) {
-    encode_bytes( A, b, m, o );
-    if( f_jpg && (q.n<=o.n) ) { Bytes t=o; o=q; q=t; }
-    else if( opt_v ) printf( "  as bytes\n" );
-  } else { Bytes t=o; o=q; q=t; }
-  write_file( argv[2], o );
-  if( opt_v ) printf( "%s: %u bytes\n", argv[2], uint(o.n) );
+struct File { const char* name; byte* p; size_t n; };
+
+static void put_num( Bytes& o, size_t v ) { for( ; v>127; v>>=7 ) o.put( uint(v&127)|128 ); o.put( uint(v) ); }
+static uint get_num( const byte*& d, const byte* e, size_t& v ) {
+  uint i;
+  for( v=0,i=0; (d<e) && (i<35); i+=7 ) { v |= size_t(*d&127)<<i; if( *d++<128 ) return 1; }
   return 0;
 }
 
-static int cmd_d( char** argv ) {
-  static Source A; byte *a,*d; size_t n,m; Bytes o; uint c,ok;
-  a = read_file( argv[0], n ); d = read_file( argv[1], m );
-  if( (m<5) || (d[0]!=MAGIC) ) { fprintf( stderr, "jpegdiff: %s is not a file made by jpegdiff\n", argv[1] ); return 1; }
-  A.init( a, n ); o.init();
-  ok = decode( A, d+5, m-5, o );
-  c = rd32( d+1 );
-  if( !ok || (CRC.of( o.p, o.n )!=c) ) {
-    fprintf( stderr, "jpegdiff: %s is damaged, or not made with %s\n", argv[1], argv[0] );
+// What it takes to make B, parsed as J if f_jpg, of A.
+static void make_of( Source& A, const File& B, Jfile& J, uint f_jpg, Bytes& o ) {
+  static Finder D; Bytes q;
+  o.init();
+  if( f_jpg ) {
+    D.init( A.J.F, J.F ); D.run(); Params P = D.P; D.done();
+    encode_jpeg( A, J, B.p, B.n, P, o );
+    if( f_inside( A.b, A.n, B.p, B.n )==0 ) return;
+  }
+  q.init(); encode_bytes( A, B.p, B.n, q );
+  if( f_jpg && (o.n<=q.n) ) { q.done(); return; }
+  if( opt_v ) printf( "  as bytes\n" );
+  o.done(); o = q;
+}
+
+// The files that are in d, of f1.  0 if it is damaged or not of f1.
+static uint restore( Source& A, const byte* d, size_t m, Vec<Bytes>& R ) {
+  const byte *e = d+m; Source S; Bytes o; size_t i,n=1,from,size; uint c=0,ok=1,want; const uint f_many = d[0]==MAGIC_N;
+  R.init();
+  want = rd32( d+1 ); d += 5;
+  if( f_many && (get_num( d, e, n )==0) ) return 0;
+  for( i=0; ok && (i<n); i++ ) {
+    from = 0; size = size_t(e-d); o.init();
+    if( f_many && ((get_num( d, e, from )==0) || (get_num( d, e, size )==0) || (from>i) || (size>size_t(e-d))) ) return 0;
+    if( from ) { S.init( R.p[from-1].p, R.p[from-1].n ); ok = decode( S, d, size, o ); S.done(); } else ok = decode( A, d, size, o );
+    d += size;
+    c = CRC.of( o.p, o.n, c );
+    R.add( o );
+  }
+  return ok && (c==want) && (d==e);
+}
+
+// Other sources than file1 for number k: of the files before it that are not smaller
+// the closest in size, and of several with the same size the first.  px is that, 0
+// for what is no JPEG file.
+enum { OTHERS = 3 };                    // so many are tried
+enum { ENOUGH = 64 };                   // unless it takes no more bytes than this
+static uint others( const Vec<qword>& px, uint k, uint* at ) {
+  uint i,j,n=0;
+  for( i=0; i<k; i++ ) {
+    if( (px.p[i]<px.p[k]) || (px.p[k]==0) ) continue;
+    for( j=0; (j<n) && (px.p[at[j]]!=px.p[i]); j++ );
+    if( j<n ) continue;
+    if( n<OTHERS ) n++; else if( px.p[at[n-1]]<px.p[i] ) continue;
+    for( j=n-1; (j>0) && (px.p[at[j-1]]>px.p[i]); j-- ) at[j] = at[j-1];
+    at[j] = i;
+  }
+  return n;
+}
+
+// The same for files with the same coefficients
+static uint coefs_of( const Frame& F ) {
+  uint i,c=F.w*65537+F.h;
+  for( i=0; i<F.nc; i++ ) c = CRC.of( (const byte*)F.c[i].p, size_t(F.c[i].bw)*F.c[i].bh*64*sizeof(short), c );
+  return c;
+}
+
+static int cmd_c( File* F, uint n, const char* name ) {
+  static Source A,S; static Jfile J; Bytes o,best,q; Vec<Bytes> R; Vec<qword> px; Vec<uint> co; uint i,j,k,m,c,f_jpg,from,at[OTHERS]; size_t all=0;
+  // With the name of the .dif left out it is a file2 that would be written to.
+  FILE* f = fopen( name, "rb" );
+  if( f ) { i = uint( getc(f) ); j = uint( getc(f) ); fclose(f); if( (i==255) && (j==216) ) { fprintf( stderr, "jpegdiff: %s is a JPEG file, the .dif has to be the last name\n", name ); return 2; } }
+  for( i=0; i<=n; i++ ) {
+    F[i].p = read_file( F[i].name, F[i].n );
+    if( i && (F[i].n>0x7FFFFFFF) ) { fprintf( stderr, "jpegdiff: %s is too large\n", F[i].name ); return 2; }
+  }
+  A.init( F[0].p, F[0].n );
+  if( opt_v && A.f_jpg ) printf( "%s: %ux%u\n", F[0].name, A.J.F.w, A.J.F.h );
+  o.init(); px.init(); co.init();
+  o.put( n==1 ? uint(MAGIC) : uint(MAGIC_N) );
+  for( c=0,i=1; i<=n; i++ ) c = CRC.of( F[i].p, F[i].n, c );
+  for( i=0; i<4; i++ ) o.put( c>>(i*8) );
+  if( n>1 ) put_num( o, n );
+  for( k=0; k<n; k++ ) {
+    const File& B = F[k+1];
+    J.init(); f_jpg = J.parse( B.p, uint(B.n) );
+    px.add( f_jpg ? qword(J.F.w)*J.F.h : 0 ); co.add( f_jpg ? coefs_of( J.F ) : 0 );
+    if( opt_v && f_jpg ) printf( "%s: %ux%u, %u bytes, %u of headers\n", B.name, J.F.w, J.F.h, uint(B.n), uint(J.H.n) );
+    if( opt_v && !f_jpg ) printf( "%s: %u bytes\n", B.name, uint(B.n) );
+    // Equal to one before it, or the same but for the headers?
+    for( i=k; i && !same( B.p, B.n, F[i].p, F[i].n ); i-- );
+    for( from=f_jpg ? k : 0; from && ((px.p[from-1]!=px.p[k]) || (co.p[from-1]!=co.p[k])); from-- );
+    if( i || from ) {
+      if( i ) from = i;
+      if( opt_v ) printf( " of %s:\n", F[from].name );
+      S.init( F[from].p, F[from].n ); make_of( S, B, J, f_jpg, best ); S.done();
+    } else {
+      make_of( A, B, J, f_jpg, best );
+      m = others( px, k, at );
+      for( i=0; (i<m) && (best.n>ENOUGH); i++ ) {
+        const File& X = F[at[i]+1];
+        if( opt_v ) printf( " %u bytes; of %s:\n", uint(best.n), X.name );
+        S.init( X.p, X.n ); make_of( S, B, J, f_jpg, q ); S.done();
+        if( q.n<best.n ) { Bytes t=best; best=q; q=t; from = at[i]+1; }
+        q.done();
+      }
+    }
+    J.done();
+    if( n>1 ) { put_num( o, from ); put_num( o, best.n ); }
+    o.put( best.p, best.n );
+    if( opt_v && (n>1) ) printf( " %u bytes, made of %s\n", uint(best.n), F[from].name );
+    best.done(); all += B.n;
+  }
+  j = restore( A, o.p, o.n, R ) && (R.n==n);
+  for( i=0; j && (i<n); i++ ) j = same( R.p[i].p, R.p[i].n, F[i+1].p, F[i+1].n );
+  if( j==0 ) { fprintf( stderr, "jpegdiff: internal error, %s is not written: it would not give the files again\n", name ); return 3; }
+  if( may_write( name, o )==0 ) return 2;
+  write_file( name, o );
+  if( opt_v ) printf( "%s: %.0f -> %.0f bytes\n", name, double(all), double(o.n) );
+  return 0;
+}
+
+static int cmd_d( const char* name1, const char* name, char** out, uint n ) {
+  static Source A; byte *a,*d; size_t na,m,k=1; Vec<Bytes> R; uint i;
+  a = read_file( name1, na ); d = read_file( name, m );
+  if( (m<5) || ((d[0]!=MAGIC) && (d[0]!=MAGIC_N)) ) { fprintf( stderr, "jpegdiff: %s is not a file made by jpegdiff\n", name ); return 1; }
+  if( d[0]==MAGIC_N ) { const byte* p = d+5; if( get_num( p, d+m, k )==0 ) k = 0; }
+  if( k && (k!=n) ) { fprintf( stderr, "jpegdiff: %s has %.0f files, there %s %u name%s for them\n", name, double(k), n==1 ? "is" : "are", n, n==1 ? "" : "s" ); return 2; }
+  A.init( a, na );
+  if( (k==0) || !restore( A, d, m, R ) ) {
+    fprintf( stderr, "jpegdiff: %s is damaged, or not made with %s\n", name, name1 );
     return 1;
   }
-  write_file( argv[2], o );
+  for( i=0; i<n; i++ ) if( may_write( out[i], R.p[i] )==0 ) return 2;
+  for( i=0; i<n; i++ ) write_file( out[i], R.p[i] );
   return 0;
 }
 
 static void usage( void ) {
   fprintf( stderr,
-    "jpegdiff c [-v] file1.jpg file2.jpg file1to2.dif       makes the difference\n"
-    "jpegdiff d file1.jpg file1to2.dif file2restored.jpg    makes file2 of it again\n"
+    "jpegdiff c [-n] [-v] file1.jpg file2.jpg ... file1to2.dif       makes the difference\n"
+    "jpegdiff d [-n] file1.jpg file1to2.dif file2restored.jpg ...    makes file2 of it again\n"
     "\n"
+    "There can be more than one file2 in a .dif, best with the biggest first.  \"d\"\n"
+    "needs as many names, in the same order.\n"
+    "\n"
+    "-n  if a file to be written is there already leave it as it is, and return 2 if\n"
+    "    there is something else in it\n"
     "-v  say how file2 is made of file1 (-v -v: and what else was tried)\n" );
 }
 
 int main( int argc, char** argv ) {
-  int a; char* f[3]; int n=0; uint f_opt=1;
+  int a; uint i,n=0,f_opt=1; char** f; File* F;
   if( (argc<2) || (strlen(argv[1])!=1) || ((argv[1][0]!='c') && (argv[1][0]!='d')) ) { usage(); return 2; }
+  f = (char**)malloc( size_t(argc)*sizeof(char*) ); F = (File*)malloc( size_t(argc)*sizeof(File) );
+  if( (f==0) || (F==0) ) out_of_memory();
   for( a=2; a<argc; a++ ) {
     if( f_opt && (argv[a][0]=='-') && argv[a][1] ) {
       if( strcmp( argv[a], "-v" )==0 ) opt_v++;
       else if( strcmp( argv[a], "-vv" )==0 ) opt_v = 2;
+      else if( strcmp( argv[a], "-n" )==0 ) opt_n = 1;
       else if( strcmp( argv[a], "--" )==0 ) f_opt = 0;
       else { usage(); return 2; }
-    } else if( n<3 ) f[n++] = argv[a]; else { usage(); return 2; }
+    } else f[n++] = argv[a];
   }
-  if( n!=3 ) { usage(); return 2; }
+  if( n<3 ) { usage(); return 2; }
   init_tables(); CRC.init();
-  return argv[1][0]=='c' ? cmd_c( f ) : cmd_d( f );
+  if( argv[1][0]=='d' ) return cmd_d( f[0], f[1], f+2, n-2 );
+  for( i=0; i<n-1; i++ ) F[i].name = f[i];
+  return cmd_c( F, n-2, f[n-1] );
 }

@@ -6,6 +6,8 @@
 //   jpgfp m <lines> [<file.jpg | @list> ...]
 //                                        ->  which of them match each other, or
 //                                            which of them match these files
+//   jpgfp s <file.jpg | @list> ...       ->  the files, sorted by what can be made
+//                                            of what, or a script for jpegdiff
 //
 // A line is
 //
@@ -78,8 +80,15 @@
 #include <ctype.h>
 #include <math.h>
 #include <new>
+#include <sys/stat.h>
 #ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>  // file_id()
+#undef near
+#undef far
 #include <io.h>       // _findfirst
+#include <fcntl.h>
 #endif
 
 #include "common.inc"
@@ -628,11 +637,15 @@ static void hash_file( const char* name, void* ) {
   if( file_fp( name, F ) ) put_line( stdout, F, name ); else n_fail++;
 }
 
+static int finish( void ) {
+  if( fflush( stdout ) || ferror( stdout ) ) { fprintf( stderr, "jpgfp: write error\n" ); return 2; }
+  return n_fail ? 1 : 0;
+}
+
 static int cmd_h( int argc, char** argv ) {
   int i;
   for( i=0; i<argc; i++ ) if( !each_file( argv[i], hash_file, 0 ) ) n_fail++;
-  if( fflush( stdout ) || ferror( stdout ) ) { fprintf( stderr, "jpgfp: write error\n" ); return 2; }
-  return n_fail ? 1 : 0;
+  return finish();
 }
 
 //=============================================================================
@@ -670,13 +683,15 @@ struct Item {
   uint   last;               // and the last of them; the files named come after others
   uint   head;               // and the first
   uint   pt,np;              // its points, in pts[]: as they are, not turned by g
+  qword  bytes;              // for s: the size of the file, 0 if it is damaged
+  qword  id[2];              //   and which one it is
 };
 
 struct Spot { Point p; uint sg[2]; };                        // and Points::signs()
 static Vec<Spot> pts;
 
 static Vec<Item> it;
-static uint opt_min = FP_MATCH, opt_equal, opt_upright, opt_placed = FP_PLACED;
+static uint opt_min, opt_equal, opt_upright, opt_placed = FP_PLACED;
 
 // Ways to turn an image, numbered as in coefs.inc, with jpegtran's names.
 static const char* const turn_name[8] = { "-", "fliph", "flipv", "rot180", "transpose", "rot90", "rot270", "transverse" };
@@ -714,7 +729,7 @@ static uint turned( const Item& A, uint n, uint g ) {
 static void add_item( const FPP& F, const char* name, uint f_query ) {
   Item  t,b; Spot s;
   uint  i,g,x,y;
-  t.F = F; t.f_query = byte(f_query); t.next = t.last = ~0u; t.g = 0;
+  t.F = F; t.f_query = byte(f_query); t.next = t.last = ~0u; t.g = 0; t.bytes = t.id[0] = t.id[1] = 0;
   t.name = (char*)malloc( strlen(name)+1 );
   if( t.name==0 ) { fprintf( stderr, "jpgfp: out of memory\n" ); exit(2); }
   strcpy( t.name, name );
@@ -773,6 +788,7 @@ struct Pair {
   byte n;               // percent; SAME for the same coefficients
   byte g;               // turn a by this to get b
   byte m;               // equal hashes
+  byte f_hash;          // was it found by its hashes, not only by its points
   byte f_part;          // is it known which part of each the other one shows
   Rect ra,rb;           // that part
 };
@@ -780,10 +796,13 @@ enum { SAME = 101 };
 static Vec<Pair> pr;
 static uint f_queries;
 
+static qword area( const FP& F ) { return qword(F.w)*F.h; }
+
 // Without files to look for, the bigger one comes first, or the one listed first.
+// For s, of two with the same size it is the one with more data.
 static uint is_first( uint a, uint b ) {
-  const qword sa = qword(it.p[a].F.w)*it.p[a].F.h, sb = qword(it.p[b].F.w)*it.p[b].F.h;
-  return (sa>sb) || ((sa==sb) && (a<b));
+  const Item &A=it.p[a], &B=it.p[b]; const qword sa=area(A.F), sb=area(B.F);
+  return sa!=sb ? sa>sb : A.bytes!=B.bytes ? A.bytes>B.bytes : a<b;
 }
 
 // An image in FP_PLACE of its longer side
@@ -817,7 +836,7 @@ static void add_pair( uint a, uint b, uint g, uint n, uint m, const Rect* r=0 ) 
   else f_b1st = is_first( b, a );
   q.a = f_b1st ? b : a; q.b = f_b1st ? a : b; q.n = byte(n); q.m = byte(m);
   q.g = f_b1st ? turn_inv[g] : byte(g);
-  q.f_part = r!=0; if( r ) { q.ra = r[f_b1st]; q.rb = r[!f_b1st]; } else memset( &q.ra, 0, sizeof(q.ra)*2 );
+  q.f_hash = r==0; q.f_part = r!=0; if( r ) { q.ra = r[f_b1st]; q.rb = r[!f_b1st]; } else memset( &q.ra, 0, sizeof(q.ra)*2 );
   pr.add( q );
 }
 
@@ -1189,33 +1208,17 @@ static void put_part( const FP& F, const Rect& r ) {         // in pixels
   #undef PX
 }
 
-static int cmd_m( const char* list, int argc, char** argv ) {
-  FILE* f;
-  Vec<char> v;
-  FPP  F;
+// All pairs of items that match, each once, the best way.
+static void find_pairs( void ) {
   Key* key;
   uint *ord,*ord_p;
-  const char* name;
-  uint i,j,k,n,m,m_p,x,y,line;
-
-  init_turns();
-  it.init(); pr.init(); v.init(); pts.init();
-  f = strcmp( list, "-" ) ? fopen( list, "rb" ) : stdin;
-  if( f==0 ) { fprintf( stderr, "jpgfp: cannot read %s\n", list ); return 2; }
-  for( line=1; read_line( f, v ); line++ ) {
-    if( v.p[0]==0 ) continue;
-    if( get_line( v.p, F, name ) ) add_item( F, name, 0 );
-    else { fprintf( stderr, "jpgfp: %s, line %u: not a fingerprint\n", list, line ); n_fail++; }
-  }
-  if( f!=stdin ) fclose( f );
-  for( i=0; i<uint(argc); i++ ) if( !each_file( argv[i], query_file, 0 ) ) n_fail++;
-  f_queries = argc>0;
+  uint i,j,k,n,m,m_p,x,y;
 
   n = uint(it.n);
   ord = (uint*)malloc( (size_t(n)+1)*sizeof(uint) );
   ord_p = (uint*)malloc( (size_t(n)+1)*sizeof(uint) );
   key = (Key*)malloc( (size_t(n)+1)*2*sizeof(Key) );
-  if( (ord==0) || (ord_p==0) || (key==0) ) { fprintf( stderr, "jpgfp: out of memory\n" ); return 2; }
+  if( (ord==0) || (ord_p==0) || (key==0) ) { fprintf( stderr, "jpgfp: out of memory\n" ); exit(2); }
 
   // Any number of files can have the very same fingerprint.  They are chained,
   // and only the first goes on to be compared.
@@ -1231,10 +1234,7 @@ static int cmd_m( const char* list, int argc, char** argv ) {
       it.p[ord[i]].last = ord[j-1];
       for( y=j; (y>i) && it.p[ord[y-1]].f_query; y-- ) for( x=i; x<y-1; x++ ) add_pair( ord[x], ord[y-1], 0, 100, e );
     } else {
-      for( k=i,x=i; x<j; x++ ) {
-        const FP &X=it.p[ord[x]].F, &K=it.p[ord[k]].F;
-        if( qword(X.w)*X.h > qword(K.w)*K.h ) k = x;
-      }
+      for( k=i,x=i; x<j; x++ ) if( is_first( ord[x], ord[k] ) ) k = x;
       for( x=i; x<j; x++ ) if( x!=k ) add_pair( ord[k], ord[x], 0, 100, e );
       ord[i] = ord[k];
     }
@@ -1243,16 +1243,44 @@ static int cmd_m( const char* list, int argc, char** argv ) {
   }
   match( ord, m, key );
   if( opt_placed && !opt_equal ) match_points( ord_p, m_p );
+  free( ord ); free( ord_p ); free( key );
 
   // Two can match in more than one way.
   if( pr.n ) qsort( pr.p, pr.n, sizeof(Pair), by_pair );
   for( i=0,n=0; i<pr.n; i++ ) {
     Pair &p=pr.p[i], *q=pr.p+n-1;
-    if( (n==0) || (p.a!=q->a) || (p.b!=q->b) ) pr.p[n++] = p;
-    else if( p.f_part && !q->f_part && (p.g==q->g) && (q->n!=SAME) ) { q->f_part = 1; q->ra = p.ra; q->rb = p.rb; }
+    if( (n==0) || (p.a!=q->a) || (p.b!=q->b) ) { pr.p[n++] = p; continue; }
+    if( p.f_part && !q->f_part && (p.g==q->g) && (q->n!=SAME) ) { q->f_part = 1; q->ra = p.ra; q->rb = p.rb; }
+    q->f_hash |= p.f_hash;
   }
-  if( n ) qsort( pr.p, n, sizeof(Pair), by_match );
-  for( i=0; i<n; i++ ) {
+  pr.n = n;
+}
+
+static void init_match( void ) { init_turns(); it.init(); pr.init(); pts.init(); }
+
+static int cmd_m( const char* list, int argc, char** argv ) {
+  FILE* f;
+  Vec<char> v;
+  FPP  F;
+  const char* name;
+  uint i,line;
+
+  init_match(); v.init();
+  if( opt_min==0 ) opt_min = FP_MATCH;
+  f = strcmp( list, "-" ) ? fopen( list, "rb" ) : stdin;
+  if( f==0 ) { fprintf( stderr, "jpgfp: cannot read %s\n", list ); return 2; }
+  for( line=1; read_line( f, v ); line++ ) {
+    if( v.p[0]==0 ) continue;
+    if( get_line( v.p, F, name ) ) add_item( F, name, 0 );
+    else { fprintf( stderr, "jpgfp: %s, line %u: not a fingerprint\n", list, line ); n_fail++; }
+  }
+  if( f!=stdin ) fclose( f );
+  for( i=0; i<uint(argc); i++ ) if( !each_file( argv[i], query_file, 0 ) ) n_fail++;
+  f_queries = argc>0;
+
+  find_pairs();
+  if( pr.n ) qsort( pr.p, pr.n, sizeof(Pair), by_match );
+  for( i=0; i<pr.n; i++ ) {
     const Pair &p=pr.p[i];
     const Item &A=it.p[p.a], &B=it.p[p.b];
     if( p.n==SAME ) printf( "same" ); else printf( "%3u%%", p.n );
@@ -1260,15 +1288,18 @@ static int cmd_m( const char* list, int argc, char** argv ) {
     if( p.f_part && !(is_all( A.F, p.ra ) && is_all( B.F, p.rb )) ) { put_part( A.F, p.ra ); put_part( B.F, p.rb ); }
     putchar( '\n' );
   }
-  if( fflush( stdout ) || ferror( stdout ) ) { fprintf( stderr, "jpgfp: write error\n" ); return 2; }
-  return n_fail ? 1 : 0;
+  return finish();
 }
+
+#include "fpsort.inc"
 
 static void usage( void ) {
   fprintf( stderr,
     "usage: jpgfp h <file.jpg | @list> ...                  fingerprint files\n"
     "       jpgfp [-t N | -e N] [-p N] [-u] m <lines> [<file.jpg | @list> ...]\n"
     "                                                       find what matches\n"
+    "       jpgfp [-t N | -e N] [-p N] [-u] [-bat | -bash] s <file.jpg | @list> ...\n"
+    "                                                       sort by what matches\n"
     "\n"
     "\"h\" writes a line for the first image of each file:\n"
     "  fingerprint  coefficient-hash.turn  WxH[! if damaged]  name\n"
@@ -1292,19 +1323,31 @@ static void usage( void ) {
     "Of lines with equal fingerprints only the biggest is listed with all that it\n"
     "matches, and each of the others with the biggest of what it matches.\n"
     "\n"
+    "\"s\" writes the names of the files in groups, with an empty line after each: first\n"
+    "the one that shows most, then those that can be made of it by jpegdiff.  Groups of\n"
+    "one are last.  Here a match of hashes needs %u percent, and one by points has to\n"
+    "be of all that the smaller one shows.\n"
+    "  -bat   write a .bat instead.  \"x.bat c\" makes a .dif of all but the first of\n"
+    "         each group, and deletes them; \"x.bat d\" makes them again, and deletes\n"
+    "         the .dif.  It needs jpegdiff, and to be run where jpgfp was.\n"
+    "  -bash  the same for bash\n"
+    "\n"
     "  @list  is a file with a name on each line, @- standard input; so is - for\n"
     "         <lines>\n"
-    "  -t N   the percentage of a kind of hashes that makes a match (default %u)\n"
+    "  -t N   the percentage of a kind of hashes that makes a match (default %u,\n"
+    "         for \"s\" %u)\n"
     "  -e N   go by equal hashes only: a match has at least N of the %u\n"
     "  -p N   the score that makes a match by points (default %u); less finds smaller\n"
     "         parts, and more that do not belong together; 0 is not to use points\n"
-    "  -u     only images that are the same way up\n", uint(FP_ALL), uint(FP_POINTS), uint(FP_MATCH), uint(FP_ALL), uint(FP_PLACED) );
+    "  -u     only images that are the same way up\n", uint(FP_ALL), uint(FP_POINTS), uint(FP_MADE), uint(FP_MATCH), uint(FP_MADE), uint(FP_ALL), uint(FP_PLACED) );
 }
 
 int main( int argc, char** argv ) {
   int a = 1;
   while( (a<argc) && (argv[a][0]=='-') && argv[a][1] ) {
     if( strcmp( argv[a], "-u" )==0 ) { opt_upright = 1; a++; continue; }
+    if( strcmp( argv[a], "-bat" )==0 ) { opt_script = BAT; a++; continue; }
+    if( strcmp( argv[a], "-bash" )==0 ) { opt_script = BASH; a++; continue; }
     uint n = a+1<argc ? uint(strtoul( argv[a+1], 0, 10 )) : 0;
     if( (strcmp( argv[a], "-p" )==0) && (a+1<argc) && isdigit( byte(argv[a+1][0]) ) ) { opt_placed = n; a += 2; continue; }
     if( (n<1) || (n>100) ) { usage(); return 2; }
@@ -1313,11 +1356,12 @@ int main( int argc, char** argv ) {
     else { usage(); return 2; }
     a += 2;
   }
-  if( argc-a<2 || strlen(argv[a])!=1 ) { usage(); return 2; }
+  if( argc-a<2 || strlen(argv[a])!=1 || (opt_script && argv[a][0]!='s') ) { usage(); return 2; }
   HS.init(); PT.init();
   switch( argv[a][0] ) {
   case 'h': return cmd_h( argc-a-1, argv+a+1 );
   case 'm': return cmd_m( argv[a+1], argc-a-2, argv+a+2 );
+  case 's': return cmd_s( argc-a-1, argv+a+1 );
   }
   usage();
   return 2;
