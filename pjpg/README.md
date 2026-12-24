@@ -16,9 +16,9 @@ on in (version 116). An input of 8 MB or more is cut, where an image starts, int
 coded as archives of their own, in threads (on four CPUs, 3.3 times as fast; since version 111
 an image may take an earlier one of the segments before it as context, which its segment's
 decompression waits for), and a colour image's chroma is coded in a thread of its own beside
-its luma (an 8 MP photograph in 0.8 of the time); with `-b` a large image's two halves are
-coded beside each other too (1.3 to 2 times as fast again on four CPUs, the archive 0.07 to
-0.6 % larger).
+its luma, since version 125 its Cb in one and its Cr in another (a 12.6 MP photograph in about
+two thirds of the time); with `-b` a large image's two halves are coded beside each other too
+(1.3 to 2 times as fast again on four CPUs, the archive 0.07 to 0.6 % larger).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -1037,6 +1037,24 @@ most, 0.015 % of a 3.5 MB photograph; 201 smaller), the 615 small files 3,824,38
 `main.jpg` (`-t 1`) about 1 % more time to decompress. Version 124 reads versions 100 to 123
 too, as they were made; version 123's refuses version 124's.
 
+Version 125 codes a split image's planes after its first chroma (Cr; with four planes the last
+two) by a third state of the model, in a thread of its own beside the luma's and Cb's, where
+version 77 coded them after Cb in Cb's state, which left Cr's whole plane to code once the
+luma's thread was done: Cr waits for the luma's rows and Cb's as Cb waits for the luma's. On
+four CPUs a 12.6 MP 4:2:0 photograph (`main.jpg`) decompresses in 2.43 s instead of 3.00 and
+compresses in 2.43 instead of 3.09, a 12.6 MP 4:4:4 progressive one 2.25 and 3.16 instead of
+3.82 and 4.41, a 1 MP 4:4:4 one of fine quantization (A10) 0.82 instead of 1.20 (up to 10 %
+more CPU time, 4 to 8 MB more memory); with `-t 1` about the time it took. Cr's state learns
+from Cr alone, where it learnt from all of Cb first: the 27 tuning photographs take 2,104,907
+bytes instead of 2,104,609 (+0.014 %), the 19 validation ones 606,128 instead of 605,976
+(+0.025 %), komla-jpeg's 36 test images 2,139,208 instead of 2,138,875 (+0.016 %), `main.jpg`
+839,647 instead of 839,488 (+0.019 %); the 478 files of the round-trip sets 133,147,273 instead
+of 133,128,842 (+0.014 %; 86 larger, by 0.2 % at most, 4:4:4 photographs of fine quantization
+the most, 2,231 bytes of 1.26 MB at most; 6 smaller), the 615 small files 3,824,833 instead of
+3,824,383. A cut image whose Cr reached fewer than 4,096 blocks, and `-b`'s bands, keep Cr in
+Cb's state as before. Version 125 reads versions 100 to 124 too, as they were made; version
+124's refuses version 125's.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1292,23 +1310,24 @@ compressing took again, and memory for a copy of the input); an archive that doe
 input back is not written but the input stored as it is, with a note (with `-r`, nothing is
 written and the exit status is 1). `-t N` sets the threads pjpg runs at most (default: one per
 CPU, 8 at most): those that make or read a segmented archive's segments, a colour image's
-chroma coded in a thread of its own beside its luma, and `-b`'s halves, each taking one while
-one is left (since the release after version 105; before, each segment's thread started its
-image's chroma thread too, up to 2N); where none is left, the thread that would start one does
-its work itself (`-t 1` codes a colour image's chroma after its luma). The archive is the same
-whatever N is, since its cuts are the input's alone. Each thread takes the memory a run on its
-segment does (about 100 to 300 MB for a segment of photographs); a segment that runs short of
-memory beside the others (gigapixel images, a 32-bit build's address space) is done again
-alone once they are done, so the archive stays the same; a segment whose coding fails anyway
-(an internal check that fails, memory) is stored as it is, with a note, rather than the whole
-input lost (but with `-r`). `-s` makes one archive of the whole input, in one run (its chroma
-still in a thread beside its luma, unless `-t 1`): each segment's model starts afresh, and
-before version 111 the image after a cut lost the images before it as context, which cost a
-burst of photographs much; since then it takes one of the segments before it as its earlier
-image (12 photographs of 3000x2000 a few pixels apart, 9,479,513 bytes in one file: with `-s`
-2,657,839 bytes in 30.1 s; in two segments 2,659,069 bytes in 18.9 s on four CPUs, 37.7 s of
-CPU, version 110's 2,895,889), though the second segment's decompression then waits for the
-first's last image (28.0 s instead of 19.3, 27.7 with `-s`).
+chroma coded in a thread of its own beside its luma (since version 125 its Cb in one and its Cr
+in another), and `-b`'s halves, each taking one while one is left (since the release after
+version 105; before, each segment's thread started its image's chroma thread too, up to 2N);
+where none is left, the thread that would start one does its work itself (`-t 1` codes a colour
+image's chroma after its luma). The archive is the same whatever N is, since its cuts are the
+input's alone. Each thread takes the memory a run on its segment does (about 100 to 300 MB for
+a segment of photographs); a segment that runs short of memory beside the others (gigapixel
+images, a 32-bit build's address space) is done again alone once they are done, so the archive
+stays the same; a segment whose coding fails anyway (an internal check that fails, memory) is
+stored as it is, with a note, rather than the whole input lost (but with `-r`). `-s` makes one
+archive of the whole input, in one run (its chroma still in a thread beside its luma, unless
+`-t 1`): each segment's model starts afresh, and before version 111 the image after a cut lost
+the images before it as context, which cost a burst of photographs much; since then it takes
+one of the segments before it as its earlier image (12 photographs of 3000x2000 a few pixels
+apart, 9,479,513 bytes in one file: with `-s` 2,657,839 bytes in 30.1 s; in two segments
+2,659,069 bytes in 18.9 s on four CPUs, 37.7 s of CPU, version 110's 2,895,889), though the
+second segment's decompression then waits for the first's last image (28.0 s instead of 19.3,
+27.7 with `-s`).
 
 `-b` (version 101) codes a large image (of 2^17 blocks or more: 5.6 MP at 4:2:0, 8.4 MP gray,
 2.8 MP at 4:4:4; and 32 rows of MCUs or more) in two bands, its upper half's rows of MCUs and
@@ -1585,13 +1604,14 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x7C 0x03                       magic, format version 124, level 3 (0x43 with -r;
+"PJPG" 0x7D 0x03                       magic, format version 125, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
                                        have a trial (1 to 4: the run's, its chroma
                                        state, the second band's, that one's chroma
-                                       state); for each, its trials' count (in 7-bit
+                                       state; from version 125 1 to 5, the run's Cr
+                                       state's fifth); for each, its trials' count (in 7-bit
                                        groups) and a byte a trial: bits 0 to 2 the set
                                        each family took (ac, ed, dc; 1 komla-jpeg's),
                                        3 whether the later planes of its index keep
@@ -1721,14 +1741,17 @@ range-coded:
                 and its chroma by a second, the same for the run's every
                 such part, each through a range coder of its own, whose
                 streams follow as their lengths, 5 bytes each, most
-                significant first, then their bytes: version 77; with the
+                significant first, then their bytes: version 77; its
+                planes after the first chroma, where they reached 4,096
+                blocks or more, by a third state, through a coder of its
+                own whose stream follows the chroma's: version 125; with the
                 level's 0x20, a part of 2^17 blocks or more and 32 rows of
                 MCUs or more, each plane of whole rows of MCUs, neither cut
                 nor with gaps, that takes no kept part's blocks, no edges of
                 parts before it, no offsets and no match model in its luma, in
                 two bands, its upper half's rows of MCUs and the rest, each
                 coded as a part of its own (its chroma by a second state or
-                not, as above), the lower by a third state (and its chroma by
+                not, as above, but all its chroma by that one), the lower by a third state (and its chroma by
                 a fourth), the same for the run's every such part, whose
                 streams follow as version 77's do, the upper band's then the
                 lower's: version 101), the
@@ -1912,11 +1935,11 @@ range-coded:
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
 
-"PJPG" 0x7C 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x7D 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x7C 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x7D 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes or 4 MB if more, each cut at the first
                                        image (or image in text) that starts after
@@ -1933,7 +1956,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x7C 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x7D 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -1945,7 +1968,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x7C 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x7D 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -1963,7 +1986,7 @@ range-coded:
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x7C 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x7D 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -1992,7 +2015,7 @@ range-coded:
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x7C 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x7D 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in

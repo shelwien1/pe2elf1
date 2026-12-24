@@ -470,6 +470,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 124: the directional prediction among an edge coefficient's blended
 // predictions (luma's twice, the second by its coherence). Version 124
 // reads versions 100 to 123 too (JModel::dr_v124_).
+// 125: a split part's planes after the first chroma (Cr) coded by a third
+// state, in a thread of its own beside the luma's and the first chroma's
+// (a third stream; that state's trials' choices a fifth list). Version 125
+// reads versions 100 to 124 too (JModel::cr_v125_).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -481,7 +485,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
 // 115, 116's 100 to 116, 117's 100 to 117, 118's 100 to 118, 119's 100 to
 // 119).
-const u8 kVersion = 124, kVersionMin = 100;
+const u8 kVersion = 125, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -7010,20 +7014,20 @@ struct PjCoro : JModel<f_DEC, LV> {
   }
 
   // (version 117) the run's states (JModel::vc_out(): the run's, its
-  // chroma state, the second band's, that one's chroma state; those not
-  // made null)
+  // chroma state, the second band's, that one's chroma state, (version 125)
+  // the run's Cr state; those not made null)
   void vc_states(JModel<f_DEC, LV>** s) {
-    s[0] = this, s[1] = this->cw_, s[2] = this->bw_, s[3] = this->bw_ ? this->bw_->cw_ : nullptr;
+    s[0] = this, s[1] = this->cw_, s[2] = this->bw_, s[3] = this->bw_ ? this->bw_->cw_ : nullptr, s[4] = this->cr_;
   }
   // compressing, at the run's end: the trials' choices (kLevelVc's), into
   // args.vco, which the run's caller puts after the archive's first six
   // bytes and flags in its level byte (pjpg.cpp's run()); empty where no
   // state made any
   void vc_out() {
-    JModel<f_DEC, LV>* s[4];
+    JModel<f_DEC, LV>* s[5];
     vc_states(s);
     int ns = 0;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
       if (s[i] && s[i]->vcn_) ns = i + 1;
     Buf<u8>* const o = args.vco;
     if (!o) return;
@@ -7047,8 +7051,8 @@ struct PjCoro : JModel<f_DEC, LV> {
       return b;
     };
     const u32 ns = get();
-    if (ns < 1 || ns > 4) err_raise("corrupt stream: the trials' choices of %u states", ns);
-    u32 m[4] = {0, 0, 0, 0};
+    if (ns < 1 || ns > (this->cr_v125_ ? 5u : 4u)) err_raise("corrupt stream: the trials' choices of %u states", ns);
+    u32 m[5] = {0, 0, 0, 0, 0};
     for (u32 i = 0; i < ns; i++) {
       for (int sh = 0;; sh += 7) {
         const u32 b = get();
@@ -7060,14 +7064,14 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     const u8* p = vcb_.p;
     this->vcq_ = p, this->vcn_ = m[0], p += m[0];
-    for (int i = 0; i < 3; i++) this->vcl_[i].p = p, this->vcl_[i].n = m[i + 1], p += m[i + 1];
+    for (int i = 0; i < 4; i++) this->vcl_[i].p = p, this->vcl_[i].n = m[i + 1], p += m[i + 1];
   }
   // decompressing, at the run's end: each state's choices all read
   void vc_done() {
-    JModel<f_DEC, LV>* s[4];
+    JModel<f_DEC, LV>* s[5];
     vc_states(s);
-    const u32 m[4] = {this->vcn_, this->vcl_[0].n, this->vcl_[1].n, this->vcl_[2].n};
-    for (int i = 0; i < 4; i++)
+    const u32 m[5] = {this->vcn_, this->vcl_[0].n, this->vcl_[1].n, this->vcl_[2].n, this->vcl_[3].n};
+    for (int i = 0; i < 5; i++)
       if (m[i] && (!s[i] || s[i]->vci_ != m[i])) err_raise("corrupt stream: trials' choices left over");
   }
 
@@ -7263,7 +7267,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     this->bands_ = n == 6 && (head[5] & fl & kLevelBands);
     arc_ver = n >= 5 ? head[4] : 0;
-    this->vc117_ = arc_ver >= 117, this->sd_v118_ = arc_ver >= 118, this->bs_v119_ = arc_ver >= 119, this->dp_v120_ = arc_ver >= 120, this->cs_v121_ = arc_ver >= 121, this->dl_v122_ = arc_ver >= 122, this->cc_v123_ = arc_ver >= 123, this->dr_v124_ = arc_ver >= 124;
+    this->vc117_ = arc_ver >= 117, this->sd_v118_ = arc_ver >= 118, this->bs_v119_ = arc_ver >= 119, this->dp_v120_ = arc_ver >= 120, this->cs_v121_ = arc_ver >= 121, this->dl_v122_ = arc_ver >= 122, this->cc_v123_ = arc_ver >= 123, this->dr_v124_ = arc_ver >= 124, this->cr_v125_ = arc_ver >= 125;
     this->kp_v102_ = arc_ver >= 102, this->ks_v112_ = arc_ver >= 112, this->kb_v103_ = arc_ver >= 103, this->ll_v105_ = arc_ver >= 105, this->ll_v106_ = arc_ver >= 106, this->ll_v107_ = arc_ver >= 107, this->lsp_ = arc_ver >= 108;
     if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"

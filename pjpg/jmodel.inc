@@ -994,13 +994,13 @@ struct JModel : Model<f_DEC, LV> {
   // this state (vc_need(): the entries before vcu_[k]). Decompressing, this
   // state's (vcq_, vcn_ of them, vci_ read), and the lists of the states it
   // makes (vcl_: its chroma state's, then the second band's and that one's
-  // chroma state's); vc117_ an archive of version 117 or later (an older
+  // chroma state's, then (version 125) its Cr state's); vc117_ an archive of version 117 or later (an older
   // one's trials run both sets, and choose by their bits, as compressing)
   u8* vcp_;
   const u8* vcq_;
   u32 vcn_, vcr_, vci_;
   u32 vcu_[3];
-  JVcList vcl_[3];
+  JVcList vcl_[4];
   bool vc117_;
   // (version 120) the fits' directional prediction (j_dir_pred(): their
   // inputs' sources 9 and 10): an archive of version 120 or later
@@ -1023,6 +1023,9 @@ struct JModel : Model<f_DEC, LV> {
   // (version 124) the directional prediction among an edge coefficient's
   // blended predictions: an archive of version 124 or later
   bool dr_v124_;
+  // (version 125) a split part's planes after the first chroma (Cr) coded
+  // by a third state (split_planes()): an archive of version 125 or later
+  bool cr_v125_;
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1502,6 +1505,7 @@ struct JModel : Model<f_DEC, LV> {
   int npl;
   u64 img_total_;  // its blocks (planes_open())
   u64 img_luma_;   // (version 77) its luma's blocks
+  u64 img_cb_;     // (version 125) its first chroma's
   bool split_;     // and whether it is split (split_planes())
   // version 77: the chroma planes' state, a JModel of its own (cw_new():
   // its families, fits, errors and trials), made at the first part with
@@ -1519,6 +1523,18 @@ struct JModel : Model<f_DEC, LV> {
   bool thr_on_;
   int cw_prec_, cw_keep_, cw_err_;
   char cw_why_[256];
+  // (version 125) a split part's planes after its first chroma (Cr's): coded
+  // by cr_, a third state (cr_new(): made at the first such part), in a
+  // thread of its own, each row after the luma rows and the first chroma's
+  // rows it reads. In the chroma state, that state (crs_: null where the
+  // chroma state codes them), the first chroma's rows coded (crg_, which
+  // the third state waits on: its cbg_), the thread (crt_, crt_on_)
+  JModel* cr_;
+  JModel* crs_;
+  Gate crg_;
+  Gate* cbg_;
+  Thread crt_;
+  bool crt_on_;
   // (version 101) -b (bands_: the run's level flag, kLevelBands): a part
   // of kBandMin blocks or more coded in two bands (band_planes()), the
   // second by bw_, a state of its own (made at the first such part; bw_is_
@@ -1559,8 +1575,9 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true;
-    for (int k = 0; k < 3; k++) vcu_[k] = 0, vcl_[k].p = nullptr, vcl_[k].n = 0;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, cr_v125_ = true;
+    for (int k = 0; k < 3; k++) vcu_[k] = 0;
+    for (int k = 0; k < 4; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
     memset(vsq_, 0, sizeof vsq_);
     tcon_ = false;
@@ -1576,7 +1593,8 @@ struct JModel : Model<f_DEC, LV> {
       for (int j = 0; j <= 2 * kLsT; j++) lsr_w[k][j] = j < 2 * kLsT ? 8192 : 0;
     lk_nc = 0, lk2_nc = 0, ltm_on = false;
     le = nullptr, le_n = le_at = 0, le_bytes = 0;
-    img_total_ = img_luma_ = 0, split_ = false, cw_ = nullptr, cw_is_ = false;
+    img_total_ = img_luma_ = img_cb_ = 0, split_ = false, cw_ = nullptr, cw_is_ = false;
+    cr_ = crs_ = nullptr, cbg_ = nullptr, crt_on_ = false;
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
@@ -1692,6 +1710,11 @@ struct JModel : Model<f_DEC, LV> {
       tc_unmap(cw_, sizeof(JModel));
       cw_ = nullptr;
     }
+    if (cr_) {
+      cr_->Quit();
+      tc_unmap(cr_, sizeof(JModel));
+      cr_ = nullptr;
+    }
     if (bw_) {
       bw_->Quit();
       tc_unmap(bw_, sizeof(JModel));
@@ -1722,6 +1745,22 @@ struct JModel : Model<f_DEC, LV> {
     cw_->start(this->rated_);
     cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_;
   }
+  // (version 125) the third state, the Cr plane's (cr_), started as this one
+  // was (its dumps' files <family>.r.dump)
+  void cr_new() {
+    cr_ = (JModel*)tc_map(sizeof(JModel), "the Cr plane's model");
+#ifdef PJPG_DUMP
+    tc_dump_sfx = ".r";
+#endif
+    cr_->Init();
+#ifdef PJPG_DUMP
+    tc_dump_sfx = "";
+#endif
+    cr_->cw_is_ = true;
+    cr_->tc_verbose = this->tc_verbose;
+    cr_->start(this->rated_);
+    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_;
+  }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
   void cw_stop() {
@@ -1730,13 +1769,52 @@ struct JModel : Model<f_DEC, LV> {
     thr_.join();
     thr_on_ = false;
   }
-  // (the chroma state) its planes of the part, its error kept
+  // (the chroma state) its planes of the part, its error kept; (version
+  // 125) its first alone where the third state (crs_) codes the others, in a
+  // thread of its own (or after it: the run's planes then that state's, its
+  // error this one's unless this one has its own)
   static void* cw_run(void* a) {
+    JModel* m = (JModel*)a;
+    JModel* const r = m->crs_;
+    ErrTrap t;
+    if (!setjmp(t.jb)) {
+      err_push(t);
+      if (r) {
+        r->gate_ = m->gate_, r->cbg_ = nullptr;
+        m->crg_.open();
+        r->cbg_ = &m->crg_;
+        m->crt_on_ = m->crt_.start(cr_run, r, (sz)8 << 20);
+        if (!m->crt_on_) r->cbg_ = nullptr, m->crg_.close();
+        m->code_plane(m->cw_prec_, 1, m->cw_keep_);
+      } else
+        for (int c = 1; c < m->npl; c++) m->code_plane(m->cw_prec_, c, m->cw_keep_);
+      err_pop(t);
+    } else {
+      m->cw_err_ = 1;
+      memcpy(m->cw_why_, t.why, sizeof m->cw_why_);
+    }
+    if (r) {
+      if (m->crt_on_) {
+        if (m->cw_err_) m->crg_.halt();
+        m->crt_.join();
+        m->crt_on_ = false;
+        m->crg_.close();
+      } else if (!m->cw_err_)
+        cr_run(r);
+      if (r->cw_err_ && !m->cw_err_) m->cw_err_ = 1, memcpy(m->cw_why_, r->cw_why_, sizeof m->cw_why_);
+      for (int c = 2; c < m->npl; c++) m->pl[c] = r->pl[c];
+      r->gate_ = r->cbg_ = nullptr;
+    }
+    return nullptr;
+  }
+  // (version 125: the third state, in its thread or the chroma state's) its
+  // planes of the part, its error kept
+  static void* cr_run(void* a) {
     JModel* m = (JModel*)a;
     ErrTrap t;
     if (!setjmp(t.jb)) {
       err_push(t);
-      for (int c = 1; c < m->npl; c++) m->code_plane(m->cw_prec_, c, m->cw_keep_);
+      for (int c = 2; c < m->npl; c++) m->code_plane(m->cw_prec_, c, m->cw_keep_);
       err_pop(t);
     } else {
       m->cw_err_ = 1;
@@ -3100,6 +3178,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int c = 1; c < npl; c++) cb += (u64)ji.pw[c] * (u64)ji.ph[c];
     split_ = npl > 1 && cb >= kSplitMin;
     img_luma_ = ji.reached(0);
+    img_cb_ = npl > 1 ? ji.reached(1) : 0;
     state_open(split_ ? img_luma_ : total, split_ ? total : 0);
     for (int c = 0; c < npl; c++) {
       JPlane& p = pl[c];
@@ -5423,12 +5502,14 @@ struct JModel : Model<f_DEC, LV> {
       this->v_ah.boost(nblocks, tcon_), this->v_eh.boost(nblocks, tcon_), this->v_dh.boost(nblocks, tcon_);
       this->f_nz.rise(nblocks, tcon_), this->f_ne.rise(nblocks, tcon_), this->f_sd.rise(nblocks, tcon_), this->f_ctl.rise(nblocks, tcon_);
       if (gate_ && c && !gate_->wait(q_min<i64>(pl[0].h, (i64)(by + 1) * P.sy))) err_raise("stopped");
+      if (cbg_ && c > 1 && !cbg_->wait(pl[1].h == P.h ? q_min<i64>(pl[1].h, by + 1) : pl[1].h)) err_raise("stopped");
       if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
       if (P.prow) tmp_row(c, by);
       for (int bx = 0; bx < P.w; bx++) mt_pre(c, bx, by), code_block(c, bx, by), mt_post(c, bx, by);
       if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
       nblocks += (u64)P.w;
       if (gate_ && !c) gate_->raise(by + 1);
+      if (crt_on_ && c == 1) crg_.raise(by + 1);
     }
     mt_close();
     if (sq) {
@@ -5653,8 +5734,15 @@ struct JModel : Model<f_DEC, LV> {
   void split_planes(int prec, int keep) {
     if (!cw_) cw_new();
     if (!lrc_) lrc_ = (tc_rc<f_DEC>*)tc_map(sizeof(tc_rc<f_DEC>), "the luma's coder");
-    tc_rc<f_DEC>* rs[2] = {lrc_, cw_};
-    u8* volatile sb[2] = {nullptr, nullptr};  // (set after the setjmp)
+    // (version 125) its planes after the first chroma by the third state,
+    // where they reached half kSplitMin blocks or more (all, but a cut
+    // image's)
+    const bool c3 = cr_v125_ && npl > 2 && img_total_ - img_luma_ - img_cb_ >= kSplitMin / 2;
+    if (c3 && !cr_) cr_new();
+    JModel* const R = c3 ? cr_ : nullptr;
+    const int ns = c3 ? 3 : 2;
+    tc_rc<f_DEC>* rs[3] = {lrc_, cw_, R};
+    u8* volatile sb[3] = {nullptr, nullptr, nullptr};  // (set after the setjmp)
     ErrTrap t;
     if (setjmp(t.jb)) {
       // an error (the streams cut short, the luma's): the chroma's thread
@@ -5664,24 +5752,30 @@ struct JModel : Model<f_DEC, LV> {
       if (g) gs_.close();
       gate_ = cw_->gate_ = nullptr;
       this->rewire(this);
-      cw_->img_clear();
-      for (int i = 0; i < 2; i++) mem_free(sb[i]), mem_free(rs[i]->mem_take());
+      cw_->img_clear(), cw_->crs_ = nullptr;
+      if (R) R->img_clear();
+      for (int i = 0; i < ns; i++) mem_free(sb[i]), mem_free(rs[i]->mem_take());
       if (t.code != 1 && err_trap_) err_jump(*err_trap_, t.code);
       err_raise_s(t.why);
     }
     err_push(t);
-    cw_->state_open(img_total_ - img_luma_, img_total_);
+    cw_->state_open(R ? img_cb_ : img_total_ - img_luma_, img_total_);
     cw_->img_from(*this);
-    cw_->cw_prec_ = prec, cw_->cw_keep_ = keep, cw_->cw_err_ = 0;
+    cw_->cw_prec_ = prec, cw_->cw_keep_ = keep, cw_->cw_err_ = 0, cw_->crs_ = R;
+    if (R) {
+      R->state_open(img_total_ - img_luma_ - img_cb_, img_total_);
+      R->img_from(*this);
+      R->cw_prec_ = prec, R->cw_keep_ = keep, R->cw_err_ = 0, R->crs_ = nullptr;
+    }
     if (!ENC) {
-      u64 n[2];
-      for (int i = 0; i < 2; i++) {
+      u64 n[3];
+      for (int i = 0; i < ns; i++) {
         n[i] = 0;
         for (int k = 0; k < 5; k++) n[i] = n[i] << 8 | this->plain_byte(0);
       }
       // (read as it comes: a damaged length cannot ask for more memory than
       // the bytes there are)
-      for (int i = 0; i < 2; i++) {
+      for (int i = 0; i < ns; i++) {
         sz room = 0;
         for (u64 k = 0; k < n[i]; k++) {
           if (k == room) {
@@ -5691,10 +5785,10 @@ struct JModel : Model<f_DEC, LV> {
           sb[i][k] = (u8)this->rc_Byte(0);
         }
       }
-      for (int i = 0; i < 2; i++) rs[i]->mem_open(sb[i], (sz)n[i]);
+      for (int i = 0; i < ns; i++) rs[i]->mem_open(sb[i], (sz)n[i]);
     } else
-      for (int i = 0; i < 2; i++) rs[i]->mem_open(nullptr, 0);
-    for (int i = 0; i < 2; i++) {
+      for (int i = 0; i < ns; i++) rs[i]->mem_open(nullptr, 0);
+    for (int i = 0; i < ns; i++) {
       const bool v = this->tc_verbose;
       rs[i]->Init();
       rs[i]->tc_verbose = v;
@@ -5717,31 +5811,33 @@ struct JModel : Model<f_DEC, LV> {
     gate_ = cw_->gate_ = nullptr;
     this->rewire(this);
     for (int c = 1; c < npl; c++) pl[c] = cw_->pl[c];
-    cw_->img_clear();
+    cw_->img_clear(), cw_->crs_ = nullptr;
+    if (R) R->img_clear();
     if (cw_->cw_err_) {
-      for (int i = 0; i < 2; i++) mem_free(sb[i]), mem_free(rs[i]->mem_take());
+      for (int i = 0; i < ns; i++) mem_free(sb[i]), mem_free(rs[i]->mem_take());
       err_raise_s(cw_->cw_why_);
     }
     if (ENC) {
-      sz n[2];
-      for (int i = 0; i < 2; i++) rs[i]->rc_Quit(), n[i] = rs[i]->mem_len();
-      for (int i = 0; i < 2; i++)
+      sz n[3];
+      for (int i = 0; i < ns; i++) rs[i]->rc_Quit(), n[i] = rs[i]->mem_len();
+      for (int i = 0; i < ns; i++)
         for (int k = 4; k >= 0; k--) this->plain_byte((u32)((u64)n[i] >> (8 * k) & 255));
-      for (int i = 0; i < 2; i++) {
+      for (int i = 0; i < ns; i++) {
         const u8* p = rs[i]->mem_b;
         for (sz k = 0; k < n[i]; k++) this->rc_Byte(p[k]);
         mem_free(rs[i]->mem_take());
       }
     } else {
       // (each stream's every byte read: no more, as the run's)
-      for (int i = 0; i < 2; i++)
+      static const char* const kName[3] = {"luma", "chroma", "Cr"};
+      for (int i = 0; i < ns; i++)
         if (rs[i]->inpptr < rs[i]->inpend) {
-          for (int j = 0; j < 2; j++) mem_free(sb[j]);
-          err_raise("corrupt stream: a part's %s stream has bytes after its end", i ? "chroma" : "luma");
+          for (int j = 0; j < ns; j++) mem_free(sb[j]);
+          err_raise("corrupt stream: a part's %s stream has bytes after its end", kName[i]);
         }
-      for (int i = 0; i < 2; i++) mem_free(sb[i]), rs[i]->mem_open(nullptr, 0), rs[i]->memio = false;
+      for (int i = 0; i < ns; i++) mem_free(sb[i]), rs[i]->mem_open(nullptr, 0), rs[i]->memio = false;
     }
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < ns; i++)
       for (int s = 0; s < 32; s++) this->tc_bits[s] += rs[i]->tc_bits[s], this->tc_syms[s] += rs[i]->tc_syms[s];
   }
   // (version 101) -b: a part coded in two bands, each beside the other. A
@@ -5923,7 +6019,7 @@ struct JModel : Model<f_DEC, LV> {
         JModel* const W = S[b]->cw_;
         W->state_open(S[b]->img_total_ - S[b]->img_luma_, S[b]->img_total_);
         W->img_from(*S[b]);
-        W->cw_prec_ = prec, W->cw_keep_ = keep, W->cw_err_ = 0;
+        W->cw_prec_ = prec, W->cw_keep_ = keep, W->cw_err_ = 0, W->crs_ = nullptr;
       }
     if (!ENC) {
       u64 n[4];
