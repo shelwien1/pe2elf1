@@ -6,9 +6,10 @@ template <int N> struct cm_mix {
   static_assert(N <= CM_MIX_MAX, "cm_mix: its AVX2 sum is exact for 32 inputs at most");
   rp<i32> w;
   rp<u8> c;
-  int x[N], pr, row, ctxn;
+  alignas(32) int x[N];
+  int pr, row, ctxn;
   int pst;  // (mix()'s output's stretch, cm_stretch(cm_pclip(pr)), as the next mixer or an APM takes it)
-  i32 w0v[N];
+  alignas(32) i32 w0v[N];
   enum { W0 = (1 << CM_WBITS) / N };
   static constexpr int LO = 15;  // (the AVX2 sum: a weight as hi 2^LO + lo)
   void init(rp<i32> wt, rp<u8> cnt) {

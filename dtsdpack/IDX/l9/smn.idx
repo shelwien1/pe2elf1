@@ -397,13 +397,15 @@ Number l2, 1, 0!00010000
 Number l3, 1, 0!00001100
 Number b2, 1, 0!10110000
 Number b3, 1, 0!01000001
-Number rS1, 1, 0!10000
-Number rS2, 1, 0!11000
+#  (rS1 17 since format 258, its APM's counts to 8191, not 2047; rS2 8, the same as the 24 before)
+Number rS1, 1, 0!10001
+Number rS2, 1, 0!01000
 Number qs, 1, 3!0000001
-Number qf, 1, 3!0100011
-#  (bw 12 since format 257, not 14: APM 2's share from 2/16 to 4/16 at the start, learned from
-#  there, tc_fam.inc's mix_code())
-Number bw, 1, 0!01100
+#  (qf 52 since format 258, not 38)
+Number qf, 1, 3!0110001
+#  (bw 13 since format 258, 12 in format 257, before that 14: APM 2's share 3/16 at the start,
+#  learned from there, tc_fam.inc's mix_code())
+Number bw, 1, 0!01101
 Number rT, 1, 0!00110001
 Number mwT, 1, 0!11111110
 Number mt, 1, 0!010

@@ -94,7 +94,7 @@ template <int f_DEC, class C> struct tc_fam {
   //  the counters' limits and targets (bit 0, 1) as 32-bit lanes, two each,
   //  for TC_NC_PAD of them (cn_v: their arrays in this order in memory,
   //  coded at once)
-  int cn_lim[2 * TC_NC_PAD], cn_tg[2][2 * TC_NC_PAD];
+  alignas(32) int cn_lim[2 * TC_NC_PAD], cn_tg[2][2 * TC_NC_PAD];
   bool cn_v;
   //  A decision within 8 of the 12-bit probabilities' ends (1 to 8 of CM_PONE, or as near 1),
   //  coded at the coder's 18 bits (15 until format 103) by how often the family's such decisions
@@ -153,8 +153,10 @@ template <int f_DEC, class C> struct tc_fam {
   //  (the kinds the family's tables hold: since format 254)
   static constexpr int FC_KF = C::nwq ? FC_ZX0 + FC_ZXN * FC_ZXK : FC_PRP;
   int fc_sx, fc_zx;
-  //  (since format 257 APM 2's share learned: each node's offset from bw's, in 2^-24 of the whole; mix_code())
-  i32 fc_bwl[ND];
+  //  (since format 257 APM 2's share learned: each node's offset from bw's, in 2^-24 of the whole, since format 258
+  //  smn's each node's and class's, fc_bc, set by model_smp.inc's code_index_nw(); mix_code())
+  i32 fc_bwl[C::nwq ? 8 * ND : ND];
+  int fc_bc;
   static constexpr int FC_S = 2, FC_B = 8 * FC_S + 1;
   //  (a bin's expected and made side by side, e and m, one line to load, not two: since format 254's speed-up;
   //  with fc_ddk()'s class by a sum, compressing `dts_es.dtsc` without its WAV, by callgrind's simulated caches
@@ -170,7 +172,7 @@ template <int f_DEC, class C> struct tc_fam {
     u32 e, m;
   };
   static constexpr int FC_EB = CO_PBITS - 3;
-  static constexpr int FC_BWL_RATE = 128;  // (the learned share's step: mix_code())
+  static constexpr int FC_BWL_SH = C::nwq ? 5 : 3;  // (the learned share's step: mix_code())
   fc_em fc_t[2 * FC_KF][FC_B];
   S32 fc_r[2 * FC_KF][FC_B];
   static INLINE U64 fc_ratio(U64 m, U64 e, U64 a) {
@@ -735,15 +737,20 @@ template <int f_DEC, class C> struct tc_fam {
     }
     //  (since format 257 APM 2's share learned, each node's, from bw's: fc_bwl its offset in 2^-24
     //  of the whole, stepped after each decision along the gradient of the squared error,
-    //  (t-p)(pm-pa) FC_BWL_RATE 2^-12 of the whole (t 1 where the decision went 0, else 0; p the
+    //  (t-p)(pm-pa) 2^-FC_BWL_SH of the whole (t 1 where the decision went 0, else 0; p the
     //  probability coded), rounded to the nearest, the share kept within 0..1; against bw's shares
-    //  fixed, by this format's patterns the corpus's 31 runs without their WAVs 2700 bytes smaller
+    //  fixed, by format 257's patterns the corpus's 31 runs without their WAVs 2700 bytes smaller
     //  and the 12 pieces 462, by format 256's 6519 and 650; the steps floored, not rounded, every
-    //  run bigger, the shares drifting toward APM 2's)
+    //  run bigger, the shares drifting toward APM 2's; since format 258 smn's each node's and
+    //  class's, fc_bc, its path's and scale's (4 zp + fsc), its step 2^-5, the others' 2^-3, not
+    //  2^-5: with smn's APM 2 by 52 buckets, its bw 13 and its APM 1 counting to 8191 the corpus's
+    //  runs 2290 bytes smaller and the pieces 78, smn's class alone 667 and 22, the others' steps
+    //  alone 93 and 34)
+    const int xi = C::nwq ? 8 * node + fc_bc : node;  // (fc_bwl's)
     int pa = 0, pf = pm;
     if(C::NAPM && C::bw < TC_BW_ONE) {
       pa = ap2.pps(C::NMIX > 1 ? mxf.pst : mx.pst, row_f(node));
-      const int w = ((C::bw << 20) + fc_bwl[node]) >> 8;  // (within 0..65536: the step's clamp)
+      const int w = ((C::bw << 20) + fc_bwl[xi]) >> 8;  // (within 0..65536: the step's clamp)
       pf = pa + ((w * (pm - pa) + 32768) >> 16);
     }
     const int pc = cm_pclip(pf);
@@ -753,9 +760,10 @@ template <int f_DEC, class C> struct tc_fam {
       kd = fc_sx ? FC_K + (fc_sx - 1) * FC_SXK + (r >> 3) : FC_ZX0 + (fc_zx - 1) * FC_ZXK + (r >> 3) * 5 + (r & 7);
     }
     b = fbit(pc, b, kd);
-    if(C::NAPM && C::bw < TC_BW_ONE) {  // (the share's step: (t-p)(pm-pa) FC_BWL_RATE 2^-12 of the whole, rounded)
-      const int t = b ? 0 : CM_PONE, g = (t - pc) * (pm - pa) * FC_BWL_RATE;  // (under 2^31 in size)
-      fc_bwl[node] = clip(fc_bwl[node] + ((g + (1 << 11)) >> 12), -(C::bw << 20), (1 << 24) - (C::bw << 20));
+    if(C::NAPM && C::bw < TC_BW_ONE) {  // (the share's step: (t-p)(pm-pa) 2^-FC_BWL_SH of the whole, rounded)
+      const int t = b ? 0 : CM_PONE, g = (t - pc) * (pm - pa);  // (in 2^-24 of the whole, as fc_bwl)
+      fc_bwl[xi] = clip(fc_bwl[xi] + ((g + (1 << (FC_BWL_SH - 1))) >> FC_BWL_SH), -(C::bw << 20),
+                        (1 << 24) - (C::bw << 20));
     }
     mx.upd(b, C::lr, C::mb, mx.x, xq);
     if(C::NMIX > 1) {

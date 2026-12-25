@@ -573,7 +573,7 @@ struct Model : ModelX96<f_DEC, LV> {
         // from the start, 14488 bigger, the 7-frame samples too; 0.75 of it after 4, 4544; all of
         // it after 4, the same but the short streams 50 bigger; 0.9 of it after 6, 1137 bigger)
         if (!bound[ch] && !Sn && hist.abits[ch][b] && B::nw_an[ch][b] > 6) {
-          const int sh = (int)llround(B::nw_am[ch][b] - (double)(hist.abits[ch][b] - 1));
+          const int sh = (int)nw_llround(B::nw_am[ch][b] - (double)(hist.abits[ch][b] - 1));
           if (sh) Sn = (S32)clip(hist.abits[ch][b] - 1 + sh, lo, hi) + 1;
         }
         // (since format 165 an unbound channel's ABITS seen at its energy is the first guess, where its
@@ -947,7 +947,7 @@ struct Model : ModelX96<f_DEC, LV> {
         }
         account(CAT_SIDE);
         const double st = (double)SF7[B::lfn_scl & 127], mu = B::lfn_pred() / st;
-        const S64 pv = clip((S64)llround(mu), lo, hi);
+        const S64 pv = clip(nw_llround(mu), lo, hi);
         M_sdn_v D;  // (since format 181 under a logistic about the fit's value: lfe_val_n(); side_code()'s before)
         D.fld = SF_LFE, D.cc = chan_class(0), D.bd = 0, D.lv = vvar((S32)(pv + 129), kVal);
         D.pq = vvar(cur_j ? (S32)(s.lfe[cur_j - 1] + 129) : hist.lfe, kVal), D.st = B::sst;
