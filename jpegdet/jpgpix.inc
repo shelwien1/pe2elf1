@@ -23,6 +23,9 @@ enum {
   KSB = 6, KS_MAX = 32<<KSB,               // fraction bits of Map.dist, and its limit
   MPB = 16, MOB = 6,                       // fraction bits of Map.pitch and Map.from
   MWB = 14, MFB = 4,                       // and of weights and the pixels made
+
+  TIB = 20, TI_MAX = 1<<(TIB-3),           // fraction bits of Pipe.tilt, and its limit
+  TIW = 14, TIP = 8, TIN = 6,              // and of the weights and places for that; points
 };
 
 // The names are for -v.
@@ -80,6 +83,9 @@ struct Pipe {
   uint clip;              // the box was cut out first: the scaler does not see what is around it
   uint cosited;           // chroma: every other pixel, not an average
   uint dct;               // of the encoder
+  int  tilt[2];           // the turned image is not quite upright, as with scans: what should be at x,y is
+                          // tilt[0]*(y'-h/2) to the right and tilt[1]*(x-w/2) down; y' is with the latter.
+                          // This is put right before anything else.
   int  box[4];            // x0,y0,x1,y1 (FX a pixel): what part of the turned image goes
   int  dst[4];            // to what part of the result (pixels); the rest is black
   const Map* map;         // PIX_FREE
@@ -99,6 +105,7 @@ template <class T> struct PlaneOf {
 };
 typedef PlaneOf<byte> Plane;
 
+static sqword shr64( sqword a, uint n ) { return a>=0 ? a>>n : -((-a-1)>>n)-1; }
 static byte clip8( int x ) { return byte( x<0 ? 0 : x>255 ? 255 : x ); }
 template<class T> static inline T descale( T x, uint n ) { return (x+(1<<(n-1)))>>n; }
 #if !F_AVX2
@@ -657,7 +664,6 @@ struct MapWeights {
 #endif
   }
   static sqword cmax( sqword a, sqword b ) { return a>b ? a : b; }
-  static sqword shr64( sqword a, uint n ) { return a>=0 ? a>>n : -((-a-1)>>n)-1; }
 };
 
 // Pillow's reduce(): the mean of fx*fy pixels, of the part b (in pixels) of S.
@@ -882,6 +888,56 @@ template <class TS, class TD> static void resize( const PlaneOf<TS>& S, PlaneOf<
 #endif
 }
 
+// S put upright, see Pipe.tilt.  A pixel of it is ux x uy of the image.  First each row
+// goes to the side, then each column up or down, by any part of a pixel.
+static void untilt( const Plane& S, Plane& D, const int* tilt, uint ux, uint uy ) {
+  static short wt[1<<TIP][TIN]; static uint f_made; const int w = int(S.w), h = int(S.h); int i,j,k,x,y,x1;
+  if( f_made==0 ) {
+    for( i=0; i<(1<<TIP); i++ ) {
+      sqword v[TIN],s=0; int m=0;
+      for( j=0; j<TIN; j++ ) { sqword z = sqword(j-(TIN/2-1))*ONE28-sqword(i)*(ONE28>>TIP); v[j] = filter_at( FLT_LANCZOS3, z<0 ? -z : z ); s += v[j]; }
+      for( j=0; j<TIN; j++ ) { wt[i][j] = short( v[j]*(1<<TIW)/s ); m += wt[i][j]; }
+      wt[i][i<(1<<(TIP-1)) ? TIN/2-1 : TIN/2] += short( (1<<TIW)-m );
+    }
+    f_made = 1;
+  }
+  // Where it is from, in 1/(1<<TIP): of line z of n in the other direction
+  #define FROM(t,z,n,a,b) shr64( sqword(t)*(2*(z)+1-(n))*int(a)/int(b)+(1<<(TIB-TIP)), TIB+1-TIP )
+  D.alloc( S.w, S.h );
+  const size_t W = S.w; short* m = (short*)malloc( W*S.h*sizeof(short) ); if( m==0 ) out_of_memory();     // with TIW-8 fraction bits
+  int *at = (int*)malloc( W*2*sizeof(int) ), *l = at+W; short* v = (short*)malloc( W*TIN*sizeof(short) ); if( !at || !v ) out_of_memory();
+  for( y=0; y<h; y++ ) {
+    const int p = int( FROM( tilt[0], y, h, uy, ux ) ), o = shr( p, TIP )-(TIN/2-1); const short* q = wt[p&((1<<TIP)-1)]; const byte* s = S.row(uint(y)); short* d = m+W*uint(y);
+    const byte* a[TIN];
+    // The part that is there as it is, and with what is beyond the edges the rest
+    const int b0 = o<0 ? (-o<w ? -o : w) : 0; int b1 = w-o-(TIN-1); if( b1>w ) b1 = w; if( b1<b0 ) b1 = b0;
+    for( j=0; j<TIN; j++ ) a[j] = s+o+j;
+    for( x=b0; x<b1; x++ ) d[x] = short( (a[0][x]*q[0]+a[1][x]*q[1]+a[2][x]*q[2]+a[3][x]*q[3]+a[4][x]*q[4]+a[5][x]*q[5]+128)>>8 );
+    for( x=0; x<w; x++ ) {
+      if( x==b0 ) x = b1;
+      if( x>=w ) break;
+      for( k=128,j=0; j<TIN; j++ ) { i = x+o+j; k += s[i<0 ? 0 : i>=w ? w-1 : i]*q[j]; }
+      d[x] = short( k>>8 );
+    }
+  }
+  for( x=0; x<w; x++ ) {
+    const int p = int( FROM( tilt[1], x, w, ux, uy ) ); at[x] = shr( p, TIP )-(TIN/2-1);
+    for( j=0; j<TIN; j++ ) v[W*uint(j)+uint(x)] = wt[p&((1<<TIP)-1)][j];
+  }
+  #undef FROM
+  for( y=0; y<h; y++ ) {
+    byte* d = D.row(uint(y));
+    for( x=0; x<w; x=x1 ) {                                  // those that are from the same rows
+      const short *a[TIN],*q[TIN];
+      for( x1=x+1; (x1<w) && (at[x1]==at[x]); x1++ );
+      for( j=0; j<TIN; j++ ) { i = y+at[x]+j; a[j] = m+W*uint( i<0 ? 0 : i>=h ? h-1 : i ); q[j] = v+W*uint(j); }
+      for( i=x; i<x1; i++ ) l[i] = (a[0][i]*q[0][i]+a[1][i]*q[1][i]+a[2][i]*q[2][i]+a[3][i]*q[3][i]+a[4][i]*q[4][i]+a[5][i]*q[5][i]+(1<<(TIW*2-9)))>>(TIW*2-8);
+    }
+    for( x=0; x<w; x++ ) d[x] = byte( l[x]<0 ? 0 : l[x]>255 ? 255 : l[x] );
+  }
+  free(m); free(at); free(v);
+}
+
 // Of the pixels in part b of S to 1/n of a pixel, without averaging.
 static void sample( const Plane& S, Plane& D, const int* b ) {
   uint x,y; const Weights &X = Weights::get( FLT_POINT, b[0], b[2], D.w, S.w, FX, 1 ), &Y = Weights::get( FLT_POINT, b[1], b[3], D.h, S.h, FX, 1 );
@@ -896,7 +952,7 @@ static void sample( const Plane& S, Plane& D, const int* b ) {
 struct Sources {
   enum { N = 10 };
   const Frame* A;
-  struct Src { uint key,ok,used; Plane p[4]; } s[N]; uint t;
+  struct Src { uint key,ok,used; int tilt[2]; Plane p[4]; } s[N]; uint t;
   // and what was scaled of them, if f_keep
   struct Out { Pipe M; uint c,y0,y1,used; Plane p; } o[N]; uint f_keep;
 
@@ -926,11 +982,26 @@ struct Sources {
   const Plane* get( const Pipe& M, uint comps ) {
     uint i,j,n,z,w,h,ns, k = (M.turn | (M.shrink<<3) | (M.simple<<5) | (M.planar<<6))+1;
     ns = count( M ); if( M.planar || (ns<3) ) { k &= ~uint(1<<5); comps &= (1u<<ns)-1; } else comps = 7;
-    for( i=0,j=0; i<N; i++ ) { if( s[i].key==k ) break; if( s[i].used<s[j].used ) j = i; }
-    if( i==N ) { i = j; for( j=0; j<4; j++ ) s[i].p[j].done(); s[i].key = k; s[i].ok = 0; }
+    const uint f_tilt = M.tilt[0] || M.tilt[1]; const Plane* U = 0;
+    if( f_tilt ) { k |= 1<<8; Pipe T = M; T.tilt[0] = T.tilt[1] = 0; U = get( T, comps ); }      // (which is the last used now)
+    for( i=0,j=0; i<N; i++ ) { if( (s[i].key==k) && (memcmp( s[i].tilt, M.tilt, sizeof(M.tilt) )==0) ) break; if( s[i].used<s[j].used ) j = i; }
+    if( i==N ) {
+      if( f_tilt ) for( i=0; i<N; i++ ) if( s[i].key==k ) j = i;           // only one of these: they are large
+      i = j; for( j=0; j<4; j++ ) s[i].p[j].done();
+      s[i].key = k; s[i].ok = 0; memcpy( s[i].tilt, M.tilt, sizeof(M.tilt) );
+    }
     Src& S = s[i];
     S.used = ++t;
     if( (S.ok&comps)==comps ) return S.p;
+    if( f_tilt ) {
+      const uint f_own = M.planar || (ns<3), v = M.turn&4;
+      for( i=0; i<ns; i++ ) if( ((comps&~S.ok)>>i)&1 ) {
+        const Comp& C = A->c[i]; const uint a = f_own ? C.v*A->maxh : 1, b = f_own ? C.h*A->maxv : 1;   // as width and height of a pixel in A
+        untilt( U[i], S.p[i], M.tilt, v ? b : a, v ? a : b );
+      }
+      S.ok |= comps;
+      return S.p;
+    }
     n = 8>>M.shrink; w = cdiv( A->w*n, 8 ); h = cdiv( A->h*n, 8 );
     for( i=0; i<ns; i++ ) {
       const Comp& C = A->c[i];
@@ -977,6 +1048,7 @@ struct Predictor {
     uint i,w,h; int n;
     if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) ) return 0;
     if( M.mode==PIX_NONE ) return 1;
+    for( i=0; i<2; i++ ) if( (M.tilt[i]>TI_MAX) || (M.tilt[i]<-TI_MAX) || ((M.mode==PIX_COEF) && M.tilt[i]) ) return 0;
     source_size( A, M, w, h );
     for( i=0; i<4; i++ ) {
       n = int( (i&1 ? h : w)*FX );

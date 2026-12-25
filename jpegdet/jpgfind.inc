@@ -1,7 +1,8 @@
 // How was B made of A?  For jpegdiff, and only for the side that compresses, so
 // that floating point is all right here: what comes out is a Pipe.
 //
-//  1. The turn, and what part of A is what part of B, from small grey images.
+//  1. The turn, what part of A is what part of B, and whether one is not quite
+//     upright, from small grey images.
 //  2. The rest by trying: what gives the smallest result is right.
 
 struct Grey {                           // with sums, for the mean of any part
@@ -52,11 +53,12 @@ struct Finder {
   double near;                          // so few that the way is right
   uint  tried;
   uint  f_new;                          // CoefModel2 is of use
+  int   tilt[2];                        // Pipe.tilt for what is tried
   Map   try_map,real_map;               // those of what is judged, and of real
 
   void init( const Frame& _A, Frame& _B ) {
     Plane Q; uint s;
-    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init();
+    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; tilt[0] = tilt[1] = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init();
     memset( &P, 0, sizeof(P) );
     P.f_pad = pad_regular( *B );
     P.lw[0] = P.lw[1] = LW_DEF;
@@ -329,6 +331,89 @@ struct Finder {
     return d;
   }
 
+  // --- Not quite upright, as with scans.
+
+  // Moves part q of A (turned by g, then put upright by ti) so that it fits part d of B
+  // best: least squares, for how much pixels are off by how steep it is there.  With
+  // f_tilt ti changes, too.  Returns how bad it is then: the mean log2 of what is
+  // left, squared.
+  double align( uint g, Rect& q, double* ti, const Rect& d, uint f_tilt ) const {
+    enum { M = 8, MOST = 40000 }; static const uint size[] = { 48, 120, 300, 750 };
+    uint l,j,k,m,x,y,nx,ny,n; double G[M][M+1],o[M],bad=1e30; const double W = tw(g), H = th(g);
+    double gain=1, off=0;
+    for( l=0; l<DIM(size); l++ ) {
+      if( l ) { grid( d, size[l-1], x, y ); }
+      grid( d, size[l], nx, ny ); if( l && (nx==x) && (ny==y) ) break;
+      const uint every = uint( size_t(nx)*ny/MOST )+1;
+      double spread = 1e4;                                   // what is off by more counts less
+      for( uint step=0; step<(l ? 6 : 30); step++ ) {
+        const double ex = (d.x1-d.x0)/nx, ey = (d.y1-d.y0)/ny, kx = (q.x1-q.x0)/nx, ky = (q.y1-q.y0)/ny;
+        double s=0,ss=0; memset( G, 0, sizeof(G) );
+        for( n=0,y=0; y<ny; y++ ) for( x=(y*7)%every; x<nx; x+=every ) {
+          const double X = q.x0+kx*(x+0.5)-W/2, Y = q.y0+ky*(y+0.5)-H/2, yy = Y+ti[1]*X, xx = X+ti[0]*yy;
+          if( (fabs( xx )>W/2-kx) || (fabs( yy )>H/2-ky) ) continue;
+          const double v = b.mean( d.x0+ex*x, d.y0+ey*y, d.x0+ex*(x+1), d.y0+ey*(y+1) );
+          const double u = grey( g, xx, yy, kx, ky, W, H );
+          const double e = v-gain*u-off, w = 1/(e*e+spread);
+          s += e*e*w; ss += w; bad = n ? bad : 0; bad += log2( e*e+4 ); n++;
+          const double gx = (grey( g, xx+kx/2, yy, kx, ky, W, H )-grey( g, xx-kx/2, yy, kx, ky, W, H ))/kx, gy = (grey( g, xx, yy+ky/2, kx, ky, W, H )-grey( g, xx, yy-ky/2, kx, ky, W, H ))/ky;
+          const double f[M+1] = { gx, gx*X/W, gy, gy*Y/H, gx*Y/H, gy*X/W, u, 1, v };
+          for( j=0; j<M; j++ ) for( k=j; k<=M; k++ ) G[j][k] += f[j]*f[k]*w;
+        }
+        if( n<100 ) return 1e30;
+        bad /= n; spread = s/ss*2+1;
+        if( f_tilt==0 ) for( j=4; j<6; j++ ) { for( k=0; k<=M; k++ ) { if( k>j ) G[j][k] = 0; if( k<j ) G[k][j] = 0; } G[j][j] = 1; }
+        for( j=0; j<M; j++ ) { G[j][j] += G[j][j]*1e-7+1e-12; for( k=0; k<j; k++ ) G[j][k] = G[k][j]; }
+        for( j=0; j<M; j++ ) for( k=j+1; k<M; k++ ) { const double e = G[k][j]/G[j][j]; for( m=j; m<=M; m++ ) G[k][m] -= e*G[j][m]; }
+        for( j=M; j-->0; ) { o[j] = G[j][M]; for( k=j+1; k<M; k++ ) o[j] -= G[j][k]*o[k]; o[j] /= G[j][j]; }
+        if( !(o[6]>0.1) || (o[6]>10) ) return 1e30;          // (not alike at all)
+        gain = o[6]; off = o[7]; for( j=0; j<6; j++ ) o[j] /= gain;
+        // Not farther than two cells at a time
+        double most = (fabs( o[0] )+fabs( o[1] )/2+fabs( o[4] )/2)/kx, z = (fabs( o[2] )+fabs( o[3] )/2+fabs( o[5] )/2)/ky; if( z>most ) most = z;
+        const double by = most>2 ? 2/most : 1; for( j=0; j<6; j++ ) o[j] *= by;
+        const double x0 = q.x0-W/2, x1 = q.x1-W/2, y0 = q.y0-H/2, y1 = q.y1-H/2;
+        q.x0 += o[0]+o[1]*x0/W; q.x1 += o[0]+o[1]*x1/W; q.y0 += o[2]+o[3]*y0/H; q.y1 += o[2]+o[3]*y1/H;
+        ti[0] += o[4]/H; ti[1] += o[5]/W;
+        if( (q.x1-q.x0<4) || (q.y1-q.y0<4) || (q.x0<-W/8) || (q.y0<-H/8) || (q.x1>W*9/8) || (q.y1>H*9/8) || (fabs( ti[0] )>0.12) || (fabs( ti[1] )>0.12) ) return 1e30;
+        if( (step>1) && (most<0.002) ) break;
+      }
+      if( f_tilt && (l>=1) && (nx+ny>=200) && (at_edges( q, ti, d )<0.04) ) break;      // it is upright
+    }
+    return bad;
+  }
+  // The mean of w x h pixels around x,y (from the middle) of A turned by g, W x H
+  double grey( uint g, double x, double y, double w, double h, double W, double H ) const {
+    double x0 = x+(W-w)/2, x1 = x0+w, y0 = y+(H-h)/2, y1 = y0+h, z;
+    if( g&1 ) { x0 = W-x0; x1 = W-x1; }
+    if( g&2 ) { y0 = H-y0; y1 = H-y1; }
+    if( g&4 ) { z=x0; x0=y0; y0=z; z=x1; x1=y1; y1=z; }
+    return a.mean( x0/sx, y0/sy, x1/sx, y1/sy );
+  }
+
+  // By how many of B's pixels a tilt moves what is at the edges
+  static double at_edges( const Rect& q, const double* ti, const Rect& d ) {
+    const double w = q.x1-q.x0, h = q.y1-q.y0, u = fabs( ti[0] )*h/w*(d.x1-d.x0)/2, v = fabs( ti[1] )*w/h*(d.y1-d.y0)/2;
+    return u>v ? u : v;
+  }
+
+  // Is part d of B from A that is not upright?  Then q is changed to what fits best with
+  // that, which is left in tilt[].
+  uint tilted( uint g, Rect& q, const Rect& d ) {
+    double ti[2] = { 0, 0 }, c[2]; Rect p[2] = { q, q }; Pipe M; uint i; const double w = d.x1-d.x0, h = d.y1-d.y0;
+    if( align( g, p[1], ti, d, 1 )>=1e30 ) return 0;
+    const double off = at_edges( p[1], ti, d );
+    if( opt_v>1 ) printf( "  tilt %.5f %.5f, by %.3f: %.2f,%.2f-%.2f,%.2f\n", ti[0], ti[1], off, p[1].x0, p[1].y0, p[1].x1, p[1].y1 );
+    if( off<0.1 ) return 0;
+    double t0[2] = { 0, 0 }; align( g, p[0], t0, d, 0 );
+    memset( &M, 0, sizeof(M) ); M.mode = PIX_PIXEL; M.planar = 1; M.turn = byte(g); M.filter = FLT_AREA; comps = 1;
+    while( (M.shrink<3) && (q.x1-q.x0>=w*(2<<M.shrink)) && (q.y1-q.y0>=h*(2<<M.shrink)) ) M.shrink++;
+    for( i=0; i<2; i++ ) { tilt[0] = i ? tilt_of( ti[0] ) : 0; tilt[1] = i ? tilt_of( ti[1] ) : 0; best = 1e30; set_box( M, p[i], d ); attempt( M ); c[i] = best; }
+    if( c[1]<c[0]*0.99 ) { q = p[1]; return 1; }
+    tilt[0] = tilt[1] = 0;
+    return 0;
+  }
+  static int tilt_of( double t ) { return int( floor( t*(1<<TIB)/16+0.5 ) )*16; }    // not finer than makes a difference
+
   // --- Trying.
 
   // Nothing left to gain?
@@ -350,12 +435,14 @@ struct Finder {
     else if( M.mode==PIX_COEF ) printf( "  coefficients, turn %s, from %i,%i", turn_name[M.turn], M.box[0]/FX, M.box[1]/FX );
     else if( M.mode==PIX_FREE ) {
       const Map& m = *M.map; uint i;
+      if( M.tilt[0] || M.tilt[1] ) printf( "  tilt %.5f %.5f,", double(M.tilt[0])/(1<<TIB), double(M.tilt[1])/(1<<TIB) );
       printf( "  measured, turn %s, to %i,%i-%i,%i", turn_name[M.turn], M.dst[0], M.dst[1], M.dst[2], M.dst[3] );
       for( i=0; i<2; i++ ) {
         const uint n = m.n[i]; const double p = double(m.pitch[i])/(1<<MPB);
         printf( "%s, %s %.2f-%.2f %s%.4f, filter by %.2f", i ? "" : M.shrink==0 ? "" : M.shrink==1 ? ", from 1/2" : M.shrink==2 ? ", from 1/4" : ", from 1/8", i ? "rows" : "columns", double(m.where( i, 0 ))/FX, double(m.where( i, n-1 ))/FX, m.line[i] ? "each " : m.even[i] ? "evenly on a grid of " : "on a grid of ", p, double(m.dist[0][i])/(1<<KSB) );
       }
     } else {
+      if( M.tilt[0] || M.tilt[1] ) printf( "  tilt %.5f %.5f,", double(M.tilt[0])/(1<<TIB), double(M.tilt[1])/(1<<TIB) );
       printf( "  %s, turn %s, 1/%u, %.2f,%.2f-%.2f,%.2f to %i,%i-%i,%i, %s%s%s%s%s%s%s%s", M.planar ? "planes" : "pixels", turn_name[M.turn], 1u<<M.shrink,
         double(M.box[0])/FX, double(M.box[1])/FX, double(M.box[2])/FX, double(M.box[3])/FX, M.dst[0], M.dst[1], M.dst[2], M.dst[3],
         M.thumb==TH_IM ? "-thumbnail" : flt_name[M.filter],
@@ -371,6 +458,7 @@ struct Finder {
   // be part of a pixel at the end that is not of the image; f_whole: with that.
   void set_box( Pipe& M, const Rect& q, const Rect& d, uint f_whole=0 ) const {
     double k = 1.0/(1u<<M.shrink),ox,oy; uint w,h;
+    for( w=0; w<2; w++ ) M.tilt[w] = M.mode==PIX_COEF ? 0 : tilt[w];
     default_box( *A, *B, M );
     if( M.mode==PIX_COEF ) {
       // Whole MCUs.  jpegtran begins with the last one that is.
@@ -397,7 +485,7 @@ struct Finder {
   }
 
   void run( void ) {
-    uint g,i,nx,ny; double c,m,whole=0; Rect q,full,d,all; uint bg=0; Rect bq,bd; Params none = P;
+    uint g,i,nx,ny; double c,m,whole=0; Rect q,full,d,all; uint bg=0,f_tilt=0; Rect bq,bd; Params none = P;
     real_best = 1e30; judge( none );
     if( A->f_ok==0 ) { model(); P = real; return; }
     all.x0 = all.y0 = 0; all.x1 = B->w; all.y1 = B->h; bq = bd = all;
@@ -441,13 +529,17 @@ struct Finder {
       }
     }
     if( m<0.7 ) {
-      m = stretched( bg, q, bd );
+      f_tilt = tilted( bg, q, bd );
+      if( f_tilt==0 ) m = stretched( bg, q, bd );
       if( opt_v>1 ) printf( "  at best %.4f\n", m );
-      if( (m<0.7) && !related( bg, q, bd ) ) { widths(); model(); P = real; if( opt_v ) report(); return; }
+      if( (m<0.7) && !related( bg, q, bd ) ) { tilt[0] = tilt[1] = 0; widths(); model(); P = real; if( opt_v ) report(); return; }
     }
-    m = refine( bg, q, bd, 160, 0.5, 0.03 );
-    if( m<0.97 ) { m = stretched( bg, q, bd ); m = refine( bg, q, bd, 160, 0.5, 0.03 ); }
+    if( f_tilt==0 ) {
+      m = refine( bg, q, bd, 160, 0.5, 0.03 );
+      if( m<0.97 ) { m = stretched( bg, q, bd ); m = refine( bg, q, bd, 160, 0.5, 0.03 ); }
+    }
     if( opt_v>1 ) printf( "  turn %s, %.2f,%.2f-%.2f,%.2f of %.0fx%.0f to %.0f,%.0f-%.0f,%.0f: %.4f\n", turn_name[bg], q.x0,q.y0,q.x1,q.y1, tw(bg),th(bg), bd.x0,bd.y0,bd.x1,bd.y1, m );
+    if( f_tilt || tilted( bg, q, bd ) ) bq = q;
     // 2.
     recipes( bg, bq, q, bd );
     if( (all_best<1e30) && memcmp( &all_M, &real.M, sizeof(all_M) ) ) { P.M = all_M; best = all_best; judge_both( P ); }

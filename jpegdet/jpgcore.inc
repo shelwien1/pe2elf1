@@ -83,7 +83,7 @@ static uint code_map( Map& m, uint chroma, const Frame& A, const Pipe& M ) {
 
 // 0 if there is no such thing.  The Map is that of M.map, whatever is in it when decoding.
 static uint code_params( Params& P, const Frame& A, const Frame& B, Map* map=0 ) {
-  Pipe& M = P.M; Pipe D; uint i,x,f;
+  Pipe& M = P.M; Pipe D; uint i,x,f,f_tilt=0;
   M.mode = code_num( M.mode );
   P.f_pad = code_num( P.f_pad );
   for( i=0; i<2; i++ ) P.lw[i] = uint( LW_DEF+code_int( int(P.lw[i])-LW_DEF ) )&63;
@@ -91,12 +91,13 @@ static uint code_params( Params& P, const Frame& A, const Frame& B, Map* map=0 )
   if( M.mode==PIX_NONE ) return 1;
   M.turn = code_num( M.turn );
   if( M.mode==PIX_PIXEL ) {
-    x = M.shrink|(M.simple<<2)|(M.planar<<3)|(M.fine<<4)|(M.thumb<<6)|(M.cosited<<8)|(M.dct<<10)|(M.bgr<<12)|(M.clip<<13);
+    x = M.shrink|(M.simple<<2)|(M.planar<<3)|(M.fine<<4)|(M.thumb<<6)|(M.cosited<<8)|(M.dct<<10)|(M.bgr<<12)|(M.clip<<13)|(uint(M.tilt[0] || M.tilt[1])<<14);
     x = code_num( x );
-    M.shrink = x&3; M.simple = (x>>2)&1; M.planar = (x>>3)&1; M.fine = (x>>4)&3; M.thumb = (x>>6)&3; M.cosited = (x>>8)&3; M.dct = (x>>10)&3; M.bgr = (x>>12)&1; M.clip = (x>>13)&1;
+    M.shrink = x&3; M.simple = (x>>2)&1; M.planar = (x>>3)&1; M.fine = (x>>4)&3; M.thumb = (x>>6)&3; M.cosited = (x>>8)&3; M.dct = (x>>10)&3; M.bgr = (x>>12)&1; M.clip = (x>>13)&1; f_tilt = (x>>14)&1;
     M.filter = code_num( M.filter );
   }
-  if( M.mode==PIX_FREE ) { M.shrink = code_num( M.shrink )&3; M.planar = 1; }
+  if( M.mode==PIX_FREE ) { x = code_num( M.shrink|(uint(M.tilt[0] || M.tilt[1])<<2) ); M.shrink = x&3; f_tilt = (x>>2)&1; M.planar = 1; }
+  for( i=0; i<2; i++ ) M.tilt[i] = f_tilt ? code_int( M.tilt[i] ) : 0;
   if( (M.mode>PIX_FREE) || (M.turn>7) || (A.f_ok==0) ) return 0;
   D = M; default_box( A, B, D );
   f = (memcmp( D.box, M.box, sizeof(D.box) )!=0)+2*(memcmp( D.dst, M.dst, sizeof(D.dst) )!=0);

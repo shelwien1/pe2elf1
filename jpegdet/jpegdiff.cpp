@@ -21,8 +21,9 @@
 //   made of file1 by a program whose way of doing it is      15-600, mostly
 //     known here: compressed again at another quality,       under 100
 //     turned, cropped, scaled, black bars added
-//   thumbnails and previews of cameras and editors           5-45% of file2
-//   another scan of the same page                            about 50%
+//   put upright, or turned by a few degrees, by a program    5-25% of file2
+//   thumbnails and previews of cameras and editors           5-45%
+//   another scan of the same page                            40-50%
 //   the same picture in colour, if file1 is grey             5-35%
 //   nothing in common                                        75-90% of file2
 //
@@ -34,13 +35,15 @@
 //  2. What was done to file1 to get file2 is found by trying (jpgfind.inc): how
 //     it is turned, what part of it was taken, how it was scaled and by what
 //     filter, which IDCT size, upsampling, colour conversion, rounding, DCT.
+//     If one is turned a bit against the other, as scans are, by how much (up to
+//     about 7 degrees) is had by least squares from how pixels are off.
 //     Only "c" does this.  What it finds goes to the .dif, "-v" shows it.
 //     When none of the known ways gives file2 exactly, it is measured (jpgfit.inc)
 //     where in file1 each column and row was taken from, and by what filter.  That
 //     covers cameras that make a preview of what file1 was made of, by leaving out
 //     pixels here and there, and sharpening, blurring, or scaling in two steps.
-//  3. That is done to file1 (jpgpix.inc), up to the DCT with file2's
-//     quantisation, but without rounding the result.
+//  3. That is done to file1 (jpgpix.inc), after it is put upright, up to the DCT
+//     with file2's quantisation, but without rounding the result.
 //  4. The coefficients of file2 are coded, given those values as a prediction
 //     (jpgcm.inc).  Each has a distribution around its prediction, whose width is
 //     learned as it goes for each frequency and neighbourhood.  When the
