@@ -6738,13 +6738,19 @@ struct JModel : Model<f_DEC, LV> {
           sz li = (sz)y * lp.w + x;
           lnz += lp.nz77[li];
           const short* lb = lp.coef + li * 64;
-          for (int k = 1; k < 64; k++) lact += q_abs(lb[k]);
+          lact += j_abssum63(lb);
           i32 lpix[64];
           j_idct(lb, lp.q, lpix);
           i32 dc8 = (i32)lb[0] * lp.q[0];
-          for (int yy = 0; yy < 8; yy++)
-            for (int xx = 0; xx < 8; xx++)
-              px[((dy * 8 + yy) / sy) * 8 + (dx * 8 + xx) / sx] += q_clamp<i32>(lpix[yy * 8 + xx] + dc8, -32768, 32767);
+          if (sx <= 2 && sy <= 2) {  // (the divisions as shifts)
+            const int hx = sx - 1, hy = sy - 1;
+            for (int yy = 0; yy < 8; yy++)
+              for (int xx = 0; xx < 8; xx++)
+                px[((dy * 8 + yy) >> hy) * 8 + ((dx * 8 + xx) >> hx)] += q_clamp<i32>(lpix[yy * 8 + xx] + dc8, -32768, 32767);
+          } else
+            for (int yy = 0; yy < 8; yy++)
+              for (int xx = 0; xx < 8; xx++)
+                px[((dy * 8 + yy) / sy) * 8 + (dx * 8 + xx) / sx] += q_clamp<i32>(lpix[yy * 8 + xx] + dc8, -32768, 32767);
           cnt++;
         }
       if (cnt) {
@@ -7018,7 +7024,7 @@ struct JModel : Model<f_DEC, LV> {
     for (int j = 0; j < 49; j++) {
       int n = jz.inter[j];
       if (!left) {
-        for (int j2 = j; j2 < 49; j2++) cur[jz.inter[j2]] = 0;
+        j_zero_bits(cur, jz.rest[j]);
         break;
       }
       AcCtx& c = ctx[cx];
@@ -7082,8 +7088,7 @@ struct JModel : Model<f_DEC, LV> {
     // columns, 1 the rows), the place of its farthest nonzero (0 none), in
     // the two rows or columns beside the edge (ex2) and in all of it (ex7)
     int ex2[2] = {0, 0}, ex7[2] = {0, 0};
-    u64 inz = 0;  // the interior's nonzeros, bit v * 8 + u
-    for (int j = 0; j < 49; j++) inz |= (u64)(cur[jz.inter[j]] != 0) << jz.inter[j];
+    const u64 inz = j_nzbits(cur) & 0xFEFEFEFEFEFEFE00ull;  // the interior's nonzeros, bit v * 8 + u
     u64 x = inz >> 8;
     const u32 r12 = (u32)((x | x >> 8) & 0xFE);
     x |= x >> 32, x |= x >> 16, x |= x >> 8;
@@ -7598,8 +7603,7 @@ struct JModel : Model<f_DEC, LV> {
       bd[16 + i] = (i16)q_clamp<i32>(pix0[i * 8 + 7] + dc8, -32768, 32767);
       bd[24 + i] = (i16)q_clamp<i32>(pix0[i * 8 + 6] + dc8, -32768, 32767);
     }
-    u64 mask = 0;
-    for (int k = 0; k < 64; k++) mask |= (u64)(cur[jpeg_natural_order[k]] != 0) << k;
+    const u64 mask = j_nzbits_zz(cur);
     P.mask[rc] = mask;
     P.act[rc] = (u16)(act < 65535 ? act : 65535);
     if (!luma) {

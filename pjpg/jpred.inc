@@ -9,6 +9,7 @@
 struct jz_tabs {
   u8 zz[64];
   u8 inter[49];
+  u64 rest[50];  // the bits (natural index) of inter[j] to inter[48]
   jz_tabs() {
     int j = 0;
     for (int k = 0; k < 64; k++) {
@@ -19,9 +20,76 @@ struct jz_tabs {
       int n = (int)jpeg_natural_order[k];
       if (n % 8 && n / 8) inter[j++] = (u8)n;
     }
+    rest[49] = 0;
+    for (int i = 48; i >= 0; i--) rest[i] = rest[i + 1] | (u64)1 << inter[i];
   }
 };
 static const jz_tabs jz;
+// a block's nonzero coefficients as bits by natural index
+static INLINE u64 j_nzbits(const short* b) {
+#ifdef PJPG_AVX2
+  // (as jwrite.inc's w_nat(): the lanes' order mended after the packs)
+  const __m256i z = _mm256_setzero_si256();
+  __m256i e[4];
+  for (int i = 0; i < 4; i++) e[i] = _mm256_cmpeq_epi16(_mm256_loadu_si256((const __m256i*)(b + 16 * i)), z);
+  const u64 lo = (u32)_mm256_movemask_epi8(_mm256_permute4x64_epi64(_mm256_packs_epi16(e[0], e[1]), 0xD8));
+  const u64 hi = (u32)_mm256_movemask_epi8(_mm256_permute4x64_epi64(_mm256_packs_epi16(e[2], e[3]), 0xD8));
+  return ~(lo | hi << 32);
+#else
+  u64 m = 0;
+  for (int n = 0; n < 64; n++) m |= (u64)(b[n] != 0) << n;
+  return m;
+#endif
+}
+// a block's nonzero coefficients as bits by zigzag index
+static INLINE u64 j_nzbits_zz(const short* b) {
+#ifdef PJPG_AVX2
+  const u64 m = j_nzbits(b);
+  u64 z = 0;
+  for (int j = 0; j < 8; j++) z |= pj_zz.t[j][(u8)(m >> 8 * j)];
+  return z;
+#else
+  u64 m = 0;
+  for (int k = 0; k < 64; k++) m |= (u64)(b[jpeg_natural_order[k]] != 0) << k;
+  return m;
+#endif
+}
+// the sum of a block's coefficients' magnitudes but the first's
+static INLINE u32 j_abssum63(const short* b) {
+#ifdef PJPG_AVX2
+  // (each magnitude unsigned 16-bit, its two bytes summed apart: 32768 too)
+  const __m256i one = _mm256_set1_epi16(1), lo8 = _mm256_set1_epi16(0xFF);
+  __m256i sl = _mm256_setzero_si256(), sh = sl;
+  for (int i = 0; i < 4; i++) {
+    const __m256i a = _mm256_abs_epi16(_mm256_loadu_si256((const __m256i*)(b + 16 * i)));
+    sl = _mm256_add_epi32(sl, _mm256_madd_epi16(_mm256_and_si256(a, lo8), one));
+    sh = _mm256_add_epi32(sh, _mm256_madd_epi16(_mm256_srli_epi16(a, 8), one));
+  }
+  const __m256i t = _mm256_add_epi32(sl, _mm256_slli_epi32(sh, 8));
+  __m128i h = _mm_add_epi32(_mm256_castsi256_si128(t), _mm256_extracti128_si256(t, 1));
+  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0x4E));
+  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0xB1));
+  return (u32)_mm_cvtsi128_si32(h) - q_abs(b[0]);
+#else
+  u32 s = 0;
+  for (int k = 1; k < 64; k++) s += q_abs(b[k]);
+  return s;
+#endif
+}
+// a block's coefficients where m has a bit (natural index) made 0
+static INLINE void j_zero_bits(short* b, u64 m) {
+#ifdef PJPG_AVX2
+  const __m256i bit = _mm256_setr_epi16(1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768);
+  for (int i = 0; i < 4; i++) {
+    const __m256i g = _mm256_set1_epi16((short)(u16)(m >> 16 * i));
+    __m256i* const p = (__m256i*)(b + 16 * i);
+    _mm256_storeu_si256(p, _mm256_andnot_si256(_mm256_cmpeq_epi16(_mm256_and_si256(g, bit), bit), _mm256_loadu_si256(p)));
+  }
+#else
+  for (int n = 0; n < 64; n++)
+    if (m >> n & 1) b[n] = 0;
+#endif
+}
 
 // the blend of the available predictions, by weights 1/err^2; its
 // expected error (the errors' units)
