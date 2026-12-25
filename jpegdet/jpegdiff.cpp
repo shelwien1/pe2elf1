@@ -14,10 +14,10 @@
 // file2 always comes back bit by bit, whatever the two files are.  How small the
 // difference is depends on how well file1 says what is in file2:
 //
-//   the same coefficients, coded in some other way           20-70 bytes
+//   the same coefficients, coded in some other way           15-70 bytes
 //     (progressive, arithmetic, restarts, other tables)
-//   jpegtran's rotations, mirrorings and crops               20-110
-//   made of file1 by a program whose way of doing it is      20-600, mostly
+//   jpegtran's rotations, mirrorings and crops               15-110
+//   made of file1 by a program whose way of doing it is      15-600, mostly
 //     known here: compressed again at another quality,       under 100
 //     turned, cropped, scaled, black bars added
 //   thumbnails and previews of cameras and editors           5-45% of file2

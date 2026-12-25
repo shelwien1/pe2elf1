@@ -343,6 +343,7 @@ enum {
   CM_IN = NSC+NCT+1,
   LW_MIN = -8*256*256, LW_MAX = 24*256*256,
   LW_BASE = 3*65536, LW_STEP = 65536/4, LW_DEF = 20,
+  EQ_INIT = 64000, EQ_RULE = 58000,     // that a block is as predicted: at first, and to be a rule
 };
 
 struct Width {
@@ -384,7 +385,7 @@ struct CoefModel {
     for( i=0; i<4; i++ ) lw0[i] = lw[i];
     for( i=0; i<nw; i++ ) { w[i].l = lw[(i/(TW1/2))&1]+start( i/TW1, i%(TW1/2) ); w[i].n = 0; }
     for( i=0; i<NCT*nt; i++ ) t[i].init();
-    for( i=0; i<4; i++ ) for( j=0; j<16; j++ ) eq[i][j].init( i*16000+8000 );
+    for( i=0; i<4; i++ ) for( j=0; j<16; j++ ) eq[i][j].init( EQ_INIT );
     for( i=0; i<CM_IN; i++ ) w0[i] = i<NSC ? 65536/NSC : 0;
     M.init( 2048, w0 );
     for( i=0; i<F->nc; i++ ) {
@@ -706,8 +707,9 @@ struct CoefModel {
       if( like && (i>1) ) lu += 2*uint(act[i-1][size_t(y)*bw+x]);
       lu = bucket( lu/8 );
     } else lu = bucket( uint(U[0]+U[1]+U[8]+E[-64]+E[-63]+E[-56]) );
+    Prob* later = 0; uint same = 1; short w[64];
     if( !f_fit ) {                                           // may be exact
-      uint near = QF1, same = 1; short w[64];
+      uint near = QF1;
 #if F_AVX2
       if( n_coef==64 ) {
         V8 a = V8( _mm256_set1_epi32( QF1 ) ); I8 d = _mm256_setzero_si256(); int c[8];
@@ -727,16 +729,23 @@ struct CoefModel {
         if( uint(m)<near ) near = uint(m);
         same &= p[k]==v;
       }
-      byte* e = was[i]+x+1;
-      same = code_prob( eq[e[-1]+2*e[0]][nbits(near)], same, 1000 );
-      e[0] = byte(same);
-      if( same ) {
-        for( z=0; z<n_coef; z++ ) { k = zz_nat[z]; p[k] = w[k]; }
-        for( z=0; z<64; z++ ) E[z] = 0;
-        act[i][size_t(y)*bw+x] = 0;
-        return;
+      byte* e = was[i]+x+1; Prob& Q = eq[e[-1]+2*e[0]][nbits(near)];
+      // With a coefficient halfway between two values, and no rule to which of them it
+      // gets, this would tell once more what the coefficients do.  It is left out then,
+      // and learned from them.
+      if( (near<=1) && (Q.p<EQ_RULE) ) later = &Q;
+      else {
+        same = code_prob( Q, same, 1000 );
+        e[0] = byte(same);
+        if( same ) {
+          for( z=0; z<n_coef; z++ ) { k = zz_nat[z]; p[k] = w[k]; }
+          for( z=0; z<64; z++ ) E[z] = 0;
+          act[i][size_t(y)*bw+x] = 0;
+          return;
+        }
       }
     }
+    same = 1;
     uint nb[64], np[64];                                     // how much there is around it, and in the prediction
     neighbours( E, U, r, C.q, nb, np );
     for( z=0; z<n_coef; z++ ) {
@@ -748,7 +757,7 @@ struct CoefModel {
       m = widen( r[k] );
       if( f_fit ) m = predict( i, k, m, D, V, O );
       v = coef( p[k], m, cc, k, q, bucket( a_nb/16 ), bucket( in/4 ), bucket( a_pr/64 ), lu );
-      p[k] = short(v);
+      p[k] = short(v); if( later ) same &= p[k]==w[k];
       e = v*QF1-m;
       if( f_fit ) { adapt( i, k, v*QF1 ); D[k] = e; }
       e = absi(e)-QF1/2; if( e<0 ) e = 0;
@@ -756,6 +765,7 @@ struct CoefModel {
       E[k] = e; in = in-in/4+uint(e); tot += uint(e);
     }
     for( ; z<64; z++ ) E[zz_nat[z]] = D[zz_nat[z]] = 0;
+    if( later ) { later->update( same, 1000 ); was[i][x+1] = byte(same); }
     if( f_fit ) memcpy( keep[i]+(size_t(y)*bw+x)*64, D, 64*sizeof(int) );
     act[i][size_t(y)*bw+x] = int(tot/16);
   }
