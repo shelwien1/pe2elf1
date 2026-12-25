@@ -137,9 +137,11 @@ static uint pad_regular( const Frame& B ) {
 enum { BAND = 16 };                     // MCU rows at a time
 
 // The coefficients of B: encodes, decodes or counts, as CO does.  Of the MCU rows
-// from m0 on, up to n.
-static void code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, uint comps=15 ) {
-  static CoefModel C; Predictor R; uint i,j,m,x,y,b,band; int lw[4]; int zero[64]; Comp* c;
+// from m0 on, up to n.  With D they are not coded, but D has their differences to what
+// is predicted, D1 the same sorted, see differ(); to decode only one of these is there.
+// Returns which are good.
+static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, uint comps=15, Frame* D=0, Frame* D1=0 ) {
+  static CoefModel C; Predictor R; uint i,j,m,x,y,b,band,ok=3; int lw[4]; int zero[64]; Comp* c;
   if( n>B.mcuy-m0 ) n = B.mcuy-m0;
   band = n<BAND ? n : uint(BAND);
   bzero( zero );
@@ -160,15 +162,24 @@ static void code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
           if( c->cov[size_t(j)*c->bw+x]==0 ) continue;
           if( P.f_pad ) {
             const short* s = pad_source( *c, x, j );
-            if( s ) { if( CO.how==CO_DEC ) c->p[(size_t(j)*c->bw+x)*64] = s[0]; continue; }
+            if( s ) { if( (CO.how==CO_DEC) && !D && !D1 ) c->p[(size_t(j)*c->bw+x)*64] = s[0]; continue; }
           }
-          C.block( i, x, y, c->p+(size_t(j)*c->bw+x)*64, R.ok[i] ? R.block( i, x, j ) : zero, c->cov[size_t(j)*c->bw+x]&2 ? 64 : 1 );
+          const size_t at = (size_t(j)*c->bw+x)*64; const int* r = R.ok[i] ? R.block( i, x, j ) : zero; const uint k = c->cov[at/64]&2 ? 64 : 1;
+          if( D || D1 ) ok &= C.differ( i, x, y, c->p+at, r, k, D ? D->c[i].p+at : 0, D1 ? D1->c[i].p+at : 0, CO.how==CO_DEC );
+          else C.block( i, x, y, c->p+at, r, k );
+        }
+        if( D || D1 ) {
+          ok &= C.differ( i, CO.how==CO_DEC ); j = y+m*c->v; // only now there is what the padding is made of
+          if( P.f_pad && (CO.how==CO_DEC) ) for( x=0; x<c->bw; x++ ) if( c->cov[size_t(j)*c->bw+x] ) {
+            const short* s = pad_source( *c, x, j ); if( s ) c->p[(size_t(j)*c->bw+x)*64] = s[0];
+          }
         }
         C.next_row( i );
       }
     }
   }
   C.done(); R.done();
+  return ok;
 }
 
 #include "jpgfit.inc"
@@ -185,6 +196,9 @@ static void code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
 //    Params   how it is predicted from file1
 //    the coefficients, given the prediction
 //    a list of what is different still between the file made of these and file2
+//
+// Or the coefficients are not in there, but what they are more than predicted is in
+// a JPEG file: of the same size and sampling, baseline, with all quantisers 1.
 
 // What was made (a) and what it should be (b).  Runs that are equal, bytes to
 // leave out and bytes to put in.
@@ -243,14 +257,81 @@ static void encode_bytes( const Source& A, const byte* b, size_t n, Bytes& o ) {
   CO.flush();
 }
 
+// Such a file, but for its SOI, of what is in F.  0 if that is not all in it.
+static uint put_image( Frame& F, Bytes& o ) {
+  static Tables T; Scan S; uint i,j,k,n; uint freq[8][257]; byte bits[16], vals[256]; const Comp* c;
+  for( n=0,i=0; i<F.nc; i++ ) n += F.c[i].h*F.c[i].v;
+  const uint all = (F.nc==1) || (n<=10) ? F.nc : 1;          // components in a scan
+  if( all<F.nc || F.nc==1 ) for( i=0; i<F.nc; i++ ) for( c=&F.c[i],j=0; j<c->bh; j++ ) for( k=j<c->h8 ? c->w8*64 : 0; k<c->bw*64; k++ )
+    if( c->p[size_t(j)*c->bw*64+k] ) return 0;               // these blocks are not in it
+  o.put( 0xFF ); o.put( 0xDB ); o.put( 0 ); o.put( 67 ); o.put( 0 ); for( i=0; i<64; i++ ) o.put( 1 );
+  o.put( 0xFF ); o.put( 0xC0 ); o.put( 0 ); o.put( 8+F.nc*3 ); o.put( 8 ); o.put( F.h>>8 ); o.put( F.h ); o.put( F.w>>8 ); o.put( F.w ); o.put( F.nc );
+  for( i=0; i<F.nc; i++ ) { o.put( i+1 ); o.put( F.c[i].h*16+F.c[i].v ); o.put( 0 ); }
+  F.f_prog = F.f_arith = 0; T.init();
+  for( i=0; i<F.nc; i+=all ) {
+    bzero( S ); S.nc = all; S.se = 63; S.pad = 1; S.eobmax = 14; S.stop = ~0u;
+    for( j=0; j<all; j++ ) { S.c[j] = i+j; S.td[j] = S.ta[j] = i+j>0; }
+    count_scan( F, T, S, freq );
+    for( j=0; j<8; j++ ) {
+      for( n=0,k=0; k<256; k++ ) n |= freq[j][k];
+      if( n==0 ) continue;
+      n = huff_optimal( freq[j], bits, vals ); if( (j<4 ? T.dc : T.ac)[j&3].set( bits, vals, n )==0 ) return 0;
+      o.put( 0xFF ); o.put( 0xC4 ); o.put( (19+n)>>8 ); o.put( 19+n ); o.put( (j>>2)*16+(j&3) ); o.put( bits, 16 ); o.put( vals, n );
+    }
+    o.put( 0xFF ); o.put( 0xDA ); o.put( 0 ); o.put( 6+all*2 ); o.put( all );
+    for( j=0; j<all; j++ ) { o.put( i+j+1 ); o.put( S.td[j]*17 ); }
+    o.put( 0 ); o.put( 63 ); o.put( 0 );
+    if( encode_scan( F, T, S, o )==0 ) return 0;
+  }
+  o.put( 0xFF ); o.put( 0xD9 );
+  return 1;
+}
+// D as F, with coefficients of its own
+static void frame_like( const Frame& F, Frame& D ) { uint i; D = F; for( i=0; i<4; i++ ) { D.c[i].p = 0; D.c[i].cov = 0; } D.setup(); }
+static uint is_zero( const Frame& F ) {
+  uint i; size_t j,n;
+  for( i=0; i<F.nc; i++ ) for( n=size_t(F.c[i].bw)*F.c[i].bh*64,j=0; j<n; j++ ) if( F.c[i].p[j] ) return 0;
+  return 1;
+}
+
 static void code_scan( Scan& S ) {
   if( code_num( !S.def() )==0 ) { S.pad = 1; S.eobmax = 14; S.stop = ~0u; S.rst = 0; return; }
   S.pad = code_num( S.pad ); S.eobmax = code_num( S.eobmax ); S.stop = code_num( ~S.stop ); S.stop = ~S.stop; S.rst = code_num( S.rst );
 }
 
-// 0 if it cannot be.
-static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Params& _P, Bytes& o ) {
-  static ByteModel BM; Params P = _P; Sources SA; Bytes f; Vec<Patch> L; size_t i; uint k;
+// How many bytes it takes to code these differences, by how often each value is there
+// at a frequency.  Huffman codes say little: they take 2 bits for a block of zeros.
+static double entropy( const Frame& F ) {
+  static uint h[64*2048]; uint i,k; size_t j; double s=0;
+  for( i=0; i<F.nc; i++ ) {
+    const size_t n = size_t(F.c[i].bw)*F.c[i].bh; const short* p = F.c[i].p;
+    memset( h, 0, sizeof(h) );
+    for( j=0; j<n; j++,p+=64 ) for( k=0; k<64; k++ ) h[k*2048+(uint(p[k]+1024)&2047)]++;
+    for( k=0; k<64*2048; k++ ) if( h[k] ) s += h[k]*log( double(n)/h[k] );
+  }
+  return s/log(2.0)/8;
+}
+// The coefficients as differences, in an image.  Returns IN_..., 0 if they cannot be.
+static uint encode_image( Sources& SA, Frame& F, const Params& P, Bytes& img ) {
+  Frame D[2]; Bytes o; uint ok,r=0;
+  frame_like( F, D[0] ); frame_like( F, D[1] ); o.init();
+  ok = code_coefs( SA, F, P, 0, ~0u, 15, &D[0], &D[1] );
+  if( (ok&1) && is_zero( D[0] ) ) r = IN_NONE;
+  else {
+    if( (ok&1) && put_image( D[0], img ) ) r = IN_IMAGE;
+    // If the prediction is bad there is little to gain from the order, and what the
+    // image shows without it is worth more.
+    if( (ok&2) && ((r==0) || (entropy( D[1] )<entropy( D[0] )*0.96)) && put_image( D[1], o ) ) { img.done(); img = o; o.init(); r = IN_SORTED; }
+  }
+  if( r!=IN_IMAGE && (r!=IN_SORTED) ) img.n = 0;
+  D[0].done(); D[1].done(); o.done();
+  return r;
+}
+
+// Returns IN_..., 0 if it cannot be.  With img the coefficients are there, if that is
+// needed.
+static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Params& _P, Bytes& o, Bytes* img=0 ) {
+  static ByteModel BM; Params P = _P; Sources SA; Bytes f; Vec<Patch> L; size_t i; uint k,r=IN_ALL;
   CO.enc( &o ); NUM.init();
   code_num( J.nseg ); code_int( int(J.H.n)-81 );             // Pillow's have 81
   BM.init( head_dict, sizeof(head_dict), A.text.p, A.text.n, J.H.n );
@@ -258,20 +339,21 @@ static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
   for( k=0; k<J.scans.n; k++ ) code_scan( J.scans.p[k] );
   if( code_params( P, A.J.F, J.F )==0 ) { BM.done(); return 0; }
   SA.init( &A.J.F );
-  code_coefs( SA, J.F, P, 0, ~0u );
+  if( img ) r = encode_image( SA, J.F, P, *img ); else code_coefs( SA, J.F, P, 0, ~0u );
   SA.done();
+  if( r==0 ) { BM.done(); return 0; }
   f.init(); L.init();
   if( J.rebuild( f )==0 ) f.n = 0;
   if( (f.n!=n) || memcmp( f.p, b, n ) ) find_patch( f.p, f.n, b, n, 8, L );
   code_patch( BM, f.p, f.n, b, L, 0 );
   BM.done(); f.done(); L.done();
   CO.flush();
-  return 1;
+  return r;
 }
 
-// 0 if it cannot be.
-static uint decode( Source& A, const byte* d, size_t n, Bytes& o ) {
-  static ByteModel BM; static Jfile J; static Map map; Params P; Sources SA; Bytes f; Vec<Patch> L; uint i,k,l,ok=0;
+// in: IN_..., with what is in the image if there is one.  0 if it cannot be.
+static uint decode( Source& A, const byte* d, size_t n, uint in, const byte* img, size_t n_img, Bytes& o ) {
+  static ByteModel BM; static Jfile J,I; static Map map; Params P; Sources SA; Bytes f; Vec<Patch> L; uint i,k,l,ok=0; Frame D;
   CO.dec( d, d+n ); NUM.init();
   J.init(); f.init(); L.init();
   J.nseg = code_num( 0 );
@@ -290,8 +372,16 @@ static uint decode( Source& A, const byte* d, size_t n, Bytes& o ) {
   memset( &P, 0, sizeof(P) );
   map.init(); if( code_params( P, A.J.F, J.F, &map )==0 ) { map.done(); goto Fail; }
   SA.init( &A.J.F );
-  code_coefs( SA, J.F, P, 0, ~0u );
-  SA.done(); map.done();
+  if( in==IN_ALL ) ok = code_coefs( SA, J.F, P, 0, ~0u );
+  else if( in==IN_NONE ) { frame_like( J.F, D ); ok = code_coefs( SA, J.F, P, 0, ~0u, 15, &D ); D.done(); }
+  else {
+    I.init(); ok = I.parse( img, uint(n_img) );
+    if( ok ) ok = (I.F.w==J.F.w) && (I.F.h==J.F.h) && (I.F.nc==J.F.nc);
+    for( i=0; ok && (i<I.F.nc); i++ ) ok = (I.F.c[i].h==J.F.c[i].h) && (I.F.c[i].v==J.F.c[i].v);
+    if( ok ) code_coefs( SA, J.F, P, 0, ~0u, 15, in==IN_IMAGE ? &I.F : 0, in==IN_SORTED ? &I.F : 0 );
+    I.done();
+  }
+  SA.done(); map.done(); if( ok==0 ) goto Fail;
   if( J.rebuild( f )==0 ) f.n = 0;
   ok = code_patch( BM, f.p, f.n, 0, L, &o );
   if( ok && (o.n==0) ) o.put( f.p, f.n );                    // nothing was changed
@@ -300,11 +390,14 @@ Fail:
   return ok;
 }
 
-// file2, parsed as J, of A.  0 if it cannot be.
-static uint make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o ) {
-  static Finder D;
+// file2, parsed as J, of A.  Returns one of IN_...
+static uint make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o, Bytes* img ) {
+  static Finder D; uint r;
   D.init( A.J.F, J.F ); D.run(); const Params P = D.P; D.done();
-  return encode_jpeg( A, J, b, n, P, o );
+  if( img && (P.M.mode==PIX_NONE) ) return IN_FILE;
+  r = img ? encode_jpeg( A, J, b, n, P, o, img ) : 0;
+  if( r==0 ) { o.n = 0; r = encode_jpeg( A, J, b, n, P, o ); }
+  return r;
 }
 
 static const Code code = { init_tables, make_jpeg, encode_bytes, decode };

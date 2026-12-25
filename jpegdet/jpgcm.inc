@@ -371,6 +371,14 @@ struct CoefModel {
     sqword ee,n;
   } fit[4][64];
   int  fx[NFIT], fs[NFIT];              // what the prediction is made of now, and how much of each went into it
+  // For differ(): blocks that wait until the prediction of all in the group is known
+  struct Group {
+    struct Item { short *p,*d[2]; uint x,y,n_coef,full; } *b;
+    int   *m;                           // the prediction
+    qword *s,*t;                        // for sorting
+    uint  n;
+    sqword sum[4][64]; uint cnt[4][64]; // how much the coefficients were off by
+  } G;
   // For the decision at hand
   uint  sc[NSC]; uint pr[NSC]; Prob* ct[NCT];
 
@@ -400,10 +408,11 @@ struct CoefModel {
       if( (act[i]==0) || (was[i]==0) || (f_fit && !keep[i]) ) out_of_memory();
     }
     memset( fit, 0, sizeof(fit) );
+    memset( &G, 0, sizeof(G) );
   }
   void done( void ) {
     uint i,j;
-    free(w); free(t); M.done();
+    free(w); free(t); M.done(); free(G.b); free(G.m); free(G.s); free(G.t);
     for( i=0; i<F->nc; i++ ) { for( j=0; j<2; j++ ) { free(err[i][j]); free(dif[i][j]); } free(act[i]); free(keep[i]); free(was[i]); }
   }
 
@@ -768,6 +777,97 @@ struct CoefModel {
     if( later ) { later->update( same, 1000 ); was[i][x+1] = byte(same); }
     if( f_fit ) memcpy( keep[i]+(size_t(y)*bw+x)*64, D, 64*sizeof(int) );
     act[i][size_t(y)*bw+x] = int(tot/16);
+  }
+
+  // Instead of coding: d is what p is more than the prediction, rounded.  It is made of
+  // p, or p of it with f_make.  For a JPEG file to have d it is taken from what there
+  // is, 2048 values for the DC and 2047 for the others, round again.
+  //
+  // There are two kinds of d.  In the first all is in its place.  The second is sorted,
+  // for a program that knows nothing of the prediction: often d is not 0 only where it
+  // was rounded the other way, and that is likely if it was close.  The likeliest go
+  // to the AC coefficients of the lowest frequencies, in all blocks of a group, and so
+  // on, the least likely to the DC; negated where the other way is down.
+  //
+  // A group is what can be predicted before any of it is known: a row of blocks, or
+  // one block with f_fit.  Returns which d are good, 1+2; both have to be there, or
+  // the one that p is made of.
+  static int wrap( int v, uint k ) { return k ? int( uint(v+2047*64+1023)%2047 )-1023 : ((v+1024)&2047)-1024; }
+  static int near_to( int m ) { const int R = shr( m+QF1/2, QF ); return R<-1023 ? -1023 : R>1023 ? 1023 : R; }
+  static int beyond( int m ) { return m-shr( m+QF1/2, QF )*QF1; }                // -QF1/2..QF1/2-1
+  uint differ( uint i, uint x, uint y, short* p, const int* r, uint n_coef, short* d0, short* d1, uint f_make ) {
+    uint j,z,k; int* m;
+    if( G.b==0 ) {
+      for( j=0,k=1; j<F->nc; j++ ) if( !f_fit && (F->c[j].bw>k) ) k = F->c[j].bw;
+      G.b = (Group::Item*)malloc( k*sizeof(*G.b) ); G.m = (int*)malloc( size_t(k)*64*sizeof(int) );
+      G.s = (qword*)malloc( size_t(k)*64*sizeof(qword) ); G.t = (qword*)malloc( size_t(k)*64*sizeof(qword) );
+      if( !G.b || !G.m || !G.s || !G.t ) out_of_memory();
+      for( j=0; j<4; j++ ) for( z=0; z<64; z++ ) { G.sum[j][z] = QF1/3; G.cnt[j][z] = 1; }
+    }
+    Group::Item& B = G.b[G.n]; m = G.m+size_t(G.n)*64; G.n++;
+    B.p = p; B.d[0] = d0; B.d[1] = d1; B.x = x; B.y = y; B.n_coef = n_coef;
+    for( z=0; z<n_coef; z++ ) { k = zz_nat[z]; m[k] = widen( r[k] ); }
+    return f_fit ? differ( i, f_make ) : 3;
+  }
+  uint differ( uint i, uint f_make ) {                       // the group is complete
+    typedef Group::Item Item;
+    uint a,b,h,k,l,n,z,id,ok=3; int v,e; int inv[64], f0[64][NFIT], f1[64][NFIT]; int* m = G.m; const qword* s;
+    int *D=0,*V=0; const int* O=0; const uint bw = F->c[i].bw;
+    if( G.n==0 ) return ok;
+    if( f_fit ) {
+      const uint like = i && (F->c[i].h==F->c[i-1].h) && (F->c[i].v==F->c[i-1].v);
+      D = dif[i][0]+(size_t(G.b->x)+1)*64; V = dif[i][1]+(size_t(G.b->x)+1)*64;
+      if( like ) O = keep[i-1]+(size_t(G.b->y)*bw+G.b->x)*64;
+      for( z=0; z<G.b->n_coef; z++ ) { k = zz_nat[z]; m[k] = predict( i, k, m[k], D, V, O ); memcpy( f0[k], fx, sizeof(fx) ); memcpy( f1[k], fs, sizeof(fs) ); }
+    }
+    for( n=0,b=0; b<G.n; b++ ) {
+      const Item& B = G.b[b]; m = G.m+size_t(b)*64;
+      for( l=0; l<2; l++ ) {
+        short* d = B.d[l]; if( d==0 ) continue;
+        if( l && (B.n_coef==64) ) { G.b[n++].full = b; continue; }
+        for( z=0; z<B.n_coef; z++ ) {
+          k = zz_nat[z]; v = near_to( m[k] );
+          if( f_make ) B.p[k] = short( wrap( v+d[k], k ) );
+          else { d[k] = short( wrap( B.p[k]-v, k ) ); if( wrap( B.p[k], k )!=B.p[k] ) ok = 0; }
+        }
+      }
+    }
+    if( n ) {                                                // to be sorted
+      for( k=0; k<64; k++ ) inv[k] = int( (1<<22)/(G.sum[i][k]*16/G.cnt[i][k]+100) );
+      for( a=0,h=0; h<n; h++ ) for( b=G.b[h].full,m=G.m+size_t(b)*64,z=0; z<64; z++,a++ ) {
+        k = zz_nat[z]; G.s[a] = (qword( uint( (QF1+1-2*absi( beyond( m[k] ) ))*inv[k] ) )<<32)+b*64+z;
+      }
+      s = sorted( G.s, G.t, n*64 );
+      for( a=0,z=0; z<64; z++ ) for( h=0; h<n; h++,a++ ) {
+        id = uint(s[a]); b = id>>6; k = zz_nat[id&63];
+        const int x = G.m[id-(id&63)+k]; short& p = G.b[b].p[k]; short& d = G.b[G.b[h].full].d[1][zz_nat[(z+1)&63]];
+        const uint down = beyond( x )<0; v = near_to( x );
+        if( f_make ) p = short( wrap( down ? v-d : v+d, k ) );
+        else { e = wrap( p-v, k ); if( down ) e = -e; d = short(e); if( (e<-1023) || (e>1023) ) ok &= 1; }
+      }
+    }
+    for( b=0; b<G.n; b++ ) for( m=G.m+size_t(b)*64,z=0; z<G.b[b].n_coef; z++ ) {
+      k = zz_nat[z]; e = G.b[b].p[k]*QF1-m[k];
+      G.sum[i][k] += absi(e); G.cnt[i][k]++;
+      if( f_fit ) { memcpy( fx, f0[k], sizeof(fx) ); memcpy( fs, f1[k], sizeof(fs) ); adapt( i, k, G.b[b].p[k]*QF1 ); D[k] = e; }
+    }
+    if( f_fit ) { for( z=G.b->n_coef; z<64; z++ ) D[zz_nat[z]] = 0; memcpy( keep[i]+(size_t(G.b->y)*bw+G.b->x)*64, D, 64*sizeof(int) ); }
+    G.n = 0;
+    return ok;
+  }
+  // s in order, there or in t
+  static const qword* sorted( qword* s, qword* t, uint n ) {
+    uint i,l; const qword *a,*b;
+    for( l=1; l<n; l*=2 ) {
+      for( i=0; i<n; i+=l*2 ) {
+        a = s+i; b = i+l<n ? a+l : s+n; const qword *const ae = b, *const be = i+l*2<n ? a+l*2 : s+n; qword* o = t+i;
+        while( (a<ae) && (b<be) ) { const uint f = *b<*a; *o++ = f ? *b : *a; b += f; a += !f; }
+        while( a<ae ) *o++ = *a++;
+        while( b<be ) *o++ = *b++;
+      }
+      qword* x = s; s = t; t = x;
+    }
+    return s;
   }
 
   // The prediction, corrected by what has been so far.  Each of the things that may
