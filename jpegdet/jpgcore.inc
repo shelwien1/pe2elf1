@@ -7,6 +7,7 @@
 #include "jpgsimd.inc"
 #include "jpgpix.inc"
 #include "jpgcm.inc"
+#include "jpgcm2.inc"
 
 //=============================================================================
 // The prediction's parameters, and the coefficients.
@@ -14,7 +15,7 @@
 
 struct Params {
   Pipe M;
-  uint f_fit;
+  uint f_fit;                           // 1: fit the prediction to the data on the way; 2: CoefModel2
   uint f_pad;                           // blocks beyond the edge are as libjpeg makes them
   uint lw[2];                           // widths to start with: LW_BASE+this*LW_STEP
 };
@@ -86,9 +87,9 @@ static uint code_params( Params& P, const Frame& A, const Frame& B, Map* map=0 )
   M.mode = code_num( M.mode );
   P.f_pad = code_num( P.f_pad );
   for( i=0; i<2; i++ ) P.lw[i] = uint( LW_DEF+code_int( int(P.lw[i])-LW_DEF ) )&63;
+  P.f_fit = code_num( P.f_fit ); if( P.f_fit>2 ) return 0;
   if( M.mode==PIX_NONE ) return 1;
   M.turn = code_num( M.turn );
-  P.f_fit = code_num( P.f_fit );
   if( M.mode==PIX_PIXEL ) {
     x = M.shrink|(M.simple<<2)|(M.planar<<3)|(M.fine<<4)|(M.thumb<<6)|(M.cosited<<8)|(M.dct<<10)|(M.bgr<<12)|(M.clip<<13);
     x = code_num( x );
@@ -141,14 +142,14 @@ enum { BAND = 16 };                     // MCU rows at a time
 // is predicted, D1 the same sorted, see differ(); to decode only one of these is there.
 // Returns which are good.
 static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, uint comps=15, Frame* D=0, Frame* D1=0 ) {
-  static CoefModel C; Predictor R; uint i,j,m,x,y,b,band,ok=3; int lw[4]; int zero[64]; Comp* c;
+  static CoefModel C; static CoefModel2 C2; Predictor R; uint i,j,m,x,y,b,band,ok=3; const uint f_new = (P.f_fit>1) && !D && !D1; int lw[4]; int zero[64]; Comp* c;
   if( n>B.mcuy-m0 ) n = B.mcuy-m0;
   band = n<BAND ? n : uint(BAND);
   bzero( zero );
   R.init( A.A, &B, band, &A );
   for( i=0; i<2; i++ ) lw[i] = LW_BASE+int(P.lw[i])*LW_STEP;
   for( i=0; i<2; i++ ) if( lw[i]>LW_MAX ) lw[i] = LW_MAX;
-  C.init( &B, band, P.f_fit, lw );
+  if( f_new ) C2.init( &B, band ); else C.init( &B, band, P.f_fit, lw );
   for( m=m0; m<m0+n; m+=b ) {
     if( (CO.how==CO_DEC) && CO.over() ) break;               // damaged
     b = m0+n-m<band ? m0+n-m : band;
@@ -166,6 +167,7 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
           }
           const size_t at = (size_t(j)*c->bw+x)*64; const int* r = R.ok[i] ? R.block( i, x, j ) : zero; const uint k = c->cov[at/64]&2 ? 64 : 1;
           if( D || D1 ) ok &= C.differ( i, x, y, c->p+at, r, k, D ? D->c[i].p+at : 0, D1 ? D1->c[i].p+at : 0, CO.how==CO_DEC );
+          else if( f_new ) C2.block( i, x, y, c->p+at, r, k );
           else C.block( i, x, y, c->p+at, r, k );
         }
         if( D || D1 ) {
@@ -174,11 +176,12 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
             const short* s = pad_source( *c, x, j ); if( s ) c->p[(size_t(j)*c->bw+x)*64] = s[0];
           }
         }
-        C.next_row( i );
+        if( f_new ) C2.next_row( i ); else C.next_row( i );
       }
     }
   }
-  C.done(); R.done();
+  if( f_new ) C2.done(); else C.done();
+  R.done();
   return ok;
 }
 
@@ -393,7 +396,7 @@ Fail:
 // file2, parsed as J, of A.  Returns one of IN_...
 static uint make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o, Bytes* img ) {
   static Finder D; uint r;
-  D.init( A.J.F, J.F ); D.run(); const Params P = D.P; D.done();
+  D.init( A.J.F, J.F ); D.f_new = img==0; D.run(); const Params P = D.P; D.done();
   if( img && (P.M.mode==PIX_NONE) ) return IN_FILE;
   r = img ? encode_jpeg( A, J, b, n, P, o, img ) : 0;
   if( r==0 ) { o.n = 0; r = encode_jpeg( A, J, b, n, P, o ); }

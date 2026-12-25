@@ -51,11 +51,12 @@ struct Finder {
   Pipe  all_M; double all_best;         // the best of those tried with all components
   double near;                          // so few that the way is right
   uint  tried;
+  uint  f_new;                          // CoefModel2 is of use
   Map   try_map,real_map;               // those of what is judged, and of real
 
   void init( const Frame& _A, Frame& _B ) {
     Plane Q; uint s;
-    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init();
+    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init();
     memset( &P, 0, sizeof(P) );
     P.f_pad = pad_regular( *B );
     P.lw[0] = P.lw[1] = LW_DEF;
@@ -384,7 +385,7 @@ struct Finder {
   void run( void ) {
     uint g,i,nx,ny; double c,m,whole=0; Rect q,full,d,all; uint bg=0; Rect bq,bd; Params none = P;
     real_best = 1e30; judge( none );
-    if( A->f_ok==0 ) { P = real; return; }
+    if( A->f_ok==0 ) { model(); P = real; return; }
     all.x0 = all.y0 = 0; all.x1 = B->w; all.y1 = B->h; bq = bd = all;
     // 1. Which way up, if all of A is all of B, or all but its bars, or the middle of A is
     for( m=-1,g=0; g<8; g++ ) for( i=0; i<6; i++ ) {
@@ -418,7 +419,7 @@ struct Finder {
     if( m<0.7 ) {
       m = stretched( bg, q, bd );
       if( opt_v>1 ) printf( "  at best %.4f\n", m );
-      if( (m<0.7) && !related( bg, q, bd ) ) { widths(); P = real; if( opt_v ) report(); return; }
+      if( (m<0.7) && !related( bg, q, bd ) ) { widths(); model(); P = real; if( opt_v ) report(); return; }
     }
     m = refine( bg, q, bd, 160, 0.5, 0.03 );
     if( m<0.97 ) { m = stretched( bg, q, bd ); m = refine( bg, q, bd, 160, 0.5, 0.03 ); }
@@ -428,11 +429,15 @@ struct Finder {
     if( (all_best<1e30) && memcmp( &all_M, &real.M, sizeof(all_M) ) ) { P.M = all_M; best = all_best; judge_both( P ); }
     freely();
     best = estimate_all( real );
-    widths();
+    widths(); model();
     P = real;
     if( opt_v ) report();
   }
-  void report( void ) const { show( P.M, real_best ); printf( "  %s, widths %u,%u; %u ways tried\n", P.f_fit ? "fitted" : "not fitted", P.lw[0], P.lw[1], tried ); }
+  void report( void ) const {
+    show( P.M, real_best );
+    if( P.f_fit>1 ) printf( "  as one of many hints" ); else printf( "  %s, widths %u,%u", P.f_fit ? "fitted" : "not fitted", P.lw[0], P.lw[1] );
+    printf( "; %u ways tried\n", tried );
+  }
 
   // Does it help at all?
   uint related( uint g, const Rect& q, const Rect& d ) {
@@ -928,5 +933,17 @@ struct Finder {
       Q = real; if( Q.lw[i]>=uint(j) ) { Q.lw[i] -= uint(j); if( TRY ) j *= 2; }
     }
     #undef TRY
+  }
+
+  // The model for what is badly predicted, if there is something to gain, and enough to
+  // learn from.
+  void model( void ) {
+    Params Q = real; uint i,s=0;
+    for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
+    if( (f_new==0) || (s*B->mcuy<1000) || (real_best*8<double(s)*mn) ) return;
+    Q.f_fit = 2; Q.lw[0] = Q.lw[1] = LW_DEF;
+    const double c = judge_well( Q ), was = judge_well( real );
+    if( opt_v>1 ) printf( "  the other model: %.1f, was %.1f\n", c, was );
+    if( c<was ) { real = Q; real_best *= c/was; }
   }
 };

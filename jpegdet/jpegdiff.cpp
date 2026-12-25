@@ -21,7 +21,7 @@
 //     known here: compressed again at another quality,       under 100
 //     turned, cropped, scaled, black bars added
 //   thumbnails and previews of cameras and editors           5-45% of file2
-//   nothing in common                                        80-90% of file2
+//   nothing in common                                        75-90% of file2
 //
 // How it works:
 //
@@ -43,6 +43,10 @@
 //     learned as it goes for each frequency and neighbourhood.  When the
 //     prediction is exact nothing is left to code but that it is.  When it is
 //     not, a regression corrects it by how it was wrong before ("fitted").
+//     Where little of file2 can be told from file1 another model takes over
+//     (jpgcm2.inc), in which the prediction is one of many hints; the others are
+//     the blocks and components before.  It learns slower, and takes about twice the
+//     time, so both are tried on some of file2.
 //  5. If the file made of all that still differs from file2, as when that is
 //     damaged or has something after its end, the changes are added.
 //
