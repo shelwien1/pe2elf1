@@ -1637,6 +1637,7 @@ struct JModel : Model<f_DEC, LV> {
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
+    ek_init();
     pp_on_ = false, pp_buf_ = nullptr, pp_err_ = 0, pp_why_[0] = 0, pp_st_ = 0, pq_xf_ = 0, pq_mb_ = 0, pq_ = {};
     edg = nullptr, edg_n = edg_at = 0, edg_bytes = 0;
     tm_on = false, kp_nc = 0, kp_mode = 0, keep_s = 0, kp_tr = false, kph_on_ = false, kp_v102_ = true, ks_v112_ = true, kb_v103_ = true, ll_v105_ = true, ll_v106_ = true, ll_v107_ = true;
@@ -1699,7 +1700,7 @@ struct JModel : Model<f_DEC, LV> {
     // (the trainer's build: the fits' weights as they end, "f set fit n
     // weight...", for IDX/prior.py)
     if (const char* fn = f_DEC || !fits_on ? nullptr : getenv("PJ_PRIOR_DUMP"))
-      if (FILE* f = fopen(fn, "a")) {
+      if (FILE* f = pj_dopen(fn)) {
         const jols* sets[3] = {ls, els, dls};
         const int cnt[3] = {2 * 49, 2 * 2 * 8, 2};
         for (int s = 0; s < 3; s++)
@@ -1782,7 +1783,7 @@ struct JModel : Model<f_DEC, LV> {
 #endif
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
-    cw_->eb_v130_ = this->eb_v130_;  // (its start by it)
+    cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cw_->start(this->rated_);
     cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
   }
@@ -1799,7 +1800,7 @@ struct JModel : Model<f_DEC, LV> {
 #endif
     cr_->cw_is_ = true;
     cr_->tc_verbose = this->tc_verbose;
-    cr_->eb_v130_ = this->eb_v130_;  // (its start by it)
+    cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cr_->start(this->rated_);
     cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
   }
@@ -5986,7 +5987,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->Init();
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
-    bw_->eb_v130_ = this->eb_v130_;  // (its start by it)
+    bw_->eb_v130_ = this->eb_v130_, bw_->ct_v134_ = this->ct_v134_;  // (its start by them)
     bw_->start(this->rated_);
     bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_, bw_->dr_v124_ = dr_v124_, bw_->np_v129_ = np_v129_, bw_->fs_v132_ = fs_v132_, bw_->fs_v133_ = fs_v133_;
   }
@@ -6353,13 +6354,70 @@ struct JModel : Model<f_DEC, LV> {
     return v;
   }
 
+  // (version 134) The 7x7 count (6 bits) first decides whether it is T =
+  // 2^k or more, k by its prediction pred and class (ek_; 6: no such
+  // decision, the tree as before): no, then the tree's subtree of [0, T)
+  // (k decisions); yes, the tree from its root, but for the decision
+  // whose 0 is [0, T). The question is node 64 + k of nz's 72, the tree's
+  // 1-63 the same. Each pred's k, of 0-4 or 6, is the one that would have
+  // taken the fewest decisions over the counts so far (eh_[cls][pred]: by
+  // bit length, halved at each choice), chosen every 1024th count of the
+  // class; first that over the training set (ek0()). main.jpg saved
+  // again at quality 75: 6 decisions a count become 2.44, A10's 5.19.
+  u8 ek_[2][64];
+  u16 eh_[2][64][8];
+  u32 en_[2];
+  static int ek0(int p) { return p == 0 ? 0 : p == 1 ? 1 : p < 4 ? 2 : p < 9 ? 3 : p < 24 ? 4 : 6; }
+  void ek_init() {
+    for (int c = 0; c < 2; c++)
+      for (int p = 0; p < 64; p++) ek_[c][p] = (u8)ek0(p);
+    memset(eh_, 0, sizeof eh_), en_[0] = en_[1] = 0;
+  }
+  INLINE int ekind(const H_nz_v& d) const { return this->ct_v134_ ? ek_[d.cls][d.pred < 63 ? d.pred : 63] : 6; }
+  INLINE int ekind(const H_ne_v&) const { return 6; }
+  INLINE void eupd(const H_nz_v& d, u32 v) {
+    if (!this->ct_v134_) return;
+    const int c = d.cls;
+    eh_[c][d.pred < 63 ? d.pred : 63][v ? 32 - __builtin_clz(v) : 0]++;
+    if (++en_[c] & 1023) return;
+    for (int p = 0; p < 64; p++) {
+      u16* h = eh_[c][p];
+      u32 n = 0;
+      for (int b = 0; b < 7; b++) n += h[b];
+      // decisions: 6 without; with k, 1 + k below T, 6 below 2T, 7 above
+      u32 best = 6 * n, bk = 6, lo = 0;
+      for (int k = 0; k < 5; k++) {
+        lo += h[k];
+        const u32 at = h[k + 1], hi = n - lo - at, cst = (u32)(1 + k) * lo + 6 * at + 7 * hi;
+        if (cst < best) best = cst, bk = (u32)k;
+      }
+      ek_[c][p] = (u8)bk;
+      for (int b = 0; b < 7; b++) h[b] >>= 1;
+    }
+  }
+  INLINE void eupd(const H_ne_v&, u32) {}
+  template <class F>
+  INLINE u32 etree(F& f, int nbits, int k, u32 v) {
+    if (k == 6) return (u32)this->tree(f, nbits, ENC ? (int)v : 0);
+    f.fetch(64 + k);
+    if (!f.bit(64 + k, ENC && (int)v >> k != 0)) {
+      int node = 64 >> k;
+      for (int i = k - 1; i >= 0; i--) node = node * 2 + f.bit(node, ENC && (v >> i & 1));
+      return (u32)(node - 64);
+    }
+    int node = 1;
+    const int fn = 1 << (5 - k);  // (the node of [0, 2T): its 1 known)
+    for (int i = 5; i >= 0; i--) node = node * 2 + (i == k && node == fn ? 1 : f.bit(node, ENC && (v >> i & 1)));
+    return (u32)(node - 64);
+  }
   // a count of nonzeros: 6 bits (the interior) or 3 (an edge)
   template <class F, class D>
   u32 count(F& f, const D& d, int nbits, u32 v) {
     tcx X;
     f.make(d, X);
     f.select(X);
-    v = (u32)this->tree(f, nbits, ENC ? (int)v : 0);
+    v = etree(f, nbits, ekind(d), v);
+    eupd(d, v);
     this->rco_->tc_syms[this->rco_->tc_stage]++;
     return v;
   }
@@ -6485,7 +6543,8 @@ struct JModel : Model<f_DEC, LV> {
   INLINE void pp_count(F& f, int t, const D& d, u32 v) {
     u8* p = pp_put((u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u);
     PpHead h = {};
-    h.len = (u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u, h.t = (u8)t, h.v = (i32)v;
+    h.len = (u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u, h.t = (u8)t, h.v = (i32)(v | (u32)ekind(d) << 8);
+    eupd(d, v);
     memcpy(p, &h, sizeof h);
     tcx X;
     f.make(d, X);
@@ -6611,7 +6670,7 @@ struct JModel : Model<f_DEC, LV> {
     memcpy(&X, x, sizeof X);
     this->stage(st);
     f.select(X);
-    this->tree(f, nbits, e.v);
+    etree(f, nbits, e.v >> 8, (u32)(e.v & 255));
     this->rco_->tc_syms[st]++;
   }
   void pp_loop() {

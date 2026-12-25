@@ -222,10 +222,18 @@ struct tc_dump {
 //  each key (a row's index mod nk), the mean of the rows that moved from
 //  their start (init, or row r's that of ref's row r mod refnk): "kind
 //  family mixer key rows weight..."
+//  The dump file opened to append, fully buffered (64 MB), so that each
+//  model's dump is written whole at fclose: the threads' do not interleave.
+static FILE *pj_dopen(const char *fn) {
+  FILE *f = fopen(fn, "a");
+  if(f)
+    setvbuf(f, nullptr, _IOFBF, (size_t)1 << 26);
+  return f;
+}
 static void tc_prior_dump(char kind, const char *fam, int id, const i32 *w, sz rows, int n, int nk, i32 init,
                           const i32 *ref, sz refnk) {
   const char *fn = getenv("PJ_PRIOR_DUMP");
-  FILE *f = fn && w ? fopen(fn, "a") : nullptr;
+  FILE *f = fn && w ? pj_dopen(fn) : nullptr;
   if(!f)
     return;
   for(int key = 0; key < nk; key++) {
@@ -402,7 +410,7 @@ template <int f_DEC, class C> struct tc_fam {
         if(i < 3)
           tc_prior_dump('q', C::name(), i, w[i], rows[i], NIN, (int)rows[i], 0, snap_[i], rows[i]);
       }
-      if(FILE *f = fopen(getenv("PJ_PRIOR_DUMP"), "a"))
+      if(FILE *f = pj_dopen(getenv("PJ_PRIOR_DUMP")))
         fprintf(f, "h %s %d %d %d\n", C::name(), (int)C::kM, (int)C::kW, (int)C::kS), fclose(f);
       mx.w = mx2.w = mx3.w = mxf.w = nullptr;  // (Quit() again: none)
     }

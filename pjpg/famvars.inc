@@ -17,9 +17,10 @@
 #define PJ_VALT(X) X(ah) X(eh) X(dh)
 #define PJ_VLL(X) X(ls)
 
-// decision nodes per context: the counts' binary trees (6 bits, 3 bits), the
-// side information's decisions, a byte's tree, ctl's code() nodes
-constexpr int H_nz_ND = 64, H_nz_MND = 1, H_nz_NG = 1;
+// decision nodes per context: the counts' binary trees (6 bits, 3 bits; the
+// 7x7 count's first questions 64-68, version 134), the side information's
+// decisions, a byte's tree, ctl's code() nodes
+constexpr int H_nz_ND = 72, H_nz_MND = 1, H_nz_NG = 1;
 constexpr int H_ne_ND = 8, H_ne_MND = 1, H_ne_NG = 1;
 constexpr int H_sd_ND = 2, H_sd_MND = 1, H_sd_NG = 1;
 constexpr int H_bin_ND = 256, H_bin_MND = 1, H_bin_NG = 1;

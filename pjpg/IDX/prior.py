@@ -63,6 +63,12 @@
 # ja_ed's where it has none. Their rows of tm 1 come from ./mk.sh kprior
 # after either (prior.py --kept writes ed's into jp_ed130; with PRIOR_FAMS=ed,
 # ed's alone, as version 130's were).
+#
+# From version 134 the 7x7 count's tree starts with a question whether the
+# count is 2^k or more (JModel::etree(), nodes 64 to 68), and its other nodes
+# are reached otherwise: the dumps' nz is version 134's, and jp_nz133 (older
+# archives') stays as OUT has it. PRIOR_FAMS=nz ./mk.sh prior +ROUNDS FILE...
+# rewrites jp_nz alone (as version 134's was), the rest of OUT as it is.
 import re, sys, os
 
 NIN = 24          # a mixer's inputs (jfam.inc's JV_NIN, fam.inc's TC_MIXN)
@@ -188,6 +194,7 @@ def main():
     out.append("//     Q16 (JModel::fits_prime())")
     out.append(FITS_HEAD.rstrip("\n"))
     out.append(ED130_HEAD.rstrip("\n"))
+    out.append(NZ134_HEAD.rstrip("\n"))
     out.append("//   ja_FAM, a value family's of the main set (version 92): its three APMs,")
     out.append("//     every row of 33 points (a0's and a1's contexts' 16 rows, the third's")
     out.append("//     32 x 16, by context; jv_fam::prime_apm())")
@@ -317,8 +324,24 @@ def main():
         open(outfn, "w", newline="\n").write(src)
         print("prior.py: %s's jp_ed130 and ja_ed130 from %d dumps" % (outfn, len(dumps)))
         return
+    if only:  # (PRIOR_FAMS: the families named alone, the rest of OUT as it is)
+        for f in only.split():
+            for name in (pre + f, "ja_" + f):
+                m, o = tab_find(new, name), tab_find(src, name)
+                if m and o and "nullptr" not in m.group(0):
+                    src = src[:o.start()] + m.group(0) + src[o.end():]
+                elif name.startswith(pre):
+                    sys.exit("prior.py: no dump moved %s" % name)
+        open(outfn, "w", newline="\n").write(src)
+        print("prior.py: %s's %s from %d dumps" % (outfn, only, len(dumps)))
+        return
     # (version 130: the dumps' ed into jp_ed130 and ja_ed130; jp_ed, ja_ed
-    # and jp_ne OUT's)
+    # and jp_ne OUT's; version 134: jp_nz133 OUT's, after the dumps' jp_nz)
+    o = tab_find(src, "jp_nz133")
+    if not o:
+        sys.exit("prior.py: %s has no jp_nz133" % outfn)
+    m = tab_find(new, "jp_nz")
+    new = new[:m.end()] + "\n" + o.group(0) + new[m.end():]
     for name in ED130 + ("jp_ne",):
         m, o = tab_find(new, name), tab_find(src, name)
         if not o:
@@ -363,6 +386,10 @@ def ed130_copy(outfn):
         src = src[:a] + ED130_HEAD + src[a:]
     open(outfn, "w", newline="\n").write(src)
     print("prior.py: %s's jp_ed130 and ja_ed130 as they are" % outfn)
+
+NZ134_HEAD = ("//   (version 134) jp_nz, the 7x7 count's, learnt with its first questions\n"
+              "//     whether it is 2^k or more (JModel::etree(), nodes 64 to 68); jp_nz133\n"
+              "//     older archives' (version 133's, its rows of nodes 64 to 71 node 1's)\n")
 
 LS_HEAD = ("//   (version 108) jp_ls, the lossless family's mixers: from the dumps of\n"
            "//     %d lossless images alone (./mk.sh lsprior); its APMs (ja_ls) none\n")

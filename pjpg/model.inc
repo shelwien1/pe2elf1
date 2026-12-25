@@ -232,6 +232,7 @@ struct Model : tc_rc<f_DEC> {
   bool rated_;   // its rates (the trainer's first round: them alone)
   bool lsp_;     // (version 108) ls's trained start (an older archive: its plain start)
   bool eb_v130_;  // (version 130 alone, not 131) edges coded place by place: ed's start jp_ed130, ja_ed130
+  bool ct_v134_;  // (version 134) the 7x7 count's first question whether it is 2^k or more (JModel::etree()): nz's start jp_nz, older archives' jp_nz133
   bool rawm_;    // (version 79) -r: a raw part's bytes are RAW's, not bin's
 
   MatchModel mb_;
@@ -276,7 +277,7 @@ struct Model : tc_rc<f_DEC> {
 #undef H_VINIT
     run_trap = nullptr;
     rco_ = this;
-    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false, lsp_ = true, eb_v130_ = false;
+    vhuge_ = false, vtook_ = 0, primed_ = rated_ = rawm_ = false, lsp_ = true, eb_v130_ = false, ct_v134_ = true;
     memset(&mb_, 0, sizeof mb_);  // (size_class() makes it)
     memset(ctl_last_, 0, sizeof ctl_last_);
     binpos_ = 0;
@@ -366,6 +367,13 @@ struct Model : tc_rc<f_DEC> {
   void vprime130(decltype(v_ed)& v) {
     if (eb_v130_) v.prime(jp_ed130), v.prime_apm(ja_ed130);
   }
+  // (version 134) nz's trained start, an archive of version 134's on: learnt
+  // with the 7x7 count's escape questions (JModel::etree()), the tree's
+  // nodes reached otherwise; jp_nz133 older archives' (version 133's, its
+  // rows of nodes 64 to 71 node 1's: none reached)
+  template <class F, class T>
+  static const T& fprime134(F&, const T& t) { return t; }
+  const decltype(jp_nz)& fprime134(decltype(f_nz)&, const decltype(jp_nz)& t) const { return ct_v134_ ? t : jp_nz133; }
   void start(bool primed) {
     primed_ = rated_ = primed;
 #ifdef PJ_PRIOR_PLAIN
@@ -379,7 +387,7 @@ struct Model : tc_rc<f_DEC> {
 #define H_MAP(F)                                                                       \
   if (!decltype(f_##F)::kOwn) t_##F = tc_table<typename LV::F::T>(), LV::F::init(t_##F); \
   f_##F.wire(t_##F, rco_);                                                             \
-  if (primed_) f_##F.prime(jp_##F); else f_##F.rates(rated_);                          \
+  if (primed_) f_##F.prime(fprime134(f_##F, jp_##F)); else f_##F.rates(rated_);     \
   H_SNAP(f_##F)
     PJ_FAMS(H_MAP)
 #undef H_MAP

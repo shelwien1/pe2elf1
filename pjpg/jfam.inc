@@ -438,7 +438,7 @@ struct jv_fam {
         tc_prior_dump('v', C::name(), i, i < 4 ? W[i] : WF, r[i], n, 16, in, snap_[i], r[i]);
         tc_prior_dump('r', C::name(), i, i < 4 ? W[i] : WF, r[i], n, (int)r[i], in, snap_[i], r[i]);
       }
-      if (FILE* f = fopen(getenv("PJ_PRIOR_DUMP"), "a")) {
+      if (FILE* f = pj_dopen(getenv("PJ_PRIOR_DUMP"))) {
         fprintf(f, "g %s %d %d %d\n", C::name(), C::kM0, C::kM1, C::kM2);
         fprintf(f, "i %s %d %d", C::name(), C::kS0, C::kS1);
         for (int j = 0; j < 33; j++) fprintf(f, " %u", (u32)jv_apm::plain(j));

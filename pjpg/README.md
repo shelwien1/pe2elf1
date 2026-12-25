@@ -1247,6 +1247,20 @@ the nine large photographs 3,665,217 bytes instead of 3,665,045 (+0.005 %), the 
 photographs 606,185 instead of 606,175, the 36 others 2,139,334 instead of 2,139,324.
 Version 133 reads versions 100 to 132 too.
 
+Version 134 codes the 7x7 count (the interior's nonzero coefficients, 0 to 49) by a tree
+that first asks whether it is 2^k or more: below, its k low bits alone; else the old tree of
+six decisions, one of them known. k follows the block's expected count (from the fits) and
+whether it is luma or chroma, chosen as the counts go by which k would have taken the fewest
+decisions; a high-quality block keeps the old tree. Decisions a count: main.jpg saved again at
+quality 75 2.44 instead of 6, main.jpg 3.15, A10 5.19. Decompressing (`-t 1`, the least of
+three to five, against version 133): main.jpg 3.15 s instead of 3.25, main.jpg at quality 75
+2.22 instead of 2.37, a 1 MP photograph at quality 75 (4:2:2) 0.353 instead of 0.381, at 90
+(4:2:0) 0.431 instead of 0.458, A10 the same, mma.jpg 1.8 % fewer instructions (1,265,273
+bytes instead of 1,264,919); the 19 validation photographs 2.6 % faster in
+all, 606,339 bytes instead of 606,185 (+0.025 %), the 36 others 3.7 % faster, 2,139,856
+instead of 2,139,334 (+0.024 %); the nine large photographs 3,665,256 bytes instead of
+3,665,217. Version 134 reads versions 100 to 133 too.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1819,7 +1833,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x85 0x03                       magic, format version 133, level 3 (0x43 with -r;
+"PJPG" 0x86 0x03                       magic, format version 134, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
