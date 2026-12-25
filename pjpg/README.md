@@ -1225,6 +1225,19 @@ against 0.414) for archives 0.2 to 1.0 % smaller (A10, 4:4:4 of fine quantizatio
 larger and 0.6 % slower), and decompression's speed comes first. Version 131 reads version 130
 too (its edges place by place, `jp_ed130`), and 100 to 129.
 
+Version 132 solves a model state's edge fits at every fourth batch of 16 samples, not each,
+once the state has coded 2^13 blocks (each batch still merged into the fits' sums at once):
+a large photograph's edge fits then remember four times as many samples, and the solves'
+time, most of it the edge fits', mostly goes. Decompressing (`-t 1`, the least of five,
+against version 131): the 4096x3072 4:2:0 image in 3.35 s instead of 3.50 (783,480 bytes
+instead of 783,609), two 3.3 MP photographs in 3.52 and 4.22 s instead of 3.61 and 4.40
+(each 0.02 % smaller), A10 in 1.64 instead of 1.66 (609,185 bytes instead of 609,309),
+mma.jpg (20.7 MP at quality 98) in 9.95 s instead of 10.29 (1,265,210 bytes instead of
+1,265,574; with the default threads 7.89 s instead of 8.10). Nine large photographs take
+3,665,045 bytes instead of 3,665,934 (-0.024 %), the 19 validation photographs 606,175
+instead of 606,164, 36 others 2,139,324 instead of 2,139,313: an image of fewer than 2^13
+blocks a state is coded as before. Version 132 reads versions 100 to 131 too.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1797,7 +1810,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x83 0x03                       magic, format version 131, level 3 (0x43 with -r;
+"PJPG" 0x84 0x03                       magic, format version 132, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that

@@ -139,6 +139,10 @@ static void jols_merge(const i16* xs, const i16* ys, int n, int n4, i64* a0, i64
 struct jols {
   int n, n4, cnt;  // n4: a row's length, n rounded up to a multiple of 4
   int dec;         // the forgetting: A -= A >> dec at each solve
+  // (version 132) solved at every sdv-th batch of JOLS_INTERVAL samples
+  // (1 but where JModel sets it: a state's edge fits, 4 once it has coded
+  // kFs132 blocks), each batch merged; nb the batches since the last solve
+  int sdv, nb;
   i32 w[JF_MAX];
   i32 x[JF_MAX + 4];  // the inputs of the last prediction (zeros past n)
   i64 b[JF_MAX];
@@ -150,7 +154,7 @@ struct jols {
   // as merge() reads them (the targets' row the same)
   i16* xs;
   void Init(int nn, int d = JOLS_DECAY, bool own = true) {
-    n = nn, n4 = (nn + 3) & ~3, cnt = 0, dec = d;
+    n = nn, n4 = (nn + 3) & ~3, cnt = 0, dec = d, sdv = 1, nb = 0;
     memset(w, 0, sizeof w), memset(x, 0, sizeof x), memset(b, 0, sizeof b);
     const sz na = (sz)(n ? n : 1) * n4 * sizeof(i64) + 32, nx = own ? (sz)(n4 + 1) * JOLS_INTERVAL * sizeof(i16) : 0;
     A = (i64*)mem_alloc(na + nx);
@@ -223,7 +227,10 @@ struct jols {
   // the target y of the inputs last predicted from
   void update(i32 y) {
     keep(y, cnt);
-    if (++cnt >= JOLS_INTERVAL) cnt = 0, merge(nullptr), solve();
+    if (++cnt >= JOLS_INTERVAL) {
+      cnt = 0, merge(nullptr);
+      if (++nb >= sdv) nb = 0, solve();
+    }
   }
   // the inputs last predicted from and their target y as sample k (the
   // target saturated as the inputs are)
