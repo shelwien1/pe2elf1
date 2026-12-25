@@ -367,6 +367,7 @@ static uint decode( Source& A, const byte* d, size_t n, uint in, const byte* img
     BM.done();
     return ok;
   }
+  A.need();
   l = uint( 81+code_int( 0 ) ); if( l>0x7FFFFFFF ) return 0;
   BM.init( head_dict, sizeof(head_dict), A.text.p, A.text.n, l );
   for( i=0; i<l; i++ ) { if( CO.over() ) goto Fail; J.H.put( BM.code( 0 ) ); }
@@ -396,6 +397,7 @@ Fail:
 // file2, parsed as J, of A.  Returns one of IN_...
 static uint make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o, Bytes* img ) {
   static Finder D; uint r;
+  A.need();
   D.init( A.J.F, J.F ); D.f_new = img==0; D.run(); const Params P = D.P; D.done();
   if( img && (P.M.mode==PIX_NONE) ) return IN_FILE;
   r = img ? encode_jpeg( A, J, b, n, P, o, img ) : 0;

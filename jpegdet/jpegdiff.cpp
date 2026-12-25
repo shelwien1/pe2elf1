@@ -8,12 +8,13 @@
 //
 // There can be more than one file2, all in one .dif.  Each is made of file1 or of
 // one before it, whichever takes less.  That is why a bigger one should be before
-// those that could be made of it, and why the second of two equal ones takes
-// nothing.  "d" needs only file1, and makes all of them.
+// those that could be made of it.  "d" needs only file1, and makes all of them.
 //
 // file2 always comes back bit by bit, whatever the two files are.  How small the
 // difference is depends on how well file1 says what is in file2:
 //
+//   the same file                                            5 bytes, or 2 in
+//     (nothing is decoded for that)                          a .dif with others
 //   the same coefficients, coded in some other way           15-70 bytes
 //     (progressive, arithmetic, restarts, other tables)
 //   jpegtran's rotations, mirrorings and crops               15-110
@@ -182,7 +183,8 @@ static const byte head_dict[] = {
 //    number     how many bytes it takes to make it
 //    these bytes
 //
-// What it takes to make one is in jpgcore.inc.
+// What it takes to make one is in jpgcore.inc.  If that is nothing it is the same
+// file as what it is made of.
 
 // With -j it is JPEG files, one after the other, and nothing else: one for each
 // file2.  All but the differences of the coefficients is in APP15 segments right
@@ -212,13 +214,15 @@ struct Crc {
 };
 static Crc CRC;
 
-// A file that others are made of, and what can be had from it
+// A file that others are made of, and what can be had from it: that only after need()
 struct Source {
   const byte* b; size_t n;
-  Jfile J; uint f_jpg;
+  Jfile J; uint f_jpg,f_had;
   Bytes text;                           // all but its image data
-  void init( const byte* _b, size_t _n ) {
-    b=_b; n=_n; J.init(); text.init();
+  void init( const byte* _b, size_t _n ) { b=_b; n=_n; J.init(); text.init(); f_jpg = f_had = 0; }
+  void need( void ) {
+    if( f_had ) return;
+    f_had = 1;
     f_jpg = n<=0x7FFFFFFF ? J.parse( b, uint(n) ) : 0;
     if( f_jpg ) { text.put( J.H.p, J.H.n ); text.put( b+J.end, n-J.end ); } else J.F.f_ok = 0;
   }
@@ -234,7 +238,7 @@ static uint rd32( const byte* p ) { return uint(p[0])|(uint(p[1])<<8)|(uint(p[2]
 struct Code {
   void (*init)( void );
   uint (*jpeg)( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o, Bytes* img );      // what makes b of A; it is parsed as J.  IN_..., 0 if it cannot be
-  void (*bytes)( const Source& A, const byte* b, size_t n, Bytes& o );         // the same for what is no JPEG file
+  void (*bytes)( const Source& A, const byte* b, size_t n, Bytes& o );         // the same for what is no JPEG file.  Both make a byte at least
   uint (*restore)( Source& A, const byte* d, size_t n, uint in, const byte* img, size_t n_img, Bytes& o );      // b again; 0 if it cannot be
 };
 
@@ -365,7 +369,7 @@ static uint f_inside( const byte* a, size_t n, const byte* b, size_t m ) {
   return 0;
 }
 
-struct File { const char* name; byte* p; size_t n; };
+struct File { const char* name; byte* p; size_t n; uint first; };       // first: which one is the first with the same in it
 
 static void put_num( Bytes& o, size_t v ) { for( ; v>127; v>>=7 ) o.put( uint(v&127)|128 ); o.put( uint(v) ); }
 static uint get_num( const byte*& d, const byte* e, size_t& v ) {
@@ -418,6 +422,13 @@ static void put_jpeg( const Item& I, size_t from, Bytes& o ) {
   if( I.in==IN_FILE ) o.put( I.B->p, I.B->n );
 }
 
+// The file that is in these n bytes, of S
+static uint again( Source& S, const byte* d, size_t n, uint in, const byte* img, size_t n_img, Bytes& o ) {
+  if( n ) return code->restore( S, d, n, in, img, n_img, o );
+  o.put( S.b, S.n );
+  return 1;
+}
+
 static uint is_jpeg_dif( const byte* d, size_t n ) { return (n>=10) && (memcmp( d, "\xFF\xD8\xFF\xEF", 4 )==0) && (memcmp( d+6, "JDIF", 4 )==0); }
 
 // Reads one from d on.  img is from its SOI on.
@@ -457,8 +468,8 @@ static uint restore_jpegs( Source& A, const byte* d, size_t m, Vec<Bytes>& R ) {
     o.init();
     if( G.in==IN_FILE ) o.put( G.img, G.n_img );
     else {
-      if( G.from ) { S.init( R.p[G.from-1].p, R.p[G.from-1].n ); ok = code->restore( S, G.o, G.n, G.in, G.img, G.n_img, o ); S.done(); }
-      else ok = code->restore( A, G.o, G.n, G.in, G.img, G.n_img, o );
+      if( G.from ) { S.init( R.p[G.from-1].p, R.p[G.from-1].n ); ok = again( S, G.o, G.n, G.in, G.img, G.n_img, o ); S.done(); }
+      else ok = again( A, G.o, G.n, G.in, G.img, G.n_img, o );
     }
     G.t.done(); R.add( o );
     if( CRC.of( o.p, o.n )!=G.crc ) ok = 0;
@@ -476,7 +487,7 @@ static uint restore( Source& A, const byte* d, size_t m, Vec<Bytes>& R ) {
   for( i=0; ok && (i<n); i++ ) {
     from = 0; size = size_t(e-d); o.init();
     if( f_many && ((get_num( d, e, from )==0) || (get_num( d, e, size )==0) || (from>i) || (size>size_t(e-d))) ) return 0;
-    if( from ) { S.init( R.p[from-1].p, R.p[from-1].n ); ok = code->restore( S, d, size, IN_ALL, 0, 0, o ); S.done(); } else ok = code->restore( A, d, size, IN_ALL, 0, 0, o );
+    if( from ) { S.init( R.p[from-1].p, R.p[from-1].n ); ok = again( S, d, size, IN_ALL, 0, 0, o ); S.done(); } else ok = again( A, d, size, IN_ALL, 0, 0, o );
     d += size;
     c = CRC.of( o.p, o.n, c );
     R.add( o );
@@ -486,7 +497,7 @@ static uint restore( Source& A, const byte* d, size_t m, Vec<Bytes>& R ) {
 
 // Other sources than file1 for number k: of the files before it that are not smaller
 // the closest in size, and of several with the same size the first.  px is that, 0
-// for what is no JPEG file.
+// for what is no JPEG file, or the same as one before.
 enum { OTHERS = 3 };                    // so many are tried
 enum { ENOUGH = 64 };                   // unless it takes no more bytes than this
 static uint others( const Vec<qword>& px, uint k, uint* at ) {
@@ -518,21 +529,26 @@ static int cmd_c( File* F, uint n, const char* name ) {
   for( i=0; i<=n; i++ ) {
     F[i].p = read_file( F[i].name, F[i].n );
     if( F[i].n>(i ? 0x7FFFFFFFu : 0xFFFFFFF0u) ) { fprintf( stderr, "jpegdiff: %s is too large\n", F[i].name ); return 2; }
+    for( j=0; (j<i) && !same( F[i].p, F[i].n, F[j].p, F[j].n ); j++ );
+    F[i].first = j; if( j<i ) { free( F[i].p ); F[i].p = F[j].p; }
   }
   A.init( F[0].p, F[0].n );
-  if( opt_v && A.f_jpg ) printf( "%s: %ux%u\n", F[0].name, A.J.F.w, A.J.F.h );
   o.init(); px.init(); co.init(); D.init(); W.init();
   for( k=0; k<n; k++ ) {
     const File& B = F[k+1];
+    if( B.first<=k ) {
+      if( opt_v ) printf( "%s: %u bytes, the same as %s\n", B.name, uint(B.n), F[B.first].name );
+      best.init( &B ); D.add( best ); W.add( B.first ); px.add( 0 ); co.add( 0 ); all += B.n;
+      continue;
+    }
+    if( A.f_had==0 ) { A.need(); if( opt_v && A.f_jpg ) printf( "%s: %ux%u\n", F[0].name, A.J.F.w, A.J.F.h ); }
     J.init(); f_jpg = J.parse( B.p, uint(B.n) );
     px.add( f_jpg ? qword(J.F.w)*J.F.h : 0 ); co.add( f_jpg ? coefs_of( J.F ) : 0 );
     if( opt_v && f_jpg ) printf( "%s: %ux%u, %u bytes, %u of headers\n", B.name, J.F.w, J.F.h, uint(B.n), uint(J.H.n) );
     if( opt_v && !f_jpg ) printf( "%s: %u bytes\n", B.name, uint(B.n) );
-    // Equal to one before it, or the same but for the headers?
-    for( i=k; i && !same( B.p, B.n, F[i].p, F[i].n ); i-- );
+    // The same as one before it, but for the headers?
     for( from=f_jpg ? k : 0; from && ((px.p[from-1]!=px.p[k]) || (co.p[from-1]!=co.p[k])); from-- );
-    if( i || from ) {
-      if( i ) from = i;
+    if( from ) {
       if( opt_v ) printf( " of %s:\n", F[from].name );
       S.init( F[from].p, F[from].n ); make_of( S, B, J, f_jpg, best ); S.done();
     } else {

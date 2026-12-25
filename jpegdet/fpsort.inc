@@ -14,7 +14,8 @@
 //    the image.  Below it are other photos of the same thing, too, or
 //  - a match by points that puts all of the smaller one into the bigger one, but for
 //    a tenth at each side at most (jpegdiff looks for the middle of it), where
-//    that has at least about as many pixels for it.
+//    that has at least about as many pixels for it, or
+//  - the same file.  That needs no fingerprint, and jpegdiff no time for it.
 //
 // If it can be made of several it goes by the one that matches best.  That one can
 // itself be made of another one, and they all are one group then.
@@ -55,13 +56,26 @@ static void file_id( const char* name, Item& I ) {
 #endif
 }
 
-static void sort_file( const char* name, void* ) {
-  FPP F;
-  if( file_fp( name, F )==0 ) { n_fail++; return; }
+static void sort_item( const FPP& F, const char* name ) {
   add_item( F, name, 0 );
   Item& I = it.p[it.n-1];
   file_id( name, I );
   if( F.f_bad ) I.bytes = 0;                                 // others are not made of it if there is a choice
+}
+
+static void sort_file( const char* name, void* ) {
+  uint i,f_again; const uint x = look( name, f_again );
+  if( x==~0u ) { n_fail++; return; }
+  Seen& Q = seen.p[x];
+  if( Q.why==0 ) { sort_item( Q.F, name ); return; }
+  if( f_again==0 ) { fprintf( stderr, "jpgfp: %s: %s\n", name, Q.why ); n_fail++; return; }
+  // Nothing to compare it by, but that file was there before.  They get something that
+  // no other has.
+  if( Q.f_item==0 ) {
+    memset( &Q.F, 0, sizeof(Q.F) ); for( i=0; i<FP_ALL; i++ ) Q.F.hs[i] = FP_VOID;
+    Q.F.f_bad = 1; Q.F.coef = ~qword(x); Q.f_item = 1; sort_item( Q.F, Q.name );
+  }
+  sort_item( Q.F, name );
 }
 
 static int by_id( const void* x, const void* y ) {

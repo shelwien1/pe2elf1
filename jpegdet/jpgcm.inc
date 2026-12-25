@@ -101,11 +101,12 @@ struct Coder {
     }
     return b;
   }
-  // As few bytes as tell; the decoder reads zeroes after them.
+  // As few bytes as tell, but one at least; the decoder reads zeroes after them.
   void flush( void ) {
     uint n; if( how!=CO_ENC ) return;
     for( n=1; n<4; n++ ) { uint s = 32-n*8, t = ((x1+((1u<<s)-1))>>s)<<s; if( (t>=x1) && (t<=x2) ) { x1 = t; break; } }
     while( x1 ) { o->put( x1>>24 ); x1 <<= 8; }
+    if( o->n==0 ) o->put( 0 );
   }
 };
 

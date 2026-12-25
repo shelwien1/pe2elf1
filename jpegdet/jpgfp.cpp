@@ -513,13 +513,10 @@ static void parse1( FILE* f ) {
   }
 }
 
-// The fingerprint of a file.  Returns 0 if it cannot have one, and says why.
-static uint file_fp( const char* name, FPP& F ) {
-  FILE* f;
+// The fingerprint of a file.  Returns 0 if it has one, or else why not.
+static const char* make_fp( FILE* f, FPP& F ) {
   const char* why = 0;
 
-  f = fopen( name, "rb" );
-  if( f==0 ) { fprintf( stderr, "jpgfp: cannot read %s\n", name ); return 0; }
   P.dnl_hint = 0; P.jl_cs = 0;
   parse1( f );
   // The height came after the data, or a JPEG-LS scan can be read two ways: see
@@ -529,7 +526,6 @@ static uint file_fp( const char* name, FPP& F ) {
     P.jl_cs = 1; parse1( f );
     if( P.n_scan_bad ) { P.jl_cs = 0; parse1( f ); }
   }
-  fclose( f );
 
   memset( &F, 0, sizeof(F) );
   F.f_bad = P.n_scan_bad || !P.eoi_reached || P.fatal_for_decoding() || (P.n_scan_dec!=P.n_scan);
@@ -537,10 +533,89 @@ static uint file_fp( const char* name, FPP& F ) {
   else if( P.sof_hier || P.sof_diff || P.f_hier_seen ) why = "hierarchical, not supported";
   else if( !P.cf_on || (P.n_scan_dec==0) )      why = "no scan that can be decoded";
   else if( !HS.make( P, F ) )                   why = P.cf_fail ? "out of memory" : "a component is missing, or out of memory";
-  if( why ) { fprintf( stderr, "jpgfp: %s: %s\n", name, why ); return 0; }
+  if( why ) return why;
   F.w = P.cf_f.w; F.h = P.cf_f.h;
   F.coef = P.cf_hash( F.turn );
-  return 1;
+  return 0;
+}
+
+// The same file can be there many times.  What the first of them has is kept, and a
+// file with as many bytes as one of these is compared with it before anything else:
+// first by a sum, as there can be many with that size, and then all of it.
+struct Seen {
+  FPP    F;
+  char*  name;
+  const char* why;           // it has no fingerprint
+  qword  bytes,sum;
+  uint   f_sum;              // 1 if there is that sum
+  uint   next;               // another one, with the same bits of bytes; ~0u if none
+  uint   f_item;             // for s
+};
+static Vec<Seen> seen;
+static uint seen_at[1<<16];  // number+1 of the last
+
+// To the end and back.  ~0 if it is no file that this can be done with.
+static qword file_size( FILE* f ) {
+  sqword n;
+#ifdef _WIN32
+  n = _fseeki64( f, 0, SEEK_END ) ? -1 : _ftelli64( f );
+#else
+  n = fseeko( f, 0, SEEK_END ) ? -1 : sqword(ftello( f ));
+#endif
+  rewind( f );
+  return qword(n);
+}
+
+static qword sum_of( FILE* f ) {
+  static qword a[1<<13]; size_t i,n; qword s=0;
+  while( (n=fread( a, 1, sizeof(a), f ))>0 ) {
+    if( n<sizeof(a) ) memset( (byte*)a+n, 0, sizeof(a)-n );
+    for( i=0; i<(n+7)/8; i++ ) { s = (s^a[i])*0x9E3779B97F4A7C15ull; s ^= s>>32; }
+  }
+  rewind( f );
+  return s;
+}
+
+// Is f the same as t?  sum: of f, if f_sum.
+static uint is_same( FILE* f, Seen& t, qword& sum, uint& f_sum ) {
+  static byte a[1<<16], b[1<<16]; size_t n,m; FILE* g;
+  if( f_sum && t.f_sum && (t.sum!=sum) ) return 0;
+  if( (g=fopen( t.name, "rb" ))==0 ) return 0;
+  if( f_sum==0 ) { sum = sum_of( f ); f_sum = 1; }
+  if( t.f_sum==0 ) { t.sum = sum_of( g ); t.f_sum = 1; }
+  if( t.sum!=sum ) { fclose( g ); return 0; }
+  do { n = fread( a, 1, sizeof(a), f ); m = fread( b, 1, sizeof(b), g ); } while( n && (n==m) && (memcmp( a, b, n )==0) );
+  m |= n | uint(ferror( f )) | uint(ferror( g ));
+  fclose( g ); rewind( f );
+  return m==0;
+}
+
+// Which one of these a file is; ~0u if it cannot be read.  f_again: there was one before.
+static uint look( const char* name, uint& f_again ) {
+  uint i; Seen t; FILE* f = fopen( name, "rb" );
+  f_again = 0;
+  if( f==0 ) { fprintf( stderr, "jpgfp: cannot read %s\n", name ); return ~0u; }
+  t.bytes = file_size( f ); t.f_sum = 0; t.sum = 0;
+  uint& last = seen_at[ (t.bytes^(t.bytes>>16))&0xFFFF ];
+  if( t.bytes && (t.bytes!=~qword(0)) ) for( i=last-1; i!=~0u; i=seen.p[i].next )
+    if( (seen.p[i].bytes==t.bytes) && is_same( f, seen.p[i], t.sum, t.f_sum ) ) { fclose( f ); f_again = 1; return i; }
+  t.why = make_fp( f, t.F );
+  fclose( f );
+  t.name = (char*)malloc( strlen(name)+1 );
+  if( t.name==0 ) { fprintf( stderr, "jpgfp: out of memory\n" ); exit(2); }
+  strcpy( t.name, name );
+  t.f_item = 0; t.next = last-1; last = uint(seen.n)+1;
+  seen.add( t );
+  return last-1;
+}
+
+// The fingerprint of a file.  Returns 0 if it cannot have one, and says why.
+static uint file_fp( const char* name, FPP& F ) {
+  uint f_again; const uint i = look( name, f_again );
+  if( i==~0u ) return 0;
+  const Seen& Q = seen.p[i]; F = Q.F;
+  if( Q.why ) fprintf( stderr, "jpgfp: %s: %s\n", name, Q.why );
+  return Q.why==0;
 }
 
 // The hashes of a kind have dots between them, and the kinds dashes.  The points
