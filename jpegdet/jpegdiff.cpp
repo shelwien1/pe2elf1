@@ -21,6 +21,8 @@
 //     known here: compressed again at another quality,       under 100
 //     turned, cropped, scaled, black bars added
 //   thumbnails and previews of cameras and editors           5-45% of file2
+//   another scan of the same page                            about 50%
+//   the same picture in colour, if file1 is grey             5-35%
 //   nothing in common                                        75-90% of file2
 //
 // How it works:
@@ -45,8 +47,9 @@
 //     not, a regression corrects it by how it was wrong before ("fitted").
 //     Where little of file2 can be told from file1 another model takes over
 //     (jpgcm2.inc), in which the prediction is one of many hints; the others are
-//     the blocks and components before.  It learns slower, and takes about twice the
-//     time, so both are tried on some of file2.
+//     the blocks and components before: near any place the colours are about luma
+//     times something, which is fitted as it goes.  It learns slower, and takes
+//     about twice the time, so both are tried on some of file2.
 //  5. If the file made of all that still differs from file2, as when that is
 //     damaged or has something after its end, the changes are added.
 //
