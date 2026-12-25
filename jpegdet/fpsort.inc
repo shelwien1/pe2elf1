@@ -7,12 +7,13 @@
 // that cannot be made of others, each a group of its own.
 //
 // That two match is not enough for one to be made of the other.  jpegdiff gains a
-// lot if one shows nothing that the other does not, and next to nothing if they
-// only have a part in common, or if there is a frame around it.  So it is
+// lot if one shows next to nothing that the other does not, and little if they only
+// have a part in common.  So it is
 //
 //  - a match by hashes, with a higher percentage than for m.  Those are of most of
 //    the image.  Below it are other photos of the same thing, too, or
-//  - a match by points that puts all of the smaller one into the bigger one, where
+//  - a match by points that puts all of the smaller one into the bigger one, but for
+//    a tenth at each side at most (jpegdiff looks for the middle of it), where
 //    that has at least about as many pixels for it.
 //
 // If it can be made of several it goes by the one that matches best.  That one can
@@ -94,7 +95,7 @@ static uint is_made( const Pair& p ) {
   const FP &A=it.p[p.a].F, &B=it.p[p.b].F; double w,h,s;
   if( p.f_hash ) return 1;
   extent( B, w, h );
-  if( (p.rb.x1-p.rb.x0<w*0.95) || (p.rb.y1-p.rb.y0<h*0.95) ) return 0;
+  if( (p.rb.x0>w*0.1) || (p.rb.x1<w*0.9) || (p.rb.y0>h*0.1) || (p.rb.y1<h*0.9) ) return 0;
   s = double( A.w>A.h ? A.w : A.h )/FP_PLACE;
   return (p.ra.x1-p.ra.x0)*s*(p.ra.y1-p.ra.y0)*s >= 0.7*double(area( B ));
 }

@@ -1326,7 +1326,7 @@ static void usage( void ) {
     "\"s\" writes the names of the files in groups, with an empty line after each: first\n"
     "the one that shows most, then those that can be made of it by jpegdiff.  Groups of\n"
     "one are last.  Here a match of hashes needs %u percent, and one by points has to\n"
-    "be of all that the smaller one shows.\n"
+    "be of all or nearly all that the smaller one shows.\n"
     "  -bat   write a .bat instead.  \"x.bat c\" makes a .dif of all but the first of\n"
     "         each group, and deletes them; \"x.bat d\" makes them again, and deletes\n"
     "         the .dif.  It needs jpegdiff, and to be run where jpgfp was.\n"

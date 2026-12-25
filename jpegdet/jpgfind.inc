@@ -315,6 +315,20 @@ struct Finder {
     return m;
   }
 
+  // If part q of A is part e of B, what part of A is all of B (which is put in q), and
+  // which whole pixels of B that leaves: others are not in A.
+  Rect beyond( uint g, Rect& q, const Rect& e, const Rect& all ) const {
+    const double kx = (q.x1-q.x0)/(e.x1-e.x0), ky = (q.y1-q.y0)/(e.y1-e.y0); Rect d = all; double n;
+    q.x0 -= (e.x0-all.x0)*kx; q.x1 += (all.x1-e.x1)*kx; q.y0 -= (e.y0-all.y0)*ky; q.y1 += (all.y1-e.y1)*ky;
+    #define CUT(v,k) if( (n=ceil( (v)/(k)-0.5 ))>0 )
+    CUT( -q.x0,       kx ) { d.x0 += n; q.x0 += n*kx; }
+    CUT( -q.y0,       ky ) { d.y0 += n; q.y0 += n*ky; }
+    CUT( q.x1-tw( g ), kx ) { d.x1 -= n; q.x1 -= n*kx; }
+    CUT( q.y1-th( g ), ky ) { d.y1 -= n; q.y1 -= n*ky; }
+    #undef CUT
+    return d;
+  }
+
   // --- Trying.
 
   // Nothing left to gain?
@@ -414,6 +428,16 @@ struct Finder {
       if( c>m*0.9 ) {
         c = refine( tg, t, f_bars() ? dst : all, 40, 2, 0.12 );
         if( c>m ) { m = c; bg = tg; bq = q = t; bd = f_bars() ? dst : all; }
+      }
+    }
+    if( (m<0.93) && !f_bars() ) {
+      // B may show more than there is in A, so where is the middle of B?
+      Rect t,e; uint tg=0; e.x0 = all.x1/8; e.y0 = all.y1/8; e.x1 = all.x1-e.x0; e.y1 = all.y1-e.y0;
+      c = anywhere( tg, t, e ); if( c>m*0.9 ) c = refine( tg, t, e, 40, 2, 0.12 );
+      if( c>m ) {
+        d = beyond( tg, t, e, all ); c = refine( tg, t, d, 48, 1, 0.12 );
+        if( opt_v>1 ) printf( "  the middle: %.4f %s %.1f,%.1f-%.1f,%.1f to %.0f,%.0f-%.0f,%.0f\n", c, turn_name[tg], t.x0, t.y0, t.x1, t.y1, d.x0, d.y0, d.x1, d.y1 );
+        if( c>m ) { m = c; bg = tg; bq = q = t; bd = d; }
       }
     }
     if( m<0.7 ) {
