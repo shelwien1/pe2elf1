@@ -19,45 +19,45 @@ Const 0
 
 #  Widths of the distributions
 Index w0
- w0_ci: ci, 1!10
- w0_k: k, &111111
- w0_nb: nb, 1!00000000000000000000000000000000
- w0_run: run, 1!000000000000000
+ w0_ci: ci, 1!00
+ w0_k: k, &111101
+ w0_nb: nb, 1!10000100010000000000000000000000
+ w0_run: run, 1!001000000000000
 
 Index w1
  w1_ci: ci, 1!10
- w1_bd: bd, 1!111111111111
- w1_nb: nb, 1!00010101010101010101010101010101
- w1_lu: lu, 1!00000000000000000000000000000000
- w1_run: run, 1!000000000000000
+ w1_bd: bd, 1!000001100000
+ w1_nb: nb, 1!00000000000000000000000000000000
+ w1_lu: lu, 1!00000001000000000000000000000000
+ w1_run: run, 1!100000000000001
 
 Index w2
- w2_ci: ci, 1!10
- w2_bd: bd, 1!111111111111
- w2_in: in, 1!00010101010101010101010101010101
- w2_pr: pr, 1!00000000000000000000000000000000
+ w2_ci: ci, 1!11
+ w2_bd: bd, 1!100001010000
+ w2_in: in, 1!00000000000000000000000000000000
+ w2_pr: pr, 1!00000000000010010001000010000000
  w2_run: run, 1!000000000000000
 
 Index w3
  w3_ci: ci, 1!10
- w3_bd: bd, 1!111111111111
- w3_pr: pr, 1!00010101010101010101010101010101
- w3_in: in, 1!00000000000000000000000000000000
+ w3_bd: bd, 1!111110010000
+ w3_pr: pr, 1!00000000000001000100101110000000
+ w3_in: in, 1!00000000000010000001000000000000
  w3_lu: lu, 1!00000000000000000000000000000000
 
 Index w4
  w4_ci: ci, 1!10
- w4_bd: bd, 1!000000000000
- w4_nb: nb, 1!00010101010101010101010101010101
- w4_in: in, 1!00010101010101010101010101010101
- w4_pr: pr, 1!00010101010101010101010101010101
+ w4_bd: bd, 1!110000000100
+ w4_nb: nb, 1!00001000010010000000000000000000
+ w4_in: in, 1!10000000001010000000010000000000
+ w4_pr: pr, 1!00000000010000000000010100000000
 
 Index w5
  w5_ci: ci, 1!10
- w5_lu: lu, 1!00010101010101010101010101010101
- w5_nb: nb, 1!00010101010101010101010101010101
- w5_bd: bd, 1!010101010101
- w5_run: run, 1!000000000000000
+ w5_lu: lu, 1!00010000100001000100100000100000
+ w5_nb: nb, 1!01010000000000000000000000000000
+ w5_bd: bd, 1!000000000000
+ w5_run: run, 1!000000001000001
 
 #  Is it as predicted?
 Index z0
@@ -65,206 +65,206 @@ Index z0
  z0_k: k, &111111
  z0_r: r, 1!111
  z0_run: run, 1!000000000000000
- z0_dq: dq, 1!000000000000
+ z0_dq: dq, 1!000100000000
 
 Index z1
  z1_ci: ci, 1!10
- z1_dq: dq, 1!110101010101
- z1_s: s, 1!010101010101010101010101010101
+ z1_dq: dq, 1!001101010101
+ z1_s: s, 1!100000000001010100010100000000
  z1_run: run, 1!000000000000000
- z1_in: in, 1!00000000000000000000000000000000
+ z1_in: in, 1!00010000000000000000000000000000
  z1_r: r, 1!000
 
 Index z2
- z2_ci: ci, 1!10
- z2_nb: nb, 1!00010101010101010101010101010101
- z2_in: in, 1!00010101010101010101010101010101
- z2_r: r, 1!100
- z2_dq: dq, 1!000000000000
+ z2_ci: ci, 1!00
+ z2_nb: nb, 1!00000000000000000000000000000000
+ z2_in: in, 1!00000000001000100000000000000000
+ z2_r: r, 1!110
+ z2_dq: dq, 1!001001101000
  z2_run: run, 1!000000000000000
 
 Index z3
- z3_ci: ci, 1!10
- z3_pr: pr, 1!00010101010101010101010101010101
- z3_nb: nb, 1!00010101010101010101010101010101
- z3_bd: bd, 1!111111111111
- z3_dq: dq, 1!000000000000
+ z3_ci: ci, 1!00
+ z3_pr: pr, 1!00000000000101010010000010000000
+ z3_nb: nb, 1!00000000000000000000000000000000
+ z3_bd: bd, 1!100000100100
+ z3_dq: dq, 1!000000011010
  z3_lu: lu, 1!00000000000000000000000000000000
- z3_r: r, 1!000
+ z3_r: r, 1!101
 
 Index za
- za_ci: ci, 1!10
- za_bd: bd, 1!111111111111
+ za_ci: ci, 1!00
+ za_bd: bd, 1!110000100000
  za_run: run, 1!000000000000000
- za_lu: lu, 1!00000000000000000000000000000000
+ za_lu: lu, 1!00000000000000000000000000010000
 
 Index zb
- zb_s: s, 1!010101010101010101010101010101
- zb_dq: dq, 1!110101010101
+ zb_s: s, 1!000100000000000001000000000000
+ zb_dq: dq, 1!000000000101
  zb_ci: ci, 1!00
- zb_r: r, 1!000
+ zb_r: r, 1!110
 
 #  To which side is it?
 Index s0
- s0_sg: sg, 1!11
- s0_ci: ci, 1!10
+ s0_sg: sg, 1!01
+ s0_ci: ci, 1!11
  s0_k: k, &111111
  s0_x3: x3, 1!000000000000000000000000000000
 
 Index s1
- s1_sg: sg, 1!11
- s1_x3: x3, 1!010101010101010101010101010101
- s1_s: s, 1!010101010101010101010101010101
- s1_r: r, 1!000
+ s1_sg: sg, 1!01
+ s1_x3: x3, 1!000000000000000000000000000000
+ s1_s: s, 1!000000000000000000000000000000
+ s1_r: r, 1!010
 
 Index s2
  s2_sg: sg, 1!11
  s2_ci: ci, 1!10
- s2_bd: bd, 1!111111111111
- s2_r: r, 1!000
+ s2_bd: bd, 1!100100011000
+ s2_r: r, 1!011
  s2_x3: x3, 1!000000000000000000000000000000
  s2_k: k, &000000
 
 Index s3
  s3_sg: sg, 1!11
- s3_nb: nb, 1!00010101010101010101010101010101
- s3_pr: pr, 1!00000000000000000000000000000000
+ s3_nb: nb, 1!00000000000000000000000000000000
+ s3_pr: pr, 1!00000000000010010100010100000000
  s3_x3: x3, 1!000000000000000000000000000000
- s3_r: r, 1!000
+ s3_r: r, 1!001
 
 Index sa
  sa_ci: ci, 1!10
- sa_sg: sg, 1!11
- sa_bd: bd, 1!000000000000
- sa_r: r, 1!000
+ sa_sg: sg, 1!00
+ sa_bd: bd, 1!100001000100
+ sa_r: r, 1!011
 
 Index sb
- sb_x3: x3, 1!010101010101010101010101010101
- sb_s: s, 1!010101010101010101010101010101
- sb_sg: sg, 1!00
+ sb_x3: x3, 1!000000000000000000000000000000
+ sb_s: s, 1!000000000000000100000001000000
+ sb_sg: sg, 1!10
 
 #  Is it still further?
 Index f0
- f0_z: z, 1!111111111111111
- f0_ci: ci, 1!10
+ f0_z: z, 1!010100000010000
+ f0_ci: ci, 1!00
  f0_k: k, &111111
  f0_up: up, 1!0
- f0_r: r, 1!000
+ f0_r: r, 1!100
  f0_sg: sg, 1!00
 
 Index f1
- f1_z: z, 1!111111111111111
- f1_nb: nb, 1!00010101010101010101010101010101
- f1_in: in, 1!00010101010101010101010101010101
+ f1_z: z, 1!001000000000000
+ f1_nb: nb, 1!00000000100000010000000000000000
+ f1_in: in, 1!00000000000000000000000000000000
  f1_run: run, 1!000000000000000
- f1_r: r, 1!000
+ f1_r: r, 1!010
  f1_sg: sg, 1!00
  f1_up: up, 1!0
 
 Index f2
- f2_z: z, 1!111111111111111
- f2_pr: pr, 1!00010101010101010101010101010101
- f2_ci: ci, 1!10
- f2_s: s, 1!000000000000000000000000000000
+ f2_z: z, 1!000000000000000
+ f2_pr: pr, 1!00000000000000000010100000000000
+ f2_ci: ci, 1!00
+ f2_s: s, 1!000000000000000100000000000000
  f2_r: r, 1!000
  f2_sg: sg, 1!00
  f2_up: up, 1!0
 
 Index f3
- f3_z: z, 1!111111111111111
+ f3_z: z, 1!111010100001000
  f3_sg: sg, 1!11
  f3_up: up, 1!1
  f3_s: s, 1!000000000000000000000000000000
- f3_bd: bd, 1!000000000000
- f3_r: r, 1!000
+ f3_bd: bd, 1!100010010100
+ f3_r: r, 1!011
 
 Index fa
- fa_z: z, 1!111111111111111
+ fa_z: z, 1!100000000110101
  fa_ci: ci, 1!10
- fa_bd: bd, 1!000000000000
- fa_r: r, 1!000
+ fa_bd: bd, 1!100000001000
+ fa_r: r, 1!001
 
 Index fb
- fb_z: z, 1!111111111111111
- fb_nb: nb, 1!00010101010101010101010101010101
+ fb_z: z, 1!110001100000010
+ fb_nb: nb, 1!00000000000000001000000100000000
  fb_sg: sg, 1!00
  fb_up: up, 1!0
 
 #  Numbers
-Number lz, 1, 0!0001111000   # how many times a probability is seen before it stops to settle: as predicted?
-Number ls, 1, 0!0001111000   # to which side
-Number lf, 1, 0!0000111100   # further
-Number cn, 1, 0!001000   # and how many before it counts in full
-Number ra, 1, 0!001111101000   # what the weights change by: rb+ra*rd/(n+rd) the n-th time
-Number rb, 1, 0!0000111100
-Number rd, 1, 0!00010000
-Number wa, 2, 0!01010101010101   # the weights to start with: of the widths,
-Number wc, 64, 0!00000000   # and of the probabilities
-Number wg, 1, 0!0101110001   # widths: how far they go, against what is known already (up to wm) and wp
-Number wp, 1, 0!01011101111
-Number wm, 1, 0!00111100
+Number lz, 1, 0!0011001001   # how many times a probability is seen before it stops to settle: as predicted?
+Number ls, 1, 0!0000000110   # to which side
+Number lf, 1, 0!0000010100   # further
+Number cn, 1, 0!000001   # and how many before it counts in full
+Number ra, 1, 0!001001101000   # what the weights change by: rb+ra*rd/(n+rd) the n-th time
+Number rb, 1, 0!0001000100
+Number rd, 1, 0!00100000
+Number wa, 2, 0!01011010101001   # the weights to start with: of the widths,
+Number wc, 64, 0!01010100   # and of the probabilities
+Number wg, 1, 0!0101000101   # widths: how far they go, against what is known already (up to wm) and wp
+Number wp, 1, 0!01110101001
+Number wm, 1, 0!11000011
 Number e0, 1, 0!001100   # what a width is expected to be: more for a DC, 1/12 octaves; by nb, in and pr, /16;
-Number e1, 1, 0!010000
-Number e2, 1, 0!010000
-Number e3, 1, 0!010000
-Number e4, 1, 0!01000   # by all three
+Number e1, 1, 0!010001
+Number e2, 1, 0!010101
+Number e3, 1, 0!010001
+Number e4, 1, 0!01100   # by all three
 Number e5, 1, 0!01000
-Number e6, 1, 0!00011
-Number e7, 1, 0!001110   # and the last
+Number e6, 1, 0!01111
+Number e7, 1, 0!010000   # and the last
 Number no, 1, 0!010   # nb: how much what is before it in the block counts
-Number id, 1, 0!010   # in: 1/2^this is forgotten
-Number ei, 250, 0!100000000   # all of a block is as predicted: how likely it is at first,
-Number er, 250, 0!011101000   # to be a rule,
-Number el, 1, 0!1111101000   # and how long that settles
-Number fa, 1, 0!0001000000   # fitted predictions: what holds the prediction where it is, and the others at 0
-Number fb, 8, 0!0001111101
-Number fe, 1, 0!00100   # and what they have to be better than
-Number fn, 1, 0!01110   # 2^this samples are remembered
+Number id, 1, 0!100   # in: 1/2^this is forgotten
+Number ei, 250, 0!100000001   # all of a block is as predicted: how likely it is at first,
+Number er, 250, 0!100100010   # to be a rule,
+Number el, 1, 0!0000011100   # and how long that settles
+Number fa, 1, 0!0001000010   # fitted predictions: what holds the prediction where it is, and the others at 0
+Number fb, 8, 0!1111111110
+Number fe, 1, 0!00000   # and what they have to be better than
+Number fn, 1, 0!00100   # 2^this samples are remembered
 Number u0, 1, -32!0010111   # what width is expected by nb, of 1/12 octaves: at 1, 2, 4, 8..
 Number u1, 1, -32!0011010
-Number u2, 1, -32!0011111
-Number u3, 1, -32!0100011
-Number u4, 1, -32!0100110
+Number u2, 1, -32!0011011
+Number u3, 1, -32!0100000
+Number u4, 1, -32!0100101
 Number u5, 1, -32!0101100
-Number u6, 1, -32!0110011
+Number u6, 1, -32!0110110
 Number u7, 1, -32!0111010
-Number u8, 1, -32!1000010
-Number u9, 1, -32!1001011
-Number ua, 1, -32!1010000
-Number ub, 1, -32!1010110
-Number uc, 1, -32!1011100
-Number ud, 1, -32!1100010
+Number u8, 1, -32!1000101
+Number u9, 1, -32!1010011
+Number ua, 1, -32!1011100
+Number ub, 1, -32!1001101
+Number uc, 1, -32!1101000
+Number ud, 1, -32!1111111
 Number ue, 1, -32!1101000
 Number uf, 1, -32!1101110
-Number v0, 1, -32!0010100   # by in
-Number v1, 1, -32!0011001
-Number v2, 1, -32!0011110
-Number v3, 1, -32!0100010
-Number v4, 1, -32!0100111
-Number v5, 1, -32!0101100
-Number v6, 1, -32!0110011
-Number v7, 1, -32!0111001
-Number v8, 1, -32!0111111
-Number v9, 1, -32!1000101
-Number va, 1, -32!1001011
-Number vb, 1, -32!1010001
-Number vc, 1, -32!1010111
-Number vd, 1, -32!1011101
+Number v0, 1, -32!0011010   # by in
+Number v1, 1, -32!0011000
+Number v2, 1, -32!0011011
+Number v3, 1, -32!0011110
+Number v4, 1, -32!0100101
+Number v5, 1, -32!0101011
+Number v6, 1, -32!0110001
+Number v7, 1, -32!0111101
+Number v8, 1, -32!1000110
+Number v9, 1, -32!1001001
+Number va, 1, -32!1100100
+Number vb, 1, -32!1011011
+Number vc, 1, -32!1011000
+Number vd, 1, -32!1100000
 Number ve, 1, -32!1100011
 Number vf, 1, -32!1101001
-Number y0, 1, -32!0011010   # by pr
-Number y1, 1, -32!0011010
-Number y2, 1, -32!0011001
-Number y3, 1, -32!0011001
-Number y4, 1, -32!0011010
-Number y5, 1, -32!0011101
-Number y6, 1, -32!0100000
-Number y7, 1, -32!0100100
-Number y8, 1, -32!0101001
+Number y0, 1, -32!0000101   # by pr
+Number y1, 1, -32!0000001
+Number y2, 1, -32!0000101
+Number y3, 1, -32!0000111
+Number y4, 1, -32!0010011
+Number y5, 1, -32!0010111
+Number y6, 1, -32!0011101
+Number y7, 1, -32!0100001
+Number y8, 1, -32!0101100
 Number y9, 1, -32!0110000
-Number ya, 1, -32!0111000
-Number yb, 1, -32!1000000
-Number yc, 1, -32!1001000
+Number ya, 1, -32!0111001
+Number yb, 1, -32!0111111
+Number yc, 1, -32!0111101
 Number yd, 1, -32!1010000
 Number ye, 1, -32!1011000
 Number yf, 1, -32!1100000

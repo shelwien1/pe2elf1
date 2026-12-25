@@ -31,123 +31,123 @@ Const 0
 #  Widths of the distributions; and for the DC
 Index w0
  w0_ci: ci, 1!10
- w0_bd: bd, 1!111111111111
- w0_ba: ba, 1!010101010101010101010101010101
- w0_bg: bg, 1!010101010101010101010101010101
- w0_bp: bp, 1!000000000000000000000000000000
- w0_some: some, 1!000000000000000
+ w0_bd: bd, 1!011111001110
+ w0_ba: ba, 1!000000000000000000000000001000
+ w0_bg: bg, 1!000000000000000000000000000000
+ w0_bp: bp, 1!000000010010000000101000000000
+ w0_some: some, 1!000000000000100
 
 Index w1
  w1_ci: ci, 1!10
- w1_bd: bd, 1!111111111111
- w1_ba: ba, 1!010101010101010101010101010101
- w1_bo: bo, 1!010101010101010101010101010101
+ w1_bd: bd, 1!000000000010
+ w1_ba: ba, 1!000000000000100011010001000000
+ w1_bo: bo, 1!000000001011000010000000000000
  w1_bg: bg, 1!000000000000000000000000000000
- w1_run: run, 1!00000000000000000000000
+ w1_run: run, 1!00000010100001000000000
 
 Index w2
- w2_ci: ci, 1!10
- w2_bd: bd, 1!111111111111
- w2_ba: ba, 1!010101010101010101010101010101
- w2_bg: bg, 1!010101010101010101010101010101
+ w2_ci: ci, 1!00
+ w2_bd: bd, 1!011111000110
+ w2_ba: ba, 1!000000000001010100000001010000
+ w2_bg: bg, 1!000000100010001101010110000000
  w2_nr: nr, 1!000000000000000000000000
  w2_some: some, 1!000000000000000
 
 Index v0
  v0_ci: ci, 1!10
- v0_sp: sp, 1!1111111111111111111111111111111
- v0_bg: bg, 1!010101010101010101010101010101
+ v0_sp: sp, 1!0000000000000000000000000000000
+ v0_bg: bg, 1!000000000000000000000000000000
 
 Index v1
  v1_ci: ci, 1!10
- v1_ba: ba, 1!000000000000000000000000000000
- v1_sp: sp, 1!0000000000000000000000000000000
+ v1_ba: ba, 1!000000000000001000000000000000
+ v1_sp: sp, 1!0000001001000000000000000000000
 
 Index v2
  v2_ci: ci, 1!10
- v2_ba: ba, 1!010101010101010101010101010101
- v2_bg: bg, 1!010101010101010101010101010101
+ v2_ba: ba, 1!000000000000000000000000000000
+ v2_bg: bg, 1!000000000000000000000100000000
 
 #  What is the same for all decisions of an AC coefficient.  4n and 5n are for a component
 #  that has none to go by, 4y with one, 4z with two, 5y with either
 Index a1
- a1_ci: ci, 1!10
+ a1_ci: ci, 1!00
  a1_k: k, &111111
- a1_some: some, 1!111111100000000
- a1_bg: bg, 1!010101010101010101010101010101
+ a1_some: some, 1!111110010000010
+ a1_bg: bg, 1!000000000000000000000000000000
  a1_ba: ba, 1!000000000000000000000000000000
- a1_run: run, 1!00000000000000000000000
+ a1_run: run, 1!10000000000000000000000
 
 Index a4y
- a4y_ci: ci, 1!10
- a4y_k: k, &111111
- a4y_sy: sy, 1!000000001111111111111100000000
- a4y_some: some, 1!111111100000000
- a4y_bo: bo, 1!000000000000000000000000000000
+ a4y_ci: ci, 1!00
+ a4y_k: k, &000000
+ a4y_sy: sy, 1!000000000000011110000100100000
+ a4y_some: some, 1!000000000000000
+ a4y_bo: bo, 1!000000001000100100000000000000
 
 Index a4z
  a4z_k: k, &111111
- a4z_sy: sy, 1!000000001111111111111100000000
+ a4z_sy: sy, 1!000000001000111111100000000000
  a4z_sc: sc, 1!000000000000111111000000000000
- a4z_some: some, 1!000000000000000
+ a4z_some: some, 1!010000000000000
 
 Index a4n
- a4n_ci: ci, 1!10
+ a4n_ci: ci, 1!00
  a4n_k: k, &111111
- a4n_bg: bg, 1!1111111111111111111111111111111
- a4n_ba: ba, 1!000000000000000000000000000000
- a4n_n1: n1, 1!0000000
- a4n_n8: n8, 1!0000000
+ a4n_bg: bg, 1!0000000000000000001000000000000
+ a4n_ba: ba, 1!000000000000000000000000010000
+ a4n_n1: n1, 1!0100001
+ a4n_n8: n8, 1!0000010
 
 Index a5y
  a5y_ci: ci, 1!00
- a5y_k: k, &111111
- a5y_sb: sb, 1!000000001111111111111100000000
- a5y_sy: sy, 1!000000000000111111000000000000
+ a5y_k: k, &000000
+ a5y_sb: sb, 1!000000010010010001101000000000
+ a5y_sy: sy, 1!000000000001011011000010000000
  a5y_some: some, 1!000000000000000
 
 Index a5n
- a5n_ci: ci, 1!10
- a5n_k: k, &111111
- a5n_n1: n1, 1!1110000
+ a5n_ci: ci, 1!00
+ a5n_k: k, &000000
+ a5n_n1: n1, 1!1010001
  a5n_n8: n8, 1!1110000
- a5n_n9: n9, 1!1110000
- a5n_nl: nl, 1!0000000
+ a5n_n9: n9, 1!1010000
+ a5n_nl: nl, 1!1010000
  a5n_nu: nu, 1!0000000
 
 Index a6
- a6_ci: ci, 1!10
- a6_n: n, &111111
- a6_run: run, 1!11111111111111100000000
- a6_nr: nr, 1!111101001000001000000000
- a6_ba: ba, 1!000000000000000000000000000000
+ a6_ci: ci, 1!00
+ a6_n: n, &000000
+ a6_run: run, 1!11000110011000100000000
+ a6_nr: nr, 1!110000000100000000000000
+ a6_ba: ba, 1!000000000000001000000000000000
 
 Index a7
  a7_ci: ci, 1!10
- a7_k: k, &111111
- a7_nr: nr, 1!111101001000001000000000
+ a7_k: k, &101111
+ a7_nr: nr, 1!010000010000001000000000
  a7_nl: nl, 1!1110000
- a7_nu: nu, 1!1110000
- a7_some: some, 1!000000000000000
+ a7_nu: nu, 1!0100000
+ a7_some: some, 1!000001000000000
 
 #  The same for a DC
 Index d4
- d4_ci: ci, 1!10
- d4_e0: e0, 1!11111111111111
- d4_e1: e1, 1!11111111111111
- d4_sp: sp, 1!0101010101010100000000000000000
+ d4_ci: ci, 1!00
+ d4_e0: e0, 1!10001011000011
+ d4_e1: e1, 1!00000101010000
+ d4_sp: sp, 1!0000000000000100000000100000000
 
 Index d5
- d5_ci: ci, 1!10
- d5_e2: e2, 1!11111111111111
- d5_e3: e3, 1!11111111111111
- d5_m: m, 1!1111111
+ d5_ci: ci, 1!00
+ d5_e2: e2, 1!01000011100100
+ d5_e3: e3, 1!00000000000000
+ d5_m: m, 1!0011000
 
 Index d6
  d6_ci: ci, 1!10
- d6_m: m, 1!1111111
- d6_sp: sp, 1!1111111111111111111111111111111
- d6_bg: bg, 1!000000000000000000000000000000
+ d6_m: m, 1!0000000
+ d6_sp: sp, 1!0000000000000101000000100000000
+ d6_bg: bg, 1!000000000000100000000000000000
 
 Index d7
  d7_ci: ci, 1!10
@@ -155,66 +155,66 @@ Index d7
  d7_t1: t1, 1!11
  d7_t2: t2, 1!11
  d7_t3: t3, 1!11
- d7_ba: ba, 1!010101010101010101010101010101
+ d7_ba: ba, 1!000000000000000010000000000000
 
 #  Is it as predicted?  z1 is for the DC only; za-zc are the mixer's weights, zd
 #  those of its second layer, ze what is made of its result
 Index z0
- z0_ci: ci, 1!10
- z0_k: k, &111111
- z0_xx: xx, 1!11111111111111111111111
- z0_dq: dq, 1!000000000000
- z0_r: r, 1!000
+ z0_ci: ci, 1!00
+ z0_k: k, &000000
+ z0_xx: xx, 1!10000000101011100000100
+ z0_dq: dq, 1!010000001010
+ z0_r: r, 1!110
 
 Index z1
- z1_ci: ci, 1!10
- z1_dq: dq, 1!110101010101
- z1_sure: sure, 1!111111111111111
+ z1_ci: ci, 1!00
+ z1_dq: dq, 1!000000000000
+ z1_sure: sure, 1!000000000000000
  z1_r: r, 1!000
 
 Index z2
- z2_ci: ci, 1!10
- z2_ba: ba, 1!010101010101010101010101010101
- z2_bg: bg, 1!010101010101010101010101010101
- z2_r: r, 1!100
+ z2_ci: ci, 1!01
+ z2_ba: ba, 1!000000000000000000000000000000
+ z2_bg: bg, 1!000000000100110010001000100000
+ z2_r: r, 1!110
  z2_xx: xx, 1!00000000000000000000000
 
 Index z3
  z3_ci: ci, 1!10
- z3_bp: bp, 1!010101010101010101010101010101
- z3_ba: ba, 1!010101010101010101010101010101
- z3_bd: bd, 1!111111111111
+ z3_bp: bp, 1!000000010001111011010000100000
+ z3_ba: ba, 1!000000000000000000000000000000
+ z3_bd: bd, 1!101101011100
  z3_sure: sure, 1!000000000000000
- z3_r: r, 1!000
+ z3_r: r, 1!111
 
 Index za
  za_ci: ci, 1!10
- za_bd: bd, 1!111111111111
- za_ba: ba, 1!000000000000000000000000000000
- za_r: r, 1!000
+ za_bd: bd, 1!110000100000
+ za_ba: ba, 1!000000000000001000000000000000
+ za_r: r, 1!100
 
 Index zb
- zb_sure: sure, 1!111111111111111
- zb_dq: dq, 1!110101010101
+ zb_sure: sure, 1!000000000000000
+ zb_dq: dq, 1!000000010100
  zb_ci: ci, 1!00
- zb_r: r, 1!000
+ zb_r: r, 1!101
 
 Index zc
  zc_ci: ci, 1!10
  zc_k: k, &111111
- zc_bg: bg, 1!000000000000000000000000000000
+ zc_bg: bg, 1!000000000001000000000100000000
 
 Index zd
  zd_ci: ci, 1!10
  zd_k: k, 1!1
- zd_sure: sure, 1!000000000000000
- zd_bd: bd, 1!000000000000
- zd_r: r, 1!000
+ zd_sure: sure, 1!011000100000010
+ zd_bd: bd, 1!000001000000
+ zd_r: r, 1!111
 
 Index ze
- ze_ci: ci, 1!10
- ze_bd: bd, 1!111111111111
- ze_dq: dq, 1!110101010101
+ ze_ci: ci, 1!11
+ ze_bd: bd, 1!111110011110
+ ze_dq: dq, 1!100101010101
  ze_ba: ba, 1!000000000000000000000000000000
  ze_r: r, 1!000
 
@@ -222,57 +222,57 @@ Index ze
 Index s0
  s0_ci: ci, 1!10
  s0_k: k, &111111
- s0_xx: xx, 1!11111111111111111111111
+ s0_xx: xx, 1!01111010111111101101100
  s0_sg: sg, 1!00
  s0_r: r, 1!000
 
 Index s1
- s1_x3: x3, 1!010101010101010101010101010101
- s1_sure: sure, 1!111111111111111
+ s1_x3: x3, 1!000000000000000000000000000000
+ s1_sure: sure, 1!000000000000000
  s1_ci: ci, 1!00
- s1_r: r, 1!000
+ s1_r: r, 1!010
  s1_sg: sg, 1!00
 
 Index s2
- s2_ci: ci, 1!10
- s2_bd: bd, 1!111111111111
+ s2_ci: ci, 1!00
+ s2_bd: bd, 1!101000111110
  s2_sg: sg, 1!11
  s2_xx: xx, 1!00000000000000000000000
  s2_r: r, 1!000
 
 Index s3
- s3_ba: ba, 1!010101010101010101010101010101
- s3_xx: xx, 1!11111111111111111111111
- s3_x3: x3, 1!000000000000000000000000000000
+ s3_ba: ba, 1!000000000000000000010000000000
+ s3_xx: xx, 1!01000010000100000011000
+ s3_x3: x3, 1!000000000000001000000000000000
  s3_r: r, 1!000
  s3_sg: sg, 1!00
 
 Index sa
  sa_ci: ci, 1!10
  sa_sg: sg, 1!11
- sa_bd: bd, 1!000000000000
+ sa_bd: bd, 1!100100001000
  sa_r: r, 1!000
 
 Index sb
- sb_x3: x3, 1!010101010101010101010101010101
- sb_sure: sure, 1!111111111111111
+ sb_x3: x3, 1!000000000000000000000000000000
+ sb_sure: sure, 1!000100000000000
 
 Index sc
- sc_xx: xx, 1!11111111111111111111111
- sc_ba: ba, 1!000000000000000000000000000000
- sc_r: r, 1!000
+ sc_xx: xx, 1!00000000000000000000000
+ sc_ba: ba, 1!000000000000100000000000000000
+ sc_r: r, 1!110
 
 Index sd
- sd_sg: sg, 1!11
+ sd_sg: sg, 1!00
  sd_ci: ci, 1!00
- sd_bd: bd, 1!000000000000
- sd_r: r, 1!000
+ sd_bd: bd, 1!100100000000
+ sd_r: r, 1!001
 
 Index se
- se_ci: ci, 1!10
- se_sg: sg, 1!11
- se_sure: sure, 1!111111111111111
- se_r: r, 1!000
+ se_ci: ci, 1!01
+ se_sg: sg, 1!01
+ se_sure: sure, 1!000001000000000
+ se_r: r, 1!010
 
 #  Is it still further?  f4-f7 are used from the third step on
 Index f0
@@ -284,33 +284,33 @@ Index f0
  f0_up: up, 1!0
 
 Index f1
- f1_z: z, 1!111111111111111
- f1_ba: ba, 1!010101010101010101010101010101
- f1_bg: bg, 1!010101010101010101010101010101
+ f1_z: z, 1!001010110000000
+ f1_ba: ba, 1!000000001000000000100100010100
+ f1_bg: bg, 1!000000000100000001010011000000
  f1_r: r, 1!000
- f1_sg: sg, 1!00
+ f1_sg: sg, 1!10
  f1_up: up, 1!0
 
 Index f2
- f2_z: z, 1!111111111111111
- f2_bp: bp, 1!010101010101010101010101010101
- f2_ci: ci, 1!10
- f2_xu: xu, 1!11111111111111111111111
+ f2_z: z, 1!001110100000000
+ f2_bp: bp, 1!000001001100000011010100000000
+ f2_ci: ci, 1!00
+ f2_xu: xu, 1!10000000000001001010011
  f2_r: r, 1!000
  f2_sg: sg, 1!00
  f2_up: up, 1!0
 
 Index f3
- f3_z: z, 1!111111111111111
- f3_ci: ci, 1!10
- f3_ba: ba, 1!010101010101010101010101010101
- f3_bo: bo, 1!010101010101010101010101010101
+ f3_z: z, 1!000000100000000
+ f3_ci: ci, 1!00
+ f3_ba: ba, 1!000000000000000000000000010100
+ f3_bo: bo, 1!000000000000000000000000000000
  f3_r: r, 1!000
  f3_sg: sg, 1!00
  f3_up: up, 1!0
 
 Index f4
- f4_z: z, 1!111111111111111
+ f4_z: z, 1!000000000000000
  f4_ci: ci, 1!00
  f4_k: k, &000000
  f4_sg: sg, 1!00
@@ -318,55 +318,55 @@ Index f4
  f4_r: r, 1!000
 
 Index f5
- f5_z: z, 1!111111111111111
+ f5_z: z, 1!000000001000000
  f5_ci: ci, 1!00
  f5_bd: bd, 1!000000000000
- f5_sure: sure, 1!000000000000000
+ f5_sure: sure, 1!000000000000100
  f5_r: r, 1!000
  f5_sg: sg, 1!00
  f5_up: up, 1!0
 
 Index f6
- f6_z: z, 1!111111111111111
+ f6_z: z, 1!000000000000000
  f6_ci: ci, 1!00
- f6_bg: bg, 1!000000000000000000000000000000
+ f6_bg: bg, 1!000000000000000000000100000000
  f6_ba: ba, 1!000000000000000000000000000000
  f6_r: r, 1!000
 
 Index f7
- f7_z: z, 1!111111111111111
+ f7_z: z, 1!001000000010000
  f7_ci: ci, 1!00
- f7_xu: xu, 1!00000000000000000000000
+ f7_xu: xu, 1!00000000000001000000000
  f7_bp: bp, 1!000000000000000000000000000000
 
 Index fa
- fa_z: z, 1!111111111111111
+ fa_z: z, 1!101000000000000
  fa_ci: ci, 1!10
- fa_bd: bd, 1!000000000000
- fa_r: r, 1!000
+ fa_bd: bd, 1!010000000000
+ fa_r: r, 1!010
 
 Index fb
- fb_z: z, 1!111111111111111
- fb_ba: ba, 1!010101010101010101010101010101
+ fb_z: z, 1!000000000000100
+ fb_ba: ba, 1!000000000000010000000010100001
  fb_sg: sg, 1!00
  fb_up: up, 1!0
 
 Index fc
- fc_z: z, 1!111111111111111
- fc_xu: xu, 1!11111111111111111111111
- fc_r: r, 1!000
+ fc_z: z, 1!010010000011100
+ fc_xu: xu, 1!00000010001110001000010
+ fc_r: r, 1!001
 
 Index fd
- fd_z: z, 1!111111111111111
- fd_ci: ci, 1!10
- fd_bd: bd, 1!000000000000
- fd_r: r, 1!000
+ fd_z: z, 1!100000000000000
+ fd_ci: ci, 1!00
+ fd_bd: bd, 1!100010010000
+ fd_r: r, 1!011
 
 Index fe
- fe_z: z, 1!111111111111111
- fe_ci: ci, 1!10
+ fe_z: z, 1!100100000000000
+ fe_ci: ci, 1!00
  fe_bd: bd, 1!000000000000
- fe_r: r, 1!000
+ fe_r: r, 1!010
 
 #  Where between the last and this step?
 Index m0
@@ -376,104 +376,104 @@ Index m0
  m0_k: k, &111111
 
 Index m1
- m1_a: a, 1!1111111
- m1_lo: lo, 1!1111111
- m1_ba: ba, 1!010101010101010101010101010101
+ m1_a: a, 1!0000000
+ m1_lo: lo, 1!0000000
+ m1_ba: ba, 1!000000000000000000000000000000
 
 Index m2
- m2_a: a, 1!1111111
- m2_lo: lo, 1!1111111
- m2_xu: xu, 1!11111111111111111111111
+ m2_a: a, 1!0000000
+ m2_lo: lo, 1!0000000
+ m2_xu: xu, 1!00000000000000000000000
 
 Index m3
- m3_a: a, 1!1111111
- m3_lo: lo, 1!1111111
- m3_bg: bg, 1!010101010101010101010101010101
+ m3_a: a, 1!0000000
+ m3_lo: lo, 1!0000000
+ m3_bg: bg, 1!000000000000000000000000000000
 
 Index m4
- m4_a: a, 1!1111111
- m4_lo: lo, 1!1111111
+ m4_a: a, 1!0000000
+ m4_lo: lo, 1!0000000
  m4_ci: ci, 1!00
 
 Index m5
- m5_a: a, 1!1111111
- m5_lo: lo, 1!1111111
+ m5_a: a, 1!0000000
+ m5_lo: lo, 1!0000000
  m5_bd: bd, 1!000000000000
 
 Index m6
- m6_a: a, 1!1111111
- m6_lo: lo, 1!1111111
+ m6_a: a, 1!0000000
+ m6_lo: lo, 1!0000000
  m6_bo: bo, 1!000000000000000000000000000000
 
 Index m7
- m7_a: a, 1!1111111
- m7_lo: lo, 1!1111111
+ m7_a: a, 1!0000000
+ m7_lo: lo, 1!0000000
  m7_up: up, 1!0
 
 Index ma
- ma_a: a, 1!1111111
- ma_lo: lo, 1!1111111
+ ma_a: a, 1!0000000
+ ma_lo: lo, 1!0000000
 
 Index mb
- mb_a: a, 1!1111111
- mb_ba: ba, 1!010101010101010101010101010101
+ mb_a: a, 1!0000000
+ mb_ba: ba, 1!000000000000000000000000000000
 
 Index mc
- mc_a: a, 1!1111111
+ mc_a: a, 1!0000000
  mc_ci: ci, 1!00
 
 Index md
- md_a: a, 1!1111111
+ md_a: a, 1!0000000
 
 Index me
- me_a: a, 1!1111111
- me_lo: lo, 1!1111111
+ me_a: a, 1!0000000
+ me_lo: lo, 1!0000110
 
 #  Numbers
-Number lz, 1, 0!0000111100   # how many times a probability is seen before it stops to settle: as predicted?
-Number ls, 1, 0!0000111100   # to which side
-Number lf, 1, 0!0000111100   # further
-Number lm, 1, 0!0000111100   # between
-Number cn, 1, 0!001000   # and how many before it counts in full
-Number ra, 4, 0!00010010110   # what the weights change by: rb+ra*rd/(n+rd) the n-th time
-Number rb, 1, 0!000100000
-Number rd, 1, 0!00010000
-Number ta, 1, 0!0000111100   # the same for the second layer
-Number tb, 1, 0!00001000
-Number td, 1, 0!00010000
+Number lz, 1, 0!0001001010   # how many times a probability is seen before it stops to settle: as predicted?
+Number ls, 1, 0!0000001010   # to which side
+Number lf, 1, 0!0000011001   # further
+Number lm, 1, 0!0010110110   # between
+Number cn, 1, 0!000010   # and how many before it counts in full
+Number ra, 4, 0!00010101000   # what the weights change by: rb+ra*rd/(n+rd) the n-th time
+Number rb, 1, 0!001101101
+Number rd, 1, 0!00011001
+Number ta, 1, 0!0010000010   # the same for the second layer
+Number tb, 1, 0!00010101
+Number td, 1, 0!01011110
 Number wg, 1, 0!0101110001   # widths: how far they go, against what is known already (up to wm) and wp/16
 Number wp, 1, 0!000110000
 Number wm, 1, 0!00111100
-Number i0, 100, 0!010011010   # the weights to start with: of the widths
-Number i1, 100, 0!010100100
-Number i2, 100, 0!011010100
-Number j0, 100, 0!00110101   # and of the probabilities
+Number i0, 100, 0!001101100   # the weights to start with: of the widths
+Number i1, 100, 0!001110001
+Number i2, 100, 0!001010101
+Number j0, 100, 0!01001100   # and of the probabilities
 Number j1, 100, 0!00000110
-Number j2, 100, 0!00101000
-Number j3, 100, 0!00010000
+Number j2, 100, 0!00111100
+Number j3, 100, 0!00111000
 Number j4, 100, 0!00010000
-Number j5, 100, 0!00101001
-Number j6, 100, 0!00010101
-Number j7, 100, 0!00010101
+Number j5, 100, 0!10001010
+Number j6, 100, 0!00001111
+Number j7, 100, 0!00011111
 Number ha, 1, 0!1000   # what widths are expected by, /16: how much of bg there is in w0, of bo in w1, of bg in w2 and v2
 Number hb, 1, 0!1000
-Number hc, 1, 0!1000
-Number hd, 1, 0!1000
-Number qa, 1, 0!00100   # the least that ba, bg, bo and bp can be, in quantisers
-Number qg, 1, 0!00010
+Number hc, 1, 0!0100
+Number hd, 1, 0!0101
+Number qa, 1, 0!01000   # the least that ba, bg, bo and bp can be, in quantisers
+Number qg, 1, 0!00100
 Number qo, 1, 0!00100
-Number qp, 1, 0!00010
+Number qp, 1, 0!00000
 Number no, 1, 0!010   # ba: how much what is before it in the block counts
-Number id, 1, 0!010   # bg: 1/2^this is forgotten
+Number id, 1, 0!100   # bg: 1/2^this is forgotten
 Number la, 1, 0!0111   # least squares, for the AC: 1/2^la is forgotten, after 16; how much holds the weights at 0; rounds
-Number lb, 16, 0!00010000
+Number lb, 16, 0!00000100
 Number lc, 1, 0!001
-Number ld, 1, 0!0110   # and the DC
+Number ld, 1, 0!0100   # and the DC
 Number le, 16, 0!00000000
-Number lg, 1, 0!1000
+Number lg, 1, 0!1001
 Number ya, 1, 0!0011   # what this component is of others: how much the blocks next to it count, those at its corners, all others, /256, and it
 Number yb, 1, 0!0001
-Number yc, 1, 0!00001
-Number yd, 1, 0!00110
-Number dl, 1, 0!0100   # the ways to tell a DC: 1/2^dl is new in what each was off by lately; what is added to that
-Number de, 1, 0!00010000
+Number yc, 1, 0!00000
+Number yd, 1, 0!00100
+Number dl, 1, 0!0101   # the ways to tell a DC: 1/2^dl is new in what each was off by lately; what is added to that
+Number de, 1, 0!00010001

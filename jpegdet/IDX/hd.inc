@@ -26,8 +26,8 @@ Table( Prob, %M%WARP, %M%wx_Volume*12 );
 
 // The numbers, within what they can be
 #define N(n,lo,hi) static const int %M%N_##n = tc_clamp( %M%##n, lo, hi );
-N(w0,0,65536) N(w1,0,65536) N(w2,0,65536) N(w3,0,65536) N(w4,0,65536) N(w5,0,65536) N(w6,0,65536) N(ra,0,8000) N(rb,1,1000) N(rd,1,255)
+N(w0,0,65536) N(w1,0,65536) N(w2,0,65536) N(w3,0,65536) N(w4,0,65536) N(w5,0,65536) N(w6,0,65536) N(ra,0,8000) N(rb,1,1000) N(rd,1,1023)
 N(lb,1,N_MAX) N(lm,1,N_MAX) N(cb,1,63) N(pa,1000,60000) N(pb,0,6300) N(pc,0,12700)
-N(s0,0,65536) N(s1,0,65536) N(s2,0,65536) N(s3,0,65536) N(s4,0,65536) N(sa,0,8000) N(sb,1,1000) N(sd,1,255) N(ls,1,N_MAX) N(cs,1,63)
+N(s0,0,65536) N(s1,0,65536) N(s2,0,65536) N(s3,0,65536) N(s4,0,65536) N(sa,0,8000) N(sb,1,1000) N(sd,1,1023) N(ls,1,N_MAX) N(cs,1,63)
 N(ln,1,N_MAX) N(lo,1,N_MAX) N(lw,1,N_MAX)
 #undef N

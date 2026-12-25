@@ -8,7 +8,7 @@
 //   FAMILY  cm1, cm2, hd: only what that one codes counts
 //   LIST    a text file: a weight and the name of a dump (without .cf, .hd, .pm) in each line
 //   PARTS   to do only each PARTS'th of them, from PART on
-//   -b      about how many blocks of each at most
+//   -b      about how many blocks of each at most (0: all); name@N in the list: of this one
 //   -v      what each takes      -p  a decoder too: is what it gets the same?
 
 #define main jpegdiff_main
@@ -136,10 +136,11 @@ int main( int argc, char** argv ) {
   choose_code( 0 ); CRC.init(); const uint fam = !strcmp( argv[1], "cm1" ) ? 1 : !strcmp( argv[1], "cm2" ) ? 2 : 0;
   while( fscanf( f, "%lf %1000s", &w, s )==2 ) {
     if( (k++)%parts!=part ) continue;
+    char* const at = strrchr( s, '@' ); const uint few = at ? uint(atoi(at+1)) : most; if( at ) *at = 0;
     const size_t l = strlen( s ); double t[2] = { 0,0 };
     for( uint i=0; i<(fam ? 1u : 2u); i++ ) {
       strcpy( s+l, fam ? ".cf" : i ? ".pm" : ".hd" ); if( !D.open_( s ) ) { fprintf( stderr, "jdtune: cannot read %s\n", s ); return 2; }
-      if( fam ) { t[0] = coefs( D, fam, 0, f_check, most ); if( fam==2 ) t[0] += coefs( D, 2, 1, f_check, most ); }
+      if( fam ) { t[0] = coefs( D, fam, 0, f_check, few ); if( fam==2 ) t[0] += coefs( D, 2, 1, f_check, few ); }
       else t[i] = i ? params( D ) : header( D );
       munmap( (void*)(D.e-D.n), D.n );
     }

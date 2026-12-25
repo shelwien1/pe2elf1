@@ -11,7 +11,7 @@ of these (0.5) for each 1 in the patterns of an Index: a context has to be worth
 
 Moves, in random order: a bit of a pattern changes; a 1 goes one place to the left
 or right, that is, a threshold moves; a pattern becomes all 0; a Number changes by 1,
-1/16, 1/4 or is doubled or halved.  Each is tried on a quarter of the files after the
+1/16, 1/4 or is doubled or halved.  Each is tried on an eighth of the files after the
 other, and no further once it is clearly worse; JOBS (4) moves at once.  What makes it
 smaller is kept.  A pass is all moves; it stops after one that gains less than 0.02%,
 or after MINUTES.  Tables larger than the limits below are not tried.
@@ -33,8 +33,8 @@ ap.add_argument('-s'); ap.add_argument('-b', default='0'); ap.add_argument('-r',
 O = ap.parse_args()
 random.seed(O.r)
 PREFIX = {'cm1': 'C1_', 'cm2': 'C2_', 'hd': 'HD_'}[O.fam]
-PARTS = 4
-LOSS = 0.7e-5                           # what a move may lose on the parts so far and still be tried on the others
+PARTS = 8
+LOSS = 0.3e-5                           # what a move may lose on the parts so far and still be tried on the others
 VOLUME, MIXER = 1 << 15, 1 << 11        # the most rows of a table, and sets of weights of a mixer
 MIXERS = re.compile(r'_(.[a-e]|bx|sx)$')  # indexes of the latter
 

@@ -145,6 +145,10 @@ perl IDX/import.pl IDX/cm1.idx export.!!! >t && mv t IDX/cm1.idx
 * `tune.py` moves bits and thresholds, and Numbers by steps; `-l` is what a context has
   to gain to be used. `-c` is a list that it only measures: if that does not get
   smaller too, the parameters learn these files and not their kind.
+* A long image is not only more of a short one: what is learnt slowly only matters
+  there, and what is nearly certain costs only there. Dump some whole
+  (`JPEGDIFF_BLOCKS=100000000`), and write `name@N` in the list to code about N blocks
+  of that one, where `-b` limits the others.
 * `opt.pl` is pjpg's optimizer, for the same dumps: only bits, one at a time.
 * Files must reach all that the parameters are about: thumbnails and copies of other
   quality, turned, edited, gray; and what cannot be predicted, for `cm2`.
