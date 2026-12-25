@@ -39,7 +39,7 @@ struct Stats {
   int nseg[2] = {}, nnet = 0;
   size_t bytes[2] = {}, model = 0;
   double search_s = 0, bank_s = 0, train_s = 0, code_s = 0, verify_s = 0, decode_s = 0;
-  double seg_s = 0, sum_s = 0, write_s = 0;      // decoding: the segments in all, the checksums' wait, the output
+  double seg_s = 0, sum_s = 0;                    // decoding: the segments in all, the checksums' and the output's rest
   size_t decoded = 0;            // bytes the bank decoded, and how many of them the device
   size_t dev_decoded = 0;
   long windows = 0, dev_windows = 0;
@@ -341,7 +341,7 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
   tr.Build(mask);
   // 256 lanes, more of 4 KB in large segments, fewer of 2 KB in small ones:
   // a device is fast with many, the models learn faster with few
-  const uint want = O.csize ? O.csize : NChunks(n, std::max(1u, std::max(std::min(256u, n/2048), std::min(1024u, n/4096))));
+  const uint want = O.csize ? O.csize : NChunks(n, std::max(1u, std::max(std::min(256u, n/2048), std::min(uint(BK_MAXLANES), n/4096))));
   uint csize = std::min(n, std::max(want, NChunks(n, BK_MAXLANES)));
   std::vector<std::vector<byte>> lanes(NChunks(n, csize));
   if( !tr.nn ) {                               // one symbol: the header says it all
@@ -560,21 +560,40 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   if( !O.quiet ) fprintf(stderr, "%zu -> %zu bytes (%.4f bpc)", tot, out.b.size(), tot ? out.b.size()*8.0/tot : 0.0);
 }
 
-// the files' checksums while the segments decode: a thread takes each file
-// as far as its runs are done from its start (FNV-1a goes byte by byte, 0.08 s
-// for 100 MB, and the host waits for the device meanwhile)
+// the files' checksums and their writing while the segments decode: a thread
+// takes each file as far as its runs are done from its start, and appends that
+// to the file (FNV-1a goes byte by byte, 0.08 s for 100 MB, and writing 100 MB
+// took 0.23 s on Windows; the host waits for the device meanwhile).  A file is
+// open only while a part of it is written.  Discard: remove what was written
 struct Sums {
   const Files& files;
+  const std::vector<std::string>& paths;
   std::vector<uint> h;
   std::vector<size_t> at;                        // taken up to here
   std::vector<std::vector<std::pair<size_t, size_t>>> got;   // runs done beyond it
+  std::vector<char> made;                        // the file was created
+  std::string err;                               // the thread's first failure
   std::thread th;
-  explicit Sums(const Files& f) : files(f), h(f.size(), 2166136261u), at(f.size(), 0), got(f.size()) {}
+  Sums(const Files& f, const std::vector<std::string>& p) : files(f), paths(p), h(f.size(), 2166136261u), at(f.size(), 0), got(f.size()), made(f.size(), 0) {}
   ~Sums() { if( th.joinable() ) th.join(); }
   void Done(uint f, size_t off, size_t len) { got[f].push_back({off, off+len}); }
+  void Discard() {
+    if( th.joinable() ) th.join();
+    for( size_t f = 0; f<files.size(); f++ ) if( made[f] ) remove(paths[f].c_str());
+  }
+  // appends d[a, b) to file f, created at its start
+  void Put(size_t f, size_t a, size_t b) {
+    if( !err.empty() ) return;
+    FILE* o = fopen(paths[f].c_str(), a ? "ab" : "wb");
+    if( !o ) { err = "cannot create "+paths[f]; return; }
+    made[f] = 1;
+    const bool w = b==a || fwrite(files[f].data()+a, 1, b-a, o)==b-a;
+    if( fclose(o)!=0 || !w ) err = "cannot write "+paths[f];
+  }
   // the next part, in the thread; all: the rest, now
   void Go(bool all) {
     if( th.joinable() ) th.join();
+    if( !err.empty() ) die("%s", err.c_str());
     std::vector<std::pair<size_t, size_t>> part(files.size());
     for( size_t f = 0; f<files.size(); f++ ) {
       auto& g = got[f];
@@ -585,8 +604,16 @@ struct Sums {
       part[f] = {at[f], all ? files[f].size() : e};
       at[f] = part[f].second;
     }
-    auto run = [this, part] { for( size_t f = 0; f<part.size(); f++ ) h[f] = ChecksumAdd(h[f], files[f].data()+part[f].first, part[f].second-part[f].first); };
-    if( all ) run(); else th = std::thread(run);
+    auto run = [this, part] {
+      for( size_t f = 0; f<part.size(); f++ ) {
+        const size_t a = part[f].first, b = part[f].second;
+        if( b==a && (made[f] || b<files[f].size()) ) continue;          // (an empty file is made once)
+        h[f] = ChecksumAdd(h[f], files[f].data()+a, b-a);
+        Put(f, a, b);
+      }
+    };
+    if( all ) { run(); if( !err.empty() ) die("%s", err.c_str()); }
+    else th = std::thread(run);
   }
 };
 
@@ -611,13 +638,25 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     sums[f] = r.u32();
   }
   if( !multi && nf!=1 ) die("%s holds %zu files: use x", inp, nf);
+  // where they go: written while the segments decode, removed if that fails
+  std::vector<std::string> paths(nf);
+  if( multi ) MakeDir(outp);
+  for( size_t f = 0; f<nf; f++ ) {
+    if( !multi ) { paths[f] = outp; continue; }
+    std::string nm = BaseName(names[f].c_str());
+    if( nm.empty() || nm=="." || nm==".." || nm.find(':')!=std::string::npos ) nm = "file"+std::to_string(f);
+    paths[f] = std::string(outp)+"/"+nm;
+  }
+  Sums* cur = 0;
+  g_on_die = [&cur] { if( cur ) cur->Discard(); };
   const size_t ns = size_t(r.var());
   const byte* const segs = r.p;
   qword all = 0;
   for( auto& f : files ) all += f.size();
   g_prog.Step(multi ? "extracting" : "decoding", all, true);
   for( ;; ) {
-    Sums sum(files);
+    Sums sum(files, paths);
+    cur = &sum;
     for( size_t s = 0; s<ns; s++ ) {
       const qword nr = r.var();
       if( nr>size_t(r.e-r.p)/3 ) die("corrupt segment table");
@@ -648,25 +687,17 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     while( bad<nf && sum.h[bad]==sums[bad] ) bad++;
     if( bad==nf ) break;
     if( !g_st.dev_decoded ) die("checksum mismatch in file %zu", bad);
+    sum.Discard();                               // (the next try writes the files again)
+    cur = 0;
     DropDev("the device decoded to a wrong checksum");      // the archive's fault, or the device's?
     g_st = Stats();
     r.p = segs;
     g_prog.Restart();
   }
+  g_on_die = nullptr;
   g_prog.Stop();
-  const double tw = wall();
-  if( multi ) MakeDir(outp);
   size_t tot = 0;
-  for( size_t f = 0; f<nf; f++ ) {
-    tot += files[f].size();
-    if( multi ) {
-      std::string nm = BaseName(names[f].c_str());
-      if( nm.empty() || nm=="." || nm==".." || nm.find(':')!=std::string::npos ) nm = "file"+std::to_string(f);
-      const std::string path = std::string(outp)+"/"+nm;
-      WriteFile(path.c_str(), files[f].data(), files[f].size());
-    } else WriteFile(outp, files[0].data(), files[0].size());
-  }
-  g_st.write_s = wall()-tw;
+  for( auto& f : files ) tot += f.size();
   if( !quiet ) fprintf(stderr, "%zu -> %zu bytes", a.size(), tot);
   const double mbs = g_st.decoded/1e6/std::max(1e-9, g_st.decode_s);
   if( !quiet && g_st.decoded ) fprintf(stderr, " (%.*f MB/s on the %s)", mbs<0.1 ? 3 : 1, mbs,
@@ -706,7 +737,8 @@ static void Usage() {
     "              (default), 1 always, 0 off\n"
     "  -s N        seed          -n  no segmentation of the input\n"
     "  -M N        model size for segmentation, bytes (12000)\n"
-    "  -S N        largest segment (4194304)\n");
+    "  -S N        largest segment (4194304); lanes of 4 KB, up to 2048 (5373952:\n"
+    "              1312, 16 on each of an RTX 3090's 82 SMs)\n");
   exit(1);
 }
 
@@ -723,7 +755,7 @@ static void Report(char cmd, double secs) {
   } else {
     fprintf(stderr, "  decoding %.4fs, %zu B of %zu on the device\n", g_st.decode_s, g_st.dev_decoded, g_st.decoded);
     // the host's own part: a segment's header, model and buffers, its kernels' builds, and its bytes into the files
-    fprintf(stderr, "  besides: segments %.3fs, the checksums' rest %.3fs, the output %.3fs\n", std::max(0.0, g_st.seg_s-g_st.decode_s), g_st.sum_s, g_st.write_s);
+    fprintf(stderr, "  besides: segments %.3fs (with the kernels' builds), the checksums' and the output's rest %.3fs\n", std::max(0.0, g_st.seg_s-g_st.decode_s), g_st.sum_s);
   }
   fprintf(stderr, "  total %.2fs\n", secs);
   if( g_ocl && g_ocl->ok ) g_ocl->Report(stderr);

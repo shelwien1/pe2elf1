@@ -51,9 +51,11 @@ typedef uint64_t qword;
 
 // the progress line (progress.inc): ended before a message that exits
 static void (*g_line_stop)() = 0;
+static std::function<void()> g_on_die;          // before die exits: e.g. remove what a decoding wrote
 
 [[noreturn]] static void die(const char* fmt, ...) {
   if( g_line_stop ) g_line_stop();
+  if( g_on_die ) { const std::function<void()> f = std::move(g_on_die); g_on_die = nullptr; f(); }
   va_list ap;
   va_start(ap, fmt);
   fprintf(stderr, "gstt2: ");

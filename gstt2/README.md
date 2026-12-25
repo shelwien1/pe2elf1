@@ -38,10 +38,11 @@ VM varies by about ±10% from minute to minute.
   instead of 64, and 8 bytes per lane between model updates instead of 1.
   That costs 0.45% on book1, 1.9% on wcc386 and 4.7% on f05_200.bmp
   against the earlier gstt2. An RTX 3090 decoded enwik8 (21,005,940 B,
-  every segment with a network) at 20.0 MB/s on the device: 4.99 s of
-  kernels, 5.46 s in all (15.3 MB/s with the kernels before; 10.3 with
-  older ones; book1 8.2, wcc386 4.7). This version has not been timed on
-  a GPU (below). `gstt2 d -d 0 -v` prints the
+  every segment with a network) at 20.7 MB/s on the device: 4.83 s of
+  kernels, 5.19 s in all with `-K` (20.0 MB/s and 5.46 s with the kernels
+  before; 15.3 before them; 10.3 with older ones; book1 8.2, wcc386 4.7).
+  This version writes the output while it decodes, which has not been
+  timed on a GPU (below). `gstt2 d -d 0 -v` prints the
   speed, measured as the device's time for the bank's kernels. Setting up
   the device and building the kernels is counted apart.
 - **Fewer lanes compress better and decode more slowly on a GPU.** The
@@ -114,7 +115,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-s N` | seed |
 | `-n` | no segmentation |
 | `-M N` | model size assumed by the segmenter (12000) |
-| `-S N` | largest segment (4 MiB) |
+| `-S N` | largest segment (4 MiB). Lanes are 4 KB up to 2,048 of them: `-S 5373952` gives an RTX 3090 16 lanes on each of its 82 SMs, all at once |
 
 Options may also come after the file names. An archive stores the files'
 names without their directories, so `a` refuses two files of the same name.
@@ -499,12 +500,51 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   at 12 an SM is still latency. The updates take 96 µs a full epoch
   (`GSTT2_CL_SPLIT=1`: `bk_upd`'s slots 53, final maps 12; `bk_apl`'s slots
   23, maps 1–2 18), and the launches about 20 µs of gaps.
+- **Measured on the 3090 at 20.7 MB/s** (kernel source `e93856b6`): the
+  race of W = 32 at the cap for all lanes, W = 32 at 128 and W = 64 at 128
+  (µs a full epoch with its updates, decoding):
+
+  | lanes an SM | W = 32 at the cap | W = 32 at 128 | W = 64 at 128 |
+  |---|---|---|---|
+  | 7 (548 lanes) | 279 (none) | | 229 |
+  | 9 (703) | 300 (168) | 309 | 351 |
+  | 10 (812) | 311 (168) | 322 | 367 |
+  | 11 (891) | 329 (168) | 337 | 377 |
+  | 12 (909) | 331 (168) | 341 | 380 |
+  | 13 (1,006) | | 363 | 383 |
+
+  `bk_code` 3.23 s (W = 32 at 168: 11,800 launches of 220 µs), `bk_upd`
+  0.94, `bk_apl` 0.47. Without `-K` the segments' setup took 0.30 s, with
+  it 0.09; writing the output 0.23 s, the checksums' rest 0.003 s. At
+  W = 32 the race's times fit 186 + 0.159 µs a lane at 168 registers and
+  177 + 0.183 at 128: 1,312 lanes (16 an SM, all at once at 128) would
+  take 417 µs an epoch, 25.2 MB/s, against 22.2 at 1,006.
+
+  The PTX that the driver wrote (`-K`) for W = 32 has `.reqntid 32`;
+  ptxas 12.9 makes 167 registers of it with `.maxnreg 168`, 128 with 128,
+  both without spills (3,696 instructions), and 128 with 4 B of spills
+  without a cap. W = 64 at 128: 2,808 instructions, no spills. `bk_apl`
+  takes 64 registers, `bk_upd` 40. `gstt2 l -v`'s two queues ran one after
+  the other on the 3090 (98% of the two times), in part on Intel's CPU
+  runtime (77%): two segments at once would not overlap there.
 - **This version**, not measured on a GPU:
+  - *The output* is written while the segments decode: the checksums'
+    thread appends each file's finished part to it (the 0.23 s above). A
+    failed decoding (a wrong checksum, a corrupt archive, a file that
+    cannot be written) removes the files it wrote.
+  - *Up to 2,048 lanes* in a segment (1,024 before). The encoder still
+    takes lanes of 4 KB, so the default `-S` of 4 MiB gives at most 1,024;
+    `-S 5373952` gives 1,312, 16 an SM on a 3090's 82 SMs. On the first
+    5,373,952 bytes of enwik8, bank only (`-a bank -m 0`): one segment of
+    1,312 lanes 1,190,865 B, the default two (970 and 341 lanes)
+    1,212,659 B. Lanes of 3 KB instead (`-c 3008`, 1,312 lanes in 3.9 MB)
+    cost 0.68% on the first segment.
+- **The version measured at 20.7 MB/s changed** (against the 20.0):
   - *The race* (below): W = 32 at the cap that fits all lanes (168 for up
     to 12 an SM, 128 for 13 to 16) and at 128, then W = 64 at 128; for 5 to
     8 lanes an SM W = 64 at 128 against W = 32; W = 32 runs before the race
     (the first 8 MB ran W = 64 at 80: 302 µs a launch, against 223 at
-    W = 32). The model above gives about 0.12 s less on enwik8.
+    W = 32). At 13 an SM: 363 µs instead of 499.
   - *The register cap* is always put in the PTX, so the registers do not
     depend on what the driver's cache kept.
   - *Load ahead*: at the end of a byte's first half the next byte's
@@ -512,13 +552,8 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
     together; they waited one after the other.
   - *The checksums* (FNV-1a, 0.08 s for 100 MB on the host) run in a thread
     while the segments decode. `-v` prints the host's own part of a
-    decoding: the segments' setup, with their kernels' builds (0.43 s of
-    the 5.46 on enwik8, with the checksums and the output), the checksums'
-    rest and the output.
-  - *Two queues*: `gstt2 l -v` times a latency-bound kernel and a
-    memory-bound one alone and at once on two queues. If they overlap, two
-    segments decoding at once could hide most of the updates behind the
-    other segment's `bk_code`.
+    decoding: the segments' setup, with their kernels' builds, and the
+    checksums' and the output's rest.
 - **What the kernels measured at 20.0 MB/s changed** (against the 15.3):
   - *One wave.* At W = 64 the register cap followed from the lanes an SM has
     to hold: 96 for 9 or 10, 80 for 11 or 12, 72 for more. ptxas 12.9 gets

@@ -1,7 +1,7 @@
 // tabs.inc - the logistic tables and the mixer's vector primitives, all
 // integer: built with integer arithmetic only, so the same on every compiler.
 
-enum { BK_MAXLANES = 1024 };    // most lanes in a segment
+enum { BK_MAXLANES = 2048 };    // most lanes in a segment (the encoder takes up to 1024 at -S 4 MB)
 
 // Code that the host and the OpenCL device share: compiled here, and kept as
 // text for the device's program (bank_cl.inc).  Integer only; i64 and CLZ
