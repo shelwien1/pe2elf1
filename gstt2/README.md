@@ -218,8 +218,33 @@ Models:
   With `-d`, each candidate's cost is computed on the device, one after
   another; on the host, one per thread.
 
-All arithmetic is integer. A binary arithmetic coder per lane codes only the
-bits that the segment's alphabet leaves open.
+All arithmetic is integer. A binary range coder per lane codes only the
+bits that the segment's alphabet leaves open. It is a port of oggcomp's
+`rc.inc` (32-bit range, 64-bit low with carries, a flush that drops the
+0xFF bytes at the end) with these differences:
+
+- Probabilities have 16 bits, as the bank's, and the range is multiplied in
+  full: `range*p >> 16`, not `(range >> 16)*p`. That costs nothing and book1
+  (192 lanes) takes 199,847 B, against 199,912; the entropy is 199,780.
+- The host renormalizes with `while( range<2^24 )`. A byte is due every 18 to
+  170 decisions here, so the branch is mostly right, and the next decision
+  need not wait for the shift. On the recorded decisions of book1, wcc386
+  and f05_200.bmp (clang, ns a decision, coding / decoding):
+
+  | | book1 | wcc386 | f05_200.bmp |
+  |---|---|---|---|
+  | gstt2's coder before (carryless, two bounds) | 3.10 / 3.47 | 3.50 / 3.47 | 2.00 / 2.97 |
+  | `rc.inc` as it is, with the full product | 3.76 / 3.73 | 4.04 / 3.86 | 3.40 / 3.46 |
+  | `ac.inc` | 2.22 / 2.40 | 2.40 / 2.39 | 1.78 / 1.85 |
+
+  That is some 6 ms of a book1 decode of 3 s on one thread: the bank is
+  the time, not the coder.
+- On the device the four decisions of a half byte take eight bytes at most,
+  so the window that is loaded for them always does. `bk_code` compiled for
+  decoding alone has 2,840 instructions instead of 2,952 (sm_86, W = 64),
+  most of the difference on the path that a byte of output takes; the
+  registers are the same. Not timed on a GPU. The encoder's carries go
+  straight to the output buffer.
 
 ### The network (`net.inc`, `train.inc`)
 
@@ -322,7 +347,12 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   segment. oclgrind's race checker reports two things there that are meant:
   the work-items of a group that meet at a place write their numbers to it
   and any of them will do, and `bk_apl` clears an entry that another item
-  has read before a local barrier.
+  has read before a local barrier. For the range coder: the 15 cases of
+  the matrix, the first segment of enwik8 (963 lanes) coded by the host and
+  decoded by the device, the reverse with 256 lanes, and an archive with a
+  network. A carry out of 64 bits does not occur in files, so the kernel's
+  lines of the coder also ran as C++ on 12,000 constructed streams (594
+  carries, runs of 0xFF up to 592 bytes) against `ac.inc` and `rc.inc`.
   The code that only NVIDIA builds have (inline PTX) ran in the simulator
   below on whole captured epochs at W = 32, 64 and 128, with the same
   buffers as a result. PoCL 5.0's
@@ -576,12 +606,12 @@ Nothing is read back except the loss, once per epoch:
 ## Archive format
 
 There is no version field: a build reads archives of its own format.
-Archives of the earlier gstt2 ("GST2", the lockstep bank) are refused with a
-message. The decoder refuses a segment whose context tables would exceed
+Archives of the earlier gstt2 ("GST2", the lockstep bank; "GST3", another
+arithmetic coder) are refused with a message. The decoder refuses a segment whose context tables would exceed
 1 GiB, the encoder's own limit.
 
 ```
-"GST3"  var nfiles  { var namelen, name, var size, u32 checksum }  var nsegs
+"GST4"  var nfiles  { var namelen, name, var size, u32 checksum }  var nsegs
 segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16 x86)
   raw:  the bytes
   bank: var csize, u8 flags (1: network), u8 lr, u8 lr2, u8 tb, u8 B, var R,
@@ -593,6 +623,9 @@ segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16
          weights],
         the lanes' streams back to back
 ```
+
+A coded stream ends without its last 0xFF bytes: the decoder reads 0xFF past
+the end.
 
 ## Files
 
@@ -607,7 +640,7 @@ segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16
 | `mem_cl.inc` | the memory timings of `gstt2 l -v` |
 | `ocl.inc` | OpenCL loader, device list, buffers and launches |
 | `tabs.inc` | integer tables (stretch, squash, rates), the rules the host and the device share, the dot products |
-| `ac.inc` | binary arithmetic coder |
+| `ac.inc` | binary range coder |
 | `seg.inc` | segmentation and clustering |
 | `x86.inc` | x86 branch transform |
 | `pool.inc` | thread pool and spin barrier |

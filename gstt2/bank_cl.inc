@@ -58,7 +58,6 @@ SHARED_CODE
 // and by two: fewer loads in flight, fewer registers
 #define EACH2(q, n) _Pragma("unroll 2") for( int q = 0; q<(n); q++ )
 #endif
-#define CODE8(p) ((CODE[(p)>>2]>>(8*((p)&3)))&255)
 
 // gradients, in pairs: one 64-bit sum, the low half's borrow taken back by
 // the reader, or two of 32
@@ -87,7 +86,7 @@ typedef struct { uint seed, f[3], m[3], off, bits, pad[3]; } Ctx;
 typedef struct {
   uint b1, b5, b9, b13, w0, w1, w2, wl, ls, fi;       // the last 16 bytes, the fields
   uint mlen[MAXM], mt[MAXM], mb[MAXM], cand[MAXM];
-  uint last, x1, x2, x, sp, se;         // the last byte; the arithmetic coder, its place and end in the code
+  uint last, rg, lo, hi, sp, se;        // the last byte; the coder: its range, its low or (lo) the decoder's code, its place and end in the code
   ulong cost;                           // bits, in 1/65536
   int g, pad[3];
 } Head;
@@ -296,10 +295,11 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       }
     }
   }
-  uint x1 = 0, x2 = 0, xc = 0, sp = 0;
+  uint rg = 0, sp = 0;
+  ulong lw = 0;                         // the coder's low, or the decoder's code
   if( lid==0 ) {
     st = *LH;
-    x1 = st.x1; x2 = st.x2; xc = st.x; sp = st.sp; lg[0] = st.g;
+    rg = st.rg; lw = ((ulong)st.hi<<32)|st.lo; sp = st.sp; lg[0] = st.g;
   }
   TASKS(q, H, 0) lh.c[q] = LS[b].h[q];
   TASKS(q, E, 0) { const short y = LS[b].y[q]; ly.s[q] = y; YB8(q, y); }
@@ -430,7 +430,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         const uint w = min(sp, st.se)>>2, sh = (sp&3)*8, c = CODE[w], d = CODE[w+1], e = CODE[w+2];
         const uint lo = sh ? (c>>sh)|(d<<(32-sh)) : c, hi = sh ? (d>>sh)|(e<<(32-sh)) : d;
         win = ((ulong)swap4(lo)<<32)|swap4(hi);
-        if( sp>=st.se ) win = 0; else if( st.se-sp<8 ) win &= ~(ulong)0<<(8*(8-(st.se-sp)));
+        if( sp>=st.se ) win = ~(ulong)0; else if( st.se-sp<8 ) win |= ~(ulong)0>>(8*(st.se-sp));       // 0xFF past the end
       }
       // ---- meanwhile the network: its new state's products with the reset
       // state, in halves; in the second half byte, the next byte's products
@@ -586,7 +586,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       TICK(4);
       // ---- the half's four bits ----
       if( lid==0 ) {
-        uint nd = 1, got = 0;
+        uint nd = 1;
         for( uint dd = 0; dd<4; dd++ ) {
           const uint cn = treenode(c0, nd, dd), bt = hf*4+dd;
           uint bit = (y>>(7-bt))&1;
@@ -596,17 +596,21 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
             if( P.dump ) DUMP[(size_t)i*8+bt] = (short)lsb[nd];
             if( P.mode==0 ) st.cost += (uint)(65536.0f*16-65536.0f*log2((float)(bit ? pr : 65536-pr))+0.5f);
             else {
-              const uint xm = x1+(uint)(((ulong)(x2-x1)*pr)>>16);
-              if( P.mode==2 ) bit = xc<=xm;
-              if( bit ) x2 = xm; else x1 = xm+1;
-              while( ((x1^x2)>>24)==0 ) {
-                if( P.mode==2 ) {
-                  if( got<8 ) { xc = (xc<<8)|(uint)(win>>56); win <<= 8; }
-                  else xc = (xc<<8)|(sp<st.se ? CODE8(sp) : 0);
-                  got++;
-                } else if( sp<st.se ) OUT[sp] = (uchar)(x2>>24);
+              // (ac.inc) the 1 has the range's lower part
+              const uint r = mul_hi(rg, pr<<16);
+              if( P.mode==2 ) bit = (uint)lw<r;
+              const uint a = bit ? 0 : r;
+              rg = bit ? r : rg-r;
+              if( P.mode==2 ) lw = (uint)lw-a;
+              else {
+                lw += a;
+                if( lw<a ) { uint j = sp; do j--; while( j<st.se && ++OUT[j]==0 ); }                   // a carry
+              }
+              while( rg<(1u<<24) ) {                       // a byte; four bits take eight at most
+                rg <<= 8;
+                if( P.mode==2 ) { lw = (uint)(lw<<8)|(uint)(win>>56); win <<= 8; }
+                else { if( sp<st.se ) OUT[sp] = (uchar)(lw>>56); lw <<= 8; }
                 sp++;
-                x1 <<= 8; x2 = (x2<<8)|255;
               }
             }
           }
@@ -674,9 +678,9 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
 #endif
   LOC;
   if( lid==0 ) {
-    st.last = y; st.x1 = x1; st.x2 = x2; st.x = xc; st.sp = sp; st.g = lg[0];
+    st.last = y; st.rg = rg; st.lo = (uint)lw; st.hi = (uint)(lw>>32); st.sp = sp; st.g = lg[0];
     LH->b1 = st.b1; LH->b5 = st.b5; LH->w0 = st.w0; LH->w1 = st.w1; LH->w2 = st.w2; LH->wl = st.wl; LH->ls = st.ls; LH->fi = st.fi;
-    LH->last = y; LH->x1 = x1; LH->x2 = x2; LH->x = xc; LH->sp = sp; LH->cost = st.cost; LH->g = st.g;
+    LH->last = y; LH->rg = rg; LH->lo = (uint)lw; LH->hi = (uint)(lw>>32); LH->sp = sp; LH->cost = st.cost; LH->g = st.g;
   }
   if( lid==32%W ) {
     LH->b9 = lm.b9; LH->b13 = lm.b13;
@@ -1010,7 +1014,7 @@ struct BankCl {
   struct Lane {
     uint b1, b5, b9, b13, w0, w1, w2, wl, ls, fi;
     uint mlen[BK_MAXM], mt[BK_MAXM], mb[BK_MAXM], cand[BK_MAXM];
-    uint last, x1, x2, x, sp, se;
+    uint last, rg, lo, hi, sp, se;
     qword cost;
     int g, pad[3];                               // zs[2H], int; y[E], short; h[H], char
   };
@@ -1294,12 +1298,12 @@ struct BankCl {
     for( int k = 0; k<nl; k++ ) {
       Lane& l = *(Lane*)&ls[lb*k];
       const uint ln = std::min(c.csize, n-uint(k)*c.csize);
-      l.x2 = ~0u;
+      l.rg = ~0u;
       l.g = z0.g;
       if( net ) memcpy(&ls[lb*k+hs], z0.y, E*2);            // the state is 0
       l.sp = uint(co);
       if( mode==2 ) {
-        for( uint j = 0; j<4; j++ ) l.x = (l.x<<8)|(j<len[k] ? code[co+j] : 0);
+        for( uint j = 0; j<4; j++ ) l.lo = (l.lo<<8)|(j<len[k] ? code[co+j] : 255);
         co += len[k];
         l.se = uint(co);
         l.sp += std::min(4u, len[k]);
@@ -1417,9 +1421,7 @@ struct BankCl {
         for( int k = 0; k<nl; k++ ) {
           const Lane& l = *(Lane*)&ls[lb*k];
           Encoder e;
-          e.Start(&(*out)[k]);
-          (*out)[k].assign(o.begin()+p, o.begin()+l.sp);
-          e.x1 = l.x1; e.x2 = l.x2;
+          e.Resume(&(*out)[k], &o[p], l.sp-p, (qword(l.hi)<<32)|l.lo, l.rg);
           e.Finish();
           p = l.se;
         }

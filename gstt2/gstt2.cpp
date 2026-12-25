@@ -266,7 +266,7 @@ static size_t CodeBank(const BankCfg& c, const byte* d, uint n, const Tree& tr, 
     std::vector<std::vector<byte>> h;
     HostCode(c, d, n, tr, net, pool, 64, h);
     ok = true;
-    for( size_t b = 0; b<h.size(); b++ ) ok &= out[b].size()>=h[b].size() && std::equal(h[b].begin(), h[b].end(), out[b].begin());
+    for( size_t b = 0; b<h.size(); b++ ) for( size_t k = 0; k<h[b].size(); k++ ) ok &= h[b][k]==(k<out[b].size() ? out[b][k] : 255);
     if( !ok ) { DropDev("the device's code differs from the host's"); g_prog.Restart(); }
   }
   if( !ok ) HostCode(c, d, n, tr, net, pool, ~0u, out);
@@ -526,7 +526,7 @@ static const char* BaseName(const char* p) {
   return b;
 }
 
-static const char kMagic[] = "GST3";
+static const char kMagic[] = "GST4";
 
 static void Compress(const std::vector<std::string>& in, const char* outp, const Opt& O, Pool& pool) {
   // an archive holds names without their directories
@@ -575,7 +575,7 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   std::vector<byte> a = ReadFile(inp);
   Rd r(a.data(), a.data()+a.size());
   const byte* mg = r.take(4);
-  if( !memcmp(mg, "GST2", 4) ) die("%s was made by an older gstt2, with another bank", inp);
+  if( !memcmp(mg, "GST2", 4) || !memcmp(mg, "GST3", 4) ) die("%s was made by an older gstt2, with another %s", inp, mg[3]=='2' ? "bank" : "arithmetic coder");
   if( memcmp(mg, kMagic, 4) ) die("%s is not a gstt2 archive", inp);
   const size_t nf = size_t(r.var());
   if( nf>(1u<<20) ) die("corrupt archive");
