@@ -41,26 +41,27 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2 and run
 on one core of the same x86-64 machine; times are user plus system CPU seconds, the least of
-three runs of each file, totals over each set (version 130):
+three runs of each file, totals over each set (version 134, on a 2.8 GHz Xeon of Cascade Lake's
+generation):
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 605,147 | -7.39 % | 3.52 s, 2.48 s | 3.49 s, 2.35 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,102,355 | -6.00 % | 12.27 s, 8.99 s | 12.25 s, 8.31 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,654,994 | -9.26 % | 38.41 s, 27.17 s | 39.15 s, 26.33 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,849,746 | -11.07 % | 25.36 s, 16.97 s | 24.33 s, 16.68 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,448 | -14.92 % | 0.23 s, 0.25 s | 0.23 s, 0.25 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.17 s, 0.88 s | 1.22 s, 0.92 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 606,339 | -7.21 % | 4.00 s, 2.98 s | 3.84 s, 2.89 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,105,028 | -5.88 % | 13.27 s, 10.51 s | 13.16 s, 9.89 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,679,516 | -8.87 % | 41.43 s, 29.66 s | 43.03 s, 28.76 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,871,066 | -10.41 % | 32.27 s, 20.59 s | 29.89 s, 18.78 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,499 | -14.78 % | 0.24 s, 0.29 s | 0.24 s, 0.29 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.11 s, 1.01 s | 1.14 s, 1.17 s |
 
-Against version 128's table pjpg's archives are 0.12 to 0.75 % smaller for the four sets of
-images, most for the largest files (version 130: an edge's places coded one by one where the
-block has no match candidate), and 0.14 % and 0 for the raw sets. Over the four sets of images
-pjpg's time as a share of komla-jpeg's went from 66 to 69 % to 67 to 73 % compressing, and
-from 62 to 67 % to 67 to 69 % decompressing: version 130's edges take up to seven decisions
-where one count did, of which version 129's fits (the count's contexts from the first 12, the
-others' sums made where their values are coded) take back a part. On one core the threads for
-Cr and for coding switch with the others: with `-t 1` the 4096x3072 4:2:0 image compresses in
-10 % less CPU time and decompresses in 6 % less (the least of five runs; the same archive).
+Against version 130's table pjpg's archives are 0.13 to 0.75 % larger for the four sets of
+images, most for the largest files, for faster decompression: version 131 codes an edge's count
+first again, versions 132 and 133 solve a large image's fits less often, and version 134 codes
+the 7x7 count by a shorter tree (each below). The first raw set's two small JPEG files take 51
+bytes more; the second is as before. Version 130's times were taken on another machine (an
+Emerald Rapids Xeon): there pjpg's time as a share of komla-jpeg's was 67 to 73 % compressing
+and 67 to 69 % decompressing over the four sets of images, here it is 64 to 79 % and 63 to 75 %,
+least for the largest files. On this machine an AVX2 gather of eight values takes about 25
+cycles where eight loads take 17, and pjpg's value coders read their counters by gathers.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
