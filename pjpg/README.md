@@ -41,27 +41,26 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2 and run
 on one core of the same x86-64 machine; times are user plus system CPU seconds, the least of
-three runs of each file, totals over each set (version 128):
+three runs of each file, totals over each set (version 130):
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 606,128 | -7.24 % | 3.89 s, 2.58 s | 4.01 s, 2.59 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,104,907 | -5.88 % | 13.32 s, 9.18 s | 13.84 s, 8.88 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,678,848 | -8.88 % | 42.04 s, 28.46 s | 41.83 s, 27.98 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,871,141 | -10.41 % | 27.28 s, 18.39 s | 26.96 s, 16.76 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,492 | -14.80 % | 0.23 s, 0.24 s | 0.22 s, 0.25 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.11 s, 0.82 s | 1.14 s, 0.89 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 605,147 | -7.39 % | 3.52 s, 2.48 s | 3.49 s, 2.35 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,102,355 | -6.00 % | 12.27 s, 8.99 s | 12.25 s, 8.31 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,654,994 | -9.26 % | 38.41 s, 27.17 s | 39.15 s, 26.33 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,849,746 | -11.07 % | 25.36 s, 16.97 s | 24.33 s, 16.68 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,448 | -14.92 % | 0.23 s, 0.25 s | 0.23 s, 0.25 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.17 s, 0.88 s | 1.22 s, 0.92 s |
 
-Against version 118's table pjpg's archives are 1.3 to 2.5 % smaller for the four sets of
-images (the raw sets 0.3 % and 0). The machine's speed varied from run to run (one image's
-decompression took 3.8 to 6.2 s; komla-jpeg's own times 2 to 27 % longer than for version
-118's table for the sets of images, 13 and 22 % shorter for the raw ones). Over the four sets
-of images pjpg's time as a share of komla-jpeg's went from 55 to 67 % to 66 to 69 %
-compressing, and from 57 to 64 % to 62 to 67 % decompressing: versions 119 to 128 do more work
-a block (the directional prediction, the chroma fits' inputs scaled by the local CfL scale,
-edges by the corner constraint), and on one core the threads for Cr and for coding switch with
-the others; with `-t 1` on one core the 4096x3072 4:2:0 image compresses in 2.6 % less CPU
-time and decompresses in 6 % less (the least of six runs; the same archive).
+Against version 128's table pjpg's archives are 0.12 to 0.75 % smaller for the four sets of
+images, most for the largest files (version 130: an edge's places coded one by one where the
+block has no match candidate), and 0.14 % and 0 for the raw sets. Over the four sets of images
+pjpg's time as a share of komla-jpeg's went from 66 to 69 % to 67 to 73 % compressing, and
+from 62 to 67 % to 67 to 69 % decompressing: version 130's edges take up to seven decisions
+where one count did, of which version 129's fits (the count's contexts from the first 12, the
+others' sums made where their values are coded) take back a part. On one core the threads for
+Cr and for coding switch with the others: with `-t 1` the 4096x3072 4:2:0 image compresses in
+10 % less CPU time and decompresses in 6 % less (the least of five runs; the same archive).
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -1786,7 +1785,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x80 0x03                       magic, format version 128, level 3 (0x43 with -r;
+"PJPG" 0x82 0x03                       magic, format version 130, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
