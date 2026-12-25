@@ -5994,7 +5994,13 @@ struct PjCoro : JModel<f_DEC, LV> {
       // (version 127: for a cut image, or one with gaps, looked for though the
       // image kept is near, its thumbnail telling too little of which copy is
       // nearest; one whose first row of luma blocks is the image's, h0,
-      // first)
+      // first. A whole image takes one so first too where that row has an
+      // AC coefficient, tx0: a flat one, a border, is many unrelated
+      // frames' alike; and takes it within kRefSize even where not twice as
+      // near as the image kept, as others must be: a copy damaged where no
+      // gap shows, its thumbnail far from the image it came from)
+      bool tx0 = false;
+      for (int bx = 0; bx < ji.bw[0] && !tx0; bx++) tx0 = !pj_zeros(jp->cpl[0] + (size_t)bx * 64 + 1, 63);
       const i64 kd = own ? kept_diff() : 1000, kky = kp_f[2] << 8 | kp_f[3], kkx = kp_f[4] << 8 | kp_f[5];
       const bool ksm = kp_fn && (kkx < (i64)e.X || kky < (i64)e.Y);
       i64 bd, bs, bt, bc;
@@ -6042,8 +6048,9 @@ struct PjCoro : JModel<f_DEC, LV> {
                 if (dt < bt && 2 * dt < kdr) bt = dt, xt = k;
                 if (dc < bc && 2 * dc < kdr) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1], csz[0] = cs[0], csz[1] = cs[1];
               }
-          if (2 * d >= kdr) continue;
-          const i64 dq = own || !e.h0 || r.h0 != e.h0 ? d : -1;
+          const bool hm = (!own || tx0) && e.h0 && r.h0 == e.h0;
+          if (2 * d >= kdr && !(hm && d < kRefSize)) continue;
+          const i64 dq = hm ? -1 : d;
           if (r.sh == e.sh ? dq < bd : dq < bs) (r.sh == e.sh ? bd : bs) = dq, (r.sh == e.sh ? x : xs) = k;
         }
         if (xt != nr && (x != nr ? 2 * bt >= bd : xs != nr && bt >= bs)) xt = nr;

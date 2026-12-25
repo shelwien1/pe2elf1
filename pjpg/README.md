@@ -1167,6 +1167,18 @@ JPEG 2,677,929 instead of 2,679,324, compressed in 10.0 s instead of 12.6 and de
 (none moved) take the same bytes, the 111 JPEGs 33,500,324 instead of 33,499,973, the 1,259
 100,902,954 instead of 100,901,293. Version 128 reads versions 100 to 127 too.
 
+Since the release after version 128 the compressor (the format unchanged) takes an earlier image
+whose luma's first row of blocks and steps are the image's first for a whole image too, where
+that row has an AC coefficient (a flat row, a border, is many unrelated frames' alike), and
+takes it where its thumbnail's distance is under 320 even where it is not twice as near as the
+image kept (as any other must be): a copy damaged where no gap shows (bytes changed that decode
+to other coefficients), its thumbnail far from that of the image it came from, took a copy of
+other quality, or none. The 111 JPEGs take 32,043,490 bytes instead of 33,500,324 (-4.35 %), the
+1,259 99,444,685 instead of 100,902,954 (-1.45 %); Kodak's photographs at four qualities in turn,
+the burst, the clip and the panning crops the same bytes, and 16 photographs below one header
+bar of 48 rows (a program's screenshots, their first rows alike) too, which without the bound
+of 320 take 62 bytes more.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
