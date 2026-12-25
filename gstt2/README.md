@@ -327,7 +327,7 @@ The bank on a device takes three launches per epoch, with nothing read back:
 |---|---|
 | `bk_code` | one work-group of W items per lane: 128, 64 or 32, see the race below. It runs the lane's epoch: fields and context hashes, match lookups, slot loads, node inputs, the first layer, the second layer and the final maps, the network's step when there is one, the arithmetic coder, then the records, the slots' marks and the gradients (as atomics) |
 | `bk_upd` | one item per slot record, map entry, weight, final-map record and counter. It applies the epoch's records as the host's update jobs do. A slot that one record used is updated here; of a shared one the records' counts are summed, first in the work-group, then in a small table |
-| `bk_apl` | the shared slots, from the entries of that table, and the final maps' entries; it clears the marks |
+| `bk_apl` | the shared slots, from the entries of that table, and the final maps' entries, from the lists `bk_upd` makes of them; it clears the marks |
 
 How the kernels were fitted to a GPU, with no GPU here to time them:
 
@@ -617,6 +617,17 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   W = 32 at 128 and W = 64 at 128; elsewhere the three widths. The first
   is what runs before a race. `-v` prints the times. `GSTT2_CL_W` sets a
   width and turns the race off (`GSTT2_CL_W=16x2`: two lanes of 16).
+- **`bk_apl` by lists.** It went through every place of the sums' table
+  (2^16 at 1,312 lanes, 2^18 at most, plus an eighth of the second part
+  when that was used) and every bit of the epoch's bytes (84,000 at 1,312
+  lanes) to find what to apply: about 390,000 work-items an epoch, with
+  two barriers a group, for some 25,000 places and as many entries. Now
+  `bk_upd` lists each place it takes and each entry of the final maps 1-2
+  it is the first to add to (one atomic count each, by the epoch's parity),
+  and 2^(ab-2) work-items of `bk_apl` share each list: about 45,000 in
+  all, no barriers. In the split profile above its slots took 23.0 µs
+  and its maps 1-2 17.6 of a 36 µs `bk_apl`. Checked against the host as
+  below, and with oclgrind's memory checker. Not timed on a GPU yet.
 - **Two lanes a warp** (`W=16x2`, LG = 2 in the kernel). The PTX of
   W = 32 from the 3090's cache shows how much of a byte runs on a lane's
   work-item 0 alone or on 16 of its 32: the byte's fields and the matches
