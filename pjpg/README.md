@@ -1419,7 +1419,17 @@ it (version 111) leaves its place to a thread made for the next segment not yet 
 such threads at most beside the N, and once the wait ends, the first of them to finish its
 segment with more than N at work ends (since the release after version 126: 1,259 JPEGs of the
 test sets, 248 MB in 15 segments, on four CPUs 2.97 of them busy instead of 2.65, about 11 %
-less time, the most memory 1,230 to 1,384 MB instead of 1,185). Each thread takes the memory a
+less time, the most memory 1,230 to 1,384 MB instead of 1,185). Since the release after
+version 127 the compressor makes such waits rarer: where an image's nearest earlier image is
+one of a segment before it that ends further into that segment than the image is into its
+own, by more than a quarter of a segment (one the decompressor would likely wait for:
+`PjCoro::ref_av()`), it takes instead one that ends sooner, where one is about as near (its
+thumbnail's distance 30 more at most), of the same size or not as the first and quantized as
+close to the image or closer (the format unchanged). The 12 photographs of 3000x2000 below
+decompress in 16.7 s instead of 25.5 on four CPUs (1.60 of them busy instead of 1.03), in
+2,649,169 bytes instead of 2,644,659; the 1,259 JPEGs 3.02 CPUs busy instead of 2.91, 9,534
+bytes smaller; 111 photographs and their variants (67 MB, 12 segments) 3.18 instead of 2.87,
+236 bytes smaller. Each thread takes the memory a
 run on its segment does (about 100 to 300 MB for a segment of photographs); a segment that runs short of memory beside the others (gigapixel
 images, a 32-bit build's address space) is done again alone once they are done, so the archive
 stays the same; a segment whose coding fails anyway (an internal check that fails, memory) is
@@ -1430,8 +1440,9 @@ the images before it as context, which cost a burst of photographs much; since t
 one of the segments before it as its earlier image (12 photographs of 3000x2000 a few pixels
 apart, 9,479,513 bytes in one file: with `-s` 2,657,839 bytes in 30.1 s; in two segments
 2,659,069 bytes in 18.9 s on four CPUs, 37.7 s of CPU, version 110's 2,895,889), though the
-second segment's decompression then waits for the first's last image (28.0 s instead of 19.3,
-27.7 with `-s`).
+second segment's decompression then waited for the first's last image (28.0 s instead of 19.3,
+27.7 with `-s`; since the release after version 127, as above, the second segment's images
+take earlier ones of the first).
 
 `-b` (version 101) codes a large image (of 2^17 blocks or more: 5.6 MP at 4:2:0, 8.4 MP gray,
 2.8 MP at 4:4:4; and 32 rows of MCUs or more) in two bands, its upper half's rows of MCUs and

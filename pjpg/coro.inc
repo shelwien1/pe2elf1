@@ -1965,6 +1965,10 @@ struct PjArgs {
   // (version 117) compressing, the trials' choices (PjCoro::vc_out()), for
   // the caller to put after the archive's first six bytes
   Buf<u8>* vco;
+  // compressing, the segments' starts, nsegb + 1 of them (the input's end
+  // last; PjCoro::ref_av())
+  const u64* segb;
+  size_t nsegb;
   void Init() {
     name = "";
     verbose = false;
@@ -1972,7 +1976,7 @@ struct PjArgs {
     raw = false, raw_out = nullptr, raw_in = nullptr, raw_n = 0;
     whole = nullptr, out = nullptr, out_base = 0;
     base = 0, ext = nullptr, ext_n = 0, scan = false, scan_out = nullptr, seg_read = nullptr, seg_ctx = nullptr;
-    vco = nullptr;
+    vco = nullptr, segb = nullptr, nsegb = 0;
   }
 };
 
@@ -5687,7 +5691,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // as of the image before (version 55).
   static constexpr size_t kRefN = 1024, kRefLook = 256;
   static constexpr u64 kRefLen = (u64)1 << 28;
-  static constexpr i64 kRefNear = 150, kRefFar = 100, kRefSize = 320;
+  static constexpr i64 kRefNear = 150, kRefFar = 100, kRefSize = 320, kAvPen = 30;
   static constexpr int kRefSide = 64;
   static constexpr u64 kRefBlocks = 256;  // (an earlier image's blocks at most so many times the image's)
   static constexpr u64 kRefCoef = (u64)1 << 20;  // (its blocks at most, kept as coefficients for a turned copy or a crop)
@@ -5927,6 +5931,22 @@ struct PjCoro : JModel<f_DEC, LV> {
   // compressing: whether the image e is still to be had (where in a text,
   // its bytes still in ts or in the text being coded), and its bytes
   bool ref_live(const RefEnt& e) const { return e.at < kTsBase || e.at - kTsBase >= ts_lo; }
+  // compressing: whether the decompressor will likely have the image e by
+  // the time it reaches the image at av_p in this segment: its own, or one
+  // in a text, or an earlier segment's that ends as far into that segment
+  // as av_p is into this one, or at most kAvSlack 64ths of a segment
+  // further (the segments decompressed at once, at about the same pace; one
+  // that ends further, its segment's last images, makes this segment's
+  // thread wait for it: Pool::seg_read(), pjpg.cpp)
+  static constexpr u64 kAvSlack = 16;
+  u64 av_p;
+  bool ref_av(const RefEnt& e) const {
+    if (e.at >= kTsBase || e.at >= args.base || !args.segb || !args.size) return true;
+    size_t i = 0;
+    while (i + 1 < args.nsegb && args.segb[i + 1] <= e.at) i++;
+    const u64 b = args.segb[i], l = args.segb[i + 1] - b;
+    return ((e.at + e.len - b) << 12) / Max(l, (u64)1) <= (av_p << 12) / args.size + (kAvSlack << 6);
+  }
   const u8* ref_ptr(const RefEnt& e) const {
     if (e.at < kTsBase) return args.whole + e.at;
     const u64 a = e.at - kTsBase;
@@ -5947,6 +5967,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     // is there till the text's end)
     e.at = tx_in ? kTsBase + ts_end() + s : args.base + src_off + s, e.len = len, e.h = ref_hash(e.sh), e.fn = frame_at(s, e.f);
     e.h0 = ref_hash0(e.sh);
+    av_p = src_off + (tx_in ? 0 : s);
     e.X = ji.X, e.Y = ji.Y, e.nc = ji.nc, detail(e.q, e.sub), memcpy(e.t, cur_thumb(), sizeof e.t);
     e.nb = 0;
     for (int c = 0; c < ji.nc; c++) e.nb += (u64)ji.pw[c] * (u64)ji.ph[c];
@@ -5971,8 +5992,8 @@ struct PjCoro : JModel<f_DEC, LV> {
       // first)
       const i64 kd = own ? kept_diff() : 1000, kky = kp_f[2] << 8 | kp_f[3], kkx = kp_f[4] << 8 | kp_f[5];
       const bool ksm = kp_fn && (kkx < (i64)e.X || kky < (i64)e.Y);
-      i64 bd = kRefNear, bs = kRefSize, bt = kRefNear, bc = kRefSize;
-      size_t xs = nr;
+      i64 bd, bs, bt, bc;
+      size_t xs;
       const bool big = e.X >= kRefSide && e.Y >= kRefSide;  // (a strip's thumbnail none)
       // (version 127: the thumbnail of an image some of whose blocks no scan
       // reached compared over its cells they are under half of, cu_m; a cut
@@ -5984,40 +6005,70 @@ struct PjCoro : JModel<f_DEC, LV> {
       i64 tx[8], ty[8];
       if (big)
         for (int t = 0; t < 8; t++) thumb_turn(e.t, t, e.X, e.Y, tu[t], tx[t], ty[t]);
-      for (size_t k = 0, l = 0; k < nr && l < kRefLook && (kd >= kRefFar || ksm) && big; k++) {
-        const RefEnt& r = ref_at(k);
-        if (!ref_live(r)) continue;
-        l++;
-        const i64 kdr = ksm && r.X >= (i64)e.X && r.Y >= (i64)e.Y ? 1000 : kd;
-        if (kdr < kRefFar) continue;
-        if (r.X < kRefSide || r.Y < kRefSide || r.nb > kRefBlocks * e.nb) continue;
-        const i64 d = scene_diff(e.t, e.X, e.Y, r.t, r.X, r.Y, am);
-        // (a crop as it is, and turned (transposed) where it does not fit so
-        // or is of the other orientation: a portrait one of a landscape
-        // image)
-        const bool c0 = tx[0] <= r.X && ty[0] <= r.Y && (e.X < e.Y) == (r.X < r.Y);
-        if (r.nc == e.nc && r.nb <= kRefCoef && tc)
-          for (int t = 0; t < 8; t++)
-            if (tx[t] <= r.X && ty[t] <= r.Y) {
-              const bool cr = l <= kRefCrop && (t ? (t & 1) && !c0 : true);
-              i64 at[2] = {0, 0}, cs[2] = {tx[t], ty[t]};
-              const i64 dt = t ? scene_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000;
-              i64 dc = cr ? crop_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y, at) : 1000;
-              if (cr && !t) {  // (or a crop resized smaller, of under 15/16 of it one way: else it is that one resized)
-                i64 a2[2], s2[2];
-                const i64 d2 = scrop_diff(tu[0], tx[0], ty[0], r.t, r.X, r.Y, a2, s2);
-                if (d2 < dc && (s2[0] * 16 < r.X * 15 || s2[1] * 16 < r.Y * 15)) dc = d2, at[0] = a2[0], at[1] = a2[1], cs[0] = s2[0], cs[1] = s2[1];
+      // the nearest (with avl, of those the decompressor will likely have:
+      // ref_av()), and its distance
+      auto look = [&](bool avl) -> i64 {
+        x = xt = xc = xs = nr, px = false, ct = 0, cat[0] = cat[1] = csz[0] = csz[1] = 0;
+        bd = kRefNear, bs = kRefSize, bt = kRefNear, bc = kRefSize;
+        for (size_t k = 0, l = 0; k < nr && l < kRefLook && (kd >= kRefFar || ksm) && big; k++) {
+          const RefEnt& r = ref_at(k);
+          if (!ref_live(r) || (avl && !ref_av(r))) continue;
+          l++;
+          const i64 kdr = ksm && r.X >= (i64)e.X && r.Y >= (i64)e.Y ? 1000 : kd;
+          if (kdr < kRefFar) continue;
+          if (r.X < kRefSide || r.Y < kRefSide || r.nb > kRefBlocks * e.nb) continue;
+          const i64 d = scene_diff(e.t, e.X, e.Y, r.t, r.X, r.Y, am);
+          // (a crop as it is, and turned (transposed) where it does not fit so
+          // or is of the other orientation: a portrait one of a landscape
+          // image)
+          const bool c0 = tx[0] <= r.X && ty[0] <= r.Y && (e.X < e.Y) == (r.X < r.Y);
+          if (r.nc == e.nc && r.nb <= kRefCoef && tc)
+            for (int t = 0; t < 8; t++)
+              if (tx[t] <= r.X && ty[t] <= r.Y) {
+                const bool cr = l <= kRefCrop && (t ? (t & 1) && !c0 : true);
+                i64 at[2] = {0, 0}, cs[2] = {tx[t], ty[t]};
+                const i64 dt = t ? scene_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000;
+                i64 dc = cr ? crop_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y, at) : 1000;
+                if (cr && !t) {  // (or a crop resized smaller, of under 15/16 of it one way: else it is that one resized)
+                  i64 a2[2], s2[2];
+                  const i64 d2 = scrop_diff(tu[0], tx[0], ty[0], r.t, r.X, r.Y, a2, s2);
+                  if (d2 < dc && (s2[0] * 16 < r.X * 15 || s2[1] * 16 < r.Y * 15)) dc = d2, at[0] = a2[0], at[1] = a2[1], cs[0] = s2[0], cs[1] = s2[1];
+                }
+                if (dt < bt && 2 * dt < kdr) bt = dt, xt = k;
+                if (dc < bc && 2 * dc < kdr) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1], csz[0] = cs[0], csz[1] = cs[1];
               }
-              if (dt < bt && 2 * dt < kdr) bt = dt, xt = k;
-              if (dc < bc && 2 * dc < kdr) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1], csz[0] = cs[0], csz[1] = cs[1];
-            }
-        if (2 * d >= kdr) continue;
-        const i64 dq = own || !e.h0 || r.h0 != e.h0 ? d : -1;
-        if (r.sh == e.sh ? dq < bd : dq < bs) (r.sh == e.sh ? bd : bs) = dq, (r.sh == e.sh ? x : xs) = k;
+          if (2 * d >= kdr) continue;
+          const i64 dq = own || !e.h0 || r.h0 != e.h0 ? d : -1;
+          if (r.sh == e.sh ? dq < bd : dq < bs) (r.sh == e.sh ? bd : bs) = dq, (r.sh == e.sh ? x : xs) = k;
+        }
+        if (xt != nr && (x != nr ? 2 * bt >= bd : xs != nr && bt >= bs)) xt = nr;
+        if (xc != nr && (x != nr ? 2 * bc >= bd : xs != nr && bc >= bs)) xc = nr;
+        if (x == nr) x = xs, px = true;
+        i64 d = x != nr ? (px ? bs : bd) : 1000;
+        if (xt != nr) d = Min(d, bt);
+        if (xc != nr) d = Min(d, bc);
+        return d;
+      };
+      const i64 d1 = look(false);
+      // (an earlier segment's image the decompressor would wait for: one it
+      // will likely have instead, where there is one about as near, kAvPen
+      // more at most, of the same size or not as the first, and quantized as
+      // close to this image or closer: a burst of 12 photographs of 3000x2000
+      // in 2 segments decompressed in 1.6 CPUs instead of 1.0, its archive
+      // 0.17 % larger; 1,259 assorted images in 15, 2.91 CPUs to 3.02, 111 in
+      // 12, 2.87 to 3.18, their archives 0.009 % and 0.0007 % smaller)
+      auto late = [&](size_t y) { return y != nr && !ref_av(ref_at(y)); };
+      if (late(x) || late(xt) || late(xc)) {
+        const size_t sx = x, sxt = xt, sxc = xc;
+        const bool spx = px;
+        const int sct = ct;
+        const i64 sat[2] = {cat[0], cat[1]}, ssz[2] = {csz[0], csz[1]};
+        const i64 d2 = look(true);
+        auto first = [&](size_t a, size_t b, size_t c) { return a != nr ? a : b != nr ? b : c; };
+        const size_t y1 = first(sx, sxt, sxc), y2 = first(x, xt, xc);
+        if (y2 == nr || d2 > d1 + kAvPen || px != spx || q_abs64(ref_at(y2).q - e.q) > q_abs64(ref_at(y1).q - e.q))
+          x = sx, xt = sxt, xc = sxc, px = spx, ct = sct, cat[0] = sat[0], cat[1] = sat[1], csz[0] = ssz[0], csz[1] = ssz[1];
       }
-      if (xt != nr && (x != nr ? 2 * bt >= bd : xs != nr && bt >= bs)) xt = nr;
-      if (xc != nr && (x != nr ? 2 * bc >= bd : xs != nr && bc >= bs)) xc = nr;
-      if (x == nr) x = xs, px = true;
     }
     int rs = -1;  // (its coefficients, or its pixels reduced 2^rs times)
     bool kt = false;

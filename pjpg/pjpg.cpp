@@ -330,6 +330,9 @@ struct Pool {
   const u8* whole;
   bool scan;
   const PjRef* ext;
+  // compressing, the segments' starts, njobs + 1 of them (the input's end
+  // last), for PjCoro::ref_av()
+  const u64* segb;
   Gate* g;
   // (with g) the jobs' threads that may work at once (cap) and those that
   // do (act, under g's lock): one waiting in seg_read() leaves its place to
@@ -395,7 +398,7 @@ struct Pool {
       if (j.rc) j.refs.clear();  // (none, rather than the segment lost)
       j.out.clear();
     } else {
-      x.ext = ext, x.ext_n = j.ext_n;
+      x.ext = ext, x.ext_n = j.ext_n, x.segb = segb, x.nsegb = njobs;
       j.rc = run<Compressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, &j.raw, nullptr, 0, beside, &x);
       // (pj_store(), coro.inc; with -r never: RAW's bytes are there for
       // another compressor, whatever the archive's size); a segment whose
@@ -590,7 +593,13 @@ static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbo
     for (size_t i = 0; i < nj; i++) jobs[i].ext_n = ext.size(), ext.append(jobs[i].refs.p, jobs[i].refs.size()), jobs[i].refs.Quit();
     pl.ext = ext.p;
   }
+  Buf<u64> sb;
+  sb.Init();
+  for (size_t i = 0; i < nj; i++) sb.push_back(jobs[i].base);
+  sb.push_back(in.size());
+  pl.segb = sb.p;
   pool_run(pl, nthr);
+  sb.Quit();
   ext.Quit();
   int rc = 0;
   for (size_t i = 0; i < nj; i++) rc |= jobs[i].rc, st.add(jobs[i].st);
