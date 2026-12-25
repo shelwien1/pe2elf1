@@ -175,6 +175,14 @@ struct OclDev {
   std::vector<std::pair<cl_event, KStat*>> evs;            // launches whose times are not read yet
   double up = 0, down = 0, build_s = 0, open_s = 0;
   long nup = 0, ndown = 0;
+  // GSTT2_CL_CACHE=dir: each program's binary goes to dir (NVIDIA's binary is
+  // its PTX), with a .txt of its options and build log beside it, and later
+  // runs load it instead of building.  A file's name is the program's and a
+  // hash of its source, its options, the platform, the device and the driver
+  std::string cache, cid;
+  int cache_hits = 0, cache_saved = 0;
+  bool cache_err = false, cached = false;       // cached: the last Program came from the cache
+  std::vector<cl_program> loaded;               // the programs that did
 
   ~OclDev() { Close(); }
 
@@ -217,6 +225,12 @@ struct OclDev {
     open_s = wall()-t0;
     name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
            OclPlatStr(plat, CL_PLATFORM_NAME)+")";
+    if( const char* c = getenv("GSTT2_CL_CACHE") ) if( *c ) {
+      cache = c;
+      while( cache.size()>1 && (cache.back()=='/' || cache.back()=='\\') ) cache.pop_back();
+      cid = OclPlatStr(plat, CL_PLATFORM_NAME)+", "+OclPlatStr(plat, CL_PLATFORM_VERSION)+"; "+OclDevStr(dev, CL_DEVICE_NAME)+", "+
+            OclDevStr(dev, CL_DEVICE_VERSION)+", driver "+OclDevStr(dev, CL_DRIVER_VERSION);
+    }
     return ok = 1;
   }
 
@@ -229,14 +243,81 @@ struct OclDev {
     q = 0; ctx = 0; ok = 0;
   }
 
-  // one program per source and build options, built once
-  // (try_it: a failure to build is no error)
-  cl_program Program(const std::string& src, const std::string& opts, bool try_it = false) {
+  // a program's binary (NVIDIA: PTX, with its terminating zero); empty if
+  // there is none
+  std::string Binary(cl_program p) {
+    size_t n = 0;
+    if( !p || !p_clGetProgramInfo || p_clGetProgramInfo(p, CL_PROGRAM_BINARY_SIZES, sizeof(n), &n, 0)!=CL_SUCCESS || !n ) return "";
+    std::string s(n, 0);
+    byte* d = (byte*)&s[0];
+    if( p_clGetProgramInfo(p, CL_PROGRAM_BINARIES, sizeof(d), &d, 0)!=CL_SUCCESS ) return "";
+    return s;
+  }
+  // a program from a binary; 0 if it does not build
+  cl_program FromBinary(const std::string& s, const char* opts) {
+    if( !p_clCreateProgramWithBinary || s.empty() ) return 0;
+    const byte* c = (const byte*)s.data();
+    size_t n = s.size();
+    cl_int e = CL_SUCCESS, st = CL_SUCCESS;
+    cl_program x = p_clCreateProgramWithBinary(ctx, 1, &dev, &n, &c, &st, &e);
+    if( e!=CL_SUCCESS || !x ) return 0;
+    if( p_clBuildProgram(x, 1, &dev, opts, 0, 0)!=CL_SUCCESS ) { p_clReleaseProgram(x); return 0; }
+    return x;
+  }
+  static bool IsPtx(const std::string& s) { return s.find(".version")!=std::string::npos && s.find(".target")!=std::string::npos; }
+  // the cache's file for a program (without its extension)
+  std::string CacheName(const std::string& key, const std::string& tag) const {
+    char h[24];
+    snprintf(h, sizeof(h), "%016llx", (unsigned long long)Hash64(cid+"\n"+key));
+    return cache+"/"+(tag.empty() ? std::string("prog") : tag)+"-"+h;
+  }
+  cl_program Load(const std::string& f, const char* opts) {
+    for( int b = 0; b<2; b++ ) {
+      FILE* h = fopen((f+(b ? ".bin" : ".ptx")).c_str(), "rb");
+      if( !h ) continue;
+      std::string s;
+      char buf[65536];
+      for( size_t r; (r = fread(buf, 1, sizeof(buf), h))>0; ) s.append(buf, r);
+      fclose(h);
+      if( !b ) s += '\0';                         // (a .ptx is written without it)
+      if( cl_program p = FromBinary(s, opts) ) return p;
+    }
+    return 0;
+  }
+  static bool Exists(const std::string& f) { FILE* h = fopen(f.c_str(), "rb"); if( h ) fclose(h); return h!=0; }
+  static bool Put(const std::string& f, const std::string& s) {
+    const std::string t = f+".tmp";
+    FILE* h = fopen(t.c_str(), "wb");
+    if( !h ) return false;
+    const bool w = fwrite(s.data(), 1, s.size(), h)==s.size();
+    if( fclose(h)!=0 || !w ) { remove(t.c_str()); return false; }
+    remove(f.c_str());
+    return rename(t.c_str(), f.c_str())==0;
+  }
+  void Save(cl_program p, const std::string& f, const std::string& opts, const std::string& tag) {
+    std::string s = Binary(p);
+    if( IsPtx(s) ) while( !s.empty() && !s.back() ) s.pop_back();
+    if( s.empty() ) return;
+    MakeDir(cache.c_str());
+    const std::string info = "gstt2 built " __DATE__ " " __TIME__ "\n"+cid+"\n"+tag+"\noptions: "+opts+"\n\nbuild log:\n"+Log(p);
+    if( Put(f+(IsPtx(s) ? ".ptx" : ".bin"), s) && Put(f+".txt", info) ) cache_saved++;
+    else if( !cache_err ) cache_err = true, say("gstt2: opencl: GSTT2_CL_CACHE: cannot write %s\n", f.c_str());
+  }
+
+  // one program per source and build options, built once (try_it: a failure
+  // to build is no error).  tag: its name in GSTT2_CL_CACHE
+  cl_program Program(const std::string& src, const std::string& opts, bool try_it = false, const std::string& tag = std::string()) {
     if( !ok ) return 0;
     const std::string key = opts+"\n"+src;
     auto it = progs.find(key);
-    if( it!=progs.end() ) return it->second;
+    if( it!=progs.end() ) { cached = it->second && std::count(loaded.begin(), loaded.end(), it->second); return it->second; }
     const double t0 = wall();
+    std::string file;
+    cached = false;
+    if( !cache.empty() ) {
+      file = CacheName(key, tag);
+      if( cl_program p = Load(file, opts.c_str()) ) { cache_hits++; cached = true; loaded.push_back(p); build_s += wall()-t0; return progs[key] = p; }
+    }
     cl_int e = CL_SUCCESS;
     const char* s = src.c_str();
     cl_program p = p_clCreateProgramWithSource(ctx, 1, &s, 0, &e);
@@ -257,6 +338,7 @@ struct OclDev {
     }
     build_s += wall()-t0;
     progs[key] = p;
+    if( !file.empty() ) Save(p, file, opts, tag);
     return p;
   }
 
@@ -290,30 +372,26 @@ struct OclDev {
   }
   // NVIDIA: the program again, with a kernel limited to cap registers.  Its
   // driver takes -cl-nv-maxrregcount and may ignore it (581.57 does), but a
-  // program's binary is its PTX.  0: it is not (why), or it does not build
-  cl_program Capped(cl_program p, const char* kernel, int cap, const char* opts, const char*& why) {
-    size_t n = 0;
+  // program's binary is its PTX.  0: it is not (why), or it does not build.
+  // With GSTT2_CL_CACHE the PTX and its build log (the registers) go there
+  // too, as tag-maxnregN
+  cl_program Capped(cl_program p, const char* kernel, int cap, const char* opts, const char*& why, const std::string& tag = std::string()) {
     why = "no binary";
-    if( !ok || !p || !p_clGetProgramInfo || !p_clCreateProgramWithBinary ) return 0;
-    if( p_clGetProgramInfo(p, CL_PROGRAM_BINARY_SIZES, sizeof(n), &n, 0)!=CL_SUCCESS || !n ) return 0;
-    std::string s(n, 0);
-    byte* d = (byte*)&s[0];
-    if( p_clGetProgramInfo(p, CL_PROGRAM_BINARIES, sizeof(d), &d, 0)!=CL_SUCCESS ) return 0;
+    if( !ok || !p || !p_clCreateProgramWithBinary ) return 0;
+    std::string s = Binary(p);
+    if( s.empty() ) return 0;
     why = "the binary is not PTX";
     if( !PtxCap(s, kernel, cap) ) return 0;
     why = "the PTX does not build";
     auto it = progs.find(s);
     if( it!=progs.end() ) return it->second;
     const double t0 = wall();
-    const byte* c = (const byte*)s.data();
-    cl_int e = CL_SUCCESS, st = CL_SUCCESS;
-    n = s.size();
-    cl_program x = p_clCreateProgramWithBinary(ctx, 1, &dev, &n, &c, &st, &e);
-    if( e==CL_SUCCESS && x ) {
-      e = p_clBuildProgram(x, 1, &dev, opts, 0, 0);
-      if( e!=CL_SUCCESS ) { p_clReleaseProgram(x); x = 0; }
-    } else x = 0;
+    cl_program x = FromBinary(s, opts);
     build_s += wall()-t0;
+    if( x && !cache.empty() ) {
+      const std::string t = (tag.empty() ? std::string("prog") : tag)+"-maxnreg"+std::to_string(cap), f = CacheName(s, t);
+      if( !Exists(f+".txt") ) Save(x, f, opts, t);
+    }
     return progs[s] = x;
   }
 
@@ -443,6 +521,7 @@ struct OclDev {
     fprintf(f, "opencl: %s\n", name.c_str());
     fprintf(f, "  opened in %.2f s, kernel builds %.2f s; to device %.1f MB in %ld writes, from device %.1f MB in %ld reads\n",
             open_s, build_s, up/1e6, nup, down/1e6, ndown);
+    if( !cache.empty() ) fprintf(f, "  GSTT2_CL_CACHE %s: %d programs loaded from it, %d written to it\n", cache.c_str(), cache_hits, cache_saved);
     for( auto& k : kst )
       if( prof )
         fprintf(f, "  %-18s %9.2f s  %9ld launches  %9.1f us each\n", k.first.c_str(),
@@ -552,7 +631,7 @@ static void OclList(FILE* f, void (*extra)(OclDev*, FILE*) = 0) {
     {
       OclDev D;
       if( D.Open((int)i, 0) ) {
-        cl_program p = D.Program("__kernel void probe(__global float* a) { a[get_global_id(0)] += 1.0f; }", "");
+        cl_program p = D.Program("__kernel void probe(__global float* a) { a[get_global_id(0)] += 1.0f; }", "", false, "probe");
         if( cl_kernel k = D.Kernel(p, "probe", 0) ) {
           p_clGetKernelWorkGroupInfo(k, d, CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE, sizeof(simd), &simd, 0);
           p_clReleaseKernel(k);

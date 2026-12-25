@@ -1150,17 +1150,23 @@ struct BankCl {
     if( prof ) *prof = false;
     static const char* const as[4] = {" -DASM=asm -DWIDE", " -DASM=__asm__ -DWIDE", " -DASM=asm", " -DASM=__asm__"};
     static int a0 = 0;                           // the first of them that builds
+    // its name in GSTT2_CL_CACHE
+    std::string tag = z.w ? "bk_code-W"+std::to_string(z.w)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
+    if( z.w8 ) tag += "-bytes";
+    if( z.prof ) tag += "-prof";
+    if( z.cap && D.nvopt ) tag += "-cap"+std::to_string(z.cap);
     if( nv ) for( int p = z.prof; p>=0; p-- ) for( int a = a0; a<4; a++ ) {
       const std::string ok = o+as[a]+(p ? " -DPROF" : "");
-      if( cl_program pr = D.Program(src, ok, true) ) {
+      if( cl_program pr = D.Program(src, ok, true, tag) ) {
         a0 = a;
         if( prof ) *prof = p;
         std::string h = ok.substr(base);
+        if( D.cached ) h += " (GSTT2_CL_CACHE)";
         int r = OclDev::Regs(D.Log(pr), "bk_code");
         if( D.nvopt && z.cap ) {
           const char* why;
           h += r ? " ("+std::to_string(r)+" registers; " : " (";
-          if( cl_program x = D.Capped(pr, "bk_code", z.cap, "-cl-nv-verbose", why) ) {
+          if( cl_program x = D.Capped(pr, "bk_code", z.cap, "-cl-nv-verbose", why, tag) ) {
             pr = x; r = OclDev::Regs(D.Log(x), "bk_code");
             h += "built again from PTX with .maxnreg "+std::to_string(z.cap)+")";
           } else {
@@ -1168,7 +1174,7 @@ struct BankCl {
             // the option as its specification has it, without the =
             std::string q = ok;
             q.replace(q.find("maxrregcount=")+12, 1, " ");
-            if( cl_program y = D.Program(src, q, true) ) {
+            if( cl_program y = D.Program(src, q, true, tag+"-sp") ) {
               const int k = OclDev::Regs(D.Log(y), "bk_code");
               h += "; the option without =: "+std::to_string(k);
               if( k && (!r || k<r) ) { pr = y; r = k; }
@@ -1182,8 +1188,9 @@ struct BankCl {
         return pr;
       }
     }
-    if( how ) *how = o.substr(base);
-    return D.Program(src, o);
+    cl_program pr = D.Program(src, o, false, tag);
+    if( how ) *how = o.substr(base)+(D.cached ? " (GSTT2_CL_CACHE)" : "");
+    return pr;
   }
   // the kernels for a shape, built once; 0: a failure
   const Prog* Get(const Shape& z) {

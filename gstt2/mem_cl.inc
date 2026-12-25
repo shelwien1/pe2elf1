@@ -29,7 +29,7 @@ __kernel void row(__global uint* A, uint m) { const uint q = (uint)get_global_id
 )CLSRC";
 
 static void MemRates(OclDev* D, FILE* f) {
-  cl_program pr = D->Program(kMemClSrc, "-cl-std=CL1.2", true);
+  cl_program pr = D->Program(kMemClSrc, "-cl-std=CL1.2", true, "mem");
   // up to 1 GB, as the bank's tables
   int top = 24;
   while( top>18 && ((qword(64)<<top)>D->maxbuf || (qword(64)<<top)>D->gmem/2) ) top--;

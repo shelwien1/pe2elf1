@@ -450,7 +450,7 @@ struct NetCl {
     NLP = T.nb*16;                               // LB is 1, 2 or 4
     NLA = T.ns*NLP;
     NP = Layout(s, off, gb);
-    cl_program pr = D.Program(kNetClSrc, Options(D, s, T.o.T, LB, NLP, off, gb, NP));
+    cl_program pr = D.Program(kNetClSrc, Options(D, s, T.o.T, LB, NLP, off, gb, NP), false, "net");
     if( !pr ) return false;
     kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(s.h)*LB);
     kwg = D.Kernel(pr, "net_wgrad", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
@@ -587,7 +587,7 @@ static void NetClListKernels(OclDev* D, FILE* f) {
   s.A = 256; s.nn = 255;
   int off[NT_N], gb[NT_GRPS+1];
   const int np = NetCl::Layout(s, off, gb), lb = NetCl::DefaultLB(*D, s.h);
-  cl_program pr = D->Program(kNetClSrc, NetCl::Options(*D, s, 32, lb, 64, off, gb, np));
+  cl_program pr = D->Program(kNetClSrc, NetCl::Options(*D, s, 32, lb, 64, off, gb, np), false, "net");
   if( !pr ) { fprintf(f, "        trainer kernels    do not build here\n"); return; }
   fprintf(f, "        trainer (h%d e%d, 64 lanes, %d per work-group):\n", s.h, s.e, lb);
   static const char* names[] = {"net_quant", "net_stats", "net_fwdbwd", "net_wgrad", "net_wgemm", "net_update", "net_step"};

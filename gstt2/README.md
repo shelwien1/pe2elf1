@@ -663,6 +663,21 @@ Nothing is read back except the loss, once per epoch:
   (`-cl-opt-disable` let oclgrind run them). `GSTT2_CL_PROF=1`: the bank's
   phase clocks, above. `-v` also prints the time to close the device and
   the time from `main`'s start.
+- **`GSTT2_CL_CACHE=dir`** keeps each program gstt2 builds in `dir` (made if
+  missing): its binary, which NVIDIA's driver gives as PTX (`.ptx`; other
+  devices `.bin`), and a `.txt` with the platform, device and driver, the
+  options and the build log (on NVIDIA the registers and spills). The
+  name says which program it is (`bk_code-W32-KP32-S4-N64x32-cap168-…`,
+  `bk_upd-…`, `net-…`, `mem-…`) and ends in a hash of the source, the
+  options, the device and the driver, so another version of gstt2 or of
+  the driver writes new files. Later runs load the binary instead of
+  compiling the source; if it does not build, the source is compiled and
+  the file written again. On NVIDIA the PTX with `.maxnreg` is written
+  too (`…-maxnreg168-…`, with ptxas' log) but is made again from the
+  program's PTX at each run. `gstt2 l -v` with it writes every shape the
+  listing builds. `-v` marks loaded kernels "(GSTT2_CL_CACHE)" and counts
+  the programs loaded and written. NVIDIA's machine code (SASS) is not
+  given to OpenCL programs; the driver compiles the PTX into it.
 
 ## Archive format
 

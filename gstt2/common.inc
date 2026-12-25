@@ -23,6 +23,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(_WIN32)
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #if defined(__SSE3__)||defined(__x86_64__)||defined(_M_X64)
 #include <xmmintrin.h>
@@ -164,3 +169,15 @@ static uint ChecksumAdd(uint h, const byte* d, size_t n) {
   return h;
 }
 static uint Checksum(const byte* d, size_t n) { return ChecksumAdd(2166136261u, d, n); }
+static qword Hash64(const std::string& s) {        // FNV-1a, 64 bits
+  qword h = 14695981039346656037ull;
+  for( unsigned char c : s ) h = (h^c)*1099511628211ull;
+  return h;
+}
+static void MakeDir(const char* path) {
+#if defined(_WIN32)
+  _mkdir(path);
+#else
+  mkdir(path, 0777);
+#endif
+}

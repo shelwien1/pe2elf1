@@ -6,11 +6,6 @@
 // includes of their own.  See README.md.
 #include "common.inc"
 #include "progress.inc"
-#if defined(_WIN32)
-#include <direct.h>
-#else
-#include <sys/stat.h>
-#endif
 #include "pool.inc"
 #include "ac.inc"
 #include "tabs.inc"
@@ -514,13 +509,6 @@ static void WriteFile(const char* path, const byte* d, size_t n) {
   if( fclose(f)!=0 || !ok ) die("cannot write %s", path);
 }
 // the directory x extracts to, if it is not there yet
-static void MakeDir(const char* path) {
-#if defined(_WIN32)
-  _mkdir(path);
-#else
-  mkdir(path, 0777);
-#endif
-}
 static const char* BaseName(const char* p) {
   const char* b = p;
   for( const char* q = p; *q; q++ ) if( *q=='/' || *q=='\\' ) b = q+1;
