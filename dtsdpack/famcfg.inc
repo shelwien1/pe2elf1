@@ -65,10 +65,10 @@ struct FC_NAME {
   static constexpr bool pf = !fc_streq(FC_STR(FC_FAM), "smn");
   // (since format 234 the outside prediction in two more inputs: x23q, the mixers' of the hint's
   // counter, where there is no hint, its stretch times its magnitude, 2^-11, its weights from 0
-  // (smn's, abn's, scn's and vpn's, the outside prediction's families without the WAV); f5q, the
+  // (smn's, abn's and scn's, the outside prediction's families without the WAV); f5q, the
   // final mixer's fifth, its stretch, its weight from 0 (theirs, abd's and vqr's))
   static constexpr bool x23q = fc_streq(FC_STR(FC_FAM), "smn") || fc_streq(FC_STR(FC_FAM), "abn") ||
-                               fc_streq(FC_STR(FC_FAM), "scn") || fc_streq(FC_STR(FC_FAM), "vpn");
+                               fc_streq(FC_STR(FC_FAM), "scn");
   static constexpr bool f5q = x23q || fc_streq(FC_STR(FC_FAM), "abd") || fc_streq(FC_STR(FC_FAM), "vqr");
   // (since format 254 whether the family codes code_index_nw()'s decisions, its calibration's tables holding FC_PRP's,
   // FC_NW's and FC_DD's kinds too: smn's; the others' to FC_PRP, tc_fam's FC_KF)

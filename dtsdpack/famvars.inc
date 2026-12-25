@@ -3,7 +3,7 @@
 // Apart from model.inc for IDX/famtune.cpp, which replays a family's decisions without the model.
 
 // the families, X(name) each, in the order the model has them
-#define DTSD_FAMS(X) X(hdr) X(sid) X(sdd) X(sdn) X(jsc) X(abt) X(abd) X(abn) X(scl) X(scd) X(scn) X(hit) X(hid) X(smp) X(smd) X(smn) X(vqr) X(vqp) X(vpd) X(vpn) X(raw)
+#define DTSD_FAMS(X) X(hdr) X(sid) X(sdd) X(sdn) X(jsc) X(abt) X(abd) X(abn) X(scl) X(scd) X(scn) X(hit) X(hid) X(smp) X(smd) X(smn) X(vqr) X(vqp) X(vpd) X(raw)
 
 // The fields the hdr family codes, each of their own values (fld): the core frame's header and
 // coding header, a subframe's header fields, then the container's (below), then the XCH
@@ -63,9 +63,8 @@ enum { SF_PMODE, SF_PVQ, SF_TMODE, SF_JSHUFF, SF_JSCALE, SF_HFVQ, SF_LFE, SF_TMS
 //        25-63 the bits below the bucket's top, by the bucket and their place (the first two;
 //        the rest)
 //   vqp  the same (the ADPCM predictors' ranks, vqr's before format 116)
-//   vpd  the same, where the WAV is decoded (vqp's before format 132), and from format 161 to 166
-//        a channel's the WAV doesn't bind, by the LPC of its subband's decoded values
-//   vpn  the same, a channel's the WAV doesn't bind (vqp's or vpd's before format 167)
+//   vpd  the same, where the WAV is decoded (vqp's before format 132); a channel's the WAV doesn't
+//        bind too, from format 161 to 166 (then a family of its own, vpn, to 258: pvmix.inc since)
 //   raw  a byte's bits, by their place in its binary tree (1-255)
 enum { HN_SAME = TC_NODE, HN_SAME2, HN_BIT, HN_SIGN, HN_N };
 enum { SN_SAME = TC_NODE, SN_SAMEP, SN_BIT, SN_IX, SN_IXPOS = SN_IX + 16, SN_SIGN = SN_IXPOS + 16, SN_N };
@@ -106,7 +105,6 @@ constexpr int M_smn_ND = QN_N, M_smn_MND = TC_MNODE, M_smn_NG = 1;
 constexpr int M_vqr_ND = VN_N, M_vqr_MND = 1, M_vqr_NG = 1;
 constexpr int M_vqp_ND = VN_N, M_vqp_MND = 1, M_vqp_NG = 1;
 constexpr int M_vpd_ND = VN_N, M_vpd_MND = 1, M_vpd_NG = 1;
-constexpr int M_vpn_ND = VN_N, M_vpn_MND = 1, M_vpn_NG = 1;
 constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 
 // Each family's variables, X(name) each, as M_<family>_v has them: what the model fills and the
@@ -282,7 +280,6 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 #define M_vqr_VARS(X) X(kd) X(cc) X(bd) X(mg) X(gn) X(lh) X(ml) X(nc) X(gr) X(mq)
 #define M_vqp_VARS(X) M_vqr_VARS(X)  // (vqr's, kd VK_PVQ and VK_PVE)
 #define M_vpd_VARS(X) M_vqr_VARS(X)  // (the same, where the WAV is decoded)
-#define M_vpn_VARS(X) M_vqr_VARS(X)  // (the same, a channel the WAV doesn't bind)
 #define M_raw_VARS(X) X(c1) X(c2) X(code) X(at) X(cl)
 
 // the variables as the model gives them to a family

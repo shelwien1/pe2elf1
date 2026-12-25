@@ -63,11 +63,10 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   U8 hv9_bz[NB], hv9_cz[NCH][NB], hv9_wz[NCH], hv9_z0;
   double hv9_w[NCH][1 << HV9_G][HV9_K];
   // its ADPCM predictors by the LPC of the subband's last NW_NY decoded values (x96_pvq_nw()): those (a ring, pyp9
-  // the oldest's place; an inactive subband's 0, as its history) and how often each of the three first has been the
-  // predictor in the channel (as the core's pvt)
+  // the oldest's place; an inactive subband's 0, as its history)
   S32 py9[NCH][NB][B::NW_NY];
   U8 pyp9[NCH][NB];
-  U32 pvt9[NCH][3];
+  PvMix<NB> pvm9;
   // and its indexes in the core's subbands (x96_qr()): by ABITS 2 up to RQ9_AX (as coded), the class of the core's
   // index at the sample (0, 1 or more in size, none) and the core's step against X96's (RQ9_NR quarters of doublings
   // from 2^-4 up), the counts of each decision's 0s and 1s (RQ9_NN of them: v 0, its sign, its size past 1, 2 and 3
@@ -1188,13 +1187,10 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
     hv9_add(ch, b, z, lo);
     return lo;
   }
-  // Since format 251 channel ch's ADPCM predictor v (unbound) of subband b, as the core's code_pvq_nw(): against the
-  // LPC of the subband's last NW_NY decoded values (py9), moved toward the last predictor's coefficients and those of
-  // the channel before's and the one before it at the subband (where they predict there), the 64 blocks and then the
-  // block's 64 entries by code_cand()'s ranks, keyed by the distance from it and the prediction error on those values;
-  // the three first by how often each has been the predictor in the channel (pvt9). Without their WAVs (beside
-  // x96_hfvq_nw()'s) the X96 piece 54 bytes smaller, `96-24.dtsc` 109, FATE's X96 samples the same (alone 47 and 97
-  // smaller, FATE's 2 bigger each); the ring kept through an inactive subband, the same (README)
+  // Since format 251 channel ch's ADPCM predictor v (unbound) of subband b, as the core's
+  // (code_pvq_nw()): by the LPC of the subband's last NW_NY decoded values (py9), kept through an
+  // inactive subband, the last predictor, the channel before's and the one's before that at the
+  // subband (where they predict there)
   int x96_pvq_nw(const CoreRec& r, const X96Sub& s, int ch, int b, int v) {
     S32 y[B::NW_NY];
     for (int k = 0; k < B::NW_NY; k++) y[k] = py9[ch][b][(pyp9[ch][b] + k) & (B::NW_NY - 1)];
@@ -1206,10 +1202,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
     auto pr = [&](int e) {
       return e >= 0 && b >= r.x96start && b < r.x96nsubs[e] && s.pmode[e][b] ? (int)s.pvq[e][b] : -1;
     };
-    double pc[5][5];
-    const bool ce = B::pv_corr_y(y, pc);
-    return this->code_pvq_nw_c(al, hpv[ch][b] - 1, pr(ch - 1), pr(ch - 2), v, ch, b, g, lrank9[ch][b][VK_PVQ],
-                               lrank9[ch][b][VK_PVE], pc, ce, pvt9[ch]);
+    return this->code_pvq_nw(pvm9, y, al, hpv[ch][b] - 1, pr(ch - 1), pr(ch - 2), v, ch, b);
   }
 
   // (since format 250) channel ch's subband b's scale factor v (its kind k, its ABITS ba) where the WAV doesn't bind

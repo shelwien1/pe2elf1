@@ -12,7 +12,7 @@ static const U8 magic[DP_MAGIC] = {'d', 't', 's', 'd', 'p', 'a', 'c', 'k'};
 // (the version a byte to format 255; since format 256 that byte 0 (no format's version), the next the version less
 // 256: a build before reads version 0 and refuses it)
 static inline int dp_version(const U8* h) { return h[DP_AT_VERSION] ? h[DP_AT_VERSION] : 256 + h[DP_AT_VERSION2]; }
-constexpr int DP_VERSION = 258;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
+constexpr int DP_VERSION = 259;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
                                // extension as records; 4: a WAV at twice the core's rate, X96 and XXCH; 5: the
                                // scale factor search; 6: the bit allocation search; 7: the bits after the
                                // subframes as the bytes they end in, the energy's quarter of its bucket, the
@@ -567,7 +567,12 @@ constexpr int DP_VERSION = 258;  // the format's (2: a core channel's binding a 
                                // to 8191; the samples without the WAV by what the model's errors
                                // seconds ago say of theirs (loops.inc) too; the fits' sums of
                                // several blocks at once, the budget's weights by cells of the
-                               // index's size, the logistic's table of 16 knots a unit)
+                               // index's size, the logistic's table of 16 knots a unit; 259: those
+                               // samples by an adaptive filter of the last 512 errors of every
+                               // channel (echo.inc) too; the fits' sums of 16-bit samples, solved
+                               // in floats, with a ridge by each regressor's own sum; the ADPCM
+                               // predictors without the WAV by a learned model of the code book's
+                               // entries (pvmix.inc), vpn gone)
 
 static void put_le(U8* p, U64 v, int n) {
   for (int i = 0; i < n; i++) p[i] = (U8)(v >> (8 * i));

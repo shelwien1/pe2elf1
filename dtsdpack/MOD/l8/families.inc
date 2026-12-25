@@ -37,7 +37,5 @@
 #include "vqp_p.inc"
 #include "vpd_h.inc"
 #include "vpd_p.inc"
-#include "vpn_h.inc"
-#include "vpn_p.inc"
 #include "raw_h.inc"
 #include "raw_p.inc"

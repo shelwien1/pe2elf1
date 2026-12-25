@@ -348,15 +348,15 @@ struct Model : ModelX96<f_DEC, LV> {
           B::pv_nofit();
         } else if (bound[ch] && !(lw && B::jx_more(B::jx_pr[b], 0, 0))) {
           v = B::code_pvq(r, s, ch, b, v);
-        } else if (!bound[ch]) {  // (since format 161 by the LPC of its last 64 decoded values: code_pvq_nw();
-                                  // since format 180 the channel before's predictor first, since 181 by hits)
+        } else if (!bound[ch]) {  // (since format 161 by the LPC of its last 64 decoded values: code_pvq_nw())
           S64 al[4];
+          S32 y[B::NW_NY];
           int g, g4;
           B::nw_lpc(ch, b, al, &g, &g4);
+          for (int k = 0; k < B::NW_NY; k++) y[k] = B::nw_y[ch][b][(B::nw_yp[ch][b] + k) & (B::NW_NY - 1)];
           // (since format 224 an extension pass's channel's channels before the core's: nw_xc())
           auto pr = [&](int c) { return (c >= r.ch0() || B::nw_xc(r, c)) && b < r.nvqsub[c] && s.pmode[c][b] ? (int)s.pvq[c][b] : -1; };
-          v = B::code_pvq_nw(al, hist.pvq[ch][b] - 1, pr(ch - 1), pr(ch - 2), (int)v, ch, b, g, B::lrank[ch][b][VK_PVQ],
-                             B::lrank[ch][b][VK_PVE]);
+          v = B::code_pvq_nw(B::pvm, y, al, hist.pvq[ch][b] - 1, pr(ch - 1), pr(ch - 2), (int)v, ch, b);
         } else {
           if (bound[ch] && B::ss_rule()) B::pv_nofit();
           v = side_index(SF_PVQ, ch, b, v, 12, hist.pvq[ch][b], 8, 0);
@@ -946,7 +946,8 @@ struct Model : ModelX96<f_DEC, LV> {
           B::lfn_scl = (int)checked(hdr_field(F_LFEscaleIndex, 255, ENC ? s.lfescale : 0), 0, 127);
         }
         account(CAT_SIDE);
-        const double st = (double)SF7[B::lfn_scl & 127], mu = B::lfn_pred() / st;
+        // (a scale factor past the table's end, 0 there, only a damaged stream's)
+        const double st = (double)SF7[B::lfn_scl & 127], mu = st > 0.0 ? B::lfn_pred() / st : 0.0;
         const S64 pv = clip(nw_llround(mu), lo, hi);
         M_sdn_v D;  // (since format 181 under a logistic about the fit's value: lfe_val_n(); side_code()'s before)
         D.fld = SF_LFE, D.cc = chan_class(0), D.bd = 0, D.lv = vvar((S32)(pv + 129), kVal);
