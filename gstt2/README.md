@@ -752,14 +752,20 @@ Nothing is read back except the loss, once per epoch:
 - **The fault at 1,085 lanes.** Encoding enwik8 with `-S 5373952` lost the
   3090 at the third segment in three runs of three
   (`CL_INVALID_COMMAND_QUEUE`), and once the device was gone the host
-  trained 255 of 273 M windows: 6,500 and 9,275 s instead of 1,850. The
-  last report puts it in the first 8 epochs at W = 64 of a race inside the
-  context search's sample. With 13 to 16 lanes an SM two ways raced, few
-  enough for the sample's 112 full epochs; with three ways none did, and
-  that encode went through. Why it faults is not known: races over whole
-  lanes had run that kernel at 1,085 lanes, and neither the host, Intel's
-  runtime nor oclgrind's memory checker finds an access outside a buffer.
-  So the samples no longer race, and W = 64 does not run there at all.
+  trained 255 of 273 M windows: 6,500 and 9,275 s instead of 1,850. It was
+  the first heat at W = 64 of a race inside the context search's sample.
+  The kernels' 16-byte loads are inline PTX, which was not marked
+  `volatile`, so NVIDIA's compiler was free to load ahead of the test that
+  guards a load. The driver's PTX (`-K`) shows it in every kernel of W = 128
+  and of W = 64 with 32 inputs, and in none of W = 32: the network's output
+  weights are loaded before the loop over the bytes, in runs without a
+  network too, and by work-items that have no row. That PTX, translated to
+  C and run on the state of those 8 epochs with each access checked, reads
+  up to byte 4,720 of a buffer that the segment before had left at 2,240,
+  and makes no other access outside a buffer. (Such a read faults only if
+  nothing is mapped there, so most runs got away with it.) Now the loads
+  are `volatile`, and the network's buffers have room for all that these
+  loads can reach.
 - **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
   lane, without a race (32, 64, 128 or 256; it also lets a CPU device run
   the bank, and with fewer than 32 lanes). `GSTT2_CL_LB` sets the trainer's lanes per

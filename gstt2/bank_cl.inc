@@ -152,21 +152,31 @@ inline int dp4su(int z, int a, int b) { return z+(char)a*(int)(b&255)+(char)(a>>
 inline int hdot16(int z, int4 w, int4 h) { return dp4ss(dp4ss(dp4ss(dp4ss(z, w.x, h.x), w.y, h.y), w.z, h.z), w.w, h.w); }
 // 16 and 8 bytes of memory that the kernel does not write.  Of a plain vector
 // load LLVM makes one of each part when the parts are used one by one, and a
-// load costs an SM's 16 load/store units two clocks whatever its width
+// load costs an SM's 16 load/store units two clocks whatever its width.
+// (volatile: else the compiler may load ahead of the test that guards the load.
+// NVIDIA's did in every kernel of W = 64 and 128: the network's weights in a run
+// without one, and for work-items that have no row, from past a buffer's end)
 #ifdef WIDE
 inline int4 ld4(__global const int4* p) {
   int a, b, c, d;
-  ASM("ld.global.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(a), "=r"(b), "=r"(c), "=r"(d) : "l"((ulong)p));
+  ASM volatile("ld.global.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(a), "=r"(b), "=r"(c), "=r"(d) : "l"((ulong)p));
   return (int4)(a, b, c, d);
 }
 inline int2 ld2(__global const int4* p) {
   int a, b;
-  ASM("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(a), "=r"(b) : "l"((ulong)p));
+  ASM volatile("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(a), "=r"(b) : "l"((ulong)p));
   return (int2)(a, b);
 }
 #else
 inline int4 ld4(__global const int4* p) { return *p; }
 inline int2 ld2(__global const int4* p) { return *(__global const int2*)p; }
+#endif
+// the network's state in registers, for a loop of such loads: the compiler does
+// not keep local memory's contents over them
+#ifdef W8
+#define STATE_REGS(a) int4 a[H/16]; EACH(j_, H/16) a[j_] = lh.v4[j_]
+#else
+#define STATE_REGS(a) int2 a[H/8]; EACH(j_, H/8) a[j_] = lh.v[j_]
 #endif
 inline int clip(int x, int l) { return x<-l ? -l : x>l ? l : x; }
 // a slot's use count
@@ -479,15 +489,18 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       }
       // ---- meanwhile the network: its new state's products with the reset
       // state, in halves; in the second half byte, the next byte's products
-      if( P.net && hf ) TASKS(q, 2*H, 0) {
-        const int g = q>=H;
-        int s = 0;
+      if( P.net && hf ) {
+        STATE_REGS(hv);
+        TASKS(q, 2*H, 0) {
+          const int g = q>=H;
+          int s = 0;
 #ifdef W8
-        EACH(j, H/16) s = hdot16(s, ld4(NH+(g*(H/16)+j)*H+q-g*H), lh.v4[j]);
+          EACH(j, H/16) s = hdot16(s, ld4(NH+(g*(H/16)+j)*H+q-g*H), hv[j]);
 #else
-        EACH(j, H/8) s = hdot8(s, ld4(NH+(g*(H/8)+j)*H+q-g*H), lh.v[j]);
+          EACH(j, H/8) s = hdot8(s, ld4(NH+(g*(H/8)+j)*H+q-g*H), hv[j]);
 #endif
-        lzs[q] = s;
+          lzs[q] = s;
+        }
       }
       if( P.net && !hf && t ) TASKS(q, 2*H, 0) {
 #ifdef W8
@@ -606,19 +619,22 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       }
       if( P.net && !hf ) {
         // the network's output, then its part of the nodes
-        if( t ) TASKS(r, E+1, 32) {
-          int s = 0;
+        if( t ) {
+          STATE_REGS(hv);
+          TASKS(r, E+1, 32) {
+            int s = 0;
 #ifdef W8
-          EACH(j, H/16) s = hdot16(s, ld4(NO+j*(E+1)+r), lh.v4[j]);
+            EACH(j, H/16) s = hdot16(s, ld4(NO+j*(E+1)+r), hv[j]);
 #else
-          EACH(j, H/8) s = hdot8(s, ld4(NO+j*(E+1)+r), lh.v[j]);
+            EACH(j, H/8) s = hdot8(s, ld4(NO+j*(E+1)+r), hv[j]);
 #endif
-          if( r<E ) { const short y = (short)clamp(((i64)P.mo*s+(1<<(NETF-1)))>>NETF, (i64)-256, (i64)255); ly.s[r] = y; YB8(r, y); }
-          else {
+            if( r<E ) { const short y = (short)clamp(((i64)P.mo*s+(1<<(NETF-1)))>>NETF, (i64)-256, (i64)255); ly.s[r] = y; YB8(r, y); }
+            else {
 #ifdef W8
-            if( P.gx ) { int x = 0; EACH(j, H/16) x = hdot16(x, ld4(NO+(H/16)*(E+1)+j), lh.v4[j]); s += x*256; }
+              if( P.gx ) { int x = 0; EACH(j, H/16) x = hdot16(x, ld4(NO+(H/16)*(E+1)+j), hv[j]); s += x*256; }
 #endif
-            lg[0] = (int)clamp(((i64)P.mg*s+P.gb)>>NETF, (i64)-255, (i64)1023);
+              lg[0] = (int)clamp(((i64)P.mg*s+P.gb)>>NETF, (i64)-255, (i64)1023);
+            }
           }
         }
         LOC;
@@ -1351,9 +1367,8 @@ struct BankCl {
     Shape sz = {w, KP, S, H, E, ProfOn(), ways[0].cap, w8, ways[0].lg};
     at.kp = KP; at.steps = steps;
     // a race if the lanes run to their end and a third of the full epochs
-    // hold it.  (Not in the search's samples: on an RTX 3090 the first heat
-    // at W = 64 there, 1085 lanes, faulted in three runs of three, why is
-    // not known; whole lanes had raced the same kernel without a fault)
+    // hold it (not in the search's samples: a sample's race would have its own
+    // kernels built for a few ms of work)
     bool race = ways.size()>1 && steps>=std::min(c.csize, n) && steps>16u*c.B && (steps-16*c.B)/uint(c.B)>=3u*2*uint(ways.size())*RACE_EP;
     if( !forced ) for( auto& f : fits ) if( f.z.Like(sz) && (per ? PerSM(D, f.lanes)==per : abs(nl-f.lanes)*4<=f.lanes) ) {
       sz.w = w = f.z.w; sz.cap = f.z.cap; sz.lg = f.z.lg; race = false;
@@ -1412,6 +1427,9 @@ struct BankCl {
     // the network
     NetLane z0;
     memset(&z0, 0, sizeof(z0));
+    // (the network's buffers hold the largest that the kernel's loads can form,
+    // with no network too: see ld4)
+    for( int x : {NX, NC, NH, NO, NV} ) Need(x, size_t(4)*2*H*H);
     if( net ) {
       const int h = H, e = E, A = net->c.A;
       const i64 half = 1ll<<(NET_F-1);
@@ -1444,7 +1462,7 @@ struct BankCl {
       }
       Put(NX, nx); Put(NC, nc); Put(NH, nh); Put(NO, no); Put(NV, nv);
       net->Start(z0);
-    } else for( int x : {NX, NC, NH, NO, NV} ) Need(x, 64);
+    }
     // the lanes
     const size_t hs = sizeof(Lane)+size_t(H)*2*sizeof(int), lb = hs+size_t(E)*sizeof(short)+H;
     std::vector<byte> ls(lb*nlp, 0);
