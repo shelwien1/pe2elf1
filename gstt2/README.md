@@ -243,8 +243,12 @@ bits that the segment's alphabet leaves open. It is a port of oggcomp's
   so the window that is loaded for them always does. `bk_code` compiled for
   decoding alone has 2,840 instructions instead of 2,952 (sm_86, W = 64),
   most of the difference on the path that a byte of output takes; the
-  registers are the same. Not timed on a GPU. The encoder's carries go
-  straight to the output buffer.
+  registers are the same. The encoder's carries go straight to the output
+  buffer. Not timed on a GPU. On Intel's OpenCL CPU runtime (4 cores, each
+  launch at its fastest of 7 to 29 interleaved rounds) `bk_code` takes the
+  same time as with the old coder: book1 in 256 lanes 1.002 of it at
+  W = 64, its first 60,000 bytes 1.006 at W = 64 and 1.000 at W = 32. With
+  no coder at all those 60,000 bytes take 0.996 and 0.987.
 
 ### The network (`net.inc`, `train.inc`)
 
@@ -646,5 +650,6 @@ the end.
 | `pool.inc` | thread pool and spin barrier |
 | `progress.inc` | the progress line |
 | `common.inc` | basics |
+| `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
 | `tools/clbank.cpp` | the device's bank against the host's: cost, st, code, decoding |
