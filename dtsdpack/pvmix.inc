@@ -48,12 +48,6 @@ struct PvMix {
   LpV F[K][V], p[V];
   float t[2 * N];
 
-  static INLINE LpV ln(LpV x) {  // (within 2e-5)
-    const LpI i = (LpI)x;
-    const LpV f = (LpV)((i & 0x7fffff) | 0x3f800000) - 1.0f, e = __builtin_convertvector((i >> 23) - 127, LpV);
-    const LpV q = 0.30625729f + f * (-0.18474887f + f * (0.10190565f - 0.03066742f * f));
-    return (e + f) * 0.693147181f + f * (1.0f - f) * q;
-  }
   static INLINE LpV exp(LpV x) {  // (of -80 to 0; the fraction's part nw_tails()'s)
     const LpV z = x * 1.44269504f + 127.0f;
     const LpI k = __builtin_convertvector(z, LpI);
@@ -174,7 +168,7 @@ struct PvMix {
   INLINE void error(int k, const float* e, const LpV (*c)[V], const LpV* z) {
     for (int v = 0; v < V; v++) {
       const LpV x = c[0][v] * e[1] + c[1][v] * e[2] + c[2][v] * e[3] + c[3][v] * e[4];
-      F[k][v] = ln(lp_max((e[0] - 2.0f * x) + z[v], lp_all(1e-6f)));
+      F[k][v] = lp_ln(lp_max((e[0] - 2.0f * x) + z[v], lp_all(1e-6f)));
     }
   }
   // the distance from a, by the codewords' own forms z: in the metric whose product of a's with them is d's
@@ -199,7 +193,7 @@ struct PvMix {
     for (int v = 0; v < V; v++) {
       LpI x;
       for (int i = 0; i < LP_W; i++) x[i] = n[LP_W * v + i];
-      F[k][v] = ln(__builtin_convertvector(x, LpV) + a);
+      F[k][v] = lp_ln(__builtin_convertvector(x, LpV) + a);
     }
   }
   // Stage s's was its v-th: a step of the weights along their gradient, each by its past ones' (Adagrad)

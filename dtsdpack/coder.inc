@@ -83,6 +83,16 @@ struct Coder : h264p::Rangecoder<f_DEC> {
     return (int)b;
   }
 
+  // one of n symbols, c the sums of their frequencies (of CO_ONE) to each one's end: k, coding
+  INLINE int code_sym(const U32* c, int n, int k) {
+    k = RC::rc_Symbol(c, n, k);
+    if (!f_DEC && stats) cost[cat] += co_cost(c[k] - (k ? c[k - 1] : 0));
+#ifdef DTSD_FSTAT
+    if (!f_DEC && stats) fcost[fid] += co_cost(c[k] - (k ? c[k - 1] : 0));
+#endif
+    return k;
+  }
+
   // (since format 183) the code's length so far, 2^-16 bits: 8 bits for each byte the range has been
   // renormalized by, less the log2 of the range left, the coder's and the decoder's alike (what the
   // model's peak rule switch, model_smp.inc's code_q(), prices an index by: format 182 summed each

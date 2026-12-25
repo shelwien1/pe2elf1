@@ -59,22 +59,14 @@ static constexpr bool fc_streq(const char* a, const char* b) { return *a == *b &
 #endif
 struct FC_NAME {
   typedef FCF(_v) V;  // the variables, as the model fills them
-  // (whether a decision's coding prefetches the next node's rows, tc_fam's bit_x(): not smn's, the
-  // unbound channels' indexes', where the next decision is node + 1 at its length tree's root
-  // alone; there those reads were wasted, `f3.dts`'s instructions 3.6% fewer without them)
-  static constexpr bool pf = !fc_streq(FC_STR(FC_FAM), "smn");
   // (since format 234 the outside prediction in two more inputs: x23q, the mixers' of the hint's
   // counter, where there is no hint, its stretch times its magnitude, 2^-11, its weights from 0
-  // (smn's, abn's and scn's, the outside prediction's families without the WAV); f5q, the
+  // (abn's and scn's, the outside prediction's families without the WAV); f5q, the
   // final mixer's fifth, its stretch, its weight from 0 (theirs, abd's and vqr's))
-  static constexpr bool x23q = fc_streq(FC_STR(FC_FAM), "smn") || fc_streq(FC_STR(FC_FAM), "abn") ||
-                               fc_streq(FC_STR(FC_FAM), "scn");
+  static constexpr bool x23q = fc_streq(FC_STR(FC_FAM), "abn") || fc_streq(FC_STR(FC_FAM), "scn");
   static constexpr bool f5q = x23q || fc_streq(FC_STR(FC_FAM), "abd") || fc_streq(FC_STR(FC_FAM), "vqr");
-  // (since format 254 whether the family codes code_index_nw()'s decisions, its calibration's tables holding FC_PRP's,
-  // FC_NW's and FC_DD's kinds too: smn's; the others' to FC_PRP, tc_fam's FC_KF)
-  static constexpr bool nwq = fc_streq(FC_STR(FC_FAM), "smn");
   // (the sample families' rows in QN_SLOT's order; the first decision's node, which select() prefetches)
-  static constexpr bool qslot = fc_streq(FC_STR(FC_FAM), "smn") || fc_streq(FC_STR(FC_FAM), "smp") || fc_streq(FC_STR(FC_FAM), "smd");
+  static constexpr bool qslot = fc_streq(FC_STR(FC_FAM), "smp") || fc_streq(FC_STR(FC_FAM), "smd");
   static INLINE int slot(int node) { return qslot ? QN_SLOT[node] : node; }
   static constexpr int node0 = qslot ? QN_LEN + 1 : 0;
   typedef FCX(T) T;   // the level's tables

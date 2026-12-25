@@ -123,40 +123,16 @@ template <int f_DEC, class C> struct tc_fam {
   //  short streams 0.15% smaller, `s.2.dts`'s core 0.06% (to 1023 of 4096 alone, a of 2, `s.2.dts`
   //  32 bytes smaller and the short streams 9 bigger; a of 8 past 255 the short ones 17 smaller;
   //  every decision 20 more, the bins' interpolation 26, the kinds' tables 42; the cap's counts by
-  //  kind too, the same). Since format 227 eight more, FC_PRP's: the decisions code_index_nw()
-  //  codes by their outside prediction alone (pbit()); since format 228 ten (the magnitudes' bits
-  //  past LEN_TOP too, by the path), and 16 for smn's decisions there through the mixers, FC_NW's
-  //  (bit()'s kind: by the path, and the length's by the level of its tree, to 4, the top bits'
-  //  first and second, the sign's), and the bins half an octave (FC_S an octave, and the last's end:
-  //  FC_B), a of 1 to 511 of 4096 and 8 past it, halved at 65536 decisions. Since format 253 each
-  //  kind's bins by which value is the unlikely one too (a table of a kind's 0s and one of its 1s,
-  //  2 FC_K: kind 2 k + the unlikely value), and FC_PRP's and FC_NW's kinds by the scale of
-  //  code_index_nw()'s logistic in steps, ns, in FC_NSC classes (under 1/4, 1/2, 1, more: NW_FS)
-  //  (the 12 test pieces without their WAVs 7753370 bytes by format 252's build to 7752464, 906
-  //  smaller: the unlikely value 518, the cap's ends 12, the scale's classes 376; the corpus's 31
-  //  runs without their WAVs, by the unlikely value and the cap's ends alone, 5580 smaller, its 36
-  //  WAV runs 55. Against, with those two: the tables by whether the kind's last decision went the
-  //  unlikely way too, 193 smaller in all, not 530; the bins a quarter of an octave, 259; the scale's
-  //  classes from 1/2 (1/2, 1, 2), 856, from 1/sqrt(8), 889, from 1/sqrt(2), 772, 3 of them (to
-  //  1/sqrt(2)), 818, 8 (from 1/sqrt(8) to sqrt(8)), 799; by the ABITS too (1-2, 3-6, more), 835,
-  //  not 856; by whether a budget weighs the tails, 863; by the centre's offset, |nc| under 1/4 or
-  //  not, 390)
-  static constexpr int FC_NSC = 4, FC_DDC = 6;
-  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_DDM, FC_PRP = FC_DDM + 2 * (FC_DDC - 1),
-         FC_NW = FC_PRP + 10 * FC_NSC, FC_DD = FC_NW + 16 * FC_NSC, FC_K = FC_DD + (FC_DDC - 1) * 16 * FC_NSC };
-  //  (since format 256 smn's sign through the mixers by fc_sx too, and its zero decision (code_index_nw()'s length's
-  //  between 0 and 1, where its bits so far are 0) by fc_zx: kinds of their own past FC_K, FC_SXK for each of the
-  //  sign's classes but 0 (FC_NW's kind 7 of each dd class, scale's class and path), FC_ZXK for each of the zero
-  //  decision's (kinds 0-4 of each); the classes model_smp.inc's nw_cx())
-  static constexpr int FC_SXN = 10, FC_ZXN = 6, FC_SXK = (FC_K - FC_NW) / 8, FC_ZXK = 5 * FC_SXK;
-  static constexpr int FC_ZX0 = FC_K + (FC_SXN - 1) * FC_SXK;
-  //  (the kinds the family's tables hold: since format 254)
-  static constexpr int FC_KF = C::nwq ? FC_ZX0 + FC_ZXN * FC_ZXK : FC_PRP;
-  int fc_sx, fc_zx;
-  //  (since format 257 APM 2's share learned: each node's offset from bw's, in 2^-24 of the whole, since format 258
-  //  smn's each node's and class's, fc_bc, set by model_smp.inc's code_index_nw(); mix_code())
-  i32 fc_bwl[C::nwq ? 8 * ND : ND];
-  int fc_bc;
+  //  kind too, the same). Since format 227 the bins half an octave (FC_S an octave, and the last's
+  //  end: FC_B), a of 1 to 511 of 4096 and 8 past it, halved at 65536 decisions. Since format 253
+  //  each kind's bins by which value is the unlikely one too (a table of a kind's 0s and one of its
+  //  1s, 2 FC_K: kind 2 k + the unlikely value) (the 12 test pieces without their WAVs 518 bytes
+  //  smaller, the cap's ends 12). (From format 227 to 259 the kinds of the unbound channels' sample
+  //  indexes were here too, smn's: cls.inc since)
+  static constexpr int FC_DDC = 6;
+  enum { FC_SIGN, FC_FIRST, FC_MIX, FC_HINT, FC_PLAIN, FC_DDM, FC_K = FC_DDM + 2 * (FC_DDC - 1) };
+  //  (since format 257 APM 2's share learned: each node's offset from bw's, in 2^-24 of the whole: mix_code())
+  i32 fc_bwl[ND];
   static constexpr int FC_S = 2, FC_B = 8 * FC_S + 1;
   //  (a bin's expected and made side by side, e and m, one line to load, not two: since format 254's speed-up;
   //  with fc_ddk()'s class by a sum, compressing `dts_es.dtsc` without its WAV, by callgrind's simulated caches
@@ -164,47 +140,32 @@ template <int f_DEC, class C> struct tc_fam {
   //  instructions)
   //  (since format 256 e and m 32 bits each, in 2^-15 of a decision (FC_EB), not 64 bits in 2^-18,
   //  e's steps rounded to the nearest, and the decoder's cached ratio fc_r 32 bits, 65536 below the
-  //  ratio (zeroed memory: 1), both clamped to 2^31 - 1: smn's tables 0.63 MB, not 1.26; by format
-  //  255's rates the corpus's 31 runs without their WAVs and the 12 pieces the same sizes to the
-  //  byte, compressing the DTS:X sample without its WAV 1.2% sooner by 60 paired runs,
-  //  `dts_es.dtsc` 0.2%; against, the ratios by exact double divisions, the same output, no sooner)
+  //  ratio (zeroed memory: 1), both clamped to 2^31 - 1: half the memory, the corpus's 31 runs
+  //  without their WAVs and the 12 pieces the same sizes to the byte)
   struct fc_em {
     u32 e, m;
   };
   static constexpr int FC_EB = CO_PBITS - 3;
-  static constexpr int FC_BWL_SH = C::nwq ? 5 : 3;  // (the learned share's step: mix_code())
-  fc_em fc_t[2 * FC_KF][FC_B];
-  S32 fc_r[2 * FC_KF][FC_B];
+  static constexpr int FC_BWL_SH = 3;  // (the learned share's step: mix_code())
+  fc_em fc_t[2 * FC_K][FC_B];
+  S32 fc_r[2 * FC_K][FC_B];
   static INLINE U64 fc_ratio(U64 m, U64 e, U64 a) {
     const U64 r = ((m + a) << 16) / (e + a);
     return r < 0x7fffffffu ? r : 0x7fffffffu;
   }
   //  (since format 254 a decision through the mixers with an outside prediction, x21 its stretch (0 none), by dd too,
   //  the final probability's stretch toward the value it favours less x21's, in FC_DDC classes: under -1 nat, -1/4, 0,
-  //  to 1/4, 1, more (256 a nat), the third (-1/4 to 0) the kind itself; smn's FC_NW kinds, each other class its
-  //  16 FC_NSC from FC_DD, and every family's FC_FIRST and FC_MIX, each other class two from FC_DDM)
-  //  (the 12 test pieces without their WAVs 7752464 bytes by format 253's build to 7749711, 2753 smaller, each 70
-  //  (`dts_es.dtsc`) to 595 (`dtswavsample16.wav`) smaller, smn's FC_NW kinds alone 2353. Against, smn's alone but
-  //  where said: by whether x21 favours the value the mixture does, 125 smaller; by |x21|, 564, and whether x21 favours
-  //  it, 484; 3 classes at +-1/2 nat, 618, every family's too, 849, by |x21| under a nat or not too, 863; at +-1/4,
-  //  1460; at +-1, 278; 5 (-1, -1/4, 1/4, 1), 1639; 4 (-1/2, 0, 1/2), 1948, every family's too, 2291, the top class
-  //  split by whether x21 favours the other value, 1959; 4 (-1/4, 0, 1/4), 2178; 2 at 0, 1583; 8 (-1, -1/2, -1/4, 0,
-  //  1/4, 1/2, 1), 2311, every family's too, 2682; 8 (-1, -1/4, -1/16, 0, 1/16, 1/4, 1), 2267; the thresholds 3/2 as
-  //  far, 2155, 3/4 as far, 2369; (-1, -1/4, 0, 1/8, 1/2), 2333; the classes but the kind's own without the scale's
-  //  class, 2142; with every family's at (-1/2, 0, 1/2), 2698)
+  //  to 1/4, 1, more (256 a nat), the third (-1/4 to 0) the kind itself, FC_FIRST's or FC_MIX's, each other class two
+  //  from FC_DDM)
   static INLINE int fc_ddk(int kind, int p, int x21) {
-    const bool nw = kind >= FC_NW && kind < FC_DD, mk = kind == FC_FIRST || kind == FC_MIX;
-    if(!x21 || (!nw && !mk))
+    if(!x21 || (kind != FC_FIRST && kind != FC_MIX))
       return kind;
     const int xs = cm_stretch(p), dd = xs >= 0 ? xs - x21 : x21 - xs;
     //  (the class by a sum of the comparisons, 0-5, the kind's offset by a table, not by branches: dd falls
     //  either side of 0 near as often)
-    const int m = (dd >= -256) + (dd >= -64) + (dd >= 0) + (dd > 64) + (dd > 256);
-    static constexpr int G = 16 * FC_NSC, ONW[6] = {FC_DD - FC_NW, FC_DD + G - FC_NW, 0, FC_DD + 2 * G - FC_NW,
-                                                    FC_DD + 3 * G - FC_NW, FC_DD + 4 * G - FC_NW},
-                         OMK[6] = {FC_DDM - FC_FIRST, FC_DDM + 2 - FC_FIRST, 0, FC_DDM + 4 - FC_FIRST,
-                                   FC_DDM + 6 - FC_FIRST, FC_DDM + 8 - FC_FIRST};
-    return kind + (nw ? ONW[m] : OMK[m]);
+    static constexpr int O[6] = {FC_DDM - FC_FIRST,     FC_DDM + 2 - FC_FIRST, 0, FC_DDM + 4 - FC_FIRST,
+                                 FC_DDM + 6 - FC_FIRST, FC_DDM + 8 - FC_FIRST};
+    return kind + O[(dd >= -256) + (dd >= -64) + (dd >= 0) + (dd > 64) + (dd > 256)];
   }
   INLINE int fbit(int p, int b, int kind) {
     const bool lo = p <= 8, hi = p >= CM_PONE - 8;
@@ -466,15 +427,10 @@ template <int f_DEC, class C> struct tc_fam {
     }
     return e - 1;
   }
-  //  (since format 227) a decision by an outside prediction p alone, calibrated as kind FC_PRP + k
-  //  (since format 253 k 0-9 by the scale's class, 10 c + k: code_index_nw()'s):
-  //  none of the counters', mixers' or APMs' work, nor their training
-  INLINE int pbit(int p, int b, int k) { return fbit(cm_pclip(p), b, FC_PRP + k); }
-  //  (kind: the decision's calibration's, where not FC_MIX's, or FC_FIRST's for node 0)
-  INLINE int bit(int node, int b, int kind = -1) {
+  INLINE int bit(int node, int b) {
     if(UNLIKELY((unsigned)node >= (unsigned)ND))
       fatal("internal: decision node %d of a family of %d", node, ND);
-    return bit_x(node, b, kind);
+    return bit_x(node, b);
   }
   i64 codes(const tcx &v, i64 x, u32 sc) {
     i64 m = code(v, ENC ? (x < 0 ? -x : x) : 0);
@@ -547,50 +503,6 @@ template <int f_DEC, class C> struct tc_fam {
     }
 #undef TC_FETCH
   }
-  //  (without C::pf, smn's: the decision's rows but the counters', on their way as it starts: APM
-  //  2's whole, its bucket waiting on the mixers, its lines not; APM 1's and the mixers')
-  INLINE void fetch_late(int node) {
-    if(C::NAPM && C::bw < TC_BW_ONE) {
-      const u32 rf = pf[node];
-      if(rf) {
-        const char *a = (const char *)(ap2.e + (sz)(rf - 1) * (u32)ap2.q), *const z = (const char *)(ap2.e + (sz)rf * (u32)ap2.q) - 1;
-        for(; a < z; a += 64)
-          CM_PREFETCH(a);
-        CM_PREFETCH(z);
-      }
-    }
-    const u32 rs = C::NMIX > 1 || C::NAPM ? ps[node] : 0;
-    if(C::NAPM && rs)
-      CM_PREFETCH(ap.e + (sz)(rs - 1) * (u32)ap.q);
-    const i32 *w1 = mx.w + (sz)(bm + node) * NIN;
-    CM_PREFETCH(w1);
-    CM_PREFETCH(w1 + NIN - 1);
-    if(C::NMIX > 1) {
-      const i32 *w2 = mx2.w + (sz)(bw2 + node) * NIN;
-      CM_PREFETCH(w2);
-      CM_PREFETCH(w2 + NIN - 1);
-      if(rs) {
-        const i32 *w3 = mx3.w + (sz)(rs - 1) * NIN;
-        CM_PREFETCH(w3);
-        CM_PREFETCH(w3 + NIN - 1);
-      }
-      const i32 *wf = mxf.w + (sz)(bx + (u32)C::slot(node)) * TC_FIN;
-      CM_PREFETCH(wf);
-      CM_PREFETCH(wf + TC_FIN - 1);
-    }
-  }
-  //  (a tree's next node is not node + 1: the rows of mixers 1 and 2 that fetch() leaves, while
-  //  tc_touch, each touched as written as its node is coded)
-  INLINE void touch_mix(int node) {
-    const i32 *w1 = mx.w + (sz)(bm + node) * NIN;
-    CM_TOUCH(w1);
-    CM_TOUCH(w1 + NIN - 1);
-    if(C::NMIX > 1) {
-      const i32 *w2 = mx2.w + (sz)(bw2 + node) * NIN;
-      CM_TOUCH(w2);
-      CM_TOUCH(w2 + NIN - 1);
-    }
-  }
   //  (No -Wmaybe-uninitialized here: cnt_inputs sets the counters' vectors
   //  and cnt_update reads them, both where cn_v, but GCC at -O3 with AVX2
   //  cannot tell that the coding in between leaves cn_v as it was. Reading
@@ -609,17 +521,13 @@ template <int f_DEC, class C> struct tc_fam {
     __m256i cv[(NC + TC_CPV - 1) / TC_CPV], st[(NC + TC_CPV - 1) / TC_CPV];
 #endif
   };
-  INLINE int bit_x(int node, int b, int kind = -1) {
+  INLINE int bit_x(int node, int b) {
     TC_DUMP(rec('B', node, b, prpa ? prpa[node] : prp, hs));
-    if(C::pf && node + 1 < ND)
+    if(node + 1 < ND)
       fetch(node + 1);
-    else if(!C::pf && UNLIKELY(tc_touch))
-      touch_mix(node);
     CntRows r;
     for(int k = 0; k < NC; k++)
       r.cp[k] = cnt[k] + cb[k] + C::slot(node);
-    if(!C::pf)
-      fetch_late(node);
     //  The mixers' inputs: the counters' two probabilities each (in the
     //  order of the arrays), the APM's refinement of A's (A's own without
     //  APMs), the outside prediction, the bias and the hint's counter
@@ -637,7 +545,7 @@ template <int f_DEC, class C> struct tc_fam {
               x23 = zc ? cm_stretch(zc->P()) : C::x23q ? (x21 * (x21 < 0 ? -x21 : x21)) >> 11 : 0;
     cm_x16<NIN> xp;
     mix_inputs(r, x20, x21, x23, xp);
-    b = mix_code(node, b, xp, rs, kind, x21);
+    b = mix_code(node, b, xp, rs, x21);
     cnt_update(r, b);
     if(zc)
       zc->upd(b, C::rT, C::mwT);
@@ -717,7 +625,7 @@ template <int f_DEC, class C> struct tc_fam {
     }
   }
   //  the mixing, the bit coded with it, and the mixers and APMs trained
-  INLINE int mix_code(int node, int b, const cm_x16<NIN> &xp, u32 rs, int kind, int x21) {
+  INLINE int mix_code(int node, int b, const cm_x16<NIN> &xp, u32 rs, int x21) {
     (void)xp;
 #ifdef DTSD_AVX2
     const cm_x16<NIN> *xq = &xp;
@@ -740,29 +648,20 @@ template <int f_DEC, class C> struct tc_fam {
     //  (t-p)(pm-pa) 2^-FC_BWL_SH of the whole (t 1 where the decision went 0, else 0; p the
     //  probability coded), rounded to the nearest, the share kept within 0..1; against bw's shares
     //  fixed, by format 257's patterns the corpus's 31 runs without their WAVs 2700 bytes smaller
-    //  and the 12 pieces 462, by format 256's 6519 and 650; the steps floored, not rounded, every
-    //  run bigger, the shares drifting toward APM 2's; since format 258 smn's each node's and
-    //  class's, fc_bc, its path's and scale's (4 zp + fsc), its step 2^-5, the others' 2^-3, not
-    //  2^-5: with smn's APM 2 by 52 buckets, its bw 13 and its APM 1 counting to 8191 the corpus's
-    //  runs 2290 bytes smaller and the pieces 78, smn's class alone 667 and 22, the others' steps
-    //  alone 93 and 34)
-    const int xi = C::nwq ? 8 * node + fc_bc : node;  // (fc_bwl's)
+    //  and the 12 pieces 462; the steps floored, not rounded, every run bigger, the shares drifting
+    //  toward APM 2's; since format 258 its step 2^-3, 2^-5 before)
     int pa = 0, pf = pm;
     if(C::NAPM && C::bw < TC_BW_ONE) {
       pa = ap2.pps(C::NMIX > 1 ? mxf.pst : mx.pst, row_f(node));
-      const int w = ((C::bw << 20) + fc_bwl[xi]) >> 8;  // (within 0..65536: the step's clamp)
+      const int w = ((C::bw << 20) + fc_bwl[node]) >> 8;  // (within 0..65536: the step's clamp)
       pf = pa + ((w * (pm - pa) + 32768) >> 16);
     }
     const int pc = cm_pclip(pf);
-    int kd = fc_ddk(kind >= 0 ? kind : node ? FC_MIX : FC_FIRST, pc, x21);
-    if(C::nwq && (fc_sx | fc_zx)) {  // (since format 256 the sign's and the zero decision's kinds by their classes)
-      const int r = kd - FC_NW;
-      kd = fc_sx ? FC_K + (fc_sx - 1) * FC_SXK + (r >> 3) : FC_ZX0 + (fc_zx - 1) * FC_ZXK + (r >> 3) * 5 + (r & 7);
-    }
+    const int kd = fc_ddk(node ? FC_MIX : FC_FIRST, pc, x21);
     b = fbit(pc, b, kd);
     if(C::NAPM && C::bw < TC_BW_ONE) {  // (the share's step: (t-p)(pm-pa) 2^-FC_BWL_SH of the whole, rounded)
       const int t = b ? 0 : CM_PONE, g = (t - pc) * (pm - pa);  // (in 2^-24 of the whole, as fc_bwl)
-      fc_bwl[xi] = clip(fc_bwl[xi] + ((g + (1 << (FC_BWL_SH - 1))) >> FC_BWL_SH), -(C::bw << 20),
+      fc_bwl[node] = clip(fc_bwl[node] + ((g + (1 << (FC_BWL_SH - 1))) >> FC_BWL_SH), -(C::bw << 20),
                         (1 << 24) - (C::bw << 20));
     }
     mx.upd(b, C::lr, C::mb, mx.x, xq);

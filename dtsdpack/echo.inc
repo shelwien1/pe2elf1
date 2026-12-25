@@ -119,12 +119,9 @@ struct Echo {
   static INLINE float fmin(float a, float b) { return a < b ? a : b; }
   static INLINE LpV cut(LpV v, float m) { return lp_max(lp_min(v, lp_all(m)), lp_all(-m)); }
   static INLINE LpV flt(LpI a) { return __builtin_convertvector(a, LpV); }
-  static INLINE LpI ldi(const void* p) {
-    LpI v;
-    memcpy(&v, p, sizeof v);
-    return v;
-  }
-  static INLINE void sti(void* p, LpI v) { memcpy(p, &v, sizeof v); }
+  typedef S32 LpIu __attribute__((vector_size(32), aligned(1), may_alias));
+  static INLINE LpI ldi(const void* p) { return *(const LpIu*)p; }
+  static INLINE void sti(void* p, LpI v) { *(LpIu*)p = v; }
   static INLINE LpV lds(const S16* p) {  // (8 of 16 bits)
 #ifdef DTSD_AVX2
     return (LpV)_mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)p)));

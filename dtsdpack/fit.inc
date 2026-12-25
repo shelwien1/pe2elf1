@@ -303,6 +303,15 @@ static float ft_dot(const float* a, const float* b, int n) {
   if (k < n) s += ft_ld4(a + k) * ft_ld4(b + k);
   return lp_sum(s);
 }
+// y = L x
+static void ft_low(const float* L, int n, const float* x, float* y) {
+  for (int i = 0; i < n; L += (i | 3) + 1, i++) {
+    const int q = i & ~3;
+    float s = ft_dot(L, x, q);
+    for (int k = q; k <= i; k++) s += L[k] * x[k];
+    y[i] = s;
+  }
+}
 // u, 24 of them, less R's rows' past them, their first 24 entries, by w
 static void ft_less24(const float* R, int n, const float* w, float* u) {
   LpV a = lp_ld(u), b = lp_ld(u + 8), c = lp_ld(u + 16);

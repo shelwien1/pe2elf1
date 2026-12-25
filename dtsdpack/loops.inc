@@ -14,18 +14,16 @@
 // 8 floats or integers, in AVX2's registers or two of SSE2's: the same operations in either build
 typedef float LpV __attribute__((vector_size(32)));
 typedef S32 LpI __attribute__((vector_size(32)));
+// (8 floats in memory, wherever they lie: a memcpy() of each may be a call, by its size's check)
+typedef float LpVu __attribute__((vector_size(32), aligned(4), may_alias));
 constexpr int LP_W = 8;
 #ifdef __clang__
 #define LP_MIX(a, b, ...) __builtin_shufflevector(a, b, __VA_ARGS__)
 #else
 #define LP_MIX(a, b, ...) __builtin_shuffle(a, b, LpI{__VA_ARGS__})
 #endif
-static INLINE LpV lp_ld(const float* p) {
-  LpV v;
-  memcpy(&v, p, sizeof v);
-  return v;
-}
-static INLINE void lp_st(float* p, LpV v) { memcpy(p, &v, sizeof v); }
+static INLINE LpV lp_ld(const float* p) { return *(const LpVu*)p; }
+static INLINE void lp_st(float* p, LpV v) { *(LpVu*)p = v; }
 static INLINE LpV lp_all(float a) { return LpV{a, a, a, a, a, a, a, a}; }
 static INLINE LpV lp_min(LpV a, LpV b) { return a < b ? a : b; }
 static INLINE LpV lp_max(LpV a, LpV b) { return a > b ? a : b; }
@@ -48,6 +46,21 @@ static INLINE LpV lp_sums(const LpV* r) {
   const LpV a = lp_hadd(lp_hadd(r[0], r[1]), lp_hadd(r[2], r[3])),
             b = lp_hadd(lp_hadd(r[4], r[5]), lp_hadd(r[6], r[7]));
   return LP_MIX(a, b, 0, 1, 2, 3, 8, 9, 10, 11) + LP_MIX(a, b, 4, 5, 6, 7, 12, 13, 14, 15);
+}
+// their logs (within 2e-5)
+static INLINE LpV lp_ln(LpV x) {
+  const LpI i = (LpI)x;
+  const LpV f = (LpV)((i & 0x7fffff) | 0x3f800000) - 1.0f, e = __builtin_convertvector((i >> 23) - 127, LpV);
+  const LpV q = 0.30625729f + f * (-0.18474887f + f * (0.10190565f - 0.03066742f * f));
+  return (e + f) * 0.693147181f + f * (1.0f - f) * q;
+}
+static INLINE LpV lp_sqrt(LpV x) {
+#ifdef DTSD_AVX2
+  return (LpV)_mm256_sqrt_ps((__m256)x);
+#else
+  for (int k = 0; k < 8; k++) x[k] = sqrtf(x[k]);
+  return x;
+#endif
 }
 // r's 8 rows made its columns
 static INLINE void lp_turn(LpV* r) {

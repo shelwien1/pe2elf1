@@ -135,6 +135,24 @@ template <int f_DEC> struct Rangecoder : Coroutine {
     rpre &= -b;
     bit = b;
   }
+  //  One of n symbols, c the sums of their frequencies to each one's end, of 2^SCALElog in all or less: k,
+  //  coding; decoding, the one whose part of the range the code lies in, the last where past them all,
+  //  as only a broken stream's
+  INLINE int rc_Symbol(const uint *c, int n, int k) {
+    rc_Renorm();
+    if(f_DEC) {
+      k = 0;
+      for(int i = 0; i < n; i++)
+        k += code >= (uint)(((uint64_t)range * c[i]) >> SCALElog);
+      if(UNLIKELY(k > n - 1))
+        for(k = n - 1; k && c[k] == c[k - 1]; k--) {}
+    }
+    const uint a = k ? (uint)(((uint64_t)range * c[k - 1]) >> SCALElog) : 0;
+    const uint b = (uint)(((uint64_t)range * c[k]) >> SCALElog);
+    rpre = a;
+    range = b - a;
+    return k;
+  }
   //  A byte as it is: each of its 256 values equally likely, in one step
   //  (range at least 2^24 first, so each value has 2^16 of it or more: next
   //  to nothing is lost to the rounding). Decoding, the byte; a code past

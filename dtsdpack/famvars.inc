@@ -3,7 +3,7 @@
 // Apart from model.inc for IDX/famtune.cpp, which replays a family's decisions without the model.
 
 // the families, X(name) each, in the order the model has them
-#define DTSD_FAMS(X) X(hdr) X(sid) X(sdd) X(sdn) X(jsc) X(abt) X(abd) X(abn) X(scl) X(scd) X(scn) X(hit) X(hid) X(smp) X(smd) X(smn) X(vqr) X(vqp) X(vpd) X(raw)
+#define DTSD_FAMS(X) X(hdr) X(sid) X(sdd) X(sdn) X(jsc) X(abt) X(abd) X(abn) X(scl) X(scd) X(scn) X(hit) X(hid) X(smp) X(smd) X(vqr) X(vqp) X(vpd) X(raw)
 
 // The fields the hdr family codes, each of their own values (fld): the core frame's header and
 // coding header, a subframe's header fields, then the container's (below), then the XCH
@@ -48,17 +48,6 @@ enum { SF_PMODE, SF_PVQ, SF_TMODE, SF_JSHUFF, SF_JSCALE, SF_HFVQ, SF_LFE, SF_TMS
 //        the bits below the top (2-108: model_core.inc's code_len()), the rest in the mantissa
 //        plane; 109 the sign
 //   smd  the same, where the WAV is decoded (smp's before format 132)
-//   smn  the same, a channel the WAV doesn't bind: its residual from the fit of its decoded
-//        values (smp's or smd's before format 159); since format 160 nl the fit's value against
-//        the residuals' spread in half doublings (0-15: 2^-4 to 2^3.5), pk whether the nearest
-//        earlier channel has no values in the subband, and each decision with an outside
-//        prediction (model_smp.inc's code_index_nw()); since format 162 also such a channel's
-//        indexes the fit doesn't serve, about its value shrunk by its gain where the RMS rule has
-//        held: nr 0, nl that centre against the spread the scale factor says, ql that spread's;
-//        since format 163 where the stream's parts have kept to a cell of their own too, and at
-//        ABITS 1 and 2 where their peaks have reached the top index (FFmpeg's encodes), ql then
-//        the spread of the parts' mean square at that ABITS; since format 164 where the louder
-//        8's rule has held
 //   vqr  a rank (model_smp.inc's code_rank()): 13-24 its bucket (0; 1; 2-3; 4-7; ...) in unary,
 //        25-63 the bits below the bucket's top, by the bucket and their place (the first two;
 //        the rest)
@@ -101,7 +90,6 @@ constexpr int M_hit_ND = HT_N, M_hit_MND = 1, M_hit_NG = 1;
 constexpr int M_hid_ND = HT_N, M_hid_MND = 1, M_hid_NG = 1;
 constexpr int M_smp_ND = QN_N, M_smp_MND = TC_MNODE, M_smp_NG = 1;
 constexpr int M_smd_ND = QN_N, M_smd_MND = TC_MNODE, M_smd_NG = 1;
-constexpr int M_smn_ND = QN_N, M_smn_MND = TC_MNODE, M_smn_NG = 1;
 constexpr int M_vqr_ND = VN_N, M_vqr_MND = 1, M_vqr_NG = 1;
 constexpr int M_vqp_ND = VN_N, M_vqp_MND = 1, M_vqp_NG = 1;
 constexpr int M_vpd_ND = VN_N, M_vpd_MND = 1, M_vpd_NG = 1;
@@ -225,21 +213,8 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      length of the audio's index (0-21), hm how many of the
 //      subband's last 8 indexes weren't the audio's (to 3), pm whether the subband predicts, bd the
 //      subband, m1, m2 the lengths of the two indexes before in the subband (22 none), sq the sign
-//      of the audio's index (0 none or 0, 1 +, 2 -), s1 that of the index before; since format
-//      225 smn's (0 elsewhere): bu the budget's state (0 none, 1 the last value of its 8 or part,
-//      2-6 one to five before it, 7 six or more), bk its kind (1 the louder 8's rule, 2 the part's
-//      cell, 3 the peak rule's, the part's peak short of the cell, 4 reached), bp its
-//      pressure (what the rest may take over what they would at the cell's middle: 0 none or the
-//      peak rule's, 1-7 under 1/4, 1/2, 0.8, 1.25, 2, 4, more), bq the peak rule's, how likely the
-//      part then reaches its peak (0 none, 1-7 under 0.1, 0.25, 0.5, 0.75, 0.9, 0.97, more), jp the
-//      sample's place in its 8, wn how many values the subband has had (their bits, to 8), tr which
-//      side of the subband's transient (0 none, 1 before, 2 after), qd whether the subframe's step
-//      change rescaled the spreads, and which way (0 no, 1 smaller, 2 bigger), xp the extension pass, cv
-//      the channel's place in the pass (to 7), vi the residual's spread's square against its base's
-//      (0-7 under 0.8, 1.1, 1.5, 2, 3, 5, 9, more), rs the sign of the subband's last residual from
-//      the fit's value and cs that of the channel before's fit error of the sample, past a quarter
-//      of a step (0 none, 1 the fit's side, 2 the other); since format 234 zp the path that codes the
-//      sample (0 the fit's, 1 the z path's: code_index_nw()'s)
+//      of the audio's index (0 none or 0, 1 +, 2 -), s1 that of the index before; bk, none of the
+//      family's own patterns', an LFE value's for hit's lk and lj (since format 247: code_lfe())
 // hit: pm 0 a subband sample, 1 one of an ADPCM subband, 2 an LFE sample; nr, nl, ab, ql, hm as
 //      smp's
 // vqr: kd what is ranked (VK_*), cc, bd, mg how far the best candidate beats the next (0 within
@@ -273,10 +248,8 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 #define M_scd_VARS(X) M_scl_VARS(X)  // (scl's, where the scale factor search shows the WAV decoded)
 #define M_hit_VARS(X) X(pm) X(nr) X(nl) X(ab) X(ql) X(hm) X(lk) X(lj)
 #define M_hid_VARS(X) M_hit_VARS(X)  // (hit's, where the WAV is decoded)
-#define M_smp_VARS(X) X(ab) X(hw) X(pk) X(nr) X(nl) X(ql) X(hm) X(pm) X(bd) X(m1) X(m2) X(sq) X(s1) X(bu) X(jp) X(wn) \
-  X(tr) X(vi) X(qd) X(xp) X(cv) X(bk) X(bp) X(bq) X(rs) X(cs) X(zp)
+#define M_smp_VARS(X) X(ab) X(hw) X(pk) X(nr) X(nl) X(ql) X(hm) X(pm) X(bd) X(m1) X(m2) X(sq) X(s1) X(bk)
 #define M_smd_VARS(X) M_smp_VARS(X)  // (smp's, where the WAV is decoded)
-#define M_smn_VARS(X) M_smp_VARS(X)  // (smp's, a channel the WAV doesn't bind)
 #define M_vqr_VARS(X) X(kd) X(cc) X(bd) X(mg) X(gn) X(lh) X(ml) X(nc) X(gr) X(mq)
 #define M_vqp_VARS(X) M_vqr_VARS(X)  // (vqr's, kd VK_PVQ and VK_PVE)
 #define M_vpd_VARS(X) M_vqr_VARS(X)  // (the same, where the WAV is decoded)
