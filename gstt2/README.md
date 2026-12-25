@@ -327,7 +327,7 @@ The bank on a device takes three launches per epoch, with nothing read back:
 |---|---|
 | `bk_code` | one work-group of W items per lane: 128, 64 or 32, see the race below. It runs the lane's epoch: fields and context hashes, match lookups, slot loads, node inputs, the first layer, the second layer and the final maps, the network's step when there is one, the arithmetic coder, then the records, the slots' marks and the gradients (as atomics) |
 | `bk_upd` | one item per slot record, map entry, weight, final-map record and counter. It applies the epoch's records as the host's update jobs do. A slot that one record used is updated here; of a shared one the records' counts are summed, first in the work-group, then in a small table |
-| `bk_apl` | the shared slots, from the entries of that table, and the final maps' entries, from the lists `bk_upd` makes of them; it clears the marks |
+| `bk_apl` | the shared slots, from the entries of that table, and the final maps' entries; it clears the marks |
 
 How the kernels were fitted to a GPU, with no GPU here to time them:
 
@@ -613,22 +613,10 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   keeps the fastest for segments of the same shape with as many lanes an
   SM. On NVIDIA these are W = 128 and 64 for up to 4 lanes an SM, W = 64
   at 128 and W = 32 for up to 8, and for more W = 32 at the cap that fits
-  them all (168 up to 12, 128 up to 16), two lanes of 16 a warp (below),
-  W = 32 at 128 and W = 64 at 128 (two lanes of 16 also from 5 to 8);
+  them all (168 up to 12, 128 up to 16), W = 32 at 128 and W = 64 at 128;
   elsewhere the three widths. The first
   is what runs before a race. `-v` prints the times. `GSTT2_CL_W` sets a
   width and turns the race off (`GSTT2_CL_W=16x2`: two lanes of 16).
-- **`bk_apl` by lists.** It went through every place of the sums' table
-  (2^16 at 1,312 lanes, 2^18 at most, plus an eighth of the second part
-  when that was used) and every bit of the epoch's bytes (84,000 at 1,312
-  lanes) to find what to apply: about 390,000 work-items an epoch, with
-  two barriers a group, for some 25,000 places and as many entries. Now
-  `bk_upd` lists each place it takes and each entry of the final maps 1-2
-  it is the first to add to (one atomic count each, by the epoch's parity),
-  and 2^(ab-2) work-items of `bk_apl` share each list: about 45,000 in
-  all, no barriers. In the split profile above its slots took 23.0 µs
-  and its maps 1-2 17.6 of a 36 µs `bk_apl`. Checked against the host as
-  below, and with oclgrind's memory checker. Not timed on a GPU yet.
 - **Two lanes a warp** (`W=16x2`, LG = 2 in the kernel). The PTX of
   W = 32 from the 3090's cache shows how much of a byte runs on a lane's
   work-item 0 alone or on 16 of its 32: the byte's fields and the matches
@@ -651,11 +639,25 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   clocks of the load/store units: 707), its local memory 415 instead of
   467; the buffers after the launch are the device's. A lane's own work
   takes longer, the wide stages twice the steps, and an SM has half the
-  warps to hide memory's latency with. Not timed on a GPU yet: the race
-  decides, from 5 lanes an SM. Checked against the host on Intel's CPU runtime (odd
+  warps to hide memory's latency with. On the 3090 (184 registers) it lost
+  every race of an enwik8 run, by 7 to 22% of a full epoch with its
+  updates against W = 32 (464 µs against 416 for 1,085 lanes, 397 against
+  325 for 753, 295 against 249 for 481, where W = 64 took 213): fewer instructions in all, a longer
+  chain a lane, and the chain is what a byte waits for. So it no longer
+  races; `GSTT2_CL_W=16x2` runs it. Checked against the host on Intel's CPU runtime (odd
   lanes, a short last lane, records, networks, KP up to 80, B = 4 and 16:
   costs, codes and decoding the same) and with oclgrind's memory checker
   (33 lanes, the last ending part-way).
+- **`bk_apl` by lists: slower, undone.** `bk_upd` listed each place of
+  the sums it took and each entry of the final maps 1-2 it was the first
+  to add to, so that `bk_apl` would not scan the sums' table and every bit
+  of the epoch (about 390,000 work-items an epoch at 1,312 lanes, for some
+  25,000 places and as many entries). On the 3090 `bk_upd` went from 71.7
+  to 100.8 µs a launch and `bk_apl` from 36.1 to 54.9 (enwik8 at
+  `-S 5373952`: 4.46 s of decoding became 5.06): each listing is an atomic
+  count on one word, some 50,000 an epoch, and the 3090 does 1.6 G atomics
+  a second at one place (about 30 µs), and a listed entry is one more load
+  that waits for another.
 - **Registers.** A work-item's constants (its contexts, products and their
   addresses) are computed again each half byte instead of held through the
   epoch (`GSTT2_CL_OPT=-DHOLD` holds them; no faster on the 3090). ptxas
@@ -677,8 +679,13 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   prints the clocks a lane spends on a byte in each phase: the byte's
   fields and matches, the slot loads, the node inputs, the first layer,
   the second layer with the network's output, the coder's bits, and the
-  updates. For the last full epoch it prints how many lanes an SM ran at
-  once, how long a lane took, and the clock.
+  updates. It prints the launches' average times by eighths of the lanes'
+  bytes, and for the last full epoch of each eighth how long its lanes took
+  (from their start to their end, by the GPU's timer), how many an SM ran
+  at once, and the clock. On the 3090 the last full epoch of a segment took
+  its lanes 36 to 144 µs, while `bk_code` averaged 255 to 272 µs a full
+  epoch. With `-v` the table of launches gives how their times spread:
+  the time half of them took at most, 90% and 99% of them, and the longest.
 - `-b 16` halves the epochs. It costs 0.37% on book1 and 0.9% on wcc386
   and f05_200.bmp (bank alone).
 - **Safety net.**

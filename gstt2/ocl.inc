@@ -173,9 +173,22 @@ struct OclDev {
   std::string name;
   std::map<std::string, cl_program> progs;
   // -v: device time and launches per kernel, transfers, build time
-  struct KStat { double ms = 0; long n = 0; };
+  // a kernel's launches: their time, and how it spreads (16 bins an octave
+  // of microseconds, from a quarter)
+  struct KStat {
+    double ms = 0, mx = 0; long n = 0, nt = 0; uint h[288] = {};
+    double At(double f) const {                  // the time that a fraction f of the launches took at most, us
+      long c = 0;
+      for( int i = 0; i<288; i++ ) if( (c += h[i])>=f*nt ) return std::min(mx*1000, exp2((i-31.5)/16));
+      return mx*1000;
+    }
+  };
   std::map<std::string, KStat> kst;
-  std::vector<std::pair<cl_event, KStat*>> evs;            // launches whose times are not read yet
+  struct Ev { cl_event e; KStat* s; int tag; };
+  std::vector<Ev> evs;                                     // launches whose times are not read yet
+  // the times of the launches with a tag (Launch's), added up
+  enum { NTAG = 32 };
+  double tsum[NTAG] = {}; long tcnt[NTAG] = {};
   double up = 0, down = 0, build_s = 0, open_s = 0;
   long nup = 0, ndown = 0;
   // -K dir (GSTT2_CL_CACHE=dir): each program's binary goes to dir (NVIDIA's
@@ -496,11 +509,17 @@ struct OclDev {
   void Times() {
     for( auto& x : evs ) {
       cl_ulong t0 = 0, t1 = 0;
-      p_clWaitForEvents(1, &x.first);
-      p_clGetEventProfilingInfo(x.first, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, 0);
-      p_clGetEventProfilingInfo(x.first, CL_PROFILING_COMMAND_END, sizeof(t1), &t1, 0);
-      if( t1>t0 ) x.second->ms += double(t1-t0)/1e6;
-      p_clReleaseEvent(x.first);
+      p_clWaitForEvents(1, &x.e);
+      p_clGetEventProfilingInfo(x.e, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, 0);
+      p_clGetEventProfilingInfo(x.e, CL_PROFILING_COMMAND_END, sizeof(t1), &t1, 0);
+      if( t1>t0 ) {
+        const double ms = double(t1-t0)/1e6;
+        KStat& s = *x.s;
+        s.ms += ms; s.mx = std::max(s.mx, ms); s.nt++;
+        s.h[std::min(287, std::max(0, int(floor(log2(ms*1000)*16))+32))]++;
+        if( x.tag>=0 ) { tsum[x.tag] += ms; tcnt[x.tag]++; }
+      }
+      p_clReleaseEvent(x.e);
     }
     evs.clear();
   }
@@ -539,8 +558,8 @@ struct OclDev {
   }
   // mark: as in Run.  Its callback only stores the units; nothing waits
   // for the launch, and without callbacks (OpenCL 1.0) a mark counts when
-  // it is queued
-  int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly, qword mark = 0) {
+  // it is queued.  tag: with -v its time goes to tsum[tag] too
+  int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly, qword mark = 0, int tag = -1) {
     if( !ok ) return 0;
     // GSTT2_CL_FAIL=n: every n-th launch fails (a test of what follows a failure)
     static const long fail = getenv("GSTT2_CL_FAIL") ? atol(getenv("GSTT2_CL_FAIL")) : 0;
@@ -561,7 +580,7 @@ struct OclDev {
     s.n++;
     last = &it->first;
     since++;
-    if( prof ) { evs.push_back({ev, &s}); if( evs.size()>=4096 ) { p_clFlush(q); Times(); } }
+    if( prof ) { evs.push_back({ev, &s, tag<NTAG ? tag : -1}); if( evs.size()>=4096 ) { p_clFlush(q); Times(); } }
     else if( ev ) p_clReleaseEvent(ev);
     return 1;
   }
@@ -574,10 +593,13 @@ struct OclDev {
     if( reopens ) fprintf(f, "  opened again %d time%s, after failures\n", reopens, reopens>1 ? "s" : "");
     if( !cache.empty() ) fprintf(f, "  kernel cache %s: %d programs loaded from it, %d written to it\n", FullPath(cache).c_str(), cache_hits, cache_saved);
     for( auto& k : kst )
-      if( prof )
-        fprintf(f, "  %-18s %9.2f s  %9ld launches  %9.1f us each\n", k.first.c_str(),
-                k.second.ms/1000, k.second.n, k.second.ms*1000/std::max(1L, k.second.n));
-      else
+      if( prof ) {
+        const KStat& s = k.second;
+        fprintf(f, "  %-18s %9.2f s  %9ld launches  %9.1f us each", k.first.c_str(), s.ms/1000, s.n, s.ms*1000/std::max(1L, s.n));
+        // how they spread: half took at most, nine in ten, 99 in 100, the longest
+        if( s.nt>=64 ) fprintf(f, "  (us: half %.0f, 90%% %.0f, 99%% %.0f, most %.0f)", s.At(0.5), s.At(0.9), s.At(0.99), s.mx*1000);
+        fprintf(f, "\n");
+      } else
         fprintf(f, "  %-18s %9ld launches\n", k.first.c_str(), k.second.n);
   }
 };
