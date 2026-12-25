@@ -18,6 +18,13 @@ struct Params {
   uint f_fit;                           // 1: fit the prediction to the data on the way; 2: CoefModel2
   uint f_pad;                           // blocks beyond the edge are as libjpeg makes them
   uint lw[2];                           // widths to start with: LW_BASE+this*LW_STEP
+  const byte* own;                      // for each MCU: 1 if there is nothing like it in A; 0 pointer: there is for all
+};
+// What a Params only points to, for the decoder
+struct Parts {
+  Map map; Warp warp; byte* own;
+  void init( void ) { map.init(); warp.init(); own = 0; }
+  void done( void ) { map.done(); warp.done(); free(own); init(); }
 };
 
 static Number NUM;                      // small numbers in the header
@@ -81,22 +88,63 @@ static uint code_map( Map& m, uint chroma, const Frame& A, const Pipe& M ) {
   return 1;
 }
 
-// 0 if there is no such thing.  The Map is that of M.map, whatever is in it when decoding.
-static uint code_params( Params& P, const Frame& A, const Frame& B, Map* map=0 ) {
-  Pipe& M = P.M; Pipe D; uint i,x,f,f_tilt=0;
+// Displacements change little from one point to the next.  0 if there is no such thing.
+static uint code_warp( Warp& W, const Frame& B ) {
+  enum { TOP = 12 }; static Prob t[4][TOP]; static Number big; uint a,i,j,k,c; int e,p; sqword v;
+  W.step = code_num( (W.step>>WSB)-1 ); if( W.step>=(65536>>WSB) ) return 0;
+  W.step = (W.step+1)<<WSB;
+  if( CO.how==CO_DEC ) W.size( B.w, B.h, W.step );
+  const uint nx = W.nx, ny = W.ny; int* r = (int*)calloc( nx+1, sizeof(int) ); if( r==0 ) out_of_memory();            // what the row above was more than expected
+  big.init(); for( i=0; i<4; i++ ) for( j=0; j<TOP; j++ ) t[i][j].init();
+  for( a=0; a<2; a++ ) {
+    int* q = W.v+size_t(a)*W.n(); memset( r, 0, (nx+1)*sizeof(int) );
+    for( j=0; j<ny; j++ ) for( i=0; i<nx; i++,q++ ) {
+      const int l = i ? q[-1] : 0, u = j ? q[-int(nx)] : 0, d = i && j ? q[-int(nx)-1] : 0, lo = l<u ? l : u, hi = l<u ? u : l;
+      p = i==0 ? u : j==0 ? l : d>=hi ? lo : d<=lo ? hi : l+u-d;
+      c = uint( (i ? r[i-1] : r[0])+r[i] ); c = c<1 ? 0 : c<3 ? 1 : c<7 ? 2 : 3;
+      e = int(q[0])-p; const uint m = uint(absi( e ));
+      for( k=0; k<TOP; k++ ) if( code_prob( t[c][k], m>k, 60 )==0 ) break;
+      if( k==TOP ) k += big.code( m-TOP );
+      if( k>(WV_MAX*2) ) { free(r); return 0; }
+      e = int(k); if( k && CO.bit( 32768, q[0]<p ) ) e = -e;
+      v = p+e; if( (v<-WV_MAX) || (v>WV_MAX) ) { free(r); return 0; }
+      q[0] = int(v); r[i] = int(k);
+    }
+  }
+  free(r);
+  return 1;
+}
+
+// Which MCUs are not like A: often those around one are the same.
+static void code_own( byte* v, uint w, uint h ) {
+  static Prob t[81]; uint x,y,c; for( x=0; x<DIM(t); x++ ) t[x].init();
+  for( y=0; y<h; y++ ) for( x=0; x<w; x++,v++ ) {            // 2: beyond the edge
+    c = (x ? v[-1] : 2)*27+(y ? v[-int(w)] : 2)*9+(x && y ? v[-int(w)-1] : 2)*3+(y && (x+1<w) ? v[1-int(w)] : 2);
+    v[0] = byte( code_prob( t[c], v[0], 60 ) );
+  }
+}
+
+// 0 if there is no such thing.  What P points to is put in S when decoding.
+static uint code_params( Params& P, const Frame& A, const Frame& B, Parts* S=0 ) {
+  Pipe& M = P.M; Pipe D; uint i,x,f,f_tilt=0,f_warp=M.warp!=0; Map* map; Warp* warp;
   M.mode = code_num( M.mode );
   P.f_pad = code_num( P.f_pad );
   for( i=0; i<2; i++ ) P.lw[i] = uint( LW_DEF+code_int( int(P.lw[i])-LW_DEF ) )&63;
   P.f_fit = code_num( P.f_fit ); if( P.f_fit>2 ) return 0;
   if( M.mode==PIX_NONE ) return 1;
-  M.turn = code_num( M.turn );
+  x = M.turn|(uint(P.own!=0)<<3); x = code_num( x ); M.turn = x&7;
+  if( x>>4 ) return 0;
+  if( x&8 ) {
+    if( CO.how==CO_DEC ) { S->own = (byte*)calloc( B.mcux, B.mcuy ); if( S->own==0 ) out_of_memory(); P.own = S->own; }
+    code_own( (byte*)P.own, B.mcux, B.mcuy );                // (else it stays as it is)
+  }
   if( M.mode==PIX_PIXEL ) {
-    x = M.shrink|(M.simple<<2)|(M.planar<<3)|(M.fine<<4)|(M.thumb<<6)|(M.cosited<<8)|(M.dct<<10)|(M.bgr<<12)|(M.clip<<13)|(uint(M.tilt[0] || M.tilt[1])<<14);
+    x = M.shrink|(M.simple<<2)|(M.planar<<3)|(M.fine<<4)|(M.thumb<<6)|(M.cosited<<8)|(M.dct<<10)|(M.bgr<<12)|(M.clip<<13)|(uint(M.tilt[0] || M.tilt[1])<<14)|(f_warp<<15);
     x = code_num( x );
-    M.shrink = x&3; M.simple = (x>>2)&1; M.planar = (x>>3)&1; M.fine = (x>>4)&3; M.thumb = (x>>6)&3; M.cosited = (x>>8)&3; M.dct = (x>>10)&3; M.bgr = (x>>12)&1; M.clip = (x>>13)&1; f_tilt = (x>>14)&1;
+    M.shrink = x&3; M.simple = (x>>2)&1; M.planar = (x>>3)&1; M.fine = (x>>4)&3; M.thumb = (x>>6)&3; M.cosited = (x>>8)&3; M.dct = (x>>10)&3; M.bgr = (x>>12)&1; M.clip = (x>>13)&1; f_tilt = (x>>14)&1; f_warp = (x>>15)&1;
     M.filter = code_num( M.filter );
   }
-  if( M.mode==PIX_FREE ) { x = code_num( M.shrink|(uint(M.tilt[0] || M.tilt[1])<<2) ); M.shrink = x&3; f_tilt = (x>>2)&1; M.planar = 1; }
+  if( M.mode==PIX_FREE ) { x = code_num( M.shrink|(uint(M.tilt[0] || M.tilt[1])<<2)|(f_warp<<3) ); M.shrink = x&3; f_tilt = (x>>2)&1; f_warp = (x>>3)&1; M.planar = 1; }
   for( i=0; i<2; i++ ) M.tilt[i] = f_tilt ? code_int( M.tilt[i] ) : 0;
   if( (M.mode>PIX_FREE) || (M.turn>7) || (A.f_ok==0) ) return 0;
   D = M; default_box( A, B, D );
@@ -109,8 +157,13 @@ static uint code_params( Params& P, const Frame& A, const Frame& B, Map* map=0 )
   } else memcpy( M.box, D.box, sizeof(M.box) );
   for( i=0; i<4; i++ ) M.dst[i] = f&2 ? D.dst[i]+code_int( M.dst[i]-D.dst[i] ) : D.dst[i];
   if( Predictor::valid( A, B, M )==0 ) return 0;
+  if( f_warp && (M.mode!=PIX_COEF) ) {
+    if( CO.how==CO_DEC ) { M.warp = &S->warp; M.warp_id = 1; }
+    warp = (Warp*)M.warp;                                    // (what is coded is what is there)
+    if( (code_warp( *warp, B )==0) || (Predictor::valid_warp( B, *warp )==0) ) return 0;
+  }
   if( M.mode!=PIX_FREE ) return 1;
-  if( CO.how==CO_DEC ) { map->size( uint(M.dst[2]-M.dst[0]), uint(M.dst[3]-M.dst[1]) ); M.map = map; }
+  if( CO.how==CO_DEC ) { map = &S->map; map->size( uint(M.dst[2]-M.dst[0]), uint(M.dst[3]-M.dst[1]) ); M.map = map; }
   else map = (Map*)M.map;                                    // (what is coded is what is there)
   return code_map( *map, B.nc>1, A, M ) && Predictor::valid_map( B, M );
 }
@@ -138,12 +191,42 @@ static uint pad_regular( const Frame& B ) {
 
 enum { BAND = 16 };                     // MCU rows at a time
 
+// What each MCU takes, in bits, by either model
+struct Costs {
+  float *a,*b; uint n;
+  void init( uint _n ) { n=_n; a = (float*)calloc( size_t(n)*2, sizeof(float) ); b = a+n; if( a==0 ) out_of_memory(); }
+  void done( void ) { free(a); }
+};
+
+// Which are at most n from one that is set
+static byte* widened( const byte* v, uint w, uint h, uint n ) {
+  byte* o = (byte*)calloc( w, h ); uint x,y,c; if( o==0 ) out_of_memory();
+  for( y=0; y<h; y++ ) {
+    byte* q = o+size_t(y)*w;
+    for( c=0,x=0; x<w; x++ ) { if( v[size_t(y)*w+x] ) c = n+1; q[x] = c>0; c -= c>0; }
+    for( c=0,x=w; x-->0; )   { if( v[size_t(y)*w+x] ) c = n+1; q[x] |= c>0; c -= c>0; }
+  }
+  uint* a = (uint*)calloc( w, sizeof(uint) ); if( a==0 ) out_of_memory();
+  #define ROW { byte* q = o+size_t(y)*w; for( x=0; x<w; x++ ) { if( q[x]&1 ) a[x] = n+1; if( a[x] ) { q[x] |= 2; a[x]--; } } }
+  for( y=0; y<h; y++ ) ROW
+  memset( a, 0, w*sizeof(uint) );
+  for( y=h; y-->0; ) ROW
+  #undef ROW
+  free(a);
+  return o;
+}
+
 // The coefficients of B: encodes, decodes or counts, as CO does.  Of the MCU rows
 // from m0 on, up to n.  With D they are not coded, but D has their differences to what
 // is predicted, D1 the same sorted, see differ(); to decode only one of these is there.
 // Returns which are good.
-static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, uint comps=15, Frame* D=0, Frame* D1=0 ) {
-  static CoefModel C; static CoefModel2 C2; Predictor R; uint i,j,m,x,y,b,band,ok=3; const uint f_new = (P.f_fit>1) && !D && !D1; int lw[4]; int zero[64]; Comp* c;
+//
+// What is not like A (P.own) has a model of its own, for which there is no prediction.
+// To learn it also gets some thousand other blocks, and those that are near to what it is
+// for.  The first model does not get to see any of the second.  With E what each MCU
+// would take by either is found out; the second does not know of all, that is 0 then.
+static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, uint comps=15, Frame* D=0, Frame* D1=0, Costs* E=0 ) {
+  static CoefModel C; static CoefModel2 C2,O; Predictor R; uint i,j,m,x,y,b,band,ok=3; const uint f_new = (P.f_fit>1) && !D && !D1; int lw[4]; int zero[64]; Comp* c;
   if( n>B.mcuy-m0 ) n = B.mcuy-m0;
   band = n<BAND ? n : uint(BAND);
   bzero( zero );
@@ -151,6 +234,13 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
   for( i=0; i<2; i++ ) lw[i] = LW_BASE+int(P.lw[i])*LW_STEP;
   for( i=0; i<2; i++ ) if( lw[i]>LW_MAX ) lw[i] = LW_MAX;
   if( f_new ) C2.init( &B, band ); else C.init( &B, band, P.f_fit, lw );
+  enum { OWN_FIRST = 12000, OWN_NEAR = 4 };
+  const uint f_own = P.own && !D && !D1; byte* shown = 0;    // the MCUs that it learns from
+  if( f_own ) {
+    O.init( &B, band ); shown = widened( P.own, B.mcux, B.mcuy, OWN_NEAR );
+    for( x=0,i=0; i<B.nc; i++ ) x += B.c[i].h*B.c[i].v;
+    for( x=OWN_FIRST/x,j=m0*B.mcux; x && (j<(m0+n)*B.mcux); j++ ) if( P.own[j]==0 ) { shown[j] = 1; x--; }
+  }
   for( m=m0; m<m0+n; m+=b ) {
     if( (CO.how==CO_DEC) && CO.over() ) break;               // damaged
     b = m0+n-m<band ? m0+n-m : band;
@@ -167,9 +257,28 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
             if( s ) { if( (CO.how==CO_DEC) && !D && !D1 ) c->p[(size_t(j)*c->bw+x)*64] = s[0]; continue; }
           }
           const size_t at = (size_t(j)*c->bw+x)*64; const int* r = R.ok[i] ? R.block( i, x, j ) : zero; const uint k = c->cov[at/64]&2 ? 64 : 1;
-          if( D || D1 ) ok &= C.differ( i, x, y, c->p+at, r, k, D ? D->c[i].p+at : 0, D1 ? D1->c[i].p+at : 0, CO.how==CO_DEC );
-          else if( f_new ) C2.block( i, x, y, c->p+at, r, k );
-          else C.block( i, x, y, c->p+at, r, k );
+          const uint mcu = j/c->v*B.mcux+x/c->h, own = P.own ? P.own[mcu] : 0; short* p = c->p+at;
+          if( (D || D1) && own ) {
+            if( D ) ok &= C.as_is( p, k, D->c[i].p+at, CO.how==CO_DEC );
+            if( D1 ) ok &= C.as_is( p, k, D1->c[i].p+at, CO.how==CO_DEC );
+            C.skip( i, x, y );
+          } else if( D || D1 ) ok &= C.differ( i, x, y, p, r, k, D ? D->c[i].p+at : 0, D1 ? D1->c[i].p+at : 0, CO.how==CO_DEC );
+          else if( !f_own ) { if( f_new ) C2.block( i, x, y, p, r, k ); else C.block( i, x, y, p, r, k ); }
+          else {                                             // only what the block is coded by counts
+            const uint how = CO.how; qword cost = CO.cost;
+            if( E || !own ) {
+              C.f_still = C2.f_still = own; if( f_new ) C2.block( i, x, y, p, r, k ); else C.block( i, x, y, p, r, k );
+              if( E ) E->a[mcu] += float( double(CO.cost-cost)/65536 );
+              if( own ) CO.cost = cost; else cost = CO.cost;
+            }
+            if( !own ) CO.how = CO_COST;
+            if( shown[mcu] ) {
+              O.block( i, x, y, p, zero, k );
+              if( E ) E->b[mcu] += float( double(CO.cost-cost)/65536 );
+            } else O.skip( i, x, y, p, 1 );
+            if( own ) { if( f_new ) C2.skip( i, x, y, p, 0 ); else C.skip( i, x, y ); }      // (now p is known)
+            else { CO.how = how; CO.cost = cost; }
+          }
         }
         if( D || D1 ) {
           ok &= C.differ( i, CO.how==CO_DEC ); j = y+m*c->v; // only now there is what the padding is made of
@@ -178,15 +287,18 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
           }
         }
         if( f_new ) C2.next_row( i ); else C.next_row( i );
+        if( f_own ) O.next_row( i );
       }
     }
   }
   if( f_new ) C2.done(); else C.done();
+  if( f_own ) { O.done(); free( shown ); }
   R.done();
   return ok;
 }
 
 #include "jpgfit.inc"
+#include "jpgwarp.inc"
 #include "jpgfind.inc"
 
 //=============================================================================
@@ -316,16 +428,17 @@ static double entropy( const Frame& F ) {
   return s/log(2.0)/8;
 }
 // The coefficients as differences, in an image.  Returns IN_..., 0 if they cannot be.
-static uint encode_image( Sources& SA, Frame& F, const Params& P, Bytes& img ) {
-  Frame D[2]; Bytes o; uint ok,r=0;
+// size: about what they take.
+static uint encode_image( Sources& SA, Frame& F, const Params& P, Bytes& img, double& size ) {
+  Frame D[2]; Bytes o; uint ok,r=0; size = 0;
   frame_like( F, D[0] ); frame_like( F, D[1] ); o.init();
   ok = code_coefs( SA, F, P, 0, ~0u, 15, &D[0], &D[1] );
   if( (ok&1) && is_zero( D[0] ) ) r = IN_NONE;
   else {
-    if( (ok&1) && put_image( D[0], img ) ) r = IN_IMAGE;
+    if( (ok&1) && put_image( D[0], img ) ) { r = IN_IMAGE; size = entropy( D[0] ); }
     // If the prediction is bad there is little to gain from the order, and what the
     // image shows without it is worth more.
-    if( (ok&2) && ((r==0) || (entropy( D[1] )<entropy( D[0] )*0.96)) && put_image( D[1], o ) ) { img.done(); img = o; o.init(); r = IN_SORTED; }
+    if( (ok&2) && ((r==0) || (entropy( D[1] )<size*0.96)) && put_image( D[1], o ) ) { img.done(); img = o; o.init(); r = IN_SORTED; size = entropy( D[1] ); }
   }
   if( r!=IN_IMAGE && (r!=IN_SORTED) ) img.n = 0;
   D[0].done(); D[1].done(); o.done();
@@ -333,8 +446,8 @@ static uint encode_image( Sources& SA, Frame& F, const Params& P, Bytes& img ) {
 }
 
 // Returns IN_..., 0 if it cannot be.  With img the coefficients are there, if that is
-// needed.
-static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Params& _P, Bytes& o, Bytes* img=0 ) {
+// needed, and size is about what all takes.
+static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Params& _P, Bytes& o, Bytes* img=0, double* size=0 ) {
   static ByteModel BM; Params P = _P; Sources SA; Bytes f; Vec<Patch> L; size_t i; uint k,r=IN_ALL;
   CO.enc( &o ); NUM.init();
   code_num( J.nseg ); code_int( int(J.H.n)-81 );             // Pillow's have 81
@@ -343,7 +456,7 @@ static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
   for( k=0; k<J.scans.n; k++ ) code_scan( J.scans.p[k] );
   if( code_params( P, A.J.F, J.F )==0 ) { BM.done(); return 0; }
   SA.init( &A.J.F );
-  if( img ) r = encode_image( SA, J.F, P, *img ); else code_coefs( SA, J.F, P, 0, ~0u );
+  if( img ) r = encode_image( SA, J.F, P, *img, *size ); else code_coefs( SA, J.F, P, 0, ~0u );
   SA.done();
   if( r==0 ) { BM.done(); return 0; }
   f.init(); L.init();
@@ -352,12 +465,13 @@ static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
   code_patch( BM, f.p, f.n, b, L, 0 );
   BM.done(); f.done(); L.done();
   CO.flush();
+  if( img ) *size += double(o.n);
   return r;
 }
 
 // in: IN_..., with what is in the image if there is one.  0 if it cannot be.
 static uint decode( Source& A, const byte* d, size_t n, uint in, const byte* img, size_t n_img, Bytes& o ) {
-  static ByteModel BM; static Jfile J,I; static Map map; Params P; Sources SA; Bytes f; Vec<Patch> L; uint i,k,l,ok=0; Frame D;
+  static ByteModel BM; static Jfile J,I; static Parts parts; Params P; Sources SA; Bytes f; Vec<Patch> L; uint i,k,l,ok=0; Frame D;
   CO.dec( d, d+n ); NUM.init();
   J.init(); f.init(); L.init();
   J.nseg = code_num( 0 );
@@ -375,7 +489,7 @@ static uint decode( Source& A, const byte* d, size_t n, uint in, const byte* img
   if( J.survey()==0 ) goto Fail;
   for( k=0; k<J.scans.n; k++ ) { code_scan( J.scans.p[k] ); J.F.cover( J.scans.p[k] ); }
   memset( &P, 0, sizeof(P) );
-  map.init(); if( code_params( P, A.J.F, J.F, &map )==0 ) { map.done(); goto Fail; }
+  parts.init(); if( code_params( P, A.J.F, J.F, &parts )==0 ) { parts.done(); goto Fail; }
   SA.init( &A.J.F );
   if( in==IN_ALL ) ok = code_coefs( SA, J.F, P, 0, ~0u );
   else if( in==IN_NONE ) { frame_like( J.F, D ); ok = code_coefs( SA, J.F, P, 0, ~0u, 15, &D ); D.done(); }
@@ -386,7 +500,7 @@ static uint decode( Source& A, const byte* d, size_t n, uint in, const byte* img
     if( ok ) code_coefs( SA, J.F, P, 0, ~0u, 15, in==IN_IMAGE ? &I.F : 0, in==IN_SORTED ? &I.F : 0 );
     I.done();
   }
-  SA.done(); map.done(); if( ok==0 ) goto Fail;
+  SA.done(); parts.done(); if( ok==0 ) goto Fail;
   if( J.rebuild( f )==0 ) f.n = 0;
   ok = code_patch( BM, f.p, f.n, 0, L, &o );
   if( ok && (o.n==0) ) o.put( f.p, f.n );                    // nothing was changed
@@ -397,12 +511,19 @@ Fail:
 
 // file2, parsed as J, of A.  Returns one of IN_...
 static uint make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o, Bytes* img ) {
-  static Finder D; uint r;
+  static Finder D; uint r; double s,s1;
   A.need();
   D.init( A.J.F, J.F ); D.f_new = img==0; D.run(); const Params P = D.P; D.done();
-  if( img && (P.M.mode==PIX_NONE) ) return IN_FILE;
-  r = img ? encode_jpeg( A, J, b, n, P, o, img ) : 0;
+  if( img && (P.M.mode==PIX_NONE) ) return IN_FILE;          // (which has nothing to forget)
+  r = img ? encode_jpeg( A, J, b, n, P, o, img, &s ) : 0;
+  if( r && P.own ) {                                         // that was chosen for a coder that can tell what is not from A
+    Params Q = P; Bytes o1,i1; uint r1; Q.own = 0; o1.init(); i1.init();
+    r1 = encode_jpeg( A, J, b, n, Q, o1, &i1, &s1 );
+    if( r1 && (s1<s) ) { Bytes t; r = r1; t = o; o = o1; o1 = t; t = *img; *img = i1; i1 = t; }
+    o1.done(); i1.done();
+  }
   if( r==0 ) { o.n = 0; r = encode_jpeg( A, J, b, n, P, o ); }
+  D.forget();
   return r;
 }
 

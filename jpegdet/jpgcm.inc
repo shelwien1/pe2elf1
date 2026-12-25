@@ -355,6 +355,7 @@ struct Width {
 struct CoefModel {
   const Frame* F;
   uint  f_fit;                          // fit the prediction to the data on the way
+  uint  f_still;                        // nothing is learned from what is coded: to see what it would take
   Width *w; uint nw;
   Prob  *t; uint nt;
   Prob  eq[4][16];                      // all of a block is as predicted
@@ -387,7 +388,7 @@ struct CoefModel {
 
   void init( const Frame* _F, uint _band, uint _fit, const int* lw ) {
     uint i,j; int w0[CM_IN];
-    F=_F; band=_band; f_fit=_fit;
+    F=_F; band=_band; f_fit=_fit; f_still=0;
     nw = NSC*2*16*16*16; w = (Width*)malloc( nw*sizeof(Width) );
     nt = 1<<16; t = (Prob*)malloc( NCT*size_t(nt)*sizeof(Prob) );
     if( !w || !t ) out_of_memory();
@@ -458,7 +459,7 @@ struct CoefModel {
     X[0] = _mm256_cvtepi16_epi64( a ); X[1] = _mm256_cvtepi16_epi64( _mm_unpacklo_epi32( _mm_srli_si128( a, 8 ), d ) ); X[2] = _mm256_cvtepi16_epi64( _mm_srli_si128( d, 4 ) );
     M.set[0] = s0; M.set[1] = 1024+s1;
     s = M.mix( X );
-    b = CO.bit( squash(s), b );
+    b = CO.bit( squash(s), b ); if( f_still ) return b;
     M.update( X, b, 1000, 60 );
     // Prob.update: 24 bits are enough for the quotient, and what is added keeps whole ones whole
     const __m128i q = _mm_sub_epi32( _mm_set1_epi32( b ? 65535 : 0 ), _mm_and_si128( c, _mm_set1_epi32( 65535 ) ) );
@@ -469,6 +470,7 @@ struct CoefModel {
     return b;
   }
   void learn( const I8 P, uint b ) {
+    if( f_still ) return;
     int p[8]; st( p, P ); __m128i* v[NSC]; uint j; for( j=0; j<NSC; j++ ) v[j] = (__m128i*)(w+sc[j]);
     #define G(j) int(gr_tab[p[j]>>4])
     const I8 g = _mm256_setr_epi32( G(0), G(1), G(2), G(3), G(4), G(5), 0, 0 ), one = _mm256_set1_epi32( 65536 );
@@ -526,7 +528,7 @@ struct CoefModel {
     M.add( 256 );
     M.set[0] = s0; M.set[1] = 1024+s1;
     s = M.mix();
-    b = CO.bit( squash(s), b );
+    b = CO.bit( squash(s), b ); if( f_still ) return b;
     M.update( b, 1000, 60 );
     for( j=0; j<NCT; j++ ) ct[j]->update( b, c_limit );
     return b;
@@ -534,7 +536,7 @@ struct CoefModel {
   // Towards what would have made b likelier: the gradient by the log of the width,
   // over the sum of the information that there was.
   void learn( uint b ) {
-    uint j;
+    uint j; if( f_still ) return;
     for( j=0; j<NSC; j++ ) {
       Width& W = w[sc[j]]; uint g = gr_tab[pr[j]>>4];        // the probability is about e^(-x/width)
       int d = int(b<<16)-int(pr[j]);
@@ -745,7 +747,7 @@ struct CoefModel {
       // and learned from them.
       if( (near<=1) && (Q.p<EQ_RULE) ) later = &Q;
       else {
-        same = code_prob( Q, same, 1000 );
+        if( f_still ) same = CO.bit( Q.p, same ); else same = code_prob( Q, same, 1000 );
         e[0] = byte(same);
         if( same ) {
           for( z=0; z<n_coef; z++ ) { k = zz_nat[z]; p[k] = w[k]; }
@@ -769,15 +771,23 @@ struct CoefModel {
       v = coef( p[k], m, cc, k, q, bucket( a_nb/16 ), bucket( in/4 ), bucket( a_pr/64 ), lu );
       p[k] = short(v); if( later ) same &= p[k]==w[k];
       e = v*QF1-m;
-      if( f_fit ) { adapt( i, k, v*QF1 ); D[k] = e; }
+      if( f_fit ) { if( !f_still ) adapt( i, k, v*QF1 ); D[k] = e; }
       e = absi(e)-QF1/2; if( e<0 ) e = 0;
       const sqword g = sqword(e)*q/16; e = g>65535 ? 65535 : int(g);
       E[k] = e; in = in-in/4+uint(e); tot += uint(e);
     }
     for( ; z<64; z++ ) E[zz_nat[z]] = D[zz_nat[z]] = 0;
-    if( later ) { later->update( same, 1000 ); was[i][x+1] = byte(same); }
+    if( later && !f_still ) { later->update( same, 1000 ); was[i][x+1] = byte(same); }
     if( f_fit ) memcpy( keep[i]+(size_t(y)*bw+x)*64, D, 64*sizeof(int) );
     act[i][size_t(y)*bw+x] = int(tot/16);
+  }
+
+  // The same block, if it is not coded by this: it has nothing to tell.
+  void skip( uint i, uint x, uint y ) {
+    const uint bw = F->c[i].bw; const size_t n = 64*sizeof(int);
+    memset( err[i][0]+(size_t(x)+1)*64, 0, n ); memset( dif[i][0]+(size_t(x)+1)*64, 0, n );
+    if( f_fit ) memset( keep[i]+(size_t(y)*bw+x)*64, 0, n );
+    act[i][size_t(y)*bw+x] = 0; was[i][x+1] = 1;
   }
 
   // Instead of coding: d is what p is more than the prediction, rounded.  It is made of
@@ -809,6 +819,12 @@ struct CoefModel {
     B.p = p; B.d[0] = d0; B.d[1] = d1; B.x = x; B.y = y; B.n_coef = n_coef;
     for( z=0; z<n_coef; z++ ) { k = zz_nat[z]; m[k] = widen( r[k] ); }
     return f_fit ? differ( i, f_make ) : 3;
+  }
+  // A block that is not like A: d is what it is
+  static uint as_is( short* p, uint n_coef, short* d, uint f_make ) {
+    uint z,k,ok=1;
+    for( z=0; z<n_coef; z++ ) { k = zz_nat[z]; const short v = short( wrap( (f_make ? d : p)[k], k ) ); ok &= f_make || (v==p[k]); (f_make ? p : d)[k] = v; }
+    return ok ? 3 : 0;
   }
   uint differ( uint i, uint f_make ) {                       // the group is complete
     typedef Group::Item Item;

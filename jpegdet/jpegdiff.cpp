@@ -22,6 +22,9 @@
 //     known here: compressed again at another quality,       under 100
 //     turned, cropped, scaled, black bars added
 //   put upright, or turned by a few degrees, by a program    5-25% of file2
+//   a lens corrected, or in some other way bent              10-35%
+//   text, a logo or something else on it, or a part moved    as without that, and
+//                                                            what is new
 //   thumbnails and previews of cameras and editors           5-45%
 //   another scan of the same page                            40-50%
 //   the same picture in colour, if file1 is grey             5-35%
@@ -38,6 +41,9 @@
 //     If one is turned a bit against the other, as scans are, by how much (up to
 //     about 7 degrees) is had by least squares from how pixels are off.
 //     Only "c" does this.  What it finds goes to the .dif, "-v" shows it.
+//     The same goes for what is not the same everywhere (jpgwarp.inc): paper that
+//     was not flat, a lens, a hand that moved.  That takes a displacement for each
+//     point of a grid, as coarse as is best, which is linear in between.
 //     When none of the known ways gives file2 exactly, it is measured (jpgfit.inc)
 //     where in file1 each column and row was taken from, and by what filter.  That
 //     covers cameras that make a preview of what file1 was made of, by leaving out
@@ -54,6 +60,9 @@
 //     the blocks and components before: near any place the colours are about luma
 //     times something, which is fitted as it goes.  It learns slower, and takes
 //     about twice the time, so both are tried on some of file2.
+//     Where something is in file2 that is not in file1 at all, there is another
+//     of these without the prediction.  Which MCUs it codes is in the .dif ("own"),
+//     and is found by what each takes with either.
 //  5. If the file made of all that still differs from file2, as when that is
 //     damaged or has something after its end, the changes are added.
 //
@@ -86,8 +95,8 @@
 // A preview that was not made of file1 but of what file1 was made of too cannot be
 // had exactly: what file1's quantisation lost has to be added.
 //
-// Not found: text or logos on it, colour profile conversion, CMYK to RGB or back,
-// anything that is not the same all over the image.
+// Not found: colour profile conversion, CMYK to RGB or back, where something that was
+// moved to another place came from.
 //
 #ifndef _FILE_OFFSET_BITS
 #define _FILE_OFFSET_BITS 64

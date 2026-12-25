@@ -26,6 +26,8 @@ enum {
 
   TIB = 20, TI_MAX = 1<<(TIB-3),           // fraction bits of Pipe.tilt, and its limit
   TIW = 14, TIP = 8, TIN = 6,              // and of the weights and places for that; points
+  WVB = 4, WV_MAX = 64<<WVB,               // fraction bits of Warp.v, and its limit
+  WSB = 3, WFB = 10,                       // Warp.step is a multiple of 1<<WSB; fraction bits of places between two points
 };
 
 // The names are for -v.
@@ -68,6 +70,22 @@ struct Map {
   sqword where( uint a, uint i ) const { return (sqword(from[a])*(FX>>MOB))+((sqword(pitch[a])*at[a][i])>>(MPB-FXB)); }
 };
 
+// How B is bent: at points of it that are step pixels apart, from 0,0 on, how far to
+// the right and down what should be there is in what comes of A without this, in
+// 1/(1<<WVB) pixels of B.  Linear in between.
+struct Warp {
+  uint step,nx,ny;        // points in a row and rows of them
+  int* v;                 // all to the right, then all down
+  void init( void ) { bzero( *this ); }
+  void done( void ) { free(v); init(); }
+  uint n( void ) const { return nx*ny; }
+  void size( uint w, uint h, uint _step ) {
+    done(); step=_step; nx = (w+step-1)/step+1; ny = (h+step-1)/step+1;
+    v = (int*)calloc( size_t(n())*2, sizeof(int) ); if( v==0 ) out_of_memory();
+  }
+  void copy( const Warp& W ) { if( this==&W ) return; done(); *this = W; v = (int*)malloc( size_t(n())*2*sizeof(int) ); if( v==0 ) out_of_memory(); memcpy( v, W.v, size_t(n())*2*sizeof(int) ); }
+};
+
 struct Pipe {
   uint mode;
   uint turn;
@@ -89,6 +107,8 @@ struct Pipe {
   int  box[4];            // x0,y0,x1,y1 (FX a pixel): what part of the turned image goes
   int  dst[4];            // to what part of the result (pixels); the rest is black
   const Map* map;         // PIX_FREE
+  const Warp* warp;       // or 0.  This is done to the turned image too, with the tilt.
+  uint warp_id;           // tells one from another; 0 if there is none
 };
 
 enum { SLACK = 32 };                    // pixels that may be read beyond the last
@@ -888,26 +908,33 @@ template <class TS, class TD> static void resize( const PlaneOf<TS>& S, PlaneOf<
 #endif
 }
 
+// The weights for a place between two pixels, 8 for each of which TIN are not 0
+typedef short Between[1<<TIP][8];
+static const Between& between( void ) {
+  static Between wt; static uint f_made; int i,j;
+  if( f_made ) return wt;
+  for( i=0; i<(1<<TIP); i++ ) {
+    sqword v[TIN],s=0; int m=0;
+    for( j=0; j<TIN; j++ ) { sqword z = sqword(j-(TIN/2-1))*ONE28-sqword(i)*(ONE28>>TIP); v[j] = filter_at( FLT_LANCZOS3, z<0 ? -z : z ); s += v[j]; }
+    for( j=0; j<TIN; j++ ) { wt[i][j] = short( v[j]*(1<<TIW)/s ); m += wt[i][j]; }
+    wt[i][i<(1<<(TIP-1)) ? TIN/2-1 : TIN/2] += short( (1<<TIW)-m );
+  }
+  f_made = 1;
+  return wt;
+}
+// How far a tilt of t moves line z of n in the other direction, in 1/(1<<TIP) pixels; a/b:
+// the size of one there and here
+static sqword leans( int t, int z, int n, uint a, uint b ) { return shr64( sqword(t)*(2*z+1-n)*int(a)/int(b)+(1<<(TIB-TIP)), TIB+1-TIP ); }
+
 // S put upright, see Pipe.tilt.  A pixel of it is ux x uy of the image.  First each row
 // goes to the side, then each column up or down, by any part of a pixel.
 static void untilt( const Plane& S, Plane& D, const int* tilt, uint ux, uint uy ) {
-  static short wt[1<<TIP][TIN]; static uint f_made; const int w = int(S.w), h = int(S.h); int i,j,k,x,y,x1;
-  if( f_made==0 ) {
-    for( i=0; i<(1<<TIP); i++ ) {
-      sqword v[TIN],s=0; int m=0;
-      for( j=0; j<TIN; j++ ) { sqword z = sqword(j-(TIN/2-1))*ONE28-sqword(i)*(ONE28>>TIP); v[j] = filter_at( FLT_LANCZOS3, z<0 ? -z : z ); s += v[j]; }
-      for( j=0; j<TIN; j++ ) { wt[i][j] = short( v[j]*(1<<TIW)/s ); m += wt[i][j]; }
-      wt[i][i<(1<<(TIP-1)) ? TIN/2-1 : TIN/2] += short( (1<<TIW)-m );
-    }
-    f_made = 1;
-  }
-  // Where it is from, in 1/(1<<TIP): of line z of n in the other direction
-  #define FROM(t,z,n,a,b) shr64( sqword(t)*(2*(z)+1-(n))*int(a)/int(b)+(1<<(TIB-TIP)), TIB+1-TIP )
+  const Between& wt = between(); const int w = int(S.w), h = int(S.h); int i,j,k,x,y,x1;
   D.alloc( S.w, S.h );
   const size_t W = S.w; short* m = (short*)malloc( W*S.h*sizeof(short) ); if( m==0 ) out_of_memory();     // with TIW-8 fraction bits
   int *at = (int*)malloc( W*2*sizeof(int) ), *l = at+W; short* v = (short*)malloc( W*TIN*sizeof(short) ); if( !at || !v ) out_of_memory();
   for( y=0; y<h; y++ ) {
-    const int p = int( FROM( tilt[0], y, h, uy, ux ) ), o = shr( p, TIP )-(TIN/2-1); const short* q = wt[p&((1<<TIP)-1)]; const byte* s = S.row(uint(y)); short* d = m+W*uint(y);
+    const int p = int( leans( tilt[0], y, h, uy, ux ) ), o = shr( p, TIP )-(TIN/2-1); const short* q = wt[p&((1<<TIP)-1)]; const byte* s = S.row(uint(y)); short* d = m+W*uint(y);
     const byte* a[TIN];
     // The part that is there as it is, and with what is beyond the edges the rest
     const int b0 = o<0 ? (-o<w ? -o : w) : 0; int b1 = w-o-(TIN-1); if( b1>w ) b1 = w; if( b1<b0 ) b1 = b0;
@@ -921,10 +948,9 @@ static void untilt( const Plane& S, Plane& D, const int* tilt, uint ux, uint uy 
     }
   }
   for( x=0; x<w; x++ ) {
-    const int p = int( FROM( tilt[1], x, w, ux, uy ) ); at[x] = shr( p, TIP )-(TIN/2-1);
+    const int p = int( leans( tilt[1], x, w, ux, uy ) ); at[x] = shr( p, TIP )-(TIN/2-1);
     for( j=0; j<TIN; j++ ) v[W*uint(j)+uint(x)] = wt[p&((1<<TIP)-1)][j];
   }
-  #undef FROM
   for( y=0; y<h; y++ ) {
     byte* d = D.row(uint(y));
     for( x=0; x<w; x=x1 ) {                                  // those that are from the same rows
@@ -936,6 +962,58 @@ static void untilt( const Plane& S, Plane& D, const int* tilt, uint ux, uint uy 
     for( x=0; x<w; x++ ) d[x] = byte( l[x]<0 ? 0 : l[x]>255 ? 255 : l[x] );
   }
   free(m); free(at); free(v);
+}
+
+// S bent as W tells, and put upright.  Part b of S (1/FX) is part d of B (pixels).
+static void bend( const Plane& S, Plane& D, const Warp& W, const sqword* b, const int* d, const int* tilt, uint ux, uint uy ) {
+  enum { ONE = 1<<WFB, MOST = 1<<19 }; const Between& wt = between(); const int w = int(S.w), h = int(S.h); int i,k,x,y; uint a;
+  const uint nx = W.nx; const size_t np = W.n();
+  D.alloc( S.w, S.h );
+  // In 1/(1<<TIP) pixels of S: what W has at its points, and between two rows of these
+  int *v = (int*)malloc( (np*2+nx*2+size_t(S.w)*3)*sizeof(int) ), *l[2], *at,*part,*lean; if( v==0 ) out_of_memory();
+  l[0] = v+np*2; l[1] = l[0]+nx; at = l[1]+nx; part = at+w; lean = part+w;
+  for( a=0; a<2; a++ ) for( size_t j=0; j<np; j++ ) {
+    const sqword z = W.v[a*np+j]*(b[a+2]-b[a])*(1<<TIP)/(sqword(d[a+2]-d[a])*(FX<<WVB));
+    v[a*np+j] = int( z<-MOST ? -MOST : z>MOST ? sqword(MOST) : z );
+  }
+  // Between which points pixel i of S is: the number of the first, and how far from it
+  #define PLACE(i,a,n,o) { const sqword most = sqword((n)-1)*W.step*ONE-1; \
+    sqword z = (sqword(2*(i)+1)*FX-2*b[a])*(d[a+2]-d[a])*(ONE/2)/(b[a+2]-b[a])+sqword(d[a])*ONE; \
+    z = z<0 ? 0 : z>most ? most : z; o = int( z/(sqword(W.step)*ONE) ); k = int( z%(sqword(W.step)*ONE)/W.step ); }
+  for( x=0; x<w; x++ ) { PLACE( x, 0, nx, at[x] ) part[x] = k; lean[x] = int( leans( tilt[1], x, w, ux, uy ) ); }
+  const sqword slant = sqword(tilt[0])*int(uy)/int(ux);      // as pixels of S are
+  for( y=0; y<h; y++ ) {
+    byte* o = D.row(uint(y)); int j; PLACE( y, 1, W.ny, j )
+    for( a=0; a<2; a++ ) { const int* p = v+a*np+size_t(j)*nx; for( i=0; i<int(nx); i++ ) l[a][i] = shr( p[i]*(ONE-k)+p[i+int(nx)]*k+ONE/2, WFB ); }
+    const int side = int( leans( tilt[0], y, h, uy, ux ) );
+    for( x=0; x<w; x++ ) {
+      const int q = at[x], f = part[x], e = shr( l[1][q]*ONE+(l[1][q+1]-l[1][q])*f+ONE/2, WFB )+lean[x];
+      const int c = shr( l[0][q]*ONE+(l[0][q+1]-l[0][q])*f+ONE/2, WFB )+side+int( shr64( e*slant, TIB ) );
+      const int X = x+shr( c, TIP )-(TIN/2-1), Y = y+shr( e, TIP )-(TIN/2-1); const short *wx = wt[c&((1<<TIP)-1)], *wy = wt[e&((1<<TIP)-1)];
+      const byte* s; int stride = w; byte edge[TIN*8];
+      if( (X>=0) && (Y>=0) && (X+TIN<=w) && (Y+TIN<=h) ) s = S.row(uint(Y))+X;
+      else {                                                 // beyond the edge it goes on as at the edge
+        for( j=0; j<TIN; j++ ) for( i=0; i<TIN; i++ ) { const int xx = X+i, yy = Y+j; edge[j*8+i] = S.p[size_t(yy<0 ? 0 : yy>=h ? h-1 : yy)*w+uint(xx<0 ? 0 : xx>=w ? w-1 : xx)]; }
+        s = edge; stride = 8;
+      }
+#if F_AVX2
+      #define ROW(j) _mm_loadl_epi64( (const __m128i*)(s+(j)*stride) )
+      #define TWO(j) _mm256_madd_epi16( _mm256_cvtepu8_epi16( _mm_unpacklo_epi8( ROW(j), ROW(j+1) ) ), _mm256_set1_epi32( int(uint(word(wy[j]))|(uint(word(wy[j+1]))<<16)) ) )
+      const I8 z = _mm256_srai_epi32( _mm256_add_epi32( _mm256_add_epi32( _mm256_add_epi32( TWO(0), TWO(2) ), TWO(4) ), _mm256_set1_epi32( 128 ) ), 8 );
+      __m128i u = _mm_madd_epi16( _mm_packs_epi32( _mm256_castsi256_si128( z ), _mm256_extracti128_si256( z, 1 ) ), _mm_loadu_si128( (const __m128i*)wx ) );
+      u = _mm_add_epi32( u, _mm_shuffle_epi32( u, 0x4E ) ); u = _mm_add_epi32( u, _mm_shuffle_epi32( u, 0xB1 ) );
+      const int r = _mm_cvtsi128_si32( u );
+      #undef TWO
+      #undef ROW
+#else
+      int r = 0;
+      for( i=0; i<TIN; i++ ) { int t = 128; for( j=0; j<TIN; j++ ) t += s[j*stride+i]*wy[j]; r += shr( t, 8 )*wx[i]; }
+#endif
+      o[x] = clip8( shr( r+(1<<(TIW*2-9)), TIW*2-8 ) );
+    }
+  }
+  #undef PLACE
+  free(v);
 }
 
 // Of the pixels in part b of S to 1/n of a pixel, without averaging.
@@ -955,11 +1033,14 @@ struct Sources {
   struct Src { uint key,ok,used; int tilt[2]; Plane p[4]; } s[N]; uint t;
   // and what was scaled of them, if f_keep
   struct Out { Pipe M; uint c,y0,y1,used; Plane p; } o[N]; uint f_keep;
+  // Those that are bent: of which, and by what
+  struct Bent { struct Key { uint k,id; int tilt[2],dst[4]; sqword b[4]; } K; uint ok; Plane p[4]; } bent;
 
   void init( const Frame* _A, uint _keep=0 ) { bzero( *this ); A=_A; f_keep=_keep; }
   void done( void ) {
     uint i,j;
     for( i=0; i<N; i++ ) { for( j=0; j<4; j++ ) s[i].p[j].done(); o[i].p.done(); }
+    for( j=0; j<4; j++ ) bent.p[j].done();
     init( A, f_keep );
   }
 
@@ -982,6 +1063,21 @@ struct Sources {
   const Plane* get( const Pipe& M, uint comps ) {
     uint i,j,n,z,w,h,ns, k = (M.turn | (M.shrink<<3) | (M.simple<<5) | (M.planar<<6))+1;
     ns = count( M ); if( M.planar || (ns<3) ) { k &= ~uint(1<<5); comps &= (1u<<ns)-1; } else comps = 7;
+    if( M.warp ) {
+      Bent::Key t; Pipe T = M; T.warp = 0; T.warp_id = 0; T.tilt[0] = T.tilt[1] = 0; const uint f_own = M.planar || (ns<3), v = M.turn&4;
+      memset( &t, 0, sizeof(t) ); t.k = k; t.id = M.warp_id; memcpy( t.tilt, M.tilt, sizeof(t.tilt) ); memcpy( t.dst, M.dst, sizeof(t.dst) ); part_of( M, t.b );
+      if( memcmp( &t, &bent.K, sizeof(t) ) ) { for( j=0; j<4; j++ ) bent.p[j].done(); bent.K = t; bent.ok = 0; }
+      if( (bent.ok&comps)==comps ) return bent.p;
+      const Plane* U = get( T, comps );
+      for( i=0; i<ns; i++ ) if( ((comps&~bent.ok)>>i)&1 ) {
+        const Comp& C = A->c[i]; const uint a = f_own ? C.v*A->maxh : 1, b = f_own ? C.h*A->maxv : 1; sqword q[4];
+        for( j=0; j<4; j++ ) q[j] = f_own ? (((j&1)!=0)==(v!=0) ? t.b[j]*C.h/A->maxh : t.b[j]*C.v/A->maxv) : t.b[j];
+        if( q[2]<=q[0] ) q[2] = q[0]+1; if( q[3]<=q[1] ) q[3] = q[1]+1;
+        bend( U[i], bent.p[i], *M.warp, q, M.dst, M.tilt, v ? b : a, v ? a : b );
+      }
+      bent.ok |= comps;
+      return bent.p;
+    }
     const uint f_tilt = M.tilt[0] || M.tilt[1]; const Plane* U = 0;
     if( f_tilt ) { k |= 1<<8; Pipe T = M; T.tilt[0] = T.tilt[1] = 0; U = get( T, comps ); }      // (which is the last used now)
     for( i=0,j=0; i<N; i++ ) { if( (s[i].key==k) && (memcmp( s[i].tilt, M.tilt, sizeof(M.tilt) )==0) ) break; if( s[i].used<s[j].used ) j = i; }
@@ -1018,6 +1114,17 @@ struct Sources {
     S.ok |= comps;
     return S.p;
   }
+  // Which part of the source goes to M.dst: the box, or about where the Map has the first and the last
+  static void part_of( const Pipe& M, sqword* b ) {
+    uint i; const sqword most = sqword(1)<<31;
+    for( i=0; i<4; i++ ) b[i] = M.box[i];
+    if( (M.mode==PIX_FREE) && M.map ) for( i=0; i<2; i++ ) {
+      const uint n = M.map->n[i]; const sqword p0 = M.map->where( i, 0 )+FX/2, p1 = M.map->where( i, n-1 )+FX/2, k = n>1 ? (p1-p0)/int(n-1) : FX;
+      b[i] = p0-k/2; b[i+2] = p1+k/2;
+    }
+    for( i=0; i<4; i++ ) b[i] = b[i]<-most ? -most : b[i]>most ? most : b[i];
+    for( i=0; i<2; i++ ) if( b[i+2]<b[i]+FX ) b[i+2] = b[i]+FX;
+  }
   uint count( const Pipe& M ) const { return (M.planar==0) && (A->nc>=3) ? 3 : A->nc; }
 };
 
@@ -1046,7 +1153,7 @@ struct Predictor {
   // Is there any sense to it?  (It may come from a damaged file.)
   static uint valid( const Frame& A, const Frame& B, const Pipe& M ) {
     uint i,w,h; int n;
-    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) ) return 0;
+    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) || ((M.mode==PIX_COEF) && M.warp) ) return 0;
     if( M.mode==PIX_NONE ) return 1;
     for( i=0; i<2; i++ ) if( (M.tilt[i]>TI_MAX) || (M.tilt[i]<-TI_MAX) || ((M.mode==PIX_COEF) && M.tilt[i]) ) return 0;
     source_size( A, M, w, h );
@@ -1064,6 +1171,11 @@ struct Predictor {
     for( i=0; i<B.nc; i++ ) if( (B.maxh%B.c[i].h) || (B.maxv%B.c[i].v) ) return 0;
     for( i=0; i<=m->own; i++ ) for( j=0; j<2; j++ ) if( (m->dist[i][j]==0) || (m->dist[i][j]>KS_MAX) ) return 0;
     for( j=0; j<2; j++ ) if( (m->from[j]>(1<<24)) || (m->from[j]<-(1<<24)) || (m->pitch[j]<0) || (m->pitch[j]>(1<<24)) ) return 0;
+    return 1;
+  }
+  static uint valid_warp( const Frame& B, const Warp& W ) {
+    uint i; if( (W.step==0) || (W.step&((1<<WSB)-1)) || (W.step>65536) || (W.nx!=cdiv( B.w, W.step )+1) || (W.ny!=cdiv( B.h, W.step )+1) ) return 0;
+    for( i=0; i<W.n()*2; i++ ) if( (W.v[i]<-WV_MAX) || (W.v[i]>WV_MAX) ) return 0;
     return 1;
   }
 

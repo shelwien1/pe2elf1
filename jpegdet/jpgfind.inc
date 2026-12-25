@@ -4,6 +4,8 @@
 //  1. The turn, what part of A is what part of B, and whether one is not quite
 //     upright, from small grey images.
 //  2. The rest by trying: what gives the smallest result is right.
+//  3. Whether it is bent, if that does not give it nearly exactly, see jpgwarp.inc.
+//  4. Which parts of B are not from A, by what each takes to code.
 
 struct Grey {                           // with sums, for the mean of any part
   uint w,h; double* s;
@@ -55,10 +57,13 @@ struct Finder {
   uint  f_new;                          // CoefModel2 is of use
   int   tilt[2];                        // Pipe.tilt for what is tried
   Map   try_map,real_map;               // those of what is judged, and of real
+  Warp  real_warp; uint warp_id;        // real's; the last one used
+  Vec<Warp> bent; Vec<double> bent_c;   // all that were tried, and what they took
+  byte* own;                            // real's
 
   void init( const Frame& _A, Frame& _B ) {
     Plane Q; uint s;
-    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; tilt[0] = tilt[1] = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init();
+    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; tilt[0] = tilt[1] = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init(); real_warp.init(); warp_id = 0; bent.init(); bent_c.init(); own = 0;
     memset( &P, 0, sizeof(P) );
     P.f_pad = pad_regular( *B );
     P.lw[0] = P.lw[1] = LW_DEF;
@@ -431,6 +436,7 @@ struct Finder {
     return 1;
   }
   static void show( const Pipe& M, double c ) {
+    if( M.warp ) printf( "  bent, %ux%u points %u apart,", M.warp->nx, M.warp->ny, M.warp->step );
     if( M.mode==PIX_NONE ) printf( "  no prediction" );
     else if( M.mode==PIX_COEF ) printf( "  coefficients, turn %s, from %i,%i", turn_name[M.turn], M.box[0]/FX, M.box[1]/FX );
     else if( M.mode==PIX_FREE ) {
@@ -543,9 +549,9 @@ struct Finder {
     // 2.
     recipes( bg, bq, q, bd );
     if( (all_best<1e30) && memcmp( &all_M, &real.M, sizeof(all_M) ) ) { P.M = all_M; best = all_best; judge_both( P ); }
-    freely();
+    freely(); warped();
     best = estimate_all( real );
-    widths(); model();
+    widths(); model(); choose();
     P = real;
     if( opt_v ) report();
   }
@@ -589,15 +595,23 @@ struct Finder {
     if( opt_v>1 ) { printf( " **%s %u,%u", Q.f_fit ? " fitted" : "", Q.lw[0], Q.lw[1] ); show( Q.M, last ); }
   }
   // Or all of B, or if that is large of parts all over it.
-  double judge_well( const Params& Q ) {
+  // f_all: as if all of B were so.
+  double judge_well( const Params& Q, uint f_all=0 ) {
     enum { MOST = 12000, PARTS = 4 };
-    uint i,n,s=0; Params T = Q;
+    uint i,n,s=0; Params T = Q; double k = 1;
     CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 1e30;
+    const double head = double(CO.cost);
     for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
     n = MOST/s+1;
     if( n>=B->mcuy ) code_coefs( SA, *B, Q, 0, B->mcuy );
-    else for( n=n/PARTS+1,i=0; i<PARTS; i++ ) code_coefs( SA, *B, Q, part( i, PARTS, n ), n );
-    return double(CO.cost)/65536/8;
+    else { for( n=n/PARTS+1,i=0; i<PARTS; i++ ) code_coefs( SA, *B, Q, part( i, PARTS, n ), n ); k = double(B->mcuy)/(n*PARTS); }
+    return (f_all ? head+(double(CO.cost)-head)*k : double(CO.cost))/65536/8;
+  }
+  double judge_fits( Params& Q ) {                           // with the better one of the simple models
+    Q.f_fit = 0; const double c = judge_well( Q, 1 ); Q.f_fit = 1; const double d = judge_well( Q, 1 );
+    if( d<c ) return d;
+    Q.f_fit = 0;
+    return c;
   }
   void judge_both( const Params& _Q ) { Params Q = _Q; Q.f_fit = 0; judge( Q ); if( !exact() ) { Q.f_fit = 1; judge( Q ); } }
 
@@ -1062,4 +1076,201 @@ struct Finder {
     if( opt_v>1 ) printf( "  the other model: %.1f, was %.1f\n", c, was );
     if( c<was ) { real = Q; real_best *= c/was; }
   }
+
+  // --- Not the same all over it: paper that was not flat, a lens, a hand that moved.
+
+  // B as M predicts it, grey and 1/(1<<s) of its size
+  float* predicted( const Pipe& M, uint s, uint& w, uint& h ) {
+    const Comp& C = B->c[0]; const uint n = 8>>s; uint m,x,y,i,j,k; word one[64]; short t[64]; byte o[64]; for( k=0; k<64; k++ ) one[k] = 1;
+    w = cdiv( B->w, 1u<<s ); h = cdiv( B->h, 1u<<s ); float* p = (float*)calloc( size_t(w)*h, sizeof(float) ); if( p==0 ) out_of_memory();
+    for( m=0; m<B->mcuy; m+=R.band ) {
+      R.run( M, m, 1 ); if( R.ok[0]==0 ) break;
+      for( y=m*C.v; (y<(m+R.band)*C.v) && (y<C.h8); y++ ) for( x=0; x<C.w8; x++ ) {
+        const int* r = R.block( 0, x, y );
+        for( k=0; k<64; k++ ) { const int v = shr( r[k]*(C.q[k] ? C.q[k] : 1)+PF1/2, PF ); t[k] = short( v<-8192 ? -8192 : v>8191 ? 8191 : v ); }
+        idct( t, one, n, o, n );
+        for( j=0; (j<n) && (y*n+j<h); j++ ) for( i=0; (i<n) && (x*n+i<w); i++ ) p[size_t(y*n+j)*w+x*n+i] = o[j*n+i];
+      }
+    }
+    return p;
+  }
+  // Tries fields for Q, few points first; c0: without; best_c is what the best takes,
+  // which is left in real.  Returns what the best of these takes.  With f_on it makes
+  // that of real better.
+  double bend( const Params& Q, double c0, double& best_c, double sigma, uint f_on=0 ) {
+    enum { MOST = 1000000, LEAST = 16 }; Bender D; Plane P; uint s,w,h,i,j,step,k=0,worse=0,nx=0,ny=0,at=0; double *v=0,c,mine=1e30,was=0; Params T = Q; Warp W; const uint side = B->w>B->h ? B->w : B->h;
+    for( s=0; (s<3) && (size_t(B->w>>s)*(B->h>>s)>MOST); s++ );
+    T.M.warp = 0; T.M.warp_id = 0; float* a = predicted( T.M, s, w, h );
+    P.init(); decode_plane( *B, 0, 8>>s, P ); float* b = (float*)malloc( size_t(w)*h*sizeof(float) ); if( b==0 ) out_of_memory();
+    for( i=0; i<w*h; i++ ) b[i] = P.p[i];
+    P.done(); D.init( a, b, w, h, 1u<<s, Q.M.dst ); W.init();
+    static const byte rad[] = { 12,6,3,2,1,0 };
+    for( step=LEAST; step*3<side; step*=2 );
+    if( f_on ) {
+      const Warp& X = real_warp; nx = X.nx; ny = X.ny; step = at = X.step;
+      v = (double*)malloc( size_t(X.n())*2*sizeof(double) ); if( v==0 ) out_of_memory();
+      for( i=0; i<X.n()*2; i++ ) v[i] = double(X.v[i])/(1<<WVB);
+    }
+    for( ; !D.small(); step/=2 ) {
+      W.size( B->w, B->h, step );
+      if( v==0 ) {
+        const size_t n = size_t(W.n())*2; double least = 1e30, *o = (double*)calloc( n*2, sizeof(double) ); v = o+n; if( o==0 ) out_of_memory();
+        D.refine( v, W.nx, W.ny, step, 0, 1, sigma ); was = D.left; memset( v, 0, n*sizeof(double) );
+        if( opt_v>1 ) printf( "  not bent: left %.3f\n", was );
+        for( j=0; j<DIM(rad); j+=3 ) {                       // large displacements may be seen in blurred images only, or there is nothing right to see in them
+          memset( o, 0, n*sizeof(double) );
+          for( i=j; i<DIM(rad); i++ ) D.refine( o, W.nx, W.ny, step, rad[i], 2, sigma );
+          D.refine( o, W.nx, W.ny, step, 0, 1, sigma );
+          if( opt_v>1 ) printf( "  bent, from %u: left %.3f\n", rad[j], D.left );
+          if( D.left<least ) { least = D.left; memcpy( v, o, n*sizeof(double) ); }
+        }
+        memcpy( o, v, n*sizeof(double) ); v = o;
+      } else {
+        double* o = Bender::resampled( v, nx, ny, at, W.nx, W.ny, step ); free(v); v = o;
+        if( !f_on ) D.refine( v, W.nx, W.ny, step, 3, 2, sigma );
+        D.refine( v, W.nx, W.ny, step, 1, 2, sigma ); D.refine( v, W.nx, W.ny, step, 0, 4, sigma );
+      }
+      nx = W.nx; ny = W.ny; at = step;
+      Bender::rounded( v, W ); T.M.warp = &W; T.M.warp_id = ++warp_id; c = judge_well( T, 1 );
+      if( opt_v>1 ) { int most=0; for( i=0; i<W.n()*2; i++ ) if( absi( W.v[i] )>most ) most = absi( W.v[i] ); printf( "  %ux%u points, %u apart, up to %.2f: left %.3f; %.1f, best %.1f\n", nx, ny, step, double(most)/(1<<WVB), D.left, c, best_c ); }
+      if( c<best_c ) { best_c = c; real_warp.copy( W ); real = T; real.M.warp = &real_warp; }
+      if( !f_on ) { Warp X; X.init(); X.copy( W ); bent.add( X ); bent_c.add( c ); }
+      if( c<mine ) { mine = c; worse = 0; } else if( worse++ ) break;
+      k++; if( !f_on && ((mine>c0*1.2) || ((mine>=c0) && ((k>2) || ((k>1) && (D.left>was-0.003))))) ) break;    // it is not that
+      if( f_on || (step<=LEAST) ) break;
+    }
+    free(v); W.done(); D.done();
+    return mine;
+  }
+  // P with whatever is better now, but for the box
+  void refilter( void ) {
+    const Pipe was = P.M; Pipe M; uint pl,s,f; double kx = double(was.box[2]-was.box[0])*(1<<was.shrink)/(was.dst[2]-was.dst[0])/FX, ky = double(was.box[3]-was.box[1])*(1<<was.shrink)/(was.dst[3]-was.dst[1])/FX;
+    const Rect q = box_of( was ); Rect d; d.x0 = was.dst[0]; d.y0 = was.dst[1]; d.x1 = was.dst[2]; d.y1 = was.dst[3]; tilt[0] = was.tilt[0]; tilt[1] = was.tilt[1];
+    comps = 15; best = 1e30; attempt( was );
+    for( pl=0; pl<2; pl++ ) for( s=0; s<4; s++ ) {
+      if( s && ((kx<(1<<s)*0.99) || (ky<(1<<s)*0.99)) ) break;
+      M = was; M.planar = pl; M.shrink = s; M.thumb = 0; M.clip = 0; M.fine = was.thumb ? 0 : was.fine; set_box( M, q, d );
+      for( f=0; f<FLT_ALL; f++ ) { M.filter = f; attempt( M ); }
+    }
+    M = P.M; M.clip ^= 1; attempt( M );
+    details( 1 );
+  }
+  void warped( void ) {
+    if( exact() || ((real.M.mode!=PIX_PIXEL) && (real.M.mode!=PIX_FREE)) ) return;
+    if( (B->c[0].h!=B->maxh) || (B->c[0].v!=B->maxv) ) return;        // (bend() looks at that component as if it were all of B)
+    static const double sigma[2] = { 0.3, 0.05 }; uint i,j,n; Params Q = real; const double c0 = judge_well( real, 1 ); double c = c0*0.997,d,e;       // (less is chance)
+    d = bend( Q, c0, c, sigma[0] );
+    // As if by a scaler that is known, too: the grid that was measured may be so because it is bent
+    if( (Q.M.mode==PIX_FREE) && (all_best<1e30) ) { Params T = Q; T.M = all_M; T.f_fit = 1; e = bend( T, c0, c, sigma[0] ); if( e<d ) { d = e; Q = T; } }
+    if( d<c0*1.01 ) bend( Q, c0, c, sigma[1] );
+    if( real.M.warp ) {
+      // What the filter was can be seen only now
+      Q = real; e = c;
+      if( Q.M.mode!=PIX_FREE ) {
+        P = Q; refilter(); Q.M = P.M; d = judge_fits( Q );
+        if( opt_v>1 ) printf( "  bent: %.1f -> %.1f, with another filter %.1f\n", c0, c, d );
+        if( d<c ) { real = Q; c = d; }
+      }
+      // With that another of the fields may be better, and it can be told better how it is bent
+      for( Q=real,n=0; n<2; n++ ) {
+        for( j=~0u,i=0; i<bent_c.n; i++ ) if( (bent_c.p[i]!=e) && (bent_c.p[i]<e*1.05) && ((j==~0u) || (bent_c.p[i]<bent_c.p[j])) ) j = i;
+        if( j==~0u ) break;
+        Q.M.warp = &bent.p[j]; Q.M.warp_id = ++warp_id; bent_c.p[j] = 1e30; d = judge_well( Q, 1 );
+        if( opt_v>1 ) printf( "  %ux%u points: %.1f, best %.1f\n", bent.p[j].nx, bent.p[j].ny, d, c );
+        if( d<c ) { c = d; real_warp.copy( bent.p[j] ); real = Q; real.M.warp = &real_warp; }
+      }
+      for( i=0; i<2; i++ ) { Q = real; bend( Q, c0, c, sigma[i], 1 ); }
+    }
+    for( i=0; i<bent.n; i++ ) bent.p[i].done();
+    bent.done(); bent_c.done();
+  }
+
+  // --- MCUs that are not from A: text on it, something else in its place.
+
+  double all_of( const Params& Q, Costs* E=0 ) {             // in bytes
+    Params T = Q; CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 1e30;
+    code_coefs( SA, *B, Q, 0, B->mcuy, 15, 0, 0, E );
+    return double(CO.cost)/65536/8;
+  }
+  // By how much there is to be coded, for which A seems to tell less than nothing
+  static double bits_of( double e ) { return e<=0 ? 0 : 1+2*log2( 1+e ); }
+  void misfits( const Pipe& M, float* g ) {                  // in bits, for each MCU
+    uint i,k,m,x,y; memset( g, 0, B->mcux*B->mcuy*sizeof(float) );
+    for( m=0; m<B->mcuy; m+=R.band ) {
+      R.run( M, m, 15 );
+      for( i=0; i<B->nc; i++ ) {
+        const Comp& C = B->c[i]; if( R.ok[i]==0 ) continue;
+        for( y=m*C.v; (y<(m+R.band)*C.v) && (y<C.h8); y++ ) for( x=0; x<C.w8; x++ ) {
+          const short* p = C.p+(size_t(y)*C.bw+x)*64; const int* r = R.block( i, x, y ); double s=0;
+          for( k=0; k<64; k++ ) s += bits_of( fabs( p[k]-double(r[k])/PF1 )-0.5 )-bits_of( absi( p[k]-(k ? 0 : x ? p[-64] : y ? p[-int(C.bw)*64] : 0) )-0.5 );
+          g[y/C.v*B->mcux+x/C.h] += float(s);
+        }
+      }
+    }
+  }
+  // Of a large image, where there is most of that.  Returns from which g on it is right,
+  // or 0 if it is of no use.
+  float misfits_from( const float* g, uint rows ) {
+    struct One { float g,d; static int by_g( const void* a, const void* b ) { const float x = ((const One*)a)->g, y = ((const One*)b)->g; return x>y ? -1 : x<y; } };
+    const uint w = B->mcux, n = w*B->mcuy; uint i,m=0; double s=0,most=0; float r=0; Params Q = real; Costs E; Vec<One> L; One z;
+    double* c = (double*)calloc( B->mcuy, sizeof(double) ); byte* p = (byte*)malloc( n ); if( !c || !p ) out_of_memory();
+    for( i=0; i<n; i++ ) { p[i] = g[i]>4; if( p[i] ) c[i/w] += g[i]; }
+    for( i=0; i<B->mcuy; i++ ) { s += c[i]; if( i>=rows ) s -= c[i-rows]; if( (i+1>=rows) && (s>most) ) { most = s; m = i+1-rows; } }
+    if( most>0 ) {
+      Q.own = p; E.init( n ); CO.count(); code_coefs( SA, *B, Q, m, rows, 15, 0, 0, &E );
+      for( s=0,L.init(),i=m*w; i<(m+rows)*w; i++ ) { s += E.a[i]; if( p[i] ) { z.g = g[i]; z.d = E.a[i]-E.b[i]-3; L.add( z ); } }
+      if( L.n ) qsort( L.p, L.n, sizeof(One), One::by_g );
+      const double all = s; most = all*0.005; for( s=0,i=0; i<L.n; i++ ) { s += L.p[i].d; if( s>most ) { most = s; r = L.p[i].g; } }
+      L.done(); E.done();
+      if( r>0 ) {                                            // (the first model costs more if it does not learn from these)
+        for( i=0; i<n; i++ ) p[i] = g[i]>=r;
+        CO.count(); code_coefs( SA, *B, Q, m, rows ); const double c1 = double(CO.cost)/65536/8;
+        CO.count(); code_coefs( SA, *B, real, m, rows ); const double c0 = double(CO.cost)/65536/8;
+        if( opt_v>1 ) printf( "  MCUs not from file1, rows %u-%u, those from %.1f on: %.1f, was %.1f\n", m, m+rows, r, c1, c0 );
+        if( c1>c0*0.995 ) r = 0;
+      }
+    }
+    free(c); free(p);
+    return r;
+  }
+  // Then what each really takes, some times, as that depends on which others there are
+  void choose( void ) {
+    const uint n = B->mcux*B->mcuy; uint i,j,blocks=0,left=6; Costs E; Params Q = real; double c,best_c,rest=0; byte *o,*p;
+    if( real.M.mode==PIX_NONE ) return;
+    for( i=0; i<B->nc; i++ ) blocks += B->c[i].h*B->c[i].v*n;
+    o = (byte*)malloc( n ); p = (byte*)malloc( n ); if( !o || !p ) out_of_memory();
+    float *g = (float*)malloc( n*sizeof(float) ), from=4; if( g==0 ) out_of_memory();
+    misfits( real.M, g ); j = 24000/(blocks/B->mcuy)+1;
+    const uint large = j<B->mcuy; if( large ) from = misfits_from( g, j );
+    for( i=j=0; j<n; j++ ) { o[j] = (g[j]>=from) && (from>0); i += o[j]; }
+    free(g);
+    if( i || (blocks<=12000) ) {                             // (all of a small image is looked at anyway)
+      best_c = all_of( real );
+      for( Q.own=o; left--; ) {
+        E.init( n ); c = all_of( Q, &E );
+        if( opt_v>1 ) { for( i=j=0; j<n; j++ ) i += o[j]; printf( "  %u of %u MCUs not from file1: %.1f, was %.1f\n", i, n, c, best_c ); }
+        const uint better = c<best_c-(real.own ? 0 : 2), enough = c>best_c*0.999;
+        if( better ) {
+          for( rest=0,i=j=0; j<n; j++ ) if( o[j]==0 ) { rest += E.a[j]; i++; }
+          rest = i ? rest/i*n/blocks : 0;                    // bits for a block that is from A
+          best_c = c; real = Q; if( own==0 ) { own = (byte*)malloc( n ); if( own==0 ) out_of_memory(); } memcpy( own, o, n ); real.own = own; }
+        memcpy( p, o, n );
+        for( j=0; j<n; j++ ) o[j] = (E.b[j]>0) && (E.b[j]+3<E.a[j]);
+        E.done();
+        if( memcmp( p, o, n ) && ((better && !enough) || ((left==5) && !large)) ) continue;            // (the first is only a guess, but for large images)
+        // Is another model better for the rest now?
+        if( (real.own==0) || (left==0) || (rest<1) ) break;
+        const uint was = real.f_fit; Q = real;
+        for( i=0; i<(f_new ? 3u : 2u); i++ ) if( i!=was ) {
+          Q.f_fit = i; c = all_of( Q ); if( opt_v>1 ) printf( "  that with model %u: %.1f\n", i, c );
+          if( c<best_c ) { best_c = c; real.f_fit = i; }
+        }
+        if( real.f_fit==was ) break;
+        Q = real; Q.own = o; left = left<2 ? left : 2;
+      }
+    }
+    free(o); free(p);
+  }
+  // What P points to is there until this
+  void forget( void ) { real_map.done(); real_warp.done(); free( own ); own = 0; }
 };

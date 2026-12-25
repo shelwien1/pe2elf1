@@ -248,6 +248,7 @@ struct CoefModel2 {
   typedef int Ways[NWAY+1];
   typedef sqword Sums[5];               // of products, for what component is in others: first*this, first^2, second*this, second^2, first*second
   const Frame* F;
+  uint f_still;                         // nothing is learned from what is coded: to see what it would take; skip() has to be next
   // Of a component: a band and the row above, with a block to the left and one to the right
   struct Part {
     int  *v,*d,*e;                      // coefficients; what they are more than predicted; what they were missed by
@@ -269,7 +270,7 @@ struct CoefModel2 {
 
   void init( const Frame* _F, uint band ) {
     static const int w0[NIN] = { 15400,16400,21200, 0, 5300,600,4000,1600,1600,4100,2100,2100 };                // about what they become
-    uint i; F=_F; init_tables2();
+    uint i; F=_F; f_still=0; init_tables2();
     ls = (Least*)malloc( sizeof(Least)*F->nc*64 ); wd = (Width*)calloc( NX*NW, sizeof(Width) ); t = (Prob*)malloc( size_t(NC)*NT*sizeof(Prob) );
     if( !ls || !wd || !t ) out_of_memory();
     for( i=0; i<F->nc*64; i++ ) ls[i].init();
@@ -359,7 +360,7 @@ struct CoefModel2 {
     x[1] = _mm256_cvtepi16_epi64( d ); x[2] = _mm256_cvtepi16_epi64( _mm_srli_si128( d, 8 ) );
     #undef S
     #undef C
-    b = CO.bit( M.mix( x ), b );
+    b = CO.bit( M.mix( x ), b ); if( f_still ) return b;
     M.update( x, b );
     // Prob.update: 24 bits are enough for the quotient, and what is added keeps whole ones whole
     const I8 a = _mm256_sub_epi32( _mm256_set1_epi32( b ? 65535 : 0 ), _mm256_and_si256( c, _mm256_set1_epi32( 65535 ) ) );
@@ -372,7 +373,7 @@ struct CoefModel2 {
     for( j=0; j<NX; j++ ) x[j] = stretch( pr[j] );
     x[NX] = 256;
     for( j=0; j<NC; j++ ) x[NX+1+j] = stretch( ct[j]->p )*int(least_of( ct[j]->n, 8 ))/8;
-    b = CO.bit( M.mix( x ), b );
+    b = CO.bit( M.mix( x ), b ); if( f_still ) return b;
     M.update( x, b );
     for( j=0; j<NC; j++ ) ct[j]->update( b, limit );
 #endif
@@ -381,6 +382,7 @@ struct CoefModel2 {
   // The widths, after decide().  As CoefModel.learn(), except that there is no short way
   // to what a probability changes by if a distribution is not around 0.
   void learn( uint b ) {
+    if( f_still ) return;
 #if F_AVX2
     // (x+2^62)>>n, less 2^(62-n): a shift that rounds down, for |x|<2^62
     #define SHR(x,n) _mm256_sub_epi64( _mm256_srli_epi64( _mm256_add_epi64( x, _mm256_set1_epi64x( sqword(1)<<62 ) ), n ), _mm256_set1_epi64x( sqword(1)<<(62-(n)) ) )
@@ -739,16 +741,33 @@ struct CoefModel2 {
         factors( fa, ft, C!=0, fy, fc );
       }
       if( k ) {
-        L.add( fs, res, 1, 7, 256 );
+        if( !f_still ) L.add( fs, res, 1, 7, 256 );
         gh[0][h] -= shr( val*dc_tab[0][u], 10 ); gh[1][h] += shr( val*(dc_tab[1][u]-dc_tab[0][u]), 10 );
         gv[0][u] -= shr( val*dc_tab[0][h], 10 ); gv[1][u] += shr( val*(dc_tab[1][h]-dc_tab[0][h]), 10 );
-      } else {
+      } else if( !f_still ) {
         L.add( fs, val-base, 8, 6, 0 );
         for( j=0; j<NWAY; j++ ) { const int c = int( least_of( uint(absi( val-way[j] )), E_MAX ) ); K[0][j] = c; P.late[j] += c-shr( P.late[j], 4 ); }
         K[0][NWAY] = 1;
       }
     }
+    if( f_still ) return;                                    // (skip() is next)
     if( Y ) for( j=0; j<5; j++ ) { P.f[at][j] = ft[j]; P.g[j] += ft[j]-(P.g[j]>>4); }
     for( z=64,n=0; z--; ) { Z[z] = byte(n); if( S[zz_nat[z]] ) n++; }
+  }
+  // The same block, if it is not coded by this: all it has to tell is what it is.  With
+  // f_less it is more than expected by that, as with a prediction of 0.
+  void skip( uint i, uint x, uint y, const short* p, uint f_less ) {
+    const Comp& B = F->c[i]; Part& P = part[i]; uint k,z,n; if( P.row+1==P.rows ) next_band( P );
+    const size_t at = (y+1)*size_t(P.w)+x+1, o = at*64;
+    for( k=0; k<64; k++ ) P.v[o+k] = lim_v( sqword(p[k])*(B.q[k] ? B.q[k] : 1)*16 );
+    memset( P.d+o, 0, 64*sizeof(int) ); memset( P.e+o, 0, 64*sizeof(int) ); memset( P.s+o, 0, 64 ); memset( P.z+o, 0, 64 );
+    memset( P.c+at, 0, sizeof(Ways) ); memset( P.f+at, 0, sizeof(Sums) );
+    if( i==1 && P.y ) halve( x, y, P.y+o );
+    if( f_less==0 ) return;
+    for( n=0,z=63; z; z-- ) {
+      k = zz_nat[z]; P.d[o+k] = P.v[o+k]; P.e[o+k] = absi( P.v[o+k] ); P.s[o+k] = (signed char)( p[k]<-100 ? -100 : p[k]>100 ? 100 : p[k] );
+      P.z[o+z] = byte(n); if( p[k] ) n++;
+    }
+    P.z[o] = byte(n);
   }
 };
