@@ -1041,6 +1041,12 @@ struct JModel : Model<f_DEC, LV> {
   // a row's start): an archive of version 132 or later
   bool fs_v132_;
   static constexpr u64 kFs132 = (u64)1 << 13;
+  // (version 133) from there the edge fits solved at every eighth batch
+  // and the interior fits (ls) at every second, each forgetting twice as
+  // much at a solve (fits_dec() less 1: as many samples remembered as at
+  // version 132's fourth and at every batch): an archive of version 133 or
+  // later
+  bool fs_v133_;
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1608,7 +1614,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 4; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
@@ -1778,7 +1784,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->tc_verbose = this->tc_verbose;
     cw_->eb_v130_ = this->eb_v130_;  // (its start by it)
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
   // was (its dumps' files <family>.r.dump)
@@ -1795,7 +1801,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->tc_verbose = this->tc_verbose;
     cr_->eb_v130_ = this->eb_v130_;  // (its start by it)
     cr_->start(this->rated_);
-    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_;
+    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -5578,8 +5584,13 @@ struct JModel : Model<f_DEC, LV> {
         vt_ = 0;
         this->v_ah.dry = this->v_eh.dry = this->v_dh.dry = false;
       }
-      if (fs_v132_ && nblocks >= kFs132 && els[0].sdv != 4)
-        for (auto& f : els) f.sdv = 4;
+      if (fs_v132_ && nblocks >= kFs132 && els[0].sdv == 1) {
+        if (fs_v133_) {
+          for (auto& f : els) f.sdv = 8, f.dec = fits_dec(1) - 1;
+          for (auto& f : ls) f.sdv = 2, f.dec = fits_dec(0) - 1;
+        } else
+          for (auto& f : els) f.sdv = 4;
+      }
       if (pp)
         pp_row(nblocks);
       else
@@ -5977,7 +5988,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->tc_verbose = this->tc_verbose;
     bw_->eb_v130_ = this->eb_v130_;  // (its start by it)
     bw_->start(this->rated_);
-    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_, bw_->dr_v124_ = dr_v124_, bw_->np_v129_ = np_v129_, bw_->fs_v132_ = fs_v132_;
+    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_, bw_->dr_v124_ = dr_v124_, bw_->np_v129_ = np_v129_, bw_->fs_v132_ = fs_v132_, bw_->fs_v133_ = fs_v133_;
   }
   // a plane's two rows of side information (planes_open()'s), zeroed; and
   // freed

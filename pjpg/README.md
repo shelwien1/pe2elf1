@@ -1238,6 +1238,15 @@ mma.jpg (20.7 MP at quality 98) in 9.95 s instead of 10.29 (1,265,210 bytes inst
 instead of 606,164, 36 others 2,139,324 instead of 2,139,313: an image of fewer than 2^13
 blocks a state is coded as before. Version 132 reads versions 100 to 131 too.
 
+Version 133 goes on from there: past a state's 2^13th block its edge fits solve at every
+eighth batch and its interior fits at every second, each forgetting twice as much at a solve,
+so that they remember as many samples as before. Decompressing (`-t 1`, the least of five,
+against version 132): the 4096x3072 image 3.35 s instead of 3.40, the two 3.3 MP photographs
+3.41 and 4.24 s instead of 3.48 and 4.27, A10 1.63 instead of 1.65 (1.3 % fewer instructions);
+the nine large photographs 3,665,217 bytes instead of 3,665,045 (+0.005 %), the validation
+photographs 606,185 instead of 606,175, the 36 others 2,139,334 instead of 2,139,324.
+Version 133 reads versions 100 to 132 too.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1810,7 +1819,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x84 0x03                       magic, format version 132, level 3 (0x43 with -r;
+"PJPG" 0x85 0x03                       magic, format version 133, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that

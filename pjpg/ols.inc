@@ -140,8 +140,9 @@ struct jols {
   int n, n4, cnt;  // n4: a row's length, n rounded up to a multiple of 4
   int dec;         // the forgetting: A -= A >> dec at each solve
   // (version 132) solved at every sdv-th batch of JOLS_INTERVAL samples
-  // (1 but where JModel sets it: a state's edge fits, 4 once it has coded
-  // kFs132 blocks), each batch merged; nb the batches since the last solve
+  // (1 but where JModel sets it: once a state has coded kFs132 blocks, its
+  // edge fits 4, from version 133 8, and its interior fits from version 133
+  // 2), each batch merged; nb the batches since the last solve
   int sdv, nb;
   i32 w[JF_MAX];
   i32 x[JF_MAX + 4];  // the inputs of the last prediction (zeros past n)
