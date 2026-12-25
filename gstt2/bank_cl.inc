@@ -1033,7 +1033,7 @@ struct BankCl {
     bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8; }
   };
   struct Prog { Shape z; cl_kernel k[4]; bool prof; };    // bk_code, or bk_upd, bk_apl, bk_zero, bk_init
-  std::vector<Prog> progs;
+  std::deque<Prog> progs;                        // (a run holds pointers to several)
   // What a segment codes to does not depend on the lanes' work-items, so the
   // widths race on full epochs of a long run (8 bytes a lane, after the first
   // 128), and the segments like it (the same kernels, as many lanes an SM)
@@ -1163,7 +1163,6 @@ struct BankCl {
       p.k[0] = D.Kernel(pr, "bk_upd", AW); p.k[1] = D.Kernel(pr, "bk_apl", AW); p.k[2] = D.Kernel(pr, "bk_zero", 0); p.k[3] = D.Kernel(pr, "bk_init", 0);
     }
     if( !D.ok ) return 0;
-    progs.reserve(64);                           // the pointers stay valid
     progs.push_back(p);
     return &progs.back();
   }
@@ -1205,11 +1204,10 @@ struct BankCl {
     if( getenv("GSTT2_CL_W8") ) w8 = w8 && atoi(getenv("GSTT2_CL_W8"))>0;
     const bool forced = getenv("GSTT2_CL_W")!=0;
     const std::vector<Way> ways = forced ? std::vector<Way>(1, Way{w, RegCap(w, per)}) : Ways(per);
-    const int nw = int(ways.size());
     w = ways[0].w;
     Shape sz = {w, KP, S, H, E, ProfOn(), ways[0].cap, w8};
     // a race if a third of the full epochs hold it
-    bool race = nw>1 && steps>16u*c.B && (steps-16*c.B)/uint(c.B)>=3u*2*uint(nw)*RACE_EP;
+    bool race = ways.size()>1 && steps>16u*c.B && (steps-16*c.B)/uint(c.B)>=3u*2*uint(ways.size())*RACE_EP;
     if( !forced ) for( auto& f : fits ) if( f.z.Like(sz) && (per ? PerSM(D, f.lanes)==per : abs(nl-f.lanes)*4<=f.lanes) ) {
       sz.w = w = f.z.w; sz.cap = f.z.cap; race = false;
       break;
@@ -1222,6 +1220,7 @@ struct BankCl {
     if( race ) for( const Way& y : ways ) { sz.w = y.w; sz.cap = y.cap; pc.push_back(Get(sz)); }
     else pc.push_back(Get(sz));
     for( const Prog* p : pc ) if( !p ) return false;
+    const int nw = int(pc.size());               // one without a race
     if( !pu ) return false;
     const bool prof = pc[0]->prof;
     const cl_kernel ku = pu->k[0], ka = pu->k[1], kz = pu->k[2], ki = pu->k[3];
@@ -1334,7 +1333,7 @@ struct BankCl {
     Zero(kz, MHT, size_t(4*BK_MAXM)<<BK_MHB); Zero(kz, I1, size_t(nl)*512); if( P.i2 ) Zero(kz, I2, size_t(nl)*131072);
     const OclDev::Arg par(&P, sizeof(P));
     D.Run(ki, "bk_init", maps+wts/2+256*8+apms, 0, {par, b[MAP].m, b[MST].m, b[WT].m, b[WS].m, b[W2].m, b[APM].m, b[SQ].m, b[ST].m});
-    for( int i = 0; i<nw; i++ ) D.Args(pc[i]->k[0], "bk_code", 0, {par, b[LS].m, b[CX].m, b[D8].m, b[CODE].m, b[OUT].m, b[DUMP].m, b[TAB].m, b[MRK].m, b[MST].m, b[MACC].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[APM].m,
+    for( const Prog* p : pc ) D.Args(p->k[0], "bk_code", 0, {par, b[LS].m, b[CX].m, b[D8].m, b[CODE].m, b[OUT].m, b[DUMP].m, b[TAB].m, b[MRK].m, b[MST].m, b[MACC].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[APM].m,
                                b[MHT].m, b[I1].m, b[I2].m, b[SQ].m, b[ST].m, b[PQ].m, b[NQ].m, b[SGT].m, b[TID].m, b[FORCE].m, b[SYM].m, b[NX].m, b[NH].m, b[NO].m, b[NV].m, b[NC].m,
                                b[RS].m, b[RT].m, b[RY].m, b[RJ].m, b[RM].m, b[PRF].m});
     D.Args(ku, "bk_upd", 0, {par, b[TAB].m, b[AK].m, b[AS].m, b[MRK].m, b[MAP].m, b[MST].m, b[MACC].m, b[WT].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[AACC].m, b[MHT].m, b[ST].m, b[ISQ].m,
