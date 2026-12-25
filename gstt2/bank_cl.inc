@@ -1225,8 +1225,22 @@ struct BankCl {
   // encode, 2: decode into d).  code: the lanes' streams end to end, len
   // their lengths (decoding).  out, dump, cost: results, as the mode has them.
   // False: nothing done, the host has to.
+  // a failure's report: where the run was
+  struct At { int mode, nl, kp, w, cap; uint ep, t, steps; } at;
   bool Run(int mode, const BankCfg& c, byte* d, uint n, const Tree& tr, const NetInt* net, uint steps,
            const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, short* dump, double* cost) {
+    const bool was = D.ok;
+    memset(&at, 0, sizeof(at));
+    at.mode = mode; at.nl = int(NChunks(n, c.csize));
+    const bool r = Go(mode, c, d, n, tr, net, steps, code, len, out, dump, cost);
+    if( was && !D.ok )
+      say("gstt2: opencl: the bank failed %s, %d lanes, KP=%d, W=%d%s, at epoch %u (step %u of %u)\n",
+          mode==0 ? "costing" : mode==1 ? "encoding" : "decoding", at.nl, at.kp, at.w,
+          at.cap ? (" (up to "+std::to_string(at.cap)+" registers)").c_str() : "", at.ep, at.t, at.steps);
+    return r;
+  }
+  bool Go(int mode, const BankCfg& c, byte* d, uint n, const Tree& tr, const NetInt* net, uint steps,
+          const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, short* dump, double* cost) {
     int w = Width(D);
     const int K = int(c.ctx.size()), nl = int(NChunks(n, c.csize)), S = c.R ? 5 : 4;
     if( !D.ok || !w || nl<(getenv("GSTT2_CL_W") ? 1 : 32) || size_t(w)>D.maxwg || D.maxwg<AW ) return false;
@@ -1249,6 +1263,7 @@ struct BankCl {
     const std::vector<Way> ways = forced ? std::vector<Way>(1, Way{w, RegCap(w, per)}) : Ways(per);
     w = ways[0].w;
     Shape sz = {w, KP, S, H, E, ProfOn(), ways[0].cap, w8};
+    at.kp = KP; at.steps = steps;
     // a race if a third of the full epochs hold it
     bool race = ways.size()>1 && steps>16u*c.B && (steps-16*c.B)/uint(c.B)>=3u*2*uint(ways.size())*RACE_EP;
     if( !forced ) for( auto& f : fits ) if( f.z.Like(sz) && (per ? PerSM(D, f.lanes)==per : abs(nl-f.lanes)*4<=f.lanes) ) {
@@ -1429,6 +1444,7 @@ struct BankCl {
       }
       const size_t ne = size_t(nl)*eb;
       const cl_kernel kc = pc[cur]->k[0];
+      at.ep = ep; at.t = t; at.w = w; at.cap = pc[cur]->z.cap;
       D.Args(kc, "bk_code", 39, {t, eb, ep});
       const bool full = eb==uint(c.B);
       D.Launch(kc, CodeName(w, pc[cur]->regs ? pc[cur]->regs : D.nvopt ? -pc[cur]->z.cap : 0, full).c_str(), 1, size_t(nl)*w, 1, size_t(w), 1);
@@ -1579,6 +1595,36 @@ static BankCl* DevBank() {
   if( !g_bankcl ) g_bankcl.reset(new BankCl(*d));
   return g_bankcl.get();
 }
+// A device that fails part-way (a kernel's fault, a reset by the driver) is
+// opened again for the next run, three times in a process at most; after
+// that, or if it does not open, the host runs everything.  False: no device
+// to use
+static bool ClReopen() {
+  OclDev* d = g_ocl;
+  if( !d ) return false;
+  if( d->ok ) return true;
+  static bool off = false;
+  if( off ) return false;
+  g_bankcl.reset();                              // its kernels and buffers: the old context's
+  if( d->reopens>=3 || !d->Reopen() ) {
+    say("gstt2: opencl: the device is off, the host code runs from here\n");
+    off = true;
+    return false;
+  }
+  say("gstt2: opencl: the device is open again (%d of 3)\n", d->reopens);
+  return true;
+}
+// a run of the device's bank (run(D) false: not run), on the device opened
+// again if it failed, and repeated once if it fails in the run
+template <class F> static bool DevRun(F run) {
+  for( int k = 0; k<2; k++ ) {
+    if( !ClReopen() ) return false;
+    BankCl* D = DevBank();
+    if( !D || run(D) ) return D!=0;
+    if( g_ocl->ok ) return false;                // not run: the device is not for it
+  }
+  return false;
+}
 
 #else
 
@@ -1589,5 +1635,7 @@ struct BankCl {
 };
 static std::unique_ptr<BankCl> g_bankcl;
 static BankCl* DevBank() { return 0; }
+static bool ClReopen() { return false; }
+template <class F> static bool DevRun(F) { return false; }
 
 #endif

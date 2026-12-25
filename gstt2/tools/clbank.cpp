@@ -16,12 +16,14 @@ int main(int ac, char** av) {
   BankCfg c;
   c.tb = 16;
   int nl = 256, rn = 0, size = 0, verb = 0, h = 64, e = 32;
+  uint steps = ~0u;               // steps=N: the costs over every lane's first N bytes, without st
   const std::string s = av[3];
   for( int i = 4; i<ac; i++ ) {
     const char* q = strchr(av[i], '=');
     const std::string k(av[i], q-av[i]);
     const int v = atoi(q+1);
     if( k=="nl" ) nl = v; else if( k=="B" ) c.B = v; else if( k=="R" ) c.R = v; else if( k=="tb" ) c.tb = v; else if( k=="net" ) rn = v; else if( k=="n" ) size = v; else if( k=="v" ) verb = v;
+    else if( k=="steps" ) steps = uint(v);
     else if( k=="h" ) h = v; else if( k=="e" ) e = v; else die("%s?", av[i]);
   }
   for( size_t b = 0; b<s.size(); ) { size_t z = std::min(s.find(' ', b), s.size()); const std::string k = s.substr(b, z-b); int f = -1; for( int j = 0; j<BK_POOL; j++ ) if( k==kPool[j] ) f = j; if( f<0 ) die("no context %s", k.c_str()); c.ctx.push_back(byte(f)); b = z+1; }
@@ -50,9 +52,18 @@ int main(int ac, char** av) {
   const int hl = B->nl;
   std::vector<std::vector<byte>> o(hl), o2;
   std::vector<short> du(size_t(n)*8), du2(size_t(n)*8);
-  B->dump = du.data();
-  B->Run<0>(d.data(), pool, 4);
+  if( steps==~0u ) B->dump = du.data();
+  B->Run<0>(d.data(), pool, 4, steps);
   const double cost = B->Cost();
+  if( steps!=~0u ) {
+    const double t1 = wall();
+    double dc = 0;
+    if( !C->Run(0, c, d.data(), n, tr, np, steps, 0, {}, 0, 0, &dc) ) die("cost: not run");
+    bad = fabs(dc-cost)>cost*1e-4+64;
+    printf("%s W=%d nl=%d, %u steps: host %.0f B (%.1fs), device %.0f B (%.2fs)%s\n", av[2], C->W, hl, steps, cost/8, t1-t, dc/8, C->run_s, bad ? "  FAILED" : "");
+    g_bankcl.reset();
+    return bad;
+  }
   B.reset(new Bank(c, n, tr, np));
   for( int b = 0; b<hl; b++ ) B->L[b].enc.Start(&o[b]);
   B->Run<1>(d.data(), pool, 4);

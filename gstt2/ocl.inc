@@ -158,9 +158,9 @@ struct OclDevList {
 };
 
 // The opened device.  Every failure is reported once and turns the device
-// off: the callers then run the host code.
+// off: the callers then run the host code, or open it again (Reopen).
 struct OclDev {
-  int ok = 0, prof = 0;
+  int ok = 0, prof = 0, index = -1;
   cl_platform_id plat = 0;
   cl_device_id dev = 0;
   cl_context ctx = 0;
@@ -187,12 +187,16 @@ struct OclDev {
   int cache_hits = 0, cache_saved = 0;
   bool cache_err = false, cache_nobin = false, cached = false;   // cached: the last Program came from the cache
   std::vector<cl_program> loaded;               // the programs that did
+  // a failure's report: the last launch, and how many since the host last
+  // waited for the device (a kernel's fault shows at the next wait)
+  const std::string* last = 0;
+  long since = 0;
 
   ~OclDev() { Close(); }
 
   int Fail(const char* what, cl_int e) {
-    say("gstt2: opencl: %s: %s\n", what, OclErr(e));
-    if( ok ) say("gstt2: opencl: the device is off, the host code runs from here\n");
+    if( last && since ) say("gstt2: opencl: %s: %s (%ld launch%s since the last wait, the last %s)\n", what, OclErr(e), since, since>1 ? "es" : "", last->c_str());
+    else say("gstt2: opencl: %s: %s\n", what, OclErr(e));
     ok = 0;
     return 0;
   }
@@ -208,6 +212,7 @@ struct OclDev {
               l.dev.size()==1 ? "is" : "are", l.dev.size(), l.dev.size()==1 ? "" : "s");
       return 0;
     }
+    this->index = index;
     plat = l.plat[index];
     dev = l.dev[index];
     cl_int e = CL_SUCCESS;
@@ -238,7 +243,7 @@ struct OclDev {
       if( !MakeDir(cache.c_str()) ) {
         say("gstt2: opencl: kernel cache: cannot make the directory %s: %s; no cache\n", FullPath(cache).c_str(), strerror(errno));
         cache.clear();
-      } else if( prof ) say("opencl: kernel cache %s\n", FullPath(cache).c_str());
+      } else if( prof && !reopened ) say("opencl: kernel cache %s\n", FullPath(cache).c_str());
     }
     return ok = 1;
   }
@@ -247,9 +252,26 @@ struct OclDev {
     Times();
     for( auto& p : progs ) if( p.second ) p_clReleaseProgram(p.second);
     progs.clear();
+    loaded.clear();
     if( q ) p_clReleaseCommandQueue(q);
     if( ctx ) p_clReleaseContext(ctx);
     q = 0; ctx = 0; ok = 0;
+    last = 0; since = 0;
+  }
+  // after a failure: the device anew, its programs built again (or loaded
+  // from the cache); what used it has to let go of its kernels and buffers
+  // first
+  int reopens = 0;
+  bool reopened = false;
+  int Reopen() {
+    if( index<0 ) return 0;
+    Close();
+    reopens++;
+    reopened = true;
+    const double o = open_s;
+    const int r = Open(index, prof);
+    open_s += o;
+    return r;
   }
 
   // a program's binary (NVIDIA: PTX, with its terminating zero); empty if
@@ -441,6 +463,7 @@ struct OclDev {
     if( !n ) return 1;
     cl_int e = p_clEnqueueWriteBuffer(q, m, CL_TRUE, 0, n, p, 0, 0, 0);
     if( e!=CL_SUCCESS ) return Fail("clEnqueueWriteBuffer", e);
+    since = 0;
     up += double(n); nup++;
     return 1;
   }
@@ -449,6 +472,7 @@ struct OclDev {
     if( !n ) return 1;
     cl_int e = p_clEnqueueReadBuffer(q, m, CL_TRUE, 0, n, p, 0, 0, 0);
     if( e!=CL_SUCCESS ) return Fail("clEnqueueReadBuffer", e);
+    since = 0;
     down += double(n); ndown++;
     return 1;
   }
@@ -464,7 +488,9 @@ struct OclDev {
     if( !ok ) return 0;
     const cl_int e = p_clFinish(q);
     Times();
-    return e==CL_SUCCESS ? 1 : Fail("clFinish", e);
+    if( e!=CL_SUCCESS ) return Fail("clFinish", e);
+    since = 0;
+    return 1;
   }
   // -v: adds up the times of the launches so far, waiting for them
   void Times() {
@@ -516,6 +542,10 @@ struct OclDev {
   // it is queued
   int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly, qword mark = 0) {
     if( !ok ) return 0;
+    // GSTT2_CL_FAIL=n: every n-th launch fails (a test of what follows a failure)
+    static const long fail = getenv("GSTT2_CL_FAIL") ? atol(getenv("GSTT2_CL_FAIL")) : 0;
+    static long nl = 0;
+    if( fail>0 && ++nl%fail==0 ) return Fail(kname, CL_INVALID_COMMAND_QUEUE);
     cl_event ev = 0;
     if( !g_prog.on ) mark = 0;                     // no line, no marks
     const bool cb = mark && p_clSetEventCallback;
@@ -526,8 +556,11 @@ struct OclDev {
       const uint gn = g_prog.DevGen();
       if( !cb || p_clSetEventCallback(ev, CL_COMPLETE, OclMark, OclPack(gn, mark))!=CL_SUCCESS ) g_prog.DevAt(gn, mark);
     }
-    KStat& s = kst[kname];
+    auto it = kst.emplace(kname, KStat()).first;
+    KStat& s = it->second;
     s.n++;
+    last = &it->first;
+    since++;
     if( prof ) { evs.push_back({ev, &s}); if( evs.size()>=4096 ) { p_clFlush(q); Times(); } }
     else if( ev ) p_clReleaseEvent(ev);
     return 1;
@@ -538,6 +571,7 @@ struct OclDev {
     fprintf(f, "opencl: %s\n", name.c_str());
     fprintf(f, "  opened in %.2f s, kernel builds %.2f s; to device %.1f MB in %ld writes, from device %.1f MB in %ld reads\n",
             open_s, build_s, up/1e6, nup, down/1e6, ndown);
+    if( reopens ) fprintf(f, "  opened again %d time%s, after failures\n", reopens, reopens>1 ? "s" : "");
     if( !cache.empty() ) fprintf(f, "  kernel cache %s: %d programs loaded from it, %d written to it\n", FullPath(cache).c_str(), cache_hits, cache_saved);
     for( auto& k : kst )
       if( prof )

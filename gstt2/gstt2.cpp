@@ -96,7 +96,7 @@ static const char* const kImg = " r1,-1:e0+r1,0+r1,1:7+b1:1f r1,0+r2,0+b1:f";
 // The device's bank, unless it was caught in an error: it has to agree with
 // the host's to the bit
 static bool g_nodev = false;
-static BankCl* Dev() { return g_nodev ? 0 : DevBank(); }
+template <class F> static bool OnDev(F run) { return !g_nodev && DevRun(run); }
 static void DropDev(const char* what) {
   if( !g_nodev ) say("gstt2: opencl: %s: the host runs the bank instead\n", what);
   g_nodev = true;
@@ -111,8 +111,7 @@ static double BankCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, 
   return B->Cost()/8;
 }
 static bool DevCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, uint steps, double& cost, short* dump = 0) {
-  BankCl* D = Dev();
-  if( !D || !D->Run(0, c, const_cast<byte*>(d), n, tr, 0, steps, 0, {}, 0, dump, &cost) ) return false;
+  if( !OnDev([&](BankCl* D) { return D->Run(0, c, const_cast<byte*>(d), n, tr, 0, steps, 0, {}, 0, dump, &cost); }) ) return false;
   cost /= 8;
   return true;
 }
@@ -258,7 +257,7 @@ static size_t CodeBank(const BankCfg& c, const byte* d, uint n, const Tree& tr, 
                        Pool& pool, std::vector<std::vector<byte>>& out, const char* step) {
   g_prog.Step(step, n, true);
   bool ok = false;
-  if( BankCl* D = Dev() ) if( D->Run(1, c, const_cast<byte*>(d), n, tr, net, ~0u, 0, {}, &out, 0, 0) ) {
+  if( OnDev([&](BankCl* D) { return D->Run(1, c, const_cast<byte*>(d), n, tr, net, ~0u, 0, {}, &out, 0, 0); }) ) {
     std::vector<std::vector<byte>> h;
     HostCode(c, d, n, tr, net, pool, 64, h);
     ok = true;
@@ -319,8 +318,8 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
   for( uint l : len ) tot += l;
   const byte* code = r.take(tot);
   g_st.decoded += n;
-  if( BankCl* D = Dev() ) if( D->Run(2, c, out, n, tr, net.get(), ~0u, code, len, 0, 0, 0) ) {
-    g_st.decode_s += D->run_s;
+  if( OnDev([&](BankCl* D) { return D->Run(2, c, out, n, tr, net.get(), ~0u, code, len, 0, 0, 0); }) ) {
+    g_st.decode_s += g_bankcl->run_s;
     g_st.dev_decoded += n;
     return;
   }

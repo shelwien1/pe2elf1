@@ -515,7 +515,7 @@ struct NetTrainer {
   double Train() {
     const double t0 = wall();
     gave_up = false;
-    on_device = Ocl() && NetClTrain(*this);
+    on_device = NetClTrain(*this);
     if( !on_device ) { g_prog.Restart(); HostTrain(t0); }
     if( gave_up ) { train_s = wall()-t0; dbytes = give_up; mbytes = 0; return 2*give_up+1; }
     if( !qon ) StartQuant();                    // too few windows: the model is integers anyway

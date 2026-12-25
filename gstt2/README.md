@@ -684,6 +684,16 @@ Nothing is read back except the loss, once per epoch:
   whether kernels on two queues run at once. The work-group limit
   says nothing about registers: NVIDIA's driver reports 256 for every
   kernel.
+- **A failure part-way** (a kernel's fault, a reset by the driver) is
+  reported with the call that saw it, the launches since the host last
+  waited and the last of them, and where the bank's run was (costing,
+  encoding or decoding; lanes, KP, width and cap; epoch and step). The
+  device is then opened again (its programs from the kernel cache, if
+  there is one) and the run repeated, or the training started again; three
+  times in a process at most, then the host runs the rest. Before, one
+  failure turned the device off for the rest of the run: an encode of
+  enwik8 with `-S 5373952` that lost the device at its third segment
+  trained 255 of its 273 M windows on the CPU, 6514 s in all.
 - **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
   lane, without a race (32, 64, 128 or 256; it also lets a CPU device run
   the bank, and with fewer than 32 lanes). `GSTT2_CL_LB` sets the trainer's lanes per
@@ -691,7 +701,8 @@ Nothing is read back except the loss, once per epoch:
   GPU's blocked loads on another device. `GSTT2_CL_REGS` sets NVIDIA's
   register cap for the bank (without it, the race's; 0: none). `GSTT2_CL_SPLIT=1` launches the update kernels'
   parts one by one (above). `GSTT2_CL_W8=0` keeps the network's weights
-  16-bit. `-v`
+  16-bit. `GSTT2_CL_FAIL=n` makes every n-th launch fail, to test what
+  follows a failure (below). `-v`
   and `gstt2 l -v` print the options the bank's build took (the cap,
   `-DASM=…` when `dp2a` built, `-DWIDE` when the 16-byte loads did,
   `-DPROF`) and a hash of the kernels' source, which tells the versions
@@ -763,4 +774,4 @@ the end.
 | `common.inc` | basics |
 | `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
-| `tools/clbank.cpp` | the device's bank against the host's: cost, st, code, decoding |
+| `tools/clbank.cpp` | the device's bank against the host's: cost, st, code, decoding (`steps=N`: the cost of every lane's first N bytes only, as the context search runs it) |
