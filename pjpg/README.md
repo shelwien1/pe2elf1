@@ -1217,6 +1217,14 @@ another photograph of that size 4.31 and 4.42 instead of 3.76 and 3.74; 1152x864
 quality 90, 4:2:0 and grey, 0.3 to 1.2 % more decompressing and 3 to 4 % more compressing.
 Version 130 reads versions 100 to 129 too.
 
+Version 131 codes an edge's count first again, as version 129 did: its archives are version
+129's but for their version byte. Decompressing large photographs (`-t 1`, the least of five)
+version 130 took 6 to 12 % more time than version 129 (the 4096x3072 4:2:0 image 3.84 s against
+3.61, two 3.3 MP photographs 4.11 against 3.75 and 5.02 against 4.47, a 1 MP 4:2:2 one 0.445
+against 0.414) for archives 0.2 to 1.0 % smaller (A10, 4:4:4 of fine quantization, 0.07 %
+larger and 0.6 % slower), and decompression's speed comes first. Version 131 reads version 130
+too (its edges place by place, `jp_ed130`), and 100 to 129.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1452,7 +1460,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh lsprior ROUNDS FILE...` | after them, train apart the lossless family's mixers (`IDX/prior.py --ls`), from lossless images (version 108's: `./mk.sh lsprior 8` on the 14 of `test/mkll.py`) |
 | `./mk.sh kprior ROUNDS FILE...` | after it, train apart the value families' mixer rows of a plane that takes a kept image's blocks as context (`IDX/prior.py --kept`), from files that take kept images (version 78's: `./mk.sh kprior 16` on 14 such files, from version 74's table) |
 | `./mk.sh fprior ROUNDS FILE...` | rewrite the fits' trained start alone (`prior.inc`'s `jp_fits120`, the means over the files of the fits' weights after each), each round from the one before (the first from `jp_fits` with the new inputs' weights 0) (version 120's: `./mk.sh fprior 4` on the 63 photographs of `./mk.sh prior`) |
-| `./mk.sh eprior ROUNDS FILE...` | rewrite `ed`'s trained start alone (`prior.inc`'s `jp_ed130` and `ja_ed130`, version 130's: an edge's places coded one by one), each round from the one before (the first from `jp_ed` and `ja_ed` where `prior.inc` has no `jp_ed130`), then `PRIOR_FAMS=ed ./mk.sh kprior` for its rows of `tm` 1 alone (version 130's: 32 rounds on the 63 photographs of `./mk.sh prior`, then `PRIOR_FAMS=ed ./mk.sh kprior 16` on its 14 files) |
+| `./mk.sh eprior ROUNDS FILE...` | rewrite `ed`'s trained start alone (`prior.inc`'s `jp_ed130` and `ja_ed130`, version 130's alone, which version 131 reads: an edge's places coded one by one), each round from the one before (the first from `jp_ed` and `ja_ed` where `prior.inc` has no `jp_ed130`), then `PRIOR_FAMS=ed ./mk.sh kprior` for its rows of `tm` 1 alone (version 130's: 32 rounds on the 63 photographs of `./mk.sh prior`, then `PRIOR_FAMS=ed ./mk.sh kprior 16` on its 14 files) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -1789,7 +1797,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x82 0x03                       magic, format version 130, level 3 (0x43 with -r;
+"PJPG" 0x83 0x03                       magic, format version 131, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
@@ -1873,8 +1881,8 @@ range-coded:
                 those it takes after all are), the coefficients
                 (block by block: the
                 count of nonzero interior coefficients, the interior, the two
-                edges with their counts (version 130: a block without a
-                match candidate's each place by place, no count), the
+                edges with their counts (version 130 alone: a block without
+                a match candidate's each place by place, no count), the
                 DC; the errors by which the
                 edges' and the DC's blends weigh their predictions, and the
                 interior fits' errors, the means of those tracked over the
