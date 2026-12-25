@@ -141,11 +141,13 @@ void cf_scan( void ) {
       cf_bx[n] = j % uint(ci.MCU_width);
       cf_by[n] = j / uint(ci.MCU_width);
     }
-    // libjpeg's rule: a component's table is the one there is at its first scan.
+    // libjpeg's rule: a component's table is the one there is at its first scan.  If
+    // there is none, zeroes: what is in it still is of another image.
     c = cs_cmp[i];
     if( (c>=4) || cf_q_ok[c] || sof_lossless ) continue;
     cf_q_ok[c] = 1;
-    memcpy( cf_q[c], quant_tbl[ci.quant_tbl_no&3].quantval, sizeof(cf_q[c]) );
+    const JQUANT_TBL& q = quant_tbl[ci.quant_tbl_no&3];
+    if( q.f_undef ) bzero( cf_q[c] ); else memcpy( cf_q[c], q.quantval, sizeof(cf_q[c]) );
     for( k=0; k<64; k++ ) {
       cf_qh[0] += cf_at( c, 2, k )*cf_q[c][k];
       cf_qh[1] += cf_at( c, 2, (k&7)*8+(k>>3) )*cf_q[c][k];
