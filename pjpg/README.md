@@ -80,7 +80,11 @@ transcoding over the photographs (113 files): pjpg's archives are the smallest i
 15.6 % larger over the sets not used in tuning (smaller on 11 single baseline images, by up to
 2.1 %), the others' 9 to 48 % larger; pjpg is about 40 times as fast as paq8px and 5 to 10 times
 as slow as Lepton and packJPG. It also splits the costs by component (pjpg's luma AC 1.5 %
-larger than paq8px's, its DC 25 % smaller) and lists what might close that gap.
+larger than paq8px's, its DC 25 % smaller) and lists what might close that gap. Version 130's
+archives (the others' sizes not measured again) are 2.33 % smaller than version 52's and the
+smallest of every one of the 113 files: paq8px's 18.3 % larger over the 86 not used in tuning,
+the closest hubble_deep_field_m1, 95,067 against 94,994 bytes; pjpg compresses 23 to 29 % and
+decompresses 14 to 30 % slower than version 52 (one core), still about 30 times as fast as paq8px.
 
 Since version 48 an image of up to 2^24 blocks is recoded (a 1 GP gray image; 716 MP in
 4:2:0, 358 MP in 4:4:4); komla-jpeg, and pjpg before, code one of more than 2^22 (179 MP in
