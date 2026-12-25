@@ -158,8 +158,9 @@ struct Rd {
   const byte* take(size_t n) { need(n); const byte* r = p; p += n; return r; }
 };
 
-static uint Checksum(const byte* d, size_t n) {   // FNV-1a
-  uint h = 2166136261u;
+// FNV-1a: of n bytes, or of n more after h
+static uint ChecksumAdd(uint h, const byte* d, size_t n) {
   for( size_t i = 0; i<n; i++ ) h = (h^d[i])*16777619u;
   return h;
 }
+static uint Checksum(const byte* d, size_t n) { return ChecksumAdd(2166136261u, d, n); }

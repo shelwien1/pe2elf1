@@ -658,16 +658,25 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       if( hf==0 ) {
         // load ahead for the next byte: its indirect entries, one for each
         // low half that may come (but not those that this byte wrote), and
-        // the bytes before the candidates
+        // the bytes before the candidates.  The entries are held while the
+        // bytes load: one wait for memory, not two (at W = 32 both are the
+        // one warp's)
+        uint la = 0;
+        int lq = -1;
         TASKS(q, 16, 64) {
           const uint c = ((nib&15)<<4)|q, o = (c1<<8)|c;
           const uint a = c!=c2 ? I1[b*256+c] : 0, d = P.i2 && o!=((c3<<8)|c2) ? I2[(size_t)b*65536+o] : 0;
+#if W>=16
+          la = a|(d<<16); lq = q;                          // (one task a work-item)
+#else
           li[q] = a|(d<<16);
+#endif
         }
         if( lid==32%W ) EACH(m, MAXM) if( lm.cand[m] ) {
           const uint q = lm.cand[m]-1, w = (q%P.nl*P.cs+q/P.nl)>>2;
           EACH(j, 5) lm.v[m][j] = D32[w>j ? w-j : 0];
         }
+        if( lq>=0 ) li[lq] = la;
         c0 = nib;
       }
       TICK(6);
@@ -1091,19 +1100,19 @@ struct BankCl {
     static const char* fn[F_N] = {"F_B1", "F_B5", "F_W0", "F_W1", "F_W2", "F_CL", "F_I", "F_R", "F_RP", "F_LANE"};
     for( int k = 0; k<F_N; k++ ) def(fn[k], k);
   }
-  // NVIDIA: the registers a work-item may have, for nl lanes on cu compute
-  // units.  An SM has 65536, and runs at most 16 work-groups: 4 lanes of 128
-  // work-items or 8 of 64 at a cap of 128.  With 32, the cap lets all the
-  // lanes run at once if they can (1018 lanes on 82 SMs: 13 an SM, 152
-  // registers), and is never below 128.  Uncapped the kernels take 130 to
-  // 240 (clang's PTX, ptxas).  GSTT2_CL_REGS: another cap, 0: none.
+  // NVIDIA: the registers a work-item may have, for per lanes an SM.  An SM
+  // has 65536 in four parts; a warp's 32 items take theirs in one part, so
+  // its warps have to be spread over them: at W = 32, 2 lanes a part (8 an SM)
+  // need no cap, 3 (12) a cap of 168, 4 (16, as many work-groups as an SM
+  // runs) 128.  W = 64 and 128: 128, 8 or 4 lanes an SM (a lower cap for all
+  // lanes at once lost to W = 32 on the 3090: the spills cost more).  The
+  // driver may ignore the option: the cap is put in the PTX (Program).
+  // GSTT2_CL_REGS: another cap, 0: none.
   static int RegCap(int w, int per) {
     if( const char* e = getenv("GSTT2_CL_REGS") ) return std::max(0, atoi(e));
-    if( w>=128 ) return 128;
-    if( !per ) return w>=64 ? 128 : 168;
-    // each of an SM's four parts has 512 registers for a warp's 32 items
-    if( w>=64 ) { const int p = (per*(w/32)+3)/4; return p<=4 ? 128 : std::max(72, 512/p/8*8); }
-    return per<=8 ? 0 : per<=12 ? 168 : std::max(128, 65536/(w*std::min(per, 16))/8*8);
+    if( w>=64 ) return 128;
+    const int wp = ((per ? per : 13)*(w/32)+3)/4;        // warps a part (not known: as many as fit at 128)
+    return wp<=2 ? 0 : wp<=3 ? 168 : 128;
   }
   // the lanes an SM has to hold if all are to run at once; 0: not known, or
   // not a device with NVIDIA's options
@@ -1114,7 +1123,8 @@ struct BankCl {
     auto add = [&](int w, int cap) { const Way x = {w, getenv("GSTT2_CL_REGS") ? RegCap(w, per) : cap}; if( std::find(v.begin(), v.end(), x)==v.end() ) v.push_back(x); };
     if( !per ) { add(128, 128); add(64, 128); add(32, RegCap(32, 0)); }
     else if( per<=4 ) { add(128, 128); add(64, 128); }
-    else { add(64, RegCap(64, per)); add(64, 128); add(32, RegCap(32, per)); }
+    else if( per<=8 ) { add(64, 128); add(32, RegCap(32, per)); }
+    else { add(32, RegCap(32, per)); if( per<=12 ) add(32, 128); add(64, 128); }
     return v;
   }
   static bool ProfOn() { const char* e = getenv("GSTT2_CL_PROF"); return e && atoi(e)>0; }
@@ -1122,9 +1132,9 @@ struct BankCl {
   // keyword its compiler takes for inline PTX (dp2a: products of 16 with 8
   // bits; the clock for the profile, *prof: it has it), and WIDE if it takes
   // the loads' too; the register use in the log.  GSTT2_CL_OPT: more options.
-  // Unless the log says that the cap is kept (it can be empty for a program
-  // from the driver's cache), the program is built again from its PTX with
-  // the cap in it.  *how: the options beyond the shape that
+  // With a cap the program is built again from its PTX with the cap in it:
+  // the driver may ignore the option, and the registers would depend on
+  // whether its cache kept the log (581.57: 128 at caps of 72 to 168).  *how: the options beyond the shape that
   // the build took, *regs: bk_code's registers, if known.
   static cl_program Program(OclDev& D, const Shape& z, bool* prof = 0, std::string* how = 0, int* regs = 0) {
     std::string src, o;
@@ -1147,9 +1157,9 @@ struct BankCl {
         if( prof ) *prof = p;
         std::string h = ok.substr(base);
         int r = OclDev::Regs(D.Log(pr), "bk_code");
-        if( D.nvopt && z.cap && (!r || r>z.cap) ) {
+        if( D.nvopt && z.cap ) {
           const char* why;
-          h += r ? " ("+std::to_string(r)+" registers; " : " (registers not in the log; ";
+          h += r ? " ("+std::to_string(r)+" registers; " : " (";
           if( cl_program x = D.Capped(pr, "bk_code", z.cap, "-cl-nv-verbose", why) ) {
             pr = x; r = OclDev::Regs(D.Log(x), "bk_code");
             h += "built again from PTX with .maxnreg "+std::to_string(z.cap)+")";
@@ -1513,10 +1523,9 @@ struct BankCl {
     if( getenv("GSTT2_CL_W") && Width(*D) ) for( int kp : {32, 48} ) add(Width(*D), kp, kp==32 ? 4 : 5, RegCap(Width(*D), 0));
     else if( !D->nvopt ) for( int w : {128, 64, 32} ) add(w, 48, 5, 0);
     else {
-      add(128, 32, 4, RegCap(128, 1));
-      for( int per : {1, 10, 12, 14} ) add(64, 32, 4, RegCap(64, per));
-      for( int per : {1, 12, 13} ) add(32, 32, 4, RegCap(32, per));
-      add(128, 48, 5, RegCap(128, 1)); add(64, 48, 5, RegCap(64, 1)); add(64, 48, 5, RegCap(64, 12));
+      add(128, 32, 4, RegCap(128, 1)); add(64, 32, 4, RegCap(64, 1));
+      for( int per : {8, 12, 13} ) add(32, 32, 4, RegCap(32, per));
+      add(128, 48, 5, RegCap(128, 1)); add(64, 48, 5, RegCap(64, 1)); add(32, 48, 5, RegCap(32, 12));
     }
     zs.push_back({0, 48, 5, 64, 32, 0, 0, 0});
     fprintf(f, "        bank%s: kernel source %08x\n", Width(*D) ? "" : " (the host runs it on this device)", SrcId());

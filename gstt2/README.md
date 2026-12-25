@@ -37,11 +37,11 @@ VM varies by about ±10% from minute to minute.
 - **The GPU.** The bank was rebuilt so that a GPU can decode: 256 lanes
   instead of 64, and 8 bytes per lane between model updates instead of 1.
   That costs 0.45% on book1, 1.9% on wcc386 and 4.7% on f05_200.bmp
-  against the earlier gstt2. An RTX 3090 decoded enwik8 at 15.3 MB/s with
-  the previous kernels, now that every segment runs a network (15.8 with
-  the kernels before them, when 5 of 29 segments ran without one; 10.3
-  with older ones; book1 8.2, wcc386 4.7). The present ones have not been
-  timed on a GPU (below). `gstt2 d -d 0 -v` prints the
+  against the earlier gstt2. An RTX 3090 decoded enwik8 (21,005,940 B,
+  every segment with a network) at 20.0 MB/s on the device: 4.99 s of
+  kernels, 5.46 s in all (15.3 MB/s with the kernels before; 10.3 with
+  older ones; book1 8.2, wcc386 4.7). This version has not been timed on
+  a GPU (below). `gstt2 d -d 0 -v` prints the
   speed, measured as the device's time for the bank's kernels. Setting up
   the device and building the kernels is counted apart.
 - **Fewer lanes compress better and decode more slowly on a GPU.** The
@@ -473,16 +473,58 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   - *Launch labels*: `-v` times the short epochs apart (`bk_code, ramp`).
     `GSTT2_CL_SPLIT=1` launches each part of `bk_upd` and `bk_apl` on its
     own on full epochs, so that `-v` times the parts.
-- **What the present kernels change**, not measured on a GPU:
-  - *One wave.* At W = 64 the register cap follows from the lanes an SM has
-    to hold: 96 for 9 or 10, 80 for 11 or 12, 72 for more. (An SM's four
-    parts have 512 registers each for a warp's 32 items.) ptxas 12.9 gets
+- **Measured on the 3090 at 20.0 MB/s** (enwik8, the kernels below, with
+  the register cap put in the PTX): `bk_code` 3.39 s, `bk_upd` 0.95,
+  `bk_apl` 0.47, `bk_zero` and `bk_init` 0.03; the rest of the 4.99 s is
+  the gaps between launches. A full epoch with its updates, in µs, by the
+  lanes an SM (the race's times, decoding):
+
+  | lanes an SM | W = 64 at the cap for one wave | W = 64 at 128 | W = 32 |
+  |---|---|---|---|
+  | 7 (548 lanes) | | 233 | 286 |
+  | 9 (703) | 318 (96 registers) | 348 | 306 (168) |
+  | 10 (812) | 338 (96) | 364 | 322 (168) |
+  | 11 (891) | 394 (80) | 374 | 332 (168) |
+  | 12 (909) | 408 (80) | 378 | 340 (168) |
+  | 13 (1,006) | 447 (72) | 386 | 499 (152: two waves) |
+
+  W = 64 in one wave lost to W = 32 everywhere: its spills (96 to 188 B,
+  in the driver's log) cost more than the wave. At 13 an SM the cap of
+  152 was wrong: a warp's registers come from one of an SM's four parts,
+  so 13 lanes of 32 need 128. In an encoding, W = 32 at 128 registers took
+  318 µs there against 351 at W = 64. The clocks of `GSTT2_CL_PROF=1`
+  at W = 32 rise by about 2,000 a byte for each lane of the SM from about
+  27,000 (45,000 at 9 lanes, 54,000 at 13): about half of a lane's time
+  at 12 an SM is still latency. The updates take 96 µs a full epoch
+  (`GSTT2_CL_SPLIT=1`: `bk_upd`'s slots 53, final maps 12; `bk_apl`'s slots
+  23, maps 1–2 18), and the launches about 20 µs of gaps.
+- **This version**, not measured on a GPU:
+  - *The race* (below): W = 32 at the cap that fits all lanes (168 for up
+    to 12 an SM, 128 for 13 to 16) and at 128, then W = 64 at 128; for 5 to
+    8 lanes an SM W = 64 at 128 against W = 32; W = 32 runs before the race
+    (the first 8 MB ran W = 64 at 80: 302 µs a launch, against 223 at
+    W = 32). The model above gives about 0.12 s less on enwik8.
+  - *The register cap* is always put in the PTX, so the registers do not
+    depend on what the driver's cache kept.
+  - *Load ahead*: at the end of a byte's first half the next byte's
+    indirect entries and the bytes before the match candidates load
+    together; they waited one after the other.
+  - *The checksums* (FNV-1a, 0.08 s for 100 MB on the host) run in a thread
+    while the segments decode. `-v` prints the host's own part of a
+    decoding: the segments' setup, with their kernels' builds (0.43 s of
+    the 5.46 on enwik8, with the checksums and the output), the checksums'
+    rest and the output.
+  - *Two queues*: `gstt2 l -v` times a latency-bound kernel and a
+    memory-bound one alone and at once on two queues. If they overlap, two
+    segments decoding at once could hide most of the updates behind the
+    other segment's `bk_code`.
+- **What the kernels measured at 20.0 MB/s changed** (against the 15.3):
+  - *One wave.* At W = 64 the register cap followed from the lanes an SM has
+    to hold: 96 for 9 or 10, 80 for 11 or 12, 72 for more. ptxas 12.9 gets
     there on clang's PTX with 12, 52 and 84 B of loads from spills in the
-    code. The model above gives 234 µs for `bk_code` instead of 294 if
-    the spills cost nothing. The race times the cap of 128 as well.
-    Driver 581.57 did not keep the caps: `gstt2 l -v` showed 128 registers
-    at 128, 96, 80 and 72 (W = 64) and 162 at 128 (W = 128). So all lanes
-    never ran in one wave there (see *The register cap* below).
+    code. Driver 581.57 did not keep the caps (128 registers at 128, 96, 80
+    and 72), until the cap went into the PTX; then W = 64 in one wave lost
+    to W = 32 (above).
   - *Bytes.* When the weights of the network's products fit a byte, they are
     stored by bytes and multiplied with `dp4a`, 4 products an instruction
     instead of 2, with half the loads. A trained network's weights are far
@@ -533,8 +575,9 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   coded 8 MB, gstt2 times the likely ways on the next long segment's own
   full epochs (two heats of 8 epochs each, from the first full epoch) and
   keeps the fastest for segments of the same shape with as many lanes an
-  SM. On NVIDIA these are W = 128 and 64 for up to 4 lanes an SM, and for
-  more W = 64 at the cap that fits them all, W = 64 at 128, and W = 32;
+  SM. On NVIDIA these are W = 128 and 64 for up to 4 lanes an SM, W = 64
+  at 128 and W = 32 for up to 8, and for more W = 32 at the cap that fits
+  them all (168 up to 12, 128 up to 16), W = 32 at 128 and W = 64 at 128;
   elsewhere the three widths. The first is what runs before a race. `-v`
   prints the times. `GSTT2_CL_W` sets a width and turns the race off.
 - **Registers.** A work-item's constants (its contexts, products and their
@@ -543,14 +586,12 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   12.9 gives the kernels 130 to 240 registers on clang's PTX without a cap.
   NVIDIA's own compiler took 80 for the previous version under a cap of 128,
   with 24 B of spills.
-- **The register cap.** NVIDIA's compiler gets `-cl-nv-maxrregcount`. When
-  its log shows more registers than that, or none (a program from the
-  driver's cache), gstt2 takes the program's binary, which on NVIDIA is
-  PTX, adds the directive `.maxnreg` to `bk_code` and builds that. ptxas
-  12.9 keeps to it (72, 80 and 96 at W = 64, also with another cap as an
-  option); a driver has not been tried. If the binary is not PTX or does not
-  build, the option is tried once more without its `=`, and otherwise the
-  first build stays. `-v` and `gstt2 l -v` print which of these happened and
+- **The register cap.** NVIDIA's compiler gets `-cl-nv-maxrregcount`, and
+  driver 581.57 ignores it. So gstt2 takes the program's binary, which on
+  NVIDIA is PTX, adds the directive `.maxnreg` to `bk_code` and builds
+  that; the 3090 kept it (96, 80 and 72 registers at W = 64, 128 at
+  W = 128). If the binary is not PTX or does not build, the option is
+  tried once more without its `=`, and otherwise the first build stays. `-v` and `gstt2 l -v` print which of these happened and
   the registers. The race leaves out a cap that gives a kernel with the same
   registers as another, and `-v` labels the launches with the registers
   (`bk_code W=64/80`; `W=64/<=80` with the cap if the log
@@ -603,7 +644,8 @@ Nothing is read back except the loss, once per epoch:
   spills from the compiler's log (`-cl-nv-verbose`). The log can be empty
   when the driver takes the kernels from its cache. Then it times the
   device's memory with the bank's kinds of access (`mem_cl.inc`): atomics
-  and 64-byte loads at random places of 64 B to 1 GB, and an empty launch. The work-group limit
+  and 64-byte loads at random places of 64 B to 1 GB, an empty launch, and
+  whether kernels on two queues run at once. The work-group limit
   says nothing about registers: NVIDIA's driver reports 256 for every
   kernel.
 - **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
