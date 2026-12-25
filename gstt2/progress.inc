@@ -59,8 +59,8 @@ struct Progress {
 
   ~Progress() { Stop(); }
 
-  void Start(bool show) {
-    t0 = wall();
+  void Start(bool show, double before = 0) {       // before: the time an earlier process took
+    t0 = wall()-before;
     if( !show || on ) return;
     on = true;
     th = std::thread([this] { Loop(); });

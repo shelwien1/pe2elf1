@@ -102,7 +102,8 @@ static const char* OclErr(cl_int e) {
     E(CL_INVALID_WORK_DIMENSION) E(CL_INVALID_WORK_GROUP_SIZE) E(CL_INVALID_WORK_ITEM_SIZE)
     E(CL_INVALID_GLOBAL_WORK_SIZE) E(CL_INVALID_BUFFER_SIZE) E(CL_INVALID_OPERATION)
 #undef E
-    default: return "CL_ERROR";
+    case -9999: return "NVIDIA's error -9999 (an illegal read or write of a buffer)";
+    default: { static thread_local char z[32]; snprintf(z, sizeof(z), "error %d", int(e)); return z; }
   }
 }
 
@@ -156,6 +157,12 @@ struct OclDevList {
     }
   }
 };
+
+// what the driver itself has to say about a failure (a few lines of it)
+static void CL_CALLBACK OclNotify(const char* what, const void*, size_t, void*) {
+  static std::atomic<int> n{0};
+  if( what && *what && n.fetch_add(1)<8 ) say("gstt2: opencl: the driver: %s\n", what);
+}
 
 // The opened device.  Every failure is reported once and turns the device
 // off: the callers then run the host code, or open it again (Reopen).
@@ -214,6 +221,13 @@ struct OclDev {
     return 0;
   }
 
+  // GSTT2_CL_FAIL=n: the test's launches between failures; after the first
+  // one of -n the device does not open again in this process
+  static long TestFail() {
+    static const long n = getenv("GSTT2_CL_FAIL") ? atol(getenv("GSTT2_CL_FAIL")) : 0;
+    return n;
+  }
+
   int Open(int index, int profile) {
     const double t0 = wall();
     prof = profile;
@@ -230,7 +244,7 @@ struct OclDev {
     dev = l.dev[index];
     cl_int e = CL_SUCCESS;
     cl_context_properties props[] = {CL_CONTEXT_PLATFORM, (cl_context_properties)plat, 0};
-    ctx = p_clCreateContext(props, 1, &dev, 0, 0, &e);
+    ctx = p_clCreateContext(props, 1, &dev, OclNotify, 0, &e);
     if( e!=CL_SUCCESS ) return Fail("clCreateContext", e);
     if( p_clCreateCommandQueueWithProperties ) {
       const cl_queue_properties qp[] = {CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0};
@@ -274,16 +288,17 @@ struct OclDev {
   // after a failure: the device anew, its programs built again (or loaded
   // from the cache); what used it has to let go of its kernels and buffers
   // first
-  int reopens = 0;
+  int reopens = 0;                               // how many times that worked
   bool reopened = false;
   int Reopen() {
     if( index<0 ) return 0;
     Close();
-    reopens++;
+    if( TestFail()<0 ) return Fail("GSTT2_CL_FAIL", CL_DEVICE_NOT_AVAILABLE);
     reopened = true;
     const double o = open_s;
     const int r = Open(index, prof);
     open_s += o;
+    reopens += r;
     return r;
   }
 
@@ -562,9 +577,8 @@ struct OclDev {
   int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly, qword mark = 0, int tag = -1) {
     if( !ok ) return 0;
     // GSTT2_CL_FAIL=n: every n-th launch fails (a test of what follows a failure)
-    static const long fail = getenv("GSTT2_CL_FAIL") ? atol(getenv("GSTT2_CL_FAIL")) : 0;
     static long nl = 0;
-    if( fail>0 && ++nl%fail==0 ) return Fail(kname, CL_INVALID_COMMAND_QUEUE);
+    if( TestFail() && ++nl%labs(TestFail())==0 ) return Fail(kname, CL_INVALID_COMMAND_QUEUE);
     cl_event ev = 0;
     if( !g_prog.on ) mark = 0;                     // no line, no marks
     const bool cb = mark && p_clSetEventCallback;

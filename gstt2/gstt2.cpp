@@ -6,6 +6,7 @@
 // includes of their own.  See README.md.
 #include "common.inc"
 #include "progress.inc"
+#include "relaunch.inc"
 #include "pool.inc"
 #include "ac.inc"
 #include "tabs.inc"
@@ -100,6 +101,7 @@ template <class F> static bool OnDev(F run) { return !g_nodev && DevRun(run); }
 static void DropDev(const char* what) {
   if( !g_nodev ) say("gstt2: opencl: %s: the host runs the bank instead\n", what);
   g_nodev = true;
+  g_re.nodev = 1;
 }
 
 // the bank's cost in bytes over the first steps of every lane; dump: its st
@@ -452,6 +454,7 @@ static std::vector<byte> DecodeSegment(Rd& r, int mode, uint n, Pool& pool) {
 
 static void EncodeSegment(const std::vector<Piece>& runs, const Files& files, const Opt& O, Pool& pool, Wr& out, int si, int ns) {
   g_prog.Segment(si, ns);
+  NewSegment(si);
   std::vector<byte> d = Gather(runs, files);
   const uint n = uint(d.size());
   int mode = MODE_RAW, flags = 0;
@@ -551,7 +554,29 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
     out.u32(Checksum(files[f].data(), files[f].size()));
   }
   out.var(segs.size());
-  for( size_t s = 0; s<segs.size(); s++ ) EncodeSegment(segs[s], files, O, pool, out, int(s), int(segs.size()));
+  size_t s0 = 0;
+  // a new process after a device's failure (relaunch.inc) goes on after the
+  // segments that are done: their code and the statistics, in a file
+  if( !g_re.path.empty() ) {
+    const std::vector<byte> z = ReadFile(g_re.path.c_str());
+    remove(g_re.path.c_str());
+    uint at[2];
+    const size_t h = sizeof(at)+sizeof(g_st);
+    if( z.size()<h+out.b.size() || memcmp(&z[h], out.b.data(), out.b.size()) ) die("%s: not of these files", g_re.path.c_str());
+    memcpy(at, &z[0], sizeof(at));
+    memcpy((void*)&g_st, &z[sizeof(at)], sizeof(g_st));
+    if( at[0]>=segs.size() || at[1]!=segs.size() ) die("%s: not of these files", g_re.path.c_str());
+    out.b.assign(z.begin()+h, z.end());
+    s0 = at[0];
+  }
+  g_re.path = std::string(outp)+".resume";
+  g_re.most = 16;
+  g_re.save = [&](FILE* f) {
+    const uint at[2] = {uint(g_seg), uint(segs.size())};
+    return fwrite(at, 1, sizeof(at), f)==sizeof(at) && fwrite(&g_st, 1, sizeof(g_st), f)==sizeof(g_st) && fwrite(out.b.data(), 1, out.b.size(), f)==out.b.size();
+  };
+  for( size_t s = s0; s<segs.size(); s++ ) EncodeSegment(segs[s], files, O, pool, out, int(s), int(segs.size()));
+  g_re = Resume();                               // (what it holds ends here)
   WriteFile(outp, out.b.data(), out.b.size());
   g_prog.Stop();
   size_t tot = 0;
@@ -648,6 +673,8 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   }
   Sums* cur = 0;
   g_on_die = [&cur] { if( cur ) cur->Discard(); };
+  g_re.most = 2;                                 // (a new process starts over)
+  g_re.undo = g_on_die;
   const size_t ns = size_t(r.var());
   const byte* const segs = r.p;
   qword all = 0;
@@ -657,6 +684,7 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     Sums sum(files, paths);
     cur = &sum;
     for( size_t s = 0; s<ns; s++ ) {
+      NewSegment(int(s));
       const qword nr = r.var();
       if( nr>size_t(r.e-r.p)/3 ) die("corrupt segment table");
       std::vector<Piece> runs(nr);
@@ -694,6 +722,7 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     g_prog.Restart();
   }
   g_on_die = nullptr;
+  g_re.undo = nullptr;
   g_prog.Stop();
   size_t tot = 0;
   for( auto& f : files ) tot += f.size();
@@ -770,6 +799,7 @@ static void ListKernels(OclDev* d, FILE* f) {
 
 int main(int argc, char** argv) {
   const double tm = wall();
+  ResumeInit(argv);
 #if defined(__SSE3__)
   _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
   _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
@@ -833,12 +863,16 @@ int main(int argc, char** argv) {
   if( O.verbose ) fprintf(stderr, "gstt2 built " __DATE__ " " __TIME__ "\n");
   OclDev dev;
   if( O.device>=0 && strchr("cadx", cmd) ) {
-    if( dev.Open(O.device, O.verbose) ) { g_ocl = &dev; if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", O.device, dev.name.c_str()); }
+    // (after a failure, in a new process: it may still need a while)
+    for( int k = 0; k<3 && g_re.total && !dev.Open(O.device, O.verbose); k++ ) { dev.Close(); std::this_thread::sleep_for(std::chrono::seconds(1<<k)); }
+    if( dev.ok || dev.Open(O.device, O.verbose) ) { g_ocl = &dev; if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", O.device, dev.name.c_str()); }
     else fprintf(stderr, "gstt2: running on the host\n");
   }
   // the progress line, on a terminal
   g_line_stop = [] { g_prog.Stop(); };
-  g_prog.Start(!O.quiet && ErrIsTerminal());
+  const double before = g_re.secs;               // what an earlier process took (relaunch.inc)
+  g_prog.Start(!O.quiet && ErrIsTerminal(), before);
+  g_nodev = g_re.nodev!=0;
   const double t0 = wall();
   if( cmd=='c' ) { if( pos.size()!=2 ) Usage(); Compress({pos[0]}, pos[1].c_str(), O, pool); }
   else if( cmd=='a' ) { if( pos.size()<2 ) Usage(); Compress(std::vector<std::string>(pos.begin()+1, pos.end()), pos[0].c_str(), O, pool); }
@@ -846,7 +880,7 @@ int main(int argc, char** argv) {
   else if( cmd=='x' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 1, O.quiet, pool); }
   else Usage();
   g_prog.Stop();
-  const double secs = wall()-t0;
+  const double secs = before+wall()-t0;
   if( !O.quiet ) fprintf(stderr, ", %.2fs\n", secs);
   if( O.verbose ) Report(cmd, secs);
   const double tc = wall();

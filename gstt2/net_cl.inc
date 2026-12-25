@@ -560,7 +560,7 @@ struct NetCl {
 };
 
 static bool NetClTrain(NetTrainer& T) {
-  if( !ClReopen() ) return false;                // (a device that failed before: opened again)
+  if( !ClReopen(DEV_TRAIN) ) return false;       // (a device that failed before: opened again)
   OclDev* d = g_ocl;
   // the device keeps its own copy: a failure part-way leaves the trainer's
   // weights as they were, and the host trains from the start
@@ -569,16 +569,17 @@ static bool NetClTrain(NetTrainer& T) {
   const double t0 = wall();
   bool ok = false;
   // a device that fails part-way is opened again, and trains from the start
-  for( int k = 0; k<2 && !ok; k++ ) {
-    if( k ) {
+  for( bool again = false; ClReopen(DEV_TRAIN); again = true ) {
+    if( again ) {
       for( int j = 0; j<NT_N; j++ ) { T.P[j].w = w0[j]; T.P[j].avg.clear(); }
       T.qon = false;
-      if( d->ok || !ClReopen() ) break;
       say("gstt2: opencl: the training starts again\n");
       g_prog.Restart();
     }
     NetCl C(T, *d);
     ok = C.Setup() && C.Train(t0);
+    if( ok || d->ok ) break;
+    g_fails[DEV_TRAIN]++;
   }
   if( !ok ) {
     say("gstt2: opencl: training on the host instead\n");

@@ -3,6 +3,7 @@
 // network of random weights (net=2: weights that fit a byte; 3: but for the gate's)
 #include "../common.inc"
 #include "../progress.inc"
+#include "../relaunch.inc"
 #include "../pool.inc"
 #include "../ac.inc"
 #include "../tabs.inc"

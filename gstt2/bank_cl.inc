@@ -744,7 +744,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   TASKS(q, E, 0) LS[b].y[q] = ly.s[q];
   TASKS(q, 2*H, 0) LS[b].zs[q] = lzs[q];
 #ifdef PROF
-  if( lid==0 && eb==(uint)P.B && b<P.nl ) {               // of the last full epoch of each eighth of the lane's bytes
+  if( lid==0 && eb==(uint)P.B && b<P.nl && t0+eb<=len ) { // of the last full epoch of each eighth of the lane's bytes
     uint c, x, m; CLOCK(c); NOW(x); SMID(m);
     __global ulong* q = PRF+P.nl*8+(min(7u, t0*8/P.cs)*P.nl+b)*4;
     q[0] = lpt[0]; q[1] = x; q[2] = c-lpt[1]; q[3] = m+1;
@@ -1199,15 +1199,16 @@ struct BankCl {
   // the lanes an SM has to hold if all are to run at once; 0: not known, or
   // not a device with NVIDIA's options
   static int PerSM(const OclDev& D, int nl) { return D.nvopt && D.cu ? (nl+int(D.cu)-1)/int(D.cu) : 0; }
-  // the widths and register caps worth a race, the likely best first.  (Two
-  // lanes of 16 a warp lost every race on an RTX 3090: GSTT2_CL_W=16x2 only)
+  // the widths and register caps worth a race, the likely best first.  On an
+  // RTX 3090 the first won every race; what lost all of its own there (W = 64
+  // from 9 lanes an SM, by 1 to 20%, and two lanes of 16 a warp) is left out
   static std::vector<Way> Ways(int per) {
     std::vector<Way> v;
     auto add = [&](int w, int cap, int lg = 1) { const Way x = {w, getenv("GSTT2_CL_REGS") ? RegCap(w, per, lg) : cap, lg}; if( std::find(v.begin(), v.end(), x)==v.end() ) v.push_back(x); };
     if( !per ) { add(128, 128); add(64, 128); add(32, RegCap(32, 0)); }
     else if( per<=4 ) { add(128, 128); add(64, 128); }
     else if( per<=8 ) { add(64, 128); add(32, RegCap(32, per)); }
-    else { add(32, RegCap(32, per)); if( per<=12 ) add(32, 128); add(64, 128); }
+    else { add(32, RegCap(32, per)); add(32, 128); }        // (above 12: one way, no race)
     return v;
   }
   static bool ProfOn() { const char* e = getenv("GSTT2_CL_PROF"); return e && atoi(e)>0; }
@@ -1317,7 +1318,7 @@ struct BankCl {
     at.mode = mode; at.nl = int(NChunks(n, c.csize));
     const bool r = Go(mode, c, d, n, tr, net, steps, code, len, out, dump, cost);
     if( was && !D.ok )
-      say("gstt2: opencl: the bank failed %s, %d lanes, KP=%d, W=%s%s, at epoch %u (step %u of %u)\n",
+      say("gstt2: opencl: the bank failed %s, %d lanes, KP=%d, W=%s%s, by epoch %u (step %u of %u)\n",
           mode==0 ? "costing" : mode==1 ? "encoding" : "decoding", at.nl, at.kp, WName(at.w, at.lg).c_str(),
           at.cap ? (" (up to "+std::to_string(at.cap)+" registers)").c_str() : "", at.ep, at.t, at.steps);
     return r;
@@ -1349,8 +1350,11 @@ struct BankCl {
     w = ways[0].w;
     Shape sz = {w, KP, S, H, E, ProfOn(), ways[0].cap, w8, ways[0].lg};
     at.kp = KP; at.steps = steps;
-    // a race if a third of the full epochs hold it
-    bool race = ways.size()>1 && steps>16u*c.B && (steps-16*c.B)/uint(c.B)>=3u*2*uint(ways.size())*RACE_EP;
+    // a race if the lanes run to their end and a third of the full epochs
+    // hold it.  (Not in the search's samples: on an RTX 3090 the first heat
+    // at W = 64 there, 1085 lanes, faulted in three runs of three, why is
+    // not known; whole lanes had raced the same kernel without a fault)
+    bool race = ways.size()>1 && steps>=std::min(c.csize, n) && steps>16u*c.B && (steps-16*c.B)/uint(c.B)>=3u*2*uint(ways.size())*RACE_EP;
     if( !forced ) for( auto& f : fits ) if( f.z.Like(sz) && (per ? PerSM(D, f.lanes)==per : abs(nl-f.lanes)*4<=f.lanes) ) {
       sz.w = w = f.z.w; sz.cap = f.z.cap; sz.lg = f.z.lg; race = false;
       break;
@@ -1507,7 +1511,7 @@ struct BankCl {
       if( race && r0==~0u && eb==uint(c.B) ) r0 = ep;
       if( race && ep>=r0 && (ep-r0)%RACE_EP==0 ) {         // two heats a width, in turn; the better one counts
         const int i = int(ep-r0)/RACE_EP;
-        D.Finish();
+        if( !D.Finish() ) break;                 // (at: still the heat that failed)
         const double x = wall();
         if( i ) { double& l = lap[(i-1)%nw]; l = i<=nw ? x-th : std::min(l, x-th); }
         cur = i%nw;
@@ -1700,33 +1704,36 @@ static BankCl* DevBank() {
   if( !g_bankcl ) g_bankcl.reset(new BankCl(*d));
   return g_bankcl.get();
 }
-// A device that fails part-way (a kernel's fault, a reset by the driver) is
-// opened again for the next run, three times in a process at most; after
-// that, or if it does not open, the host runs everything.  False: no device
-// to use
-static bool ClReopen() {
+// The device for a part of the segment's work (what: DEV_BANK, DEV_TRAIN);
+// false: the host has to do it.  A device that failed (a kernel's fault, a
+// reset by the driver) is opened again after pauses of 1, 2 and 4 s; if it
+// does not open, another process goes on (relaunch.inc); if none can, the
+// host does the rest of the segment, and the next one tries again
+static bool ClReopen(int what) {
   OclDev* d = g_ocl;
   if( !d ) return false;
-  if( d->ok ) return true;
-  static bool off = false;
-  if( off ) return false;
+  if( d->ok ) return g_fails[what]<2;
+  static int off = -1;                           // the segment the host does
+  if( off==g_seg ) return false;
   g_bankcl.reset();                              // its kernels and buffers: the old context's
-  if( d->reopens>=3 || !d->Reopen() ) {
-    say("gstt2: opencl: the device is off, the host code runs from here\n");
-    off = true;
-    return false;
+  const double t0 = wall();
+  for( int k = 0; k<3; k++ ) {
+    std::this_thread::sleep_for(std::chrono::seconds(1<<k));
+    if( d->Reopen() ) { say("gstt2: opencl: the device is open again after %.1f s\n", wall()-t0); return g_fails[what]<2; }
   }
-  say("gstt2: opencl: the device is open again (%d of 3)\n", d->reopens);
-  return true;
+  Relaunch();
+  say("gstt2: opencl: the device stays off, the host does the rest of the segment\n");
+  off = g_seg;
+  return false;
 }
-// a run of the device's bank (run(D) false: not run), on the device opened
-// again if it failed, and repeated once if it fails in the run
+// a run of the device's bank (run(D) false: not run), repeated once if the
+// device fails in it
 template <class F> static bool DevRun(F run) {
-  for( int k = 0; k<2; k++ ) {
-    if( !ClReopen() ) return false;
+  while( ClReopen(DEV_BANK) ) {
     BankCl* D = DevBank();
     if( !D || run(D) ) return D!=0;
     if( g_ocl->ok ) return false;                // not run: the device is not for it
+    g_fails[DEV_BANK]++;
   }
   return false;
 }
@@ -1740,7 +1747,7 @@ struct BankCl {
 };
 static std::unique_ptr<BankCl> g_bankcl;
 static BankCl* DevBank() { return 0; }
-static bool ClReopen() { return false; }
+static bool ClReopen(int) { return false; }
 template <class F> static bool DevRun(F) { return false; }
 
 #endif

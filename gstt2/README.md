@@ -95,7 +95,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 
 | option | meaning |
 |---|---|
-| `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, coding, decoding) and the network's training. Without it, or if it fails, the host does the work. Archives are the same format either way, and either side decodes them |
+| `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, coding, decoding) and the network's training. Without it the host does the work, and also what the device fails at twice. Archives are the same format either way, and either side decodes them |
 | `-v` | statistics and the training curve; `-v -v` adds the chosen contexts and the model by tensor group |
 | `-q` | quiet: no progress line, no closing line |
 | `-k` | verify each segment by decoding it |
@@ -612,10 +612,12 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   full epochs (two heats of 8 epochs each, from the first full epoch) and
   keeps the fastest for segments of the same shape with as many lanes an
   SM. On NVIDIA these are W = 128 and 64 for up to 4 lanes an SM, W = 64
-  at 128 and W = 32 for up to 8, and for more W = 32 at the cap that fits
-  them all (168 up to 12, 128 up to 16), W = 32 at 128 and W = 64 at 128;
-  elsewhere the three widths. The first
-  is what runs before a race. `-v` prints the times. `GSTT2_CL_W` sets a
+  at 128 and W = 32 for up to 8, W = 32 at caps of 168 and 128 for up to
+  12, and for more W = 32 at 128 alone; elsewhere the three widths. The
+  first is what runs before a race; on the 3090 it won every one, so W = 64
+  from 9 lanes an SM, which lost by 1 to 20%, was taken out. Only runs over
+  whole lanes hold a race, not the context search's samples (*A failure
+  part-way*, below). `-v` prints the times. `GSTT2_CL_W` sets a
   width and turns the race off (`GSTT2_CL_W=16x2`: two lanes of 16).
 - **Two lanes a warp** (`W=16x2`, LG = 2 in the kernel). The PTX of
   W = 32 from the 3090's cache shows how much of a byte runs on a lane's
@@ -682,9 +684,10 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   updates. It prints the launches' average times by eighths of the lanes'
   bytes, and for the last full epoch of each eighth how long its lanes took
   (from their start to their end, by the GPU's timer), how many an SM ran
-  at once, and the clock. On the 3090 the last full epoch of a segment took
-  its lanes 36 to 144 µs, while `bk_code` averaged 255 to 272 µs a full
-  epoch. With `-v` the table of launches gives how their times spread:
+  at once, and the clock (an epoch that the lanes' end cuts short does not
+  count: lanes of 4,097 to 4,100 bytes have 1 to 4 bytes in their last
+  one). On the 3090 `bk_code` takes about as long all through a segment,
+  some 4% more at its end. With `-v` the table of launches gives how their times spread:
   the time half of them took at most, 90% and 99% of them, and the longest.
 - `-b 16` halves the epochs. It costs 0.37% on book1 and 0.9% on wcc386
   and f05_200.bmp (bank alone).
@@ -719,8 +722,8 @@ Nothing is read back except the loss, once per epoch:
   model on every run. That model is not bit-identical to the host's: the
   summation order and `exp` differ. The model is stored as integers either
   way, so archives made with `-d` decode on the host.
-- **Failures.** If the device fails at any point, gstt2 prints the error and
-  trains on the host from the start.
+- **Failures.** If the device fails, the training starts again on it, and at
+  the second failure in a segment on the host (*A failure part-way*, below).
 - **`gstt2 l -v`** builds the bank's and the trainer's kernels on each
   device and prints their work-group limits and their local and private
   memory. On NVIDIA it also prints the bank kernels' register use and
@@ -733,14 +736,30 @@ Nothing is read back except the loss, once per epoch:
   kernel.
 - **A failure part-way** (a kernel's fault, a reset by the driver) is
   reported with the call that saw it, the launches since the host last
-  waited and the last of them, and where the bank's run was (costing,
-  encoding or decoding; lanes, KP, width and cap; epoch and step). The
-  device is then opened again (its programs from the kernel cache, if
-  there is one) and the run repeated, or the training started again; three
-  times in a process at most, then the host runs the rest. Before, one
-  failure turned the device off for the rest of the run: an encode of
-  enwik8 with `-S 5373952` that lost the device at its third segment
-  trained 255 of its 273 M windows on the CPU, 6514 s in all.
+  waited and the last of them, what the driver says about it, and where the
+  bank's run was (costing, encoding or decoding; lanes, KP, width and cap;
+  epoch and step). The device is then opened again, after pauses of 1, 2
+  and 4 s (its programs from the kernel cache, if there is one), and the
+  run repeated or the training started again. NVIDIA's driver can refuse a
+  new context for the rest of a process that had a fault; then gstt2 starts
+  itself anew with the same command line and waits for that process
+  (`relaunch.inc`). An encoder goes on from the segment that failed: a file
+  `archive.resume` holds the finished ones until the new process has read
+  it. A decoder starts over. At the second failure of the bank or of the
+  training in the same segment the host does that part of that segment, and
+  the device everything else. An encoder starts 16 processes at most, a
+  decoder 2; after that the host does the segments where the device fails.
+- **The fault at 1,085 lanes.** Encoding enwik8 with `-S 5373952` lost the
+  3090 at the third segment in three runs of three
+  (`CL_INVALID_COMMAND_QUEUE`), and once the device was gone the host
+  trained 255 of 273 M windows: 6,500 and 9,275 s instead of 1,850. The
+  last report puts it in the first 8 epochs at W = 64 of a race inside the
+  context search's sample. With 13 to 16 lanes an SM two ways raced, few
+  enough for the sample's 112 full epochs; with three ways none did, and
+  that encode went through. Why it faults is not known: races over whole
+  lanes had run that kernel at 1,085 lanes, and neither the host, Intel's
+  runtime nor oclgrind's memory checker finds an access outside a buffer.
+  So the samples no longer race, and W = 64 does not run there at all.
 - **Overrides**, for experiments: `GSTT2_CL_W` sets the bank's work-items per
   lane, without a race (32, 64, 128 or 256; it also lets a CPU device run
   the bank, and with fewer than 32 lanes). `GSTT2_CL_LB` sets the trainer's lanes per
@@ -749,7 +768,8 @@ Nothing is read back except the loss, once per epoch:
   register cap for the bank (without it, the race's; 0: none). `GSTT2_CL_SPLIT=1` launches the update kernels'
   parts one by one (above). `GSTT2_CL_W8=0` keeps the network's weights
   16-bit. `GSTT2_CL_FAIL=n` makes every n-th launch fail, to test what
-  follows a failure (below). `-v`
+  follows a failure (above); with `-n` the device does not open again in
+  that process. `-v`
   and `gstt2 l -v` print the options the bank's build took (the cap,
   `-DASM=…` when `dp2a` built, `-DWIDE` when the 16-byte loads did,
   `-DPROF`) and a hash of the kernels' source, which tells the versions
@@ -818,6 +838,7 @@ the end.
 | `x86.inc` | x86 branch transform |
 | `pool.inc` | thread pool and spin barrier |
 | `progress.inc` | the progress line |
+| `relaunch.inc` | after a device failure: failures by segment, going on in a new process |
 | `common.inc` | basics |
 | `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
