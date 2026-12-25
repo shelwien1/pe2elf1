@@ -84,6 +84,10 @@
 // same.  "c" may find something a few bytes different, as rounding is not the same
 // in its search.
 //
+// Which contexts the models have and the numbers in them are in IDX/*.idx, from which
+// MOD/ is made ("mk.sh mod") that this includes; these are found by IDX/tune.py.  See
+// IDX/IDX-FORMAT.md.  They are part of the format too.
+//
 // With "-j" the .dif is JPEG files (baseline, Huffman codes, all quantisers 1, no
 // wrapper), one for each file2: what its coefficients are more than predicted.  That
 // is for a program that packs these better than their Huffman codes do; as it is, it
@@ -125,6 +129,7 @@ template <typename T> struct Vec {
 };
 
 #include "jpgio.inc"
+#include "mapping.inc"
 
 static uint opt_v = 0;                  // say what was found
 static uint opt_n = 0;                  // write over nothing

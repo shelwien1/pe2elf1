@@ -20,6 +20,10 @@
 //
 // Values are in 1/16, of the coefficients themselves.
 
+// Which rows of the tables are used, and how many there are, and numbers (IDX/cm2.idx)
+#include "MOD/cm2_h.inc"
+#include "MOD/cm2_p.inc"
+
 static int  gd_tab[TL_MAX+1];           // -t*d(tail)/dt, of 1<<30: what a tail grows by with log(width)
 static uint pn_tab[16385];              // 2^40/(p*(16384-p))
 static uint rn_tab[8192];               // 2^32/i
@@ -46,14 +50,9 @@ static void init_tables2( void ) {
     const uint a = (i*2+1)*j%32, b = a>16 ? 32-a : a;        // cos(a*pi/16)
     dc_tab[i][j] = j==0 ? 1024 : b<=8 ? c[b] : -c[16-b];
   }
-  for( i=0; i<=N_RATE; i++ ) { ra_tab[0][i] = word( 32+600*16/(i+16) ); ra_tab[1][i] = word( 8+60*16/(i+16) ); }
+  for( i=0; i<=N_RATE; i++ ) { ra_tab[0][i] = word( C2_N_rb+C2_N_ra*C2_N_rd/(i+C2_N_rd) ); ra_tab[1][i] = word( C2_N_tb+C2_N_ta*C2_N_td/(i+C2_N_td) ); }
+  init_conf( 1, C2_N_cn );
   for( i=8192; i-->0; ) rn_tab[i] = i>1 ? uint( (qword(1)<<32)/i ) : ~0u;
-}
-
-// log2(x), of 65536; x>0
-static int log2_16( uint x ) {
-  const uint n = nbits(x)-1, m = n>=12 ? (x>>(n-12))&4095 : (x<<(12-n))&4095;
-  return int( (n<<16)+65536-co_tab[(4096+m)>>1] );
 }
 
 //=============================================================================
@@ -163,7 +162,7 @@ template <uint N, uint SETS> struct Mixer2 {
   enum { ONE = 65536, STEPS = 32 };
   int  *w,*f; uint *wn,*fn;             // weights, and how often they were used
   word* e;                              // [map][STEPS+1]: what came of a result
-  uint set[SETS], fin, map;             // to use now
+  union { uint use[SETS+2]; struct { uint set[SETS], fin, map; }; };     // to use now
   int  out[SETS], res; word* at; uint part;
   void init( uint sets, uint fins, uint maps, const int* w0 ) {
     uint i,j;
@@ -241,7 +240,6 @@ template <uint N, uint SETS> struct Mixer2 {
 struct CoefModel2 {
   enum {
     NX = 3, NC = 8, NIN = NX+1+NC,      // distributions, 1, adaptive probabilities
-    NT = 131072+1024, NW = 16384,       // of a kind of these, and of widths
     NWAY = 10,                          // ways to tell the DC
     V_MAX = 1<<17, E_MAX = 1<<20, M_MAX = 32768*QF1,
   };
@@ -261,21 +259,20 @@ struct CoefModel2 {
     uint w,rows,row,first;              // row: done; first: there is nothing above
   } part[4];
   Least* ls;                            // for each component and frequency
-  Width* wd; Prob* t;
+  C2_T T;                               // widths and adaptive probabilities
   Mixer2<NIN,3> M;
-  uint ctx[NC];
+  Prob* cx[NC];                         // what of these is for the coefficient: 4 for each j that is not 0
   // For a decision: the distributions' probabilities, what these change by with
   // log(width), of 1<<14, and which widths they are of; and the adaptive ones
-  uint pr[NX]; int gr[NX]; uint wi[NX]; Prob* ct[NC];
+  uint pr[NX]; int gr[NX]; Width* w[NX]; Prob* ct[NC];
 
   void init( const Frame* _F, uint band ) {
-    static const int w0[NIN] = { 15400,16400,21200, 0, 5300,600,4000,1600,1600,4100,2100,2100 };                // about what they become
+    static const int w0[NIN] = { C2_N_i0,C2_N_i1,C2_N_i2, 0, C2_N_j0,C2_N_j1,C2_N_j2,C2_N_j3,C2_N_j4,C2_N_j5,C2_N_j6,C2_N_j7 };        // about what they become
     uint i; F=_F; f_still=0; init_tables2();
-    ls = (Least*)malloc( sizeof(Least)*F->nc*64 ); wd = (Width*)calloc( NX*NW, sizeof(Width) ); t = (Prob*)malloc( size_t(NC)*NT*sizeof(Prob) );
-    if( !ls || !wd || !t ) out_of_memory();
+    ls = (Least*)malloc( sizeof(Least)*F->nc*64 ); if( ls==0 ) out_of_memory();
+    T.C2_Init(); C2_fill( T );
     for( i=0; i<F->nc*64; i++ ) ls[i].init();
-    for( i=0; i<NC*NT; i++ ) t[i].init();
-    M.init( 4096, 64, 2048, w0 );
+    M.init( C2_SETS, C2_FINS, C2_MAPS, w0 );
     for( i=0; i<F->nc; i++ ) {
       Part& P = part[i]; memset( &P, 0, sizeof(P) );
       P.w = F->c[i].bw+3; P.rows = F->c[i].v*band+1; P.first = 1; const size_t n = size_t(P.w)*P.rows;
@@ -286,7 +283,7 @@ struct CoefModel2 {
     }
   }
   void done( void ) {
-    uint i; free(ls); free(wd); free(t); M.done();
+    uint i; free(ls); T.C2_Quit(); M.done();
     for( i=0; i<F->nc; i++ ) { Part& P = part[i]; free(P.v); free(P.d); free(P.e); free(P.s); free(P.z); free(P.c); free(P.f); free(P.y); }
   }
   bool same( uint i, uint j ) const { return (F->c[i].h==F->c[j].h) && (F->c[i].v==F->c[j].v); }
@@ -311,7 +308,6 @@ struct CoefModel2 {
   static uint least_of( uint a, uint b ) { return a<b ? a : b; }
   static uint band_of( uint k ) { return least_of( (k&7)+(k>>3), 12 ); }
   static uint near3( int x ) { return least_of( uint(absi(x)), 3 ); }
-  static uint near5( int x ) { return x<-1 ? 0 : x>1 ? 4 : uint(x+2); }
 
   // The part of each distribution beyond x (1/QF1 steps), of 1<<30; g is what that grows
   // by with log(width).  qe: the quantiser by 2^-width, of 1<<sh.
@@ -344,18 +340,17 @@ struct CoefModel2 {
   }
 
   // One decision, for what is in pr and ct.
-  uint decide( uint b, uint s0, uint s1, uint s2, uint fin, uint limit ) {
+  uint decide( uint b, uint limit ) {
     uint j;
-    M.set[0] = s0; M.set[1] = 1024+s1; M.set[2] = 2048+s2; M.fin = fin; M.map = s0<96 ? s0*8+(s1&7) : 1024+s0;
 #if F_AVX2
     typedef uint Both __attribute__(( may_alias, aligned(2) ));                // p and n of a Prob
     #define S(j) st_tab[ct[j]->p]
     #define C(j) int(*(Both*)ct[j])
     I8 x[3];
     const I8 c = _mm256_setr_epi32( C(0), C(1), C(2), C(3), C(4), C(5), C(6), C(7) ), n = _mm256_srli_epi32( c, 16 );
-    const __m128i n8 = _mm_min_epi16( _mm_packs_epi32( _mm256_castsi256_si128( n ), _mm256_extracti128_si256( n, 1 ) ), _mm_set1_epi16( 8 ) );
-    __m128i d = _mm_mullo_epi16( _mm_setr_epi16( S(0), S(1), S(2), S(3), S(4), S(5), S(6), S(7) ), n8 );
-    d = _mm_srai_epi16( _mm_add_epi16( d, _mm_srli_epi16( _mm_srai_epi16( d, 15 ), 13 ) ), 3 );                // /8, towards 0
+    #define N(j) cf[ct[j]->n]
+    const short* const cf = cf_tab[1]; const __m128i d = _mm_mulhrs_epi16( _mm_setr_epi16( S(0), S(1), S(2), S(3), S(4), S(5), S(6), S(7) ), _mm_setr_epi16( N(0), N(1), N(2), N(3), N(4), N(5), N(6), N(7) ) );
+    #undef N
     x[0] = _mm256_setr_epi64x( stretch( pr[0] ), stretch( pr[1] ), stretch( pr[2] ), 256 );
     x[1] = _mm256_cvtepi16_epi64( d ); x[2] = _mm256_cvtepi16_epi64( _mm_srli_si128( d, 8 ) );
     #undef S
@@ -372,7 +367,7 @@ struct CoefModel2 {
     int x[NIN];
     for( j=0; j<NX; j++ ) x[j] = stretch( pr[j] );
     x[NX] = 256;
-    for( j=0; j<NC; j++ ) x[NX+1+j] = stretch( ct[j]->p )*int(least_of( ct[j]->n, 8 ))/8;
+    for( j=0; j<NC; j++ ) x[NX+1+j] = logit_of( *ct[j], 1 );
     b = CO.bit( M.mix( x ), b ); if( f_still ) return b;
     M.update( x, b );
     for( j=0; j<NC; j++ ) ct[j]->update( b, limit );
@@ -387,48 +382,48 @@ struct CoefModel2 {
     // (x+2^62)>>n, less 2^(62-n): a shift that rounds down, for |x|<2^62
     #define SHR(x,n) _mm256_sub_epi64( _mm256_srli_epi64( _mm256_add_epi64( x, _mm256_set1_epi64x( sqword(1)<<62 ) ), n ), _mm256_set1_epi64x( sqword(1)<<(62-(n)) ) )
     #define LIM(x,m) _mm256_blendv_epi8( _mm256_blendv_epi8( x, _mm256_set1_epi64x( m ), _mm256_cmpgt_epi64( x, _mm256_set1_epi64x( m ) ) ), _mm256_set1_epi64x( -sqword(m) ), _mm256_cmpgt_epi64( _mm256_set1_epi64x( -sqword(m) ), x ) )
-    Width *const a = wd+wi[0], *const c = wd+wi[1], *const e = wd+wi[2]; I8 x,d; int l[4]; uint k[4];
+    Width *const a = w[0], *const c = w[1], *const e = w[2]; I8 x,d; int l[4]; uint k[4];
     const __m128i P = _mm_setr_epi32( int(pr[0]>>2), int(pr[1]>>2), int(pr[2]>>2), 1 );
     const I8 p = _mm256_cvtepi32_epi64( P ), g = _mm256_setr_epi64x( gr[0], gr[1], gr[2], 0 ), r = _mm256_cvtepu32_epi64( _mm_i32gather_epi32( (const int*)pn_tab, P, 4 ) );
     const __m128i m = _mm_setr_epi32( int(a->n), int(c->n), int(e->n), 0 );
     x = _mm256_srli_epi64( _mm256_mul_epu32( _mm256_mul_epi32( g, g ), r ), 28 );
     const __m128i s = _mm_add_epi32( m, _mm256_castsi256_si128( _mm256_permutevar8x32_epi32( x, _mm256_setr_epi32( 0,2,4,6,0,2,4,6 ) ) ) );
-    const __m128i i = _mm_min_epu32( _mm_srli_epi32( _mm_add_epi32( s, _mm_set1_epi32( 3*4096 ) ), 6 ), _mm_set1_epi32( 8191 ) );
+    const __m128i i = _mm_min_epu32( _mm_srli_epi32( _mm_add_epi32( s, _mm_set1_epi32( C2_N_wp*256 ) ), 6 ), _mm_set1_epi32( 8191 ) );
     d = _mm256_mul_epi32( _mm256_mul_epi32( g, b ? _mm256_sub_epi64( _mm256_set1_epi64x( 16384 ), p ) : _mm256_sub_epi64( _mm256_setzero_si256(), p ) ), r );
     d = SHR( d, 24 );
-    d = _mm256_add_epi64( _mm256_add_epi64( _mm256_add_epi64( d, _mm256_slli_epi64( d, 4 ) ), _mm256_slli_epi64( d, 5 ) ), _mm256_add_epi64( _mm256_slli_epi64( d, 6 ), _mm256_slli_epi64( d, 8 ) ) );
+    const I8 wg = _mm256_set1_epi64x( C2_N_wg ); d = _mm256_add_epi64( _mm256_mul_epu32( d, wg ), _mm256_slli_epi64( _mm256_mul_epu32( _mm256_srli_epi64( d, 32 ), wg ), 32 ) );
     d = SHR( d, 8 ); d = LIM( d, 0x7FFFFFFF );               // (that is more than enough for the limit below)
     d = _mm256_mul_epi32( d, _mm256_cvtepi32_epi64( _mm_i32gather_epi32( (const int*)rn_tab, i, 4 ) ) );
     d = SHR( d, 26 ); d = LIM( d, 3*65536 );
-    const __m128i w = _mm_add_epi32( _mm_setr_epi32( a->l, c->l, e->l, 0 ), _mm256_castsi256_si128( _mm256_permutevar8x32_epi32( d, _mm256_setr_epi32( 0,2,4,6,0,2,4,6 ) ) ) );
-    _mm_storeu_si128( (__m128i*)l, _mm_max_epi32( _mm_set1_epi32( LW_MIN ), _mm_min_epi32( _mm_set1_epi32( LW_MAX ), w ) ) );
-    _mm_storeu_si128( (__m128i*)k, _mm_min_epu32( s, _mm_set1_epi32( 60*4096 ) ) );
+    const __m128i v = _mm_add_epi32( _mm_setr_epi32( a->l, c->l, e->l, 0 ), _mm256_castsi256_si128( _mm256_permutevar8x32_epi32( d, _mm256_setr_epi32( 0,2,4,6,0,2,4,6 ) ) ) );
+    _mm_storeu_si128( (__m128i*)l, _mm_max_epi32( _mm_set1_epi32( LW_MIN ), _mm_min_epi32( _mm_set1_epi32( LW_MAX ), v ) ) );
+    _mm_storeu_si128( (__m128i*)k, _mm_min_epu32( s, _mm_set1_epi32( C2_N_wm*4096 ) ) );
     a->l = l[0]; a->n = k[0]; c->l = l[1]; c->n = k[1]; e->l = l[2]; e->n = k[2];
     #undef SHR
     #undef LIM
 #else
     uint j;
     for( j=0; j<NX; j++ ) {
-      Width& W = wd[wi[j]]; const uint p = pr[j]>>2; const sqword g = gr[j], r = pn_tab[p];
-      const uint I = uint( g*g*r>>28 ), n = (W.n+I+3*4096)>>6;                   // Fisher's information, of 4096
+      Width& W = *w[j]; const uint p = pr[j]>>2; const sqword g = gr[j], r = pn_tab[p];
+      const uint I = uint( g*g*r>>28 ), n = (W.n+I+C2_N_wp*256)>>6;                   // Fisher's information, of 4096
       sqword d = (b ? g*(16384-p) : -g*p)*r>>24;                                // d(ln P)/d(ln width), of 65536
-      d = (d*369>>8)*rn_tab[least_of( n, 8191 )]>>26;                           // /ln(2), and by what is known
+      d = (d*C2_N_wg>>8)*rn_tab[least_of( n, 8191 )]>>26;                           // /ln(2), and by what is known
       d = W.l+(d<-3*65536 ? -3*65536 : d>3*65536 ? sqword(3*65536) : d);
-      W.l = int( d<LW_MIN ? sqword(LW_MIN) : d>LW_MAX ? sqword(LW_MAX) : d ); W.n = least_of( W.n+I, 60*4096 );
+      W.l = int( d<LW_MIN ? sqword(LW_MIN) : d>LW_MAX ? sqword(LW_MAX) : d ); W.n = least_of( W.n+I, uint(C2_N_wm)*4096 );
     }
 #endif
   }
 
-  // Coefficient k of component c0 (0: the first, 1: others), with quantiser q.
+  // Coefficient k of component ci (2: that or a later one), with quantiser q.
   struct About {
-    uint c0,k,q;
-    uint band,ba,bg,bo,bp;              // log2 of what was missed around it, in this block, in the other components; of the prediction
+    uint ci,k,q;
+    uint bd,ba,bg,bo,bp;                // its frequency; log2, in halves, of what was missed around it, in this block, in the other components; of the prediction
     int  loc[NX], wl[NX];               // where the distributions are, 1/QF1 steps, and how wide
   };
   // It is coded by how far it is from m0; m1 is where else it may be.
   int coef( int v, int m0, int m1, const About& C ) {
     uint T1[4],T2[4],T3[4],qe[4],sh[4]; int G1[4],G2[4],G3[4],X[4],Y[4],g; qword inv[4];
-    uint j,b,up,d,lo,hi,mid,z,s; const uint c0 = C.c0, k = C.k, q = C.q, at = k ? 0 : 65536;
+    uint j,b,up,d,lo,hi,mid,z,s; const uint k = C.k, q = C.q;
     const int R = shr( m0+QF1/2, QF ), x0 = m0-R*QF1;
     // (a fourth, of nothing, is there as it takes no time)
     for( j=0; j<NX; j++ ) { const int l = shr( C.wl[j], 8 ); qe[j] = q*ex_tab[l&255]; sh[j] = uint( 10+shr( l, 8 ) ); X[j] = C.loc[j]-R*QF1; }
@@ -438,28 +433,21 @@ struct CoefModel2 {
     for( g=0,j=0; j<4; j++ ) { T2[j] = (1u<<30)+1-T2[j]; }
     for( j=0; j<NX; j++ ) { pr[j] = lim_p( (T1[j]+T2[j])>>14 ); gr[j] = (G1[j]-G2[j])>>16; g += stretch( pr[j] ); }
     g = shr( g, 7 )/int(NX)+8; const uint sure = uint( g<0 ? 0 : g>15 ? 15 : g );                            // how likely it is as predicted
-    d = uint(QF1/2-absi(x0)); const uint dq = d<2 ? d : 1+nbits(d);                                          // to where it rounds the other way, 0..8
-    const uint sg = R>0 ? 1 : R<0 ? 2 : 0, x3 = uint(x0+QF1/2)>>3;
+    const int dq = fine( uint(QF1/2-absi(x0)) ), r = int(near3( R ));                                        // to where it rounds the other way
+    const uint sg = R>0 ? 1 : R<0 ? 2 : 0, x3 = uint(x0+QF1/2)>>2;
     g = shr( m1-R*QF1+QF1/2, 4 ); const uint xx = uint( g<-8 ? 0 : g>15 ? 23 : g+8 );                         // where m1 is
-    #define CT(j,c) ct[j] = t+NT*(j)+(c)
-    CT( 0, (c0*64+k)*32+xx );
-    CT( 1, k ? 65536+ctx[1]*4 : (c0*16+dq)*16+sure );
-    CT( 2, ((c0*16+C.ba)*16+C.bg)*2+(R!=0) );
-    CT( 3, ((c0*16+C.bp)*16+C.ba)*16+C.band );
-    for( j=4; j<NC; j++ ) CT( j, at+ctx[j]*4 );
-    b = decide( v!=R, c0*16+C.band, sure*16+dq, c0*64+k, c0*2+(k==0), 60 );
+    #define ABOUT int(C.ci),int(k),int(C.bd),int(C.ba),int(C.bg),int(C.bo),int(C.bp)
+    #define THOSE(n) { ct[1] = cx[1]+(n); for( j=4; j<NC; j++ ) ct[j] = cx[j]+(n); }
+    THOSE( 0 ) C2_zero( T, ct, M.use, ABOUT, xx, dq, sure, r );
+    b = decide( v!=R, C2_N_lz );
     learn( b );
     if( b==0 ) return R;
     // Which side
     for( j=0; j<4; j++ ) T3[j] = T1[j]+T2[j];
     inverse( T3, inv );
     for( j=0; j<NX; j++ ) pr[j] = lim_p( (T1[j]*inv[j])>>30 );
-    CT( 0, 16384+(c0*64+k)*32+xx );
-    CT( 1, k ? 65536+ctx[1]*4+1 : 16384+x3*16+sure );
-    CT( 2, 16384+(c0*16+C.band)*4+sg );
-    CT( 3, 16384+C.ba*32+xx );
-    for( j=4; j<NC; j++ ) CT( j, at+ctx[j]*4+1 );
-    up = decide( v>R, 64+c0*3+sg, 256+x3*16+sure, 256+xx, 4+sg, 60 );
+    THOSE( 1 ) C2_side( T, ct, M.use, ABOUT, xx, x3, sure, r, sg );
+    up = decide( v>R, C2_N_ls );
     if( up==0 ) for( j=0; j<4; j++ ) { T1[j] = T2[j]; G1[j] = -G2[j]; X[j] = -X[j]; }
     // How far
     d = uint( absi(v-R) ); const uint xu = up ? xx : 23-xx;
@@ -471,12 +459,9 @@ struct CoefModel2 {
         pr[j] = lim_p( (T2[j]*inv[j])>>30 );
         const sqword h = ((G2[j]-(sqword(G1[j])*pr[j]>>16))*sqword(inv[j]))>>32; gr[j] = int( h<-32768 ? -32768 : h>32768 ? 32768 : h );
       }
-      CT( 0, 32768+(z*2+c0)*64+k );
-      CT( 1, 32768+(z*16+C.ba)*16+C.bg );
-      CT( 2, 32768+((z*16+C.bp)*2+c0)*32+xu );
-      CT( 3, 32768+((z*2+c0)*16+C.ba)*16+C.bo );
-      for( j=4; j<NC; j++ ) CT( j, z<2 ? at+ctx[j]*4+2+z : 131072+j*16+z );
-      b = decide( d>=hi, 96+z*2+c0, 512+z*16+C.ba, 512+z*32+xu, 8+z*2+c0, 60 );
+      if( z<2 ) THOSE( 2+z )
+      C2_far( T, ct, M.use, ABOUT, xu, sure, r, sg, up, z );
+      b = decide( d>=hi, C2_N_lf );
       learn( b );
       if( b==0 ) break;
       memcpy( T1, T2, sizeof(T1) ); memcpy( G1, G2, sizeof(G1) ); lo = hi;
@@ -490,23 +475,22 @@ struct CoefModel2 {
       inverse( T1, inv );
       for( j=0; j<NX; j++ ) pr[j] = T1[j]>64 && T3[j] ? lim_p( (T3[j]*inv[j])>>30 ) : 32768;
       if( s<2 ) {
-        const uint a = least_of( nbits(hi-lo), 7 ), h = a*8+least_of( nbits(lo), 7 );
-        CT( 0, 49152+h*128+c0*64+k ); CT( 1, 49152+h*16+C.ba ); CT( 2, 49152+h*32+xu ); CT( 3, 49152+h*16+C.bg );
-        for( j=4; j<NC; j++ ) CT( j, 131072+256+h*4+j-4 );
-        b = decide( d>=mid, 160+h, 768+a*16+C.ba, 304+a, 40+a, 60 );
+        C2_mid( T, ct, M.use, ABOUT, xu, sg, up, least_of( nbits(hi-lo), 7 ), least_of( nbits(lo), 7 ) );
+        b = decide( d>=mid, C2_N_lm );
       } else b = CO.bit( (pr[0]+pr[1]+pr[2])/NX, d>=mid );
       if( b ) { lo = mid; for( j=0; j<4; j++ ) T1[j] = T3[j]+T2[j]; } else { hi = mid; for( j=0; j<4; j++ ) { T1[j] += T2[j]; T2[j] += T3[j]; } }
     }
-    #undef CT
+    #undef THOSE
+    #undef ABOUT
     #undef TAILS
     return up ? R+int(lo) : R-int(lo);
   }
 
-  // The mean of n values, each by 1/off^2
+  // The mean of n values, each by about 1/off^2
   static int blend( const int* c, const int* off, uint n ) {
     uint j; qword s=0; sqword v=0;
     for( j=0; j<n; j++ ) {
-      const qword e = uint(off[j])+1, a = ((qword(1)<<40)/(e*e+16)>>16)+1; s += a; v += sqword(a)*(c[j]-c[0]);
+      const qword e = uint(off[j])+1, a = ((qword(1)<<40)/(e*e+C2_N_de)>>16)+1; s += a; v += sqword(a)*(c[j]-c[0]);
     }
     return c[0]+int( v/sqword(s) );
   }
@@ -589,7 +573,7 @@ struct CoefModel2 {
   // What this component is of the first (fy) and of the second (fc; if two), by the sums
   // of the blocks around and those of this one
   static void factors( const Sums& a, const Sums& b, bool two, int& fy, int& fc ) {
-    sqword s[5]; uint j; for( j=0; j<5; j++ ) s[j] = a[j]+b[j]*6;
+    sqword s[5]; uint j; for( j=0; j<5; j++ ) s[j] = a[j]+b[j]*C2_N_yd;
     if( !two ) { fy = factor( s[0], s[1]+1 ); return; }
     const uint n = CoefModel::nbits64( qword(s[1]|s[3]) ), d = n>30 ? n-30 : 0; const sqword m = sqword(1)<<31;
     for( j=0; j<5; j++ ) s[j] >>= d;
@@ -597,12 +581,12 @@ struct CoefModel2 {
     const sqword y = s[1]+(s[1]>>10)+1, c = s[3]+(s[3]>>10)+1; sqword e = y*c-s[4]*s[4]; if( e<1 ) e = 1;
     fy = factor( s[0]*c-s[2]*s[4], e ); fc = factor( s[2]*y-s[0]*s[4], e );
   }
-  // log2 of 1+8*|x/q|, in halves and up to m, with the sign: 0..2*m
-  static uint size_of( uint x, bool neg, uint q, uint m ) { const uint l = least_of( uint(log2_16( x/q+16 )-4*65536)>>15, m ); return neg ? m-l : m+l; }
+  // log2 of 1+x*2^b/2q, in halves and up to 15, with the sign: 0..30
+  static int size_of( int x, uint b, uint q ) { const uint a = uint(absi(x))<<b; const int l = int(least_of( uint(log2_16( a/(q*2)+16 )-4*65536)>>15, 15 )); return x<0 ? 15-l : 15+l; }
 
   // Block x,y (y of the band) of component i: its coefficients, and their prediction.
   void block( uint i, uint x, uint y, short* p, const int* r, uint n_coef ) {
-    const Comp& B = F->c[i]; Part& P = part[i]; uint j,k,z,u,h,n; const uint c0 = i>0;
+    const Comp& B = F->c[i]; Part& P = part[i]; uint j,k,z,u,h,n; const uint ci = least_of( i, 2 );
     if( P.row+1==P.rows ) next_band( P );
     const size_t W = P.w, at = (y+1)*W+x+1;
     int *V = P.v+at*64, *D = P.d+at*64, *E = P.e+at*64; const int *VL = V-64, *VU = V-W*64, *VD = VU-64, *DL = D-64, *DU = D-W*64;
@@ -618,7 +602,7 @@ struct CoefModel2 {
     int fy=0, fc=0, sy[64], sc[64]; Sums fa, ft; memset( ft, 0, sizeof(ft) );
     if( Y ) {
       const Sums *l = P.f+at-1, *a = P.f+at-W;
-      for( j=0; j<5; j++ ) fa[j] = (l[0][j]+a[0][j])*3+a[-1][j]+a[1][j]+(P.g[j]>>8);
+      for( j=0; j<5; j++ ) fa[j] = (l[0][j]+a[0][j])*C2_N_ya+(a[-1][j]+a[1][j])*C2_N_yb+(P.g[j]>>8)*C2_N_yc;
       steps( Y, B.q, sy ); if( C ) steps( C, B.q, sc );
       factors( fa, ft, C!=0, fy, fc );
     }
@@ -640,7 +624,7 @@ struct CoefModel2 {
     int gh[2][8], gv[2][8];
     edges( VL, VU, gh, gv );
     const uint nw = Y ? 9 : 8;                               // ways to tell the DC, before the last
-    uint in = 0, run = 0, some = 0; About H; H.c0 = c0;      // in this block: misses, steps that were 0 last, and others
+    uint in = 0, run = 0, some = 0; About H; H.ci = ci;      // in this block: misses, steps that were 0 last, and others
     for( n=1; n<=n_coef; n++ ) {
       z = n<n_coef ? n : 0; k = zz_nat[z]; u = k&7; h = k>>3;
       const uint q = B.q[k] ? B.q[k] : 1;
@@ -672,7 +656,7 @@ struct CoefModel2 {
         for( j=0; j<NWAY; j++ ) {
           int s=0,c=0; uint b;
           for( b=0; b<4; b++ ) if( near[b][NWAY] ) { s += near[b][j]; c++; }
-          off[j] = shr( P.late[j], 4 ); if( c ) off[j] = (off[j]+s/c)>>1;
+          off[j] = shr( P.late[j], C2_N_dl ); if( c ) off[j] = (off[j]+s/c)>>1;
         }
         base = blend( way, off, nw );
         for( j=0; j<8; j++ ) f[j] = way[j]-base;                  // these are large, and much alike
@@ -690,63 +674,60 @@ struct CoefModel2 {
       }
       m1 = lim_m( m0+CoefModel::quotient( sqword(yh)*8, sqword(q) ) );
       // How far off to expect it
-      uint a = nb[k]; if( u ) a += uint(E[k-1])*2; if( h ) a += uint(E[k-8])*2;
+      uint a = nb[k]; if( u ) a += uint(E[k-1]*C2_N_no); if( h ) a += uint(E[k-8]*C2_N_no);
       if( Y && k ) ot[k] += uint(absi(by)+absi(bc))*2+(C ? uint(absi(C[k])) : uint(absi(Y[k]))/2);
-      const int la = log2_16( a+q*4 ), lg = log2_16( in+q*2 ), lo = log2_16( ot[k]+q*4 ), lp = log2_16( uint(absi(Y && k ? both : m16))+q*2 );
-      #define LOG(l) least_of( uint(l)>>16, 15 )
-      H.k = k; H.q = q; H.band = band_of( k ); H.ba = LOG(la); H.bg = LOG(lg); H.bo = LOG(lo); H.bp = LOG(lp);
+      const int la = log2_16( a+q*C2_N_qa ), lg = log2_16( in+q*C2_N_qg ), lo = log2_16( ot[k]+q*C2_N_qo ), lp = log2_16( uint(absi(Y && k ? both : m16))+q*C2_N_qp );
+      #define LOG(l) uint(l)>>15
+      H.k = k; H.q = q; H.bd = band_of( k ); H.ba = LOG(la); H.bg = LOG(lg); H.bo = LOG(lo); H.bp = LOG(lp);
       #undef LOG
       if( k ) {
-        const uint w = ((c0*16+H.band)*16+H.ba)*16, kk = (c0*64+k)*128; uint nr = (ZL[z]+ZU[z]+1u)/2; nr = nr<4 ? nr : nr<6 ? 4 : nr<9 ? 5 : nr<15 ? 6 : 7;
-        wi[0] =      w+H.bg; H.loc[0] = m0; H.wl[0] = (la+lg)>>1;
-        wi[1] = NW  +w+H.bo; H.loc[1] = Y ? lim_m( CoefModel::quotient( sqword(both)*8, sqword(q) ) ) : m0; H.wl[1] = (la+lo)>>1;
-        wi[2] = NW*2+w+H.bg; H.loc[2] = m1; H.wl[2] = (la+lg)>>1;
+        const int nr = (ZL[z]+ZU[z]+1)/2;
+        #define ABOUT int(ci),int(k),int(H.bd),int(H.ba),int(H.bg),int(H.bo),int(H.bp),int(z),int(some),int(run),nr
+        C2_widths( T, w, ABOUT );
+        H.loc[0] = m0; H.wl[0] = la+((lg-la)*C2_N_ha>>4);
+        H.loc[1] = Y ? lim_m( CoefModel::quotient( sqword(both)*8, sqword(q) ) ) : m0; H.wl[1] = la+((lo-la)*C2_N_hb>>4);
+        H.loc[2] = m1; H.wl[2] = la+((lg-la)*C2_N_hc>>4);
         mc = m0; mo = m1;
-        ctx[1] = kk+least_of( some, 7 )*16+H.bg;
-        #define SIZE(x,m) size_of( uint(absi(x))*8, (x)<0, q, m )
-        #define SMALL(x,m) size_of( uint(absi(x))/2, (x)<0, q, m )
-        ctx[4] = kk+(Y ? SMALL( Y[k], 7 )*8+(C ? SMALL( C[k], 3 ) : least_of( some, 7 )) : least_of( uint(lg)>>15, 31 ));
-        ctx[5] = kk+(Y ? SIZE( both, 7 )*8+SMALL( Y[k], 3 ) : (u ? near3( S[k-1] ) : 0)*16+(h ? near3( S[k-8] ) : 0)*4+(u && h ? near3( S[k-9] ) : 0));
-        #undef SIZE
-        #undef SMALL
-        ctx[6] = (c0*64+z)*128+least_of( run, 15 )*8+nr;
-        ctx[7] = kk+nr*16+near3( SL[k] )*4+near3( SU[k] );
+        const int nl = int(least_of( uint(absi(SL[k])), 7 )), nu = int(least_of( uint(absi(SU[k])), 7 ));
+        C2_ac( T, cx, ABOUT, nl, nu );
+        if( Y ) C2_ac_y( T, cx, ABOUT, C!=0, size_of( Y[k], 0, q ), C ? size_of( C[k], 0, q ) : 15, size_of( both, 4, q ) );
+        else {
+          #define NEAR(d) int(least_of( uint(absi(S[k-(d)])), 7 ))
+          C2_ac_n( T, cx, ABOUT, u ? NEAR(1) : 0, h ? NEAR(8) : 0, u && h ? NEAR(9) : 0, nl, nu );
+          #undef NEAR
+        }
+        #undef ABOUT
       } else {
-        wi[0] =      8192+(c0*32+sp)*16+H.bg;    H.wl[0] = lsp;
-        wi[1] = NW  +8192+c0;                    H.wl[1] = lsp;
-        wi[2] = NW*2+(c0*256+H.ba)*16+H.bg;      H.wl[2] = (la+lg)>>1;
+        C2_widths_dc( T, w, int(ci), int(sp), int(H.ba), int(H.bg) ); H.wl[0] = H.wl[1] = lsp; H.wl[2] = la+((lg-la)*C2_N_hd>>4);
         for( j=0; j<NX; j++ ) H.loc[j] = m1;
         mc = m1; mo = lim_m( m0+sqword(way[2]-m16)*8/int(q) );
         // Where some of the ways are, in steps from this; and the neighbours
         uint s[4]; const int c[4] = { way[2], way[3], way[0], way[7] }, d[4] = { VL[0], VU[0], VD[0], VU[64] };
         for( j=0; j<4; j++ ) { const int e = shr( int( sqword(c[j]-m16-yh)*8/int(q) )+QF1/2, QF ); s[j] = uint( e<-7 ? 0 : e>7 ? 14 : e+7 ); }
         const uint m = least_of( nbits( uint(absi(SL[0])+absi(SU[0])) ), 7 );
-        ctx[4] = c0*8192+(s[0]*16+s[1])*8+least_of( sp>>1, 7 );
-        ctx[5] = c0*8192+(s[2]*16+s[3])*8+m;
-        ctx[6] = c0*8192+m*32+sp;
-        for( ctx[7]=0,j=0; j<4; j++ ) { const int e = d[j]-m16-yh; ctx[7] = ctx[7]*3+(e<-int(q)*8 ? 1 : e>int(q)*8 ? 2 : 0); }
-        ctx[7] = c0*8192+ctx[7]*16+H.ba;
+        uint t[4]; for( j=0; j<4; j++ ) { const int e = d[j]-m16-yh; t[j] = e<-int(q)*8 ? 1 : e>int(q)*8 ? 2 : 0; }
+        C2_dc( T, cx, int(ci), int(H.ba), int(H.bg), int(H.bo), int(H.bp), int(sp), int(m), s, t ); cx[1] = cx[4];       // (that is not used)
       }
-      for( j=0; j<NX; j++ ) H.wl[j] += wd[wi[j]].l;
+      for( j=0; j<NX; j++ ) H.wl[j] += w[j]->l;
       const int v = coef( p[k], mc, mo, H );
       p[k] = short(v);
       // What it was
       const int val = lim_v( sqword(v)*q*16 ), res = lim_v( val-m16 ), st = v-shr( mc+QF1/2, QF );
       const sqword e = sqword(absi( v*QF1-m1 )-QF1/2)*q>>3;
       V[k] = val; D[k] = res; E[k] = e<0 ? 0 : e>E_MAX ? int(E_MAX) : int(e); S[k] = (signed char)( st<-100 ? -100 : st>100 ? 100 : st );
-      in = in-in/4+uint(E[k]); if( st ) { run = 0; some++; } else run++;
+      in = in-(in>>C2_N_id)+uint(E[k]); if( st ) { run = 0; some++; } else run++;
       if( Y && k && (v|sy[k]|(C ? sc[k] : 0)) ) {            // (else the factors stay)
         const sqword s = lim_v( sqword(v)*16 ), a = sy[k];
         ft[0] += a*s; ft[1] += a*a; if( C ) { const sqword c = sc[k]; ft[2] += c*s; ft[3] += c*c; ft[4] += a*c; }
         factors( fa, ft, C!=0, fy, fc );
       }
       if( k ) {
-        if( !f_still ) L.add( fs, res, 1, 7, 256 );
+        if( !f_still ) L.add( fs, res, C2_N_lc, C2_N_la, C2_N_lb );
         gh[0][h] -= shr( val*dc_tab[0][u], 10 ); gh[1][h] += shr( val*(dc_tab[1][u]-dc_tab[0][u]), 10 );
         gv[0][u] -= shr( val*dc_tab[0][h], 10 ); gv[1][u] += shr( val*(dc_tab[1][h]-dc_tab[0][h]), 10 );
       } else if( !f_still ) {
-        L.add( fs, val-base, 8, 6, 0 );
-        for( j=0; j<NWAY; j++ ) { const int c = int( least_of( uint(absi( val-way[j] )), E_MAX ) ); K[0][j] = c; P.late[j] += c-shr( P.late[j], 4 ); }
+        L.add( fs, val-base, C2_N_lg, C2_N_ld, C2_N_le );
+        for( j=0; j<NWAY; j++ ) { const int c = int( least_of( uint(absi( val-way[j] )), E_MAX ) ); K[0][j] = c; P.late[j] += c-shr( P.late[j], C2_N_dl ); }
         K[0][NWAY] = 1;
       }
     }

@@ -1,10 +1,12 @@
 @echo off
 
+rem MOD\ is kept as "mk.sh mod" makes it; without the "goto" it is made anew (jpegdiff: IDX\IDX-FORMAT.md)
 goto skip
 
+set IDX_NOCONST=1
 for %%a in (IDX\*.idx) do ( 
   if %%~pna.idx==%%~pnxa (
-    perl IDX/idx2inc.pl %%a >nul
+    perl IDX/idx2inc.pl %%a 0 >nul
     move /y "%%~pna_*.inc" MOD/
   )
 )

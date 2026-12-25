@@ -28,6 +28,7 @@ struct Parts {
 };
 
 static Number NUM;                      // small numbers in the header
+static HD_T   HDT;                      // probabilities
 
 static uint code_num( uint v ) { return NUM.code( v ); }
 static int  code_int( int v ) { uint u = code_num( v<0 ? uint(-v)*2-1 : uint(v)*2 ) & 0x3FFFFFFF; return u&1 ? -int((u+1)/2) : int(u/2); }
@@ -90,38 +91,39 @@ static uint code_map( Map& m, uint chroma, const Frame& A, const Pipe& M ) {
 
 // Displacements change little from one point to the next.  0 if there is no such thing.
 static uint code_warp( Warp& W, const Frame& B ) {
-  enum { TOP = 12 }; static Prob t[4][TOP]; static Number big; uint a,i,j,k,c; int e,p; sqword v;
+  enum { TOP = 12 }; static Number big; uint a,i,j,k; int e,p; sqword v;
   W.step = code_num( (W.step>>WSB)-1 ); if( W.step>=(65536>>WSB) ) return 0;
   W.step = (W.step+1)<<WSB;
   if( CO.how==CO_DEC ) W.size( B.w, B.h, W.step );
   const uint nx = W.nx, ny = W.ny; int* r = (int*)calloc( nx+1, sizeof(int) ); if( r==0 ) out_of_memory();            // what the row above was more than expected
-  big.init(); for( i=0; i<4; i++ ) for( j=0; j<TOP; j++ ) t[i][j].init();
+  big.init(); HDT.HD_Init(); clear( HDT.HD_WARP, HD_wx_Volume*TOP );
   for( a=0; a<2; a++ ) {
     int* q = W.v+size_t(a)*W.n(); memset( r, 0, (nx+1)*sizeof(int) );
     for( j=0; j<ny; j++ ) for( i=0; i<nx; i++,q++ ) {
       const int l = i ? q[-1] : 0, u = j ? q[-int(nx)] : 0, d = i && j ? q[-int(nx)-1] : 0, lo = l<u ? l : u, hi = l<u ? u : l;
       p = i==0 ? u : j==0 ? l : d>=hi ? lo : d<=lo ? hi : l+u-d;
-      c = uint( (i ? r[i-1] : r[0])+r[i] ); c = c<1 ? 0 : c<3 ? 1 : c<7 ? 2 : 3;
+      k = i ? r[i-1] : r[0]; Prob* const t = HDT.HD_WARP+HD_warp_set( int(k)+r[i], int(a), i==0 || j==0 )*TOP;
       e = int(q[0])-p; const uint m = uint(absi( e ));
-      for( k=0; k<TOP; k++ ) if( code_prob( t[c][k], m>k, 60 )==0 ) break;
+      for( k=0; k<TOP; k++ ) if( code_prob( t[k], m>k, HD_N_lw )==0 ) break;
       if( k==TOP ) k += big.code( m-TOP );
-      if( k>(WV_MAX*2) ) { free(r); return 0; }
+      if( k>(WV_MAX*2) ) { free(r); HDT.HD_Quit(); return 0; }
       e = int(k); if( k && CO.bit( 32768, q[0]<p ) ) e = -e;
-      v = p+e; if( (v<-WV_MAX) || (v>WV_MAX) ) { free(r); return 0; }
+      v = p+e; if( (v<-WV_MAX) || (v>WV_MAX) ) { free(r); HDT.HD_Quit(); return 0; }
       q[0] = int(v); r[i] = int(k);
     }
   }
-  free(r);
+  free(r); HDT.HD_Quit();
   return 1;
 }
 
 // Which MCUs are not like A: often those around one are the same.
 static void code_own( byte* v, uint w, uint h ) {
-  static Prob t[81]; uint x,y,c; for( x=0; x<DIM(t); x++ ) t[x].init();
+  uint x,y; HDT.HD_Init(); clear( HDT.HD_OWN, HD_ow_Volume );
   for( y=0; y<h; y++ ) for( x=0; x<w; x++,v++ ) {            // 2: beyond the edge
-    c = (x ? v[-1] : 2)*27+(y ? v[-int(w)] : 2)*9+(x && y ? v[-int(w)-1] : 2)*3+(y && (x+1<w) ? v[1-int(w)] : 2);
-    v[0] = byte( code_prob( t[c], v[0], 60 ) );
+    const uint c = HD_own_set( x ? v[-1] : 2, y ? v[-int(w)] : 2, x && y ? v[-int(w)-1] : 2, y && (x+1<w) ? v[1-int(w)] : 2 );
+    v[0] = byte( code_prob( HDT.HD_OWN[c], v[0], HD_N_lo ) );
   }
+  HDT.HD_Quit();
 }
 
 // 0 if there is no such thing.  What P points to is put in S when decoding.
@@ -301,6 +303,45 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
 #include "jpgwarp.inc"
 #include "jpgfind.inc"
 
+#ifdef JPEGDIFF_DUMP
+// For IDX/jdtune.cpp: what the models get to code, so that it can be coded again with
+// other parameters and without looking for the prediction.  $JPEGDIFF_DUMP names the
+// files (.cf, .hd), $JPEGDIFF_BLOCKS how many blocks of an image: rows in its middle.
+static FILE* dump_file( const char* ext ) {
+  char s[1024]; const char* d = getenv( "JPEGDIFF_DUMP" ); if( d==0 ) return 0;
+  snprintf( s, sizeof(s), "%s%s", d, ext ); FILE* f = fopen( s, "wb" ); if( f==0 ) { fprintf( stderr, "jpegdiff: cannot write %s\n", s ); exit(2); }
+  return f;
+}
+static void dump_coefs( Sources& A, const Frame& B, const Params& P ) {
+  FILE* f = dump_file( ".cf" ); Predictor R; uint i,x,y,m,n,h[8]; const char* e = getenv( "JPEGDIFF_BLOCKS" ); if( f==0 ) return;
+  for( m=0,i=0; i<B.nc; i++ ) m += B.c[i].h*B.c[i].v;
+  n = (e ? uint(atoi(e)) : 8000u)/(m*B.mcux)+1; if( n>B.mcuy ) n = B.mcuy;
+  m = (B.mcuy-n)/2;
+  const uint g[] = { 0x3143444A, P.f_fit, P.lw[0], P.lw[1], P.own!=0, B.nc, B.w, n<B.mcuy ? n*B.maxv*8 : B.h, B.mcux, n, B.mcuy }; fwrite( g, 4, DIM(g), f );
+  for( i=0; i<B.nc; i++ ) { const Comp& c = B.c[i]; h[0] = c.h; h[1] = c.v; fwrite( h, 4, 2, f ); fwrite( c.q, 2, 64, f ); }
+  if( P.own ) fwrite( P.own+size_t(m)*B.mcux, 1, size_t(n)*B.mcux, f );
+  R.init( A.A, &B, n, &A ); R.run( P.M, m, 15 );
+  for( i=0; i<B.nc; i++ ) for( y=0; y<n*B.c[i].v; y++ ) for( x=0; x<B.c[i].bw; x++ ) {
+    const Comp& c = B.c[i]; const uint j = y+m*c.v; const size_t at = size_t(j)*c.bw+x; const uint v = c.cov[at];
+    const byte what = v==0 || (P.f_pad && pad_source( c, x, j )) ? 0 : v&2 ? 2 : 1; fwrite( &what, 1, 1, f ); if( what==0 ) continue;
+    const byte ok = R.ok[i]!=0; fwrite( &ok, 1, 1, f ); fwrite( c.p+at*64, 2, 64, f ); if( ok ) fwrite( R.block( i, x, j ), 4, 64, f );
+  }
+  R.done(); fclose( f );
+}
+static void dump_params( const Frame& A, const Frame& B, const Params& P ) {      // (as it is in memory)
+  FILE* f = dump_file( ".pm" ); if( f==0 ) return; const Map* m = P.M.map; const Warp* w = P.M.warp;
+  fwrite( &A, sizeof(A), 1, f ); fwrite( &B, sizeof(B), 1, f ); fwrite( &P, sizeof(P), 1, f );
+  if( P.own ) fwrite( P.own, 1, size_t(B.mcux)*B.mcuy, f );
+  if( P.M.mode==PIX_FREE ) { fwrite( m, sizeof(*m), 1, f ); fwrite( m->at[0], 4, m->n[0], f ); fwrite( m->at[1], 4, m->n[1], f ); }
+  if( w ) { fwrite( w, sizeof(*w), 1, f ); fwrite( w->v, 4, size_t(w->n())*2, f ); }
+  fclose( f );
+}
+static void dump_header( const Bytes& a, const Bytes& b ) {
+  FILE* f = dump_file( ".hd" ); if( f==0 ) return;
+  const uint g[] = { 0x3148444A, uint(a.n), uint(b.n) }; fwrite( g, 4, 3, f ); fwrite( a.p, 1, a.n, f ); fwrite( b.p, 1, b.n, f ); fclose( f );
+}
+#endif
+
 //=============================================================================
 // What it takes to make a file, as in the .dif.
 //=============================================================================
@@ -456,6 +497,10 @@ static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
   for( k=0; k<J.scans.n; k++ ) code_scan( J.scans.p[k] );
   if( code_params( P, A.J.F, J.F )==0 ) { BM.done(); return 0; }
   SA.init( &A.J.F );
+#ifdef JPEGDIFF_DUMP
+  if( getenv( "JPEGDIFF_BLOCKS" )==0 || atoi( getenv( "JPEGDIFF_BLOCKS" ) ) ) dump_coefs( SA, J.F, P );
+  dump_params( A.J.F, J.F, P ); dump_header( A.text, J.H );
+#endif
   if( img ) r = encode_image( SA, J.F, P, *img, *size ); else code_coefs( SA, J.F, P, 0, ~0u );
   SA.done();
   if( r==0 ) { BM.done(); return 0; }

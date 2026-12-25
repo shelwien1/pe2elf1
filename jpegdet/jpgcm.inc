@@ -127,7 +127,19 @@ struct Prob {
   }
 };
 
-static uint code_prob( Prob& P, uint b, uint limit=30 ) { b = CO.bit( P.p, b ); P.update( b, limit ); return b; }
+static void clear( Prob* p, long long n ) { for( long long i=0; i<n; i++ ) p[i].init(); }
+
+// What there is to choose from, and numbers (IDX/hd.idx)
+#include "MOD/hd_h.inc"
+#include "MOD/hd_p.inc"
+
+// How much of a probability's logit counts after it was seen n times, of 32768: all from
+// the cn'th on.  For either model of coefficients, bytes, and steps.
+static short cf_tab[4][N_MAX+1];
+static void init_conf( uint i, int cn ) { int n; for( n=0; n<=N_MAX; n++ ) cf_tab[i][n] = short( n<cn ? n*32768/cn : 32767 ); }
+static int  logit_of( const Prob& P, uint i ) { return (stretch( P.p )*cf_tab[i][P.n]+16384)>>15; }
+
+static uint code_prob( Prob& P, uint b, uint limit=HD_N_ln ) { b = CO.bit( P.p, b ); P.update( b, limit ); return b; }
 
 // Any number: its length in bits, and them.
 struct Number {
@@ -168,11 +180,11 @@ template <uint N, uint SETS> struct Mixer {
     }
     return r/int(SETS);
   }
-  void update( uint b, uint rate0, uint rate1 ) {          // from the first to the second
+  void update( uint b, uint rate0, uint rate1, uint d=16 ) {          // from the first to the second, half of the way after d
     uint i,j;
     for( j=0; j<SETS; j++ ) {
       int* v = w+size_t(set[j])*NW; int e = int(b<<16)-int(squash(out[j]));
-      uint& c = cnt[set[j]]; int r = int( rate1+rate0*16/(c+16) );
+      uint& c = cnt[set[j]]; int r = int( rate1+rate0*d/(c+d) );
       if( c<65535 ) c++;
       for( i=0; i<n; i++ ) v[i] += int( sqword(x[i])*e*r/(1<<22) );
     }
@@ -189,11 +201,11 @@ template <uint N, uint SETS> struct Mixer {
     }
     return r/int(SETS);
   }
-  void update( const I8* X, uint b, uint rate0, uint rate1 ) {       // rates less than 2000, so that all of e*r fits
+  void update( const I8* X, uint b, uint rate0, uint rate1, uint d=16 ) {       // rates less than 10000, so that all of e*r fits
     uint i,j; const I8 low = _mm256_setr_epi32( 0,2,4,6,0,2,4,6 );
     for( j=0; j<SETS; j++ ) {
       int* v = w+size_t(set[j])*NW; int e = int(b<<16)-int(squash(out[j]));
-      uint& c = cnt[set[j]]; int r = int( rate1+rate0*16/(c+16) );
+      uint& c = cnt[set[j]]; int r = int( rate1+rate0*d/(c+d) );
       if( c<65535 ) c++;
       const I8 er = _mm256_set1_epi32( e*r );
       for( i=0; i<NW; i+=4 ) {
@@ -211,22 +223,22 @@ struct StepModel {
   enum { N = 5, TOP = 24, SIZE = 8192 };
   Prob t[N][SIZE]; Mixer<N,1> M; uint h; Number big;
   void init( void ) {
-    uint i,j; static const int w0[N] = { 14000,14000,14000,14000,10000 };
+    uint i,j; static const int w0[N] = { HD_N_s0,HD_N_s1,HD_N_s2,HD_N_s3,HD_N_s4 };
     for( i=0; i<N; i++ ) for( j=0; j<SIZE; j++ ) t[i][j].init();
-    M.init( 1, w0 ); M.set[0] = 0; h = 0; big.init();
+    M.init( HD_STEP_SETS, w0 ); h = 0; big.init(); init_conf( 3, HD_N_cs );
   }
   void done( void ) { M.done(); }
   uint code( uint v, uint at ) {         // at: where in a pattern that may repeat, 0..15
     uint j,k,b; Prob* q[N];
     const uint c[N] = { 0, h&15, h&255, h&0xFFF, at+16*(h&3) };
     for( j=0; j<TOP; j++ ) {
-      M.start();
+      M.start(); M.set[0] = HD_step_set( ((h&3)!=0)+((h&12)!=0)+((h&48)!=0)+((h&192)!=0)+((h&768)!=0), int(j) );
       for( k=0; k<N; k++ ) {
         q[k] = &t[k][((c[k]*32+j)*0x9E3779B1u)>>19];
-        M.add( stretch( q[k]->p )*int(q[k]->n<4 ? q[k]->n : 4)/4 );
+        M.add( logit_of( *q[k], 3 ) );
       }
-      b = CO.bit( squash( M.mix() ), v>j ); M.update( b, 40, 6 );
-      for( k=0; k<N; k++ ) q[k]->update( b, 60 );
+      b = CO.bit( squash( M.mix() ), v>j ); M.update( b, HD_N_sa, HD_N_sb, HD_N_sd );
+      for( k=0; k<N; k++ ) q[k]->update( b, HD_N_ls );
       if( b==0 ) break;
     }
     if( j==TOP ) j += big.code( v-TOP );
@@ -255,7 +267,7 @@ struct ByteModel {
       for( hb=12; (hb<22) && ((most>>hb)!=0); hb++ );
       least = hb<17 ? 3 : 5; nh = least;
       hash = (uint*)calloc( size_t(1)<<hb, sizeof(uint) ); if( hash==0 ) out_of_memory();
-      for( i=0; i<16*4; i++ ) c[i].init( 40000+(i>>2)*1600-(i&3)*4000 );
+      for( i=0; i<16*4; i++ ) c[i].init( uint(tc_clamp( HD_N_pa+int(i>>2)*HD_N_pb-int(i&3)*HD_N_pc, 1000, 65000 )) );
     }
     void done( void ) { free(hash); }
     uint key( const byte* e ) const {
@@ -282,40 +294,40 @@ struct ByteModel {
 
   // len bytes are to come; what may be like them is in a, where they start like it does, and b.
   void init( const byte* a, size_t na, const byte* b, size_t nb, size_t len ) {
-    size_t i; static const int w0[NIN] = { 4000,12000,16000,16000,40000,40000,30000 };
+    size_t i; static const int w0[NIN] = { HD_N_w0,HD_N_w1,HD_N_w2,HD_N_w3,HD_N_w4,HD_N_w5,HD_N_w6 };
     h.init();
     for( tb=12; (tb<22) && ((len>>(tb-4))!=0); tb++ );
     t = (Prob*)malloc( (size_t(ORD)<<tb)*sizeof(Prob) ); if( t==0 ) out_of_memory();
     for( i=0; i<(size_t(ORD)<<tb); i++ ) t[i].init();
     m[0].init( a, na, na ); m[1].init( b, nb, nb ); m[2].init( 0, 0, len );
-    M.init( 27, w0 );
+    M.init( HD_BYTE_SETS, w0 ); init_conf( 2, HD_N_cb );
   }
   void done( void ) { uint i; h.done(); free(t); for( i=0; i<NM; i++ ) m[i].done(); M.done(); }
 
   uint code( uint c ) {
-    uint i,j,b,c0,k; uint ctx[ORD]; Prob* q[ORD]; int e[NM]; Prob* mp[NM]; uint x[3];
+    uint i,j,b,c0; int k[NM]; uint ctx[ORD]; Prob* q[ORD]; int e[NM]; Prob* mp[NM]; uint x[3];
     for( i=0; i<3; i++ ) x[i] = h.n>i ? h.p[h.n-1-i] : 0;
     ctx[0] = 0; ctx[1] = x[0]+1; ctx[2] = ctx[1]+(x[1]+1)*257; ctx[3] = ctx[2]+(x[2]+1)*66049;
     for( j=0; j<NM; j++ ) { e[j] = m[j].expected(); mp[j] = &m[j].prob(); }
     for( c0=1,i=8; i-->0; c0=c0*2+b ) {
       b = (c>>i)&1;
-      M.start(); k = 0;
+      M.start();
       for( j=0; j<ORD; j++ ) {
         q[j] = t + (size_t(j)<<tb) + (((ctx[j]*0x2F0B4C47u+c0)*0x9E3779B1u)>>(32-tb));
-        M.add( stretch( q[j]->p )*int(q[j]->n<4 ? q[j]->n : 4)/4 );
+        M.add( logit_of( *q[j], 2 ) );
       }
       for( j=0; j<NM; j++ ) {
         if( (e[j]>=0) && ((uint(e[j])|256)>>(i+1)==c0) ) {
           int s = stretch( mp[j]->p );
-          M.add( (e[j]>>i)&1 ? s : -s ); k = k*3+1+(m[j].len>=16);
-        } else { M.add( 0 ); e[j] = -1; k *= 3; }
+          M.add( (e[j]>>i)&1 ? s : -s ); k[j] = 1+(m[j].len>=16);
+        } else { M.add( 0 ); e[j] = -1; k[j] = 0; }
       }
-      M.set[0] = k;
+      M.set[0] = HD_byte_set( k[0], k[1], k[2], int(7-i), q[ORD-1]->n<7 ? q[ORD-1]->n : 7 );
       int s = M.mix();
       b = CO.bit( squash(s), b );
-      M.update( b, 40, 6 );
-      for( j=0; j<ORD; j++ ) q[j]->update( b, 60 );
-      for( j=0; j<NM; j++ ) if( e[j]>=0 ) mp[j]->update( ((uint(e[j])>>i)&1)==b, 250 );
+      M.update( b, HD_N_ra, HD_N_rb, HD_N_rd );
+      for( j=0; j<ORD; j++ ) q[j]->update( b, HD_N_lb );
+      for( j=0; j<NM; j++ ) if( e[j]>=0 ) mp[j]->update( ((uint(e[j])>>i)&1)==b, HD_N_lm );
     }
     h.put( c0 );
     m[2].d = h.p; m[2].n = h.n;
@@ -344,24 +356,38 @@ enum {
   CM_IN = NSC+NCT+1,
   LW_MIN = -8*256*256, LW_MAX = 24*256*256,
   LW_BASE = 3*65536, LW_STEP = 65536/4, LW_DEF = 20,
-  EQ_INIT = 64000, EQ_RULE = 58000,     // that a block is as predicted: at first, and to be a rule
 };
 
 struct Width {
-  int l;                                // log2, 16 fraction bits, of 1/QF1
+  int l;                                // log2, 16 fraction bits, of 1/QF1: what it is more than expected there
   uint n;                               // how much is known about it: Fisher's information, of 4096
 };
+
+static void clear( Width* p, long long n ) { memset( p, 0, size_t(n)*sizeof(Width) ); }
+
+// log2(x), of 65536; x>0
+static int log2_16( uint x ) {
+  const uint n = nbits(x)-1, m = n>=12 ? (x>>(n-12))&4095 : (x<<(12-n))&4095;
+  return int( (n<<16)+65536-co_tab[(4096+m)>>1] );
+}
+
+// log2 in halves: 0 1 2 3 4 4 5 5 6 6 6 6 7..
+static INLINE int fine( uint x ) { const uint n = nbits(x); return n<2 ? int(x) : int( n*2-2+((x>>(n-2))&1) ); }
+
+// Which rows of the tables are used, and how many there are, and numbers (IDX/cm1.idx)
+#include "MOD/cm1_h.inc"
+#include "MOD/cm1_p.inc"
 
 struct CoefModel {
   const Frame* F;
   uint  f_fit;                          // fit the prediction to the data on the way
   uint  f_still;                        // nothing is learned from what is coded: to see what it would take
-  Width *w; uint nw;
-  Prob  *t; uint nt;
+  C1_T  T;                              // widths and adaptive probabilities
   Prob  eq[4][16];                      // all of a block is as predicted
   byte* was[4];                         // it was in the last one of the column
   Mixer<CM_IN,2> M;
   int   lw0[4];                         // the widths to start with
+  int   lq[4][64];                      // log2 of the quantisers, 8 fraction bits, a half more
   // For a component: what was missed by, in this row of blocks and the one above
   int*  err[4][2]; int* dif[4][2];      // beyond the rounding; signed
   int*  act[4];                         // the sum for each block, of a band
@@ -382,22 +408,17 @@ struct CoefModel {
     sqword sum[4][64]; uint cnt[4][64]; // how much the coefficients were off by
   } G;
   // For the decision at hand
-  uint  sc[NSC]; uint pr[NSC]; Prob* ct[NCT];
-
-  static const uint TW1 = 2*16*16*16;       // for a kind
+  Width* w[NSC]; int est[8]; uint pr[NSC]; Prob* ct[NCT];        // est: what the widths are expected to be
 
   void init( const Frame* _F, uint _band, uint _fit, const int* lw ) {
     uint i,j; int w0[CM_IN];
     F=_F; band=_band; f_fit=_fit; f_still=0;
-    nw = NSC*2*16*16*16; w = (Width*)malloc( nw*sizeof(Width) );
-    nt = 1<<16; t = (Prob*)malloc( NCT*size_t(nt)*sizeof(Prob) );
-    if( !w || !t ) out_of_memory();
+    T.C1_Init(); C1_fill( T ); init_conf( 0, C1_N_cn );
     for( i=0; i<4; i++ ) lw0[i] = lw[i];
-    for( i=0; i<nw; i++ ) { w[i].l = lw[(i/(TW1/2))&1]+start( i/TW1, i%(TW1/2) ); w[i].n = 0; }
-    for( i=0; i<NCT*nt; i++ ) t[i].init();
-    for( i=0; i<4; i++ ) for( j=0; j<16; j++ ) eq[i][j].init( EQ_INIT );
-    for( i=0; i<CM_IN; i++ ) w0[i] = i<NSC ? 65536/NSC : 0;
-    M.init( 2048, w0 );
+    for( i=0; i<F->nc; i++ ) for( j=0; j<64; j++ ) lq[i][j] = (log2_16( F->c[i].q[j] ? F->c[i].q[j] : 1 )>>8)+128;
+    for( i=0; i<4; i++ ) for( j=0; j<16; j++ ) eq[i][j].init( C1_N_ei );
+    for( i=0; i<CM_IN; i++ ) w0[i] = i<NSC ? C1_N_wa : i<NSC+NCT ? C1_N_wc : 0;
+    M.init( C1_M_ALL, w0 );
     for( i=0; i<F->nc; i++ ) {
       size_t n = (size_t(F->c[i].bw)+2)*64;
       for( j=0; j<2; j++ ) {
@@ -414,26 +435,23 @@ struct CoefModel {
   }
   void done( void ) {
     uint i,j;
-    free(w); free(t); M.done(); free(G.b); free(G.m); free(G.s); free(G.t);
+    T.C1_Quit(); M.done(); free(G.b); free(G.m); free(G.s); free(G.t);
     for( i=0; i<F->nc; i++ ) { for( j=0; j<2; j++ ) { free(err[i][j]); free(dif[i][j]); } free(act[i]); free(keep[i]); free(was[i]); }
   }
 
-  // What the width for a context is usually, from its component's.
-  static int start( uint s, uint c ) {
-    static const signed char nb[16] = { -9,-6,-1,3,6,12,19,26,34,43,48,54,60,66,72,78 },      // of 1/12
-                             in[16] = { -12,-7,-2,2,7,12,19,25,31,37,43,49,55,61,67,73 },
-                             pr[16] = { -6,-6,-7,-7,-6,-3,0,4,9,16,24,32,40,48,56,64 };
-    int l=0;
-    switch( s ) {
-    case 0: l = c==0 ? 12 : 0; break;
-    case 1: l = nb[c&15]; break;
-    case 2: l = in[c&15]; break;
-    case 3: l = pr[c&15]; break;
-    case 4: l = (nb[c>>8]*8+in[(c>>4)&15]*8+pr[c&15]*3)/16; break;
-    case 5: l = nb[(c>>4)&15]*14/16; break;
-    }
-    return l*65536/12;
+  // What the widths are usually, from their component's.
+  void expect( uint cc, uint k, int f_nb, int f_in, int f_pr ) {
+    // (a value in the lower half of an octave: that of the octave less a quarter of a step)
+    #define OF(t,f) (f)<4 ? t[0]*4 : (f)>=32 ? t[15]*4 : t[(f)/2-1]*4+((f)&1 ? t[(f)/2-((f)>=30)]-t[(f)/2-1] : t[(f)/2-2]-t[(f)/2-1])
+    const int l = lw0[cc], a = OF(C1_NB,f_nb), b = OF(C1_IN,f_in), c = OF(C1_PR,f_pr);
+    #undef OF
+    #define E(x) l+(x)*(65536/16)/3
+    est[0] = E( k==0 ? C1_N_e0*4 : 0 ); est[1] = E( a*C1_N_e1/16 ); est[2] = E( b*C1_N_e2/16 ); est[3] = E( c*C1_N_e3/16 );
+    est[4] = E( (a*C1_N_e4+b*C1_N_e5+c*C1_N_e6)/16 ); est[5] = E( a*C1_N_e7/16 );
+    #undef E
   }
+  static int in_range( int l ) { return l<LW_MIN ? LW_MIN : l>LW_MAX ? LW_MAX : l; }
+  int  width( uint j ) const { return in_range( est[j]+w[j]->l ); }
 
   static uint tail( int x, uint q, int l ) {                 // x: 1/QF1 of a step, >=0
     int sh; qword y;
@@ -447,20 +465,18 @@ struct CoefModel {
 
   // As the plain ones below.  pr is in P, with 2 more after it.
   typedef uint Both __attribute__(( may_alias, aligned(2) ));                  // p and n of a Prob
-  uint decide( const I8 P, uint b, uint s0, uint s1, uint c_limit ) {
+  uint decide( const I8 P, uint b, uint c_limit ) {
     int p[8]; int s; I8 X[3]; Both *const c0 = (Both*)ct[0], *const c1 = (Both*)ct[1], *const c2 = (Both*)ct[2], *const c3 = (Both*)ct[3];
     st( p, P );
     const __m128i a = _mm_setr_epi16( st_tab[p[0]], st_tab[p[1]], st_tab[p[2]], st_tab[p[3]], st_tab[p[4]], st_tab[p[5]], 0, 0 );
     const __m128i c = _mm_setr_epi32( int(*c0), int(*c1), int(*c2), int(*c3) ), n = _mm_srli_epi32( c, 16 );
-    // stretch(p)*min(n,8)/8, and 256
-    __m128i d = _mm_setr_epi16( st_tab[ct[0]->p], st_tab[ct[1]->p], st_tab[ct[2]->p], st_tab[ct[3]->p], 256*8, 0, 0, 0 );
-    d = _mm_mullo_epi16( d, _mm_min_epi16( _mm_packs_epi32( n, _mm_setr_epi32( 1,0,0,0 ) ), _mm_set1_epi16( 8 ) ) );
-    d = _mm_srai_epi16( _mm_add_epi16( d, _mm_srli_epi16( _mm_srai_epi16( d, 15 ), 13 ) ), 3 );
+    // and 256
+    const short* const cf = cf_tab[0]; __m128i d = _mm_setr_epi16( st_tab[ct[0]->p], st_tab[ct[1]->p], st_tab[ct[2]->p], st_tab[ct[3]->p], 256, 0, 0, 0 );
+    d = _mm_mulhrs_epi16( d, _mm_setr_epi16( cf[ct[0]->n], cf[ct[1]->n], cf[ct[2]->n], cf[ct[3]->n], 32767, 0, 0, 0 ) );
     X[0] = _mm256_cvtepi16_epi64( a ); X[1] = _mm256_cvtepi16_epi64( _mm_unpacklo_epi32( _mm_srli_si128( a, 8 ), d ) ); X[2] = _mm256_cvtepi16_epi64( _mm_srli_si128( d, 4 ) );
-    M.set[0] = s0; M.set[1] = 1024+s1;
     s = M.mix( X );
     b = CO.bit( squash(s), b ); if( f_still ) return b;
-    M.update( X, b, 1000, 60 );
+    M.update( X, b, C1_N_ra, C1_N_rb, C1_N_rd );
     // Prob.update: 24 bits are enough for the quotient, and what is added keeps whole ones whole
     const __m128i q = _mm_sub_epi32( _mm_set1_epi32( b ? 65535 : 0 ), _mm_and_si128( c, _mm_set1_epi32( 65535 ) ) );
     const __m128 f = _mm_div_ps( _mm_cvtepi32_ps( _mm_slli_epi32( q, 1 ) ), _mm_cvtepi32_ps( _mm_add_epi32( _mm_slli_epi32( n, 1 ), _mm_set1_epi32( 3 ) ) ) );
@@ -469,9 +485,10 @@ struct CoefModel {
     *c0 = uint(_mm_cvtsi128_si32( o )); *c1 = uint(_mm_extract_epi32( o, 1 )); *c2 = uint(_mm_extract_epi32( o, 2 )); *c3 = uint(_mm_extract_epi32( o, 3 ));
     return b;
   }
+  static inline I8 limited( I8 l ) { return _mm256_max_epi32( _mm256_set1_epi32( LW_MIN ), _mm256_min_epi32( _mm256_set1_epi32( LW_MAX ), l ) ); }
   void learn( const I8 P, uint b ) {
     if( f_still ) return;
-    int p[8]; st( p, P ); __m128i* v[NSC]; uint j; for( j=0; j<NSC; j++ ) v[j] = (__m128i*)(w+sc[j]);
+    int p[8]; st( p, P ); __m128i* v[NSC]; uint j; for( j=0; j<NSC; j++ ) v[j] = (__m128i*)w[j];
     #define G(j) int(gr_tab[p[j]>>4])
     const I8 g = _mm256_setr_epi32( G(0), G(1), G(2), G(3), G(4), G(5), 0, 0 ), one = _mm256_set1_epi32( 65536 );
     #undef G
@@ -480,11 +497,12 @@ struct CoefModel {
     #define TWO(i,j) _mm_unpacklo_epi64( _mm_loadl_epi64( v[i] ), _mm_loadl_epi64( v[j] ) )
     const I8 x = _mm256_inserti128_si256( _mm256_castsi128_si256( TWO(0,1) ), TWO(2,3), 1 ), y = _mm256_castsi128_si256( TWO(4,5) );
     #undef TWO
-    I8 l = pack64( x, y ), n = pack64( _mm256_srli_epi64( x, 32 ), _mm256_srli_epi64( y, 32 ) );
-    // (d*g>>4)*369/(256*k), towards 0.  k has 14 bits, so a quotient that is not whole is
-    // at least 2^-22 from that; what is added is less, and more than what gets lost.
-    const I8 k = _mm256_add_epi32( _mm256_add_epi32( _mm256_srli_epi32( n, 4 ), _mm256_srli_epi32( I, 4 ) ), _mm256_set1_epi32( 751 ) );
-    const D4 c = _mm256_set1_pd( 369.0/256*(1+1.0/(sqword(1)<<46)) ), s = _mm256_set1_pd( 1.0/16 );
+    const I8 l0 = ld( est ); I8 l = limited( _mm256_add_epi32( pack64( x, y ), l0 ) ), n = pack64( _mm256_srli_epi64( x, 32 ), _mm256_srli_epi64( y, 32 ) );
+    // (d*g>>4)*wg/(256*k), towards 0.  k has 16 bits, so a quotient that is not whole is
+    // at least 2^-24 from that; what is added is less (it has 24 bits), and more than what
+    // gets lost.
+    const I8 k = _mm256_add_epi32( _mm256_add_epi32( _mm256_srli_epi32( n, 4 ), _mm256_srli_epi32( I, 4 ) ), _mm256_set1_epi32( C1_N_wp ) );
+    const D4 c = _mm256_set1_pd( C1_N_wg/256.0*(1+1.0/(sqword(1)<<49)) ), s = _mm256_set1_pd( 1.0/16 );
     #define PART(h,z) const __m128i h = _mm256_cvttpd_epi32( _mm256_div_pd( _mm256_mul_pd( c, _mm256_floor_pd( _mm256_mul_pd( s, \
       _mm256_mul_pd( _mm256_cvtepi32_pd( z(d) ), _mm256_cvtepi32_pd( z(g) ) ) ) ) ), _mm256_cvtepi32_pd( z(k) ) ) )
     #define HIGH(x) _mm256_extracti128_si256( x, 1 )
@@ -492,8 +510,8 @@ struct CoefModel {
     #undef PART
     #undef HIGH
     l = _mm256_add_epi32( l, _mm256_inserti128_si256( _mm256_castsi128_si256( e0 ), e1, 1 ) );
-    l = _mm256_max_epi32( _mm256_set1_epi32( LW_MIN ), _mm256_min_epi32( _mm256_set1_epi32( LW_MAX ), l ) );
-    n = _mm256_min_epi32( _mm256_add_epi32( n, I ), _mm256_set1_epi32( 60*4096 ) );
+    l = _mm256_sub_epi32( limited( l ), l0 );
+    n = _mm256_min_epi32( _mm256_add_epi32( n, I ), _mm256_set1_epi32( C1_N_wm*4096 ) );
     const I8 lo = _mm256_unpacklo_epi32( l, n ), hi = _mm256_unpackhi_epi32( l, n );         // 0 1 4 5, 2 3
     const __m128i a = _mm256_castsi256_si128( lo ), h = _mm256_castsi256_si128( hi ), f = _mm256_extracti128_si256( lo, 1 );
     _mm_storel_epi64( v[0], a ); _mm_storel_epi64( v[1], _mm_unpackhi_epi64( a, a ) );
@@ -520,16 +538,15 @@ struct CoefModel {
 #else
 
   // One decision: probabilities pr[] (of 65536) of the widths, and ct[].
-  uint decide( uint b, uint s0, uint s1, uint c_limit ) {
+  uint decide( uint b, uint c_limit ) {
     uint j; int s;
     M.start();
     for( j=0; j<NSC; j++ ) M.add( stretch( pr[j] ) );
-    for( j=0; j<NCT; j++ ) M.add( stretch( ct[j]->p )*int(ct[j]->n<8 ? ct[j]->n : 8)/8 );
+    for( j=0; j<NCT; j++ ) M.add( logit_of( *ct[j], 0 ) );
     M.add( 256 );
-    M.set[0] = s0; M.set[1] = 1024+s1;
     s = M.mix();
     b = CO.bit( squash(s), b ); if( f_still ) return b;
-    M.update( b, 1000, 60 );
+    M.update( b, C1_N_ra, C1_N_rb, C1_N_rd );
     for( j=0; j<NCT; j++ ) ct[j]->update( b, c_limit );
     return b;
   }
@@ -538,12 +555,12 @@ struct CoefModel {
   void learn( uint b ) {
     uint j; if( f_still ) return;
     for( j=0; j<NSC; j++ ) {
-      Width& W = w[sc[j]]; uint g = gr_tab[pr[j]>>4];        // the probability is about e^(-x/width)
+      Width& W = *w[j]; uint g = gr_tab[pr[j]>>4];           // the probability is about e^(-x/width)
       int d = int(b<<16)-int(pr[j]);
       uint I = uint( ((qword(pr[j])*g>>12)*(qword(65536-pr[j])*g>>12))>>20 );
-      sqword l = W.l + (sqword(d)*g>>4)*369/int(256*(W.n/16+I/16+751));
-      W.l = int( l<LW_MIN ? LW_MIN : l>LW_MAX ? LW_MAX : l );
-      W.n += I; if( W.n>60*4096 ) W.n = 60*4096;
+      const sqword l = width( j ) + (sqword(d)*g>>4)*C1_N_wg/int(256*(W.n/16+I/16+C1_N_wp));
+      W.l = int( l<LW_MIN ? LW_MIN : l>LW_MAX ? LW_MAX : l )-est[j];
+      W.n += I; if( W.n>uint(C1_N_wm)*4096 ) W.n = uint(C1_N_wm)*4096;
     }
   }
 
@@ -556,8 +573,9 @@ struct CoefModel {
   }
 
   // The coefficient that is near m (1/QF1 steps).
-  int coef( int v, int m, uint cc, uint k, uint q, uint a_nb, uint a_in, uint a_pr, uint a_lu ) {
-    uint j,b,up,bd = band_of(k), d,lo,hi,mid,s,dq; int R,x,u;
+  // nb and so on: see IDX/cm1.idx
+  int coef( int v, int m, uint i, uint k, uint q, int nb, int in, int a_pr, int lu, int run ) {
+    uint j,b,up,bd = band_of(k), d,lo,hi,mid; const int ci = i<2 ? int(i) : 2; int R,x,u,s;
 #if F_AVX2
     I8 T1,T2,P; uint ex[NSC],sh[NSC];
     #define DECIDE(...) decide( P, __VA_ARGS__ )
@@ -568,33 +586,26 @@ struct CoefModel {
     #define LEARN(b)    learn( b )
 #endif
     R = shr( m+QF1/2, QF ); x = m-R*QF1;                     // -QF1/2..QF1/2-1
-    sc[0] = k;
-    sc[1] = TW1  +bd*16+a_nb;
-    sc[2] = TW1*2+bd*16+a_in;
-    sc[3] = TW1*3+bd*16+a_pr;
-    sc[4] = TW1*4+(a_nb*16+a_in)*16+a_pr;
-    sc[5] = TW1*5+(a_lu*16+a_nb)*16+(bd>>1);
-    for( j=0; j<NSC; j++ ) sc[j] += cc*(TW1/2);
+    #define ABOUT ci,k,bd,nb,in,a_pr,lu,run
+    C1_widths( T, w, ABOUT ); expect( i>0, k, nb, in, a_pr );
 #if F_AVX2
-    for( j=0,u=0; j<NSC; j++ ) { const int l = w[sc[j]].l>>8; ex[j] = ex_tab[l&255]; sh[j] = uint( 10+(l>>8) ); u += l; }
+    #define SHIFTS for( j=0,u=0; j<NSC; j++ ) { const int l = width( j )>>8; ex[j] = ex_tab[l&255]; sh[j] = uint( 10+(l>>8) ); u += l; }
+    SHIFTS
     T1 = tails( QF1/2-x, q, ex, sh ); T2 = tails( QF1/2+x, q, ex, sh );
     P = lim16( _mm256_srli_epi32( _mm256_add_epi32( T1, T2 ), 14 ) );
 #else
     for( j=0,u=0; j<NSC; j++ ) {
-      Width& W = w[sc[j]];
-      T1[j] = tail( QF1/2-x, q, W.l ); T2[j] = tail( QF1/2+x, q, W.l );
+      const int l = width( j );
+      T1[j] = tail( QF1/2-x, q, l ); T2[j] = tail( QF1/2+x, q, l );
       pr[j] = lim16( (qword(T1[j])+T2[j])>>14 );
-      u += W.l>>8;
+      u += l>>8;
     }
 #endif
     // The width in steps, for contexts
-    u = u/int(NSC)-int(nbits(q))*256; s = uint( u<-1024 ? 0 : u>=2816 ? 15 : (u+1024)/256 );
-    d = uint( QF1/2-absi(x) ); dq = d<2 ? d : 1+nbits(d);    // to where it rounds the other way: 0..8
-    ct[0] = t+(cc*64+k)*4+uint( absi(R)<3 ? absi(R) : 3 );
-    ct[1] = t+nt+(cc*16+dq)*16+s;
-    ct[2] = t+nt*2+((cc*16+a_nb)*16+a_in)*2+(R!=0);
-    ct[3] = t+nt*3+((cc*16+a_pr)*16+a_nb)*16+bd;
-    b = DECIDE( v!=R, (cc*16+bd), s*16+dq, 120 );
+    u = u/int(NSC)-lq[i][k]; s = u<-1024 ? 0 : (u+1024)/128;
+    const int r = absi(R)<3 ? absi(R) : 3;
+    C1_zero( T, ct, M.set, ABOUT, s, fine( uint( QF1/2-absi(x) ) ), r );
+    b = DECIDE( v!=R, C1_N_lz );
     LEARN( b );
     if( b==0 ) return R;
     // Which side
@@ -603,45 +614,38 @@ struct CoefModel {
 #else
     for( j=0; j<NSC; j++ ) pr[j] = lim16( (qword(T1[j])<<16)/(qword(T1[j])+T2[j]) );
 #endif
-    mid = 16384+(R>0 ? 1 : R<0 ? 2 : 0)*2048;
-    ct[0] = t+mid+cc*64+k;
-    ct[1] = t+nt+mid+((x+QF1/2)>>3)*16+s;
-    ct[2] = t+nt*2+mid+cc*16+bd;
-    ct[3] = t+nt*3+mid+a_nb;
-    up = DECIDE( v>R, 64+(cc*3+(R>0 ? 1 : R<0 ? 2 : 0)), 256+((uint(x+QF1/2)>>3)*16+s), 120 );
+    const uint sg = R>0 ? 1 : R<0 ? 2 : 0;
+    C1_side( T, ct, M.set, ABOUT, s, r, (x+QF1/2)>>2, sg );
+    up = DECIDE( v>R, C1_N_ls );
     if( !up ) { memcpy( &T1, &T2, sizeof(T1) ); x = -x; }
 #if F_AVX2                                                  // learn() has changed them
-    for( j=0; j<NSC; j++ ) { const int l = w[sc[j]].l>>8; ex[j] = ex_tab[l&255]; sh[j] = uint( 10+(l>>8) ); }
+    SHIFTS
 #endif
     // How far: more than d?
     d = v==R ? 1 : uint( absi(v-R) );
-    for( lo=1,s=0;; s++ ) {
+    for( lo=1,mid=0;; mid++ ) {
       hi = lo<4 ? lo+1 : lo+(1u<<(nbits(lo)-2));             // 1 2 3 4 5.. 8 10 12.. 
 #if F_AVX2
       T2 = tails( int(hi)*QF1-QF1/2-x, q, ex, sh ); P = ratio( T2, T1 );
 #else
       for( j=0; j<NSC; j++ ) {
-        T2[j] = tail( int(hi)*QF1-QF1/2-x, q, w[sc[j]].l );
+        T2[j] = tail( int(hi)*QF1-QF1/2-x, q, width( j ) );
         pr[j] = lim16( (qword(T2[j])<<16)/T1[j] );
       }
 #endif
-      uint z = s<15 ? s : 15;
-      ct[0] = t+32768+(z*2+cc)*64+k;
-      ct[1] = t+nt+32768+(z*16+a_nb)*16+a_in;
-      ct[2] = t+nt*2+32768+(z*16+a_pr)*2+cc;
-      ct[3] = t+nt*3+32768+(z*3+(R>0 ? 1 : R<0 ? 2 : 0))*2+up;
-      b = DECIDE( d>=hi, 96+z*2+cc, 512+(z*16+a_nb), 60 );
+      C1_far( T, ct, M.set, ABOUT, s, r, mid, sg, up );
+      b = DECIDE( d>=hi, C1_N_lf );
       LEARN( b );
       if( b==0 ) break;
       memcpy( &T1, &T2, sizeof(T1) ); lo = hi;
 #if F_AVX2
-      for( j=0; j<NSC; j++ ) { const int l = w[sc[j]].l>>8; ex[j] = ex_tab[l&255]; sh[j] = uint( 10+(l>>8) ); }
+      SHIFTS
 #endif
       if( lo>=(1u<<17) ) break;                              // of no sound file
     }
     // Where between lo and hi, by the first of the widths
     if( hi-lo>1 ) {
-      uint t1,t2,t3; const int l = w[sc[0]].l; memcpy( &t1, &T1, 4 ); memcpy( &t2, &T2, 4 );
+      uint t1,t2,t3; const int l = width( 0 ); memcpy( &t1, &T1, 4 ); memcpy( &t2, &T2, 4 );
       do {
         mid = (lo+hi)/2;
         t3 = tail( int(mid)*QF1-QF1/2-x, q, l );
@@ -649,6 +653,8 @@ struct CoefModel {
         if( CO.bit( b, d>=mid ) ) { lo = mid; t1 = t3; } else { hi = mid; t2 = t3; }
       } while( hi-lo>1 );
     }
+    #undef ABOUT
+    #undef SHIFTS
     #undef DECIDE
     #undef LEARN
     return up ? R+int(lo) : R-int(lo);
@@ -656,8 +662,6 @@ struct CoefModel {
 
   // The middle of what was cut off to this
   static int widen( int r ) { return r*2+(r>0)-(r<0); }
-
-  static uint bucket( uint x ) { uint n = nbits(x); return n<15 ? n : 15; }
 
   // o[k] = twice s[k] and the four next to it
   #if F_AVX2
@@ -705,20 +709,20 @@ struct CoefModel {
 
   // Block x,y (y of the band) of component i: its coefficients and prediction.
   void block( uint i, uint x, uint y, short* p, const int* r, uint n_coef ) {
-    const Comp& C = F->c[i]; uint k,z,cc = i>0, bw = C.bw, in = 0, tot = 0, lu = 0, a_nb,a_pr; int v,m,e;
+    const Comp& C = F->c[i]; uint k,z,bw = C.bw, in = 0, tot = 0, lu = 0; int v,m,e,run=0;
     int *E = err[i][0]+(size_t(x)+1)*64, *U = err[i][1]+(size_t(x)+1)*64;
     int *D = dif[i][0]+(size_t(x)+1)*64, *V = dif[i][1]+(size_t(x)+1)*64;
     // What the component before was off by here, if it has the same size (that of K has not)
     const uint like = i && (F->c[i].h==F->c[i-1].h) && (F->c[i].v==F->c[i-1].v);
     const int* O = like && f_fit ? keep[i-1]+(size_t(y)*bw+x)*64 : 0;
-    if( cc ) {                                               // what the first component was like here
+    if( i ) {                                                // what the first component was like here
       const Comp& Y = F->c[0]; uint yx = x*Y.h/C.h, yy = y*Y.v/C.v, n;
       lu = uint(act[0][size_t(yy)*Y.bw+yx]);
       n = (yy+1<Y.v*band) && (Y.v>C.v) ? yy+1 : yy;
       lu += uint(act[0][size_t(n)*Y.bw+(yx+1<Y.bw ? yx+1 : yx)]);
       if( like && (i>1) ) lu += 2*uint(act[i-1][size_t(y)*bw+x]);
-      lu = bucket( lu/8 );
-    } else lu = bucket( uint(U[0]+U[1]+U[8]+E[-64]+E[-63]+E[-56]) );
+      lu = uint( fine( lu/2 ) );
+    } else lu = uint( fine( uint(U[0]+U[1]+U[8]+E[-64]+E[-63]+E[-56])*4 ) );
     Prob* later = 0; uint same = 1; short w[64];
     if( !f_fit ) {                                           // may be exact
       uint near = QF1;
@@ -745,9 +749,9 @@ struct CoefModel {
       // With a coefficient halfway between two values, and no rule to which of them it
       // gets, this would tell once more what the coefficients do.  It is left out then,
       // and learned from them.
-      if( (near<=1) && (Q.p<EQ_RULE) ) later = &Q;
+      if( (near<=1) && (int(Q.p)<C1_N_er) ) later = &Q;
       else {
-        if( f_still ) same = CO.bit( Q.p, same ); else same = code_prob( Q, same, 1000 );
+        if( f_still ) same = CO.bit( Q.p, same ); else same = code_prob( Q, same, C1_N_el );
         e[0] = byte(same);
         if( same ) {
           for( z=0; z<n_coef; z++ ) { k = zz_nat[z]; p[k] = w[k]; }
@@ -763,21 +767,21 @@ struct CoefModel {
     for( z=0; z<n_coef; z++ ) {
       k = zz_nat[z];
       uint q = C.q[k] ? C.q[k] : 1;
-      a_nb = nb[k]; a_pr = np[k];
-      if( k&7 )  a_nb += uint(E[int(k)-1])*2;                // (these are before it)
-      if( k>>3 ) a_nb += uint(E[int(k)-8])*2;
+      uint a = nb[k];
+      if( k&7 )  a += uint(E[int(k)-1]*C1_N_no);             // (these are before it)
+      if( k>>3 ) a += uint(E[int(k)-8]*C1_N_no);
       m = widen( r[k] );
       if( f_fit ) m = predict( i, k, m, D, V, O );
-      v = coef( p[k], m, cc, k, q, bucket( a_nb/16 ), bucket( in/4 ), bucket( a_pr/64 ), lu );
+      v = coef( p[k], m, i, k, q, fine( a/4 ), fine( in ), fine( np[k]/16 ), int(lu), run );
       p[k] = short(v); if( later ) same &= p[k]==w[k];
-      e = v*QF1-m;
+      e = v*QF1-m; run = (e<=-QF1/2) || (e>QF1/2) ? 0 : run+1;
       if( f_fit ) { if( !f_still ) adapt( i, k, v*QF1 ); D[k] = e; }
       e = absi(e)-QF1/2; if( e<0 ) e = 0;
       const sqword g = sqword(e)*q/16; e = g>65535 ? 65535 : int(g);
-      E[k] = e; in = in-in/4+uint(e); tot += uint(e);
+      E[k] = e; in = in-(in>>C1_N_id)+uint(e); tot += uint(e);
     }
     for( ; z<64; z++ ) E[zz_nat[z]] = D[zz_nat[z]] = 0;
-    if( later && !f_still ) { later->update( same, 1000 ); was[i][x+1] = byte(same); }
+    if( later && !f_still ) { later->update( same, C1_N_el ); was[i][x+1] = byte(same); }
     if( f_fit ) memcpy( keep[i]+(size_t(y)*bw+x)*64, D, 64*sizeof(int) );
     act[i][size_t(y)*bw+x] = int(tot/16);
   }
@@ -928,7 +932,7 @@ struct CoefModel {
 
   int predict( uint i, uint k, int m, const int* D, const int* V, const int* O ) {
     Fit& f = fit[i][k]; uint j,n; sqword e; int s; int fb[NFIT+1];
-    enum { L0 = 64*QF1*QF1, L1 = 1000*QF1*QF1 };
+    static const int L0 = C1_N_fa*QF1*QF1, L1 = C1_N_fb*QF1*QF1;
     fx[0] = m;
     fx[1] = (D[int(k)-64]+V[k])/2;
     fx[2] = O ? O[k] : 0;
@@ -938,12 +942,12 @@ struct CoefModel {
     const I8 a = ld( &f.s[0] ), b = ld( &f.s[2] ), x = _mm256_unpacklo_epi64( a, b ), y = _mm256_unpackhi_epi64( a, b );       // xx: 0 2 1, ee; xe: 0 2 1, n
     const D4 p = from64( _mm256_add_epi64( _mm256_blend_epi32( y, x, 0xC0 ), _mm256_setr_epi64x( L0, 0, k ? 0 : L1/2, 0 ) ) );
     const D4 c = quotient( _mm256_mul_pd( p, _mm256_setr_pd( 4096,4096,4096,1 ) ), from64( _mm256_add_epi64( _mm256_blend_epi32( x, y, 0xC0 ), _mm256_setr_epi64x( L0, L1, L1, 1 ) ) ) );
-    e = _mm_cvttsd_si64( _mm_unpackhi_pd( _mm256_extractf128_pd( c, 1 ), _mm256_extractf128_pd( c, 1 ) ) )*4;
+    e = _mm_cvttsd_si64( _mm_unpackhi_pd( _mm256_extractf128_pd( c, 1 ), _mm256_extractf128_pd( c, 1 ) ) )*C1_N_fe;
     const __m128i q = _mm256_cvttpd_epi32( _mm256_max_pd( _mm256_set1_pd( -FB_MAX ), _mm256_min_pd( _mm256_set1_pd( FB_MAX ), c ) ) );
     _mm_storeu_si128( (__m128i*)fb, _mm_shuffle_epi32( q, _MM_SHUFFLE(3,1,2,0) ) );
 #else
-    e = f.ee/(f.n+1)*4;
-    for( j=0; j<NFIT; j++ ) fb[j] = lim_fb( (f.s[j].xe+(j==0 ? int(L0) : (j==1) && (k==0) ? L1/2 : 0))*4096/(f.s[j].xx+(j ? L1 : L0)) );
+    e = f.ee/(f.n+1)*C1_N_fe;
+    for( j=0; j<NFIT; j++ ) fb[j] = lim_fb( (f.s[j].xe+(j==0 ? L0 : (j==1) && (k==0) ? L1/2 : 0))*4096/(f.s[j].xx+(j ? L1 : L0)) );
 #endif
     for( j=1; j<NFIT; j++ ) if( (j>1) || k ) {               // what it explained, against that
       const sqword g = times( fb[j], f.s[j].xe );
@@ -962,7 +966,7 @@ struct CoefModel {
       e = lim20( e-fs[j] );
     }
     f.ee += sqword(e)*e; f.n++;
-    if( (f.ee>(sqword(1)<<MOST)) || (f.n>=(1<<14)) ) { f.ee /= 2; f.n /= 2; }
+    if( (f.ee>(sqword(1)<<MOST)) || (f.n>=(1<<C1_N_fn)) ) { f.ee /= 2; f.n /= 2; }
   }
   void next_row( uint i ) {
     int* p;

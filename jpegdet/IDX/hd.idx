@@ -1,0 +1,71 @@
+#  What is not coefficients: header bytes (ByteModel, jpgcm.inc), measured positions of
+#  columns and rows (StepModel), displacements, which MCUs are not from file1, and other
+#  numbers (jpgcore.inc).  IDX-FORMAT.md is the format; ../mk.sh mod makes MOD/hd_h.inc
+#  and hd_p.inc of this file and hd.inc.
+
+Prefix HD
+Debug 1
+Const 0
+
+#  Weights to mix what bytes are likely.  m0-m2: for each place that has a match, 0 none,
+#  1 there is one, 2 that is long (file1's header, usual ones, this one).  o: which bit it is,
+#  from the top; or: how often the longest context was seen, up to 7
+Index bx
+ bx_m0: m0, 1!11
+ bx_m1: m1, 1!11
+ bx_m2: m2, 1!11
+ bx_o: o, 1!0000000
+ bx_or: or3, 1!0000000
+
+#  A MCU that is not from file1: the one to the left, above, above that, above to the right;
+#  2 beyond the edge
+Index ow
+ ow_l: l, 1!11
+ ow_u: u, 1!11
+ ow_c: c, 1!11
+ ow_r: r, 1!11
+
+#  A displacement: how far the two before it were from what was expected
+Index wx
+ wx_d: d, 1!101000100000
+ wx_a: a, 1!0
+ wx_e: e, 1!0
+
+#  Steps: weights by how many were not as usual lately, 0..5; j: which decision
+Index sx
+ sx_h: h, 1!00000
+ sx_j: j, 1!000000000
+
+#  Numbers.  Bytes: the weights to start with, of orders 0-3 and of matches
+Number w0, 100, 0!000101000
+Number w1, 100, 0!001111000
+Number w2, 100, 0!010100000
+Number w3, 100, 0!010100000
+Number w4, 100, 0!110010000
+Number w5, 100, 0!110010000
+Number w6, 100, 0!100101100
+Number ra, 1, 0!0000101000   # what they change by
+Number rb, 1, 0!00000110
+Number rd, 1, 0!00010000
+Number lb, 1, 0!0000111100   # how many times a probability is seen before it stops to settle
+Number lm, 1, 0!0011111010   # and that of a match
+Number cb, 1, 0!000100   # how many before it counts in full
+Number pa, 500, 0!1010000   # how likely a match is right at first, for each length (log), less for misses
+Number pb, 100, 0!010000
+Number pc, 100, 0!0101000
+
+#  Steps
+Number s0, 100, 0!010001100
+Number s1, 100, 0!010001100
+Number s2, 100, 0!010001100
+Number s3, 100, 0!010001100
+Number s4, 100, 0!001100100
+Number sa, 1, 0!0000101000
+Number sb, 1, 0!00000110
+Number sd, 1, 0!00010000
+Number ls, 1, 0!0000111100
+Number cs, 1, 0!000100
+
+Number ln, 1, 0!0000011110   # numbers
+Number lo, 1, 0!0000111100   # MCUs
+Number lw, 1, 0!0000111100   # displacements
