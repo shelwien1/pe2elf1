@@ -1262,6 +1262,13 @@ all, 606,339 bytes instead of 606,185 (+0.025 %), the 36 others 3.7 % faster, 2,
 instead of 2,139,334 (+0.024 %); the nine large photographs 3,665,256 bytes instead of
 3,665,217. Version 134 reads versions 100 to 133 too.
 
+Since the release after version 134 the decompressor writes a sequential Huffman scan of 8,192
+blocks or more in threads where one is left: its MCUs in up to 32 ranges of whole restart
+intervals (or of MCUs where there are none), each range's bytes made apart, then joined, with
+the pad bits, fill bytes and restart markers between them as before. The writer, which ran
+alone after the coding threads, takes half the time: main.jpg's 51 to 55 ms on four CPUs 26 to
+28 ms. The output is the same.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times

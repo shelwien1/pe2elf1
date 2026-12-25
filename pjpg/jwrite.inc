@@ -197,6 +197,100 @@ template<class H> void w_seq( H& h, const short* b, uint c, int& pred ) {
   }
 }
 
+// (pjpg) MCUs m0 to m1 of a sequential Huffman scan with no gaps or cut,
+// as enc_scan() writes them: the bits unstuffed (the caller stuffs them,
+// PjCoro::ws_run()), their whole bytes appended to o, those past the last
+// whole byte in *acc (*nb of them, below 8). With restart markers (ri) m0
+// begins an interval, and each that ends before m1 ends in ends (its end in
+// o, << 16, its last bits << 8 and their number, its padding the caller's);
+// without, the DC predictions are those the blocks before m0 leave. The
+// symbols counted into fq if not null ([class][table][symbol], as w_fq),
+// and with cnt only counted. Reads the planes and tables alone (threads
+// write a scan's ranges at once). 0 where enc_scan() would fail (w_err)
+template<class B, class E> uint ws_chunk( uint m0, uint m1, uint ri, B& o, E& ends, qword* acc, uint* nb, uint* fq, uint cnt ) const {
+  const uint R = MCUs_per_row, nbk = uint(blocks_in_MCU), one = comps_in_scan==1;
+  uint ci[10], dt[10], at[10], hs[10], vs[10];
+  const short* bp[10];
+  int pred[4] = {0,0,0,0};
+  if( nbk>10 ) return 0;
+  for( uint k=0; k<nbk; k++ ) {
+    const uint c = cap_c[k];
+    ci[k] = uint(MCU_membership[k]) & 3;
+    dt[k] = uint(comp_info[c].dc_tbl_no) & 3, at[k] = uint(comp_info[c].ac_tbl_no) & 3;
+    hs[k] = uint(comp_info[c].h_samp_factor), vs[k] = uint(comp_info[c].v_samp_factor);
+  }
+  // (cap_mcu_at()'s blocks)
+  auto blocks = [&]( uint m ) {
+    const uint row = m / R, col = m % R;
+    for( uint k=0; k<nbk; k++ ) {
+      const uint c = cap_c[k];
+      const uint x = one ? col : col*hs[k] + cap_bx[k], y = one ? row : row*vs[k] + cap_by[k];
+      bp[k] = ( (x<cpw[c]) && (y<cph[c]) ) ? cpl[c] + (size_t(y)*cpw[c]+x)*64 : cap_junk;
+    }
+  };
+  if( m0 && !ri ) {
+    blocks( m0-1 );
+    for( uint k=0; k<nbk; k++ ) pred[ci[k]] = bp[k][0];
+  }
+  qword a = 0;
+  uint n = 0;
+  byte* p = o.data() + o.size();
+  byte* pe = o.data() + o.cap;
+  // l bits of v (l to 31)
+  auto put = [&]( uint v, uint l ) {
+    a = (a<<l) | v, n += l;
+    while( n>=8 ) n -= 8, *p++ = byte( a >> n );
+  };
+  // symbol s of class d (0 DC, 1 AC), table t, and l bits of v after it
+  auto sym = [&]( uint d, uint t, uint s, uint v, uint l ) -> uint {
+    if( fq ) fq[ (d*4 + t)*256 + s ]++;
+    if( cnt ) return 1;
+    const uint sl = e_len[d][t][s];
+    if( sl==0 ) return 0;
+    put( (uint(e_code[d][t][s]) << l) | (v & ((1u<<l)-1)), sl+l );
+    return 1;
+  };
+  for( uint m=m0; m<m1; m++ ) {
+    if( ri && m>m0 && m%ri==0 ) {
+      if( !cnt ) ends.push_back( qword(p - o.data()) << 16 | (a & ((1u<<n)-1)) << 8 | n );
+      a = 0, n = 0, pred[0] = pred[1] = pred[2] = pred[3] = 0;
+    }
+    if( !cnt && size_t(pe-p) < 272*nbk ) {   // (a block's bits, at most 2,100)
+      const size_t u = size_t(p - o.data());
+      o.n = u, o.room( u + 272*nbk + (u>>1) );
+      p = o.data() + u, pe = o.data() + o.cap;
+    }
+    blocks( m );
+    for( uint k=0; k<nbk; k++ ) {
+      const short* b = bp[k];
+      const int v0 = b[0], d = v0 - pred[ci[k]];
+      pred[ci[k]] = v0;
+      uint e = w_bitlen( uint(d<0 ? -d : d) );
+      if( e>15 || !sym( 0, dt[k], e, d<0 ? uint(d-1) : uint(d), e ) ) return 0;
+      const uint t = at[k];
+      qword nz, on;
+      w_masks( b, 1, 63, 0, nz, on );
+      uint prev = 0, r;
+      for( ; nz; nz &= nz-1 ) {
+        const uint z = uint(__builtin_ctzll(nz));
+        r = z-prev-1, prev = z;
+        const int v = b[ jpeg_natural_order[z] ];
+        for( ; r>15; r -= 16 ) if( !sym( 1, t, 0xF0, 0, 0 ) ) return 0;
+        e = w_bitlen( uint(v<0 ? -v : v) );
+        if( e>15 || !sym( 1, t, (r<<4)+e, v<0 ? uint(v-1) : uint(v), e ) ) return 0;
+      }
+      r = 63-prev;
+      if( r>0 ) {
+        if( w_zm ) { uint u = w_zm==1 ? r>>4 : (r-1)>>4; r -= 16*u; for( ; u; u-- ) if( !sym( 1, t, 0xF0, 0, 0 ) ) return 0; }
+        if( r>0 && !sym( 1, t, 0, 0, 0 ) ) return 0;
+      }
+    }
+  }
+  if( !cnt ) o.n = size_t(p - o.data());
+  *acc = a & ((qword(1)<<n)-1), *nb = n;
+  return 1;
+}
+
 template<class H> void w_end_of_band( H& h, uint free, uint libjpeg ) {
   uint forced = (w_eobrun==0x7FFF);
   uint flush = h.eob_end( (forced || !free) ? int(forced) : -1, libjpeg );
@@ -597,7 +691,13 @@ template<class H> uint enc_scan( H& h ) {
   cz = co = xz = xo = 0; xm = ~0u;
   uint mend = mcus;
   if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
-  for( m=0; m<mend; m++ ) {
+  m = 0;
+  // (the decompressor's: a sequential scan's MCUs by ranges, in threads)
+  if( !progressive_mode && !w_ngp && !w_cut && h.seq_all( mend ) ) {
+    if( w_err ) return 0;
+    m = mend;
+  }
+  for( ; m<mend; m++ ) {
     if( ri && m && (m%ri==0) ) {
       w_emit_eobrun( h );
       n = w_pad_len();

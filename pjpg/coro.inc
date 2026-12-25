@@ -2548,6 +2548,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     ts.Init(), ts_lo = 0, tx_at = 0;
     src.Init(), ib.Init(), blob.Init();
     optt.Init(), optf.Init(), fq.Init(), elog.Init(), dha.Init(), wsc.Init();
+    for (Buf<u8>& w : wsb) w.Init();
+    for (Buf<u64>& w : wse) w.Init();
+    wso.Init(), wsq.Init();
     wv_ev.Init(), wv_sc.Init(), wv_ok = wv_bad = false, wv_sp = nullptr, wv_sn = 0, wv_jp = nullptr;
     holes.Init(), npieces.Init(), nest_g.Init(), nest_t.Init(), nest_t2.Init();
     gaps.Init(), scm.Init(), gmcu.Init(), gneed.Init(), gsave.Init(), gplain.Init();
@@ -2585,6 +2588,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     refs.Quit(), refb.Quit(), rblob.Quit(), rscm.Quit(), ts.Quit();
     src.Quit(), ib.Quit(), blob.Quit();
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit(), dha.Quit(), wsc.Quit();
+    for (Buf<u8>& w : wsb) w.Quit();
+    for (Buf<u64>& w : wse) w.Quit();
+    wso.Quit(), wsq.Quit();
     wv_ev.Quit(), wv_sc.Quit();
     holes.Quit(), npieces.Quit(), nest_g.Quit(), nest_t.Quit(), nest_t2.Quit();
     gaps.Quit(), scm.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
@@ -4607,6 +4613,15 @@ struct PjCoro : JModel<f_DEC, LV> {
     INLINE void at_mcu(uint m) {
       if (M == kHostVerify) cm = m;
     }
+    // restore: a sequential scan's MCUs to mend (no restart markers, gaps
+    // or cut) written, or counted, by ranges in threads (ws_run()); false
+    // where the writer writes them itself
+    bool seq_all(uint mend) {
+      if constexpr (M == kHostRestore)
+        return c->ws_run(*this, mend);
+      else
+        return false;
+    }
     // a gap's bytes (version 22): from here to the marker after it. The
     // side log goes on from where the capture's was at the gap: the
     // entries the writer took before it are those it codes, whatever they
@@ -4812,6 +4827,145 @@ struct PjCoro : JModel<f_DEC, LV> {
   void sink_put(const u8* p, size_t n) {
     if (sink->size() + n > sink_lim) err_raise("corrupt stream: a nested image, or a text's bytes, too long");
     sink->append(p, n);
+  }
+
+  // Decompressing, the scan writer's sequential scans (no gaps or cut) by
+  // ranges of MCUs, in threads where any of thr_free's is left: it is the
+  // last thing a part's decompression does, alone, after the coding
+  // threads have ended (main.jpg's 40 ms of 2.1 s). Each range its bits
+  // unstuffed (pjpg::ws_chunk()), from the DC predictions the blocks before
+  // it leave, or, with restart markers, from a restart interval's start;
+  // then, in order, they are stuffed into one buffer, with each interval's
+  // padding (h.pad()) and fill bytes (h.rst()) before its marker, decided
+  // in the writer's order, into the output (the scan's last bits left to
+  // the writer, for its padding). In a scan's first pass (its symbols
+  // counted for an optimal table) each range's counts, added. kWsMin: the
+  // blocks a range, at least; kWsMax the ranges, at most
+  static constexpr u64 kWsMin = 4096;
+  static constexpr uint kWsMax = 32;
+  Buf<u8> wsb[kWsMax];   // each range's bytes,
+  Buf<u64> wse[kWsMax];  // the ends of its restart intervals before its last (pjpg::ws_chunk()'s ends),
+  qword wsa[kWsMax];     // its last bits and
+  uint wsn[kWsMax];      // their number
+  Buf<u8> wso;           // the ranges' bytes stuffed
+  Buf<u32> wsq;          // each range's symbol counts (2 * 4 * 256)
+  struct WsJob {
+    PjCoro* c;
+    uint n, mend, ri, ni;  // the ranges, the MCUs, the restart interval and the intervals
+    u32* fq;               // (null: none counted)
+    uint cnt;
+    u8 ok[kWsMax];
+    void range(size_t i, uint& m0, uint& m1) const {
+      if (!ri)
+        m0 = (uint)((u64)mend * i / n), m1 = (uint)((u64)mend * (i + 1) / n);
+      else
+        m0 = (uint)Min((u64)ni * i / n * ri, (u64)mend), m1 = (uint)Min((u64)ni * (i + 1) / n * ri, (u64)mend);
+    }
+    static void run(void* a, size_t i) {
+      WsJob& j = *(WsJob*)a;
+      PjCoro& c = *j.c;
+      uint m0, m1;
+      j.range(i, m0, m1);
+      u32* q = j.fq ? c.wsq.data() + i * 2048 : nullptr;
+      if (q) memset(q, 0, 2048 * sizeof(u32));
+      c.wsb[i].clear(), c.wse[i].clear();
+      j.ok[i] = (u8)c.jq->ws_chunk(m0, m1, j.ri, c.wsb[i], c.wse[i], &c.wsa[i], &c.wsn[i], q, j.cnt);
+    }
+  };
+  template <class H>
+  bool ws_run(H& h, uint mend) {
+    pjpg& p = *jq;
+    const u64 nb = (u64)mend * (u64)p.blocks_in_MCU;
+    if (nb < 2 * kWsMin || __atomic_load_n(&thr_free, __ATOMIC_RELAXED) <= 0) return false;
+    WsJob j;
+    j.c = this, j.mend = mend, j.ri = p.restart_interval, j.fq = p.w_fq, j.cnt = p.w_cnt_only;
+    j.ni = j.ri ? (mend + j.ri - 1) / j.ri : 0;
+    j.n = (uint)Min(nb / kWsMin, (u64)kWsMax);
+    if (j.ri && j.n > j.ni) j.n = j.ni;
+    if (j.n < 2) return false;
+    if (j.fq) wsq.resize((size_t)j.n * 2048);
+    par_for(j.n, WsJob::run, &j);
+    for (uint i = 0; i < j.n; i++)
+      if (!j.ok[i]) {
+        p.w_err = 1;
+        return true;
+      }
+    if (j.fq)
+      for (uint i = 0; i < j.n; i++) {
+        const u32* q = wsq.data() + (size_t)i * 2048;
+        for (int s = 0; s < 2048; s++) j.fq[s] += q[s];
+      }
+    if (j.cnt) {
+      p.w_nbits = 0;  // (pass 1: its padding none)
+      return true;
+    }
+    // (at most: each byte stuffed; an interval's last bits, padding and
+    // marker 4 bytes, but for its fill bytes; a range's last bits 2)
+    size_t tot = 8 * (size_t)j.n;
+    for (uint i = 0; i < j.n; i++) tot += wsb[i].size() + 4 * wse[i].size();
+    wso.clear(), wso.room(2 * tot + 64);
+    u8* q = wso.data();
+    u64 a = 0;  // the bits not yet a byte, b of them
+    uint b = 0;
+    auto emit = [&](u8 v) {
+      *q++ = v;
+      if (v == 0xFF) *q++ = 0;
+    };
+    auto out8 = [&](u64 o) {  // 8 bytes, the first o's highest
+      const u64 x = ~o;
+      if (!((x - 0x0101010101010101ull) & ~x & 0x8080808080808080ull)) {
+        o = __builtin_bswap64(o);
+        memcpy(q, &o, 8), q += 8;
+      } else
+        for (int k = 56; k >= 0; k -= 8) emit((u8)(o >> k));
+    };
+    auto bytes = [&](const u8* s, size_t n) {
+      size_t k = 0;
+      for (; k + 8 <= n; k += 8) {
+        u64 w;
+        memcpy(&w, s + k, 8);
+        w = __builtin_bswap64(w);
+        if (!b)
+          out8(w);
+        else
+          out8(a << (64 - b) | w >> b), a = w & ((1ull << b) - 1);
+      }
+      for (; k < n; k++) emit((u8)(a << (8 - b) | (u64)s[k] >> b)), a = s[k] & ((1u << b) - 1);
+    };
+    auto bits = [&](u64 v, uint l) {  // (l to 7)
+      a = a << l | v, b += l;
+      if (b >= 8) b -= 8, emit((u8)(a >> b));
+      a &= (1ull << b) - 1;
+    };
+    uint iv = 0;  // the restart intervals ended
+    // an interval's end (enc_scan()'s, at its restart marker)
+    auto rst = [&]() {
+      const uint n = (8 - (b & 7)) & 7;
+      bits(h.pad(n) & ((1u << n) - 1), n);
+      const u32 f = h.rst();
+      if (f) {
+        const size_t u = (size_t)(q - wso.data());
+        wso.n = u, wso.room(u + f + 2 * tot + 64), q = wso.data() + u;
+      }
+      for (u32 k = 0; k < f; k++) *q++ = 0xFF;
+      *q++ = 0xFF, *q++ = (u8)(0xD0 + (iv & 7)), iv++;
+    };
+    for (uint i = 0; i < j.n; i++) {
+      const u8* s = wsb[i].data();
+      size_t at = 0;
+      for (const u64 e : wse[i]) {
+        const size_t to = (size_t)(e >> 16);
+        bytes(s + at, to - at), at = to;
+        bits(e >> 8 & 255, e & 7);
+        rst();
+      }
+      bytes(s + at, wsb[i].size() - at);
+      bits(wsa[i], wsn[i]);
+      if (j.ri && i + 1 < j.n) rst();
+    }
+    outn(wso.data(), (size_t)(q - wso.data()));
+    p.w_acc = a, p.w_nbits = b;
+    return true;
   }
 
   // (version 97) after a scan's symbols are counted (fq): each slot's added
