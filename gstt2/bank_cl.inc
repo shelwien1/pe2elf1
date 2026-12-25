@@ -44,13 +44,16 @@ SHARED_CODE
 #define MAPK (MAPN+RUNN)                // a context's map and run entries
 #define MAPS (MAPN+2*RUNN)              // and their st's: a run entry's by the bit it expects
 #define KP2 (KP/2)                      // the first layer's inputs, in pairs
+#ifndef LG
+#define LG 1                            // lanes a work-group (of bk_code: W work-items each)
+#endif
 #define LOC barrier(CLK_LOCAL_MEM_FENCE)
 #define ALL barrier(CLK_LOCAL_MEM_FENCE|CLK_GLOBAL_MEM_FENCE)
 #define OFF(o) ((int)(((uint)lid+W-(o)%W)%W))   // (lid is never negative: unsigned, so % by a power of two is an and)
 #define S SETS                          // the first layer's weight sets
 #define TASKS(q, n, o) for( int q = OFF(o); q<(n); q += W )
 // a short loop, unrolled for a GPU's widths: what it indexes then stays in registers
-#if W<32
+#if W*LG<32
 #define EACH(q, n) for( int q = 0; q<(n); q++ )
 #define EACH2(q, n) for( int q = 0; q<(n); q++ )
 #else
@@ -247,7 +250,12 @@ inline int vdot(__global const int4* NV, __global const i64* NC, int mv, __local
 #endif
 
 #if PART==1
-__kernel __attribute__((reqd_work_group_size(W, 1, 1)))
+// LG>1: a warp's lanes, W work-items each.  The narrow stages (a byte's
+// fields, the matches, the bits, the 15 nodes' second layer) take one
+// work-item of a lane or 16: at W = 32 the warp runs them for one lane, here
+// for LG at once.  A lane that has ended while another of its group has not
+// runs on with it, but writes nothing that counts (act)
+__kernel __attribute__((reqd_work_group_size(W*LG, 1, 1)))
 void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar* D8, __global const uint* CODE, __global uchar* OUT, __global short* DUMP,
              __global const int4* TAB, __global uint* MRK, __global const short* MST, __global uint* MACC,
              __global const int4* WS, __global const int4* W2, __global int* GR, __global int* G2, __global uint* CNT, __global const ushort* APM,
@@ -257,26 +265,63 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
              __global const i64* NX, __global const int4* NH, __global const int4* NO, __global const int4* NV, __global const i64* NC,
              __global uint* RS, __global ushort* RT, __global uint* RY, __global uchar* RJ, __global uint* RM, __global ulong* PRF,
              uint t0, uint eb, uint ep) {
-  __local Inputs lx;                    // by node, the first layer's inputs
-  __local State lh, lrh;
-  __local Code ly;
+  // the lane's local memory (LG>1: each lane its own; the names below are its)
+  __local Inputs lx_[LG];               // by node, the first layer's inputs
+  __local State lh_[LG], lrh_[LG];
+  __local Code ly_[LG];
 #ifdef W8
-  __local CodeB lyb;
+  __local CodeB lyb_[LG];
 #endif
-  __local Conf lcf;
-  __local int lps[BLKS*16], lpr[16], lsb[16], lzn[16], lzs[2*H], lsum[2*H], lg[1];
-  __local short lo2[16*8], lz[H];
-  __local ushort lpo[16*8], lrw[16*8];
-  __local uchar laj[16];                // by node, the entry of the final maps' rows to learn
-  __local uint lmi[16*MAXK];            // by node and context: the map entry (bit 31: used)<<16, the run entry*2 + its bit (0: none)
-  __local uint lF[F_N], lnib[1], li[16], lzz[1];
-  __local Match lm;
-  __local Head st;                      // the lane's state, but for what is below
+  __local Conf lcf_[LG];
+  __local int lps_[LG][BLKS*16], lpr_[LG][16], lsb_[LG][16], lzn_[LG][16], lzs_[LG][2*H], lsum_[LG][2*H], lg_[LG][1];
+  __local short lo2_[LG][16*8], lz_[LG][H];
+  __local ushort lpo_[LG][16*8], lrw_[LG][16*8];
+  __local uchar laj_[LG][16];           // by node, the entry of the final maps' rows to learn
+  __local uint lmi_[LG][16*MAXK];       // by node and context: the map entry (bit 31: used)<<16, the run entry*2 + its bit (0: none)
+  __local uint lF_[LG][F_N], lnib_[LG][1], li_[LG][16], lzz_[LG][1];
+  __local Match lm_[LG];
+  __local Head st_[LG];                 // the lane's state, but for what is below
+#ifdef PROF
+  __local uint lpf_[LG][8], lpt_[LG][2];  // the phases' cycles, and the bytes; the lane's start
+#endif
+  const int sub = LG>1 ? (int)(get_local_id(0)/W) : 0;    // the lane, of the group's
+#define lx lx_[sub]
+#define lh lh_[sub]
+#define lrh lrh_[sub]
+#define ly ly_[sub]
+#define lyb lyb_[sub]
+#define lcf lcf_[sub]
+#define lps lps_[sub]
+#define lpr lpr_[sub]
+#define lsb lsb_[sub]
+#define lzn lzn_[sub]
+#define lzs lzs_[sub]
+#define lsum lsum_[sub]
+#define lg lg_[sub]
+#define lo2 lo2_[sub]
+#define lz lz_[sub]
+#define lpo lpo_[sub]
+#define lrw lrw_[sub]
+#define laj laj_[sub]
+#define lmi lmi_[sub]
+#define lF lF_[sub]
+#define lnib lnib_[sub]
+#define li li_[sub]
+#define lzz lzz_[sub]
+#define lm lm_[sub]
+#define st st_[sub]
+#define lpf lpf_[sub]
+#define lpt lpt_[sub]
   __global const uint* D32 = (__global const uint*)D8;
-  const int lid0 = get_local_id(0), lid = lid0;
-  const uint b = get_group_id(0);
+  const int lid0 = LG>1 ? (int)(get_local_id(0)&(W-1)) : (int)get_local_id(0), lid = lid0;
+  const uint b = get_group_id(0)*LG+sub;
   const int K = P.K;
-  const uint i0 = b*P.cs, len = min(P.cs, P.n-i0);
+#if LG>1
+  // the lane's bytes (none: a lane past the last), and the group's first lane's: the most
+  const uint i0 = b*P.cs, len = i0<P.n ? min(P.cs, P.n-i0) : 0, g0 = (b-sub)*P.cs, glen = min(P.cs, P.n-g0);
+#else
+  const uint i0 = b*P.cs, len = min(P.cs, P.n-i0), glen = len;
+#endif
   __global uint* const CN = CNT+(ep&1)*P.rows;
   __global Head* const LH = &LS[b].a;
   uint y = LH->last, c1 = LH->b1&255, c2 = (LH->b1>>8)&255, c3 = (LH->b1>>16)&255;
@@ -309,7 +354,6 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   EACH(p, PC) hh[p] = ru[p] = 0;
   if( lid==0 ) lzz[0] = 0;
 #ifdef PROF
-  __local uint lpf[8], lpt[2];          // the phases' cycles, and the bytes; the lane's start
   uint pc = 0;
   if( lid==0 ) { EACH(k, 8) lpf[k] = 0; uint x; NOW(x); lpt[0] = x; CLOCK(pc); lpt[1] = pc; }
 #endif
@@ -319,7 +363,8 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
     int ck[PC], cq[PC];
     EACH(p, PC) { const int q = lid+p*W, k = q>>2; ck[p] = k<K ? k : -1; cq[p] = q&3; }
     const uint t = t0+u, i = i0+t, rec = b*(uint)P.B+u;
-    if( t>=len ) { if( lid==0 ) RY[rec] = 0; continue; }
+    const bool act = LG==1 || t<len;
+    if( t>=glen ) { if( lid==0 && b<P.nl ) RY[rec] = 0; continue; }
 #ifdef PROF
     if( lid==0 ) lpf[7]++;
 #endif
@@ -327,7 +372,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
     const uint ch = y, sy3 = P.net && t ? SYM[ch]*3 : 0;
     if( t ) { c3 = c2; c2 = c1; c1 = ch; }
     if( lid==0 ) {
-      if( t ) {
+      if( t && act ) {
         const uint lc = ch>='A' && ch<='Z' ? ch+32 : ch, o1 = st.b1&255, o2 = st.b1&0xFFFF, fi = st.fi;
         const uint n1 = ((fi<<8)|ch)&0xFFFF, n2 = ((fi>>8)&0xFF00)|ch, o = (o1<<8)|ch;
         uint a = u ? li[ch&15] : I1[b*256+ch]|(P.i2 ? (uint)I2[(size_t)b*65536+o]<<16 : 0);
@@ -346,7 +391,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       lF[F_B1] = st.b1; lF[F_B5] = st.b5; lF[F_W0] = st.w0; lF[F_W1] = st.w1; lF[F_W2] = st.w2; lF[F_I] = st.fi; lF[F_LANE] = b+1;
       lF[F_CL] = t ? min(t-st.ls, 255u)|(st.wl<<8) : 0;
       uint r = 0, rp = 0;
-      if( P.R ) {
+      if( P.R && act ) {
         const uint R = P.R;
         r = (t>=R ? D8[i-R] : 0)|((uint)(t>=R-1 ? D8[i-R+1] : 0)<<8)|((uint)(t>=R+1 ? D8[i-R-1] : 0)<<16)|((uint)(t>=2*R ? D8[i-2*R] : 0)<<24);
         rp = (t>=3*R ? D8[i-3*R] : 0)|((i%R)<<8);
@@ -354,7 +399,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       lF[F_R] = r; lF[F_RP] = rp;
     }
     // ---- the matches ----
-    if( lid==32%W ) {
+    if( lid==32%W && act ) {
       uint b1 = lm.b1, b5 = lm.b5, b9 = lm.b9, b13 = lm.b13;
       if( t ) { b13 = (b13<<8)|(b9>>24); b9 = (b9<<8)|(b5>>24); b5 = (b5<<8)|(b1>>24); b1 = (b1<<8)|ch; }
       lm.b1 = b1; lm.b5 = b5; lm.b9 = b9; lm.b13 = b13;
@@ -393,7 +438,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
     LOC;
     TICK(0);
     const uint rc = lF[F_R]&255;
-    if( P.mode!=2 ) y = D8[i];
+    if( P.mode!=2 && act ) y = D8[i];
     uint c0 = 1;
     ulong win = 0;
     for( uint hf = 0; hf<2; hf++ ) {
@@ -466,7 +511,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         if( hf==0 ) ru[p] = hit ? (g0 ? ha[p].x : hb[p].x)&0xFFFF : 0;
         // the record of the slot, found or to be replaced, and its marks
         mk[p] = 0;
-        if( ck[p]>=0 && cq[p]==0 ) {
+        if( ck[p]>=0 && cq[p]==0 && act ) {
           const uint sl = CX[ck[p]].off+(ix[p]^(g0 ? 0 : g1 ? 1 : used(hb[p].x, hb[p].y)<used(ha[p].x, ha[p].y))), h = markof(sl);
           const uint z = RECOF(u, ck[p], hf, b);
           RS[z] = sl|(hit<<31); RT[z] = (ushort)tag;
@@ -586,8 +631,8 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       TICK(4);
       // ---- the half's four bits ----
       if( lid==0 ) {
-        uint nd = 1;
-        for( uint dd = 0; dd<4; dd++ ) {
+        uint nd = act ? 1 : 16;
+        if( act ) for( uint dd = 0; dd<4; dd++ ) {
           const uint cn = treenode(c0, nd, dd), bt = hf*4+dd;
           uint bit = (y>>(7-bt))&1;
           if( TID[cn]<0 ) { if( P.mode==2 ) bit = FORCE[cn]>0; }
@@ -619,8 +664,8 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         lnib[0] = nd;
         if( hf ) {                                         // the byte is known
           const uint yy = ((c0&15)<<4)|(nd&15);
-          if( P.mode==2 ) D8[i] = (uchar)yy;
-          RY[rec] = yy|256|(c1<<24)|(c2<<16);
+          if( P.mode==2 && act ) D8[i] = (uchar)yy;
+          if( b<P.nl ) RY[rec] = act ? yy|256|(c1<<24)|(c2<<16) : 0;
         }
       }
       if( hf ) ALL; else LOC;
@@ -628,7 +673,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       const uint nib = lnib[0];                            // 16..31
       if( hf ) y = ((c0&15)<<4)|(nib&15);
       // ---- what the half adds to the shared counts and gradients ----
-      EACH(p, PC) if( ck[p]>=0 ) {                         // bit cq of context ck
+      if( act ) EACH(p, PC) if( ck[p]>=0 ) {               // bit cq of context ck
         const uint dd = cq[p], nd = nib>>(4-dd), bit = (nib>>(3-dd))&1, e = lmi[nd*MAXK+ck[p]];
         if( e>>31 ) atomic_add(MACC+ck[p]*MAPK+((e>>16)&0xFFF), 1+(bit<<16));
         if( e&0xFFFF ) atomic_add(MACC+ck[p]*MAPK+MAPN+((e&0xFFFF)>>1), 1+((uint)(bit==(e&1))<<16));
@@ -636,7 +681,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       }
       EACH(p, PG) {                                        // the first layer: a pair of inputs, a set, a bit
         const uint q = lid+p*W, z = q/KP2, j = q-z*KP2, dd = z&3, s = z>>2;
-        if( s>=S ) continue;
+        if( s>=S || !act ) continue;
         const uint nd = nib>>(4-dd), bit = (nib>>(3-dd))&1;
         const int er = (int)(bit<<16)-lpo[nd*8+s], x = lx.i[nd*KP2+j];
         const uint w = lrw[nd*8+s]*KP2+j;
@@ -645,13 +690,13 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       }
       TASKS(q, 4*8, 96) {                                  // the second, and the rows' uses
         const uint dd = q&3, s = q>>2;
-        if( s>S ) continue;
+        if( s>S || !act ) continue;
         const uint nd = nib>>(4-dd), bit = (nib>>(3-dd))&1, cn = treenode(c0, nd, dd);
         atomic_inc(CN+(s==S ? P.so[S]+cn : lrw[nd*8+s]));
         atomic_add(G2+cn*8+s, bk_grad(lo2[nd*8+s], (int)(bit<<16)-lpo[nd*8+S]));
       }
-      TASKS(dd, 4, 80) RJ[rec*8+hf*4+dd] = laj[nib>>(4-dd)];
-      TASKS(q, 4*MAXM, 96) {                               // the matches (the next byte's changes to them are in the other half of now)
+      if( act ) TASKS(dd, 4, 80) RJ[rec*8+hf*4+dd] = laj[nib>>(4-dd)];
+      if( act ) TASKS(q, 4*MAXM, 96) {                     // the matches (the next byte's changes to them are in the other half of now)
         const uint dd = q&3, m = q>>2, nd = nib>>(4-dd), bt = hf*4+dd, bit = (nib>>(3-dd))&1, w = lm.now[u&1][m], sy = w&255;
         if( w && ((sy|256)>>(8-bt))==treenode(c0, nd, dd) ) atomic_add(MACC+K*MAPK+m*MATN+((w>>8)&63)*8+bt, 1+((uint)(bit==((sy>>(7-bt))&1))<<16));
       }
@@ -683,7 +728,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
     }
   }
 #ifdef PROF
-  if( lid==0 ) EACH(k, 8) PRF[b*8+k] += lpf[k];
+  if( lid==0 && b<P.nl ) EACH(k, 8) PRF[b*8+k] += lpf[k];
 #endif
   LOC;
   if( lid==0 ) {
@@ -699,12 +744,39 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   TASKS(q, E, 0) LS[b].y[q] = ly.s[q];
   TASKS(q, 2*H, 0) LS[b].zs[q] = lzs[q];
 #ifdef PROF
-  if( lid==0 && eb==(uint)P.B ) {                          // of the last full epoch
+  if( lid==0 && eb==(uint)P.B && b<P.nl ) {               // of the last full epoch
     uint c, x, m; CLOCK(c); NOW(x); SMID(m);
     __global ulong* q = PRF+P.nl*8+b*4;
     q[0] = lpt[0]; q[1] = x; q[2] = c-lpt[1]; q[3] = m+1;
   }
 #endif
+#undef lx
+#undef lh
+#undef lrh
+#undef ly
+#undef lyb
+#undef lcf
+#undef lps
+#undef lpr
+#undef lsb
+#undef lzn
+#undef lzs
+#undef lsum
+#undef lg
+#undef lo2
+#undef lz
+#undef lpo
+#undef lrw
+#undef laj
+#undef lmi
+#undef lF
+#undef lnib
+#undef li
+#undef lzz
+#undef lm
+#undef st
+#undef lpf
+#undef lpt
 }
 
 #else
@@ -1037,8 +1109,8 @@ struct BankCl {
   // updates, the same for all), the mixer's inputs and weight sets, the
   // network's sizes; with the profile's clock; NVIDIA's register cap
   struct Shape {
-    int w, kp, s, h, e, prof, cap, w8;
-    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8; }
+    int w, kp, s, h, e, prof, cap, w8, lg = 1;   // lg: lanes a work-group of bk_code (w work-items each)
+    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg; }
     bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8; }
   };
   struct Prog { Shape z; cl_kernel k[4]; bool prof; int regs; };       // bk_code, or bk_upd, bk_apl, bk_zero, bk_init; bk_code's registers
@@ -1052,7 +1124,7 @@ struct BankCl {
   // an RTX 3090 a full epoch at W = 64 took 220 us at 812 lanes, all at once,
   // and 357 at 1018.  So fewer registers can be worth some spills.
   enum { RACE_EP = 8 };                          // epochs of a heat
-  struct Way { int w, cap; bool operator==(const Way& o) const { return w==o.w && cap==o.cap; } };
+  struct Way { int w, cap, lg; bool operator==(const Way& o) const { return w==o.w && cap==o.cap && lg==o.lg; } };
   struct Fit { Shape z; int lanes; };
   std::vector<Fit> fits;
   qword seen = 0;                                // bytes the device has coded: the first few MB do not pay for the kernels' builds
@@ -1063,16 +1135,22 @@ struct BankCl {
   ~BankCl() { for( auto& p : progs ) for( cl_kernel k : p.k ) if( k ) p_clReleaseKernel(k); for( auto& x : b ) if( x.m ) p_clReleaseMemObject(x.m); }
 
   // the work-items of a lane, before a race; 0: the host codes faster than
-  // this device
-  static int Width(const OclDev& D) {
-    if( const char* e = getenv("GSTT2_CL_W") ) return std::max(0, atoi(e));
+  // this device.  *lg: the lanes of a work-group (GSTT2_CL_W=16x2: two lanes
+  // of 16)
+  static int Width(const OclDev& D, int* lg = 0) {
+    if( lg ) *lg = 1;
+    if( const char* e = getenv("GSTT2_CL_W") ) {
+      if( lg && strchr(e, 'x') ) *lg = std::max(1, atoi(strchr(e, 'x')+1));
+      return std::max(0, atoi(e));
+    }
     return (D.type&CL_DEVICE_TYPE_GPU) ? 128 : 0;
   }
+  static std::string WName(int w, int lg) { return std::to_string(w)+(lg>1 ? "x"+std::to_string(lg) : std::string()); }
   // the kernels' names in -v's table; the epochs of the first 128 bytes, of
   // fewer bytes, apart
-  static std::string CodeName(int w, int regs, bool full) {
+  static std::string CodeName(int w, int lg, int regs, bool full) {
     if( !full ) return "bk_code, ramp";
-    return "bk_code W="+std::to_string(w)+(regs ? (regs<0 ? "/<=" : "/")+std::to_string(abs(regs)) : std::string());
+    return "bk_code W="+WName(w, lg)+(regs ? (regs<0 ? "/<=" : "/")+std::to_string(abs(regs)) : std::string());
   }
   // the mixer's inputs a kernel is built for, and the most contexts of it
   static int Stride(int K) { const int n = MixInputs(K); return n<=32 ? 32 : n<=48 ? 48 : 80; }
@@ -1091,7 +1169,10 @@ struct BankCl {
     src.replace(src.find("SHARED_CODE"), 11, kBankShared);
     const int w = z.w ? z.w : int(AW), mk = MaxK(z.kp), blks = z.s*(z.kp/16);
     auto def = [&](const char* n, int v) { o += std::string(" -D")+n+"="+std::to_string(v); };
-    def("PART", z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1); def("KP", z.kp); def("SETS", z.s); def("H", z.h); def("E", z.e); def("AW", AW); def("MKB", MKB);
+    def("PART", z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1);
+    // two lanes a warp: 8 warps an SM hold 16 lanes, with registers to spare
+    // for what a work-item would otherwise compute again each half byte
+    if( z.w && z.lg>1 ) { def("LG", z.lg); o += " -DHOLD"; } def("KP", z.kp); def("SETS", z.s); def("H", z.h); def("E", z.e); def("AW", AW); def("MKB", MKB);
     def("PC", (4*mk+w-1)/w); def("PD", (blks*16+w-1)/w); def("BLKS", blks); def("MAXK", mk);
     def("PG", (4*z.s*(z.kp/2)+w-1)/w);
     def("MAXM", BK_MAXM); def("ML0", int(BK_ML[0])); def("ML1", int(BK_ML[1])); def("MHB", BK_MHB);
@@ -1108,8 +1189,9 @@ struct BankCl {
   // lanes at once lost to W = 32 on the 3090: the spills cost more).  The
   // driver may ignore the option: the cap is put in the PTX (Program).
   // GSTT2_CL_REGS: another cap, 0: none.
-  static int RegCap(int w, int per) {
+  static int RegCap(int w, int per, int lg = 1) {
     if( const char* e = getenv("GSTT2_CL_REGS") ) return std::max(0, atoi(e));
+    if( lg>1 ) return 0;
     if( w>=64 ) return 128;
     const int wp = ((per ? per : 13)*(w/32)+3)/4;        // warps a part (not known: as many as fit at 128)
     return wp<=2 ? 0 : wp<=3 ? 168 : 128;
@@ -1117,14 +1199,15 @@ struct BankCl {
   // the lanes an SM has to hold if all are to run at once; 0: not known, or
   // not a device with NVIDIA's options
   static int PerSM(const OclDev& D, int nl) { return D.nvopt && D.cu ? (nl+int(D.cu)-1)/int(D.cu) : 0; }
-  // the widths and register caps worth a race, the likely best first
+  // the widths and register caps worth a race, the likely best first.  Two
+  // lanes of 16 a warp: from 9 lanes an SM, where W = 32 runs out of registers
   static std::vector<Way> Ways(int per) {
     std::vector<Way> v;
-    auto add = [&](int w, int cap) { const Way x = {w, getenv("GSTT2_CL_REGS") ? RegCap(w, per) : cap}; if( std::find(v.begin(), v.end(), x)==v.end() ) v.push_back(x); };
+    auto add = [&](int w, int cap, int lg = 1) { const Way x = {w, getenv("GSTT2_CL_REGS") ? RegCap(w, per, lg) : cap, lg}; if( std::find(v.begin(), v.end(), x)==v.end() ) v.push_back(x); };
     if( !per ) { add(128, 128); add(64, 128); add(32, RegCap(32, 0)); }
     else if( per<=4 ) { add(128, 128); add(64, 128); }
     else if( per<=8 ) { add(64, 128); add(32, RegCap(32, per)); }
-    else { add(32, RegCap(32, per)); if( per<=12 ) add(32, 128); add(64, 128); }
+    else { add(32, RegCap(32, per)); add(16, 0, 2); if( per<=12 ) add(32, 128); add(64, 128); }
     return v;
   }
   static bool ProfOn() { const char* e = getenv("GSTT2_CL_PROF"); return e && atoi(e)>0; }
@@ -1151,7 +1234,7 @@ struct BankCl {
     static const char* const as[4] = {" -DASM=asm -DWIDE", " -DASM=__asm__ -DWIDE", " -DASM=asm", " -DASM=__asm__"};
     static int a0 = 0;                           // the first of them that builds
     // its name in GSTT2_CL_CACHE
-    std::string tag = z.w ? "bk_code-W"+std::to_string(z.w)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
+    std::string tag = z.w ? "bk_code-W"+WName(z.w, z.lg)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
     if( z.w8 ) tag += "-bytes";
     if( z.prof ) tag += "-prof";
     if( z.cap && D.nvopt ) tag += "-cap"+std::to_string(z.cap);
@@ -1200,8 +1283,8 @@ struct BankCl {
     cl_program pr = Program(D, z, &p.prof, &how, &p.regs);
     if( z.prof && !p.prof && ProfOn() ) say("gstt2: opencl: GSTT2_CL_PROF: this device has no clock to read (NVIDIA only)\n");
     if( z.w ) {
-      if( D.prof && pr ) say("opencl: the bank's kernel for W=%d, KP=%d, %d sets, network %d/%d%s:%s\n", z.w, z.kp, z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str());
-      p.k[0] = D.Kernel(pr, "bk_code", size_t(z.w));
+      if( D.prof && pr ) say("opencl: the bank's kernel for W=%s, KP=%d, %d sets, network %d/%d%s:%s\n", WName(z.w, z.lg).c_str(), z.kp, z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str());
+      p.k[0] = D.Kernel(pr, "bk_code", size_t(z.w*z.lg));
     } else {
       p.k[0] = D.Kernel(pr, "bk_upd", AW); p.k[1] = D.Kernel(pr, "bk_apl", AW); p.k[2] = D.Kernel(pr, "bk_zero", 0); p.k[3] = D.Kernel(pr, "bk_init", 0);
     }
@@ -1226,7 +1309,7 @@ struct BankCl {
   // their lengths (decoding).  out, dump, cost: results, as the mode has them.
   // False: nothing done, the host has to.
   // a failure's report: where the run was
-  struct At { int mode, nl, kp, w, cap; uint ep, t, steps; } at;
+  struct At { int mode, nl, kp, w, lg, cap; uint ep, t, steps; } at;
   bool Run(int mode, const BankCfg& c, byte* d, uint n, const Tree& tr, const NetInt* net, uint steps,
            const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, short* dump, double* cost) {
     const bool was = D.ok;
@@ -1234,16 +1317,18 @@ struct BankCl {
     at.mode = mode; at.nl = int(NChunks(n, c.csize));
     const bool r = Go(mode, c, d, n, tr, net, steps, code, len, out, dump, cost);
     if( was && !D.ok )
-      say("gstt2: opencl: the bank failed %s, %d lanes, KP=%d, W=%d%s, at epoch %u (step %u of %u)\n",
-          mode==0 ? "costing" : mode==1 ? "encoding" : "decoding", at.nl, at.kp, at.w,
+      say("gstt2: opencl: the bank failed %s, %d lanes, KP=%d, W=%s%s, at epoch %u (step %u of %u)\n",
+          mode==0 ? "costing" : mode==1 ? "encoding" : "decoding", at.nl, at.kp, WName(at.w, at.lg).c_str(),
           at.cap ? (" (up to "+std::to_string(at.cap)+" registers)").c_str() : "", at.ep, at.t, at.steps);
     return r;
   }
   bool Go(int mode, const BankCfg& c, byte* d, uint n, const Tree& tr, const NetInt* net, uint steps,
           const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, short* dump, double* cost) {
-    int w = Width(D);
+    int lg0 = 1, w = Width(D, &lg0);
     const int K = int(c.ctx.size()), nl = int(NChunks(n, c.csize)), S = c.R ? 5 : 4;
-    if( !D.ok || !w || nl<(getenv("GSTT2_CL_W") ? 1 : 32) || size_t(w)>D.maxwg || D.maxwg<AW ) return false;
+    if( !D.ok || !w || nl<(getenv("GSTT2_CL_W") ? 1 : 32) || size_t(w*lg0)>D.maxwg || D.maxwg<AW ) return false;
+    // the lanes' buffers have room for a second lane of a pair (LG = 2: past the last, nothing that counts)
+    const int nlp = (nl+1)&~1;
     const qword tbytes = TableBytes(c, nl);
     // the largest buffers: the tables, the records, the indirect contexts
     const size_t nr = size_t(nl)*c.B;
@@ -1260,14 +1345,14 @@ struct BankCl {
     if( w8 ) for( int k : {int(NT_ZH), NT_ZH+1, NT_ZH+2, int(NT_O), int(NT_V)} ) for( int x : net->q[k] ) if( x<-128 || x>127 ) w8 = 0;
     if( getenv("GSTT2_CL_W8") ) w8 = w8 && atoi(getenv("GSTT2_CL_W8"))>0;
     const bool forced = getenv("GSTT2_CL_W")!=0;
-    const std::vector<Way> ways = forced ? std::vector<Way>(1, Way{w, RegCap(w, per)}) : Ways(per);
+    const std::vector<Way> ways = forced ? std::vector<Way>(1, Way{w, RegCap(w, per, lg0), lg0}) : Ways(per);
     w = ways[0].w;
-    Shape sz = {w, KP, S, H, E, ProfOn(), ways[0].cap, w8};
+    Shape sz = {w, KP, S, H, E, ProfOn(), ways[0].cap, w8, ways[0].lg};
     at.kp = KP; at.steps = steps;
     // a race if a third of the full epochs hold it
     bool race = ways.size()>1 && steps>16u*c.B && (steps-16*c.B)/uint(c.B)>=3u*2*uint(ways.size())*RACE_EP;
     if( !forced ) for( auto& f : fits ) if( f.z.Like(sz) && (per ? PerSM(D, f.lanes)==per : abs(nl-f.lanes)*4<=f.lanes) ) {
-      sz.w = w = f.z.w; sz.cap = f.z.cap; race = false;
+      sz.w = w = f.z.w; sz.cap = f.z.cap; sz.lg = f.z.lg; race = false;
       break;
     }
     seen += qword(steps)*nl;
@@ -1276,12 +1361,12 @@ struct BankCl {
     const Prog* pu = Get({0, KP, S, H, E, 0, 0, 0});
     std::vector<const Prog*> pc;
     if( race ) for( const Way& y : ways ) {
-      sz.w = y.w; sz.cap = y.cap;
+      sz.w = y.w; sz.cap = y.cap; sz.lg = y.lg;
       const Prog* p = Get(sz);
       if( !p ) return false;
       // a cap that changes nothing: the same kernel again
       bool same = false;
-      for( const Prog* x : pc ) same |= x->z.w==p->z.w && x->regs && x->regs==p->regs;
+      for( const Prog* x : pc ) same |= x->z.w==p->z.w && x->z.lg==p->z.lg && x->regs && x->regs==p->regs;
       if( !same ) pc.push_back(p);
     } else pc.push_back(Get(sz));
     if( !pc[0] ) return false;
@@ -1358,7 +1443,8 @@ struct BankCl {
     } else for( int x : {NX, NC, NH, NO, NV} ) Need(x, 64);
     // the lanes
     const size_t hs = sizeof(Lane)+size_t(H)*2*sizeof(int), lb = hs+size_t(E)*sizeof(short)+H;
-    std::vector<byte> ls(lb*nl, 0);
+    std::vector<byte> ls(lb*nlp, 0);
+    if( nlp>nl ) ((Lane*)&ls[lb*nl])->rg = ~0u;
     qword co = 0;
     for( int k = 0; k<nl; k++ ) {
       Lane& l = *(Lane*)&ls[lb*k];
@@ -1387,16 +1473,16 @@ struct BankCl {
     Need(MAP, maps*4); Need(MST, (maps+size_t(K)*BK_RUNN)*2); Need(MACC, maps*4);
     Need(WT, wts*4); Need(WS, wts*2); Need(GR, wts*4); Need(W2, 256*8*4); Need(G2, 256*8*4); Need(CNT, size_t(P.rows)*8);
     Need(APM, apms*2); Need(AACC, apms*4);
-    Need(MHT, size_t(4*BK_MAXM)<<BK_MHB); Need(I1, size_t(nl)*512); Need(I2, P.i2 ? size_t(nl)*131072 : 64);
+    Need(MHT, size_t(4*BK_MAXM)<<BK_MHB); Need(I1, size_t(nlp)*512); Need(I2, P.i2 ? size_t(nlp)*131072 : 64);
     // the epoch's records, and the marks of its slots
-    Need(RS, nr*K*8); Need(RT, nr*K*4); Need(RY, nr*4); Need(RJ, nr*8); Need(RM, nr*BK_MAXM*4); Need(PRF, prof ? size_t(nl)*96 : 64); Need(MRK, (size_t(1)<<MKB)/4);
+    Need(RS, nr*K*8); Need(RT, nr*K*4); Need(RY, nr*4); Need(RJ, nr*8); Need(RM, nr*BK_MAXM*4); Need(PRF, prof ? size_t(nlp)*96 : 64); Need(MRK, (size_t(1)<<MKB)/4);
     if( !D.ok ) return false;
     D.Finish();
     const double t0 = wall();
     Zero(kz, TAB, size_t(slots)*64); Zero(kz, AK, (sums+8)*8); Zero(kz, AS, sums*32); Zero(kz, MRK, (size_t(1)<<MKB)/4); Zero(kz, MACC, maps*4);
     Zero(kz, GR, wts*4); Zero(kz, G2, 256*8*4); Zero(kz, CNT, size_t(P.rows)*8); Zero(kz, AACC, apms*4);
     if( prof ) Zero(kz, PRF, (size_t(nl)*96+63)/64*64);
-    Zero(kz, MHT, size_t(4*BK_MAXM)<<BK_MHB); Zero(kz, I1, size_t(nl)*512); if( P.i2 ) Zero(kz, I2, size_t(nl)*131072);
+    Zero(kz, MHT, size_t(4*BK_MAXM)<<BK_MHB); Zero(kz, I1, size_t(nlp)*512); if( P.i2 ) Zero(kz, I2, size_t(nlp)*131072);
     const OclDev::Arg par(&P, sizeof(P));
     D.Run(ki, "bk_init", maps+wts/2+256*8+apms, 0, {par, b[MAP].m, b[MST].m, b[WT].m, b[WS].m, b[W2].m, b[APM].m, b[SQ].m, b[ST].m});
     for( const Prog* p : pc ) D.Args(p->k[0], "bk_code", 0, {par, b[LS].m, b[CX].m, b[D8].m, b[CODE].m, b[OUT].m, b[DUMP].m, b[TAB].m, b[MRK].m, b[MST].m, b[MACC].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[APM].m,
@@ -1425,13 +1511,13 @@ struct BankCl {
         if( i==2*nw ) {
           cur = int(std::min_element(lap.begin(), lap.end())-lap.begin());
           race = false;
-          sz.w = pc[cur]->z.w; sz.cap = pc[cur]->z.cap;
+          sz.w = pc[cur]->z.w; sz.cap = pc[cur]->z.cap; sz.lg = pc[cur]->z.lg;
           fits.push_back({sz, nl});
           if( D.prof ) {
             std::string o;
             char z[96];
             for( int k = 0; k<nw; k++ ) {
-              snprintf(z, sizeof(z), "%s%.0f us at W=%d", k ? ", " : "", lap[k]*1e6/RACE_EP, pc[k]->z.w); o += z;
+              snprintf(z, sizeof(z), "%s%.0f us at W=%s", k ? ", " : "", lap[k]*1e6/RACE_EP, WName(pc[k]->z.w, pc[k]->z.lg).c_str()); o += z;
               if( pc[k]->regs ) { snprintf(z, sizeof(z), " (%d registers)", pc[k]->regs); o += z; }
               else if( D.nvopt && pc[k]->z.cap ) { snprintf(z, sizeof(z), " (up to %d registers)", pc[k]->z.cap); o += z; }
             }
@@ -1444,10 +1530,11 @@ struct BankCl {
       }
       const size_t ne = size_t(nl)*eb;
       const cl_kernel kc = pc[cur]->k[0];
-      at.ep = ep; at.t = t; at.w = w; at.cap = pc[cur]->z.cap;
+      const int lg = pc[cur]->z.lg;
+      at.ep = ep; at.t = t; at.w = w; at.lg = lg; at.cap = pc[cur]->z.cap;
       D.Args(kc, "bk_code", 39, {t, eb, ep});
       const bool full = eb==uint(c.B);
-      D.Launch(kc, CodeName(w, pc[cur]->regs ? pc[cur]->regs : D.nvopt ? -pc[cur]->z.cap : 0, full).c_str(), 1, size_t(nl)*w, 1, size_t(w), 1);
+      D.Launch(kc, CodeName(w, lg, pc[cur]->regs ? pc[cur]->regs : D.nvopt ? -pc[cur]->z.cap : 0, full).c_str(), 1, size_t((nl+lg-1)/lg)*w*lg, 1, size_t(w*lg), 1);
       // the updates' parts, one launch each with GSTT2_CL_SPLIT=1 (for -v's
       // table: the same work, a few more launches)
       const qword mark = ep%16==15 ? StepBytes(n, c.csize, t+eb) : 0;
@@ -1542,13 +1629,15 @@ struct BankCl {
     // up to 14 contexts, without records: at the caps for up to 14 lanes an
     // SM; up to 22, with them; then the updates' kernels
     std::vector<Shape> zs;
-    auto add = [&](int w, int kp, int s, int cap) { const Shape z = {w, kp, s, 64, 32, 0, cap, 1}; if( std::find(zs.begin(), zs.end(), z)==zs.end() ) zs.push_back(z); };
-    if( getenv("GSTT2_CL_W") && Width(*D) ) for( int kp : {32, 48} ) add(Width(*D), kp, kp==32 ? 4 : 5, RegCap(Width(*D), 0));
+    auto add = [&](int w, int kp, int s, int cap, int lg = 1) { const Shape z = {w, kp, s, 64, 32, 0, cap, 1, lg}; if( std::find(zs.begin(), zs.end(), z)==zs.end() ) zs.push_back(z); };
+    int lg = 1;
+    if( getenv("GSTT2_CL_W") && Width(*D, &lg) ) for( int kp : {32, 48} ) add(Width(*D), kp, kp==32 ? 4 : 5, RegCap(Width(*D), 0, lg), lg);
     else if( !D->nvopt ) for( int w : {128, 64, 32} ) add(w, 48, 5, 0);
     else {
       add(128, 32, 4, RegCap(128, 1)); add(64, 32, 4, RegCap(64, 1));
       for( int per : {8, 12, 13} ) add(32, 32, 4, RegCap(32, per));
-      add(128, 48, 5, RegCap(128, 1)); add(64, 48, 5, RegCap(64, 1)); add(32, 48, 5, RegCap(32, 12));
+      add(16, 32, 4, 0, 2);
+      add(128, 48, 5, RegCap(128, 1)); add(64, 48, 5, RegCap(64, 1)); add(32, 48, 5, RegCap(32, 12)); add(16, 48, 5, 0, 2);
     }
     zs.push_back({0, 48, 5, 64, 32, 0, 0, 0});
     fprintf(f, "        bank%s: kernel source %08x\n", Width(*D) ? "" : " (the host runs it on this device)", SrcId());
@@ -1557,7 +1646,7 @@ struct BankCl {
       std::string how;
       cl_program pr = Program(*D, z, 0, &how);
       if( !pr ) { fprintf(f, "          the kernels do not build here\n"); return; }
-      if( w ) fprintf(f, "          %d work-items a lane, KP=%d, %d sets, options:%s\n", w, z.kp, z.s, how.empty() ? " none beyond the shape" : how.c_str());
+      if( w ) fprintf(f, "          %d work-items a lane%s, KP=%d, %d sets, options:%s\n", w, z.lg>1 ? (", "+std::to_string(z.lg)+" lanes a work-group").c_str() : "", z.kp, z.s, how.empty() ? " none beyond the shape" : how.c_str());
       for( const char* nm : {"bk_code", "bk_upd", "bk_apl", "bk_init", "bk_zero"} ) if( (nm==std::string("bk_code"))==(w!=0) ) {
         cl_int e = CL_SUCCESS;
         cl_kernel k = p_clCreateKernel(pr, nm, &e);

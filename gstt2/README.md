@@ -613,9 +613,29 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   keeps the fastest for segments of the same shape with as many lanes an
   SM. On NVIDIA these are W = 128 and 64 for up to 4 lanes an SM, W = 64
   at 128 and W = 32 for up to 8, and for more W = 32 at the cap that fits
-  them all (168 up to 12, 128 up to 16), W = 32 at 128 and W = 64 at 128;
-  elsewhere the three widths. The first is what runs before a race. `-v`
-  prints the times. `GSTT2_CL_W` sets a width and turns the race off.
+  them all (168 up to 12, 128 up to 16), two lanes of 16 a warp (below),
+  W = 32 at 128 and W = 64 at 128; elsewhere the three widths. The first
+  is what runs before a race. `-v` prints the times. `GSTT2_CL_W` sets a
+  width and turns the race off (`GSTT2_CL_W=16x2`: two lanes of 16).
+- **Two lanes a warp** (`W=16x2`, LG = 2 in the kernel). The PTX of
+  W = 32 from the 3090's cache shows how much of a byte runs on a lane's
+  work-item 0 alone or on 16 of its 32: the byte's fields and the matches
+  (about 870 instructions a byte), the coder's bits (about 200 a half
+  byte), the second layer and the final maps of the 15 nodes, the matches'
+  inputs and updates. A warp issues those for one lane at W = 32; with two
+  lanes of 16 work-items it issues them once for both. The wide stages
+  (the slots of 14 contexts' quarters, the products, the gradients, the
+  network) take twice the steps a lane, so for them it is the same. An SM
+  holds 16 lanes in 8 warps, so the kernel has no register cap and holds
+  its work-items' constants (`HOLD`) instead of computing them again each
+  half byte. Each lane has its own local memory; the group's barriers are
+  the same for both. A lane that ends before the other (the last lane, or
+  one past it when the lanes are odd) runs on with it and writes nothing
+  that counts: no records, marks, sums or bytes. Not timed on a GPU yet:
+  the race decides. Checked against the host on Intel's CPU runtime (odd
+  lanes, a short last lane, records, networks, KP up to 80, B = 4 and 16:
+  costs, codes and decoding the same) and with oclgrind's memory checker
+  (33 lanes, the last ending part-way).
 - **Registers.** A work-item's constants (its contexts, products and their
   addresses) are computed again each half byte instead of held through the
   epoch (`GSTT2_CL_OPT=-DHOLD` holds them; no faster on the 3090). ptxas
