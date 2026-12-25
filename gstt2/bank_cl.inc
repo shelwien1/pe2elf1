@@ -1199,13 +1199,14 @@ struct BankCl {
   // not a device with NVIDIA's options
   static int PerSM(const OclDev& D, int nl) { return D.nvopt && D.cu ? (nl+int(D.cu)-1)/int(D.cu) : 0; }
   // the widths and register caps worth a race, the likely best first.  Two
-  // lanes of 16 a warp: from 9 lanes an SM, where W = 32 runs out of registers
+  // lanes of 16 a warp: from 5 lanes an SM (fewer, 2 warps or less an SM
+  // partition, have little to hide memory's latency with)
   static std::vector<Way> Ways(int per) {
     std::vector<Way> v;
     auto add = [&](int w, int cap, int lg = 1) { const Way x = {w, getenv("GSTT2_CL_REGS") ? RegCap(w, per, lg) : cap, lg}; if( std::find(v.begin(), v.end(), x)==v.end() ) v.push_back(x); };
     if( !per ) { add(128, 128); add(64, 128); add(32, RegCap(32, 0)); }
     else if( per<=4 ) { add(128, 128); add(64, 128); }
-    else if( per<=8 ) { add(64, 128); add(32, RegCap(32, per)); }
+    else if( per<=8 ) { add(64, 128); add(32, RegCap(32, per)); add(16, 0, 2); }
     else { add(32, RegCap(32, per)); add(16, 0, 2); if( per<=12 ) add(32, 128); add(64, 128); }
     return v;
   }

@@ -614,7 +614,8 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   SM. On NVIDIA these are W = 128 and 64 for up to 4 lanes an SM, W = 64
   at 128 and W = 32 for up to 8, and for more W = 32 at the cap that fits
   them all (168 up to 12, 128 up to 16), two lanes of 16 a warp (below),
-  W = 32 at 128 and W = 64 at 128; elsewhere the three widths. The first
+  W = 32 at 128 and W = 64 at 128 (two lanes of 16 also from 5 to 8);
+  elsewhere the three widths. The first
   is what runs before a race. `-v` prints the times. `GSTT2_CL_W` sets a
   width and turns the race off (`GSTT2_CL_W=16x2`: two lanes of 16).
 - **`bk_apl` by lists.** It went through every place of the sums' table
@@ -642,8 +643,16 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   half byte. Each lane has its own local memory; the group's barriers are
   the same for both. A lane that ends before the other (the last lane, or
   one past it when the lanes are odd) runs on with it and writes nothing
-  that counts: no records, marks, sums or bytes. Not timed on a GPU yet:
-  the race decides. Checked against the host on Intel's CPU runtime (odd
+  that counts: no records, marks, sums or bytes. In the warp simulator
+  (below) on a captured decoding epoch of book1 (64 lanes, 12 contexts,
+  a network of 64/32 by 16-bit weights) a lane's byte takes 3,492 warp
+  instructions instead of 4,905 at W = 32 (−29%; HOLD alone, at W = 32:
+  4,502), its global memory 240 warp instructions instead of 300 (805
+  clocks of the load/store units: 707), its local memory 415 instead of
+  467; the buffers after the launch are the device's. A lane's own work
+  takes longer, the wide stages twice the steps, and an SM has half the
+  warps to hide memory's latency with. Not timed on a GPU yet: the race
+  decides, from 5 lanes an SM. Checked against the host on Intel's CPU runtime (odd
   lanes, a short last lane, records, networks, KP up to 80, B = 4 and 16:
   costs, codes and decoding the same) and with oclgrind's memory checker
   (33 lanes, the last ending part-way).
