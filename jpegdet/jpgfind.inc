@@ -63,7 +63,7 @@ struct Finder {
 
   void init( const Frame& _A, Frame& _B ) {
     Plane Q; uint s;
-    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; tilt[0] = tilt[1] = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init(); real_warp.init(); warp_id = 0; bent.init(); bent_c.init(); own = 0;
+    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; tilt[0] = tilt[1] = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init(); real_warp.init(); warp_id = 0; bent.init(); bent_c.init(); own = 0; rival_map.init(); for( s=0; s<DIM(rivals); s++ ) rivals[s].c = 1e30;
     memset( &P, 0, sizeof(P) );
     P.f_pad = pad_regular( *B );
     P.lw[0] = P.lw[1] = LW_DEF;
@@ -84,7 +84,7 @@ struct Finder {
     decode_plane( *B, 0, 8, Q ); b.make( Q ); Q.done();
     bars();
   }
-  void done( void ) { uint i; free( cells.v ); free( seen ); a.done(); b.done(); R.done(); SA.done(); try_map.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
+  void done( void ) { uint i; free( cells.v ); free( seen ); a.done(); b.done(); R.done(); SA.done(); try_map.done(); rival_map.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
 
   void classes( void ) {
     uint i,j,k,x,y; uint *s,*t; size_t n; const short* p;
@@ -573,12 +573,20 @@ struct Finder {
 
   // The real thing, in bytes, for the last few.
   Params real; double real_best, last;  // (last: of what was judged last)
+  // The best of each mode, by the models for what is well predicted
+  struct Rival { Params P; double c; } rivals[4]; Map rival_map;
+  void rival( const Params& Q, double c ) {
+    Rival& r = rivals[Q.M.mode]; if( c>=r.c ) return;
+    r.P = Q; r.c = c;
+    if( Q.M.mode==PIX_FREE ) { rival_map.copy( *Q.M.map ); r.P.M.map = &rival_map; }
+  }
   uint judge( const Params& Q ) {
     double c; Params T = Q;
     last = 1e30; CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 0;
     code_coefs( SA, *B, Q, m0, mn );
     last = c = double(CO.cost)/65536/8;
     if( opt_v>1 ) { printf( " *%s %u,%u", Q.f_fit ? " fitted" : "", Q.lw[0], Q.lw[1] ); show( Q.M, c ); }
+    if( (Q.M.mode!=PIX_FREE) && (Q.M.warp==0) ) rival( Q, c );                  // (freely() does that for these)
     if( c>=real_best ) return 0;
     real = Q; real_best = c;
     if( Q.M.mode==PIX_FREE ) { real_map.copy( *Q.M.map ); real.M.map = &real_map; }
@@ -595,16 +603,19 @@ struct Finder {
     if( opt_v>1 ) { printf( " **%s %u,%u", Q.f_fit ? " fitted" : "", Q.lw[0], Q.lw[1] ); show( Q.M, last ); }
   }
   // Or all of B, or if that is large of parts all over it.
+  enum { PARTS = 4 };
+  uint in_parts( void ) const {                              // rows of each, or 0
+    enum { MOST = 12000 }; uint i,n,s=0;
+    for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
+    n = MOST/s+1; return n>=B->mcuy ? 0 : n/PARTS+1;
+  }
   // f_all: as if all of B were so.
   double judge_well( const Params& Q, uint f_all=0 ) {
-    enum { MOST = 12000, PARTS = 4 };
-    uint i,n,s=0; Params T = Q; double k = 1;
+    uint i; const uint n = in_parts(); Params T = Q; double k = 1;
     CO.count(); NUM.init(); if( !code_params( T, *A, *B ) ) return 1e30;
     const double head = double(CO.cost);
-    for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
-    n = MOST/s+1;
-    if( n>=B->mcuy ) code_coefs( SA, *B, Q, 0, B->mcuy );
-    else { for( n=n/PARTS+1,i=0; i<PARTS; i++ ) code_coefs( SA, *B, Q, part( i, PARTS, n ), n ); k = double(B->mcuy)/(n*PARTS); }
+    if( n==0 ) code_coefs( SA, *B, Q, 0, B->mcuy );
+    else { for( i=0; i<PARTS; i++ ) code_coefs( SA, *B, Q, part( i, PARTS, n ), n ); k = double(B->mcuy)/(n*PARTS); }
     return (f_all ? head+(double(CO.cost)-head)*k : double(CO.cost))/65536/8;
   }
   double judge_fits( Params& Q ) {                           // with the better one of the simple models
@@ -822,9 +833,10 @@ struct Finder {
         if( offers[i].c>=1e30 ) break;
         offers[i].P.M.map = &offers[i].m; const double d = judge_well( offers[i].P );
         if( opt_v>1 ) printf( "  %.1f: all %.1f\n", offers[i].c, d );
+        rival( offers[i].P, d );
         if( d<b ) { b = d; real = offers[i].P; real_best = offers[i].c; real_map.copy( offers[i].m ); real.M.map = &real_map; }
       }
-    }
+    } else if( offers[0].c<1e30 ) { offers[0].P.M.map = &offers[0].m; rival( offers[0].P, offers[0].c ); }
     for( i=0; i<NBEST; i++ ) offers[i].m.done();
   }
   // Each axis as a line, or on some grid.
@@ -1071,10 +1083,22 @@ struct Finder {
     Params Q = real; uint i,s=0;
     for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
     if( (f_new==0) || (s*B->mcuy<1000) || (real_best*8<double(s)*mn) ) return;
-    Q.f_fit = 2; Q.lw[0] = Q.lw[1] = LW_DEF;
-    const double c = judge_well( Q ), was = judge_well( real );
-    if( opt_v>1 ) printf( "  the other model: %.1f, was %.1f\n", c, was );
-    if( c<was ) { real = Q; real_best *= c/was; }
+    const double was = judge_well( real, 1 ), sure = in_parts() ? 0.998 : 1; double c = 1e30,d,least = 1e30; Params T;    // (less is chance)
+    for( i=0; i<PIX_FREE; i++ ) if( rivals[i].c<least ) least = rivals[i].c;            // (that of PIX_FREE is of other parts)
+    for( i=0; i<=DIM(rivals); i++ ) {                        // what is best with one model need not be with the other
+      if( i ) {
+        const Rival& r = rivals[i-1]; T = r.P;
+        if( (r.c>=1e30) || ((i-1<PIX_FREE) && (r.c>least*1.5)) || ((T.M.mode==real.M.mode) && (real.M.warp==0)) ) continue;
+      } else T = real;
+      T.f_fit = 2; T.lw[0] = T.lw[1] = LW_DEF; d = judge_well( T, 1 );
+      if( opt_v>1 ) { printf( "  the other model, was %.1f:", was ); show( T.M, d ); }
+      if( i ) d /= sure;
+      if( d<c ) { c = d; Q = T; }
+    }
+    if( c<was ) {
+      real = Q; real_best *= c/was;
+      if( Q.M.map==&rival_map ) { real_map.copy( rival_map ); real.M.map = &real_map; }
+    }
   }
 
   // --- Not the same all over it: paper that was not flat, a lens, a hand that moved.
@@ -1228,6 +1252,13 @@ struct Finder {
         CO.count(); code_coefs( SA, *B, real, m, rows ); const double c0 = double(CO.cost)/65536/8;
         if( opt_v>1 ) printf( "  MCUs not from file1, rows %u-%u, those from %.1f on: %.1f, was %.1f\n", m, m+rows, r, c1, c0 );
         if( c1>c0*0.995 ) r = 0;
+        else if( (i=in_parts())>0 ) {                        // and elsewhere?  They may be all over it: then to say which takes much
+          double d[2]; Params T = real; uint j,k;
+          for( k=0; k<2; k++ ) { T.own = k ? p : 0; CO.count(); for( j=0; j<PARTS; j++ ) code_coefs( SA, *B, T, part( j, PARTS, i ), i ); d[k] = double(CO.cost)/65536/8; }
+          CO.count(); code_own( p, w, B->mcuy ); s = double(CO.cost)/65536/8;
+          if( opt_v>1 ) printf( "  elsewhere: %.1f, was %.1f, and %.1f to say which\n", d[1], d[0], s );
+          if( s+(d[1]-d[0])*B->mcuy/(i*PARTS)>c0-c1 ) r = 0;
+        }
       }
     }
     free(c); free(p);

@@ -59,7 +59,8 @@
 //     (jpgcm2.inc), in which the prediction is one of many hints; the others are
 //     the blocks and components before: near any place the colours are about luma
 //     times something, which is fitted as it goes.  It learns slower, and takes
-//     about twice the time, so both are tried on some of file2.
+//     about twice the time, so both are tried on some of file2; this one with the
+//     best prediction of each kind, as what is best for the first need not be here.
 //     Where something is in file2 that is not in file1 at all, there is another
 //     of these without the prediction.  Which MCUs it codes is in the .dif ("own"),
 //     and is found by what each takes with either.
