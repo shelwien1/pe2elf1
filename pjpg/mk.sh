@@ -42,6 +42,14 @@
 #                             before's (the first from jp_fits with the
 #                             directional prediction's weights 0), the rest of
 #                             prior.inc as it is (IDX/prior.py --fits)
+#      ./mk.sh eprior ROUNDS FILE...
+#                             (version 130) ed's start alone, jp_ed130 and
+#                             ja_ed130 of prior.inc: as prior, each round from
+#                             the one before's (the first from jp_ed and ja_ed
+#                             where prior.inc has no jp_ed130), the rest of
+#                             prior.inc as it is (IDX/prior.py --ed130); its
+#                             rows of tm 1 then from PRIOR_FAMS=ed kprior (ed's
+#                             alone, the other tables as they are)
 #      ./mk.sh lsprior ROUNDS FILE...
 #                             after them, the lossless family's (ls) mixers
 #                             trained alone, in ROUNDS rounds, each from
@@ -283,6 +291,29 @@ case "${1:-}" in
       r=$((r + 1))
     done
     ;;
+  eprior)
+    rounds=${2:-}
+    case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh eprior ROUNDS FILE..." >&2; exit 2 ;; esac
+    shift 2
+    [ $# -gt 0 ] || { echo "usage: ./mk.sh eprior ROUNDS FILE..." >&2; exit 2; }
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"; cleanup' EXIT
+    python3 IDX/prior.py --ed130 prior.inc
+    r=1
+    while [ $r -le "$rounds" ]; do
+      build "$tmp/pjpg" -DPJ_PRIOR_DUMP
+      rm -f "$tmp"/d*.txt
+      n=0
+      for s in "$@"; do
+        case $s in /*) ;; *) s=$orig/$s ;; esac
+        PJ_PRIOR_DUMP=$tmp/$(printf 'd%04d' $n).txt "$tmp/pjpg" c -t 1 "$s" "$tmp/c" 2>/dev/null || true
+        n=$((n + 1))
+      done
+      python3 IDX/prior.py --ed130 prior.inc "$tmp"/d*.txt
+      echo "mk.sh: prior.inc's jp_ed130 and ja_ed130, round $r of $rounds"
+      r=$((r + 1))
+    done
+    ;;
   lsprior)
     rounds=${2:-}
     case $rounds in [1-9]|[1-9][0-9]) ;; *) echo "usage: ./mk.sh lsprior ROUNDS FILE..." >&2; exit 2 ;; esac
@@ -330,7 +361,7 @@ case "${1:-}" in
     build ./pjpg-ref -DPJ_REF_FLOAT
     ;;
   *)
-    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | fprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
+    echo "usage: ./mk.sh fsm | mod | release | tuning | check [FILE...] | dump DIR FILE... | prior [+]ROUNDS FILE... | kprior ROUNDS FILE... | fprior ROUNDS FILE... | eprior ROUNDS FILE... | lsprior ROUNDS FILE... | famtune | tables | qtables | ref" >&2
     exit 2
     ;;
 esac

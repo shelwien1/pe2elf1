@@ -1196,6 +1196,24 @@ whose blocks code more of their places, in the same time. The 478 files of the r
 sets take 133,150,183 bytes instead of 133,148,292 (+0.0014 %), the 615 small files 3,824,997
 instead of 3,824,833. Version 129 reads versions 100 to 128 too.
 
+Version 130 codes an edge's seven places one by one, each value with its zero decision, rather
+than the edge's count first and its values while the count left is short of the places left (a
+block with a match candidate, whose count the edge's could copy, keeps the count): the edge
+value coder's contexts that took the count left and the count take instead how many of the
+places after this one, and of this one on, the count's blends put a half step or more from 0,
+with the edge's nonzeros so far, and the coder's trained start is learnt for it (`jp_ed130`,
+`ja_ed130`; `./mk.sh eprior`). Nine large photographs take 3,645,476 bytes instead of 3,665,934
+(-0.56 %), the 19 validation photographs 605,147 instead of 606,164 (-0.17 %), 36 others
+2,136,554 instead of 2,139,313 (-0.13 %), 14 files that take kept images 2,033,876 instead of
+2,044,942, a tar of 11 scanned booklet pages at 600 dpi 27,303,984 instead of 27,403,370
+(-0.36 %); the 478 files of the round-trip sets 132,871,823 instead of 133,150,183 (-0.21 %),
+the 615 small files 3,817,994 instead of 3,824,997 (-0.18 %). It costs time where edges have
+few nonzeros, each edge now coding seven decisions: the 4096x3072 4:2:0 image decompresses in
+3.98 s instead of 3.55 and compresses in 3.82 instead of 3.57 (`-t 1`, the least of five),
+another photograph of that size 4.31 and 4.42 instead of 3.76 and 3.74; 1152x864 images at
+quality 90, 4:2:0 and grey, 0.3 to 1.2 % more decompressing and 3 to 4 % more compressing.
+Version 130 reads versions 100 to 129 too.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
@@ -1431,6 +1449,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 | `./mk.sh lsprior ROUNDS FILE...` | after them, train apart the lossless family's mixers (`IDX/prior.py --ls`), from lossless images (version 108's: `./mk.sh lsprior 8` on the 14 of `test/mkll.py`) |
 | `./mk.sh kprior ROUNDS FILE...` | after it, train apart the value families' mixer rows of a plane that takes a kept image's blocks as context (`IDX/prior.py --kept`), from files that take kept images (version 78's: `./mk.sh kprior 16` on 14 such files, from version 74's table) |
 | `./mk.sh fprior ROUNDS FILE...` | rewrite the fits' trained start alone (`prior.inc`'s `jp_fits120`, the means over the files of the fits' weights after each), each round from the one before (the first from `jp_fits` with the new inputs' weights 0) (version 120's: `./mk.sh fprior 4` on the 63 photographs of `./mk.sh prior`) |
+| `./mk.sh eprior ROUNDS FILE...` | rewrite `ed`'s trained start alone (`prior.inc`'s `jp_ed130` and `ja_ed130`, version 130's: an edge's places coded one by one), each round from the one before (the first from `jp_ed` and `ja_ed` where `prior.inc` has no `jp_ed130`), then `PRIOR_FAMS=ed ./mk.sh kprior` for its rows of `tm` 1 alone (version 130's: 32 rounds on the 63 photographs of `./mk.sh prior`, then `PRIOR_FAMS=ed ./mk.sh kprior 16` on its 14 files) |
 | `./mk.sh ref` | `./pjpg-ref`, the least-squares fits in floating point, for comparison |
 | `./mk.sh tables` | rewrite `tables.inc` (only when a table's definition changes) |
 
@@ -1851,7 +1870,9 @@ range-coded:
                 those it takes after all are), the coefficients
                 (block by block: the
                 count of nonzero interior coefficients, the interior, the two
-                edges with their counts, the DC; the errors by which the
+                edges with their counts (version 130: a block without a
+                match candidate's each place by place, no count), the
+                DC; the errors by which the
                 edges' and the DC's blends weigh their predictions, and the
                 interior fits' errors, the means of those tracked over the
                 image and of those at the blocks around: version 40; scaled

@@ -1771,6 +1771,7 @@ struct JModel : Model<f_DEC, LV> {
 #endif
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
+    cw_->eb_v130_ = this->eb_v130_;  // (its start by it)
     cw_->start(this->rated_);
     cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->np_v129_ = np_v129_;
   }
@@ -1787,6 +1788,7 @@ struct JModel : Model<f_DEC, LV> {
 #endif
     cr_->cw_is_ = true;
     cr_->tc_verbose = this->tc_verbose;
+    cr_->eb_v130_ = this->eb_v130_;  // (its start by it)
     cr_->start(this->rated_);
     cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->np_v129_ = np_v129_;
   }
@@ -5966,6 +5968,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->Init();
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
+    bw_->eb_v130_ = this->eb_v130_;  // (its start by it)
     bw_->start(this->rated_);
     bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_, bw_->dr_v124_ = dr_v124_, bw_->np_v129_ = np_v129_;
   }
@@ -7188,7 +7191,18 @@ struct JModel : Model<f_DEC, LV> {
       else if (has_n)
         for (int i = 1; i < 8; i++) nb_cnt += nb[idx(i)] != 0;
       u32 cnt = 0;
-      if (ac_on) {
+      // (version 130) the edge's places coded one by one, each value with
+      // its zero decision, rather than its count first and values while
+      // nonzeros are left: where no candidate block gives the count (the
+      // match model's). rexp[i]: of places i to 7, how many the count's
+      // blends (all the edge unknown) expect nonzero, |p| a half step or
+      // more; ed's left and cnt contexts then those of i + 1 to 7 and of i
+      // to 7, each with the nonzeros so far. -0.5 % on large photographs
+      const bool epl = this->eb_v130_ && ac_on && !mtc_ && !mtcp_ && !mth_;
+      u32 rexp[9];
+      rexp[8] = 0;
+      for (int i = 7; i >= 1; i--) rexp[i] = rexp[i + 1] + (q_abs(bl[i].p) >= 4);
+      if (ac_on && !epl) {
         cstage(STG_NE);
         u32 ct = 0;
         if (ENC)
@@ -7238,8 +7252,7 @@ struct JModel : Model<f_DEC, LV> {
         mt_res((i32)cnt, (i32)mc);
         mt_sym(ci, (u32)(65 + edge) << 16 | cnt, !mtc_ || mc != cnt);
       }
-      nze_total += cnt;
-      u32 eleft = cnt;
+      u32 eleft = epl ? 8 : cnt, enz = 0;  // (epl: eleft never 0, enz the nonzeros so far)
       const u8* ea = has_a ? P.eerr[ra] : nullptr;
       const u8* el = has_l ? P.eerr[rl] : nullptr;
       if (eleft) cstage(STG_ED);
@@ -7266,6 +7279,7 @@ struct JModel : Model<f_DEC, LV> {
         H_ed_v D;
         D.ei = edge * 7 + i - 1, D.edge = edge, D.cls = ucls;
         D.left = (int)eleft, D.cnt = (int)cnt;
+        if (epl) D.left = (int)q_min<u32>(7, rexp[i + 1] + enz), D.cnt = (int)(rexp[i] + enz);
         // (version 68) this place against the interior's extent along the
         // edge beside it. 0.04 % on the tuning photographs
         D.e2d = q_clip(ex2[edge] - i, 3) + 3;
@@ -7296,8 +7310,8 @@ struct JModel : Model<f_DEC, LV> {
         if (mth_) mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ed, this->v_eh, mcv);
         if (pq && vhon_) pp_hf(vh(ci, n), 0, q_abs((i32)cur[n]) < 255 ? q_abs((i32)cur[n]) : 255, false);
         i32 val = mtcp_ ? (i32)cur[n]
-                  : pq  ? (pp_value(this->v_ed, this->v_eh, 1, PP_ED, D, nullptr, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev), (i32)cur[n])
-                        : vpair(this->v_ed, this->v_eh, 1, D, cur[n], eleft != (u32)(8 - i), p6, p6, mu, ev);
+                  : pq  ? (pp_value(this->v_ed, this->v_eh, 1, PP_ED, D, nullptr, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev), (i32)cur[n])
+                        : vpair(this->v_ed, this->v_eh, 1, D, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev);
         if (mth_) mt_res(val, mcv), mt_sym(ci, (u32)n << 16 | (u16)val, !mtc_ || val != mcv);
         if (pq)
           pp_vdone(mtcp_, STG_ED);
@@ -7306,10 +7320,11 @@ struct JModel : Model<f_DEC, LV> {
         pv12 = 4 * q_abs(val) + 2 * pv1 + 1, pv1 = q_abs(val);
         if (!pq) this->rco_->tc_syms[STG_ED]++;
         cur[n] = (short)val;
-        if (val) eleft--, act += q_abs(val);
+        if (val) eleft -= !epl, enz++, act += q_abs(val);
         if (bsc) bs_add(8 * val - pbl, bl[i].e);
         if (ccon) jc_known(jcc, edge * 7 + i - 1, val, q);
       }
+      nze_total += epl ? enz : cnt;
       if (ccon && edge == 1) jc_noise(jcc, cc_rho[pcls]);
       for (int i = 1; i < 8; i++) {
         int n = idx(i);
