@@ -1030,6 +1030,12 @@ struct JModel : Model<f_DEC, LV> {
   // (mv_dx, mv_dy or lm_on) split all the same (code_planes()): an archive
   // of version 128 or later
   bool mo_v128_;
+  // (version 129) the 7x7 count's contexts of how many the fits expect
+  // nonzero (npr, spr) from the first kNpr129 interior fits' sums alone,
+  // the others' made where their values are coded (code_block()): an
+  // archive of version 129 or later
+  bool np_v129_;
+  static constexpr int kNpr129 = 12;
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1597,7 +1603,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, cr_v125_ = true, mo_v128_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 4; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
@@ -1766,7 +1772,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->np_v129_ = np_v129_;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
   // was (its dumps' files <family>.r.dump)
@@ -1782,7 +1788,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->cw_is_ = true;
     cr_->tc_verbose = this->tc_verbose;
     cr_->start(this->rated_);
-    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_;
+    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->np_v129_ = np_v129_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -5961,7 +5967,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
     bw_->start(this->rated_);
-    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_, bw_->dr_v124_ = dr_v124_;
+    bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_, bw_->dr_v124_ = dr_v124_, bw_->np_v129_ = np_v129_;
   }
   // a plane's two rows of side information (planes_open()'s), zeroed; and
   // freed
@@ -6813,8 +6819,12 @@ struct JModel : Model<f_DEC, LV> {
     // kept: for its value, its weights the same until its update, the
     // inputs of this block's values put in x and their products added to
     // the sum (the same sum and x as predict() of them all; a fit's x is
-    // read by its update() alone)
+    // read by its update() alone). Version 129: the first nfit fits' for
+    // the count, the others' where their values are coded (most blocks'
+    // last nonzero comes before), their inputs from this block's but
+    // zeros: the same sums
     i64 snb[49];
+    const int nfit = np_v129_ ? kNpr129 : 49;
 
     // ---- 1. the 7x7 count
     u32 nz77 = 0;
@@ -6830,7 +6840,7 @@ struct JModel : Model<f_DEC, LV> {
       // how many the fits expect nonzero, from the neighbours alone (their
       // sums kept for the values: snb)
       u32 npr = 0, spr = 0;
-      for (int j = 0; j < 49; j++) {
+      for (int j = 0; j < nfit; j++) {
         int lsi = ucls * 49 + j, n = jz.inter[j];
         j_ls_x(LSF[lsi], T, At + n % 8 * 8, T + 64 + n / 8 * 8, LS[lsi].x);
         const i64 s = snb[j] = LS[lsi].dot(LS[lsi].x);
@@ -6940,6 +6950,12 @@ struct JModel : Model<f_DEC, LV> {
       i32 px = has_cc ? pr8[n] : pc8[n];
       int lsi = ucls * 49 + j;
       const jfeats& F = LSF[lsi];
+      if (j >= nfit) {  // (version 129) its sum as the count's would be
+        i32* const fx = LS[lsi].x;
+        j_ls_x(F, T, At + n % 8 * 8, T + 64 + n / 8 * 8, fx);
+        for (int i = F.o0; i < F.o0 + F.on; i++) fx[i] = 0;
+        snb[j] = LS[lsi].dot(fx);
+      }
       i32 pls = j_ls8m(LS[lsi].predict_part(snb[j], T, F.g, F.o0, F.on), q[n], qm[n]);
       // version 40: the fit's error the mean of the one tracked and the
       // blocks around's

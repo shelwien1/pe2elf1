@@ -1186,6 +1186,16 @@ the burst, the clip and the panning crops the same bytes, and 16 photographs bel
 bar of 48 rows (a program's screenshots, their first rows alike) too, which without the bound
 of 320 take 62 bytes more.
 
+Version 129 takes two of the 7x7 count's contexts, how many coefficients the interior fits
+expect nonzero and their sum, from the first 12 fits in zigzag order rather than all 49, and
+makes each other fit's sum only where its value is coded (most blocks' last nonzero comes
+before): the 4096x3072 4:2:0 image compresses in 2.7 % less CPU time and decompresses in 4.1 %
+less (`-t 1`, the least of five runs), the 3840x2560 4:2:0 progressive one in 2.4 and 2.5 %
+less, a 550x660 grey photograph in 2.0 and 3.4 % less; a 1152x864 4:2:0 one at quality 90,
+whose blocks code more of their places, in the same time. The 478 files of the round-trip
+sets take 133,150,183 bytes instead of 133,148,292 (+0.0014 %), the 615 small files 3,824,997
+instead of 3,824,833. Version 129 reads versions 100 to 128 too.
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
