@@ -1161,7 +1161,7 @@ struct BankCl {
         a0 = a;
         if( prof ) *prof = p;
         std::string h = ok.substr(base);
-        if( D.cached ) h += " (GSTT2_CL_CACHE)";
+        if( D.cached ) h += " (from the kernel cache)";
         int r = OclDev::Regs(D.Log(pr), "bk_code");
         if( D.nvopt && z.cap ) {
           const char* why;
@@ -1189,7 +1189,7 @@ struct BankCl {
       }
     }
     cl_program pr = D.Program(src, o, false, tag);
-    if( how ) *how = o.substr(base)+(D.cached ? " (GSTT2_CL_CACHE)" : "");
+    if( how ) *how = o.substr(base)+(D.cached ? " (from the kernel cache)" : "");
     return pr;
   }
   // the kernels for a shape, built once; 0: a failure

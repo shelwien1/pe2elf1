@@ -23,6 +23,9 @@
 #define GSTT_OPENCL 0
 #endif
 
+// -K dir, or GSTT2_CL_CACHE=dir: where the built OpenCL programs are kept
+static std::string g_cl_cache;
+
 #if GSTT_OPENCL
 
 #define CL_TARGET_OPENCL_VERSION 300
@@ -175,13 +178,14 @@ struct OclDev {
   std::vector<std::pair<cl_event, KStat*>> evs;            // launches whose times are not read yet
   double up = 0, down = 0, build_s = 0, open_s = 0;
   long nup = 0, ndown = 0;
-  // GSTT2_CL_CACHE=dir: each program's binary goes to dir (NVIDIA's binary is
-  // its PTX), with a .txt of its options and build log beside it, and later
-  // runs load it instead of building.  A file's name is the program's and a
-  // hash of its source, its options, the platform, the device and the driver
+  // -K dir (GSTT2_CL_CACHE=dir): each program's binary goes to dir (NVIDIA's
+  // binary is its PTX), with a .txt of its options and build log beside it,
+  // and later runs load it instead of building.  A file's name is the
+  // program's and a hash of its source, its options, the platform, the
+  // device and the driver.  What goes wrong is said, once a kind
   std::string cache, cid;
   int cache_hits = 0, cache_saved = 0;
-  bool cache_err = false, cached = false;       // cached: the last Program came from the cache
+  bool cache_err = false, cache_nobin = false, cached = false;   // cached: the last Program came from the cache
   std::vector<cl_program> loaded;               // the programs that did
 
   ~OclDev() { Close(); }
@@ -225,11 +229,16 @@ struct OclDev {
     open_s = wall()-t0;
     name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
            OclPlatStr(plat, CL_PLATFORM_NAME)+")";
-    if( const char* c = getenv("GSTT2_CL_CACHE") ) if( *c ) {
-      cache = c;
+    cache = g_cl_cache;
+    if( cache.empty() ) if( const char* c = getenv("GSTT2_CL_CACHE") ) cache = c;
+    if( !cache.empty() ) {
       while( cache.size()>1 && (cache.back()=='/' || cache.back()=='\\') ) cache.pop_back();
       cid = OclPlatStr(plat, CL_PLATFORM_NAME)+", "+OclPlatStr(plat, CL_PLATFORM_VERSION)+"; "+OclDevStr(dev, CL_DEVICE_NAME)+", "+
             OclDevStr(dev, CL_DEVICE_VERSION)+", driver "+OclDevStr(dev, CL_DRIVER_VERSION);
+      if( !MakeDir(cache.c_str()) ) {
+        say("gstt2: opencl: kernel cache: cannot make the directory %s: %s; no cache\n", FullPath(cache).c_str(), strerror(errno));
+        cache.clear();
+      } else if( prof ) say("opencl: kernel cache %s\n", FullPath(cache).c_str());
     }
     return ok = 1;
   }
@@ -273,7 +282,8 @@ struct OclDev {
   }
   cl_program Load(const std::string& f, const char* opts) {
     for( int b = 0; b<2; b++ ) {
-      FILE* h = fopen((f+(b ? ".bin" : ".ptx")).c_str(), "rb");
+      const std::string n = f+(b ? ".bin" : ".ptx");
+      FILE* h = fopen(n.c_str(), "rb");
       if( !h ) continue;
       std::string s;
       char buf[65536];
@@ -281,27 +291,34 @@ struct OclDev {
       fclose(h);
       if( !b ) s += '\0';                         // (a .ptx is written without it)
       if( cl_program p = FromBinary(s, opts) ) return p;
+      say("gstt2: opencl: kernel cache: %s does not build; the source is compiled\n", n.c_str());
     }
     return 0;
   }
   static bool Exists(const std::string& f) { FILE* h = fopen(f.c_str(), "rb"); if( h ) fclose(h); return h!=0; }
-  static bool Put(const std::string& f, const std::string& s) {
+  // f written whole, or not at all; an error: what went wrong
+  static const char* Put(const std::string& f, const std::string& s) {
     const std::string t = f+".tmp";
     FILE* h = fopen(t.c_str(), "wb");
-    if( !h ) return false;
+    if( !h ) return strerror(errno);
     const bool w = fwrite(s.data(), 1, s.size(), h)==s.size();
-    if( fclose(h)!=0 || !w ) { remove(t.c_str()); return false; }
+    const int e = errno;
+    if( fclose(h)!=0 || !w ) { remove(t.c_str()); return strerror(w ? errno : e); }
     remove(f.c_str());
-    return rename(t.c_str(), f.c_str())==0;
+    return rename(t.c_str(), f.c_str())==0 ? 0 : strerror(errno);
   }
   void Save(cl_program p, const std::string& f, const std::string& opts, const std::string& tag) {
     std::string s = Binary(p);
     if( IsPtx(s) ) while( !s.empty() && !s.back() ) s.pop_back();
-    if( s.empty() ) return;
-    MakeDir(cache.c_str());
+    if( s.empty() ) {
+      if( !cache_nobin ) cache_nobin = true, say("gstt2: opencl: kernel cache: the driver gives no binary for %s; nothing to keep\n", tag.c_str());
+      return;
+    }
     const std::string info = "gstt2 built " __DATE__ " " __TIME__ "\n"+cid+"\n"+tag+"\noptions: "+opts+"\n\nbuild log:\n"+Log(p);
-    if( Put(f+(IsPtx(s) ? ".ptx" : ".bin"), s) && Put(f+".txt", info) ) cache_saved++;
-    else if( !cache_err ) cache_err = true, say("gstt2: opencl: GSTT2_CL_CACHE: cannot write %s\n", f.c_str());
+    const std::string b = f+(IsPtx(s) ? ".ptx" : ".bin");
+    const char* e = Put(b, s);
+    if( !e && !(e = Put(f+".txt", info)) ) cache_saved++;
+    else if( !cache_err ) cache_err = true, say("gstt2: opencl: kernel cache: cannot write %s: %s\n", FullPath(b).c_str(), e);
   }
 
   // one program per source and build options, built once (try_it: a failure
@@ -521,7 +538,7 @@ struct OclDev {
     fprintf(f, "opencl: %s\n", name.c_str());
     fprintf(f, "  opened in %.2f s, kernel builds %.2f s; to device %.1f MB in %ld writes, from device %.1f MB in %ld reads\n",
             open_s, build_s, up/1e6, nup, down/1e6, ndown);
-    if( !cache.empty() ) fprintf(f, "  GSTT2_CL_CACHE %s: %d programs loaded from it, %d written to it\n", cache.c_str(), cache_hits, cache_saved);
+    if( !cache.empty() ) fprintf(f, "  kernel cache %s: %d programs loaded from it, %d written to it\n", FullPath(cache).c_str(), cache_hits, cache_saved);
     for( auto& k : kst )
       if( prof )
         fprintf(f, "  %-18s %9.2f s  %9ld launches  %9.1f us each\n", k.first.c_str(),

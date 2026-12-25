@@ -89,7 +89,7 @@ without a runtime still works on the host.
 gstt2 c|d [options] input output     compress, decompress a file
 gstt2 a [options] archive files...   compress several files
 gstt2 x [options] archive directory  extract them
-gstt2 l [-v]                         list the OpenCL devices
+gstt2 l [-v] [-K dir]                list the OpenCL devices
 ```
 
 | option | meaning |
@@ -99,6 +99,7 @@ gstt2 l [-v]                         list the OpenCL devices
 | `-q` | quiet: no progress line, no closing line |
 | `-k` | verify each segment by decoding it |
 | `-t N` | threads (default: all) |
+| `-K dir` | keep the OpenCL programs built in `dir` and load them from there (NVIDIA: their PTX, with the build log in a `.txt`; see *The bank on a GPU*) |
 | `-a bank\|net\|auto` | no network; always keep the network; keep it if smaller (default). Segments under 64 KB never get one |
 | `-e N` | training epochs (80) |
 | `-H h,e[,T]` | state and embedding size (multiples of 16) and BPTT window (64,32,32) |
@@ -663,8 +664,8 @@ Nothing is read back except the loss, once per epoch:
   (`-cl-opt-disable` let oclgrind run them). `GSTT2_CL_PROF=1`: the bank's
   phase clocks, above. `-v` also prints the time to close the device and
   the time from `main`'s start.
-- **`GSTT2_CL_CACHE=dir`** keeps each program gstt2 builds in `dir` (made if
-  missing): its binary, which NVIDIA's driver gives as PTX (`.ptx`; other
+- **`-K dir`** (or `GSTT2_CL_CACHE=dir`; `gstt2 l -v -K dir` too) keeps
+  each program gstt2 builds in `dir` (made if missing): its binary, which NVIDIA's driver gives as PTX (`.ptx`; other
   devices `.bin`), and a `.txt` with the platform, device and driver, the
   options and the build log (on NVIDIA the registers and spills). The
   name says which program it is (`bk_code-W32-KP32-S4-N64x32-cap168-…`,
@@ -675,8 +676,11 @@ Nothing is read back except the loss, once per epoch:
   the file written again. On NVIDIA the PTX with `.maxnreg` is written
   too (`…-maxnreg168-…`, with ptxas' log) but is made again from the
   program's PTX at each run. `gstt2 l -v` with it writes every shape the
-  listing builds. `-v` marks loaded kernels "(GSTT2_CL_CACHE)" and counts
-  the programs loaded and written. NVIDIA's machine code (SASS) is not
+  listing builds. `-v` prints the directory, marks loaded kernels "(from
+  the kernel cache)" and counts the programs loaded and written. A
+  directory that cannot be made, a file that cannot be written (with the
+  system's reason), a driver that gives no binary and a binary that does
+  not build are said in any case. NVIDIA's machine code (SASS) is not
   given to OpenCL programs; the driver compiles the PTX into it.
 
 ## Archive format

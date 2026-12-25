@@ -678,13 +678,16 @@ static void Usage() {
     "usage: gstt2 c|d [options] input output    compress, decompress a file\n"
     "       gstt2 a [options] archive files...  compress several files\n"
     "       gstt2 x [options] archive directory extract them\n"
-    "       gstt2 l [-v]                        list the OpenCL devices\n"
+    "       gstt2 l [-v] [-K dir]               list the OpenCL devices (-v: build\n"
+    "                                           the kernels, time the memory)\n"
     "options:\n"
     "  -d N        run the bank and train the network on OpenCL device N (gstt2 l\n"
     "              lists them); without it, or where it fails, the host does.  The\n"
     "              archives are the same format: either decodes them\n"
     "  -v          statistics    -q  quiet    -k  verify each segment by decoding it\n"
     "  -t N        threads (all cores)\n"
+    "  -K dir      keep the OpenCL programs built in dir and load them from there\n"
+    "              (NVIDIA: their PTX, with the build log in a .txt)\n"
     "compression options:\n"
     "  -a A        bank: no network; net: always keep the network; auto: keep the\n"
     "              smaller (default).  Segments under 64 KB never get one\n"
@@ -727,7 +730,12 @@ static void Report(char cmd, double secs) {
 }
 
 // gstt2 l -v: the kernels built on a device, and its memory's speed
-static void ListKernels(OclDev* d, FILE* f) { BankCl::ListKernels(d, f); NetClListKernels(d, f); MemRates(d, f); }
+static void ListKernels(OclDev* d, FILE* f) {
+  BankCl::ListKernels(d, f); NetClListKernels(d, f); MemRates(d, f);
+#if GSTT_OPENCL
+  if( !d->cache.empty() ) fprintf(f, "        kernel cache %s: %d programs loaded from it, %d written to it\n", FullPath(d->cache).c_str(), d->cache_hits, d->cache_saved);
+#endif
+}
 
 int main(int argc, char** argv) {
   const double tm = wall();
@@ -735,7 +743,15 @@ int main(int argc, char** argv) {
   _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
   _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 #endif
-  if( argc>=2 && !strcmp(argv[1], "l") ) { OclList(stdout, argc>2 && !strcmp(argv[2], "-v") ? ListKernels : 0); return 0; }
+  if( argc>=2 && !strcmp(argv[1], "l") ) {
+    bool v = false;
+    for( int i = 2; i<argc; i++ )
+      if( !strcmp(argv[i], "-v") ) v = true;
+      else if( !strncmp(argv[i], "-K", 2) ) { if( argv[i][2] ) g_cl_cache = argv[i]+2; else if( i+1<argc ) g_cl_cache = argv[++i]; else Usage(); }
+      else Usage();
+    OclList(stdout, v ? ListKernels : 0);
+    return 0;
+  }
   if( argc<3 || strlen(argv[1])!=1 ) Usage();
   std::set_new_handler([] { die("out of memory"); });
   const char cmd = argv[1][0];
@@ -766,6 +782,7 @@ int main(int argc, char** argv) {
       case 'd': O.device = atoi(val()); break;
       case 'v': O.verbose++; break;
       case 'k': O.verify = 1; break;
+      case 'K': g_cl_cache = val(); break;
       case 'q': O.quiet = 1; break;
       default: Usage();
     }

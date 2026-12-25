@@ -7,6 +7,7 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -174,10 +175,24 @@ static qword Hash64(const std::string& s) {        // FNV-1a, 64 bits
   for( unsigned char c : s ) h = (h^c)*1099511628211ull;
   return h;
 }
-static void MakeDir(const char* path) {
+// false (errno) if it neither was there nor could be made
+static bool MakeDir(const char* path) {
 #if defined(_WIN32)
-  _mkdir(path);
+  if( _mkdir(path)==0 ) return true;
 #else
-  mkdir(path, 0777);
+  if( mkdir(path, 0777)==0 ) return true;
+#endif
+  return errno==EEXIST;
+}
+// a path in full, for messages
+static std::string FullPath(const std::string& p) {
+#if defined(_WIN32)
+  char b[4096];
+  return _fullpath(b, p.c_str(), sizeof(b)) ? std::string(b) : p;
+#else
+  char* b = realpath(p.c_str(), 0);
+  const std::string r = b ? std::string(b) : p;
+  free(b);
+  return r;
 #endif
 }
