@@ -167,6 +167,22 @@ static void tc_populate(void* p, sz n, bool fresh) {
   (void)p, (void)n, (void)fresh;
 #endif
 }
+// The pages of n bytes at p made, writable, before they are read: a page
+// of calloc()'s memory first read maps the zero page there, and the write
+// after it copies it, the system stopping the other threads' CPUs to drop
+// the old mapping from them (a TLB shootdown). A large plane the decoder
+// takes afresh (zero, PjCoro::decode_head()), whose blocks are read before
+// they are written (j_zero_bits()), made row by row; the match model's
+// table (JMtTab) whole. Linux only (MADV_POPULATE_WRITE, 5.14 on:
+// elsewhere, or refused, nothing; the bytes stay as they are)
+static void tc_made(void* p, sz n) {
+#if !defined(_WIN32) && defined(MADV_POPULATE_WRITE)
+  const uintptr_t a = (uintptr_t)p & ~(uintptr_t)4095;
+  if (n) (void)madvise((void*)a, (uintptr_t)p + n - a, MADV_POPULATE_WRITE);
+#else
+  (void)p, (void)n;
+#endif
+}
 static inline void tc_unmap(void* p, sz n) {
   if (!p) return;
 #ifdef _WIN32

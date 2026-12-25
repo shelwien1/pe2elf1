@@ -855,6 +855,7 @@ struct JMtTab {
     t = (u64*)calloc(c, sizeof(u64));
     if (!t) err_raise("out of memory: the match model's tables");
     cap = c;
+    tc_made(t, c * sizeof(u64));  // (a slot is read before it is written)
   }
   u32 find(u32 k) const {
     for (sz i = (sz)k & (cap - 1);; i = (i + 1) & (cap - 1)) {
@@ -883,6 +884,7 @@ struct JMtTab {
     const sz c = cap * 2;
     u64* n = (u64*)calloc(c, sizeof(u64));
     if (!n) err_raise("out of memory: the match model's tables");
+    tc_made(n, c * sizeof(u64));
     for (sz j = 0; j < cap; j++)
       if (t[j]) {
         sz i = (sz)(t[j] >> 32) & (c - 1);
@@ -5600,6 +5602,9 @@ struct JModel : Model<f_DEC, LV> {
       if (cbg_ && c > 1 && !cbg_->wait(pl[1].h == P.h ? q_min<i64>(pl[1].h, by + 1) : pl[1].h)) err_raise("stopped");
       if (P.lside) P.side_put(P.ri(-1, by), P.lside[by]);
       if (P.prow) tmp_row(c, by);
+      // (decompressing a plane neither cut nor with gaps, whose blocks are
+      // all written: the row's pages made first, tc_made())
+      if (!ENC && !P.cut_on && !P.gdead) tc_made(P.coef + (sz)by * (sz)P.w * 64, (sz)P.w * 64 * sizeof *P.coef);
       for (int bx = 0; bx < P.w; bx++) {
         mt_pre(c, bx, by), code_block(c, bx, by), mt_post(c, bx, by);
         if (pp) pr_.give_some();
