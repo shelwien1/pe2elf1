@@ -1032,7 +1032,7 @@ struct BankCl {
     bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8; }
     bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8; }
   };
-  struct Prog { Shape z; cl_kernel k[4]; bool prof; };    // bk_code, or bk_upd, bk_apl, bk_zero, bk_init
+  struct Prog { Shape z; cl_kernel k[4]; bool prof; int regs; };       // bk_code, or bk_upd, bk_apl, bk_zero, bk_init; bk_code's registers
   std::deque<Prog> progs;                        // (a run holds pointers to several)
   // What a segment codes to does not depend on the lanes' work-items, so the
   // widths race on full epochs of a long run (8 bytes a lane, after the first
@@ -1061,9 +1061,9 @@ struct BankCl {
   }
   // the kernels' names in -v's table; the epochs of the first 128 bytes, of
   // fewer bytes, apart
-  static std::string CodeName(int w, int cap, bool full) {
+  static std::string CodeName(int w, int regs, bool full) {
     if( !full ) return "bk_code, ramp";
-    return "bk_code W="+std::to_string(w)+(cap ? "/"+std::to_string(cap) : std::string());
+    return "bk_code W="+std::to_string(w)+(regs ? (regs<0 ? "/<=" : "/")+std::to_string(abs(regs)) : std::string());
   }
   // the mixer's inputs a kernel is built for, and the most contexts of it
   static int Stride(int K) { const int n = MixInputs(K); return n<=32 ? 32 : n<=48 ? 48 : 80; }
@@ -1121,16 +1121,19 @@ struct BankCl {
   // the program for a shape.  NVIDIA's options: the register cap; ASM, the
   // keyword its compiler takes for inline PTX (dp2a: products of 16 with 8
   // bits; the clock for the profile, *prof: it has it), and WIDE if it takes
-  // the loads' too; verbose: the register use in the log.  GSTT2_CL_OPT: more
-  // options.  *how: the options beyond the shape that the build took.
-  static cl_program Program(OclDev& D, const Shape& z, bool verbose = false, bool* prof = 0, std::string* how = 0) {
+  // the loads' too; the register use in the log.  GSTT2_CL_OPT: more options.
+  // Unless the log says that the cap is kept (it can be empty for a program
+  // from the driver's cache), the program is built again from its PTX with
+  // the cap in it.  *how: the options beyond the shape that
+  // the build took, *regs: bk_code's registers, if known.
+  static cl_program Program(OclDev& D, const Shape& z, bool* prof = 0, std::string* how = 0, int* regs = 0) {
     std::string src, o;
     Source(z, src, o);
     const size_t base = o.size();
     const std::string ext = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS);
     const bool nv = z.w && ext.find("cl_nv_")!=std::string::npos;
     if( D.nvopt ) {
-      if( verbose ) o += " -cl-nv-verbose";
+      o += " -cl-nv-verbose";
       if( z.w && z.cap ) o += " -cl-nv-maxrregcount="+std::to_string(z.cap);
     }
     if( const char* x = getenv("GSTT2_CL_OPT") ) { o += ' '; o += x; }
@@ -1142,7 +1145,30 @@ struct BankCl {
       if( cl_program pr = D.Program(src, ok, true) ) {
         a0 = a;
         if( prof ) *prof = p;
-        if( how ) *how = ok.substr(base);
+        std::string h = ok.substr(base);
+        int r = OclDev::Regs(D.Log(pr), "bk_code");
+        if( D.nvopt && z.cap && (!r || r>z.cap) ) {
+          const char* why;
+          h += r ? " ("+std::to_string(r)+" registers; " : " (registers not in the log; ";
+          if( cl_program x = D.Capped(pr, "bk_code", z.cap, "-cl-nv-verbose", why) ) {
+            pr = x; r = OclDev::Regs(D.Log(x), "bk_code");
+            h += "built again from PTX with .maxnreg "+std::to_string(z.cap)+")";
+          } else {
+            h += std::string("no .maxnreg: ")+why;
+            // the option as its specification has it, without the =
+            std::string q = ok;
+            q.replace(q.find("maxrregcount=")+12, 1, " ");
+            if( cl_program y = D.Program(src, q, true) ) {
+              const int k = OclDev::Regs(D.Log(y), "bk_code");
+              h += "; the option without =: "+std::to_string(k);
+              if( k && (!r || k<r) ) { pr = y; r = k; }
+            }
+            h += ")";
+          }
+        }
+        if( r ) h += " "+std::to_string(r)+" registers";
+        if( how ) *how = h;
+        if( regs ) *regs = r;
         return pr;
       }
     }
@@ -1152,9 +1178,9 @@ struct BankCl {
   // the kernels for a shape, built once; 0: a failure
   const Prog* Get(const Shape& z) {
     for( auto& p : progs ) if( p.z==z ) return &p;
-    Prog p = {z, {}, false};
+    Prog p = {z, {}, false, 0};
     std::string how;
-    cl_program pr = Program(D, z, false, &p.prof, &how);
+    cl_program pr = Program(D, z, &p.prof, &how, &p.regs);
     if( z.prof && !p.prof && ProfOn() ) say("gstt2: opencl: GSTT2_CL_PROF: this device has no clock to read (NVIDIA only)\n");
     if( z.w ) {
       if( D.prof && pr ) say("opencl: the bank's kernel for W=%d, KP=%d, %d sets, network %d/%d%s:%s\n", z.w, z.kp, z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str());
@@ -1217,10 +1243,18 @@ struct BankCl {
     // the kernels: of the updates, and of the coder at the widths in the race
     const Prog* pu = Get({0, KP, S, H, E, 0, 0, 0});
     std::vector<const Prog*> pc;
-    if( race ) for( const Way& y : ways ) { sz.w = y.w; sz.cap = y.cap; pc.push_back(Get(sz)); }
-    else pc.push_back(Get(sz));
-    for( const Prog* p : pc ) if( !p ) return false;
+    if( race ) for( const Way& y : ways ) {
+      sz.w = y.w; sz.cap = y.cap;
+      const Prog* p = Get(sz);
+      if( !p ) return false;
+      // a cap that changes nothing: the same kernel again
+      bool same = false;
+      for( const Prog* x : pc ) same |= x->z.w==p->z.w && x->regs && x->regs==p->regs;
+      if( !same ) pc.push_back(p);
+    } else pc.push_back(Get(sz));
+    if( !pc[0] ) return false;
     const int nw = int(pc.size());               // one without a race
+    race = race && nw>1;
     if( !pu ) return false;
     const bool prof = pc[0]->prof;
     const cl_kernel ku = pu->k[0], ka = pu->k[1], kz = pu->k[2], ki = pu->k[3];
@@ -1359,27 +1393,28 @@ struct BankCl {
         if( i==2*nw ) {
           cur = int(std::min_element(lap.begin(), lap.end())-lap.begin());
           race = false;
-          sz.w = ways[cur].w; sz.cap = ways[cur].cap;
+          sz.w = pc[cur]->z.w; sz.cap = pc[cur]->z.cap;
           fits.push_back({sz, nl});
           if( D.prof ) {
             std::string o;
             char z[96];
             for( int k = 0; k<nw; k++ ) {
-              snprintf(z, sizeof(z), "%s%.0f us at W=%d", k ? ", " : "", lap[k]*1e6/RACE_EP, ways[k].w); o += z;
-              if( D.nvopt ) { snprintf(z, sizeof(z), ways[k].cap ? " (registers up to %d)" : " (registers uncapped)", ways[k].cap); o += z; }
+              snprintf(z, sizeof(z), "%s%.0f us at W=%d", k ? ", " : "", lap[k]*1e6/RACE_EP, pc[k]->z.w); o += z;
+              if( pc[k]->regs ) { snprintf(z, sizeof(z), " (%d registers)", pc[k]->regs); o += z; }
+              else if( D.nvopt && pc[k]->z.cap ) { snprintf(z, sizeof(z), " (up to %d registers)", pc[k]->z.cap); o += z; }
             }
             say("opencl: %d lanes%s, KP=%d, network %d/%d: a full epoch with its updates takes %s\n", nl, per ? (" ("+std::to_string(per)+" an SM)").c_str() : "", KP, net ? H : 0, net ? E : 0, o.c_str());
           }
           if( prof ) Zero(kz, PRF, size_t(nl)*64);         // the winner's clocks only
         }
-        w = ways[cur].w;
+        w = pc[cur]->z.w;
         th = wall();
       }
       const size_t ne = size_t(nl)*eb;
       const cl_kernel kc = pc[cur]->k[0];
       D.Args(kc, "bk_code", 39, {t, eb, ep});
       const bool full = eb==uint(c.B);
-      D.Launch(kc, CodeName(w, D.nvopt ? pc[cur]->z.cap : 0, full).c_str(), 1, size_t(nl)*w, 1, size_t(w), 1);
+      D.Launch(kc, CodeName(w, pc[cur]->regs ? pc[cur]->regs : D.nvopt ? -pc[cur]->z.cap : 0, full).c_str(), 1, size_t(nl)*w, 1, size_t(w), 1);
       // the updates' parts, one launch each with GSTT2_CL_SPLIT=1 (for -v's
       // table: the same work, a few more launches)
       const qword mark = ep%16==15 ? StepBytes(n, c.csize, t+eb) : 0;
@@ -1488,7 +1523,7 @@ struct BankCl {
     for( const Shape& z : zs ) {
       const int w = z.w;
       std::string how;
-      cl_program pr = Program(*D, z, true, 0, &how);
+      cl_program pr = Program(*D, z, 0, &how);
       if( !pr ) { fprintf(f, "          the kernels do not build here\n"); return; }
       if( w ) fprintf(f, "          %d work-items a lane, KP=%d, %d sets, options:%s\n", w, z.kp, z.s, how.empty() ? " none beyond the shape" : how.c_str());
       for( const char* nm : {"bk_code", "bk_upd", "bk_apl", "bk_init", "bk_zero"} ) if( (nm==std::string("bk_code"))==(w!=0) ) {

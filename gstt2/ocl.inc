@@ -61,7 +61,8 @@ static void* OclSym(void* h, const char* n) { return dlsym(h, n); }
   F(clFlush) F(clFinish) F(clWaitForEvents) F(clGetEventProfilingInfo) F(clReleaseEvent)\
   F(clReleaseProgram) F(clReleaseKernel) F(clReleaseMemObject)               \
   F(clReleaseCommandQueue) F(clReleaseContext)
-#define OCL_EACH_OPT(F) F(clCreateCommandQueueWithProperties) F(clCreateCommandQueue) F(clSetEventCallback)
+#define OCL_EACH_OPT(F) F(clCreateCommandQueueWithProperties) F(clCreateCommandQueue) F(clSetEventCallback) \
+  F(clGetProgramInfo) F(clCreateProgramWithBinary)
 
 #define OCL_PTR(n) static decltype(&::n) p_##n = 0;
 OCL_EACH(OCL_PTR)
@@ -266,6 +267,54 @@ struct OclDev {
     std::string log(n, 0);
     p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, n, &log[0], 0);
     return log;
+  }
+
+  // the registers of a kernel, from NVIDIA's log; 0: it does not say
+  static int Regs(const std::string& log, const std::string& kernel) {
+    const size_t a = log.find("function '"+kernel+"'"), u = a==std::string::npos ? a : log.find("Used ", a);
+    return u==std::string::npos ? 0 : atoi(log.c_str()+u+5);
+  }
+  // PTX with a limit to the registers of a kernel, .maxnreg after its
+  // parameters; false: this is not PTX, or it has no such kernel
+  static bool PtxCap(std::string& s, const std::string& kernel, int cap) {
+    if( s.find(".version")==std::string::npos ) return false;
+    const std::string en = ".entry "+kernel;
+    size_t a = s.find(en);
+    while( a!=std::string::npos && (isalnum(byte(s[a+en.size()])) || s[a+en.size()]=='_') ) a = s.find(en, a+1);
+    const size_t z = a==std::string::npos ? a : s.find('{', a);
+    if( z==std::string::npos ) return false;
+    const size_t m = s.find(".maxnreg", a);
+    if( m<z ) s.erase(m, s.find_first_not_of("0123456789 \t\r\n", s.find_first_of("0123456789", m))-m);
+    s.insert(s.find('{', a), ".maxnreg "+std::to_string(cap)+"\n");
+    return true;
+  }
+  // NVIDIA: the program again, with a kernel limited to cap registers.  Its
+  // driver takes -cl-nv-maxrregcount and may ignore it (581.57 does), but a
+  // program's binary is its PTX.  0: it is not (why), or it does not build
+  cl_program Capped(cl_program p, const char* kernel, int cap, const char* opts, const char*& why) {
+    size_t n = 0;
+    why = "no binary";
+    if( !ok || !p || !p_clGetProgramInfo || !p_clCreateProgramWithBinary ) return 0;
+    if( p_clGetProgramInfo(p, CL_PROGRAM_BINARY_SIZES, sizeof(n), &n, 0)!=CL_SUCCESS || !n ) return 0;
+    std::string s(n, 0);
+    byte* d = (byte*)&s[0];
+    if( p_clGetProgramInfo(p, CL_PROGRAM_BINARIES, sizeof(d), &d, 0)!=CL_SUCCESS ) return 0;
+    why = "the binary is not PTX";
+    if( !PtxCap(s, kernel, cap) ) return 0;
+    why = "the PTX does not build";
+    auto it = progs.find(s);
+    if( it!=progs.end() ) return it->second;
+    const double t0 = wall();
+    const byte* c = (const byte*)s.data();
+    cl_int e = CL_SUCCESS, st = CL_SUCCESS;
+    n = s.size();
+    cl_program x = p_clCreateProgramWithBinary(ctx, 1, &dev, &n, &c, &st, &e);
+    if( e==CL_SUCCESS && x ) {
+      e = p_clBuildProgram(x, 1, &dev, opts, 0, 0);
+      if( e!=CL_SUCCESS ) { p_clReleaseProgram(x); x = 0; }
+    } else x = 0;
+    build_s += wall()-t0;
+    return progs[s] = x;
   }
 
   // a kernel that can run work-groups of ls

@@ -480,6 +480,9 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
     there on clang's PTX with 12, 52 and 84 B of loads from spills in the
     code. The model above gives 234 µs for `bk_code` instead of 294 if
     the spills cost nothing. The race times the cap of 128 as well.
+    Driver 581.57 did not keep the caps: `gstt2 l -v` showed 128 registers
+    at 128, 96, 80 and 72 (W = 64) and 162 at 128 (W = 128). So all lanes
+    never ran in one wave there (see *The register cap* below).
   - *Bytes.* When the weights of the network's products fit a byte, they are
     stored by bytes and multiplied with `dp4a`, 4 products an instruction
     instead of 2, with half the loads. A trained network's weights are far
@@ -540,6 +543,18 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   12.9 gives the kernels 130 to 240 registers on clang's PTX without a cap.
   NVIDIA's own compiler took 80 for the previous version under a cap of 128,
   with 24 B of spills.
+- **The register cap.** NVIDIA's compiler gets `-cl-nv-maxrregcount`. When
+  its log shows more registers than that, or none (a program from the
+  driver's cache), gstt2 takes the program's binary, which on NVIDIA is
+  PTX, adds the directive `.maxnreg` to `bk_code` and builds that. ptxas
+  12.9 keeps to it (72, 80 and 96 at W = 64, also with another cap as an
+  option); a driver has not been tried. If the binary is not PTX or does not
+  build, the option is tried once more without its `=`, and otherwise the
+  first build stays. `-v` and `gstt2 l -v` print which of these happened and
+  the registers. The race leaves out a cap that gives a kernel with the same
+  registers as another, and `-v` labels the launches with the registers
+  (`bk_code W=64/80`; `W=64/<=80` with the cap if the log
+  does not give them).
 - **Where the time goes.** With `GSTT2_CL_PROF=1`, an NVIDIA build reads
   the SM clock in work-item 0 at each barrier. At the end of a run it
   prints the clocks a lane spends on a byte in each phase: the byte's
