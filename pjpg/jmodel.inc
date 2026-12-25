@@ -1026,6 +1026,10 @@ struct JModel : Model<f_DEC, LV> {
   // (version 125) a split part's planes after the first chroma (Cr) coded
   // by a third state (split_planes()): an archive of version 125 or later
   bool cr_v125_;
+  // (version 128) a part that takes the kept part's blocks as context moved
+  // (mv_dx, mv_dy or lm_on) split all the same (code_planes()): an archive
+  // of version 128 or later
+  bool mo_v128_;
   // each plane index's sets, as its first trial chose them (-1: none yet);
   // later planes of that index take them without a trial (one after the
   // first would be unfair: the other set has learnt only the first trial's
@@ -1593,7 +1597,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, cr_v125_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, cr_v125_ = true, mo_v128_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 4; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
@@ -5767,8 +5771,12 @@ struct JModel : Model<f_DEC, LV> {
     // more; the photograph and seven encodings of it, four of which take
     // the one before so, that copy among them, 0.40 % larger: PLAN.md
     // section 16): then coded by this state alone, its tables the whole
-    // part's
-    if (split_ && tcon_) split_ = false, fits_prev = img_total_, state_caps(img_total_, 0);
+    // part's. (Version 128) unless it takes them moved (mv_dx, mv_dy, or
+    // tile by tile, lm_on), a frame of a sequence or a burst, where the
+    // split costs little (12 frames of 3000x2000 0.09 % more, 16 frames of
+    // 1920x1080 0.05 % less; those seven encodings, none moved, as before)
+    // and their decompression takes 12 to 23 % less time
+    if (split_ && tcon_ && !(mo_v128_ && (mv_dx || mv_dy || lm_on))) split_ = false, fits_prev = img_total_, state_caps(img_total_, 0);
     int br[4];
     if (!same && band_rows(ji, br))
       band_planes(ji.prec, keep, br);
