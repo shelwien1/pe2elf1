@@ -225,11 +225,39 @@ template <int f_DEC, class C> struct bm_fam {
   };
   bm_in pre[2];
   int pv, ps;
-  //  (counters 0-7 gathered, 8 and 9 loaded; bm_p and bm_q eight at a
-  //  time; then cm_stretch of the Ps of 0-7, and of those of 8 and 9 with
-  //  the four Qs, chosen by lanes 2-5 of vqk)
+  //  Gathers or loads (as jfam.inc's value families, which say why): the
+  //  family's first kGtN bits timed by the time stamp counter, by gathers
+  //  and by loads in turn (a bit of kGtMax ticks or more, an interrupt's,
+  //  not counted), then each bit by the way that took less time a bit;
+  //  loads from the start where a family has found them faster already
+  //  (jv_gslow), which this one's finding them so sets too. The same
+  //  values either way.
+  static constexpr u32 kGtN = 8192;
+  static constexpr u64 kGtMax = 20000;
+  bool vg;
+  u32 gtn, gtb[2];
+  u64 gts[2];
+  NOINLINE void gt_end(u64 t0) {
+    const u64 t = __builtin_ia32_rdtsc() - t0;
+    if(t < kGtMax)
+      gts[vg] += t, gtb[vg]++;
+    vg = !vg;
+    if(!--gtn) {
+      vg = gts[1] * gtb[0] <= gts[0] * gtb[1];
+      if(!vg)
+        __atomic_store_n(&jv_gslow, 1, __ATOMIC_RELAXED);
+    }
+  }
+  //  (counters 0-7 gathered or loaded, 8 and 9 loaded; bm_p and bm_q
+  //  eight at a time; then cm_stretch of the Ps of 0-7, and of those of 8
+  //  and 9 with the four Qs, chosen by lanes 2-5 of vqk)
+  template <bool G>
   INLINE void xin(u32 pi, bm_in &o) const {
-    o.va = _mm256_i32gather_epi32((const int *)ct0, _mm256_add_epi32(_mm256_load_si256((const __m256i *)so), _mm256_set1_epi32((int)pi)), 4);
+    if(G)
+      o.va = _mm256_i32gather_epi32((const int *)ct0, _mm256_add_epi32(_mm256_load_si256((const __m256i *)so), _mm256_set1_epi32((int)pi)), 4);
+    else
+      o.va = _mm256_setr_epi32((int)ct0[so[0] + pi], (int)ct0[so[1] + pi], (int)ct0[so[2] + pi], (int)ct0[so[3] + pi], (int)ct0[so[4] + pi],
+                               (int)ct0[so[5] + pi], (int)ct0[so[6] + pi], (int)ct0[so[7] + pi]);
     o.vb = _mm256_castsi128_si256(_mm_unpacklo_epi32(_mm_cvtsi32_si128((int)ct0[so[8] + pi]), _mm_cvtsi32_si128((int)ct0[so[9] + pi])));
     const __m256i m16 = _mm256_set1_epi32(0xFFFF), m8 = _mm256_set1_epi32(255), z = _mm256_setzero_si256();
     const __m256i half = _mm256_set1_epi32(CM_PHALF), one = _mm256_set1_epi32(1), eight = _mm256_set1_epi32(8);
@@ -246,8 +274,15 @@ template <int f_DEC, class C> struct bm_fam {
                                           _mm256_cmpgt_epi32(ix, _mm256_set1_epi32(7)));
     //  (lanes 6 and 7 of i2 CM_PHALF or a Q, in the table either way)
     const __m256i i2 = _mm256_blend_epi32(pb8, qi, 0x3C);
-    o.s1 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_i32gather_epi32((const int *)cm_st, pa, 2), 16), 16);
-    o.s2 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_i32gather_epi32((const int *)cm_st, i2, 2), 16), 16);
+    if(G) {
+      o.s1 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_i32gather_epi32((const int *)cm_st, pa, 2), 16), 16);
+      o.s2 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_i32gather_epi32((const int *)cm_st, i2, 2), 16), 16);
+    } else {
+      alignas(32) u32 ta[8], tb[8];
+      _mm256_store_si256((__m256i *)ta, pa), _mm256_store_si256((__m256i *)tb, i2);
+      o.s1 = _mm256_setr_epi32(cm_st[ta[0]], cm_st[ta[1]], cm_st[ta[2]], cm_st[ta[3]], cm_st[ta[4]], cm_st[ta[5]], cm_st[ta[6]], cm_st[ta[7]]);
+      o.s2 = _mm256_setr_epi32(cm_st[tb[0]], cm_st[tb[1]], cm_st[tb[2]], cm_st[tb[3]], cm_st[tb[4]], cm_st[tb[5]], cm_st[tb[6]], cm_st[tb[7]]);
+    }
   }
 #endif
   void Init() {
@@ -290,6 +325,9 @@ template <int f_DEC, class C> struct bm_fam {
   //  (the template's tables none: kOwn)
   void wire(typename C::T *, tc_rc<f_DEC> *r) {
     rc = r;
+#ifdef PJPG_AVX2
+    vg = !__atomic_load_n(&jv_gslow, __ATOMIC_RELAXED), gtn = vg ? kGtN : 0, gtb[0] = gtb[1] = 0, gts[0] = gts[1] = 0;
+#endif
     tc_ifits("mixer", C::kM, (sz)ND * NIN);
     tc_ifits("mixer 2", C::kW, (sz)ND * NIN);
     tc_ifits("mixer 3", C::kS + C::kT, (sz)ND * NIN);
@@ -496,10 +534,19 @@ template <int f_DEC, class C> struct bm_fam {
     bm_train(w, x, 16, e);
 #endif
   }
-  INLINE int bit(int node, int b) {
+#ifdef PJPG_AVX2
+  INLINE int bit(int node, int b) { return vg ? bitg<true>(node, b) : bitg<false>(node, b); }
+#else
+  INLINE int bit(int node, int b) { return bitg<true>(node, b); }
+#endif
+  template <bool G>
+  INLINE int bitg(int node, int b) {
     if(UNLIKELY((unsigned)(node - 1) >= 255u))
       err_raise("internal: decision node %d of a byte", node);
     TC_DUMP(rec('B', node, b, prp, hs));
+#ifdef PJPG_AVX2
+    const u64 gt0 = gtn ? __builtin_ia32_rdtsc() : 0;
+#endif
     u32 pi;
     if(node < 16)
       pi = (u32)node;
@@ -526,12 +573,12 @@ template <int f_DEC, class C> struct bm_fam {
     if(pv)
       in = pre[ps];
     else
-      xin(pi, in);
+      xin<G>(pi, in);
     pv = node < 8 || (node >= 16 && node < 128);
     if(pv) {
-      xin(kNodes.si[2 * node + (ENC ? b : 0)], pre[0]);
+      xin<G>(kNodes.si[2 * node + (ENC ? b : 0)], pre[0]);
       if(!ENC)
-        xin(kNodes.si[2 * node + 1], pre[1]);
+        xin<G>(kNodes.si[2 * node + 1], pre[1]);
     }
     _mm256_store_si256((__m256i *)x, in.s1);
     _mm256_store_si256((__m256i *)(x + 8), _mm256_blend_epi32(in.s2, _mm256_setr_epi32(0, 0, 0, 0, 0, 0, sp, 256), 0xC0));
@@ -630,7 +677,14 @@ template <int f_DEC, class C> struct bm_fam {
       __m256i cur = _mm256_blendv_epi8(_mm256_and_si256(c, m16), _mm256_set1_epi32(CM_CONE / 2), fresh);
       __m256i cq = _mm256_blendv_epi8(_mm256_srli_epi32(c, 24), _mm256_set1_epi32(128), fresh);
       t = _mm256_sub_epi32(t, _mm256_cmpgt_epi32(_mm256_load_si256((const __m256i *)(vlim + 8 * j)), t));
-      const __m256i rec = _mm256_and_si256(_mm256_i32gather_epi32((const int *)cm_rec, t, 2), m16);
+      __m256i rec;
+      if(G)
+        rec = _mm256_and_si256(_mm256_i32gather_epi32((const int *)cm_rec, t, 2), m16);
+      else {
+        alignas(32) u32 tt[8];
+        _mm256_store_si256((__m256i *)tt, t);
+        rec = _mm256_setr_epi32(cm_rec[tt[0]], cm_rec[tt[1]], cm_rec[tt[2]], cm_rec[tt[3]], cm_rec[tt[4]], cm_rec[tt[5]], cm_rec[tt[6]], cm_rec[tt[7]]);
+      }
       cur = _mm256_add_epi32(cur, _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_sub_epi32(_mm256_load_si256((const __m256i *)(vtg[b] + 8 * j)), cur), rec), CM_CBITS));
       cq = _mm256_add_epi32(cq, _mm256_srai_epi32(_mm256_add_epi32(_mm256_sub_epi32(_mm256_set1_epi32(b ? 0 : 255), cq), _mm256_set1_epi32(4)), 3));
       _mm256_store_si256((__m256i *)(v + 8 * j), _mm256_or_si256(_mm256_or_si256(cur, _mm256_slli_epi32(t, 16)), _mm256_slli_epi32(cq, 24)));
@@ -643,6 +697,10 @@ template <int f_DEC, class C> struct bm_fam {
       cs[k][pi] = bm_upd(v[k], b, lim[k], tg[k]);
 #endif
     }
+#ifdef PJPG_AVX2
+    if(UNLIKELY(gtn))
+      gt_end(gt0);
+#endif
     return b;
   }
   void dump_discard() { TC_DUMP(discard()); }

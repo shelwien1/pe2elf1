@@ -1281,6 +1281,10 @@ four largest files 13.99 and 13.71 instead of 16.08 and 15.63: both builds timed
 day the machine ran faster than for the table); main.jpg decompressed with the default threads
 in 2.51 s of wall time instead of 2.87.
 
+The byte model (text, executables, metadata) chooses in the same way since then: on this
+machine 1.5 MB of text decompressed in 1.65 s instead of 1.92 and compressed in 1.44 instead of
+1.59, 1.5 MB of an executable in 1.85 and 1.65 instead of 2.10 and 1.81 (one core).
+
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part
 of the image whole: the image cut in half about 1.05 times
