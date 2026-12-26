@@ -104,6 +104,7 @@ struct Gate {
   void lock() { EnterCriticalSection(&m); }
   void unlock() { LeaveCriticalSection(&m); }
   void sleep() { SleepConditionVariableCS(&cv, &m, INFINITE); }
+  void sleep_ms(int ms) { SleepConditionVariableCS(&cv, &m, (DWORD)ms); }
   void wake() { WakeAllConditionVariable(&cv); }
 #else
   pthread_mutex_t m;
@@ -113,6 +114,14 @@ struct Gate {
   void lock() { pthread_mutex_lock(&m); }
   void unlock() { pthread_mutex_unlock(&m); }
   void sleep() { pthread_cond_wait(&cv, &m); }
+  // (at most ms milliseconds, or until a wake())
+  void sleep_ms(int ms) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += ms / 1000, t.tv_nsec += (long)(ms % 1000) * 1000000;
+    if (t.tv_nsec >= 1000000000) t.tv_sec++, t.tv_nsec -= 1000000000;
+    pthread_cond_timedwait(&cv, &m, &t);
+  }
   void wake() { pthread_cond_broadcast(&cv); }
 #endif
   int64_t n;
@@ -142,6 +151,55 @@ struct Gate {
     const int64_t v = n;
     unlock();
     return v;
+  }
+};
+
+// A run's progress, for pjpg.cpp's progress line: in the units of the
+// run's input compressing, of its archive decompressing, those before the
+// part being coded done (base), and of the part's span those its blocks
+// coded say (bd of bt: of its first image, or a lossless image's samples).
+// The run's thread sets base, span and bt (inside seq's odd values), the
+// threads coding the part's planes add to bd, once a row of blocks; another
+// thread reads it (done()). All by __atomic, no lock: nothing the coding
+// waits for
+struct alignas(8) PjProg {
+  uint64_t seq, base, span, bt, bd;
+  void Init() { seq = base = span = bt = bd = 0; }
+  void put(uint64_t b, uint64_t s, uint64_t t, bool clear) {
+    const uint64_t q = __atomic_load_n(&seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&seq, q + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_store_n(&base, b, __ATOMIC_RELAXED), __atomic_store_n(&span, s, __ATOMIC_RELAXED), __atomic_store_n(&bt, t, __ATOMIC_RELAXED);
+    if (clear) __atomic_store_n(&bd, (uint64_t)0, __ATOMIC_RELAXED);
+    __atomic_store_n(&seq, q + 2, __ATOMIC_RELEASE);
+  }
+  // (the run's thread) all before b done, no part begun
+  void at(uint64_t b) { put(b, 0, 0, true); }
+  // the part being coded from b on, of s units
+  void part(uint64_t b, uint64_t s) { put(b, s, 0, true); }
+  // the part's first image: of t blocks (or samples)
+  void image(uint64_t t) {
+    if (!__atomic_load_n(&bt, __ATOMIC_RELAXED)) put(__atomic_load_n(&base, __ATOMIC_RELAXED), __atomic_load_n(&span, __ATOMIC_RELAXED), t, true);
+  }
+  // the part from b on of s units after all (its first image's as before)
+  void widen(uint64_t b, uint64_t s) { put(b, s, __atomic_load_n(&bt, __ATOMIC_RELAXED), false); }
+  // (any thread coding the part) k more of its blocks coded
+  void add(uint64_t k) { __atomic_fetch_add(&bd, k, __ATOMIC_RELAXED); }
+  // (another thread) the units done: base and span's share, bd of bt (a
+  // value made while the run's thread changed them tried again, a few times)
+  uint64_t done() const {
+    uint64_t b = 0, s = 0, t = 0, d = 0;
+    for (int k = 0; k < 64; k++) {
+      const uint64_t q = __atomic_load_n(&seq, __ATOMIC_ACQUIRE);
+      b = __atomic_load_n(&base, __ATOMIC_RELAXED), s = __atomic_load_n(&span, __ATOMIC_RELAXED);
+      t = __atomic_load_n(&bt, __ATOMIC_RELAXED), d = __atomic_load_n(&bd, __ATOMIC_RELAXED);
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      if (!(q & 1) && __atomic_load_n(&seq, __ATOMIC_RELAXED) == q) break;
+      t = 0;
+    }
+    if (!t || !s) return b;
+    const uint64_t f = (d < t ? d : t) * 4096 / t;  // (bt below 2^52: no overflow)
+    return b + (s >> 12) * f + ((s & 4095) * f >> 12);
   }
 };
 

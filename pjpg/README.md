@@ -1546,13 +1546,23 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 ## Use
 
 ```
-pjpg c [-v] [-s] [-b] [-y] [-t N] [-r RAW] IN OUT  compress
-pjpg d [-v] [-t N] [-r RAW] IN OUT                 decompress
-pjpg t [-v] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare
+pjpg c [-v] [-q] [-s] [-b] [-y] [-t N] [-r RAW] IN OUT  compress
+pjpg d [-v] [-q] [-t N] [-r RAW] IN OUT                 decompress
+pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare
 ```
 
-`-v` prints what each part of the model costs. Decompression writes its output only when the
-archive decodes completely and its CRC matches. OUT and RAW are written to a name beside them
+`-v` prints what each part of the model costs. Where stderr is a terminal, a run that takes
+more than a second shows a progress line there, written over every quarter of a second
+(`pjpg: compressing 18.6 MB: 61.5%, 0:10, 0:07 left`: the input's size compressing, the
+archive's decompressing, the share done, the time so far and, from 3 s and 2 % on, the time
+left at the rate so far), and cleared before the result; `t` and `-y` show the decompression
+after it as `testing` or `verifying`; `-q` shows none (since the release after version 135).
+The coding threads only count the block rows they finish (one add to a shared counter a row;
+a part that is not split also its place in the archive) and a thread of its own, not one of
+`-t`'s, reads the counts and writes the line, so it takes no time measured: the run's share
+done is the bytes of its segments, parts and images before it, and of the current image's
+bytes (decompressing a split image, its streams') the share of its blocks coded.
+Decompression writes its output only when the archive decodes completely and its CRC matches. OUT and RAW are written to a name beside them
 (`OUT.pjpg-PID`) and then renamed, so that they are whole or as they were (where they are a
 device, a symbolic link or a file of several names, in place). `-y` decompresses the archive
 in memory and compares it with the input before it is written, as `t` does (about the time

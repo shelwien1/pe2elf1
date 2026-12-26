@@ -1578,6 +1578,18 @@ struct JModel : Model<f_DEC, LV> {
   const int* halt_;
   int bw_prec_, bw_keep_, bw_err_;
   char bw_why_[256];
+  // the run's progress (pjpg.cpp's progress line; null none), in this
+  // state and the others it makes: each row of blocks (or samples) added;
+  // decompressing a part coded by the run's state through the run's coder
+  // (pg_own_), the archive read so far set instead
+  PjProg* pg_;
+  bool pg_own_;
+  void pg_row(u64 k) {
+    if (!ENC && pg_own_)
+      pg_->at(this->n_in);
+    else
+      pg_->add(k);
+  }
   // (compressing) a plane's decisions coded by a thread of their own as
   // code_block() hands them over (pp_start()): the ring they go by, the
   // thread, its buffer, the error it ended with, if any
@@ -1644,6 +1656,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_ = crs_ = nullptr, cbg_ = nullptr, crt_on_ = false;
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
+    pg_ = nullptr, pg_own_ = false;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     ek_init();
     pp_on_ = false, pp_buf_ = nullptr, pp_err_ = 0, pp_why_[0] = 0, pp_st_ = 0, pq_xf_ = 0, pq_mb_ = 0, pq_ = {};
@@ -1792,6 +1805,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->cw_is_ = true;
     cw_->tc_verbose = this->tc_verbose;
     cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_;  // (its start by them)
+    cw_->pg_ = pg_;
     cw_->start(this->rated_);
     cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
   }
@@ -1809,6 +1823,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->cw_is_ = true;
     cr_->tc_verbose = this->tc_verbose;
     cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_;  // (its start by them)
+    cr_->pg_ = pg_;
     cr_->start(this->rated_);
     cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
   }
@@ -3251,6 +3266,7 @@ struct JModel : Model<f_DEC, LV> {
     u64 total = 0;
     for (int c = 0; c < npl; c++) total += ji.reached(c);
     img_total_ = total;
+    if (pg_) pg_->image(total);
     // (version 77: a part split, kSplitMin, by this state's luma and its
     // chroma state's blocks; split_planes())
     u64 cb = 0;
@@ -5660,6 +5676,7 @@ struct JModel : Model<f_DEC, LV> {
       }
       if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
       nblocks += (u64)P.w;
+      if (pg_) pg_row((u64)P.w);
       if (gate_ && !c) gate_->raise(by + 1);
       if (crt_on_ && c == 1) crg_.raise(by + 1);
     }
@@ -5874,8 +5891,11 @@ struct JModel : Model<f_DEC, LV> {
       band_planes(ji.prec, keep, br);
     else if (split_ && !same)
       split_planes(ji.prec, keep);
-    else
+    else {
+      pg_own_ = true;
       for (int c = 0; c < npl && !same; c++) code_plane(ji.prec, c, keep);
+      pg_own_ = false;
+    }
     planes_end();
     if (ji.stitch && !same) edge_push(npl && pl[0].lft);
     if (keep) tmp_keep(keep);
@@ -5936,6 +5956,7 @@ struct JModel : Model<f_DEC, LV> {
       R->cw_prec_ = prec, R->cw_keep_ = keep, R->cw_err_ = 0, R->crs_ = nullptr;
     }
     if (!ENC) {
+      const u64 pb = this->n_in;  // (the progress line's: the streams' bytes the part's span)
       u64 n[3];
       for (int i = 0; i < ns; i++) {
         n[i] = 0;
@@ -5956,6 +5977,7 @@ struct JModel : Model<f_DEC, LV> {
         }
       }
       for (int i = 0; i < ns; i++) rs[i]->mem_open(sb[i], (sz)n[i]);
+      if (pg_) pg_->widen(pb, this->n_in - pb);
     } else
       for (int i = 0; i < ns; i++) rs[i]->mem_open(nullptr, 0);
     for (int i = 0; i < ns; i++) {
@@ -6055,6 +6077,7 @@ struct JModel : Model<f_DEC, LV> {
     bw_->bw_is_ = true;
     bw_->tc_verbose = this->tc_verbose;
     bw_->eb_v130_ = this->eb_v130_, bw_->ct_v134_ = this->ct_v134_;  // (its start by them)
+    bw_->pg_ = pg_;
     bw_->start(this->rated_);
     bw_->vc117_ = vc117_, bw_->vcq_ = vcl_[1].p, bw_->vcn_ = ENC ? 0 : vcl_[1].n, bw_->vcl_[0] = vcl_[2], bw_->dp_v120_ = dp_v120_, bw_->cs_v121_ = cs_v121_, bw_->dl_v122_ = dl_v122_, bw_->cc_v123_ = cc_v123_, bw_->dr_v124_ = dr_v124_, bw_->np_v129_ = np_v129_, bw_->fs_v132_ = fs_v132_, bw_->fs_v133_ = fs_v133_;
   }
@@ -6193,6 +6216,7 @@ struct JModel : Model<f_DEC, LV> {
         W->cw_prec_ = prec, W->cw_keep_ = keep, W->cw_err_ = 0, W->crs_ = nullptr;
       }
     if (!ENC) {
+      const u64 pb = this->n_in;
       u64 n[4];
       for (int i = 0; i < ns; i++) {
         n[i] = 0;
@@ -6211,6 +6235,7 @@ struct JModel : Model<f_DEC, LV> {
         }
       }
       for (int i = 0; i < ns; i++) rs[i]->mem_open(sb[i], (sz)n[i]);
+      if (pg_) pg_->widen(pb, this->n_in - pb);
     } else
       for (int i = 0; i < ns; i++) rs[i]->mem_open(nullptr, 0);
     for (int i = 0; i < ns; i++) {
@@ -7831,6 +7856,8 @@ struct JModel : Model<f_DEC, LV> {
     int cs[4], n = 0;
     for (int c = 0; c < ji.nc; c++)
       if (ji.ll_coded[c]) total += (u64)ji.bw[c] * ji.bh[c], cs[n++] = c;
+    if (pg_) pg_->image(total);
+    pg_own_ = true;  // (coded by this state, through the run's coder)
     int b = 64 - __builtin_clzll(total ? total : 1);
     b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
     if (b > lcapb) lcapb = b, this->v_ls.cap(b);
@@ -7933,6 +7960,7 @@ struct JModel : Model<f_DEC, LV> {
     vmap.Quit();
     if (off) ll_add(ji, pl, cs, n, 0x10000 - off);
     llo_off = 0, llo_bits = 0;
+    pg_own_ = false;
     // (version 11) kept for the next, which has its frame
     if (ji.keep == 1) {
       for (int c = 0; c < lk2_nc; c++) mem_free(lk2[c]);
@@ -8880,6 +8908,7 @@ struct JModel : Model<f_DEC, LV> {
       // right of the row: its last samples of each colour
       for (int k = 1; k <= PAD; k++) cur[M - 1 + k] = cur[M - 1 + k - per * ((k + per - 1) / per)];
       nsamp += (u64)M;
+      if (pg_) pg_row((u64)M);
       if (st_keep) {
         memcpy(kre.data() + (sz)y * PAD * LL_NE, ec + (sz)(M - PAD) * LL_NE, (sz)PAD * LL_NE * sizeof(u16));
         memcpy(krr.data() + (sz)y * PAD, rc + M - PAD, (sz)PAD * sizeof(i16));

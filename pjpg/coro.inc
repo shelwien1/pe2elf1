@@ -2019,6 +2019,8 @@ struct PjArgs {
   // last; PjCoro::ref_av())
   const u64* segb;
   size_t nsegb;
+  // the run's progress, for pjpg.cpp's progress line (null: none)
+  PjProg* prog;
   void Init() {
     name = "";
     verbose = false;
@@ -2027,6 +2029,7 @@ struct PjArgs {
     whole = nullptr, out = nullptr, out_base = 0;
     base = 0, ext = nullptr, ext_n = 0, scan = false, scan_out = nullptr, seg_read = nullptr, seg_ctx = nullptr;
     vco = nullptr, segb = nullptr, nsegb = 0;
+    prog = nullptr;
   }
 };
 
@@ -2547,11 +2550,15 @@ struct PjCoro : JModel<f_DEC, LV> {
   Buf<u8> ts;
   u64 ts_lo;
   u64 tx_at;  // compressing: the text's place in the whole input (tx_try())
+  // (compressing, with the progress line's counters) a candidate image at
+  // the input's top level: its extent the part's (try_jpeg())
+  bool pg_top;
 
   uint32_t Init(const PjArgs* a) {
     this->coro_init();
     JModel<f_DEC, LV>::Init();
     args = *a;
+    this->pg_ = args.scan ? nullptr : args.prog, pg_top = false;
     this->rawm_ = args.raw;
     raw_at = 0, seg_icc = false;
     status = 1;
@@ -5750,6 +5757,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     if (!len) len = damaged(s);
     if (!len) return 0;
+    if (pg_top) pg_top = false, this->pg_->part(src_off + s, len);
     part_s = s;
     nest_find(s);
     // (version 8: kept for the next image if that has this one's frame)
@@ -7627,6 +7635,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ib.resize((size_t)1 << 16);
     size_t i = 0, raw = 0;  // the next byte to look at; where the raw bytes not yet coded start
     for (;;) {
+      if (this->pg_) this->pg_->at(src_off + raw);
       while (i - raw >= 65536) {  // a full chunk of raw bytes
         raw_part(src.data() + raw, 65536);
         raw += 65536;
@@ -7668,7 +7677,9 @@ struct PjCoro : JModel<f_DEC, LV> {
           raw += n;
         }
         size_t skip;
+        pg_top = this->pg_ != nullptr;
         size_t n = try_jpeg(i, skip);
+        pg_top = false;
         if (n) {
           i += n;
           raw = i;
@@ -7892,6 +7903,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // decompressing: a part of kind (raw bytes or an image) into the output
   // (into sink inside a text); false if not a kind of those
   bool dec_part(int kind) {
+    if (this->pg_) this->pg_->at(this->n_in);
     if (kind == kPartFlat && arc_ver >= 126) {
       rb.resize(65536);
       this->flat_bytes(nullptr, rb.data(), 65536);
