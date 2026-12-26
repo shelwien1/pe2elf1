@@ -1295,6 +1295,15 @@ writer takes 42 ms of big_420 made progressive (jpegtran) instead of 135 ms, and
 decompression 1.965 s instead of 2.045 (-3.9 %); A10 made progressive 0.699 s instead of 0.723
 (-3.4 %). The output is the same.
 
+Since the release after version 135 the compressor also does in threads the work it did on one
+thread before the planes are coded: it writes each sequential scan (and each progressive DC
+scan) again by ranges, as the decompressor does, and compares the bytes with the source's
+(where they differ it writes the scan alone again, as before, to find where); it hashes the
+planes for earlier images in pieces; and it scores each plane's flags as jobs, the histograms
+by pieces. The coding of big_420 starts 124 ms after the start instead of 165; big_420
+compresses in 1.499 s instead of 1.546 (-3.0 %), A10 in 0.617 s instead of 0.638 (-3.2 %). The
+archives are the same.
+
 Also since the release after version 134 each value coder times its first 4,096 values, its
 counters read by AVX2 gathers and by plain loads in turn, and goes on by the faster; the output
 is the same either way. CPUs whose gathers are slow (Intel's of 2015 to 2021 under the

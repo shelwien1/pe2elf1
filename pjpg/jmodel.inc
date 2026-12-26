@@ -1949,12 +1949,10 @@ struct JModel : Model<f_DEC, LV> {
     return ~(lo | hi << 32) & ~(u64)1;
   }
 #endif
-  static i64 vh_score(const JPlane& P, i64& N, int& K) {
-    N = 0, K = 0;
-    u32* h = (u32*)calloc((sz)64 * 257, sizeof(u32));
-    if (!h) return mem_short_ = true, 0;
-    const sz nb = (sz)P.w * (sz)P.h;
-    for (sz b = 0; b < nb; b++) {
+  // (its blocks b0 to b1's values into h: 64 rows of 257, row k
+  // coefficient k's counts of |v| to 255 and over)
+  static void vh_hist(const JPlane& P, sz b0, sz b1, u32* h) {
+    for (sz b = b0; b < b1; b++) {
       const short* s = P.coef + b * 64;
 #ifdef PJPG_AVX2
       for (u64 m = vh_nz(s); m; m &= m - 1) {
@@ -1967,6 +1965,9 @@ struct JModel : Model<f_DEC, LV> {
           h[k * 257 + (a < 255 ? a : 255)]++;
         }
     }
+  }
+  static i64 vh_eval(const u32* h, i64& N, int& K) {
+    N = 0, K = 0;
     i64 S = 0;
     for (int k = 1; k < 64; k++) {
       const u32* c = h + k * 257;  // (c[256] 0)
@@ -1984,8 +1985,16 @@ struct JModel : Model<f_DEC, LV> {
         }
       K += nk >= kVhPlaceN && sk * 2 >= nk * 65536;
     }
-    free(h);
     return N ? S / N : 0;
+  }
+  static i64 vh_score(const JPlane& P, i64& N, int& K) {
+    N = 0, K = 0;
+    u32* h = (u32*)calloc((sz)64 * 257, sizeof(u32));
+    if (!h) return mem_short_ = true, 0;
+    vh_hist(P, 0, (sz)P.w * (sz)P.h, h);
+    const i64 S = vh_eval(h, N, K);
+    free(h);
+    return S;
   }
   // (version 85) how many of a plane's blocks of kVoNz nonzero AC values or
   // more (N, the first kVoCap of them) are one before them again exactly, in
@@ -2014,24 +2023,102 @@ struct JModel : Model<f_DEC, LV> {
     while (cap < 2 * n) cap *= 2;
     u32* t = (u32*)calloc(cap, sizeof(u32));  // (hashes, 0 none: 8 MB at most)
     if (!t) return mem_short_ = true, 0;
+    // (r, the blocks less the hashes found, whatever their order: four
+    // blocks' hashes at a time, their multiplications side by side)
     i64 r = 0;
-    for (sz b = 0; b < nb && (sz)N < n; b++) {
-      const short* s = P.coef + b * 64;
-      if (!vo_dense(s)) continue;
-      N++;
-      u32 h = 2166136261u;
-      for (int k = 0; k < 64; k++) h = (h ^ (u16)s[k]) * 16777619u;
-      h |= 1;
-      sz i = (sz)(h ^ h >> 16) & (cap - 1);
-      while (t[i] && t[i] != h) i = (i + 1) & (cap - 1);
-      if (t[i])
-        r++;
-      else
-        t[i] = h;
+    const short* q[4];
+    int m = 0;
+    for (sz b = 0; b <= nb; b++) {
+      const bool e = b == nb || (sz)N == n;
+      if (!e) {
+        const short* s = P.coef + b * 64;
+        if (!vo_dense(s)) continue;
+        N++, q[m++] = s;
+        if (m < 4) continue;
+      }
+      u32 h[4] = {2166136261u, 2166136261u, 2166136261u, 2166136261u};
+      for (int j = m; j < 4; j++) q[j] = q[0];
+      if (m)
+        for (int k = 0; k < 64; k++)
+          for (int j = 0; j < 4; j++) h[j] = (h[j] ^ (u16)q[j][k]) * 16777619u;
+      for (int j = 0; j < m; j++) {
+        const u32 g = h[j] | 1;
+        sz i = (sz)(g ^ g >> 16) & (cap - 1);
+        while (t[i] && t[i] != g) i = (i + 1) & (cap - 1);
+        if (t[i])
+          r++;
+        else
+          t[i] = g;
+      }
+      m = 0;
+      if (e) break;
     }
     free(t);
     return r * 1000 / N;
   }
+  // (compressing) the planes' vh_score() and vo_share(), in threads where
+  // any of thr_free's is left: a job each plane's vo_share(), and its
+  // vh_score()'s counts by pieces of kVhPiece blocks at most (summed):
+  // big_420's 24 ms on one thread 9 ms (the same scores)
+  static constexpr sz kVhPiece = (sz)1 << 16;
+  struct PlScores {
+    struct Job {
+      int c;  // its plane, -1 for vo_share()
+      sz b0, b1;
+      u32* h;  // (vh: counts)
+    };
+    const JPlane* pl;
+    i64 s[8], n[8];
+    int k[8];
+    Job j[4 + 64];
+    int nj;
+    u8 ms[4 + 64];  // (memory ran short: mem_short_ is the thread's)
+    static void run(void* a, size_t i) {
+      PlScores& p = *(PlScores*)a;
+      Job& e = p.j[i];
+      if (e.c < 0) {
+        const int c = (int)e.b0;
+        p.s[2 * c + 1] = vo_share(p.pl[c], p.n[2 * c + 1]);
+      } else if (e.h)
+        vh_hist(p.pl[e.c], e.b0, e.b1, e.h);
+      p.ms[i] = mem_short_;
+    }
+    void make(const JPlane* P, int np) {
+      pl = P, nj = 0;
+      if (np > 4) np = 4;
+      int f[4];  // (each plane's first vh job)
+      for (int c = 0; c < np; c++) {
+        j[nj++] = {-1, (sz)c, 0, nullptr};
+        const sz nb = (sz)P[c].w * P[c].h;
+        sz m = (nb + kVhPiece - 1) / kVhPiece;
+        if (m < 1) m = 1;
+        if (m > 16) m = 16;
+        f[c] = nj;
+        for (sz t = 0; t < m; t++) {
+          u32* h = (u32*)calloc((sz)64 * 257, sizeof(u32));
+          if (!h) mem_short_ = true;
+          j[nj++] = {c, nb * t / m, nb * (t + 1) / m, h};
+        }
+      }
+      if (nj > 2 && __atomic_load_n(&thr_free, __ATOMIC_RELAXED) > 0)
+        par_for((size_t)nj, run, this);
+      else
+        for (int i = 0; i < nj; i++) run(this, (size_t)i);
+      for (int i = 0; i < nj; i++)
+        if (ms[i]) mem_short_ = true;
+      for (int c = 0; c < np; c++) {
+        const int e = c + 1 < np ? f[c + 1] - 1 : nj;
+        bool ok = true;
+        for (int i = f[c]; i < e; i++) ok &= j[i].h != nullptr;
+        u32* h = j[f[c]].h;
+        if (ok)
+          for (int i = f[c] + 1; i < e; i++)
+            for (sz x = 0; x < (sz)64 * 257; x++) h[x] += j[i].h[x];
+        s[2 * c] = ok ? vh_eval(h, n[2 * c], k[2 * c]) : (n[2 * c] = 0, k[2 * c] = 0, 0);
+        for (int i = f[c]; i < e; i++) free(j[i].h);
+      }
+    }
+  };
   // ---- (version 86) the match model
   // A plane whose blocks repeat (a screenshot's glyphs, a chart's, a
   // photograph's clipped highlights) codes each block against a candidate,
@@ -5737,14 +5824,15 @@ struct JModel : Model<f_DEC, LV> {
     // where a place shows it (vh_score()'s K; compressor only, after
     // version 84: of 208 files, 10 smaller by 3,425 bytes, none larger;
     // every plane's on, 99 smaller by 7,342 and 52 larger by 1,453)
+    PlScores sc;
+    if (ENC && !same) sc.make(pl, npl);
     for (int c = 0; c < 4; c++) {
       vhf_[c] = false;
       if (c < npl && !same) {
         i64 v = 0;
         if (ENC) {
-          i64 n;
-          int k;
-          const i64 s = vh_score(pl[c], n, k);
+          const i64 n = sc.n[2 * c], s = sc.s[2 * c];
+          const int k = sc.k[2 * c];
           v = (n >= kVhMinN && (s >= kVhLattice || k > 0)) || (vlr_ >> c & 1 && !memcmp(vlq_[c], pl[c].q, sizeof vlq_[c]));
           memcpy(vlq_[c], pl[c].q, sizeof vlq_[c]), vlr_ |= (u8)(1 << c);
         }
@@ -5791,7 +5879,7 @@ struct JModel : Model<f_DEC, LV> {
       if (c < npl && !same) {
         i64 v = 0;
         if (ENC) {
-          vs[c] = vo_share(pl[c], vn[c]);
+          vs[c] = sc.s[2 * c + 1], vn[c] = sc.n[2 * c + 1];
           v = vn[c] >= kVoMinN && vs[c] >= kVoShare;
         }
         const i64 t = this->ctl(kCtlVo, v);

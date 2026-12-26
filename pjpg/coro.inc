@@ -4614,6 +4614,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // The writer's host (jwrite.inc), in one of its modes
   template <int M>
   struct Host {
+    static constexpr int kM = M;
     PjCoro* c;
     const u8* sp;    // verify: the source from the part's start
     size_t sn, si;   // its length, the next byte to compare
@@ -4634,13 +4635,28 @@ struct PjCoro : JModel<f_DEC, LV> {
     INLINE void at_mcu(uint m) {
       if (M == kHostVerify) cm = m;
     }
-    // restore: a sequential scan's MCUs to mend, or a progressive DC
-    // scan's (no gaps or cut), written, or counted, by ranges in threads
-    // (ws_run()); false where the writer writes them itself
+    // restore, verify: a sequential scan's MCUs to mend, or a progressive
+    // DC scan's (no gaps or cut), written, or counted, by ranges in threads
+    // (ws_run()); false where the writer writes them itself. Verifying,
+    // where the bytes differ from the source's, the writer writes the scan
+    // again itself, from its start, to find where (w_bad_at, w_bad_m), the
+    // events and counts the threads took let go (the scan's counts start
+    // from zero)
     bool seq_all(uint mend) {
       if constexpr (M == kHostRestore)
         return c->ws_run(*this, mend);
-      else
+      else if constexpr (M == kHostVerify) {
+        const size_t si0 = si, e0 = c->wv_ev.size(), ba = c->w_bad_at;
+        const uint li0 = li, bk = c->w_bad_k, bm = c->w_bad_m;
+        pjpg& p = *c->jq;
+        if (bad || !c->ws_run(*this, mend)) return false;
+        if (!bad && !p.w_err) return true;
+        si = si0, li = li0, bad = false, c->wv_ev.n = e0;
+        c->w_bad_at = ba, c->w_bad_k = bk, c->w_bad_m = bm;
+        p.w_err = 0, p.w_acc = 0, p.w_nbits = 0;
+        if (p.w_fq) memset(p.w_fq, 0, 2 * 4 * 256 * sizeof(u32));
+        return false;
+      } else
         return false;
     }
     // restore: a progressive AC scan's MCUs to mend (one component, no gaps
@@ -4701,6 +4717,19 @@ struct PjCoro : JModel<f_DEC, LV> {
         c->out1(b);
       else
         si++;
+    }
+    // n bytes, as put() each (ws_join())
+    void putn(const u8* b, size_t n) {
+      if (ph == 1 || !n) return;
+      if (M == kHostVerify) {
+        if (si + n <= sn && !memcmp(sp + si, b, n))
+          si += n;
+        else
+          fail();
+      } else if (M == kHostRestore)
+        c->outn(b, n);
+      else
+        si += n;
     }
     u32 pad(u32 n) {
       u32 v = 0;
@@ -4870,7 +4899,9 @@ struct PjCoro : JModel<f_DEC, LV> {
   // padding (h.pad()) and fill bytes (h.rst()) before its marker, decided
   // in the writer's order, into the output (the scan's last bits left to
   // the writer, for its padding). In a scan's first pass (its symbols
-  // counted for an optimal table) each range's counts, added. kWsMin: the
+  // counted for an optimal table) each range's counts, added. Compressing,
+  // the verify walk's scans the same way, compared with the source (its
+  // symbols counted): big_420's 30 ms on one thread 9 ms. kWsMin: the
   // blocks a range, at least; kWsMax the ranges, at most
   static constexpr u64 kWsMin = 4096;
   static constexpr uint kWsMax = 32;
@@ -4880,6 +4911,13 @@ struct PjCoro : JModel<f_DEC, LV> {
   uint wsn[kWsMax];      // their number
   Buf<u8> wso;           // the ranges' bytes stuffed
   Buf<u32> wsq;          // each range's symbol counts (2 * 4 * 256)
+  // (compressing: the verify walk's, let go before the planes are coded,
+  // which make the peak: big_420's 4 MB)
+  void ws_free() {
+    for (Buf<u8>& w : wsb) w.Quit(), w.Init();
+    for (Buf<u64>& w : wse) w.Quit(), w.Init();
+    wso.Quit(), wso.Init(), wsq.Quit(), wsq.Init();
+  }
   // (a progressive AC scan, wp_run()) the ranges planned for scan wpk (0:
   // none), the states its first pass took (wpi of them) at their first
   // MCUs (wpm), of wpe MCUs
@@ -4988,10 +5026,21 @@ struct PjCoro : JModel<f_DEC, LV> {
       a &= (1ull << b) - 1;
     };
     uint iv = 0;  // the restart intervals ended
+    // (verifying: the bytes so far compared, as the writer's h.put() would
+    // have before its h.pad() and h.rst(), which take where the source is)
+    size_t fl = 0;
+    auto sync = [&]() {
+      if constexpr (H::kM == kHostVerify) {
+        const size_t u = (size_t)(q - wso.data());
+        h.putn(wso.data() + fl, u - fl), fl = u;
+      }
+    };
     // an interval's end (enc_scan()'s, at its restart marker)
     auto rst = [&]() {
       const uint n = (8 - (b & 7)) & 7;
+      sync();
       bits(h.pad(n) & ((1u << n) - 1), n);
+      sync();
       const u32 f = h.rst();
       if (f) {
         const size_t u = (size_t)(q - wso.data());
@@ -5013,7 +5062,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       bits(wsa[i], wsn[i]);
       if (ri && i + 1 < n) rst();
     }
-    outn(wso.data(), (size_t)(q - wso.data()));
+    h.putn(wso.data() + fl, (size_t)(q - wso.data()) - fl);
     p.w_acc = a, p.w_nbits = b;
   }
 
@@ -5554,7 +5603,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     if (ji.cut && !cut_dead_zero()) return 0;
     gap_dead();
     if (!gap_dead_zero()) return 0;
-    if (!walk_write<kHostVerify>(src.data() + s, len)) {
+    const bool wok = walk_write<kHostVerify>(src.data() + s, len);
+    ws_free();
+    if (!wok) {
       // the scan differed (its data decoded to what does not write it):
       // damage there
       for (uint i = 0; i < jp->n_spans; i++)
@@ -6094,24 +6145,56 @@ struct PjCoro : JModel<f_DEC, LV> {
     return h ^ h >> 29;
   }
   // compressing: the hash of the planes and steps of the image verified
-  // last, in sh that of its planes' sizes
+  // last, in sh that of its planes' sizes. Each plane's coefficients in
+  // pieces of kRhPiece bytes, each piece's hash from sh, its plane and its
+  // place alone, the pieces in threads where any of thr_free's is left
+  // (big_420's 14 ms on one thread 5 ms); the hashes compared only with
+  // others of the run, whatever the threads (the pieces are the same)
+  static constexpr size_t kRhPiece = (size_t)1 << 20;
+  struct RhJob {
+    const u8* p[4];
+    size_t n[4], i0[5];  // each plane's bytes, its first piece
+    u64 sh;
+    u64* o;
+    static void run(void* a, size_t i) {
+      RhJob& j = *(RhJob*)a;
+      int c = 0;
+      while (i >= j.i0[c + 1]) c++;
+      const size_t at = (i - j.i0[c]) * kRhPiece, e = Min(at + kRhPiece, j.n[c]);
+      const u64 h = ref_mix(ref_mix(j.sh, (u64)c), (u64)i);
+      u64 l[4] = {h, h + 1, h + 2, h + 3};
+      for (size_t k = at; k < e; k += 32)
+        for (int t = 0; t < 4; t++) {
+          u64 v;
+          memcpy(&v, j.p[c] + k + 8 * t, 8);
+          l[t] = ref_mix(l[t], v);
+        }
+      j.o[i] = ref_mix(ref_mix(ref_mix(ref_mix(h, l[0]), l[1]), l[2]), l[3]);
+    }
+  };
   u64 ref_hash(u64& sh) const {
     u64 h = ref_mix(0, (u64)ji.nc);
     for (int c = 0; c < ji.nc; c++) h = ref_mix(h, (u64)(u32)ji.pw[c] << 32 | (u32)ji.ph[c]);
     sh = h;
-    for (int c = 0; c < ji.nc; c++) {
-      for (int k = 0; k < 64; k += 2) h = ref_mix(h, (u64)(u32)ji.q[c][k] << 32 | (u32)ji.q[c][k + 1]);
-      const u8* p = (const u8*)jp->cpl[c];
-      const size_t n = (size_t)ji.pw[c] * ji.ph[c] * 128;
-      u64 l[4] = {h, h + 1, h + 2, h + 3};
-      for (size_t i = 0; i < n; i += 32)
-        for (int j = 0; j < 4; j++) {
-          u64 v;
-          memcpy(&v, p + i + 8 * j, 8);
-          l[j] = ref_mix(l[j], v);
-        }
-      h = ref_mix(ref_mix(ref_mix(ref_mix(h, l[0]), l[1]), l[2]), l[3]);
+    RhJob j;
+    j.sh = sh, j.i0[0] = 0;
+    const int nc = ji.nc < 4 ? ji.nc : 4;
+    for (int c = 0; c < nc; c++) {
+      j.p[c] = (const u8*)jp->cpl[c], j.n[c] = (size_t)ji.pw[c] * ji.ph[c] * 128;
+      j.i0[c + 1] = j.i0[c] + (j.n[c] + kRhPiece - 1) / kRhPiece;
     }
+    const size_t m = j.i0[nc];
+    Buf<u64> o;
+    o.Init(), o.resize(m ? m : 1), j.o = o.data();
+    if (m > 1 && __atomic_load_n(&thr_free, __ATOMIC_RELAXED) > 0)
+      par_for(m, RhJob::run, &j);
+    else
+      for (size_t i = 0; i < m; i++) RhJob::run(&j, i);
+    for (int c = 0; c < nc; c++) {
+      for (int k = 0; k < 64; k += 2) h = ref_mix(h, (u64)(u32)ji.q[c][k] << 32 | (u32)ji.q[c][k + 1]);
+      for (size_t i = j.i0[c]; i < j.i0[c + 1]; i++) h = ref_mix(h, o[i]);
+    }
+    o.Quit();
     return h;
   }
   // compressing, version 127: the hash of the planes' sizes (sh, as
