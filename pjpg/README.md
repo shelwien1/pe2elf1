@@ -1583,6 +1583,22 @@ pjpg d [-v] [-q] [-t N] [-r RAW] IN OUT                 decompress
 pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare
 ```
 
+`d`'s IN may hold other bytes before the archive (since the release after version 135), such as
+a small preview image put in front of it (`cat preview.jpg a.pjpg > a.jpg`; on Windows
+`copy /b preview.jpg+a.pjpg a.jpg`): an image viewer shows the preview, ignoring the bytes after
+a JPEG's end, while `pjpg d a.jpg OUT` gives the input back, as an archiver finds its archive
+after a self-extractor's code. Where IN does not begin with an archive, pjpg looks from its start
+for the first place holding `PJPG`, a version it reads and a level byte, where the rest of IN
+fits what can be checked without decoding it (a segmented archive's table to its end; the
+archive inside a frame of copies, of SQLite databases, of Ogg pages or of RAW's shares; a stored
+archive's CRC-32), and decompresses from there; the result line ends with the bytes passed over
+(`a.jpg: 613154 -> 842468, 716 ms, the archive after 4004 bytes`). An archive with one of its
+first six bytes damaged is refused, with its place named, rather than decompressed from an
+archive inside it (a segment's, a frame's), which would give a part of the output alone; bytes
+before the archive holding `PJPG` and a version byte after it (100 to 135) are refused the same
+way, so a preview must not hold them. The search takes about 2.5 ms a MB of bytes before the
+archive and none where IN begins with one.
+
 `-v` prints what each part of the model costs. Where stderr is a terminal, a run that takes
 more than a second shows a progress line there, written over every quarter of a second
 (`pjpg: compressing 18.6 MB: 61.5%, 0:10, 0:07 left`: the input's size compressing, the

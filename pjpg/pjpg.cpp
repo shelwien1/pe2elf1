@@ -1586,6 +1586,113 @@ static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verb
   return rc;
 }
 
+// (d) An archive after other bytes: a preview image put before it (cat,
+// copy /b), which an image viewer shows, ignoring the bytes after its end,
+// while pjpg d finds the archive, as an archive's own reader finds one after
+// a self-extractor's code. A frame's table (Ogg's 0, SQLite's 1, copies' 2,
+// RAW's 3, segments' 4) at p, n bytes to the input's end, its first four
+// bytes not looked at: its kind, the place in *in where the archive inside
+// it begins (a segmented one's first segment) and in *len its length; -1
+// where no frame's table begins at p, its numbers do not fit the input or
+// *in would be past stop (the table read no further). With anyv its version
+// byte not looked at either
+static int arc_frame(const u8* p, size_t n, size_t stop, bool anyv, size_t& in, size_t& len) {
+  if (n < 6 || (!anyv && (p[4] < kVersionMin || p[4] > kVersion))) return -1;
+  const u8 v = anyv ? kVersion : p[4], l = p[5];
+  size_t q = 6;
+  if ((l == kLevelOgg && v >= 116) || (l == kLevelSql && v >= 115) || (l == kLevelDup && v >= 104)) {
+    u64 a = 0, b = 0;  // (the table's length, or the copies; the input's length)
+    if (!get_vu(p, q, n, a) || !get_vu(p, q, n, b) || q + 4 > n || a < 1) return -1;
+    q += 4;
+    if (l == kLevelDup) {
+      if (a > (n - q) / 3) return -1;
+      for (u64 i = 0, x = 0; i < 3 * a; i++)
+        if (q > stop || !get_vu(p, q, n, x)) return -1;
+    }
+    if (q > stop) return -1;
+    in = q, len = n - q;
+    return l == kLevelOgg ? 0 : l == kLevelSql ? 1 : 2;
+  }
+  if (l == kLevelRaw) {
+    if (n < 22) return -1;
+    const u64 tot = get_le(p + 6, 8), m = get_le(p + 18, 4);
+    if (m < 1 || m > (n - 22) / 8 || 22 + 8 * m > stop) return -1;
+    u64 sum = 0;
+    for (u64 i = 0; i < m; i++) {
+      const u64 x = get_le(p + 22 + 8 * i, 8);
+      if (x > tot - sum) return -1;
+      sum += x;
+    }
+    if (sum != tot) return -1;
+    in = 22 + 8 * (size_t)m, len = n - in;
+    return 3;
+  }
+  if (l == kLevelSegs) {
+    if (n < 10) return -1;
+    const u64 nj = get_le(p + 6, 4);
+    if (nj < 2 || nj > (n - 10) / 16 || 10 + 16 * nj > stop) return -1;
+    size_t at = 10 + 16 * (size_t)nj;
+    in = at, len = 0;
+    for (size_t i = 0; i < nj; i++) {
+      const u64 x = get_le(p + 18 + 16 * i, 8);
+      if (x > n - at) return -1;
+      if (!i) len = (size_t)x;
+      at += (size_t)x;
+    }
+    return at == n ? 4 : -1;
+  }
+  return -1;
+}
+
+// whether an archive begins at p, n bytes to the input's end, by what can be
+// checked without decoding it: its first six bytes, a frame's table and the
+// archive inside it (frames nest in decompress()'s order: of kind k or
+// after), a segmented one's table to the input's end, a stored one's CRC-32
+static bool arc_at(const u8* p, size_t n, int k) {
+  if (n < 6 || memcmp(p, kMagic, 4) || p[4] < kVersionMin || p[4] > kVersion) return false;
+  size_t in = 0, len = 0;
+  const int f = arc_frame(p, n, n, false, in, len);
+  if (f >= 0) return f >= k && arc_at(p + in, len, f + 1);
+  const u8 v = p[4], l = p[5];
+  if (l == kLevelStored) {
+    Crc32 c;
+    c.Init();
+    return n >= 10 && c.upd(0, p + 6, n - 10) == (u32)get_le(p + n - 4, 4);
+  }
+  // (a run's: its level byte less the bands' and trials' flags, coro.inc)
+  const int fl = (v >= 101 ? kLevelBands : 0) | (v >= 117 ? kLevelVc : 0), lev = l & ~fl;
+  return lev == Lv3::id || lev == (Lv3::id | kLevelRaw);
+}
+
+// where the archive begins in the n bytes at p, which do not begin with
+// kMagic: the first place holding kMagic where arc_at() finds one; 0 where
+// there is none, and where it is the archive inside a frame of the input
+// whose own first six bytes have one damaged, so that it would give a part
+// of the output alone (*bad that frame's place, else SIZE_MAX): a place
+// before it holding kMagic and a version (its level byte damaged), or a
+// frame's table whose archive it is, one of kMagic's bytes or the version
+// differing
+static size_t arc_find(const u8* p, size_t n, size_t& bad) {
+  bad = SIZE_MAX;
+  for (size_t c = 1; c + 6 <= n; c++) {
+    const u8* f = (const u8*)memchr(p + c, kMagic[0], n - 5 - c);
+    if (!f) break;
+    c = (size_t)(f - p);
+    if (memcmp(f, kMagic, 4) || !arc_at(f, n - c, 0)) continue;
+    for (size_t s = 0; s < c; s++) {
+      const int d = (p[s] != kMagic[0]) + (p[s + 1] != kMagic[1]) + (p[s + 2] != kMagic[2]) + (p[s + 3] != kMagic[3]) +
+                    (p[s + 4] < kVersionMin || p[s + 4] > kVersion);
+      size_t in = 0, len = 0;
+      if (!d || (d == 1 && arc_frame(p + s, n - s, c - s, true, in, len) >= 0 && s + in == c)) {
+        bad = s;
+        return 0;
+      }
+    }
+    return c;
+  }
+  return 0;
+}
+
 // whether names x and y are of one file (IN, OUT and RAW must be three: RAW
 // written and then the archive over it lost RAW's bytes): two that exist by
 // their device and inode (on Windows, their volume and file index), so that
@@ -1690,6 +1797,8 @@ static int usage() {
       "pjpg - lossless JPEG recompressor\n"
       "  pjpg c [-v] [-q] [-s] [-b] [-y] [-t N] [-r RAW] IN OUT  compress\n"
       "  pjpg d [-v] [-q] [-t N] [-r RAW] IN OUT                 decompress\n"
+      "        (IN may hold other bytes before the archive, such as a preview\n"
+      "        image put in front of it: the archive is found after them)\n"
       "  pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare\n"
       "  -t N: the threads pjpg runs at most (default: one per CPU, 8 at most;\n"
       "        the archive is the same for any N): the segments of an input of\n"
@@ -1778,6 +1887,19 @@ static int main1(int argc, char** argv) {
     say("pjpg: cannot read %s\n", rawfn);
     return 2;
   }
+  // (d: the archive after other bytes, arc_find(); in arc)
+  Buf<u8> arc;
+  view(arc, in.p, in.size());
+  size_t skip = 0;
+  if (mode == 'd' && (in.size() < 4 || memcmp(in.p, kMagic, 4))) {
+    size_t bad = SIZE_MAX;
+    skip = arc_find(in.p, in.size(), bad);
+    if (bad != SIZE_MAX) {
+      say("pjpg: %s: corrupt stream: the first bytes of the archive at byte %zu damaged\n", fin, bad);
+      return 1;
+    }
+    view(arc, in.p + skip, in.size() - skip);
+  }
   Stats st;
   st.Init();
   st.rawm = rawfn != nullptr;
@@ -1795,7 +1917,7 @@ static int main1(int argc, char** argv) {
   const bool show = tty && !quiet;
   if (show) show_begin(mode == 'd' ? "decompressing" : "compressing");
   u64 t0 = now_ms();
-  int rc = mode == 'd' ? decompress(fin, in, out, verbose, nthr, st, rawfn ? &raw : nullptr, rawfn, &tl)
+  int rc = mode == 'd' ? decompress(fin, arc, out, verbose, nthr, st, rawfn ? &raw : nullptr, rawfn, &tl)
                        : compress(fin, in, out, verbose, nthr, whole, st, rawfn ? &raw : nullptr, &tl, rawfn ? &rtl : nullptr);
   u64 t1 = now_ms();
   if (rc || verbose) show_end();
@@ -1822,7 +1944,8 @@ static int main1(int argc, char** argv) {
         t2 - t1, same ? "ok" : "MISMATCH");
     return same ? 0 : 1;
   }
-  char vs[64] = "";  // (-y: the time it took)
+  char vs[64] = "";  // (-y: the time it took; d: the bytes before the archive)
+  if (skip) snprintf(vs, sizeof vs, ", the archive after %zu bytes", skip);
   if (verify) {
     // the archive decompressed in memory and compared before it is written;
     // one that does not give the input back stored instead (pj_store()),
