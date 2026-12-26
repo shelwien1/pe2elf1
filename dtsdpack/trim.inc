@@ -192,8 +192,9 @@ struct Trim {
     return d < -3.0f ? -3.0f : d > 3.0f ? 3.0f : d;
   }
   // the sample known: v, lo and hi it, the least and the greatest there may be, less the centre it was
-  // coded about, s its scale before at()'s ds; ez its error from the centre as at() had it, in that scale
-  INLINE void learn(int j, float v, float lo, float hi, float s, float ez) {
+  // coded about, s its scale before at()'s ds; ez its error from the centre as at() had it, in that scale; bo whether a
+  // budget weighed the masses, then bc and bs how their sum's log goes with the centre, in scales, and the scale's log
+  INLINE void learn(int j, float v, float lo, float hi, float s, float ez, bool bo, float bc, float bs) {
     const LpV* const R = rate();
     // (the gradient of the log of the logistic's mass over the value's bin, of its mass from lo on to hi:
     // in the centre, F the logistic's distribution, F(v - 1/2) + F(v + 1/2) less the same of the ends; in
@@ -203,7 +204,7 @@ struct Trim {
     const LpV y = (LpV{v, lo, v, lo, v, lo, v, lo} + LpV{-0.5f, -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f}) * is;
     const LpV y1 = LP_MIX(y, lp_all((hi + 0.5f) * is), 0, 1, 2, 8, 4, 5, 6, 8);
     const LpV t = nw_tails(y1), f = y1 < 0.0f ? t : 1.0f - t;
-    const float g = (f[0] + f[2]) - (f[1] + f[3]);
+    const float g = (f[0] + f[2]) - (bo ? 1.0f + bc : f[1] + f[3]);
     const float gc = g * (1.0f / ds);
     // (the masses without the 1s the upper tails are from)
     const float pv = y1[0] < 0.0f && y1[2] >= 0.0f ? 1.0f - t[0] - t[2] : y1[0] < 0.0f ? t[2] - t[0] : t[0] - t[2];
@@ -211,7 +212,7 @@ struct Trim {
     const float dv = pv > 1e-12f ? pv : 1e-12f, dm = pm > 1e-12f ? pm : 1e-12f;
     const float hv = y1[0] * (1.0f - f[0] - f[2]) + is * t[2] * (1.0f - t[2]) / dv;
     const float hm = y1[1] * (1.0f - f[1] - f[3]) + (y1[3] - y1[1]) * t[3] * (1.0f - t[3]) / dm;
-    float gh = hm - hv;
+    float gh = (bo ? -bs : hm) - hv;
     gh = gh < -8.0f ? -8.0f : gh > 8.0f ? 8.0f : gh;
     gs[j] = gh, on[j] = 1.0f;
     LpV *const k0 = wk[kk], *const k1 = wkc[cc][kk], *const k2 = wj[j];

@@ -238,6 +238,7 @@ struct NwPc {
 #include "echo.inc"
 #include "fit.inc"
 #include "pvmix.inc"
+#include "pvlate.inc"
 
 // the logistic's tails past |y|, 8 at once: 1 / (1 + e^|y|), 2^f (f 0 to 1) by a polynomial exact at its
 // ends, within 2e-7 of it between; past 32, 0
@@ -736,11 +737,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
                 "the short fit's channels' values, the long fit's place for the rest and the subband's own");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
-  static constexpr double NW_TH = 0.9701, NW_LAM = 0.99947, NW_LAML = 0.99669, NW_RIDGE = 1.35e-6, NW_LT = 0.97;
+  static constexpr double NW_TH = 0.9701, NW_LAM = 0.99962, NW_LAML = 0.9976, NW_RIDGE = 1.35e-6, NW_LT = 0.97;
   // (NW_LAML 0.9965 before format 185, 0.996 before format 230, 0.99636 before format 233; NW_TH
   // 0.95 before format 226, 0.977 before format 227, 0.9823 before format 238, 0.977 before format
   // 241; NW_LAM 0.9985 and NW_LT 0.95 before format 230, NW_LAM 0.9991 and NW_RIDGE 1e-5 before
   // format 233, NW_RIDGE 1.1e-5 before format 241)
+  // (17 constants moved together in format 261; before it NW_LAM 0.99947, NW_LAML 0.99669, NW_AFK 3.55, NW_X2LAM
+  // 0.99155, NW_X3RIDGE 1e-4, NWC_MU 0.13, NWC_LAM 0.9065, NWC_RIDGE 0.0444, NWC_RK 0.05, NWC_GS 13.5, NWC_GR 90,
+  // NWB_LAM 0.998, NWB_RIDGE 0.075, NW_BF 6.6, NW_LSE 0.001, NW_KD 0.0015, NW_WD 0.88)
   // (since format 187, where the stream's scale factors keep to their rule, nw_rule(), the two fits'
   // values weighed by their errors' mean squares, the long one's and NW_LT of the short one's, (m /
   // m_i)^NW_SWP, m the less; elsewhere, as before, the one whose was the less taken)
@@ -769,7 +773,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // update NW_AFR, the rate kept within NW_AFL and NW_AFH times NW_LAML's, a block's errors by
   // older weights NW_AFC times its own at most; a fit's errors counted after its first NW_AFW
   // refits, the rate moved after the sums' first NW_AFN updates)
-  static constexpr double NW_AFK = 3.55, NW_AFM = 0.2, NW_AFR = 0.996, NW_AFL = 0.1, NW_AFH = 4.0, NW_AFC = 3.08;
+  static constexpr double NW_AFK = 4.6, NW_AFM = 0.2, NW_AFR = 0.996, NW_AFL = 0.1, NW_AFH = 4.0, NW_AFC = 3.08;
   static constexpr U32 NW_AFW = 32, NW_AFN = 64;
   // A least squares fit of values y by N regressors h, a whole 4: its sums, its weights, and its
   // samples yet to come into the sums, T at most (since format 259 by fit.inc: the sums, and their
@@ -947,7 +951,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // subbands have fewer, without them)
   static constexpr int NW_XO = 4, NW_XN = NW_XO + NW_NX, NW_X2N = 4, NW_XS0 = NW_CS0 - 2 * NW_K;
   // (NW_XLAM 0.97 before format 233; NW_X2LAM 0.995 before format 241, 0.9935 before format 244)
-  static constexpr double NW_XLAM = 0.9645, NW_X2LAM = 0.99155, NW_XRIDGE = 1e-4;
+  static constexpr double NW_XLAM = 0.9645, NW_X2LAM = 0.994, NW_XRIDGE = 1e-4;
   static constexpr double NW_XL2 = NW_XLAM * NW_XLAM, NW_XL4 = NW_XL2 * NW_XL2, NW_XL8 = NW_XL4 * NW_XL4;
   static constexpr double NW_XLK = NW_XL8 * NW_XL8;  // (NW_XLAM to the NW_K)
   static constexpr double NW_X2L2 = NW_X2LAM * NW_X2LAM, NW_X2L4 = NW_X2L2 * NW_X2L2, NW_X2L8 = NW_X2L4 * NW_X2L4;
@@ -970,7 +974,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // value less the fit's the blend's sixth input and a seventh choice. Since format 243 not from
   // NW_BL to NW_BU - 1, beside the long fits there)
   static constexpr int NW_X3N = NW_XN + NW_NB + NW_NC, NW_X3S = 4;
-  static constexpr double NW_X3LAM = 0.99, NW_X3RIDGE = 1e-4;
+  static constexpr double NW_X3LAM = 0.99, NW_X3RIDGE = 7.7e-5;
   static constexpr double NW_X3L2 = NW_X3LAM * NW_X3LAM, NW_X3L4 = NW_X3L2 * NW_X3L2, NW_X3L8 = NW_X3L4 * NW_X3L4;
   static constexpr double NW_X3LK = NW_X3L8 * NW_X3L8;  // (NW_X3LAM to the NW_K)
   static_assert(NW_X3N % 4 == 0 && NW_NB <= NW_NF, "the third quick fit's regressors by 4s, subband 0's the LFE's");
@@ -1073,10 +1077,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // 0.13 before format 227, 0.169 before format 230, NWC_LAM 0.9 before format 229, 0.915 before format 230; NWC_LAM2
   // 0.97 before format 229, 0.95 before format 233; NWC_RIDGE 0.04 before format 171, 0.02 before format 226, 0.026
   // before format 229, 0.075 before format 233)
-  static constexpr double NWC_MU = 0.13, NWC_LAM = 0.9065, NWC_LAM2 = 0.9615, NWC_RIDGE = 0.0444;
+  static constexpr double NWC_MU = 0.1, NWC_LAM = 0.9332, NWC_LAM2 = 0.9615, NWC_RIDGE = 0.058;
   // (since format 187 each NLMS fit's step by its error times s / sqrt(s^2 + NWC_RK e^2), s the
   // spread: robust to the errors it can't follow, as the fits' samples' weights are (NW_WG))
-  static constexpr double NWC_RK = 0.05;
+  static constexpr double NWC_RK = 0.065;
   // (since format 186 NWC_M more NLMS fits beside that one, of the same, stepping by 0.25, 0.03,
   // 0.01 and 0.003 of the power (nwc_mux(); nwc_wx), each by its own error, their errors' means as
   // its (nwc_ms's first): the NLMS part their values weighed by (m / m_i)^NWC_P, m_i a fit's errors'
@@ -1141,7 +1145,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // in steps, and not by their squares, their means an NWC_GR-th a sample (a 128th before, a 256th
   // before format 226, a 150th before format 227, a 115th before format 229): a choice is as good as
   // how often it's near, not how far its misses go; NWC_GS 16 before format 226)
-  static constexpr double NWC_GS = 13.5, NWC_GR = 90.0;
+  static constexpr double NWC_GS = 10.4, NWC_GR = 117.0;
   // (since format 171 the two parts blended, and in the subbands under NW_BL the other fit's value
   // less the one taken (nwb_x()): a least squares fit of the fit's error on the three, forgetting by
   // NWB_LAM a sample, its ridge NWB_RIDGE of its mean diagonal (nwb_R, the sums of their products,
@@ -1151,7 +1155,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // coefficients kept (nwb_a) and re-solved every NWB_P-th sample, 0 till the first; since format 230
   // on six, the third quick fit's the sixth (nw_fx3, before format 242 0 from NW_BL up))
   // (NWB_LAM 0.998 before format 185, 0.997 before format 229; NWB_RIDGE 0.01 before format 229)
-  static constexpr double NWB_LAM = 0.998, NWB_RIDGE = 0.075;
+  static constexpr double NWB_LAM = 0.9972, NWB_RIDGE = 0.0975;
   // (since format 185 a second blend beside it, of the same, forgetting by NWB_LAM2 (nwb_Rf, nwb_cf), its
   // errors' mean as the first's (MS_BF): the fourth choice the one whose mean has been the less, the faster's
   // where under NWB_K of the other's)
@@ -1456,7 +1460,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   double nw_bs[NCH][NSUB], nw_bf[NCH][NSUB], nw_bw[NCH];
   // (NW_BF 8 and NW_BE 0.005 before format 185, NW_BE 0.008 and NW_BM 0.5 before format 230, NW_BF
   // 6 before format 234, NW_BM 0.385 before format 238, 0.35 before format 242)
-  static constexpr double NW_BF = 6.6, NW_BE = 0.0176, NW_BM = 0.32;
+  static constexpr double NW_BF = 8.6, NW_BE = 0.0176, NW_BM = 0.32;
   // (since format 173 the logistic's scale of the spread the channel's, nw_lsc, from NW_LS, by the
   // same log-loss: each sample its log a step NW_LCE of the gradient, (1 - x tanh(x / 2)), kept
   // within NW_LCL..NW_LCH: FFmpeg's encodes the channels' scales move away from 0.75 to their
@@ -1473,7 +1477,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // 0.85 of the rest's)
   alignas(64) double nw_lj[NCH][4][8], nw_ls[NCH][NSUB][8], nw_la[NCH][16];
   // (NW_LJL 0.5 before format 226, 0.65 before format 240; NW_LJE 0.0005 before format 238)
-  static constexpr double NW_LJE = 0.00065, NW_LSE = 0.001, NW_LJL = 0.845, NW_LJH = 2.0;
+  static constexpr double NW_LJE = 0.00065, NW_LSE = 0.0013, NW_LJL = 0.845, NW_LJH = 2.0;
   static constexpr double NW_LAE = 0.0005;
   static int nw_ljg(int b) { return b == 0 ? 0 : b < 4 ? 1 : b < 16 ? 2 : 3; }
   double nw_lsj(int ch, int b, int j, int a) const {
@@ -1516,7 +1520,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // price less the z path's, its sum decayed by NW_KD a value (nw_dk): the fit taken where that is
   // under 0, its spread under NW_TH of the values' or not)
   double nw_dk[NCH][NSUB];
-  static constexpr double NW_KD = 0.0015;  // (1/512 before format 226)
+  static constexpr double NW_KD = 0.002;  // (1/512 before format 226)
   // (since format 226 where the z path codes such a value, its logistic mixed with the fit's, the
   // fit's weight 1 / (1 + 2^dq), dq the price difference decayed by NW_QD a value (nw_dq), where
   // NW_QL or more, NW_QH at most: code_index_nw()'s tails; the prices on every value the z path
@@ -1607,7 +1611,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   double nw_wv[NCH][2][8];
   S64 nw_wvk[NCH];  // (the subband's and subsubframe's, nw_wv's: zxid * 32 + b; 0 none)
   double nw_hw[NCH][4], nw_hw2[NCH][4], nw_zw[NCH][4], nw_zw2[NCH][4];
-  static constexpr double NW_WD = 0.88, NW_HWR = 0.005, NW_HWR2 = 0.0025, NW_ZWR = 0.015, NW_ZWR2 = 0.01;
+  static constexpr double NW_WD = 0.92, NW_HWR = 0.005, NW_HWR2 = 0.0025, NW_ZWR = 0.015, NW_ZWR2 = 0.01;
   // (NW_WD 0.8 before format 240)
   INLINE static double nw_wm(const NwW& w, int b, S64 id) {
     if (w.id != id) return -1.0;
@@ -1862,10 +1866,22 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     return hv_r[ni][u];
   }
   // (since format 162 a part's indexes' energy so far, nw_pe; the stream's ratio of the parts'
-  // energies to their scale factors' cells' centres, nw_gs over nw_gn, and the share of them in
-  // their cells, nw_bi of nw_bn: nw_cell(); the fit's shrink, its sums, nw_hs and nw_hq, and its
-  // switch, the mean distances of the index from the fit's value shrunk and not, nw_ha and nw_hb)
-  double nw_pe[NCH][NSUB], nw_gs, nw_gn, nw_bi, nw_bn;
+  // energies to their scale factors' cells' centres, gs over gn, and the share of them in their
+  // cells, bi of bn: nw_cell(); the fit's shrink, its sums, nw_hs and nw_hq, and its switch, the
+  // mean distances of the index from the fit's value shrunk and not, nw_ha and nw_hb)
+  // (since format 164 the louder 8's rule's the same (nw_cell8()): the share of the stream's parts
+  // whose largest 8-block lay in its cell, ci of cn, and their ratio to its centre, cgs over cgn)
+  // (since format 261 two of each, nw_rr() the one a part of the scale factor si goes by: the
+  // stream's, to whose ratios a silent part, one of the scale factors' first entry, adds nothing;
+  // and for the parts that sound in the stream's first NW_RT0 slots one that the silent ones there
+  // teach too, for the streams of a few frames that start silent)
+  struct NwRt {
+    double gs, gn, bi, bn, cgs, cgn, ci, cn;
+  };
+  static constexpr int NW_RT0 = 256;
+  NwRt nw_rt[2];
+  const NwRt& nw_rr(int si) const { return nw_rt[si && t0 < NW_RT0]; }
+  double nw_pe[NCH][NSUB];
   // (since format 163 the learned cell: the stream's parts' energies against their cells' centres,
   // nw_lh in nw_le's bins (each part a 512th less), nw_ln of them; the 3% and 97% points' bins,
   // nw_l0 and nw_l1)
@@ -1878,16 +1894,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   S8 nw_pf[NCH][NSUB];
   // (since format 164 the louder 8's rule (nw_cell8()): a part's 8-block's energy so far, nw_be,
   // its finished ones' largest, nw_bm, and the first that reached the cell's lower end, nw_bh (-1
-  // none); the share of the stream's parts whose largest lay in its cell, nw_ci of nw_cn, and their
-  // ratio to its centre, nw_cgs over nw_cgn; of the 8-blocks with k more after them in the part,
-  // before any reached the cell, how often a later one did, nw_cr[k] of nw_ct[k], 1-3)
+  // none); of the 8-blocks with k more after them in the part, before any reached the cell, how
+  // often a later one did, nw_cr[k] of nw_ct[k], 1-3)
   double nw_be[NCH][NSUB], nw_bm[NCH][NSUB];
   S8 nw_bh[NCH][NSUB];
-  double nw_ci, nw_cn, nw_cgs, nw_cgn, nw_cr[4], nw_ct[4];
+  double nw_cr[4], nw_ct[4];
   // (since format 187 whether the stream's scale factors keep to the RMS rule, by format 162's gate,
   // or to the louder 8's, by format 164's: where so the fits' values, and the fit's value shrunk and
   // not, are weighed, not chosen)
-  bool nw_rule() const { return nw_bn < 16.0 || nw_bi >= 0.8 * nw_bn || (nw_cn >= 16.0 && nw_ci >= 0.8 * nw_cn); }
+  bool nw_rule(int si) const {
+    const NwRt& q = nw_rr(si);
+    return q.bn < 16.0 || q.bi >= 0.8 * q.bn || (q.cn >= 16.0 && q.ci >= 0.8 * q.cn);
+  }
   static constexpr int NW_SSP = 8;
   // (since format 165 a channel the WAV doesn't bind codes each subband's first scale factor with
   // its ABITS (model.inc): it, 1 + it, 0 none, this subframe, nw_e0; how often its ABITS have been 0
@@ -3476,12 +3494,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int c = 0; c < NCH; c++) dv_n[c] = -1.0;
     lfn_n = 0, lfn_scl = -1, lfn_e = LFN_E0;
     memset(nw_lfy, 0, sizeof nw_lfy), nw_lfp = 0, nw_lfn = 0;
-    nw_gs = nw_gn = 0.0, nw_bi = nw_bn = 0.0;
+    memset(nw_rt, 0, sizeof nw_rt);
     nw_ln = 0.0, nw_l0 = 0, nw_l1 = NW_HB - 1;
     memset(nw_pf, -1, sizeof nw_pf);
     for (int k = 0; k < NW_PA; k++) nw_pc[k].p1 = NW_PH - 1;
     memset(nw_bh, -1, sizeof nw_bh);
-    nw_ci = nw_cn = nw_cgs = nw_cgn = 0.0;
     for (int k = 0; k < 3; k++) nwz_n[k][0] = 32, nwz_n[k][1] = 1;
     nwd_n[0] = nwd_n[1] = 0, nwg_p[0] = nwg_p[1] = 0;
     am_m[0].start(0), am_m[1].start(1), am_al = 0.5;
@@ -5339,30 +5356,60 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (pvr[0] + pvr[1] >= 1u << 16) pvr[0] >>= 1, pvr[1] >>= 1;
     return v;
   }
+  // (since format 261 the budget's own cell, s0..s1, without the spread: that is sv, the variance
+  // of the energy of a part's indexes about its values' in steps, each index off by a rounding of
+  // variance 1 / 12: 4 times the values' energy / 12 + n / 180; its ends' ratio the parts' of the
+  // ABITS, nw_gas over nw_gan from the stream's, and NW_BUB of the rounding's n / 12, less than all
+  // as few values of a coarse step lie past 1/2: nw_bud(). The louder 8's the same, nw_cas over
+  // nw_can. Where the ABITS' ratio is under NW_BCT, the encoder's rule is the table's first entry
+  // at the RMS or above: the cell from the entry before to the entry, the ratio over NW_BCC, what
+  // such a rule's parts have to their entries' squares, else over NW_BCN, the nearest entry's
+  // rule's. No silent part, of the scale factors' first entry, 1, teaches the stream or its ABITS a
+  // ratio: its encoder's RMS was anything from 0 on, and so is its cell, but in the stream's first
+  // NW_RT0 slots, whose silent parts so keep the rule from holding till enough sounds have shown
+  // it)
+  static constexpr double NW_BUB = 0.5, NW_BUM = 4096.0, NW_BUP = 32.0, NW_BCT = 0.94, NW_BCN = 1.007, NW_BCC = 0.885;
+  static constexpr int NW_BUA = 12;
+  double nw_gas[NW_BUA], nw_gan[NW_BUA], nw_cas[NW_BUA], nw_can[NW_BUA];
+  static double nw_gab(const double* s, const double* n, int a, double g) {
+    const double q = (s[a] + NW_BUP * g) / (n[a] + NW_BUP);
+    return q > 0.0 ? q : g;
+  }
+  // the cells of the 8 samples at hand: the part's subsubframes pb..pe - 1, the RMS rule's cell e0..e1, its
+  // centre em, the scale factor in steps tq, the louder 8's cell c0..c1 and its centre cm; the budget's, s0..s1
+  // and t0..t1, and their energies' variances
+  struct NwCl {
+    int pb, pe;
+    double e0, e1, em, tq, c0, c1, cm, s0, s1, sv, t0, t1, tv;
+  };
+  NwCl nw_cl;
   // (since format 162) the stream's ratio of the parts' energies to their cells' centres, from 1, 0 or
   // more (nw_cell())
   // (since format 164) the louder 8's rule, `dtswavsample16.wav`'s encoder's: the scale factor
   // the entry nearest the RMS of the louder of the part's 8-blocks (its subsubframes' values), 88%
   // of its scale factors, 95% of those of ABITS 8 or more (the part's RMS at its best ratio 49%):
   // that 8-block's cell, as nw_cell()'s for 8 values, its ratio the stream's own (nw_g8())
-  double nw_g8(void) const {
-    const double g = (nw_cgs + 4.0) / (nw_cgn + 4.0);
+  double nw_g8(int si) const {
+    const NwRt& q = nw_rr(si);
+    const double g = (q.cgs + 4.0) / (q.cgn + 4.0);
     return g > 0.0 ? g : 0.0;
   }
-  void nw_cell8(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 ss, double& c0, double& c1, double& cm) const {
+  void nw_cell8(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 ss, NwCl& q) const {
     const int tm = s.tmode[ch][b], part = tm && (j >> 3) >= tm ? 1 : 0;
     const int si = s.scale[ch][b][part], nt = r.shuff[ch] == 6 ? 128 : 64;
     const U32* tb = r.shuff[ch] == 6 ? SF7 : SF6;
     const double st = (double)ss / 4194304.0, tq = (double)tb[si] / st;
-    const double lq = ((double)tb[imax(si - 1, 0)] + (double)tb[si]) / 2.0 / st;
+    const double lq = si ? ((double)tb[si - 1] + (double)tb[si]) / 2.0 / st : t0 < NW_RT0 ? tq : 0.0;
     const double uq = ((double)tb[si] + (double)tb[imin(si + 1, nt - 1)]) / 2.0 / st;
-    const double g = nw_g8();
-    cm = 8.0 * tq * tq;
-    const double tau = sqrt(cm / 3.0 + 8.0 / 180.0);
-    c0 = 8.0 * lq * lq * g + 8.0 / 12.0 - tau, c1 = 8.0 * uq * uq * g + 8.0 / 12.0 + tau;
+    const double g = nw_g8(si), gb = nw_gab(nw_cas, nw_can, imin(s.abits[ch][b], NW_BUA - 1), g);
+    q.cm = 8.0 * tq * tq;
+    const double tau = sqrt(q.cm / 3.0 + 8.0 / 180.0), a = 8.0 * lq * lq, c = 8.0 * uq * uq;
+    q.c0 = a * g + 8.0 / 12.0 - tau, q.c1 = c * g + 8.0 / 12.0 + tau;
+    q.t0 = a * gb + NW_BUB * (8.0 / 12.0), q.t1 = c * gb + NW_BUB * (8.0 / 12.0), q.tv = q.cm * gb / 3.0 + 8.0 / 180.0;
   }
-  double nw_g(void) const {
-    const double g = (nw_gs + 4.0) / (nw_gn + 4.0);
+  double nw_g(int si) const {
+    const NwRt& q = nw_rr(si);
+    const double g = (q.gs + 4.0) / (q.gn + 4.0);
     return g > 0.0 ? g : 0.0;
   }
   // (since format 162) the RMS rule's cell of the part of channel ch's subband b that its sample j
@@ -5370,24 +5417,27 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // energy of its indexes (their squares' sum) as the encoder's scale factor makes it, the value
   // nearest the RMS (the RMS rule), from the midpoint with the entry below to that with the one
   // above, in the step ss: times the stream's ratio of the parts' energies to their cells' centres
-  // (nw_gs / nw_gn, from 1: the encoders' rule meets the indexes less the rounding), plus the
+  // (gs / gn, from 1: the encoders' rule meets the indexes less the rounding), plus the
   // rounding's n / 12 and its spread either way, the root of a third of the centre's; e0..e1, the
   // centre em (n tq^2, tq the scale factor in steps)
-  void nw_cell(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 ss, int& pb, int& pe, double& e0, double& e1,
-               double& em, double& tq) const {
+  void nw_cell(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 ss, NwCl& q) const {
     const int tm = s.tmode[ch][b], part = tm && (j >> 3) >= tm ? 1 : 0;
-    pb = part ? tm : 0, pe = part ? s.nssc : (tm ? tm : s.nssc);
-    const int si = s.scale[ch][b][part], nt = r.shuff[ch] == 6 ? 128 : 64, n = (pe - pb) * 8;
+    q.pb = part ? tm : 0, q.pe = part ? s.nssc : (tm ? tm : s.nssc);
+    const int si = s.scale[ch][b][part], nt = r.shuff[ch] == 6 ? 128 : 64, n = (q.pe - q.pb) * 8;
     const U32* tb = r.shuff[ch] == 6 ? SF7 : SF6;
-    const double st = (double)ss / 4194304.0;
-    tq = (double)tb[si] / st;
-    const double lq = ((double)tb[imax(si - 1, 0)] + (double)tb[si]) / 2.0 / st;
-    const double uq = ((double)tb[si] + (double)tb[imin(si + 1, nt - 1)]) / 2.0 / st;
-    const double g = nw_g();
-    em = (double)n * tq * tq;
-    const double tau = sqrt(em / 3.0 + (double)n / 180.0);
-    e0 = (double)n * lq * lq * g + (double)n / 12.0 - tau;
-    e1 = (double)n * uq * uq * g + (double)n / 12.0 + tau;
+    const double st = (double)ss / 4194304.0, tq = q.tq = (double)tb[si] / st;
+    double lq = si ? ((double)tb[si - 1] + (double)tb[si]) / 2.0 / st : t0 < NW_RT0 ? tq : 0.0;
+    double uq = ((double)tb[si] + (double)tb[imin(si + 1, nt - 1)]) / 2.0 / st;
+    const double g = nw_g(si), dn = (double)n;
+    q.em = dn * tq * tq;
+    const double tau = sqrt(q.em / 3.0 + dn / 180.0);
+    q.e0 = dn * lq * lq * g + dn / 12.0 - tau;
+    q.e1 = dn * uq * uq * g + dn / 12.0 + tau;
+    const double gb = nw_gab(nw_gas, nw_gan, imin(s.abits[ch][b], NW_BUA - 1), g);
+    double ge = gb / NW_BCN;
+    if (gb < NW_BCT) lq = si ? (double)tb[si - 1] / st : 0.0, uq = tq, ge = gb / NW_BCC;
+    q.s0 = dn * lq * lq * ge + NW_BUB * dn / 12.0, q.s1 = dn * uq * uq * ge + NW_BUB * dn / 12.0;
+    q.sv = q.em * gb / 3.0 + dn / 180.0;
   }
   // (since format 161) the LPC (lpc4()) of a channel the WAV doesn't bind: of its subband b's last
   // NW_NY decoded values, the oldest first, into al, its gain in halvings *g and in quarters *g4;
@@ -5434,19 +5484,25 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // coded by the ranks of the blocks' and the entries' distances until format 259, since then by pm's
   // probability of each (pvmix.inc), a stage's 64 a binary tree by the place's bits, the highest first
   PvMix<NSUB> pvm;
+  // One of a PvSoft's 64, v, by its masses
+  template <class M>
+  int code_64(const M& m, int v) {
+    int n = 1;
+    for (int d = 5; d >= 0; d--) {
+      U32 q = (U32)(m.t[2 * n] / m.t[n] * (float)CO_ONE + 0.5f);
+      q = q < 1 ? 1 : q > CO_ONE - 1 ? CO_ONE - 1 : q;
+      n = 2 * n + c->code_bit(q, ENC && (v >> d & 1));
+    }
+    return n - 64;
+  }
   template <class M>
   int code_pvq_nw(M& pm, const S32* y, const S64* al, int last, int c1, int c2, int v, int ch, int b) {
     pm.template begin<NW_NY>(y, al, ch, b, last, c1, c2);
     int r = 0;
     for (int s = 0; s < 2; s++) {
       pm.stage(s, b, r);
-      int n = 1;
-      for (int d = 5; d >= 0; d--) {
-        U32 q = (U32)(pm.t[2 * n] / pm.t[n] * (float)CO_ONE + 0.5f);
-        q = q < 1 ? 1 : q > CO_ONE - 1 ? CO_ONE - 1 : q;
-        n = 2 * n + c->code_bit(q, ENC && (v >> (6 * (1 - s) + d) & 1));
-      }
-      pm.learn(s, n - 64), r = 64 * r + n - 64;
+      const int i = code_64(pm, s ? v & 63 : v >> 6);
+      pm.known(s, i), r = 64 * r + i;
     }
     pm.done(ch, b, r);
     return r;
@@ -7575,7 +7631,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     x[21] = nw_spn[ch][b] ? nw_sp[ch][b] - (double)(A - 1) : 0.0;
     const bool pn = b < r.nvqsub[ch] && s.pmode[ch][b];
     const bool pl = b < r.nvqsub[ch] && hist.pmode[ch][b] == 2 && hist.pvq[ch][b];
-    x[22] = pn ? sfl_pgain(ch, b, s.pvq[ch][b]) : 0.0, x[23] = pl ? sfl_pgain(ch, b, hist.pvq[ch][b] - 1) : 0.0;
+    x[22] = 0.0, x[23] = pl ? sfl_pgain(ch, b, hist.pvq[ch][b] - 1) : 0.0;
     x[24] = pn, x[25] = pl;
     {  // (since format 225 the subband's trend: its last 8 values' energy over the 8 before's, in halved log2, within -4..4)
       double e1 = 0.0, e0 = 0.0;
@@ -8554,6 +8610,251 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // ADPCM predictions after it
   // (a channel the WAV binds and one it doesn't each by code of its own, code_q_t(): the same steps,
   // the other's left out, neither's registers given up to the other's; NWP the channel's unbound)
+  // A part's sample j to come: what the statistics of its indexes start from
+  INLINE void nw_tally0(int ch, int b, int j, const NwCl& kc) {
+    if (j == kc.pb * 8) nw_pe[ch][b] = 0.0, nw_pk[ch][b] = 0, nw_pf[ch][b] = -1, nw_bm[ch][b] = 0.0, nw_bh[ch][b] = -1;
+    if (!(j & 7)) nw_be[ch][b] = 0.0;
+  }
+  // Its index v (to hi), its step ss, kc its cells, s7 whether of the scale factors' 7-bit table: the statistics the
+  // cells and the budgets go by
+  INLINE void nw_tally(const CoreSub& s, int ch, int b, int j, S64 v, S64 ss, S64 hi, bool s7, const NwCl& kc) {
+    const int a = s.abits[ch][b], kpb = kc.pb, kpe = kc.pe, nca = a < NW_PA ? a : NW_PA - 1;
+    const double kc0 = kc.c0, kc1 = kc.c1, kcm = kc.cm, kem = kc.em, ktq = kc.tq;
+    const int tmp = s.tmode[ch][b];
+    const bool sip = s.scale[ch][b][tmp && (j >> 3) >= tmp ? 1 : 0];  // (whether the part teaches the ratios)
+    nw_pe[ch][b] += (double)v * (double)v;
+    if (ss > 0 && kpe > kpb) {  // (the louder 8's: the 8-block's energy; at its end, whether it reached the cell)
+      nw_be[ch][b] += (double)v * (double)v;
+      if ((j & 7) == 7) {
+        if (nw_bh[ch][b] < 0 && nw_be[ch][b] >= kc0) nw_bh[ch][b] = (S8)((j >> 3) - kpb);
+        if (nw_be[ch][b] > nw_bm[ch][b]) nw_bm[ch][b] = nw_be[ch][b];
+      }
+      if (a >= 3 && j == kpe * 8 - 1) {  // (the part's end: the share, the ratio, the reach counts)
+        const double E8 = nw_bm[ch][b];
+        for (int m = 0; m <= (t0 < NW_RT0); m++) {
+          NwRt& q = nw_rt[m];
+          q.ci += (E8 >= kc0 && E8 <= kc1 ? 1.0 : 0.0) - q.ci / 256.0, q.cn += 1.0 - q.cn / 256.0;
+          if (kcm > 0.0 && (m || sip)) q.cgs += (E8 - 8.0 / 12.0) / kcm - q.cgs / 64.0, q.cgn += 1.0 - q.cgn / 64.0;
+        }
+        const int nb = kpe - kpb, f = nw_bh[ch][b] < 0 ? nb : nw_bh[ch][b];
+        for (int h = 0; h < f && h < nb - 1; h++) {
+          const int k = imin(nb - 1 - h, 3);
+          nw_ct[k] += 1.0 - nw_ct[k] / 256.0, nw_cr[k] += (f < nb ? 1.0 : 0.0) - nw_cr[k] / 256.0;
+        }
+      }
+    }
+    if (ss > 0 && kpe > kpb && hi > 0) {  // (the peak rule's: the part's peak, where it first reached the cell)
+      NwPc& q = nw_pc[nca];
+      const S64 av = v < 0 ? -v : v, p0 = ((S64)q.p0 * hi + 63) / 64;
+      nw_pk[ch][b] = av > nw_pk[ch][b] ? av : nw_pk[ch][b];  // (a select, as code_index_nw()'s)
+      if (nw_pf[ch][b] < 0 && av >= p0) nw_pf[ch][b] = (S8)(j - kpb * 8);
+      if (j == kpe * 8 - 1) {  // (the part's end: the counts, the peak's bin, the cell, the mean square)
+        const int n = (kpe - kpb) * 8, f = nw_pf[ch][b] < 0 ? n : nw_pf[ch][b];
+        for (int i = 0; i < f; i++) {
+          const int m = n - 1 - i;
+          q.rt[m] += 1.0 - q.rt[m] / 256.0, q.rc[m] += (f < n ? 1.0 : 0.0) - q.rc[m] / 256.0;
+        }
+        const S64 pk = nw_pk[ch][b];
+        for (int i = 0; i < NW_PH; i++) q.h[i] -= q.h[i] / 512.0;
+        q.h[pk > hi ? NW_PH - 1 : (int)(pk * 64 / hi)] += 1.0, q.n += 1.0 - q.n / 512.0;
+        double c = 0.0;
+        int l0 = -1, l1 = NW_PH - 1;
+        for (int i = 0; i < NW_PH; i++) {
+          c += q.h[i];
+          if (l0 < 0 && c >= 0.03 * q.n) l0 = i;
+          if (c >= 0.997 * q.n) {
+            l1 = i;
+            break;
+          }
+        }
+        q.p0 = l0 < 0 ? 0 : l0, q.p1 = l1;
+        q.ks += nw_pe[ch][b] / ((double)n * (double)hi * (double)hi) - q.ks / 64.0, q.kn += 1.0 - q.kn / 64.0;
+      }
+    }
+    // (since format 183, at the part's end: where it fell in its cell, by its RMS (its energy over
+    // its RMS rule's, its scale factor's square times its samples), its louder 8-block's and its
+    // peak index against the top, half the log2 of each over the log2 of the table's step there,
+    // within -2..2 (-2 where 0), plus how far its scale factor lies from the subframe's first)
+    if (ss > 0 && kpe > kpb && j == kpe * 8 - 1 && ktq > 0.0) {
+      const int tm = s.tmode[ch][b], part = tm && (j >> 3) >= tm ? 1 : 0, si = s.scale[ch][b][part];
+      const double lr = nw_step_lrt(s7, si);
+      const double t2 = ktq * ktq, d = (double)(si - s.scale[ch][b][0]);
+      auto U = [&](double e, double m) {
+        if (!(e > 0.0) || !(lr > 0.0)) return d - 2.0;
+        const double x = 0.5 * nw_log2(e / (m * t2)) / lr;
+        return d + (x < -2.0 ? -2.0 : x > 2.0 ? 2.0 : x);
+      };
+      nw_u[ch][b][0] = U(nw_pe[ch][b], (double)((kpe - kpb) * 8));
+      nw_u[ch][b][1] = U(nw_bm[ch][b], 8.0);
+      nw_u[ch][b][2] = hi > 0 ? U((double)nw_pk[ch][b] * (double)nw_pk[ch][b], (double)hi * (double)hi / t2) : 0.0;
+      nw_us[ch][b] = (S16)(1 + s.scale[ch][b][0]);
+      if (nw_pe[ch][b] > 0.0) {
+        const double y = (double)s.scale[ch][b][0] + nw_u[ch][b][0];
+        nw_sp[ch][b] = nw_spn[ch][b] ? nw_sp[ch][b] + (y - nw_sp[ch][b]) / 8.0 : y, nw_spn[ch][b] = 1;
+      }
+    }
+    if (ss > 0 && j == kpe * 8 - 1 && kem > 0.0 && sip) {  // (the part's end: since format 261 the ratios by ABITS)
+      const int ka = imin(a, NW_BUA - 1);
+      const double g = (nw_pe[ch][b] - NW_BUB * (double)((kpe - kpb) * 8) / 12.0) / kem;
+      const double g8 = (nw_bm[ch][b] - NW_BUB * 8.0 / 12.0) / kcm;
+      nw_gas[ka] += g - nw_gas[ka] / NW_BUM, nw_gan[ka] += 1.0 - nw_gan[ka] / NW_BUM;
+      nw_cas[ka] += g8 - nw_cas[ka] / NW_BUM, nw_can[ka] += 1.0 - nw_can[ka] / NW_BUM;
+    }
+    if (a >= 3 && ss > 0 && j == kpe * 8 - 1) {  // (the part's end: whether in its cell, the ratio)
+      const double E = nw_pe[ch][b], Er = E - (double)((kpe - kpb) * 8) / 12.0;
+      for (int m = 0; m <= (t0 < NW_RT0); m++) {
+        NwRt& q = nw_rt[m];
+        q.bi += (E >= kc.e0 && E <= kc.e1 ? 1.0 : 0.0) - q.bi / 256.0, q.bn += 1.0 - q.bn / 256.0;
+        if (kem > 0.0 && (m || sip)) q.gs += Er / kem - q.gs / 64.0, q.gn += 1.0 - q.gn / 64.0;
+      }
+      if (kem > 0.0) {  // (the learned cell's histogram and its 3% and 97% points)
+        for (int i = 0; i < NW_HB; i++) nw_lh[i] -= nw_lh[i] / 512.0;
+        nw_lh[nw_le.bin(E / kem)] += 1.0, nw_ln += 1.0 - nw_ln / 512.0;
+        double c = 0.0;
+        int lo = -1, hi = NW_HB - 1;
+        for (int i = 0; i < NW_HB; i++) {
+          c += nw_lh[i];
+          if (lo < 0 && c >= 0.03 * nw_ln) lo = i;
+          if (c >= 0.97 * nw_ln) {
+            hi = i;
+            break;
+          }
+        }
+        nw_l0 = lo < 0 ? 0 : lo, nw_l1 = hi;
+      }
+    }
+  }
+  // (since format 261) the subbands of the subframe whose ADPCM predictor is coded after their samples, and what their
+  // samples so far are (PvRun); the predictors' model (PvLate)
+  U8 nw_late[NCH][NSUB];
+  PvRun nw_lr[NCH][NSUB];
+  PvLate pvl;
+  static constexpr int NW_LTA = 4;  // (the least ABITS: at fewer the values don't say it so well)
+  static constexpr double NW_LTV = 0.04, NW_LTV8 = 0.1, NW_LTE = 0.04;
+  // Whether channel ch's subband b, predicted, may be so: with fine enough steps and a fit of its last values
+  bool late_ok(const CoreRec& r, const CoreSub& s, int ch, int b) const {
+    if (b >= r.nvqsub[ch] || s.abits[ch][b] < NW_LTA || nw_n[ch][b] < NW_WARM) return false;
+    for (int k = 0; k < s.nssc; k++)
+      if (step_scale(r, s, ch, b, k) <= 0) return false;
+    return true;
+  }
+  // (the lattice's step where the quantizer's is ss: that, but the values' unit where finer)
+  static INLINE S64 late_ss(S64 ss) { return ss < 1 << 22 ? 1 << 22 : ss; }
+  // the subband's last n values, the oldest first
+  void late_vals(int ch, int b, int n, double* z) const {
+    for (int k = 0; k < n; k++) z[k] = (double)nw_y[ch][b][(nw_yp[ch][b] - n + k) & (NW_NY - 1)];
+  }
+  // Its sample j, of the quantizer's step ssq: the origin of its value's lattice; lo..hi, what its index may be, then
+  // what its value's place there may be, and v, its index, compressing, that place
+  S32 late_at(const CoreSub& s, int ch, int b, int j, S64 ssq, S64& v, S64& lo, S64& hi) {
+    const S64 ss = late_ss(ssq);
+    PvRun& q = nw_lr[ch][b];
+    if (!j) {
+      double z[NW_NY];
+      late_vals(ch, b, NW_NY, z);
+      memcpy(q.h0, yh[ch][b], sizeof q.h0), memcpy(q.hx, yh[ch][b], sizeof q.hx);
+      q.lo = lo, q.hi = hi, q.start(z + NW_NY);
+    }
+    const double* const y = nw_yd[ch][b] + (nw_yp[ch][b] & (NW_YD - 1)) + NW_YD;
+    const S32 o = q.next(y, j, nsmp, !j || j == s.tmode[ch][b] * 8);
+    if (ENC) {
+      S32* const h = q.hx;
+      const S32 x = clip23((S64)dequantize((S32)v, ssq) + adpcm_pred(s.pvq[ch][b], h));
+      h[3] = h[2], h[2] = h[1], h[1] = h[0], h[0] = x;
+      v = PvRun::place(x, o, ss);
+    }
+    hi = (((S64)1 << 47) + ss) / (2 * ss) + 1, lo = -hi;
+    return q.o[j] = o;
+  }
+  // The least of lo..hi that f takes, of a run of them to hi, hi + 1 where none, looked for from g on
+  template <class F>
+  static S64 nw_first(S64 lo, S64 hi, S64 g, F f) {
+    g = g < lo ? lo : g > hi ? hi : g;
+    S64 a, b, d = 1;  // (f takes none to a, all from b on)
+    if (f(g)) {
+      for (b = g, a = g - 1; a >= lo && f(a); d *= 2) b = a, a -= d;
+      if (a < lo) a = lo - 1;
+    } else {
+      for (a = g, b = g + 1; b <= hi && !f(b); d *= 2) a = b, b += d;
+      if (b > hi) b = hi + 1;
+    }
+    while (b - a > 1) {
+      const S64 m = a + (b - a) / 2;
+      if (f(m)) b = m;
+      else a = m;
+    }
+    return b;
+  }
+  // k of n, each as likely
+  S64 code_of(S64 n, S64 k) {
+    S64 a = 0;
+    while (n > 1) {
+      const S64 m = n >> 1;
+      if (c->code_bit((U32)(m * CO_ONE / n), ENC && k - a >= m)) a += m, n -= m;
+      else n = m;
+    }
+    return a;
+  }
+  // The subframe's samples done: the predictor (last the subband's last one, -1 none) by their values as their places
+  // have them (PvLate), then each value itself: of the indexes whose values the predictor puts at its place, one but
+  // where the step is near the values' unit, which. The values the samples since took from their places, and the
+  // statistics of the indexes, made right. False where no index's value lies there (damaged data)
+  bool late_code(const CoreRec& r, CoreSub& s, int ch, int b, int last) {
+    const PvRun& q = nw_lr[ch][b];
+    const int n = nsmp, p0 = nw_yp[ch][b] - n, tm = s.tmode[ch][b];
+    const bool s7 = r.shuff[ch] == 6;
+    double ns = 0.0, s2 = 0.0;
+    for (int k = 0; k < n >> 3; k++) {
+      const int si = s.scale[ch][b][tm && k >= tm ? 1 : 0];
+      const S64 ss = step_scale(r, s, ch, b, k);
+      const double st = (double)ss / 4194304.0, sl = (double)late_ss(ss) / 4194304.0;
+      const double sf = (double)(s7 ? SF7[si & 127] : SF6[si & 63]);
+      ns += 8.0 * (st * st + sl * sl) / 12.0, s2 += 8.0 * sf * sf;  // (the quantizer's noise and the lattice's)
+    }
+    cat(CAT_SIDE);
+    if (!pvm.ini) pvm.start();
+    double z[4 + NSMP];
+    late_vals(ch, b, 4 + n, z);
+    pvl.begin(z + 4, n, ns, s2, last, pvm.u);
+    int v = 0;
+    for (int k = 0; k < 2; k++) {
+      pvl.stage(k, v);
+      const int i = code_64(pvl, k ? s.pvq[ch][b] & 63 : s.pvq[ch][b] >> 6);
+      pvl.known(k, i), v = 64 * v + i;
+    }
+    pvm.seen(b, v), s.pvq[ch][b] = v;
+    cat(CAT_SMP);
+    S32 h[4];
+    memcpy(h, q.h0, sizeof h);
+    NwCl kc;
+    bool ok = true;
+    for (int j = 0; j < n; j++) {
+      const S64 ss = step_scale(r, s, ch, b, j >> 3), sl = late_ss(ss), w = q.v[j];
+      const S32 o = q.o[j], p = adpcm_pred(v, h);
+      auto val = [&](S64 i) { return clip23((S64)dequantize((S32)i, ss) + p); };
+      const S64 g = (((S64)o - p) * 4194304 + w * sl) / ss;
+      const S64 i0 = nw_first(q.lo, q.hi, g, [&](S64 i) { return PvRun::place(val(i), o, sl) >= w; });
+      const S64 i1 = nw_first(q.lo, q.hi, g, [&](S64 i) { return PvRun::place(val(i), o, sl) > w; }) - 1;
+      const S64 i = i1 >= i0 ? i0 + code_of(i1 - i0 + 1, s.q[ch][b][j] - i0) : i0 > q.hi ? q.hi : i0;
+      ok &= i1 >= i0;
+      if (ENC && i != s.q[ch][b][j]) fatal("internal error: a late predictor's index");
+      s.q[ch][b][j] = (S32)i;
+      const S32 x = val(i);
+      h[3] = h[2], h[2] = h[1], h[1] = h[0], h[0] = x;
+      const int t = p0 + j, td = t & (NW_YD - 1);
+      nw_y[ch][b][t & (NW_NY - 1)] = x, nw_yd[ch][b][td] = nw_yd[ch][b][td + NW_YD] = (double)x;
+      if (x96a) yc[ch][b][fb0 + j] = x;
+      if (!(j & 7)) {
+        memset(&kc, 0, sizeof kc);
+        nw_cell(r, s, ch, b, j, ss, kc), nw_cell8(r, s, ch, b, j, ss, kc);
+      }
+      nw_tally0(ch, b, j, kc), nw_tally(s, ch, b, j, i, ss, q.hi, s7, kc);
+      q2[ch][b] = q1[ch][b], q1[ch][b] = 1 + bit_len((U64)(i < 0 ? -i : i)), qs[ch][b] = (S8)svar(i);
+    }
+    memcpy(yh[ch][b], h, sizeof h), nw_lc[ch][b].ok = false;
+    return ok;
+  }
+
   S64 code_q(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 v, S64 lo, S64 hi) {
     return bound[ch] ? code_q_t<false>(r, s, ch, b, j, v, lo, hi) : code_q_t<true>(r, s, ch, b, j, v, lo, hi);
   }
@@ -8564,8 +8865,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       for (int k = 0; k < NSUB; k++) hcal[k].s = hcal[k].s < HC_S0 ? HC_S0 : hcal[k].s;
     }
     const int a = s.abits[ch][b], pm = s.pmode[ch][b];
-    const S64 ss = step_scale(r, s, ch, b, j >> 3);
-    const S32 pred = pm ? adpcm_pred(s.pvq[ch][b], yh[ch][b]) : 0;
+    // (since format 261 where the subband's predictor comes after its samples, v not its index (v1) but its value's
+    // place on a lattice about a prediction of the values before, ss that lattice's step: late_at())
+    const bool lt = NWP && nw_late[ch][b];
+    const S64 ssq = step_scale(r, s, ch, b, j >> 3), ss = lt ? late_ss(ssq) : ssq, v1 = v;
+    const S32 pred = lt ? late_at(s, ch, b, j, ssq, v, lo, hi) : pm ? adpcm_pred(s.pvq[ch][b], yh[ch][b]) : 0;
     tw_pr[ch][b][j & 7] = pred;
     S64 qp = 0, alt = 0;
     S128 dist = 0;
@@ -9335,7 +9639,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // se, the value unmoved, and nw_lsc nw_lsj)
     int csk = -1;
     double csu = 0.0, csw = 0.0, csg = 0.0, cse = 0.0, nwdu = 0.0, lsj = 0.0;
-    const bool nrl = nwp && nw_rule();  // (since format 187 the stream's rule held)
+    const int ktm = s.tmode[ch][b], kts = s.scale[ch][b][ktm && (j >> 3) >= ktm ? 1 : 0];  // (the part's scale factor)
+    const bool nrl = nwp && nw_rule(kts);  // (since format 187 the stream's rule held)
     if (nwp) {
       if (!nw_n[ch][b]) {  // (the subband's first)
         if (nwl && !b) nw_f0[ch].clear();
@@ -9651,27 +9956,28 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     kx.tr = s.tmode[ch][b] ? ((j >> 3) >= s.tmode[ch][b] ? 2 : 1) : 0;
     const bool dw = ss_rule();
     // (since format 162 the part's cell, nw_cell(), where the RMS rule has held: in 80% of the
-    // stream's parts or more, nw_bi of nw_bn, or before 16 of them; then the samples the fit doesn't
+    // stream's parts or more, bi of bn, or before 16 of them; then the samples the fit doesn't
     // serve as the fit's are, but about its value shrunk by its gain g (nwg) and with the
     // logistic's scale the RMS the scale factor says, sqrt(3) / pi its root of g tq^2 + 1 / 12
     // (nw_cell()'s))
-    int kpb = 0, kpe = 0;
-    double ke0 = 0.0, ke1 = 0.0, kem = 0.0, ktq = 0.0;
-    if (nwp && ss > 0) {
-      nw_cell(r, s, ch, b, j, ss, kpb, kpe, ke0, ke1, kem, ktq);
-      if (j == kpb * 8) nw_pe[ch][b] = 0.0, nw_pk[ch][b] = 0, nw_pf[ch][b] = -1, nw_bm[ch][b] = 0.0, nw_bh[ch][b] = -1;
-      if (!(j & 7)) nw_be[ch][b] = 0.0;
+    // (the 8 samples' at the first of them: what the cells go by changes at the ends of parts alone)
+    if (nwp && !(j & 7)) {
+      memset(&nw_cl, 0, sizeof nw_cl);
+      if (ss > 0) nw_cell(r, s, ch, b, j, ss, nw_cl), nw_cell8(r, s, ch, b, j, ss, nw_cl);
     }
-    const double kt0 = ke0, kt1 = ke1;  // (the rule's own cell, whose share the gate counts)
+    const NwCl& kc = nw_cl;
+    const int kpb = nwp ? kc.pb : 0, kpe = nwp ? kc.pe : 0;
+    double ke0 = nwp ? kc.e0 : 0.0, ke1 = nwp ? kc.e1 : 0.0;
+    const double kem = nwp ? kc.em : 0.0, ktq = nwp ? kc.tq : 0.0;
+    if (nwp && ss > 0 && !lt) nw_tally0(ch, b, j, kc);
     // (since format 163, where the rule's cell hasn't held, the learned one, where 94% of the
     // stream's last 512 or so parts have been within 2 doublings, from 64 of them: the 3% and 97%
     // points of their energies against their cells' centres)
-    const bool nwth = nw_bn < 16.0 || nw_bi >= 0.8 * nw_bn;
+    const NwRt& krt = nw_rr(kts);
+    const bool nwth = krt.bn < 16.0 || krt.bi >= 0.8 * krt.bn;
     // (since format 164, where the part's rule hasn't held, the louder 8's where it has, in 80% of
     // the stream's last 256 or so parts' largest 8-blocks, from 16 of them: before the learned cell)
-    double kc0 = 0.0, kc1 = 0.0, kcm = 0.0;
-    if (nwp && ss > 0) nw_cell8(r, s, ch, b, j, ss, kc0, kc1, kcm);
-    const bool nw8 = !nwth && nwp && ss > 0 && kpe > kpb && nw_cn >= 16.0 && nw_ci >= 0.8 * nw_cn;
+    const bool nw8 = !nwth && nwp && ss > 0 && kpe > kpb && krt.cn >= 16.0 && krt.ci >= 0.8 * krt.cn;
     const bool nwlc = !nwth && !nw8 && nw_ln >= 64.0 && nw_l1 + 1 - nw_l0 <= 16 && kem > 0.0;
     const bool nwok = nwth || nw8 || nwlc;
     if (nwlc) ke0 = kem * nw_le.t[nw_l0], ke1 = kem * nw_le.t[nw_l1 + 1];
@@ -9686,9 +9992,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const int pka = a < PKZ_A ? a : PKZ_A - 1;
     const bool nwpk = pk_ok && (a <= 2 || pkz_on[pka]);
     // (since format 225 where both can code it, the fit where its logistic has priced the values the less)
-    const bool nwk0 = nwp && ss > 0 && nw_n[ch][b] >= NW_WARM && (nwok || nwpk);
-    if (nwk0 && nw_dk[ch][b] < 0.0) nwr = true;
-    const bool nwk4 = nwk0 && ((j + (j >> 3)) % 4) == 0, nwk = nwk4 || (nwk0 && !nwr);
+    // (since format 261 a late subband's by the fit always)
+    const bool nwk0 = nwp && !lt && ss > 0 && nw_n[ch][b] >= NW_WARM && (nwok || nwpk);
+    // (since format 261 the z path for a subband's first 255 values alone, while the fit has seen few)
+    const bool nwyg = nwp && nw_sc[ch][b] < 255;
+    if (lt || (nwk0 && nw_dk[ch][b] < 0.0) || (nwp && ss > 0 && !nwyg)) nwr = true;
+    const bool nwk4 = nwk0 && nwyg && ((j + (j >> 3)) % 4) == 0, nwk = nwk4 || (nwk0 && !nwr);
     const S64 zxid = (tframe * 8 + (&s - r.sub)) * 32 + (j >> 3) + 1;
     // (since format 239 the mean squares of the surprises under the subband below, nw_wv's, -1
     // none, their terms over pi^2 / 3, less 1, and their weights' class)
@@ -9832,7 +10141,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         const double y = NW_ZU * up * lr * 0.69314718055994531;
         ktz = ktq * (1.0 + y * (1.0 + y * (0.5 + y * (1.0 / 6.0 + y / 24.0))));
       }
-      const double ms = nwok ? nw_g() * ktz * ktz : nwc.ks / nwc.kn * (double)hi * (double)hi;
+      const double ms = nwok ? nw_g(kts) * ktz * ktz : nwc.ks / nwc.kn * (double)hi * (double)hi;
       zsc = 0.55132889542179204 * sqrt(ms + 1.0 / 12.0);
       if (b) zb = nw_zbs(ch, b, j & 7, zxid);
       zse = zsc * nw_za[ch][zb] * nw_zc[ch] * zwf;
@@ -9865,10 +10174,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // the subband's FFT path)
     const S64 lv = !dw ? bind.up == 1 ? plev[ch][b][j] : tlev[ch][j] : 0;
     const S128 hu = !dw ? (S128)lv << 22 : (S128)(wav->bps == 2 ? 256 : 1) << (38 + DW_HC);
-    // (since format 162 the RMS rule's budget, ABITS 2 or more: the index's weight by how likely
-    // the m after it in its part then put the part's energy in its cell, nw_bud(); at ABITS 1 too, 9
-    // streams without their WAVs 0.03% bigger, every one bigger: there a part's energy lies in its
-    // cell 81-89% of the time, at 9 or more 96-98%)
+    // (since format 162 the RMS rule's budget: the index's weight by how likely the m after it in its
+    // part then put the part's energy in its cell, nw_bud(); at ABITS 1 since format 261 alone, 9
+    // streams without their WAVs 0.03% bigger by it before, every one bigger: there a part's energy
+    // lies in its cell 81-89% of the time, at 9 or more 96-98%)
     NwBud bud;
     bool bon = false;
     // (since format 225 a context of the index's coding, bu, the budget's state: 0 none, 1 the last value of its 8 or
@@ -9884,25 +10193,38 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // it, in the cell or under it as often as a later 8-block then has reached it (the chi-square
     // of the block's rest as nw_bud()'s, lam the lower end's weight); its floor 0.005, `dtswavsample
     // 16.wav` 7139 bytes smaller than at 0.02)
-    if ((nwr || nwz) && a >= 2 && ss > 0 && nw8) {
+    // (since format 261 a late subband's part's energy so far, and its 8 samples', as the coefficients its
+    // values so far make have their errors, in steps; NW_LTV the variance of how far off that is, over the
+    // cell's middle's square, NW_LTV8 the 8 samples')
+    double le = nw_pe[ch][b], le8 = nw_be[ch][b], lvp = 0.0, lv8 = 0.0;
+    int lh = nw_bh[ch][b];
+    if (lt) {
+      PvRun& q = nw_lr[ch][b];
+      const double st = 4194304.0 / (double)ss, i2 = st * st, m = kc.s0 + kc.s1, m8 = kc.t0 + kc.t1;
+      le = q.energy(q.c) * i2, le8 = q.energy(q.d) * i2, lvp = NW_LTV * 0.25 * m * m, lv8 = NW_LTV8 * 0.25 * m8 * m8;
+      if (!(j & 7) && q.bh < 0 && q.e8 >= 0.0 && q.e8 * i2 >= kc.c0) q.bh = (j >> 3) - 1 - kpb;
+      lh = q.bh;
+    }
+    if ((nwr || nwz) && ss > 0 && nw8) {
       const int nb = kpe - kpb, h = (j >> 3) - kpb, m8 = 7 - (j & 7);
-      const double e = nw_be[ch][b], lo2 = kc0 - e, hi2 = kc1 - e, s2 = (lo2 + hi2 + 2.0 * e) / 16.0;
+      const double e = le8, lo2 = kc.t0 - e, hi2 = kc.t1 - e, s2 = (lo2 + hi2 + 2.0 * e) / 16.0;
       double lam = 1.0;
-      if (nw_bh[ch][b] >= 0) lam = 0.0;
+      if (lh >= 0) lam = 0.0;
       else if (h < nb - 1) {
         const int k = imin(nb - 1 - h, 3);
         lam = 1.0 - (nw_cr[k] + 0.5) / (nw_ct[k] + 1.0);
       }
-      if (hi2 > 0.0 && s2 > 0.0)
+      if (s2 > 0.0)
         bon = nw_bud(bud, m8, lo2, hi2, s2, nwz ? zq : nwqL, nwz ? zs : nwdL >= (double)nwqL ? 1 : -1, lo, hi,
-                     0.005, lam);
+                     lt ? NW_LTE : 0.005, lam, kc.tv + lv8, lt);
       if (bon) bum = m8, kx.bk = 1, kx.bp = bpr(0.5 * (lo2 + hi2) / (s2 * (double)(m8 + 1)));
-    } else if ((nwr || nwz) && a >= 2 && ss > 0 && nwok) {
+    } else if ((nwr || nwz) && ss > 0 && nwok) {
       const int n = (kpe - kpb) * 8, m = n - 1 - (j - kpb * 8);
-      const double c0 = nw_pe[ch][b], lo2 = ke0 - c0, hi2 = ke1 - c0;
+      const double c0 = le, lo2 = (nwlc ? ke0 : kc.s0) - c0, hi2 = (nwlc ? ke1 : kc.s1) - c0;
       const double s2 = (lo2 + hi2 + 2.0 * c0) / (2.0 * (double)n);
-      if (hi2 > 0.0 && s2 > 0.0 && n > 0)
-        bon = nw_bud(bud, m, lo2, hi2, s2, nwz ? zq : nwqL, nwz ? zs : nwdL >= (double)nwqL ? 1 : -1, lo, hi, 0.02);
+      if ((hi2 > 0.0 || !nwlc) && s2 > 0.0 && n > 0)
+        bon = nw_bud(bud, m, lo2, hi2, s2, nwz ? zq : nwqL, nwz ? zs : nwdL >= (double)nwqL ? 1 : -1, lo, hi,
+                     lt ? NW_LTE : nwlc ? 0.02 : 0.01, 1.0, nwlc ? lvp : kc.sv + lvp, lt);
       if (bon) bum = m, kx.bk = 2, kx.bp = bpr(0.5 * (lo2 + hi2) / (s2 * (double)(m + 1)));
     }
     // (since format 163 the peak rule's budget where the RMS rule's isn't, from 32 parts at the
@@ -9910,7 +10232,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // it, 0.98 of how often such parts' peaks have then reached it in the m places after, plus
     // 0.02, any past the cell's upper end p1 0.02 (nw_bud_c()); FFmpeg's encodes: at ABITS 1-6
     // 99% of their parts' peaks the top index, at 7-10 within 0.84 of it)
-    if (!bon && (nwr || nwz) && nwp && ss > 0 && kpe > kpb && hi > 0 && nwc.n >= 32.0) {
+    if (!bon && (nwr || nwz) && nwp && !lt && ss > 0 && kpe > kpb && hi > 0 && nwc.n >= 32.0) {
       const S64 p0 = ((S64)nwc.p0 * hi + 63) / 64;
       const S64 p1 = nwc.p1 >= NW_PH - 1 ? (S64)1 << 60 : (((S64)nwc.p1 + 1) * hi - 1) / 64;
       const int m = (kpe - kpb) * 8 - 1 - (j - kpb * 8);
@@ -9961,7 +10283,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
           const double y = NW_ZU * up * lr * 0.69314718055994531;
           ktz = ktq * (1.0 + y * (1.0 + y * (0.5 + y * (1.0 / 6.0 + y / 24.0))));
         }
-        const double ms = nwok ? nw_g() * ktz * ktz : nwc.ks / nwc.kn * (double)hi * (double)hi;
+        const double ms = nwok ? nw_g(kts) * ktz * ktz : nwc.ks / nwc.kn * (double)hi * (double)hi;
         const double z0 = 0.55132889542179204 * sqrt(ms + 1.0 / 12.0);
         const int zb2 = b ? nw_zbs(ch, b, j & 7, zxid) : 8;
         zs2 = z0 * nw_za[ch][zb2] * nw_zc[ch] * zwf;
@@ -10054,7 +10376,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (tro && (nwr || nwz)) {
       const double m = nwr ? nwdL : zcL;
       auto of = [&](S64 x) { return (float)((double)x - m); };
-      trim.learn(j & 7, of(v), of(lo), of(hi), (float)trs, (float)(((double)v - trc) / trs));
+      const bool dn = nwr ? nwdL < (double)nwqL : zs < 0;  // (the residual's way down)
+      trim.learn(j & 7, of(v), of(lo), of(hi), (float)trs, (float)(((double)v - trc) / trs), nw_dbo && !nwyg,
+                 dn ? -nw_dbc : nw_dbc, nw_dbs);
     }
     if (nwk) {  // (since format 225 the fit's price less the z path's: one log2, of the ratio of the masses)
       const double pz = nw_lmass(zc2 + lpt * zs2, zs2 * lpr, (double)v),
@@ -10191,95 +10515,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         }
       } else
         nwc_r[ch][b][j & 7] = 0.0;
-      nw_pe[ch][b] += (double)v * (double)v;
       nw_lq += ((a <= 1 ? 65536 : 0) - nw_lq) / 4096;  // (since format 193)
-      if (ss > 0 && kpe > kpb) {  // (the louder 8's: the 8-block's energy; at its end, whether it reached the cell)
-        nw_be[ch][b] += (double)v * (double)v;
-        if ((j & 7) == 7) {
-          if (nw_bh[ch][b] < 0 && nw_be[ch][b] >= kc0) nw_bh[ch][b] = (S8)((j >> 3) - kpb);
-          if (nw_be[ch][b] > nw_bm[ch][b]) nw_bm[ch][b] = nw_be[ch][b];
-        }
-        if (a >= 3 && j == kpe * 8 - 1) {  // (the part's end: the share, the ratio, the reach counts)
-          const double E8 = nw_bm[ch][b];
-          nw_ci += (E8 >= kc0 && E8 <= kc1 ? 1.0 : 0.0) - nw_ci / 256.0, nw_cn += 1.0 - nw_cn / 256.0;
-          if (kcm > 0.0) nw_cgs += (E8 - 8.0 / 12.0) / kcm - nw_cgs / 64.0, nw_cgn += 1.0 - nw_cgn / 64.0;
-          const int nb = kpe - kpb, f = nw_bh[ch][b] < 0 ? nb : nw_bh[ch][b];
-          for (int h = 0; h < f && h < nb - 1; h++) {
-            const int k = imin(nb - 1 - h, 3);
-            nw_ct[k] += 1.0 - nw_ct[k] / 256.0, nw_cr[k] += (f < nb ? 1.0 : 0.0) - nw_cr[k] / 256.0;
-          }
-        }
-      }
-      if (ss > 0 && kpe > kpb && hi > 0) {  // (the peak rule's: the part's peak, where it first reached the cell)
-        NwPc& q = nw_pc[nca];
-        const S64 av = v < 0 ? -v : v, p0 = ((S64)q.p0 * hi + 63) / 64;
-        nw_pk[ch][b] = av > nw_pk[ch][b] ? av : nw_pk[ch][b];  // (a select, as code_index_nw()'s)
-        if (nw_pf[ch][b] < 0 && av >= p0) nw_pf[ch][b] = (S8)(j - kpb * 8);
-        if (j == kpe * 8 - 1) {  // (the part's end: the counts, the peak's bin, the cell, the mean square)
-          const int n = (kpe - kpb) * 8, f = nw_pf[ch][b] < 0 ? n : nw_pf[ch][b];
-          for (int i = 0; i < f; i++) {
-            const int m = n - 1 - i;
-            q.rt[m] += 1.0 - q.rt[m] / 256.0, q.rc[m] += (f < n ? 1.0 : 0.0) - q.rc[m] / 256.0;
-          }
-          const S64 pk = nw_pk[ch][b];
-          for (int i = 0; i < NW_PH; i++) q.h[i] -= q.h[i] / 512.0;
-          q.h[pk > hi ? NW_PH - 1 : (int)(pk * 64 / hi)] += 1.0, q.n += 1.0 - q.n / 512.0;
-          double c = 0.0;
-          int l0 = -1, l1 = NW_PH - 1;
-          for (int i = 0; i < NW_PH; i++) {
-            c += q.h[i];
-            if (l0 < 0 && c >= 0.03 * q.n) l0 = i;
-            if (c >= 0.997 * q.n) {
-              l1 = i;
-              break;
-            }
-          }
-          q.p0 = l0 < 0 ? 0 : l0, q.p1 = l1;
-          q.ks += nw_pe[ch][b] / ((double)n * (double)hi * (double)hi) - q.ks / 64.0, q.kn += 1.0 - q.kn / 64.0;
-        }
-      }
-      // (since format 183, at the part's end: where it fell in its cell, by its RMS (its energy over
-      // its RMS rule's, its scale factor's square times its samples), its louder 8-block's and its
-      // peak index against the top, half the log2 of each over the log2 of the table's step there,
-      // within -2..2 (-2 where 0), plus how far its scale factor lies from the subframe's first)
-      if (ss > 0 && kpe > kpb && j == kpe * 8 - 1 && ktq > 0.0) {
-        const int tm = s.tmode[ch][b], part = tm && (j >> 3) >= tm ? 1 : 0, si = s.scale[ch][b][part];
-        const double lr = nw_step_lrt(r.shuff[ch] == 6, si);
-        const double t2 = ktq * ktq, d = (double)(si - s.scale[ch][b][0]);
-        auto U = [&](double e, double m) {
-          if (!(e > 0.0) || !(lr > 0.0)) return d - 2.0;
-          const double x = 0.5 * nw_log2(e / (m * t2)) / lr;
-          return d + (x < -2.0 ? -2.0 : x > 2.0 ? 2.0 : x);
-        };
-        nw_u[ch][b][0] = U(nw_pe[ch][b], (double)((kpe - kpb) * 8));
-        nw_u[ch][b][1] = U(nw_bm[ch][b], 8.0);
-        nw_u[ch][b][2] = hi > 0 ? U((double)nw_pk[ch][b] * (double)nw_pk[ch][b], (double)hi * (double)hi / t2) : 0.0;
-        nw_us[ch][b] = (S16)(1 + s.scale[ch][b][0]);
-        if (nw_pe[ch][b] > 0.0) {
-          const double y = (double)s.scale[ch][b][0] + nw_u[ch][b][0];
-          nw_sp[ch][b] = nw_spn[ch][b] ? nw_sp[ch][b] + (y - nw_sp[ch][b]) / 8.0 : y, nw_spn[ch][b] = 1;
-        }
-      }
-      if (a >= 3 && ss > 0 && j == kpe * 8 - 1) {  // (the part's end: whether in its cell, the ratio)
-        const double E = nw_pe[ch][b];
-        nw_bi += (E >= kt0 && E <= kt1 ? 1.0 : 0.0) - nw_bi / 256.0, nw_bn += 1.0 - nw_bn / 256.0;
-        if (kem > 0.0) {  // (the learned cell's histogram and its 3% and 97% points)
-          for (int i = 0; i < NW_HB; i++) nw_lh[i] -= nw_lh[i] / 512.0;
-          nw_lh[nw_le.bin(E / kem)] += 1.0, nw_ln += 1.0 - nw_ln / 512.0;
-          double c = 0.0;
-          int lo = -1, hi = NW_HB - 1;
-          for (int i = 0; i < NW_HB; i++) {
-            c += nw_lh[i];
-            if (lo < 0 && c >= 0.03 * nw_ln) lo = i;
-            if (c >= 0.97 * nw_ln) {
-              hi = i;
-              break;
-            }
-          }
-          nw_l0 = lo < 0 ? 0 : lo, nw_l1 = hi;
-        }
-        if (kem > 0.0) nw_gs += (E - (double)((kpe - kpb) * 8) / 12.0) / kem - nw_gs / 64.0, nw_gn += 1.0 - nw_gn / 64.0;
-      }
+      if (!lt) nw_tally(s, ch, b, j, v, ss, hi, r.shuff[ch] == 6, kc);
       nw_ha[ch][b] += fabs((double)v - nwg * nwd0) - nw_ha[ch][b] / 64.0;
       nw_hb[ch][b] += fabs((double)v - nwd0) - nw_hb[ch][b] / 64.0;
       nw_hs[ch][b] += (double)v * nwd0 - nw_hs[ch][b] / 64.0, nw_hq[ch][b] += nwd0 * nwd0 - nw_hq[ch][b] / 64.0;
@@ -10481,9 +10718,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     n_smp++;
     n_hit += how == 0;
-    q2[ch][b] = q1[ch][b];
-    q1[ch][b] = 1 + bit_len((U64)(v < 0 ? -v : v));
-    qs[ch][b] = (S8)svar(v);
+    if (lt) nw_lr[ch][b].v[j] = (S32)v;  // (the rest by its index: late_code())
+    else q2[ch][b] = q1[ch][b], q1[ch][b] = 1 + bit_len((U64)(v < 0 ? -v : v)), qs[ch][b] = (S8)svar(v);
     const S32 y = clip23((S64)dequantize((S32)v, ss) + pred);
     if (cq) {
       U32* const n = qcn[ch][b];
@@ -10518,7 +10754,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       jx_yw[b] += (S128)y * w, jx_ww[b] += (S128)w * (w >> AQ_F);
       if (jx_ww[b] > (S128)1 << 100) jx_yw[b] /= 2, jx_ww[b] /= 2;
     }
-    return v;
+    return lt ? (ENC ? v1 : 0) : v;
   }
   // An index v (in lo..hi), smp's variables D: whether it is the audio's qp (where pk), whether the
   // one on the other side of the rounding boundary (alt), else its magnitude and sign; *how which
@@ -10569,8 +10805,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 164 lam the lower end's weight: 1 the cell, 0 none, between the two the cell's and
   // the part under it, that by 1 - lam)
   static bool nw_bud(NwBud& bd, int m, double lo2, double hi2, double s2, S64 nwq, S64 sg, S64 lo, S64 hi, double eps,
-                     double lam = 1.0) {
-    if (!m) {
+                     double lam = 1.0, double sv = 0.0, bool lt = false) {
+    const S64 Q = hi > -lo ? hi : -lo;
+    if (!m && (!(sv > 0.0) || (Q > 14 && hi2 >= 225.0 && !lt))) {
+      if (sv > 0.0) {  // (the cell's ends at its spread's: over a range so wide a hard cell does)
+        const double t = sqrt(sv);
+        lo2 -= t, hi2 += t;
+      }
       auto isq = [](double x) {  // (the least integer whose square is x or more)
         if (!(x > 0.0)) return (S64)0;
         S64 r = (S64)sqrt(x);
@@ -10584,14 +10825,24 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     // (the m indexes' squares' sum as s2 times a chi-square of 1.5 m degrees of freedom, rounded,
     // of the same mean: lighter-tailed than the normal's, the scale factor following the values'
-    // level)
-    const S64 Q = hi > -lo ? hi : -lo;
-    const int k = (3 * m + 1) / 2;
-    const double r = 8.0 * (double)k / (s2 * (double)m);
-    const float* const t = nw_chi.row(k < NW_CM ? k : NW_CM, hi2 * r);
-    const float zh = (float)(hi2 * r), zl = (float)(lo2 * r), rf = (float)r, em = (float)(1.0 - eps), ef = (float)eps,
+    // level. Since format 261, where sv says the energy's variance about the cell's (nw_cell()'s, the
+    // whole part's), of m, and that variance with its own: a chi-square of their variance and
+    // skewness, moved by a0 to their mean)
+    int k = sv > 0.0 ? m : (3 * m + 1) / 2;
+    double r, a0 = 0.0;
+    if (sv > 0.0) {
+      const double mu = s2 * (double)m, dm = (double)(m ? m : 1), v0 = 2.0 * mu * mu / dm, vr = v0 + sv;
+      const double b1 = v0 * mu / (dm * vr), kk = m ? vr / (2.0 * b1 * b1) : (double)NW_CM;
+      k = kk < (double)NW_CM ? imax(1, (int)(kk + 0.5)) : NW_CM;
+      const double b2 = sqrt(vr / (2.0 * (double)k));
+      a0 = mu - (double)k * b2, r = 8.0 / b2;
+    } else
+      r = 8.0 * (double)k / (s2 * (double)m);
+    const double zt = (hi2 - a0) * r;
+    const float* const t = nw_chi.row(k < NW_CM ? k : NW_CM, zt > 0.0 ? zt : 0.0);
+    const float zh = (float)zt, zl = (float)((lo2 - a0) * r), rf = (float)r, em = (float)(1.0 - eps), ef = (float)eps,
                 lf = (float)lam;
-    const bool lw = lam != 0.0 && lo2 > 0.0;  // (the lower end's where it weighs)
+    const bool lw = lam != 0.0 && lo2 - a0 > 0.0;  // (the lower end's where it weighs)
     auto wt = [&](LpV u) {                    // (the weight at squares u)
       LpV p = nw_cdfs(t, zh - u * rf);
       if (lw) p = p - lf * nw_cdfs(t, zl - u * rf);
@@ -10599,12 +10850,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     };
     bd.c = (float)(sg > 0 ? -nwq : nwq);
     if (Q <= 14 || hi2 < 225.0) {
-      const bool two = Q > 6 && (Q <= 14 || hi2 >= 49.0);
+      const bool two = Q > 6 && (Q <= 14 || hi2 + 2.0 * sqrt(sv) >= 49.0);
       bd.w[0] = wt(LpV{0.0f, 1.0f, 4.0f, 9.0f, 16.0f, 25.0f, 36.0f, 49.0f});
       if (two) bd.w[1] = wt(LpV{64.0f, 81.0f, 100.0f, 121.0f, 144.0f, 169.0f, 196.0f, 225.0f});
       nw_bud_e(bd, two), bd.dir = Q <= 14 && nwq <= Q && nwq >= -Q;
     } else {
-      const double rq = sqrt(hi2);
+      const double rq = sqrt(hi2 + (lt ? 2.0 * sqrt(sv) : 0.0));
       const float v1 = (float)((rq < (double)Q ? (S64)rq : Q) + 1), g = v1 / 15.0f;
       const LpV j0 = LpV{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f}, far = lp_all(NW_FAR), o1 = lp_all(1.0f),
                 z = lp_all(0.0f);
@@ -10757,6 +11008,11 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // 260: before, the residual's length, two bits below its top one and sign each a decision of counters and mixers,
   // with those masses the outside prediction. x the residual's contexts; L what its subband's samples were, at its
   // slot; ss its step; o the index the residual's 0 is, twice it, 1 more where the residual's way is down)
+  // (since format 261, where a budget weighs the masses of one logistic, nw_dbo: how the log of the weighed
+  // mass goes with its centre, in its scales, the residual's way, nw_dbc, and with its scale's log, nw_dbs:
+  // trim.inc's learning)
+  bool nw_dbo;
+  float nw_dbc, nw_dbs;
   S64 code_index_nw(const Cls::At& x, S64 v, S64 lo, S64 hi, double nc, double ns, Cls::Last& L, S64 at, float ss,
                     S64 o, const NwBud* bd = nullptr, double mw = 0.0, double nc2 = 0.0, double ns2 = 1.0) {
     // (the masses past x, x from 1/2, on either side, 8 at once: P the positive's to hi, N the negative's to
@@ -10767,6 +11023,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const LpV nv2 = lp_all((float)nc2), iv2 = lp_all((float)(1.0 / ns2)), w1v = lp_all((float)(1.0 - mw)),
               w2v = lp_all((float)mw);
     const bool mx = mw > 0.0;
+    LpV dc = lp_all(0.0f), ds = dc;  // (the weighed mass's derivatives, below)
     auto t2 = [](LpV a) {
       const LpV t = nw_tails(a);
       return a >= 0.0f ? t : 1.0f - t;
@@ -10780,7 +11037,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const LpV cv = lp_all(bd ? bd->c : 0.0f);
     if (bd) {
       const int nk = 2 * bd->two + 2;
-      LpV e[4], w[4], a[4], b[4];
+      LpV e[4], w[4], a[4], b[4], y[4];
       if (bd->two) {
         e[0] = cv - lp_rev(bd->e[1]), e[1] = cv - lp_rev(bd->e[0]), e[2] = cv + bd->e[0], e[3] = cv + bd->e[1];
         w[0] = lp_rev(bd->w[1]), w[1] = lp_rev(bd->w[0]), w[2] = LP_MIX(bd->w[0], bd->w[1], 1, 2, 3, 4, 5, 6, 7, 8);
@@ -10790,19 +11047,25 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         w[0] = lp_rev(bd->w[0]), w[1] = LP_MIX(bd->w[0], bd->w[0], 1, 2, 3, 4, 5, 6, 7, 7);
       }
       for (int k = 0; k < nk; k++) {
-        const LpV x = lp_min(lp_max(e[k], -hn), hp), t = nw_tails((x - nv) * iv);
+        const LpV x = lp_min(lp_max(e[k], -hn), hp), t = nw_tails(y[k] = (x - nv) * iv);
         a[k] = b[k] = t;
         if (mx) {
-          const LpV y = (x - nv2) * iv2, u = nw_tails(y), v1 = 1.0f - u;
-          a[k] = w1v * t + w2v * (y >= 0.0f ? u : v1), b[k] = w1v * t + w2v * (y > 0.0f ? v1 : u);
+          const LpV z = (x - nv2) * iv2, u = nw_tails(z), v1 = 1.0f - u;
+          a[k] = w1v * t + w2v * (z >= 0.0f ? u : v1), b[k] = w1v * t + w2v * (z > 0.0f ? v1 : u);
         }
         lp_st(tu + 8 * k, a[k]), lp_st(tl + 8 * k, b[k]), lp_st(gw + 8 * k, w[k]);
       }
-      LpV s = lp_all(0.0f);
+      LpV s = lp_all(0.0f), f1 = s, h1 = s;
       for (int k = nk - 1; k >= 0; k--) {
         const LpV n =
             k + 1 < nk ? LP_MIX(a[k], a[k + 1], 1, 2, 3, 4, 5, 6, 7, 8) : LP_MIX(a[k], a[k], 1, 2, 3, 4, 5, 6, 7, 7);
         s = nw_runr(w[k] * (a[k] - n)) + LP_MIX(s, s, 0, 0, 0, 0, 0, 0, 0, 0), lp_st(gp + 8 * k, s);
+        // (since format 261 how the weighed mass goes with the centre, dc, in scales, and the scale's log, ds)
+        const LpV f = a[k] * (1.0f - a[k]), h = f * y[k];
+        if (k + 1 == nk) f1 = h1 = lp_all(0.0f);
+        dc += w[k] * (f - LP_MIX(f, f1, 1, 2, 3, 4, 5, 6, 7, 8));
+        ds += w[k] * (h - LP_MIX(h, h1, 1, 2, 3, 4, 5, 6, 7, 8));
+        f1 = f, h1 = h;
       }
       s = lp_all(0.0f), gn[0] = 0.0f;
       for (int k = 0; k < nk; k++) {
@@ -10850,6 +11113,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         if (bd) P = weigh(y, 0, P), N = weigh(y, 1, N), m0 *= gw[cell(-cv)[0]];
       }
       cls.shares(P, N, m0, (float)hi, (float)-lo, q);
+      nw_dbo = bd && !mx && cls.tz > 1e-20f;
+      if (nw_dbo) nw_dbc = lp_sum(dc) / cls.tz, nw_dbs = lp_sum(ds) / cls.tz;
       const S64 a = v < 0 ? -v : v;
       int k = ENC ? (a < 4 ? (int)a : a < 8 ? 4 : a < 16 ? 5 : a < 32 ? 6 : 7) + (v < 0 ? 8 : 0) : 0;
       alignas(32) U32 c[16];

@@ -316,6 +316,10 @@ struct Model : ModelX96<f_DEC, LV> {
       }
       case F_PVQ: {
         account(CAT_SIDE);
+        if (!bound[ch]) {  // (since format 261 once the side information is known, or after its samples: sides())
+          if (!ENC) v = 0;
+          break;
+        }
         // (where X96 codes the subband too and the core has little of the decode's values, against the
         // core's own where a decoded WAV's say them, the decode less X96's (jx_core_values()): by
         // their LPC, the predictor that leaves them on the core's lattice exactly first, `96-24.dts`'s
@@ -348,15 +352,6 @@ struct Model : ModelX96<f_DEC, LV> {
           B::pv_nofit();
         } else if (bound[ch] && !(lw && B::jx_more(B::jx_pr[b], 0, 0))) {
           v = B::code_pvq(r, s, ch, b, v);
-        } else if (!bound[ch]) {  // (since format 161 by the LPC of its last 64 decoded values: code_pvq_nw())
-          S64 al[4];
-          S32 y[B::NW_NY];
-          int g, g4;
-          B::nw_lpc(ch, b, al, &g, &g4);
-          for (int k = 0; k < B::NW_NY; k++) y[k] = B::nw_y[ch][b][(B::nw_yp[ch][b] + k) & (B::NW_NY - 1)];
-          // (since format 224 an extension pass's channel's channels before the core's: nw_xc())
-          auto pr = [&](int c) { return (c >= r.ch0() || B::nw_xc(r, c)) && b < r.nvqsub[c] && s.pmode[c][b] ? (int)s.pvq[c][b] : -1; };
-          v = B::code_pvq_nw(B::pvm, y, al, hist.pvq[ch][b] - 1, pr(ch - 1), pr(ch - 2), (int)v, ch, b);
         } else {
           if (bound[ch] && B::ss_rule()) B::pv_nofit();
           v = side_index(SF_PVQ, ch, b, v, 12, hist.pvq[ch][b], 8, 0);
@@ -1281,11 +1276,63 @@ struct Model : ModelX96<f_DEC, LV> {
     cur_b = b;
     cur_j = j;
   }
-  // the subframe done: its decoder's samples where no index made them, its values as the last ones
-  void subframe_end(const CoreRec& r, int sf) {
+  // The subframe's side information done: the ADPCM predictors of the channels the WAV doesn't bind, but those
+  // to come after their samples (since format 261, B::nw_late: late_ok()'s, but where the channel or the next goes as
+  // its twin, twin_field()): since format 161 by the LPC of their subband's last 64 decoded values, code_pvq_nw()
+  void sides(CoreRec& r, int sf) {
+    CoreSub& s = r.sub[sf];
+    memset(B::nw_late, 0, sizeof B::nw_late);
+    auto twin = [&](int c) { return c - 1 >= r.ch0() && c < r.ch1() && !bound[c] && !bound[c - 1] && B::stw_on[c]; };
+    for (int ch = r.ch0(); ch < r.ch1(); ch++) {
+      if (bound[ch]) continue;
+      const bool tw = twin(ch) || twin(ch + 1);
+      for (int b = 0; b < r.nsubs[ch]; b++) {
+        if (!s.pmode[ch][b] || (B::nw_late[ch][b] = !tw && B::late_ok(r, s, ch, b))) continue;
+        B::cat(CAT_SIDE);
+#ifdef DTSD_FSTAT
+        c->fid = F_PVQ;
+#endif
+        S64 v = s.pvq[ch][b];
+        if (!twin_field(F_PVQ, ch, b, v, 0, 4095)) {
+          S64 al[4];
+          S32 y[B::NW_NY];
+          int g, g4;
+          B::nw_lpc(ch, b, al, &g, &g4);
+          for (int k = 0; k < B::NW_NY; k++) y[k] = B::nw_y[ch][b][(B::nw_yp[ch][b] + k) & (B::NW_NY - 1)];
+          // (since format 224 an extension pass's channel's channels before the core's: nw_xc())
+          auto pr = [&](int c) {
+            const bool in = (c >= r.ch0() || B::nw_xc(r, c)) && b < r.nvqsub[c];
+            return in && s.pmode[c][b] && !B::nw_late[c][b] ? (int)s.pvq[c][b] : -1;
+          };
+          v = B::code_pvq_nw(B::pvm, y, al, hist.pvq[ch][b] - 1, pr(ch - 1), pr(ch - 2), (int)v, ch, b);
+        }
+        s.pvq[ch][b] = (int)v;
+      }
+    }
+  }
+  // the subframe done: the predictors after their samples; its decoder's samples where no index made them, its
+  // values as the last ones
+  void subframe_end(CoreRec& r, int sf) {
     if (r.xpass == 2) return B::x96_subframe_end(r, sf);
-    const CoreSub& s = r.sub[sf];
+    CoreSub& s = r.sub[sf];
     B::level_commit(r, s, r.xpass ? 1 : 0);
+    for (int ch = r.ch0(); ch < r.ch1(); ch++)
+      for (int b = 0; b < r.nvqsub[ch]; b++) {
+        if (!B::nw_late[ch][b]) continue;
+#ifdef DTSD_FSTAT
+        c->fid = F_PVQ;
+#endif
+        if (!B::late_code(r, s, ch, b, hist.pvq[ch][b] - 1)) c->err = 1;
+        if (ENC) continue;
+        // (the walk took its indexes for 0s: their bits, where a Huffman book's; one it has no code for, damaged data)
+        const int a = s.abits[ch][b], sl = a <= 10 ? r.sel[ch][a - 1] : 0;
+        if (a > 10 || !((cdfr && !r.xpass) || sample_coding(r, ch, a) == 1)) continue;
+        const HuffBook& hb = QB[a - 1][sl < QB_GROUP[a - 1] ? sl : 0];
+        for (int j = 0; j < s.nssc * 8; j++) {
+          if (!hb.has(s.q[ch][b][j])) c->err = 1;
+          pos += hb.bits(s.q[ch][b][j]) - hb.bits(0);
+        }
+      }
     B::smp_fill(r, s);
     B::je_learn(r);
     B::smp_subframe_end(r, s);

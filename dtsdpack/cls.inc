@@ -39,6 +39,7 @@ struct Cls {
   RowL* rl;
   // (the sample's classes' logarithms, their squares and odd parts, as the factors take them; their shares)
   LpV la[2], lb[2], od, p[2];
+  float tz;  // (the sum of the masses as they came)
   // the rows' level, 0 to 6: their first steps are 2^(lv/2) times their sets'. It goes by how far the last set's row,
   // the one all samples pick, has come from 0, so by how wrong the masses are throughout a stream; whether it has
   // been above 0
@@ -151,6 +152,7 @@ struct Cls {
     const LpV b = lp_max(LP_MIX(N, N, 0, 0, 1, 2, 3, 4, 5, 6) - N, zr);
     const LpI fa = first <= lp_all(hi), fb = (first <= lp_all(lo)) & LpI{0, -1, -1, -1, -1, -1, -1, -1};
     const float t = lp_sum(a + b), i = t > 1e-30f ? 1.0f / t : 0.0f;
+    tz = t;
     const LpV A = lp_ln(a * i + FLO), B = lp_ln(b * i + FLO), h = (A - B) * 0.5f;
     od = LP_MIX(lp_max(lp_min(h, lp_all(OC)), lp_all(-OC)), zr, 8, 1, 2, 3, 4, 5, 6, 7);
     la[0] = A * K0, la[1] = B * K0, lb[0] = A * A * (-0.125f * K1), lb[1] = B * B * (-0.125f * K1);

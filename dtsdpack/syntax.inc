@@ -246,7 +246,8 @@ static const char CUT[] = "a frame cut short";
 //   val(fid, lo, hi, v)  a value of the record that isn't an element of the bits as such
 //   fixed(w, n, why)  a word the syntax fixes (a sync word): BitIn checks it
 // and told where the walk is: frame_start(), subframe(c, sf) (its SSC and PSC known), at(ch, b, j)
-// (the channel, the subband and the sample or scale factor of the next element), subframe_end().
+// (the channel, the subband and the sample or scale factor of the next element), sides() (what comes before
+// the samples done), subframe_end().
 // pos counts the bits the elements take, at either level. BITS: the IO has the bits; READ: it
 // fills the record.
 // whether the extension c's header names may be in the record: XCH or XXCH with a channel for it, X96
@@ -367,6 +368,7 @@ struct BitIn {
   bool x96_jdefer() { return false; }
   bool x96_jsel(const CoreRec&, X96Sub&) { return true; }
   void pos_to(U64 p) { pos = p; }
+  void sides(CoreRec&, int) {}
   void subframe_end(const CoreRec&, int) {}
 };
 
@@ -440,6 +442,7 @@ struct BitOut {
   bool x96_jdefer() { return false; }
   bool x96_jsel(const CoreRec&, X96Sub&) { return true; }
   void pos_to(U64 p) { pos = p; }
+  void sides(CoreRec&, int) {}
   void subframe_end(const CoreRec&, int) {}
 };
 
@@ -997,6 +1000,7 @@ struct Walk {
       WU(LFEscaleIndex, 8, s.lfescale);
       if (s.lfescale >= 128) return fail("an LFE scale factor out of range");
     }
+    io.sides(c, sf);
     // the subband samples
     for (int ssf = 0; ssf < s.nssc; ssf++) {
       for (int ch = ch0; ch < ch1; ch++)
