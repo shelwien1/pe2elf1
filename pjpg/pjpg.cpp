@@ -310,6 +310,7 @@ struct Job {
   Stats st;
   int rc;
   bool again;  // (memory ran short, beside other jobs: to be run again alone)
+  int taken;   // (taken by a thread, __atomic: Pool::ord)
   // (compressing) stored, its bytes left in the input (Pool::keep): out
   // the 6 bytes of kLevelStored's head and the 4 of its CRC
   bool sref;
@@ -342,6 +343,16 @@ struct Pool {
   static constexpr int kEx = 64;
   int cap, act, nex, live;
   Thread ex[kEx];
+  // the order the jobs are taken in: the largest first where there are more
+  // of them than threads (pool_run()), else that of their indices
+  // (nullptr). Decompressing, a job in that order may wait for one after it
+  // not yet taken: that one is given a thread of its own (exa's j), as the
+  // jobs taken in their indices' order wait only for those already taken
+  const size_t* ord;
+  struct Ex {
+    Pool* pl;
+    size_t j;  // (its job first, if less than njobs)
+  } exa[kEx];
   // bytes that outlast the run (Tail::kept()): a segment stored,
   // compressing, or a stored segment's output, decompressing, left there,
   // not copied
@@ -442,8 +453,19 @@ struct Pool {
       pl.g->lock();
       if (j.prog < off + k && !j.done) {
         pl.act--;
-        if (pl.act < pl.cap && pl.live < (pl.cap + 1) / 2 && pl.nex < kEx && __atomic_load_n(&pl.next, __ATOMIC_RELAXED) < pl.njobs &&
-            pl.ex[pl.nex].start(ex_thread, &pl, kStack, false))
+        if (pl.ord && !__atomic_exchange_n(&j.taken, 1, __ATOMIC_ACQ_REL)) {
+          // (not yet taken: a thread of its own, else this job to be run
+          // again alone, after it)
+          if (pl.nex < kEx && (pl.exa[pl.nex] = {&pl, i}, pl.ex[pl.nex].start(ex_thread, &pl.exa[pl.nex], kStack, false))) {
+            pl.nex++, pl.live++, pl.act++;
+          } else {
+            __atomic_store_n(&j.taken, 0, __ATOMIC_RELEASE);
+            pl.act++;
+            pl.g->unlock();
+            return 2;
+          }
+        } else if (pl.act < pl.cap && pl.live < (pl.cap + 1) / 2 && pl.nex < kEx && __atomic_load_n(&pl.next, __ATOMIC_RELAXED) < pl.njobs &&
+                   (pl.exa[pl.nex] = {&pl, ~(size_t)0}, pl.ex[pl.nex].start(ex_thread, &pl.exa[pl.nex], kStack, false)))
           pl.nex++, pl.live++, pl.act++;
         while (j.prog < off + k && !j.done) pl.g->sleep();
         pl.act++;
@@ -468,7 +490,9 @@ struct Pool {
       }
       const size_t i = __atomic_fetch_add(&next, (size_t)1, __ATOMIC_RELAXED);
       if (i >= njobs) break;
-      job(jobs[i], shared);
+      const size_t k = ord ? ord[i] : i;
+      if (ord && __atomic_exchange_n(&jobs[k].taken, 1, __ATOMIC_ACQ_REL)) continue;  // (given a thread of its own)
+      job(jobs[k], shared);
     }
     if (g) g->lock(), act--, g->unlock();
   }
@@ -478,7 +502,9 @@ struct Pool {
     return nullptr;
   }
   static void* ex_thread(void* a) {
-    Pool& pl = *(Pool*)a;
+    const Ex& e = *(const Ex*)a;
+    Pool& pl = *e.pl;
+    if (e.j < pl.njobs) pl.job(pl.jobs[e.j], pl.shared);
     pl.work();
     pl.g->lock(), pl.live--, pl.g->unlock();
     return nullptr;
@@ -499,7 +525,21 @@ static void pool_again(Pool& pl) {
 static void pool_run(Pool& pl, int nthr) {
   const int nt = (int)Min((size_t)Max(nthr, 1), pl.njobs) - 1;
   pl.next = 0, pl.shared = nt > 0;
-  for (size_t i = 0; i < pl.njobs; i++) pl.jobs[i].again = false;
+  for (size_t i = 0; i < pl.njobs; i++) pl.jobs[i].again = false, pl.jobs[i].taken = 0;
+  // the largest first (by its input's length compressing, its archive's
+  // decompressing), where there are more jobs than threads: the last to
+  // end then a short one
+  size_t* ord = nullptr;
+  if (nt > 0 && pl.njobs > (size_t)nt + 1 && pl.njobs < ((size_t)1 << 24)) {
+    u64* key = (u64*)mem_alloc(pl.njobs * sizeof(u64));
+    const u64 top = ((u64)1 << 40) - 1;
+    for (size_t i = 0; i < pl.njobs; i++) key[i] = (top - Min<u64>(pl.jobs[i].n, top)) << 24 | i;
+    j_sort64(key, pl.njobs);
+    ord = (size_t*)mem_alloc(pl.njobs * sizeof(size_t));
+    for (size_t i = 0; i < pl.njobs; i++) ord[i] = (size_t)(key[i] & 0xffffff);
+    mem_free(key);
+  }
+  pl.ord = ord;
   Thread t[64];  // (thr.inc)
   pl.cap = pl.act = Min(nt, 64) + 1, pl.nex = pl.live = 0;
   int k = 0;
@@ -517,6 +557,7 @@ static void pool_run(Pool& pl, int nthr) {
     if (i >= n) break;
     pl.ex[i].join();
   }
+  pl.ord = nullptr, mem_free(ord);
   pool_again(pl);
 }
 

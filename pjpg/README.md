@@ -1582,7 +1582,14 @@ close to the image or closer (the format unchanged). The 12 photographs of 3000x
 decompress in 16.7 s instead of 25.5 on four CPUs (1.60 of them busy instead of 1.03), in
 2,649,169 bytes instead of 2,644,659; the 1,259 JPEGs 3.02 CPUs busy instead of 2.91, 9,534
 bytes smaller; 111 photographs and their variants (67 MB, 12 segments) 3.18 instead of 2.87,
-236 bytes smaller. Each thread takes the memory a
+236 bytes smaller. Since the release after version 135, where there are more segments than
+threads, the threads take them largest first (by their input's length compressing,
+their archive's decompressing), so that the last to begin is a short one: decompressing, a
+segment so taken that waits for an earlier one not yet begun gives that one a thread of its own
+(beside the (N + 1) / 2), or where none can be made is run again alone once the others are done
+(12 unrelated photographs of 0.6 to 6.9 MB, 32.7 MB in 9 segments, on four CPUs:
+decompressing in 38.7 s instead of 45.0, 3.87 CPUs busy instead of 3.30; compressing in 40.4
+s instead of 42.6; the archive the same). Each thread takes the memory a
 run on its segment does (about 100 to 300 MB for a segment of photographs); a segment that runs short of memory beside the others (gigapixel
 images, a 32-bit build's address space) is done again alone once they are done, so the archive
 stays the same; a segment whose coding fails anyway (an internal check that fails, memory) is
