@@ -1327,6 +1327,11 @@ struct JModel : Model<f_DEC, LV> {
   // and the flag's counters (kb_flag())
   bool kbf_[4];
   u8* kbr_;
+  // (version 135) each plane's flag whether its edges are coded place by
+  // place (kCtlEp, code_planes()), and the plane's being coded
+  // (code_plane(): code_block()'s); ep_v135_ decompressing an archive of
+  // version 135 or later
+  bool epf_[4], ep_cur_, ep_v135_;
   u16 kbb_[24][2];
   u16 mti_[524][2];
   // (version 91) a part whose luma and a chroma plane of its size take
@@ -1604,6 +1609,7 @@ struct JModel : Model<f_DEC, LV> {
     mtlu_ = nullptr, mtlo_ = nullptr, mtru_ = nullptr, mtro_ = nullptr, mtcx_ = nullptr, mtcc_ = 0;
     memset(mtif_, 0, sizeof mtif_), memset(mtix_, 0, sizeof mtix_);
     memset(kbf_, 0, sizeof kbf_), kbr_ = nullptr;
+    memset(epf_, 0, sizeof epf_), ep_cur_ = false, ep_v135_ = true;
     memset(vhf_, 0, sizeof vhf_);
     for (int i = 0; i < 3 * 2 * 8; i++)
       for (int j = 0; j < 8; j++) edge_err[i][j] = 256;
@@ -1898,6 +1904,7 @@ struct JModel : Model<f_DEC, LV> {
     memcpy(vhf_, p.vhf_, sizeof vhf_);
     memcpy(vof_, p.vof_, sizeof vof_);
     memcpy(vmf_, p.vmf_, sizeof vmf_);
+    memcpy(epf_, p.epf_, sizeof epf_);
     memcpy(mtif_, p.mtif_, sizeof mtif_), memcpy(mtix_, p.mtix_, sizeof mtix_);
     mtru_ = p.mtlu_, mtro_ = p.mtlo_;
     vh_open();
@@ -5483,11 +5490,42 @@ struct JModel : Model<f_DEC, LV> {
     }
     return r;
   }
+  // (version 135, the compressor's) whether a plane's edges are coded place
+  // by place (code_block()): a luma plane of kEpMin blocks or more where
+  // the zeros after an edge's last nonzero value, which the places code
+  // and the count does not, are kEpZeros/2 an edge or fewer over its coded
+  // blocks (both edges of each). Of 14 images coded with every plane's
+  // edges place by place (version 130's coding), decompressing (-t 1) took
+  // from 0.9 % less time to 0.8 % more on those of 2.2 such zeros an edge
+  // or fewer in the luma (scanned pages, A10, a textured photograph at
+  // quality 90), 3 to 4 % more at 3.1 and 3.3, 9 to 16 % more at 4.4 to 5.2
+  // (large photographs, 0.2 to 1.0 % smaller). A chroma plane's edges are
+  // sparser (4.5 to 6.3 such zeros at quality 75 to 90; A10's Cb 2.3, which
+  // took more bytes place by place), and a smaller plane learns too little
+  // of the places from ed's start (of 4,096 to 5,859 blocks 0.02 to 0.19 %
+  // larger, a thumbnail's larger; of 13,625 and 15,552 0.02 % smaller)
+  static constexpr u64 kEpZeros = 5, kEpMin = 8192;
+  bool ep_pick(int c) const {
+    const JPlane& P = pl[c];
+    if (!P.ac_coded || !P.luma) return false;
+    const int w = q_min(P.w, P.ac_w), h = q_min(P.h, P.ac_h);
+    if ((u64)w * (u64)h < kEpMin) return false;
+    u64 z = 0, e = 0;
+    for (int by = 0; by < h; by++)
+      for (int bx = 0; bx < w; bx++) {
+        const short* b = P.coef + ((sz)by * P.w + bx) * 64;
+        int la = 0, ll = 0;
+        for (int i = 1; i < 8; i++) la = b[i] ? i : la, ll = b[i * 8] ? i : ll;
+        z += (u64)(14 - la - ll), e += 2;
+      }
+    return e && 2 * z <= kEpZeros * e;
+  }
   // a plane of the part (code_planes()): coded by this state (version 77:
   // a split part's luma plane by this one, its chroma planes by cw_, each
   // row after the luma rows it reads, gate_)
   void code_plane(int prec, int c, int keep) {
     JPlane& P = pl[c];
+    ep_cur_ = c < 4 && epf_[c];
     memset(P.dpt, 0, ((sz)P.w + 1) * 2 * sizeof *P.dpt);
     // (version 15) the archive's first plane of each index with kVtMin
     // blocks or more (version 16: and quantized finely, vfine()): its
@@ -5776,6 +5814,16 @@ struct JModel : Model<f_DEC, LV> {
         const i64 t = this->ctl(kCtlKb, ENC && kb_pick(c));
         if (t < 0 || t > 1) err_raise("corrupt stream: a plane's kept blocks' flag %lld", (long long)t);
         kbf_[c] = t;
+      }
+    }
+    // version 135: then each plane's flag (kCtlEp) whether its edges are
+    // coded place by place (code_block()); the compressor's by ep_pick()
+    for (int c = 0; c < 4; c++) {
+      epf_[c] = false;
+      if (c < npl && !same && ep_v135_) {
+        const i64 t = this->ctl(kCtlEp, ENC && ep_pick(c));
+        if (t < 0 || t > 1) err_raise("corrupt stream: a plane's edge places flag %lld", (long long)t);
+        epf_[c] = t;
       }
     }
     // (version 91) a part whose luma takes offsets and a chroma plane of
@@ -7280,7 +7328,7 @@ struct JModel : Model<f_DEC, LV> {
       // blends (all the edge unknown) expect nonzero, |p| a half step or
       // more; ed's left and cnt contexts then those of i + 1 to 7 and of i
       // to 7, each with the nonzeros so far. -0.5 % on large photographs
-      const bool epl = this->eb_v130_ && ac_on && !mtc_ && !mtcp_ && !mth_;
+      const bool epl = (this->eb_v130_ || ep_cur_) && ac_on && !mtc_ && !mtcp_ && !mth_;
       u32 rexp[9];
       rexp[8] = 0;
       for (int i = 7; i >= 1; i--) rexp[i] = rexp[i + 1] + (q_abs(bl[i].p) >= 4);

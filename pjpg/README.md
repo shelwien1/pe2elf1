@@ -64,6 +64,14 @@ least for the largest files. On this machine an AVX2 gather of eight values take
 cycles where eight loads take 17, and pjpg's value coders then read their counters by gathers
 (since the release after version 134 they read them by loads here, about 12 % faster; below).
 
+Version 135 codes a luma plane's edges place by place again, as version 130 did, where they are
+dense (2.5 zeros or fewer after an edge's last nonzero value, over a plane of 8,192 blocks or
+more: scanned pages, densely textured photographs), where that takes no more time than the
+count, and each edge's count first elsewhere: a tar of a CD's 11 scanned images (54 MB) takes
+27,308,990 bytes instead of version 134's 27,371,942 (version 130's 27,291,039) and decompresses
+in the same time; of the sets above, A10 and hubble_deep_field take 134 and 67 bytes fewer, the
+others the same within a byte.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
