@@ -533,7 +533,7 @@ struct Model : tc_rc<f_DEC> {
     if (ENC)
       for (size_t i = 0; i < n; i++) this->rc_Byte(p[i]);
     else
-      for (size_t i = 0; i < n; i++) q[i] = (u8)this->rc_Byte(0);
+      this->rc_Bytes(q, n);
   }
 
   // --- bytes (bin): sect the class, pos the place in the segment

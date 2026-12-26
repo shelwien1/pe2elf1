@@ -5945,12 +5945,14 @@ struct JModel : Model<f_DEC, LV> {
       // the bytes there are)
       for (int i = 0; i < ns; i++) {
         sz room = 0;
-        for (u64 k = 0; k < n[i]; k++) {
+        for (u64 k = 0; k < n[i];) {
           if (k == room) {
             room = room ? 2 * room : 1 << 16;
             sb[i] = (u8*)mem_realloc(sb[i], room);
           }
-          sb[i][k] = (u8)this->rc_Byte(0);
+          const sz m = (sz)(q_min<u64>(n[i], room) - k);
+          this->rc_Bytes(sb[i] + k, m);  // (rc_Byte()'s, four at a time)
+          k += m;
         }
       }
       for (int i = 0; i < ns; i++) rs[i]->mem_open(sb[i], (sz)n[i]);
@@ -6198,12 +6200,14 @@ struct JModel : Model<f_DEC, LV> {
       }
       for (int i = 0; i < ns; i++) {
         sz room = 0;
-        for (u64 k = 0; k < n[i]; k++) {
+        for (u64 k = 0; k < n[i];) {
           if (k == room) {
             room = room ? 2 * room : 1 << 16;
             sb[i] = (u8*)mem_realloc(sb[i], room);
           }
-          sb[i][k] = (u8)this->rc_Byte(0);
+          const sz m = (sz)(q_min<u64>(n[i], room) - k);
+          this->rc_Bytes(sb[i] + k, m);  // (rc_Byte()'s, four at a time)
+          k += m;
         }
       }
       for (int i = 0; i < ns; i++) rs[i]->mem_open(sb[i], (sz)n[i]);
