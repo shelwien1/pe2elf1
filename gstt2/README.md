@@ -741,6 +741,30 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   ones that every lane shares, the first of a byte above all, so the hot
   rows lose most. Checked on Intel's CPU runtime: decoding the same,
   encoding the host's bytes (wcc386, a bitmap with records).
+
+  On the 3090 (kernel source `a6f540c0`, enwik8 at `-S 5373952`, now
+  20,865,678 bytes): 22.7 MB/s against 22.2 for the same binary on the
+  archive without it (`bk_code` 255.1 µs a launch at 128 registers
+  against 266.4, 215.5 at 167 against 220.1; `bk_upd` and `bk_apl` the
+  same). A second run of the same decoding: 23.0 MB/s, 249.6 and 214.3
+  µs, so about 2% is noise. The `-DXG` run's fifth was mostly its
+  wrong bytes. With nine phases, `GSTT2_CL_PROF` (16 lanes an SM, clocks
+  a byte, before and after) shows the updates as long as before (10,278
+  and 11,124) and the second layer shorter (10,909 and 8,681): the
+  atomics cost the phases that wait for memory, not their own.
+- **Instructions.** In the PTX of `GSTT2_CL_PROF`'s kernel the phases of
+  a half byte have about 3,000 instructions (the counts and gradients
+  659, without a load from global memory; the inputs 657, the slots 436,
+  the first layer 421), and the byte's start 863: 16 lanes on an SM's
+  four schedulers keep them busy about half the time. The gradients'
+  loop computed its row's node, error, sampling and place in every
+  work-item and step (65 instructions a step); the half's rows now get
+  them once, in local memory (34 on clang's PTX).
+- **Prefetches** (`GSTT2_CL_OPT`, timing experiments): `-DPFS` sends the
+  second half's slots' lines to L2 as soon as the first half's bits are
+  known, while its updates go out; `-DPFA` sends the rows of the final
+  maps' two large tables at the start of each half, which depend only on
+  the bytes before and the half's nodes.
 - **Safety net.**
   - Encoding: the host codes the first 64 bytes of every lane and compares
     them with the device's streams. If they differ, gstt2 warns and the host

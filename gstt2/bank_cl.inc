@@ -157,6 +157,12 @@ inline int hdot16(int z, int4 w, int4 h) { return dp4ss(dp4ss(dp4ss(dp4ss(z, w.x
 // (volatile: else the compiler may load ahead of the test that guards the load.
 // NVIDIA's did in every kernel of W = 64 and 128: the network's weights in a run
 // without one, and for work-items that have no row, from past a buffer's end)
+// a line on its way to L2 (GSTT2_CL_OPT=-DPFS, -DPFA: timing experiments)
+#ifdef WIDE
+#define PREF(p) ASM volatile("prefetch.global.L2 [%0];" :: "l"((ulong)(p)))
+#else
+#define PREF(p) prefetch((__global const uchar*)(p), 64)
+#endif
 #ifdef WIDE
 inline int4 ld4(__global const int4* p) {
   int a, b, c, d;
@@ -484,6 +490,13 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         ha[p] = as_uint2(ld2(A)); hb[p] = as_uint2(ld2(Z));
         va[p] = as_uint4(ld4(A+cq[p])); vb[p] = as_uint4(ld4(Z+cq[p]));
       }
+#ifdef PFA
+      // the final maps' rows of the half's nodes in the two large maps
+      if( act ) TASKS(nd, 16, 48) if( nd ) {
+        const uint cn = treenode(c0, nd, depth(nd)), r1 = (256+(c1<<8|cn))*33, r2 = (256+65536+bk_ah2(c1<<8|c2, cn))*33;
+        PREF(APM+r1); PREF(APM+r1+32); PREF(APM+r2); PREF(APM+r2+32);
+      }
+#endif
       if( P.mode==2 && lid==0 ) {                          // the next eight bytes of code: a half byte takes no more
         // (a corrupt stream runs past its end: the reads stay in the buffer)
         const uint w = min(sp, st.se)>>2, sh = (sp&3)*8, c = CODE[w], d = CODE[w+1], e = CODE[w+2];
@@ -693,6 +706,13 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       TICK(6);
       const uint nib = lnib[0];                            // 16..31
       if( hf ) y = ((c0&15)<<4)|(nib&15);
+#ifdef PFS
+      // the second half's slots: on their way while this half's updates go out
+      if( !hf && act ) EACH(p, PC) if( ck[p]>=0 && cq[p]==0 ) {
+        __constant const Ctx* cx = CX+ck[p];
+        PREF(TAB+(size_t)(cx->off+((bk_h2(hh[p], nib)>>(32-cx->bits))&~1u))*4);
+      }
+#endif
       // the first layer's rows, by depth and set: the error to learn from (0:
       // none), the node and the gradients' place; once for the work-items of each
       TASKS(z, 4*S, 0) {
