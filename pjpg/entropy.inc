@@ -38,7 +38,7 @@ word  e_code[2][4][256];   //        and the code
 
 // ---- bit reader -------------------------------------------------------------
 
-uint e_buf;                // bit buffer, bits held in the low e_bits
+qword e_buf;               // bit buffer, bits held in the low e_bits (at most 63)
 int  e_bits;
 uint e_marker;             // marker that ended the entropy segment (0 = none)
 uint e_eof;
@@ -47,15 +47,41 @@ uint e_pad;                // consecutive MCUs decoded from padding, not data
 enum { E_PAD_LIMIT = 1<<20 };
 uint e_bytes;              // entropy bytes consumed, for reporting
 
-void bits_init( void ) { e_buf=0; e_bits=0; e_marker=0; e_eof=0; e_short=0; }
+void bits_init( void ) { e_buf=0; e_bits=0; e_marker=0; e_eof=0; e_short=0; e_bulk=0; }
 
 // libjpeg's jpeg_fill_bit_buffer, reading through the coroutine rather than a
 // memory buffer.  FF 00 is a stuffed FF, a run of FF is fill, and FF followed
 // by anything else is the marker that ends this entropy segment.
+// (pjpg) e_bulk: the bytes taken up to 7 at a time (56 bits or more held)
+// where they and the 4 after them hold no FF, else one at a time as libjpeg
+// does (to 25). The same bits, and the marker or the input's end found at
+// the same bit as libjpeg's reader finds it: none is within its reach until
+// the next fill one at a time, after which the two hold the same bytes. Not
+// in an image with gaps, whose searches start at the next byte not read
+// (rs_find(), gap_resync()); the readers of e_bits take the bytes it holds
+// into account. Only e_resync, which the report shows, counts fewer bytes
+// skipped to a restart marker after data left over
+enum { E_FILL = 32-7 };
+uint e_bulk;
 uint fill_bit_buffer( int nbits ) {
   uint c;
   if( e_marker==0 && e_eof==0 ) {
-    while( e_bits < (32-7) ) {
+    if( e_bulk && (e_bits < 56) && (pin[0].end - pin[0].ptr >= 12) ) {
+      const byte* p = pin[0].ptr;
+      qword x, w;
+      memcpy( &x, p, 8 ), memcpy( &w, p+4, 8 );
+      const qword y = ~x, v = ~w;                          // (bytes 0 to 11: an FF a zero byte of y or v)
+      const qword z = ((y - 0x0101010101010101ull) & ~y) | ((v - 0x0101010101010101ull) & ~v);
+      if( !(z & 0x8080808080808080ull) ) {
+        x = __builtin_bswap64( x );
+        const uint n = uint(63 - e_bits) >> 3;            // (the whole bytes that fit: 1 to 7)
+        e_buf = (e_buf << (8*n)) | (x >> (64 - 8*n));
+        e_bits += int(8*n);
+        pin[0].ptr += n;
+        e_bytes += n;
+      }
+    }
+    while( e_bits < E_FILL ) {
       c = get();
       if( c==uint(-1) ) { e_eof=1; break; }
       e_bytes++;
@@ -77,22 +103,22 @@ uint fill_bit_buffer( int nbits ) {
     // libjpeg pads with zeroes and carries on so the rest of the scan still
     // walks; pjpg records it so the scan can be reported as short.
     e_short = 1;
-    e_buf <<= (32-7) - e_bits;
-    e_bits = 32-7;
+    e_buf <<= E_FILL - e_bits;
+    e_bits = E_FILL;
   }
   return 1;
 }
 
-uint get_bits( int n ) {
+INLINE uint get_bits( int n ) {
   if( (n<=0) || (n>16) ) return 0;          // no valid JPEG field is wider
   if( e_bits < n ) fill_bit_buffer( n );
   e_bits -= n;
-  return (e_buf >> e_bits) & uint(e_bmask[n]);
+  return uint(e_buf >> e_bits) & uint(e_bmask[n]);
 }
-uint peek_bits( int n ) {
+INLINE uint peek_bits( int n ) {
   if( (n<=0) || (n>16) ) return 0;
   if( e_bits < n ) fill_bit_buffer( n );
-  return (e_buf >> (e_bits-n)) & uint(e_bmask[n]);
+  return uint(e_buf >> (e_bits-n)) & uint(e_bmask[n]);
 }
 void drop_bits( int n ) { e_bits -= n; }
 
@@ -112,7 +138,7 @@ int huff_decode_slow( d_tbl& t, int min_bits ) {
 }
 
 // libjpeg's HUFF_DECODE macro
-int huff_decode( d_tbl& t ) {
+INLINE int huff_decode( d_tbl& t ) {
   int nb,look;
   if( e_bits < HUFF_LOOKAHEAD ) {
     fill_bit_buffer( 0 );
@@ -1691,6 +1717,7 @@ uint decode_scan( void ) {
   if( sof_ls ) return decode_scan_ls();   // (pjpg) JPEG-LS: jls.inc
 
   bits_init();
+  e_bulk = !(f_capture && n_gp);
   e_bytes = 0; e_blocks = 0; e_mcus = 0; n_rst_seen = 0; e_resync = 0;
   // ar_dead is a verdict on ONE scan, and it was only ever cleared by
   // arith_reset_coder() -- which decode_scan calls on the arithmetic branch
@@ -2320,6 +2347,7 @@ uint cap_mcu_dc_first( void ) {
 uint cap_mcu_dc_refine( void ) {
   uint blkn;
   for( blkn=0; blkn<uint(blocks_in_MCU); blkn++ ) {
+    __builtin_prefetch( cblk[blkn] + 16*64, 1 );   // (pjpg: the blocks 16 on, a hint)
     if( get_bits(1) ) cblk[blkn][0] = short( cblk[blkn][0] | (1<<Al) );
     e_blocks++;
   }
@@ -2353,15 +2381,36 @@ uint cap_mcu_ac_first( void ) {
   return 1;
 }
 
-// jdphuff.c decode_mcu_AC_refine
+// jdphuff.c decode_mcu_AC_refine; (pjpg) the coefficients already nonzero
+// (by zigzag index, nz) found by their mask, and the correction bits of
+// those a run passes read together: the same bits, in the same order, so
+// the same coefficients (bits past the data the same zeros)
 uint cap_mcu_ac_refine( void ) {
   int s,k,r,p1,m1;
   short* b = cblk[0];
-  short* t;
   p1 = 1<<Al; m1 = -p1;
   k = int(Ss);
+  const int se = int(Se);
+  const qword nz = w_nzz( b, uint(Ss), uint(Se) );
+  const qword top = ~qword(0) >> (63-se);
+  // the correction bits of the coefficients of m, in zigzag order (no more
+  // than the bits held, else one: the reader fills where it would for one
+  // at a time, and so finds a marker or the input's end at the same bit)
+  auto corr = [&]( qword m ) {
+    while( m ) {
+      const uint c = uint(__builtin_popcountll(m));
+      uint n = c<16 ? c : 16;
+      if( uint(e_bits)<n ) n = e_bits>0 ? uint(e_bits) : 1;
+      const uint v = get_bits( int(n) );
+      for( uint i=n; i--; m &= m-1 ) {
+        if( !(v >> i & 1) ) continue;
+        short* t = &b[ jpeg_natural_order[ __builtin_ctzll(m) ] ];
+        if( (*t & p1)==0 ) *t = short( *t>=0 ? *t+p1 : *t+m1 );
+      }
+    }
+  };
   if( EOBRUN==0 ) {
-    for( ; k<=int(Se); k++ ) {
+    for( ; k<=se; k++ ) {
       s = huff_decode( *ac_cur[0] );
       r = s>>4; s &= 15;
       if( s ) {
@@ -2373,26 +2422,19 @@ uint cap_mcu_ac_refine( void ) {
           break;
         }
       }
-      do {
-        t = &b[ jpeg_natural_order[k] ];
-        if( *t!=0 ) {
-          if( get_bits(1) )
-            if( (*t & p1)==0 ) *t = short( *t>=0 ? *t+p1 : *t+m1 );
-        } else {
-          if( --r<0 ) break;
-        }
-        k++;
-      } while( k<=int(Se) );
+      // (libjpeg's loop from k: a correction bit for each nonzero
+      // coefficient, to the r+1-th zero one, k there; past Se if none)
+      const qword band = top & (~qword(0) << k);
+      qword z = ~nz & band;
+      for( ; r>0 && z; r-- ) z &= z-1;
+      const int e = z ? int(__builtin_ctzll(z)) : se+1;
+      corr( nz & band & (e<64 ? ~(~qword(0) << e) : ~qword(0)) );
+      k = e;
       if( s ) b[ jpeg_natural_order[k] ] = short(s);
     }
   }
   if( EOBRUN>0 ) {
-    for( ; k<=int(Se); k++ ) {
-      t = &b[ jpeg_natural_order[k] ];
-      if( *t!=0 )
-        if( get_bits(1) )
-          if( (*t & p1)==0 ) *t = short( *t>=0 ? *t+p1 : *t+m1 );
-    }
+    if( k<=se ) corr( nz & top & (~qword(0) << k) );
     EOBRUN--;
     slog_push( EOBRUN==0 );
   }

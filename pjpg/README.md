@@ -1304,6 +1304,14 @@ by pieces. The coding of big_420 starts 124 ms after the start instead of 165; b
 compresses in 1.499 s instead of 1.546 (-3.0 %), A10 in 0.617 s instead of 0.638 (-3.2 %). The
 archives are the same.
 
+The compressor's capture (the Huffman decoding of each scan to the planes, on one thread before
+the coding starts) is faster since then too: its bit reader holds 64 bits and takes up to seven
+bytes at once where no FF byte is near, its decoding calls are inline, and an AC refinement
+scan's correction bits are read in groups, the coefficients already nonzero found by a mask. It
+reads the same bits and finds each marker at the same place. The capture takes 99 ms of
+big_444_prog instead of 179, 20 of big_420 instead of 42 and 10.5 of A10 instead of 22; A10
+compresses in 0.569 s instead of 0.586 (-2.9 %). The archives are the same.
+
 Also since the release after version 134 each value coder times its first 4,096 values, its
 counters read by AVX2 gathers and by plain loads in turn, and goes on by the faster; the output
 is the same either way. CPUs whose gathers are slow (Intel's of 2015 to 2021 under the

@@ -125,6 +125,23 @@ static INLINE void w_masks( const short* b, uint s0, uint s1, uint al, qword& nz
   w_nat( b, s0, s1, al, z, o );
   w_zz( z, o, s0, s1, nz, one );
 }
+// (pjpg) w_masks()'s nz alone, with al 0 (the capture's refinement scans)
+static INLINE qword w_nzz( const short* b, uint s0, uint s1 ) {
+#ifdef PJPG_AVX2
+  __m256i e[4];
+  for( int i=0; i<4; i++ ) e[i] = _mm256_cmpeq_epi16( _mm256_loadu_si256( (const __m256i*)(b + 16*i) ), _mm256_setzero_si256() );
+  const qword z = ~( qword( uint( _mm256_movemask_epi8( _mm256_permute4x64_epi64( _mm256_packs_epi16( e[0], e[1] ), 0xD8 ) ) ) )
+    | qword( uint( _mm256_movemask_epi8( _mm256_permute4x64_epi64( _mm256_packs_epi16( e[2], e[3] ), 0xD8 ) ) ) ) << 32 );
+  if( !(z & ~qword(1)) && s0 ) return 0;   // (none but the DC)
+  qword zz = 0;
+  for( uint j=0; j<8; j++ ) zz |= pj_zz.t[j][ byte(z >> 8*j) ];
+  return zz & (~qword(0) >> (63-s1)) & (~qword(0) << s0);
+#else
+  qword zz = 0;
+  for( uint k=s0; k<=s1; k++ ) zz |= qword( b[ jpeg_natural_order[k] ]!=0 ) << k;
+  return zz;
+#endif
+}
 // (pjpg) w_fq: where the symbols are counted, [class][table][symbol] (class
 // 0 DC, 1 AC), or null; w_cnt_only: counted and not written (the tables may
 // be placeholders: the bits then mean nothing)
