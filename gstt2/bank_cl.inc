@@ -689,11 +689,18 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       const uint nib = lnib[0];                            // 16..31
       if( hf ) y = ((c0&15)<<4)|(nib&15);
       // ---- what the half adds to the shared counts and gradients ----
+      // (timing only, GSTT2_CL_OPT: XM leaves out the maps' counts, XK the
+      // second marks, XG the first layer's gradients, XC the rows' uses and
+      // the second layer's gradients, XA all four; the code is then wrong)
       if( act ) EACH(p, PC) if( ck[p]>=0 ) {               // bit cq of context ck
         const uint dd = cq[p], nd = nib>>(4-dd), bit = (nib>>(3-dd))&1, e = lmi[nd*MAXK+ck[p]];
+#if !defined(XM) && !defined(XA)
         if( e>>31 ) atomic_add(MACC+ck[p]*MAPK+((e>>16)&0xFFF), 1+(bit<<16));
         if( e&0xFFFF ) atomic_add(MACC+ck[p]*MAPK+MAPN+((e&0xFFFF)>>1), 1+((uint)(bit==(e&1))<<16));
+#endif
+#if !defined(XK) && !defined(XA)
         if( mk[p]>>31 ) { const uint h = mk[p]&0x7FFFFFFF; atomic_or(MRK+(h>>4), 2u<<((h&15)*2)); }      // used before
+#endif
       }
       EACH(p, PG) {                                        // the first layer: a pair of inputs, a set, a bit
         const uint q = lid+p*W, z = q/KP2, j = q-z*KP2, dd = z&3, s = z>>2;
@@ -702,19 +709,25 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         const int er = (int)(bit<<16)-lpo[nd*8+s], x = lx.i[nd*KP2+j];
         const uint w = lrw[nd*8+s]*KP2+j;
         const int a = bk_grad((short)x, er), c = bk_grad(x>>16, er);
+#if !defined(XG) && !defined(XA)
         if( a|c ) { GADD(w, a, c); }
+#endif
       }
       TASKS(q, 4*8, 96) {                                  // the second, and the rows' uses
         const uint dd = q&3, s = q>>2;
         if( s>S || !act ) continue;
         const uint nd = nib>>(4-dd), bit = (nib>>(3-dd))&1, cn = treenode(c0, nd, dd);
+#if !defined(XC) && !defined(XA)
         atomic_inc(CN+(s==S ? P.so[S]+cn : lrw[nd*8+s]));
         atomic_add(G2+cn*8+s, bk_grad(lo2[nd*8+s], (int)(bit<<16)-lpo[nd*8+S]));
+#endif
       }
       if( act ) TASKS(dd, 4, 80) RJ[rec*8+hf*4+dd] = laj[nib>>(4-dd)];
       if( act ) TASKS(q, 4*MAXM, 96) {                     // the matches (the next byte's changes to them are in the other half of now)
         const uint dd = q&3, m = q>>2, nd = nib>>(4-dd), bt = hf*4+dd, bit = (nib>>(3-dd))&1, w = lm.now[u&1][m], sy = w&255;
+#if !defined(XM) && !defined(XA)
         if( w && ((sy|256)>>(8-bt))==treenode(c0, nd, dd) ) atomic_add(MACC+K*MAPK+m*MATN+((w>>8)&63)*8+bt, 1+((uint)(bit==((sy>>(7-bt))&1))<<16));
+#endif
       }
       if( hf==0 ) {
         // load ahead for the next byte: its indirect entries, one for each

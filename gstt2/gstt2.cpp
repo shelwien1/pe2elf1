@@ -714,6 +714,9 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     while( bad<nf && sum.h[bad]==sums[bad] ) bad++;
     if( bad==nf ) break;
     if( !g_st.dev_decoded ) die("checksum mismatch in file %zu", bad);
+    // a timing run of kernels that decode wrongly (GSTT2_CL_OPT=-DXA ...):
+    // no second decoding by the host
+    if( getenv("GSTT2_CL_TIMING") ) { say("gstt2: checksum mismatch in file %zu (GSTT2_CL_TIMING: kept)\n", bad); break; }
     sum.Discard();                               // (the next try writes the files again)
     cur = 0;
     DropDev("the device decoded to a wrong checksum");      // the archive's fault, or the device's?
