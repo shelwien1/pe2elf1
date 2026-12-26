@@ -41,28 +41,31 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2 and run
 on one core of the same x86-64 machine; times are user plus system CPU seconds, the least of
-three runs of each file, totals over each set (version 134, on a 2.8 GHz Xeon of Cascade Lake's
-generation):
+three runs of each file, totals over each set (version 135, as the release after its last bit-exact
+speed-up codes it; on a 2.8 GHz Xeon of Cascade Lake's generation):
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 606,339 | -7.21 % | 4.00 s, 2.98 s | 3.84 s, 2.89 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,105,028 | -5.88 % | 13.27 s, 10.51 s | 13.16 s, 9.89 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,679,516 | -8.87 % | 41.43 s, 29.66 s | 43.03 s, 28.76 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,871,066 | -10.41 % | 32.27 s, 20.59 s | 29.89 s, 18.78 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,499 | -14.78 % | 0.24 s, 0.29 s | 0.24 s, 0.29 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.11 s, 1.01 s | 1.14 s, 1.17 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 606,336 | -7.21 % | 3.57 s, 2.42 s | 3.57 s, 2.25 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,104,960 | -5.88 % | 12.47 s, 8.30 s | 12.48 s, 7.79 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,679,232 | -8.87 % | 39.66 s, 24.18 s | 39.30 s, 23.29 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,870,932 | -10.41 % | 25.34 s, 14.29 s | 24.87 s, 13.96 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,498 | -14.78 % | 0.23 s, 0.27 s | 0.23 s, 0.27 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.10 s, 0.89 s | 1.14 s, 1.01 s |
 
-Against version 130's table pjpg's archives are 0.13 to 0.75 % larger for the four sets of
-images, most for the largest files, for faster decompression: version 131 codes an edge's count
-first again, versions 132 and 133 solve a large image's fits less often, and version 134 codes
-the 7x7 count by a shorter tree (each below). The first raw set's two small JPEG files take 51
-bytes more; the second is as before. Version 130's times were taken on another machine (an
-Emerald Rapids Xeon): there pjpg's time as a share of komla-jpeg's was 67 to 73 % compressing
-and 67 to 69 % decompressing over the four sets of images, here it is 64 to 79 % and 63 to 75 %,
-least for the largest files. On this machine an AVX2 gather of eight values takes about 25
-cycles where eight loads take 17, and pjpg's value coders then read their counters by gathers
-(since the release after version 134 they read them by loads here, about 12 % faster; below).
+Over the four sets of images pjpg's time is 56 to 68 % of komla-jpeg's compressing and 56 to
+63 % decompressing, least for the largest files. Version 134's table, on a machine of the same kind,
+had 64 to 79 % and 63 to 75 %: since then the value coders read their counters by loads where
+gathers are slow, as here (an AVX2 gather of eight values takes about 25 cycles, eight loads
+17), their directories are of 16-bit entries, a decision's APM cells are fetched as it starts,
+and a split part's streams are read four bytes at a time (each bit-exact, PLAN.md section 16).
+komla-jpeg's own times are 4 to 21 % less than in that table's runs. The archives are version
+134's within a byte a file but for hubble_deep_field and A10 (version 135, below). Against
+version 130's table pjpg's archives are 0.13 to 0.75 % larger for the four sets of images, most
+for the largest files, for faster decompression: version 131 codes an edge's count first again,
+versions 132 and 133 solve a large image's fits less often, and version 134 codes the 7x7 count
+by a shorter tree (each below). Version 130's times were taken on another machine (an Emerald
+Rapids Xeon), where pjpg's share was 67 to 73 % compressing and 67 to 69 % decompressing.
 
 Version 135 codes a luma plane's edges place by place again, as version 130 did, where they are
 dense (2.5 zeros or fewer after an edge's last nonzero value, over a plane of 8,192 blocks or
