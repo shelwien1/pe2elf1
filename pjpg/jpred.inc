@@ -1049,17 +1049,24 @@ static INLINE void j_ls_tr0(const i32* T, i32* At) {
 // The first 16 of every fit (j_ls_feats(), j_edge_feats()) are a column
 // or row of source 0 and a row of source 1 or column of source 0,
 // interleaved: p's and q's eight cells (a column of source 0 as a row of
-// At, j_ls_tr0()), loaded, not gathered
+// At, j_ls_tr0()), loaded, not gathered; the others gathered, or, where
+// gathers are slow (jv_gslow), loaded eight at a time
 static INLINE void j_ls_x(const jfeats& f, const i32* T, const i32* p, const i32* q, i32* x) {
 #ifdef PJPG_AVX2
   const __m256i a = _mm256_loadu_si256((const __m256i*)p), b = _mm256_loadu_si256((const __m256i*)q);
   const __m256i lo = _mm256_unpacklo_epi32(a, b), hi = _mm256_unpackhi_epi32(a, b);
   _mm256_storeu_si256((__m256i*)x, _mm256_permute2x128_si256(lo, hi, 0x20));
   _mm256_storeu_si256((__m256i*)(x + 8), _mm256_permute2x128_si256(lo, hi, 0x31));
-  for (int i = 16; i < f.n; i += 8) {
-    __m256i g = _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)(f.g + i)));
-    _mm256_storeu_si256((__m256i*)(x + i), _mm256_i32gather_epi32((const int*)T, g, 4));
-  }
+  if (__atomic_load_n(&jv_gslow, __ATOMIC_RELAXED))
+    for (int i = 16; i < f.n; i += 8) {
+      const u16* g = f.g + i;
+      _mm256_storeu_si256((__m256i*)(x + i), _mm256_setr_epi32(T[g[0]], T[g[1]], T[g[2]], T[g[3]], T[g[4]], T[g[5]], T[g[6]], T[g[7]]));
+    }
+  else
+    for (int i = 16; i < f.n; i += 8) {
+      __m256i g = _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)(f.g + i)));
+      _mm256_storeu_si256((__m256i*)(x + i), _mm256_i32gather_epi32((const int*)T, g, 4));
+    }
 #else
   for (int i = 0; i < 8; i++) x[2 * i] = p[i], x[2 * i + 1] = q[i];
   for (int i = 16; i < f.n; i++) x[i] = T[f.g[i]];

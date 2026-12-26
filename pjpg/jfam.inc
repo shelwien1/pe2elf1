@@ -204,13 +204,20 @@ static INLINE void jv_dot4(i32* const* w, const i32* x, i32* y) {
   for (int k = 0; k < 4; k++) y[k] = jv_dot<JV_NIN>(w[k], x);
 #endif
 }
+#ifdef PJPG_AVX2
+template <bool G>
+#endif
 static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit, i32 lr) {
 #ifdef PJPG_AVX2
   // (the four errors together: y[] is jv_dot4()'s, within -2047 .. 2047,
   // so jv_squash() needs no clamp; each lane's u16 by a 32-bit gather of
-  // the cell before it and itself, the high half)
-  const __m128i y4 = _mm_add_epi32(_mm_loadu_si128((const __m128i*)y), _mm_set1_epi32(2047));
-  const __m128i sq = _mm_srli_epi32(_mm_i32gather_epi32((const int*)pj_sq16, y4, 2), 16);
+  // the cell before it and itself, the high half; G false, by loads)
+  __m128i sq;
+  if (G) {
+    const __m128i y4 = _mm_add_epi32(_mm_loadu_si128((const __m128i*)y), _mm_set1_epi32(2047));
+    sq = _mm_srli_epi32(_mm_i32gather_epi32((const int*)pj_sq16, y4, 2), 16);
+  } else
+    sq = _mm_setr_epi32(pj_sq16[y[0] + 2048], pj_sq16[y[1] + 2048], pj_sq16[y[2] + 2048], pj_sq16[y[3] + 2048]);
   const __m128i e4 = _mm_srai_epi32(
       _mm_add_epi32(_mm_mullo_epi32(_mm_sub_epi32(_mm_set1_epi32((i32)bit << 16), sq), _mm_set1_epi32(lr)), _mm_set1_epi32(8192)),
       14);
@@ -229,6 +236,62 @@ static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit,
   for (int k = 0; k < 4; k++) jv_train<JV_NIN>(w[k], x, y[k], bit, lr);
 #endif
 }
+
+#ifdef PJPG_AVX2
+// A decision's 16 counters, as jv_fam::bit() reads and updates them: by
+// AVX2 gathers (G: from gbase, at roff[i] + n) or by loads (from row[i] +
+// n, the cells as read kept in c). Their states unxor'ed in e0 and e1, and
+// their probabilities stretched in x[0..15]
+template <bool G>
+static INLINE void jv_rd16(const u32* gbase, const i32* roff, u32* const* row, int n, __m256i& e0, __m256i& e1, u32* c, i32* x) {
+  if (G) {
+    const __m256i vn = _mm256_set1_epi32(n), X = _mm256_set1_epi32((int)JV_X1);
+    e0 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)roff), vn), 4), X);
+    e1 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)(roff + 8)), vn), 4), X);
+    _mm256_storeu_si256((__m256i*)x, _mm256_i32gather_epi32(jv_st32.t, _mm256_srli_epi32(e0, 20), 4));
+    _mm256_storeu_si256((__m256i*)(x + 8), _mm256_i32gather_epi32(jv_st32.t, _mm256_srli_epi32(e1, 20), 4));
+  } else {
+    for (int i = 0; i < 16; i++) c[i] = row[i][n] ^ JV_X1;
+    e0 = _mm256_setr_epi32((int)c[0], (int)c[1], (int)c[2], (int)c[3], (int)c[4], (int)c[5], (int)c[6], (int)c[7]);
+    e1 = _mm256_setr_epi32((int)c[8], (int)c[9], (int)c[10], (int)c[11], (int)c[12], (int)c[13], (int)c[14], (int)c[15]);
+    const i32* st = jv_st32.t;
+    _mm256_storeu_si256((__m256i*)x, _mm256_setr_epi32(st[c[0] >> 20], st[c[1] >> 20], st[c[2] >> 20], st[c[3] >> 20], st[c[4] >> 20],
+                                                       st[c[5] >> 20], st[c[6] >> 20], st[c[7] >> 20]));
+    _mm256_storeu_si256((__m256i*)(x + 8), _mm256_setr_epi32(st[c[8] >> 20], st[c[9] >> 20], st[c[10] >> 20], st[c[11] >> 20],
+                                                             st[c[12] >> 20], st[c[13] >> 20], st[c[14] >> 20], st[c[15] >> 20]));
+  }
+}
+// jv_upd() of 8 counters (e: their states, unxor'ed; c as jv_rd16() kept
+// them, its loads' way), into o
+template <bool G>
+static INLINE void jv_vupd(__m256i e, const u32* c, u32 bit, u32 lim, u32* o) {
+  const __m256i m10 = _mm256_set1_epi32(1023);
+  __m256i n = _mm256_and_si256(e, m10), p = _mm256_srli_epi32(e, 10), r;
+  if (G)
+    r = _mm256_i32gather_epi32((const int*)jv_recip.r, n, 4);
+  else {
+    const u32* rr = jv_recip.r;
+    r = _mm256_setr_epi32((int)rr[c[0] & 1023], (int)rr[c[1] & 1023], (int)rr[c[2] & 1023], (int)rr[c[3] & 1023],
+                          (int)rr[c[4] & 1023], (int)rr[c[5] & 1023], (int)rr[c[6] & 1023], (int)rr[c[7] & 1023]);
+  }
+  __m256i d = bit ? _mm256_sub_epi32(_mm256_set1_epi32(1 << 22), p) : p;
+  __m256i inc = _mm256_srli_epi32(_mm256_mullo_epi32(_mm256_srli_epi32(d, 7), r), 9);
+  __m256i np = bit ? _mm256_add_epi32(p, inc) : _mm256_sub_epi32(p, inc);
+  __m256i nn = _mm256_sub_epi32(n, _mm256_cmpgt_epi32(_mm256_set1_epi32((int)lim), n));
+  __m256i s = _mm256_xor_si256(_mm256_or_si256(_mm256_slli_epi32(np, 10), nn), _mm256_set1_epi32((int)JV_X1));
+  _mm256_store_si256((__m256i*)o, s);
+}
+// the 16 updated, by the bit, written back
+template <bool G>
+static INLINE void jv_wr16(u32* gbase, const i32* roff, u32* const* row, int n, __m256i e0, __m256i e1, const u32* c, u32 bit, u32 lim) {
+  alignas(32) u32 o[16];
+  jv_vupd<G>(e0, c, bit, lim, o), jv_vupd<G>(e1, c + 8, bit, lim, o + 8);
+  if (G)
+    for (int i = 0; i < 16; i++) gbase[roff[i] + n] = o[i];
+  else
+    for (int i = 0; i < 16; i++) row[i][n] = o[i];
+}
+#endif
 
 // an APM (komla-jpeg's): 33 points a row, the probability interpolated
 // between the two about the stretch domain's d; a row's plain start the
@@ -306,11 +369,40 @@ struct jv_fam {
   sz dirn;
   u32 pkm;
 #ifdef PJPG_AVX2
-  // the counters by gathers: where the tables lie from gbase allows (vg)
+  // the counters by gathers (vg) or by loads (jv_rd16()): by gathers only
+  // where the tables lie within reach of gbase, and there by whichever of
+  // the two takes less time. On a CPU whose gathers are slow (Intel's of
+  // 2015 to 2021 with the microcode against Gather Data Sampling, AMD's Zen
+  // 2) loads do; on others gathers. So the first kGtN values are timed
+  // (rdtsc), by gathers and by loads in turn (gtn of them left), their
+  // decisions counted (gtc), and the way of the least time a decision taken
+  // from then on (gt_end()). Either way the same is coded.
+  static constexpr u32 kGtN = 4096;
+  static constexpr u64 kGtMax = 50000;  // (a value's time past this: an interrupt's, not counted)
   bool vg;
   u32* gbase;
   alignas(32) i32 roff[16];   // the rows selected, from gbase
   __m256i ve0, ve1;           // the cells of this decision, as read
+  alignas(32) u32 vc[16];     // (and as the loads read them)
+  u32 gtn, gtc, gtb[2];       // (the timed values' decisions by gathers, by loads)
+  u64 gts[2];                 // (and their times)
+  struct gt_val {
+    jv_fam* f;
+    u64 t0;
+    u32 c0;
+    INLINE ~gt_val() {
+      if (f) f->gt_end(t0, c0);
+    }
+  };
+  NOINLINE void gt_end(u64 t0, u32 c0) {
+    const u64 t = __builtin_ia32_rdtsc() - t0;
+    if (t < kGtMax) gts[vg] += t, gtb[vg] += gtc - c0;
+    vg = !vg;
+    if (!--gtn) {
+      vg = gts[1] * gtb[0] <= gts[0] * gtb[1];
+      if (!vg) __atomic_store_n(&jv_gslow, 1, __ATOMIC_RELAXED);
+    }
+  }
 #endif
   // the decision's
   i32 x[JV_NIN];
@@ -485,6 +577,7 @@ struct jv_fam {
       i64 lo = (i64)(tab[i] - gbase), hi = lo + (i64)C::kc[i] * 16;
       if (lo < -((i64)1 << 30) || hi > ((i64)1 << 30)) vg = false;
     }
+    gtn = vg ? kGtN : 0, gtc = 0, gtb[0] = gtb[1] = 0, gts[0] = gts[1] = 0;
 #endif
     W[0] = mixer((sz)C::kM0 * 16, JV_NIN, JV_WINIT);
     W[1] = mixer((sz)C::kM1 * 16, JV_NIN, JV_WINIT);
@@ -647,20 +740,6 @@ struct jv_fam {
     ab[0] = A[0].t + ar0 * 33, ab[1] = A[1].t + ar1 * 33;
   }
 
-#ifdef PJPG_AVX2
-  // jv_upd() of 8 counters (e: their states, unxor'ed), into o
-  static INLINE void vupd(__m256i e, u32 bit, u32* o) {
-    const __m256i m10 = _mm256_set1_epi32(1023), lim = _mm256_set1_epi32(C::lim);
-    __m256i n = _mm256_and_si256(e, m10), p = _mm256_srli_epi32(e, 10);
-    __m256i r = _mm256_i32gather_epi32((const int*)jv_recip.r, n, 4);
-    __m256i d = bit ? _mm256_sub_epi32(_mm256_set1_epi32(1 << 22), p) : p;
-    __m256i inc = _mm256_srli_epi32(_mm256_mullo_epi32(_mm256_srli_epi32(d, 7), r), 9);
-    __m256i np = bit ? _mm256_add_epi32(p, inc) : _mm256_sub_epi32(p, inc);
-    __m256i nn = _mm256_sub_epi32(n, _mm256_cmpgt_epi32(lim, n));
-    __m256i s = _mm256_xor_si256(_mm256_or_si256(_mm256_slli_epi32(np, 10), nn), _mm256_set1_epi32((int)JV_X1));
-    _mm256_store_si256((__m256i*)o, s);
-  }
-#endif
 
   // --- one decision of slot n, of class K (0 a zero, 1 the sign, 2 an
   // exponent bit, 3 a mantissa bit): P(1) from the inputs, coded, learnt.
@@ -682,15 +761,14 @@ struct jv_fam {
     const int B2 = K == 0 ? C::bz2 : K == 1 ? C::bs2 : K == 2 ? C::be2 : C::bm2;
     const int B3 = 16 - B0 - B1 - B2 > 0 ? 16 - B0 - B1 - B2 : 0;
 #ifdef PJPG_AVX2
-    if (vg) {
-      const __m256i vn = _mm256_set1_epi32(n), X = _mm256_set1_epi32((int)JV_X1);
-      ve0 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)roff), vn), 4), X);
-      ve1 = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)gbase, _mm256_add_epi32(_mm256_load_si256((const __m256i*)(roff + 8)), vn), 4), X);
-      _mm256_storeu_si256((__m256i*)x, _mm256_i32gather_epi32(jv_st32.t, _mm256_srli_epi32(ve0, 20), 4));
-      _mm256_storeu_si256((__m256i*)(x + 8), _mm256_i32gather_epi32(jv_st32.t, _mm256_srli_epi32(ve1, 20), 4));
-    } else
+    gtc++;
+    if (vg)
+      jv_rd16<true>(gbase, roff, row, n, ve0, ve1, vc, x);
+    else
+      jv_rd16<false>(gbase, roff, row, n, ve0, ve1, vc, x);
+#else
+    for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
 #endif
-      for (int i = 0; i < 16; i++) x[i] = jv_stretch(jv_p16(row[i][n], JV_X1));
 #ifdef PJPG_AVX2
     // (x[16..19] by one store, which the mixers' loads of them read)
     _mm_storeu_si128((__m128i*)(x + 16), _mm_setr_epi32(jv_stretch(jv_p16(*dc, dcx)), 256, pin, pin2));
@@ -751,15 +829,22 @@ struct jv_fam {
       cost += pj_cost12[b ? 4096 - p12 : p12];
     }
 #ifdef PJPG_AVX2
-    if (vg) {
-      alignas(32) u32 o[16];
-      vupd(ve0, b, o), vupd(ve1, b, o + 8);
-      for (int i = 0; i < 16; i++) gbase[roff[i] + n] = o[i];
-    } else
+    if (vg)
+      jv_wr16<true>(gbase, roff, row, n, ve0, ve1, vc, b, (u32)C::lim);
+    else
+      jv_wr16<false>(gbase, roff, row, n, ve0, ve1, vc, b, (u32)C::lim);
+#else
+    for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
 #endif
-      for (int i = 0; i < 16; i++) jv_upd(row[i][n], JV_X1, b, (u32)C::lim);
     jv_upd(*dc, dcx, b, (u32)C::limz);
+#ifdef PJPG_AVX2
+    if (vg)
+      jv_train4<true>(wk, x, y, b, (lr * LK) >> 4);
+    else
+      jv_train4<false>(wk, x, y, b, (lr * LK) >> 4);
+#else
     jv_train4(wk, x, y, b, (lr * LK) >> 4);
+#endif
     // (a class's 0 leaves the final mixer as it is: its weights within
     // the bounds, an update of step 0 changes none)
     if (FK) jv_train<8>(wf, y, df, b, (lrf1 * FK) >> 4);
@@ -910,6 +995,9 @@ struct jv_fam {
   // the value is known not to be zero
   i32 value(i32 v, bool may_be_zero, i32 pred8, i32 spred8, i32 mu8, i32 err) {
     TC_DUMP(rec('V', v, (int)may_be_zero, pred8, spred8, mu8, err));
+#ifdef PJPG_AVX2
+    const gt_val gv{gtn ? this : nullptr, gtn ? __builtin_ia32_rdtsc() : 0, gtc};
+#endif
     i32 s8 = (i32)((i64)err * C::psn / 64);
     if (s8 < 2) s8 = 2;
     pmu8 = mu8, ps8 = s8;

@@ -61,7 +61,8 @@ bytes more; the second is as before. Version 130's times were taken on another m
 Emerald Rapids Xeon): there pjpg's time as a share of komla-jpeg's was 67 to 73 % compressing
 and 67 to 69 % decompressing over the four sets of images, here it is 64 to 79 % and 63 to 75 %,
 least for the largest files. On this machine an AVX2 gather of eight values takes about 25
-cycles where eight loads take 17, and pjpg's value coders read their counters by gathers.
+cycles where eight loads take 17, and pjpg's value coders then read their counters by gathers
+(since the release after version 134 they read them by loads here, about 12 % faster; below).
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -1268,6 +1269,17 @@ intervals (or of MCUs where there are none), each range's bytes made apart, then
 the pad bits, fill bytes and restart markers between them as before. The writer, which ran
 alone after the coding threads, takes half the time: main.jpg's 51 to 55 ms on four CPUs 26 to
 28 ms. The output is the same.
+
+Also since the release after version 134 each value coder times its first 4,096 values, its
+counters read by AVX2 gathers and by plain loads in turn, and goes on by the faster; the output
+is the same either way. CPUs whose gathers are slow (Intel's of 2015 to 2021 under the
+microcode against Gather Data Sampling, AMD's Zen 2) take loads, and then the count coders' and
+the fits' gathers are loads too. On this machine, one of those: the sets of the table above 11
+to 13 % faster on one core (the 19 validation photographs 2.39 s and 2.24 s instead of 2.73 and
+2.52, compressing and decompressing, the corpus 24.13 and 23.53 instead of 27.86 and 26.88, its
+four largest files 13.99 and 13.71 instead of 16.08 and 15.63: both builds timed in turn, on a
+day the machine ran faster than for the table); main.jpg decompressed with the default threads
+in 2.51 s of wall time instead of 2.87.
 
 The table's times are version 109's, which recodes cut images; komla-jpeg does not support
 them (it codes them as bytes), and on them pjpg takes about the time it takes on the same part

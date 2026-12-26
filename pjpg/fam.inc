@@ -267,9 +267,18 @@ static INLINE int tc_sq(const cm_cnt2 &c) { return cm_stretch(c.Q()); }
 static INLINE int tc_sp(const cm_cnt2s &c) { return c.sp; }
 static INLINE int tc_sq(const cm_cnt2s &c) { return c.sq; }
 #ifdef PJPG_AVX2
+//  (1 once a value family has found loads faster than AVX2 gathers,
+//  jfam.inc: then the count families' tables and the fits' inputs, j_ls_x(),
+//  are read by loads too)
+static int jv_gslow;
 //  The same of four counters at once (four false: two, the upper lanes 0),
 //  as the 32-bit lanes P and Q of each in turn (v: P and Q so)
 static INLINE __m256i tc_st4(cm_cnt2 *const *, bool, __m256i v) {
+  if(__atomic_load_n(&jv_gslow, __ATOMIC_RELAXED)) {
+    alignas(32) u32 t[8];
+    _mm256_store_si256((__m256i *)t, v);
+    return _mm256_setr_epi32(cm_st[t[0]], cm_st[t[1]], cm_st[t[2]], cm_st[t[3]], cm_st[t[4]], cm_st[t[5]], cm_st[t[6]], cm_st[t[7]]);
+  }
   return _mm256_srai_epi32(_mm256_slli_epi32(_mm256_i32gather_epi32((const int *)cm_st, v, 2), 16), 16);
 }
 static INLINE __m256i tc_st4(cm_cnt2s *const *c, bool four, __m256i) {
@@ -1030,7 +1039,13 @@ template <int f_DEC, class C> struct tc_fam {
         __m256i t = _mm256_srli_epi32(_mm256_shuffle_epi32(r.cv[j], 0xA0), 16);
         __m256i cur = _mm256_blendv_epi8(_mm256_and_si256(r.cv[j], m16), _mm256_set1_epi32(CM_CONE / 2), _mm256_cmpeq_epi32(t, z));
         __m256i t1 = _mm256_sub_epi32(t, _mm256_cmpgt_epi32(_mm256_loadu_si256((const __m256i *)(cn_lim + 8 * j)), t));
-        __m256i rec = _mm256_and_si256(_mm256_mask_i32gather_epi32(_mm256_set1_epi32(8192), (const int *)cm_rec, t1, even, 2), m16);
+        __m256i rec;
+        if(__atomic_load_n(&jv_gslow, __ATOMIC_RELAXED)) {
+          alignas(32) u32 tt[8];
+          _mm256_store_si256((__m256i *)tt, t1);
+          rec = _mm256_setr_epi32(cm_rec[tt[0]], 8192, cm_rec[tt[2]], 8192, cm_rec[tt[4]], 8192, cm_rec[tt[6]], 8192);
+        } else
+          rec = _mm256_and_si256(_mm256_mask_i32gather_epi32(_mm256_set1_epi32(8192), (const int *)cm_rec, t1, even, 2), m16);
         __m256i tg = _mm256_loadu_si256((const __m256i *)(cn_tg[b] + 8 * j));
         __m256i nv = _mm256_add_epi32(cur, _mm256_srai_epi32(_mm256_mullo_epi32(_mm256_sub_epi32(tg, cur), rec), CM_CBITS));
         __m256i sn = z;
