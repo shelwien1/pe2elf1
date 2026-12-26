@@ -70,7 +70,11 @@ more: scanned pages, densely textured photographs), where that takes no more tim
 count, and each edge's count first elsewhere: a tar of a CD's 11 scanned images (54 MB) takes
 27,308,990 bytes instead of version 134's 27,371,942 (version 130's 27,291,039) and decompresses
 in the same time; of the sets above, A10 and hubble_deep_field take 134 and 67 bytes fewer, the
-others the same within a byte.
+others the same within a byte. Since version 135's release the compressor so codes a chroma
+plane's edges too where the luma plane's are, a chroma plane of 32,768 blocks or more with 5.5
+such zeros or fewer (the archive still version 135's): the tar takes 27,278,621 bytes, its pages
+decompressing up to 2.3 % slower on one thread and the tar about 1 % slower with the default
+threads, where the luma's thread is the longest; the sets above are the same.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in

@@ -5499,17 +5499,28 @@ struct JModel : Model<f_DEC, LV> {
   // from 0.9 % less time to 0.8 % more on those of 2.2 such zeros an edge
   // or fewer in the luma (scanned pages, A10, a textured photograph at
   // quality 90), 3 to 4 % more at 3.1 and 3.3, 9 to 16 % more at 4.4 to 5.2
-  // (large photographs, 0.2 to 1.0 % smaller). A chroma plane's edges are
-  // sparser (4.5 to 6.3 such zeros at quality 75 to 90; A10's Cb 2.3, which
-  // took more bytes place by place), and a smaller plane learns too little
-  // of the places from ed's start (of 4,096 to 5,859 blocks 0.02 to 0.19 %
-  // larger, a thumbnail's larger; of 13,625 and 15,552 0.02 % smaller)
-  static constexpr u64 kEpZeros = 5, kEpMin = 8192;
+  // (large photographs, 0.2 to 1.0 % smaller). A smaller plane learns too
+  // little of the places from ed's start (of 4,096 to 5,859 blocks 0.02 to
+  // 0.19 % larger, a thumbnail's larger; of 13,625 and 15,552 0.02 %
+  // smaller). A chroma plane (after version 135, the compressor's alone: a
+  // decompressor of version 135 reads every plane's flag) where the luma
+  // plane took it, of 4*kEpMin blocks or more, with kEpZerosC/2 such zeros
+  // an edge or fewer: the 11 scanned pages of Ramin_Djawadi.tar (chroma
+  // planes of 38,528 to 63,184 blocks, 1.6 to 5.3 such zeros) 0.14 %
+  // smaller, decompressing them (-t 1) 0.2 to 2.3 % slower and with the
+  // default threads within the noise (the luma's thread the longest); of
+  // the 135 photographs and others of the test sets two changed, at 4:4:4
+  // (bhimtal's Cb at 5.5 0.05 % smaller, coffee's at 2.2 and 1.7 95 bytes
+  // larger). Sparser chroma did not gain (6.0 such zeros: the kingfisher's
+  // 101 bytes larger, Disc.JPG's 20), nor A10's Cb of 15,552 blocks (334
+  // bytes larger at 2.3); and without the luma's (large photographs) one
+  // 0.1 % smaller decompressing 4 % slower (-t 1)
+  static constexpr u64 kEpZeros = 5, kEpZerosC = 11, kEpMin = 8192;
   bool ep_pick(int c) const {
     const JPlane& P = pl[c];
-    if (!P.ac_coded || !P.luma) return false;
+    if (!P.ac_coded || (!P.luma && !epf_[0])) return false;
     const int w = q_min(P.w, P.ac_w), h = q_min(P.h, P.ac_h);
-    if ((u64)w * (u64)h < kEpMin) return false;
+    if ((u64)w * (u64)h < (P.luma ? kEpMin : 4 * kEpMin)) return false;
     u64 z = 0, e = 0;
     for (int by = 0; by < h; by++)
       for (int bx = 0; bx < w; bx++) {
@@ -5518,7 +5529,7 @@ struct JModel : Model<f_DEC, LV> {
         for (int i = 1; i < 8; i++) la = b[i] ? i : la, ll = b[i * 8] ? i : ll;
         z += (u64)(14 - la - ll), e += 2;
       }
-    return e && 2 * z <= kEpZeros * e;
+    return e && 2 * z <= (P.luma ? kEpZeros : kEpZerosC) * e;
   }
   // a plane of the part (code_planes()): coded by this state (version 77:
   // a split part's luma plane by this one, its chroma planes by cw_, each
@@ -5817,7 +5828,8 @@ struct JModel : Model<f_DEC, LV> {
       }
     }
     // version 135: then each plane's flag (kCtlEp) whether its edges are
-    // coded place by place (code_block()); the compressor's by ep_pick()
+    // coded place by place (code_block()); the compressor's by ep_pick(),
+    // a chroma plane's after the luma's
     for (int c = 0; c < 4; c++) {
       epf_[c] = false;
       if (c < npl && !same && ep_v135_) {
