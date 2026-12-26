@@ -779,6 +779,18 @@ struct jv_fam {
     const int B1 = K == 0 ? C::bz1 : K == 1 ? C::bs1 : K == 2 ? C::be1 : C::bm1;
     const int B2 = K == 0 ? C::bz2 : K == 1 ? C::bs2 : K == 2 ? C::be2 : C::bm2;
     const int B3 = 16 - B0 - B1 - B2 > 0 ? 16 - B0 - B1 - B2 : 0;
+    // the three APMs' cells of slot n (33 of 2 bytes, two or three lines),
+    // fetched as the decision starts: the cell its d picks is read at the
+    // end of the chain from the counters through the mixers (A10
+    // decompressed 1.2 % faster, a 4:4:4 photograph at quality 90 2 %)
+    {
+      const char* const a0 = (const char*)(ab[0] + (sz)n * 33);
+      const char* const a1 = (const char*)(ab[1] + (sz)n * 33);
+      const char* const a2 = (const char*)(A[2].t + ((sz)q_clamp<i32>((pin + 2048) >> 7, 0, 31) * 16 + (sz)n) * 33);
+      __builtin_prefetch(a0), __builtin_prefetch(a0 + 65);
+      __builtin_prefetch(a1), __builtin_prefetch(a1 + 65);
+      __builtin_prefetch(a2), __builtin_prefetch(a2 + 65);
+    }
 #ifdef PJPG_AVX2
     gtc++;
     if (vg)
