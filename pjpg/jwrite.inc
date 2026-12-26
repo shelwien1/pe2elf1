@@ -53,6 +53,9 @@ uint  w_err;
 uint  w_eobrun;
 uint  w_nbe;               // correction bits buffered with the run
 byte  w_be[1024];
+// (pjpg) the run of end-of-bands at an MCU's start, its correction bits, and
+// the end-of-band decisions taken before it (wp_chunk())
+struct wp_cap { uint eobrun, nbe, ei; byte be[1024]; };
 
 static uint w_bitlen( uint a ) { return a ? 32 - uint(__builtin_clz(a)) : 0; }
 
@@ -144,7 +147,7 @@ template<class H> INLINE void w_symv( H& h, uint isDC, uint tbl, uint s, uint v,
 }
 uint w_pad_len( void ) { return (8 - (w_nbits & 7)) & 7; }
 
-uint w_actbl( void ) { return uint( comp_info[cs_cmp[0]].ac_tbl_no ) & 3; }
+uint w_actbl( void ) const { return uint( comp_info[cs_cmp[0]].ac_tbl_no ) & 3; }
 
 template<class H> void w_emit_eobrun( H& h ) {
   uint n,i;
@@ -197,8 +200,244 @@ template<class H> void w_seq( H& h, const short* b, uint c, int& pred ) {
   }
 }
 
-// (pjpg) MCUs m0 to m1 of a sequential Huffman scan with no gaps or cut,
-// as enc_scan() writes them: the bits unstuffed (the caller stuffs them,
+// (pjpg) the band Ss..Se as w_nat()'s bits
+qword w_band_of( void ) const {
+  qword b = 0;
+  for( uint k=uint(Ss); k<=uint(Se) && k<64; k++ )
+#ifdef PJPG_AVX2
+    b |= qword(1) << (jpeg_natural_order[k] & 63);
+#else
+    b |= qword(1) << k;
+#endif
+  return b;
+}
+
+// (pjpg) MCUs m0 to m1 of a progressive AC scan (one component, a block an
+// MCU, no gaps or cut) as enc_scan()'s first pass sees them, but for its
+// runs of end-of-bands: each block's other symbols counted into fq (as
+// w_fq), and how it ends into ev[m]: bit 0 a symbol of its own (the run
+// before it emitted), 1 an end-of-band, 2 the next block (in the interval)
+// has none of its own; refining, bits 3 on the correction bits it adds to
+// the run, those bits (the first the most significant) in cb[m]. Reads the
+// planes alone. 0 where enc_scan() would fail (w_err)
+uint wp_ev( uint m0, uint m1, uint mend, uint ri, uint* fq, unsigned short* ev, qword* cb ) const {
+  const uint R = MCUs_per_row, c = cap_c[0], at = w_actbl(), ss = uint(Ss), se = uint(Se), al = uint(Al), rf = Ah!=0;
+  const qword band = w_band_of();
+  uint* const q = fq + (4 + at)*256;
+  qword cz = 0, co = 0, xz = 0, xo = 0;
+  uint xm = ~0u;
+  for( uint m=m0; m<m1; m++ ) {
+    const uint row = m / R, col = m % R;
+    const short* b = ( (col<cpw[c]) && (row<cph[c]) ) ? cpl[c] + (size_t(row)*cpw[c]+col)*64 : cap_junk;
+    if( xm==m ) cz = xz, co = xo;
+    else w_nat( b, ss, se, al, cz, co );
+    xm = ~0u;
+    uint free = 0, iend = ri ? (m/ri+1)*ri : mend;
+    if( iend>mend ) iend = mend;
+    if( m+1<iend ) {
+      const uint r1 = (m+1) / R, c1 = (m+1) % R;
+      if( (c1>=cpw[c]) || (r1>=cph[c]) ) free = 1;
+      else {
+        w_nat( cpl[c] + (size_t(r1)*cpw[c]+c1)*64, ss, se, al, xz, xo );
+        xm = m+1;
+        free = ( (rf ? xo : xz) & band )==0;
+      }
+    }
+    qword nz, one;
+    w_zz( cz, co, ss, se, nz, one );
+    uint e = free << 2, prev = ss-1;
+    if( !rf ) {   // (w_ac_first())
+      if( nz ) e |= 1;
+      for( ; nz; nz &= nz-1 ) {
+        const uint k = uint(__builtin_ctzll(nz));
+        uint r = k-prev-1;
+        prev = k;
+        const int v = b[ jpeg_natural_order[k] ];
+        const uint av = uint( v<0 ? -v : v ) >> al;
+        for( ; r>15; r -= 16 ) q[0xF0]++;
+        const uint n = w_bitlen( av );
+        if( n>15 ) return 0;
+        q[(r<<4)+n]++;
+      }
+      if( se-prev>0 ) e |= 2;
+    } else {      // (w_ac_refine())
+      const uint last = one ? 63-uint(__builtin_clzll(one)) : 0;
+      uint r = 0, nbr = 0;
+      qword br = 0;
+      if( one ) e |= 1;
+      for( ; nz; nz &= nz-1 ) {
+        const uint k = uint(__builtin_ctzll(nz));
+        r += k-prev-1, prev = k;
+        for( ; (r>15) && (k<=last); r -= 16 ) q[0xF0]++, br = 0, nbr = 0;
+        if( !(one>>k & 1) ) {
+          const int v = b[ jpeg_natural_order[k] ];
+          const uint av = uint( v<0 ? -v : v ) >> al;
+          br = (br<<1) | (av&1), nbr++;
+          continue;
+        }
+        q[(r<<4)+1]++;
+        br = 0, nbr = 0, r = 0;
+      }
+      r += se-prev;
+      if( (r>0) || (nbr>0) ) e |= 2 | nbr << 3, cb[m] = br;
+    }
+    ev[m] = (unsigned short)e;
+  }
+  return 1;
+}
+
+// (pjpg) MCUs m0 to m1 of a progressive AC scan (one component, a block an
+// MCU) with no gaps or cut, as enc_scan()'s second pass writes them, from
+// the state its first pass had at m0 (cp: the run of end-of-bands, its
+// correction bits, the decisions taken before it, of dl's dn): the bits
+// unstuffed as ws_chunk()'s (o, ends, acc, nb), the run emitted at each
+// interval's end and where m1 ends the scan or an interval; the run, its
+// correction bits and the decisions taken at m1 into eo. Reads the planes,
+// tables and decisions alone. 0 where enc_scan() would fail (w_err)
+template<class B, class E> uint wp_chunk( uint m0, uint m1, uint mend, uint ri, const wp_cap& cp, const byte* dl, uint dn, B& o, E& ends, qword* acc, uint* nb, uint* eo ) const {
+  const uint R = MCUs_per_row, c = cap_c[0], at = w_actbl(), ss = uint(Ss), se = uint(Se), al = uint(Al), rf = Ah!=0;
+  const qword band = w_band;
+  uint run = cp.eobrun, nbe = cp.nbe, ei = cp.ei, err = 0;
+  byte be[sizeof(w_be)];
+  if( nbe>sizeof(be) ) return 0;
+  memcpy( be, cp.be, nbe );
+  qword a = 0;
+  uint n = 0;
+  byte* p = o.data() + o.size();
+  byte* pe = o.data() + o.cap;
+  // l bits of v (l to 31)
+  auto put = [&]( uint v, uint l ) {
+    a = (a<<l) | (qword(v) & ((qword(1)<<l)-1)), n += l;
+    while( n>=8 ) n -= 8, *p++ = byte( a >> n );
+  };
+  // l bits of v (l to 64), the first v's most significant
+  auto putn = [&]( qword v, uint l ) {
+    for( ; l>24; ) l -= 24, put( uint(v>>l), 24 );
+    put( uint(v), l );
+  };
+  // AC symbol s and l bits of v after it
+  auto sym = [&]( uint s, uint v, uint l ) {
+    const uint sl = e_len[1][at][s];
+    if( sl==0 ) { err = 1; return; }
+    put( (uint(e_code[1][at][s]) << l) | (v & ((1u<<l)-1)), sl+l );
+  };
+  // (w_emit_eobrun())
+  auto flush = [&]() {
+    if( !run ) return;
+    const uint e = w_bitlen( run ) - 1;
+    if( e>14 ) { err = 1; return; }
+    sym( e<<4, run, e );
+    run = 0;
+    for( uint i=0; i<nbe; ) {
+      const uint k = nbe-i < 24 ? nbe-i : 24;
+      uint v = 0;
+      for( uint j=0; j<k; j++ ) v = (v<<1) | be[i+j];
+      put( v, k );
+      i += k;
+    }
+    nbe = 0;
+  };
+  // (w_end_of_band(), as the first pass decided)
+  auto eob = [&]( uint free ) {
+    uint f;
+    if( run==0x7FFF ) f = 1;
+    else if( !free ) f = 0;
+    else if( ei<dn ) f = dl[ei++];
+    else { err = 1; return; }
+    if( f ) flush();
+  };
+  qword cz = 0, co = 0, xz = 0, xo = 0;
+  uint xm = ~0u;
+  for( uint m=m0; m<m1; m++ ) {
+    if( size_t(pe-p) < 768 ) {   // (a block's bits and two runs', at most 5,500)
+      const size_t u = size_t(p - o.data());
+      o.n = u, o.room( u + 768 + (u>>1) );
+      p = o.data() + u, pe = o.data() + o.cap;
+    }
+    if( ri && m>m0 && m%ri==0 ) {
+      flush();
+      ends.push_back( qword(p - o.data()) << 16 | (a & ((1u<<n)-1)) << 8 | n );
+      a = 0, n = 0;
+    }
+    const uint row = m / R, col = m % R;
+    const short* b = ( (col<cpw[c]) && (row<cph[c]) ) ? cpl[c] + (size_t(row)*cpw[c]+col)*64 : cap_junk;
+    if( xm==m ) cz = xz, co = xo;
+    else w_nat( b, ss, se, al, cz, co );
+    xm = ~0u;
+    // (free: whether the next block emits no symbol of its own)
+    uint free = 0, iend = ri ? (m/ri+1)*ri : mend;
+    if( iend>mend ) iend = mend;
+    if( m+1<iend ) {
+      const uint r1 = (m+1) / R, c1 = (m+1) % R;
+      if( (c1>=cpw[c]) || (r1>=cph[c]) ) free = 1;
+      else {
+        w_nat( cpl[c] + (size_t(r1)*cpw[c]+c1)*64, ss, se, al, xz, xo );
+        xm = m+1;
+        free = ( (rf ? xo : xz) & band )==0;
+      }
+    }
+    qword nz, one;
+    w_zz( cz, co, ss, se, nz, one );
+    uint prev = ss-1;
+    if( !rf ) {   // (w_ac_first())
+      for( ; nz; nz &= nz-1 ) {
+        const uint k = uint(__builtin_ctzll(nz));
+        uint r = k-prev-1;
+        prev = k;
+        const int v = b[ jpeg_natural_order[k] ];
+        const uint av = uint( v<0 ? -v : v ) >> al;
+        flush();
+        for( ; r>15; r -= 16 ) sym( 0xF0, 0, 0 );
+        const uint e = w_bitlen( av );
+        if( e>15 ) return 0;
+        sym( (r<<4)+e, v<0 ? ~av : av, e );
+      }
+      if( se-prev>0 ) run++, eob( free );
+    } else {      // (w_ac_refine())
+      const uint last = one ? 63-uint(__builtin_clzll(one)) : 0;
+      uint r = 0, nbr = 0;
+      qword br = 0;
+      for( ; nz; nz &= nz-1 ) {
+        const uint k = uint(__builtin_ctzll(nz));
+        r += k-prev-1, prev = k;
+        for( ; (r>15) && (k<=last); r -= 16 ) {
+          flush();
+          sym( 0xF0, 0, 0 );
+          putn( br, nbr );
+          br = 0; nbr = 0;
+        }
+        const int v = b[ jpeg_natural_order[k] ];
+        if( !(one>>k & 1) ) {
+          const uint av = uint( v<0 ? -v : v ) >> al;
+          br = (br<<1) | (av&1), nbr++;
+          continue;
+        }
+        flush();
+        sym( (r<<4)+1, v>=0, 1 );
+        putn( br, nbr );
+        br = 0; nbr = 0;
+        r = 0;
+      }
+      r += se-prev;
+      if( (r>0) || (nbr>0) ) {
+        run++;
+        if( nbe+nbr > sizeof(be) ) return 0;
+        for( uint i=0; i<nbr; i++ ) be[nbe++] = byte( br>>(nbr-1-i) & 1 );
+        eob( free );
+      }
+    }
+    if( err ) return 0;
+  }
+  if( (m1==mend) || (ri && (m1%ri==0)) ) flush();
+  if( err ) return 0;
+  o.n = size_t(p - o.data());
+  *acc = a & ((qword(1)<<n)-1), *nb = n;
+  eo[0] = run, eo[1] = nbe, eo[2] = ei;
+  return 1;
+}
+
+// (pjpg) MCUs m0 to m1 of a sequential Huffman scan, or a progressive DC
+// scan, with no gaps or cut, as enc_scan() writes them: the bits unstuffed (the caller stuffs them,
 // PjCoro::ws_run()), their whole bytes appended to o, those past the last
 // whole byte in *acc (*nb of them, below 8). With restart markers (ri) m0
 // begins an interval, and each that ends before m1 ends in ends (its end in
@@ -228,9 +467,11 @@ template<class B, class E> uint ws_chunk( uint m0, uint m1, uint ri, B& o, E& en
       bp[k] = ( (x<cpw[c]) && (y<cph[c]) ) ? cpl[c] + (size_t(y)*cpw[c]+x)*64 : cap_junk;
     }
   };
+  // (a progressive DC scan, first or refining: its blocks' DC >> al)
+  const uint dcs = progressive_mode!=0, al = dcs ? uint(Al) : 0, drf = dcs && (Ah!=0);
   if( m0 && !ri ) {
     blocks( m0-1 );
-    for( uint k=0; k<nbk; k++ ) pred[ci[k]] = bp[k][0];
+    for( uint k=0; k<nbk; k++ ) pred[ci[k]] = int(bp[k][0]) >> al;
   }
   qword a = 0;
   uint n = 0;
@@ -263,10 +504,15 @@ template<class B, class E> uint ws_chunk( uint m0, uint m1, uint ri, B& o, E& en
     blocks( m );
     for( uint k=0; k<nbk; k++ ) {
       const short* b = bp[k];
-      const int v0 = b[0], d = v0 - pred[ci[k]];
+      if( dcs && drf ) {
+        if( !cnt ) put( uint(b[0]>>al) & 1, 1 );
+        continue;
+      }
+      const int v0 = int(b[0]) >> al, d = v0 - pred[ci[k]];
       pred[ci[k]] = v0;
       uint e = w_bitlen( uint(d<0 ? -d : d) );
       if( e>15 || !sym( 0, dt[k], e, d<0 ? uint(d-1) : uint(d), e ) ) return 0;
+      if( dcs ) continue;
       const uint t = at[k];
       qword nz, on;
       w_masks( b, 1, 63, 0, nz, on );
@@ -679,12 +925,7 @@ template<class H> uint enc_scan( H& h ) {
   ri = restart_interval;
   gi = 0;
   acs = progressive_mode && (Ss>0);
-  w_band = 0;
-#ifdef PJPG_AVX2
-  for( n=uint(Ss); acs && n<=uint(Se); n++ ) w_band |= qword(1) << (jpeg_natural_order[n] & 63);
-#else
-  for( n=uint(Ss); acs && n<=uint(Se); n++ ) w_band |= qword(1) << (n & 63);
-#endif
+  w_band = acs ? w_band_of() : 0;
   // (a progressive AC scan, of one component, a block an MCU: cz, co the
   // block's w_nat() (cv), xz, xo the next block's, made for the block before
   // (xm its index, or none))
@@ -692,8 +933,14 @@ template<class H> uint enc_scan( H& h ) {
   uint mend = mcus;
   if( w_cut ) { if( w_cut-1 > mcus ) return 0; mend = w_cut-1; }
   m = 0;
-  // (the decompressor's: a sequential scan's MCUs by ranges, in threads)
-  if( !progressive_mode && !w_ngp && !w_cut && h.seq_all( mend ) ) {
+  // (the decompressor's: a sequential scan's MCUs by ranges, in threads;
+  // a progressive AC scan's in its second pass, from the states its first
+  // pass took at the ranges' starts)
+  if( (!progressive_mode || (Ss==0)) && !w_ngp && !w_cut && h.seq_all( mend ) ) {
+    if( w_err ) return 0;
+    m = mend;
+  }
+  if( acs && (blocks_in_MCU==1) && !w_ngp && !w_cut && h.prog_all( mend ) ) {
     if( w_err ) return 0;
     m = mend;
   }

@@ -1286,6 +1286,15 @@ the pad bits, fill bytes and restart markers between them as before. The writer,
 alone after the coding threads, takes half the time: main.jpg's 51 to 55 ms on four CPUs 26 to
 28 ms. The output is the same.
 
+Since the release after version 135 a progressive scan of one component (8,192 blocks or more)
+is written in threads too. A DC scan is split into ranges like a sequential scan. An AC scan's
+first pass reads its blocks by ranges in threads, then walks its runs of end-of-bands in order
+on one thread: it decodes the end-of-band decisions and keeps the state at each range's start.
+The second pass writes each range from that state in threads and joins them. On four CPUs the
+writer takes 42 ms of big_420 made progressive (jpegtran) instead of 135 ms, and the
+decompression 1.965 s instead of 2.045 (-3.9 %); A10 made progressive 0.699 s instead of 0.723
+(-3.4 %). The output is the same.
+
 Also since the release after version 134 each value coder times its first 4,096 values, its
 counters read by AVX2 gathers and by plain loads in turn, and goes on by the faster; the output
 is the same either way. CPUs whose gathers are slow (Intel's of 2015 to 2021 under the

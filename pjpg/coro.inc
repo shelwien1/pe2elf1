@@ -2571,7 +2571,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     optt.Init(), optf.Init(), fq.Init(), elog.Init(), dha.Init(), wsc.Init();
     for (Buf<u8>& w : wsb) w.Init();
     for (Buf<u64>& w : wse) w.Init();
-    wso.Init(), wsq.Init();
+    wso.Init(), wsq.Init(), wpc.Init(), wpv.Init(), wpb.Init(), wpn = wpi = wpk = wpe = 0;
     wv_ev.Init(), wv_sc.Init(), wv_ok = wv_bad = false, wv_sp = nullptr, wv_sn = 0, wv_jp = nullptr;
     holes.Init(), npieces.Init(), nest_g.Init(), nest_t.Init(), nest_t2.Init();
     gaps.Init(), scm.Init(), gmcu.Init(), gneed.Init(), gsave.Init(), gplain.Init();
@@ -2611,7 +2611,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     optt.Quit(), optf.Quit(), fq.Quit(), elog.Quit(), dha.Quit(), wsc.Quit();
     for (Buf<u8>& w : wsb) w.Quit();
     for (Buf<u64>& w : wse) w.Quit();
-    wso.Quit(), wsq.Quit();
+    wso.Quit(), wsq.Quit(), wpc.Quit(), wpv.Quit(), wpb.Quit();
     wv_ev.Quit(), wv_sc.Quit();
     holes.Quit(), npieces.Quit(), nest_g.Quit(), nest_t.Quit(), nest_t2.Quit();
     gaps.Quit(), scm.Quit(), gmcu.Quit(), gneed.Quit(), gsave.Quit(), gplain.Quit();
@@ -4634,12 +4634,22 @@ struct PjCoro : JModel<f_DEC, LV> {
     INLINE void at_mcu(uint m) {
       if (M == kHostVerify) cm = m;
     }
-    // restore: a sequential scan's MCUs to mend (no restart markers, gaps
-    // or cut) written, or counted, by ranges in threads (ws_run()); false
-    // where the writer writes them itself
+    // restore: a sequential scan's MCUs to mend, or a progressive DC
+    // scan's (no gaps or cut), written, or counted, by ranges in threads
+    // (ws_run()); false where the writer writes them itself
     bool seq_all(uint mend) {
       if constexpr (M == kHostRestore)
         return c->ws_run(*this, mend);
+      else
+        return false;
+    }
+    // restore: a progressive AC scan's MCUs to mend (one component, no gaps
+    // or cut) in its second pass, by ranges in threads (wp_run()), where its
+    // first pass took their states (wp_pass1()); false where the writer
+    // writes them itself
+    bool prog_all(uint mend) {
+      if constexpr (M == kHostRestore)
+        return ph == 2 && c->wp_run(*this, mend);
       else
         return false;
     }
@@ -4870,18 +4880,28 @@ struct PjCoro : JModel<f_DEC, LV> {
   uint wsn[kWsMax];      // their number
   Buf<u8> wso;           // the ranges' bytes stuffed
   Buf<u32> wsq;          // each range's symbol counts (2 * 4 * 256)
+  // (a progressive AC scan, wp_run()) the ranges planned for scan wpk (0:
+  // none), the states its first pass took (wpi of them) at their first
+  // MCUs (wpm), of wpe MCUs
+  uint wpn, wpi, wpk, wpe, wpm[kWsMax];
+  Buf<pjpg::wp_cap> wpc;
+  Buf<u16> wpv;  // (wp_pass1()) each block's end (pjpg::wp_ev()'s ev)
+  Buf<qword> wpb;  // and its correction bits (cb)
+  // range i of n of mend MCUs (with restart interval ri, of ni intervals:
+  // whole intervals)
+  static void ws_range(uint n, uint mend, uint ri, uint ni, size_t i, uint& m0, uint& m1) {
+    if (!ri)
+      m0 = (uint)((u64)mend * i / n), m1 = (uint)((u64)mend * (i + 1) / n);
+    else
+      m0 = (uint)Min((u64)ni * i / n * ri, (u64)mend), m1 = (uint)Min((u64)ni * (i + 1) / n * ri, (u64)mend);
+  }
   struct WsJob {
     PjCoro* c;
     uint n, mend, ri, ni;  // the ranges, the MCUs, the restart interval and the intervals
     u32* fq;               // (null: none counted)
     uint cnt;
     u8 ok[kWsMax];
-    void range(size_t i, uint& m0, uint& m1) const {
-      if (!ri)
-        m0 = (uint)((u64)mend * i / n), m1 = (uint)((u64)mend * (i + 1) / n);
-      else
-        m0 = (uint)Min((u64)ni * i / n * ri, (u64)mend), m1 = (uint)Min((u64)ni * (i + 1) / n * ri, (u64)mend);
-    }
+    void range(size_t i, uint& m0, uint& m1) const { ws_range(n, mend, ri, ni, i, m0, m1); }
     static void run(void* a, size_t i) {
       WsJob& j = *(WsJob*)a;
       PjCoro& c = *j.c;
@@ -4920,10 +4940,19 @@ struct PjCoro : JModel<f_DEC, LV> {
       p.w_nbits = 0;  // (pass 1: its padding none)
       return true;
     }
+    ws_join(h, j.n, j.ri);
+    return true;
+  }
+  // the n ranges' bytes (wsb, wse, wsa, wsn), stuffed, with their restart
+  // intervals' padding, fill bytes and markers (restart interval ri: a
+  // range ends one), into the output; the last bits left to the writer
+  template <class H>
+  void ws_join(H& h, uint n, uint ri) {
+    pjpg& p = *jq;
     // (at most: each byte stuffed; an interval's last bits, padding and
     // marker 4 bytes, but for its fill bytes; a range's last bits 2)
-    size_t tot = 8 * (size_t)j.n;
-    for (uint i = 0; i < j.n; i++) tot += wsb[i].size() + 4 * wse[i].size();
+    size_t tot = 8 * (size_t)n;
+    for (uint i = 0; i < n; i++) tot += wsb[i].size() + 4 * wse[i].size();
     wso.clear(), wso.room(2 * tot + 64);
     u8* q = wso.data();
     u64 a = 0;  // the bits not yet a byte, b of them
@@ -4971,7 +5000,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       for (u32 k = 0; k < f; k++) *q++ = 0xFF;
       *q++ = 0xFF, *q++ = (u8)(0xD0 + (iv & 7)), iv++;
     };
-    for (uint i = 0; i < j.n; i++) {
+    for (uint i = 0; i < n; i++) {
       const u8* s = wsb[i].data();
       size_t at = 0;
       for (const u64 e : wse[i]) {
@@ -4982,10 +5011,161 @@ struct PjCoro : JModel<f_DEC, LV> {
       }
       bytes(s + at, wsb[i].size() - at);
       bits(wsa[i], wsn[i]);
-      if (j.ri && i + 1 < j.n) rst();
+      if (ri && i + 1 < n) rst();
     }
     outn(wso.data(), (size_t)(q - wso.data()));
     p.w_acc = a, p.w_nbits = b;
+  }
+
+  // Decompressing, a progressive AC scan (one component, no gaps or cut) by
+  // ranges of blocks in threads, as a sequential scan (ws_run()), where any
+  // of thr_free's is left (wp_plan()): its first pass's blocks in threads,
+  // then on this thread its runs of end-of-bands (their decisions decoded)
+  // and the state at each range's first block (wp_pass1()); its second pass
+  // each range from that state in threads (pjpg::wp_chunk()), the ranges
+  // joined (wp_run()). b4p (big_420 made progressive by jpegtran, 10
+  // scans): the writer's 135 ms on one thread 42 ms with four
+  void wp_plan(uint k) {
+    pjpg& p = *jq;
+    wpn = wpi = 0;
+    if (!p.progressive_mode || p.Ss == 0 || p.arith_code || p.blocks_in_MCU != 1 || p.w_ngp || p.w_cut) return;
+    const uint mend = p.MCUs_per_row * p.MCU_rows_in_scan, ri = p.restart_interval;
+    const uint ni = ri ? (mend + ri - 1) / ri : 0;
+    uint n = (uint)Min((u64)mend / kWsMin, (u64)kWsMax);
+    if (ri && n > ni) n = ni;
+    if (n < 2 || __atomic_load_n(&thr_free, __ATOMIC_RELAXED) <= 0) return;
+    wpc.resize(n);
+    for (uint i = 0; i < n; i++) {
+      uint m1;
+      ws_range(n, mend, ri, ni, i, wpm[i], m1);
+    }
+    wpc[0].eobrun = wpc[0].nbe = wpc[0].ei = 0;
+    wpn = n, wpi = 1, wpk = k, wpe = mend;
+  }
+  // the first pass of the scan wp_plan() planned, its blocks by the ranges
+  // in threads (pjpg::wp_ev(): their symbols but the runs' counted, how
+  // each ends), then the runs of end-of-bands on this thread, their
+  // decisions decoded and their symbols counted as enc_scan()'s first pass
+  // does, the states at the ranges' starts taken (wpc). 0 where enc_scan()
+  // would fail
+  struct WeJob {
+    PjCoro* c;
+    uint n, mend, ri, ni;
+    u8 ok[kWsMax];
+    static void run(void* a, size_t i) {
+      WeJob& j = *(WeJob*)a;
+      PjCoro& c = *j.c;
+      uint m0, m1;
+      ws_range(j.n, j.mend, j.ri, j.ni, i, m0, m1);
+      u32* q = c.wsq.data() + i * 2048;
+      memset(q, 0, 2048 * sizeof(u32));
+      j.ok[i] = (u8)c.jq->wp_ev(m0, m1, j.mend, j.ri, q, c.wpv.data(), c.wpb.data());
+    }
+  };
+  template <class H>
+  uint wp_pass1(H& h) {
+    pjpg& p = *jq;
+    if (!p.scan_ready || !p.cap_scan_begin() || !p.w_fq) return 0;
+    const uint mend = wpe, ri = p.restart_interval, rf = p.Ah != 0, at = p.w_actbl();
+    WeJob j;
+    j.c = this, j.n = wpn, j.mend = mend, j.ri = ri, j.ni = ri ? (mend + ri - 1) / ri : 0;
+    wpv.resize(mend);
+    if (rf) wpb.resize(mend);
+    wsq.resize((size_t)j.n * 2048);
+    par_for(j.n, WeJob::run, &j);
+    for (uint i = 0; i < j.n; i++)
+      if (!j.ok[i]) return 0;
+    u32* const fq = p.w_fq;
+    for (uint i = 0; i < j.n; i++) {
+      const u32* q = wsq.data() + (size_t)i * 2048;
+      for (int s = 0; s < 2048; s++) fq[s] += q[s];
+    }
+    // the runs (w_eobrun, w_nbe, w_be: the correction bits packed, the
+    // first the most significant)
+    u32* const qe = fq + (4 + at) * 256;
+    uint run = 0, nbe = 0;
+    u64 bw[sizeof(p.w_be) / 64 + 1] = {};
+    auto flush = [&]() {
+      if (!run) return;
+      qe[(pjpg::w_bitlen(run) - 1) << 4]++;
+      run = 0;
+      memset(bw, 0, ((nbe + 63) >> 6) * 8);
+      nbe = 0;
+    };
+    const u16* ev = wpv.data();
+    const qword* cb = wpb.data();
+    uint ci = 1;  // the next range
+    for (uint m = 0; m < mend; m++) {
+      if (ri && m && m % ri == 0) flush();
+      if (ci < wpn && m == wpm[ci]) {
+        pjpg::wp_cap& c = wpc[ci++];
+        c.eobrun = run, c.nbe = nbe, c.ei = (uint)elog.size();
+        for (uint i = 0; i < nbe; i++) c.be[i] = (u8)(bw[i >> 6] >> (63 - (i & 63)) & 1);
+      }
+      const uint e = ev[m];
+      if (e & 1) flush();
+      if (!(e & 2)) continue;
+      run++;
+      uint rule = 0;
+      if (rf) {
+        const uint nb = e >> 3;
+        if (nbe + nb > sizeof(p.w_be)) return 0;
+        if (nb) {
+          const u64 x = cb[m] << (64 - nb);
+          const uint w = nbe >> 6, o = nbe & 63;
+          bw[w] |= x >> o;
+          if (o + nb > 64) bw[w + 1] |= x << (64 - o);
+          nbe += nb;
+        }
+        rule = nbe > 937;
+      }
+      if (run == 0x7FFF)
+        flush();
+      else if (e & 4) {
+        const u32 d = (u32)this->side(kSdEob, (int)rule, h.sk, 0);
+        elog.push_back((u8)d);
+        if (d) flush();
+      }
+    }
+    flush();
+    if (ci != wpn) return 0;
+    wpi = wpn;
+    return 1;
+  }
+  struct WpJob {
+    PjCoro* c;
+    uint n, mend, ri, ni;
+    u8 ok[kWsMax];
+    uint eo[kWsMax][3];
+    static void run(void* a, size_t i) {
+      WpJob& j = *(WpJob*)a;
+      PjCoro& c = *j.c;
+      uint m0, m1;
+      ws_range(j.n, j.mend, j.ri, j.ni, i, m0, m1);
+      c.wsb[i].clear(), c.wse[i].clear();
+      j.ok[i] = (u8)c.jq->wp_chunk(m0, m1, j.mend, j.ri, c.wpc[i], c.elog.data(), (uint)c.elog.size(), c.wsb[i], c.wse[i], &c.wsa[i],
+                                   &c.wsn[i], j.eo[i]);
+    }
+  };
+  template <class H>
+  bool wp_run(H& h, uint mend) {
+    pjpg& p = *jq;
+    if (wpn < 2 || wpi != wpn || wpk != h.k || wpe != mend) return wpn = 0, false;
+    WpJob j;
+    j.c = this, j.n = wpn, j.mend = mend, j.ri = p.restart_interval;
+    j.ni = j.ri ? (mend + j.ri - 1) / j.ri : 0;
+    wpn = 0;
+    par_for(j.n, WpJob::run, &j);
+    for (uint i = 0; i < j.n; i++) {
+      // (each range ends with the state the next began with)
+      const bool same = i + 1 == j.n || (j.eo[i][0] == wpc[i + 1].eobrun && j.eo[i][1] == wpc[i + 1].nbe && j.eo[i][2] == wpc[i + 1].ei);
+      if (!j.ok[i] || !same) {
+        p.w_err = 1;
+        return true;
+      }
+    }
+    ws_join(h, j.n, j.ri);
+    p.w_eobrun = 0, p.w_nbe = 0, h.ei = j.eo[j.n - 1][2];
     return true;
   }
 
@@ -5046,7 +5226,7 @@ struct PjCoro : JModel<f_DEC, LV> {
       jq->cpl[c] = M == kHostRestore ? planes[c].data() : jp->cpl[c];
       jq->cpw[c] = (uint)ji.pw[c], jq->cph[c] = (uint)ji.ph[c];
     }
-    jq->cap_own = 0;
+    jq->cap_own = 0, wpn = 0;
     uint k = 0;  // the scan
     for (int wk = two; wk <= 2 * two; wk++) {
       size_t gi = 0;   // the next gap
@@ -5174,7 +5354,8 @@ struct PjCoro : JModel<f_DEC, LV> {
             jq->w_fq = fq.data(), jq->w_cnt_only = 1;
           }
           jq->w_dry = 1;
-          uint ok = rp ? wv_scan(h, k) : jq->enc_scan(h);
+          if (M == kHostRestore && !wk) wp_plan(k);
+          uint ok = M == kHostRestore && wpn ? wp_pass1(h) : rp ? wv_scan(h, k) : jq->enc_scan(h);
           jq->w_fq = nullptr, jq->w_cnt_only = 0, jq->w_dry = 0;
           if (!ok || h.bad) {
             if (M == kHostRestore) err_raise("corrupt stream: a scan cannot be written");
