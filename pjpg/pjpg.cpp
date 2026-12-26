@@ -588,15 +588,15 @@ static bool seg_rel(const PjRef& a, const PjRef& b, const i32 (*tu)[256], const 
 // side of one, so that a set of unrelated photographs too small for cuts at
 // kSegMin is made in threads, each image after a finer cut losing only the
 // statistics the images before it taught (24 photographs of 768 x 512, 2.6
-// MB: their archive 0.20 % longer, compressed and decompressed on four CPUs
-// in half the time), while related images (copies of one photograph at
+// MB: their archive 0.24 % longer, compressed and decompressed on four CPUs
+// in 35 to 40 % of the time), while related images (copies of one photograph at
 // other sizes and qualities, a burst), whose losses apart are much larger
 // (to 16 %: the earlier image's statistics, and taking it as the kept part
 // makes the decompressor wait, PjCoro::ref_av()), stay together. The
 // pieces' images are found first, in threads (PjCoro::ref_scan(), the last
 // piece's too); a piece whose images ran past kRefN, or whose scan failed,
-// or less than 7/8 of whose bytes are in images (text, say, that the bytes
-// beside it would teach the byte model), keeps its cuts out.
+// or more than 1/8 of whose bytes are neither in images nor 0 (text, say,
+// that the bytes beside it would teach the byte model), keeps its cuts out.
 // Where it looked for them, the segments' images (theirs in order, each
 // segment's after the one before it's) into ext and how many of them come
 // before each segment's into en (nj + 1 of them, nj the segments): the
@@ -645,9 +645,15 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
   for (size_t c = 0; c < np; c++) {
     if (big[c]) win.clear();
     const Buf<PjRef>& rs = jobs[c].refs;
-    u64 ib = 0;  // (its bytes in images)
-    for (size_t k = 0; k < rs.size(); k++) ib += Min<u64>(rs[k].len, jobs[c].base + jobs[c].n - rs[k].at);
-    if (jobs[c].rc || rs.size() >= Compressor::kRefN || ib * 8 < (u64)jobs[c].n * 7) sp[c]++, sp[c + 2]--;  // (cuts c and c + 1)
+    // its bytes neither in an image nor 0 (a tar's padding, say)
+    const u64 pe = jobs[c].base + jobs[c].n;
+    u64 ob = 0, at = jobs[c].base;
+    auto other = [&](u64 e) {
+      for (; at < e; at++) ob += in[at] != 0;
+    };
+    for (size_t k = 0; k < rs.size(); k++) other(Min<u64>(rs[k].at, pe)), at = Max(at, Min<u64>(rs[k].at + rs[k].len, pe));
+    other(pe);
+    if (jobs[c].rc || rs.size() >= Compressor::kRefN || ob * 8 > (u64)jobs[c].n) sp[c]++, sp[c + 2]--;  // (cuts c and c + 1)
     for (size_t k = 0; k < rs.size(); k++) {
       const PjRef& b = rs[k];
       for (int t = 0; t < 8; t++) Compressor::thumb_turn(b.t, t, b.X, b.Y, tu[t], tx[t], ty[t]);
@@ -1520,7 +1526,7 @@ static int usage() {
       "  pjpg t [-v] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare\n"
       "  -t N: the threads pjpg runs at most (default: one per CPU, 8 at most;\n"
       "        the archive is the same for any N): the segments of an input of\n"
-      "        8 MB or more (512 KB or more of unrelated images), a colour image's\n"
+      "        8 MB or more (256 KB or more of unrelated images), a colour image's\n"
       "        chroma beside its luma, -b's halves\n"
       "  -s:   no segments: one archive, in one run (a burst of photographs\n"
       "        then keeps each one's context: smaller, slower)\n"

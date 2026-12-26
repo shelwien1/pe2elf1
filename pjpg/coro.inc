@@ -703,7 +703,7 @@ const u8 kLevelOgg = 0x04;
 const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
 // (compressor only) the finer cuts' kSegMin: those pjpg.cpp's seg_fine()
 // keeps where no two images of one picture are on either side of one
-const size_t kSegFine = (size_t)1 << 18;
+const size_t kSegFine = (size_t)1 << 17;
 
 // whether the frame of the SOF payload s (l bytes, after its length) is
 // larger than the parser takes (entropy.inc's cap_geometry(): its blocks,
