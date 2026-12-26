@@ -191,6 +191,26 @@ struct Model : ModelX96<f_DEC, LV> {
     if (b >= r.nvqsub[tw] || !B::nw_e0[tw][b]) return false;
     return B::twin_flag(4, v, B::nw_e0[tw][b] - 1);
   }
+  // ABITS v (lo..hi) of channel ch's subband b where the WAV doesn't bind the channel (since format 165): whether it is
+  // 0, by the last one (nw_zflag()); where not, the subband's first scale factor, coded here (scale_nw(), early): the
+  // level its ABITS then go by, as a bound channel's go by its WAV's energy; then it by abits_nw()
+  S64 abits_unbound(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v, S64 lo, S64 hi) {
+    const S32 A = hist.abits[ch][b];
+    B::n_ab++;
+    B::eab[ch][b] = 0;
+    if (lo <= 0 && B::nw_zflag(imin(A, 2), ENC && v == 0)) {
+      B::sda.l2[ch][b] = (U8)A;
+      return 0;
+    }
+    account(CAT_SCALE);
+    S64 sc = ENC ? s.scale[ch][b][0] : 0;
+    if (!twin_s0(ch, b, sc)) sc = B::scale_nw(r, s, ch, b, 0, sc, true);
+    const int e = 1 + (int)checked(sc, 0, r.shuff[ch] == 6 ? 127 : 63);
+    B::nw_e0[ch][b] = (S16)e, B::eab[ch][b] = e;
+    account(CAT_ABITS);
+    const bool tw = twin_field(F_ABITS, ch, b, v, imax((int)lo, 1), hi);
+    return checked(B::abits_nw(r, s, ch, b, (int)v, (int)hi, e, tw), imax((int)lo, 1), hi);
+  }
   bool code(int fid, S64& v, S64 lo, S64 hi, int nbits) {
     const CoreRec& r = *rec;
     const CoreSub& s = r.sub[cur_sf];
@@ -254,9 +274,13 @@ struct Model : ModelX96<f_DEC, LV> {
                        // fit one: `ES 6.1 16bit.dts`'s core 4.5% smaller, `open bitrate.dts`'s 9.3%, FATE's
                        // `dts_es.dts`'s 2.1%)
         account(CAT_SIDE);
+        if (!bound[ch]) {
+          if (!twin_field(fid, ch, b, v, lo, hi)) v = B::pmode_nw(r, s, ch, b, (int)v);
+          break;
+        }
         B::abc[ch][b].g = -1;
         int fit = -1, pmf = -1;  // (pmf: the search's fit where its step is loud, pm_add()'s where PMODE is 0)
-        if (bound[ch] && B::ss_rule() && es[ch][b]) {
+        if (B::ss_rule() && es[ch][b]) {
           const int e = es[ch][b], n = s.nssc * 8;
           const S32 og = ab_guess(ch, b, 0, e);
           if (og && !B::pm_on()) fit = 1, B::n_pm++;  // (since format 196: pm_lossless())
@@ -285,8 +309,8 @@ struct Model : ModelX96<f_DEC, LV> {
         // bytes to 81, `ES 6.1 16bit.dts`'s core 3.0% smaller; at the subband's threshold, not one
         // the ABITS move, 1219 bytes to 1042, its TMODEs 931 to 342 and its bit allocations 9867 to
         // 9042 (the transients' mean squares, ab_transient()), its core 1.6% smaller)
-        const int tr = bound[ch] ? B::pm_rise(s, ch, b) : 0;
-        if (bound[ch] && B::jx_low(b) && B::ss_rule() && B::je_on(ch, b)) B::je_gains(ch, b, &g4, &pg);
+        const int tr = B::pm_rise(s, ch, b);
+        if (B::jx_low(b) && B::ss_rule() && B::je_on(ch, b)) B::je_gains(ch, b, &g4, &pg);
         if (twin_field(fid, ch, b, v, lo, hi)) {
         } else if (fit >= 0)
           v = side_code(SF_PMSR, ch, b, v, 0, 1, 1, hist.pmode[ch][b], b ? s.pmode[ch][b - 1] + 1 : 0, fit,
@@ -294,22 +318,9 @@ struct Model : ModelX96<f_DEC, LV> {
         else {  // (a quiet subband, pm_quiet()'s, predicts as one that wouldn't gain; as does an HF VQ
                 // one: the encoders seen predict in none, `s.2.dts` none of its 64 that would gain, the
                 // other lossless WAVs' none of their 86: its core 0.03% smaller, theirs 0.4-0.6%)
-          // (since format 161 a channel the WAV doesn't bind, by its subband's last 64 decoded values
-          // (nw_lpc()): their correlation with those one before, their LPC's gain in quarters of
-          // halvings and that less 2, 0-8: without their WAVs the 12 streams 4536 bytes smaller, 0.03%)
-          // (and since format 180 by the channel before's PMODE at the subband this subframe, 1 + it, in
-          // tr's place, which had none: without their WAVs six streams 392 bytes smaller, Fire 342)
-          int gq = !bound[ch] ? 9 : b >= r.nvqsub[ch] || B::pm_quiet(ch, b) ? 0 : B::pmode_gain(ch, b), ua = 8, ug = 0;
-          int ct = tr;
-          if (!bound[ch]) {
-            S64 al[4];
-            int g, g4;
-            B::nw_lpc(ch, b, al, &g, &g4, &ua);
-            ug = imin(g4, 27), gq = clip(g4 - 2, 0, 8);
-            if ((ch - 1 >= r.ch0() || B::nw_xc(r, ch - 1)) && b < r.nsubs[ch - 1]) ct = 1 + s.pmode[ch - 1][b];
-          }
-          v = side_code(SF_PMODE, ch, b, v, 0, 1, 1, hist.pmode[ch][b], b ? s.pmode[ch][b - 1] + 1 : 0,
-                        bound[ch] ? ac[ch][b] : ua, bound[ch] ? imin(B::lpg4[ch][b], 27) : ug, gq, ct, !bound[ch]);
+          const int gq = b >= r.nvqsub[ch] || B::pm_quiet(ch, b) ? 0 : B::pmode_gain(ch, b);
+          v = side_code(SF_PMODE, ch, b, v, 0, 1, 1, hist.pmode[ch][b], b ? s.pmode[ch][b - 1] + 1 : 0, ac[ch][b],
+                        imin(B::lpg4[ch][b], 27), gq, tr);
         }
         if (pmf >= 0 && v == 0) B::pm_add(pmf);
         break;
@@ -325,7 +336,7 @@ struct Model : ModelX96<f_DEC, LV> {
         // their LPC, the predictor that leaves them on the core's lattice exactly first, `96-24.dts`'s
         // subband 31's 99.4% the first where X96 has its lattice there, its core 10.2% smaller; else
         // against the last one where it has been right more often than the search's first: 2.0%)
-        const bool lw = bound[ch] && B::jx_low(b);
+        const bool lw = B::jx_low(b);
         if (lw && B::ss_rule() && B::code_pvq_core(r, ch, b, v)) {
           if (!B::jc_lat[ch][b]) B::pv_nofit();  // (X96's vectors': as where none fits, as they were)
           break;
@@ -350,10 +361,10 @@ struct Model : ModelX96<f_DEC, LV> {
         } else if (pe >= 0 && B::jx_more(B::je_pr[b], 0, 0)) {
           v = B::code_pvq2(ale, B::pvqd, -1, (int)v, ch, b, ge, B::lrank[ch][b][VK_PVQ], B::lrank[ch][b][VK_PVE]);
           B::pv_nofit();
-        } else if (bound[ch] && !(lw && B::jx_more(B::jx_pr[b], 0, 0))) {
+        } else if (!(lw && B::jx_more(B::jx_pr[b], 0, 0))) {
           v = B::code_pvq(r, s, ch, b, v);
         } else {
-          if (bound[ch] && B::ss_rule()) B::pv_nofit();
+          if (B::ss_rule()) B::pv_nofit();
           v = side_index(SF_PVQ, ch, b, v, 12, hist.pvq[ch][b], 8, 0);
         }
         if (lw) B::jx_tally(B::jx_pr[b], v, pa, hist.pvq[ch][b] - 1);
@@ -362,35 +373,21 @@ struct Model : ModelX96<f_DEC, LV> {
       }
       case F_ABITS: {  // (against the audio's energy, as the scale factor its RMS makes, and how it changed)
         account(CAT_ABITS);
-        int e = bound[ch] ? es[ch][b] : 0;
-        // (since format 165 a channel the WAV doesn't bind: whether the subband's ABITS is 0, by the
-        // last one (nw_zflag()); where not, its first scale factor, coded here (code_scale(), early),
-        // the energy its ABITS then go by, as a bound channel's go by its WAV's: the ABITS seen at it,
-        // in any channel, guess them 86% of the time in `s.2.dts`'s first 3 MB, the last ABITS 63%)
-        bool zk = false;
-        if (!bound[ch] && hi >= 1) {
-          if (lo <= 0) zk = B::nw_zflag(hist.abits[ch][b] ? (hist.abits[ch][b] == 1 ? 1 : 2) : 0, ENC && v == 0);
-          if (!zk) {
-            if (lo < 1) lo = 1;
-            account(CAT_SCALE);
-            S64 s0 = ENC ? s.scale[ch][b][0] : 0;
-            if (!twin_s0(ch, b, s0)) s0 = B::code_scale(r, s, ch, b, 0, s0, -1, true);
-            s0 = checked(s0, 0, r.shuff[ch] == 6 ? 127 : 63);
-            B::nw_e0[ch][b] = (S16)(1 + s0);
-            account(CAT_ABITS);
-            e = (int)(1 + s0);
-          }
-        }
-        const int srch = bound[ch] && e && B::ab_search_on();
-        S64 x[NSMP];
-        int nx = 0;
-        if (bound[ch] && e && (s.pmode[ch][b] || srch)) nx = B::scale_values(s, ch, b, 0, s.nssc, x);
-        // (the staircase's guess at the values' fine energy, less the level: model_smp.inc; the
-        // subframe's first ABITS sets the level's centre)
+        // (the subframe's first ABITS sets the level's centre: model_smp.inc)
         const int pass = r.xpass ? 1 : 0;
         if (!B::abl[pass].set) B::level_centre(r, s, pass, pos), B::ap_start(pass);
+        if (!bound[ch]) {
+          v = abits_unbound(r, s, ch, b, v, lo, hi);
+          break;
+        }
+        int e = es[ch][b];
+        const int srch = e && B::ab_search_on();
+        S64 x[NSMP];
+        int nx = 0;
+        if (e && (s.pmode[ch][b] || srch)) nx = B::scale_values(s, ch, b, 0, s.nssc, x);
+        // (the staircase's guess at the values' fine energy, less the level: model_smp.inc)
         auto& st = B::ab_st[pass][b];
-        const S32 fe = bound[ch] && e ? B::fe_s[ch][b] : B::FE_NONE;
+        const S32 fe = e ? B::fe_s[ch][b] : B::FE_NONE;
         // (the allocation table's, where it has missed less than the staircases: model_smp.inc)
         const int sg0 = fe != B::FE_NONE ? B::level_guess(pass, st, fe) : -1;
         int tm = 0;
@@ -400,8 +397,8 @@ struct Model : ModelX96<f_DEC, LV> {
         int sx = ut ? B::ap_strad(pass, ch, b, tg, &shr) : 0;
         const int sg = ut ? tg : sg0;
         const int sm = ut ? tm : fe != B::FE_NONE ? B::level_margin(pass, st, fe, sg0) : 0;
-        int eq = bound[ch] && e ? B::eq[ch][b] : 4;
-        if (bound[ch] && e && s.pmode[ch][b]) {  // (an ADPCM subband's: its prediction's residual's)
+        int eq = e ? B::eq[ch][b] : 4;
+        if (e && s.pmode[ch][b]) {  // (an ADPCM subband's: its prediction's residual's)
           int near;
           e = 1 + scale_pred(x, nx, r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]), &near);
           eq = scale_quarter(x, nx, r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]), e - 1);
@@ -412,10 +409,7 @@ struct Model : ModelX96<f_DEC, LV> {
         const int ls = hist.scale[ch][b] && hist.pscale[ch][b] ? dvar(hist.scale[ch][b] - hist.pscale[ch][b]) : 9;
         const int lbd = b && hist.abits[ch][b - 1] ? dvar(s.abits[ch][b - 1] - (hist.abits[ch][b - 1] - 1)) : 9;
         int nb = 9, mx = 16;
-        if (e && !bound[ch]) {  // (an unbound channel's: the subband below's this subframe, the one above's the last)
-          const int n1 = b ? B::nw_e0[ch][b - 1] : 0, n2 = b + 1 < NSUB ? hist.scale[ch][b + 1] : 0;
-          if (n1 || n2) nb = clip((e - imax(n1, n2)) / 2, -4, 4) + 4;
-        } else if (e) {
+        if (e) {
           const int n1 = b ? es[ch][b - 1] : 0, n2 = b + 1 < NSUB ? es[ch][b + 1] : 0;
           nb = clip((e - imax(n1, n2)) / 2, -4, 4) + 4;
           mx = imin((B::esmax[ch] - e) / 4, 15);
@@ -458,8 +452,7 @@ struct Model : ModelX96<f_DEC, LV> {
           else if (a0 <= a1) G = B::abits_search(r, ch, x, nx, g, a0, a1, e - 1, &gc, &gd, ~0ull, nullptr, af0, af1);
         }
         B::abfit_a[ch][b] = G - 1, B::abfit_d[ch][b] = gd;
-        S32 Sn = bound[ch] ? sv : 0;
-        const S32 nsv = !bound[ch] && !zk ? sv : 0;  // (an unbound channel's: the ABITS seen at its energy)
+        S32 Sn = sv;
         int fs = 0;  // (whether the first guess is the staircase's)
         const int qk = srch && G && sg >= 0 && (G - 1 - sg >= 2 || sg - (G - 1) >= 2) ? imin(gc, 3) : -1;
         const bool ovr = srch && G && B::ab_rule() && qk >= 0 && B::abq_stair(qk);
@@ -492,7 +485,7 @@ struct Model : ModelX96<f_DEC, LV> {
         // often as the first guess where the two differ (lka): `open bitrate.dts`'s encoder gives its
         // second channel the first's ABITS 98.1% of the time, 9547 of the 10522 its guesses missed)
         int lka_c = -1;
-        if (bound[ch] && !zk && ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1]) lka_c = s.abits[ch - 1][b];
+        if (ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1]) lka_c = s.abits[ch - 1][b];
         const int lka_m = lka_c;
         int lt = 0;  // (1 such a tie, 2 the last taken)
         if (sc && Sn == G && nx && gd > 0 && gd < ~0ull / 4 && la && la != G && la - 1 >= imax((int)lo, 1) && la - 1 <= hi) {
@@ -529,7 +522,7 @@ struct Model : ModelX96<f_DEC, LV> {
         // subband's bits across it; a lossless WAV's only: a decoded WAV's streams 0.1-0.9% bigger
         // with it)
         int bg = 0;
-        if (!pass && ms && B::abl[0].rn && bound[ch] && !B::ss_rule()) {
+        if (!pass && ms && B::abl[0].rn && !B::ss_rule()) {
           const S64 R = B::ab_budget(r), g0 = B::bud_bits(r, ch, b, sg);
           const S64 st = ms <= 8 ? (sg > 0 ? g0 - B::bud_bits(r, ch, b, sg - 1) : 0) : B::bud_bits(r, ch, b, sg + 1) - g0;
           if (st > 0) {
@@ -547,143 +540,23 @@ struct Model : ModelX96<f_DEC, LV> {
         // it is the second guess, 71% above and 62% below; the table said little of it there)
         const int og2 = ut ? sg0 : tg;
         const int sa = !fs && G && Sn == G ? (sg < 0 ? 0 : sg == G - 1 ? 1 : hist.abits[ch][b] && sg == hist.abits[ch][b] - 1 ? 2 : 3) : -1;
-        const int sgs = B::ss_rule() && bound[ch] && fs && G && sg >= 0 ? (G - 1 == sg ? 1 : G - 1 == alt ? 2 : G - 1 > sg ? 3 : 4) : -1;
+        const bool sgd = B::ss_rule() && fs && G && sg >= 0;
+        const int sgs = !sgd ? -1 : G - 1 == sg ? 1 : G - 1 == alt ? 2 : G - 1 > sg ? 3 : 4;
         const int ag = sa >= 0 ? sa : sgs >= 0 ? sgs : !fs || og2 < 0 ? 0 : og2 == sg ? 1 : og2 == alt ? 2 : 3;
         // (FFmpeg's encoder's ABITS, where made again: ff_abits())
-        // (since format 158 a channel the WAV doesn't bind, without a first guess, where the channel
-        // before it in the pass has ABITS in the subband this subframe and the last, and it had: its
-        // last moved as that moved, the first guess where it has been the value more often than the
-        // last by 4 and an 8th (abx_n): without their WAVs `open bitrate.dts` 1.2% smaller, FATE's
-        // 7-frame samples 1.0%; always, the rest 0.26% bigger)
-        int abp = -1;
-        if (!bound[ch] && !zk && !Sn && ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1] && hist.abits[ch - 1][b] && hist.abits[ch][b]) {
-          const int d = s.abits[ch - 1][b] - (hist.abits[ch - 1][b] - 1);
-          const U32* const n = B::abx_n[ch];
-          abp = (int)clip(hist.abits[ch][b] - 1 + d, lo, hi);
-          if (n[1] > n[0] + 4 + n[0] / 8) Sn = abp + 1;
-        }
-        // (since format 161 where there is still none, and the subband has had more than 6 ABITS,
-        // the first guess its ABITS' running mean (nw_am), rounded, where that isn't the last one:
-        // without their WAVs the 12 streams 21189 bytes smaller, 0.16%. Against it: half its distance,
-        // from the start, 14488 bigger, the 7-frame samples too; 0.75 of it after 4, 4544; all of
-        // it after 4, the same but the short streams 50 bigger; 0.9 of it after 6, 1137 bigger)
-        if (!bound[ch] && !Sn && hist.abits[ch][b] && B::nw_an[ch][b] > 6) {
-          const int sh = (int)nw_llround(B::nw_am[ch][b] - (double)(hist.abits[ch][b] - 1));
-          if (sh) Sn = (S32)clip(hist.abits[ch][b] - 1 + sh, lo, hi) + 1;
-        }
-        // (since format 165 an unbound channel's ABITS seen at its energy is the first guess, where its
-        // misses have weighed less than those of the guess as before (nw_gpen(): `dtswavsample16.wav`'s
-        // encoder's ABITS go another way, by the counts of hits its core 2.4% bigger); the second guess
-        // then the ABITS seen at the nearest energy, within 8, where it differs (89% of the first's
-        // misses; the side the subframe's misses have gone, where both lie as near: 72% of a miss's
-        // way), sm how near that lies and on which side (1-8 below, 9-16 above, by 1-8 steps: misses
-        // 27% at 1, 3% at 2, under 1% from 3), sx which way the subframe's misses have gone (1 neither,
-        // 2 up, 3 down))
-        int nws = 0, og1 = -1;
-        if (nsv) {
-          og1 = Sn ? Sn - 1 : hist.abits[ch][b] ? hist.abits[ch][b] - 1 : -1;
-          if (B::nwg_p[1] + 32 < B::nwg_p[0]) {
-            Sn = nws = nsv;
-            int kl = 0, kh = 0, al = -1, ah = -1;
-            for (int k = 1; k <= 8 && (!kl || !kh); k++) {
-              if (!kl && e - k >= 1 && sn[-k] && sn[-k] != *sn) kl = k, al = sn[-k] - 1;
-              if (!kh && e + k <= 128 && sn[k] && sn[k] != *sn) kh = k, ah = sn[k] - 1;
-            }
-            const int dn = B::nwd_n[0] > B::nwd_n[1] ? 1 : B::nwd_n[1] > B::nwd_n[0] ? -1 : 0;
-            const bool up = kh && (!kl || kh < kl || (kh == kl && dn > 0));
-            if (kl || kh) {
-              alt = up ? ah : al;
-              ms = up ? 9 + imin(kh - 1, 7) : 1 + imin(kl - 1, 7);
-            }
-            sx = dn > 0 ? 2 : dn < 0 ? 3 : 1;
-          }
-        }
-        // (since format 174 an unbound channel's first two candidates, as abits_code() takes them, by
-        // the counts of its ABITS where its last one, de and lbd were the same (B::nwa_n): their
-        // outside predictions, P(not the first) and P(not the second, not the first), each count
-        // from a tenth, halved at 512. The family has lbd as a context of its mixers alone (abn's
-        // index w), and its counters see neither it with the last ABITS nor de with it: in
-        // `dtswavsample16.wav`'s 6.56 million ABITS the subband below's unchanged leaves this one
-        // so 88.6% of the time, its moving down by one 47.6%, it moving too 29.0%; by such counts
-        // 0.68 bits an ABITS, abn's 0.81; since format 175 every decision past those two by the
-        // same counts too, nq: model_side.inc's abits_val_n(); since format 177 those counts mixed
-        // with the ABITS counted at the first scale factor less the subband's offset and the
-        // subframe's level, model_smp.inc's am_mix(): without their WAVs, on 12 streams 0.48%
-        // smaller, `dtswavsample16.wav` 0.82%, its ABITS 484 KB to 242; since format 178 the level
-        // by its priors too, the last subframe's and the channel before's, and the maps by how sure
-        // it is: 0.018% smaller again)
-        const int nwl = clip(hist.abits[ch][b], 0, 27);
-        double nq[27];
-        const double* nqp = nullptr;
-        typename B::AmUse amu;
-        bool amd = false;
-        if (!bound[ch] && !zk) {
-          const S32 A0 = hist.abits[ch][b], Al = alt >= lo && alt <= hi ? alt + 1 : 0, Bw = b ? s.abits[ch][b - 1] + 1 : 0;
-          const S32 c1 = Sn ? Sn : A0, c2 = Al ? Al : Sn ? A0 : Bw;
-          const U16* const n = B::nwa_n[nwl][de][lbd];
-          // (as a stream starts, tc_touch: the counts and their sum touched as written before they are read)
-          if (UNLIKELY(tc_touch)) { CM_TOUCH(n); CM_TOUCH(n + 26); CM_TOUCH(&B::nwa_t[nwl][de][lbd]); }
-          const double t = (double)B::nwa_t[nwl][de][lbd], al = B::NWA_A;
-          for (int k = 0; k < 27; k++) nq[k] = (double)n[k] + al;
-          nqp = nq;
-          amd = e > 0 && B::am_mix(ch, b, e, nq, t + 27.0 * al, amu);
-          if (c1 >= 1 && c1 <= 27) {
-            if (amd) {  // (the mixture's shares; the second none where the counts' would be none)
-              double z = 0.0;
-              for (int k = 0; k < 27; k++) z += nq[k];
-              const double p1 = nq[c1 - 1] / z;
-              pq1 = clip((int)(4096.0 * (1.0 - p1) + 0.5), 64, 4096 - 64), pq2 = -1;
-              if (c2 >= 1 && c2 <= 27 && c2 != c1) {
-                const double p2 = nq[c2 - 1] / (z - nq[c1 - 1]);
-                pq2 = clip((int)(4096.0 * (1.0 - p2) + 0.5), 64, 4096 - 64);
-              }
-            } else {
-              const double p1 = ((double)n[c1 - 1] + al) / (t + 27.0 * al);
-              pq1 = clip((int)(4096.0 * (1.0 - p1) + 0.5), 64, 4096 - 64);
-              if (c2 >= 1 && c2 <= 27 && c2 != c1) {
-                const double p2 = ((double)n[c2 - 1] + al) / (t - (double)n[c1 - 1] + 26.0 * al);
-                pq2 = clip((int)(4096.0 * (1.0 - p2) + 0.5), 64, 4096 - 64);
-              }
-            }
-          }
-        }
         // (since format 215 a decoded WAV's first guess less the last ABITS (-4..4 as 1-9) in bg's place,
         // which goes unused there: abd's d and k indexes split it each way, sd only said whether they
         // were the same. Where the search's lattices are ambiguous the encoder's ABITS moves from its
         // last one by steps, and which way the guess lies says which way it moves: `padded.dts` 0.7%
         // smaller, `dtswavsample16.wav` 1.4%)
-        const int bgx = bg ? bg : B::ss_rule() && bound[ch] && Sn && la ? 1 + dvar((int)Sn - la) : 0;
-        if (zk) v = 0;
-        else if (!twin_field(fid, ch, b, v, lo, hi) && !(B::ffe_ok && !pass && bound[ch] && B::ff_abits(ch, b, v, lo, hi)))
-          v = abits_code(ch, b, v, lo, hi, hist.abits[ch][b], b ? s.abits[ch][b - 1] + 1 : 0, e, de, ls,
-                         s.pmode[ch][b], lbd, nb, mx, Sn, near_e ? 14 : nn, lt == 2 ? 0 : sc, eq, ms,
-                         alt >= lo && alt <= hi ? alt + 1 : 0, bgx, ag, (fs && ut) || nws ? sx : 0, pq1, pq2, B::ss_rule() || B::ab_rule(), !bound[ch], nqp);
+        const int bgx = bg ? bg : B::ss_rule() && Sn && la ? 1 + dvar((int)Sn - la) : 0;
+        if (!twin_field(fid, ch, b, v, lo, hi) && !(B::ffe_ok && !pass && B::ff_abits(ch, b, v, lo, hi)))
+          v = abits_code(ch, b, v, lo, hi, hist.abits[ch][b], b ? s.abits[ch][b - 1] + 1 : 0, e, de, ls, s.pmode[ch][b],
+                         lbd, nb, mx, Sn, near_e ? 14 : nn, lt == 2 ? 0 : sc, eq, ms,
+                         alt >= lo && alt <= hi ? alt + 1 : 0, bgx, ag, fs && ut ? sx : 0, pq1, pq2,
+                         B::ss_rule() || B::ab_rule());
         v = checked(v, lo, hi);
-        if (nws) B::nwd_n[0] += v > nws - 1, B::nwd_n[1] += v < nws - 1;
-        if (!bound[ch] && !zk && e > 0 && v >= 0 && v <= 26) B::am_learn(ch, b, e, (int)v, amd, amu);
-        if (!bound[ch] && !zk && v >= 0 && v <= 26) {
-          U16* const n = B::nwa_n[nwl][de][lbd];
-          U32& t = B::nwa_t[nwl][de][lbd];
-          n[v]++, t++;
-          if (t >= B::NWA_L) {
-            t = 0;
-            for (int k = 0; k < 27; k++) n[k] = (U16)((n[k] + 1) >> 1), t += n[k];
-          }
-        }
-        if (nsv) {
-          int* const p = B::nwg_p;
-          p[0] += B::nw_gpen(og1 < 0 ? 0 : og1, (int)v) - (p[0] >> 8), p[1] += B::nw_gpen((int)nsv - 1, (int)v) - (p[1] >> 8);
-        }
-        if (!bound[ch]) {
-          B::nw_am[ch][b] = B::nw_an[ch][b] ? B::nw_am[ch][b] + ((double)v - B::nw_am[ch][b]) / 8 : (double)v;
-          B::nw_an[ch][b] += B::nw_an[ch][b] < 255;
-        }
-        if (abp >= 0) {
-          U32* const n = B::abx_n[ch];
-          n[0] += v == hist.abits[ch][b] - 1, n[1] += v == abp;
-          if (n[0] + n[1] >= 1u << 10) n[0] >>= 1, n[1] >>= 1;
-        }
-        if (!pass && bound[ch]) B::ab_budget_add(r, ch, b, (int)v);
+        if (!pass) B::ab_budget_add(r, ch, b, (int)v);
         if (sn) *sn = (U8)(v + 1);
         if (fe != B::FE_NONE) {
           B::level_add(pass, st, fe, (int)v);
@@ -747,7 +620,11 @@ struct Model : ModelX96<f_DEC, LV> {
         account(CAT_SIDE);
         int gt = -1, gc = 0;
         if (twin_field(fid, ch, b, v, lo, hi)) break;
-        if (bound[ch] && B::ss_rule() && !B::pm_lossless()) gt = tm_search(r, s, ch, b, &gc);  // (since format 197)
+        if (!bound[ch]) {
+          v = B::tmode_nw(r, s, ch, b, (int)v, (int)(hi < s.nssc ? hi : s.nssc - 1));
+          break;
+        }
+        if (B::ss_rule() && !B::pm_lossless()) gt = tm_search(r, s, ch, b, &gc);  // (since format 197)
         if (gt >= 0) {
           auto rel = [&](int c, int k) {  // (0 none coded, 1 none there, 2 the search's, 3 another)
             return c < r.ch0() || k < 0 || k >= r.nvqsub[c] || !s.abits[c][k] ? 0 : !s.tmode[c][k] ? 1 : s.tmode[c][k] == gt ? 2 : 3;
@@ -824,9 +701,9 @@ struct Model : ModelX96<f_DEC, LV> {
           if (p6 >= 0 && p6 != gt) B::r16_wcount(b, v == gt, v == p6);
           B::er_update(s, ch, b, (int)v);
         }
-        else if (bound[ch]) {  // (a lossless WAV's: against the rule, its class the context ac; and how the
-                               // energy rises against the subband's transient threshold, tr: `s.2.dts`'s
-                               // TMODEs 1.4 KB to 1.0, to 0.3 at the subband's threshold)
+        else {  // (a lossless WAV's: against the rule, its class the context ac; and how the energy rises against
+                // the subband's transient threshold, tr: `s.2.dts`'s TMODEs 1.4 KB to 1.0, to 0.3 at the
+                // subband's threshold)
           int tg;
           int tc = B::tmode_rule(s, ch, b, &tg);
           if (tc >= 3) {  // (and whether the encoders take one there, ab_transient()'s: 3 not, 6 or 8 they
@@ -838,45 +715,6 @@ struct Model : ModelX96<f_DEC, LV> {
           }
           v = side_code(SF_TMODE, ch, b, v, lo, hi, 0, 1 + (tc >= 3 ? tg : 0), hist.tmode[ch][b], tc,
                         1 + imin(s.abits[ch][b], 26), ec[ch][b], s.pmode[ch][b] ? 0 : B::pm_rise(s, ch, b));
-        } else {  // (a channel the WAV doesn't bind: since format 180 against the TMODEs of the subband
-                  // below in the channel and of the channel before in the subband, each 1 + it, 0 none
-                  // coded, as tr, the one below's + 5 the other's, which had nothing there: without their
-                  // WAVs six streams 2279 bytes smaller, Fire 2147; the channel before's in P's place, P - 1
-                  // the prediction where the subband has no last TMODE, `dtswavsample14.wav` 2441 bigger)
-          const int c = ch - 1;
-          const int tp = c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] ? 1 + s.tmode[c][b] : 0;
-          const int tb = b && s.abits[ch][b - 1] ? 1 + s.tmode[ch][b - 1] : 0;
-          // (since format 219 whether the transient rule (model_smp.inc's er_guess()) would take one
-          // at the subframe's first subsubframe, which is TMODE 0, or go on to the next, as the context
-          // st: that subsubframe's energy is at most 8 times the square of its first scale factor's
-          // value (coded with the ABITS), against T, 1 + b/19, times that of the subband's last 8
-          // decoded values before the subframe (the last subframe's in which it didn't predict,
-          // nw_elast): 3-9 by that ratio's square, under 1/32, 1/8, 1/2, 1, 2, 16, and over; 10 where
-          // the subband has no first scale factor, 11 where it predicts, 12 above subband 19. Without
-          // their WAVs `padded.dts` 15081 bytes smaller, `dtswavsample14.wav` 7980, Fire 3716)
-          int sv = 10;
-          if (s.pmode[ch][b]) sv = 11;
-          else if (b >= 20) sv = 12;
-          else if (B::nw_e0[ch][b]) {
-            const S128 tv = r.shuff[ch] == 6 ? SF7[B::nw_e0[ch][b] - 1] : SF6[(B::nw_e0[ch][b] - 1) & 63];
-            const S128 nu = 8 * 19 * tv * tv, de = (B::nw_elast[ch][b] + 1) * (19 + b), n2 = nu * nu, d2 = de * de;
-            sv = n2 * 32 < d2 ? 3 : n2 * 8 < d2 ? 4 : n2 * 2 < d2 ? 5 : n2 < d2 ? 6 : n2 < 2 * d2 ? 7 : n2 < 16 * d2 ? 8 : 9;
-          }
-          B::sst = sv;
-          // (since format 239 how its first scale factor came out against sfl's fit's value, v - mu
-          // (model_smp.inc's sfw_eb), as sdn's sa: 1 none, 2-9 under -2, -1, -1/2, 0, 1/2, 1, 2,
-          // and more; a transient's first under the fit, the part before it quiet: in Fire's first
-          // 20 subbands a transient 78% of the time under -2, 20% over 2. Without their WAVs
-          // `padded.dts` 392 bytes smaller, `dtswavsample14.wav` 342)
-          const S64 sfid = B::tframe * 16 + (&s - r.sub) + 1;
-          if (B::sfw_ei[ch][b] == sfid) {
-            const double e = B::sfw_eb[ch][b];
-            B::ssa = e < -2.0 ? 2 : e < -1.0 ? 3 : e < -0.5 ? 4 : e < 0.0 ? 5 : e < 0.5 ? 6 : e < 1.0 ? 7 : e < 2.0 ? 8 : 9;
-          } else {
-            B::ssa = 1;
-          }
-          v = side_code(SF_TMODE, ch, b, v, lo, hi, 0, hist.tmode[ch][b], 0, 8, 1 + imin(s.abits[ch][b], 26), 9, tb + 5 * tp, true);
-          B::ssa = 0;
         }
         break;
       }
@@ -888,8 +726,13 @@ struct Model : ModelX96<f_DEC, LV> {
           v = B::nw_e0[ch][b] - 1;
           break;
         }
-        const int pex = bound[ch] && B::jx_low(b) && B::ss_rule() && s.abits[ch][b] ? B::jx_core_scale(r, s, ch, b) : -1;
-        if (!twin_field(fid, ch, b, v, lo, hi)) v = code_scale(r, s, ch, b, cur_j, v, pex);
+        if (twin_field(fid, ch, b, v, lo, hi)) break;
+        if (!bound[ch]) {
+          v = B::scale_nw(r, s, ch, b, cur_j, v, false);
+          break;
+        }
+        const int pex = B::jx_low(b) && B::ss_rule() && s.abits[ch][b] ? B::jx_core_scale(r, s, ch, b) : -1;
+        v = code_scale(r, s, ch, b, cur_j, v, pex);
         break;
       }
       case F_JOIN_SHUFF:
@@ -906,7 +749,7 @@ struct Model : ModelX96<f_DEC, LV> {
         account(CAT_SIDE);
         if (twin_field(fid, ch, b, v, lo, hi)) {
         } else if (bound[ch]) v = B::code_hfvq(r, s, ch, b, v);
-        else v = B::code_hfvq_nw(r, s, ch, b, v, hist.hfvq[ch][b], b + 1 < NSUB ? hist.hfvq[ch][b + 1] : 0);  // (since format 173 by its mixture; sdn's before)
+        else v = B::code_hfvq_nw(r, s, ch, b, v, hist.hfvq[ch][b], b + 1 < NSUB ? hist.hfvq[ch][b + 1] : 0);
         break;
       case F_LFE: {  // (against the audio's, or signed: coded 128 up, against the sample before)
         if (!cur_j) B::ffl_use = B::ffl_on();
@@ -930,30 +773,15 @@ struct Model : ModelX96<f_DEC, LV> {
           hist.lfe = (S32)v + 129;
           break;
         }
-        // (else since format 159 its scale factor first, the values against the fit of the decoded
-        // ones before them (lfn_pred()), the sample before the second guess: without their WAVs
-        // the 12 streams 15825 bytes smaller (0.12%; their LFE values took 40115); the decoded
-        // value before as the first guess, 205 bytes, twice it less the one before that, 3588; an
-        // 8-tap NLMS fit at its best step (0.4), 12263; 16 taps, 385 more; forgetting by 0.98 or
-        // 0.995, the same; the fit's errors' spread as ab, 41 bytes)
+        // (else its scale factor first, the values by the fits of the decoded ones before them: lfe_nw())
         if (!cur_j) {
           account(CAT_HDR);
           B::lfn_scl = (int)checked(hdr_field(F_LFEscaleIndex, 255, ENC ? s.lfescale : 0), 0, 127);
         }
         account(CAT_SIDE);
-        // (a scale factor past the table's end, 0 there, only a damaged stream's)
-        const double st = (double)SF7[B::lfn_scl & 127], mu = st > 0.0 ? B::lfn_pred() / st : 0.0;
-        const S64 pv = clip(nw_llround(mu), lo, hi);
-        M_sdn_v D;  // (since format 181 under a logistic about the fit's value: lfe_val_n(); side_code()'s before)
-        D.fld = SF_LFE, D.cc = chan_class(0), D.bd = 0, D.lv = vvar((S32)(pv + 129), kVal);
-        D.pq = vvar(cur_j ? (S32)(s.lfe[cur_j - 1] + 129) : hist.lfe, kVal), D.st = B::sst;
-        D.ac = 8, D.ab = 0, D.ec = 9, D.tr = 0, D.sa = D.sb = D.sp = D.sk = 0;
-        const S64 u = B::lfe_val_n(B::f_sdn, D, v - lo, (int)(pv - lo), (int)(hi - lo + 1), mu - (double)lo);
-        B::sst = u == pv - lo ? 1 : 2;
-        v = u + lo;
-        hist.lfe = (S32)(v + 129);
-        B::lfn_learn((double)v * st);
-        B::nw_lfe((double)v * st);  // (since format 220 for the subbands' fits too)
+        v = B::lfe_nw(v, lo, hi, cur_j ? (int)(s.lfe[cur_j - 1] - lo) + 1 : hist.lfe ? (int)(hist.lfe - 128 - lo) : 0,
+                      cur_j > 1 ? (int)(s.lfe[cur_j - 2] - lo) + 1 : 0);
+        hist.lfe = (S32)v + 129;
         break;
       }
       default:

@@ -16,6 +16,7 @@ typedef float LpV __attribute__((vector_size(32)));
 typedef S32 LpI __attribute__((vector_size(32)));
 // (8 floats in memory, wherever they lie: a memcpy() of each may be a call, by its size's check)
 typedef float LpVu __attribute__((vector_size(32), aligned(4), may_alias));
+typedef S32 LpIu __attribute__((vector_size(32), aligned(4), may_alias));
 constexpr int LP_W = 8;
 #ifdef __clang__
 #define LP_MIX(a, b, ...) __builtin_shufflevector(a, b, __VA_ARGS__)
@@ -215,14 +216,14 @@ struct Loops {
   // of its evidence or more; the evidence GE a group of what was, and a lag gone at under DROP of what
   // there was to explain, looked at every DHOP groups
   static constexpr int PN = 12, DHOP = 16;
-  static constexpr float NB = 0.5f, GE = 0.98f, DROP = 0.0004f;
+  static constexpr float NB = 0.5f, GE = 0.98f, DROP = 0.0003f;
   // a subband's two fits, the fast and the slow: their ridges, what of the group's sums of the 6
   // subbands under it they take, and what they keep of theirs a group
-  static constexpr float RIDGE = 75.0f, RIDGE2 = 75.0f, LOC = 1.25f, LOC2 = 0.3f, GAMB = 0.55f, GAM2 = 0.96f;
+  static constexpr float RIDGE = 75.0f, RIDGE2 = 75.0f, LOC = 1.25f, LOC2 = 0.3f, GAMB = 0.68f, GAM2 = 0.96f;
   // their shares' sums' memory a group, and prior; the memory of the prediction's shrinkage's; the
   // step of the scale's factors
   static constexpr float SHM = 0.99203f, GPR = 16.0f, SHL8 = 0.99203f, ETB = 0.001f;
-  static constexpr float DEN = 0.75f;  // (what of its lags' prediction is kept out of the past's audio)
+  static constexpr float DEN = 0.58f;  // (what of its lags' prediction is kept out of the past's audio)
   // the searches: a channel's lags as those others have too every SHOP and FHOP groups (the near one,
   // the far one; by the channels, begin(); SLOW times that while the lags save under GBO of the
   // errors' energy, in sums that keep GD a group); NCAND and FCAND candidates, their correlations over
@@ -235,7 +236,7 @@ struct Loops {
   // every XLH groups a channel's XL most evident lags tried into the other channels' audio: past XLV, at XLB
   // times their correlation
   static constexpr int XL = 2, XLH = 16;
-  static constexpr float XLV = 0.05f, XLB = 0.7f;
+  static constexpr float XLV = 0.05f, XLB = 0.8f;
   // the short lags between channels: the cross spectra's memory a pair of blocks, the least peak, the lags
   // taken a time, and what they enter by
   static constexpr int XK = 3;
@@ -648,7 +649,7 @@ struct Loops {
     const S64 f = now * GF;
     const int me = (int)(&Z - c);
     const float ex = en(Z.rf, ES, f, w);
-    float r[NMEM + 16];
+    float r[NMEM + 64];
     for (int k = 0; k < n; k++) r[k] = z[k] / sqrtf((ex + 1e-3f) * (en(Z.ef, EN, f - l[k], w) + 0.02f * ex + 1e-3f));
     for (; kk > 0; kk--) {
       int m = 0;
@@ -666,12 +667,13 @@ struct Loops {
     }
   }
   // the lags found last, and the sums and differences of the channel's 4 most evident, where they fit
-  // its last samples
+  // its last samples (since format 262 the lags 1 more or less than those and than the 4 too: a loop
+  // of n + 1/2 samples has 2 n + 1 of n and n + 1)
   void recall(Ch& Z) {
     const S64 f = now * GF;
     const int me = (int)(&Z - c);
     if (f < LMIN + 2048 || !(Z.ef[(f / 128 - 1) & (EN - 1)] > 10.0f)) return;
-    S32 l[NMEM + 16];
+    S32 l[NMEM + 64];
     int n = 0;
     for (int k = 0; k < nm; k++) l[n++] = ml[k];
     int o[4], m = 0;
@@ -685,12 +687,16 @@ struct Loops {
       if (j < 0) break;
       o[m] = j;
     }
-    for (int i = 0; i < m; i++)
-      for (int j = i; j < m; j++) {
-        l[n++] = Z.L[o[i]] + Z.L[o[j]];
-        if (i != j) l[n++] = abs(Z.L[o[i]] - Z.L[o[j]]);
-      }
-    float z[NMEM + 16];
+    for (int i = 0; i < m; i++) {
+      const S32 a = Z.L[o[i]];
+      l[n++] = a - 1, l[n++] = a + 1;
+      for (int j = i; j < m; j++)
+        for (int k = -1; k <= 1; k++) {
+          l[n++] = a + Z.L[o[j]] + k;
+          if (i != j) l[n++] = abs(a - Z.L[o[j]]) + k;
+        }
+    }
+    float z[NMEM + 64];
     const float e1 = en(Z.rf, ES, f, 1);
     int w = 0;
     for (int k = 0; k < n; k++) {

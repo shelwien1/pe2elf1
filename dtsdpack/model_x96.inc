@@ -46,13 +46,12 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   // (since format 250, a channel the WAV doesn't bind: its scale factors by x96_sfit()'s fits, one for each kind of
   // subband, by its bits, its VQ or neither) the scale factor two subframes before (1 + it, 0 none); each fit's sums
   // (their lower triangle), weights, its residuals' mean magnitude, in all and by the class of the subband below's
-  // distance from its value, their counts, and how often the last and its value rounded were right
+  // distance from its value, and their counts
   static constexpr int SF9_V = 10, SF9_N = 2 * SF9_V + 3;
   static constexpr double SF9_LAM = 0.999, SF9_RID = 0.03, SF9_SC = 0.85;
-  static constexpr U32 SF9_TA = 8;
   S32 hsc2[NCH][NB];
   double sf9_r[3][SF9_N * SF9_N], sf9_c[3][SF9_N], sf9_w[3][SF9_N], sf9_m[3], sf9_mc[3][5];
-  U32 sf9_n[3], sf9_nc[3][5], sf9_t[3][2];
+  U32 sf9_n[3], sf9_nc[3][5];
   // (since format 251, a channel the WAV doesn't bind) its HF VQ indexes by a mixture as the core's (x96_hfvq_nw()):
   // how often each entry has been the index in the stream, in the subband, in the channel's subband and in the stream
   // where the subband's scale factor is 0 and where it isn't (count trees as the core's hv_t0's, made as first used:
@@ -1049,7 +1048,7 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
     D.cc = chan_class(ch);
     D.nb = 9;
     D.gq = D.bq = 0;
-    v = bd9[ch] ? this->scale(D, v, p, A, 64) : x96_sfit(r, s, ch, b, k, ba, D, v, A);
+    v = bd9[ch] ? this->scale(D, v, p, A, 64) : x96_sfit(r, s, ch, b, k, ba, v, A);
     if (p >= 0) {
       hm9[ch] = v == p ? 1 : 2;
       n_sfhit9 += v == p;
@@ -1206,17 +1205,15 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
   }
 
   // (since format 250) channel ch's subband b's scale factor v (its kind k, its ABITS ba) where the WAV doesn't bind
-  // the channel: by the logistic about its kind's fit's value mu (scale_val_n(), scn's, as the core's first ones
-  // are), of scale SF9_SC / 2 ln 2 times the fit's residuals' mean magnitude where the subband below lay as far from
-  // the fit's value (rounded 0, 1, 2, more, or no subband below), the fit's value rounded the first guess where it has
-  // been right more often than the last, by SF9_TA and a fourth; the channel before's move at the subband the context
-  // pn, as the core's, and the subband below's distance from mu, rounded, nb. The fit's regressors: the last, the
+  // the channel: about its kind's fit's value mu (sd_code()), of scale SF9_SC / 2 ln 2 times the fit's residuals' mean
+  // magnitude where the subband below lay as far from the fit's value (rounded 0, 1, 2, more, or no subband below). The
+  // fit's regressors: the last, the
   // subband below's now and last, the channel before's now, the one above's last, the last but one, the channel
   // before's below and above now and its last, the subband two below's now (each with whether it is there), the
   // subband's place, the ABITS (where it has bits) and 1; its sums forgotten by SF9_LAM a scale factor, ridged by
   // SF9_RID, solved at each of its first 256 and every 16th after. Without their WAVs `96-24.dtsc` 4124 bytes smaller,
   // its piece 1673, FATE's X96 samples 159 each (README)
-  S64 x96_sfit(const CoreRec& r, const X96Sub& s, int ch, int b, int k, int ba, M_scl_v& D, S64 v, S32 A) {
+  S64 x96_sfit(const CoreRec& r, const X96Sub& s, int ch, int b, int k, int ba, S64 v, S32 A) {
     const int b0 = r.x96start;
     const bool cb = ch > 0 && b < r.x96nsubs[ch - 1];
     double x[SF9_N];
@@ -1242,16 +1239,8 @@ struct ModelX96 : ModelSmp<f_DEC, LV> {
     const int cl = hb ? (adb < 0.5 ? 0 : adb < 1.5 ? 1 : adb < 2.5 ? 2 : 3) : 4;
     double sg = SF9_SC * (sf9_nc[k][cl] >= 16 ? sf9_mc[k][cl] : sf9_n[k] ? sf9_m[k] : 1.0) * 0.72134752044448170;  // (1 / 2 ln 2)
     sg = sg < 0.1 ? 0.1 : sg;
-    const int pfit = (int)floor(mu + 0.5);
-    const int pf = sf9_t[k][1] > sf9_t[k][0] + SF9_TA + (sf9_t[k][0] >> 2) ? pfit : -1;
-    if (cb && hsc[ch - 1][b]) {
-      const int d = s.scale[ch - 1][b] - (hsc[ch - 1][b] - 1);
-      D.pn = d <= -2 ? 0 : d == -1 ? 2 : d == 0 ? 4 : d == 1 ? 5 : 6;
-    }
-    D.nb = hb ? (int)clip((S64)floor(db + 0.5), -4, 4) + 4 : 9;
-    v = this->scale(D, v, pf, A, 64, 0, 0, nullptr, nullptr, 0, true, mu, 1.0 / sg);
-    sf9_t[k][0] += A && v == A - 1, sf9_t[k][1] += v == pfit;
-    if (sf9_t[k][0] + sf9_t[k][1] >= 1u << 16) sf9_t[k][0] >>= 1, sf9_t[k][1] >>= 1;
+    v = this->sd_code(this->sdf[2], v, 64, mu, 1.0 / sg, A - 1, hsc2[ch][b] - 1, cb ? s.scale[ch - 1][b] : -1,
+                      cb ? hsc[ch - 1][b] - 1 : -1, ch, 4.0f, 8.0f);
     const double e = (double)v - mu, ae = e < 0.0 ? -e : e;
     sf9_m[k] = sf9_n[k] ? sf9_m[k] + (ae - sf9_m[k]) * (1.0 / 64.0) : ae;
     sf9_mc[k][cl] = sf9_nc[k][cl] ? sf9_mc[k][cl] + (ae - sf9_mc[k][cl]) * (1.0 / 64.0) : ae;

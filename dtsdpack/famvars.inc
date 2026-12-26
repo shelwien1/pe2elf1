@@ -3,7 +3,7 @@
 // Apart from model.inc for IDX/famtune.cpp, which replays a family's decisions without the model.
 
 // the families, X(name) each, in the order the model has them
-#define DTSD_FAMS(X) X(hdr) X(sid) X(sdd) X(sdn) X(jsc) X(abt) X(abd) X(abn) X(scl) X(scd) X(scn) X(hit) X(hid) X(smp) X(smd) X(vqr) X(vqp) X(vpd) X(raw)
+#define DTSD_FAMS(X) X(hdr) X(sid) X(sdd) X(jsc) X(abt) X(abd) X(scl) X(scd) X(hit) X(hid) X(smp) X(smd) X(vqr) X(vqp) X(vpd) X(raw)
 
 // The fields the hdr family codes, each of their own values (fld): the core frame's header and
 // coding header, a subframe's header fields, then the container's (below), then the XCH
@@ -29,16 +29,15 @@ enum { SF_PMODE, SF_PVQ, SF_TMODE, SF_JSHUFF, SF_JSCALE, SF_HFVQ, SF_LFE, SF_TMS
 //   sdd  the same, where the WAV is decoded (sid's before format 132; the model's dw_rule(): the
 //        scale factor search or the bit allocation search shows it decoded, as for abd, or at -9
 //        under 90% of the stream's indexes have been the audio's)
-//   sdn  the same, a channel's the WAV doesn't bind (sid's or sdd's before format 167)
 //   jsc  hdr's nodes (a joint scale factor)
 //   abt  ABITS: code() of its difference from the last (0-12), 13 the last one, 14 the band below's,
 //        15 the sign
 //   abd  the same (a decoded WAV's ABITS, abt's before format 118)
-//   abn  the same (a channel's the WAV doesn't bind, abt's before format 166)
+//        (a channel's the WAV doesn't bind had families of their own beside sid, abt and scl, sdn, abn
+//        and scn, from format 166 or 167 to 261: sdcls.inc since)
 //   scl  a scale factor: code() of its difference from the prediction (0-12), 13 the prediction,
 //        14 the last one (no prediction), 15 the sign
 //   scd  the same (a decoded WAV's scale factors, scl's before format 118)
-//   scn  the same (a channel's the WAV doesn't bind, scl's before format 166)
 //   hit  13 an LFE sample's index is the audio's (a subband sample's goes to the coder as it is:
 //        model_smp.inc's code_index()), 14 an index that isn't is the one on the other side of the
 //        rounding boundary, 15 one that isn't either lies within HIT_NEAR of the audio's, 16 on the
@@ -76,14 +75,11 @@ enum { VK_PVQ, VK_HFG, VK_HFV, VK_PVE, VK_N };
 constexpr int M_hdr_ND = HN_N, M_hdr_MND = TC_MNODE, M_hdr_NG = NHF;
 constexpr int M_sid_ND = SN_N, M_sid_MND = TC_MNODE, M_sid_NG = SF_N;
 constexpr int M_sdd_ND = SN_N, M_sdd_MND = TC_MNODE, M_sdd_NG = SF_N;
-constexpr int M_sdn_ND = SN_N, M_sdn_MND = TC_MNODE, M_sdn_NG = SF_N;
 constexpr int M_jsc_ND = HN_N, M_jsc_MND = TC_MNODE, M_jsc_NG = SF_N;
 constexpr int M_abt_ND = AN_N, M_abt_MND = TC_MNODE, M_abt_NG = 32;
 constexpr int M_abd_ND = AN_N, M_abd_MND = TC_MNODE, M_abd_NG = 32;
-constexpr int M_abn_ND = AN_N, M_abn_MND = TC_MNODE, M_abn_NG = 32;
 constexpr int M_scl_ND = CN_N, M_scl_MND = TC_MNODE, M_scl_NG = 4;
 constexpr int M_scd_ND = CN_N, M_scd_MND = TC_MNODE, M_scd_NG = 4;
-constexpr int M_scn_ND = CN_N, M_scn_MND = TC_MNODE, M_scn_NG = 4;
 constexpr int HIT_NEAR = 4;  // (an index neither the audio's nor alt, within this of the audio's: its distance from it)
 enum { HT_HIT = TC_NODE, HT_ALT, HT_NEAR, HT_SIDE, HT_DIST, HT_N = HT_DIST + 2 * HIT_NEAR };
 constexpr int M_hit_ND = HT_N, M_hit_MND = 1, M_hit_NG = 1;
@@ -109,17 +105,12 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      (the subband below's; LFE: the sample before), st whether that one kept its last value
 //      (SF_TMSR since format 218: 3 + how near the transient rule's energy ratios came to its T,
 //      0-5, model_smp.inc's er_guess(), + 6 where the rule has a transient, + 12 where the transient
-//      search has one; an unbound channel's TMODE since format 219: 3-9 by how the most energy its
-//      first scale factor allows the subframe's first subsubframe compares with the rule's T times
-//      that of the subband's last 8 decoded values, 10 no first scale factor, 11 predicted, 12 above
-//      subband 19, model.inc), ac the audio's subband's lag-1 autocorrelation over the subframe
-//      (0-7, as -1..1; 8 none; since format 161 a channel's the WAV doesn't bind, PMODE's, of its
-//      subband's last 64 decoded values; a lossless WAV's TMODE: the transient's class,
-//      model_smp.inc's tmode_rule() as whether the encoders take one makes it, model.inc), ab the
-//      subband's ABITS where coded before (1 + it; 0 none; PMODE: the gain of the subband's LPC, in
-//      quarters of halvings, to 27; an unbound channel's, of those 64 values'), ec how its energy
-//      changes over the subframe's subsubframes (0-8, 9 none; PMODE: model_smp.inc's pmode_gain();
-//      an unbound channel's, that gain less 2, 0-8), tr (PMODE, TMODE) how its energy rises against
+//      search has one), ac the audio's subband's lag-1 autocorrelation over the subframe (0-7, as
+//      -1..1; 8 none; a lossless WAV's TMODE: the transient's class, model_smp.inc's tmode_rule() as
+//      whether the encoders take one makes it, model.inc), ab the subband's ABITS where coded before
+//      (1 + it; 0 none; PMODE: the gain of the subband's LPC, in quarters of halvings, to 27), ec how
+//      its energy changes over the subframe's subsubframes (0-8, 9 none; PMODE: model_smp.inc's
+//      pmode_gain()), tr (PMODE, TMODE) how its energy rises against
 //      where the encoders seen take a transient, and make no prediction (model_smp.inc's pm_rise():
 //      0-5; a decoded WAV's TMODE where the transient search's is taken, SF_TMSR: 6 + 4 the subband
 //      below's TMODE + the channel before's, each 0 not coded, 1 none, 2 the search's, 3 another,
@@ -133,9 +124,7 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      the transient rule has a transient in the values the decode's may have been, their
 //      quantization's errors uniform (model_smp.inc's noise_rule(): 1-10, under 0.001, 0.01, 0.05,
 //      0.15, 0.35, 0.65, 0.85, 0.95, 0.99, more), sk where the likeliest TMODE lies (1 the rule's,
-//      2 none, 3 another); since format 239 an unbound channel's TMODE's sa (sdn's) how its first
-//      scale factor came out against sfl's fit's value, v - mu (1 none, 2-9: under -2, -1, -1/2, 0,
-//      1/2, 1, 2, more); 0 each for the other fields
+//      2 none, 3 another); 0 each for the other fields
 // abt: bd, cc, la the last ABITS (1 + it, 0 none), lb the subband below's in the subframe (1 + it,
 //      0 none), es the audio's energy in the subband as a scale factor index (the RMS rule's; 1 +
 //      it, 0 none), de its change from the last (0-8, 9 none), ls the last scale factor less the
@@ -144,11 +133,7 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      larger, in halves of scale factor steps (-4..4 as 0-8, 9 none), mx the loudest subband's in
 //      the channel less it, in 4 steps (0-15, 16 none), sn the first guess (1 + it, 0 none): the
 //      bit allocation search's (sc), else the staircase's (sm), else the ABITS the subband had the
-//      last time it had this energy, in any channel (the one seen); since format 161 a channel's
-//      the WAV doesn't bind, where there is none, its last moved toward the subband's ABITS' running
-//      mean (model.inc); since format 165 such a channel's es its first scale factor (1 + it), coded
-//      before its ABITS, and sn the ABITS seen at it where those have missed less than the guess as
-//      before, sm and sx then as model.inc says, sd whether sn is the last one
+//      last time it had this energy, in any channel (the one seen), sd whether sn is the last one
 //      (0 none, 1 it is, 2 not), nn the ABITS seen at the energies either side less the one seen
 //      (below's, -1..1 as 0-2 or 3 none, times 4, plus above's; 15 none; 14: that is the nearest
 //      energy's, none having been seen at this one), sc where sn is the bit allocation search's
@@ -176,11 +161,8 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      sn; else by the share of them that makes another ABITS, 2 under a tenth, 3 under half, 4
 //      under nine tenths, 5 more; 0 none or they don't bound the level)
 // scl: kd (0 a subband's first scale factor, 1 its second, after its transient, 2 a high-frequency
-//      VQ subband's, 3 the LFE's), ab its ABITS (1 + it, 0 none; since format 165 a channel's the WAV
-//      doesn't bind, its first, coded before them, the last ones), pm whether it predicts, pk whether the audio
-//      predicts the scale factor (since format 161 a channel's the WAV doesn't bind, too where its
-//      last moves toward the subband's running mean: model_smp.inc's code_scale()), pn how near
-//      its RMS lies to the midpoint between two (0-7), lp
+//      VQ subband's, 3 the LFE's), ab its ABITS (1 + it, 0 none), pm whether it predicts, pk whether
+//      the audio predicts the scale factor, pn how near its RMS lies to the midpoint between two (0-7), lp
 //      the last scale factor less the last prediction (0-8, 9 none), hm whether the channel's
 //      scale factor before was the prediction (0 none, 1 it was, 2 not), bd the subband, dp
 //      where the run of the prediction's value in the table ends (anal.inc's sf_run(): 0 none, 1, 2
@@ -189,9 +171,7 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 //      above the RMS rule's a third and a quarter of the time, its centre's 5%), nb the audio's
 //      energy in the subband below less this one's, in halves of scale factor steps (-4..4 as
 //      0-8, 9 none; the more the band below's, the likelier that; a lossless WAV's top subbands',
-//      31 and 30, VQ: subband 0's or 1's power over their own, in doublings less 24, halved, 0-8;
-//      since format 161 a channel's the WAV doesn't bind, how far the subband's scale factors'
-//      running mean lies from the last one, rounded, -4..4 as 0-8),
+//      31 and 30, VQ: subband 0's or 1's power over their own, in doublings less 24, halved, 0-8),
 //      pl a lossless WAV's RMS's nearness to the boundary as the encoder's arithmetic errs, in
 //      doublings (model_smp.inc's scale_near_lev(): 0-14, 15 none; pn's, outside the VQ subbands);
 //      since format 198, where the scale factor search's rule is taken and the search is unsure,
@@ -238,13 +218,10 @@ constexpr int M_raw_ND = BYTE_VALUES, M_raw_MND = 1, M_raw_NG = 1;
 #define M_hdr_VARS(X) X(fld) X(lv) X(l2) X(pos) X(st) X(nch)
 #define M_sid_VARS(X) X(fld) X(cc) X(bd) X(lv) X(pq) X(st) X(ac) X(ab) X(ec) X(tr) X(sa) X(sb) X(sp) X(sk)
 #define M_sdd_VARS(X) M_sid_VARS(X)  // (sid's, where the WAV is decoded: the model's dw_rule())
-#define M_sdn_VARS(X) M_sid_VARS(X)  // (sid's, a channel the WAV doesn't bind)
 #define M_jsc_VARS(X) M_sid_VARS(X)  // (sid's, fld SF_JSCALE)
 #define M_abt_VARS(X) X(bd) X(cc) X(la) X(lb) X(es) X(de) X(ls) X(pm) X(st) X(nb) X(mx) X(sn) X(sd) X(nn) X(sc) X(eq) X(sm) X(bg) X(ag) X(sx)
-#define M_abn_VARS(X) M_abt_VARS(X)  // (abt's, a channel the WAV doesn't bind)
 #define M_abd_VARS(X) M_abt_VARS(X)  // (abt's, where the scale factor or the bit allocation search shows the WAV decoded)
 #define M_scl_VARS(X) X(kd) X(ab) X(pm) X(pk) X(pn) X(lp) X(hm) X(bd) X(dp) X(cc) X(nb) X(pl) X(gq) X(bq)
-#define M_scn_VARS(X) M_scl_VARS(X)  // (scl's, a channel the WAV doesn't bind)
 #define M_scd_VARS(X) M_scl_VARS(X)  // (scl's, where the scale factor search shows the WAV decoded)
 #define M_hit_VARS(X) X(pm) X(nr) X(nl) X(ab) X(ql) X(hm) X(lk) X(lj)
 #define M_hid_VARS(X) M_hit_VARS(X)  // (hit's, where the WAV is decoded)

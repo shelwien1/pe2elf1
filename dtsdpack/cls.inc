@@ -54,7 +54,8 @@ struct Cls {
   } last[NCH][NSUB];
   // what else picks a sample's rows: its subband, ABITS and side of the subband's transient (0 none, 1 before, 2
   // after); the path that codes it (1 the z path), that's slow spread's class, ql (1 to 21), and its centre's against
-  // that, nl (0 to 15); the budget's state, kind and pressure (bu, bk, bp: code_q_t()); the centre's index's, nw_cx()'s
+  // that, nl (0 to 15); the budget's state, kind and pressure (bu, bk, bp: nw_budget()); the centre's index's,
+  // nw_cx()'s
   struct At {
     int b, ab, tr, zp, ql, nl, bu, bk, bp, cx;
   };

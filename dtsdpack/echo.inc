@@ -11,7 +11,7 @@ struct Echo {
   static constexpr float MUA = 1.7678e-4f, TAUA = 16.0f, MUF = 0.75f;
   // their normalization, PN and KP times the powers (KPB by the bin); their part by the weights' own
   // energies, IPA, at most IPC times the profile's, every IPS blocks
-  static constexpr float PN = 3.0f, KP = 3.0f, KPB = 3.0f, IPA = 0.4f, IPC = 6.0f;
+  static constexpr float PN = 3.0f, KP = 2.3f, KPB = 3.0f, IPA = 0.3f, IPC = 6.0f;
   static constexpr int IPS = 4;
   // the errors' limits, for the steps and kept; the gains' sums' memories (the near ones', the far ones',
   // the bins'), what they begin with, the bins' weight of 1 and greatest gain
@@ -726,6 +726,8 @@ struct Echo {
     pump(q);
     return (hy[q] + g[cur - 1] * wo[q]) * is;
   }
+  // (the 8's, as the first of them has them)
+  INLINE LpV see(LpV is) const { return cur ? (lp_ld(hy) + lp_ld(wo) * g[cur - 1]) * is : lp_all(0.0f); }
   // its error without the filter, e0, and with what else is taken off it, e1; r the units' square root, is 1 / r
   INLINE void learn(int q, float e0, float e1, float r, float is) {
     if (!cur) return;

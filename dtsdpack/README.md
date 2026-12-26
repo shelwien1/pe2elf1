@@ -47,7 +47,7 @@ dtsdpack d [options] input.dtsd input.wav [heights.wav] output.dtsc
   the core the audio predicted.
 - `-q` turns off the statistics and the progress line.
 - `-p` shows the progress line even where stderr is not a terminal.
-- `-9` (with `c`) is the model's level, and `-8` the same model with eight families' parameters
+- `-9` (with `c`) is the model's level, and `-8` the same model with its families' parameters
   tuned on a DTS:X encoder's stream (the Cymatics one, below). Without either, `c` takes `-8`
   where the binding mixes two WAV channels, one with a gain before the mix (that encoder's
   downmix of the back surrounds), else `-9`; `d` takes the level from the file.
@@ -5609,6 +5609,95 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   first's: 1730 to 1870 bytes on the 12 pieces for some 440 million instructions, its far lags alone
   788 for 180, but 2091 of the 26.9 million of the whole of `dtswavsample16.wav`; the long filter's
   lags to 1024 slots, not 512: 184 bytes and 2080.
+  Since format 262 what a scale factor leaves for the samples after the one at hand goes by what the
+  model expects of them. An index of a channel the WAV doesn't bind is weighed by how likely the
+  samples after it in its part then put the part's energy where the scale factor says it was (the
+  budget, formats 162 to 164, its cells format 261's). What those may come to went by the scale
+  factor alone: so many samples, each of its mean square. But a centre and a scale for each are
+  mostly at hand before the 8 samples of a subsubframe begin, from the long fits, the short ones,
+  the channels beside and the lags: only the subband's own last few values are missing. So as the
+  first of the 8 is coded the other 7 are forecast (`nw_look()`), by the same predictors, the values
+  between taken as their own forecasts, and each with how it moves with the error of the one at
+  hand. Then the sum of their squares has a mean and a variance, both moving with that error, and
+  the chance that the part's energy ends in its cell is a chi-square's of that mean, variance and
+  skewness. The part's later 8-blocks go by the scale factor as before.
+  And the 8 samples are coded as one (`nw_code8()`), which pays for that and more. The values their
+  fits go by, all but the subband's own last few, are gathered once into rows of 8 lanes
+  (`nw_group()`), and each sum, forecast and share that doesn't hang on the sample before is made
+  for the 8 at a time; one after the other go only the subband's own lags, the cascade's, and the
+  index (`nw_run8()`). For it some of what was done at each sample is now done at each 8: the
+  choices' blend is solved as they begin (at every 4th sample before, and a second one beside it),
+  and the scales' factors and terms learn as they end, by the 8 gradients at once. The cascade has 4
+  normalized least mean squares fits where it had 5, and one least squares fit of the channels'
+  errors where it had two; a subband's first 128 values have none of it.
+  The side information of such a channel, too, is coded in one step of the range coder each
+  (`sdcls.inc`), where it went a binary decision at a time through the counters and mixers of three
+  families, abn, scn and sdn, now gone. A scale factor by 15 classes, the 13 values about the centre
+  of the logistic that the fits say and those past them on either side, each class's mass corrected
+  in its logarithm by the weights of the rows its contexts pick (the logistic's scale and the
+  centre's fraction, where the last value lies from the centre and the one before it, the centre
+  itself) and by weights of the value's own: by itself, by the channel, by how far it lies from the
+  channel before's and from where that one's move would take it. The ABITS by the levels' maps'
+  distribution (formats 174 to 241) to a power that is learned, times such rows: the subband below's
+  and the channel before's, how they moved, what the ABITS were when last the scale factor was here.
+  PMODE, TMODE and whether an HF VQ index is the last one again by the sum of such rows alone. The
+  weights learn from the price's gradient, each step over the curvature the weight has had. A
+  transient's second scale factor has a scale of its own, by how far off the subband below's and the
+  last ones were; and the LFE's values go by three least squares fits (of its last 32 values, of the
+  last 8 forgetting sooner, of 32 hardly forgetting), each weighed by the cube of its errors' mean
+  square's inverse.
+  Smaller things. Where a part's scale factor goes by the louder of its two blocks of 8
+  (`dtswavsample16.wav`'s encoder), a block that falls short of the cell while the other is to come
+  weighs a quarter of one that reaches it, where it weighed some 0.9. The parts whose ADPCM
+  predictor comes before their samples have energy ratios of their own, and teach the others'
+  nothing. Of a channel's loops (`loops.inc`, format 258), the lags one more and one less than those
+  found last, than their sums and than their differences are tried too: Fire's loop is 62539.5
+  samples long, and of twice that only 125078 and 125080 had been tried. And 16 constants have
+  moved, by a scan of 160 (0.035% smaller on the 12 pieces, 0.062% on the corpus): the long fits
+  forget more slowly again (0.99981 a sample for 0.99962), the shares' sums sooner (0.97 for 0.984).
+  Without their WAVs the 12 test pieces go from 7580471 bytes by format 261's build to 7557927
+  (0.30% less): `dtswavsample16.wav`'s 0.60%, Fire's 0.45%, `96-24.dtsc`'s 0.36%, `dts_es.dtsc`
+  0.30%, `padded.dtsc`'s 0.22%, the others 0.05% to 0.21%. The corpus's 31 runs without their WAVs
+  from 53895781 to 53638677 (0.48% less): `dtswavsample16.wav` 0.69%, Fire 0.52%,
+  `ES_6.1_16bit.dtsc` 0.43%, `96-24.dtsc` 0.38%, `dts_es.dtsc` 0.30%, `padded.dtsc` 0.29%,
+  `Master_Audio_7.1.dtsc` 0.28%, the other five of a second or more 0.04% to 0.20%; the 19 samples
+  of a fraction of a second 67299 to 66270, 1.53% less. Its 36 WAV runs 272936 to 272932.
+  By parts, on the 12 pieces and on the corpus's 31 runs, from format 261: the louder block and the
+  ADPCM parts' ratios 7577961 and 53858372; the budget's forecast 7566373 and 53751789; the 8
+  samples as one 7567426 and 53764077; the lags beside the loops' 7567194 and 53741825; the scale
+  factors 7564938, the ABITS 7562110, the flags 7561433 and the LFE 7560545 and 53672200; the
+  constants 7557927 and 53638677.
+  Compressing `dts_es.dtsc` without its WAV takes 7.58 billion instructions by callgrind (10.02 by
+  format 261), decompressing 7.57 (10.01). The whole of `dtswavsample16.wav` without its WAV takes
+  161 MB at most compressing and 149 decompressing (166 and 159 by format 261's build beside it).
+  The coroutine's stack is 16601 bytes at its yields at most, of the 65560 it has.
+  Faster than format 261, by 60 runs of each paired with its build: `dts_es.dtsc` without its WAV
+  takes 0.868 of its time compressing and 0.863 decompressing, the DTS:X sample 0.862 and 0.852,
+  FATE's XCH and X96 samples 0.850 to 0.863, with their WAVs the four 0.982 to 1.003. The host was
+  slow in those runs: the least of format 262's medians, the XCH sample's with its WAV, is 291 KB/s
+  where format 261's build made 290, and that one makes 326 on an idle host (its note above);
+  without a WAV the least is 392.
+  What is left in the budget, by runs of the model's own: from where each of 529 parts of three
+  streams stood, its samples to come were drawn many times over from the model's own forecasts,
+  every other subband's kept to its scale factor. With the chances so counted a part of
+  `dtswavsample16.wav` would cost 0.65 bits less of its 79, one of `ES_6.1_16bit.dtsc` 0.37 of its
+  52, one of Fire 0.56 of its 121; what the sample at hand says of its own part's cell the coder has
+  already, within the counts' noise (0.98 bits for 1.02, 0.28 for 0.27). The rest lies in what a
+  sample says of the other subbands' cells and the other channels': weighed for those too, by
+  forecasts of every subband's 8 samples at once, the streams were 0.017% smaller. Not taken.
+  Not taken, of the predictors: the long fits' weights by a Kalman filter, alone as good as the
+  fits, averaged with them 0.035% smaller on four pieces for some 1.5 billion instructions more; the
+  fits' solutions drawn toward those of the subbands and channels beside, 0.01% to 0.02%; the loops'
+  searches more often or with more candidates, nothing; the correction's scale by how much of their
+  energy the subbands and channels still to come have to deliver, 0.005%; more sets of the
+  correction's weights, by any of 34 further contexts of a sample's, 0.02% at most on five pieces,
+  two of them 0.04% on the whole of `dtswavsample16.wav`.
+  Not taken, of the side information: the ABITS by a small network that learns as it goes, on the
+  levels' maps' distribution and the neighbours': 14% bigger on `dts_es.dtsc`, 6% on
+  `open_bitrate.dtsc`'s piece; the first scale factors by such a network or a linear layer on top of
+  their logistic, 0.1% to 1% bigger; the HF VQ indexes by a log-linear model of the 1024 entries
+  (the counts, the cosines with the neighbours' vectors, the entry's norm and autocorrelation),
+  0.74% of the 88025 bytes they cost on nine pieces.
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -6805,11 +6894,11 @@ FATE's other samples 12-28%, the XXCH ones 16-32% (`xbr_xxch_71_24_48_3840`'s 40
 
 ### The model
 
-Each element is binarised, and each decision goes to one of nineteen families (`fam.inc`,
+Each element is binarised, and each decision goes to one of sixteen families (`fam.inc`,
 ac3pack's, m4vpack's and h264p's): counters chosen by context indices, mixed in the logistic
 domain, refined by APMs, then range coded (`rc.inc`). `famvars.inc` lists the variables the model
 gives each family; `IDX/l9/<family>.idx` declares level -9's indices over them and their tunable
-parameters, and `IDX/l8/` level -8's (the same but for eight families' parameters, below), which
+parameters, and `IDX/l8/` level -8's (the same but for the families' parameters, below), which
 `IDX/idx2inc.pl` turns into `MOD/l9/` and `MOD/l8/` (`./mk.sh mod`; the format:
 [IDX/IDX-FORMAT.md](IDX/IDX-FORMAT.md)). The tables are mapped zeroed and take memory where they are
 written; the APMs' rows and the third mixer's, by their contexts' decision nodes (an APM's up to
@@ -6824,33 +6913,24 @@ and only where both signs could be the value (a sign counter of its own before, 
   last values (the extension's headers too: XCH's and X96's frame size against the one its sync
   word's distance to the frame's end makes); the container's kinds and lengths.
 - **sid**: a subband's PMODE (against the gain and the rise above) and TMODE, and the predictors and
-  HF VQ vectors coded as they are (X96's, and the core's where X96 codes the subband too); a
-  channel's the WAV doesn't bind, its HF VQ vectors and the LFE samples too until format 167 (sdn's
-  since; since format 173 the core's HF VQ vectors but for whether each is the subband's last one
-  by a mixture of their own, below).
+  HF VQ vectors coded as they are (X96's, and the core's where X96 codes the subband too). A
+  channel's the WAV doesn't bind go without a family since format 262 (sid's until format 167, then
+  sdn's), as the LFE's values do where it isn't bound: by classes or rows of weights of their own,
+  each in one step of the range coder (`sdcls.inc`, above); the core's HF VQ vectors since format
+  173, but for whether each is the subband's last one, by a mixture of their own, below.
 - **sdd**: a decoded WAV's (as the scale factor or the bit allocation search shows it, as for abd,
   or at -9 where under 90% of its indexes have been the audio's; sid's until format 132, below).
-- **sdn**: a channel's the WAV doesn't bind, and the LFE's where it isn't bound (sid's, then sdd's,
-  until format 167, above); since format 173 of its HF VQ vectors only whether each is the subband's
-  last one; since format 180 its PMODEs against the channel before's, its TMODEs against the subband
-  below's and the channel before's; since format 181 the LFE's values under a logistic about its
-  fit's, above.
 - **jsc**: the joint scale factors (the core's and X96's), against the source channel's audio or
   their running mean (sid's until format 116, below).
-- **abt**: the bit allocations.
+- **abt**: the bit allocations. A channel's the WAV doesn't bind go without a family since format
+  262 (abt's until format 166, then abn's), by the maps of the ABITS by the level (formats 174 to
+  241, above) and rows of weights (`sdcls.inc`, above).
 - **abd**: a decoded WAV's (as the scale factor or the bit allocation search shows it; abt's until
   format 118, below).
-- **abn**: a channel's the WAV doesn't bind (abt's until format 166, above; since format 174 its
-  first two decisions' outside predictions by the counts of its ABITS, since format 175 every
-  decision's, since format 177 those counts mixed with a map's of the ABITS by the first scale
-  factor less its subband's offset and the subframe's level, since format 178 that level by its
-  priors too and the maps by how sure it is, above).
-- **scl**: the scale factors, against the RMS's (the LFE's too).
+- **scl**: the scale factors, against the RMS's (the LFE's too). A channel's the WAV doesn't bind go
+  without a family since format 262 (scl's until format 166, then scn's), by classes about the
+  values of their fits (`sdcls.inc`, above).
 - **scd**: a decoded WAV's (as the scale factor search shows it; scl's until format 118, below).
-- **scn**: a channel's the WAV doesn't bind (scl's until format 166, above; since format 176 its
-  first scale factors' outside predictions by a least squares fit of their move, since format 179
-  its HF VQ subbands' and its transients' second ones' by fits of their own, since format 221 the
-  first ones' by their subbands' predictors too, above).
 - **hit**: whether an index that isn't the audio's is the other side's, and an LFE sample's whether
   it is the audio's.
 - **hid**: a decoded WAV's (as for sdd; hit's until format 132, below).
@@ -6893,8 +6973,8 @@ rate and without the boost, vqr's and smp's at a quarter of it). Since format 11
 have rates of their own too (`l2` and `l3`, in 16ths of mixer 1's), tuned with the rest: 57 bytes
 smaller (sid's and scl's mixer 2 all but still, at a rate of 1); since format 115 boosts of their
 own too (`b2`, `b3`): 7 bytes smaller. Since format 234 the final mixer's row is by the node and an
-index of its own, x, not by the hint's state, and in abn, scn, abd and vqr the outside
-prediction's stretch is its fifth input (above).
+index of its own, x, not by the hint's state, and in abd and vqr the outside prediction's stretch is
+its fifth input (above).
 
 A family's probabilities are 12-bit, the range coder's 18 (15 before format 103): at 1/4096 a
 decision that is all but sure costs 3.5e-4 bits, and most of a stream's are (418 thousand of the
@@ -7307,9 +7387,9 @@ to a third of a 7-frame DTS-HD MA sample's output).
   its nearest vector 78%), its hit flags 14.3 KB (34218 misses in 68.8 million, 3.3 bits each;
   3.0 KB of that in its last 3.4 seconds, where the centre alone has the bits, every subband at
   ABITS 24, and 5% of its samples miss), its LFE 8.9 KB, its bit allocations 5.9 KB.
-- One thread, and one model: its two levels differ in eight families' parameters, -8's tuned on
-  one DTS:X stream (and pieces of it); a build holds the model's code once for each (13.9 MB,
-  7.9 MB with -9 alone).
+- One thread, and one model: its two levels differ in their families' parameters, -8's tuned on
+  one DTS:X stream (and pieces of it); a build holds the model's code once for each (11.9 MB,
+  6.9 MB with -9 alone).
 
 ## Build
 
@@ -7325,7 +7405,7 @@ g++ -O3 -fno-stack-clash-protection -march=x86-64-v3 -ffp-contract=off -std=c++1
 
 AVX2 or not, the files are the same (`-static` only makes a short run start sooner; without
 the static C library, `-static-libstdc++ -static-libgcc`, as `mk.sh` takes then);
-`-DDTSD_ONLY=9` builds level -9 alone (7.9 MB, not 13.9; its `c` takes -9 for every stream and
+`-DDTSD_ONLY=9` builds level -9 alone (6.9 MB, not 11.9; its `c` takes -9 for every stream and
 its `d` reads -9's files alone). It needs GCC's or Clang's `__int128`. `MOD/` is generated
 from `IDX/` (perl) and kept in the repository, so a plain build needs no perl; `tables.inc` is
 generated from FFmpeg's `libavcodec/dcadata.c` by `tools/mktables.py`, `IDX/l9/*.idx`'s first

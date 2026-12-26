@@ -304,8 +304,6 @@ template <int f_DEC, class C> struct tc_fam {
       for(int k = 0; k < NC; k++)
         mx.set_w0(2 * k, C::wp), mx.set_w0(2 * k + 1, C::wq);
       mx.set_w0(2 * NC, C::wa), mx.set_w0(2 * NC + 1, C::wo);
-      if(C::x23q)
-        mx.set_w0(2 * NC + 3, 0);
       if(C::NMIX > 1) {
         tc_ifits("mixer 2", C::kW, (sz)ND * NIN);
         tc_ifits("final mixer", C::kX, (sz)ND * TC_FIN);
@@ -318,8 +316,6 @@ template <int f_DEC, class C> struct tc_fam {
         }
         mx2.set_w0(2 * NC, C::wa), mx2.set_w0(2 * NC + 1, C::wo);
         mx3.set_w0(2 * NC, C::wa), mx3.set_w0(2 * NC + 1, C::wo);
-        if(C::x23q)
-          mx2.set_w0(2 * NC + 3, 0), mx3.set_w0(2 * NC + 3, 0);
         mxf.init(b.WF, b.WFC);
         xmap = (u32 *)tc_map((sz)C::kX * sizeof(u32), "a model table's index");
         xnext = 0;
@@ -531,9 +527,8 @@ template <int f_DEC, class C> struct tc_fam {
     //  The mixers' inputs: the counters' two probabilities each (in the
     //  order of the arrays), the APM's refinement of A's (A's own without
     //  APMs), the outside prediction, the bias and the hint's counter
-    //  (stretched; since format 234 for C::x23q, where there is no hint, the
-    //  outside prediction's stretch times its magnitude, 2^-11), then zeros
-    //  to a multiple of 8; the mixers' are the same, packed once
+    //  (stretched), then zeros to a multiple of 8; the mixers' are the same,
+    //  packed once
     int pa = cnt_inputs(r);
     const u32 rs = C::NMIX > 1 || C::NAPM ? row_s(node) : 0;
     int p1 = C::NAPM ? ap.pp(pa, rs) : pa;
@@ -542,7 +537,7 @@ template <int f_DEC, class C> struct tc_fam {
     int pp = prpa ? prpa[node] : prp;
     const rp<cm_cnt2> zc = hs ? &Z[((sz)bz * ND + (u32)node) * HS_N + (u32)hs] : nullptr;
     const int x20 = C::NAPM ? cm_stretch(p1) : tc_x20(r.cp[0], p1), x21 = pp >= 0 ? cm_stretch(pp) : 0,
-              x23 = zc ? cm_stretch(zc->P()) : C::x23q ? (x21 * (x21 < 0 ? -x21 : x21)) >> 11 : 0;
+              x23 = zc ? cm_stretch(zc->P()) : 0;
     cm_x16<NIN> xp;
     mix_inputs(r, x20, x21, x23, xp);
     b = mix_code(node, b, xp, rs, x21);

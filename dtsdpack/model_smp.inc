@@ -37,19 +37,6 @@ static INLINE S64 nw_llround(double x) {
   const double d = x - (double)t;
   return t + (d >= 0.5) - (d <= -0.5);
 }
-// (since format 234) the gradient in the log of the scale s of -log P, P the logistic's mass over
-// the value's bin, |r| - 1/2 to |r| + 1/2 (ar = |r|, is = 1 / s, x = |r| / s, th = tanh(x / 2));
-// past NW_DGT units of s from the bin's near end the density's, 1 - x th, as before it
-static constexpr double NW_DGT = 8.0;
-static INLINE double nw_dgs(double ar, double is, double x) {
-  const double tp = (ar + 0.5) * is, tm = (ar - 0.5) * is;
-  if (tm > NW_DGT) return 1.0 - x * (1.0 - 2.0 * nw_tail(x));
-  const double Fp = nw_tail(tp), fp = Fp * (1.0 - Fp);
-  const double Fm = nw_tail(tm >= 0.0 ? tm : -tm), fm = Fm * (1.0 - Fm);
-  const double P = tm >= 0.0 ? Fm - Fp : 1.0 - Fm - Fp;
-  const double iP = 1.0 / (P > 1e-12 ? P : 1e-12);
-  return (tp * fp - tm * fm) * iP;
-}
 // (since format 183) log2 x, x > 0, by frexp() and lg2tab's table (to about 2^-8), as every build
 // makes it
 // (since format 225) frexp() by the bits where x is normal (frexp() itself else): the same m and e
@@ -69,12 +56,6 @@ static INLINE double nw_log2(double x) {
   const double m = nw_frexp(x, &e);
   return (double)e - 32.0 + (double)lg2tab.log2x((U64)(m * 4294967296.0)) / 65536.0;
 }
-// (since format 255) the knots in up of the shift of the fit's value (model_smp.inc's nw_cs), and
-// the reciprocals of their gaps
-static constexpr double NW_CSU[7] = {-3.0, -1.4, -0.45, 0.0, 0.45, 1.4, 3.0};
-static constexpr double NW_CSR[6] = {1.0 / (NW_CSU[1] - NW_CSU[0]), 1.0 / (NW_CSU[2] - NW_CSU[1]),
-                                     1.0 / (NW_CSU[3] - NW_CSU[2]), 1.0 / (NW_CSU[4] - NW_CSU[3]),
-                                     1.0 / (NW_CSU[5] - NW_CSU[4]), 1.0 / (NW_CSU[6] - NW_CSU[5])};
 // the log2 of the scale factor table tb's (n entries) step at entry si: its next one's over its, or
 // (its last) over the one before; 0 where it is 0 or past the table. Since format 197 by the pair
 // below where the next is 0, as SF6's last entry and SF7's last 3 are (FFmpeg's tables'): its log2
@@ -250,9 +231,22 @@ static INLINE LpV nw_tails(LpV y) {
       (1.0f + 0.693151712f * f) + g * ((0.240159273f + 0.055818677f * f) + g * (0.008990996f + 0.001879319f * f));
   return a < 32.0f ? 1.0f / (1.0f + (LpV)((LpI)p + (k << 23))) : lp_all(0.0f);
 }
+// (since format 234) the gradient in the log of the scale s of -log P, P the logistic's mass over the value's bin,
+// |r| - 1/2 to |r| + 1/2, of 8 since format 262 (r the |r|s, is 1 / s); past NW_DGT units of s from the bin's near end
+// the density's, 1 - x tanh(x / 2), x = |r| / s, as before it, and where a scale is past 32 bins, as the bin's ends
+// differ there by few of a float's digits
+static constexpr double NW_DGT = 8.0;
+static INLINE LpV nw_dgs8(LpV r, LpV is) {
+  const LpV x = r * is, tp = (r + 0.5f) * is, tm = (r - 0.5f) * is;
+  const LpV Fp = nw_tails(tp), Fm = nw_tails(tm), P = (tm >= 0.0f ? Fm : 1.0f - Fm) - Fp;
+  const LpV d = 1.0f - x * (1.0f - 2.0f * nw_tails(x));
+  const LpV g = (tp * Fp * (1.0f - Fp) - tm * Fm * (1.0f - Fm)) / lp_max(P, lp_all(1e-12f));
+  return ((tm > (float)NW_DGT) | (is < 1.0f / 32.0f)) ? d : g;
+}
 #include "trim.inc"
 #include "sftrim.inc"
 #include "cls.inc"
+#include "sdcls.inc"
 // t's 8 at k
 static INLINE LpV nw_pick(const float* t, LpI k) {
 #ifdef DTSD_AVX2
@@ -304,7 +298,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   using B::cat;
   M_FAM(scl)
   M_FAM(scd)
-  M_FAM(scn)
   M_FAM(hit)
   M_FAM(hid)
   M_FAM(smp)
@@ -378,7 +371,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // encoder's FFT (path_levels()), at each sample and over the subframe (the root of their mean square)
   S64 plev[NCH][NSUB][NSMP], plvl[NCH][NSUB];
   int eab[NCH][NSUB];      // the energy ABITS was coded against (es; an ADPCM subband's residual's)
-  U8 ab_seen[2][NSUB][129];  // the ABITS each subband had the last time it had that energy (by pm; 1 + it, 0 none)
+  // the ABITS each subband had the last time it had that energy, to 128 (by pm; 1 + it, 0 none)
+  U8 ab_seen[2][NSUB][132];
   // the bit allocations' staircases (stair_guess()), by pass (the core's, the extension's) and
   // subband (an ADPCM subband's, by its residual's energy, the same); each pass's level
   // (the energies in 128ths of a doubling)
@@ -668,8 +662,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // residuals' lengths, 1 + their bits. A fit's memory is zeroed as its subband's first sample is
   // coded: a bound channel's never are, its pages never touched. Since format 161 the ring the
   // last NW_NY, whose LPC the subband's predictor and PMODE go by: nw_lpc(); and the subband's
-  // scale factors' and ABITS' running means, each an 8th of theirs (nw_sm, nw_am; nw_sn whether
-  // there is one, nw_an how many ABITS have gone into it, to 255). Since format 168, in the
+  // scale factors' running mean, each an 8th of the way (nw_sm; nw_sn whether there is one). Since format 168, in the
   // subbands under NW_BL, a long fit beside that one, the short: of NW_NG regressors, the short
   // fit's NW_NS and then NW_NL more, NW_NLP of the subband's past, the 17th to the 52nd value
   // before (to the 56th before format 172), and since format 172 the NW_NE earlier channels' fit
@@ -677,7 +670,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // short fit the first NW_NS of the long one's (its sums the first rows of the long one's), both
   // by one Cholesky (nw_refit()), its own as before; the long one's value taken where the mean
   // square of its errors, in steps, has been under NW_LT of the short one's, each sample a 64th of
-  // them (nw_el, nw_es). Since format 188 under NW_BL 8 (4 before), those from NW_BS (4) up
+  // them (nw_sw). Since format 188 under NW_BL 8 (4 before), those from NW_BS (4) up
   // forgetting by NW_LAM as the short fits do and refitted every other NW_K samples, the short one
   // from its sums every NW_K still (nw_refit()); since format 189 under NW_BL 14, those from NW_B4
   // (8) up refitted every 4th NW_K samples; since format 190 under NW_BL 16. Since format 222 the
@@ -706,11 +699,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // errors, and NW_NF of the LFE's decoded values, every NW_LFS-th back from the one whose time the
   // sample's is in, each by NW_LFG (nw_f0, nw_lfy))
   static constexpr int NW_NLP0 = 40, NW_NF = 12, NW_LFS = 2, NW_NG0 = NW_NS + NW_NLP0 + NW_NE + NW_NF + NW_NC;
+  static constexpr int NW_GW = (NW_NG0 + 7) & ~7;  // (since format 262 a row of regressors, to whole 8s: nw_gr)
   static constexpr double NW_LFG = 0.0625;
   static constexpr int NW_BL = 16, NW_BS = 4, NW_B4 = 8, NW_WARM = 32, NW_NY = 64;
   static_assert(NW_NY >= NW_NO + NW_NLP0 && NW_NG0 % 4 == 0, "subband 0's past in the ring, its fit by whole 4s");
   static_assert(NW_NG <= NW_NG0 && NW_NBO < 0 && NW_NBO + NW_NB > 0 && NW_NY >= 8 - NW_NBO,
-                "code_q()'s regressors (nwh) as many as subband 0's at most, the subband below's values in the ring");
+                "nw_group()'s regressors as many as subband 0's at most, the subband below's values in the ring");
   static_assert(NW_NC1 >= NW_NC2 && NW_NC1 % 2 == 0 && NW_NY >= 9 + NW_NC1 / 2, "the channels before's values in the ring");
   static_assert(4 * (2 * NW_NAD + 1) == NW_NLP && NW_NY >= 8 + NW_NAD,
                 "the channels before's values of the subbands either side as many as the lags, in the ring");
@@ -737,7 +731,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
                 "the short fit's channels' values, the long fit's place for the rest and the subband's own");
   static_assert((NW_NY & (NW_NY - 1)) == 0 && NW_NY >= NW_NO + NW_NLP && 256 % NW_NY == 0 && NW_NS % 4 == 0 && NW_NL % 4 == 0,
                 "nw_y's ring a power of 2 (nw_yp's wrap a whole number of them), R's rows in 4s");
-  static constexpr double NW_TH = 0.9701, NW_LAM = 0.99962, NW_LAML = 0.9976, NW_RIDGE = 1.35e-6, NW_LT = 0.97;
+  static constexpr double NW_TH = 0.9701, NW_LAM = 0.99981, NW_LAML = 0.9976, NW_RIDGE = 1.35e-6, NW_LT = 0.97;
   // (NW_LAML 0.9965 before format 185, 0.996 before format 230, 0.99636 before format 233; NW_TH
   // 0.95 before format 226, 0.977 before format 227, 0.9823 before format 238, 0.977 before format
   // 241; NW_LAM 0.9985 and NW_LT 0.95 before format 230, NW_LAM 0.9991 and NW_RIDGE 1e-5 before
@@ -745,6 +739,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (17 constants moved together in format 261; before it NW_LAM 0.99947, NW_LAML 0.99669, NW_AFK 3.55, NW_X2LAM
   // 0.99155, NW_X3RIDGE 1e-4, NWC_MU 0.13, NWC_LAM 0.9065, NWC_RIDGE 0.0444, NWC_RK 0.05, NWC_GS 13.5, NWC_GR 90,
   // NWB_LAM 0.998, NWB_RIDGE 0.075, NW_BF 6.6, NW_LSE 0.001, NW_KD 0.0015, NW_WD 0.88)
+  // (and in format 262, before it NW_LAM 0.99962, NW_XLAM 0.9645, NW_X3LAM 0.99, NWC_LAM 0.9332, NWB_LAM 0.9972,
+  // NW_HZ 0.000455, NW_ZKW 2.5, what a sample leaves of the shares' sums (nw_run8()) 1 - 1/64, the first NLMS fit's
+  // step 0.25; echo.inc's KP 3 and IPA 0.4, loops.inc's DROP 0.0004, GAMB 0.55, DEN 0.75 and XLB 0.7, trim.inc's WT 8)
   // (since format 187, where the stream's scale factors keep to their rule, nw_rule(), the two fits'
   // values weighed by their errors' mean squares, the long one's and NW_LT of the short one's, (m /
   // m_i)^NW_SWP, m the less; elsewhere, as before, the one whose was the less taken)
@@ -752,9 +749,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 160 the residual's logistic scale, of the spread: 0.6 before format 170, 0.75 before format 226; since
   // format 173 where nw_lsc starts, and the z path's ql and nl, Cls::At's, go by it)
   static constexpr double NW_LS = 1.07;
-  // (since format 184 the z path's scale by where the last part fell: code_q(); 0.6 before format
-  // 226, 0.36 before format 241)
-  static constexpr double NW_ZU = 0.277;
   // (since format 171 each sample weighed by 1 over its step squared times s^2 + NW_WG e^2, s the
   // spread before it and e the fit's error, both in steps: least squares fits of what the coder
   // pays for, the error over its spread, robust to the error a fit can't follow)
@@ -784,77 +778,44 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     static constexpr int M = (N + 7) & ~7;
     float R[ft_tri(N)];  // the weighed sums of h h', by rows (ft_ro())
     float c[M];          // and of h y
-    double w[N];         // the fit
-    double ws[N > NW_NS ? NW_NS : 1];  // (a long one's: its short fit, by its first NW_NS regressors alone)
+    alignas(32) float w[M];  // the fit (0 from N on)
+    alignas(32) float ws[N > NW_NS ? NW_NS : 8];  // (a long one's: its short fit, by its first NW_NS regressors alone)
     U32 np;              // the samples held
     U32 k;               // (since format 188 its refits' turn: nw_learn_l())
     U8 ha, hq;           // (since format 193 the period's highest ABITS; the quiet periods since the last refit)
     alignas(32) float y[T];
     alignas(32) float h[T][M];
     void clear() { memset((void*)this, 0, (size_t)((char*)y - (char*)this)); }
-    // a sample: the first n of its h by sc, its weight's root, the others 0; and its y, by it already
-    INLINE void put(const double* x, double sc, double v, int n = N) {
+    // a sample: its h by sc, its weight's root; and its y, by it already
+    INLINE void put(const double* x, double sc, double v) {
       float* const o = h[np];
 #ifdef DTSD_AVX2
       const __m256d sv = _mm256_set1_pd(sc);
-      for (int i = 0; i < n; i += 4) _mm_store_ps(o + i, _mm256_cvtpd_ps(_mm256_mul_pd(_mm256_loadu_pd(x + i), sv)));
+      for (int i = 0; i < N; i += 4) _mm_store_ps(o + i, _mm256_cvtpd_ps(_mm256_mul_pd(_mm256_loadu_pd(x + i), sv)));
 #else
-      for (int i = 0; i < n; i++) o[i] = (float)(x[i] * sc);
+      for (int i = 0; i < N; i++) o[i] = (float)(x[i] * sc);
 #endif
-      for (int i = n; i < N; i++) o[i] = 0.0f;
       y[np++] = (float)v;
+    }
+    // (the same of floats, the first n alone, a whole 4, the others 0)
+    INLINE void put(const float* x, float sc, float v, int n = N) {
+      float* const o = h[np];
+      const LpV z = lp_all(0.0f);
+      int i = 0;
+      for (; i + 8 <= n; i += 8) lp_st(o + i, lp_ld(x + i) * sc);
+      if (i < n) lp_st(o + i, LP_MIX(lp_ld(x + i) * sc, z, 0, 1, 2, 3, 8, 8, 8, 8)), i += 8;
+      for (; i < M; i += 8) lp_st(o + i, z);
+      y[np++] = v;
     }
     // the samples held into the sums, and those by lk, the forgetting that comes after
     void take(double lk) { ft_sums(R, c, h[0], N, M, y, (int)np, (float)lk), np = 0; }
   };
   typedef NwFitT<NW_NS, NW_K> NwFit;
-  // the sum of a[k] b[k], k < n, n a whole 4: 4 sums, of every fourth from 0, 1, 2, 3 (AVX2's
-  // lanes, the same sums)
-  static INLINE double nw_dot(const double* a, const double* b, int n) {
-#ifdef DTSD_AVX2
-    __m256d v = _mm256_setzero_pd();
-    for (int k = 0; k < n; k += 4) v = _mm256_add_pd(v, _mm256_mul_pd(_mm256_loadu_pd(a + k), _mm256_loadu_pd(b + k)));
-    alignas(32) double t[4];
-    _mm256_store_pd(t, v);
-    return (t[0] + t[1]) + (t[2] + t[3]);
-#else
-    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
-    for (int k = 0; k < n; k += 4) s0 += a[k] * b[k], s1 += a[k + 1] * b[k + 1], s2 += a[k + 2] * b[k + 2], s3 += a[k + 3] * b[k + 3];
-    return (s0 + s1) + (s2 + s3);
-#endif
-  }
-  // (since format 242) nw_dot(a, c, n) and nw_dot(b, c, n) in one pass, each summed as there
-  static INLINE void nw_dot2(const double* a, const double* b, const double* c, int n, double& sa, double& sb) {
-#ifdef DTSD_AVX2
-    __m256d u = _mm256_setzero_pd(), v = _mm256_setzero_pd();
-    for (int k = 0; k < n; k += 4) {
-      const __m256d h = _mm256_loadu_pd(c + k);
-      u = _mm256_add_pd(u, _mm256_mul_pd(_mm256_loadu_pd(a + k), h));
-      v = _mm256_add_pd(v, _mm256_mul_pd(_mm256_loadu_pd(b + k), h));
-    }
-    alignas(32) double t[4], w[4];
-    _mm256_store_pd(t, u), _mm256_store_pd(w, v);
-    sa = (t[0] + t[1]) + (t[2] + t[3]), sb = (w[0] + w[1]) + (w[2] + w[3]);
-#else
-    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0, r0 = 0.0, r1 = 0.0, r2 = 0.0, r3 = 0.0;
-    for (int k = 0; k < n; k += 4) {
-      s0 += a[k] * c[k], s1 += a[k + 1] * c[k + 1], s2 += a[k + 2] * c[k + 2], s3 += a[k + 3] * c[k + 3];
-      r0 += b[k] * c[k], r1 += b[k + 1] * c[k + 1], r2 += b[k + 2] * c[k + 2], r3 += b[k + 3] * c[k + 3];
-    }
-    sa = (s0 + s1) + (s2 + s3), sb = (r0 + r1) + (r2 + r3);
-#endif
-  }
-  // dst[k] = g ring[(p - 1 - k) mod M], k < n <= M, p < M: the ring's last n, newest first, by g, as
-  // two runs backward, from p down and from the ring's end down
-  template <int M> static INLINE void nw_rev(double* dst, const double* ring, int p, int n, double g) {
-    const int n1 = p < n ? p : n;
-    for (int k = 0; k < n1; k++) dst[k] = ring[p - 1 - k] * g;
-    for (int k = n1; k < n; k++) dst[k] = ring[M - 1 + n1 - k] * g;
-  }
-  template <int M, class T> static INLINE void nw_rev(double* dst, const T* ring, int p, int n) {
-    const int n1 = p < n ? p : n;
-    for (int k = 0; k < n1; k++) dst[k] = ring[p - 1 - k];
-    for (int k = n1; k < n; k++) dst[k] = ring[M - 1 + n1 - k];
+  // the sum of a[k] b[k], k < n, n a whole 8, as 8 sums, of every eighth
+  static INLINE LpV nw_dot(const float* a, const float* b, int n) {
+    LpV v = lp_ld(a) * lp_ld(b);
+    for (int k = 8; k < n; k += 8) v += lp_ld(a + k) * lp_ld(b + k);
+    return v;
   }
   static constexpr int NW_KB = 4, NW_KP = NW_KB * NW_K;
   static_assert(NW_KP <= FT_T && NW_NG0 <= FT_N, "fit.inc's");
@@ -874,8 +835,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 243 long fits from NW_BL to NW_BU - 1 too, of NW_NGU regressors: the short fit's
   // NW_NS, the 2 earlier channels' values of the subbands either side past the short fit's
   // (NW_NLP - NW_NH of them, the long fits' under NW_BL after the subband's own lags), the NW_NE
-  // earlier channels' errors and the NW_NC channels' values about the sample: nwh's without the
-  // subband's own lags and the subband below's values (nwhu))
+  // earlier channels' errors and the NW_NC channels' values about the sample: those under NW_BL
+  // without the subband's own lags and the subband below's values)
   static constexpr int NW_BU = 32, NW_NGU = NW_NS + (NW_NLP - NW_NH) + NW_NE + NW_NC;
   static_assert(NW_BU > NW_BL && NW_BU <= NSUB && NW_NGU % 4 == 0, "the upper long fits' subbands and regressors by 4s");
   NwFitT<NW_NGU, NW_KP> nw_fu[NCH][NW_BU - NW_BL];
@@ -902,12 +863,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // whose drift costs as much as the noise of the fit's weights, n times the rate's half, by
   // NW_AFK), within NW_AFL and NW_AFH times NW_LAML's; nw_aflk its NW_K-th power, NW_LKL till its
   // first step (nw_afn the updates)
-  alignas(32) double nw_afo[NCH][NW_BS][NW_NG0], nw_afo2[NCH][NW_BS][NW_NG0];
+  alignas(32) float nw_afo[NCH][NW_BS][NW_GW], nw_afo2[NCH][NW_BS][NW_GW];
   double nw_afe[NCH][NW_BS][3];
   U32 nw_afu[NCH][NW_BS], nw_afb[NCH][NW_BS], nw_afg[NCH][NW_BS], nw_afg2[NCH][NW_BS];
   double nw_afs[3], nw_afp, nw_aflk;
   U32 nw_afn;
-  void nw_afupd(int ch, int b, int NN, const double* wt, const double* wc) {
+  void nw_afupd(int ch, int b, int NN, const float* wt, const float* wc) {
     const U32 nb = ++nw_afb[ch][b];
     double* const e = nw_afe[ch][b];
     if (nw_afu[ch][b] >= NW_AFW) {
@@ -930,19 +891,19 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
     }
     e[0] = e[1] = e[2] = 0.0;
-    if (memcmp(wt, wc, NN * sizeof(double))) {
+    if (memcmp(wt, wc, NN * sizeof(float))) {
       if (nw_afu[ch][b] + 2 >= NW_AFW) {  // (the two copies the first errors counted take, and on)
-        memcpy(nw_afo2[ch][b], nw_afo[ch][b], NN * sizeof(double));
-        memcpy(nw_afo[ch][b], wt, NN * sizeof(double));
+        memcpy(nw_afo2[ch][b], nw_afo[ch][b], NN * sizeof(float));
+        memcpy(nw_afo[ch][b], wt, NN * sizeof(float));
       }
       nw_afg2[ch][b] = nw_afg[ch][b], nw_afg[ch][b] = nb, nw_afb[ch][b] = 0, nw_afu[ch][b]++;
     }
   }
   // (since format 229 two quick fits beside the subband's fits, in every subband: one of NW_XN
   // regressors, the subband's last NW_XO values and the NW_NX earlier channels' of the sample the
-  // short fit has (nwh's first NW_XO, and its NW_NX from NW_NO), each sample weighed as the fits'
+  // short fit has (from NW_OA on in nw_gr's rows), each sample weighed as the fits'
   // are and by NW_XLAM a sample since (nw_fx); one of the 4 earlier channels' values of the sample
-  // alone (nwh's 4 from NW_NO), by NW_X2LAM a sample since (nw_fx2); each refitted every NW_K
+  // alone (4 from NW_OB on), by NW_X2LAM a sample since (nw_fx2); each refitted every NW_K
   // samples, its ridge NW_XRIDGE of its mean diagonal; their values less the fit's, in
   // steps, the blend's fourth and fifth inputs: the channels' ties as they have been of late, where
   // the fits, of some hundreds of samples, follow them slowly; and two choices beside the cascade's
@@ -951,7 +912,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // subbands have fewer, without them)
   static constexpr int NW_XO = 4, NW_XN = NW_XO + NW_NX, NW_X2N = 4, NW_XS0 = NW_CS0 - 2 * NW_K;
   // (NW_XLAM 0.97 before format 233; NW_X2LAM 0.995 before format 241, 0.9935 before format 244)
-  static constexpr double NW_XLAM = 0.9645, NW_X2LAM = 0.994, NW_XRIDGE = 1e-4;
+  static constexpr double NW_XLAM = 0.95, NW_X2LAM = 0.994, NW_XRIDGE = 1e-4;
   static constexpr double NW_XL2 = NW_XLAM * NW_XLAM, NW_XL4 = NW_XL2 * NW_XL2, NW_XL8 = NW_XL4 * NW_XL4;
   static constexpr double NW_XLK = NW_XL8 * NW_XL8;  // (NW_XLAM to the NW_K)
   static constexpr double NW_X2L2 = NW_X2LAM * NW_X2LAM, NW_X2L4 = NW_X2L2 * NW_X2L2, NW_X2L8 = NW_X2L4 * NW_X2L4;
@@ -965,28 +926,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 230 a third quick fit, in the subbands under NW_BL, since format 242 in every
   // subband: of NW_X3N regressors, the first quick fit's 12, the subband below's NW_NB values of
   // the long fits (subband 0's first NW_NB of the LFE's) and the 2 earlier channels' NW_NC about
-  // the sample (nwh's from NW_NS + NW_NLP + NW_NE, or NW_NS + NW_NLP0 + NW_NE, and its NW_NC after
-  // the long fit's NW_NB or NW_NF), each sample weighed as the fits' are and by NW_X3LAM a sample
-  // since (nw_fx3); solved every NW_X3S blocks of NW_K samples (nw_x3learn(); before format 243
+  // the sample (those after the first one's in nw_gr's rows), each sample weighed as the fits' are
+  // and by NW_X3LAM a sample since (nw_fx3); solved every NW_X3S blocks of NW_K samples (nw_learn8(); before format 243
   // every 2, from NW_BL up every 4 since format 242), as its sums take them (since format 258; every
   // block before):
   // the channels' ties of a few hundred samples, which the first quick fit, of fewer, forgets: its
   // value less the fit's the blend's sixth input and a seventh choice. Since format 243 not from
   // NW_BL to NW_BU - 1, beside the long fits there)
   static constexpr int NW_X3N = NW_XN + NW_NB + NW_NC, NW_X3S = 4;
-  static constexpr double NW_X3LAM = 0.99, NW_X3RIDGE = 7.7e-5;
+  static constexpr double NW_X3LAM = 0.993, NW_X3RIDGE = 7.7e-5;
   static constexpr double NW_X3L2 = NW_X3LAM * NW_X3LAM, NW_X3L4 = NW_X3L2 * NW_X3L2, NW_X3L8 = NW_X3L4 * NW_X3L4;
   static constexpr double NW_X3LK = NW_X3L8 * NW_X3L8;  // (NW_X3LAM to the NW_K)
   static_assert(NW_X3N % 4 == 0 && NW_NB <= NW_NF, "the third quick fit's regressors by 4s, subband 0's the LFE's");
   typedef NwFitT<NW_X3N, NW_X3S * NW_K> NwFitX3;
   NwFitX3 nw_fx3[NCH][NSUB];
-  void nw_x3learn(NwFitX3& f, const double* hx, double scw, double ysw) {
-    const double gr = nw_grow(1.0 / NW_X3L8, f.np / NW_K);
-    f.put(hx, scw * gr, ysw * gr);
-    if (f.np < NW_X3S * NW_K) return;
-    f.take(nw_lkn(NW_X3LK, NW_X3S)), nw_solve(f, nw_ridge(f.R, NW_X3N, NW_X3RIDGE), nw_pm3, NW_ZK);
-  }
-  double nw_el[NCH][NW_BU], nw_es[NCH][NW_BU];
   U8 nw_sc[NCH][NSUB];  // (since format 192 the subband's values so far, to 255)
   // (since format 193 the running share of the unbound values at ABITS 1 or under, in 65536ths, each
   // value a 4096th of it; at NW_LEAN or more the stream is lean: code_q()'s)
@@ -1002,9 +955,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // those slots the channels' values from then on)
   void nw_hstart(int ch, int b) {
     NwFit& f = nw_f[ch][b];
-    for (int m = NW_NO - NW_NH; m < NW_NO; m++) {
+    for (int m = 0; m < NW_NH; m++) {
       for (int i = 0; i < NW_NS; i++) f.R[i < m ? ft_ro(m) + i : ft_ro(i) + m] = 0.0f;
-      f.c[m] = 0.0f, f.w[m] = 0.0;
+      f.c[m] = f.w[m] = 0.0f;
       for (U32 p = 0; p < f.np; p++) f.h[p][m] = 0.0f;
     }
   }
@@ -1021,18 +974,18 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     g.clear();
     memcpy(g.R, f.R, sizeof f.R), memcpy(g.c, f.c, sizeof f.c);
     for (int i = 0; i < NW_NS; i++) g.w[i] = g.ws[i] = f.w[i];
-    nw_el[ch][b] = nw_es[ch][b] = 0.0;
+    nw_sw[ch][b][0] = nw_sw[ch][b][1] = 0.0f;
   }
-  // a long fit's sample (code_q()'s): its h by scw, its y by ysw; every NW_K samples refitted (since
+  // a long fit's 8 samples, their rows nw_gr's, each times its w, their values so y; every NW_K samples refitted (since
   // format 220 for subband 0's too; since format 242 under NW_BS forgetting by LKL, nw_aflk's)
   // (since format 258 from NW_BS up the samples of NW_KB blocks into the sums at once, or of those
   // before a refit, each block by its forgetting: nw_grow())
   template <int N, int T>
-  void nw_learn_l(NwFitT<N, T>& g, const double* nwh, double scw, double ysw, bool part, int a, int b, bool lean,
-                         NwLf<N>* lf, double LKL) {
+  void nw_learn_l(NwFitT<N, T>& g, const float* w, const float* y, bool part, int a, int b, bool lean, NwLf<N>* lf,
+                  double LKL) {
     const bool df = b >= NW_BS;
-    const double gr = df ? nw_grow(b >= NW_BL ? 1.0 / NW_LU8 : 1.0 / NW_L8, g.np / NW_K) : 1.0;
-    g.put(nwh, scw * gr, ysw * gr, part ? NW_NS : N);
+    const float gr = df ? (float)nw_grow(b >= NW_BL ? 1.0 / NW_LU8 : 1.0 / NW_L8, g.np / NW_K) : 1.0f;
+    for (int q = 0; q < 8; q++) g.put(nw_gr.h[q], w[q] * gr, y[q] * gr, part ? NW_NS : N);
     g.ha = (U8)(a > g.ha ? a : g.ha);
     if (g.np % NW_K) return;
     const double LK = b >= NW_BL ? NW_LKU : b >= NW_BS ? NW_LK : LKL;  // (since format 243 NW_LKU from NW_BL up)
@@ -1060,351 +1013,144 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (g.np == NW_KP) g.take(nw_lkn(LK, NW_KB));
     g.ha = 0;
   }
-  // (since format 169 the fit's errors, in steps, cascaded (code_q()): an NLMS fit of its last
-  // NWC_K (nwc_e, a ring of them in values, from nwc_p; its weights nwc_w, each step NWC_MU of their
-  // power), and of what that leaves a least squares fit by the 2 nearest earlier channels' errors
-  // and values of the sample, forgetting by NWC_LAM a sample (nwc_R, the sums of h h', its lower 4
-  // by 4 by rows, and nwc_c, of h by what's left: nwc_solve()); the mean squares of the errors of
-  // the fit alone, with the NLMS fit's value and with both parts', each sample a 64th of them
-  // (nwc_ms, by MS_1, MS_O, MS_2; a 128th since format 170, since format 171 the means of NWC_GS's
-  // measure), the least of them taken; the fit's errors of the subband's 8, in values, for the
-  // channels after it (nwc_r, 0 where there is no step). Since format 185 a second least squares
-  // fit beside that one, of the same, forgetting by NWC_LAM2 (nwc_Rs, nwc_cs), its errors' mean
-  // as the first's (MS_2S): the one whose mean has been the less is the least squares part)
+  // (since format 169 the fit's errors, in steps, cascaded (nw_run8()): since format 186 NWC_M NLMS fits of its last
+  // NWC_K (nwc_e, a ring of them in values, from nwc_p, twice over since format 262; their weights nwc_w, each by its
+  // own error a step of 0.325, 0.01, 0.003 and NWC_MU of their power; a fifth's, 0.03, before format 262), their values
+  // weighed by (m / m_i)^NWC_P, m_i a fit's errors' mean, m the least of them; of what that leaves a least squares fit
+  // by the 2 nearest earlier channels' errors and values of the sample, forgetting by NWC_LAM a sample (nwc_R,
+  // nw_lsq()); the fit's errors of the subband's 8, in values, for the channels after it (nwc_r, 0 where there is no
+  // step). (Before format 262 a second least squares fit beside it, of the same, forgetting by 0.9615, the one whose
+  // errors' mean had been the less taken)
   static constexpr int NWC_K = 32;
-  static_assert((NWC_K & (NWC_K - 1)) == 0 && NWC_K % 4 == 0, "nwc_e's ring a power of 2, nw_dot()'s 4s");
+  static_assert((NWC_K & (NWC_K - 1)) == 0 && NWC_K % 8 == 0, "nwc_e's ring a power of 2, its sums by 8s");
   // (NWC_MU 0.02 and NWC_LAM 0.88 before format 171, 0.08 and 0.85 before format 185, NWC_MU 0.1 before format 226,
-  // 0.13 before format 227, 0.169 before format 230, NWC_LAM 0.9 before format 229, 0.915 before format 230; NWC_LAM2
-  // 0.97 before format 229, 0.95 before format 233; NWC_RIDGE 0.04 before format 171, 0.02 before format 226, 0.026
-  // before format 229, 0.075 before format 233)
-  static constexpr double NWC_MU = 0.1, NWC_LAM = 0.9332, NWC_LAM2 = 0.9615, NWC_RIDGE = 0.058;
+  // 0.13 before format 227, 0.169 before format 230, NWC_LAM 0.9 before format 229, 0.915 before format 230; NWC_RIDGE
+  // 0.04 before format 171, 0.02 before format 226, 0.026 before format 229, 0.075 before format 233)
+  static constexpr double NWC_MU = 0.1, NWC_LAM = 0.96, NWC_RIDGE = 0.058;
   // (since format 187 each NLMS fit's step by its error times s / sqrt(s^2 + NWC_RK e^2), s the
   // spread: robust to the errors it can't follow, as the fits' samples' weights are (NW_WG))
   static constexpr double NWC_RK = 0.065;
-  // (since format 186 NWC_M more NLMS fits beside that one, of the same, stepping by 0.25, 0.03,
-  // 0.01 and 0.003 of the power (nwc_mux(); nwc_wx), each by its own error, their errors' means as
-  // its (nwc_ms's first): the NLMS part their values weighed by (m / m_i)^NWC_P, m_i a fit's errors'
-  // mean and m the least of them (the weighed value's errors' mean MS_OC); the cascade's four choices,
-  // where the least was taken, weighed so too, by NWC_PT (64 before format 229, where with the quick
-  // fits' two they became six)
+  // (the cascade's choices, where before format 186 the least was taken, weighed as the NLMS fits' values, by NWC_PT;
+  // 64 before format 229, where with the quick fits' two they became six)
   static constexpr int NWC_M = 4, NWC_P = 32, NWC_PT = 32;
-  static constexpr double nwc_mux(int i) { return i == 0 ? 0.25 : i == 1 ? 0.03 : i == 2 ? 0.01 : 0.003; }
-  // (since format 258 four doubles at once, the compiler's vectors: AVX2's registers, elsewhere two of
-  // SSE2's, the same sums)
-  typedef double NwV __attribute__((vector_size(32)));
-  typedef double NwVu __attribute__((vector_size(32), aligned(8), may_alias));  // (in memory, as LpVu)
-  static INLINE NwV nv_ld(const double* p) { return *(const NwVu*)p; }
-  static INLINE void nv_st(double* p, NwV v) { *(NwVu*)p = v; }
-  static INLINE NwV nv_all(double x) { return NwV{x, x, x, x}; }
-  static INLINE double nv_sum(NwV v) { return (v[0] + v[1]) + (v[2] + v[3]); }
-  static INLINE NwV nv_sum4(NwV a, NwV b, NwV c, NwV d) {  // (each one's nv_sum())
-#ifdef DTSD_AVX2
-    const __m256d t = _mm256_hadd_pd((__m256d)a, (__m256d)b), u = _mm256_hadd_pd((__m256d)c, (__m256d)d);
-    return (NwV)_mm256_add_pd(_mm256_permute2f128_pd(t, u, 0x20), _mm256_permute2f128_pd(t, u, 0x31));
-#else
-    return NwV{nv_sum(a), nv_sum(b), nv_sum(c), nv_sum(d)};
-#endif
-  }
-  static INLINE NwV nv_sqrt(NwV v) {
-#ifdef DTSD_AVX2
-    return (NwV)_mm256_sqrt_pd((__m256d)v);
-#else
-    return NwV{sqrt(v[0]), sqrt(v[1]), sqrt(v[2]), sqrt(v[3])};
-#endif
-  }
-  template <int Q> static INLINE NwV nv_pow(NwV r) {  // (r^Q, Q a power of 2)
+  template <int Q> static INLINE LpV lp_pow(LpV r) {  // (r^Q, Q a power of 2)
     for (int k = 1; k < Q; k *= 2) r *= r;
     return r;
   }
-  // the cascade's NLMS fits' values of x, w's and the NWC_M of wx's (to y); 1 + the sum of x's squares
-  static INLINE double nwc_out(const double* w, const double (*wx)[NWC_K], const double* x, double& y0, double* y) {
-    NwV a = nv_all(0.0), b = a, c = a, d = a, e = a, q = a;
-    for (int k = 0; k < NWC_K; k += 4) {
-      const NwV h = nv_ld(x + k);
-      a += nv_ld(w + k) * h, q += h * h;
-      b += nv_ld(wx[0] + k) * h, c += nv_ld(wx[1] + k) * h, d += nv_ld(wx[2] + k) * h, e += nv_ld(wx[3] + k) * h;
+  static INLINE float lp_least(LpV v) { return -lp_top(-v); }
+  // the NLMS fits' values of x; 1 + the sum of x's squares
+  static INLINE LpV nwc_out(const float (*w)[NWC_K], const float* x, float& pw) {
+    LpV t[NWC_M], p = lp_all(0.0f);
+    for (int m = 0; m < NWC_M; m++) t[m] = p;
+    for (int k = 0; k < NWC_K; k += 8) {
+      const LpV h = lp_ld(x + k);
+      for (int m = 0; m < NWC_M; m++) t[m] += lp_ld(w[m] + k) * h;
+      p += h * h;
     }
-    y0 = nv_sum(a), nv_st(y, nv_sum4(b, c, d, e));
-    return 1.0 + nv_sum(q);
+    pw = 1.0f + lp_sum(p);
+    const LpV v = lp_hadd(lp_hadd(t[0], t[1]), lp_hadd(t[2], t[3])), z = lp_all(0.0f);
+    return LP_MIX(v, z, 0, 1, 2, 3, 8, 8, 8, 8) + LP_MIX(v, z, 4, 5, 6, 7, 8, 8, 8, 8);
   }
-  // their weights' steps along x, by s and by t
-  static INLINE void nwc_step(double* w, double (*wx)[NWC_K], const double* x, double s, NwV t) {
-    const NwV s0 = nv_all(s), t0 = nv_all(t[0]), t1 = nv_all(t[1]), t2 = nv_all(t[2]), t3 = nv_all(t[3]);
-    for (int k = 0; k < NWC_K; k += 4) {
-      const NwV h = nv_ld(x + k);
-      nv_st(w + k, nv_ld(w + k) + s0 * h);
-      nv_st(wx[0] + k, nv_ld(wx[0] + k) + t0 * h), nv_st(wx[1] + k, nv_ld(wx[1] + k) + t1 * h);
-      nv_st(wx[2] + k, nv_ld(wx[2] + k) + t2 * h), nv_st(wx[3] + k, nv_ld(wx[3] + k) + t3 * h);
+  // their weights' steps along x, by s's
+  static INLINE void nwc_step(float (*w)[NWC_K], const float* x, LpV s) {
+    for (int k = 0; k < NWC_K; k += 8) {
+      const LpV h = lp_ld(x + k);
+      for (int m = 0; m < NWC_M; m++) lp_st(w[m] + k, lp_ld(w[m] + k) + h * s[m]);
     }
-  }
-  template <int Q> static INLINE double nwc_pow(double r) {  // (r^Q, Q a power of 2)
-    for (int k = 1; k < Q; k *= 2) r *= r;
-    return r;
   }
   // (since format 171 each choice's errors measured by g = e^2 / (e^2 + NWC_GS s^2), s the spread,
   // in steps, and not by their squares, their means an NWC_GR-th a sample (a 128th before, a 256th
   // before format 226, a 150th before format 227, a 115th before format 229): a choice is as good as
   // how often it's near, not how far its misses go; NWC_GS 16 before format 226)
   static constexpr double NWC_GS = 10.4, NWC_GR = 117.0;
-  // (since format 171 the two parts blended, and in the subbands under NW_BL the other fit's value
-  // less the one taken (nwb_x()): a least squares fit of the fit's error on the three, forgetting by
-  // NWB_LAM a sample, its ridge NWB_RIDGE of its mean diagonal (nwb_R, the sums of their products,
-  // its lower 3 by 3 by rows, nwb_c, of them by the error; nwb_solve()): a fourth choice, by the
-  // mean square of its errors (MS_B) as the other three's; since format 229 on five, the quick
-  // fits' values less the fit's the fourth and fifth (nw_fx, nw_fx2; its lower 5 by 5), its
-  // coefficients kept (nwb_a) and re-solved every NWB_P-th sample, 0 till the first; since format 230
-  // on six, the third quick fit's the sixth (nw_fx3, before format 242 0 from NW_BL up))
+  // (since format 171 the parts blended: a least squares fit of the fit's error, forgetting by NWB_LAM a sample, its
+  // ridge NWB_RIDGE of its mean diagonal (nwb_R), on the NLMS part, the channels' and the less weighed of the two fits'
+  // values less the fit's (nw_lstart()'s and the short one's; since format 187 both weighed); since format 229 on the
+  // quick fits' too (nw_fx, nw_fx2), since format 230 the third's (nw_fx3): a choice as the others, its coefficients
+  // solved as each 8 samples start (since format 262; every 4th sample before, then of a second blend, forgetting by
+  // 0.95, the faster's where the better by a 125th))
   // (NWB_LAM 0.998 before format 185, 0.997 before format 229; NWB_RIDGE 0.01 before format 229)
-  static constexpr double NWB_LAM = 0.9972, NWB_RIDGE = 0.0975;
-  // (since format 185 a second blend beside it, of the same, forgetting by NWB_LAM2 (nwb_Rf, nwb_cf), its
-  // errors' mean as the first's (MS_BF): the fourth choice the one whose mean has been the less, the faster's
-  // where under NWB_K of the other's)
-  static constexpr double NWB_LAM2 = 0.95, NWB_K = 0.992;  // (NWB_LAM2 0.98 before format 229, NWB_K 0.99 before format 226)
-  static constexpr int NWB_N = 6, NWB_P = 4;  // (since format 229; NWB_N 5 before format 230)
-  alignas(64) double nwb_R[NCH][NSUB][24], nwb_c[NCH][NSUB][8];
-  alignas(64) double nwb_Rf[NCH][NSUB][24], nwb_cf[NCH][NSUB][8];
-  alignas(64) double nwb_a[NCH][NSUB][8], nwb_af[NCH][NSUB][8];  // (since format 229 the two blends' coefficients)
-  // (in steps: the other fit's value less the one taken, nwo less nwy, since format 187 where both
-  // are weighed the less weighed one's less the two's weighed; 0 outside the subbands under NW_BL)
-  static double nwb_x(bool nwl, double nwy, double nwo, double sc) { return nwl ? (nwo - nwy) * sc : 0.0; }
-#ifdef DTSD_AVX2
-  // (the cascade's and the blend's sums of a sample (code_q_t()'s), the AVX2 build's: R's lower
-  // triangle by rows, each entry L R + x_i x_k (and M R2 + x_i x_k), c's L c + x_i y (M c2 + x_i y),
-  // 4 entries at a time, the products' lanes made by permutes: each entry as the rows' loops make it.
-  // nw_tri4: 4 by 4 (10 entries); nw_tri6: 6 by 6 (21), its last row and c's last where x6, else
-  // untouched)
-  static INLINE void nw_lup(double* R, double* R2, __m256d hh, __m256d L, __m256d M) {
-    _mm256_storeu_pd(R, _mm256_add_pd(_mm256_mul_pd(L, _mm256_loadu_pd(R)), hh));
-    _mm256_storeu_pd(R2, _mm256_add_pd(_mm256_mul_pd(M, _mm256_loadu_pd(R2)), hh));
+  static constexpr double NWB_LAM = 0.9986, NWB_RIDGE = 0.0975;
+  // A least squares fit of e on N regressors h (its first lanes), forgetting by lam a sample: R's rows the sums of
+  // h h', each with its one of h e in lane ls_c(N), past them
+  static constexpr int ls_c(int N) { return N == 4 ? 4 : 6; }
+  template <int N> static INLINE void nw_sums(LpV* R, LpV h, float e, float lam) {
+    alignas(32) float t[8];
+    lp_st(t, h), t[ls_c(N)] = e;
+    const LpV z = lp_ld(t);
+    for (int k = 0; k < N; k++) R[k] = R[k] * lam + z * t[k];
   }
-  static INLINE void nw_tri4(double* R, double* R2, double* c, double* c2, const double* x, double y, double l, double m) {
-    const __m256d L = _mm256_set1_pd(l), M = _mm256_set1_pd(m), v = _mm256_loadu_pd(x);
-    nw_lup(R, R2, _mm256_mul_pd(_mm256_permute4x64_pd(v, 0x94), _mm256_permute4x64_pd(v, 0x10)), L, M);  // (1 1 2 | 0 0 1 0 -> 0,1,1,2 by 0,0,1,0)
-    nw_lup(R + 4, R2 + 4, _mm256_mul_pd(_mm256_permute4x64_pd(v, 0xFA), _mm256_permute4x64_pd(v, 0x49)), L, M);
-    const double h83 = x[3] * x[2], h93 = x[3] * x[3];
-    R[8] = l * R[8] + h83, R2[8] = m * R2[8] + h83;
-    R[9] = l * R[9] + h93, R2[9] = m * R2[9] + h93;
-    const __m256d hy = _mm256_mul_pd(v, _mm256_set1_pd(y));
-    _mm256_storeu_pd(c, _mm256_add_pd(_mm256_mul_pd(L, _mm256_loadu_pd(c)), hy));
-    _mm256_storeu_pd(c2, _mm256_add_pd(_mm256_mul_pd(M, _mm256_loadu_pd(c2)), hy));
-  }
-  static INLINE void nw_tri6(double* R, double* R2, double* c, double* c2, const double* x, double y, double l, double m, bool x6) {
-    const __m256d L = _mm256_set1_pd(l), M = _mm256_set1_pd(m), v = _mm256_loadu_pd(x);
-    const __m256d h4 = _mm256_set1_pd(x[4]);
-    nw_lup(R, R2, _mm256_mul_pd(_mm256_permute4x64_pd(v, 0x94), _mm256_permute4x64_pd(v, 0x10)), L, M);  // (0,1,1,2 by 0,0,1,0)
-    nw_lup(R + 4, R2 + 4, _mm256_mul_pd(_mm256_permute4x64_pd(v, 0xFA), _mm256_permute4x64_pd(v, 0x49)), L, M);  // (2,2,3,3 by 1,2,0,1)
-    nw_lup(R + 8, R2 + 8, _mm256_mul_pd(_mm256_blend_pd(_mm256_permute4x64_pd(v, 0xFF), h4, 0xC), _mm256_permute4x64_pd(v, 0x4E)), L,
-           M);  // (3,3,4,4 by 2,3,0,1)
-    // (entries 12 to 15: 4,4,4,5 by 2,3,4,0; the last, row 5's first, where x6)
-    const __m256d a3 = _mm256_setr_pd(x[4], x[4], x[4], x[5]), b3 = _mm256_blend_pd(_mm256_permute4x64_pd(v, 0x0E), h4, 0x4);
-    const __m256d hh3 = _mm256_mul_pd(a3, b3);
-    const __m256d r3 = _mm256_add_pd(_mm256_mul_pd(L, _mm256_loadu_pd(R + 12)), hh3);
-    const __m256d s3 = _mm256_add_pd(_mm256_mul_pd(M, _mm256_loadu_pd(R2 + 12)), hh3);
-    const __m256d hy = _mm256_mul_pd(v, _mm256_set1_pd(y));
-    _mm256_storeu_pd(c, _mm256_add_pd(_mm256_mul_pd(L, _mm256_loadu_pd(c)), hy));
-    _mm256_storeu_pd(c2, _mm256_add_pd(_mm256_mul_pd(M, _mm256_loadu_pd(c2)), hy));
-    const double h4y = x[4] * y;
-    c[4] = l * c[4] + h4y, c2[4] = m * c2[4] + h4y;
-    if (x6) {
-      _mm256_storeu_pd(R + 12, r3), _mm256_storeu_pd(R2 + 12, s3);
-      nw_lup(R + 16, R2 + 16, _mm256_mul_pd(_mm256_set1_pd(x[5]), _mm256_setr_pd(x[1], x[2], x[3], x[4])), L, M);  // (5 by 1,2,3,4)
-      const double h20 = x[5] * x[5], h5y = x[5] * y;
-      R[20] = l * R[20] + h20, R2[20] = m * R2[20] + h20;
-      c[5] = l * c[5] + h5y, c2[5] = m * c2[5] + h5y;
-    } else {
-      _mm256_storeu_pd(R + 12, _mm256_blend_pd(r3, _mm256_loadu_pd(R + 12), 0x8));
-      _mm256_storeu_pd(R2 + 12, _mm256_blend_pd(s3, _mm256_loadu_pd(R2 + 12), 0x8));
+  // (R + d I) a = c, d R's mean diagonal by ridge, by elimination: a, 0 after its N (all 0 where a pivot isn't
+  // positive: a damaged stream's). Since format 262 in floats
+  template <int N> static INLINE LpV nw_lsq(const LpV* R, float ridge) {
+    alignas(32) float t[N][8];
+    float d = 0.0f;
+    bool ok = true;
+    for (int i = 0; i < N; i++) lp_st(t[i], R[i]), d += t[i][i];
+    d = d * (ridge / (float)N) + 1e-9f;
+    for (int i = 0; i < N; i++) {
+      const float p = t[i][i] + d;
+      ok &= p > 0.0f;
+      const LpV r = lp_ld(t[i]) * (1.0f / p);
+      for (int k = 0; k < N; k++)
+        if (k != i) lp_st(t[k], lp_ld(t[k]) - r * t[k][i]);
+      lp_st(t[i], r);
     }
+    LpV a = lp_all(0.0f);
+    if (ok)
+      for (int i = 0; i < N; i++) a[i] = t[i][ls_c(N)];
+    return a;
   }
-#endif
-  // (R + d I) a = c by L D L' (R's lower N by N by rows, 3 by 3 before format 229, d its mean
-  // diagonal by NWB_RIDGE): a, 0 where a pivot isn't positive (since format 185 L's products by the
-  // pivots, dv, not over their inverses: fewer divisions; before format 229 a h, every sample; since
-  // format 230 N the blend's inputs, NWB_N where the third quick fit is, NWB_N - 1 elsewhere: by x3,
-  // the two below)
-  template <int N> static void nwb_solve(const double* R, const double* c, double* a) {
-    double tr = 0.0;
-    for (int i = 0; i < N; i++) tr += R[i * (i + 3) / 2];
-    const double d = tr / N * NWB_RIDGE + 1e-9;
-    double L[N * (N + 1) / 2], iD[N], dv[N], z[N];
-    for (int i = 0, ri = 0; i < N; ri += ++i) {
-      for (int k = 0, rk = 0; k < i; rk += ++k) {
-        double t = R[ri + k];
-        for (int m = 0; m < k; m++) t -= L[ri + m] * L[rk + m] * dv[m];
-        L[ri + k] = t * iD[k];
-      }
-      double t = R[ri + i] + d;
-      for (int m = 0; m < i; m++) t -= L[ri + m] * L[ri + m] * dv[m];
-      if (!(t > 0.0)) {
-        for (int k = 0; k < N; k++) a[k] = 0.0;
-        return;
-      }
-      dv[i] = t, iD[i] = 1.0 / t;
-    }
-    for (int i = 0, ri = 0; i < N; ri += ++i) {
-      double t = c[i];
-      for (int m = 0; m < i; m++) t -= L[ri + m] * z[m];
-      z[i] = t;
-    }
-    for (int i = N - 1; i >= 0; i--) {
-      double t = z[i] * iD[i];
-      for (int m = i + 1; m < N; m++) t -= L[m * (m + 1) / 2 + i] * a[m];
-      a[i] = t;
-    }
-  }
-  template <int N> static double nwb_dot(const double* a, const double* h) {
-    double t = a[0] * h[0];
-    for (int k = 1; k < N; k++) t += a[k] * h[k];
-    return t;
-  }
-  // (since format 230 the blend's coefficients solved, by its inputs, and its value)
-  static void nwb_solve(bool x3, const double* R, const double* c, double* a) {
-    if (x3) nwb_solve<NWB_N>(R, c, a);
-    else nwb_solve<NWB_N - 1>(R, c, a);
-  }
-  static double nwb_dot(bool x3, const double* a, const double* h) { return x3 ? nwb_dot<NWB_N>(a, h) : nwb_dot<NWB_N - 1>(a, h); }
-#ifdef DTSD_AVX2
-  // (the AVX2 build's: two of the solves at once, (R, c) into a and (R2, c2) into a2, each in a lane
-  // of its own, by the same operations as nwb_solve()'s and nwc_solve()'s, a pivot's two divisions
-  // in one instruction: the chains of divisions, the solves' time, side by side; a lane whose pivot
-  // isn't positive goes on, its values unread, the lane's results 0 at the end)
-  static INLINE __m128d nw_ld2(const double* a, const double* b, int i) { return _mm_loadh_pd(_mm_load_sd(a + i), b + i); }
-  template <int N> static INLINE __m128d nw_ldl2(const double* R, const double* R2, __m128d d, __m128d* L, __m128d* iD) {
-    __m128d dv[N], ok = _mm_castsi128_pd(_mm_set1_epi32(-1));
-    for (int i = 0, ri = 0; i < N; ri += ++i) {
-      for (int k = 0, rk = 0; k < i; rk += ++k) {
-        __m128d t = nw_ld2(R, R2, ri + k);
-        for (int m = 0; m < k; m++) t = _mm_sub_pd(t, _mm_mul_pd(_mm_mul_pd(L[ri + m], L[rk + m]), dv[m]));
-        L[ri + k] = _mm_mul_pd(t, iD[k]);
-      }
-      __m128d t = _mm_add_pd(nw_ld2(R, R2, ri + i), d);
-      for (int m = 0; m < i; m++) t = _mm_sub_pd(t, _mm_mul_pd(_mm_mul_pd(L[ri + m], L[ri + m]), dv[m]));
-      ok = _mm_and_pd(ok, _mm_cmpgt_pd(t, _mm_setzero_pd()));
-      dv[i] = t, iD[i] = _mm_div_pd(_mm_set1_pd(1.0), t);
-    }
-    return ok;
-  }
-  template <int N> static INLINE void nw_back2(const double* c, const double* c2, const __m128d* L, const __m128d* iD, __m128d* a) {
-    __m128d z[N];
-    for (int i = 0, ri = 0; i < N; ri += ++i) {
-      __m128d t = nw_ld2(c, c2, i);
-      for (int m = 0; m < i; m++) t = _mm_sub_pd(t, _mm_mul_pd(L[ri + m], z[m]));
-      z[i] = t;
-    }
-    for (int i = N - 1; i >= 0; i--) {
-      __m128d t = _mm_mul_pd(z[i], iD[i]);
-      for (int m = i + 1; m < N; m++) t = _mm_sub_pd(t, _mm_mul_pd(L[m * (m + 1) / 2 + i], a[m]));
-      a[i] = t;
-    }
-  }
-  template <int N> static INLINE void nwb_solve2(const double* R, const double* c, double* a, const double* R2, const double* c2, double* a2) {
-    __m128d tr = _mm_setzero_pd();
-    for (int i = 0; i < N; i++) tr = _mm_add_pd(tr, nw_ld2(R, R2, i * (i + 3) / 2));
-    const __m128d d = _mm_add_pd(_mm_mul_pd(_mm_div_pd(tr, _mm_set1_pd((double)N)), _mm_set1_pd(NWB_RIDGE)), _mm_set1_pd(1e-9));
-    __m128d L[N * (N + 1) / 2], iD[N], x[N];
-    const __m128d ok = nw_ldl2<N>(R, R2, d, L, iD);
-    nw_back2<N>(c, c2, L, iD, x);
-    for (int k = 0; k < N; k++) x[k] = _mm_and_pd(x[k], ok), _mm_storel_pd(a + k, x[k]), _mm_storeh_pd(a2 + k, x[k]);
-  }
-  static INLINE void nwb_solve2(bool x3, const double* R, const double* c, double* a, const double* R2, const double* c2, double* a2) {
-    if (x3) nwb_solve2<NWB_N>(R, c, a, R2, c2, a2);
-    else nwb_solve2<NWB_N - 1>(R, c, a, R2, c2, a2);
-  }
-#endif
-  alignas(64) double nwc_w[NCH][NSUB][NWC_K], nwc_e[NCH][NSUB][NWC_K];
-  // (since format 258 the errors' means side by side, by place: the NWC_M fits' 0-3, then as MS_* say:
-  // the fit's alone, with NWC_MU's fit's value, with the NLMS part, with the least squares part, by
-  // either of its fits, the blend's, the faster's, and the three quick fits')
-  enum { MS_1 = 4, MS_O = 5, MS_OC = 6, MS_2 = 7, MS_2S = 8, MS_B = 9, MS_BF = 10, MS_X = 11 };
-  alignas(64) double nwc_ms[NCH][NSUB][16];
-  alignas(64) double nwc_wx[NCH][NSUB][NWC_M][NWC_K];
-  alignas(64) double nwc_r[NCH][NSUB][8], nwc_R[NCH][NSUB][12], nwc_c[NCH][NSUB][4], nwc_Rs[NCH][NSUB][12],
-      nwc_cs[NCH][NSUB][4];
+  alignas(64) float nwc_w[NCH][NSUB][NWC_M][NWC_K], nwc_e[NCH][NSUB][2 * NWC_K];
+  // (since format 258 the errors' means side by side: the NWC_M NLMS fits', then the choices', by place: the fit alone,
+  // with the NLMS part, with the channels' too, the blend, the quick fits' (the third far off where there is none))
+  enum { MS_1 = NWC_M, MS_OC, MS_2, MS_B, MS_X };
+  static_assert(MS_1 == 4 && MS_X + 4 == 12, "nw_run8()'s vectors of them");
+  alignas(64) float nwc_ms[NCH][NSUB][16];
+  alignas(64) float nwc_r[NCH][NSUB][8];
+  alignas(64) LpV nwc_R[NCH][NSUB][4], nwb_R[NCH][NSUB][6];
   U8 nwc_p[NCH][NSUB];
-  // (R + d I) a = c by L D L' (R's lower 4 by 4 by rows, d its mean diagonal by NWC_RIDGE): a h, 0
-  // where a pivot isn't positive (a damaged stream's; since format 185 L's products by the pivots,
-  // dv, not over their inverses: 10 fewer divisions, the solve about 15% quicker)
-  static double nwc_solve(const double* R, const double* c, const double* h) {
-    const double d = (R[0] + R[2] + R[5] + R[9]) / 4.0 * NWC_RIDGE + 1e-9;
-    double L[10], iD[4], dv[4], z[4], a[4];
-    for (int i = 0, ri = 0; i < 4; ri += ++i) {
-      for (int k = 0, rk = 0; k < i; rk += ++k) {
-        double t = R[ri + k];
-        for (int m = 0; m < k; m++) t -= L[ri + m] * L[rk + m] * dv[m];
-        L[ri + k] = t * iD[k];
-      }
-      double t = R[ri + i] + d;
-      for (int m = 0; m < i; m++) t -= L[ri + m] * L[ri + m] * dv[m];
-      if (!(t > 0.0)) return 0.0;
-      dv[i] = t, iD[i] = 1.0 / t;
-    }
-    for (int i = 0, ri = 0; i < 4; ri += ++i) {
-      double t = c[i];
-      for (int m = 0; m < i; m++) t -= L[ri + m] * z[m];
-      z[i] = t;
-    }
-    for (int i = 3; i >= 0; i--) {
-      double t = z[i] * iD[i];
-      for (int m = i + 1; m < 4; m++) t -= L[m * (m + 1) / 2 + i] * a[m];
-      a[i] = t;
-    }
-    return a[0] * h[0] + a[1] * h[1] + a[2] * h[2] + a[3] * h[3];
-  }
-#ifdef DTSD_AVX2
-  // (the AVX2 build's: two at once, as nwb_solve2(), the values into *y and *y2)
-  static INLINE void nwc_solve2(const double* R, const double* c, const double* R2, const double* c2, const double* h, double* y, double* y2) {
-    const __m128d s = _mm_add_pd(_mm_add_pd(_mm_add_pd(nw_ld2(R, R2, 0), nw_ld2(R, R2, 2)), nw_ld2(R, R2, 5)), nw_ld2(R, R2, 9));
-    const __m128d d = _mm_add_pd(_mm_mul_pd(_mm_div_pd(s, _mm_set1_pd(4.0)), _mm_set1_pd(NWC_RIDGE)), _mm_set1_pd(1e-9));
-    __m128d L[10], iD[4], a[4];
-    const __m128d ok = nw_ldl2<4>(R, R2, d, L, iD);
-    nw_back2<4>(c, c2, L, iD, a);
-    __m128d v = _mm_add_pd(_mm_mul_pd(a[0], _mm_set1_pd(h[0])), _mm_mul_pd(a[1], _mm_set1_pd(h[1])));
-    v = _mm_add_pd(_mm_add_pd(v, _mm_mul_pd(a[2], _mm_set1_pd(h[2]))), _mm_mul_pd(a[3], _mm_set1_pd(h[3])));
-    v = _mm_and_pd(v, ok);
-    _mm_storel_pd(y, v), _mm_storeh_pd(y2, v);
-  }
-#endif
   alignas(64) S32 nw_y[NCH][NSUB][NW_NY];
   U8 nw_yp[NCH][NSUB];
-  // (since format 232 the ring's last NW_YD values as doubles, twice over: the one at p (mod NW_YD)
-  // at p and p + NW_YD, and 0 at the NW_YZ to come, push_y() zeroing as it goes; code_q()'s
-  // regressors about the sample's time read whole from it, past the subsubframe's last 0: the same
-  // values, without the ring's wrap, the test or the conversion)
-  static constexpr int NW_YD = 32, NW_YZ = 5;
-  alignas(64) double nw_yd[NCH][NSUB][2 * NW_YD];
-  // channel c's subband b's value at the time of its subsubframe's jj-th in nw_yd (its ring's last 8
-  // that subsubframe's), from NW_YD / 2 before it to NW_YD / 2 - 1 after it at the offsets
-  const double* nw_ydt(int c, int b, int jj) const {
-    return nw_yd[c][b] + ((nw_yp[c][b] + jj + 2 * NW_YD - 8 - NW_YD / 2) & (NW_YD - 1)) + NW_YD / 2;
+  // (since format 232 the ring's last NW_YD values, in floats since format 262, in doubles before, twice
+  // over: the one at p (mod NW_YD) at p and p + NW_YD, and 0 at the NW_YZ to come, push_y() zeroing as
+  // it goes; the regressors of a group of 8 samples read as runs from it, past the group's last 0)
+  static constexpr int NW_YD = 64, NW_YZ = 7;
+  alignas(64) float nw_yd[NCH][NSUB][2 * NW_YD];
+  // in it, channel c's subband b's next value's place, from NW_NO + NW_NLP0 before it to 7 after it; and,
+  // where its last 8 are of the group at hand, the first of those's, from 16 before it to 16 after it
+  const float* nw_yn(int c, int b) const {
+    return nw_yd[c][b] + ((nw_yp[c][b] - (NW_NO + NW_NLP0)) & (NW_YD - 1)) + (NW_NO + NW_NLP0);
   }
-  static_assert((NW_YD & (NW_YD - 1)) == 0 && 256 % NW_YD == 0 && NW_NO <= NW_YD - NW_YZ && NW_NO <= NW_YD,
-                "nw_yd a power of 2 (nw_yp's wrap a whole number of them), the own lags in it");
-  static_assert(NW_YZ >= NW_NAD && NW_YZ >= 1 + NW_NC1 / 2 && NW_YZ >= NW_NBO + NW_NB - 1 && 8 + NW_NAD <= NW_YD - NW_YZ &&
-                    9 + NW_NC1 / 2 <= NW_YD - NW_YZ && 8 - NW_NBO <= NW_YD - NW_YZ && -NW_NBO <= NW_YD / 2 && 1 + NW_NC1 / 2 < NW_YD / 2,
-                "nw_yd's 0 past the subsubframe's last, its values before, as far as code_q() reads them");
-  // (since format 232) code_q()'s channel c's values of the subbands above and below b about the
-  // sample j's time, the one at it at [0] (*va, *vb), from jra and jrb before it to after it at
-  // least: nw_yd's, xa's and xb's of the core channel's in the extension pass, 0's where it has none
-  INLINE void nw_ngv(const CoreRec& r, const CoreSub& s, int c, int b, int j, int jra, int jrb, double* xa, double* xb,
-                     const double** va, const double** vb) const {
-    static const double ngz[2 * NW_NAD + 1] = {};
-    *va = *vb = ngz + NW_NAD;
-    if (nw_xc(r, c) && nw_fok[c]) {
-      if (b + 1 < NSUB) nw_cvr(c, b + 1, j, jra, xa + NW_NAD), *va = xa + NW_NAD;
-      nw_cvr(c, b - 1, j, jrb, xb + NW_NAD), *vb = xb + NW_NAD;
-    } else if (c >= r.ch0() && !bound[c]) {
-      const int nv = r.nvqsub[c];
-      if (b + 1 < nv && s.abits[c][b + 1]) *va = nw_ydt(c, b + 1, j & 7);
-      if (b - 1 < nv && s.abits[c][b - 1]) *vb = nw_ydt(c, b - 1, j & 7);
-    }
-  }
-  // the long fit's: v's from its k0-th of nw_nad()'s turns on, at o; past them
-  static_assert(NW_NH == 12 && nw_hn(0) == 5 && nw_hn(1) == 5 && nw_hn(2) == 1 && nw_hn(3) == 1 && NW_XS0 >= NW_HS0,
-                "code_q()'s short fit's channels' values as written out, the long fit's (nx3) where they are (nwgn)");
-  static INLINE double* nw_ngl(double* o, const double* v, int k0) {
-    for (int k = k0; k <= 2 * NW_NAD; k++) *o++ = v[nw_nad(k)];
-    return o;
-  }
+  const float* nw_yt(int c, int b) const { return nw_yd[c][b] + ((nw_yp[c][b] - 8 - 16) & (NW_YD - 1)) + 16; }
+  static_assert((NW_YD & (NW_YD - 1)) == 0 && 256 % NW_YD == 0 && NW_YD >= NW_NO + NW_NLP0 + NW_YZ && NW_YZ >= 7,
+                "nw_yd a power of 2 (nw_yp's wrap a whole number of them), the own lags in it, its 0s");
+  static_assert(NW_YZ >= NW_NAD && NW_YZ >= 1 + NW_NC1 / 2 && NW_YZ >= NW_NBO + NW_NB - 1 && 8 + NW_NAD <= 16 &&
+                    9 + NW_NC1 / 2 <= 16 && 8 - NW_NBO <= 16,
+                "nw_yd's 0 past the group's last, its values before, as far as nw_group() reads them");
+  // (since format 262) What the 8 samples at hand of an unbound channel's subband share, made at the first of them
+  // (nw_group()). h, each one's regressors, a row, those of the samples among the 8 before it 0 till they are known
+  // (nw_run8(), nw_learn8()), in an order in which each fit's are a run of them:
+  //   C  12  the subband's 5th to 16th last values; from NW_BA up, from its NW_HS0-th value on, the 2 channels' before
+  //          in the subbands either side about the sample
+  //   A   4  its last 4
+  //   B   8  the 4 channels' before at the sample, the 2 nearest's either side of it
+  //   D  20  the subband below's NW_NB (subband 0's the LFE's first), the 2 channels' before NW_NC in the subband
+  //   E      the subband's own past, or from NW_BA up what C took the place of and the rest of the channels' in the
+  //          subbands either side; the channels' errors (subband 0's the rest of the LFE's after them)
+  // The short fit's are C A B, the quick ones' A B, B's first 4 and A B D, the long one's all, from NW_BL up without
+  // D's first 8 and E's own past. y, the fits' values (the short's, the long's, the first quick one's and the third's;
+  // y2 the second's) by those, each of the 8 added to the later ones' as it is known, by lw, the fits' weights of the
+  // subband's last 8. ex, the fit's errors in steps, the newest first, sample q's NWC_K last from ex + 7 - q on; xc
+  // the cascade's 4 of the channels before by sample, xa whether there are any
+  static constexpr int NW_OA = NW_NH, NW_OB = NW_NO, NW_OD = NW_NS, NW_OE = NW_OD + NW_NB + NW_NC;
+  static_assert(NW_XO == NW_NO - NW_NH && NW_XN == NW_NS - NW_OA && NW_X3N == NW_OE - NW_OA, "the quick fits' runs");
+  struct alignas(64) NwGrp {
+    float h[8][NW_GW], y[4][16], y2[8], lw[4][8], ex[8 + NWC_K];
+    float xc[8][8];
+    int o5;  // (where the subband's own 5th to 7th last are in the row, -1 none)
+    bool l, x, x3, cs, lean, xa;  // (the long fit's, the quick ones, the third; the cascade not; lean)
+  } nw_gr;
   // (since format 224 the extension pass's channels (XCH's, XXCH's: model.inc's xpass 1) take the
   // core's of the same time as their earlier channels: a decoder mixes an extension channel into the
   // core's (6.1's back centre into the surrounds, at 1/sqrt(2)) and takes it out again. The core's
@@ -1425,13 +1171,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (t < 0 || t >= nw_nt || nw_nt - t > NW_NY) return 0.0;
     return (double)nw_y[c][b][(nw_yp[c][b] - nw_nt + t) & (NW_NY - 1)];
   }
-  // (since format 232) nw_cv()'s of the samples j - jr to j + jr at o[-jr] to o[jr]
-  INLINE void nw_cvr(int c, int b, int j, int jr, double* o) const {
+  // (since format 232) nw_cv()'s of the n samples from j on
+  INLINE void nw_cvr(int c, int b, int j, int n, float* o) const {
     const int t0 = fb0 + j, lo = nw_nt > NW_NY ? nw_nt - NW_NY : 0, p = nw_yp[c][b] - nw_nt;
     const S32* const y = nw_y[c][b];
-    for (int d = -jr; d <= jr; d++) {
+    for (int d = 0; d < n; d++) {
       const int t = t0 + d;
-      o[d] = t >= lo && t < nw_nt ? (double)y[(p + t) & (NW_NY - 1)] : 0.0;
+      o[d] = t >= lo && t < nw_nt ? (float)y[(p + t) & (NW_NY - 1)] : 0.0f;
     }
   }
   // the core's channel c's first scale factor of subband k, 1 + it where it has ABITS there (else 0),
@@ -1449,14 +1195,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     int g, g4, ac;
     bool ok;
   } nw_lc[NCH][NSUB];
-  double nw_sm[NCH][NSUB], nw_am[NCH][NSUB];
-  U8 nw_sn[NCH][NSUB], nw_an[NCH][NSUB];
+  double nw_sm[NCH][NSUB];
+  U8 nw_sn[NCH][NSUB];
   double nw_ba[NCH][NSUB], nw_bb[NCH][NSUB];
   // (since format 172 the spread nw_bb a blend of two, (1 - w) nw_bs + w nw_bf, nw_bs a 64th a
   // sample as nw_bb was, nw_bf an NW_BF-th; the channel's w, nw_bw, from 0 in 0..1, learned by
   // the logistic's log-loss of the fit's residuals: by NW_BE of its gradient a sample, where the
   // spread is NW_BM or more; the blend the logistic's scale and the fits' weights', the slow one
-  // what the fit's use and the class coder's ql and nl go by)
+  // what the fit's use and the class coder's ql and nl go by. Since format 262 the 8 samples' gradients
+  // together, once they're coded, as all of those below: nw_end8())
   double nw_bs[NCH][NSUB], nw_bf[NCH][NSUB], nw_bw[NCH];
   // (NW_BF 8 and NW_BE 0.005 before format 185, NW_BE 0.008 and NW_BM 0.5 before format 230, NW_BF
   // 6 before format 234, NW_BM 0.385 before format 238, 0.35 before format 242)
@@ -1471,48 +1218,19 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr double NW_LCE = 0.004, NW_LCL = 0.55, NW_LCH = 1.69;
   // (since format 225 times the channel's own two by the sample's place in its 8, each from 1,
   // learned as nw_lsc is, within NW_LJL..NW_LJH: nw_lj by the subband's group (subband 0, 1-3,
-  // 4-15, the rest: nw_ljg()) at NW_LJE, nw_ls by the subband at NW_LSE; nw_lsj() their product)
+  // 4-15, the rest: nw_ljg()) at NW_LJE, nw_ls by the subband at NW_LSE.
   // Since format 233 times a third, nw_la by the ABITS a (15 the rest), learned so at NW_LAE: the
   // low ABITS' values the nearer their centres than the spread says, the scale at ABITS 1-2 some
   // 0.85 of the rest's)
-  alignas(64) double nw_lj[NCH][4][8], nw_ls[NCH][NSUB][8], nw_la[NCH][16];
+  alignas(64) float nw_lj[NCH][4][8], nw_ls[NCH][NSUB][8];
+  double nw_la[NCH][16];
   // (NW_LJL 0.5 before format 226, 0.65 before format 240; NW_LJE 0.0005 before format 238)
   static constexpr double NW_LJE = 0.00065, NW_LSE = 0.0013, NW_LJL = 0.845, NW_LJH = 2.0;
   static constexpr double NW_LAE = 0.0005;
   static int nw_ljg(int b) { return b == 0 ? 0 : b < 4 ? 1 : b < 16 ? 2 : 3; }
-  double nw_lsj(int ch, int b, int j, int a) const {
-    return nw_lj[ch][nw_ljg(b)][j & 7] * nw_ls[ch][b][j & 7] * nw_la[ch][a < 15 ? a : 15];
-  }
-  // (since format 225 the z path's logistic scale, zsc, times the channel's nw_zc and its nw_za by
-  // the subband below's surprise at the sample's place this subsubframe: nw_zx, the |residual| over
-  // the scale it was coded at, either path's (its subsubframe nw_zxi), in nw_zbk()'s 8 buckets, 8
-  // none; each from 1, learned as nw_lsc is, at NW_ZE, within NW_LJL..NW_LJH and NW_ZAL..NW_ZAH)
-  alignas(64) double nw_zc[NCH], nw_za[NCH][9], nw_zx[NCH][NSUB][8];
-  alignas(64) S64 nw_zxi[NCH][NSUB][8];
-  // (NW_ZAL 0.3 before format 226, 0.39 before format 240; NW_ZE 0.002 before format 240)
-  static constexpr double NW_ZE = 0.00118, NW_ZAL = 0.507, NW_ZAH = 3.0;
-  static int nw_zbk(double x) { return x < 0.35 ? 0 : x < 0.7 ? 1 : x < 1.05 ? 2 : x < 1.4 ? 3 : x < 2.0 ? 4 : x < 2.8 ? 5 : x < 4.0 ? 6 : 7; }
-  // (since format 233 nw_za's bucket the root mean square of the subband below's surprises at the
-  // sample's place and either side of it, those coded this subsubframe, 8 none (nw_zbs()): the one
-  // at the place alone the noisier)
-  INLINE int nw_zbs(int ch, int b, int jj, S64 id) const {
-    const double* const x = nw_zx[ch][b - 1];
-    const S64* const xi = nw_zxi[ch][b - 1];
-    double t = 0.0;
-    int n = 0;
-    if (jj > 0 && xi[jj - 1] == id) t += x[jj - 1] * x[jj - 1], n++;
-    if (jj < 7 && xi[jj + 1] == id) t += x[jj + 1] * x[jj + 1], n++;
-    if (xi[jj] == id) t += x[jj] * x[jj], n++;
-    return n ? nw_zbk(sqrt(t / n)) : 8;
-  }
-  // (since format 233 the z path's centre, the fit's value nwd0 shrunk by its gain g (nwg), as nwd0 (g
-  // (1 + k1) + (1 - g) k2): k1 and k2 the channel's by the ABITS' class (nw_akc(): 0-2, 3-6, 7-10, the
-  // rest), from NW_KC0 and 0, each value they code a step NW_KCE of the log-loss's gradient, tanh(e /
-  // 2) times its regressor (g nwd0 and (1 - g) nwd0 over the scale, e the residual over it) over 1
-  // plus their squares, within -1..1: the values the z path codes lie nearer 0 than g nwd0, k1 some
-  // -0.4 in hindsight in every class; NW_KC0 -0.4 before format 234, -0.52 before format 238)
-  double nw_ck[NCH][4][2];
-  static constexpr double NW_KCE = 0.04, NW_KC0 = -0.676;
+  // (since format 233 the z path's centre the fit's value shrunk by its gain, times 1 + NW_KC0: the values it codes lie
+  // nearer 0 than that has them; before format 262 the channel's by the ABITS' class, learned from there)
+  static constexpr double NW_KC0 = -0.676;  // (-0.4 before format 234, -0.52 before format 238)
   static int nw_akc(int a) { return a <= 2 ? 0 : a <= 6 ? 1 : a <= 10 ? 2 : 3; }
   // (since format 225, where both the fit and the z path can code a sample, the fit warm and a cell's
   // rule held: how each one's logistic has priced the subband's values, -log2 of its mass at the
@@ -1521,127 +1239,74 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // under 0, its spread under NW_TH of the values' or not)
   double nw_dk[NCH][NSUB];
   static constexpr double NW_KD = 0.002;  // (1/512 before format 226)
-  // (since format 226 where the z path codes such a value, its logistic mixed with the fit's, the
-  // fit's weight 1 / (1 + 2^dq), dq the price difference decayed by NW_QD a value (nw_dq), where
-  // NW_QL or more, NW_QH at most: code_index_nw()'s tails; the prices on every value the z path
-  // codes, the switch's every 4th still)
-  double nw_dq[NCH][NSUB];
-  static constexpr double NW_QD = 0.5, NW_QL = 0.1, NW_QH = 0.7;
-  // (since format 234 dq plus a bias, nw_qb, the channel's by the ABITS' class (nw_akc()) and the
-  // subband below's surprise's bucket (nw_zbs()'s, 0-8), from 0: each value the z path codes there
-  // a step NW_QBE of the gradient in it of the mixture's price, as the weight's before its limits w
-  // weighs the two logistics' masses at the value, pf and pz: (pf - pz) w (1 - w) / (w pf + (1 - w)
-  // pz), within -8..8)
-  double nw_qb[NCH][36];
-  static constexpr double NW_QBE = 0.01;
-  // (since format 255 the fit's value, shrunk by g, moved toward 0 or away from it by a share of
-  // se, its spread at the logistic's scale (nw_lsc nw_lsj nw_bb), from the channel's table nw_cs,
-  // from 0: by up, where the subband's last part's RMS fell less this part's scale factor in its
-  // steps, and log2 |value| / se, bilinear between knots at up -3, -1.4, -0.45, 0, 0.45, 1.4, 3
-  // (NW_CSU, up within -3..3; a row of its own where no part came before) and at |value| / se 1/4,
-  // 1/2, 1, 2, 4, 8, 16 (within them; its knot by its exponent, its weight the log2 of its mantissa
-  // by a quadratic, within 0.0077), by the side of the subband's transient (none, before, after)
-  // and the PMODE; each value the fit codes a step NW_CSE of the log-loss's gradient, tanh(e / 2)
-  // se / s, e the residual over the scale s it was coded at, shared by the entries' weights, each
-  // within -1..1; the spreads (nw_bs, nw_bf) the residuals of the value unmoved, as before. The
-  // louder this part than the last, the more away; the quieter, the more toward 0, 0.3-0.6 se where
-  // the value is 2-8 se (`dtswavsample16.wav`'s). On the 12 test pieces without their WAVs 1852
-  // bytes smaller, every one smaller (`padded.dtsc` 440, `ma71b.dtsc` 360, `dtswavsample16.wav`
-  // 63), `dts_es.dtsc` compressed without its WAV in 1.0% more instructions. On the corpus's 31
-  // runs without their WAVs 5180 smaller, but the whole `dtswavsample16.wav` 4836 bigger: there the
-  // shift makes the logistic's own price 31 KB lower, but the lead of what coded it then falls 26 KB
-  // (README.md's note). By classes, up's 1-7 under -2, -0.75, -0.15, 0.15, 0.75, 2, more and
-  // |value| / se's 0-6 under 1/4, 1/2, 1, 2, 4, 8, more: one table for every channel, 1037 smaller
-  // (`dtswavsample16.wav` 427 bigger); by the side and PMODE too, 1410 (291 bigger); the channel's,
-  // 1547 (5 bigger); the spreads of the value unmoved, 1613. Interpolated in log2 |value| / se
-  // alone, 1725, at NW_CSE 0.0025 1762; bilinear at NW_CSE 0.002 and 0.003, 1781 and 1834; the
-  // weight linear in |value| / se between the knots, 1824)
-  double nw_cs[NCH][8 * 7 * 6];
-  static constexpr double NW_CSE = 0.0025;
   static double nw_lmass(double c, double sc, double x) {
     const double is = 1.0 / sc, a = (x - 0.5 - c) * is, z = (x + 0.5 - c) * is;
     const double p = a >= 0.0 ? nw_tail(a) - nw_tail(z) : z <= 0.0 ? nw_tail(-z) - nw_tail(-a) : 1.0 - nw_tail(-a) - nw_tail(z);
     return p > 9.094947017729282e-13 ? p : 9.094947017729282e-13;
   }
   // (since format 187 nw_lsc times the root of the spread's square plus nw_hl times the cascade's
-  // four choices' variance about their weighed value (by their weights) and, in the subbands under
-  // NW_BL, nw_hd times the two fits' (by theirs), in steps: each weight the channel's, from 0, by
-  // NW_HE of the log-loss's gradient a sample as nw_bw is, d s / d l being v / (2 s), within 0..NW_HL)
+  // choices' variance about their weighed value (by their weights) and nw_hd times the two fits' (by
+  // theirs), in steps: each weight the channel's, from 0, by NW_HE of the log-loss's gradient a sample as
+  // nw_bw is, d s / d l being v / (2 s), within 0..NW_HL)
   double nw_hl[NCH], nw_hd[NCH];
   // (NW_HE 0.004 before format 188, 0.008 before format 238, 0.0104 before format 240; NW_HL 4
   // before format 226)
   static constexpr double NW_HE = 0.01352, NW_HL = 2.4;
   // (since format 188, where the stream's scale factors keep to their rule, the square plus nw_hz
-  // times the spread's square times z^2 - 1, z the same channel's subband below's surprise at the
-  // sample, its 8 coded before: its residual's distance over its spread (nw_z, 1 where not coded
-  // by the fit); the sum a quarter of the spread's square at least; nw_hz learned as nw_hl is)
-  alignas(64) double nw_hz[NCH], nw_z[NCH][NSUB][8];
+  // times the spread's square times z - 1, z the same channel's subband below's surprise at the
+  // sample, its 8 coded before: its residual's distance over its spread, squared (nw_z, 1 where not
+  // coded by the fit); the sum a quarter of the spread's square at least; nw_hz learned as nw_hl is)
+  double nw_hz[NCH];
+  alignas(64) float nw_z[NCH][NSUB][8];
   // (since format 189 nw_hz's rate, NW_HE's before; 0.001 before format 234, 0.000769 before
   // format 240)
-  static constexpr double NW_HZ = 0.000455;
-  // (since format 189 the square plus nw_hc times the spread's square times z^2 - 1 too, z the
+  static constexpr double NW_HZ = 0.00027;
+  // (since format 189 the square plus nw_hc times the spread's square times z - 1 too, z the
   // channel before's surprise in the subband at the sample, its 8 coded before, where the fit coded
-  // them: nw_z's; nw_hc learned as nw_hz is; since format 190 plus nw_h3 times the same of the
-  // channel two before's, nw_h3 learned so too)
-  double nw_hc[NCH], nw_h3[NCH];
-  // (since format 233 plus nw_hy times the spread's square times the mean of z^2 - 1 of the subband
-  // below's samples either side of the sample's place in its 8 (nw_zb1()), where nw_hz's is; nw_hy
-  // learned as nw_hz is)
+  // them: nw_z's; nw_hc learned as nw_hz is)
+  double nw_hc[NCH];
+  // (since format 233 plus nw_hy times the spread's square times the mean of z - 1 of the subband
+  // below's samples either side of the sample's place in its 8, where nw_hz's is; nw_hy learned as
+  // nw_hz is)
   double nw_hy[NCH];
   // (since format 239 plus nw_hw times the spread's square times m over pi^2 / 3, less 1, too, m
-  // the mean square of the channel's surprises (nw_zx's) at the sample's place this subsubframe in
-  // the subbands under the one below, each weighed NW_WD times the one above it's (nw_wm(), -1
-  // none), and nw_hw2 times the same of the mean of those at the places either side (nw_wsnap()),
-  // where the stream's rule held, learned as nw_hz is at NW_HWR and NW_HWR2; and the z path's scale
-  // times the root of 1 plus nw_zw and nw_zw2 times the same two, the root at least 1/2, each from
-  // 0 a step NW_ZWR or NW_ZWR2 of its gradient as nw_za's, within 0..2: the subbands' surprises go
-  // together, a loud moment's in every one. The four by the channel and the ABITS' class
-  // (nw_akc()). nw_wa the sums by the channel and place this subsubframe (id): s1 and n1 through
-  // the last subband coded there (b1), s0 and n0 through the one before it, each weighed by the
-  // distance from its last, the mean the same at every subband above (nw_wput()); nw_wv the means
-  // at every place as the subband's first sample in the subsubframe finds them, at the place and of
-  // the places either side (nw_wsnap(), -1 none), the subband's own not in them yet: those its
-  // samples go by, as they would at each sample)
-  struct NwW {
+  // the mean square of the channel's surprises (each its residual's distance over the scale it was
+  // coded at, by either path) at the sample's place this subsubframe in the subbands under the one
+  // below, each weighed NW_WD times the one above it's, where the stream's rule held, learned as
+  // nw_hz is at NW_HWR: the subbands' surprises go together, a loud moment's in every one. By the
+  // channel and the ABITS' class (nw_akc()). nw_wa the sums by the channel this subsubframe (id): s1
+  // and n1 through the last subband coded there (b1), s0 and n0 through the one before it, each
+  // weighed by the distance from its last, the mean the same at every subband above (nw_wput());
+  // nw_wsnap() the means less 1 (0 where none), m1 at the place, m2 of the places either side)
+  struct alignas(32) NwW {
+    LpV s1, n1, s0, n0;
     S64 id;
-    double s1, n1, s0, n0;
     int b1;
-  };
-  NwW nw_wa[NCH][8];
-  double nw_wv[NCH][2][8];
-  S64 nw_wvk[NCH];  // (the subband's and subsubframe's, nw_wv's: zxid * 32 + b; 0 none)
-  double nw_hw[NCH][4], nw_hw2[NCH][4], nw_zw[NCH][4], nw_zw2[NCH][4];
-  static constexpr double NW_WD = 0.92, NW_HWR = 0.005, NW_HWR2 = 0.0025, NW_ZWR = 0.015, NW_ZWR2 = 0.01;
-  // (NW_WD 0.8 before format 240)
-  INLINE static double nw_wm(const NwW& w, int b, S64 id) {
-    if (w.id != id) return -1.0;
+  } nw_wa[NCH];
+  double nw_hw[NCH][4];
+  static constexpr double NW_WD = 0.92, NW_HWR = 0.005;  // (NW_WD 0.8 before format 240)
+  void nw_wsnap(int ch, int b, S64 id, LpV& m1, LpV& m2) const {
+    const NwW& w = nw_wa[ch];
+    const LpV zr = lp_all(0.0f), no = lp_all(-1.0f), k = lp_all(0.30396355f);  // (3 / pi^2)
+    m1 = m2 = zr;
+    if (w.id != id) return;
     const bool o = w.b1 < b - 1;
-    const double n = o ? w.n1 : w.n0;
-    return n > 0.0 ? (o ? w.s1 : w.s0) / n : -1.0;
+    const LpV n = o ? w.n1 : w.n0, s = o ? w.s1 : w.s0, m = n > 0.0f ? s / lp_max(n, lp_all(1e-30f)) : no;
+    const LpV l = LP_MIX(m, no, 8, 0, 1, 2, 3, 4, 5, 6), r = LP_MIX(m, no, 1, 2, 3, 4, 5, 6, 7, 8);
+    const LpV e = l >= 0.0f ? (r >= 0.0f ? 0.5f * (l + r) : l) : r;
+    m1 = m >= 0.0f ? m * k - 1.0f : zr, m2 = e >= 0.0f ? e * k - 1.0f : zr;
   }
-  void nw_wsnap(int ch, int b, S64 id) {
-    double* const m = nw_wv[ch][0];
-    double* const m2 = nw_wv[ch][1];
-    for (int p = 0; p < 8; p++) m[p] = nw_wm(nw_wa[ch][p], b, id);
-    for (int p = 0; p < 8; p++) {
-      const double l = p > 0 ? m[p - 1] : -1.0, r = p < 7 ? m[p + 1] : -1.0;
-      m2[p] = l >= 0.0 ? (r >= 0.0 ? 0.5 * (l + r) : l) : r;
-    }
-  }
-  INLINE void nw_wput(int ch, int b, int jj, S64 id, double x) {
-    NwW& w = nw_wa[ch][jj];
-    if (w.id != id) w.id = id, w.s1 = w.n1 = 0.0, w.b1 = b;
-    double f = 1.0;
-    for (int k = w.b1; k < b; k++) f *= NW_WD;
+  // (a group's surprises squared, x2, those of the samples on says, 0 the others')
+  void nw_wput(int ch, int b, S64 id, LpV x2, LpV on) {
+    NwW& w = nw_wa[ch];
+    if (w.id != id) w.id = id, w.s1 = w.n1 = lp_all(0.0f), w.b1 = b;
+    float f = 1.0f;
+    for (int k = w.b1; k < b; k++) f *= (float)NW_WD;
     w.s0 = w.s1, w.n0 = w.n1;
-    w.s1 = w.s1 * f + x * x, w.n1 = w.n1 * f + 1.0, w.b1 = b;
+    w.s1 = w.s1 * f + x2 * on, w.n1 = w.n1 * f + on, w.b1 = b;
   }
-  INLINE double nw_zb1(int ch, int b, int jj) const {
-    const double* const z = nw_z[ch][b - 1];
-    return jj == 0 ? z[1] * z[1] : jj == 7 ? z[6] * z[6] : 0.5 * (z[jj - 1] * z[jj - 1] + z[jj + 1] * z[jj + 1]);
-  }
-  // (since format 173 a channel the WAV doesn't bind, its HF VQ indexes, after sdn's flag of
-  // whether the subband's last one, by a mixture over the code book's HV_N entries, that one left
+  // (since format 173 a channel the WAV doesn't bind, its HF VQ indexes, after a flag of
+  // whether the subband's last one (same_nw()), by a mixture over the code book's HV_N entries, that one left
   // out, code_hfvq_nw(): how often each has been the index in the stream and in the subband (hv_t0,
   // hv_tb: counts as trees, node 1 the root and HV_N + k entry k's leaf, each leaf 1 + HV_INC times
   // its count), and where the 2 nearest earlier channels have a vector at the subband in the
@@ -1867,8 +1532,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   }
   // (since format 162 a part's indexes' energy so far, nw_pe; the stream's ratio of the parts'
   // energies to their scale factors' cells' centres, gs over gn, and the share of them in their
-  // cells, bi of bn: nw_cell(); the fit's shrink, its sums, nw_hs and nw_hq, and its switch, the
-  // mean distances of the index from the fit's value shrunk and not, nw_ha and nw_hb)
+  // cells, bi of bn: nw_cell())
   // (since format 164 the louder 8's rule's the same (nw_cell8()): the share of the stream's parts
   // whose largest 8-block lay in its cell, ci of cn, and their ratio to its centre, cgs over cgn)
   // (since format 261 two of each, nw_rr() the one a part of the scale factor si goes by: the
@@ -1894,11 +1558,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   S8 nw_pf[NCH][NSUB];
   // (since format 164 the louder 8's rule (nw_cell8()): a part's 8-block's energy so far, nw_be,
   // its finished ones' largest, nw_bm, and the first that reached the cell's lower end, nw_bh (-1
-  // none); of the 8-blocks with k more after them in the part, before any reached the cell, how
-  // often a later one did, nw_cr[k] of nw_ct[k], 1-3)
+  // none))
   double nw_be[NCH][NSUB], nw_bm[NCH][NSUB];
   S8 nw_bh[NCH][NSUB];
-  double nw_cr[4], nw_ct[4];
   // (since format 187 whether the stream's scale factors keep to the RMS rule, by format 162's gate,
   // or to the louder 8's, by format 164's: where so the fits' values, and the fit's value shrunk and
   // not, are weighed, not chosen)
@@ -1909,10 +1571,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr int NW_SSP = 8;
   // (since format 165 a channel the WAV doesn't bind codes each subband's first scale factor with
   // its ABITS (model.inc): it, 1 + it, 0 none, this subframe, nw_e0; how often its ABITS have been 0
-  // and not, by whether the last one was (none, 0, more), nwz_n (nw_zflag()); the subframe's ABITS
-  // above and below the ABITS seen at their energy, nwd_n; and the misses of the first guess as before
-  // and of the one seen at the energy, each by its distance and the last 256 or so weighing most,
-  // nwg_p (nw_gpen()))
+  // and not, by whether the last one was (none, 0, more), nwz_n (nw_zflag()))
   S16 nw_e0[NCH][NSUB];
   // (since format 183) where the subband's last part, the last subframe's last, fell in its cell, in
   // scale factors from that subframe's first, by the part's RMS, its louder 8-block's and its peak
@@ -1922,11 +1581,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   S16 nw_us[NCH][NSUB];
   U8 nw_spn[NCH][NSUB];
   U16 nwz_n[3][2];
-  int nwd_n[2];
-  int nwg_p[2];
   // (since format 174) an unbound channel's ABITS counted by its last one (1 + it, 0 none), de and
-  // lbd (how its energy and the subband below's ABITS moved, model.inc), each count from NWA_A,
-  // halved where they reach NWA_L: its first two candidates' outside predictions (model.inc)
+  // lbd (how its energy and the subband below's ABITS moved: abits_nw()), each count from NWA_A,
+  // halved where they reach NWA_L
   U16 nwa_n[28][10][10][27];
   U32 nwa_t[28][10][10];
   static constexpr double NWA_A = 0.39;  // (0.1 before format 226, 0.3 before format 238)
@@ -1941,8 +1598,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // more; y between its two nearest whole ones, linearly; each from AM_A, a y's halved where they
   // pass AM_L), mixed with format 174's counts by a weight for how much of the level the subframe
   // has given (wk: none of its own yet, one subband, more), each weight the two's posterior after
-  // the ABITS, AM_S of it shared back: the outside predictions of the first two decisions and the
-  // rest's (abits_val_n()). The level, the mean of e - off - the ABITS' centre over the channel's
+  // the ABITS, AM_S of it shared back: the ABITS' distribution, from which abits_nw()'s
+  // weights start. The level, the mean of e - off - the ABITS' centre over the channel's
   // subbands at ABITS 2 and up so far this subframe (Ls, Ln), before any the last subframe's (Lp,
   // set whether there is one). Since format 178 the level is the mean of three by their precisions
   // (level()): the last subframe's, the channel before's this subframe less the learned difference
@@ -2168,20 +1825,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // refitted every SFL_K, their sums decayed by SFL_LK, SFL_K scale factors' worth of SFL_LAM, first
   // (sfl_fit()); each subband's mean distance from the fit's value, a 16th a scale
   // factor (sfl_e, sfl_m whether there is one), and 1 + the last one's last one (sfl_p, 0 none): the
-  // outside predictions of the scale factor's decisions by a logistic distribution about that value,
-  // of scale SFL_SA + SFL_SB times that mean, at least SFL_S0 (SFL_S1 where there is none yet:
-  // scale_val_n()), and that value rounded the first guess where it has been the scale factor more
-  // often than the first guess as before (the last one, the channel before's move or the running
-  // mean's, above), by SFL_TA and a fourth, where the two differ (sfl_t, by channel, halved at
-  // SFL_TL); the channel before's moves' mean this
-  // subframe, sfl_c1 (sfl_cv whether it is there yet), and the sum and count of the channel's own
-  // moves in its subbands below sfl_k0 (sfl_s0, sfl_n0). Since format 179 an HF VQ subband's scale
-  // factor (which the scale factors' pass codes, after every channel's ABITS) by a fit of its own,
-  // sfl_f's SFL_G + 1, the same things, its first guess by a tally of its own (sfl_tv), and it
-  // this subframe's first (nw_e0), as an ADPCM subband's is; and a transient's second scale
-  // factor's move from its first by another, SFL_G + 2, of sf2_x()'s things, its mean distance
-  // from the fit's value by channel (sfl_e2, sfl_m2), its tally sfl_t2. Since format 183 five more
-  // things: where the subband's last part fell in its cell (nw_u, nw_sp; sfl_x()). With the peak
+  // scale factor by a logistic distribution about that value, of scale SFL_SA + SFL_SB times that
+  // mean, at least SFL_S0 (SFL_S1 where there is none yet), as sft then moves both (scale_nw1()); the
+  // channel before's moves' mean this subframe, sfl_c1 (sfl_cv whether it is there yet), and the sum
+  // and count of the channel's own moves in its subbands below sfl_k0 (sfl_s0, sfl_n0). Since format
+  // 179 an HF VQ subband's scale factor (which the scale factors' pass codes, after every channel's
+  // ABITS) by a fit of its own, sfl_f's SFL_G + 1, the same things, and it this subframe's first
+  // (nw_e0), as an ADPCM subband's is; and a transient's second scale factor's move from its first
+  // by another, SFL_G + 2, of sf2_x()'s things (scale_nw2()). Since format 183 five more things:
+  // where the subband's last part fell in its cell (nw_u, nw_sp; sfl_x()). With the peak
   // rule's switch priced by the coder's length (code_q()), without their WAVs the 55 streams 17094
   // bytes smaller (`dtswavsample16.wav` 4232, `chs/m.dtsc` 3406; 22 of them 1-14 bytes bigger).
   // Since format 221 four more, the subband's PMODE's: the gain of its ADPCM predictor on its last
@@ -2190,10 +1842,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr int SFL_X = 34, SFL_N = 36, SFL_K = 32, SFL_G = 6, SFL_PG = 16;
   static constexpr double SFL_PS = 1.25;
   static_assert(SFL_PG > 4 && SFL_PG <= NW_NY, "sfl_pgain()'s values, in the ring");
-  static constexpr U32 SFL_GN = 256, SFL_TA = 64, SFL_TL = 1024;
+  static constexpr U32 SFL_GN = 256;
   // (since format 191 the scale SFL_SA + SFL_SB times that mean, not SFL_S (0.85) times it: where the
   // mean is large it overstates the distance to come, the next one's nearer by about as much as it
-  // lies over 0.8 or so; the transients' second's the same)
+  // lies over 0.8 or so)
   // (SFL_LAM 0.999 before format 226, 0.9983 before format 240; SFL_SB 0.5 before format 230)
   static constexpr double SFL_LAM = 0.9987, SFL_SA = 0.4, SFL_SB = 0.455, SFL_S0 = 0.3, SFL_S1 = 2.0, SFL_RIDGE = 1e-3;
   static constexpr double SFL_L2 = SFL_LAM * SFL_LAM, SFL_L4 = SFL_L2 * SFL_L2, SFL_L8 = SFL_L4 * SFL_L4;
@@ -2207,7 +1859,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr double SFL_LB = 0.93796, SFL_LO = 0.99362;
   SflFit sfl_b[NCH][NSUB], sfl_o[2];
   U32 sfl_n[NCH][SFL_G];
-  double sfl_e[NCH][NSUB], sfl_c1[NCH], sfl_s0[NCH], sfl_n0[NCH], sfl_e2[NCH];
+  double sfl_e[NCH][NSUB], sfl_c1[NCH], sfl_s0[NCH], sfl_n0[NCH];
   // (since format 239 the logistic's scale times the root of 1 plus sfw_w times m over pi^2 / 3,
   // less 1, at least 1/2, m the mean square of the channel's first scale factors' surprises this
   // subframe (sfw_id) in its subbands below, |v - mu| over the scale each was coded at, each
@@ -2220,28 +1872,26 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   int sfw_b[NCH];
   // (and since format 239 the surprises themselves, v - mu: their sum and count in the channel's
   // subbands this subframe, sfw_ma and sfw_na (by sfw_id), and each subband's, sfw_eb, at the
-  // subframe sfw_ei: sfl_x()'s things, sf2_x()'s and an unbound channel's TMODE's (model.inc); and
+  // subframe sfw_ei: sfl_x()'s things, sf2_x()'s and an unbound channel's TMODE's (tmode_nw()); and
   // each subband's running mean of them, sfw_bm over sfw_bn, each a 1 - SFW_BD of it)
   double sfw_ma[NCH], sfw_na[NCH], sfw_eb[NCH][NSUB], sfw_bm[NCH][NSUB], sfw_bn[NCH][NSUB];
   S64 sfw_ei[NCH][NSUB];
   static constexpr double SFW_BD = 0.99;
   static constexpr double SFW_R = 0.003;
   int sfl_k0[NCH];
-  U8 sfl_m[NCH][NSUB], sfl_cv[NCH], sfl_all[NCH], sfl_m2[NCH];  // (sfl_all: every group's fit has had SFL_GN, the whole's needed no more)
+  U8 sfl_m[NCH][NSUB], sfl_cv[NCH];
+  U8 sfl_all[NCH];  // (whether every group's fit has had SFL_GN, the whole's needed no more)
   S16 sfl_p[NCH][NSUB];
-  U32 sfl_t[NCH][2], sfl_tv[NCH][2], sfl_t2[NCH][2];
   U8 sfl_z[NCH];  // (since format 177 whether the channel's fits are zeroed for the stream: as first used)
   // (the subbands' groups: 0-1, 2-3, 4-7, 8-11, 12-19, 20-31)
   static int sfl_g(int b) { return b < 4 ? b >> 1 : b < 12 ? 2 + (b >= 8) : 4 + (b >= 20); }
-  // (a miss's weight, in 16ths: 1 + the log2 of its distance, to 16)
-  static int nw_gpen(int g, int v) {
-    static const U8 L16[17] = {0, 0, 16, 25, 32, 37, 41, 45, 48, 51, 53, 55, 57, 59, 61, 63, 64};
-    const int d = v > g ? v - g : g - v;
-    return d ? 16 + L16[d < 16 ? d : 16] : 0;
-  }
-  double nw_hs[NCH][NSUB], nw_hq[NCH][NSUB], nw_ha[NCH][NSUB], nw_hb[NCH][NSUB];
+  // (the sums the samples' shares are made of, each 0.03 a sample less (nw_run8()): the squares of how far off the long
+  // fit's values and the short one's lay, in steps; since format 162 how far the indexes lay from the centre times the
+  // subband's gain and from it as it is, the indexes' products with it and its squares: the gain the least squares', in
+  // 0..1, where they've lain nearer the centre so than as it is, since format 187 the two weighed where the stream's
+  // rule holds)
+  alignas(64) float nw_sw[NCH][NSUB][8];
   double nw_qr[NCH][NSUB];  // (since format 160 the step the spreads are in, over the root of its scale factor; 0 none)
-  U8 nw_n[NCH][NSUB];
   // A fit's solution, (R + D) w = c by Cholesky, D's diagonal d, a share of R's mean diagonal
   // (nw_ridge()), and NW_FE of R's own (since format 259, for the floats': ft_chol()); D 16, 256 and
   // 4096 times as much where a pivot isn't positive (nw_factor()), w as it was where it isn't yet
@@ -2260,7 +1910,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         if (ft_chol(R, (float)d, e, n, L, iL)) return true;
     return false;
   }
-  static void nw_keep(double* w, const float* z, int n) {
+  static void nw_keep(float* w, const float* z, int n) {
     for (int i = 0; i < n; i++)
       if (!(fabsf(z[i]) < 1e6f)) return;
     for (int i = 0; i < n; i++) w[i] = z[i];
@@ -2270,7 +1920,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // same part in the fits of a kind (nw_pmg(), nw_pm1, nw_pm3, nw_pms): a part that stands little over its
   // noise, and has not in the fits like it, adds more noise to the fit's value than it takes of the
   // samples' errors)
-  static constexpr float NW_ZK = 1.25f, NW_ZKW = 2.5f, NW_ZKS = 8.0f, NW_ZR = 0.05f, NW_ZT = 1e4f;
+  static constexpr float NW_ZK = 1.25f, NW_ZKW = 3.25f, NW_ZKS = 8.0f, NW_ZR = 0.05f, NW_ZT = 1e4f;
   struct NwPm {
     float l[NW_NG0 + 4], s[NW_NS];  // (the long fits', the short ones' in them)
   } nw_pml[6];
@@ -2322,7 +1972,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     float L[ft_tri(NW_NS)], iL[NW_NS], z[NW_NS], u[NW_NS], w[N];
     if (!nw_factor(f.R, d, NW_NS, L, iL)) return;
     memcpy(z, f.c, sizeof z), memcpy(u, f.c, sizeof u);
-    for (int i = 0; i < N; i++) w[i] = (float)f.w[i];
+    memcpy(w, f.w, sizeof w);
     ft_less24(f.R, N, w, u);
     if (dl)
       for (int i = 0; i < NW_NS; i++) u[i] -= dl[i];
@@ -2347,7 +1997,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     nw_srefit(f, d, g, lf.dl);
     if (!(d > 0.0)) return;
     float w[N], r[N], z[N], q[N];
-    for (int i = 0; i < N; i++) w[i] = (float)f.w[i];
+    memcpy(w, f.w, sizeof w);
     ft_mul(f.R, (float)d, NW_FE, N, w, q);
     for (int i = 0; i < N; i++) z[i] = r[i] = f.c[i] - lf.dl[i] - q[i];
     ft_down(lf.L, lf.iL, N, z), ft_up(lf.L, lf.iL, N, z);
@@ -2358,10 +2008,10 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     nw_keep(f.w, w, N);
   }
   U32 dv_pos[15][3][8], dv_pq[2], dv_sq[2][2];
-  // (since format 235, where a decoded WAV's step lies under its LSB (code_q_t()'s dq), the index by
-  // its place among those that decode to the WAV's value, as code_q_t() hands them to code_ix():
+  // (since format 235, where a decoded WAV's step lies under its LSB (code_q_b()'s dq), the index by
+  // its place among those that decode to the WAV's value, as code_q_b() hands them to code_ix():
   // [lo, hi], dy the side of 0 the value lies on (-1, 0, 1), sg the audio's sign; and the mix's
-  // contexts, dpl_bit()'s. Since format 245, where code_q_t() made r16_get()'s index (zon), that
+  // contexts, dpl_bit()'s. Since format 245, where code_q_b() made r16_get()'s index (zon), that
   // index, zc, and the side of it the rest of [lo, hi] is ranked from by turns, zs)
   struct DqPlace {
     int on;
@@ -2383,7 +2033,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // decode to the value, under 4, 16, 128 or more. On the corpus's 36 WAV runs format 234's code of
   // these (the place guess, then the generic misses) 3.2% bigger (`padded.dts` with its WAV 4.4%,
   // dtswavsample14's 10.2%), the decisions by counts by cx alone 1.2%. Since format 244 a seventh
-  // counter, by cx and kr (whether code_q_t() made r16_get()'s index: 0 not, the counter's inputs
+  // counter, by cx and kr (whether code_q_b() made r16_get()'s index: 0 not, the counter's inputs
   // then 0 and it not updated; else 1 + 2 times how far outside the interval that index lay, 0, 1
   // or more, + whether, clamped into it, it isn't the place coder's first candidate; since format
   // 245, where it lay inside, + 10, 8 or 6 where its value lay within a 16th, an 8th or a quarter
@@ -2414,7 +2064,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // prediction and by the open loop's differ, how often each was the core's (r16_oc). Since format
   // 246, by subband, the gain its values are taken at (r16_g, Q20, by its offset from 1): the least
   // squares' (r16_gl, of the indexes on the values in steps, drawn to 1 by R16_P0; r16_gs its sums,
-  // decayed by R16_LAM, each where code_q_t() made a non-ADPCM subband's index) where its indexes
+  // decayed by R16_LAM, each where code_q_b() made a non-ADPCM subband's index) where its indexes
   // have been the core's more often than gain 1's by R16_GM (r16_gk, the counts decayed by R16_GH),
   // else 1; and R16_NT, kr's nearness of the open loop's prediction: within 1/R16_NT unit of its
   // rounding boundary)
@@ -2632,22 +2282,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   S64 lfe_past[LFE_NP];    // the last LFE values (times their steps; [0] the last)
   S64 lfe_p[4 * NSSF];     // and its prediction (the value times its step)
   int lfe_scl;             // their scale factor (the walk has it after them: coded with the first)
-  // (since format 159 the LFE where it isn't against the audio's: its decoded values, newest first
-  // (lfn_y), and a least squares fit of each by the LFN_N before it (lfn_v), forgetting by LFN_LAM
-  // a sample, made again every 4th (lfn_learn()); its scale factor coded with its first value,
-  // as against the audio's (lfn_scl, -1 none); since format 181 the fit's mean distance from the
-  // value, in steps, from LFN_E0, each value a LFN_RE of the way (lfn_e): lfe_val_n()'s scale. Since
-  // format 227 a second fit beside it, of the same, forgetting by LFN_LAM2 (lfn_R2, lfn_c2, lfn_v2),
-  // and the value the two fits' weighed by the mean squares of their errors, each value LFN_RQ of the
-  // way (lfn_q, made before the value goes into the sums), each fit's weight the other's mean over
-  // the two's sum: lfn_pred())
-  static constexpr int LFN_N = 8;
-  // (LFN_LAM 0.99 before format 226, 0.983 before format 227)
-  static constexpr double LFN_LAM = 0.995, LFN_LAM2 = 0.93, LFN_RQ = 0.15, LFN_RIDGE = 1e-6;
-  static constexpr double LFN_E0 = 4.0, LFN_RE = 0.25, LFN_K = 0.6, LFN_S0 = 0.3;
-  double lfn_y[LFN_N], lfn_R[LFN_N][LFN_N], lfn_c[LFN_N], lfn_v[LFN_N], lfn_e;
-  double lfn_R2[LFN_N][LFN_N], lfn_c2[LFN_N], lfn_v2[LFN_N], lfn_q[2];
-  U32 lfn_n;
+  // the LFE where it isn't against the audio's (lfe_nw(), since format 159): its last decoded values in the audio's
+  // units, newest first (lf_x), three fits of each by those before it (lf_f), the mean squares of their errors (lf_q),
+  // those of the value coded, in steps, over the last few and over more (lf_e), the values so far (lf_c); its scale
+  // factor, coded with its first value, as against the audio's (lfn_scl, -1 none)
+  LfFit lf_f[3];
+  double lf_x[LfFit::M], lf_q[3], lf_e[2];
+  U32 lf_c;
   int lfn_scl;
   // (since format 220 the LFE's decoded values where it isn't bound, for subband 0's long fit: a
   // ring of the last NW_LFY, from nw_lfp; nw_lfn of them this subframe, the core's)
@@ -2657,123 +2298,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   U32 nw_lfp;
   int nw_lfn;
   void nw_lfe(double y) { nw_lfy[nw_lfp++ & (NW_LFY - 1)] = y, nw_lfn++; }
-  // the fits' value of the next LFE sample
-  double lfn_pred() const {
-    double p = 0.0, p2 = 0.0;
-    for (int k = 0; k < LFN_N; k++) p += lfn_v[k] * lfn_y[k];
-    for (int k = 0; k < LFN_N; k++) p2 += lfn_v2[k] * lfn_y[k];
-    const double a = lfn_q[1] + 1e-12, b = lfn_q[0] + 1e-12;
-    return (a * p + b * p2) / (a + b);
-  }
-  // Since format 181 such an LFE value v (0..max - 1, 128 up) by sdn's decisions under outside
-  // predictions, as scale_val_n() codes a scale factor: a logistic distribution's about mu (the
-  // fit's value, 128 up, in steps) of scale LFN_K times lfn_e, at least LFN_S0; whether it is c, the
-  // fit's value rounded (it the place before's value, P, as before: 1 + it), then its distance's
-  // magnitude and sign, each the share of the values left. Without their WAVs the 12 streams 4042
-  // bytes smaller (0.0071%: `dtswavsample16.wav` 2567, `padded.dts` 721, Fire 311, `chs/m.dtsc`
-  // 216). On eight (`chs/m.dtsc`, Fire, `dtswavsample14.wav`, `s2h.dtsc`, `mid.dtsc`,
-  // `ES_6.1_16bit.dtsc`, `dts_es.dtsc`, `open_bitrate.dtsc`) 1268 bytes smaller; of scale 0.7, 0.85
-  // or 1.0 of the distance each value a 16th of the way, 1097, 1061 and 1019; 0.6 of it an 8th or
-  // half of the way, 1212 and 1241; the fit of 12 or 16 values, 811 and 228; the scale by the
-  // value's size too (0.02 or, at 0.5, 0.05 of it), 1042 and 876.
-  template <class F, class V>
-  S64 lfe_val_n(F& f, V& D, S64 v, int c, int max, double mu) {
-    tcx X;
-    f.make(D, X);
-    f.select(X);
-    const double s = LFN_K * lfn_e, is = 1.0 / (s > LFN_S0 ? s : LFN_S0);
-    auto C = [&](int k) {  // (the mass of the values to k, all of it from max - 1)
-      if (k < 0) return 0.0;
-      if (k >= max - 1) return 1.0;
-      const double z = ((double)k + 0.5 - mu) * is;
-      return z >= 0.0 ? 1.0 - nw_tail(z) : nw_tail(-z);
-    };
-    // (C at c less 1, 2, 3, 4, 6, 10, .. 258, the lengths' lower edges, and at c plus 0, 1, 2, 3, 5,
-    // 9, .. 257, their upper edges)
-    static const int OL[11] = {1, 2, 3, 4, 6, 10, 18, 34, 66, 130, 258}, OU[11] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 257};
-    double cl[11], cu[11];
-    for (int k = 0; k < 11; k++) cl[k] = C(c - OL[k]), cu[k] = C(c + OU[k]);
-    int pa[SN_N];
-    for (int k = 0; k < SN_N; k++) pa[k] = -1;
-    const double pc = cu[0] - cl[0];
-    pa[HN_SAME] = B::q_op(pc, 1.0);
-    f.prpa = pa;
-    S64 out = c;
-    if (!f.bit(HN_SAME, ENC && v == c)) {
-      double r = 1.0 - pc;
-      const double w[TC_SMALL] = {0.0, (cl[0] - cl[1]) + (cu[1] - cu[0]), (cl[1] - cl[2]) + (cu[2] - cu[1])};
-      for (int j = 0; j < TC_SMALL; j++) pa[j] = B::q_op(w[j], r), r -= w[j];
-      for (int j = 0; j < 8; j++) {  // (the length: magnitudes 2^j + 2 .. 2^(j+1) + 1)
-        const double g = (cl[2 + j] - cl[3 + j]) + (cu[3 + j] - cu[2 + j]);
-        pa[tc_node_len(j)] = B::q_op(g, r), r -= g;
-      }
-      const S64 d = ENC ? v - c : 0, m = f.code(X, d < 0 ? -d : d);
-      if (m) {
-        const S64 vn = c - m, vp = c + m;
-        const bool cn = vn >= 0, cp = vp < max;
-        if (cn != cp) out = cp ? vp : vn;
-        else {
-          const double qn = C((int)vn) - C((int)vn - 1), qp = C((int)vp) - C((int)vp - 1);
-          pa[SN_SIGN] = B::q_op(qn, qn + qp);
-          out = f.bit(SN_SIGN, ENC && d < 0) ? vn : vp;
-        }
-      }
-    }
-    f.prpa = nullptr;
-    out = checked(out, 0, max - 1);
-    const double e = (double)out - mu;
-    lfn_e += ((e < 0.0 ? -e : e) - lfn_e) * LFN_RE;
-    return out;
-  }
-  // the sample decoded as y: each fit's error at it into its mean square, it into both fits' sums
-  // (then the values, by one), the fits again every 4th
-  void lfn_learn(double y) {
-    double p = 0.0, p2 = 0.0;
-    for (int k = 0; k < LFN_N; k++) p += lfn_v[k] * lfn_y[k];
-    for (int k = 0; k < LFN_N; k++) p2 += lfn_v2[k] * lfn_y[k];
-    lfn_q[0] += ((y - p) * (y - p) - lfn_q[0]) * LFN_RQ, lfn_q[1] += ((y - p2) * (y - p2) - lfn_q[1]) * LFN_RQ;
-    for (int i = 0; i < LFN_N; i++) {
-      for (int k = 0; k <= i; k++) {
-        lfn_R[i][k] = LFN_LAM * lfn_R[i][k] + lfn_y[i] * lfn_y[k];
-        lfn_R2[i][k] = LFN_LAM2 * lfn_R2[i][k] + lfn_y[i] * lfn_y[k];
-      }
-      lfn_c[i] = LFN_LAM * lfn_c[i] + lfn_y[i] * y, lfn_c2[i] = LFN_LAM2 * lfn_c2[i] + lfn_y[i] * y;
-    }
-    for (int k = LFN_N - 1; k > 0; k--) lfn_y[k] = lfn_y[k - 1];
-    lfn_y[0] = y;
-    if (++lfn_n & 3) return;
-    lfn_solve(lfn_R, lfn_c, lfn_v);
-    lfn_solve(lfn_R2, lfn_c2, lfn_v2);
-  }
-  // (a fit by Cholesky's factors of its sums R and c, with a ridge of LFN_RIDGE of the mean
-  // diagonal, into v; v as it was where a pivot isn't positive or the fit isn't finite)
-  static void lfn_solve(const double (&R)[LFN_N][LFN_N], const double (&c)[LFN_N], double (&v)[LFN_N]) {
-    double L[LFN_N][LFN_N], z[LFN_N], w[LFN_N], tr = 0.0;
-    for (int i = 0; i < LFN_N; i++) tr += R[i][i];
-    if (!(tr > 0.0)) return;
-    const double d = tr / LFN_N * LFN_RIDGE;
-    for (int i = 0; i < LFN_N; i++)
-      for (int k = 0; k <= i; k++) {
-        double a = R[i][k] + (i == k ? d : 0.0);
-        for (int m = 0; m < k; m++) a -= L[i][m] * L[k][m];
-        if (i > k) L[i][k] = a / L[k][k];
-        else if (!(a > 0.0)) return;
-        else L[i][i] = sqrt(a);
-      }
-    for (int i = 0; i < LFN_N; i++) {
-      double a = c[i];
-      for (int m = 0; m < i; m++) a -= L[i][m] * z[m];
-      z[i] = a / L[i][i];
-    }
-    for (int i = LFN_N - 1; i >= 0; i--) {
-      double a = z[i];
-      for (int m = i + 1; m < LFN_N; m++) a -= L[m][i] * w[m];
-      w[i] = a / L[i][i];
-    }
-    for (int i = 0; i < LFN_N; i++)
-      if (!(fabs(w[i]) < 1e6)) return;
-    for (int i = 0; i < LFN_N; i++) v[i] = w[i];
-  }
   S64 lfe_st;              // its step
   int lfe_hm, lfe_lp;      // whether the last was the prediction (as hm), the last less its prediction (as lp)
   // (where a decoded WAV's: how often each of five was the LFE's scale factor, the predictions' RMS
@@ -3284,11 +2808,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   int dtwin[NCH];  // (else the subframe's: an earlier one of the pass whose analysis is this one's)
   // (since format 158 a channel the WAV doesn't bind, and the one before it in the pass: their
   // subframes' side fields' agreement, how many were the same of how many (twin_field()'s, where
-  // 95% were, of 32 or more: stw_on), counted as each subframe ends; and the channel's scale
-  // factors' and ABITS' counts, how often each was its last and how often its last moved as the
-  // earlier channel's moved (code_scale(), model.inc's abits): that prediction first where it has
-  // been the value more often by 4 and an 8th)
-  U32 stw_n[NCH][2], sfx_n[NCH][2], abx_n[NCH][2];
+  // 95% were, of 32 or more: stw_on), counted as each subframe ends)
+  U32 stw_n[NCH][2];
   bool stw_on[NCH];
   U16 tw_n[6][2];  // (by field, twin_field()'s k: how often the twin's value wasn't (0) and was (1))
   // A lossless WAV's scale factors (code_scale()): the encoder's RMS rule (scale_pred_ms()) on the
@@ -3492,7 +3013,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int k = 0; k < 4; k++) abq[k][0] = abq[k][1] = 0;
     ab2[0] = ab2[1] = 0;
     for (int c = 0; c < NCH; c++) dv_n[c] = -1.0;
-    lfn_n = 0, lfn_scl = -1, lfn_e = LFN_E0;
+    lfn_scl = -1, lf_e[0] = lf_e[1] = 4.0;
     memset(nw_lfy, 0, sizeof nw_lfy), nw_lfp = 0, nw_lfn = 0;
     memset(nw_rt, 0, sizeof nw_rt);
     nw_ln = 0.0, nw_l0 = 0, nw_l1 = NW_HB - 1;
@@ -3500,24 +3021,12 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int k = 0; k < NW_PA; k++) nw_pc[k].p1 = NW_PH - 1;
     memset(nw_bh, -1, sizeof nw_bh);
     for (int k = 0; k < 3; k++) nwz_n[k][0] = 32, nwz_n[k][1] = 1;
-    nwd_n[0] = nwd_n[1] = 0, nwg_p[0] = nwg_p[1] = 0;
     am_m[0].start(0), am_m[1].start(1), am_al = 0.5;
-    for (int c = 0; c < NCH; c++)
-      for (int k = 0; k < NSUB; k++) nw_ba[c][k] = nw_bb[c][k] = nw_bs[c][k] = nw_bf[c][k] = 1.0;
-    for (int c = 0; c < NCH; c++) nw_bw[c] = 0.0, nw_lsc[c] = NW_LS, nw_hl[c] = nw_hd[c] = nw_hz[c] = nw_hc[c] = nw_h3[c] = nw_hy[c] = 0.0;
     for (int c = 0; c < NCH; c++) {
-      for (int k = 0; k < 4 * 8; k++) nw_lj[c][k >> 3][k & 7] = 1.0;
+      nw_lsc[c] = NW_LS;
+      for (int k = 0; k < 4 * 8; k++) nw_lj[c][k >> 3][k & 7] = 1.0f;
       for (int k = 0; k < 16; k++) nw_la[c][k] = 1.0;
-      for (int k = 0; k < 4; k++) nw_ck[c][k][0] = NW_KC0, nw_ck[c][k][1] = 0.0;
-      for (int k = 0; k < NSUB * 8; k++) nw_ls[c][k >> 3][k & 7] = 1.0;
-      nw_zc[c] = 1.0;
-      for (int k = 0; k < 9; k++) nw_za[c][k] = 1.0;
-      for (int k = 0; k < NSUB; k++) nw_dk[c][k] = nw_dq[c][k] = 0.0;
-      for (int k = 0; k < 36; k++) nw_qb[c][k] = 0.0;
     }
-    for (int c = 0; c < NCH; c++)
-      for (int k = 0; k < NSUB; k++)
-        for (int i = 0; i < 8; i++) nw_z[c][k][i] = 1.0;
     hv_reset();
     dpl_mx.init(dpl_w, dpl_wn);
     for (int i = 0; i < 14; i++) dpl_mx.set_w0(i, 21 << (CM_WBITS - 8));
@@ -3675,7 +3184,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const CoreSub& s = r.sub[sf];
     if (!r.xpass) nw_lfn = 0;
     memset(nw_e0, 0, sizeof nw_e0), memset(sfl_cv, 0, sizeof sfl_cv);
-    nwd_n[0] = nwd_n[1] = 0;
     level_start(r.xpass ? 1 : 0);
     t0 = tframe + r.nblk;
     fb0 = r.nblk;
@@ -5369,8 +4877,17 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // NW_RT0 slots, whose silent parts so keep the rule from holding till enough sounds have shown
   // it)
   static constexpr double NW_BUB = 0.5, NW_BUM = 4096.0, NW_BUP = 32.0, NW_BCT = 0.94, NW_BCN = 1.007, NW_BCC = 0.885;
+  // (since format 262 by the louder 8's rule what a block that falls short of the cell weighs beside one that
+  // reaches it, while the part has more of them to come: how often one of those then reaches it, over how
+  // often it doesn't go past it; before, how often one had after a block that fell short, some 0.9, as if the
+  // block at hand said nothing of them)
+  static constexpr double NW_BUL = 0.25;
   static constexpr int NW_BUA = 12;
-  double nw_gas[NW_BUA], nw_gan[NW_BUA], nw_cas[NW_BUA], nw_can[NW_BUA];
+  // (since format 262 the ratios of the parts whose ADPCM predictor comes before their samples apart, [1]: their
+  // values' errors go with the values, and their energies lie above their scale factors'; nor do they teach the
+  // stream its ratios, or whether its rules hold)
+  double nw_gas[2][NW_BUA], nw_gan[2][NW_BUA], nw_cas[2][NW_BUA], nw_can[2][NW_BUA];
+  int nw_gap(const CoreSub& s, int ch, int b) const { return s.pmode[ch][b] && !nw_late[ch][b] ? 1 : 0; }
   static double nw_gab(const double* s, const double* n, int a, double g) {
     const double q = (s[a] + NW_BUP * g) / (n[a] + NW_BUP);
     return q > 0.0 ? q : g;
@@ -5382,7 +4899,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     int pb, pe;
     double e0, e1, em, tq, c0, c1, cm, s0, s1, sv, t0, t1, tv;
   };
-  NwCl nw_cl;
   // (since format 162) the stream's ratio of the parts' energies to their cells' centres, from 1, 0 or
   // more (nw_cell())
   // (since format 164) the louder 8's rule, `dtswavsample16.wav`'s encoder's: the scale factor
@@ -5401,7 +4917,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const double st = (double)ss / 4194304.0, tq = (double)tb[si] / st;
     const double lq = si ? ((double)tb[si - 1] + (double)tb[si]) / 2.0 / st : t0 < NW_RT0 ? tq : 0.0;
     const double uq = ((double)tb[si] + (double)tb[imin(si + 1, nt - 1)]) / 2.0 / st;
-    const double g = nw_g8(si), gb = nw_gab(nw_cas, nw_can, imin(s.abits[ch][b], NW_BUA - 1), g);
+    const int pm = nw_gap(s, ch, b);
+    const double g = nw_g8(si), gb = nw_gab(nw_cas[pm], nw_can[pm], imin(s.abits[ch][b], NW_BUA - 1), g) / NW_BCN;
     q.cm = 8.0 * tq * tq;
     const double tau = sqrt(q.cm / 3.0 + 8.0 / 180.0), a = 8.0 * lq * lq, c = 8.0 * uq * uq;
     q.c0 = a * g + 8.0 / 12.0 - tau, q.c1 = c * g + 8.0 / 12.0 + tau;
@@ -5433,7 +4950,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const double tau = sqrt(q.em / 3.0 + dn / 180.0);
     q.e0 = dn * lq * lq * g + dn / 12.0 - tau;
     q.e1 = dn * uq * uq * g + dn / 12.0 + tau;
-    const double gb = nw_gab(nw_gas, nw_gan, imin(s.abits[ch][b], NW_BUA - 1), g);
+    const int pm = nw_gap(s, ch, b);
+    const double gb = nw_gab(nw_gas[pm], nw_gan[pm], imin(s.abits[ch][b], NW_BUA - 1), g);
     double ge = gb / NW_BCN;
     if (gb < NW_BCT) lq = si ? (double)tb[si - 1] / st : 0.0, uq = tq, ge = gb / NW_BCC;
     q.s0 = dn * lq * lq * ge + NW_BUB * dn / 12.0, q.s1 = dn * uq * uq * ge + NW_BUB * dn / 12.0;
@@ -6448,16 +5966,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   bool dw_rule() const {
     return ss_rule() || ab_rule() || (LV::id == 9 && n_smp >= SP_HN && n_hit * 100 < n_smp * 90);
   }
-  // sid's side information, sdd's where the WAV is decoded (the joint scale factors jsc's either way);
-  // since format 167 sdn's for a channel the WAV doesn't bind (nw), the LFE's too where it isn't bound
-  S64 side_code(int fld, int ch, int b, S64 v, S64 lo, S64 hi, int bit1, S32 A, S32 P, int ac, int ab, int ec, int tr = 0,
-                bool nw = false) {
-    if (nw && fld != SF_JSCALE) return B::template side_val<M_sdn_v>(B::f_sdn, fld, ch, b, v, lo, hi, bit1, A, P, ac, ab, ec, tr);
+  // sid's side information, sdd's where the WAV is decoded (the joint scale factors jsc's either way)
+  S64 side_code(int fld, int ch, int b, S64 v, S64 lo, S64 hi, int bit1, S32 A, S32 P, int ac, int ab, int ec,
+                int tr = 0) {
     if (fld == SF_JSCALE || !dw_rule()) return B::side_code(fld, ch, b, v, lo, hi, bit1, A, P, ac, ab, ec, tr);
     return B::template side_val<M_sdd_v>(B::f_sdd, fld, ch, b, v, lo, hi, bit1, A, P, ac, ab, ec, tr);
   }
-  S64 side_index(int fld, int ch, int b, S64 v, int nbits, S32 A, int ac, int ab, bool nw = false) {
-    if (nw) return B::template side_ix<M_sdn_v>(B::f_sdn, fld, ch, b, v, nbits, A, ac, ab);
+  S64 side_index(int fld, int ch, int b, S64 v, int nbits, S32 A, int ac, int ab) {
     if (!dw_rule()) return B::side_index(fld, ch, b, v, nbits, A, ac, ab);
     return B::template side_ix<M_sdd_v>(B::f_sdd, fld, ch, b, v, nbits, A, ac, ab);
   }
@@ -7512,58 +7027,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const S64 base = A ? A - 1 : 0;
     return checked(base + B::code_diff(f, X, ENC ? v - base : 0, base, 0, max - 1, none), 0, max - 1);
   }
-  // (since format 176) scale_val() for an unbound channel's first scale factor, with every
-  // decision's outside prediction by a logistic distribution about mu, of scale 1 / is, over the
-  // values 0..max-1 (sfl_q()): the first (whether it is p, else the last one A - 1), its difference's
-  // magnitude's (code()'s nodes 0-2 and the length 1-7 of the magnitude less 2) and its sign's, each
-  // by the distribution's shares of the values left
-  template <class F, class V>
-  S64 scale_val_n(F& f, V& D, S64 v, int p, S32 A, int max, double mu, double is) {
-    tcx X;
-    f.make(D, X);
-    f.select(X);
-    // (the mass of the values to k, all of it from max - 1)
-    auto C = [&](int k) {
-      if (k < 0) return 0.0;
-      if (k >= max - 1) return 1.0;
-      const double z = ((double)k + 0.5 - mu) * is;
-      return z >= 0.0 ? 1.0 - nw_tail(z) : nw_tail(-z);
-    };
-    const int c1 = p >= 0 ? p : A - 1, nd = p >= 0 ? CN_HIT : CN_SAME;
-    // (C at c1 less 1, 2, 3, 4, 6, 10, .. 130, the lengths' lower edges, and at c1 plus 0, 1, 2, 3, 5,
-    // 9, .. 129, their upper edges)
-    static const int OL[10] = {1, 2, 3, 4, 6, 10, 18, 34, 66, 130}, OU[10] = {0, 1, 2, 3, 5, 9, 17, 33, 65, 129};
-    double cl[10], cu[10];
-    for (int k = 0; k < 10; k++) cl[k] = C(c1 - OL[k]), cu[k] = C(c1 + OU[k]);
-    int pa[CN_N];
-    for (int k = 0; k < CN_N; k++) pa[k] = -1;
-    const double pc = cu[0] - cl[0];
-    pa[nd] = B::q_op(pc, 1.0);
-    f.prpa = pa;
-    S64 out = c1;
-    if (!f.bit(nd, ENC && v == c1)) {
-      double r = 1.0 - pc;
-      const double w[TC_SMALL] = {0.0, (cl[0] - cl[1]) + (cu[1] - cu[0]), (cl[1] - cl[2]) + (cu[2] - cu[1])};
-      for (int j = 0; j < TC_SMALL; j++) pa[j] = B::q_op(w[j], r), r -= w[j];
-      for (int j = 0; j < 7; j++) {  // (the length: magnitudes 2^j + 2 .. 2^(j+1) + 1)
-        const double g = (cl[2 + j] - cl[3 + j]) + (cu[3 + j] - cu[2 + j]);
-        pa[tc_node_len(j)] = B::q_op(g, r), r -= g;
-      }
-      const S64 d = ENC ? v - c1 : 0, m = f.code(X, d < 0 ? -d : d);
-      if (m) {
-        const S64 vn = c1 - m, vp = c1 + m;
-        const bool cn = vn >= 0, cp = vp < max;
-        if (cn != cp) out = cp ? vp : vn;
-        else {
-          const double qn = C((int)vn) - C((int)vn - 1), qp = C((int)vp) - C((int)vp - 1);
-          pa[CN_SIGN] = B::q_op(qn, qn + qp);
-          out = f.bit(CN_SIGN, ENC && d < 0) ? vn : vp;
-        }
-      }
-    }
-    f.prpa = nullptr;
-    return checked(out, 0, max - 1);
-  }
   // (since format 176) an unbound channel's first scale factor's things, sfl's, in scale factors:
   // how the channel before moved at the subband, the one before that, the channel before at the
   // subbands either side, the subband below and the one below that, this subframe; the running
@@ -7701,7 +7164,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // *is; hv, an HF VQ subband's; sw, its PMODE has switched (sfl_x()'s))
   double sfl_q(int ch, int b, int A, int max, const double* x, double* is, bool hv, bool sw) const {
     const int g = sfl_g(b);
-    const double* w = hv ? sfl_f[ch][SFL_G + 1].w : sfl_f[ch][sfl_n[ch][g] >= SFL_GN ? g : SFL_G].w;
+    const float* w = hv ? sfl_f[ch][SFL_G + 1].w : sfl_f[ch][sfl_n[ch][g] >= SFL_GN ? g : SFL_G].w;
     double mu = (double)(A - 1);
     for (int k = 0; k < SFL_X; k++) mu += w[k] * x[k];
     mu = mu < 0.0 ? 0.0 : mu > (double)(max - 1) ? (double)(max - 1) : mu;
@@ -7764,17 +7227,318 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     for (int i = 0; i < k && ms >= t; i++, t *= f) q++;
     return q;
   }
+  // --- the side information of a channel the WAV doesn't bind (since format 262: sdcls.inc) ----------
+  //
+  // Until then the scn, abn and sdn families': a value against its guesses, a binary decision at a time, each by the
+  // family's counters and mixers under an outside prediction by what is a value's mass here
+
+  SfCls<128> sdf[4];  // its scale factors: a first one with a last one, a transient's second, X96's, one with none
+  SfCls<256> sdl;     // the LFE's values
+  AbCls sda;
+  FlCls sdb;
+  // a value v in 0..max-1 by the classes f and a logistic about mu of scale 1 / is; l, q, cv, cl and ch as
+  // SfCls::shares() has them, rh and rv as learn(); past the classes' 13 values by halves of those left, each by the
+  // logistic's masses
+  template <class F>
+  S64 sd_code(F& f, S64 v, int max, double mu, double is, int l, int q, int cv, int cl, int ch, float rh, float rv) {
+    // (a damaged stream's may be no numbers)
+    mu = mu > 0.0 ? mu < (double)(max - 1) ? mu : (double)(max - 1) : 0.0;
+    is = is > 1e-4 ? is < 1e4 ? is : 1e4 : 1e-4;
+    U32 m[16];
+    f.shares(mu, is, max, l, q, cv, cl, ch, m);
+    const int lo = f.c - F::C0, hi = f.c + F::C0;
+    const int k = c->code_sym(m, 16, ENC ? v <= lo ? 0 : v >= hi ? 2 * F::C0 : (int)v - lo : 0);
+    f.learn(k, rh, rv);
+    if (k > 0 && k < 2 * F::C0) return checked(lo + k, 0, max - 1);
+    int a = k ? hi : 0, b = k ? max - 1 : lo;
+    if (b < a) return checked(-1, 0, 0);
+    auto T = [&](double x) { return k ? nw_tail((x - mu) * is) : nw_tail((mu - x) * is); };
+    while (a < b) {
+      const int h = (a + b) >> 1;  // (a..h, h+1..b)
+      const double x = T((double)a - 0.5), y = T((double)h + 0.5), z = T((double)b + 0.5), w = k ? x - z : z - x;
+      const double u = w > 1e-30 ? (k ? x - y : y - x) / w : 0.5;
+      const U32 p = (U32)((u < 1.0 / 64 ? 1.0 / 64 : u > 63.0 / 64 ? 63.0 / 64 : u) * CO_ONE);
+      if (c->code_bit(p, ENC && v > h)) a = h + 1;
+      else b = h;
+    }
+    return a;
+  }
+
+  // Scale factor j (0 the first, 1 the second, after a transient) of channel ch's subband b, v; early: its first, coded
+  // with its ABITS, before them and its TMODE (since format 165)
+  S64 scale_nw(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 v, bool early) {
+    const bool hfb = b >= r.nvqsub[ch], hv = hfb && !j;
+    const int max = r.shuff[ch] == 6 ? 128 : 64;
+    const S32 A = hist.scale[ch][b];
+    const S64 id = tframe * 16 + (&s - r.sub) + 1;
+    // (the channel before, on the same table; since format 224 an extension pass's the core's: nw_xc())
+    const int c1 = (ch - 1 >= r.ch0() || nw_xc(r, ch - 1)) && r.shuff[ch - 1] == r.shuff[ch] ? ch - 1 : -1;
+    const bool f1 = (early || hv) && A, f2 = j == 1 && !hfb && nw_e0[ch][b];
+    if ((f1 || f2) && !sfl_z[ch]) memset(sfl_f[ch], 0, sizeof sfl_f[ch]), sfl_z[ch] = 1;
+    if (f1) v = scale_nw1(r, s, ch, b, v, A, max, hv, c1, id);
+    else if (f2) v = scale_nw2(r, s, ch, b, v, A, max, c1 >= r.ch0() ? c1 : -1, id);
+    else v = scale_nw0(r, s, ch, b, v, max, c1);
+    if (hv) nw_e0[ch][b] = (S16)(1 + v);
+    if (!j) nw_sm[ch][b] = nw_sn[ch][b] ? nw_sm[ch][b] + ((double)v - nw_sm[ch][b]) / 8 : (double)v, nw_sn[ch][b] = 1;
+    n_sf++;
+    return v;
+  }
+  // (a first one with a last one, 1 + it A: about sfl's fit's value (since format 176), then sft's (260))
+  S64 scale_nw1(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v, S32 A, int max, bool hv, int c1, S64 id) {
+    double x[SFL_N], is;
+    const bool sw = sfl_x(r, s, ch, b, A, x);
+    const double mu = sfl_q(ch, b, A, max, x, &is, hv, sw), la = (double)(A - 1);
+    // (since format 239 sfw's term and the square of the scale's factor)
+    const double q = sfw_id[ch] == id && sfw_n[ch] > 0.0 ? sfw_s[ch] / sfw_n[ch] * 0.30396355092701331 - 1.0 : 0.0;
+    const double u = 1.0 + sfw_w[ch] * q;
+    is /= sqrt(u < 0.25 ? 0.25 : u);
+    sft.at(ch, b, id, mu, 1.0 / is, x, A, sfl_off(sfl_b[ch][b], x, la, mu), sfl_off(sfl_o[hv], x, la, mu), nsmp);
+    const bool in = c1 >= r.ch0();
+    const int cv = c1 < 0 ? 0 : in ? nw_e0[c1][b] : nw_xe0(r, s, c1, b);
+    const int cl = c1 < 0 ? 0 : in ? hist.scale[c1][b] : nw_xscale(r, c1, b);
+    v = sd_code(sdf[0], v, max, sft.mu, 1.0 / sft.sn, A - 1, sfl_p[ch][b] - 1, cv - 1, cv ? cl - 1 : -1, ch, 30.0f,
+                20.0f);
+    sft.learn((int)v);
+    const double y = (double)v - la, e = (double)v - mu, ae = e < 0.0 ? -e : e;
+    sfl_fit2(sfl_b[ch][b], x, y, SFL_LB), sfl_fit2(sfl_o[hv], x, y, SFL_LO);
+    {  // (since format 239)
+      const double z = ae * is, th = 1.0 - 2.0 * nw_tail(z), g = 1.0 - z * th;
+      if (u > 0.25) {
+        double& w = sfw_w[ch];
+        w -= SFW_R * g * q / (2.0 * u);
+        w = w < 0.0 ? 0.0 : w > 2.0 ? 2.0 : w;
+      }
+      if (sfw_id[ch] != id) sfw_id[ch] = id, sfw_s[ch] = sfw_n[ch] = sfw_ma[ch] = sfw_na[ch] = 0.0, sfw_b[ch] = b;
+      double f = 1.0;
+      for (int k = sfw_b[ch]; k < b; k++) f *= NW_WD;
+      sfw_s[ch] = sfw_s[ch] * f + z * z, sfw_n[ch] = sfw_n[ch] * f + 1.0, sfw_b[ch] = b;
+      sfw_ma[ch] += e, sfw_na[ch] += 1.0, sfw_eb[ch][b] = e, sfw_ei[ch][b] = id;
+      sfw_bm[ch][b] = sfw_bm[ch][b] * SFW_BD + e, sfw_bn[ch][b] = sfw_bn[ch][b] * SFW_BD + 1.0;
+    }
+    sfl_e[ch][b] = sfl_m[ch][b] ? sfl_e[ch][b] + (ae - sfl_e[ch][b]) / 16.0 : ae, sfl_m[ch][b] = 1;
+    sfl_learn(ch, b, x, y, hv);
+    sfl_p[ch][b] = (S16)A;
+    return v;
+  }
+  // (a transient's second: about its first's value, moved by its own fit (sf2_x()'s things); its scale by how far the
+  // subband below's second lay from its fit's value this subframe, by such distances' mean, and by how far its first
+  // lay from its fit's (sf2_x()'s [10]), each to a power, half more than it; a subband's first second one wider)
+  float s2_e[NCH][NSUB], s2_m;
+  S64 s2_id[NCH][NSUB];
+  S64 scale_nw2(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v, S32 A, int max, int c1, S64 id) {
+    const int s1 = nw_e0[ch][b] - 1;
+    double x[SFL_N], mu = (double)s1;
+    sf2_x(r, s, ch, b, A, s1, s.tmode[ch][b], x);
+    SflFit& f = sfl_f[ch][SFL_G + 2];
+    for (int k = 0; k < SFL_X; k++) mu += f.w[k] * x[k];
+    mu = mu < 0.0 ? 0.0 : mu > (double)(max - 1) ? (double)(max - 1) : mu;
+    const float eb = b && s2_id[ch][b - 1] == id ? fabsf(s2_e[ch][b - 1]) : 0.0f;
+    const LpV l = lp_ln(0.5f + LpV{eb, 1.5f + s2_m, fabsf((float)x[10]), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f});
+    const float sc = Trim::ex(-0.775f + 0.199f * l[0] + (s2_id[ch][b] ? 0.0f : 0.504f) + 0.926f * l[1] + 0.18f * l[2]);
+    const bool t = c1 >= 0 && b < r.nvqsub[c1] && s.tmode[c1][b] && s.abits[c1][b];
+    v = sd_code(sdf[1], v, max, mu, 1.0 / (double)sc, s1, A - 1, t ? s.scale[c1][b][1] : -1, t ? s.scale[c1][b][0] : -1,
+                ch, 10.0f, 10.0f);
+    const float e = (float)((double)v - mu);
+    s2_id[ch][b] = id, s2_e[ch][b] = e, s2_m += (fabsf(e) - 1.5f - s2_m) * (1.0f / 16.0f);
+    sfl_fit(f, x, (double)(v - s1));
+    return v;
+  }
+  // (one without a last one: about the subband below's this subframe, moved .6 as far as the channel before's from its
+  // own subband below's, else about the channel before's; its scale by such ones' distances' mean, 25 for the stream's
+  // first)
+  float s0_m;  // (that mean, a third of each)
+  U8 s0_n;     // (whether there has been one)
+  S64 scale_nw0(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v, int max, int c1) {
+    auto e0 = [&](int c, int k) {
+      return c < 0 || k < 0 ? 0 : c >= r.ch0() ? (int)nw_e0[c][k] : (int)nw_xe0(r, s, c, k);
+    };
+    const int x = e0(ch, b - 1), y = e0(c1, b), z = e0(c1, b - 1);
+    double mu = x ? (double)(x - 1) + (y && z ? 0.6 * (double)(y - z) : 0.0) : y ? (double)(y - 1) : 0.0;
+    mu = mu < 0.0 ? 0.0 : mu > (double)(max - 1) ? (double)(max - 1) : mu;
+    v = sd_code(sdf[3], v, max, mu, 1.0 / (s0_n ? 0.1f + 0.6f * s0_m : 25.0f), -1, -1, -1, -1, ch, 10.0f, 20.0f);
+    const float e = fabsf((float)v - (float)mu);
+    if (!s0_n) s0_n = 1, s0_m = v ? 5.0f : 1.0f;
+    else s0_m += ((e < 12.0f ? e : 12.0f) - s0_m) * (1.0f / 3.0f);
+    return v;
+  }
+
+  // ABITS v (1..hi) of channel ch's subband b, e 1 + its first scale factor, tw whether its twin has coded it (then for
+  // the model alone): by the counts of ABITS where the last one, the level's move and the subband below's were the same
+  // (since format 174: nwa_n), mixed with the levels' maps' (am_mix())
+  int abits_nw(const CoreRec& r, const CoreSub& s, int ch, int b, int v, int hi, int e, bool tw) {
+    const S32 A = hist.abits[ch][b];
+    const int el = hist.energy[ch][b], de = el ? dvar(e - el) : 9, pm = s.pmode[ch][b];
+    const int lbd = b && hist.abits[ch][b - 1] ? dvar(s.abits[ch][b - 1] - (hist.abits[ch][b - 1] - 1)) : 9;
+    const int la = clip(A, 0, 27);
+    U16* const n = nwa_n[la][de][lbd];
+    U32& t = nwa_t[la][de][lbd];
+    // (as a stream starts, tc_touch: the counts and their sum touched as written before they are read)
+    if (UNLIKELY(tc_touch)) { CM_TOUCH(n); CM_TOUCH(n + 26); CM_TOUCH(&t); }
+    double q[27];
+    for (int k = 0; k < 27; k++) q[k] = (double)n[k] + NWA_A;
+    AmUse u;
+    const bool am = am_mix(ch, b, e, q, (double)t + 27.0 * NWA_A, u);
+    AbCls& a = sda;
+    const S64 id = tframe * 16 + (&s - r.sub) + 1;
+    if (a.id[ch] != id) a.id[ch] = id, a.mv[ch] = 0;
+    auto mv = [&](int c, int k) {
+      if (c < r.ch0() || k < 0 || k >= r.nvqsub[c]) return 0;
+      return hist.abits[c][k] ? clip(s.abits[c][k] + 1 - (int)hist.abits[c][k], -2, 2) + 3 : 6;
+    };
+    const int m1 = mv(ch, b - 1);
+    if (m1 && m1 < 6) a.mv[ch] += (m1 > 3) - (m1 < 3);
+    if (!tw) {
+      U32 f[32];
+      const int c1 = ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1] ? ch - 1 : -1;
+      a.shares(q, hi < 26 ? hi : 26, ch, b, la, b ? s.abits[ch][b - 1] + 1 : 0, c1 >= 0 ? s.abits[c1][b] + 1 : 0, e, el,
+               pm, ab_seen[pm][b], m1, mv(ch - 1, b), mv(ch - 2, b), f);
+      v = c->code_sym(f, 32, ENC ? v : 0);
+      a.learn(v);
+    }
+    a.seen[ch][b][e] = a.sall[pm][e] = ab_seen[pm][b][e] = (U8)(v + 1), a.l2[ch][b] = (U8)la;
+    if (v < 0 || v > 26) return v;
+    am_learn(ch, b, e, v, am, u);
+    n[v]++;
+    if (++t >= NWA_L) {
+      t = 0;
+      for (int k = 0; k < 27; k++) n[k] = (U16)((n[k] + 1) >> 1), t += n[k];
+    }
+    return v;
+  }
+
+  // a flag or a value to hi by the rows sdb has
+  int flag_nw(int v, int hi) {
+    U32 f[4];
+    sdb.shares(hi, f);
+    v = c->code_sym(f, 4, ENC ? v : 0);
+    sdb.learn(v);
+    return v;
+  }
+  // PMODE v of channel ch's subband b: its rows by the subband, those of the two subbands below and the two channels
+  // before, the last one, its last 8 (pm_h); by the gain of the LPC of its last 64 decoded values, one tap's and four's
+  // (nw_lpc()); by its last predictor's gain on them (sfl_pgain()); by its last scale factor
+  FlCls::Row pm_a[1], pm_b[NSUB], pm_n[81], pm_l[NSUB * 3], pm_g[28], pm_p[33], pm_s[32], pm_q[144], pm_c[252];
+  U8 pm_h[NCH][NSUB];
+  int pmode_nw(const CoreRec& r, const CoreSub& s, int ch, int b, int v) {
+    S64 al[4];
+    int g, g4;
+    nw_lpc(ch, b, al, &g, &g4);
+    auto nb = [&](int e) {  // (channel e's, 1 + it, 0 none)
+      return (e >= r.ch0() || (e >= 0 && nw_xc(r, e))) && b < r.nsubs[e] ? 1 + s.pmode[e][b] : 0;
+    };
+    const int l = clip(hist.pmode[ch][b], 0, 2), n1 = b ? 1 + s.pmode[ch][b - 1] : 0,
+              n2 = b > 1 ? 1 + s.pmode[ch][b - 2] : 0;
+    const int c1 = nb(ch - 1), c2 = nb(ch - 2), k = clip(g, 0, 27);
+    const bool pl = l == 2 && hist.pvq[ch][b];
+    sdb.n = 0;
+    sdb.add(pm_a, 0), sdb.add(pm_b, b), sdb.add(pm_n, (n1 * 3 + n2) * 9 + c1 * 3 + c2), sdb.add(pm_l, b * 3 + l);
+    sdb.add(pm_g, k);
+    sdb.add(pm_p, l == 2 ? clip((int)((pl ? sfl_pgain(ch, b, hist.pvq[ch][b] - 1) : 0.0) * 4.0) + 8, 0, 31) + 1 : 0);
+    sdb.add(pm_s, clip(hist.scale[ch][b] / 4, 0, 31)), sdb.add(pm_q, clip(g4, 0, 15) * 9 + n1 * 3 + c1);
+    sdb.add(pm_c, k * 9 + __builtin_popcount(pm_h[ch][b]));
+    v = flag_nw(v, 1);
+    pm_h[ch][b] = (U8)(pm_h[ch][b] << 1 | (v & 1));
+    return v;
+  }
+  // TMODE v (to hi) of channel ch's subband b: its rows by the subband, the channel, the ABITS, those of the two
+  // subbands below and the two channels before; by
+  // - (since format 219) whether the transient rule (er_guess()) would take one at the subframe's first subsubframe,
+  //   which is TMODE 0, or go on to the next, sv: that subsubframe's energy is at most 8 times the square of its first
+  //   scale factor's value (coded with the ABITS), against T, 1 + b/19, times that of the subband's last 8 decoded
+  //   values before the subframe (the last subframe's in which it didn't predict, nw_elast): 3-9 by that ratio's
+  //   square, under 1/32, 1/8, 1/2, 1, 2, 16, and over; 10 where the subband has no first scale factor, 11 where it
+  //   predicts, 12 above subband 19; and by that ratio's log2 without T
+  // - (since format 239) how its first scale factor came out against its fit's value, e (sfw_eb): a transient's lies
+  //   under it, the part before it quiet: in Fire's first 20 subbands a transient 78% of the time under -2, 20% over 2
+  // - the channel's commonest this subframe so far and its share
+  FlCls::Row tm_a[1], tm_b[NSUB], tm_h[NCH], tm_n[25], tm_m[625], tm_s[13], tm_u[65], tm_e[10], tm_x[130], tm_y[27],
+      tm_f[42], tm_t[289], tm_z[27 * 13];
+  S64 tm_id[NCH];     // (the subframe tm_q is of)
+  int tm_q[NCH][4];   // (the channel's TMODEs so far)
+  int tmode_nw(const CoreRec& r, const CoreSub& s, int ch, int b, int v, int hi) {
+    const S64 id = tframe * 16 + (&s - r.sub) + 1;
+    auto nb = [&](int e, int k) {  // (channel e's subband k's, 1 + it, 0 none)
+      return e >= r.ch0() && k >= 0 && k < r.nvqsub[e] && s.abits[e][k] ? 1 + s.tmode[e][k] : 0;
+    };
+    const int n1 = nb(ch, b - 1), n2 = nb(ch, b - 2), c1 = nb(ch - 1, b), c2 = nb(ch - 2, b),
+              ab = clip(s.abits[ch][b], 0, 26);
+    int sv = s.pmode[ch][b] ? 11 : b >= 20 ? 12 : 10, rc = 0;
+    if (nw_e0[ch][b]) {
+      const S128 tv = r.shuff[ch] == 6 ? SF7[nw_e0[ch][b] - 1] : SF6[(nw_e0[ch][b] - 1) & 63], el = nw_elast[ch][b] + 1;
+      if (sv == 10) {
+        const S128 nu = 8 * 19 * tv * tv, de = el * (19 + b), n2_ = nu * nu, d2 = de * de;
+        sv = 3 + (n2_ * 32 >= d2) + (n2_ * 8 >= d2) + (n2_ * 2 >= d2);
+        sv += (n2_ >= d2) + (n2_ >= 2 * d2) + (n2_ >= 16 * d2);
+      }
+      rc = 1 + clip((int)floor(nw_log2(8.0 * (double)tv * (double)tv + 1.0) - nw_log2((double)el) + 8.0), 0, 15);
+    }
+    const bool he = sfw_ei[ch][b] == id;
+    const double e = he ? sfw_eb[ch][b] : 0.0;
+    int sa = 1;
+    if (he) sa = 2 + (e >= -2.0) + (e >= -1.0) + (e >= -0.5) + (e >= 0.0) + (e >= 0.5) + (e >= 1.0) + (e >= 2.0);
+    int* const q = tm_q[ch];
+    if (tm_id[ch] != id) tm_id[ch] = id, q[0] = q[1] = q[2] = q[3] = 0;
+    int n = 0, t = 0;
+    for (int k = 0; k < 4; k++) n += q[k], t = q[k] > q[t] ? k : t;
+    const int top = n ? 1 + t * 4 + clip(4 * q[t] / n, 0, 3) : 0;
+    sdb.n = 0;
+    sdb.add(tm_a, 0), sdb.add(tm_b, b), sdb.add(tm_h, ch), sdb.add(tm_n, n1 * 5 + c1);
+    sdb.add(tm_m, (n1 * 5 + n2) * 25 + c1 * 5 + c2), sdb.add(tm_s, sv), sdb.add(tm_u, sv * 5 + c1);
+    sdb.add(tm_e, sa), sdb.add(tm_x, sa * 13 + sv), sdb.add(tm_y, ab);
+    sdb.add(tm_f, clip((int)(e * 2.0) + 10, 0, 20) + 21 * he), sdb.add(tm_t, top * 17 + rc);
+    sdb.add(tm_z, ab * 13 + sv);
+    v = flag_nw(v, hi);
+    q[v & 3]++;
+    return v;
+  }
+  // whether channel ch's subband b's HF VQ index is its last one: its rows by the subband, the channel, z whether its
+  // scale factor is 0, whether its last was (hq_l: 1 not, 2 so, 0 none) and whether the subframe's last such flag
+  FlCls::Row hq_a[1], hq_b[NSUB], hq_h[NCH], hq_z[6], hq_s[6];
+  U8 hq_l[NCH][NSUB], hq_p;
+  S64 hq_id;  // (the subframe hq_p is of)
+  bool same_nw(bool v, int ch, int b, bool z, S64 id) {
+    if (hq_id != id) hq_id = id, hq_p = 0;
+    sdb.n = 0;
+    sdb.add(hq_a, 0), sdb.add(hq_b, b), sdb.add(hq_h, ch);
+    sdb.add(hq_z, z * 3 + hq_l[ch][b]), sdb.add(hq_s, z * 3 + hq_p);
+    const int u = flag_nw(v, 1) & 1;
+    hq_l[ch][b] = hq_p = (U8)(1 + u);
+    return u;
+  }
+
+  // The LFE's value v (lo..hi) of the scale lfn_scl's steps, u1 1 + the last less lo, u2 the one's before it, 0 none:
+  // about its three fits' values weighed by the cubes of their errors' mean squares' inverses, on the scale of the
+  // errors' means over the last few and over more (since format 159 by one fit, 227 by two)
+  static int lf_n(int k) { return k == 1 ? 8 : LfFit::M; }
+  S64 lfe_nw(S64 v, S64 lo, S64 hi, int u1, int u2) {
+    static const double LAM[3] = {0.987, 0.95, 0.9999}, RG[3] = {3e-6, 1e-5, 1e-6};
+    static const int EV[3] = {2, 1, 8};  // (solved again every so many)
+    const double st = (double)SF7[lfn_scl & 127];  // (0 past the table's end: only a damaged stream's)
+    double p[3], a = 0.0, w = 0.0;
+    for (int k = 0; k < 3; k++) {
+      p[k] = LfFit::dot(lf_f[k].w, lf_x, lf_n(k));
+      const double q = 1.0 / (lf_q[k] + 1e-12), q3 = q * q * q;
+      a += q3 * p[k], w += q3;
+    }
+    const double mu = st > 0.0 ? a / w / st : 0.0, s = 0.7 * (0.58 * lf_e[0] + 0.42 * lf_e[1]);
+    v = lo + sd_code(sdl, v - lo, (int)(hi - lo + 1), mu - (double)lo, 1.0 / (s > 0.154 ? s : 0.154), u1 - 1, u2 - 1,
+                     -1, -1, 0, 20.0f, 20.0f);
+    const double e = (double)v < mu ? mu - (double)v : (double)v - mu, y = (double)v * st;
+    const double wt = st > 0.0 ? 1.0 / (st * st * (0.3 + lf_e[0] * lf_e[0])) : 0.0;
+    lf_e[0] += (e - lf_e[0]) * 0.15, lf_e[1] += (e - lf_e[1]) * 0.0586;
+    for (int k = 0; k < 3; k++)
+      lf_q[k] += ((y - p[k]) * (y - p[k]) - lf_q[k]) * 0.0977, lf_f[k].add(lf_x, y, wt, LAM[k], lf_n(k));
+    for (int k = LfFit::M - 1; k > 0; k--) lf_x[k] = lf_x[k - 1];
+    lf_x[0] = y, lf_c++;
+    for (int k = 0; k < 3; k++)
+      if (!(lf_c & (EV[k] - 1))) lf_f[k].solve(RG[k], lf_n(k));
+    nw_lfe(y);  // (since format 220 for the subbands' fits too)
+    return v;
+  }
+
   // (scl's, or scd's where the scale factor search shows the WAV decoded: ss_rule(); p2 scd's second guess)
   S64 scale(M_scl_v& D, S64 v, int p, S32 A, int max, int spu = 0, int sg = 0, const int* spc = nullptr,
-            const double* spp = nullptr, int spk = 0, bool nw = false, double smu = -1.0, double sis = 0.0, int p2 = -1) {
-    if (nw) {  // (since format 166 a channel the WAV doesn't bind: a family of its own)
-      M_scn_v E;
-#define M_COPY(f) E.f = D.f;
-      M_scl_VARS(M_COPY)
-#undef M_COPY
-      if (smu >= 0.0) return scale_val_n(f_scn, E, v, p, A, max, smu, sis);
-      return scale_val(f_scn, E, v, p, A, max, spu, sg, spc, spp, spk);
-    }
+            const double* spp = nullptr, int spk = 0, int p2 = -1) {
     if (!ss_rule()) return scale_val(f_scl, D, v, p, A, max, spu, sg, spc, spp, spk);
     M_scd_v E;
 #define M_COPY(f) E.f = D.f;
@@ -7789,9 +7553,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // first entry above 0.99 times the RMS (a 96/24 encoder's); the scale factor search (a decoded
   // WAV's; where it isn't sure, the better of the others'), its sureness then the context the RMS
   // rule's nearness is
-  // (early: an unbound channel's first, coded with its ABITS, before them and its TMODE: since format 165)
-  S64 code_scale(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 v, int pex = -1, bool early = false) {
-    const int hfb = b >= r.nvqsub[ch], tm = hfb || early ? 0 : s.tmode[ch][b];
+  S64 code_scale(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 v, int pex = -1) {
+    const int hfb = b >= r.nvqsub[ch], tm = hfb ? 0 : s.tmode[ch][b];
     const int max = r.shuff[ch] == 6 ? 128 : 64;
     M_scl_v D;
     int p = -1, pc = -1, ps = -1, near = SB_N - 1, conf = 0, tried = 0, nlev = -1, pu = -1, ub = 0, uk = 0, up = -1, sec = -1;
@@ -7816,7 +7579,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       // factor where the encoder gave the channel after this one's, the decode's rounding in each its
       // own. `open bitrate.dts`'s 16-bit decode 4.5% smaller)
       bool lv = false;
-      if (hfb && !j && !early && n == nsmp && link_vq(r, ch, b)) {
+      if (hfb && !j && n == nsmp && link_vq(r, ch, b)) {
         const S64* const x1 = xs_vals(ch + 1, b);
         for (int i = 0; i < n; i++) v_[i] = (v_[i] + x1[i]) >> 1;
         lv = true;
@@ -7908,7 +7671,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         S64 vj[NSMP];
         const S64* vs = v_;
         int nj = n;
-        if (!hfb && !tm && !j && !early && ss_rule() && ch + 1 < r.npchs && bound[ch + 1] && b < r.nvqsub[ch + 1] &&
+        if (!hfb && !tm && !j && ss_rule() && ch + 1 < r.npchs && bound[ch + 1] && b < r.nvqsub[ch + 1] &&
             s.abits[ch][b] > 0 && s.abits[ch + 1][b] == s.abits[ch][b] && !s.tmode[ch + 1][b] && r.shuff[ch + 1] == r.shuff[ch] &&
             lks[1] > 4 * lks[0] + 32 && n == nsmp && 2 * n <= NSMP) {
           for (int i = 0; i < n; i++) vj[i] = v_[i];
@@ -7960,7 +7723,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // factors 98.1% the audio's from 89.5%, its core 10.5% smaller (5.8% of that the last ones'), 26%
     // slower)
     int pj = -1;
-    if (bound[ch] && x96a && b >= jx_lo && !hfb && !tm && s.abits[ch][b] && p >= 0 && (jx_hn[b] | jx_hvn[b])) {
+    if (x96a && b >= jx_lo && !hfb && !tm && s.abits[ch][b] && p >= 0 && (jx_hn[b] | jx_hvn[b])) {
       const int a = s.abits[ch][b], nt = sf_entries(r.shuff[ch]);
       S64 lo, hi;
       quant_range(r, ch, a, lo, hi);
@@ -8000,7 +7763,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const S32 A = hist.scale[ch][b], P = hist.pscale[ch][b];
     // (where X96 codes the subband too and the core has little of the decode's values, the last
     // one where it has been right more often, by a margin: `96-24.dts`'s core 0.3% smaller)
-    const int lw = bound[ch] && jx_low(b), pa = p;
+    const int lw = jx_low(b), pa = p;
     if (lw && jx_more(jx_sr[b], 4, 1)) p = -1, near = SB_N - 1;
     // (where FFmpeg's encoder's bit allocations are made again, the first guess the one of four that
     // has been the scale factor most often at the subband's ABITS (to 12): the model's prediction,
@@ -8020,7 +7783,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // their scale factors 8.4 KB to 1.8, the five 34892 bytes to 28360 (31715 so, 32533 by the
     // rule's in eights; by the difference to 1 or 3 the first guesses wrong 2572 and 1639 times))
     int fc[4] = {-1, -1, -1, -1}, p0 = p, fb = 0;
-    if (ffe_ok && !r.xpass && bound[ch] && !hfb && !tm && !s.pmode[ch][b] && p >= 0 && r.shuff[ch] == 6) {
+    if (ffe_ok && !r.xpass && !hfb && !tm && !s.pmode[ch][b] && p >= 0 && r.shuff[ch] == 6) {
       FfSoft qq;
       const int a = s.abits[ch][b];
       fc[0] = p, fc[1] = FfEnc::one_scale(ffe->peak[ch][b], a, &qq);
@@ -8039,7 +7802,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // gives its second channel the first's scale factors, 99.98% of them, 12228 of the 12230 the
     // scale factor search's missed in its 16-bit decode, mostly where the decode is silent)
     int lkc = -1, lkp = -1, lko = -1;  // (that one, the guess displaced, the guess it competes with)
-    if (bound[ch] && !early && p >= 0 && ch - 1 >= r.ch0() && r.shuff[ch - 1] == r.shuff[ch]) {
+    if (p >= 0 && ch - 1 >= r.ch0() && r.shuff[ch - 1] == r.shuff[ch]) {
       const int c = ch - 1;
       if ((b < r.nvqsub[c]) == !hfb && b < r.nsubs[c] && (hfb ? !j : s.abits[c][b] > 0 && (!j || s.tmode[c][b] > 0)))
         lkc = s.scale[c][b][j];
@@ -8051,7 +7814,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     D.dp = p >= 0 ? sf_run(r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]), p) : 0;
     D.kd = hfb ? 2 : j;
-    D.ab = hfb ? 0 : early ? vvar(hist.abits[ch][b], 27) : vvar(s.abits[ch][b] + 1, 27);  // (early: the last ABITS)
+    D.ab = hfb ? 0 : vvar(s.abits[ch][b] + 1, 27);
     D.pm = s.pmode[ch][b];
     D.pk = p >= 0;
     D.pn = nlev >= 0 && p == pr && !hfb ? imin(nlev, SB_N - 1) : near;
@@ -8063,7 +7826,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // factor, the encoder's about it, and how far the last lies from the guess says which way: in
     // `open bitrate.dts`'s silent VQ subbands' scale factors 9160 bytes of entropy about the guess,
     // 8119 by its distance from the last)
-    if (bound[ch] && ss_rule() && !early && A && p >= 0) {
+    if (ss_rule() && A && p >= 0) {
       const S64 half = wav->bps == 2 ? (S64)128 << AQ_F : (S64)1 << (AQ_F - 1);
       bool quiet = true;
       for (int i = 0; i < nsmp && quiet; i++) quiet = (X[ch][b][i] < 0 ? -X[ch][b][i] : X[ch][b][i]) < half;
@@ -8072,87 +7835,9 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     D.hm = hm[ch];
     D.bd = b;
     D.cc = chan_class(ch);
-    D.nb = bound[ch] && b ? clip((es[ch][b - 1] - es[ch][b]) / 2, -4, 4) + 4 : 9;
+    D.nb = b ? clip((es[ch][b - 1] - es[ch][b]) / 2, -4, 4) + 4 : 9;
     if (cpl_leak(r, ch, b, 24, 8) >= 0) D.nb = cpl_leak(r, ch, b, 24, 8);
-    // (since format 158 a channel the WAV doesn't bind, its first scale factor where the channel
-    // before it in the pass has one in the subband, on the same table, this subframe and the last:
-    // pn how that moved (2 or more down, 1, none, 1 up, 2 or more: 0, 2, 4, 5, 6), and the
-    // prediction the last one moved by as much, where that has been the value more often than the
-    // last by 4 and an 8th (sfx_n): without their WAVs, the 12 streams 0.83% smaller, `open
-    // bitrate.dts` 5.5%, FATE's 7-frame samples 5.6%, the rest 0.02%; the prediction always, the
-    // others 0.34% bigger; pn alone, 0.36% smaller; the band below's move as nb, 132 bytes
-    // smaller alone, 35 bigger with pn)
-    int pf = -1;
-    if (!bound[ch] && !j && ch - 1 >= r.ch0() && r.shuff[ch - 1] == r.shuff[ch]) {
-      const int c = ch - 1;
-      const bool kn = early ? b < r.nvqsub[c] && nw_e0[c][b] : b < r.nsubs[c] && (b >= r.nvqsub[c] || s.abits[c][b]);
-      if (kn && hist.scale[c][b]) {
-        const int d = (early ? nw_e0[c][b] - 1 : s.scale[c][b][0]) - (hist.scale[c][b] - 1);
-        D.pn = d <= -2 ? 0 : d == -1 ? 2 : d == 0 ? 4 : d == 1 ? 5 : 6;
-        if (A) {
-          const U32* const n = sfx_n[ch];
-          pf = (int)clip(A - 1 + d, 0, max - 1);
-          if (n[1] > n[0] + 4 + n[0] / 8) p = pf, D.pk = 1, D.dp = sf_run(r.shuff[ch] == 6 ? SF7 : SF6, sf_entries(r.shuff[ch]), p);
-        }
-      }
-    }
-    // (since format 161 its first scale factor, where it has a last one: nb how far the subband's
-    // scale factors' running mean (nw_sm) lies from that, rounded (-4..4 as 0-8), and where there
-    // is no prediction, the last one moved 0.85 of the way to the mean, rounded, where it moves:
-    // without their WAVs the 12 streams 50072 bytes smaller (0.38%: `s.2.dts`'s first 3 MB 0.45%,
-    // `ES 6.1 16bit.dts` 0.44%, FATE's 7-frame samples 0.5-1.0%). Against it: the whole way 1903
-    // bytes bigger, half of it 9245; with half the way, the mean by a 4th, a 16th or a 32nd, 2668,
-    // 2212 and 7308 bigger, and the RMS of the last 128 decoded values, as the rule's index, in its
-    // place, 11307 bigger (of the last 32, 28769); nb alone, by the last 32's RMS, 0.01% smaller)
-    if (!bound[ch] && !j && A) {
-      const int sm_r = nw_sn[ch][b] ? (int)floor(nw_sm[ch][b] + 0.5) : A - 1;
-      const int sm_s = nw_sn[ch][b] ? (int)nw_llround(0.85 * (nw_sm[ch][b] - (double)(A - 1))) : 0;
-      D.nb = clip(sm_r - (A - 1), -4, 4) + 4;
-      if (p < 0 && sm_s) p = (int)clip(A - 1 + sm_s, 0, max - 1), D.pk = 1;
-    }
     const int spu = spk && p >= 0 && p == pr;
-    // (since format 176 an unbound channel's first, where it has a last one: by sfl's fit, its first
-    // guess the fit's value rounded where that has been right more often, sfl_t)
-    double sfx[SFL_N], smu = -1.0, sis = 0.0;
-    // (since format 179 an HF VQ subband's, hv, by its own; a transient's second, h2, by its move from
-    // the first: without their WAVs, the 12 streams 0.064% smaller, Fire 0.21%, `padded.dts` 0.10%)
-    const bool hv = hfb && !j && !bound[ch], sfu = (early || hv) && A;
-    const bool h2 = j == 1 && !hfb && !bound[ch] && nw_e0[ch][b];
-    const int pold = p >= 0 ? p : A - 1;
-    int pfit = -1;
-    const S64 sfid = tframe * 16 + (&s - r.sub) + 1;
-    double sfm = -1.0, sfs = 0.0;  // (since format 260 the logistic with sft's touch)
-    double sfwq = 0.0, sfuu = 1.0;  // (since format 239 sfw's term and the square of the scale's factor)
-    if (sfu) {
-      if (!sfl_z[ch]) memset(sfl_f[ch], 0, sizeof sfl_f[ch]), sfl_z[ch] = 1;
-      const bool sw = sfl_x(r, s, ch, b, A, sfx);
-      smu = sfl_q(ch, b, A, max, sfx, &sis, hv, sw), pfit = (int)floor(smu + 0.5);
-      if (sfw_id[ch] == sfid && sfw_n[ch] > 0.0) sfwq = sfw_s[ch] / sfw_n[ch] * 0.30396355092701331 - 1.0;
-      sfuu = 1.0 + sfw_w[ch] * sfwq;
-      sis /= sqrt(sfuu < 0.25 ? 0.25 : sfuu);
-      sfm = smu, sfs = sis;
-      const double la = (double)(A - 1);
-      const float d2 = sfl_off(sfl_b[ch][b], sfx, la, smu), d5 = sfl_off(sfl_o[hv], sfx, la, smu);
-      sft.at(ch, b, sfid, smu, 1.0 / sis, sfx, A, d2, d5, nsmp);
-      sfm = sft.mu < 0.0 ? 0.0 : sft.mu > (double)(max - 1) ? (double)(max - 1) : sft.mu, sfs = 1.0 / sft.sn;
-      const U32* const tl = hv ? sfl_tv[ch] : sfl_t[ch];
-      if (tl[1] > tl[0] + SFL_TA + (tl[0] >> 2)) p = pfit;
-    }
-    const int s1 = h2 ? nw_e0[ch][b] - 1 : 0, p2old = p >= 0 ? p : s1;
-    int p2fit = -1;
-    double s2x[SFL_N];
-    if (h2) {
-      if (!sfl_z[ch]) memset(sfl_f[ch], 0, sizeof sfl_f[ch]), sfl_z[ch] = 1;
-      sf2_x(r, s, ch, b, A, s1, tm, s2x);
-      const double* w = sfl_f[ch][SFL_G + 2].w;
-      double mu = (double)s1;
-      for (int k = 0; k < SFL_X; k++) mu += w[k] * s2x[k];
-      smu = mu < 0.0 ? 0.0 : mu > (double)(max - 1) ? (double)(max - 1) : mu;
-      sis = 1.0 / (sfl_m2[ch] ? (SFL_SA + SFL_SB * sfl_e2[ch] > SFL_S0 ? SFL_SA + SFL_SB * sfl_e2[ch] : SFL_S0) : SFL_S1);
-      p2fit = (int)floor(smu + 0.5);
-      const U32* const tl = sfl_t2[ch];
-      if (tl[1] > tl[0] + SFL_TA + (tl[0] >> 2)) p = p2fit;
-    }
     // (since format 212 a decoded WAV's VQ subband where the scale factor search is unsure (pl 2-5):
     // its values rounded to whole units are some entry's decode at the scale factor the encoder took,
     // and where they are small, at several: in `dtswavsample16.wav`'s top subbands at 2-4 of the guess
@@ -8162,7 +7847,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // guess right 97% of the time there, 32-62% where some above it decode so. Not where the values
     // are all 0s)
     int pz = -1;
-    if (hfb && bound[ch] && ss_rule() && nsmp == 16 && !j && !x96a && !s.pmode[ch][b] && p >= 0 && !spu && D.pl >= 2 && D.pl <= 5) {
+    if (hfb && ss_rule() && nsmp == 16 && !j && !x96a && !s.pmode[ch][b] && p >= 0 && !spu && D.pl >= 2 && D.pl <= 5) {
       const U32* tz = r.shuff[ch] == 6 ? SF7 : SF6;
       const int nz = sf_entries(r.shuff[ch]);
       S64 xi[16];
@@ -8174,67 +7859,19 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     // (since format 237 a decoded WAV's scale factor where the search is unsure: gq, sf_gq())
     D.gq = 0;
-    if (bound[ch] && ss_rule() && p >= 0 && gms >= 0.0) {
+    if (ss_rule() && p >= 0 && gms >= 0.0) {
       const U32 sc = (r.shuff[ch] == 6 ? SF7 : SF6)[p];
       if (hfb && D.pl >= 2 && D.pl <= 5) D.gq = 18 + sf_gq(gms, sc, 1.0 / 256.0, 19, 1.4142135623730951);
       else if (!hfb && D.pl >= 6 && D.pl <= 14) D.gq = sf_gq(gms, sc, 0.25, 17, 1.1892071150027210);
     }
     // (since format 238 there, a first one's: the subband below's this subframe less the guess, bq)
     D.bq = 0;
-    if (bound[ch] && ss_rule() && p >= 0 && !j && b && D.pl >= 2 && D.pl <= 14 && (b - 1 >= r.nvqsub[ch] || s.abits[ch][b - 1] > 0))
+    if (ss_rule() && p >= 0 && !j && b && D.pl >= 2 && D.pl <= 14 && (b - 1 >= r.nvqsub[ch] || s.abits[ch][b - 1] > 0))
       D.bq = 4 + clip((int)s.scale[ch][b - 1][0] - p, -3, 3);
-    v = scale(D, v, p, A, max, spu && p == p0, sg, spc, spp, spk, !bound[ch], sfu ? sfm : smu, sfu ? sfs : sis,
-              lkp >= 0 ? lkp : pz);
-    if (sfu) {
-      sft.learn((int)v);
-      const double y = (double)(v - (A - 1));
-      sfl_fit2(sfl_b[ch][b], sfx, y, SFL_LB), sfl_fit2(sfl_o[hv], sfx, y, SFL_LO);
-    }
+    v = scale(D, v, p, A, max, spu && p == p0, sg, spc, spp, spk, lkp >= 0 ? lkp : pz);
     if (lkc >= 0) {
       lks[0] += v == lko, lks[1] += v == lkc;
       if (lks[0] + lks[1] >= 1u << 12) lks[0] >>= 1, lks[1] >>= 1;
-    }
-    if (h2) {
-      if (p2fit != p2old) {
-        U32* const tl = sfl_t2[ch];
-        tl[0] += v == p2old, tl[1] += v == p2fit;
-        if (tl[0] + tl[1] >= SFL_TL) tl[0] >>= 1, tl[1] >>= 1;
-      }
-      const double e = (double)v - smu, ae = e < 0 ? -e : e;
-      sfl_e2[ch] = sfl_m2[ch] ? sfl_e2[ch] + (ae - sfl_e2[ch]) / 16.0 : ae, sfl_m2[ch] = 1;
-      sfl_fit(sfl_f[ch][SFL_G + 2], s2x, (double)(v - s1));
-    }
-    if (sfu) {
-      if (pfit != pold) {
-        U32* const tl = hv ? sfl_tv[ch] : sfl_t[ch];
-        tl[0] += v == pold, tl[1] += v == pfit;
-        if (tl[0] + tl[1] >= SFL_TL) tl[0] >>= 1, tl[1] >>= 1;
-      }
-      const double e = (double)v - smu, ae = e < 0 ? -e : e;
-      {  // (since format 239)
-        const double x = ae * sis, th = 1.0 - 2.0 * nw_tail(x), g = 1.0 - x * th;
-        if (sfuu > 0.25) {
-          double& w = sfw_w[ch];
-          w -= SFW_R * g * sfwq / (2.0 * sfuu);
-          w = w < 0.0 ? 0.0 : w > 2.0 ? 2.0 : w;
-        }
-        if (sfw_id[ch] != sfid) sfw_id[ch] = sfid, sfw_s[ch] = sfw_n[ch] = sfw_ma[ch] = sfw_na[ch] = 0.0, sfw_b[ch] = b;
-        double f = 1.0;
-        for (int k = sfw_b[ch]; k < b; k++) f *= NW_WD;
-        sfw_s[ch] = sfw_s[ch] * f + x * x, sfw_n[ch] = sfw_n[ch] * f + 1.0, sfw_b[ch] = b;
-        sfw_ma[ch] += e, sfw_na[ch] += 1.0, sfw_eb[ch][b] = e, sfw_ei[ch][b] = sfid;
-        sfw_bm[ch][b] = sfw_bm[ch][b] * SFW_BD + e, sfw_bn[ch][b] = sfw_bn[ch][b] * SFW_BD + 1.0;
-      }
-      sfl_e[ch][b] = sfl_m[ch][b] ? sfl_e[ch][b] + (ae - sfl_e[ch][b]) / 16.0 : ae, sfl_m[ch][b] = 1;
-      sfl_learn(ch, b, sfx, (double)(v - (A - 1)), hv);
-      sfl_p[ch][b] = (S16)A;
-    }
-    if (hv) nw_e0[ch][b] = (S16)(1 + v);
-    if (!bound[ch] && !j) nw_sm[ch][b] = nw_sn[ch][b] ? nw_sm[ch][b] + ((double)v - nw_sm[ch][b]) / 8 : (double)v, nw_sn[ch][b] = 1;
-    if (pf >= 0) {
-      U32* const n = sfx_n[ch];
-      n[0] += v == A - 1, n[1] += v == pf;
-      if (n[0] + n[1] >= 1u << 10) n[0] >>= 1, n[1] >>= 1;
     }
     if (fc[0] >= 0) {
       U16* const w = ffs_w[imin(s.abits[ch][b], 12)][fb / 5][fb % 5];
@@ -8604,124 +8241,109 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     return n >= 16;
   }
 
-  // Sample j of channel ch's subband b (its index v in lo..hi): whether it is the index the audio's
-  // subband sample quantizes to, whether the one on the other side of the rounding boundary, else
-  // its magnitude and sign by the subband's indexes before; then the decoder's sample, for the
-  // ADPCM predictions after it
-  // (a channel the WAV binds and one it doesn't each by code of its own, code_q_t(): the same steps,
-  // the other's left out, neither's registers given up to the other's; NWP the channel's unbound)
-  // A part's sample j to come: what the statistics of its indexes start from
+  // A part's group of 8 to come, from sample j on: what the statistics of its indexes start from
   INLINE void nw_tally0(int ch, int b, int j, const NwCl& kc) {
     if (j == kc.pb * 8) nw_pe[ch][b] = 0.0, nw_pk[ch][b] = 0, nw_pf[ch][b] = -1, nw_bm[ch][b] = 0.0, nw_bh[ch][b] = -1;
-    if (!(j & 7)) nw_be[ch][b] = 0.0;
+    nw_be[ch][b] = 0.0;
   }
-  // Its index v (to hi), its step ss, kc its cells, s7 whether of the scale factors' 7-bit table: the statistics the
-  // cells and the budgets go by
-  INLINE void nw_tally(const CoreSub& s, int ch, int b, int j, S64 v, S64 ss, S64 hi, bool s7, const NwCl& kc) {
-    const int a = s.abits[ch][b], kpb = kc.pb, kpe = kc.pe, nca = a < NW_PA ? a : NW_PA - 1;
-    const double kc0 = kc.c0, kc1 = kc.c1, kcm = kc.cm, kem = kc.em, ktq = kc.tq;
-    const int tmp = s.tmode[ch][b];
-    const bool sip = s.scale[ch][b][tmp && (j >> 3) >= tmp ? 1 : 0];  // (whether the part teaches the ratios)
-    nw_pe[ch][b] += (double)v * (double)v;
-    if (ss > 0 && kpe > kpb) {  // (the louder 8's: the 8-block's energy; at its end, whether it reached the cell)
-      nw_be[ch][b] += (double)v * (double)v;
-      if ((j & 7) == 7) {
-        if (nw_bh[ch][b] < 0 && nw_be[ch][b] >= kc0) nw_bh[ch][b] = (S8)((j >> 3) - kpb);
-        if (nw_be[ch][b] > nw_bm[ch][b]) nw_bm[ch][b] = nw_be[ch][b];
-      }
-      if (a >= 3 && j == kpe * 8 - 1) {  // (the part's end: the share, the ratio, the reach counts)
-        const double E8 = nw_bm[ch][b];
-        for (int m = 0; m <= (t0 < NW_RT0); m++) {
-          NwRt& q = nw_rt[m];
-          q.ci += (E8 >= kc0 && E8 <= kc1 ? 1.0 : 0.0) - q.ci / 256.0, q.cn += 1.0 - q.cn / 256.0;
-          if (kcm > 0.0 && (m || sip)) q.cgs += (E8 - 8.0 / 12.0) / kcm - q.cgs / 64.0, q.cgn += 1.0 - q.cgn / 64.0;
-        }
-        const int nb = kpe - kpb, f = nw_bh[ch][b] < 0 ? nb : nw_bh[ch][b];
-        for (int h = 0; h < f && h < nb - 1; h++) {
-          const int k = imin(nb - 1 - h, 3);
-          nw_ct[k] += 1.0 - nw_ct[k] / 256.0, nw_cr[k] += (f < nb ? 1.0 : 0.0) - nw_cr[k] / 256.0;
-        }
-      }
+  // its index v: the part's energy so far, the 8's, the part's peak
+  INLINE void nw_tally(int ch, int b, S64 v) {
+    const double e = (double)v * (double)v;
+    const S64 a = v < 0 ? -v : v;
+    nw_pe[ch][b] += e, nw_be[ch][b] += e, nw_pk[ch][b] = a > nw_pk[ch][b] ? a : nw_pk[ch][b];
+  }
+  // The group's 8 indexes v (to hi) in those, kc its cells, s7 whether its scale factor is of the 7-bit table: what the
+  // cells and the budgets go by, most of it at the part's end
+  void nw_tally8(const CoreSub& s, int ch, int b, int j, const S64* v, S64 hi, bool s7, const NwCl& kc) {
+    const int a = s.abits[ch][b], h = j >> 3, n = (kc.pe - kc.pb) * 8, pm = s.pmode[ch][b] ? 1 : 0;
+    NwPc& p = nw_pc[imin(a, NW_PA - 1)];
+    const S64 p0 = ((S64)p.p0 * hi + 63) / 64, pk = nw_pk[ch][b];
+    S8& pf = nw_pf[ch][b];  // (where the part's peak first reached the cell)
+    if (hi > 0 && pf < 0 && pk >= p0) {
+      int i = 0;
+      while (i < 7 && (v[i] < 0 ? -v[i] : v[i]) < p0) i++;
+      pf = (S8)(j + i - kc.pb * 8);
     }
-    if (ss > 0 && kpe > kpb && hi > 0) {  // (the peak rule's: the part's peak, where it first reached the cell)
-      NwPc& q = nw_pc[nca];
-      const S64 av = v < 0 ? -v : v, p0 = ((S64)q.p0 * hi + 63) / 64;
-      nw_pk[ch][b] = av > nw_pk[ch][b] ? av : nw_pk[ch][b];  // (a select, as code_index_nw()'s)
-      if (nw_pf[ch][b] < 0 && av >= p0) nw_pf[ch][b] = (S8)(j - kpb * 8);
-      if (j == kpe * 8 - 1) {  // (the part's end: the counts, the peak's bin, the cell, the mean square)
-        const int n = (kpe - kpb) * 8, f = nw_pf[ch][b] < 0 ? n : nw_pf[ch][b];
-        for (int i = 0; i < f; i++) {
-          const int m = n - 1 - i;
-          q.rt[m] += 1.0 - q.rt[m] / 256.0, q.rc[m] += (f < n ? 1.0 : 0.0) - q.rc[m] / 256.0;
-        }
-        const S64 pk = nw_pk[ch][b];
-        for (int i = 0; i < NW_PH; i++) q.h[i] -= q.h[i] / 512.0;
-        q.h[pk > hi ? NW_PH - 1 : (int)(pk * 64 / hi)] += 1.0, q.n += 1.0 - q.n / 512.0;
-        double c = 0.0;
-        int l0 = -1, l1 = NW_PH - 1;
-        for (int i = 0; i < NW_PH; i++) {
-          c += q.h[i];
-          if (l0 < 0 && c >= 0.03 * q.n) l0 = i;
-          if (c >= 0.997 * q.n) {
-            l1 = i;
-            break;
-          }
-        }
-        q.p0 = l0 < 0 ? 0 : l0, q.p1 = l1;
-        q.ks += nw_pe[ch][b] / ((double)n * (double)hi * (double)hi) - q.ks / 64.0, q.kn += 1.0 - q.kn / 64.0;
+    double& E8 = nw_bm[ch][b];  // (the louder 8's: whether the 8 reached the cell, the largest)
+    if (nw_bh[ch][b] < 0 && nw_be[ch][b] >= kc.c0) nw_bh[ch][b] = (S8)(h - kc.pb);
+    if (nw_be[ch][b] > E8) E8 = nw_be[ch][b];
+    if (h != kc.pe - 1) return;
+    const int tm = s.tmode[ch][b];
+    const int si = s.scale[ch][b][tm && h >= tm ? 1 : 0];  // (0: a part that doesn't teach the ratios)
+    const double E = nw_pe[ch][b];
+    if (a >= 3 && !pm)  // (the louder 8's share, its ratio)
+      for (int m = 0; m <= (t0 < NW_RT0); m++) {
+        NwRt& q = nw_rt[m];
+        q.ci += (E8 >= kc.c0 && E8 <= kc.c1 ? 1.0 : 0.0) - q.ci / 256.0, q.cn += 1.0 - q.cn / 256.0;
+        if (kc.cm > 0.0 && (m || si)) q.cgs += (E8 - 8.0 / 12.0) / kc.cm - q.cgs / 64.0, q.cgn += 1.0 - q.cgn / 64.0;
       }
+    if (hi > 0) {  // (the peak rule's: the counts, the peak's bin, the cell, the mean square)
+      const int f = pf < 0 ? n : pf;
+      for (int i = 0; i < f; i++) {
+        const int m = n - 1 - i;
+        p.rt[m] += 1.0 - p.rt[m] / 256.0, p.rc[m] += (f < n ? 1.0 : 0.0) - p.rc[m] / 256.0;
+      }
+      for (int i = 0; i < NW_PH; i++) p.h[i] -= p.h[i] / 512.0;
+      p.h[pk > hi ? NW_PH - 1 : (int)(pk * 64 / hi)] += 1.0, p.n += 1.0 - p.n / 512.0;
+      double c = 0.0;
+      int l0 = -1, l1 = NW_PH - 1;
+      for (int i = 0; i < NW_PH; i++) {
+        c += p.h[i];
+        if (l0 < 0 && c >= 0.03 * p.n) l0 = i;
+        if (c >= 0.997 * p.n) {
+          l1 = i;
+          break;
+        }
+      }
+      p.p0 = l0 < 0 ? 0 : l0, p.p1 = l1;
+      p.ks += E / ((double)n * (double)hi * (double)hi) - p.ks / 64.0, p.kn += 1.0 - p.kn / 64.0;
     }
-    // (since format 183, at the part's end: where it fell in its cell, by its RMS (its energy over
-    // its RMS rule's, its scale factor's square times its samples), its louder 8-block's and its
-    // peak index against the top, half the log2 of each over the log2 of the table's step there,
-    // within -2..2 (-2 where 0), plus how far its scale factor lies from the subframe's first)
-    if (ss > 0 && kpe > kpb && j == kpe * 8 - 1 && ktq > 0.0) {
-      const int tm = s.tmode[ch][b], part = tm && (j >> 3) >= tm ? 1 : 0, si = s.scale[ch][b][part];
-      const double lr = nw_step_lrt(s7, si);
-      const double t2 = ktq * ktq, d = (double)(si - s.scale[ch][b][0]);
+    // (since format 183 where the part fell in its cell, by its RMS (its energy over its RMS rule's, its scale factor's
+    // square times its samples), its louder 8-block's and its peak index against the top, half the log2 of each over
+    // the log2 of the table's step there, within -2..2 (-2 where 0), plus how far its scale factor lies from the
+    // subframe's first)
+    if (kc.tq > 0.0) {
+      const double lr = nw_step_lrt(s7, si), t2 = kc.tq * kc.tq, d = (double)(si - s.scale[ch][b][0]);
       auto U = [&](double e, double m) {
         if (!(e > 0.0) || !(lr > 0.0)) return d - 2.0;
         const double x = 0.5 * nw_log2(e / (m * t2)) / lr;
         return d + (x < -2.0 ? -2.0 : x > 2.0 ? 2.0 : x);
       };
-      nw_u[ch][b][0] = U(nw_pe[ch][b], (double)((kpe - kpb) * 8));
-      nw_u[ch][b][1] = U(nw_bm[ch][b], 8.0);
-      nw_u[ch][b][2] = hi > 0 ? U((double)nw_pk[ch][b] * (double)nw_pk[ch][b], (double)hi * (double)hi / t2) : 0.0;
+      nw_u[ch][b][0] = U(E, (double)n);
+      nw_u[ch][b][1] = U(E8, 8.0);
+      nw_u[ch][b][2] = hi > 0 ? U((double)pk * (double)pk, (double)hi * (double)hi / t2) : 0.0;
       nw_us[ch][b] = (S16)(1 + s.scale[ch][b][0]);
-      if (nw_pe[ch][b] > 0.0) {
+      if (E > 0.0) {
         const double y = (double)s.scale[ch][b][0] + nw_u[ch][b][0];
         nw_sp[ch][b] = nw_spn[ch][b] ? nw_sp[ch][b] + (y - nw_sp[ch][b]) / 8.0 : y, nw_spn[ch][b] = 1;
       }
     }
-    if (ss > 0 && j == kpe * 8 - 1 && kem > 0.0 && sip) {  // (the part's end: since format 261 the ratios by ABITS)
+    if (kc.em > 0.0 && si) {  // (since format 261 the ratios by ABITS)
       const int ka = imin(a, NW_BUA - 1);
-      const double g = (nw_pe[ch][b] - NW_BUB * (double)((kpe - kpb) * 8) / 12.0) / kem;
-      const double g8 = (nw_bm[ch][b] - NW_BUB * 8.0 / 12.0) / kcm;
-      nw_gas[ka] += g - nw_gas[ka] / NW_BUM, nw_gan[ka] += 1.0 - nw_gan[ka] / NW_BUM;
-      nw_cas[ka] += g8 - nw_cas[ka] / NW_BUM, nw_can[ka] += 1.0 - nw_can[ka] / NW_BUM;
+      const double g = (E - NW_BUB * (double)n / 12.0) / kc.em, g8 = (E8 - NW_BUB * 8.0 / 12.0) / kc.cm;
+      nw_gas[pm][ka] += g - nw_gas[pm][ka] / NW_BUM, nw_gan[pm][ka] += 1.0 - nw_gan[pm][ka] / NW_BUM;
+      nw_cas[pm][ka] += g8 - nw_cas[pm][ka] / NW_BUM, nw_can[pm][ka] += 1.0 - nw_can[pm][ka] / NW_BUM;
     }
-    if (a >= 3 && ss > 0 && j == kpe * 8 - 1) {  // (the part's end: whether in its cell, the ratio)
-      const double E = nw_pe[ch][b], Er = E - (double)((kpe - kpb) * 8) / 12.0;
-      for (int m = 0; m <= (t0 < NW_RT0); m++) {
-        NwRt& q = nw_rt[m];
-        q.bi += (E >= kc.e0 && E <= kc.e1 ? 1.0 : 0.0) - q.bi / 256.0, q.bn += 1.0 - q.bn / 256.0;
-        if (kem > 0.0 && (m || sip)) q.gs += Er / kem - q.gs / 64.0, q.gn += 1.0 - q.gn / 64.0;
-      }
-      if (kem > 0.0) {  // (the learned cell's histogram and its 3% and 97% points)
-        for (int i = 0; i < NW_HB; i++) nw_lh[i] -= nw_lh[i] / 512.0;
-        nw_lh[nw_le.bin(E / kem)] += 1.0, nw_ln += 1.0 - nw_ln / 512.0;
-        double c = 0.0;
-        int lo = -1, hi = NW_HB - 1;
-        for (int i = 0; i < NW_HB; i++) {
-          c += nw_lh[i];
-          if (lo < 0 && c >= 0.03 * nw_ln) lo = i;
-          if (c >= 0.97 * nw_ln) {
-            hi = i;
-            break;
-          }
+    if (a < 3) return;
+    for (int m = 0; m <= (t0 < NW_RT0) && !pm; m++) {  // (the RMS rule: whether in its cell, the ratio)
+      NwRt& q = nw_rt[m];
+      q.bi += (E >= kc.e0 && E <= kc.e1 ? 1.0 : 0.0) - q.bi / 256.0, q.bn += 1.0 - q.bn / 256.0;
+      if (kc.em > 0.0 && (m || si)) q.gs += (E - (double)n / 12.0) / kc.em - q.gs / 64.0, q.gn += 1.0 - q.gn / 64.0;
+    }
+    if (kc.em > 0.0) {  // (the learned cell's histogram and its 3% and 97% points)
+      for (int i = 0; i < NW_HB; i++) nw_lh[i] -= nw_lh[i] / 512.0;
+      nw_lh[nw_le.bin(E / kc.em)] += 1.0, nw_ln += 1.0 - nw_ln / 512.0;
+      double c = 0.0;
+      int l0 = -1, l1 = NW_HB - 1;
+      for (int i = 0; i < NW_HB; i++) {
+        c += nw_lh[i];
+        if (l0 < 0 && c >= 0.03 * nw_ln) l0 = i;
+        if (c >= 0.97 * nw_ln) {
+          l1 = i;
+          break;
         }
-        nw_l0 = lo < 0 ? 0 : lo, nw_l1 = hi;
       }
+      nw_l0 = l0 < 0 ? 0 : l0, nw_l1 = l1;
     }
   }
   // (since format 261) the subbands of the subframe whose ADPCM predictor is coded after their samples, and what their
@@ -8733,7 +8355,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   static constexpr double NW_LTV = 0.04, NW_LTV8 = 0.1, NW_LTE = 0.04;
   // Whether channel ch's subband b, predicted, may be so: with fine enough steps and a fit of its last values
   bool late_ok(const CoreRec& r, const CoreSub& s, int ch, int b) const {
-    if (b >= r.nvqsub[ch] || s.abits[ch][b] < NW_LTA || nw_n[ch][b] < NW_WARM) return false;
+    if (b >= r.nvqsub[ch] || s.abits[ch][b] < NW_LTA || nw_sc[ch][b] < NW_YG) return false;
     for (int k = 0; k < s.nssc; k++)
       if (step_scale(r, s, ch, b, k) <= 0) return false;
     return true;
@@ -8755,8 +8377,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       memcpy(q.h0, yh[ch][b], sizeof q.h0), memcpy(q.hx, yh[ch][b], sizeof q.hx);
       q.lo = lo, q.hi = hi, q.start(z + NW_NY);
     }
-    const double* const y = nw_yd[ch][b] + (nw_yp[ch][b] & (NW_YD - 1)) + NW_YD;
-    const S32 o = q.next(y, j, nsmp, !j || j == s.tmode[ch][b] * 8);
+    const S32 o = q.next(nw_yn(ch, b), j, nsmp, !j || j == s.tmode[ch][b] * 8);
     if (ENC) {
       S32* const h = q.hx;
       const S32 x = clip23((S64)dequantize((S32)v, ssq) + adpcm_pred(s.pvq[ch][b], h));
@@ -8827,6 +8448,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     S32 h[4];
     memcpy(h, q.h0, sizeof h);
     NwCl kc;
+    S64 v8[8];
     bool ok = true;
     for (int j = 0; j < n; j++) {
       const S64 ss = step_scale(r, s, ch, b, j >> 3), sl = late_ss(ss), w = q.v[j];
@@ -8842,38 +8464,1237 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       const S32 x = val(i);
       h[3] = h[2], h[2] = h[1], h[1] = h[0], h[0] = x;
       const int t = p0 + j, td = t & (NW_YD - 1);
-      nw_y[ch][b][t & (NW_NY - 1)] = x, nw_yd[ch][b][td] = nw_yd[ch][b][td + NW_YD] = (double)x;
+      nw_y[ch][b][t & (NW_NY - 1)] = x, nw_yd[ch][b][td] = nw_yd[ch][b][td + NW_YD] = (float)x;
       if (x96a) yc[ch][b][fb0 + j] = x;
-      if (!(j & 7)) {
-        memset(&kc, 0, sizeof kc);
-        nw_cell(r, s, ch, b, j, ss, kc), nw_cell8(r, s, ch, b, j, ss, kc);
-      }
-      nw_tally0(ch, b, j, kc), nw_tally(s, ch, b, j, i, ss, q.hi, s7, kc);
+      if (!(j & 7)) nw_cell(r, s, ch, b, j, ss, kc), nw_cell8(r, s, ch, b, j, ss, kc), nw_tally0(ch, b, j, kc);
+      nw_tally(ch, b, i), v8[j & 7] = i;
+      if ((j & 7) == 7) nw_tally8(s, ch, b, j - 7, v8, q.hi, s7, kc);
       q2[ch][b] = q1[ch][b], q1[ch][b] = 1 + bit_len((U64)(i < 0 ? -i : i)), qs[ch][b] = (S8)svar(i);
     }
     memcpy(yh[ch][b], h, sizeof h), nw_lc[ch][b].ok = false;
     return ok;
   }
 
-  S64 code_q(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 v, S64 lo, S64 hi) {
-    return bound[ch] ? code_q_t<false>(r, s, ch, b, j, v, lo, hi) : code_q_t<true>(r, s, ch, b, j, v, lo, hi);
+  // The group's (nw_gr) of channel ch's subband b, j its first sample
+  void nw_group(const CoreRec& r, const CoreSub& s, int ch, int b, int j) {
+    NwGrp& G = nw_gr;
+    const int n0 = nw_sc[ch][b], c0 = r.ch0();
+    const bool gn = b >= NW_BA && n0 >= NW_HS0;
+    G.l = b < NW_BU && n0 >= NW_LS0, G.x = n0 >= NW_XS0, G.x3 = G.x && (b < NW_BL || b >= NW_BU);
+    G.lean = nw_lq >= NW_LEAN, G.cs = n0 < NW_CS0 || (G.lean && s.abits[ch][b] <= 1);
+    // (the fits' and the cascade's, as the subband's values come to where each starts)
+    if (G.l && n0 == NW_LS0) nw_lstart(ch, b);
+    if (!n0) {  // (the subband's first)
+      nw_f[ch][b].clear(), memset(nwc_e[ch][b], 0, sizeof nwc_e[ch][b]), nwc_p[ch][b] = 0;
+      nw_ba[ch][b] = nw_bb[ch][b] = nw_bs[ch][b] = nw_bf[ch][b] = 1.0, lp_st(nw_ls[ch][b], lp_all(1.0f));
+    }
+    // (since format 229 the quick fits' from the subband's NW_XS0-th value, and the cascade's
+    // things, which nothing reads or writes before, at its NW_CS0-th: a short stream's subbands,
+    // with fewer, leave their pages untouched)
+    if (n0 == NW_XS0) {
+      nw_fx[ch][b].clear(), nw_fx2[ch][b].clear();
+      if (G.x3) nw_fx3[ch][b].clear();
+    }
+    if (n0 == NW_CS0) {
+      memset(nwc_w[ch][b], 0, sizeof nwc_w[ch][b]), memset(nwc_ms[ch][b], 0, sizeof nwc_ms[ch][b]);
+      memset(nwc_R[ch][b], 0, sizeof nwc_R[ch][b]), memset(nwb_R[ch][b], 0, sizeof nwb_R[ch][b]);
+      if (!G.x3) nwc_ms[ch][b][MS_X + 2] = 1.0f;
+      nwc_ms[ch][b][MS_X + 3] = 1.0f;
+    }
+    if (gn && n0 == NW_HS0) nw_hstart(ch, b);
+    // the regressors by columns, each the run of its 8 values
+    alignas(32) static const float Z[32] = {};
+    alignas(32) float xr[8][24], xt[4][16];
+    const float* col[NW_GW];
+    const LpV zr = lp_all(0.0f);
+    const float* const y = nw_yn(ch, b);
+    int nr = 0;
+    auto own = [&](int o, int l, int n) {  // (the subband's l-th last on)
+      for (int k = 0; k < n; k++) col[o + k] = y - (l + k);
+    };
+    // (channel c's subband k's values, the first of the 8 at [0], from 5 before it to 5 after the last: those of the
+    // group coded before the subband's, 0 past them; a core channel's in the extension pass, the frame's; else 0)
+    auto run = [&](int c, int k) -> const float* {
+      if (k < NSUB && nw_xc(r, c) && nw_fok[c]) {
+        float* const o = xr[nr++];
+        nw_cvr(c, k, j - 5, 18, o);
+        return o + 5;
+      }
+      return c >= c0 && !bound[c] && k < r.nvqsub[c] && s.abits[c][k] ? nw_yt(c, k) : Z + 8;
+    };
+    // (the channel before's subbands above and below; the one before it's)
+    const float *P = Z + 8, *M = P, *Q = P, *N = P;
+    if (gn) {
+      P = run(ch - 1, b + 1), M = run(ch - 1, b - 1), Q = run(ch - 2, b + 1), N = run(ch - 2, b - 1);
+      const float* const c[NW_NH] = {P, M, P - 1, P + 1, M - 1, M + 1, Q, N, P - 2, P + 2, M - 2, M + 2};
+      memcpy(col, c, sizeof c);
+    } else
+      own(0, NW_XO + 1, NW_NH);
+    own(NW_OA, 1, NW_XO);
+    const float* cv[4];  // (the 4 channels' before in the subband, at the group alone; the core's as run() has them)
+    for (int k = 0; k < 4; k++) {
+      const int c = ch - 1 - k;
+      cv[k] = Z + 8;
+      if (c >= c0 && b < r.nvqsub[c] && s.abits[c][b]) {
+        lp_st(xt[k], zr), lp_st(xt[k] + 8, zr);
+        lp_st(xt[k] + 1, __builtin_convertvector(*(const LpIu*)tw_y[c][b], LpV)), cv[k] = xt[k] + 1;
+      } else if (nw_xc(r, c) && nw_fok[c])
+        cv[k] = run(c, b);
+      col[NW_OB + k] = cv[k];
+      if (k < 2) col[NW_OB + 4 + 2 * k] = cv[k] - 1, col[NW_OB + 5 + 2 * k] = cv[k] + 1;
+    }
+    int n = NW_NS;
+    if (G.l || G.x3) {
+      if (b < NW_BL) {
+        const float* const v = b && s.abits[ch][b - 1] ? nw_yt(ch, b - 1) + NW_NBO : Z;
+        for (int k = 0; k < NW_NB; k++) col[n++] = v + k;
+      }
+      for (int q = 0; q < 2; q++) {  // (the channel's before, the 2nd before the sample, the 2nd after it, the 3rd ...)
+        const int c = ch - 1 - q;
+        const float* const v = nw_xc(r, c) && nw_fok[c] ? cv[q] : run(c, b);
+        for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) col[n++] = v + (k & 1 ? 2 + k / 2 : -2 - k / 2);
+      }
+    }
+    G.o5 = gn ? -1 : 0;
+    if (G.l) {
+      if (b < NW_BA) own(n, NW_NO + 1, b ? NW_NLP : NW_NLP0), n += b ? NW_NLP : NW_NLP0;
+      else {
+        if (b < NW_BL) own(n, NW_XO + 1, NW_NH), G.o5 = n, n += NW_NH;
+        for (int k = nw_hn(0); k <= 2 * NW_NAD; k++) col[n++] = P + nw_nad(k);
+        for (int k = nw_hn(1); k <= 2 * NW_NAD; k++) col[n++] = M + nw_nad(k);
+        for (int k = nw_hn(2); k <= 2 * NW_NAD; k++) col[n++] = Q + nw_nad(k);
+        for (int k = nw_hn(3); k <= 2 * NW_NAD; k++) col[n++] = N + nw_nad(k);
+      }
+      for (int k = 0; k < NW_NE; k++) {
+        const int c = ch - 1 - k;
+        col[n++] = c >= c0 && b < r.nvqsub[c] && s.abits[c][b] && !bound[c] ? nwc_r[c][b] : Z;
+      }
+    }
+    const int nl = n;  // (subband 0's the rest of the LFE's, below)
+    while (n < NW_GW && (n & 7)) col[n++] = Z;
+    for (int i = 0; i < n; i += 8) {
+      LpV v[8];
+      for (int k = 0; k < 8; k++) v[k] = lp_ld(col[i + k]);
+      lp_turn(v);
+      for (int q = 0; q < 8; q++) lp_st(G.h[q] + i, v[q]);
+    }
+    // (since format 220 the LFE's values: the one whose time the sample's is in and every
+    // NW_LFS-th before it, where its subframe's divide the subband's; 0 for those not yet coded)
+    if (!b && G.x) {
+      const bool lf = !r.xpass && nw_lfn > 0 && nsmp % nw_lfn == 0;
+      for (int q = 0; q < 8; q++)
+        for (int k = 0; k < (G.l ? NW_NF : NW_NB); k++) {
+          const S64 i = lf ? (S64)nw_lfp - nw_lfn + (j + q) / (nsmp / nw_lfn) - k * NW_LFS : -1;
+          G.h[q][k < NW_NB ? NW_OD + k : nl + k - NW_NB] =
+              i >= 0 && i >= (S64)nw_lfp - NW_LFY ? (float)(nw_lfy[i & (NW_LFY - 1)] * NW_LFG) : 0.0f;
+        }
+    }
+    // the fits' values by them, and their weights of the subband's last ones
+    auto dots = [&](float* o, const float* w, int at, int n) {
+      LpV v[8];
+      for (int q = 0; q < 8; q++) v[q] = nw_dot(w, G.h[q] + at, n);
+      lp_st(o, lp_sums(v));
+    };
+    auto lags = [&](int f, const float* w, int a, int o) {
+      lp_st(G.y[f] + 8, zr);
+      lp_st(G.lw[f], o < 0 ? LP_MIX(lp_ld(w + a), zr, 0, 1, 2, 3, 8, 8, 8, 8)
+                           : LP_MIX(lp_ld(w + a), lp_ld(w + o), 0, 1, 2, 3, 8, 9, 10, 11));
+    };
+    const float *ws = nw_f[ch][b].w, *wl = nullptr;
+    int m = 0;
+    if (G.l && b >= NW_BL) ws = nw_fu[ch][b - NW_BL].ws, wl = nw_fu[ch][b - NW_BL].w, m = NW_NGU;
+    else if (G.l && b) ws = nw_fl[ch][b].ws, wl = nw_fl[ch][b].w, m = (NW_NG + 7) & ~7;
+    else if (G.l) ws = nw_f0[ch].ws, wl = nw_f0[ch].w, m = NW_GW;
+    dots(G.y[0], ws, 0, NW_NS), lags(0, ws, NW_OA, gn ? -1 : 0);
+    if (G.l) dots(G.y[1], wl, 0, m), lags(1, wl, NW_OA, G.o5);
+    if (!G.cs) {
+      dots(G.y[2], nw_fx[ch][b].w, NW_OA, 16), lags(2, nw_fx[ch][b].w, 0, -1), dots(G.y2, nw_fx2[ch][b].w, NW_OB, 8);
+      if (G.x3) dots(G.y[3], nw_fx3[ch][b].w, NW_OA, NW_X3N), lags(3, nw_fx3[ch][b].w, 0, -1);
+      else lp_st(G.y[3], zr), lp_st(G.y[3] + 8, zr), lp_st(G.lw[3], zr);
+    }
+    if (!G.cs) {
+      const float sc = (float)nw_at.sc;
+      const float* const e = nwc_e[ch][b] + (nwc_p[ch][b] & (NWC_K - 1)) + NWC_K;
+      lp_st(G.ex, zr);
+      for (int k = 0; k < NWC_K; k += 8) lp_st(G.ex + 7 + k, lp_rev(lp_ld(e - 8 - k)) * sc);
+      LpV x[8] = {zr, zr, zr, zr, zr, zr, zr, zr};
+      G.xa = false;
+      for (int k = 0; k < 2; k++) {
+        const int c = ch - 1 - k;
+        if (c >= c0 && b < r.nvqsub[c] && s.abits[c][b] && !bound[c]) x[k] = lp_ld(nwc_r[c][b]) * sc;
+        else if (!nw_xc(r, c) || !nw_fok[c]) continue;  // (since format 224 a core channel's value, without its error)
+        x[2 + k] = lp_ld(cv[k]) * sc, G.xa = true;
+      }
+      lp_turn(x);
+      for (int q = 0; q < 8; q++) lp_st(G.xc[q], x[q]);
+    }
   }
-  template <bool NWP>
-  S64 code_q_t(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 v, S64 lo, S64 hi) {
+  // What the 8 samples at hand share, beside their regressors (nw_gr)
+  struct alignas(32) NwAt {
+    LpV C[4], U, L;  // the scale's terms (nw_hz's, nw_hy's, nw_hc's, nw_hw's), 1 + their sum weighed; nw_lsc's others
+    LpV w1, w2, ps, pr;  // the surprises about (nw_wsnap()); the loop predictor's shift and factor
+    NwCl kc;
+    S64 ssq, ss, lo, hi, id;  // the step, the lattice's where late; what the indexes may be; the subsubframe's number
+    double st, sc, e0, e1;    // the step in the values' units, its inverse; the learned cell
+    int a, pm, si, wk;        // ABITS, PMODE, the part's scale factor, nw_akc()
+    bool lt, rl, r8, lc, ok;  // the predictor after them; nw_rule(); by the louder 8's cell; by the learned one; by any
+    Cls::At kx;
+  } nw_at;
+  // How the first of them's centre is made of the predictors' (nw_run8()), for nw_look(): the long fit's share of the
+  // fit's value, ol where it's the less; the NLMS fits' (m), the blend's coefficients (B), the choices' shares (w), the
+  // channels' least squares fit's (cl); the gain
+  struct NwFz {
+    LpV m, B, w, cl;
+    float l, gm;
+    bool ol;
+  } nw_fz;
+  // (since format 262) The group's later samples as its first one, and each after it, finds them: centres x, in steps,
+  // scales s, 3.29 s^2 s2; how far the sum of the squares goes with each one's own error, g, and with that squared, n;
+  // H[t] and D[t] how the t-th one's error moves x and g
+  struct alignas(32) NwAhead {
+    LpV x, g, s, s2, n, H[8], D[8];
+    bool on;
+  } nw_ah;
+  // What the 8 leave for the group's end: how far off the fit's centres the values lay (ar), the scales those were by
+  // (sh), what they're of (hv, hd, fs, b2), whether to learn by them (on); the surprises squared, for the scales' terms
+  // (z2) and for nw_wput() (p2, po whether); how far off the loop predictor's centres they lay (ae), 1 over the scales
+  // (ie); the fit's errors in values (e), the fits' weights' roots (w)
+  struct alignas(32) NwS8 {
+    float ar[8], sh[8], hv[8], hd[8], fs[8], b2[8], on[8], z2[8], p2[8], po[8], ae[8], ie[8], e[8], w[8];
+  } nw_s8;
+  S64 nw_v8[8];  // (their indexes)
+  static constexpr int NW_YG = 128;  // (a subband's first values: nw_run8())
+  // (since format 262) The later 7 samples by what the first one has at hand (nw_ah): c0 its centre, pred its ADPCM
+  // prediction, kap what its predictors' spread adds to its scale's square. Each centre as those will be made, the
+  // values between by theirs: the predictors' by their weights of the first (nw_fz), the fits' own lags of the later
+  // ones' as a recursion, then the correction's moves of all at once (Trim::all()) and what those move after them
+  void nw_look(const CoreSub& s, int ch, int b, S32 pred, float c0, float kap) {
+    const NwGrp& G = nw_gr;
+    const NwAt& K = nw_at;
+    const NwFz& Z = nw_fz;
+    NwAhead& A = nw_ah;
+    const float sc = (float)K.sc, st = (float)K.st, gm = (float)Z.gm, l = Z.l;
+    const LpV zr = lp_all(0.0f), hi = lp_all((float)K.hi), lo = lp_all((float)K.lo);
+    // the predictors' weights in the centres before their shrinking, all in all: the fits' (short, long, quick 1 to 3)
+    const float w3 = Z.w[3], ko = w3 * Z.B[2], k1 = Z.w[4] + w3 * Z.B[3], k2 = Z.w[5] + w3 * Z.B[4],
+                k3 = Z.w[6] + w3 * Z.B[5];
+    const float kn = 1.0f - ko - k1 - k2 - k3, kl = kn * l + (Z.ol ? ko : 0.0f),
+                ks = kn * (1.0f - l) + (Z.ol ? 0.0f : ko);
+    const LpV f0 = lp_ld(G.y[0]), f1 = lp_ld(G.y[1]), f2 = lp_ld(G.y[2]), f3 = lp_ld(G.y[3]), fq = lp_ld(G.y2);
+    const LpV w = lp_ld(G.lw[0]) * ks + lp_ld(G.lw[1]) * kl + lp_ld(G.lw[2]) * k1 + lp_ld(G.lw[3]) * k3;
+    // (the cascade's: the errors between are 0)
+    LpV v[8] = {zr, zr, zr, zr, zr, zr, zr, zr};
+    const float (*const nw)[NWC_K] = nwc_w[ch][b];
+    for (int k = 0; k < NWC_K; k += 8) {
+      const LpV h =
+          lp_ld(nw[0] + k) * Z.m[0] + lp_ld(nw[1] + k) * Z.m[1] + lp_ld(nw[2] + k) * Z.m[2] + lp_ld(nw[3] + k) * Z.m[3];
+      for (int q = 1; q < 8; q++) v[q] += h * lp_ld(G.ex + 7 - q + k);
+    }
+    const LpV nn = lp_sums(v);
+    for (int q = 0; q < 8; q++) v[q] = lp_ld(G.xc[q]) * Z.cl;
+    const LpV nx = lp_sums(v);
+    const LpV z = (f0 * ks + f1 * kl + f2 * k1 + fq * k2 + f3 * k3) * sc + nn * (Z.w[1] + Z.w[2] + w3 * Z.B[0]) +
+                  nx * (Z.w[2] + w3 * Z.B[1]);
+    // the scales, the filters' moves
+    const float b2 = (float)(nw_bb[ch][b] * nw_bb[ch][b]);
+    const LpV ns = K.L * lp_sqrt(lp_max(b2 * K.U + kap, lp_all(0.25f * b2)));
+    const LpV ec = echo.see(1.0f / lp_sqrt(ns * st)), sp = ns * K.pr;
+    // the ADPCM prediction's P of the values before the group, wp of those in it
+    LpV P = zr, wp = zr;
+    if (K.pm) {
+      const S32* const h = yh[ch][b];
+      const S16* const V = ADPCM_VB[s.pvq[ch][b]];
+      for (int k = 0; k < 4; k++) wp[k] = (float)V[k] * (1.0f / 8192.0f);
+      for (int q = 0; q < 4; q++)
+        for (int k = q; k < 4; k++) P[q] += wp[k] * (float)h[k - q] * sc;
+    }
+    // the values u, their predictions p; how each moves with the one 1 to 7 before it, g, and its index so, g - gp
+    const LpV V = w * gm + wp * (1.0f - gm);
+    alignas(32) float u[16], p[16], g_[24], gp[16], y[32], t[24];
+    float* const g = g_ + 8;
+    lp_st(u, z * gm + P * (1.0f - gm) + (K.ps + ec) * ns), lp_st(u + 8, zr), lp_st(p, P), lp_st(p + 8, zr);
+    lp_st(g_, zr), lp_st(g, zr), lp_st(g + 8, zr), lp_st(gp, zr), lp_st(gp + 8, zr);
+    u[0] = (float)pred * sc + c0, g[0] = 1.0f;
+    for (int q = 0; q < 7; q++) {
+      lp_st(u + q + 1, lp_ld(u + q + 1) + V * u[q]), lp_st(p + q + 1, lp_ld(p + q + 1) + wp * u[q]);
+      lp_st(g + q + 1, lp_ld(g + q + 1) + V * g[q]), lp_st(gp + q + 1, lp_ld(gp + q + 1) + wp * g[q]);
+    }
+    P = lp_ld(p);
+    LpV x = lp_max(lp_min(lp_ld(u) - P, hi), lo);
+    x[0] = c0;
+    lp_st(g, lp_max(lp_min(lp_ld(g) - lp_ld(gp), lp_all(4.0f)), lp_all(-4.0f))), lp_st(g + 8, zr), g[0] = 1.0f;
+    // the correction's moves, its inputs by the values as they're forecast
+    const float* const yn = nw_yn(ch, b);
+    lp_st(y, lp_ld(yn - 16)), lp_st(y + 8, lp_ld(yn - 8)), lp_st(y + 16, lp_ld(u) * st), lp_st(y + 24, zr);
+    auto fit = [&](int k) {  // (a fit's values, the later ones' by those before them)
+      LpV f = lp_ld(G.y[k]);
+      lp_st(t, zr), lp_st(t + 8, lp_ld(G.lw[k]));
+      for (int q = 0; q < 7; q++) f += lp_ld(t + 7 - q) * y[16 + q];
+      return f;
+    };
+    {
+      const LpV a0 = fit(0), a1 = fit(1), a = a1 * l + a0 * (1.0f - l), d1 = (a1 - a) * sc, d0 = (a0 - a) * sc;
+      const LpV e1 = (fit(2) - a) * sc, e2 = (fq - a) * sc, e3 = G.x3 ? (fit(3) - a) * sc : zr;
+      const LpV bv = nn * Z.B[0] + nx * Z.B[1] + (Z.ol ? d1 : d0) * Z.B[2] + e1 * Z.B[3] + e2 * Z.B[4] + e3 * Z.B[5];
+      LpV q2 = zr, d, ds;
+      for (int k = 0; k < 24; k += 8) lp_st(t + k, lp_ld(y + k) * lp_ld(y + k));
+      for (int k = 0; k < 16; k++) q2 += lp_ld(t + k);
+      const LpV m[8] = {d1, d0, nn, nn + nx, bv, e1, e2, e3};
+      trim.all(x, sp, m, a * sc - P - x, K.ps, ec, lp_ld(y + 15) * sc - P, lp_ld(y + 14) * sc - P,
+               lp_sqrt(q2 * 0.0625f) * sc + 0.3f, K.pr, K.w1, K.w2, d, ds);
+      d = lp_max(lp_min(x + d * sp, hi), lo) - x;
+      for (int k = 1; k < 8; k++) x += lp_ld(g - k) * d[k];
+      A.s = sp * ds;
+    }
+    x[0] = c0, A.x = x, A.s2 = A.s * A.s * 3.2898681f;
+    // how an error moves them
+    const LpV rv = lp_rev(lp_ld(g));
+    LpV d = zr;
+    for (int q = 7; q >= 0; q--) {
+      d = LP_MIX(d, zr, 1, 2, 3, 4, 5, 6, 7, 8) + rv * g[7 - q];
+      A.D[q] = d, A.H[q] = lp_ld(g - q), A.n[q] = d[q];
+    }
+    lp_st(t, x), lp_st(t + 8, zr), d = zr;
+    for (int k = 0; k < 8; k++) d += lp_ld(t + k) * g[k];
+    A.g = d;
+  }
+  // The budget at the group's sample q, j's (or none), nq the index its residual's 0 is, sg that one's way up; the rest
+  // of the 8's energy as the look-ahead has it, its mean lkm (negative without) and variance lkv, lke that with the
+  // sample's own. (since format 225) kx's bu the budget's state: 0 none, 1 the last value of its 8 or part, 2-6 one to
+  // five before it, 7 six or more; bk its kind: 1 the louder 8's rule, 2 the RMS rule's part, 3 the peak rule's, its
+  // peak short of the cell, 4 reached; bp the budget's pressure, the middle of what the rest may take over what they
+  // would at the cell's middle (0 none or the peak rule's, 1-7 under 1/4, 1/2, 0.8, 1.25, 2, 4, more)
+  const NwBud* nw_budget(int ch, int b, int j, S64 nq, int sg, S64 lo, S64 hi, double lkm, double lkv, double lke,
+                         NwBud& bd, Cls::At& kx) {
+    const NwAt& K = nw_at;
+    const NwCl& kc = K.kc;
+    const int q = j & 7, h = (j >> 3) - kc.pb, np = kc.pe - kc.pb, n = np * 8, mr = n - 1 - (j - kc.pb * 8);
+    const bool lt = K.lt, lk = lkm >= 0.0;
+    auto bpr = [](double r) {
+      return r < 0.25 ? 1 : r < 0.5 ? 2 : r < 0.8 ? 3 : r < 1.25 ? 4 : r < 2.0 ? 5 : r < 4.0 ? 6 : 7;
+    };
+    kx.bu = kx.bk = kx.bp = 0;
+    int m = mr;
+    bool on = false;
+    // (since format 261 a late subband's part's energy so far, and its 8 samples', as the coefficients its values so
+    // far make have their errors, in steps; NW_LTV the variance of how far off that is, over the cell's middle's
+    // square, NW_LTV8 the 8 samples')
+    double le = nw_pe[ch][b], le8 = nw_be[ch][b], lvp = 0.0, lv8 = 0.0;
+    int lh = nw_bh[ch][b];
+    if (lt) {
+      PvRun& p = nw_lr[ch][b];
+      const double i2 = K.sc * K.sc, m = kc.s0 + kc.s1, m8 = kc.t0 + kc.t1;
+      le = p.energy(p.c) * i2, le8 = p.energy(p.d) * i2, lvp = NW_LTV * 0.25 * m * m, lv8 = NW_LTV8 * 0.25 * m8 * m8;
+      if (!q && p.bh < 0 && p.e8 >= 0.0 && p.e8 * i2 >= kc.c0) p.bh = h - 1;
+      lh = p.bh;
+    }
+    if (K.r8) {
+      // (since format 164, by the louder 8's rule, each index of ABITS 2 or more by how likely the rest of its 8-block
+      // then keep that block's energy under its cell's upper end, and, where no 8-block before it in the part has
+      // reached the lower end: at the part's last, put it in the cell; before it, in the cell or, as much as another
+      // may still reach it, NW_BUL, under it)
+      const double lo2 = kc.t0 - le8, hi2 = kc.t1 - le8, s2 = (kc.t0 + kc.t1) / 16.0;
+      m = 7 - q;
+      on = s2 > 0.0 && nw_bud(bd, m, lo2, hi2, s2, nq, sg, lo, hi, lt ? NW_LTE : 0.005,
+                              lh >= 0 ? 0.0 : h < np - 1 ? 1.0 - NW_BUL : 1.0,
+                              kc.tv + lv8, lt, lkm, lkv);
+      if (on) kx.bk = 1, kx.bp = bpr(0.5 * (lo2 + hi2) / (lk ? lke : s2 * (double)(m + 1)));
+    } else if (K.ok) {
+      // (since format 162 the RMS rule's: the index's weight by how likely the m after it in its part then put the
+      // part's energy in its cell, nw_bud(); at ABITS 1 since format 261 alone, 9 streams without their WAVs 0.03%
+      // bigger by it before, every one bigger: there a part's energy lies in its cell 81-89% of the time, at 9 or more
+      // 96-98%)
+      const double lo2 = (K.lc ? K.e0 : kc.s0) - le, hi2 = (K.lc ? K.e1 : kc.s1) - le,
+                   s2 = (lo2 + hi2 + 2.0 * le) / (2.0 * (double)n);
+      if (lk && m > 7 - q && s2 > 0.0) {  // (and the groups after it)
+        const double e = s2 * (double)(m - (7 - q));
+        lkm += e, lke += e, lkv += 2.0 * e * s2;
+      }
+      on = s2 > 0.0 && (hi2 > 0.0 || !K.lc) &&
+           nw_bud(bd, m, lo2, hi2, s2, nq, sg, lo, hi, lt ? NW_LTE : K.lc ? 0.02 : 0.01, 1.0,
+                  K.lc ? lvp : kc.sv + lvp, lt, lkm, lkv);
+      if (on) kx.bk = 2, kx.bp = bpr(0.5 * (lo2 + hi2) / (lk ? lke : s2 * (double)(m + 1)));
+    }
+    const NwPc& p = nw_pc[imin(K.a, NW_PA - 1)];
+    if (!on && !lt && hi > 0 && p.n >= 32.0) {
+      // (since format 163 the peak rule's budget where the RMS rule's isn't, from 32 parts at the ABITS: an index whose
+      // part's peak hasn't reached the cell's lower end p0 weighs, where under it, 0.98 of how often such parts' peaks
+      // have then reached it in the m places after, plus 0.02, any past the cell's upper end p1 0.02 (nw_bud_c());
+      // FFmpeg's encodes: at ABITS 1-6 99% of their parts' peaks the top index, at 7-10 within 0.84 of it)
+      const S64 p0 = ((S64)p.p0 * hi + 63) / 64,
+                p1 = p.p1 >= NW_PH - 1 ? (S64)1 << 60 : (((S64)p.p1 + 1) * hi - 1) / 64;
+      const bool got = nw_pk[ch][b] >= p0;
+      m = mr;
+      const double R = m ? (p.rc[m] + 0.5) / (p.rt[m] + 1.0) : 0.0;
+      on = nw_bud_c(bd, got ? 0 : p0, p1 + 1, got ? 1.0 : 0.98 * R + 0.02, 0.02, nq, sg, lo, hi);
+      if (on) kx.bk = got ? 4 : 3;
+    }
+    if (on) kx.bu = 1 + (m < 6 ? m : 6);
+    return on ? &bd : nullptr;
+  }
+  // (since format 156, a channel the WAV doesn't bind: its decoded value by a fit of the subband's
+  // last values and the 4 earlier channels' of the sample (tw_y); where the indexes have been
+  // nearer that fit's index than 0 by a 20th, after NW_WARM samples, the index coded as its
+  // residual from that one, ql 1 + the residuals' mean distance in half doublings, m1 and m2 the
+  // last two residuals' lengths: without a WAV, `open bitrate.dts` (its two channels nearly the
+  // same) 42.6% smaller, the other streams 0.35-6.3%, by format 156's 8-tap NLMS fit (of the
+  // last 4). Around its settings, the residual where nearer by any 0.04% bigger in all, by a 10th
+  // 0.1%, by a 5th 0.5%; the means by a 32nd 0.02%, by a 16th 0.14%; the earlier channels' values
+  // of the sample before in the fit too 0.04%; without nr's mark 0.15%, ql's spread 0.12%, the
+  // residuals' lengths 0.02%.
+  // Since format 157 the fit by least squares (nw_refit()), of the last NW_NO, the residual
+  // toward the fit's own value positive (sg), nr 15 down to 12 as that value lies further from
+  // its index, in the residuals' mean distances; 32 samples' warm-up: the 12 streams without
+  // their WAVs 13807365 bytes to 13659882 (1.07%; `mid.dtsc` 4.5%, `s.2.dts`'s first 3 MB 2.2%,
+  // FATE's 7-frame samples 2.0-3.0%, `Master Audio 7.1.dts` 0.03%). Against it: the NLMS fit of
+  // the last 32 at its best step, 0.15, 0.42% bigger; 12 taps 0.10%; refitted every 32 samples
+  // 0.04% (every 8, 0.02% smaller); a ridge of 1e-3 0.26%, of 1e-4 0.02%; forgetting by 0.994 or
+  // 0.996, 293 or 1345 bytes; the 7 earlier channels, 8 bytes; the spreads against the scale
+  // factor, 0.03%; the fit's and an NLMS fit's mixed by their errors 0.03% smaller, twice the
+  // work; the residual where nearer by any 2062 bytes bigger, by a 10th 0.08%; the warm-up 128
+  // samples, the 7-frame samples 2.4%, 64, 641 bytes; smd's family from the first sample, 389
+  // bytes smaller, smp's throughout 3279 bigger.
+  // Since format 159 the fit's regressors the 2 nearest earlier channels' either side of the
+  // sample too (where in its 8: their blocks are whole before it), refitted every 32 samples,
+  // and the residual by a family of its own (smp's or smd's before; cls.inc since format 260), tuned
+  // on 9 streams' no-WAV dumps: the 12 streams 0.63% smaller with the LFE's fit (model.inc),
+  // FATE's 7-frame samples 0.5-1.5% bigger. Of that the regressors 0.16%, as fast; refitted every
+  // 16 instead, 0.21%, for 8% more instructions. The 4 earlier channels' either side, or 2 either
+  // side, no smaller; the nearest's either side in place of the third and fourth's of the sample,
+  // 0.007% smaller only; 12 of the subband's past in place of 4 of its 16, 0.11%; the 2 nearest's
+  // values less their fit's too, 0.08% smaller still, for 28 regressors; the family untuned, 0.03% bigger)
+  // Since format 160 each decision of the residual's with the probability a logistic distribution
+  // about the fit's value, of scale NW_LS of the spread, gives it within lo..hi, as the family's outside
+  // prediction (code_index_nw(): alone it codes `mid.dtsc`'s residuals 0.9% smaller than the family,
+  // `96-24.dts`'s as small; a 50/50 mix of the two 0.6-0.8% smaller still); the spreads following
+  // the subband's step where it changes, by the ratio of the step over the root of its scale
+  // factor (the ABITS' share whole, the scale factor's half, since format 184 its 3/8: nw_qr); the
+  // family's nl the fit's value against the spread, in half doublings, pk whether the nearest earlier
+  // channel has no values
+  // here; the family retuned: the 12 streams 13384188 bytes to 13338083 (0.34%: `mid.dtsc` 1.13%,
+  // `96-24.dts` 0.66%, `master audio 7.1 24bit` 0.60%, `s.2.dts`'s first 3 MB 0.47%, the others
+  // 0.08-0.31%; FATE's 7-frame samples 1.3-2.9% bigger), of which the outside prediction 0.18%,
+  // nl and pk 0.05%, the spreads 0.08%, the retune 0.04%. Against it: the outside prediction's
+  // scale 0.72 or 0.85 of the spread, 570 and 2113 bytes bigger, a Laplace distribution's (best
+  // at 1.0) 0.6% bigger than the logistic's alone on `mid.dtsc`, the scale by the last residuals
+  // too, no smaller; the spreads by the ABITS' share alone 0.04% bigger, by the step whole the 12
+  // streams 784 bytes bigger (`open bitrate.dts` 0.45%, the others 0.10% smaller), the scale
+  // factor's power 0.4 rather than a half 1424 bytes bigger, 0.65 363 smaller (pow() isn't the
+  // same on every machine, a square root is: the logistic's scale 0.72 there), rescaled only
+  // after the warm-up the same, the ratio held within 1/4..4 301 bytes bigger (the 7-frame
+  // samples 0.4-1.2% smaller, the rest bigger; their means from a plain mean for the first 64, no
+  // smaller); their means by 1/32 or 1/128 a sample, 0.01-0.02% bigger; the sample's place in its
+  // 8 as a context, 228 bytes bigger; the samples the fit doesn't serve (`3-1.dts`'s are mostly
+  // such: noise, the fit no nearer than 0) through the family with the indexes' spread, 2322 bytes
+  // smaller with FATE's 7-frame samples 2.8-5.6% bigger, through their own family with the
+  // logistic's probabilities about 0 or about the fit's value, `3-1.dts` 0.02% or 0.07% smaller
+  // only.
+  // Since format 168, in the subbands under NW_BL (4), a long fit beside that one: 40 more of the
+  // subband's past, to the 56th value before (NW_NG regressors, 64 then), the short fit the first 24
+  // of its sums, the two by one Cholesky (nw_refit()); its value taken where the mean square of
+  // its errors has been under NW_LT (0.95) of the short one's, each sample a 64th of them: 9
+  // streams without their WAVs 10539100 bytes to 10497784 (0.39%: `96-24.dts` 0.81%, `mid.dtsc`
+  // 0.75%, `3-1.dts` 0.73%, open bitrate 0.40%, `s.2.dts`'s first 3 MB 0.29%, the rest 0.004-0.12%),
+  // for 10.8% more instructions (`mid.dtsc`). Against it: a single fit of 8 or 16 more of the past,
+  // 0.01%, the DTS CD sample 0.33% and 0.63% bigger; the long fit in every subband, 8, 16 or 24
+  // more, 0.16%, 0.30% and 0.35% (24: 29.7% more instructions), 40 more under 8 subbands 0.40%
+  // (20.1%), under 2 0.36%, 48 more under 4 0.39%; with 16 more in every subband, taken where
+  // nearer at all, its errors a 32nd a sample, 0.26% (a 16th 0.25%, a 64th 0.27%), at 0.97 of
+  // the short one's 0.28%, at 0.90 and a 64th 0.28%, the two mixed by their errors (inverse)
+  // 0.25%; with 40 more under 8, the long one refitted every 64 samples 0.37%, both forgetting by
+  // 0.996 the same, 0.997 0.36%.
+  // Since format 169 the fit's errors cascaded: an NLMS fit of its last 32 (NWC_K), in steps, each
+  // step 0.02 of their power (NWC_MU), and of what that leaves a least squares fit by the 2 nearest
+  // earlier channels' errors and values of the sample, forgetting by 0.88 a sample, its ridge 0.04
+  // of its mean diagonal (nwc_solve()); the fit's value alone, with the NLMS fit's or with both,
+  // whichever's errors have the least mean square, each sample a 64th of it; the NLMS fit stepped
+  // by the error with both where that has been the less, else by its own: 9 streams without their
+  // WAVs 10497257 bytes to 10427485 (0.66%: `Fire__VooDoo_Studio_30_sec.wav` 2.17%, `mid.dtsc`
+  // 0.58%, `96-24.dts` 0.41%, `dts_es.dts` 0.10%, `s.2.dts`'s first 3 MB 0.06%, the rest
+  // 0.02-0.04%; FATE's 7-frame XCH sample 37 bytes bigger, 1.4%). Against it: the NLMS fit alone,
+  // 0.15% (16 or 64 taps at their best steps 0.13%; with 4 or 8 of the fit's own regressors too
+  // 0.10% and 0.09%, those alone 0.003% bigger; by the error's sign 0.11%); the 4 earlier channels'
+  // errors in it at their own step, 0.1, 0.34%; by least squares forgetting by 0.9 0.55%, by 0.95
+  // 0.52%, by 0.98 0.40%, by 0.8 0.50%; their values too, 8 by 8, 0.59% (the 4's or the 8's by
+  // their errors 0.60%, each input's ridge of its own diagonal 0.57%); the 2 nearest's errors
+  // either side of the sample too 0.42%; both parts taken or neither 0.62%; the NLMS fit stepped by
+  // its own error 0.63%, by both's 0.65%; a warm-up of 16 or 32 samples, or the fit's errors at
+  // 0.98, no smaller; the earlier channels' errors as the fit's own regressors 0.03%; the subband
+  // below's values of the 8 there 0.06% bigger.
+  // Since format 170 the fits refitted every 16 samples (NW_K, 32 before), forgetting by 0.9985 a
+  // sample (NW_LAM, 0.995 before), those of the subbands under NW_BL by 0.9965 (NW_LAML), the
+  // cascade's mean squares a 128th a sample, the logistic's scale 0.75 of the spread (NW_LS, 0.6
+  // before): with the cascade to follow what moves fast, the fits want a longer memory than they
+  // did. 9 streams without their WAVs 10427485 bytes to 10403585 (0.23%:
+  // `Fire__VooDoo_Studio_30_sec.wav` 0.54%, `s.2.dts`'s first 3 MB 0.35%, `mid.dtsc` 0.28%,
+  // `Master Audio 5.0 96khz.dts` 0.23%, `dts_es.dts` 0.11%, `3-1.dts` 0.09%, open bitrate 0.08%;
+  // `96-24.dts` 0.10% bigger, FATE's 7-frame XCH sample 19 bytes), for 15.5% more instructions on
+  // that sample, 8.8% on `mid.dtsc`. Against it, on the 9: refitted every 32 as before 0.20%
+  // smaller, every 8 0.25% for 45% more instructions on the XCH sample (`dtswavsample16.wav` 0.17%
+  // smaller, by every 16 0.11%, by every 32 0.01%), the short fits every 8 and the long ones every
+  // 32 0.22% (12% more); between refits, every 1-8 samples, a step by the last refit's factor, w +=
+  // (L L')^-1 (c - (R + d I) w), 0.6-2.2% bigger (it overshoots where a new sample lies along what
+  // the fit has seen little of; the exact update costs what the refit does). With refits every
+  // 32: both fits forgetting by 0.997, 0.10% smaller, by 0.998 0.12% (`96-24.dts` 0.20% bigger), by
+  // 0.999 0.02%, by 0.993 0.13% bigger; at 0.997 the subbands under NW_BL's by 0.996 0.11%, by 0.998
+  // 0.07%; at 0.995 refitted every 16 0.05%, the long fit alone so 0.02%; the cascade's forgetting
+  // 0.85 or 0.92, its ridge 0.02, 0.03 or 0.08, its step 0.01, 0.015, 0.03 or 0.04, its mean
+  // squares a 256th, none 0.002% smaller; the fits' ridge 1e-6 or 1e-4, 0.01% bigger, their switch
+  // (NW_TH) 0.90 or 0.98, 0.005% and 0.007% bigger. With refits every 8: the logistic's scale 0.7,
+  // 0.002% bigger, 0.75 but in the contexts of the values the fit doesn't serve 0.6 (zsc's, as it
+  // was), 0.005%; the spread a 32nd a sample, 0.02% smaller, but FFmpeg's `f4.dts` 1.7% bigger and
+  // `e16.dts` 0.5%, a 48th at 0.7 0.01% smaller, `f4.dts` 0.4% bigger.
+  // Since format 171 the cascade's two parts blended, in the subbands under NW_BL with the other
+  // fit's value less the one taken (nwb_x()), by a least squares fit of the fit's error on the
+  // three, forgetting by 0.998 a sample (NWB_LAM), its ridge 0.01 of its mean diagonal
+  // (nwb_solve()): a fourth choice, after the warm-up where the mean square of its errors has been
+  // the least (a 128th a sample, as the others'). 9 streams without their WAVs 10403585 bytes to
+  // 10398604 (0.05%: `96-24.dts` 0.10%, `mid.dtsc` 0.09%, `Fire__VooDoo_Studio_30_sec.wav`
+  // 0.06%, `s.2.dts`'s first 3 MB 0.04%, `Master Audio 5.0 96khz.dts` 0.05%, the rest 0.015-0.035%;
+  // FATE's 7-frame XCH sample 2 bytes bigger). Against it: the blend of the two parts in the
+  // gate's place, forgetting by 0.998, 0.015% smaller, by 0.995 0.011%, by 0.999 0.002% bigger,
+  // by 0.99 0.013%, by 0.97 0.13%; the fit's own value among its inputs, the blend the whole
+  // prediction, 0.52% bigger; as a fourth choice with the two parts alone 0.031% smaller; with the
+  // subband below's error of the sample too, 0.041%; forgetting by 0.9985 or 0.999, its ridge
+  // 0.003 or 0.03, the same; for the third outside those subbands, the fit's value by its weights
+  // before the last refit, less its value, 0.002% smaller than with none, a 16-tap NLMS fit's of
+  // the last 16 values (each step 0.1 or 0.03 of their power), 0.04-0.05% bigger. (The fits'
+  // Cholesky by rows, each entry less a dot product of whole 4s, nw_dot(): the same output, 6.3%
+  // fewer instructions on the XCH sample without its WAV, but 7% slower on `mid.dtsc` and 14% on
+  // the XCH sample, the dot products' sums waiting on each other.)
+  // Since format 171 too each sample in the fits' sums weighed by 1 / (s^2 + NW_WG e^2) as well
+  // (s the spread, nw_bb, e the fit's error, in steps): with the blend, 10398604 bytes to 10342716
+  // (0.54%: `Fire__VooDoo_Studio_30_sec.wav` 1.99%, the XCH sample 1.8%, `96-24.dts` 0.29%,
+  // `dts_es.dtsc` 0.09%, `s.2.dts`'s first 3 MB 0.05%, `mid.dtsc` 0.03%; `open_bitrate.dts`
+  // 0.03% and `3-1.dts` 0.014% bigger). Against it: by 1 / s^2 alone 0.34% smaller (`mid.dtsc`
+  // 0.34% bigger, `s.2.dts`'s 0.15%), by 1 / s 0.29%, by 1 / (1 + e^2 / 10) 0.10%; NW_WG 0.1,
+  // 0.15, 0.5, 1 or 2 0.53%, 0.54%, 0.52%, 0.49%, 0.42%; s^2.5 for s^2 the same, s^1.5 0.45%; a
+  // floor of 0.1 or 0.5 added 0.54% and 0.52%; for s^2 the mean square of the fit's own errors, a
+  // 64th, 16th or 8th a sample, 0.35%, 0.48%, 0.52%; the error term left out in the warm-up, FATE's
+  // short samples 1.9% smaller but FFmpeg's `f2.dts` 2.7% bigger, `f1c.dts`'s packing 3.6%; the
+  // cascade's least squares sums weighed alike too 0.003% smaller, the blend's 0.026% bigger, the
+  // NLMS fit's steps by s^2 / (s^2 + NW_WG e^2) 0.012% bigger (by its root 0.004%).
+  // Since format 171 too the four choices by the means of e^2 / (e^2 + NWC_GS s^2), a 256th a
+  // sample (NWC_GR), the NLMS fit stepping by 0.08 of the power (0.02 before), the least squares
+  // part forgetting by 0.85 (0.88), its ridge 0.02 (0.04): with the weights and the blend,
+  // 10342716 bytes to 10333421 (0.09%: `Fire__VooDoo_Studio_30_sec.wav` 0.17%, `open_bitrate.dts`
+  // 0.14%, `mid.dtsc` 0.10%, `96-24.dts` 0.08%, `3-1.dts` 0.05%; `dts_es.dtsc` 17 bytes bigger,
+  // `s.2.dts`'s first 3 MB 30). Against it: the three constants alone 0.03% smaller (the step 0.04
+  // or 0.1, 0.026% and 0.030%; forgetting by 0.82 or 0.91, or the ridge 0.01 or 0.08, all less);
+  // the choices by the mean of log(1 + e^2 / (c s^2)) at a 128th, c 1, 4, 16 or 64, 0.039%,
+  // 0.044%, 0.044% and 0.042% smaller without those, with them and at a 256th 0.088% at 4; by e^2
+  // / s^2, 0.060%; NWC_GS 4, 8 or 32 0.087%, 0.090%, 0.088%; a 64th, a 128th, a 512th a sample (by
+  // the log, at 4) 0.056%, 0.082%, 0.086%; the two fits' switch measured alike too, 0.002% smaller
+  // Since format 172 the spread a blend of the residuals' mean distances a 64th a sample (as it
+  // was, nw_bs) and an NW_BF-th (nw_bf), (1 - w) nw_bs + w nw_bf, w the channel's (nw_bw), from 0
+  // within 0..1, by NW_BE of the gradient of the residual's log-loss under the logistic a sample
+  // (the update's), the blend the logistic's scale and the fits' weights' (and the cascade's
+  // measures'), the slow one what the fit's use (nwr) and the residual's contexts go by: with the long
+  // fit's errors below, on 9 no-WAV streams 10333421 bytes to 10312315 (0.204%:
+  // `Fire__VooDoo_Studio_30_sec.wav` 0.66%, its weights near 1, `96-24.dts` 0.19%, `mid.dtsc`
+  // 0.11%, its weights near 0, `open_bitrate.dts` and `Master_Audio_5.0_96khz.dts` 0.05%,
+  // `dts_es.dtsc` 0.03%, `s2h.dtsc` 0.015%, the XCH sample 6 bytes; `3-1.dts` 0.010% bigger).
+  // Against it: the blend in every place of the spread, the fit's use and the contexts too, 0.195%,
+  // but FFmpeg's `f4.dts` 1.03% bigger (by the use alone), the logistic's scale alone 0.09% on it
+  // (0.24% with the weights), with the contexts too 0.202%; the fast spread alone in its place, a
+  // 16th a sample, 0.109% smaller (Fire 0.43%, but `s2h.dtsc` 0.07%, `dts_es.dtsc` 0.09%,
+  // `mid.dtsc` 0.03% bigger), from subband 8 or 16 up 0.042% and 0.009%; one weight for the
+  // stream (steps of 0.002), the fast one a 16th 0.155%, an 8th 0.182%, from 0.25 0.183%, by
+  // three groups of subbands 0.178%, each subband's (0.005) 0.180% (the XCH sample 23-86 bytes
+  // bigger); the channel's, the fast one an 11th or 6th 0.183% and 0.191% (the 8th 0.195%), steps
+  // of 0.003, 0.008 or 0.012 0.191%, 0.199%, 0.201% (the XCH sample to 87 bytes bigger), the slow
+  // one a 96th or 128th 0.198% and 0.196% (these with the blend in every place).
+  // Since format 172 too the long fit's 4 oldest values, the 53rd to 56th before, the 4 earlier
+  // channels' fit errors of the sample (NW_NE): 0.022% smaller still (`96-24.dts` 0.14%,
+  // `mid.dtsc` 0.10%; `3-1.dts` 0.011% bigger), the fit's size the same. Against it: as 4 more of
+  // the long fit's 0.028% (2.4% more instructions), of both fits' 0.040% (the XCH sample 3.9%
+  // bigger, 2-3% more instructions), in the short fit's place of the 2 nearest's either side
+  // 0.24% bigger (`96-24.dts` 1.0%); in the cascade's least squares fit (the 4 errors and 2 or 4
+  // values) 0.001-0.002% bigger, its sums forgetting too fast for them; among the blend's inputs
+  // 0.023-0.026% bigger (Fire 0.2%), with a ridge of each one's own diagonal 0.008-0.020%.
+  // (Offline, on format 170's `mid.dtsc`: the surround channels' errors 2.6-5.2% less in RMS by a
+  // fit on the four earlier channels' errors, 1.5-2.9% by the 2 nearest's; the subband below's
+  // values and errors, at the sample and either side, nothing.)
+  // Since format 185 the cascade's least squares part two fits of the same, forgetting by 0.9 and
+  // by 0.97 a sample (NWC_LAM, NWC_LAM2), the one whose errors' mean (format 171's measure, a
+  // 256th a sample) has been the less taken (ncs); the blend two as well, forgetting by 0.997 and
+  // by 0.98 (NWB_LAM, NWB_LAM2), the faster's taken where its mean is under 0.99 of the other's
+  // (NWB_K: by the raw least, `padded.dts` and `open_bitrate.dtsc` 850 and 540 bytes bigger on the
+  // switch's noise); with the no-WAV model's older constants retuned (NWC_MU 0.1, NW_LAML 0.996,
+  // NW_WG 0.15, NW_BF 6, NW_BE 0.008, NW_LCE 0.004, NW_LCL 0.65, NW_LCH 1.0, NWB_LAM 0.997). What
+  // an earlier channel's error says of this one's holds a few samples in some streams (Fire's, by
+  // one fit at 0.94 12.6 KB bigger) and some tens in others (`dtswavsample16.wav`'s, 43 KB smaller).
+  // Since format 186 the NLMS part five fits of the same, stepping by NWC_MU (0.1) and by 0.25,
+  // 0.03, 0.01 and 0.003 of the power (nwc_mux()), each by its own error, the part's value theirs
+  // weighed by (m / m_i)^NWC_P (32), m_i a fit's errors' mean and m the least of them, its errors'
+  // mean the weighed value's (MS_OC); and the four choices, where the least was taken, weighed
+  // so too, by NWC_PT (64): without their WAVs the 55 streams 104187 bytes smaller (0.086%:
+  // `dtswavsample16.wav` 47030, `chs/n.dtsc` 7835, `chs/m.dtsc` 7782; FFmpeg's `f4.dts` 1953
+  // bigger, `e16.dts` 1071, FATE's short samples 2-59), `s.2.dts`'s core 20172. Against format 185:
+  // one more fit, the less of the two means taken, at 0.25 or 0.03, 29006 and 9946 smaller; two
+  // more 34898-37795, three (0.25, 0.03, 0.01) 43921; those three weighed by 1 / m_i^P, P 4, 8, 16
+  // or 32, 45082, 53828, 61538 and 63973, with 0.003 too (16) 67099; the choices weighed too, by
+  // 1 / m_k^4 or ^16 28057 and 90159, by (m / m_k)^32, ^64 or ^128 102748, 98689 and 89736. Tried
+  // and dropped: the least squares part's two fits and the two blends weighed so too, 107068 and
+  // 108748 smaller but the core 1763 and 3411 bigger; the choices by the least in the warm-up, the
+  // same within 7 bytes; a fast fit of the subband's last 8 values (forgetting by 0.98) among the
+  // blend's inputs, 4341 bigger; the long fit in subband 4 too, 15250 smaller still (10618 of it
+  // `dtswavsample16.wav`'s) for 2.8% more instructions.
+  // Since format 187, where the stream's scale factors keep to their rule (nw_rule(): format 162's
+  // gate, the RMS rule's, or format 164's, the louder 8's), the long and short fits' values weighed
+  // by their errors' mean squares, (m / m_i)^NW_SWP (4), and the fit's value shrunk and as it is by
+  // their mean distances, (m / m_i)^NW_SSP (8), where the one whose was the less was taken; the
+  // logistic's scale the root of the spread's square plus the cascade's four choices' variance
+  // about their weighed value and, under NW_BL, the two fits', each times a weight of the
+  // channel's learned as the spread's blend is (nw_hl, nw_hd); and the NLMS fits' steps by s /
+  // sqrt(s^2 + NWC_RK e^2) (0.05), as the fits' samples are weighed: without their WAVs the 55
+  // streams 84282 bytes smaller (0.069%: `dtswavsample16.wav` 47913, `chs/m.dtsc` 6566,
+  // `lfe/l0.dtsc` 5176, `chs/n.dtsc` 4776; FFmpeg's `e16.dts` 851 bigger, `e_32000.dts` 185, `f3.dts`
+  // 142, `e_44100.dts` 126, FATE's short samples 5-28 each but 48 smaller in all), `s.2.dts`'s
+  // core 11839. Against format 186, each alone: the fits weighed everywhere, at P 1, 2, 4, 8 or 16,
+  // 10206, 17807, 21209, 18954 and 14073 smaller (the core 1095 bigger to 4924 smaller); the
+  // choices' variance in the scale's square 14167, added to it as their spread 13621 (the NLMS fits'
+  // spread too 15372; the earlier channel's surprise 19561 but the core 1087 bigger); the robust
+  // steps at NWC_RK 0.02, 0.05, 0.15 or 0.5, 13097, 21505, 17592 and 2213 (the core 4 smaller to
+  // 2664 bigger); the shrink weighed everywhere, at 4, 16, 32 or 64, 6190, 15750, 15598 and 12965,
+  // FFmpeg's encodes 18009, 8441, 4642 and 2355 bytes bigger (their parts' peaks keep to the peak
+  // rule, nw_rule() false). Together, ungated (the shrink at 16) 73197 smaller, FFmpeg's encodes
+  // 10686 bigger; behind the gate, the shrink at 32, 76898; the fits too 78728 (FFmpeg's encodes
+  // 657 bigger); their variance too 79640, the shrink at 16 or 8 83322 and 84282. Tried and
+  // dropped: the shrink soft or hard per channel by their running mean distances, 2340 less smaller,
+  // the fits so too, 4942 less (the core 3330 bigger); the robust steps only after the warm-up (the
+  // short samples 273 smaller, the rest 3337 bigger) or behind the gate too (930 bigger, FFmpeg's
+  // encodes 638 smaller); the blend's third input by the hard choice, 567 bigger; a second short
+  // fit forgetting faster, 18387 smaller but the core 17492 bigger; the cascade's two least squares
+  // fits and its two blends weighed so too, 19998 bigger and 6048 smaller (the core 4687 and 3624
+  // bigger).
+  // Since format 188 the long fit in the subbands under NW_BL 8 (4 before), those from NW_BS (4)
+  // up forgetting by NW_LAM (0.9985) as the short fits do, not NW_LAML, and refitted every other
+  // NW_K samples (between, the short one from its sums' first NW_NS rows alone: the same values);
+  // where the stream's scale factors keep to their rule (nrl) the cascade's four choices weighed
+  // by (m / m_k)^(NWC_PT / 2), 32 (64 elsewhere, as before); NW_HE 0.008 (0.004); and, where nrl,
+  // the logistic's scale's square plus nw_hz times the spread's square times z^2 - 1, z the same
+  // channel's subband below's surprise at the sample (its residual's distance over its spread
+  // there, its 8 coded before: nw_z), the sum a quarter of the spread's square at least, nw_hz
+  // learned as nw_hl is: what moves a subband's values far from their fit moves its neighbour's
+  // at the same moment (an onset spreads over the bank's bands). Without their WAVs the 55
+  // streams 69580 bytes smaller (0.057%: `dtswavsample16.wav` 36280, `lfe/l0.dtsc` 7757,
+  // `chs/n.dtsc` 6742, `pc/p1.dtsc` 5632, `chs/m.dtsc` 3312; 24 bigger, 918 in all: FFmpeg's
+  // `f4.dts` and its packing 156 each, FATE's short samples 1-23 each), `s.2.dts`'s core 17710.
+  // Against format 187, each alone: the long fit to subband 4, 5 or 7, 17289, 27622 and 44874
+  // smaller (the core 1455, 2873 and 4314), to 5 and 7 for 4.1% and 8.2% more instructions; the
+  // choices' power halved where nrl 9060 (everywhere 4083; doubled 12524 bigger); NW_HE 0.008 716
+  // (0.002 761 bigger); the surprise 22584 (the core 7326) but FFmpeg's encodes 2414 bigger. With
+  // the long fit to subband 7, the halved power and NW_HE, 55322 (the core 5264); the long fit
+  // forgetting by NW_LAM from subband 4 up 54017 (13432), by 0.9975 59926 (11310); refitted
+  // every other NW_K from 4 up 53482 (5556) for 5.4% more instructions, not 8.1%, everywhere
+  // 37810 (5721, 2.6%); the surprise too 68978 (9352; FFmpeg's encodes 2766 bigger), behind the
+  // gate 71883 (9463; FFmpeg's 137), one-sided (z > 1 alone) 69687 (10431); ungated with the
+  // slower forgetting 68541 (17599); all of it 69580 (17710). Tried and dropped: a second
+  // surprise term with a weight of its own, the subband below's either side of the sample 2096
+  // smaller, the one two below's 200 bigger, the earlier channel's 2740 smaller, but the core
+  // 1041, 2475 and 6098 bigger; the surprise's one-sided part too 15023 bigger; the earlier
+  // channel's surprise alone 7364-14200 smaller but the core 1962-2255 bigger; the NLMS fits'
+  // power doubled outside the gate 6736 smaller but `sur/s.dts` 3345 bigger; NWC_P 16 or 64,
+  // NW_SWP 2 or 8, NW_SSP 4, NW_HL 2 or 8, NWC_RK 0.03 or 0.08, 16-8399 bigger.
+  // Since format 189 the long fit in the subbands under NW_BL 14 (8 before), from NW_B4 (8) up
+  // refitted every 4th NW_K samples (from NW_BS to it every other, as before); nw_hz learned at
+  // NW_HZ 0.001, not NW_HE's 0.008; and, where nrl, the logistic's scale's square plus nw_hc times
+  // the spread's square times z^2 - 1 too, z the channel before's surprise in the subband at the
+  // sample (its 8 coded before, where the fit coded them: nw_z), nw_hc learned as nw_hz: what
+  // moves one channel's values far from their fit moves the next one's at the same moment.
+  // Without their WAVs the 55 streams 58976 bytes smaller (0.049%: `dtswavsample16.wav` 21508,
+  // `lfe/l0.dtsc` 7424, `pc/p1.dtsc` 6249, `chs/n.dtsc` 5968, `chs/m.dtsc` 2501; 13 bigger, 397 in
+  // all: FFmpeg's 32 kHz encode `e_32000.dts` 293, the others 1-20 each), `s.2.dts`'s core 19683.
+  // Against format 188, each alone: the long fit to subband 9, 11, 13 or 15 refitted every 4th
+  // NW_K from subband 4 up (to 9 every other) 12681, 21175, 29607 and 33060 smaller (the core
+  // 5506, 9887, 14513 and 18360) for 2.6%, 2.5%, 4.5% and 6.4% more instructions; to 11 every
+  // other NW_K 24984 (10191) for 5.1%, every 4th from 8 up 24108 (10049) for 3.9%; nw_hz at 0.004,
+  // 0.002, 0.001, 0.0005 or 0.00025 7857, 11286, 12323, 12057 and 11292 smaller (the core 2976,
+  // 4584, 5392, 5745 and 5863), at 0.016 15306 bigger, at 0 (the term off) 17055 bigger. With
+  // nw_hz at 0.001: the channel before's surprise 14482 smaller still (the core 332 bigger), the
+  // same subband's at the sample before 1238 (213 bigger); NW_HE 0.016 or 0.004 550 smaller and
+  // 418 bigger. All of it 58976 (19683); every 4th NW_K from subband 4 up 56197 (19519, FFmpeg's
+  // 32 kHz encode 433 bigger) for 1.3% fewer instructions. Tried and dropped: nw_hz by 2 or 3
+  // groups of subbands 3118 and 4895 bigger; forgetting from subband 8 up by 0.999 (to 11) 3919
+  // bigger (the core 211 smaller); the cascade's least squares part by the subband below's fit
+  // error 119837 bigger (the core 7377); the scale's floor an eighth or a half of the spread's
+  // square 526 smaller and 949 bigger. The factorizations' blocks row by row and the sums 4 rows
+  // at once (the same values): 4.8% fewer instructions without the WAV.
+  // Since format 190 the long fit in the subbands under NW_BL 16 (14 before); where nrl, the
+  // logistic's scale's square plus nw_h3 times the spread's square times z^2 - 1 too, z the
+  // channel two before's surprise in the subband at the sample, nw_h3 learned as nw_hc; and the
+  // HF VQ indexes' mixture with the entries near the subband's last vector, near the subband
+  // below's in the channel's subframe and near the subband above's last one too (hv_row()'s at
+  // HV_B0 and HV_B1). Without their WAVs the 55 streams 12781 bytes smaller (0.0105%:
+  // `dtswavsample16.wav` 4100, `lfe/l0.dtsc` 2719, `sil/v.dtsc` 2209, `pc/p1.dtsc` 1449,
+  // `chs/n.dtsc` 1348, `sil/t.dtsc` 1076; 18 bigger, 3506 in all: `sur/s.dts` 3325, the others
+  // 1-33 each), `s.2.dts`'s core 3633. Against format 189, each alone: the long fit to subband 15
+  // 3089 smaller (the core 3823), the channel two before's surprise 4371 (the core 297 bigger).
+  // With the two, the HF VQ guesses: the subband's last vector's 3384 smaller (the core 3 bigger),
+  // the subband below's 2744 (86 smaller), both 4538 (78), with the subband above's last one's
+  // too 5275 (117). Tried and dropped: in both fits the encoder's ADPCM prediction of the sample
+  // in place of the 16th value back, 2693 bigger; the fits' samples weighed by the scale with the
+  // surprises 4347 bigger, the cascade's steps so too 13439; the channel before's surprise by the
+  // mean of z^2 over its subbands either side too 1885 bigger (the core 1287 smaller), over its
+  // samples either side 3530, over both 1412; NW_WG 0.1 or 0.2, NW_LCE 0.003 or 0.006, NW_BE
+  // 0.005 or 0.012, NW_HL 8, 754 smaller to 2855 bigger (the core 641 smaller to 1215 bigger).
+  // With the long fit to 15 and the third surprise: the terms by z^2 less their channel's running
+  // mean of it, or by |z| less its mean, 4802 and 11266 bigger; the channel three before's
+  // surprise 542 smaller (the core 305 bigger), the channel before's subbands either side as a
+  // term of their own 713 (78). code_index_nw()'s pieces' tails from each side's first piece on,
+  // the piece holding 0 from where they end; nw_bud()'s roots and the chi-square's arguments 4 at
+  // a time in the AVX2 build (the same values): 2.0% fewer instructions without the WAV.
+  // Since format 191 the scale factors' logistic's scale SFL_SA + SFL_SB times the fit's mean
+  // distance, at least SFL_S0 (SFL_S times it before), the transients' second's too; and the HF
+  // VQ indexes' mixture with each guess again by the entries the subframe decodes, where those
+  // are fewer than the 32, with how often each entry has been the index in the channel's subband
+  // (hv_tc) and lately so (hv_tf, halved at 2^HV_CF), the other trees halved at 2^HV_CS (2^28
+  // before), and its weights the channel's, each a step HV_ETA (1/32 before). Without their WAVs
+  // the 55 streams 36494 bytes smaller (0.0300%: `chs/n.dtsc` 6208, `lfe/l0.dtsc` 5527,
+  // `chs/m.dtsc` 5132, `sil/v.dtsc` 4310, `sil/t.dtsc` 3723, `dtswavsample16.wav` 2940,
+  // `pc/p1.dtsc` 2460; 6 bigger, 1 each: FATE's short XCH and XLL samples), `s.2.dts`'s core
+  // 3579. Against format 190, each alone: the scale 0.3 + 0.55 times the mean 4848 smaller (the
+  // core 1258), the transients' second's so too 5253 (1267); 0.2 + 0.6, 0.4 + 0.5, 0.5 + 0.45 or
+  // 0.6 + 0.4 times it 4387, 5758, 5902 and 5691 (the core 1194, 1227, 1114 and 936; `pc/p1.dtsc`
+  // 94 and 199 bigger at the last two); the guesses by the decoded entries in place of the 32 518
+  // bigger (the core 1342 smaller), with an entry whose decoded ones are an earlier entry's as
+  // far as can be 776 smaller (1672), both kinds of guess 2320 (1494). With the scale at 0.3 +
+  // 0.55 and both kinds, the weights the channel's 9020 smaller still (the core 361). With the
+  // scale at 0.4 + 0.5, both kinds and the channel's weights, their step 1/64, 1/16, 1/11.3 or
+  // 1/8 13614, 19135, 19610 and 19716 smaller in all (the core 2946, 3089, 3025 and 2903), at
+  // 1/32 by channel and subband 16057 (3103); at 1/16 the trees halved at 2^20 19213 (3121),
+  // hv_tc too 26383 (3125); at 1/11 with hv_tc, the trees halved at 2^20, 2^18, 2^16 or 2^14
+  // 27026, 28628, 33245 and 31548 (the core 3103, 3348, 3491 and 668); with hv_tf at 2^12 too,
+  // the others at 2^20, 2^18, 2^17 or 2^16 32861, 33845, 35134 and 36494 (the core 3792, 3833,
+  // 3778 and 3579), hv_tf at 2^14 or 2^11 (the others at 2^20 and 2^18) 30097 and 32109 (3528 and
+  // 3566). Tried and dropped: the first scale factors' scale by a calibration of the mean
+  // distance (by its quarter binade, each bucket's running mean distance) 3514 smaller (the core
+  // 538); the LFE's logistic's scale LFN_K 0.75 (0.6), with the scale at 0.3 + 0.55, the same in
+  // all. Measured offline and left: the indexes' logistic's scale and centre, by buckets of
+  // either, within 0.02% of their calibration; `s.2.dts`'s HF VQ vectors from the ones before
+  // them and the earlier channels' by least squares, 0.29 dB of prediction gain. For 0.6% more
+  // instructions without the WAV (FATE's 7-frame XCH sample 5.9%) and there up to 17 MB more
+  // memory, the second rows' (16 KB a vector seen; `mid.dtsc` 25.7 MB to 38.8 at the peak).
+  // Since format 192 a subband under NW_BL is by the short fit alone for its first NW_LS0 values
+  // (128, 8 frames' worth), the long fit after them, started from the short one's sums and fit as
+  // if its other regressors had been 0 before (nw_lstart()); and the fit's error cascade only
+  // after the subband's first NW_CS0 values (128), its rings kept before (nw_sc counts the
+  // values): the 7-frame samples (112 values a subband) go by the short fit alone. Without their
+  // WAVs the 55 streams 5629 bytes smaller (0.0046%: `ffe/f2.dts` 1452, `ffe/f4.dts` and its
+  // 16-bit word copy 769 each, the short samples 1.1-5.1% each, 29-262 bytes; 17 bigger, 889 in
+  // all: `Fire__VooDoo_Studio_30_sec.wav` and its two copies 159-162 each, `ff16src/e16.dts` 126,
+  // the others 1-69 each), `s.2.dts`'s core 47 bigger. Against format 191, each alone: the long
+  // fit after the stream's first 4, 8 or 16 frames (the cascade from the start) 8669, 7236 and
+  // 7157 smaller (the core 75, 42 and 12 smaller), after its first 8 with the cascade after them
+  // too 4743 (the core 47 bigger); by the subband's values, the long fit after the first 128 with
+  // the cascade after the first 64 6943 (the core 11 bigger), but slower on the short samples.
+  // Tried and dropped: an unbound channel's values at ABITS 1 without the fits (by the index
+  // coder about 0), `ffe/f3.dts` 4.8% bigger; with the long fit after the first 8 frames, its
+  // sums at ABITS 1 by the short fit's regressors alone, the refits only where NW_K values over
+  // ABITS 1 had come, 6623 smaller (`dtswavsample16.wav` 1193 bigger, the core 77); the fits'
+  // sums and refits on a thread of their own, the same output, 6% faster only (each sample's
+  // record passed between the cores cost about what it saved). hv_row()'s rows in AVX2 (the dot
+  // products 8 entries at a time in integers, the doubles' steps 4 at a time as the scalar code
+  // takes them, the sums in order), the entries' square sums from a table, HvDup's marks by a
+  // hash; a refit's sums scaled into its factor's matrix in one pass: the same values. For 2.4%
+  // fewer instructions without the WAV (FATE's 7-frame XCH sample 42%) and 0.3 MB more memory
+  // (`mid.dtsc` 38.8 MB to 39.1 at the peak).
+  // Since format 193, without the WAV, a stream whose unbound values have lately been at ABITS 1
+  // or under 5/8 of the time or more (nw_lq, each value a 4096th of the share: NW_LEAN) is lean:
+  // there the fit's error cascade is skipped at ABITS 1 (its rings kept, as before its start), a
+  // long fit takes its ABITS 1 values into its short regressors' rows of its sums alone
+  // (NwFitT's put()'s n), a fit whose NW_K values since its last refit were all at ABITS 1 or
+  // under refits only every NW_RQ-th time (4; else its sums forgotten as a refit forgets
+  // them), and the long fits' long refits come half as often. `ffe/f3.dts`
+  // (FFmpeg's encoder at 768 kbps, 72% of its values at ABITS 1) 407 bytes bigger (0.09%); of the
+  // 55 streams 4 more changed, `open_bitrate.dtsc` 19 bigger, `sil/v.dtsc` 4, `z.dtsc` 2,
+  // `padded.dts` 28 smaller; `s.2.dts`'s core the same. In turn on `f3.dts`: the lean mode with
+  // the cascade skipped and the quiet refits 289 bigger, the long rows 72 more, the long refits
+  // 46; the first two in every stream, not the lean ones alone, 54174 bigger on the 55
+  // (`dtswavsample16.wav` 12832, `lfe/l0.dtsc` 9550), or where the subband's own share of ABITS 1
+  // is past 1/2, 3/4 or 9/10, 41081, 36859 and 33324 on 8 of them; the quiet refits every 8th 185
+  // more for 0.7% fewer instructions, the long fit's short part alone at ABITS 1 9 more for 0.4%.
+  // The same values: the fits' sums of h h' a refit's NW_K samples at a time (each sample's h
+  // kept till then; each entry's sum in the samples' order), R read and written
+  // once a refit, not once a sample (`dts_es.dtsc`'s long fits' sums 1.6 MB); the residual's decisions
+  // without the next node's rows prefetched. For 3.6% fewer instructions
+  // without the WAV (`mid.dtsc`; `f3.dts` 22.5%) and 1.1 MB more memory (`mid.dtsc` 39.1 MB to
+  // 40.2 at the peak).
+  // What later formats changed is in the README and beside what they changed. Since format 262 the 8 samples are
+  // coded together (nw_code8()): their regressors, all but the subband's own last few, gathered once (nw_group()), the
+  // sums, shares and learning done for 8 at a time, one after the other only what hangs on the sample before
+  // (nw_run8()); the shares' weights by the errors as each sample starts, the choices' blend solved as each 8 do; and
+  // the loudness budget's rest of the 8 what these same predictors, going on from their own forecasts, expect of them
+  // (nw_look()).
+  // An unbound channel's index without the predictors, by the subband's last ones (code_index())
+  S64 nw_plain(const CoreRec& r, int ch, int b, S64 v) {
+    const NwAt& K = nw_at;
+    M_smp_v D;
+    D.ab = K.a, D.hw = sample_coding(r, ch, K.a), D.pk = D.nr = D.nl = D.ql = D.hm = D.sq = D.bk = 0;
+    D.pm = K.pm, D.bd = b;
+    D.m1 = q1[ch][b] ? imin(q1[ch][b] - 1, 21) : 22, D.m2 = q2[ch][b] ? imin(q2[ch][b] - 1, 21) : 22, D.s1 = qs[ch][b];
+    int how;
+    return code_index(D, v, 0, 0, 0, K.lo, K.hi, &how);
+  }
+  // (the subband's last two indexes, for that)
+  INLINE void nw_last(int ch, int b, S64 v) {
+    q2[ch][b] = q1[ch][b], q1[ch][b] = 1 + bit_len((U64)(v < 0 ? -v : v)), qs[ch][b] = (S8)svar(v);
+  }
+  // A group's samples, one after the other. NEW: a subband's first NW_YG values
+  template <bool NEW>
+  void nw_run8(const CoreRec& r, const CoreSub& s, int ch, int b, int j) {
+    NwAt& K = nw_at;
+    NwGrp& G = nw_gr;
+    NwAhead& A = nw_ah;
+    NwS8& Q = nw_s8;
+    const bool lt = !NEW && K.lt, cas = !NEW && !G.cs;
+    const int a = K.a, n0 = nw_sc[ch][b], pka = imin(a, PKZ_A - 1);
+    const double sc = K.sc, st = K.st, bw = nw_bw[ch], hl = nw_hl[ch], hd = nw_hd[ch];
+    const float scf = (float)sc;
+    const S32* const in = s.q[ch][b] + j;
+    float* const ms = nwc_ms[ch][b];
+    float (*const nw)[NWC_K] = nwc_w[ch][b];
+    double ba = nw_ba[ch][b], bs = nw_bs[ch][b], bf = nw_bf[ch][b], bb = nw_bb[ch][b];
+    const bool xl = cas && (ch - 1 >= r.ch0() || nw_xc(r, ch - 1));  // (whether the channels' least squares fit learns)
+    LpV M = lp_ld(nw_sw[ch][b]), B = lp_all(0.0f);
+    if (cas) B = G.x3 ? nw_lsq<6>(nwb_R[ch][b], (float)NWB_RIDGE) : nw_lsq<5>(nwb_R[ch][b], (float)NWB_RIDGE);
+    const NwPc& pc = nw_pc[imin(a, NW_PA - 1)];
+    // (since format 163, of a subband's first values, where neither cell has held, at ABITS 1 and 2 where 97% of the
+    // parts' peaks have reached 3/4 of the top index or more, from 32 parts (FFmpeg's encodes): the samples the fit
+    // doesn't serve about 0 too, with the logistic's scale the parts' root mean square at that ABITS, sqrt(3) / pi of
+    // the root of ks hi^2 + 1 / 12; since format 182 above ABITS 2 too, where the switch below has found it the
+    // cheaper)
+    const bool warm = n0 >= NW_WARM, pko = NEW && !K.ok && K.hi > 0 && pc.n >= 32.0 && pc.p0 >= 48;
+    double zs = 1.0;
+    if (NEW && (K.ok || pko)) {
+      const double m = K.ok ? nw_g(K.si) * K.kc.tq * K.kc.tq : pc.ks / pc.kn * (double)K.hi * (double)K.hi;
+      zs = 0.55132889542179204 * sqrt(m + 1.0 / 12.0);
+    }
+    A.on = false;
+    for (int q = 0; q < 8; q++) {
+      S64 v = ENC ? in[q] : 0, lo = K.lo, hi = K.hi;
+      const S64 v1 = v;
+      const S32 pred = lt ? late_at(s, ch, b, j + q, K.ssq, v, lo, hi) : K.pm ? adpcm_pred(s.pvq[ch][b], yh[ch][b]) : 0;
+      auto bnds = [&](double x) {  // (within lo..hi: lo where a damaged stream's isn't a number)
+        x = x > (double)lo ? x : (double)lo;
+        return x < (double)hi ? x : (double)hi;
+      };
+      // the shares by their errors so far (nw_sw): the long fit's l, ol where it's the less; the gain g and, of the
+      // centre times it and as it is, gm; the better one's alone where the stream's rule doesn't hold
+      const LpV sx = M * LpV{1.0f, (float)NW_LT, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f} + 1e-7f;
+      LpV sp = lp_min(sx, LP_MIX(sx, sx, 1, 0, 3, 2, 4, 5, 6, 7)) / sx;
+      static_assert(NW_SWP == 4 && NW_SSP == 8, "their powers");
+      sp *= sp, sp *= sp;
+      const float g0 = (M[4] + 32.0f) / (M[5] + 32.0f), g = g0 < 0.0f ? 0.0f : g0 > 1.0f ? 1.0f : g0;
+      const float ga = sp[2] * sp[2], gb = sp[3] * sp[3];
+      const float gm = K.rl ? (ga * g + gb) / (ga + gb) : sx[2] <= sx[3] ? g : 1.0f;
+      const float pt = 1.0f / (sp[0] + sp[1]);
+      const bool ol = sp[0] < sp[1];
+      const float l = NEW ? 0.0f : K.rl ? sp[0] * pt : ol ? 0.0f : 1.0f;
+      // the fit's value y, the choices' (trm) and what they add, yc, in steps
+      const double ys = G.y[0][q], yl = NEW ? ys : G.y[1][q], y = NEW ? ys : ys + (double)l * (yl - ys);
+      const double c0 = (y - (double)pred) * sc;
+      const float du = (float)((yl - ys) * sc);
+      const float* const ex = G.ex + 7 - q;
+      LpV o, h, t = lp_all(0.0f);
+      float co = 0.0f, cx = 0.0f, bv = 0.0f, yc = 0.0f, hv = 0.0f, pw = 1.0f;
+      if (!NEW) t[0] = (float)((yl - y) * sc), t[1] = (float)((ys - y) * sc);
+      if (cas) {
+        const LpV f = LP_MIX(lp_ld(ms), lp_all(1e9f), 0, 1, 2, 3, 8, 8, 8, 8), c = lp_ld(ms + MS_1);
+        LpV m = lp_pow<NWC_P>((lp_least(f) + 1e-6f) / (f + 1e-6f)),
+            w = lp_pow<NWC_PT / 2>((lp_least(c) + 1e-6f) / (c + 1e-6f));
+        if (!K.rl) w *= w;
+        if (!G.x3) w[MS_X + 2 - MS_1] = 0.0f;
+        w[7] = 0.0f, m *= 1.0f / lp_sum(m), w *= 1.0f / lp_sum(w);
+        o = nwc_out(nw, ex, pw), co = lp_sum(m * o);
+        LpV cl = lp_all(0.0f);
+        if (G.xa) cl = nw_lsq<4>(nwc_R[ch][b], (float)NWC_RIDGE), cx = lp_sum(cl * lp_ld(G.xc[q]));
+        if (!q) nw_fz = NwFz{m, B, w, cl, l, gm, ol};
+        const float t3 = (float)((G.y[2][q] - y) * sc), t4 = (float)((G.y2[q] - y) * sc),
+                    t5 = G.x3 ? (float)((G.y[3][q] - y) * sc) : 0.0f;
+        h = LpV{co, cx, ol ? t[0] : t[1], t3, t4, t5, t4, t5};  // (its last two no part)
+        bv = lp_sum(B * h);
+        t = LpV{t[0], t[1], co, co + cx, bv, t3, t4, t5};
+        const LpV u = {0.0f, co, co + cx, bv, t3, t4, t5, 0.0f};
+        yc = lp_sum(w * u);
+        hv = lp_sum(w * (u - yc) * (u - yc));
+      }
+      const double d0 = bnds(c0 + (double)yc), nd = (double)gm * d0;
+      // the scale: its spread's square by the terms (K.U) plus the predictors' spread by its weights, a quarter at
+      // least
+      const float b2 = (float)(bb * bb), hq = du * du * (sp[0] * sp[1] * pt * pt),
+                  kap = (float)hl * hv + (float)hd * hq, sq = b2 * K.U[q] + kap;
+      const float sh = sqrtf(sq > 0.25f * b2 ? sq : 0.25f * b2), ps = K.ps[q], pr = K.pr[q];
+      // (since format 225 where both the fit and the scale factor's logistic about 0 can code a subband's first values,
+      // the one whose logistic has priced its values the less, every 4th of them asked (nw_dk))
+      bool fit = true, zp = false, k4 = false;
+      if (NEW) {
+        const bool pk = pko && (a <= 2 || pkz_on[pka]), k0 = warm && (K.ok || pk);
+        fit = (warm && bs < NW_TH * ba) || (k0 && nw_dk[ch][b] < 0.0);
+        zp = !fit && (K.ok || pk), k4 = k0 && !((j + q + (j >> 3)) & 3);
+      }
+      double lpt = ps;
+      if (fit || zp) {
+        // (its centre and scale before the filters' moves and the correction's)
+        const double cn = fit ? nd : (1.0 + NW_KC0) * (double)g * d0, ns = fit ? (double)(K.L[q] * sh) : zs;
+        const float er = sqrtf((float)(ns * st)), eis = 1.0f / er, ec = echo.at(q, eis), trs = (float)ns * pr;
+        lpt += (double)ec;
+        const double cv = bnds(cn + lpt * ns);
+        const float* const yr = nw_yn(ch, b);
+        const float rl =
+            sqrtf(lp_sum(lp_ld(yr - 8) * lp_ld(yr - 8) + lp_ld(yr - 16) * lp_ld(yr - 16)) * 0.0625f) * scf + 0.3f;
+        const float dc = trim.at(q, (float)cv, trs, t, (float)(c0 - cv), ps, ec, (yr[-1] - (float)pred) * scf,
+                                 (yr[-2] - (float)pred) * scf, rl, pr, K.w1[q], K.w2[q]);
+        const double cL = bnds(cv + (double)trs * (double)dc), ts = (double)trs * (double)trim.ds;
+        const S64 nq = nw_llround(cL);
+        const int sg = cL < (double)nq ? -1 : 1;
+        // the budget, by the rest of the 8 as they're forecast
+        double lkm = -1.0, lkv = 0.0, lke = 0.0;
+        if (!NEW) {
+          if (!q && !lt && K.ok && a >= 2) nw_look(s, ch, b, pred, (float)cL, kap), A.on = true;
+          if (A.on) {
+            static const float M_[16] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+            const LpV M = lp_ld(M_ + 7 - q);
+            const float dx = (float)cL - A.x[q], sk = (float)ts / A.s[q];
+            const LpV x = A.x + A.H[q] * dx, g = A.g + A.D[q] * dx, s2 = A.s2 * (sk * sk) + (float)(1.0 / 12.0),
+                      e = s2 * A.n;
+            const float E = lp_sum(e * M);
+            lkm = (double)(lp_sum(x * x * M) + E),
+            lkv = (double)(lp_sum((s2 * g * g * 4.0f + e * e * 2.0f) * M) + 0.09f * E * E);
+            lke = cL * cL + 3.29 * ts * ts + 1.0 / 12.0 + lkm;
+          }
+        }
+        NwBud bud;
+        Cls::At& kx = K.kx;
+        const NwBud* const bd = nw_budget(ch, b, j + q, nq, sg, lo, hi, lkm, lkv, lke, bud, kx);
+        {  // (the class coder's of the path: its slow spread's class, floor(2 log2 sd) + 5, 1 to 21, and its centre's
+           // against that, floor(2 log2 |c| / sd) + 8, 0 to 15)
+          int e;
+          const double sd = (fit ? bs : zs / NW_LS) * (double)pr, m = nw_frexp(sd, &e), c = fabs(cL) / sd;
+          kx.zp = zp, kx.ql = 1 + clip(2 * e + (m >= 0.70710678118654752440 ? 1 : 0) + 3, 0, 20), kx.nl = 0;
+          if (c > 0.0) {
+            const double u = nw_frexp(c, &e);
+            kx.nl = clip(2 * e + (u >= 0.70710678118654752440 ? 1 : 0) + 6, 0, 15);
+          }
+        }
+        kx.cx = nw_cx(nq, sg, K.pm);
+        // the residual toward the centre positive
+        const S64 r0 = sg > 0 ? lo - nq : nq - hi, r1 = sg > 0 ? hi - nq : nq - lo;
+        v = nq + sg * code_index_nw(kx, ENC ? sg * (v - nq) : 0, r0, r1, (double)sg * (cL - (double)nq), ts,
+                                    cls.last[ch][b], t0 + j + q, (float)K.ss, nq * 2 + (sg < 0), bd);
+        const float ez = (float)(((double)v - cn) / ns);
+        loops.learn(q, ez), echo.learn(q, ez, ez - ps, er, eis);
+        trim.learn(q, (float)((double)v - cL), (float)((double)lo - cL), (float)((double)hi - cL), trs,
+                   (float)(((double)v - cv) / (double)trs), !NEW && nw_dbo, sg < 0 ? -nw_dbc : nw_dbc, nw_dbs);
+        Q.ae[q] = (float)fabs((double)v - (cn + lpt * ns)), Q.ie[q] = 1.0f / trs, Q.p2[q] = ez * ez, Q.po[q] = 1.0f;
+        if (A.on) {
+          const float e = (float)v - A.x[q];
+          A.x += A.H[q] * e, A.g += A.D[q] * e;
+        }
+      } else {
+        const bool pkm = pko && a > 2 && !pkz_on[pka] && pkz_n[pka] < PKZ_N;
+        const S64 len0 = pkm ? c->coded_len() : 0;
+        v = nw_plain(r, ch, b, v);
+        Q.ae[q] = Q.p2[q] = Q.po[q] = 0.0f, Q.ie[q] = 1.0f;
+        // (since format 182, above ABITS 2 where the fit isn't taken: the indexes' costs as coded and as the z path's
+        // logistic would have them, to PKZ_N of them at the ABITS; then that path where cheaper: a 256th less, the
+        // logistic's price running 0-1.1% over what the path codes)
+        if (pkm) {
+          const double m = (double)g * d0, is = 1.0 / zs;
+          auto F = [&](double x) { const double t = (x - m) * is; return t >= 0.0 ? 1.0 - nw_tail(t) : nw_tail(-t); };
+          const double p = F((double)v + 0.5) - F((double)v - 0.5), t = F((double)hi + 0.5) - F((double)lo - 0.5);
+          const double x = t > 0.0 ? p / t * 281474976710656.0 : 0.0;  // (2^48)
+          const U64 qi = x >= 1.0 ? (x < 281474976710656.0 ? (U64)x : (U64)1 << 48) : 1;
+          pkz_cz[pka] += ((S64)48 << 16) - lg2tab.log2x(qi), pkz_c0[pka] += c->coded_len() - len0;
+          if (++pkz_n[pka] == PKZ_N) pkz_on[pka] = pkz_cz[pka] - (pkz_cz[pka] >> 8) < pkz_c0[pka];
+        }
+      }
+      if (k4) {  // (the two prices' difference)
+        const double fs = (double)(K.L[q] * sh);
+        nw_dk[ch][b] = nw_dk[ch][b] * (1.0 - NW_KD) + nw_log2(nw_lmass((double)g * d0 + lpt * zs, zs * pr, (double)v) /
+                                                            nw_lmass(nd + lpt * fs, fs * pr, (double)v));
+      }
+      // the value, the fit's error
+      const S32 yv = clip23((S64)dequantize((S32)v, K.ss) + pred);
+      const float e1 = (float)(((double)yv - y) * sc);
+      Q.w[q] = scf / sqrtf(b2 + (float)NW_WG * e1 * e1);
+      if (cas) {
+        // (the NLMS fits' steps, by the error with the least squares fit's value too where that has been the better,
+        // each times s / sqrt(s^2 + NWC_RK e^2); the errors' means; the least squares fits' sums)
+        const LpV er = e1 - o, ev = lp_all(ms[MS_2]) < lp_ld(ms) ? er - cx : er;
+        static const LpV mu = {0.325f, 0.01f, 0.003f, (float)NWC_MU, 0.0f, 0.0f, 0.0f, 0.0f};
+        nwc_step(nw, ex, mu * ev * ((float)bb / pw) / lp_sqrt(b2 + (float)NWC_RK * ev * ev));
+        auto gm = [&](float* m, LpV e) {
+          const LpV q = e * e, o = lp_ld(m);
+          lp_st(m, o + (q / ((float)NWC_GS * b2 + q) - o) * (float)(1.0 / NWC_GR));
+        };
+        const float eo = e1 - co, far = 1e15f;
+        gm(ms, LpV{er[0], er[1], er[2], er[3], e1, eo, eo - cx, e1 - bv});
+        gm(ms + 8, LpV{e1 - h[3], e1 - h[4], G.x3 ? e1 - h[5] : far, far, far, far, far, far});
+        if (xl) nw_sums<4>(nwc_R[ch][b], lp_ld(G.xc[q]), eo, (float)NWC_LAM);
+        nw_sums<6>(nwb_R[ch][b], h, e1, (float)NWB_LAM);
+      }
+      if (q < 7) {  // (into the later ones' regressors and the fits' values by them)
+        G.ex[6 - q] = e1;
+        for (int f = 0; f < (NEW ? 1 : 4); f++)
+          lp_st(G.y[f] + q + 1, lp_ld(G.y[f] + q + 1) + lp_ld(G.lw[f]) * (float)yv);
+      }
+      const double ar = fabs((double)v - nd);
+      const float vf = (float)v, df = (float)d0, ea = (float)(((double)yv - yl) * sc),
+                  eb = (float)(((double)yv - ys) * sc);
+      M = M * 0.97f + LpV{ea * ea, eb * eb, fabsf(vf - g * df), fabsf(vf - df), vf * df, df * df, 0.0f, 0.0f};
+      Q.e[q] = (float)((double)yv - y), Q.ar[q] = (float)ar, Q.sh[q] = sh, Q.hv[q] = hv, Q.hd[q] = hq;
+      Q.fs[q] = (float)(bf - bs), Q.b2[q] = b2, Q.on[q] = fit && bb >= NW_BM ? 1.0f : 0.0f;
+      Q.z2[q] = fit ? (float)(ar * ar) / b2 : 1.0f;
+      // the spreads: the residuals' mean distances, the indexes'
+      bs += (ar - bs) * (1.0 / 64.0), bf += (ar - bf) * (1.0 / NW_BF);
+      bs = bs > 0.3 ? bs : 0.3, bf = bf > 0.3 ? bf : 0.3;
+      bb = (1.0 - bw) * bs + bw * bf, bb = bb > 0.3 ? bb : 0.3;
+      if (NEW) ba += (fabs((double)v) - ba) * (1.0 / 64.0), ba = ba > 0.3 ? ba : 0.3, nw_last(ch, b, v);
+      if (lt) nw_lr[ch][b].v[j + q] = (S32)v;  // (the rest by its index: late_code())
+      else nw_tally(ch, b, v);
+      nw_v8[q] = lt ? (ENC ? v1 : 0) : v;
+      push_y(ch, b, yv), tw_y[ch][b][q] = yv;
+    }
+    lp_st(nw_sw[ch][b], M), nw_ba[ch][b] = ba, nw_bs[ch][b] = bs, nw_bf[ch][b] = bf, nw_bb[ch][b] = bb;
+    if (!NEW && !lt) nw_last(ch, b, nw_v8[6]), nw_last(ch, b, nw_v8[7]);
+  }
+  // The group's 8 values into the fits' sums, and their refits
+  void nw_learn8(int ch, int b, int a) {
+    NwGrp& G = nw_gr;
+    const float* const y = nw_yt(ch, b);  // (the group's first at y[0], the ones before it)
+    const LpV yv = lp_ld(y), w = lp_ld(nw_s8.w), e = lp_ld(nw_s8.e);
+    alignas(32) float W[8], Y[8];
+    lp_st(W, w), lp_st(Y, yv * w);
+    for (int q = 1; q < 8; q++) {  // (their regressors' own last ones, known by now)
+      const LpV v = lp_rev(lp_ld(y + q - 8));
+      ft_st4(G.h[q] + NW_OA, v);
+      if (G.o5 >= 0) ft_st4(G.h[q] + G.o5, LP_MIX(v, v, 4, 5, 6, 7, 4, 5, 6, 7));
+    }
+    if (G.x) {  // (since format 229 the quick fits')
+      auto& f = nw_fx[ch][b];
+      auto& g = nw_fx2[ch][b];
+      for (int q = 0; q < 8; q++) f.put(G.h[q] + NW_OA, W[q], Y[q]), g.put(G.h[q] + NW_OB, W[q], Y[q]);
+      if (f.np == NW_K) {
+        f.take(NW_XLK), nw_solve(f, nw_ridge(f.R, NW_XN, NW_XRIDGE), nw_pm1, NW_ZK);
+        g.take(NW_X2LK), nw_solve(g, nw_ridge(g.R, NW_X2N, NW_XRIDGE), nullptr, 0.0f);
+      }
+    }
+    if (G.x3) {  // (since format 230)
+      NwFitX3& f = nw_fx3[ch][b];
+      const float gr = (float)nw_grow(1.0 / NW_X3L8, f.np / NW_K);
+      for (int q = 0; q < 8; q++) f.put(G.h[q] + NW_OA, W[q] * gr, Y[q] * gr);
+      if (f.np == NW_X3S * NW_K)
+        f.take(nw_lkn(NW_X3LK, NW_X3S)), nw_solve(f, nw_ridge(f.R, NW_X3N, NW_X3RIDGE), nw_pm3, NW_ZK);
+    }
+    if (G.l) {  // (the long fit's)
+      // (since format 193 into the short regressors' rows alone where lean and its ABITS under 2, since format 243 from
+      // subband 1 to NW_BL - 1 too where it's under 3)
+      const bool part = (G.lean && a <= 1) || (b && b < NW_BL && a <= 2);
+      // (since format 242 under NW_BS the block's errors by the fit's older weights and its own, its weights before the
+      // block's refit, and after it the rate's update: nw_afupd())
+      const bool af = b < NW_BS;
+      const float* const wc = !af ? nullptr : b ? nw_fl[ch][b].w : nw_f0[ch].w;
+      const int NN = b ? NW_NG : NW_NG0;
+      const bool be = af && (b ? nw_fl[ch][b].np : nw_f0[ch].np) + 8 == NW_K;
+      const LpV el = yv - lp_ld(G.y[1]);
+      alignas(32) float wt[NW_GW];
+      if (af) {
+        if (!part && nw_afu[ch][b] >= NW_AFW) {  // (where nw_afupd() takes them)
+          const int m = (NN + 7) & ~7;
+          LpV v[8], u[8];
+          for (int q = 0; q < 8; q++) v[q] = nw_dot(nw_afo[ch][b], G.h[q], m), u[q] = nw_dot(nw_afo2[ch][b], G.h[q], m);
+          const LpV e0 = (yv - lp_sums(v)) * w, e1 = (yv - lp_sums(u)) * w, e2 = el * w;
+          double* const s = nw_afe[ch][b];
+          s[0] += (double)lp_sum(e0 * e0), s[1] += (double)lp_sum(e1 * e1), s[2] += (double)lp_sum(e2 * e2);
+        }
+        if (be) memcpy(wt, wc, NN * sizeof(float));
+      }
+      const double lkb = nw_aflk > 0.0 ? nw_aflk : NW_LKL;
+      if (b >= NW_BL) nw_learn_l<NW_NGU>(nw_fu[ch][b - NW_BL], W, Y, part, a, b, G.lean, nullptr, lkb);
+      else if (b)
+        nw_learn_l<NW_NG>(nw_fl[ch][b], W, Y, part, a, b, G.lean, b < NW_BS ? &nw_lf[ch][b - 1] : nullptr, lkb);
+      else nw_learn_l<NW_NG0>(nw_f0[ch], W, Y, part, a, b, G.lean, &nw_lf0[ch], lkb);
+      if (be) nw_afupd(ch, b, NN, wt, wc);
+    } else {
+      NwFit& f = nw_f[ch][b];
+      for (int q = 0; q < 8; q++) f.put(G.h[q], W[q], Y[q]);
+      f.ha = (U8)(a > f.ha ? a : f.ha);
+      if (f.np == NW_K) {
+        f.take(NW_LK);
+        if (f.ha > 1 || !G.lean || ++f.hq >= NW_RQ)
+          f.hq = 0, nw_solve(f, nw_ridge(f.R, NW_NS, NW_RIDGE), nullptr, 0.0f);
+        f.ha = 0;
+      }
+    }
+    // the fit's errors, for the cascade and the channels after
+    float* const p = nwc_e[ch][b] + (nwc_p[ch][b] & (NWC_K - 1));
+    lp_st(nwc_r[ch][b], e), lp_st(p, e), lp_st(p + NWC_K, e), nwc_p[ch][b] += 8;
+  }
+  // What the 8 leave beside: the scales' factors and terms by the gradients of their residuals' log-loss, the
+  // surprises, the counts
+  void nw_end8(const CoreRec& r, const CoreSub& s, int ch, int b, int j) {
+    const NwAt& K = nw_at;
+    const NwS8& Q = nw_s8;
+    // (since format 172 the blend's weight, nw_bw, by the gradient of -log of the logistic's mass over the value's bin
+    // in the scale's log (nw_dgs8()), times the scale's own in the weight; since format 173 nw_lsc by it, since format
+    // 187 the terms' weights)
+    const LpV sh = lp_ld(Q.sh), gl = nw_dgs8(lp_ld(Q.ar), 1.0f / (K.L * sh)) * lp_ld(Q.on), g1 = gl / sh,
+              g2 = 0.5f * g1 / sh, gb = g2 * lp_ld(Q.b2);
+    auto step = [](double& x, double d, double lo, double hi) {
+      x -= d;
+      x = x < lo ? lo : x > hi ? hi : x;
+    };
+    const LpV z = lp_all(0.0f);
+    LpV u[8] = {g1 * lp_ld(Q.fs), g2 * lp_ld(Q.hv), g2 * lp_ld(Q.hd), gb * K.C[0], gb * K.C[1], gb * K.C[2],
+                gb * K.C[3], gl};
+    const LpV d = lp_sums(u);
+    step(nw_bw[ch], NW_BE * d[0], 0.0, 1.0);
+    step(nw_hl[ch], NW_HE * d[1], 0.0, NW_HL), step(nw_hd[ch], NW_HE * d[2], 0.0, NW_HL);
+    step(nw_hz[ch], NW_HZ * d[3], 0.0, NW_HL), step(nw_hy[ch], NW_HZ * d[4], 0.0, NW_HL);
+    step(nw_hc[ch], NW_HZ * d[5], 0.0, NW_HL), step(nw_hw[ch][K.wk], NW_HWR * d[6], 0.0, NW_HL);
+    step(nw_lsc[ch], nw_lsc[ch] * NW_LCE * d[7], NW_LCL, NW_LCH);
+    double& la = nw_la[ch][imin(K.a, 15)];
+    step(la, la * NW_LAE * d[7], NW_LJL, NW_LJH);
+    const LpV l0 = lp_all((float)NW_LJL), l1 = lp_all((float)NW_LJH);
+    float *const lj = nw_lj[ch][nw_ljg(b)], *const ls = nw_ls[ch][b];
+    lp_st(lj, lp_min(lp_max(lp_ld(lj) * (1.0f - (float)NW_LJE * gl), l0), l1));
+    lp_st(ls, lp_min(lp_max(lp_ld(ls) * (1.0f - (float)NW_LSE * gl), l0), l1));
+    // the loop predictor's factor's gradients; the surprises
+    const LpV lm = lp_ld(loops.hs), po = lp_ld(Q.po);
+    lp_st(loops.hg, lm > 0.0f ? nw_dgs8(lp_ld(Q.ae), lp_ld(Q.ie)) * po : z);
+    lp_st(nw_z[ch][b], lp_ld(Q.z2)), nw_wput(ch, b, K.id, lp_ld(Q.p2), po);
+    if (!K.lt) nw_tally8(s, ch, b, j, nw_v8, K.hi, r.shuff[ch] == 6, K.kc);
+    nw_sc[ch][b] = (U8)imin(nw_sc[ch][b] + 8, 255);
+    nw_lq += ((K.a <= 1 ? 65536 : 0) - nw_lq) / 512;  // (since format 193)
+  }
+  // The 8 samples of subband b from j on, their indexes in lo..hi: coded, to nw_v8
+  void nw_code8(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 lo, S64 hi) {
+    NwAt& K = nw_at;
+    const int a = s.abits[ch][b], tm = s.tmode[ch][b], p2 = tm && (j >> 3) >= tm ? 1 : 0, sf = (int)(&s - r.sub);
+    K.a = a, K.pm = s.pmode[ch][b], K.lt = nw_late[ch][b], K.si = s.scale[ch][b][p2], K.wk = nw_akc(a), K.lo = lo,
+    K.hi = hi;
+    K.ssq = step_scale(r, s, ch, b, j >> 3), K.ss = K.lt ? late_ss(K.ssq) : K.ssq;
+    K.id = (tframe * 8 + sf) * 32 + (j >> 3) + 1;
+    miss[ch][b] = 0, n_smp += 8;
+    if (x96a && !j) {
+      jx_cs[sf][ch][b] = K.ss, jx_k[ch][b] = 0;
+      for (int q = 0; q < NSMP / 16; q++) jx_vq[ch][b][q] = 0;
+    }
+    if (K.ss <= 0) {  // (a damaged stream's)
+      for (int q = 0; q < 8; q++) {
+        const S64 v = nw_v8[q] = nw_plain(r, ch, b, ENC ? s.q[ch][b][j + q] : 0);
+        const S32 y = clip23((S64)dequantize((S32)v, K.ss) + (K.pm ? adpcm_pred(s.pvq[ch][b], yh[ch][b]) : 0));
+        nw_last(ch, b, v), push_y(ch, b, y), tw_y[ch][b][q] = y;
+      }
+      lp_st(nwc_r[ch][b], lp_all(0.0f)), lp_st(nw_z[ch][b], lp_all(1.0f));
+    } else {
+      K.st = (double)K.ss / 4194304.0, K.sc = 4194304.0 / (double)K.ss;
+      nw_cell(r, s, ch, b, j, K.ss, K.kc), nw_cell8(r, s, ch, b, j, K.ss, K.kc);
+      if (!K.lt) nw_tally0(ch, b, j, K.kc);
+      // (since format 162 the part's cell, nw_cell(), where the RMS rule has held: in 80% of the stream's parts or
+      // more, bi of bn, or before 16 of them; since format 164, where it hasn't, the louder 8's where that has, in 80%
+      // of the stream's last 256 or so parts' largest 8-blocks, from 16 of them; since format 163, where neither has,
+      // the learned one, where 94% of the stream's last 512 or so parts have been within 2 doublings, from 64 of them:
+      // the 3% and 97% points of their energies against their cells' centres)
+      const NwRt& t = nw_rr(K.si);
+      const bool th = t.bn < 16.0 || t.bi >= 0.8 * t.bn;
+      K.rl = nw_rule(K.si), K.r8 = !th && t.cn >= 16.0 && t.ci >= 0.8 * t.cn;
+      K.lc = !th && !K.r8 && nw_ln >= 64.0 && nw_l1 + 1 - nw_l0 <= 16 && K.kc.em > 0.0, K.ok = th || K.r8 || K.lc;
+      if (K.lc) K.e0 = K.kc.em * nw_le.t[nw_l0], K.e1 = K.kc.em * nw_le.t[nw_l1 + 1];
+      nw_group(r, s, ch, b, j);
+      nw_filters(r, s, ch, b, j);
+      nw_scales(r, s, ch, b, (double)(r.shuff[ch] == 6 ? SF7[K.si & 127] : SF6[K.si & 63]));
+      K.kx.b = b, K.kx.ab = a, K.kx.tr = tm ? 1 + p2 : 0;
+      if (nw_sc[ch][b] < NW_YG) nw_run8<true>(r, s, ch, b, j);
+      else nw_run8<false>(r, s, ch, b, j);
+      nw_learn8(ch, b, a);
+      nw_end8(r, s, ch, b, j);
+    }
+    if (x96a)
+      for (int q = 0; q < 8; q++) yc[ch][b][fb0 + j + q] = tw_y[ch][b][q];
+  }
+  // the loop predictor's shift and factor of the 8, the long filter, the correction (loops.inc, echo.inc, trim.inc)
+  void nw_filters(const CoreRec& r, const CoreSub& s, int ch, int b, int j) {
+    NwAt& K = nw_at;
+    if (!loops.at(ch, t0 + j)) {
+      U32 m = 0;
+      for (int k = 0; k < r.nvqsub[ch]; k++) m |= (U32)(s.abits[ch][k] > 0) << k;
+      loops.begin(ch, t0 + j, m), echo.begin(ch, t0 + j);
+    }
+    loops.band(b), echo.band(b), cls.level();
+    const LpV hs = lp_ld(loops.hs), z = lp_all(0.0f);
+    K.ps = hs > 0.0f ? lp_ld(loops.hy) : z, K.pr = hs > 0.0f ? hs : lp_all(1.0f);
+    nw_wsnap(ch, b, K.id, K.w1, K.w2);
+    // (a subband's level's change, up, its last part's level less this one's scale factor; 0 where there is none)
+    auto up = [&](int c, int k) {
+      if (c < r.ch0() || c >= r.ch1() || k >= r.nvqsub[c] || !s.abits[c][k] || nw_us[c][k] <= 0) return 0.0f;
+      const int q = s.tmode[c][k], p = q && (j >> 3) >= q ? 1 : 0;
+      return (float)((double)(nw_us[c][k] - 1) + nw_u[c][k][0] - (double)s.scale[c][k][p]);
+    };
+    const float u = up(ch + 1, b) * 0.5f;
+    const float t[6] = {up(ch, b), u < -2.0f ? -2.0f : u > 2.0f ? 2.0f : u,
+                        0.0693147181f * (float)nw_log2((double)nw_sc[ch][b] + 1.0), K.pm ? 1.0f : 0.0f,
+                        (float)K.a * 0.125f, (float)b * (1.0f / 32.0f)};
+    trim.band(ch, b, (t0 + j) >> 3, t, r.filts ? 1 : 0);
+  }
+  // the scales' parts of the 8; sv the scale factor's value
+  void nw_scales(const CoreRec& r, const CoreSub& s, int ch, int b, double sv) {
+    NwAt& K = nw_at;
+    // (since format 160 the spreads where the step changes: over its scale factor's 3/8 power since format 184, the
+    // root of its root times its root's root; nw_qr; on 20 streams at 0.3, 0.375, 0.4 or 0.625 3729, 5026 and 4902
+    // bytes smaller and 15585 bigger; the root where the scale factor rose and its root's root where it fell, or the
+    // other way, 5383 and 15359 bigger; learned by channel 11004-15172)
+    const double rt = sqrt(sv > 1.0 ? sv : 1.0), qr = (double)K.ss / sqrt(rt * sqrt(rt));
+    if (nw_qr[ch][b] > 0.0 && qr != nw_qr[ch][b]) {
+      const double m = nw_qr[ch][b] / qr;
+      auto mul = [&](double& x) { x = x * m > 0.3 ? x * m : 0.3; };
+      mul(nw_ba[ch][b]), mul(nw_bs[ch][b]), mul(nw_bf[ch][b]);
+      const double x = (1.0 - nw_bw[ch]) * nw_bs[ch][b] + nw_bw[ch] * nw_bf[ch][b];
+      nw_bb[ch][b] = x > 0.3 ? x : 0.3;
+    }
+    nw_qr[ch][b] = qr;
+    // (the terms, where the stream's rule holds: of the subband below's surprises at the place, either side of it; the
+    // channel before's; those under the subband below)
+    const LpV z = lp_all(0.0f);
+    K.C[0] = K.C[1] = K.C[2] = K.C[3] = z;
+    if (K.rl) {
+      if (b && s.abits[ch][b - 1]) {
+        const LpV q = lp_ld(nw_z[ch][b - 1]);
+        K.C[0] = q - 1.0f,
+        K.C[1] = 0.5f * (LP_MIX(q, q, 1, 0, 1, 2, 3, 4, 5, 6) + LP_MIX(q, q, 1, 2, 3, 4, 5, 6, 7, 6)) - 1.0f;
+      }
+      if (ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1] && s.abits[ch - 1][b] && !bound[ch - 1])
+        K.C[2] = lp_ld(nw_z[ch - 1][b]) - 1.0f;
+      K.C[3] = K.w1;
+    }
+    K.U = 1.0f + (float)nw_hz[ch] * K.C[0] + (float)nw_hy[ch] * K.C[1] + (float)nw_hc[ch] * K.C[2] +
+          (float)nw_hw[ch][K.wk] * K.C[3];
+    K.L = lp_ld(nw_lj[ch][nw_ljg(b)]) * lp_ld(nw_ls[ch][b]) * (float)(nw_lsc[ch] * nw_la[ch][imin(K.a, 15)]);
+  }
+  // Sample j of channel ch's subband b (its index v in lo..hi): of a channel the WAV binds, whether it is the index the
+  // audio's subband sample quantizes to, whether the one on the other side of the rounding boundary, else its magnitude
+  // and sign by the subband's indexes before; then the decoder's sample, for the ADPCM predictions after it. Of one it
+  // doesn't, with the 7 after it where it's a group's first (nw_code8())
+  S64 code_q(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 v, S64 lo, S64 hi) {
+    if (bound[ch]) return code_q_b(r, s, ch, b, j, v, lo, hi);
+    if (!(j & 7)) nw_code8(r, s, ch, b, j, lo, hi);
+    return nw_v8[j & 7];
+  }
+  S64 code_q_b(const CoreRec& r, const CoreSub& s, int ch, int b, int j, S64 v, S64 lo, S64 hi) {
     if (!hc_dec && ss_rule()) {
       hc_dec = 1;
       for (int k = 0; k < NSUB; k++) hcal[k].s = hcal[k].s < HC_S0 ? HC_S0 : hcal[k].s;
     }
     const int a = s.abits[ch][b], pm = s.pmode[ch][b];
-    // (since format 261 where the subband's predictor comes after its samples, v not its index (v1) but its value's
-    // place on a lattice about a prediction of the values before, ss that lattice's step: late_at())
-    const bool lt = NWP && nw_late[ch][b];
-    const S64 ssq = step_scale(r, s, ch, b, j >> 3), ss = lt ? late_ss(ssq) : ssq, v1 = v;
-    const S32 pred = lt ? late_at(s, ch, b, j, ssq, v, lo, hi) : pm ? adpcm_pred(s.pvq[ch][b], yh[ch][b]) : 0;
+    const S64 ss = step_scale(r, s, ch, b, j >> 3);
+    const S32 pred = pm ? adpcm_pred(s.pvq[ch][b], yh[ch][b]) : 0;
     tw_pr[ch][b][j & 7] = pred;
     S64 qp = 0, alt = 0;
     S128 dist = 0;
-    const int bnd = !NWP && !past_end(t0 + j);  // (`s.2.dts`'s first 3 MB 5.0% smaller, cut streams 0.5-5.7%)
+    const int bnd = !past_end(t0 + j);  // (`s.2.dts`'s first 3 MB 5.0% smaller, cut streams 0.5-5.7%)
     // (where X96 codes the subband too, the audio's value as the core's: the decode's less X96's
     // part as its fit has it, where that has been the core's index clearly more often than the
     // nearest: `96-24.dts`'s core 26% smaller)
@@ -8997,7 +9818,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
     }
     // (a sample past the WAV's end coded without it: its continuation's index as context)
-    const int pe = !NWP && !bnd;
+    const int pe = !bnd;
     S64 qc = 0;
     if (pe) {
       S128 dc;
@@ -9209,946 +10030,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       } else if (nn > 1) alt = rq == dlo ? rq + 1 : rq - 1;
       rzs = rk == 0 ? (rb != rq ? (rb > rq ? 1 : -1) : (rq < dhi ? 1 : -1)) : (rq == dlo ? 1 : -1), rzon = 1;
     }
-    // (since format 156, a channel the WAV doesn't bind: its decoded value by a fit of the subband's
-    // last values and the 4 earlier channels' of the sample (tw_y); where the indexes have been
-    // nearer that fit's index than 0 by a 20th, after NW_WARM samples, the index coded as its
-    // residual from that one, ql 1 + the residuals' mean distance in half doublings, m1 and m2 the
-    // last two residuals' lengths: without a WAV, `open bitrate.dts` (its two channels nearly the
-    // same) 42.6% smaller, the other streams 0.35-6.3%, by format 156's 8-tap NLMS fit (of the
-    // last 4). Around its settings, the residual where nearer by any 0.04% bigger in all, by a 10th
-    // 0.1%, by a 5th 0.5%; the means by a 32nd 0.02%, by a 16th 0.14%; the earlier channels' values
-    // of the sample before in the fit too 0.04%; without nr's mark 0.15%, ql's spread 0.12%, the
-    // residuals' lengths 0.02%.
-    // Since format 157 the fit by least squares (nw_refit()), of the last NW_NO, the residual
-    // toward the fit's own value positive (sg), nr 15 down to 12 as that value lies further from
-    // its index, in the residuals' mean distances; 32 samples' warm-up: the 12 streams without
-    // their WAVs 13807365 bytes to 13659882 (1.07%; `mid.dtsc` 4.5%, `s.2.dts`'s first 3 MB 2.2%,
-    // FATE's 7-frame samples 2.0-3.0%, `Master Audio 7.1.dts` 0.03%). Against it: the NLMS fit of
-    // the last 32 at its best step, 0.15, 0.42% bigger; 12 taps 0.10%; refitted every 32 samples
-    // 0.04% (every 8, 0.02% smaller); a ridge of 1e-3 0.26%, of 1e-4 0.02%; forgetting by 0.994 or
-    // 0.996, 293 or 1345 bytes; the 7 earlier channels, 8 bytes; the spreads against the scale
-    // factor, 0.03%; the fit's and an NLMS fit's mixed by their errors 0.03% smaller, twice the
-    // work; the residual where nearer by any 2062 bytes bigger, by a 10th 0.08%; the warm-up 128
-    // samples, the 7-frame samples 2.4%, 64, 641 bytes; smd's family from the first sample, 389
-    // bytes smaller, smp's throughout 3279 bigger.
-    // Since format 159 the fit's regressors the 2 nearest earlier channels' either side of the
-    // sample too (where in its 8: their blocks are whole before it), refitted every 32 samples,
-    // and the residual by a family of its own (smp's or smd's before; cls.inc since format 260), tuned
-    // on 9 streams' no-WAV dumps: the 12 streams 0.63% smaller with the LFE's fit (model.inc),
-    // FATE's 7-frame samples 0.5-1.5% bigger. Of that the regressors 0.16%, as fast; refitted every
-    // 16 instead, 0.21%, for 8% more instructions. The 4 earlier channels' either side, or 2 either
-    // side, no smaller; the nearest's either side in place of the third and fourth's of the sample,
-    // 0.007% smaller only; 12 of the subband's past in place of 4 of its 16, 0.11%; the 2 nearest's
-    // values less their fit's too, 0.08% smaller still, for 28 regressors; the family untuned, 0.03% bigger)
-    // Since format 160 each decision of the residual's with the probability a logistic distribution
-    // about the fit's value, of scale NW_LS of the spread, gives it within lo..hi, as the family's outside
-    // prediction (code_index_nw(): alone it codes `mid.dtsc`'s residuals 0.9% smaller than the family,
-    // `96-24.dts`'s as small; a 50/50 mix of the two 0.6-0.8% smaller still); the spreads following
-    // the subband's step where it changes, by the ratio of the step over the root of its scale
-    // factor (the ABITS' share whole, the scale factor's half, since format 184 its 3/8: nw_qr); the
-    // family's nl the fit's value against the spread, in half doublings, pk whether the nearest earlier
-    // channel has no values
-    // here; the family retuned: the 12 streams 13384188 bytes to 13338083 (0.34%: `mid.dtsc` 1.13%,
-    // `96-24.dts` 0.66%, `master audio 7.1 24bit` 0.60%, `s.2.dts`'s first 3 MB 0.47%, the others
-    // 0.08-0.31%; FATE's 7-frame samples 1.3-2.9% bigger), of which the outside prediction 0.18%,
-    // nl and pk 0.05%, the spreads 0.08%, the retune 0.04%. Against it: the outside prediction's
-    // scale 0.72 or 0.85 of the spread, 570 and 2113 bytes bigger, a Laplace distribution's (best
-    // at 1.0) 0.6% bigger than the logistic's alone on `mid.dtsc`, the scale by the last residuals
-    // too, no smaller; the spreads by the ABITS' share alone 0.04% bigger, by the step whole the 12
-    // streams 784 bytes bigger (`open bitrate.dts` 0.45%, the others 0.10% smaller), the scale
-    // factor's power 0.4 rather than a half 1424 bytes bigger, 0.65 363 smaller (pow() isn't the
-    // same on every machine, a square root is: the logistic's scale 0.72 there), rescaled only
-    // after the warm-up the same, the ratio held within 1/4..4 301 bytes bigger (the 7-frame
-    // samples 0.4-1.2% smaller, the rest bigger; their means from a plain mean for the first 64, no
-    // smaller); their means by 1/32 or 1/128 a sample, 0.01-0.02% bigger; the sample's place in its
-    // 8 as a context, 228 bytes bigger; the samples the fit doesn't serve (`3-1.dts`'s are mostly
-    // such: noise, the fit no nearer than 0) through the family with the indexes' spread, 2322 bytes
-    // smaller with FATE's 7-frame samples 2.8-5.6% bigger, through their own family with the
-    // logistic's probabilities about 0 or about the fit's value, `3-1.dts` 0.02% or 0.07% smaller
-    // only.
-    // Since format 168, in the subbands under NW_BL (4), a long fit beside that one: 40 more of the
-    // subband's past, to the 56th value before (NW_NG regressors, 64 then), the short fit the first 24
-    // of its sums, the two by one Cholesky (nw_refit()); its value taken where the mean square of
-    // its errors has been under NW_LT (0.95) of the short one's, each sample a 64th of them: 9
-    // streams without their WAVs 10539100 bytes to 10497784 (0.39%: `96-24.dts` 0.81%, `mid.dtsc`
-    // 0.75%, `3-1.dts` 0.73%, open bitrate 0.40%, `s.2.dts`'s first 3 MB 0.29%, the rest 0.004-0.12%),
-    // for 10.8% more instructions (`mid.dtsc`). Against it: a single fit of 8 or 16 more of the past,
-    // 0.01%, the DTS CD sample 0.33% and 0.63% bigger; the long fit in every subband, 8, 16 or 24
-    // more, 0.16%, 0.30% and 0.35% (24: 29.7% more instructions), 40 more under 8 subbands 0.40%
-    // (20.1%), under 2 0.36%, 48 more under 4 0.39%; with 16 more in every subband, taken where
-    // nearer at all, its errors a 32nd a sample, 0.26% (a 16th 0.25%, a 64th 0.27%), at 0.97 of
-    // the short one's 0.28%, at 0.90 and a 64th 0.28%, the two mixed by their errors (inverse)
-    // 0.25%; with 40 more under 8, the long one refitted every 64 samples 0.37%, both forgetting by
-    // 0.996 the same, 0.997 0.36%.
-    // Since format 169 the fit's errors cascaded: an NLMS fit of its last 32 (NWC_K), in steps, each
-    // step 0.02 of their power (NWC_MU), and of what that leaves a least squares fit by the 2 nearest
-    // earlier channels' errors and values of the sample, forgetting by 0.88 a sample, its ridge 0.04
-    // of its mean diagonal (nwc_solve()); the fit's value alone, with the NLMS fit's or with both,
-    // whichever's errors have the least mean square, each sample a 64th of it; the NLMS fit stepped
-    // by the error with both where that has been the less, else by its own: 9 streams without their
-    // WAVs 10497257 bytes to 10427485 (0.66%: `Fire__VooDoo_Studio_30_sec.wav` 2.17%, `mid.dtsc`
-    // 0.58%, `96-24.dts` 0.41%, `dts_es.dts` 0.10%, `s.2.dts`'s first 3 MB 0.06%, the rest
-    // 0.02-0.04%; FATE's 7-frame XCH sample 37 bytes bigger, 1.4%). Against it: the NLMS fit alone,
-    // 0.15% (16 or 64 taps at their best steps 0.13%; with 4 or 8 of the fit's own regressors too
-    // 0.10% and 0.09%, those alone 0.003% bigger; by the error's sign 0.11%); the 4 earlier channels'
-    // errors in it at their own step, 0.1, 0.34%; by least squares forgetting by 0.9 0.55%, by 0.95
-    // 0.52%, by 0.98 0.40%, by 0.8 0.50%; their values too, 8 by 8, 0.59% (the 4's or the 8's by
-    // their errors 0.60%, each input's ridge of its own diagonal 0.57%); the 2 nearest's errors
-    // either side of the sample too 0.42%; both parts taken or neither 0.62%; the NLMS fit stepped by
-    // its own error 0.63%, by both's 0.65%; a warm-up of 16 or 32 samples, or the fit's errors at
-    // 0.98, no smaller; the earlier channels' errors as the fit's own regressors 0.03%; the subband
-    // below's values of the 8 there 0.06% bigger.
-    // Since format 170 the fits refitted every 16 samples (NW_K, 32 before), forgetting by 0.9985 a
-    // sample (NW_LAM, 0.995 before), those of the subbands under NW_BL by 0.9965 (NW_LAML), the
-    // cascade's mean squares a 128th a sample, the logistic's scale 0.75 of the spread (NW_LS, 0.6
-    // before): with the cascade to follow what moves fast, the fits want a longer memory than they
-    // did. 9 streams without their WAVs 10427485 bytes to 10403585 (0.23%:
-    // `Fire__VooDoo_Studio_30_sec.wav` 0.54%, `s.2.dts`'s first 3 MB 0.35%, `mid.dtsc` 0.28%,
-    // `Master Audio 5.0 96khz.dts` 0.23%, `dts_es.dts` 0.11%, `3-1.dts` 0.09%, open bitrate 0.08%;
-    // `96-24.dts` 0.10% bigger, FATE's 7-frame XCH sample 19 bytes), for 15.5% more instructions on
-    // that sample, 8.8% on `mid.dtsc`. Against it, on the 9: refitted every 32 as before 0.20%
-    // smaller, every 8 0.25% for 45% more instructions on the XCH sample (`dtswavsample16.wav` 0.17%
-    // smaller, by every 16 0.11%, by every 32 0.01%), the short fits every 8 and the long ones every
-    // 32 0.22% (12% more); between refits, every 1-8 samples, a step by the last refit's factor, w +=
-    // (L L')^-1 (c - (R + d I) w), 0.6-2.2% bigger (it overshoots where a new sample lies along what
-    // the fit has seen little of; the exact update costs what the refit does). With refits every
-    // 32: both fits forgetting by 0.997, 0.10% smaller, by 0.998 0.12% (`96-24.dts` 0.20% bigger), by
-    // 0.999 0.02%, by 0.993 0.13% bigger; at 0.997 the subbands under NW_BL's by 0.996 0.11%, by 0.998
-    // 0.07%; at 0.995 refitted every 16 0.05%, the long fit alone so 0.02%; the cascade's forgetting
-    // 0.85 or 0.92, its ridge 0.02, 0.03 or 0.08, its step 0.01, 0.015, 0.03 or 0.04, its mean
-    // squares a 256th, none 0.002% smaller; the fits' ridge 1e-6 or 1e-4, 0.01% bigger, their switch
-    // (NW_TH) 0.90 or 0.98, 0.005% and 0.007% bigger. With refits every 8: the logistic's scale 0.7,
-    // 0.002% bigger, 0.75 but in the contexts of the values the fit doesn't serve 0.6 (zsc's, as it
-    // was), 0.005%; the spread a 32nd a sample, 0.02% smaller, but FFmpeg's `f4.dts` 1.7% bigger and
-    // `e16.dts` 0.5%, a 48th at 0.7 0.01% smaller, `f4.dts` 0.4% bigger.
-    // Since format 171 the cascade's two parts blended, in the subbands under NW_BL with the other
-    // fit's value less the one taken (nwb_x()), by a least squares fit of the fit's error on the
-    // three, forgetting by 0.998 a sample (NWB_LAM), its ridge 0.01 of its mean diagonal
-    // (nwb_solve()): a fourth choice, after the warm-up where the mean square of its errors has been
-    // the least (a 128th a sample, as the others'). 9 streams without their WAVs 10403585 bytes to
-    // 10398604 (0.05%: `96-24.dts` 0.10%, `mid.dtsc` 0.09%, `Fire__VooDoo_Studio_30_sec.wav`
-    // 0.06%, `s.2.dts`'s first 3 MB 0.04%, `Master Audio 5.0 96khz.dts` 0.05%, the rest 0.015-0.035%;
-    // FATE's 7-frame XCH sample 2 bytes bigger). Against it: the blend of the two parts in the
-    // gate's place, forgetting by 0.998, 0.015% smaller, by 0.995 0.011%, by 0.999 0.002% bigger,
-    // by 0.99 0.013%, by 0.97 0.13%; the fit's own value among its inputs, the blend the whole
-    // prediction, 0.52% bigger; as a fourth choice with the two parts alone 0.031% smaller; with the
-    // subband below's error of the sample too, 0.041%; forgetting by 0.9985 or 0.999, its ridge
-    // 0.003 or 0.03, the same; for the third outside those subbands, the fit's value by its weights
-    // before the last refit, less its value, 0.002% smaller than with none, a 16-tap NLMS fit's of
-    // the last 16 values (each step 0.1 or 0.03 of their power), 0.04-0.05% bigger. (The fits'
-    // Cholesky by rows, each entry less a dot product of whole 4s, nw_dot(): the same output, 6.3%
-    // fewer instructions on the XCH sample without its WAV, but 7% slower on `mid.dtsc` and 14% on
-    // the XCH sample, the dot products' sums waiting on each other.)
-    // Since format 171 too each sample in the fits' sums weighed by 1 / (s^2 + NW_WG e^2) as well
-    // (s the spread, nw_bb, e the fit's error, in steps): with the blend, 10398604 bytes to 10342716
-    // (0.54%: `Fire__VooDoo_Studio_30_sec.wav` 1.99%, the XCH sample 1.8%, `96-24.dts` 0.29%,
-    // `dts_es.dtsc` 0.09%, `s.2.dts`'s first 3 MB 0.05%, `mid.dtsc` 0.03%; `open_bitrate.dts`
-    // 0.03% and `3-1.dts` 0.014% bigger). Against it: by 1 / s^2 alone 0.34% smaller (`mid.dtsc`
-    // 0.34% bigger, `s.2.dts`'s 0.15%), by 1 / s 0.29%, by 1 / (1 + e^2 / 10) 0.10%; NW_WG 0.1,
-    // 0.15, 0.5, 1 or 2 0.53%, 0.54%, 0.52%, 0.49%, 0.42%; s^2.5 for s^2 the same, s^1.5 0.45%; a
-    // floor of 0.1 or 0.5 added 0.54% and 0.52%; for s^2 the mean square of the fit's own errors, a
-    // 64th, 16th or 8th a sample, 0.35%, 0.48%, 0.52%; the error term left out in the warm-up, FATE's
-    // short samples 1.9% smaller but FFmpeg's `f2.dts` 2.7% bigger, `f1c.dts`'s packing 3.6%; the
-    // cascade's least squares sums weighed alike too 0.003% smaller, the blend's 0.026% bigger, the
-    // NLMS fit's steps by s^2 / (s^2 + NW_WG e^2) 0.012% bigger (by its root 0.004%).
-    // Since format 171 too the four choices by the means of e^2 / (e^2 + NWC_GS s^2), a 256th a
-    // sample (NWC_GR), the NLMS fit stepping by 0.08 of the power (0.02 before), the least squares
-    // part forgetting by 0.85 (0.88), its ridge 0.02 (0.04): with the weights and the blend,
-    // 10342716 bytes to 10333421 (0.09%: `Fire__VooDoo_Studio_30_sec.wav` 0.17%, `open_bitrate.dts`
-    // 0.14%, `mid.dtsc` 0.10%, `96-24.dts` 0.08%, `3-1.dts` 0.05%; `dts_es.dtsc` 17 bytes bigger,
-    // `s.2.dts`'s first 3 MB 30). Against it: the three constants alone 0.03% smaller (the step 0.04
-    // or 0.1, 0.026% and 0.030%; forgetting by 0.82 or 0.91, or the ridge 0.01 or 0.08, all less);
-    // the choices by the mean of log(1 + e^2 / (c s^2)) at a 128th, c 1, 4, 16 or 64, 0.039%,
-    // 0.044%, 0.044% and 0.042% smaller without those, with them and at a 256th 0.088% at 4; by e^2
-    // / s^2, 0.060%; NWC_GS 4, 8 or 32 0.087%, 0.090%, 0.088%; a 64th, a 128th, a 512th a sample (by
-    // the log, at 4) 0.056%, 0.082%, 0.086%; the two fits' switch measured alike too, 0.002% smaller
-    // Since format 172 the spread a blend of the residuals' mean distances a 64th a sample (as it
-    // was, nw_bs) and an NW_BF-th (nw_bf), (1 - w) nw_bs + w nw_bf, w the channel's (nw_bw), from 0
-    // within 0..1, by NW_BE of the gradient of the residual's log-loss under the logistic a sample
-    // (the update's), the blend the logistic's scale and the fits' weights' (and the cascade's
-    // measures'), the slow one what the fit's use (nwr) and the residual's contexts go by: with the long
-    // fit's errors below, on 9 no-WAV streams 10333421 bytes to 10312315 (0.204%:
-    // `Fire__VooDoo_Studio_30_sec.wav` 0.66%, its weights near 1, `96-24.dts` 0.19%, `mid.dtsc`
-    // 0.11%, its weights near 0, `open_bitrate.dts` and `Master_Audio_5.0_96khz.dts` 0.05%,
-    // `dts_es.dtsc` 0.03%, `s2h.dtsc` 0.015%, the XCH sample 6 bytes; `3-1.dts` 0.010% bigger).
-    // Against it: the blend in every place of the spread, the fit's use and the contexts too, 0.195%,
-    // but FFmpeg's `f4.dts` 1.03% bigger (by the use alone), the logistic's scale alone 0.09% on it
-    // (0.24% with the weights), with the contexts too 0.202%; the fast spread alone in its place, a
-    // 16th a sample, 0.109% smaller (Fire 0.43%, but `s2h.dtsc` 0.07%, `dts_es.dtsc` 0.09%,
-    // `mid.dtsc` 0.03% bigger), from subband 8 or 16 up 0.042% and 0.009%; one weight for the
-    // stream (steps of 0.002), the fast one a 16th 0.155%, an 8th 0.182%, from 0.25 0.183%, by
-    // three groups of subbands 0.178%, each subband's (0.005) 0.180% (the XCH sample 23-86 bytes
-    // bigger); the channel's, the fast one an 11th or 6th 0.183% and 0.191% (the 8th 0.195%), steps
-    // of 0.003, 0.008 or 0.012 0.191%, 0.199%, 0.201% (the XCH sample to 87 bytes bigger), the slow
-    // one a 96th or 128th 0.198% and 0.196% (these with the blend in every place).
-    // Since format 172 too the long fit's 4 oldest values, the 53rd to 56th before, the 4 earlier
-    // channels' fit errors of the sample (NW_NE): 0.022% smaller still (`96-24.dts` 0.14%,
-    // `mid.dtsc` 0.10%; `3-1.dts` 0.011% bigger), the fit's size the same. Against it: as 4 more of
-    // the long fit's 0.028% (2.4% more instructions), of both fits' 0.040% (the XCH sample 3.9%
-    // bigger, 2-3% more instructions), in the short fit's place of the 2 nearest's either side
-    // 0.24% bigger (`96-24.dts` 1.0%); in the cascade's least squares fit (the 4 errors and 2 or 4
-    // values) 0.001-0.002% bigger, its sums forgetting too fast for them; among the blend's inputs
-    // 0.023-0.026% bigger (Fire 0.2%), with a ridge of each one's own diagonal 0.008-0.020%.
-    // (Offline, on format 170's `mid.dtsc`: the surround channels' errors 2.6-5.2% less in RMS by a
-    // fit on the four earlier channels' errors, 1.5-2.9% by the 2 nearest's; the subband below's
-    // values and errors, at the sample and either side, nothing.)
-    // Since format 185 the cascade's least squares part two fits of the same, forgetting by 0.9 and
-    // by 0.97 a sample (NWC_LAM, NWC_LAM2), the one whose errors' mean (format 171's measure, a
-    // 256th a sample) has been the less taken (ncs); the blend two as well, forgetting by 0.997 and
-    // by 0.98 (NWB_LAM, NWB_LAM2), the faster's taken where its mean is under 0.99 of the other's
-    // (NWB_K: by the raw least, `padded.dts` and `open_bitrate.dtsc` 850 and 540 bytes bigger on the
-    // switch's noise); with the no-WAV model's older constants retuned (NWC_MU 0.1, NW_LAML 0.996,
-    // NW_WG 0.15, NW_BF 6, NW_BE 0.008, NW_LCE 0.004, NW_LCL 0.65, NW_LCH 1.0, NWB_LAM 0.997). What
-    // an earlier channel's error says of this one's holds a few samples in some streams (Fire's, by
-    // one fit at 0.94 12.6 KB bigger) and some tens in others (`dtswavsample16.wav`'s, 43 KB smaller).
-    // Since format 186 the NLMS part five fits of the same, stepping by NWC_MU (0.1) and by 0.25,
-    // 0.03, 0.01 and 0.003 of the power (nwc_mux()), each by its own error, the part's value theirs
-    // weighed by (m / m_i)^NWC_P (32), m_i a fit's errors' mean and m the least of them, its errors'
-    // mean the weighed value's (MS_OC); and the four choices, where the least was taken, weighed
-    // so too, by NWC_PT (64): without their WAVs the 55 streams 104187 bytes smaller (0.086%:
-    // `dtswavsample16.wav` 47030, `chs/n.dtsc` 7835, `chs/m.dtsc` 7782; FFmpeg's `f4.dts` 1953
-    // bigger, `e16.dts` 1071, FATE's short samples 2-59), `s.2.dts`'s core 20172. Against format 185:
-    // one more fit, the less of the two means taken, at 0.25 or 0.03, 29006 and 9946 smaller; two
-    // more 34898-37795, three (0.25, 0.03, 0.01) 43921; those three weighed by 1 / m_i^P, P 4, 8, 16
-    // or 32, 45082, 53828, 61538 and 63973, with 0.003 too (16) 67099; the choices weighed too, by
-    // 1 / m_k^4 or ^16 28057 and 90159, by (m / m_k)^32, ^64 or ^128 102748, 98689 and 89736. Tried
-    // and dropped: the least squares part's two fits and the two blends weighed so too, 107068 and
-    // 108748 smaller but the core 1763 and 3411 bigger; the choices by the least in the warm-up, the
-    // same within 7 bytes; a fast fit of the subband's last 8 values (forgetting by 0.98) among the
-    // blend's inputs, 4341 bigger; the long fit in subband 4 too, 15250 smaller still (10618 of it
-    // `dtswavsample16.wav`'s) for 2.8% more instructions.
-    // Since format 187, where the stream's scale factors keep to their rule (nw_rule(): format 162's
-    // gate, the RMS rule's, or format 164's, the louder 8's), the long and short fits' values weighed
-    // by their errors' mean squares, (m / m_i)^NW_SWP (4), and the fit's value shrunk and as it is by
-    // their mean distances, (m / m_i)^NW_SSP (8), where the one whose was the less was taken; the
-    // logistic's scale the root of the spread's square plus the cascade's four choices' variance
-    // about their weighed value and, under NW_BL, the two fits', each times a weight of the
-    // channel's learned as the spread's blend is (nw_hl, nw_hd); and the NLMS fits' steps by s /
-    // sqrt(s^2 + NWC_RK e^2) (0.05), as the fits' samples are weighed: without their WAVs the 55
-    // streams 84282 bytes smaller (0.069%: `dtswavsample16.wav` 47913, `chs/m.dtsc` 6566,
-    // `lfe/l0.dtsc` 5176, `chs/n.dtsc` 4776; FFmpeg's `e16.dts` 851 bigger, `e_32000.dts` 185, `f3.dts`
-    // 142, `e_44100.dts` 126, FATE's short samples 5-28 each but 48 smaller in all), `s.2.dts`'s
-    // core 11839. Against format 186, each alone: the fits weighed everywhere, at P 1, 2, 4, 8 or 16,
-    // 10206, 17807, 21209, 18954 and 14073 smaller (the core 1095 bigger to 4924 smaller); the
-    // choices' variance in the scale's square 14167, added to it as their spread 13621 (the NLMS fits'
-    // spread too 15372; the earlier channel's surprise 19561 but the core 1087 bigger); the robust
-    // steps at NWC_RK 0.02, 0.05, 0.15 or 0.5, 13097, 21505, 17592 and 2213 (the core 4 smaller to
-    // 2664 bigger); the shrink weighed everywhere, at 4, 16, 32 or 64, 6190, 15750, 15598 and 12965,
-    // FFmpeg's encodes 18009, 8441, 4642 and 2355 bytes bigger (their parts' peaks keep to the peak
-    // rule, nw_rule() false). Together, ungated (the shrink at 16) 73197 smaller, FFmpeg's encodes
-    // 10686 bigger; behind the gate, the shrink at 32, 76898; the fits too 78728 (FFmpeg's encodes
-    // 657 bigger); their variance too 79640, the shrink at 16 or 8 83322 and 84282. Tried and
-    // dropped: the shrink soft or hard per channel by their running mean distances, 2340 less smaller,
-    // the fits so too, 4942 less (the core 3330 bigger); the robust steps only after the warm-up (the
-    // short samples 273 smaller, the rest 3337 bigger) or behind the gate too (930 bigger, FFmpeg's
-    // encodes 638 smaller); the blend's third input by the hard choice, 567 bigger; a second short
-    // fit forgetting faster, 18387 smaller but the core 17492 bigger; the cascade's two least squares
-    // fits and its two blends weighed so too, 19998 bigger and 6048 smaller (the core 4687 and 3624
-    // bigger).
-    // Since format 188 the long fit in the subbands under NW_BL 8 (4 before), those from NW_BS (4)
-    // up forgetting by NW_LAM (0.9985) as the short fits do, not NW_LAML, and refitted every other
-    // NW_K samples (between, the short one from its sums' first NW_NS rows alone: the same values);
-    // where the stream's scale factors keep to their rule (nrl) the cascade's four choices weighed
-    // by (m / m_k)^(NWC_PT / 2), 32 (64 elsewhere, as before); NW_HE 0.008 (0.004); and, where nrl,
-    // the logistic's scale's square plus nw_hz times the spread's square times z^2 - 1, z the same
-    // channel's subband below's surprise at the sample (its residual's distance over its spread
-    // there, its 8 coded before: nw_z), the sum a quarter of the spread's square at least, nw_hz
-    // learned as nw_hl is: what moves a subband's values far from their fit moves its neighbour's
-    // at the same moment (an onset spreads over the bank's bands). Without their WAVs the 55
-    // streams 69580 bytes smaller (0.057%: `dtswavsample16.wav` 36280, `lfe/l0.dtsc` 7757,
-    // `chs/n.dtsc` 6742, `pc/p1.dtsc` 5632, `chs/m.dtsc` 3312; 24 bigger, 918 in all: FFmpeg's
-    // `f4.dts` and its packing 156 each, FATE's short samples 1-23 each), `s.2.dts`'s core 17710.
-    // Against format 187, each alone: the long fit to subband 4, 5 or 7, 17289, 27622 and 44874
-    // smaller (the core 1455, 2873 and 4314), to 5 and 7 for 4.1% and 8.2% more instructions; the
-    // choices' power halved where nrl 9060 (everywhere 4083; doubled 12524 bigger); NW_HE 0.008 716
-    // (0.002 761 bigger); the surprise 22584 (the core 7326) but FFmpeg's encodes 2414 bigger. With
-    // the long fit to subband 7, the halved power and NW_HE, 55322 (the core 5264); the long fit
-    // forgetting by NW_LAM from subband 4 up 54017 (13432), by 0.9975 59926 (11310); refitted
-    // every other NW_K from 4 up 53482 (5556) for 5.4% more instructions, not 8.1%, everywhere
-    // 37810 (5721, 2.6%); the surprise too 68978 (9352; FFmpeg's encodes 2766 bigger), behind the
-    // gate 71883 (9463; FFmpeg's 137), one-sided (z > 1 alone) 69687 (10431); ungated with the
-    // slower forgetting 68541 (17599); all of it 69580 (17710). Tried and dropped: a second
-    // surprise term with a weight of its own, the subband below's either side of the sample 2096
-    // smaller, the one two below's 200 bigger, the earlier channel's 2740 smaller, but the core
-    // 1041, 2475 and 6098 bigger; the surprise's one-sided part too 15023 bigger; the earlier
-    // channel's surprise alone 7364-14200 smaller but the core 1962-2255 bigger; the NLMS fits'
-    // power doubled outside the gate 6736 smaller but `sur/s.dts` 3345 bigger; NWC_P 16 or 64,
-    // NW_SWP 2 or 8, NW_SSP 4, NW_HL 2 or 8, NWC_RK 0.03 or 0.08, 16-8399 bigger.
-    // Since format 189 the long fit in the subbands under NW_BL 14 (8 before), from NW_B4 (8) up
-    // refitted every 4th NW_K samples (from NW_BS to it every other, as before); nw_hz learned at
-    // NW_HZ 0.001, not NW_HE's 0.008; and, where nrl, the logistic's scale's square plus nw_hc times
-    // the spread's square times z^2 - 1 too, z the channel before's surprise in the subband at the
-    // sample (its 8 coded before, where the fit coded them: nw_z), nw_hc learned as nw_hz: what
-    // moves one channel's values far from their fit moves the next one's at the same moment.
-    // Without their WAVs the 55 streams 58976 bytes smaller (0.049%: `dtswavsample16.wav` 21508,
-    // `lfe/l0.dtsc` 7424, `pc/p1.dtsc` 6249, `chs/n.dtsc` 5968, `chs/m.dtsc` 2501; 13 bigger, 397 in
-    // all: FFmpeg's 32 kHz encode `e_32000.dts` 293, the others 1-20 each), `s.2.dts`'s core 19683.
-    // Against format 188, each alone: the long fit to subband 9, 11, 13 or 15 refitted every 4th
-    // NW_K from subband 4 up (to 9 every other) 12681, 21175, 29607 and 33060 smaller (the core
-    // 5506, 9887, 14513 and 18360) for 2.6%, 2.5%, 4.5% and 6.4% more instructions; to 11 every
-    // other NW_K 24984 (10191) for 5.1%, every 4th from 8 up 24108 (10049) for 3.9%; nw_hz at 0.004,
-    // 0.002, 0.001, 0.0005 or 0.00025 7857, 11286, 12323, 12057 and 11292 smaller (the core 2976,
-    // 4584, 5392, 5745 and 5863), at 0.016 15306 bigger, at 0 (the term off) 17055 bigger. With
-    // nw_hz at 0.001: the channel before's surprise 14482 smaller still (the core 332 bigger), the
-    // same subband's at the sample before 1238 (213 bigger); NW_HE 0.016 or 0.004 550 smaller and
-    // 418 bigger. All of it 58976 (19683); every 4th NW_K from subband 4 up 56197 (19519, FFmpeg's
-    // 32 kHz encode 433 bigger) for 1.3% fewer instructions. Tried and dropped: nw_hz by 2 or 3
-    // groups of subbands 3118 and 4895 bigger; forgetting from subband 8 up by 0.999 (to 11) 3919
-    // bigger (the core 211 smaller); the cascade's least squares part by the subband below's fit
-    // error 119837 bigger (the core 7377); the scale's floor an eighth or a half of the spread's
-    // square 526 smaller and 949 bigger. The factorizations' blocks row by row and the sums 4 rows
-    // at once (the same values): 4.8% fewer instructions without the WAV.
-    // Since format 190 the long fit in the subbands under NW_BL 16 (14 before); where nrl, the
-    // logistic's scale's square plus nw_h3 times the spread's square times z^2 - 1 too, z the
-    // channel two before's surprise in the subband at the sample, nw_h3 learned as nw_hc; and the
-    // HF VQ indexes' mixture with the entries near the subband's last vector, near the subband
-    // below's in the channel's subframe and near the subband above's last one too (hv_row()'s at
-    // HV_B0 and HV_B1). Without their WAVs the 55 streams 12781 bytes smaller (0.0105%:
-    // `dtswavsample16.wav` 4100, `lfe/l0.dtsc` 2719, `sil/v.dtsc` 2209, `pc/p1.dtsc` 1449,
-    // `chs/n.dtsc` 1348, `sil/t.dtsc` 1076; 18 bigger, 3506 in all: `sur/s.dts` 3325, the others
-    // 1-33 each), `s.2.dts`'s core 3633. Against format 189, each alone: the long fit to subband 15
-    // 3089 smaller (the core 3823), the channel two before's surprise 4371 (the core 297 bigger).
-    // With the two, the HF VQ guesses: the subband's last vector's 3384 smaller (the core 3 bigger),
-    // the subband below's 2744 (86 smaller), both 4538 (78), with the subband above's last one's
-    // too 5275 (117). Tried and dropped: in both fits the encoder's ADPCM prediction of the sample
-    // in place of the 16th value back, 2693 bigger; the fits' samples weighed by the scale with the
-    // surprises 4347 bigger, the cascade's steps so too 13439; the channel before's surprise by the
-    // mean of z^2 over its subbands either side too 1885 bigger (the core 1287 smaller), over its
-    // samples either side 3530, over both 1412; NW_WG 0.1 or 0.2, NW_LCE 0.003 or 0.006, NW_BE
-    // 0.005 or 0.012, NW_HL 8, 754 smaller to 2855 bigger (the core 641 smaller to 1215 bigger).
-    // With the long fit to 15 and the third surprise: the terms by z^2 less their channel's running
-    // mean of it, or by |z| less its mean, 4802 and 11266 bigger; the channel three before's
-    // surprise 542 smaller (the core 305 bigger), the channel before's subbands either side as a
-    // term of their own 713 (78). code_index_nw()'s pieces' tails from each side's first piece on,
-    // the piece holding 0 from where they end; nw_bud()'s roots and the chi-square's arguments 4 at
-    // a time in the AVX2 build (the same values): 2.0% fewer instructions without the WAV.
-    // Since format 191 the scale factors' logistic's scale SFL_SA + SFL_SB times the fit's mean
-    // distance, at least SFL_S0 (SFL_S times it before), the transients' second's too; and the HF
-    // VQ indexes' mixture with each guess again by the entries the subframe decodes, where those
-    // are fewer than the 32, with how often each entry has been the index in the channel's subband
-    // (hv_tc) and lately so (hv_tf, halved at 2^HV_CF), the other trees halved at 2^HV_CS (2^28
-    // before), and its weights the channel's, each a step HV_ETA (1/32 before). Without their WAVs
-    // the 55 streams 36494 bytes smaller (0.0300%: `chs/n.dtsc` 6208, `lfe/l0.dtsc` 5527,
-    // `chs/m.dtsc` 5132, `sil/v.dtsc` 4310, `sil/t.dtsc` 3723, `dtswavsample16.wav` 2940,
-    // `pc/p1.dtsc` 2460; 6 bigger, 1 each: FATE's short XCH and XLL samples), `s.2.dts`'s core
-    // 3579. Against format 190, each alone: the scale 0.3 + 0.55 times the mean 4848 smaller (the
-    // core 1258), the transients' second's so too 5253 (1267); 0.2 + 0.6, 0.4 + 0.5, 0.5 + 0.45 or
-    // 0.6 + 0.4 times it 4387, 5758, 5902 and 5691 (the core 1194, 1227, 1114 and 936; `pc/p1.dtsc`
-    // 94 and 199 bigger at the last two); the guesses by the decoded entries in place of the 32 518
-    // bigger (the core 1342 smaller), with an entry whose decoded ones are an earlier entry's as
-    // far as can be 776 smaller (1672), both kinds of guess 2320 (1494). With the scale at 0.3 +
-    // 0.55 and both kinds, the weights the channel's 9020 smaller still (the core 361). With the
-    // scale at 0.4 + 0.5, both kinds and the channel's weights, their step 1/64, 1/16, 1/11.3 or
-    // 1/8 13614, 19135, 19610 and 19716 smaller in all (the core 2946, 3089, 3025 and 2903), at
-    // 1/32 by channel and subband 16057 (3103); at 1/16 the trees halved at 2^20 19213 (3121),
-    // hv_tc too 26383 (3125); at 1/11 with hv_tc, the trees halved at 2^20, 2^18, 2^16 or 2^14
-    // 27026, 28628, 33245 and 31548 (the core 3103, 3348, 3491 and 668); with hv_tf at 2^12 too,
-    // the others at 2^20, 2^18, 2^17 or 2^16 32861, 33845, 35134 and 36494 (the core 3792, 3833,
-    // 3778 and 3579), hv_tf at 2^14 or 2^11 (the others at 2^20 and 2^18) 30097 and 32109 (3528 and
-    // 3566). Tried and dropped: the first scale factors' scale by a calibration of the mean
-    // distance (by its quarter binade, each bucket's running mean distance) 3514 smaller (the core
-    // 538); the LFE's logistic's scale LFN_K 0.75 (0.6), with the scale at 0.3 + 0.55, the same in
-    // all. Measured offline and left: the indexes' logistic's scale and centre, by buckets of
-    // either, within 0.02% of their calibration; `s.2.dts`'s HF VQ vectors from the ones before
-    // them and the earlier channels' by least squares, 0.29 dB of prediction gain. For 0.6% more
-    // instructions without the WAV (FATE's 7-frame XCH sample 5.9%) and there up to 17 MB more
-    // memory, the second rows' (16 KB a vector seen; `mid.dtsc` 25.7 MB to 38.8 at the peak).
-    // Since format 192 a subband under NW_BL is by the short fit alone for its first NW_LS0 values
-    // (128, 8 frames' worth), the long fit after them, started from the short one's sums and fit as
-    // if its other regressors had been 0 before (nw_lstart()); and the fit's error cascade only
-    // after the subband's first NW_CS0 values (128), its rings kept before (nw_sc counts the
-    // values): the 7-frame samples (112 values a subband) go by the short fit alone. Without their
-    // WAVs the 55 streams 5629 bytes smaller (0.0046%: `ffe/f2.dts` 1452, `ffe/f4.dts` and its
-    // 16-bit word copy 769 each, the short samples 1.1-5.1% each, 29-262 bytes; 17 bigger, 889 in
-    // all: `Fire__VooDoo_Studio_30_sec.wav` and its two copies 159-162 each, `ff16src/e16.dts` 126,
-    // the others 1-69 each), `s.2.dts`'s core 47 bigger. Against format 191, each alone: the long
-    // fit after the stream's first 4, 8 or 16 frames (the cascade from the start) 8669, 7236 and
-    // 7157 smaller (the core 75, 42 and 12 smaller), after its first 8 with the cascade after them
-    // too 4743 (the core 47 bigger); by the subband's values, the long fit after the first 128 with
-    // the cascade after the first 64 6943 (the core 11 bigger), but slower on the short samples.
-    // Tried and dropped: an unbound channel's values at ABITS 1 without the fits (by the index
-    // coder about 0), `ffe/f3.dts` 4.8% bigger; with the long fit after the first 8 frames, its
-    // sums at ABITS 1 by the short fit's regressors alone, the refits only where NW_K values over
-    // ABITS 1 had come, 6623 smaller (`dtswavsample16.wav` 1193 bigger, the core 77); the fits'
-    // sums and refits on a thread of their own, the same output, 6% faster only (each sample's
-    // record passed between the cores cost about what it saved). hv_row()'s rows in AVX2 (the dot
-    // products 8 entries at a time in integers, the doubles' steps 4 at a time as the scalar code
-    // takes them, the sums in order), the entries' square sums from a table, HvDup's marks by a
-    // hash; a refit's sums scaled into its factor's matrix in one pass: the same values. For 2.4%
-    // fewer instructions without the WAV (FATE's 7-frame XCH sample 42%) and 0.3 MB more memory
-    // (`mid.dtsc` 38.8 MB to 39.1 at the peak).
-    // Since format 193, without the WAV, a stream whose unbound values have lately been at ABITS 1
-    // or under 5/8 of the time or more (nw_lq, each value a 4096th of the share: NW_LEAN) is lean:
-    // there the fit's error cascade is skipped at ABITS 1 (its rings kept, as before its start), a
-    // long fit takes its ABITS 1 values into its short regressors' rows of its sums alone
-    // (NwFitT's put()'s n), a fit whose NW_K values since its last refit were all at ABITS 1 or
-    // under refits only every NW_RQ-th time (4; else its sums forgotten as a refit forgets
-    // them), and the long fits' long refits come half as often. `ffe/f3.dts`
-    // (FFmpeg's encoder at 768 kbps, 72% of its values at ABITS 1) 407 bytes bigger (0.09%); of the
-    // 55 streams 4 more changed, `open_bitrate.dtsc` 19 bigger, `sil/v.dtsc` 4, `z.dtsc` 2,
-    // `padded.dts` 28 smaller; `s.2.dts`'s core the same. In turn on `f3.dts`: the lean mode with
-    // the cascade skipped and the quiet refits 289 bigger, the long rows 72 more, the long refits
-    // 46; the first two in every stream, not the lean ones alone, 54174 bigger on the 55
-    // (`dtswavsample16.wav` 12832, `lfe/l0.dtsc` 9550), or where the subband's own share of ABITS 1
-    // is past 1/2, 3/4 or 9/10, 41081, 36859 and 33324 on 8 of them; the quiet refits every 8th 185
-    // more for 0.7% fewer instructions, the long fit's short part alone at ABITS 1 9 more for 0.4%.
-    // The same values: the fits' sums of h h' a refit's NW_K samples at a time (each sample's h
-    // kept till then; each entry's sum in the samples' order), R read and written
-    // once a refit, not once a sample (`dts_es.dtsc`'s long fits' sums 1.6 MB); the residual's decisions
-    // without the next node's rows prefetched. For 3.6% fewer instructions
-    // without the WAV (`mid.dtsc`; `f3.dts` 22.5%) and 1.1 MB more memory (`mid.dtsc` 39.1 MB to
-    // 40.2 at the peak).
-    const bool nwp = NWP, nwl = nwp && b < NW_BU && nw_sc[ch][b] >= NW_LS0;  // (nwl: the long fit's subband)
-    if (nwl && nw_sc[ch][b] == NW_LS0) nw_lstart(ch, b);
-    const bool lean = nw_lq >= NW_LEAN;
-    const bool nwcs = nwp && (nw_sc[ch][b] < NW_CS0 || (lean && a <= 1));  // (since format 192: the cascade not yet; since 193 nor where lean at ABITS 1)
-    alignas(32) double nwhx[NW_XN] = {};
-    double nwyx = 0.0, nwyx2 = 0.0;  // (since format 229 the quick fits' h and values)
-    // (since format 230 the third's, in the subbands under NW_BL from their NW_XS0-th value; since
-    // format 242 in every subband)
-    const bool nx3 = nwp && nw_sc[ch][b] >= NW_XS0;
-    const bool nx3f = nx3 && (b < NW_BL || b >= NW_BU);  // (since format 243 the fit itself not beside the upper long fits)
-    alignas(32) double nwhx3[NW_X3N];
-    double nwyx3 = 0.0;
-    // (since format 230 nwh zeroed where it's read alone, not whole: its NW_NX from NW_NO, which may
-    // not be set, and where nx3, the long fits' and the third quick fit's, from NW_NS + NW_NLP on,
-    // before the lags, NW_NLP or NW_NLP0 of them, are set; the same values; since format 231 from
-    // NW_BA up from NW_NS on; since format 242 from NW_BL up the third quick fit's NW_NB and NW_NC)
-    alignas(32) double nwh[NW_NG0];
-    alignas(32) double nwhu[NW_NGU];  // (since format 243 the upper long fits')
-    double nwy = 0.0, nwd = 0.0, nwd0 = 0.0, nwg = 1.0, nwys = 0.0, nwyl = 0.0;
-    // (the cascade's: its inputs in steps (nwx set where it's read), its two parts, their blend)
-    alignas(64) double nwx[NWC_K];
-    alignas(32) double nwxc[4] = {};
-    double nwco = 0.0, nwcx = 0.0, nwbv = 0.0;
-    LpV trm = lp_all(0.0f);  // (since format 260 trim.inc's: what the predictors say, less the fit's value, in steps)
-    double nwen = 1.0;  // (1 + nwx's squares' sum, the NLMS fit's step's, made with nwx: its 32 additions in turn under the rest)
-    double nwcxf = 0.0, nwcxs = 0.0;  // (since format 185 the two least squares fits' values, the faster's and the slower's)
-    double nwbf = 0.0;  // (since format 185 the faster blend's)
-    alignas(32) double nwcm[NWC_M] = {};
-    double nwc1 = 0.0;  // (since format 186 the NLMS fits' own values, NWC_MU's and the others')
-    // (since format 187 the other fit's value; the choices' variance, the two fits', the scale's spread)
-    double nwo = 0.0, nhv = 0.0, nhd = 0.0, nsh = 0.0;
-    double nhz = 0.0;  // (since format 188 the subband below's surprise's term)
-    double nhc = 0.0;  // (since format 189 the channel before's)
-    double nh3 = 0.0;  // (since format 190 the channel two before's)
-    double nhy = 0.0;  // (since format 233 the subband below's either side)
-    double nhw = 0.0, nhw2 = 0.0;  // (since format 239 those under the subband below, at the place and either side)
-    bool nwr = false;
-    // (since format 255 nw_cs's entry, -1 none, the weights of the next row's and the next knot's, the value's side,
-    // se, the value unmoved, and nw_lsc nw_lsj)
-    int csk = -1;
-    double csu = 0.0, csw = 0.0, csg = 0.0, cse = 0.0, nwdu = 0.0, lsj = 0.0;
-    const int ktm = s.tmode[ch][b], kts = s.scale[ch][b][ktm && (j >> 3) >= ktm ? 1 : 0];  // (the part's scale factor)
-    const bool nrl = nwp && nw_rule(kts);  // (since format 187 the stream's rule held)
-    if (nwp) {
-      if (!nw_n[ch][b]) {  // (the subband's first)
-        if (nwl && !b) nw_f0[ch].clear();
-        else if (nwl && b >= NW_BL) nw_fu[ch][b - NW_BL].clear();
-        else if (nwl) nw_fl[ch][b].clear();
-        else nw_f[ch][b].clear();
-        memset(nwc_e[ch][b], 0, sizeof(nwc_e[ch][b])), nwc_p[ch][b] = 0;
-      }
-      // (since format 229 the quick fits' from the subband's NW_XS0-th value, and the cascade's
-      // things, which nothing reads or writes before, at its NW_CS0-th: a short stream's subbands,
-      // with fewer, leave their pages untouched)
-      if (nw_sc[ch][b] == NW_XS0) {
-        nw_fx[ch][b].clear(), nw_fx2[ch][b].clear();
-        if (nx3f) nw_fx3[ch][b].clear();
-      }
-      if (nw_sc[ch][b] == NW_CS0) {
-        memset(nwc_w[ch][b], 0, sizeof(nwc_w[ch][b]));
-        memset(nwc_wx[ch][b], 0, sizeof(nwc_wx[ch][b])), memset(nwc_ms[ch][b], 0, sizeof(nwc_ms[ch][b]));
-        memset(nwc_R[ch][b], 0, sizeof(nwc_R[ch][b])), memset(nwc_c[ch][b], 0, sizeof(nwc_c[ch][b]));
-        memset(nwc_Rs[ch][b], 0, sizeof(nwc_Rs[ch][b])), memset(nwc_cs[ch][b], 0, sizeof(nwc_cs[ch][b]));
-        memset(nwb_R[ch][b], 0, sizeof(nwb_R[ch][b])), memset(nwb_c[ch][b], 0, sizeof(nwb_c[ch][b]));
-        memset(nwb_Rf[ch][b], 0, sizeof(nwb_Rf[ch][b])), memset(nwb_cf[ch][b], 0, sizeof(nwb_cf[ch][b]));
-        memset(nwb_a[ch][b], 0, sizeof nwb_a[ch][b]), memset(nwb_af[ch][b], 0, sizeof nwb_af[ch][b]);
-      }
-      // (since format 231 the 2 earlier channels' values of the subbands either side about the
-      // sample, the long fits' from NW_BA up: theirs of the subsubframe coded before the channel's,
-      // the rings' last; a core channel's in the extension pass, the frame's; since format 232 from
-      // NW_BA up, from the subband's NW_HS0-th value on (nwgn), of each source the first nw_hn() the
-      // short fit's, in its last NW_NH lags' place (ngs their order), and under NW_BL the long fit's
-      // NW_NLP slots the subband's own values the short fit lost, then the channels' it hasn't)
-      // (nw_yd's; each source's values found once (nw_ngv(), a channel's two at once), the short fit's
-      // written out: ngP the channel before's subband above's, ngM its subband below's, ngQ and ngN
-      // the one before it's)
-      const bool nwgn = b >= NW_BA && nw_sc[ch][b] >= NW_HS0, nwgl = nx3 && b >= NW_BA && b < NW_BU;
-      const double* const nyo = nw_yd[ch][b] + (nw_yp[ch][b] & (NW_YD - 1)) + NW_YD;  // (the subband's own: its k-th last at -k)
-      memset(nwh + NW_NO, 0, NW_NX * sizeof(double));
-      for (int k = 0; k < NW_NO; k++) nwh[k] = nyo[-1 - k];  // (where nwgn, its last NW_NH the channels' in their place below)
-      if (nwgn) {
-        if (nw_sc[ch][b] == NW_HS0) nw_hstart(ch, b);
-        double ngx[4][2 * NW_NAD + 1];
-        const double *ngP, *ngM, *ngQ, *ngN;
-        nw_ngv(r, s, ch - 1, b, j, nwgl ? NW_NAD : (nw_hn(0) - 1) / 2, nwgl ? NW_NAD : (nw_hn(1) - 1) / 2, ngx[0], ngx[1], &ngP, &ngM);
-        nw_ngv(r, s, ch - 2, b, j, nwgl ? NW_NAD : (nw_hn(2) - 1) / 2, nwgl ? NW_NAD : (nw_hn(3) - 1) / 2, ngx[2], ngx[3], &ngQ, &ngN);
-        double* const ngs = nwh + NW_NO - NW_NH;  // (P0 M0 P-1 P1 M-1 M1 Q0 N0 P-2 P2 M-2 M2)
-        ngs[0] = ngP[0], ngs[1] = ngM[0], ngs[2] = ngP[-1], ngs[3] = ngP[1], ngs[4] = ngM[-1], ngs[5] = ngM[1];
-        ngs[6] = ngQ[0], ngs[7] = ngN[0], ngs[8] = ngP[-2], ngs[9] = ngP[2], ngs[10] = ngM[-2], ngs[11] = ngM[2];
-        if (nwgl) {  // (the long fit's NW_NLP: the subband's own the short fit lost, then the channels' it hasn't)
-          double* ngl = nwh + NW_NS;
-          memset(nwh + NW_NS + NW_NLP, 0, (NW_NG0 - NW_NS - NW_NLP) * sizeof(double));
-          for (int k = 0; k < NW_NH; k++) ngl[k] = nyo[-(NW_NO - NW_NH) - 1 - k];
-          ngl = nw_ngl(ngl + NW_NH, ngP, nw_hn(0));
-          ngl = nw_ngl(ngl, ngM, nw_hn(1));
-          ngl = nw_ngl(ngl, ngQ, nw_hn(2));
-          nw_ngl(ngl, ngN, nw_hn(3));
-        }
-      }
-      if (nx3) {  // (the long fits' regressors; since format 230 from the third quick fit's start, NW_XS0)
-        const int nlp = b ? NW_NLP : NW_NLP0;
-        if (b < NW_BA) {
-          memset(nwh + NW_NS + NW_NLP, 0, (NW_NG0 - NW_NS - NW_NLP) * sizeof(double));
-          nw_rev<NW_NY>(nwh + NW_NS, nw_y[ch][b], (nw_yp[ch][b] + NW_NY - NW_NO) & (NW_NY - 1), nlp);
-        } else if (b >= NW_BU)  // (since format 242: the third quick fit's NW_NB and NW_NC alone; since 243 from NW_BU)
-          memset(nwh + NW_NS + NW_NLP + NW_NE, 0, (NW_NB + NW_NC) * sizeof(double));
-        const int ne = b < NW_BU ? NW_NE : 0;  // (since format 242 the long fits' alone)
-        for (int k = 0; k < ne; k++) {  // (since format 172 the earlier channels' fit errors of the sample)
-          const int c = ch - 1 - k;
-          if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] && !bound[c]) nwh[NW_NS + nlp + k] = nwc_r[c][b][j & 7];
-        }
-        // (since format 222 the subband below's values, its subsubframe's 8 coded before the
-        // subband's and the ring's last, from the -NW_NBO-th before the sample's time; none where it
-        // has no ABITS, its values pushed at the subframe's end: smp_fill())
-        if (b && s.abits[ch][b - 1]) {  // (since format 232 from nw_yd: past the subsubframe's last 0)
-          const double* const ngb = nw_ydt(ch, b - 1, j & 7) + NW_NBO;
-          for (int k = 0; k < NW_NB; k++) nwh[NW_NS + NW_NLP + NW_NE + k] = ngb[k];
-        }
-        // (since format 223 the 2 earlier channels' values of the subband about the sample, past the
-        // short fit's: theirs of the subsubframe coded before the channel's, the ring's last; since
-        // format 224 a core channel's in the extension pass, the frame's, to its last)
-        for (int q = 0, o = b ? NW_NS + NW_NLP + NW_NE + NW_NB : NW_NS + NW_NLP0 + NW_NE + NW_NF; q < 2; q++) {
-          const int c = ch - 1 - q;
-          if (nw_xc(r, c) && nw_fok[c]) {  // (since format 232 as a run, nw_cvr())
-            double ngc[3 + NW_NC1];
-            nw_cvr(c, b, j, 1 + (q ? NW_NC2 : NW_NC1) / 2, ngc + 1 + NW_NC1 / 2);
-            for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) nwh[o + (q ? NW_NC1 : 0) + k] = ngc[1 + NW_NC1 / 2 + (k & 1 ? 2 + k / 2 : -2 - k / 2)];
-          }
-          if (c < r.ch0() || b >= r.nvqsub[c] || !s.abits[c][b] || bound[c]) continue;
-          const double* const ngw = nw_ydt(c, b, j & 7);  // (since format 232 from nw_yd: past the subsubframe's last 0)
-          for (int k = 0; k < (q ? NW_NC2 : NW_NC1); k++) nwh[o + (q ? NW_NC1 : 0) + k] = ngw[k & 1 ? 2 + k / 2 : -2 - k / 2];  // (-2, 2, -3, 3, ...)
-        }
-        // (since format 220 the LFE's values: the one whose time the sample's is in and every
-        // NW_LFS-th before it, where its subframe's divide the subband's; 0 for those not yet coded)
-        if (!b && !r.xpass && nw_lfn > 0 && nsmp % nw_lfn == 0) {
-          const S64 i0 = (S64)nw_lfp - nw_lfn + j / (nsmp / nw_lfn);
-          for (int k = 0; k < NW_NF; k++) {
-            const S64 i = i0 - k * NW_LFS;
-            nwh[NW_NS + NW_NLP0 + NW_NE + k] = i >= 0 && i >= (S64)nw_lfp - NW_LFY ? nw_lfy[i & (NW_LFY - 1)] * NW_LFG : 0.0;
-          }
-        }
-      }
-      for (int k = 0; k < 4; k++) {
-        const int c = ch - 1 - k;
-        if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b]) nwh[NW_NO + k] = tw_y[c][b][j & 7];
-      }
-      for (int k = 0, jj = j & 7; k < 2; k++) {  // (the 2 nearest's either side of the sample, where in its 8)
-        const int c = ch - 1 - k;
-        if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b]) {
-          if (jj > 0) nwh[NW_NO + 4 + 2 * k] = tw_y[c][b][jj - 1];
-          if (jj < 7) nwh[NW_NO + 5 + 2 * k] = tw_y[c][b][jj + 1];
-        }
-      }
-      if (r.xpass == 1)  // (since format 224 the core channels' in the extension pass, the frame's)
-        for (int k = 0; k < 4; k++) {
-          const int c = ch - 1 - k;
-          if (!nw_xc(r, c) || !nw_fok[c]) continue;
-          if (k < 2) {  // (since format 232 as a run, nw_cvr())
-            double ngt[3];
-            nw_cvr(c, b, j, 1, ngt + 1);
-            nwh[NW_NO + k] = ngt[1], nwh[NW_NO + 4 + 2 * k] = ngt[0], nwh[NW_NO + 5 + 2 * k] = ngt[2];
-          } else
-            nwh[NW_NO + k] = nw_cv(c, b, j);
-        }
-      if (nwl) {
-        if (b >= NW_BL) {  // (since format 243 the upper long fit's regressors, from nwh)
-          constexpr int o1 = NW_NS + NW_NH, n1 = NW_NLP - NW_NH + NW_NE, o2 = NW_NS + NW_NLP + NW_NE + NW_NB;
-          for (int k = 0; k < NW_NS; k++) nwhu[k] = nwh[k];
-          for (int k = 0; k < n1; k++) nwhu[NW_NS + k] = nwh[o1 + k];
-          for (int k = 0; k < NW_NC; k++) nwhu[NW_NS + n1 + k] = nwh[o2 + k];
-          nwys = nw_dot(nw_fu[ch][b - NW_BL].ws, nwh, NW_NS), nwyl = nw_dot(nw_fu[ch][b - NW_BL].w, nwhu, NW_NGU);
-        } else if (b) nwys = nw_dot(nw_fl[ch][b].ws, nwh, NW_NS), nwyl = nw_dot(nw_fl[ch][b].w, nwh, NW_NG);
-        else nwys = nw_dot(nw_f0[ch].ws, nwh, NW_NS), nwyl = nw_dot(nw_f0[ch].w, nwh, NW_NG0);
-        {  // (since format 187 the two weighed where nrl; their variance, in steps)
-          const double ml = nw_el[ch][b] + 1e-9, ms = NW_LT * nw_es[ch][b] + 1e-9, mm = ml < ms ? ml : ms;
-          const double wl = nwc_pow<NW_SWP>(mm / ml), wt = nwc_pow<NW_SWP>(mm / ms);
-          if (nrl) nwy = (wl * nwyl + wt * nwys) / (wl + wt), nwo = wl >= wt ? nwys : nwyl;
-          else nwy = nw_el[ch][b] < NW_LT * nw_es[ch][b] ? nwyl : nwys, nwo = nwy == nwyl ? nwys : nwyl;
-          const double dd = (nwyl - nwys) * (4194304.0 / (double)(ss > 0 ? ss : 1));
-          nhd = dd * dd * wl * wt / ((wl + wt) * (wl + wt));
-        }
-      } else
-        nwy = nw_dot(nw_f[ch][b].w, nwh, NW_NS);
-      if (nw_sc[ch][b] >= NW_XS0) {  // (since format 229 the quick fits': their h, and where the cascade reads them their values)
-        for (int k = 0; k < NW_XO; k++) nwhx[k] = nwh[k];
-        for (int k = 0; k < NW_NX; k++) nwhx[NW_XO + k] = nwh[NW_NO + k];
-        if (!nwcs) nwyx = nw_dot(nw_fx[ch][b].w, nwhx, NW_XN), nwyx2 = nw_dot(nw_fx2[ch][b].w, nwhx + NW_XO, NW_X2N);
-      }
-      if (nx3f) {  // (since format 230 the third's)
-        const int o = b ? NW_NS + NW_NLP + NW_NE : NW_NS + NW_NLP0 + NW_NE, oc = b ? o + NW_NB : o + NW_NF;
-        for (int k = 0; k < NW_XN; k++) nwhx3[k] = nwhx[k];
-        for (int k = 0; k < NW_NB; k++) nwhx3[NW_XN + k] = nwh[o + k];
-        for (int k = 0; k < NW_NC; k++) nwhx3[NW_XN + NW_NB + k] = nwh[oc + k];
-        if (!nwcs) nwyx3 = nw_dot(nw_fx3[ch][b].w, nwhx3, NW_X3N);
-      }
-      // (since format 255 ahead of the fit's value: the transient's side and the scale factor, nw_lsc nw_lsj,
-      // se and its reciprocal, nw_cs's row by up and the next row's weight)
-      const int tm = s.tmode[ch][b], pzs = tm && (j >> 3) >= tm ? 1 : 0, si = s.scale[ch][b][pzs];
-      lsj = nw_lsc[ch] * nw_lsj(ch, b, j, a);
-      int csr = -1;
-      double rse = 0.0;
-      if (ss > 0 && nw_n[ch][b] >= NW_WARM) {
-        cse = lsj * nw_bb[ch][b];
-        if (cse > 0.0) {
-          rse = 1.0 / cse, csr = (tm ? 1 + pzs : 0) * 2 + (s.pmode[ch][b] ? 1 : 0);
-          if (nw_us[ch][b] > 0) {  // (the knot under up, within -3..3, by a sum, not a search; row 0 where none)
-            const double up = (double)(nw_us[ch][b] - 1) + nw_u[ch][b][0] - (double)si;
-            const double uc = up < -3.0 ? -3.0 : up > 3.0 ? 3.0 : up;
-            const int i = (uc >= NW_CSU[1]) + (uc >= NW_CSU[2]) + (uc >= NW_CSU[3]) + (uc >= NW_CSU[4]) +
-                          (uc >= NW_CSU[5]);
-            csr += (1 + i) * 42, csu = (uc - NW_CSU[i]) * NW_CSR[i];
-          }
-        }
-      }
-      nwd = (nwy - (double)pred) / ((double)ss / 4194304.0);  // (the fit's index, in steps: in lo..hi,
-      if (ss > 0 && !nwcs) {  // (the cascade's, in steps: its parts where their errors have been the least)
-        const double sc = 4194304.0 / (double)ss;
-        nw_rev<NWC_K>(nwx, nwc_e[ch][b], nwc_p[ch][b] & (NWC_K - 1), NWC_K, sc);
-        const double* const ms = nwc_ms[ch][b];
-        nwen = nwc_out(nwc_w[ch][b], nwc_wx[ch][b], nwx, nwc1, nwcm);
-        {  // (the NLMS part: the fits' values weighed by their errors' means)
-          double mm = ms[MS_O];
-          for (int m = 0; m < NWC_M; m++) mm = ms[m] < mm ? ms[m] : mm;
-          mm += 1e-6;
-          const double w0 = nwc_pow<NWC_P>(mm / (ms[MS_O] + 1e-6));
-          const NwV w = nv_pow<NWC_P>(mm / (nv_ld(ms) + 1e-6));
-          nwco = (w0 * nwc1 + nv_sum(w * nv_ld(nwcm))) / (w0 + nv_sum(w));
-        }
-        bool any = false;
-        for (int k = 0; k < 2; k++) {
-          const int c = ch - 1 - k;
-          if (c >= r.ch0() && b < r.nvqsub[c] && s.abits[c][b] && !bound[c])
-            nwxc[k] = nwc_r[c][b][j & 7] * sc, nwxc[2 + k] = tw_y[c][b][j & 7] * sc, any = true;
-          else if (nw_xc(r, c) && nw_fok[c])  // (since format 224 a core channel's value, without its error)
-            nwxc[2 + k] = nw_cv(c, b, j) * sc, any = true;
-        }
-#ifdef DTSD_AVX2
-        if (any) nwc_solve2(nwc_R[ch][b], nwc_c[ch][b], nwc_Rs[ch][b], nwc_cs[ch][b], nwxc, &nwcxf, &nwcxs);
-#else
-        if (any) nwcxf = nwc_solve(nwc_R[ch][b], nwc_c[ch][b], nwxc), nwcxs = nwc_solve(nwc_Rs[ch][b], nwc_cs[ch][b], nwxc);
-#endif
-        const bool ncs = ms[MS_2S] < ms[MS_2];  // (the slower fit's where its errors' mean has been the less)
-        nwcx = ncs ? nwcxs : nwcxf;
-        const double m2 = ncs ? ms[MS_2S] : ms[MS_2], mb = ms[MS_B];
-        {  // (the blend; since format 229 its coefficients re-solved every NWB_P-th sample)
-          const double h[NWB_N] = {nwco, nwcx, nwb_x(nwl, nwy, nwo, sc), (nwyx - nwy) * sc, (nwyx2 - nwy) * sc,
-                                   nx3f ? (nwyx3 - nwy) * sc : 0.0};
-          double* const A = nwb_a[ch][b];
-          double* const Af = nwb_af[ch][b];
-#ifdef DTSD_AVX2
-          if (j % NWB_P == 0) nwb_solve2(nx3f, nwb_R[ch][b], nwb_c[ch][b], A, nwb_Rf[ch][b], nwb_cf[ch][b], Af);
-#else
-          if (j % NWB_P == 0) nwb_solve(nx3f, nwb_R[ch][b], nwb_c[ch][b], A), nwb_solve(nx3f, nwb_Rf[ch][b], nwb_cf[ch][b], Af);
-#endif
-          nwbv = nwb_dot(nx3f, A, h), nwbf = nwb_dot(nx3f, Af, h);
-        }
-        const bool nbf = ms[MS_BF] < NWB_K * mb;  // (the faster blend's where its errors' mean has been the less)
-        const double mbx = nbf ? ms[MS_BF] : mb;
-        {  // (the choices weighed by their errors' means, the blend's after the warm-up, since format 229 the quick fits')
-          const bool wb = nw_n[ch][b] >= NW_WARM;
-          // (the fit's value as it is, the NLMS part, it with the other, the blend; the quick fits' three; the
-          // absent ones' means 1, more than any, and their weights 0)
-          const NwV ma = {ms[MS_1], ms[MS_OC], m2, wb ? mbx : 1.0}, ka = {1.0, 1.0, 1.0, wb ? 1.0 : 0.0};
-          const NwV mq = {ms[MS_X], ms[MS_X + 1], nx3f ? ms[MS_X + 2] : 1.0, 1.0},
-                    kq = {1.0, 1.0, nx3f ? 1.0 : 0.0, 0.0};
-          const NwV mn = ma < mq ? ma : mq;
-          double mm = mn[0] < mn[1] ? mn[0] : mn[1];
-          mm = mn[2] < mm ? mn[2] : mm, mm = mn[3] < mm ? mn[3] : mm;
-          mm += 1e-6;
-          // (since format 188 where the stream's rule holds by NWC_PT / 2)
-          NwV wa = nv_pow<NWC_PT / 2>(mm / (ma + 1e-6)), wq = nv_pow<NWC_PT / 2>(mm / (mq + 1e-6));
-          if (!nrl) wa *= wa, wq *= wq;
-          wa *= ka, wq *= kq;
-          const double yv = nbf ? nwbf : nwbv, rs = 1.0 / nv_sum(wa + wq);
-          const NwV ya = {0.0, nwco, nwco + nwcx, yv},
-                    yq = {(nwyx - nwy) * sc, (nwyx2 - nwy) * sc, (nwyx3 - nwy) * sc, 0.0};
-          const double yc = nv_sum(wa * ya + wq * yq) * rs;
-          nwd += yc;
-          const NwV da = ya - yc, dq = yq - yc;  // (since format 187 their variance about it)
-          nhv = nv_sum(wa * da * da + wq * dq * dq) * rs;
-        }
-      }
-      if (ss > 0) {
-        const double sc = 4194304.0 / (double)ss;
-        NwV ta = {nwl ? (nwyl - nwy) * sc : 0.0, nwl ? (nwys - nwy) * sc : 0.0, 0.0, 0.0}, tb = nv_all(0.0);
-        if (!nwcs) {
-          ta[2] = nwco, ta[3] = nwco + nwcx;
-          tb = NwV{nwbv, (nwyx - nwy) * sc, (nwyx2 - nwy) * sc, nx3f ? (nwyx3 - nwy) * sc : 0.0};
-        }
-        trm = Trim::flo(ta, tb);
-      }
-      nwd = nwd > (double)lo ? nwd : (double)lo;                // lo where a damaged stream's fit isn't
-      nwd = nwd < (double)hi ? nwd : (double)hi;                // a number)
-      // (since format 162 the fit's value shrunk toward 0 by the subband's least squares gain of the
-      // indexes on it, g = (sum v nwd + 32) / (sum nwd^2 + 32), each term an 64th a sample less,
-      // within 0..1, where the indexes have lain nearer it so than as it is, by their mean distances
-      // (nw_ha, nw_hb): the fit's 24 regressors over some 200 samples' memory fit some of their noise)
-      nwd0 = nwd;
-      {
-        double g = (nw_hs[ch][b] + 32.0) / (nw_hq[ch][b] + 32.0);
-        g = g < 0.0 ? 0.0 : g > 1.0 ? 1.0 : g;
-        nwg = g;
-        if (nrl) {  // (since format 187 the two weighed where the stream's rule holds)
-          const double ha = nw_ha[ch][b] + 1e-9, hb = nw_hb[ch][b] + 1e-9, mh = ha < hb ? ha : hb;
-          const double wa = nwc_pow<NW_SSP>(mh / ha), wb = nwc_pow<NW_SSP>(mh / hb);
-          nwd = (wa * (g * nwd) + wb * nwd) / (wa + wb);
-        } else if (nw_ha[ch][b] <= nw_hb[ch][b])
-          nwd = g * nwd;
-      }
-      nwdu = nwd;
-      if (csr >= 0) {  // (since format 255 nw_cs's shift)
-        // (|value| / se as (1 + f) 2^E: its knot E + 2 within 0..5 and its weight log2 (1 + f), 0 under 1/4, 1 past
-        // 16)
-        const double x = fabs(nwd) * rse;
-        U64 xb, mb;
-        memcpy(&xb, &x, sizeof xb);
-        mb = (xb & 0xfffffffffffffull) | 0x3ff0000000000000ull;
-        double f;
-        memcpy(&f, &mb, sizeof f);
-        const int k = (int)(xb >> 52 & 2047) - 1021;
-        const double fm = f - 1.0;
-        csw = k < 0 ? 0.0 : k > 5 ? 1.0 : fm + 0.3466 * fm * (1.0 - fm);  // (log2 (1 + fm) within 0.0077)
-        csk = csr + (k < 0 ? 0 : k > 5 ? 5 : k) * 6;  // (the next knot's 6 on, the next row's 42)
-        csg = nwd >= 0.0 ? 1.0 : -1.0;
-        const double* const T = nw_cs[ch] + csk;
-        const double a0 = T[0] + csw * (T[6] - T[0]), a1 = T[42] + csw * (T[48] - T[42]);
-        nwd += csg * (a0 + csu * (a1 - a0)) * cse;
-        nwd = nwd > (double)lo ? nwd : (double)lo;
-        nwd = nwd < (double)hi ? nwd : (double)hi;
-      }
-      const double sv = (double)(r.shuff[ch] == 6 ? SF7[si & 127] : SF6[si & 63]);
-      // (since format 184 over its scale factor's 3/8 power, the root of its root times its root's
-      // root, rather than over its root: nw_qr; on 20 streams at 0.3, 0.375, 0.4 or 0.625 3729, 5026
-      // and 4902 bytes smaller and 15585 bigger; the root where the scale factor rose and its root's
-      // root where it fell, or the other way, 5383 and 15359 bigger; learned by channel 11004-15172)
-      const double svc = sv > 1.0 ? sv : 1.0, sv4 = sqrt(sqrt(svc));
-      const double qr = (double)ss / sqrt(sqrt(svc) * sv4);
-      if (qr > 0.0) {  // (the spreads where the step changes)
-        if (nw_qr[ch][b] > 0.0 && qr != nw_qr[ch][b]) {
-          const double m = nw_qr[ch][b] / qr;
-          nw_ba[ch][b] *= m, nw_bs[ch][b] *= m, nw_bf[ch][b] *= m;
-          if (nw_ba[ch][b] < 0.3) nw_ba[ch][b] = 0.3;
-          if (nw_bs[ch][b] < 0.3) nw_bs[ch][b] = 0.3;
-          if (nw_bf[ch][b] < 0.3) nw_bf[ch][b] = 0.3;
-          nw_bb[ch][b] = (1.0 - nw_bw[ch]) * nw_bs[ch][b] + nw_bw[ch] * nw_bf[ch][b];
-          if (nw_bb[ch][b] < 0.3) nw_bb[ch][b] = 0.3;
-        }
-        nw_qr[ch][b] = qr;
-      }
-      nwr = nw_n[ch][b] >= NW_WARM && nw_bs[ch][b] < NW_TH * nw_ba[ch][b];  // (the slow spread's, since format 172)
-    }
-    // (what the class coder's sets go by, cls.inc's: here the subband, its ABITS and which side of its
-    // transient this is, 0 none, 1 before, 2 after; the rest where the paths know them)
-    Cls::At kx;
-    kx.b = b, kx.ab = a, kx.bu = kx.bk = kx.bp = 0;
-    kx.tr = s.tmode[ch][b] ? ((j >> 3) >= s.tmode[ch][b] ? 2 : 1) : 0;
-    const bool dw = ss_rule();
-    // (since format 162 the part's cell, nw_cell(), where the RMS rule has held: in 80% of the
-    // stream's parts or more, bi of bn, or before 16 of them; then the samples the fit doesn't
-    // serve as the fit's are, but about its value shrunk by its gain g (nwg) and with the
-    // logistic's scale the RMS the scale factor says, sqrt(3) / pi its root of g tq^2 + 1 / 12
-    // (nw_cell()'s))
-    // (the 8 samples' at the first of them: what the cells go by changes at the ends of parts alone)
-    if (nwp && !(j & 7)) {
-      memset(&nw_cl, 0, sizeof nw_cl);
-      if (ss > 0) nw_cell(r, s, ch, b, j, ss, nw_cl), nw_cell8(r, s, ch, b, j, ss, nw_cl);
-    }
-    const NwCl& kc = nw_cl;
-    const int kpb = nwp ? kc.pb : 0, kpe = nwp ? kc.pe : 0;
-    double ke0 = nwp ? kc.e0 : 0.0, ke1 = nwp ? kc.e1 : 0.0;
-    const double kem = nwp ? kc.em : 0.0, ktq = nwp ? kc.tq : 0.0;
-    if (nwp && ss > 0 && !lt) nw_tally0(ch, b, j, kc);
-    // (since format 163, where the rule's cell hasn't held, the learned one, where 94% of the
-    // stream's last 512 or so parts have been within 2 doublings, from 64 of them: the 3% and 97%
-    // points of their energies against their cells' centres)
-    const NwRt& krt = nw_rr(kts);
-    const bool nwth = krt.bn < 16.0 || krt.bi >= 0.8 * krt.bn;
-    // (since format 164, where the part's rule hasn't held, the louder 8's where it has, in 80% of
-    // the stream's last 256 or so parts' largest 8-blocks, from 16 of them: before the learned cell)
-    const bool nw8 = !nwth && nwp && ss > 0 && kpe > kpb && krt.cn >= 16.0 && krt.ci >= 0.8 * krt.cn;
-    const bool nwlc = !nwth && !nw8 && nw_ln >= 64.0 && nw_l1 + 1 - nw_l0 <= 16 && kem > 0.0;
-    const bool nwok = nwth || nw8 || nwlc;
-    if (nwlc) ke0 = kem * nw_le.t[nw_l0], ke1 = kem * nw_le.t[nw_l1 + 1];
-    // (since format 163, where neither cell has held, at ABITS 1 and 2 where 97% of the parts' peaks
-    // have reached 3/4 of the top index or more, from 32 parts (FFmpeg's encodes): the samples the fit
-    // doesn't serve the same, but with the logistic's scale the parts' root mean square at that
-    // ABITS, sqrt(3) / pi of the root of ks hi^2 + 1 / 12; since format 182 above ABITS 2 too,
-    // where the switch below has found it the cheaper)
-    const int nca = a < NW_PA ? a : NW_PA - 1;
-    const NwPc& nwc = nw_pc[nca];
-    const bool pk_ok = !nwok && nwp && ss > 0 && kpe > kpb && hi > 0 && nwc.n >= 32.0 && nwc.p0 >= 48;
-    const int pka = a < PKZ_A ? a : PKZ_A - 1;
-    const bool nwpk = pk_ok && (a <= 2 || pkz_on[pka]);
-    // (since format 225 where both can code it, the fit where its logistic has priced the values the less)
-    // (since format 261 a late subband's by the fit always)
-    const bool nwk0 = nwp && !lt && ss > 0 && nw_n[ch][b] >= NW_WARM && (nwok || nwpk);
-    // (since format 261 the z path for a subband's first 255 values alone, while the fit has seen few)
-    const bool nwyg = nwp && nw_sc[ch][b] < 255;
-    if (lt || (nwk0 && nw_dk[ch][b] < 0.0) || (nwp && ss > 0 && !nwyg)) nwr = true;
-    const bool nwk4 = nwk0 && nwyg && ((j + (j >> 3)) % 4) == 0, nwk = nwk4 || (nwk0 && !nwr);
-    const S64 zxid = (tframe * 8 + (&s - r.sub)) * 32 + (j >> 3) + 1;
-    // (since format 239 the mean squares of the surprises under the subband below, nw_wv's, -1
-    // none, their terms over pi^2 / 3, less 1, and their weights' class)
-    if (nwp && nw_wvk[ch] != zxid * 32 + b) nw_wsnap(ch, b, zxid), nw_wvk[ch] = zxid * 32 + b;
-    const double wm = nwp ? nw_wv[ch][0][j & 7] : -1.0, wq = wm >= 0.0 ? wm * 0.30396355092701331 - 1.0 : 0.0;
-    const double wm2 = nwp ? nw_wv[ch][1][j & 7] : -1.0, wq2 = wm2 >= 0.0 ? wm2 * 0.30396355092701331 - 1.0 : 0.0;
-    const int wk = nw_akc(a);
-    if (nwr) {  // (since format 187; the subband below's surprise since format 188)
-      const double bb2 = nw_bb[ch][b] * nw_bb[ch][b];
-      if (nrl && b > 0 && s.abits[ch][b - 1]) {
-        const double z = nw_z[ch][b - 1][j & 7];
-        nhz = bb2 * (z * z - 1.0);
-        nhy = bb2 * (nw_zb1(ch, b, j & 7) - 1.0);
-      }
-      if (nrl && ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1] && s.abits[ch - 1][b] && !bound[ch - 1]) {  // (since format 189)
-        const double z = nw_z[ch - 1][b][j & 7];
-        nhc = bb2 * (z * z - 1.0);
-      }
-      if (nrl && ch - 2 >= r.ch0() && b < r.nvqsub[ch - 2] && s.abits[ch - 2][b] && !bound[ch - 2]) {  // (since format 190)
-        const double z = nw_z[ch - 2][b][j & 7];
-        nh3 = bb2 * (z * z - 1.0);
-      }
-      if (nrl && wm >= 0.0) nhw = bb2 * wq;  // (since format 239)
-      if (nrl && wm2 >= 0.0) nhw2 = bb2 * wq2;
-      const double t = bb2 + nw_hl[ch] * nhv + nw_hd[ch] * nhd + nw_hz[ch] * nhz + nw_hc[ch] * nhc + nw_h3[ch] * nh3 + nw_hy[ch] * nhy +
-                       nw_hw[ch][wk] * nhw + nw_hw2[ch][wk] * nhw2;
-      nsh = sqrt(t < 0.25 * bb2 ? 0.25 * bb2 : t);
-    }
-    // (since format 258 the loop predictor's part, loops.inc: the subband's 8 samples' corrections,
-    // lpy in their scales, and those' factors, lpr; the fit's value and scale by them)
-    if (NWP && !(j & 7)) {
-      if (!loops.at(ch, t0 + j)) {
-        U32 m = 0;
-        for (int k = 0; k < r.nvqsub[ch]; k++) m |= (U32)(s.abits[ch][k] > 0) << k;
-        loops.begin(ch, t0 + j, m), echo.begin(ch, t0 + j);
-      }
-      loops.band(b), echo.band(b), cls.level();
-      // (a subband's level's change, up, its last part's level less this one's scale factor; dn where there is none)
-      auto up = [&](int c, int k, float dn) {
-        if (c < r.ch0() || c >= r.ch1() || k < 0 || k >= r.nvqsub[c] || !s.abits[c][k] || nw_us[c][k] <= 0) return dn;
-        const int q = s.tmode[c][k], p = q && (j >> 3) >= q ? 1 : 0;
-        return (float)((double)(nw_us[c][k] - 1) + nw_u[c][k][0] - (double)s.scale[c][k][p]);
-      };
-      auto uh = [&](int c, int k) {
-        const float u = up(c, k, 0.0f) * 0.5f;
-        return u < -2.0f ? -2.0f : u > 2.0f ? 2.0f : u;
-      };
-      const float tu[6] = {up(ch, b, 0.0f), uh(ch + 1, b), 0.0693147181f * (float)nw_log2((double)nw_sc[ch][b] + 1.0),
-                           s.pmode[ch][b] ? 1.0f : 0.0f, (float)a * 0.125f, (float)b * (1.0f / 32.0f)};
-      trim.band(ch, b, (t0 + j) >> 3, tu, r.filts ? 1 : 0);
-    }
-    const double lps = NWP ? (double)loops.scale(j & 7) : 0.0;  // (0 without lags)
-    const bool lpo = lps > 0.0;
-    const double lpr = lpo ? lps : 1.0, lpy = lpo ? (double)loops.shift(j & 7) : 0.0;
-    const double nws = lsj * nsh, nwsL = nws * lpr;
-    double nwdL = nwd;
-    S64 nwqL = 0;
-    // (and the long filter's, echo.inc, in the square root of the scale's units, er: lpt both)
-    double lpt = lpy;
-    float er = 0.0f, eis = 0.0f;
-    auto eco = [&](double sc) {
-      er = sqrtf((float)(sc * (double)ss * (1.0 / 4194304.0))), eis = 1.0f / er;
-      lpt = lpy + (double)echo.at(j & 7, eis);
-    };
-    // (since format 260 then the last touch, trim.inc's, from the centre trc in the scale trs; trd what that is times)
-    double trc = 0.0, trs = 1.0, trd = 1.0;
-    const bool tro = NWP && ss > 0;
-    auto bnds = [&](double v) {
-      v = v > (double)lo ? v : (double)lo;
-      return v < (double)hi ? v : (double)hi;
-    };
-    auto touch = [&](double cv, double sv) {
-      trc = cv = bnds(cv), trs = sv;
-      if (!tro) return cv;
-      const double sc = 4194304.0 / (double)ss;
-      const double* const y = nw_yd[ch][b] + (nw_yp[ch][b] & (NW_YD - 1)) + NW_YD;
-      NwV q = nv_all(0.0);
-      for (int k = 4; k <= 16; k += 4) q += nv_ld(y - k) * nv_ld(y - k);
-      auto st = [&](double v) { return (float)((v - (double)pred) * sc); };  // (a value in steps)
-      const float d = trim.at(j & 7, (float)cv, (float)sv, trm, (float)((nwy - (double)pred) * sc - cv), (float)lpy,
-                              (float)(lpt - lpy), st(y[-1]), st(y[-2]), (float)(sqrt(nv_sum(q) * 0.0625) * sc) + 0.3f,
-                              (float)lpr, (float)wq, (float)wq2);
-      trd = (double)trim.ds;
-      return bnds(cv + sv * (double)d);
-    };
-    if (NWP && nwr) {
-      eco(nws);
-      nwdL = touch(nwd + lpt * nws, nwsL);
-      nwqL = nw_llround(nwdL);
-    }
-    // (the class coder's of a path, 1 the z path: its slow spread's class (since format 172 the slow one's),
-    // floor(2 log2 sd) + 5, 1 to 21, and its centre c's against that, floor(2 log2 |c| / sd) + 8, 0 to 15)
-    auto spread = [&](int zp, double sd, double c) {
-      int e;
-      const double m = nw_frexp(sd, &e), q = fabs(c) / sd;
-      kx.zp = zp, kx.ql = 1 + clip(2 * e + (m >= 0.70710678118654752440 ? 1 : 0) + 3, 0, 20), kx.nl = 0;
-      if (q > 0.0) {
-        const double t = nw_frexp(q, &e);
-        kx.nl = clip(2 * e + (t >= 0.70710678118654752440 ? 1 : 0) + 6, 0, 15);
-      }
-    };
-    if (nwr) spread(0, nw_bs[ch][b] * lpr, nwdL);
-    // (since format 182, above ABITS 2 where the fit isn't taken: the indexes' costs as coded and as
-    // the z path's logistic would have them, to PKZ_N of them at the ABITS; then that path where
-    // cheaper. Without their WAVs the 55 streams 30903 bytes smaller: `sur/s.dts` 28196, on at ABITS
-    // 3-8, 10-12 and 14-16; FFmpeg's encodes 39-1150 each; `f4.dts` the same, off at every ABITS,
-    // where its lattice codes as mode 0 at half the z path's cost or less. On 20 streams, from 256,
-    // 1024 or 2048 indexes 27210, 30614 and 30348 bytes smaller against 512's 30864 (at 256
-    // `e16.dts` 136 bigger); the z path at every ABITS, no switch, 103792 bigger (`f4.dts` 105735,
-    // `e16.dts` 24440; `sur/s.dts` 22913 smaller); the peak rule's cells by ABITS to 26, 29985 smaller.
-    // Since format 183 mode 0's cost by the coder's length (coded_len()), and the z path where its
-    // price less a 256th of it is the less: the logistic's price runs 0-1.1% over what the z path
-    // codes (`sur/s.dts`'s at ABITS 3-15), format 182's sum of rounded logs (lg2tab's, down) as far
-    // over smp's; at par, `sur/s.dts` 6530 bytes bigger, less a 128th or 64th, 2932 and 5427)
-    const bool pkm = pk_ok && a > 2 && !nwr && !pkz_on[pka] && pkz_n[pka] < PKZ_N;
-    const bool nwz = nwp && !nwr && ss > 0 && (nwok || nwpk);
-    const double* const nwk_c = nw_ck[ch][nw_akc(a)];  // (since format 233)
-    const double zc = nwz ? nwd0 * (nwg * (1.0 + nwk_c[0]) + (1.0 - nwg) * nwk_c[1]) : 0.0;
-    S64 zq = nw_llround(zc), zs = zc < (double)zq ? -1 : 1;
-    double zcL = zc;
-    double zsc = 0.0;
-    int zb = 8;
-    double zse = zsc, zwf = 1.0, zwu = 1.0;  // (since format 239 the z path's scale's factor by wq and wq2, its square zwu)
-    if ((wm >= 0.0 || wm2 >= 0.0) && (nwz || nwk)) {
-      const double u = 1.0 + nw_zw[ch][wk] * wq + nw_zw2[ch][wk] * wq2;
-      zwf = sqrt(u < 0.25 ? 0.25 : u), zwu = u;
-    }
-    if (nwz) {
-      // (since format 184, by a cell's rule, the scale ktq times 2^(NW_ZU u): u where the subband's
-      // last part fell, by its RMS (nw_u's, format 183's), against this part's scale factor, in the
-      // log2 of the RMS, within half the table's step there; 2^x by the first terms of its series.
-      // With the spreads by the scale factor's 3/8 power (nw_qr), without their WAVs the 55 streams
-      // 14568 bytes smaller, `s.2.dts`'s whole core 10396; on 20 streams NW_ZU alone at 0.4, 0.5,
-      // 0.6, 0.75 2934, 3401, 3713 and 4000 smaller, at 0.75 `padded.dts` 89 bigger)
-      double ktz = ktq;
-      if (nwok && nw_us[ch][b] > 0) {
-        const int tz = s.tmode[ch][b], pz = tz && (j >> 3) >= tz ? 1 : 0, sz = s.scale[ch][b][pz];
-        const double lr = nw_step_lrt(r.shuff[ch] == 6, sz);
-        double up = (double)(nw_us[ch][b] - 1) + nw_u[ch][b][0] - (double)sz;
-        up = up < -0.5 ? -0.5 : up > 0.5 ? 0.5 : up;
-        const double y = NW_ZU * up * lr * 0.69314718055994531;
-        ktz = ktq * (1.0 + y * (1.0 + y * (0.5 + y * (1.0 / 6.0 + y / 24.0))));
-      }
-      const double ms = nwok ? nw_g(kts) * ktz * ktz : nwc.ks / nwc.kn * (double)hi * (double)hi;
-      zsc = 0.55132889542179204 * sqrt(ms + 1.0 / 12.0);
-      if (b) zb = nw_zbs(ch, b, j & 7, zxid);
-      zse = zsc * nw_za[ch][zb] * nw_zc[ch] * zwf;
-      if (NWP) eco(zse);
-      if (NWP) zcL = touch(zc + lpt * zse, zse * lpr), zq = nw_llround(zcL), zs = zcL < (double)zq ? -1 : 1;
-      spread(1, zsc * lpr / NW_LS, zcL);
-    }
     int how;
     // (cb: how many of the channel's last 32 missed, 0, 1-2, 3-7, more (0, 1, 2-3, more before format
     // 74): where the WAV isn't what the encoder had, as in the frames after a cut stream's start (its
@@ -10172,449 +10053,44 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     // (a lossless WAV's nearness against the level at the sample, at the core's rate the level along
     // the subband's FFT path)
+    const bool dw = ss_rule();
     const S64 lv = !dw ? bind.up == 1 ? plev[ch][b][j] : tlev[ch][j] : 0;
     const S128 hu = !dw ? (S128)lv << 22 : (S128)(wav->bps == 2 ? 256 : 1) << (38 + DW_HC);
-    // (since format 162 the RMS rule's budget: the index's weight by how likely the m after it in its
-    // part then put the part's energy in its cell, nw_bud(); at ABITS 1 since format 261 alone, 9
-    // streams without their WAVs 0.03% bigger by it before, every one bigger: there a part's energy
-    // lies in its cell 81-89% of the time, at 9 or more 96-98%)
-    NwBud bud;
-    bool bon = false;
-    // (since format 225 a context of the index's coding, bu, the budget's state: 0 none, 1 the last value of its 8 or
-    // part, 2-6 one to five before it, 7 six or more; bk its kind: 1 the louder 8's rule, 2 the RMS
-    // rule's part, 3 the peak rule's, its peak short of the cell, 4 reached; bp the budget's
-    // pressure, the middle of what the rest may take over what they would at the cell's middle
-    // (0 none or the peak rule's, 1-7 under 1/4, 1/2, 0.8, 1.25, 2, 4, more))
-    int bum = -1;
-    auto bpr = [](double rho) { return rho < 0.25 ? 1 : rho < 0.5 ? 2 : rho < 0.8 ? 3 : rho < 1.25 ? 4 : rho < 2.0 ? 5 : rho < 4.0 ? 6 : 7; };
-    // (since format 164, by the louder 8's rule, each index of ABITS 2 or more by how likely the rest
-    // of its 8-block then keep that block's energy under its cell's upper end, and, where no 8-block
-    // before it in the part has reached the lower end: at the part's last, put it in the cell; before
-    // it, in the cell or under it as often as a later 8-block then has reached it (the chi-square
-    // of the block's rest as nw_bud()'s, lam the lower end's weight); its floor 0.005, `dtswavsample
-    // 16.wav` 7139 bytes smaller than at 0.02)
-    // (since format 261 a late subband's part's energy so far, and its 8 samples', as the coefficients its
-    // values so far make have their errors, in steps; NW_LTV the variance of how far off that is, over the
-    // cell's middle's square, NW_LTV8 the 8 samples')
-    double le = nw_pe[ch][b], le8 = nw_be[ch][b], lvp = 0.0, lv8 = 0.0;
-    int lh = nw_bh[ch][b];
-    if (lt) {
-      PvRun& q = nw_lr[ch][b];
-      const double st = 4194304.0 / (double)ss, i2 = st * st, m = kc.s0 + kc.s1, m8 = kc.t0 + kc.t1;
-      le = q.energy(q.c) * i2, le8 = q.energy(q.d) * i2, lvp = NW_LTV * 0.25 * m * m, lv8 = NW_LTV8 * 0.25 * m8 * m8;
-      if (!(j & 7) && q.bh < 0 && q.e8 >= 0.0 && q.e8 * i2 >= kc.c0) q.bh = (j >> 3) - 1 - kpb;
-      lh = q.bh;
+    const int cbc = pc >= 8 ? 3 : pc >= 3 ? 2 : pc >= 1 ? 1 : 0;
+    M_smp_v D;
+    D.ab = a;
+    D.hw = sample_coding(r, ch, a);
+    D.pk = bnd;
+    D.nr = bnd ? near_bucket(dist, (S128)ss << AQ_F, 17) : 0;
+    // (the encoder's arithmetic errs by about its signal's level: the channel's loudest subband's;
+    // a decoded WAV's nearness against that level floored at 2^DW_NL, its hit cells' (code_index())
+    // against its rounding's unit, DW_HC doublings above its LSB)
+    const S128 lvu = (S128)(r.shuff[ch] == 6 ? SF7 : SF6)[imax(esmax[ch] - 1, 0)] << 38;
+    D.nl = bnd ? near_bucket(dist, dw ? lvu + ((S128)1 << (38 + DW_NL)) : lvu, 28) : 0;
+    D.ql = bnd ? imin(bit_len((U64)(qp < 0 ? -qp : qp)), 21) : pe ? imin(bit_len((U64)(qc < 0 ? -qc : qc)), 21) : 0;
+    D.hm = imin(__builtin_popcount(miss[ch][b]), 3);
+    D.pm = pm;
+    D.bd = b;
+    D.m1 = q1[ch][b] ? imin(q1[ch][b] - 1, 21) : 22;
+    D.m2 = q2[ch][b] ? imin(q2[ch][b] - 1, 21) : 22;
+    D.sq = bnd ? svar(qp) : pe ? svar(qc) : 0;
+    D.s1 = qs[ch][b];
+    D.bk = 0;
+    dpl.on = bnd && dok;
+    if (dpl.on) {
+      const S64 n = dhi - dlo + 1, ady = dy < 0 ? -dy : dy;
+      const double ru = dv_r[ch][b] * (1.0 / 65536);  // (the RMS in LSBs: dv_r in 2^-AQ_F)
+      const int nb = bit_len((U64)n), lr = imin(bit_len((U64)(ru * 4.0)), 15);
+      const int ld = imin(bit_len((U64)(((double)ady + 0.5) * 8.0 / (ru + 0.25))), 15);
+      dpl.lo = dlo, dpl.hi = dhi, dpl.dy = dy > 0 ? 1 : dy < 0 ? -1 : 0, dpl.sg = dsg, dpl.ch = ch, dpl.b = b;
+      dpl.cx = dpl_cx(b, dy, n), dpl.hk = D.hm + 4 * gk, dpl.cb = cbc;
+      dpl.ka = imin(a, 15) * 16 + lr, dpl.kj = (j & 7) * 32 + dpl_hl[ch][b], dpl.kd = imin(a, 15) * 16 + ld;
+      dpl.mr = nb < 3 ? 0 : nb < 5 ? 1 : nb < 8 ? 2 : 3, dpl.kr = kr;
+      dpl.zon = rzon, dpl.zc = rq, dpl.zs = rzs;
     }
-    if ((nwr || nwz) && ss > 0 && nw8) {
-      const int nb = kpe - kpb, h = (j >> 3) - kpb, m8 = 7 - (j & 7);
-      const double e = le8, lo2 = kc.t0 - e, hi2 = kc.t1 - e, s2 = (lo2 + hi2 + 2.0 * e) / 16.0;
-      double lam = 1.0;
-      if (lh >= 0) lam = 0.0;
-      else if (h < nb - 1) {
-        const int k = imin(nb - 1 - h, 3);
-        lam = 1.0 - (nw_cr[k] + 0.5) / (nw_ct[k] + 1.0);
-      }
-      if (s2 > 0.0)
-        bon = nw_bud(bud, m8, lo2, hi2, s2, nwz ? zq : nwqL, nwz ? zs : nwdL >= (double)nwqL ? 1 : -1, lo, hi,
-                     lt ? NW_LTE : 0.005, lam, kc.tv + lv8, lt);
-      if (bon) bum = m8, kx.bk = 1, kx.bp = bpr(0.5 * (lo2 + hi2) / (s2 * (double)(m8 + 1)));
-    } else if ((nwr || nwz) && ss > 0 && nwok) {
-      const int n = (kpe - kpb) * 8, m = n - 1 - (j - kpb * 8);
-      const double c0 = le, lo2 = (nwlc ? ke0 : kc.s0) - c0, hi2 = (nwlc ? ke1 : kc.s1) - c0;
-      const double s2 = (lo2 + hi2 + 2.0 * c0) / (2.0 * (double)n);
-      if ((hi2 > 0.0 || !nwlc) && s2 > 0.0 && n > 0)
-        bon = nw_bud(bud, m, lo2, hi2, s2, nwz ? zq : nwqL, nwz ? zs : nwdL >= (double)nwqL ? 1 : -1, lo, hi,
-                     lt ? NW_LTE : nwlc ? 0.02 : 0.01, 1.0, nwlc ? lvp : kc.sv + lvp, lt);
-      if (bon) bum = m, kx.bk = 2, kx.bp = bpr(0.5 * (lo2 + hi2) / (s2 * (double)(m + 1)));
-    }
-    // (since format 163 the peak rule's budget where the RMS rule's isn't, from 32 parts at the
-    // ABITS: an index whose part's peak hasn't reached the cell's lower end p0 weighs, where under
-    // it, 0.98 of how often such parts' peaks have then reached it in the m places after, plus
-    // 0.02, any past the cell's upper end p1 0.02 (nw_bud_c()); FFmpeg's encodes: at ABITS 1-6
-    // 99% of their parts' peaks the top index, at 7-10 within 0.84 of it)
-    if (!bon && (nwr || nwz) && nwp && !lt && ss > 0 && kpe > kpb && hi > 0 && nwc.n >= 32.0) {
-      const S64 p0 = ((S64)nwc.p0 * hi + 63) / 64;
-      const S64 p1 = nwc.p1 >= NW_PH - 1 ? (S64)1 << 60 : (((S64)nwc.p1 + 1) * hi - 1) / 64;
-      const int m = (kpe - kpb) * 8 - 1 - (j - kpb * 8);
-      const bool got = nw_pk[ch][b] >= p0;
-      const double R = m ? (nwc.rc[m] + 0.5) / (nwc.rt[m] + 1.0) : 0.0;
-      bon = nw_bud_c(bud, got ? 0 : p0, p1 + 1, got ? 1.0 : 0.98 * R + 0.02, 0.02, nwz ? zq : nwqL,
-                     nwz ? zs : nwdL >= (double)nwqL ? 1 : -1, lo, hi);
-      if (bon) bum = m, kx.bk = got ? 4 : 3;
-    }
-    kx.bu = bon ? 1 + (bum <= 0 ? 0 : bum < 6 ? bum : 6) : 0;
-    // (since format 225 both paths' logistics where both can code it, the one not taken's as it would
-    // have been: sf, the fit's scale; zc2 and zs2, the z path's centre and scale; since format 226
-    // where the z path codes it, the fit's weight in the mixture, mxw, its centre and scale in the z
-    // path's terms, mxc and mxs; since format 234 the weight before its limits, mxu, and nw_qb's index, mqk)
-    double nshf = nsh, sf = 1.0, zs2 = zse, zc2 = 0.0, mxw = 0.0, mxc = 0.0, mxs = 1.0, mxu = 0.0;
-    int mqk = 0;
-    if (nwk) {
-      if (!nwr) {
-        const double bb2 = nw_bb[ch][b] * nw_bb[ch][b];
-        double hz = 0.0, hc = 0.0, h3 = 0.0, hy = 0.0;
-        if (nrl && b > 0 && s.abits[ch][b - 1]) {
-          const double z = nw_z[ch][b - 1][j & 7];
-          hz = bb2 * (z * z - 1.0);
-          hy = bb2 * (nw_zb1(ch, b, j & 7) - 1.0);
-        }
-        if (nrl && ch - 1 >= r.ch0() && b < r.nvqsub[ch - 1] && s.abits[ch - 1][b] && !bound[ch - 1]) {
-          const double z = nw_z[ch - 1][b][j & 7];
-          hc = bb2 * (z * z - 1.0);
-        }
-        if (nrl && ch - 2 >= r.ch0() && b < r.nvqsub[ch - 2] && s.abits[ch - 2][b] && !bound[ch - 2]) {
-          const double z = nw_z[ch - 2][b][j & 7];
-          h3 = bb2 * (z * z - 1.0);
-        }
-        const double hw = nrl && wm >= 0.0 ? bb2 * wq : 0.0, hw2 = nrl && wm2 >= 0.0 ? bb2 * wq2 : 0.0;
-        const double t = bb2 + nw_hl[ch] * nhv + nw_hd[ch] * nhd + nw_hz[ch] * hz + nw_hc[ch] * hc + nw_h3[ch] * h3 + nw_hy[ch] * hy +
-                         nw_hw[ch][wk] * hw + nw_hw2[ch][wk] * hw2;
-        nshf = sqrt(t < 0.25 * bb2 ? 0.25 * bb2 : t);
-      }
-      sf = lsj * nshf;
-      zc2 = nwg * nwd0;
-      if (!nwz) {
-        double ktz = ktq;
-        if (nwok && nw_us[ch][b] > 0) {
-          const int tz = s.tmode[ch][b], pz = tz && (j >> 3) >= tz ? 1 : 0, sz = s.scale[ch][b][pz];
-          const double lr = nw_step_lrt(r.shuff[ch] == 6, sz);
-          double up = (double)(nw_us[ch][b] - 1) + nw_u[ch][b][0] - (double)sz;
-          up = up < -0.5 ? -0.5 : up > 0.5 ? 0.5 : up;
-          const double y = NW_ZU * up * lr * 0.69314718055994531;
-          ktz = ktq * (1.0 + y * (1.0 + y * (0.5 + y * (1.0 / 6.0 + y / 24.0))));
-        }
-        const double ms = nwok ? nw_g(kts) * ktz * ktz : nwc.ks / nwc.kn * (double)hi * (double)hi;
-        const double z0 = 0.55132889542179204 * sqrt(ms + 1.0 / 12.0);
-        const int zb2 = b ? nw_zbs(ch, b, j & 7, zxid) : 8;
-        zs2 = z0 * nw_za[ch][zb2] * nw_zc[ch] * zwf;
-      } else {
-        mqk = nw_akc(a) * 9 + zb;
-        const double dq = (nw_dq[ch][b] + nw_qb[ch][mqk]) * 0.69314718055994531;
-        const double w = dq >= 0.0 ? nw_tail(dq) : 1.0 - nw_tail(-dq);  // (1 / (1 + 2^dq))
-        mxu = w;
-        if (w >= NW_QL) mxw = w < NW_QH ? w : NW_QH, mxc = (double)zs * (nwd + lpt * sf - (double)zq), mxs = sf * lpr;
-      }
-    }
-    if (nwr) {  // (the residual toward the fit's own value positive)
-      const S64 sg = nwdL < (double)nwqL ? -1 : 1, rlo = sg > 0 ? lo - nwqL : nwqL - hi,
-                rhi = sg > 0 ? hi - nwqL : nwqL - lo;
-      kx.cx = nw_cx(nwqL, sg, s.pmode[ch][b]);
-      v = nwqL + sg * code_index_nw(kx, ENC ? sg * (v - nwqL) : 0, rlo, rhi, sg * (nwdL - (double)nwqL), nwsL * trd,
-                                    cls.last[ch][b], t0 + j, (float)ss, nwqL * 2 + (sg < 0), bon ? &bud : nullptr);
-      how = 2;
-      const double ez = ((double)v - nwd) / nws;
-      if (NWP) loops.learn(j & 7, ez), echo.learn(j & 7, (float)ez, (float)(ez - lpy), er, eis);
-      if (lpo) {
-        const double e = fabs((double)v - (nwd + lpt * nws)), is = 1.0 / nwsL;
-        loops.learn_scale(j & 7, nw_dgs(e, is, e * is));
-      }
-      nw_zx[ch][b][j & 7] = fabs(ez), nw_zxi[ch][b][j & 7] = zxid;
-      nw_wput(ch, b, j & 7, zxid, nw_zx[ch][b][j & 7]);
-    } else if (nwz) {  // (the same about the shrunk fit's value)
-      const S64 rlo = zs * ((zs > 0 ? lo : hi) - zq), rhi = zs * ((zs > 0 ? hi : lo) - zq);  // (zs 1 or -1)
-      kx.cx = nw_cx(zq, zs, s.pmode[ch][b]);
-      v = zq + zs * code_index_nw(kx, ENC ? zs * (v - zq) : 0, rlo, rhi, zs * (zcL - (double)zq), zse * lpr * trd,
-                                  cls.last[ch][b], t0 + j, (float)ss, zq * 2 + (zs < 0), bon ? &bud : nullptr, mxw,
-                                  mxc, mxs);
-      how = 2;
-      const double ez = ((double)v - zc) / zse;
-      if (NWP) loops.learn(j & 7, ez), echo.learn(j & 7, (float)ez, (float)(ez - lpy), er, eis);
-      if (lpo) {
-        const double e = fabs((double)v - (zc + lpt * zse)), is = 1.0 / (zse * lpr);
-        loops.learn_scale(j & 7, nw_dgs(e, is, e * is));
-      }
-      nw_zx[ch][b][j & 7] = fabs(ez), nw_zxi[ch][b][j & 7] = zxid;
-      nw_wput(ch, b, j & 7, zxid, nw_zx[ch][b][j & 7]);
-    } else {
-      const S64 len0 = pkm ? c->coded_len() : 0;
-      const int cbc = pc >= 8 ? 3 : pc >= 3 ? 2 : pc >= 1 ? 1 : 0;
-      M_smp_v D;
-      D.ab = a;
-      D.hw = sample_coding(r, ch, a);
-      D.pk = bnd;
-      D.nr = bnd ? near_bucket(dist, (S128)ss << AQ_F, 17) : 0;
-      // (the encoder's arithmetic errs by about its signal's level: the channel's loudest subband's;
-      // a decoded WAV's nearness against that level floored at 2^DW_NL, its hit cells' (code_index())
-      // against its rounding's unit, DW_HC doublings above its LSB)
-      const S128 lvu = (S128)(r.shuff[ch] == 6 ? SF7 : SF6)[imax(esmax[ch] - 1, 0)] << 38;
-      D.nl = bnd ? near_bucket(dist, dw ? lvu + ((S128)1 << (38 + DW_NL)) : lvu, 28) : 0;
-      D.ql = bnd ? imin(bit_len((U64)(qp < 0 ? -qp : qp)), 21) : pe ? imin(bit_len((U64)(qc < 0 ? -qc : qc)), 21) : 0;
-      D.hm = imin(__builtin_popcount(miss[ch][b]), 3);
-      D.pm = pm;
-      D.bd = b;
-      D.m1 = q1[ch][b] ? imin(q1[ch][b] - 1, 21) : 22;
-      D.m2 = q2[ch][b] ? imin(q2[ch][b] - 1, 21) : 22;
-      D.sq = bnd ? svar(qp) : pe ? svar(qc) : 0;
-      D.s1 = qs[ch][b];
-      D.bk = 0;
-      dpl.on = bnd && dok;
-      if (dpl.on) {
-        const S64 n = dhi - dlo + 1, ady = dy < 0 ? -dy : dy;
-        const double ru = dv_r[ch][b] * (1.0 / 65536);  // (the RMS in LSBs: dv_r in 2^-AQ_F)
-        const int nb = bit_len((U64)n), lr = imin(bit_len((U64)(ru * 4.0)), 15);
-        const int ld = imin(bit_len((U64)(((double)ady + 0.5) * 8.0 / (ru + 0.25))), 15);
-        dpl.lo = dlo, dpl.hi = dhi, dpl.dy = dy > 0 ? 1 : dy < 0 ? -1 : 0, dpl.sg = dsg, dpl.ch = ch, dpl.b = b;
-        dpl.cx = dpl_cx(b, dy, n), dpl.hk = D.hm + 4 * gk, dpl.cb = cbc;
-        dpl.ka = imin(a, 15) * 16 + lr, dpl.kj = (j & 7) * 32 + dpl_hl[ch][b], dpl.kd = imin(a, 15) * 16 + ld;
-        dpl.mr = nb < 3 ? 0 : nb < 5 ? 1 : nb < 8 ? 2 : 3, dpl.kr = kr;
-        dpl.zon = rzon, dpl.zc = rq, dpl.zs = rzs;
-      }
-      v = code_index(D, v, bnd, qp, alt, lo, hi, &how, &hcal[b], dist, hu, cbc + 4 * jd, bnd ? (S128)ss << AQ_F : 0,
-                     __builtin_popcount(miss[ch][b]), xm > 0);
-      dpl.on = 0;
-      if (pkm) {
-        const double zm = nwg * nwd0, zz = 0.55132889542179204 * sqrt(nwc.ks / nwc.kn * (double)hi * (double)hi + 1.0 / 12.0);
-        const double iz = 1.0 / zz;
-        auto F = [&](double x) { const double t = (x - zm) * iz; return t >= 0.0 ? 1.0 - nw_tail(t) : nw_tail(-t); };
-        const double tot = F((double)hi + 0.5) - F((double)lo - 0.5), pv = F((double)v + 0.5) - F((double)v - 0.5);
-        const double q = tot > 0.0 ? pv / tot * 281474976710656.0 : 0.0;  // (2^48)
-        const U64 qi = q >= 1.0 ? (q < 281474976710656.0 ? (U64)q : (U64)1 << 48) : 1;
-        pkz_cz[pka] += ((S64)48 << 16) - lg2tab.log2x(qi), pkz_c0[pka] += c->coded_len() - len0;
-        if (++pkz_n[pka] == PKZ_N) pkz_on[pka] = pkz_cz[pka] - (pkz_cz[pka] >> 8) < pkz_c0[pka];
-      }
-    }
-    if (tro && (nwr || nwz)) {
-      const double m = nwr ? nwdL : zcL;
-      auto of = [&](S64 x) { return (float)((double)x - m); };
-      const bool dn = nwr ? nwdL < (double)nwqL : zs < 0;  // (the residual's way down)
-      trim.learn(j & 7, of(v), of(lo), of(hi), (float)trs, (float)(((double)v - trc) / trs), nw_dbo && !nwyg,
-                 dn ? -nw_dbc : nw_dbc, nw_dbs);
-    }
-    if (nwk) {  // (since format 225 the fit's price less the z path's: one log2, of the ratio of the masses)
-      const double pz = nw_lmass(zc2 + lpt * zs2, zs2 * lpr, (double)v),
-                   pf = nw_lmass(nwd + lpt * sf, sf * lpr, (double)v);
-      const double d = nw_log2(pz / pf);
-      if (nwz) {  // (since format 234 the mixture's bias)
-        double& q = nw_qb[ch][mqk];
-        q -= NW_QBE * (pf - pz) * mxu * (1.0 - mxu) / (mxu * pf + (1.0 - mxu) * pz);
-        q = q < -8.0 ? -8.0 : q > 8.0 ? 8.0 : q;
-      }
-      if (nwk4) nw_dk[ch][b] = nw_dk[ch][b] * (1.0 - NW_KD) + d;
-      nw_dq[ch][b] = nw_dq[ch][b] * (1.0 - NW_QD) + d;
-    }
-    if (nwp) {  // (the fit's sums, in steps, and its refit; the distances, the residual's length)
-      if (ss > 0) {
-        const double sc = 4194304.0 / (double)ss, ys = (double)clip23((S64)dequantize((S32)v, ss) + pred) * sc;
-        // (since format 171 the sample's weight's root, NW_WG's, on h and y: scw, ysw)
-        const double ew = ys - nwy * sc, bw = nw_bb[ch][b], wr = 1.0 / sqrt(bw * bw + NW_WG * ew * ew);
-        const double scw = sc * wr, ysw = ys * wr;
-        if (nw_sc[ch][b] >= NW_XS0) {  // (since format 229 the quick fits')
-          auto& f = nw_fx[ch][b];
-          auto& g = nw_fx2[ch][b];
-          f.put(nwhx, scw, ysw), g.put(nwhx + NW_XO, scw, ysw);
-          if (f.np == NW_K) {
-            f.take(NW_XLK), nw_solve(f, nw_ridge(f.R, NW_XN, NW_XRIDGE), nw_pm1, NW_ZK);
-            g.take(NW_X2LK), nw_solve(g, nw_ridge(g.R, NW_X2N, NW_XRIDGE), nullptr, 0.0f);
-          }
-        }
-        if (nx3f) nw_x3learn(nw_fx3[ch][b], nwhx3, scw, ysw);  // (since format 230)
-        if (nwl) {  // (the long fit's, and the two fits' errors)
-          // (since format 193 into the short regressors' rows alone where lean and its ABITS under
-          // 2, since format 243 from subband 1 to NW_BL - 1 too where it's under 3)
-          const bool part = (lean && a <= 1) || (b && b < NW_BL && a <= 2);
-          // (since format 242 under NW_BS the block's errors by the fit's older weights and its
-          // own, its weights before the block's refit, and after it the rate's update: nw_afupd())
-          const bool af = b < NW_BS;
-          double* const wc = !af ? nullptr : b ? nw_fl[ch][b].w : nw_f0[ch].w;
-          const int NN = b ? NW_NG : NW_NG0;
-          const bool be = af && (b ? nw_fl[ch][b].np : nw_f0[ch].np) + 1 == NW_K;
-          alignas(32) double wt[NW_NG0];
-          if (af) {
-            if (!part && nw_afu[ch][b] >= NW_AFW) {  // (where nw_afupd() takes them)
-              double yo, yo2;
-              nw_dot2(nw_afo[ch][b], nw_afo2[ch][b], nwh, NN, yo, yo2);
-              double* const e = nw_afe[ch][b];
-              const double eo = (ys - yo * sc) * wr, eo2 = (ys - yo2 * sc) * wr, en = (ys - nwyl * sc) * wr;
-              e[0] += eo * eo, e[1] += eo2 * eo2, e[2] += en * en;
-            }
-            if (be) memcpy(wt, wc, NN * sizeof(double));
-          }
-          const double lkb = nw_aflk > 0.0 ? nw_aflk : NW_LKL;
-          if (b >= NW_BL) nw_learn_l<NW_NGU>(nw_fu[ch][b - NW_BL], nwhu, scw, ysw, part, a, b, lean, nullptr, lkb);
-          else if (b)
-            nw_learn_l<NW_NG>(nw_fl[ch][b], nwh, scw, ysw, part, a, b, lean, b < NW_BS ? &nw_lf[ch][b - 1] : nullptr,
-                              lkb);
-          else nw_learn_l<NW_NG0>(nw_f0[ch], nwh, scw, ysw, part, a, b, lean, &nw_lf0[ch], lkb);
-          if (be) nw_afupd(ch, b, NN, wt, wc);
-          const double el = ys - nwyl * sc, es = ys - nwys * sc;
-          nw_el[ch][b] += (el * el - nw_el[ch][b]) / 64.0, nw_es[ch][b] += (es * es - nw_es[ch][b]) / 64.0;
-        } else {
-          NwFit& f = nw_f[ch][b];
-          f.put(nwh, scw, ysw);
-          f.ha = (U8)(a > f.ha ? a : f.ha);
-          if (f.np == NW_K) {
-            f.take(NW_LK);
-            if (f.ha > 1 || !lean || ++f.hq >= NW_RQ)
-              f.hq = 0, nw_solve(f, nw_ridge(f.R, NW_NS, NW_RIDGE), nullptr, 0.0f);
-            f.ha = 0;
-          }
-        }
-        if (nwcs)  // (since format 192 before the cascade's start its rings alone, as they'd be)
-          nwc_e[ch][b][nwc_p[ch][b]++ & (NWC_K - 1)] = nwc_r[ch][b][j & 7] = (ys - nwy * sc) / sc;
-        else {  // (the cascade's: the NLMS fit's step by the error with the other part's value too where
-           // that has been the better, the mean squares, the least squares fit's sums, the rings)
-          const double e1 = ys - nwy * sc, eo = e1 - nwco, e1o = e1 - nwc1;
-          double* const ms = nwc_ms[ch][b];
-          const double h[NWB_N] = {nwco, nwcx, nwb_x(nwl, nwy, nwo, sc), (nwyx - nwy) * sc, (nwyx2 - nwy) * sc,
-                                   nx3f ? (nwyx3 - nwy) * sc : 0.0};
-          const double m2u = ms[MS_2S] < ms[MS_2] ? ms[MS_2S] : ms[MS_2], b2 = bw * bw;
-          const double eu = m2u < ms[MS_O] ? e1o - nwcx : e1o;
-          // (since format 186 each fit by its own error; since format 187 the steps' weight s / sqrt(s^2 + NWC_RK e^2))
-          const NwV ex = e1 - nv_ld(nwcm), ev = nv_all(m2u) < nv_ld(ms) ? ex - nwcx : ex;
-          const NwV mu4 = {nwc_mux(0), nwc_mux(1), nwc_mux(2), nwc_mux(3)};
-          nwc_step(nwc_w[ch][b], nwc_wx[ch][b], nwx, NWC_MU * eu * bw / (nwen * sqrt(b2 + NWC_RK * eu * eu)),
-                   mu4 * ev * bw / (nwen * nv_sqrt(b2 + NWC_RK * ev * ev)));
-          const double gb = NWC_GS * b2;
-          auto gm = [gb](double* m, NwV e) {
-            const NwV q = e * e, o = nv_ld(m);
-            nv_st(m, o + (q / (gb + q) - o) * (1.0 / NWC_GR));
-          };
-          gm(ms, ex), gm(ms + 4, NwV{e1, e1o, eo, eo - nwcxf});
-          gm(ms + 8, NwV{eo - nwcxs, e1 - nwbv, e1 - nwbf, e1 - h[3]});
-          gm(ms + 12, NwV{e1 - h[4], e1 - h[5], 0.0, 0.0});
-          if (ch - 1 >= r.ch0() || nw_xc(r, ch - 1)) {
-            const double t = eo;
-            double* const R = nwc_R[ch][b];
-            double* const c = nwc_c[ch][b];
-            double* const Rs = nwc_Rs[ch][b];
-            double* const cs = nwc_cs[ch][b];
-#ifdef DTSD_AVX2
-            // (the AVX2 build's: the entries 4 at a time, each by the same products and sums)
-            nw_tri4(R, Rs, c, cs, nwxc, t, NWC_LAM, NWC_LAM2);
-#else
-            for (int i = 0, ri = 0; i < 4; ri += ++i) {
-              for (int k = 0; k <= i; k++) {
-                const double hh = nwxc[i] * nwxc[k];
-                R[ri + k] = NWC_LAM * R[ri + k] + hh, Rs[ri + k] = NWC_LAM2 * Rs[ri + k] + hh;
-              }
-              const double ht = nwxc[i] * t;
-              c[i] = NWC_LAM * c[i] + ht, cs[i] = NWC_LAM2 * cs[i] + ht;
-            }
-#endif
-          }
-          {  // (the blend's sums)
-            double* const R = nwb_R[ch][b];
-            double* const c = nwb_c[ch][b];
-            double* const Rf = nwb_Rf[ch][b];
-            double* const cf = nwb_cf[ch][b];
-#ifdef DTSD_AVX2
-            // (the AVX2 build's: the entries 4 at a time, each by the same products and sums)
-            nw_tri6(R, Rf, c, cf, h, e1, NWB_LAM, NWB_LAM2, nx3f);
-#else
-            for (int i = 0, ri = 0; i < (nx3f ? NWB_N : NWB_N - 1); ri += ++i) {
-              for (int k = 0; k <= i; k++) {
-                const double hh = h[i] * h[k];
-                R[ri + k] = NWB_LAM * R[ri + k] + hh, Rf[ri + k] = NWB_LAM2 * Rf[ri + k] + hh;
-              }
-              const double he = h[i] * e1;
-              c[i] = NWB_LAM * c[i] + he, cf[i] = NWB_LAM2 * cf[i] + he;
-            }
-#endif
-          }
-          nwc_e[ch][b][nwc_p[ch][b]++ & (NWC_K - 1)] = nwc_r[ch][b][j & 7] = e1 / sc;
-        }
-      } else
-        nwc_r[ch][b][j & 7] = 0.0;
-      nw_lq += ((a <= 1 ? 65536 : 0) - nw_lq) / 4096;  // (since format 193)
-      if (!lt) nw_tally(s, ch, b, j, v, ss, hi, r.shuff[ch] == 6, kc);
-      nw_ha[ch][b] += fabs((double)v - nwg * nwd0) - nw_ha[ch][b] / 64.0;
-      nw_hb[ch][b] += fabs((double)v - nwd0) - nw_hb[ch][b] / 64.0;
-      nw_hs[ch][b] += (double)v * nwd0 - nw_hs[ch][b] / 64.0, nw_hq[ch][b] += nwd0 * nwd0 - nw_hq[ch][b] / 64.0;
-      const double av = (double)(v < 0 ? -v : v), ar = fabs((double)v - nwd);
-      const double aru = csk >= 0 ? fabs((double)v - nwdu) : ar;  // (since format 255 the spreads')
-      nw_z[ch][b][j & 7] = nwr ? ar / nw_bb[ch][b] : 1.0;  // (since format 188)
-      // (since format 172 the blend's weight by the gradient of the residual's log-loss at the
-      // spread s it was coded at: d/dw of -log p, the logistic's density at x = |r| / (c s), c the
-      // logistic's scale (NW_LS before format 173, nw_lsc since), (1 - x tanh(x / 2)) (nw_bf -
-      // nw_bs) / s, tanh(x / 2) as 1 - 2 nw_tail(x); since format 173 c by it too, d/d(log c) of
-      // -log p being (1 - x tanh(x / 2)); since format 234 every such gradient that of -log of the
-      // logistic's mass over the value's bin, nw_dgs()'s, in that one's place)
-      if (csk >= 0 && nwr) {  // (since format 255 nw_cs's step, each entry's by its weight)
-        const double rsl = 1.0 / (lsj * nsh), e = ((double)v - nwd) * rsl;
-        const double th = e >= 0.0 ? 1.0 - 2.0 * nw_tail(e) : 2.0 * nw_tail(-e) - 1.0;
-        const double g0 = NW_CSE * th * csg * cse * rsl, g1 = csu * g0, gq = g0 - g1;
-        double* const T = nw_cs[ch] + csk;
-        auto step = [](double& q, double dq) { q += dq, q = q < -1.0 ? -1.0 : q > 1.0 ? 1.0 : q; };
-        step(T[42], g1 * (1.0 - csw)), step(T[48], g1 * csw), step(T[0], gq * (1.0 - csw)), step(T[6], gq * csw);
-      }
-      if (nwr && ss > 0 && nw_bb[ch][b] >= NW_BM) {
-        const double sb = nsh, sl = lsj * sb, x = ar / sl;
-        const double gl = nw_dgs(ar, 1.0 / sl, x);  // (since format 234)
-        double& w = nw_bw[ch];
-        w -= NW_BE * gl / sb * (nw_bf[ch][b] - nw_bs[ch][b]);
-        double& l = nw_hl[ch];  // (since format 187 the variances' weights)
-        l -= NW_HE * gl / sb * nhv / (2.0 * sb);
-        l = l < 0.0 ? 0.0 : l > NW_HL ? NW_HL : l;
-        double& ld = nw_hd[ch];
-        ld -= NW_HE * gl / sb * nhd / (2.0 * sb);
-        ld = ld < 0.0 ? 0.0 : ld > NW_HL ? NW_HL : ld;
-        double& lz = nw_hz[ch];  // (since format 188)
-        lz -= NW_HZ * gl / sb * nhz / (2.0 * sb);
-        lz = lz < 0.0 ? 0.0 : lz > NW_HL ? NW_HL : lz;
-        double& lh = nw_hc[ch];  // (since format 189)
-        lh -= NW_HZ * gl / sb * nhc / (2.0 * sb);
-        lh = lh < 0.0 ? 0.0 : lh > NW_HL ? NW_HL : lh;
-        double& l3 = nw_h3[ch];  // (since format 190)
-        l3 -= NW_HZ * gl / sb * nh3 / (2.0 * sb);
-        l3 = l3 < 0.0 ? 0.0 : l3 > NW_HL ? NW_HL : l3;
-        double& ly = nw_hy[ch];  // (since format 233)
-        ly -= NW_HZ * gl / sb * nhy / (2.0 * sb);
-        ly = ly < 0.0 ? 0.0 : ly > NW_HL ? NW_HL : ly;
-        double& lw = nw_hw[ch][wk];  // (since format 239)
-        lw -= NW_HWR * gl / sb * nhw / (2.0 * sb);
-        lw = lw < 0.0 ? 0.0 : lw > NW_HL ? NW_HL : lw;
-        double& lw2 = nw_hw2[ch][wk];
-        lw2 -= NW_HWR2 * gl / sb * nhw2 / (2.0 * sb);
-        lw2 = lw2 < 0.0 ? 0.0 : lw2 > NW_HL ? NW_HL : lw2;
-        w = w < 0.0 ? 0.0 : w > 1.0 ? 1.0 : w;
-        double& lc = nw_lsc[ch];
-        lc *= 1.0 - NW_LCE * gl;
-        lc = lc < NW_LCL ? NW_LCL : lc > NW_LCH ? NW_LCH : lc;
-        double& lj = nw_lj[ch][nw_ljg(b)][j & 7];  // (since format 225)
-        lj *= 1.0 - NW_LJE * gl;
-        lj = lj < NW_LJL ? NW_LJL : lj > NW_LJH ? NW_LJH : lj;
-        double& ls = nw_ls[ch][b][j & 7];
-        ls *= 1.0 - NW_LSE * gl;
-        ls = ls < NW_LJL ? NW_LJL : ls > NW_LJH ? NW_LJH : ls;
-        double& la = nw_la[ch][a < 15 ? a : 15];  // (since format 233)
-        la *= 1.0 - NW_LAE * gl;
-        la = la < NW_LJL ? NW_LJL : la > NW_LJH ? NW_LJH : la;
-      }
-      if (nwz && zsc > 0.0) {  // (since format 225: zse's multipliers)
-        const double x = fabs((double)v - zc) / zse, th = 1.0 - 2.0 * nw_tail(x), g = 1.0 - x * th;
-        {  // (since format 233 the centre's gains)
-          double* const k = nw_ck[ch][nw_akc(a)];
-          const double x1 = nwg * nwd0 / zse, x2 = (1.0 - nwg) * nwd0 / zse;
-          const double m = NW_KCE * ((double)v >= zc ? th : -th) / (1.0 + x1 * x1 + x2 * x2);
-          k[0] += m * x1, k[1] += m * x2;
-          k[0] = k[0] < -1.0 ? -1.0 : k[0] > 1.0 ? 1.0 : k[0];
-          k[1] = k[1] < -1.0 ? -1.0 : k[1] > 1.0 ? 1.0 : k[1];
-        }
-        double& za = nw_za[ch][zb];
-        za *= 1.0 - NW_ZE * g;
-        za = za < NW_ZAL ? NW_ZAL : za > NW_ZAH ? NW_ZAH : za;
-        if (zwu > 0.25 && (wq != 0.0 || wq2 != 0.0)) {  // (since format 239)
-          double& zw = nw_zw[ch][wk];
-          zw -= NW_ZWR * g * wq / (2.0 * zwu);
-          zw = zw < 0.0 ? 0.0 : zw > 2.0 ? 2.0 : zw;
-          double& zw2 = nw_zw2[ch][wk];
-          zw2 -= NW_ZWR2 * g * wq2 / (2.0 * zwu);
-          zw2 = zw2 < 0.0 ? 0.0 : zw2 > 2.0 ? 2.0 : zw2;
-        }
-        double& zm = nw_zc[ch];
-        zm *= 1.0 - NW_ZE * g;
-        zm = zm < NW_LJL ? NW_LJL : zm > NW_LJH ? NW_LJH : zm;
-      }
-      nw_ba[ch][b] += (av - nw_ba[ch][b]) / 64, nw_bs[ch][b] += (aru - nw_bs[ch][b]) / 64;
-      nw_bf[ch][b] += (aru - nw_bf[ch][b]) / NW_BF;
-      if (nw_ba[ch][b] < 0.3) nw_ba[ch][b] = 0.3;
-      if (nw_bs[ch][b] < 0.3) nw_bs[ch][b] = 0.3;
-      if (nw_bf[ch][b] < 0.3) nw_bf[ch][b] = 0.3;
-      nw_bb[ch][b] = (1.0 - nw_bw[ch]) * nw_bs[ch][b] + nw_bw[ch] * nw_bf[ch][b];
-      if (nw_bb[ch][b] < 0.3) nw_bb[ch][b] = 0.3;
-      nw_n[ch][b] += nw_n[ch][b] < NW_WARM;
-      nw_sc[ch][b] += nw_sc[ch][b] < 255;
-    }
+    v = code_index(D, v, bnd, qp, alt, lo, hi, &how, &hcal[b], dist, hu, cbc + 4 * jd, bnd ? (S128)ss << AQ_F : 0,
+                   __builtin_popcount(miss[ch][b]), xm > 0);
+    dpl.on = 0;
     if (lk) bias_learn(b, xu, X[ch][0][j], shl64(pred, AQ_F), ss, lo, hi, v, qp, alt, dist);
     if (kr && rq != rf) {  // (r16_get()'s index's counts)
       U32* const cc = r16_c[rn][rk];
@@ -10718,8 +10194,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     n_smp++;
     n_hit += how == 0;
-    if (lt) nw_lr[ch][b].v[j] = (S32)v;  // (the rest by its index: late_code())
-    else q2[ch][b] = q1[ch][b], q1[ch][b] = 1 + bit_len((U64)(v < 0 ? -v : v)), qs[ch][b] = (S8)svar(v);
+    q2[ch][b] = q1[ch][b], q1[ch][b] = 1 + bit_len((U64)(v < 0 ? -v : v)), qs[ch][b] = (S8)svar(v);
     const S32 y = clip23((S64)dequantize((S32)v, ss) + pred);
     if (cq) {
       U32* const n = qcn[ch][b];
@@ -10754,7 +10229,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       jx_yw[b] += (S128)y * w, jx_ww[b] += (S128)w * (w >> AQ_F);
       if (jx_ww[b] > (S128)1 << 100) jx_yw[b] /= 2, jx_ww[b] /= 2;
     }
-    return lt ? (ENC ? v1 : 0) : v;
+    return v;
   }
   // An index v (in lo..hi), smp's variables D: whether it is the audio's qp (where pk), whether the
   // one on the other side of the rounding boundary (alt), else its magnitude and sign; *how which
@@ -10805,7 +10280,7 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
   // (since format 164 lam the lower end's weight: 1 the cell, 0 none, between the two the cell's and
   // the part under it, that by 1 - lam)
   static bool nw_bud(NwBud& bd, int m, double lo2, double hi2, double s2, S64 nwq, S64 sg, S64 lo, S64 hi, double eps,
-                     double lam = 1.0, double sv = 0.0, bool lt = false) {
+                     double lam = 1.0, double sv = 0.0, bool lt = false, double lkm = -1.0, double lkv = 0.0) {
     const S64 Q = hi > -lo ? hi : -lo;
     if (!m && (!(sv > 0.0) || (Q > 14 && hi2 >= 225.0 && !lt))) {
       if (sv > 0.0) {  // (the cell's ends at its spread's: over a range so wide a hard cell does)
@@ -10830,7 +10305,14 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     // skewness, moved by a0 to their mean)
     int k = sv > 0.0 ? m : (3 * m + 1) / 2;
     double r, a0 = 0.0;
-    if (sv > 0.0) {
+    if (lkm >= 0.0 && m) {  // (by the look-ahead's mean and variance)
+      const double mu = lkm > 1e-6 ? lkm : 1e-6, v0 = lkv > 1e-9 ? lkv : 1e-9, vr = v0 + sv,
+                   b1 = v0 * v0 / (2.0 * mu * vr);
+      const double kk = vr / (2.0 * b1 * b1);
+      k = kk < (double)NW_CM ? imax(1, (int)(kk + 0.5)) : NW_CM;
+      const double b2 = sqrt(vr / (2.0 * (double)k));
+      a0 = mu - (double)k * b2, r = 8.0 / b2;
+    } else if (sv > 0.0) {
       const double mu = s2 * (double)m, dm = (double)(m ? m : 1), v0 = 2.0 * mu * mu / dm, vr = v0 + sv;
       const double b1 = v0 * mu / (dm * vr), kk = m ? vr / (2.0 * b1 * b1) : (double)NW_CM;
       k = kk < (double)NW_CM ? imax(1, (int)(kk + 0.5)) : NW_CM;
@@ -10871,22 +10353,15 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     }
     return true;
   }
-  // A channel's HF VQ index v (unbound) of subband b, A 1 + the subband's last one (0 none): sdn's
-  // flag of whether that one, as side_ix()'s; else by the mixture (hv_w) without it (A2 1 + the
-  // subband above's last one, 0 none; z whether the subband's scale factor, coded before, is 0),
-  // its 10 bits
-  // sent to the coder straight, each by the masses of its node's two halves; then the weights and
-  // the counts
+  // A channel's HF VQ index v (unbound) of subband b, A 1 + the subband's last one (0 none): whether
+  // that one (same_nw()); else by the mixture (hv_w) without it (A2 1 + the subband above's last one,
+  // 0 none; z whether the subband's scale factor, coded before, is 0), its 10 bits sent to the coder
+  // straight, each by the masses of its node's two halves; then the weights and the counts
   S64 code_hfvq_nw(const CoreRec& r, const CoreSub& s, int ch, int b, S64 v, S32 A, S32 A2) {
     int pv = -1;  // (the last one, left out)
     const int z = s.scale[ch][b][0] == 0;
     if (A) {
-      M_sdn_v D;
-      D.fld = SF_HFVQ, D.cc = chan_class(ch), D.bd = b, D.lv = vvar(A, kVal), D.pq = 0, D.st = this->sst, D.ac = 8, D.ab = 0;
-      D.ec = 9, D.tr = 0, D.sa = D.sb = D.sp = D.sk = 0;
-      B::sel(B::f_sdn, D);
-      if (B::f_sdn.bit(SN_SAME, ENC && v == A - 1)) {
-        this->sst = 1;
+      if (same_nw(v == A - 1, ch, b, z, tframe * 16 + (&s - r.sub) + 1)) {
         hv_tmake(ch, b);
         hv_add(hv_t0, A - 1), hv_add(hv_tb[b], A - 1), hv_add(hv_tc[ch][b], A - 1), hv_add(hv_tf[ch][b], A - 1, HV_CF);
         hv_add(hv_tq[z], A - 1);
@@ -10894,7 +10369,6 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       }
       pv = (A - 1) & (HV_N - 1);
     }
-    this->sst = A ? 2 : 0;
     // (the guesses' sums: ch-1's and ch-2's at HV_B0, then at HV_B1; since format 190 the last one's,
     // the subband below's and the subband above's last one's, each at HV_B0 and HV_B1)
     const double* g[HV_K] = {};
@@ -11001,43 +10475,34 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const int k = c == 0 ? 0 : ((c > 0) == (sg < 0) ? 1 : 3) + (c > 1 || c < -1 ? 1 : 0);
     return 2 * k + (pm ? 1 : 0);
   }
-  // A residual v (in lo..hi) from the fit of a channel the WAV doesn't bind (code_q_t()): a logistic distribution's
+  // A residual v (in lo..hi) from the fit of a channel the WAV doesn't bind (nw_run8()): a logistic distribution's
   // masses about the fit's value (nc from the residual's 0, toward it positive: 0-1/2), of scale ns, within lo..hi,
   // weighed by the budget's cells bd; those of the 15 classes the residual may be of corrected, and the class coded in
   // one step (cls.inc); then what is left of it, by 8 parts at a time, their masses to a learned power. (Since format
   // 260: before, the residual's length, two bits below its top one and sign each a decision of counters and mixers,
   // with those masses the outside prediction. x the residual's contexts; L what its subband's samples were, at its
   // slot; ss its step; o the index the residual's 0 is, twice it, 1 more where the residual's way is down)
-  // (since format 261, where a budget weighs the masses of one logistic, nw_dbo: how the log of the weighed
+  // (since format 261, where a budget weighs the masses, nw_dbo: how the log of the weighed
   // mass goes with its centre, in its scales, the residual's way, nw_dbc, and with its scale's log, nw_dbs:
   // trim.inc's learning)
   bool nw_dbo;
   float nw_dbc, nw_dbs;
   S64 code_index_nw(const Cls::At& x, S64 v, S64 lo, S64 hi, double nc, double ns, Cls::Last& L, S64 at, float ss,
-                    S64 o, const NwBud* bd = nullptr, double mw = 0.0, double nc2 = 0.0, double ns2 = 1.0) {
+                    S64 o, const NwBud* bd) {
     // (the masses past x, x from 1/2, on either side, 8 at once: P the positive's to hi, N the negative's to
-    // lo; since format 226 where mw > 0, the mixture's: 1 - mw of the logistic's about nc of scale ns, mw of
-    // that about nc2 of scale ns2, whose centre may lie either side)
+    // lo)
     const LpV nv = lp_all((float)nc), iv = lp_all((float)(1.0 / ns)), hp = lp_all((float)hi + 0.5f),
               hn = lp_all(0.5f - (float)lo);
-    const LpV nv2 = lp_all((float)nc2), iv2 = lp_all((float)(1.0 / ns2)), w1v = lp_all((float)(1.0 - mw)),
-              w2v = lp_all((float)mw);
-    const bool mx = mw > 0.0;
     LpV dc = lp_all(0.0f), ds = dc;  // (the weighed mass's derivatives, below)
-    auto t2 = [](LpV a) {
-      const LpV t = nw_tails(a);
-      return a >= 0.0f ? t : 1.0f - t;
-    };
     // (with a budget: the cells of r, from the lowest, each cell of |v|'s two either side of the one of
-    // v = 0, cell C: their weights gw, the tails at the lower edge of each on its own side, tu the upper's, tl the
-    // lower's, and the weighed masses of those from it on, gp, and of those before it, gn; what lies on
-    // 0's other side in either unused)
-    alignas(32) float gp[40], gn[40], tu[40], tl[40], gw[40];
+    // v = 0, cell C: their weights gw, the tails at the lower edge of each on its own side, gt, and the weighed masses
+    // of those from it on, gp, and of those before it, gn; what lies on 0's other side in either unused)
+    alignas(32) float gp[40], gn[40], gt[40], gw[40];
     const int C = bd ? 8 * bd->two + 7 : 0;
     const LpV cv = lp_all(bd ? bd->c : 0.0f);
     if (bd) {
       const int nk = 2 * bd->two + 2;
-      LpV e[4], w[4], a[4], b[4], y[4];
+      LpV e[4], w[4], a[4], y[4];
       if (bd->two) {
         e[0] = cv - lp_rev(bd->e[1]), e[1] = cv - lp_rev(bd->e[0]), e[2] = cv + bd->e[0], e[3] = cv + bd->e[1];
         w[0] = lp_rev(bd->w[1]), w[1] = lp_rev(bd->w[0]), w[2] = LP_MIX(bd->w[0], bd->w[1], 1, 2, 3, 4, 5, 6, 7, 8);
@@ -11047,13 +10512,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
         w[0] = lp_rev(bd->w[0]), w[1] = LP_MIX(bd->w[0], bd->w[0], 1, 2, 3, 4, 5, 6, 7, 7);
       }
       for (int k = 0; k < nk; k++) {
-        const LpV x = lp_min(lp_max(e[k], -hn), hp), t = nw_tails(y[k] = (x - nv) * iv);
-        a[k] = b[k] = t;
-        if (mx) {
-          const LpV z = (x - nv2) * iv2, u = nw_tails(z), v1 = 1.0f - u;
-          a[k] = w1v * t + w2v * (z >= 0.0f ? u : v1), b[k] = w1v * t + w2v * (z > 0.0f ? v1 : u);
-        }
-        lp_st(tu + 8 * k, a[k]), lp_st(tl + 8 * k, b[k]), lp_st(gw + 8 * k, w[k]);
+        a[k] = nw_tails(y[k] = (lp_min(lp_max(e[k], -hn), hp) - nv) * iv);
+        lp_st(gt + 8 * k, a[k]), lp_st(gw + 8 * k, w[k]);
       }
       LpV s = lp_all(0.0f), f1 = s, h1 = s;
       for (int k = nk - 1; k >= 0; k--) {
@@ -11070,8 +10530,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       s = lp_all(0.0f), gn[0] = 0.0f;
       for (int k = 0; k < nk; k++) {
         const LpV n =
-            k + 1 < nk ? LP_MIX(b[k], b[k + 1], 1, 2, 3, 4, 5, 6, 7, 8) : LP_MIX(b[k], b[k], 1, 2, 3, 4, 5, 6, 7, 7);
-        s = nw_run(w[k] * (n - b[k])) + LP_MIX(s, s, 7, 7, 7, 7, 7, 7, 7, 7), lp_st(gn + 1 + 8 * k, s);
+            k + 1 < nk ? LP_MIX(a[k], a[k + 1], 1, 2, 3, 4, 5, 6, 7, 8) : LP_MIX(a[k], a[k], 1, 2, 3, 4, 5, 6, 7, 7);
+        s = nw_run(w[k] * (n - a[k])) + LP_MIX(s, s, 7, 7, 7, 7, 7, 7, 7, 7), lp_st(gn + 1 + 8 * k, s);
       }
     }
     const bool dir = bd && bd->dir;
@@ -11086,20 +10546,20 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     const LpV lc = lp_all((float)C);
     // (the prediction's masses past x on the side n, 1 the negative; and as the budget weighs them)
     auto tail = [&](LpV x, int n) {
-      const LpV y = n ? lp_min(x, hn) : lp_min(x, hp), t = nw_tails((n ? y + nv : y - nv) * iv);
-      return mx ? w1v * t + w2v * t2((n ? y + nv2 : y - nv2) * iv2) : t;
+      const LpV y = n ? lp_min(x, hn) : lp_min(x, hp);
+      return nw_tails((n ? y + nv : y - nv) * iv);
     };
     auto weigh = [&](LpV x, int n, LpV t) {
       const LpI k = cell(n ? -0.5f - x - cv : x + 0.5f - cv);
-      return n ? nw_pick(gn, k) + nw_pick(gw, k) * (t - nw_pick(tl, k))
-               : nw_pick(gp + 1, k) + nw_pick(gw, k) * (t - nw_pick(tu + 1, k));
+      return n ? nw_pick(gn, k) + nw_pick(gw, k) * (t - nw_pick(gt, k))
+               : nw_pick(gp + 1, k) + nw_pick(gw, k) * (t - nw_pick(gt + 1, k));
     };
     auto read = [&](LpV x, int n) {  // (a cell for each |v|)
       const LpI i = __builtin_convertvector(n ? lp_max(-0.5f - x - cv, -lc) : lp_min(x + 0.5f - cv, lc), LpI) + C;
       return nw_pick(n ? gn + 1 : gp, i);
     };
     const S64 idx = o >> 1;
-    cls.pick(x, L, at, ss, ns, idx == 0, (dir ? 1 : 0) + (bd ? 2 : 0) + (mx ? 4 : 0));
+    cls.pick(x, L, at, ss, ns, idx == 0, (dir ? 1 : 0) + (bd ? 2 : 0));
     LpI q[2];
     {
       const LpV y = {0.5f, 1.5f, 2.5f, 3.5f, 7.5f, 15.5f, 31.5f, NW_FAR};
@@ -11107,13 +10567,13 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
       float m0;
       if (dir) {
         const int i = C - (int)bd->c;
-        P = read(y, 0), N = read(y, 1), m0 = gw[i] * (1.0f - tu[i + 1] - tl[i]);
+        P = read(y, 0), N = read(y, 1), m0 = gw[i] * (1.0f - gt[i + 1] - gt[i]);
       } else {
         P = tail(y, 0), N = tail(y, 1), m0 = 1.0f - P[0] - N[0];
         if (bd) P = weigh(y, 0, P), N = weigh(y, 1, N), m0 *= gw[cell(-cv)[0]];
       }
       cls.shares(P, N, m0, (float)hi, (float)-lo, q);
-      nw_dbo = bd && !mx && cls.tz > 1e-20f;
+      nw_dbo = bd && cls.tz > 1e-20f;
       if (nw_dbo) nw_dbc = lp_sum(dc) / cls.tz, nw_dbs = lp_sum(ds) / cls.tz;
       const S64 a = v < 0 ? -v : v;
       int k = ENC ? (a < 4 ? (int)a : a < 8 ? 4 : a < 16 ? 5 : a < 32 ? 6 : 7) + (v < 0 ? 8 : 0) : 0;
@@ -12083,8 +11543,8 @@ struct ModelSmp : ModelSide<f_DEC, LV> {
     if (!bound[ch]) {
       const int p = nw_yp[ch][b]++, pd = p & (NW_YD - 1), pz = (p + NW_YZ) & (NW_YD - 1);
       nw_y[ch][b][p & (NW_NY - 1)] = y, nw_lc[ch][b].ok = false;
-      double* const yd = nw_yd[ch][b];
-      yd[pd] = yd[pd + NW_YD] = (double)y, yd[pz] = yd[pz + NW_YD] = 0.0;
+      float* const yd = nw_yd[ch][b];
+      yd[pd] = yd[pd + NW_YD] = (float)y, yd[pz] = yd[pz + NW_YD] = 0.0f;
     }
   }
   // the decoder's samples of the subframe's subbands without indexes: none where ABITS is 0 but the

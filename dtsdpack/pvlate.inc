@@ -57,7 +57,8 @@ struct PvRun {
   // Sample j of the subframe's n (part: its part's first): the prediction its lattice starts at, by the
   // coefficients of the subframe's values so far and, for the samples to come, of the values before it. y the
   // subband's next value's place, the last 5 before it
-  S32 next(const double* y, int j, int n, bool part) {
+  S32 next(const float* yf, int j, int n, bool part) {
+    const double y5[6] = {yf[-6], yf[-5], yf[-4], yf[-3], yf[-2], yf[-1]}, *const y = y5 + 6;
     if (j) {
       for (int l = 0; l < 5; l++) r[l] += y[-1] * y[-1 - l];
       for (int i = 0, m = 0; i < 5; i++)

@@ -19,7 +19,7 @@ struct Trim {
   };
   // the shares of the step: the slot's, the scale's class's and that with the channel WJ, the rest's
   // together WT (every sample's 1 and ADPCM's, the subband's group's 2, the channel's, its subband's)
-  static constexpr float WJ = 0.5f, WT = 8.0f;
+  static constexpr float WJ = 0.5f, WT = 13.5f;
   // each channel's subbands' last errors, in their scales, and the logs of their sizes, by the group,
   // and which it is (1 more, 0 none); those logs' running mean
   alignas(64) float z[NCH][NSUB][RG][2 * LP_W];
@@ -62,6 +62,11 @@ struct Trim {
   static INLINE float ex(float x) {
     const float u = x * 0.125f, p = 1.0f + u * (1.0f + u * (0.5f + u * (1.0f / 6.0f + u * (1.0f / 24.0f))));
     const float q = p * p, r = q * q;
+    return r * r;
+  }
+  static INLINE LpV ex(LpV x) {
+    const LpV u = x * 0.125f, p = 1.0f + u * (1.0f + u * (0.5f + u * (1.0f / 6.0f + u * (1.0f / 24.0f))));
+    const LpV q = p * p, r = q * q;
     return r * r;
   }
   // the steps of each input over 1 / (its mean square + 0.02)
@@ -190,6 +195,35 @@ struct Trim {
     ds = ex(f < -1.5f ? -1.5f : f > 1.5f ? 1.5f : f);
     const float d = lp_sum(W(0) * x[0] + W(1) * x[1] + W(2) * x[2]);
     return d < -3.0f ? -3.0f : d > 3.0f ? 3.0f : d;
+  }
+  // (since format 262) The moves of the group's 8 samples at once as its first has them, at() done: d, the scales'
+  // factors ds_, by at()'s inputs, each of the 8's in a vector (m[k] what predictor k says, less the fit's value), the
+  // weights but their slots', the errors between 0, the logs of their sizes the subband's mean
+  void all(LpV c, LpV s, const LpV* m, LpV o, LpV lp, LpV ec, LpV y1, LpV y2, LpV l, LpV ls, LpV w1, LpV w2, LpV& d,
+           LpV& ds_) {
+    const LpV zr = lp_all(0.0f), one = lp_all(1.0f), f4 = lp_all(4.0f), i = 1.0f / s, e = c * i, h = 1.0f / l,
+              i3 = 1.0f / (0.3f + s);
+    alignas(32) float oe[2 * LP_W], ol[2 * LP_W];
+    lp_st(oe, lp_ld(ow)), lp_st(oe + LP_W, zr), lp_st(ol, lp_ld(om)), lp_st(ol + LP_W, lp_all(ap[0]));
+    auto ln = [&](LpV v) { return lp_ln(lp_max(v, lp_all(1e-6f))); };
+    LpV r[NZ][8];
+    for (int k = 0; k < 8; k++) r[0][k] = cut((m[k] + o) * i, f4), r[1][k] = nb[k];
+    lp_turn(r[1]), r[1][3] = lp_ld(oe + 7), r[1][4] = lp_ld(oe + 6);
+    r[2][0] = cut(e, lp_all(8.0f)), r[2][1] = cut(e, one), r[2][2] = cut(e, f4) * uv[2], r[2][3] = cut(lp, f4),
+    r[2][4] = cut(ec, f4);
+    r[2][5] = cut((y1 - c) * i, lp_all(6.0f)), r[2][6] = cut(y1 * h, f4), r[2][7] = cut(y2 * h, f4);
+    r[3][0] = ln(s) * 0.5f, r[3][1] = ln(0.1f + lp_abs(e)) * 0.5f, r[3][2] = ln(ls) * 2.0f, r[3][3] = ln(l * i3) * 0.5f;
+    r[3][4] = ln((0.3f + lp_abs(y1)) * h) * 0.5f, r[3][5] = ln((0.3f + lp_abs(y2)) * h) * 0.5f, r[3][6] = i3,
+    r[3][7] = lp_all(ap[0]);
+    r[4][0] = w1, r[4][1] = w2, r[4][6] = lp * lp, r[4][7] = ec * ec;
+    for (int k = 2; k < 6; k++) r[4][k] = lp_ld(ol + 9 - k);
+    for (int k = 0; k < 8; k++) r[4][k] = lp_min(r[4][k], f4);
+    LpV v[2] = {zr, ry};
+    for (int n = 0; n < NZ; n++) {
+      const LpV W = w[n] + (wk[kk][n] + wkc[cc][kk][n]);
+      for (int k = 0; k < 8; k++) v[n >= NX] += r[n][k] * W[k];
+    }
+    d = cut(v[0], lp_all(3.0f)), ds_ = ex(cut(v[1], lp_all(1.5f)));
   }
   // the sample known: v, lo and hi it, the least and the greatest there may be, less the centre it was
   // coded about, s its scale before at()'s ds; ez its error from the centre as at() had it, in that scale; bo whether a
