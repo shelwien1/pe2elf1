@@ -2249,7 +2249,11 @@ range-coded:
                                        the image; version 126's: a segment's bytes
                                        fewer where they take more work than twice
                                        the input's over 16, each 64 KB that looks
-                                       random counted as 1/64 of its bytes)
+                                       random counted as 1/64 of its bytes; since
+                                       the release after version 135, an input of
+                                       512 KB or more also cut so with 256 KB for
+                                       4 MB, where no two images of one picture are
+                                       on either side of a cut)
   N                                    4 bytes, little-endian
   N times: the segment's length, its archive's length
                                        8 bytes each, little-endian
