@@ -147,6 +147,7 @@ static uint code_params( Params& P, const Frame& A, const Frame& B, Parts* S=0 )
     M.filter = code_num( M.filter );
   }
   M.neg = (M.mode==PIX_PIXEL) && Sources::negs( A, B ) ? code_num( M.neg ) : 0;
+  M.black = ((M.mode==PIX_PIXEL) || (M.mode==PIX_FREE)) && Sources::up( A, B ) ? code_num( M.black ) : 0;
   if( M.mode==PIX_FREE ) { x = code_num( M.shrink|(uint(M.tilt[0] || M.tilt[1])<<2)|(f_warp<<3) ); M.shrink = x&3; f_tilt = (x>>2)&1; f_warp = (x>>3)&1; M.planar = 1; }
   for( i=0; i<2; i++ ) M.tilt[i] = f_tilt ? code_int( M.tilt[i] ) : 0;
   if( (M.mode>PIX_FREE) || (M.turn>7) || (A.f_ok==0) ) return 0;
@@ -409,7 +410,7 @@ static void encode_bytes( const Source& A, const byte* b, size_t n, Bytes& o ) {
   for( l=0,i=0; i<L.n; i++ ) l += L.p[i].put;
   CO.enc( &o ); NUM.init();
   code_num( 0 ); code_num( uint(l) );
-  BM.init( head_dict, sizeof(head_dict), A.b, A.n, l );
+  BM.init( head_dict, sizeof(head_dict), HEAD_FIRST, A.b, A.n, l );
   code_patch( BM, A.b, A.n, b, L, 0 );
   BM.done(); L.done();
   CO.flush();
@@ -493,7 +494,7 @@ static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
   static ByteModel BM; Params P = _P; Sources SA; Bytes f; Vec<Patch> L; size_t i; uint k,r=IN_ALL;
   CO.enc( &o ); NUM.init();
   code_num( J.nseg ); code_int( int(J.H.n)-81 );             // Pillow's have 81
-  BM.init( head_dict, sizeof(head_dict), A.text.p, A.text.n, J.H.n );
+  BM.init( head_dict, sizeof(head_dict), HEAD_FIRST, A.text.p, A.text.n, J.H.n );
   for( i=0; i<J.H.n; i++ ) BM.code( J.H.p[i] );
   for( k=0; k<J.scans.n; k++ ) code_scan( J.scans.p[k] );
   if( code_params( P, A.J.F, J.F )==0 ) { BM.done(); return 0; }
@@ -523,14 +524,14 @@ static uint decode( Source& A, const byte* d, size_t n, uint in, const byte* img
   J.nseg = code_num( 0 );
   if( J.nseg==0 ) {
     l = code_num( 0 );
-    BM.init( head_dict, sizeof(head_dict), A.b, A.n, l );
+    BM.init( head_dict, sizeof(head_dict), HEAD_FIRST, A.b, A.n, l );
     ok = code_patch( BM, A.b, A.n, 0, L, &o );
     BM.done();
     return ok;
   }
   A.need();
   l = uint( 81+code_int( 0 ) ); if( l>0x7FFFFFFF ) return 0;
-  BM.init( head_dict, sizeof(head_dict), A.text.p, A.text.n, l );
+  BM.init( head_dict, sizeof(head_dict), HEAD_FIRST, A.text.p, A.text.n, l );
   for( i=0; i<l; i++ ) { if( CO.over() ) goto Fail; J.H.put( BM.code( 0 ) ); }
   if( J.survey()==0 ) goto Fail;
   for( k=0; k<J.scans.n; k++ ) { code_scan( J.scans.p[k] ); J.F.cover( J.scans.p[k] ); }
@@ -557,7 +558,7 @@ Fail:
 
 // file2, parsed as J, of A.  Returns one of IN_...
 static uint make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o, Bytes* img ) {
-  static Finder D; uint r; double s,s1;
+  enum { FEW = 32 }; static Finder D; uint r; double s,s1;
   A.need();
   D.init( A.J.F, J.F ); D.f_new = img==0; D.run(); const Params P = D.P; D.done();
   if( img && (P.M.mode==PIX_NONE) ) return IN_FILE;          // (which has nothing to forget)
@@ -567,6 +568,11 @@ static uint make_jpeg( Source& A, Jfile& J, const byte* b, size_t n, Bytes& o, B
     r1 = encode_jpeg( A, J, b, n, Q, o1, &i1, &s1 );
     if( r1 && (s1<s) ) { Bytes t; r = r1; t = o; o = o1; o1 = t; t = *img; *img = i1; i1 = t; }
     o1.done(); i1.done();
+  }
+  if( ((r==IN_IMAGE) || (r==IN_SORTED)) && (s-double(o.n)<FEW) ) {      // not worth an image, which would be all zeros but for a few
+    Bytes t; t.init(); const uint r1 = encode_jpeg( A, J, b, n, P, t );
+    if( r1 && (t.n<o.n+FEW) ) { r = r1; img->n = 0; Bytes u = o; o = t; t = u; }
+    t.done();
   }
   if( r==0 ) { o.n = 0; r = encode_jpeg( A, J, b, n, P, o ); }
   D.forget();

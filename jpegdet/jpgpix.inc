@@ -99,7 +99,9 @@ struct Pipe {
                           // first; TH_GAP: Pillow's thumbnail(), which averages NxN pixels to do so
   uint bgr;               // red and blue are swapped
   uint neg;               // CMYK: 1 the scaler has 255-x, as in Pillow and ImageMagick: half goes the other way.
-                          // If it is to be RGB: 0 that is done before it is scaled, 1 and 2 after it, 1 as above
+                          // If it is to be RGB: 0 that is done before it is scaled, 1 and 2 after it, 1 as above.
+                          // CMYK of RGB: 0 that is done after it is scaled, 1 and 2 before it
+  uint black;             // CMYK of RGB: BL_*
   uint clip;              // the box was cut out first: the scaler does not see what is around it
   uint cosited;           // chroma: every other pixel, not an average
   uint dct;               // of the encoder
@@ -112,6 +114,11 @@ struct Pipe {
   const Warp* warp;       // or 0.  This is done to the turned image too, with the tilt.
   uint warp_id;           // tells one from another; 0 if there is none
 };
+
+// How RGB becomes CMYK: without black, as Pillow does it; with as much of it as there can
+// be, as ImageMagick does; with as much and all of the other inks, too, as GraphicsMagick
+// does; or it is grey, and that is the black.
+enum { BL_NONE, BL_MOST, BL_TWICE, BL_GREY, BL_ALL };
 
 enum { SLACK = 32 };                    // pixels that may be read beyond the last
 template <class T> struct PlaneOf {
@@ -1048,7 +1055,8 @@ static void sample( const Plane& S, Plane& D, const int* b ) {
 // Decoded, turned images of A.  Whoever tries many Pipes needs them again.
 struct Sources {
   enum { N = 10 };
-  const Frame* A; uint f_four,f_down;   // it is to be CMYK, of CMYK; it is to be RGB or grey, of that
+  const Frame* A; uint f_four,f_down;   // it is to be CMYK, of CMYK; it is to be RGB or grey, of that;
+  uint f_up;                            // it is to be CMYK, of RGB or grey: 1, or 2 if YCCK
   struct Src { uint key,ok,used; int tilt[2]; Plane p[4]; } s[N]; uint t;
   // and what was scaled of them, if f_keep
   struct Out { Pipe M; uint c,y0,y1,used; Plane p; } o[N]; uint f_keep;
@@ -1057,14 +1065,15 @@ struct Sources {
 
   static uint four( const Frame& A, const Frame& B ) { return (A.nc==4) && (B.nc==4); }
   static uint down( const Frame& A, const Frame& B ) { return (A.nc==4) && (B.nc<4); }
+  static uint up( const Frame& A, const Frame& B ) { return ((A.nc==1) || (A.nc==3)) && (B.nc==4) ? 1+B.f_ycck : 0; }
   // What Pipe.neg can be at most
-  static uint negs( const Frame& A, const Frame& B ) { return four( A, B ) ? 1 : down( A, B ) ? 2 : 0; }
-  void init( const Frame* _A, const Frame* B, uint _keep=0 ) { bzero( *this ); A=_A; f_four = four( *A, *B ); f_down = down( *A, *B ); f_keep=_keep; }
+  static uint negs( const Frame& A, const Frame& B ) { return four( A, B ) ? 1 : down( A, B ) || up( A, B ) ? 2 : 0; }
+  void init( const Frame* _A, const Frame* B, uint _keep=0 ) { bzero( *this ); A=_A; f_four = four( *A, *B ); f_down = down( *A, *B ); f_up = up( *A, *B ); f_keep=_keep; }
   void done( void ) {
     uint i,j;
     for( i=0; i<N; i++ ) { for( j=0; j<4; j++ ) s[i].p[j].done(); o[i].p.done(); }
     for( j=0; j<4; j++ ) bent.p[j].done();
-    const Sources t = *this; bzero( *this ); A=t.A; f_four=t.f_four; f_down=t.f_down; f_keep=t.f_keep;
+    const Sources t = *this; bzero( *this ); A=t.A; f_four=t.f_four; f_down=t.f_down; f_up=t.f_up; f_keep=t.f_keep;
   }
 
   // The place for a scaled plane; f_new if it is not there yet.
@@ -1085,16 +1094,18 @@ struct Sources {
   // Of the components with a bit in comps at least.  Not planar: RGB, or CMYK as it comes
   // out of libjpeg, or 255- that if M.neg; all of them of the size of the image.  If f_down:
   // planar is YCC made of the RGB, of that size too, as if A were that; CMYK is as above, if
-  // the scaler is to have it.
+  // the scaler is to have it.  If f_up: planar is what B has, made of the RGB, of that size
+  // too; not planar is RGB, or if M.neg what it is made to, as above.
   const Plane* get( const Pipe& M, uint comps ) {
-    uint i,j,n,z,w,h,ns, f_simple = M.simple; const uint f_neg = f_four || (f_down && !M.planar) ? M.neg : 0;
+    uint i,j,n,z,w,h,ns, f_simple = M.simple; const uint f_neg = f_four || ((f_down || f_up) && !M.planar) ? M.neg : 0;
+    const uint f_made = f_up && (M.planar || f_neg);
     ns = count( M );
-    if( f_down ) comps = 15;
+    if( f_down || f_up ) comps = 15;
     else if( M.planar || (ns<3) ) { f_simple = 0; comps &= (1u<<ns)-1; }
     else if( ns==3 ) comps = 7;
     else { comps &= 15; if( A->f_ycck && (comps&7) ) comps |= 7; }
-    uint k = (M.turn | (M.shrink<<3) | (f_simple<<5) | (M.planar<<6) | (f_neg<<7))+1;                // (0 is for none)
-    const uint f_own = !f_down && (M.planar || (ns<3)), nd = f_down ? 4 : ns;                       // each of its own size; to decode
+    uint k = (M.turn | (M.shrink<<3) | (f_simple<<5) | (M.planar<<6) | (f_neg<<7) | ((f_made ? M.black : 0)<<11))+1;                // (0 is for none)
+    const uint f_own = !f_down && !f_up && (M.planar || (ns<3)), nd = f_down ? 4 : f_up ? A->nc : ns;                       // each of its own size; to decode
     if( M.warp ) {
       Bent::Key t; Pipe T = M; T.warp = 0; T.warp_id = 0; T.tilt[0] = T.tilt[1] = 0; const uint v = M.turn&4;
       memset( &t, 0, sizeof(t) ); t.k = k; t.id = M.warp_id; memcpy( t.tilt, M.tilt, sizeof(t.tilt) ); memcpy( t.dst, M.dst, sizeof(t.dst) ); part_of( M, t.b );
@@ -1149,6 +1160,17 @@ struct Sources {
       S.ok = comps;
       return S.p;
     }
+    if( f_up ) {
+      if( nd==3 ) to_rgb( S.p ); else for( i=1; i<3; i++ ) { S.p[i].alloc( w, h ); memcpy( S.p[i].p, S.p[0].p, size_t(w)*h ); }
+      if( f_made ) {
+        S.p[3].alloc( w, h ); to_black( S.p, M.black );
+        if( M.planar && (f_up==2) ) { for( i=0; i<3; i++ ) invert( S.p[i], 0, h ); to_ycc( S.p, 0 ); }
+        if( f_neg==1 ) for( i=0; i<4; i++ ) invert( S.p[i], 0, h );
+      }
+      for( i=0; i<ns; i++ ) turn_plane( S.p[i], M.turn );
+      S.ok = comps;
+      return S.p;
+    }
     const uint f_rgb = !M.planar && ((ns==3) || ((ns==4) && A->f_ycck));
     if( f_rgb && (comps&~S.ok&7) ) to_rgb( S.p );            // (which is 255-CMY)
     for( i=0; i<ns; i++ ) if( ((comps&~S.ok)>>i)&1 ) {
@@ -1169,10 +1191,35 @@ struct Sources {
     for( i=0; i<4; i++ ) b[i] = b[i]<-most ? -most : b[i]>most ? most : b[i];
     for( i=0; i<2; i++ ) if( b[i+2]<b[i]+FX ) b[i+2] = b[i]+FX;
   }
-  uint count( const Pipe& M ) const { return f_down ? (M.planar==0) && M.neg ? 4 : 3 : (M.planar==0) && (A->nc>=3) ? 3+f_four : A->nc; }
+  uint count( const Pipe& M ) const { return f_up ? M.planar || M.neg ? 4 : 3 : f_down ? (M.planar==0) && M.neg ? 4 : 3 : (M.planar==0) && (A->nc>=3) ? 3+f_four : A->nc; }
   // Component i of what get() gives if planar, as Comp.h and v
-  uint part_h( uint i ) const { return f_down ? A->maxh : A->c[i].h; }
-  uint part_v( uint i ) const { return f_down ? A->maxv : A->c[i].v; }
+  uint part_h( uint i ) const { return f_down || f_up ? A->maxh : A->c[i].h; }
+  uint part_v( uint i ) const { return f_down || f_up ? A->maxv : A->c[i].v; }
+  // RGB to CMYK, as it comes out of libjpeg: 255 is no ink.  P[3] is to be there.
+  static void to_black( Plane* P, uint how ) {
+    size_t i,n = size_t(P[0].w)*P[0].h; uint m,x; byte *r = P[0].p, *g = P[1].p, *b = P[2].p, *k = P[3].p;
+    if( how==BL_NONE ) { memset( k, 255, n ); return; }
+    if( how==BL_GREY ) {
+      for( i=0; i<n; i++ ) { k[i] = byte( (F16(0.29900)*r[i]+F16(0.58700)*g[i]+F16(0.11400)*b[i]+32768)>>16 ); r[i] = g[i] = b[i] = 255; }
+      return;
+    }
+    if( how==BL_TWICE ) { for( i=0; i<n; i++ ) { m = r[i]>g[i] ? r[i] : g[i]; if( b[i]>m ) m = b[i]; k[i] = byte(m); } return; }
+    // What x is of the most, m.  A step at a time, so that every build rounds it as
+    // ImageMagick does: half may go either way
+    static byte of[256][256]; static uint f_of = 0;
+    if( f_of==0 ) {
+      for( m=0; m<256; m++ ) for( x=0; x<256; x++ ) {
+        if( x>=m ) { of[m][x] = 255; continue; }
+        volatile double c = x*257, l = m*257, u; c = c/65535; c = 1-c; l = l/65535; l = 1-l; u = 1-l; u = 1/u; c = c-l; c = u*c; c = 65535*c; c = c+0.5;
+        const uint q = uint(c)+128; of[m][x] = byte( 255-((q-(q>>8))>>8) );
+      }
+      f_of = 1;
+    }
+    for( i=0; i<n; i++ ) {
+      m = r[i]>g[i] ? r[i] : g[i]; if( b[i]>m ) m = b[i];
+      const byte* t = of[m]; r[i] = t[r[i]]; g[i] = t[g[i]]; b[i] = t[b[i]]; k[i] = byte(m);
+    }
+  }
   // CMY, as it comes out of libjpeg, to RGB: what the black lets through.  As Pillow rounds it.
   static void on_black( Plane* P, const Plane& K ) {
     size_t i,n = size_t(K.w)*K.h; uint c; const byte* k = K.p;
@@ -1206,7 +1253,7 @@ struct Predictor {
   // Is there any sense to it?  (It may come from a damaged file.)
   static uint valid( const Frame& A, const Frame& B, const Pipe& M ) {
     uint i,w,h; int n;
-    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.neg>Sources::negs( A, B )) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) || ((M.mode==PIX_COEF) && M.warp) ) return 0;
+    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.neg>Sources::negs( A, B )) || (M.black>=(Sources::up( A, B ) ? BL_ALL : 1)) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) || ((M.mode==PIX_COEF) && M.warp) ) return 0;
     if( M.mode==PIX_NONE ) return 1;
     for( i=0; i<2; i++ ) if( (M.tilt[i]>TI_MAX) || (M.tilt[i]<-TI_MAX) || ((M.mode==PIX_COEF) && M.tilt[i]) ) return 0;
     source_size( A, M, w, h );
@@ -1359,9 +1406,11 @@ struct Predictor {
 
   void pixel( const Pipe& M, uint m0, uint m1, uint comps ) {
     uint i,w,h,y0,y1,nc; Plane D[4];
-    const Plane* src = S->get( M, comps ); uint ns = S->count( M );
-    nc = B->nc<ns ? B->nc : ns;
-    Plane *P[4], X; uint k, f_new = 1; const uint f_neg = S->f_four || (S->f_down && !M.planar) ? M.neg : 0;
+    // (one of YCC is of all of RGB, which A may have as they are)
+    const Plane* src = S->get( M, S->f_four && B->f_ycck && !M.planar && (comps&7) ? comps|7 : comps ); uint ns = S->count( M );
+    Plane *P[4], X; uint k, f_new = 1; const uint f_neg = S->f_four || (S->f_down && !M.planar) ? M.neg : S->f_up && !M.planar ? M.neg==1 : 0;
+    const uint f_make = S->f_up && (ns==3);                  // CMYK, when it is scaled
+    nc = f_make || (B->nc<ns) ? B->nc : ns;
     X.init();
     if( M.planar || (ns<3) ) {
       uint t = M.turn&4;
@@ -1373,7 +1422,7 @@ struct Predictor {
         P[0] = S->f_keep ? S->out( M, i, y0, y1, f_new ) : &X;
         if( f_new ) {
           P[0]->alloc( w, h );
-          scale( M, src[i], *P[0], middle( i, nc ) ? 128 : 0, y0, y1, b.h, B->maxh, b.v, B->maxv,
+          scale( M, src[i], *P[0], outside( M, i, nc ), y0, y1, b.h, B->maxh, b.v, B->maxv,
                  t ? av : ah, t ? A->maxv : A->maxh, t ? ah : av, t ? A->maxh : A->maxv );
           if( f_neg ) Sources::invert( *P[0], y0, y1 );
         }
@@ -1384,16 +1433,22 @@ struct Predictor {
     }
     y0 = m0*B->maxv*8; y1 = m1*B->maxv*8; if( y1>B->h ) y1 = B->h;
     // What is to be YCC is made at once, with K if that is to be in it
-    const uint f_k = S->f_down && (ns==4), f_ycc = (ns==3) || f_k || B->f_ycck, black = f_k && (f_neg==1) ? 255 : 0; uint need = comps&((1u<<ns)-1), anew = 0;
-    if( f_k ) need = 15; else if( f_ycc && ((ns==3) || (need&7)) ) need |= 7;
+    const uint f_k = S->f_down && (ns==4), f_ycc = S->f_up ? B->f_ycck : (ns==3) || f_k || B->f_ycck, black = f_k && (f_neg==1) ? 255 : 0; uint need = comps&((1u<<ns)-1), anew = 0;
+    if( f_k || f_make ) need = 15; else if( f_ycc && ((ns==3) || (need&7)) ) need |= 7;
     for( i=0; i<4; i++ ) { D[i].init(); P[i] = D+i; }
-    for( i=0; i<ns; i++ ) if( (need>>i)&1 ) {
+    for( i=0; i<ns+f_make; i++ ) if( (need>>i)&1 ) {
       k = 1; if( S->f_keep ) P[i] = S->out( M, i, y0, y1, k );
-      if( k ) anew |= f_k ? 15 : f_ycc && (i<3) ? 7 : 1u<<i;
+      if( k ) anew |= f_k || f_make ? 15 : f_ycc && (i<3) ? 7 : 1u<<i;
     }
     for( i=0; i<ns; i++ ) if( (anew>>i)&1 ) {
       P[i]->done(); P[i]->alloc( B->w, B->h ); scale( M, src[i], *P[i], black, y0, y1, 1,1,1,1,1,1,1,1 );
-      if( f_k ? f_neg==1 : S->f_four && (f_neg!=(f_ycc && (i<3))) ) Sources::invert( *P[i], y0, y1 );
+      if( f_k ? f_neg==1 : (S->f_four || (S->f_up && !f_make)) && (f_neg!=(f_ycc && (i<3))) ) Sources::invert( *P[i], y0, y1 );
+    }
+    if( f_make && anew ) {
+      Plane V[4]; P[3]->done(); P[3]->alloc( B->w, B->h );
+      for( i=0; i<4; i++ ) { V[i] = *P[i]; V[i].p = P[i]->row(y0); V[i].h = y1-y0; }
+      Sources::to_black( V, M.black );
+      if( f_ycc ) for( i=0; i<3; i++ ) Sources::invert( V[i], 0, y1-y0 );
     }
     if( f_ycc && (anew&7) ) {
       Plane V[4];
@@ -1412,6 +1467,13 @@ struct Predictor {
 
   // Is it a difference of colours, which is 128 if there is none?
   uint middle( uint i, uint nc ) const { return (i==1 || i==2) && (nc>=3) && ((B->nc<4) || B->f_ycck); }
+
+  // What is around M.dst, in the planes that B has: black
+  uint outside( const Pipe& M, uint i, uint nc ) const {
+    if( middle( i, nc ) ) return 128;
+    if( S->f_up==0 ) return 0;
+    return i==3 ? (M.black==BL_NONE ? 255 : 0) : ((M.black==BL_NONE) || (M.black==BL_TWICE))==(S->f_up==2) ? 255 : 0;
+  }
 
   // By a Map.  Its pixels are not rounded to 8 bits.
   void freely( const Pipe& M, uint m0, uint m1, uint comps ) {
@@ -1441,7 +1503,7 @@ struct Predictor {
         m[size_t(y-a)*mw+uint(x)] = shr( v, MWB-MFB );
       }
 #endif
-      const int black = middle( i, nc ) ? 128<<MFB : 0;
+      const int black = int(outside( M, i, nc ))<<MFB;
       const int c0 = int(uint(M.dst[0])/rx), c1 = int(cdiv( uint(M.dst[2]), rx )), r0 = int(uint(M.dst[1])/ry), r1 = int(cdiv( uint(M.dst[3]), ry ));
       for( j=y0; j<y1; j++ ) {
         int* v = o+size_t(j-m0*b.v*8)*W; q = Y.w+size_t(j)*Y.wide;

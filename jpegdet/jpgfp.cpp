@@ -1388,7 +1388,7 @@ static void usage( void ) {
     "usage: jpgfp h <file.jpg | @list> ...                  fingerprint files\n"
     "       jpgfp m [-t N | -e N] [-p N] [-u] <lines> [<file.jpg | @list> ...]\n"
     "                                                       find what matches\n"
-    "       jpgfp s [-t N | -e N] [-p N] [-u] [-bat | -bash] <file.jpg | @list> ...\n"
+    "       jpgfp s [-t N | -e N] [-p N] [-u] [-bat | -bash [-j]] <file.jpg | @list> ...\n"
     "                                                       sort by what matches\n"
     "\n"
     "\"h\" writes a line for the first image of each file:\n"
@@ -1421,6 +1421,7 @@ static void usage( void ) {
     "         each group, and deletes them; \"x.bat d\" makes them again, and deletes\n"
     "         the .dif.  It needs jpegdiff, and to be run where jpgfp was.\n"
     "  -bash  the same for bash\n"
+    "  -j     the .dif files in it are to be JPEG files (jpegdiff's -j)\n"
     "\n"
     "  @list  is a file with a name on each line, @- standard input; so is - for\n"
     "         <lines>\n"
@@ -1443,6 +1444,7 @@ int main( int argc, char** argv ) {
     if( strcmp( o, "-u" )==0 ) { opt_upright = 1; continue; }
     if( (c=='s') && (strcmp( o, "-bat" )==0) ) { opt_script = BAT; continue; }
     if( (c=='s') && (strcmp( o, "-bash" )==0) ) { opt_script = BASH; continue; }
+    if( (c=='s') && (strcmp( o, "-j" )==0) ) { opt_j = 1; continue; }
     // the others have a number
     if( (++a>=argc) || !isdigit( byte(argv[a][0]) ) ) { usage(); return 2; }
     n = uint(strtoul( argv[a], 0, 10 ));
@@ -1452,7 +1454,7 @@ int main( int argc, char** argv ) {
     else if( strcmp( o, "-e" )==0 ) opt_equal = n;
     else { usage(); return 2; }
   }
-  if( a>=argc ) { usage(); return 2; }
+  if( (a>=argc) || (opt_j && !opt_script) ) { usage(); return 2; }
   HS.init(); PT.init();
   if( c=='h' ) return cmd_h( argc-a, argv+a );
   if( c=='m' ) return cmd_m( argv[a], argc-a-1, argv+a+1 );

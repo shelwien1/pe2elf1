@@ -292,14 +292,14 @@ struct ByteModel {
   Prob* t; uint tb;                     // orders 0..3
   Match m[NM]; Mixer<NIN,1> M;           // of the two, and what was coded
 
-  // len bytes are to come; what may be like them is in a, where they start like it does, and b.
-  void init( const byte* a, size_t na, const byte* b, size_t nb, size_t len ) {
+  // len bytes are to come; what may be like them is in a, most likely as from a_first on, and b.
+  void init( const byte* a, size_t na, size_t a_first, const byte* b, size_t nb, size_t len ) {
     size_t i; static const int w0[NIN] = { HD_N_w0,HD_N_w1,HD_N_w2,HD_N_w3,HD_N_w4,HD_N_w5,HD_N_w6 };
     h.init();
     for( tb=12; (tb<22) && ((len>>(tb-4))!=0); tb++ );
     t = (Prob*)malloc( (size_t(ORD)<<tb)*sizeof(Prob) ); if( t==0 ) out_of_memory();
     for( i=0; i<(size_t(ORD)<<tb); i++ ) t[i].init();
-    m[0].init( a, na, na ); m[1].init( b, nb, nb ); m[2].init( 0, 0, len );
+    m[0].init( a, na, na ); m[0].p = a_first; m[1].init( b, nb, nb ); m[2].init( 0, 0, len );
     M.init( HD_BYTE_SETS, w0 ); init_conf( 2, HD_N_cb );
   }
   void done( void ) { uint i; h.done(); free(t); for( i=0; i<NM; i++ ) m[i].done(); M.done(); }

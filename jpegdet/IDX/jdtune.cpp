@@ -107,7 +107,7 @@ static double coefs( Dump& D, uint how, uint f_own, uint f_check, uint most ) {
 static double header( Dump& D ) {
   static ByteModel M; uint i; if( D.get()!=0x3148444A ) D.die();
   const uint na = D.get(), n = D.get(); const byte *a = D.p, *b = a+na; if( size_t(D.e-a)<size_t(na)+n ) D.die();
-  CO.count(); M.init( head_dict, sizeof(head_dict), a, na, n ); for( i=0; i<n; i++ ) M.code( b[i] ); M.done();
+  CO.count(); M.init( head_dict, sizeof(head_dict), HEAD_FIRST, a, na, n ); for( i=0; i<n; i++ ) M.code( b[i] ); M.done();
   return double(CO.cost)/65536/8;
 }
 

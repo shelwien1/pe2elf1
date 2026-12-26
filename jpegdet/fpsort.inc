@@ -22,7 +22,8 @@
 //
 // With opt_script it is a script that runs jpegdiff for each group instead: called
 // with "c" it keeps the first and makes one .dif of the others, called with "d" it
-// makes them of it again.  What it must not do is to lose anything:
+// makes them of it again.  With opt_j the .dif is JPEG files, which "d" sees by itself.
+// What it must not do is to lose anything:
 //
 //  - Files are deleted only when jpegdiff says that all went well, and it checks
 //    that what it wrote gives them again.  The same goes for a .dif when "d" is done.
@@ -37,7 +38,7 @@
 
 enum { FP_MADE = 75 };                  // opt_min, if not given
 enum { NO_SCRIPT, BAT, BASH };
-static uint opt_script;
+static uint opt_script, opt_j;
 
 // Which file it is, by whatever name, and its size
 static void file_id( const char* name, Item& I ) {
@@ -210,7 +211,7 @@ struct Script {
     const uint f_bat = opt_script==BAT;
     ending( s, p.num );
     t.n = 0;
-    t.put( f_c ? "jpegdiff c -n" : "jpegdiff d -n" ); t.name( base ); if( f_c==0 ) t.name( base, s );
+    t.put( f_c ? opt_j ? "jpegdiff c -j -n" : "jpegdiff c -n" : "jpegdiff d -n" ); t.name( base ); if( f_c==0 ) t.name( base, s );
     for( i=p.from; i<p.to; i++ ) t.name( it.p[M[i].i].name );
     if( f_c ) t.name( base, s );
     l = uint(t.n);
