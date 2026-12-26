@@ -5238,10 +5238,11 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   compressing (1.9% less to 2.8% more), with it 2.6% less (1.1% to 4.2%); the X96 sample without its
   WAV the same both ways (0.7% less to 4.9% more compressing, 1.5% less to 3.2% more decompressing),
   with it 1.9% less compressing (0.1% to 2.9%) and the same decompressing; `dts_es.dtsc` with its
-  WAV the same both ways. The check list's medians, 15 runs interleaved with format 245's build,
-  need the host idle, which it hasn't been since: format 257's least in its three rounds, 319, 334
-  and 307 KB/s, were all `dts_es.dtsc` without its WAV, for which this format takes 6% to 7% less
-  time.
+  WAV the same both ways. The check list's medians by an idle host, the builds of formats 245 and
+  258 to 261 in turn 15 times a round, three rounds, the middle one of the rounds' medians, in KB/s
+  compressing and decompressing: `dts_es.dtsc` without its WAV 374 and 368, with it 761 and 859; the
+  DTS:X sample 336 and 335, with its WAV 319 and 373; FATE's XCH sample 384 and 388, 325 and 362;
+  the X96 sample 480 and 485, 341 and 376. The least of any round 318.
   Not taken: by an estimator that runs the predictor alone over the errors and scales of eight
   pieces (Fire, `ES_6.1_16bit.dtsc`, `dtswavsample14.wav`, `dtswavsample16.wav`,
   `master_audio_7.1_24bit.dtsc`, `96-24.dtsc`, `3-1.dtsc` and `dts_es.dtsc`), the bytes it saves of
@@ -5351,8 +5352,11 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   7-frame XCH sample 3.3% less compressing, `x96_51_24_96_1509.dtsc` 2.4% and 2.6% less (their pages
   of memory: before the filter's start was put off they took 17% to 21% more); with their WAVs the
   four of them 1.2% less to 0.6% more. `padded.dtsc` without its WAV, 72 seconds, by 3 pairs, no
-  slower. The host was busy: in those runs format 258's build made 296 KB/s of `dts_es.dtsc` where
-  it had made 398, so the check list's medians by an idle one are still to come.
+  slower. The host was busy: in those runs format 258's build made 296 KB/s of `dts_es.dtsc`, where
+  by an idle one it makes 374. The check list's medians by an idle host, taken as format 258's:
+  `dts_es.dtsc` without its WAV 369 and 372, with it 760 and 868; the DTS:X sample 351 and 352, 322
+  and 374; FATE's XCH sample 396 and 399, 325 and 367; the X96 sample 491 and 499, 339 and 375. The
+  least of any round 321.
   Not taken: by an estimator that runs the filter alone over the errors, the scales and the lags'
   parts of eight pieces (Fire, `ES_6.1_16bit.dtsc`, `dtswavsample14.wav`, `dtswavsample16.wav`,
   `master_audio_7.1_24bit.dtsc`, `96-24.dtsc`, `3-1.dtsc` and `dts_es.dtsc`), the bytes it saves of
@@ -5474,8 +5478,10 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   1.097 compressing and its X96 sample 1.060 and 1.053, streams of 7 frames, which touch the new
   models' memory for the first time but have little time to win it back by; with their WAVs the four
   take 0.986 to 1.030. The whole of `dtswavsample16.wav` without its WAV compresses in 135 s and
-  decompresses in 142 (173 and 156 by format 259's build; single runs, beside other work). The host
-  was busy: the check list's medians by an idle one are still to come.
+  decompresses in 142 (173 and 156 by format 259's build; single runs, beside other work). The check
+  list's medians by an idle host, taken as format 258's: `dts_es.dtsc` without its WAV 425 and 420,
+  with it 773 and 873; the DTS:X sample 405 and 403, 324 and 376; FATE's XCH sample 363 and 368, 326
+  and 370; the X96 sample 459 and 468, 342 and 379. The least of any round 321.
   Not taken: smn's counters all dropped, its mixers kept, 4263 bytes bigger on the 12 pieces than
   format 259, 2 of its 10 kept, 1507. In the classes' coder (by a simulator that replays the 12
   pieces and two long streams): six rows rather than ten 8.1 thousand bytes against 2.7, any one set
@@ -5568,7 +5574,10 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   As fast as format 260, by 60 runs of each paired with its build: `dts_es.dtsc` without its WAV
   takes 1.002 of its time compressing and 1.001 decompressing, the DTS:X sample 1.003 and 0.999,
   FATE's XCH and X96 samples 0.994 to 0.997, with their WAVs the four 0.986 to 1.002; each made 321
-  KB/s or more in those runs.
+  KB/s or more in those runs. The check list's medians by an idle host, taken as format 258's:
+  `dts_es.dtsc` without its WAV 430 and 418, with it 769 and 861; the DTS:X sample 400 and 393, 323
+  and 375; FATE's XCH sample 359 and 365, 326 and 368; the X96 sample 455 and 467, 341 and 376. The
+  least of any round 321.
   What is left in the samples (92% of what the 12 pieces come to), by the errors of a build between
   the two on nine of the pieces, where the steps are finer than the scale: over their scales they
   are nearly a normal's, their kurtosis 3.1 to 3.7 but for a few in 100000 (a normal's is 3), so
