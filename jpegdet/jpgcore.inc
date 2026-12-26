@@ -146,6 +146,7 @@ static uint code_params( Params& P, const Frame& A, const Frame& B, Parts* S=0 )
     M.shrink = x&3; M.simple = (x>>2)&1; M.planar = (x>>3)&1; M.fine = (x>>4)&3; M.thumb = (x>>6)&3; M.cosited = (x>>8)&3; M.dct = (x>>10)&3; M.bgr = (x>>12)&1; M.clip = (x>>13)&1; f_tilt = (x>>14)&1; f_warp = (x>>15)&1;
     M.filter = code_num( M.filter );
   }
+  M.neg = (M.mode==PIX_PIXEL) && Sources::four( A, B ) ? code_num( M.neg ) : 0;
   if( M.mode==PIX_FREE ) { x = code_num( M.shrink|(uint(M.tilt[0] || M.tilt[1])<<2)|(f_warp<<3) ); M.shrink = x&3; f_tilt = (x>>2)&1; f_warp = (x>>3)&1; M.planar = 1; }
   for( i=0; i<2; i++ ) M.tilt[i] = f_tilt ? code_int( M.tilt[i] ) : 0;
   if( (M.mode>PIX_FREE) || (M.turn>7) || (A.f_ok==0) ) return 0;
@@ -496,7 +497,7 @@ static uint encode_jpeg( Source& A, Jfile& J, const byte* b, size_t n, const Par
   for( i=0; i<J.H.n; i++ ) BM.code( J.H.p[i] );
   for( k=0; k<J.scans.n; k++ ) code_scan( J.scans.p[k] );
   if( code_params( P, A.J.F, J.F )==0 ) { BM.done(); return 0; }
-  SA.init( &A.J.F );
+  SA.init( &A.J.F, Sources::four( A.J.F, J.F ) );
 #ifdef JPEGDIFF_DUMP
   if( getenv( "JPEGDIFF_BLOCKS" )==0 || atoi( getenv( "JPEGDIFF_BLOCKS" ) ) ) dump_coefs( SA, J.F, P );
   dump_params( A.J.F, J.F, P ); dump_header( A.text, J.H );
@@ -535,7 +536,7 @@ static uint decode( Source& A, const byte* d, size_t n, uint in, const byte* img
   for( k=0; k<J.scans.n; k++ ) { code_scan( J.scans.p[k] ); J.F.cover( J.scans.p[k] ); }
   memset( &P, 0, sizeof(P) );
   parts.init(); if( code_params( P, A.J.F, J.F, &parts )==0 ) { parts.done(); goto Fail; }
-  SA.init( &A.J.F );
+  SA.init( &A.J.F, Sources::four( A.J.F, J.F ) );
   if( in==IN_ALL ) ok = code_coefs( SA, J.F, P, 0, ~0u );
   else if( in==IN_NONE ) { frame_like( J.F, D ); ok = code_coefs( SA, J.F, P, 0, ~0u, 15, &D ); D.done(); }
   else {

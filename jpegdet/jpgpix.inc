@@ -98,6 +98,7 @@ struct Pipe {
   uint thumb;             // TH_IM: ImageMagick's -thumbnail, which gets to twice the size in simple ways
                           // first; TH_GAP: Pillow's thumbnail(), which averages NxN pixels to do so
   uint bgr;               // red and blue are swapped
+  uint neg;               // CMYK: the scaler has 255-x, as in Pillow and ImageMagick: half goes the other way
   uint clip;              // the box was cut out first: the scaler does not see what is around it
   uint cosited;           // chroma: every other pixel, not an average
   uint dct;               // of the encoder
@@ -568,6 +569,20 @@ static short* halves( const int* w, uint n, uint wide ) {
 }
 #endif
 
+// The pixels that Pillow's BOX takes.  One that is half in it goes by what is left of it
+// when doubles are rounded, so this is done as there: volatile, so that each step is.
+struct PillowBox {
+  volatile double c,ss; int a,b;
+  void init( int x0, int x1, uint n, uint size, uint u, uint i ) {
+    volatile float f0 = float( double(x0)/u ), f1 = float( double(x1)/u ), fl = f1-f0;
+    volatile double s = double(fl)/n, w = s<1 ? 1.0 : s, sup = w*0.5, t;
+    ss = 1.0/w; c = (i+0.5)*s; c = f0+c;
+    t = c-sup; t = t+0.5; a = t<0 ? 0 : t<size ? int(t) : int(size);
+    t = c+sup; t = t+0.5; b = t<0 ? 0 : t<size ? int(t) : int(size);
+  }
+  uint in( int x ) const { volatile double t = x-c; t = t+0.5; t = t*ss; return (t>-0.5) && (t<=0.5); }
+};
+
 // The weights that make n pixels of the part x0..x1 (1/FX) of a line of size: wide
 // for each, a multiple of 8, with zeros after those that count.
 struct Weights {
@@ -576,7 +591,7 @@ struct Weights {
   struct Key { uint f; int x0,x1; uint n,size,u,f_low; } K; uint used;
 
   // n pixels of x0..x1, where a pixel is u and there are size of them.  f_low, for
-  // FLT_POINT: the lower one if it is between two.
+  // FLT_POINT: the lower one if it is between two.  2, for FLT_BOX: as Pillow does it.
   static const Weights& get( uint f, int x0, int x1, uint n, uint size, uint u=FX, uint f_low=0 ) {
     enum { MOST = 16 }; static Weights S[MOST]; static uint at;
     uint i,j=0; const Key k = { f,x0,x1,n,size,u,f_low };
@@ -591,7 +606,7 @@ struct Weights {
 
   void done( void ) { free(first); free(cnt); free(w); free(h); }
   void make( uint f, int x0, int x1, uint _n, uint size, uint u, uint f_low ) {
-    uint i; int j,a,b; sqword len = x1-x0, c, num, den, sup, t, sum, all, lo, hi;
+    uint i; int j,a,b; sqword len = x1-x0, c, num, den, sup, t, sum, all, lo, hi; PillowBox PB;
     n = _n; h = 0;
     den = 2*u*sqword(n);                                    // of the centre c
     uint f_fix = ((f>=FLT_LINEAR) && (f<=FLT_CUBIC_CV)) || (f==FLT_POINT) || (len<=sqword(u)*n);     // the filter is not widened
@@ -611,6 +626,7 @@ struct Weights {
       } else {
         a = c-sup+den/2<0 ? 0 : int((c-sup+den/2)/den); b = c+sup+den/2<0 ? 0 : int((c+sup+den/2)/den);
         if( b>int(size) ) b = int(size);
+        if( f_low==2 ) { PB.init( x0, x1, n, size, u, i ); a = PB.a; b = PB.b; }
       }
       if( (f==FLT_POINT) || (b<=a) ) {
         a = c<1 ? 0 : int((c-f_low)/den); if( a>=int(size) ) a = int(size)-1;
@@ -620,6 +636,7 @@ struct Weights {
       first[i] = a; cnt[i] = b-a; sum = all = 0;
       for( j=a; j<b; j++ ) {
         if( b-a==1 ) t = ONE28;                               // (it may be far away)
+        else if( f_low==2 ) t = PB.in( j ) ? ONE28 : 0;
         else if( (f==FLT_AREA) && !f_fix ) {
           num = (j+1)*den<hi ? (j+1)*den : hi; num -= j*den>lo ? j*den : lo;
           t = num*ONE28/den;
@@ -804,7 +821,8 @@ template <class TS, class TD> static void resize( const PlaneOf<TS>& S, PlaneOf<
     for( y=y0; y<y1; y++ ) memcpy( (void*)(D.row(uint(y))+d[0]), S.row(uint(b[1]/FX+y-d[1]))+b[0]/FX, size_t(dw)*sizeof(TS) );
     return;
   }
-  const Weights &X = Weights::get( f, b[0], b[2], uint(dw), S.w, ux ), &Y = Weights::get( f, b[1], b[3], uint(dh), S.h, uy );
+  const uint f_as = (f==FLT_BOX) && ((fine==0) || (fine==3)) ? 2 : 0;
+  const Weights &X = Weights::get( f, b[0], b[2], uint(dw), S.w, ux, f_as ), &Y = Weights::get( f, b[1], b[3], uint(dh), S.h, uy, f_as );
 #if F_AVX2
   // 32 bits are enough for the sums of bytes, see Weights.make
   const int none = 0x7FFFFFFF; const uint sw = up8( S.w ), tw = up8( uint(dw) );
@@ -1029,19 +1047,20 @@ static void sample( const Plane& S, Plane& D, const int* b ) {
 // Decoded, turned images of A.  Whoever tries many Pipes needs them again.
 struct Sources {
   enum { N = 10 };
-  const Frame* A;
+  const Frame* A; uint f_four;          // it is to be CMYK, of CMYK
   struct Src { uint key,ok,used; int tilt[2]; Plane p[4]; } s[N]; uint t;
   // and what was scaled of them, if f_keep
   struct Out { Pipe M; uint c,y0,y1,used; Plane p; } o[N]; uint f_keep;
   // Those that are bent: of which, and by what
   struct Bent { struct Key { uint k,id; int tilt[2],dst[4]; sqword b[4]; } K; uint ok; Plane p[4]; } bent;
 
-  void init( const Frame* _A, uint _keep=0 ) { bzero( *this ); A=_A; f_keep=_keep; }
+  static uint four( const Frame& A, const Frame& B ) { return (A.nc==4) && (B.nc==4); }
+  void init( const Frame* _A, uint _four, uint _keep=0 ) { bzero( *this ); A=_A; f_four=_four; f_keep=_keep; }
   void done( void ) {
     uint i,j;
     for( i=0; i<N; i++ ) { for( j=0; j<4; j++ ) s[i].p[j].done(); o[i].p.done(); }
     for( j=0; j<4; j++ ) bent.p[j].done();
-    init( A, f_keep );
+    init( A, f_four, f_keep );
   }
 
   // The place for a scaled plane; f_new if it is not there yet.
@@ -1059,11 +1078,15 @@ struct Sources {
   }
   static uint ratio( uint a, uint b ) { return a%b ? 0 : a/b; }
 
-  // Of the components with a bit in comps at least.
+  // Of the components with a bit in comps at least.  Not planar: RGB, or CMYK as it comes
+  // out of libjpeg, or 255- that if M.neg; all of them of the size of the image.
   const Plane* get( const Pipe& M, uint comps ) {
-    uint i,j,n,z,w,h,ns, f_simple = M.simple;
-    ns = count( M ); if( M.planar || (ns<3) ) { f_simple = 0; comps &= (1u<<ns)-1; } else comps = 7;
-    uint k = (M.turn | (M.shrink<<3) | (f_simple<<5) | (M.planar<<6))+1;           // (0 is for none)
+    uint i,j,n,z,w,h,ns, f_simple = M.simple; const uint f_neg = f_four && M.neg;
+    ns = count( M );
+    if( M.planar || (ns<3) ) { f_simple = 0; comps &= (1u<<ns)-1; }
+    else if( ns==3 ) comps = 7;
+    else { comps &= 15; if( A->f_ycck && (comps&7) ) comps |= 7; }
+    uint k = (M.turn | (M.shrink<<3) | (f_simple<<5) | (M.planar<<6) | (f_neg<<7))+1;                // (0 is for none)
     if( M.warp ) {
       Bent::Key t; Pipe T = M; T.warp = 0; T.warp_id = 0; T.tilt[0] = T.tilt[1] = 0; const uint f_own = M.planar || (ns<3), v = M.turn&4;
       memset( &t, 0, sizeof(t) ); t.k = k; t.id = M.warp_id; memcpy( t.tilt, M.tilt, sizeof(t.tilt) ); memcpy( t.dst, M.dst, sizeof(t.dst) ); part_of( M, t.b );
@@ -1080,7 +1103,7 @@ struct Sources {
       return bent.p;
     }
     const uint f_tilt = M.tilt[0] || M.tilt[1]; const Plane* U = 0;
-    if( f_tilt ) { k |= 1<<8; Pipe T = M; T.tilt[0] = T.tilt[1] = 0; U = get( T, comps ); }      // (which is the last used now)
+    if( f_tilt ) { k |= 1<<9; Pipe T = M; T.tilt[0] = T.tilt[1] = 0; U = get( T, comps ); }      // (which is the last used now)
     for( i=0,j=0; i<N; i++ ) { if( (s[i].key==k) && (memcmp( s[i].tilt, M.tilt, sizeof(M.tilt) )==0) ) break; if( s[i].used<s[j].used ) j = i; }
     if( i==N ) {
       if( f_tilt ) for( i=0; i<N; i++ ) if( s[i].key==k ) j = i;           // only one of these: they are large
@@ -1110,8 +1133,12 @@ struct Sources {
         upsample( S.p[i], ratio( A->maxh*n, C.h*z ), ratio( A->maxv*n, C.v*z ), w, h, M.simple || (n==1) );
       }
     }
-    if( !M.planar && (ns==3) ) to_rgb( S.p );
-    for( i=0; i<ns; i++ ) if( ((comps&~S.ok)>>i)&1 ) turn_plane( S.p[i], M.turn );
+    const uint f_rgb = !M.planar && ((ns==3) || ((ns==4) && A->f_ycck));
+    if( f_rgb && (comps&~S.ok&7) ) to_rgb( S.p );            // (which is 255-CMY)
+    for( i=0; i<ns; i++ ) if( ((comps&~S.ok)>>i)&1 ) {
+      if( f_four && (f_neg!=(f_rgb && (i<3))) ) invert( S.p[i], 0, S.p[i].h );
+      turn_plane( S.p[i], M.turn );
+    }
     S.ok |= comps;
     return S.p;
   }
@@ -1126,7 +1153,8 @@ struct Sources {
     for( i=0; i<4; i++ ) b[i] = b[i]<-most ? -most : b[i]>most ? most : b[i];
     for( i=0; i<2; i++ ) if( b[i+2]<b[i]+FX ) b[i+2] = b[i]+FX;
   }
-  uint count( const Pipe& M ) const { return (M.planar==0) && (A->nc>=3) ? 3 : A->nc; }
+  uint count( const Pipe& M ) const { return (M.planar==0) && (A->nc>=3) ? 3+f_four : A->nc; }
+  static void invert( Plane& P, uint y0, uint y1 ) { size_t i=0,n = size_t(P.w)*(y1-y0); byte* p = P.row(y0); for( ; i<n; i++ ) p[i] = byte( 255-p[i] ); }
 };
 
 struct Predictor {
@@ -1154,7 +1182,7 @@ struct Predictor {
   // Is there any sense to it?  (It may come from a damaged file.)
   static uint valid( const Frame& A, const Frame& B, const Pipe& M ) {
     uint i,w,h; int n;
-    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) || ((M.mode==PIX_COEF) && M.warp) ) return 0;
+    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.neg>uint(Sources::four( A, B ))) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) || ((M.mode==PIX_COEF) && M.warp) ) return 0;
     if( M.mode==PIX_NONE ) return 1;
     for( i=0; i<2; i++ ) if( (M.tilt[i]>TI_MAX) || (M.tilt[i]<-TI_MAX) || ((M.mode==PIX_COEF) && M.tilt[i]) ) return 0;
     source_size( A, M, w, h );
@@ -1306,10 +1334,10 @@ struct Predictor {
   }
 
   void pixel( const Pipe& M, uint m0, uint m1, uint comps ) {
-    uint i,w,h,y0,y1,nc; Plane D[3];
+    uint i,w,h,y0,y1,nc; Plane D[4];
     const Plane* src = S->get( M, comps ); uint ns = S->count( M );
     nc = B->nc<ns ? B->nc : ns;
-    Plane *P[3], X; uint k, f_new = 1;
+    Plane *P[4], X; uint k, f_new = 1; const uint f_neg = S->f_four && M.neg;
     X.init();
     if( M.planar || (ns<3) ) {
       uint t = M.turn&4;
@@ -1321,8 +1349,9 @@ struct Predictor {
         P[0] = S->f_keep ? S->out( M, i, y0, y1, f_new ) : &X;
         if( f_new ) {
           P[0]->alloc( w, h );
-          scale( M, src[i], *P[0], i && (nc>=3) ? 128 : 0, y0, y1, b.h, B->maxh, b.v, B->maxv,
+          scale( M, src[i], *P[0], middle( i, nc ) ? 128 : 0, y0, y1, b.h, B->maxh, b.v, B->maxv,
                  t ? a.v : a.h, t ? A->maxv : A->maxh, t ? a.h : a.v, t ? A->maxh : A->maxv );
+          if( f_neg ) Sources::invert( *P[0], y0, y1 );
         }
         blocks( M, *P[0], i, m0, m1, 1, 1 );
         X.done();
@@ -1330,11 +1359,19 @@ struct Predictor {
       return;
     }
     y0 = m0*B->maxv*8; y1 = m1*B->maxv*8; if( y1>B->h ) y1 = B->h;
-    for( i=0; i<3; i++ ) D[i].init();
-    if( S->f_keep ) for( f_new=0,i=0; i<3; i++ ) { P[i] = S->out( M, i, y0, y1, k ); f_new |= k; }
-    else for( i=0; i<3; i++ ) P[i] = D+i;
-    if( f_new ) {
-      for( i=0; i<3; i++ ) { P[i]->done(); P[i]->alloc( B->w, B->h ); scale( M, src[i], *P[i], 0, y0, y1, 1,1,1,1,1,1,1,1 ); }
+    // What is to be YCC is made at once
+    const uint f_ycc = (ns==3) || B->f_ycck; uint need = comps&((1u<<ns)-1), anew = 0;
+    if( f_ycc && ((ns==3) || (need&7)) ) need |= 7;
+    for( i=0; i<4; i++ ) { D[i].init(); P[i] = D+i; }
+    for( i=0; i<ns; i++ ) if( (need>>i)&1 ) {
+      k = 1; if( S->f_keep ) P[i] = S->out( M, i, y0, y1, k );
+      if( k ) anew |= f_ycc && (i<3) ? 7 : 1u<<i;
+    }
+    for( i=0; i<ns; i++ ) if( (anew>>i)&1 ) {
+      P[i]->done(); P[i]->alloc( B->w, B->h ); scale( M, src[i], *P[i], 0, y0, y1, 1,1,1,1,1,1,1,1 );
+      if( S->f_four && (f_neg!=(f_ycc && (i<3))) ) Sources::invert( *P[i], y0, y1 );
+    }
+    if( f_ycc && (anew&7) ) {
       Plane V[3];
       for( i=0; i<3; i++ ) { V[i] = *P[i]; V[i].p = P[i]->row(y0); V[i].h = y1-y0; }
       to_ycc( V, M.bgr );
@@ -1345,8 +1382,11 @@ struct Predictor {
       if( rx*b.h!=B->maxh || ry*b.v!=B->maxv ) continue;
       blocks( M, *P[i], i, m0, m1, rx, ry );
     }
-    for( i=0; i<3; i++ ) D[i].done();
+    for( i=0; i<4; i++ ) D[i].done();
   }
+
+  // Is it a difference of colours, which is 128 if there is none?
+  uint middle( uint i, uint nc ) const { return (i==1 || i==2) && (nc>=3) && ((B->nc<4) || B->f_ycck); }
 
   // By a Map.  Its pixels are not rounded to 8 bits.
   void freely( const Pipe& M, uint m0, uint m1, uint comps ) {
@@ -1376,7 +1416,7 @@ struct Predictor {
         m[size_t(y-a)*mw+uint(x)] = shr( v, MWB-MFB );
       }
 #endif
-      const int black = i && (nc>=3) ? 128<<MFB : 0;
+      const int black = middle( i, nc ) ? 128<<MFB : 0;
       const int c0 = int(uint(M.dst[0])/rx), c1 = int(cdiv( uint(M.dst[2]), rx )), r0 = int(uint(M.dst[1])/ry), r1 = int(cdiv( uint(M.dst[3]), ry ));
       for( j=y0; j<y1; j++ ) {
         int* v = o+size_t(j-m0*b.v*8)*W; q = Y.w+size_t(j)*Y.wide;

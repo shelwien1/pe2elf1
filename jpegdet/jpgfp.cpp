@@ -310,10 +310,23 @@ struct Hasher {
       return (P.cf_f.ci[0].component_id=='R') && (P.cf_f.ci[1].component_id=='G') &&
              (P.cf_f.ci[2].component_id=='B') ? CS_RGB : CS_FIRST;
     }
-    if( (n==4) && f_same && P.saw_Adobe_marker ) return P.Adobe_transform==2 ? CS_YCCK : CS_CMYK;
+    if( (n==4) && P.saw_Adobe_marker ) return P.Adobe_transform==2 ? CS_YCCK : CS_CMYK;
     // a camera's raw data: its colours are next to each other
     if( (n==2) || (n==4) ) return f_same ? CS_MEAN : CS_FIRST;
     return CS_FIRST;
+  }
+
+  // As many pixels as A has: components of CMYK may be subsampled, too.
+  static uint like( Plane& L, const Plane& A ) {
+    uint x,y,i,j; int* p;
+    if( (L.w==A.w) && (L.h==A.h) && (L.ux==A.ux) && (L.uy==A.uy) ) return 1;
+    p = (int*)malloc( size_t(A.w)*A.h*sizeof(int) ); if( p==0 ) return 0;
+    for( y=0; y<A.h; y++ ) {
+      j = uint( (y*A.uy+A.uy/2)/L.uy ); if( j>=L.h ) j = L.h-1;
+      for( x=0; x<A.w; x++ ) { i = uint( (x*A.ux+A.ux/2)/L.ux ); p[ size_t(y)*A.w+x ] = L.p[ size_t(j)*L.w + (i<L.w ? i : L.w-1) ]; }
+    }
+    free( L.p ); L.p = p; L.w = A.w; L.h = A.h; L.ux = A.ux; L.uy = A.uy;
+    return 1;
   }
 
   // The grey image: plane A, plus Cb of plane B, if there is one, at 69/256.
@@ -330,6 +343,7 @@ struct Hasher {
     for( ok=1,c=0; c<n; c++ ) if( ok ) ok = shrink( P, c, *this, T[c] );
     A = T[0];
     if( ok && (cs==CS_FIRST) && (P.cf_f.nc==3) ) ok = shrink( P, 1, *this, B );
+    if( ok && n>1 ) for( c=1; c<n; c++ ) if( ok ) ok = like( T[c], A );
     if( ok && n>1 ) for( m=size_t(A.w)*A.h,i=0; i<m; i++ ) {
       int& o = A.p[i];
       #define S(c) (T[c].p[i])

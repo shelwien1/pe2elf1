@@ -51,6 +51,7 @@ struct Finder {
   byte* cls[4]; uint n_cls[4][NCLS];    // each block of those rows: how much there is in it
   Params P; double best;                // what is best yet, about how many bits
   uint  comps;                          // for these components
+  uint  f_four,key;                     // CMYK of CMYK; the component that tells most, as a bit
   Pipe  all_M; double all_best;         // the best of those tried with all components
   double near;                          // so few that the way is right
   uint  tried;
@@ -73,22 +74,31 @@ struct Finder {
     mn = uint( 1000/n )+3;
     if( mn*5/4>=B->mcuy ) mn = B->mcuy;
     m0 = (B->mcuy-mn)/2;
-    SA.init( A, 1 ); R.init( A, B, mn, &SA );
+    f_four = Sources::four( *A, *B ); key = 1;
+    SA.init( A, f_four, 1 ); R.init( A, B, mn, &SA );
     classes();
     near = double(n)*mn/2; if( near>200 ) near = 200; near *= double(mn)/B->mcuy;
     if( A->f_ok==0 ) return;
     // A about twice as large as B, and not huge
     for( s=0; (s<3) && (size_t(A->w>>(s+1))*(A->h>>(s+1))>=(size_t(B->w)*B->h*3+60000)); s++ );
-    Q.init(); decode_plane( *A, 0, 8>>s, Q ); a.make( Q ); Q.done();
+    Q.init(); if( f_four ) inks( SA, s, Q ); else decode_plane( *A, 0, 8>>s, Q ); a.make( Q ); Q.done();
     sx = double(A->w)/a.w; sy = double(A->h)/a.h;
-    decode_plane( *B, 0, 8, Q ); b.make( Q ); Q.done();
+    if( f_four ) { Sources SB; SB.init( B, 1 ); inks( SB, 0, Q ); SB.done(); } else decode_plane( *B, 0, 8, Q );
+    b.make( Q ); Q.done();
     bars();
+  }
+  // How much ink there is, of all colours: one of them may be missing, and in YCCK they are
+  // something else.
+  static void inks( Sources& S, uint shrink, Plane& Q ) {
+    Pipe M; memset( &M, 0, sizeof(M) ); M.mode = PIX_PIXEL; M.shrink = shrink; M.simple = 1; M.neg = 1;
+    const Plane* p = S.get( M, 15 ); uint x,y; Q.alloc( p[0].w, p[0].h );
+    for( y=0; y<Q.h; y++ ) { const byte *c = p[0].row(y), *m = p[1].row(y), *l = p[2].row(y), *k = p[3].row(y); byte* o = Q.row(y); for( x=0; x<Q.w; x++ ) o[x] = byte( (c[x]*54+m[x]*105+l[x]*20+k[x]*77)>>8 ); }
   }
   void done( void ) { uint i; free( cells.v ); free( seen ); a.done(); b.done(); R.done(); SA.done(); try_map.done(); rival_map.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
 
   void classes( void ) {
     uint i,j,k,x,y; uint *s,*t; size_t n; const short* p;
-    memset( n_cls, 0, sizeof(n_cls) );
+    memset( n_cls, 0, sizeof(n_cls) ); double most=0,all;
     for( i=0; i<4; i++ ) {
       cls[i] = 0; if( i>=B->nc ) continue;
       const Comp& C = B->c[i]; n = size_t(C.bw)*C.v*mn;
@@ -98,6 +108,7 @@ struct Finder {
         p = C.p+(size_t(y+m0*C.v)*C.bw+x)*64;
         for( s[j]=0,k=1; k<64; k++ ) s[j] += uint(absi(p[k]))*C.q[k];
       }
+      if( f_four ) { for( all=0,j=0; j<n; j++ ) all += s[j]; if( all>most ) { most = all; key = 1u<<i; } }
       memcpy( t, s, n*sizeof(uint) ); qsort( t, n, sizeof(uint), cmp_uint );
       for( j=0,y=0; y<C.v*mn; y++ ) for( x=0; x<C.bw; x++,j++ ) {
         if( (x>=C.w8) || (y+m0*C.v>=C.h8) ) { cls[i][j] = 255; continue; }
@@ -425,7 +436,7 @@ struct Finder {
     if( opt_v>1 ) printf( "  tilt %.5f %.5f, by %.3f: %.2f,%.2f-%.2f,%.2f\n", ti[0], ti[1], off, p[1].x0, p[1].y0, p[1].x1, p[1].y1 );
     if( off<0.1 ) return 0;
     double t0[2] = { 0, 0 }; align( g, p[0], t0, d, 0 );
-    memset( &M, 0, sizeof(M) ); M.mode = PIX_PIXEL; M.planar = 1; M.turn = byte(g); M.filter = FLT_AREA; comps = 1;
+    memset( &M, 0, sizeof(M) ); M.mode = PIX_PIXEL; simplest( M ); M.turn = byte(g); M.filter = FLT_AREA; comps = key;
     while( (M.shrink<3) && (q.x1-q.x0>=w*(2<<M.shrink)) && (q.y1-q.y0>=h*(2<<M.shrink)) ) M.shrink++;
     for( i=0; i<2; i++ ) { tilt[0] = i ? tilt_of( ti[0] ) : 0; tilt[1] = i ? tilt_of( ti[1] ) : 0; best = 1e30; set_box( M, p[i], d ); attempt( M ); c[i] = best; }
     if( c[1]<c[0]*0.99 ) { q = p[1]; return 1; }
@@ -435,6 +446,10 @@ struct Finder {
   static int tilt_of( double t ) { return int( floor( t*(1<<TIB)/16+0.5 ) )*16; }    // not finer than makes a difference
 
   // --- Trying.
+
+  // By the components as they are: takes less, and is about the same but for CMYK, which may
+  // be of YCCK.
+  void simplest( Pipe& M ) const { M.planar = f_four==0; M.neg = f_four; }
 
   // Nothing left to gain?
   uint exact( void ) const { return best<=near; }
@@ -467,7 +482,7 @@ struct Finder {
       printf( "  %s, turn %s, 1/%u, %.2f,%.2f-%.2f,%.2f to %i,%i-%i,%i, %s%s%s%s%s%s%s%s", M.planar ? "planes" : "pixels", turn_name[M.turn], 1u<<M.shrink,
         double(M.box[0])/FX, double(M.box[1])/FX, double(M.box[2])/FX, double(M.box[3])/FX, M.dst[0], M.dst[1], M.dst[2], M.dst[3],
         M.thumb==TH_IM ? "-thumbnail" : flt_name[M.filter],
-        M.thumb==TH_GAP ? " after averaging" : "", M.fine==1 ? " fine" : M.fine==2 ? " fine, columns first" : M.fine ? " columns first" : "", M.clip ? " of that part alone" : "", M.bgr ? ", red and blue swapped" : "", M.simple ? ", simple upsampling" : "",
+        M.thumb==TH_GAP ? " after averaging" : "", M.fine==1 ? " fine" : M.fine==2 ? " fine, columns first" : M.fine ? " columns first" : "", M.clip ? " of that part alone" : "", M.bgr ? ", red and blue swapped" : M.neg ? ", inverted" : "", M.simple ? ", simple upsampling" : "",
         M.cosited==1 ? ", point chroma" : M.cosited ? ", cosited chroma" : "", M.dct==DCT_IFAST ? ", ifast" : M.dct ? ", exact dct" : "" );
     }
     printf( ": %.1f\n", c );
@@ -568,7 +583,15 @@ struct Finder {
       tilt[0] = tilt[1] = 0; recipes( bg, full, full, all ); i = exact();
       if( i==0 ) { tilt[0] = ti[0]; tilt[1] = ti[1]; }
     }
-    if( i==0 ) { if( f_tilt || tilted( bg, q, bd ) ) bq = q; recipes( bg, bq, q, bd ); }
+    if( i==0 ) {
+      const Rect r = q, u = bq; if( f_tilt || tilted( bg, q, bd ) ) bq = q;
+      if( (tilt[0] || tilt[1]) && (B->w*B->h<=65536) ) {     // in a small one that may be by chance
+        const int ti[2] = { tilt[0], tilt[1] };
+        tilt[0] = tilt[1] = 0; recipes( bg, u, r, bd ); i = exact();
+        if( i==0 ) { tilt[0] = ti[0]; tilt[1] = ti[1]; }
+      }
+      if( i==0 ) recipes( bg, bq, q, bd );
+    }
     if( (all_best<1e30) && memcmp( &all_M, &real.M, sizeof(all_M) ) ) { P.M = all_M; best = all_best; judge_both( P ); }
     freely(); warped();
     best = estimate_all( real );
@@ -585,8 +608,8 @@ struct Finder {
   // Does it help at all?
   uint related( uint g, const Rect& q, const Rect& d ) {
     Pipe M; double none; memset( &M, 0, sizeof(M) );
-    comps = 1; none = estimate( M );
-    M.mode = PIX_PIXEL; M.planar = 1; M.turn = byte(g); M.filter = FLT_AREA;
+    comps = key; none = estimate( M );
+    M.mode = PIX_PIXEL; simplest( M ); M.turn = byte(g); M.filter = FLT_AREA;
     while( (M.shrink<3) && (q.x1-q.x0>=(d.x1-d.x0)*(2<<M.shrink)) && (q.y1-q.y0>=(d.y1-d.y0)*(2<<M.shrink)) ) M.shrink++;
     set_box( M, q, d ); best = 1e30; attempt( M );
     return best<none*0.95;
@@ -650,17 +673,19 @@ struct Finder {
   // What gives the best result, if part q of A (turned by g) is part d of B; r is
   // what q would be to fit best.
   Rect nice[3];                         // where else the box may be
+  static uint same_size( const Rect& q, const Rect& d ) { return (fabs( (q.x1-q.x0)/(d.x1-d.x0)-1 )<0.02) && (fabs( (q.y1-q.y0)/(d.y1-d.y0)-1 )<0.02); }
   void recipes( uint g, Rect q, const Rect& r, Rect d ) {
     Pipe M; uint i,j,n,s; Params top[4]; double c[4]; Rect t; double was;
     static const byte first[] = { FLT_AREA, FLT_LANCZOS3, FLT_CATROM, FLT_TRIANGLE, FLT_LINEAR };
     const double kx = (q.x1-q.x0)/(d.x1-d.x0), ky = (q.y1-q.y0)/(d.y1-d.y0), k = kx<ky ? kx : ky;
-    memset( &M, 0, sizeof(M) ); M.turn = g;
-    if( (fabs(kx-1)<0.02) && (fabs(ky-1)<0.02) ) {
+    memset( &M, 0, sizeof(M) ); M.turn = g; M.neg = f_four;
+    const uint f_q = same_size( q, d ), f_r = same_size( r, d );
+    if( f_q || f_r ) {
       // The same size: without a scaler, from whole pixels
       Rect o[4], e = d; n = 0;
       e.x0 = e.y0 = 0; e.x1 = B->w; e.y1 = B->h;
       for( i=0; i<4; i++ ) {
-        const Rect& f = i&1 ? r : q; if( (i&2) && (memcmp( &d, &e, sizeof(e) )==0) ) break;
+        const Rect& f = (f_q==0) || ((i&1) && f_r) ? r : q; if( (i&2) && (memcmp( &d, &e, sizeof(e) )==0) ) break;
         t.x0 = floor( f.x0+0.5 ); t.y0 = floor( f.y0+0.5 );
         if( i<2 ) { t.x0 -= d.x0; t.y0 -= d.y0; }                                // all of B, or what is between the bars
         t.x1 = t.x0+(i<2 ? e.x1 : d.x1-d.x0); t.y1 = t.y0+(i<2 ? e.y1 : d.y1-d.y0);
@@ -677,7 +702,7 @@ struct Finder {
     }
     // The scaler, by the first component alone.
     for( n=1; (n<4) && (k>=(1<<n)*0.99); n++ );
-    M.mode = PIX_PIXEL; M.planar = 1; comps = 1;
+    M.mode = PIX_PIXEL; simplest( M ); comps = key;
     // All of A, or its middle, cut at whole pixels or not?
     const double W = tw(g), H = th(g), w = d.x1-d.x0, h = d.y1-d.y0, ra = W*h/(H*w);
     double oc = 1e30; Rect* o = nice;
@@ -708,18 +733,20 @@ struct Finder {
     for( s=0; s<n; s++ ) {
       best = 1e30; Pipe N = top[s].M; N.planar = 0; attempt( N ); const double usual = best;
       for( i=0; i<4; i++ ) { N.thumb = i&1 ? uint(TH_GAP) : 0; N.fine = i&2 ? 3 : 0; if( (i<2) || (g&4) ) attempt( N ); }
+      if( f_four && !exact() ) { const Pipe T = N; N = P.M; N.neg = 0; attempt( N ); N = T; }
       if( !exact() ) {                                       // ImageMagick's
         N.fine = im_order( M, q, d ); N.dct = DCT_IFAST; N.thumb = TH_IM; attempt( N );
         N.filter = FLT_LANCZOS3; N.thumb = 0; attempt( N ); N.dct = DCT_ISLOW; attempt( N );
       }
       if( exact() || (best<usual*0.1) ) { details( 1 ); judge_both( P ); return; }
       if( best<was ) was = best;
+      if( f_four ) continue;
       best = 1e30; P = top[s]; P.M.planar = 0; P.M.bgr = 1; attempt( P.M );
       if( exact() ) { judge_both( P ); return; }
       if( best<swapped ) swapped = best;
     }
     if( swapped<was*0.9 ) { M.planar = 0; M.bgr = 1; }
-    comps = 1;
+    comps = key;
     // Each scale to decode at gets its chance: they are much alike.  From the
     // smallest, which take the least time, so that the box is about right later.
     was = 1e30;
@@ -768,7 +795,7 @@ struct Finder {
     if( exact() || (real_best<100) || (real.M.mode==PIX_NONE) ) return;
     const Rect q = box_of( real.M );
     free_P = real; free_P.f_fit = 1;
-    M.mode = PIX_FREE; M.planar = 1; M.shrink = 0; M.simple = M.filter = M.fine = M.thumb = M.bgr = M.clip = M.cosited = M.dct = 0;
+    M.mode = PIX_FREE; M.planar = 1; M.shrink = 0; M.simple = M.filter = M.fine = M.thumb = M.bgr = M.neg = M.clip = M.cosited = M.dct = 0;
     default_box( *A, *B, M ); if( real.M.mode==PIX_PIXEL ) memcpy( M.dst, real.M.dst, sizeof(M.dst) );
     for( i=0; i<B->nc; i++ ) if( (B->maxh%B->c[i].h) || (B->maxv%B->c[i].v) ) return;
     const uint nc = measured();
@@ -984,8 +1011,8 @@ struct Finder {
     for( k=0; k<2; k++ ) {
       N = was.M; set_box( N, q, d, k );
       if( k && (memcmp( M.box, N.box, sizeof(M.box) )==0) ) break;
-      M = N; P = was; comps = 1; best = 1e30;
-      if( M.bgr==0 ) N.planar = 1;
+      M = N; P = was; comps = key; best = 1e30;
+      if( (M.bgr==0) && !f_four ) N.planar = 1;
       for( i=0; i<FLT_ALL; i++ ) { N.filter = i; attempt( N ); }
       M.filter = P.M.filter;
       P = was; best = c; comps = 15; attempt( M );
@@ -1058,7 +1085,7 @@ struct Finder {
     if( exact() ) return;
     M = P.M; M.planar ^= 1; attempt( M );
     M = P.M; M.simple ^= 1; attempt( M );
-    M = P.M; M.planar = 0; M.bgr = 1; attempt( M );
+    M = P.M; M.planar = 0; if( f_four ) M.neg ^= 1; else M.bgr = 1; attempt( M );
     for( i=1; i<3; i++ ) { M = P.M; M.cosited = i; attempt( M ); }
     for( i=0; i<3; i++ ) { M = P.M; M.dct = i; attempt( M ); }
   }
@@ -1067,8 +1094,8 @@ struct Finder {
   void polish( double s, double end ) {
     Pipe M; uint i; double e; int k,j;
     if( exact() ) return;
-    const uint pl = P.M.planar; if( P.M.bgr==0 ) P.M.planar = 1;
-    comps = 1; best = estimate( P.M );
+    const uint pl = P.M.planar; if( (P.M.bgr==0) && !f_four ) P.M.planar = 1;
+    comps = key; best = estimate( P.M );
     const double kx = double(P.M.box[2]-P.M.box[0])/(P.M.dst[2]-P.M.dst[0])/FX, ky = double(P.M.box[3]-P.M.box[1])/(P.M.dst[3]-P.M.dst[1])/FX;
     for( ; s>end; s/=2 ) for( i=0; i<6; i++ ) for( j=-1; j<=1; j+=2 ) for( k=0; k<8; k++ ) {
       M = P.M; e = s*j;

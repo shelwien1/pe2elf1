@@ -298,6 +298,7 @@ struct Scan {
 struct Frame {
   uint f_ok, w,h,prec,nc,f_prog,f_arith;
   uint maxh,maxv,mcux,mcuy;
+  uint f_ycck;            // of 4 components: as libjpeg sees it, by the Adobe marker
   Comp c[4];
 
   void clear( void ) { bzero( *this ); }
@@ -364,7 +365,7 @@ struct Frame {
 struct Tables {
   word q[4][64]; uint q_ok[4];
   Huff dc[4],ac[4];
-  uint ri;
+  uint ri, adobe;         // 1+the transform in the Adobe marker
   byte dcL[16],dcU[16],acK[16];
   void init( void ) {
     uint i; const byte* s;
@@ -395,6 +396,9 @@ struct Tables {
         s += 17+n; l -= 17+n;
       }
       return 1;
+    case 0xEE:
+      if( (l>=12) && (memcmp( s, "Adobe", 5 )==0) ) adobe = 1+s[11];
+      return 1;
     case 0xDD:
       if( l!=2 ) return 0;
       ri = s[0]*256+s[1];
@@ -418,6 +422,7 @@ static uint read_sos( Frame& F, const Tables& T, const byte* s, uint l, Scan& S 
   uint i,j,n=0;
   bzero( S );
   if( !F.f_ok || (l<1) || (s[0]<1) || (s[0]>4) || (l!=s[0]*2+4u) ) return 0;
+  F.f_ycck = (F.nc==4) && (T.adobe>1);
   S.nc = s[0]; S.ri = T.ri; S.pad = 1; S.eobmax = 14; S.stop = ~0u;
   for( i=0; i<S.nc; i++ ) {
     for( j=0; j<F.nc; j++ ) if( F.c[j].id==s[1+i*2] ) break;

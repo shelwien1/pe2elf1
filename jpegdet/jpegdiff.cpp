@@ -38,6 +38,7 @@
 //  2. What was done to file1 to get file2 is found by trying (jpgfind.inc): how
 //     it is turned, what part of it was taken, how it was scaled and by what
 //     filter, which IDCT size, upsampling, colour conversion, rounding, DCT.
+//     CMYK is CMYK or YCCK by its Adobe marker, and one can be made of the other.
 //     If one is turned a bit against the other, as scans are, by how much (up to
 //     about 7 degrees) is had by least squares from how pixels are off.
 //     Only "c" does this.  What it finds goes to the .dif, "-v" shows it.
@@ -74,8 +75,9 @@
 // and returns 0 file2 can be deleted.
 //
 // A .dif has a CRC32 of file2, so "d" says so if file1 is not the one it was made
-// with, or the .dif is damaged.  All that "d" depends on is done with integers:
-// a .dif made by one build can be used by any other.  There is no promise that
+// with, or the .dif is damaged.  All that "d" depends on is done with integers,
+// or in doubles one step at a time where a program is followed that does so:
+// a .dif made by one build can be used by any other (all of them are for 64 bits).  There is no promise that
 // another version of this program can read it, as every change to what is
 // predicted changes the format.
 //
