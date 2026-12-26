@@ -288,6 +288,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   __local int lps_[LG][BLKS*16], lpr_[LG][16], lsb_[LG][16], lzn_[LG][16], lzs_[LG][2*H], lsum_[LG][2*H], lg_[LG][1];
   __local short lo2_[LG][16*8], lz_[LG][H];
   __local ushort lpo_[LG][16*8], lrw_[LG][16*8];
+  __local int2 lge_[LG][4*SETS];        // the half's first-layer rows: the error to learn from, node and place
   __local uchar laj_[LG][16];           // by node, the entry of the final maps' rows to learn
   __local uint lmi_[LG][16*MAXK];       // by node and context: the map entry (bit 31: used)<<16, the run entry*2 + its bit (0: none)
   __local uint lF_[LG][F_N], lnib_[LG][1], li_[LG][16], lzz_[LG][1];
@@ -314,6 +315,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
 #define lz lz_[sub]
 #define lpo lpo_[sub]
 #define lrw lrw_[sub]
+#define lge lge_[sub]
 #define laj laj_[sub]
 #define lmi lmi_[sub]
 #define lF lF_[sub]
@@ -691,6 +693,16 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       TICK(6);
       const uint nib = lnib[0];                            // 16..31
       if( hf ) y = ((c0&15)<<4)|(nib&15);
+      // the first layer's rows, by depth and set: the error to learn from (0:
+      // none), the node and the gradients' place; once for the work-items of each
+      TASKS(z, 4*S, 0) {
+        const uint dd = z&3, s = z>>2, nd = nib>>(4-dd), bit = (nib>>(3-dd))&1;
+        int er = act ? (int)(bit<<16)-lpo[nd*8+s] : 0;
+        if( abs(er)<P.gs )                                 // a bit it predicted well: 1 in 2^gl learn, by 2^gl
+          er = P.gl && !((((t*P.nl+b+1)*0x9E3779B1u)+(hf*4+dd)*0x85EBCA6Bu)>>(32-P.gl)) ? er*(1<<P.gl) : 0;
+        lge[z] = (int2)(er, (int)(lrw[nd*8+s]*KP2|nd<<24));
+      }
+      LOC;
       // ---- what the half adds to the shared counts and gradients ----
       // (timing only, GSTT2_CL_OPT: XM leaves out the maps' counts, XK the
       // second marks, XG the first layer's gradients, XC the rows' uses and
@@ -705,20 +717,15 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         if( mk[p]>>31 ) { const uint h = mk[p]&0x7FFFFFFF; atomic_or(MRK+(h>>4), 2u<<((h&15)*2)); }      // used before
 #endif
       }
-      EACH(p, PG) {                                        // the first layer: a pair of inputs, a set, a bit
-        const uint q = lid+p*W, z = q/KP2, j = q-z*KP2, dd = z&3, s = z>>2;
-        if( s>=S || !act ) continue;
-        const uint nd = nib>>(4-dd), bit = (nib>>(3-dd))&1;
-        const int x = lx.i[nd*KP2+j];
-        int er = (int)(bit<<16)-lpo[nd*8+s];
-        if( abs(er)<P.gs ) {                               // a bit it predicted well: 1 in 2^gl learn, by 2^gl
-          if( !P.gl || ((((t*P.nl+b+1)*0x9E3779B1u)+(hf*4+dd)*0x85EBCA6Bu)>>(32-P.gl)) ) continue;
-          er *= 1<<P.gl;
-        }
-        const uint w = lrw[nd*8+s]*KP2+j;
-        const int a = bk_grad((short)x, er), c = bk_grad(x>>16, er);
+      EACH(p, PG) {                                        // the first layer: a pair of inputs of a row
+        const uint q = lid+p*W, z = q/KP2, j = q-z*KP2;
+        if( z>=4*S ) continue;
+        const int2 g = lge[z];
+        if( !g.x ) continue;
+        const int x = lx.i[(g.y>>24)*KP2+j];
+        const int a = bk_grad((short)x, g.x), c = bk_grad(x>>16, g.x);
 #if !defined(XG) && !defined(XA)
-        if( a|c ) { GADD(w, a, c); }
+        if( a|c ) { GADD((uint)(g.y&0xFFFFFF)+j, a, c); }
 #endif
       }
       TICK(7);
@@ -805,6 +812,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
 #undef lz
 #undef lpo
 #undef lrw
+#undef lge
 #undef laj
 #undef lmi
 #undef lF
