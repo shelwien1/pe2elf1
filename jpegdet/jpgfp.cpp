@@ -647,6 +647,7 @@ static uint get_line( const char* s, FPP& F, const char*& name ) {
   }
   n = 0;
   if( (sscanf( s, " %8X%8X.%1u %ux%u%n", &hi, &lo, &F.turn, &F.w, &F.h, &n )!=5) || (n==0) || (F.turn>7) ) return 0;
+  if( (F.w==0) || (F.h==0) ) return 0;
   F.coef = (qword(hi)<<32) | lo;
   s += n;
   if( *s=='!' ) { F.f_bad = 1; s++; }

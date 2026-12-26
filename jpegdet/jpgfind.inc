@@ -183,24 +183,36 @@ struct Finder {
     return n*(log2( 1+m )+m*log2( 1+1/m )+m/(1+m));
   }
 
+  enum { BLACK = 8 };
   void bars( void ) {
-    uint t=0,l=0,r=b.w,e=b.h; const double k=20;
+    uint t=0,l=0,r=b.w,e=b.h,i,ok=0; const double k=20;
     dst.x0 = 0; dst.y0 = 0; dst.x1 = b.w; dst.y1 = b.h;
     while( (t<b.h/3) && (b.mean( 0, t, b.w, t+1 )<k) ) t++;
     while( (e>b.h*2/3) && (b.mean( 0, e-1, b.w, e )<k) ) e--;
     while( (l<b.w/3) && (b.mean( l, 0, l+1, b.h )<k) ) l++;
     while( (r>b.w*2/3) && (b.mean( r-1, 0, r, b.h )<k) ) r--;
-    // Not both: the image itself may be dark there.  The one that gives A's shape.
+    // Not both: the image itself may be dark there.  The one that gives A's shape, unless it
+    // takes both to do that.
     const double w = b.w, h = b.h, R = double(A->w)/A->h;
     double x = (t>1) && (e<b.h-1) ? shape( w/(e-t), R ) : 9, y = (l>1) && (r<b.w-1) ? shape( (double(r)-l)/h, R ) : 9;
-    if( (x>0.3) && (y>0.3) ) return;
+    const double z = (x<9) && (y<9) ? shape( (double(r)-l)/(e-t), R ) : 9;
+    if( (z<0.05) && (z<x*0.25) && (z<y*0.25) ) { dst.x0 = l; dst.y0 = t; dst.x1 = r; dst.y1 = e; dst1 = dst; return; }
+    dst1 = dst;
+    if( (x>0.3) && (y>0.3) ) ;
     // There may be a dark line or two next to them
-    if( x<y ) {
+    else if( x<y ) {
       dst.y0 = t; dst.y1 = e; x = floor( w*(w/(e-t)>1 ? 1/shape_of( R ) : shape_of( R ))+0.5 ); y = floor( (h-x)/2 );
-      dst1 = dst; if( (t>=y-3) && (e<=y+x+3) && (y>=1) ) { dst1.y0 = y; dst1.y1 = y+x; }
+      dst1 = dst; if( (t>=y-3) && (e<=y+x+3) && (y>=1) ) { dst1.y0 = y; dst1.y1 = y+x; ok = 1; }
     } else {
       dst.x0 = l; dst.x1 = r; x = floor( h*((double(r)-l)/h>1 ? shape_of( R ) : 1/shape_of( R ))+0.5 ); y = floor( (w-x)/2 );
-      dst1 = dst; if( (l>=y-3) && (r<=y+x+3) && (y>=1) ) { dst1.x0 = y; dst1.x1 = y+x; }
+      dst1 = dst; if( (l>=y-3) && (r<=y+x+3) && (y>=1) ) { dst1.x0 = y; dst1.x1 = y+x; ok = 1; }
+    }
+    // Or many, if it is of the night: so is it black where they would be?
+    for( i=0; (i<2) && (ok==0); i++ ) {
+      const double s = i ? 1/R : R; Rect f; f.x0 = f.y0 = 0; f.x1 = w; f.y1 = h;
+      if( w/s<h ) { x = floor( w/s+0.5 ); y = floor( (h-x)/2 ); ok = (y>=1) && (t>=y-3) && (e<=y+x+3) && (b.mean( 0, 0, w, y )<BLACK) && (b.mean( 0, y+x, w, h )<BLACK); f.y0 = y; f.y1 = y+x; }
+      else        { x = floor( h*s+0.5 ); y = floor( (w-x)/2 ); ok = (y>=1) && (l>=y-3) && (r<=y+x+3) && (b.mean( 0, 0, y, h )<BLACK) && (b.mean( y+x, 0, w, h )<BLACK); f.x0 = y; f.x1 = y+x; }
+      if( ok ) { dst1 = f; if( !f_bars() ) dst = f; }
     }
   }
   static double shape_of( double r ) { return r>1 ? r : 1/r; }
@@ -233,11 +245,14 @@ struct Finder {
     aa -= sa*sa/n; bb -= sb*sb/n; ab -= sa*sb/n;
     return (aa>1e-3) && (bb>1e-3) ? ab/sqrt( aa*bb ) : 0;
   }
+  // At most n of them, but 4 for the short side of a strip: with one it would be the
+  // same when mirrored.
   static void grid( const Rect& d, uint n, uint& nx, uint& ny ) {
     double w = d.x1-d.x0, h = d.y1-d.y0, k = n/(w>h ? w : h);
     if( k>1 ) k = 1;
-    nx = uint( w*k+0.5 ); ny = uint( h*k+0.5 ); if( nx<1 ) nx = 1; if( ny<1 ) ny = 1;
+    nx = cells_of( w, w*k ); ny = cells_of( h, h*k );
   }
+  static uint cells_of( double all, double x ) { const double least = all<4 ? all : 4; x = floor( (x<least ? least : x)+0.5 ); return x<1 ? 1 : uint(x); }
 
   // Move the sides of q as long as that helps, by step (of B's pixels) and less.
   double refine( uint g, Rect& q, const Rect& d, uint n, double step, double end ) {
@@ -545,9 +560,15 @@ struct Finder {
       if( m<0.97 ) { m = stretched( bg, q, bd ); m = refine( bg, q, bd, 160, 0.5, 0.03 ); }
     }
     if( opt_v>1 ) printf( "  turn %s, %.2f,%.2f-%.2f,%.2f of %.0fx%.0f to %.0f,%.0f-%.0f,%.0f: %.4f\n", turn_name[bg], q.x0,q.y0,q.x1,q.y1, tw(bg),th(bg), bd.x0,bd.y0,bd.x1,bd.y1, m );
-    if( f_tilt || tilted( bg, q, bd ) ) bq = q;
-    // 2.
-    recipes( bg, bq, q, bd );
+    // 2.  If the size is the same it may be all of A, though a part of it looked better, as
+    // when the image is dark and that was taken for bars.
+    full.x0 = full.y0 = 0; full.x1 = tw(bg); full.y1 = th(bg); i = 0;
+    if( (tw(bg)==B->w) && (th(bg)==B->h) && (memcmp( &bq, &full, sizeof(full) ) || memcmp( &bd, &all, sizeof(all) )) ) {
+      const int ti[2] = { tilt[0], tilt[1] };
+      tilt[0] = tilt[1] = 0; recipes( bg, full, full, all ); i = exact();
+      if( i==0 ) { tilt[0] = ti[0]; tilt[1] = ti[1]; }
+    }
+    if( i==0 ) { if( f_tilt || tilted( bg, q, bd ) ) bq = q; recipes( bg, bq, q, bd ); }
     if( (all_best<1e30) && memcmp( &all_M, &real.M, sizeof(all_M) ) ) { P.M = all_M; best = all_best; judge_both( P ); }
     freely(); warped();
     best = estimate_all( real );
@@ -670,8 +691,9 @@ struct Finder {
       if( best<oc*0.98 ) { oc = best; q = o[i]; }
     }
     // The bars exactly
-    if( (d.x0>0) || (d.y0>0) ) {
-      const uint f_x = d.x0>0; const Rect o = d; best = 1e30;
+    for( uint f_x=2; f_x-->0; ) {
+      if( (f_x ? d.x0 : d.y0)<=0 ) continue;
+      const Rect o = d; best = 1e30;
       for( i=0; i<9; i++ ) {
         Rect e = o; const int x = int(i%3), y = int(i/3);    // 0 first
         (f_x ? e.x0 : e.y0) += x==2 ? -1 : x; (f_x ? e.x1 : e.y1) += y==2 ? -1 : y;

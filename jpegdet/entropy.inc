@@ -295,7 +295,7 @@ uint dec_mcu_seq( void ) {
     CF( cf_block( blkn ); )
     s = huff_decode( *dc_cur[blkn] );
     if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
-    s += last_dc_val[ci];
+    s = short( s+last_dc_val[ci] );                     // (as wide as libjpeg's coefficients)
     last_dc_val[ci] = s;
     CF( cf_add( 0, s ); )
     for( k=1; k<64; k++ ) {
@@ -335,7 +335,7 @@ uint dec_mcu_dc_first( void ) {
     CF( cf_block( blkn ); )
     s = huff_decode( *dc_cur[blkn] );
     if( s ) { r = int(get_bits(s)); s = HUFF_EXTEND(r,s); }
-    s += last_dc_val[ci];
+    s = short( s+last_dc_val[ci] );                     // (as wide as libjpeg's coefficients)
     last_dc_val[ci] = s;
     CF( cf_add( 0, s*(1<<Al) ); )
     e_blocks++;
@@ -643,7 +643,7 @@ uint ar_decode_dc( uint ci, uint tbl ) {
   st += 14;
   while( m >>= 1 ) if( arith_decode(st) ) v |= m;
   v += 1; if( sign ) v = -v;
-  ar_last_dc[ci] += v;
+  ar_last_dc[ci] = short( ar_last_dc[ci]+v );
   return 1;
 }
 

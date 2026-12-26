@@ -1061,8 +1061,9 @@ struct Sources {
 
   // Of the components with a bit in comps at least.
   const Plane* get( const Pipe& M, uint comps ) {
-    uint i,j,n,z,w,h,ns, k = (M.turn | (M.shrink<<3) | (M.simple<<5) | (M.planar<<6))+1;
-    ns = count( M ); if( M.planar || (ns<3) ) { k &= ~uint(1<<5); comps &= (1u<<ns)-1; } else comps = 7;
+    uint i,j,n,z,w,h,ns, f_simple = M.simple;
+    ns = count( M ); if( M.planar || (ns<3) ) { f_simple = 0; comps &= (1u<<ns)-1; } else comps = 7;
+    uint k = (M.turn | (M.shrink<<3) | (f_simple<<5) | (M.planar<<6))+1;           // (0 is for none)
     if( M.warp ) {
       Bent::Key t; Pipe T = M; T.warp = 0; T.warp_id = 0; T.tilt[0] = T.tilt[1] = 0; const uint f_own = M.planar || (ns<3), v = M.turn&4;
       memset( &t, 0, sizeof(t) ); t.k = k; t.id = M.warp_id; memcpy( t.tilt, M.tilt, sizeof(t.tilt) ); memcpy( t.dst, M.dst, sizeof(t.dst) ); part_of( M, t.b );

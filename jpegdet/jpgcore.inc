@@ -155,7 +155,7 @@ static uint code_params( Params& P, const Frame& A, const Frame& B, Parts* S=0 )
   if( f&1 ) {                                                // whole pixels, often
     for( x=0; (x<FXB) && (((M.box[0]|M.box[1]|M.box[2]|M.box[3])>>x&1)==0); x++ );
     x = FXB-code_num( FXB-x ); if( x>FXB ) x = 0;
-    for( i=0; i<4; i++ ) M.box[i] = D.box[i]+int( uint(code_int( shr( M.box[i]-D.box[i], x ) ))<<x );
+    for( i=0; i<4; i++ ) M.box[i] = int( uint(D.box[i])+(uint(code_int( shr( M.box[i]-D.box[i], x ) ))<<x) );
   } else memcpy( M.box, D.box, sizeof(M.box) );
   for( i=0; i<4; i++ ) M.dst[i] = f&2 ? D.dst[i]+code_int( M.dst[i]-D.dst[i] ) : D.dst[i];
   if( Predictor::valid( A, B, M )==0 ) return 0;
