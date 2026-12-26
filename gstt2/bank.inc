@@ -101,7 +101,18 @@ struct BankCfg {
   int tb = 19;                   // log2 of a table's slots, at most
   uint csize = 0;                // lane length
   int B = 8;                     // bytes of an epoch, a power of two
+  int gt = 0;                    // of the bits with |error| < 128<<gt (gt 1-9; 0: none), the first
+  int gn = 0;                    // layer learns from 1 in 2^gn (0: none) of them, with 2^gn times the step
 };
+
+// whether the first layer learns from bit bt of the byte at pos (t*lanes+lane+1),
+// and with what error
+static INLINE bool BLearn(const BankCfg& c, uint pos, int bt, int& e) {
+  if( !c.gt || abs(e)>=128<<c.gt ) return true;
+  if( !c.gn || ((pos*0x9E3779B1u+uint(bt)*0x85EBCA6Bu)>>(32-c.gn)) ) return false;
+  e *= 1<<c.gn;
+  return true;
+}
 
 // log2 of the slots of context k's table: no more than its values can use
 static int TabBits(const BankCfg& c, int k, int lanes) {
@@ -465,8 +476,9 @@ struct Bank {
         }
         for( int bt = 0; bt<8; bt++ ) {
           const int id = R.se[q][bt], bit = (R.y>>(7-bt))&1;
+          int e = (bit<<16)-R.se[q][8+bt];
           if( !cn[id]++ ) z.tl.push_back(id);
-          BGrad(x+(size_t(r)*8+bt)*kp, g+size_t(id)*kp, (bit<<16)-R.se[q][8+bt], kp);
+          if( q==S || BLearn(c, R.pos, bt, e) ) BGrad(x+(size_t(r)*8+bt)*kp, g+size_t(id)*kp, e, kp);
         }
       }
       for( int id : z.tl ) {

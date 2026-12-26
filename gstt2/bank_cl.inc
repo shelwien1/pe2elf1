@@ -84,6 +84,7 @@ typedef struct {
   uint so[8];                           // the first row of each weight set
   int gx;                               // W8: the gate has weights beyond a byte
   int ab, ab2;                          // log2 of the entries of the slots' sums, and of their second part
+  int gs, gl;                           // of the bits with |error| < gs the first layer learns from 1 in 2^gl (0: none), the step 2^gl times
 } Par;
 typedef struct { uint seed, f[3], m[3], off, bits, pad[3]; } Ctx;
 typedef struct {
@@ -706,7 +707,12 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         const uint q = lid+p*W, z = q/KP2, j = q-z*KP2, dd = z&3, s = z>>2;
         if( s>=S || !act ) continue;
         const uint nd = nib>>(4-dd), bit = (nib>>(3-dd))&1;
-        const int er = (int)(bit<<16)-lpo[nd*8+s], x = lx.i[nd*KP2+j];
+        const int x = lx.i[nd*KP2+j];
+        int er = (int)(bit<<16)-lpo[nd*8+s];
+        if( abs(er)<P.gs ) {                               // a bit it predicted well: 1 in 2^gl learn, by 2^gl
+          if( !P.gl || ((((t*P.nl+b+1)*0x9E3779B1u)+(hf*4+dd)*0x85EBCA6Bu)>>(32-P.gl)) ) continue;
+          er *= 1<<P.gl;
+        }
         const uint w = lrw[nd*8+s]*KP2+j;
         const int a = bk_grad((short)x, er), c = bk_grad(x>>16, er);
 #if !defined(XG) && !defined(XA)
@@ -1119,6 +1125,7 @@ struct BankCl {
     uint so[8];
     int gx;
     int ab, ab2;
+    int gs, gl;
   };
   struct Ctx { uint seed, f[3], m[3], off, bits, pad[3]; };
   struct Lane {
@@ -1417,7 +1424,7 @@ struct BankCl {
     P.ab = 10; P.ab2 = 10;
     while( P.ab<18 && (size_t(1)<<P.ab)<nr*K/2 ) P.ab++;
     while( (size_t(1)<<P.ab2)<=nr*K*2 ) P.ab2++;
-    P.K = K; P.B = c.B; P.lr = c.lr; P.lr2 = c.lr2; P.net = net!=0; P.mode = mode; P.dump = dump!=0;
+    P.K = K; P.B = c.B; P.lr = c.lr; P.lr2 = c.lr2; P.gs = c.gt ? 128<<c.gt : 0; P.gl = c.gn; P.net = net!=0; P.mode = mode; P.dump = dump!=0;
     for( int s = 0; s<=S; s++ ) { P.so[s] = uint(P.rows); P.rows += s==S ? 256 : Bank::SetRows(s); }
     std::vector<Ctx> cx(K);
     uint slots = 0;

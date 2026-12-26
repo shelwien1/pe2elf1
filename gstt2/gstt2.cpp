@@ -31,6 +31,7 @@ struct Opt {
   int segment = 1;
   uint csize = 0;                // bytes per lane (0: auto)
   int epoch = 8;                 // bytes a lane codes between two updates of the bank
+  int gt = 5, gn = 2;            // the bank's first layer: learns from 1 in 2^gn of the bits with |error| < 128<<gt
   uint min_net = 65536;          // smallest segment that gets a network
   SegOpt s;
   NetOpt no;
@@ -147,6 +148,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   BankCfg base;
   base.csize = csize;
   base.B = O.epoch;
+  base.gt = O.gt; base.gn = O.gn;
   base.R = FindRecord(d, n);
   base.tb = std::min(18, ilog2up(qword(n)*2)+1);
   const uint steps = std::max(std::min(csize, 512u), csize/4);
@@ -219,7 +221,7 @@ static void CodeMask(BitIO& io, byte* mask) {
 // model: the network's bytes, empty without one
 static void PutBank(Wr& w, const BankCfg& c, const byte* mask, const std::vector<byte>& model, const std::vector<std::vector<byte>>& lanes) {
   w.var(c.csize);
-  w.u8(byte(model.empty() ? 0 : 1));
+  w.u8(byte((model.empty() ? 0 : 1)|c.gt<<1|c.gn<<5));
   w.u8(byte(c.lr)); w.u8(byte(c.lr2)); w.u8(byte(c.tb)); w.u8(byte(c.B)); w.var(c.R);
   w.u8(byte(c.ctx.size()));
   for( byte k : c.ctx ) w.u8(k);
@@ -278,10 +280,11 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
   if( !cs || cs>n ) die("corrupt segment header");
   c.csize = uint(cs);
   const int flags = int(r.u8());
+  c.gt = (flags>>1)&15; c.gn = (flags>>5)&3;
   c.lr = int(r.u8()); c.lr2 = int(r.u8()); c.tb = int(r.u8()); c.B = int(r.u8());
   const qword R = r.var();
   const int K = int(r.u8());
-  if( flags>1 || c.tb<1 || c.tb>20 || c.B<1 || c.B>BK_MAXB || (c.B&(c.B-1)) || R>(1u<<20) || K<6 || K>BK_MAXC ) die("corrupt segment header");
+  if( flags>>7 || c.gt>9 || (c.gt && (128<<c.gt<<c.gn)>65536) || c.tb<1 || c.tb>20 || c.B<1 || c.B>BK_MAXB || (c.B&(c.B-1)) || R>(1u<<20) || K<6 || K>BK_MAXC ) die("corrupt segment header");
   c.R = uint(R);
   for( int k = 0; k<K; k++ ) { const int x = int(r.u8()); if( x>=BK_POOL ) die("corrupt segment header"); c.ctx.push_back(byte(x)); }
   const uint nl = NChunks(n, c.csize);
@@ -764,6 +767,9 @@ static void Usage() {
     "              segments; fewer where that gains 3%% or in small segments)\n"
     "  -b N        bytes a lane codes between updates of the models, a power of two\n"
     "              up to 16 (8): more is faster on a device and compresses less\n"
+    "  -G t[,n]    the bank's first layer learns from 1 in 2^n of the bits it\n"
+    "              predicted with an error under 2^(t-9) (5,2), with 2^n times the\n"
+    "              step: fewer updates, faster on a device.  0: from all\n"
     "  -x N        x86 branch transform: 2 when the segment looks like x86 code\n"
     "              (default), 1 always, 0 off\n"
     "  -s N        seed          -n  no segmentation of the input\n"
@@ -836,6 +842,7 @@ int main(int argc, char** argv) {
       case 'm': O.search = atoi(val()); break;
       case 'c': O.csize = uint(std::max(0, atoi(val()))); break;
       case 'b': O.epoch = atoi(val()); break;
+      case 'G': { int a = 0, b = O.gn; if( sscanf(val(), "%d,%d", &a, &b)<1 ) Usage(); O.gt = a; O.gn = b; break; }
       case 'g': O.no.batch = atoi(val()); break;
       case 'x': O.x86 = atoi(val()); break;
       case 's': O.no.seed = strtoull(val(), 0, 10); break;
@@ -855,6 +862,7 @@ int main(int argc, char** argv) {
     die("-H: h and e must be multiples of 16 (h <= %d, e <= %d), T 1..256", NET_MAXH, NET_MAXE);
   if( O.no.epochs<1 ) die("-e: at least 1 epoch");
   if( O.epoch<1 || O.epoch>BK_MAXB || (O.epoch&(O.epoch-1)) ) die("-b: 1, 2, 4, 8 or 16");
+  if( O.gt<0 || O.gt>9 || O.gn<0 || O.gn>3 || (O.gt && (128<<O.gt<<O.gn)>65536) ) die("-G: t 0..9, n 0..3, t+n <= 9");
   if( !(O.no.ema>=0 && O.no.ema<1) ) die("-W: a decay from 0 to below 1");
   if( !(O.s.M>=1) ) die("-M: at least 1 byte");
   if( O.threads<=0 ) O.threads = int(std::thread::hardware_concurrency());

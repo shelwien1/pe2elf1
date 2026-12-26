@@ -110,6 +110,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-m N` | rounds of the context search (1; 0: only the candidate sets) |
 | `-c N` | bytes per lane (default: 256 lanes; up to 1024 of 4 KB in larger segments; half as many while that gains 3% (images), but at least 96) |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
+| `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
 | `-g N` | lanes per training step, rounded up to 16 (64) |
 | `-x N` | x86 branch transform: 2 when the segment looks like x86 code (default), 1 always, 0 never |
 | `-s N` | seed |
@@ -691,6 +692,53 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   the time half of them took at most, 90% and 99% of them, and the longest.
 - `-b 16` halves the epochs. It costs 0.37% on book1 and 0.9% on wcc386
   and f05_200.bmp (bank alone).
+- **The atomics, timed** (kernel source `d6f4c1e6`, enwik8 at `-S 5373952`,
+  W = 32). `GSTT2_CL_OPT` leaves out a kind of `bk_code`'s atomics, and
+  then decodes wrongly (`GSTT2_CL_TIMING=1` keeps the host from decoding
+  it again): `-DXM` the maps' counts, `-DXK` the second marks, `-DXG` the
+  first layer's gradients, `-DXC` the rows' uses and the second layer's
+  gradients, `-DXA` all four. µs a launch of `bk_code` at 128 and 168
+  registers, then MB/s:
+
+  | | all | XM | XC | XG | XA |
+  |---|---|---|---|---|---|
+  | `bk_code` at 128 | 267.9 | 271.1 | 297.3 | 214.3 | 197.7 |
+  | `bk_code` at 168 | 217.8 | 220.2 | 233.3 | 180.6 | 155.6 |
+  | MB/s | 22.2 | 24.9 | 24.6 | 31.0 | 26.6 |
+
+  Each variant decodes other bytes (XC is slower), and the update
+  kernels' times depend on them (`bk_upd` 34 to 96 µs against 72.7), so
+  only the large changes count: the first layer's gradients cost about a
+  fifth of `bk_code`, the maps' counts nothing. Those are 64-bit atomic
+  adds that the PTX issues as `atom.global.add.u64` with the result
+  unused: 16 pairs × 4 sets for each of a byte's 8 bits, some 4.4 million
+  an epoch at 1,312 lanes, which at the 3090's rate for them (90.8 G/s in
+  `gstt2 l -v`) is about 50 µs. A set's root row gets one from every lane
+  on every byte.
+- **Fewer of the first layer's updates** (`-G t,n`, 5,2; a format change:
+  earlier archives have t = 0 and decode as before). Of the bits a set
+  predicted with an error under 2^(t-9), here 1/16, the first layer learns
+  from 1 in 2^n, with 2^n times the step. Which ones is a hash of the
+  byte's position (t × lanes + lane + 1) and the bit, so the host and the
+  device agree. Bank alone, in bytes, and the share of the updates left
+  out:
+
+  | `-G` | enwik8's first 5.37 MB (1,312 lanes) | book1 | wcc386 |
+  |---|---|---|---|
+  | 0 | 1,182,604 | 196,988 | 220,683 |
+  | 5,2 | 1,182,475 (53%) | 197,017 (50%) | 220,678 (33%) |
+  | 6,2 | 1,182,796 (58%) | | |
+  | 7,2 | 1,182,880 (62%) | 197,387 (60%) | 220,866 (50%) |
+  | 6,3 | 1,182,972 (67%) | 197,346 (64%) | 220,825 (47%) |
+  | 3,0 | 1,184,799 (56%) | 197,208 (51%) | 220,643 (26%) |
+  | 4,0 | 1,186,393 (62%) | 196,992 (57%) | 220,638 (32%) |
+  | 5,0 | 1,189,113 (67%) | 196,872 (62%) | 220,711 (39%) |
+
+  Leaving the bits out (n = 0) costs enwik8 0.2 to 0.6%: their steps are
+  small but all point the same way. The well predicted bits are also the
+  ones that every lane shares, the first of a byte above all, so the hot
+  rows lose most. Checked on Intel's CPU runtime: decoding the same,
+  encoding the host's bytes (wcc386, a bitmap with records).
 - **Safety net.**
   - Encoding: the host codes the first 64 bytes of every lane and compares
     them with the device's streams. If they differ, gstt2 warns and the host
