@@ -20,8 +20,9 @@ photographs too, in pieces of 128 KB or more), and a colour image's chroma is co
 thread of its own beside its luma, since version 125 its Cb in one and its Cr in another (a
 12.6 MP photograph in about two thirds of the time), and compressing, a plane's decisions are
 coded in a thread beside the one that makes their contexts (two thirds of the time again, to
-the same archive); with `-b` a large image's two halves are coded beside each other too (1.3
-to 2 times as fast again on four CPUs, the archive 0.07 to 0.6 % larger).
+the same archive); with `-b` a large image's luma is coded in two bands beside each other and
+beside its chroma (since version 136; a gray image's two halves; 1.2 to 1.8 times as fast again
+on four CPUs, the archive 0.03 to 0.24 % larger, a gray image's 0.3 to 0.6 %).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -79,6 +80,36 @@ plane's edges too where the luma plane's are, a chroma plane of 32,768 blocks or
 such zeros or fewer (the archive still version 135's): the tar takes 27,278,621 bytes, its pages
 decompressing up to 2.3 % slower on one thread and the tar about 1 % slower with the default
 threads, where the luma's thread is the longest; the sets above are the same.
+
+Version 136 changes what `-b` does with a colour image whose chroma has threads of its own: its
+luma alone is coded in two bands, the lower by a model state of its own in a thread of its own,
+and its chroma whole beside them, each chroma row after the luma rows it reads, in whichever
+band. Where the cut falls the compressor decides, from each row's blocks and nonzero
+coefficients (the time each takes to decompress, fitted on these images' per-thread times): the
+cut that finishes all three threads soonest, if it saves 1/16 of the time, else none (a 4:4:4
+photograph whose chroma is as much work as its luma, `orig_coffee`). Version 135's `-b`, which
+cut every plane in half, took a third state for the lower half's chroma and lost what each
+plane learnt above the cut; it is still how a gray image is banded. Decompressing on four CPUs
+(medians of three runs; seconds, then the archive's bytes):
+
+| image | without `-b` | version 135's `-b` | version 136's `-b` |
+|---|---|---|---|
+| big_420 (4096x3072 4:2:0) | 2.04 783,578 | 1.50 785,912 | 1.29 785,442 |
+| orig_beach (3840x2160 4:4:4 progressive) | 8.75 5,658,490 | 6.92 5,664,308 | 6.05 5,660,068 |
+| orig_bhimtal (2800x1837 4:4:4 progressive) | 2.38 1,262,975 | 1.70 1,264,798 | 1.65 1,263,412 |
+| orig_boat-on-the-beach (3840x2400 4:4:4) | 2.45 1,297,679 | 2.27 1,299,049 | 1.72 1,298,372 |
+| orig_captain_jack (3840x2560 4:4:4 progressive) | 1.94 970,299 | 1.64 971,238 | 1.53 970,852 |
+| orig_common_kingfisher (3840x2560 4:2:0 progressive) | 5.78 2,884,747 | 3.23 2,887,068 | 3.27 2,887,035 |
+| orig_coffee (3840x2160 4:4:4 progressive) | 6.25 5,182,652 | 8.03 5,186,580 | 6.13 5,182,653 |
+| big_gray (6000x4000 gray) | 2.86 619,850 | 1.71 621,926 | 1.64 621,926 |
+
+Four more 4:4:4 photographs of 9.2 MP and more decompress in 1.16 to 1.28 times less time than
+without `-b` (version 135's: 1.18 to 1.27), their archives 0.06 to 0.11 % larger (version
+135's: 0.10 to 0.15 %). Compressing takes less time too (orig_beach 6.85 s, version 135's
+`-b` 7.67, without 8.49), and the fourth state much less memory than version 135's third and
+fourth: decompressing orig_beach at its peak 144 MB (version 135's `-b` 187, without 136), big_420
+76 (75.5, 70.7). An archive of version 135 decompresses as before, its `-b` parts by version
+135's bands.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -1699,7 +1730,14 @@ the rest, each by a model state of its own and each beside the other (each band'
 beside its luma: four threads), compressing and decompressing. The band below starts with no
 context from the rows above it and each band's model learns from its own blocks alone, which
 costs 0.07 to 0.6 % of the image's archive, for 1.3 to 2 times the speed on four CPUs and 15
-to 30 % more peak memory (version 101's paragraph above has the numbers). An image that takes
+to 30 % more peak memory (version 101's paragraph above has the numbers). Since version 136
+a colour image whose chroma is coded beside its luma has its luma alone in two bands, its
+chroma coded whole beside them, and the compressor picks where the second band starts from
+a guess of each plane's time (blocks and nonzero coefficients): near half way down a 4:2:0
+photograph, near a third down a 4:4:4 one, whose chroma takes as long as the luma's upper
+band, and no band at all where the chroma takes as long as the whole luma (one byte); the
+archive 0.03 to 0.24 % larger instead of 0.07 to 0.3 %, decompressing 1.2 to 1.8 times as
+fast (version 136's paragraph above). An image that takes
 a kept image's blocks or offsets as context, is stitched to the parts before it, is cut or has
 gaps, or whose luma takes the match model, is coded whole as before; a band or a band's
 chroma that finds no thread left (`-t N` of fewer than 4) is coded after the part beside it,
@@ -2127,7 +2165,12 @@ range-coded:
                 not, as above, but all its chroma by that one), the lower by a third state (and its chroma by
                 a fourth), the same for the run's every such part, whose
                 streams follow as version 77's do, the upper band's then the
-                lower's: version 101), the
+                lower's: version 101; from version 136 such a part that is
+                split as version 77's bands its luma alone: first a byte k,
+                the compressor's, 0 (no band: the part as version 77's) or 4
+                to 60, then its streams as version 77's, its luma's rows of
+                MCUs from k/64 of them down by a further state, through a
+                coder of its own whose stream follows the others'), the
                 nested images (each as a
                 JPEG part's contents, its own nested images in the same
                 place: version 90; version 102: each finds the image kept as
