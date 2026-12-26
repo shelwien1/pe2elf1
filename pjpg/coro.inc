@@ -4662,11 +4662,23 @@ struct PjCoro : JModel<f_DEC, LV> {
     // restore: a progressive AC scan's MCUs to mend (one component, no gaps
     // or cut) in its second pass, by ranges in threads (wp_run()), where its
     // first pass took their states (wp_pass1()); false where the writer
-    // writes them itself
+    // writes them itself. Verify: its two passes so (wv_prog()); where it
+    // was not written or the bytes differ from the source's, as seq_all()
     bool prog_all(uint mend) {
       if constexpr (M == kHostRestore)
         return ph == 2 && c->wp_run(*this, mend);
-      else
+      else if constexpr (M == kHostVerify) {
+        if (bad) return false;
+        const size_t si0 = si, e0 = c->wv_ev.size(), ba = c->w_bad_at;
+        const uint li0 = li, bk = c->w_bad_k, bm = c->w_bad_m;
+        pjpg& p = *c->jq;
+        if (c->wv_prog(*this, mend) && !bad && !p.w_err) return true;
+        si = si0, li = li0, bad = false, c->wv_ev.n = e0;
+        c->w_bad_at = ba, c->w_bad_k = bk, c->w_bad_m = bm;
+        p.w_err = 0, p.w_acc = 0, p.w_nbits = 0, p.w_eobrun = 0, p.w_nbe = 0;
+        if (p.w_fq) memset(p.w_fq, 0, 2 * 4 * 256 * sizeof(u32));
+        return false;
+      } else
         return false;
     }
     // a gap's bytes (version 22): from here to the marker after it. The
@@ -4917,6 +4929,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (Buf<u8>& w : wsb) w.Quit(), w.Init();
     for (Buf<u64>& w : wse) w.Quit(), w.Init();
     wso.Quit(), wso.Init(), wsq.Quit(), wsq.Init();
+    wpc.Quit(), wpc.Init(), wpv.Quit(), wpv.Init(), wpb.Quit(), wpb.Init(), elog.Quit(), elog.Init();
   }
   // (a progressive AC scan, wp_run()) the ranges planned for scan wpk (0:
   // none), the states its first pass took (wpi of them) at their first
@@ -5215,6 +5228,105 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     ws_join(h, j.n, j.ri);
     p.w_eobrun = 0, p.w_nbe = 0, h.ei = j.eo[j.n - 1][2];
+    return true;
+  }
+
+  // Compressing, the verify walk's progressive AC scan of mend MCUs (one
+  // component, no gaps, cut or restart markers) by ranges in threads, as
+  // restoring's two passes (wp_pass1(), wp_run()): the first pass's blocks
+  // in threads; then on this thread its runs of end-of-bands, each of a
+  // run's blocks taking a side log entry as h.eob_end() would, those not
+  // forced their decisions (into elog, for the second pass, and their
+  // events into wv_ev), the states at the ranges' starts taken; then the
+  // second pass's ranges in threads, joined and compared with the source
+  // (ws_join()). false where it was not written (the caller's to undo what
+  // it did). big_444_prog's eight AC scans: 91 ms on four CPUs instead of
+  // 97 on one (each block read in both passes: 209 ms of CPU)
+  template <class H>
+  bool wv_prog(H& h, uint mend) {
+    pjpg& p = *jq;
+    if (!p.w_fq || p.w_cnt_only || p.restart_interval || !h.lg) return false;
+    const uint n = (uint)Min((u64)mend / kWsMin, (u64)kWsMax);
+    if (n < 2 || __atomic_load_n(&thr_free, __ATOMIC_RELAXED) <= 0) return false;
+    wpc.resize(n);
+    for (uint i = 0; i < n; i++) {
+      uint m1;
+      ws_range(n, mend, 0, 0, i, wpm[i], m1);
+    }
+    wpc[0].eobrun = wpc[0].nbe = wpc[0].ei = 0;
+    const uint rf = p.Ah != 0, at = p.w_actbl();
+    WeJob j;
+    j.c = this, j.n = n, j.mend = mend, j.ri = 0, j.ni = 0;
+    wpv.resize(mend);
+    if (rf) wpb.resize(mend);
+    wsq.resize((size_t)n * 2048);
+    par_for(n, WeJob::run, &j);
+    for (uint i = 0; i < n; i++)
+      if (!j.ok[i]) return false;
+    u32* const fq = p.w_fq;
+    for (uint i = 0; i < n; i++) {
+      const u32* q = wsq.data() + (size_t)i * 2048;
+      for (int s = 0; s < 2048; s++) fq[s] += q[s];
+    }
+    u32* const qe = fq + (4 + at) * 256;
+    uint run = 0, nbe = 0;
+    u64 bw[sizeof(p.w_be) / 64 + 1] = {};
+    auto flush = [&]() {
+      if (!run) return;
+      qe[(pjpg::w_bitlen(run) - 1) << 4]++;
+      run = 0;
+      memset(bw, 0, ((nbe + 63) >> 6) * 8);
+      nbe = 0;
+    };
+    elog.clear();
+    const u16* ev = wpv.data();
+    const qword* cb = wpb.data();
+    uint ci = 1;  // the next range
+    for (uint m = 0; m < mend; m++) {
+      if (ci < n && m == wpm[ci]) {
+        pjpg::wp_cap& c = wpc[ci++];
+        c.eobrun = run, c.nbe = nbe, c.ei = (uint)elog.size();
+        for (uint i = 0; i < nbe; i++) c.be[i] = (u8)(bw[i >> 6] >> (63 - (i & 63)) & 1);
+      }
+      const uint e = ev[m];
+      if (e & 1) flush();
+      if (!(e & 2)) continue;
+      run++;
+      uint rule = 0;
+      if (rf) {
+        const uint nb = e >> 3;
+        if (nbe + nb > sizeof(p.w_be)) return false;
+        if (nb) {
+          const u64 x = cb[m] << (64 - nb);
+          const uint w = nbe >> 6, o = nbe & 63;
+          bw[w] |= x >> o;
+          if (o + nb > 64) bw[w + 1] |= x << (64 - o);
+          nbe += nb;
+        }
+        rule = nbe > 937;
+      }
+      if (h.li >= h.ln) return false;  // (h.eob_end()'s failure)
+      if (run == 0x7FFF)
+        h.li++, flush();
+      else if (e & 4) {
+        wv_add(0, rule, h.li, h.si);
+        const u8 d = h.lg[h.li++];
+        elog.push_back(d);
+        if (d) flush();
+      } else
+        h.li++;
+    }
+    flush();
+    if (ci != n) return false;
+    WpJob k;
+    k.c = this, k.n = n, k.mend = mend, k.ri = 0, k.ni = 0;
+    par_for(n, WpJob::run, &k);
+    for (uint i = 0; i < n; i++) {
+      const bool same = i + 1 == n || (k.eo[i][0] == wpc[i + 1].eobrun && k.eo[i][1] == wpc[i + 1].nbe && k.eo[i][2] == wpc[i + 1].ei);
+      if (!k.ok[i] || !same) return false;
+    }
+    ws_join(h, n, 0);
+    p.w_eobrun = 0, p.w_nbe = 0;
     return true;
   }
 

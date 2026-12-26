@@ -1312,6 +1312,12 @@ reads the same bits and finds each marker at the same place. The capture takes 9
 big_444_prog instead of 179, 20 of big_420 instead of 42 and 10.5 of A10 instead of 22; A10
 compresses in 0.569 s instead of 0.586 (-2.9 %). The archives are the same.
 
+The compressor's check of each progressive AC scan (written again and compared with the
+source's bytes) is done in threads too, as the decompressor writes such a scan: big_444_prog's
+eight AC scans take 91 ms instead of 97 on four CPUs, and big_444_prog compresses in 1.961 s
+instead of 2.003. Where the threads cannot write a scan or its bytes differ, the scan is written
+alone as before. The archives are the same.
+
 Also since the release after version 134 each value coder times its first 4,096 values, its
 counters read by AVX2 gathers and by plain loads in turn, and goes on by the faster; the output
 is the same either way. CPUs whose gathers are slow (Intel's of 2015 to 2021 under the
