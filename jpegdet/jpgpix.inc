@@ -98,7 +98,8 @@ struct Pipe {
   uint thumb;             // TH_IM: ImageMagick's -thumbnail, which gets to twice the size in simple ways
                           // first; TH_GAP: Pillow's thumbnail(), which averages NxN pixels to do so
   uint bgr;               // red and blue are swapped
-  uint neg;               // CMYK: the scaler has 255-x, as in Pillow and ImageMagick: half goes the other way
+  uint neg;               // CMYK: 1 the scaler has 255-x, as in Pillow and ImageMagick: half goes the other way.
+                          // If it is to be RGB: 0 that is done before it is scaled, 1 and 2 after it, 1 as above
   uint clip;              // the box was cut out first: the scaler does not see what is around it
   uint cosited;           // chroma: every other pixel, not an average
   uint dct;               // of the encoder
@@ -1047,7 +1048,7 @@ static void sample( const Plane& S, Plane& D, const int* b ) {
 // Decoded, turned images of A.  Whoever tries many Pipes needs them again.
 struct Sources {
   enum { N = 10 };
-  const Frame* A; uint f_four;          // it is to be CMYK, of CMYK
+  const Frame* A; uint f_four,f_down;   // it is to be CMYK, of CMYK; it is to be RGB or grey, of that
   struct Src { uint key,ok,used; int tilt[2]; Plane p[4]; } s[N]; uint t;
   // and what was scaled of them, if f_keep
   struct Out { Pipe M; uint c,y0,y1,used; Plane p; } o[N]; uint f_keep;
@@ -1055,12 +1056,15 @@ struct Sources {
   struct Bent { struct Key { uint k,id; int tilt[2],dst[4]; sqword b[4]; } K; uint ok; Plane p[4]; } bent;
 
   static uint four( const Frame& A, const Frame& B ) { return (A.nc==4) && (B.nc==4); }
-  void init( const Frame* _A, uint _four, uint _keep=0 ) { bzero( *this ); A=_A; f_four=_four; f_keep=_keep; }
+  static uint down( const Frame& A, const Frame& B ) { return (A.nc==4) && (B.nc<4); }
+  // What Pipe.neg can be at most
+  static uint negs( const Frame& A, const Frame& B ) { return four( A, B ) ? 1 : down( A, B ) ? 2 : 0; }
+  void init( const Frame* _A, const Frame* B, uint _keep=0 ) { bzero( *this ); A=_A; f_four = four( *A, *B ); f_down = down( *A, *B ); f_keep=_keep; }
   void done( void ) {
     uint i,j;
     for( i=0; i<N; i++ ) { for( j=0; j<4; j++ ) s[i].p[j].done(); o[i].p.done(); }
     for( j=0; j<4; j++ ) bent.p[j].done();
-    init( A, f_four, f_keep );
+    const Sources t = *this; bzero( *this ); A=t.A; f_four=t.f_four; f_down=t.f_down; f_keep=t.f_keep;
   }
 
   // The place for a scaled plane; f_new if it is not there yet.
@@ -1079,16 +1083,20 @@ struct Sources {
   static uint ratio( uint a, uint b ) { return a%b ? 0 : a/b; }
 
   // Of the components with a bit in comps at least.  Not planar: RGB, or CMYK as it comes
-  // out of libjpeg, or 255- that if M.neg; all of them of the size of the image.
+  // out of libjpeg, or 255- that if M.neg; all of them of the size of the image.  If f_down:
+  // planar is YCC made of the RGB, of that size too, as if A were that; CMYK is as above, if
+  // the scaler is to have it.
   const Plane* get( const Pipe& M, uint comps ) {
-    uint i,j,n,z,w,h,ns, f_simple = M.simple; const uint f_neg = f_four && M.neg;
+    uint i,j,n,z,w,h,ns, f_simple = M.simple; const uint f_neg = f_four || (f_down && !M.planar) ? M.neg : 0;
     ns = count( M );
-    if( M.planar || (ns<3) ) { f_simple = 0; comps &= (1u<<ns)-1; }
+    if( f_down ) comps = 15;
+    else if( M.planar || (ns<3) ) { f_simple = 0; comps &= (1u<<ns)-1; }
     else if( ns==3 ) comps = 7;
     else { comps &= 15; if( A->f_ycck && (comps&7) ) comps |= 7; }
     uint k = (M.turn | (M.shrink<<3) | (f_simple<<5) | (M.planar<<6) | (f_neg<<7))+1;                // (0 is for none)
+    const uint f_own = !f_down && (M.planar || (ns<3)), nd = f_down ? 4 : ns;                       // each of its own size; to decode
     if( M.warp ) {
-      Bent::Key t; Pipe T = M; T.warp = 0; T.warp_id = 0; T.tilt[0] = T.tilt[1] = 0; const uint f_own = M.planar || (ns<3), v = M.turn&4;
+      Bent::Key t; Pipe T = M; T.warp = 0; T.warp_id = 0; T.tilt[0] = T.tilt[1] = 0; const uint v = M.turn&4;
       memset( &t, 0, sizeof(t) ); t.k = k; t.id = M.warp_id; memcpy( t.tilt, M.tilt, sizeof(t.tilt) ); memcpy( t.dst, M.dst, sizeof(t.dst) ); part_of( M, t.b );
       if( memcmp( &t, &bent.K, sizeof(t) ) ) { for( j=0; j<4; j++ ) bent.p[j].done(); bent.K = t; bent.ok = 0; }
       if( (bent.ok&comps)==comps ) return bent.p;
@@ -1103,7 +1111,7 @@ struct Sources {
       return bent.p;
     }
     const uint f_tilt = M.tilt[0] || M.tilt[1]; const Plane* U = 0;
-    if( f_tilt ) { k |= 1<<9; Pipe T = M; T.tilt[0] = T.tilt[1] = 0; U = get( T, comps ); }      // (which is the last used now)
+    if( f_tilt ) { k |= 1<<10; Pipe T = M; T.tilt[0] = T.tilt[1] = 0; U = get( T, comps ); }      // (which is the last used now)
     for( i=0,j=0; i<N; i++ ) { if( (s[i].key==k) && (memcmp( s[i].tilt, M.tilt, sizeof(M.tilt) )==0) ) break; if( s[i].used<s[j].used ) j = i; }
     if( i==N ) {
       if( f_tilt ) for( i=0; i<N; i++ ) if( s[i].key==k ) j = i;           // only one of these: they are large
@@ -1114,7 +1122,7 @@ struct Sources {
     S.used = ++t;
     if( (S.ok&comps)==comps ) return S.p;
     if( f_tilt ) {
-      const uint f_own = M.planar || (ns<3), v = M.turn&4;
+      const uint v = M.turn&4;
       for( i=0; i<ns; i++ ) if( ((comps&~S.ok)>>i)&1 ) {
         const Comp& C = A->c[i]; const uint a = f_own ? C.v*A->maxh : 1, b = f_own ? C.h*A->maxv : 1;   // as width and height of a pixel in A
         untilt( U[i], S.p[i], M.tilt, v ? b : a, v ? a : b );
@@ -1123,15 +1131,23 @@ struct Sources {
       return S.p;
     }
     n = 8>>M.shrink; w = cdiv( A->w*n, 8 ); h = cdiv( A->h*n, 8 );
-    for( i=0; i<ns; i++ ) {
+    for( i=0; i<nd; i++ ) {
       const Comp& C = A->c[i];
       if( (((comps&~S.ok)>>i)&1)==0 ) continue;
-      if( M.planar || (ns<3) ) decode_plane( *A, i, n, S.p[i] );
+      if( f_own ) decode_plane( *A, i, n, S.p[i] );
       else {
         for( z=n; (z<8) && ((A->maxh*n)%(C.h*z*2)==0) && ((A->maxv*n)%(C.v*z*2)==0); z*=2 );
         decode_plane( *A, i, z, S.p[i] );
         upsample( S.p[i], ratio( A->maxh*n, C.h*z ), ratio( A->maxv*n, C.v*z ), w, h, M.simple || (n==1) );
       }
+    }
+    if( f_down ) {
+      if( A->f_ycck ) { to_rgb( S.p ); for( i=0; i<3; i++ ) invert( S.p[i], 0, h ); }
+      if( f_neg==0 ) { on_black( S.p, S.p[3] ); S.p[3].done(); if( M.planar ) to_ycc( S.p, 0 ); }
+      if( f_neg==1 ) for( i=0; i<4; i++ ) invert( S.p[i], 0, h );
+      for( i=0; i<ns; i++ ) turn_plane( S.p[i], M.turn );
+      S.ok = comps;
+      return S.p;
     }
     const uint f_rgb = !M.planar && ((ns==3) || ((ns==4) && A->f_ycck));
     if( f_rgb && (comps&~S.ok&7) ) to_rgb( S.p );            // (which is 255-CMY)
@@ -1153,7 +1169,15 @@ struct Sources {
     for( i=0; i<4; i++ ) b[i] = b[i]<-most ? -most : b[i]>most ? most : b[i];
     for( i=0; i<2; i++ ) if( b[i+2]<b[i]+FX ) b[i+2] = b[i]+FX;
   }
-  uint count( const Pipe& M ) const { return (M.planar==0) && (A->nc>=3) ? 3+f_four : A->nc; }
+  uint count( const Pipe& M ) const { return f_down ? (M.planar==0) && M.neg ? 4 : 3 : (M.planar==0) && (A->nc>=3) ? 3+f_four : A->nc; }
+  // Component i of what get() gives if planar, as Comp.h and v
+  uint part_h( uint i ) const { return f_down ? A->maxh : A->c[i].h; }
+  uint part_v( uint i ) const { return f_down ? A->maxv : A->c[i].v; }
+  // CMY, as it comes out of libjpeg, to RGB: what the black lets through.  As Pillow rounds it.
+  static void on_black( Plane* P, const Plane& K ) {
+    size_t i,n = size_t(K.w)*K.h; uint c; const byte* k = K.p;
+    for( c=0; c<3; c++ ) { byte* p = P[c].p; for( i=0; i<n; i++ ) { const uint t = uint(p[i])*k[i]+128; p[i] = byte( (t+(t>>8))>>8 ); } }
+  }
   static void invert( Plane& P, uint y0, uint y1 ) { size_t i=0,n = size_t(P.w)*(y1-y0); byte* p = P.row(y0); for( ; i<n; i++ ) p[i] = byte( 255-p[i] ); }
 };
 
@@ -1182,7 +1206,7 @@ struct Predictor {
   // Is there any sense to it?  (It may come from a damaged file.)
   static uint valid( const Frame& A, const Frame& B, const Pipe& M ) {
     uint i,w,h; int n;
-    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.neg>uint(Sources::four( A, B ))) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) || ((M.mode==PIX_COEF) && M.warp) ) return 0;
+    if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.neg>Sources::negs( A, B )) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) || ((M.mode==PIX_COEF) && M.warp) ) return 0;
     if( M.mode==PIX_NONE ) return 1;
     for( i=0; i<2; i++ ) if( (M.tilt[i]>TI_MAX) || (M.tilt[i]<-TI_MAX) || ((M.mode==PIX_COEF) && M.tilt[i]) ) return 0;
     source_size( A, M, w, h );
@@ -1337,20 +1361,20 @@ struct Predictor {
     uint i,w,h,y0,y1,nc; Plane D[4];
     const Plane* src = S->get( M, comps ); uint ns = S->count( M );
     nc = B->nc<ns ? B->nc : ns;
-    Plane *P[4], X; uint k, f_new = 1; const uint f_neg = S->f_four && M.neg;
+    Plane *P[4], X; uint k, f_new = 1; const uint f_neg = S->f_four || (S->f_down && !M.planar) ? M.neg : 0;
     X.init();
     if( M.planar || (ns<3) ) {
       uint t = M.turn&4;
       for( i=0; i<nc; i++ ) {
         if( ((comps>>i)&1)==0 ) continue;
-        const Comp &b = B->c[i], &a = A->c[i];
+        const Comp &b = B->c[i]; const uint ah = S->part_h( i ), av = S->part_v( i );
         w = cdiv( B->w*b.h, B->maxh ); h = cdiv( B->h*b.v, B->maxv );
         y0 = m0*b.v*8; y1 = m1*b.v*8; if( y0>=h ) y0 = h-1; if( y1>h ) y1 = h;
         P[0] = S->f_keep ? S->out( M, i, y0, y1, f_new ) : &X;
         if( f_new ) {
           P[0]->alloc( w, h );
           scale( M, src[i], *P[0], middle( i, nc ) ? 128 : 0, y0, y1, b.h, B->maxh, b.v, B->maxv,
-                 t ? a.v : a.h, t ? A->maxv : A->maxh, t ? a.h : a.v, t ? A->maxh : A->maxv );
+                 t ? av : ah, t ? A->maxv : A->maxh, t ? ah : av, t ? A->maxh : A->maxv );
           if( f_neg ) Sources::invert( *P[0], y0, y1 );
         }
         blocks( M, *P[0], i, m0, m1, 1, 1 );
@@ -1359,21 +1383,22 @@ struct Predictor {
       return;
     }
     y0 = m0*B->maxv*8; y1 = m1*B->maxv*8; if( y1>B->h ) y1 = B->h;
-    // What is to be YCC is made at once
-    const uint f_ycc = (ns==3) || B->f_ycck; uint need = comps&((1u<<ns)-1), anew = 0;
-    if( f_ycc && ((ns==3) || (need&7)) ) need |= 7;
+    // What is to be YCC is made at once, with K if that is to be in it
+    const uint f_k = S->f_down && (ns==4), f_ycc = (ns==3) || f_k || B->f_ycck, black = f_k && (f_neg==1) ? 255 : 0; uint need = comps&((1u<<ns)-1), anew = 0;
+    if( f_k ) need = 15; else if( f_ycc && ((ns==3) || (need&7)) ) need |= 7;
     for( i=0; i<4; i++ ) { D[i].init(); P[i] = D+i; }
     for( i=0; i<ns; i++ ) if( (need>>i)&1 ) {
       k = 1; if( S->f_keep ) P[i] = S->out( M, i, y0, y1, k );
-      if( k ) anew |= f_ycc && (i<3) ? 7 : 1u<<i;
+      if( k ) anew |= f_k ? 15 : f_ycc && (i<3) ? 7 : 1u<<i;
     }
     for( i=0; i<ns; i++ ) if( (anew>>i)&1 ) {
-      P[i]->done(); P[i]->alloc( B->w, B->h ); scale( M, src[i], *P[i], 0, y0, y1, 1,1,1,1,1,1,1,1 );
-      if( S->f_four && (f_neg!=(f_ycc && (i<3))) ) Sources::invert( *P[i], y0, y1 );
+      P[i]->done(); P[i]->alloc( B->w, B->h ); scale( M, src[i], *P[i], black, y0, y1, 1,1,1,1,1,1,1,1 );
+      if( f_k ? f_neg==1 : S->f_four && (f_neg!=(f_ycc && (i<3))) ) Sources::invert( *P[i], y0, y1 );
     }
     if( f_ycc && (anew&7) ) {
-      Plane V[3];
-      for( i=0; i<3; i++ ) { V[i] = *P[i]; V[i].p = P[i]->row(y0); V[i].h = y1-y0; }
+      Plane V[4];
+      for( i=0; i<3+f_k; i++ ) { V[i] = *P[i]; V[i].p = P[i]->row(y0); V[i].h = y1-y0; }
+      if( f_k ) Sources::on_black( V, V[3] );
       to_ycc( V, M.bgr );
     }
     for( i=0; i<nc; i++ ) {
@@ -1396,11 +1421,11 @@ struct Predictor {
     T.init( DCT_EXACT, B->c[0].q );
     for( i=0; i<nc; i++ ) {
       if( ((comps>>i)&1)==0 ) continue;
-      const Comp &b = B->c[i], &c = A->c[i]; const Plane& s = src[i];
+      const Comp &b = B->c[i]; const uint ch = S->part_h( i ), cv = S->part_v( i ); const Plane& s = src[i];
       rx = B->maxh/b.h; ry = B->maxv/b.v; w = cdiv( B->w, rx ); h = cdiv( B->h, ry );
       y0 = m0*b.v*8; y1 = m1*b.v*8; if( y0>=h ) y0 = h-1; if( y1>h ) y1 = h;
-      X.make( *M.map, 0, i>0, M.dst[0], w, rx, t ? c.v : c.h, t ? A->maxv : A->maxh, s.w );
-      Y.make( *M.map, 1, i>0, M.dst[1], h, ry, t ? c.h : c.v, t ? A->maxh : A->maxv, s.h );
+      X.make( *M.map, 0, i>0, M.dst[0], w, rx, t ? cv : ch, t ? A->maxv : A->maxh, s.w );
+      Y.make( *M.map, 1, i>0, M.dst[1], h, ry, t ? ch : cv, t ? A->maxh : A->maxv, s.h );
       for( a=int(s.h),e=0,j=y0; j<y1; j++ ) { if( Y.first[j]<a ) a = Y.first[j]; if( Y.first[j]+Y.cnt[j]>e ) e = Y.first[j]+Y.cnt[j]; }
       const uint W = b.bw*8, H = (m1-m0)*b.v*8, mw = up8( w );         // (W>=mw)
       m = (int*)malloc( size_t(e-a)*mw*sizeof(int) ); o = (int*)calloc( size_t(W)*H, sizeof(int) );

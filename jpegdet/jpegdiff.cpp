@@ -38,7 +38,8 @@
 //  2. What was done to file1 to get file2 is found by trying (jpgfind.inc): how
 //     it is turned, what part of it was taken, how it was scaled and by what
 //     filter, which IDCT size, upsampling, colour conversion, rounding, DCT.
-//     CMYK is CMYK or YCCK by its Adobe marker, and one can be made of the other.
+//     CMYK is CMYK or YCCK by its Adobe marker, and one can be made of the other,
+//     and RGB or grey of both, before they are scaled or after it.
 //     If one is turned a bit against the other, as scans are, by how much (up to
 //     about 7 degrees) is had by least squares from how pixels are off.
 //     Only "c" does this.  What it finds goes to the .dif, "-v" shows it.
@@ -102,8 +103,8 @@
 // A preview that was not made of file1 but of what file1 was made of too cannot be
 // had exactly: what file1's quantisation lost has to be added.
 //
-// Not found: colour profile conversion, CMYK to RGB or back, where something that was
-// moved to another place came from.
+// Not found: colour profile conversion, RGB to CMYK, where something that was moved to
+// another place came from.
 //
 #ifndef _FILE_OFFSET_BITS
 #define _FILE_OFFSET_BITS 64
