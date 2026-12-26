@@ -1075,14 +1075,16 @@ inline bool pj_flat(const u8* p, u32* c, u64* m) {
 
 // where images and texts start (pj_starts_at()) in the input of n bytes at
 // p, found a window at a time in threads (par_for(), thr.inc): next(a, lim)
-// the first from a on below lim, else lim
+// the first from a on below lim, else lim. (A part kPart long, or a
+// sixteenth of a shorter input, 64 KB at least: the same starts)
 struct PjStarts {
-  static constexpr size_t kPart = (size_t)2 << 20, kParts = 16;  // (a window's parts, and their length)
+  static constexpr size_t kPart = (size_t)2 << 20, kParts = 16;  // (a window's parts, and their length at most)
   const u8* p;
-  size_t n, wa, wb;  // (the window: [wa, wb), its starts' offsets from wa in c)
+  size_t n, wa, wb, pl;  // (the window: [wa, wb), its starts' offsets from wa in c; a part's length)
   Buf<u32> c, part[kParts];
   void Init(const u8* p0, size_t n0) {
     p = p0, n = n0, wa = wb = 0, c.Init();
+    pl = Min(kPart, Max((size_t)1 << 16, (n0 / kParts + 65535) & ~(size_t)65535));
     for (size_t i = 0; i < kParts; i++) part[i].Init();
   }
   void Quit() {
@@ -1093,13 +1095,13 @@ struct PjStarts {
     PjStarts& s = *(PjStarts*)ctx;
     Buf<u32>& o = s.part[i];
     o.clear();
-    const size_t a = s.wa + i * kPart, b = Min(s.wb, a + kPart);
+    const size_t a = s.wa + i * s.pl, b = Min(s.wb, a + s.pl);
     for (size_t x = a; x < b; x++)
       if (pj_starts_at(s.p, s.n, x)) o.push_back((u32)(x - s.wa));
   }
   void fill(size_t a) {
-    wa = a, wb = Min(n, a + kPart * kParts);
-    const size_t np = (wb - wa + kPart - 1) / kPart;
+    wa = a, wb = Min(n, a + pl * kParts);
+    const size_t np = (wb - wa + pl - 1) / pl;
     if (np > 1)
       par_for(np, find, this);
     else
@@ -1343,12 +1345,14 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
     }
   };
   // the places where find() matches (from W on, a window's length or more
-  // before the end), in threads, a part of kDupPart at a time: each with
+  // before the end), in threads, a part of kDupPart at a time (8 MB, or a
+  // sixteenth of a shorter input, 64 KB at least: the walk finds the same
+  // places whatever the parts' length): each with
   // the end of the bytes equal to those before it there (the walk goes on
   // from there, or from before, where it cuts the copy: the places in
   // between not looked at here, but by the walk where it needs them); a part
   // with more than kDupRuns of them left to the walk, dense
-  const size_t kDupPart = (size_t)8 << 20, kDupRuns = (size_t)1 << 12;
+  const size_t kDupPart = Min((size_t)8 << 20, Max((size_t)1 << 16, n / 16)), kDupRuns = (size_t)1 << 12;
   const size_t npart = n - W + 1 > W ? (n - W + 1 - W + kDupPart - 1) / kDupPart : 0;
   struct Part {
     Buf<u64> r;  // (pairs: a place where find() matches, the end of its bytes equal, or the part's end)
