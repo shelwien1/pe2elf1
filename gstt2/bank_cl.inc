@@ -253,6 +253,7 @@ inline int vdot(__global const int4* NV, __global const i64* NC, int mv, __local
 // ends at a barrier (or where the half byte's updates end, for its own).
 #define CLOCK(c) ASM volatile("mov.u32 %0, %%clock;" : "=r"(c))
 #define TICK(k) if( lid==0 ) { uint c_; CLOCK(c_); lpf[k] += c_-pc; pc = c_; }
+#define NPF 10                          // the phases (TICK 0 to 8) and the bytes
 // the time in ns (low half), and the SM that runs the lane
 #define NOW(t) ASM volatile("mov.u32 %0, %%globaltimer_lo;" : "=r"(t))
 #define SMID(m) ASM volatile("mov.u32 %0, %%smid;" : "=r"(m))
@@ -293,7 +294,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   __local Match lm_[LG];
   __local Head st_[LG];                 // the lane's state, but for what is below
 #ifdef PROF
-  __local uint lpf_[LG][8], lpt_[LG][2];  // the phases' cycles, and the bytes; the lane's start
+  __local uint lpf_[LG][NPF], lpt_[LG][2];  // the phases' cycles, and the bytes; the lane's start
 #endif
   const int sub = LG>1 ? (int)(get_local_id(0)/W) : 0;    // the lane, of the group's
 #define lx lx_[sub]
@@ -366,7 +367,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   if( lid==0 ) lzz[0] = 0;
 #ifdef PROF
   uint pc = 0;
-  if( lid==0 ) { EACH(k, 8) lpf[k] = 0; uint x; NOW(x); lpt[0] = x; CLOCK(pc); lpt[1] = pc; }
+  if( lid==0 ) { EACH(k, NPF) lpf[k] = 0; uint x; NOW(x); lpt[0] = x; CLOCK(pc); lpt[1] = pc; }
 #endif
   LOC;
   for( uint u = 0; u<eb; u++ ) {
@@ -377,7 +378,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
     const bool act = LG==1 || t<len;
     if( t>=glen ) { if( lid==0 && b<P.nl ) RY[rec] = 0; continue; }
 #ifdef PROF
-    if( lid==0 ) lpf[7]++;
+    if( lid==0 ) lpf[NPF-1]++;
 #endif
     // ---- the fields, from the last byte ----
     const uint ch = y, sy3 = P.net && t ? SYM[ch]*3 : 0;
@@ -618,6 +619,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         lsb[nd] = sb;
         lpr[nd] = P.net && hf && id>=0 ? SQ[STFLIM+clip(((sb*(256+lg[0]))>>8)+lzn[nd], STFLIM)] : pr;
       }
+      TICK(4);
       if( P.net && !hf ) {
         // the network's output, then its part of the nodes
         if( t ) {
@@ -645,7 +647,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         }
       }
       LOC;
-      TICK(4);
+      TICK(5);
       // ---- the half's four bits ----
       if( lid==0 ) {
         uint nd = act ? 1 : 16;
@@ -686,7 +688,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         }
       }
       if( hf ) ALL; else LOC;
-      TICK(5);
+      TICK(6);
       const uint nib = lnib[0];                            // 16..31
       if( hf ) y = ((c0&15)<<4)|(nib&15);
       // ---- what the half adds to the shared counts and gradients ----
@@ -719,6 +721,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         if( a|c ) { GADD(w, a, c); }
 #endif
       }
+      TICK(7);
       TASKS(q, 4*8, 96) {                                  // the second, and the rows' uses
         const uint dd = q&3, s = q>>2;
         if( s>S || !act ) continue;
@@ -759,11 +762,11 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         if( lq>=0 ) li[lq] = la;
         c0 = nib;
       }
-      TICK(6);
+      TICK(8);
     }
   }
 #ifdef PROF
-  if( lid==0 && b<P.nl ) EACH(k, 8) PRF[b*8+k] += lpf[k];
+  if( lid==0 && b<P.nl ) EACH(k, NPF) PRF[b*NPF+k] += lpf[k];
 #endif
   LOC;
   if( lid==0 ) {
@@ -781,7 +784,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
 #ifdef PROF
   if( lid==0 && eb==(uint)P.B && b<P.nl && t0+eb<=len ) { // of the last full epoch of each eighth of the lane's bytes
     uint c, x, m; CLOCK(c); NOW(x); SMID(m);
-    __global ulong* q = PRF+P.nl*8+(min(7u, t0*8/P.cs)*P.nl+b)*4;
+    __global ulong* q = PRF+P.nl*NPF+(min(7u, t0*8/P.cs)*P.nl+b)*4;
     q[0] = lpt[0]; q[1] = x; q[2] = c-lpt[1]; q[3] = m+1;
   }
 #endif
@@ -1116,6 +1119,7 @@ __kernel void bk_init(const Par P, __global uint* MAP, __global short* MST, __gl
 
 // The host's side: one per device, its buffers kept from one run to the next.
 struct BankCl {
+  enum { kNpf = 10 };                   // GSTT2_CL_PROF: bk_code's NPF, a lane's phases and bytes
   struct Par {
     i64 gb;
     int mh[3], mo, mg, mv;
@@ -1517,13 +1521,13 @@ struct BankCl {
     Need(APM, apms*2); Need(AACC, apms*4);
     Need(MHT, size_t(4*BK_MAXM)<<BK_MHB); Need(I1, size_t(nlp)*512); Need(I2, P.i2 ? size_t(nlp)*131072 : 64);
     // the epoch's records, and the marks of its slots
-    Need(RS, nr*K*8); Need(RT, nr*K*4); Need(RY, nr*4); Need(RJ, nr*8); Need(RM, nr*BK_MAXM*4); Need(PRF, prof ? size_t(nlp)*320 : 64); Need(MRK, (size_t(1)<<MKB)/4);
+    Need(RS, nr*K*8); Need(RT, nr*K*4); Need(RY, nr*4); Need(RJ, nr*8); Need(RM, nr*BK_MAXM*4); Need(PRF, prof ? size_t(nlp)*(kNpf+32)*8 : 64); Need(MRK, (size_t(1)<<MKB)/4);
     if( !D.ok ) return false;
     D.Finish();
     const double t0 = wall();
     Zero(kz, TAB, size_t(slots)*64); Zero(kz, AK, (sums+8)*8); Zero(kz, AS, sums*32); Zero(kz, MRK, (size_t(1)<<MKB)/4); Zero(kz, MACC, maps*4);
     Zero(kz, GR, wts*4); Zero(kz, G2, 256*8*4); Zero(kz, CNT, size_t(P.rows)*8); Zero(kz, AACC, apms*4);
-    if( prof ) Zero(kz, PRF, (size_t(nl)*320+63)/64*64);
+    if( prof ) Zero(kz, PRF, (size_t(nl)*(kNpf+32)*8+63)/64*64);
     Zero(kz, MHT, size_t(4*BK_MAXM)<<BK_MHB); Zero(kz, I1, size_t(nlp)*512); if( P.i2 ) Zero(kz, I2, size_t(nlp)*131072);
     const OclDev::Arg par(&P, sizeof(P));
     D.Run(ki, "bk_init", maps+wts/2+256*8+apms, 0, {par, b[MAP].m, b[MST].m, b[WT].m, b[WS].m, b[W2].m, b[APM].m, b[SQ].m, b[ST].m});
@@ -1568,7 +1572,7 @@ struct BankCl {
             }
             say("opencl: %d lanes%s, KP=%d, network %d/%d: a full epoch with its updates takes %s\n", nl, per ? (" ("+std::to_string(per)+" an SM)").c_str() : "", KP, net ? H : 0, net ? E : 0, o.c_str());
           }
-          if( prof ) Zero(kz, PRF, (size_t(nl)*320+63)/64*64);    // the winner's clocks only
+          if( prof ) Zero(kz, PRF, (size_t(nl)*(kNpf+32)*8+63)/64*64);    // the winner's clocks only
         }
         w = pc[cur]->z.w;
         th = wall();
@@ -1635,17 +1639,17 @@ struct BankCl {
   }
   // GSTT2_CL_PROF: where bk_code's time goes
   void Profile(int nl) {
-    std::vector<qword> v(size_t(nl)*40);
+    std::vector<qword> v(size_t(nl)*(kNpf+32));
     if( !D.Read(b[PRF].m, v.data(), v.size()*8) ) return;
-    qword s[8] = {}, tot = 0;
-    for( size_t i = 0; i<size_t(nl)*8; i++ ) s[i%8] += v[i];
-    for( int k = 0; k<7; k++ ) tot += s[k];
-    if( !s[7] || !tot ) return;
-    static const char* nm[7] = {"byte start", "slots", "inputs", "first layer", "second layer", "bits", "updates"};
+    qword s[kNpf] = {}, tot = 0;
+    for( size_t i = 0; i<size_t(nl)*kNpf; i++ ) s[i%kNpf] += v[i];
+    for( int k = 0; k<kNpf-1; k++ ) tot += s[k];
+    if( !s[kNpf-1] || !tot ) return;
+    static const char* nm[kNpf-1] = {"byte start", "slots", "inputs", "first layer", "second layer", "network", "bits", "counts and gradients", "other updates"};
     std::string o;
     char z[96];
-    for( int k = 0; k<7; k++ ) { snprintf(z, sizeof(z), "%s%s %.0f (%.0f%%)", k ? ", " : "", nm[k], double(s[k])/s[7], 100.0*s[k]/tot); o += z; }
-    say("gstt2: bk_code, clocks a byte of a lane (%llu bytes, work-item 0's clock): %s; in all %.0f\n", (unsigned long long)s[7], o.c_str(), double(tot)/s[7]);
+    for( int k = 0; k<kNpf-1; k++ ) { snprintf(z, sizeof(z), "%s%s %.0f (%.0f%%)", k ? ", " : "", nm[k], double(s[k])/s[kNpf-1], 100.0*s[k]/tot); o += z; }
+    say("gstt2: bk_code, clocks a byte of a lane (%llu bytes, work-item 0's clock): %s; in all %.0f\n", (unsigned long long)s[kNpf-1], o.c_str(), double(tot)/s[kNpf-1]);
     // the launches by eighths of the lanes' bytes, and the last full epoch
     // of each eighth: how long its lanes took, how many ran at once on an SM
     std::string tl[3], la, al;
@@ -1656,7 +1660,7 @@ struct BankCl {
     for( int e8 = 0; e8<8; e8++ ) {
       struct Ev { uint sm, t; int d; };
       std::vector<Ev> ev;
-      const qword* r = &v[size_t(nl)*(8+e8*4)];
+      const qword* r = &v[size_t(nl)*(kNpf+e8*4)];
       uint z0 = 0;
       bool first = true;
       for( int k = 0; k<nl; k++ ) if( r[k*4+3] ) { if( first || int(uint(r[k*4])-z0)<0 ) z0 = uint(r[k*4]); first = false; }

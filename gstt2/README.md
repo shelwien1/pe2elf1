@@ -681,8 +681,10 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   the SM clock in work-item 0 at each barrier. At the end of a run it
   prints the clocks a lane spends on a byte in each phase: the byte's
   fields and matches, the slot loads, the node inputs, the first layer,
-  the second layer with the network's output, the coder's bits, and the
-  updates. It prints the launches' average times by eighths of the lanes'
+  the second layer with the final maps, the network's output and its part
+  of the nodes, the coder's bits, the maps' counts with the first layer's
+  gradients, and the other updates (until kernel source `d6f4c1e6` the
+  second layer, the network and the updates were three phases). It prints the launches' average times by eighths of the lanes'
   bytes, and for the last full epoch of each eighth how long its lanes took
   (from their start to their end, by the GPU's timer), how many an SM ran
   at once, and the clock (an epoch that the lanes' end cuts short does not
