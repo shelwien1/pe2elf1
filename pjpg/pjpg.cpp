@@ -560,6 +560,121 @@ static bool get_vu(const u8* p, size_t& q, size_t lim, u64& v) {
   return false;
 }
 
+// a compressing job of the input in's bytes from a to b, segment i of nj
+static void job_init(Job& j, const u8* in, size_t a, size_t b, size_t i, size_t nj, const char* fn) {
+  j.p = in + a, j.n = b - a, j.want = 0, j.rc = 0;
+  j.out.Init(), j.st.Init(), j.raw.Init(), j.rp = nullptr, j.rn = 0, j.sref = false;
+  j.base = a, j.refs.Init(), j.ext_n = 0, j.prog = 0, j.done = 0;
+  if (nj > 1) snprintf(j.name, sizeof j.name, "%.60s (segment %zu)", fn, i + 1);
+  else snprintf(j.name, sizeof j.name, "%.90s", fn);
+}
+// (compressor only) whether two images PjCoro::ref_scan() found may be of
+// one picture, as PjCoro::ref_find() might take one for the other: the same
+// coefficients and steps, or thumbnails (both kRefSide pixels or more each
+// way) under kRefSize apart (scene_diff(): a photograph's sizes and crops),
+// b's as it is or turned back by one of the 7 transforms (tu, ty, tx: b's
+// thumbnail so turned, thumb_turn()'s)
+static bool seg_rel(const PjRef& a, const PjRef& b, const i32 (*tu)[256], const i64* tx, const i64* ty) {
+  if (a.h == b.h) return true;
+  const i64 s = Compressor::kRefSide;
+  if (a.X < s || a.Y < s || b.X < s || b.Y < s) return false;
+  for (int t = 0; t < 8; t++)
+    if (Compressor::scene_diff(a.t, a.X, a.Y, tu[t], tx[t], ty[t]) < Compressor::kRefSize) return true;
+  return false;
+}
+// (compressor only) cuts (pj_segments()'s) with finer ones (its at
+// kSegFine) between them where no two images of one picture (seg_rel(),
+// among the latest kFineLook of a segment of cuts' alone) are on either
+// side of one, so that a set of unrelated photographs too small for cuts at
+// kSegMin is made in threads, each image after a finer cut losing only the
+// statistics the images before it taught (24 photographs of 768 x 512, 2.6
+// MB: their archive 0.20 % longer, compressed and decompressed on four CPUs
+// in half the time), while related images (copies of one photograph at
+// other sizes and qualities, a burst), whose losses apart are much larger
+// (to 16 %: the earlier image's statistics, and taking it as the kept part
+// makes the decompressor wait, PjCoro::ref_av()), stay together. The
+// pieces' images are found first, in threads (PjCoro::ref_scan(), the last
+// piece's too); a piece whose images ran past kRefN, or whose scan failed,
+// or less than 7/8 of whose bytes are in images (text, say, that the bytes
+// beside it would teach the byte model), keeps its cuts out.
+// Where it looked for them, the segments' images (theirs in order, each
+// segment's after the one before it's) into ext and how many of them come
+// before each segment's into en (nj + 1 of them, nj the segments): the
+// segments' scan then not run again
+static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int nthr, Buf<PjRef>& ext, Buf<size_t>& en) {
+  static constexpr size_t kFineLook = 64;
+  Buf<u64> fc, u;
+  fc.Init(), u.Init();
+  pj_segments(in, n, fc, kSegFine);
+  // (the union of both, in order)
+  for (size_t i = 0, k = 0; i < cuts.size() || k < fc.size();) {
+    const u64 v = k >= fc.size() || (i < cuts.size() && cuts[i] <= fc[k]) ? cuts[i] : fc[k];
+    if (i < cuts.size() && cuts[i] == v) i++;
+    if (k < fc.size() && fc[k] == v) k++;
+    u.push_back(v);
+  }
+  fc.Quit();
+  if (u.size() == cuts.size()) {
+    u.Quit();
+    return;
+  }
+  const size_t np = u.size() + 1;
+  Job* jobs = (Job*)mem_alloc(np * sizeof(Job));
+  for (size_t i = 0; i < np; i++) job_init(jobs[i], in, i ? (size_t)u[i - 1] : 0, i < u.size() ? (size_t)u[i] : n, i, np, fn);
+  Pool pl = {jobs, np, 0, false, false, false};
+  pl.whole = in, pl.scan = true;
+  pool_run(pl, nthr);
+  // each finer cut kept unless spanned (sp[c] > 0: cut c, before piece c,
+  // between two related images, or beside a piece that keeps its cuts out)
+  i32* sp = (i32*)mem_alloc((np + 2) * sizeof(i32));
+  memset(sp, 0, (np + 2) * sizeof(i32));
+  bool* big = (bool*)mem_alloc(np);  // (cut c, before piece c, one of cuts)
+  big[0] = true;
+  for (size_t c = 1, i = 0; c < np; c++) {
+    while (i < cuts.size() && cuts[i] < u[c - 1]) i++;
+    big[c] = i < cuts.size() && cuts[i] == u[c - 1];
+  }
+  struct Im {
+    const PjRef* r;
+    size_t pc;
+  };
+  Buf<Im> win;  // (the latest kFineLook images since the last of cuts)
+  win.Init();
+  i32 tu[8][256];
+  i64 tx[8], ty[8];
+  for (size_t c = 0; c < np; c++) {
+    if (big[c]) win.clear();
+    const Buf<PjRef>& rs = jobs[c].refs;
+    u64 ib = 0;  // (its bytes in images)
+    for (size_t k = 0; k < rs.size(); k++) ib += Min<u64>(rs[k].len, jobs[c].base + jobs[c].n - rs[k].at);
+    if (jobs[c].rc || rs.size() >= Compressor::kRefN || ib * 8 < (u64)jobs[c].n * 7) sp[c]++, sp[c + 2]--;  // (cuts c and c + 1)
+    for (size_t k = 0; k < rs.size(); k++) {
+      const PjRef& b = rs[k];
+      for (int t = 0; t < 8; t++) Compressor::thumb_turn(b.t, t, b.X, b.Y, tu[t], tx[t], ty[t]);
+      for (size_t w = 0; w < win.size(); w++)
+        if (win[w].pc < c && seg_rel(*win[w].r, b, tu, tx, ty)) sp[win[w].pc + 1]++, sp[c + 1]--;
+      if (win.size() == kFineLook) memmove(win.data(), win.data() + 1, (kFineLook - 1) * sizeof(Im)), win.resize(kFineLook - 1);
+      win.push_back(Im{&b, c});
+    }
+  }
+  win.Quit();
+  // the cuts kept, and each segment's images
+  Buf<u64> nc;
+  nc.Init();
+  ext.clear(), en.clear(), en.push_back(0);
+  i32 run = 0;
+  for (size_t c = 0; c < np; c++) {
+    run += sp[c];
+    if (c && (big[c] || run <= 0)) nc.push_back(u[c - 1]), en.push_back(ext.size());
+    ext.append(jobs[c].refs.p, jobs[c].refs.size());
+  }
+  en.push_back(ext.size());
+  for (size_t c = 0; c < np; c++) jobs[c].refs.Quit(), jobs[c].out.Quit(), jobs[c].raw.Quit();
+  mem_free(jobs), mem_free(sp), mem_free(big), u.Quit();
+  cuts.swap(nc);
+  nc.Quit();
+}
+
 // compressing the input whole, or in segments (kLevelSegs, coro.inc; whole:
 // never, -s); with raw (-r), RAW's bytes into it and the archive in
 // kLevelRaw's frame (coro.inc)
@@ -567,32 +682,30 @@ static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbo
                      Buf<u8>* raw, Tail* tl, Tail* rtl) {
   Buf<u64> cuts;
   cuts.Init();
-  if (!whole) pj_segments(in.p, in.size(), cuts);
+  Buf<PjRef> ext;
+  Buf<size_t> en;
+  ext.Init(), en.Init();
+  if (!whole) pj_segments(in.p, in.size(), cuts), seg_fine(fn, in.p, in.size(), cuts, nthr, ext, en);
   const size_t nj = cuts.size() + 1;
   Job* jobs = (Job*)mem_alloc(nj * sizeof(Job));
-  for (size_t i = 0; i < nj; i++) {
-    Job& j = jobs[i];
-    const size_t a = i ? (size_t)cuts[i - 1] : 0, b = i < cuts.size() ? (size_t)cuts[i] : in.size();
-    j.p = in.p + a, j.n = b - a, j.want = 0, j.rc = 0;
-    j.out.Init(), j.st.Init(), j.raw.Init(), j.rp = nullptr, j.rn = 0, j.sref = false;
-    j.base = a, j.refs.Init(), j.ext_n = 0, j.prog = 0, j.done = 0;
-    if (nj > 1) snprintf(j.name, sizeof j.name, "%.60s (segment %zu)", fn, i + 1);
-    else snprintf(j.name, sizeof j.name, "%.90s", fn);
-  }
+  for (size_t i = 0; i < nj; i++) job_init(jobs[i], in.p, i ? (size_t)cuts[i - 1] : 0, i < cuts.size() ? (size_t)cuts[i] : in.size(), i, nj, fn);
   cuts.Quit();
   Pool pl = {jobs, nj, 0, false, verbose, raw != nullptr};
   pl.whole = in.p, pl.kt = tl;
   // (version 111) first each segment's images (but the last's: no segment
-  // after it), for the segments after it to take (PjCoro::ref_scan())
-  Buf<PjRef> ext;
-  ext.Init();
-  if (nj > 1) {
+  // after it), for the segments after it to take (PjCoro::ref_scan()); or
+  // seg_fine()'s
+  if (nj > 1 && en.size()) {
+    for (size_t i = 0; i < nj; i++) jobs[i].ext_n = en[i];
+    pl.ext = ext.p;
+  } else if (nj > 1) {
     pl.scan = true, pl.njobs = nj - 1;
     pool_run(pl, nthr);
     pl.scan = false, pl.njobs = nj;
     for (size_t i = 0; i < nj; i++) jobs[i].ext_n = ext.size(), ext.append(jobs[i].refs.p, jobs[i].refs.size()), jobs[i].refs.Quit();
     pl.ext = ext.p;
   }
+  en.Quit();
   Buf<u64> sb;
   sb.Init();
   for (size_t i = 0; i < nj; i++) sb.push_back(jobs[i].base);

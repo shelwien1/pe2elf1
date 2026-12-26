@@ -15,7 +15,8 @@ image (an Opus or Vorbis file's cover picture) are freed of the headers of the p
 on in (version 116). An input of 8 MB or more is cut, where an image starts, into segments
 coded as archives of their own, in threads (on four CPUs, 3.3 times as fast; since version 111
 an image may take an earlier one of the segments before it as context, which its segment's
-decompression waits for), and a colour image's chroma is coded in a thread of its own beside
+decompression waits for; since the release after version 135, smaller inputs of unrelated
+photographs too, in pieces of 256 KB or more), and a colour image's chroma is coded in a thread of its own beside
 its luma, since version 125 its Cb in one and its Cr in another (a 12.6 MP photograph in about
 two thirds of the time), and compressing, a plane's decisions are coded in a thread beside the
 one that makes their contexts (two thirds of the time again, to the same archive); with `-b`
@@ -1595,6 +1596,28 @@ apart, 9,479,513 bytes in one file: with `-s` 2,657,839 bytes in 30.1 s; in two 
 second segment's decompression then waited for the first's last image (28.0 s instead of 19.3,
 27.7 with `-s`; since the release after version 127, as above, the second segment's images
 take earlier ones of the first).
+
+Since the release after version 135 the compressor also cuts an input of 512 KB or more as
+`pj_segments()` would into segments of 256 KB or more (16 at most), then keeps of those finer
+cuts only the ones that no two images of one picture are on either side of (the same
+coefficients, or thumbnails a photograph's sizes or crops apart, turned or not, among the
+latest 64 images) and that are beside no piece of which less than 7/8 is images (text and
+metadata lose more apart than photographs do): `seg_fine()` in `pjpg.cpp`. A tar of unrelated
+photographs too small for 4 MB segments is so made in threads, each segment's images losing
+only what the images before them would have taught the model. The pieces' images are found
+first, in threads (`PjCoro::ref_scan()`, 0.1 to 0.6 s of CPU on 2.5 to 4 MB of photographs),
+and serve as the segments' earlier images, so they are not looked for again. 24 of Kodak's
+photographs (768x512, cjpeg at qualities 75 to 96, 2.6 MB, eight segments instead of one) take
+1,912,782 bytes instead of 1,908,984 (+0.20 %), compressed in 2.3 to 2.7 s instead of 4.6 to
+5.5 and decompressed in 2.6 s instead of 5.6 (medians of 5, four CPUs); with 30 pieces of
+100 KB of text among them (5.6 MB, 15 segments instead of one) 2,506,835 instead of 2,503,305
+(+0.14 %), decompressed in 5.4 s instead of 9.0; 12 large photographs (32 MB, nine segments
+instead of five) 25,191,156 instead of 25,209,090, decompressed in 31.4 s instead of 39.9
+(medians of 3, the machine's times spread by 10 %). Sets of related images keep every finer
+cut out and take the same bytes as before: the 19 validation photographs (several copies of
+each picture, apart in the tar), 27 photographs in pairs, a burst, the corpus's images. 3 MB of
+text alone is not cut. The most memory, compressing the 24 photographs, is 113 MB instead of
+54, decompressing 69 instead of 36; the archive is the same whatever `-t` is.
 
 `-b` (version 101) codes a large image (of 2^17 blocks or more: 5.6 MP at 4:2:0, 8.4 MP gray,
 2.8 MP at 4:4:4; and 32 rows of MCUs or more) in two bands, its upper half's rows of MCUs and

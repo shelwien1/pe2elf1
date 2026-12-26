@@ -701,6 +701,9 @@ const u8 kLevelSql = 0x08;
 // kLevelDup's.
 const u8 kLevelOgg = 0x04;
 const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
+// (compressor only) the finer cuts' kSegMin: those pjpg.cpp's seg_fine()
+// keeps where no two images of one picture are on either side of one
+const size_t kSegFine = (size_t)1 << 18;
 
 // whether the frame of the SOF payload s (l bytes, after its length) is
 // larger than the parser takes (entropy.inc's cap_geometry(): its blocks,
@@ -1124,8 +1127,9 @@ struct PjStarts {
 
 // where the input of n bytes is cut into segments (version 14), into cuts:
 // none if it is shorter than 2 kSegMin; else segments of z = n / kSegN bytes
-// or kSegMin if more, each cut z or more after the one before, at the first
-// image (pj_image_end()'s, or text's: pj_text_at()) that starts within z
+// or kSegMin if more (smin for kSegMin, where given: seg_fine()'s), each
+// cut z or more after the one before, at the first image (pj_image_end()'s,
+// or text's: pj_text_at()) that starts within z
 // after that (walked from the start, so that one inside another is passed
 // over), else there unless an image holds it (then at its end); the last
 // segment z / 2 or more; at an image, before the bytes of its text before
@@ -1138,9 +1142,9 @@ struct PjStarts {
 // work: its bytes that compress among many that do not; where none looks
 // random, the cuts are those of bytes alone). (The cuts are the input's
 // alone, whatever the threads that make the segments' archives.)
-inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
+inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts, size_t smin = kSegMin) {
   cuts.clear();
-  if (n < 2 * kSegMin) return;
+  if (n < 2 * smin) return;
   // each block's flag: whether it looks random (in threads), and no image
   // or text the walk finds holds any of it (a walk of its own, where any
   // does)
@@ -1192,8 +1196,8 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts) {
     const u64 r = v - ws[lo];
     return Min(n, (lo << 16) + (size_t)(fl[lo] ? r << 6 : r));
   };
-  const size_t z = Max(kSegMin, n / kSegN);
-  const u64 wn = ws[nb], zw = 2 * Max((u64)kSegMin, wn / kSegN);
+  const size_t z = Max(smin, n / kSegN);
+  const u64 wn = ws[nb], zw = 2 * Max((u64)smin, wn / kSegN);
   size_t last = 0, w = 0, is = 0, ie = 0;  // (w: where the walk is; [is, ie): the last image it walked)
   PjStarts st;
   st.Init(p, n);
