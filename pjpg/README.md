@@ -1493,6 +1493,9 @@ starts. Peak memory, compressing and decompressing: 53 and 51 MB for an 842 KB 4
 photograph of 1 MP (121 and 119 before; komla-jpeg 88 MB), 39 and 38 MB for a 470 KB one at
 quality 95 (97 and 95), 15 and 13 MB for a 65 KB image (19 and 18), 69 and 66 MB
 for the 12.6 MP 4:2:0 image (83 and 80), 182 and 174 MB for the 48 MP one (189 and 181).
+Since version 135 (the same archives) a directory's entries are 16 bits, not 32 (a table has
+at most 2^16 rows; one that reaches 65,535 is put back alone): half the bytes for the caches,
+and an image of fewer than 2^17 blocks decompressed 1 to 3.5 % faster.
 
 Since then (the same archives) the byte model's tables are mapped only by a model state that
 codes bytes, and the template table that model states map for each family is not mapped for

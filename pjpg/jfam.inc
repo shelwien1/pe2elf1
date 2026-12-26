@@ -356,16 +356,21 @@ struct jv_fam {
   // coder first reaches them: row r of table i (bit i of pkm) at tab[i] +
   // (dir[i][r] - 1) * 16 (dir[i][r] 0: not yet reached), nsl[i] of them
   // placed (dirm: the directories' mapping, dirn its bytes; pkm 0 after
-  // unpack(): row r at tab[i] + r * 16, as a smaller table's always). The
+  // unpack(): row r at tab[i] + r * 16, as a smaller table's always). A
+  // directory's entries are 16 bits (a table has at most 2^16 rows: its
+  // context hashed to 16 bits at most, cap()), a table reaching 65,535 rows
+  // placed unpacked alone (place()): half the bytes for the cache, the
+  // lookup the time it took (A10 decompressed 2 % faster, a q75 Kodak photo
+  // 1.3 to 3 %). The
   // rows reached are few and far apart (contexts hashed, or combinations of
   // variables of which few occur), and each made a page of 4 KB: packed,
   // A10's tables take about 23 MB of pages with the directories' instead
   // of 93 (every table packed, 21 MB, but each value's rows looked up in 16
   // directories, not 0 to 15). Where a row lies changes nothing coded
   static constexpr sz kPackMin = 4096;
-  u32* dir[16];
+  u16* dir[16];
   u32 nsl[16];
-  u32* dirm;
+  u16* dirm;
   sz dirn;
   u32 pkm;
 #ifdef PJPG_AVX2
@@ -564,8 +569,8 @@ struct jv_fam {
     for (int i = 0; i < 16; i++) tab[i] = C::tab(t, i);
     dirn = 0, pkm = 0;
     for (int i = 0; i < 16; i++)
-      if (C::kc[i] >= kPackMin) dirn += C::kc[i] * sizeof(u32), pkm |= 1u << i;
-    dirm = pkm ? (u32*)tc_map(dirn, "a value family's rows") : nullptr;
+      if (C::kc[i] >= kPackMin) dirn += C::kc[i] * sizeof(u16), pkm |= 1u << i;
+    dirm = pkm ? (u16*)tc_map(dirn, "a value family's rows") : nullptr;
     for (sz i = 0, o = 0; i < 16; i++) {
       dir[i] = pkm >> i & 1 ? dirm + o : nullptr, nsl[i] = 0;
       if (pkm >> i & 1) o += C::kc[i];
@@ -704,9 +709,13 @@ struct jv_fam {
   // tables it codes with (the lookup's time saved)
   void unpack() {
     if (!dirm) return;
-    for (int i = 0; i < 16; i++) {
-      const sz n = nsl[i];
-      if (!(pkm >> i & 1) || !n) continue;
+    for (int i = 0; i < 16; i++) unpack1(i);
+    tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
+  }
+  // table i's (its directory left as it is, unread)
+  void unpack1(int i) {
+    const sz n = nsl[i];
+    if (pkm >> i & 1 && n) {
       u32* k = (u32*)mem_alloc(n * 16 * sizeof(u32));
       memcpy(k, tab[i], n * 16 * sizeof(u32));
       memset(tab[i], 0, n * 16 * sizeof(u32));
@@ -714,15 +723,25 @@ struct jv_fam {
         if (const u32 d = dir[i][r]) memcpy(tab[i] + r * 16, k + (sz)(d - 1) * 16, 16 * sizeof(u32));
       mem_free(k);
     }
-    tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
+    pkm &= ~(1u << i);
+  }
+  // row r of table i placed (dir[i][r] + 1), first reached: the next one,
+  // or where its context puts it, the table unpacked, once 65,535 are
+  INLINE u32 place(int i, u32 r) {
+    if (nsl[i] < 65535) return dir[i][r] = (u16)++nsl[i];
+    return spill(i, r);
+  }
+  NOINLINE u32 spill(int i, u32 r) {
+    unpack1(i);
+    return r + 1;
   }
   // the rows of the value's contexts
   INLINE void select(const jvx& X) {
     for (int i = 0; i < 16; i++) {
       u32 r = hb[i] ? tc_hrow((u32)X.c[i], hb[i]) : (u32)X.c[i];
       if (pkm >> i & 1) {
-        u32& d = dir[i][r];
-        if (!d) d = ++nsl[i];
+        u32 d = dir[i][r];
+        if (!d) d = place(i, r);
         r = d - 1;
       }
       row[i] = tab[i] + (sz)r * 16;
