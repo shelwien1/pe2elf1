@@ -580,6 +580,10 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // match flag 2, JModel::code_planes()): the photograph of sea and clouds
 // decompresses on four CPUs in 4.88 s instead of 5.45, 0.020 % larger.
 // Version 140 reads versions 100 to 139 too (JModel::mt_v140_).
+// 141: a luma block's DC predictions held inside the range its AC leaves
+// the pixels (with a margin of 1 + q0 pixels for the AC's quantization):
+// 0.012 % smaller over 82 photographs. Version 141 reads versions 100 to
+// 140 too (JModel::dc_v141_).
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -591,7 +595,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
 // 115, 116's 100 to 116, 117's 100 to 117, 118's 100 to 118, 119's 100 to
 // 119).
-const u8 kVersion = 140, kVersionMin = 100;
+const u8 kVersion = 141, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -8418,7 +8422,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     this->bands_ = n == 6 && (head[5] & fl & kLevelBands);
     arc_ver = n >= 5 ? head[4] : 0;
-    this->vc117_ = arc_ver >= 117, this->sd_v118_ = arc_ver >= 118, this->bs_v119_ = arc_ver >= 119, this->dp_v120_ = arc_ver >= 120, this->cs_v121_ = arc_ver >= 121, this->dl_v122_ = arc_ver >= 122, this->cc_v123_ = arc_ver >= 123, this->dr_v124_ = arc_ver >= 124, this->cr_v125_ = arc_ver >= 125, this->mo_v128_ = arc_ver >= 128, this->np_v129_ = arc_ver >= 129, this->eb_v130_ = arc_ver == 130, this->fs_v132_ = arc_ver >= 132, this->fs_v133_ = arc_ver >= 133, this->ct_v134_ = arc_ver >= 134, this->ep_v135_ = arc_ver >= 135, this->lb_v136_ = arc_ver >= 136, this->lb_v137_ = arc_ver >= 137, this->lb_v138_ = arc_ver >= 138, this->lb_v139_ = arc_ver >= 139, this->mt_v140_ = arc_ver >= 140;
+    this->vc117_ = arc_ver >= 117, this->sd_v118_ = arc_ver >= 118, this->bs_v119_ = arc_ver >= 119, this->dp_v120_ = arc_ver >= 120, this->cs_v121_ = arc_ver >= 121, this->dl_v122_ = arc_ver >= 122, this->cc_v123_ = arc_ver >= 123, this->dr_v124_ = arc_ver >= 124, this->cr_v125_ = arc_ver >= 125, this->mo_v128_ = arc_ver >= 128, this->np_v129_ = arc_ver >= 129, this->eb_v130_ = arc_ver == 130, this->fs_v132_ = arc_ver >= 132, this->fs_v133_ = arc_ver >= 133, this->ct_v134_ = arc_ver >= 134, this->ep_v135_ = arc_ver >= 135, this->lb_v136_ = arc_ver >= 136, this->lb_v137_ = arc_ver >= 137, this->lb_v138_ = arc_ver >= 138, this->lb_v139_ = arc_ver >= 139, this->mt_v140_ = arc_ver >= 140, this->dc_v141_ = arc_ver >= 141;
     this->kp_v102_ = arc_ver >= 102, this->ks_v112_ = arc_ver >= 112, this->kb_v103_ = arc_ver >= 103, this->ll_v105_ = arc_ver >= 105, this->ll_v106_ = arc_ver >= 106, this->ll_v107_ = arc_ver >= 107, this->lsp_ = arc_ver >= 108;
     if (n < 6 || !vok || lev != (LV::id | (args.raw ? kLevelRaw : 0))) {
       this->set_note("pjpg: %s: an archive of version %d, level %d (this reads version %d, level %d;"

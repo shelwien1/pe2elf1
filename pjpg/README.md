@@ -207,6 +207,15 @@ the round-trip lists 1,136 bytes (0.0005 %, eleven of them; a DICOM file's 113 c
 40 bytes, each frame's flag); mma.jpg (128 to 317 thousandths) is unchanged. An archive of
 version 139 decompresses as before.
 
+Version 141 holds a luma block's DC predictions inside the range its AC leaves the pixels.
+With the AC known, a DC beyond a bound would put a pixel past 0 or 2^P − 1, and of the 55
+validation and komla test images' 294,233 luma DCs 15,138 blended predictions lay past it
+(clipped highlights, a logo's flat white). The AC's quantization rings such an edge past the
+range too (15,532 of the DCs lie past it), so each prediction is held to the bound widened by
+1 + q0 pixels before the blend. The 82 photographs are 0.012 % smaller (kodim08 at q90 4:4:4
+106 bytes, two logos 38 and 23 bytes larger), the 56 high-quality photographs 0.0005 %; the
+decompression time is unchanged. An archive of version 140 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an

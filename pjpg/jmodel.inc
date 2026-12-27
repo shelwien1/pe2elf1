@@ -1026,6 +1026,10 @@ struct JModel : Model<f_DEC, LV> {
   // (version 124) the directional prediction among an edge coefficient's
   // blended predictions: an archive of version 124 or later
   bool dr_v124_;
+  // (version 141) a luma block's DC predictions held inside the range its
+  // AC leaves the pixels (code_block()'s section 4): an archive of version
+  // 141 or later
+  bool dc_v141_;
   // (version 125) a split part's planes after the first chroma (Cr) coded
   // by a third state (split_planes()): an archive of version 125 or later
   bool cr_v125_;
@@ -1670,7 +1674,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 6; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
@@ -1850,7 +1854,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cw_->pg_ = pg_;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
   // was (its dumps' files <family>.r.dump)
@@ -1868,7 +1872,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cr_->pg_ = pg_;
     cr_->start(this->rated_);
-    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
+    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -6620,7 +6624,7 @@ struct JModel : Model<f_DEC, LV> {
     b->eb_v130_ = this->eb_v130_, b->ct_v134_ = this->ct_v134_;  // (its start by them)
     b->pg_ = pg_;
     b->start(this->rated_);
-    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
+    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
     return b;
   }
   // (version 137) the state of the luma's band i + 2 (split_planes()):
@@ -8251,6 +8255,28 @@ struct JModel : Model<f_DEC, LV> {
       i64 s = (tm ? tdls : dls)[ucls].predict(x);
       dp[5] = (i32)q_clamp<i64>((s + 32768) >> 16, -10000000, 10000000);
       dav[5] = true;
+    }
+    // version 141: a luma block's DC predictions held inside the range its
+    // AC leaves the pixels. With the DC D (in q0's steps), the block's
+    // pixels are 2^(P-1) + (pix0[k] + D q0) / 8, inside 0 to 2^P - 1 before
+    // the encoder's quantization: D q0 from -top8 - min(pix0) to top8 - 8 -
+    // max(pix0). The AC's quantization lets the pixels ring past it (a
+    // clipped highlight's edge), so a margin of 1 + q0 pixels. Of the 55
+    // validation and komla's test images' 294,233 luma DCs, 15,532 lie past
+    // the range without the margin, and 15,138 predictions did. 0.012 %
+    // smaller over 82 photographs; chroma's left alone (1 of 256,228 DCs
+    // past the range)
+    if (luma && dc_v141_) {
+      i32 pmx = pix0[0], pmn = pix0[0];
+      for (int k = 1; k < 64; k++) pmx = q_max<i32>(pmx, pix0[k]), pmn = q_min<i32>(pmn, pix0[k]);
+      const i64 top8 = (i64)8 << (this->ji_prec - 1), mg = 8 + 8 * (i64)q0;
+      const i64 lo8 = 8 * (-top8 - pmn - mg), hi8 = 8 * (top8 - 8 - pmx + mg);
+      for (int j = 0; j < ndp; j++)
+        if (dav[j]) {
+          const i64 t = (i64)dp[j] * q0;
+          if (t < lo8) dp[j] = (i32)q_clamp<i64>(lo8 / q0, -10000000, 10000000);
+          else if (t > hi8) dp[j] = (i32)q_clamp<i64>(hi8 / q0, -10000000, 10000000);
+        }
     }
     jblend pe = j_blend4(dp, dav, dce, ndp);
     const i32 pdc = pe.p, econf = bsc ? j_loc_scale(pe.e, bsa, bsx, 4) : pe.e;
