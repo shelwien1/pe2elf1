@@ -31,6 +31,7 @@ struct Opt {
   int segment = 1;
   uint csize = 0;                // bytes per lane (0: auto)
   uint lanes = 0;                // auto: at most this many lanes, of 2 KB or more (0: of 4 KB, up to BK_MAXLANES)
+  uint maxctx = 0;               // contexts a segment at most (0: SEARCH_MAXC)
   int epoch = 8;                 // bytes a lane codes between two updates of the bank
   int gt = 5, gn = 2;            // the bank's first layer: learns from 1 in 2^gn of the bits with |error| < 128<<gt
   uint min_net = 65536;          // smallest segment that gets a network
@@ -170,10 +171,22 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   auto score = [&](const BankCfg& c, double z) { return z+tax*SpeedUnits(c.ctx.size()); };
   double bc = score(best, cost[bi]);
   if( O.verbose ) say("  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), cost[bi], base.R);
+  // -C: down to that many, the one that costs least first (o1 and o2 stay)
+  const size_t cap = O.maxctx ? O.maxctx : SEARCH_MAXC;
+  while( best.ctx.size()>cap ) {
+    std::vector<BankCfg> cs;
+    for( size_t k = 2; k<best.ctx.size(); k++ ) { BankCfg c = best; c.ctx.erase(c.ctx.begin()+k); cs.push_back(c); }
+    g_prog.Step("context search, fewer", cs.size()*cu, true);
+    const std::vector<double> cc = BankCosts(cs, d, n, tr, pool, steps);
+    const size_t j = size_t(std::min_element(cc.begin(), cc.end())-cc.begin());
+    best = cs[j];
+    bc = score(best, cc[j]);
+  }
+  if( O.verbose && O.maxctx ) say("  contexts, at most %u: %.0f B on the sample\n", O.maxctx, bc-tax*SpeedUnits(best.ctx.size()));
   for( int round = 0; round<O.search; round++ ) {
     struct Chg { int add, del, lr; };            // a pool context added, one removed, a rate
     std::vector<Chg> ch;
-    for( int k = 0; k<BK_POOL && best.ctx.size()<SEARCH_MAXC; k++ ) {
+    for( int k = 0; k<BK_POOL && best.ctx.size()<cap; k++ ) {
       if( std::find(best.ctx.begin(), best.ctx.end(), byte(k))!=best.ctx.end() ) continue;
       if( base.R || !(CtxUses(k, F_R) || CtxUses(k, F_RP)) ) ch.push_back({k, -1, 0});
     }
@@ -769,6 +782,8 @@ static void Usage() {
     "  -m N        rounds of the context search (1; 0: candidate sets only)\n"
     "  -c N        bytes per lane (auto: 256 lanes, up to 1024 of 4 KB in larger\n"
     "              segments; fewer where that gains 3%% or in small segments)\n"
+    "  -C N        contexts a segment at most (6 to 22; 22): fewer are faster on a\n"
+    "              device and compress less\n"
     "  -l N        auto lanes: up to N in larger segments, of 2 KB or more (1312:\n"
     "              16 on each of an RTX 3090's 82 SMs, so a segment of 2.7 MB or\n"
     "              more runs all of them at once)\n"
@@ -848,6 +863,7 @@ int main(int argc, char** argv) {
       case 'L': O.no.lam = float(atof(val())); break;
       case 'm': O.search = atoi(val()); break;
       case 'c': O.csize = uint(std::max(0, atoi(val()))); break;
+      case 'C': { const int k = atoi(val()); if( k<6 || k>SEARCH_MAXC ) die("-C: 6 to %d contexts", int(SEARCH_MAXC)); O.maxctx = uint(k); break; }
       case 'l': { const int k = atoi(val()); if( k<1 || k>BK_MAXLANES ) die("-l: 1 to %d lanes", int(BK_MAXLANES)); O.lanes = uint(k); break; }
       case 'b': O.epoch = atoi(val()); break;
       case 'G': { int a = 0, b = O.gn; if( sscanf(val(), "%d,%d", &a, &b)<1 ) Usage(); O.gt = a; O.gn = b; break; }

@@ -109,6 +109,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-L X` | weight of the model size in the loss (1) |
 | `-m N` | rounds of the context search (1; 0: only the candidate sets) |
 | `-c N` | bytes per lane (default: 256 lanes; up to 1024 of 4 KB in larger segments; half as many while that gains 3% (images), but at least 96) |
+| `-C N` | at most N contexts a segment (6 to 22): the search starts from its set less those that cost least, one at a time. With 8 or fewer a lane's 32 work-items take a pass for all their parts, instead of two |
 | `-l N` | lanes of the default: up to N in larger segments, of 2 KB or more, instead of 4 KB each. `-l 1312` gives an RTX 3090 16 lanes on each SM in every segment of 2.7 MB or more |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
 | `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
@@ -799,6 +800,15 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   other's gaps, but NVIDIA's runtime (581.57) runs kernels of two queues
   one after the other: `gstt2 l -v`'s test of it gives 98-101% of the
   two times on the 3090 (Intel's CPU runtime: 72-84%).
+- **Fewer contexts.** A context is 4 parts of a slot, one a work-item:
+  up to 8 take one pass of a lane's 32 work-items, more take two (the
+  kernel is built for 14 at KP=32). For 8 or fewer the kernel is built
+  for 8: on clang's PTX 11% fewer instructions in `bk_code`'s loop, no
+  spills at 128 registers (92 bytes before) and 4,912 bytes of local
+  memory. `bk_upd`'s and `bk_apl`'s slot records are as many as the
+  contexts. What `-C` costs (enwik8's first 3.5 MB, 1312 lanes, bank
+  only; the search picks 11 to 13 there): 10 contexts +0.71%, 8 +1.86%,
+  6 +4.52%.
 - **Safety net.**
   - Encoding: the host codes the first 64 bytes of every lane and compares
     them with the device's streams. If they differ, gstt2 warns and the host

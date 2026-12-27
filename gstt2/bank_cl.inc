@@ -1164,8 +1164,9 @@ struct BankCl {
   // network's sizes; with the profile's clock; NVIDIA's register cap
   struct Shape {
     int w, kp, s, h, e, prof, cap, w8, lg = 1;   // lg: lanes a work-group of bk_code (w work-items each)
-    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg; }
-    bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8; }
+    int mk = 0;                                   // bk_code's contexts at most (0: MaxK(kp))
+    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg && mk==o.mk; }
+    bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8 && mk==o.mk; }
   };
   struct Prog { Shape z; cl_kernel k[4]; bool prof; int regs; };       // bk_code, or bk_upd, bk_apl, bk_zero, bk_init; bk_code's registers
   std::deque<Prog> progs;                        // (a run holds pointers to several)
@@ -1221,7 +1222,7 @@ struct BankCl {
   static void Source(const Shape& z, std::string& src, std::string& o) {
     src = kBankClSrc; o = "-cl-std=CL1.2";
     src.replace(src.find("SHARED_CODE"), 11, kBankShared);
-    const int w = z.w ? z.w : int(AW), mk = MaxK(z.kp), blks = z.s*(z.kp/16);
+    const int w = z.w ? z.w : int(AW), mk = z.mk ? z.mk : MaxK(z.kp), blks = z.s*(z.kp/16);
     auto def = [&](const char* n, int v) { o += std::string(" -D")+n+"="+std::to_string(v); };
     def("PART", z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1);
     // two lanes a warp: 8 warps an SM hold 16 lanes, with registers to spare
@@ -1302,6 +1303,7 @@ struct BankCl {
     // its name in GSTT2_CL_CACHE
     std::string tag = z.w ? "bk_code-W"+WName(z.w, z.lg)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
     if( z.w8 ) tag += "-bytes";
+    if( z.mk ) tag += "-K"+std::to_string(z.mk);
     if( z.prof ) tag += "-prof";
     if( z.cap && D.nvopt ) tag += "-cap"+std::to_string(z.cap);
     if( nv ) for( int p = z.prof; p>=0; p-- ) for( int a = a0; a<4; a++ ) {
@@ -1351,7 +1353,7 @@ struct BankCl {
     if( z.w ) {
       if( D.prof && pr ) {
         const std::string lb = LocalBytes(D, pr);
-        say("opencl: the bank's kernel for W=%s, KP=%d, %d sets, network %d/%d%s:%s%s%s\n", WName(z.w, z.lg).c_str(), z.kp, z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str(), lb.empty() ? "" : ", ", lb.c_str());
+        say("opencl: the bank's kernel for W=%s, KP=%d%s, %d sets, network %d/%d%s:%s%s%s\n", WName(z.w, z.lg).c_str(), z.kp, z.mk ? (", up to "+std::to_string(z.mk)+" contexts").c_str() : "", z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str(), lb.empty() ? "" : ", ", lb.c_str());
       }
       p.k[0] = D.Kernel(pr, "bk_code", size_t(z.w*z.lg));
     } else {
@@ -1417,6 +1419,8 @@ struct BankCl {
     const std::vector<Way> ways = forced ? std::vector<Way>(1, Way{w, RegCap(w, per, lg0), lg0}) : Ways(per);
     w = ways[0].w;
     Shape sz = {w, KP, S, H, E, ProfOn(), ways[0].cap, w8, ways[0].lg};
+    // up to 8 contexts: their 32 parts take one pass of 32 work-items (PC = 1)
+    if( K<=8 ) sz.mk = 8;
     at.kp = KP; at.steps = steps;
     // a race if the lanes run to their end and a third of the full epochs
     // hold it (not in the search's samples: a sample's race would have its own
