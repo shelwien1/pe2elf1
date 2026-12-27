@@ -1298,7 +1298,7 @@ struct JModel : Model<f_DEC, LV> {
   // far (mtph_), its plane and its family; null where the plane takes none
   u16* pxt_;
   u32 pxm_;
-  bool px_v142_;
+  bool px_v142_, px_v143_;  // (version 143: a luma's table up to 2^19 lines)
   u8* mthit_;
   const short* mtc_;
   int mtk_, mtrun_, mtmiss_, mtstk_, mtnp_;
@@ -1681,7 +1681,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, px_v142_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, px_v142_ = true, px_v143_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 6; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
@@ -1861,7 +1861,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cw_->pg_ = pg_;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->px_v142_ = px_v142_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->px_v142_ = px_v142_, cw_->px_v143_ = px_v143_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
   // was (its dumps' files <family>.r.dump)
@@ -1879,7 +1879,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cr_->pg_ = pg_;
     cr_->start(this->rated_);
-    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->px_v142_ = px_v142_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
+    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->px_v142_ = px_v142_, cr_->px_v143_ = px_v143_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -2221,7 +2221,7 @@ struct JModel : Model<f_DEC, LV> {
     mthit_ = (u8*)calloc(nb ? nb : 1, 1);
     if (!mth_ || !mthit_) err_raise("out of memory: the match model's tables");
     mtn_.open(2 * nb), mtp_.open(4 * nb);
-    if (px_v142_ && !mtsh_[c]) px_open(nb);
+    if (px_v142_ && !mtsh_[c]) px_open(nb, c == 0 && px_v143_ && nb >= ((sz)1 << 15) ? 19 : 18);
     mtstk_ = 0, mtb0_ = nullptr;
     for (int i = 0; i < 80; i++) mtf_[i][0] = mtf_[i][1] = 32768;
     for (int i = 0; i < 40; i++) mtbf_[i][0] = mtbf_[i][1] = 8192;
@@ -2264,11 +2264,19 @@ struct JModel : Model<f_DEC, LV> {
   // decisions so far (a line each, not prefetched: 4.3 %) 45 % slower.
   // Photographs' planes that take the match model are shallow (version
   // 140) and take none: 9 of 28 game screenshots would be 0.01 % to 0.06 %
-  // smaller, for the misses of a table of megabytes
+  // smaller, for the misses of a table of megabytes.
+  // (version 143) A luma of 2^15 blocks or more takes 2^19 lines (32 MB):
+  // mma.jpg (324K blocks) 0.21 % smaller, as fast (with 2 MB pages and
+  // without), 16 MB more; a 3840x2160 crop of it 0.11 %, 0.6 % to 1.8 %
+  // slower; a 2560x1600 crop 0.07 %, 1920x1080 (under 2^15 blocks) 0.03 %
+  // for 0.6 %; a web page of 18K blocks 0.04 % for 1.5 % (a table's pages
+  // made cost the same, whatever the image). mma.jpg's chroma at 2^19
+  // lines too 0.008 % more, for 32 MB; its luma's at 2^20 0.34 %, 1.3 %
+  // slower without 2 MB pages, 48 MB more
   static const sz kPxLine = 64;
-  void px_open(sz nb) {
+  void px_open(sz nb, int lg) {
     sz n = (sz)1 << 10;
-    while (n < 16 * nb && n < ((sz)1 << 18)) n *= 2;
+    while (n < 16 * nb && n < ((sz)1 << lg)) n *= 2;
     pxt_ = (u16*)calloc(n, kPxLine);
     if (!pxt_) err_raise("out of memory: the prefix counters");
     pxm_ = (u32)(n - 1);
@@ -6684,7 +6692,7 @@ struct JModel : Model<f_DEC, LV> {
     b->eb_v130_ = this->eb_v130_, b->ct_v134_ = this->ct_v134_;  // (its start by them)
     b->pg_ = pg_;
     b->start(this->rated_);
-    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->px_v142_ = px_v142_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
+    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->px_v142_ = px_v142_, b->px_v143_ = px_v143_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
     return b;
   }
   // (version 137) the state of the luma's band i + 2 (split_planes()):

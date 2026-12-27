@@ -228,6 +228,11 @@ bytes), web pages saved at quality 75 and 90 0.38 % and 0.27 %, screenshots 0.12
 with one thread and 4.8 % with the default threads, using 36 MB more; photographs are as fast.
 An archive of version 141 decompresses as before.
 
+Version 143 gives the prefix counters of a luma of 2^15 blocks or more (about 2 megapixels)
+a table twice the size (32 MB): mma.jpg 0.21 % smaller (1,217,757 to 1,215,185 bytes), as fast
+to decompress, 16 MB more; a 3840x2160 crop of it 0.11 %, a 2560x1600 crop 0.07 %. Smaller
+images are the same bytes. An archive of version 142 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
