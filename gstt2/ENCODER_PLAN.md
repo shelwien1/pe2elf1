@@ -13,6 +13,19 @@ and each says where it comes from. There is no GPU in the container where
 this was written: GPU numbers come from the logs of the RTX 3090 runs, or
 are estimates.
 
+- **M1 is done.** The bank pass records p; coding reads the record on the
+  host's threads. book1, wcc386 and f05_200.bmp, bank alone and with the
+  network, came out identical to the encoder before, on the host and on
+  Intel's OpenCL device (W = 64, short training runs). Coding: book1 1.2 s
+  → 0.1 s here; wcc386 on Intel's OpenCL 7.3 s → 0.1 s.
+- **M2 is done but for the built-in starts.** Starts by class within an
+  archive, from a file (`-w`, written by `-N`), the fine-tune schedule
+  (`-E`). Results are in the README (*Starts*): enwik8's first 3.5 MB in 3
+  segments −0.08% in 72% of the time; book1 from a start trained on
+  enwik8's first MB −0.30% in 62% of the time (Intel's OpenCL: −0.31%, 73%).
+  A start from x86-64 code costs wcc386 +0.28%. Built-in starts need a
+  training corpus per class outside the test files: not chosen yet.
+
 **In short.**
 
 - On the 3090, training is 94% of the encoder's time, and it reaches 1.7%
@@ -498,8 +511,8 @@ What this shows:
 | | work | check | target |
 |---|---|---|---|
 | M0 | baseline: the tables of section 3, and enwik8 at the default `-S` on the 3090 | | |
-| M1 | recorded bank pass, coding from the record | byte-identical | coding 7.6 s → about 3 s (*estimate*) |
-| M2 | starts: the fine-tune schedule, a start per file, built-in starts for text and x86 | size not above the current encoder's | 40 epochs instead of 80 for all but a file's first segment: enwik8's training 1,704 s → about 900 s; book1's 74 s → about 30 s here |
+| M1 | recorded bank pass, coding from the record | byte-identical | coding 7.6 s → about 3 s (*estimate*). Done: identical; host coding 1.2 s → 0.1 s on book1 |
+| M2 | starts: the fine-tune schedule, a start per file, built-in starts for text and x86 | size not above the current encoder's | 40 epochs instead of 80 for all but a file's first segment: enwik8's training 1,704 s → about 900 s; book1's 74 s → about 30 s here. Done but for built-in starts: book1 with a start 74 s → 36 s, −0.30% |
 | M3 | segments batched in the trainer | byte-identical to M2 on the 3090 | enwik8's training ≤ 160 s |
 | M4 | trainer kernel: input-side tables, half weights on chip, 3 launches a step | size not above M3's | ≤ 60 s |
 | M5 | the search (section 4.2) | size not above M4's | enwik8's 45 s → ≤ 10 s; book1's 26.6 → ≤ 8 s here |

@@ -60,7 +60,23 @@ and compared with the input.
   - context search 26.6 s (18.3 s with `-C 0`);
   - bank pass 2.9 s (it includes trying half the lanes);
   - network training 73.9 s (80 epochs);
-  - coding 1.2 s.
+  - coding 1.2 s, and 0.1 s now that it reads the bank pass's record.
+- **Starts** (`-E`, `-w`, `-N`; ENCODER_PLAN.md, M2). Before and after, on
+  this host unless the row says otherwise:
+
+  | input | before | now | time before | now |
+  |---|---|---|---|---|
+  | enwik8's first 3.5 MB, `-S 1310720` (3 segments) | 796,415 | 795,775 | 461 s | 331 s |
+  | book1, `-w` a start from enwik8's first MB | 194,291 | 193,715 | 105 s | 65 s |
+  | book1 the same, on Intel's OpenCL (`-d 1`, `GSTT2_CL_W=64`) | 194,245 | 193,642 | 281 s | 206 s |
+  | wcc386, `-w` a start from 1.5 MB of x86-64 code | 211,210 | 211,796 | 97 s | 75 s |
+
+  On enwik8, segments 2 and 3 fine-tune from segment 1's network for 40
+  epochs: −0.23% and −0.002%, training 302 s → 185 s, coding 5.7 s →
+  0.4 s. On Intel's OpenCL, training 125 s → 60 s and coding 8.6 s →
+  0.1 s. A start from x86-64 code does not serve 32-bit x86 code
+  (wcc386: +0.28%). There are no built-in starts yet; without one a
+  single segment trains from scratch, as before, into the same archive.
 
   On f05_200.bmp, training stops at 65% because the network cannot beat the
   bank. An RTX 3090 encodes enwik8 in 1,808 s, 1,704 of them training
