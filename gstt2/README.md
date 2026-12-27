@@ -19,50 +19,50 @@ which the encoder makes from data and stores.
 
 ## Results
 
-Default options, 4 threads, on the 4-vCPU Xeon (Sapphire Rapids) of this
-container, which has no GPU. Every archive was made with `-k`, then
-decompressed and compared with the input.
+Default options (`-l 1312 -C 8`), 4 threads, on the 4-vCPU Xeon (Sapphire
+Rapids) of this container, which has no GPU. Every archive was decompressed
+and compared with the input.
 
-| file | size | gstt2 | network | lanes | compress | decompress, 4 / 1 threads | earlier gstt2 | gstt |
-|---|---|---|---|---|---|---|---|---|
-| book1 | 768,771 | **192,824** | 6,489 B | 256 | 92 s | 1.18–1.33 s / 3.7–4.1 s | 191,936 | 199,298 |
-| wcc386 | 536,624 | **208,323** | 10,708 B | 256 | 81 s | 1.34–1.55 s / 4.6–5.1 s | 203,371 | 216,888 |
-| f05_200.bmp | 505,286 | **25,474** | not kept | 123 | 43 s | 0.65–0.75 s / 1.6–1.7 s | 24,338 | 45,323 |
+| file | size | gstt2 | network | lanes | compress | decompress, 4 / 1 threads | `-l 0 -C 0` | earlier gstt2 | gstt |
+|---|---|---|---|---|---|---|---|---|---|
+| book1 | 768,771 | **194,291** | 6,785 B | 375 | 105 s | 1.38 s / – | 192,829 (92 s) | 191,936 | 199,298 |
+| wcc386 | 536,624 | **211,210** | 12,240 B | 262 | 97 s | 1.06 s / – | 208,227 (86 s) | 203,371 | 216,888 |
+| f05_200.bmp | 505,286 | **25,203** | not kept | 123 | 76 s | 0.58 s / – | 25,494 (37 s) | 24,338 | 45,323 |
 
-"Earlier gstt2" is the lockstep bank with 64 lanes ("GST2" archives). On
-this machine it compressed in 92 / 70 / 53 s and decompressed in about
-1.6 / 1.6 / 0.95 s. Decompression times are ranges over three runs. This
-VM varies by about ±10% from minute to minute.
-
-- **The GPU.** The bank was rebuilt so that a GPU can decode: 256 lanes
-  instead of 64, and 8 bytes per lane between model updates instead of 1.
-  That costs 0.45% on book1, 1.9% on wcc386 and 4.7% on f05_200.bmp
-  against the earlier gstt2. An RTX 3090 decoded enwik8 (21,005,940 B,
-  every segment with a network) at 20.7 MB/s on the device: 4.83 s of
-  kernels, 5.19 s in all with `-K` (20.0 MB/s and 5.46 s with the kernels
-  before; 15.3 before them; 10.3 with older ones; book1 8.2, wcc386 4.7).
-  This version writes the output while it decodes, which has not been
-  timed on a GPU (below). `gstt2 d -d 0 -v` prints the
-  speed, measured as the device's time for the bank's kernels. Setting up
-  the device and building the kernels is counted apart.
+- **The defaults** are for a GPU's decoding speed: up to 1,312 lanes of
+  2 KB or more (`-l`), 16 on each of an RTX 3090's 82 SMs, and at most 8
+  contexts (`-C`), which a lane's 32 work-items take in one pass. `-l 0
+  -C 0` gives the defaults before: 256 lanes, up to 1,024 of 4 KB in
+  segments over 1 MB, and up to 22 contexts. On the 3090, enwik8 at
+  `-S 5373952` with them: 20,865,678 bytes, decoded at 23.4 MB/s; with
+  `-l 1312 -C 8` (before the search's swaps at the cap): 21,231,041 bytes
+  (+1.75%) at 30.9 to 31.7 MB/s. On the files above +0.76% (book1),
+  +1.43% (wcc386, 19 contexts before) and −1.14% (f05_200.bmp). The
+  search takes longer at the cap: it removes contexts from its starting
+  set one at a time, then tries swaps (f05_200.bmp's candidate sets have 18 to 22).
+- **Earlier gstt2** is the lockstep bank with 64 lanes ("GST2" archives).
+  The bank was rebuilt so that a GPU can decode: 256 lanes instead of 64,
+  and 8 bytes per lane between model updates instead of 1, which cost 0.45%
+  on book1, 1.9% on wcc386 and 4.7% on f05_200.bmp. On this machine it compressed in 92 / 70 / 53 s and decompressed in about
+  1.6 / 1.6 / 0.95 s. Decompression times are ranges over three runs. This
+  VM varies by about ±10% from minute to minute.
 - **Fewer lanes compress better and decode more slowly on a GPU.** The
   encoder halves the lanes while that gains 3% or more (f05_200.bmp: 246 to
-  123), down to 96. `-c` sets the lane length by hand. From the bank alone:
-  128 lanes instead of 256 gain about 0.45% on book1 and 1.3% on wcc386.
-- **More epochs.** `-e 160 -m 0` gives 191,740 on book1 (80 epochs: 192,580
-  with `-m 0`).
+  123), down to 96. `-c` sets the lane length by hand.
+- **More epochs.** `-e 160 -m 0` gave 191,740 on book1 with the defaults
+  before (80 epochs: 192,580 with `-m 0`).
 - **f05_200.bmp.** ppmd gives 44,765 and the target was 40,000. On this file
   the bank alone wins. The 216-byte records are found from the data, and the
   search picks record contexts on its own. There is no image model.
 - **Compression time** on book1 breaks down as:
-  - context search 17 s;
-  - bank pass 3 s (it includes trying half the lanes);
-  - network training 70 s (80 epochs);
-  - coding 1.3 s;
-  - verification with `-k` 1.4 s.
+  - context search 26.6 s (18.3 s with `-C 0`);
+  - bank pass 2.9 s (it includes trying half the lanes);
+  - network training 73.9 s (80 epochs);
+  - coding 1.2 s.
 
   On f05_200.bmp, training stops at 65% because the network cannot beat the
-  bank.
+  bank. An RTX 3090 encodes enwik8 in 1,808 s, 1,704 of them training
+  (`ENCODER_PLAN.md`: an encoder planned anew for speed).
 - **Decoder memory** is up to about 1.2 GB, almost all of it context tables:
   up to 2^19 slots per context (2^20 above 1 MB), capped at 1 GiB. A device
   needs twice that.
@@ -108,9 +108,9 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-W X` | decay of the weight average (0.998; 0 turns it off) |
 | `-L X` | weight of the model size in the loss (1) |
 | `-m N` | rounds of the context search (1; 0: only the candidate sets) |
-| `-c N` | bytes per lane (default: 256 lanes; up to 1024 of 4 KB in larger segments; half as many while that gains 3% (images), but at least 96) |
-| `-C N` | at most N contexts a segment (6 to 22): the search starts from its set less those that cost least, one at a time. With 8 or fewer a lane's 32 work-items take a pass for all their parts, instead of two |
-| `-l N` | lanes of the default: up to N in larger segments, of 2 KB or more, instead of 4 KB each. `-l 1312` gives an RTX 3090 16 lanes on each SM in every segment of 2.7 MB or more |
+| `-c N` | bytes per lane (default: as `-l` says; half as many lanes while that gains 3% (images), but at least 96) |
+| `-C N` | at most N contexts a segment (6 to 22; default 8; 0: the search's own limit, 22): the search starts from its set less those that cost least, one at a time, and at the cap its rounds try their two best additions each in place of another. With 8 or fewer a lane's 32 work-items take a pass for all their parts, instead of two |
+| `-l N` | lanes of the default: up to N, of 2 KB or more (default 1312: an RTX 3090 gets 16 lanes on each of its 82 SMs in every segment of 2.7 MB or more). 0: 256, up to 1024 of 4 KB in segments over 1 MB (the default before) |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
 | `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
 | `-g N` | lanes per training step, rounded up to 16 (64) |
@@ -118,7 +118,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-s N` | seed |
 | `-n` | no segmentation |
 | `-M N` | model size assumed by the segmenter (12000) |
-| `-S N` | largest segment (4 MiB). Lanes are 4 KB up to 2,048 of them: `-S 5373952` gives an RTX 3090 16 lanes on each of its 82 SMs, all at once |
+| `-S N` | largest segment (4 MiB). With `-l 0`, lanes are 4 KB up to 2,048 of them, and `-S 5373952` gives an RTX 3090 16 lanes on each of its 82 SMs |
 
 Options may also come after the file names. An archive stores the files'
 names without their directories, so `a` refuses two files of the same name.
@@ -164,8 +164,8 @@ Segmentation and clustering are as in gstt (`seg.inc`):
 
 ### The bank (`bank.inc`, `bank_cl.inc`)
 
-A segment is cut into lanes: 256 by default, up to 1024 of 4 KB in larger
-segments. All lanes advance together, one epoch of B = 8 bytes at a time.
+A segment is cut into lanes of 2 KB or more, up to 1,312 by default (`-l`).
+All lanes advance together, one epoch of B = 8 bytes at a time.
 The first epochs are shorter (1, 2, 4 bytes) while the models learn fastest.
 An epoch has two phases:
 
@@ -187,8 +187,8 @@ the lane's own bytes.
 
 Models:
 
-- **Contexts.** 6 to 32 per segment, out of a pool of 64 descriptions
-  (`kPool`). There are orders 1 to 8, sparse bytes with masks,
+- **Contexts.** 6 to 32 per segment (the encoder takes up to 8 by
+  default, `-C`), out of a pool of 64 descriptions (`kPool`). There are orders 1 to 8, sparse bytes with masks,
   word/column/word-length hashes, the bytes that followed the order-1 and
   order-2 contexts last time, record-relative contexts and lane-private
   ("P") contexts.
@@ -536,7 +536,7 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
     failed decoding (a wrong checksum, a corrupt archive, a file that
     cannot be written) removes the files it wrote.
   - *Up to 2,048 lanes* in a segment (1,024 before). The encoder still
-    takes lanes of 4 KB, so the default `-S` of 4 MiB gives at most 1,024;
+    takes lanes of 4 KB (now with `-l 0`), so the default `-S` of 4 MiB gives at most 1,024;
     `-S 5373952` gives 1,312, 16 an SM on a 3090's 82 SMs. On the first
     5,373,952 bytes of enwik8, bank only (`-a bank -m 0`): one segment of
     1,312 lanes 1,190,865 B, the default two (970 and 341 lanes)

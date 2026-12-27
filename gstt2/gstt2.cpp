@@ -30,8 +30,10 @@ struct Opt {
   int search = 1;                // rounds of the context search
   int segment = 1;
   uint csize = 0;                // bytes per lane (0: auto)
-  uint lanes = 0;                // auto: at most this many lanes, of 2 KB or more (0: of 4 KB, up to BK_MAXLANES)
-  uint maxctx = 0;               // contexts a segment at most (0: SEARCH_MAXC)
+  // for a device's decoding speed: 1312 lanes are 16 on each of an RTX 3090's
+  // 82 SMs, and 8 contexts take a lane's 32 work-items one pass a part
+  uint lanes = 1312;             // auto: at most this many lanes, of 2 KB or more (0: of 4 KB, up to BK_MAXLANES)
+  uint maxctx = 8;               // contexts a segment at most (0: SEARCH_MAXC)
   int epoch = 8;                 // bytes a lane codes between two updates of the bank
   int gt = 5, gn = 2;            // the bank's first layer: learns from 1 in 2^gn of the bits with |error| < 128<<gt
   uint min_net = 65536;          // smallest segment that gets a network
@@ -377,10 +379,9 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
   for( uint i = 0; i<n; i++ ) mask[d[i]] = 1;
   Tree tr;
   tr.Build(mask);
-  // 256 lanes, more of 4 KB in large segments, fewer of 2 KB in small ones:
-  // a device is fast with many, the models learn faster with few.  -l N: up
-  // to N in large segments, of 2 KB or more (a device that runs N at once is
-  // as fast with smaller segments)
+  // -l N (1312): up to N lanes of 2 KB or more, for a device that runs N at
+  // once; -l 0: 256, more of 4 KB in large segments, fewer of 2 KB in small
+  // ones.  A device is fast with many, the models learn faster with few
   const uint big = O.lanes ? std::min(O.lanes, n/2048) : std::min(uint(BK_MAXLANES), n/4096);
   const uint want = O.csize ? O.csize : NChunks(n, std::max(1u, std::max(std::min(256u, n/2048), big)));
   uint csize = std::min(n, std::max(want, NChunks(n, BK_MAXLANES)));
@@ -800,13 +801,13 @@ static void Usage() {
     "  -B X        learning rate (0.012)     -W X  weight average decay (0.998; 0 off)\n"
     "  -L X        weight of the model size in the loss (1)\n"
     "  -m N        rounds of the context search (1; 0: candidate sets only)\n"
-    "  -c N        bytes per lane (auto: 256 lanes, up to 1024 of 4 KB in larger\n"
-    "              segments; fewer where that gains 3%% or in small segments)\n"
-    "  -C N        contexts a segment at most (6 to 22; 22): fewer are faster on a\n"
-    "              device and compress less\n"
-    "  -l N        auto lanes: up to N in larger segments, of 2 KB or more (1312:\n"
-    "              16 on each of an RTX 3090's 82 SMs, so a segment of 2.7 MB or\n"
-    "              more runs all of them at once)\n"
+    "  -c N        bytes per lane (auto: as -l says; half as many lanes while that\n"
+    "              gains 3%%)\n"
+    "  -C N        contexts a segment at most (6 to 22; 8): more compress better and\n"
+    "              are slower.  0: 22, the search's own limit\n"
+    "  -l N        auto lanes: up to N, of 2 KB or more (1312: 16 on each of an RTX\n"
+    "              3090's 82 SMs, so a segment of 2.7 MB or more runs all of them\n"
+    "              at once).  0: 256, more of 4 KB in segments over 1 MB\n"
     "  -b N        bytes a lane codes between updates of the models, a power of two\n"
     "              up to 16 (8): more is faster on a device and compresses less\n"
     "  -G t[,n]    the bank's first layer learns from 1 in 2^n of the bits it\n"
@@ -816,8 +817,7 @@ static void Usage() {
     "              (default), 1 always, 0 off\n"
     "  -s N        seed          -n  no segmentation of the input\n"
     "  -M N        model size for segmentation, bytes (12000)\n"
-    "  -S N        largest segment (4194304); lanes of 4 KB, up to 2048 (5373952:\n"
-    "              1312, 16 on each of an RTX 3090's 82 SMs)\n");
+    "  -S N        largest segment (4194304)\n");
   exit(1);
 }
 
@@ -883,8 +883,8 @@ int main(int argc, char** argv) {
       case 'L': O.no.lam = float(atof(val())); break;
       case 'm': O.search = atoi(val()); break;
       case 'c': O.csize = uint(std::max(0, atoi(val()))); break;
-      case 'C': { const int k = atoi(val()); if( k<6 || k>SEARCH_MAXC ) die("-C: 6 to %d contexts", int(SEARCH_MAXC)); O.maxctx = uint(k); break; }
-      case 'l': { const int k = atoi(val()); if( k<1 || k>BK_MAXLANES ) die("-l: 1 to %d lanes", int(BK_MAXLANES)); O.lanes = uint(k); break; }
+      case 'C': { const int k = atoi(val()); if( k && (k<6 || k>SEARCH_MAXC) ) die("-C: 6 to %d contexts, or 0", int(SEARCH_MAXC)); O.maxctx = uint(k); break; }
+      case 'l': { const int k = atoi(val()); if( k<0 || k>BK_MAXLANES ) die("-l: 1 to %d lanes, or 0", int(BK_MAXLANES)); O.lanes = uint(k); break; }
       case 'b': O.epoch = atoi(val()); break;
       case 'G': { int a = 0, b = O.gn; if( sscanf(val(), "%d,%d", &a, &b)<1 ) Usage(); O.gt = a; O.gn = b; break; }
       case 'g': O.no.batch = atoi(val()); break;
