@@ -97,14 +97,17 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 
 | option | meaning |
 |---|---|
-| `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, coding, decoding) and the network's training. Without it the host does the work, and also what the device fails at twice. Archives are the same format either way, and either side decodes them |
+| `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, decoding) and the network's training. Coding reads the bank pass's record on the host's threads. Without it the host does the work, and also what the device fails at twice. Archives are the same format either way, and either side decodes them |
 | `-v` | statistics and the training curve; `-v -v` adds the chosen contexts and the model by tensor group |
 | `-q` | quiet: no progress line, no closing line |
 | `-k` | verify each segment by decoding it |
 | `-t N` | threads (default: all) |
 | `-K dir` | keep the OpenCL programs built in `dir` and load them from there (NVIDIA: their PTX, with the build log in a `.txt`; see *The bank on a GPU*) |
 | `-a bank\|net\|auto` | no network; always keep the network; keep it if smaller (default). Segments under 64 KB never get one |
-| `-e N` | training epochs (80) |
+| `-e N` | training epochs from scratch (80) |
+| `-E N` | epochs of a fine-tune from a start (40; 0: every network from scratch). A segment's start is the network of the first segment of its class (text, x86 code, other) of 1 MiB or more |
+| `-w file` | a start from a file (written by `-N`), for its class, until a segment of the archive gives one |
+| `-N file` | write the last network trained in full (not from a start of the archive) to a file, as a start for `-w` |
 | `-H h,e[,T]` | state and embedding size (multiples of 16) and BPTT window (64,32,32) |
 | `-B X` | learning rate (0.012) |
 | `-W X` | decay of the weight average (0.998; 0 turns it off) |
@@ -268,10 +271,13 @@ y = O h'  (the byte's code);  g = G·h' + gb  (trust in the bank)
 bit logit = st·(1+g) + V[node]·y + vb[node]
 ```
 
-The bank never sees the network. The encoder runs the bank once, keeps every
-`st`, and trains the network on them, so the network learns only what the
-bank misses. The `auto` mode keeps the network only when model + data comes
-out smaller than the bank alone.
+The bank never sees the network. The encoder runs the bank once and records
+its probability p of every coded bit. The network trains on `st[p >> 4]`, so
+it learns only what the bank misses, and the coder codes the segment from
+the record: with the network, `sq[Final(st[p >> 4], g, node)]`; without it,
+p. That is the same code as a pass of the bank would give, without running
+the bank again. The `auto` mode keeps the network only when model + data
+comes out smaller than the bank alone.
 
 Training:
 
@@ -290,6 +296,15 @@ Training:
   - the size penalty ramps from 40% to 60%;
   - the weights are averaged (EMA) over the last 20%, and the encoder keeps
     the last or the averaged weights, whichever is smaller.
+- **Starts.** A segment whose class (text, x86 code, other) already has a
+  start fine-tunes from it instead of training from scratch: 40 epochs
+  (`-E`), the bank's input and the quantizer from the first step, the size
+  penalty ramped in over the first half, a warm-up of 20 steps. The start
+  is the network of the first segment of the class of 1 MiB or more, or
+  one from a file (`-w`, written by `-N`) until then. Every segment of a
+  class starts from the same network, so that they could train at once
+  (ENCODER_PLAN.md). With the penalty in full from the first step, a start
+  from another file was pruned before it adapted.
 - **The gate at its clamps.** g is clamped to [-1, 4]. While the bank fades
   in, more of it always helps, so g runs to the top. Its gradient used to
   be cut off there, so it stayed above 4 and the bank counted 5 times once
@@ -337,8 +352,8 @@ The bank on a device takes three launches per epoch, with nothing read back:
 How the kernels were fitted to a GPU, with no GPU here to time them:
 
 - **Bit-exact.** `tools/clbank.cpp` runs the host bank and the device bank
-  on the same input and compares cost, every coded bit's st, the code and
-  the decoded bytes. They were identical on Intel's CPU runtime at
+  on the same input and compares cost, every coded bit's p (its st before the
+  bank pass recorded p), the code and the decoded bytes. They were identical on Intel's CPU runtime at
   W = 1, 7, 64, 128 and 256, on PoCL at W = 1, 8 and 16, and under
   oclgrind at W = 16 (race checker) and 32 (memory checker). After the
   register work: Intel at W = 16, 32, 64 and 128, PoCL at 128, and
@@ -1023,4 +1038,4 @@ the end.
 | `tools/clcuda.h`, `tools/clnvptx.h` | `bk_code`'s source for nvcc (as CUDA) and for clang without libclc |
 | `ENCODER_PLAN.md` | a plan for an encoder written anew around this decoder, for speed |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
-| `tools/clbank.cpp` | the device's bank against the host's: cost, st, code, decoding (`steps=N`: the cost of every lane's first N bytes only, as the context search runs it) |
+| `tools/clbank.cpp` | the device's bank against the host's: cost, p, code, decoding (`steps=N`: the cost of every lane's first N bytes only, as the context search runs it) |

@@ -529,7 +529,7 @@ struct NetCl {
                 EP, VP, VBP, BP, GBP, LOSS, uint(w), uint(lo), n, cs, nl, alpha});
         D.Run(kwg, "wgrad", np, 0, {EP, VP, VBP, BP, GBP, G});
         D.Run2(kgm, "wgemm", ntiles*16, 16, 16, 16, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, int(TT)});
-        const float lr = o.lr*NetTrainer::LrScale(it, fr);
+        const float lr = o.lr*T.LrScale(it, fr);
         const float bc1 = 1-powf(0.9f, float(it+1)), bc2 = 1-powf(0.999f, float(it+1));
         const float rate = qon ? T.lamt*0.693147f/steps : 0.f;
         const int ema_mode = o.ema>0 && fr>0.8 ? (ema_started++ ? 2 : 1) : 0;

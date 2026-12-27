@@ -50,8 +50,59 @@ static INLINE v16f vsig(v16f x) { return 1.0f/(1.0f+vexp(-x)); }
 struct NetOpt {
   int h = 64, e = 32, T = 32, epochs = 80, verbose = 0;
   int batch = 0;                 // lanes of a step, rounded up to 16 (0: 64)
+  int wu = 200;                  // steps of the rate's warm-up
   float lr = 0.012f, wd = 0.05f, lam = 1, x0 = 0.15f, xa = 0.4f, qf = 0.4f, r0 = 0.4f, r1 = 0.6f, qs = 0.25f, ema = 0.998f;
   qword seed = 1;
+  // a fine-tune from a trained network (a start): the bank's input and the
+  // quantizer from the first step, the size penalty ramped in over the first
+  // half (in full at once, a start from another file is pruned before it
+  // adapts: book1 +1.05% instead of +0.19% at 20 epochs), a short warm-up
+  void Tune(int ep) { x0 = xa = qf = r0 = 0; r1 = 0.5f; wu = 20; epochs = ep; }
+};
+
+// A trained network as the start of another segment's training: its latent
+// weights over the full alphabet (E by byte, row 256 the lane's start; V and
+// VB by the partial byte c0), whatever alphabet it was trained on.  has: the
+// rows its segment had; a segment's other rows keep their initial values
+struct NetStart {
+  int h = 0, e = 0, cls = -1;    // the shape; the class of the segment it came from
+  std::string from;              // where it came from (-v)
+  bool given = false;            // from a file (-w): the first network of its class replaces it
+  std::vector<float> w[NT_N];
+  std::vector<byte> has[2];      // E's 257 rows, V's 256
+  bool Empty() const { return !h; }
+  static int Rows(int k, int r) { return k==NT_E ? 257 : k==NT_V || k==NT_VB ? 256 : r; }
+  std::vector<byte> Bytes() const {
+    Wr o;
+    o.put(std::vector<byte>{'G', 'S', 'N', '1'});
+    o.var(qword(h)); o.var(qword(e)); o.var(qword(cls+1));
+    for( auto& m : has ) o.put(m);
+    for( auto& t : w ) for( float x : t ) { uint u; memcpy(&u, &x, 4); for( int j = 0; j<4; j++ ) o.u8(byte(u>>(8*j))); }
+    return o.b;
+  }
+  // false: not a start of this format
+  bool FromBytes(const std::vector<byte>& b) {
+    *this = NetStart();
+    if( b.size()<8 || memcmp(b.data(), "GSN1", 4) ) return false;
+    Rd r(b.data()+4, b.data()+b.size());
+    const qword hh = r.var(), ee = r.var(), cc = r.var();
+    if( hh<16 || hh>NET_MAXH || hh%16 || ee<16 || ee>NET_MAXE || ee%16 || cc>3 ) return false;
+    NetShape s;
+    s.h = int(hh); s.e = int(ee); s.A = 256; s.nn = 256;
+    has[0].resize(257); has[1].resize(256);
+    for( auto& m : has ) { if( size_t(r.e-r.p)<m.size() ) return false; memcpy(m.data(), r.take(m.size()), m.size()); }
+    for( int k = 0; k<NT_N; k++ ) {
+      int rr, c;
+      s.Dims(k, rr, c);
+      w[k].resize(size_t(Rows(k, rr))*c);
+      if( size_t(r.e-r.p)<w[k].size()*4 ) return false;
+      const byte* p = r.take(w[k].size()*4);
+      for( size_t i = 0; i<w[k].size(); i++ ) { const uint u = uint(p[4*i])|uint(p[4*i+1])<<8|uint(p[4*i+2])<<16|uint(p[4*i+3])<<24; memcpy(&w[k][i], &u, 4); }
+    }
+    if( r.p!=r.e ) return false;
+    h = int(hh); e = int(ee); cls = int(cc)-1;
+    return true;
+  }
 };
 
 struct NetTrainer;
@@ -98,6 +149,45 @@ struct NetTrainer {
   explicit NetTrainer(Pool& p) : pool(p) {}
   // the matrices the backward pass multiplies by from the other side
   static bool Transposed(int k) { return (k>=NT_ZX && k<=NT_CH) || k==NT_O; }
+  // the canonical row of each of the segment's rows: E's by byte (256: the
+  // lane's start), V's and VB's by the partial byte; -1: none
+  void CanonRows(int k, std::vector<int>& at) const {
+    at.assign(NetStart::Rows(k, P[k].r), -1);
+    if( k==NT_E ) {
+      for( int b = 0; b<256; b++ ) if( (b<255 ? tree.sym[b+1] : tree.A)!=tree.sym[b] ) at[b] = tree.sym[b];
+      at[256] = tree.A;
+    } else if( k==NT_V || k==NT_VB ) {
+      for( int c0 = 1; c0<256; c0++ ) at[c0] = tree.id[c0];
+    } else for( int r = 0; r<P[k].r; r++ ) at[r] = r;
+  }
+  // the latent weights as a start for other segments
+  void Save(NetStart& s) const {
+    s = NetStart();
+    s.h = o.h; s.e = o.e;
+    s.has[0].assign(257, 0); s.has[1].assign(256, 0);
+    std::vector<int> at;
+    for( int k = 0; k<NT_N; k++ ) {
+      const Ten& t = P[k];
+      CanonRows(k, at);
+      s.w[k].assign(at.size()*t.c, 0.f);
+      for( size_t r = 0; r<at.size(); r++ ) if( at[r]>=0 ) {
+        memcpy(&s.w[k][r*t.c], &t.w[size_t(at[r])*t.c], t.c*sizeof(float));
+        if( k==NT_E ) s.has[0][r] = 1;
+        if( k==NT_V ) s.has[1][r] = 1;
+      }
+    }
+  }
+  // starts from s (of the same shape), after Setup
+  void Load(const NetStart& s) {
+    std::vector<int> at;
+    for( int k = 0; k<NT_N; k++ ) {
+      Ten& t = P[k];
+      CanonRows(k, at);
+      const std::vector<byte>* m = k==NT_E ? &s.has[0] : k==NT_V || k==NT_VB ? &s.has[1] : 0;
+      for( size_t r = 0; r<at.size(); r++ ) if( at[r]>=0 && (!m || (*m)[r]) )
+        memcpy(&t.w[size_t(at[r])*t.c], &s.w[k][r*t.c], t.c*sizeof(float));
+    }
+  }
   // the bytes of a lane, 0 past the last one (no uint overflow for any n)
   uint Len(uint lane) const { return lane<uint(nl) ? std::min(cs, n-lane*cs) : 0; }
 
@@ -447,7 +537,7 @@ struct NetTrainer {
     alpha = fr<o.x0 ? 0.f : float(std::min(1.0, (fr-o.x0)/std::max(1e-9, double(o.xa-o.x0))));
     lamt = !qon ? 0.f : float(o.lam*std::min(1.0, std::max(0.0, (fr-o.r0)/std::max(1e-9, double(o.r1-o.r0)))));
   }
-  static float LrScale(long it, double fr) { return it<200 ? float(it+1)/200 : 0.5f*(1+cosf(3.14159265f*float(fr)))+0.01f; }
+  float LrScale(long it, double fr) const { return it<o.wu ? float(it+1)/o.wu : 0.5f*(1+cosf(3.14159265f*float(fr)))+0.01f; }
   // the epochs whose loss is printed (-v), and those that may end the
   // training: once the size penalty is in full force, is the network still
   // above the bank alone?  Then it will not be kept (book1 and wcc386 are

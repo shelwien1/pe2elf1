@@ -17,7 +17,7 @@ int main(int ac, char** av) {
   BankCfg c;
   c.tb = 16;
   int nl = 256, rn = 0, size = 0, verb = 0, h = 64, e = 32;
-  uint steps = ~0u;               // steps=N: the costs over every lane's first N bytes, without st
+  uint steps = ~0u;               // steps=N: the costs over every lane's first N bytes, without p
   const std::string s = av[3];
   for( int i = 4; i<ac; i++ ) {
     const char* q = strchr(av[i], '=');
@@ -52,7 +52,7 @@ int main(int ac, char** av) {
   std::unique_ptr<Bank> B(new Bank(c, n, tr, np));
   const int hl = B->nl;
   std::vector<std::vector<byte>> o(hl), o2;
-  std::vector<short> du(size_t(n)*8), du2(size_t(n)*8);
+  std::vector<word> du(size_t(n)*8), du2(size_t(n)*8);
   if( steps==~0u ) B->dump = du.data();
   B->Run<0>(d.data(), pool, 4, steps);
   const double cost = B->Cost();

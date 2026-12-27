@@ -193,7 +193,7 @@ struct Bank {
   const Tree& tree;              // the alphabet's bit tree: which bits are coded
   const NetInt* net;             // the network, or none
   std::vector<NetLane> ns;       // its lane states
-  short* dump = 0;               // cost mode: the bank's st of every coded bit
+  word* dump = 0;                // cost mode: the bank's p of every coded bit
   bool prog = true;              // counts its bytes on the progress line
   // an update job's scratch: the slots the epoch touched, found by a hash
   struct Ent { uint ix, key, tag, hits, at; ALIGN(64) uint e[16]; };
@@ -418,10 +418,9 @@ struct Bank {
       }
       int p = (pm*2+q)/5;
       p = std::min(65535-3, std::max(4, p));
-      if( forced<0 && (net || dump) ) {
-        const int sb = T.st[p>>4];
-        if( dump ) dump[size_t(i)*8+bt] = short(sb);
-        if( net ) p = T.sq[ST_FLIM+NetInt::Final(sb, ns[b].g, net->Node(ns[b], tree.id[c0]))];
+      if( forced<0 ) {
+        if( dump ) dump[size_t(i)*8+bt] = word(p);
+        if( net ) p = T.sq[ST_FLIM+NetInt::Final(T.st[p>>4], ns[b].g, net->Node(ns[b], tree.id[c0]))];
       }
       int bit = 0;
       if( forced>=0 ) bit = forced;

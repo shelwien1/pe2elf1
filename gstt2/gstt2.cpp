@@ -37,6 +37,8 @@ struct Opt {
   int epoch = 8;                 // bytes a lane codes between two updates of the bank
   int gt = 5, gn = 2;            // the bank's first layer: learns from 1 in 2^gn of the bits with |error| < 128<<gt
   uint min_net = 65536;          // smallest segment that gets a network
+  int ft = 40;                   // epochs of a fine-tune from a start (0: every network from scratch)
+  std::string start_in, start_out;   // -w: a start from a file; -N: the last network trained in full, to one
   SegOpt s;
   NetOpt no;
 };
@@ -109,15 +111,15 @@ static void DropDev(const char* what) {
   g_re.nodev = 1;
 }
 
-// the bank's cost in bytes over the first steps of every lane; dump: its st
+// the bank's cost in bytes over the first steps of every lane; dump: its p
 // of every coded bit
-static double BankCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, Pool& pool, int nt, uint steps, short* dump = 0) {
+static double BankCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, Pool& pool, int nt, uint steps, word* dump = 0) {
   std::unique_ptr<Bank> B(new Bank(c, n, tr));
   B->dump = dump;
   B->Run<0>(const_cast<byte*>(d), pool, nt, steps);
   return B->Cost()/8;
 }
-static bool DevCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, uint steps, double& cost, short* dump = 0) {
+static bool DevCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, uint steps, double& cost, word* dump = 0) {
   if( !OnDev([&](BankCl* D) { return D->Run(0, c, const_cast<byte*>(d), n, tr, 0, steps, 0, {}, 0, dump, &cost); }) ) return false;
   cost /= 8;
   return true;
@@ -281,30 +283,70 @@ static void PutBank(Wr& w, const BankCfg& c, const byte* mask, const std::vector
   for( auto& l : lanes ) w.put(l);
 }
 
-static void HostCode(const BankCfg& c, const byte* d, uint n, const Tree& tr, const NetInt* net,
-                     Pool& pool, uint steps, std::vector<std::vector<byte>>& out) {
-  std::unique_ptr<Bank> B(new Bank(c, n, tr, net));
-  B->prog = steps==~0u;                        // the device's check is not on the progress line
-  out.assign(B->nl, std::vector<byte>());
-  for( int b = 0; b<B->nl; b++ ) B->L[b].enc.Start(&out[b]);
-  B->Run<1>(const_cast<byte*>(d), pool, std::min(pool.n_threads, B->nl), steps);
-  if( steps==~0u ) for( int b = 0; b<B->nl; b++ ) B->L[b].enc.Finish();
-}
-// codes the segment with the bank (and the network); the lanes' streams.
-// The device's have to begin as the host's do: a compiler's error shows in
-// the first bytes.
-static size_t CodeBank(const BankCfg& c, const byte* d, uint n, const Tree& tr, const NetInt* net,
-                       Pool& pool, std::vector<std::vector<byte>>& out, const char* step) {
-  g_prog.Step(step, n, true);
-  bool ok = false;
-  if( OnDev([&](BankCl* D) { return D->Run(1, c, const_cast<byte*>(d), n, tr, net, ~0u, 0, {}, &out, 0, 0); }) ) {
-    std::vector<std::vector<byte>> h;
-    HostCode(c, d, n, tr, net, pool, 64, h);
-    ok = true;
-    for( size_t b = 0; b<h.size(); b++ ) for( size_t k = 0; k<h[b].size(); k++ ) ok &= h[b][k]==(k<out[b].size() ? out[b][k] : 255);
-    if( !ok ) { DropDev("the device's code differs from the host's"); g_prog.Restart(); }
+// The bank's record of a segment: its p of every coded bit, from one pass
+// (the device's or the host's).  The coder needs nothing else: without a
+// network a bit is coded with p, with one with the network's final
+// probability from st[p >> 4], exactly as a coding pass of the bank would.
+// A device's record has to begin as the host's does: a compiler's error
+// shows in the first bytes.
+static bool SameRecord(const BankCfg& c, const byte* d, uint n, const Tree& tr, Pool& pool, const std::vector<word>& rec) {
+  const uint steps = 64, cs = c.csize, nl = NChunks(n, cs);
+  std::vector<word> h(size_t(n)*8, 0);
+  std::unique_ptr<Bank> B(new Bank(c, n, tr));
+  B->prog = false;
+  B->dump = h.data();
+  B->Run<0>(const_cast<byte*>(d), pool, std::min(pool.n_threads, int(nl)), steps);
+  for( uint b = 0; b<nl; b++ ) {
+    const uint i0 = b*cs, m = std::min(steps, std::min(cs, n-i0));
+    for( uint t = 0; t<m; t++ ) for( int bt = 0, c0 = 1; bt<8; bt++ ) {
+      const size_t k = size_t(i0+t)*8+bt;
+      if( tr.id[c0]>=0 && h[k]!=rec[k] ) return false;
+      c0 = c0*2+((d[i0+t]>>(7-bt))&1);
+    }
   }
-  if( !ok ) HostCode(c, d, n, tr, net, pool, ~0u, out);
+  return true;
+}
+
+// the lanes' streams of the segment from its record, with the network or
+// without; their total size
+static size_t CodeRecord(const std::vector<word>& rec, const byte* d, uint n, uint cs, const Tree& tr, const NetInt* net,
+                         Pool& pool, std::vector<std::vector<byte>>& out, const char* step) {
+  g_prog.Step(step, n, true);
+  const int nl = int(NChunks(n, cs)), LC = 8, nc = (nl+LC-1)/LC;
+  const BTabs& T = Tb();
+  out.assign(nl, std::vector<byte>());
+  pool.Run(nc, [&](int q, int) {
+    const int a = q*LC, m = std::min(nl, a+LC)-a;
+    Encoder enc[LC];
+    NetLane ns[LC];
+    uint len[LC];
+    for( int k = 0; k<m; k++ ) {
+      enc[k].Start(&out[a+k]);
+      if( net ) net->Start(ns[k]);
+      len[k] = std::min(cs, n-uint(a+k)*cs);
+    }
+    for( uint t = 0; t<len[0]; t++ ) {
+      NetLane* sl[LC];
+      int sy[LC], nb = 0;
+      for( int k = 0; k<m && t<len[k]; k++ ) {
+        const uint i = uint(a+k)*cs+t, y = d[i];
+        for( int bt = 0, c0 = 1; bt<8; bt++ ) {
+          const int bit = (y>>(7-bt))&1, id = tr.id[c0];
+          if( id>=0 ) {
+            uint p = rec[size_t(i)*8+bt];
+            if( net ) p = T.sq[ST_FLIM+NetInt::Final(T.st[p>>4], ns[k].g, net->Node(ns[k], id))];
+            enc[k].Code(bit, p);
+          }
+          c0 = c0*2+bit;
+        }
+        if( net ) { sl[nb] = &ns[k]; sy[nb++] = tr.sym[y]; }
+      }
+      if( nb ) net->StepN(sl, sy, nb);
+    }
+    qword bytes = 0;
+    for( int k = 0; k<m; k++ ) { enc[k].Finish(); bytes += len[k]; }
+    g_prog.Add(bytes);
+  });
   size_t s = 0;
   for( auto& l : out ) s += l.size();
   return s;
@@ -374,7 +416,36 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
 // ---------------------------------------------------------------------------
 // Segments
 // ---------------------------------------------------------------------------
-static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
+// Starts (ENCODER_PLAN.md 4.4 a), by the segment's class (0 text, 1 x86 code,
+// 2 other): the network of the first segment of 1 MiB or more whose network
+// was trained in full and not given up.  The class's later segments
+// fine-tune from it (40 epochs: smaller than 80 from scratch), all from the
+// same one, so that they could train at once.  A start from a file (-w)
+// holds until then.  g_full: the last network trained in full (-N)
+enum { START_MIN = 1<<20 };
+static NetStart g_start[3], g_full;
+static int SegClass(const byte* d, uint n, int flags) { return flags&MODE_X86 ? 1 : TextScore(d, n)>0.6 ? 0 : 2; }
+// the starts as a relaunched process gets them (relaunch.inc)
+static void PutStarts(Wr& w) {
+  for( const NetStart* s : {&g_start[0], &g_start[1], &g_start[2], &g_full} ) {
+    const std::vector<byte> b = s->Empty() ? std::vector<byte>() : s->Bytes();
+    w.var(b.size()); w.put(b); w.u8(s->given); w.var(s->from.size()); w.put(s->from.data(), s->from.size());
+  }
+}
+static void GetStarts(Rd& r) {
+  for( NetStart* s : {&g_start[0], &g_start[1], &g_start[2], &g_full} ) {
+    const size_t n = size_t(r.var());
+    const byte* p = r.take(n);
+    *s = NetStart();
+    if( n && !s->FromBytes(std::vector<byte>(p, p+n)) ) die("internal: a start does not read back");
+    s->given = r.u8()!=0;
+    const size_t m = size_t(r.var());
+    const byte* q = r.take(m);
+    s->from.assign((const char*)q, m);
+  }
+}
+
+static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, int cls, int si) {
   byte mask[256] = {};
   for( uint i = 0; i<n; i++ ) mask[d[i]] = 1;
   Tree tr;
@@ -395,39 +466,40 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
   BankCfg cfg = ChooseBank(d, n, csize, tr, O, pool);
   // the coding pass gets larger tables than the search
   cfg.tb = std::min(n>(1u<<20) ? 20 : 19, ilog2up(qword(n))+1);
-  // the bank alone: its cost, and its st for the trainer; or, if no network
-  // can follow, its code
+  // the one pass of the bank: its cost, and its record, from which the
+  // trainer takes its st and the coder its probabilities
   const bool try_net = O.net && n>=O.min_net;
-  std::vector<short> dump;
-  double t0 = wall(), est;
-  auto run = [&](const BankCfg& c, std::vector<short>& st) {
+  std::vector<word> rec;
+  double t0 = wall();
+  auto run = [&](const BankCfg& c, std::vector<word>& r) {
     const uint nl = NChunks(n, c.csize);
     g_prog.Step(nl==NChunks(n, csize) ? "bank pass" : ("bank pass, "+std::to_string(nl)+" lanes").c_str(), n, true);
     double z;
-    st.resize(size_t(n)*8);
-    if( !DevCost(c, d, n, tr, ~0u, z, st.data()) ) z = BankCost(c, d, n, tr, pool, std::min(pool.n_threads, int(NChunks(n, c.csize))), ~0u, st.data());
+    r.assign(size_t(n)*8, 0);
+    bool dev = DevCost(c, d, n, tr, ~0u, z, r.data());
+    if( dev && !SameRecord(c, d, n, tr, pool, r) ) { DropDev("the device's bank pass differs from the host's"); g_prog.Restart(); dev = false; }
+    if( !dev ) z = BankCost(c, d, n, tr, pool, std::min(pool.n_threads, int(nl)), ~0u, r.data());
     return z;
   };
   auto fit = [&](BankCfg& c) { while( TableBytes(c, int(NChunks(n, c.csize)))>BK_MAXTAB ) c.tb--; };
   fit(cfg);
-  if( try_net || !O.csize ) {
-    est = run(cfg, dump);
-    // half the lanes if that gains much (images); a device needs about 100
-    // to be busy
-    if( !O.csize ) while( NChunks(n, cfg.csize)/2>=(n<(1u<<18) ? 16u : 96u) ) {
-      BankCfg c = cfg;
-      c.csize = NChunks(n, NChunks(n, cfg.csize)/2);
-      fit(c);
-      std::vector<short> st;
-      const double z = run(c, st);
-      if( z>est*(1-g_halve) ) break;
-      cfg = c; est = z; dump.swap(st);
-    }
-    csize = cfg.csize;
+  double est = run(cfg, rec);
+  // half the lanes if that gains much (images); a device needs about 100 to
+  // be busy
+  if( !O.csize ) while( NChunks(n, cfg.csize)/2>=(n<(1u<<18) ? 16u : 96u) ) {
+    BankCfg c = cfg;
+    c.csize = NChunks(n, NChunks(n, cfg.csize)/2);
+    fit(c);
+    std::vector<word> r;
+    const double z = run(c, r);
+    if( z>est*(1-g_halve) ) break;
+    cfg = c; est = z; rec.swap(r);
   }
-  if( try_net ) g_st.bank_s += wall()-t0;
-  else {
-    est = double(CodeBank(cfg, d, n, tr, 0, pool, lanes, "coding"));
+  csize = cfg.csize;
+  g_st.bank_s += wall()-t0;
+  if( !try_net ) {
+    t0 = wall();
+    est = double(CodeRecord(rec, d, n, csize, tr, 0, pool, lanes, "coding"));
     g_st.code_s += wall()-t0;
   }
   const int nl = int(NChunks(n, csize));
@@ -441,10 +513,17 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
   if( try_net ) {
     NetOpt no = O.no;
     no.verbose = O.verbose;
+    const NetStart& s0 = g_start[cls];
+    const NetStart* from = O.ft && !s0.Empty() && s0.h==no.h && s0.e==no.e ? &s0 : 0;
+    if( from ) no.Tune(O.ft);
     NetTrainer T(pool);
-    T.Setup(no, d, n, csize, dump.data(), tr);
+    std::vector<short> st(rec.size());
+    for( size_t k = 0; k<rec.size(); k++ ) st[k] = Tb().st[rec[k]>>4];
+    T.Setup(no, d, n, csize, st.data(), tr);
+    if( from ) T.Load(*from);
     if( O.net!=1 ) T.give_up = est;
-    if( O.verbose ) say("  network h%d e%d: %d nodes, %d epochs of %d windows\n", no.h, no.e, T.sh.nn, no.epochs, T.nw);
+    if( O.verbose ) say("  network h%d e%d: %d nodes, %d epochs of %d windows%s\n", no.h, no.e, T.sh.nn, no.epochs, T.nw,
+                        from ? (", from the network of "+from->from).c_str() : "");
     g_prog.Step("training", qword(no.epochs)*T.nw*T.ns, false, qword(T.nw)*T.ns, no.epochs);
     const double nest = T.Train();
     g_st.train_s += T.train_s;
@@ -460,19 +539,27 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
       I.Write(mw);
       Rd rd(mw.b.data(), mw.b.data()+mw.b.size());
       if( !net.Read(rd, T.sh) ) die("internal: the model does not read back");
-      s1 = CodeBank(cfg, d, n, tr, &net, pool, lanes, "coding")+mw.b.size();
+      s1 = CodeRecord(rec, d, n, csize, tr, &net, pool, lanes, "coding")+mw.b.size();
       if( O.verbose ) say("  coded: bank + network %zu B (%zu B model)\n", s1, mw.b.size());
     }
     // the bank alone codes to no less than its cost: it is only coded if
     // that could still win
     if( !s1 || (O.net!=1 && double(s1)>=est) ) {
       std::vector<std::vector<byte>> l2;
-      const size_t s0 = CodeBank(cfg, d, n, tr, 0, pool, l2, s1 ? "coding without the network" : "coding");
+      const size_t s0 = CodeRecord(rec, d, n, csize, tr, 0, pool, l2, s1 ? "coding without the network" : "coding");
       if( O.verbose ) say("  coded: bank %zu B\n", s0);
       if( !s1 || s0<=s1 ) { lanes.swap(l2); mw.b.clear(); }
     }
     g_st.code_s += wall()-t0;
     if( !mw.b.empty() ) { g_st.nnet++; g_st.model += mw.b.size(); }
+    if( !T.gave_up && (!from || from->given) ) {
+      NetStart s;
+      T.Save(s);
+      s.cls = cls;
+      s.from = "segment "+std::to_string(si+1);
+      g_full = s;
+      if( n>=START_MIN && (g_start[cls].Empty() || g_start[cls].given) ) g_start[cls] = s;
+    }
   }
   PutBank(w, cfg, mask, mw.b, lanes);
 }
@@ -509,7 +596,7 @@ static void EncodeSegment(const std::vector<Piece>& runs, const Files& files, co
   }
   if( O.verbose ) say("segment %d/%d: %u bytes in %zu run(s)\n", si+1, ns, n, runs.size());
   Wr w;
-  EncodeBank(d.data(), n, O, pool, w);
+  EncodeBank(d.data(), n, O, pool, w, SegClass(d.data(), n, flags), si);
   if( w.b.size()<n ) { mode = MODE_BANK; d.swap(w.b); }      // d: the segment's code
   if( O.verify ) {
     const double t0 = wall();
@@ -568,6 +655,15 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   std::sort(s.begin(), s.end());
   const auto dup = std::adjacent_find(s.begin(), s.end());
   if( dup!=s.end() ) die("two of the files are named %s: x would write one over the other", dup->c_str());
+  if( !O.start_in.empty() ) {
+    NetStart s;
+    if( !s.FromBytes(ReadFile(O.start_in.c_str())) || s.cls<0 ) die("%s: not a network written by -N", O.start_in.c_str());
+    if( s.h!=O.no.h || s.e!=O.no.e ) die("%s: a network of h%d e%d, not of -H's h%d e%d", O.start_in.c_str(), s.h, s.e, O.no.h, O.no.e);
+    s.given = true;
+    s.from = O.start_in;
+    const int c = s.cls;
+    g_start[c] = std::move(s);
+  }
   Files files;
   for( auto& p : in ) {
     files.push_back(ReadFile(p.c_str()));
@@ -602,10 +698,17 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
     const std::vector<byte> z = ReadFile(g_re.path.c_str());
     remove(g_re.path.c_str());
     uint at[2];
-    const size_t h = sizeof(at)+sizeof(g_st);
-    if( z.size()<h+out.b.size() || memcmp(&z[h], out.b.data(), out.b.size()) ) die("%s: not of these files", g_re.path.c_str());
+    qword sl = 0;                                // the starts' bytes
+    size_t h = sizeof(at)+sizeof(g_st)+sizeof(sl);
+    if( z.size()<h ) die("%s: not of these files", g_re.path.c_str());
     memcpy(at, &z[0], sizeof(at));
     memcpy((void*)&g_st, &z[sizeof(at)], sizeof(g_st));
+    memcpy(&sl, &z[sizeof(at)+sizeof(g_st)], sizeof(sl));
+    if( sl>z.size()-h ) die("%s: not of these files", g_re.path.c_str());
+    Rd sr(&z[h], &z[h]+sl);
+    GetStarts(sr);
+    h += size_t(sl);
+    if( z.size()<h+out.b.size() || memcmp(&z[h], out.b.data(), out.b.size()) ) die("%s: not of these files", g_re.path.c_str());
     if( at[0]>=segs.size() || at[1]!=segs.size() ) die("%s: not of these files", g_re.path.c_str());
     out.b.assign(z.begin()+h, z.end());
     s0 = at[0];
@@ -614,11 +717,20 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   g_re.most = 16;
   g_re.save = [&](FILE* f) {
     const uint at[2] = {uint(g_seg), uint(segs.size())};
-    return fwrite(at, 1, sizeof(at), f)==sizeof(at) && fwrite(&g_st, 1, sizeof(g_st), f)==sizeof(g_st) && fwrite(out.b.data(), 1, out.b.size(), f)==out.b.size();
+    Wr sw;
+    PutStarts(sw);
+    const qword sl = sw.b.size();
+    return fwrite(at, 1, sizeof(at), f)==sizeof(at) && fwrite(&g_st, 1, sizeof(g_st), f)==sizeof(g_st) &&
+           fwrite(&sl, 1, sizeof(sl), f)==sizeof(sl) && fwrite(sw.b.data(), 1, sw.b.size(), f)==sw.b.size() &&
+           fwrite(out.b.data(), 1, out.b.size(), f)==out.b.size();
   };
   for( size_t s = s0; s<segs.size(); s++ ) EncodeSegment(segs[s], files, O, pool, out, int(s), int(segs.size()));
   g_re = Resume();                               // (what it holds ends here)
   WriteFile(outp, out.b.data(), out.b.size());
+  if( !O.start_out.empty() ) {
+    if( g_full.Empty() ) say("gstt2: -N: no network was trained in full, %s not written\n", O.start_out.c_str());
+    else { const std::vector<byte> b = g_full.Bytes(); WriteFile(O.start_out.c_str(), b.data(), b.size()); }
+  }
   g_prog.Stop();
   size_t tot = 0;
   for( auto& f : files ) tot += f.size();
@@ -794,7 +906,13 @@ static void Usage() {
     "compression options:\n"
     "  -a A        bank: no network; net: always keep the network; auto: keep the\n"
     "              smaller (default).  Segments under 64 KB never get one\n"
-    "  -e N        training epochs (80)\n"
+    "  -e N        training epochs from scratch (80)\n"
+    "  -E N        epochs of a fine-tune from a start (40; 0: every network from\n"
+    "              scratch).  A segment's start is the network of the first segment\n"
+    "              of its class (text, x86 code, other) of 1 MB or more\n"
+    "  -w file     a start from a file (-N), for its class until a segment gives one\n"
+    "  -N file     write the last network trained in full (not from a start of the\n"
+    "              archive) to a file, as a start for -w\n"
     "  -g N        lanes of a training step (64)\n"
     "  -H h,e[,T]  network state and embedding size (multiples of 16), BPTT\n"
     "              window (64,32,32)\n"
@@ -877,6 +995,9 @@ int main(int argc, char** argv) {
     switch( a[1] ) {
       case 'a': { const std::string s = val(); O.net = s=="bank" ? 0 : s=="net" ? 1 : s=="auto" ? 2 : -1; if( O.net<0 ) Usage(); break; }
       case 'e': O.no.epochs = atoi(val()); break;
+      case 'E': O.ft = atoi(val()); break;
+      case 'w': O.start_in = val(); break;
+      case 'N': O.start_out = val(); break;
       case 'H': { int h = 0, e = 0, T = O.no.T; if( sscanf(val(), "%d,%d,%d", &h, &e, &T)<2 ) Usage(); O.no.h = h; O.no.e = e; O.no.T = T; break; }
       case 'B': O.no.lr = float(atof(val())); break;
       case 'W': O.no.ema = float(atof(val())); break;
@@ -905,6 +1026,7 @@ int main(int argc, char** argv) {
   if( O.no.h<16 || O.no.h>NET_MAXH || O.no.h%16 || O.no.e<16 || O.no.e>NET_MAXE || O.no.e%16 || O.no.T<1 || O.no.T>256 )
     die("-H: h and e must be multiples of 16 (h <= %d, e <= %d), T 1..256", NET_MAXH, NET_MAXE);
   if( O.no.epochs<1 ) die("-e: at least 1 epoch");
+  if( O.ft<0 ) die("-E: 0 or more epochs");
   if( O.epoch<1 || O.epoch>BK_MAXB || (O.epoch&(O.epoch-1)) ) die("-b: 1, 2, 4, 8 or 16");
   if( O.gt<0 || O.gt>9 || O.gn<0 || O.gn>3 || (O.gt && (128<<O.gt<<O.gn)>65536) ) die("-G: t 0..9, n 0..3, t+n <= 9");
   if( !(O.no.ema>=0 && O.no.ema<1) ) die("-W: a decay from 0 to below 1");

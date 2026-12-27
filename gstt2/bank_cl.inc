@@ -281,7 +281,7 @@ typedef char bk_lge_fits[BLKS*16>=8*SETS ? 1 : -1];   // lge in lps
 // for LG at once.  A lane that has ended while another of its group has not
 // runs on with it, but writes nothing that counts (act)
 __kernel WGSIZE(W*LG)
-void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar* D8, __global const uint* CODE, __global uchar* OUT, __global short* DUMP,
+void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar* D8, __global const uint* CODE, __global uchar* OUT, __global ushort* DUMP,
              __global const int4* TAB, __global uint* MRK, __global const short* MST, __global uint* MACC,
              __global const int4* WS, __global const int4* W2, __global int* GR, __global int* G2, __global uint* CNT, __global const ushort* APM,
              __global const uint* MHT, __global ushort* I1, __global ushort* I2,
@@ -677,7 +677,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
           if( TID[cn]<0 ) { if( P.mode==2 ) bit = FORCE[cn]>0; }
           else {
             const uint pr = lpr[nd];
-            if( P.dump ) DUMP[(size_t)i*8+bt] = (short)lsb[nd];
+            if( P.dump ) DUMP[(size_t)i*8+bt] = (ushort)pr;   // the bank's p: a dump has no network
             if( P.mode==0 ) st.cost += (uint)(65536.0f*16-65536.0f*log2((float)(bit ? pr : 65536-pr))+0.5f);
             else {
               // (ac.inc) the 1 has the range's lower part
@@ -1454,7 +1454,7 @@ struct BankCl {
   // a failure's report: where the run was
   struct At { int mode, nl, kp, w, lg, cap; uint ep, t, steps; } at;
   bool Run(int mode, const BankCfg& c, byte* d, uint n, const Tree& tr, const NetInt* net, uint steps,
-           const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, short* dump, double* cost) {
+           const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, word* dump, double* cost) {
     const bool was = D.ok;
     memset(&at, 0, sizeof(at));
     at.mode = mode; at.nl = int(NChunks(n, c.csize));
@@ -1466,7 +1466,7 @@ struct BankCl {
     return r;
   }
   bool Go(int mode, const BankCfg& c, byte* d, uint n, const Tree& tr, const NetInt* net, uint steps,
-          const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, short* dump, double* cost) {
+          const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, word* dump, double* cost) {
     int lg0 = 1, w = Width(D, &lg0);
     const int K = int(c.ctx.size()), nl = int(NChunks(n, c.csize)), S = c.R ? 5 : 4;
     if( !D.ok || !w || nl<(getenv("GSTT2_CL_W") ? 1 : 32) || size_t(w*lg0)>D.maxwg || D.maxwg<AW ) return false;
@@ -1475,7 +1475,7 @@ struct BankCl {
     const qword tbytes = TableBytes(c, nl);
     // the largest buffers: the tables, the records, the indirect contexts
     const size_t nr = size_t(nl)*c.B;
-    if( std::max<qword>(tbytes, size_t(n)*8*sizeof(short))>D.maxbuf || tbytes+(qword(1)<<28)+qword(nl)*131072+qword(n)*18>D.gmem/8*7 ) return false;
+    if( std::max<qword>(tbytes, size_t(n)*8*sizeof(word))>D.maxbuf || tbytes+(qword(1)<<28)+qword(nl)*131072+qword(n)*18>D.gmem/8*7 ) return false;
     // (the kernels multiply by 32 bits; a trained network's are far smaller)
     if( net ) for( int k : {int(NT_ZH), NT_ZH+1, NT_ZH+2, int(NT_O), int(NT_G), int(NT_V)} ) if( net->M[k]!=int(net->M[k]) ) return false;
     const int H = net ? net->c.h : 64, E = net ? net->c.e : 32, KP = Stride(K);
@@ -1615,7 +1615,7 @@ struct BankCl {
     Need(D8, size_t(n)+64);
     if( mode==2 ) { Need(CODE, size_t(co)+64); D.Write(b[CODE].m, code, size_t(co)); } else { D.Write(b[D8].m, d, n); Need(CODE, 64); }
     Need(OUT, mode==1 ? size_t(co)+64 : 64);
-    Need(DUMP, dump ? size_t(n)*8*sizeof(short) : 64);
+    Need(DUMP, dump ? size_t(n)*8*sizeof(word) : 64);
     // the models
     const size_t sums = (size_t(1)<<P.ab)+(size_t(1)<<P.ab2);
     const size_t maps = size_t(K)*(BK_MAPN+BK_RUNN)+BK_MAXM*BK_MATN, apms = size_t(256+65536+65536)*33, wts = size_t(P.rows-256)*KP;
@@ -1734,7 +1734,7 @@ struct BankCl {
           p = l.se;
         }
       }
-      if( dump ) D.Read(b[DUMP].m, dump, size_t(n)*8*sizeof(short));
+      if( dump ) D.Read(b[DUMP].m, dump, size_t(n)*8*sizeof(word));
     }
     W = w;
     run_s = wall()-t0;
