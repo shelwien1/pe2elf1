@@ -808,7 +808,16 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   memory. `bk_upd`'s and `bk_apl`'s slot records are as many as the
   contexts. What `-C` costs (enwik8's first 3.5 MB, 1312 lanes, bank
   only; the search picks 11 to 13 there): 10 contexts +0.71%, 8 +1.86%,
-  6 +4.52%.
+  6 +4.52%. At the cap the search's round tries its two best additions
+  each in place of the context that costs least: 8 contexts +1.55%
+  (798,139 bytes; more rounds found nothing more).
+  On the 3090, all of enwik8 at `-S 5373952 -l 1312 -C 8` (before the
+  swaps): 21,231,041 bytes (+1.32% against no cap, +1.75% against
+  neither option), decoded at 30.9 MB/s (25.3 without the cap). Its
+  launches take 228 µs (`bk_code`), 57 (`bk_upd`) and 34 (`bk_apl`)
+  against 265, 82 and 43: 32.9 MB/s at full epochs. The profile: 49.5K
+  clocks a byte of a lane instead of 56.6K, the inputs 9.1K instead of
+  13.2K, the slots 7.7K instead of 9.7K.
 - **Safety net.**
   - Encoding: the host codes the first 64 bytes of every lane and compares
     them with the device's streams. If they differ, gstt2 warns and the host

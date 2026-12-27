@@ -145,6 +145,7 @@ static const double g_halve = 0.03;        // what halving the lanes, and so a d
 // quarter of every lane), then rounds of single changes (a pool context
 // added, a context but o1 and o2 removed, the rate): the best is applied,
 // then each other removal that gained on its own, kept if it still gains.
+// At the cap (-C) a context is added only in place of another.
 static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, const Opt& O, Pool& pool) {
   const double t0 = wall();
   BankCfg base;
@@ -186,7 +187,8 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   for( int round = 0; round<O.search; round++ ) {
     struct Chg { int add, del, lr; };            // a pool context added, one removed, a rate
     std::vector<Chg> ch;
-    for( int k = 0; k<BK_POOL && best.ctx.size()<cap; k++ ) {
+    const bool full = best.ctx.size()>=cap;      // an add is then a swap
+    for( int k = 0; k<BK_POOL && best.ctx.size()<=cap; k++ ) {
       if( std::find(best.ctx.begin(), best.ctx.end(), byte(k))!=best.ctx.end() ) continue;
       if( base.R || !(CtxUses(k, F_R) || CtxUses(k, F_RP)) ) ch.push_back({k, -1, 0});
     }
@@ -206,12 +208,28 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     std::vector<int> ord(ch.size());
     for( size_t k = 0; k<ord.size(); k++ ) ord[k] = int(k);
     std::sort(ord.begin(), ord.end(), [&](int a, int b) { return cc[a]<cc[b]; });
-    if( ord.empty() || cc[ord[0]]>=bc*0.9995 ) break;
+    // the best change within the cap; at the cap, the two best adds, each
+    // with the removal (not of o1, o2 or itself) that costs least
+    BankCfg nb = best;
+    double nc = 1e300;
+    for( int j : ord ) if( !full || ch[j].add<0 ) { nb = apply(best, ch[j]); nc = cc[j]; break; }
+    for( size_t j = 0, tried = 0; full && j<ord.size() && tried<2; j++ ) {
+      if( ch[ord[j]].add<0 ) continue;
+      tried++;
+      const BankCfg c1 = apply(best, ch[ord[j]]);
+      std::vector<BankCfg> c2;
+      for( size_t k = 2; k+1<c1.ctx.size(); k++ ) { BankCfg c = c1; c.ctx.erase(c.ctx.begin()+k); c2.push_back(c); }
+      g_prog.Grow(c2.size()*cu);
+      const std::vector<double> z2 = BankCosts(c2, d, n, tr, pool, steps);
+      for( size_t k = 0; k<z2.size(); k++ ) { const double z = score(c2[k], z2[k]); if( z<nc ) { nc = z; nb = c2[k]; } }
+    }
+    if( nc>=bc*0.9995 ) break;
     const double bc0 = bc;
-    best = apply(best, ch[ord[0]]);
-    bc = cc[ord[0]];
-    for( size_t j = 1; j<ord.size() && j<=8 && cc[ord[j]]<bc0; j++ ) {
+    best = nb;
+    bc = nc;
+    for( size_t j = 0; j<ord.size() && j<=8 && cc[ord[j]]<bc0; j++ ) {
       if( ch[ord[j]].del<0 || best.ctx.size()<=6 ) continue;   // more removals only
+      if( std::find(best.ctx.begin(), best.ctx.end(), byte(ch[ord[j]].del))==best.ctx.end() ) continue;
       const BankCfg c = apply(best, ch[ord[j]]);
       g_prog.Grow(cu);
       const double z = score(c, BankCosts({c}, d, n, tr, pool, steps)[0]);
