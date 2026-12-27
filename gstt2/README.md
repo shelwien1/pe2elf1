@@ -964,7 +964,13 @@ Nothing is read back except the loss, once per epoch:
   the entry and reads `Par` with `ld.param`, as the driver's PTX does
   (the log: "clang's call inlined"). ptxas 13.0 then makes clang 23's
   3,424 instructions (`-O3`) and 3,264 (`-fno-unroll-loops`), 128
-  registers, no spills; the timings above are of the calls.
+  registers, no spills; the timings above are of the calls. Inlined,
+  both take 240.5 µs, 29.9 MB/s: still 9% behind the driver. With the
+  same 3,264 instructions, clang loads shared memory 16 bytes at a time
+  8 times where the driver does 32 (188 single loads to its 116), and
+  global memory 30 times to its 44; nvcc vectorizes as the driver does
+  but reads `CX` through global memory (58 `cvta`, no `ld.const`). The
+  driver's build stays.
 
 ## Archive format
 
