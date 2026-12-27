@@ -28,6 +28,7 @@ enum {
   TIW = 14, TIP = 8, TIN = 6,              // and of the weights and places for that; points
   WVB = 4, WV_MAX = 64<<WVB,               // fraction bits of Warp.v, and its limit
   WSB = 3, WFB = 10,                       // Warp.step is a multiple of 1<<WSB; fraction bits of places between two points
+  TNB = 6, TNW = 12, TN_MAX = 511<<TNB,    // fraction bits of Tint.v, and of weights; the limit of the former
 };
 
 // The names are for -v.
@@ -86,6 +87,142 @@ struct Warp {
   void copy( const Warp& W ) { if( this==&W ) return; done(); *this = W; v = (int*)malloc( size_t(n())*2*sizeof(int) ); if( v==0 ) out_of_memory(); memcpy( v, W.v, size_t(n())*2*sizeof(int) ); }
 };
 
+static sqword shr64( sqword a, uint n ) { return a>=0 ? a>>n : -((-a-1)>>n)-1; }
+
+#define F16(x) int((x)*65536+0.5)
+
+// How RGB becomes CMYK: without black, as Pillow does it; with as much of it as there can
+// be, as ImageMagick does; with as much and all of the other inks, too, as GraphicsMagick
+// does; or it is grey, and that is the black.
+enum { BL_NONE, BL_MOST, BL_TWICE, BL_GREY, BL_ALL };
+
+// How colours were changed, when that is not one of the ways that are known: by a colour
+// profile, or by hand.  What B has for some colours of A, at the points of a grid that has
+// (1<<lev)+1 each way; between them it is linear, in the simplex of points around a colour,
+// as in colour engines.  A's colours are RGB, grey, or CMYK as it comes out of libjpeg.
+//
+// Points are made from few to many: one that is new is in the middle between two others.
+// Only what A has colours for needs to be known, and the less exactly the fewer they are.
+struct Tint {
+  struct Point { uint at,d; byte t,four; };                  // the two are at-d and at+d, t tells how far; four: so are at-3*d and at+3*d
+  uint ni,no,lev;         // what goes in and what comes out
+  uint base;              // CMYK of RGB: what it is about, BL_*
+  uint fine;              // how exact it is
+  uint size,step[4];      // points; from one to the next each way
+  short* v;               // 4 for each point
+  uint* u;                // how many pixels there are near it, as far as others depend on it; 0: none
+  Point* pt;              // all of them, few to many
+  struct In { uint at,key; } in[4][256];                     // for a value: the point before it; how far it is from that, which way that is, step
+
+  static uint most( uint ni ) { return ni==1 ? 8 : ni==3 ? 5 : 4; }
+  void init( void ) { v=0; u=0; pt=0; size=0; }
+  void done( void ) { free(v); free(u); free(pt); init(); }
+  void make( uint _ni, uint _no, uint _lev ) {
+    uint i,x; done(); ni=_ni; no=_no; lev=_lev; base = fine = 0;
+    for( size=1,i=0; i<4; i++ ) { step[i] = i<ni ? size : 0; if( i<ni ) size *= (1u<<lev)+1; }
+    v = (short*)calloc( size_t(size)*4, sizeof(short) ); u = (uint*)calloc( size, sizeof(uint) ); pt = (Point*)malloc( size*sizeof(Point) );
+    if( !v || !u || !pt ) out_of_memory();
+    for( i=0; i<4; i++ ) for( x=0; x<256; x++ ) {
+      uint q = (x<<lev)/255, r = (((x<<lev)%255<<TNW)+127)/255; if( x==255 ) { q--; r = 1<<TNW; }
+      in[i][x].at = q*step[i]; in[i][x].key = (r<<16)|(i<<14)|step[i];
+    }
+  }
+  static void order( uint& a, uint& b ) { const uint x = a>b ? a : b, y = a>b ? b : a; a = x; b = y; }
+  // The points around a colour, and how much each counts; returns how many
+  template<uint N> inline void around( const byte* const* s, size_t x, uint* at, uint* w ) const {
+    uint k[4],i,a=0;
+    for( i=0; i<N; i++ ) { const In& z = in[i][s[i][x]]; a += z.at; k[i] = z.key; }
+    if( N==3 ) { order( k[0], k[1] ); order( k[1], k[2] ); order( k[0], k[1] ); }
+    if( N==4 ) { order( k[0], k[1] ); order( k[2], k[3] ); order( k[0], k[2] ); order( k[1], k[3] ); order( k[1], k[2] ); }
+    at[0] = a; w[0] = (1<<TNW)-(k[0]>>16);
+    for( i=0; i<N; i++ ) { a += k[i]&0x3FFF; at[i+1] = a; w[i+1] = (k[i]>>16)-(i+1<N ? k[i+1]>>16 : 0); }
+  }
+  // n colours, with f fraction bits: 4 for each of them
+  template<uint N> void line_of( const byte* const* s, uint n, int* o, uint f ) const {
+#if HAVE_AVX2
+    uint x,at[5],w[5]; const uint sh = TNW+TNB-f; const __m128i half = _mm_set1_epi32( 1<<(sh-1) ), zero = _mm_setzero_si128(), hi = _mm_set1_epi16( short(255<<f) );
+    #define PAIR(i,j) _mm_madd_epi16( _mm_unpacklo_epi16( _mm_loadl_epi64( (const __m128i*)(v+size_t(at[i])*4) ), _mm_loadl_epi64( (const __m128i*)(v+size_t(at[j])*4) ) ), _mm_set1_epi32( int(w[i]|(w[j]<<16)) ) )
+    for( x=0; x<n; x++,o+=4 ) {
+      around<N>( s, x, at, w );
+      __m128i a = PAIR( 0, 1 );
+      if( N==3 ) a = _mm_add_epi32( a, PAIR( 2, 3 ) );
+      if( N==4 ) { w[0] = 0; a = _mm_add_epi32( a, _mm_add_epi32( PAIR( 2, 3 ), PAIR( 4, 0 ) ) ); }
+      a = _mm_sra_epi32( _mm_add_epi32( a, half ), _mm_cvtsi32_si128( int(sh) ) );
+      a = _mm_min_epi16( _mm_max_epi16( _mm_packs_epi32( a, a ), zero ), hi );
+      _mm_storeu_si128( (__m128i*)o, _mm_unpacklo_epi16( a, zero ) );
+    }
+    #undef PAIR
+#else
+    uint x,c,i,at[5],w[5]; const uint sh = TNW+TNB-f; const int half = 1<<(sh-1), hi = 255<<f;
+    for( x=0; x<n; x++,o+=4 ) {
+      around<N>( s, x, at, w );
+      for( c=0; c<4; c++ ) { int a = half; for( i=0; i<=N; i++ ) a += int(w[i])*v[size_t(at[i])*4+c]; a = shr( a, sh ); o[c] = a<0 ? 0 : a>hi ? hi : a; }
+    }
+#endif
+  }
+  void line( const byte* const* s, uint n, int* o, uint f ) const { if( ni==1 ) line_of<1>( s, n, o, f ); else if( ni==3 ) line_of<3>( s, n, o, f ); else line_of<4>( s, n, o, f ); }
+  // How often each point counts
+  template<uint N> void count_of( const byte* const* s, uint n, qword* c ) const {
+    uint x,i,at[5],w[5]; for( x=0; x<n; x++ ) { around<N>( s, x, at, w ); for( i=0; i<=N; i++ ) c[at[i]] += w[i]; }
+  }
+  void count( const byte* const* s, uint n, qword* c ) const { if( ni==1 ) count_of<1>( s, n, c ); else if( ni==3 ) count_of<3>( s, n, c ); else count_of<4>( s, n, c ); }
+
+  // With that: what is needed
+  void settle( qword* c ) {
+    uint i,j,k,t,n=0; uint x[4]; const uint top = 1u<<lev;
+    uint* first = (uint*)calloc( lev+2, sizeof(uint) ); if( first==0 ) out_of_memory();
+    for( uint pass=0; pass<2; pass++ ) {
+      memset( x, 0, sizeof(x) );
+      for( i=0; i<size; i++ ) {
+        for( k=top,j=0; j<ni; j++ ) k |= x[j];
+        for( t=0; ((k>>t)&1)==0; t++ );
+        if( pass==0 ) first[lev-t]++;
+        else {
+          Point& p = pt[first[lev-t]++]; p.at = i; p.t = byte(t); p.d = 0; p.four = t<lev;
+          if( t<lev ) for( j=0; j<ni; j++ ) if( (x[j]>>t)&1 ) { p.d += step[j]<<t; if( (x[j]<(3u<<t)) || (x[j]+(3u<<t)>top) ) p.four = 0; }
+        }
+        for( j=0; (j<ni) && (++x[j]>top); j++ ) x[j] = 0;
+      }
+      if( pass==0 ) for( j=0; j<=lev; j++ ) { k = first[j]; first[j] = n; n += k; }
+    }
+    free(first);
+    for( i=0; i<size; i++ ) c[i] = (c[i]+(1<<TNW)-1)>>TNW;
+    for( i=size; i-->0; ) { const Point& p = pt[i]; if( p.d && c[p.at] ) { const qword h = (c[p.at]+1)/2; c[p.at-p.d] += h; c[p.at+p.d] += h; } }
+    for( i=0; i<size; i++ ) u[i] = c[i]>0x7FFFFFFF ? 0x7FFFFFFF : uint(c[i]);
+    for( i=0; i<size; i++ ) { Point& p = pt[i]; if( p.four && ((u[p.at-3*p.d]==0) || (u[p.at+3*p.d]==0)) ) p.four = 0; }
+  }
+  // The last bit that is told of what is at point i, of 1/(1<<TNB)
+  uint unit( uint i ) const { const uint n = nbits( u[i] ); return fine>n ? (fine-n)/2 : 0; }
+  template<class T> static T between( const T* d, const Point& p, uint c ) {                          // (for int: >>, as doubles are not used by the decoder)
+    const T a = d[(p.at-p.d)*4+c]+d[(p.at+p.d)*4+c]; if( p.four==0 ) return a/2;
+    return (a*9-(d[(p.at-3*p.d)*4+c]+d[(p.at+3*p.d)*4+c]))/16;
+  }
+
+  static int part( int a, int b ) { return int( (sqword(a)*b+(255<<(TNB-1)))/(255<<TNB) ); }
+  static void ycc( int* p ) {
+    const sqword r = p[0], g = p[1], b = p[2]; const int half = 128<<TNB;
+    p[0] = int( shr64( F16(0.29900)*r+F16(0.58700)*g+F16(0.11400)*b+32768, 16 ) );
+    p[1] = int( shr64( F16(0.50000)*b-F16(0.16874)*r-F16(0.33126)*g+32768, 16 ) )+half;
+    p[2] = int( shr64( F16(0.50000)*r-F16(0.41869)*g-F16(0.08131)*b+32768, 16 ) )+half;
+  }
+  // What a point would have by the usual conversion
+  void usual( uint i, uint f_ycck, int* o ) const {
+    uint j; int x[4],m; const int all = 255<<TNB;
+    for( j=0; j<ni; j++ ) x[j] = int( ((i/step[j]%((1u<<lev)+1))*uint(all))>>lev );
+    if( ni==1 ) x[1] = x[2] = x[0];
+    if( ni<4 ) x[3] = all;
+    if( (ni==4) && (no<4) ) for( j=0; j<3; j++ ) x[j] = part( x[j], x[3] );
+    if( (ni<4) && (no==4) && (base!=BL_NONE) ) {
+      m = x[0]>x[1] ? x[0] : x[1]; if( x[2]>m ) m = x[2];
+      if( base==BL_GREY ) { int y[3] = { x[0],x[1],x[2] }; ycc( y ); m = y[0]; }
+      x[3] = m; for( j=0; (base!=BL_TWICE) && (j<3); j++ ) x[j] = (base==BL_GREY) || (m==0) ? all : int( sqword(x[j])*all/m );
+    }
+    if( (no==4) && f_ycck ) for( j=0; j<3; j++ ) x[j] = all-x[j];
+    if( (no<4) || f_ycck ) ycc( x );
+    for( j=0; j<4; j++ ) o[j] = j<no ? x[j] : 0;
+  }
+};
+
 struct Pipe {
   uint mode;
   uint turn;
@@ -113,12 +250,10 @@ struct Pipe {
   const Map* map;         // PIX_FREE
   const Warp* warp;       // or 0.  This is done to the turned image too, with the tilt.
   uint warp_id;           // tells one from another; 0 if there is none
+  const Tint* tint;       // or 0.  This is done to A's colours, and what comes of it is B's components.
+  uint tint_id;
+  uint early;             // before they are turned and scaled, and it is rounded; or else it is the last thing
 };
-
-// How RGB becomes CMYK: without black, as Pillow does it; with as much of it as there can
-// be, as ImageMagick does; with as much and all of the other inks, too, as GraphicsMagick
-// does; or it is grey, and that is the black.
-enum { BL_NONE, BL_MOST, BL_TWICE, BL_GREY, BL_ALL };
 
 enum { SLACK = 32 };                    // pixels that may be read beyond the last
 template <class T> struct PlaneOf {
@@ -134,7 +269,6 @@ template <class T> struct PlaneOf {
 };
 typedef PlaneOf<byte> Plane;
 
-static sqword shr64( sqword a, uint n ) { return a>=0 ? a>>n : -((-a-1)>>n)-1; }
 static byte clip8( int x ) { return byte( x<0 ? 0 : x>255 ? 255 : x ); }
 template<class T> static inline T descale( T x, uint n ) { return (x+(1<<(n-1)))>>n; }
 #if !F_AVX2
@@ -448,7 +582,6 @@ static void upsample( Plane& P, uint rx, uint ry, uint w, uint h, uint simple ) 
   Q.done();
 }
 
-#define F16(x) int((x)*65536+0.5)
 
 static void to_rgb( Plane* P ) {
   size_t i,n = size_t(P[0].w)*P[0].h; int r[256],b[256],gr[256],gb[256],x,y,c,d;
@@ -1056,7 +1189,7 @@ static void sample( const Plane& S, Plane& D, const int* b ) {
 struct Sources {
   enum { N = 10 };
   const Frame* A; uint f_four,f_down;   // it is to be CMYK, of CMYK; it is to be RGB or grey, of that;
-  uint f_up;                            // it is to be CMYK, of RGB or grey: 1, or 2 if YCCK
+  uint f_up,nb;                         // it is to be CMYK, of RGB or grey: 1, or 2 if YCCK; how many components it is to have
   struct Src { uint key,ok,used; int tilt[2]; Plane p[4]; } s[N]; uint t;
   // and what was scaled of them, if f_keep
   struct Out { Pipe M; uint c,y0,y1,used; Plane p; } o[N]; uint f_keep;
@@ -1068,12 +1201,12 @@ struct Sources {
   static uint up( const Frame& A, const Frame& B ) { return ((A.nc==1) || (A.nc==3)) && (B.nc==4) ? 1+B.f_ycck : 0; }
   // What Pipe.neg can be at most
   static uint negs( const Frame& A, const Frame& B ) { return four( A, B ) ? 1 : down( A, B ) || up( A, B ) ? 2 : 0; }
-  void init( const Frame* _A, const Frame* B, uint _keep=0 ) { bzero( *this ); A=_A; f_four = four( *A, *B ); f_down = down( *A, *B ); f_up = up( *A, *B ); f_keep=_keep; }
+  void init( const Frame* _A, const Frame* B, uint _keep=0 ) { bzero( *this ); A=_A; f_four = four( *A, *B ); f_down = down( *A, *B ); f_up = up( *A, *B ); nb = B->nc; f_keep=_keep; }
   void done( void ) {
     uint i,j;
     for( i=0; i<N; i++ ) { for( j=0; j<4; j++ ) s[i].p[j].done(); o[i].p.done(); }
     for( j=0; j<4; j++ ) bent.p[j].done();
-    const Sources t = *this; bzero( *this ); A=t.A; f_four=t.f_four; f_down=t.f_down; f_up=t.f_up; f_keep=t.f_keep;
+    const Sources t = *this; bzero( *this ); A=t.A; f_four=t.f_four; f_down=t.f_down; f_up=t.f_up; nb=t.nb; f_keep=t.f_keep;
   }
 
   // The place for a scaled plane; f_new if it is not there yet.
@@ -1090,22 +1223,31 @@ struct Sources {
     return &o[i].p;
   }
   static uint ratio( uint a, uint b ) { return a%b ? 0 : a/b; }
+  // What gives A's colours, as a Tint is about them.  (Not the same as any other: what out()
+  // keeps of those is what became of them.)
+  Pipe raw( const Pipe& _M ) const {
+    Pipe M = _M; M.tint = 0; M.tint_id = 0; M.early = 1; M.planar = (A->nc==1) && (f_up==0); M.neg = f_down ? 2 : 0; M.black = M.bgr = M.cosited = M.dct = 0;
+    return M;
+  }
 
   // Of the components with a bit in comps at least.  Not planar: RGB, or CMYK as it comes
   // out of libjpeg, or 255- that if M.neg; all of them of the size of the image.  If f_down:
   // planar is YCC made of the RGB, of that size too, as if A were that; CMYK is as above, if
   // the scaler is to have it.  If f_up: planar is what B has, made of the RGB, of that size
-  // too; not planar is RGB, or if M.neg what it is made to, as above.
+  // too; not planar is RGB, or if M.neg what it is made to, as above.  With a Tint that is
+  // early: what B has, all of that size.
   const Plane* get( const Pipe& M, uint comps ) {
-    uint i,j,n,z,w,h,ns, f_simple = M.simple; const uint f_neg = f_four || ((f_down || f_up) && !M.planar) ? M.neg : 0;
-    const uint f_made = f_up && (M.planar || f_neg);
+    const uint f_tint = M.tint && M.early;
+    uint i,j,n,z,w,h,ns, f_simple = M.simple; const uint f_neg = !f_tint && (f_four || ((f_down || f_up) && !M.planar)) ? M.neg : 0;
+    const uint f_made = f_up && !f_tint && (M.planar || f_neg);
     ns = count( M );
-    if( f_down || f_up ) comps = 15;
+    if( f_tint ) comps = (1u<<ns)-1;
+    else if( f_down || f_up ) comps = 15;
     else if( M.planar || (ns<3) ) { f_simple = 0; comps &= (1u<<ns)-1; }
     else if( ns==3 ) comps = 7;
     else { comps &= 15; if( A->f_ycck && (comps&7) ) comps |= 7; }
-    uint k = (M.turn | (M.shrink<<3) | (f_simple<<5) | (M.planar<<6) | (f_neg<<7) | ((f_made ? M.black : 0)<<11))+1;                // (0 is for none)
-    const uint f_own = !f_down && !f_up && (M.planar || (ns<3)), nd = f_down ? 4 : f_up ? A->nc : ns;                       // each of its own size; to decode
+    uint k = (M.turn | (M.shrink<<3) | (f_simple<<5) | (M.planar<<6) | (f_neg<<7) | ((f_made ? M.black : 0)<<11) | ((f_tint ? M.tint_id : 0)<<14))+1;                // (0 is for none)
+    const uint f_own = !f_tint && !f_down && !f_up && (M.planar || (ns<3)), nd = f_down ? 4 : f_up ? A->nc : ns;                       // each of its own size; to decode
     if( M.warp ) {
       Bent::Key t; Pipe T = M; T.warp = 0; T.warp_id = 0; T.tilt[0] = T.tilt[1] = 0; const uint v = M.turn&4;
       memset( &t, 0, sizeof(t) ); t.k = k; t.id = M.warp_id; memcpy( t.tilt, M.tilt, sizeof(t.tilt) ); memcpy( t.dst, M.dst, sizeof(t.dst) ); part_of( M, t.b );
@@ -1123,6 +1265,7 @@ struct Sources {
     }
     const uint f_tilt = M.tilt[0] || M.tilt[1]; const Plane* U = 0;
     if( f_tilt ) { k |= 1<<10; Pipe T = M; T.tilt[0] = T.tilt[1] = 0; U = get( T, comps ); }      // (which is the last used now)
+    else if( f_tint ) U = get( raw( M ), 15 );
     for( i=0,j=0; i<N; i++ ) { if( (s[i].key==k) && (memcmp( s[i].tilt, M.tilt, sizeof(M.tilt) )==0) ) break; if( s[i].used<s[j].used ) j = i; }
     if( i==N ) {
       if( f_tilt ) for( i=0; i<N; i++ ) if( s[i].key==k ) j = i;           // only one of these: they are large
@@ -1139,6 +1282,17 @@ struct Sources {
         untilt( U[i], S.p[i], M.tilt, v ? b : a, v ? a : b );
       }
       S.ok |= comps;
+      return S.p;
+    }
+    if( f_tint ) {
+      const Tint& T = *M.tint; const byte* p[4]; w = U[0].w; h = U[0].h; int* o = (int*)malloc( size_t(w)*4*sizeof(int) ); if( o==0 ) out_of_memory();
+      for( i=0; i<ns; i++ ) S.p[i].alloc( w, h );
+      for( j=0; j<h; j++ ) {
+        for( i=0; i<T.ni; i++ ) p[i] = U[i].row(j);
+        T.line( p, w, o, 0 );
+        for( i=0; i<ns; i++ ) { byte* q = S.p[i].row(j); const int* a = o+i; for( z=0; z<w; z++ ) q[z] = byte(a[z*4]); }
+      }
+      free(o); S.ok = comps;
       return S.p;
     }
     n = 8>>M.shrink; w = cdiv( A->w*n, 8 ); h = cdiv( A->h*n, 8 );
@@ -1191,10 +1345,10 @@ struct Sources {
     for( i=0; i<4; i++ ) b[i] = b[i]<-most ? -most : b[i]>most ? most : b[i];
     for( i=0; i<2; i++ ) if( b[i+2]<b[i]+FX ) b[i+2] = b[i]+FX;
   }
-  uint count( const Pipe& M ) const { return f_up ? M.planar || M.neg ? 4 : 3 : f_down ? (M.planar==0) && M.neg ? 4 : 3 : (M.planar==0) && (A->nc>=3) ? 3+f_four : A->nc; }
+  uint count( const Pipe& M ) const { return M.tint && M.early ? nb : f_up ? M.planar || M.neg ? 4 : 3 : f_down ? (M.planar==0) && M.neg ? 4 : 3 : (M.planar==0) && (A->nc>=3) ? 3+f_four : A->nc; }
   // Component i of what get() gives if planar, as Comp.h and v
-  uint part_h( uint i ) const { return f_down || f_up ? A->maxh : A->c[i].h; }
-  uint part_v( uint i ) const { return f_down || f_up ? A->maxv : A->c[i].v; }
+  uint part_h( const Pipe& M, uint i ) const { return f_down || f_up || M.tint ? A->maxh : A->c[i].h; }
+  uint part_v( const Pipe& M, uint i ) const { return f_down || f_up || M.tint ? A->maxv : A->c[i].v; }
   // RGB to CMYK, as it comes out of libjpeg: 255 is no ink.  P[3] is to be there.
   static void to_black( Plane* P, uint how ) {
     size_t i,n = size_t(P[0].w)*P[0].h; uint m,x; byte *r = P[0].p, *g = P[1].p, *b = P[2].p, *k = P[3].p;
@@ -1255,6 +1409,7 @@ struct Predictor {
     uint i,w,h; int n;
     if( (M.mode>PIX_FREE) || (M.turn>7) || (M.shrink>3) || (M.filter>=FLT_ALL) || (M.fine>3) || (M.thumb>TH_GAP) || (M.bgr>1) || (M.neg>Sources::negs( A, B )) || (M.black>=(Sources::up( A, B ) ? BL_ALL : 1)) || (M.clip>1) || (M.cosited>2) || (M.dct>DCT_EXACT) || ((M.mode==PIX_COEF) && M.warp) ) return 0;
     if( M.mode==PIX_NONE ) return 1;
+    if( M.tint && ((A.nc==2) || (B.nc==2) || (M.mode==PIX_COEF) || ((M.mode==PIX_FREE) && !M.early) || (M.planar!=M.early) || M.neg || M.bgr || (M.early>1)) ) return 0;
     for( i=0; i<2; i++ ) if( (M.tilt[i]>TI_MAX) || (M.tilt[i]<-TI_MAX) || ((M.mode==PIX_COEF) && M.tilt[i]) ) return 0;
     source_size( A, M, w, h );
     for( i=0; i<4; i++ ) {
@@ -1404,19 +1559,83 @@ struct Predictor {
     resize( s, D, M.filter, M.fine, b, d, y0, y1 );
   }
 
+  // A's colours where B's pixels are, rows y0..y1: what a Tint gets that is the last thing.
+  // P is where they are, in D if nobody keeps them.
+  void colours( const Pipe& _M, uint y0, uint y1, Plane** P, Plane* D ) {
+    const Pipe M = S->raw( _M ); const Plane* src = S->get( M, 15 ); uint i,f_new;
+    for( i=0; i<A->nc; i++ ) {
+      D[i].init(); f_new = 1; P[i] = S->f_keep ? S->out( M, i, y0, y1, f_new ) : D+i;
+      if( f_new ) { P[i]->alloc( B->w, B->h ); scale( M, src[i], *P[i], 0, y0, y1, 1,1,1,1,1,1,1,1 ); }
+    }
+  }
+  // Which colours there are for the Tint M has: all that A has in that part of it, or B
+  void census( const Pipe& M, Tint& T ) {
+    uint i,y,n; int k[4]; const byte* p[4]; Plane D[4],*P[4]; qword* c = (qword*)calloc( T.size, sizeof(qword) ); if( c==0 ) out_of_memory();
+    if( M.early ) {
+      sqword b[4]; Pipe N = S->raw( M ); const uint f_all = N.warp || N.tilt[0] || N.tilt[1]; Sources::part_of( M, b );
+      N.warp = 0; N.warp_id = 0; N.tilt[0] = N.tilt[1] = 0; const Plane* U = S->get( N, 15 ); const int s[2] = { int(U[0].w), int(U[0].h) };
+      for( i=0; i<4; i++ ) {                                 // what the scaler may see
+        const sqword e = (b[(i&1)+2]-b[i&1])/8+16*FX; sqword z = i<2 ? b[i]-e : b[i]+e; z = z/FX;
+        k[i] = f_all ? (i<2 ? 0 : s[i&1]) : z<0 ? 0 : z>s[i&1] ? s[i&1] : int(z);
+      }
+      for( y=uint(k[1]); int(y)<k[3]; y++ ) { for( i=0; i<T.ni; i++ ) p[i] = U[i].row(y)+k[0]; if( k[2]>k[0] ) T.count( p, uint(k[2]-k[0]), c ); }
+    } else for( y=uint(M.dst[1]); y<uint(M.dst[3]); y+=n ) {
+      n = 256; if( y+n>uint(M.dst[3]) ) n = uint(M.dst[3])-y;
+      colours( M, y, y+n, P, D );
+      for( uint j=y; j<y+n; j++ ) { for( i=0; i<T.ni; i++ ) p[i] = P[i]->row(j)+M.dst[0]; T.count( p, uint(M.dst[2]-M.dst[0]), c ); }
+      for( i=0; i<A->nc; i++ ) D[i].done();
+    }
+    T.settle( c ); free(c);
+  }
+  // With such a Tint: pixels have MFB fraction bits
+  void tinted( const Pipe& M, uint m0, uint m1, uint comps ) {
+    const Tint& T = *M.tint; Plane D[4],*P[4]; const byte* p[4]; uint i,j,k,l,x,y,n; const uint w = B->w, y0 = m0*B->maxv*8; uint y1 = m1*B->maxv*8; if( y1>B->h ) y1 = B->h;
+    colours( M, y0, y1, P, D ); Fdct F; const uint wide = B->mcux*B->maxh*8;
+    int* o = (int*)malloc( size_t(w)*(y1-y0)*4*sizeof(int) ); int* a = (int*)malloc( (size_t(wide)+2)*sizeof(int) ); int* t = (int*)malloc( size_t(wide)*8*sizeof(int) ); if( !o || !a || !t ) out_of_memory();
+    int black[4]; for( i=0; i<4; i++ ) black[i] = i<B->nc ? int(outside( M, i, B->nc ))<<MFB : 0;
+    for( y=y0; y<y1; y++ ) {
+      int* q = o+size_t(y-y0)*w*4; const uint f_in = (y>=uint(M.dst[1])) && (y<uint(M.dst[3])), a0 = f_in ? uint(M.dst[0]) : w, a1 = f_in ? uint(M.dst[2]) : w;
+      if( f_in ) { for( i=0; i<T.ni; i++ ) p[i] = P[i]->row(y)+a0; T.line( p, a1-a0, q+a0*4, MFB ); }
+      for( x=0; x<a0; x++ ) memcpy( q+x*4, black, sizeof(black) ); for( x=a1; x<w; x++ ) memcpy( q+x*4, black, sizeof(black) );
+    }
+    for( i=0; i<B->nc; i++ ) {
+      if( ((comps>>i)&1)==0 ) continue;
+      const Comp& b = B->c[i]; const uint rx = B->maxh/b.h, ry = B->maxv/b.v, all = rx*ry; if( (rx*b.h!=B->maxh) || (ry*b.v!=B->maxv) ) continue;
+      const uint rows = all>1 ? cdiv( B->h, B->maxv )*b.v : B->h, bw = b.bw*8;
+      F.init( DCT_EXACT, b.q );
+      for( y=m0*b.v; y<m1*b.v; y++ ) {
+        for( j=0; j<8; j++ ) {
+          uint yy = y*8+j; int* e = t+size_t(j)*wide; if( yy>=rows ) yy = rows-1;
+          for( k=0; k<ry; k++ ) {
+            uint z = yy*ry+k; if( z>=B->h ) z = B->h-1; const int* s = o+size_t(z-y0)*w*4+i; n = bw*rx<w ? bw*rx : w;
+            if( k==0 ) { for( x=0; x<n; x++ ) a[x] = s[x*4]; for( ; x<bw*rx; x++ ) a[x] = s[(w-1)*4]; }
+            else       { for( x=0; x<n; x++ ) a[x] += s[x*4]; for( ; x<bw*rx; x++ ) a[x] += s[(w-1)*4]; }
+          }
+          if( all==1 ) for( x=0; x<bw; x++ ) e[x] = a[x];
+          else if( (rx==2) && M.cosited ) for( a[bw*2]=a[bw*2-1],x=0; x<bw; x++ ) e[x] = M.cosited==1 ? (a[x*2]+int(ry/2))/int(ry) : (a[x ? x*2-1 : 0]+a[x*2]*2+a[x*2+1]+int(ry*2))/int(ry*4);
+          else for( x=0; x<bw; x++ ) { for( l=0,k=0; k<rx; k++ ) l += uint(a[x*rx+k]); e[x] = int((l+all/2)/all); }
+        }
+        for( x=0; x<b.bw; x++ ) F.run_fine( t+x*8, wide, block( i, x, y ) );
+      }
+      ok[i] = 1;
+    }
+    free(o); free(a); free(t); for( i=0; i<A->nc; i++ ) D[i].done();
+  }
+
   void pixel( const Pipe& M, uint m0, uint m1, uint comps ) {
     uint i,w,h,y0,y1,nc; Plane D[4];
+    if( M.tint && !M.early ) { tinted( M, m0, m1, comps ); return; }
     // (one of YCC is of all of RGB, which A may have as they are)
     const Plane* src = S->get( M, S->f_four && B->f_ycck && !M.planar && (comps&7) ? comps|7 : comps ); uint ns = S->count( M );
-    Plane *P[4], X; uint k, f_new = 1; const uint f_neg = S->f_four || (S->f_down && !M.planar) ? M.neg : S->f_up && !M.planar ? M.neg==1 : 0;
-    const uint f_make = S->f_up && (ns==3);                  // CMYK, when it is scaled
+    Plane *P[4], X; uint k, f_new = 1; const uint f_neg = M.tint ? 0 : S->f_four || (S->f_down && !M.planar) ? M.neg : S->f_up && !M.planar ? M.neg==1 : 0;
+    const uint f_make = S->f_up && (ns==3) && !M.tint;                  // CMYK, when it is scaled
     nc = f_make || (B->nc<ns) ? B->nc : ns;
     X.init();
     if( M.planar || (ns<3) ) {
       uint t = M.turn&4;
       for( i=0; i<nc; i++ ) {
         if( ((comps>>i)&1)==0 ) continue;
-        const Comp &b = B->c[i]; const uint ah = S->part_h( i ), av = S->part_v( i );
+        const Comp &b = B->c[i]; const uint ah = S->part_h( M, i ), av = S->part_v( M, i );
         w = cdiv( B->w*b.h, B->maxh ); h = cdiv( B->h*b.v, B->maxv );
         y0 = m0*b.v*8; y1 = m1*b.v*8; if( y0>=h ) y0 = h-1; if( y1>h ) y1 = h;
         P[0] = S->f_keep ? S->out( M, i, y0, y1, f_new ) : &X;
@@ -1483,7 +1702,7 @@ struct Predictor {
     T.init( DCT_EXACT, B->c[0].q );
     for( i=0; i<nc; i++ ) {
       if( ((comps>>i)&1)==0 ) continue;
-      const Comp &b = B->c[i]; const uint ch = S->part_h( i ), cv = S->part_v( i ); const Plane& s = src[i];
+      const Comp &b = B->c[i]; const uint ch = S->part_h( M, i ), cv = S->part_v( M, i ); const Plane& s = src[i];
       rx = B->maxh/b.h; ry = B->maxv/b.v; w = cdiv( B->w, rx ); h = cdiv( B->h, ry );
       y0 = m0*b.v*8; y1 = m1*b.v*8; if( y0>=h ) y0 = h-1; if( y1>h ) y1 = h;
       X.make( *M.map, 0, i>0, M.dst[0], w, rx, t ? cv : ch, t ? A->maxv : A->maxh, s.w );

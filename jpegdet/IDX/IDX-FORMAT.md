@@ -105,7 +105,7 @@ little, so that a search has less to do.
 |---|---|---|---|
 | `cm1.idx` | `C1` | coefficients by their distance to a good prediction | `CoefModel`, jpgcm.inc |
 | `cm2.idx` | `C2` | coefficients that are badly predicted or not at all | `CoefModel2`, jpgcm2.inc |
-| `hd.idx` | `HD` | header bytes, steps of measured positions, displacements, which MCUs are not from file1, small numbers | `ByteModel`, `StepModel`, jpgcore.inc |
+| `hd.idx` | `HD` | header bytes, steps of measured positions, displacements, what becomes of colours, which MCUs are not from file1, small numbers | `ByteModel`, `StepModel`, `TintModel`, jpgcore.inc |
 
 What the variables are is at the top of each `.idx`. jpgcore.inc is compiled twice, in
 the namespaces `plain` and `avx2`, and each has the whole `MOD/`. For the tuning build

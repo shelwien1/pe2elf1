@@ -132,10 +132,11 @@ static void clear( Prob* p, long long n ) { for( long long i=0; i<n; i++ ) p[i].
 // What there is to choose from, and numbers (IDX/hd.idx)
 #include "MOD/hd_h.inc"
 #include "MOD/hd_p.inc"
+static HD_T HDT;                         // the tables of these
 
 // How much of a probability's logit counts after it was seen n times, of 32768: all from
 // the cn'th on.  For either model of coefficients, bytes, and steps.
-static short cf_tab[4][N_MAX+1];
+static short cf_tab[5][N_MAX+1];
 static void init_conf( uint i, int cn ) { int n; for( n=0; n<=N_MAX; n++ ) cf_tab[i][n] = short( n<cn ? n*32768/cn : 32767 ); }
 static int  logit_of( const Prob& P, uint i ) { return (stretch( P.p )*cf_tab[i][P.n]+16384)>>15; }
 
@@ -244,6 +245,37 @@ struct StepModel {
     if( j==TOP ) j += big.code( v-TOP );
     h = h*4+(j<3 ? j : 3);
     return j;
+  }
+};
+
+// Tint.v: how many units a point is off what those that it is between lead to expect.  That
+// was so of points around it (near), of these two (up), and in the components before (same).
+struct TintModel {
+  enum { N = 5, TOP = 20 };
+  Prob* t[N]; Mixer<N,1> M; Number big;
+  void init( void ) {
+    static const int w0[N] = { HD_N_t0,HD_N_t1,HD_N_t2,HD_N_t3,HD_N_t4 }; HDT.HD_Init();
+    t[0] = HDT.HD_TINT0; t[1] = HDT.HD_TINT1; t[2] = HDT.HD_TINT2; t[3] = HDT.HD_TINT3; t[4] = HDT.HD_TINT4;
+    clear( t[0], HD_u0_Volume ); clear( t[1], HD_u1_Volume ); clear( t[2], HD_u2_Volume ); clear( t[3], HD_u3_Volume ); clear( t[4], HD_u4_Volume ); clear( HDT.HD_TINTS, HD_us_Volume );
+    M.init( HD_TINT_SETS, w0 ); big.init(); init_conf( 4, HD_N_ct );
+  }
+  void done( void ) { M.done(); HDT.HD_Quit(); }
+  static int q( uint x ) { if( x<4 ) return int(x); const uint n = nbits( x ), l = n*2-6+((x>>(n-2))&1); return int( l<15 ? l : 15 ); }     // half octaves, from 4 on
+  static int way( int x ) { return x>0 ? 1 : x<0 ? 2 : 0; }
+  // near, up and same are of half units; pixels: of those there are near it, log; to: which way
+  // these were, less than 0 or more
+  int code( int v, uint c, uint lev, uint near, uint up, uint same, uint pixels, const int* to ) {
+    uint j,k,b,x[N]; Prob* p[N]; const uint a = uint(absi(v)); const int n = q(near), u = q(up), s = q(same), l = int(lev), f = int( pixels/2 );
+    for( j=0; j<TOP; j++ ) {
+      HD_tint_ctx( l, n, u, s, int(c), f, int(j), x ); M.start(); M.set[0] = HD_tint_set( l, n, u, s, int(j) );
+      for( k=0; k<N; k++ ) { p[k] = t[k]+x[k]; M.add( logit_of( *p[k], 4 ) ); }
+      b = CO.bit( squash( M.mix() ), a>j ); M.update( b, HD_N_ta, HD_N_tb, HD_N_td );
+      for( k=0; k<N; k++ ) p[k]->update( b, HD_N_lt );
+      if( b==0 ) break;
+    }
+    if( j==TOP ) j += big.code( a-TOP )&0xFFFF;
+    if( j==0 ) return 0;
+    return code_prob( HDT.HD_TINTS[HD_tint_sign( int(c), way( to[0] ), way( to[1] ), way( to[2] ) )], v<0, HD_N_lt ) ? -int(j) : int(j);
   }
 };
 

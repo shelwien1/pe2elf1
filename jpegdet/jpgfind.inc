@@ -4,8 +4,9 @@
 //  1. The turn, what part of A is what part of B, and whether one is not quite
 //     upright, from small grey images.
 //  2. The rest by trying: what gives the smallest result is right.
-//  3. Whether it is bent, if that does not give it nearly exactly, see jpgwarp.inc.
-//  4. Which parts of B are not from A, by what each takes to code.
+//  3. Whether colours are others, if that does not give it nearly exactly, see jpgtint.inc.
+//  4. Whether it is bent, if so, see jpgwarp.inc.
+//  5. Which parts of B are not from A, by what each takes to code.
 
 struct Grey {                           // with sums, for the mean of any part
   uint w,h; double* s;
@@ -62,11 +63,12 @@ struct Finder {
   Map   try_map,real_map;               // those of what is judged, and of real
   Warp  real_warp; uint warp_id;        // real's; the last one used
   Vec<Warp> bent; Vec<double> bent_c;   // all that were tried, and what they took
+  Vec<Tint*> tints; uint tint_id;       // all that may be in use; the last one used
   byte* own;                            // real's
 
   void init( const Frame& _A, Frame& _B ) {
     Plane Q; uint s;
-    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; tilt[0] = tilt[1] = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init(); real_warp.init(); warp_id = 0; bent.init(); bent_c.init(); own = 0; rival_map.init(); for( s=0; s<DIM(rivals); s++ ) rivals[s].c = 1e30;
+    A=&_A; B=&_B; a.init(); b.init(); cells.v = 0; tried = 0; f_new = 1; tilt[0] = tilt[1] = 0; seen = 0; n_seen = m_seen = 0; all_best = 1e30; try_map.init(); real_map.init(); real_warp.init(); warp_id = 0; tints.init(); tint_id = 0; tint_d = 0; bent.init(); bent_c.init(); own = 0; rival_map.init(); for( s=0; s<DIM(rivals); s++ ) rivals[s].c = 1e30;
     memset( &P, 0, sizeof(P) );
     P.f_pad = pad_regular( *B );
     P.lw[0] = P.lw[1] = LW_DEF;
@@ -114,7 +116,7 @@ struct Finder {
     const Plane* p = S.get( M, 15 ); uint x,y; Q.alloc( p[0].w, p[0].h );
     for( y=0; y<Q.h; y++ ) { const byte *c = p[0].row(y), *m = p[1].row(y), *l = p[2].row(y), *k = p[3].row(y); byte* o = Q.row(y); for( x=0; x<Q.w; x++ ) o[x] = byte( (c[x]*54+m[x]*105+l[x]*20+k[x]*77)>>8 ); }
   }
-  void done( void ) { uint i; free( cells.v ); free( seen ); a.done(); b.done(); R.done(); SA.done(); try_map.done(); rival_map.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
+  void done( void ) { uint i; free( cells.v ); free( seen ); free( tint_d ); a.done(); b.done(); R.done(); SA.done(); try_map.done(); rival_map.done(); for( i=0; i<4; i++ ) free( cls[i] ); }
 
   void classes( void ) {
     uint i,j,k,x,y; uint *s,*t; size_t n; const short* p;
@@ -488,6 +490,7 @@ struct Finder {
     return 1;
   }
   static void show( const Pipe& M, double c ) {
+    if( M.tint ) printf( "  colours by %u points each way%s;", (1u<<M.tint->lev)+1, M.early ? " before it" : "" );
     if( M.warp ) printf( "  bent, %ux%u points %u apart,", M.warp->nx, M.warp->ny, M.warp->step );
     if( M.mode==PIX_NONE ) printf( "  no prediction" );
     else if( M.mode==PIX_COEF ) printf( "  coefficients, turn %s, from %i,%i", turn_name[M.turn], M.box[0]/FX, M.box[1]/FX );
@@ -615,7 +618,7 @@ struct Finder {
       if( i==0 ) recipes( bg, bq, q, bd );
     }
     if( (all_best<1e30) && memcmp( &all_M, &real.M, sizeof(all_M) ) ) { P.M = all_M; best = all_best; judge_both( P ); }
-    freely(); warped(); everywhere();
+    ways();
     best = estimate_all( real );
     widths(); model(); choose();
     P = real;
@@ -817,13 +820,13 @@ struct Finder {
   struct Offer { Params P; Map m; double c; } offers[NBEST];       // the best, best first
   // Components that are measured: 3 if there is chroma, which is taken together
   static uint alike( const Frame& F ) { return (F.nc>=3) && (F.c[1].h==F.c[2].h) && (F.c[1].v==F.c[2].v); }
-  uint measured( void ) const { return k_nr==0 && (f_down || f_up || alike( *A )) && alike( *B ) ? 3 : 1; }
+  uint measured( void ) const { return k_nr==0 && (f_down || f_up || real.M.tint || alike( *A )) && alike( *B ) ? 3 : 1; }
   void freely( void ) {
     uint i,j,k,c,r; Pipe& M = free_P.M; double* o[2]; Fit::Axis* X = F.X;
     if( exact() || (real_best<100) || (real.M.mode==PIX_NONE) ) return;
     const Rect q = box_of( real.M );
     free_P = real; free_P.f_fit = 1;
-    M.mode = PIX_FREE; M.planar = 1; M.shrink = 0; M.simple = M.filter = M.fine = M.thumb = M.bgr = M.neg = M.clip = M.cosited = M.dct = 0;
+    M.mode = PIX_FREE; M.planar = 1; M.shrink = 0; M.simple = M.filter = M.fine = M.thumb = M.bgr = M.neg = M.clip = M.cosited = M.dct = 0; M.early = M.tint!=0;
     if( real.M.mode==PIX_COEF ) M.black = black;
     default_box( *A, *B, M ); if( real.M.mode==PIX_PIXEL ) memcpy( M.dst, real.M.dst, sizeof(M.dst) );
     for( i=0; i<B->nc; i++ ) if( (B->maxh%B->c[i].h) || (B->maxv%B->c[i].v) ) return;
@@ -1005,7 +1008,7 @@ struct Finder {
     F.store( try_map ); free_P.M.map = &try_map; try_map.own = 0; try_map.same = same;
     if( opt_v>1 ) printf( "  %s: steps %.0f\n", what, (F.bits[0]+F.bits[1])/8 );
     if( nc==3 ) {                                            // the filter of chroma
-      const Plane* src = SA.get( M, 7 ); const Comp &b = B->c[1]; const uint t = M.turn&4, ch = SA.part_h( 1 ), cv = SA.part_v( 1 );
+      const Plane* src = SA.get( M, 7 ); const Comp &b = B->c[1]; const uint t = M.turn&4, ch = SA.part_h( M, 1 ), cv = SA.part_v( M, 1 );
       G.init( src+1, bp+1, 2 );
       for( i=0; i<2; i++ ) {
         const uint r = i ? B->maxv/b.v : B->maxh/b.h; Fit::Axis& x = G.X[i];
@@ -1041,7 +1044,7 @@ struct Finder {
       N = was.M; set_box( N, q, d, k );
       if( k && (memcmp( M.box, N.box, sizeof(M.box) )==0) ) break;
       M = N; P = was; comps = key; best = 1e30;
-      if( (M.bgr==0) && f_plan ) N.planar = 1;
+      if( (M.bgr==0) && f_plan && !M.tint ) N.planar = 1;
       for( i=0; i<FLT_ALL; i++ ) { N.filter = i; attempt( N ); }
       M.filter = P.M.filter;
       P = was; best = c; comps = 15; attempt( M );
@@ -1125,7 +1128,7 @@ struct Finder {
   void polish( double s, double end ) {
     Pipe M; uint i; double e; int k,j;
     if( exact() ) return;
-    const uint pl = P.M.planar; if( (P.M.bgr==0) && f_plan ) P.M.planar = 1;
+    const uint pl = P.M.planar; if( (P.M.bgr==0) && f_plan && !P.M.tint ) P.M.planar = 1;
     comps = key; best = estimate( P.M );
     const double kx = double(P.M.box[2]-P.M.box[0])/(P.M.dst[2]-P.M.dst[0])/FX, ky = double(P.M.box[3]-P.M.box[1])/(P.M.dst[3]-P.M.dst[1])/FX;
     for( ; s>end; s/=2 ) for( i=0; i<6; i++ ) for( j=-1; j<=1; j+=2 ) for( k=0; k<8; k++ ) {
@@ -1177,10 +1180,12 @@ struct Finder {
 
   // The model for what is badly predicted, if there is something to gain, and enough to
   // learn from.
+  uint f_other( void ) const {          // may CoefModel2 be better?
+    uint i,s=0; for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
+    return f_new && (s*B->mcuy>=1000) && (real_best*8>=double(s)*mn);
+  }
   void model( void ) {
-    Params Q = real; uint i,s=0;
-    for( i=0; i<B->nc; i++ ) s += B->c[i].bw*B->c[i].v;
-    if( (f_new==0) || (s*B->mcuy<1000) || (real_best*8<double(s)*mn) ) return;
+    Params Q = real; uint i; if( !f_other() ) return;
     const double was = judge_well( real, 1 ), sure = in_parts() ? 0.998 : 1; double c = 1e30,d,least = 1e30; Params T;    // (less is chance)
     for( i=0; i<PIX_FREE; i++ ) if( rivals[i].c<least ) least = rivals[i].c;            // (that of PIX_FREE is of other parts)
     for( i=0; i<=DIM(rivals); i++ ) {                        // what is best with one model need not be with the other
@@ -1307,6 +1312,116 @@ struct Finder {
     bent.done(); bent_c.done();
   }
 
+  // --- The colours were changed.
+
+  enum { FINE = 20, LOOK_AT = 4000000 };                     // what is usual; pixels
+  // With as many points as T has, how exact should they be?  Q is with that then; returns
+  // what it takes.  d: what the points are.  It is not looked for if it takes more than most.
+  double rounded( Tint& T, const double* d, Params& Q, uint fine, double most ) {
+    const double dead = 0.45; double c[32],least=1e30; uint i,best_f=fine,f; int j,k; for( i=0; i<32; i++ ) c[i] = 0;
+    #define AT(f) { T.fine = (f); CO.count(); code_points( T, B->f_ycck, d, dead ); Q.M.tint_id = ++tint_id; c[f] = judge_well( Q, 1 ); if( c[f]<least ) { least = c[f]; best_f = (f); } }
+    Q.M.tint = &T; AT( fine )
+    { Q.f_fit ^= 1; const double e = judge_well( Q, 1 ); if( e<least ) c[fine] = least = e; else Q.f_fit ^= 1; }
+    if( least>most ) return least;
+    for( j=2; j>=1; j-- ) for( ;; ) {                        // by two, then by one
+      const uint was = best_f;
+      for( k=-1; k<=1; k+=2 ) { const int g = int(was)+k*j; if( (g<0) || (g>31) || (c[g]!=0) ) continue; f = uint(g); AT( f ) if( best_f!=was ) break; }
+      if( best_f==was ) break;
+    }
+    #undef AT
+    T.fine = best_f; CO.count(); code_points( T, B->f_ycck, d, dead ); Q.M.tint_id = ++tint_id;
+    return least;
+  }
+  // The Tint for Q, from so many points on, with C for where colours are; L and l is what to
+  // begin with, if there is something.  c0: what it takes without that; if this is better it
+  // is in Q then, and in l what its points are, not rounded.  Returns what it takes.  far: from
+  // what on it is not worth a closer look.
+  double tint( Params& Q, const Pipe& C, const Tint* L, double*& l, uint from, uint to, double c0, size_t most, double far=1e30 ) {
+    Tinter D; uint i,lev,worse=0,fine=L ? L->fine : uint(FINE); double *got=0,*now=0; Params X = Q;
+    D.init( A, B, &R, Q.M, C, most ); if( L ) { now = (double*)malloc( size_t(L->size)*4*sizeof(double) ); if( now==0 ) out_of_memory(); memcpy( now, l, size_t(L->size)*4*sizeof(double) ); }
+    for( lev=from; lev<=to; lev++ ) {
+      Tint* t = D.next( L, now, lev, L ? L->base : black ); double left=0; const size_t n = size_t(t->size)*4; tints.add( t );
+      for( i=0; i<8; i++ ) left = D.step( (L==0) && (i==0) );
+      free(now); now = (double*)malloc( n*sizeof(double) ); if( now==0 ) out_of_memory(); memcpy( now, D.d, n*sizeof(double) );
+      const double c = rounded( *t, now, X, fine, far ); fine = t->fine; L = t;
+      if( opt_v>1 ) { uint k=0; for( i=0; i<t->size; i++ ) k += t->u[i]>0; printf( "  colours: %u points each way, %u of %u, fine %u: left %.0f; %.1f, best %.1f\n", (1u<<lev)+1, k, t->size, fine, left, c, c0 ); }
+      if( c<c0 ) { c0 = c; Q = X; free(got); got = (double*)malloc( n*sizeof(double) ); if( got==0 ) out_of_memory(); memcpy( got, now, n*sizeof(double) ); worse = 0; }
+      else if( worse++ ) break;
+    }
+    free(now); D.done(); if( got ) { free(l); l = got; }
+    return c0;
+  }
+  double* tint_d;                       // of the Tint of real, not rounded
+  Pipe tint_C;                          // where its colours are
+  // What real takes with one, of 1; 1 if that is not less than most, and there is none then; 2 if
+  // nowhere near.
+  double tinted( double most ) {
+    Params Q = real; Pipe C; double c; const uint to = Tint::most( A->nc ); uint f_scaled = 0;
+    if( exact() || real.M.tint || (real.M.mode==PIX_NONE) || (A->nc==2) || (B->nc==2) ) return 1;
+    if( Q.M.mode==PIX_COEF ) { if( rivals[PIX_PIXEL].c>=1e30 ) return 1; Q = rivals[PIX_PIXEL].P; }
+    comps = 15; const double c0 = in_parts() ? real_well() : judge_well( real, 1 ); if( c0<200 ) return 2;        // (it takes a while for large ones)
+    Q.M.neg = 0; Q.M.bgr = 0; Q.M.dct = 0; if( Q.f_fit>1 ) Q.f_fit = 1; Q.M.early = Q.M.planar = Q.M.mode==PIX_FREE;
+    if( opt_v>1 ) printf( "  colours as they are: %.1f\n", c0 );
+    if( Q.M.mode==PIX_PIXEL ) { C = Q.M; f_scaled = (Q.M.box[2]-Q.M.box[0]!=(Q.M.dst[2]-Q.M.dst[0])*FX) || (Q.M.box[3]-Q.M.box[1]!=(Q.M.dst[3]-Q.M.dst[1])*FX) || Q.M.shrink; }
+    else { if( rivals[PIX_PIXEL].c>=1e30 ) return 1; C = rivals[PIX_PIXEL].P.M; C.planar = C.neg = C.bgr = C.dct = 0; C.warp = Q.M.warp; C.warp_id = Q.M.warp_id; }
+    c = tint( Q, C, 0, tint_d, 1, 2, 1e30, LOOK_AT/8, c0*1.3 ); if( c>c0*(f_scaled || Q.M.warp || (Q.M.mode==PIX_FREE) ? 1.05 : 0.98) ) return 2;
+    c = tint( Q, C, Q.M.tint, tint_d, Q.M.tint->lev, f_scaled && (to>3) ? 3 : to, 1e30, f_scaled ? LOOK_AT/4 : LOOK_AT );
+    if( c>c0*most ) return 1;
+    if( f_scaled ) {                                         // was that the right way to scale it?
+      const Params was = Q; Rect d; d.x0 = Q.M.dst[0]; d.y0 = Q.M.dst[1]; d.x1 = Q.M.dst[2]; d.y1 = Q.M.dst[3]; const Rect q = box_of( Q.M ); uint s; tilt[0] = Q.M.tilt[0]; tilt[1] = Q.M.tilt[1];
+      const double kx = (q.x1-q.x0)/(d.x1-d.x0), ky = (q.y1-q.y0)/(d.y1-d.y0);
+      P = Q; best = 1e30; attempt( Q.M ); const double e0 = best;
+      for( uint e=0; e<2; e++ ) {
+        Pipe M = P.M; M.early = M.planar = e ? 1-P.M.early : P.M.early; if( e ) { attempt( M ); continue; }
+        for( s=0; (s<4) && ((s==0) || ((kx>=(1<<s)*0.99) && (ky>=(1<<s)*0.99))); s++ ) { M.shrink = s; all_filters( M, 0, FLT_ALL, q, d ); }
+        polish( 0.25, 0.01 ); comps = 15; best = estimate( P.M ); snap( d ); details( 1 );
+      }
+      if( opt_v>1 ) { printf( "  colours, scaled (was %.1f):", e0/8 ); show( P.M, best/8 ); }
+      Q.M = P.M; const Tint* L = was.M.tint; const double e = tint( Q, Q.M, L, tint_d, L->lev, to, 1e30, LOOK_AT );
+      if( e>c0*most ) return 1; c = e; C = Q.M;
+    }
+    set_tinted( Q, C ); if( Q.M.mode==PIX_PIXEL ) { all_M = Q.M; all_best = best = estimate_all( Q ); }
+    return c/c0;
+  }
+  void set_tinted( const Params& Q, const Pipe& C ) { tint_C = C; real = Q; judge( Q ); real = Q; real_best = last; }
+  // The decoder finds out which points are needed, by what it knows: if that is not the same as
+  // when it was found, or it could be better now, again.
+  void retinted( void ) {
+    if( (real.M.tint==0) || (memcmp( &real.M, &tint_C, sizeof(Pipe) )==0) ) return;
+    const Tint* L = real.M.tint; Params Q = real; if( Q.f_fit>1 ) Q.f_fit = 1; Pipe C = tint_C; if( Q.M.mode==PIX_PIXEL ) C = Q.M; else { C.warp = Q.M.warp; C.warp_id = Q.M.warp_id; }
+    tint( Q, C, L, tint_d, L->lev, L->lev, 1e30, LOOK_AT ); set_tinted( Q, C );
+  }
+
+  // Colours that were changed are found before anything that is measured: there is little to
+  // measure as long as they are wrong.  But if that is not much, it may be for something else
+  // that is not found yet that they look so: then it is done without that, too, and they come last.
+  struct Way { Params real,P; double real_best,all_best,best; Pipe all_M,tint_C; int tilt[2]; Rival rivals[4]; Map rival_map,real_map; Warp real_warp; double* tint_d; };
+  void leave( Way& W ) {
+    W.real = real; W.P = P; W.real_best = real_best; W.all_best = all_best; W.best = best; W.all_M = all_M; W.tint_C = tint_C; memcpy( W.tilt, tilt, sizeof(tilt) ); memcpy( W.rivals, rivals, sizeof(rivals) );
+    W.rival_map = rival_map; W.real_map = real_map; W.real_warp = real_warp; W.tint_d = tint_d; rival_map.init(); real_map.init(); real_warp.init(); tint_d = 0;
+  }
+  void enter( const Way& W ) {
+    rival_map.done(); real_map.done(); real_warp.done(); free( tint_d );
+    real = W.real; P = W.P; real_best = W.real_best; all_best = W.all_best; best = W.best; all_M = W.all_M; tint_C = W.tint_C; memcpy( tilt, W.tilt, sizeof(tilt) ); memcpy( rivals, W.rivals, sizeof(rivals) );
+    rival_map = W.rival_map; real_map = W.real_map; real_warp = W.real_warp; tint_d = W.tint_d;
+  }
+  void rest( void ) { freely(); warped(); everywhere(); retinted(); }
+  // With the better one of the models, about
+  double real_well( void ) {
+    const double c = judge_well( real, 1 ); if( !f_other() ) return c;
+    Params Q = real; Q.f_fit = 2; Q.lw[0] = Q.lw[1] = LW_DEF; const double d = judge_well( Q, 1 ); return d<c ? d : c;
+  }
+  void ways( void ) {
+    Way was,one; leave( was ); enter( was );
+    const double e = tinted( 0.97 ); rest(); if( (e<0.6) || (e>1) ) return;
+    double c=1e30,d,f=1e30; if( e<1 ) { c = real_well(); leave( one ); enter( was ); rest(); }
+    d = real_well(); const Params Q = real; const double q = real_best; if( ((e<1) || memcmp( &Q.M, &was.real.M, sizeof(Pipe) )) && (tinted( 0.99 )<1) ) f = real_well();
+    if( opt_v>1 ) printf( "  colours first: %.1f; not at all: %.1f; last: %.1f\n", c, d, f );
+    if( (c<d) && (c<f) ) { enter( one ); return; }
+    if( d<=f ) { real = Q; real_best = q; }
+    if( e<1 ) { one.rival_map.done(); one.real_map.done(); one.real_warp.done(); free( one.tint_d ); }
+  }
+
   // --- MCUs that are not from A: text on it, something else in its place.
 
   double all_of( const Params& Q, Costs* E=0 ) {             // in bytes
@@ -1401,5 +1516,5 @@ struct Finder {
     free(o); free(p);
   }
   // What P points to is there until this
-  void forget( void ) { real_map.done(); real_warp.done(); free( own ); own = 0; }
+  void forget( void ) { uint i; real_map.done(); real_warp.done(); free( own ); own = 0; for( i=0; i<tints.n; i++ ) { tints.p[i]->done(); free( tints.p[i] ); } tints.done(); }
 };

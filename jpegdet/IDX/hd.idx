@@ -1,6 +1,6 @@
 #  What is not coefficients: header bytes (ByteModel, jpgcm.inc), measured positions of
-#  columns and rows (StepModel), displacements, which MCUs are not from file1, and other
-#  numbers (jpgcore.inc).  IDX-FORMAT.md is the format; ../mk.sh mod makes MOD/hd_h.inc
+#  columns and rows (StepModel), displacements, what becomes of colours (TintModel), which
+#  MCUs are not from file1, and other numbers (jpgcore.inc).  IDX-FORMAT.md is the format; ../mk.sh mod makes MOD/hd_h.inc
 #  and hd_p.inc of this file and hd.inc.
 
 Prefix HD
@@ -36,6 +36,69 @@ Index sx
  sx_h: h, 1!10000
  sx_j: j, 1!100000000
 
+#  What becomes of colours (TintModel): how many units a point is off.  tj: more than that,
+#  0..19; lv: how fine the points are, from 0; nr: how far those around it were, up: the two
+#  that it is between, sm: the components before, all 0..15, log; cc: component; un: how few
+#  pixels there are near it, 0..12
+Index u0
+ u0_lv: lv, 1!10000
+ u0_nr: nr, 1!010100100000000
+ u0_up: up, 1!000000000000000
+ u0_sm: sm, 1!000000010000000
+ u0_cc: cc, 1!001
+ u0_un: un, 1!101001100000
+ u0_tj: tj, 1!0000000000000000000
+
+Index u1
+ u1_lv: lv, 1!10001
+ u1_nr: nr, 1!000000000000000
+ u1_up: up, 1!000000000000000
+ u1_sm: sm, 1!000000000000000
+ u1_cc: cc, 1!000
+ u1_un: un, 1!110011010100
+ u1_tj: tj, 1!1000100000000000000
+
+Index u2
+ u2_lv: lv, 1!10100
+ u2_nr: nr, 1!001000000000000
+ u2_up: up, 1!100001000000000
+ u2_sm: sm, 1!100100000000000
+ u2_cc: cc, 1!100
+ u2_un: un, 1!000000100100
+ u2_tj: tj, 1!1000000010000100110
+
+Index u3
+ u3_lv: lv, 1!01110
+ u3_nr: nr, 1!000000000000000
+ u3_up: up, 1!000000000000000
+ u3_sm: sm, 1!000000000000000
+ u3_cc: cc, 1!111
+ u3_un: un, 1!010100000000
+ u3_tj: tj, 1!0000000000000000000
+
+Index u4
+ u4_lv: lv, 1!00001
+ u4_nr: nr, 1!000000000010000
+ u4_up: up, 1!000000000000000
+ u4_sm: sm, 1!111010100000000
+ u4_cc: cc, 1!111
+ u4_un: un, 1!101010010000
+ u4_tj: tj, 1!1000001100100010000
+
+Index ux
+ ux_tj: tj, 1!1100000000000000000
+ ux_nr: nr, 1!000000000000000
+ ux_up: up, 1!000100000000000
+ ux_sm: sm, 1!000000000000000
+ ux_lv: lv, 1!01011
+
+#  Which way: sn, su, sp are which way those were, 0 neither, 1 more, 2 less
+Index us
+ us_sn: sn, 1!11
+ us_su: su, 1!00
+ us_sp: sp, 1!11
+ us_cc: cc, 1!001
+
 #  Numbers.  Bytes: the weights to start with, of orders 0-3 and of matches
 Number w0, 100, 0!001111000
 Number w1, 100, 0!001100110
@@ -65,6 +128,18 @@ Number sb, 1, 0!0001001000
 Number sd, 1, 0!0011111111
 Number ls, 1, 0!1101101010
 Number cs, 1, 0!000001
+
+#  What becomes of colours
+Number t0, 100, 0!001111111
+Number t1, 100, 0!011010000
+Number t2, 100, 0!001111111
+Number t3, 100, 0!010001010
+Number t4, 100, 0!001101100
+Number ta, 1, 0!0010001100
+Number tb, 1, 0!0000100011
+Number td, 1, 0!0001010110
+Number lt, 1, 0!0000111110
+Number ct, 1, 0!000000
 
 Number ln, 1, 0!0000011000   # numbers
 Number lo, 1, 0!0000011010   # MCUs

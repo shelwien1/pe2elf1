@@ -112,18 +112,22 @@ static double header( Dump& D ) {
 }
 
 static double params( Dump& D ) {
-  Frame A,B; Params P; Map m; Warp w; byte* own=0;
+  Frame A,B; Params P; Map m; Warp w; Tint t; byte* own=0;
   #define GET(x,n) { if( size_t(D.e-D.p)<size_t(n) ) D.die(); memcpy( x, D.p, n ); D.p += (n); }
-  m.init(); w.init(); GET( &A, sizeof(A) ) GET( &B, sizeof(B) ) GET( &P, sizeof(P) )
+  m.init(); w.init(); t.init(); GET( &A, sizeof(A) ) GET( &B, sizeof(B) ) GET( &P, sizeof(P) )
   if( P.own ) { const size_t n = size_t(B.mcux)*B.mcuy; own = (byte*)malloc( n ); GET( own, n ) P.own = own; }
   if( P.M.mode==PIX_FREE ) {
     Map t; GET( &t, sizeof(t) ) m.size( t.n[0], t.n[1] ); int *a = m.at[0], *b = m.at[1]; m = t; m.at[0] = a; m.at[1] = b;
     GET( a, m.n[0]*4 ) GET( b, m.n[1]*4 ) P.M.map = &m;
   }
   if( P.M.warp ) { Warp t; GET( &t, sizeof(t) ) w.size( B.w, B.h, t.step ); GET( w.v, size_t(w.n())*8 ) P.M.warp = &w; }
+  if( P.M.tint ) {
+    GET( &t, sizeof(t) ) const size_t n = t.size; t.v = (short*)malloc( n*8 ); t.u = (uint*)malloc( n*4 ); t.pt = (Tint::Point*)malloc( n*sizeof(t.pt[0]) );
+    GET( t.v, n*8 ) GET( t.u, n*4 ) GET( t.pt, n*sizeof(t.pt[0]) ) P.M.tint = &t;
+  }
   #undef GET
   CO.count(); NUM.init(); if( code_params( P, A, B )==0 ) { fprintf( stderr, "jdtune: these parameters cannot be\n" ); exit(1); }
-  m.done(); w.done(); free( own );
+  m.done(); w.done(); t.done(); free( own );
   return double(CO.cost)/65536/8;
 }
 

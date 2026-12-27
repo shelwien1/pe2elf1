@@ -27,6 +27,8 @@
 //                                                            what is new
 //   thumbnails and previews of cameras and editors           5-45%
 //   another scan of the same page                            40-50%
+//   its colours changed: converted by an ICC profile, to     3-15%
+//     CMYK, from it or to another RGB, or edited
 //   the same picture in colour, if file1 is grey             5-35%
 //   nothing in common                                        75-90% of file2
 //
@@ -41,6 +43,12 @@
 //     CMYK is CMYK or YCCK by its Adobe marker, and one can be made of the other,
 //     RGB or grey of both, and both of RGB or grey, before they are scaled or after
 //     it.  How much of that becomes black depends on the program.
+//     Colours that were converted by a colour profile, or changed by hand, are none of
+//     that.  What became of them is measured (jpgtint.inc): B's colour for each point of
+//     a grid over A's, as coarse as is best, up to 33 each way (17 for CMYK), and in
+//     between as colour engines do it.  The .dif has that table, 0.1-5k mostly.  The
+//     profiles are not looked at, so it does not matter which they were or whether the
+//     files have them.
 //     If one is turned a bit against the other, as scans are, by how much (up to
 //     about 7 degrees) is had by least squares from how pixels are off.
 //     Only "c" does this.  What it finds goes to the .dif, "-v" shows it.
@@ -105,8 +113,8 @@
 // A preview that was not made of file1 but of what file1 was made of too cannot be
 // had exactly: what file1's quantisation lost has to be added.
 //
-// Not found: colour profile conversion, where something that was moved to another place
-// came from.
+// Not found: where something that was moved to another place came from.  Colours that
+// were not changed the same way all over the picture.
 //
 #ifndef _FILE_OFFSET_BITS
 #define _FILE_OFFSET_BITS 64
@@ -146,8 +154,7 @@ static uint opt_j = 0;                  // the .dif is JPEG files
 // libjpeg's (sequential first, as most are, and progressive), ImageMagick's, ffmpeg's, two
 // of cameras for thumbnails, and Photoshop's.  What is later is found first; where to begin
 // is at libjpeg's.
-enum { HEAD_FIRST = 173 };
-static const byte head_dict[] = {
+static const byte head_usual[] = {
   255,216,255,238,0,14,65,100,111,98,101,0,100,0,0,0,0,0,255,219,1,32,5,255,192,0,20,8,0,
   200,0,150,4,67,17,0,77,17,0,89,17,0,75,17,0,255,196,1,32,255,196,1,48,255,218,0,14,4,67,
   0,77,0,89,0,75,0,0,63,0,255,217,255,216,255,224,0,16,74,70,73,70,0,1,1,0,0,0,0,0,0,0,
@@ -194,6 +201,58 @@ static const byte head_dict[] = {
   135,151,167,183,199,215,231,247,17,0,2,2,1,2,4,4,3,4,5,6,7,7,6,5,53,1,0,2,17,3,33,49,18,
   4,65,81,97,113,34,19,
 };
+
+// Before that, the colour profile that is in most of the files that have one: Hewlett-Packard's
+// for sRGB.  What is not here is its curve, for 0..1023, which can be calculated.
+static const byte head_srgb[] = {
+  255,226,12,88,73,67,67,95,80,82,79,70,73,76,69,0,1,1,0,0,12,72,76,105,110,111,2,16,0,0,
+  109,110,116,114,82,71,66,32,88,89,90,32,7,206,0,2,0,9,0,6,0,49,0,0,97,99,115,112,77,83,
+  70,84,0,0,0,0,73,69,67,32,115,82,71,66,0,0,0,0,0,0,0,0,0,0,0,0,0,0,246,214,0,1,0,0,0,0,
+  211,45,72,80,32,32,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+  0,0,0,0,0,0,0,0,0,0,0,0,0,17,99,112,114,116,0,0,1,80,0,0,0,51,100,101,115,99,0,0,1,132,
+  0,0,0,108,119,116,112,116,0,0,1,240,0,0,0,20,98,107,112,116,0,0,2,4,0,0,0,20,114,88,89,
+  90,0,0,2,24,0,0,0,20,103,88,89,90,0,0,2,44,0,0,0,20,98,88,89,90,0,0,2,64,0,0,0,20,100,
+  109,110,100,0,0,2,84,0,0,0,112,100,109,100,100,0,0,2,196,0,0,0,136,118,117,101,100,0,0,
+  3,76,0,0,0,134,118,105,101,119,0,0,3,212,0,0,0,36,108,117,109,105,0,0,3,248,0,0,0,20,
+  109,101,97,115,0,0,4,12,0,0,0,36,116,101,99,104,0,0,4,48,0,0,0,12,114,84,82,67,0,0,4,60,
+  0,0,8,12,103,84,82,67,0,0,4,60,0,0,8,12,98,84,82,67,0,0,4,60,0,0,8,12,116,101,120,116,0,
+  0,0,0,67,111,112,121,114,105,103,104,116,32,40,99,41,32,49,57,57,56,32,72,101,119,108,
+  101,116,116,45,80,97,99,107,97,114,100,32,67,111,109,112,97,110,121,0,0,100,101,115,99,
+  0,0,0,0,0,0,0,18,115,82,71,66,32,73,69,67,54,49,57,54,54,45,50,46,49,0,0,0,0,0,0,0,0,0,
+  0,0,18,115,82,71,66,32,73,69,67,54,49,57,54,54,45,50,46,49,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,88,89,90,32,0,0,
+  0,0,0,0,243,81,0,1,0,0,0,1,22,204,88,89,90,32,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,88,89,90,
+  32,0,0,0,0,0,0,111,162,0,0,56,245,0,0,3,144,88,89,90,32,0,0,0,0,0,0,98,153,0,0,183,133,
+  0,0,24,218,88,89,90,32,0,0,0,0,0,0,36,160,0,0,15,132,0,0,182,207,100,101,115,99,0,0,0,0,
+  0,0,0,22,73,69,67,32,104,116,116,112,58,47,47,119,119,119,46,105,101,99,46,99,104,0,0,0,
+  0,0,0,0,0,0,0,0,22,73,69,67,32,104,116,116,112,58,47,47,119,119,119,46,105,101,99,46,99,
+  104,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+  0,0,0,0,100,101,115,99,0,0,0,0,0,0,0,46,73,69,67,32,54,49,57,54,54,45,50,46,49,32,68,
+  101,102,97,117,108,116,32,82,71,66,32,99,111,108,111,117,114,32,115,112,97,99,101,32,45,
+  32,115,82,71,66,0,0,0,0,0,0,0,0,0,0,0,46,73,69,67,32,54,49,57,54,54,45,50,46,49,32,68,
+  101,102,97,117,108,116,32,82,71,66,32,99,111,108,111,117,114,32,115,112,97,99,101,32,45,
+  32,115,82,71,66,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,100,101,115,99,0,0,0,0,0,0,
+  0,44,82,101,102,101,114,101,110,99,101,32,86,105,101,119,105,110,103,32,67,111,110,100,
+  105,116,105,111,110,32,105,110,32,73,69,67,54,49,57,54,54,45,50,46,49,0,0,0,0,0,0,0,0,0,
+  0,0,44,82,101,102,101,114,101,110,99,101,32,86,105,101,119,105,110,103,32,67,111,110,
+  100,105,116,105,111,110,32,105,110,32,73,69,67,54,49,57,54,54,45,50,46,49,0,0,0,0,0,0,0,
+  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,118,105,101,119,0,0,0,0,0,19,164,254,0,20,95,46,0,
+  16,207,20,0,3,237,204,0,4,19,11,0,3,92,158,0,0,0,1,88,89,90,32,0,0,0,0,0,76,9,86,0,80,0,
+  0,0,87,31,231,109,101,97,115,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,143,
+  0,0,0,2,115,105,103,32,0,0,0,0,67,82,84,32,99,117,114,118,0,0,0,0,0,0,4,0,
+};
+enum { SRGB_N = 1024, SRGB_SIZE = sizeof(head_srgb)+SRGB_N*2, HEAD_FIRST = SRGB_SIZE+173 };
+static byte head_dict[SRGB_SIZE+sizeof(head_usual)];
+static struct HeadDict {
+  HeadDict( void ) {
+    byte* p = head_dict; memcpy( p, head_srgb, sizeof(head_srgb) ); p += sizeof(head_srgb);
+    for( uint i=0; i<SRGB_N; i++ ) {                         // (none of them is nearer to a half than 0.00007)
+      const double x = i/double(SRGB_N-1); const uint y = uint( 65535*(x<=0.04045 ? x/12.92 : pow( (x+0.055)/1.055, 2.4 ))+0.5 );
+      *p++ = byte(y>>8); *p++ = byte(y);
+    }
+    memcpy( p, head_usual, sizeof(head_usual) );
+  }
+} head_make;
 
 //=============================================================================
 // The difference file.

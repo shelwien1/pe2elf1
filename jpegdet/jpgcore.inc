@@ -22,13 +22,12 @@ struct Params {
 };
 // What a Params only points to, for the decoder
 struct Parts {
-  Map map; Warp warp; byte* own;
-  void init( void ) { map.init(); warp.init(); own = 0; }
-  void done( void ) { map.done(); warp.done(); free(own); init(); }
+  Map map; Warp warp; Tint tint; byte* own;
+  void init( void ) { map.init(); warp.init(); tint.init(); own = 0; }
+  void done( void ) { map.done(); warp.done(); tint.done(); free(own); init(); }
 };
 
 static Number NUM;                      // small numbers in the header
-static HD_T   HDT;                      // probabilities
 
 static uint code_num( uint v ) { return NUM.code( v ); }
 static int  code_int( int v ) { uint u = code_num( v<0 ? uint(-v)*2-1 : uint(v)*2 ) & 0x3FFFFFFF; return u&1 ? -int((u+1)/2) : int(u/2); }
@@ -116,6 +115,49 @@ static uint code_warp( Warp& W, const Frame& B ) {
   return 1;
 }
 
+// What a Tint has at its points, given which are needed.  With d, 4 for each, that is what it
+// should be; T.v is what comes of it then, as dead: how much of a unit is not worth it.
+static uint code_points( Tint& T, uint f_ycck, const double* d=0, double dead=0.5 ) {
+  static TintModel K; uint i,j,c,ok=1; int o[4];
+  int* D = (int*)malloc( size_t(T.size)*4*sizeof(int) ); int* a = (int*)calloc( size_t(T.size)*4, sizeof(int) ); if( !D || !a ) out_of_memory();         // how far from the usual; how far from what was expected
+  K.init();
+  for( i=0; ok && (i<T.size); i++ ) {
+    const Tint::Point& p = T.pt[i]; const size_t at = size_t(p.at)*4; const uint e = T.unit( p.at ), f_need = T.u[p.at]>0; uint near[4],same=0; int way[4],was=0;
+    T.usual( p.at, f_ycck, o ); memset( near, 0, sizeof(near) ); memset( way, 0, sizeof(way) );
+    if( f_need ) for( j=0; j<T.ni; j++ ) {                   // the points of this kind that are before it
+      const uint n = 2u<<p.t, x = p.at/T.step[j]%((1u<<T.lev)+1), z = p.d ? n : 1u<<T.lev; if( x<z ) continue;
+      for( c=0; c<T.no; c++ ) { const int v = a[at-size_t(z*T.step[j])*4+c]; near[c] += uint(absi( v )); way[c] += v; }
+    }
+    for( c=0; c<T.no; c++ ) {
+      const int x = o[c]+(p.d ? Tint::between( D, p, c ) : 0); int k = 0;
+      if( f_need ) {
+        if( CO.how!=CO_DEC ) {
+          if( d ) { const double r = (d[at+c]-x)/(1<<e); k = int( fabs( r )+dead ); if( r<0 ) k = -k; }
+          else k = shr( T.v[at+c]-x, e );
+        }
+        const int u0 = p.d ? a[at-size_t(p.d)*4+c] : 0, u1 = p.d ? a[at+size_t(p.d)*4+c] : 0, to[3] = { way[c], u0+u1, was };
+        k = K.code( k, c, T.lev-p.t, (near[c]*2)>>e, uint(absi( u0 )+absi( u1 ))>>e, (same*2)>>e, nbits( T.u[p.at] ), to );
+        was = a[at+c] = k*(1<<e); same += uint(absi( was ));
+      }
+      sqword y = x+sqword(k)*(1<<e); if( (y>TN_MAX) || (y<-TN_MAX) ) { if( f_need && !d ) { ok = 0; break; } y = y<0 ? -TN_MAX : TN_MAX; }
+      T.v[at+c] = short(y); D[at+c] = int(y)-o[c];
+    }
+  }
+  K.done(); free(D); free(a);
+  return ok;
+}
+// 0 if there is no such thing.
+static uint code_tint( Tint& T, const Frame& A, const Frame& B, const Pipe& M ) {
+  const uint lev = code_num( T.lev ), base = Sources::up( A, B ) ? code_num( T.base ) : 0, fine = code_num( T.fine );
+  if( CO.how==CO_DEC ) {
+    if( (lev>Tint::most( A.nc )) || (base>=BL_ALL) || (fine>31) ) return 0;
+    Sources S; Predictor R; S.init( &A, &B ); R.init( &A, &B, 1, &S );
+    T.make( A.nc, B.nc, lev ); T.base = base; T.fine = fine; R.census( M, T );
+    R.done(); S.done();
+  }
+  return code_points( T, B.f_ycck );
+}
+
 // Which MCUs are not like A: often those around one are the same.
 static void code_own( byte* v, uint w, uint h ) {
   uint x,y; HDT.HD_Init(); clear( HDT.HD_OWN, HD_ow_Volume );
@@ -128,7 +170,7 @@ static void code_own( byte* v, uint w, uint h ) {
 
 // 0 if there is no such thing.  What P points to is put in S when decoding.
 static uint code_params( Params& P, const Frame& A, const Frame& B, Parts* S=0 ) {
-  Pipe& M = P.M; Pipe D; uint i,x,f,f_tilt=0,f_warp=M.warp!=0; Map* map; Warp* warp;
+  Pipe& M = P.M; Pipe D; uint i,x,f,f_tilt=0,f_warp=M.warp!=0,f_tint=M.tint ? 1+M.early : 0; Map* map; Warp* warp;
   M.mode = code_num( M.mode );
   P.f_pad = code_num( P.f_pad );
   for( i=0; i<2; i++ ) P.lw[i] = uint( LW_DEF+code_int( int(P.lw[i])-LW_DEF ) )&63;
@@ -141,14 +183,14 @@ static uint code_params( Params& P, const Frame& A, const Frame& B, Parts* S=0 )
     code_own( (byte*)P.own, B.mcux, B.mcuy );                // (else it stays as it is)
   }
   if( M.mode==PIX_PIXEL ) {
-    x = M.shrink|(M.simple<<2)|(M.planar<<3)|(M.fine<<4)|(M.thumb<<6)|(M.cosited<<8)|(M.dct<<10)|(M.bgr<<12)|(M.clip<<13)|(uint(M.tilt[0] || M.tilt[1])<<14)|(f_warp<<15);
-    x = code_num( x );
+    x = M.shrink|(M.simple<<2)|(M.planar<<3)|(M.fine<<4)|(M.thumb<<6)|(M.cosited<<8)|(M.dct<<10)|(M.bgr<<12)|(M.clip<<13)|(uint(M.tilt[0] || M.tilt[1])<<14)|(f_warp<<15)|(f_tint<<16);
+    x = code_num( x ); f_tint = x>>16; if( f_tint>2 ) return 0;
     M.shrink = x&3; M.simple = (x>>2)&1; M.planar = (x>>3)&1; M.fine = (x>>4)&3; M.thumb = (x>>6)&3; M.cosited = (x>>8)&3; M.dct = (x>>10)&3; M.bgr = (x>>12)&1; M.clip = (x>>13)&1; f_tilt = (x>>14)&1; f_warp = (x>>15)&1;
     M.filter = code_num( M.filter );
   }
   M.neg = (M.mode==PIX_PIXEL) && Sources::negs( A, B ) ? code_num( M.neg ) : 0;
   M.black = ((M.mode==PIX_PIXEL) || (M.mode==PIX_FREE)) && Sources::up( A, B ) ? code_num( M.black ) : 0;
-  if( M.mode==PIX_FREE ) { x = code_num( M.shrink|(uint(M.tilt[0] || M.tilt[1])<<2)|(f_warp<<3) ); M.shrink = x&3; f_tilt = (x>>2)&1; f_warp = (x>>3)&1; M.planar = 1; }
+  if( M.mode==PIX_FREE ) { x = code_num( M.shrink|(uint(M.tilt[0] || M.tilt[1])<<2)|(f_warp<<3)|(uint(f_tint!=0)<<4) ); M.shrink = x&3; f_tilt = (x>>2)&1; f_warp = (x>>3)&1; f_tint = x&16 ? 2 : 0; M.planar = 1; }
   for( i=0; i<2; i++ ) M.tilt[i] = f_tilt ? code_int( M.tilt[i] ) : 0;
   if( (M.mode>PIX_FREE) || (M.turn>7) || (A.f_ok==0) ) return 0;
   D = M; default_box( A, B, D );
@@ -160,16 +202,17 @@ static uint code_params( Params& P, const Frame& A, const Frame& B, Parts* S=0 )
     for( i=0; i<4; i++ ) M.box[i] = int( uint(D.box[i])+(uint(code_int( shr( M.box[i]-D.box[i], x ) ))<<x) );
   } else memcpy( M.box, D.box, sizeof(M.box) );
   for( i=0; i<4; i++ ) M.dst[i] = f&2 ? D.dst[i]+code_int( M.dst[i]-D.dst[i] ) : D.dst[i];
+  if( CO.how==CO_DEC ) { M.tint = f_tint ? &S->tint : 0; M.tint_id = f_tint>0; M.early = f_tint>1; }
   if( Predictor::valid( A, B, M )==0 ) return 0;
   if( f_warp && (M.mode!=PIX_COEF) ) {
     if( CO.how==CO_DEC ) { M.warp = &S->warp; M.warp_id = 1; }
     warp = (Warp*)M.warp;                                    // (what is coded is what is there)
     if( (code_warp( *warp, B )==0) || (Predictor::valid_warp( B, *warp )==0) ) return 0;
   }
-  if( M.mode!=PIX_FREE ) return 1;
+  if( M.mode!=PIX_FREE ) return f_tint==0 || code_tint( *(Tint*)M.tint, A, B, M );
   if( CO.how==CO_DEC ) { map = &S->map; map->size( uint(M.dst[2]-M.dst[0]), uint(M.dst[3]-M.dst[1]) ); M.map = map; }
   else map = (Map*)M.map;                                    // (what is coded is what is there)
-  return code_map( *map, B.nc>1, A, M ) && Predictor::valid_map( B, M );
+  return code_map( *map, B.nc>1, A, M ) && Predictor::valid_map( B, M ) && (f_tint==0 || code_tint( *(Tint*)M.tint, A, B, M ));
 }
 
 // Where blocks are needed for whole MCUs only libjpeg repeats the DC of the block
@@ -303,6 +346,7 @@ static uint code_coefs( Sources& A, Frame& B, const Params& P, uint m0, uint n, 
 
 #include "jpgfit.inc"
 #include "jpgwarp.inc"
+#include "jpgtint.inc"
 #include "jpgfind.inc"
 
 #ifdef JPEGDIFF_DUMP
@@ -336,6 +380,7 @@ static void dump_params( const Frame& A, const Frame& B, const Params& P ) {    
   if( P.own ) fwrite( P.own, 1, size_t(B.mcux)*B.mcuy, f );
   if( P.M.mode==PIX_FREE ) { fwrite( m, sizeof(*m), 1, f ); fwrite( m->at[0], 4, m->n[0], f ); fwrite( m->at[1], 4, m->n[1], f ); }
   if( w ) { fwrite( w, sizeof(*w), 1, f ); fwrite( w->v, 4, size_t(w->n())*2, f ); }
+  if( const Tint* t = P.M.tint ) { fwrite( t, sizeof(*t), 1, f ); fwrite( t->v, 2, size_t(t->size)*4, f ); fwrite( t->u, 4, t->size, f ); fwrite( t->pt, sizeof(t->pt[0]), t->size, f ); }
   fclose( f );
 }
 static void dump_header( const Bytes& a, const Bytes& b ) {
