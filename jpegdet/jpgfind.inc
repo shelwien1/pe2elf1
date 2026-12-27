@@ -1415,7 +1415,7 @@ struct Finder {
     Way was,one; leave( was ); enter( was );
     const double e = tinted( 0.97 ); rest(); if( (e<0.6) || (e>1) ) return;
     double c=1e30,d,f=1e30; if( e<1 ) { c = real_well(); leave( one ); enter( was ); rest(); }
-    d = real_well(); const Params Q = real; const double q = real_best; if( ((e<1) || memcmp( &Q.M, &was.real.M, sizeof(Pipe) )) && (tinted( 0.99 )<1) ) f = real_well();
+    d = real_well(); const Params Q = real; const double q = real_best; if( (memcmp( &Q.M, &was.real.M, sizeof(Pipe) ) || (Q.own!=was.real.own)) && (tinted( 0.99 )<1) ) f = real_well();
     if( opt_v>1 ) printf( "  colours first: %.1f; not at all: %.1f; last: %.1f\n", c, d, f );
     if( (c<d) && (c<f) ) { enter( one ); return; }
     if( d<=f ) { real = Q; real_best = q; }

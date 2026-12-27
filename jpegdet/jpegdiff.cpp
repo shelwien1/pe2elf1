@@ -46,7 +46,7 @@
 //     Colours that were converted by a colour profile, or changed by hand, are none of
 //     that.  What became of them is measured (jpgtint.inc): B's colour for each point of
 //     a grid over A's, as coarse as is best, up to 33 each way (17 for CMYK), and in
-//     between as colour engines do it.  The .dif has that table, 0.1-5k mostly.  The
+//     between as colour engines do it.  The .dif has that table, 20 to 1300 bytes mostly.  The
 //     profiles are not looked at, so it does not matter which they were or whether the
 //     files have them.
 //     If one is turned a bit against the other, as scans are, by how much (up to
