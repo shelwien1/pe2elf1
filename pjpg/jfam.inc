@@ -177,9 +177,13 @@ static INLINE void jv_train(i32* w, const i32* x, i32 d, u32 bit, i32 lr) {
   // down where the steps are small; version 71)
   i32 e = (err * lr + 8192) >> 14;
 #ifdef PJPG_AVX2
-  const __m256i ve = _mm256_set1_epi32(e), hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), vr = _mm256_set1_epi32(512);
+  // (x e + 512 by one vpmaddwd: each lane of x its low half and 1, of e
+  // its low half and 512, the same where both are within 16 bits: x a
+  // stretch's, or the final mixer's y[], e within 4 lr: bit()'s bound)
+  const __m256i ve = _mm256_set1_epi32((i32)((u32)e & 0xffff) | (512 << 16)), hi = _mm256_set1_epi32(JV_WMAX),
+                lo = _mm256_set1_epi32(-JV_WMAX), one = _mm256_set1_epi32(1 << 16);
   for (int i = 0; i < N; i += 8) {
-    __m256i u = _mm256_srai_epi32(_mm256_add_epi32(_mm256_mullo_epi32(_mm256_loadu_si256((const __m256i*)(x + i)), ve), vr), 10);
+    __m256i u = _mm256_srai_epi32(_mm256_madd_epi16(_mm256_blend_epi16(_mm256_loadu_si256((const __m256i*)(x + i)), one, 0xAA), ve), 10);
     __m256i v = _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(w + i)), u);
     _mm256_storeu_si256((__m256i*)(w + i), _mm256_max_epi32(_mm256_min_epi32(v, hi), lo));
   }
@@ -226,13 +230,16 @@ static INLINE void jv_train4(i32* const* w, const i32* x, const i32* y, u32 bit,
   const __m128i e4 = _mm_srai_epi32(
       _mm_add_epi32(_mm_mullo_epi32(_mm_sub_epi32(_mm_set1_epi32((i32)bit << 16), sq), _mm_set1_epi32(lr)), _mm_set1_epi32(8192)),
       14);
+  // (x e + 512 by one vpmaddwd, as jv_train()'s: x's lanes' high halves
+  // made 1 once for the four, e's 512)
+  const __m128i e4p = _mm_or_si128(_mm_and_si128(e4, _mm_set1_epi32(0xffff)), _mm_set1_epi32(512 << 16));
   __m256i ve[4];
-  for (int k = 0; k < 4; k++) ve[k] = _mm256_permutevar8x32_epi32(_mm256_castsi128_si256(e4), _mm256_set1_epi32(k));
-  const __m256i hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), vr = _mm256_set1_epi32(512);
+  for (int k = 0; k < 4; k++) ve[k] = _mm256_permutevar8x32_epi32(_mm256_castsi128_si256(e4p), _mm256_set1_epi32(k));
+  const __m256i hi = _mm256_set1_epi32(JV_WMAX), lo = _mm256_set1_epi32(-JV_WMAX), one = _mm256_set1_epi32(1 << 16);
   for (int i = 0; i < JV_NIN; i += 8) {
-    const __m256i xv = _mm256_loadu_si256((const __m256i*)(x + i));
+    const __m256i xv = _mm256_blend_epi16(_mm256_loadu_si256((const __m256i*)(x + i)), one, 0xAA);
     for (int k = 0; k < 4; k++) {
-      __m256i u = _mm256_srai_epi32(_mm256_add_epi32(_mm256_mullo_epi32(xv, ve[k]), vr), 10);
+      __m256i u = _mm256_srai_epi32(_mm256_madd_epi16(xv, ve[k]), 10);
       __m256i v = _mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(w[k] + i)), u);
       _mm256_storeu_si256((__m256i*)(w[k] + i), _mm256_max_epi32(_mm256_min_epi32(v, hi), lo));
     }
@@ -787,6 +794,14 @@ struct jv_fam {
     const int B1 = K == 0 ? C::bz1 : K == 1 ? C::bs1 : K == 2 ? C::be1 : C::bm1;
     const int B2 = K == 0 ? C::bz2 : K == 1 ? C::bs2 : K == 2 ? C::be2 : C::bm2;
     const int B3 = 16 - B0 - B1 - B2 > 0 ? 16 - B0 - B1 - B2 : 0;
+    // (the mixers' updates multiply by vpmaddwd, exact where the inputs and
+    // the steps are within 16 bits: the inputs are stretches (i16), y[] of
+    // jv_dot4() within 2047; a step e = (err lr + 2^13) >> 14 with |err| at
+    // most 2^16 is within 4 lr, the rate at most the larger of the plain
+    // and primed ones plus the boost: rates(), boost())
+    static_assert(4 * ((((C::lr > C::lrp ? C::lr : C::lrp) + C::lrb) * LK) >> 4) < 32768 &&
+                      4 * (((C::lrf > C::lrfp ? C::lrf : C::lrfp) * FK) >> 4) < 32768,
+                  "jv_fam: a mixer's step beyond 16 bits");
     // the three APMs' cells of slot n (33 of 2 bytes, two or three lines),
     // fetched as the decision starts: the cell its d picks is read at the
     // end of the chain from the counters through the mixers (A10
