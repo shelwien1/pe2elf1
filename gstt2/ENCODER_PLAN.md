@@ -244,6 +244,34 @@ small matrix product: [lanes × (e+h)] × [(e+h) × 3h].
 (section 4.5) gives the exact sizes of both choices. The trainer's float
 evaluation pass and the second coding pass both go.
 
+**(e) Other ways to find the weights.** The decoder fixes the architecture
+and the integer grid, not the method: any search that ends in integer
+weights will do. The objective is data bits + model bits over about 37 K
+integers (h64 e32, a full alphabet).
+
+- **Forward-only methods** (evolution strategies, CMA-ES, annealing,
+  coordinate descent on the integers) evaluate the exact integer cost and
+  run perfectly in parallel. But they must recover 37 K directions from
+  function values, where backpropagation gives the whole gradient for
+  about 3 forward passes. They suit the few low-dimensional choices: the 7
+  quantizer steps, λ, the schedule, h and e.
+- **Other gradient optimizers** (L-BFGS, K-FAC, Shampoo) keep the cost of
+  a pass and may need fewer passes. Not measured.
+- **A frozen core.** With the recurrent part fixed, the output side is
+  convex: given the states, the logit st·(1+G·h'+gb) + V·y + vb is linear
+  in G, gb, V and vb. That is a logistic regression, which Newton's method
+  solves in a few passes after one forward pass for the states. Measured
+  (section 5): the previous megabyte's core frozen and the rest trained for
+  20 epochs costs +3.3% against 80 epochs from scratch. Training all of it
+  from the same start costs +0.10%. Against that run, the frozen core's
+  data is 0.65% larger and its model 6,001 bytes larger, because the size
+  penalty cannot prune a frozen core and its grid was set anew. So it is
+  not the main path.
+- **Fewer bytes a pass:** a subset of lanes or windows. A pass costs in
+  proportion to its bytes. Not measured.
+- Learning online in the decoder, as nncp and cmix's LSTM do, would remove
+  the encoder's training altogether. The decoder's speed rules it out.
+
 ### 4.5 Coding from the record
 
 - For each lane: the integer network steps once per byte (net.inc's code,
@@ -310,6 +338,8 @@ Setup:
 | from A, 10 | 231,985 | +0.42% | 11.8 s |
 | from A, 20, rate 0.006 | 231,374 | +0.16% | 20.9 s |
 | scratch, 80, 256 lanes a step at rate 0.024 | 231,979 | +0.42% | 70.8 s |
+| from A, 20, E Z R C frozen (model 11,897 B) | 238,707 | +3.33% | 27.9 s |
+| from A, 20, E Z R C O frozen (model 12,289 B) | 239,379 | +3.62% | 24.6 s |
 
 book1 (bank alone 198,157), with A's network as the start, that is a
 network from another file:
