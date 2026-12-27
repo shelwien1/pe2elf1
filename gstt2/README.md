@@ -109,6 +109,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-L X` | weight of the model size in the loss (1) |
 | `-m N` | rounds of the context search (1; 0: only the candidate sets) |
 | `-c N` | bytes per lane (default: 256 lanes; up to 1024 of 4 KB in larger segments; half as many while that gains 3% (images), but at least 96) |
+| `-l N` | lanes of the default: up to N in larger segments, of 2 KB or more, instead of 4 KB each. `-l 1312` gives an RTX 3090 16 lanes on each SM in every segment of 2.7 MB or more |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
 | `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
 | `-g N` | lanes per training step, rounded up to 16 (64) |
@@ -778,6 +779,13 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   changed nothing measurable (22.0 and 22.1 MB/s without, 22.1 and 21.9
   with the first, 21.7 and 21.6 with the second, 21.5 and 21.4 with
   both).
+- **Lanes an SM.** A full epoch of 82·L lanes takes about 133 + 15.7·L µs
+  on the 3090 (`bk_code` 108 + 9.5·L, `bk_upd` 18 + 4·L, `bk_apl` 7 +
+  2.2·L, from enwik8's segments of 10 to 16 lanes an SM), so a segment
+  decodes at about 22.6 MB/s with 10 lanes an SM, 24.5 with 12 and 27.3
+  with 16. Lanes of 4 KB give a segment of 3.5 MB 854 lanes (10.4 an
+  SM). `-l 1312` gives it 1312 lanes of 2.7 KB: 785,942 bytes instead of
+  779,122 (+0.88%, enwik8's first 3.5 MB, bank only).
 - **Safety net.**
   - Encoding: the host codes the first 64 bytes of every lane and compares
     them with the device's streams. If they differ, gstt2 warns and the host

@@ -30,6 +30,7 @@ struct Opt {
   int search = 1;                // rounds of the context search
   int segment = 1;
   uint csize = 0;                // bytes per lane (0: auto)
+  uint lanes = 0;                // auto: at most this many lanes, of 2 KB or more (0: of 4 KB, up to BK_MAXLANES)
   int epoch = 8;                 // bytes a lane codes between two updates of the bank
   int gt = 5, gn = 2;            // the bank's first layer: learns from 1 in 2^gn of the bits with |error| < 128<<gt
   uint min_net = 65536;          // smallest segment that gets a network
@@ -344,8 +345,11 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w) {
   Tree tr;
   tr.Build(mask);
   // 256 lanes, more of 4 KB in large segments, fewer of 2 KB in small ones:
-  // a device is fast with many, the models learn faster with few
-  const uint want = O.csize ? O.csize : NChunks(n, std::max(1u, std::max(std::min(256u, n/2048), std::min(uint(BK_MAXLANES), n/4096))));
+  // a device is fast with many, the models learn faster with few.  -l N: up
+  // to N in large segments, of 2 KB or more (a device that runs N at once is
+  // as fast with smaller segments)
+  const uint big = O.lanes ? std::min(O.lanes, n/2048) : std::min(uint(BK_MAXLANES), n/4096);
+  const uint want = O.csize ? O.csize : NChunks(n, std::max(1u, std::max(std::min(256u, n/2048), big)));
   uint csize = std::min(n, std::max(want, NChunks(n, BK_MAXLANES)));
   std::vector<std::vector<byte>> lanes(NChunks(n, csize));
   if( !tr.nn ) {                               // one symbol: the header says it all
@@ -765,6 +769,9 @@ static void Usage() {
     "  -m N        rounds of the context search (1; 0: candidate sets only)\n"
     "  -c N        bytes per lane (auto: 256 lanes, up to 1024 of 4 KB in larger\n"
     "              segments; fewer where that gains 3%% or in small segments)\n"
+    "  -l N        auto lanes: up to N in larger segments, of 2 KB or more (1312:\n"
+    "              16 on each of an RTX 3090's 82 SMs, so a segment of 2.7 MB or\n"
+    "              more runs all of them at once)\n"
     "  -b N        bytes a lane codes between updates of the models, a power of two\n"
     "              up to 16 (8): more is faster on a device and compresses less\n"
     "  -G t[,n]    the bank's first layer learns from 1 in 2^n of the bits it\n"
@@ -841,6 +848,7 @@ int main(int argc, char** argv) {
       case 'L': O.no.lam = float(atof(val())); break;
       case 'm': O.search = atoi(val()); break;
       case 'c': O.csize = uint(std::max(0, atoi(val()))); break;
+      case 'l': { const int k = atoi(val()); if( k<1 || k>BK_MAXLANES ) die("-l: 1 to %d lanes", int(BK_MAXLANES)); O.lanes = uint(k); break; }
       case 'b': O.epoch = atoi(val()); break;
       case 'G': { int a = 0, b = O.gn; if( sscanf(val(), "%d,%d", &a, &b)<1 ) Usage(); O.gt = a; O.gn = b; break; }
       case 'g': O.no.batch = atoi(val()); break;
