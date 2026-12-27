@@ -195,6 +195,18 @@ mma.jpg (551 thousandths; 3.5 % larger in four bands, 2.87 s instead of 5.85) is
 its archive one byte larger. Every other archive of the 110 `-b` files is as version 138's,
 and an archive of version 138 decompresses as before.
 
+Version 140 makes the match model shallow in a plane where fewer than 64 thousandths of the
+blocks repeat (a photograph's): such a plane looks up and stores its blocks' prefixes up to
+the 16th symbol alone. A photograph's longer prefixes are new (of the photograph of sea and
+clouds' 5.0 million, 69 % are past the 16th symbol and 0.05 % of those are found), and each
+lookup missed a table of megabytes. That photograph decompresses on four CPUs in 4.88 s
+instead of 5.45 (with `-t 1` 8.95 instead of 9.67), at its peak in 142 MB instead of 150,
+its archive 0.020 % larger; two others whose chroma takes the match model 4.2 and 1.8 %
+faster. The 56 high-quality photographs are 0.0029 % larger (six of them), the 3,375 files of
+the round-trip lists 1,136 bytes (0.0005 %, eleven of them; a DICOM file's 113 colour frames
+40 bytes, each frame's flag); mma.jpg (128 to 317 thousandths) is unchanged. An archive of
+version 139 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an

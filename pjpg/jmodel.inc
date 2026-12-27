@@ -1282,8 +1282,10 @@ struct JModel : Model<f_DEC, LV> {
   // the rest of it not coded), the context of one not coded where the
   // block's whether it is is to be learnt (-1: none) and its candidate
   // then (mt_bflag()); (version 88) mtk_ 4: by an offset (mt_ibc(); from
-  // version 89 also in place of one the keys found)
-  bool vmf_[4];
+  // version 89 also in place of one the keys found); (version 140) mtsh_,
+  // each plane's whether it is shallow: its prefixes looked for and put up
+  // to kMtDeep symbols alone (code_planes())
+  bool vmf_[4], mtsh_[4];
   JMtTab mtn_, mtp_;
   u32* mth_;
   u8* mthit_;
@@ -1582,11 +1584,12 @@ struct JModel : Model<f_DEC, LV> {
   // most, a colour part's); lb_v138_ of 138 or later (else with -b too a
   // part split from kSplitMin chroma blocks, banded from kBandMin blocks);
   // lb_v139_ of 139 or later (else a luma that takes the match model not
-  // banded)
+  // banded); mt_v140_ of 140 or later (else no plane's match flag 2,
+  // shallow)
   Gate* lbg_[3];
   int lbr_[3], lbn_;
   JModel* bx_[2];
-  bool lb_v136_, lb_v137_, lb_v138_, lb_v139_;
+  bool lb_v136_, lb_v137_, lb_v138_, lb_v139_, mt_v140_;
   // (compressing, version 139) the thousandths of the luma's blocks of
   // kVoNz nonzero AC values or more that are one before them again
   // (vo_share()), for lb_pick()
@@ -1641,7 +1644,7 @@ struct JModel : Model<f_DEC, LV> {
   void Init() {
     M::Init();
     fits_on = false, fits_prev = 0, vh_ = nullptr, vhon_ = false, vlr_ = 0;
-    memset(vmf_, 0, sizeof vmf_);
+    memset(vmf_, 0, sizeof vmf_), memset(mtsh_, 0, sizeof mtsh_);
     mtn_.Init(), mtp_.Init(), mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
     mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0;
     mtcp_ = false, mtbk_ = -1, mtb0_ = nullptr;
@@ -1685,7 +1688,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_ = crs_ = nullptr, cbg_ = nullptr, crt_on_ = false;
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
-    lbg_[0] = lbg_[1] = lbg_[2] = nullptr, lbr_[0] = lbr_[1] = lbr_[2] = lbn_ = 0, bx_[0] = bx_[1] = nullptr, lb_v136_ = lb_v137_ = lb_v138_ = lb_v139_ = true, vm0_ = 0, lb_next_ = nullptr, cw_crt_ = 0;
+    lbg_[0] = lbg_[1] = lbg_[2] = nullptr, lbr_[0] = lbr_[1] = lbr_[2] = lbn_ = 0, bx_[0] = bx_[1] = nullptr, lb_v136_ = lb_v137_ = lb_v138_ = lb_v139_ = mt_v140_ = true, vm0_ = 0, lb_next_ = nullptr, cw_crt_ = 0;
     pg_ = nullptr, pg_own_ = false;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     ek_init();
@@ -1955,7 +1958,7 @@ struct JModel : Model<f_DEC, LV> {
     if (p.tm_on && !tm_on) tm_init();
     memcpy(vhf_, p.vhf_, sizeof vhf_);
     memcpy(vof_, p.vof_, sizeof vof_);
-    memcpy(vmf_, p.vmf_, sizeof vmf_);
+    memcpy(vmf_, p.vmf_, sizeof vmf_), memcpy(mtsh_, p.mtsh_, sizeof mtsh_);
     memcpy(epf_, p.epf_, sizeof epf_);
     memcpy(mtif_, p.mtif_, sizeof mtif_), memcpy(mtix_, p.mtix_, sizeof mtix_);
     mtru_ = p.mtlu_, mtro_ = p.mtlo_;
@@ -2039,7 +2042,8 @@ struct JModel : Model<f_DEC, LV> {
   // text, a chart; a photograph's none). A block of fewer values is no
   // sign: those repeat by chance (of a smooth grey ramp's blocks of one
   // value or more, 27 %; of its blocks of eight or more, none)
-  static const i64 kVoNz = 8, kVoMinN = 256, kVoShare = 250, kVmShare = 1;
+  static const i64 kVoNz = 8, kVoMinN = 256, kVoShare = 250, kVmShare = 1, kVmDeep = 64;
+  static const int kMtDeep = 16;
   static const sz kVoCap = (sz)1 << 20;
   static INLINE bool vo_dense(const short* s) {
 #ifdef PJPG_AVX2
@@ -2262,7 +2266,9 @@ struct JModel : Model<f_DEC, LV> {
     // longer prefixes are its own, which a later block takes only where it
     // goes on as this one did. All of them: of eight screenshots, 0.04 %
     // fewer bytes, mma.jpg 0.23 %, but a photograph's tables 90 MB more)
-    for (int i = 0, nn = 0; i < mtnp_ && nn < 8; i++) nn += mtp_.put(mtpk_[i], b1);
+    // ((version 140) a shallow plane's up to kMtDeep)
+    const int np = mtsh_[c] && mtnp_ > kMtDeep ? kMtDeep : mtnp_;
+    for (int i = 0, nn = 0; i < np && nn < 8; i++) nn += mtp_.put(mtpk_[i], b1);
   }
   // a symbol of the block coded (sym: its place and value; miss, not the
   // candidate's or no candidate): its prefix's key; a miss takes the last
@@ -2272,7 +2278,7 @@ struct JModel : Model<f_DEC, LV> {
     if (!mth_) return;
     mtph_ = mt_mix(mtph_ * 0x9e3779b1u ^ sym);
     if (mtnp_ < 128) mtpk_[mtnp_++] = mtph_;
-    if (miss && !mtis_)
+    if (miss && !mtis_ && !(mtsh_[c] && mtnp_ > kMtDeep))
       if (const u32 f = mtp_.find(mtph_)) mtc_ = pl[c].coef + (sz)(f - 1) * 64, mtk_ = 3, mtrun_ = mtnp_, mtmiss_ = 0;
   }
   // a value's or count's result against the candidate's
@@ -5924,12 +5930,24 @@ struct JModel : Model<f_DEC, LV> {
         vof_[c] = t;
       }
     }
+    // version 140: the flag 2 where the plane is shallow, its prefixes
+    // looked for and put up to kMtDeep symbols alone (mt_sym(), mt_post()).
+    // The compressor's: a plane of fewer than kVmDeep thousandths (a
+    // photograph's). A photograph's blocks' longer prefixes are new: of
+    // the 5.0 million prefixes a 3840x2160 photograph of sea and clouds
+    // looks for, 69 % are past the 16th symbol and 0.05 % of those are
+    // found; each costs a miss in a table of megabytes. It decompresses on
+    // four CPUs in 4.88 s instead of 5.45 (with -t 1 8.95 instead of 9.67),
+    // 0.020 % larger. A plane drawn again looks further: mma.jpg's (128 to
+    // 317 thousandths) 4.3 % larger up to 16 alone, 1.6 % up to 24, 0.5 %
+    // up to 32
     for (int c = 0; c < 4; c++) {
-      vmf_[c] = false;
+      vmf_[c] = mtsh_[c] = false;
       if (c < npl && !same) {
-        const i64 t = this->ctl(kCtlVm, ENC && vn[c] >= kVoMinN && vs[c] >= kVmShare);
-        if (t < 0 || t > 1) err_raise("corrupt stream: a plane's match flag %lld", (long long)t);
-        vmf_[c] = t;
+        const i64 v = ENC && vn[c] >= kVoMinN && vs[c] >= kVmShare ? (mt_v140_ && vs[c] < kVmDeep ? 2 : 1) : 0;
+        const i64 t = this->ctl(kCtlVm, v);
+        if (t < 0 || t > (mt_v140_ ? 2 : 1)) err_raise("corrupt stream: a plane's match flag %lld", (long long)t);
+        vmf_[c] = t != 0, mtsh_[c] = t == 2;
       }
     }
     vm0_ = vs[0];
