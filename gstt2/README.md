@@ -25,9 +25,9 @@ and compared with the input.
 
 | file | size | gstt2 | network | lanes | compress | decompress, 4 / 1 threads | `-l 0 -C 0` | earlier gstt2 | gstt |
 |---|---|---|---|---|---|---|---|---|---|
-| book1 | 768,771 | **194,291** | 6,785 B | 375 | 105 s | 1.38 s / – | 192,829 (92 s) | 191,936 | 199,298 |
-| wcc386 | 536,624 | **211,210** | 12,240 B | 262 | 97 s | 1.06 s / – | 208,227 (86 s) | 203,371 | 216,888 |
-| f05_200.bmp | 505,286 | **25,203** | not kept | 123 | 76 s | 0.58 s / – | 25,494 (37 s) | 24,338 | 45,323 |
+| book1 | 768,771 | **194,291** | 6,785 B | 375 | 105 s | 1.25–1.44 s / 3.2–3.5 s | 192,829 (92 s) | 191,936 | 199,298 |
+| wcc386 | 536,624 | **211,210** | 12,240 B | 262 | 97 s | 0.99–1.10 s / 2.7–2.9 s | 208,227 (86 s) | 203,371 | 216,888 |
+| f05_200.bmp | 505,286 | **25,203** | not kept | 123 | 76 s | 0.55–0.67 s / 1.25–1.32 s | 25,494 (37 s) | 24,338 | 45,323 |
 
 - **The defaults** are for a GPU's decoding speed: up to 1,312 lanes of
   2 KB or more (`-l`), 16 on each of an RTX 3090's 82 SMs, and at most 8
@@ -39,7 +39,9 @@ and compared with the input.
   (+1.75%) at 30.9 to 31.7 MB/s. On the files above +0.76% (book1),
   +1.43% (wcc386, 19 contexts before) and −1.14% (f05_200.bmp). The
   search takes longer at the cap: it removes contexts from its starting
-  set one at a time, then tries swaps (f05_200.bmp's candidate sets have 18 to 22).
+  set one at a time, then tries swaps (f05_200.bmp's candidate sets have
+  18 to 22). The host decodes faster with fewer contexts: wcc386 in
+  2.7–2.9 s on one thread instead of 4.6–5.1.
 - **Earlier gstt2** is the lockstep bank with 64 lanes ("GST2" archives).
   The bank was rebuilt so that a GPU can decode: 256 lanes instead of 64,
   and 8 bytes per lane between model updates instead of 1, which cost 0.45%
@@ -1019,5 +1021,6 @@ the end.
 | `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |
 | `cu.bat` | Windows: an archive decoded with `bk_code` from NVIDIA's driver, nvcc and clang (`GSTT2_CL_EXT`) |
 | `tools/clcuda.h`, `tools/clnvptx.h` | `bk_code`'s source for nvcc (as CUDA) and for clang without libclc |
+| `ENCODER_PLAN.md` | a plan for an encoder written anew around this decoder, for speed |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
 | `tools/clbank.cpp` | the device's bank against the host's: cost, st, code, decoding (`steps=N`: the cost of every lane's first N bytes only, as the context search runs it) |
