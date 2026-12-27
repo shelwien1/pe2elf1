@@ -174,8 +174,17 @@ static void tc_populate(void* p, sz n, bool fresh) {
 // takes afresh (zero, PjCoro::decode_head()), whose blocks are read before
 // they are written (j_zero_bits()), made row by row; the match model's
 // table (JMtTab) whole. Linux only (MADV_POPULATE_WRITE, 5.14 on:
-// elsewhere, or refused, nothing; the bytes stay as they are)
-static void tc_made(void* p, sz n) {
+// elsewhere, or refused, nothing; the bytes stay as they are). (huge: the
+// whole 2 MB pages inside it made such, where the system has them: the
+// match model's and the prefix counters' tables, read at random, megabytes
+// each: mma.jpg decompressed with -t 1 about 3 % faster)
+static void tc_made(void* p, sz n, bool huge = false) {
+#ifdef TC_HUGE
+  const uintptr_t H = (uintptr_t)1 << 21, ha = ((uintptr_t)p + H - 1) & ~(H - 1), he = ((uintptr_t)p + n) & ~(H - 1);
+  if (huge && he > ha) (void)madvise((void*)ha, he - ha, MADV_HUGEPAGE);
+#else
+  (void)huge;
+#endif
 #if !defined(_WIN32) && defined(MADV_POPULATE_WRITE)
   const uintptr_t a = (uintptr_t)p & ~(uintptr_t)4095;
   if (n) (void)madvise((void*)a, (uintptr_t)p + n - a, MADV_POPULATE_WRITE);

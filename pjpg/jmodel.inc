@@ -855,7 +855,7 @@ struct JMtTab {
     t = (u64*)calloc(c, sizeof(u64));
     if (!t) err_raise("out of memory: the match model's tables");
     cap = c;
-    tc_made(t, c * sizeof(u64));  // (a slot is read before it is written)
+    tc_made(t, c * sizeof(u64), true);  // (a slot is read before it is written)
   }
   u32 find(u32 k) const {
     for (sz i = (sz)k & (cap - 1);; i = (i + 1) & (cap - 1)) {
@@ -884,7 +884,7 @@ struct JMtTab {
     const sz c = cap * 2;
     u64* n = (u64*)calloc(c, sizeof(u64));
     if (!n) err_raise("out of memory: the match model's tables");
-    tc_made(n, c * sizeof(u64));
+    tc_made(n, c * sizeof(u64), true);
     for (sz j = 0; j < cap; j++)
       if (t[j]) {
         sz i = (sz)(t[j] >> 32) & (c - 1);
@@ -2281,7 +2281,7 @@ struct JModel : Model<f_DEC, LV> {
     if (!pxt_) err_raise("out of memory: the prefix counters");
     pxm_ = (u32)(n - 1);
     this->v_ac.pxs = this->v_ed.pxs = this->v_ah.pxs = this->v_eh.pxs = px_v144_;
-    tc_made(pxt_, n * kPxLine);  // (a line is read before it is written)
+    tc_made(pxt_, n * kPxLine, true);  // (a line is read before it is written)
   }
   // a value's hash, given its family pair k: its line (px_at()) its low
   // bits, its check (px_chk(), not 0) its top 16
