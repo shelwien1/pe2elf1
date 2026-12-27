@@ -60,7 +60,7 @@ static __device__ __forceinline__ uint mul_hi(uint a, uint b) { return __umulhi(
 static __device__ __forceinline__ int mul_hi(int a, int b) { return __mulhi(a, b); }
 template<class T> static __device__ __forceinline__ T clamp(T x, T a, T b) { return min(max(x, a), b); }
 #define log2(x) log2f(x)                          // (the search's costs only, not the coder)
-template<class T, class F> static __device__ __forceinline__ T cl_as(F f) { static_assert(sizeof(T)==sizeof(F), "as_type"); T t; memcpy(&t, &f, sizeof t); return t; }
+template<class T, class F> static __device__ __forceinline__ T cl_as(F f) { static_assert(sizeof(T)==sizeof(F), "as_type"); union { F f; T t; } u; u.f = f; return u.t; }
 #define as_uint(x) cl_as<uint>(x)
 #define as_uint2(x) cl_as<uint2>(x)
 #define as_uint4(x) cl_as<uint4>(x)

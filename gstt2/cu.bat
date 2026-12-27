@@ -10,7 +10,8 @@ rem in place of the driver's.  Each way decodes twice; the logs are
 rem cu_drv1.txt, cu_drv2.txt, cu_nvcc1.txt and so on.  Settings, with their
 rem defaults: GSTT2_EXE (gstt2.exe beside this file, else gstt.exe there),
 rem GSTT2_OPT (-K cl), CUDA (C:\CUDA_13_0), VS (C:\VS2022, nvcc's host
-rem compiler), CLANG (C:\clangN10x\bin\clang.exe, as in gc.bat), ARCH (sm_86).
+rem compiler), CLANG (gc.bat's: C:\clangN10x\bin\clang.exe, else clang++.exe
+rem there), ARCH (sm_86).
 rem With set GSTT2_CL_PROF=1 the logs have each kernel's profile.
 setlocal
 if "%~1"=="" echo usage: cu.bat archive [nvcc^|clang^|both]& exit /b 1
@@ -23,6 +24,7 @@ if not defined GSTT2_OPT set "GSTT2_OPT=-K cl"
 if not defined CUDA set "CUDA=C:\CUDA_13_0"
 if not defined VS set "VS=C:\VS2022"
 if not defined CLANG set "CLANG=C:\clangN10x\bin\clang.exe"
+if not exist "%CLANG%" if exist "C:\clangN10x\bin\clang++.exe" set "CLANG=C:\clangN10x\bin\clang++.exe"
 if not defined ARCH set "ARCH=sm_86"
 set "tools=%~dp0tools"
 if not exist "%GSTT2_EXE%" echo cu.bat: no %GSTT2_EXE%& exit /b 1
@@ -46,6 +48,7 @@ for %%f in (cu_src\*.cl) do (
   echo nvcc: %%~nf
   "%CUDA%\bin\nvcc.exe" -arch=%ARCH% -ptx -O3 -x cu -include "%tools%\clcuda.h" -o "cu_nvcc\%%~nf.ptx" "%%f"
 )
+if not exist cu_nvcc\*.ptx echo nvcc: no PTX, nothing to time& goto clang
 set "GSTT2_CL_EXT=cu_nvcc"
 call :decode nvcc
 
@@ -58,6 +61,7 @@ for %%f in (cu_src\*.cl) do (
   echo clang: %%~nf
   "%CLANG%" -target nvptx64-nvidia-nvcl -Xclang -target-cpu -Xclang %ARCH% -x cl -cl-std=CL1.2 -O3 -S -include "%tools%\clnvptx.h" -o "cu_clang\%%~nf.ptx" "%%f"
 )
+if not exist cu_clang\*.ptx echo clang: no PTX, nothing to time& goto report
 set "GSTT2_CL_EXT=cu_clang"
 call :decode clang
 
@@ -70,6 +74,7 @@ for %%r in (drv nvcc clang) do if exist cu_%%r1.txt (
 exit /b 0
 
 rem two decodes (%1: drv, nvcc or clang), compared with the driver's output
+rem (the log says "from cu_..." for each kernel that came from a PTX)
 :decode
 for %%i in (1 2) do "%GSTT2_EXE%" d -d 0 -v %GSTT2_OPT% "%arc%" cu_%1.out >cu_%1%%i.txt 2>&1
 if "%1"=="drv" exit /b 0

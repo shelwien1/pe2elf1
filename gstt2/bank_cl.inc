@@ -303,7 +303,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   // learn from, node and place. The NVIDIA compilers give each work-group 1 KB
   // of shared memory besides its own, and an SM 100 KB: with 16 lanes an SM
   // a lane has 5,376 bytes, 72 more than KP=32 with 4 sets takes)
-  LMEM int lps_[LG][BLKS*16] ALIGNED(8);
+  LMEM ALIGNED(8) int lps_[LG][BLKS*16];   // (before the name: MSVC's __declspec)
   LMEM int lpr_[LG][16], lsb_[LG][16], lzn_[LG][16], lzs_[LG][2*H], lsum_[LG][2*H], lg_[LG][1];
   LMEM short lo2_[LG][16*8], lz_[LG][H];
   LMEM ushort lpo_[LG][16*8], lrw_[LG][16*8];
