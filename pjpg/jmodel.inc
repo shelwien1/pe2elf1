@@ -1292,6 +1292,13 @@ struct JModel : Model<f_DEC, LV> {
   bool vmf_[4], mtsh_[4];
   JMtTab mtn_, mtp_;
   u32* mth_;
+  // (version 142) the prefix counters of a plane that takes the match
+  // model and is not shallow (px_open()): a table of 64-byte lines
+  // (pxm_ + 1 of them), each value's (px_line()) by its block's symbols so
+  // far (mtph_), its plane and its family; null where the plane takes none
+  u16* pxt_;
+  u32 pxm_;
+  bool px_v142_;
   u8* mthit_;
   const short* mtc_;
   int mtk_, mtrun_, mtmiss_, mtstk_, mtnp_;
@@ -1653,7 +1660,7 @@ struct JModel : Model<f_DEC, LV> {
     M::Init();
     fits_on = false, fits_prev = 0, vh_ = nullptr, vhon_ = false, vlr_ = 0;
     memset(vmf_, 0, sizeof vmf_), memset(mtsh_, 0, sizeof mtsh_);
-    mtn_.Init(), mtp_.Init(), mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
+    mtn_.Init(), mtp_.Init(), mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr, pxt_ = nullptr, pxm_ = 0;
     mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0, mtq_ = 0, mtqc_ = -1, mtqn_ = 0;
     mtcp_ = false, mtbk_ = -1, mtb0_ = nullptr;
     mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false, mtkv_ = nullptr, mtev_ = nullptr, mtevn_ = 0;
@@ -1674,7 +1681,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, px_v142_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 6; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
@@ -1854,7 +1861,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cw_->pg_ = pg_;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->px_v142_ = px_v142_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
   // was (its dumps' files <family>.r.dump)
@@ -1872,7 +1879,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cr_->pg_ = pg_;
     cr_->start(this->rated_);
-    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
+    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->px_v142_ = px_v142_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -2192,7 +2199,7 @@ struct JModel : Model<f_DEC, LV> {
     return h | 1;
   }
   void mt_close() {
-    mtn_.Quit(), mtp_.Quit(), free(mth_), free(mthit_);
+    mtn_.Quit(), mtp_.Quit(), free(mth_), free(mthit_), free(pxt_), pxt_ = nullptr;
     // (and no block copied: a plane without the match model reads mtcp_
     // too, after a plane whose last block coded was its candidate's)
     mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr, mtqc_ = -1, mtcp_ = false, mtbk_ = -1;
@@ -2214,6 +2221,7 @@ struct JModel : Model<f_DEC, LV> {
     mthit_ = (u8*)calloc(nb ? nb : 1, 1);
     if (!mth_ || !mthit_) err_raise("out of memory: the match model's tables");
     mtn_.open(2 * nb), mtp_.open(4 * nb);
+    if (px_v142_ && !mtsh_[c]) px_open(nb);
     mtstk_ = 0, mtb0_ = nullptr;
     for (int i = 0; i < 80; i++) mtf_[i][0] = mtf_[i][1] = 32768;
     for (int i = 0; i < 40; i++) mtbf_[i][0] = mtbf_[i][1] = 8192;
@@ -2232,6 +2240,57 @@ struct JModel : Model<f_DEC, LV> {
     mtpl_ = c, mtP16_ = mtif_[c] >= 128 ? mtif_[c] : 0, mtX16_ = mtix_[c], mtmn_ = 0;
     mtdy_[0] = 0, mtdy_[1] = -8, mtdy_[2] = -16, mtdy_[3] = -24;
     for (int i = 0; i < 524; i++) mti_[i][0] = mti_[i][1] = 32768;
+  }
+  // (version 142) Prefix counters: of a plane that takes the match model
+  // and is not shallow (a plane drawn again), each AC and edge value's
+  // decisions take an input (jv_fam's pxl, x[JV_NP]) of counters that the
+  // block's symbols so far pick (the match model's prefix, mtph_: the
+  // block's count, its values and edge counts, in order), with its plane
+  // and family: of the values that followed the same symbols before, the
+  // frequencies, where the match model has the one block found by the
+  // prefix. A line of kPxLine bytes for each (px_line(), prefetched as the
+  // symbol before it is coded, mt_sym()), 2^18 lines (16 MB), fewer for a
+  // plane of under 2^14 blocks (16 a block, at least 2^10). mma.jpg 3.8 %
+  // smaller (its luma's lines 2.9 %, its chroma's 0.8 %; the AC values'
+  // counters 3.0 %, the edge values' 1.0 %, the DC's none); 2^19 lines
+  // 4.0 %, 2^17 3.5 %, 2^14 2.3 %; web pages saved at quality 75 and 90
+  // 0.38 % and 0.27 % smaller (2^14 lines: 0.06 % and 0.04 % larger),
+  // screenshots 0.12 % and 0.15 %, charts 0.3 % and 0.2 %, text in a
+  // terminal and code 0.01 % larger. A counter's input by its count (a
+  // quarter after one value, all from four) took 0.17 % more of those. A
+  // value's line by its symbols but the last (prefetched a symbol sooner,
+  // four slots of 8 cells) took 3.5 % off mma.jpg and decompressed slower
+  // (its lines' continuations apart in the cache); counters each by its
+  // decisions so far (a line each, not prefetched: 4.3 %) 45 % slower.
+  // Photographs' planes that take the match model are shallow (version
+  // 140) and take none: 9 of 28 game screenshots would be 0.01 % to 0.06 %
+  // smaller, for the misses of a table of megabytes
+  static const sz kPxLine = 64;
+  void px_open(sz nb) {
+    sz n = (sz)1 << 10;
+    while (n < 16 * nb && n < ((sz)1 << 18)) n *= 2;
+    pxt_ = (u16*)calloc(n, kPxLine);
+    if (!pxt_) err_raise("out of memory: the prefix counters");
+    pxm_ = (u32)(n - 1);
+    tc_made(pxt_, n * kPxLine);  // (a line is read before it is written)
+  }
+  // a value's hash, given its family pair k: its line (px_at()) its low
+  // bits, its check (px_chk(), not 0) its top 16
+  INLINE u32 px_hash(int k) const { return (u32)(((u64)(mtph_ ^ (u32)(mtpl_ * 2 + k + 1) * 0x9e3779b1u) * 0x9e3779b97f4a7c15ull) >> 32); }
+  INLINE u16* px_at(u32 hv) const { return pxt_ + (sz)(hv & pxm_) * (kPxLine / sizeof(u16)); }
+  static INLINE u16 px_chk(u32 hv) { return (u16)(hv >> 16 | 1); }
+  // a value's line (k its family pair: 0 the AC values, 1 the edges' ...,
+  // 2 the DC's none), given to the family that codes it (vs_[k]: the other
+  // set, learning it while the plane's trial is on, takes none)
+  template <class FA, class FH>
+  INLINE void px_line(FA& a, FH& h, int k) const {
+    a.pxl = h.pxl = nullptr;
+    if (!pxt_ || k > 1) return;
+    const u32 hv = px_hash(k);
+    if (vs_[k])
+      h.pxl = px_at(hv), h.pxc = px_chk(hv);
+    else
+      a.pxl = px_at(hv), a.pxc = px_chk(hv);
   }
   // the block's candidate, before it is coded
   void mt_pre(int c, int bx, int by) {
@@ -2304,6 +2363,7 @@ struct JModel : Model<f_DEC, LV> {
     mt_fin();
     mtph_ = mt_mix(mtph_ * 0x9e3779b1u ^ sym);
     if (mtnp_ < 128) mtpk_[mtnp_++] = mtph_;
+    if (pxt_) __builtin_prefetch(px_at(px_hash(0))), __builtin_prefetch(px_at(px_hash(1)));
     if (miss && !mtis_ && !(mtsh_[c] && mtnp_ > kMtDeep)) {
       __builtin_prefetch(mtp_.t + ((sz)mtph_ & (mtp_.cap - 1)));
       mtq_ = mtph_, mtqc_ = c, mtqn_ = mtnp_;
@@ -6624,7 +6684,7 @@ struct JModel : Model<f_DEC, LV> {
     b->eb_v130_ = this->eb_v130_, b->ct_v134_ = this->ct_v134_;  // (its start by them)
     b->pg_ = pg_;
     b->start(this->rated_);
-    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
+    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->px_v142_ = px_v142_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
     return b;
   }
   // (version 137) the state of the luma's band i + 2 (split_planes()):
@@ -6944,6 +7004,7 @@ struct JModel : Model<f_DEC, LV> {
   // (vs_[k]); while the plane's trial is on, the other one learns it too
   template <class FA, class FH, class V>
   INLINE i32 vpair(FA& a, FH& h, int k, const V& D, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
+    px_line(a, h, k);
     if (vs_[k]) {
       h.make_select(D);
       v = h.value(v, mz, p8, s8, mu8, err);
@@ -6987,6 +7048,7 @@ struct JModel : Model<f_DEC, LV> {
   }
   template <class FA, class FH, class V>
   INLINE i32 vpair_x(FA& a, FH& h, int k, const V& D, const jvx* X, i32 v, bool mz, i32 p8, i32 s8, i32 mu8, i32 err) {
+    px_line(a, h, k);
     if (vs_[k]) {
       h.select_x(D, X[0]);
       v = h.value(v, mz, p8, s8, mu8, err);
@@ -7125,12 +7187,16 @@ struct JModel : Model<f_DEC, LV> {
   // (and a DC's prediction), the value added to it once coded (PX_ADDB:
   // jh_addb()'s), the match model on or off (PX_MON: on, mcv and mb)
   enum { PX_HF = 1, PX_ADD = 2, PX_ADDB = 4, PX_MT = 8, PX_MON = 16 };
+  // (a value's: sel's bit 0 vs_[k], bit 1 the trial's (two jvx after it,
+  // else one), bit 2 whether it may be zero, bit 3 whether it takes the
+  // prefix counters, whose hash (px_hash()) pxa | pxb << 16)
   struct PpHead {
     u32 len;
-    u8 t, sel, mz, nx;  // kind; the sets (vpair()'s: vs_[k], and the trial's bit); may be zero; jvx after it
+    u8 t, sel;  // kind; the sets
+    u16 pxa;
     i32 v, p8, s8, mu8, err;
     u8 xf, mb;  // a value's extras (PX_*), the match's state (jv_fam's mb)
-    u16 pad_;
+    u16 pxb;
   };
   static constexpr int64_t kPpRing = (int64_t)1 << 22;
   static constexpr u64 kPpMin = 4096;  // a plane's blocks, at least
@@ -7209,9 +7275,13 @@ struct JModel : Model<f_DEC, LV> {
     const u32 xo = (u32)(sizeof(PpHead) + nx * sizeof(jvx)), n = (u32)(xo + (pq_xf_ ? sizeof(PpExt) : 0) + 7) & ~7u;
     u8* p = pp_put(n);
     PpHead e = {};
-    e.len = n, e.t = (u8)t, e.sel = (u8)(vs_[k] | (vt_ >> k & 1) << 1), e.mz = mz, e.nx = (u8)nx;
+    e.len = n, e.t = (u8)t, e.sel = (u8)(vs_[k] | (vt_ >> k & 1) << 1 | (u32)mz << 2);
     e.v = v, e.p8 = p8, e.s8 = s8, e.mu8 = mu8, e.err = err;
     e.xf = pq_xf_, e.mb = pq_mb_;
+    if (pxt_ && k < 2) {
+      const u32 hv = px_hash(k);
+      e.sel |= 8, e.pxa = (u16)hv, e.pxb = (u16)(hv >> 16);
+    }
     memcpy(p, &e, sizeof e);
     if (X)
       memcpy(p + sizeof e, X, nx * sizeof(jvx));
@@ -7253,7 +7323,7 @@ struct JModel : Model<f_DEC, LV> {
   void pp_bit(u32 f, int b) {
     u8* p = pp_put(sizeof(PpHead));
     PpHead e = {};
-    e.len = sizeof e, e.t = PP_BIT, e.sel = pp_st_, e.mz = (u8)b, e.v = (i32)f;
+    e.len = sizeof e, e.t = PP_BIT, e.sel = pp_st_, e.p8 = (i32)b, e.v = (i32)f;
     memcpy(p, &e, sizeof e);
   }
   void pp_row(u64 nb) {
@@ -7297,22 +7367,32 @@ struct JModel : Model<f_DEC, LV> {
   template <class FA, class FH>
   INLINE void pp_vrec(FA& a, FH& h, int st, const PpHead& e, const u8* x, bool dc) {
     alignas(16) jvx X[2];
-    memcpy(X, x, e.nx * sizeof(jvx));
+    const int nx = e.sel & 2 ? 2 : 1;
+    memcpy(X, x, nx * sizeof(jvx));
     PpExt q = {};
-    if (e.xf) memcpy(&q, x + e.nx * sizeof(jvx), sizeof q), pp_xon(a, h, e, q, dc);
+    if (e.xf) memcpy(&q, x + nx * sizeof(jvx), sizeof q), pp_xon(a, h, e, q, dc);
     this->stage(st), pp_vcode(a, h, e, X), this->rco_->tc_syms[st]++;
     pp_xadd(e, q);
   }
   template <class FA, class FH>
   INLINE void pp_vcode(FA& a, FH& h, const PpHead& e, const jvx* X) {
+    a.pxl = h.pxl = nullptr;
+    if (e.sel & 8) {
+      const u32 hv = (u32)e.pxa | (u32)e.pxb << 16;
+      if (e.sel & 1)
+        h.pxl = px_at(hv), h.pxc = px_chk(hv);
+      else
+        a.pxl = px_at(hv), a.pxc = px_chk(hv);
+    }
+    const bool mz = e.sel & 4;
     if (e.sel & 1) {
       h.select(X[0]);
-      h.value(e.v, e.mz, e.p8, e.s8, e.mu8, e.err);
-      if (e.sel & 2) a.select(X[1]), a.value(e.v, e.mz, e.p8, e.s8, e.mu8, e.err);
+      h.value(e.v, mz, e.p8, e.s8, e.mu8, e.err);
+      if (e.sel & 2) a.select(X[1]), a.value(e.v, mz, e.p8, e.s8, e.mu8, e.err);
     } else {
       a.select(X[0]);
-      a.value(e.v, e.mz, e.p8, e.s8, e.mu8, e.err);
-      if (e.sel & 2) h.select(X[1]), h.value(e.v, e.mz, e.p8, e.s8, e.mu8, e.err);
+      a.value(e.v, mz, e.p8, e.s8, e.mu8, e.err);
+      if (e.sel & 2) h.select(X[1]), h.value(e.v, mz, e.p8, e.s8, e.mu8, e.err);
     }
   }
   template <class F>
@@ -7348,7 +7428,7 @@ struct JModel : Model<f_DEC, LV> {
         case PP_ROW: row_rates((u64)(u32)e.v | (u64)(u32)e.p8 << 32); break;
         case PP_BIT: {  // (mt_bit()'s)
           const u32 f = (u32)e.v;
-          uint bb = e.mz;
+          uint bb = (uint)e.p8;
           auto* r = this->rco_;
           this->stage(e.sel);
           if (r->tc_verbose) {

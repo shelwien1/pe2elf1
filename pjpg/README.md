@@ -216,6 +216,18 @@ range too (15,532 of the DCs lie past it), so each prediction is held to the bou
 106 bytes, two logos 38 and 23 bytes larger), the 56 high-quality photographs 0.0005 %; the
 decompression time is unchanged. An archive of version 140 decompresses as before.
 
+Version 142 adds prefix counters to a plane drawn again (one that takes the match model and
+is not shallow: a screenshot, a web page, a chart; a photograph's planes are shallow). The
+match model finds one earlier block whose symbols began as this block's have so far; the
+prefix counters keep, for each such beginning (the block's count, values and edge counts so
+far, with its plane and family), counters of what each decision of the next value was
+before, in a 64-byte line of a 16 MB table. mma.jpg is 3.8 % smaller (1,265,270 to 1,217,757
+bytes), web pages saved at quality 75 and 90 0.38 % and 0.27 %, screenshots 0.12 % and
+0.15 %, charts 0.3 % and 0.2 %, terminal text and code 0.01 % to 0.02 % larger; photographs,
+28 game screenshots and the quick set are the same bytes. mma.jpg decompresses 4.5 % slower
+with one thread and 4.8 % with the default threads, using 36 MB more; photographs are as fast.
+An archive of version 141 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an

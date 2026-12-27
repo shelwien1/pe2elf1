@@ -126,6 +126,14 @@ enum { JH_N = 257 + 256, JV_NH = 20 };
 // in the four first mixers JV_WM, its counters' rate 2^-JV_MR, and its
 // states JV_MS (JModel::mt_state())
 enum { JV_NM = 21, JV_WM = 1 << 14, JV_MR = 5, JV_MS = 80 };
+// (version 142) the prefix counters' input to the value mixers: JV_NP
+// (JModel's px_line(), jv_fam's pxl); its weights' start in the four first
+// mixers JV_WM, as the match model's
+enum { JV_NP = 22 };
+static INLINE u32 jv_mix(u32 h) {
+  h ^= h >> 16, h *= 0x85ebca6bu, h ^= h >> 13, h *= 0xc2b2ae35u, h ^= h >> 16;
+  return h;
+}
 // a DC's histogram: of the values -2048 to 2047 (those past as the ends)
 enum { JD_B = 4096, JD_N = JD_B + 1 + JD_B };
 static const u32 kJhLim = (u32)1 << 20;
@@ -480,6 +488,44 @@ struct jv_fam {
       p = (u16)(p - (p >> JV_MR));
     mexp = -1, x[JV_NM] = 0;
   }
+  // (version 142) the prefix counters (JModel::px_line()): pxl, where not
+  // null, the value's line of the table (64 bytes: two slots of 16 cells,
+  // a slot's first its check, the others 15 counters of a 12-bit P(1) and
+  // a 4-bit count, 0 where not seen), the block's symbols so far and the
+  // family picking it and pxc the check. value() takes the line's slot
+  // whose check is pxc, or clears the one of the fewer visits (its first
+  // counter's count) for it; each decision then the counter of its node
+  // in the value's tree of decisions, pxd (1 the first, 2 pxd + b the one
+  // after b; nodes 1 to 8 a counter each, the deeper ones the slot's last
+  // 7 by a hash). Its input, x[JV_NP], is the counter's probability
+  // stretched (0 where not seen); the counter learns at the rate 2 / (2n +
+  // 3) of its count n, up to 15
+  u16* pxl;
+  u16 pxc;
+  u32 pxd, pxi;
+  INLINE void pxslot() {
+    u16* s = pxl[0] == pxc ? pxl : pxl[16] == pxc ? pxl + 16 : nullptr;
+    if (!s) {
+      s = (pxl[17] & 15) < (pxl[1] & 15) ? pxl + 16 : pxl;
+      s[0] = pxc;
+      memset(s + 1, 0, 15 * sizeof(u16));
+    }
+    pxl = s, pxd = 1;
+  }
+  INLINE void pxset() {
+    pxi = pxd <= 8 ? pxd : 9 + (u32)(((u64)jv_mix(pxd) * 7) >> 32);
+    const u32 c = pxl[pxi];
+    x[JV_NP] = (c & 15) ? pj_st16[c >> 4] : 0;
+  }
+  INLINE void pxupd(u32 b) {
+    const u32 c = pxl[pxi], n = c & 15;
+    i32 p = n ? (i32)(c >> 4) : 2048;
+    p += (i32)(((i64)((b ? 4095 : 0) - p) * (i32)jv_recip.r[n]) >> 16);
+    p = p < 1 ? 1 : p > 4094 ? 4094 : p;
+    pxl[pxi] = (u16)((u32)p << 4 | (n + (n < 15)));
+    pxd = pxd < 0x10000u ? 2 * pxd + b : (jv_mix(2 * pxd + b) | 0x10000u);
+    x[JV_NP] = 0;
+  }
   // (a DC's family, HDC: version 84) hf a histogram of the values
   // (jd_bin()), not of the magnitudes, and hpc the prediction the value
   // coded is from
@@ -516,6 +562,7 @@ struct jv_fam {
     hf = nullptr, hpc = 0;
     mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
+    pxl = nullptr, pxc = 0, pxd = pxi = 0;
     dry = meter = false, cost = 0;
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
@@ -615,11 +662,12 @@ struct jv_fam {
   // inputs' start, took 0.003 % more of 52 files; 2048 as much as 0);
   // (version 86) the match model's, JV_WM (twice the other inputs' start:
   // 4096 took 0.1 % more of eight images whose blocks repeat, 8192 as
-  // much)
+  // much); (version 142) the prefix counters' too (8192 took 0.02 % more
+  // of mma.jpg)
   void hzero() {
     const sz r[4] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16};
     for (int i = 0; i < 4; i++)
-      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM;
+      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM, W[i][k * JV_NIN + JV_NP] = JV_WM;
   }
   // the trained start (prior.inc), in the four mixers and the final one:
   // each row its own weights (the main set's);
@@ -832,6 +880,7 @@ struct jv_fam {
     x[18] = pin;
     x[19] = pin2;
 #endif
+    if (pxl) pxset();
     int s3 = q_clamp<i32>((pin + 2048) >> 8, 0, 15);
     const sz nx = (sz)n * JV_NIN;
     i32* const wk[4] = {wb[0] + nx, wb[1] + nx, wb[2] + nx, W[3] + (sz)(s3 * 16) * JV_NIN + nx};
@@ -923,6 +972,7 @@ struct jv_fam {
     A[2].upd(b, AR);
 #endif
     mupd(b);
+    if (pxl) pxupd(b);
     return b;
   }
 
@@ -1057,6 +1107,7 @@ struct jv_fam {
     i32 s8 = (i32)((i64)err * C::psn / 64);
     if (s8 < 2) s8 = 2;
     pmu8 = mu8, ps8 = s8;
+    if (pxl) pxslot();
     pinv = (i64)(0xFFFFFFFFu / (u32)s8) + 1;  // (ceil(2^32 / s8), in 32 bits)
     tk[0] = tk[1] = tk[2] = tk[3] = 0, tn = 0;
     u32 a = ENC || dry ? q_abs(v) : 0;
