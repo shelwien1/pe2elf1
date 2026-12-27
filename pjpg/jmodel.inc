@@ -7408,17 +7408,6 @@ struct JModel : Model<f_DEC, LV> {
     const JLocErr* const lel = le && !lft ? P.lerr + P.ri(bx - 1, by) : nullptr;
     const JLocErr* const leq = le && !top && !lft ? P.lerr + P.ri(bx - 1, by - 1) : nullptr;
     const JLocErr* const ler = le && !top && !rgt ? P.lerr + P.ri(bx + 1, by - 1) : nullptr;
-    // (the row above two blocks on, which the block after next reads as
-    // above-right: its errors and coefficients were written a row back, out
-    // of the nearer caches in a wide image)
-    if (!top && bx + 2 < w) {
-      if (le) {
-        const char* const pe = (const char*)(P.lerr + P.ri(bx + 2, by - 1));
-        for (int o = 0; o < (int)sizeof(JLocErr); o += 64) __builtin_prefetch(pe + o);
-        __builtin_prefetch(pe + sizeof(JLocErr) - 1);
-      }
-      __builtin_prefetch(cur - (sz)w * 64 + 128), __builtin_prefetch(cur - (sz)w * 64 + 160);
-    }
     // (the means of theirs, j_loc_mean8(): f picks the row of 8)
     auto loc8 = [&](auto f, const i32* g, i32* m, i32* e) {
       j_loc_mean8(lea ? f(*lea) : nullptr, lel ? f(*lel) : nullptr, leq ? f(*leq) : nullptr, ler ? f(*ler) : nullptr, g, m, e);
