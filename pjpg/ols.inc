@@ -329,6 +329,8 @@ struct jols {
     const __m128i dc = _mm_cvtsi32_si128(dec), dfc = _mm_cvtsi32_si128(64 - dec);
     const __m256i z = _mm256_setzero_si256(), pk = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
     if (JOLS_NS == 1) {
+      const __m256i sb = _mm256_set1_epi64x((i64)((u64)1 << 63)), db = _mm256_set1_epi64x((i64)(((u64)1 << 63) >> dec)),
+                    sbs = _mm256_set1_epi64x((i64)(((u64)1 << 63) >> s));
       // one sweep: each row's cells decayed, shifted and used as they are
       // read, not kept (a's cells are their low 32 bits, as _mm256_mul_epi32
       // takes them; the diagonal's ridge added to the row's sum apart: a's
@@ -338,6 +340,12 @@ struct jols {
       // needs at once, so it is not the vector store's and its load's)
       alignas(32) i64 lo[JF_MAX + 4], t[JF_MAX + 4];
       for (int j = 0; j < n4; j++) lo[j] = 0;
+      // (w0: the weights as the solve starts, which a row's sum reads past
+      // its diagonal: a vector load of w would take the store of the row
+      // before's weight, a load that waits for a store it is wider than,
+      // and so each row's sum for the row before's division)
+      alignas(32) i32 w0[JF_MAX + 4];
+      memcpy(w0, w, sizeof(i32) * n4);
       i64 lc = 0;
       for (int i = 0; i < n; i++) {
         i64* row = A + (sz)i * n4;
@@ -345,24 +353,27 @@ struct jols {
         __m256i acc = z;
         for (int j = j0; j < n4; j += 4) {
           __m256i v = _mm256_loadu_si256((const __m256i*)(row + j));
-          v = _mm256_sub_epi64(v, _mm256_or_si256(_mm256_srl_epi64(v, dc), _mm256_sll_epi64(_mm256_cmpgt_epi64(z, v), dfc)));
+          // (v >> k, arithmetic, as (v + 2^63) >> k, logical, less
+          // 2^(63 - k): v + 2^63 by flipping the sign bit)
+          v = _mm256_add_epi64(_mm256_sub_epi64(v, _mm256_srl_epi64(_mm256_xor_si256(v, sb), dc)), db);
           _mm256_storeu_si256((__m256i*)(row + j), v);
-          v = _mm256_or_si256(_mm256_srl_epi64(v, sc), _mm256_sll_epi64(_mm256_cmpgt_epi64(z, v), fc));
+          v = _mm256_sub_epi64(_mm256_srl_epi64(_mm256_xor_si256(v, sb), sc), sbs);
           _mm256_store_si256((__m256i*)(t + j), v);
           if (j == j0)  // (the cells left of the diagonal: lo[] below)
             v = _mm256_and_si256(v, _mm256_cmpgt_epi64(_mm256_setr_epi64x(j0, j0 + 1, j0 + 2, j0 + 3), _mm256_set1_epi64x(i - 1)));
-          acc = _mm256_add_epi64(acc, _mm256_mul_epi32(v, _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i*)(w + j)))));
+          acc = _mm256_add_epi64(acc, _mm256_mul_epi32(v, _mm256_cvtepi32_epi64(_mm_load_si128((const __m128i*)(w0 + j)))));
         }
         const i32 d = (i32)t[i] + ridge;
+        // (d's reciprocal, made before the chain reaches the row: the
+        // quotient below by a product, j_div(), exact for a magnitude under
+        // 2^32, as nearly all are)
+        const u64 dm = j_divm((u32)d);
         const i64 bi = q_clamp<i64>(b[i] >> s, -((i64)1 << 46), (i64)1 << 46);
         __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
-        const i64 r0 = (bi << 16) - (h_lo64(h) + h_hi64(h) + (i64)ridge * w[i]);
-        // ((r0 - lc) / d by its magnitude, the sign put back: half of them
-        // negative, which the compiler's test for a 32-bit division (a
-        // branch) sends to the 64-bit one at random; nearly all magnitudes
-        // are under 2^32)
-        const i64 x = r0 - lc, aq = (i64)(q_abs64(x) / (u32)d);
-        const i32 wn = (i32)q_clamp<i64>(w[i] + (x < 0 ? -aq : aq), -JOLS_WMAX, JOLS_WMAX);
+        const i64 r0 = (bi << 16) - (h_lo64(h) + h_hi64(h) + (i64)ridge * w0[i]);
+        // ((r0 - lc) / d by its magnitude, the sign put back)
+        const i64 x = r0 - lc, aq = (i64)j_div(q_abs64(x), (u32)d, dm);
+        const i32 wn = (i32)q_clamp<i64>(w0[i] + (x < 0 ? -aq : aq), -JOLS_WMAX, JOLS_WMAX);
         w[i] = wn;
         if (i + 1 < n) lc = lo[i + 1] + (i64)(i32)t[i + 1] * wn;
         // (lo[] at and left of i + 1 is read no more; wn in both halves of
