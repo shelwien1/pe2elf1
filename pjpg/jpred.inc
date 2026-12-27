@@ -444,17 +444,22 @@ static void j_idct(const short* blk, const i32* q, i32* out) {
 }
 #endif
 // a / d by m = 2^64 / d + 1 (j_divm(); exact for a, d under 2^32: Lemire,
-// Kaser and Kurz), or by dividing (a past 2^32, or m 0: d 1)
+// Kaser and Kurz), a itself where m is 0 (d 1: a step is 1 or more), or by
+// dividing (a past 2^32). (m 0 is selected, not branched to, nor divided by
+// 1: a plane's steps of 1 and more alternate place by place; A10's luma
+// steps are 1 at 43 of 64 places, and its decompression took 5.0 M of its
+// 12.2 M quotients by dividing, mma.jpg's 56.4 M of 88.7 M)
 static INLINE u64 j_divm(u32 d) { return d > 1 ? ~(u64)0 / d + 1 : 0; }
 static INLINE u64 j_div(u64 a, u32 d, u64 m) {
-  if ((a >> 32) | !m) return a / d;
+  if (a >> 32) return a / d;
 #ifdef __SIZEOF_INT128__
-  return (u64)(((unsigned __int128)m * a) >> 64);
+  const u64 h = (u64)(((unsigned __int128)m * a) >> 64);
 #else
   // (the product's high half from m's halves, a under 2^32: the sum under
   // 2^64)
-  return ((m >> 32) * a + (((m & 0xFFFFFFFFu) * a) >> 32)) >> 32;
+  const u64 h = ((m >> 32) * a + (((m & 0xFFFFFFFFu) * a) >> 32)) >> 32;
 #endif
+  return m ? h : a;
 }
 // version 51: a luma coefficient at a chroma block's resolution (l, as
 // j_fdct() gives it: dequantized) in 1/32 of the chroma's step q (qm:
