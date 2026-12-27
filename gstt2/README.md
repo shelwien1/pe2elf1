@@ -772,7 +772,8 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   16th after them, and their launches took 380 µs instead of 255. The
   rows now share the first layer's sums' memory, dead from the second
   layer to the next half's first. The log names each `bk_code`'s local
-  bytes.
+  bytes. After it (5,304 bytes): 23.3 and 23.4 MB/s, launches of 128
+  registers 245 µs, of 168 210 and 208.
 - **Prefetches** (timing experiments, since removed): sending the second
   half's slot lines to L2 when the first half's bits were known (while its
   updates go out), or the final maps' rows at the start of each half,
@@ -785,7 +786,19 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   decodes at about 22.6 MB/s with 10 lanes an SM, 24.5 with 12 and 27.3
   with 16. Lanes of 4 KB give a segment of 3.5 MB 854 lanes (10.4 an
   SM). `-l 1312` gives it 1312 lanes of 2.7 KB: 785,942 bytes instead of
-  779,122 (+0.88%, enwik8's first 3.5 MB, bank only).
+  779,122 (+0.88%, enwik8's first 3.5 MB, bank only). All of enwik8 at
+  `-S 5373952 -l 1312` (with the networks): 20,953,788 bytes instead of
+  20,865,678 (+0.42%), decoded at 25.3 MB/s instead of 23.4: 23 of the
+  24 segments have 1312 lanes, and their launches take 265 µs
+  (`bk_code`), 82 (`bk_upd`) and 43 (`bk_apl`), 26.9 MB/s at full
+  epochs.
+- **Longer epochs.** `-b 16` would spread the updates' fixed part over
+  twice the bytes (about 5% by the model above), but costs 0.96% (the
+  same 3.5 MB at 1312 lanes: 793,460 bytes).
+- **Two segments at once.** Their kernels on two queues could fill each
+  other's gaps, but NVIDIA's runtime (581.57) runs kernels of two queues
+  one after the other: `gstt2 l -v`'s test of it gives 98-101% of the
+  two times on the 3090 (Intel's CPU runtime: 72-84%).
 - **Safety net.**
   - Encoding: the host codes the first 64 bytes of every lane and compares
     them with the device's streams. If they differ, gstt2 warns and the host
