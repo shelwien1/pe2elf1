@@ -145,7 +145,7 @@ static const double g_halve = 0.03;        // what halving the lanes, and so a d
 // quarter of every lane), then rounds of single changes (a pool context
 // added, a context but o1 and o2 removed, the rate): the best is applied,
 // then each other removal that gained on its own, kept if it still gains.
-// At the cap (-C) a context is added only in place of another.
+// At -C's cap a context is added only in place of another.
 static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, const Opt& O, Pool& pool) {
   const double t0 = wall();
   BankCfg base;
@@ -187,8 +187,10 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   for( int round = 0; round<O.search; round++ ) {
     struct Chg { int add, del, lr; };            // a pool context added, one removed, a rate
     std::vector<Chg> ch;
-    const bool full = best.ctx.size()>=cap;      // an add is then a swap
-    for( int k = 0; k<BK_POOL && best.ctx.size()<=cap; k++ ) {
+    // at -C's cap an add is a swap (at SEARCH_MAXC without -C, no add: the
+    // follow-up removals below would see fewer of the changes that gained)
+    const bool full = O.maxctx && best.ctx.size()>=cap;
+    for( int k = 0; k<BK_POOL && (best.ctx.size()<cap || full); k++ ) {
       if( std::find(best.ctx.begin(), best.ctx.end(), byte(k))!=best.ctx.end() ) continue;
       if( base.R || !(CtxUses(k, F_R) || CtxUses(k, F_RP)) ) ch.push_back({k, -1, 0});
     }

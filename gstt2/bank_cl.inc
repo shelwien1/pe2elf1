@@ -38,6 +38,18 @@ static const char* kBankClSrc = R"CLSRC(
 typedef long i64;
 #define CLZ(x) ((uint)clz((uint)(x)))
 #define SHARED_FN inline
+// a kernel's local arrays, its work-group's size, alignment, vectors by
+// their parts, a byte swap and a global pointer's address for inline PTX:
+// macros, so that tools/clcuda.h can make the source CUDA's
+#ifndef LMEM
+#define LMEM __local
+#define WGSIZE(n) __attribute__((reqd_work_group_size(n, 1, 1)))
+#define ALIGNED(n) __attribute__((aligned(n)))
+#define VEC2(t, a, b) ((t##2)(a, b))
+#define VEC4(t, a, b, c, d) ((t##4)(a, b, c, d))
+#define BSWAP(x) as_uint(as_uchar4(x).wzyx)
+#define GADDR(p) ((ulong)(p))
+#endif
 inline uint bk_rate(uint k) { return 131072/(2*k+1); }
 SHARED_CODE
 
@@ -122,7 +134,7 @@ typedef struct {
   uint now[2][MAXM];                    // for the others, by the byte's parity: 1<<31, the length's bucket<<8, the symbol; 0: none
 } Match;
 
-inline uint swap4(uint x) { return as_uint(as_uchar4(x).wzyx); }
+inline uint swap4(uint x) { return BSWAP(x); }
 // the four bytes that end at position p, the last one highest
 inline uint tail4(uint hi, uint lo, uint p) { return (uint)((((ulong)hi<<32)|lo)>>(8*((p&3)+1))); }
 // products of pairs
@@ -160,13 +172,13 @@ inline int hdot16(int z, int4 w, int4 h) { return dp4ss(dp4ss(dp4ss(dp4ss(z, w.x
 #ifdef WIDE
 inline int4 ld4(__global const int4* p) {
   int a, b, c, d;
-  ASM volatile("ld.global.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(a), "=r"(b), "=r"(c), "=r"(d) : "l"((ulong)p));
-  return (int4)(a, b, c, d);
+  ASM volatile("ld.global.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(a), "=r"(b), "=r"(c), "=r"(d) : "l"(GADDR(p)));
+  return VEC4(int, a, b, c, d);
 }
 inline int2 ld2(__global const int4* p) {
   int a, b;
-  ASM volatile("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(a), "=r"(b) : "l"((ulong)p));
-  return (int2)(a, b);
+  ASM volatile("ld.global.v2.u32 {%0, %1}, [%2];" : "=r"(a), "=r"(b) : "l"(GADDR(p)));
+  return VEC2(int, a, b);
 }
 #else
 inline int4 ld4(__global const int4* p) { return *p; }
@@ -268,7 +280,7 @@ typedef char bk_lge_fits[BLKS*16>=8*SETS ? 1 : -1];   // lge in lps
 // work-item of a lane or 16: at W = 32 the warp runs them for one lane, here
 // for LG at once.  A lane that has ended while another of its group has not
 // runs on with it, but writes nothing that counts (act)
-__kernel __attribute__((reqd_work_group_size(W*LG, 1, 1)))
+__kernel WGSIZE(W*LG)
 void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar* D8, __global const uint* CODE, __global uchar* OUT, __global short* DUMP,
              __global const int4* TAB, __global uint* MRK, __global const short* MST, __global uint* MACC,
              __global const int4* WS, __global const int4* W2, __global int* GR, __global int* G2, __global uint* CNT, __global const ushort* APM,
@@ -279,29 +291,29 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
              __global uint* RS, __global ushort* RT, __global uint* RY, __global uchar* RJ, __global uint* RM, __global ulong* PRF,
              uint t0, uint eb, uint ep) {
   // the lane's local memory (LG>1: each lane its own; the names below are its)
-  __local Inputs lx_[LG];               // by node, the first layer's inputs
-  __local State lh_[LG], lrh_[LG];
-  __local Code ly_[LG];
+  LMEM Inputs lx_[LG];               // by node, the first layer's inputs
+  LMEM State lh_[LG], lrh_[LG];
+  LMEM Code ly_[LG];
 #ifdef W8
-  __local CodeB lyb_[LG];
+  LMEM CodeB lyb_[LG];
 #endif
-  __local Conf lcf_[LG];
+  LMEM Conf lcf_[LG];
   // (lps: the first layer's sums by block; between the second layer and the
   // next half's first layer, lge: the half's first-layer rows, the error to
   // learn from, node and place. The NVIDIA compilers give each work-group 1 KB
   // of shared memory besides its own, and an SM 100 KB: with 16 lanes an SM
   // a lane has 5,376 bytes, 72 more than KP=32 with 4 sets takes)
-  __local int lps_[LG][BLKS*16] __attribute__((aligned(8)));
-  __local int lpr_[LG][16], lsb_[LG][16], lzn_[LG][16], lzs_[LG][2*H], lsum_[LG][2*H], lg_[LG][1];
-  __local short lo2_[LG][16*8], lz_[LG][H];
-  __local ushort lpo_[LG][16*8], lrw_[LG][16*8];
-  __local uchar laj_[LG][16];           // by node, the entry of the final maps' rows to learn
-  __local uint lmi_[LG][16*MAXK];       // by node and context: the map entry (bit 31: used)<<16, the run entry*2 + its bit (0: none)
-  __local uint lF_[LG][F_N], lnib_[LG][1], li_[LG][16], lzz_[LG][1];
-  __local Match lm_[LG];
-  __local Head st_[LG];                 // the lane's state, but for what is below
+  LMEM int lps_[LG][BLKS*16] ALIGNED(8);
+  LMEM int lpr_[LG][16], lsb_[LG][16], lzn_[LG][16], lzs_[LG][2*H], lsum_[LG][2*H], lg_[LG][1];
+  LMEM short lo2_[LG][16*8], lz_[LG][H];
+  LMEM ushort lpo_[LG][16*8], lrw_[LG][16*8];
+  LMEM uchar laj_[LG][16];           // by node, the entry of the final maps' rows to learn
+  LMEM uint lmi_[LG][16*MAXK];       // by node and context: the map entry (bit 31: used)<<16, the run entry*2 + its bit (0: none)
+  LMEM uint lF_[LG][F_N], lnib_[LG][1], li_[LG][16], lzz_[LG][1];
+  LMEM Match lm_[LG];
+  LMEM Head st_[LG];                 // the lane's state, but for what is below
 #ifdef PROF
-  __local uint lpf_[LG][NPF], lpt_[LG][2];  // the phases' cycles, and the bytes; the lane's start
+  LMEM uint lpf_[LG][NPF], lpt_[LG][2];  // the phases' cycles, and the bytes; the lane's start
 #endif
   const int sub = LG>1 ? (int)(get_local_id(0)/W) : 0;    // the lane, of the group's
 #define lx lx_[sub]
@@ -480,7 +492,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       uint4 va[PC], vb[PC];
       uint ix[PC];
       EACH(p, PC) {
-        ix[p] = 0; ha[p] = hb[p] = (uint2)0; va[p] = vb[p] = (uint4)0;
+        ix[p] = 0; ha[p] = hb[p] = VEC2(uint, 0, 0); va[p] = vb[p] = VEC4(uint, 0, 0, 0, 0);
         if( ck[p]<0 ) continue;
         __constant const Ctx* cx = CX+ck[p];
         hh[p] = hf ? bk_h2(hh[p], c0) : bk_fin(bk_mix(bk_mix(bk_mix(cx->seed, lF[cx->f[0]]&cx->m[0]), lF[cx->f[1]]&cx->m[1]), lF[cx->f[2]]&cx->m[2]));
@@ -543,7 +555,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         // the run's symbol: the nodes of this half on its way
         const uint sy = ru[p]>>8, rn = min(ru[p]&255, 63u), sn = 16|(hf ? sy&15 : sy>>4);
         const uint way = rn && (hf==0 || (sy>>4)==(c0&15)) ? (1u<<1)|(1u<<(sn>>3))|(1u<<(sn>>2))|(1u<<(sn>>1)) : 0;
-        const uint4 v = hit ? (g0 ? va[p] : vb[p]) : (uint4)0;
+        const uint4 v = hit ? (g0 ? va[p] : vb[p]) : VEC4(uint, 0, 0, 0, 0);
         const uint vn[4] = {v.x, v.y, v.z, v.w};
         EACH(j, 4) {
           const uint nd = cq[p]*4+j, dd = nd<2 ? 0 : nd<4 ? 1 : nd<8 ? 2 : 3;
@@ -577,7 +589,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       }
       int4 wa[PD], wb[PD];
       EACH(p, PD) {
-        wa[p] = wb[p] = (int4)0;
+        wa[p] = wb[p] = VEC4(int, 0, 0, 0, 0);
         const uint nd = dn[p];
         if( !nd ) continue;
         const uint dd = depth(nd), s = ds[p], cr = s==2 ? confrow(&lcf, nd) : 0;
@@ -706,7 +718,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         int er = act ? (int)(bit<<16)-lpo[nd*8+s] : 0;
         if( abs(er)<P.gs )                                 // a bit it predicted well: 1 in 2^gl learn, by 2^gl
           er = P.gl && !((((t*P.nl+b+1)*0x9E3779B1u)+(hf*4+dd)*0x85EBCA6Bu)>>(32-P.gl)) ? er*(1<<P.gl) : 0;
-        lge[z] = (int2)(er, (int)(lrw[nd*8+s]*KP2|nd<<24));
+        lge[z] = VEC2(int, er, (int)(lrw[nd*8+s]*KP2|nd<<24));
       }
       LOC;
       // ---- what the half adds to the shared counts and gradients ----
@@ -887,15 +899,15 @@ inline uint sumsof(volatile __global uint* AK, int ab, int ab2, uint ep, uint s)
 // match tables, the next epoch's use counts.  A text's records crowd on few
 // slots and entries (a slot of 963 lanes' records got 2832, an entry of a
 // final map 4497), so a work-group adds up its own first (NOMERGE: not)
-__kernel __attribute__((reqd_work_group_size(AW, 1, 1)))
+__kernel WGSIZE(AW)
 void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __global uint* AS, __global const uint* MRK, __global uint* MAP, __global short* MST, __global uint* MACC,
             __global int* WT, __global int* WS, __global int* W2, __global int* GR, __global int* G2, __global uint* CNT, __global uint* AACC, __global uint* MHT,
             __global const short* ST, __global const uint* ISQ,
             __global const uint* RS, __global const ushort* RT, __global const uint* RY, __global uchar* RJ, __global const uint* RM,
             uint t0, uint eb, uint ep, uint q0, uint q1) {
 #ifndef NOMERGE
-  __local uchar own[3*512];
-  __local uint lk[3*AW], lc[4*AW];
+  LMEM uchar own[3*512];
+  LMEM uint lk[3*AW], lc[4*AW];
 #endif
   const uint lid = get_local_id(0);
   uint q = get_global_id(0)+q0, g = q-lid;                 // items q0 to q1 (GSTT2_CL_SPLIT: a part a launch); the group's first
@@ -1037,10 +1049,10 @@ void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __globa
 
 // the slots with sums, the final maps, and the marks cleared.  Less than half
 // of the sums' places are taken: a work-group collects its own first
-__kernel __attribute__((reqd_work_group_size(AW, 1, 1)))
+__kernel WGSIZE(AW)
 void bk_apl(const Par P, __global uint4* TAB, __global uint* AK, __global uint4* AS, __global uint16* MRK, __global ushort* APM, __global uint* AACC,
             __global const ushort* RT, __global const uint* RY, __global const uchar* RJ, uint t0, uint eb, uint ep, uint q0, uint q1) {
-  __local uint lq[AW], ln[1];
+  LMEM uint lq[AW], ln[1];
   const uint lid = get_local_id(0), ne = P.nl*eb;
   uint q = get_global_id(0)+q0;
   const uint n1 = 1u<<P.ab, g = q-lid;
@@ -1061,7 +1073,7 @@ void bk_apl(const Par P, __global uint4* TAB, __global uint* AK, __global uint4*
       AK[j*2] = 0; AK[j*2+1] = 0;
       if( key>>31 ) {
         const uint4 a2 = A[0], a3 = A[1], z0 = Z[0], z1 = Z[1], z2 = Z[2], z3 = Z[3];
-        A[0] = A[1] = (uint4)0;
+        A[0] = A[1] = VEC4(uint, 0, 0, 0, 0);
         uint v[16] = {z0.x, z0.y, z0.z, z0.w, z1.x, z1.y, z1.z, z1.w, z2.x, z2.y, z2.z, z2.w, z3.x, z3.y, z3.z, z3.w};
         // the nodes' uses and ones, from the leaves up
         uint a[16] = {0, 0, 0, 0, 0, 0, 0, 0, a2.x, a2.y, a2.z, a2.w, a3.x, a3.y, a3.z, a3.w};
@@ -1069,8 +1081,8 @@ void bk_apl(const Par P, __global uint4* TAB, __global uint* AK, __global uint4*
         EACH(t, 7) { const uint nd = 7-t, x = a[nd*2]&0xFFFF, o = a[nd*2+1]&0xFFFF; a[nd] = (x+o)|(o<<16); }
         EACH(t, 15) if( a[t+1] ) v[t+1] = bk_node(v[t+1], a[t+1]);
         if( !hf ) v[0] = slotrun(v[0], y);
-        Z[0] = (uint4)(v[0], v[1], v[2], v[3]); Z[1] = (uint4)(v[4], v[5], v[6], v[7]);
-        Z[2] = (uint4)(v[8], v[9], v[10], v[11]); Z[3] = (uint4)(v[12], v[13], v[14], v[15]);
+        Z[0] = VEC4(uint, v[0], v[1], v[2], v[3]); Z[1] = VEC4(uint, v[4], v[5], v[6], v[7]);
+        Z[2] = VEC4(uint, v[8], v[9], v[10], v[11]); Z[3] = VEC4(uint, v[12], v[13], v[14], v[15]);
       } else {                                             // new: the last record's
         const uint r = (key>>14)&0xFFFF, u = r/P.nl, l = r-u*P.nl, k = (key>>9)&31;
         newslot((__global uint*)Z, RT[RECOF(u, k, hf, l)], hf, y);
@@ -1278,6 +1290,57 @@ struct BankCl {
     p_clReleaseKernel(k);
     return ok ? std::to_string(lm)+" B local" : "";
   }
+  // GSTT2_CL_EXT=dir (NVIDIA): bk_code's source for other compilers, as
+  // dir/tag.cl: its options as #defines, then the source (tools/clcuda.h
+  // makes it CUDA's for nvcc, tools/clnvptx.h has the builtins for clang;
+  // cu.bat).  If dir/tag.ptx is there, it is the kernel, with the cap, in
+  // place of the driver's build.
+  static cl_program External(OclDev& D, const Shape& z, const std::string& src, const std::string& o, const std::string& tag, bool* prof, std::string* how, int* regs) {
+    const char* dir = getenv("GSTT2_CL_EXT");
+    if( !dir || !*dir ) return 0;
+    const std::string f = std::string(dir)+"/"+tag;
+    char id[16];
+    snprintf(id, sizeof(id), "%08x", SrcId());
+    std::string cl = "// gstt2 "+tag+", kernel source "+id+"\n";
+    cl += "#ifndef ASM\n#define ASM __asm__\n#endif\n";       // (clcuda.h: asm)
+    const std::string all = o+" -DWIDE"+(z.prof ? " -DPROF" : "");
+    for( size_t a = 0, b; a<all.size(); a = b+1 ) {
+      b = all.find(' ', a);
+      if( b==std::string::npos ) b = all.size();
+      const std::string t = all.substr(a, b-a);
+      if( t.compare(0, 2, "-D")!=0 ) continue;
+      const size_t q = t.find('=');
+      cl += "#define "+(q==std::string::npos ? t.substr(2)+" 1" : t.substr(2, q-2)+" "+t.substr(q+1))+"\n";
+    }
+    cl += src;
+    auto read = [](const std::string& n, std::string& s) {
+      FILE* h = fopen(n.c_str(), "rb");
+      if( !h ) return false;
+      char b[65536];
+      s.clear();
+      for( size_t r; (r = fread(b, 1, sizeof(b), h))>0; ) s.append(b, r);
+      fclose(h);
+      return true;
+    };
+    std::string old;
+    if( !read(f+".cl", old) || old!=cl ) if( const char* e = OclDev::Put(f+".cl", cl) ) say("gstt2: opencl: GSTT2_CL_EXT: cannot write %s.cl: %s\n", f.c_str(), e);
+    std::string s;
+    if( !read(f+".ptx", s) ) return 0;
+    OclDev::PtxForCl(s);
+    OclDev::PtxReqntid(s, "bk_code", z.w*z.lg);
+    if( z.cap ) OclDev::PtxCap(s, "bk_code", z.cap);
+    std::string log;
+    cl_program pr = D.FromBinary(s+'\0', "-cl-nv-verbose", &log);
+    if( !pr ) {
+      say("gstt2: opencl: GSTT2_CL_EXT: %s.ptx does not build, the driver builds the kernel:\n%s\n", f.c_str(), log.c_str());
+      return 0;
+    }
+    const int r = OclDev::Regs(D.Log(pr), "bk_code");
+    if( prof ) *prof = z.prof;
+    if( regs ) *regs = r;
+    if( how ) *how = " (from "+f+".ptx"+(z.cap ? ", .maxnreg "+std::to_string(z.cap) : std::string())+")"+(r ? " "+std::to_string(r)+" registers" : std::string());
+    return pr;
+  }
   // the program for a shape.  NVIDIA's options: the register cap; ASM, the
   // keyword its compiler takes for inline PTX (dp2a: products of 16 with 8
   // bits; the clock for the profile, *prof: it has it), and WIDE if it takes
@@ -1306,6 +1369,7 @@ struct BankCl {
     if( z.mk ) tag += "-K"+std::to_string(z.mk);
     if( z.prof ) tag += "-prof";
     if( z.cap && D.nvopt ) tag += "-cap"+std::to_string(z.cap);
+    if( nv ) if( cl_program pr = External(D, z, src, o, tag, prof, how, regs) ) return pr;
     if( nv ) for( int p = z.prof; p>=0; p-- ) for( int a = a0; a<4; a++ ) {
       const std::string ok = o+as[a]+(p ? " -DPROF" : "");
       if( cl_program pr = D.Program(src, ok, true, tag) ) {

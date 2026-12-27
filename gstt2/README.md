@@ -928,6 +928,24 @@ Nothing is read back except the loss, once per epoch:
   system's reason), a driver that gives no binary and a binary that does
   not build are said in any case. NVIDIA's machine code (SASS) is not
   given to OpenCL programs; the driver compiles the PTX into it.
+- **`GSTT2_CL_EXT=dir`** (NVIDIA): `bk_code` from other compilers. gstt2
+  writes the source of each `bk_code` it builds to `dir/<shape>.cl`, its
+  options as `#define`s ahead of it, and if `dir/<shape>.ptx` is there
+  it loads that PTX instead of the driver's build (with `.maxnreg`, a
+  `.reqntid` if it has none, and for nvcc's PTX the target
+  `texmode_independent` and its pointers `.ptr .global`, as OpenCL's
+  PTX has them); the log names the file. A PTX that does not build is
+  said, and the driver builds the kernel. `tools/clcuda.h` makes the
+  source CUDA's for nvcc (`nvcc -arch=sm_86 -ptx -x cu -include
+  tools/clcuda.h`), `tools/clnvptx.h` has the OpenCL builtins for
+  clang's `nvptx64-nvidia-nvcl` target without libclc. `cu.bat 9`
+  decodes archive 9 with the driver's kernels, then nvcc's, then
+  clang's, twice each, and says whether the output is the same.
+  The same 8-context kernel through ptxas 13.0 (128 registers, its
+  static instructions): the driver's PTX ("NVVM 7.0.1") 3,264, no
+  spills; nvcc 13.0's 3,248, 12 bytes spilled; clang 18's 3,832 with
+  libclc, 3,688 without (76 bytes spilled). Static counts say nothing of
+  loops and inlining: the 3090 decides.
 
 ## Archive format
 
@@ -974,5 +992,7 @@ the end.
 | `relaunch.inc` | after a device failure: failures by segment, going on in a new process |
 | `common.inc` | basics |
 | `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |
+| `cu.bat` | Windows: an archive decoded with `bk_code` from NVIDIA's driver, nvcc and clang (`GSTT2_CL_EXT`) |
+| `tools/clcuda.h`, `tools/clnvptx.h` | `bk_code`'s source for nvcc (as CUDA) and for clang without libclc |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
 | `tools/clbank.cpp` | the device's bank against the host's: cost, st, code, decoding (`steps=N`: the cost of every lane's first N bytes only, as the context search runs it) |

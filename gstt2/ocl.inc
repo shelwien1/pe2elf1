@@ -312,16 +312,34 @@ struct OclDev {
     if( p_clGetProgramInfo(p, CL_PROGRAM_BINARIES, sizeof(d), &d, 0)!=CL_SUCCESS ) return "";
     return s;
   }
-  // a program from a binary; 0 if it does not build
-  cl_program FromBinary(const std::string& s, const char* opts) {
+  // a program from a binary; 0 if it does not build (*log: why, if known)
+  cl_program FromBinary(const std::string& s, const char* opts, std::string* log = 0) {
     if( !p_clCreateProgramWithBinary || s.empty() ) return 0;
     const byte* c = (const byte*)s.data();
     size_t n = s.size();
     cl_int e = CL_SUCCESS, st = CL_SUCCESS;
     cl_program x = p_clCreateProgramWithBinary(ctx, 1, &dev, &n, &c, &st, &e);
-    if( e!=CL_SUCCESS || !x ) return 0;
-    if( p_clBuildProgram(x, 1, &dev, opts, 0, 0)!=CL_SUCCESS ) { p_clReleaseProgram(x); return 0; }
+    if( e!=CL_SUCCESS || !x ) { if( log ) *log = "clCreateProgramWithBinary: "+std::to_string(e); return 0; }
+    if( p_clBuildProgram(x, 1, &dev, opts, 0, 0)!=CL_SUCCESS ) { if( log ) *log = Log(x); p_clReleaseProgram(x); return 0; }
     return x;
+  }
+  // PTX that another compiler wrote, as NVIDIA's OpenCL takes it: its target
+  // texmode_independent, and its kernels' 64-bit parameters pointers to
+  // global memory (nvcc's PTX has neither; clang's nvcl PTX has both)
+  static void PtxForCl(std::string& s) {
+    const size_t t = s.find("\n.target ");
+    if( t!=std::string::npos ) {
+      size_t e = s.find('\n', t+1);
+      if( e!=std::string::npos && s.substr(t, e-t).find("texmode")==std::string::npos ) {
+        if( s[e-1]=='\r' ) e--;
+        s.insert(e, ", texmode_independent");
+      }
+    }
+    for( size_t a = s.find(".entry "); a!=std::string::npos; a = s.find(".entry ", a+1) ) {
+      size_t z = s.find(')', a);
+      for( size_t p = s.find(".param .u64 ", a); p<z; p = s.find(".param .u64 ", p+1) )
+        if( s.compare(p+12, 4, ".ptr")!=0 ) { s.insert(p+12, ".ptr .global .align 1 "); z += 22; }
+    }
   }
   static bool IsPtx(const std::string& s) { return s.find(".version")!=std::string::npos && s.find(".target")!=std::string::npos; }
   // the cache's file for a program (without its extension)
@@ -436,6 +454,14 @@ struct OclDev {
     if( m<z ) s.erase(m, s.find_first_not_of("0123456789 \t\r\n", s.find_first_of("0123456789", m))-m);
     s.insert(s.find('{', a), ".maxnreg "+std::to_string(cap)+"\n");
     return true;
+  }
+  // PTX with a kernel's work-group size, .reqntid, if it has none (clang
+  // leaves reqd_work_group_size out)
+  static void PtxReqntid(std::string& s, const std::string& kernel, int n) {
+    const size_t a = s.find(".entry "+kernel+"("), z = a==std::string::npos ? a : s.find('{', a);
+    if( z==std::string::npos ) return;
+    const std::string d = s.substr(a, z-a);
+    if( d.find(".reqntid")==std::string::npos && d.find(".maxntid")==std::string::npos ) s.insert(z, ".reqntid "+std::to_string(n)+", 1, 1\n");
   }
   // NVIDIA: the program again, with a kernel limited to cap registers.  Its
   // driver takes -cl-nv-maxrregcount and may ignore it (581.57 does), but a
