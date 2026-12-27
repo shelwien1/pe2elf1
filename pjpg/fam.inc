@@ -318,6 +318,10 @@ static INLINE void tc_put_sq(cm_cnt2s *const *c, bool four, __m256i sn) {
 static INLINE int tc_x20(const cm_cnt2 *, int p1) { return cm_stretch(p1); }
 static INLINE int tc_x20(const cm_cnt2s *c, int) { return c->sp; }
 
+// a prefix counter's rate by its count n (tc_fam::px_up()): 2 / (2n + 3),
+// Q16 (jv_fam's)
+static const u16 tc_pxr[16] = {43690, 26214, 18724, 14563, 11915, 10082, 8738, 7710, 6898, 6241, 5698, 5242, 4854, 4519, 4228, 3971};
+
 //  A family of a level: C is its configuration class (famcfg.inc), whose
 //  constants (the shape, the rates, which indices are hashed) shape the
 //  code here and, in the shipping build, are folded into it
@@ -341,6 +345,11 @@ template <int f_DEC, class C> struct tc_fam {
   cm_mix<3> mxm;
   int prp;          // an outside prediction of P(0) for the mixers, -1 for none
   const int *prpa;  // or one per node
+  //  (archive version 144) or, where pxl is set (null: none), counters of
+  //  the decision's node in a line of the prefix counters (JModel::px_take():
+  //  an edge's count), the node's at pxi (px_in(), px_up())
+  u16 *pxl;
+  u32 pxi;
   //  A magnitude code() expects the value near, -1 none: each decision
   //  then also sees the hint's own decision there while the value agrees
   //  with it so far, or which side of it the value went (hs: 0 no hint,
@@ -483,6 +492,7 @@ template <int f_DEC, class C> struct tc_fam {
       cn_v &= cnt[k] < cnt[k + 1];
     prp = -1;
     prpa = nullptr;
+    pxl = nullptr, pxi = 0;
     hint = -1;
     hs = 0;
   }
@@ -894,15 +904,35 @@ template <int f_DEC, class C> struct tc_fam {
       p1 = CM_PONE - 1;
     int pp = prpa ? prpa[node] : prp;
     cm_cnt2 *zc = hs ? &Z[((sz)bz * ND + (u32)node) * 5 + (u32)hs] : nullptr;
-    const int x20 = C::NAPM && !C::fa ? cm_stretch(p1) : tc_x20(r.cp[0], p1), x21 = pp >= 0 ? cm_stretch(pp) : 0,
+    const int x20 = C::NAPM && !C::fa ? cm_stretch(p1) : tc_x20(r.cp[0], p1), x21 = pp >= 0 ? cm_stretch(pp) : pxl ? px_in(node) : 0,
               x23 = zc ? cm_stretch(zc->P()) : 0;
     cm_x16<NIN> xp;
     mix_inputs(r, x20, x21, x23, xp);
     b = mix_code(node, b, xp);
+    if(pxl)
+      px_up(b);
     cnt_update(r, b);
     if(zc)
       zc->upd(b, C::rT, C::mwT);
     return b;
+  }
+  //  (version 144) a node's prefix counter (nodes 1 to 8 one each, the
+  //  rest the slot's last 7 by a hash): a 12-bit P(1) and a 4-bit count, 0
+  //  not seen; its input 4 times the stretched P(0), as an outside
+  //  prediction's (x 1 took 0.07 % more of mma.jpg, x -1 0.08 %, x 2 0.01
+  //  %, x 8 0.05 %)
+  INLINE int px_in(int node) {
+    pxi = node <= 8 ? (u32)node : 9 + (u32)(((u64)((u32)node * 0x9E3779B1u) * 7) >> 32);
+    const u32 c = pxl[pxi];
+    return (c & 15) ? -4 * cm_stretch((int)(c >> 4)) : 0;
+  }
+  //  (the rate 2 / (2n + 3), tc_pxr)
+  INLINE void px_up(int b) {
+    const u32 c = pxl[pxi], n = c & 15;
+    i32 p = n ? (i32)(c >> 4) : 2048;
+    p += (i32)(((i64)((b ? 4095 : 0) - p) * (i32)tc_pxr[n]) >> 16);
+    p = p < 1 ? 1 : p > 4094 ? 4094 : p;
+    pxl[pxi] = (u16)((u32)p << 4 | (n + (n < 15)));
   }
   //  the counters' probabilities, as the mixers' inputs (where cn_v, in
   //  r.st); A's (the first counter's) P

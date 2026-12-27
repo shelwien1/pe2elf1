@@ -233,6 +233,12 @@ a table twice the size (32 MB): mma.jpg 0.21 % smaller (1,217,757 to 1,215,185 b
 to decompress, 16 MB more; a 3840x2160 crop of it 0.11 %, a 2560x1600 crop 0.07 %. Smaller
 images are the same bytes. An archive of version 142 decompresses as before.
 
+Version 144 gives an edge's count (how many of an edge's seven coefficients are not zero) the
+prefix counters too, from the line of the edge's values, and doubles the values' input from
+them: mma.jpg 0.74 % smaller (1,215,185 to 1,206,171 bytes), as fast to decompress; crops of it
+0.5 % to 0.6 %, web pages 0.2 % to 0.26 %, screenshots 0.1 %. Photographs are the same bytes.
+An archive of version 143 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an

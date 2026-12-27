@@ -503,6 +503,10 @@ struct jv_fam {
   u16* pxl;
   u16 pxc;
   u32 pxd, pxi;
+  // (version 144) x[JV_NP] the stretch doubled (pxs 1): mma.jpg 0.04 %
+  // smaller, web pages 0.2 %, screenshots 0.1 %, text and code 0.03 %
+  // larger (x 2.5: code 0.3 % larger; x 1.5, x 3: mma.jpg larger)
+  u8 pxs;
   INLINE void pxslot() {
     u16* s = pxl[0] == pxc ? pxl : pxl[16] == pxc ? pxl + 16 : nullptr;
     if (!s) {
@@ -515,7 +519,7 @@ struct jv_fam {
   INLINE void pxset() {
     pxi = pxd <= 8 ? pxd : 9 + (u32)(((u64)jv_mix(pxd) * 7) >> 32);
     const u32 c = pxl[pxi];
-    x[JV_NP] = (c & 15) ? pj_st16[c >> 4] : 0;
+    x[JV_NP] = (c & 15) ? (i32)pj_st16[c >> 4] * (1 << pxs) : 0;
   }
   INLINE void pxupd(u32 b) {
     const u32 c = pxl[pxi], n = c & 15;
@@ -562,7 +566,7 @@ struct jv_fam {
     hf = nullptr, hpc = 0;
     mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
-    pxl = nullptr, pxc = 0, pxd = pxi = 0;
+    pxl = nullptr, pxc = 0, pxd = pxi = 0, pxs = 0;
     dry = meter = false, cost = 0;
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
