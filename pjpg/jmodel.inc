@@ -6332,7 +6332,15 @@ struct JModel : Model<f_DEC, LV> {
   // their k in lk. Each MCU row's decompression time guessed from its
   // blocks and their nonzero coefficients (fitted on 11 large photographs'
   // per-thread times: the luma 3.25 us a block and 0.93 a coefficient, a
-  // chroma plane 3.67 and 1.39, within 10 % and 25 %), and the part's time
+  // chroma plane 3.67 and 1.39, within 10 % and 25 %; a 4:4:4 part's, its
+  // first chroma plane of nine tenths of the luma's blocks or more, fitted
+  // on one CPU's times of 67 photographs: the luma 1.5 us a block and 1.0
+  // a coefficient, 8.1 and 0.63 where its edges are coded place by place
+  // (epf_), a chroma plane 3.25 and 0.88, with epf_ 4.0 and 1.13. With the
+  // first weights a 4:4:4 part's chroma was guessed 1.2 to 1.4 times as slow
+  // as it is, so that its last luma band took the most rows and the longest;
+  // with the second, a subsampled part's first band took too many: 1.5 MP
+  // photographs 5 to 12 % slower), and the part's time
   // for the cuts simulated row by row: each band's rows done one after
   // another from the start, Cb's each after its own row before and the
   // luma's row, Cr's after Cb's row too; and no less than all of the
@@ -6349,14 +6357,17 @@ struct JModel : Model<f_DEC, LV> {
     u64* const w = (u64*)mem_alloc(3 * (sz)rows * sizeof *w);  // (luma, Cb, Cr: each row's)
     memset(w, 0, 3 * (sz)rows * sizeof *w);
     u64 tot = 0;
+    const bool f = npl > 1 && 10 * (u64)pl[1].w * (u64)pl[1].h >= 9 * (u64)pl[0].w * (u64)pl[0].h;  // (4:4:4)
     for (int c = 0; c < npl; c++) {
       const JPlane& p = pl[c];
       const int vr = q_max(1, p.h / rows), k = c < 2 ? c : 2;
+      const bool e = c < 4 && epf_[c];
+      const u64 wa = !f ? (c ? 8 : 7) : !c ? (e ? 65 : 12) : e ? 32 : 26, wb = !f ? (c ? 3 : 2) : !c ? (e ? 5 : 8) : e ? 9 : 7;
       for (int y = 0; y < p.h; y++) {
         const short* b = p.coef + (sz)y * (sz)p.w * 64;
         u64 nz = 0;
         for (sz i = 0; i < (sz)p.w * 64; i++) nz += b[i] != 0;
-        const u64 v = c ? 8 * (u64)p.w + 3 * nz : 7 * (u64)p.w + 2 * nz;
+        const u64 v = wa * (u64)p.w + wb * nz;
         w[(sz)k * rows + q_min(y / vr, rows - 1)] += v, tot += v;
       }
     }

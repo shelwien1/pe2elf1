@@ -178,7 +178,12 @@ wheels_444 0.62 instead of 1.05; with `-t 1` 2 to 4 % more than without `-b` (kf
 instead of 1.29). The bands' states take memory: decompressing kf_25 at its peak 53 MB
 instead of 35, main_gray 37 instead of 21; compressing kf_25 87 MB instead of 49. Images of
 2^17 blocks or more give version 137's archives (but for the version byte), and an archive
-of version 137 decompresses as before.
+of version 137 decompresses as before. Since then the compressor guesses the planes' times of
+a 4:4:4 part by weights fitted on 4:4:4 photographs (the first weights took its chroma for
+1.2 to 1.4 times as slow as it is, so that its last luma band took the longest): with `-b`
+such photographs decompress on four CPUs up to 21 % faster (two of 13 2 to 3.5 % slower; wheels_444 0.346 s instead of
+0.432, A10 0.462 instead of 0.555, orig_all 1.19 instead of 1.44), their archives 0.03 %
+larger (13 of 110 files, +4,558 bytes); a subsampled or gray part's archive is unchanged.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
