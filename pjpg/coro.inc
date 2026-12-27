@@ -6306,6 +6306,16 @@ struct PjCoro : JModel<f_DEC, LV> {
   static constexpr u64 kRefBlocks = 256;  // (an earlier image's blocks at most so many times the image's)
   static constexpr u64 kRefCoef = (u64)1 << 20;  // (its blocks at most, kept as coefficients for a turned copy or a crop)
   static constexpr size_t kRefCrop = 64;         // (a crop's looked for among the latest so many)
+  // (a crop, as it is or resized smaller, taken under kRefCropD alone, not
+  // kRefSize: compared at so many places, and the resized at 22 scales, an
+  // unrelated picture's thumbnail comes under kRefSize at the least of them,
+  // 295 and 299 resized and 308 as it is among 96 small photographs (each
+  // such image taking another photograph's 384x256 as the kept image, which
+  // decompressing made its segment wait for those before it: 1.07 to 1.19
+  // s on four CPUs instead of 0.76, the archive 36 bytes longer), where 288
+  // parts of 24 photographs, a third to nine tenths of them each way, as
+  // they are or resized, came to 220 at most)
+  static constexpr i64 kRefCropD = 256;
   static INLINE u64 ref_mix(u64 h, u64 v) {
     h = (h ^ v) * 0x9E3779B97F4A7C15ull;
     return h ^ h >> 29;
@@ -6677,10 +6687,11 @@ struct PjCoro : JModel<f_DEC, LV> {
                 i64 at[2] = {0, 0}, cs[2] = {tx[t], ty[t]};
                 const i64 dt = t ? scene_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y) : 1000;
                 i64 dc = cr ? crop_diff(tu[t], tx[t], ty[t], r.t, r.X, r.Y, at) : 1000;
+                if (dc >= kRefCropD) dc = 1000;
                 if (cr && !t) {  // (or a crop resized smaller, of under 15/16 of it one way: else it is that one resized)
                   i64 a2[2], s2[2];
                   const i64 d2 = scrop_diff(tu[0], tx[0], ty[0], r.t, r.X, r.Y, a2, s2);
-                  if (d2 < dc && (s2[0] * 16 < r.X * 15 || s2[1] * 16 < r.Y * 15)) dc = d2, at[0] = a2[0], at[1] = a2[1], cs[0] = s2[0], cs[1] = s2[1];
+                  if (d2 < dc && d2 < kRefCropD && (s2[0] * 16 < r.X * 15 || s2[1] * 16 < r.Y * 15)) dc = d2, at[0] = a2[0], at[1] = a2[1], cs[0] = s2[0], cs[1] = s2[1];
                 }
                 if (dt < bt && 2 * dt < kdr) bt = dt, xt = k;
                 if (dc < bc && 2 * dc < kdr) bc = dc, xc = k, ct = t, cat[0] = at[0], cat[1] = at[1], csz[0] = cs[0], csz[1] = cs[1];

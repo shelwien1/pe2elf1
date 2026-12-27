@@ -739,10 +739,27 @@ static bool seg_rel(const PjRef& a, const PjRef& b, const i32 (*tu)[256], const 
     if (Compressor::scene_diff(a.t, a.X, a.Y, tu[t], tx[t], ty[t]) < Compressor::kRefSize) return true;
   return false;
 }
+// how far thumbnail b (tu, tx, ty: turned back by each transform) is from
+// a part of a's, as it is (turned where it does not fit so or is of the
+// other orientation) or resized smaller, as PjCoro::ref_find() looks for
+// one (kRefCropD and more: none)
+static i64 seg_crop(const PjRef& a, const PjRef& b, const i32 (*tu)[256], const i64* tx, const i64* ty) {
+  const i64 s = Compressor::kRefSide;
+  if (a.X < s || a.Y < s || b.X < s || b.Y < s) return Compressor::kRefCropD;
+  const bool c0 = tx[0] <= a.X && ty[0] <= a.Y && (b.X < b.Y) == (a.X < a.Y);
+  i64 d = Compressor::kRefCropD;
+  for (int t = 0; t < 8; t++) {
+    if (tx[t] > a.X || ty[t] > a.Y || (t && (!(t & 1) || c0))) continue;
+    i64 at[2], cs[2];
+    d = Min(d, Compressor::crop_diff(tu[t], tx[t], ty[t], a.t, a.X, a.Y, at));
+    if (!t) d = Min(d, Compressor::scrop_diff(tu[0], tx[0], ty[0], a.t, a.X, a.Y, at, cs));
+  }
+  return d;
+}
 // (compressor only) cuts (pj_segments()'s) with finer ones (its at
-// kSegFine) between them where no two images of one picture (seg_rel(),
-// among the latest kFineLook of a segment of cuts' alone) are on either
-// side of one, so that a set of unrelated photographs too small for cuts at
+// kSegFine) between them where no two images of one picture (seg_rel() or
+// seg_crop(), among the latest kFineLook of a segment of cuts' alone) are
+// on either side of one, or moved to the nearest such place, so that a set of unrelated photographs too small for cuts at
 // kSegMin is made in threads, each image after a finer cut losing only the
 // statistics the images before it taught (24 photographs of 768 x 512, 2.6
 // MB: their archive 0.24 % longer, compressed and decompressed on four CPUs
@@ -782,9 +799,20 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
   pl.whole = in, pl.scan = true;
   pool_run(pl, nthr);
   // each finer cut kept unless spanned (sp[c] > 0: cut c, before piece c,
-  // between two related images, or beside a piece that keeps its cuts out)
+  // beside a piece that keeps its cuts out; si[k] > 0, summed: the cut
+  // before image k, the pieces' images in order, between two related
+  // images), else moved to the nearest place before an image in the pieces
+  // either side of it that is not (where such cuts were dropped, 32
+  // photographs each at three sizes one after the other, 6.2 MB, made two
+  // segments, decompressed on four CPUs in 9.9 s, on one in 11.3)
   i32* sp = (i32*)mem_alloc((np + 2) * sizeof(i32));
   memset(sp, 0, (np + 2) * sizeof(i32));
+  size_t* g = (size_t*)mem_alloc((np + 1) * sizeof(size_t));  // (piece c's first image)
+  g[0] = 0;
+  for (size_t c = 0; c < np; c++) g[c + 1] = g[c] + jobs[c].refs.size();
+  const size_t ng = g[np];
+  i32* si = (i32*)mem_alloc((ng + 2) * sizeof(i32));
+  memset(si, 0, (ng + 2) * sizeof(i32));
   bool* big = (bool*)mem_alloc(np);  // (cut c, before piece c, one of cuts)
   big[0] = true;
   for (size_t c = 1, i = 0; c < np; c++) {
@@ -793,7 +821,7 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
   }
   struct Im {
     const PjRef* r;
-    size_t pc;
+    size_t k;
   };
   Buf<Im> win;  // (the latest kFineLook images since the last of cuts)
   win.Init();
@@ -814,24 +842,78 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
     for (size_t k = 0; k < rs.size(); k++) {
       const PjRef& b = rs[k];
       for (int t = 0; t < 8; t++) Compressor::thumb_turn(b.t, t, b.X, b.Y, tu[t], tx[t], ty[t]);
-      for (size_t w = 0; w < win.size(); w++)
-        if (win[w].pc < c && seg_rel(*win[w].r, b, tu, tx, ty)) sp[win[w].pc + 1]++, sp[c + 1]--;
+      // (and the image b is nearest a part of, if under kRefCropD: the
+      // nearest alone, as any pair compared would be another photograph's
+      // at times)
+      size_t wc = win.size();
+      i64 dc = Compressor::kRefCropD;
+      for (size_t w = 0; w < win.size(); w++) {
+        if (seg_rel(*win[w].r, b, tu, tx, ty)) si[win[w].k + 1]++, si[g[c] + k + 1]--;
+        const i64 d = seg_crop(*win[w].r, b, tu, tx, ty);
+        if (d < dc) dc = d, wc = w;
+      }
+      if (wc < win.size()) si[win[wc].k + 1]++, si[g[c] + k + 1]--;
       if (win.size() == kFineLook) memmove(win.data(), win.data() + 1, (kFineLook - 1) * sizeof(Im)), win.resize(kFineLook - 1);
-      win.push_back(Im{&b, c});
+      win.push_back(Im{&b, g[c] + k});
     }
   }
   win.Quit();
+  // (bl[k]: the cut before image k spanned; tl[k]: image k a JPEG's start
+  // after every image before it ends, a place to cut)
+  bool* bl = (bool*)mem_alloc(ng + 1);
+  bool* tl = (bool*)mem_alloc(ng + 1);
+  {
+    i32 r = 0;
+    u64 me = 0;
+    for (size_t c = 0, k = 0; c < np; c++)
+      for (size_t x = 0; x < jobs[c].refs.size(); x++, k++) {
+        const PjRef& b = jobs[c].refs[x];
+        r += si[k], bl[k] = r > 0;
+        tl[k] = b.at >= me && b.at + 2 < n && in[b.at] == 0xFF && in[b.at + 1] == 0xD8;
+        me = Max(me, b.at + b.len);
+      }
+    bl[ng] = false, tl[ng] = false;
+  }
   // the cuts kept, and each segment's images
   Buf<u64> nc;
   nc.Init();
   ext.clear(), en.clear(), en.push_back(0);
   i32 run = 0;
+  u64 last = 0;
+  const u64 zf = Max((u64)kSegFine, (u64)n / kSegN);
   for (size_t c = 0; c < np; c++) {
     run += sp[c];
-    if (c && (big[c] || run <= 0)) nc.push_back(u[c - 1]), en.push_back(ext.size());
     ext.append(jobs[c].refs.p, jobs[c].refs.size());
+    if (!c || (!big[c] && run > 0)) continue;
+    u64 v = u[c - 1];
+    size_t vk = g[c];
+    if (!big[c] && bl[g[c]]) {
+      // (a moved cut no nearer than 1.5 z, z pj_segments()'s length, to the
+      // cut before it: related images' segments cost more, their kept
+      // images' statistics learnt again; 96 small photographs in fours, each
+      // one's at two sizes and two qualities, 1.7 MB: 747,558 bytes in one
+      // segment, 763,146 in 6 (such cuts dropped), 777,845 in 12 (each
+      // moved), 768,144 in 8, decompressed on four CPUs in 0.76, 0.74 and
+      // 0.76 s)
+      if (u[c - 1] - last < zf * 3 / 2) continue;
+      const u64 e = c < u.size() ? u[c] : n;
+      u64 bd = ~(u64)0;
+      vk = ng + 1;
+      for (size_t k = g[c - 1] + 1; k < g[c + 1]; k++) {
+        if (bl[k] || !tl[k]) continue;
+        const PjRef& b = k < g[c] ? jobs[c - 1].refs[k - g[c - 1]] : jobs[c].refs[k - g[c]];
+        const size_t ld = pj_lead(in, (size_t)b.at);
+        const u64 p = b.at - ld > last ? b.at - ld : b.at;
+        if (p <= last || p >= e) continue;
+        const u64 d = p > u[c - 1] ? p - u[c - 1] : u[c - 1] - p;
+        if (d < bd) bd = d, v = p, vk = k;
+      }
+      if (vk > ng) continue;
+    }
+    nc.push_back(v), en.push_back(vk), last = v;
   }
   en.push_back(ext.size());
+  mem_free(g), mem_free(si), mem_free(bl), mem_free(tl);
   for (size_t c = 0; c < np; c++) jobs[c].refs.Quit(), jobs[c].out.Quit(), jobs[c].raw.Quit();
   mem_free(jobs), mem_free(sp), mem_free(big), u.Quit();
   cuts.swap(nc);

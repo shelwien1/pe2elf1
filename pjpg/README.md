@@ -1826,7 +1826,16 @@ archive is 2,506,835 bytes instead of 2,503,305 (+0.14 %), decompressed in 5.4 s
 25,209,090, decompressed in 31.4 s instead of 39.9 (medians of 3, the machine's times spread by
 10 %). Sets of related images keep every finer cut out and take the same bytes as before: the
 19 validation photographs (several copies of each picture, apart in the tar), 27 photographs in
-pairs, a burst, the corpus's images. 3 MB of text alone is not cut. Each segment costs the
+pairs, a burst, the corpus's images. Since the release after version 141 a finer cut with
+related images on either side moves instead to the nearest place before an image that none
+spans, no nearer than 1.5 segments to the cut before it, and a crop of another photograph
+(found under `kRefCropD`) no longer counts: 32 photographs each at 1024, 640 and 320 wide, one
+after the other (6.2 MB), take 10 segments instead of 2, 2,421,324 bytes instead of 2,412,630
+(+0.36 %), decompressed in 4.5 s instead of 11.2; 24 photographs each followed by four crops
+(6.8 MB) 3.6 s instead of 11.0 (+0.04 %); 96 small photographs in fours (each one's two sizes
+and qualities, 1.7 MB) 768,144 instead of 763,182 (+0.65 %) in 0.76 s instead of 1.07 to 1.19
+(two of their segments had waited for another's image, wrongly taken as a crop's). 3 MB of
+text alone is not cut. Each segment costs the
 decompressor about 6 ms more on one core (the 24 photographs with `-t 1`: 5.29 s, 5.39 in 11
 segments). The most memory, decompressing the 24 at 384x256, is 64 MB instead of 37,
 compressing the 24 at 768x512 101 MB instead of 54; the archive is the same whatever `-t` is.
