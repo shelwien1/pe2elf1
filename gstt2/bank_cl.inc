@@ -1297,7 +1297,8 @@ struct BankCl {
   // bk_upd read as one sum), then the source (tools/clcuda.h
   // makes it CUDA's for nvcc, tools/clnvptx.h has the builtins for clang;
   // cu.bat).  If dir/tag.ptx is there, it is the kernel, with the cap, in
-  // place of the driver's build.
+  // place of the driver's build (clang's kernel that only calls a function
+  // with its body: that body in it, PtxInlineStub).
   static cl_program External(OclDev& D, const Shape& z, const std::string& src, const std::string& o, const std::string& tag, bool* prof, std::string* how, int* regs) {
     const char* dir = getenv("GSTT2_CL_EXT");
     if( !dir || !*dir ) return 0;
@@ -1331,6 +1332,8 @@ struct BankCl {
     if( !read(f+".cl", old) || old!=cl ) if( const char* e = OclDev::Put(f+".cl", cl) ) say("gstt2: opencl: GSTT2_CL_EXT: cannot write %s.cl: %s\n", f.c_str(), e);
     std::string s;
     if( !read(f+".ptx", s) ) return 0;
+    const int in = OclDev::PtxInlineStub(s, "bk_code");    // (clang's kernel as a call)
+    if( in<0 ) say("gstt2: opencl: GSTT2_CL_EXT: %s.ptx: bk_code calls __clang_ocl_kern_imp_bk_code, which gstt2 cannot move into it; loaded as it is\n", f.c_str());
     OclDev::PtxForCl(s);
     OclDev::PtxReqntid(s, "bk_code", z.w*z.lg);
     if( z.cap ) OclDev::PtxCap(s, "bk_code", z.cap);
@@ -1343,7 +1346,7 @@ struct BankCl {
     const int r = OclDev::Regs(D.Log(pr), "bk_code");
     if( prof ) *prof = z.prof;
     if( regs ) *regs = r;
-    if( how ) *how = " (from "+f+".ptx"+(z.cap ? ", .maxnreg "+std::to_string(z.cap) : std::string())+")"+(r ? " "+std::to_string(r)+" registers" : std::string());
+    if( how ) *how = " (from "+f+".ptx"+(in>0 ? ", clang's call inlined" : "")+(z.cap ? ", .maxnreg "+std::to_string(z.cap) : std::string())+")"+(r ? " "+std::to_string(r)+" registers" : std::string());
     return pr;
   }
   // the program for a shape.  NVIDIA's options: the register cap; ASM, the

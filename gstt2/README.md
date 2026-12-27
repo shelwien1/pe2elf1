@@ -955,8 +955,16 @@ Nothing is read back except the loss, once per epoch:
   spills; nvcc 13.0's 3,248, 12 bytes spilled; clang 18's 3,832 with
   libclc, 3,688 without (76 bytes spilled). Static counts say nothing of
   loops and inlining: the 3090 decides. On it (logM_d's archive, `-l 1312
-  -C 8`) the driver's `bk_code` at W = 32 takes 220 µs a launch, 31.7 MB/s;
-  nvcc's 244.5 µs, 29.5 MB/s, the same output.
+  -C 8`) the driver's `bk_code` at W = 32 takes 220 µs a launch, 31.6 MB/s;
+  nvcc's 244.5 µs, 29.5 MB/s; clang 23's 302 µs (`-O3`) and 299 µs
+  (`-fno-unroll-loops`), 25.4 MB/s; all with the same output. clang
+  newer than 18 makes the kernel a stub that calls a `.func` with its
+  body, which reads `Par` from local memory (a 136 to 152 byte stack
+  frame) and gets its parameters copied; gstt2 now moves the body into
+  the entry and reads `Par` with `ld.param`, as the driver's PTX does
+  (the log: "clang's call inlined"). ptxas 13.0 then makes clang 23's
+  3,424 instructions (`-O3`) and 3,264 (`-fno-unroll-loops`), 128
+  registers, no spills; the timings above are of the calls.
 
 ## Archive format
 

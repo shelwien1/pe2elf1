@@ -32,7 +32,9 @@ static std::string g_cl_cache;
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
 #include <CL/cl.h>
 #include <map>
+#include <set>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32) || defined(_MSC_VER)
 extern "C" {
@@ -340,6 +342,119 @@ struct OclDev {
       for( size_t p = s.find(".param .u64 ", a); p<z; p = s.find(".param .u64 ", p+1) )
         if( s.compare(p+12, 4, ".ptr")!=0 ) { s.insert(p+12, ".ptr .global .align 1 "); z += 22; }
     }
+  }
+  // clang (newer than 18) compiles an OpenCL kernel k to a .func
+  // __clang_ocl_kern_imp_k that k's .entry only calls: k is then a
+  // function's body, which reads its by-value struct from local memory
+  // (ld.local), gets its other parameters copied and its register cap
+  // through a call.  This moves the function's body into the entry, its
+  // parameters the entry's, the struct read with ld.param through the
+  // addresses made of its own (as NVIDIA's PTX reads it).  1: done, 0: no
+  // such function, -1: a function this cannot move (s as it was).
+  static int PtxInlineStub(std::string& s, const std::string& k) {
+    const std::string imp = "__clang_ocl_kern_imp_"+k, fn = "\n.func "+imp;
+    if( s.find(fn)==std::string::npos ) return 0;
+    std::string t = s;
+    auto close = [&t](size_t a) {               // the '}' of the '{' at a
+      int d = 0;
+      for( size_t i = a; i<t.size(); i++ ) {
+        if( t[i]=='/' && i+1<t.size() && t[i+1]=='/' ) { i = t.find('\n', i); if( i==std::string::npos ) break; continue; }
+        if( t[i]=='{' ) d++;
+        else if( t[i]=='}' && --d==0 ) return i;
+      }
+      return std::string::npos;
+    };
+    auto open = [&t](size_t a) {                // the '{' after a, past comments
+      for( size_t i = a; i<t.size(); i++ ) {
+        if( t[i]=='/' && i+1<t.size() && t[i+1]=='/' ) { i = t.find('\n', i); if( i==std::string::npos ) break; continue; }
+        if( t[i]=='{' ) return i;
+        if( t[i]==';' ) break;
+      }
+      return std::string::npos;
+    };
+    // the function's definition (a declaration ends its parameters with ';')
+    size_t f = std::string::npos, fb = 0;
+    for( size_t a = t.find(fn); a!=std::string::npos && f==std::string::npos; a = t.find(fn, a+1) ) {
+      const size_t p = t.find("\n)", a);
+      if( p==std::string::npos ) return -1;
+      if( (fb = open(p+2))!=std::string::npos ) f = a;
+    }
+    const size_t fe = f==std::string::npos ? f : close(fb);
+    if( fe==std::string::npos ) return -1;
+    std::string body = t.substr(fb+1, fe-fb-1);
+    for( size_t p = 0; (p = body.find(imp+"_param_", p))!=std::string::npos; p += k.size() )
+      body.replace(p, imp.size(), k);
+    // the struct's address and the addresses made of it: then only loads
+    std::vector<std::string> ls;
+    for( size_t a = 0, b; a<body.size(); a = b+1 ) {
+      b = body.find('\n', a);
+      if( b==std::string::npos ) b = body.size();
+      ls.push_back(body.substr(a, b-a));
+    }
+    auto regs = [](const std::string& l) {      // its registers, the first the destination
+      std::vector<std::string> r;
+      const size_t c = l.find("//");
+      for( size_t i = 0; i<l.size() && i<c; i++ )
+        if( l[i]=='%' && i+1<l.size() && isalpha((unsigned char)l[i+1]) ) {
+          size_t j = i+1;
+          while( j<l.size() && (isalnum((unsigned char)l[j]) || l[j]=='_') ) j++;
+          r.push_back(l.substr(i, j-i));
+          i = j-1;
+        }
+      return r;
+    };
+    auto op = [](const std::string& l) { const size_t a = l.find_first_not_of(" \t"); return a==std::string::npos ? std::string() : l.substr(a, l.find_first_of(" \t", a)-a); };
+    std::set<std::string> D;
+    for( const std::string& l : ls )
+      if( (op(l)=="mov.b64" || op(l)=="mov.u64") && l.find(", "+k+"_param_0;")!=std::string::npos && !regs(l).empty() ) D.insert(regs(l)[0]);
+    for( bool more = true; more; ) {
+      more = false;
+      for( const std::string& l : ls ) {
+        const std::string o = op(l);
+        if( o!="add.s64" && o!="add.u64" && o!="mov.b64" && o!="mov.u64" ) continue;
+        const std::vector<std::string> r = regs(l);
+        if( r.size()<2 || D.count(r[0]) ) continue;
+        for( size_t i = 1; i<r.size(); i++ ) if( D.count(r[i]) ) { D.insert(r[0]); more = true; break; }
+      }
+    }
+    for( std::string& l : ls ) {
+      const std::vector<std::string> r = regs(l);
+      bool any = false;
+      for( const std::string& x : r ) any |= D.count(x)>0;
+      if( !any ) continue;
+      const std::string o = op(l);
+      if( (o.compare(0, 4, "add.")==0 || o.compare(0, 4, "mov.")==0) && D.count(r[0]) ) continue;
+      const size_t q = l.find('[');
+      if( o.compare(0, 9, "ld.local.")!=0 || q==std::string::npos ) return -1;
+      bool addr = false, other = false;
+      for( const std::string& x : regs(l.substr(0, q)) ) other |= D.count(x)>0;
+      for( const std::string& x : regs(l.substr(q)) ) addr |= D.count(x)>0;
+      if( other || !addr ) return -1;
+      l.replace(l.find("ld.local."), 9, "ld.param.");
+    }
+    body.clear();
+    for( size_t i = 0; i<ls.size(); i++ ) body += ls[i]+(i+1<ls.size() ? "\n" : "");
+    // the definition out (and its ".globl" comment), the declarations out
+    size_t a = f+1;
+    const size_t lb = f ? t.rfind('\n', f-1) : std::string::npos;
+    const std::string gl = "\t// .globl\t"+imp;          // (its line may end in \r)
+    if( lb!=std::string::npos && f-lb-1>=gl.size() && f-lb-1<=gl.size()+1 && t.compare(lb+1, gl.size(), gl)==0 ) a = lb+1;
+    t.erase(a, fe+1-a);
+    for( size_t d; (d = t.find(fn))!=std::string::npos; ) {
+      const size_t p = t.find("\n)", d), c = p==std::string::npos ? p : t.find(';', p);
+      if( c==std::string::npos ) return -1;
+      t.erase(d+1, c-d);
+    }
+    // the entry's body: the function's
+    const size_t e = t.find("\n.entry "+k+"(");
+    const size_t ep = e==std::string::npos ? e : t.find("\n)", e);
+    const size_t eb = ep==std::string::npos ? ep : open(ep+2);
+    const size_t ee = eb==std::string::npos ? eb : close(eb);
+    if( ee==std::string::npos ) return -1;
+    t.replace(eb+1, ee-eb-1, body);
+    if( t.find(imp)!=std::string::npos ) return -1;
+    s = t;
+    return 1;
   }
   static bool IsPtx(const std::string& s) { return s.find(".version")!=std::string::npos && s.find(".target")!=std::string::npos; }
   // the cache's file for a program (without its extension)
