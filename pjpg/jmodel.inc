@@ -1292,6 +1292,10 @@ struct JModel : Model<f_DEC, LV> {
   const short* mtc_;
   int mtk_, mtrun_, mtmiss_, mtstk_, mtnp_;
   u32 mtph_, mtpk_[128];
+  // (a symbol's prefix looked for where its candidate is next read: its
+  // key, its plane (-1: none) and mtnp_ then: mt_sym(), mt_fin())
+  u32 mtq_;
+  int mtqc_, mtqn_;
   u16 mtf_[80][2];
   bool mtcp_;
   int mtbk_;
@@ -1646,7 +1650,7 @@ struct JModel : Model<f_DEC, LV> {
     fits_on = false, fits_prev = 0, vh_ = nullptr, vhon_ = false, vlr_ = 0;
     memset(vmf_, 0, sizeof vmf_), memset(mtsh_, 0, sizeof mtsh_);
     mtn_.Init(), mtp_.Init(), mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr;
-    mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0;
+    mtk_ = mtrun_ = mtmiss_ = mtstk_ = mtnp_ = 0, mtph_ = 0, mtq_ = 0, mtqc_ = -1, mtqn_ = 0;
     mtcp_ = false, mtbk_ = -1, mtb0_ = nullptr;
     mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtis_ = false, mtkv_ = nullptr, mtev_ = nullptr, mtevn_ = 0;
     mtwm_ = nullptr, mtpm_ = 0;
@@ -2187,7 +2191,7 @@ struct JModel : Model<f_DEC, LV> {
     mtn_.Quit(), mtp_.Quit(), free(mth_), free(mthit_);
     // (and no block copied: a plane without the match model reads mtcp_
     // too, after a plane whose last block coded was its candidate's)
-    mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr, mtcp_ = false, mtbk_ = -1;
+    mth_ = nullptr, mthit_ = nullptr, mtc_ = nullptr, mtqc_ = -1, mtcp_ = false, mtbk_ = -1;
     if (mtiu_ != mtlu_) free(mtiu_);
     if (mtio_ != mtlo_) free(mtio_);
     free(mtpx_), free(mtcx_), mtpx_ = nullptr, mtiu_ = nullptr, mtio_ = nullptr, mtcx_ = nullptr, mtis_ = false;
@@ -2227,7 +2231,7 @@ struct JModel : Model<f_DEC, LV> {
   }
   // the block's candidate, before it is coded
   void mt_pre(int c, int bx, int by) {
-    mtc_ = nullptr, mtph_ = 0x3c6ef372u, mtnp_ = 0, mtis_ = false;
+    mtc_ = nullptr, mtqc_ = -1, mtph_ = 0x3c6ef372u, mtnp_ = 0, mtis_ = false;
     if (!mth_) return;
     const JPlane& P = pl[c];
     const sz bi = (sz)by * (sz)P.w + (sz)bx;
@@ -2243,6 +2247,7 @@ struct JModel : Model<f_DEC, LV> {
   // offsets)
   void mt_post(int c, int bx, int by) {
     if (!mth_) return;
+    mt_fin();
     const JPlane& P = pl[c];
     const sz bi = (sz)by * (sz)P.w + (sz)bx;
     const short* s = P.coef + bi * 64;
@@ -2268,18 +2273,49 @@ struct JModel : Model<f_DEC, LV> {
     // fewer bytes, mma.jpg 0.23 %, but a photograph's tables 90 MB more)
     // ((version 140) a shallow plane's up to kMtDeep)
     const int np = mtsh_[c] && mtnp_ > kMtDeep ? kMtDeep : mtnp_;
-    for (int i = 0, nn = 0; i < np && nn < 8; i++) nn += mtp_.put(mtpk_[i], b1);
+    const sz pm = mtp_.cap - 1;
+    for (int i = 0; i < np && i < 4; i++) __builtin_prefetch(mtp_.t + ((sz)mtpk_[i] & pm));
+    for (int i = 0, nn = 0; i < np && nn < 8; i++) {
+      if (i + 4 < np) __builtin_prefetch(mtp_.t + ((sz)mtpk_[i + 4] & (mtp_.cap - 1)));
+      nn += mtp_.put(mtpk_[i], b1);
+    }
+    // (the next block's neighbour keys' slots fetched for its mt_pre())
+    if (bx + 1 < P.w) {
+      const u32 nl = mth_[bi], na = by ? mth_[bi + 1 - (sz)P.w] : 0;
+      const sz nm = mtn_.cap - 1;
+      if (nl && na) __builtin_prefetch(mtn_.t + ((sz)mt_mix(nl * 0x9e3779b1u ^ na) & nm));
+      if (nl) __builtin_prefetch(mtn_.t + ((sz)mt_mix(nl ^ 0x51ed27u) & nm));
+      if (na) __builtin_prefetch(mtn_.t + ((sz)mt_mix(na ^ 0x2c1b3c6du) & nm));
+    }
   }
   // a symbol of the block coded (sym: its place and value; miss, not the
   // candidate's or no candidate): its prefix's key; a miss takes the last
   // block of the same prefix as the candidate, where there is one (but not
   // in place of an offset's window: version 88)
+  // (the find put off to where the candidate is next read, mt_fin(), and
+  // its slot fetched now: the table is megabytes, and each symbol's context
+  // made between)
   INLINE void mt_sym(int c, u32 sym, bool miss) {
     if (!mth_) return;
+    mt_fin();
     mtph_ = mt_mix(mtph_ * 0x9e3779b1u ^ sym);
     if (mtnp_ < 128) mtpk_[mtnp_++] = mtph_;
-    if (miss && !mtis_ && !(mtsh_[c] && mtnp_ > kMtDeep))
-      if (const u32 f = mtp_.find(mtph_)) mtc_ = pl[c].coef + (sz)(f - 1) * 64, mtk_ = 3, mtrun_ = mtnp_, mtmiss_ = 0;
+    if (miss && !mtis_ && !(mtsh_[c] && mtnp_ > kMtDeep)) {
+      __builtin_prefetch(mtp_.t + ((sz)mtph_ & (mtp_.cap - 1)));
+      mtq_ = mtph_, mtqc_ = c, mtqn_ = mtnp_;
+    }
+  }
+  // the find mt_sym() put off (n: the place read next, its candidate's
+  // value fetched where the candidate is new)
+  INLINE void mt_fin(int n = 0) {
+    if (mtqc_ < 0) return;
+    const u32 f = mtp_.find(mtq_);
+    const int c = mtqc_;
+    mtqc_ = -1;
+    if (f) {
+      mtc_ = pl[c].coef + (sz)(f - 1) * 64, mtk_ = 3, mtrun_ = mtqn_, mtmiss_ = 0;
+      __builtin_prefetch(mtc_ + n);
+    }
   }
   // a value's or count's result against the candidate's
   INLINE void mt_res(i32 v, i32 cv) {
@@ -3230,6 +3266,7 @@ struct JModel : Model<f_DEC, LV> {
   // above where there is none) and of whether the kept block has no
   // nonzero AC value, 1 to 7 or more
   bool kb_flag(short* cur, int bx, int w, bool whole, const short* kv) {
+    mt_fin();
     if (!whole) {
       kbr_[bx] = 0;
       return false;
@@ -3306,6 +3343,7 @@ struct JModel : Model<f_DEC, LV> {
   // codes one, mt_ibc(); the flag is coded for it too: eight drawn images
   // 0.09 % smaller; version 89: a block with a candidate too, in its place)
   void mt_bflag(short* cur, int bx, int by, int w, bool whole) {
+    mt_fin();
     mtcp_ = false, mtbk_ = -1;
     // (-v: the offsets and this flag a stage of their own, "block copies",
     // a symbol a block; before, the stage of the block before's last)
@@ -7577,6 +7615,7 @@ struct JModel : Model<f_DEC, LV> {
       // this one's (mt_bit()); (version 103) where the block is copied, its
       // own (it is the candidate's, or the kept block's, kb_flag())
       u32 mc = 0;
+      mt_fin();
       if (const short* ms = mtcp_ ? cur : mtc_)
         for (int j = 0; j < 49; j++) mc += ms[jz.inter[j]] != 0;
       const int mx = mtc_ ? mt_cctx(bx, by, w) : 0;
@@ -7741,7 +7780,7 @@ struct JModel : Model<f_DEC, LV> {
       const bool pq = ENC && pp_on_;
       if (vhon_ && !pq) this->v_ac.hf = this->v_ah.hf = vh(ci, n);
       i32 mcv = 0;  // (version 86: the candidate's, where the plane takes the match model)
-      if (mth_) mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ac, this->v_ah, mcv);
+      if (mth_) mt_fin(n), mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ac, this->v_ah, mcv);
       if (pq && vhon_) pp_hf(vh(ci, n), 0, q_abs((i32)cur[n]) < 255 ? q_abs((i32)cur[n]) : 255, false);
       i32 val = mtcp_ ? (i32)cur[n]
                 : pq  ? (pp_value(this->v_ac, this->v_ah, 0, PP_AC, c.D, c.X, cur[n], left != rem, c.pd8, pls, pls, c.lse), (i32)cur[n])
@@ -7884,6 +7923,7 @@ struct JModel : Model<f_DEC, LV> {
       // blends (all the edge unknown) expect nonzero, |p| a half step or
       // more; ed's left and cnt contexts then those of i + 1 to 7 and of i
       // to 7, each with the nonzeros so far. -0.5 % on large photographs
+      mt_fin();
       const bool epl = (this->eb_v130_ || ep_cur_) && ac_on && !mtc_ && !mtcp_ && !mth_;
       u32 rexp[9];
       rexp[8] = 0;
@@ -7926,6 +7966,7 @@ struct JModel : Model<f_DEC, LV> {
         // (version 86) the candidate's count on this edge, and the flag
         // where the block's symbols so far were all the candidate's
         u32 mc = 0;
+        mt_fin();
         if (const short* ms = mtcp_ ? cur : mtc_)
           for (int i = 1; i < 8; i++) mc += ms[idx(i)] != 0;
         const int mx = mt_ectx(edge);
@@ -7993,7 +8034,7 @@ struct JModel : Model<f_DEC, LV> {
         const bool pq = ENC && pp_on_;
         if (vhon_ && !pq) this->v_ed.hf = this->v_eh.hf = vh(ci, n);
         i32 mcv = 0;
-        if (mth_) mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ed, this->v_eh, mcv);
+        if (mth_) mt_fin(n), mcv = mtc_ ? mtc_[n] : 0, pq ? pp_mt(mcv) : mt_on(this->v_ed, this->v_eh, mcv);
         if (pq && vhon_) pp_hf(vh(ci, n), 0, q_abs((i32)cur[n]) < 255 ? q_abs((i32)cur[n]) : 255, false);
         i32 val = mtcp_ ? (i32)cur[n]
                   : pq  ? (pp_value(this->v_ed, this->v_eh, 1, PP_ED, D, nullptr, cur[n], epl || eleft != (u32)(8 - i), p6, p6, mu, ev), (i32)cur[n])
@@ -8256,6 +8297,7 @@ struct JModel : Model<f_DEC, LV> {
         this->v_dc.hpc = this->v_dh.hpc = pred_dc;
       }
       if (mth_) {
+        mt_fin();
         const i32 mcv = mtc_ ? (i32)mtc_[0] - pred_dc : 0;
         pq ? pp_mt(mcv) : mt_on(this->v_dc, this->v_dh, mcv);
       }
