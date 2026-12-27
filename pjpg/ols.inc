@@ -357,7 +357,12 @@ struct jols {
         const i64 bi = q_clamp<i64>(b[i] >> s, -((i64)1 << 46), (i64)1 << 46);
         __m128i h = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
         const i64 r0 = (bi << 16) - (h_lo64(h) + h_hi64(h) + (i64)ridge * w[i]);
-        const i32 wn = (i32)q_clamp<i64>(w[i] + (r0 - lc) / d, -JOLS_WMAX, JOLS_WMAX);
+        // ((r0 - lc) / d by its magnitude, the sign put back: half of them
+        // negative, which the compiler's test for a 32-bit division (a
+        // branch) sends to the 64-bit one at random; nearly all magnitudes
+        // are under 2^32)
+        const i64 x = r0 - lc, aq = (i64)(q_abs64(x) / (u32)d);
+        const i32 wn = (i32)q_clamp<i64>(w[i] + (x < 0 ? -aq : aq), -JOLS_WMAX, JOLS_WMAX);
         w[i] = wn;
         if (i + 1 < n) lc = lo[i + 1] + (i64)(i32)t[i + 1] * wn;
         // (lo[] at and left of i + 1 is read no more; wn in both halves of

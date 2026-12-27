@@ -22,10 +22,12 @@ struct jvx {
 
 // --- komla-jpeg's quantizers
 // magnitude bucket: 0,1,2,3,4-5,6-7,8-11,12-15,16-23,... (to 15)
+// (without a branch: its inputs, neighbours' magnitudes, are no pattern a
+// predictor learns; l the top bit, of 2v the bit below it)
 static INLINE u32 q_mb(u32 v) {
-  if (v < 4) return v;
-  u32 l = 31 - (u32)__builtin_clz(v);
-  u32 r = 2 * l + ((v >> (l - 1)) & 1);
+  const u32 l = 31 - (u32)__builtin_clz(v | 1);
+  u32 r = 2 * l + (u32)(((u64)v << 1 >> l) & 1);
+  r = v < 2 ? v : r;
   return r < 15 ? r : 15;
 }
 static INLINE u32 q_abs(i32 v) { return v < 0 ? 0u - (u32)v : (u32)v; }
@@ -55,19 +57,22 @@ static INLINE u32 q_nzb(u32 n) {
 }
 // a signed prediction in 1/8 steps: 0-30, 15 for about zero
 static INLINE u32 q_pb(i32 p8) {
-  u32 a = q_abs(p8);
-  u32 m = a < 4 ? 0u : (q_mb(a >> 2) < 14 ? q_mb(a >> 2) : 14) + 1;
-  return p8 < 0 ? 15 - m : 15 + m;
+  const u32 a = q_abs(p8), s = (u32)(p8 >> 31);
+  u32 m = q_mb(a >> 2);
+  m = a < 4 ? 0u : (m < 14 ? m : 14) + 1;
+  return 15 + ((m ^ s) - s);
 }
 // a signed distance in 1/8 steps: 0-23
 static INLINE int q_db(i64 d) {
   u64 a64 = q_abs64(d);
   u32 a = a64 > (1u << 30) ? (1u << 30) : (u32)a64;
-  u32 m = a < 2 ? 0u : (q_mb(a >> 1) < 11 ? q_mb(a >> 1) : 11);
-  return d < 0 ? 11 - (int)m : 12 + (int)m;
+  u32 m = q_mb(a >> 1);
+  m = a < 2 ? 0u : m < 11 ? m : 11;
+  return 12 + (int)(m ^ (u32)(d >> 63));
 }
 // rounded division by 8
-static INLINE i32 q_r8(i32 p) { return p >= 0 ? (p + 4) >> 3 : -((-p + 4) >> 3); }
+// (halves away from zero: for p < 0, -((-p + 4) >> 3) = (p + 3) >> 3)
+static INLINE i32 q_r8(i32 p) { return (p + 4 - (p < 0)) >> 3; }
 
 // --- the numerics
 // a 16-bit probability from the stretch domain (clamped to +-2047)
@@ -274,9 +279,12 @@ static INLINE void jv_vupd(__m256i e, const u32* c, u32 bit, u32 lim, u32* o) {
     r = _mm256_setr_epi32((int)rr[c[0] & 1023], (int)rr[c[1] & 1023], (int)rr[c[2] & 1023], (int)rr[c[3] & 1023],
                           (int)rr[c[4] & 1023], (int)rr[c[5] & 1023], (int)rr[c[6] & 1023], (int)rr[c[7] & 1023]);
   }
-  __m256i d = bit ? _mm256_sub_epi32(_mm256_set1_epi32(1 << 22), p) : p;
+  // (by the bit's mask, not a branch: a sign's or a mantissa bit's, which
+  // nothing after branches on, the predictor misses half the time)
+  const __m256i M = _mm256_set1_epi32(-(i32)bit);
+  __m256i d = _mm256_blendv_epi8(p, _mm256_sub_epi32(_mm256_set1_epi32(1 << 22), p), M);
   __m256i inc = _mm256_srli_epi32(_mm256_mullo_epi32(_mm256_srli_epi32(d, 7), r), 9);
-  __m256i np = bit ? _mm256_add_epi32(p, inc) : _mm256_sub_epi32(p, inc);
+  __m256i np = _mm256_blendv_epi8(_mm256_sub_epi32(p, inc), _mm256_add_epi32(p, inc), M);
   __m256i nn = _mm256_sub_epi32(n, _mm256_cmpgt_epi32(_mm256_set1_epi32((int)lim), n));
   __m256i s = _mm256_xor_si256(_mm256_or_si256(_mm256_slli_epi32(np, 10), nn), _mm256_set1_epi32((int)JV_X1));
   _mm256_store_si256((__m256i*)o, s);
@@ -933,7 +941,8 @@ struct jv_fam {
     i64 d = (q_clamp<i64>(x8 - (i64)pmu8, -((i64)1 << 22), (i64)1 << 22) * 256 * pinv) >> 32;
     if (kind == 0) return (i64)jv_squash((i32)q_clamp<i64>(d, -2047, 2047));
     d = q_clamp<i64>(d, -4095, 4095);
-    return d < 0 ? (i64)(pj_lap[-d] >> 1) : 65536 - (i64)(pj_lap[d] >> 1);
+    const i64 l = (i64)(pj_lap[d < 0 ? -d : d] >> 1);  // (one load, the side by a select)
+    return d < 0 ? l : 65536 - l;
   }
   // its mass of |value| >= a (a >= 1; 0: none), of both kinds, in t; the
   // mass in [a, b) is tail(a) - tail(b)
@@ -942,11 +951,12 @@ struct jv_fam {
       t[0] = t[1] = 0;
       return;
     }
-    for (int i = 0; i < 4; i++)
-      if (tk[i] == a) {
-        t[0] = tm[i][0], t[1] = tm[i][1];
-        return;
-      }
+    int h = -1;  // (the first of the four that is a, by selects: one branch, not four)
+    for (int i = 3; i >= 0; i--) h = tk[i] == a ? i : h;
+    if (h >= 0) {
+      t[0] = tm[h][0], t[1] = tm[h][1];
+      return;
+    }
     const int i = tn++ & 3;
     for (int k = 0; k < 2; k++) {
       const i64 l = cdf(-8 * a + 4, k);
