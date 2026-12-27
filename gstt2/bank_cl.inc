@@ -157,12 +157,6 @@ inline int hdot16(int z, int4 w, int4 h) { return dp4ss(dp4ss(dp4ss(dp4ss(z, w.x
 // (volatile: else the compiler may load ahead of the test that guards the load.
 // NVIDIA's did in every kernel of W = 64 and 128: the network's weights in a run
 // without one, and for work-items that have no row, from past a buffer's end)
-// a line on its way to L2 (GSTT2_CL_OPT=-DPFS, -DPFA: timing experiments)
-#ifdef WIDE
-#define PREF(p) ASM volatile("prefetch.global.L2 [%0];" :: "l"((ulong)(p)))
-#else
-#define PREF(p) prefetch((__global const uchar*)(p), 64)
-#endif
 #ifdef WIDE
 inline int4 ld4(__global const int4* p) {
   int a, b, c, d;
@@ -268,6 +262,7 @@ inline int vdot(__global const int4* NV, __global const i64* NC, int mv, __local
 #endif
 
 #if PART==1
+typedef char bk_lge_fits[BLKS*16>=8*SETS ? 1 : -1];   // lge in lps
 // LG>1: a warp's lanes, W work-items each.  The narrow stages (a byte's
 // fields, the matches, the bits, the 15 nodes' second layer) take one
 // work-item of a lane or 16: at W = 32 the warp runs them for one lane, here
@@ -291,10 +286,15 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   __local CodeB lyb_[LG];
 #endif
   __local Conf lcf_[LG];
-  __local int lps_[LG][BLKS*16], lpr_[LG][16], lsb_[LG][16], lzn_[LG][16], lzs_[LG][2*H], lsum_[LG][2*H], lg_[LG][1];
+  // (lps: the first layer's sums by block; between the second layer and the
+  // next half's first layer, lge: the half's first-layer rows, the error to
+  // learn from, node and place. The NVIDIA compilers give each work-group 1 KB
+  // of shared memory besides its own, and an SM 100 KB: with 16 lanes an SM
+  // a lane has 5,376 bytes, 72 more than KP=32 with 4 sets takes)
+  __local int lps_[LG][BLKS*16] __attribute__((aligned(8)));
+  __local int lpr_[LG][16], lsb_[LG][16], lzn_[LG][16], lzs_[LG][2*H], lsum_[LG][2*H], lg_[LG][1];
   __local short lo2_[LG][16*8], lz_[LG][H];
   __local ushort lpo_[LG][16*8], lrw_[LG][16*8];
-  __local int2 lge_[LG][4*SETS];        // the half's first-layer rows: the error to learn from, node and place
   __local uchar laj_[LG][16];           // by node, the entry of the final maps' rows to learn
   __local uint lmi_[LG][16*MAXK];       // by node and context: the map entry (bit 31: used)<<16, the run entry*2 + its bit (0: none)
   __local uint lF_[LG][F_N], lnib_[LG][1], li_[LG][16], lzz_[LG][1];
@@ -321,7 +321,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
 #define lz lz_[sub]
 #define lpo lpo_[sub]
 #define lrw lrw_[sub]
-#define lge lge_[sub]
+#define lge ((__local int2*)lps_[sub])
 #define laj laj_[sub]
 #define lmi lmi_[sub]
 #define lF lF_[sub]
@@ -490,13 +490,6 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         ha[p] = as_uint2(ld2(A)); hb[p] = as_uint2(ld2(Z));
         va[p] = as_uint4(ld4(A+cq[p])); vb[p] = as_uint4(ld4(Z+cq[p]));
       }
-#ifdef PFA
-      // the final maps' rows of the half's nodes in the two large maps
-      if( act ) TASKS(nd, 16, 48) if( nd ) {
-        const uint cn = treenode(c0, nd, depth(nd)), r1 = (256+(c1<<8|cn))*33, r2 = (256+65536+bk_ah2(c1<<8|c2, cn))*33;
-        PREF(APM+r1); PREF(APM+r1+32); PREF(APM+r2); PREF(APM+r2+32);
-      }
-#endif
       if( P.mode==2 && lid==0 ) {                          // the next eight bytes of code: a half byte takes no more
         // (a corrupt stream runs past its end: the reads stay in the buffer)
         const uint w = min(sp, st.se)>>2, sh = (sp&3)*8, c = CODE[w], d = CODE[w+1], e = CODE[w+2];
@@ -706,13 +699,6 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       TICK(6);
       const uint nib = lnib[0];                            // 16..31
       if( hf ) y = ((c0&15)<<4)|(nib&15);
-#ifdef PFS
-      // the second half's slots: on their way while this half's updates go out
-      if( !hf && act ) EACH(p, PC) if( ck[p]>=0 && cq[p]==0 ) {
-        __constant const Ctx* cx = CX+ck[p];
-        PREF(TAB+(size_t)(cx->off+((bk_h2(hh[p], nib)>>(32-cx->bits))&~1u))*4);
-      }
-#endif
       // the first layer's rows, by depth and set: the error to learn from (0:
       // none), the node and the gradients' place; once for the work-items of each
       TASKS(z, 4*S, 0) {
@@ -751,7 +737,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       TICK(7);
       TASKS(q, 4*8, 96) {                                  // the second, and the rows' uses
         const uint dd = q&3, s = q>>2;
-        if( s>S || !act ) continue;
+        if( !act || s>S ) continue;
         const uint nd = nib>>(4-dd), bit = (nib>>(3-dd))&1, cn = treenode(c0, nd, dd);
 #if !defined(XC) && !defined(XA)
         atomic_inc(CN+(s==S ? P.so[S]+cn : lrw[nd*8+s]));
@@ -1280,6 +1266,17 @@ struct BankCl {
     return v;
   }
   static bool ProfOn() { const char* e = getenv("GSTT2_CL_PROF"); return e && atoi(e)>0; }
+  // "5296 B local": bk_code's shared memory a work-group, which with the
+  // registers decides how many lanes an SM runs at once
+  static std::string LocalBytes(OclDev& D, cl_program pr) {
+    cl_int e = CL_SUCCESS;
+    cl_kernel k = p_clCreateKernel(pr, "bk_code", &e);
+    if( e!=CL_SUCCESS ) return "";
+    cl_ulong lm = 0;
+    const bool ok = p_clGetKernelWorkGroupInfo(k, D.dev, CL_KERNEL_LOCAL_MEM_SIZE, sizeof(lm), &lm, 0)==CL_SUCCESS;
+    p_clReleaseKernel(k);
+    return ok ? std::to_string(lm)+" B local" : "";
+  }
   // the program for a shape.  NVIDIA's options: the register cap; ASM, the
   // keyword its compiler takes for inline PTX (dp2a: products of 16 with 8
   // bits; the clock for the profile, *prof: it has it), and WIDE if it takes
@@ -1287,7 +1284,7 @@ struct BankCl {
   // With a cap the program is built again from its PTX with the cap in it:
   // the driver may ignore the option, and the registers would depend on
   // whether its cache kept the log (581.57: 128 at caps of 72 to 168).  *how: the options beyond the shape that
-  // the build took, *regs: bk_code's registers, if known.
+  // the build took (with bk_code's registers), *regs: its registers, if known.
   static cl_program Program(OclDev& D, const Shape& z, bool* prof = 0, std::string* how = 0, int* regs = 0) {
     std::string src, o;
     Source(z, src, o);
@@ -1352,7 +1349,10 @@ struct BankCl {
     cl_program pr = Program(D, z, &p.prof, &how, &p.regs);
     if( z.prof && !p.prof && ProfOn() ) say("gstt2: opencl: GSTT2_CL_PROF: this device has no clock to read (NVIDIA only)\n");
     if( z.w ) {
-      if( D.prof && pr ) say("opencl: the bank's kernel for W=%s, KP=%d, %d sets, network %d/%d%s:%s\n", WName(z.w, z.lg).c_str(), z.kp, z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str());
+      if( D.prof && pr ) {
+        const std::string lb = LocalBytes(D, pr);
+        say("opencl: the bank's kernel for W=%s, KP=%d, %d sets, network %d/%d%s:%s%s%s\n", WName(z.w, z.lg).c_str(), z.kp, z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str(), lb.empty() ? "" : ", ", lb.c_str());
+      }
       p.k[0] = D.Kernel(pr, "bk_code", size_t(z.w*z.lg));
     } else {
       p.k[0] = D.Kernel(pr, "bk_upd", AW); p.k[1] = D.Kernel(pr, "bk_apl", AW); p.k[2] = D.Kernel(pr, "bk_zero", 0); p.k[3] = D.Kernel(pr, "bk_init", 0);

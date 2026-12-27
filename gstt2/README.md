@@ -759,12 +759,25 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   four schedulers keep them busy about half the time. The gradients'
   loop computed its row's node, error, sampling and place in every
   work-item and step (65 instructions a step); the half's rows now get
-  them once, in local memory (34 on clang's PTX).
-- **Prefetches** (`GSTT2_CL_OPT`, timing experiments): `-DPFS` sends the
-  second half's slots' lines to L2 as soon as the first half's bits are
-  known, while its updates go out; `-DPFA` sends the rows of the final
-  maps' two large tables at the start of each half, which depend only on
-  the bytes before and the half's nodes.
+  them once, in local memory (34 on clang's PTX). On the 3090 that
+  phase went from 7,194 clocks a byte to 5,623, all of `bk_code` from
+  48,720 to 46,947 (12 lanes an SM); launches of 167 registers 214.3 µs
+  to 207.3-212.5.
+- **Shared memory.** The rows took 128 more bytes of local memory, and
+  that cost more than they saved: NVIDIA's compiler gives a work-group 1
+  KB of shared memory besides its own and an SM has 100 KB, so 16
+  work-groups an SM fit only at 5,376 bytes or less; `bk_code` went from
+  5,304 to 5,432, the segments of 16 lanes an SM ran 15 at once and the
+  16th after them, and their launches took 380 µs instead of 255. The
+  rows now share the first layer's sums' memory, dead from the second
+  layer to the next half's first. The log names each `bk_code`'s local
+  bytes.
+- **Prefetches** (timing experiments, since removed): sending the second
+  half's slot lines to L2 when the first half's bits were known (while its
+  updates go out), or the final maps' rows at the start of each half,
+  changed nothing measurable (22.0 and 22.1 MB/s without, 22.1 and 21.9
+  with the first, 21.7 and 21.6 with the second, 21.5 and 21.4 with
+  both).
 - **Safety net.**
   - Encoding: the host codes the first 64 bytes of every lane and compares
     them with the device's streams. If they differ, gstt2 warns and the host
