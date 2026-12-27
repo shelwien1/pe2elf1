@@ -1,17 +1,31 @@
 # gstt2: an encoder planned anew from the decoder
 
-**Aim.** Encode much faster without changing what the decoder does. The
-archive format, the bank (`bank.inc` and `bank_cl.inc`), the integer
-network (`net.inc`) and the range coder (`ac.inc`) stay as they are, so
-every archive the new encoder writes decodes with any gstt2 of this
-format. Everything else is the encoder's own choice and is re-planned
-here: segmentation, the bank's configuration, network training, coding
-and verification.
+**Aim.** Encode much faster, into archives no larger than the current
+encoder's, without changing what the decoder does. The archive format, the
+bank (`bank.inc` and `bank_cl.inc`), the integer network (`net.inc`) and
+the range coder (`ac.inc`) stay as they are, so every archive the new
+encoder writes decodes with any gstt2 of this format. Everything else is
+the encoder's own choice and is re-planned here: segmentation, the bank's
+configuration, how the networks are trained, coding and verification.
 
-**Status.** This is a plan. Most numbers below are measured, and each says
-where it comes from. Estimates are marked *estimate*. There is no GPU in
-the container where this was written, so nothing for the GPU here is
-measured, except numbers taken from the logs of the RTX 3090 runs.
+**Status.** This is a plan. Numbers are measured unless marked *estimate*,
+and each says where it comes from. There is no GPU in the container where
+this was written: GPU numbers come from the logs of the RTX 3090 runs, or
+are estimates.
+
+**In short.**
+
+- On the 3090, training is 94% of the encoder's time, and it reaches 1.7%
+  of the GPU's FP32 peak (section 3).
+- **Fewer epochs.** Every network starts from a trained one instead of
+  from random weights, with the size penalty ramped in. Measured on the
+  host: 40 epochs from such a start beat 80 from scratch by 0.24% on
+  enwik8's second megabyte, and by 0.32% on book1, whose start was trained
+  on another file (section 5).
+- **A busy GPU.** All of a file's segments train in the same launches,
+  then a step kernel keeps its weights on chip (4.4 b, c).
+- **The bank once.** One recorded bank pass per segment after the search;
+  coding reads the record (4.3, 4.5).
 
 ## 1. What the decoder fixes
 
@@ -77,7 +91,7 @@ segments. A segment is a list of runs (file, offset, rest) and a mode byte:
 | B, `gt`/`gn` | 8; 5,2 | decoding speed against size |
 | contexts, `lr` | search on a sample, at most 8 (`-C`) | size; decoding speed (one pass of 32 work-items up to 8) |
 | `R`, `tb` | `FindRecord`; 19 or 20, fitted to 1 GiB | |
-| network | h64 e32, trained, kept if model + data is smaller | enwik8 −6.5%, book1 −2.1%, wcc386 −7.5%, f05_200.bmp not kept |
+| network | h64 e32, trained from scratch, kept if model + data is smaller | enwik8 −6.5%, book1 −2.2%, wcc386 −7.6%, f05_200.bmp not kept |
 | weights | quantization-aware training, learned step per group | |
 
 ## 3. Where the time goes now
@@ -110,12 +124,16 @@ alone would code 22,656,786 bytes in all; with the networks, 21,190,292.
   epoch.
 - enwik8 × 80 epochs is about 1.0 PFLOP: 28 s at the 3090's 35.6 TFLOPS
   FP32 peak. The trainer reaches about 0.6 TFLOPS, 1.7% of peak.
+- This container's host trainer, on 4 vCPUs, reaches 0.10 to 0.14 TFLOPS
+  (enwik8's second megabyte, 80 epochs, in 72 to 98 s). The 3090 trains
+  only 4 to 6 times as fast.
 
 The reason is the step's shape. `net_fwdbwd` runs 64 work-groups of 64
 items: 128 warps, on a GPU that holds 82 × 48 = 3,936. Each warp goes
 through 32 dependent time steps with 10 barriers each, about 7 µs a time
-step, and that is latency, not work. A window of 1,312 lanes is 21
-such steps, one after another, and the segments also follow each other.
+step, and that is latency, not work. One window position over 1,312 lanes
+takes 21 such steps, one after another, and the segments also follow each
+other.
 
 **book1 on this container's host** (4 vCPUs, new defaults, 104.7 s): search
 26.6 s, bank pass 2.9, training 73.9, coding 1.2. wcc386 (96.6 s): 45.1,
@@ -126,6 +144,11 @@ So on a GPU the training is the encoder. On the host the search is a
 quarter to a half of the time as well.
 
 ## 4. Design
+
+Training time is bytes × epochs × FLOP a byte ÷ the FLOP rate reached.
+Section 4.4 cuts the epochs (a), raises the rate (b, c) and trims the FLOP
+(c). The other sections take the rest of the time from the search, the
+bank and coding.
 
 ### 4.1 Segments
 
@@ -138,22 +161,26 @@ runs 279 lanes).
 ### 4.2 The configuration (contexts, rates)
 
 Currently each candidate is one bank run over the sample, the first
-quarter of every lane. A segment's search runs about 100 of them: 2 to 4
-candidate sets, about 34 runs to bring a text set of 12 down to 8, and a
-round of about 48 single changes plus 12 swaps. That is some 25 times the
-segment's bytes of bank work. At 1,312 lanes the 3090 is already full with
-one configuration, so running several configurations in one launch would
-not raise the bank's throughput beyond the short epochs at a sample's
-start. The lever is less bank work:
+quarter of every lane. A segment's search runs:
+
+- 2 to 4 candidate sets;
+- at `-C`'s cap, removals one at a time down to the cap: 34 runs from the
+  text set's 12 contexts, 115 from the binary set's 18, 189 from 22;
+- a round of about 48 single changes, plus 12 swaps at the cap.
+
+For text that is about 100 runs, some 25 times the segment's bytes of bank
+work. At 1,312 lanes the 3090 is already full with one configuration, so
+running several configurations in one launch would not raise the bank's
+throughput, except over the short epochs at a sample's start. The lever is
+less bank work:
 
 - **Screen on a small sample, confirm on the large one.** Rank a round's
   changes on 1/16 of each lane, then score the best 4 on the quarter
   sample. All candidates see the same bytes, so the comparison is paired
   and needs few bytes.
 - **Start from an 8-context set** for each class (text, binary, records),
-  chosen offline from a corpus. This removes the reduction phase, the
-  largest part at the cap (f05_200.bmp's candidate sets have 18 to 22
-  contexts).
+  chosen offline from a corpus. This removes the removals, the largest part
+  at the cap (f05_200.bmp's candidate sets have 18 to 22 contexts).
 - **Reuse across a file's segments.** Segment k starts from segment
   k − 1's choice and runs only swaps of its weakest contexts. enwik8's 24
   segments are all text.
@@ -162,15 +189,16 @@ start. The lever is less bank work:
 
 ### 4.3 One bank pass, recorded
 
-- Run the chosen configuration once over the whole segment, on the device
-  or the host, and record the bank's `p` (16 bits) for every coded bit.
-  The trainer takes `st = st[p >> 4]` from it, and the bank-alone cost is
-  Σ −log2 p.
-- Memory: 2 bytes a coded bit, at most 16 bytes per input byte (6 to 8
-  coded bits a byte on text and code, fewer on images). A 4 MiB segment
-  needs at most 64 MiB.
+- The bank pass already writes, for every coded bit, the `st` that the
+  trainer reads (`Bank::dump`: n × 8 slots of 2 bytes, 64 MiB for a 4 MiB
+  segment). Write `p` (16 bits) there instead. The trainer takes
+  `st[p >> 4]`, the bank alone codes `p`, and with a network the coded
+  probability is `sq[Final(st[p >> 4], g, Node)]`. The pass also gives the
+  bank-alone cost Σ −log2 p.
+- Then the two coding passes that run the bank again (with the network,
+  and without it when that could still win) go: section 4.5.
 - The device is checked as now: the host runs the first 64 bytes of every
-  lane and the records must agree to the bit.
+  lane, and the records must agree to the bit.
 - The half-lanes trial (images) runs on the search's sample instead of
   whole-segment passes.
 
@@ -178,25 +206,72 @@ start. The lever is less bank work:
 
 This is the stage that decides the encoder's speed.
 
-**(a) Train many segments at once.** The segment becomes a grid dimension
+**(a) Start from a trained network.** All measured on the host (section 5).
+
+The schedule of a fine-tune:
+
+- Load the start, stored canonically (257 symbols × e, 256 tree nodes) and
+  mapped onto the segment's alphabet.
+- The bank's input and the quantizer are on from the first step. The rate
+  warms up over 20 steps, then follows the cosine as now. The weight
+  average over the last 20% stays.
+- The size penalty ramps from 0 to full over the first half. With the
+  full penalty from the first step, a start from another file was pruned
+  to 1,359 bytes of model and kept little of its gain: book1 at 20 epochs
+  came out +1.05% instead of +0.19%.
+- 40 epochs: −0.24% on enwik8's 1–2 MB (start: its 0–1 MB) and −0.32% on
+  book1 (start: enwik8's 0–1 MB), against 80 from scratch. 20 epochs:
+  +0.01% and +0.19%.
+
+What a start has to be:
+
+- **Trained in full, on plenty of data.** Starts trained less well gave
+  enwik8's 1–2 MB, at 20 epochs:
+  - +0.29% from 20 epochs of 0–1 MB;
+  - +0.25% from its own first 256 KB (80 epochs; book1 from its first
+    192 KB: +0.88%);
+  - +0.27% from 0–1 MB without the size penalty (`-L 0`).
+- **Not necessarily adjacent.** enwik8's 2.5–3.5 MB from 0–1 MB, at 20
+  epochs with the full penalty at once: +0.06%.
+
+Where the start comes from:
+
+- **A file of several segments.** One start for all its segments, so
+  that they stay independent and fine-tune together (b). A chain, each
+  segment from the one before, would make each wait for the last. The
+  start is the first segment's network, trained in full: from scratch, or
+  from a built-in start.
+- **A single segment** (book1, wcc386). A built-in start for each class
+  (text, x86 code, other), trained offline on a corpus and stored in the
+  executable: 150 KB each as floats (enwik8's 0–1 MB start, canonical).
+  The decoder never sees it, because the archive holds the final weights.
+- Classes without a start, and inputs where the network loses (images),
+  train as now. The early stop applies to fine-tunes as well, at 55% with
+  this schedule.
+
+**(b) Train many segments at once.** The segment becomes a grid dimension
 of every trainer kernel.
 
-- Each segment keeps its own weights, Adam state, steps and schedule
-  position. Per-segment scalars (rate, fade-in, penalty, quantizer on) come
-  from a small buffer instead of kernel arguments.
+- Each segment keeps its own weights, Adam moments, step count and
+  schedule position. Per-segment scalars (rate, penalty, quantizer on)
+  come from a small buffer instead of kernel arguments.
 - A segment that finishes leaves the batch, and the next one in the queue
   takes its place.
-- Each segment's arithmetic and sums keep their order, so the models are
-  the ones the current trainer makes on the same device, and the archives
-  must come out byte-identical. That is the test of this step.
+- Each segment's arithmetic and sums keep their order, so the batch makes
+  the models that the same device makes one segment at a time, and the
+  archives come out byte-identical. That is the test of this step.
 - Memory per segment: about 10 MB of activations and partial sums, plus its
   record.
-- *Estimate*: with 24 segments a launch is 3,072 warps, within the 3,936
-  the GPU holds. If a step then takes 1.5 to 3 times as long as one
-  segment's step, training is 8 to 16 times faster. This is the first
-  thing to measure (section 8).
+- How many run at once: `fwdbwd`'s work-groups are 64 items (2 warps), and
+  an SM of compute capability 8.6 holds at most 16 work-groups and 48
+  warps. So the 3090 runs at most 82 × 16 = 1,312 of them at once: 20
+  segments of 64 lanes, if registers allow. With 2 lanes a work-group (128
+  items), 12 an SM: 30 segments.
+- *Estimate*: if a step of 20 segments takes 1.5 to 3 times as long as a
+  step of one, training is 7 to 13 times faster. This is the first thing to
+  measure (section 8).
 
-**(b) A step kernel built for it.** Per time step the forward pass is a
+**(c) A step kernel built for it.** Per time step the forward pass is a
 small matrix product: [lanes × (e+h)] × [(e+h) × 3h].
 
 - **The input side is a lookup.** x = E[symbol] takes at most 257 values,
@@ -206,43 +281,42 @@ small matrix product: [lanes × (e+h)] × [(e+h) × 3h].
   (30% of it). Backward, the input matrices' gradient is
   Σ_s (Σ of dz over the steps with symbol s) ⊗ E[s], and the embedding's
   gradient comes from the same per-symbol sums. This is exact algebra;
-  only the float summation order changes.
+  only the float summation order changes. The host trainer gains from it
+  too.
 - **The state side on chip.** Wzh, Wrh, Wch, O and G are 14,400 weights:
   57.6 KB as floats, more than the 48 KiB that NVIDIA's OpenCL gives a
   work-group (the 3090's listing: "local 48 KiB per work-group"). As half
   (`vload_half`, a storage format in OpenCL 1.2's core) they are 28.8 KB.
-  Once quantization starts every weight is q·s with |q| ≤ 2047, which half
-  holds exactly (11-bit significand), so the products use the decoder's own
-  weights. Before that (the first 40%), half rounds the latent weights to
-  11 significant bits. That is probably harmless for training, but it has
-  to be checked.
-- **Several lanes a work-group.** Each local weight read serves them all
-  (the current `GSTT2_CL_LB` goes in this direction; on a GPU it is 1).
+  - Once quantization is on, a weight is q·s with |q| ≤ 2047. Half holds q
+    exactly (11 significant bits), and the group's step s multiplies each
+    sum once, so the products are those of the decoder's integers.
+  - Before that (the first 40% from scratch; never in a fine-tune) the half
+    copy rounds the latent weights to 11 significant bits. The latent
+    weights and Adam's moments stay float in global memory.
+- **Local memory sets the occupancy.** An SM has 100 KB of shared memory,
+  so it holds 2 or 3 such work-groups (weights plus activations), and
+  each has to carry many lanes. At one row a work-item, 48 warps an SM are
+  82 × 48 × 32 / 64 ≈ 2,000 lanes in flight: some 30 segments' steps of 64
+  lanes. Several outputs a work-item (next) need fewer warps. With fewer
+  lanes, larger steps or the present kernel serve.
+- **Several outputs a work-item.** Each work-item computes 2 to 4 rows or
+  lanes, so that each local load feeds several multiply-adds. With one row
+  each, local-memory bandwidth caps the kernel near a quarter of peak
+  (*estimate*).
 - **Fewer launches.** `quant` merges into `update`, which writes the
   quantized copy, and `stats` merges into `step`. `wgrad`'s per-lane
-  partial sums are replaced by per-work-group sums in local memory and one
+  partial sums become per-work-group sums in local memory and one
   reduction a step. Today `EP` alone, 64 × 257 × 32 floats = 2.1 MB, is
   read and cleared every step. That makes 3 launches a step instead of 5
   to 7.
 - *Estimate*: at half of FP32 peak the trainer would make about 140 MB/s
-  per epoch pass, against 4.8 MB/s now (2,048 bytes in 423 µs). For enwik8
-  that is about 55 s of training at 80 epochs, if enough segments are in
-  flight to fill the GPU (section 8).
-
-**(c) Fewer passes over the data.**
-
-- **Warm starts.** A segment starts from a trained network: the previous
-  segment's of the same file, or one trained jointly on lanes from all of
-  them. There is no fade-in, quantization starts at once, and it takes fewer
-  epochs. Then one representative trains in full and the rest fine-tune as
-  one batch. Measured on the host: section 5.
-- **Larger steps.** More lanes a step with a larger rate. Measured on the
-  host: section 5.
-- The early stop at 65%, when the network cannot win, stays.
+  per epoch pass, against 4.8 MB/s now (2,048 bytes in 423 µs), if enough
+  lanes are in flight.
 
 **(d) Keep or drop exactly.** After training, coding from the record
-(section 4.5) gives the exact sizes of both choices. The trainer's float
-evaluation pass and the second coding pass both go.
+(section 4.5) gives the exact sizes of the last weights, of their average
+and of the bank alone, and the smallest is kept. The trainer's float
+evaluation passes and the second coding pass go.
 
 **(e) Other ways to find the weights.** The decoder fixes the architecture
 and the integer grid, not the method: any search that ends in integer
@@ -257,16 +331,15 @@ integers (h64 e32, a full alphabet).
   quantizer steps, λ, the schedule, h and e.
 - **Other gradient optimizers** (L-BFGS, K-FAC, Shampoo) keep the cost of
   a pass and may need fewer passes. Not measured.
-- **A frozen core.** With the recurrent part fixed, the output side is
-  convex: given the states, the logit st·(1+G·h'+gb) + V·y + vb is linear
-  in G, gb, V and vb. That is a logistic regression, which Newton's method
-  solves in a few passes after one forward pass for the states. Measured
-  (section 5): the previous megabyte's core frozen and the rest trained for
-  20 epochs costs +3.3% against 80 epochs from scratch. Training all of it
-  from the same start costs +0.10%. Against that run, the frozen core's
-  data is 0.65% larger and its model 6,001 bytes larger, because the size
-  penalty cannot prune a frozen core and its grid was set anew. So it is
-  not the main path.
+- **A frozen core.** With E, Z, R, C and O fixed, the output side is
+  convex: given the states, the logit st·(1+g) + V·y + vb, with
+  g = G·h' + gb, is linear in G, gb, V and vb. That is a logistic
+  regression, which Newton's method solves in a few passes after one
+  forward pass for the states. Measured (section 5): the start's E, Z, R,
+  C and O frozen and the rest trained for 20 epochs costs +3.62% against 80
+  epochs from scratch; with O trained too, +3.33%. Training all of it from
+  the same start costs +0.10%. Most of the loss is model bits: the size
+  penalty cannot prune a frozen core. So it is not the main path.
 - **Fewer bytes a pass:** a subset of lanes or windows. A pass costs in
   proportion to its bytes. Not measured.
 - Learning online in the decoder, as nncp and cmix's LSTM do, would remove
@@ -274,15 +347,18 @@ integers (h64 e32, a full alphabet).
 
 ### 4.5 Coding from the record
 
-- For each lane: the integer network steps once per byte (net.inc's code,
-  identical to the decoder's), then the range coder codes each coded bit
-  with the final probability. Bank-alone streams code the record's `p`
-  directly.
-- Host threads take the lanes: net.inc's AVX2 path on the user's i9 (no
-  AVX-512), its AVX-512 path where there is one. Alternatively a device
-  kernel runs only the network and the coder, without the bank.
-- *Estimate*: about 2.1·10^12 multiply-adds for enwik8, a few seconds on 8
-  cores. Today the coding pass with the bank takes 7.6 s on the 3090.
+- For each lane, the integer network steps once per byte (net.inc's code,
+  the decoder's own), and the range coder codes each coded bit with the
+  final probability. Bank-alone streams code the record's `p` directly.
+- **On the device.** The decoder's kernel already runs the integer network
+  and the coder, at 31 MB/s on enwik8 with the bank. Without the bank, from
+  the record, it is at least as fast: about 3 s for enwik8 (*estimate*),
+  against the 7.6 s coding pass now.
+- **On the host.** Measured on this container, one thread with AVX-512:
+  the network adds 0.4 to 0.7 s to book1's decoding (2.77 to 2.99 s bank
+  alone, 3.40 to 3.45 s with it), about 0.7 µs a byte; for wcc386, 0.3 s.
+  For enwik8 that is about 70 thread-seconds: about 9 s on 8 threads
+  (*estimate*; the user's i9 has AVX2 only).
 
 ### 4.6 Verification
 
@@ -295,69 +371,101 @@ integers (h64 e32, a full alphabet).
 1. Host: read, segment and cluster all files.
 2. Device: search and the recorded bank pass, segment by segment, into a
    queue.
-3. Device: the trainer takes queued segments in batches (section 4.4).
-4. Host threads: code each segment as its network finishes, and write the
-   archive in segment order.
+3. Device: each file's start network (its first segment, from scratch or
+   from a built-in start), then the other segments' fine-tunes in batches
+   (4.4 a, b).
+4. Device, or host threads: code each segment as its network finishes;
+   write the archive in segment order.
 
 The device interleaves steps 2 and 3. The records of queued segments are
-the main memory use: at most 16 bytes per input byte, so about 1.6 GB for
-all of enwik8. The batch is limited to fit. Failure handling (relaunch and
-`.resume`) stays per segment. With warm starts, the network a segment
-starts from becomes part of the resume state.
+the main memory use: 16 bytes per input byte, so about 1.6 GB for all of
+enwik8. The batch is limited to fit. Failure handling (relaunch and
+`.resume`) stays per segment, and a file's start network becomes part of
+the resume state.
 
 ### 4.8 The host alone
 
-The same stages apply. A single file is one or a few segments, so (a)
-does not help there; (c) and the search's changes do. For one small file,
-a warm start needs a network from elsewhere: a built-in one per class
-(text, x86, binary), stored canonically over 257 symbols and 256 tree
-nodes and mapped onto the segment's alphabet. The decoder never sees it,
-because the archive stores the final weights. Measured: section 5.
+The same stages apply. A single file is one or a few segments, so (b) does
+not help there. The levers are the epochs (a, with built-in starts), the
+input-side table (c) and the search (4.2). The host trainer already
+reaches a fair share of these vCPUs' peak (section 3).
 
 ## 5. Measured on the host for this plan
 
 Setup:
 
-- Two consecutive 1 MB pieces of enwik8: A is bytes 0 to 1 M, B is bytes
-  1 M to 2 M.
-- Default options with `-m 0 -a net`: 488 lanes of 2,049 bytes, 8
-  contexts. The host trainer, on this container's 4 vCPUs.
+- Pieces of enwik8: A is bytes 0 to 1 M, B is 1 M to 2 M, C is 2.5 M to
+  3.5 M.
+- Default options with `-m 0 -a net`: 488 lanes of 2,049 bytes (book1:
+  375), 8 contexts. The host trainer, on this container's 4 vCPUs.
+  Training times vary by about 20% between runs; epochs are the measure of
+  work.
 - Sizes are the coded segment: lane streams plus model.
-- A scratch build (not committed) saved A's trained weights canonically
-  (257 symbols × e, 256 tree nodes) and loaded them as B's start.
-- In a warm start, the bank's input and the full size penalty are in from
-  the first step, quantization starts at once, and the rate warms up over
-  20 steps instead of 200.
+- A scratch build (not committed) saved a trained network canonically and
+  loaded it as another run's start. Its schedule overrides:
+  - "full": the bank's input, the quantizer and the full size penalty from
+    the first step; the rate warms up over 20 steps instead of 200;
+  - "ramp": the same, with the penalty ramping from 0 to full over the
+    first half.
+- Unless the row says otherwise, the start is A trained from scratch for
+  80 epochs (222,156 B).
 
-| B: start, epochs | coded | against 80 from scratch | training |
+| B | coded | against 80 from scratch | training |
 |---|---|---|---|
-| bank alone | 243,447 | +5.38% | |
+| bank alone | 243,447 | +5.39% | |
 | scratch, 80 (the default) | 231,007 | | 98.4 s |
+| scratch, 40 | 232,587 | +0.68% | 37.8 s |
 | scratch, 20 | 233,811 | +1.21% | 25.2 s |
-| from A, 20 | 231,234 | +0.10% | 24.6 s |
-| from A, 10 | 231,985 | +0.42% | 11.8 s |
-| from A, 20, rate 0.006 | 231,374 | +0.16% | 20.9 s |
+| scratch, 80, no fade-in of the bank's input | 231,023 | +0.01% | 72.4 s |
+| scratch, 40, no fade-in | 232,690 | +0.73% | 36.4 s |
 | scratch, 80, 256 lanes a step at rate 0.024 | 231,979 | +0.42% | 70.8 s |
-| from A, 20, E Z R C frozen (model 11,897 B) | 238,707 | +3.33% | 27.9 s |
-| from A, 20, E Z R C O frozen (model 12,289 B) | 239,379 | +3.62% | 24.6 s |
+| from A, full, 10 | 231,985 | +0.42% | 11.8 s |
+| from A, full, 20 | 231,234 | +0.10% | 24.6 s |
+| from A, full, 20, rate 0.006 | 231,374 | +0.16% | 20.9 s |
+| from A, full, 40 | 230,517 | −0.21% | 44.6 s |
+| from A, full, 80 | 229,655 | −0.59% | 91.8 s |
+| from A, ramp, 20 | 231,040 | +0.01% | 19.7 s |
+| from A, ramp, 40 | 230,460 | −0.24% | 36.0 s |
+| from A trained 20 epochs, ramp, 20 | 231,686 | +0.29% | 21.3 s |
+| from A trained with `-L 0`, ramp, 20 | 231,630 | +0.27% | 22.0 s |
+| from B's first 256 KB (80 epochs, 17.5 s), ramp, 20 | 231,580 | +0.25% | 20.9 s |
+| the same start trained with `-L 0`, ramp, 20 | 231,933 | +0.40% | 25.9 s |
+| from A, full, 20, E Z R C frozen (model 11,897 B) | 238,707 | +3.33% | 27.9 s |
+| from A, full, 20, E Z R C O frozen (model 12,289 B) | 239,379 | +3.62% | 24.6 s |
 
-book1 (bank alone 198,157), with A's network as the start, that is a
-network from another file:
+| C | coded | against 80 from scratch | training |
+|---|---|---|---|
+| bank alone | 250,244 | +4.94% | |
+| scratch, 80 | 238,457 | | 83.9 s |
+| from A, full, 20 | 238,610 | +0.06% | 26.4 s |
 
-| book1: start, epochs | coded | against 80 from scratch |
-|---|---|---|
-| scratch, 80 | 194,047 | |
-| scratch, 20 | 196,839 | +1.44% |
-| from A, 20 | 196,087 | +1.05% |
+| book1 | coded | against 80 from scratch | training |
+|---|---|---|---|
+| bank alone | 198,157 | +2.12% | |
+| scratch, 80 | 194,047 | | 69.7 s |
+| scratch, 20 | 196,839 | +1.44% | 16.3 s |
+| from A, full, 20 (model 1,359 B) | 196,087 | +1.05% | 18.2 s |
+| from A, ramp, 20 | 194,417 | +0.19% | 13.3 s |
+| from A, ramp, 40 | 193,435 | −0.32% | 27.3 s |
+| from A trained with `-L 0`, ramp, 40 | 193,719 | −0.17% | 32.4 s |
+| from book1's first 192 KB (80 epochs, 17.4 s), ramp, 20 | 195,746 | +0.88% | 15.9 s |
+| the same start trained with `-L 0`, ramp, 20 | 195,552 | +0.78% | 14.0 s |
 
 What this shows:
 
-- **Within a file, a warm start does in 20 epochs what 80 do from
-  scratch** (+0.10%): a quarter of the training. 10 epochs cost +0.42%.
-- **From another file it helps little** (book1: +1.05% instead of +1.44%).
-  The full size penalty from the first step pruned the foreign network to
-  1,359 bytes of model. A built-in start per class (4.8) needs its own
-  schedule, and it was measured only this once.
+- **A good start halves the epochs and still gains.** 40 epochs from a
+  start beat 80 from scratch: −0.24% (B), −0.32% (book1, a start from
+  another file). At equal epochs a start gains 1.2% at 20, 0.9% at 40 and
+  0.6% at 80 (B).
+- **The penalty has to ramp in** when the start comes from another file:
+  book1 +1.05% with the full penalty at once, +0.19% with the ramp. Within
+  a file the ramp also helps a little (B at 20: +0.10% to +0.01%).
+- **A start's quality matters more than its closeness.** A start trained
+  on a megabyte of other text beats one trained on the file's own first
+  quarter (B: +0.01% against +0.25%; book1: +0.19% against +0.88%).
+  Starts trained for fewer epochs, or without the size penalty, are worse.
+- **The fade-in of the bank's input does nothing measurable** from
+  scratch (80 epochs: +0.01%).
 - **256 lanes a step at twice the rate cost +0.42%** (book1 at the same
   rate: +1.2%). On a GPU that means a quarter as many steps, one after
   another. Whether it is faster there depends on the scaling measurement
@@ -368,14 +476,19 @@ What this shows:
 - **The current decoder is the oracle.** Every archive is decoded by the
   current gstt2 on the host (`-k`) and compared. The corpus is book1,
   wcc386, f05_200.bmp, enwik8, and enwik8's first 3.5 MB for quick runs.
-- **M1 and M2 must be byte-identical** to the current encoder's archives on
-  the same device: same choices and same weights mean the same streams.
-  That checks the record path and the batched trainer completely.
+- **M1 and M3 must be byte-identical** to the encoder before them, on the
+  same device: same choices and same weights mean the same streams. M1
+  keeps the present keep/drop rule for that test (the trainer's estimate
+  first); exact keep/drop (4.4 d) follows as a change of its own. That
+  checks the record path and the batched trainer completely.
 - **The device's record against the host's bank:** the first 64 bytes of
   every lane, as now. `tools/clbank.cpp` gains a comparison of the record.
-- **Changes to the trainer's arithmetic (M3 on)** cannot be compared bit
-  for bit. They are judged on size (±0.1% on enwik8's segments, book1 and
-  wcc386) and on the loss curves.
+- **Changes to what is trained (M2, M4 on)** cannot be compared bit for
+  bit. They are judged on size, which must not exceed the current
+  encoder's on enwik8 (same options), book1 and wcc386, and on the loss
+  curves.
+- **Built-in starts** are trained on data outside the test corpus (book1
+  and wcc386 are not in their training sets).
 - **Timing:** `-v`'s stage times and `GSTT2_CL_PROF`'s kernel times on the
   3090; on the host here. Intel's OpenCL CPU runtime checks correctness
   only.
@@ -384,35 +497,43 @@ What this shows:
 
 | | work | check | target |
 |---|---|---|---|
-| M0 | baseline: the tables of section 3 | | |
-| M1 | recorded bank pass, coding from the record, exact keep/drop | archives byte-identical | coding 7.6 s → ~2 s and no second pass (*estimate*) |
-| M2 | segments batched in the trainer | byte-identical to M1 on the 3090 | enwik8 training 1,704 s → ≤ 400 s |
-| M3 | trainer kernel: input-side tables, half weights on chip, 3 launches a step | size within ±0.1% | ≤ 150 s |
-| M4 | warm starts (section 5: 20 epochs for 80 at +0.10%), the schedule, larger steps if they hold | size within +0.2% | ≤ 60 s |
-| M5 | the search (section 4.2) | size within +0.1% | enwik8 45 s → ≤ 10 s; book1 (host) 26.6 → ≤ 8 s |
-| M6 | the host path (section 4.8) | | book1 105 s → ≤ 40 s here |
+| M0 | baseline: the tables of section 3, and enwik8 at the default `-S` on the 3090 | | |
+| M1 | recorded bank pass, coding from the record | byte-identical | coding 7.6 s → about 3 s (*estimate*) |
+| M2 | starts: the fine-tune schedule, a start per file, built-in starts for text and x86 | size not above the current encoder's | 40 epochs instead of 80 for all but a file's first segment: enwik8's training 1,704 s → about 900 s; book1's 74 s → about 30 s here |
+| M3 | segments batched in the trainer | byte-identical to M2 on the 3090 | enwik8's training ≤ 160 s |
+| M4 | trainer kernel: input-side tables, half weights on chip, 3 launches a step | size not above M3's | ≤ 60 s |
+| M5 | the search (section 4.2) | size not above M4's | enwik8's 45 s → ≤ 10 s; book1's 26.6 → ≤ 8 s here |
+| M6 | exact keep/drop, the host path | | book1 105 s → ≤ 45 s here |
 
-The overall target is enwik8 on the 3090 in ≤ 300 s after M3 (from 1,808)
-and ≤ 120 s after M5, within +0.3% of 21,231,041 bytes.
+The overall target is enwik8 on the 3090 in ≤ 250 s after M3 (from 1,808),
+≤ 120 s after M4 and ≤ 90 s after M5, no larger than 21,231,041 bytes at
+the same options. The host measurements suggest 0.2 to 0.3% smaller.
 
 ## 8. Risks and open questions
 
+- **Starts are measured on 1 MB pieces of text and on book1.** They must
+  hold on all of enwik8's segments, on x86 code (wcc386, with a start
+  trained on other binaries) and on f05_200.bmp, where the network is not
+  kept. A class without a good start trains from scratch, as now.
 - **No synchronization between work-groups inside a launch.** OpenCL gives
   work-groups no forward-progress guarantee, so a spin-wait on another
   work-group can hang. Every optimizer step stays a launch boundary, and
   persistent kernels are ruled out.
-- **48 KiB of local memory.** h = 64 fits as half; h ≥ 96 does not. The
-  present global-memory kernel stays as the fallback.
-- **One segment cannot fill a GPU.** A step is 64 lanes of one segment, so
-  a single 4 MB segment keeps 64 lanes in flight. Small inputs depend on
-  larger steps (4.4 c) or on the host path.
-- **Warm starts make segments depend on each other.** Resume and the
-  device-failure restart must keep that order deterministic.
+- **Local memory.** h = 64 fits as half in 48 KiB; h ≥ 96 does not. 100 KB
+  an SM limits the on-chip kernel to 2 or 3 work-groups an SM. The present
+  global-memory kernel stays as the fallback.
+- **One segment cannot fill a GPU.** A step is 64 lanes of one segment.
+  That is the case for a file's start network, which trains before its
+  other segments can, and for small inputs. Built-in starts shorten it;
+  larger steps (4.4 c, section 5) or the host serve small inputs.
 - **Training was never the same across devices.** It stays so; the
   archives decode anywhere.
+- **Tensor cores.** NVIDIA's OpenCL does not expose them. Inline PTX or
+  the `GSTT2_CL_EXT` route could reach them; the 3090's FP16 tensor rate
+  with FP32 sums is twice its FP32 rate. Not planned before M4 is measured.
 
-**To measure on the 3090 first.** These replace the estimates of 4.4 (a)
-and (b) with no new code.
+**To measure on the 3090 first.** These replace the estimates of 4.4 (b)
+and (c) with no new code.
 
 - `-g 256` against `-g 64` on book1: how a launch's time grows with four
   times the work-groups (`fwdbwd`, `wgrad` and `wgemm` µs in `-v`'s list).
