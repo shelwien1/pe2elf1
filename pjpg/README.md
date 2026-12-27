@@ -20,9 +20,10 @@ photographs too, in pieces of 128 KB or more), and a colour image's chroma is co
 thread of its own beside its luma, since version 125 its Cb in one and its Cr in another (a
 12.6 MP photograph in about two thirds of the time), and compressing, a plane's decisions are
 coded in a thread beside the one that makes their contexts (two thirds of the time again, to
-the same archive); with `-b` a large image's luma is coded in two bands beside each other and
-beside its chroma (since version 136; a gray image's two halves; 1.2 to 1.8 times as fast again
-on four CPUs, the archive 0.03 to 0.24 % larger, a gray image's 0.3 to 0.6 %).
+the same archive); with `-b` a large image's luma is coded in up to four bands beside each
+other and beside its chroma (since version 137; a gray image's too; on four CPUs most colour
+photographs 1.5 to 3.1 times as fast as without `-b`, their archives 0.07 to 0.5 % larger, a
+gray one 3.5 to 3.7 times, 0.7 to 1.5 % larger).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -110,6 +111,44 @@ without `-b` (version 135's: 1.18 to 1.27), their archives 0.06 to 0.11 % larger
 fourth: decompressing orig_beach at its peak 144 MB (version 135's `-b` 187, without 136), big_420
 76 (75.5, 70.7). An archive of version 135 decompresses as before, its `-b` parts by version
 135's bands.
+
+Version 137 takes `-b` further: a large image's luma is coded in up to four bands, each by a
+model state of its own, and a gray image's too (version 136 still cut a gray image's every plane
+in half). The compressor picks the cuts as version 136 picked its one, from each row's guessed
+time, the part's time now no less than all its work over four CPUs, and a further band only
+where it saves 1/16 of the time again: three cuts in the 4:2:0 and gray photographs below, two
+in most 4:4:4 ones (whose chroma follows the first band's rows), none where the chroma takes as
+long as the whole luma (one byte, the cuts' count, then a byte for each). Decompressing, the
+bands take the threads `-t` leaves first; a colour image's two chroma threads, which mostly wait
+for the luma's rows, run beside them where the bands took one (with `-t 3` on three CPUs, Cb's
+and Cr's threads taking their places first, big_420 took 1.74 s, beside the bands' 1.19), and
+with fewer threads than bands the bands are coded in groups, each group's one after another in
+a thread, the largest group's rows as few as can be. Decompressing on four CPUs (medians of three
+runs; seconds, then the archive's bytes):
+
+| image | without `-b` | version 136's `-b` | version 137's `-b` |
+|---|---|---|---|
+| big_420 (4096x3072 4:2:0) | 1.94 783,578 | 1.19 785,442 | 0.92 787,414 |
+| orig_common_kingfisher (3840x2560 4:2:0 progressive) | 5.65 2,884,747 | 3.13 2,887,035 | 1.83 2,890,314 |
+| orig_beach (3840x2160 4:4:4 progressive) | 7.73 5,658,490 | 5.77 5,660,068 | 4.77 5,662,146 |
+| orig_bhimtal (2800x1837 4:4:4 progressive) | 2.34 1,262,975 | 1.62 1,263,412 | 1.29 1,264,398 |
+| orig_boat-on-the-beach (3840x2400 4:4:4) | 2.35 1,297,679 | 1.62 1,298,372 | 1.42 1,299,063 |
+| orig_captain_jack (3840x2560 4:4:4 progressive) | 1.92 970,299 | 1.40 970,852 | 1.28 971,433 |
+| orig_coffee (3840x2160 4:4:4 progressive) | 5.43 5,182,652 | 5.51 5,182,653 | 5.49 5,182,653 |
+| big_gray (6000x4000 gray) | 2.68 619,850 | 1.56 621,926 | 0.73 624,440 |
+| orig_bike_spoke (3840x2560 gray progressive) | 1.89 548,696 | 1.05 551,282 | 0.52 557,148 |
+| orig_be-quiet (3840x2400 gray) | 1.15 285,413 | 0.62 286,450 | 0.33 287,932 |
+
+Three more 4:4:4 photographs of the set (9.2 MP and more) decompress 7 to 12 % faster than with
+version 136's `-b`, their archives 0.04 to 0.05 % larger; big_444_prog, as orig_coffee, is not
+banded. With `-t 1` decompressing takes the time version 136's `-b` takes; on two CPUs with
+`-t 2` big_420 takes 1.56 s instead of 2.42 and orig_beach 8.78 instead of 11.52, on three with
+`-t 3` 1.19 instead of 1.63 and 5.75 instead of 9.39. Compressing takes less
+time too (orig_common_kingfisher 1.79 s instead of version 136's `-b` 3.01, orig_beach 5.86
+instead of 6.82, big_gray 0.79 instead of 1.12), and the bands' states more memory:
+decompressing orig_beach at its peak 159 MB (version 136's `-b` 144), orig_common_kingfisher 95
+(83), big_420 86 (75), big_gray 86 (80); compressing orig_beach 245 MB (215). An archive of
+version 136 decompresses as before, its `-b` parts by version 136's bands.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -1653,9 +1692,11 @@ chroma coded in a thread of its own beside its luma (since version 125 its Cb in
 in another), `-b`'s halves, and compressing, the thread that codes a plane's decisions beside
 the one that makes their contexts (since the release after version 125), each taking one while
 one is left (since the release after
-version 105; before, each segment's thread started its image's chroma thread too, up to 2N);
-where none is left, the thread that would start one does its work itself (`-t 1` codes a colour
-image's chroma after its luma). The archive is the same whatever N is, since its cuts are the
+version 105; before, each segment's thread started its image's chroma thread too, up to 2N;
+since version 137 a `-b` image's two chroma threads run beside them where its bands took one,
+as they mostly wait for the luma's rows); where none is left, the thread
+that would start one does its work itself (`-t 1` codes a colour image's chroma after its
+luma). The archive is the same whatever N is, since its cuts are the
 input's alone. Decompressing, a segment's thread that waits for an image of the segments before
 it (version 111) leaves its place to a thread made for the next segment not yet begun, (N + 1) / 2
 such threads at most beside the N, and once the wait ends, the first of them to finish its
@@ -1737,11 +1778,15 @@ a guess of each plane's time (blocks and nonzero coefficients): near half way do
 photograph, near a third down a 4:4:4 one, whose chroma takes as long as the luma's upper
 band, and no band at all where the chroma takes as long as the whole luma (one byte); the
 archive 0.03 to 0.24 % larger instead of 0.07 to 0.3 %, decompressing 1.2 to 1.8 times as
-fast (version 136's paragraph above). An image that takes
+fast (version 136's paragraph above). Since version 137 the luma is coded in up to four bands
+and a gray image's too, the cuts the compressor's (the count, then a byte each), the chroma's
+two threads beside the bands' where the bands took a thread (version 137's paragraph above).
+An image that takes
 a kept image's blocks or offsets as context, is stitched to the parts before it, is cut or has
-gaps, or whose luma takes the match model, is coded whole as before; a band or a band's
-chroma that finds no thread left (`-t N` of fewer than 4) is coded after the part beside it,
-and `-t 1` codes the second band after the first, to the same archive. `d` takes no `-b`: the archive says, and one made
+gaps, or whose luma takes the match model, is coded whole as before; bands that find fewer
+threads left than they are are coded in groups, a group's one after another in a thread, a
+chroma that finds none after its luma, and `-t 1` codes each band after the one before, to the
+same archive. `d` takes no `-b`: the archive says, and one made
 without `-b` is version 100's but for its version byte.
 
 `-r RAW` (version 79) writes the bytes pjpg has no model of its own for to a second file,
@@ -2010,14 +2055,16 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x86 0x03                       magic, format version 134, level 3 (0x43 with -r;
+"PJPG" 0x89 0x03                       magic, format version 137, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
                                        have a trial (1 to 4: the run's, its chroma
                                        state, the second band's, that one's chroma
                                        state; from version 125 1 to 5, the run's Cr
-                                       state's fifth); for each, its trials' count (in 7-bit
+                                       state's fifth; from version 137 1 to 7, the
+                                       third and fourth luma bands' sixth and
+                                       seventh); for each, its trials' count (in 7-bit
                                        groups) and a byte a trial: bits 0 to 2 the set
                                        each family took (ac, ed, dc; 1 komla-jpeg's),
                                        3 whether the later planes of its index keep
@@ -2170,7 +2217,13 @@ range-coded:
                 the compressor's, 0 (no band: the part as version 77's) or 4
                 to 60, then its streams as version 77's, its luma's rows of
                 MCUs from k/64 of them down by a further state, through a
-                coder of its own whose stream follows the others'), the
+                coder of its own whose stream follows the others'; from
+                version 137 such a part, and a gray one, first a byte m, the
+                cuts' count (0 to 3), then m bytes k, each 4 to 60 and 4 or
+                more after the one before, the luma's rows of MCUs from each
+                cut's k/64 of them to the next cut by a state of its own (the
+                second band's, the third's, the fourth's), through a coder of
+                its own whose streams follow the others' in order), the
                 nested images (each as a
                 JPEG part's contents, its own nested images in the same
                 place: version 90; version 102: each finds the image kept as

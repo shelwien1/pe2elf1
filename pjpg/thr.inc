@@ -38,11 +38,11 @@ struct Thread {
     run((Thread*)a);
     return 0;
   }
-  bool start(void* (*f)(void*), void* a, size_t stack, bool take = true) {
+  bool start(void* (*f)(void*), void* a, size_t stack, bool take = true, bool given = false) {
     if (take && !thr_take()) return false;
-    fn = f, arg = a, own = take;
+    fn = f, arg = a, own = take || given;
     h = CreateThread(nullptr, stack, tramp, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    if (!h && take) thr_give();
+    if (!h && own) thr_give();
     return h != nullptr;
   }
   void join() { WaitForSingleObject(h, INFINITE), CloseHandle(h); }
@@ -52,15 +52,15 @@ struct Thread {
     run((Thread*)a);
     return nullptr;
   }
-  bool start(void* (*f)(void*), void* a, size_t stack, bool take = true) {
+  bool start(void* (*f)(void*), void* a, size_t stack, bool take = true, bool given = false) {
     if (take && !thr_take()) return false;
-    fn = f, arg = a, own = take;
+    fn = f, arg = a, own = take || given;
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, stack);
     const bool ok = !pthread_create(&t, &at, tramp, this);
     pthread_attr_destroy(&at);
-    if (!ok && take) thr_give();
+    if (!ok && own) thr_give();
     return ok;
   }
   void join() { pthread_join(t, nullptr); }
