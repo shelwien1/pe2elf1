@@ -1,18 +1,29 @@
 // sftrim.inc -- the last touch on the logistic of the scale factors a channel the WAV doesn't bind
 // takes first (since format 260): as trim.inc's on the samples', by linear models learned as they go,
 // of the fit's things (sfl_x()), of how far two more fits' values lie from the fit's, and of how far
-// the scale factors about, in the subframe and in the ones before, lay from theirs.
+// the scale factors about, in the subframe and in the ones before, lay from theirs; since format 263 two pairs of them,
+// a quick one and a slow one, each by its own errors, and the means of their moves.
 struct TrimSf {
-  static constexpr float RC = 5e-4f, RS = 1e-4f;  // (the steps', the centre's and the scale's)
+  // the steps', the centre's and the scale's, and what the quick models' and the slow ones' are times
+  static constexpr float RC = 0.00019f, RS = 5.2e-5f;
+  static INLINE float rc_(int j) { return j ? 0.4f : 2.65f; }
+  static INLINE float rs_(int j) { return j ? 0.5f : 2.4f; }
   static constexpr float RG = 40.0f, RA = 48.0f;  // (the slopes' ridge, their sums' memory)
   enum {
     NX = 7, NY = 4,  // the centre's inputs and the scale's, by 8
-    NS = 4           // the weights' sets each takes: everyone's, the channel's, the subband's class's, the subband's
+    NS = 8           // the weights' sets each takes: everyone's, the channel's, the subband's class's, the subband's;
+                     // since format 263 four more: by the last one's level, 8 scale factors wide, of the channel and of
+                     // the subband's class; by how far the fit moves from it (mc), of both; by that and the fit's scale
   };
   struct Set {
     LpV x[NX], s[NX], y[NY];  // (s of the inputs times their slopes)
   };
-  Set wa, wc[NCH], wk[6], wb[NSUB];
+  struct Sets {
+    Set wa, wc[NCH], wk[6], wb[NSUB], wl[NCH][16], wr[6][16], wm[NCH][6][8], ws[8][8];
+  } ss[2];
+  // the value's centre and scale by each, and what the scale is times
+  double mk[2], sk[2];
+  float dk[2];
   // the sums the slopes are from, of the inputs' products with the errors and their squares, over the
   // channel's subbands so far this subframe, and which that is (1 more)
   LpV pz[NX], py[NX];
@@ -22,7 +33,7 @@ struct TrimSf {
   float e[NCH][NSUB][3], mv[NCH][NSUB][2], le[NCH][NSUB], ma[NCH][NSUB];
   S64 t[NCH][NSUB];
   LpV x[NX], sl[NX], y[NY];
-  Set* w[NS];
+  Set* w[2][NS];
   double m0, s0;
   float ds;
   int cc, cb, last;
@@ -76,21 +87,33 @@ struct TrimSf {
         {3.81f, 3.80f, 8.28f, 3.66f, 3.70f, 2.95f, 2.70f, 8.11f},
         {3.60f, 3.49f, 3.49f, 1.68f, 0.932f, 3.71f, 2.96f, 1.00f}};
     const int k = b < 2 ? 0 : b < 4 ? 1 : b < 8 ? 2 : b < 16 ? 3 : b < 24 ? 4 : 5;
-    w[0] = &wa, w[1] = &wc[c], w[2] = &wk[k], w[3] = &wb[b];
-    LpV p = lp_all(0.0f), q = p;
-    for (int k = 0; k < NX; k++) {
-      LpV u = lp_all(0.0f), v = u;
-      for (int n = 0; n < NS; n++) u += w[n]->x[k], v += w[n]->s[k];
-      sl[k] = cut(pz[k] / (py[k] + G[k] * RG), 1.0f);
-      p += x[k] * (u + v * sl[k]);
+    for (int k = 0; k < NX; k++) sl[k] = cut(pz[k] / (py[k] + G[k] * RG), 1.0f);
+    const int al = A >> 3 > 15 ? 15 : A >> 3;
+    const int mc = (m >= -3.5f) + (m >= -1.5f) + (m >= -0.5f) + (m >= 0.5f) + (m >= 1.5f) + (m >= 3.5f);
+    const int sc =
+        (fs >= 0.7f) + (fs >= 1.0f) + (fs >= 1.4f) + (fs >= 2.0f) + (fs >= 2.8f) + (fs >= 4.0f) + (fs >= 6.0f);
+    float ps = 0.0f, qs = 0.0f;
+    for (int j = 0; j < 2; j++) {
+      Sets& Z = ss[j];
+      w[j][0] = &Z.wa, w[j][1] = &Z.wc[c], w[j][2] = &Z.wk[k], w[j][3] = &Z.wb[b];
+      w[j][4] = &Z.wl[c][al], w[j][5] = &Z.wr[k][al], w[j][6] = &Z.wm[c][k][mc], w[j][7] = &Z.ws[sc][mc];
+      LpV p = lp_all(0.0f), q = p;
+      for (int k = 0; k < NX; k++) {
+        LpV u = lp_all(0.0f), v = u;
+        for (int n = 0; n < NS; n++) u += w[j][n]->x[k], v += w[j][n]->s[k];
+        p += x[k] * (u + v * sl[k]);
+      }
+      for (int k = 0; k < NY; k++) {
+        LpV u = lp_all(0.0f);
+        for (int n = 0; n < NS; n++) u += w[j][n]->y[k];
+        q += y[k] * u;
+      }
+      const float a = clip1(lp_sum(p), 2.0f), d = clip1(lp_sum(q), 1.5f);
+      dk[j] = Trim::ex(d), mk[j] = mu0 + (double)a * s, sk[j] = s * (double)dk[j];
+      ps += 0.5f * a, qs += 0.5f * d;
     }
-    for (int k = 0; k < NY; k++) {
-      LpV u = lp_all(0.0f);
-      for (int n = 0; n < NS; n++) u += w[n]->y[k];
-      q += y[k] * u;
-    }
-    ds = Trim::ex(clip1(lp_sum(q), 1.5f));
-    mu = mu0 + (double)clip1(lp_sum(p), 2.0f) * s, sn = s * (double)ds;
+    ds = Trim::ex(qs);
+    mu = mu0 + (double)ps * s, sn = s * (double)ds;
   }
   // it known
   void learn(int v) {
@@ -120,22 +143,26 @@ struct TrimSf {
         {TR_S(1.31f), TR_S(2.03f), TR_S(2.02f), TR_S(5.41f), TR_S(1.49f), TR_S(1.54f), TR_S(1.63f), 0.0f}};
 #undef TR_C
 #undef TR_S
-    const double i = 1.0 / sn, a = ((double)v - 0.5 - mu) * i, b = ((double)v + 0.5 - mu) * i;
-    const double ta = nw_tail(a < 0.0 ? -a : a), tb = nw_tail(b < 0.0 ? -b : b);
-    const double fa = a < 0.0 ? ta : 1.0 - ta, fb = b < 0.0 ? tb : 1.0 - tb;
-    const double pm = a < 0.0 && b >= 0.0 ? 1.0 - ta - tb : a < 0.0 ? tb - ta : ta - tb;
-    const float g = (float)(fa + fb - 1.0) * (1.0f / ds);
-    const float h = clip1((float)(a * (fa + fb - 1.0) - (b - a) * tb * (1.0 - tb) / (pm > 1e-12 ? pm : 1e-12)), 8.0f);
     const float z = (float)(((double)v - m0) / s0), az = z < 0.0f ? -z : z, z4 = clip1(z, 4.0f);
-    for (int k = 0; k < NX; k++) {
-      const LpV u = x[k] * g, dx = u * RX[k], dl = u * sl[k] * RL[k];
-      for (int n = 0; n < NS; n++) w[n]->x[k] += dx, w[n]->s[k] += dl;
+    for (int j = 0; j < 2; j++) {
+      const double i = 1.0 / sk[j], a = ((double)v - 0.5 - mk[j]) * i, b = ((double)v + 0.5 - mk[j]) * i;
+      const double ta = nw_tail(a < 0.0 ? -a : a), tb = nw_tail(b < 0.0 ? -b : b);
+      const double fa = a < 0.0 ? ta : 1.0 - ta, fb = b < 0.0 ? tb : 1.0 - tb;
+      const double pm = a < 0.0 && b >= 0.0 ? 1.0 - ta - tb : a < 0.0 ? tb - ta : ta - tb;
+      const float g = (float)(fa + fb - 1.0) * (1.0f / dk[j]) * rc_(j);
+      const float h =
+          clip1((float)(a * (fa + fb - 1.0) - (b - a) * tb * (1.0 - tb) / (pm > 1e-12 ? pm : 1e-12)), 8.0f) * rs_(j);
+      for (int k = 0; k < NX; k++) {
+        const LpV u = x[k] * g, dx = u * RX[k], dl = u * sl[k] * RL[k];
+        for (int n = 0; n < NS; n++) w[j][n]->x[k] += dx, w[j][n]->s[k] += dl;
+      }
+      for (int k = 0; k < NY; k++) {
+        const LpV d = y[k] * h * RY[k];
+        for (int n = 0; n < NS; n++) w[j][n]->y[k] += d;
+      }
+    }
+    for (int k = 0; k < NX; k++)
       pz[k] = pz[k] * (1.0f - 1.0f / RA) + x[k] * z4, py[k] = py[k] * (1.0f - 1.0f / RA) + x[k] * x[k];
-    }
-    for (int k = 0; k < NY; k++) {
-      const LpV d = y[k] * h * RY[k];
-      for (int n = 0; n < NS; n++) w[n]->y[k] += d;
-    }
     const float l = lp_ln(lp_all(0.25f + (az < 1e6f ? az : 1e6f)))[0] + 0.2f;
     le[cc][cb] = l, ma[cc][cb] += (l - ma[cc][cb]) * (1.0f / 16.0f);
     float *const q = e[cc][cb], *const r = mv[cc][cb];

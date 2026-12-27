@@ -12,7 +12,7 @@ static const U8 magic[DP_MAGIC] = {'d', 't', 's', 'd', 'p', 'a', 'c', 'k'};
 // (the version a byte to format 255; since format 256 that byte 0 (no format's version), the next the version less
 // 256: a build before reads version 0 and refuses it)
 static inline int dp_version(const U8* h) { return h[DP_AT_VERSION] ? h[DP_AT_VERSION] : 256 + h[DP_AT_VERSION2]; }
-constexpr int DP_VERSION = 262;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
+constexpr int DP_VERSION = 263;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
                                // extension as records; 4: a WAV at twice the core's rate, X96 and XXCH; 5: the
                                // scale factor search; 6: the bit allocation search; 7: the bits after the
                                // subframes as the bytes they end in, the energy's quarter of its bucket, the
@@ -588,7 +588,13 @@ constexpr int DP_VERSION = 262;  // the format's (2: a core channel's binding a 
                                // loudness weighed against what the model expects of its samples to
                                // come (nw_look()), the loops' lags one off tried too, the scale
                                // factors, bit allocations, flags and LFE by classes, each in one
-                               // step (sdcls.inc), scn, abn and sdn gone; constants re-tuned)
+                               // step (sdcls.inc), scn, abn and sdn gone; constants re-tuned; 263: what
+                               // those samples' fits go by each slot's own, as far as it is known; five
+                               // more long fits, each learning from the groups of 8 it says best (NwEx);
+                               // two paces of the corrections' weights, the errors about by the slot
+                               // (edge.inc); an earlier DTS encoder's steps in the samples, where there
+                               // are such (lattice.inc); the classes by six small sets of rows; the
+                               // loops' past twice as long; the constants moved together)
 
 static void put_le(U8* p, U64 v, int n) {
   for (int i = 0; i < n; i++) p[i] = (U8)(v >> (8 * i));

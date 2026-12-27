@@ -5698,6 +5698,107 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   their logistic, 0.1% to 1% bigger; the HF VQ indexes by a log-linear model of the 1024 entries
   (the counts, the cosines with the neighbours' vectors, the entry's norm and autocorrelation),
   0.74% of the 88025 bytes they cost on nine pieces.
+  Since format 263 a subband of a channel the WAV doesn't bind has five more long fits (`NwEx`),
+  each learning from only those groups of 8 samples that it has said best. What sounds changes from
+  one moment to the next, and with it how the channels and the subbands go together: one solution
+  for it all is the mean of those states. Each of the five comes to hold for one of them, and is
+  there at once when that state comes back. Which one holds is a chance each: a group's values make
+  the nearer ones the likelier, and at every sample a little of it all is shared out anew, for the
+  states change. The mean of their values by those chances goes into the blend, the choices and the
+  correction beside the others'. From subband 4 up the long fit's own sums are theirs together, so
+  theirs cost nothing there; each is solved anew once 8 more groups are in its sums, 16 from subband
+  16 up.
+  What the fits go by is now a table of regressors by source and lag (`NwTab`). As a subband's group
+  of 8 is coded, the channels before it have their 8 values already, so its first sample may go by
+  what comes 7 slots after it, its last by nothing later than itself. What a slot couldn't have was
+  taken as 0, in the sums too, and one solution served all 8. Now the sums take those values as they
+  were, by the subband's next group (`nw_due()`), and each slot goes by a solution for just the
+  regressors it has, all of them from one factor, the regressors being in the order they come to be
+  known (`nw_sets()`). The long fits have 80 to 124 regressors where they had 64 to 96, the quick
+  ones are solved every 8 samples where it was 16 or 64, and a subband's first 96 values have a fit
+  of 8, then 10 regressors where the short one's 24 served them. The first extension channel's fits
+  (ES 6.1's back channel) go by the core's channels on either side of the sample, for the frame's
+  core is all known by then.
+  A sample weighs in the fits by what the model knew of it, not only by the subband's running
+  spread: by the mean of that and of the scale it was coded by, which has the part's level and the
+  attacks as well. The blend's and the channels' small fits weigh theirs so too, and have what the
+  channel's subbands of a group have in common as a prior (`nwp_R`, `nwp_ms`). Both corrections
+  (`trim.inc`, the samples', and `sftrim.inc`, the scale factors') have two sets of weights, a quick
+  one and a slow one, whose moves are averaged by shares they learn: the one follows the stream, the
+  other's noise is less. And the samples' has weights by six more things a group's 8 samples have in
+  common, which cost a group's sum and no sample's: how far the last errors' mean distance is from
+  the slower one's, the gain, the level's change, the loop predictor's shift, the last 8 values'
+  peak, the ABITS. New beside them (`edge.inc`): the errors of the channels after in the last group
+  and of those before in this one, by the slot, each with a gain by least squares, 0 where it
+  doesn't stand above its noise. The loop predictor keeps twice as long a past, 350 s, and searches
+  it 2 to 4 times as often.
+  A stream may have been made from the decoded sound of another DTS stream, its bank's slots the
+  other's again. Then a sample was a multiple of the other's step and a little noise, and its index
+  in the finer steps is one of a few (`lattice.inc`). `padded.dtsc` is such a stream, in its
+  subbands 22 to 27: blocks of 16 slots, one off the group's bounds, their steps those of ABITS 1 to
+  8 of a scale factor near its own. Which step a block has isn't known, but learned: 8 ABITS by 8
+  scale factors, or none, are weighed by what the blocks before had and by how the block's values so
+  far fall. A probe of 32 slots, of one subband of one channel after the other, tells whether there
+  are such steps and where their blocks begin. It finds them 1 to 3 seconds into `padded.dtsc` and
+  its pieces, and none in any other of the corpus's 31 streams.
+  The class coder (`cls.inc`, format 260's note) has six sets of rows by one or two contexts each,
+  174 rows, where nine sets of two to four had some 11000: as small, at two thirds of the work.
+  Their starting values are from the 12 pieces, but the few rows the sets have learn a stream's own
+  within moments.
+  And 133 constants of the sample model have moved, all at once. One at a time, as in format 262's
+  scan, most of what a constant gains is less than what chance does to a size: which of the five
+  learns what parts at any change. But in a design of 256 rows, each row and its negative, every
+  constant is a step up in one half of the runs and a step down in the other, each in a different
+  half, so the 512 sizes give every one's effect to within some 22 bytes of 11 MB. A step against
+  those, then two smaller designs about where that had led, of the 60 and the 28 that mattered most.
+  Without their WAVs the 12 test pieces go from 7557927 bytes by format 262's build to 7495909
+  (0.82% less): `ES_6.1_16bit.dtsc`'s 2.11%, `96-24.dtsc`'s 1.49%, `dtswavsample16.wav`'s 1.34%,
+  `master_audio_7.1_24bit.dtsc`'s 0.97%, `Master_Audio_5.0_96khz.dtsc`'s 0.67%, `padded.dtsc`'s
+  0.62%, Fire's 0.49%, the others 0.05% to 0.31%. The corpus's 31 runs without their WAVs from
+  53638677 to 53013436 (1.17% less): `ES_6.1_16bit.dtsc` 2.33%, `dtswavsample16.wav` 1.59%, Fire
+  1.57%, `96-24.dtsc` 1.33%, `master_audio_7.1_24bit.dtsc` 0.68%, `padded.dtsc` 0.54%,
+  `Master_Audio_5.0_96khz.dtsc` 0.39%, `dtswavsample14.wav` 0.33%, `dts_es.dtsc` 0.31%, the other
+  three of a second or more 0.09% to 0.16%; the 19 samples of a fraction of a second 66270 to 63799,
+  3.73% less. Its 36 WAV runs 272932 to 272918.
+  By parts, on the 12 pieces and on the corpus's 31 runs, from format 262: the tables, a solution a
+  slot, the corrections' two paces and the errors by the slot 7518813 and 53325442; the samples'
+  weights, the weights by a group, the longer past and the five fits 7508155 and 53122987; the
+  classes by six sets 7507208 and 53146257; the earlier encoder's steps 7501173 and 53096741; the
+  constants 7495909 and 53013436.
+  Compressing `dts_es.dtsc` without its WAV takes 10.75 billion instructions by callgrind (7.58 by
+  format 262), decompressing 10.73 (7.57). The whole of `dtswavsample16.wav` without its WAV takes
+  239 MB at most compressing and 233 decompressing (152 and 147 by format 262's build beside it):
+  the five fits' sums and solutions, and the loops' longer past. The coroutine's stack is 18585
+  bytes at its yields at most, of the 65560 it has.
+  Slower than format 262 without a WAV, by 60 runs of each paired with its build: `dts_es.dtsc`
+  takes 1.442 times its time compressing and 1.437 decompressing, the DTS:X sample 1.088 and 1.082,
+  FATE's XCH and X96 samples 1.139 to 1.217; with their WAVs the four 0.994 to 0.998. The least of
+  format 263's medians in those runs without a WAV is 306 KB/s, `dts_es.dtsc`'s decompressing (441
+  by format 262's build beside it), with one 305, the DTS:X sample's (304). The 12 pieces go at 316
+  to 487 KB/s compressing without their WAVs, at 458 to 688 by format 262's. But a stream at half
+  the usual rate has twice the samples to a byte, and takes twice as long a byte: 20 s of
+  `dtswavsample16.wav`'s sound by FFmpeg's encoder at 768 kbps go at 172 KB/s, where format 262's
+  build makes 301. That is to be seen to next.
+  What is left: the shape of the samples' distribution has next to nothing. By the scale's level in
+  half octaves, each sample's place in the coder's own distribution counted in 64 cells, two minutes
+  of `dtswavsample16.wav` would be 343 bytes of 12.7 MB smaller were every cell as full as it should
+  be. The five fits gain with a stream's length: they and what came with them take 0.13% off Fire's
+  piece and 0.68% off its 30 s, 0.37% off `dtswavsample16.wav`'s piece and 0.59% off its 272 s.
+  Not taken, of the predictors: three, four or eight fits for five (0.03% and 0.01% bigger, 0.01% to
+  0.02% smaller on the two minutes); their sums with a share of all's (0.02% to 0.1% bigger);
+  forgetting by their own groups' clock (0.04% bigger); a mixture of their own logistics in place of
+  one about their mean (0.001 bits a sample at best, 0.01 to 0.34 worse at wide spreads); such fits
+  for the scale factors (0.008% for 0.2% of the time); the decoded sound itself at the loops' lags
+  (0.04% of the two minutes, nothing elsewhere); the lags searched by bands of subbands (nothing);
+  the long fits' memory by channel (0.01% at best); the quantization's noise taken from the fits'
+  sums (0.005 bits a sample either way in a simulation); a steady turning of the ties between
+  channels (none seen).
+  Not taken, of the coder: a further set of rows by any of a dozen contexts (nothing on the whole of
+  `padded.dtsc` and of `dtswavsample16.wav`); its tables trained anew on the final predictors (45
+  bytes of the 12 pieces); two more running means of the errors' distances in the correction (-266
+  to +224 bytes of 6.4 MB); telling the classes of the earlier encoder's steps, more of its
+  quantizers or scale factors (within 60 bytes of the 6515 those steps save of 94869), where its
+  blocks begin by how far each place falls short of the best (481 bytes bigger on the whole stream).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,
@@ -7388,8 +7489,8 @@ to a third of a 7-frame DTS-HD MA sample's output).
   3.0 KB of that in its last 3.4 seconds, where the centre alone has the bits, every subband at
   ABITS 24, and 5% of its samples miss), its LFE 8.9 KB, its bit allocations 5.9 KB.
 - One thread, and one model: its two levels differ in their families' parameters, -8's tuned on
-  one DTS:X stream (and pieces of it); a build holds the model's code once for each (11.9 MB,
-  6.9 MB with -9 alone).
+  one DTS:X stream (and pieces of it); a build holds the model's code once for each (12.1 MB,
+  7.0 MB with -9 alone).
 
 ## Build
 
@@ -7405,7 +7506,7 @@ g++ -O3 -fno-stack-clash-protection -march=x86-64-v3 -ffp-contract=off -std=c++1
 
 AVX2 or not, the files are the same (`-static` only makes a short run start sooner; without
 the static C library, `-static-libstdc++ -static-libgcc`, as `mk.sh` takes then);
-`-DDTSD_ONLY=9` builds level -9 alone (6.9 MB, not 11.9; its `c` takes -9 for every stream and
+`-DDTSD_ONLY=9` builds level -9 alone (7.0 MB, not 12.1; its `c` takes -9 for every stream and
 its `d` reads -9's files alone). It needs GCC's or Clang's `__int128`. `MOD/` is generated
 from `IDX/` (perl) and kept in the repository, so a plain build needs no perl; `tables.inc` is
 generated from FFmpeg's `libavcodec/dcadata.c` by `tools/mktables.py`, `IDX/l9/*.idx`'s first

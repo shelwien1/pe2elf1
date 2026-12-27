@@ -4,39 +4,40 @@
 // weight of each class and by three factors, of the logarithms, of their squares and of their odd parts
 // about 0; each weight and factor the sum of those of the rows the sample's contexts pick, a row of each
 // set, learned as they go by the price's gradient over the curvature each has had, by a least step or more.
-// The rows of most sets start, as a sample first picks each, from what those of some of their contexts came
-// to on the 12 test pieces (clstab.inc), the others from 0.
+// All rows but those of one that all samples share and of the last magnitudes start from what theirs came to on
+// the 12 test pieces (clstab.inc). (Since format 263 six sets by one or two contexts each, 174 rows; before, nine
+// of two to four, some 11000, learned from sums of rows by one or two: as small so, at two thirds of the work.)
 #include "clstab.inc"
 struct Cls {
-  // the sets: how many rows each has, their first step
-#define CLS_SETS(X)                                                                                             \
-  X(24, 0.006f) X(2240, 0.006f) X(640, 0.006f) X(192, 0.003f) X(5376, 0.003f) X(896, 0.0015f) X(320, 0.0015f)   \
-  X(320, 0.0015f) X(640, 0.003f) X(1, 0.03f)
+  // the sets: how many rows each has, their first step: by the sample's scale; its ABITS; its centre's index; the
+  // errors' running mean; the slow spread against the scale and how the masses are made; the budget's pressure and
+  // state; the one all share
+#define CLS_SETS(X) \
+  X(24, 0.0015f) X(28, 0.0015f) X(10, 0.0015f) X(16, 0.0015f) X(32, 0.00075f) X(64, 0.00075f) X(1, 0.03f)
 #define CLS_ONE(n, s) +1
 #define CLS_SUM(n, s) +n
 #define CLS_ROWS(n, s) n,
 #define CLS_STEP(n, s) s,
   enum { NS = 0 CLS_SETS(CLS_ONE), NR = 0 CLS_SETS(CLS_SUM) };
   // a row: the classes' weights, of 0 and the residual's positive side's and of the negative's (its lane 0
-  // none), and the factors' (its lane 7 whether the row has started); how far the step of each has come down
-  // from its first
+  // none), and the factors; how far the step of each has come down from its first
   struct Row {
     LpV w[3], d[3];
   };
-  // one more set's, by the subband's last magnitude: without the factors
+  // one more set's, by the subband's last magnitude, where there is one: without the factors
   struct RowL {
     LpV w[2], d[2];
   };
   enum { NL = 32 * NSUB };
-  static constexpr float SL = 0.012f;                           // (its first step)
-  static constexpr float SF = 1.5e-4f, FLO = 1e-5f, OC = 2.0f;  // (the least step; a share's floor; the odd part's top)
-  static constexpr float K0 = 0.5477226f, K1 = 0.5477226f;      // (the logarithms' scale, their squares')
-  static constexpr float P0 = 50.0f, PF = 5e-4f;                // (the powers' first curvature, their least step)
+  static constexpr float SL = 0.012f;  // (its first step)
+  static constexpr float SF = 8.3e-5f, FLO = 1e-5f, OC = 2.0f;  // (the least step; a share's floor; the odd part's top)
+  static constexpr float K0 = 0.5477226f, K1 = 0.5477226f;  // (the logarithms' scale, their squares')
+  static constexpr float P0 = 50.0f, PF = 5e-4f;  // (the powers' first curvature, their least step)
   static constexpr int NB = 16;
   Row row[NR];
   RowL rowl[NL];
   Row* r[NS];
-  RowL* rl;
+  RowL* rl;  // (null where there is no last magnitude)
   // (the sample's classes' logarithms, their squares and odd parts, as the factors take them; their shares)
   LpV la[2], lb[2], od, p[2];
   float tz;  // (the sum of the masses as they came)
@@ -44,20 +45,18 @@ struct Cls {
   // the one all samples pick, has come from 0, so by how wrong the masses are throughout a stream; whether it has
   // been above 0
   int lv;
-  bool up;
-  // what the subbands' samples were: the last's magnitude but 0 and half its step, how many before it have
-  // been its, when, how many times 0 since; the errors' running mean, in their scales
+  bool up, on;  // (on: the rows have started)
+  // what the subbands' samples were: the last's magnitude but 0 and half its step; the errors' running mean, in their
+  // scales; how many before that last have been its, and when it was
   struct Last {
     float a, h, e;
     int n;
     S64 t;
   } last[NCH][NSUB];
-  // what else picks a sample's rows: its subband, ABITS and side of the subband's transient (0 none, 1 before, 2
-  // after); the path that codes it (1 the z path), that's slow spread's class, ql (1 to 21), and its centre's against
-  // that, nl (0 to 15); the budget's state, kind and pressure (bu, bk, bp: nw_budget()); the centre's index's,
-  // nw_cx()'s
+  // what else picks a sample's rows: its subband and ABITS; its path's slow spread's class, ql (1 to 21); the budget's
+  // state and pressure (bu, bp: nw_budget()); the centre's index's, nw_cx()'s
   struct At {
-    int b, ab, tr, zp, ql, nl, bu, bk, bp, cx;
+    int b, ab, ql, bu, bp, cx;
   };
   // inside a class, the powers of its parts' masses, by what it is and its mass, and their curvatures
   float pw[6][NB], ph[6][NB];
@@ -77,15 +76,22 @@ struct Cls {
     return S0[k];
   }
   static INLINE LpV sel(LpI m, LpV a, float b) { return m ? a : lp_all(b); }
-  // a row's first sample: its weights the tables' rows a and b
-  static void start(Row& q, const S8* a, const S8* b) {
-    float w[24] = {0.0f};
-    for (int k = 0; k < 18; k++) w[k < 8 ? k : k + 1] = (float)((a ? a[k] : 0) + (b ? b[k] : 0)) * (1.0f / 128);
-    w[23] = 1.0f;
-    for (int k = 0; k < 3; k++) q.w[k] = lp_ld(w + 8 * k);
+  // the rows' starts
+  void start() {
+    static const S8(*const T[6])[18] = {CLS_NS, CLS_AB, CLS_CX, CLS_VA, CLS_DQ, CLS_BU};
+    static const int N[NS] = {CLS_SETS(CLS_ROWS)};
+    Row* q = row;
+    for (int k = 0; k < 6; k++)
+      for (int i = 0; i < N[k]; i++, q++) {
+        float w[24] = {0.0f};
+        for (int l = 0; l < 18; l++) w[l < 8 ? l : l + 1] = (float)T[k][i][l] * (1.0f / 128);
+        for (int l = 0; l < 3; l++) q->w[l] = lp_ld(w + 8 * l);
+      }
+    on = true;
   }
   // (at each 8 samples of a subband)
   INLINE void level() {
+    if (!on) start();
     const LpV a = row[NR - 1].w[0], b = row[NR - 1].w[1];
     const float s = lp_sum(a + b), q = lp_sum(a * a + b * b) - s * s * (1.0f / 16);
     // (1 + 2 (q - 1.2) past 2^(1/4), 2^(3/4) and so on to 2^(11/4))
@@ -105,42 +111,32 @@ struct Cls {
     d[1][0] = (float)lv;
   }
   // a sample's rows, one a set: s its contexts, q its subband's last ones, at its slot, ss its step, ns its scale,
-  // z whether its centre's index is 0, nd how its masses are made (1 a cell for each |v|, 2 a budget, 4 two logistics)
+  // z whether its centre's index is 0, nd how its masses are made (1 a cell for each |v|, 2 a budget)
   INLINE void pick(const At& s, const Last& q, S64 at, float ss, double ns, bool z, int nd) {
     int e;
     const double m = nw_frexp(ns, &e);
     const int n = clip(2 * e + (m >= 0.70710678118654752440 ? 1 : 0) + 6, 0, 23);  // (floor(2 log2 ns) + 8)
     const float a = q.a * (1.0f / (ss < 1.0f ? 1.0f : ss));
     // (the last magnitude but 0, in this step, and how often it was that before, where within 64 slots)
-    int v = 0;
+    rl = nullptr;
     if (z && q.n && at - q.t < 64)
-      v = 4 * (a < 0.5f ? 7 : a < 1.5f ? 1 : a < 2.5f ? 2 : a < 3.5f ? 3 : a < 4.5f ? 4 : a < 6.5f ? 5 : 6) +
-          imin(q.n - 1, 3);
+      rl = &rowl[s.b * 32 +
+           4 * (a < 0.5f   ? 7
+               : a < 1.5f ? 1
+               : a < 2.5f ? 2
+               : a < 3.5f ? 3
+               : a < 4.5f ? 4
+               : a < 6.5f ? 5
+                          : 6) +
+          imin(q.n - 1, 3)];
     const int d = clip(s.ql - n + 4, 0, 7), u = clip((int)(q.e * 4.0f), 0, 15);  // (the slow spread against the scale)
-    rl = &rowl[s.b * 32 + v];
-    const int x[NS] = {n,
-                       (s.cx * 8 + s.bp) * 28 + s.ab,
-                       (u * 8 + nd) * 5 + s.bk,
-                       (s.bp * 8 + s.bu) * 3 + s.tr,
-                       (n * 8 + d) * 28 + s.ab,
-                       s.ab * 32 + s.b,
-                       (s.cx * 16 + s.nl) * 2 + s.zp,
-                       s.b * 10 + s.cx,
-                       (s.cx * 8 + d) * 8 + nd,
-                       0};
+    const int x[NS] = {n, s.ab, s.cx, u, d * 4 + nd, s.bp * 8 + s.bu, 0};
     static const int N[NS] = {CLS_SETS(CLS_ROWS)};
     Row* p_ = row;
     for (int k = 0; k < NS; k++) r[k] = p_ + x[k], p_ += N[k];
-    auto first = [&](int k) { return r[k]->w[2][7] == 0.0f; };
-    if (first(0)) start(*r[0], CLS_NS[n], nullptr);
-    if (first(1)) start(*r[1], CLS_AB[s.ab * 8 + s.bp], CLS_CX[s.cx]);
-    if (first(2)) start(*r[2], CLS_VA[u], nullptr);
-    if (first(3)) start(*r[3], CLS_BU[s.bp * 8 + s.bu], nullptr);
-    if (first(6)) start(*r[6], CLS_NL[s.nl * 2 + s.zp], nullptr);
-    if (first(8)) start(*r[8], CLS_DQ[d * 8 + nd], nullptr);
     if (up) {
       for (int k = 0; k < NS; k++) relevel(r[k]->d, 3, s0(k));
-      relevel(rl->d, 2, SL);
+      if (rl) relevel(rl->d, 2, SL);
     }
   }
   // the classes' frequencies q, each 1 or more where there can be one, by the masses past 1/2, 3/2, 5/2,
@@ -157,7 +153,8 @@ struct Cls {
     const LpV A = lp_ln(a * i + FLO), B = lp_ln(b * i + FLO), h = (A - B) * 0.5f;
     od = LP_MIX(lp_max(lp_min(h, lp_all(OC)), lp_all(-OC)), zr, 8, 1, 2, 3, 4, 5, 6, 7);
     la[0] = A * K0, la[1] = B * K0, lb[0] = A * A * (-0.125f * K1), lb[1] = B * B * (-0.125f * K1);
-    LpV u = rl->w[0], v = rl->w[1], f = zr;
+    LpV u = zr, v = zr, f = zr;
+    if (rl) u = rl->w[0], v = rl->w[1];
     for (int k = 0; k < NS; k++) u += r[k]->w[0], v += r[k]->w[1], f += r[k]->w[2];
     const LpV f0 = lp_all(f[0]), f1 = lp_all(f[1]), f2 = lp_all(f[2]), top = lp_all(60.0f);
     const LpV x = (A + u) + (la[0] * f0 + lb[0] * f1) + od * f2, y = (B + v) + (la[1] * f0 + lb[1] * f1) - od * f2;
@@ -191,7 +188,8 @@ struct Cls {
     };
     for (int q = 0; q < NS; q++)
       for (int j = 0; j < 3; j++) step(r[q]->w[j], r[q]->d[j], s0(q), j);
-    for (int j = 0; j < 2; j++) step(rl->w[j], rl->d[j], SL, j);
+    if (rl)
+      for (int j = 0; j < 2; j++) step(rl->w[j], rl->d[j], SL, j);
   }
   // 8 parts of what is left, e the masses past each, t0 those past before them, f where there can be one:
   // their frequencies q, by a power of their masses, by the kind c and what the mass is of the whole

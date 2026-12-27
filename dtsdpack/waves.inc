@@ -56,7 +56,7 @@ struct Waves {
 #pragma GCC unroll 8
       for (int j = J0 + 1; j <= J1; j++) u += w[j] * a[0][4 * (K - j) + i], v += w[j] * a[1][4 * (K - j) + i];
       const int n = 4 * K + i;
-      s0[n] += u, s1[n] += v, r[0][n] = r[0][n] * 0.87f + u, r[1][n] = r[1][n] * 0.87f + v;
+      s0[n] += u, s1[n] += v, r[0][n] = r[0][n] * 0.853f + u, r[1][n] = r[1][n] * 0.853f + v;
     }
   }
   // the errors z of channel c's 8 samples of subband b known

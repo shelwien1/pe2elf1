@@ -1,16 +1,17 @@
 // fit.inc -- the sums and the solutions of the model's least squares fits (model_smp.inc's NwFitT),
 // in floats, the sums' products in 16-bit integers (since format 259; in doubles before)
 //
-// R, a symmetric matrix of n regressors, n a whole 4 and at most FT_N, is its lower triangle by rows:
-// row i's first i + 1 entries from ft_ro(i) on, each row as wide as a whole 4, so that rows 4q to
-// 4q + 3 are of one width; its factor L the same. The operations are those of loops.inc's 8 lanes in
-// every build, in one order, so that an AVX2 build and a plain one make the same values.
+// R, a symmetric matrix of n regressors, n a whole 4 and at most FT_N, is its lower triangle by rows: row i's first i +
+// 1 entries from ft_ro(i) on, each row as wide as a whole 8 (since format 263; a whole 4 before), so that rows 8q to 8q
+// + 7 are of one width; its factor L the same. What a row holds past its diagonal is nobody's. The operations are those
+// of loops.inc's 8 lanes in every build, in one order, so that an AVX2 build and a plain one make the same values.
 
-static constexpr int FT_N = 96, FT_T = 64;  // (the most regressors; the most samples to the sums at once)
+static constexpr int FT_N = 128, FT_T = 64;  // (the most regressors; the most samples to the sums at once)
 static constexpr int ft_ro(int i) {
-  return (int)(4u * ((unsigned)i / 4u + 1u) * (2u * ((unsigned)i / 4u) + (unsigned)i % 4u));
+  return (int)(8u * ((unsigned)i / 8u + 1u) * (4u * ((unsigned)i / 8u) + (unsigned)i % 8u));
 }
-static constexpr int ft_tri(int n) { return 8 * (n / 4) * (n / 4 + 1); }  // (n rows' entries)
+static constexpr int ft_tri(int n) { return ft_ro(n); }  // (n rows' entries)
+static constexpr int ft_n8(int n) { return (n + 7) & ~7; }  // (n to a whole 8: how long the vectors are)
 
 // 4 floats in lanes 0 to 3, the others 0; and lanes 0 to 3 alone out
 static INLINE LpV ft_ld4(const float* p) {
@@ -40,11 +41,12 @@ static INLINE S16 ft_s16(float v) {
   memcpy(&i, &v, sizeof i);
   return (S16)(i - 0x4b400000);
 }
-// regressor k, 0 in the samples now taken, whose own sum has decayed to nothing: its sums 0, before
+// regressor k, 0 in the samples just taken, whose own sum has decayed to nothing: its sums 0, before
 // they are denormal
 static void ft_mute(float* R, float* c, int n, int k) {
   if (R[ft_ro(k) + k] == 0.0f || R[ft_ro(k) + k] >= 1e-20f) return;
-  for (int i = 0; i < n; i++) (i < k ? R[ft_ro(k) + i] : R[ft_ro(i) + k]) = 0.0f;
+  for (int i = 0; i <= (k | 7); i++) R[ft_ro(k) + i] = 0.0f;
+  for (int i = k & ~7; i < n; i++) R[ft_ro(i) + k] = 0.0f;
   c[k] = 0.0f;
 }
 // The sums of h h' (R) and of h y (c) take T more samples, h the rows of H, m wide (n to a whole 8;
@@ -65,20 +67,21 @@ static void ft_sums(float* R, float* c, float* H, int n, int m, float* y, int T,
   uy = sqrtf(uy);
   const float gy = TOP / uy;
   uy *= 1.0f / TOP;
+  float* const R0 = R;
   for (int t = 0; t < 2 * P; t++) yq[t] = ft_s16(y[t] * gy);
 #ifdef DTSD_AVX2
   auto two = [](const S16* p) { return _mm256_castps_si256(_mm256_broadcast_ss((const float*)(const void*)p)); };
   auto mac = [](__m256i s, __m256i a, __m256i b) { return _mm256_add_epi32(s, _mm256_madd_epi16(a, b)); };
   const __m256 none = _mm256_set1_ps(NONE), top = _mm256_set1_ps(TOP), itop = _mm256_set1_ps(1.0f / TOP);
   const __m256 lv = _mm256_set1_ps(lk), uyv = _mm256_set1_ps(uy);
+  U8 mu[FT_N / 8];  // (which regressors are 0 in all the samples)
   for (int k = 0; k < m; k += 8) {
     __m256 e = none;
     for (int t = 0; t < T; t++) {
       const __m256 h = _mm256_load_ps(H + t * m + k);
       e = _mm256_add_ps(e, _mm256_mul_ps(h, h));
     }
-    for (int z = _mm256_movemask_ps(_mm256_cmp_ps(e, none, _CMP_EQ_OQ)) & (n - k < 8 ? 15 : 255); z; z &= z - 1)
-      ft_mute(R, c, n, k + __builtin_ctz(z));
+    mu[k / 8] = (U8)(_mm256_movemask_ps(_mm256_cmp_ps(e, none, _CMP_EQ_OQ)) & (n - k < 8 ? 15 : 255));
     e = _mm256_sqrt_ps(e);
     const __m256 g = _mm256_div_ps(top, e), u = _mm256_mul_ps(e, itop);
     __m256i s = _mm256_setzero_si256();
@@ -93,19 +96,14 @@ static void ft_sums(float* R, float* c, float* H, int n, int m, float* y, int T,
     const __m256 cv = _mm256_mul_ps(_mm256_mul_ps(_mm256_cvtepi32_ps(s), u), uyv);
     _mm256_storeu_ps(c + k, _mm256_mul_ps(_mm256_add_ps(_mm256_loadu_ps(c + k), cv), lv));
   }
-  // (8 entries of a row, or 4: v by the units, its columns' from un's k-th on and the row's, u)
+  // (8 entries of a row: v by the units, its columns' from un's k-th on and the row's, u)
   auto put = [&](float* r, __m256i v, int k, __m256 u) {
     const __m256 a = _mm256_mul_ps(_mm256_mul_ps(_mm256_cvtepi32_ps(v), _mm256_loadu_ps(un + k)), u);
     _mm256_storeu_ps(r, _mm256_mul_ps(_mm256_add_ps(_mm256_loadu_ps(r), a), lv));
   };
-  auto put4 = [&](float* r, __m256i v, int k, __m256 u) {
-    const __m128 a = _mm_mul_ps(_mm_mul_ps(_mm_cvtepi32_ps(_mm256_castsi256_si128(v)), _mm_loadu_ps(un + k)),
-                                _mm256_castps256_ps128(u));
-    _mm_storeu_ps(r, _mm_mul_ps(_mm_add_ps(_mm_loadu_ps(r), a), _mm256_castps256_ps128(lv)));
-  };
   for (int q = 0; q < n; q += 4) {
-    const int W = q + 4;
-    if (W < n)  // (the next 4 rows on their way meanwhile)
+    const int W = (q | 7) + 1;
+    if (q + 4 < n)  // (the next 4 rows on their way meanwhile)
       for (int o = 0; o < 16 * (W + 4); o += 64) _mm_prefetch((const char*)(R + 4 * W) + o, _MM_HINT_T0);
     float *const R1 = R + W, *const R2 = R1 + W, *const R3 = R2 + W;
     const __m256 u0 = _mm256_broadcast_ss(un + q), u1 = _mm256_broadcast_ss(un + q + 1);
@@ -113,6 +111,9 @@ static void ft_sums(float* R, float* c, float* H, int n, int m, float* y, int T,
     int k = 0;
     for (; k + 16 <= W; k += 16) {
       __m256i a0 = _mm256_setzero_si256(), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+      __asm__(""
+              : "+x"(a0), "+x"(a1), "+x"(a2), "+x"(a3), "+x"(b0), "+x"(b1), "+x"(b2),
+                "+x"(b3));  // (no two of them one 0, or GCC copies each at every pair)
       const S16 *h = x + 2 * q, *g = x + 2 * k;
       for (int p = 0; p < P; p++, h += 2 * m, g += 2 * m) {
         const __m256i v = _mm256_load_si256((const __m256i*)g), w = _mm256_load_si256((const __m256i*)(g + 16));
@@ -130,137 +131,211 @@ static void ft_sums(float* R, float* c, float* H, int n, int m, float* y, int T,
         const __m256i v = _mm256_load_si256((const __m256i*)g);
         a0 = mac(a0, two(h), v), a1 = mac(a1, two(h + 2), v), a2 = mac(a2, two(h + 4), v), a3 = mac(a3, two(h + 6), v);
       }
-      if (k + 8 <= W) put(R + k, a0, k, u0), put(R1 + k, a1, k, u1), put(R2 + k, a2, k, u2), put(R3 + k, a3, k, u3);
-      else put4(R + k, a0, k, u0), put4(R1 + k, a1, k, u1), put4(R2 + k, a2, k, u2), put4(R3 + k, a3, k, u3);
+      put(R + k, a0, k, u0), put(R1 + k, a1, k, u1), put(R2 + k, a2, k, u2), put(R3 + k, a3, k, u3);
     }
     R += 4 * W;
   }
+  for (int k = 0; k < m; k += 8)
+    for (int z = mu[k / 8]; z; z &= z - 1) ft_mute(R0, c, n, k + __builtin_ctz(z));
 #else
+  bool mu[FT_N];
   for (int k = 0; k < n; k++) {
     float e = NONE;
     for (int t = 0; t < T; t++) e += H[t * m + k] * H[t * m + k];
-    if (e == NONE) ft_mute(R, c, n, k);
+    mu[k] = e == NONE;
     e = sqrtf(e), un[k] = e * (1.0f / TOP);
     const float g = TOP / e;
     S32 s = 0;
     for (int t = 0; t < 2 * P; t++) s += (x[2 * (t / 2 * m + k) + (t & 1)] = ft_s16(H[t * m + k] * g)) * yq[t];
     c[k] = (c[k] + (float)s * un[k] * uy) * lk;
   }
-  for (int i = 0; i < n; R += (i | 3) + 1, i++) {
+  for (int i = 0; i < n; R += (i | 7) + 1, i++) {
     S32 a[FT_N] = {};
     const S16 *h = x + 2 * i, *g = x;
     for (int p = 0; p < P; p++, h += 2 * m, g += 2 * m)
       for (int k = 0; k <= i; k++) a[k] += h[0] * g[2 * k] + h[1] * g[2 * k + 1];
     for (int k = 0; k <= i; k++) R[k] = (R[k] + (float)a[k] * un[k] * un[i]) * lk;
   }
+  for (int k = 0; k < n; k++)
+    if (mu[k]) ft_mute(R0, c, n, k);
 #endif
 }
 
-// L L' = R + D, D's diagonal d and e of R's own, iL the inverses of L's; false where a pivot isn't
-// positive. By blocks of 4 columns: the block's own 4 rows entry by entry, the rows below it their 4
-// entries in it, 4 rows at a time (U: the 4 columns), then what those take from the entries past the
-// block, 2 rows at a time. (e, of 1e-6 or so: more than the floats' rounding of a row, so that the
-// pivots of regressors much louder than those d is of stay positive)
+// R and c, of n regressors, times g
+static void ft_scale(float* R, float* c, int n, float g) {
+  for (int i = 0; i < ft_tri(n); i += 8) lp_st(R + i, lp_ld(R + i) * g);
+  for (int i = 0; i < n; i += 4) ft_st4(c + i, ft_ld4(c + i) * g);
+}
+
+// 8 right sides' first 8 (u[c]: the c-th of each): u = L^-1 u, l[c][k] L's entry of row c and column k, l[c][c] its
+// inverse, the same in all lanes; the first 4 alone where M is 4
+template <int M> static INLINE void ft_solve(LpV* u, const LpV (*l)[8]) {
+  u[0] = u[0] * l[0][0];
+  u[1] = (u[1] - u[0] * l[1][0]) * l[1][1];
+  u[2] = ((u[2] - u[0] * l[2][0]) - u[1] * l[2][1]) * l[2][2];
+  u[3] = (((u[3] - u[0] * l[3][0]) - u[1] * l[3][1]) - u[2] * l[3][2]) * l[3][3];
+  if (M == 4) return;
+  u[4] = ((((u[4] - u[0] * l[4][0]) - u[1] * l[4][1]) - u[2] * l[4][2]) - u[3] * l[4][3]) * l[4][4];
+  u[5] = ((((u[5] - u[0] * l[5][0]) - u[1] * l[5][1]) - u[2] * l[5][2]) - u[3] * l[5][3]) - u[4] * l[5][4];
+  u[5] = u[5] * l[5][5];
+  u[6] = ((((u[6] - u[0] * l[6][0]) - u[1] * l[6][1]) - u[2] * l[6][2]) - u[3] * l[6][3]) - u[4] * l[6][4];
+  u[6] = (u[6] - u[5] * l[6][5]) * l[6][6];
+  u[7] = ((((u[7] - u[0] * l[7][0]) - u[1] * l[7][1]) - u[2] * l[7][2]) - u[3] * l[7][3]) - u[4] * l[7][4];
+  u[7] = ((u[7] - u[5] * l[7][5]) - u[6] * l[7][6]) * l[7][7];
+}
+// the factor of a block of M by M, u its columns (their lanes from the diagonal on): to l, as ft_solve() has it, and
+// its columns to u, 0 above the diagonal; false where a pivot isn't positive
+template <int M> static INLINE bool ft_block(LpV* u, LpV (*l)[8]) {
+  static const LpI K = {0, 1, 2, 3, 4, 5, 6, 7};
+  auto col = [&](int c, LpV v) {
+    float t[8];
+    const float p = v[c];
+    if (!(p > 0.0f)) return false;
+    l[c][c] = lp_all(1.0f / sqrtf(p));
+    u[c] = (LpV)((LpI)(v * l[c][c]) & (LpI)(K >= c));
+    lp_st(t, u[c]);
+    for (int i = c + 1; i < M; i++) l[i][c] = lp_all(t[i]);
+    return true;
+  };
+  if (!col(0, u[0]) || !col(1, u[1] - u[0] * l[1][0]) || !col(2, (u[2] - u[0] * l[2][0]) - u[1] * l[2][1]) ||
+      !col(3, ((u[3] - u[0] * l[3][0]) - u[1] * l[3][1]) - u[2] * l[3][2]))
+    return false;
+  if (M == 4) return true;
+  LpV v = (((u[4] - u[0] * l[4][0]) - u[1] * l[4][1]) - u[2] * l[4][2]) - u[3] * l[4][3];
+  if (!col(4, v)) return false;
+  v = (((u[5] - u[0] * l[5][0]) - u[1] * l[5][1]) - u[2] * l[5][2]) - u[3] * l[5][3];
+  if (!col(5, v - u[4] * l[5][4])) return false;
+  v = (((u[6] - u[0] * l[6][0]) - u[1] * l[6][1]) - u[2] * l[6][2]) - u[3] * l[6][3];
+  if (!col(6, (v - u[4] * l[6][4]) - u[5] * l[6][5])) return false;
+  v = (((u[7] - u[0] * l[7][0]) - u[1] * l[7][1]) - u[2] * l[7][2]) - u[3] * l[7][3];
+  return col(7, ((v - u[4] * l[7][4]) - u[5] * l[7][5]) - u[6] * l[7][6]);
+}
+// a block of M by M at D, its rows J apart: its factor in its place, the factor's inverse to I, by rows of 8 (0 above
+// the diagonals of both, and in the rows past M)
+template <int M> static INLINE bool ft_diag(float* D, int J, float* I, LpV (*l)[8]) {
+  LpV u[8];
+  for (int r = 0; r < 8; r++) u[r] = r < M ? lp_ld(D + r * J) : lp_all(0.0f);
+  lp_turn(u);
+  if (!ft_block<M>(u, l)) return false;
+  for (int r = M; r < 8; r++) u[r] = lp_all(0.0f);
+  lp_turn(u);
+  for (int r = 0; r < M; r++) lp_st(D + r * J, u[r]);
+  static const LpI K = {0, 1, 2, 3, 4, 5, 6, 7};
+  for (int r = 0; r < 8; r++) u[r] = (LpV)((LpI)lp_all(r < M ? 1.0f : 0.0f) & (LpI)(K == r));
+  ft_solve<M>(u, l);
+  for (int r = 0; r < 8; r++) lp_st(I + 8 * r, u[r]);
+  return true;
+}
+// L L' = R + D, D's diagonal d and e of R's own; false where a pivot isn't positive. By blocks of 8 columns: the
+// block's own 8 rows (ft_diag(), the factor's inverse to iL's next 8 by 8); the rows below it their 8 entries in it, 8
+// rows at a time (U: the 8 columns); then what those take from the entries past the block, a row at a time. The last
+// block and the last rows may be 4.
 static bool ft_chol(const float* R, float d, float e, int n, float* L, float* iL) {
-  alignas(32) float U[4][FT_N];
-  memcpy(L, R, ft_tri(n) * sizeof(float));
-  for (int i = 0; i < n; i++) L[ft_ro(i) + i] += R[ft_ro(i) + i] * e + d;
-  for (int j = 0; j < n; j += 4) {
-    const int J = j + 4;
-    float* const D = L + ft_ro(j) + j;  // (the block's own 4 by 4, its rows J apart)
-    for (int c = 0; c < 4; c++) {
-      const float p = D[c * J + c];
-      if (!(p > 0.0f)) return false;
-      const float r = sqrtf(p), ir = 1.0f / r;
-      D[c * J + c] = r, iL[j + c] = ir;
-      for (int i = c + 1; i < 4; i++) D[i * J + c] *= ir;
-      for (int i = c + 1; i < 4; i++)
-        for (int k = c + 1; k <= i; k++) D[i * J + k] -= D[i * J + c] * D[k * J + c];
+  alignas(32) float U[8][FT_N];
+  for (int i = 0; i < ft_tri(n); i += 8) lp_st(L + i, lp_ld(R + i));
+  float* D = L;  // (the block's own)
+  for (int i = 0; i < n; D += 8 * (i + 8) + 8, i += 8)
+    for (int r = 0; r < (n - i < 8 ? 4 : 8); r++) D[r * (i + 8) + r] += D[r * (i + 8) + r] * e + d;
+  D = L;
+  for (int j = 0; j < n; j += 8) {
+    const int J = j + 8;
+    LpV l[8][8];
+    if (n - j < 8) return ft_diag<4>(D, J, iL + 8 * j, l);
+    if (!ft_diag<8>(D, J, iL + 8 * j, l)) return false;
+    float* A = D + 8 * J;  // (the rows below, from the block's columns on)
+    for (int i = J; i < n; i += 8) {
+      const int W = i + 8;
+      LpV u[8];
+      if (n - i >= 8)
+        for (int r = 0; r < 8; r++) u[r] = lp_ld(A + r * W);
+      else
+        for (int r = 0; r < 8; r++) u[r] = r < 4 ? lp_ld(A + r * W) : lp_all(0.0f);
+      lp_turn(u);
+      ft_solve<8>(u, l);
+      for (int c = 0; c < 8; c++) lp_st(U[c] + i, u[c]);
+      lp_turn(u);
+      for (int r = 0; r < 4; r++) lp_st(A + r * W, u[r]);
+      if (n - i >= 8)
+        for (int r = 4; r < 8; r++) lp_st(A + r * W, u[r]);
+      A += 8 * W;
     }
-    const LpV i0 = lp_all(iL[j]), i1 = lp_all(iL[j + 1]), i2 = lp_all(iL[j + 2]), i3 = lp_all(iL[j + 3]);
-    const LpV l10 = lp_all(D[J]), l20 = lp_all(D[2 * J]), l21 = lp_all(D[2 * J + 1]);
-    const LpV l30 = lp_all(D[3 * J]), l31 = lp_all(D[3 * J + 1]), l32 = lp_all(D[3 * J + 2]);
-    for (int i = J; i < n; i += 4) {
-      const int W = i + 4;
-      float* const A = L + ft_ro(i) + j;
-      // (its 4 rows of 4 made columns, and back)
-      const LpV a = LP_MIX(ft_ld4(A), ft_ld4(A + 2 * W), 0, 1, 2, 3, 8, 9, 10, 11);
-      const LpV b = LP_MIX(ft_ld4(A + W), ft_ld4(A + 3 * W), 0, 1, 2, 3, 8, 9, 10, 11);
-      LpV u0 = LP_MIX(a, b, 0, 8, 4, 12, 0, 8, 4, 12), u1 = LP_MIX(a, b, 1, 9, 5, 13, 1, 9, 5, 13);
-      LpV u2 = LP_MIX(a, b, 2, 10, 6, 14, 2, 10, 6, 14), u3 = LP_MIX(a, b, 3, 11, 7, 15, 3, 11, 7, 15);
-      u0 = u0 * i0;
-      u1 = (u1 - u0 * l10) * i1;
-      u2 = ((u2 - u0 * l20) - u1 * l21) * i2;
-      u3 = (((u3 - u0 * l30) - u1 * l31) - u2 * l32) * i3;
-      ft_st4(U[0] + i, u0), ft_st4(U[1] + i, u1), ft_st4(U[2] + i, u2), ft_st4(U[3] + i, u3);
-      const LpV e = LP_MIX(u0, u1, 0, 8, 1, 9, 2, 10, 3, 11), f = LP_MIX(u2, u3, 0, 8, 1, 9, 2, 10, 3, 11);
-      const LpV g = LP_MIX(e, f, 0, 1, 8, 9, 2, 3, 10, 11), h = LP_MIX(e, f, 4, 5, 12, 13, 6, 7, 14, 15);
-      ft_st4(A, g), ft_st4(A + W, LP_MIX(g, g, 4, 5, 6, 7, 4, 5, 6, 7));
-      ft_st4(A + 2 * W, h), ft_st4(A + 3 * W, LP_MIX(h, h, 4, 5, 6, 7, 4, 5, 6, 7));
+    A = D + 8 * J + 8;  // (and from the next block's on)
+    for (int i = J; i < n; i++) {
+      const float* const u = &U[0][i];
+      const LpV a0 = lp_all(u[0]), a1 = lp_all(u[FT_N]), a2 = lp_all(u[2 * FT_N]), a3 = lp_all(u[3 * FT_N]);
+      const LpV a4 = lp_all(u[4 * FT_N]), a5 = lp_all(u[5 * FT_N]), a6 = lp_all(u[6 * FT_N]), a7 = lp_all(u[7 * FT_N]);
+      const long m = (i | 7) + 1 - J;
+      const float* const V = U[0] + J;
+      long k = 0;
+      do {
+        LpV v = lp_ld(A + k);
+        v -= a0 * lp_ld(V + k), v -= a1 * lp_ld(V + FT_N + k), v -= a2 * lp_ld(V + 2 * FT_N + k);
+        v -= a3 * lp_ld(V + 3 * FT_N + k), v -= a4 * lp_ld(V + 4 * FT_N + k), v -= a5 * lp_ld(V + 5 * FT_N + k);
+        v -= a6 * lp_ld(V + 6 * FT_N + k), v -= a7 * lp_ld(V + 7 * FT_N + k);
+        lp_st(A + k, v);
+      } while ((k += 8) < m);
+      A += J + m;
     }
-    for (int i = J; i < n; i += 2) {
-      const int W = (i | 3) + 1;
-      float *const A = L + ft_ro(i), *const B = A + W;
-      const LpV a0 = lp_all(U[0][i]), a1 = lp_all(U[1][i]), a2 = lp_all(U[2][i]), a3 = lp_all(U[3][i]);
-      const LpV b0 = lp_all(U[0][i + 1]), b1 = lp_all(U[1][i + 1]), b2 = lp_all(U[2][i + 1]), b3 = lp_all(U[3][i + 1]);
-      int k = J;
-      for (; k + 8 <= W; k += 8) {
-        const LpV u0 = lp_ld(U[0] + k), u1 = lp_ld(U[1] + k), u2 = lp_ld(U[2] + k), u3 = lp_ld(U[3] + k);
-        lp_st(A + k, (((lp_ld(A + k) - a0 * u0) - a1 * u1) - a2 * u2) - a3 * u3);
-        lp_st(B + k, (((lp_ld(B + k) - b0 * u0) - b1 * u1) - b2 * u2) - b3 * u3);
-      }
-      if (k < W) {
-        const LpV u0 = ft_ld4(U[0] + k), u1 = ft_ld4(U[1] + k), u2 = ft_ld4(U[2] + k), u3 = ft_ld4(U[3] + k);
-        ft_st4(A + k, (((ft_ld4(A + k) - a0 * u0) - a1 * u1) - a2 * u2) - a3 * u3);
-        ft_st4(B + k, (((ft_ld4(B + k) - b0 * u0) - b1 * u1) - b2 * u2) - b3 * u3);
-      }
-    }
+    D += 8 * J + 8;
   }
   return true;
 }
 
-// L y = z, y in z's place, by L's rows, 4 at a time
+// L y = z, y in z's place (z to a whole 8, 0 from n on), by L's rows, 8 at a time
 static void ft_down(const float* L, const float* iL, int n, float* z) {
-  for (int q = 0; q < n; L += 4 * (q + 4), q += 4) {
-    const int W = q + 4;
-    LpV s0 = {}, s1 = {}, s2 = {}, s3 = {};
-    int k = 0;
-    for (; k + 8 <= q; k += 8) {
-      const LpV v = lp_ld(z + k);
-      s0 += lp_ld(L + k) * v, s1 += lp_ld(L + W + k) * v, s2 += lp_ld(L + 2 * W + k) * v,
-          s3 += lp_ld(L + 3 * W + k) * v;
+  for (int q = 0; q < n; L += 8 * (q + 8), iL += 64, q += 8) {
+    const int W = q + 8;
+    LpV s[8] = {};
+    if (n - q >= 8) {
+      LpV s0 = {}, s1 = {}, s2 = {}, s3 = {}, s4 = {}, s5 = {}, s6 = {}, s7 = {};
+      for (int k = 0; k < q; k += 8) {
+        const LpV v = lp_ld(z + k);
+        s0 += lp_ld(L + k) * v, s1 += lp_ld(L + W + k) * v, s2 += lp_ld(L + 2 * W + k) * v;
+        s3 += lp_ld(L + 3 * W + k) * v, s4 += lp_ld(L + 4 * W + k) * v, s5 += lp_ld(L + 5 * W + k) * v;
+        s6 += lp_ld(L + 6 * W + k) * v, s7 += lp_ld(L + 7 * W + k) * v;
+      }
+      s[0] = s0, s[1] = s1, s[2] = s2, s[3] = s3, s[4] = s4, s[5] = s5, s[6] = s6, s[7] = s7;
+    } else {
+      for (int k = 0; k < q; k += 8) {
+        const LpV v = lp_ld(z + k);
+        for (int r = 0; r < 4; r++) s[r] += lp_ld(L + r * W + k) * v;
+      }
     }
-    if (k < q) {
-      const LpV v = ft_ld4(z + k);
-      s0 += ft_ld4(L + k) * v, s1 += ft_ld4(L + W + k) * v, s2 += ft_ld4(L + 2 * W + k) * v,
-          s3 += ft_ld4(L + 3 * W + k) * v;
-    }
-    float t[4];
-    ft_sum4(s0, s1, s2, s3, t);
-    for (int m = 0; m < 4; m++) {
-      float s = z[q + m] - t[m];
-      for (int l = 0; l < m; l++) s -= L[m * W + q + l] * z[q + l];
-      z[q + m] = s * iL[q + m];
-    }
+    const LpV t = lp_ld(z + q) - lp_sums(s);
+    for (int r = 0; r < 8; r++) s[r] = lp_ld(iL + 8 * r) * t;
+    lp_st(z + q, lp_sums(s));
   }
 }
-// L' x = z, x in z's place: x's last 4, what they take from the others, and so on
+// L' x = z, x in z's place: x's last 8, what they take from the others, and so on
 static void ft_up(const float* L, const float* iL, int n, float* z) {
-  for (int q = n - 4; q >= 0; q -= 4) {
-    const int W = q + 4;
-    const float *const A = L + ft_ro(q), *const B = A + W, *const C = B + W, *const D = C + W;
-    float* const x = z + q;
-    for (int m = 3; m >= 0; m--) {
-      x[m] *= iL[q + m];
-      for (int l = 0; l < m; l++) x[l] -= A[m * W + q + l] * x[m];
+  for (int q = (n - 1) & ~7; q >= 0; q -= 8) {
+    const int W = q + 8;
+    const float *const A = L + ft_ro(q), *const I = iL + 8 * q;
+    LpV x = lp_ld(I) * lp_all(z[q]);
+    x += lp_ld(I + 8) * lp_all(z[q + 1]), x += lp_ld(I + 16) * lp_all(z[q + 2]), x += lp_ld(I + 24) * lp_all(z[q + 3]);
+    if (n - q >= 8) {
+      x += lp_ld(I + 32) * lp_all(z[q + 4]), x += lp_ld(I + 40) * lp_all(z[q + 5]);
+      x += lp_ld(I + 48) * lp_all(z[q + 6]), x += lp_ld(I + 56) * lp_all(z[q + 7]);
+      lp_st(z + q, x);
+      const LpV x0 = lp_all(z[q]), x1 = lp_all(z[q + 1]), x2 = lp_all(z[q + 2]), x3 = lp_all(z[q + 3]);
+      const LpV x4 = lp_all(z[q + 4]), x5 = lp_all(z[q + 5]), x6 = lp_all(z[q + 6]), x7 = lp_all(z[q + 7]);
+      for (int k = 0; k < q; k += 8) {
+        LpV v = lp_ld(z + k);
+        v -= lp_ld(A + 7 * W + k) * x7, v -= lp_ld(A + 6 * W + k) * x6, v -= lp_ld(A + 5 * W + k) * x5;
+        v -= lp_ld(A + 4 * W + k) * x4, v -= lp_ld(A + 3 * W + k) * x3, v -= lp_ld(A + 2 * W + k) * x2;
+        v -= lp_ld(A + W + k) * x1, v -= lp_ld(A + k) * x0;
+        lp_st(z + k, v);
+      }
+    } else {
+      lp_st(z + q, x);
+      const LpV x0 = lp_all(z[q]), x1 = lp_all(z[q + 1]), x2 = lp_all(z[q + 2]), x3 = lp_all(z[q + 3]);
+      for (int k = 0; k < q; k += 8) {
+        LpV v = lp_ld(z + k);
+        v -= lp_ld(A + 3 * W + k) * x3, v -= lp_ld(A + 2 * W + k) * x2, v -= lp_ld(A + W + k) * x1,
+            v -= lp_ld(A + k) * x0;
+        lp_st(z + k, v);
+      }
     }
-    const LpV x0 = lp_all(x[0]), x1 = lp_all(x[1]), x2 = lp_all(x[2]), x3 = lp_all(x[3]);
-    int k = 0;
-    for (; k + 8 <= q; k += 8)
-      lp_st(z + k, (((lp_ld(z + k) - lp_ld(D + k) * x3) - lp_ld(C + k) * x2) - lp_ld(B + k) * x1) - lp_ld(A + k) * x0);
-    if (k < q)
-      ft_st4(z + k,
-             (((ft_ld4(z + k) - ft_ld4(D + k) * x3) - ft_ld4(C + k) * x2) - ft_ld4(B + k) * x1) - ft_ld4(A + k) * x0);
   }
 }
 
@@ -268,8 +343,7 @@ static void ft_up(const float* L, const float* iL, int n, float* z) {
 static void ft_mul(const float* R, float d, float e, int n, const float* x, float* y) {
   for (int i = 0; i < n; i++) y[i] = x[i] * d;
   e += 1.0f;
-  for (int q = 0; q < n; R += 4 * (q + 4), q += 4) {
-    const int W = q + 4;
+  for (int q = 0, W = 8; q < n; R += 4 * W, q += 4, W = (q | 7) + 1) {
     const LpV x0 = lp_all(x[q]), x1 = lp_all(x[q + 1]), x2 = lp_all(x[q + 2]), x3 = lp_all(x[q + 3]);
     LpV s0 = {}, s1 = {}, s2 = {}, s3 = {};
     int k = 0;
@@ -303,20 +377,32 @@ static float ft_dot(const float* a, const float* b, int n) {
   if (k < n) s += ft_ld4(a + k) * ft_ld4(b + k);
   return lp_sum(s);
 }
-// y = L x
+// y = L x, 8 rows at a time (x and y to a whole 8, x 0 from n on)
 static void ft_low(const float* L, int n, const float* x, float* y) {
-  for (int i = 0; i < n; L += (i | 3) + 1, i++) {
-    const int q = i & ~3;
-    float s = ft_dot(L, x, q);
-    for (int k = q; k <= i; k++) s += L[k] * x[k];
-    y[i] = s;
+  for (int q = 0; q < n; q += 8) {
+    LpV s[8] = {};
+    for (int r = 0; r < (n - q < 8 ? 4 : 8); r++, L += q + 8)
+      for (int k = 0; k <= q; k += 8) s[r] += lp_ld(L + k) * lp_ld(x + k);
+    lp_st(y + q, lp_sums(s));
+  }
+}
+// y = L' x (as those)
+static void ft_lowt(const float* L, int n, const float* x, float* y) {
+  for (int k = 0; k < n; k += 8) lp_st(y + k, lp_all(0.0f));
+  for (int q = 0; q < n; q += 4) {
+    const int W = (q | 7) + 1;
+    const LpV x0 = lp_all(x[q]), x1 = lp_all(x[q + 1]), x2 = lp_all(x[q + 2]), x3 = lp_all(x[q + 3]);
+    for (int k = 0; k < W; k += 8)
+      lp_st(y + k, (((lp_ld(y + k) + lp_ld(L + k) * x0) + lp_ld(L + W + k) * x1) + lp_ld(L + 2 * W + k) * x2) +
+                       lp_ld(L + 3 * W + k) * x3);
+    L += 4 * W;
   }
 }
 // u, 24 of them, less R's rows' past them, their first 24 entries, by w
 static void ft_less24(const float* R, int n, const float* w, float* u) {
   LpV a = lp_ld(u), b = lp_ld(u + 8), c = lp_ld(u + 16);
   R += ft_ro(24);
-  for (int i = 24; i < n; R += (i | 3) + 1, i++) {
+  for (int i = 24; i < n; R += (i | 7) + 1, i++) {
     const LpV v = lp_all(w[i]);
     a -= lp_ld(R) * v, b -= lp_ld(R + 8) * v, c -= lp_ld(R + 16) * v;
   }

@@ -7,15 +7,15 @@
 struct Echo {
   // the steps by the lag l, each MU / (1 + (l + 1/2) / TAU): the subband's own, NFO times as much in the
   // first 16 lags, the other channels' (C), those of the subbands beside (A); the far lags' times MUF
-  static constexpr float MU = 2.6517e-4f, TAU = 128.0f, NFO = 2.0f, MUC = 2.6517e-4f, TAUC = 64.0f;
-  static constexpr float MUA = 1.7678e-4f, TAUA = 16.0f, MUF = 0.75f;
+  static constexpr float MU = 2.6517e-4f, TAU = 104.0f, NFO = 2.0f, MUC = 0.000236f, TAUC = 58.0f;
+  static constexpr float MUA = 1.7678e-4f, TAUA = 16.0f, MUF = 0.674f;
   // their normalization, PN and KP times the powers (KPB by the bin); their part by the weights' own
   // energies, IPA, at most IPC times the profile's, every IPS blocks
-  static constexpr float PN = 3.0f, KP = 2.3f, KPB = 3.0f, IPA = 0.3f, IPC = 6.0f;
+  static constexpr float PN = 2.83f, KP = 2.3f, KPB = 3.6f, IPA = 0.3f, IPC = 6.4f;
   static constexpr int IPS = 4;
   // the errors' limits, for the steps and kept; the gains' sums' memories (the near ones', the far ones',
   // the bins'), what they begin with, the bins' weight of 1 and greatest gain
-  static constexpr float CE = 4.0f, CX = 8.0f, GD = 0.996f, GDF = 0.9685f, GDB = 0.997f, G0 = 8.0f, G0F = 8.0f;
+  static constexpr float CE = 3.4f, CX = 9.8f, GD = 0.9974f, GDF = 0.9785f, GDB = 0.997f, G0 = 8.0f, G0F = 8.0f;
   static constexpr float GLK = 30.0f, GKM = 3.0f;
   // the first slot of a stream it is there from, and the first the far lags' part is: before those there
   // is next to nothing to learn, and a stream of a few frames would only touch their pages

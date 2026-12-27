@@ -127,18 +127,17 @@ static INLINE void lp_i16(LpV* r, LpV* i) {
 template <bool SYN>
 static void lp_dct(const LpV* x, LpV* y) {
   // (cos and sin of pi (8 n + 1) / 256, and those negated where n is odd)
-  static const float T[4][16] = {{0.999924702f, 0.993906970f, 0.978317371f, 0.953306040f, 0.919113852f, 0.876070094f,
-                                  0.824589303f, 0.765167266f, 0.698376249f, 0.624859488f, 0.545324988f, 0.460538711f,
-                                  0.371317194f, 0.278519689f, 0.183039888f, 0.085797312f},
-                                 {0.012271538f, 0.110222207f, 0.207111376f, 0.302005949f, 0.393992040f, 0.482183772f,
-                                  0.565731811f, 0.643831543f, 0.715730825f, 0.780737229f, 0.838224706f, 0.887639620f,
-                                  0.928506080f, 0.960430519f, 0.983105487f, 0.996312612f},
-                                 {0.999924702f, -0.993906970f, 0.978317371f, -0.953306040f, 0.919113852f, -0.876070094f,
-                                  0.824589303f, -0.765167266f, 0.698376249f, -0.624859488f, 0.545324988f, -0.460538711f,
-                                  0.371317194f, -0.278519689f, 0.183039888f, -0.085797312f},
-                                 {0.012271538f, -0.110222207f, 0.207111376f, -0.302005949f, 0.393992040f, -0.482183772f,
-                                  0.565731811f, -0.643831543f, 0.715730825f, -0.780737229f, 0.838224706f, -0.887639620f,
-                                  0.928506080f, -0.960430519f, 0.983105487f, -0.996312612f}};
+  static const float T[4][16] = {
+      {0.999924702f, 0.993906970f, 0.978317371f, 0.953306040f, 0.919113852f, 0.876070094f, 0.824589303f, 0.765167266f,
+       0.698376249f, 0.624859488f, 0.545324988f, 0.460538711f, 0.371317194f, 0.278519689f, 0.183039888f, 0.085797312f},
+      {0.012271538f, 0.110222207f, 0.207111376f, 0.302005949f, 0.393992040f, 0.482183772f, 0.565731811f, 0.643831543f,
+       0.715730825f, 0.780737229f, 0.838224706f, 0.887639620f, 0.928506080f, 0.960430519f, 0.983105487f, 0.996312612f},
+      {0.999924702f, -0.993906970f, 0.978317371f, -0.953306040f, 0.919113852f, -0.876070094f, 0.824589303f,
+       -0.765167266f, 0.698376249f, -0.624859488f, 0.545324988f, -0.460538711f, 0.371317194f, -0.278519689f,
+       0.183039888f, -0.085797312f},
+      {0.012271538f, -0.110222207f, 0.207111376f, -0.302005949f, 0.393992040f, -0.482183772f, 0.565731811f,
+       -0.643831543f, 0.715730825f, -0.780737229f, 0.838224706f, -0.887639620f, 0.928506080f, -0.960430519f,
+       0.983105487f, -0.996312612f}};
   const float *const C = T[SYN ? 2 : 0], *const S = T[SYN ? 3 : 1], *const D = T[SYN ? 0 : 2],
                      *const E = T[SYN ? 1 : 3];
   LpV r[16], i[16];
@@ -216,48 +215,67 @@ struct Loops {
   // of its evidence or more; the evidence GE a group of what was, and a lag gone at under DROP of what
   // there was to explain, looked at every DHOP groups
   static constexpr int PN = 12, DHOP = 16;
-  static constexpr float NB = 0.5f, GE = 0.98f, DROP = 0.0003f;
+  static constexpr float NB = 0.464f, GE = 0.9777f, DROP = 0.00027f;
   // a subband's two fits, the fast and the slow: their ridges, what of the group's sums of the 6
   // subbands under it they take, and what they keep of theirs a group
-  static constexpr float RIDGE = 75.0f, RIDGE2 = 75.0f, LOC = 1.25f, LOC2 = 0.3f, GAMB = 0.68f, GAM2 = 0.96f;
+  static constexpr float RIDGE = 60.5f, RIDGE2 = 51.0f, LOC = 1.27f, LOC2 = 0.3f, GAMB = 0.64f, GAM2 = 0.972f;
   // their shares' sums' memory a group, and prior; the memory of the prediction's shrinkage's; the
   // step of the scale's factors
-  static constexpr float SHM = 0.99203f, GPR = 16.0f, SHL8 = 0.99203f, ETB = 0.001f;
-  static constexpr float DEN = 0.58f;  // (what of its lags' prediction is kept out of the past's audio)
+  static constexpr float SHM = 0.9956f, GPR = 43.0f, SHL8 = 0.9944f, ETB = 0.00086f;
+  static constexpr float DEN = 0.71f;  // (what of its lags' prediction is kept out of the past's audio)
   // the searches: a channel's lags as those others have too every SHOP and FHOP groups (the near one,
   // the far one; by the channels, begin(); SLOW times that while the lags save under GBO of the
   // errors' energy, in sums that keep GD a group); NCAND and FCAND candidates, their correlations over
   // NV and FV windows, the RK and FK greatest past RV and FRV into the pools and the memory
-  static constexpr int SHOP = 16, NCAND = 16, NV = 3, RK = 3, FHOP = 32, FCAND = 8, FV = 4, FK = 5, SLOW = 4;
-  static constexpr float RV = 0.06f, FRV = 0.05f, GBO = 0.001f, GD = 0.996f;
+  static constexpr int SHOP = 4, NCAND = 16, NV = 3, RK = 3, FHOP = 16, FCAND = 8, FV = 4, FK = 5, SLOW = 4;
+  static constexpr float RV = 0.066f, FRV = 0.058f, GBO = 0.001f, GD = 0.996f;
   // the memory's MEMN lags tried every MHOP groups: over CV windows, the first past RC1, MK of them past MV
-  static constexpr int MHOP = 8, MEMN = 64, CV = 2, MK = 2;
-  static constexpr float RC1 = 0.06f, MV = 0.06f;
+  static constexpr int MHOP = 4, MEMN = 64, CV = 2, MK = 2;
+  static constexpr float RC1 = 0.083f, MV = 0.07f;
+  // (since format 263 four times as often, the far one, the memory's and the lags' into other channels twice)
   // every XLH groups a channel's XL most evident lags tried into the other channels' audio: past XLV, at XLB
   // times their correlation
-  static constexpr int XL = 2, XLH = 16;
-  static constexpr float XLV = 0.05f, XLB = 0.8f;
+  static constexpr int XL = 2, XLH = 8;
+  static constexpr float XLV = 0.063f, XLB = 1.1f;
   // the short lags between channels: the cross spectra's memory a pair of blocks, the least peak, the lags
   // taken a time, and what they enter by
   static constexpr int XK = 3;
-  static constexpr float XLAM = 0.7f, XRV = 0.03f, XB = 1.5f;
+  static constexpr float XLAM = 0.746f, XRV = 0.0324f, XB = 1.3f;
   enum {
-    P = 12, PW = 16,                          // a channel's lags at most, and a row's floats
-    TAPS = 256,                               // the filter bank's taps, its prototype's middle
-    LN = 1 << 23, LG = 1 << 12,               // the past's ring, and its first once more past its end
-    RN = 1 << 14, DN = 1 << 15,               // the last audio's, at the full rate and at half
-    FN = 1 << 12, WN = FN / 4, HN = FN - WN,  // the near search's transforms' size, its window, its blocks' step
-    FF = 1 << 14, WF = FF / 4, HF = FF - WF,  // the far one's
-    FOLD = 4,                                 // (its pairs of blocks summed)
-    LMIN = 2048, LNEAR = 240000, LFAR = LN - (1 << 17),  // the lags: the least, the near search's greatest, the far's
-    NPR = LNEAR / (4 * HN) + 5, NFG = LN / (4 * HF * FOLD) + 2,  // the pairs kept, and the sums
-    XLO0 = -8, XLO1 = 176, XHI = 2000,        // another channel's, at the half rate: a channel's before, one's after
-    XWIN = 8192, XM = 16,                     // (the samples a peak is placed by; the peaks at most)
-    GF = 8 * NSUB, GH = GF / 2,               // a group's samples, at the full rate and at half
-    EN = LN / 128, EH = 1 << 12, ES = 1 << 7,  // the energies' rings: a window's at each 128 samples
-    NMEM = 64,                                // the lags found last
-    KC = 8, KL = 12,                          // the classes, the levels
-    BZ = 8, BN = NSUB + 2 * BZ,               // (a group's sums by subband, zeros around them)
+    P = 12,
+    PW = 16,  // a channel's lags at most, and a row's floats
+    TAPS = 256,  // the filter bank's taps, its prototype's middle
+    LN = 1 << 24,
+    LG = 1 << 12,  // the past's ring, and its first once more past its end
+    RN = 1 << 14,
+    DN = 1 << 15,  // the last audio's, at the full rate and at half
+    FN = 1 << 12,
+    WN = FN / 4,
+    HN = FN - WN,  // the near search's transforms' size, its window, its blocks' step
+    FF = 1 << 14,
+    WF = FF / 4,
+    HF = FF - WF,  // the far one's
+    FOLD = 4,  // (its pairs of blocks summed)
+    LMIN = 2048,
+    LNEAR = 240000,
+    LFAR = LN - (1 << 17),  // the lags: the least, the near search's greatest, the far's
+    NPR = LNEAR / (4 * HN) + 5,
+    NFG = LN / (4 * HF * FOLD) + 2,  // the pairs kept, and the sums
+    XLO0 = -8,
+    XLO1 = 176,
+    XHI = 2000,  // another channel's, at the half rate: a channel's before, one's after
+    XWIN = 8192,
+    XM = 16,  // (the samples a peak is placed by; the peaks at most)
+    GF = 8 * NSUB,
+    GH = GF / 2,  // a group's samples, at the full rate and at half
+    EN = LN / 128,
+    EH = 1 << 12,
+    ES = 1 << 7,  // the energies' rings: a window's at each 128 samples
+    NMEM = 64,  // the lags found last
+    KC = 8,
+    KL = 12,  // the classes, the levels
+    BZ = 8,
+    BN = NSUB + 2 * BZ,  // (a group's sums by subband, zeros around them)
     TRI = P * (P + 1) / 2
   };
   // the subband's and class's: the shrinkage's sums, the errors' mean squares without and with, their factors
@@ -267,23 +285,23 @@ struct Loops {
     float pad[3];
   };
   struct Ch {
-    S8 x[LN + LG];             // the past's audio in eighths: the errors' less 1 - DEN of what the lags left's
-    float xs[RN + LG];         // the errors' as they are, the last, and past its end as far as it is made
-    S16 er[RN + LG];           // what the lags left's, in 64ths
-    float xd[DN], ed[DN];      // the first's and the last's at the half rate
+    S8 x[LN + LG];  // the past's audio in eighths: the errors' less 1 - DEN of what the lags left's
+    float xs[RN + LG];  // the errors' as they are, the last, and past its end as far as it is made
+    S16 er[RN + LG];  // what the lags left's, in 64ths
+    float xd[DN], ed[DN];  // the first's and the last's at the half rate
     // the errors' being made, at both rates, and the predictions'
     float ox[GF + TAPS], od[GH + TAPS / 2], oy[GF + TAPS], oz[GH + TAPS / 2];
     S32 sp[NPR][FN], sr1[FN];  // the first's pairs of blocks' spectra, 16 bits a part; the last's last
-    S32 fsp[NFG][FF];          // (the far search's, sums of FOLD pairs')
+    S32 fsp[NFG][FF];  // (the far search's, sums of FOLD pairs')
     float fe[NFG][2 * HF / 64];
-    float ef[EN], eh[EH];      // the energies of the first's last 2048 samples at each 128, and of the half rate's
-    float rf[ES], rh[ES];      // (the last's)
+    float ef[EN], eh[EH];  // the energies of the first's last 2048 samples at each 128, and of the half rate's
+    float rf[ES], rh[ES];  // (the last's)
     float b0[16], b1[16], b2[16], b3[16];  // (the last 16 blocks')
-    S64 g, npr, nfp, lt;       // its groups so far, its pairs, the far search's, its last group with errors
-    int used, live, ini, np;   // np: its lags
-    int ny;                    // (the groups the predictions' audio still reaches)
-    S32 L[P], sr[P];           // (their channels)
-    float NL[P], EL;           // the lags' evidence
+    S64 g, npr, nfp, lt;  // its groups so far, its pairs, the far search's, its last group with errors
+    int used, live, ini, np;  // np: its lags
+    int ny;  // (the groups the predictions' audio still reaches)
+    S32 L[P], sr[P];  // (their channels)
+    float NL[P], EL;  // the lags' evidence
     // the sums by subband, of the lags' products, theirs with the errors, the errors': over the
     // subband and the 2 either side; the slower's of its own
     float A1[TRI][NSUB], A2[TRI][NSUB], B1[NSUB][PW], B2[NSUB][PW], E1[NSUB], E2[NSUB];
@@ -292,7 +310,7 @@ struct Loops {
   };
   // the group being coded: the channel, 1 more (0 none), the subband (-1 none yet), its lags, its class
   int cur, cb, np, cl;
-  S64 now, ts;                 // (its place in the stream, its first slot)
+  S64 now, ts;  // (its place in the stream, its first slot)
   // the 8 samples at hand: what the coder reads there, a cache line (the corrections, the scales'
   // factors, 0 without lags), and what it writes, the next (the errors, the gradients)
   alignas(64) float hy[LP_W];
@@ -303,10 +321,10 @@ struct Loops {
   float AC[TRI][BN];
   float lgb;
   S32 lv[NSUB][LP_W];
-  int tab, nm, ay;             // (ay: whether a subband of the group has a prediction)
-  S64 gm, tsr, tfar, xq;       // the last group, the last searches', the last pair in the cross spectra
-  float gn, gs;                // the gain's sums
-  S32 ml[NMEM];                // the memory: the lags, and when last found
+  int tab, nm, ay;  // (ay: whether a subband of the group has a prediction)
+  S64 gm, tsr, tfar, xq;  // the last group, the last searches', the last pair in the cross spectra
+  float gn, gs;  // the gain's sums
+  S32 ml[NMEM];  // the memory: the lags, and when last found
   S64 mt[NMEM];
   float xeu[NCH], xer[NCH];
   LpV xr[NCH][NCH][FN / LP_W], xi[NCH][NCH][FN / LP_W];
@@ -633,7 +651,8 @@ struct Loops {
     const float v2 = r * r;
     start(Z);
     int j = Z.np;
-    if (j < PN) Z.np++;
+    if (j < PN)
+      Z.np++;
     else {
       j = 0;
       for (int k = 1; k < Z.np; k++) j = Z.NL[k] < Z.NL[j] ? k : j;
@@ -783,7 +802,8 @@ struct Loops {
     while (j < nc && (cd[j].g != grp || abs(cd[j].s - s) >= 200)) j++;
     if (j < nc && cd[j].r >= v) return;
     if (j == nc) {
-      if (nc < m) nc++;
+      if (nc < m)
+        nc++;
       else {
         j = 0;
         for (int a = 1; a < m; a++) j = cd[a].r < cd[j].r ? a : j;
@@ -1028,9 +1048,12 @@ struct Loops {
     memset(u, 0, sizeof u);
     np = Z.np, ay = 0;
     rest();
-    if (np > 8) prepare<12>(Z, m);
-    else if (np > 4) prepare<8>(Z, m);
-    else if (np) prepare<4>(Z, m);
+    if (np > 8)
+      prepare<12>(Z, m);
+    else if (np > 4)
+      prepare<8>(Z, m);
+    else if (np)
+      prepare<4>(Z, m);
   }
   // (the pairs of blocks before the channel's group, as if it had had them)
   static void whole(Ch& Z, bool more) {
@@ -1068,8 +1091,10 @@ struct Loops {
         const int n = N - h < 8 ? N - h : 8;
         LpV r[8];
         for (int j = 0; j < n; j++) r[j] = h + j <= i ? M[i][h + j] : M[h + j][i];
-        if (n > 4) lp_turn_to(r, o + W * i + h, N * W);
-        else lp_turn4_to(r, o + W * i + h, N * W);
+        if (n > 4)
+          lp_turn_to(r, o + W * i + h, N * W);
+        else
+          lp_turn4_to(r, o + W * i + h, N * W);
       }
   }
   template <int N>
@@ -1079,9 +1104,12 @@ struct Loops {
     LpV pt[N][4][8];
     for (int k = 0; k < np; k++) {
       const Ch& s = c[Z.sr[k]];
-      if (s.g < now) memset(p[k], 0, sizeof p[k]);
-      else if (Z.L[k] < 1024) ana(s.xs + ((f - Z.L[k]) & (RN - 1)), p[k]);
-      else ana(s.x + ((f - Z.L[k]) & (LN - 1)), p[k]);
+      if (s.g < now)
+        memset(p[k], 0, sizeof p[k]);
+      else if (Z.L[k] < 1024)
+        ana(s.xs + ((f - Z.L[k]) & (RN - 1)), p[k]);
+      else
+        ana(s.x + ((f - Z.L[k]) & (LN - 1)), p[k]);
       const LpV g = lp_all(Z.L[k] < 1024 ? 1.0f : 0.125f);
       for (int b = 0; b < NSUB; b++) p[k][b] *= m >> b & 1 ? g : lp_all(0.0f);
       for (int v = 0; v < 4; v++) {
@@ -1150,10 +1178,14 @@ struct Loops {
   }
   // subband b's samples are next: the lags' weights there, the prediction, its class
   void band(int b) {
-    if (np > 8) bend<12>(), cb = b, bnd<12>();
-    else if (np > 4) bend<8>(), cb = b, bnd<8>();
-    else if (np) bend<4>(), cb = b, bnd<4>();
-    else took(), cb = b;
+    if (np > 8)
+      bend<12>(), cb = b, bnd<12>();
+    else if (np > 4)
+      bend<8>(), cb = b, bnd<8>();
+    else if (np)
+      bend<4>(), cb = b, bnd<4>();
+    else
+      took(), cb = b;
     rest();
   }
   INLINE void took() {  // (the subband's errors, within 6)
@@ -1261,10 +1293,14 @@ struct Loops {
   void close() {
     if (!cur) return;
     Ch& Z = c[cur - 1];
-    if (np > 8) bend<12>();
-    else if (np > 4) bend<8>();
-    else if (np) bend<4>();
-    else took();
+    if (np > 8)
+      bend<12>();
+    else if (np > 4)
+      bend<8>();
+    else if (np)
+      bend<4>();
+    else
+      took();
     LpV s = lp_all(0.0f);
     for (int b = 0; b < NSUB; b++) {
       const LpV q = lp_max(lp_min(u[b], lp_all(4.0f)), lp_all(-4.0f));
