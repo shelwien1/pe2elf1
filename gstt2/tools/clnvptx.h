@@ -1,7 +1,10 @@
 // clnvptx.h - clang compiles gstt2's bk_code source (as GSTT2_CL_EXT writes it)
 // to PTX for NVIDIA's OpenCL, without libclc, with this ahead of it:
 //   clang -target nvptx64-nvidia-nvcl -Xclang -target-cpu -Xclang sm_86
+//     -Xclang -cl-ext=+cl_khr_int64_base_atomics
 //     -x cl -cl-std=CL1.2 -O3 -S -include clnvptx.h bk_code-....cl
+// (the .cl defines cl_khr_int64_base_atomics when the device has it, as
+// the driver's other kernels have it; -cl-ext lets its #pragma pass)
 // clang's own opencl-c-base.h has the types, as_type() and the constants;
 // these are the functions the kernel calls, in NVPTX builtins.
 #pragma once

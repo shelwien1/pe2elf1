@@ -930,7 +930,10 @@ Nothing is read back except the loss, once per epoch:
   given to OpenCL programs; the driver compiles the PTX into it.
 - **`GSTT2_CL_EXT=dir`** (NVIDIA): `bk_code` from other compilers. gstt2
   writes the source of each `bk_code` it builds to `dir/<shape>.cl`, its
-  options as `#define`s ahead of it, and if `dir/<shape>.ptx` is there
+  options and the device's `cl_khr_int64_base_atomics` as `#define`s
+  ahead of it (without that, clang's `bk_code` added the gradients in two
+  halves, which the driver's `bk_upd` read as one sum: a wrong checksum,
+  and the host decoded), and if `dir/<shape>.ptx` is there
   it loads that PTX instead of the driver's build (with `.maxnreg`, a
   `.reqntid` if it has none, and for nvcc's PTX the target
   `texmode_independent` and its pointers `.ptr .global`, as OpenCL's
@@ -945,7 +948,9 @@ Nothing is read back except the loss, once per epoch:
   static instructions): the driver's PTX ("NVVM 7.0.1") 3,264, no
   spills; nvcc 13.0's 3,248, 12 bytes spilled; clang 18's 3,832 with
   libclc, 3,688 without (76 bytes spilled). Static counts say nothing of
-  loops and inlining: the 3090 decides.
+  loops and inlining: the 3090 decides. On it (logM_d's archive, `-l 1312
+  -C 8`) the driver's `bk_code` at W = 32 takes 220 µs a launch, 31.7 MB/s;
+  nvcc's 244.5 µs, 29.5 MB/s, the same output.
 
 ## Archive format
 

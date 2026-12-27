@@ -1291,7 +1291,10 @@ struct BankCl {
     return ok ? std::to_string(lm)+" B local" : "";
   }
   // GSTT2_CL_EXT=dir (NVIDIA): bk_code's source for other compilers, as
-  // dir/tag.cl: its options as #defines, then the source (tools/clcuda.h
+  // dir/tag.cl: its options as #defines, the device's extensions that the
+  // source tests (clang's nvcl target has no cl_khr_int64_base_atomics: its
+  // bk_code then added the gradients in two halves, which the driver's
+  // bk_upd read as one sum), then the source (tools/clcuda.h
   // makes it CUDA's for nvcc, tools/clnvptx.h has the builtins for clang;
   // cu.bat).  If dir/tag.ptx is there, it is the kernel, with the cap, in
   // place of the driver's build.
@@ -1303,6 +1306,8 @@ struct BankCl {
     snprintf(id, sizeof(id), "%08x", SrcId());
     std::string cl = "// gstt2 "+tag+", kernel source "+id+"\n";
     cl += "#ifndef ASM\n#define ASM __asm__\n#endif\n";       // (clcuda.h: asm)
+    if( OclDevStr(D.dev, CL_DEVICE_EXTENSIONS).find("cl_khr_int64_base_atomics")!=std::string::npos )
+      cl += "#ifndef cl_khr_int64_base_atomics\n#define cl_khr_int64_base_atomics 1\n#endif\n";
     const std::string all = o+" -DWIDE"+(z.prof ? " -DPROF" : "");
     for( size_t a = 0, b; a<all.size(); a = b+1 ) {
       b = all.find(' ', a);

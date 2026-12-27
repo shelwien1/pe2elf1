@@ -59,7 +59,7 @@ if not exist cu_clang mkdir cu_clang
 del /q cu_clang\*.ptx cu_clang\*.cl 2>nul
 for %%f in (cu_src\*.cl) do (
   echo clang: %%~nf
-  "%CLANG%" -target nvptx64-nvidia-nvcl -Xclang -target-cpu -Xclang %ARCH% -x cl -cl-std=CL1.2 -O3 -S -include "%tools%\clnvptx.h" -o "cu_clang\%%~nf.ptx" "%%f"
+  "%CLANG%" -target nvptx64-nvidia-nvcl -Xclang -target-cpu -Xclang %ARCH% -Xclang -cl-ext=+cl_khr_int64_base_atomics -x cl -cl-std=CL1.2 -O3 -S -include "%tools%\clnvptx.h" -o "cu_clang\%%~nf.ptx" "%%f"
 )
 if not exist cu_clang\*.ptx echo clang: no PTX, nothing to time& goto report
 set "GSTT2_CL_EXT=cu_clang"
@@ -69,7 +69,7 @@ call :decode clang
 echo.
 for %%r in (drv nvcc clang) do if exist cu_%%r1.txt (
   echo == %%r
-  findstr /c:"MB/s" /c:"bk_code W" /c:"GSTT2_CL_EXT" /c:"from cu_" cu_%%r1.txt cu_%%r2.txt
+  findstr /c:"MB/s" /c:"bk_code W" /c:"GSTT2_CL_EXT" /c:"from cu_" /c:"host runs" cu_%%r1.txt cu_%%r2.txt
 )
 exit /b 0
 
@@ -77,6 +77,8 @@ rem two decodes (%1: drv, nvcc or clang), compared with the driver's output
 rem (the log says "from cu_..." for each kernel that came from a PTX)
 :decode
 for %%i in (1 2) do "%GSTT2_EXE%" d -d 0 -v %GSTT2_OPT% "%arc%" cu_%1.out >cu_%1%%i.txt 2>&1
+findstr /c:"the host runs the bank instead" cu_%1?.txt >nul && echo %1: the HOST decoded (the device failed or decoded wrong; cu_%11.txt says)
+findstr /c:"does not build" cu_%1?.txt >nul && echo %1: a PTX did NOT BUILD, the driver built that kernel (cu_%11.txt says)
 if "%1"=="drv" exit /b 0
 fc /b cu_drv.out cu_%1.out >nul
 if errorlevel 1 (echo %1: the output DIFFERS from the driver's) else echo %1: the same output as the driver's
