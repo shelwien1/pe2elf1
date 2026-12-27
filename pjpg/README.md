@@ -185,6 +185,16 @@ such photographs decompress on four CPUs up to 21 % faster (two of 13 2 to 3.5 %
 0.432, A10 0.462 instead of 0.555, orig_all 1.19 instead of 1.44), their archives 0.03 %
 larger (13 of 110 files, +4,558 bytes); a subsampled or gray part's archive is unchanged.
 
+Version 139 bands with `-b` a luma that takes the match model too (until then never banded),
+each band's blocks its own match model's, where no more than 32 thousandths of its blocks of
+eight nonzero AC coefficients or more equal one before them: a 3840x2160 4:4:4 photograph of
+sea and clouds (one thousandth) decompresses on four CPUs in 3.67 s instead of 5.91 (medians
+of 11; with `-t 1` 10.17 instead of 10.19), its archive 0.12 % larger (3,467,088 bytes
+instead of 3,462,942), at its peak 168 MB instead of 150 (compressing 284 instead of 221).
+mma.jpg (551 thousandths; 3.5 % larger in four bands, 2.87 s instead of 5.85) is not banded,
+its archive one byte larger. Every other archive of the 110 `-b` files is as version 138's,
+and an archive of version 138 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -1818,10 +1828,11 @@ and a gray image's too, the cuts the compressor's (the count, then a byte each),
 two threads beside the bands' where the bands took a thread (version 137's paragraph above);
 since version 138 such a colour image, or a gray one, is banded from 2^15 blocks (1.4 MP at
 4:2:0, 2.1 MP gray), and with `-b` a colour image's chroma is coded beside its luma from
-2,048 chroma blocks (version 138's paragraph above).
+2,048 chroma blocks (version 138's paragraph above); since version 139 a luma that takes
+the match model is banded too where few of its blocks repeat (version 139's paragraph above).
 An image that takes
 a kept image's blocks or offsets as context, is stitched to the parts before it, is cut or has
-gaps, or whose luma takes the match model, is coded whole as before; bands that find fewer
+gaps, or whose luma takes the match model with many repeated blocks, is coded whole as before; bands that find fewer
 threads left than they are are coded in groups, a group's one after another in a thread, a
 chroma that finds none after its luma, and `-t 1` codes each band after the one before, to the
 same archive. `d` takes no `-b`: the archive says, and one made

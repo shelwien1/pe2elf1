@@ -1580,11 +1580,17 @@ struct JModel : Model<f_DEC, LV> {
   // of version 136 or later (else such a part's every plane in two bands,
   // band_planes()), of 137 or later (else one band below the first at
   // most, a colour part's); lb_v138_ of 138 or later (else with -b too a
-  // part split from kSplitMin chroma blocks, banded from kBandMin blocks)
+  // part split from kSplitMin chroma blocks, banded from kBandMin blocks);
+  // lb_v139_ of 139 or later (else a luma that takes the match model not
+  // banded)
   Gate* lbg_[3];
   int lbr_[3], lbn_;
   JModel* bx_[2];
-  bool lb_v136_, lb_v137_, lb_v138_;
+  bool lb_v136_, lb_v137_, lb_v138_, lb_v139_;
+  // (compressing, version 139) the thousandths of the luma's blocks of
+  // kVoNz nonzero AC values or more that are one before them again
+  // (vo_share()), for lb_pick()
+  i64 vm0_;
   // (version 137) a band's state: the band after it in the same thread
   // (lb_run()), null none; in a chroma state, its Cr thread's place
   // (cw_run()): 0 one of the run's (thr.inc's thr_free) taken as it starts,
@@ -1679,7 +1685,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_ = crs_ = nullptr, cbg_ = nullptr, crt_on_ = false;
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
-    lbg_[0] = lbg_[1] = lbg_[2] = nullptr, lbr_[0] = lbr_[1] = lbr_[2] = lbn_ = 0, bx_[0] = bx_[1] = nullptr, lb_v136_ = lb_v137_ = lb_v138_ = true, lb_next_ = nullptr, cw_crt_ = 0;
+    lbg_[0] = lbg_[1] = lbg_[2] = nullptr, lbr_[0] = lbr_[1] = lbr_[2] = lbn_ = 0, bx_[0] = bx_[1] = nullptr, lb_v136_ = lb_v137_ = lb_v138_ = lb_v139_ = true, vm0_ = 0, lb_next_ = nullptr, cw_crt_ = 0;
     pg_ = nullptr, pg_own_ = false;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     ek_init();
@@ -5926,6 +5932,7 @@ struct JModel : Model<f_DEC, LV> {
         vmf_[c] = t;
       }
     }
+    vm0_ = vs[0];
     // version 88: then, of each plane that takes the match model, the flag
     // (kCtlVi) whether its blocks take offsets (mt_ibc()): 0, 1, or the
     // plane's text lines' pitch in 1/16 pixel (128 to 1024), and where it is
@@ -6350,10 +6357,17 @@ struct JModel : Model<f_DEC, LV> {
   // three or four bands, a 4:4:4 one's first band small (its chroma, as
   // much work as the luma, follows its rows), none where the chroma takes
   // as long as the luma
+  // (version 139) No cut in a luma that takes the match model where more
+  // than kVmBand thousandths of its blocks of kVoNz nonzero AC values or
+  // more are one before them again (vm0_): each band's blocks its own
+  // match model's, mma.jpg (551 thousandths) in four bands 3.5 % larger,
+  // decompressing in 2.9 s on four CPUs instead of 5.9; a photograph of
+  // sea and clouds (1) 0.12 % larger, 3.8 s instead of 6.0
   static const int kLbMin = 4, kLbMax = 60, kLbMax3 = 3, kLbCpu = 4;
+  static const i64 kVmBand = 32;
   int lb_pick(int bv, int* lk) const {
     const int rows = pl[0].h / bv;
-    if (rows < 2 || npl > 4) return 0;
+    if (rows < 2 || npl > 4 || (vmf_[0] && vm0_ > kVmBand)) return 0;
     u64* const w = (u64*)mem_alloc(3 * (sz)rows * sizeof *w);  // (luma, Cb, Cr: each row's)
     memset(w, 0, 3 * (sz)rows * sizeof *w);
     u64 tot = 0;
@@ -6503,7 +6517,9 @@ struct JModel : Model<f_DEC, LV> {
   // a part's own are kept for later ones as ever, edge_push()), not cut,
   // without gaps or offsets, its luma without the match model (whose
   // blocks would be each band's own: mma.jpg 2.3 % larger so; a chroma
-  // plane's may, each band's its own): its rows split at its middle MCU row
+  // plane's may, each band's its own; since version 139 the luma's may
+  // too, lb_pick() then cutting none where its blocks are often seen
+  // before): its rows split at its middle MCU row
   // (each plane's first row of the second band in r, band_rows(): 0, not
   // so). The first band is coded by this state, the second by bw_, each a
   // part of its own (the first band's last row no context of the second's
@@ -6517,7 +6533,7 @@ struct JModel : Model<f_DEC, LV> {
   static const int kBandRows = 16;
   template <class JI>
   bool band_rows(const JI& ji, int* r) const {
-    if (!bands_ || bw_is_ || cw_is_ || tcon_ || sc_on || ks_on || ji.cut || mtcc_ || vmf_[0] || npl < 1 || npl > 4) return false;
+    if (!bands_ || bw_is_ || cw_is_ || tcon_ || sc_on || ks_on || ji.cut || mtcc_ || (vmf_[0] && !lb_v139_) || npl < 1 || npl > 4) return false;
     u64 n = 0;
     for (int c = 0; c < npl; c++) {
       const JPlane& p = pl[c];
