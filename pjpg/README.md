@@ -20,10 +20,11 @@ photographs too, in pieces of 128 KB or more), and a colour image's chroma is co
 thread of its own beside its luma, since version 125 its Cb in one and its Cr in another (a
 12.6 MP photograph in about two thirds of the time), and compressing, a plane's decisions are
 coded in a thread beside the one that makes their contexts (two thirds of the time again, to
-the same archive); with `-b` a large image's luma is coded in up to four bands beside each
-other and beside its chroma (since version 137; a gray image's too; on four CPUs most colour
-photographs 1.5 to 3.1 times as fast as without `-b`, their archives 0.07 to 0.5 % larger, a
-gray one 3.5 to 3.7 times, 0.7 to 1.5 % larger).
+the same archive); with `-b` an image's luma is coded in up to four bands beside each other
+and beside its chroma (since version 137; a gray image's too; since version 138 from 1.4 MP
+at 4:2:0, 2.1 MP gray; on four CPUs most colour photographs 1.5 to 3.1 times as fast as
+without `-b`, their archives 0.07 to 0.5 % larger, those of 1.5 to 4 MP 1.5 to 2.1 times
+(4:4:4 ones less), 0.1 to 1.6 % larger, a gray one 2.3 to 3.7 times, 0.7 to 1.5 % larger).
 
 It is assembled from three code bases (`PLAN.md` has the details):
 
@@ -149,6 +150,35 @@ instead of 6.82, big_gray 0.79 instead of 1.12), and the bands' states more memo
 decompressing orig_beach at its peak 159 MB (version 136's `-b` 144), orig_common_kingfisher 95
 (83), big_420 86 (75), big_gray 86 (80); compressing orig_beach 245 MB (215). An archive of
 version 136 decompresses as before, its `-b` parts by version 136's bands.
+
+Version 138 takes `-b` to medium photographs: with `-b` a colour image's chroma is coded
+beside its luma from 2,048 chroma blocks (a 0.5 MP 4:2:0 photograph; 8,192 without `-b`),
+and the luma of such an image, or of a gray one, is banded from 2^15 blocks instead of 2^17
+(1.4 MP at 4:2:0, 0.7 MP at 4:4:4, 2.1 MP gray), the cuts picked as version 137 picks them:
+three in most 4:2:0 and gray photographs of 1.5 to 4 MP, one or two in most 4:4:4 ones. 47
+such photographs (twelve of the set, resized and saved by cjpeg at quality 88 and 92 4:2:0,
+90 4:4:4, 90 gray and 85 progressive) take 0.44 % more with `-b` than without it, 0.10 to
+1.63 % each, the smallest the most (one band below the first at most would take 0.19 %, two
+0.32 %; banding from 2^14 blocks took 43 smaller images up to 3 % more). Decompressing on
+four CPUs (medians of five runs; seconds, then the archive's bytes):
+
+| image | without `-b` | version 138's `-b` |
+|---|---|---|
+| big_15 (1408x1056 4:2:0) | 0.414 233,000 | 0.237 234,563 |
+| big_25 (1824x1360 4:2:0) | 0.595 327,372 | 0.327 329,286 |
+| big_40 (2304x1728 4:2:0) | 0.706 362,413 | 0.387 364,354 |
+| kf_25 (1936x1280 4:2:0) | 1.212 615,237 | 0.574 617,231 |
+| coffee_15 (1632x912 4:2:0) | 0.199 57,142 | 0.129 58,075 |
+| main_gray (1824x1360 gray) | 0.533 234,003 | 0.229 235,649 |
+| wheels_444 (2000x1248 4:4:4) | 0.821 481,923 | 0.717 483,205 |
+| p2_prog (2304x1728 4:2:0 progressive) | 0.648 313,281 | 0.364 315,050 |
+
+With `-t 2` on two CPUs big_15 takes 0.30 s instead of 0.48, kf_25 0.68 instead of 1.28,
+wheels_444 0.62 instead of 1.05; with `-t 1` 2 to 4 % more than without `-b` (kf_25 1.34 s
+instead of 1.29). The bands' states take memory: decompressing kf_25 at its peak 53 MB
+instead of 35, main_gray 37 instead of 21; compressing kf_25 87 MB instead of 49. Images of
+2^17 blocks or more give version 137's archives (but for the version byte), and an archive
+of version 137 decompresses as before.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -1780,7 +1810,10 @@ band, and no band at all where the chroma takes as long as the whole luma (one b
 archive 0.03 to 0.24 % larger instead of 0.07 to 0.3 %, decompressing 1.2 to 1.8 times as
 fast (version 136's paragraph above). Since version 137 the luma is coded in up to four bands
 and a gray image's too, the cuts the compressor's (the count, then a byte each), the chroma's
-two threads beside the bands' where the bands took a thread (version 137's paragraph above).
+two threads beside the bands' where the bands took a thread (version 137's paragraph above);
+since version 138 such a colour image, or a gray one, is banded from 2^15 blocks (1.4 MP at
+4:2:0, 2.1 MP gray), and with `-b` a colour image's chroma is coded beside its luma from
+2,048 chroma blocks (version 138's paragraph above).
 An image that takes
 a kept image's blocks or offsets as context, is stitched to the parts before it, is cut or has
 gaps, or whose luma takes the match model, is coded whole as before; bands that find fewer

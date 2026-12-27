@@ -1579,11 +1579,12 @@ struct JModel : Model<f_DEC, LV> {
   // lbn_ of them (luma_wait()). lb_v136_, lb_v137_ decompressing an archive
   // of version 136 or later (else such a part's every plane in two bands,
   // band_planes()), of 137 or later (else one band below the first at
-  // most, a colour part's)
+  // most, a colour part's); lb_v138_ of 138 or later (else with -b too a
+  // part split from kSplitMin chroma blocks, banded from kBandMin blocks)
   Gate* lbg_[3];
   int lbr_[3], lbn_;
   JModel* bx_[2];
-  bool lb_v136_, lb_v137_;
+  bool lb_v136_, lb_v137_, lb_v138_;
   // (version 137) a band's state: the band after it in the same thread
   // (lb_run()), null none; in a chroma state, its Cr thread's place
   // (cw_run()): 0 one of the run's (thr.inc's thr_free) taken as it starts,
@@ -1678,7 +1679,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_ = crs_ = nullptr, cbg_ = nullptr, crt_on_ = false;
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
-    lbg_[0] = lbg_[1] = lbg_[2] = nullptr, lbr_[0] = lbr_[1] = lbr_[2] = lbn_ = 0, bx_[0] = bx_[1] = nullptr, lb_v136_ = lb_v137_ = true, lb_next_ = nullptr, cw_crt_ = 0;
+    lbg_[0] = lbg_[1] = lbg_[2] = nullptr, lbr_[0] = lbr_[1] = lbr_[2] = lbn_ = 0, bx_[0] = bx_[1] = nullptr, lb_v136_ = lb_v137_ = lb_v138_ = true, lb_next_ = nullptr, cw_crt_ = 0;
     pg_ = nullptr, pg_own_ = false;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     ek_init();
@@ -3388,7 +3389,7 @@ struct JModel : Model<f_DEC, LV> {
     // chroma state's blocks; split_planes())
     u64 cb = 0;
     for (int c = 1; c < npl; c++) cb += (u64)ji.pw[c] * (u64)ji.ph[c];
-    split_ = npl > 1 && cb >= kSplitMin;
+    split_ = npl > 1 && cb >= split_min();
     img_luma_ = ji.reached(0);
     img_cb_ = npl > 1 ? ji.reached(1) : 0;
     state_open(split_ ? img_luma_ : total, split_ ? total : 0);
@@ -6040,7 +6041,15 @@ struct JModel : Model<f_DEC, LV> {
   // the luma rows it reads, took 7.6 s for the first, but 0.13 % more of
   // the 56: the chroma contexts are both planes', and learn Cr best after
   // all of Cb.)
-  static const u64 kSplitMin = 8192;
+  // (version 138) with -b, a part split from kSplitMinB chroma blocks (a
+  // 0.5 MP 4:2:0 photograph's), its luma banded from kBandMinB blocks
+  // (band_rows()): 47 photographs of 1.5 to 4 MP decompress 1.5 to 2.3
+  // times as fast on four CPUs as without -b (a 2.5 MP 4:2:0 one in 0.57 s
+  // instead of 1.21, a gray one in 0.23 s instead of 0.53; 4:4:4 ones less,
+  // 1.15 times), their archives 0.44 % larger (one band below the first
+  // 0.19 %, two 0.32 %; 2^14 blocks: 43 smaller images up to 3 % larger)
+  static const u64 kSplitMin = 8192, kSplitMinB = 2048;
+  u64 split_min() const { return bands_ && lb_v138_ ? kSplitMinB : kSplitMin; }
   void split_planes(int prec, int keep, int bv = 0) {
     // (version 137) a gray part's luma in bands too: no chroma states
     const bool ch = npl > 1;
@@ -6049,7 +6058,7 @@ struct JModel : Model<f_DEC, LV> {
     // (version 125) its planes after the first chroma by the third state,
     // where they reached half kSplitMin blocks or more (all, but a cut
     // image's)
-    const bool c3 = ch && cr_v125_ && npl > 2 && img_total_ - img_luma_ - img_cb_ >= kSplitMin / 2;
+    const bool c3 = ch && cr_v125_ && npl > 2 && img_total_ - img_luma_ - img_cb_ >= split_min() / 2;
     if (c3 && !cr_) cr_new();
     JModel* const R = c3 ? cr_ : nullptr;
     // (version 136) a part that band_rows() takes (bv its luma's rows of
@@ -6493,7 +6502,7 @@ struct JModel : Model<f_DEC, LV> {
   // chroma, then of the second, each one's length (5 bytes as they are),
   // then each one's bytes, compressing after all are coded, decompressing
   // read before any is (as split_planes()'s two).
-  static const u64 kBandMin = (u64)1 << 17;
+  static const u64 kBandMin = (u64)1 << 17, kBandMinB = (u64)1 << 15;  // (kBandMinB: version 138's, split_min())
   static const int kBandRows = 16;
   template <class JI>
   bool band_rows(const JI& ji, int* r) const {
@@ -6504,7 +6513,7 @@ struct JModel : Model<f_DEC, LV> {
       if (p.gdead || mtif_[c] || p.top || p.lft || p.tlc || p.trc || p.lside || p.prev) return false;
       n += (u64)pl[c].w * (u64)pl[c].h;
     }
-    if (n < kBandMin) return false;
+    if (n < (lb_v138_ && (split_ || npl == 1) ? kBandMinB : kBandMin)) return false;
     const int v0 = npl > 1 ? ji.vs[0] : 1;
     if (v0 < 1 || pl[0].h % v0) return false;
     const int rows = pl[0].h / v0;
