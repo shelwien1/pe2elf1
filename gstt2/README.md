@@ -942,8 +942,14 @@ Nothing is read back except the loss, once per epoch:
   source CUDA's for nvcc (`nvcc -arch=sm_86 -ptx -x cu -include
   tools/clcuda.h`), `tools/clnvptx.h` has the OpenCL builtins for
   clang's `nvptx64-nvidia-nvcl` target without libclc. `cu.bat 9`
-  decodes archive 9 with the driver's kernels, then nvcc's, then
-  clang's, twice each, and says whether the output is the same.
+  decodes archive 9 with the driver's kernels, then nvcc's, clang's
+  (`-O3`) and clang's with `-fno-unroll-loops` (`cu.bat 9 nvcc clang
+  clangnu clang2`: any of them; `clang2`: `-O2`), twice each, and says
+  whether the output is the same and whether the host had to decode.
+  nvcc's `-O` is the host code's: its device code is always optimized
+  (`-Xcicc -O3`, the default, and `-O0` give the same PTX). With clang
+  the smaller variants spill less: `-O2` 3,384 instructions, 68 bytes;
+  `-fno-unroll-loops` 3,176, 16 bytes.
   The same 8-context kernel through ptxas 13.0 (128 registers, its
   static instructions): the driver's PTX ("NVVM 7.0.1") 3,264, no
   spills; nvcc 13.0's 3,248, 12 bytes spilled; clang 18's 3,832 with
