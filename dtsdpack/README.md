@@ -5799,6 +5799,92 @@ The encoder's input is the WAV. `anal.inc` computes what the encoder computed fr
   to +224 bytes of 6.4 MB); telling the classes of the earlier encoder's steps, more of its
   quantizers or scale factors (within 60 bytes of the 6515 those steps save of 94869), where its
   blocks begin by how far each place falls short of the best (481 bytes bigger on the whole stream).
+  Since format 264 how much is done for a stream's samples goes by the bytes they have. The time
+  goes by the samples, the speed is told by the bytes, and at half the usual rate a stream has half
+  the bytes to a sample: at 768 kbps FFmpeg's encodes were the slowest there are (format 263's
+  note). `nw_effort()` takes the first frame's bytes a sample, of the subbands with indexes, the
+  first channel's samples counted as 0.7 of the others' and the second's as 0.9, for their fits are
+  smaller. From 0.70 up there is all there is: DTS encoders' streams at 1509 kbps have 0.80 to 1.25,
+  the stereo one 0.83. Under it (5.1 at 768 kbps from such an encoder, FFmpeg's at 1152) the long
+  fits have 56 to 88 regressors where they have 80 to 124 (`nw_kept()`), the third quick fit serves
+  the four lowest subbands alone, and the experts are solved and the loops searched for half as
+  often. Under 0.56 (FFmpeg's at 960 and 768 kbps, whose 32 subbands all have indexes) the groups at
+  ABITS 1, where a sample has the least bits, go without the cascade, the experts and the quick fits
+  too, though what they teach still goes to the likeliest expert.
+  What a channel's fits go by is now what it can have (`nw_kd()`). In a group of 8 a pass's first
+  channel has no other's values yet, and its second only the first's; the regressors that would be
+  theirs were 0, and were summed and solved all the same. Now the long fits of the first channel
+  have 20 to 72 regressors and the second's 52 to 96, where the others' have 80 to 124, and the
+  quick and the short ones fewer likewise. It changes the values by roundings, and by the means the
+  shrinking goes by, which each kind of channel now has of its own.
+  The time that saves goes in part to more experts (format 263's note): eight long fits a subband
+  where there were five, the first groups going to each by turns for 40 groups where it was 20, and
+  0.03 of the chances shared out anew at every sample where it was 0.02. The first scale factors'
+  fits have such experts too, three to each group of subbands (`SfxE`), learned and weighed as the
+  samples' are; how far their mean lies from the fit's value is one more thing the correction of the
+  centre goes by (`sftrim.inc`).
+  And what has come to earn nothing is gone. With 22 parts of the samples' scale and of their
+  correction left out one at a time, three cost nothing on the 12 pieces and on six longer ones, all
+  at once 122 and 265 bytes of 7.5 and 6.4 MB: the scale's two factors by the sample's place in its
+  8 (`nw_lj`, `nw_ls`, format 225's) and the correction's weights by the channel and the scale's
+  class together. The other 19 earn their time, on the 12 pieces and those six: the correction's
+  second pace 17564 and 19734 bytes, the errors made sound (`waves.inc`) 16974 and 1968 (13.2 KB of
+  it Fire's), the scale by the channel and by the ABITS 7412 and 5239, the errors about by their
+  slopes 5675 and 2822, the quick spread beside the slow one 4972 and 5105, the first quick fit 2870
+  and 2237, the second 1829 and 1159, the channels' small fit 1545 and 1152, those left 126 to 1067
+  on the pieces.
+  It is a format for the time: the sizes are format 263's to a few bytes. Without their WAVs the 12
+  test pieces go from 7495909 bytes to 7496195, six longer ones from 6443190 to 6442441, two minutes
+  of `dtswavsample16.wav` from 12680856 to 12676465 (0.03% less), the corpus's 31 runs from 53013436
+  to 53012560, none of the twelve of a second or more by more than 0.05% either way. Its 36 WAV runs
+  are the same 272918 bytes. The streams that get less done for them: 8 s of that sound by FFmpeg's
+  encoder at 768, 960 and 1152 kbps 0.46%, 0.26% and 0.17% bigger, at 768 kbps with nothing above 15
+  kHz 0.50%.
+  By parts, on the 12 pieces, the six longer ones and the two minutes, from format 263: the tables
+  by the channel 7495772, 6443107 and 12681215 bytes, at 5.7% fewer instructions on `dts_es.dtsc`;
+  eight experts for five 80, 161 and 3729 bytes less, for 1.0% more; the scale factors' three 207,
+  219 and 1093 less, for 0.55%.
+  Compressing `dts_es.dtsc` without its WAV takes 10.26 billion instructions by callgrind (10.75 by
+  format 263), decompressing 10.25 (10.73). The whole of `dtswavsample16.wav` without its WAV takes
+  some 255 MB at most either way (240 by format 263's build). The coroutine's stack is 18313 bytes
+  at its yields at most.
+  By 60 runs of each paired with format 263's build the check list takes 0.987 to 1.012 times its
+  time: `dts_es.dtsc` without its WAV 0.996 compressing and 0.987 decompressing, the DTS:X sample
+  1.007 and 1.012, FATE's XCH and X96 samples 0.987 to 0.998, the four with their WAVs 0.990 to
+  1.003; the least of format 264's medians there 320 KB/s, `dts_es.dtsc`'s compressing. 20 s of
+  `dtswavsample16.wav`'s sound by FFmpeg's encoder at 768 kbps, 16 runs of each, take 0.72 times the
+  time compressing and 0.71 decompressing (285 and 289 KB/s, by format 263's build beside it 205 and
+  203), 8 s of it at 960 and 1152 kbps 0.72 and 0.81 (351 and 355 KB/s, for 255 and 287). Where
+  there is most to a sample's fits, in the long streams of six channels, the eight experts take what
+  the tables save: `dtswavsample16.wav`'s piece 0.98 times, two minutes of it 1.02, the whole 1.04
+  (322 KB/s compressing, for 334).
+  What is left for the samples' linear prediction, by the two minutes: beside the centre a sample is
+  coded about, in a least squares blend, five more fits (the long table's with memories of 6000,
+  1500 and 500 samples, a quick one's with 150 and 50) would save 0.06% of the size. The same five
+  given what comes after the group as well, which no coder can have, 0.17%; all ten 0.24%. Filters
+  over the errors' last 512 find nothing.
+  What is left where the WAV is lossless is the encoder's rounding. As far as the 29849 indexes of
+  six streams tell that lie next to their rounding boundary, the encoders make the analysis in
+  single precision by Lee's recursion, each level's constants 1 / (2 cos) as floats, but the last
+  level's, a division by the float root of 2. They quantize by the reciprocal, as a float, of the
+  decoder's step, the product cut to a whole number with 32 - ABITS bits of fraction before the half
+  is added: so a negative value goes up an index 2^(ABITS - 32) of a step later than a positive one.
+  The noise beyond that is what each sum rounded once makes. But in what order the window's products
+  are summed isn't found: none of the 135135 ways to add up 8 of them two at a time, nor any of some
+  1500 others (by 16 or 32, from a ring, the products rounded, exact or fused, each of the first
+  additions stored or not) tells the misses better than chance does. And the sizes of those
+  roundings alone, each sample's by its own values, would make the hit flags no smaller than they
+  are: 386 bytes on `3-1.dtsc`, where the ones near a boundary take 375.
+  Not taken: twelve or sixteen experts (0.08% and 0.16% bigger on the two minutes of
+  `dtswavsample16.wav`: each has too little to learn from); experts of differing memories (0.02%
+  bigger at worst, nothing at best); their values joined by a least squares fit about their chances
+  (0.01% to 0.1% bigger); their mean in the long fit's place in the blend (0.06% bigger); how likely
+  each is by its distance less what the later predictors move them all by (0.05% bigger); their own
+  errors' size in the correction (nothing); five or eight of the scale factors' for three (nothing);
+  more regressors where the first channel has room, its own further back, the subband above, the
+  channels after it (0.02% at best on three pieces); the cascade and the experts only where a probe
+  has found them to pay (a table by ABITS and subband does as well); all that at normal rates too
+  (0.012% to 0.02% bigger for each 1% of the time, three times what the time is worth elsewhere).
   Format 225's note set its first level's instruction cache misses beside its time, but they don't
   cost it: smn's coder's bit called in code_index_nw(), one copy and not several inlined, cuts
   cachegrind's misses compressing `dts_es.dtsc` without its WAV from 112.2 million to 31.5 million,

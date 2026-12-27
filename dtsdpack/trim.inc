@@ -1,11 +1,11 @@
 // trim.inc -- the last touch on the samples' logistic (since format 260): how far its centre moves, in
 // its scales, and what its scale is times, by two linear models of what the predictors, the levels and
 // the errors about the sample say, learned as they go by the price's gradient. Their weights are sums
-// of several, every sample's, its scale's class's, that and its channel's, its slot's of the 8, its
-// subband's group's, its channel's, its channel's subband's and ADPCM's, each taking its share of the
-// step: what holds everywhere all learn at once, the rest where it is. And those of the errors about
-// have a part times how those have gone with the subband's own lately: their slopes over this group of
-// 8 slots' subbands, the subband's last groups and the channel's. Since format 263 there are two such pairs of models,
+// of several, every sample's, its scale's class's, its slot's of the 8, its subband's group's, its
+// channel's, its channel's subband's and ADPCM's, each taking its share of the step: what holds
+// everywhere all learn at once, the rest where it is. And those of the errors about have a part times
+// how those have gone with the subband's own lately: their slopes over this group of 8 slots'
+// subbands, the subband's last groups and the channel's. Since format 263 there are two such pairs of models,
 // one of them slow, and the moves are the means of theirs, by shares learned too.
 #include "waves.inc"
 struct Trim {
@@ -19,7 +19,7 @@ struct Trim {
     NK = 7, NG = 5,  // the scales' classes, the subbands' groups
     NY5 = 5          // the classes of what a group's 8 samples have in common, of 8 or less (wy)
   };
-  // the shares of the step: the slot's, the scale's class's and that with the channel WJ, the rest's
+  // the shares of the step: the slot's and the scale's class's WJ, the rest's
   // together WT (every sample's 1 and ADPCM's, the subband's group's 2, the channel's, its subband's; since format 263
   // those by the 8's classes, wy_(), and by ABITS, a half)
   static constexpr float WJ = 0.5f, WT = 20.3f;
@@ -44,7 +44,7 @@ struct Trim {
     // level's change, of the loop predictor's shift, of the last 8 values' peak; and by the channel, ABITS and the
     // subframe's group)
     LpV wy[NY5][NCH][NG][8][NW], wq[NCH][32][4][NW];
-    LpV wa[NW], wk[NK][NZ], wkc[NCH][NK][NZ], wj[NCH][NG][4][LP_W][NZ], wg[NG][NW], wc[NCH][NW], wb[NCH][NSUB][NW],
+    LpV wa[NW], wk[NK][NZ], wj[NCH][NG][4][LP_W][NZ], wg[NG][NW], wc[NCH][NW], wb[NCH][NSUB][NW],
         wp[2][NW];
     LpV wjr[5], wjc[LP_W];  // (the slots' of those that wait, an input's 8 slots' together)
     // the weights of the errors about (x[1]) times their slopes: those over the group's subbands so far, the
@@ -245,8 +245,8 @@ struct Trim {
     float d = 0.0f, f = 0.0f;
     for (int s = 0; s < 2; s++) {
       Set& U = S[s];
-      const LpV *const k0 = U.wk[kk], *const k1 = U.wkc[cc][kk], *const k2 = U.wj[cc][kg][kq][j];
-      auto W = [&](int q) { return (U.w[q] + k0[q]) + (k1[q] + k2[q]); };
+      const LpV *const k0 = U.wk[kk], *const k1 = U.wj[cc][kg][kq][j];
+      auto W = [&](int q) { return U.w[q] + (k0[q] + k1[q]); };
       const float g = U.ry[j] + lp_sum(W(3) * x[3] + W(4) * x[4]), e = lp_sum(W(0) * x[0] + W(1) * x[1] + W(2) * x[2]);
       U.f = g < -1.5f ? -1.5f : g > 1.5f ? 1.5f : g, U.d = e < -3.0f ? -3.0f : e > 3.0f ? 3.0f : e;
       d += (0.5f + sa[cc][kg][s]) * U.d, f += (0.5f + sb[cc][kg][s]) * U.f;
@@ -281,7 +281,7 @@ struct Trim {
     LpV v[2] = {zr, S[0].ry * hb[0] + S[1].ry * hb[1]};
     for (int n = 0; n < NZ; n++) {
       const float* const h = n < NX ? ha : hb;
-      auto W = [&](const Set& U) { return U.w[n] + (U.wk[kk][n] + U.wkc[cc][kk][n]); };
+      auto W = [&](const Set& U) { return U.w[n] + U.wk[kk][n]; };
       const LpV u = W(S[0]) * h[0] + W(S[1]) * h[1];
       for (int k = 0; k < 8; k++) v[n >= NX] += r[n][k] * u[k];
     }
@@ -327,10 +327,10 @@ struct Trim {
       Set& U = S[k];
       U.gs[j] = gh[k];
       const float g0 = gc[k] * rc_(k), g1 = gh[k] * rs_(k);
-      LpV *const k0 = U.wk[kk], *const k1 = U.wkc[cc][kk], *const k2 = U.wj[cc][kg][kq][j];
+      LpV *const k0 = U.wk[kk], *const k1 = U.wj[cc][kg][kq][j];
       for (int q = 0; q < NZ; q++) {
         const LpV d = x[q] * (R[q] * (q < NX ? g0 : g1)), e = d * WJ;
-        k0[q] += e, k1[q] += e, k2[q] += e, U.w[q] += d * WT;
+        k0[q] += e, k1[q] += e, U.w[q] += d * WT;
       }
       sa[cc][kg][k] += SH * gc[2] * U.d, sb[cc][kg][k] += SH * gh[2] * U.f;
     }

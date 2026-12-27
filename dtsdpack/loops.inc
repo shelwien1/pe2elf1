@@ -323,6 +323,7 @@ struct Loops {
   S32 lv[NSUB][LP_W];
   int tab, nm, ay;  // (ay: whether a subband of the group has a prediction)
   S64 gm, tsr, tfar, xq;  // the last group, the last searches', the last pair in the cross spectra
+  int rare;               // (since format 264) 1 where half as many searches are to do (the model's nw_effort())
   float gn, gs;  // the gain's sums
   S32 ml[NMEM];  // the memory: the lags, and when last found
   S64 mt[NMEM];
@@ -1038,7 +1039,7 @@ struct Loops {
       int n = 0;
       for (int k = 0; k < NCH; k++) n += c[k].used && c[k].g == now;
       // (the searches' interval, in halves)
-      const int iv = (n >= 4 ? 2 : n == 3 ? 3 : n == 2 ? 4 : 6) * (gn > GBO * gs ? 1 : SLOW);
+      const int iv = (n >= 4 ? 2 : n == 3 ? 3 : n == 2 ? 4 : 6) * (gn > GBO * gs ? 1 : SLOW) << rare;
       if (2 * (now - tsr) >= SHOP * iv) tsr = now, search();
       if (2 * (now - tfar) >= FHOP * iv) tfar = now, far();
       cross();

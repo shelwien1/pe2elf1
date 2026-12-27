@@ -1,6 +1,6 @@
 // sftrim.inc -- the last touch on the logistic of the scale factors a channel the WAV doesn't bind
 // takes first (since format 260): as trim.inc's on the samples', by linear models learned as they go,
-// of the fit's things (sfl_x()), of how far two more fits' values lie from the fit's, and of how far
+// of the fit's things (sfl_x()), of how far more fits' values lie from the fit's, and of how far
 // the scale factors about, in the subframe and in the ones before, lay from theirs; since format 263 two pairs of them,
 // a quick one and a slow one, each by its own errors, and the means of their moves.
 struct TrimSf {
@@ -46,9 +46,9 @@ struct TrimSf {
   typedef double D4u __attribute__((vector_size(32), aligned(8), may_alias));  // (in memory, as LpVu)
   static INLINE LpV ld8(const double* p) { return Trim::flo(*(const D4u*)p, *(const D4u*)(p + 4)); }
   // subframe g's scale factor of channel c's subband b (g 1 or more): the fit's value and its logistic's
-  // scale, the fit's things X, 1 + the last subframe's A, how far the two other fits' values lie from the
-  // fit's, the subframe's samples
-  void at(int c, int b, S64 g, double mu0, double s, const double* X, int A, float d2, float d5, int nsmp) {
+  // scale, the fit's things X, 1 + the last subframe's A, how far the two other fits' values and the experts'
+  // mean lie from the fit's, the subframe's samples
+  void at(int c, int b, S64 g, double mu0, double s, const double* X, int A, float d2, float d5, float d6, int nsmp) {
     cc = c, cb = b, cg = g, m0 = mu0, s0 = s, last = A - 1;
     const float fs = (float)s, m = (float)(mu0 - (double)(A - 1)), am = m < 0.0f ? -m : m;
     // (the distance, or the move, i subframes back: this subframe's 0 where it isn't there yet)
@@ -63,7 +63,7 @@ struct TrimSf {
     const float mb = b ? t[c][b - 1] == g ? mv[c][b - 1][1] : mv[c][b - 1][0] : 0.0f;
     x[5] = LpV{E(c, b, 2), E(c, b, 3), mv[c][b][1], E(c, b + 1, 1), E(c, b - 1, 1), E(c - 1, b, 1), up, mb};
     x[6] = LpV{E(c, b - 2, 0), E(c, b - 3, 0), E(c, b + 2, 1), E(c - 3, b, 0),
-               E(c - 4, b, 0), E(c, b - 1, 0), E(c - 1, b, 0), 0.0f};
+               E(c - 4, b, 0), E(c, b - 1, 0), E(c - 1, b, 0), d6};
     const float ad = (d2 < 0.0f ? -d2 : d2) + (d5 < 0.0f ? -d5 : d5);
     const LpV l = lp_ln(LpV{fs, 0.5f + am, 0.2f + ad, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f});
     auto L = [&](int k) { return b >= k ? le[c][b - k] : 0.0f; };  // (the k-th subband below's)
@@ -126,7 +126,7 @@ struct TrimSf {
         {TR_C(12.3f), TR_C(12.3f), 0.0f, TR_C(1.01f), 0.0f, 0.0f, TR_C(0.325f), TR_C(0.426f)},
         {TR_C(0.245f), 0.0f, TR_C(0.205f), TR_C(0.755f), TR_C(0.0508f), TR_C(1.27f), TR_C(1.15f), 0.0f},
         {TR_C(0.261f), TR_C(0.262f), TR_C(0.12f), TR_C(0.271f), TR_C(0.269f), TR_C(0.337f), TR_C(0.368f), TR_C(0.123f)},
-        {TR_C(0.276f), TR_C(0.285f), TR_C(0.285f), TR_C(0.589f), TR_C(1.05f), TR_C(0.268f), TR_C(0.336f), 0.0f}};
+        {TR_C(0.276f), TR_C(0.285f), TR_C(0.285f), TR_C(0.589f), TR_C(1.05f), TR_C(0.268f), TR_C(0.336f), TR_C(1.15f)}};
     static const LpV RL[NX] = {
         {TR_C(2.96f), TR_C(3.72f), TR_C(3.02f), 0.0f, TR_C(2.34f), TR_C(2.4f), TR_C(2.41f), TR_C(1.22f)},
         {TR_C(1.38f), TR_C(14.6f), TR_C(17.7f), TR_C(14.3f), TR_C(1.18f), TR_C(1.19f), TR_C(2.29f), TR_C(5.35f)},
@@ -134,7 +134,7 @@ struct TrimSf {
         {TR_C(43.4f), TR_C(43.3f), 0.0f, TR_C(14.6f), 0.0f, 0.0f, TR_C(5.78f), TR_C(7.34f)},
         {TR_C(4.49f), 0.0f, TR_C(3.81f), TR_C(11.7f), TR_C(0.997f), TR_C(17.1f), TR_C(16.0f), 0.0f},
         {TR_C(4.75f), TR_C(4.76f), TR_C(2.3f), TR_C(4.92f), TR_C(4.88f), TR_C(5.97f), TR_C(6.46f), TR_C(2.35f)},
-        {TR_C(5.0f), TR_C(5.13f), TR_C(5.14f), TR_C(9.63f), TR_C(15.0f), TR_C(4.87f), TR_C(5.96f), 0.0f}};
+        {TR_C(5.0f), TR_C(5.13f), TR_C(5.14f), TR_C(9.63f), TR_C(15.0f), TR_C(4.87f), TR_C(5.96f), TR_C(16.0f)}};
     static const LpV RY[NY] = {
         {TR_S(0.98f), TR_S(6.15f), TR_S(1.51f), TR_S(2.96f), TR_S(1.46f), TR_S(1.23f), TR_S(12.3f), TR_S(2.53f)},
         {TR_S(1.37f), TR_S(1.77f), TR_S(4.16f), TR_S(1.41f), TR_S(1.87f), TR_S(1.51f), TR_S(5.42f), 0.0f},

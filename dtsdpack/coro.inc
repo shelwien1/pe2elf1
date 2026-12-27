@@ -12,7 +12,7 @@ static const U8 magic[DP_MAGIC] = {'d', 't', 's', 'd', 'p', 'a', 'c', 'k'};
 // (the version a byte to format 255; since format 256 that byte 0 (no format's version), the next the version less
 // 256: a build before reads version 0 and refuses it)
 static inline int dp_version(const U8* h) { return h[DP_AT_VERSION] ? h[DP_AT_VERSION] : 256 + h[DP_AT_VERSION2]; }
-constexpr int DP_VERSION = 263;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
+constexpr int DP_VERSION = 264;  // the format's (2: a core channel's binding a mix of two WAV channels; 3: the XCH
                                // extension as records; 4: a WAV at twice the core's rate, X96 and XXCH; 5: the
                                // scale factor search; 6: the bit allocation search; 7: the bits after the
                                // subframes as the bytes they end in, the energy's quarter of its bucket, the
@@ -594,7 +594,11 @@ constexpr int DP_VERSION = 263;  // the format's (2: a core channel's binding a 
                                // two paces of the corrections' weights, the errors about by the slot
                                // (edge.inc); an earlier DTS encoder's steps in the samples, where there
                                // are such (lattice.inc); the classes by six small sets of rows; the
-                               // loops' past twice as long; the constants moved together)
+                               // loops' past twice as long; the constants moved together; 264: what a
+                               // channel's fits go by the channels there are before it (nw_kd()); eight
+                               // such long fits, and three of the scale factors' (SfxE); a stream of few
+                               // bytes to a sample by less of it all (nw_effort()); the samples' scale
+                               // without its factors by the slot)
 
 static void put_le(U8* p, U64 v, int n) {
   for (int i = 0; i < n; i++) p[i] = (U8)(v >> (8 * i));
