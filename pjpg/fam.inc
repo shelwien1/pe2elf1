@@ -319,8 +319,13 @@ static INLINE int tc_x20(const cm_cnt2 *, int p1) { return cm_stretch(p1); }
 static INLINE int tc_x20(const cm_cnt2s *c, int) { return c->sp; }
 
 // a prefix counter's rate by its count n (tc_fam::px_up()): 2 / (2n + 3),
-// Q16 (jv_fam's)
+// Q16 (jv_fam's); (version 145) at its count's top, 15, 2 / 99 (as a count
+// of 48): mma.jpg 0.13 % smaller (the values' 0.11 %, the edges' counts'
+// 0.02 %), crops of it 0.07 % to 0.09 %, drawn images the same within a
+// few bytes (2 / 21, 2 / 51, 2 / 83, 2 / 131, 2 / 259: 0.10 % larger, 0.08
+// %, 0.12 %, 0.12 %, 0.09 % and 0.01 % smaller)
 static const u16 tc_pxr[16] = {43690, 26214, 18724, 14563, 11915, 10082, 8738, 7710, 6898, 6241, 5698, 5242, 4854, 4519, 4228, 3971};
+static const u16 kPxR145 = 1323;
 
 //  A family of a level: C is its configuration class (famcfg.inc), whose
 //  constants (the shape, the rates, which indices are hashed) shape the
@@ -350,6 +355,7 @@ template <int f_DEC, class C> struct tc_fam {
   //  an edge's count), the node's at pxi (px_in(), px_up())
   u16 *pxl;
   u32 pxi;
+  u16 pxr15;  // the rate at the count's top (JModel::px_take(): tc_pxr's, or version 145's kPxR145)
   //  A magnitude code() expects the value near, -1 none: each decision
   //  then also sees the hint's own decision there while the value agrees
   //  with it so far, or which side of it the value went (hs: 0 no hint,
@@ -492,7 +498,7 @@ template <int f_DEC, class C> struct tc_fam {
       cn_v &= cnt[k] < cnt[k + 1];
     prp = -1;
     prpa = nullptr;
-    pxl = nullptr, pxi = 0;
+    pxl = nullptr, pxi = 0, pxr15 = tc_pxr[15];
     hint = -1;
     hs = 0;
   }
@@ -926,11 +932,11 @@ template <int f_DEC, class C> struct tc_fam {
     const u32 c = pxl[pxi];
     return (c & 15) ? -4 * cm_stretch((int)(c >> 4)) : 0;
   }
-  //  (the rate 2 / (2n + 3), tc_pxr)
+  //  (the rate 2 / (2n + 3), tc_pxr; at 15 pxr15)
   INLINE void px_up(int b) {
     const u32 c = pxl[pxi], n = c & 15;
     i32 p = n ? (i32)(c >> 4) : 2048;
-    p += (i32)(((i64)((b ? 4095 : 0) - p) * (i32)tc_pxr[n]) >> 16);
+    p += (i32)(((i64)((b ? 4095 : 0) - p) * (i32)(n < 15 ? tc_pxr[n] : pxr15)) >> 16);
     p = p < 1 ? 1 : p > 4094 ? 4094 : p;
     pxl[pxi] = (u16)((u32)p << 4 | (n + (n < 15)));
   }

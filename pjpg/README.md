@@ -243,6 +243,13 @@ them: mma.jpg 0.74 % smaller (1,215,185 to 1,206,171 bytes), as fast to decompre
 0.5 % to 0.6 %, web pages 0.2 % to 0.26 %, screenshots 0.1 %. Photographs are the same bytes.
 An archive of version 143 decompresses as before.
 
+Version 145 slows the prefix counters' learning once a counter has been seen 15 times (to 2/99
+of the distance, from 2/33), and lets a new beginning take a slot of the table only from an owner
+seen once or never: an owner seen more often loses a visit instead, and the value goes without
+the input. mma.jpg is 0.17 % smaller (1,206,171 to 1,204,085 bytes) and decompresses 3 % faster
+(a value without the input skips its counters); crops of it 0.08 % to 0.12 %, drawn images within
+a few bytes, photographs the same bytes. An archive of version 144 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -2161,7 +2168,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x89 0x03                       magic, format version 137, level 3 (0x43 with -r;
+"PJPG" 0x91 0x03                       magic, format version 145, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that

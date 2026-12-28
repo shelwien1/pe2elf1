@@ -499,18 +499,31 @@ struct jv_fam {
   // after b; nodes 1 to 8 a counter each, the deeper ones the slot's last
   // 7 by a hash). Its input, x[JV_NP], is the counter's probability
   // stretched (0 where not seen); the counter learns at the rate 2 / (2n +
-  // 3) of its count n, up to 15
+  // 3) of its count n, up to 15 (there, from version 145, pxv, 2 / 99:
+  // kPxR145)
   u16* pxl;
   u16 pxc;
   u32 pxd, pxi;
   // (version 144) x[JV_NP] the stretch doubled (pxs 1): mma.jpg 0.04 %
   // smaller, web pages 0.2 %, screenshots 0.1 %, text and code 0.03 %
   // larger (x 2.5: code 0.3 % larger; x 1.5, x 3: mma.jpg larger)
-  u8 pxs;
+  // (version 145, pxv) a counter's rate at its count's top 2 / 99 (fam.inc's
+  // kPxR145); and a prefix not in its line takes the slot of the fewer
+  // visits only where that slot's first counter has 1 or none, else that
+  // count drops by one and the value has no prefix input (its owner
+  // decays): mma.jpg 0.043 % smaller, with the edges' counts' slots so too
+  // (JModel::px_take()) 0.046 % (at 2 or 4 visits 0.028 % and 0.017 %
+  // smaller, at 0 0.015 % larger), drawn images the same within a byte
+  u8 pxs, pxv;
   INLINE void pxslot() {
     u16* s = pxl[0] == pxc ? pxl : pxl[16] == pxc ? pxl + 16 : nullptr;
     if (!s) {
       s = (pxl[17] & 15) < (pxl[1] & 15) ? pxl + 16 : pxl;
+      if (pxv && (s[1] & 15) > 1) {
+        s[1] = (u16)(s[1] - 1);
+        pxl = nullptr;
+        return;
+      }
       s[0] = pxc;
       memset(s + 1, 0, 15 * sizeof(u16));
     }
@@ -524,7 +537,7 @@ struct jv_fam {
   INLINE void pxupd(u32 b) {
     const u32 c = pxl[pxi], n = c & 15;
     i32 p = n ? (i32)(c >> 4) : 2048;
-    p += (i32)(((i64)((b ? 4095 : 0) - p) * (i32)jv_recip.r[n]) >> 16);
+    p += (i32)(((i64)((b ? 4095 : 0) - p) * (i32)(n < 15 || !pxv ? jv_recip.r[n] : kPxR145)) >> 16);
     p = p < 1 ? 1 : p > 4094 ? 4094 : p;
     pxl[pxi] = (u16)((u32)p << 4 | (n + (n < 15)));
     pxd = pxd < 0x10000u ? 2 * pxd + b : (jv_mix(2 * pxd + b) | 0x10000u);
@@ -566,7 +579,7 @@ struct jv_fam {
     hf = nullptr, hpc = 0;
     mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
-    pxl = nullptr, pxc = 0, pxd = pxi = 0, pxs = 0;
+    pxl = nullptr, pxc = 0, pxd = pxi = 0, pxs = pxv = 0;
     dry = meter = false, cost = 0;
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
