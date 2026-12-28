@@ -1,6 +1,6 @@
 # pjpg: streaming plan
 
-A plan. Done: S1 and S2 (§8; what differs from the text is in §11). Sources as of archive version 149 (`pjpg.cpp`,
+A plan. Done: S1 to S3 (§8; what differs from the text is in §11). Sources as of archive version 149 (`pjpg.cpp`,
 `coro.inc`). Numbers: 4 CPUs, 16 GB, `-t` default.
 
 Goal: memory that does not grow with the input or the output; output on disk while the run goes
@@ -283,3 +283,15 @@ least; a cut waits up to as much again for an image to start.
   | 16 MB | −0.020 % | +1.17 % |
 
   Photographs lose nothing at any length; text about 45 KB a cut. 64 MB taken.
+- Two inputs over 1 GB, the build before against this one, one run each:
+
+  | | Linux 6.8's tar, 1.89 GB | 3 GB of random bytes, 6 pieces of photographs |
+  |---|---|---|
+  | archive | 236,599,998 → 236,505,468 | 2,994,509,545 → 2,994,505,064 |
+  | `c` | 433.8 → 435.5 s | 57.9 → 53.2 s |
+  | first segment on disk | 138 → 71 s | 40 → 39 s |
+  | `d` | 471.3 → 471.5 s | 26.7 → 23.1 s |
+  | private memory, `c` / `d` | 2,042 → 2,014 / 232 → 232 MB | 702 → 636 / 396 → 342 MB |
+
+  The random bytes' first output waits for the passes over the input (S5) and the first segment
+  not stored; the tar's memory is its rest without the copies (S4).

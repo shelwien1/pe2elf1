@@ -1338,6 +1338,9 @@ its place in the output's file as it decodes, and reads copies and earlier image
 a 608 MB file of random bytes and photographs takes 73 MB of private memory instead of 591, in
 the same time or less. Compressing writes the segments' archives as they are done, 256 MB of
 them waiting in memory at most: the same file takes 296 MB instead of 597, in the same time.
+A segment is 64 MB long at most since then, so that the first is written early: Linux 6.8's
+source tar (1.89 GB, segments of 112 MB before) has it on the disk after 71 s instead of 138, in
+the same time in all and 0.04 % less space; inputs up to 1 GB are cut as before.
 `-y` and `t` still put the archive together in memory, and an input with
 long repeats (version 104) is still copied without them.
 
