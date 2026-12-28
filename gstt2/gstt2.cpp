@@ -39,6 +39,7 @@ struct Opt {
   uint min_net = 65536;          // smallest segment that gets a network
   int ft = 40;                   // epochs of a fine-tune from a start (0: every network from scratch)
   std::string start_in, start_out;   // -w: a start from a file; -N: the last network trained in full, to one
+  bool builtin = true;               // the built-in starts (-w none: not)
   SegOpt s;
   NetOpt no;
 };
@@ -424,6 +425,34 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
 // holds until then.  g_full: the last network trained in full (-N)
 enum { START_MIN = 1<<20 };
 static NetStart g_start[3], g_full;
+#include "starts.inc"
+// a start of kStarts (tools/mkstarts.py): base64 of the -N file's header
+// and its weights in blocks of 64 bytes, each with a power of two
+static bool Builtin(const char* const* t, NetStart& s) {
+  static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::vector<byte> p;
+  uint acc = 0;
+  int bits = 0;
+  for( ; *t; t++ ) for( const char* c = *t; *c && *c!='='; c++ ) {
+    const char* f = strchr(A, *c);
+    if( !f ) return false;
+    acc = acc<<6|uint(f-A); bits += 6;
+    if( bits>=8 ) { bits -= 8; p.push_back(byte(acc>>bits)); }
+  }
+  if( p.size()<8 || memcmp(p.data(), "GSQ1", 4) ) return false;
+  Rd r(p.data()+4, p.data()+p.size());
+  r.var(); r.var(); r.var(); r.need(257+256); r.p += 257+256;
+  Wr o;
+  o.put(std::vector<byte>{'G', 'S', 'N', '1'}); o.put(p.data()+4, size_t(r.p-p.data()-4));
+  for( qword n = r.var(), i = 0; i<n; ) {
+    const int sc = int(r.u8())-128;
+    for( qword k = std::min<qword>(64, n-i); k--; i++ ) {
+      const float x = ldexpf(float(int8_t(r.u8())), sc);
+      uint u; memcpy(&u, &x, 4); for( int j = 0; j<4; j++ ) o.u8(byte(u>>(8*j)));
+    }
+  }
+  return r.p==r.e && s.FromBytes(o.b);
+}
 static int SegClass(const byte* d, uint n, int flags) { return flags&MODE_X86 ? 1 : TextScore(d, n)>0.6 ? 0 : 2; }
 // the starts as a relaunched process gets them (relaunch.inc)
 static void PutStarts(Wr& w) {
@@ -523,7 +552,7 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
     if( from ) T.Load(*from);
     if( O.net!=1 ) T.give_up = est;
     if( O.verbose ) say("  network h%d e%d: %d nodes, %d epochs of %d windows%s\n", no.h, no.e, T.sh.nn, no.epochs, T.nw,
-                        from ? (", from the network of "+from->from).c_str() : "");
+                        from ? (", from "+from->from).c_str() : "");
     g_prog.Step("training", qword(no.epochs)*T.nw*T.ns, false, qword(T.nw)*T.ns, no.epochs);
     const double nest = T.Train();
     g_st.train_s += T.train_s;
@@ -556,7 +585,7 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
       NetStart s;
       T.Save(s);
       s.cls = cls;
-      s.from = "segment "+std::to_string(si+1);
+      s.from = "the network of segment "+std::to_string(si+1);
       g_full = s;
       if( n>=START_MIN && (g_start[cls].Empty() || g_start[cls].given) ) g_start[cls] = s;
     }
@@ -655,12 +684,22 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   std::sort(s.begin(), s.end());
   const auto dup = std::adjacent_find(s.begin(), s.end());
   if( dup!=s.end() ) die("two of the files are named %s: x would write one over the other", dup->c_str());
+  for( const char* const* t : kStarts ) {           // a file's start (-w) and the archive's replace them
+    NetStart s;
+    if( !O.ft || !O.builtin ) break;
+    if( !Builtin(t, s) || s.cls<0 || s.cls>2 ) die("a built-in start is damaged");
+    if( s.h!=O.no.h || s.e!=O.no.e ) continue;
+    s.given = true;
+    s.from = std::string("the built-in ")+(s.cls==0 ? "text" : s.cls==1 ? "x86" : "other")+" start";
+    const int c = s.cls;
+    g_start[c] = std::move(s);
+  }
   if( !O.start_in.empty() ) {
     NetStart s;
     if( !s.FromBytes(ReadFile(O.start_in.c_str())) || s.cls<0 ) die("%s: not a network written by -N", O.start_in.c_str());
     if( s.h!=O.no.h || s.e!=O.no.e ) die("%s: a network of h%d e%d, not of -H's h%d e%d", O.start_in.c_str(), s.h, s.e, O.no.h, O.no.e);
     s.given = true;
-    s.from = O.start_in;
+    s.from = "the network in "+O.start_in;
     const int c = s.cls;
     g_start[c] = std::move(s);
   }
@@ -909,8 +948,10 @@ static void Usage() {
     "  -e N        training epochs from scratch (80)\n"
     "  -E N        epochs of a fine-tune from a start (40; 0: every network from\n"
     "              scratch).  A segment's start is the network of the first segment\n"
-    "              of its class (text, x86 code, other) of 1 MB or more\n"
-    "  -w file     a start from a file (-N), for its class until a segment gives one\n"
+    "              of its class (text, x86 code, other) of 1 MB or more; before\n"
+    "              that, the built-in start of the class (text, x86)\n"
+    "  -w file     a start from a file (-N) in place of the built-in one of its\n"
+    "              class; -w none: no built-in starts\n"
     "  -N file     write the last network trained in full (not from a start of the\n"
     "              archive) to a file, as a start for -w\n"
     "  -g N        lanes of a training step (64)\n"
@@ -996,7 +1037,7 @@ int main(int argc, char** argv) {
       case 'a': { const std::string s = val(); O.net = s=="bank" ? 0 : s=="net" ? 1 : s=="auto" ? 2 : -1; if( O.net<0 ) Usage(); break; }
       case 'e': O.no.epochs = atoi(val()); break;
       case 'E': O.ft = atoi(val()); break;
-      case 'w': O.start_in = val(); break;
+      case 'w': O.start_in = val(); if( O.start_in=="none" ) { O.start_in.clear(); O.builtin = false; } break;
       case 'N': O.start_out = val(); break;
       case 'H': { int h = 0, e = 0, T = O.no.T; if( sscanf(val(), "%d,%d,%d", &h, &e, &T)<2 ) Usage(); O.no.h = h; O.no.e = e; O.no.T = T; break; }
       case 'B': O.no.lr = float(atof(val())); break;

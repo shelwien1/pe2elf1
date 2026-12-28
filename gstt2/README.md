@@ -121,8 +121,8 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-K dir` | keep the OpenCL programs built in `dir` and load them from there (NVIDIA: their PTX, with the build log in a `.txt`; see *The bank on a GPU*) |
 | `-a bank\|net\|auto` | no network; always keep the network; keep it if smaller (default). Segments under 64 KB never get one |
 | `-e N` | training epochs from scratch (80) |
-| `-E N` | epochs of a fine-tune from a start (40; 0: every network from scratch). A segment's start is the network of the first segment of its class (text, x86 code, other) of 1 MiB or more |
-| `-w file` | a start from a file (written by `-N`), for its class, until a segment of the archive gives one |
+| `-E N` | epochs of a fine-tune from a start (40; 0: every network from scratch). A segment's start is the network of the first segment of its class (text, x86 code, other) of 1 MiB or more; before that, the built-in start of the class (text and x86 have one) |
+| `-w file` | a start from a file (written by `-N`) in place of the built-in one of its class, until a segment of the archive gives one. `-w none`: no built-in starts (the archives of the encoder before them) |
 | `-N file` | write the last network trained in full (not from a start of the archive) to a file, as a start for `-w` |
 | `-H h,e[,T]` | state and embedding size (multiples of 16) and BPTT window (64,32,32) |
 | `-B X` | learning rate (0.012) |
@@ -1038,6 +1038,7 @@ the end.
 | `bank_cl.inc` | the CM bank on an OpenCL device, bit-exact with `bank.inc` |
 | `net.inc` | the integer network (decoder and encoder) |
 | `train.inc` | the network's trainer on the host |
+| `starts.inc` | the built-in starts (`tools/mkstarts.py`) |
 | `net_cl.inc` | the trainer on an OpenCL device |
 | `mem_cl.inc` | the memory timings of `gstt2 l -v` |
 | `ocl.inc` | OpenCL loader, device list, buffers and launches |
@@ -1054,4 +1055,6 @@ the end.
 | `tools/clcuda.h`, `tools/clnvptx.h` | `bk_code`'s source for nvcc (as CUDA) and for clang without libclc |
 | `ENCODER_PLAN.md` | a plan for an encoder written anew around this decoder, for speed |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
+| `tools/startcorpus.py` | the inputs the built-in starts were trained on, cut from their downloads, and the commands that train them |
+| `tools/mkstarts.py` | `starts.inc` from networks written by `-N`, packed to 8 bits |
 | `tools/clbank.cpp` | the device's bank against the host's: cost, p, code, decoding (`steps=N`: the cost of every lane's first N bytes only, as the context search runs it) |
