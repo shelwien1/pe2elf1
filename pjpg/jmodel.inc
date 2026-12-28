@@ -1298,7 +1298,7 @@ struct JModel : Model<f_DEC, LV> {
   // far (mtph_), its plane and its family; null where the plane takes none
   u16* pxt_;
   u32 pxm_;
-  bool px_v142_, px_v143_, px_v144_, px_v145_;  // (version 143: a luma's table up to 2^19 lines; 144: edges' counts take them; 145: a slot's owner decays)
+  bool px_v142_, px_v143_, px_v144_, px_v145_, px_v146_;  // (version 143: a luma's table up to 2^19 lines; 144: edges' counts take them; 145: a slot's owner decays; 146: few counts' input)
   u8* mthit_;
   const short* mtc_;
   int mtk_, mtrun_, mtmiss_, mtstk_, mtnp_;
@@ -1681,7 +1681,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, px_v142_ = true, px_v143_ = true, px_v144_ = true, px_v145_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, px_v142_ = true, px_v143_ = true, px_v144_ = true, px_v145_ = true, px_v146_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 6; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
@@ -1861,7 +1861,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cw_->pg_ = pg_;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->px_v142_ = px_v142_, cw_->px_v143_ = px_v143_, cw_->px_v144_ = px_v144_, cw_->px_v145_ = px_v145_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->px_v142_ = px_v142_, cw_->px_v143_ = px_v143_, cw_->px_v144_ = px_v144_, cw_->px_v145_ = px_v145_, cw_->px_v146_ = px_v146_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
   // was (its dumps' files <family>.r.dump)
@@ -1879,7 +1879,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cr_->pg_ = pg_;
     cr_->start(this->rated_);
-    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->px_v142_ = px_v142_, cr_->px_v143_ = px_v143_, cr_->px_v144_ = px_v144_, cr_->px_v145_ = px_v145_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
+    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->px_v142_ = px_v142_, cr_->px_v143_ = px_v143_, cr_->px_v144_ = px_v144_, cr_->px_v145_ = px_v145_, cr_->px_v146_ = px_v146_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -2282,6 +2282,7 @@ struct JModel : Model<f_DEC, LV> {
     pxm_ = (u32)(n - 1);
     this->v_ac.pxs = this->v_ed.pxs = this->v_ah.pxs = this->v_eh.pxs = px_v144_;
     this->v_ac.pxv = this->v_ed.pxv = this->v_ah.pxv = this->v_eh.pxv = px_v145_;
+    this->v_ac.pxw = this->v_ed.pxw = this->v_ah.pxw = this->v_eh.pxw = px_v146_ ? 3 : 0;
     tc_made(pxt_, n * kPxLine, true);  // (a line is read before it is written)
   }
   // a value's hash, given its family pair k: its line (px_at()) its low
@@ -6717,7 +6718,7 @@ struct JModel : Model<f_DEC, LV> {
     b->eb_v130_ = this->eb_v130_, b->ct_v134_ = this->ct_v134_;  // (its start by them)
     b->pg_ = pg_;
     b->start(this->rated_);
-    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->px_v142_ = px_v142_, b->px_v143_ = px_v143_, b->px_v144_ = px_v144_, b->px_v145_ = px_v145_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
+    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->px_v142_ = px_v142_, b->px_v143_ = px_v143_, b->px_v144_ = px_v144_, b->px_v145_ = px_v145_, b->px_v146_ = px_v146_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
     return b;
   }
   // (version 137) the state of the luma's band i + 2 (split_planes()):

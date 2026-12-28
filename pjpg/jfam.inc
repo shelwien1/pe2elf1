@@ -128,8 +128,10 @@ enum { JH_N = 257 + 256, JV_NH = 20 };
 enum { JV_NM = 21, JV_WM = 1 << 14, JV_MR = 5, JV_MS = 80 };
 // (version 142) the prefix counters' input to the value mixers: JV_NP
 // (JModel's px_line(), jv_fam's pxl); its weights' start in the four first
-// mixers JV_WM, as the match model's
-enum { JV_NP = 22 };
+// mixers JV_WM, as the match model's; (version 146) the same counter's
+// again where its count is under 4 (jv_fam::pxw), JV_NQ, its weights' start
+// 0
+enum { JV_NP = 22, JV_NQ = 23 };
 static INLINE u32 jv_mix(u32 h) {
   h ^= h >> 16, h *= 0x85ebca6bu, h ^= h >> 13, h *= 0xc2b2ae35u, h ^= h >> 16;
   return h;
@@ -514,7 +516,17 @@ struct jv_fam {
   // decays): mma.jpg 0.043 % smaller, with the edges' counts' slots so too
   // (JModel::px_take()) 0.046 % (at 2 or 4 visits 0.028 % and 0.017 %
   // smaller, at 0 0.015 % larger), drawn images the same within a byte
-  u8 pxs, pxv;
+  // (version 146, pxw 3) a counter of a count 1 to pxw an input of its own
+  // too, x[JV_NQ] (its stretch, not doubled; its weights' start 0): the
+  // mixers learn how far to trust a counter seen a few times. mma.jpg
+  // 0.067 % smaller, its crops 0.055 % to 0.063 %, web pages 0.022 %, the
+  // other drawn images within 6 bytes (a count of 1 alone: mma.jpg 0.059 %;
+  // to 2 0.064 %, web pages 0.035 %; to 5 0.068 %, web pages 0.019 %; the
+  // stretch doubled, any of these counts: code90.jpg 0.34 % larger; the
+  // weights' start 8192 0.002 % larger, 16384 0.008 %; the counter in
+  // x[JV_NQ] alone, not in x[JV_NP] too, 0.004 % larger; counts of 15 there,
+  // not of few, 0.012 % larger)
+  u8 pxs, pxv, pxw;
   INLINE void pxslot() {
     u16* s = pxl[0] == pxc ? pxl : pxl[16] == pxc ? pxl + 16 : nullptr;
     if (!s) {
@@ -531,8 +543,10 @@ struct jv_fam {
   }
   INLINE void pxset() {
     pxi = pxd <= 8 ? pxd : 9 + (u32)(((u64)jv_mix(pxd) * 7) >> 32);
-    const u32 c = pxl[pxi];
-    x[JV_NP] = (c & 15) ? (i32)pj_st16[c >> 4] * (1 << pxs) : 0;
+    const u32 c = pxl[pxi], n = c & 15;
+    const i32 s = (i32)pj_st16[c >> 4];
+    x[JV_NP] = n ? s * (1 << pxs) : 0;
+    x[JV_NQ] = n - 1 < pxw ? s : 0;
   }
   INLINE void pxupd(u32 b) {
     const u32 c = pxl[pxi], n = c & 15;
@@ -541,7 +555,7 @@ struct jv_fam {
     p = p < 1 ? 1 : p > 4094 ? 4094 : p;
     pxl[pxi] = (u16)((u32)p << 4 | (n + (n < 15)));
     pxd = pxd < 0x10000u ? 2 * pxd + b : (jv_mix(2 * pxd + b) | 0x10000u);
-    x[JV_NP] = 0;
+    x[JV_NP] = x[JV_NQ] = 0;
   }
   // (a DC's family, HDC: version 84) hf a histogram of the values
   // (jd_bin()), not of the magnitudes, and hpc the prediction the value
@@ -579,7 +593,7 @@ struct jv_fam {
     hf = nullptr, hpc = 0;
     mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
-    pxl = nullptr, pxc = 0, pxd = pxi = 0, pxs = pxv = 0;
+    pxl = nullptr, pxc = 0, pxd = pxi = 0, pxs = pxv = pxw = 0;
     dry = meter = false, cost = 0;
     rates(false), lrb = C::lrb;
 #ifdef PJ_PRIOR_DUMP
@@ -680,11 +694,12 @@ struct jv_fam {
   // (version 86) the match model's, JV_WM (twice the other inputs' start:
   // 4096 took 0.1 % more of eight images whose blocks repeat, 8192 as
   // much); (version 142) the prefix counters' too (8192 took 0.02 % more
-  // of mma.jpg)
+  // of mma.jpg); (version 146) the few-count prefix counters' 0 (before,
+  // x[JV_NQ] 0: its weights never count)
   void hzero() {
     const sz r[4] = {(sz)C::kM0 * 16, (sz)C::kM1 * 16, (sz)C::kM2 * 16, 16 * 16};
     for (int i = 0; i < 4; i++)
-      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM, W[i][k * JV_NIN + JV_NP] = JV_WM;
+      for (sz k = 0; k < r[i]; k++) W[i][k * JV_NIN + JV_NH] = 0, W[i][k * JV_NIN + JV_NM] = JV_WM, W[i][k * JV_NIN + JV_NP] = JV_WM, W[i][k * JV_NIN + JV_NQ] = 0;
   }
   // the trained start (prior.inc), in the four mixers and the final one:
   // each row its own weights (the main set's);

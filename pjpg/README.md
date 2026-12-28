@@ -250,6 +250,12 @@ the input. mma.jpg is 0.17 % smaller (1,206,171 to 1,204,085 bytes) and decompre
 (a value without the input skips its counters); crops of it 0.08 % to 0.12 %, drawn images within
 a few bytes, photographs the same bytes. An archive of version 144 decompresses as before.
 
+Version 146 gives a prefix counter seen only once to three times an input of its own as well,
+so the mixers learn how far to trust a counter that has seen little. mma.jpg is 0.067 % smaller
+(1,204,085 to 1,203,275 bytes), crops of it 0.055 % to 0.063 %, web pages 0.02 %; other drawn
+images within a few bytes, photographs the same bytes, and as fast to decompress. An archive of
+version 145 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -2168,7 +2174,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x91 0x03                       magic, format version 145, level 3 (0x43 with -r;
+"PJPG" 0x92 0x03                       magic, format version 146, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
