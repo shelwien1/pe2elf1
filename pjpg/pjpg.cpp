@@ -1108,7 +1108,7 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
   ext.clear(), en.clear(), en.push_back(0);
   i32 run = 0;
   u64 last = 0;
-  const u64 zf = Max((u64)kSegFine, (u64)n / kSegN);
+  const u64 zf = pj_seg_len(n, kSegFine);
   for (size_t c = 0; c < np; c++) {
     run += sp[c];
     ext.append(jobs[c].refs.p, jobs[c].refs.size());

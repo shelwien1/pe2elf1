@@ -214,7 +214,7 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 | S0 | `test/stream.py`: made-up inputs (608 MB as above; with copies; 6 GB, a few photographs among random bytes), peak `RssAnon`, bytes read, when the first output byte is on disk | – | today's numbers of §1 |
 | S1, done | `PjSink`; `d` writes in place; copies from the file | – | the 608 MB: under 100 MB instead of 593; versions 100 to 149 decompress |
 | S2, done | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
-| S3 | segments of Z at most | differ over 16 Z | sizes and times at Z = 16, 32, 64 MB; decide |
+| S3, coded with Z = 64 MB | segments of Z at most | differ over 16 Z | sizes and times at Z = 16, 32, 64 MB (being measured); decide |
 | S4 | `PjSrc`, no `rest` | same | input with a copy: as without it |
 | S5 | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
 | S6 | pipes by a file; `-y` and `t` by segment; SQLite and Ogg back from a file; 32-bit windows | same | `c -` as `c`; the 32-bit build on 6 GB |

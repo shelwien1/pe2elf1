@@ -762,7 +762,7 @@ const u8 kLevelSql = 0x08;
 // are 255 at their start, and the others. Numbers in 7-bit groups, as
 // kLevelDup's.
 const u8 kLevelOgg = 0x04;
-const size_t kSegMin = (size_t)1 << 22, kSegN = 16;  // (pj_segments())
+const size_t kSegMin = (size_t)1 << 22, kSegN = 16, kSegMax = (size_t)1 << 26;  // (pj_segments())
 // (compressor only) the finer cuts' kSegMin: those pjpg.cpp's seg_fine()
 // keeps where no two images of one picture are on either side of one
 const size_t kSegFine = (size_t)1 << 17;
@@ -1200,9 +1200,14 @@ struct PjStarts {
   }
 };
 
+// the length z of the segments of an input of n bytes (pj_segments()):
+// n / kSegN, but smin or more and kSegMax or less (so that the first of a
+// large input's archives is done, and written, early: 6 GB of photographs
+// were segments of 384 MB, a quarter of an hour's work each)
+inline size_t pj_seg_len(size_t n, size_t smin = kSegMin) { return Max(smin, Min(n / kSegN, kSegMax)); }
 // where the input of n bytes is cut into segments (version 14), into cuts:
-// none if it is shorter than 2 kSegMin; else segments of z = n / kSegN bytes
-// or kSegMin if more (smin for kSegMin, where given: seg_fine()'s), each
+// none if it is shorter than 2 kSegMin; else segments of z bytes
+// (pj_seg_len(); smin for kSegMin, where given: seg_fine()'s), each
 // cut z or more after the one before, at the first image (pj_image_end()'s,
 // or text's: pj_text_at()) that starts within z
 // after that (walked from the start, so that one inside another is passed
@@ -1271,7 +1276,7 @@ inline void pj_segments(const u8* p, size_t n, Buf<u64>& cuts, size_t smin = kSe
     const u64 r = v - ws[lo];
     return Min(n, (lo << 16) + (size_t)(fl[lo] ? r << 6 : r));
   };
-  const size_t z = Max(smin, n / kSegN);
+  const size_t z = pj_seg_len(n, smin);
   const u64 wn = ws[nb], zw = 2 * Max((u64)smin, wn / kSegN);
   size_t last = 0, w = 0, is = 0, ie = 0;  // (w: where the walk is; [is, ie): the last image it walked)
   PjStarts st;
@@ -1540,7 +1545,7 @@ inline void pj_dedup(const u8* p, size_t n, Buf<PjCopy>& cp) {
       size_t a2, cs, ce;
       auto kept = [&](size_t y, size_t src) {
         return y >= 2 && im[y - 2] <= src && src < im[y - 1] &&
-               (n < 2 * kSegMin || (im[y - 1] - im[y - 2]) * 16 < Max(kSegMin, n / kSegN));
+               (n < 2 * kSegMin || (im[y - 1] - im[y - 2]) * 16 < pj_seg_len(n));
       };
       if (x < im.size() && im[x] < a) {
         if (p[im[x]] == 0xFF && pj_image_core(p, n, (size_t)im[x], a, a2, cs, ce) && a <= cs && ce <= e && a2 < e &&

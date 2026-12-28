@@ -2623,7 +2623,8 @@ range-coded:
 
 "PJPG" 0x80 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
-                                       bytes or 4 MB if more, each cut at the first
+                                       bytes, 4 MB at least (since the release after
+                                       version 149 64 MB at most), each cut at the first
                                        image (or image in text) that starts after
                                        that, else there unless an image holds it
                                        (version 114's compressor: before the DICOM
