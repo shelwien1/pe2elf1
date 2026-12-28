@@ -145,6 +145,7 @@ struct NetTrainer {
   double give_up = 0;                         // stop when model + data stays above this (bytes; 0: never)
   bool gave_up = false;
   long wins = 0;                              // windows trained by the last training loop
+  double dev_eval[2] = {-1, -1};              // the device's data bytes of the last weights and their average (-1: none)
   std::string* log = 0;                       // -v's lines go here (0: to stderr)
 
   struct Grp {                                // a group's activations over a window
@@ -642,10 +643,13 @@ struct NetTrainer {
   double Finish(double t0) {
     if( gave_up ) { train_s = wall()-t0; dbytes = give_up; mbytes = 0; return 2*give_up+1; }
     if( !qon ) StartQuant();                    // too few windows: the model is integers anyway
-    double a = Eval(), m = Model();
+    // the data's cost of the weights: the device's (a batch's trainer), or
+    // the host's pass over the segment
+    auto eval = [&](int k) { if( dev_eval[k]<0 ) return Eval(); Quantize(); return dev_eval[k]; };
+    double a = eval(0), m = Model();
     if( o.ema>0 && !P[0].avg.empty() ) {
       for( auto& t : P ) std::swap(t.w, t.avg);
-      const double a2 = Eval(), m2 = Model();
+      const double a2 = eval(1), m2 = Model();
       if( o.verbose ) Say("    last %.0f+%.0f, average %.0f+%.0f\n", a, m, a2, m2);
       if( a2+m2<a+m ) { a = a2; m = m2; }
       else { for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); }

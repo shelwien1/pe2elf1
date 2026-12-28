@@ -935,6 +935,7 @@ the epochs that are printed or may stop the training:
 | `net_wgemm` | gradients of the matrices: a tiled product over the step's (step, lane) pairs, 64 pairs a pass, a work-group of 16 × 16 for 64 rows × 32 columns (10 tiles a slot for h64 e32; with 80 tiles of 16 × 16 the pairs' loads were most of its 810 µs for 24 slots on a 3090). Each output's sum runs as before: the same archives |
 | `net_update` | the rate term, AdamW and the weight average, per weight |
 | `net_step` | the step gradients summed per group, and their Adam update |
+| `net_eval` | once a slot ends: its data cost at the last weights and at their average (each quantized by `net_quant`), forward through every window over all its lanes at once. The host's pass over the segment did this in Finish: about 1.2 s a segment of 4 MB on the i9-12900KF (28 s of enwik8's 434 s). Book1, wcc386 and a batch of two on Intel's OpenCL and PoCL gave the host's estimates to the byte and the same archives |
 
 - **Batches.** The encoder prepares segments (the search, the bank pass
   and its record) until a batch is full, trains them together, then
