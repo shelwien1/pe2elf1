@@ -10,12 +10,14 @@
 // into its tile's box, upright (its EXIF orientation), its shape kept and
 // never enlarged: from a thumbnail it holds, where one has the size wanted,
 // else from its coefficients, of which the parser fills the planes as for
-// the codec and the reduced inverse DCT takes 1, 4, 16 or 64 a block. One
-// image makes a picture of its own size (its thumbnail's bytes as they are,
-// where that is it), more of them a sheet of tiles. Integers only; the same
-// picture whatever the threads.
+// the codec and the reduced inverse DCT takes 1, 4, 16 or 64 a block, then a
+// cubic filter, and its luma sharpened. One image makes a picture of its own
+// size (its thumbnail's bytes as they are, where that is it), more of them a
+// sheet of tiles. Integers only; the same picture whatever the threads.
 
-enum { kThumbW = 160, kThumbH = 120, kThumbQ = 75 };  // (what the samples' own mostly are: PLAN.md section 16)
+// (the size: what the samples' own mostly are; the quality, with 4:4:4: 75
+// and 4:2:0, theirs, lost more than the reduction: PLAN.md section 16)
+enum { kThumbW = 160, kThumbH = 120, kThumbQ = 90 };
 
 struct ThumbOpt {
   const char* fn;  // (null: none)
@@ -202,9 +204,76 @@ static void th_area(const u8* s, size_t sn, size_t nr, u64 SW, u64 SH, int w, in
   t.Quit();
 }
 
+// the same picture by a cubic filter (Keys', a = -1/2: 1 at 0, 0 at 1 and
+// past 2, below 0 between), as wide as a pixel of d where that is more than
+// a sample, else interpolating; the samples past the edge left out
+static void th_cubic(const u8* s, size_t sn, size_t nr, u64 SW, u64 SH, int w, int h, u8* d, int ds) {
+  const size_t row = sn;
+  sn = Min(sn, (size_t)((SW + 65535) >> 16)), nr = Min(nr, (size_t)((SH + 65535) >> 16));
+  Buf<int> t, k;
+  t.Init(), t.resize((size_t)w * nr), k.Init();
+  // (pixel i of n: its samples' weights into k, the first one's place in i0; their sum)
+  auto taps = [&](u64 S, int n, int i, size_t lim, size_t& i0) {
+    const u64 st = Max<u64>(65536, S / (u64)n), c = Min(S * (2 * (u64)i + 1) / (2 * (u64)n), ((u64)lim << 16) - 1);
+    i0 = c > 2 * st ? (size_t)((c - 2 * st) >> 16) : 0;
+    k.clear();
+    i64 sum = 0;
+    for (size_t j = i0; j < lim && ((u64)j << 16) < c + 2 * st; j++) {
+      const u64 a = ((u64)j << 16) + 32768;
+      const i64 u = (i64)(((a > c ? a - c : c - a) << 14) / st), u2 = u * u >> 14, u3 = u2 * u >> 14;
+      const i64 v = u < 16384 ? (3 * u3 - 5 * u2 + 32768) >> 1 : u < 32768 ? (5 * u2 - u3 - 8 * u + 65536) >> 1 : 0;
+      k.push_back((int)v), sum += v;
+    }
+    return sum;
+  };
+  size_t i0;
+  for (int x = 0; x < w; x++) {
+    const i64 sum = taps(SW, w, x, sn, i0);
+    for (size_t y = 0; y < nr; y++) {
+      const u8* p = s + y * row + i0;
+      i64 v = 0;
+      for (size_t j = 0; j < k.size(); j++) v += (i64)k[j] * p[j];
+      t[y * (size_t)w + (size_t)x] = (int)((v * 256 + sum / 2) / sum);  // (in 2^-8ths)
+    }
+  }
+  Buf<i64> a;
+  a.Init(), a.resize((size_t)w);
+  for (int y = 0; y < h; y++) {
+    const i64 sum = taps(SH, h, y, nr, i0) * 256;
+    memset(a.p, 0, (size_t)w * sizeof(i64));
+    for (size_t j = 0; j < k.size(); j++) {
+      const int* p = t.p + (i0 + j) * (size_t)w;
+      for (int x = 0; x < w; x++) a[(size_t)x] += (i64)k[j] * p[x];
+    }
+    for (int x = 0; x < w; x++) {
+      const i64 v = (a[(size_t)x] + sum / 2) / sum;
+      d[((size_t)y * (size_t)w + (size_t)x) * (size_t)ds] = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+  }
+  a.Quit(), t.Quit(), k.Quit();
+}
+
+// the luma of the w by h pixels at px sharpened: g 16ths of what it differs
+// by from its mean over 3 by 3 (1 2 1 each way) added to it
+static void th_sharpen(u8* px, int w, int h, int g) {
+  Buf<u8> l;
+  l.Init(), l.resize((size_t)w * (size_t)h);
+  for (size_t i = 0; i < l.size(); i++) l[i] = px[3 * i];
+  for (int y = 0; y < h; y++) {
+    const u8 *b = l.p + (size_t)y * (size_t)w, *a = y ? b - w : b, *c = y + 1 < h ? b + w : b;
+    for (int x = 0; x < w; x++) {
+      const int i = x ? x - 1 : x, j = x + 1 < w ? x + 1 : x;
+      const int m = a[i] + 2 * a[x] + a[j] + 2 * (b[i] + 2 * b[x] + b[j]) + c[i] + 2 * c[x] + c[j];
+      const int v = (256 * b[x] + g * (16 * b[x] - m) + 128) >> 8;
+      px[3 * ((size_t)y * (size_t)w + (size_t)x)] = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+  }
+  l.Quit();
+}
+
 // component c of the image jp has parsed, reduced to w by h samples, into d
 // a step of 3 apart: each block's samples by the inverse DCT at the
-// smallest size that leaves twice as many as wanted or more, then averaged
+// smallest size that leaves twice as many as wanted or more, then filtered
 static void th_plane(const pjpg& jp, int c, const u16* q, int w, int h, u8* d) {
   const u64 hs = (u64)jp.comp_info[c].h_samp_factor, vs = (u64)jp.comp_info[c].v_samp_factor;
   const u64 hm = (u64)jp.max_h_samp_factor * 8, vm = (u64)jp.max_v_samp_factor * 8, iw = jp.image_width, ih = jp.image_height;
@@ -219,6 +288,8 @@ static void th_plane(const pjpg& jp, int c, const u16* q, int w, int h, u8* d) {
   int m[8][8];
   th_dct(N, m);
   const int sh = jp.data_precision - 8;
+  // (1/2, and 1/32 for a half that the cosines' rounding left just short: up, as libjpeg's)
+  const i64 r = (i64)17 << (15 + sh);
   for (size_t by = 0; by < bh; by++)
     for (size_t bx = 0; bx < bw; bx++) {
       const short* f = jp.cpl[c] + (by * jp.cpw[c] + bx) * 64;
@@ -234,11 +305,11 @@ static void th_plane(const pjpg& jp, int c, const u16* q, int w, int h, u8* d) {
         for (int x = 0; x < N; x++) {
           i64 a = 0;
           for (int v = 0; v < N; v++) a += t[v][x] * m[v][y];
-          a = ((a + ((i64)1 << (19 + sh))) >> (20 + sh)) + 128;
+          a = ((a + r) >> (20 + sh)) + 128;
           o[(size_t)y * sn + (size_t)x] = (u8)(a < 0 ? 0 : a > 255 ? 255 : a);
         }
     }
-  th_area(s.p, sn, bh * (size_t)N, SW, SH, w, h, d, 3);
+  th_cubic(s.p, sn, bh * (size_t)N, SW, SH, w, h, d, 3);
   s.Quit();
 }
 
@@ -439,6 +510,8 @@ struct Thumb {
     for (size_t i = 0; i < l.size(); i++) l[i] = x.px[3 * i];
     th_area(l.p, (size_t)x.w, (size_t)x.h, (u64)x.w << 16, (u64)x.h << 16, 32, 32, x.sg, 1);
     l.Quit();
+    // (made here and reduced: by half its difference where to half the size or less, less so above)
+    if (const int g = x.held ? 0 : Min(8, 8 * Max(x.iw - x.w, x.ih - x.h) / (x.iw - x.w > x.ih - x.h ? x.w : x.h))) th_sharpen(x.px, x.w, x.h, g);
   }
   static void make_one(void* ctx, size_t i) { ((Thumb*)ctx)->make(((Thumb*)ctx)->c[i]); }
 };
@@ -455,7 +528,7 @@ static bool th_copy(const ThTile& a, const ThTile& b) {
 }
 
 // a baseline JPEG image of the w by h pixels at px (YCbCr, 3 bytes each):
-// 4:2:0, or grey, quality kThumbQ, its Huffman tables its own
+// 4:4:4, or grey, quality kThumbQ, its Huffman tables its own
 struct ThEnc {
   Buf<u8> o;
   u64 acc;
@@ -500,31 +573,23 @@ struct ThEnc {
     if (run) sym(2 * c + 1, 0, 0, cnt);
   }
   void make(const u8* px, int w, int h, bool grey) {
-    const int mc = grey ? 8 : 16, mx = (w + mc - 1) / mc, my = (h + mc - 1) / mc, nm = grey ? 1 : 6;
+    const int mx = (w + 7) / 8, my = (h + 7) / 8, nc = grey ? 1 : 3;
     u8 q[2][64];
     jstd_qtab(0, kThumbQ, q[0]), jstd_qtab(1, kThumbQ, q[1]);
     int m[8][8];
     th_dct(8, m);
     // the blocks' values, zigzag, in the scan's order
     Buf<short> z;
-    z.Init(), z.resize((size_t)mx * (size_t)my * (size_t)nm * 64);
-    auto at = [&](int x, int y, int c) -> int { return px[3 * ((size_t)Min(y, h - 1) * (size_t)w + (size_t)Min(x, w - 1)) + (size_t)c]; };
+    z.Init(), z.resize((size_t)mx * (size_t)my * (size_t)nc * 64);
     short* d = z.p;
     for (int y = 0; y < my; y++)
       for (int x = 0; x < mx; x++)
-        for (int b = 0; b < nm; b++, d += 64) {
-          const int c = b > 3 ? b - 3 : 0, X = x * mc + (c ? 0 : (b & 1) * 8), Y = y * mc + (c ? 0 : (b >> 1) * 8);
+        for (int c = 0; c < nc; c++, d += 64) {
           int s[8][8];
           i64 t[8][8];
           for (int i = 0; i < 8; i++)
             for (int j = 0; j < 8; j++)
-              s[i][j] = 4 * (c ? 0 : at(X + j, Y + i, 0) - 128);
-          if (c)
-            for (int i = 0; i < 8; i++)
-              for (int j = 0; j < 8; j++) {
-                const int u = X + 2 * j, v = Y + 2 * i;
-                s[i][j] = at(u, v, c) + at(u + 1, v, c) + at(u, v + 1, c) + at(u + 1, v + 1, c) - 512;
-              }
+              s[i][j] = px[3 * ((size_t)Min(8 * y + i, h - 1) * (size_t)w + (size_t)Min(8 * x + j, w - 1)) + (size_t)c] - 128;
           for (int i = 0; i < 8; i++)
             for (int u = 0; u < 8; u++) {
               i64 a = 0;
@@ -534,26 +599,26 @@ struct ThEnc {
           for (int k = 0; k < 64; k++) {
             const int n = (int)jpeg_natural_order[k], u = n & 7, v = n >> 3;
             i64 a = 0;
-            for (int i = 0; i < 8; i++) a += t[i][u] * m[v][i];  // (in 2^-32nds)
-            const i64 g = (i64)q[c > 0][k] << 32, r = ((a < 0 ? -a : a) + g / 2) / g;
+            for (int i = 0; i < 8; i++) a += t[i][u] * m[v][i];  // (in 2^-30ths)
+            const i64 g = (i64)q[c > 0][k] << 30, r = ((a < 0 ? -a : a) + g / 2) / g;
             d[k] = (short)(a < 0 ? -r : r);
           }
         }
     static const u8 app0[14] = {'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0};
     const u8 soi[2] = {0xFF, 0xD8}, eoi[2] = {0xFF, 0xD9};
     o.append(soi, 2), seg(0xE0, 14), o.append(app0, 14);
-    const int nt = grey ? 1 : 2, nc = grey ? 1 : 3;
+    const int nt = grey ? 1 : 2;
     for (int t = 0; t < nt; t++) seg(0xDB, 65), o.push_back((u8)t), o.append(q[t], 64);
     seg(0xC0, 6 + 3 * (size_t)nc);
     const u8 sof[6] = {8, (u8)(h >> 8), (u8)h, (u8)(w >> 8), (u8)w, (u8)nc};
     o.append(sof, 6);
-    for (int c = 0; c < nc; c++) o.push_back((u8)(c + 1)), o.push_back(c || grey ? 0x11 : 0x22), o.push_back((u8)(c > 0));
+    for (int c = 0; c < nc; c++) o.push_back((u8)(c + 1)), o.push_back(0x11), o.push_back((u8)(c > 0));
     memset(f, 0, sizeof f), memset(len, 0, sizeof len);
     for (int pass = 0; pass < 2; pass++) {
       int dc[3] = {};
       d = z.p;
       for (size_t i = (size_t)mx * (size_t)my; i--;)
-        for (int b = 0; b < nm; b++, d += 64) block(d, dc[b > 3 ? b - 3 : 0], b > 3, !pass);
+        for (int c = 0; c < nc; c++, d += 64) block(d, dc[c], c > 0, !pass);
       if (pass) break;
       for (int t = 0; t < 2 * nt; t++) {
         // (as many symbols as there are; none: counts no table of 16-bit codes fits)

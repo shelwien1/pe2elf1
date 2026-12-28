@@ -3,7 +3,7 @@
 
 A.jpg: a colour photograph of 640 pixels or more, from which the cases are
 made in DIR. Each JPEG named after them has its thumbnail compared with
-an exact reduction of it, and its archive with the one made without -thumb.
+a reduction of it by Pillow, and its archive with the one made without -thumb.
 """
 import io, math, os, struct, subprocess, sys
 import numpy as np
@@ -55,18 +55,20 @@ def fit(w, h, W, H):
     return max(1, (2 * w * H + h) // (2 * h)), H
 
 
-def area(im, s):
-    """im averaged over s equal boxes (Pillow's BOX takes whole pixels)"""
-    a = np.asarray(im, dtype=np.float64)
-    for ax, k in ((0, s[1]), (1, s[0])):
-        n = a.shape[ax]
-        c = np.concatenate([np.zeros_like(a.take([0], ax)), np.cumsum(a, ax)], ax)
-        x = np.arange(k + 1) * n / k
-        i = np.minimum(x.astype(int), n - 1)
-        f = (x - i).reshape([-1 if d == ax else 1 for d in range(a.ndim)])
-        v = c.take(i, ax) * (1 - f) + c.take(i + 1, ax) * f
-        a = np.diff(v, axis=ax) * k / n
-    return Image.fromarray(np.clip(a + 0.5, 0, 255).astype(np.uint8))
+def made(im, s):
+    """im reduced to s as pjpg means to: a cubic filter, then its luma sharpened by up to half"""
+    r = im.resize(s, Image.BICUBIC)
+    d = [a - b for a, b in zip(im.size, s)]
+    g = min(8, 8 * max(d) // s[d[0] <= d[1]])
+    if g <= 0:
+        return r
+    a = np.asarray(r.convert("YCbCr") if r.mode != "L" else r, dtype=np.float64).copy()
+    y = a if r.mode == "L" else a[..., 0]
+    p = np.pad(y, 1, mode="edge")
+    m = sum(((1, 2, 1)[i] * (1, 2, 1)[k] / 16) * p[i : i + y.shape[0], k : k + y.shape[1]] for i in range(3) for k in range(3))
+    y += g / 16 * (y - m)
+    a = Image.fromarray(np.clip(a + 0.5, 0, 255).astype(np.uint8), None if r.mode == "L" else "YCbCr")
+    return a if r.mode == "L" else a.convert("RGB")
 
 
 def rgb(im):
@@ -74,17 +76,21 @@ def rgb(im):
     return im if im.mode in ("RGB", "L") else im.convert("RGB")
 
 
-def alike(name, b, im, W, H, least=0.7):
-    """b against im reduced by averaging: within least dB of what Pillow's own JPEG of that is, or 45 dB"""
+def alike(name, b, im, W, H, least=1.5):
+    """b against im reduced by made(): within least dB of what Pillow's own JPEG of that is, or 45 dB (a strip: 40)
+
+    (made() rounds as RGB where pjpg does as YCbCr, and Pillow interpolates 4:2:0's colours otherwise:
+    up to 1 dB of a photograph's, 2 of a smooth one or one not reduced; a side of a few blocks reduced
+    by the DCT, 5)"""
     t = Image.open(io.BytesIO(b))
     t.load()
     im = rgb(im)
     s = fit(im.width, im.height, W, H)
-    r = area(im, s)
+    r = made(im, s)
     e = io.BytesIO()
-    r.save(e, "JPEG", quality=75)
+    r.save(e, "JPEG", quality=90, subsampling=0)
     p, q = (psnr(t, r), psnr(Image.open(e), r)) if t.size == s else (0, 0)
-    ok = t.size == s and p > min(q - least, 45)
+    ok = t.size == s and p > min(q - least, 40 if min(s) < 20 else 45)
     check(name, ok, "" if ok else "%s want %s, %.2f dB, Pillow's %.2f" % (t.size, s, p, q))
     return p - q
 
@@ -113,21 +119,27 @@ base = jpg(src, quality=90)
 for o in (":64x128", ":200x50", ":1x1", ":8x8", ":37x91", ":%dx%d" % (W0, H0), ":2000x2000", ":160X120,1x1"):
     b, _ = run(put("box.jpg", base), o)
     w, h = [int(x) for x in o[1:].lower().split(",")[0].split("x")]
-    alike("box " + o, b, Image.open(io.BytesIO(base)), w, h, 3 if w < 20 else 1.0)
+    alike("box " + o, b, Image.open(io.BytesIO(base)), w, h, 10 if w < 8 else 3 if w < 20 else 2.0)
 for i, k in enumerate((dict(subsampling=0), dict(subsampling=1), dict(subsampling=2), dict(progressive=True), dict(quality=30), dict(quality=100, subsampling=0), dict(restart_marker_blocks=3))):
     for s in ((W0, H0), (W0 // 2 + 1, H0 // 2 - 1), (321, 199), (161, 121), (99, 77), (17, 640), (640, 3), (1, 1)):
         k.setdefault("quality", 90)
         j = jpg(src.resize(s, Image.BICUBIC), **k)
-        alike("kind %d %dx%d" % (i, *s), run(put("kind.jpg", j))[0], Image.open(io.BytesIO(j)), 160, 120, 1.5)
+        alike("kind %d %dx%d" % (i, *s), run(put("kind.jpg", j))[0], Image.open(io.BytesIO(j)), 160, 120, 5 if min(s) < 20 else 2.5)
 j = jpg(src.convert("L"), quality=90)
-b, _ = run(put("grey.jpg", j))
+p = put("grey.jpg", j)
+b, _ = run(p)
 check("grey is grey", Image.open(io.BytesIO(b)).mode == "L")
+# (the filter and the sharpening alone: no DCT but the whole one, no colours)
+for w, h in ((700, 500), (500, 375), (420, 420), (401, 301)):
+    alike("grey %dx%d" % (w, h), run(p, ":%dx%d" % (w, h))[0], Image.open(io.BytesIO(j)), w, h, 0.3)
+p = put("same.jpg", jpg(src.resize((150, 100), Image.BICUBIC), quality=95, subsampling=0))
+alike("4:4:4, its own size", run(p)[0], Image.open(p), 160, 120, 0.3)
 
 # orientations, with and without a thumbnail of the size
 for o in range(1, 9):
     j = base[:2] + exif(o) + base[2:]
     b, _ = run(put("o%d.jpg" % o, j))
-    alike("orientation %d" % o, b, Image.open(io.BytesIO(j)), 160, 120, 1.0)
+    alike("orientation %d" % o, b, Image.open(io.BytesIO(j)), 160, 120, 1.5)
     # (the thumbnail's own pixels show that it was the one taken: another picture)
     im = Image.linear_gradient("L").resize(fit(W0, H0, 160, 120)).convert("RGB")
     im.paste((200, 30, 30), (0, 0, 40, 30))
@@ -160,15 +172,15 @@ for nx, ny in ((1, 1), (3, 2), (2, 5), (16, 1), (16, 8), (5, 3), (1, 7)):
     X = min(k, nx)
     Y = (k + X - 1) // X
     if k == 1:
-        alike("sheet 1x1", b, Image.open(io.BytesIO(js[0])), 80, 60, 1.0)
+        alike("sheet 1x1", b, Image.open(io.BytesIO(js[0])), 80, 60, 2.5)
         continue
     r = Image.new("RGB", (80 * X, 60 * Y), (128, 128, 128))
     for i in range(k):
         x = Image.open(io.BytesIO(js[i])).convert("RGB")
         s = fit(x.width, x.height, 80, 60)
-        r.paste(area(x, s), (i % X * 80 + (80 - s[0]) // 2, i // X * 60 + (60 - s[1]) // 2))
-    q = psnr(Image.open(io.BytesIO(jpg(r, quality=75))), r)
-    ok = t.size == r.size and psnr(t, r) > q - 0.5
+        r.paste(made(x, s), (i % X * 80 + (80 - s[0]) // 2, i // X * 60 + (60 - s[1]) // 2))
+    q = psnr(Image.open(io.BytesIO(jpg(r, quality=90, subsampling=0))), r)
+    ok = t.size == r.size and psnr(t, r) > q - 1.5
     check("sheet %dx%d" % (nx, ny), ok, "" if ok else "%s want %s, %.2f of %.2f dB" % (t.size, r.size, psnr(t, r) if t.size == r.size else 0, q))
     check("sheet %dx%d said" % (nx, ny), ", %d images, " % k in m)
 
@@ -205,7 +217,7 @@ b, m = run(put("none.bin", bytes(range(256)) * 50 + b"\xff\xd8\xff\xdb nothing")
 check("no image", b is None and "no image" in m)
 b, _ = run(put("cut.jpg", base[: len(base) * 2 // 3]))
 im = Image.open(io.BytesIO(b))
-r = area(src, im.size)
+r = made(src, im.size)
 w = (0, 0, im.width, im.height // 2)
 check("cut, its top", psnr(im.crop(w), r.crop(w)) > 28)
 b, m = run(put("empty.bin", b""))

@@ -1990,9 +1990,11 @@ pjpg c -thumb t.jpg:160x120,16x8 IN OUT     the first 128 images, 2560x960
 - An image's own thumbnail (in its segments, or a preview of its MPF index) is taken where it is
   whole and WxH, or the size the image itself would have in the box give or take a pixel; for one image not
   turned by its orientation its bytes are written as they are. Otherwise the image is reduced from
-  its coefficients: only as much of each block's inverse DCT as gives twice the size wanted.
-- The picture is a baseline JPEG image, 4:2:0 (grey where all its images are) at quality 75. An
-  ICC profile of the image is not applied nor kept.
+  its coefficients: only as much of each block's inverse DCT as gives twice the size wanted, then
+  a cubic filter, and its luma sharpened (by half where the image is reduced to half its size or
+  less, less so above; not where it is not reduced).
+- The picture is a baseline JPEG image, 4:4:4 (grey where all its images are) at quality 90:
+  about 8 KB at 160x120. An ICC profile of the image is not applied nor kept.
 - With no image to show, nothing is written to FILE, which is said, and the archive is made as
   ever (exit status 0). FILE that cannot be written gives 2, and memory that runs short for the
   picture 1, with the archive written.
