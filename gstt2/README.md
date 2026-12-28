@@ -183,7 +183,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-l N` | lanes of the default: up to N, of 2 KB or more (default 1312: an RTX 3090 gets 16 lanes on each of its 82 SMs in every segment of 2.7 MB or more). 0: 256, up to 1024 of 4 KB in segments over 1 MB (the default before) |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
 | `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
-| `-j N` | segments trained at once on the device (auto: as many as fill it, 16 steps of 64 lanes per compute unit of a GPU; 1 on a CPU device). Without a device the host prepares N, then trains them one after another. The archive does not depend on it |
+| `-j N` | segments trained at once on the device (auto: a GPU up to 32, 16 work-groups of 4 lanes per compute unit; 1 on a CPU device). Without a device the host prepares N, then trains them one after another. The archive does not depend on it |
 | `-g N` | lanes per training step, rounded up to 16 (64) |
 | `-x N` | x86 branch transform: 2 when the segment looks like x86 code (default), 1 always, 0 never |
 | `-s N` | seed |
