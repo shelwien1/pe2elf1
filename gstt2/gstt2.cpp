@@ -587,7 +587,7 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
       s.cls = cls;
       s.from = "the network of segment "+std::to_string(si+1);
       g_full = s;
-      if( n>=START_MIN && (g_start[cls].Empty() || g_start[cls].given) ) g_start[cls] = s;
+      if( n>=START_MIN && g_start[cls].Empty() ) g_start[cls] = s;   // a given start stays: it did as well
     }
   }
   PutBank(w, cfg, mask, mw.b, lanes);
@@ -684,7 +684,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   std::sort(s.begin(), s.end());
   const auto dup = std::adjacent_find(s.begin(), s.end());
   if( dup!=s.end() ) die("two of the files are named %s: x would write one over the other", dup->c_str());
-  for( const char* const* t : kStarts ) {           // a file's start (-w) and the archive's replace them
+  for( const char* const* t : kStarts ) {           // a file's start (-w) replaces its class's
     NetStart s;
     if( !O.ft || !O.builtin ) break;
     if( !Builtin(t, s) || s.cls<0 || s.cls>2 ) die("a built-in start is damaged");
@@ -947,9 +947,9 @@ static void Usage() {
     "              smaller (default).  Segments under 64 KB never get one\n"
     "  -e N        training epochs from scratch (80)\n"
     "  -E N        epochs of a fine-tune from a start (40; 0: every network from\n"
-    "              scratch).  A segment's start is the network of the first segment\n"
-    "              of its class (text, x86 code, other) of 1 MB or more; before\n"
-    "              that, the built-in start of the class (text, x86)\n"
+    "              scratch).  A segment's start is the built-in start of its class\n"
+    "              (text, x86 code) or one from -w; in a class without one, the\n"
+    "              network of the first segment of the class of 1 MB or more\n"
     "  -w file     a start from a file (-N) in place of the built-in one of its\n"
     "              class; -w none: no built-in starts\n"
     "  -N file     write the last network trained in full (not from a start of the\n"

@@ -67,7 +67,7 @@ struct NetOpt {
 struct NetStart {
   int h = 0, e = 0, cls = -1;    // the shape; the class of the segment it came from
   std::string from;              // where it came from (-v)
-  bool given = false;            // from a file (-w): the first network of its class replaces it
+  bool given = false;            // built in or from a file (-w): a network trained from it counts as trained in full (-N)
   std::vector<float> w[NT_N];
   std::vector<byte> has[2];      // E's 257 rows, V's 256
   bool Empty() const { return !h; }
