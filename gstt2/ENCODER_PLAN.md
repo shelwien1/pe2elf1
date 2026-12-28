@@ -28,6 +28,19 @@ are estimates.
   README (*Starts*): book1 −0.47% in 63% of the time, wcc386 −0.19% in
   71%, enwik8's first 3.5 MB in 3 segments −0.03% (−0.11% against the
   encoder before M2), training 218 s → 167 s.
+- **M3 is in, its time not yet measured.** The trainer's kernels take the
+  segment as a grid dimension, and the encoder prepares a batch of
+  segments, trains them in the same launches, then codes and writes each
+  in order (`-j`; README, *The network's trainer on a GPU*). On Intel's
+  OpenCL device the new kernels one segment at a time gave M2's archives,
+  and batches of 4 the archives of one segment at a time, which decode:
+  book1 (194,973 bytes, short training); enwik8's first 3.5 MB in 3
+  segments with wcc386 and f05_200.bmp, 5 segments in 2 batches with the
+  built-in starts (1,052,535 bytes) and in 3 without them, where segments
+  2 and 3 wait for segment 1's network (1,057,460 bytes). A CPU device gains
+  nothing from batches (training 58–62 s one at a time, 74 s four at a
+  time), so it takes one at a time by default. What remains is the 3090:
+  enwik8's training time, and the same archive with `-j 1`.
 
 **In short.**
 
@@ -272,9 +285,13 @@ of every trainer kernel.
 
 - Each segment keeps its own weights, Adam moments, step count and
   schedule position. Per-segment scalars (rate, penalty, quantizer on)
-  come from a small buffer instead of kernel arguments.
+  come in one struct argument instead of scalar arguments.
 - A segment that finishes leaves the batch, and the next one in the queue
-  takes its place.
+  takes its place. *Not in M3*: a batch trains until its last segment
+  ends, so a batch holds segments that train as long (fine-tunes, or from
+  scratch) with as many lanes a step, and the segments left are split
+  evenly over the batches. Refilling a slot follows if the 3090 shows
+  slots idle.
 - Each segment's arithmetic and sums keep their order, so the batch makes
   the models that the same device makes one segment at a time, and the
   archives come out byte-identical. That is the test of this step.
@@ -395,9 +412,11 @@ integers (h64 e32, a full alphabet).
 4. Device, or host threads: code each segment as its network finishes;
    write the archive in segment order.
 
-The device interleaves steps 2 and 3. The records of queued segments are
-the main memory use: 16 bytes per input byte, so about 1.6 GB for all of
-enwik8. The batch is limited to fit. Failure handling (relaunch and
+The device interleaves steps 2 and 3 (*not in M3*: a batch's bank passes,
+then its training, then its coding, one after another). The records of
+queued segments are the main memory use: 16 bytes per input byte, so
+about 1.6 GB for all of enwik8. The batch is limited to fit (M3: 128 MiB
+of input, 2 GB of records). Failure handling (relaunch and
 `.resume`) stays per segment, and a file's start network becomes part of
 the resume state.
 

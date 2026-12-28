@@ -764,12 +764,13 @@ static bool NetClTrainBatch(const std::vector<NetTrainer*>& Ts) {
   for( NetTrainer* T : Ts ) T->on_device = ok;
   return ok;
 }
-// the segments the device trains at once (0: none, the host trains): enough
-// steps of `lanes` lanes to fill it (a GPU's compute units take 16 work-groups
-// each), as many as one launch's arguments take; want: -j's
+// the segments the device trains at once: enough steps of `lanes` lanes to
+// fill it (a GPU's compute units take 16 work-groups each), as many as one
+// launch's arguments take; want: -j's.  Without a device, -j's (the host
+// trains them one after another) or 0
 static int NetClSlots(int h, int lanes, int want) {
   OclDev* D = g_ocl && g_ocl->ok ? g_ocl : 0;
-  if( !D ) return 0;
+  if( !D ) return want;
   const int lb = NetClBatch::DefaultLB(*D, h);
   const int fill = want ? want : (D->type&CL_DEVICE_TYPE_GPU) ? int(D->cu)*16*lb/std::max(16, lanes) : 1;
   return std::max(1, std::min(fill, NetClBatch::MaxSlots(*D)));
@@ -790,7 +791,7 @@ static void NetClListKernels(OclDev* D, FILE* f) {
   cl_program pr = D->Program(kNetClSrc, NetClBatch::Options(*D, h, e, 32, lb, 64, ms, NetClBatch::MaxWeights(h, e)), false, "net");
   if( !pr ) { fprintf(f, "        trainer kernels    do not build here\n"); return; }
   const int fill = (D->type&CL_DEVICE_TYPE_GPU) ? int(D->cu)*16*lb/64 : 1;
-  fprintf(f, "        trainer (h%d e%d, 64 lanes, %d per work-group; %d segments at once by default, up to %d):\n", h, e, lb,
+  fprintf(f, "        trainer (h%d e%d, 64 lanes, %d per work-group; segments at once: %d by default, up to %d):\n", h, e, lb,
           std::max(1, std::min(fill, ms)), ms);
   static const char* names[] = {"net_quant", "net_stats", "net_fwdbwd", "net_wgrad", "net_wgemm", "net_update", "net_step"};
   for( const char* nm : names ) {
@@ -812,7 +813,7 @@ static void NetClListKernels(OclDev* D, FILE* f) {
 #else
 
 static bool NetClTrainBatch(const std::vector<NetTrainer*>&) { return false; }
-static int NetClSlots(int, int, int) { return 0; }
+static int NetClSlots(int, int, int want) { return want; }
 static bool NetClFits(const std::vector<NetTrainer*>&) { return true; }
 static void NetClListKernels(OclDev*, FILE*) {}
 

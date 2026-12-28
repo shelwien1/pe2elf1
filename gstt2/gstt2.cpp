@@ -55,6 +55,16 @@ struct Stats {
   long windows = 0, dev_windows = 0;
 };
 static Stats g_st;
+// -v's lines of the segment being prepared go here while an earlier one's
+// are shown (0: to stderr)
+static std::string* g_vlog = 0;
+static void vsay(const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  if( !g_vlog ) g_prog.Say(fmt, ap);
+  else { char b[512]; vsnprintf(b, sizeof(b), fmt, ap); *g_vlog += b; }
+  va_end(ap);
+}
 
 // ---------------------------------------------------------------------------
 // The bank's configuration
@@ -177,7 +187,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   const double tax = g_tax*cost[bi];
   auto score = [&](const BankCfg& c, double z) { return z+tax*SpeedUnits(c.ctx.size()); };
   double bc = score(best, cost[bi]);
-  if( O.verbose ) say("  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), cost[bi], base.R);
+  if( O.verbose ) vsay("  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), cost[bi], base.R);
   // -C: down to that many, the one that costs least first (o1 and o2 stay)
   const size_t cap = O.maxctx ? O.maxctx : SEARCH_MAXC;
   while( best.ctx.size()>cap ) {
@@ -189,7 +199,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     best = cs[j];
     bc = score(best, cc[j]);
   }
-  if( O.verbose && O.maxctx ) say("  contexts, at most %u: %.0f B on the sample\n", O.maxctx, bc-tax*SpeedUnits(best.ctx.size()));
+  if( O.verbose && O.maxctx ) vsay("  contexts, at most %u: %.0f B on the sample\n", O.maxctx, bc-tax*SpeedUnits(best.ctx.size()));
   for( int round = 0; round<O.search; round++ ) {
     struct Chg { int add, del, lr; };            // a pool context added, one removed, a rate
     std::vector<Chg> ch;
@@ -243,7 +253,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
       const double z = score(c, BankCosts({c}, d, n, tr, pool, steps)[0]);
       if( z<bc ) { best = c; bc = z; }
     }
-    if( O.verbose ) say("  contexts, round %d: %.0f B on the sample, %zu contexts\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size());
+    if( O.verbose ) vsay("  contexts, round %d: %.0f B on the sample, %zu contexts\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size());
   }
   g_st.search_s += wall()-t0;
   return best;
@@ -561,7 +571,9 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
     j.cfg.csize = csize; j.cfg.ctx = Ctxs(kBin); j.cfg.tb = 10;
     return;
   }
+  g_vlog = j.live ? 0 : &j.log;
   BankCfg cfg = ChooseBank(d, n, csize, tr, O, pool);
+  g_vlog = 0;
   // the coding pass gets larger tables than the search
   cfg.tb = std::min(n>(1u<<20) ? 20 : 19, ilog2up(qword(n))+1);
   // the one pass of the bank: its cost, and its record, from which the
@@ -657,7 +669,7 @@ static void TrainBatch(std::vector<std::unique_ptr<SegJob>>& B) {
   const bool dev = NetClTrainBatch(Ts);
   if( !dev ) {
     g_prog.Restart();
-    for( NetTrainer* T : Ts ) T->HostTrain(t0);
+    for( NetTrainer* T : Ts ) { T->HostTrain(t0); T->Release(); }
   }
   for( NetTrainer* T : Ts ) T->on_device = dev;
   g_st.train_s += wall()-t0;
@@ -771,6 +783,7 @@ static void EncodeSegments(const std::vector<std::vector<Piece>>& segs, size_t s
       }
       SegJob& j = *next;
       if( B.empty() ) j.Live();
+      if( !B.empty() && bytes+j.n>(qword(128)<<20) ) break;
       if( j.T ) {
         if( Ts.empty() ) {
           slots = std::max(1, NetClSlots(O.no.h, j.T->nb*16, O.slots));
@@ -779,7 +792,7 @@ static void EncodeSegments(const std::vector<std::vector<Piece>>& segs, size_t s
           if( !O.slots ) slots = std::max(1, (left+nbat-1)/nbat);
         }
         const NetStart* f = StartOf(j, O);
-        bool fits = int(Ts.size())<slots && bytes+j.n<=(qword(128)<<20);
+        bool fits = int(Ts.size())<slots;
         if( fits && !Ts.empty() ) {
           const NetTrainer& a = *Ts[0];
           fits = a.nb==j.T->nb && a.o.epochs==(f ? O.ft : O.no.epochs);
@@ -789,9 +802,10 @@ static void EncodeSegments(const std::vector<std::vector<Piece>>& segs, size_t s
         if( !fits && !Ts.empty() ) break;
         Admit(j, O);
         Ts.push_back(j.T.get());
-        bytes += j.n;
       }
+      bytes += j.n;
       B.push_back(std::move(next));
+      if( Ts.empty() ) break;                    // the bank alone: nothing to wait for
     }
     const double t0 = wall();
     TrainBatch(B);
@@ -1105,6 +1119,7 @@ static void Usage() {
     "              archive) to a file, as a start for -w\n"
     "  -j N        segments trained at once on the device (auto: as many as fill\n"
     "              it; a GPU's compute units 16 steps each).  The archive is the same\n"
+    "              for any N; without a device, N are prepared before training\n"
     "  -g N        lanes of a training step (64)\n"
     "  -H h,e[,T]  network state and embedding size (multiples of 16), BPTT\n"
     "              window (64,32,32)\n"

@@ -174,6 +174,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-l N` | lanes of the default: up to N, of 2 KB or more (default 1312: an RTX 3090 gets 16 lanes on each of its 82 SMs in every segment of 2.7 MB or more). 0: 256, up to 1024 of 4 KB in segments over 1 MB (the default before) |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
 | `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
+| `-j N` | segments trained at once on the device (auto: as many as fill it, 16 steps of 64 lanes per compute unit of a GPU; 1 on a CPU device). Without a device the host prepares N, then trains them one after another. The archive does not depend on it |
 | `-g N` | lanes per training step, rounded up to 16 (64) |
 | `-x N` | x86 branch transform: 2 when the segment looks like x86 code (default), 1 always, 0 never |
 | `-s N` | seed |
@@ -903,10 +904,15 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
 
 ### The network's trainer on a GPU (`net_cl.inc`)
 
-The whole training loop runs on the device. The latent weights, Adam's
-moments, the weight average and the quantizer steps stay in device buffers.
-A training step takes five to seven launches with scalar arguments only.
-Nothing is read back except the loss, once per epoch:
+The whole training loop runs on the device, for several segments at once:
+the segment (its slot) is a grid dimension of every launch. Each segment
+keeps its latent weights, Adam's moments, the weight average and the
+quantizer steps in device buffers, beside its bytes and its bank record,
+in its own layout (its alphabet and tree set the sizes of E and V). A
+training step takes five to seven launches for all the segments; what
+differs between them (window, lanes, rate, schedule) goes in as one struct
+argument. Nothing is read back but the loss and the weights, at the end of
+the epochs that are printed or may stop the training:
 
 | kernel | work |
 |---|---|
@@ -918,12 +924,27 @@ Nothing is read back except the loss, once per epoch:
 | `net_update` | the rate term, AdamW and the weight average, per weight |
 | `net_step` | the step gradients summed per group, and their Adam update |
 
-- **Determinism.** Sums run in a fixed order, so a device gives the same
-  model on every run. That model is not bit-identical to the host's: the
-  summation order and `exp` differ. The model is stored as integers either
-  way, so archives made with `-d` decode on the host.
-- **Failures.** If the device fails, the training starts again on it, and at
-  the second failure in a segment on the host (*A failure part-way*, below).
+- **Batches.** The encoder prepares segments (the search, the bank pass
+  and its record) until a batch is full, trains them together, then
+  finishes them in order: the evaluation, the coding, `-k`, the archive.
+  A batch holds segments that train as long (all fine-tunes, or all from
+  scratch) with as many lanes a step. A segment whose class has no start
+  yet waits for the next batch if a network of this one may become that
+  start (one of 1 MiB or more trained from scratch). By default a batch
+  fills the device, 16 steps of 64 lanes for each compute unit of a GPU
+  (20 segments on a 3090, as many as one launch's arguments take), and the
+  segments left are split evenly (24: two batches of 12); a CPU device
+  takes one at a time. `-j N` sets it. With `-v` one segment's lines come
+  as it goes; the others' wait for their turn.
+- **Determinism.** Each segment's sums run in a fixed order whatever else
+  is in its batch, so a device gives the same model on every run and for
+  any `-j`. That model is not bit-identical to the host's: the summation
+  order and `exp` differ. The model is stored as integers either way, so
+  archives made with `-d` decode on the host.
+- **Failures.** If the device fails, the batch's training starts again on
+  it, and at the second failure on the host, one segment after another (*A
+  failure part-way*, below). A new process (`relaunch.inc`) goes on from
+  the batch's first segment.
 - **`gstt2 l -v`** builds the bank's and the trainer's kernels on each
   device and prints their work-group limits and their local and private
   memory. On NVIDIA it also prints the bank kernels' register use and
@@ -943,9 +964,9 @@ Nothing is read back except the loss, once per epoch:
   run repeated or the training started again. NVIDIA's driver can refuse a
   new context for the rest of a process that had a fault; then gstt2 starts
   itself anew with the same command line and waits for that process
-  (`relaunch.inc`). An encoder goes on from the segment that failed: a file
-  `archive.resume` holds the finished ones until the new process has read
-  it. A decoder starts over. At the second failure of the bank or of the
+  (`relaunch.inc`). An encoder goes on from the first segment that is not
+  written yet (that of the batch in work): a file `archive.resume` holds
+  the finished ones until the new process has read it. A decoder starts over. At the second failure of the bank or of the
   training in the same segment the host does that part of that segment, and
   the device everything else. An encoder starts 16 processes at most, a
   decoder 2; after that the host does the segments where the device fails.
