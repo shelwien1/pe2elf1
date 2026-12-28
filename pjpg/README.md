@@ -268,11 +268,18 @@ Version 148 codes each decision of a value that the match model has a candidate 
 weights picked by the candidate: whether its bit there is 1 or 0 and how sure its counter is of
 it, or, where its value has already left the decision's range, which way, each by how the
 candidate was found and how often it missed. mma.jpg is 0.51 % smaller (1,202,220 to 1,196,056
-bytes), crops of it 0.2 % to 0.4 %, screenshots, code and text in a terminal 2.5 % to 4.1 %, web
-pages 2.2 %; charts up to 0.4 % larger. A photograph's plane that takes the match model (its
+bytes), crops of it 0.15 % to 0.37 %, screenshots, code and text in a terminal 2.5 % to 4.1 %,
+web pages 2.2 %; charts up to 0.4 % larger. A photograph's plane that takes the match model (its
 search kept shallow) codes as before: from 0.04 % smaller to 0.18 % larger with the new rows.
 Photographs the same bytes, and as fast to decompress; an archive of version 147 decompresses
 as before.
+
+Version 149 takes those rows in a photograph's plane of 2^15 blocks or more too (in a smaller
+one they learn too little: Kodak's images at quality 50 were 0.13 % to 0.18 % larger, 1024x1024
+ones at quality 95 to 99 up to 0.12 %). Of 56 high-quality photographs the three of 8 megapixels
+that take the match model are 0.007 % to 0.04 % smaller (2,842 bytes fewer), the others the same
+bytes, as are mma.jpg and its crops; within 1 % as fast to decompress. An archive of version
+148 decompresses as before.
 
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
@@ -2192,7 +2199,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x94 0x03                       magic, format version 148, level 3 (0x43 with -r;
+"PJPG" 0x95 0x03                       magic, format version 149, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that
