@@ -1471,6 +1471,9 @@ As they were settled:
    | 6 | Together (5.4): the pre-pass alone handles raw data and crosses segments, the store and flag alone recoded, edited and similar images; on the tar 15,363,120 (`-s`) to 14,446,755 by the store and flag, 14,460,410 by all three (5.6 to 6.0 % in all, 95 % of the store's gain from exact copies; 15 of 424 camera files, 0.2 % of their bytes, are copies) (5.4, 6) | open |
    | 7 | Not tested by the review: a copy flag for lossless images (an exact copy costs about 400 bytes now); turned and cropped copies found in the store (equal dimensions only); the block match model across images (a logo or text again elsewhere in a later image); segment cuts placed to keep copies together; a larger ring for raw bytes (still 0.6 % a repeated byte); the stored image chosen by its thumbnail or by trial (5.5) | open |
 
+15. Memory that does not grow with the input or the output, the output written while the run goes
+    on: `STREAMING.md` (a plan, not started).
+
 ## 16. As built
 
 Where the code departs from the sections above, and why. Everything listed is settled; the

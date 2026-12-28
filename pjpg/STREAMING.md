@@ -1,0 +1,248 @@
+# pjpg: streaming plan
+
+A plan, nothing here is implemented. Sources as of archive version 149 (`pjpg.cpp`,
+`coro.inc`). Numbers: 4 CPUs, 16 GB, `-t` default.
+
+Goal: memory that does not grow with the input or the output; output on disk while the run goes
+on. The input is scanned once by a pass of its own that keeps positions only; coding then
+streams.
+
+## 1. What pjpg does now
+
+**Input.** Not read whole where it is a plain file of 16 MB or more in a 64-bit build: mapped
+(`map_file()`), its pages the system's to drop. Read whole into memory otherwise: a file under
+16 MB, a pipe, any file in a 32-bit build.
+
+**Output.** Held in memory whole, `c` and `d` alike (`Job::out`, moved to `Tail`). `write_file()`
+runs at the end of `main1()`: `OUT.pjpg-PID` made, written, renamed `OUT`. So yes, the file is
+made only at the end, and an `OUT` that cannot be written is found out only then.
+
+| Run | Input | Output | Private memory, peak | First output byte |
+|---|---|---|---|---|
+| `c` | 608 MB (24 pieces of random bytes, 24 photographs), mapped | 607 MB | 610 MB | 8.3 s of 8.5 |
+| `c -` | the same by a pipe | 607 MB | 1,185 MB | 8.3 s of 8.6 |
+| `d` | its archive | 608 MB | 593 MB | 3.4 s of 3.6 |
+| `c` | the same + 60 MB of it again (a copy found) | 607 MB | 1,174 MB | 9.5 s of 9.8 |
+| `c` | 12 photographs, 32.7 MB | 25.2 MB | 512 MB | 23.0 s of 23.0 |
+| `d` | its archive | 32.7 MB | 410 MB | 25.2 s of 25.2 |
+
+The last two rows are the models and planes of four threads, about 120 MB a thread compressing
+and 95 decompressing: streaming does not lower those. It removes what is on top of them, which
+grows with the file.
+
+**Passes.** There is an input scan already, before any coding, and it keeps mostly positions
+(cuts, copies, images). But each part of it walks the whole input for itself. The 608 MB file
+with memory capped at 200 MB (a cgroup), bytes read from disk by the end of each part:
+
+| Part | Whole-input reads | Total so far |
+|---|---|---|
+| Ogg pages, SQLite databases (`pj_ogg_find()`, `pj_sql_find()`) | 2.0 | 2.0 |
+| copies (`pj_dedup()`) | 2.0 | 4.0 |
+| segments (`pj_segments()`) | 3.0 | 7.0 |
+| finer cuts (`seg_fine()`) | 3.0 | 10.0 |
+| images for later segments (`ref_scan()`) | 0.9 | 10.9 |
+
+A file larger than memory is thus read from disk 11 times before the first byte is coded (from
+the page cache the scan takes 3.2 s for the 608 MB, 0.6 s of 22.4 for the photographs). This run
+was then killed for memory while coding, by the output it held.
+
+## 2. What needs the whole input or output, and the way out
+
+| Needs | Where | Way out |
+|---|---|---|
+| whole output, `c` | `Job::out`, `Tail`: archives kept because their lengths come first in the segment table | the table left empty and filled in by a seek at the end (its fields have fixed width, the number of segments is known before coding) |
+| whole output, `d` | `Job::out`, `Tail` | each segment written straight to its place: the table gives every output length |
+| earlier output, `d` | an earlier image parsed again (`out_copy()`, `Pool::seg_read()`), copies (`dup_pieces()`) | read back from the output file |
+| second copy of the input | `rest` in `compress_dup()`, `compress_sql()`, `compress()` | a list of extents over the input |
+| whole `rest`, `d` | `decompress_sql()`, `decompress_ogg()`: their table is at the end of `rest` | `rest` to a temporary file, then put back in one pass |
+| a run's end before its start | version 117's trial choices, put after a run's first six bytes (`run()`) | a segment written when it is done, not before; §7 for a run of any length |
+| an earlier image, `c` | `ref_ptr()`: a pointer into the input | the mapping, by position (as now) |
+| whole-input CRC-32 | the frames of copies, SQLite and Ogg | from the scan |
+| "stored if not smaller" | each segment; the whole input | a segment: decided when done, before it is written. The input: at the end, the file rewritten from the input |
+| archive and output, `-y`, `t` | `main1()` | segment by segment, compared with the input as it comes out |
+
+Nothing in the list needs a format change as long as `OUT` is a file that can be sought in,
+which it always is (`-` is refused; devices and pipes: §5).
+
+## 3. Pass 1: the index
+
+One walk over the input, in slabs of 64 MB: all the parts of today's scan run on one slab, while
+it is in memory, before the next is touched. What stays after a slab is positions only:
+
+| Kept | Size |
+|---|---|
+| copies: a hash for each 4 KB window, their table, its filter (freed after the pass) | about 8 MB per GB of input |
+| copies found: place, length, source | 24 bytes each |
+| Ogg pages' headers; SQLite chains' pages | 8 bytes a page; 4 bytes a page |
+| images and texts: start, end, bytes of text before | 24 bytes each |
+| images later segments may take (`PjRef`, with thumbnail) | 1.1 KB each, the latest 1,024 a segment |
+| which 64 KB blocks look random | 1 bit each |
+| CRC-32 of the input | 4 bytes |
+
+Order inside a slab, each step on what the one before leaves:
+
+1. In threads, 2 MB at a time: CRC (joined by the usual shift by length), random-looking blocks,
+   places where an image, a text, `OggS` or `SQLite format 3` starts, window hashes.
+2. Ogg runs, SQLite chains. A database's pages are read where its tree says, so the part of a
+   database outside the slab is read once more.
+3. Copies: the slab's windows go into the table, then the slab is searched. `find()` already
+   ignores windows that end after the place it is at, so the copies are the same as with the
+   whole table made first. A match's source is read again: this is the one other extra read.
+4. The walk from image to image over what is left. Where a copy was taken out, the walk starts
+   again before the join and goes on until it meets a recorded start.
+5. Images parsed for `PjRef` (2 to 3 % of the run on photographs). Kept for the first 60,000
+   images (68 MB); past that this step waits until the cuts are known and is a second read of
+   the segments' last 1,024 images.
+
+After the last slab, from the lists alone and without the input: `pj_segments()`' cuts (they need
+the total work, so cannot be made earlier), `seg_fine()`'s cuts, each segment's images.
+
+Requirement: cuts, copies and images equal to today's, so the archive is byte for byte the same.
+Every step can be checked on its own against the present function.
+
+Reads of an input larger than memory: 1 for the index and 1 for coding, instead of 11 and 1.
+
+## 4. The input as extents
+
+```
+struct PjSrc {                      // the input, or what is left of it
+  u64 n;
+  Buf<Ext> x;                       // {at here, length, at in the file or in mem}
+  const u8* view(u64 at, size_t n, Buf<u8>& tmp);   // a pointer; gathered in tmp across extents
+};
+```
+
+- Replaces `rest`. Copies: the input's extents between them. Ogg, SQLite: the same, the table a
+  last extent in memory.
+- `run()` feeds the coder 1 MB at a time already, so it takes extents as they come.
+- `ref_scan()` and `ref_ptr()` need an image in one piece: `view()`. Only an image that spans
+  extents is gathered, for the time it is parsed.
+- 64-bit: extents point into the mapping. 32-bit: `view()` maps a window of the file, which also
+  lifts the limit the address space sets now (positions are `size_t` in the scan and the driver:
+  64 bits for them there, or the limit is 4 GB).
+- A pipe: past 16 MB it goes to a temporary file, then as a file. The scan needs the input's
+  length and a second look at it, so a pipe is not coded as it arrives.
+
+## 5. Pass 2: coding, output as it is made
+
+**Order.** The file is made at the start as `OUT.pjpg-PID`: frames' heads, an empty segment table,
+then the segments' archives in order. A segment done is written once all before it are; the table
+(and `-r`'s length, CRC-32 and shares) is filled in at the end, then the rename. The archive is
+the same for any `-t`, as now.
+
+**Held archives.** A segment done early waits in memory. All held archives together: at most
+B = 256 MB; past that, to a second temporary file (1 MB pieces, their places kept in memory, freed
+ones used again), copied to the output when their turn comes. No thread ever waits for the output.
+
+- Input up to B: nothing goes to the second file, and segments are taken largest first as now
+  (−14 % decompressing, −5 % compressing where it was measured).
+- Larger input: segments taken in order, the last 2 N (N the threads) largest first.
+
+**Segment length.** Now max(4 MB, n / 16), so 384 MB for 6 GB: at the 0.36 MB/s of a thread on
+photographs the first one is done after 18 minutes. Capped at Z = 64 MB: 3 minutes, and threads
+beyond 16 have work. Inputs up to 1 GB keep their cuts and archives. The cost, a fresh start of
+the model each 64 MB, is to be measured at Z = 16, 32 and 64 MB on photographs and on text before
+the cap is taken.
+
+**Memory**, N threads: index + N × (model + the current image) + B, whatever the input's size. A
+segment being coded also holds its archive so far, up to Z each, counted in B.
+
+**Not a plain file.** Where `write_file()` now writes in place (device, pipe, symbolic link, file
+of several names), the output goes to a temporary file (beside it, or in the system's directory
+for those) and is copied at the end, so that what was there stays until the run has succeeded, as
+now.
+
+**Failure.**
+- `OUT` not writable, disk full: at once or when it happens, not after the whole run.
+- The temporary files now live as long as the run: removed on error, and on SIGINT, SIGTERM and
+  SIGHUP (`SetConsoleCtrlHandler()` on Windows). After SIGKILL they stay; `OUT` is untouched.
+- Input changed between the passes: its length and time are looked at again at the end, and where
+  the archive has no frame of copies, SQLite or Ogg the runs' CRC-32s joined must give the scan's;
+  else the run fails.
+
+## 6. Decompressing
+
+- `struct PjSink { put(at, p, n); get(at, n, to); }` over the temporary file, by `pwrite()` and
+  `pread()`. `put()` replaces `out.append()` in `run()`, `get()` both `out_copy()` and
+  `Pool::seg_read()` (its waiting stays: `Gate`, `prog`).
+- Segments write to their final places as they decode, 64 KB at a time, in any order: largest
+  first stays, nothing is held, no second file. Works for every archive pjpg reads now.
+- Copies: `rest`'s bytes go straight to their places in the output (the table of copies is at the
+  start of the frame), then the copies in order, read from the output. The whole CRC-32 by reading
+  the file once in threads.
+- SQLite, Ogg: `rest` to a temporary file, then put back from it: twice the disk, no memory. These
+  frames are rare, so no format change for them.
+- Memory: N × (model + the current image).
+- A damaged table may claim any length: nothing reserved from it, the file grows by what is
+  written.
+- Windows: positioned writes on one handle wait for each other, so a handle for each job. NTFS
+  fills the gap with zeros when a file is written far past its end: make the temporary file sparse
+  (`FSCTL_SET_SPARSE`), or take the segments in order there. To be measured.
+
+Mapping the output instead of `pwrite()`: not taken. A full disk is then a signal, not an error,
+and 32-bit builds run out of addresses.
+
+**`-y`, `t`:** a segment is decompressed by its own job as soon as it is coded, through a `PjSink`
+over the input: `put()` compares, `get()` reads the input. One that differs is stored (with `-r`
+the run fails, as now). The frames
+of copies, SQLite and Ogg are checked by putting the extents back against the input.
+
+**`-r`:** RAW is written in segment order by the same rule as the archive; `d` maps it.
+
+**`-thumb`:** reads the first images only; no change.
+
+## 7. What is left without a format change
+
+A run's archive cannot be written before the run ends (version 117's choices go in front of its
+stream). For segments this costs at most Z each. For `-s`, or one very large image, it is the whole
+archive in memory, as now.
+
+Optional, version 150: the choices after the stream, their length in the last bytes; the
+decompressor finds the run's end from the table or the file's length. Then `-s` and the segment
+whose turn it is are written as they are coded. No size cost. Worth it only if `-s` on large
+inputs matters.
+
+Not planned: `OUT -`; interleaving segments in 1 MB pieces (would hold nothing at all, but the
+order of the pieces, so the archive, would depend on the threads' timing).
+
+## 8. Steps
+
+Each is a commit of its own that leaves pjpg working, in order of gain for risk.
+
+| Step | Content | Archives | Check of its own |
+|---|---|---|---|
+| S0 | `test/stream.py`: made-up inputs (608 MB as above; with copies; 6 GB, a few photographs among random bytes), peak `RssAnon`, bytes read, when the first output byte is on disk | – | today's numbers of §1 |
+| S1 | `PjSink`; `d` writes in place; copies from the file | – | the 608 MB: under 100 MB instead of 593; versions 100 to 149 decompress |
+| S2 | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
+| S3 | segments of Z at most | differ over 16 Z | sizes and times at Z = 16, 32, 64 MB; decide |
+| S4 | `PjSrc`, no `rest` | same | input with a copy: as without it |
+| S5 | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
+| S6 | pipes by a file; `-y` and `t` by segment; SQLite and Ogg back from a file; 32-bit windows | same | `c -` as `c`; the 32-bit build on 6 GB |
+| S7 | optional: version 150 (§7) | new version | `-s` on the 608 MB |
+
+After S1 and S2 the memory problem is gone for plain files without copies; S3 is what makes the
+output appear early; S5 matters only for inputs larger than memory.
+
+For every step:
+- the round-trip lists' archives byte for byte those of the build before (but S3 over 16 Z, S7),
+  and decompressed by both builds;
+- `-t 1`, `-t 3`, default; 32-bit, nofp, Windows builds;
+- times on photographs (12 photographs, A10, mma), interleaved, within noise: decompression first;
+- fuzzed archives under ASan and UBSan, TSan on a segmented one;
+- a write that fails half way (`RLIMIT_FSIZE`): an error, no temporary file left, `OUT` as it was.
+
+## 9. Risks
+
+| Risk | Answer |
+|---|---|
+| slower on small inputs (more system calls) | 64 KB pieces, about 10,000 calls for 608 MB; the final write goes away in exchange. Measured in S1 and S2 |
+| a segment run again for lack of memory (`pool_again()`) | writes the same places again (`d`); not yet written (`c`) |
+| the walk in slabs differs from today's in a corner (image across slabs, copy's join) | lists compared on the fuzz inputs, not only the archives |
+| disk: temporary files | `c`: at most the archive once more; `d`: none but for SQLite and Ogg |
+| old temporary files after a crash | named by PID beside `OUT`, as now; mentioned in the README |
+
+## 10. To decide
+
+1. Z (S3): 64 MB unless the measured cost says otherwise.
+2. B (S2): 256 MB fixed, or an option.
+3. Version 150 for `-s` (S7): not done unless asked for.
