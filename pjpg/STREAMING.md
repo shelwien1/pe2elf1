@@ -138,11 +138,10 @@ ones used again), copied to the output when their turn comes. No thread ever wai
   (−14 % decompressing, −5 % compressing where it was measured).
 - Larger input: segments taken in order, the last 2 N (N the threads) largest first.
 
-**Segment length.** Now max(4 MB, n / 16), so 384 MB for 6 GB: at the 0.36 MB/s of a thread on
+**Segment length.** Before S3 max(4 MB, n / 16), so 384 MB for 6 GB: at the 0.36 MB/s of a thread on
 photographs the first one is done after 18 minutes. Capped at Z = 64 MB: 3 minutes, and threads
 beyond 16 have work. Inputs up to 1 GB keep their cuts and archives. The cost, a fresh start of
-the model each 64 MB, is to be measured at Z = 16, 32 and 64 MB on photographs and on text before
-the cap is taken.
+the model each 64 MB, was measured at Z = 16, 32 and 64 MB on photographs and on text (§11).
 
 **Memory**, N threads: index + N × (model + the current image) + B, whatever the input's size. A
 segment being coded also holds its archive so far, up to Z each, counted in B.
@@ -214,7 +213,7 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 | S0 | `test/stream.py`: made-up inputs (608 MB as above; with copies; 6 GB, a few photographs among random bytes), peak `RssAnon`, bytes read, when the first output byte is on disk | – | today's numbers of §1 |
 | S1, done | `PjSink`; `d` writes in place; copies from the file | – | the 608 MB: under 100 MB instead of 593; versions 100 to 149 decompress |
 | S2, done | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
-| S3, coded with Z = 64 MB | segments of Z at most | differ over 16 Z | sizes and times at Z = 16, 32, 64 MB (being measured); decide |
+| S3, done | segments of Z = 64 MB at most | differ over 16 Z | sizes at Z = 16, 32, 64 MB; times old and new over 1 GB |
 | S4 | `PjSrc`, no `rest` | same | input with a copy: as without it |
 | S5 | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
 | S6 | pipes by a file; `-y` and `t` by segment; SQLite and Ogg back from a file; 32-bit windows | same | `c -` as `c`; the 32-bit build on 6 GB |
@@ -243,7 +242,7 @@ For every step:
 
 ## 10. To decide
 
-1. Z (S3): 64 MB unless the measured cost says otherwise.
+1. Z (S3): 64 MB, as measured (§11).
 2. B (S2): 256 MB fixed, or an option.
 3. Version 150 for `-s` (S7): not done unless asked for.
 
@@ -270,3 +269,17 @@ For every step:
 - `-r`: RAW by the same rule, its length, CRC-32 and shares filled in at the end.
 - `c -y` puts the archive together in memory (S6), so its archive is the reference `test/stream.py`
   compares with.
+
+**S3** (`pj_seg_len()`, `kSegMax` in `coro.inc`): a segment is min(n / 16, 64 MB) long, 4 MB at
+least; a cut waits up to as much again for an image to start.
+- The cost of a cut, 256 MB of each, archive against that of one segment:
+
+  | Z | 144 photographs (wallpapers) | text (part of the Linux 6.8 sources' tar) |
+  |---|---|---|
+  | one segment | 183,838,540 | 66,370,973 |
+  | 128 MB | −0.003 % | −0.12 % |
+  | 64 MB | −0.008 % | +0.19 % |
+  | 32 MB | −0.008 % | +0.57 % |
+  | 16 MB | −0.020 % | +1.17 % |
+
+  Photographs lose nothing at any length; text about 45 KB a cut. 64 MB taken.
