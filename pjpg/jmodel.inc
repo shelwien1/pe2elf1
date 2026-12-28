@@ -1298,7 +1298,7 @@ struct JModel : Model<f_DEC, LV> {
   // far (mtph_), its plane and its family; null where the plane takes none
   u16* pxt_;
   u32 pxm_;
-  bool px_v142_, px_v143_, px_v144_, px_v145_, px_v146_;  // (version 143: a luma's table up to 2^19 lines; 144: edges' counts take them; 145: a slot's owner decays; 146: few counts' input)
+  bool px_v142_, px_v143_, px_v144_, px_v145_, px_v146_, px_v147_;  // (version 143: a luma's table up to 2^19 lines; 144: edges' counts take them; 145: a slot's owner decays; 146: few counts' input; 147: counts by the candidate's)
   u8* mthit_;
   const short* mtc_;
   int mtk_, mtrun_, mtmiss_, mtstk_, mtnp_;
@@ -1681,7 +1681,7 @@ struct JModel : Model<f_DEC, LV> {
     capb = 0;
     vs_[0] = vs_[1] = vs_[2] = 0, vt_ = 0;
     vcp_ = nullptr, vcq_ = nullptr, vcn_ = vcr_ = vci_ = 0, vc117_ = true;
-    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, px_v142_ = true, px_v143_ = true, px_v144_ = true, px_v145_ = true, px_v146_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
+    dp_v120_ = true, cs_v121_ = true, dl_v122_ = true, cc_v123_ = true, dr_v124_ = true, dc_v141_ = true, px_v142_ = true, px_v143_ = true, px_v144_ = true, px_v145_ = true, px_v146_ = true, px_v147_ = true, cr_v125_ = true, mo_v128_ = true, np_v129_ = true, fs_v132_ = true, fs_v133_ = true;
     for (int k = 0; k < 3; k++) vcu_[k] = 0;
     for (int k = 0; k < 6; k++) vcl_[k].p = nullptr, vcl_[k].n = 0;
     memset(vdec_, -1, sizeof vdec_);
@@ -1861,7 +1861,7 @@ struct JModel : Model<f_DEC, LV> {
     cw_->eb_v130_ = this->eb_v130_, cw_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cw_->pg_ = pg_;
     cw_->start(this->rated_);
-    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->px_v142_ = px_v142_, cw_->px_v143_ = px_v143_, cw_->px_v144_ = px_v144_, cw_->px_v145_ = px_v145_, cw_->px_v146_ = px_v146_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
+    cw_->vc117_ = vc117_, cw_->vcq_ = vcl_[0].p, cw_->vcn_ = ENC ? 0 : vcl_[0].n, cw_->dp_v120_ = dp_v120_, cw_->cs_v121_ = cs_v121_, cw_->dl_v122_ = dl_v122_, cw_->cc_v123_ = cc_v123_, cw_->dr_v124_ = dr_v124_, cw_->dc_v141_ = dc_v141_, cw_->px_v142_ = px_v142_, cw_->px_v143_ = px_v143_, cw_->px_v144_ = px_v144_, cw_->px_v145_ = px_v145_, cw_->px_v146_ = px_v146_, cw_->px_v147_ = px_v147_, cw_->np_v129_ = np_v129_, cw_->fs_v132_ = fs_v132_, cw_->fs_v133_ = fs_v133_;
   }
   // (version 125) the third state, the Cr plane's (cr_), started as this one
   // was (its dumps' files <family>.r.dump)
@@ -1879,7 +1879,7 @@ struct JModel : Model<f_DEC, LV> {
     cr_->eb_v130_ = this->eb_v130_, cr_->ct_v134_ = this->ct_v134_;  // (its start by them)
     cr_->pg_ = pg_;
     cr_->start(this->rated_);
-    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->px_v142_ = px_v142_, cr_->px_v143_ = px_v143_, cr_->px_v144_ = px_v144_, cr_->px_v145_ = px_v145_, cr_->px_v146_ = px_v146_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
+    cr_->vc117_ = vc117_, cr_->vcq_ = vcl_[3].p, cr_->vcn_ = ENC ? 0 : vcl_[3].n, cr_->dp_v120_ = dp_v120_, cr_->cs_v121_ = cs_v121_, cr_->dl_v122_ = dl_v122_, cr_->cc_v123_ = cc_v123_, cr_->dr_v124_ = dr_v124_, cr_->dc_v141_ = dc_v141_, cr_->px_v142_ = px_v142_, cr_->px_v143_ = px_v143_, cr_->px_v144_ = px_v144_, cr_->px_v145_ = px_v145_, cr_->px_v146_ = px_v146_, cr_->px_v147_ = px_v147_, cr_->np_v129_ = np_v129_, cr_->fs_v132_ = fs_v132_, cr_->fs_v133_ = fs_v133_;
   }
   // the chroma state's thread, if one runs: stopped (the luma's error, or
   // the run's) and joined
@@ -2274,16 +2274,38 @@ struct JModel : Model<f_DEC, LV> {
   // lines too 0.008 % more, for 32 MB; its luma's at 2^20 0.34 %, 1.3 %
   // slower without 2 MB pages, 48 MB more
   static const sz kPxLine = 64;
+  // (version 147) The 7x7 count of a block with a candidate (that does not
+  // copy it, nor its flag decide the count) takes a row of counters, one a
+  // decision node (px_row(), tc_fam's pxd: the input twice the stretched
+  // P(0)), that the candidate's kind (mtk_) and count pick, 64 KB past the
+  // prefix lines; and it and an edge's count with a candidate (mc its
+  // count there) are coded by etree_h(), each decision by its state
+  // against mc's (hs, as tc_fam::code()'s hint's), which picks the final
+  // mixer's row and the hint's counters (x23). mma.jpg 0.088 % smaller,
+  // its crops 0.08 % to 0.1 %, screenshots, code and text in a terminal
+  // 1.4 % to 2.5 %, charts 1.2 % to 1.7 %, web pages 0.5 % to 0.8 %, as
+  // fast; photographs the same bytes. Of mma.jpg: the 7x7 count's row
+  // alone 0.037 % (its input 4 times the stretched P(0): 0.015 %, the
+  // drawn set 0.014 % more; once: 0.040 %, 0.05 % less), its hint alone
+  // 0.051 %, both 0.057 %; the row by a hash in the prefix lines (8 nodes
+  // their own, the rest 7 slots) 0.016 %; by the plane too the same, by
+  // the flag's strength or the candidate's neighbours more bytes; the
+  // input at 3 times 0.079 % (the drawn set 0.01 % more); an edge's hint
+  // only while the block's symbols are its candidate's 0.087 % (the drawn
+  // set 0.09 % less).
+  static const sz kPxRows = 250, kPxRowLines = kPxRows * 256 / kPxLine;  // (5 kinds, counts 0 to 49; 128 nodes)
+  u16* pxr_;
   void px_open(sz nb, int lg) {
     sz n = (sz)1 << 10;
     while (n < 16 * nb && n < ((sz)1 << lg)) n *= 2;
-    pxt_ = (u16*)calloc(n, kPxLine);
+    pxt_ = (u16*)calloc(n + kPxRowLines, kPxLine);
     if (!pxt_) err_raise("out of memory: the prefix counters");
+    pxr_ = pxt_ + n * (kPxLine / sizeof(u16));
     pxm_ = (u32)(n - 1);
     this->v_ac.pxs = this->v_ed.pxs = this->v_ah.pxs = this->v_eh.pxs = px_v144_;
     this->v_ac.pxv = this->v_ed.pxv = this->v_ah.pxv = this->v_eh.pxv = px_v145_;
     this->v_ac.pxw = this->v_ed.pxw = this->v_ah.pxw = this->v_eh.pxw = px_v146_ ? 3 : 0;
-    tc_made(pxt_, n * kPxLine, true);  // (a line is read before it is written)
+    tc_made(pxt_, (n + kPxRowLines) * kPxLine, true);  // (a line is read before it is written)
   }
   // a value's hash, given its family pair k: its line (px_at()) its low
   // bits, its check (px_chk(), not 0) its top 16
@@ -2314,7 +2336,13 @@ struct JModel : Model<f_DEC, LV> {
       }
       s[0] = ck, memset(s + 1, 0, 15 * sizeof(u16));
     }
-    f.pxl = s, f.pxr15 = px_v145_ ? kPxR145 : tc_pxr[15];
+    f.pxl = s, f.pxd = 0, f.pxr15 = px_v145_ ? kPxR145 : tc_pxr[15];
+  }
+  // (version 147) the 7x7 count's row r (the candidate's kind times 50
+  // plus its count)
+  template <class F>
+  INLINE void px_row(F& f, u32 r) const {
+    f.pxl = pxr_ + (sz)r * 128, f.pxd = 1, f.pxr15 = kPxR145;
   }
   template <class FA, class FH>
   INLINE void px_line(FA& a, FH& h, int k) const {
@@ -6718,7 +6746,7 @@ struct JModel : Model<f_DEC, LV> {
     b->eb_v130_ = this->eb_v130_, b->ct_v134_ = this->ct_v134_;  // (its start by them)
     b->pg_ = pg_;
     b->start(this->rated_);
-    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->px_v142_ = px_v142_, b->px_v143_ = px_v143_, b->px_v144_ = px_v144_, b->px_v145_ = px_v145_, b->px_v146_ = px_v146_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
+    b->vc117_ = vc117_, b->vcq_ = l.p, b->vcn_ = ENC ? 0 : l.n, b->dp_v120_ = dp_v120_, b->cs_v121_ = cs_v121_, b->dl_v122_ = dl_v122_, b->cc_v123_ = cc_v123_, b->dr_v124_ = dr_v124_, b->dc_v141_ = dc_v141_, b->px_v142_ = px_v142_, b->px_v143_ = px_v143_, b->px_v144_ = px_v144_, b->px_v145_ = px_v145_, b->px_v146_ = px_v146_, b->px_v147_ = px_v147_, b->np_v129_ = np_v129_, b->fs_v132_ = fs_v132_, b->fs_v133_ = fs_v133_;
     return b;
   }
   // (version 137) the state of the luma's band i + 2 (split_planes()):
@@ -7157,13 +7185,44 @@ struct JModel : Model<f_DEC, LV> {
     for (int i = 5; i >= 0; i--) node = node * 2 + (i == k && node == fn ? 1 : f.bit(node, ENC && (v >> i & 1)));
     return (u32)(node - 64);
   }
-  // a count of nonzeros: 6 bits (the interior) or 3 (an edge)
+  // (version 147) etree() with the candidate's count h: each decision's
+  // hint state (f.hs) 1 or 2 while the count's decisions so far are h's
+  // (h's here 0 or 1), then 3 where it went above h, 4 below
+  template <class F>
+  INLINE u32 etree_h(F& f, int nbits, int k, u32 v, int h) {
+    f.hint_on();
+    int st = 1;
+    auto dec = [&](int node, int hb, bool b1) {
+      f.hs = st == 1 ? 1 + hb : st;
+      const int b = f.bit(node, b1);
+      if (st == 1 && b != hb) st = b ? 3 : 4;
+      return b;
+    };
+    int node = 1;
+    if (k == 6) {
+      for (int i = nbits - 1; i >= 0; i--) node = node * 2 + dec(node, h >> i & 1, ENC && (v >> i & 1));
+      f.hs = 0;
+      return (u32)(node - (1 << nbits));
+    }
+    f.fetch(64 + k);
+    if (!dec(64 + k, h >> k != 0, ENC && (int)v >> k != 0)) {
+      node = 64 >> k;
+      for (int i = k - 1; i >= 0; i--) node = node * 2 + dec(node, h >> i & 1, ENC && (v >> i & 1));
+    } else {
+      const int fn = 1 << (5 - k);
+      for (int i = 5; i >= 0; i--) node = node * 2 + (i == k && node == fn ? 1 : dec(node, h >> i & 1, ENC && (v >> i & 1)));
+    }
+    f.hs = 0;
+    return (u32)(node - 64);
+  }
+  // a count of nonzeros: 6 bits (the interior) or 3 (an edge); h the
+  // candidate's (version 147), -1 none
   template <class F, class D>
-  u32 count(F& f, const D& d, int nbits, u32 v) {
+  u32 count(F& f, const D& d, int nbits, u32 v, int h = -1) {
     tcx X;
     f.make(d, X);
     f.select(X);
-    v = etree(f, nbits, ekind(d), v);
+    v = h >= 0 ? etree_h(f, nbits, ekind(d), v, h) : etree(f, nbits, ekind(d), v);
     eupd(d, v);
     this->rco_->tc_syms[this->rco_->tc_stage]++;
     return v;
@@ -7289,9 +7348,10 @@ struct JModel : Model<f_DEC, LV> {
     if (!p) pp_fail();
     return p;
   }
-  // a count's decision: its contexts made here
+  // a count's decision: its contexts made here (px: the prefix counters';
+  // r: version 147's row, -1 none; hc: the candidate's count, -1 none)
   template <class F, class D>
-  INLINE void pp_count(F& f, int t, const D& d, u32 v, bool px = false) {
+  INLINE void pp_count(F& f, int t, const D& d, u32 v, bool px = false, int r = -1, int hc = -1) {
     u8* p = pp_put((u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u);
     PpHead h = {};
     h.len = (u32)(sizeof(PpHead) + sizeof(tcx) + 7) & ~7u, h.t = (u8)t, h.v = (i32)(v | (u32)ekind(d) << 8);
@@ -7299,6 +7359,8 @@ struct JModel : Model<f_DEC, LV> {
       const u32 hv = px_hash(1);
       h.sel = 8, h.pxa = (u16)hv, h.pxb = (u16)(hv >> 16);
     }
+    if (r >= 0) h.sel |= 16, h.pxa = (u16)r;
+    if (hc >= 0) h.sel |= 32, h.mb = (u8)hc;
     eupd(d, v);
     memcpy(p, &h, sizeof h);
     tcx X;
@@ -7440,7 +7502,11 @@ struct JModel : Model<f_DEC, LV> {
     this->stage(st);
     f.select(X);
     if (e.sel & 8) px_take(f, (u32)e.pxa | (u32)e.pxb << 16);
-    etree(f, nbits, e.v >> 8, (u32)(e.v & 255));
+    if (e.sel & 16) px_row(f, e.pxa);
+    if (e.sel & 32)
+      etree_h(f, nbits, e.v >> 8, (u32)(e.v & 255), e.mb);
+    else
+      etree(f, nbits, e.v >> 8, (u32)(e.v & 255));
     f.pxl = nullptr;
     this->rco_->tc_syms[st]++;
   }
@@ -7746,8 +7812,17 @@ struct JModel : Model<f_DEC, LV> {
       const bool mf = mtc_ && mc && mt_strong(mx) && !mtcp_;
       if (mtcp_ || (mf && mt_bit(mtf_[mx], ENC && nzt == mc)))
         nz77 = mc;
-      else
-        nz77 = ENC && pp_on_ ? (pp_count(this->f_nz, PP_NZ, D, nzt), nzt) : count(this->f_nz, D, 6, nzt);
+      else {
+        // (version 147: by the candidate's count, a row and the hint)
+        const int r = px_v147_ && pxt_ && mtc_ ? mtk_ * 50 + (int)mc : -1, hc = r >= 0 ? (int)mc : -1;
+        if (ENC && pp_on_)
+          pp_count(this->f_nz, PP_NZ, D, nzt, false, r, hc), nz77 = nzt;
+        else {
+          if (r >= 0) px_row(this->f_nz, (u32)r);
+          nz77 = count(this->f_nz, D, 6, nzt, hc);
+          this->f_nz.pxl = nullptr;
+        }
+      }
       if (nz77 > 49) nz77 = 49;
       if (mtc_ && !mf && !mtcp_) mt_learn(mtf_[mx], nz77 == mc);
       mt_res((i32)nz77, (i32)mc);
@@ -8095,13 +8170,15 @@ struct JModel : Model<f_DEC, LV> {
           for (int i = 1; i < 8; i++) mc += ms[idx(i)] != 0;
         const int mx = mt_ectx(edge);
         const bool mm = mtc_ && !mtmiss_ && !mtcp_, mf = mm && mc && mt_strong(mx);
+        // (version 147: the hint the candidate's count)
+        const int hc = px_v147_ && pxt_ && mtc_ ? (int)mc : -1;
         if (mtcp_ || (mf && mt_bit(mtf_[mx], ENC && ct == mc)))
           cnt = mc;
         else if (ENC && pp_on_)
-          pp_count(this->f_ne, PP_NE, D, ct, pxt_ && px_v144_), cnt = ct;
+          pp_count(this->f_ne, PP_NE, D, ct, pxt_ && px_v144_, -1, hc), cnt = ct;
         else {
           if (pxt_ && px_v144_) px_take(this->f_ne, px_hash(1));
-          cnt = count(this->f_ne, D, 3, ct);
+          cnt = count(this->f_ne, D, 3, ct, hc);
           this->f_ne.pxl = nullptr;
         }
         if (mm && !mf) mt_learn(mtf_[mx], cnt == mc);

@@ -256,6 +256,14 @@ so the mixers learn how far to trust a counter that has seen little. mma.jpg is 
 images within a few bytes, photographs the same bytes, and as fast to decompress. An archive of
 version 145 decompresses as before.
 
+Version 147 codes the count of a block's nonzeros, and of each edge's, knowing the count of
+the block the match model found for it: each decision of the count by whether it has followed
+the candidate's count so far (and which way it left it), and the block's count also by counters
+of the candidate's count. mma.jpg is 0.088 % smaller (1,203,275 to 1,202,220 bytes), crops of it
+0.08 % to 0.1 %, screenshots, code and text in a terminal 1.4 % to 2.5 %, charts 1.2 % to 1.7 %,
+web pages 0.5 % to 0.8 %; photographs the same bytes, and as fast to decompress. An archive of
+version 146 decompresses as before.
+
 pjpg's archive is the smaller one for every file of every set: the photographs, every JPEG of
 the corpus (baseline, progressive, restart intervals, gray, CMYK, odd sizes, several images in
 one file), images cut short, which pjpg recodes up to the cut and komla-jpeg codes as bytes (an
@@ -2174,7 +2182,7 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x92 0x03                       magic, format version 146, level 3 (0x43 with -r;
+"PJPG" 0x93 0x03                       magic, format version 147, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
                                        the trials' choices follow: version 117)
 choices (version 117)                  where 0x04: the number of the run's states that

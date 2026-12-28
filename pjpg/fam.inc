@@ -355,6 +355,7 @@ template <int f_DEC, class C> struct tc_fam {
   //  an edge's count), the node's at pxi (px_in(), px_up())
   u16 *pxl;
   u32 pxi;
+  u8 pxd;  // (version 147) pxl a row of a counter per node (JModel::px_row(): the 7x7 count's)
   u16 pxr15;  // the rate at the count's top (JModel::px_take(): tc_pxr's, or version 145's kPxR145)
   //  A magnitude code() expects the value near, -1 none: each decision
   //  then also sees the hint's own decision there while the value agrees
@@ -498,7 +499,7 @@ template <int f_DEC, class C> struct tc_fam {
       cn_v &= cnt[k] < cnt[k + 1];
     prp = -1;
     prpa = nullptr;
-    pxl = nullptr, pxi = 0, pxr15 = tc_pxr[15];
+    pxl = nullptr, pxi = 0, pxd = 0, pxr15 = tc_pxr[15];
     hint = -1;
     hs = 0;
   }
@@ -927,10 +928,11 @@ template <int f_DEC, class C> struct tc_fam {
   //  not seen; its input 4 times the stretched P(0), as an outside
   //  prediction's (x 1 took 0.07 % more of mma.jpg, x -1 0.08 %, x 2 0.01
   //  %, x 8 0.05 %)
+  //  (version 147: a row's (pxd), the node's own, twice the stretched P(0))
   INLINE int px_in(int node) {
-    pxi = node <= 8 ? (u32)node : 9 + (u32)(((u64)((u32)node * 0x9E3779B1u) * 7) >> 32);
+    pxi = pxd ? (u32)node : node <= 8 ? (u32)node : 9 + (u32)(((u64)((u32)node * 0x9E3779B1u) * 7) >> 32);
     const u32 c = pxl[pxi];
-    return (c & 15) ? -4 * cm_stretch((int)(c >> 4)) : 0;
+    return (c & 15) ? (pxd ? -2 : -4) * cm_stretch((int)(c >> 4)) : 0;
   }
   //  (the rate 2 / (2n + 3), tc_pxr; at 15 pxr15)
   INLINE void px_up(int b) {
@@ -1136,6 +1138,12 @@ template <int f_DEC, class C> struct tc_fam {
     T[bt + node] = t;
     return b;
   }
+  //  the hint's counters made (JModel::etree_h(): a count's decisions by
+  //  hs, as code()'s)
+  void hint_on() {
+    if(Z.empty())
+      Z.fill(C::kT * (sz)ND * 5, cm_cnt2{}), ZM.fill(C::kT * (sz)MND * 5, cm_cnt{});
+  }
   i64 code(const tcx &v, i64 x) {
     static_assert(ND >= TC_NODE, "tc_fam: code() takes nodes up to TC_NODE - 1");
     int k, p, nb = 0, hst = 0, hnb = 0;
@@ -1146,8 +1154,7 @@ template <int f_DEC, class C> struct tc_fam {
     if(hint >= 0) {
       // hst: 1 the value agrees with the hint so far, 3 it is above, 4 below
       hst = 1;
-      if(Z.empty())
-        Z.fill(C::kT * (sz)ND * 5, cm_cnt2{}), ZM.fill(C::kT * (sz)MND * 5, cm_cnt{});
+      hint_on();
       hu = hint >= 3 ? (u64)(hint - 3) + 1 : 0;
       for(u64 t = hu; t; t >>= 1)
         hnb++;
