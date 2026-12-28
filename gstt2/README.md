@@ -162,7 +162,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 
 | option | meaning |
 |---|---|
-| `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, decoding) and the network's training. Coding reads the bank pass's record on the host's threads. Without it the host does the work, and also what the device fails at twice. Archives are the same format either way, and either side decodes them |
+| `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, decoding) and the network's training. Coding reads the bank pass's record on the host's threads. Without `-d`, the first GPU (or accelerator) in that list. The host does the work with `-d -1` (any negative N), with an N that is not in the list (one line says so), without `-d` when there is no GPU, and also what the device fails at twice. Archives are the same format either way, and either side decodes them |
 | `-v` | statistics and the training curve; `-v -v` adds the chosen contexts and the model by tensor group |
 | `-q` | quiet: no progress line, no closing line |
 | `-k` | verify each segment by decoding it |

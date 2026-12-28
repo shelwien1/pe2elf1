@@ -231,15 +231,19 @@ struct OclDev {
     return n;
   }
 
-  int Open(int index, int profile) {
+  // (loud: says that there is no such device)
+  int Open(int index, int profile, bool loud = true) {
     const double t0 = wall();
     prof = profile;
     OclDevList l;
     l.Enumerate(index);
-    if( l.dev.empty() ) { say("gstt2: opencl: no devices (gstt2 l lists them)\n"); return 0; }
+    if( l.dev.empty() ) { if( loud ) say("gstt2: opencl: no devices (gstt2 l lists them)\n"); return 0; }
     if( index<0 || index>=(int)l.dev.size() ) {
-      say("gstt2: opencl: -d %d: there %s %zu device%s (gstt2 l lists them)\n", index,
-              l.dev.size()==1 ? "is" : "are", l.dev.size(), l.dev.size()==1 ? "" : "s");
+      if( loud ) {
+        l.dev.clear(); l.plat.clear(); l.Enumerate();
+        say("gstt2: opencl: -d %d: there %s %zu device%s (gstt2 l lists them)\n", index,
+            l.dev.size()==1 ? "is" : "are", l.dev.size(), l.dev.size()==1 ? "" : "s");
+      }
       return 0;
     }
     this->index = index;
@@ -792,6 +796,17 @@ static std::string OclKiB(cl_ulong b) {
 
 // gstt2 l: every device with its geometry; extra (gstt2 l -v) adds what the
 // program's own kernels get on it
+// the first GPU (or accelerator) as gstt2 l numbers the devices; -1: none
+static int OclFirstGpu() {
+  OclDevList l;
+  l.Enumerate();
+  for( size_t i = 0; i<l.dev.size(); i++ ) {
+    cl_device_type t = 0;
+    if( p_clGetDeviceInfo(l.dev[i], CL_DEVICE_TYPE, sizeof(t), &t, 0)==CL_SUCCESS && (t&(CL_DEVICE_TYPE_GPU|CL_DEVICE_TYPE_ACCELERATOR)) ) return int(i);
+  }
+  return -1;
+}
+
 static void OclList(FILE* f, void (*extra)(OclDev*, FILE*) = 0) {
   OclDevList l;
   l.Enumerate();
@@ -910,12 +925,13 @@ struct OclDev {
   void* ctx = 0;
   std::string name;
   void Close() {}
-  int Open(int, int) {
-    say("gstt2: built without OpenCL (no <CL/cl.h>): -d is not available\n");
+  int Open(int, int, bool loud = true) {
+    if( loud ) say("gstt2: built without OpenCL (no <CL/cl.h>): -d is not available\n");
     return 0;
   }
   void Report(FILE*) {}
 };
+static int OclFirstGpu() { return -1; }
 static void OclList(FILE* f, void (*)(OclDev*, FILE*) = 0) {
   fprintf(f, "gstt2 was built without OpenCL (no <CL/cl.h> at build time)\n");
 }
