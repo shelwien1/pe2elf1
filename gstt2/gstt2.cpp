@@ -661,8 +661,37 @@ static void Admit(SegJob& j, const Opt& O) {
                         T.o.epochs, T.nw, T.nw*T.ns, T.o.lr, j.from ? (", from "+j.from->from).c_str() : "");
 }
 
-// the batch's networks, trained together on the device, or one after another
-// on the host
+// the host trains a batch's networks in teams of up to nb threads (a
+// step's lane groups), each team one network after another.  Smaller teams
+// wait less at their barriers: on 4 threads of Ice Lake one network trained
+// by all 4 spent a fifth of its time there.  A network trains the same
+// whatever its team
+static void HostTrainBatch(const std::vector<NetTrainer*>& Ts, Pool& pool, double t0) {
+  const int nT = int(Ts.size()), P = pool.n_threads;
+  int nb = Ts[0]->nb;
+  for( const NetTrainer* T : Ts ) nb = std::min(nb, T->nb);
+  const int size = std::max(1, std::min(nb, P/nT)), teams = std::max(1, std::min(nT, P/size));
+  std::vector<std::unique_ptr<NetTrainer::HostRun>> R;
+  for( int k = 0; k<teams; k++ ) R.emplace_back(new NetTrainer::HostRun(size));
+  std::vector<int> cur(teams, 0);                // a team's network: written by its member 0 between its barriers
+  std::atomic<int> next(0);
+  pool.Run(teams*size, [&](int job, int) {
+    const int tm = job/size, j = job%size;
+    NetTrainer::HostRun& r = *R[tm];
+    for( ;; ) {
+      if( j==0 ) cur[tm] = next.fetch_add(1);
+      r.bar.Wait();
+      const int k = cur[tm];
+      if( k>=nT ) return;
+      Ts[k]->HostTrain(r, j, t0);
+      r.bar.Wait();
+      if( j==0 ) Ts[k]->Release();
+    }
+  });
+}
+
+// the batch's networks, trained together on the device, or by teams of the
+// host's threads
 static void TrainBatch(std::vector<std::unique_ptr<SegJob>>& B) {
   std::vector<NetTrainer*> Ts;
   qword units = 0, per = 0;
@@ -683,7 +712,7 @@ static void TrainBatch(std::vector<std::unique_ptr<SegJob>>& B) {
   const bool dev = NetClTrainBatch(Ts);
   if( !dev ) {
     g_prog.Restart();
-    for( NetTrainer* T : Ts ) { T->HostTrain(t0); T->Release(); }
+    HostTrainBatch(Ts, Ts[0]->pool, t0);
   }
   for( NetTrainer* T : Ts ) T->on_device = dev;
   g_st.train_s += wall()-t0;
@@ -800,10 +829,12 @@ static void EncodeSegments(const std::vector<std::vector<Piece>>& segs, size_t s
       if( !B.empty() && bytes+j.n>(qword(128)<<20) ) break;
       if( j.T ) {
         if( Ts.empty() ) {
-          slots = std::max(1, NetClSlots(O.no.h, j.T->nb*16, O.slots));
-          // auto: the segments left in even batches (24 in 20 slots: 12 and 12)
+          // the host: one network a thread (HostTrainBatch)
+          slots = NetClOn() ? std::max(1, NetClSlots(O.no.h, j.T->nb*16, O.slots)) : O.slots ? O.slots : pool.n_threads;
+          // auto: the segments left in even batches on a device (24 in 20 slots:
+          // 12 and 12)
           const int left = ns-j.si, nbat = (left+slots-1)/slots;
-          if( !O.slots ) slots = std::max(1, (left+nbat-1)/nbat);
+          if( !O.slots && NetClOn() ) slots = std::max(1, (left+nbat-1)/nbat);   // the host: batches of its threads, the rest in bigger teams
         }
         const NetStart* f = StartOf(j, O);
         bool fits = int(Ts.size())<slots;
@@ -1136,9 +1167,9 @@ static void Usage() {
     "  -N file     write the last network trained in full (not from a start of the\n"
     "              archive) to a file, as a start for -w\n"
     "  -j N        segments trained at once on the device (auto: a GPU up to 32,\n"
-    "              16 work-groups of 4 lanes for each compute unit; a CPU 1).  The\n"
-    "              archive is the same for any N; without a device, N are prepared\n"
-    "              before training\n"
+    "              16 work-groups of 4 lanes for each compute unit; a CPU 1), or\n"
+    "              on the host (auto: one a thread; a team of threads each when\n"
+    "              fewer).  The archive is the same for any N\n"
     "  -g N        lanes of a training step (64)\n"
     "  -H h,e[,T]  network state and embedding size (multiples of 16), BPTT\n"
     "              window (64,32,32)\n"

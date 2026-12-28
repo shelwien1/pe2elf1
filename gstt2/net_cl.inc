@@ -997,6 +997,8 @@ static bool NetClTrainBatch(const std::vector<NetTrainer*>& Ts) {
 // fill it (a GPU's compute units 16 work-groups of 4 lanes each), as many as
 // one launch's arguments take; want: -j's.  Without a device, -j's (the host
 // trains them one after another) or 0
+// the device trains the networks (or tries to)
+static bool NetClOn() { return g_ocl && g_ocl->ok; }
 static int NetClSlots(int h, int lanes, int want) {
   (void)h;
   OclDev* D = g_ocl && g_ocl->ok ? g_ocl : 0;
@@ -1043,6 +1045,7 @@ static void NetClListKernels(OclDev* D, FILE* f) {
 #else
 
 static bool NetClTrainBatch(const std::vector<NetTrainer*>&) { return false; }
+static bool NetClOn() { return false; }
 static int NetClSlots(int, int, int want) { return want; }
 static bool NetClFits(const std::vector<NetTrainer*>&) { return true; }
 static void NetClListKernels(OclDev*, FILE*) {}

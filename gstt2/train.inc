@@ -148,12 +148,31 @@ struct NetTrainer {
   double dev_eval[2] = {-1, -1};              // the device's data bytes of the last weights and their average (-1: none)
   std::string* log = 0;                       // -v's lines go here (0: to stderr)
 
-  struct Grp {                                // a group's activations over a window
-    std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, dz, dr, dc;
-    std::vector<int> sym;
+  struct Grp {                                // a group's state between windows
+    std::vector<v16f> h;                      // the hidden state where the last window ended
     double loss = 0;
   };
   std::vector<Grp> G;
+  // a window's activations, the backward pass's input: a thread's own,
+  // whichever group and trainer it works on (1.7 MB for h64 e32 T32; as a
+  // group's, 140 MB for a segment of 1312 lanes, a step's groups
+  // elsewhere in memory each step)
+  struct Act {
+    std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, dz, dr, dc;
+    std::vector<int> sym;
+  };
+  Act& Acts() const {
+    static thread_local Act a;
+    const size_t T = size_t(o.T), h = size_t(o.h), e = size_t(o.e);
+    if( a.z.size()<T*h || a.x.size()<T*e || a.mg.size()<T ) {
+      for( auto* v : {&a.z, &a.r, &a.rh, &a.c, &a.mz, &a.mr, &a.mc, &a.dz, &a.dr, &a.dc} ) v->resize(std::max(v->size(), T*h));
+      a.h.resize(std::max(a.h.size(), (T+1)*h));
+      for( auto* v : {&a.x, &a.y, &a.my, &a.dy} ) v->resize(std::max(v->size(), T*e));
+      a.mg.resize(std::max(a.mg.size(), T)); a.dg.resize(std::max(a.dg.size(), T));
+      a.sym.resize(std::max(a.sym.size(), T*16));
+    }
+    return a;
+  }
 
   explicit NetTrainer(Pool& p) : pool(p) {}
   void Say(const char* fmt, ...) {
@@ -168,21 +187,15 @@ struct NetTrainer {
     if( on && !st ) { stv.resize(size_t(n)*8); for( size_t k = 0; k<stv.size(); k++ ) stv[k] = Tb().st[rec[k]>>4]; st = stv.data(); }
     if( !on ) { std::vector<short>().swap(stv); st = 0; }
   }
-  // the host's buffers, for its training and the evaluation: the
-  // activations by lane group, and (train) the gradients
+  // the host's buffers, for its training and the evaluation: the groups'
+  // states, and (train) the gradients of a step's groups (group gi's in
+  // gi % nb: a step's are g0 to g0+nb-1, g0 a multiple of nb)
   void Host(bool train) {
-    const int T = o.T, h = o.h, e = o.e;
     if( G.empty() ) {
       G.resize(ng);
-      for( auto& g : G ) {
-        for( auto* v : {&g.z, &g.r, &g.rh, &g.c, &g.mz, &g.mr, &g.mc, &g.dz, &g.dr, &g.dc} ) v->assign(size_t(T)*h, vs(0));
-        g.h.assign(size_t(T+1)*h, vs(0));
-        for( auto* v : {&g.x, &g.y, &g.my, &g.dy} ) v->assign(size_t(T)*e, vs(0));
-        g.mg.assign(T, vs(0)); g.dg.assign(T, vs(0));
-        g.sym.assign(size_t(T)*16, 0);
-      }
+      for( auto& g : G ) g.h.assign(size_t(o.h), vs(0));
     }
-    if( train && P[0].g.empty() ) for( auto& t : P ) t.g.assign(ng, std::vector<float>(t.w.size(), 0));
+    if( train && P[0].g.empty() ) for( auto& t : P ) t.g.assign(nb, std::vector<float>(t.w.size(), 0));
   }
   void Release() {
     std::vector<Grp>().swap(G);
@@ -315,12 +328,13 @@ struct NetTrainer {
 
   // forward (and with train, backward) of group gi over window w
   void Window(int gi, int w, bool train) {
-    Grp& q = G[gi];
-    const int h = o.h, e = o.e;
+    Grp& gs = G[gi];
+    Act& q = Acts();
+    const int h = o.h, e = o.e, gk = gi%nb;
     const uint t0 = uint(w)*o.T;
     const int TT = int(std::min<uint>(o.T, cs-t0));
-    if( train ) for( int k = 0; k<NT_N; k++ ) std::fill(P[k].g[gi].begin(), P[k].g[gi].end(), 0.f);
-    for( int i = 0; i<h; i++ ) q.h[i] = w ? q.h[size_t(o.T)*h+i] : vs(0);   // where the last window ended
+    if( train ) for( int k = 0; k<NT_N; k++ ) std::fill(P[k].g[gk].begin(), P[k].g[gk].end(), 0.f);
+    for( int i = 0; i<h; i++ ) q.h[i] = w ? gs.h[i] : vs(0);       // where the last window ended
     const float* E = P[NT_E].q.data();
     const float* V = P[NT_V].q.data();
     const float* VB = P[NT_VB].q.data();
@@ -381,8 +395,8 @@ struct NetTrainer {
       for( int k = 0; k<e; k++ ) memcpy(xb+k*16, &y[k], 64);
       for( int l = 0; l<16; l++ ) for( int k = 0; k<e; k++ ) yl[l*e+k] = xb[k*16+l];
       memset(dyl, 0, sizeof(float)*16*e);
-      float* gV = train ? P[NT_V].g[gi].data() : 0;
-      float* gVB = train ? P[NT_VB].g[gi].data() : 0;
+      float* gV = train ? P[NT_V].g[gk].data() : 0;
+      float* gVB = train ? P[NT_VB].g[gk].data() : 0;
       for( int l = 0; l<16; l++ ) {
         const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
         if( t0+t>=Len(lane) ) continue;
@@ -396,7 +410,7 @@ struct NetTrainer {
           const float* vv = V+size_t(nd)*e;
           float zn = VB[nd];
           for( int k = 0; k<e; k++ ) zn += vv[k]*Y[k];
-          const float sb = st[size_t(i)*8+b]*(1/256.f)*alpha;
+          const float sb = Tb().st[rec[size_t(i)*8+b]>>4]*(1/256.f)*alpha;
           float xf = sb*(1+gl[l])+zn;
           xf = std::min(12.f, std::max(-12.f, xf));
           const float p = 1/(1+expf(-xf));
@@ -419,13 +433,14 @@ struct NetTrainer {
         q.dg[t] = mg==1.0f || mg*dg>0.0f ? dg : vs(0);
       }
     }
-    q.loss += ls;
+    for( int i = 0; i<h; i++ ) gs.h[i] = q.h[size_t(TT)*h+i];     // (a window not the last is T long)
+    gs.loss += ls;
     if( !train ) return;
     // backward through the window
     v16f dh[NET_MAXH], dhn[NET_MAXH], drh[NET_MAXH], dx[NET_MAXE];
     for( int i = 0; i<h; i++ ) dhn[i] = vs(0);
     const float* OT = P[NT_O].wt.data();
-    float* gE = P[NT_E].g[gi].data();
+    float* gE = P[NT_E].g[gk].data();
     for( int t = TT-1; t>=0; t-- ) {
       const v16f* z = &q.z[size_t(t)*h]; const v16f* r = &q.r[size_t(t)*h]; const v16f* c = &q.c[size_t(t)*h];
       const v16f* hp = &q.h[size_t(t)*h];
@@ -452,21 +467,21 @@ struct NetTrainer {
       for( int l = 0; l<16; l++ ) { float* ge = gE+size_t(q.sym[t*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += xb[k*16+l]; }
       for( int k = 0; k<h; k++ ) dhn[k] = dh[k];
     }
-    OG(P[NT_ZX].g[gi].data(), h, e, q.dz.data(), h, q.x.data(), e, TT);
-    OG(P[NT_RX].g[gi].data(), h, e, q.dr.data(), h, q.x.data(), e, TT);
-    OG(P[NT_CX].g[gi].data(), h, e, q.dc.data(), h, q.x.data(), e, TT);
-    OG(P[NT_ZH].g[gi].data(), h, h, q.dz.data(), h, q.h.data(), h, TT);
-    OG(P[NT_RH].g[gi].data(), h, h, q.dr.data(), h, q.h.data(), h, TT);
-    OG(P[NT_CH].g[gi].data(), h, h, q.dc.data(), h, q.rh.data(), h, TT);
-    OG(P[NT_O].g[gi].data(), e, h, q.dy.data(), e, &q.h[h], h, TT);
-    OG(P[NT_G].g[gi].data(), 1, h, q.dg.data(), 1, &q.h[h], h, TT);
-    float* gZB = P[NT_ZB].g[gi].data(); float* gRB = P[NT_RB].g[gi].data(); float* gCB = P[NT_CB].g[gi].data();
+    OG(P[NT_ZX].g[gk].data(), h, e, q.dz.data(), h, q.x.data(), e, TT);
+    OG(P[NT_RX].g[gk].data(), h, e, q.dr.data(), h, q.x.data(), e, TT);
+    OG(P[NT_CX].g[gk].data(), h, e, q.dc.data(), h, q.x.data(), e, TT);
+    OG(P[NT_ZH].g[gk].data(), h, h, q.dz.data(), h, q.h.data(), h, TT);
+    OG(P[NT_RH].g[gk].data(), h, h, q.dr.data(), h, q.h.data(), h, TT);
+    OG(P[NT_CH].g[gk].data(), h, h, q.dc.data(), h, q.rh.data(), h, TT);
+    OG(P[NT_O].g[gk].data(), e, h, q.dy.data(), e, &q.h[h], h, TT);
+    OG(P[NT_G].g[gk].data(), 1, h, q.dg.data(), 1, &q.h[h], h, TT);
+    float* gZB = P[NT_ZB].g[gk].data(); float* gRB = P[NT_RB].g[gk].data(); float* gCB = P[NT_CB].g[gk].data();
     float sgb = 0;
     for( int t = 0; t<TT; t++ ) {
       for( int k = 0; k<h; k++ ) { gZB[k] += hsum(q.dz[size_t(t)*h+k]); gRB[k] += hsum(q.dr[size_t(t)*h+k]); gCB[k] += hsum(q.dc[size_t(t)*h+k]); }
       sgb += hsum(q.dg[t]);
     }
-    P[NT_GB].g[gi][0] += sgb;
+    P[NT_GB].g[gk][0] += sgb;
   }
 
   // the code length of tensor k under the zero flag + geometric model, bits;
@@ -539,7 +554,7 @@ struct NetTrainer {
     for( int m = 0; mem[m]>=0; m++ ) {
       const size_t N = P[mem[m]].w.size();
       gv[m].assign(N, 0.f);
-      for( int gi = g0; gi<g1; gi++ ) { const float* s = P[mem[m]].g[gi].data(); for( size_t i = 0; i<N; i++ ) gv[m][i] += s[i]; }
+      for( int gi = g0; gi<g1; gi++ ) { const float* s = P[mem[m]].g[gi%nb].data(); for( size_t i = 0; i<N; i++ ) gv[m][i] += s[i]; }
       gp[m] = gv[m].data();
     }
     Ten& L = P[mem[0]];
@@ -573,7 +588,6 @@ struct NetTrainer {
 
   double Eval() {
     Host(false);
-    St(true);
     Quantize();
     TakeLoss();
     for( int w = 0; w<nw; w++ ) pool.Run(ng, [&](int gi, int) { Window(gi, w, false); });
@@ -604,52 +618,51 @@ struct NetTrainer {
   }
   double TakeLoss() { double s = 0; for( auto& g : G ) { s += g.loss; g.loss = 0; } return s/8; }
 
-  // the training loop on the host: a team of threads, one lane group each
-  // at a time, meeting at spin barriers
-  void HostTrain(double t0) {
-    Host(true);
-    St(true);
-    const long tot = long(o.epochs)*nw*ns;
-    long it = 0;
-    const int nt = std::min(pool.n_threads, nb);
-    SpinBarrier bar(nt);
-    std::atomic<int> cg(0), ck(0);
-    // halt: written by thread 0 before a window's first barrier only, read
+  // the training loop on the host: a team of nt threads (j: this one), one
+  // lane group each at a time, meeting at the team's spin barriers
+  struct HostRun {
+    explicit HostRun(int nt) : bar(nt) {}
+    SpinBarrier bar;
+    std::atomic<int> cg{0}, ck{0};
+    // halt: written by member 0 before a window's first barrier only, read
     // by everyone after it
-    std::atomic<bool> halt(false);
-    pool.Run(nt, [&](int j, int) {
-      for( int E = 0; E<o.epochs; E++ )
-        for( int q = 0; q<nw*ns; q++ ) {
-          const int w = q/ns, g0 = q%ns*nb, g1 = std::min(ng, g0+nb);
-          if( j==0 ) {
-            if( q==0 && E>0 && EpochEnd(E-1, TakeLoss(), t0) ) halt = true;
-            const double fr = double(it)/tot;
-            if( !qon && fr>=o.qf ) StartQuant();
-            Schedule(fr);
-            Quantize();
-            cg = g0; ck = 0;
-          }
-          bar.Wait();
-          if( halt ) return;
-          for( int gi; (gi = cg.fetch_add(1))<g1; ) Window(gi, w, true);
-          bar.Wait();
-          const double fr = double(it)/tot;
-          const float lrs = LrScale(it, fr);
-          for( int k; (k = ck.fetch_add(1))<NT_GRPS; ) {
-            Update(k, it, o.lr*lrs, g0, g1);
-            if( o.ema>0 && fr>0.8 )
-              for( int m = 0; kStepGrp[k][m]>=0; m++ ) {
-                Ten& t = P[kStepGrp[k][m]];
-                if( t.avg.empty() ) t.avg = t.w;
-                else for( size_t i = 0; i<t.w.size(); i++ ) t.avg[i] = o.ema*t.avg[i]+(1-o.ema)*t.w[i];
-              }
-          }
-          bar.Wait();
-          if( j==0 ) { it++; g_prog.Add(1); }
+    std::atomic<bool> halt{false};
+    long it = 0;
+  };
+  void HostTrain(HostRun& R, int j, double t0) {
+    SpinBarrier& bar = R.bar;
+    const long tot = long(o.epochs)*nw*ns;
+    if( j==0 ) { Host(true); R.it = 0; R.halt = false; }
+    for( int E = 0; E<o.epochs; E++ )
+      for( int q = 0; q<nw*ns; q++ ) {
+        const int w = q/ns, g0 = q%ns*nb, g1 = std::min(ng, g0+nb);
+        if( j==0 ) {
+          if( q==0 && E>0 && EpochEnd(E-1, TakeLoss(), t0) ) R.halt = true;
+          const double fr = double(R.it)/tot;
+          if( !qon && fr>=o.qf ) StartQuant();
+          Schedule(fr);
+          Quantize();
+          R.cg = g0; R.ck = 0;
         }
-      if( j==0 ) EpochEnd(o.epochs-1, TakeLoss(), t0);
-    });
-    wins = it;
+        bar.Wait();
+        if( R.halt ) { if( j==0 ) wins = R.it; return; }
+        for( int gi; (gi = R.cg.fetch_add(1))<g1; ) Window(gi, w, true);
+        bar.Wait();
+        const double fr = double(R.it)/tot;
+        const float lrs = LrScale(R.it, fr);
+        for( int k; (k = R.ck.fetch_add(1))<NT_GRPS; ) {
+          Update(k, R.it, o.lr*lrs, g0, g1);
+          if( o.ema>0 && fr>0.8 )
+            for( int m = 0; kStepGrp[k][m]>=0; m++ ) {
+              Ten& t = P[kStepGrp[k][m]];
+              if( t.avg.empty() ) t.avg = t.w;
+              else for( size_t i = 0; i<t.w.size(); i++ ) t.avg[i] = o.ema*t.avg[i]+(1-o.ema)*t.w[i];
+            }
+        }
+        bar.Wait();
+        if( j==0 ) { R.it++; g_prog.Add(1); }
+      }
+    if( j==0 ) { EpochEnd(o.epochs-1, TakeLoss(), t0); wins = R.it; }
   }
 
   // after the training loop (the device's for a batch, or HostTrain) that

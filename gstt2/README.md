@@ -193,7 +193,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-l N` | lanes of the default: up to N, of 2 KB or more (default 1312: an RTX 3090 gets 16 lanes on each of its 82 SMs in every segment of 2.7 MB or more). 0: 256, up to 1024 of 4 KB in segments over 1 MB (the default before) |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
 | `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
-| `-j N` | segments trained at once on the device (auto: a GPU up to 32, 16 work-groups of 4 lanes per compute unit; 1 on a CPU device). Without a device the host prepares N, then trains them one after another. The archive does not depend on it |
+| `-j N` | segments trained at once on the device (auto: a GPU up to 32, 16 work-groups of 4 lanes per compute unit; 1 on a CPU device). Without a device, the host (auto: one a thread): it prepares N, then trains them at once, a thread each, or a team of threads each when there are fewer than threads (*Threads*, under the network). The archive does not depend on it |
 | `-g N` | lanes per training step, rounded up to 16 (64) |
 | `-x N` | x86 branch transform: 2 when the segment looks like x86 code (default), 1 always, 0 never |
 | `-s N` | seed |
@@ -402,10 +402,24 @@ Training:
   stops there and saves about 40% of its training time.
 - **Threads.** Truncated BPTT over 32 steps. A training step takes 64 of
   the lanes (`-g`), 16 per SIMD vector: all 256 at once trained worse
-  (book1: +2.4 KB). A team of threads takes one lane group each and
-  meets at spin barriers once per window. Gradients are summed in group
-  order, then Adam runs by tensor group. The model is the same for any
-  thread count.
+  (book1: +2.4 KB). A team of threads (at most a step's 4 lane groups)
+  takes one lane group each and meets at spin barriers three times a
+  step. Gradients are summed in group order, then Adam runs by tensor
+  group. The model is the same for any thread count and team.
+  Without a device the host prepares as many segments as it has threads
+  (`-j`) and trains them at once, a thread each (a team each when fewer:
+  one segment gets all 4). A team of 4 on 4 threads of Ice Lake spent a
+  fifth of book1's training at its barriers, its slowest thread 25 s of
+  window passes and its fastest 18; a team of 1 waits for no one. A
+  window's activations (1.7 MB for h64 e32) are a thread's own, reused
+  by every group it takes, not 1.7 MB a lane group (140 MB for a segment
+  of 1312 lanes); the gradients are a step's groups', and `st` is read
+  from the bank's record, not copied (16 bytes a byte of the segment).
+  Host alone, `-t 4`, the same archives: book1 trained in 21.6 s (27.2
+  before, one team of 4), the first 4 MB of enwik8 at `-S 1048576` (5
+  segments) in 128.2 s (158.8: four at once a thread each, then one by 4).
+  Four networks at once ran a quarter slower each than three: the 4
+  threads of this machine are not 4 whole cores.
 
 Inference (decoder and encoder) is integer only:
 
@@ -978,7 +992,7 @@ the epochs that are printed or may stop the training:
   order and `exp` differ. The model is stored as integers either way, so
   archives made with `-d` decode on the host.
 - **Failures.** If the device fails, the batch's training starts again on
-  it, and at the second failure on the host, one segment after another (*A
+  it, and at the second failure on the host, in teams of its threads (*A
   failure part-way*, below). A new process (`relaunch.inc`) goes on from
   the batch's first segment.
 - **`gstt2 l -v`** builds the bank's and the trainer's kernels on each
