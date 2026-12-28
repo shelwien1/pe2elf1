@@ -56,6 +56,26 @@ static u32 crc_par(const u8* p, size_t n) {
   par_for((n + CrcPar::kLen - 1) / CrcPar::kLen, CrcPar::part, &t);
   return t.j.whole(t.v, n);
 }
+// and of s's bytes
+struct CrcSrc {
+  const PjSrc* s;
+  u32 v;
+  CrcJoin j;
+  static void part(void* a, size_t i) {
+    CrcSrc& t = *(CrcSrc*)a;
+    const size_t b = i * CrcPar::kLen, l = Min(t.s->n - b, CrcPar::kLen);
+    u32 v = ~(u32)0;
+    t.s->each(b, l, [&](const u8* p, size_t k) { v = t.j.c.upd(v, p, k); });
+    __atomic_fetch_xor(&t.v, t.j.shift(~v, t.s->n - b - l), __ATOMIC_RELAXED);
+  }
+};
+static u32 crc_par(const PjSrc& s) {
+  if (s.flat()) return crc_par(s.one(), s.n);
+  CrcSrc t = {&s, 0, {}};
+  t.j.Init();
+  par_for((s.n + CrcPar::kLen - 1) / CrcPar::kLen, CrcSrc::part, &t);
+  return t.j.whole(t.v, s.n);
+}
 
 // a file open for reading and writing at any place, by any thread
 struct IoFile {
@@ -519,12 +539,23 @@ struct OutArc {
   void put(const u8* p, size_t n) {
     if (n) f->put(at, p, n), at += n;
   }
-  // the n bytes at p stored (pj_store(), coro.inc) from a on, in place of
-  // all from there on
-  void store(const u8* p, size_t n, u64 a) {
-    const u32 v = crc_par(p, n);
+  // the n bytes of s from a on (short pieces, a database's pages, gathered)
+  void put(const PjSrc& s, size_t a, size_t n) {
+    Buf<u8> t;
+    t.Init();
+    for (size_t k; n; a += k, n -= k) {
+      const u8* q = s.run(a, k = n);
+      if (k < n && k < (size_t)1 << 16) q = s.view(a, k = Min(n, (size_t)1 << 16), t);
+      put(q, k);
+    }
+    t.Quit();
+  }
+  // s stored (kStoredExtra, coro.inc) from a on, in place of all from there
+  // on
+  void store(const PjSrc& s, u64 a) {
+    const u32 v = crc_par(s);
     const u8 b[10] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelStored, (u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24)};
-    at = a, put(b, 6), put(p, n), put(b + 6, 4);
+    at = a, put(b, 6), put(s, 0, s.n), put(b + 6, 4);
   }
 };
 

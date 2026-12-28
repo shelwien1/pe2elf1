@@ -121,7 +121,7 @@ static void view(Buf<u8>& b, const u8* p, size_t n) { b.p = (u8*)p, b.n = n, b.c
 // An output's bytes after those of its Buf, in pieces taken whole rather
 // than copied into it (the segments' archives or outputs; the input, where
 // it is stored): each its own, let go with the Tail, or of bytes that
-// outlast it (keep: the input of the run, main1()'s)
+// outlast it (the input of the run, main1()'s, keep; or of hold's)
 struct Chunk {
   const u8* p;
   size_t n;
@@ -132,26 +132,21 @@ struct Tail {
   u64 n;
   const u8* keep;
   size_t keep_n;
-  // (bytes that outlast the run too: compress_dup()'s input less its
-  // copies, among hold's, the blocks pieces not their own are in, let go
-  // by flat(), or with the run)
-  const u8* keep2;
-  size_t keep2_n;
+  // (the blocks pieces not their own are in, but for the input: tables put
+  // after what is compressed, let go by flat(), or with the run)
   Buf<void*> hold;
-  void Init() { c.Init(), n = 0, keep = nullptr, keep_n = 0, keep2 = nullptr, keep2_n = 0, hold.Init(); }
-  void let_go() {
-    for (void* h : hold) mem_free(h);
-    hold.clear(), keep2 = nullptr, keep2_n = 0;
-  }
-  bool kept(const u8* p, size_t k) const {
-    return (keep && p >= keep && p + k <= keep + keep_n) || (keep2 && p >= keep2 && p + k <= keep2 + keep2_n);
-  }
+  void Init() { c.Init(), n = 0, keep = nullptr, keep_n = 0, hold.Init(); }
+  bool kept(const u8* p, size_t k) const { return keep && p >= keep && p + k <= keep + keep_n; }
   void add(const u8* p, size_t k, bool own) {
     if (k) {
       const Chunk x = {p, k, own};
       c.push_back(x), n += k;
     } else if (own)
       mem_free((void*)p);
+  }
+  // k bytes of s from a on, left where they are
+  void add(const PjSrc& s, size_t a, size_t k) {
+    s.each(a, k, [&](const u8* p, size_t l) { add(p, l, false); });
   }
   // b's bytes, b left empty (a view's, cap 0, not its own: view())
   void take(Buf<u8>& b) {
@@ -173,26 +168,23 @@ struct Tail {
       }
       c.clear(), n = 0;
     }
-    let_go();
+    for (void* h : hold) mem_free(h);
+    hold.clear();
   }
 };
 static u64 tail_n(const Tail* t) { return t ? t->n : 0; }
-static u32 crc_par(const u8* p, size_t n);  // (outf.inc)
-// the n bytes at p stored (pj_store(), coro.inc) in out, or out and t: the
-// bytes left where they are where they outlast t
-static void store(const u8* p, size_t n, Buf<u8>& out, Tail* t) {
-  if (t) t->drop();
-  if (!t || !t->kept(p, n)) {
-    pj_store(p, n, out);
-    return;
-  }
-  const u32 v = crc_par(p, n);
+static u32 crc_par(const PjSrc& s);  // (outf.inc)
+// s stored (kStoredExtra, coro.inc) in out and t: its bytes left where they
+// are
+static void store(const PjSrc& s, Buf<u8>& out, Tail* t) {
+  t->drop();
+  const u32 v = crc_par(s);
   const u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelStored};
   out.clear();
   out.append(head, 6);
   u8* e = (u8*)mem_alloc(4);
   for (int k = 0; k < 4; k++) e[k] = (u8)(v >> 8 * k);
-  t->add(p, n, false), t->add(e, 4, true);
+  t->add(s, 0, s.n), t->add(e, 4, true);
 }
 
 // the -v statistics: a run's, or summed over a segmented archive's
@@ -424,7 +416,8 @@ static void say(const char* fmt, ...) {
 // the run's share of them, raw_n at raw_in)
 // (version 111: a segment's run, x its place and the other segments' parts
 // it takes; decompressing, with g, the output published as it grows, its
-// length in *prog, under g's lock)
+// length in *prog, under g's lock. Compressing, in null: the input's bytes
+// are x's)
 template <class C>
 static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verbose, Stats* st, bool raw = false,
                Buf<u8>* raw_out = nullptr, const u8* raw_in = nullptr, size_t raw_n = 0, bool defer = false,
@@ -449,7 +442,6 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   a.verbose = verbose;
   a.size = n;  // (decompressing, unused)
   a.raw = raw, a.raw_out = raw_out, a.raw_in = raw_in, a.raw_n = raw_n;
-  if (!a.whole) a.whole = in;  // (decompressing, unused)
   struct Own {  // (its output so far, in out: PjArgs::own_read)
     const Buf<u8>* b;
     size_t at;
@@ -467,6 +459,9 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   c->Init(&a);
   const uint kIo = 1 << 16, kFeed = 1 << 20;
   u8* ob = (u8*)mem_alloc(kIo);
+  Buf<u8> ib;  // (compressing, an input in pieces: as much of it as is given at a time, gathered)
+  ib.Init();
+  if (C::ENC && !a.whole->flat()) ib.reserve(Min(n, (size_t)kFeed));
   err_pop(et);
   size_t pos = 0;
   bool lost = false;  // (no memory for the output: the run goes on to its end, its bytes dropped, and fails)
@@ -476,7 +471,7 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
       [&]() {
         size_t l = Min(n - pos, (size_t)kFeed);
         if (!l) c->f_quit = 1;
-        c->addinp((u8*)in + pos, (uint)l);
+        c->addinp((u8*)(C::ENC ? a.whole->view((size_t)a.base + pos, l, ib) : in + pos), (uint)l);
         pos += l;
       },
       [&](bool more) {
@@ -517,7 +512,7 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   }
   c->Quit();
   coro_free(c);
-  mem_free(ob);
+  mem_free(ob), ib.Quit();
   if (lost && r == kYieldEnd && !defer) say("pjpg: %s: out of memory\n", name);
   return r == kYieldEnd && !lost ? 0 : 1;
 }
@@ -525,7 +520,7 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
 // A segment's job: its input, its archive (compressing) or the other way
 // round, done by a thread of a Pool
 struct Job {
-  const u8* p;
+  const u8* p;  // (decompressing: its archive; compressing, its input Pool::whole's n bytes from base on)
   size_t n;
   u64 want;  // (decompressing: the output's length the table says)
   // (version 111) where its input (compressing) or output (decompressing)
@@ -553,8 +548,8 @@ struct Job {
   bool again;  // (memory ran short, beside other jobs: to be run again alone)
   int taken;   // (taken by a thread, __atomic: Pool::ord)
   PjProg pg;   // (its run's progress, the progress line's)
-  // (compressing) stored, its bytes left in the input (Pool::keep): out
-  // the 6 bytes of kLevelStored's head and the 4 of its CRC
+  // (compressing) stored, its bytes left in the input: out the 6 bytes of
+  // kLevelStored's head and the 4 of its CRC
   bool sref;
   u64 an, rawn;  // (compressing) the lengths of its archive and RAW bytes
   char name[96];
@@ -576,7 +571,7 @@ struct Pool {
   // segment's images (scan) or, after it, all segments' (ext: Job::ext_n);
   // decompressing a segmented archive, g the lock the jobs' outputs are
   // read under by those after them (seg_read())
-  const u8* whole;
+  const PjSrc* whole;
   bool scan;
   const PjRef* ext;
   // compressing, the segments' starts, njobs + 1 of them (the input's end
@@ -601,9 +596,8 @@ struct Pool {
     Pool* pl;
     size_t j;  // (its job first, if less than njobs)
   } exa[kEx];
-  // bytes that outlast the run (Tail::kept()): a segment stored,
-  // compressing, or a stored segment's output, decompressing, left there,
-  // not copied
+  // decompressing, bytes that outlast the run (Tail::kept()): a stored
+  // segment's output left there, not copied
   const Tail* kt;
   // decompressing, where the whole output's place in its file is (null: the
   // jobs' outputs in memory, Job::out)
@@ -630,7 +624,7 @@ struct Pool {
       fg.unlock();
       Job& w = jobs[wn];
       if (w.sref) {
-        oa->put(w.out.p, 6), oa->put(w.p, w.n), oa->put(w.out.p + 6, 4);
+        oa->put(w.out.p, 6), oa->put(*whole, (size_t)w.base, w.n), oa->put(w.out.p + 6, 4);
       } else {
         w.sp.write(*oa->f, oa->at, nullptr, nullptr), oa->at += w.an;
         if (rawm) w.rsp.write(*oa->rf, oa->rat, &oa->cr, &oa->rcrc), oa->rat += w.rawn;
@@ -708,13 +702,13 @@ struct Pool {
       }
     } else if (scan) {
       x.scan = true, x.scan_out = &j.refs, j.refs.clear();
-      j.rc = run<Compressor>(j.name, j.p, j.n, j.out, false, nullptr, false, nullptr, nullptr, 0, beside, &x);
+      j.rc = run<Compressor>(j.name, nullptr, j.n, j.out, false, nullptr, false, nullptr, nullptr, 0, beside, &x);
       if (j.rc) j.refs.clear();  // (none, rather than the segment lost)
       j.out.clear();
     } else {
       x.ext = ext, x.ext_n = j.ext_n, x.segb = segb, x.nsegb = njobs, x.prog = &j.pg;
       if (oa) x.raw_lim = kPiece, x.raw_full = Job::raw_full, x.raw_ctx = &j;
-      j.rc = run<Compressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, &j.raw, nullptr, 0, beside, &x, nullptr, nullptr,
+      j.rc = run<Compressor>(j.name, nullptr, j.n, j.out, verbose, &j.st, rawm, &j.raw, nullptr, 0, beside, &x, nullptr, nullptr,
                              oa ? &j.ro : nullptr);
       if (oa && rawm) {
         Job::raw_full(&j), j.raw.Quit();
@@ -724,7 +718,7 @@ struct Pool {
         }
       }
       j.an = oa ? j.sp.n : j.out.size(), j.rawn = oa ? j.rsp.n : j.raw.size();
-      // (pj_store(), coro.inc; with -r never: RAW's bytes are there for
+      // (kStoredExtra, coro.inc; with -r never: RAW's bytes are there for
       // another compressor, whatever the archive's size); a segment whose
       // coding failed (an internal check, memory), stored as it is rather
       // than the input lost, but where it is to be run again alone
@@ -734,21 +728,18 @@ struct Pool {
         j.st.Init(), j.rc = 0, st = true;
       } else if (!j.rc && !rawm && j.an > j.n + kStoredExtra)
         st = true;
-      if (st) j.an = j.n + kStoredExtra;
-      if (st && (oa || kept(j.p, j.n))) {
-        // (its bytes left in the input: Job::sref)
+      if (st) {  // (its bytes left in the input: Job::sref)
+        j.an = j.n + kStoredExtra;
         Crc32 c;
         c.Init();
-        const u32 v = c.upd(0, j.p, j.n);
+        u32 v = 0;
+        whole->each((size_t)j.base, j.n, [&](const u8* p, size_t k) { v = c.upd(v, p, k); });
         const u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelStored};
         j.out.Quit();
         const u8 e[4] = {(u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24)};
         j.out.append(head, 6), j.out.append(e, 4), j.sref = true;
         if (oa) j.sp.drop();
-      } else if (st && beside && !j.out.try_reserve(j.n + kStoredExtra))
-        j.rc = 1, mem_short_ = true;
-      else if (st)
-        j.out.clear(), pj_store(j.p, j.n, j.out);
+      }
       j.out.fit();
       if (st) j.pg.at(j.n, j.n + kStoredExtra, j.n);
     }
@@ -944,9 +935,9 @@ static bool get_vu(const u8* p, size_t& q, size_t lim, u64& v) {
   return false;
 }
 
-// a compressing job of the input in's bytes from a to b, segment i of nj
-static void job_init(Job& j, const u8* in, size_t a, size_t b, size_t i, size_t nj, const char* fn) {
-  j.p = in + a, j.n = b - a, j.want = 0, j.rc = 0;
+// a compressing job of the input's bytes from a to b, segment i of nj
+static void job_init(Job& j, size_t a, size_t b, size_t i, size_t nj, const char* fn) {
+  j.p = nullptr, j.n = b - a, j.want = 0, j.rc = 0;
   j.out.Init(), j.st.Init(), j.raw.Init(), j.rp = nullptr, j.rn = 0, j.sref = false;
   j.ready = false, j.an = j.rawn = 0, j.lost = false;
   j.base = a, j.refs.Init(), j.ext_n = 0, j.prog = 0, j.done = 0, j.pg.Init();
@@ -1003,11 +994,12 @@ static i64 seg_crop(const PjRef& a, const PjRef& b, const i32 (*tu)[256], const 
 // segment's after the one before it's) into ext and how many of them come
 // before each segment's into en (nj + 1 of them, nj the segments): the
 // segments' scan then not run again
-static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int nthr, Buf<PjRef>& ext, Buf<size_t>& en) {
+static void seg_fine(const char* fn, const PjSrc& in, Buf<u64>& cuts, int nthr, Buf<PjRef>& ext, Buf<size_t>& en) {
+  const size_t n = in.n;
   static constexpr size_t kFineLook = 64;
   Buf<u64> fc, u;
   fc.Init(), u.Init();
-  pj_segments(in, n, fc, kSegFine);
+  pj_segments(in, fc, kSegFine);
   // (the union of both, in order)
   for (size_t i = 0, k = 0; i < cuts.size() || k < fc.size();) {
     const u64 v = k >= fc.size() || (i < cuts.size() && cuts[i] <= fc[k]) ? cuts[i] : fc[k];
@@ -1022,9 +1014,9 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
   }
   const size_t np = u.size() + 1;
   Job* jobs = (Job*)mem_alloc(np * sizeof(Job));
-  for (size_t i = 0; i < np; i++) job_init(jobs[i], in, i ? (size_t)u[i - 1] : 0, i < u.size() ? (size_t)u[i] : n, i, np, fn);
+  for (size_t i = 0; i < np; i++) job_init(jobs[i], i ? (size_t)u[i - 1] : 0, i < u.size() ? (size_t)u[i] : n, i, np, fn);
   Pool pl = {jobs, np, 0, false, false, false};
-  pl.whole = in, pl.scan = true;
+  pl.whole = &in, pl.scan = true;
   pool_run(pl, nthr);
   // each finer cut kept unless spanned (sp[c] > 0: cut c, before piece c,
   // beside a piece that keeps its cuts out; si[k] > 0, summed: the cut
@@ -1062,7 +1054,11 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
     const u64 pe = jobs[c].base + jobs[c].n;
     u64 ob = 0, at = jobs[c].base;
     auto other = [&](u64 e) {
-      for (; at < e; at++) ob += in[at] != 0;
+      if (at >= e) return;
+      in.each((size_t)at, (size_t)(e - at), [&](const u8* p, size_t k) {
+        for (size_t i = 0; i < k; i++) ob += p[i] != 0;
+      });
+      at = e;
     };
     for (size_t k = 0; k < rs.size(); k++) other(Min<u64>(rs[k].at, pe)), at = Max(at, Min<u64>(rs[k].at + rs[k].len, pe));
     other(pe);
@@ -1086,6 +1082,8 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
     }
   }
   win.Quit();
+  PjAt pa;
+  pa.Init(in);
   // (bl[k]: the cut before image k spanned; tl[k]: image k a JPEG's start
   // after every image before it ends, a place to cut)
   bool* bl = (bool*)mem_alloc(ng + 1);
@@ -1097,7 +1095,7 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
       for (size_t x = 0; x < jobs[c].refs.size(); x++, k++) {
         const PjRef& b = jobs[c].refs[x];
         r += si[k], bl[k] = r > 0;
-        tl[k] = b.at >= me && b.at + 2 < n && in[b.at] == 0xFF && in[b.at + 1] == 0xD8;
+        tl[k] = b.at >= me && b.at + 2 < n && pa[(size_t)b.at] == 0xFF && pa[(size_t)b.at + 1] == 0xD8;
         me = Max(me, b.at + b.len);
       }
     bl[ng] = false, tl[ng] = false;
@@ -1130,7 +1128,7 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
       for (size_t k = g[c - 1] + 1; k < g[c + 1]; k++) {
         if (bl[k] || !tl[k]) continue;
         const PjRef& b = k < g[c] ? jobs[c - 1].refs[k - g[c - 1]] : jobs[c].refs[k - g[c]];
-        const size_t ld = pj_lead(in, (size_t)b.at);
+        const size_t ld = pj_lead(pa, (size_t)b.at);
         const u64 p = b.at - ld > last ? b.at - ld : b.at;
         if (p <= last || p >= e) continue;
         const u64 d = p > u[c - 1] ? p - u[c - 1] : u[c - 1] - p;
@@ -1154,20 +1152,20 @@ static void seg_fine(const char* fn, const u8* in, size_t n, Buf<u64>& cuts, int
 // where that is given, a segment's archive as soon as those before it are
 // there, the tables before them filled in at the end; else into out (or out
 // and tl; RAW's into raw and rtl), as those below
-static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
+static int compress1(const char* fn, const PjSrc& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
                      Buf<u8>* raw, Tail* tl, Tail* rtl, OutArc* oa) {
   Buf<u64> cuts;
   cuts.Init();
   Buf<PjRef> ext;
   Buf<size_t> en;
   ext.Init(), en.Init();
-  if (!whole) pj_segments(in.p, in.size(), cuts), seg_fine(fn, in.p, in.size(), cuts, nthr, ext, en);
+  if (!whole) pj_segments(in, cuts), seg_fine(fn, in, cuts, nthr, ext, en);
   const size_t nj = cuts.size() + 1;
   Job* jobs = (Job*)mem_alloc(nj * sizeof(Job));
-  for (size_t i = 0; i < nj; i++) job_init(jobs[i], in.p, i ? (size_t)cuts[i - 1] : 0, i < cuts.size() ? (size_t)cuts[i] : in.size(), i, nj, fn);
+  for (size_t i = 0; i < nj; i++) job_init(jobs[i], i ? (size_t)cuts[i - 1] : 0, i < cuts.size() ? (size_t)cuts[i] : in.size(), i, nj, fn);
   cuts.Quit();
   Pool pl = {jobs, nj, 0, false, verbose, raw != nullptr};
-  pl.whole = in.p, pl.kt = tl, pl.fg.open();
+  pl.whole = &in, pl.fg.open();
   // (version 111) first each segment's images (but the last's: no segment
   // after it), for the segments after it to take (PjCoro::ref_scan()); or
   // seg_fine()'s
@@ -1242,19 +1240,19 @@ static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbo
     if (oa) oa->f->put(a0, t.p, t.size());
     // (the segments' archives in tl, where there is one, rather than copied)
     for (size_t i = 0; i < nj && !oa; i++)
-      if (jobs[i].sref) {  // (tl's: Pool::keep)
+      if (jobs[i].sref) {
         u8* h = (u8*)mem_alloc(6);
         u8* e = (u8*)mem_alloc(4);
         memcpy(h, jobs[i].out.p, 6), memcpy(e, jobs[i].out.p + 6, 4);
-        tl->add(h, 6, true), tl->add(jobs[i].p, jobs[i].n, false), tl->add(e, 4, true);
+        tl->add(h, 6, true), tl->add(in, (size_t)jobs[i].base, jobs[i].n), tl->add(e, 4, true);
       } else if (tl)
         tl->take(jobs[i].out);
       else
         out.append(jobs[i].out.p, jobs[i].out.size());
   } else if (!rc && oa)
-    oa->store(in.p, in.size(), a0);
+    oa->store(in, a0);
   else if (!rc)
-    store(in.p, in.size(), out, tl);
+    store(in, out, tl);
   for (size_t i = 0; i < nj; i++) jobs[i].out.Quit(), jobs[i].raw.Quit(), jobs[i].sp.Quit(), jobs[i].rsp.Quit();
   tab.Quit(), pl.fg.close();
   mem_free(jobs);
@@ -1263,55 +1261,51 @@ static int compress1(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbo
 
 // A frame about the archive of a changed input, compressing: its head hd
 // (written to the output's file before the archive is made, at frame_at()'s
-// place), then the archive, arc or in the file already; all of it the n
-// bytes at in stored instead where that is shorter (never with raw, -r)
+// place), then the archive, arc or in the file already; all of it in
+// stored instead where that is shorter (never with raw, -r)
 static u64 frame_at(const Buf<u8>& hd, OutArc* oa) {
   if (!oa) return 0;
   const u64 a = oa->at;
   oa->put(hd.p, hd.size());
   return a;
 }
-static void frame_end(const Buf<u8>& in, Buf<u8>& hd, const Buf<u8>& arc, Buf<u8>& out, bool raw, Tail* tl, OutArc* oa, u64 a) {
+static void frame_end(const PjSrc& in, Buf<u8>& hd, const Buf<u8>& arc, Buf<u8>& out, bool raw, Tail* tl, OutArc* oa, u64 a) {
   if (oa) {
-    if (!raw && oa->at - a > in.size() + kStoredExtra) oa->store(in.p, in.size(), a);
+    if (!raw && oa->at - a > in.size() + kStoredExtra) oa->store(in, a);
     return;
   }
   out.clear();
   out.append(hd.p, hd.size()), out.append(arc.p, arc.size());
-  if (!raw && out.size() + tail_n(tl) > in.size() + kStoredExtra) store(in.p, in.size(), out, tl);
+  if (!raw && out.size() + tail_n(tl) > in.size() + kStoredExtra) store(in, out, tl);
 }
 // such a head: the level, the numbers a and b, and in's CRC-32
-static void frame_head(Buf<u8>& hd, u8 level, u64 a, const Buf<u8>& in) {
+static void frame_head(Buf<u8>& hd, u8 level, u64 a, const PjSrc& in) {
   const u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, level};
   hd.append(head, 6);
-  put_vu(hd, a), put_vu(hd, in.size()), put_le(hd, crc_par(in.p, in.size()), 4);
+  put_vu(hd, a), put_vu(hd, in.size()), put_le(hd, crc_par(in), 4);
 }
 
 // compressing: the input's long repeats as copies (version 104,
 // pj_dedup()), where it has any, in kLevelDup's frame (coro.inc) before the
 // archive of the rest, which compress1() makes
-static int compress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole,
+static int compress_dup(const char* fn, const PjSrc& in, Buf<u8>& out, bool verbose, int nthr, bool whole,
                         Stats& st, Buf<u8>* raw, Tail* tl, Tail* rtl, OutArc* oa) {
   Buf<PjCopy> cp;
   cp.Init();
-  pj_dedup(in.p, in.size(), cp);
+  pj_dedup(in, cp);
   if (cp.empty()) return compress1(fn, in, out, verbose, nthr, whole, st, raw, tl, rtl, oa);
-  Buf<u8> rest, arc, hd;
+  PjSrc rest;
+  Buf<u8> arc, hd;
   rest.Init(), arc.Init(), hd.Init();
   u64 at = 0, nc = 0;
   for (const PjCopy& c : cp) nc += c.len;
-  rest.reserve(in.size() - (size_t)nc);
-  for (const PjCopy& c : cp) rest.append(in.p + at, (size_t)(c.at - at)), at = c.at + c.len;
-  rest.append(in.p + at, in.size() - (size_t)at);
-  // (rest held with tl, where there is one: a segment of it stored is
-  // written from it)
-  if (tl && !tl->keep2) tl->keep2 = rest.p, tl->keep2_n = rest.size();
+  for (const PjCopy& c : cp) rest.add(in, (size_t)at, (size_t)(c.at - at)), at = c.at + c.len;
+  rest.add(in, (size_t)at, in.size() - (size_t)at);
   frame_head(hd, kLevelDup, cp.size(), in);
   at = 0;
   for (const PjCopy& c : cp) put_vu(hd, c.at - at), put_vu(hd, c.len), put_vu(hd, c.at - c.from), at = c.at + c.len;
   const u64 a0 = frame_at(hd, oa);
   const int rc = compress1(fn, rest, arc, verbose, nthr, whole, st, raw, tl, rtl, oa);
-  if (tl && tl->keep2 == rest.p) tl->hold.push_back(rest.p), rest.Init();
   if (!rc) {
     if (verbose) say("  copies: %zu of %" PRIu64 " bytes (version 104's long repeats)\n", cp.size(), nc);
     frame_end(in, hd, arc, out, raw, tl, oa, a0);
@@ -1399,22 +1393,23 @@ static bool sql_untable(const u8* p, size_t n, u64 want, Buf<PjSqlDb>& db, Buf<P
 // the input has any, in kLevelSql's frame (coro.inc) before the archive of
 // the input with their bytes after their cells' (pj_sql_rest()) and the
 // table after it, which compress_dup() makes
-static int compress_sql(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole,
+static int compress_sql(const char* fn, const PjSrc& in, Buf<u8>& out, bool verbose, int nthr, bool whole,
                         Stats& st, Buf<u8>* raw, Tail* tl, Tail* rtl, OutArc* oa) {
   Buf<PjSqlDb> db;
   Buf<PjChain> ch;
   Buf<u32> pg;
   db.Init(), ch.Init(), pg.Init();
-  pj_sql_find(in.p, in.size(), db, ch, pg);
+  pj_sql_find(in, db, ch, pg);
   if (ch.empty()) {
     db.Quit(), ch.Quit(), pg.Quit();
     return compress_dup(fn, in, out, verbose, nthr, whole, st, raw, tl, rtl, oa);
   }
-  Buf<u8> rest, tab, arc, hd;
+  PjSrc rest;
+  Buf<u8> tab, arc, hd;
   rest.Init(), tab.Init(), arc.Init(), hd.Init();
-  pj_sql_rest(in.p, in.size(), db, ch, pg, rest);
+  pj_sql_rest(in, db, ch, pg, rest);
   sql_table(db, ch, pg, tab);
-  rest.append(tab.p, tab.size());
+  rest.add(tab.p, tab.size());
   frame_head(hd, kLevelSql, tab.size(), in);
   const u64 a0 = frame_at(hd, oa);
   const int rc = compress_dup(fn, rest, arc, verbose, nthr, whole, st, raw, tl, rtl, oa);
@@ -1424,6 +1419,7 @@ static int compress_sql(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool ve
           ch.size(), pg.size(), db.size(), tab.size());
     frame_end(in, hd, arc, out, raw, tl, oa, a0);
   }
+  if (tl) tl->hold.push_back(tab.p), tab.Init();  // (a segment stored may have its bytes: Tail::add())
   rest.Quit(), tab.Quit(), arc.Quit(), hd.Quit(), db.Quit(), ch.Quit(), pg.Quit();
   return rc;
 }
@@ -1496,22 +1492,24 @@ static bool ogg_back(const u8* rest, size_t m, const u8* t, size_t tl, u64 want,
 // compressing: Ogg pages' headers inside packets that hold a JPEG image
 // (version 116, pj_ogg_find()), where the input has any, in kLevelOgg's
 // frame (coro.inc) before the archive of the input less them
-// (pj_ogg_rest()) and the table after it, which compress_sql() makes
-static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
+// (pj_ogg_rest()) and the table after it, which compress_sql() makes. (in:
+// in one piece)
+static int compress(const char* fn, const PjSrc& in, Buf<u8>& out, bool verbose, int nthr, bool whole, Stats& st,
                     Buf<u8>* raw, Tail* tl, Tail* rtl, OutArc* oa) {
   Buf<PjOggRun> run;
   Buf<u64> pg;  // (the headers)
   run.Init(), pg.Init();
-  pj_ogg_find(in.p, in.size(), run, pg);
+  pj_ogg_find(in.one(), in.size(), run, pg);
   if (run.empty()) {
     run.Quit(), pg.Quit();
     return compress_sql(fn, in, out, verbose, nthr, whole, st, raw, tl, rtl, oa);
   }
-  Buf<u8> rest, tab, arc, hd;
+  PjSrc rest;
+  Buf<u8> tab, arc, hd;
   rest.Init(), tab.Init(), arc.Init(), hd.Init();
-  pj_ogg_rest(in.p, in.size(), pg, rest);
-  ogg_table(in.p, run, pg, tab);
-  rest.append(tab.p, tab.size());
+  pj_ogg_rest(in.one(), in.size(), pg, rest);
+  ogg_table(in.one(), run, pg, tab);
+  rest.add(tab.p, tab.size());
   frame_head(hd, kLevelOgg, tab.size(), in);
   const u64 a0 = frame_at(hd, oa);
   const int rc = compress_sql(fn, rest, arc, verbose, nthr, whole, st, raw, tl, rtl, oa);
@@ -1521,6 +1519,7 @@ static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbos
           pg.size(), run.size(), tab.size());
     frame_end(in, hd, arc, out, raw, tl, oa, a0);
   }
+  if (tl) tl->hold.push_back(tab.p), tab.Init();  // (as compress_sql())
   rest.Quit(), tab.Quit(), arc.Quit(), run.Quit(), pg.Quit(), hd.Quit();
   return rc;
 }
@@ -2349,6 +2348,8 @@ static int main1(int argc, char** argv) {
   Tail tl, rtl;
   tl.Init(), rtl.Init();
   tl.keep = in.p, tl.keep_n = in.size();
+  PjSrc src;  // (c: the input)
+  src.Init(), src.add(in.p, in.size());
   // (the progress line where stderr is a terminal)
 #ifdef _WIN32
   const bool tty = _isatty(_fileno(stderr)) != 0;
@@ -2373,7 +2374,7 @@ static int main1(int argc, char** argv) {
   if (show) show_begin(mode == 'd' ? "decompressing" : "compressing", mode == 'd' ? arc.size() : 0, mode == 'd' ? 0 : in.size());
   u64 t0 = now_ms();
   int rc = mode == 'd' ? decompress(fin, arc, out, verbose, nthr, st, rawfn ? &raw : nullptr, rawfn, &tl, of.on ? &to : nullptr)
-                       : compress(fin, in, out, verbose, nthr, whole, st, rawfn ? &raw : nullptr, stream ? nullptr : &tl,
+                       : compress(fin, src, out, verbose, nthr, whole, st, rawfn ? &raw : nullptr, stream ? nullptr : &tl,
                                   rawfn && !stream ? &rtl : nullptr, stream ? &oa : nullptr);
   u64 t1 = now_ms();
   if (rc || verbose) show_end();
@@ -2404,7 +2405,7 @@ static int main1(int argc, char** argv) {
   if (skip) snprintf(vs, sizeof vs, ", the archive after %zu bytes", skip);
   if (verify) {
     // the archive decompressed in memory and compared before it is written;
-    // one that does not give the input back stored instead (pj_store()),
+    // one that does not give the input back stored instead (store()),
     // but with -r, whose archive is never stored: nothing written then
     Stats sb;
     sb.Init();
@@ -2418,7 +2419,7 @@ static int main1(int argc, char** argv) {
     }
     if (!ok) {
       say("pjpg: %s: the archive does not decompress to the input: stored as it is instead\n", fin);
-      store(in.p, in.size(), out, &tl);
+      store(src, out, &tl);
     }
     snprintf(vs, sizeof vs, ok ? ", verified in %" PRIu64 " ms" : ", stored (%" PRIu64 " ms)", now_ms() - t1);
   }
