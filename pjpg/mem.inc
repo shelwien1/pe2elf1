@@ -114,14 +114,24 @@ struct Buf {
     p = (T*)mem_realloc(p, m * sizeof(T));
     cap = m;
   }
+  // the same, false (and nothing changed) where there is no memory for it
+  bool try_reserve(size_t m) {
+    if (m <= cap) return true;
+    T* q = m > SIZE_MAX / sizeof(T) ? nullptr : (T*)realloc(p, m * sizeof(T));
+    if (!q) return false;
+    p = q, cap = m;
+    return true;
+  }
   // no more room than the elements take (a large one's pages let go)
   void fit() {
-    if (cap > n && n) p = (T*)mem_realloc(p, n * sizeof(T)), cap = n;
+    if (cap <= n || !n) return;
+    if (T* q = (T*)realloc(p, n * sizeof(T))) p = q, cap = n;
   }
   // and room as the elements grow: twice as much each time
   void room(size_t m) {
     if (m > cap) reserve(m > 2 * cap ? m : 2 * cap);
   }
+  bool try_room(size_t m) { return m <= cap || try_reserve(m > 2 * cap ? m : 2 * cap) || try_reserve(m); }
   // m elements, the new ones zero (or v)
   void resize(size_t m) {
     room(m);

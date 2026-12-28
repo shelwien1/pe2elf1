@@ -69,28 +69,43 @@ struct Thread {
 
 // fn(ctx, i) for each i below n, by this thread and as many of thr_free's
 // as are left (15 at most), each i taken by one (in no set order: fn's
-// results by i, the same whatever the threads)
+// results by i, the same whatever the threads). An error in one (memory
+// that ran short: fn raises no other) ends them all, and is then raised
+// here, once the threads are joined
 struct ParFor {
   size_t n, next;
   void (*fn)(void*, size_t);
   void* ctx;
+  int err;        // (the first error's: 1 taken, __atomic)
+  char why[256];  // (and what it was)
   static void* work(void* a) {
     ParFor& f = *(ParFor*)a;
-    for (;;) {
-      const size_t i = __atomic_fetch_add(&f.next, (size_t)1, __ATOMIC_RELAXED);
-      if (i >= f.n) return nullptr;
-      f.fn(f.ctx, i);
-    }
+    // (this thread's traps put aside: err_fatal() goes to the outermost)
+    ErrTrap* const up = err_hold();
+    ErrTrap t;
+    if (!setjmp(t.jb)) {
+      err_push(t);
+      for (;;) {
+        const size_t i = __atomic_fetch_add(&f.next, (size_t)1, __ATOMIC_RELAXED);
+        if (i >= f.n || __atomic_load_n(&f.err, __ATOMIC_RELAXED)) break;
+        f.fn(f.ctx, i);
+      }
+      err_pop(t);
+    } else if (!__atomic_exchange_n(&f.err, 1, __ATOMIC_ACQ_REL))
+      memcpy(f.why, t.why, sizeof f.why);
+    err_resume(up);
+    return nullptr;
   }
 };
 static void par_for(size_t n, void (*fn)(void*, size_t), void* ctx) {
-  ParFor f = {n, 0, fn, ctx};
+  ParFor f = {n, 0, fn, ctx, 0, {}};
   Thread t[15];
   int k = 0;
   for (; k < 15 && (size_t)k + 1 < n; k++)
     if (!t[k].start(ParFor::work, &f, (size_t)1 << 20)) break;
   ParFor::work(&f);
   for (int i = 0; i < k; i++) t[i].join();
+  if (f.err) err_fatal(f.why);
 }
 
 // a count that only grows (raise()), and a stop: wait(n) returns once the

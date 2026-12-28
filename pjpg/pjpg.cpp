@@ -344,7 +344,19 @@ template <class C>
 static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verbose, Stats* st, bool raw = false,
                Buf<u8>* raw_out = nullptr, const u8* raw_in = nullptr, size_t raw_n = 0, bool defer = false,
                const PjArgs* x = nullptr, Gate* g = nullptr, u64* prog = nullptr) {
-  C* c = coro_new<C>();
+  // (an error outside the coroutine, whose traps are its own: no memory for
+  // it or its buffer, here, or for the output's bytes, below: the run fails,
+  // not the program)
+  C* volatile vc = nullptr;
+  ErrTrap et;
+  if (setjmp(et.jb)) {
+    if (vc) coro_free((C*)vc);  // (what its Init() took, if anything, lost)
+    if (!(defer && mem_short_) && !(x && x->scan)) say("pjpg: %s: %s\n", name, et.why);
+    return 1;
+  }
+  err_push(et);
+  C* const c = coro_new<C>();
+  vc = c;
   PjArgs a;
   a.Init();
   if (x) a = *x;
@@ -360,7 +372,9 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   c->Init(&a);
   const uint kIo = 1 << 16, kFeed = 1 << 20;
   u8* ob = (u8*)mem_alloc(kIo);
+  err_pop(et);
   size_t pos = 0;
+  bool lost = false;  // (no memory for the output: the run goes on to its end, its bytes dropped, and fails)
   c->addout(ob, kIo);
   uint r = drive(
       *c,
@@ -373,7 +387,10 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
       [&](bool more) {
         uint l = c->getoutsize();
         if (g) g->lock();
-        out.append(c->outbeg, l);
+        if (!lost && out.try_room(out.size() + l))
+          out.append(c->outbeg, l);
+        else
+          lost = mem_short_ = true;
         if (g) *prog = out.size(), g->wake(), g->unlock();
         if (more) c->addout(ob, kIo);
       },
@@ -388,7 +405,8 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   // (version 117) compressing, the trials' choices after the archive's
   // first six bytes, kLevelVc in its level byte (PjCoro::vc_out())
   const size_t h = a.out_base + 6, k = vco.size();
-  if (C::ENC && r == kYieldEnd && k && out.size() >= h) {
+  if (C::ENC && r == kYieldEnd && !lost && k && !out.try_room(out.size() + k)) lost = mem_short_ = true;
+  if (C::ENC && r == kYieldEnd && !lost && k && out.size() >= h) {
     out.resize(out.size() + k);
     memmove(out.p + h + k, out.p + h, out.size() - h - k);
     memcpy(out.p + h, vco.p, k);
@@ -398,7 +416,8 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   c->Quit();
   coro_free(c);
   mem_free(ob);
-  return r == kYieldEnd ? 0 : 1;
+  if (lost && r == kYieldEnd && !defer) say("pjpg: %s: out of memory\n", name);
+  return r == kYieldEnd && !lost ? 0 : 1;
 }
 
 // A segment's job: its input, its archive (compressing) or the other way
@@ -484,11 +503,12 @@ struct Pool {
     j.out.clear(), j.raw.clear(), j.st.Init(), j.prog = 0, j.done = 0, j.sref = false;
     // (its output's room taken at once, not doubled as it grows: an
     // archive's as long as its input and a little more, an output's as the
-    // table says, but no more than 16 times its archive and a megabyte)
+    // table says, but no more than 16 times its archive and a megabyte; or
+    // not, where there is no memory for it)
     if (dec)
-      j.out.reserve((size_t)Min<u64>(j.want, (u64)j.n * 16 + ((u64)1 << 20)));
+      j.out.try_reserve((size_t)Min<u64>(j.want, (u64)j.n * 16 + ((u64)1 << 20)));
     else if (!scan)
-      j.out.reserve(j.n + j.n / 32 + ((size_t)1 << 16));
+      j.out.try_reserve(j.n + j.n / 32 + ((size_t)1 << 16));
     if (g) g->unlock();
     PjArgs x;
     x.Init();
@@ -546,7 +566,9 @@ struct Pool {
         j.out.Quit();
         const u8 e[4] = {(u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24)};
         j.out.append(head, 6), j.out.append(e, 4), j.sref = true;
-      } else if (st)
+      } else if (st && beside && !j.out.try_reserve(j.n + kStoredExtra))
+        j.rc = 1, mem_short_ = true;
+      else if (st)
         j.out.clear(), pj_store(j.p, j.n, j.out);
       j.out.fit();
     }
@@ -607,7 +629,15 @@ struct Pool {
       const size_t i = __atomic_fetch_add(&next, (size_t)1, __ATOMIC_RELAXED);
       if (i >= njobs) break;
       const size_t k = ord ? ord[i] : i;
-      if (ord && __atomic_exchange_n(&jobs[k].taken, 1, __ATOMIC_ACQ_REL)) continue;  // (given a thread of its own)
+      if (ord && __atomic_exchange_n(&jobs[k].taken, 1, __ATOMIC_ACQ_REL)) {
+        // (given a thread of its own; or not, where none could be made:
+        // seg_read() lets it go again before it unlocks)
+        if (!g) continue;
+        g->lock();
+        const bool gone = __atomic_exchange_n(&jobs[k].taken, 1, __ATOMIC_ACQ_REL);
+        g->unlock();
+        if (gone) continue;
+      }
       job(jobs[k], shared);
     }
     if (g) g->lock(), act--, g->unlock();
@@ -1730,16 +1760,20 @@ static int arc_frame(const u8* p, size_t n, size_t stop, bool anyv, size_t& in, 
 // checked without decoding it: its first six bytes, a frame's table and the
 // archive inside it (frames nest in decompress()'s order: of kind k or
 // after), a segmented one's table to the input's end, a stored one's CRC-32
-static bool arc_at(const u8* p, size_t n, int k) {
+// (left: the bytes the search's CRCs may still read; none where one would
+// read more)
+static bool arc_at(const u8* p, size_t n, int k, u64& left) {
   if (n < 6 || memcmp(p, kMagic, 4) || p[4] < kVersionMin || p[4] > kVersion) return false;
   size_t in = 0, len = 0;
   const int f = arc_frame(p, n, n, false, in, len);
-  if (f >= 0) return f >= k && arc_at(p + in, len, f + 1);
+  if (f >= 0) return f >= k && arc_at(p + in, len, f + 1, left);
   const u8 v = p[4], l = p[5];
   if (l == kLevelStored) {
+    if (n < 10 || n > left) return false;
+    left -= n;
     Crc32 c;
     c.Init();
-    return n >= 10 && c.upd(0, p + 6, n - 10) == (u32)get_le(p + n - 4, 4);
+    return c.upd(0, p + 6, n - 10) == (u32)get_le(p + n - 4, 4);
   }
   // (a run's: its level byte less the bands' and trials' flags, coro.inc)
   const int fl = (v >= 101 ? kLevelBands : 0) | (v >= 117 ? kLevelVc : 0), lev = l & ~fl;
@@ -1753,14 +1787,17 @@ static bool arc_at(const u8* p, size_t n, int k) {
 // of the output alone (*bad that frame's place, else SIZE_MAX): a place
 // before it holding kMagic and a version (its level byte damaged), or a
 // frame's table whose archive it is, one of kMagic's bytes or the version
-// differing
+// differing. The CRCs of stored archives' heads found read 64 times the
+// input at most: an input full of such heads, each one's bytes going on to
+// its end, would take time by its length's square
 static size_t arc_find(const u8* p, size_t n, size_t& bad) {
   bad = SIZE_MAX;
+  u64 left = (u64)n * 64;
   for (size_t c = 1; c + 6 <= n; c++) {
     const u8* f = (const u8*)memchr(p + c, kMagic[0], n - 5 - c);
     if (!f) break;
     c = (size_t)(f - p);
-    if (memcmp(f, kMagic, 4) || !arc_at(f, n - c, 0)) continue;
+    if (memcmp(f, kMagic, 4) || !arc_at(f, n - c, 0, left)) continue;
     for (size_t s = 0; s < c; s++) {
       const int d = (p[s] != kMagic[0]) + (p[s + 1] != kMagic[1]) + (p[s + 2] != kMagic[2]) + (p[s + 3] != kMagic[3]) +
                     (p[s + 4] < kVersionMin || p[s + 4] > kVersion);

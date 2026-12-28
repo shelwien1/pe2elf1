@@ -545,6 +545,10 @@ static INLINE i64 jc_res(const jcorner& c) {
   const i64 m = ((i64)1 << 40) >> -c.s;
   return q_clamp<i64>(r, -m, m) << -c.s;
 }
+// D, to divide by: 0 where the noise's multiple has fallen to 0 (hundreds
+// of blocks alike) and the unknowns left are too small for a variance at
+// the scale (steps of 65535 beside steps of 1)
+static INLINE i64 jc_div(const jcorner& c) { return c.dn > 0 ? c.dn : 1; }
 // 1024 sqrt(i / 1024), i 0 to 1024
 struct jc_sqtab {
   u16 v[1025];
@@ -572,7 +576,7 @@ static INLINE i32 jc_p(const jcorner& c, int j, i64 g, i64 r, const i32* q, cons
 }
 // a value's: unknown j's blend b (its error too)
 static INLINE void jc_adj(const jcorner& c, int j, const i32* q, const u64* qm, jblend& b) {
-  const i64 g = ((i64)c.hv[j] << 20) / c.dn;
+  const i64 g = ((i64)c.hv[j] << 20) / jc_div(c);
   b.p = jc_p(c, j, g, jc_res(c), q, qm);
   const i64 f = ((i64)1 << 20) - (((i64)q_abs(jc_h(j)) * q_abs64(g)) >> 14);
   const i64 e = (i64)c.e[j] * jc_sq.v[q_clamp<i64>(f, 0, (i64)1 << 20) >> 10] >> 10;
@@ -581,7 +585,7 @@ static INLINE void jc_adj(const jcorner& c, int j, const i32* q, const u64* qm, 
 // a count's: edge's seven blends (bl[1] to bl[7]; their errors are not
 // read), each gain by one reciprocal of D
 static INLINE void jc_count(const jcorner& c, int edge, const i32* q, const u64* qm, jblend* bl) {
-  const i64 inv = ((i64)1 << 56) / c.dn, r = jc_res(c);
+  const i64 inv = ((i64)1 << 56) / jc_div(c), r = jc_res(c);
   for (int i = 1; i < 8; i++) {
     const int j = edge * 7 + i - 1;
     bl[i].p = jc_p(c, j, (i64)c.hv[j] * inv >> 36, r, q, qm);
