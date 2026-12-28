@@ -1779,7 +1779,7 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 ## Use
 
 ```
-pjpg c [-v] [-q] [-s] [-b] [-y] [-t N] [-r RAW] IN OUT  compress
+pjpg c [-v] [-q] [-s] [-b] [-y] [-t N] [-r RAW] [-thumb FILE[:WxH[,CxR]]] IN OUT  compress
 pjpg d [-v] [-q] [-t N] [-r RAW] IN OUT                 decompress
 pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare
 ```
@@ -1946,6 +1946,43 @@ bytes the archive codes. `t` keeps RAW in memory and writes nothing. `c` and `d`
 IN, OUT and RAW where any two of them are one file (by device and inode, or Windows' volume
 and file index, so links and other spellings of a name are caught): RAW written and the
 archive then written over it would lose RAW's bytes.
+
+`-thumb FILE[:WxH[,CxR]]` (`c` and `a`) also writes a small JPEG picture of the input's first
+images to FILE; the archive is the same with it and without. W and H are the box, in pixels, of
+one image's thumbnail (width by height; 160x120 where they are not given), which it fits into,
+its shape kept, never enlarged, upright by its EXIF orientation. C and R (1x1 where they are not
+given; `FILE:,16x8` gives them alone) are the columns and rows of a sheet of such boxes, filled
+in rows by the first C times R images, on mid grey; an input with fewer has the rows (or, in a
+sheet of one row, the columns) it does not reach left out, and one image alone makes a picture of
+its own thumbnail's size, without a border. What follows FILE's last `:` is taken for sizes only
+where it is digits, `x` and `,` alone, so `C:\t.jpg` is a name; a size of 0, a side of the
+picture over 65535 or more than 2^28 pixels is refused.
+
+```
+pjpg c -thumb t.jpg IN OUT                  the first image, 160x120 at most
+pjpg c -thumb t.jpg:64x128 IN OUT           64x128 at most
+pjpg c -thumb t.jpg:160x120,16x8 IN OUT     the first 128 images, 2560x960
+```
+
+- The images counted are those `pjpg` finds as it compresses: whole JPEG files, or images inside
+  any other file, in base64, hex, ASCII85 and C arrays too. Not counted: a thumbnail inside an
+  image's segments, the images an image's MPF index lists (a camera's preview, an HDR photograph's
+  gain map, a stereo pair's second view), and an image that is another tile's at half its size or
+  less (a raw file's preview, `x.jpg` beside `x_small.jpg`): the larger is kept. Not seen: images
+  whose bytes a container cuts up (HTTP chunks, SQLite pages, Ogg packets). Passed over: lossless
+  JPEG and JPEG-LS, and strips whose tables are elsewhere (TIFF).
+- An image's own thumbnail (in its segments, or a preview of its MPF index) is taken where it is
+  whole and WxH, or the size the image itself would have in the box give or take a pixel; for one image not
+  turned by its orientation its bytes are written as they are. Otherwise the image is reduced from
+  its coefficients: only as much of each block's inverse DCT as gives twice the size wanted.
+- The picture is a baseline JPEG image, 4:2:0 (grey where all its images are) at quality 75. An
+  ICC profile of the image is not applied nor kept.
+- With no image to show, nothing is written to FILE, which is said, and the archive is made as
+  ever (exit status 0). FILE that cannot be written gives 2, and memory that runs short for the
+  picture 1, with the archive written.
+
+`cat t.jpg OUT > OUT.jpg` (Windows: `copy /b t.jpg+OUT OUT.jpg`) puts the picture in front of the
+archive: a viewer shows it, and `d` finds the archive after it (above).
 
 ## What is recoded
 
@@ -2786,6 +2823,7 @@ reaches) and size.
 | `test/damage.py input PJPG FILE...` | damaged JPEGs (flips, cuts, insertions) round-trip |
 | `make san` | `./pjpg-san` (GCC, ASan and UBSan) for the two above; run with `ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0:intercept_memcpy=0` (the coroutines copy their stacks) |
 | `make nofp` | `./pjpg-nofp`, built with GCC's `-mgeneral-regs-only`, which refuses any floating-point or vector code; it must write the same archives |
+| `python3 -I test/thumb.py PJPG A.jpg DIR [JPEG...]` | `-thumb`'s pictures against exact reductions by numpy: sizes, samplings, orientations, sheets, thumbnails and previews taken or not counted, damage, the option's forms; the JPEGs named after them too, and their archives the same without it (Pillow, numpy) |
 | `python3 -I test/planes.py FILE...` | the coefficient planes pjpg captures equal those komla-jpeg decodes (`test/kjplanes.cpp`): corpus 46 the same, 6 komla-jpeg does not decode |
 | `python3 -I test/trace.py FILE...` | the predictions, block by block, against komla-jpeg -3 (reference fits; images of one image and one stripe): corpus at least 99.85 % equal, the rest off by 1 or 2 (pjpg's integer DCT and fit outputs) |
 | `test/mkcorpus.py SRC.jpg DIR` | a corpus of variants of one photograph (Pillow), the cases around images (Motion JPEG frames and a TIFF's JPEG strips among them), and five lossless images (RGB, a camera's Bayer mosaic, 16-bit grey with a point transform and restarts, a Canon sRAW's YCbCr with Y sampled 2x1, the Bayer mosaic cut short) |

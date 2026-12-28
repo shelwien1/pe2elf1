@@ -1077,6 +1077,17 @@ inline bool pj_text_at(const u8* p, size_t n, size_t c) {
   auto is = [&](const char* s, size_t l) { return c + l <= n && !memcmp(p + c, s, l); };
   return is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6) || is("ffd8ff", 6) || is("FFD8FF", 6) || pj_a85_at(p, n, c) || pj_carr_at(p, n, c) || pj_b64_at(p, n, c);
 }
+// the text at p[c] (pj_text_at()'s) decoded into out, max bytes of it:
+// where it ends (0: none starts there)
+inline size_t pj_text_dec(const u8* p, size_t n, size_t c, size_t max, Buf<u8>& out) {
+  auto is = [&](const char* s, size_t l) { return c + l <= n && !memcmp(p + c, s, l); };
+  if (is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6)) return pj_b64_dec(p, n, c, n, max, out);
+  if (is("ffd8ff", 6) || is("FFD8FF", 6)) return pj_hex_dec(p, n, c, max, out);
+  if (pj_a85_at(p, n, c)) return pj_a85_dec(p, n, c, max, out);
+  if (pj_carr_at(p, n, c)) return pj_carr_dec(p, n, c, max, out);
+  if (pj_b64_at(p, n, c)) return pj_b64_dec(p, n, c, n, max, out);
+  return 0;
+}
 // where the text that holds it ends: the first byte from p[c] on that is
 // not one of base64's or hex's (ASCII85's), nor of their line ends and indents
 inline size_t pj_text_end(const u8* p, size_t n, size_t c) {
@@ -2188,6 +2199,26 @@ static uint dnl_walk(const u8* p, size_t n, bool& more) {
       return (uint)p[j + 4] << 8 | p[j + 5];
     }
     i += 2 + len;
+  }
+}
+
+// p parses the n bytes at b, an image, as an archive of version ver reads
+// it: its PJPG_QUIT or PJPG_ERR
+static uint parser_run(pjpg* p, const u8* b, size_t n, int ver) {
+  parser_reset(p, 1, ver);
+  bool more;
+  p->dnl_hint = dnl_walk(b, n, more);
+  p->f_noleft = 0;
+  p->f_rix = 1;
+  p->t_src = b, p->t_len = n;
+  size_t fp = 0;
+  for (;;) {
+    uint r = p->coro_call(p);
+    if (r != 1) return r;
+    const size_t k = Min(n - fp, (size_t)1 << 20);
+    if (!k) p->f_quit = 1;
+    p->feed((u8*)b + fp, (uint)k);  // (the parser reads it alone)
+    fp += k;
   }
 }
 
@@ -6414,25 +6445,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     return nb <= ((u64)1 << 20) && (u64)ji.pw[0] * (u64)ji.ph[0] >= 64;
   }
   // jp parses the n bytes at b: its PJPG_QUIT or PJPG_ERR
-  uint parse_at(const u8* b, size_t n) {
-    parser_reset(jp, 1, arc_ver);
-    jp->gp = nullptr, jp->n_gp = 0;
-    bool more;
-    jp->dnl_hint = dnl_walk(b, n, more);
-    jp->jl_cs = 0;
-    jp->f_noleft = 0;
-    jp->f_rix = 1;
-    jp->t_src = b, jp->t_len = n;
-    size_t fp = 0;
-    for (;;) {
-      uint r = jp->coro_call(jp);
-      if (r != 1) return r;
-      const size_t k = Min(n - fp, (size_t)1 << 20);
-      if (!k) jp->f_quit = 1;
-      jp->feed((u8*)b + fp, (uint)k);  // (the parser reads it alone)
-      fp += k;
-    }
-  }
+  uint parse_at(const u8* b, size_t n) { return parser_run(jp, b, n, arc_ver); }
   // jr parses the n bytes at b as an image (all of them, where whole; else
   // as many as it takes, in len), the walk's state its: true where it may
   // be kept (ref_ok()), its blocks in nb. ref_end() puts the state back.
@@ -7487,21 +7500,9 @@ struct PjCoro : JModel<f_DEC, LV> {
     for (size_t t = a; t < b; t++) {
       const u8 x = p[t];
       if (!(pj_b64c(x) || x == '\\') || (t && (pj_b64c(p[t - 1]) || p[t - 1] == '\\'))) continue;
-      auto is = [&](const char* q, size_t l) { return t + l <= n && !memcmp(p + t, q, l); };
-      const size_t M = (size_t)1 << 20;
-      if (is("/9j/", 4) || is("_9j_", 4) || is("\\/9j\\/", 6))
-        te = pj_b64_dec(p, n, t, n, M, nf_buf);
-      else if (is("ffd8ff", 6) || is("FFD8FF", 6))
-        te = pj_hex_dec(p, n, t, M, nf_buf);
-      else if (pj_a85_at(p, n, t))
-        te = pj_a85_dec(p, n, t, M, nf_buf);
-      else if (pj_carr_at(p, n, t))
-        te = pj_carr_dec(p, n, t, M, nf_buf);
-      else if (pj_b64_at(p, n, t))
-        te = pj_b64_dec(p, n, t, n, M, nf_buf);
-      else
-        continue;
-      te = Max(te, t + 1);
+      const size_t k = pj_text_dec(p, n, t, (size_t)1 << 20, nf_buf);
+      if (!k) continue;
+      te = Max(k, t + 1);
       const size_t D = nf_buf.size();
       for (size_t i = 0; i + 2 < D; i++)
         if (nf_buf[i] == 0xFF && nf_buf[i + 1] == 0xD8 && nf_buf[i + 2] == 0xFF) return pj_frame_at(nf_buf.data(), D, i, g);

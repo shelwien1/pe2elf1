@@ -82,4 +82,5 @@ using pjpg_fw::Max;
 #include "jmodel.inc"
 #include "md5.inc"
 #include "coro.inc"
+#include "thumb.inc"
 }  // namespace pj

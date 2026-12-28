@@ -1911,10 +1911,25 @@ static bool write_file(const char* fn, const Buf<u8>& b, const Tail& t) {
   return put_file(fn, b, t) == 1;
 }
 
+// (c's -thumb) the picture of in's first images (thumb.inc) into out, r
+// what it is: false where memory ran short (why said)
+static bool thumb_run(const char* fn, const Buf<u8>& in, const ThumbOpt& o, Buf<u8>& out, ThumbInfo& r) {
+  ErrTrap t;
+  if (setjmp(t.jb)) {
+    say("pjpg: %s: no thumbnail: %s\n", fn, t.why);
+    return false;
+  }
+  err_push(t);
+  thumb_make(in.p, in.size(), o, out, r);
+  err_pop(t);
+  return true;
+}
+
 static int usage() {
   fputs(
       "pjpg - lossless JPEG recompressor\n"
-      "  pjpg c [-v] [-q] [-s] [-b] [-y] [-t N] [-r RAW] IN OUT  compress\n"
+      "  pjpg c [-v] [-q] [-s] [-b] [-y] [-t N] [-r RAW]\n"
+      "         [-thumb FILE[:WxH[,CxR]]] IN OUT                 compress\n"
       "  pjpg d [-v] [-q] [-t N] [-r RAW] IN OUT                 decompress\n"
       "        (IN may hold other bytes before the archive, such as a preview\n"
       "        image put in front of it: the archive is found after them)\n"
@@ -1938,7 +1953,12 @@ static int usage() {
       "  -r RAW: the bytes pjpg has no model of its own for (all but images,\n"
       "        their headers and ICC profiles) written to RAW as they are, not\n"
       "        coded, for another compressor; d reads them from RAW (t: kept in\n"
-      "        memory, nothing written)\n",
+      "        memory, nothing written)\n"
+      "  -thumb FILE[:WxH[,CxR]]: a JPEG thumbnail of IN's first image written to\n"
+      "        FILE, W by H pixels at most (default 160x120), its shape kept; with\n"
+      "        CxR a sheet of the first C times R images, C across and R down\n"
+      "        (thumbnails inside images are not counted, and are used where they\n"
+      "        have that size)\n",
       stderr);
   return 2;
 }
@@ -1950,10 +1970,14 @@ static int main1(int argc, char** argv) {
   int i = 2, nthr = Min(ncpu(), 8);
   bool verbose = false, whole = false, verify = false, quiet = false;
   const char* rawfn = nullptr;  // (-r)
+  ThumbOpt th = {};             // (-thumb)
+  char thfn[4096];
   for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
     if (argv[i][1] == 'r') {
       rawfn = argv[i][2] ? argv[i] + 2 : i + 1 < argc ? argv[++i] : "";
       if (!*rawfn) return usage();
+    } else if (!strcmp(argv[i], "-thumb") && (mode == 'c' || mode == 'a')) {
+      if (++i >= argc || !thumb_opt(argv[i], th, thfn, sizeof thfn)) return usage();
     } else if (!strcmp(argv[i], "-v"))
       verbose = true;
     else if (!strcmp(argv[i], "-q"))
@@ -1988,9 +2012,9 @@ static int main1(int argc, char** argv) {
   } else
     return usage();
   if (mode != 't') {
-    const char* nm[3] = {fin, fout, rawfn};
-    for (int a = 0; a < 3; a++)
-      for (int b = a + 1; b < 3; b++)
+    const char* nm[4] = {fin, fout, rawfn, th.fn};
+    for (int a = 0; a < 4; a++)
+      for (int b = a + 1; b < 4; b++)
         if (nm[a] && nm[b] && same_file(nm[a], nm[b])) {
           say("pjpg: %s and %s are the same file\n", nm[a], nm[b]);
           return 2;
@@ -2094,9 +2118,31 @@ static int main1(int argc, char** argv) {
     say("pjpg: cannot write %s\n", fout);
     return 2;
   }
+  int rt = 0;  // (-thumb's: the archive is whole without it)
   say("%s: %zu -> %" PRIu64 "%s, %" PRIu64 " ms%s\n", fin, in.size(), (u64)out.size() + tl.n, mode == 'd' ? "" : rs,
       t1 - t0, vs);
-  return 0;
+  if (th.fn) {
+    Buf<u8> pic;
+    pic.Init();
+    ThumbInfo r;
+    Tail none;
+    none.Init();
+    t0 = now_ms();
+    if (!thumb_run(fin, in, th, pic, r))
+      rt = 1;
+    else if (!r.n)
+      say("pjpg: %s: no image for a thumbnail: %s not written\n", fin, th.fn);
+    else if (!write_file(th.fn, pic, none)) {
+      say("pjpg: cannot write %s\n", th.fn);
+      rt = 2;
+    } else {
+      char hs[48] = "";
+      if (r.held) snprintf(hs, sizeof hs, r.n == 1 ? " (its own thumbnail)" : " (%zu by their own thumbnails)", r.held);
+      say("%s: %dx%d, %zu bytes, %zu image%s%s, %" PRIu64 " ms\n", th.fn, r.w, r.h, pic.size(), r.n, r.n == 1 ? "" : "s", hs,
+          now_ms() - t0);
+    }
+  }
+  return rt;
 }
 
 }  // namespace pj
