@@ -44,6 +44,7 @@ static const char* kNetClSrc = R"CLSRC(
 // CPU runtime) take a slow path for every barrier
 #define ACT(t, ln) ((t)*NLP+(ln))
 #define PRAG(x) _Pragma(#x)
+#define ALL(i, n) _Pragma("unroll") for( int i = 0; i<(n); i++ )
 #if BV==4
 typedef float4 fv;
 #define VL(i, p) vload4(i, p)
@@ -274,25 +275,34 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       erb[l][r] = er; sbb[l][r] = sb; ndb[l][r] = nd; lbb[l][r] = lb;
     } }
     barrier(CLK_LOCAL_MEM_FENCE);
+    // the partial sums: a lane's old values loaded before any is stored (a
+    // byte's nodes differ: no word twice), so its loads are on their way
+    // together, not one round trip each
     if( r<E ) { LANES(l) {
-      float dy = 0;
+      float vq[8], vp[8], dy = 0;
       const int ln = g0+l;
-      EACH(b, 8) {
+      ALL(b, 8) {
+        const int nd = ndb[l][b];
+        vq[b] = nd>=0 ? Q[L.V+nd*E+r] : 0.0f;
+        vp[b] = nd>=0 ? VP[(ln*NN+nd)*E+r] : 0.0f;
+      }
+      ALL(b, 8) {
         const int nd = ndb[l][b];
         if( nd>=0 ) {
-          dy += erb[l][b]*Q[L.V+nd*E+r];
-          VP[(ln*NN+nd)*E+r] += erb[l][b]*ys[l][r];
+          dy += erb[l][b]*vq[b];
+          VP[(ln*NN+nd)*E+r] = vp[b]+erb[l][b]*ys[l][r];
         }
       }
       ADY[ACT(t, ln)*E+r] = dy*my[l];
     } }
     if( r==H-1 ) { LANES(l) {
-      float dg = 0;
+      float vb[8], dg = 0;
       const int ln = g0+l;
-      for( int b = 0; b<8; b++ ) {
+      ALL(b, 8) vb[b] = ndb[l][b]>=0 ? VBP[ln*NN+ndb[l][b]] : 0.0f;
+      ALL(b, 8) {
         dg += erb[l][b]*sbb[l][b];
         lossacc[l] += lbb[l][b];
-        if( ndb[l][b]>=0 ) VBP[ln*NN+ndb[l][b]] += erb[l][b];
+        if( ndb[l][b]>=0 ) VBP[ln*NN+ndb[l][b]] = vb[b]+erb[l][b];
       }
       dgb[l][t] = mg[l]==1.0f || mg[l]*dg>0.0f ? dg : 0.0f;
     } }
@@ -357,7 +367,9 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
         const fv qz = VL(j*E+r, QB+L.ZX), qr = VL(j*E+r, QB+L.RX), qc = VL(j*E+r, QB+L.CX);
         LANES(l) u[l] += qz*VL(j, dzs[l])+qr*VL(j, drs[l])+qc*VL(j, dcs[l]);
       }
-      LANES(l) EP[((g0+l)*(A+1)+symb[l][t])*E+r] += VSUM(u[l]);
+      float ep[LB];                     // (the lanes' sums differ: loaded together)
+      LANES(l) ep[l] = EP[((g0+l)*(A+1)+symb[l][t])*E+r];
+      LANES(l) EP[((g0+l)*(A+1)+symb[l][t])*E+r] = ep[l]+VSUM(u[l]);
     }
     LANES(l) {
       const int al = a1+l*H;
@@ -514,7 +526,6 @@ __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* 
 #define TS 16
 #define TA 64
 #define TB 32
-#define ALL(i, n) _Pragma("unroll") for( int i = 0; i<(n); i++ )
 __kernel __attribute__((reqd_work_group_size(TS, TS, 1)))
 void net_wgemm(__global const float* Q, __global const int* SYM,
                __global const float* AH, __global const float* ARH, __global const float* ADY, __global const float* ADZ, __global const float* ADR, __global const float* ADC,
