@@ -1784,6 +1784,14 @@ pjpg d [-v] [-q] [-t N] [-r RAW] IN OUT                 decompress
 pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare
 ```
 
+IN `-` is standard input, for `c`, `d` and `t` (`curl -s URL | pjpg c - photo.pjpg`), and so is
+the RAW that `d` reads, but not both; the messages call it `(stdin)`. It is read whole before
+the coding starts; sent from a file of 16 MB or more (`< FILE`), it is mapped as a named one is,
+from a pipe held in memory. OUT, the RAW that `c` writes and `-thumb`'s FILE cannot be `-`:
+writing to standard output is not supported, and pjpg says so before it reads anything (exit
+status 2). A file named `-` is `./-`. On Windows use `cmd` for this: PowerShell before 7.4 passes
+text, not bytes, through a pipe.
+
 `d`'s IN may hold other bytes before the archive (since the release after version 135), such as
 a small preview image put in front of it (`cat preview.jpg a.pjpg > a.jpg`; on Windows
 `copy /b preview.jpg+a.pjpg a.jpg`): an image viewer shows the preview, ignoring the bytes after

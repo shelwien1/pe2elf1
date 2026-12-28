@@ -19,12 +19,12 @@
 // starts afresh, so an image after a cut loses the one before it as context
 // (a burst's photograph, a sequence's frame).
 #include "pjpg.inc"
+#include <fcntl.h>
 #include <sys/stat.h>
 #ifdef _WIN32
 #define PSAPI_VERSION 2  // (GetProcessMemoryInfo() kernel32's: no psapi.lib)
 #include <psapi.h>
 #else
-#include <fcntl.h>
 #include <pthread.h>
 #endif
 
@@ -43,36 +43,47 @@ static u64 now_ms() {
 #endif
 }
 
-// A file's bytes into b: a plain file of kMapMin bytes or more, in a 64-bit
-// build, mapped (no copy of it in memory: its pages the file's, read as
-// they are needed and let go when memory is short; b.cap 0, b never grown
-// nor let go), else read into memory taken for its length at once (not
-// doubled as it is read: an input of 6 GB took 8, and 12 as it was moved)
+// "-", standard input as an input's name (a file of that name: ./-)
+static bool std_name(const char* fn) { return fn[0] == '-' && !fn[1]; }
+// an input's name in a message
+static const char* shown(const char* fn) { return std_name(fn) ? "(stdin)" : fn; }
+
+// A file's (or standard input's) bytes into b: a plain file of kMapMin bytes
+// or more, in a 64-bit build, mapped (no copy of it in memory: its pages the
+// file's, read as they are needed and let go when memory is short; b.cap 0,
+// b never grown nor let go; standard input sent from one too, unless some of
+// it is read already), else read into memory taken for its length at once
+// (not doubled as it is read, as a pipe's is, whose length is not known: an
+// input of 6 GB took 8, and 12 as it was moved)
 const u64 kMapMin = (u64)16 << 20;
 static bool map_file(const char* fn, Buf<u8>& b) {
   if (sizeof(size_t) < 8) return false;
+  const bool in0 = std_name(fn);
   void* p = nullptr;
   u64 n = 0;
 #ifdef _WIN32
-  HANDLE h = CreateFileA(fn, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return false;
-  LARGE_INTEGER sz;
-  if (GetFileType(h) == FILE_TYPE_DISK && GetFileSizeEx(h, &sz) && (u64)sz.QuadPart >= kMapMin) {
+  HANDLE h = in0 ? GetStdHandle(STD_INPUT_HANDLE)
+                 : CreateFileA(fn, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (!h || h == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER sz, at, zero;
+  zero.QuadPart = 0;
+  if (GetFileType(h) == FILE_TYPE_DISK && GetFileSizeEx(h, &sz) && (u64)sz.QuadPart >= kMapMin &&
+      SetFilePointerEx(h, zero, &at, FILE_CURRENT) && !at.QuadPart) {
     n = (u64)sz.QuadPart;
     HANDLE m = CreateFileMappingA(h, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (m) p = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0), CloseHandle(m);
   }
-  CloseHandle(h);
+  if (!in0) CloseHandle(h);
 #else
-  const int fd = open(fn, O_RDONLY);
+  const int fd = in0 ? 0 : open(fn, O_RDONLY);
   if (fd < 0) return false;
   struct stat st;
-  if (!fstat(fd, &st) && S_ISREG(st.st_mode) && (u64)st.st_size >= kMapMin) {
+  if (!fstat(fd, &st) && S_ISREG(st.st_mode) && (u64)st.st_size >= kMapMin && !lseek(fd, 0, SEEK_CUR)) {
     n = (u64)st.st_size;
     p = mmap(nullptr, (size_t)n, PROT_READ, MAP_PRIVATE, fd, 0);
     if (p == MAP_FAILED) p = nullptr;
   }
-  close(fd);
+  if (!in0) close(fd);
 #endif
   if (!p) return false;
   b.p = (u8*)p, b.n = (size_t)n, b.cap = 0;
@@ -80,8 +91,12 @@ static bool map_file(const char* fn, Buf<u8>& b) {
 }
 static bool read_file(const char* fn, Buf<u8>& b) {
   if (map_file(fn, b)) return true;
-  FILE* f = fopen(fn, "rb");
+  const bool in0 = std_name(fn);
+  FILE* f = in0 ? stdin : fopen(fn, "rb");
   if (!f) return false;
+#ifdef _WIN32
+  if (in0) _setmode(_fileno(f), _O_BINARY);
+#endif
   b.clear();
   u64 len = 0;
 #ifdef _WIN32
@@ -92,11 +107,12 @@ static bool read_file(const char* fn, Buf<u8>& b) {
   if (!fstat(fileno(f), &st) && S_ISREG(st.st_mode)) len = (u64)st.st_size;
 #endif
   if (len && len < SIZE_MAX) b.reserve((size_t)len), b.n = fread(b.p, 1, (size_t)len, f);
-  static u8 tmp[1 << 16];  // (and what more there is: a file that grew, one of no length)
+  static u8 tmp[1 << 16];  // (and what more there is: a file that grew, one of no length, a pipe)
   size_t n;
   while ((n = fread(tmp, 1, sizeof tmp, f)) > 0) b.append(tmp, n);
   bool ok = !ferror(f);
-  fclose(f);
+  if (!in0) fclose(f);
+  b.fit();
   return ok;
 }
 // a Buf of the n bytes at p, not its own (never grown nor let go)
@@ -1891,9 +1907,10 @@ static size_t arc_find(const u8* p, size_t n, size_t& bad) {
 // their device and inode (on Windows, their volume and file index), so that
 // links and other spellings are caught; two that do not yet, by their full
 // paths (the directory's resolved, then the name; Windows' without regard to
-// case)
+// case); "-" is what standard input is sent from
 #ifdef _WIN32
 static bool file_id(const char* fn, BY_HANDLE_FILE_INFORMATION& fi) {
+  if (std_name(fn)) return GetFileInformationByHandle(GetStdHandle(STD_INPUT_HANDLE), &fi) != 0;
   HANDLE h = CreateFileA(fn, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                          FILE_FLAG_BACKUP_SEMANTICS, nullptr);
   if (h == INVALID_HANDLE_VALUE) return false;
@@ -1907,7 +1924,7 @@ static bool same_file(const char* x, const char* y) {
   if (ea && eb)
     return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
            a.nFileIndexLow == b.nFileIndexLow;
-  if (ea != eb) return false;
+  if (ea != eb || std_name(x) || std_name(y)) return false;
   char px[4096], py[4096];
   const DWORD nx = GetFullPathNameA(x, sizeof px, px, nullptr), ny = GetFullPathNameA(y, sizeof py, py, nullptr);
   return nx && ny && nx < sizeof px && ny < sizeof py && !lstrcmpiA(px, py);
@@ -1925,11 +1942,12 @@ static bool full_path(const char* fn, char* out, size_t room) {
   if (!realpath(dir, res)) return false;
   return (size_t)snprintf(out, room, "%s/%s", res, sl ? sl + 1 : fn) < room;
 }
+static bool file_id(const char* fn, struct stat& st) { return !(std_name(fn) ? fstat(0, &st) : stat(fn, &st)); }
 static bool same_file(const char* x, const char* y) {
   struct stat a, b;
-  const bool ea = !stat(x, &a), eb = !stat(y, &b);
+  const bool ea = file_id(x, a), eb = file_id(y, b);
   if (ea && eb) return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
-  if (ea != eb) return false;
+  if (ea != eb || std_name(x) || std_name(y)) return false;
   char px[PATH_MAX + 256], py[PATH_MAX + 256];
   return full_path(x, px, sizeof px) && full_path(y, py, sizeof py) && !strcmp(px, py);
 }
@@ -2008,6 +2026,7 @@ static int usage() {
       "        (IN may hold other bytes before the archive, such as a preview\n"
       "        image put in front of it: the archive is found after them)\n"
       "  pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare\n"
+      "  IN - is standard input (OUT - is not supported: OUT is a file)\n"
       "  -t N: the threads pjpg runs at most (default: one per CPU, 8 at most;\n"
       "        the archive is the same for any N): the segments of an input of\n"
       "        8 MB or more (256 KB or more of unrelated images), a colour image's\n"
@@ -2085,25 +2104,38 @@ static int main1(int argc, char** argv) {
     fin = argv[i];
   } else
     return usage();
+  // ("-": standard input, read once; not for what is written)
+  const char* wr[3] = {fout, mode == 'c' ? rawfn : nullptr, th.fn};
+  for (const char* x : wr)
+    if (x && std_name(x)) {
+      say("pjpg: writing to standard output (-) is not supported\n");
+      return 2;
+    }
+  if (mode == 'd' && rawfn && std_name(rawfn) && std_name(fin)) {
+    say("pjpg: IN and RAW cannot both be standard input (-)\n");
+    return 2;
+  }
   if (mode != 't') {
     const char* nm[4] = {fin, fout, rawfn, th.fn};
     for (int a = 0; a < 4; a++)
       for (int b = a + 1; b < 4; b++)
         if (nm[a] && nm[b] && same_file(nm[a], nm[b])) {
-          say("pjpg: %s and %s are the same file\n", nm[a], nm[b]);
+          say("pjpg: %s and %s are the same file\n", shown(nm[a]), shown(nm[b]));
           return 2;
         }
   }
   Buf<u8> in, out, back, raw;
   in.Init(), out.Init(), back.Init(), raw.Init();
   if (!read_file(fin, in)) {
-    say("pjpg: cannot read %s\n", fin);
+    say("pjpg: cannot read %s\n", shown(fin));
     return 2;
   }
   if (rawfn && mode == 'd' && !read_file(rawfn, raw)) {
-    say("pjpg: cannot read %s\n", rawfn);
+    say("pjpg: cannot read %s\n", shown(rawfn));
     return 2;
   }
+  fin = shown(fin);  // (from here on in messages alone)
+  if (rawfn && mode == 'd') rawfn = shown(rawfn);
   // (d: the archive after other bytes, arc_find(); in arc)
   Buf<u8> arc;
   view(arc, in.p, in.size());
