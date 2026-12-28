@@ -123,56 +123,23 @@ static void DropDev(const char* what) {
   g_re.nodev = 1;
 }
 
-// the bank's cost in bytes over the first steps of every lane; dump: its p
-// of every coded bit
-static double BankCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, Pool& pool, int nt, uint steps, word* dump = 0) {
-  std::unique_ptr<Bank> B(new Bank(c, n, tr));
-  B->dump = dump;
-  B->Run<0>(const_cast<byte*>(d), pool, nt, steps);
-  return B->Cost()/8;
-}
+// the bank's cost in bytes over the first steps of every lane, by the
+// device; dump: its p of every coded bit
 static bool DevCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, uint steps, double& cost, word* dump = 0) {
   if( !OnDev([&](BankCl* D) { return D->Run(0, c, const_cast<byte*>(d), n, tr, 0, steps, 0, {}, 0, dump, &cost); }) ) return false;
   cost /= 8;
   return true;
 }
-// the costs of several configurations: one after another on the device, or
-// on the host in teams of its threads: a thread each for whole waves of as
-// many as threads, then the rest at once, more threads each.  (Each a
-// thread, the last of 10 on 4 threads ran 2 at once, and the 2 that start
-// a text segment's search on 2 threads: book1's took 1.7 to 2.3 s, in
-// teams of 2 1.3 to 1.4 s)
-static std::vector<double> BankCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, Pool& pool, uint steps) {
+// the costs of several configurations of the same lanes: one after another
+// on the device, or together on the host, by B (made when needed)
+static std::vector<double> BankCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, Pool& pool, uint steps, std::unique_ptr<Bank>& B) {
   std::vector<double> z(c.size());
   size_t k = 0;
   while( k<c.size() && DevCost(c[k], d, n, tr, steps, z[k]) ) k++;
-  const int P = pool.n_threads, nc = int(NChunks(n, c[0].csize));
-  for( int a = int(k), m; (m = int(c.size())-a)>0; ) {
-    const int cnt = m>=P ? m/P*P : m;
-    const int size = m>=P ? 1 : std::max(1, std::min(P/m, nc)), teams = std::max(1, std::min(cnt, P/size));
-    if( teams*size==1 ) {
-      for( int q = 0; q<cnt; q++ ) z[a+q] = BankCost(c[a+q], d, n, tr, pool, 1, steps);
-      a += cnt;
-      continue;
-    }
-    std::vector<std::unique_ptr<Bank::Team>> T;
-    for( int t = 0; t<teams; t++ ) T.emplace_back(new Bank::Team(size));
-    std::vector<std::unique_ptr<Bank>> bk(teams);  // a team's bank and configuration: by its thread 0 between its barriers
-    std::vector<int> cur(teams, 0);
-    std::atomic<int> next(0);
-    pool.Run(teams*size, [&](int job, int) {
-      const int tm = job/size, j = job%size;
-      for( ;; ) {
-        if( j==0 && (cur[tm] = next.fetch_add(1))<cnt ) bk[tm].reset(new Bank(c[a+cur[tm]], n, tr));
-        T[tm]->bar.Wait();
-        const int q = cur[tm];
-        if( q>=cnt ) return;
-        bk[tm]->Member<0>(const_cast<byte*>(d), *T[tm], j, steps);
-        T[tm]->bar.Wait();
-        if( j==0 ) { z[a+q] = bk[tm]->Cost()/8; bk[tm].reset(); }
-      }
-    });
-    a += cnt;
+  if( k<c.size() ) {
+    if( !B ) B.reset(new Bank(n, c[k], tr, pool));
+    const std::vector<double> h = B->Costs(d, &c[k], int(c.size()-k), steps);
+    std::copy(h.begin(), h.end(), z.begin()+k);
   }
   return z;
 }
@@ -200,6 +167,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   base.R = FindRecord(d, n);
   base.tb = std::min(18, ilog2up(qword(n)*2)+1);
   const uint steps = std::max(std::min(csize, 512u), csize/4);
+  std::unique_ptr<Bank> B;
   std::vector<BankCfg> cand;
   auto add = [&](const std::string& s, int lr, int lr2) { BankCfg c = base; c.ctx = Ctxs(s.c_str()); c.lr = lr; c.lr2 = lr2; cand.push_back(c); };
   const double ts = TextScore(d, n);
@@ -209,7 +177,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   if( ts<=0.6 && ts>0.3 ) add(kText, 18, 8);
   const qword cu = StepBytes(n, csize, std::min(steps, std::min(csize, n)));   // a configuration's bytes
   g_prog.Step("context search", cand.size()*cu, true);
-  const std::vector<double> cost = BankCosts(cand, d, n, tr, pool, steps);
+  const std::vector<double> cost = BankCosts(cand, d, n, tr, pool, steps, B);
   int bi = 0;
   for( size_t k = 1; k<cand.size(); k++ ) if( cost[k]<cost[bi] ) bi = int(k);
   BankCfg best = cand[bi];
@@ -223,7 +191,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     std::vector<BankCfg> cs;
     for( size_t k = 2; k<best.ctx.size(); k++ ) { BankCfg c = best; c.ctx.erase(c.ctx.begin()+k); cs.push_back(c); }
     g_prog.Step("context search, fewer", cs.size()*cu, true);
-    const std::vector<double> cc = BankCosts(cs, d, n, tr, pool, steps);
+    const std::vector<double> cc = BankCosts(cs, d, n, tr, pool, steps, B);
     // half the excess (rounded up) at once: the removals that cost least.
     // As one at a time: the same contexts in 4 MB of enwik8 (5 segments),
     // book1 and wcc386, f05_200.bmp's bank 10 bytes larger; 42 runs instead
@@ -264,7 +232,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     std::vector<BankCfg> cs;
     for( auto& x : ch ) cs.push_back(apply(best, x));
     g_prog.Step(("context search, round "+std::to_string(round+1)).c_str(), cs.size()*cu, true);
-    std::vector<double> cc = BankCosts(cs, d, n, tr, pool, steps);
+    std::vector<double> cc = BankCosts(cs, d, n, tr, pool, steps, B);
     for( size_t k = 0; k<cc.size(); k++ ) cc[k] = score(cs[k], cc[k]);
     std::vector<int> ord(ch.size());
     for( size_t k = 0; k<ord.size(); k++ ) ord[k] = int(k);
@@ -281,7 +249,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
       std::vector<BankCfg> c2;
       for( size_t k = 2; k+1<c1.ctx.size(); k++ ) { BankCfg c = c1; c.ctx.erase(c.ctx.begin()+k); c2.push_back(c); }
       g_prog.Grow(c2.size()*cu);
-      const std::vector<double> z2 = BankCosts(c2, d, n, tr, pool, steps);
+      const std::vector<double> z2 = BankCosts(c2, d, n, tr, pool, steps, B);
       for( size_t k = 0; k<z2.size(); k++ ) { const double z = score(c2[k], z2[k]); if( z<nc ) { nc = z; nb = c2[k]; } }
     }
     if( nc>=bc*0.9995 ) break;
@@ -293,7 +261,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
       if( std::find(best.ctx.begin(), best.ctx.end(), byte(ch[ord[j]].del))==best.ctx.end() ) continue;
       const BankCfg c = apply(best, ch[ord[j]]);
       g_prog.Grow(cu);
-      const double z = score(c, BankCosts({c}, d, n, tr, pool, steps)[0]);
+      const double z = score(c, BankCosts({c}, d, n, tr, pool, steps, B)[0]);
       if( z<bc ) { best = c; bc = z; }
     }
     if( O.verbose ) vsay("  contexts, round %d: %.0f B on the sample, %zu contexts, %.1fs\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size(), wall()-t0);
@@ -347,10 +315,9 @@ static void PutBank(Wr& w, const BankCfg& c, const byte* mask, const std::vector
 static bool SameRecord(const BankCfg& c, const byte* d, uint n, const Tree& tr, Pool& pool, const std::vector<word>& rec) {
   const uint steps = 64, cs = c.csize, nl = NChunks(n, cs);
   std::vector<word> h(size_t(n)*8, 0);
-  std::unique_ptr<Bank> B(new Bank(c, n, tr));
-  B->prog = false;
-  B->dump = h.data();
-  B->Run<0>(const_cast<byte*>(d), pool, std::min(pool.n_threads, int(nl)), steps);
+  Bank B(n, c, tr, pool);
+  B.prog = false;
+  B.Costs(d, &c, 1, steps, h.data());
   for( uint b = 0; b<nl; b++ ) {
     const uint i0 = b*cs, m = std::min(steps, std::min(cs, n-i0));
     for( uint t = 0; t<m; t++ ) for( int bt = 0, c0 = 1; bt<8; bt++ ) {
@@ -419,7 +386,7 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
   const int K = int(r.u8());
   if( flags>>7 || c.gt>9 || (c.gt && (128<<c.gt<<c.gn)>65536) || c.tb<1 || c.tb>20 || c.B<1 || c.B>BK_MAXB || (c.B&(c.B-1)) || R>(1u<<20) || K<6 || K>BK_MAXC ) die("corrupt segment header");
   c.R = uint(R);
-  for( int k = 0; k<K; k++ ) { const int x = int(r.u8()); if( x>=BK_POOL ) die("corrupt segment header"); c.ctx.push_back(byte(x)); }
+  for( int k = 0; k<K; k++ ) { const int x = int(r.u8()); if( x>=BK_POOL || std::find(c.ctx.begin(), c.ctx.end(), byte(x))!=c.ctx.end() ) die("corrupt segment header"); c.ctx.push_back(byte(x)); }
   const uint nl = NChunks(n, c.csize);
   if( nl>BK_MAXLANES || TableBytes(c, int(nl))>BK_MAXTAB ) die("corrupt segment header");
   const qword lo = r.var(), span = r.var();
@@ -462,9 +429,7 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
     return;
   }
   const double t0 = wall();
-  std::unique_ptr<Bank> B(new Bank(c, n, tr, net.get()));
-  for( uint b = 0; b<nl; b++ ) { B->L[b].dec.Start(code, code+len[b]); code += len[b]; }
-  B->Run<2>(out, pool, std::min(pool.n_threads, B->nl));
+  Bank(n, c, tr, pool).Decode(out, c, net.get(), code, len);
   g_st.decode_s += wall()-t0;
 }
 
@@ -631,7 +596,7 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
     r.assign(size_t(n)*8, 0);
     bool dev = DevCost(c, d, n, tr, ~0u, z, r.data());
     if( dev && !SameRecord(c, d, n, tr, pool, r) ) { DropDev("the device's bank pass differs from the host's"); g_prog.Restart(); dev = false; }
-    if( !dev ) z = BankCost(c, d, n, tr, pool, std::min(pool.n_threads, int(nl)), ~0u, r.data());
+    if( !dev ) z = Bank(n, c, tr, pool).Costs(d, &c, 1, ~0u, r.data())[0];
     return z;
   };
   auto fit = [&](BankCfg& c) { while( TableBytes(c, int(NChunks(n, c.csize)))>BK_MAXTAB ) c.tb--; };

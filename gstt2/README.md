@@ -305,13 +305,27 @@ Models:
 
   The numbers of the chosen contexts are stored in the segment header.
   With `-d`, each candidate's cost is computed on the device, one after
-  another; on the host, a thread each in whole waves of as many as there
-  are threads, then the rest at once in teams of the threads (`BankCosts`):
-  the 2 candidate sets that start a text segment's search ran on 2 of 4
-  threads, book1's in 1.7 to 2.3 s, and take 1.3 to 1.5 s in teams of 2.
-  The same costs: the bank's sums do not depend on its threads (book1
-  decoded in 3.4 s on 1 thread, 1.5 on 2, 0.85 on 4). `-v` prints the
-  search's time at each stage.
+  another. The host computes a stage's candidates together, with the same
+  costs (`Bank::Costs`): what a context reads and learns depends on the
+  data alone, so a context that candidates share runs once, on all the
+  threads, and each candidate runs only its mixer. A round that tries 50
+  contexts beside 8 others runs 58, not 450. `-v` prints the search's time
+  at each stage.
+
+On the host the encoder knows every bit beforehand, so it looks up a whole
+epoch's slots for one context at a time, prefetched, and mixes a byte's 8
+bits as one vector (AVX2). The decoder takes 8 lanes together a bit at a
+time. Both add up the mixer's gradients as they go, a set of sums per
+thread. Before, every candidate was a bank of its own on one thread or a
+few, and wrote each bit's inputs (15 MB an epoch at 1,312 lanes) for the
+update jobs to read again. book1 with `-a bank`, the same archive, on this
+machine's 4 threads (AVX2 build, best of 3):
+
+| | before, 1 thread | now | before, 4 threads | now |
+|---|---:|---:|---:|---:|
+| context search | 66.3 s | 10.0 s | 19.2 s | 3.0 s |
+| bank pass | 5.2 s | 2.3 s | 1.7 s | 0.8 s |
+| decoding | 2.7 s | 1.8 s | 0.9 s | 0.56 s |
 
 All arithmetic is integer. A binary range coder per lane codes only the
 bits that the segment's alphabet leaves open. It is a port of oggcomp's

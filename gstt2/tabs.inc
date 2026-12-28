@@ -139,42 +139,9 @@ static INLINE const BTabs& Tb() { return g_btabs; }
 static INLINE int Clip(int x, int l) { return x<-l ? -l : x>l ? l : x; }
 
 // ---------------------------------------------------------------------------
-// Vectors of K inputs: an input is held as x<<16, a weight as a 32-bit value
-// of which the products use the top 16 bits (1.0 = 2^28), so one pmaddwd does
-// the dot product's step, and one the update's.  Sums wrap modulo 2^32.
+// A row of the mixer's 32-bit weights takes its step: w += bk_wstep(g, r),
+// and the gradients g are zeroed
 // ---------------------------------------------------------------------------
-static INLINE int BDot(const int* x, const int* w, int n) {
-#if defined(__AVX512BW__)
-  __m512i a = _mm512_setzero_si512();
-  for( int k = 0; k<n; k += 16 ) a = _mm512_add_epi32(a, _mm512_madd_epi16(_mm512_load_si512(x+k), _mm512_load_si512(w+k)));
-  return _mm512_reduce_add_epi32(a);
-#elif defined(__AVX2__)
-  __m256i a = _mm256_setzero_si256();
-  for( int k = 0; k<n; k += 8 ) a = _mm256_add_epi32(a, _mm256_madd_epi16(_mm256_load_si256((const __m256i*)(x+k)), _mm256_load_si256((const __m256i*)(w+k))));
-  __m128i s = _mm_add_epi32(_mm256_castsi256_si128(a), _mm256_extracti128_si256(a, 1));
-  s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
-  return _mm_cvtsi128_si32(_mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1)));
-#else
-  uint a = 0;
-  for( int k = 0; k<n; k++ ) a += uint((x[k]>>16)*(w[k]>>16));
-  return int(a);
-#endif
-}
-// g += bk_grad(x, e)
-static INLINE void BGrad(const int* x, int* g, int e, int n) {
-#if defined(__AVX512BW__)
-  const __m512i q = _mm512_set1_epi32(int(uint(e>>1)<<16)), r = _mm512_set1_epi32(64);
-  for( int k = 0; k<n; k += 16 )
-    _mm512_store_si512(g+k, _mm512_add_epi32(_mm512_load_si512(g+k), _mm512_srai_epi32(_mm512_add_epi32(_mm512_madd_epi16(_mm512_load_si512(x+k), q), r), 7)));
-#elif defined(__AVX2__)
-  const __m256i q = _mm256_set1_epi32(int(uint(e>>1)<<16)), r = _mm256_set1_epi32(64);
-  for( int k = 0; k<n; k += 8 )
-    _mm256_store_si256((__m256i*)(g+k), _mm256_add_epi32(_mm256_load_si256((const __m256i*)(g+k)), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(_mm256_load_si256((const __m256i*)(x+k)), q), r), 7)));
-#else
-  for( int k = 0; k<n; k++ ) g[k] = int(uint(g[k])+uint(bk_grad(x[k]>>16, e)));
-#endif
-}
-// w += bk_wstep(g, r), g = 0
 static INLINE void BStep(int* g, int* w, uint r, int n) {
 #if defined(__AVX512BW__)
   const __m512i q = _mm512_set1_epi64(r), h = _mm512_set1_epi64(32768);

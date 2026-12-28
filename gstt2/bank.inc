@@ -105,14 +105,9 @@ struct BankCfg {
   int gn = 0;                    // layer learns from 1 in 2^gn (0: none) of them, with 2^gn times the step
 };
 
-// whether the first layer learns from bit bt of the byte at pos (t*lanes+lane+1),
-// and with what error
-static INLINE bool BLearn(const BankCfg& c, uint pos, int bt, int& e) {
-  if( !c.gt || abs(e)>=128<<c.gt ) return true;
-  if( !c.gn || ((pos*0x9E3779B1u+uint(bt)*0x85EBCA6Bu)>>(32-c.gn)) ) return false;
-  e *= 1<<c.gn;
-  return true;
-}
+// whether the bit bt of the byte at pos (t*lanes+lane+1), one with a small
+// error, is the one in 2^gn that the first layer learns from
+static INLINE bool BSample(int gn, uint pos, uint bt) { return !((pos*0x9E3779B1u+bt*0x85EBCA6Bu)>>(32-gn)); }
 
 // log2 of the slots of context k's table: no more than its values can use
 static int TabBits(const BankCfg& c, int k, int lanes) {
@@ -139,126 +134,58 @@ static int MixInputs(int K) { return (2*K+BK_MAXM+1+15)&~15; }
 static const uint NODE_INIT = 1u<<31;
 static const uint BK_ML[BK_MAXM] = {4, 8};       // the bytes a match starts from
 
-// what context k's update job reads of a record, in one line: the job runs
-// on any core
-struct alignas(64) BCRec {
-  uint h[2];                     // the hashes of the two halves
-  uint ix[2];                    // their slots, | 1<<31 if found: else the one to replace
-  word m[8], r[8];               // by bit: the map entry used | 1<<15, the run entry *2 +
-                                 // the expected bit (0: none)
-  word ru;                       // the first slot's last symbol and its run
-};
-// the rest of a record: a lane's byte
-struct BRec {
-  byte y, live;
-  uint pos;                      // t*lanes+lane+1: the match tables' entry for it
-  uint mh[BK_MAXM];              // where the match tables get it
-  int se[BK_SETS+1][16];         // per weight set, the second layer last: the row used, then its probability
-  short xi[BK_MAXM][8];          // match entries used, *2 + the expected bit
-  int ai[3][8];                  // entries of the final maps
-};
-
+// ---------------------------------------------------------------------------
+// What the bytes alone decide: the lanes' fields and their matches
+// ---------------------------------------------------------------------------
 struct BLane {
   uint F[F_N];                   // the fields
   uint ls;                       // the line's start
   uint mlen[BK_MAXM], mt[BK_MAXM], mb[BK_MAXM];   // a match: its length, the step and the lane's start it points to
   uint cand[BK_MAXM];            // where one may start, once the next byte agrees
+  uint i20;                      // BFront::After of two zeros
   word i1[256];
-  std::vector<word> i2;
-  int c0;                        // the byte so far, with a leading 1
-  Encoder enc;
-  Decoder dec;
-  double cost;
 };
 
-struct Bank {
-  const BankCfg& c;
-  const uint n, cs;
-  const int nl, K, B;
-  const int KP;                  // the mixer's inputs
-  const int S;                   // weight sets of the first layer
-  int need_i2 = 0;
-  std::vector<BCtx> cx;
-  std::vector<AVec<uint>> tab;
-  std::vector<int> tb;
-  std::vector<uint> map, run, mctr, mht[BK_MAXM];
-  std::vector<short> ms;         // by context, the st of its map's and run's entries, a run's by the expected bit
-  AVec<int> w[BK_SETS+1], grad[BK_SETS+1];     // the weights, w[S] the second layer's, and the epoch's gradients
-  AVec<int> X, X2;               // the layers' inputs by record and bit
-  std::vector<uint> cnt[BK_SETS+1];
-  std::vector<word> apm[3];
+struct BFront {
+  const uint n, cs, R;
+  const int nl;
   std::vector<BLane> L;
-  std::vector<BRec> U;           // the epoch's records, by lane and byte
-  AVec<BCRec> CR;                // by context, lane and byte
-  const Tree& tree;              // the alphabet's bit tree: which bits are coded
-  const NetInt* net;             // the network, or none
-  std::vector<NetLane> ns;       // its lane states
-  word* dump = 0;                // cost mode: the bank's p of every coded bit
-  bool prog = true;              // counts its bytes on the progress line
-  // an update job's scratch: the slots the epoch touched, found by a hash
-  struct Ent { uint ix, key, tag, hits, at; ALIGN(64) uint e[16]; };
-  struct Scr { std::vector<word> hash; std::vector<uint> ac; std::vector<int> tl; AVec<Ent> en; };
-  std::vector<Scr> sc;
+  bool i2 = false;               // some context uses i2
+  int i2b = 0;                   // log2 of a lane's part of
+  AVec<uint> i2t;                // a hash table by lane: two bytes<<16 | the two that followed them last
+  std::vector<uint> mctr, mht[BK_MAXM];
 
-  Bank(const BankCfg& cfg, uint nn, const Tree& tr, const NetInt* nt = 0) : c(cfg), n(nn), cs(cfg.csize), nl(int(NChunks(nn, cfg.csize))), K(int(cfg.ctx.size())), B(cfg.B),
-      KP(MixInputs(K)), S(cfg.R ? 5 : 4), tree(tr), net(nt) {
-    for( int k = 0; k<K; k++ ) {
-      cx.push_back(ParseCtx(c.ctx[k]));
-      for( int j = 0; j<3; j++ ) if( cx[k].f[j]==F_I && cx[k].m[j]>>16 ) need_i2 = 1;
-      tb.push_back(TabBits(c, k, nl));
-    }
-    tab.resize(K);
-    for( int k = 0; k<K; k++ ) tab[k].resize(size_t(16)<<tb[k], false);   // zeroed by Run's threads
-    // the initial models; bank_cl.inc's bk_init has the same
-    map.resize(size_t(K)*BK_MAPN);
-    for( size_t j = 0; j<map.size(); j++ ) map[j] = uint(Tb().sq[ST_FLIM+int(j%40)*4096/40+51-2048])<<16;
-    run.assign(size_t(K)*BK_RUNN, 5u<<29);                 // 0.625
-    mctr.assign(BK_MAXM*BK_MATN, 3u<<30);                  // 0.75
-    // no use, no run: 0
-    ms.assign(size_t(K)*MS_N, 0);
-    for( int k = 0; k<K; k++ ) {
-      for( int j = 0; j<BK_MAPN; j++ ) if( (j/40)%16 ) SetMap(k, j);
-      for( int j = 8; j<BK_RUNN; j++ ) SetRun(k, j);
-    }
-    for( auto& m : mht ) m.assign(size_t(1)<<BK_MHB, 0);
-    for( int s = 0; s<S; s++ ) {
-      const int rows = SetRows(s);
-      w[s].resize(size_t(rows)*KP);
-      for( int q = 0; q<rows; q++ ) for( int k = 0; k<2*K+BK_MAXM; k++ ) w[s][size_t(q)*KP+k] = int((5ll<<27)/(2*K));
-      cnt[s].assign(rows, 0);
-    }
-    w[S].resize(256*16);                         // the second layer, by the partial byte
-    for( int q = 0; q<256; q++ ) for( int s = 0; s<S; s++ ) w[S][q*16+s] = (1<<28)/S;
-    cnt[S].assign(256, 0);
-    for( int s = 0; s<=S; s++ ) grad[s].resize(w[s].n);
-    const size_t nr = size_t(nl)*B;
-    X.resize(nr*8*KP);
-    X2.resize(nr*8*16);
-    const int an[3] = {256, 65536, 65536};
-    word row[33];
-    for( int j = 0; j<33; j++ ) row[j] = Tb().sq[ST_FLIM+Clip((j-16)*128, ST_LIM)];
-    for( int a = 0; a<3; a++ ) { apm[a].resize(size_t(an[a])*33); for( int i = 0; i<an[a]; i++ ) memcpy(&apm[a][size_t(i)*33], row, sizeof(row)); }
-    L.resize(nl);                                // all zeros
-    for( int b = 0; b<nl; b++ ) L[b].F[F_LANE] = uint(b)+1;
-    if( need_i2 ) for( auto& l : L ) l.i2.assign(65536, 0);
-    U.resize(nr);
-    CR.resize(nr*K);
-    if( net ) { ns.resize(nl); for( auto& z : ns ) net->Start(z); }
-    sc.resize(Jobs());
-  }
-
-  // weight sets, selected by: the partial byte; order 1; the confidence of
-  // contexts 2-6; order 2; the byte a record back
-  static int SetRows(int s) { return s==0 ? 256 : s==2 ? 1024 : 2048; }
+  BFront(uint nn, uint csize, uint rec) : n(nn), cs(csize), R(rec), nl(int(NChunks(nn, csize))) {}
   // the bytes of lane b (no uint overflow for any n)
   uint Len(int b) const { return std::min(cs, n-uint(b)*cs); }
+  static INLINE int StP(uint p32) { return Tb().st[p32>>20]; }
 
-  // lane b's fields and contexts for its byte at step t of the epoch from
-  // t0 (position i, byte u of the epoch)
-  void Contexts(int b, const byte* d, uint i, uint t, uint t0) {
+  void Start(bool need_i2, uint steps) {
+    L.assign(nl, BLane());
+    for( int b = 0; b<nl; b++ ) L[b].F[F_LANE] = uint(b)+1;
+    i2 = need_i2;
+    if( i2 ) {                                   // at most half full, or a direct table
+      i2b = std::min(16, ilog2up(qword(steps)*2));
+      const size_t k = size_t(nl)<<i2b;
+      if( i2t.n<k ) i2t.resize(k, false);
+      memset(i2t.p, 0, k*sizeof(uint));
+    }
+    mctr.assign(BK_MAXM*BK_MATN, 3u<<30);        // 0.75
+    for( auto& m : mht ) m.assign(size_t(1)<<BK_MHB, 0);
+  }
+  INLINE uint& After(int b, uint key) {
+    if( !key ) return L[b].i20;
+    uint* t = &i2t[size_t(b)<<i2b];
+    const uint m = (1u<<i2b)-1;
+    uint p = i2b==16 ? key : (key*0x9E3779B1u)>>(32-i2b);
+    while( t[p] && (t[p]>>16)!=key ) p = (p+1)&m;
+    return t[p];
+  }
+
+  // lane b's fields for its byte at step t (position i)
+  INLINE void Fields(int b, const byte* d, uint i, uint t) {
     BLane& l = L[b];
     uint* F = l.F;
-    BRec& R = U[size_t(b)*B+(t-t0)];
     if( t ) {
       const uint ch = d[i-1], lc = ch>='A' && ch<='Z' ? ch+32 : ch;
       F[F_B5] = (F[F_B5]<<8)|(F[F_B1]>>24);
@@ -271,24 +198,22 @@ struct Bank {
       const uint b2 = (F[F_B1]>>8)&255;
       if( t>1 ) l.i1[b2] = word((l.i1[b2]<<8)|ch);
       F[F_I] = l.i1[ch];
-      if( need_i2 ) {
-        if( t>2 ) { word& a = l.i2[(F[F_B1]>>8)&0xFFFF]; a = word((a<<8)|ch); }
-        F[F_I] |= uint(l.i2[F[F_B1]&0xFFFF])<<16;
+      if( i2 ) {
+        if( t>2 ) { const uint k = (F[F_B1]>>8)&0xFFFF; uint& a = After(b, k); a = k<<16|((a<<8|ch)&0xFFFF); }
+        F[F_I] |= After(b, F[F_B1]&0xFFFF)<<16;
       }
     }
-    if( c.R ) {
+    if( R ) {
       auto By = [&](uint j) -> uint { return t>=j ? d[i-j] : 0; };
-      F[F_R] = By(c.R)|(By(c.R-1)<<8)|(By(c.R+1)<<16)|(By(2*c.R)<<24);
-      F[F_RP] = By(3*c.R)|((i%c.R)<<8);
+      F[F_R] = By(R)|(By(R-1)<<8)|(By(R+1)<<16)|(By(2*R)<<24);
+      F[F_RP] = By(3*R)|((i%R)<<8);
     }
-    for( int k = 0; k<K; k++ ) {
-      const BCtx& x = cx[k];
-      const uint h = bk_fin(bk_mix(bk_mix(bk_mix(x.seed, F[x.f[0]]&x.m[0]), F[x.f[1]]&x.m[1]), F[x.f[2]]&x.m[2]));
-      Cr(k, b, t-t0).h[0] = h;
-      __builtin_prefetch(&tab[k][size_t(h>>(32-tb[k]))*16]);
-    }
-    // matches: they point at bytes this lane knows: any lane's before the
-    // epoch, its own before t
+  }
+  // its matches, in an epoch from t0: they point at bytes the lane knows,
+  // any lane's before the epoch, its own before t.  h: where the match
+  // tables get this byte
+  INLINE void Match(int b, const byte* d, uint i, uint t, uint t0, uint* h) {
+    BLane& l = L[b];
     for( int m = 0; m<BK_MAXM; m++ ) {
       uint& len = l.mlen[m];
       if( t ) {
@@ -302,26 +227,50 @@ struct Bank {
         }
         if( len && (l.mt[m]>=cs || l.mb[m]+l.mt[m]>=n || (l.mt[m]>=t0 && (l.mb[m]!=i-t || l.mt[m]>=t))) ) len = 0;
       }
-      R.mh[m] = ~0u;
+      h[m] = ~0u;
       l.cand[m] = 0;
       if( t>=BK_ML[m] ) {
-        uint x = bk_mix(uint(m), F[F_B1]);
-        if( BK_ML[m]==8 ) x = bk_mix(x, F[F_B5]);
+        uint x = bk_mix(uint(m), l.F[F_B1]);
+        if( BK_ML[m]==8 ) x = bk_mix(x, l.F[F_B5]);
         x = bk_mhash(x)>>(32-BK_MHB);
-        R.mh[m] = x;
+        h[m] = x;
         if( !len ) l.cand[m] = mht[m][x];
       }
     }
   }
-  INLINE BCRec& Cr(int k, int b, uint u) { return CR[(size_t(k)*nl+b)*B+u]; }
+};
 
-  // the slot of hash h in context k's table: found, or the less used of its
-  // two places, to be replaced
+// ---------------------------------------------------------------------------
+// A context's models: the slots, its map and its runs
+// ---------------------------------------------------------------------------
+struct BModel {
+  BCtx x;
+  int tb = 0;                    // log2 of the slots
+  AVec<uint> tab;
+  uint map[BK_MAPN], run[BK_RUNN];
+  short ms[BK_MAPN+2*BK_RUNN];   // the st of the map's and of the run's entries, a run's by the expected bit
+
+  // the initial models; bank_cl.inc's bk_init has the same
+  void Init(int pool, int bits) {
+    x = ParseCtx(pool);
+    tb = bits;
+    if( tab.n<size_t(16)<<tb ) tab.resize(size_t(16)<<tb, false);
+    memset(tab.p, 0, size_t(64)<<tb);
+    memset(ms, 0, sizeof(ms));                   // no use, no run: 0
+    for( int j = 0; j<BK_MAPN; j++ ) { map[j] = uint(Tb().sq[ST_FLIM+int(j%40)*4096/40+51-2048])<<16; if( (j/40)%16 ) SetMap(j); }
+    for( int j = 0; j<BK_RUNN; j++ ) { run[j] = 5u<<29; if( j>=8 ) SetRun(j); }     // 0.625
+  }
+  static bool UsesI2(int pool) { const BCtx c = ParseCtx(pool); for( int j = 0; j<3; j++ ) if( c.f[j]==F_I && c.m[j]>>16 ) return true; return false; }
+  void SetMap(int j) { ms[j] = short(BFront::StP(map[j])); }
+  void SetRun(int j) { const int v = BFront::StP(run[j]); ms[BK_MAPN+j*2] = short(-v); ms[BK_MAPN+j*2+1] = short(v); }
+
+  // the slot of hash h: found (at: |1<<31), or the less used of its two
+  // places, to be replaced
   static INLINE uint Uses(const uint* s) { return s[0] ? (s[1]>>2)&1023 : 0; }
-  INLINE const uint* Find(int k, uint h, uint& at) const {
+  INLINE const uint* Find(uint h, uint& at) const {
     ALIGN(64) static const uint zero[16] = {};
-    const uint tag = bk_tag(h), ix = h>>(32-tb[k]);
-    const uint* t = tab[k].p;
+    const uint tag = bk_tag(h), ix = h>>(32-tb);
+    const uint* t = tab.p;
     const uint* s = t+size_t(ix)*16;
     if( (s[0]>>16)==tag ) { at = ix|1u<<31; return s; }
     const uint* q = t+size_t(ix^1)*16;
@@ -329,306 +278,896 @@ struct Bank {
     at = Uses(q)<Uses(s) ? ix^1 : ix;
     return zero;
   }
-
-  static INLINE int StP(uint p32) { return Tb().st[p32>>20]; }
-  enum { MS_N = BK_MAPN+2*BK_RUNN };
-  INLINE void SetMap(int k, int j) { ms[size_t(k)*MS_N+j] = short(StP(map[size_t(k)*BK_MAPN+j])); }
-  INLINE void SetRun(int k, int j) {
-    const int v = StP(run[size_t(k)*BK_RUNN+j]);
-    short* p = &ms[size_t(k)*MS_N+BK_MAPN+j*2];
-    p[0] = short(-v); p[1] = short(v);
+  // the map and the runs learn from their uses, ac
+  void Learn(uint* ac) {
+    ac[BK_MAPN] = 0;                             // no run
+    for( int j = 0; j<BK_MAPN; j++ ) if( ac[j] ) { map[j] = bk_map(map[j], ac[j]); ac[j] = 0; SetMap(j); }
+    for( int j = 0; j<BK_RUNN; j++ ) if( ac[BK_MAPN+j] ) { run[j] = bk_map(run[j], ac[BK_MAPN+j]); ac[BK_MAPN+j] = 0; SetRun(j); }
   }
+};
 
-  // codes four bits of lane b; half 0 or 1.  y: the byte (encoding)
-  template <int MODE> void Half(int b, const byte* d, uint i, uint u, int half, int y) {
-    BLane& l = L[b];
-    BRec& R = U[size_t(b)*B+u];
-    const BTabs& T = Tb();
-    const uint* sp[BK_MAXC];
-    BCRec* cr[BK_MAXC];
-    uint way[BK_MAXC], re[BK_MAXC], sn[BK_MAXC]; // the runs: the nodes on the symbol's way, the entries, its bits
-    const uint c4 = uint(l.c0)&15;
-    for( int k = 0; k<K; k++ ) {
-      BCRec& q = Cr(k, b, u);
-      cr[k] = &q;
-      sp[k] = Find(k, q.h[half], q.ix[half]);
-      if( !half ) q.ru = word(sp[k][0]);
-      const uint sy = uint(q.ru>>8), rn = std::min<uint>(q.ru&255, 63), s = 16|(half ? sy&15 : sy>>4);
-      way[k] = rn && (!half || (sy>>4)==c4) ? (1u<<1)|(1u<<(s>>3))|(1u<<(s>>2))|(1u<<(s>>1)) : 0;
-      re[k] = (rn*8+uint(half)*4)*2; sn[k] = s;
-    }
-    const int c1 = l.F[F_B1]&255, c2 = (l.F[F_B1]>>8)&255, rc = l.F[F_R]&255;
-    int nd = 1;
-    for( int bt = half*4; bt<half*4+4; bt++ ) {
-      const int c0 = l.c0;
-      // a bit forced by the alphabet is not coded, but the models still
-      // learn from it: they predict the coded bits better (book1: -0.6%)
-      const int forced = tree.id[c0]<0 ? (MODE==2 ? std::max(0, int(tree.force[c0])) : (y>>(7-bt))&1) : -1;
-      const size_t xr = (size_t(b)*B+u)*8+bt;
-      int* x = &X[xr*KP];
-      const uint dd = uint(bt)&3;
-      uint en[BK_MAXC];
-      const short* mp = ms.data();
-      for( int k = 0; k<K; k++, mp += MS_N ) {
-        const uint v = sp[k][nd], e = uint(T.nq[v&1023])+T.pq[v>>20];
-        const uint q = (0-((way[k]>>nd)&1))&(re[k]+dd*2+((sn[k]>>(3-dd))&1));
-        x[2*k] = int(uint(mp[e&4095])<<16);
-        x[2*k+1] = int(uint(mp[BK_MAPN+q])<<16);
-        cr[k]->m[bt] = word(e); cr[k]->r[bt] = word(q);
-        en[k] = e;
-      }
-      int cf = 0;
-      for( int k = 1; k<6; k++ ) cf = cf*4+int((en[k]>>12)&3);
-      for( int m = 0; m<BK_MAXM; m++ ) {
-        int r = 0;
-        R.xi[m][bt] = -1;
-        if( l.mlen[m] ) {
-          const int sy = d[l.mb[m]+l.mt[m]];
-          if( ((sy|256)>>(8-bt))==c0 ) {
-            const int eb = (sy>>(7-bt))&1, q = int(bk_mlq(l.mlen[m]))*8+bt;
-            R.xi[m][bt] = short(q*2+eb);
-            r = StP(mctr[m*BK_MATN+q]);
-            if( !eb ) r = -r;
-          }
-        }
-        x[2*K+m] = int(uint(r)<<16);
-      }
-      x[2*K+BK_MAXM] = 77<<16;
-      const int sel[BK_SETS] = {c0, c1*8+bt, cf, c2*8+bt, rc*8+bt};
-      int* x2 = &X2[xr*16];
-      for( int s = 0; s<S; s++ ) {
-        R.se[s][bt] = sel[s];
-        const int o = Clip(BDot(x, &w[s][size_t(sel[s])*KP], KP)>>12, ST_LIM);
-        x2[s] = int(uint(o)<<16);
-        R.se[s][8+bt] = T.sq[ST_FLIM+o];
-      }
-      x2[S] = 77<<16;
-      const int o = Clip(BDot(x2, &w[S][size_t(c0)*16], 16)>>12, ST_FLIM);
-      const int pm = T.sq[ST_FLIM+o];
-      R.se[S][bt] = c0;
-      R.se[S][8+bt] = pm;
-      // three adaptive maps of the final probability
-      const int oc = Clip(o, ST_LIM)+2048, j = oc>>7, fr = oc&127;
-      const uint ah[3] = {uint(c0), uint(c1<<8|c0), bk_ah2(uint(c1<<8|c2), uint(c0))};
-      int q = 0;
-      for( int a = 0; a<3; a++ ) {
-        const uint id = ah[a]*33+uint(j);
-        q += int((apm[a][id]*uint(128-fr)+apm[a][id+1]*uint(fr))>>7);
-        R.ai[a][bt] = int(id+(fr>>6));
-      }
-      int p = (pm*2+q)/5;
-      p = std::min(65535-3, std::max(4, p));
-      if( forced<0 ) {
-        if( dump ) dump[size_t(i)*8+bt] = word(p);
-        if( net ) p = T.sq[ST_FLIM+NetInt::Final(T.st[p>>4], ns[b].g, net->Node(ns[b], tree.id[c0]))];
-      }
-      int bit = 0;
-      if( forced>=0 ) bit = forced;
-      else if( MODE==2 ) bit = l.dec.Code(uint(p));
-      else {
-        bit = (y>>(7-bt))&1;
-        if( MODE==1 ) l.enc.Code(bit, uint(p));
-        else l.cost -= log2((bit ? p : 65536-p)*(1.0/65536));
-      }
-      l.c0 = c0*2+bit;
-      nd = nd*2+bit;
-    }
-    if( half ) R.y = byte(l.c0);
-    else for( int k = 0; k<K; k++ ) {
-      const uint g = bk_h2(cr[k]->h[0], uint(l.c0));
-      cr[k]->h[1] = g;
-      __builtin_prefetch(&tab[k][size_t(g>>(32-tb[k]))*16]);
-    }
+// The slots an epoch touched, each with its uses, found by a hash; every
+// slot then learns once.  One that no record found is new: it goes to the
+// record of the highest key.
+struct SlotSum {
+  struct Ent { uint ix, key, tag, use; };        // the slot; its last use (a found one before a new one); its uses
+  std::vector<uint> hash, uses;                  // a use: the one before<<4 | its four bits
+  std::vector<Ent> en;
+  int sh = 0;
+  uint ne = 0, nu = 0;
+
+  void Start(size_t most) {
+    const int b = ilog2up(most)+1;
+    sh = 32-b;
+    hash.assign(size_t(1)<<b, 0);
+    if( en.size()<most ) { en.resize(most); uses.resize(most+1); }
+    ne = nu = 0;
   }
-
-  // update jobs: contexts, matches, weight sets with the second layer, the
-  // final maps
-  int Jobs() const { return K+BK_MAXM+S+1+3; }
-  void Job(int q) {
-    const int nr = nl*B;
-    Scr& z = sc[q];
-    if( q<K ) { CtxJob(q, z); return; }
-    q -= K;
-    if( q<BK_MAXM ) {
-      if( z.ac.empty() ) z.ac.assign(BK_MATN, 0);
-      for( int r = 0; r<nr; r++ ) if( U[r].live ) {
-        const BRec& R = U[r];
-        for( int bt = 0; bt<8; bt++ ) if( R.xi[q][bt]>=0 ) z.ac[R.xi[q][bt]>>1] += 1+(uint(((R.y>>(7-bt))&1)==(R.xi[q][bt]&1))<<16);
-        if( R.mh[q]!=~0u ) { uint& a = mht[q][R.mh[q]]; a = std::max(a, R.pos); }
-      }
-      for( int j = 0; j<BK_MATN; j++ ) if( z.ac[j] ) { uint& a = mctr[q*BK_MATN+j]; a = bk_map(a, z.ac[j]); z.ac[j] = 0; }
-      return;
-    }
-    q -= BK_MAXM;
-    if( q<=S ) {                                 // weights: the epoch's gradients, then a step a row
-      const int kp = q==S ? 16 : KP;
-      const uint lr = uint(q==S ? c.lr2 : c.lr);
-      const int* x = q==S ? X2.p : X.p;
-      int* g = grad[q].p;
-      uint* cn = cnt[q].data();
-      z.tl.clear();
-      for( int r = 0; r<nr; r++ ) if( U[r].live ) {
-        const BRec& R = U[r];
-        if( r+1<nr ) for( int bt = 0; bt<8; bt++ ) {       // the next record's rows
-          const char* p = (const char*)(g+size_t(U[r+1].se[q][bt])*kp);
-          for( int o = 0; o<kp*4; o += 64 ) __builtin_prefetch(p+o, 1);
-        }
-        for( int bt = 0; bt<8; bt++ ) {
-          const int id = R.se[q][bt], bit = (R.y>>(7-bt))&1;
-          int e = (bit<<16)-R.se[q][8+bt];
-          if( !cn[id]++ ) z.tl.push_back(id);
-          if( q==S || BLearn(c, R.pos, bt, e) ) BGrad(x+(size_t(r)*8+bt)*kp, g+size_t(id)*kp, e, kp);
-        }
-      }
-      for( int id : z.tl ) {
-        const uint u = cn[id], sh = bk_isqs(u);
-        BStep(g+size_t(id)*kp, w[q].p+size_t(id)*kp, bk_wrate(Tb().isq[u>>(2*sh)], sh, lr), kp);
-        cn[id] = 0;
-      }
-      return;
-    }
-    q -= S+1;
-    if( z.ac.empty() ) z.ac.assign(apm[q].size(), 0);
-    z.tl.clear();
-    for( int r = 0; r<nr; r++ ) if( U[r].live ) for( int bt = 0; bt<8; bt++ ) {
-      const int e = U[r].ai[q][bt];
-      if( !z.ac[e] ) z.tl.push_back(e);
-      z.ac[e] += 1+(uint((U[r].y>>(7-bt))&1)<<16);
-    }
-    for( int e : z.tl ) { apm[q][e] = word(bk_apm(apm[q][e], z.ac[e])); z.ac[e] = 0; }
+  // at: the slot | 1<<31 if found; key: the byte's place, the half<<8 | the
+  // symbol; h: the hash; v: the four bits
+  INLINE void Add(uint at, uint key, uint h, uint v) {
+    const uint ix = at<<1>>1, m = uint(hash.size())-1;
+    uint p = (ix*0x9E3779B1u)>>sh;
+    while( hash[p] && en[hash[p]-1].ix!=ix ) p = (p+1)&m;
+    if( !hash[p] ) { en[ne] = {ix, 0, 0, 0}; hash[p] = ++ne; }
+    Ent& e = en[hash[p]-1];
+    key |= (at>>31)<<30;
+    if( key>e.key ) { e.key = key; e.tag = bk_tag(h); }
+    if( at>>31 ) { uses[++nu] = e.use<<4|v; e.use = nu; }
   }
-
-  // context k: its map and runs, then the slots
-  void CtxJob(int k, Scr& z) {
-    const int nr = nl*B;
-    uint* tp = tab[k].p;
-    const BCRec* cr = &Cr(k, 0, 0);
-    if( z.ac.empty() ) {
-      z.ac.assign(BK_MAPN+BK_RUNN, 0);
-      z.hash.assign(size_t(4)<<ilog2up(nr), 0);
-      z.en.resize(size_t(nr)*2, false);
-    }
-    const int hb = 32-ilog2up(z.hash.size());
-    const uint hm = uint(z.hash.size())-1;
-    uint* ac = z.ac.data();
-    int ne = 0;
-    for( int r = 0; r<nr; r++ ) {
-      if( r+8<nr ) { const BCRec& f = cr[r+8]; __builtin_prefetch(tp+size_t(f.ix[0]<<1>>1)*16, 1); __builtin_prefetch(tp+size_t(f.ix[1]<<1>>1)*16, 1); }
-      if( !U[r].live ) continue;
-      const uint y = U[r].y;
-      const BCRec& R = cr[r];
-      for( int hf = 0; hf<2; hf++ ) {
-        const uint ix = R.ix[hf]<<1>>1, hit = R.ix[hf]>>31;
-        uint p = (ix*0x9E3779B1u)>>hb;
-        while( z.hash[p] && z.en[z.hash[p]-1].ix!=ix ) p = (p+1)&hm;
-        if( !z.hash[p] ) { Ent& e = z.en[ne++]; z.hash[p] = word(ne); e.ix = ix; e.at = p; e.key = e.hits = 0; }
-        Ent& e = z.en[z.hash[p]-1];
-        // records found in the table win over new ones, then the later
-        const uint key = Key(hit, r, hf, y);
-        if( key>e.key ) { e.key = key; e.tag = bk_tag(R.h[hf]); }
-        if( hit ) for( uint j = 3, v = 16|(hf ? y&15 : y>>4); j<4; j-- ) {
-          const uint nd = v>>(j+1), a = 1+(((v>>j)&1)<<16);
-          e.e[nd] = (e.hits>>nd)&1 ? e.e[nd]+a : a;
-          e.hits |= 1u<<nd;
-        }
-      }
-      for( int bt = 0; bt<8; bt++ ) {              // 0 is no run
-        const uint bit = (y>>(7-bt))&1;
-        ac[R.m[bt]&4095] += (R.m[bt]>>15)*(1+(bit<<16));
-        ac[BK_MAPN+(R.r[bt]>>1)] += 1+(uint(bit==(R.r[bt]&1u))<<16);
-      }
-    }
-    ac[BK_MAPN] = 0;                               // no run
-    for( int j = 0; j<BK_MAPN; j++ ) if( ac[j] ) { uint& a = map[size_t(k)*BK_MAPN+j]; a = bk_map(a, ac[j]); ac[j] = 0; SetMap(k, j); }
-    for( int j = 0; j<BK_RUNN; j++ ) if( ac[BK_MAPN+j] ) { uint& a = run[size_t(k)*BK_RUNN+j]; a = bk_map(a, ac[BK_MAPN+j]); ac[BK_MAPN+j] = 0; SetRun(k, j); }
-    for( int j = 0; j<ne; j++ ) {
-      if( j+8<ne ) __builtin_prefetch(tp+size_t(z.en[j+8].ix)*16, 1);
-      const Ent& e = z.en[j];
-      uint* s = tp+size_t(e.ix)*16;
+  void Apply(uint* t) {
+    for( uint j = 0; j<ne; j++ ) {
+      if( j+8<ne ) __builtin_prefetch(t+size_t(en[j+8].ix)*16, 1);
+      const Ent& e = en[j];
+      uint* s = t+size_t(e.ix)*16;
       const uint y = e.key&255, hf = (e.key>>8)&1;
-      z.hash[e.at] = 0;
-      if( e.key>>30 ) {
-        for( uint m = e.hits; m; m &= m-1 ) { const int nd = __builtin_ctz(m); s[nd] = bk_node(s[nd], e.e[nd]); }
-        if( !hf ) s[0] = SlotRun(s[0], y);
-      } else NewSlot(s, e.tag, hf, y);
-    }
-  }
-  // a record's number for the slot it touches: found, the byte's place in
-  // the epoch, the lane, the half; its symbol
-  INLINE uint Key(uint hit, int r, int hf, uint y) const { return (hit<<30)|(1u<<29)|(uint((r%B)*nl+r/B)<<9)|(uint(hf)<<8)|y; }
-  // word 0 of a slot after symbol y: check, last symbol, its run
-  static INLINE uint SlotRun(uint s, uint y) {
-    const uint r = s&0xFFFF;
-    return (s&0xFFFF0000u)|((r&255) && (r>>8)==y ? ((r&255)<255 ? r+1 : r) : (y<<8|1));
-  }
-  static INLINE void NewSlot(uint* s, uint tag, uint hf, uint y) {
-    s[0] = (tag<<16)|(hf ? 0 : y<<8|1);
-    for( int j = 1; j<16; j++ ) s[j] = NODE_INIT;
-    for( uint j = 3, v = 16|(hf ? y&15 : y>>4); j<4; j-- ) s[v>>(j+1)] = bk_node(NODE_INIT, 1+(((v>>j)&1)<<16));
-  }
-
-  // the nt threads of a Run: its barrier, the next job and the next chunk
-  // of lanes
-  struct Team {
-    explicit Team(int k) : bar(k) {}
-    SpinBarrier bar;
-    alignas(64) std::atomic<int> cj{0};
-    alignas(64) std::atomic<int> cl{0};
-  };
-  // MODE 0: the cost only, 1 encodes, 2 decodes (writing d)
-  template <int MODE> void Run(byte* d, Pool& pool, int nt, uint steps = ~0u) {
-    Team tm(nt);
-    if( nt==1 ) Member<MODE>(d, tm, 0, steps); else pool.Run(nt, [&](int j, int) { Member<MODE>(d, tm, j, steps); });
-  }
-  // thread j of team tm in Run (all its threads running at once)
-  template <int MODE> void Member(byte* d, Team& tm, int j, uint steps) {
-    steps = std::min(steps, Len(0));
-    const int nj = Jobs(), nt = tm.bar.n;
-    SpinBarrier& bar = tm.bar;
-    std::atomic<int>& cj = tm.cj;
-    std::atomic<int>& cl = tm.cl;
-    // lanes go to whichever thread is free, a chunk at a time (the
-    // predictions read nothing a lane writes); the jobs likewise
-    const int LC = 8, nc = (nl+LC-1)/LC;
-    {
-      // the tables (up to 1 GiB), each zeroed by all the threads
-      for( auto& x : tab ) { const size_t a = x.n*j/nt, z = x.n*(j+1)/nt; memset(x.p+a, 0, (z-a)*sizeof(uint)); }
-      bar.Wait();
-      for( uint t0 = 0, eb = 0; t0<steps; t0 += eb ) {
-        eb = bk_epoch(t0, uint(B));
-        if( j==0 ) cj = 0;                       // no thread claims jobs until the next barrier
-        for( int q; (q = cl.fetch_add(1, std::memory_order_relaxed))<nc; ) {
-          const int a = q*LC, z = std::min(nl, a+LC);
-          for( int b = a; b<z; b++ ) for( int u = 0; u<B; u++ ) U[size_t(b)*B+u].live = uint(u)<eb && t0+u<Len(b);
-          for( uint u = 0; u<eb; u++ ) {
-            const uint t = t0+u;
-            NetLane* sl[LC];
-            int sy[LC], lv[LC], nb = 0;
-            for( int b = a; b<z; b++ ) if( t<Len(b) ) {
-              lv[nb++] = b;
-              L[b].c0 = 1;
-              U[size_t(b)*B+u].pos = t*uint(nl)+uint(b)+1;
-              Contexts(b, d, uint(b)*cs+t, t, t0);
-            }
-            for( int hf = 0; hf<2; hf++ ) for( int k = 0; k<nb; k++ ) {
-              const uint i = uint(lv[k])*cs+t;
-              Half<MODE>(lv[k], d, i, u, hf, MODE==2 ? 0 : d[i]);
-            }
-            for( int k = 0; k<nb; k++ ) {
-              const uint i = uint(lv[k])*cs+t;
-              if( MODE==2 ) d[i] = byte(L[lv[k]].c0);
-              if( net ) { sl[k] = &ns[lv[k]]; sy[k] = tree.sym[d[i]]; }
-            }
-            if( net ) net->StepN(sl, sy, nb);
-          }
-        }
-        bar.Wait();
-        if( j==0 ) cl = 0;                       // no thread claims lanes until the next barrier
-        for( int q; (q = cj.fetch_add(1, std::memory_order_relaxed))<nj; ) Job(q);
-        bar.Wait();
-        if( j==0 && prog ) g_prog.Add(StepBytes(n, cs, t0+eb)-StepBytes(n, cs, t0));
+      if( !e.use ) {                             // new
+        s[0] = (e.tag<<16)|(hf ? 0 : y<<8|1);
+        for( int k = 1; k<16; k++ ) s[k] = NODE_INIT;
+        for( uint k = 4, v = 16|(hf ? y&15 : y>>4); k>0; k-- ) s[v>>k] = bk_node(NODE_INIT, 1+(((v>>(k-1))&1)<<16));
+        continue;
+      }
+      if( uses[e.use]>>4==0 ) for( uint k = 4, v = 16|(uses[e.use]&15); k>0; k-- ) s[v>>k] = bk_node(s[v>>k], 1+(((v>>(k-1))&1)<<16));
+      else {
+        uint a[16] = {};
+        for( uint u = e.use; u; u = uses[u]>>4 ) for( uint k = 4, v = 16|(uses[u]&15); k>0; k-- ) a[v>>k] += 1+(((v>>(k-1))&1)<<16);
+        for( int k = 1; k<16; k++ ) if( a[k] ) s[k] = bk_node(s[k], a[k]);
+      }
+      if( !hf ) {                                // the last symbol and its run
+        const uint r = s[0]&0xFFFF;
+        s[0] = (s[0]&0xFFFF0000u)|((r&255) && (r>>8)==y ? ((r&255)<255 ? r+1 : r) : (y<<8|1));
       }
     }
   }
-  double Cost() const { double s = 0; for( auto& l : L ) s += l.cost; return s; }
+};
+
+// ---------------------------------------------------------------------------
+// The bank
+// ---------------------------------------------------------------------------
+// What a context reads and learns depends on the data alone: not on the
+// contexts beside it, not on the mixer.  So the encoder's search runs its
+// configurations together, and a context they share runs once.  An epoch,
+// with a barrier after each phase and the jobs of a phase to whichever
+// thread is free:
+//   the bytes known (the search, the encoder's pass)
+//     the lanes' fields and matches                       by lanes
+//     the slots of the epoch's bytes, the mixer's inputs  by context and lanes
+//     the contexts learn                                  by context and slots
+//     the mixers: costs, gradients                        by configuration and lanes
+//     their steps, if a mixer's lanes were several jobs   by configuration and rows
+//   decoding
+//     all of a byte, a few lanes together                 by lanes
+//     contexts and mixer learn                            by context and slots, by rows
+struct Bank : BFront {
+  const Tree& tree;              // the alphabet's bit tree: which bits are coded
+  Pool& pool;
+  const int B, S;                // an epoch's bytes; weight sets of the first layer
+  bool prog = true;              // counts its bytes on the progress line
+  enum { ACN = BK_MAPN+BK_RUNN, APR = 33 };
+
+  // weight sets, selected by: the partial byte; order 1; the confidence of
+  // contexts 2-6; order 2; the byte a record back.  Their rows, one set
+  // after another
+  static int SetRows(int s) { return s==0 ? 256 : s==2 ? 1024 : 2048; }
+  static uint Off(int s) { static const uint o[BK_SETS+1] = {0, 256, 2304, 3328, 5376, 7424}; return o[s]; }
+
+  // a context in use and the epoch's records
+  struct Ctx : BModel {
+    int pool, bits;
+    AVec<uint> h[2], ix[2];      // by record: the halves' hashes, their slots
+    AVec<int> in;                // by record and bit: the mixer's inputs, the map's | the run's<<16
+    AVec<qword> cl;              // by record: the confidence, a byte per bit
+    AVec<uint> ac;               // the uses of the map's and the run's entries, by job or thread
+  };
+  std::unique_ptr<Ctx> cx[BK_POOL];
+  std::vector<Ctx*> use;
+
+  // the epoch: its first step, its bytes, its records (lane*eb+byte: all
+  // lanes but the last have the same length)
+  uint t0 = 0, eb = 0, last = 0; // last: the last lane's bytes in it
+  size_t nr = 0;
+  AVec<uint> F[F_N];             // by record: the fields
+  AVec<byte> Y;                  // the bytes
+  AVec<uint> mh[BK_MAXM];        // where the match tables get it
+  AVec<short> xi[BK_MAXM];       // by bit: the match entry used*2 + the expected bit
+  AVec<int> mx;                  // by bit: the matches' inputs
+  AVec<int> coded;               // by byte and bit: ~0 if the bit is coded
+  uint C0[512], H[3][256];       // uses of a partial byte, of order 1, of order 2 and of the byte a record back
+
+  // a configuration: its mixer.  A weight is 32 bits, of which the products
+  // use the top half: v has those
+  struct Cand {
+    const BankCfg* c;
+    int K, ng;                   // contexts; groups of 16 inputs: two a context, the matches, the bias
+    int ci[BK_MAXC];             // its contexts, by place in use
+    AVec<int> w;                 // the weights, rows of ng*16
+    AVec<short> v;
+    ALIGN(64) int w2[256][16];   // the second layer, by the partial byte
+    ALIGN(64) short v2[256][8];
+    AVec<word> apm[3];           // the final maps
+    AVec<uint> ev[3];            // their entries used in the epoch*2 + the bit, if several jobs share it
+    std::vector<qword> pm;       // by lane: the product of its bits' probabilities, normalized to 64 bits,
+    std::vector<uint> ps;        // and minus its exponent: the cost in bits
+  };
+  std::vector<std::unique_ptr<Cand>> cand;
+  int m = 0;                     // configurations of this run
+  int parts = 1, chunks = 1;     // jobs of lanes per configuration and per context
+  int cuts = 1;                  // jobs a context or a mixer learns in
+  word* dump = 0;                // the first configuration's p of every coded bit
+
+  // a mixer's gradients in the epoch, of one job or thread; zeros between
+  struct Sum {
+    AVec<int> g;
+    ALIGN(64) int g2[256][16];
+    uint cf[1024];               // uses of the confidence's rows
+    Sum() { memset(g2, 0, sizeof(g2)); memset(cf, 0, sizeof(cf)); }
+  };
+  std::vector<std::unique_ptr<Sum>> sum;
+  struct Thr { SlotSum su; AVec<uint> ev[3], ac; std::vector<uint> tl; };
+  std::vector<std::unique_ptr<Thr>> thr;
+
+  // decoding
+  byte* out = 0;
+  const NetInt* net = 0;         // the network, or none
+  std::vector<NetLane> ns;       // its lane states
+  std::vector<Decoder> dec;
+
+  Bank(uint nn, const BankCfg& c, const Tree& tr, Pool& p) : BFront(nn, c.csize, c.R), tree(tr), pool(p), B(c.B), S(c.R ? 5 : 4) {
+    const size_t r = size_t(nl)*B;
+    for( auto& f : F ) f.resize(r);
+    for( int i = 0; i<BK_MAXM; i++ ) { mh[i].resize(r); xi[i].resize(r*8); }
+    Y.resize(r); mx.resize(r*8);
+    for( int t = 0; t<pool.n_threads; t++ ) thr.emplace_back(new Thr);
+    coded.resize(256*8);
+    for( int y = 0; y<256; y++ ) for( int bt = 0; bt<8; bt++ ) coded[y*8+bt] = tree.id[(256|y)>>(8-bt)]>=0 ? ~0 : 0;
+  }
+
+  uint Live(int b) const { return b<nl-1 ? eb : last; }
+  int Lane(int q, int of) const { return int(qword(nl)*q/of); }
+
+  // --- the bytes known: lanes a..z-1 ---
+  void Lanes(const byte* d, int a, int z) {
+    for( int b = a; b<z; b++ ) for( uint u = 0, e = Live(b); u<e; u++ ) {
+      const size_t r = size_t(b)*eb+u;
+      const uint t = t0+u, i = uint(b)*cs+t, y = d[i];
+      Fields(b, d, i, t);
+      const BLane& l = L[b];
+      for( int f = 0; f<F_N; f++ ) F[f][r] = l.F[f];
+      uint h[BK_MAXM];
+      Match(b, d, i, t, t0, h);
+      Y[r] = byte(y);
+      int* x = &mx[r*8];
+      for( int bt = 0; bt<8; bt++ ) x[bt] = MatchIn(l, d, r, bt, (256|y)>>(8-bt));
+      for( int k = 0; k<BK_MAXM; k++ ) mh[k][r] = h[k];
+    }
+  }
+  // the matches' inputs for a bit, c0 the partial byte
+  INLINE int MatchIn(const BLane& l, const byte* d, size_t r, int bt, uint c0) {
+    uint x = 0;
+    for( int q = 0; q<BK_MAXM; q++ ) {
+      short& e = xi[q][r*8+bt];
+      e = -1;
+      if( !l.mlen[q] ) continue;
+      const uint sy = d[l.mb[q]+l.mt[q]];
+      if( (sy|256)>>(8-bt)!=c0 ) continue;
+      const uint eb1 = (sy>>(7-bt))&1, j = bk_mlq(l.mlen[q])*8+uint(bt);
+      e = short(j*2+eb1);
+      const int v = StP(mctr[size_t(q)*BK_MATN+j]);
+      x |= uint(word(eb1 ? v : -v))<<(16*q);
+    }
+    return int(x);
+  }
+  void Counts() {
+    memset(C0, 0, sizeof(C0));
+    memset(H, 0, sizeof(H));
+    for( size_t r = 0; r<nr; r++ ) {
+      const uint f = F[F_B1][r];
+      C0[256+Y[r]]++; H[0][f&255]++; H[1][(f>>8)&255]++; H[2][F[F_R][r]&255]++;
+    }
+    for( int k = 255; k>0; k-- ) C0[k] = C0[2*k]+C0[2*k+1];
+  }
+
+  // a node's part of the mixer's input: its map's entry e and the run's g
+  static INLINE uint MapAt(const BTabs& T, uint node) { return uint(T.nq[node&1023])+T.pq[node>>20]; }
+  static INLINE int In(const short* ms, uint e, uint g) { return int(uint(word(ms[e&4095]))|uint(word(ms[BK_MAPN+g]))<<16); }
+  // their uses with the bit: the entry's top bit says whether the node had any
+  static INLINE void Use(uint* ac, uint e, uint g, uint bit) {
+    ac[e&4095] += (e>>15)*(1+(bit<<16));
+    ac[BK_MAPN+(g>>1)] += 1+(uint(bit==(g&1))<<16);
+  }
+
+  // the bytes known: context x, the lanes of job q of chunks
+  void Look(Ctx& x, int q) {
+    const size_t a = std::min(nr, size_t(Lane(q, chunks))*eb), z = std::min(nr, size_t(Lane(q+1, chunks))*eb);
+    const BTabs& T = Tb();
+    const uint *f0 = F[x.x.f[0]].p, *f1 = F[x.x.f[1]].p, *f2 = F[x.x.f[2]].p;
+    const uint m0 = x.x.m[0], m1 = x.x.m[1], m2 = x.x.m[2], sd = x.x.seed;
+    uint *h0 = x.h[0].p, *h1 = x.h[1].p;
+    for( size_t r = a; r<z; r++ ) {
+      const uint h = bk_fin(bk_mix(bk_mix(bk_mix(sd, f0[r]&m0), f1[r]&m1), f2[r]&m2));
+      h0[r] = h;
+      h1[r] = bk_h2(h, 16u|uint(Y[r]>>4));
+    }
+    uint* ac = &x.ac[size_t(q)*ACN];
+    const int sh = 32-x.tb;
+    for( size_t r = a; r<z; r++ ) {
+      if( r+12<z ) for( uint h : {h0[r+12]>>sh, h1[r+12]>>sh} ) { __builtin_prefetch(x.tab.p+size_t(h)*16); __builtin_prefetch(x.tab.p+size_t(h^1)*16); }
+      int* o = &x.in[r*8];
+      byte* c = (byte*)&x.cl[r];
+      const uint y = Y[r];
+      uint ru = 0;
+      for( uint hf = 0; hf<2; hf++, o += 4, c += 4 ) {
+        const uint* s = x.Find(x.h[hf][r], x.ix[hf][r]);
+        if( !hf ) ru = s[0]&0xFFFF;
+        const uint v = 16|(hf ? y&15 : y>>4);    // the bits after a leading 1
+        const uint sy = ru>>8, rn = std::min<uint>(ru&255, 63), w = 16|(hf ? sy&15 : sy>>4);
+        // the run's symbol is expected as long as the bits have been its
+        const bool on = rn && (!hf || (sy>>4)==(y>>4));
+        for( uint k = 0; k<4; k++ ) {
+          const uint nd = v>>(4-k), e = MapAt(T, s[nd]);
+          const uint g = on && nd==(w>>(4-k)) ? (rn*8+hf*4+k)*2+((w>>(3-k))&1) : 0;
+          o[k] = In(x.ms, e, g);
+          c[k] = byte((e>>12)&3);
+          Use(ac, e, g, (v>>(3-k))&1);
+        }
+      }
+    }
+  }
+
+  // --- learning ---
+  void LearnMaps(Ctx& x, int jobs) {
+    uint* ac = x.ac.p;
+    for( int q = 1; q<jobs; q++ ) { uint* p = ac+size_t(q)*ACN; for( int k = 0; k<ACN; k++ ) { ac[k] += p[k]; p[k] = 0; } }
+    x.Learn(ac);
+  }
+  // the slots of cut q of kc, by number
+  void LearnSlots(Ctx& x, int q, int kc, SlotSum& su) {
+    su.Start(nr*2);
+    const uint *i0 = x.ix[0].p, *i1 = x.ix[1].p;
+    const uint a = uint((qword(q)<<x.tb)/uint(kc)), z = uint((qword(q+1)<<x.tb)/uint(kc))-a;
+    size_t r = 0;
+    for( int b = 0; b<nl; b++ ) for( uint u = 0, e = Live(b); u<e; u++, r++ ) {
+      const uint at = 1u<<29|(u*uint(nl)+uint(b))<<9, y = Y[r];
+      if( kc==1 || (i0[r]<<1>>1)-a<z ) su.Add(i0[r], at|y, x.h[0][r], y>>4);
+      if( kc==1 || (i1[r]<<1>>1)-a<z ) su.Add(i1[r], at|256|y, x.h[1][r], y&15);
+    }
+    su.Apply(x.tab.p);
+  }
+  void LearnMatch(int q) {
+    uint ac[BK_MATN] = {};
+    size_t r = 0;
+    for( int b = 0; b<nl; b++ ) for( uint u = 0, e = Live(b); u<e; u++, r++ ) {
+      const short* x = &xi[q][r*8];
+      const uint y = Y[r];
+      for( int bt = 0; bt<8; bt++ ) if( x[bt]>=0 ) ac[x[bt]>>1] += 1+(uint(int((y>>(7-bt))&1)==(x[bt]&1))<<16);
+      if( mh[q][r]!=~0u ) { uint& p = mht[q][mh[q][r]]; p = std::max(p, (t0+u)*uint(nl)+uint(b)+1); }
+    }
+    for( int j = 0; j<BK_MATN; j++ ) if( ac[j] ) { uint& p = mctr[size_t(q)*BK_MATN+j]; p = bk_map(p, ac[j]); }
+  }
+  // the final map a learns from its uses in the epoch, cut q of kc by row
+  void LearnApm(Cand& C, int a, int q, int kc, const uint* ev, Thr& A) {
+    if( !A.ac.n ) A.ac.resize(size_t(65536)*APR);
+    uint* ac = A.ac.p;
+    const size_t ne = nr*8;
+    if( A.tl.size()<ne+1 ) A.tl.resize(ne+1);
+    uint* tl = A.tl.data();
+    size_t nt = 0;
+    const uint nz = a ? 65536*APR : 256*APR, lo = uint(qword(nz)*q/kc), z = uint(qword(nz)*(q+1)/kc)-lo;
+    for( size_t k = 0; k<ne; k++ ) {
+      if( k+24<ne ) __builtin_prefetch(ac+(ev[k+24]>>1), 1);
+      const uint e = ev[k]>>1;
+      if( kc>1 && e-lo>=z ) continue;
+      const uint v = ac[e];
+      tl[nt] = e; nt += !v;
+      ac[e] = v+1+((ev[k]&1)<<16);
+    }
+    word* p = C.apm[a].p;
+    for( size_t k = 0; k<nt; k++ ) {
+      if( k+16<nt ) { __builtin_prefetch(p+tl[k+16], 1); __builtin_prefetch(ac+tl[k+16], 1); }
+      const uint e = tl[k];
+      p[e] = word(bk_apm(p[e], ac[e])); ac[e] = 0;
+    }
+  }
+  // the weights of rows a..z-1 step by the na sums' gradients; after the
+  // sets' rows the second layer's
+  void Step(Cand& C, const std::unique_ptr<Sum>* A, int na, uint a, uint z) {
+    const int W = C.ng*16;
+    auto rate = [](uint u, int lr) { const uint sh = bk_isqs(u); return bk_wrate(Tb().isq[u>>(2*sh)], sh, uint(lr)); };
+    for( uint k = a; k<z; k++ ) {
+      uint u = 0;
+      if( k>=Off(S) ) {
+        const uint q = k-Off(S);
+        if( !(u = C0[q]) ) continue;
+        for( int i = 1; i<na; i++ ) Move(A[i]->g2[q], A[0]->g2[q], 16);
+        BStep(A[0]->g2[q], C.w2[q], rate(u, C.c->lr2), 16);
+        for( int s = 0; s<8; s++ ) C.v2[q][s] = short(C.w2[q][s]>>16);
+        continue;
+      }
+      if( k<Off(1) ) u = C0[k];
+      else if( k<Off(2) ) u = H[0][(k-Off(1))>>3];
+      else if( k>=Off(3) ) u = H[1+((k-Off(3))>>11)][((k-Off(3))&2047)>>3];
+      else for( int i = 0; i<na; i++ ) { uint& f = A[i]->cf[k-Off(2)]; u += f; f = 0; }
+      if( !u ) continue;
+      const size_t o = size_t(k)*W;
+      int* g = A[0]->g.p+o;
+      for( int i = 1; i<na; i++ ) Move(A[i]->g.p+o, g, W);
+      BStep(g, C.w.p+o, rate(u, C.c->lr), W);
+      Tops(C.w.p+o, C.v.p+o, W);
+    }
+  }
+  static INLINE void Move(int* a, int* b, int k) { for( int i = 0; i<k; i++ ) { b[i] = int(uint(b[i])+uint(a[i])); a[i] = 0; } }
+
+  // --- the mixer ---
+  // where input k's weight is: the order in which 16-bit inputs unpack
+  static int WAt(int k) {
+#if defined(__AVX2__)
+    const int i = k&15;
+    return (k&~15)+(i&4)*2+(i&8)/2+(i&3);
+#else
+    return k;
+#endif
+  }
+#if defined(__AVX2__)
+  static INLINE void Tops(const int* w, short* v, int k) {
+    for( int i = 0; i<k; i += 16 ) _mm256_store_si256((__m256i*)(v+i), _mm256_packs_epi32(_mm256_srai_epi32(_mm256_load_si256((const __m256i*)(w+i)), 16), _mm256_srai_epi32(_mm256_load_si256((const __m256i*)(w+i+8)), 16)));
+  }
+  // the inputs of a byte's 8 bits, from the contexts' streams sp (at, or 0
+  // where sm is 0), and the confidence's rows
+  template <int NG> static INLINE void Inputs(const int* const* sp, const size_t* sm, size_t at, const qword* const* cl, size_t r, int (*X)[NG*8], word* cf) {
+    for( int g = 0; g<NG; g++ ) {
+      __m256i a[8], c[8];
+      for( int k = 0; k<8; k++ ) a[k] = _mm256_loadu_si256((const __m256i*)(sp[g*8+k]+(at&sm[g*8+k])));
+      for( int k = 0; k<4; k++ ) { c[2*k] = _mm256_unpacklo_epi32(a[2*k], a[2*k+1]); c[2*k+1] = _mm256_unpackhi_epi32(a[2*k], a[2*k+1]); }
+      for( int k = 0; k<2; k++ ) {
+        a[4*k] = _mm256_unpacklo_epi64(c[4*k], c[4*k+2]); a[4*k+1] = _mm256_unpackhi_epi64(c[4*k], c[4*k+2]);
+        a[4*k+2] = _mm256_unpacklo_epi64(c[4*k+1], c[4*k+3]); a[4*k+3] = _mm256_unpackhi_epi64(c[4*k+1], c[4*k+3]);
+      }
+      for( int k = 0; k<4; k++ ) {
+        _mm256_store_si256((__m256i*)&X[k][g*8], _mm256_permute2x128_si256(a[k], a[k+4], 0x20));
+        _mm256_store_si256((__m256i*)&X[k+4][g*8], _mm256_permute2x128_si256(a[k], a[k+4], 0x31));
+      }
+    }
+    __m128i f = _mm_setzero_si128();
+    for( int k = 0; k<5; k++ ) f = _mm_or_si128(_mm_slli_epi16(f, 2), _mm_cvtepu8_epi16(_mm_loadl_epi64((const __m128i*)(cl[k]+r))));
+    _mm_store_si128((__m128i*)cf, f);
+  }
+  static INLINE __m128i Half(__m256i v) { return _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1)); }
+  static INLINE int Total(__m128i s) { s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E)); return _mm_cvtsi128_si32(_mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1))); }
+  // the sets' outputs o, the bias after them; returns the second layer's as
+  // four sums to add up
+  template <int NG, int SS> static INLINE __m128i Dots(const int* x, const short* V, const uint* row, const short* v2, int* o) {
+    const __m256i* X = (const __m256i*)x;
+    __m256i a[SS];
+    for( int s = 0; s<SS; s++ ) {
+      const __m256i* v = (const __m256i*)(V+size_t(row[s])*(NG*16));
+      a[s] = _mm256_madd_epi16(_mm256_load_si256(X), _mm256_load_si256(v));
+      for( int g = 1; g<NG; g++ ) a[s] = _mm256_add_epi32(a[s], _mm256_madd_epi16(_mm256_load_si256(X+g), _mm256_load_si256(v+g)));
+    }
+    __m128i q = Half(_mm256_hadd_epi32(_mm256_hadd_epi32(a[0], a[1]), _mm256_hadd_epi32(a[2], a[3])));
+    q = _mm_max_epi32(_mm_min_epi32(_mm_srai_epi32(q, 12), _mm_set1_epi32(ST_LIM)), _mm_set1_epi32(-ST_LIM));
+    const __m128i e = SS==5 ? _mm_setr_epi32(Clip(Total(Half(a[SS-1]))>>12, ST_LIM), 77, 0, 0) : _mm_setr_epi32(77, 0, 0, 0);
+    _mm_store_si128((__m128i*)o, q);
+    _mm_store_si128((__m128i*)(o+4), e);
+    return _mm_madd_epi16(_mm_packs_epi32(q, e), _mm_load_si128((const __m128i*)v2));
+  }
+  // both layers' gradients, input times error, for a bit: one is it<<16, e2
+  // the second layer's error.  Of the bits with an error under lim (gt)
+  // this one stands for 2^gn, or is left out (gn -1).  tail: the last group
+  // has only its first four inputs
+  template <int NG, int SS> static INLINE void Grads(const int* x, int* G, const uint* row, int* g2, const int* o, int one, int e2, int lim, int gn, bool tail) {
+    const word* sq = Tb().sq+ST_FLIM;
+    const __m256i r = _mm256_set1_epi32(64), z = _mm256_setzero_si256();
+    const __m256i x2 = _mm256_slli_epi32(_mm256_load_si256((const __m256i*)o), 16), q2 = _mm256_set1_epi32(int(uint(e2>>1)<<16));
+    _mm256_store_si256((__m256i*)g2, _mm256_add_epi32(_mm256_load_si256((const __m256i*)g2), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(x2, q2), r), 7)));
+    __m256i e = _mm256_sub_epi32(_mm256_set1_epi32(one), _mm256_setr_epi32(sq[o[0]], sq[o[1]], sq[o[2]], sq[o[3]], SS==5 ? sq[o[4]] : one, one, one, one));
+    const __m256i sm = _mm256_cmpgt_epi32(_mm256_set1_epi32(lim), _mm256_abs_epi32(e));
+    e = gn<0 ? _mm256_andnot_si256(sm, e) : _mm256_blendv_epi8(e, _mm256_sll_epi32(e, _mm_cvtsi32_si128(gn)), sm);
+    if( _mm256_testz_si256(e, e) ) return;
+    ALIGN(32) int q[8];
+    _mm256_store_si256((__m256i*)q, _mm256_slli_epi32(_mm256_srai_epi32(e, 1), 16));
+    __m256i xw[2*NG];
+    for( int g = 0; g<NG; g++ ) {
+      const __m256i v = _mm256_load_si256((const __m256i*)x+g);
+      xw[2*g] = _mm256_unpacklo_epi16(z, v); xw[2*g+1] = _mm256_unpackhi_epi16(z, v);
+    }
+    for( int s = 0; s<SS; s++ ) {
+      __m256i* p = (__m256i*)(G+size_t(row[s])*(NG*16));
+      const __m256i qs = _mm256_set1_epi32(q[s]);
+      for( int k = 0; k<2*NG-(tail ? 1 : 0); k++ )
+        _mm256_store_si256(p+k, _mm256_add_epi32(_mm256_load_si256(p+k), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(xw[k], qs), r), 7)));
+    }
+  }
+#else
+  static INLINE void Tops(const int* w, short* v, int k) { for( int i = 0; i<k; i++ ) v[i] = short(w[i]>>16); }
+  template <int NG> static INLINE void Inputs(const int* const* sp, const size_t* sm, size_t at, const qword* const* cl, size_t r, int (*X)[NG*8], word* cf) {
+    for( int k = 0; k<NG*8; k++ ) for( int bt = 0; bt<8; bt++ ) X[bt][k] = sp[k][(at&sm[k])+bt];
+    for( int bt = 0; bt<8; bt++ ) { uint f = 0; for( int k = 0; k<5; k++ ) f = f*4+((const byte*)(cl[k]+r))[bt]; cf[bt] = word(f); }
+  }
+  static INLINE int Total(int s) { return s; }
+  static INLINE int Inp(const int* x, int k) { return short(uint(x[k>>1])>>(16*(k&1))); }
+  template <int NG, int SS> static INLINE int Dots(const int* x, const short* V, const uint* row, const short* v2, int* o) {
+    for( int k = 0; k<8; k++ ) o[k] = 0;
+    for( int s = 0; s<SS; s++ ) {
+      const short* v = V+size_t(row[s])*(NG*16);
+      uint a = 0;
+      for( int k = 0; k<NG*16; k++ ) a += uint(Inp(x, k)*v[k]);
+      o[s] = Clip(int(a)>>12, ST_LIM);
+    }
+    o[SS] = 77;
+    uint a = 0;
+    for( int k = 0; k<8; k++ ) a += uint(o[k]*v2[k]);
+    return int(a);
+  }
+  template <int NG, int SS> static INLINE void Grads(const int* x, int* G, const uint* row, int* g2, const int* o, int one, int e2, int lim, int gn, bool) {
+    for( int k = 0; k<8; k++ ) g2[k] = int(uint(g2[k])+uint(bk_grad(o[k], e2)));
+    for( int s = 0; s<SS; s++ ) {
+      int e = one-int(Tb().sq[ST_FLIM+o[s]]);
+      if( abs(e)<lim ) { if( gn<0 ) continue; e *= 1<<gn; }
+      int* g = G+size_t(row[s])*(NG*16);
+      for( int k = 0; k<NG*16; k++ ) g[k] = int(uint(g[k])+uint(bk_grad(Inp(x, k), e)));
+    }
+  }
+#endif
+
+  // a job of configuration C: the inputs, sums and places the kernels use.
+  // NG groups of inputs, SS sets
+  template <int NG, int SS> struct Mixer {
+    const Cand& C;
+    Sum& A;
+    const word* ap[3];
+    uint* ev[3];
+    const int lim, gn;
+    const bool tail;
+    struct Bit { uint row[SS]; ALIGN(32) int o[8]; int o2; uint c0, id[3]; };
+
+    Mixer(const Cand& c, Sum& a, uint* const* e) : C(c), A(a), lim(c.c->gt ? 128<<c.c->gt : 0), gn(c.c->gn), tail(((c.K+1)&7)<2) {
+      for( int k = 0; k<3; k++ ) { ap[k] = c.apm[k].p; ev[k] = e[k]; }
+    }
+    // the bank's p of a bit
+    INLINE uint P(Bit& q, const int* x, uint bt, uint c0, uint c1, uint c2, uint cf, uint rc) const {
+      const uint row[5] = {c0, Off(1)+c1*8+bt, Off(2)+cf, Off(3)+c2*8+bt, Off(4)+rc*8+bt};
+      for( int s = 0; s<SS; s++ ) q.row[s] = row[s];
+      q.c0 = c0;
+      q.o2 = Clip(Total(Dots<NG, SS>(x, C.v.p, q.row, C.v2[c0], q.o))>>12, ST_FLIM);
+      const uint oc = uint(Clip(q.o2, ST_LIM)+2048), j = oc>>7, f = oc&127;
+      const uint ah[3] = {c0, c1<<8|c0, bk_ah2(c1<<8|c2, c0)};
+      uint z = 0;                                // three adaptive maps of the final probability
+      for( int a = 0; a<3; a++ ) {
+        const uint id = ah[a]*APR+j;
+        const word* p = ap[a]+id;
+        z += (p[0]*(128-f)+p[1]*f)>>7;
+        q.id[a] = id+(f>>6);
+      }
+      return std::min(65535u-3, std::max(4u, (uint(Tb().sq[ST_FLIM+q.o2])*2+z)/5));
+    }
+    // and what it learns; at: the record*8+bt; pos as BSample's
+    INLINE void Learn(const Bit& q, const int* x, uint bt, uint bit, uint cf, size_t at, uint pos) {
+      A.cf[cf]++;
+      for( int a = 0; a<3; a++ ) ev[a][at] = q.id[a]*2+bit;
+      const int one = int(bit<<16);
+      Grads<NG, SS>(x, A.g.p, q.row, A.g2[q.c0], q.o, one, one-int(Tb().sq[ST_FLIM+q.o2]), lim, gn && BSample(gn, pos, bt) ? gn : -1, tail);
+    }
+    // P and Learn for the 8 bits of a known byte y; cd: which are coded, ~0
+    // or 0.  (A bit forced by the alphabet is not coded, but the models still
+    // learn from it: they predict the coded bits better, book1: -0.6%)
+    INLINE void Byte(const int (*X)[NG*8], const word* cf, uint y, uint c1, uint c2, uint rc, size_t at, uint pos, const int* cd, qword& pm, uint& ps, word* dp) {
+#if defined(__AVX2__)
+      const uint ro[5] = {0, Off(1)+c1*8, Off(2), Off(3)+c2*8, Off(4)+rc*8};
+      uint row[8][SS];
+      ALIGN(32) int o[8][8], e2[8];
+      __m128i t[8];
+      for( uint bt = 0; bt<8; bt++ ) {
+        const uint c0 = (256|y)>>(8-bt);
+        row[bt][0] = c0; row[bt][1] = ro[1]+bt; row[bt][2] = ro[2]+cf[bt]; row[bt][3] = ro[3]+bt;
+        if( SS==5 ) row[bt][SS-1] = ro[4]+bt;
+        t[bt] = Dots<NG, SS>(X[bt], C.v.p, row[bt], C.v2[c0], o[bt]);
+      }
+      auto pair = [&](int k) { return _mm256_inserti128_si256(_mm256_castsi128_si256(t[k]), t[k+4], 1); };
+      const word* sq = Tb().sq+ST_FLIM;
+      __m256i v = _mm256_hadd_epi32(_mm256_hadd_epi32(pair(0), pair(1)), _mm256_hadd_epi32(pair(2), pair(3)));
+      v = _mm256_max_epi32(_mm256_min_epi32(_mm256_srai_epi32(v, 12), _mm256_set1_epi32(ST_FLIM)), _mm256_set1_epi32(-ST_FLIM));
+      const __m256i one = _mm256_set1_epi32(1), pq = _mm256_and_si256(_mm256_i32gather_epi32((const int*)sq, v, 2), _mm256_set1_epi32(65535));
+      const __m256i oc = _mm256_add_epi32(_mm256_max_epi32(_mm256_min_epi32(v, _mm256_set1_epi32(ST_LIM)), _mm256_set1_epi32(-ST_LIM)), _mm256_set1_epi32(2048));
+      const __m256i j = _mm256_srli_epi32(oc, 7), f = _mm256_and_si256(oc, _mm256_set1_epi32(127));
+      const __m256i bit = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(int(y)), _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0)), one);
+      const __m256i c0 = _mm256_srlv_epi32(_mm256_set1_epi32(int(256|y)), _mm256_setr_epi32(8, 7, 6, 5, 4, 3, 2, 1));
+      const __m256i ah[3] = {c0, _mm256_or_si256(c0, _mm256_set1_epi32(int(c1<<8))),
+        _mm256_srli_epi32(_mm256_add_epi32(_mm256_mullo_epi32(c0, _mm256_set1_epi32(0x2F0F3D35)), _mm256_set1_epi32(int((c1<<8|c2)*0x9E3779B1u))), 16)};       // bk_ah2
+      // p[0]*(128-f)+p[1]*f, with 32768 taken off the p's to fit their signed products
+      const __m256i wf = _mm256_or_si256(_mm256_sub_epi32(_mm256_set1_epi32(128), f), _mm256_slli_epi32(f, 16)), top = _mm256_set1_epi32(int(0x80008000u));
+      const __m256i up = _mm256_add_epi32(_mm256_slli_epi32(_mm256_srli_epi32(f, 6), 1), bit);
+      __m256i s = _mm256_slli_epi32(pq, 1);
+      for( int k = 0; k<3; k++ ) {
+        const __m256i id = _mm256_add_epi32(_mm256_add_epi32(_mm256_slli_epi32(ah[k], 5), ah[k]), j);
+        const __m256i p = _mm256_xor_si256(_mm256_i32gather_epi32((const int*)ap[k], id, 2), top);
+        s = _mm256_add_epi32(s, _mm256_srli_epi32(_mm256_add_epi32(_mm256_madd_epi16(p, wf), _mm256_set1_epi32(1<<22)), 7));
+        _mm256_storeu_si256((__m256i*)(ev[k]+at), _mm256_add_epi32(_mm256_slli_epi32(id, 1), up));
+      }
+      // s/5: a quarter on top keeps the product's rounding from a multiple of 5
+      s = _mm256_cvttps_epi32(_mm256_mul_ps(_mm256_add_ps(_mm256_cvtepi32_ps(s), _mm256_set1_ps(0.25f)), _mm256_set1_ps(0.2f)));
+      s = _mm256_min_epi32(_mm256_max_epi32(s, _mm256_set1_epi32(4)), _mm256_set1_epi32(65535-3));
+      const __m256i cm = _mm256_load_si256((const __m256i*)cd), hit = _mm256_cmpeq_epi32(bit, one);
+      if( dp ) {
+        const __m256i w = _mm256_and_si256(s, cm);
+        _mm_storeu_si128((__m128i*)dp, _mm_packus_epi32(_mm256_castsi256_si128(w), _mm256_extracti128_si256(w, 1)));
+      }
+      // the bits' probabilities; 1/2 for one not coded, and that bit taken off
+      __m256i q = _mm256_blendv_epi8(_mm256_sub_epi32(_mm256_set1_epi32(65536), s), s, hit);
+      q = _mm256_blendv_epi8(_mm256_set1_epi32(32768), q, cm);
+      ALIGN(32) qword m[4];
+      _mm256_store_si256((__m256i*)m, _mm256_mul_epu32(q, _mm256_srli_epi64(q, 32)));
+      Cost(pm, ps, m[0], m[1]);
+      Cost(pm, ps, m[2], m[3]);
+      ps -= 8-uint(__builtin_popcount(uint(_mm256_movemask_ps(_mm256_castsi256_ps(cm)))));
+      _mm256_store_si256((__m256i*)e2, _mm256_sub_epi32(_mm256_slli_epi32(bit, 16), pq));
+      for( uint bt = 0; bt<8; bt++ ) {
+        A.cf[cf[bt]]++;
+        Grads<NG, SS>(X[bt], A.g.p, row[bt], A.g2[(256|y)>>(8-bt)], o[bt], int(((y>>(7-bt))&1)<<16), e2[bt], lim, gn && BSample(gn, pos, bt) ? gn : -1, tail);
+      }
+#else
+      qword m[4] = {1, 1, 1, 1};
+      for( uint bt = 0; bt<8; bt++ ) {
+        const uint c0 = (256|y)>>(8-bt), bit = (y>>(7-bt))&1;
+        Bit q;
+        const uint p = P(q, X[bt], bt, c0, c1, c2, cf[bt], rc);
+        if( dp && cd[bt] ) dp[bt] = word(p);
+        m[bt/2] *= !cd[bt] ? 32768 : bit ? p : 65536-p;
+        ps -= !cd[bt];
+        Learn(q, X[bt], bt, bit, cf[bt], at+bt, pos);
+      }
+      Cost(pm, ps, m[0], m[1]);
+      Cost(pm, ps, m[2], m[3]);
+#endif
+    }
+  };
+  template <class F> void Dispatch(const Cand& C, F f) {
+    auto g = [&](auto ng) { if( S==4 ) f(ng, std::integral_constant<int, 4>()); else f(ng, std::integral_constant<int, 5>()); };
+    switch( C.ng ) {
+      case 1: g(std::integral_constant<int, 1>()); break;
+      case 2: g(std::integral_constant<int, 2>()); break;
+      case 3: g(std::integral_constant<int, 3>()); break;
+      case 4: g(std::integral_constant<int, 4>()); break;
+      default: g(std::integral_constant<int, 5>());
+    }
+  }
+
+  // pm times the four probabilities (1/65536) that a and b are products of;
+  // the shift that normalizes it adds to the cost
+  static INLINE void Cost(qword& pm, uint& ps, qword a, qword b) {
+    const unsigned __int128 v = (unsigned __int128)pm*(a*b);
+    const uint z = uint(__builtin_clzll(qword(v>>64)));      // over 2^7: a probability is at least 4/65536
+    pm = qword((v<<z)>>64);
+    ps += z;
+  }
+  // --- the bytes known: configuration C, lanes a..z-1 ---
+  template <int NG, int SS> void Mix(Cand& C, int a, int z, Sum& A, uint* const* ev) {
+    Mixer<NG, SS> M(C, A, ev);
+    const int K = C.K;
+    ALIGN(32) static const int zero[8] = {}, bias[8] = {77, 77, 77, 77, 77, 77, 77, 77};
+    const int* sp[NG*8];
+    size_t sm[NG*8];
+    for( int k = 0; k<NG*8; k++ ) { sp[k] = k<K ? use[C.ci[k]]->in.p : k==K ? mx.p : k==K+1 ? bias : zero; sm[k] = k<=K ? ~size_t(0) : 0; }
+    const qword* cl[5];
+    for( int k = 0; k<5; k++ ) cl[k] = use[C.ci[k+1]]->cl.p;
+    const uint *f1 = F[F_B1].p, *fr = F[F_R].p;
+    word* const dp = &C==cand[0].get() ? dump : 0;
+    for( int b = a; b<z; b++ ) {
+      qword pm = C.pm[b];
+      uint ps = 0;
+      for( uint u = 0, ue = Live(b); u<ue; u++ ) {
+        const size_t r = size_t(b)*eb+u;
+        const uint y = Y[r], c1 = f1[r]&255, c2 = (f1[r]>>8)&255, rc = fr[r]&255, pos = (t0+u)*uint(nl)+uint(b)+1;
+        ALIGN(32) int X[8][NG*8];
+        ALIGN(16) word cf[8];
+        Inputs<NG>(sp, sm, r*8, cl, r, X, cf);
+        if( r+2<nr ) {                           // the final maps' rows, a byte's misses
+          const uint y2 = 256|Y[r+2], b1 = f1[r+2]&255, b2 = (f1[r+2]>>8)&255;
+          for( uint bt = 0; bt<8; bt++ ) {
+            const uint c0 = y2>>(8-bt);
+            const char *p = (const char*)(M.ap[1]+size_t(b1<<8|c0)*APR), *q = (const char*)(M.ap[2]+size_t(bk_ah2(b1<<8|b2, c0))*APR);
+            __builtin_prefetch(p); __builtin_prefetch(p+64); __builtin_prefetch(q); __builtin_prefetch(q+64);
+          }
+        }
+        M.Byte(X, cf, y, c1, c2, rc, r*8, pos, &coded[y*8], pm, ps, dp ? dp+(size_t(b)*cs+t0+u)*8 : 0);
+      }
+      C.pm[b] = pm; C.ps[b] += ps;
+    }
+  }
+  void MixJob(int j, int q, int me) {
+    Cand& C = *cand[j];
+    Thr& A = *thr[me];
+    const int si = parts==1 ? me : j*parts+q;
+    uint* ev[3];
+    for( int k = 0; k<3; k++ ) {
+      if( parts==1 && A.ev[k].n<nr*8 ) A.ev[k].resize(size_t(nl)*B*8, false);
+      ev[k] = parts==1 ? A.ev[k].p : C.ev[k].p;
+    }
+    Zeros(*sum[si], C);
+    Dispatch(C, [&](auto ng, auto ss) { Mix<ng(), ss()>(C, Lane(q, parts), Lane(q+1, parts), *sum[si], ev); });
+    if( parts>1 ) return;
+    Step(C, &sum[si], 1, 0, Off(S)+256);
+    for( int k = 0; k<3; k++ ) LearnApm(C, k, 0, 1, ev[k], A);
+  }
+  void Zeros(Sum& s, const Cand& C) { const size_t k = size_t(Off(BK_SETS))*C.ng*16; if( s.g.n<k ) s.g.resize(k); }
+
+  // --- decoding: lanes a..z-1, at most LC, of thread me ---
+  enum { LC = 8 };
+  template <int NG, int SS> void Dec(Cand& C, int a, int z, int me, uint* const* ev) {
+    Mixer<NG, SS> M(C, *sum[me], ev);
+    const BTabs& T = Tb();
+    const int K = C.K;
+    struct One {                                 // a lane's byte
+      int b;
+      size_t r;
+      uint i, c0, c1, c2, rc, cf, pos;
+      const uint* s[BK_MAXC];                    // the slots of the half
+      uint ru[BK_MAXC], w[BK_MAXC], re[BK_MAXC]; // the last symbol and its run; its four bits after a leading 1, 0: not expected; the run's entries
+      word e[BK_MAXC], g[BK_MAXC];               // the entries used
+      typename Mixer<NG, SS>::Bit q;
+      ALIGN(32) int X[NG*8];
+    };
+    One o[LC];
+    for( One& x : o ) { memset(x.X, 0, sizeof(x.X)); x.X[K+1] = 77; }
+    uint* ac[BK_MAXC];
+    for( int k = 0; k<K; k++ ) ac[k] = &use[k]->ac[size_t(me)*ACN];
+    for( uint u = 0; u<eb; u++ ) {
+      const uint t = t0+u;
+      int nb = 0;
+      for( int b = a; b<z; b++ ) if( u<Live(b) ) {
+        One& x = o[nb++];
+        x.b = b; x.r = size_t(b)*eb+u; x.i = uint(b)*cs+t; x.c0 = 1; x.pos = t*uint(nl)+uint(b)+1;
+        Fields(b, out, x.i, t);
+        uint h[BK_MAXM];
+        Match(b, out, x.i, t, t0, h);
+        for( int k = 0; k<BK_MAXM; k++ ) mh[k][x.r] = h[k];
+        const uint* f = L[b].F;
+        F[F_B1][x.r] = f[F_B1]; F[F_R][x.r] = f[F_R];
+        x.c1 = f[F_B1]&255; x.c2 = (f[F_B1]>>8)&255; x.rc = f[F_R]&255;
+        for( int k = 0; k<K; k++ ) {
+          Ctx& c = *use[k];
+          const BCtx& q = c.x;
+          const uint hh = bk_fin(bk_mix(bk_mix(bk_mix(q.seed, f[q.f[0]]&q.m[0]), f[q.f[1]]&q.m[1]), f[q.f[2]]&q.m[2]));
+          c.h[0][x.r] = hh;
+          __builtin_prefetch(c.tab.p+size_t(hh>>(32-c.tb))*16);
+        }
+      }
+      for( uint hf = 0; hf<2; hf++ ) {
+        for( int j = 0; j<nb; j++ ) {
+          One& x = o[j];
+          for( int k = 0; k<K; k++ ) {
+            Ctx& c = *use[k];
+            x.s[k] = c.Find(c.h[hf][x.r], c.ix[hf][x.r]);
+            if( !hf ) x.ru[k] = x.s[k][0]&0xFFFF;
+            const uint sy = x.ru[k]>>8, rn = std::min<uint>(x.ru[k]&255, 63);
+            x.w[k] = rn && (!hf || (sy>>4)==(x.c0&15)) ? 16|(hf ? sy&15 : sy>>4) : 0;
+            x.re[k] = (rn*8+hf*4)*2;
+          }
+        }
+        for( uint h = 0; h<4; h++ ) {
+          const uint bt = hf*4+h;
+          for( int j = 0; j<nb; j++ ) {
+            One& x = o[j];
+            const uint nd = hf ? (x.c0&((1u<<h)-1))|1u<<h : x.c0;
+            uint cf = 0;
+            for( int k = 0; k<K; k++ ) {
+              const uint e = MapAt(T, x.s[k][nd]), g = (x.w[k]>>(4-h))==nd ? x.re[k]+h*2+((x.w[k]>>(3-h))&1) : 0;
+              x.e[k] = word(e); x.g[k] = word(g);
+              x.X[k] = In(use[k]->ms, e, g);
+              if( k>0 && k<6 ) cf = cf*4+((e>>12)&3);
+            }
+            x.cf = cf;
+            x.X[K] = MatchIn(L[x.b], out, x.r, int(bt), x.c0);
+          }
+          for( int j = 0; j<nb; j++ ) {
+            One& x = o[j];
+            uint p = M.P(x.q, x.X, bt, x.c0, x.c1, x.c2, x.cf, x.rc), bit;
+            const int id = tree.id[x.c0];
+            if( id<0 ) bit = uint(std::max(0, int(tree.force[x.c0])));
+            else {
+              if( net ) p = T.sq[ST_FLIM+NetInt::Final(T.st[p>>4], ns[x.b].g, net->Node(ns[x.b], id))];
+              bit = uint(dec[x.b].Code(p));
+            }
+            M.Learn(x.q, x.X, bt, bit, x.cf, x.r*8+bt, x.pos);
+            for( int k = 0; k<K; k++ ) Use(ac[k], x.e[k], x.g[k], bit);
+            x.c0 = x.c0*2+bit;
+          }
+        }
+        if( !hf ) for( int j = 0; j<nb; j++ ) for( int k = 0; k<K; k++ ) {
+          Ctx& c = *use[k];
+          const uint g = bk_h2(c.h[0][o[j].r], o[j].c0);
+          c.h[1][o[j].r] = g;
+          __builtin_prefetch(c.tab.p+size_t(g>>(32-c.tb))*16);
+        }
+      }
+      NetLane* sl[LC];
+      int sy[LC];
+      for( int j = 0; j<nb; j++ ) {
+        const byte y = byte(o[j].c0);
+        out[o[j].i] = Y[o[j].r] = y;
+        if( net ) { sl[j] = &ns[o[j].b]; sy[j] = tree.sym[y]; }
+      }
+      if( net ) net->StepN(sl, sy, nb);
+    }
+  }
+
+  // --- a run ---
+  void Init(Ctx& x, int jobs) {
+    x.Init(x.pool, x.bits);
+    const size_t r = size_t(nl)*B;
+    for( int h = 0; h<2; h++ ) { if( x.h[h].n<r ) x.h[h].resize(r); if( x.ix[h].n<r ) x.ix[h].resize(r); }
+    if( !out && x.in.n<r*8 ) { x.in.resize(r*8); x.cl.resize(r); }
+    if( x.ac.n<size_t(jobs)*ACN ) x.ac.resize(size_t(jobs)*ACN);     // zeros again after every epoch
+  }
+  void Init(Cand& C, bool shared) {
+    const int W = C.ng*16, rows = int(Off(S));
+    if( C.w.n<size_t(rows)*W ) { C.w.resize(size_t(rows)*W, false); C.v.resize(size_t(rows)*W, false); }
+    ALIGN(64) int row[80] = {};
+    for( int k = 0; k<2*C.K+BK_MAXM; k++ ) row[WAt(k)] = int((5ll<<27)/(2*C.K));
+    for( int q = 0; q<rows; q++ ) { memcpy(C.w.p+size_t(q)*W, row, W*sizeof(int)); Tops(row, C.v.p+size_t(q)*W, W); }
+    memset(C.w2, 0, sizeof(C.w2)); memset(C.v2, 0, sizeof(C.v2));
+    for( int q = 0; q<256; q++ ) for( int s = 0; s<S; s++ ) { C.w2[q][s] = (1<<28)/S; C.v2[q][s] = short(((1<<28)/S)>>16); }
+    word r[APR];
+    for( int j = 0; j<APR; j++ ) r[j] = Tb().sq[ST_FLIM+Clip((j-16)*128, ST_LIM)];
+    for( int a = 0; a<3; a++ ) {
+      const int an = a ? 65536 : 256;
+      if( !C.apm[a].n ) C.apm[a].resize(size_t(an)*APR, false);
+      for( int i = 0; i<an; i++ ) memcpy(&C.apm[a][size_t(i)*APR], r, sizeof(r));
+      if( shared && C.ev[a].n<size_t(nl)*B*8 ) C.ev[a].resize(size_t(nl)*B*8, false);
+    }
+    C.pm.assign(nl, qword(1)<<63); C.ps.assign(nl, 0);
+  }
+  // the configurations of a run and the contexts among them
+  void Take(const BankCfg* c, int nc, uint steps) {
+    m = nc;
+    use.clear();
+    bool need = false;
+    while( int(cand.size())<m ) cand.emplace_back(new Cand);
+    for( int j = 0; j<m; j++ ) {
+      Cand& C = *cand[j];
+      C.c = c+j;
+      C.K = int(c[j].ctx.size()); C.ng = (C.K+2+7)/8;
+      if( c[j].csize!=cs || c[j].R!=R || c[j].B!=B || c[j].tb!=c[0].tb ) die("internal: a run of unlike configurations");
+      for( int k = 0; k<C.K; k++ ) {
+        const int x = c[j].ctx[k];
+        if( !cx[x] ) cx[x].reset(new Ctx);
+        size_t u = 0;
+        while( u<use.size() && use[u]!=cx[x].get() ) u++;
+        if( u==use.size() ) { use.push_back(cx[x].get()); cx[x]->pool = x; cx[x]->bits = TabBits(c[j], k, nl); need = need || BModel::UsesI2(x); }
+        C.ci[k] = int(u);
+      }
+    }
+    Start(need, steps);
+  }
+  // the threads of a run: each calls the same phases in the same order
+  struct Team { SpinBarrier bar; std::atomic<int> next[3]; explicit Team(int k) : bar(k) { for( auto& x : next ) x = 0; } };
+  struct Hand {
+    Team& T;
+    const int me;
+    int f = 0;
+    template <class J> void Phase(int k, J job) {
+      if( me==0 ) T.next[(f+1)%3] = 0;           // no thread is there before the barrier
+      for( int q; (q = T.next[f].fetch_add(1, std::memory_order_relaxed))<k; ) job(q);
+      T.bar.Wait();
+      f = (f+1)%3;
+    }
+    template <class J> void Alone(J job) { if( me==0 ) job(); T.bar.Wait(); }
+  };
+  void Epoch(uint t) {
+    t0 = t; eb = std::min(bk_epoch(t, uint(B)), cs-t);
+    const uint ll = Len(nl-1);
+    last = ll>t ? std::min(eb, ll-t) : 0;
+    nr = size_t(nl-1)*eb+last;
+  }
+  // of k jobs' worth, how many each to keep the threads busy to the end
+  int Split(int k, int per) const { const int P = pool.n_threads; return P==1 ? 1 : std::max(1, std::min(P, (per*P+k-1)/k)); }
+  // job q of the shared learning: contexts, matches; false: not one of them
+  int LearnJobs() const { return int(use.size())*(1+cuts)+BK_MAXM; }
+  void LearnJob(int q, int ac_jobs, int me) {
+    const int U = int(use.size());
+    if( q<U*cuts ) LearnSlots(*use[q/cuts], q%cuts, cuts, thr[me]->su);
+    else if( (q -= U*cuts)<BK_MAXM ) LearnMatch(q);
+    else LearnMaps(*use[q-BK_MAXM], ac_jobs);
+  }
+  // of a mixer whose epoch was several jobs
+  int StepJobs() const { return cuts*4; }
+  void StepJob(Cand& C, const std::unique_ptr<Sum>* A, int na, int q, int me) {
+    const uint rows = Off(S)+256;
+    if( q<cuts ) Step(C, A, na, uint(qword(rows)*q/cuts), uint(qword(rows)*(q+1)/cuts));
+    else LearnApm(C, q/cuts-1, q%cuts, cuts, C.ev[q/cuts-1].p, *thr[me]);
+  }
+  void Sums(int k) { while( int(sum.size())<k ) sum.emplace_back(new Sum); }
+  void Done(uint steps) { if( prog ) g_prog.Add((StepBytes(n, cs, std::min(steps, t0+eb))-StepBytes(n, cs, t0))*qword(m)); }
+
+  // the costs in bytes of nc configurations over the first steps of every
+  // lane of d; dp: the first one's p of every coded bit
+  std::vector<double> Costs(const byte* d, const BankCfg* c, int nc, uint steps, word* dp = 0) {
+    const int P = pool.n_threads;
+    steps = std::min(steps, Len(0));
+    out = 0; dump = dp;
+    Take(c, nc, steps);
+    const int U = int(use.size()), lj = std::min(nl, P>1 ? 4*P : 1);
+    parts = std::min(nl, Split(m, 2));
+    chunks = std::min(nl, Split(U, 4));
+    cuts = std::min(8, Split(U, 2));
+    Sums(parts==1 ? P : m*parts);
+    Team T(P);
+    pool.Run(P, [&](int me, int) {
+      Hand H{T, me};
+      H.Phase(U+m, [&](int q) { if( q<U ) Init(*use[q], chunks); else Init(*cand[q-U], parts>1); });
+      for( uint t = 0; t<steps; t += bk_epoch(t, uint(B)) ) {
+        H.Alone([&] { Epoch(t); });
+        H.Phase(lj, [&](int q) { Lanes(d, Lane(q, lj), Lane(q+1, lj)); });
+        // a context that is one job learns at once, its slots still in the
+        // cache: the mixers read only what Look took from them
+        H.Phase(U*chunks+1, [&](int q) {
+          if( q==0 ) { Counts(); return; }
+          Ctx& x = *use[(q-1)/chunks];
+          Look(x, (q-1)%chunks);
+          if( chunks==1 ) { LearnMaps(x, 1); LearnSlots(x, 0, 1, thr[me]->su); }
+        });
+        const int lj1 = chunks==1 ? BK_MAXM : LearnJobs(), mj = m*parts;
+        H.Phase(lj1+mj, [&](int q) {
+          if( q>=lj1 ) MixJob((q-lj1)/parts, (q-lj1)%parts, me);
+          else if( chunks==1 ) LearnMatch(q);
+          else LearnJob(q, chunks, me);
+        });
+        if( parts>1 ) H.Phase(m*StepJobs(), [&](int q) { const int j = q/StepJobs(); StepJob(*cand[j], &sum[size_t(j)*parts], parts, q%StepJobs(), me); });
+        if( me==0 ) Done(steps);
+      }
+    });
+    std::vector<double> z(m);
+    for( int j = 0; j<m; j++ ) {
+      const Cand& C = *cand[j];
+      for( int b = 0; b<nl; b++ ) z[j] += double(C.ps[b])-log2(double(C.pm[b])*(1.0/9223372036854775808.0));
+      z[j] /= 8;
+    }
+    return z;
+  }
+
+  // decodes the lanes' streams (one after another, of these lengths) to o
+  void Decode(byte* o, const BankCfg& c, const NetInt* nt, const byte* code, const std::vector<uint>& len) {
+    const int P = pool.n_threads;
+    out = o; net = nt;
+    Take(&c, 1, cs);
+    dec.resize(nl);
+    for( int b = 0; b<nl; b++ ) { dec[b].Start(code, code+len[b]); code += len[b]; }
+    if( net ) { ns.resize(nl); for( auto& z : ns ) net->Start(z); }
+    const int U = int(use.size()), lj = (nl+LC-1)/LC;
+    cuts = std::min(8, Split(U, 2));
+    Sums(P);
+    Cand& C = *cand[0];
+    Team T(P);
+    pool.Run(P, [&](int me, int) {
+      Hand H{T, me};
+      H.Phase(U+1+P, [&](int q) { if( q<U ) Init(*use[q], P); else if( q==U ) Init(C, true); else Zeros(*sum[q-U-1], C); });
+      uint* const ev[3] = {C.ev[0].p, C.ev[1].p, C.ev[2].p};
+      for( uint t = 0; t<cs; t += bk_epoch(t, uint(B)) ) {
+        H.Alone([&] { Epoch(t); });
+        H.Phase(lj, [&](int q) { Dispatch(C, [&](auto ng, auto ss) { Dec<ng(), ss()>(C, q*LC, std::min(nl, q*LC+LC), me, ev); }); });
+        H.Alone([&] { Counts(); });
+        H.Phase(LearnJobs()+StepJobs(), [&](int q) { if( q<LearnJobs() ) LearnJob(q, P, me); else StepJob(C, &sum[0], P, q-LearnJobs(), me); });
+        if( me==0 ) Done(cs);
+      }
+    });
+  }
 };
