@@ -195,9 +195,23 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     for( size_t k = 2; k<best.ctx.size(); k++ ) { BankCfg c = best; c.ctx.erase(c.ctx.begin()+k); cs.push_back(c); }
     g_prog.Step("context search, fewer", cs.size()*cu, true);
     const std::vector<double> cc = BankCosts(cs, d, n, tr, pool, steps);
-    const size_t j = size_t(std::min_element(cc.begin(), cc.end())-cc.begin());
-    best = cs[j];
-    bc = score(best, cc[j]);
+    // half the excess (rounded up) at once: the removals that cost least.
+    // As one at a time: the same contexts in 4 MB of enwik8 (5 segments),
+    // book1 and wcc386, f05_200.bmp's bank 10 bytes larger; 42 runs instead
+    // of 125 from 18 to 8 contexts, 25 instead of 34 from 12
+    const size_t drop = (best.ctx.size()-cap+1)/2;
+    if( drop==1 ) {
+      const size_t j = size_t(std::min_element(cc.begin(), cc.end())-cc.begin());
+      best = cs[j];
+      bc = score(best, cc[j]);
+      continue;
+    }
+    std::vector<size_t> ord(cc.size());
+    for( size_t k = 0; k<ord.size(); k++ ) ord[k] = k;
+    std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return cc[a]<cc[b]; });
+    std::vector<byte> gone;
+    for( size_t k = 0; k<drop; k++ ) gone.push_back(best.ctx[ord[k]+2]);
+    best.ctx.erase(std::remove_if(best.ctx.begin(), best.ctx.end(), [&](byte x) { return std::find(gone.begin(), gone.end(), x)!=gone.end(); }), best.ctx.end());
   }
   if( O.verbose && O.maxctx ) vsay("  contexts, at most %u: %.0f B on the sample\n", O.maxctx, bc-tax*SpeedUnits(best.ctx.size()));
   for( int round = 0; round<O.search; round++ ) {
