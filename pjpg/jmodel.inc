@@ -1631,11 +1631,30 @@ struct JModel : Model<f_DEC, LV> {
   // (pg_own_), the archive read so far set instead
   PjProg* pg_;
   bool pg_own_;
-  void pg_row(u64 k) {
-    if (!ENC && pg_own_)
-      pg_->at(this->n_in);
+  // compressing, a row's bytes in the archive too (its coder's since pgo_;
+  // where a thread of its own codes the plane's decisions, those it has
+  // coded by then) and its share of the image's bits, g
+  sz pgo_;
+  sz pg_out() const { return __atomic_load_n(&this->rco_->n_put, __ATOMIC_RELAXED); }
+  void pg_row(u64 k, u64 g) {
+    if (ENC) {
+      const sz o = pg_out();
+      pg_->add(k, (u64)(sz)(o - pgo_), g), pgo_ = o;
+    } else if (pg_own_)
+      pg_->move(this->n_in);
     else
       pg_->add(k);
+  }
+  // (compressing) a guess of the bits row by of plane P takes in its scans:
+  // 8 a block, 2 floor(log2 abs(v)) + 3 a nonzero AC value (dif_pick()'s); of
+  // the rows of kPgRow, all taken as the first
+  static constexpr int kPgRow = 16;
+  static u64 pg_guess(const JPlane& P, int by) {
+    const short* s = P.coef + (sz)by * (sz)P.w * 64;
+    u64 b = 8 * (u64)P.w;
+    for (int i = 0; i < P.w; i++, s += 64)
+      for (u64 m = j_nzbits(s) & ~(u64)1; m; m &= m - 1) b += 2 * (u64)(32 - __builtin_clz((u32)q_abs((i32)s[__builtin_ctzll(m)]))) + 1;
+    return b;
   }
   // (compressing) a plane's decisions coded by a thread of their own as
   // code_block() hands them over (pp_start()): the ring they go by, the
@@ -1704,7 +1723,7 @@ struct JModel : Model<f_DEC, LV> {
     lrc_ = nullptr, gate_ = nullptr, thr_on_ = false, cw_prec_ = 8, cw_keep_ = 0, cw_err_ = 0, cw_why_[0] = 0;
     bands_ = false, bw_ = nullptr, bw_is_ = false, bthr_on_ = false, bhalt_ = 0, halt_ = nullptr;
     lbg_[0] = lbg_[1] = lbg_[2] = nullptr, lbr_[0] = lbr_[1] = lbr_[2] = lbn_ = 0, bx_[0] = bx_[1] = nullptr, lb_v136_ = lb_v137_ = lb_v138_ = lb_v139_ = mt_v140_ = true, vm0_ = 0, lb_next_ = nullptr, cw_crt_ = 0;
-    pg_ = nullptr, pg_own_ = false;
+    pg_ = nullptr, pg_own_ = false, pgo_ = 0;
     bw_prec_ = 8, bw_keep_ = 0, bw_err_ = 0, bw_why_[0] = 0;
     ek_init();
     pp_on_ = false, pp_buf_ = nullptr, pp_err_ = 0, pp_why_[0] = 0, pp_st_ = 0, pq_xf_ = 0, pq_mb_ = 0, pq_ = {};
@@ -3567,7 +3586,6 @@ struct JModel : Model<f_DEC, LV> {
     u64 total = 0;
     for (int c = 0; c < npl; c++) total += ji.reached(c);
     img_total_ = total;
-    if (pg_) pg_->image(total);
     // (version 77: a part split, kSplitMin, by this state's luma and its
     // chroma state's blocks; split_planes())
     u64 cb = 0;
@@ -3614,6 +3632,12 @@ struct JModel : Model<f_DEC, LV> {
       p.l51 = total >= kL51Min;
       p.top = p.lft = p.tlc = p.trc = nullptr, p.tnz = p.lnz = nullptr, p.tlnz = p.trnz = 0;
       p.lside = nullptr, p.rsv = nullptr, p.prev = nullptr, p.prow = false;
+    }
+    if (pg_ && pg_->first()) {  // (the part's first image)
+      u64 g = 0;
+      for (int c = 0; ENC && c < npl; c++)
+        for (int by = 0; by < pl[c].h; by += kPgRow) g += pg_guess(pl[c], by) * (u64)q_min((int)kPgRow, pl[c].h - by);
+      pg_->image(total, g);
     }
     vh_open();
   }
@@ -5916,6 +5940,8 @@ struct JModel : Model<f_DEC, LV> {
     // is left (pp_start()), until the plane's end, the trial's counts read
     // after the decisions before them are coded (pp_drain())
     ErrTrap pt;
+    u64 pgg = 0;  // (the progress line's: pg_guess())
+    if (ENC && pg_) pgo_ = pg_out();
     const bool pp = pp_start(c);
     if (pp) {
       if (setjmp(pt.jb)) {
@@ -5977,11 +6003,15 @@ struct JModel : Model<f_DEC, LV> {
       }
       if (P.rsv && P.w) P.side_get(P.ri(P.w - 1, by), P.rsv[by]);
       nblocks += (u64)P.w;
-      if (pg_) pg_row((u64)P.w);
+      if (pg_) {
+        if (ENC && !(by % kPgRow)) pgg = pg_guess(P, by);
+        pg_row((u64)P.w, pgg);
+      }
       if (gate_ && !c) gate_->raise(by + 1);
       if (crt_on_ && c == 1) crg_.raise(by + 1);
     }
     if (pp) err_pop(pt), pp_stop(false);
+    if (ENC && pg_) pg_row(0, 0);
     mt_close();
     if (sq) {
       if (this->v_ac.cost | this->v_ed.cost | this->v_dc.cost | this->v_ah.cost | this->v_eh.cost | this->v_dh.cost) {
@@ -8648,7 +8678,8 @@ struct JModel : Model<f_DEC, LV> {
     int cs[4], n = 0;
     for (int c = 0; c < ji.nc; c++)
       if (ji.ll_coded[c]) total += (u64)ji.bw[c] * ji.bh[c], cs[n++] = c;
-    if (pg_) pg_->image(total);
+    if (pg_ && pg_->first()) pg_->image(total, ENC ? total : 0);
+    if (ENC && pg_) pgo_ = pg_out();
     pg_own_ = true;  // (coded by this state, through the run's coder)
     int b = 64 - __builtin_clzll(total ? total : 1);
     b = b < PJ_CAPMIN ? PJ_CAPMIN : b > 16 ? 16 : b;
@@ -9700,7 +9731,7 @@ struct JModel : Model<f_DEC, LV> {
       // right of the row: its last samples of each colour
       for (int k = 1; k <= PAD; k++) cur[M - 1 + k] = cur[M - 1 + k - per * ((k + per - 1) / per)];
       nsamp += (u64)M;
-      if (pg_) pg_row((u64)M);
+      if (pg_) pg_row((u64)M, (u64)M);
       if (st_keep) {
         memcpy(kre.data() + (sz)y * PAD * LL_NE, ec + (sz)(M - PAD) * LL_NE, (sz)PAD * LL_NE * sizeof(u16));
         memcpy(krr.data() + (sz)y * PAD, rc + M - PAD, (sz)PAD * sizeof(i16));

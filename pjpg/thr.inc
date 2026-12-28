@@ -175,31 +175,83 @@ struct Gate {
 // coded say (bd of bt: of its first image, or a lossless image's samples).
 // The run's thread sets base, span and bt (inside seq's odd values), the
 // threads coding the part's planes add to bd, once a row of blocks; another
-// thread reads it (done()). All by __atomic, no lock: nothing the coding
-// waits for
+// thread reads it (done()). And the line's ratio: the archive's bytes ca of
+// the input's (decompressing, the output's) first un, where both are known,
+// between parts, and compressing the part's so far: cd bytes of the archive
+// for ud of the ut bits (a guess, JModel::pg_guess()) that its first image's
+// blocks take in the span's bytes (sizes()). All by __atomic, no lock:
+// nothing the coding waits for
 struct alignas(8) PjProg {
-  uint64_t seq, base, span, bt, bd;
-  void Init() { seq = base = span = bt = bd = 0; }
-  void put(uint64_t b, uint64_t s, uint64_t t, bool clear) {
-    const uint64_t q = __atomic_load_n(&seq, __ATOMIC_RELAXED);
-    __atomic_store_n(&seq, q + 1, __ATOMIC_RELAXED);
+  // (aligned to 8 by their type: a 32-bit build's uint64_t alone is to 4,
+  // its atomics then calls to a library not linked)
+  typedef uint64_t A8 __attribute__((aligned(8)));
+  A8 seq, base, span, bt, bd, ca, un, ut, cd, ud;
+  void Init() { seq = base = span = bt = bd = ca = un = ut = cd = ud = 0; }
+  static uint64_t get(const A8& x) { return __atomic_load_n(&x, __ATOMIC_RELAXED); }
+  static void set(A8& x, uint64_t v) { __atomic_store_n(&x, v, __ATOMIC_RELAXED); }
+  uint64_t begin() {
+    const uint64_t q = get(seq);
+    set(seq, q + 1);
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    __atomic_store_n(&base, b, __ATOMIC_RELAXED), __atomic_store_n(&span, s, __ATOMIC_RELAXED), __atomic_store_n(&bt, t, __ATOMIC_RELAXED);
-    if (clear) __atomic_store_n(&bd, (uint64_t)0, __ATOMIC_RELAXED);
-    __atomic_store_n(&seq, q + 2, __ATOMIC_RELEASE);
+    return q;
   }
-  // (the run's thread) all before b done, no part begun
-  void at(uint64_t b) { put(b, 0, 0, true); }
-  // the part being coded from b on, of s units
-  void part(uint64_t b, uint64_t s) { put(b, s, 0, true); }
-  // the part's first image: of t blocks (or samples)
-  void image(uint64_t t) {
-    if (!__atomic_load_n(&bt, __ATOMIC_RELAXED)) put(__atomic_load_n(&base, __ATOMIC_RELAXED), __atomic_load_n(&span, __ATOMIC_RELAXED), t, true);
+  void end(uint64_t q) { __atomic_store_n(&seq, q + 2, __ATOMIC_RELEASE); }
+  void put(uint64_t b, uint64_t s, uint64_t t) { set(base, b), set(span, s), set(bt, t), set(bd, 0); }
+  void put2(uint64_t a, uint64_t u) { set(ca, a), set(un, u), set(ut, 0), set(cd, 0), set(ud, 0); }
+  // (the run's thread) all before b done, no part begun: the archive's
+  // first a bytes, the input's (or output's) first u
+  void at(uint64_t b, uint64_t a, uint64_t u) {
+    const uint64_t q = begin();
+    put(b, 0, 0), put2(a, u), end(q);
+  }
+  // (decompressing) all before b done, inside a part
+  void move(uint64_t b) {
+    const uint64_t q = begin();
+    put(b, 0, 0), end(q);
+  }
+  // (compressing) the part being coded from b on, of s units, the archive's
+  // bytes before it a
+  void part(uint64_t b, uint64_t s, uint64_t a) {
+    const uint64_t q = begin();
+    put(b, s, 0), put2(a, b), end(q);
+  }
+  // the part's first image yet to come
+  bool first() const { return !get(bt); }
+  // it is: of t blocks (or samples), g bits guessed (decompressing 0)
+  void image(uint64_t t, uint64_t g) {
+    const uint64_t q = begin();
+    set(bt, t), set(bd, 0), set(ut, g), set(cd, 0), set(ud, 0), end(q);
   }
   // the part from b on of s units after all (its first image's as before)
-  void widen(uint64_t b, uint64_t s) { put(b, s, __atomic_load_n(&bt, __ATOMIC_RELAXED), false); }
-  // (any thread coding the part) k more of its blocks coded
+  void widen(uint64_t b, uint64_t s) {
+    const uint64_t q = begin();
+    set(base, b), set(span, s), end(q);
+  }
+  // (any thread coding the part) k more of its blocks coded; compressing,
+  // in c bytes of the archive, g of the bits guessed
   void add(uint64_t k) { __atomic_fetch_add(&bd, k, __ATOMIC_RELAXED); }
+  void add(uint64_t k, uint64_t c, uint64_t g) {
+    add(k);
+    __atomic_fetch_add(&cd, c, __ATOMIC_RELAXED), __atomic_fetch_add(&ud, g, __ATOMIC_RELAXED);
+  }
+  // (another thread) the bytes of the archive, and of the input (or
+  // output), whose ratio is known so far, added to a and u (as done(), a
+  // value made while they changed tried again; none after 64)
+  void sizes(uint64_t& a, uint64_t& u) const {
+    for (int k = 0; k < 64; k++) {
+      const uint64_t q = __atomic_load_n(&seq, __ATOMIC_ACQUIRE);
+      uint64_t c = get(ca), n = get(un);
+      const uint64_t s = get(span), t = get(ut), d = get(ud), e = get(cd);
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      if ((q & 1) || get(seq) != q) continue;
+      if (s && t) {
+        const uint64_t f = ((d < t ? d : t) << 16) / t;  // (ut below 2^48, span too)
+        c += e, n += (s >> 16) * f + ((s & 65535) * f >> 16);
+      }
+      a += c, u += n;
+      return;
+    }
+  }
   // (another thread) the units done: base and span's share, bd of bt (a
   // value made while the run's thread changed them tried again, a few times)
   uint64_t done() const {

@@ -40,6 +40,7 @@ enum : uint { kYieldEnd = 0, kYieldIn = 1, kYieldOut = 2, kYieldFail = 3, kYield
 struct CoroIo : Coroutine {
   bool eof;              // the input has ended
   uint64_t n_in, n_out;  // the bytes read and written
+  size_t n_put;  // put()'s, read by another thread for the progress line (JModel::pg_row(); it may wrap)
   size_t depth;          // the stack a yield copied out, at most
   // what it tells its driver (above): the files so far (each kYieldTick),
   // a message (kYieldNote, kYieldFail: a line of text, with its '\n')
@@ -64,7 +65,7 @@ struct CoroIo : Coroutine {
 
   void io_init() {
     eof = false;
-    n_in = n_out = 0;
+    n_in = n_out = 0, n_put = 0;
     depth = 0;
     files = 0;
     note[0] = 0;
@@ -227,6 +228,7 @@ struct RcIo : CoroIo {
     if (UNLIKELY(outptr >= outend)) next_output();
     *outptr++ = c;
     n_out++;
+    __atomic_store_n(&n_put, n_put + 1, __ATOMIC_RELAXED);
   }
   INLINE uint8_t get() {
     if (UNLIKELY(inpptr >= inpend) && !next_input()) return past_end();

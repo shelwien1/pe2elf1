@@ -20,7 +20,10 @@
 // (a burst's photograph, a sequence's frame).
 #include "pjpg.inc"
 #include <sys/stat.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#define PSAPI_VERSION 2  // (GetProcessMemoryInfo() kernel32's: no psapi.lib)
+#include <psapi.h>
+#else
 #include <fcntl.h>
 #include <pthread.h>
 #endif
@@ -220,7 +223,8 @@ struct Stats {
 };
 
 // The progress line (stderr a terminal, not -q): how much of the coding is
-// done, by a thread of its own (beside -t's) that wakes four times a second
+// done, the archive's size in percent of the input's so far, the memory
+// pjpg takes, by a thread of its own (beside -t's) that wakes four times a second
 // and reads the runs' counters (PjProg, thr.inc: each run's, set by its
 // threads as they code, once a row of blocks, without waiting for
 // anything), shown once a run has taken a second, cleared at the end
@@ -234,6 +238,11 @@ struct Show {
   const u8* p;
   size_t n, stride;
   u64 total, t0, best;
+  // the archive's bytes and the whole input's (or output's), 0 not known:
+  // the ratio where both are, else the counters' so far, compressing for
+  // the input's bytes that a frame's table takes too (its copies: total
+  // less than us)
+  u64 cs, us;
   int len;  // (the line's, to clear it: under g while on)
 };
 static Show show_;
@@ -244,6 +253,45 @@ static void show_time(char* b, size_t n, u64 ms) {
     snprintf(b, n, "%" PRIu64 ":%02u:%02u", s / 3600, (unsigned)(s / 60 % 60), (unsigned)(s % 60));
   else
     snprintf(b, n, "%u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+}
+// the memory pjpg takes, in bytes (0 not known): its pages in memory but a
+// mapped input's (map_file(): the file's, let go when memory is short), on
+// Windows its working set or, if less, the memory it asked for
+static u64 mem_used() {
+#ifdef _WIN32
+  PROCESS_MEMORY_COUNTERS_EX m;
+  memset(&m, 0, sizeof m), m.cb = sizeof m;
+  if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&m, sizeof m)) return 0;
+  // (Windows 7 leaves PagefileUsage 0, wine 9 PrivateUsage: the same number)
+  const u64 c = Max((u64)m.PagefileUsage, (u64)m.PrivateUsage), w = m.WorkingSetSize;
+  return c ? Min(c, w) : w;
+#else
+  // (VmRSS less RssFile, in KB; statm's third number has the shared tables
+  // of cmbase.inc's tc_map() too)
+  char b[4096];
+  const int fd = open("/proc/self/status", O_RDONLY);
+  if (fd < 0) return 0;
+  const ssize_t k = read(fd, b, sizeof b - 1);
+  close(fd);
+  b[k > 0 ? k : 0] = 0;
+  auto kb = [&](const char* name) {
+    const char* p = strstr(b, name);
+    return p ? (u64)strtoull(p + strlen(name), nullptr, 10) : (u64)0;
+  };
+  const u64 rss = kb("\nVmRSS:"), file = kb("\nRssFile:");
+  return rss > file ? (rss - file) << 10 : 0;
+#endif
+}
+// the archive's bytes in percent of the input's, in hundredths (0 not known)
+static u64 show_ratio(const Show& s) {
+  if (s.cs && s.us) return (s.cs * 10000 + s.us / 2) / s.us;
+  u64 a = 0, u = 0;
+  for (size_t i = 0; i < s.n; i++) ((const PjProg*)(s.p + i * s.stride))->sizes(a, u);
+  if (!u) return 0;
+  // (us the more for each byte of total: below 2^40 both, no overflow)
+  u64 r = (a * 10000 + u / 2) / u, w = s.cs ? 0 : s.us, t = s.total;
+  while (w >> 40) w >>= 1, t >>= 1;
+  return w && r < ((u64)1 << 24) ? r * t / w : r;
 }
 static void* show_run(void*) {
   Show& s = show_;
@@ -259,7 +307,8 @@ static void* show_run(void*) {
     if (d > s.best) s.best = d;  // (never back: a run made again, say)
     // (in ten-thousandths: no overflow below 2^50 units)
     const u64 pm = s.best * 10000 / s.total, mb = s.total * 10 >> 20;
-    char a[24], r[40] = "", b[160];
+    char a[24], r[40] = "", b[200], x[64] = "", z[40];
+    snprintf(z, sizeof z, " %" PRIu64 ".%u MB", mb / 10, (unsigned)(mb % 10));
     show_time(a, sizeof a, t);
     // (the time left from the rate so far, in whole seconds up, from 3 s
     // and 2 % on)
@@ -269,9 +318,17 @@ static void* show_run(void*) {
       show_time(e, sizeof e, left);
       snprintf(r, sizeof r, ", %s left", e);
     }
-    int k = snprintf(b, sizeof b, "\rpjpg: %s %" PRIu64 ".%u MB: %u.%u%%, %s%s", s.what, mb / 10, (unsigned)(mb % 10),
-                     (unsigned)(pm / 100), (unsigned)(pm / 10 % 10), a, r);
-    k = Min(k, (int)sizeof b - 1);
+    const u64 q = show_ratio(s), m = mem_used();
+    int k = q && q < 100000 ? snprintf(x, sizeof x, ", ratio %u.%02u%%", (unsigned)(q / 100), (unsigned)(q % 100)) : 0;
+    if (m) snprintf(x + k, sizeof x - (size_t)k, ", RAM %" PRIu64 " MB", (m + (1 << 19)) >> 20);
+    // (in 79 columns, so that \r goes back to its start: without "pjpg: ",
+    // then without the size, where it is longer)
+    for (int j = 0; j < 3; j++) {
+      k = snprintf(b, sizeof b, "\r%s%s%s: %u.%u%%%s, %s%s", j ? "" : "pjpg: ", s.what, j < 2 ? z : "", (unsigned)(pm / 100),
+                   (unsigned)(pm / 10 % 10), x, a, r);
+      k = Min(k, (int)sizeof b - 1);
+      if (k <= 80) break;
+    }
     const int w = k - 1;  // (its length, less the \r)
     // (spaces over the longer line before it; under g, as say()'s
     // messages)
@@ -282,10 +339,11 @@ static void* show_run(void*) {
   s.g.unlock();
   return nullptr;
 }
-// the line begun (where it is to be shown), doing what
-static void show_begin(const char* what) {
+// the line begun (where it is to be shown), doing what, the archive's bytes
+// cs and the input's us (0 not known yet)
+static void show_begin(const char* what, u64 cs, u64 us) {
   memset(&show_, 0, sizeof show_);
-  show_.what = what, show_.t0 = now_ms();
+  show_.what = what, show_.t0 = now_ms(), show_.cs = cs, show_.us = us;
   show_.g.open();
   show_.on = show_.t.start(show_run, nullptr, (size_t)256 << 10, false);
   if (!show_.on) show_.g.close();
@@ -298,11 +356,19 @@ static void show_runs(const void* p, size_t n, size_t stride, u64 total) {
   show_.p = (const u8*)p, show_.n = n, show_.stride = stride, show_.total = total;
   show_.g.unlock();
 }
-// the line's next phase, doing what (its time and share from 0)
-static void show_what(const char* what) {
+// the line's next phase, as show_begin()'s (its time and share from 0)
+static void show_what(const char* what, u64 cs, u64 us) {
   if (!show_.on) return;
   show_.g.lock();
-  show_.what = what, show_.t0 = now_ms(), show_.best = 0;
+  show_.what = what, show_.t0 = now_ms(), show_.best = 0, show_.cs = cs, show_.us = us;
+  show_.g.unlock();
+}
+// decompressing, the output's length as the archive says (its outermost
+// frame, the first that does)
+static void show_size(u64 us) {
+  if (!show_.on) return;
+  show_.g.lock();
+  if (!show_.us) show_.us = us;
   show_.g.unlock();
 }
 // the line ended, cleared
@@ -401,7 +467,6 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
           say("%s", c->note);
       });
   if (st) st->depth = Max(st->depth, (u64)c->depth);
-  if (a.prog) a.prog->at(n);
   // (version 117) compressing, the trials' choices after the archive's
   // first six bytes, kLevelVc in its level byte (PjCoro::vc_out())
   const size_t h = a.out_base + 6, k = vco.size();
@@ -413,6 +478,10 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
     out.p[h - 1] |= kLevelVc;
   }
   vco.Quit();
+  if (a.prog) {
+    const u64 o = out.size() - a.out_base;
+    a.prog->at(n, C::ENC ? o : n, C::ENC ? n : o);
+  }
   c->Quit();
   coro_free(c);
   mem_free(ob);
@@ -530,7 +599,7 @@ struct Pool {
         j.out.Quit();
         view(j.out, j.p + 6, j.n - 10);
         if (g) g->lock(), j.prog = j.n - 10, g->unlock();
-        j.pg.at(j.n);
+        j.pg.at(j.n, j.n, j.n - 10);
       }
     } else if (dec) {
       x.whole = nullptr, x.seg_read = g ? seg_read : nullptr, x.seg_ctx = this, x.prog = &j.pg;
@@ -571,6 +640,7 @@ struct Pool {
       else if (st)
         j.out.clear(), pj_store(j.p, j.n, j.out);
       j.out.fit();
+      if (st) j.pg.at(j.n, j.n + kStoredExtra, j.n);
     }
     j.again = beside && mem_short_;
     if (scan) j.rc = 0;
@@ -1353,6 +1423,7 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
     mem_free(jobs);
     return 1;
   }
+  show_size(total);
   Pool pl = {jobs, (size_t)nj, 0, true, verbose, rawm};
   pl.kt = tl;
   Gate g;  // (version 111: a segment's earlier images in the segments before it, Pool::seg_read())
@@ -1556,6 +1627,7 @@ static int decompress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
   Tail rt;
   rt.Init();
   if (tl) rt.keep = tl->keep, rt.keep_n = tl->keep_n;
+  show_size(want);
   int rc = decompress2(fn, arc, rest, verbose, nthr, st, raw, rawfn, tl ? &rt : nullptr);
   if (!rc && tl) {
     out.clear(), rc = dup_pieces(fn, cp, want, crc, rest, rt, tl);
@@ -1631,6 +1703,7 @@ static int decompress_sql(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
   q += 4;
   Buf<u8> arc, rest;  // (arc: the archive's rest, where it is)
   view(arc, in.p + q, n - q), rest.Init();
+  show_size(want);
   int rc = decompress_dup(fn, arc, rest, verbose, nthr, st, raw, rawfn, nullptr);
   if (!rc) {
     Buf<PjSqlDb> db;
@@ -1677,6 +1750,7 @@ static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verb
   q += 4;
   Buf<u8> arc, rest;  // (arc: the archive's rest, where it is)
   view(arc, in.p + q, n - q), rest.Init();
+  show_size(want);
   int rc = decompress_sql(fn, arc, rest, verbose, nthr, st, raw, rawfn, nullptr);
   if (!rc) {
     // (the input's length at most the rest's and 282 bytes for each header,
@@ -2058,7 +2132,7 @@ static int main1(int argc, char** argv) {
   const bool tty = isatty(2) != 0;
 #endif
   const bool show = tty && !quiet;
-  if (show) show_begin(mode == 'd' ? "decompressing" : "compressing");
+  if (show) show_begin(mode == 'd' ? "decompressing" : "compressing", mode == 'd' ? arc.size() : 0, mode == 'd' ? 0 : in.size());
   u64 t0 = now_ms();
   int rc = mode == 'd' ? decompress(fin, arc, out, verbose, nthr, st, rawfn ? &raw : nullptr, rawfn, &tl)
                        : compress(fin, in, out, verbose, nthr, whole, st, rawfn ? &raw : nullptr, &tl, rawfn ? &rtl : nullptr);
@@ -2071,9 +2145,9 @@ static int main1(int argc, char** argv) {
   if (rawfn) snprintf(rs, sizeof rs, " + RAW %" PRIu64, (u64)raw.size() + rtl.n);
   if ((mode == 't' || verify) && show) {
     if (show_.on)
-      show_what(mode == 't' ? "testing" : "verifying");
+      show_what(mode == 't' ? "testing" : "verifying", out.size(), in.size());
     else
-      show_begin(mode == 't' ? "testing" : "verifying");
+      show_begin(mode == 't' ? "testing" : "verifying", out.size(), in.size());
   }
   if (mode == 't') {
     Stats sb;

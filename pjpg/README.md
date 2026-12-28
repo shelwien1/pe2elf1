@@ -1802,15 +1802,23 @@ archive and none where IN begins with one.
 
 `-v` prints what each part of the model costs. Where stderr is a terminal, a run that takes
 more than a second shows a progress line there, written over every quarter of a second
-(`pjpg: compressing 18.6 MB: 61.5%, 0:10, 0:07 left`: the input's size compressing, the
-archive's decompressing, the share done, the time so far and, from 3 s and 2 % on, the time
-left at the rate so far), and cleared before the result; `t` and `-y` show the decompression
+(`pjpg: compressing 18.6 MB: 61.5%, ratio 72.31%, RAM 142 MB, 0:10, 0:07 left`: the input's
+size compressing, the archive's decompressing, the share done, the archive's size in percent
+of the input's, the memory in use, the time so far and, from 3 s and 2 % on, the time left at
+the rate so far), and cleared before the result; `t` and `-y` show the decompression
 after it as `testing` or `verifying`; `-q` shows none (since the release after version 135).
-The coding threads only count the block rows they finish (one add to a shared counter a row;
-a part that is not split also its place in the archive) and a thread of its own, not one of
+The coding threads only count the block rows they finish (compressing, their bytes too: three
+adds to shared counters a row; a part that is not split also its place in the archive) and a thread of its own, not one of
 `-t`'s, reads the counts and writes the line, so it takes no time measured: the run's share
 done is the bytes of its segments, parts and images before it, and of the current image's
 bytes (decompressing a split image, its streams') the share of its blocks coded.
+The ratio is, compressing, that of the bytes coded so far (the current image's by a guess of
+the bits its blocks coded take in it, so that its luma coded before its chroma does not show
+as a larger one); decompressing, the whole archive's where it says its output's size (one of
+segments or with repeats), else that of the images written so far: none during the first one,
+whose size as a JPEG file is not known before it is written. With `-r` RAW's bytes do not
+count. RAM is the memory pjpg holds at that moment, without the pages of an input mapped from
+its file (16 MB or more). A line longer than 79 columns leaves out `pjpg: `, then the size.
 Decompression writes its output only when the archive decodes completely and its CRC matches. OUT and RAW are written to a name beside them
 (`OUT.pjpg-PID`) and then renamed, so that they are whole or as they were (where they are a
 device, a symbolic link or a file of several names, in place). `-y` decompresses the archive

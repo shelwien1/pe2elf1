@@ -6198,7 +6198,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     }
     if (!len) len = damaged(s);
     if (!len) return 0;
-    if (pg_top) pg_top = false, this->pg_->part(src_off + s, len);
+    if (pg_top) pg_top = false, this->pg_->part(src_off + s, len, this->n_out);
     part_s = s;
     nest_find(s);
     // (version 8: kept for the next image if that has this one's frame)
@@ -8089,7 +8089,7 @@ struct PjCoro : JModel<f_DEC, LV> {
     ib.resize((size_t)1 << 16);
     size_t i = 0, raw = 0;  // the next byte to look at; where the raw bytes not yet coded start
     for (;;) {
-      if (this->pg_) this->pg_->at(src_off + raw);
+      if (this->pg_) this->pg_->at(src_off + raw, this->n_out, src_off + raw);
       while (i - raw >= 65536) {  // a full chunk of raw bytes
         raw_part(src.data() + raw, 65536);
         raw += 65536;
@@ -8358,7 +8358,7 @@ struct PjCoro : JModel<f_DEC, LV> {
   // decompressing: a part of kind (raw bytes or an image) into the output
   // (into sink inside a text); false if not a kind of those
   bool dec_part(int kind) {
-    if (this->pg_) this->pg_->at(this->n_in);
+    if (this->pg_) this->pg_->at(this->n_in, this->n_in, this->n_out);
     if (kind == kPartFlat && arc_ver >= 126) {
       rb.resize(65536);
       this->flat_bytes(nullptr, rb.data(), 65536);
