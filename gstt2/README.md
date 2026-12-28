@@ -65,7 +65,16 @@ compared with the input.
   - coding 1.2 s, and 0.1 s now that it reads the bank pass's record.
 - **Starts** (`-E`, `-w`, `-N`; ENCODER_PLAN.md, M2). A segment's network
   fine-tunes for 40 epochs from the start of its class instead of training
-  80 from scratch. Text and x86 code have built-in starts (`starts.inc`);
+  80 from scratch, at a rate that falls with the steps of an epoch (about
+  the segment's bytes / 2048) above 400: `-B` × (400 / steps)^0.35, 0.0069
+  for 3.9 MB. On enwik8's first 3,946,208 bytes (one segment, `-m 0`),
+  840,833 / 841,288 / 841,019 bytes at 0.006 / 0.0069 / 0.008 against
+  841,990 at 0.012 (0.003: 843,513; 0.0045: 842,103); on its next 2 MB
+  439,046 at 0.008, 439,196 at 0.010, 439,163 at 0.012, 440,230 at 0.006.
+  Runs differ by about 0.05% for small changes. book1 and wcc386 (390 and
+  325 steps) keep 0.012: at 0.006 they lost 0.27% and 0.9%. A start gains
+  little on a segment of 4 MB: from scratch with 40 epochs that segment
+  gave 842,424 (at 0.012), and with 80 on the 3090 840,597. Text and x86 code have built-in starts (`starts.inc`);
   `-w none` gives the archives of the encoder before them. Before and
   after, on this CPU:
 

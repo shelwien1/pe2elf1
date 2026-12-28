@@ -642,9 +642,9 @@ static void Admit(SegJob& j, const Opt& O) {
   NetTrainer& T = *j.T;
   j.from = StartOf(j, O);
   j.from_given = j.from && j.from->given;
-  if( j.from ) { T.o.Tune(O.ft); T.Load(*j.from); }
-  if( O.verbose ) j.Say("  network h%d e%d: %d nodes, %d epochs of %d windows%s\n", T.o.h, T.o.e, T.sh.nn, T.o.epochs, T.nw,
-                        j.from ? (", from "+j.from->from).c_str() : "");
+  if( j.from ) { T.o.Tune(O.ft, T.nw*T.ns); T.Load(*j.from); }
+  if( O.verbose ) j.Say("  network h%d e%d: %d nodes, %d epochs of %d windows (%d steps), rate %.4f%s\n", T.o.h, T.o.e, T.sh.nn,
+                        T.o.epochs, T.nw, T.nw*T.ns, T.o.lr, j.from ? (", from "+j.from->from).c_str() : "");
 }
 
 // the batch's networks, trained together on the device, or one after another

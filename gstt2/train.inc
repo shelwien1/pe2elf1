@@ -56,8 +56,16 @@ struct NetOpt {
   // a fine-tune from a trained network (a start): the bank's input and the
   // quantizer from the first step, the size penalty ramped in over the first
   // half (in full at once, a start from another file is pruned before it
-  // adapts: book1 +1.05% instead of +0.19% at 20 epochs), a short warm-up
-  void Tune(int ep) { x0 = xa = qf = r0 = 0; r1 = 0.5f; wu = 20; epochs = ep; }
+  // adapts: book1 +1.05% instead of +0.19% at 20 epochs), a short warm-up.
+  // The rate falls with the steps of an epoch (about the segment's bytes /
+  // 2048) from 400 on: enwik8's first 3.9 MB (1,974 steps) gave 843,513 /
+  // 842,103 / 840,833 / 841,019 / 841,990 bytes at 0.003 / 0.0045 / 0.006 /
+  // 0.008 / 0.012, its next 2 MB (1,040) 439,046 at 0.008 and 439,163 at
+  // 0.012; book1 (390) and wcc386 (325) lost 0.27% and 0.9% at 0.006
+  void Tune(int ep, int steps) {
+    x0 = xa = qf = r0 = 0; r1 = 0.5f; wu = 20; epochs = ep;
+    if( steps>400 ) lr *= powf(400.0f/float(steps), 0.35f);
+  }
 };
 
 // A trained network as the start of another segment's training: its latent

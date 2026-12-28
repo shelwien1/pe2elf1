@@ -28,19 +28,25 @@ are estimates.
   README (*Starts*): book1 −0.47% in 63% of the time, wcc386 −0.19% in
   71%, enwik8's first 3.5 MB in 3 segments −0.03% (−0.11% against the
   encoder before M2), training 218 s → 167 s.
-- **M3 is in, its time not yet measured.** The trainer's kernels take the
-  segment as a grid dimension, and the encoder prepares a batch of
-  segments, trains them in the same launches, then codes and writes each
-  in order (`-j`; README, *The network's trainer on a GPU*). On Intel's
-  OpenCL device the new kernels one segment at a time gave M2's archives,
-  and batches of 4 the archives of one segment at a time, which decode:
-  book1 (194,973 bytes, short training); enwik8's first 3.5 MB in 3
-  segments with wcc386 and f05_200.bmp, 5 segments in 2 batches with the
-  built-in starts (1,052,535 bytes) and in 3 without them, where segments
-  2 and 3 wait for segment 1's network (1,057,460 bytes). A CPU device gains
-  nothing from batches (training 58–62 s one at a time, 74 s four at a
-  time), so it takes one at a time by default. What remains is the 3090:
-  enwik8's training time, and the same archive with `-j 1`.
+- **M3 on the 3090** (enwik8, default options): 21,431,395
+  bytes in 517 s (decoded in 5.4 s). The encoder before the plan gave
+  21,004,761 in 1,867 s and 21,050,150 with `-e 40` in 999 s, but that
+  build had `-l 0 -C 0` as its defaults (its log: 13 contexts and 963
+  lanes of 4 KB in segment 1, against 8 and 1,312 of 3 KB now), which
+  compress 1.75% better. Measured with these settings it gave 21,231,041
+  in 1,808 s at `-S 5373952` (24 segments, 80 epochs from scratch);
+  scaled to the default `-S` by the earlier defaults' ratio
+  (21,004,761 / 20,865,678), about 21,373,000: M2 and M3 together are
+  about +0.27%. On segment 1 alone (3,946,208 bytes), on the host: from
+  the built-in start 841,990, 40 epochs from scratch 842,424, and 80 from
+  scratch on the 3090 840,597. A start gains little on a segment of 4 MB.
+  On the 3090 a batch of 15 cost about 7.5 times one segment: each lane
+  read all the weights at every step. `net_fwdbwd` now computes a row
+  for LB lanes (README, *Lanes a work-group*), with the archives as before.
+  On Intel's OpenCL, M3's kernels one segment at a time gave M2's
+  archives, and batches of 4 those of one segment at a time, which
+  decode. A CPU device gains nothing from batches, so it takes one at a
+  time by default.
 
 **In short.**
 
