@@ -45,31 +45,35 @@ archives. It is C++20 without exceptions, RTTI or the C++ library.
 
 Against komla-jpeg's `-3` (the port in `../komla-jpeg`), both built with Clang for AVX2 and run
 on one core of the same x86-64 machine; times are user plus system CPU seconds, the least of
-three runs of each file, totals over each set (version 135, as the release after its last bit-exact
-speed-up codes it; on a 2.8 GHz Xeon of Cascade Lake's generation):
+three runs of each file, totals over each set (version 144; on a 2.3 GHz Xeon of Sapphire Rapids'
+generation):
 
 | Set | Files | Input | komla-jpeg -3 | pjpg | Size | Compress | Decompress |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| photographs not used in tuning | 19 | 940,741 | 653,453 | 606,336 | -7.21 % | 3.57 s, 2.42 s | 3.57 s, 2.25 s |
-| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,104,960 | -5.88 % | 12.47 s, 8.30 s | 12.48 s, 7.79 s |
-| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,679,232 | -8.87 % | 39.66 s, 24.18 s | 39.30 s, 23.29 s |
-| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,870,932 | -10.41 % | 25.34 s, 14.29 s | 24.87 s, 13.96 s |
-| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,498 | -14.78 % | 0.23 s, 0.27 s | 0.23 s, 0.27 s |
-| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.10 s, 0.89 s | 1.14 s, 1.01 s |
+| photographs not used in tuning | 19 | 940,741 | 653,453 | 606,250 | -7.22 % | 2.42 s, 1.51 s | 2.44 s, 1.44 s |
+| the tuning photographs | 27 | 3,045,133 | 2,236,445 | 2,104,783 | -5.89 % | 8.48 s, 5.10 s | 8.51 s, 4.88 s |
+| test corpus (without its lossless images, below) | 33 | 9,292,117 | 6,232,316 | 5,679,111 | -8.88 % | 28.06 s, 15.18 s | 27.53 s, 15.07 s |
+| its four largest files | 4 | 5,349,400 | 3,204,600 | 2,870,918 | -10.41 % | 18.22 s, 9.40 s | 17.79 s, 9.26 s |
+| text, scripts, binaries of 1 to 15 KB not used in tuning | 21 | 109,367 | 35,788 | 30,499 | -14.78 % | 0.22 s, 0.20 s | 0.22 s, 0.20 s |
+| text, and an image's entropy-coded data, 16 to 250 KB | 8 | 827,200 | 474,295 | 466,133 | -1.72 % | 1.07 s, 0.73 s | 1.11 s, 0.83 s |
 
-Over the four sets of images pjpg's time is 56 to 68 % of komla-jpeg's compressing and 56 to
-63 % decompressing, least for the largest files. Version 134's table, on a machine of the same kind,
-had 64 to 79 % and 63 to 75 %: since then the value coders read their counters by loads where
-gathers are slow, as here (an AVX2 gather of eight values takes about 25 cycles, eight loads
-17), their directories are of 16-bit entries, a decision's APM cells are fetched as it starts,
-and a split part's streams are read four bytes at a time (each bit-exact, PLAN.md section 16).
-komla-jpeg's own times are 4 to 21 % less than in that table's runs. The archives are version
-134's within a byte a file but for hubble_deep_field and A10 (version 135, below). Against
-version 130's table pjpg's archives are 0.13 to 0.75 % larger for the four sets of images, most
-for the largest files, for faster decompression: version 131 codes an edge's count first again,
-versions 132 and 133 solve a large image's fits less often, and version 134 codes the 7x7 count
-by a shorter tree (each below). Version 130's times were taken on another machine (an Emerald
-Rapids Xeon), where pjpg's share was 67 to 73 % compressing and 67 to 69 % decompressing.
+Over the four sets of images pjpg's time is 52 to 63 % of komla-jpeg's compressing and 52 to
+59 % decompressing, least for the largest files. Version 135's table, taken on a 2.8 GHz Xeon of
+Cascade Lake's generation, had 56 to 68 % and 56 to 63 % (version 134's, on one of the same kind,
+64 to 79 % and 63 to 75 %). On this machine the release after version 135, the binary of that
+table, takes 4 to 7 % more time than version 144 both ways (interleaved runs, the least of three:
+decompressing the photographs not used in tuning 1.60 s against 1.50, the tuning photographs
+5.44 s against 5.07, the four largest files 9.77 s against 9.34): since then a value table's
+zero decisions have an array of their own, the fits' solve has no branch a predictor cannot
+learn and no load that waits on the store before it, the row above is fetched two blocks ahead,
+the value mixers learn by `vpmaddwd`, and a step of 1 is not divided (each bit-exact, PLAN.md
+section 16). The archives are version 135's or up to 0.014 % smaller (version 141, below);
+versions 136 to 144 otherwise change what `-b` does and how a plane that takes the match model
+is coded (drawn images, and high-quality photographs such as `mma.jpg`). Against version 130's
+table pjpg's archives are 0.13 to 0.75 % larger for the four sets of images, most for the largest
+files, for faster decompression: version 131 codes an edge's count first again, versions 132 and
+133 solve a large image's fits less often, and version 134 codes the 7x7 count by a shorter tree
+(each below).
 
 Version 135 codes a luma plane's edges place by place again, as version 130 did, where they are
 dense (2.5 zeros or fewer after an edge's last nonzero value, over a plane of 8,192 blocks or
@@ -1481,12 +1485,12 @@ Also since the release after version 134 each value coder times its first 4,096 
 counters read by AVX2 gathers and by plain loads in turn, and goes on by the faster; the output
 is the same either way. CPUs whose gathers are slow (Intel's of 2015 to 2021 under the
 microcode against Gather Data Sampling, AMD's Zen 2) take loads, and then the count coders' and
-the fits' gathers are loads too. On this machine, one of those: the sets of the table above 11
-to 13 % faster on one core (the 19 validation photographs 2.39 s and 2.24 s instead of 2.73 and
-2.52, compressing and decompressing, the corpus 24.13 and 23.53 instead of 27.86 and 26.88, its
-four largest files 13.99 and 13.71 instead of 16.08 and 15.63: both builds timed in turn, on a
-day the machine ran faster than for the table); main.jpg decompressed with the default threads
-in 2.51 s of wall time instead of 2.87.
+the fits' gathers are loads too. On the machine of version 135's table, one of those: the sets
+of that table 11 to 13 % faster on one core (the 19 validation photographs 2.39 s and 2.24 s
+instead of 2.73 and 2.52, compressing and decompressing, the corpus 24.13 and 23.53 instead of
+27.86 and 26.88, its four largest files 13.99 and 13.71 instead of 16.08 and 15.63: both builds
+timed in turn, on a day the machine ran faster than for the table); main.jpg decompressed with the
+default threads in 2.51 s of wall time instead of 2.87.
 
 The byte model (text, executables, metadata) chooses in the same way since then: on this
 machine 1.5 MB of text decompressed in 1.65 s instead of 1.92 and compressed in 1.44 instead of
