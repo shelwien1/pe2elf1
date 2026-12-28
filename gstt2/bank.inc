@@ -567,17 +567,30 @@ struct Bank {
     for( uint j = 3, v = 16|(hf ? y&15 : y>>4); j<4; j-- ) s[v>>(j+1)] = bk_node(NODE_INIT, 1+(((v>>j)&1)<<16));
   }
 
+  // the nt threads of a Run: its barrier, the next job and the next chunk
+  // of lanes
+  struct Team {
+    explicit Team(int k) : bar(k) {}
+    SpinBarrier bar;
+    alignas(64) std::atomic<int> cj{0};
+    alignas(64) std::atomic<int> cl{0};
+  };
   // MODE 0: the cost only, 1 encodes, 2 decodes (writing d)
   template <int MODE> void Run(byte* d, Pool& pool, int nt, uint steps = ~0u) {
+    Team tm(nt);
+    if( nt==1 ) Member<MODE>(d, tm, 0, steps); else pool.Run(nt, [&](int j, int) { Member<MODE>(d, tm, j, steps); });
+  }
+  // thread j of team tm in Run (all its threads running at once)
+  template <int MODE> void Member(byte* d, Team& tm, int j, uint steps) {
     steps = std::min(steps, Len(0));
-    const int nj = Jobs();
-    SpinBarrier bar(nt);
-    alignas(64) std::atomic<int> cj(0);          // the next job, and the next chunk of lanes
-    alignas(64) std::atomic<int> cl(0);
+    const int nj = Jobs(), nt = tm.bar.n;
+    SpinBarrier& bar = tm.bar;
+    std::atomic<int>& cj = tm.cj;
+    std::atomic<int>& cl = tm.cl;
     // lanes go to whichever thread is free, a chunk at a time (the
     // predictions read nothing a lane writes); the jobs likewise
     const int LC = 8, nc = (nl+LC-1)/LC;
-    auto loop = [&](int j, int) {
+    {
       // the tables (up to 1 GiB), each zeroed by all the threads
       for( auto& x : tab ) { const size_t a = x.n*j/nt, z = x.n*(j+1)/nt; memset(x.p+a, 0, (z-a)*sizeof(uint)); }
       bar.Wait();
@@ -615,8 +628,7 @@ struct Bank {
         bar.Wait();
         if( j==0 && prog ) g_prog.Add(StepBytes(n, cs, t0+eb)-StepBytes(n, cs, t0));
       }
-    };
-    if( nt==1 ) loop(0, 0); else pool.Run(nt, loop);
+    }
   }
   double Cost() const { double s = 0; for( auto& l : L ) s += l.cost; return s; }
 };

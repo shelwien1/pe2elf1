@@ -305,7 +305,13 @@ Models:
 
   The numbers of the chosen contexts are stored in the segment header.
   With `-d`, each candidate's cost is computed on the device, one after
-  another; on the host, one per thread.
+  another; on the host, a thread each in whole waves of as many as there
+  are threads, then the rest at once in teams of the threads (`BankCosts`):
+  the 2 candidate sets that start a text segment's search ran on 2 of 4
+  threads, book1's in 1.7 to 2.3 s, and take 1.3 to 1.5 s in teams of 2.
+  The same costs: the bank's sums do not depend on its threads (book1
+  decoded in 3.4 s on 1 thread, 1.5 on 2, 0.85 on 4). `-v` prints the
+  search's time at each stage.
 
 All arithmetic is integer. A binary range coder per lane codes only the
 bits that the segment's alphabet leaves open. It is a port of oggcomp's

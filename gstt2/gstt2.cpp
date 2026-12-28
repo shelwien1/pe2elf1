@@ -137,14 +137,43 @@ static bool DevCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, uin
   return true;
 }
 // the costs of several configurations: one after another on the device, or
-// one a thread
+// on the host in teams of its threads: a thread each for whole waves of as
+// many as threads, then the rest at once, more threads each.  (Each a
+// thread, the last of 10 on 4 threads ran 2 at once, and the 2 that start
+// a text segment's search on 2 threads: book1's took 1.7 to 2.3 s, in
+// teams of 2 1.3 to 1.4 s)
 static std::vector<double> BankCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, Pool& pool, uint steps) {
   std::vector<double> z(c.size());
   size_t k = 0;
   while( k<c.size() && DevCost(c[k], d, n, tr, steps, z[k]) ) k++;
-  const size_t m = c.size()-k;
-  if( m==1 ) z[k] = BankCost(c[k], d, n, tr, pool, std::min(pool.n_threads, int(NChunks(n, c[k].csize))), steps);
-  else if( m ) pool.Run(int(m), [&](int q, int) { z[k+q] = BankCost(c[k+q], d, n, tr, pool, 1, steps); });
+  const int P = pool.n_threads, nc = int(NChunks(n, c[0].csize));
+  for( int a = int(k), m; (m = int(c.size())-a)>0; ) {
+    const int cnt = m>=P ? m/P*P : m;
+    const int size = m>=P ? 1 : std::max(1, std::min(P/m, nc)), teams = std::max(1, std::min(cnt, P/size));
+    if( teams*size==1 ) {
+      for( int q = 0; q<cnt; q++ ) z[a+q] = BankCost(c[a+q], d, n, tr, pool, 1, steps);
+      a += cnt;
+      continue;
+    }
+    std::vector<std::unique_ptr<Bank::Team>> T;
+    for( int t = 0; t<teams; t++ ) T.emplace_back(new Bank::Team(size));
+    std::vector<std::unique_ptr<Bank>> bk(teams);  // a team's bank and configuration: by its thread 0 between its barriers
+    std::vector<int> cur(teams, 0);
+    std::atomic<int> next(0);
+    pool.Run(teams*size, [&](int job, int) {
+      const int tm = job/size, j = job%size;
+      for( ;; ) {
+        if( j==0 && (cur[tm] = next.fetch_add(1))<cnt ) bk[tm].reset(new Bank(c[a+cur[tm]], n, tr));
+        T[tm]->bar.Wait();
+        const int q = cur[tm];
+        if( q>=cnt ) return;
+        bk[tm]->Member<0>(const_cast<byte*>(d), *T[tm], j, steps);
+        T[tm]->bar.Wait();
+        if( j==0 ) { z[a+q] = bk[tm]->Cost()/8; bk[tm].reset(); }
+      }
+    });
+    a += cnt;
+  }
   return z;
 }
 
@@ -187,7 +216,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   const double tax = g_tax*cost[bi];
   auto score = [&](const BankCfg& c, double z) { return z+tax*SpeedUnits(c.ctx.size()); };
   double bc = score(best, cost[bi]);
-  if( O.verbose ) vsay("  contexts: %zu candidate sets, best %.0f B on the sample (record %u)\n", cand.size(), cost[bi], base.R);
+  if( O.verbose ) vsay("  contexts: %zu candidate sets, best %.0f B on the sample (record %u), %.1fs\n", cand.size(), cost[bi], base.R, wall()-t0);
   // -C: down to that many, the one that costs least first (o1 and o2 stay)
   const size_t cap = O.maxctx ? O.maxctx : SEARCH_MAXC;
   while( best.ctx.size()>cap ) {
@@ -213,7 +242,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     for( size_t k = 0; k<drop; k++ ) gone.push_back(best.ctx[ord[k]+2]);
     best.ctx.erase(std::remove_if(best.ctx.begin(), best.ctx.end(), [&](byte x) { return std::find(gone.begin(), gone.end(), x)!=gone.end(); }), best.ctx.end());
   }
-  if( O.verbose && O.maxctx ) vsay("  contexts, at most %u: %.0f B on the sample\n", O.maxctx, bc-tax*SpeedUnits(best.ctx.size()));
+  if( O.verbose && O.maxctx ) vsay("  contexts, at most %u: %.0f B on the sample, %.1fs\n", O.maxctx, bc-tax*SpeedUnits(best.ctx.size()), wall()-t0);
   for( int round = 0; round<O.search; round++ ) {
     struct Chg { int add, del, lr; };            // a pool context added, one removed, a rate
     std::vector<Chg> ch;
@@ -267,7 +296,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
       const double z = score(c, BankCosts({c}, d, n, tr, pool, steps)[0]);
       if( z<bc ) { best = c; bc = z; }
     }
-    if( O.verbose ) vsay("  contexts, round %d: %.0f B on the sample, %zu contexts\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size());
+    if( O.verbose ) vsay("  contexts, round %d: %.0f B on the sample, %zu contexts, %.1fs\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size(), wall()-t0);
   }
   g_st.search_s += wall()-t0;
   return best;
