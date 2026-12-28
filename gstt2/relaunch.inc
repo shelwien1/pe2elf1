@@ -21,6 +21,7 @@ struct Resume {
   double secs = 0;                               // the time spent
   double t0 = 0;                                 // this process's start
   std::string path;                              // the finished segments (an encoder)
+  int next = 0;                                  // the first segment not written
   char** argv = 0;
   std::function<bool(FILE*)> save;               // writes them; none: nothing to write
   std::function<void()> undo;                    // before another process starts over
@@ -92,7 +93,7 @@ static void Relaunch() {
   if( g_re.undo ) g_re.undo();
   char z[160];
   snprintf(z, sizeof(z), "%d %d %d %d %d %.3f ", g_re.total+1, g_seg, g_fails[0], g_fails[1], g_re.nodev, g_re.secs+wall()-g_re.t0);
-  const std::string from = g_re.save ? "from segment "+std::to_string(g_seg+1) : "from the start";
+  const std::string from = g_re.save ? "from segment "+std::to_string(g_re.next+1) : "from the start";
   const char* host = g_fails[DEV_BANK]<2 ? g_fails[DEV_TRAIN]<2 ? "" : ", where the host trains" : g_fails[DEV_TRAIN]<2 ? ", where the host runs the bank" : ", which the host does";
   say("gstt2: opencl: the device does not open in this process any more: a new one goes on %s%s\n", from.c_str(),
       g_re.save || !*host ? host : (", the host decodes segment "+std::to_string(g_seg+1)).c_str());

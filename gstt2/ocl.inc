@@ -178,6 +178,7 @@ struct OclDev {
   cl_uint cu = 0;                               // compute units
   bool nvopt = false;                           // NVIDIA's compiler options (the register cap)
   cl_ulong maxbuf = 0, gmem = 0;
+  size_t maxparam = 1024;                       // bytes of a launch's arguments
   cl_device_type type = 0;
   std::string name;
   std::map<std::string, cl_program> progs;
@@ -260,6 +261,7 @@ struct OclDev {
     p_clGetDeviceInfo(dev, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(cu), &cu, 0);
     nvopt = OclDevStr(dev, CL_DEVICE_EXTENSIONS).find("cl_nv_compiler_options")!=std::string::npos;
     p_clGetDeviceInfo(dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(gmem), &gmem, 0);
+    p_clGetDeviceInfo(dev, CL_DEVICE_MAX_PARAMETER_SIZE, sizeof(maxparam), &maxparam, 0);
     open_s = wall()-t0;
     name = std::string("[")+OclType(type)+"] "+OclDevStr(dev, CL_DEVICE_NAME)+" ("+
            OclPlatStr(plat, CL_PLATFORM_NAME)+")";
@@ -627,19 +629,19 @@ struct OclDev {
     if( e!=CL_SUCCESS ) { Fail("clCreateBuffer", e); return 0; }
     return m;
   }
-  int Write(cl_mem m, const void* p, size_t n) {
+  int Write(cl_mem m, const void* p, size_t n, size_t at = 0) {
     if( !ok ) return 0;
     if( !n ) return 1;
-    cl_int e = p_clEnqueueWriteBuffer(q, m, CL_TRUE, 0, n, p, 0, 0, 0);
+    cl_int e = p_clEnqueueWriteBuffer(q, m, CL_TRUE, at, n, p, 0, 0, 0);
     if( e!=CL_SUCCESS ) return Fail("clEnqueueWriteBuffer", e);
     since = 0;
     up += double(n); nup++;
     return 1;
   }
-  int Read(cl_mem m, void* p, size_t n) {
+  int Read(cl_mem m, void* p, size_t n, size_t at = 0) {
     if( !ok ) return 0;
     if( !n ) return 1;
-    cl_int e = p_clEnqueueReadBuffer(q, m, CL_TRUE, 0, n, p, 0, 0, 0);
+    cl_int e = p_clEnqueueReadBuffer(q, m, CL_TRUE, at, n, p, 0, 0, 0);
     if( e!=CL_SUCCESS ) return Fail("clEnqueueReadBuffer", e);
     since = 0;
     down += double(n); ndown++;
@@ -703,6 +705,11 @@ struct OclDev {
            std::initializer_list<Arg> args, qword mark = 0) {
     return Args(k, kname, 0, args) && Launch(k, kname, dims, gx, gy, lx, ly, mark);
   }
+  // 3-D: global gx x gy x gz in work-groups of lx x ly x lz (lx 0: any)
+  int Run3(cl_kernel k, const char* kname, size_t gx, size_t gy, size_t gz, size_t lx, size_t ly, size_t lz,
+           std::initializer_list<Arg> args, qword mark = 0) {
+    return Args(k, kname, 0, args) && Launch(k, kname, 3, gx, gy, lx, ly, mark, -1, gz, lz);
+  }
   // the arguments from number i on; the kernel keeps them for later launches
   int Args(cl_kernel k, const char* kname, cl_uint i, std::initializer_list<Arg> args) {
     if( !ok ) return 0;
@@ -715,7 +722,8 @@ struct OclDev {
   // mark: as in Run.  Its callback only stores the units; nothing waits
   // for the launch, and without callbacks (OpenCL 1.0) a mark counts when
   // it is queued.  tag: with -v its time goes to tsum[tag] too
-  int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly, qword mark = 0, int tag = -1) {
+  int Launch(cl_kernel k, const char* kname, cl_uint dims, size_t gx, size_t gy, size_t lx, size_t ly, qword mark = 0, int tag = -1,
+             size_t gz = 1, size_t lz = 1) {
     if( !ok ) return 0;
     // GSTT2_CL_FAIL=n: every n-th launch fails (a test of what follows a failure)
     static long nl = 0;
@@ -723,7 +731,7 @@ struct OclDev {
     cl_event ev = 0;
     if( !g_prog.on ) mark = 0;                     // no line, no marks
     const bool cb = mark && p_clSetEventCallback;
-    const size_t g[2] = {lx ? (gx+lx-1)/lx*lx : gx, (gy+ly-1)/ly*ly}, lo[2] = {lx, ly};
+    const size_t g[3] = {lx ? (gx+lx-1)/lx*lx : gx, lx ? (gy+ly-1)/ly*ly : gy, lx ? (gz+lz-1)/lz*lz : gz}, lo[3] = {lx, ly, lz};
     cl_int e = p_clEnqueueNDRangeKernel(q, k, dims, 0, g, lx ? lo : 0, 0, 0, prof || cb ? &ev : 0);
     if( e!=CL_SUCCESS ) return Fail(kname, e);
     if( mark ) {

@@ -105,9 +105,6 @@ struct NetStart {
   }
 };
 
-struct NetTrainer;
-static bool NetClTrain(NetTrainer& T);     // net_cl.inc: the training loop on the device
-
 // tensors that share one step and one code-length model: a gate's three
 // parts, a matrix and its bias
 static const int kStepGrp[][4] = {{NT_E, -1}, {NT_ZX, NT_ZH, NT_ZB, -1}, {NT_RX, NT_RH, NT_RB, -1},
@@ -125,7 +122,9 @@ struct NetTrainer {
   NetOpt o;
   Tree tree;
   const byte* d = 0;
-  const short* st = 0;
+  const word* rec = 0;                        // the bank pass's record
+  const short* st = 0;                        // its stretched probabilities (St), while needed
+  std::vector<short> stv;
   uint n = 0, cs = 0;
   int nl = 0, ng = 0, nw = 0;
   int nb = 0, ns = 0;                         // lane groups of a step, steps of a window
@@ -137,7 +136,8 @@ struct NetTrainer {
   bool on_device = false;                     // the last Train ran on the OpenCL device
   double give_up = 0;                         // stop when model + data stays above this (bytes; 0: never)
   bool gave_up = false;
-  long wins = 0;                              // windows trained by the last Train
+  long wins = 0;                              // windows trained by the last training loop
+  std::string* log = 0;                       // -v's lines go here (0: to stderr)
 
   struct Grp {                                // a group's activations over a window
     std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, dz, dr, dc;
@@ -147,6 +147,39 @@ struct NetTrainer {
   std::vector<Grp> G;
 
   explicit NetTrainer(Pool& p) : pool(p) {}
+  void Say(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    if( !log ) g_prog.Say(fmt, ap);
+    else { char b[512]; vsnprintf(b, sizeof(b), fmt, ap); *log += b; }
+    va_end(ap);
+  }
+  // st from the record, or freed
+  void St(bool on) {
+    if( on && !st ) { stv.resize(size_t(n)*8); for( size_t k = 0; k<stv.size(); k++ ) stv[k] = Tb().st[rec[k]>>4]; st = stv.data(); }
+    if( !on ) { std::vector<short>().swap(stv); st = 0; }
+  }
+  // the host's buffers, for its training and the evaluation: the
+  // activations by lane group, and (train) the gradients
+  void Host(bool train) {
+    const int T = o.T, h = o.h, e = o.e;
+    if( G.empty() ) {
+      G.resize(ng);
+      for( auto& g : G ) {
+        for( auto* v : {&g.z, &g.r, &g.rh, &g.c, &g.mz, &g.mr, &g.mc, &g.dz, &g.dr, &g.dc} ) v->assign(size_t(T)*h, vs(0));
+        g.h.assign(size_t(T+1)*h, vs(0));
+        for( auto* v : {&g.x, &g.y, &g.my, &g.dy} ) v->assign(size_t(T)*e, vs(0));
+        g.mg.assign(T, vs(0)); g.dg.assign(T, vs(0));
+        g.sym.assign(size_t(T)*16, 0);
+      }
+    }
+    if( train && P[0].g.empty() ) for( auto& t : P ) t.g.assign(ng, std::vector<float>(t.w.size(), 0));
+  }
+  void Release() {
+    std::vector<Grp>().swap(G);
+    for( auto& t : P ) std::vector<std::vector<float>>().swap(t.g);
+    St(false);
+  }
   // the matrices the backward pass multiplies by from the other side
   static bool Transposed(int k) { return (k>=NT_ZX && k<=NT_CH) || k==NT_O; }
   // the canonical row of each of the segment's rows: E's by byte (256: the
@@ -191,8 +224,8 @@ struct NetTrainer {
   // the bytes of a lane, 0 past the last one (no uint overflow for any n)
   uint Len(uint lane) const { return lane<uint(nl) ? std::min(cs, n-lane*cs) : 0; }
 
-  void Setup(const NetOpt& opt, const byte* data, uint nn, uint csize, const short* bank, const Tree& tr) {
-    o = opt; d = data; n = nn; cs = csize; st = bank;
+  void Setup(const NetOpt& opt, const byte* data, uint nn, uint csize, const word* record, const Tree& tr) {
+    o = opt; d = data; n = nn; cs = csize; rec = record;
     tree = tr;
     sh.A = tree.A; sh.e = o.e; sh.h = o.h; sh.nn = tree.nn;
     nl = int(NChunks(n, cs));
@@ -208,7 +241,6 @@ struct NetTrainer {
       const size_t N = size_t(t.r)*t.c;
       t.w.assign(N, 0); t.m.assign(N, 0); t.v.assign(N, 0); t.q.assign(N, 0);
       if( Transposed(k) ) t.wt.assign(N, 0);
-      t.g.assign(ng, std::vector<float>(N, 0));
       float sd = 0;
       switch( k ) {
         case NT_E: sd = 0.5f; break;
@@ -219,15 +251,6 @@ struct NetTrainer {
       }
       for( auto& x : t.w ) x = float(R.normal()*sd);
       if( k==NT_ZB ) for( auto& x : t.w ) x = -1;
-    }
-    G.resize(ng);
-    const int T = o.T, h = o.h, e = o.e;
-    for( auto& g : G ) {
-      for( auto* v : {&g.z, &g.r, &g.rh, &g.c, &g.mz, &g.mr, &g.mc, &g.dz, &g.dr, &g.dc} ) v->assign(size_t(T)*h, vs(0));
-      g.h.assign(size_t(T+1)*h, vs(0));
-      for( auto* v : {&g.x, &g.y, &g.my, &g.dy} ) v->assign(size_t(T)*e, vs(0));
-      g.mg.assign(T, vs(0)); g.dg.assign(T, vs(0));
-      g.sym.assign(size_t(T)*16, 0);
     }
   }
 
@@ -525,6 +548,8 @@ struct NetTrainer {
   }
 
   double Eval() {
+    Host(false);
+    St(true);
     Quantize();
     TakeLoss();
     for( int w = 0; w<nw; w++ ) pool.Run(ng, [&](int gi, int) { Window(gi, w, false); });
@@ -548,9 +573,9 @@ struct NetTrainer {
   bool EpochEnd(int E, double loss, double t0) {
     if( !Prints(E) && !Checks(E) ) return false;
     const double m = qon ? Model() : 0;
-    if( Prints(E) ) say("    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, loss, m, wall()-t0);
+    if( Prints(E) ) Say("    epoch %3d: data %.0f B, model %.0f B, %.1fs\n", E, loss, m, wall()-t0);
     if( !Checks(E) || loss+m<=give_up ) return false;
-    if( o.verbose ) say("    epoch %3d: data %.0f B + model %.0f B, above the bank's %.0f B: stopped\n", E, loss, m, give_up);
+    if( o.verbose ) Say("    epoch %3d: data %.0f B + model %.0f B, above the bank's %.0f B: stopped\n", E, loss, m, give_up);
     return gave_up = true;
   }
   double TakeLoss() { double s = 0; for( auto& g : G ) { s += g.loss; g.loss = 0; } return s/8; }
@@ -558,6 +583,8 @@ struct NetTrainer {
   // the training loop on the host: a team of threads, one lane group each
   // at a time, meeting at spin barriers
   void HostTrain(double t0) {
+    Host(true);
+    St(true);
     const long tot = long(o.epochs)*nw*ns;
     long it = 0;
     const int nt = std::min(pool.n_threads, nb);
@@ -601,19 +628,17 @@ struct NetTrainer {
     wins = it;
   }
 
-  // trains; returns the estimated segment cost in bytes (model + data)
-  double Train() {
-    const double t0 = wall();
-    gave_up = false;
-    on_device = NetClTrain(*this);
-    if( !on_device ) { g_prog.Restart(); HostTrain(t0); }
+  // after the training loop (the device's for a batch, or HostTrain) that
+  // started at t0: the last weights or their average, whichever codes
+  // smaller; returns the estimated segment cost in bytes (model + data)
+  double Finish(double t0) {
     if( gave_up ) { train_s = wall()-t0; dbytes = give_up; mbytes = 0; return 2*give_up+1; }
     if( !qon ) StartQuant();                    // too few windows: the model is integers anyway
     double a = Eval(), m = Model();
     if( o.ema>0 && !P[0].avg.empty() ) {
       for( auto& t : P ) std::swap(t.w, t.avg);
       const double a2 = Eval(), m2 = Model();
-      if( o.verbose ) say("    last %.0f+%.0f, average %.0f+%.0f\n", a, m, a2, m2);
+      if( o.verbose ) Say("    last %.0f+%.0f, average %.0f+%.0f\n", a, m, a2, m2);
       if( a2+m2<a+m ) { a = a2; m = m2; }
       else { for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); }
     }
@@ -624,7 +649,7 @@ struct NetTrainer {
       for( int k = 0; k<NT_GRPS; k++ ) {
         size_t nz = 0, N = 0;
         for( int m = 0; kStepGrp[k][m]>=0; m++ ) { N += P[kStepGrp[k][m]].q.size(); for( float x : P[kStepGrp[k][m]].q ) nz += x!=0; }
-        say("      %-2s %6zu w, %6zu nonzero, %6.0f B, step %.5f\n", nm[k], N, nz, ModelBits(k)/8, exp2f(P[kStepGrp[k][0]].ls));
+        Say("      %-2s %6zu w, %6zu nonzero, %6.0f B, step %.5f\n", nm[k], N, nz, ModelBits(k)/8, exp2f(P[kStepGrp[k][0]].ls));
       }
     }
     return a+m;

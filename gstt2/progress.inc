@@ -84,9 +84,10 @@ struct Progress {
     step = name; total = tot; bytes = is_bytes; per = pe; nper = np;
     Reset();
   }
-  void Segment(int s, int ns) {
+  void Segment(int s, int ns, int last = -1) {         // last: segments s to last at once
     std::lock_guard<std::mutex> g(mu);
-    seg = ns>1 ? "segment "+std::to_string(s+1)+"/"+std::to_string(ns) : "";
+    seg = ns<2 ? "" : last>s ? "segments "+std::to_string(s+1)+"-"+std::to_string(last+1)+"/"+std::to_string(ns) :
+          "segment "+std::to_string(s+1)+"/"+std::to_string(ns);
   }
   void Grow(qword u) { std::lock_guard<std::mutex> g(mu); total += u; }
   // the step from its start again (the device failed, the host redoes it)

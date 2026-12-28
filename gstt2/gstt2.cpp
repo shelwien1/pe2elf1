@@ -39,6 +39,7 @@ struct Opt {
   uint min_net = 65536;          // smallest segment that gets a network
   int ft = 40;                   // epochs of a fine-tune from a start (0: every network from scratch)
   std::string start_in, start_out;   // -w: a start from a file; -N: the last network trained in full, to one
+  int slots = 0;                     // -j: segments trained at once on the device (0: as many as fill it)
   bool builtin = true;               // the built-in starts (-w none: not)
   SegOpt s;
   NetOpt no;
@@ -474,22 +475,90 @@ static void GetStarts(Rd& r) {
   }
 }
 
-static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, int cls, int si) {
+typedef std::vector<std::vector<byte>> Files;
+static std::vector<byte> Gather(const std::vector<Piece>& runs, const Files& files) {
+  std::vector<byte> d;
+  for( auto& p : runs ) d.insert(d.end(), files[p.file].begin()+p.off, files[p.file].begin()+p.off+p.len);
+  return d;
+}
+
+// the n bytes of a segment
+static std::vector<byte> DecodeSegment(Rd& r, int mode, uint n, Pool& pool) {
+  std::vector<byte> d(n);
+  if( (mode&15)==MODE_BANK ) DecodeBank(r, d.data(), n, pool);
+  else { if( n ) memcpy(d.data(), r.take(n), n); g_prog.Add(n); }
+  if( mode&MODE_X86 ) X86Transform(d.data(), n, -1);
+  return d;
+}
+
+// A segment on its way through the encoder: prepared (its bank pass and
+// record, its trainer set up), trained (in a batch with others, on the
+// device), finished (coded, verified and written, in order).  Its -v lines
+// wait in log while an earlier segment's are shown
+struct SegJob {
+  int si = 0, ns = 0;
+  const std::vector<Piece>* runs = 0;
+  std::vector<byte> d;                           // its bytes (x86: transformed)
+  uint n = 0;
+  int flags = 0, cls = 0;
   byte mask[256] = {};
-  for( uint i = 0; i<n; i++ ) mask[d[i]] = 1;
+  BankCfg cfg;
+  std::vector<word> rec;                         // the bank pass's record, while the network may need it
+  double est = 0;                                // the bank's cost
+  std::vector<std::vector<byte>> lanes;          // the bank's code, once coded
+  std::unique_ptr<NetTrainer> T;                 // none: the bank alone, coded
+  const NetStart* from = 0;                      // the start it trains from (once in a batch)
+  bool from_given = false;
+  std::string log;
+  bool live = true;
+
+  void Say(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    if( live ) g_prog.Say(fmt, ap);
+    else { char b[512]; vsnprintf(b, sizeof(b), fmt, ap); log += b; }
+    va_end(ap);
+  }
+  void Live() {                                  // its lines from now on to stderr, the waiting ones first
+    if( live ) return;
+    live = true;
+    if( !log.empty() ) say("%s", log.c_str());
+    std::string().swap(log);
+    if( T ) T->log = 0;
+  }
+};
+
+// a segment's bank: the search, the bank pass and its record; the bank alone
+// is coded at once, a network's trainer is set up (from its start: Admit)
+static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& files, const Opt& O, Pool& pool, int si, int ns, bool live) {
+  j.si = si; j.ns = ns; j.runs = &runs; j.live = live;
+  g_prog.Segment(si, ns);
+  NewSegment(si);
+  j.d = Gather(runs, files);
+  const uint n = j.n = uint(j.d.size());
+  const byte* d = j.d.data();
+  if( O.x86 ) {
+    const uint nb = X86Detect(j.d.data(), n);
+    if( O.x86==1 || nb ) {
+      X86Transform(j.d.data(), n, 1);
+      j.flags = MODE_X86;
+      if( O.verbose ) j.Say("segment %d/%d: x86 code, %u shared branch targets: transformed\n", si+1, ns, nb);
+    }
+  }
+  if( O.verbose ) j.Say("segment %d/%d: %u bytes in %zu run(s)\n", si+1, ns, n, runs.size());
+  j.cls = SegClass(d, n, j.flags);
+  for( uint i = 0; i<n; i++ ) j.mask[d[i]] = 1;
   Tree tr;
-  tr.Build(mask);
+  tr.Build(j.mask);
   // -l N (1312): up to N lanes of 2 KB or more, for a device that runs N at
   // once; -l 0: 256, more of 4 KB in large segments, fewer of 2 KB in small
   // ones.  A device is fast with many, the models learn faster with few
   const uint big = O.lanes ? std::min(O.lanes, n/2048) : std::min(uint(BK_MAXLANES), n/4096);
   const uint want = O.csize ? O.csize : NChunks(n, std::max(1u, std::max(std::min(256u, n/2048), big)));
   uint csize = std::min(n, std::max(want, NChunks(n, BK_MAXLANES)));
-  std::vector<std::vector<byte>> lanes(NChunks(n, csize));
   if( !tr.nn ) {                               // one symbol: the header says it all
-    BankCfg c;
-    c.csize = csize; c.ctx = Ctxs(kBin); c.tb = 10;
-    PutBank(w, c, mask, {}, lanes);
+    j.lanes.resize(NChunks(n, csize));
+    j.cfg.csize = csize; j.cfg.ctx = Ctxs(kBin); j.cfg.tb = 10;
     return;
   }
   BankCfg cfg = ChooseBank(d, n, csize, tr, O, pool);
@@ -498,7 +567,7 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
   // the one pass of the bank: its cost, and its record, from which the
   // trainer takes its st and the coder its probabilities
   const bool try_net = O.net && n>=O.min_net;
-  std::vector<word> rec;
+  std::vector<word>& rec = j.rec;
   double t0 = wall();
   auto run = [&](const BankCfg& c, std::vector<word>& r) {
     const uint nl = NChunks(n, c.csize);
@@ -525,42 +594,97 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
     cfg = c; est = z; rec.swap(r);
   }
   csize = cfg.csize;
+  j.cfg = cfg;
+  j.lanes.resize(NChunks(n, csize));
   g_st.bank_s += wall()-t0;
   if( !try_net ) {
     t0 = wall();
-    est = double(CodeRecord(rec, d, n, csize, tr, 0, pool, lanes, "coding"));
+    est = double(CodeRecord(rec, d, n, csize, tr, 0, pool, j.lanes, "coding"));
+    std::vector<word>().swap(rec);
     g_st.code_s += wall()-t0;
   }
+  j.est = est;
   const int nl = int(NChunks(n, csize));
-  if( O.verbose ) say("  bank: %zu contexts, %d lanes of %u, %.0f B (%.4f bpc), %.1fs\n", cfg.ctx.size(), nl, csize, est, est*8/n, wall()-t0);
+  if( O.verbose ) j.Say("  bank: %zu contexts, %d lanes of %u, %.0f B (%.4f bpc), %.1fs\n", cfg.ctx.size(), nl, csize, est, est*8/n, wall()-t0);
   if( O.verbose>1 ) {
     std::string l;
     for( int k : cfg.ctx ) l += std::string(" ")+kPool[k];
-    say("  contexts:%s (R %u, lr %d)\n", l.c_str(), cfg.R, cfg.lr);
+    j.Say("  contexts:%s (R %u, lr %d)\n", l.c_str(), cfg.R, cfg.lr);
   }
-  Wr mw;                                       // the network, if it is kept
   if( try_net ) {
     NetOpt no = O.no;
     no.verbose = O.verbose;
-    const NetStart& s0 = g_start[cls];
-    const NetStart* from = O.ft && !s0.Empty() && s0.h==no.h && s0.e==no.e ? &s0 : 0;
-    if( from ) no.Tune(O.ft);
-    NetTrainer T(pool);
-    std::vector<short> st(rec.size());
-    for( size_t k = 0; k<rec.size(); k++ ) st[k] = Tb().st[rec[k]>>4];
-    T.Setup(no, d, n, csize, st.data(), tr);
-    if( from ) T.Load(*from);
-    if( O.net!=1 ) T.give_up = est;
-    if( O.verbose ) say("  network h%d e%d: %d nodes, %d epochs of %d windows%s\n", no.h, no.e, T.sh.nn, no.epochs, T.nw,
-                        from ? (", from "+from->from).c_str() : "");
-    g_prog.Step("training", qword(no.epochs)*T.nw*T.ns, false, qword(T.nw)*T.ns, no.epochs);
-    const double nest = T.Train();
-    g_st.train_s += T.train_s;
+    j.T.reset(new NetTrainer(pool));
+    j.T->Setup(no, d, n, csize, rec.data(), tr);
+    j.T->log = j.live ? 0 : &j.log;
+    if( O.net!=1 ) j.T->give_up = est;
+  }
+}
+// the start a segment's network would train from now, if any
+static const NetStart* StartOf(const SegJob& j, const Opt& O) {
+  const NetStart& s0 = g_start[j.cls];
+  return O.ft && !s0.Empty() && s0.h==O.no.h && s0.e==O.no.e ? &s0 : 0;
+}
+// a segment's trainer joins a batch: from its start, a fine-tune
+static void Admit(SegJob& j, const Opt& O) {
+  NetTrainer& T = *j.T;
+  j.from = StartOf(j, O);
+  j.from_given = j.from && j.from->given;
+  if( j.from ) { T.o.Tune(O.ft); T.Load(*j.from); }
+  if( O.verbose ) j.Say("  network h%d e%d: %d nodes, %d epochs of %d windows%s\n", T.o.h, T.o.e, T.sh.nn, T.o.epochs, T.nw,
+                        j.from ? (", from "+j.from->from).c_str() : "");
+}
+
+// the batch's networks, trained together on the device, or one after another
+// on the host
+static void TrainBatch(std::vector<std::unique_ptr<SegJob>>& B) {
+  std::vector<NetTrainer*> Ts;
+  qword units = 0, per = 0;
+  int ep = 0, first = -1, last = -1;
+  for( auto& j : B ) if( j->T ) {
+    NetTrainer& T = *j->T;
+    Ts.push_back(&T);
+    units += qword(T.o.epochs)*T.nw*T.ns; per += qword(T.nw)*T.ns; ep = std::max(ep, T.o.epochs);
+    if( first<0 ) first = j->si;
+    last = j->si;
+  }
+  if( Ts.empty() ) return;
+  NewSegment(B[0]->si);                          // a failure: the next process starts from it
+  g_prog.Segment(first, B[0]->ns, last);
+  g_prog.Step("training", units, false, per, ep);
+  const double t0 = wall();
+  for( NetTrainer* T : Ts ) T->gave_up = false;
+  const bool dev = NetClTrainBatch(Ts);
+  if( !dev ) {
+    g_prog.Restart();
+    for( NetTrainer* T : Ts ) T->HostTrain(t0);
+  }
+  for( NetTrainer* T : Ts ) T->on_device = dev;
+  g_st.train_s += wall()-t0;
+}
+
+// a segment after its batch's training: the network kept or not, the code,
+// its check, its place in the archive
+static void FinishSegment(SegJob& j, const Files& files, const Opt& O, Pool& pool, Wr& out, double t0) {
+  j.Live();
+  g_prog.Segment(j.si, j.ns);
+  const uint n = j.n;
+  const byte* d = j.d.data();
+  Tree tr;
+  tr.Build(j.mask);
+  Wr mw;                                       // the network, if it is kept
+  if( j.T ) {
+    NetTrainer& T = *j.T;
+    const double t1 = wall();
+    const double nest = T.Finish(t0);
+    g_st.train_s += wall()-t1;
     g_st.windows += T.wins*T.ng;
     if( T.on_device ) g_st.dev_windows += T.wins*T.ng;
-    if( O.verbose && T.gave_up ) say("  network: no gain over the bank, stopped after %.1fs\n", T.train_s);
-    else if( O.verbose ) say("  network trained in %.1fs: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.mbytes, T.dbytes);
-    t0 = wall();
+    const double est = j.est;
+    const uint csize = j.cfg.csize;
+    if( O.verbose && T.gave_up ) j.Say("  network: no gain over the bank, stopped after %.1fs\n", T.train_s);
+    else if( O.verbose ) j.Say("  network trained in %.1fs: %.0f B model + %.0f B data (estimate)\n", T.train_s, T.mbytes, T.dbytes);
+    const double t2 = wall();
     size_t s1 = 0;
     if( O.net==1 || nest<est ) {
       NetInt I, net;
@@ -568,86 +692,111 @@ static void EncodeBank(const byte* d, uint n, const Opt& O, Pool& pool, Wr& w, i
       I.Write(mw);
       Rd rd(mw.b.data(), mw.b.data()+mw.b.size());
       if( !net.Read(rd, T.sh) ) die("internal: the model does not read back");
-      s1 = CodeRecord(rec, d, n, csize, tr, &net, pool, lanes, "coding")+mw.b.size();
-      if( O.verbose ) say("  coded: bank + network %zu B (%zu B model)\n", s1, mw.b.size());
+      s1 = CodeRecord(j.rec, d, n, csize, tr, &net, pool, j.lanes, "coding")+mw.b.size();
+      if( O.verbose ) j.Say("  coded: bank + network %zu B (%zu B model)\n", s1, mw.b.size());
     }
     // the bank alone codes to no less than its cost: it is only coded if
     // that could still win
     if( !s1 || (O.net!=1 && double(s1)>=est) ) {
       std::vector<std::vector<byte>> l2;
-      const size_t s0 = CodeRecord(rec, d, n, csize, tr, 0, pool, l2, s1 ? "coding without the network" : "coding");
-      if( O.verbose ) say("  coded: bank %zu B\n", s0);
-      if( !s1 || s0<=s1 ) { lanes.swap(l2); mw.b.clear(); }
+      const size_t s0 = CodeRecord(j.rec, d, n, csize, tr, 0, pool, l2, s1 ? "coding without the network" : "coding");
+      if( O.verbose ) j.Say("  coded: bank %zu B\n", s0);
+      if( !s1 || s0<=s1 ) { j.lanes.swap(l2); mw.b.clear(); }
     }
-    g_st.code_s += wall()-t0;
+    g_st.code_s += wall()-t2;
     if( !mw.b.empty() ) { g_st.nnet++; g_st.model += mw.b.size(); }
-    if( !T.gave_up && (!from || from->given) ) {
+    if( !T.gave_up && (!j.from || j.from_given) ) {
       NetStart s;
       T.Save(s);
-      s.cls = cls;
-      s.from = "the network of segment "+std::to_string(si+1);
+      s.cls = j.cls;
+      s.from = "the network of segment "+std::to_string(j.si+1);
       g_full = s;
-      if( n>=START_MIN && g_start[cls].Empty() ) g_start[cls] = s;   // a given start stays: it did as well
+      if( n>=START_MIN && g_start[j.cls].Empty() ) g_start[j.cls] = s;   // a given start stays: it did as well
     }
+    j.T.reset();
+    std::vector<word>().swap(j.rec);
   }
-  PutBank(w, cfg, mask, mw.b, lanes);
-}
-
-typedef std::vector<std::vector<byte>> Files;
-static std::vector<byte> Gather(const std::vector<Piece>& runs, const Files& files) {
-  std::vector<byte> d;
-  for( auto& p : runs ) d.insert(d.end(), files[p.file].begin()+p.off, files[p.file].begin()+p.off+p.len);
-  return d;
-}
-
-// the n bytes of a segment
-static std::vector<byte> DecodeSegment(Rd& r, int mode, uint n, Pool& pool) {
-  std::vector<byte> d(n);
-  if( (mode&15)==MODE_BANK ) DecodeBank(r, d.data(), n, pool);
-  else { if( n ) memcpy(d.data(), r.take(n), n); g_prog.Add(n); }
-  if( mode&MODE_X86 ) X86Transform(d.data(), n, -1);
-  return d;
-}
-
-static void EncodeSegment(const std::vector<Piece>& runs, const Files& files, const Opt& O, Pool& pool, Wr& out, int si, int ns) {
-  g_prog.Segment(si, ns);
-  NewSegment(si);
-  std::vector<byte> d = Gather(runs, files);
-  const uint n = uint(d.size());
-  int mode = MODE_RAW, flags = 0;
-  if( O.x86 ) {
-    const uint nb = X86Detect(d.data(), n);
-    if( O.x86==1 || nb ) {
-      X86Transform(d.data(), n, 1);
-      flags = MODE_X86;
-      if( O.verbose ) say("segment %d/%d: x86 code, %u shared branch targets: transformed\n", si+1, ns, nb);
-    }
-  }
-  if( O.verbose ) say("segment %d/%d: %u bytes in %zu run(s)\n", si+1, ns, n, runs.size());
   Wr w;
-  EncodeBank(d.data(), n, O, pool, w, SegClass(d.data(), n, flags), si);
-  if( w.b.size()<n ) { mode = MODE_BANK; d.swap(w.b); }      // d: the segment's code
+  PutBank(w, j.cfg, j.mask, mw.b, j.lanes);
+  std::vector<std::vector<byte>>().swap(j.lanes);
+  int mode = MODE_RAW;
+  if( w.b.size()<n ) { mode = MODE_BANK; j.d.swap(w.b); }    // d: the segment's code
+  const std::vector<byte>& c = j.d;
   if( O.verify ) {
-    const double t0 = wall();
-    Rd r(d.data(), d.data()+d.size());
+    const double t3 = wall();
+    Rd r(c.data(), c.data()+c.size());
     const Stats keep = g_st;
     const bool nodev = g_nodev;
     g_nodev = true;                              // by the host, which defines the format
     g_prog.Step("verifying", n, true);
-    const bool ok = DecodeSegment(r, mode|flags, n, pool)==Gather(runs, files) && r.p==r.e;
+    const bool ok = DecodeSegment(r, mode|j.flags, n, pool)==Gather(*j.runs, files) && r.p==r.e;
     g_st = keep;
     g_nodev = nodev;
     if( !ok ) die("verification failed: the decoded segment differs");
-    g_st.verify_s += wall()-t0;
-    if( O.verbose ) say("  verified by decoding (%.1fs)\n", wall()-t0);
+    g_st.verify_s += wall()-t3;
+    if( O.verbose ) j.Say("  verified by decoding (%.1fs)\n", wall()-t3);
   }
-  if( O.verbose ) say("  -> %s, %zu bytes\n", kModeName[mode], d.size());
+  if( O.verbose ) j.Say("  -> %s, %zu bytes\n", kModeName[mode], c.size());
   g_st.nseg[mode]++;
   g_st.bytes[mode] += n;
-  out.var(runs.size());
-  for( auto& p : runs ) { out.var(p.file); out.var(p.off); out.var(files[p.file].size()-p.off-p.len); }
-  out.u8(byte(mode|flags));
-  out.put(d);
+  out.var(j.runs->size());
+  for( auto& p : *j.runs ) { out.var(p.file); out.var(p.off); out.var(files[p.file].size()-p.off-p.len); }
+  out.u8(byte(mode|j.flags));
+  out.put(c);
+}
+
+// the segments from s0 on: batches of segments prepared, their networks
+// trained together, then each finished and written in order.  A segment
+// joins a batch if it trains as long as the batch's first (from a start or
+// not), with as many lanes a step, and if it is not waiting for its start:
+// its class has none yet, and a network of the batch may become it (one of
+// 1 MiB or more, trained from scratch).  Any batch gives the archive that
+// one segment at a time gives
+static void EncodeSegments(const std::vector<std::vector<Piece>>& segs, size_t s0, const Files& files, const Opt& O, Pool& pool, Wr& out) {
+  const int ns = int(segs.size());
+  std::unique_ptr<SegJob> next;                  // prepared, for the next batch
+  size_t s = s0;
+  while( s<segs.size() || next ) {
+    std::vector<std::unique_ptr<SegJob>> B;
+    std::vector<NetTrainer*> Ts;
+    qword bytes = 0;
+    int slots = 1;
+    g_re.next = next ? next->si : int(s);
+    for( ;; ) {
+      if( !next ) {
+        if( s>=segs.size() ) break;
+        next.reset(new SegJob);
+        PrepSegment(*next, segs[s], files, O, pool, int(s), ns, B.empty());
+        s++;
+      }
+      SegJob& j = *next;
+      if( B.empty() ) j.Live();
+      if( j.T ) {
+        if( Ts.empty() ) {
+          slots = std::max(1, NetClSlots(O.no.h, j.T->nb*16, O.slots));
+          // auto: the segments left in even batches (24 in 20 slots: 12 and 12)
+          const int left = ns-j.si, nbat = (left+slots-1)/slots;
+          if( !O.slots ) slots = std::max(1, (left+nbat-1)/nbat);
+        }
+        const NetStart* f = StartOf(j, O);
+        bool fits = int(Ts.size())<slots && bytes+j.n<=(qword(128)<<20);
+        if( fits && !Ts.empty() ) {
+          const NetTrainer& a = *Ts[0];
+          fits = a.nb==j.T->nb && a.o.epochs==(f ? O.ft : O.no.epochs);
+          for( auto& k : B ) if( O.ft && !f && k->T && k->cls==j.cls && !k->from && k->n>=START_MIN ) fits = false;
+          if( fits ) { Ts.push_back(j.T.get()); fits = NetClFits(Ts); Ts.pop_back(); }
+        }
+        if( !fits && !Ts.empty() ) break;
+        Admit(j, O);
+        Ts.push_back(j.T.get());
+        bytes += j.n;
+      }
+      B.push_back(std::move(next));
+    }
+    const double t0 = wall();
+    TrainBatch(B);
+    for( auto& j : B ) { FinishSegment(*j, files, O, pool, out, t0); j.reset(); }
+  }
 }
 
 static std::vector<byte> ReadFile(const char* path) {
@@ -755,7 +904,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   g_re.path = std::string(outp)+".resume";
   g_re.most = 16;
   g_re.save = [&](FILE* f) {
-    const uint at[2] = {uint(g_seg), uint(segs.size())};
+    const uint at[2] = {uint(g_re.next), uint(segs.size())};
     Wr sw;
     PutStarts(sw);
     const qword sl = sw.b.size();
@@ -763,7 +912,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
            fwrite(&sl, 1, sizeof(sl), f)==sizeof(sl) && fwrite(sw.b.data(), 1, sw.b.size(), f)==sw.b.size() &&
            fwrite(out.b.data(), 1, out.b.size(), f)==out.b.size();
   };
-  for( size_t s = s0; s<segs.size(); s++ ) EncodeSegment(segs[s], files, O, pool, out, int(s), int(segs.size()));
+  EncodeSegments(segs, s0, files, O, pool, out);
   g_re = Resume();                               // (what it holds ends here)
   WriteFile(outp, out.b.data(), out.b.size());
   if( !O.start_out.empty() ) {
@@ -954,6 +1103,8 @@ static void Usage() {
     "              class; -w none: no built-in starts\n"
     "  -N file     write the last network trained in full (not from a start of the\n"
     "              archive) to a file, as a start for -w\n"
+    "  -j N        segments trained at once on the device (auto: as many as fill\n"
+    "              it; a GPU's compute units 16 steps each).  The archive is the same\n"
     "  -g N        lanes of a training step (64)\n"
     "  -H h,e[,T]  network state and embedding size (multiples of 16), BPTT\n"
     "              window (64,32,32)\n"
@@ -1039,6 +1190,7 @@ int main(int argc, char** argv) {
       case 'E': O.ft = atoi(val()); break;
       case 'w': O.start_in = val(); if( O.start_in=="none" ) { O.start_in.clear(); O.builtin = false; } break;
       case 'N': O.start_out = val(); break;
+      case 'j': O.slots = std::max(0, atoi(val())); break;
       case 'H': { int h = 0, e = 0, T = O.no.T; if( sscanf(val(), "%d,%d,%d", &h, &e, &T)<2 ) Usage(); O.no.h = h; O.no.e = e; O.no.T = T; break; }
       case 'B': O.no.lr = float(atof(val())); break;
       case 'W': O.no.ema = float(atof(val())); break;
