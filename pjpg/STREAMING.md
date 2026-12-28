@@ -1,6 +1,6 @@
 # pjpg: streaming plan
 
-A plan. Done: S1 (§8; what differs from the text is in §11). Sources as of archive version 149 (`pjpg.cpp`,
+A plan. Done: S1 and S2 (§8; what differs from the text is in §11). Sources as of archive version 149 (`pjpg.cpp`,
 `coro.inc`). Numbers: 4 CPUs, 16 GB, `-t` default.
 
 Goal: memory that does not grow with the input or the output; output on disk while the run goes
@@ -213,7 +213,7 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 |---|---|---|---|
 | S0 | `test/stream.py`: made-up inputs (608 MB as above; with copies; 6 GB, a few photographs among random bytes), peak `RssAnon`, bytes read, when the first output byte is on disk | – | today's numbers of §1 |
 | S1, done | `PjSink`; `d` writes in place; copies from the file | – | the 608 MB: under 100 MB instead of 593; versions 100 to 149 decompress |
-| S2 | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
+| S2, done | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
 | S3 | segments of Z at most | differ over 16 Z | sizes and times at Z = 16, 32, 64 MB; decide |
 | S4 | `PjSrc`, no `rest` | same | input with a copy: as without it |
 | S5 | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
@@ -253,7 +253,20 @@ For every step:
 - `d` on the 608 MB: 73 MB of private memory instead of 591, in 3.4 s instead of 3.7; with copies
   73 instead of 646.
 - SQLite's and Ogg's frames, `t` and `-y` still hold the output in memory (S6).
-- An `OUT` written in place (device, link, file of several names): the output is held in memory
-  and written there at the end, as before, not by way of a temporary file.
+- An `OUT` written in place (device, link, file of several names): the output (S2: the archive)
+  is held in memory and written there at the end, as before, not by way of a temporary file.
 - Windows: one handle, positioned writes; the file is made sparse.
 - An input that changes while it is read is not looked for (§5, "Failure").
+
+**S2** (`Spool`, `Hold`, `OutArc` in `outf.inc`; `Pool::flush()`):
+- `c` on the 608 MB: 296 MB of private memory instead of 597, in the same time; by a pipe 875
+  instead of 1,185, with copies 874 instead of 1,187: the input, or its rest, in memory (S4, S6).
+- B = 256 MB, fixed. The second file is `OUT.pjpg-PID-2`, without a name once it is open (Windows:
+  deleted when closed). One that cannot be made or is full: the archives stay in memory.
+- A segment's own archive, while it is coded, is held in pieces of 1 MB, counted in B, and goes to
+  the second file by the same rule; the choices that go in front of its stream (§7) are kept apart.
+- While all segments done so far are stored ones nothing is written: an input that ends up stored
+  whole is then written once.
+- `-r`: RAW by the same rule, its length, CRC-32 and shares filled in at the end.
+- `c -y` puts the archive together in memory (S6), so its archive is the reference `test/stream.py`
+  compares with.

@@ -90,6 +90,10 @@ def frames(tmp):
                 check(run('c', '-y', p('in'), p('pj')) == 0 and rd(p('pj')) == first, what + ' c -y')
             elif opt == ['-t', '1']:
                 check(rd(p('pj')) == first, what + ' another archive')
+            elif raw:  # (-y: both put together in memory)
+                check(run('c', '-y', '-r', p('raw2'), p('in'), p('pj2')) == 0 and rd(p('pj2')) == rd(p('pj')) and
+                      rd(p('raw2')) == rd(p('raw')), what + ' c -y')
+                os.remove(p('raw2')), os.remove(p('pj2'))
         with open(p('in'), 'rb') as h:
             check(run('c', '-', p('pj'), stdin=h) == 0 and rd(p('pj')) == first, name + ' c from standard input')
 

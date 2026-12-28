@@ -1,7 +1,10 @@
 // The output's file, written while the run goes (STREAMING.md): a file
 // beside OUT with bytes put at any place by any thread, given OUT's name at
 // the end (OutFile). Decompressing, each segment's output goes to its place
-// there (OutPlace, RunOut) and what a later part needs of it is read back.
+// there (OutPlace, RunOut) and what a later part needs of it is read back;
+// compressing, a segment's archive waits in pieces (Spool) until those
+// before it are written (OutArc, pjpg.cpp's Pool::flush()), in memory up to
+// kHold bytes of them all, past that in a second file (Hold).
 
 // the CRC-32 (Crc32, coro.inc) of bytes in parts: the CRC register is
 // linear, so that a part's share of the whole's is that of the part alone
@@ -371,20 +374,180 @@ static u32 put_par(OutPlace& t, const u8* p, size_t n) {
   return a.c.j.whole(a.c.v, n);
 }
 
-// where a run's output goes if not to a Buf: its place in the file, of the
-// whole output from base on, lim bytes at most (what is past them counted
-// alone)
+// Compressing: the archives that wait, all together: in memory while they
+// take less than kHold bytes there, past that each piece of kPiece bytes as
+// it is full in a second file beside the output's, the places there of
+// those written to the output taken again. (No room for it there: the
+// pieces stay in memory)
+const size_t kHold = (size_t)256 << 20, kPiece = (size_t)1 << 20;
+struct Hold {
+  const OutFile* of;
+  size_t held;  // (__atomic: the bytes in memory)
+  Gate g;       // (under it:)
+  int st;       // (the second file: 0 not made, 1 made, 2 full, -1 none to be had)
+  IoFile f;
+  u64 end;
+  Buf<u64> idle;  // (places free again)
+  void Init(const OutFile* o) { of = o, held = 0, g.open(), st = 0, end = 0, idle.Init(); }
+  void Quit() {
+    if (st > 0) f.shut();
+    idle.Quit(), g.close(), st = 0;
+  }
+  void add(size_t n) { __atomic_fetch_add(&held, n, __ATOMIC_RELAXED); }
+  void sub(size_t n) { __atomic_fetch_sub(&held, n, __ATOMIC_RELAXED); }
+  bool over() const { return __atomic_load_n(&held, __ATOMIC_RELAXED) > kHold; }
+  // the n bytes at p (kPiece at most) in the second file at at; false: not
+  bool out(const u8* p, size_t n, u64& at) {
+    g.lock();
+    if (!st) {
+      char nm[sizeof of->tmp + 4];
+      snprintf(nm, sizeof nm, "%s-2", of->tmp);
+      st = f.make(nm, true) ? 1 : -1;
+      if (st > 0) f.sparse(true);
+    }
+    const bool ok = st == 1;
+    if (ok) {
+      if (idle.size())
+        at = idle.back(), idle.pop_back();
+      else
+        at = end, end += kPiece;
+    }
+    g.unlock();
+    if (!ok) return false;
+    if (f.write(at, p, n)) return true;
+    g.lock();
+    st = 2;  // (what is there is read still)
+    g.unlock();
+    return false;
+  }
+  void free_at(u64 at) {
+    g.lock();
+    idle.push_back(at);
+    g.unlock();
+  }
+};
+struct Piece {
+  u8* p;  // (null: in the second file, at at)
+  u64 at;
+  size_t n, cap;
+};
+// A run's archive (or its bytes of RAW), its first six bytes apart, then v
+// (the trials' choices: known at its end, PjCoro::vc_out()) and its other
+// bytes, in pieces
+struct Spool {
+  Hold* h;
+  u8 head[6];
+  size_t hn;
+  Buf<u8> v;
+  Buf<Piece> c;
+  u64 n;         // (all of them)
+  size_t first;  // (the first piece's room, where the whole will be short)
+  void Init(Hold* hold, size_t f) { h = hold, hn = 0, v.Init(), c.Init(), n = 0, first = Max((size_t)4096, Min(f, kPiece)); }
+  void let_go(Piece& x) {
+    if (x.p)
+      mem_free(x.p), h->sub(x.cap), x.p = nullptr;
+    else
+      h->free_at(x.at);
+  }
+  // empty again
+  void drop() {
+    for (Piece& x : c) let_go(x);
+    c.clear(), v.clear(), hn = 0, n = 0;
+  }
+  void Quit() { drop(), v.Quit(), c.Quit(); }
+  // piece x to the second file (or not)
+  void out(Piece& x) {
+    if (x.p && h->out(x.p, x.n, x.at)) mem_free(x.p), h->sub(x.cap), x.p = nullptr;
+  }
+  // k bytes more; false where there is no memory for them
+  bool put(const u8* p, size_t k) {
+    n += k;
+    while (k && hn < sizeof head) head[hn++] = *p++, k--;
+    while (k) {
+      if (c.empty() || c.back().n == c.back().cap) {
+        if (c.size() && h->over()) out(c.back());
+        Piece x;
+        x.cap = c.empty() ? first : kPiece, x.at = 0, x.n = 0;
+        if (!c.try_room(c.size() + 1) || !(x.p = (u8*)malloc(x.cap))) return false;
+        c.push_back(x), h->add(x.cap);
+      }
+      Piece& x = c.back();
+      const size_t l = Min(k, x.cap - x.n);
+      memcpy(x.p + x.n, p, l), x.n += l, p += l, k -= l;
+    }
+    return true;
+  }
+  // no more to come: no more room than it takes; and not next to be written
+  // (wait), out of memory where that is over what may be held
+  void done(bool wait) {
+    if (c.size() && c.back().p) {
+      Piece& x = c.back();
+      if (u8* q = (u8*)realloc(x.p, x.n)) x.p = q, h->sub(x.cap - x.n), x.cap = x.n;
+    }
+    for (size_t i = c.size(); wait && i-- && h->over();) out(c[i]);
+  }
+  // its bytes put in f from at on (the CRC-32 crc, where given, of them
+  // after those before it), and let go
+  void write(OutFile& f, u64 at, const Crc32* cr, u32* crc) {
+    auto put = [&](const u8* p, size_t k) {
+      if (k) f.put(at, p, k), at += k;
+      if (cr) *crc = cr->upd(*crc, p, k);
+    };
+    put(head, hn), put(v.p, v.size());
+    u8* b = nullptr;
+    for (Piece& x : c) {
+      if (!x.p) {
+        if (!b) b = (u8*)mem_alloc(kPiece);
+        if (!h->f.read(x.at, b, x.n)) out_die(f.fn);
+      }
+      put(x.p ? x.p : b, x.n), let_go(x);
+    }
+    mem_free(b);
+    c.clear(), v.clear(), hn = 0, n = 0;
+  }
+};
+
+// Compressing: the output's file, written from its start on, at its end so
+// far; and RAW's (rf, -r), written the same way, its CRC-32 so far
+struct OutArc {
+  OutFile *f, *rf;
+  u64 at, rat;
+  u32 rcrc;
+  Crc32 cr;
+  Hold h;
+  void Init(OutFile* file, OutFile* rfile) { f = file, rf = rfile, at = rat = 0, rcrc = 0, cr.Init(), h.Init(file); }
+  void put(const u8* p, size_t n) {
+    if (n) f->put(at, p, n), at += n;
+  }
+  // the n bytes at p stored (pj_store(), coro.inc) from a on, in place of
+  // all from there on
+  void store(const u8* p, size_t n, u64 a) {
+    const u32 v = crc_par(p, n);
+    const u8 b[10] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelStored, (u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24)};
+    at = a, put(b, 6), put(p, n), put(b + 6, 4);
+  }
+};
+
+// where a run's output goes if not to a Buf: decompressing, its place in the
+// file, of the whole output from base on, lim bytes at most (what is past
+// them counted alone); compressing, pieces that wait (sp)
 struct RunOut {
   OutPlace* to;
+  Spool* sp;
   u64 base, lim;
   u32 v;  // (the CRC's shares of its bytes)
   u64 n;  // its bytes so far
-  void Init(OutPlace* t, u64 b, u64 l) { to = t, base = b, lim = l, v = 0, n = 0; }
-  void put(const u8* p, size_t k) {
-    if (n < lim) to->put(base + n, p, (size_t)Min<u64>(k, lim - n), v);
+  void Init(OutPlace* t, u64 b, u64 l) { to = t, sp = nullptr, base = b, lim = l, v = 0, n = 0; }
+  void Init(Spool* s) { Init(nullptr, 0, 0), sp = s; }
+  // false where there is no memory for them
+  bool put(const u8* p, size_t k) {
+    const u64 a = n;
     n += k;
+    if (sp) return sp->put(p, k);
+    if (a < lim) to->put(base + a, p, (size_t)Min<u64>(k, lim - a), v);
+    return true;
   }
-  // (PjArgs::own_read) the k bytes of its output from at on
+  // (PjArgs::own_read, decompressing) the k bytes of its output from at on
   static int own_read(void* ctx, u64 at, size_t k, u8* p) {
     const RunOut& r = *(const RunOut*)ctx;
     return at + k <= Min(r.n, r.lim) && r.to->get(r.base + at, p, k) ? 0 : 1;

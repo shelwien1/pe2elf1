@@ -1336,7 +1336,9 @@ instead of 28.5, private memory 240 MB instead of 308; decompressing, 6.0 s inst
 217 MB instead of 321. Since the release after version 149 decompressing writes each segment to
 its place in the output's file as it decodes, and reads copies and earlier images back from there:
 a 608 MB file of random bytes and photographs takes 73 MB of private memory instead of 591, in
-the same time or less. `-y` and `t` still put the archive together in memory, and an input with
+the same time or less. Compressing writes the segments' archives as they are done, 256 MB of
+them waiting in memory at most: the same file takes 296 MB instead of 597, in the same time.
+`-y` and `t` still put the archive together in memory, and an input with
 long repeats (version 104) is still copied without them.
 
 The passes over the whole input before its segments start then ran on one thread, at about 60
@@ -1832,10 +1834,13 @@ count. RAM is the memory pjpg holds at that moment, without the pages of an inpu
 its file (16 MB or more). A line longer than 79 columns leaves out `pjpg: `, then the size.
 Decompression writes its output only when the archive decodes completely and its CRC matches. OUT and RAW are written to a name beside them
 (`OUT.pjpg-PID`) and then renamed, so that they are whole or as they were (where they are a
-device, a symbolic link or a file of several names, in place). Decompressing, that file is made
-first and written as the segments decode, each at its place, so that the output is not held in
-memory (but with `t`, `-y` and archives of SQLite databases and Ogg files, and where OUT is
-written in place), and the file OUT cannot be made beside is an error at once. An error, SIGINT,
+device, a symbolic link or a file of several names, in place). These files are
+made first and written while the run goes, so that the output is not held in memory (but with
+`t`, `-y`, decompressing the archives of SQLite databases and Ogg files, and where OUT is
+written in place), and an OUT that cannot be written is an error at once. Decompressing, each
+segment is written at its place as it decodes; compressing, once it and those before it are
+done, those done early waiting in memory, up to 256 MB of them, and past that in a second file,
+`OUT.pjpg-PID-2` (all of them at most the archive once more on the disk). An error, SIGINT,
 SIGTERM or SIGHUP (Ctrl-C and the like on Windows) removes it; after a kill that a process cannot
 see it stays, OUT as it was. `-y` decompresses the archive
 in memory and compares it with the input before it is written, as `t` does (about the time

@@ -2064,8 +2064,13 @@ struct PjArgs {
   u64 size;  // compressing, the input's size (unknown: ~0, the largest tables)
   // (version 79) -r: RAW's bytes, written (compressing) or the run's share
   // of them (decompressing: raw_n of them at raw_in)
+  // (those at raw_out handed on as they reach raw_lim, by raw_full(raw_ctx),
+  // which leaves it empty; null: all kept there)
   bool raw;
   Buf<u8>* raw_out;
+  size_t raw_lim;
+  void (*raw_full)(void* ctx);
+  void* raw_ctx;
   const u8* raw_in;
   size_t raw_n;
   // (version 110, PjCoro::ref_find()) compressing, the whole input (the
@@ -2104,6 +2109,7 @@ struct PjArgs {
     verbose = false;
     size = ~(u64)0;
     raw = false, raw_out = nullptr, raw_in = nullptr, raw_n = 0;
+    raw_lim = ~(size_t)0, raw_full = nullptr, raw_ctx = nullptr;
     whole = nullptr, own_read = nullptr, own_ctx = nullptr;
     base = 0, ext = nullptr, ext_n = 0, scan = false, scan_out = nullptr, seg_read = nullptr, seg_ctx = nullptr;
     vco = nullptr, segb = nullptr, nsegb = 0;
@@ -2950,9 +2956,10 @@ struct PjCoro : JModel<f_DEC, LV> {
   // (sc: hdr_sc()'s, or -1)
   INLINE u32 rbyte(bool route, int sect, int pos, u32 c, int sc = -1) {
     if (!route || !args.raw) return this->byte(sect, pos, c, sc < 0 ? -1 : sc & 255, sc < 0 ? -1 : sc >> 8);
-    if (ENC)
+    if (ENC) {
       args.raw_out->push_back((u8)c);
-    else {
+      if (args.raw_out->size() >= args.raw_lim) args.raw_full(args.raw_ctx);
+    } else {
       if (raw_at >= args.raw_n) err_raise("corrupt stream: more bytes than its share of RAW (%zu)", args.raw_n);
       c = args.raw_in[raw_at];
     }
