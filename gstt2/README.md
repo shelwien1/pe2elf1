@@ -918,7 +918,7 @@ the epochs that are printed or may stop the training:
 |---|---|
 | `net_quant` | weights onto their grids, with copies of the matrices laid out for the forward and the backward products |
 | `net_stats` | the code-length model of each group (once quantizing) |
-| `net_fwdbwd` | forward and backward through the window for one step's lanes. A work-group of H × LB items holds LB lanes, one row each. Weights are loaded four at a time and the products unrolled, so many loads are in flight on a GPU |
+| `net_fwdbwd` | forward and backward through the window for one step's lanes. A work-group of H items holds LB lanes: each item computes its row for every one of them, so a weight is loaded once for LB lanes. Weights are loaded four at a time and the products unrolled (by 4 with LB > 1), so many loads are in flight on a GPU |
 | `net_wgrad` | gradients of the embedding, output nodes, biases and G, from per-lane partial sums |
 | `net_wgemm` | gradients of the matrices: a 16 × 16 tiled product over the step's (step, lane) pairs, 64 pairs a pass |
 | `net_update` | the rate term, AdamW and the weight average, per weight |
@@ -931,14 +931,27 @@ the epochs that are printed or may stop the training:
   scratch) with as many lanes a step. A segment whose class has no start
   yet waits for the next batch if a network of this one may become that
   start (one of 1 MiB or more trained from scratch). By default a batch
-  fills the device, 16 steps of 64 lanes for each compute unit of a GPU
-  (20 segments on a 3090, as many as one launch's arguments take), and the
-  segments left are split evenly (24: two batches of 12); a CPU device
+  fills the device (32 segments on a 3090: *Lanes a work-group*), and the
+  segments left are split evenly (40: two batches of 20); a CPU device
   takes one at a time. `-j N` sets it. With `-v` one segment's lines come
   as it goes; the others' wait for their turn.
+- **Lanes a work-group (LB).** One segment's 64 lanes a step fill a GPU
+  only as one lane a work-group, and then every lane reads all the weights
+  through the caches at every step of the window: 165 KB a lane and step,
+  and every segment of a batch has its own. A batch of 15 cost about 7.5
+  times one segment on the 3090 (enwik8, M3: 517 s overall). So a GPU gets
+  1 lane a work-group while there are fewer than two work-groups a compute
+  unit, otherwise 2 or 4 (a 3090: 4 from 11 segments at once), and a batch
+  takes up to 32 segments (as many as one launch's arguments take), 16
+  work-groups of 4 lanes for each compute unit; a CPU always 4.
+  `GSTT2_CL_LB=N` (1 to 8) sets LB, `GSTT2_CL_UNR=N` the unrolling (0:
+  fully). With 4, clang's PTX of `net_fwdbwd` for sm_86 takes 182
+  registers (1: 255, 8: 255 and spills). A lane's sums run in the same
+  order for any LB: on Intel's OpenCL, LB 1, 2 and 4, with BV 1 and 4,
+  gave the same archives as before. `-v` prints the batch's LB.
 - **Determinism.** Each segment's sums run in a fixed order whatever else
   is in its batch, so a device gives the same model on every run and for
-  any `-j`. That model is not bit-identical to the host's: the summation
+  any `-j` or LB. That model is not bit-identical to the host's: the summation
   order and `exp` differ. The model is stored as integers either way, so
   archives made with `-d` decode on the host.
 - **Failures.** If the device fails, the batch's training starts again on

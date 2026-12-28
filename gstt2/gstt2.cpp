@@ -882,6 +882,9 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   if( O.segment ) segs = Cluster(pieces, files, O.s);
   else for( auto& p : pieces ) segs.push_back({p});
   if( O.verbose ) say("%zu file(s), %zu piece(s), %zu segment(s)\n", files.size(), pieces.size(), segs.size());
+  // the options that set the size and the speed, to compare runs of different builds
+  if( O.verbose ) say("options: -l %u -C %u -S %u -b %d -m %d -e %d -E %d -w %s -H %d,%d,%d\n", O.lanes, O.maxctx, O.s.cap, O.epoch, O.search,
+                      O.no.epochs, O.ft, !O.start_in.empty() ? O.start_in.c_str() : O.builtin ? "(built-in)" : "none", O.no.h, O.no.e, O.no.T);
   Wr out;
   out.put(kMagic, 4);
   out.var(files.size());
