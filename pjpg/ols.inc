@@ -53,9 +53,9 @@ enum { JOLS_INTERVAL = JOLS_IV, JOLS_RIDGE = JOLS_RG, JOLS_NS = JOLS_SW, JOLS_WM
 // _mm256_madd_epi16, a pair of products being under 2^31); the rows of
 // inputs zero in all of them, which add nothing, skipped
 template <bool TWO>
-static void jols_merge(const i16* xs, const i16* ys, int n, int n4, i64* a0, i64* b0, i64* a1, i64* b1, bool small = false) {
+static void jols_merge(const i16* xs, const i16* ys, int n, int n4, i64* a0, i64* b0, i64* a1, i64* b1, bool red32 = false) {
 #ifdef PJPG_AVX2
-  if (JOLS_INTERVAL == 16 && small) {
+  if (JOLS_INTERVAL == 16 && red32) {
     // (every input and target below 2^13 in magnitude: a cell's 16
     // products sum to under 2^30, so its sum is reduced in 32 bits)
     auto sum4 = [](__m256i m0, __m256i m1, __m256i m2, __m256i m3) -> __m256i {
@@ -287,11 +287,11 @@ struct jols {
     const __m256i ty = _mm256_loadu_si256((const __m256i*)(xs + JOLS_INTERVAL * m));
     _mm256_store_si256((__m256i*)(t + m * 16), ty);
     big = _mm256_or_si256(big, _mm256_abs_epi16(ty));
-    const bool small = _mm256_testz_si256(big, _mm256_set1_epi16(-8192));
+    const bool red32 = _mm256_testz_si256(big, _mm256_set1_epi16(-8192));
     if (g)
-      jols_merge<true>(t, t + m * 16, n, m, A, b, g->A, g->b, small);
+      jols_merge<true>(t, t + m * 16, n, m, A, b, g->A, g->b, red32);
     else
-      jols_merge<false>(t, t + m * 16, n, m, A, b, nullptr, nullptr, small);
+      jols_merge<false>(t, t + m * 16, n, m, A, b, nullptr, nullptr, red32);
 #else
     if (g)
       jols_merge<true>(xs, xs + n4 * JOLS_INTERVAL, n, n4, A, b, g->A, g->b);

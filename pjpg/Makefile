@@ -35,8 +35,9 @@ pjpg: $(SRC)
 pjpg32: $(SRC)
 	$(CXX) $(OPT) -m32 $(PARCH) $(FLAGS) $(CXXFLAGS) -o $@ pjpg.cpp $(PTHR) $(LIBS) $(LDFLAGS)
 
+# (small: a macro of the Microsoft SDK's windows.h, by rpcndr.h, not of MinGW's)
 pjpg.exe: $(SRC)
-	$(MINGW) $(OPT) $(PARCH) $(FLAGS) -static -Wl,--stack,8388608 -o $@ pjpg.cpp $(LIBS)
+	$(MINGW) $(OPT) $(PARCH) $(FLAGS) -Dsmall=char -static -Wl,--stack,8388608 -o $@ pjpg.cpp $(LIBS)
 
 # (ASan cannot follow Lib3's copies of the coroutine stacks: no stack
 # instrumentation; run with
