@@ -295,3 +295,8 @@ least; a cut waits up to as much again for an image to start.
 
   The random bytes' first output waits for the passes over the input (S5) and the first segment
   not stored; the tar's memory is its rest without the copies (S4).
+- Small inputs, the build before `-thumb` against that after S3, archives the same: a 0.8 MB
+  photograph at `-t 1` takes 0.04 % more instructions to compress and 0.01 % more to decompress;
+  medians of 9 runs 1.52 and 1.49 s, 1.44 and 1.40; a 3.1 MB one 5.43 and 5.05 s, 7.21 and 7.32
+  (5 runs); 54 MB of scans 21.4 and 21.0 s, 26.3 and 25.2 (3 runs). Windows builds under Wine: no
+  difference beyond the runs' own spread either.
