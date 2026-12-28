@@ -453,6 +453,7 @@ Training:
   | in all | 269.9 s | 114.1 s |
   | decoding | 6.7 s | 4.9 s |
   | size | 931,579 B | 930,819 B |
+
 Inference (decoder and encoder) is integer only:
 
 - weights `|q| ≤ 2047` times a fixed-point multiplier (2^-24);
