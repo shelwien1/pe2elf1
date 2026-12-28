@@ -1,6 +1,6 @@
 # pjpg: streaming plan
 
-A plan, nothing here is implemented. Sources as of archive version 149 (`pjpg.cpp`,
+A plan. Done: S1 (§8; what differs from the text is in §11). Sources as of archive version 149 (`pjpg.cpp`,
 `coro.inc`). Numbers: 4 CPUs, 16 GB, `-t` default.
 
 Goal: memory that does not grow with the input or the output; output on disk while the run goes
@@ -212,7 +212,7 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 | Step | Content | Archives | Check of its own |
 |---|---|---|---|
 | S0 | `test/stream.py`: made-up inputs (608 MB as above; with copies; 6 GB, a few photographs among random bytes), peak `RssAnon`, bytes read, when the first output byte is on disk | – | today's numbers of §1 |
-| S1 | `PjSink`; `d` writes in place; copies from the file | – | the 608 MB: under 100 MB instead of 593; versions 100 to 149 decompress |
+| S1, done | `PjSink`; `d` writes in place; copies from the file | – | the 608 MB: under 100 MB instead of 593; versions 100 to 149 decompress |
 | S2 | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
 | S3 | segments of Z at most | differ over 16 Z | sizes and times at Z = 16, 32, 64 MB; decide |
 | S4 | `PjSrc`, no `rest` | same | input with a copy: as without it |
@@ -246,3 +246,14 @@ For every step:
 1. Z (S3): 64 MB unless the measured cost says otherwise.
 2. B (S2): 256 MB fixed, or an option.
 3. Version 150 for `-s` (S7): not done unless asked for.
+
+## 11. As implemented
+
+**S1** (`outf.inc`; `PjSink` is `OutPlace` there):
+- `d` on the 608 MB: 73 MB of private memory instead of 591, in 3.4 s instead of 3.7; with copies
+  73 instead of 646.
+- SQLite's and Ogg's frames, `t` and `-y` still hold the output in memory (S6).
+- An `OUT` written in place (device, link, file of several names): the output is held in memory
+  and written there at the end, as before, not by way of a temporary file.
+- Windows: one handle, positioned writes; the file is made sparse.
+- An input that changes while it is read is not looked for (§5, "Failure").

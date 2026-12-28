@@ -177,6 +177,7 @@ struct Tail {
   }
 };
 static u64 tail_n(const Tail* t) { return t ? t->n : 0; }
+static u32 crc_par(const u8* p, size_t n);  // (outf.inc)
 // the n bytes at p stored (pj_store(), coro.inc) in out, or out and t: the
 // bytes left where they are where they outlast t
 static void store(const u8* p, size_t n, Buf<u8>& out, Tail* t) {
@@ -185,9 +186,7 @@ static void store(const u8* p, size_t n, Buf<u8>& out, Tail* t) {
     pj_store(p, n, out);
     return;
   }
-  Crc32 c;
-  c.Init();
-  const u32 v = c.upd(0, p, n);
+  const u32 v = crc_par(p, n);
   const u8 head[6] = {kMagic[0], kMagic[1], kMagic[2], kMagic[3], kVersion, kLevelStored};
   out.clear();
   out.append(head, 6);
@@ -414,8 +413,11 @@ static void say(const char* fmt, ...) {
   if (on) show_.g.unlock();
 }
 
+#include "outf.inc"
+
 // Runs coroutine type C over the n bytes at in, appending what it writes to
-// out; its statistics into st. 0, or 1 after an error (its note printed;
+// out, or putting it in its place in the output's file, where ro is given
+// (outf.inc: decompressing); its statistics into st. 0, or 1 after an error (its note printed;
 // with defer, not where memory ran short: it is to be run again)
 // (-r: raw, RAW's bytes appended to raw_out, compressing; decompressing,
 // the run's share of them, raw_n at raw_in)
@@ -425,7 +427,7 @@ static void say(const char* fmt, ...) {
 template <class C>
 static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verbose, Stats* st, bool raw = false,
                Buf<u8>* raw_out = nullptr, const u8* raw_in = nullptr, size_t raw_n = 0, bool defer = false,
-               const PjArgs* x = nullptr, Gate* g = nullptr, u64* prog = nullptr) {
+               const PjArgs* x = nullptr, Gate* g = nullptr, u64* prog = nullptr, RunOut* ro = nullptr) {
   // (an error outside the coroutine, whose traps are its own: no memory for
   // it or its buffer, here, or for the output's bytes, below: the run fails,
   // not the program)
@@ -447,7 +449,17 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   a.size = n;  // (decompressing, unused)
   a.raw = raw, a.raw_out = raw_out, a.raw_in = raw_in, a.raw_n = raw_n;
   if (!a.whole) a.whole = in;  // (decompressing, unused)
-  a.out = &out, a.out_base = out.size();
+  struct Own {  // (its output so far, in out: PjArgs::own_read)
+    const Buf<u8>* b;
+    size_t at;
+    static int read(void* ctx, u64 at, size_t k, u8* to) {
+      const Own& o = *(const Own*)ctx;
+      if (at + k > o.b->size() - o.at) return 1;
+      memcpy(to, o.b->p + o.at + (size_t)at, k);
+      return 0;
+    }
+  } own = {&out, out.size()};
+  a.own_read = ro ? RunOut::own_read : Own::read, a.own_ctx = ro ? (void*)ro : (void*)&own;
   Buf<u8> vco;  // (version 117, compressing: PjCoro::vc_out())
   vco.Init();
   a.vco = &vco;
@@ -468,12 +480,14 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
       },
       [&](bool more) {
         uint l = c->getoutsize();
+        if (ro) ro->put(c->outbeg, l);
         if (g) g->lock();
-        if (!lost && out.try_room(out.size() + l))
+        if (ro) {
+        } else if (!lost && out.try_room(out.size() + l))
           out.append(c->outbeg, l);
         else
           lost = mem_short_ = true;
-        if (g) *prog = out.size(), g->wake(), g->unlock();
+        if (g) *prog = ro ? ro->n : out.size(), g->wake(), g->unlock();
         if (more) c->addout(ob, kIo);
       },
       [&](uint code) {
@@ -485,7 +499,7 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   if (st) st->depth = Max(st->depth, (u64)c->depth);
   // (version 117) compressing, the trials' choices after the archive's
   // first six bytes, kLevelVc in its level byte (PjCoro::vc_out())
-  const size_t h = a.out_base + 6, k = vco.size();
+  const size_t h = own.at + 6, k = vco.size();
   if (C::ENC && r == kYieldEnd && !lost && k && !out.try_room(out.size() + k)) lost = mem_short_ = true;
   if (C::ENC && r == kYieldEnd && !lost && k && out.size() >= h) {
     out.resize(out.size() + k);
@@ -495,7 +509,7 @@ static int run(const char* name, const u8* in, size_t n, Buf<u8>& out, bool verb
   }
   vco.Quit();
   if (a.prog) {
-    const u64 o = out.size() - a.out_base;
+    const u64 o = ro ? ro->n : out.size() - own.at;
     a.prog->at(n, C::ENC ? o : n, C::ENC ? n : o);
   }
   c->Quit();
@@ -522,6 +536,7 @@ struct Job {
   u64 prog;
   int done;
   Buf<u8> out;
+  RunOut ro;       // (decompressing into the output's file: its place there)
   Buf<u8> raw;     // (-r, compressing) its RAW bytes
   const u8* rp;    // (-r, decompressing) its share of RAW, rn bytes
   size_t rn;
@@ -576,6 +591,9 @@ struct Pool {
   // compressing, or a stored segment's output, decompressing, left there,
   // not copied
   const Tail* kt;
+  // decompressing, where the whole output's place in its file is (null: the
+  // jobs' outputs in memory, Job::out)
+  OutPlace* to;
   bool kept(const u8* p, size_t n) const { return kt && kt->kept(p, n); }
   // job j, afresh; beside others (shared), one that runs short of memory is
   // marked to be run again alone: an image's planes not to be had then (the
@@ -586,11 +604,13 @@ struct Pool {
     mem_short_ = false;
     if (g) g->lock();
     j.out.clear(), j.raw.clear(), j.st.Init(), j.prog = 0, j.done = 0, j.sref = false;
+    if (to) j.ro.Init(to, j.base, j.want);
     // (its output's room taken at once, not doubled as it grows: an
     // archive's as long as its input and a little more, an output's as the
     // table says, but no more than 16 times its archive and a megabyte; or
     // not, where there is no memory for it)
-    if (dec)
+    if (to) {
+    } else if (dec)
       j.out.try_reserve((size_t)Min<u64>(j.want, (u64)j.n * 16 + ((u64)1 << 20)));
     else if (!scan)
       j.out.try_reserve(j.n + j.n / 32 + ((size_t)1 << 16));
@@ -598,30 +618,45 @@ struct Pool {
     PjArgs x;
     x.Init();
     x.base = j.base, x.whole = whole;
-    if (dec && !rawm && j.n >= 10 && kept(j.p, j.n) && !memcmp(j.p, kMagic, 4) && j.p[4] >= kVersionMin &&
+    if (dec && !rawm && j.n >= 10 && (to || kept(j.p, j.n)) && !memcmp(j.p, kMagic, 4) && j.p[4] >= kVersionMin &&
         j.p[4] <= kVersion && j.p[5] == kLevelStored) {
-      // (a stored segment's output its archive's bytes, where they are)
+      // (a stored segment's output its archive's bytes, where they are, or
+      // put in the file)
       Crc32 c;
       c.Init();
       j.rc = 0;
       const u8* e = j.p + j.n - 4;
-      if (c.upd(0, j.p + 6, j.n - 10) != ((u32)e[0] | (u32)e[1] << 8 | (u32)e[2] << 16 | (u32)e[3] << 24)) {
+      u32 v = 0;
+      for (const u8* q = j.p + 6; q < e;) {
+        const size_t k = Min((size_t)(e - q), (size_t)1 << 20);
+        v = c.upd(v, q, k);
+        if (to) {
+          j.ro.put(q, k);
+          if (g) g->lock(), j.prog = j.ro.n, g->wake(), g->unlock();
+        }
+        q += k;
+      }
+      if (v != ((u32)e[0] | (u32)e[1] << 8 | (u32)e[2] << 16 | (u32)e[3] << 24)) {
         say("pjpg: %s: corrupt stream: CRC mismatch\n", j.name);
         j.rc = 1;
       } else if (j.n - 10 != j.want) {
         say("pjpg: %s: %zu bytes, not the %" PRIu64 " the table says\n", j.name, j.n - 10, j.want);
         j.rc = 1;
       } else {
-        j.out.Quit();
-        view(j.out, j.p + 6, j.n - 10);
+        if (!to) {
+          j.out.Quit();
+          view(j.out, j.p + 6, j.n - 10);
+        }
         if (g) g->lock(), j.prog = j.n - 10, g->unlock();
         j.pg.at(j.n, j.n, j.n - 10);
       }
     } else if (dec) {
       x.whole = nullptr, x.seg_read = g ? seg_read : nullptr, x.seg_ctx = this, x.prog = &j.pg;
-      j.rc = run<Decompressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, nullptr, j.rp, j.rn, beside, &x, g, &j.prog);
-      if (!j.rc && j.out.size() != j.want) {
-        say("pjpg: %s: %zu bytes, not the %" PRIu64 " the table says\n", j.name, j.out.size(), j.want);
+      j.rc = run<Decompressor>(j.name, j.p, j.n, j.out, verbose, &j.st, rawm, nullptr, j.rp, j.rn, beside, &x, g, &j.prog,
+                             to ? &j.ro : nullptr);
+      const u64 len = to ? j.ro.n : j.out.size();
+      if (!j.rc && len != j.want) {
+        say("pjpg: %s: %" PRIu64 " bytes, not the %" PRIu64 " the table says\n", j.name, len, j.want);
         j.rc = 1;
       }
     } else if (scan) {
@@ -694,11 +729,14 @@ struct Pool {
         while (j.prog < off + k && !j.done) pl.g->sleep();
         pl.act++;
       }
-      if (j.prog >= off + k)
-        memcpy(to, j.out.p + off, k);
-      else
+      if (j.prog < off + k)
         r = j.done == 3 ? 2 : 1;
+      else if (!pl.to)
+        memcpy(to, j.out.p + off, k);
       pl.g->unlock();
+      // (in the file: there, and written no more, but by a run again of
+      // all of it, once no other job runs)
+      if (!r && pl.to && !pl.to->get(at, to, k)) r = 1;
       at += k, to += k, n -= k;
     }
     return r ? r : n ? 1 : 0;
@@ -1374,21 +1412,21 @@ static int compress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbos
 }
 
 // decompressing an archive (the n bytes at p), segmented or not; with -r
-// (rawm) each run's share of RAW, m of them (sh), from rp on
+// (rawm) each run's share of RAW, m of them (sh), from rp on. Its output to
+// (outf.inc: in the output's file), where that is given, else into out (or
+// out and tl), as those below
 static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool verbose, int nthr, Stats& st, bool rawm,
-                       const u8* rp, const u64* sh, size_t m, Tail* tl) {
+                       const u8* rp, const u64* sh, size_t m, Tail* tl, OutPlace* to) {
   if (n < 6 || memcmp(p, kMagic, 4) || p[4] < kVersionMin || p[4] > kVersion || p[5] != kLevelSegs) {
-    // (a stored archive whose bytes outlast tl: the input's left where
-    // they are, their CRC checked)
-    if (tl && !rawm && n >= 10 && !memcmp(p, kMagic, 4) && p[4] >= kVersionMin && p[4] <= kVersion &&
-        p[5] == kLevelStored && tl->kept(p, n)) {
-      Crc32 c;
-      c.Init();
-      if (c.upd(0, p + 6, n - 10) != (u32)get_le(p + n - 4, 4)) {
+    // (a stored archive whose bytes outlast tl, or go to the file: the
+    // input's left where they are, their CRC checked)
+    if (!rawm && n >= 10 && !memcmp(p, kMagic, 4) && p[4] >= kVersionMin && p[4] <= kVersion && p[5] == kLevelStored &&
+        (to || (tl && tl->kept(p, n)))) {
+      if ((to ? put_par(*to, p + 6, n - 10) : crc_par(p + 6, n - 10)) != (u32)get_le(p + n - 4, 4)) {
         say("pjpg: %s: corrupt stream: CRC mismatch\n", fn);
         return 1;
       }
-      tl->add(p + 6, n - 10, false);
+      if (!to) tl->add(p + 6, n - 10, false);
       return 0;
     }
     if (rawm && m != 1) {
@@ -1400,9 +1438,13 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
     PjArgs x;
     x.Init();
     x.prog = &pg;
+    RunOut ro;
+    ro.Init(to, 0, ~(u64)0);
     show_runs(&pg, 1, 0, n);
-    const int rc = run<Decompressor>(fn, p, n, out, verbose, &st, rawm, nullptr, rp, rawm ? (size_t)sh[0] : 0, false, &x);
+    const int rc = run<Decompressor>(fn, p, n, out, verbose, &st, rawm, nullptr, rp, rawm ? (size_t)sh[0] : 0, false, &x,
+                                     nullptr, nullptr, to ? &ro : nullptr);
     show_runs(nullptr, 0, 0, 0);
+    if (to) to->n = ro.n, to->v ^= ro.v;
     return rc;
   }
   // the table: each segment's input and archive lengths
@@ -1441,7 +1483,8 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
   }
   show_size(total);
   Pool pl = {jobs, (size_t)nj, 0, true, verbose, rawm};
-  pl.kt = tl;
+  pl.kt = tl, pl.to = to;
+  if (to) to->f->f.sparse(true);  // (the segments end in any order)
   Gate g;  // (version 111: a segment's earlier images in the segments before it, Pool::seg_read())
   g.open();
   pl.g = &g;
@@ -1450,8 +1493,10 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
   show_runs(nullptr, 0, 0, 0);
   g.close();
   for (size_t i = 0; i < nj; i++) rc |= jobs[i].rc, st.add(jobs[i].st);
+  if (!rc && to)
+    for (size_t i = 0; i < nj; i++) to->n += jobs[i].ro.n, to->v ^= jobs[i].ro.v;
   // (the segments' outputs in tl, where there is one, rather than copied)
-  if (!rc)
+  if (!rc && !to)
     for (size_t i = 0; i < nj; i++) {
       if (tl)
         tl->take(jobs[i].out);
@@ -1469,7 +1514,7 @@ static int decompress1(const char* fn, const u8* p, size_t n, Buf<u8>& out, bool
 // decompressing an archive; with raw (-r RAW, rawfn) RAW's bytes, which
 // must be those its kLevelRaw frame says (coro.inc), checked before
 static int decompress2(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
-                       const Buf<u8>* raw, const char* rawfn, Tail* tl) {
+                       const Buf<u8>* raw, const char* rawfn, Tail* tl, OutPlace* to) {
   const size_t n = in.size();
   const bool pj = n >= 6 && !memcmp(in.p, kMagic, 4) && in.p[4] >= kVersionMin && in.p[4] <= kVersion;
   if (!pj || in.p[5] != kLevelRaw) {
@@ -1477,7 +1522,7 @@ static int decompress2(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool ver
       say("pjpg: %s: an archive made without -r: it takes no RAW file\n", fn);
       return 1;
     }
-    return decompress1(fn, in.p, n, out, verbose, nthr, st, false, nullptr, nullptr, 0, tl);
+    return decompress1(fn, in.p, n, out, verbose, nthr, st, false, nullptr, nullptr, 0, tl, to);
   }
   if (!raw) {
     say("pjpg: %s: an archive made with -r: name its RAW file (pjpg d -r RAW IN OUT)\n", fn);
@@ -1512,7 +1557,7 @@ static int decompress2(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool ver
   u64* sh = (u64*)mem_alloc((size_t)m * sizeof(u64));
   for (u64 i = 0; i < m; i++) sh[i] = get_le(in.p + 22 + 8 * i, 8);
   const size_t at = 22 + 8 * (size_t)m;
-  const int rc = decompress1(fn, in.p + at, n - at, out, verbose, nthr, st, true, raw->p, sh, (size_t)m, tl);
+  const int rc = decompress1(fn, in.p + at, n - at, out, verbose, nthr, st, true, raw->p, sh, (size_t)m, tl, to);
   mem_free(sh);
   return rc;
 }
@@ -1609,14 +1654,85 @@ static int dup_pieces(const char* fn, const Buf<PjCopy>& cp, u64 want, u32 crc, 
   return 0;
 }
 
+// decompress_dup() into the output's file (to): the archive arc after the
+// table decompressed, each piece of its output straight to its place there,
+// then the copies cp put in between, in order, each read from the file (of
+// want bytes, their CRC-32 crc, taken in parts as they are written)
+static int dup_file(const char* fn, const Buf<PjCopy>& cp, u64 want, u32 crc, const Buf<u8>& arc, bool verbose, int nthr,
+                    Stats& st, const Buf<u8>* raw, const char* rawfn, OutPlace& to) {
+  Buf<u64> r, o;  // (OutPlace's: the gap before each copy, the bytes after the last)
+  r.Init(), o.Init(), r.reserve(cp.size() + 2), o.reserve(cp.size() + 1);
+  u64 rest = 0, at = 0;
+  const char* bad = nullptr;
+  for (const PjCopy& c : cp) {
+    r.push_back(rest), o.push_back(at);
+    if (c.at > want - at || c.len < 1 || c.len > want - at - c.at) {
+      bad = "copies that do not fit the rest of the input";
+      break;
+    }
+    rest += c.at, at += c.at;
+    if (c.from < 1 || c.from > at) {
+      bad = "a copy of bytes before the output's start";
+      break;
+    }
+    at += c.len;
+  }
+  int rc = 0;
+  CrcJoin cj;
+  cj.Init();
+  OutPlace pl;
+  pl.Init(to.f);
+  if (!bad) {
+    r.push_back(rest), o.push_back(at), rest += want - at, r.push_back(rest);
+    pl.r = r.p, pl.o = o.p, pl.m = o.size(), pl.cj = &cj, pl.want = want;
+    to.f->f.sparse(true);  // (the copies' places after the rest's)
+    Buf<u8> none;
+    none.Init();
+    rc = decompress2(fn, arc, none, verbose, nthr, st, raw, rawfn, nullptr, &pl);
+    none.Quit();
+    if (!rc && pl.n != rest) bad = "copies that do not fit the rest of the input";
+  }
+  if (!bad && !rc) {
+    const size_t kLen = (size_t)4 << 20;
+    u8* b = (u8*)mem_alloc(kLen);
+    for (size_t i = 0; !bad && i < cp.size(); i++) {
+      const u64 len = cp[i].len, d = cp[i].from, a = o[i + 1] - len;
+      // (in steps of the distance at most: an overlap repeats what is
+      // there; a short distance's bytes repeated in b)
+      const size_t s = d < kLen ? (size_t)(kLen / d * d) : kLen;
+      for (u64 k = 0; k < len;) {
+        const size_t l = (size_t)Min<u64>(len - k, s);
+        if (d >= s) {
+          if (!to.f->f.read(a + k - d, b, l)) bad = "a copy's bytes cannot be read back";
+        } else if (!k) {
+          const size_t h = (size_t)Min<u64>(d, len);
+          if (!to.f->f.read(a - d, b, h)) bad = "a copy's bytes cannot be read back";
+          for (size_t q = h; q < l;) {
+            const size_t w = Min(q, l - q);
+            memcpy(b + q, b, w), q += w;
+          }
+        }
+        if (bad) break;
+        to.f->put(a + k, b, l), pl.v ^= cj.part(b, l, want - a - k - l), k += l;
+      }
+    }
+    mem_free(b);
+    if (!bad && cj.whole(pl.v, want) != crc) bad = "the output's CRC-32 is not the input's";
+    to.n = want;
+  }
+  r.Quit(), o.Quit();
+  if (bad) say("pjpg: %s: corrupt stream: %s\n", fn, bad), rc = 1;
+  return rc;
+}
+
 // decompressing an archive: in kLevelDup's frame (version 104), the
 // archive after its table decompressed (decompress2()) and its copies put
 // in between
 static int decompress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
-                          const Buf<u8>* raw, const char* rawfn, Tail* tl) {
+                          const Buf<u8>* raw, const char* rawfn, Tail* tl, OutPlace* to) {
   const size_t n = in.size();
   if (n < 6 || memcmp(in.p, kMagic, 4) || in.p[4] < 104 || in.p[4] > kVersion || in.p[5] != kLevelDup)
-    return decompress2(fn, in, out, verbose, nthr, st, raw, rawfn, tl);
+    return decompress2(fn, in, out, verbose, nthr, st, raw, rawfn, tl, to);
   // (the table: m copies, each three numbers of a byte or more)
   size_t q = 6;
   u64 m = 0, want = 0;
@@ -1644,7 +1760,12 @@ static int decompress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
   rt.Init();
   if (tl) rt.keep = tl->keep, rt.keep_n = tl->keep_n;
   show_size(want);
-  int rc = decompress2(fn, arc, rest, verbose, nthr, st, raw, rawfn, tl ? &rt : nullptr);
+  if (to) {
+    const int r = dup_file(fn, cp, want, crc, arc, verbose, nthr, st, raw, rawfn, *to);
+    cp.Quit();
+    return r;
+  }
+  int rc = decompress2(fn, arc, rest, verbose, nthr, st, raw, rawfn, tl ? &rt : nullptr, nullptr);
   if (!rc && tl) {
     out.clear(), rc = dup_pieces(fn, cp, want, crc, rest, rt, tl);
     rest.Init(), rt.c.clear();  // (their blocks tl's now)
@@ -1705,10 +1826,10 @@ static int decompress_dup(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
 // archive after its lengths decompressed (decompress_dup()), and the input
 // made from the rest of its output and the table at its end (pj_sql_back())
 static int decompress_sql(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
-                          const Buf<u8>* raw, const char* rawfn, Tail* ot) {
+                          const Buf<u8>* raw, const char* rawfn, Tail* ot, OutPlace* to) {
   const size_t n = in.size();
   if (n < 6 || memcmp(in.p, kMagic, 4) || in.p[4] < 115 || in.p[4] > kVersion || in.p[5] != kLevelSql)
-    return decompress_dup(fn, in, out, verbose, nthr, st, raw, rawfn, ot);
+    return decompress_dup(fn, in, out, verbose, nthr, st, raw, rawfn, ot, to);
   size_t q = 6;
   u64 tl = 0, want = 0;
   if (!get_vu(in.p, q, n, tl) || !get_vu(in.p, q, n, want) || q + 4 > n || tl < 1) {
@@ -1720,7 +1841,7 @@ static int decompress_sql(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
   Buf<u8> arc, rest;  // (arc: the archive's rest, where it is)
   view(arc, in.p + q, n - q), rest.Init();
   show_size(want);
-  int rc = decompress_dup(fn, arc, rest, verbose, nthr, st, raw, rawfn, nullptr);
+  int rc = decompress_dup(fn, arc, rest, verbose, nthr, st, raw, rawfn, nullptr, nullptr);
   if (!rc) {
     Buf<PjSqlDb> db;
     Buf<PjChain> ch;
@@ -1752,10 +1873,10 @@ static int decompress_sql(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool 
 // archive after its lengths decompressed (decompress_sql()), and the input
 // made from the rest of its output and the table at its end (ogg_back())
 static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verbose, int nthr, Stats& st,
-                      const Buf<u8>* raw, const char* rawfn, Tail* ot) {
+                      const Buf<u8>* raw, const char* rawfn, Tail* ot, OutPlace* to) {
   const size_t n = in.size();
   if (n < 6 || memcmp(in.p, kMagic, 4) || in.p[4] < 116 || in.p[4] > kVersion || in.p[5] != kLevelOgg)
-    return decompress_sql(fn, in, out, verbose, nthr, st, raw, rawfn, ot);
+    return decompress_sql(fn, in, out, verbose, nthr, st, raw, rawfn, ot, to);
   size_t q = 6;
   u64 tl = 0, want = 0;
   if (!get_vu(in.p, q, n, tl) || !get_vu(in.p, q, n, want) || q + 4 > n || tl < 1) {
@@ -1767,7 +1888,7 @@ static int decompress(const char* fn, const Buf<u8>& in, Buf<u8>& out, bool verb
   Buf<u8> arc, rest;  // (arc: the archive's rest, where it is)
   view(arc, in.p + q, n - q), rest.Init();
   show_size(want);
-  int rc = decompress_sql(fn, arc, rest, verbose, nthr, st, raw, rawfn, nullptr);
+  int rc = decompress_sql(fn, arc, rest, verbose, nthr, st, raw, rawfn, nullptr, nullptr);
   if (!rc) {
     // (the input's length at most the rest's and 282 bytes for each header,
     // each taking 3 bytes of the table at least)
@@ -1953,54 +2074,11 @@ static bool same_file(const char* x, const char* y) {
 }
 #endif
 
-// b's bytes and t's after them as file fn: 1 written, 0 not, -1 fn could
-// not be opened
-static int put_file(const char* fn, const Buf<u8>& b, const Tail& t) {
-  FILE* f = fopen(fn, "wb");
-  if (!f) return -1;
-  bool ok = !b.size() || fwrite(b.p, 1, b.size(), f) == b.size();  // (an empty Buf has no p)
-  for (const Chunk& x : t.c) ok = ok && fwrite(x.p, 1, x.n, f) == x.n;
-  return fclose(f) == 0 && ok;
-}
-// b's bytes as file fn, written first to a name beside it (fn.pjpg-PID) and
-// then renamed fn, so that fn is either whole or as it was (a full disk, a
-// run stopped); written in place where fn is not a plain file of one name
-// (a device, a pipe, a symbolic link, a file of several names: none of them
-// a rename should replace) or the name beside it cannot be made
+// b's bytes and t's after them as file fn (OutFile, outf.inc)
 static bool write_file(const char* fn, const Buf<u8>& b, const Tail& t) {
-  char tmp[4096 + 32];
-#ifdef _WIN32
-  bool direct = (size_t)snprintf(tmp, sizeof tmp, "%s.pjpg-%u", fn, (unsigned)GetCurrentProcessId()) >= sizeof tmp;
-  HANDLE h = CreateFileA(fn, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-  if (h != INVALID_HANDLE_VALUE) {
-    BY_HANDLE_FILE_INFORMATION fi;
-    direct |= GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &fi) || fi.nNumberOfLinks != 1 ||
-              (fi.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY));
-    CloseHandle(h);
-  } else
-    direct |= GetLastError() != ERROR_FILE_NOT_FOUND;
-#else
-  bool direct = (size_t)snprintf(tmp, sizeof tmp, "%s.pjpg-%u", fn, (unsigned)getpid()) >= sizeof tmp;
-  struct stat st;
-  const bool there = !lstat(fn, &st);
-  direct |= there ? !S_ISREG(st.st_mode) || st.st_nlink != 1 : errno != ENOENT;
-#endif
-  if (!direct) {
-    const int r = put_file(tmp, b, t);
-    if (r >= 0) {
-      bool ok = r == 1;
-#ifdef _WIN32
-      ok = ok && MoveFileExA(tmp, fn, MOVEFILE_REPLACE_EXISTING);
-#else
-      if (ok && there) chmod(tmp, st.st_mode & 07777);  // (fn's own mode kept)
-      ok = ok && !rename(tmp, fn);
-#endif
-      if (!ok) remove(tmp);
-      return ok;
-    }
-  }
-  return put_file(fn, b, t) == 1;
+  OutFile f;
+  f.Init();
+  return f.make(fn) && f.finish(0, b, t);
 }
 
 // (c's -thumb) the picture of in's first images (thumb.inc) into out, r
@@ -2164,9 +2242,17 @@ static int main1(int argc, char** argv) {
   const bool tty = isatty(2) != 0;
 #endif
   const bool show = tty && !quiet;
+  // (d: the output's file, its bytes put in it as they are made)
+  static OutFile of;
+  OutPlace to;
+  of.Init(), to.Init(&of);
+  if (mode == 'd' && !of.make(fout)) {
+    say("pjpg: cannot write %s\n", fout);
+    return 2;
+  }
   if (show) show_begin(mode == 'd' ? "decompressing" : "compressing", mode == 'd' ? arc.size() : 0, mode == 'd' ? 0 : in.size());
   u64 t0 = now_ms();
-  int rc = mode == 'd' ? decompress(fin, arc, out, verbose, nthr, st, rawfn ? &raw : nullptr, rawfn, &tl)
+  int rc = mode == 'd' ? decompress(fin, arc, out, verbose, nthr, st, rawfn ? &raw : nullptr, rawfn, &tl, of.on ? &to : nullptr)
                        : compress(fin, in, out, verbose, nthr, whole, st, rawfn ? &raw : nullptr, &tl, rawfn ? &rtl : nullptr);
   u64 t1 = now_ms();
   if (rc || verbose) show_end();
@@ -2184,7 +2270,7 @@ static int main1(int argc, char** argv) {
   if (mode == 't') {
     Stats sb;
     sb.Init();
-    const int rd = decompress("(memory)", out, back, false, nthr, sb, rawfn ? &raw : nullptr, "(RAW in memory)", nullptr);
+    const int rd = decompress("(memory)", out, back, false, nthr, sb, rawfn ? &raw : nullptr, "(RAW in memory)", nullptr, nullptr);
     show_end();
     if (rd) return 1;
     u64 t2 = now_ms();
@@ -2201,7 +2287,7 @@ static int main1(int argc, char** argv) {
     // but with -r, whose archive is never stored: nothing written then
     Stats sb;
     sb.Init();
-    const bool ok = !decompress("(memory)", out, back, false, nthr, sb, rawfn ? &raw : nullptr, "(RAW in memory)", nullptr) &&
+    const bool ok = !decompress("(memory)", out, back, false, nthr, sb, rawfn ? &raw : nullptr, "(RAW in memory)", nullptr, nullptr) &&
                     back.size() == in.size() && (!in.size() || !memcmp(back.p, in.p, in.size()));
     back.Quit(), back.Init();
     show_end();
@@ -2220,12 +2306,12 @@ static int main1(int argc, char** argv) {
     say("pjpg: cannot write %s\n", rawfn);
     return 2;
   }
-  if (!write_file(fout, out, tl)) {
+  if (mode == 'd' ? !of.finish(to.n, out, tl) : !write_file(fout, out, tl)) {
     say("pjpg: cannot write %s\n", fout);
     return 2;
   }
   int rt = 0;  // (-thumb's: the archive is whole without it)
-  say("%s: %zu -> %" PRIu64 "%s, %" PRIu64 " ms%s\n", fin, in.size(), (u64)out.size() + tl.n, mode == 'd' ? "" : rs,
+  say("%s: %zu -> %" PRIu64 "%s, %" PRIu64 " ms%s\n", fin, in.size(), (u64)out.size() + tl.n + to.n, mode == 'd' ? "" : rs,
       t1 - t0, vs);
   if (th.fn) {
     Buf<u8> pic;

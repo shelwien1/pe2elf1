@@ -2069,11 +2069,12 @@ struct PjArgs {
   const u8* raw_in;
   size_t raw_n;
   // (version 110, PjCoro::ref_find()) compressing, the whole input (the
-  // run's size bytes at whole + base); decompressing, the buffer the run's
-  // output is appended to (from out_base on)
+  // run's size bytes at whole + base); decompressing, the run's own output,
+  // own_read(own_ctx, at, n, to): its n bytes from at on into to, of those
+  // it has given the caller (0; 1 if they are not to be had)
   const u8* whole;
-  Buf<u8>* out;
-  size_t out_base;
+  int (*own_read)(void* ctx, u64 at, size_t n, u8* to);
+  void* own_ctx;
   // (version 111) a segment's run: where its input starts in the whole
   // input (compressing) or its output in the whole output (decompressing);
   // compressing, the earlier segments' images (ext_n of them at ext, in
@@ -2103,7 +2104,7 @@ struct PjArgs {
     verbose = false;
     size = ~(u64)0;
     raw = false, raw_out = nullptr, raw_in = nullptr, raw_n = 0;
-    whole = nullptr, out = nullptr, out_base = 0;
+    whole = nullptr, own_read = nullptr, own_ctx = nullptr;
     base = 0, ext = nullptr, ext_n = 0, scan = false, scan_out = nullptr, seg_read = nullptr, seg_ctx = nullptr;
     vco = nullptr, segb = nullptr, nsegb = 0;
     prog = nullptr;
@@ -6808,9 +6809,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     const u64 fl = this->n_out - cur;
     size_t k = 0;
     if (a < fl) {
-      if (!args.out || args.out->size() < args.out_base + fl) err_raise("internal: the output written so far is not to be had");
       k = (size_t)Min<u64>(n, fl - a);
-      memcpy(b, args.out->data() + args.out_base + (size_t)a, k);
+      if (!args.own_read || args.own_read(args.own_ctx, a, k, b)) err_raise("internal: the output written so far is not to be had");
     }
     if (k < n) memcpy(b + k, this->outbeg + (size_t)(a + k - fl), n - k);
   }

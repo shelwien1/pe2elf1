@@ -1333,7 +1333,10 @@ of random bytes on four CPUs: compressing, 268 MB of private memory instead of 7
 instead of 119; decompressing, 155 MB of memory in 0.9 s. A 60 MB file of text, random bytes
 and a photograph (8 of its 12 segments stored): 54,684,263 bytes instead of 54,689,688 in 6.2 s
 instead of 28.5, private memory 240 MB instead of 308; decompressing, 6.0 s instead of 8.7,
-217 MB instead of 321. `-y` and `t` still put the archive together in memory, and an input with
+217 MB instead of 321. Since the release after version 149 decompressing writes each segment to
+its place in the output's file as it decodes, and reads copies and earlier images back from there:
+a 608 MB file of random bytes and photographs takes 73 MB of private memory instead of 591, in
+the same time or less. `-y` and `t` still put the archive together in memory, and an input with
 long repeats (version 104) is still copied without them.
 
 The passes over the whole input before its segments start then ran on one thread, at about 60
@@ -1829,7 +1832,12 @@ count. RAM is the memory pjpg holds at that moment, without the pages of an inpu
 its file (16 MB or more). A line longer than 79 columns leaves out `pjpg: `, then the size.
 Decompression writes its output only when the archive decodes completely and its CRC matches. OUT and RAW are written to a name beside them
 (`OUT.pjpg-PID`) and then renamed, so that they are whole or as they were (where they are a
-device, a symbolic link or a file of several names, in place). `-y` decompresses the archive
+device, a symbolic link or a file of several names, in place). Decompressing, that file is made
+first and written as the segments decode, each at its place, so that the output is not held in
+memory (but with `t`, `-y` and archives of SQLite databases and Ogg files, and where OUT is
+written in place), and the file OUT cannot be made beside is an error at once. An error, SIGINT,
+SIGTERM or SIGHUP (Ctrl-C and the like on Windows) removes it; after a kill that a process cannot
+see it stays, OUT as it was. `-y` decompresses the archive
 in memory and compares it with the input before it is written, as `t` does (about the time
 compressing took again, and memory for a copy of the input); an archive that does not give the
 input back is not written but the input stored as it is, with a note (with `-r`, nothing is
@@ -2839,6 +2847,7 @@ reaches) and size.
 | `./mk.sh check FILE...` | tuning, release and plain builds write the same archives |
 | `test/damage.py archive PJPG FILE...` | every byte of the archive damaged (three bit flips) and cut: decoding fails without output, or restores the input |
 | `test/damage.py input PJPG FILE...` | damaged JPEGs (flips, cuts, insertions) round-trip |
+| `python3 -I test/stream.py PJPG JPEG...` | the output written while the run goes: archives of every frame, kinds of OUT (new, there already, a link, several names, a device), failed writes, signals and kills at any time (OUT as it was, no file left), damaged archives, memory on a large input |
 | `make san` | `./pjpg-san` (GCC, ASan and UBSan) for the two above; run with `ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0:intercept_memcpy=0` (the coroutines copy their stacks) |
 | `make nofp` | `./pjpg-nofp`, built with GCC's `-mgeneral-regs-only`, which refuses any floating-point or vector code; it must write the same archives |
 | `python3 -I test/thumb.py PJPG A.jpg DIR [JPEG...]` | `-thumb`'s pictures against exact reductions by numpy: sizes, samplings, orientations, sheets, thumbnails and previews taken or not counted, damage, the option's forms; the JPEGs named after them too, and their archives the same without it (Pillow, numpy) |

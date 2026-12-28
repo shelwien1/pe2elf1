@@ -9,6 +9,8 @@
 // Only C headers: the codec is built with -nostdinc++ and linked without the
 // C++ library (PLAN.md section 3). No floating point (section 9).
 
+// (files of 2 GB and more in a 32-bit build too)
+#define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -24,6 +26,7 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
