@@ -875,7 +875,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   for( uint f = 0; f<files.size(); f++ ) {
     const uint n = uint(files[f].size());
     if( !n ) continue;
-    if( O.segment ) for( auto& r : SegmentFile(files[f].data(), n, O.s) ) pieces.push_back({f, r.first, r.second-r.first});
+    if( O.segment ) for( auto& r : SegmentFile(files[f].data(), n, O.s, &pool) ) pieces.push_back({f, r.first, r.second-r.first});
     else pieces.push_back({f, 0, n});
   }
   std::vector<std::vector<Piece>> segs;

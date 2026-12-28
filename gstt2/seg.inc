@@ -23,78 +23,162 @@ struct SegOpt {
   uint cap = 4u<<20;      // largest segment
 };
 
+// a histogram's counts with each count's c*log2(c) (O0Bits's terms, the
+// same doubles) and its symbols in use in order: O0Bits of it in the same
+// order, without a log for a count that did not change
+struct Hist {
+  uint c[256] = {};
+  double f[256] = {};
+  byte use[256];
+  int nu = 0;
+  qword n = 0;
+  void Init(const uint* h) {
+    n = 0; nu = 0;
+    for( int i = 0; i<256; i++ ) {
+      c[i] = h[i]; n += h[i];
+      if( h[i] ) { f[i] = c[i]*log2((double)c[i]); use[nu++] = byte(i); }
+    }
+  }
+  void Add(const byte* d, size_t k) {
+    byte seen[256] = {}, chg[256];
+    int nc = 0;
+    for( size_t i = 0; i<k; i++ ) {
+      const byte x = d[i];
+      if( !c[x] ) { int j = nu++; for( ; j>0 && use[j-1]>x; j-- ) use[j] = use[j-1]; use[j] = x; }
+      c[x]++;
+      if( !seen[x] ) { seen[x] = 1; chg[nc++] = x; }
+    }
+    for( int j = 0; j<nc; j++ ) f[chg[j]] = c[chg[j]]*log2((double)c[chg[j]]);
+    n += k;
+  }
+  double Bits() const {                          // = O0Bits(c, n)
+    if( !n ) return 0;
+    double s = double(n)*log2((double)n);
+    for( int j = 0; j<nu; j++ ) s -= f[use[j]];
+    return s;
+  }
+};
+
+// Phase 1, maximal segmentation, no gain test (a cut that does not pay may
+// enable deeper ones that do): each node cut where the order-0 sizes of its
+// two sides add up to least.  A level of the tree at a time, its nodes'
+// sides in pieces of SEG_PTS cut points (the histogram at each piece's
+// start from one counting pass) on the pool's threads.  Phase 2: a cut kept
+// only where the children beat the parent.  Both as one node at a time and
+// one count at a time would give
+enum { SEG_PTS = 2048 };
 struct SegTree {
-  struct Node { uint lo, hi; int l, r; double cost; };
+  struct Node { uint lo, hi; int l = -1, r = -1; uint h[256]; };
   std::vector<Node> t;
   const byte* d;
   SegOpt o;
 
-  double Entropy(uint lo, uint hi) const {
-    uint c[256] = {0};
-    for( uint i = lo; i<hi; i++ ) c[d[i]]++;
-    return O0Bits(c, hi-lo);
+  void Split(uint n, Pool* pool) {
+    const uint M = (uint)ceil(o.M);
+    t.assign(1, Node());
+    t[0].lo = 0; t[0].hi = n;
+    struct Cut { int id; uint first, np; std::vector<uint> at; std::vector<double> left, right; };
+    std::vector<int> level{0};
+    auto run = [&](int k, const std::function<void(int)>& f) {
+      if( pool && k>1 ) pool->Run(k, [&](int j, int) { f(j); });
+      else for( int j = 0; j<k; j++ ) f(j);
+    };
+    while( !level.empty() ) {
+      std::vector<Cut> cs;
+      std::vector<int> leaves;
+      for( int id : level ) {
+        const uint lo = t[id].lo, hi = t[id].hi, S = hi-lo;
+        if( S>=2*M && S>=2*o.step && qword(lo)+M<=hi-M ) {
+          Cut c;
+          c.id = id; c.first = lo+M; c.np = uint((qword(hi-M)-c.first)/o.step+1);
+          cs.push_back(std::move(c));
+        } else leaves.push_back(id);
+      }
+      run(int(leaves.size()), [&](int j) {
+        Node& nd = t[leaves[j]];
+        memset(nd.h, 0, sizeof(nd.h));
+        for( uint i = nd.lo; i<nd.hi; i++ ) nd.h[d[i]]++;
+      });
+      // the histograms at the pieces' starts; the whole node's
+      run(int(cs.size()), [&](int j) {
+        Cut& c = cs[j];
+        Node& nd = t[c.id];
+        const uint np = (c.np+SEG_PTS-1)/SEG_PTS;
+        c.at.assign(size_t(np)*256, 0);
+        c.left.resize(c.np); c.right.resize(c.np);
+        uint h[256] = {}, i = nd.lo;
+        for( uint q = 0; q<np; q++ ) {
+          for( const uint e = c.first+q*SEG_PTS*o.step; i<e; i++ ) h[d[i]]++;
+          memcpy(&c.at[size_t(q)*256], h, sizeof(h));
+        }
+        for( ; i<nd.hi; i++ ) h[d[i]]++;
+        memcpy(nd.h, h, sizeof(h));
+      });
+      struct Job { int c; uint q; bool fwd; };
+      std::vector<Job> jobs;
+      for( int j = 0; j<int(cs.size()); j++ ) for( uint q = 0; q*SEG_PTS<cs[j].np; q++ ) { jobs.push_back({j, q, true}); jobs.push_back({j, q, false}); }
+      run(int(jobs.size()), [&](int k) {
+        Cut& c = cs[jobs[k].c];
+        const Node& nd = t[c.id];
+        const uint p0 = jobs[k].q*SEG_PTS, p1 = std::min(c.np, p0+SEG_PTS), st = o.step;
+        auto pt = [&](uint p) { return c.first+p*st; };
+        uint h[256];
+        Hist hs;
+        if( jobs[k].fwd ) {
+          hs.Init(&c.at[size_t(jobs[k].q)*256]);
+          for( uint p = p0; p<p1; p++ ) { if( p>p0 ) hs.Add(d+pt(p-1), st); c.left[p] = hs.Bits(); }
+        } else {
+          // from the node's end: its counts less those before the last point
+          const uint e = pt(p1-1);
+          memcpy(h, &c.at[size_t(jobs[k].q)*256], sizeof(h));
+          for( uint i = pt(p0); i<e; i++ ) h[d[i]]++;
+          for( int s = 0; s<256; s++ ) h[s] = nd.h[s]-h[s];
+          hs.Init(h);
+          for( uint p = p1; p-->p0; ) { if( p<p1-1 ) hs.Add(d+pt(p), st); c.right[p] = hs.Bits(); }
+        }
+      });
+      std::vector<int> next;
+      for( Cut& c : cs ) {
+        size_t best = 0;
+        for( size_t p = 1; p<c.np; p++ )
+          if( c.left[p]+c.right[p]<c.left[best]+c.right[best] ) best = p;
+        const uint cut = c.first+uint(best)*o.step, lo = t[c.id].lo, hi = t[c.id].hi;
+        const int l = int(t.size());
+        t.resize(t.size()+2);
+        t[l].lo = lo; t[l].hi = cut; t[l+1].lo = cut; t[l+1].hi = hi;
+        t[c.id].l = l; t[c.id].r = l+1;
+        next.push_back(l); next.push_back(l+1);
+      }
+      level.swap(next);
+    }
   }
 
-  // phase 1: maximal segmentation, no gain test (a cut that does not pay may
-  // enable deeper ones that do)
-  int Split(uint lo, uint hi) {
-    int id = (int)t.size();
-    t.push_back({lo, hi, -1, -1, 0});
-    const uint S = hi-lo, M = (uint)ceil(o.M);
-    if( S<2*M || S<2*o.step ) return id;
-    std::vector<double> left, right;
-    std::vector<uint> pts;
-    for( qword i = qword(lo)+M; i<=hi-M; i += o.step ) pts.push_back(uint(i));
-    if( pts.empty() ) return id;
-    uint c[256] = {0};
-    left.resize(pts.size());
-    right.resize(pts.size());
-    uint j = lo;
-    for( size_t p = 0; p<pts.size(); p++ ) {
-      for( ; j<pts[p]; j++ ) c[d[j]]++;
-      left[p] = O0Bits(c, pts[p]-lo);
-    }
-    memset(c, 0, sizeof(c));
-    j = hi;
-    for( size_t p = pts.size(); p-->0; ) {
-      for( ; j>pts[p]; ) c[d[--j]]++;
-      right[p] = O0Bits(c, hi-pts[p]);
-    }
-    size_t best = 0;
-    for( size_t p = 1; p<pts.size(); p++ )
-      if( left[p]+right[p]<left[best]+right[best] ) best = p;
-    const uint cut = pts[best];
-    int l = Split(lo, cut), r = Split(cut, hi);
-    t[id].l = l; t[id].r = r;
-    return id;
-  }
-
-  // phase 2: keep a split only where the children beat the parent
+  // phase 2; the node's cost
   double Prune(int id) {
     Node& nd = t[id];
-    double own = 8*o.M+Entropy(nd.lo, nd.hi);
-    if( nd.l<0 ) return t[id].cost = own;
-    double kids = Prune(t[id].l)+Prune(t[id].r);
-    if( kids<own || t[id].hi-t[id].lo>o.cap ) return t[id].cost = kids;
+    const double own = 8*o.M+O0Bits(nd.h, nd.hi-nd.lo);
+    if( nd.l<0 ) return own;
+    const double kids = Prune(nd.l)+Prune(nd.r);
+    if( kids<own || t[id].hi-t[id].lo>o.cap ) return kids;
     t[id].l = t[id].r = -1;
-    return t[id].cost = own;
+    return own;
   }
 
-  void Leaves(int id, std::vector<std::pair<uint, uint>>& out) {
+  void Leaves(int id, std::vector<std::pair<uint, uint>>& out) const {
     if( t[id].l<0 ) { out.push_back({t[id].lo, t[id].hi}); return; }
     Leaves(t[id].l, out);
     Leaves(t[id].r, out);
   }
 };
 
-static std::vector<std::pair<uint, uint>> SegmentFile(const byte* d, uint n, const SegOpt& o) {
+static std::vector<std::pair<uint, uint>> SegmentFile(const byte* d, uint n, const SegOpt& o, Pool* pool = 0) {
   std::vector<std::pair<uint, uint>> out;
   if( !n ) return out;
   SegTree T;
   T.d = d; T.o = o;
-  int root = T.Split(0, n);
-  T.Prune(root);
-  T.Leaves(root, out);
+  T.Split(n, pool);
+  T.Prune(0);
+  T.Leaves(0, out);
   return out;
 }
 

@@ -228,7 +228,10 @@ included; the `MB/s` of the closing line is the bank's time on the device.
 
 Segmentation and clustering are as in gstt (`seg.inc`):
 
-- Large files are cut where the byte statistics change.
+- Large files are cut where the byte statistics change. The cut tree is
+  built a level at a time on all threads, with each order-0 size's terms
+  computed only for the counts that changed: enwik8 in 3.9 s on 4 threads
+  (15.5 s on one) instead of 38 s, with the same cuts.
 - Small pieces, and whole small files, are merged when sharing a model is
   cheaper.
 - Each segment is coded on its own: raw, or bank (+ network).
@@ -929,7 +932,7 @@ the epochs that are printed or may stop the training:
 | `net_stats` | the code-length model of each group (once quantizing) |
 | `net_fwdbwd` | forward and backward through the window for one step's lanes. A work-group of H items holds LB lanes: each item computes its row for every one of them, so a weight is loaded once for LB lanes. Weights are loaded four at a time and the products unrolled (by 4 with LB > 1), so many loads are in flight on a GPU |
 | `net_wgrad` | gradients of the embedding, output nodes, biases and G, from per-lane partial sums |
-| `net_wgemm` | gradients of the matrices: a 16 × 16 tiled product over the step's (step, lane) pairs, 64 pairs a pass |
+| `net_wgemm` | gradients of the matrices: a tiled product over the step's (step, lane) pairs, 64 pairs a pass, a work-group of 16 × 16 for 64 rows × 32 columns (10 tiles a slot for h64 e32; with 80 tiles of 16 × 16 the pairs' loads were most of its 810 µs for 24 slots on a 3090). Each output's sum runs as before: the same archives |
 | `net_update` | the rate term, AdamW and the weight average, per weight |
 | `net_step` | the step gradients summed per group, and their Adam update |
 

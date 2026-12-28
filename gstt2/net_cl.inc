@@ -403,54 +403,68 @@ __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* 
   G[i] = s;
 }
 
-// the matrices' gradients, a 16 x 16 tile per work-group: dW[r][c] = sum over
-// the window's (step, lane) pairs k of DL[k][r]*IN[k][c], 64 pairs at a time
-// through local memory (padding lanes hold zeros).  Tiles: ZX RX CX, ZH RH
-// CH, then O.
+// the matrices' gradients: dW[r][c] = sum over the window's (step, lane)
+// pairs k of DL[k][r]*IN[k][c], 64 pairs at a time through local memory
+// (padding lanes hold zeros).  A work-group of 16 x 16 takes a tile of 64
+// rows of h by 32 columns, 8 outputs a work-item: each pair's values are
+// loaded by 10 work-groups of a slot instead of 80 of 16 x 16 outputs (the
+// loads were most of its time).  An output's sum runs as with one output a
+// work-item: four partial sums by k mod 4 in k's order, then their sum.
+// Tiles: ZX RX CX (DL by IN: rows of h, the inputs' e columns), ZH RH CH
+// (rows of h, h columns), then O (IN by DL: the states' h, ADY's e)
 #define TS 16
+#define TA 64
+#define TB 32
+#define ALL(i, n) _Pragma("unroll") for( int i = 0; i<(n); i++ )
 __kernel __attribute__((reqd_work_group_size(TS, TS, 1)))
 void net_wgemm(__global const float* Q, __global const int* SYM,
                __global const float* AH, __global const float* ARH, __global const float* ADY, __global const float* ADZ, __global const float* ADR, __global const float* ADC,
                __global float* G, __global const uint* LAY, SP sp) {
-  __local float ld[4*TS][TS+1], li[4*TS][TS+1];
-  const int tx = get_local_id(0), ty = get_local_id(1), sl = get_group_id(2);
+  __local float la[4*TS][TA], lb[4*TS][TB];
+  const int tx = get_local_id(0), ty = get_local_id(1), id = ty*TS+tx, sl = get_group_id(2);
   if( !sp.on[sl] ) return;
   const Lay L = lay_of(LAY, sl);
   const int TT = (int)min((uint)T, LAY[sl*LS+3]-sp.w[sl]*T);
   const size_t wb = (size_t)sl*NPS, ab = (size_t)sl*T*NLP;
   Q += wb; G += wb; SYM += ab; AH += (size_t)sl*(T+1)*NLP*H; ARH += ab*H; ADY += ab*E; ADZ += ab*H; ADR += ab*H; ADC += ab*H;
-  const int nX = (H/TS)*(E/TS), nH = (H/TS)*(H/TS);
-  int tile = get_group_id(0), C, o, ddim, inx = 0;
-  __global const float* DL;
-  __global const float* IN = AH;
-  if( tile<3*nX ) {
-    const int m = tile/nX;
-    tile -= m*nX; C = E; ddim = H; inx = 1;
-    o = m==0 ? L.ZX : m==1 ? L.RX : L.CX; DL = m==0 ? ADZ : m==1 ? ADR : ADC;
-  } else if( tile<3*nX+3*nH ) {
-    tile -= 3*nX;
-    const int m = tile/nH;
-    tile -= m*nH; C = H; ddim = H;
-    o = m==0 ? L.ZH : m==1 ? L.RH : L.CH; DL = m==0 ? ADZ : m==1 ? ADR : ADC; IN = m==2 ? ARH : AH;
-  } else {
-    tile -= 3*nX+3*nH; C = H; ddim = E; o = L.O; DL = ADY; IN = AH+NLP*H;     // the states after each step
-  }
-  const int tc = C/TS, r0 = (tile/tc)*TS, c0 = (tile%tc)*TS;
+  const int nA = (H+TA-1)/TA, nBE = (E+TB-1)/TB, nBH = (H+TB-1)/TB;
+  int tile = get_group_id(0), m, nb;
+  if( tile<3*nA*nBE ) { m = tile/(nA*nBE); tile -= m*nA*nBE; nb = nBE; }
+  else if( tile<3*nA*nBE+3*nA*nBH ) { tile -= 3*nA*nBE; m = tile/(nA*nBH); tile -= m*nA*nBH; m += 3; nb = nBH; }
+  else { tile -= 3*nA*nBE+3*nA*nBH; m = 6; nb = nBE; }
+  const int a0 = (tile/nb)*TA, b0 = (tile%nb)*TB;
+  // A: h wide (the errors of Z R C, or the states after each step for O);
+  // B: the inputs (x, h or r*h) or, for O, ADY
+  __global const float* A = m==6 ? AH+NLP*H : m%3==0 ? ADZ : m%3==1 ? ADR : ADC;
+  __global const float* B = m==6 ? ADY : m==5 ? ARH : AH;
+  const int bw = m<3 || m==6 ? E : H;
   const int K = TT*NLP;                 // a multiple of 16
-  float4 acc = 0;
+  float4 acc[4][2];
+  ALL(i, 4) ALL(j, 2) acc[i][j] = 0;
   for( int k0 = 0; k0<K; k0 += 4*TS ) {
-    float dv[4], iv[4];
-    EACH(q, 4) {
-      const int a = k0+q*TS+ty;
-      dv[q] = iv[q] = 0;
-      if( a<K ) { dv[q] = DL[a*ddim+r0+tx]; iv[q] = inx ? Q[SYM[a]*E+c0+tx] : IN[a*H+c0+tx]; }
+    EACH(q, 16) {
+      const int e = id+q*TS*TS, k = e/TA, x = e%TA, a = k0+k;
+      la[k][x] = a<K && a0+x<H ? A[a*H+a0+x] : 0.0f;
     }
-    EACH(q, 4) { ld[q*TS+ty][tx] = dv[q]; li[q*TS+ty][tx] = iv[q]; }
+    EACH(q, 8) {
+      const int e = id+q*TS*TS, k = e/TB, x = e%TB, a = k0+k;
+      lb[k][x] = a<K && b0+x<bw ? (m<3 ? Q[SYM[a]*E+b0+x] : B[a*bw+b0+x]) : 0.0f;
+    }
     barrier(CLK_LOCAL_MEM_FENCE);
-    EACH(q, TS) acc += (float4)(ld[q*4][ty], ld[q*4+1][ty], ld[q*4+2][ty], ld[q*4+3][ty])*(float4)(li[q*4][tx], li[q*4+1][tx], li[q*4+2][tx], li[q*4+3][tx]);
+    EACH(q, TS) {
+      float4 av[4], bv[2];
+      ALL(i, 4) av[i] = (float4)(la[q*4][ty+i*TS], la[q*4+1][ty+i*TS], la[q*4+2][ty+i*TS], la[q*4+3][ty+i*TS]);
+      ALL(j, 2) bv[j] = (float4)(lb[q*4][tx+j*TS], lb[q*4+1][tx+j*TS], lb[q*4+2][tx+j*TS], lb[q*4+3][tx+j*TS]);
+      ALL(i, 4) ALL(j, 2) acc[i][j] += av[i]*bv[j];
+    }
     barrier(CLK_LOCAL_MEM_FENCE);
   }
-  G[o+(r0+ty)*C+c0+tx] = (acc.x+acc.y)+(acc.z+acc.w);
+  const int o = m==0 ? L.ZX : m==1 ? L.RX : m==2 ? L.CX : m==3 ? L.ZH : m==4 ? L.RH : m==5 ? L.CH : L.O;
+  ALL(i, 4) ALL(j, 2) {
+    const int a = a0+ty+i*TS, b = b0+tx+j*TS;
+    const float4 v = acc[i][j];
+    if( a<H && b<bw ) G[m==6 ? o+b*H+a : o+a*bw+b] = (v.x+v.y)+(v.z+v.w);
+  }
 }
 
 // the rate term and Adam, per weight; the weight average.  GSE: each
@@ -708,8 +722,9 @@ struct NetClBatch {
   // trains every slot to its end (or its early stop); false: the device failed
   bool Train(double t0) {
     const NetOpt& o0 = Ts[0]->o;
-    const size_t np = size_t(NPS), h = size_t(o0.h), he = h/16*(size_t(o0.e)/16), Sz = size_t(S);
-    const size_t ntiles = 4*he+3*(h/16)*(h/16);                 // net_wgemm's: ZX RX CX and O, ZH RH CH
+    const size_t np = size_t(NPS), h = size_t(o0.h), Sz = size_t(S);
+    const size_t nA = (h+63)/64, nBE = (size_t(o0.e)+31)/32, nBH = (h+31)/32;
+    const size_t ntiles = 4*nA*nBE+3*nA*nBH;                    // net_wgemm's: ZX RX CX and O, ZH RH CH
     qword units = 0;                                            // slot-steps done
     std::vector<float> loss;
     for( long bs = 0; D.ok; bs++ ) {
