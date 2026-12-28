@@ -24,9 +24,7 @@ enum { MODE_RAW = 0, MODE_BANK = 1, MODE_X86 = 16 };
 static const char* const kModeName[2] = {"raw", "bank"};
 
 struct Opt {
-  int threads = 0, verbose = 0, quiet = 0, verify = 0;
-  int device = -1;                   // -d: an OpenCL device; negative or missing: the host
-  bool devset = false;               // without -d: the first GPU, else the host
+  int threads = 0, verbose = 0, quiet = 0, verify = 0, device = -1;
   int net = 2;                   // 0 bank only, 1 always the network, 2 try it and keep the smaller
   int x86 = 2;                   // 0 off, 1 always, 2 when the segment looks like x86 code
   int search = 1;                // rounds of the context search
@@ -1104,8 +1102,8 @@ static void Usage() {
     "                                           the kernels, time the memory)\n"
     "options:\n"
     "  -d N        run the bank and train the network on OpenCL device N (gstt2 l\n"
-    "              lists them; default: the first GPU).  -d -1, a device that is\n"
-    "              not there, no GPU, or what the device fails at: the host.  The\n"
+    "              lists them).  Without it, with -d -1 (any N below 0) or an N\n"
+    "              not listed, and where the device fails, the host does.  The\n"
     "              archives are the same format: either decodes them\n"
     "  -v          statistics    -q  quiet    -k  verify each segment by decoding it\n"
     "  -t N        threads (all cores)\n"
@@ -1230,7 +1228,7 @@ int main(int argc, char** argv) {
       case 'M': O.s.M = atof(val()); break;
       case 'S': O.s.cap = uint(std::min(4294967295.0, std::max(1.0, atof(val())))); break;
       case 't': O.threads = atoi(val()); break;
-      case 'd': O.device = atoi(val()); O.devset = true; break;
+      case 'd': O.device = atoi(val()); break;
       case 'v': O.verbose++; break;
       case 'k': O.verify = 1; break;
       case 'K': g_cl_cache = val(); break;
@@ -1254,19 +1252,13 @@ int main(int argc, char** argv) {
   // (tells an old executable from a new one in a log)
   if( O.verbose ) fprintf(stderr, "gstt2 built " __DATE__ " " __TIME__ "\n");
   OclDev dev;
-  if( strchr("cadx", cmd) ) {
+  if( O.device>=0 && strchr("cadx", cmd) ) {
     // (after a failure, in a new process: it may still need a while)
-    auto pause = [](int k) { std::this_thread::sleep_for(std::chrono::seconds(1<<k)); };
-    if( !O.devset ) {
-      O.device = OclFirstGpu();
-      for( int k = 0; k<3 && g_re.total && O.device<0; k++ ) { pause(k); O.device = OclFirstGpu(); }
-    }
-    if( O.device>=0 ) {
-      for( int k = 0; k<3 && g_re.total && !dev.Open(O.device, O.verbose); k++ ) { dev.Close(); pause(k); }
-      if( dev.ok || dev.Open(O.device, O.verbose) ) { g_ocl = &dev; if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", O.device, dev.name.c_str()); }
-      else fprintf(stderr, "gstt2: running on the host\n");
-    } else if( O.verbose ) fprintf(stderr, "gstt2: running on the host (%s)\n", O.devset ? "-d below 0" : "no OpenCL GPU");
+    for( int k = 0; k<3 && g_re.total && !dev.Open(O.device, O.verbose); k++ ) { dev.Close(); std::this_thread::sleep_for(std::chrono::seconds(1<<k)); }
+    if( dev.ok || dev.Open(O.device, O.verbose) ) { g_ocl = &dev; if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", O.device, dev.name.c_str()); }
+    else fprintf(stderr, "gstt2: running on the host\n");
   }
+  if( O.device<0 && O.verbose && strchr("cadx", cmd) ) fprintf(stderr, "gstt2: running on the host (no -d, or -d below 0)\n");
   // the progress line, on a terminal
   g_line_stop = [] { g_prog.Stop(); };
   const double before = g_re.secs;               // what an earlier process took (relaunch.inc)
