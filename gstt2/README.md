@@ -147,6 +147,16 @@ builds, on any compiler, and on an OpenCL device. This was checked with
 `-march=x86-64` and `-march=x86-64-v3` builds, and with Intel's CPU runtime
 and PoCL as devices.
 
+The host's trainer fuses the multiply-adds of its two products (`MV` and
+`OG` in `train.inc`, by `#pragma clang fp contract(fast)`; the rest builds
+with `-ffp-contract=off`). Its model need not match the device's, and each
+sum runs in the same order as unfused, so AVX2 and AVX-512 builds give the
+same model, for any `-t`. On the host alone (`-t 4`, Ice Lake): training
+book1 31.3 s before, 27.2 s fused (193,383 and 193,207 B), wcc386 27.8 and
+21.5 s (210,804 and 210,935 B), f05_200.bmp 30.1 and 25.4 s (25,213 B
+both). ISPC compiled `MV` to the same speed as the C++ vectors (1.47 µs for
+64 × 64 and 16 lanes, 0.94 fused, the C++ 0.85), so it is not used.
+
 OpenCL is optional. `gc.sh` uses the Khronos headers when they are installed
 (`opencl-headers`). The OpenCL library is loaded at run time, so a build
 without a runtime still works on the host.

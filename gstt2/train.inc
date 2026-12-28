@@ -264,18 +264,32 @@ struct NetTrainer {
   }
 
   // ---- products over 16-lane vectors ----
+  // These two take most of the host's training.  Their multiply-adds are
+  // fused (the host's model need not match the device's, nor run the same
+  // operations as the program elsewhere, built with -ffp-contract=off): a
+  // 64 x 64 MV for 16 lanes took 1.47 us on Ice Lake with AVX-512 and 0.85
+  // fused, 2.03 and 1.54 with AVX2 (4 rows a pass: 8 spill there); OG 1.35
+  // and 1.17 times as fast.  Each sum runs in the same order as unfused, so
+  // AVX2 and AVX-512 builds give the same model.  (ISPC compiled MV to the
+  // same speed as these: 1.47 us unfused, 0.94 fused.)
+#if defined(__AVX512F__)
+  enum { MV_ROWS = 8 };
+#else
+  enum { MV_ROWS = 4 };
+#endif
   // out[i] (+)= sum_j W[i][j] in[j]
   static void MV(const float* W, int R, int C, const v16f* in, v16f* out, bool acc) {
+#pragma clang fp contract(fast)
     int i = 0;
-    for( ; i+8<=R; i += 8 ) {
-      v16f a[8];
-      for( int k = 0; k<8; k++ ) a[k] = acc ? out[i+k] : vs(0);
+    for( ; i+MV_ROWS<=R; i += MV_ROWS ) {
+      v16f a[MV_ROWS];
+      for( int k = 0; k<MV_ROWS; k++ ) a[k] = acc ? out[i+k] : vs(0);
       const float* w = W+size_t(i)*C;
       for( int j = 0; j<C; j++ ) {
         const v16f x = in[j];
-        for( int k = 0; k<8; k++ ) a[k] += x*w[size_t(k)*C+j];
+        for( int k = 0; k<MV_ROWS; k++ ) a[k] += x*w[size_t(k)*C+j];
       }
-      for( int k = 0; k<8; k++ ) out[i+k] = a[k];
+      for( int k = 0; k<MV_ROWS; k++ ) out[i+k] = a[k];
     }
     for( ; i<R; i++ ) {
       v16f a = acc ? out[i] : vs(0);
@@ -285,6 +299,7 @@ struct NetTrainer {
   }
   // Gr[i][j] += sum_t sum_lanes a[t][i] b[t][j]
   static void OG(float* Gr, int R, int C, const v16f* a, int as, const v16f* b, int bs, int T) {
+#pragma clang fp contract(fast)
     for( int i = 0; i<R; i += 4 ) for( int j = 0; j<C; j += 4 ) {
       const int ri = std::min(4, R-i), cj = std::min(4, C-j);
       v16f s[4][4] = {};
