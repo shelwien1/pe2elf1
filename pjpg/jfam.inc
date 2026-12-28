@@ -126,6 +126,13 @@ enum { JH_N = 257 + 256, JV_NH = 20 };
 // in the four first mixers JV_WM, its counters' rate 2^-JV_MR, and its
 // states JV_MS (JModel::mt_state())
 enum { JV_NM = 21, JV_WM = 1 << 14, JV_MR = 5, JV_MS = 80 };
+// (version 148) the candidate's state at a decision, its rows of the fourth
+// mixer and the final one (jv_fam's WH): the candidate's bit and the
+// counter's confidence in it (its stretch against that bit below 0, under
+// 256, under 768, more), or where the candidate's value is outside the
+// decision's range how (mdv), 12 states, each by how the candidate was found
+// and its misses (mt_state() / 5), 15
+enum { JV_MHS = 12, JV_MH = JV_MHS * 15 };
 // (version 142) the prefix counters' input to the value mixers: JV_NP
 // (JModel's px_line(), jv_fam's pxl); its weights' start in the four first
 // mixers JV_WM, as the match model's; (version 146) the same counter's
@@ -366,6 +373,14 @@ struct jv_fam {
   u32* row[16];      // the rows selected
   u32 *zrow, *gt;    // the distance counters (z's rows), the sign counters
   i32 *W[4], *WF;    // the mixers' weights
+  // (version 148) where mvh, the fourth mixer's rows and the final one's by
+  // the candidate's state (JV_MH x 16 rows of JV_NIN, then as many of 8:
+  // hopen(), on the first decision that takes them), their start each the
+  // fourth mixer's row of pin 0 (its eighth) and the final one's first row
+  // (wh3, whf: wire()'s, prime_w()'s)
+  i32* WH;
+  bool mvh;
+  i32 wh3[16 * JV_NIN], whf[16 * 8];
   jv_apm A[3];
   i32 wm[3];         // the mixers' rows selected (m0, m1, m2), times 16
   sz ar0, ar1;       // the APMs'
@@ -457,26 +472,39 @@ struct jv_fam {
   i32 mcv;
   int mb, mexp, mi;
   u16 mp[JV_MS * 8];
+  // (version 148) where the candidate's value is outside the decision's
+  // range (mset()): 1 it is 0 under the range, 2 not 0 under it, 3 at or
+  // over its end under twice it, 4 more; 0 inside or no candidate
+  int mdv;
   // (a decision whether the magnitude is a or more, given lo or more and,
   // where b, under b)
   INLINE void mset(int K, i64 a, i64 lo, i64 b) {
-    if (!mon) return;
-    const i64 c = q_abs(mcv);
-    if (c < lo || (b && c >= b)) {
-      x[JV_NM] = 0, mexp = -1;
+    if (!mon) {
+      mdv = 0;
       return;
     }
+    const i64 c = q_abs(mcv);
+    if (c < lo || (b && c >= b)) {
+      x[JV_NM] = 0, mexp = -1, mdv = c < lo ? (c ? 2 : 1) : c < 2 * b ? 3 : 4;
+      return;
+    }
+    mdv = 0;
     if (K == 0 && mcv) K = 4;
     mexp = c >= a, mi = mb * 8 + K;
     const i32 s = jv_stretch(mp[mi]);
     x[JV_NM] = mexp ? s : -s;
   }
   INLINE void mset_sign(i64 m) {
-    if (!mon) return;
-    if (!mcv || q_abs(mcv) != m) {
-      x[JV_NM] = 0, mexp = -1;
+    if (!mon) {
+      mdv = 0;
       return;
     }
+    if (!mcv || q_abs(mcv) != m) {
+      const i64 c = q_abs(mcv);
+      x[JV_NM] = 0, mexp = -1, mdv = c < m ? (c ? 2 : 1) : c < 2 * m ? 3 : 4;
+      return;
+    }
+    mdv = 0;
     mexp = mcv < 0, mi = mb * 8 + 1;
     const i32 s = jv_stretch(mp[mi]);
     x[JV_NM] = mexp ? s : -s;
@@ -587,11 +615,11 @@ struct jv_fam {
     rc = nullptr, t = nullptr;
     dirm = nullptr, dirn = 0, pkm = 0;
     for (int i = 0; i < 4; i++) W[i] = nullptr;
-    WF = nullptr;
+    WF = nullptr, WH = nullptr, mvh = false;
     for (int i = 0; i < 3; i++) A[i].t = nullptr;
     pmu8 = ps8 = pin = pin2 = 0;
     hf = nullptr, hpc = 0;
-    mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0;
+    mon = false, mcv = 0, mb = 0, mexp = -1, mi = 0, mdv = 0;
     for (int i = 0; i < JV_MS * 8; i++) mp[i] = 49152;
     pxl = nullptr, pxc = 0, pxd = pxi = 0, pxs = pxv = pxw = 0;
     dry = meter = false, cost = 0;
@@ -647,7 +675,7 @@ struct jv_fam {
     for (int i = 0; i < 3; i++) mem_free(asnap_[i]), asnap_[i] = nullptr;
 #endif
     for (int i = 0; i < 4; i++) mem_free(W[i]), W[i] = nullptr;
-    mem_free(WF), WF = nullptr;
+    mem_free(WF), WF = nullptr, mem_free(WH), WH = nullptr;
     for (int i = 0; i < 3; i++)
       if (A[i].t) A[i].Quit();
     if (dirm) tc_unmap(dirm, dirn), dirm = nullptr, dirn = 0, pkm = 0;
@@ -685,6 +713,22 @@ struct jv_fam {
     // (the final mixer's unused inputs are zeros: their weights never move)
     for (int k = 0; k < 3; k++) A[k].Init(apm_rows(k));
     hzero();
+    whsnap();
+  }
+  // (version 148) the start of the rows by the candidate's state (wh3, whf)
+  void whsnap() {
+    memcpy(wh3, W[3] + (sz)8 * 16 * JV_NIN, sizeof wh3);
+    memcpy(whf, WF, sizeof whf);
+  }
+  // (version 148) the rows by the candidate's state, made as the first
+  // decision takes them: an archive without a plane whose blocks repeat
+  // never takes their 0.35 MB a family
+  NOINLINE void hopen() {
+    WH = (i32*)mem_alloc((sz)JV_MH * 16 * (JV_NIN + 8) * sizeof(i32));
+    for (int j = 0; j < JV_MH; j++) {
+      memcpy(WH + (sz)j * 16 * JV_NIN, wh3, sizeof wh3);
+      memcpy(WH + (sz)JV_MH * 16 * JV_NIN + (sz)j * 16 * 8, whf, sizeof whf);
+    }
   }
   // the APMs' rows: a0's and a1's contexts' 16 each, the third's 32 x 16
   static sz apm_rows(int k) { return (sz)(k == 0 ? C::kS0 : k == 1 ? C::kS1 : 32) * 16; }
@@ -737,6 +781,7 @@ struct jv_fam {
       memcpy(w, q, sizeof(i32) * n), q += n;
     }
     hzero();
+    whsnap();
     rates(true), lrb = C::lrb / 2;
   }
   // the rates: a primed start's (C::lrp, lrfp), or the plain one's (C::lr,
@@ -913,13 +958,27 @@ struct jv_fam {
     x[19] = pin2;
 #endif
     if (pxl) pxset();
-    int s3 = q_clamp<i32>((pin + 2048) >> 8, 0, 15);
+    const int s3 = q_clamp<i32>((pin + 2048) >> 8, 0, 15);
     const sz nx = (sz)n * JV_NIN;
-    i32* const wk[4] = {wb[0] + nx, wb[1] + nx, wb[2] + nx, W[3] + (sz)(s3 * 16) * JV_NIN + nx};
+    i32* w3 = W[3] + (sz)(s3 * 16) * JV_NIN + nx;
+    i32* wf = wfb + (sz)n * 8;
+    // (version 148) the candidate's state picks the fourth mixer's row and
+    // the final one's (the drawn set 1.1 % smaller, mma.jpg 0.5 %)
+    if (mvh && (mexp >= 0 || mdv)) {
+      int h;
+      if (mexp >= 0) {
+        const i32 sm = mexp ? x[JV_NM] : -x[JV_NM];
+        h = mexp * 4 + (sm < 0 ? 0 : sm < 256 ? 1 : sm < 768 ? 2 : 3);
+      } else
+        h = 7 + mdv;
+      h = h * 15 + mb / 5;
+      if (!WH) hopen();
+      w3 = WH + (sz)h * 16 * JV_NIN + nx, wf = WH + (sz)JV_MH * 16 * JV_NIN + ((sz)h * 16 + (sz)n) * 8;
+    }
+    i32* const wk[4] = {wb[0] + nx, wb[1] + nx, wb[2] + nx, w3};
     alignas(32) i32 y[8];
     jv_dot4(wk, x, y);
     y[4] = 256, y[5] = y[6] = y[7] = 0;
-    i32* wf = wfb + (sz)n * 8;
 #ifdef PJPG_AVX2
     // (jv_dot<8>() a product at a time: on the way to the coder, sooner
     // than in lanes; the inputs past y[4] are 0)
