@@ -43,9 +43,11 @@ typedef uint64_t qword;
 
 #ifdef __GNUC__
 #define INLINE __attribute__((always_inline)) inline
+#define NOINLINE __attribute__((noinline))
 #define ALIGN(n) __attribute__((aligned(n)))
 #else
 #define INLINE __forceinline
+#define NOINLINE __declspec(noinline)
 #define ALIGN(n) __declspec(align(n))
 #endif
 

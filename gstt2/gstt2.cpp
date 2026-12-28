@@ -655,36 +655,84 @@ static void Admit(SegJob& j, const Opt& O) {
                         T.o.epochs, T.nw, T.nw*T.ns, T.o.lr, j.from ? (", from "+j.from->from).c_str() : "");
 }
 
-// the host trains a batch's networks in teams of up to nb threads (a
-// step's lane groups), each team one network after another.  Smaller teams
-// wait less at their barriers: on 4 threads of Ice Lake one network trained
-// by all 4 spent a fifth of its time there.  A network trains the same
-// whatever its team
-static void HostTrainBatch(const std::vector<NetTrainer*>& Ts, Pool& pool, double t0) {
-  const int nT = int(Ts.size()), P = pool.n_threads;
-  int nb = Ts[0]->nb;
-  for( const NetTrainer* T : Ts ) nb = std::min(nb, T->nb);
-  const int size = std::max(1, std::min(nb, P/nT)), teams = std::max(1, std::min(nT, P/size));
-  std::vector<std::unique_ptr<NetTrainer::HostRun>> R;
-  for( int k = 0; k<teams; k++ ) R.emplace_back(new NetTrainer::HostRun(size));
-  std::vector<int> cur(teams, 0);                // a team's network: written by its member 0 between its barriers
-  std::atomic<int> next(0);
-  pool.Run(teams*size, [&](int job, int) {
-    const int tm = job/size, j = job%size;
-    NetTrainer::HostRun& r = *R[tm];
-    for( ;; ) {
-      if( j==0 ) cur[tm] = next.fetch_add(1);
-      r.bar.Wait();
-      const int k = cur[tm];
-      if( k>=nT ) return;
-      Ts[k]->HostTrain(r, j, t0);
-      r.bar.Wait();
-      if( j==0 ) Ts[k]->Release();
+// The host trains a batch's networks: a queue of their jobs, a lane group's
+// window or a step group's update each, that every thread takes from until
+// all are trained.  A network has only nb jobs at a time (four windows of
+// about a millisecond), so those with the most work left go first: they end
+// together, and no thread runs out before that.  (Teams of threads, each
+// with a network, left the threads of the short segments idle: a third of
+// enwik8's training on 16 threads.)
+struct TrainQueue {
+  struct Run { NetTrainer* T; int next = 0, end = 0, left = 0; };
+  std::vector<Run> R;
+  std::mutex mx;
+  std::condition_variable cv;
+  std::atomic<int> ready{0}, live{0};            // jobs to take, networks to train
+  int started = 0, spinning = 0, asleep = 0;
+
+  // a job of the network with the most work left; of the thread's last one
+  // while that is within an epoch of it: its weights are in the cache
+  int Pick(int last) const {
+    int b = -1;
+    long bl = -1;
+    for( int k = 0; k<int(R.size()); k++ ) if( R[k].next<R[k].end ) {
+      const NetTrainer& T = *R[k].T;
+      const long l = T.HostLeft()+(k==last ? long(T.nw)*T.ng : 0);
+      if( l>bl ) { bl = l; b = k; }
     }
-  });
+    return b;
+  }
+  // the next phase of network k, by the thread that ended the last one
+  void Advance(int k, std::unique_lock<std::mutex>& l) {
+    Run& r = R[k];
+    l.unlock();
+    const int n = r.T->HostNext();
+    if( !n ) r.T->Release();
+    l.lock();
+    r.next = 0; r.end = r.left = n;
+    ready += n;
+    if( !n && --live==0 ) { cv.notify_all(); return; }
+    // this thread takes one, the waiting ones that spin the next
+    for( int w = std::min(asleep, n-1-spinning); w>0; w-- ) cv.notify_one();
+  }
+  void Work() {
+    std::unique_lock<std::mutex> l(mx);
+    int last = -1;
+    while( live ) {
+      if( started<int(R.size()) ) { Advance(started++, l); continue; }
+      const int k = Pick(last);
+      if( k<0 ) {
+        spinning++;
+        l.unlock();
+        for( int i = 0; i<4000 && !ready && live; i++ ) {
+#if defined(__SSE2__)
+          _mm_pause();
+#endif
+        }
+        l.lock();
+        spinning--;
+        if( !ready && live ) { asleep++; cv.wait(l, [&] { return ready || !live; }); asleep--; }
+        continue;
+      }
+      Run& r = R[k];
+      const int job = r.next++;
+      ready--;
+      last = k;
+      l.unlock();
+      r.T->HostJob(job);
+      l.lock();
+      if( --r.left==0 ) Advance(k, l);
+    }
+  }
+};
+static void HostTrainBatch(const std::vector<NetTrainer*>& Ts, Pool& pool, double t0) {
+  TrainQueue Q;
+  for( NetTrainer* T : Ts ) { T->hr = NetTrainer::HostRun(); T->hr.t0 = t0; Q.R.push_back({T}); }
+  Q.live = int(Ts.size());
+  pool.Run(pool.n_threads, [&](int, int) { Q.Work(); });
 }
 
-// the batch's networks, trained together on the device, or by teams of the
+// the batch's networks, trained together on the device, or by the
 // host's threads
 static void TrainBatch(std::vector<std::unique_ptr<SegJob>>& B) {
   std::vector<NetTrainer*> Ts;
@@ -796,11 +844,11 @@ static void FinishSegment(SegJob& j, const Files& files, const Opt& O, Pool& poo
 
 // the segments from s0 on: batches of segments prepared, their networks
 // trained together, then each finished and written in order.  A segment
-// joins a batch if it trains as long as the batch's first (from a start or
-// not), with as many lanes a step, and if it is not waiting for its start:
-// its class has none yet, and a network of the batch may become it (one of
-// 1 MiB or more, trained from scratch).  Any batch gives the archive that
-// one segment at a time gives
+// joins a batch unless it is waiting for its start: its class has none yet,
+// and a network of the batch may become it (one of 1 MiB or more, trained
+// from scratch).  A device's batch also has slots, for networks that train
+// as long as its first (from a start or not), with as many lanes a step.
+// Any batch gives the archive that one segment at a time gives
 static void EncodeSegments(const std::vector<std::vector<Piece>>& segs, size_t s0, const Files& files, const Opt& O, Pool& pool, Wr& out) {
   const int ns = int(segs.size());
   std::unique_ptr<SegJob> next;                  // prepared, for the next batch
@@ -823,18 +871,18 @@ static void EncodeSegments(const std::vector<std::vector<Piece>>& segs, size_t s
       if( !B.empty() && bytes+j.n>(qword(128)<<20) ) break;
       if( j.T ) {
         if( Ts.empty() ) {
-          // the host: one network a thread (HostTrainBatch)
-          slots = NetClOn() ? std::max(1, NetClSlots(O.no.h, j.T->nb*16, O.slots)) : O.slots ? O.slots : pool.n_threads;
+          // the host: the more networks, the longer all its threads have work
+          slots = NetClOn() ? std::max(1, NetClSlots(O.no.h, j.T->nb*16, O.slots)) : O.slots ? O.slots : ns;
           // auto: the segments left in even batches on a device (24 in 20 slots:
           // 12 and 12)
           const int left = ns-j.si, nbat = (left+slots-1)/slots;
-          if( !O.slots && NetClOn() ) slots = std::max(1, (left+nbat-1)/nbat);   // the host: batches of its threads, the rest in bigger teams
+          if( !O.slots && NetClOn() ) slots = std::max(1, (left+nbat-1)/nbat);
         }
         const NetStart* f = StartOf(j, O);
         bool fits = int(Ts.size())<slots;
         if( fits && !Ts.empty() ) {
           const NetTrainer& a = *Ts[0];
-          fits = a.nb==j.T->nb && a.o.epochs==(f ? O.ft : O.no.epochs);
+          fits = !NetClOn() || (a.nb==j.T->nb && a.o.epochs==(f ? O.ft : O.no.epochs));
           for( auto& k : B ) if( O.ft && !f && k->T && k->cls==j.cls && !k->from && k->n>=START_MIN ) fits = false;
           if( fits ) { Ts.push_back(j.T.get()); fits = NetClFits(Ts); Ts.pop_back(); }
         }

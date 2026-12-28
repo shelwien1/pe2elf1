@@ -16,13 +16,22 @@
 // the quantizer starts at qf with the steps at qs*rms; the size penalty ramps
 // from r0 to r1; the weights are averaged over the last 20%.
 //
-// Lane groups train on a team of threads that meets at spin barriers: one
-// group per thread at a time, gradients summed in group order, then Adam by
-// tensor.  The model does not depend on the thread count.
+// The threads take a step's lane groups one at a time, then its updates (the
+// gradients summed in group order, Adam, by tensor), from whichever network
+// of a batch has work.  The model does not depend on the thread count.
 
 typedef float v16f __attribute__((vector_size(64)));
+typedef float v16u __attribute__((vector_size(64), aligned(4)));      // at any address
+typedef float v8f __attribute__((vector_size(32)));
+typedef float v4f __attribute__((vector_size(16)));
 static INLINE v16f vs(float x) { return x-(v16f){}; }
-static INLINE float hsum(v16f a) { float s = 0; for( int i = 0; i<16; i++ ) s += a[i]; return s; }
+static INLINE v16f ld(const float* p) { return *(const v16u*)p; }
+// by halves: the same sum whatever the vectors' width
+static INLINE float hsum(v16f a) {
+  const v8f b = __builtin_shufflevector(a, a, 0, 1, 2, 3, 4, 5, 6, 7)+__builtin_shufflevector(a, a, 8, 9, 10, 11, 12, 13, 14, 15);
+  const v4f c = __builtin_shufflevector(b, b, 0, 1, 2, 3)+__builtin_shufflevector(b, b, 4, 5, 6, 7), d = c+__builtin_shufflevector(c, c, 2, 3, 0, 1);
+  return d[0]+d[1];
+}
 static INLINE v16f vmax(v16f a, v16f b) { return a>b ? a : b; }
 static INLINE v16f vmin(v16f a, v16f b) { return a<b ? a : b; }
 static INLINE v16f vround(v16f x) {           // to nearest, ties up: floor(x+0.5)
@@ -36,6 +45,7 @@ static INLINE v16f vround(v16f x) {           // to nearest, ties up: floor(x+0.
 }
 // e^x, |x| < 80; relative error ~2e-7
 static INLINE v16f vexp(v16f x) {
+#pragma clang fp contract(fast)
   x = vmin(vmax(x, vs(-80)), vs(80));
   const v16f k = vround(x*1.44269504f);
   const v16f r = x-k*0.693147181f;
@@ -154,22 +164,24 @@ struct NetTrainer {
   };
   std::vector<Grp> G;
   // a window's activations, the backward pass's input: a thread's own,
-  // whichever group and trainer it works on (1.7 MB for h64 e32 T32; as a
-  // group's, 140 MB for a segment of 1312 lanes, a step's groups
-  // elsewhere in memory each step)
+  // whichever group and trainer it works on (0.65 MB for h64 e32 T32, and
+  // 0.45 as OG takes them; a group's own were 140 MB for a segment of 1312
+  // lanes, a step's groups elsewhere in memory each step)
   struct Act {
-    std::vector<v16f> x, h, z, r, rh, c, y, mz, mr, mc, my, mg, dy, dg, dz, dr, dc;
+    std::vector<v16f> x, h, z, r, c, dy, dg;   // by step; the backward pass leaves dz, dr and dc in z, r and c
+    std::vector<v16f> px, ph, pr, pa;          // OG's panels of x, of h, of r*h, of the other side
     std::vector<int> sym;
   };
   Act& Acts() const {
     static thread_local Act a;
-    const size_t T = size_t(o.T), h = size_t(o.h), e = size_t(o.e);
-    if( a.z.size()<T*h || a.x.size()<T*e || a.mg.size()<T ) {
-      for( auto* v : {&a.z, &a.r, &a.rh, &a.c, &a.mz, &a.mr, &a.mc, &a.dz, &a.dr, &a.dc} ) v->resize(std::max(v->size(), T*h));
-      a.h.resize(std::max(a.h.size(), (T+1)*h));
-      for( auto* v : {&a.x, &a.y, &a.my, &a.dy} ) v->resize(std::max(v->size(), T*e));
-      a.mg.resize(std::max(a.mg.size(), T)); a.dg.resize(std::max(a.dg.size(), T));
-      a.sym.resize(std::max(a.sym.size(), T*16));
+    const size_t T = size_t(o.T), h = size_t(o.h)+OG_Q, e = size_t(o.e)+OG_Q;
+    if( a.z.size()<T*h || a.x.size()<T*e || a.dg.size()<T ) {
+      auto need = [](std::vector<v16f>& v, size_t k) { if( v.size()<k ) v.resize(k); };
+      for( auto* v : {&a.z, &a.r, &a.c, &a.pr, &a.pa} ) need(*v, T*h);
+      for( auto* v : {&a.h, &a.ph} ) need(*v, (T+1)*h);
+      for( auto* v : {&a.x, &a.dy, &a.px} ) need(*v, T*e);
+      need(a.pa, T*e); need(a.dg, T);
+      if( a.sym.size()<T*16 ) a.sym.resize(T*16);
     }
     return a;
   }
@@ -277,53 +289,111 @@ struct NetTrainer {
   }
 
   // ---- products over 16-lane vectors ----
-  // These two take most of the host's training.  Their multiply-adds are
-  // fused (the host's model need not match the device's, nor run the same
-  // operations as the program elsewhere, built with -ffp-contract=off): a
-  // 64 x 64 MV for 16 lanes took 1.47 us on Ice Lake with AVX-512 and 0.85
-  // fused, 2.03 and 1.54 with AVX2 (4 rows a pass: 8 spill there); OG 1.35
-  // and 1.17 times as fast.  Each sum runs in the same order as unfused, so
-  // AVX2 and AVX-512 builds give the same model.  (ISPC compiled MV to the
-  // same speed as these: 1.47 us unfused, 0.94 fused.)
+  // MV and OG are most of the host's training.  Their multiply-adds are fused
+  // (the program is built with -ffp-contract=off; the host's model need not
+  // match a device's).  Only sums with one product a step are: which of two
+  // to fuse is the compiler's choice, and AVX2 and AVX-512 builds then trained
+  // different models.  They keep as many sums as there are registers and OG
+  // reads its inputs packed: for h64, with AVX2 on Ice Lake, an MV takes 1.44
+  // us (4 rows a pass 1.61, 8 spill: 2.43) and an OG 60 (89 for 4 x 4
+  // unpacked); with AVX-512 1.41 and 46 (62).
 #if defined(__AVX512F__)
-  enum { MV_ROWS = 8 };
+  enum { MV_ROWS = 8, OG_P = 4, OG_Q = 4 };
 #else
-  enum { MV_ROWS = 4 };
+  enum { MV_ROWS = 6, OG_P = 2, OG_Q = 3 };
 #endif
-  // out[i] (+)= sum_j W[i][j] in[j]
-  static void MV(const float* W, int R, int C, const v16f* in, v16f* out, bool acc) {
+  template <int N> static INLINE void Rows(const float* W, int C, const v16f* in, v16f* out, bool acc) {
 #pragma clang fp contract(fast)
+    v16f a[N];
+    for( int k = 0; k<N; k++ ) a[k] = acc ? out[k] : vs(0);
+    for( int j = 0; j<C; j++ ) { const v16f x = in[j]; for( int k = 0; k<N; k++ ) a[k] += x*W[size_t(k)*C+j]; }
+    for( int k = 0; k<N; k++ ) out[k] = a[k];
+  }
+  // out[i] (+)= sum_j W[i][j] in[j]
+  static NOINLINE void MV(const float* W, int R, int C, const v16f* in, v16f* out, bool acc) {
     int i = 0;
-    for( ; i+MV_ROWS<=R; i += MV_ROWS ) {
-      v16f a[MV_ROWS];
-      for( int k = 0; k<MV_ROWS; k++ ) a[k] = acc ? out[i+k] : vs(0);
-      const float* w = W+size_t(i)*C;
-      for( int j = 0; j<C; j++ ) {
-        const v16f x = in[j];
-        for( int k = 0; k<MV_ROWS; k++ ) a[k] += x*w[size_t(k)*C+j];
+    for( ; i+MV_ROWS<=R; i += MV_ROWS ) Rows<MV_ROWS>(W+size_t(i)*C, C, in, out+i, acc);
+    for( ; i+4<=R; i += 4 ) Rows<4>(W+size_t(i)*C, C, in, out+i, acc);
+    for( ; i<R; i++ ) Rows<1>(W+size_t(i)*C, C, in, out+i, acc);
+  }
+  // T steps of R rows a as panels of N rows by time: by row, 32 steps of 64
+  // rows are 4 KB apart, all in the same few sets of the L1
+  template <int N> static void Pack(const v16f* a, int R, int T, v16f* p) {
+    for( int i = 0; i<R; i += N ) for( int t = 0; t<T; t++ ) for( int k = 0; k<N; k++ ) *p++ = i+k<R ? a[size_t(t)*R+i+k] : vs(0);
+  }
+  // Gr[i][j] += sum_t sum_lanes a[t][i] b[t][j], from a's panels of OG_P and
+  // b's of OG_Q, of T steps each; b's have TB, from the first or a later one
+  static NOINLINE void OG(float* Gr, int R, int C, const v16f* pa, const v16f* pb, int T, int TB) {
+#pragma clang fp contract(fast)
+    for( int i0 = 0; i0<R; i0 += 8 ) for( int j = 0; j<C; j += OG_Q ) for( int i = i0; i<std::min(R, i0+8); i += OG_P ) {
+      const float *A = (const float*)(pa+size_t(i)*T), *B0 = (const float*)(pb+size_t(j)*TB);
+      const int cp = std::min<int>(OG_P, R-i), cq = std::min<int>(OG_Q, C-j);
+#if defined(__AVX512F__)
+      v16f s[OG_P][OG_Q] = {};
+      for( int t = 0; t<T; t++, A += OG_P*16, B0 += OG_Q*16 )
+        for( int q = 0; q<OG_Q; q++ ) { const v16f b = *(const v16f*)(B0+q*16); for( int p = 0; p<OG_P; p++ ) s[p][q] += *(const v16f*)(A+p*16)*b; }
+      for( int p = 0; p<cp; p++ ) for( int q = 0; q<cq; q++ ) Gr[size_t(i+p)*C+j+q] += hsum(s[p][q]);
+#else
+      v8f s[2][OG_P][OG_Q] = {};
+      for( int t = 0; t<T; t++, A += OG_P*16, B0 += OG_Q*16 ) for( int f = 0; f<2; f++ ) {
+        v8f a[OG_P];
+        for( int p = 0; p<OG_P; p++ ) a[p] = *(const v8f*)(A+p*16+f*8);
+        for( int q = 0; q<OG_Q; q++ ) { const v8f b = *(const v8f*)(B0+q*16+f*8); for( int p = 0; p<OG_P; p++ ) s[f][p][q] += a[p]*b; }
       }
-      for( int k = 0; k<MV_ROWS; k++ ) out[i+k] = a[k];
-    }
-    for( ; i<R; i++ ) {
-      v16f a = acc ? out[i] : vs(0);
-      for( int j = 0; j<C; j++ ) a += in[j]*W[size_t(i)*C+j];
-      out[i] = a;
+      for( int p = 0; p<cp; p++ ) for( int q = 0; q<cq; q++ ) Gr[size_t(i+p)*C+j+q] += hsum(__builtin_shufflevector(s[0][p][q], s[1][p][q], 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+#endif
     }
   }
-  // Gr[i][j] += sum_t sum_lanes a[t][i] b[t][j]
-  static void OG(float* Gr, int R, int C, const v16f* a, int as, const v16f* b, int bs, int T) {
+  static INLINE float Dot(const float* a, const float* b, int k) {
 #pragma clang fp contract(fast)
-    for( int i = 0; i<R; i += 4 ) for( int j = 0; j<C; j += 4 ) {
-      const int ri = std::min(4, R-i), cj = std::min(4, C-j);
-      v16f s[4][4] = {};
-      for( int t = 0; t<T; t++ ) {
-        const v16f* A = a+size_t(t)*as+i;
-        const v16f* B = b+size_t(t)*bs+j;
-        if( ri==4 && cj==4 ) { for( int p = 0; p<4; p++ ) for( int q = 0; q<4; q++ ) s[p][q] += A[p]*B[q]; }
-        else for( int p = 0; p<ri; p++ ) for( int q = 0; q<cj; q++ ) s[p][q] += A[p]*B[q];
+    v16f s = vs(0);
+    int i = 0;
+    for( ; i+16<=k; i += 16 ) s += ld(a+i)*ld(b+i);
+    float r = hsum(s);
+    for( ; i<k; i++ ) r += a[i]*b[i];
+    return r;
+  }
+
+  // the coded bits of step t of group gi: their loss, and with train the
+  // gradients of V, of the outputs y (dyl, by lane) and of the bank's gain
+  double Nodes(int gi, uint t, const float* yl, const v16f& gain, bool train, float* dyl, v16f& dgain) {
+#pragma clang fp contract(fast)
+    const int e = o.e, gk = gi%nb;
+    const float *V = P[NT_V].q.data(), *VB = P[NT_VB].q.data();
+    const short* T = Tb().st;
+    ALIGN(64) float xf[8*16], sb[8*16];
+    byte lane[8*16], bit[8*16];
+    int nd[8*16], k = 0;
+    for( int l = 0; l<16; l++ ) {
+      const uint b = uint(gi*16+l);
+      if( t>=Len(b) ) continue;
+      const uint i = b*cs+t, sy = d[i];
+      for( int bt = 0; bt<8; bt++ ) {
+        const int x = tree.id[(256|sy)>>(8-bt)];
+        if( x<0 ) continue;
+        nd[k] = x; lane[k] = byte(l); bit[k] = byte((sy>>(7-bt))&1);
+        sb[k] = T[rec[size_t(i)*8+bt]>>4]*(1/256.f)*alpha;
+        xf[k] = sb[k]*(1+gain[l])+(VB[x]+Dot(V+size_t(x)*e, yl+l*e, e));
+        k++;
       }
-      for( int p = 0; p<ri; p++ ) for( int q = 0; q<cj; q++ ) Gr[size_t(i+p)*C+j+q] += hsum(s[p][q]);
     }
+    for( int i = k; i%16; i++ ) xf[i] = 0;
+    for( int i = 0; i<k; i += 16 ) { v16f& x = *(v16f*)(xf+i); x = vsig(vmin(vmax(x, vs(-12)), vs(12))); }
+    double ls = 0, pr = 1;                       // their product: one log2 for many
+    for( int i = 0; i<k; i++ ) { pr *= bit[i] ? xf[i] : 1-xf[i]; if( pr<1e-200 ) { ls -= log2(pr); pr = 1; } }
+    ls -= log2(pr);
+    if( !train ) return ls;
+    float *gV = P[NT_V].g[gk].data(), *gVB = P[NT_VB].g[gk].data();
+    for( int i = 0; i<k; i++ ) {
+      const float er = xf[i]-bit[i];
+      const float *v = V+size_t(nd[i])*e, *Y = yl+lane[i]*e;
+      float *g = gV+size_t(nd[i])*e, *D = dyl+lane[i]*e;
+      gVB[nd[i]] += er;
+      for( int j = 0; j<e; j++ ) g[j] += er*Y[j];
+      for( int j = 0; j<e; j++ ) D[j] += er*v[j];
+      dgain[lane[i]] += er*sb[i];
+    }
+    return ls;
   }
 
   // forward (and with train, backward) of group gi over window w
@@ -335,153 +405,102 @@ struct NetTrainer {
     const int TT = int(std::min<uint>(o.T, cs-t0));
     if( train ) for( int k = 0; k<NT_N; k++ ) std::fill(P[k].g[gk].begin(), P[k].g[gk].end(), 0.f);
     for( int i = 0; i<h; i++ ) q.h[i] = w ? gs.h[i] : vs(0);       // where the last window ended
-    const float* E = P[NT_E].q.data();
-    const float* V = P[NT_V].q.data();
-    const float* VB = P[NT_VB].q.data();
-    const float* Gv = P[NT_G].q.data();
+    const float *E = P[NT_E].q.data(), *Gv = P[NT_G].q.data();
+    const float *ZB = P[NT_ZB].q.data(), *RB = P[NT_RB].q.data(), *CB = P[NT_CB].q.data();
     const float gb = P[NT_GB].q[0];
-    double ls = 0;
-    ALIGN(64) float xb[NET_MAXE*16], yl[16*NET_MAXE], dyl[16*NET_MAXE];
-    v16f az[NET_MAXH], ar[NET_MAXH], ac[NET_MAXH];
+    const v16f one = vs(1), l8 = vs(-8), h8 = vs(8);
+    ALIGN(64) float yl[16*NET_MAXE], dyl[16*NET_MAXE];
+    v16f az[NET_MAXH], ar[NET_MAXH], ac[NET_MAXH], rh[NET_MAXH], y[NET_MAXE];
     for( int t = 0; t<TT; t++ ) {
-      v16f* x = &q.x[size_t(t)*e];
-      v16f* hp = &q.h[size_t(t)*h];
-      v16f* hn = &q.h[size_t(t+1)*h];
+      v16f *x = &q.x[size_t(t)*e], *hp = &q.h[size_t(t)*h], *hn = hp+h;
       for( int l = 0; l<16; l++ ) {
         const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
         const int s = t0+t>=Len(lane) || t0+t==0 ? sh.A : tree.sym[d[i-1]];
         q.sym[t*16+l] = s;
-        for( int k = 0; k<e; k++ ) xb[k*16+l] = E[size_t(s)*e+k];
+        for( int k = 0; k<e; k++ ) ((float*)x)[k*16+l] = E[size_t(s)*e+k];
       }
-      for( int k = 0; k<e; k++ ) memcpy(&x[k], xb+k*16, 64);
       MV(P[NT_ZX].q.data(), h, e, x, az, false); MV(P[NT_ZH].q.data(), h, h, hp, az, true);
       MV(P[NT_RX].q.data(), h, e, x, ar, false); MV(P[NT_RH].q.data(), h, h, hp, ar, true);
-      v16f* z = &q.z[size_t(t)*h]; v16f* r = &q.r[size_t(t)*h]; v16f* rh = &q.rh[size_t(t)*h]; v16f* c = &q.c[size_t(t)*h];
-      v16f* mz = &q.mz[size_t(t)*h]; v16f* mr = &q.mr[size_t(t)*h]; v16f* mc = &q.mc[size_t(t)*h];
-      const float* ZB = P[NT_ZB].q.data(); const float* RB = P[NT_RB].q.data(); const float* CB = P[NT_CB].q.data();
+      v16f *z = &q.z[size_t(t)*h], *r = &q.r[size_t(t)*h], *c = &q.c[size_t(t)*h];
       for( int i = 0; i<h; i++ ) {
-        v16f a = az[i]+ZB[i];
-        mz[i] = a>-8.0f && a<8.0f ? vs(1) : vs(0);
-        z[i] = vsig(vmin(vmax(a, vs(-8)), vs(8)));
-        a = ar[i]+RB[i];
-        mr[i] = a>-8.0f && a<8.0f ? vs(1) : vs(0);
-        r[i] = vsig(vmin(vmax(a, vs(-8)), vs(8)));
+        z[i] = vsig(vmin(vmax(az[i]+ZB[i], l8), h8));
+        r[i] = vsig(vmin(vmax(ar[i]+RB[i], l8), h8));
         rh[i] = r[i]*hp[i];
       }
       MV(P[NT_CX].q.data(), h, e, x, ac, false); MV(P[NT_CH].q.data(), h, h, rh, ac, true);
       for( int i = 0; i<h; i++ ) {
-        const v16f a = ac[i]+CB[i];
-        mc[i] = a>-8.0f && a<8.0f ? vs(1) : vs(0);
-        c[i] = 2.0f*vsig(2.0f*vmin(vmax(a, vs(-8)), vs(8)))-1.0f;
+        c[i] = 2.0f*vsig(2.0f*vmin(vmax(ac[i]+CB[i], l8), h8))-1.0f;
         hn[i] = (1.0f-z[i])*hp[i]+z[i]*c[i];
       }
-      v16f* y = &q.y[size_t(t)*e];
-      v16f* my = &q.my[size_t(t)*e];
       MV(P[NT_O].q.data(), e, h, hn, y, false);
-      for( int k = 0; k<e; k++ ) {
-        my[k] = y[k]>-8.0f && y[k]<8.0f ? vs(1) : vs(0);
-        y[k] = vmin(vmax(y[k], vs(-8)), vs(8));
-      }
-      v16f ga = vs(gb);
+      v16f ga = vs(gb), dg = vs(0);
       for( int k = 0; k<h; k++ ) ga += hn[k]*Gv[k];
-      // the gate's gradient: 1 inside its range, and at a clamp (2: above,
-      // -2: below) only what leads back in.  While the bank fades in, more
-      // of it helps and the gate runs to the top; with no way back it held
-      // the bank at 5 times once it was in full
-      q.mg[t] = ga>-1.0f && ga<4.0f ? vs(1) : ga>=4.0f ? vs(2) : vs(-2);
-      ga = vmin(vmax(ga, vs(-1)), vs(4));
-      ALIGN(64) float gl[16], dgl[16] = {};
-      memcpy(gl, &ga, 64);
-      for( int k = 0; k<e; k++ ) memcpy(xb+k*16, &y[k], 64);
-      for( int l = 0; l<16; l++ ) for( int k = 0; k<e; k++ ) yl[l*e+k] = xb[k*16+l];
-      memset(dyl, 0, sizeof(float)*16*e);
-      float* gV = train ? P[NT_V].g[gk].data() : 0;
-      float* gVB = train ? P[NT_VB].g[gk].data() : 0;
-      for( int l = 0; l<16; l++ ) {
-        const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
-        if( t0+t>=Len(lane) ) continue;
-        const int sy = d[i];
-        const float* Y = yl+l*e;
-        float* D = dyl+l*e;
-        for( int b = 0, c0 = 1; b<8; b++ ) {
-          const int bit = (sy>>(7-b))&1, nd = tree.id[c0];
-          c0 = c0*2+bit;
-          if( nd<0 ) continue;
-          const float* vv = V+size_t(nd)*e;
-          float zn = VB[nd];
-          for( int k = 0; k<e; k++ ) zn += vv[k]*Y[k];
-          const float sb = Tb().st[rec[size_t(i)*8+b]>>4]*(1/256.f)*alpha;
-          float xf = sb*(1+gl[l])+zn;
-          xf = std::min(12.f, std::max(-12.f, xf));
-          const float p = 1/(1+expf(-xf));
-          ls -= log2f(bit ? p : 1-p);
-          if( train ) {
-            const float er = p-bit;
-            float* gv = gV+size_t(nd)*e;
-            gVB[nd] += er;
-            for( int k = 0; k<e; k++ ) { gv[k] += er*Y[k]; D[k] += er*vv[k]; }
-            dgl[l] += er*sb;
-          }
-        }
+      const v16f gc = vmin(vmax(ga, vs(-1)), vs(4));
+      for( int k = 0; k<e; k++ ) { const v16f v = vmin(vmax(y[k], l8), h8); for( int l = 0; l<16; l++ ) yl[l*e+k] = v[l]; }
+      if( train ) memset(dyl, 0, sizeof(float)*16*e);
+      gs.loss += Nodes(gi, t0+t, yl, gc, train, dyl, dg);
+      if( !train ) continue;
+      for( int k = 0; k<e; k++ ) {
+        v16f v;
+        for( int l = 0; l<16; l++ ) v[l] = dyl[l*e+k];
+        q.dy[size_t(t)*e+k] = y[k]>l8 && y[k]<h8 ? v : vs(0);
       }
-      if( train ) {
-        for( int l = 0; l<16; l++ ) for( int k = 0; k<e; k++ ) xb[k*16+l] = dyl[l*e+k];
-        for( int k = 0; k<e; k++ ) { v16f dv; memcpy(&dv, xb+k*16, 64); q.dy[size_t(t)*e+k] = dv*my[k]; }
-        v16f dg;
-        memcpy(&dg, dgl, 64);
-        const v16f mg = q.mg[t];
-        q.dg[t] = mg==1.0f || mg*dg>0.0f ? dg : vs(0);
-      }
+      // the gate's gradient: 1 inside its range, and at a clamp only what
+      // leads back in, twice.  While the bank fades in, more of it helps and
+      // the gate runs to the top; with no way back it held the bank at 5
+      // times once it was in full
+      q.dg[t] = ga>-1.0f && ga<4.0f ? dg : (ga>=4.0f ? dg>0.0f : dg<0.0f) ? dg : vs(0);
     }
     for( int i = 0; i<h; i++ ) gs.h[i] = q.h[size_t(TT)*h+i];     // (a window not the last is T long)
-    gs.loss += ls;
     if( !train ) return;
     // backward through the window
-    v16f dh[NET_MAXH], dhn[NET_MAXH], drh[NET_MAXH], dx[NET_MAXE];
-    for( int i = 0; i<h; i++ ) dhn[i] = vs(0);
+    const v16f sl = vsig(l8), su = vsig(h8);     // a clamped gate: no gradient
+    v16f dh[NET_MAXH], dhn[NET_MAXH], drh[NET_MAXH], dx[NET_MAXE], bz[NET_MAXH], br[NET_MAXH], bc[NET_MAXH], bg = vs(0);
+    for( int i = 0; i<h; i++ ) dhn[i] = bz[i] = br[i] = bc[i] = vs(0);
     const float* OT = P[NT_O].wt.data();
     float* gE = P[NT_E].g[gk].data();
     for( int t = TT-1; t>=0; t-- ) {
-      const v16f* z = &q.z[size_t(t)*h]; const v16f* r = &q.r[size_t(t)*h]; const v16f* c = &q.c[size_t(t)*h];
+      v16f *z = &q.z[size_t(t)*h], *r = &q.r[size_t(t)*h], *c = &q.c[size_t(t)*h];
       const v16f* hp = &q.h[size_t(t)*h];
-      v16f* dz = &q.dz[size_t(t)*h]; v16f* dr = &q.dr[size_t(t)*h]; v16f* dc = &q.dc[size_t(t)*h];
       MV(OT, h, e, &q.dy[size_t(t)*e], dhn, true);
-      for( int k = 0; k<h; k++ ) dhn[k] += q.dg[t]*Gv[k];
+      const v16f dg = q.dg[t];
+      bg += dg;
       for( int k = 0; k<h; k++ ) {
-        const v16f g = dhn[k];
-        dz[k] = g*(c[k]-hp[k])*z[k]*(1.0f-z[k])*q.mz[size_t(t)*h+k];
-        dc[k] = g*z[k]*(1.0f-c[k]*c[k])*q.mc[size_t(t)*h+k];
-        dh[k] = g*(1.0f-z[k]);
+        const v16f g = dhn[k]+dg*Gv[k], zk = z[k], ck = c[k], nz = one-zk;
+        dh[k] = g*nz;
+        z[k] = zk>sl && zk<su ? g*(ck-hp[k])*zk*nz : vs(0);
+        c[k] = g*zk*(1.0f-ck*ck);
+        bz[k] += z[k]; bc[k] += c[k];
       }
-      MV(P[NT_CH].wt.data(), h, h, dc, drh, false);
+      MV(P[NT_CH].wt.data(), h, h, c, drh, false);
+      v16f* pr = &q.pr[size_t(t)*OG_Q];
       for( int k = 0; k<h; k++ ) {
-        dr[k] = drh[k]*hp[k]*r[k]*(1.0f-r[k])*q.mr[size_t(t)*h+k];
-        dh[k] += drh[k]*r[k];
+        const v16f rk = r[k], v = rk*hp[k];
+        pr[size_t(k/OG_Q)*OG_Q*TT+k%OG_Q] = v;   // Pack's place
+        r[k] = rk>sl && rk<su ? drh[k]*v*(1.0f-rk) : vs(0);
+        dh[k] += drh[k]*rk;
+        br[k] += r[k];
       }
-      MV(P[NT_ZH].wt.data(), h, h, dz, dh, true);
-      MV(P[NT_RH].wt.data(), h, h, dr, dh, true);
-      MV(P[NT_ZX].wt.data(), e, h, dz, dx, false);
-      MV(P[NT_RX].wt.data(), e, h, dr, dx, true);
-      MV(P[NT_CX].wt.data(), e, h, dc, dx, true);
-      for( int k = 0; k<e; k++ ) memcpy(xb+k*16, &dx[k], 64);
-      for( int l = 0; l<16; l++ ) { float* ge = gE+size_t(q.sym[t*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += xb[k*16+l]; }
+      MV(P[NT_ZH].wt.data(), h, h, z, dh, true);
+      MV(P[NT_RH].wt.data(), h, h, r, dh, true);
+      MV(P[NT_ZX].wt.data(), e, h, z, dx, false);
+      MV(P[NT_RX].wt.data(), e, h, r, dx, true);
+      MV(P[NT_CX].wt.data(), e, h, c, dx, true);
+      for( int l = 0; l<16; l++ ) { float* ge = gE+size_t(q.sym[t*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += ((const float*)dx)[k*16+l]; }
       for( int k = 0; k<h; k++ ) dhn[k] = dh[k];
     }
-    OG(P[NT_ZX].g[gk].data(), h, e, q.dz.data(), h, q.x.data(), e, TT);
-    OG(P[NT_RX].g[gk].data(), h, e, q.dr.data(), h, q.x.data(), e, TT);
-    OG(P[NT_CX].g[gk].data(), h, e, q.dc.data(), h, q.x.data(), e, TT);
-    OG(P[NT_ZH].g[gk].data(), h, h, q.dz.data(), h, q.h.data(), h, TT);
-    OG(P[NT_RH].g[gk].data(), h, h, q.dr.data(), h, q.h.data(), h, TT);
-    OG(P[NT_CH].g[gk].data(), h, h, q.dc.data(), h, q.rh.data(), h, TT);
-    OG(P[NT_O].g[gk].data(), e, h, q.dy.data(), e, &q.h[h], h, TT);
-    OG(P[NT_G].g[gk].data(), 1, h, q.dg.data(), 1, &q.h[h], h, TT);
-    float* gZB = P[NT_ZB].g[gk].data(); float* gRB = P[NT_RB].g[gk].data(); float* gCB = P[NT_CB].g[gk].data();
-    float sgb = 0;
-    for( int t = 0; t<TT; t++ ) {
-      for( int k = 0; k<h; k++ ) { gZB[k] += hsum(q.dz[size_t(t)*h+k]); gRB[k] += hsum(q.dr[size_t(t)*h+k]); gCB[k] += hsum(q.dc[size_t(t)*h+k]); }
-      sgb += hsum(q.dg[t]);
-    }
-    P[NT_GB].g[gk][0] += sgb;
+    for( int k = h; k%OG_Q; k++ ) for( int t = 0; t<TT; t++ ) q.pr[size_t(k/OG_Q)*OG_Q*TT+size_t(t)*OG_Q+k%OG_Q] = vs(0);
+    v16f *px = q.px.data(), *ph = q.ph.data(), *pa = q.pa.data();
+    Pack<OG_Q>(q.x.data(), e, TT, px);
+    Pack<OG_Q>(q.h.data(), h, TT+1, ph);
+    auto grad = [&](int k) { return P[k].g[gk].data(); };
+    Pack<OG_P>(q.z.data(), h, TT, pa); OG(grad(NT_ZX), h, e, pa, px, TT, TT); OG(grad(NT_ZH), h, h, pa, ph, TT, TT+1);
+    Pack<OG_P>(q.r.data(), h, TT, pa); OG(grad(NT_RX), h, e, pa, px, TT, TT); OG(grad(NT_RH), h, h, pa, ph, TT, TT+1);
+    Pack<OG_P>(q.c.data(), h, TT, pa); OG(grad(NT_CX), h, e, pa, px, TT, TT); OG(grad(NT_CH), h, h, pa, q.pr.data(), TT, TT);
+    Pack<OG_P>(q.dy.data(), e, TT, pa); OG(grad(NT_O), e, h, pa, ph+OG_Q, TT, TT+1);    // the state after the step
+    Pack<OG_P>(q.dg.data(), 1, TT, pa); OG(grad(NT_G), 1, h, pa, ph+OG_Q, TT, TT+1);
+    for( int k = 0; k<h; k++ ) { grad(NT_ZB)[k] += hsum(bz[k]); grad(NT_RB)[k] += hsum(br[k]); grad(NT_CB)[k] += hsum(bc[k]); }
+    grad(NT_GB)[0] += hsum(bg);
   }
 
   // the code length of tensor k under the zero flag + geometric model, bits;
@@ -520,17 +539,16 @@ struct NetTrainer {
   }
   double Model() const { double s = 0; for( int k = 0; k<NT_GRPS; k++ ) s += ModelBits(k); return s/8; }
 
-  void Quantize() {
-    for( int k = 0; k<NT_N; k++ ) {
-      Ten& t = P[k];
-      if( !qon ) t.q = t.w;
-      else {
-        const float s = exp2f(t.ls), is = 1/s;
-        for( size_t i = 0; i<t.w.size(); i++ ) t.q[i] = std::min(float(NET_QLIM), std::max(-float(NET_QLIM), nearbyintf(t.w[i]*is)))*s;
-      }
-      if( Transposed(k) ) for( int i = 0; i<t.r; i++ ) for( int j = 0; j<t.c; j++ ) t.wt[size_t(j)*t.r+i] = t.q[size_t(i)*t.c+j];
+  void Quantize(int k) {
+    Ten& t = P[k];
+    if( !qon ) t.q = t.w;
+    else {
+      const float s = exp2f(t.ls), is = 1/s;
+      for( size_t i = 0; i<t.w.size(); i++ ) t.q[i] = std::min(float(NET_QLIM), std::max(-float(NET_QLIM), nearbyintf(t.w[i]*is)))*s;
     }
+    if( Transposed(k) ) for( int i = 0; i<t.r; i++ ) for( int j = 0; j<t.c; j++ ) t.wt[size_t(j)*t.r+i] = t.q[size_t(i)*t.c+j];
   }
+  void Quantize() { for( int k = 0; k<NT_N; k++ ) Quantize(k); }
 
   void StartQuant() {
     qon = true;
@@ -618,54 +636,49 @@ struct NetTrainer {
   }
   double TakeLoss() { double s = 0; for( auto& g : G ) { s += g.loss; g.loss = 0; } return s/8; }
 
-  // the training loop on the host: a team of nt threads (j: this one), one
-  // lane group each at a time, meeting at the team's spin barriers
+  // the training loop on the host, as jobs for any threads (HostTrainBatch):
+  // a step is the windows of its lane groups, then an update of each step
+  // group.  HostNext, by one thread once the last job of a phase is done,
+  // sets the next one up and returns its jobs; 0: trained
   struct HostRun {
-    explicit HostRun(int nt) : bar(nt) {}
-    SpinBarrier bar;
-    std::atomic<int> cg{0}, ck{0};
-    // halt: written by member 0 before a window's first barrier only, read
-    // by everyone after it
-    std::atomic<bool> halt{false};
-    long it = 0;
-  };
-  void HostTrain(HostRun& R, int j, double t0) {
-    SpinBarrier& bar = R.bar;
-    const long tot = long(o.epochs)*nw*ns;
-    if( j==0 ) { Host(true); R.it = 0; R.halt = false; }
-    for( int E = 0; E<o.epochs; E++ )
-      for( int q = 0; q<nw*ns; q++ ) {
-        const int w = q/ns, g0 = q%ns*nb, g1 = std::min(ng, g0+nb);
-        if( j==0 ) {
-          if( q==0 && E>0 && EpochEnd(E-1, TakeLoss(), t0) ) R.halt = true;
-          const double fr = double(R.it)/tot;
-          if( !qon && fr>=o.qf ) StartQuant();
-          Schedule(fr);
-          Quantize();
-          R.cg = g0; R.ck = 0;
-        }
-        bar.Wait();
-        if( R.halt ) { if( j==0 ) wins = R.it; return; }
-        for( int gi; (gi = R.cg.fetch_add(1))<g1; ) Window(gi, w, true);
-        bar.Wait();
-        const double fr = double(R.it)/tot;
-        const float lrs = LrScale(R.it, fr);
-        for( int k; (k = R.ck.fetch_add(1))<NT_GRPS; ) {
-          Update(k, R.it, o.lr*lrs, g0, g1);
-          if( o.ema>0 && fr>0.8 )
-            for( int m = 0; kStepGrp[k][m]>=0; m++ ) {
-              Ten& t = P[kStepGrp[k][m]];
-              if( t.avg.empty() ) t.avg = t.w;
-              else for( size_t i = 0; i<t.w.size(); i++ ) t.avg[i] = o.ema*t.avg[i]+(1-o.ema)*t.w[i];
-            }
-        }
-        bar.Wait();
-        if( j==0 ) { R.it++; g_prog.Add(1); }
-      }
-    if( j==0 ) { EpochEnd(o.epochs-1, TakeLoss(), t0); wins = R.it; }
+    long it = 0, tot = 0;
+    int w = 0, g0 = 0, g1 = 0;                  // the step's window and groups
+    float lr = 0;
+    bool upd = true, avg = false;               // in the updates; averaging the weights
+    double t0 = 0;
+  } hr;
+  int HostNext() {
+    if( !hr.upd ) { hr.upd = true; return NT_GRPS; }
+    if( !hr.tot ) { Host(true); hr.tot = long(o.epochs)*nw*ns; Quantize(); }
+    else { hr.it++; g_prog.Add(1); }
+    const long per = long(nw)*ns, q = hr.it%per;
+    wins = hr.it;
+    if( hr.it && !q && EpochEnd(int(hr.it/per)-1, TakeLoss(), hr.t0) ) return 0;
+    if( hr.it==hr.tot ) return 0;
+    const double fr = double(hr.it)/hr.tot;
+    if( !qon && fr>=o.qf ) { StartQuant(); Quantize(); }
+    Schedule(fr);
+    hr.w = int(q/ns); hr.g0 = int(q%ns)*nb; hr.g1 = std::min(ng, hr.g0+nb);
+    hr.lr = o.lr*LrScale(hr.it, fr); hr.avg = o.ema>0 && fr>0.8;
+    hr.upd = false;
+    return hr.g1-hr.g0;
   }
+  void HostJob(int k) {
+    if( !hr.upd ) { Window(hr.g0+k, hr.w, true); return; }
+    Update(k, hr.it, hr.lr, hr.g0, hr.g1);
+    for( int m = 0; kStepGrp[k][m]>=0; m++ ) {
+      Ten& t = P[kStepGrp[k][m]];
+      if( hr.avg ) {
+        if( t.avg.empty() ) t.avg = t.w;
+        else for( size_t i = 0; i<t.w.size(); i++ ) t.avg[i] = o.ema*t.avg[i]+(1-o.ema)*t.w[i];
+      }
+      Quantize(kStepGrp[k][m]);
+    }
+  }
+  // the windows still to train: what is left of the work
+  long HostLeft() const { return (hr.tot-hr.it)*nb; }
 
-  // after the training loop (the device's for a batch, or HostTrain) that
+  // after the training loop (the device's for a batch, or the host's) that
   // started at t0: the last weights or their average, whichever codes
   // smaller; returns the estimated segment cost in bytes (model + data)
   double Finish(double t0) {
