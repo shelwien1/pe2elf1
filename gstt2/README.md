@@ -19,15 +19,17 @@ which the encoder makes from data and stores.
 
 ## Results
 
-Default options (`-l 1312 -C 8`), 4 threads, on the 4-vCPU Xeon (Sapphire
-Rapids) of this container, which has no GPU. Every archive was decompressed
-and compared with the input.
+Default options (`-l 1312 -C 8`, the built-in starts), 4 threads, on the
+4-vCPU Xeon (Ice Lake, 2.6 GHz) this container now runs on; it has no GPU.
+Times elsewhere in this file are from its earlier CPU (Sapphire Rapids,
+2.1 GHz) unless they say otherwise. Every archive was decompressed and
+compared with the input.
 
 | file | size | gstt2 | network | lanes | compress | decompress, 4 / 1 threads | `-l 0 -C 0` | earlier gstt2 | gstt |
 |---|---|---|---|---|---|---|---|---|---|
-| book1 | 768,771 | **194,291** | 6,785 B | 375 | 105 s | 1.25–1.44 s / 3.2–3.5 s | 192,829 (92 s) | 191,936 | 199,298 |
-| wcc386 | 536,624 | **211,210** | 12,240 B | 262 | 97 s | 0.99–1.10 s / 2.7–2.9 s | 208,227 (86 s) | 203,371 | 216,888 |
-| f05_200.bmp | 505,286 | **25,203** | not kept | 123 | 76 s | 0.55–0.67 s / 1.25–1.32 s | 25,494 (37 s) | 24,338 | 45,323 |
+| book1 | 768,771 | **193,383** | 6,058 B | 375 | 58 s | 1.18–1.20 s / 4.4–4.5 s | 192,196 (45 s) | 191,936 | 199,298 |
+| wcc386 | 536,624 | **210,804** | 10,681 B | 262 | 72 s | 1.01–1.03 s / 3.8–3.9 s | 206,669 (40 s) | 203,371 | 216,888 |
+| f05_200.bmp | 505,286 | **25,203** | not kept | 123 | 66 s | 0.42–0.52 s / 1.28–1.31 s | 25,494 (35 s) | 24,338 | 45,323 |
 
 - **The defaults** are for a GPU's decoding speed: up to 1,312 lanes of
   2 KB or more (`-l`), 16 on each of an RTX 3090's 82 SMs, and at most 8
@@ -61,22 +63,60 @@ and compared with the input.
   - bank pass 2.9 s (it includes trying half the lanes);
   - network training 73.9 s (80 epochs);
   - coding 1.2 s, and 0.1 s now that it reads the bank pass's record.
-- **Starts** (`-E`, `-w`, `-N`; ENCODER_PLAN.md, M2). Before and after, on
-  this host unless the row says otherwise:
+- **Starts** (`-E`, `-w`, `-N`; ENCODER_PLAN.md, M2). A segment's network
+  fine-tunes for 40 epochs from the start of its class instead of training
+  80 from scratch. Text and x86 code have built-in starts (`starts.inc`);
+  `-w none` gives the archives of the encoder before them. Before and
+  after, on this CPU:
 
-  | input | before | now | time before | now |
+  | input | `-w none` | now | time | now |
   |---|---|---|---|---|
-  | enwik8's first 3.5 MB, `-S 1310720` (3 segments) | 796,415 | 795,775 | 461 s | 331 s |
-  | book1, `-w` a start from enwik8's first MB | 194,291 | 193,715 | 105 s | 65 s |
-  | book1 the same, on Intel's OpenCL (`-d 1`, `GSTT2_CL_W=64`) | 194,245 | 193,642 | 281 s | 206 s |
-  | wcc386, `-w` a start from 1.5 MB of x86-64 code | 211,210 | 211,796 | 97 s | 75 s |
+  | book1 | 194,291 | 193,383 (−0.47%) | 92 s | 58 s |
+  | wcc386 | 211,210 | 210,804 (−0.19%) | 102 s | 72 s |
+  | enwik8's first 3.5 MB, `-S 1310720` (3 segments) | 795,775 | 795,522 (−0.03%) | 360 s | 321 s |
+  | book1 on Intel's OpenCL (`-d 1`, `GSTT2_CL_W=64`) | 194,245 | 193,379 | | 284 s |
 
-  On enwik8, segments 2 and 3 fine-tune from segment 1's network for 40
-  epochs: −0.23% and −0.002%, training 302 s → 185 s, coding 5.7 s →
-  0.4 s. On Intel's OpenCL, training 125 s → 60 s and coding 8.6 s →
-  0.1 s. A start from x86-64 code does not serve 32-bit x86 code
-  (wcc386: +0.28%). There are no built-in starts yet; without one a
-  single segment trains from scratch, as before, into the same archive.
+  The encoder before M2 gave enwik8's 3.5 MB 796,415. Without a built-in
+  start its segments 2 and 3 fine-tune from segment 1's network; with it,
+  all three fine-tune from the built-in start: training 218 s → 167 s.
+  A segment's fine-tune took 48 to 57 s in these runs, for the same work.
+  Training on Intel's OpenCL device: 69 s (125 s before M2, on the earlier
+  CPU).
+
+  The built-in starts were chosen from networks trained as one segment on
+  each candidate, by the gain over no start on inputs none was trained on.
+  Text: book1, 1 MB of enwik8, and 512 KB each of Silesia's dickens, xml
+  and samba. x86: wcc386 (32-bit, Watcom), and 512 KB each of Silesia's
+  ooffice (32-bit, MSVC; other bytes than its candidate's), Debian's i386
+  coreutils (GCC) and x86-64 libclang:
+
+  | class | trained on | license | mean gain |
+  |---|---|---|---|
+  | text | enwik8's first MB | CC BY-SA | −0.94% |
+  | text | 1.5 MB of enwik9 from byte 900 M | CC BY-SA | −0.94% |
+  | text | 1.5 MB of 8 Project Gutenberg novels | public domain | −0.95% |
+  | text | **3.86 MB of the same novels** | public domain | **−1.04%** |
+  | x86 | 1.5 MB of x86-64 python3 | PSF | −0.86% |
+  | x86 | 1.5 MB of numpy's 32-bit Windows DLL (MSVC) | BSD | −1.01% |
+  | x86 | **1.17 MB, SQLite's code built for i386 (GCC)** | public domain | **−1.11%** |
+  | x86 | 4 MB: that, numpy's DLLs, toybox | public domain, BSD, 0BSD | −1.14% |
+  | x86 | 1.5 MB of Silesia's ooffice | LGPL / SISSL | −1.27% |
+  | x86 | 1.5 MB of Debian's i386 busybox (GCC) | GPL | −1.39% |
+
+  Every start gained on every input of its class but two: the x86-64 one
+  on wcc386 (+0.28%), and a start from 500 KB of busybox (+0.17%). The
+  gains are larger on the 512 KB pieces (−0.46% to −2.26%) than on book1
+  and enwik8 (−0.13% to −0.54%) and wcc386 (−0.13% to −0.27%). Starts
+  from 500 to 750 KB were worse than from 1.5 MB. The chosen two are public domain;
+  `tools/startcorpus.py` rebuilds their inputs and gives the commands that
+  train them, and gives the same networks. Packed to 8 bits a weight, they
+  gave book1 193,383 against 193,246 from the float start, and wcc386 the
+  same 210,804.
+
+  A given start (built in, or `-w`) stays the start of every segment of
+  its class: on enwik8's 3.5 MB, segment 1's network as the start of
+  segments 2 and 3 gave 795,930 (segment 1 fine-tuned from the built-in
+  start).
 
   On f05_200.bmp, training stops at 65% because the network cannot beat the
   bank. An RTX 3090 encodes enwik8 in 1,808 s, 1,704 of them training
@@ -121,8 +161,8 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-K dir` | keep the OpenCL programs built in `dir` and load them from there (NVIDIA: their PTX, with the build log in a `.txt`; see *The bank on a GPU*) |
 | `-a bank\|net\|auto` | no network; always keep the network; keep it if smaller (default). Segments under 64 KB never get one |
 | `-e N` | training epochs from scratch (80) |
-| `-E N` | epochs of a fine-tune from a start (40; 0: every network from scratch). A segment's start is the network of the first segment of its class (text, x86 code, other) of 1 MiB or more; before that, the built-in start of the class (text and x86 have one) |
-| `-w file` | a start from a file (written by `-N`) in place of the built-in one of its class, until a segment of the archive gives one. `-w none`: no built-in starts (the archives of the encoder before them) |
+| `-E N` | epochs of a fine-tune from a start (40; 0: every network from scratch). A segment's start is the built-in start of its class (text, x86 code) or one from `-w`; in a class without one, the network of the first segment of the class of 1 MiB or more |
+| `-w file` | a start from a file (written by `-N`) in place of the built-in one of its class. `-w none`: no built-in starts (the archives of the encoder before them) |
 | `-N file` | write the last network trained in full (not from a start of the archive) to a file, as a start for `-w` |
 | `-H h,e[,T]` | state and embedding size (multiples of 16) and BPTT window (64,32,32) |
 | `-B X` | learning rate (0.012) |
@@ -312,14 +352,14 @@ Training:
   - the size penalty ramps from 40% to 60%;
   - the weights are averaged (EMA) over the last 20%, and the encoder keeps
     the last or the averaged weights, whichever is smaller.
-- **Starts.** A segment whose class (text, x86 code, other) already has a
-  start fine-tunes from it instead of training from scratch: 40 epochs
-  (`-E`), the bank's input and the quantizer from the first step, the size
+- **Starts.** A segment whose class (text, x86 code, other) has a start
+  fine-tunes from it instead of training from scratch: 40 epochs (`-E`),
+  the bank's input and the quantizer from the first step, the size
   penalty ramped in over the first half, a warm-up of 20 steps. The start
-  is the network of the first segment of the class of 1 MiB or more, or
-  one from a file (`-w`, written by `-N`) until then. Every segment of a
-  class starts from the same network, so that they could train at once
-  (ENCODER_PLAN.md). With the penalty in full from the first step, a start
+  is the class's built-in one (text, x86 code), or one from a file (`-w`,
+  written by `-N`); a class without one takes the network of its first
+  segment of 1 MiB or more. Every segment of a class starts from the same
+  network, so that they could train at once (ENCODER_PLAN.md). With the penalty in full from the first step, a start
   from another file was pruned before it adapted.
 - **The gate at its clamps.** g is clamped to [-1, 4]. While the bank fades
   in, more of it always helps, so g runs to the top. Its gradient used to

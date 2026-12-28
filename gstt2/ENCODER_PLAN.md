@@ -18,13 +18,16 @@ are estimates.
   network, came out identical to the encoder before, on the host and on
   Intel's OpenCL device (W = 64, short training runs). Coding: book1 1.2 s
   → 0.1 s here; wcc386 on Intel's OpenCL 7.3 s → 0.1 s.
-- **M2 is done but for the built-in starts.** Starts by class within an
-  archive, from a file (`-w`, written by `-N`), the fine-tune schedule
-  (`-E`). Results are in the README (*Starts*): enwik8's first 3.5 MB in 3
-  segments −0.08% in 72% of the time; book1 from a start trained on
-  enwik8's first MB −0.30% in 62% of the time (Intel's OpenCL: −0.31%, 73%).
-  A start from x86-64 code costs wcc386 +0.28%. Built-in starts need a
-  training corpus per class outside the test files: not chosen yet.
+- **M2 is done.** The fine-tune schedule (`-E`), built-in starts for text
+  (Project Gutenberg novels) and x86 code (SQLite for i386), both public
+  domain, starts from a file (`-w`, written by `-N`), and the archive's
+  first segment of 1 MiB or more for a class without one. A given start
+  stays the start of every segment of its class, which M3's batching
+  needs: it also compressed better than segment 1's network as the start
+  of segments 2 and 3. Results and the choice of the corpora are in the
+  README (*Starts*): book1 −0.47% in 63% of the time, wcc386 −0.19% in
+  71%, enwik8's first 3.5 MB in 3 segments −0.03% (−0.11% against the
+  encoder before M2), training 218 s → 167 s.
 
 **In short.**
 
@@ -252,12 +255,14 @@ Where the start comes from:
 - **A file of several segments.** One start for all its segments, so
   that they stay independent and fine-tune together (b). A chain, each
   segment from the one before, would make each wait for the last. The
-  start is the first segment's network, trained in full: from scratch, or
-  from a built-in start.
-- **A single segment** (book1, wcc386). A built-in start for each class
-  (text, x86 code, other), trained offline on a corpus and stored in the
-  executable: 150 KB each as floats (enwik8's 0–1 MB start, canonical).
-  The decoder never sees it, because the archive holds the final weights.
+  start is the class's built-in one; in a class without one, the first
+  segment's network, trained in full from scratch. (Measured: on enwik8's
+  first 3.5 MB the built-in start served segments 2 and 3 better than
+  segment 1's network fine-tuned from it.)
+- **A single segment** (book1, wcc386). A built-in start for text and x86
+  code, trained offline and stored in the executable, 37 KB each packed
+  to 8 bits (README, *Starts*). The decoder never sees it, because the
+  archive holds the final weights.
 - Classes without a start, and inputs where the network loses (images),
   train as now. The early stop applies to fine-tunes as well, at 55% with
   this schedule.
@@ -384,9 +389,9 @@ integers (h64 e32, a full alphabet).
 1. Host: read, segment and cluster all files.
 2. Device: search and the recorded bank pass, segment by segment, into a
    queue.
-3. Device: each file's start network (its first segment, from scratch or
-   from a built-in start), then the other segments' fine-tunes in batches
-   (4.4 a, b).
+3. Device: the fine-tunes of all segments of text and x86 code in
+   batches from the built-in starts (4.4 a, b); in another class, its
+   first segment from scratch, then the rest from it.
 4. Device, or host threads: code each segment as its network finishes;
    write the archive in segment order.
 
@@ -512,7 +517,7 @@ What this shows:
 |---|---|---|---|
 | M0 | baseline: the tables of section 3, and enwik8 at the default `-S` on the 3090 | | |
 | M1 | recorded bank pass, coding from the record | byte-identical | coding 7.6 s → about 3 s (*estimate*). Done: identical; host coding 1.2 s → 0.1 s on book1 |
-| M2 | starts: the fine-tune schedule, a start per file, built-in starts for text and x86 | size not above the current encoder's | 40 epochs instead of 80 for all but a file's first segment: enwik8's training 1,704 s → about 900 s; book1's 74 s → about 30 s here. Done but for built-in starts: book1 with a start 74 s → 36 s, −0.30% |
+| M2 | starts: the fine-tune schedule, a start per file, built-in starts for text and x86 | size not above the current encoder's | 40 epochs instead of 80 for all but a file's first segment: enwik8's training 1,704 s → about 900 s; book1's 74 s → about 30 s here. Done: 40 epochs for every segment of text and x86 code; book1 −0.47%, 92 s → 58 s in all |
 | M3 | segments batched in the trainer | byte-identical to M2 on the 3090 | enwik8's training ≤ 160 s |
 | M4 | trainer kernel: input-side tables, half weights on chip, 3 launches a step | size not above M3's | ≤ 60 s |
 | M5 | the search (section 4.2) | size not above M4's | enwik8's 45 s → ≤ 10 s; book1's 26.6 → ≤ 8 s here |
