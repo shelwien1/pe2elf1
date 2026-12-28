@@ -128,8 +128,11 @@ compared with the input.
   start).
 
   On f05_200.bmp, training stops at 65% because the network cannot beat the
-  bank. An RTX 3090 encodes enwik8 in 1,808 s, 1,704 of them training
-  (`ENCODER_PLAN.md`: an encoder planned anew for speed).
+  bank. With `-e 40 -S 5373952`, an RTX 3090 encodes enwik8 to 21,221,556
+  bytes in 434 s and decodes it in 3.6 s; an i9-12900KF without a device
+  took 2,436 s (21,218,754 bytes) and 38 s, before the changes to the host's
+  bank and trainer described below: 1,475 s went to the context search, 890
+  to the training (`ENCODER_PLAN.md`: an encoder planned anew for speed).
 - **Decoder memory** is up to about 1.2 GB, almost all of it context tables:
   up to 2^19 slots per context (2^20 above 1 MB), capped at 1 GiB. A device
   needs twice that.
@@ -147,15 +150,15 @@ builds, on any compiler, and on an OpenCL device. This was checked with
 `-march=x86-64` and `-march=x86-64-v3` builds, and with Intel's CPU runtime
 and PoCL as devices.
 
-The host's trainer fuses the multiply-adds of its two products (`MV` and
-`OG` in `train.inc`, by `#pragma clang fp contract(fast)`; the rest builds
-with `-ffp-contract=off`). Its model need not match the device's, and each
-sum runs in the same order as unfused, so AVX2 and AVX-512 builds give the
-same model, for any `-t`. On the host alone (`-t 4`, Ice Lake): training
-book1 31.3 s before, 27.2 s fused (193,383 and 193,207 B), wcc386 27.8 and
-21.5 s (210,804 and 210,935 B), f05_200.bmp 30.1 and 25.4 s (25,213 B
-both). ISPC compiled `MV` to the same speed as the C++ vectors (1.47 µs for
-64 × 64 and 16 lanes, 0.94 fused, the C++ 0.85), so it is not used.
+The host's trainer fuses the multiply-adds of its products (`MV`, `OG` and
+two smaller sums in `train.inc`, by `#pragma clang fp contract(fast)`; the
+rest builds with `-ffp-contract=off`). Its model need not match the
+device's. Only sums of one product a step are fused, so AVX2 and AVX-512
+builds give the same model, for any `-t`. Rounding alone moves a size by
+about 0.1%: book1 came out at 193,135, 193,207, 193,383 and 193,486 B, and
+wcc386 at 210,672 to 210,935, with the same training. ISPC compiled `MV` to
+the same speed as the C++ vectors (1.47 µs for 64 × 64 and 16 lanes, 0.94
+fused, the C++ 0.85), so it is not used.
 
 OpenCL is optional. `gc.sh` uses the Khronos headers when they are installed
 (`opencl-headers`). The OpenCL library is loaded at run time, so a build
@@ -193,7 +196,7 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | `-l N` | lanes of the default: up to N, of 2 KB or more (default 1312: an RTX 3090 gets 16 lanes on each of its 82 SMs in every segment of 2.7 MB or more). 0: 256, up to 1024 of 4 KB in segments over 1 MB (the default before) |
 | `-b N` | epoch length: the bytes a lane codes between updates of the models (1, 2, 4, 8 or 16; default 8). Longer epochs are faster on a device and compress less |
 | `-G t[,n]` | the bank's first layer learns from 1 in 2^n of the bits it predicted with an error under 2^(t-9), with 2^n times the step (5,2; 0: from all). Fewer atomics on a device, about the same compression |
-| `-j N` | segments trained at once on the device (auto: a GPU up to 32, 16 work-groups of 4 lanes per compute unit; 1 on a CPU device). Without a device, the host (auto: one a thread): it prepares N, then trains them at once, a thread each, or a team of threads each when there are fewer than threads (*Threads*, under the network). The archive does not depend on it |
+| `-j N` | segments trained at once on the device (auto: a GPU up to 32, 16 work-groups of 4 lanes per compute unit; 1 on a CPU device). Without a device, the host prepares N (auto: all, up to 128 MB of input) and trains them at once (*Threads*, under the network). The archive does not depend on it |
 | `-g N` | lanes per training step, rounded up to 16 (64) |
 | `-x N` | x86 branch transform: 2 when the segment looks like x86 code (default), 1 always, 0 never |
 | `-s N` | seed |
@@ -422,25 +425,34 @@ Training:
   stops there and saves about 40% of its training time.
 - **Threads.** Truncated BPTT over 32 steps. A training step takes 64 of
   the lanes (`-g`), 16 per SIMD vector: all 256 at once trained worse
-  (book1: +2.4 KB). A team of threads (at most a step's 4 lane groups)
-  takes one lane group each and meets at spin barriers three times a
-  step. Gradients are summed in group order, then Adam runs by tensor
-  group. The model is the same for any thread count and team.
-  Without a device the host prepares as many segments as it has threads
-  (`-j`) and trains them at once, a thread each (a team each when fewer:
-  one segment gets all 4). A team of 4 on 4 threads of Ice Lake spent a
-  fifth of book1's training at its barriers, its slowest thread 25 s of
-  window passes and its fastest 18; a team of 1 waits for no one. A
-  window's activations (1.7 MB for h64 e32) are a thread's own, reused
-  by every group it takes, not 1.7 MB a lane group (140 MB for a segment
-  of 1312 lanes); the gradients are a step's groups', and `st` is read
+  (book1: +2.4 KB). Gradients are summed in group order, then Adam runs by
+  tensor group. The model is the same for any thread count.
+  Without a device the host prepares all segments (`-j`; up to 128 MB of
+  input, 2 GB of records) and trains them at once. Their jobs, a lane
+  group's window (about 1 ms) or a tensor group's update, are in one queue
+  that every thread takes from (`TrainQueue`), and the network with the most
+  work left goes first. One network has 4 jobs at a time at most, so the
+  long ones must not be left for the end; this way all end together. Before,
+  each thread, or a team of up to 4, trained one network after another: on
+  16 threads and enwik8, the threads of the short segments idled for 15% of
+  the training. One segment alone still keeps only 4 threads busy.
+  A window's activations (1.1 MB for h64 e32) are a thread's own, reused by
+  every group it takes; the gradients are a step's groups', and `st` is read
   from the bank's record, not copied (16 bytes a byte of the segment).
-  Host alone, `-t 4`, the same archives: book1 trained in 21.6 s (27.2
-  before, one team of 4), the first 4 MB of enwik8 at `-S 1048576` (5
-  segments) in 128.2 s (158.8: four at once a thread each, then one by 4).
-  Four networks at once ran a quarter slower each than three: the 4
-  threads of this machine are not 4 whole cores.
+  With AVX2, `MV` sums 6 rows a pass and `OG` 2 × 3 products (12 sums in 16
+  registers; 4 × 4 did not fit), from inputs packed in the order it reads
+  them. Its gradients are the earlier code's to the float's rounding.
+  The first 4 MB of enwik8 on the host alone (AVX2 builds, 4 threads of a
+  2.1 GHz Xeon, `-e 40 -S 1048576`, 5 segments; one run each):
 
+  | | before both changes | now |
+  |---|---:|---:|
+  | context search | 96.6 s | 19.0 s |
+  | bank pass | 9.7 s | 4.5 s |
+  | training | 162.4 s | 89.4 s |
+  | in all | 269.9 s | 114.1 s |
+  | decoding | 6.7 s | 4.9 s |
+  | size | 931,579 B | 930,819 B |
 Inference (decoder and encoder) is integer only:
 
 - weights `|q| ≤ 2047` times a fixed-point multiplier (2^-24);
@@ -1012,8 +1024,7 @@ the epochs that are printed or may stop the training:
   order and `exp` differ. The model is stored as integers either way, so
   archives made with `-d` decode on the host.
 - **Failures.** If the device fails, the batch's training starts again on
-  it, and at the second failure on the host, in teams of its threads (*A
-  failure part-way*, below). A new process (`relaunch.inc`) goes on from
+  it, and at the second failure on the host (*A failure part-way*, below). A new process (`relaunch.inc`) goes on from
   the batch's first segment.
 - **`gstt2 l -v`** builds the bank's and the trainer's kernels on each
   device and prints their work-group limits and their local and private

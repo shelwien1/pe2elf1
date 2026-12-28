@@ -433,6 +433,15 @@ not help there. The levers are the epochs (a, with built-in starts), the
 input-side table (c) and the search (4.2). The host trainer already
 reaches a fair share of these vCPUs' peak (section 3).
 
+Measured since, enwik8 on an i9-12900KF with 16 threads (`-e 40 -S
+5373952`): 2,436 s, of which the search took 1,475 and the training 890.
+The candidates of a stage ran as separate banks and recomputed the contexts
+they shared, and 9 to 15 of them ran one thread each and left the others
+idle; in the training, the short segments' threads ran out of work and 15%
+of the threads' time was lost. Now a stage's
+candidates share their contexts and all networks share a queue of jobs
+(README, the bank and *Threads*).
+
 ## 5. Measured on the host for this plan
 
 Setup:

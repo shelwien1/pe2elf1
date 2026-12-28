@@ -660,7 +660,7 @@ static void Admit(SegJob& j, const Opt& O) {
 // all are trained.  A network has only nb jobs at a time (four windows of
 // about a millisecond), so those with the most work left go first: they end
 // together, and no thread runs out before that.  (Teams of threads, each
-// with a network, left the threads of the short segments idle: a third of
+// with a network, left the threads of the short segments idle: 15% of
 // enwik8's training on 16 threads.)
 struct TrainQueue {
   struct Run { NetTrainer* T; int next = 0, end = 0, left = 0; };
