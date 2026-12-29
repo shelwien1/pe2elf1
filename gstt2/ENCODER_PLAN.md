@@ -440,7 +440,15 @@ they shared, and 9 to 15 of them ran one thread each and left the others
 idle; in the training, the short segments' threads ran out of work and 15%
 of the threads' time was lost. Now a stage's
 candidates share their contexts and all networks share a queue of jobs
-(README, the bank and *Threads*).
+(README, the bank and *Threads*): 807 s, the search 136, the training 625.
+The same run on the RTX 3090 took 312 s, the training 217. The device's
+training step (`net_fwdbwd`) took 1.3 ms on average, half of them 1.36 to
+1.42, though the segments ended one by one and the last 40% of the steps
+had 8 to 15 networks of 24 (from the mean, those were about 13% faster). A
+step of all 24 is 384 work-groups, under one wave of the device: its time
+is the latency of 32 steps forward and back, and the batch takes as long
+as its longest segment. Networks moved to the host would shorten it by a
+few percent, the longest ones only.
 
 ## 5. Measured on the host for this plan
 

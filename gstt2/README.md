@@ -133,6 +133,9 @@ compared with the input.
   took 2,436 s (21,218,754 bytes) and 38 s, before the changes to the host's
   bank and trainer described below: 1,475 s went to the context search, 890
   to the training (`ENCODER_PLAN.md`: an encoder planned anew for speed).
+  With the shared contexts and the training queue: the RTX 3090 312 s
+  (21,221,219 bytes; search 77, training 217) and 3.4 s, the i9-12900KF 807
+  s (21,222,184; search 136, bank pass 38, training 625) and 28.5 s.
 - **Decoder memory** is up to about 1.2 GB, almost all of it context tables:
   up to 2^19 slots per context (2^20 above 1 MB), capped at 1 GiB. A device
   needs twice that.
@@ -175,7 +178,23 @@ instead of 1.40, a weight gradient over a window 26 µs instead of 55. With
 the same weights the gradients are within 0.2–0.7% of the float ones and
 the loss within 1e-6. The sizes stay within the float's own rounding
 noise: book1 193,465 B (float 193,486), wcc386 210,705 (210,786), the
-first 4 MB of enwik8 below 930,954 (930,819).
+first 4 MB of enwik8 below 930,954 (930,819). A scale is at most 2^14: a
+short last window (1 or 2 steps) had set 2^16 or more, and its largest
+gradients wrapped around in 16 bits.
+
+E's side of the gates is by symbol. The window's distinct symbols (about
+100 in 512 bytes of text) take a slot each. Forward, E's rows times the X
+matrices are a table of the slots, the same sums as by lane and step, so the
+forward pass is unchanged. Backward, the gates' gradients are summed by
+slot, then multiplied by the X matrices (E's gradient) and by E's rows (the
+X matrices'), the slots as the lanes of `MVI` and `OGI`; the gradients move
+by 0.2–0.7%. The training of the first 4 MB of enwik8 (below) went from
+69.0 to 54.4 s, book1's from 26.2 to 20.9 s (193,430 B), wcc386's from 21.5
+to 17.9 s (210,554). The sums over a step group's weights in `ModelBits`
+and `Update` are 16 lanes of doubles (they were one chain of dependent
+adds, 7% of the training), and the evaluations after the training are jobs
+of the queue (they were 0.7 s a segment one after another, with all
+threads, on the i9-12900KF).
 
 OpenCL is optional. `gc.sh` uses the Khronos headers when they are installed
 (`opencl-headers`). The OpenCL library is loaded at run time, so a build
@@ -463,17 +482,19 @@ Training:
   The first 4 MB of enwik8 on the host alone (AVX2 builds, 4 threads of a
   2.1 GHz Xeon, `-e 40 -S 1048576`, 5 segments; one run each):
 
-  | | before both changes | float products | 16-bit products |
-  |---|---:|---:|---:|
-  | context search | 96.6 s | 19.0 s | 17.3 s |
-  | bank pass | 9.7 s | 4.5 s | 4.4 s |
-  | training | 162.4 s | 89.4 s | 69.0 s |
-  | in all | 269.9 s | 114.1 s | 92.0 s |
-  | decoding | 6.7 s | 4.9 s | 5.8 s |
-  | size | 931,579 B | 930,819 B | 930,954 B |
+  | | before both changes | float products | 16-bit products | E by symbol |
+  |---|---:|---:|---:|---:|
+  | context search | 96.6 s | 19.0 s | 17.3 s | 20.3 s |
+  | bank pass | 9.7 s | 4.5 s | 4.4 s | 4.6 s |
+  | training | 162.4 s | 89.4 s | 69.0 s | 54.4 s |
+  | in all | 269.9 s | 114.1 s | 92.0 s | 80.5 s |
+  | decoding | 6.7 s | 4.9 s | 5.8 s | 5.7 s |
+  | size | 931,579 B | 930,819 B | 930,954 B | 931,370 B |
 
   (The search and decoding do not use the trainer: their times show the
-  machine's noise.) Without VNNI the 16-bit training took 74.5 s.
+  machine's noise.) Without VNNI the 16-bit training took 74.5 s. With the
+  2^14 cap: 931,571 B, the training 58.5 s in one run, the same speed as
+  without it in runs taken in turn.
 
 Inference (decoder and encoder) is integer only:
 
