@@ -1341,8 +1341,10 @@ them waiting in memory at most: the same file takes 296 MB instead of 597, in th
 A segment is 64 MB long at most since then, so that the first is written early: Linux 6.8's
 source tar (1.89 GB, segments of 112 MB before) has it on the disk after 71 s instead of 138, in
 the same time in all and 0.04 % less space; inputs up to 1 GB are cut as before.
-`-y` and `t` still put the archive together in memory, and an input with
-long repeats (version 104) is still copied without them.
+An input with long repeats (version 104), Ogg pages' headers or SQLite's chains taken out or
+moved was copied as it was left; since then it is a list of pieces of the input where they are:
+the 608 MB file with 60 MB of it once more at its end takes 293 MB instead of 898, in 7.7 s
+instead of 8.3. `-y` and `t` still put the archive together in memory.
 
 The passes over the whole input before its segments start then ran on one thread, at about 60
 MB/s: the search for long repeats (version 104) and the walk that finds where segments are cut.
@@ -1350,8 +1352,8 @@ They run in threads since (`par_for()`, thr.inc), the archives the same: the win
 and the places where a window equals one before it, a part of 8 MB a thread, the walk then
 going from one such place to the next (after a match, the places its copy covers left to the
 walk, which looks at them only where it cuts the copy short); where images and texts start, 32
-MB at a time in parts of 2 MB (`PjStarts`); the CRC-32 by eight bytes at a time. The rest of an
-input with long repeats is held to the end, a segment of it stored written from it, and
+MB at a time in parts of 2 MB (`PjStarts`); the CRC-32 by eight bytes at a time. What was left of an
+input with long repeats was held to the end, a segment of it stored written from it; and
 decompressing, the output is written from the rest and the copies where they are rather than
 put together. A 2 GB file of random bytes and three copies of 30 MB of mixed files: 43 s instead
 of 91, 2.2 GB of private memory instead of 3.8; decompressing, 32 s instead of 35, 0.3 GB

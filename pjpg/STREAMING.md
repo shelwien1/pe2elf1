@@ -1,6 +1,6 @@
 # pjpg: streaming plan
 
-A plan. Done: S1 to S3 (§8; what differs from the text is in §11). Sources as of archive version 149 (`pjpg.cpp`,
+A plan. Done: S1 to S4 (§8; what differs from the text is in §11). Sources as of archive version 149 (`pjpg.cpp`,
 `coro.inc`). Numbers: 4 CPUs, 16 GB, `-t` default.
 
 Goal: memory that does not grow with the input or the output; output on disk while the run goes
@@ -106,9 +106,9 @@ Reads of an input larger than memory: 1 for the index and 1 for coding, instead 
 
 ```
 struct PjSrc {                      // the input, or what is left of it
-  u64 n;
-  Buf<Ext> x;                       // {at here, length, at in the file or in mem}
-  const u8* view(u64 at, size_t n, Buf<u8>& tmp);   // a pointer; gathered in tmp across extents
+  size_t n;
+  Buf<PjExt> x;                     // {pointer into the mapping or a table, place here, length}
+  const u8* view(size_t a, size_t k, Buf<u8>& t);   // a pointer; gathered in t across extents
 };
 ```
 
@@ -214,7 +214,7 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 | S1, done | `PjSink`; `d` writes in place; copies from the file | – | the 608 MB: under 100 MB instead of 593; versions 100 to 149 decompress |
 | S2, done | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
 | S3, done | segments of Z = 64 MB at most | differ over 16 Z | sizes at Z = 16, 32, 64 MB; times old and new over 1 GB |
-| S4 | `PjSrc`, no `rest` | same | input with a copy: as without it |
+| S4, done | `PjSrc`, no `rest` | same | input with a copy: as without it |
 | S5 | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
 | S6 | pipes by a file; `-y` and `t` by segment; SQLite and Ogg back from a file; 32-bit windows | same | `c -` as `c`; the 32-bit build on 6 GB |
 | S7 | optional: version 150 (§7) | new version | `-s` on the 608 MB |
@@ -259,7 +259,7 @@ For every step:
 
 **S2** (`Spool`, `Hold`, `OutArc` in `outf.inc`; `Pool::flush()`):
 - `c` on the 608 MB: 296 MB of private memory instead of 597, in the same time; by a pipe 875
-  instead of 1,185, with copies 874 instead of 1,187: the input, or its rest, in memory (S4, S6).
+  instead of 1,185, with copies 874 instead of 1,187: the input, or its rest, in memory (the rest until S4; S6).
 - B = 256 MB, fixed. The second file is `OUT.pjpg-PID-2`, without a name once it is open (Windows:
   deleted when closed). One that cannot be made or is full: the archives stay in memory.
 - A segment's own archive, while it is coded, is held in pieces of 1 MB, counted in B, and goes to
@@ -294,9 +294,34 @@ least; a cut waits up to as much again for an image to start.
   | private memory, `c` / `d` | 2,042 → 2,014 / 232 → 232 MB | 702 → 636 / 396 → 342 MB |
 
   The random bytes' first output waits for the passes over the input (S5) and the first segment
-  not stored; the tar's memory is its rest without the copies (S4).
+  not stored; the tar's memory is its rest without the copies (until S4).
 - Small inputs, the build before `-thumb` against that after S3, archives the same: a 0.8 MB
   photograph at `-t 1` takes 0.04 % more instructions to compress and 0.01 % more to decompress;
   medians of 9 runs 1.52 and 1.49 s, 1.44 and 1.40; a 3.1 MB one 5.43 and 5.05 s, 7.21 and 7.32
   (5 runs); 54 MB of scans 21.4 and 21.0 s, 26.3 and 25.2 (3 runs). Windows builds under Wine: no
   difference beyond the runs' own spread either.
+
+**S4** (`PjSrc`, `PjAt` in `coro.inc`):
+- `c` with copies, the build before against this one, the archives the same:
+
+  | | 608 MB + 60 MB of it again | Linux 6.8's tar, 1.89 GB |
+  |---|---|---|
+  | private memory | 898 → 293 MB | 2,014 → 306 MB |
+  | time | 8.3 → 7.7 s | 435.5 → 412.1 s |
+
+  The first is now what it is without the copy (296 MB); its times are medians of 3 runs. The
+  tar's are one run each, the second with the slower search for starts below.
+- Ogg's headers and SQLite's chains too: a piece is a database page's worth at least, 24 bytes of
+  list each. A segment stored whose pieces are short is written 64 KB at a time.
+- The scans are templates over a pointer or `PjAt`, a cursor that keeps the piece it is in. An
+  input in one piece takes the pointer's: the same instructions as before to within 0.001 %, a
+  program 48 KB larger. The search for images' and texts' starts goes through pieces by pointer
+  too, but for a piece's ends: by the cursor it took 13 s more of the CPU's time on the tar, 3 s
+  more before the first segment.
+- `ref_scan()` parses what is there in one piece first. Where the parser asks for more, the bytes
+  up to where a walk over the markers says that the image ends, and 64 KB more, are gathered;
+  then four times as many each time, up to the most an image kept may have.
+- The coder is given its 1 MB at a time as before, gathered only where they span pieces.
+- A pipe's input and `-y` are in memory whole as before (S6).
+- Checked with a build that cuts every input into pieces of 1 byte to 64 KB: the archives of 2,897
+  files, damaged and cut images among them, are the build's before.

@@ -1293,16 +1293,9 @@ inline bool pj_flat(const u8* p, u32* c, u64* m) {
   return nd >= 40000;
 }
 
-// whether the four bytes at q, after the one before them, may be a start's
-// (what pj_starts_at() asks of them, but for its look at the text's)
-inline bool pj_start4(const u8* q) {
-  const u8 b = q[0];
-  return b == 0xFF ? q[1] == 0xD8 && q[2] == 0xFF
-                   : !((q[1] | q[2] | q[3]) & 0x80) &&
-                         (b == '/' || b == '_' || b == '\\' || (b | 32) == 'f' || b == 's' || b == '0' || (pj_b64c(b) && !pj_b64c(q[-1])));
-}
 // the places from a to b where pj_starts_at(), less wa, in o (of a PjSrc's
-// pieces: by pj_start4() first, where a piece holds the five bytes)
+// pieces: in the piece alone where it has the byte before and the kTxRun
+// from there on, all that is looked at but of a C array's text)
 inline void pj_starts_in(const u8* p, size_t n, size_t a, size_t b, size_t wa, Buf<u32>& o) {
   for (size_t x = a; x < b; x++)
     if (pj_starts_at(p, n, x)) o.push_back((u32)(x - wa));
@@ -1313,7 +1306,8 @@ inline void pj_starts_in(PjAt p, size_t n, size_t a, size_t b, size_t wa, Buf<u3
     const u8* const q = p.s->run(x, l);
     const size_t m = Min(l, b - x);
     for (size_t i = 0; i < m; i++)
-      if ((!i || i + 4 > l || pj_start4(q + i)) && pj_starts_at(p, n, x + i)) o.push_back((u32)(x + i - wa));
+      if (i && i + kTxRun <= l && (q[i] != '0' || q[i + 1] != 'x') ? pj_starts_at(q, l, i) : pj_starts_at(p, n, x + i))
+        o.push_back((u32)(x + i - wa));
     x += m;
   }
 }
