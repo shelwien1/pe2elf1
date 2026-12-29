@@ -388,7 +388,7 @@ static void th_turn(u8*& px, int& w, int& h, int o) {
 struct ThTile {
   const u8* p;    // its bytes, n of them, and the av there are from its start to the input's end
   size_t n, av;
-  u8* own;        // (them, where they were decoded from text, else null)
+  u8* own;        // (them, where they are a copy: decoded from text, or the input's read by windows; else null)
   ThHead hd;
   bool ok, grey, held;  // (held: from a thumbnail the image holds)
   int iw, ih;     // the image's size, upright
@@ -399,11 +399,13 @@ struct ThTile {
   u8 sg[1024];    // its luma as 32 by 32 (th_copy())
   void Quit() { mem_free(own), mem_free(px); }
 };
+template <class P>
 struct Thumb {
-  const u8* in;
-  size_t n, at;   // the input, and how far it is walked
+  const PjSrc* s;
+  P in;
+  u64 n, at;      // the input, and how far it is walked
   ThumbOpt o;
-  PjStarts st;
+  PjStartsOf<P> st;
   Buf<ThTile> c, t;  // the images found last, those taken
   Buf<u64> skip;  // where the images start that the MPF index of the last one lists
 
@@ -419,7 +421,7 @@ struct Thumb {
   // the image at p (n bytes there from it on) one more found, from text or
   // not; returns its end
   size_t found(const u8* p, size_t k, bool text) {
-    const size_t e = pj_image_end(p, k, 0);
+    const size_t e = (size_t)pj_image_end(p, k, 0);
     ThTile x;
     memset(&x, 0, sizeof x);
     if (!th_head(p, e, x.hd)) return e;
@@ -428,6 +430,49 @@ struct Thumb {
     c.push_back(x);
     return e;
   }
+  // the same of the image at a in the input
+  u64 found(const u8* p, u64 a) { return a + found(p + a, (size_t)(n - a), false); }
+  // (read by windows: its bytes copied, those after it too that the
+  // previews of its MPF index take, 64 MB of them at most; none of more
+  // than 256 MB)
+  u64 found(PjAt& p, u64 a) {
+    const u64 e = pj_image_end(p, n, a);
+    if (e - a > (u64)256 << 20) return e;
+    auto get = [&](u64 k) {
+      u8* const b = (u8*)mem_alloc((size_t)k);
+      u8* q = b;
+      s->each(a, k, [&](const u8* f, size_t l) { memcpy(q, f, l), q += l; });
+      return b;
+    };
+    ThTile x;
+    memset(&x, 0, sizeof x);
+    x.own = get(e - a);
+    if (!th_head(x.own, (size_t)(e - a), x.hd)) {
+      mem_free(x.own);
+      return e;
+    }
+    u64 z = e - a;
+    u32 ty;
+    for (size_t i = 0; i < 64; i++)
+      if (const size_t d = th_mpf(x.own, x.hd, i, ty))
+        if (ty == 1 && a + d + 3 < n && p[a + d] == 0xFF && p[a + d + 1] == 0xD8)
+          if (const u64 y = pj_image_end(p, n, a + d); y - e <= (u64)64 << 20 && y > a + z) z = y - a;
+    if (z > e - a) mem_free(x.own), x.own = get(z);
+    x.p = x.own, x.n = (size_t)(e - a), x.av = (size_t)z;
+    c.push_back(x);
+    return e;
+  }
+  // the text at a decoded into b (pj_text_dec()), 64 MB of it at most
+  u64 text(const u8* p, u64 a, Buf<u8>& b) { return pj_text_dec(p, (size_t)n, (size_t)a, (size_t)1 << 26, b); }
+  u64 text(PjAt& p, u64 a, Buf<u8>& b) {
+    const u64 f = a ? a - 1 : 0, k = Min(Min(n, pj_text_end(p, n, a) + 64) - f, (u64)128 << 20);
+    Buf<u8> t;
+    t.Init();
+    const u8* const q = s->view(f, (size_t)k, t);
+    const u64 e = pj_text_dec(q, (size_t)k, (size_t)(a - f), (size_t)1 << 26, b);
+    t.Quit();
+    return e ? f + e : 0;
+  }
   // the next images found, until there are k or the input ends
   void walk(size_t k) {
     Buf<u8> b;
@@ -435,7 +480,7 @@ struct Thumb {
     while (at < n && c.size() < k) {
       if (!pj_starts_at(in, n, at) && (at = st.next(at, n)) >= n) break;
       if (in[at] != 0xFF) {  // text
-        const size_t e = pj_text_dec(in, n, at, (size_t)1 << 26, b);
+        const u64 e = text(in, at, b);
         for (size_t i = 0; i + 2 < b.size();) {
           const u8* q = (const u8*)memchr(b.p + i, 0xFF, b.size() - 2 - i);
           if (!q) break;
@@ -448,16 +493,17 @@ struct Thumb {
       bool listed = false;
       for (const u64 s : skip) listed = listed || s == at;
       if (listed) {
-        at = Max(pj_image_end(in, n, at), at + 3);
+        at = Max((u64)pj_image_end(in, n, at), at + 3);
         continue;
       }
-      const size_t a = at, was = c.size();
-      at = a + Max((size_t)3, found(in + a, n - a, false));
+      const u64 a = at;
+      const size_t was = c.size();
+      at = Max(a + 3, found(in, a));
       if (c.size() == was || !c[was].hd.mpf) continue;
       skip.clear();
       u32 ty;
       for (size_t i = 0; i < 64; i++)
-        if (const size_t s = th_mpf(in + a, c[was].hd, i, ty)) skip.push_back(a + s);
+        if (const size_t s = th_mpf(c[was].p, c[was].hd, i, ty)) skip.push_back(a + s);
     }
     b.Quit();
   }
@@ -475,7 +521,7 @@ struct Thumb {
       const int uw = h.orient >= 5 ? ht : w, uh = h.orient >= 5 ? w : ht;
       if (uw > Min(o.w, x.iw) || uh > Min(o.h, x.ih)) return false;
       if ((uw != o.w || uh != o.h) && (uw < fw - 1 || uw > fw + 1 || uh < fh - 1 || uh > fh + 1)) return false;
-      const size_t k = pj_image_end(x.p, lim, s) - s;
+      const size_t k = (size_t)pj_image_end(x.p, lim, s) - s;
       ThHead g;
       if (x.p[s + k - 2] != 0xFF || x.p[s + k - 1] != 0xD9 || !th_head(x.p + s, k, g) || g.w != w || g.h != ht) return false;
       if (!(x.px = th_pixels(x.p + s, k, g, w, ht, true))) return false;
@@ -647,15 +693,16 @@ struct ThumbInfo {
   size_t n, held;     // the images in it; of them, how many are the thumbnails images hold
 };
 // the picture of the images in the n bytes at p, by o, into out
-static void thumb_make(const u8* p, size_t n, const ThumbOpt& o, Buf<u8>& out, ThumbInfo& r) {
-  Thumb u;
-  u.in = p, u.n = n, u.at = 0, u.o = o;
+template <class P>
+static void thumb_of(const PjSrc& in, P p, u64 n, const ThumbOpt& o, Buf<u8>& out, ThumbInfo& r) {
+  Thumb<P> u;
+  u.s = &in, u.in = p, u.n = n, u.at = 0, u.o = o;
   u.st.Init(p, n), u.c.Init(), u.t.Init(), u.skip.Init();
   const size_t lim = (size_t)o.nx * (size_t)o.ny;
   while (u.t.size() < lim && u.at < n) {
     u.c.clear();
     u.walk(lim - u.t.size());
-    par_for(u.c.size(), Thumb::make_one, &u);
+    par_for(u.c.size(), Thumb<P>::make_one, &u);
     for (ThTile& x : u.c) {
       bool drop = !x.ok || u.t.size() >= lim;
       for (size_t i = 0; i < u.t.size() && !drop; i++) {
@@ -697,4 +744,7 @@ static void thumb_make(const u8* p, size_t n, const ThumbOpt& o, Buf<u8>& out, T
   }
   for (ThTile& x : u.t) x.Quit();
   u.t.Quit(), u.c.Quit(), u.skip.Quit(), u.st.Quit();
+}
+static void thumb_make(const PjSrc& in, const ThumbOpt& o, Buf<u8>& out, ThumbInfo& r) {
+  pj_on(in, [&](auto p, u64 n) { thumb_of(in, p, n, o, out, r); });
 }

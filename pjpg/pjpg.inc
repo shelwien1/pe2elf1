@@ -22,12 +22,16 @@
 #include <string.h>
 #include <time.h>
 #if defined(_WIN32)
+#include <fcntl.h>
 #include <io.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #endif
 #if defined(__AVX2__)
@@ -84,6 +88,7 @@ using pjpg_fw::Max;
 #include "model.inc"
 #include "jmodel.inc"
 #include "md5.inc"
+#include "io.inc"
 #include "coro.inc"
 #include "thumb.inc"
 }  // namespace pj

@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""stream.py PJPG JPEG...   the output written while the run goes (STREAMING.md)
+"""stream.py PJPG JPEG...   the input read and the output written while the run goes
+(STREAMING.md)
 
 Made-up inputs (random bytes with the JPEG files between, repeats at all kinds
-of distances) in a directory of its own:
+of distances, an SQLite database and an Ogg stream that hold the files) in a
+directory of its own:
 frames:  each input there and back through c, d, d -t 1 and t, also with -r,
   with bytes before the archive and as single runs (-s)
 outputs: OUT a new name, a file with a mode of its own, a symbolic link, a
-  file of two names, a pipe, /dev/null, a directory, a name in no directory
+  file of two names, a pipe, /dev/null, a directory, a name in no directory;
+  the first of these as they were after a run that failed
+inputs:  IN and RAW through a pipe, a short and a long one, and as standard
+  input at its start and further on; IN written to, and cut short, during the
+  run: an error and no OUT
 fails:   a write that fails half way (RLIMIT_FSIZE) and SIGINT, SIGTERM and
   SIGKILL during the run: an error, OUT as it was (or, where the signal came
   just after, whole), no other file left (but by SIGKILL)
@@ -16,7 +22,7 @@ memory:  an input of MB (env, default 200) megabytes: the peak of the memory
   env CMAX and DMAX megabytes (default none) is a failure
 
 env ONLY=frames,... runs those alone. Exit status 1 if a case failed."""
-import os, random, resource, signal, stat, subprocess, sys, tempfile, threading, time
+import os, random, resource, signal, sqlite3, stat, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 pj, jpegs = os.path.abspath(sys.argv[1]), [open(f, 'rb').read() for f in sys.argv[2:]]
@@ -47,7 +53,44 @@ def wr(f, b):
     return f
 
 
-def inputs():
+def sql(b, tmp):
+    """a database of the byte strings b"""
+    f = os.path.join(tmp, 'x.db')
+    with sqlite3.connect(f) as c:
+        c.execute('PRAGMA page_size=4096')
+        c.execute('CREATE TABLE t(n INTEGER PRIMARY KEY, b BLOB)')
+        c.executemany('INSERT INTO t(b) VALUES(?)', [(x,) for x in b])
+    c.close()
+    x = rd(f)
+    os.remove(f)
+    return x
+
+
+def ogg(b):
+    """a stream of the packets b, in pages of 16 segments"""
+    tab = []
+    for i in range(256):
+        c = i << 24
+        for _ in range(8):
+            c = (c << 1 ^ 0x04C11DB7 if c >> 31 else c << 1) & 0xFFFFFFFF
+        tab.append(c)
+    out, seq = b'', 0
+    for x in b:
+        lace = [255] * (len(x) // 255) + [len(x) % 255]
+        for i in range(0, len(lace), 16):
+            l = lace[i:i + 16]
+            y, x = x[:sum(l)], x[sum(l):]
+            g = 0 if l[-1] < 255 else 0xFFFFFFFFFFFFFFFF
+            h = struct.pack('<4sBBQII', b'OggS', 0, i > 0, g, 7, seq)
+            c = 0
+            for v in h + bytes(4) + bytes([len(l)]) + bytes(l) + y:
+                c = (c << 8 & 0xFFFFFFFF) ^ tab[c >> 24 ^ v]
+            out += h + struct.pack('<I', c) + bytes([len(l)]) + bytes(l) + y
+            seq += 1
+    return out
+
+
+def inputs(tmp):
     r = random.Random(1)
     j = jpegs
     mix = b''.join(r.randbytes(700000 + 50000 * i) + x for i, x in enumerate(j))
@@ -60,7 +103,12 @@ def inputs():
     yield 'mix', mix
     yield 'mixdup', mix + mix[100000:900000] + j[0] + mix[:70000]
     yield 'front', big[:65536] + big[:65536]
-    # (repeats of short distances, of 2 to 4 MB, 4 MB and more: dup_file()'s
+    # (the frames of both, the second one's inside the first's, and copies)
+    db, og = sql([r.randbytes(9000), *j, j[0], r.randbytes(100)], tmp), ogg([b'OpusHead', b'OpusTags' + j[0][:200000], r.randbytes(300)])
+    yield 'sql', r.randbytes(5000) + db
+    yield 'ogg', r.randbytes(70000) + og
+    yield 'oggsql', og + db + r.randbytes(2 << 20) + og[:50000] + db
+    # (repeats of short distances, of 2 to 4 MB, 4 MB and more: Dup::copies()'s
     # steps; long ones over themselves)
     for d in (1, 2, 7, 4095, 4096, 65537, 1 << 20, (2 << 20) + 1, 3000001, 4 << 20, (4 << 20) + 1):
         yield f'every{d}', big[:d] * (((9 << 20) + 12345) // d + 1)
@@ -90,7 +138,8 @@ def frames(tmp):
                 check(run('c', '-y', p('in'), p('pj')) == 0 and rd(p('pj')) == first, what + ' c -y')
             elif opt == ['-t', '1']:
                 check(rd(p('pj')) == first, what + ' another archive')
-            elif raw:  # (-y: both put together in memory)
+            elif raw:
+                check(run('t', '-r', 'x', p('in')) == 0, what + ' t')
                 check(run('c', '-y', '-r', p('raw2'), p('in'), p('pj2')) == 0 and rd(p('pj2')) == rd(p('pj')) and
                       rd(p('raw2')) == rd(p('raw')), what + ' c -y')
                 os.remove(p('raw2')), os.remove(p('pj2'))
@@ -98,7 +147,7 @@ def frames(tmp):
             check(run('c', '-', p('pj'), stdin=h) == 0 and rd(p('pj')) == first, name + ' c from standard input')
 
     with ThreadPoolExecutor(2) as ex:
-        list(ex.map(one, inputs()))
+        list(ex.map(one, inputs(tmp)))
     check(all(f.rsplit('.', 1)[1] in ('in', 'pj', 'raw') for f in os.listdir(tmp)), f'files left: {os.listdir(tmp)}')
 
 
@@ -131,11 +180,54 @@ def outputs(tmp):
         t.join()
         check(got == [want], mode + " a pipe's bytes")
         check(run(mode, src, '/dev/null') == 0, mode + ' /dev/null')
+        if mode == 'd':
+            x = bytearray(arc)
+            x[len(x) * 2 // 3] ^= 4
+            wr(p('bad'), x)
+            for n in ('old', 'sym', 'h1'):
+                check(run(mode, p('bad'), q(n)) == 1 and rd(q(n)) == want, f'{mode} failed: {n} as it was')
         os.mkdir(q('dir'))
         check(run(mode, src, q('dir')) == 2, mode + ' a directory')
         check(run(mode, src, q('none/x')) == 2, mode + ' in no directory')
         left = {'new', 'old', 'tgt', 'sym', 'h1', 'h2', 'fifo', 'dir'}
         check(set(os.listdir(d)) == left, f'{mode} files left: {set(os.listdir(d)) - left}')
+
+
+def ins(tmp):
+    p = lambda n: os.path.join(tmp, n)
+    r = random.Random(6)
+    for name, data in (('short', r.randbytes(200000) + jpegs[0]), ('long', b''.join(r.randbytes(9 << 20) + x for x in (jpegs * 4)[:4]))):
+        d = p(name)
+        os.mkdir(d)
+        q = lambda n: os.path.join(d, n)
+        wr(p('in'), data), wr(p('in7'), b'before ' + data)
+        check(run('c', p('in'), p('pj')) == 0 and run('c', '-r', p('raw'), p('in'), p('pjr')) == 0, name + ' c')
+        arc, arcr, raw = rd(p('pj')), rd(p('pjr')), rd(p('raw'))
+        check(run('c', '-', q('a'), input=data) == 0 and rd(q('a')) == arc, name + ' c, a pipe')
+        check(run('t', '-', input=data) == 0, name + ' t, a pipe')
+        check(run('d', '-', q('b'), input=arc) == 0 and rd(q('b')) == data, name + ' d, a pipe')
+        check(run('d', '-r', '-', p('pjr'), q('b'), input=raw) == 0 and rd(q('b')) == data, name + ' d, RAW a pipe')
+        for at in (0, 7):
+            with open(p('in7' if at else 'in'), 'rb') as h:
+                os.lseek(h.fileno(), at, 0)
+                check(run('c', '-', q('c'), stdin=h) == 0 and rd(q('c')) == arc, f'{name} c, standard input from {at} on')
+        check(set(os.listdir(d)) == {'a', 'b', 'c'}, f'{name}: files left: {os.listdir(d)}')
+    # (enough work to be written to while it goes on)
+    data = b''.join(r.randbytes(2 << 20) + x for x in (jpegs * 40)[:40])
+    d = p('ch')
+    os.mkdir(d)
+    for what in ('written to', 'longer', 'cut'):
+        for opt in ([], ['-s']):
+            wr(p('in'), data)
+            q = subprocess.Popen([pj, 'c', *opt, p('in'), os.path.join(d, 'x')], stderr=subprocess.PIPE)
+            time.sleep(0.4)
+            with open(p('in'), 'r+b') as h:
+                if what == 'cut':
+                    h.truncate(1 << 20)
+                else:
+                    h.seek(5000 if what == 'written to' else len(data)), h.write(b'another')
+            e = q.communicate()[1]
+            check(q.returncode in (1, 2) and not os.listdir(d), f'an input {what} {opt}: {q.returncode} {os.listdir(d)} {e}')
 
 
 def fails(tmp):
@@ -246,12 +338,13 @@ def memory(tmp):
     check(subprocess.run(['cmp', p('in'), p('o2/out')]).returncode == 0, 'memory: the output differs')
 
 
-only = os.environ.get('ONLY', 'frames,outputs,fails,damage,memory').split(',')
-for f in (frames, outputs, fails, damage, memory):
-    if f.__name__ in only:
+parts = {'frames': frames, 'outputs': outputs, 'inputs': ins, 'fails': fails, 'damage': damage, 'memory': memory}
+only = os.environ.get('ONLY', ','.join(parts)).split(',')
+for name, f in parts.items():
+    if name in only:
         with tempfile.TemporaryDirectory() as t:
             t0 = time.time()
             f(t)
-            print(f'{f.__name__}: {time.time() - t0:.1f} s', flush=True)
+            print(f'{name}: {time.time() - t0:.1f} s', flush=True)
 print('failed:' if bad else 'ok', *bad[:20], sep='\n  ' if bad else '')
 sys.exit(bool(bad))

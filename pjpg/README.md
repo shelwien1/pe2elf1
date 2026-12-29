@@ -1344,7 +1344,12 @@ the same time in all and 0.04 % less space; inputs up to 1 GB are cut as before.
 An input with long repeats (version 104), Ogg pages' headers or SQLite's chains taken out or
 moved was copied as it was left; since then it is a list of pieces of the input where they are:
 the 608 MB file with 60 MB of it once more at its end takes 293 MB instead of 898, in 7.7 s
-instead of 8.3. `-y` and `t` still put the archive together in memory.
+instead of 8.3. The same release's `-y` and `t` check each segment as it is made rather than the
+archive put together in memory, a pipe's input past 16 MB and what the archives of databases and
+Ogg files decompress to first go through a file, and a 32-bit build reads an input of more than
+128 MB by windows of 256 KB, 2 MB a thread, rather than whole into memory: with `-y` the 608 MB
+file takes 295 MB of private memory instead of 1,737 and 8.3 s instead of 10.2, by a pipe 327 MB
+instead of 883, and a 32-bit build compresses and restores 6 GB in 1.5 GB of memory.
 What the compressor looks for in the whole input before it codes any (repeats, images, where
 segments are cut) took a pass each; since then it is one walk (`index.inc`), 64 MB at a time, so
 that a file larger than memory is read once for it instead of 11 times: with 1.4 GB of memory, a
@@ -1796,13 +1801,14 @@ The flags are `-std=c++20 -fwrapv -fno-exceptions -fno-rtti -nostdinc++`, linked
 ```
 pjpg c [-v] [-q] [-s] [-b] [-y] [-t N] [-r RAW] [-thumb FILE[:WxH[,CxR]]] IN OUT  compress
 pjpg d [-v] [-q] [-t N] [-r RAW] IN OUT                 decompress
-pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress in memory, compare
+pjpg t [-v] [-q] [-s] [-b] [-t N] [-r RAW] IN           compress, decompress, compare
 ```
 
 IN `-` is standard input, for `c`, `d` and `t` (`curl -s URL | pjpg c - photo.pjpg`), and so is
 the RAW that `d` reads, but not both; the messages call it `(stdin)`. It is read whole before
-the coding starts; sent from a file of 16 MB or more (`< FILE`), it is mapped as a named one is,
-from a pipe held in memory. OUT, the RAW that `c` writes and `-thumb`'s FILE cannot be `-`:
+the coding starts; sent from a file of 16 MB or more (`< FILE`), it is mapped as a named one is;
+from a pipe it is held in memory up to 16 MB, past that in a file without a name beside OUT
+(`t`: in the system's directory for such files), as a named file's from there. OUT, the RAW that `c` writes and `-thumb`'s FILE cannot be `-`:
 writing to standard output is not supported, and pjpg says so before it reads anything (exit
 status 2). A file named `-` is `./-`. On Windows use `cmd` for this: PowerShell before 7.4 passes
 text, not bytes, through a pipe.
@@ -1844,19 +1850,22 @@ count. RAM is the memory pjpg holds at that moment, without the pages of an inpu
 its file (16 MB or more). A line longer than 79 columns leaves out `pjpg: `, then the size.
 Decompression writes its output only when the archive decodes completely and its CRC matches. OUT and RAW are written to a name beside them
 (`OUT.pjpg-PID`) and then renamed, so that they are whole or as they were (where they are a
-device, a symbolic link or a file of several names, in place). These files are
-made first and written while the run goes, so that the output is not held in memory (but with
-`t`, `-y`, decompressing the archives of SQLite databases and Ogg files, and where OUT is
-written in place), and an OUT that cannot be written is an error at once. Decompressing, each
+device, a symbolic link or a file of several names, written to a file without a name and copied
+from there once the run has succeeded). These files are
+made first and written while the run goes, so that the output is not held in memory, and an OUT
+that cannot be written is an error at once. Decompressing, each
 segment is written at its place as it decodes; compressing, once it and those before it are
 done, those done early waiting in memory, up to 256 MB of them, and past that in a second file,
-`OUT.pjpg-PID-2` (all of them at most the archive once more on the disk). An error, SIGINT,
-SIGTERM or SIGHUP (Ctrl-C and the like on Windows) removes it; after a kill that a process cannot
-see it stays, OUT as it was. `-y` decompresses the archive
-in memory and compares it with the input before it is written, as `t` does (about the time
-compressing took again, and memory for a copy of the input); an archive that does not give the
-input back is not written but the input stored as it is, with a note (with `-r`, nothing is
-written and the exit status is 1). `-t N` sets the threads pjpg runs at most (default: one per
+without a name, beside OUT (all of them at most the archive once more on the disk). The archives
+of SQLite databases and Ogg files are decompressed into such a file first (the output's length
+once more on the disk) and put back from there. An error, SIGINT,
+SIGTERM or SIGHUP (Ctrl-C and the like on Windows) removes `OUT.pjpg-PID`; after a kill that a
+process cannot see it stays, OUT as it was; files without a name are gone however the run ends.
+An input written to while it is compressed is an error, OUT as it was. `-y` decompresses each
+segment's archive as soon as it is made and compares it with the input, as `t` does (about the
+time compressing took again; no memory for a copy of either); a segment whose archive does not
+give it back is stored as it is, with a note (with `-r`, nothing is
+written and the exit status is 1; `t` says `MISMATCH`, exit status 1). `-t N` sets the threads pjpg runs at most (default: one per
 CPU, 8 at most): those that make or read a segmented archive's segments, a colour image's
 chroma coded in a thread of its own beside its luma (since version 125 its Cb in one and its Cr
 in another), `-b`'s halves, and compressing, the thread that codes a plane's decisions beside
@@ -2863,7 +2872,7 @@ reaches) and size.
 | `./mk.sh check FILE...` | tuning, release and plain builds write the same archives |
 | `test/damage.py archive PJPG FILE...` | every byte of the archive damaged (three bit flips) and cut: decoding fails without output, or restores the input |
 | `test/damage.py input PJPG FILE...` | damaged JPEGs (flips, cuts, insertions) round-trip |
-| `python3 -I test/stream.py PJPG JPEG...` | the output written while the run goes: archives of every frame, kinds of OUT (new, there already, a link, several names, a device), failed writes, signals and kills at any time (OUT as it was, no file left), damaged archives, memory on a large input |
+| `python3 -I test/stream.py PJPG JPEG...` | the input read and the output written while the run goes: archives of every frame, kinds of OUT (new, there already, a link, several names, a device), IN and RAW by pipes and as standard input, IN written to or cut short during the run, failed writes, signals and kills at any time (OUT as it was, no file left), damaged archives, memory on a large input |
 | `make san` | `./pjpg-san` (GCC, ASan and UBSan) for the two above; run with `ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0:intercept_memcpy=0` (the coroutines copy their stacks) |
 | `make nofp` | `./pjpg-nofp`, built with GCC's `-mgeneral-regs-only`, which refuses any floating-point or vector code; it must write the same archives |
 | `python3 -I test/thumb.py PJPG A.jpg DIR [JPEG...]` | `-thumb`'s pictures against exact reductions by numpy: sizes, samplings, orientations, sheets, thumbnails and previews taken or not counted, damage, the option's forms; the JPEGs named after them too, and their archives the same without it (Pillow, numpy) |

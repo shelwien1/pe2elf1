@@ -24,12 +24,14 @@ static void thr_give() { __atomic_fetch_add(&thr_free, 1, __ATOMIC_ACQ_REL); }
 // (false from start(): none, or none could be made, and the caller does
 // the work itself); with own false, one made beside them (one waiting in
 // pjpg.cpp's Pool::seg_read() leaves its place to it)
+static thread_local void (*thr_end_)() = nullptr;  // (what a thread has to let go as it ends: io.inc)
 struct Thread {
   void* (*fn)(void*);
   void* arg;
   bool own;
   static void run(Thread* t) {
     t->fn(t->arg);
+    if (thr_end_) thr_end_(), thr_end_ = nullptr;
     if (t->own) thr_give();
   }
 #ifdef _WIN32

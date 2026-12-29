@@ -1,6 +1,6 @@
 # pjpg: streaming plan
 
-A plan. Done: S1 to S5 (§8; what differs from the text is in §11). Sources as of archive version
+A plan. Done: S1 to S6 (§8; what differs from the text is in §11). Sources as of archive version
 149 (`pjpg.cpp`, `coro.inc`; since S5 `index.inc`). Numbers: 4 CPUs, 16 GB, `-t` default. §1 is
 what there was before S1.
 
@@ -217,7 +217,7 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 | S3, done | segments of Z = 64 MB at most | differ over 16 Z | sizes at Z = 16, 32, 64 MB; times old and new over 1 GB |
 | S4, done | `PjSrc`, no `rest` | same | input with a copy: as without it |
 | S5, done | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
-| S6 | pipes by a file; `-y` and `t` by segment; SQLite and Ogg back from a file; 32-bit windows | same | `c -` as `c`; the 32-bit build on 6 GB |
+| S6, done | pipes by a file; `-y` and `t` by segment; SQLite and Ogg back from a file; 32-bit windows | same | `c -` as `c`; the 32-bit build on 6 GB |
 | S7 | optional: version 150 (§7) | new version | `-s` on the 608 MB |
 
 After S1 and S2 the memory problem is gone for plain files without copies; S3 is what makes the
@@ -369,3 +369,42 @@ segments' images from its lists):
   16,000 made-up inputs with slabs of 4 KB to 4 MB, on 2,897 files and on five inputs of
   0.5 to 1.9 GB; 3,590 of the made-up ones under ASan and UBSan, 440 under TSan. The archives of
   the 2,897 files, whole and cut into pieces of 1 byte to 64 KB, are the build's before.
+
+**S6** (`io.inc`: `IoFile`, `PjFile`; `InFile` in `pjpg.cpp`; `OutPlace`, `OutSeq` in `outf.inc`):
+- The archives are the same; private memory at its peak, and time (the least of 2 runs), the build
+  before against this one (the 608 MB of S1 but where said):
+
+  | | before | after |
+  |---|---|---|
+  | `c -y` | 1,737 MB, 10.2 s | 295 MB, 8.3 s |
+  | `t` | 1,749 MB, 9.6 s | 282 MB, 8.2 s |
+  | `c -`, from a pipe | 883 MB, 6.0 s | 327 MB, 6.0 s |
+  | `c` | 302 MB, 6.0 s | 301 MB, 5.5 s |
+  | `d`, a 105 MB SQLite database | 204 MB, 0.56 s | 6 MB, 0.46 s |
+- Files without a name (`O_TMPFILE`, or unlinked once open; Windows: deleted when closed), so that
+  none is left however the run ends: a pipe's input past 16 MB (mapped from there), the second file
+  of archives that wait (S2), what an archive of databases or Ogg files decompresses to first, and
+  an `OUT` that is not a plain file of one name, copied there once the run has succeeded. They are
+  made beside `OUT`, or where that cannot be, and for `t`, in the system's directory.
+- `-y`, `t`: a segment's job decompresses its archive as soon as it is made, and `OutPlace` compares
+  what comes with the input (an earlier image read back from the input too). With `-y` a segment
+  that differs is stored, with a note; with `-r` nothing is written; `t` says `MISMATCH`. A frame's
+  table is read as `d` reads it and its pieces put back against the input.
+- The input is looked at again at the end: its length and time, and where a frame has the input's
+  CRC-32, that of the segments coded. One that changed: an error, `OUT` as it was. A mapped one cut
+  short during the run: an error too, not a signal's end.
+- 32-bit builds: an input of more than 128 MB is read by windows of 256 KB, 8 a thread, `d`'s
+  archive too; a window keeps its bytes until its thread has read 7 others. Such a build on 6 GB
+  (random bytes, photographs, text, a copy from more than 4 GB before): the 64-bit one's archive,
+  5,801,504,301 bytes, and back, in 1,479 and 1,403 MB of memory in all, the models' tables with it;
+  4.5 GB, all zeros but for a database and an Ogg stream past 4 GB and what follows them: 428 and
+  308 MB. Before, it could not read either.
+- Checked: the archives of 2,897 files and of 60 made-up ones (`-t 3`, `-s`, `-b`, `-r`, `-y`, `t`,
+  by a pipe) are the build's before, also in a 64-bit build that reads all inputs by windows of
+  4 KB; a build made to code segments and frames wrongly: `-y`, `-r` and `t` as above;
+  `test/stream.py` (new: pipes, an input written to, longer or cut short during the run); 144 made-up
+  inputs and as many damaged archives under ASan and UBSan, half of them by windows of 4 KB; TSan;
+  the integer-only, GCC, 32-bit and, under Wine, Windows builds.
+- Times on photographs, both ways: as they were. Decompressing, the medians after and before: A10
+  with `-t 1` 1.403 and 1.407 s (25 runs), mma 7.31 and 7.35 (15), twelve photographs 18.5 and
+  18.6 (5).
