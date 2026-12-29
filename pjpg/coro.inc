@@ -106,7 +106,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // context (kPartJpegKept of a lossless image, kCtlTmp before its samples:
 // a DICOM file's frames); 12: JPEG-LS images cut short (kPartJpegCut,
 // their whole lines); 13: JPEG images inside base64 or hex text
-// (kPartText); 14: segmented archives (kLevelSegs, pj_segments()); 15: the
+// (kPartText); 14: segmented archives (kLevelSegs, pj_cuts()); 15: the
 // value families' other context sets, komla-jpeg -3's, taken where they
 // coded the first rows of the archive's first large plane of an index in
 // fewer bits (JInfo::vtry); 16: that trial only in a plane quantized
@@ -382,7 +382,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // is then copied, none of its symbols coded (JModel::kb_flag(),
 // kb_pick()): an edited copy of an image, a still scene's next frame.
 // Version 103 reads versions 100 to 102 too (JModel::kb_v103_).
-// 104: repeats of 32 KB or more in the input (pj_dedup(): a file stored
+// 104: repeats of 32 KB or more in the input (PjDupOf: a file stored
 // twice in a tar, the same photograph sent again, a frame repeated in
 // another segment) taken out before it is cut into segments and put back
 // by the decompressor as copies of the bytes before (kLevelDup's frame);
@@ -433,11 +433,11 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // to 113 too.
 // 115: an SQLite database's payloads that overflow their cells put after
 // their cells' bytes, the pages' numbers left out, before the input is
-// compressed (kLevelSql's frame, pj_sql_find()). Version 115 reads versions
+// compressed (kLevelSql's frame, pj_sql_db()). Version 115 reads versions
 // 100 to 114 too.
 // 116: Ogg pages' headers taken out of packets that hold a JPEG image (a
 // Vorbis or Opus stream's cover art) before the input is compressed
-// (kLevelOgg's frame, pj_ogg_find()). Version 116 reads versions 100 to 115
+// (kLevelOgg's frame, pj_ogg_run()). Version 116 reads versions 100 to 115
 // too.
 // 117: the trials' choices of the value-context sets after the archive's
 // first six bytes, where its level byte has kLevelVc (PjCoro::vc_out()):
@@ -732,7 +732,7 @@ const u8 kLevelVc = 0x04;
 // six bytes, the number of copies m, the input's length and its CRC-32 (4
 // bytes, little-endian), each copy's place in the input after the end of
 // the one before, its length and how far before its place its bytes are,
-// then the archive of the input less the copies' bytes (pj_dedup()), as
+// then the archive of the input less the copies' bytes (PjDupOf), as
 // made without them (the numbers but the CRC in 7-bit groups, the low
 // first, the top bit of each byte set where another follows)
 const u8 kLevelDup = 0x10;
@@ -762,7 +762,7 @@ const u8 kLevelSql = 0x08;
 // are 255 at their start, and the others. Numbers in 7-bit groups, as
 // kLevelDup's.
 const u8 kLevelOgg = 0x04;
-const size_t kSegMin = (size_t)1 << 22, kSegN = 16, kSegMax = (size_t)1 << 26;  // (pj_segments())
+const size_t kSegMin = (size_t)1 << 22, kSegN = 16, kSegMax = (size_t)1 << 26;  // (pj_cuts())
 // (compressor only) the finer cuts' kSegMin: those pjpg.cpp's seg_fine()
 // keeps where no two images of one picture are on either side of one
 const size_t kSegFine = (size_t)1 << 17;
@@ -812,6 +812,12 @@ struct PjSrc {
   void add(const PjSrc& o, size_t a, size_t k) {
     o.each(a, k, [&](const u8* q, size_t l) { add(q, l); });
   }
+  // its first k bytes alone (k <= n)
+  void cut(size_t k) {
+    while (x.size() && x.back().at >= k) x.resize(x.size() - 1);
+    if (x.size()) x.back().n = k - x.back().at;
+    n = k;
+  }
   // the piece that byte a is in (a < n)
   size_t piece(size_t a) const {
     size_t lo = 0, hi = x.size();
@@ -855,7 +861,8 @@ struct PjSrc {
     return view(a, k, t.p);
   }
 };
-// The scans below (pj_image_end() to pj_dedup()) read p[i], p either a
+// The scans below (pj_image_end() to pj_sql_db()) and the index's
+// (index.inc) read p[i], p either a
 // pointer or, of a PjSrc of more than one piece, a PjAt: its byte i, the
 // piece read last kept. (One that is shared, by threads say, is const, and
 // copied to be read)
@@ -915,6 +922,29 @@ inline bool pj_same(const PjAt& p, size_t c, size_t d, size_t l) {
   }
   return true;
 }
+// the first place from c on, below e, whose byte is not the one d before it
+// (e if none)
+inline size_t pj_same_to(const u8* p, size_t c, size_t d, size_t e) {
+  for (; c + 8 <= e; c += 8) {
+    u64 a, b;
+    memcpy(&a, p + c, 8), memcpy(&b, p + c - d, 8);
+    if (a != b) break;
+  }
+  while (c < e && p[c] == p[c - d]) c++;
+  return c;
+}
+inline size_t pj_same_to(const PjAt& p, size_t c, size_t d, size_t e) {
+  while (c < e) {
+    size_t k = e - c, j = 0;
+    const u8* const a = p.s->run(c, k);
+    const u8* const b = p.s->run(c - d, k);
+    for (; j + 8 <= k && !memcmp(a + j, b + j, 8);) j += 8;
+    while (j < k && a[j] == b[j]) j++;
+    c += j;
+    if (j < k) break;
+  }
+  return c;
+}
 inline const u8* pj_span(const u8* p, size_t c, size_t, u8*) { return p + c; }
 inline const u8* pj_span(const PjAt& p, size_t c, size_t l, u8* t) { return p.s->view(c, l, t); }
 
@@ -971,7 +1001,7 @@ inline size_t pj_image_end(P p, size_t n, size_t c, size_t* dn = nullptr) {
 // The scans of the image at p[c] (as pj_image_end() walks it): cs where
 // its first SOS segment starts, ce where the data of its last scan ends;
 // and a2 where the first of its segments at a or after starts (a <= cs).
-// False where it has no scan. (pj_dedup(): a repeat may cover an image's
+// False where it has no scan. (PjDupOf: a repeat may cover an image's
 // scans and the segments after a2, its other bytes left as bytes)
 template <class P>
 inline bool pj_image_core(P p, size_t n, size_t c, size_t a, size_t& a2, size_t& cs, size_t& ce) {
@@ -1251,7 +1281,7 @@ inline size_t pj_text_end(P p, size_t n, size_t c) {
   return c;
 }
 // whether an image (FF D8 FF) or the text of one (pj_text_at()) starts at
-// p[c], as the walks of pj_segments() and pj_dedup() find them
+// p[c], as the index's walk finds them
 template <class P>
 inline bool pj_starts_at(P p, size_t n, size_t c) {
   const u8 b = p[c];
@@ -1367,393 +1397,17 @@ struct PjStartsOf {
 };
 typedef PjStartsOf<const u8*> PjStarts;
 
-// the length z of the segments of an input of n bytes (pj_segments()):
+// the length z of the segments of an input of n bytes (pj_cuts()):
 // n / kSegN, but smin or more and kSegMax or less (so that the first of a
 // large input's archives is done, and written, early: 6 GB of photographs
 // were segments of 384 MB, a quarter of an hour's work each)
 inline size_t pj_seg_len(size_t n, size_t smin = kSegMin) { return Max(smin, Min(n / kSegN, kSegMax)); }
-// where the input of n bytes is cut into segments (version 14), into cuts:
-// none if it is shorter than 2 kSegMin; else segments of z bytes
-// (pj_seg_len(); smin for kSegMin, where given: seg_fine()'s), each
-// cut z or more after the one before, at the first image (pj_image_end()'s,
-// or text's: pj_text_at()) that starts within z
-// after that (walked from the start, so that one inside another is passed
-// over), else there unless an image holds it (then at its end); the last
-// segment z / 2 or more; at an image, before the bytes of its text before
-// it (pj_lead(), version 114). But a segment's z bytes are fewer where they
-// take more work than zw, twice the input's work over kSegN (2 kSegMin if
-// more), and the last segment's z / 2 or zw / 2: bytes counted by the work
-// they take, each 65536 at a multiple of 65536 that look random (pj_flat())
-// and that no image or text the walk finds holds as 1024, others as many
-// as they are (so that no segment takes much more than an eighth of the
-// work: its bytes that compress among many that do not; where none looks
-// random, the cuts are those of bytes alone). (The cuts are the input's
-// alone, whatever the threads that make the segments' archives.)
-template <class P>
-inline void pj_segments_of(P p, size_t n, Buf<u64>& cuts, size_t smin) {
-  cuts.clear();
-  if (n < 2 * smin) return;
-  // each block's flag: whether it looks random (in threads), and no image
-  // or text the walk finds holds any of it (a walk of its own, where any
-  // does)
-  const size_t nb = (n + 65535) >> 16;
-  u8* fl = (u8*)mem_alloc(nb);
-  struct FlatJob {
-    const P p;
-    size_t n, nb;
-    u8* fl;
-    static void run(void* ctx, size_t i) {
-      FlatJob& f = *(FlatJob*)ctx;
-      u32 c[256];
-      u64 m[1024];
-      u8 t[65536];
-      for (size_t k = i * 256, e = Min(f.nb, k + 256); k < e; k++)
-        f.fl[k] = ((u64)k + 1) << 16 <= f.n && pj_flat(pj_span(f.p, k << 16, 65536, t), c, m);
-    }
-  } fj = {p, n, nb, fl};
-  par_for((nb + 255) / 256, FlatJob::run, &fj);
-  if (memchr(fl, 1, nb)) {
-    PjStartsOf<P> st;
-    st.Init(p, n);
-    for (size_t c = 0; c < n;) {
-      c = st.next(c, n);
-      if (c >= n) break;
-      const size_t e = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c);
-      for (size_t k = c >> 16; k < nb && (k == c >> 16 || ((u64)k << 16) < e); k++) fl[k] = 0;
-      c = Max(e, c + 1);
-    }
-    st.Quit();
-  }
-  // the work of the bytes before x (each block's 65536, or 1024 where it
-  // looks random: coded as they are, about 100 times as fast as text); the
-  // first place whose bytes before take v or more, n if none
-  u64* ws = (u64*)mem_alloc((nb + 1) * sizeof(u64));
-  ws[0] = 0;
-  for (size_t k = 0; k < nb; k++) ws[k + 1] = ws[k] + (fl[k] ? 1024 : Min((size_t)65536, n - (k << 16)));
-  auto wk = [&](size_t x) -> u64 {
-    const size_t k = x >> 16;
-    return k >= nb ? ws[nb] : ws[k] + (fl[k] ? (u64)(x & 65535) >> 6 : (u64)(x & 65535));
-  };
-  auto at = [&](u64 v) -> size_t {
-    if (v >= ws[nb]) return n;
-    size_t lo = 0, hi = nb;
-    while (hi - lo > 1) {
-      const size_t m = (lo + hi) / 2;
-      if (ws[m] <= v) lo = m;
-      else hi = m;
-    }
-    const u64 r = v - ws[lo];
-    return Min(n, (lo << 16) + (size_t)(fl[lo] ? r << 6 : r));
-  };
-  const size_t z = pj_seg_len(n, smin);
-  const u64 wn = ws[nb], zw = 2 * Max((u64)smin, wn / kSegN);
-  size_t last = 0, w = 0, is = 0, ie = 0;  // (w: where the walk is; [is, ie): the last image it walked)
-  PjStartsOf<P> st;
-  st.Init(p, n);
-  for (;;) {
-    const size_t t = Min(last + z, at(wk(last) + zw)), lim = Min(Min(n, t + z), at(wk(t) + zw));
-    size_t cut = 0;
-    while (w < lim) {
-      const size_t c = st.next(w, lim);
-      if (c >= lim) {
-        w = lim;
-        break;
-      }
-      if (c >= t) {
-        cut = p[c] == 0xFF && c - pj_lead(p, c) > last ? c - pj_lead(p, c) : c;
-        break;
-      }
-      is = c, ie = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c), w = Max(ie, c + 1);
-    }
-    if (!cut) cut = is < t && t < ie ? ie : t;
-    if (cut + z / 2 > n && wk(cut) + zw / 2 > wn) break;
-    cuts.push_back((u64)cut);
-    last = cut, w = Max(w, cut);
-  }
-  st.Quit(), mem_free(fl), mem_free(ws);
-}
-inline void pj_segments(const PjSrc& s, Buf<u64>& cuts, size_t smin = kSegMin) {
-  pj_on(s, [&](auto p, size_t n) { pj_segments_of(p, n, cuts, smin); });
-}
-
 // (version 104) the input's long repeats: the len bytes at at are those at
 // from before them (from < at; where they overlap, those at from repeated)
 struct PjCopy {
   u64 at, len, from;
 };
 const size_t kDupMin = (size_t)1 << 15, kDupWin = 4096;
-// The copies of the input of n bytes, in order, into cp (version 104): runs
-// of kDupMin bytes or more equal to bytes before them, at any distance, of
-// any data, found where a window of kDupWin bytes equals one at a multiple
-// of kDupWin before it (a rolling hash), then grown both ways; but cut so
-// as to leave each image (as pj_segments() walks them) whole or out: a part
-// of a decodable image taken out would leave the rest of it as bytes (since
-// version 109, but a JPEG image's scans whole with segments of its headers,
-// those before or after them left as bytes: its metadata changed)
-template <class P>
-inline void pj_dedup_of(P p, size_t n, Buf<PjCopy>& cp) {
-  cp.clear();
-  if (n < 2 * kDupMin) return;
-  const size_t W = kDupWin;
-  const P sp = p;  // (p, for the threads: PjAt)
-  P pb = p;        // (and for the bytes compared with p's, or taken out of a sum as p's come in)
-  Buf<u64> im;  // (the images' starts and ends, in order: walked at the first repeat found)
-  im.Init();
-  bool walked = false;
-  auto walk = [&]() {
-    PjStartsOf<P> st;
-    st.Init(p, n);
-    for (size_t c = 0; c < n;) {
-      c = st.next(c, n);
-      if (c >= n) break;
-      const size_t e = p[c] == 0xFF ? pj_image_end(p, n, c) : pj_text_end(p, n, c);
-      im.push_back(c), im.push_back(e), c = Max(e, c + 1);
-    }
-    st.Quit();
-    walked = true;
-  };
-  // the windows at multiples of W: their hashes (sum of p[k] K^(W-1-k)),
-  // and a table of the first of each, by the hash (its high half and index)
-  const u64 K = 0x100000001B3ull;
-  u64 kw = 1;
-  for (size_t k = 0; k < W; k++) kw *= K;
-  const size_t nb = n / W;
-  if ((u64)nb >= 0xFFFFFFFFu) {  // (the windows' numbers in the table's 32 bits)
-    im.Quit();
-    return;
-  }
-  int tb = 1;
-  while (((size_t)1 << tb) < 2 * nb) tb++;
-  const size_t tm = ((size_t)1 << tb) - 1;
-  u64* bh = (u64*)mem_alloc(nb * sizeof(u64));
-  u64* tab = (u64*)mem_alloc((tm + 1) * sizeof(u64));
-  memset(tab, 0, (tm + 1) * sizeof(u64));
-  // (and a filter of 8 bits a slot, by other bits of the hash, each window
-  // three bits of one word: most windows looked for are in none, and the
-  // test of a word is cheaper than the table's)
-  const int fb = tb + 3, fw = fb - 6 > 0 ? fb - 6 : 0;
-  u64* flt = (u64*)mem_alloc(((size_t)1 << fw) * sizeof(u64));
-  memset(flt, 0, ((size_t)1 << fw) * sizeof(u64));
-  auto slot = [&](u64 h) { return (size_t)(((h ^ h >> 29) * 0x9E3779B97F4A7C15ull) >> (64 - tb)); };
-  auto fmask = [&](u64 h, size_t& w) {
-    const u64 x = (h ^ h >> 31) * 0xC2B2AE3D27D4EB4Full;
-    w = (size_t)(x >> (64 - fw)) & (((size_t)1 << fw) - 1);
-    return (u64)1 << (x & 63) | (u64)1 << (x >> 6 & 63) | (u64)1 << (x >> 12 & 63);
-  };
-  // (the sum in four parts, K^4 apart: four chains of products, not one)
-  u64 k2 = K * K, k3 = k2 * K, k4 = k2 * k2;
-  auto hash = [&](size_t a) {
-    u8 t[kDupWin];
-    const u8* const q = pj_span(sp, a, W, t);
-    u64 h0 = 0, h1 = 0, h2 = 0, h3 = 0;
-    for (size_t k = 0; k < W; k += 4)
-      h0 = h0 * k4 + q[k], h1 = h1 * k4 + q[k + 1], h2 = h2 * k4 + q[k + 2], h3 = h3 * k4 + q[k + 3];
-    return h0 * k3 + h1 * k2 + h2 * K + h3;
-  };
-  // the windows' hashes, in threads (par_for(), thr.inc), and all of them
-  // put in the table in order: one that equals one before it left out
-  struct HashJob {
-    const P p;
-    u64* bh;
-    size_t nb;
-    u64 K, k2, k3, k4;
-    static void run(void* c, size_t i) {
-      HashJob& h = *(HashJob*)c;
-      u8 t[kDupWin];
-      for (size_t j = i * 4096, e = Min(h.nb, j + 4096); j < e; j++) {
-        const u8* q = pj_span(h.p, j * kDupWin, kDupWin, t);
-        u64 h0 = 0, h1 = 0, h2 = 0, h3 = 0;
-        for (size_t k = 0; k < kDupWin; k += 4)
-          h0 = h0 * h.k4 + q[k], h1 = h1 * h.k4 + q[k + 1], h2 = h2 * h.k4 + q[k + 2], h3 = h3 * h.k4 + q[k + 3];
-        h.bh[j] = h0 * h.k3 + h1 * h.k2 + h2 * h.K + h3;
-      }
-    }
-  } hj = {sp, bh, nb, K, k2, k3, k4};
-  par_for((nb + 4095) / 4096, HashJob::run, &hj);
-  auto insert = [&](size_t j) {
-    const u64 h = bh[j];
-    size_t w;
-    const u64 fm = fmask(h, w);
-    flt[w] |= fm;
-    for (size_t s = slot(h);; s = (s + 1) & tm) {
-      const u64 t = tab[s];
-      if (!t) {
-        tab[s] = (h >> 32) << 32 | (u64)(j + 1);
-        return;
-      }
-      const size_t q = (size_t)(t & 0xFFFFFFFFu) - 1;
-      if (t >> 32 == h >> 32 && bh[q] == h && pj_same(sp, q * W, j * W, W)) return;  // (the first kept)
-    }
-  };
-  for (size_t j = 0; j < nb; j++) insert(j);
-  // whether the window at i equals one in the table that ends at i or
-  // before: the first such one's start (as the table held then those alone:
-  // the windows put in it in order, the slots of those before the same)
-  auto find = [&](size_t i, u64 h) -> size_t {
-    size_t w;
-    const u64 fm = fmask(h, w);
-    if ((flt[w] & fm) != fm) return SIZE_MAX;
-    for (size_t s = slot(h);; s = (s + 1) & tm) {
-      const u64 t = tab[s];
-      if (!t) return SIZE_MAX;
-      const size_t q = (size_t)(t & 0xFFFFFFFFu) - 1;
-      if (t >> 32 == h >> 32 && bh[q] == h && (q + 1) * W <= i && pj_same(sp, q * W, i, W)) return q * W;
-    }
-  };
-  // the places where find() matches (from W on, a window's length or more
-  // before the end), in threads, a part of kDupPart at a time (8 MB, or a
-  // sixteenth of a shorter input, 64 KB at least: the walk finds the same
-  // places whatever the parts' length): each with
-  // the end of the bytes equal to those before it there (the walk goes on
-  // from there, or from before, where it cuts the copy: the places in
-  // between not looked at here, but by the walk where it needs them); a part
-  // with more than kDupRuns of them left to the walk, dense
-  const size_t kDupPart = Min((size_t)8 << 20, Max((size_t)1 << 16, n / 16)), kDupRuns = (size_t)1 << 12;
-  const size_t npart = n - W + 1 > W ? (n - W + 1 - W + kDupPart - 1) / kDupPart : 0;
-  struct Part {
-    Buf<u64> r;  // (pairs: a place where find() matches, the end of its bytes equal, or the part's end)
-    bool dense;
-  };
-  Part* pt = (Part*)mem_alloc(Max(npart, (size_t)1) * sizeof(Part));
-  for (size_t k = 0; k < npart; k++) pt[k].r.Init(), pt[k].dense = false;
-  struct HitJob {
-    const decltype(find)* fnd;
-    const decltype(hash)* hsh;
-    Part* pt;
-    const P p;
-    size_t n, part, runs;
-    u64 K, kw;
-    static void run(void* c, size_t k) {
-      HitJob& j = *(HitJob*)c;
-      Part& o = j.pt[k];
-      const size_t a = kDupWin + k * j.part, b = Min(j.n - kDupWin + 1, a + j.part);
-      P p = j.p, pb = j.p;
-      u64 h = (*j.hsh)(a);
-      for (size_t i = a; i < b;) {
-        const size_t q = (*j.fnd)(i, h);
-        if (q != SIZE_MAX) {
-          if (o.r.size() / 2 >= j.runs) {
-            o.dense = true, o.r.Quit();
-            return;
-          }
-          const size_t d = i - q;
-          size_t e = i + kDupWin;
-          while (e < b && p[e] == pb[e - d]) e++;
-          if (e > b) e = b;
-          o.r.push_back(i), o.r.push_back(e);
-          if ((i = e) < b) h = (*j.hsh)(i);
-          continue;
-        }
-        if (i + kDupWin < j.n) h = h * j.K - pb[i] * j.kw + p[i + kDupWin];
-        i++;
-      }
-    }
-  } hit = {&find, &hash, pt, sp, n, kDupPart, kDupRuns, K, kw};
-  if (npart) par_for(npart, HitJob::run, &hit);
-  // the window's hash at i (rolled on from the last one's, where that was
-  // at i - 1)
-  size_t hp = SIZE_MAX;
-  u64 hv = 0;
-  auto hash_at = [&](size_t i) {
-    if (i != hp) hv = hp + 1 == i && hp + W < n ? hv * K - pb[hp] * kw + p[hp + W] : hash(i), hp = i;
-    return hv;
-  };
-  // the first place from i on where find() matches (SIZE_MAX if none), and
-  // the window's hash there
-  auto next_hit = [&](size_t i, u64& h) -> size_t {
-    for (size_t k = i < W ? 0 : (i - W) / kDupPart; k < npart; k++) {
-      const size_t a = W + k * kDupPart, b = Min(n - W + 1, a + kDupPart);
-      if (i < a) i = a;
-      if (i >= b) continue;
-      if (pt[k].dense) {
-        for (; i < b; i++)
-          if (find(i, h = hash_at(i)) != SIZE_MAX) return i;
-        continue;
-      }
-      const Buf<u64>& r = pt[k].r;
-      size_t lo = 0, hi = r.size() / 2;
-      while (lo < hi) {
-        const size_t m = (lo + hi) / 2;
-        if (r[2 * m + 1] <= i) lo = m + 1;
-        else hi = m;
-      }
-      for (; lo < r.size() / 2; lo++) {
-        if (i <= r[2 * lo]) {
-          h = hash_at(i = (size_t)r[2 * lo]);
-          return i;
-        }
-        for (const size_t e = (size_t)r[2 * lo + 1]; i < e; i++)  // (places not looked at)
-          if (find(i, h = hash_at(i)) != SIZE_MAX) return i;
-      }
-    }
-    return SIZE_MAX;
-  };
-  // the first image that ends after a (from the ix-th pair on)
-  auto after = [&](size_t ix, size_t a) {
-    size_t lo = ix / 2, hi = im.size() / 2;
-    while (lo < hi) {
-      const size_t m = (lo + hi) / 2;
-      if (im[2 * m + 1] <= a) lo = m + 1;
-      else hi = m;
-    }
-    return 2 * lo;
-  };
-  size_t i = W, last = 0, ix = 0;  // (last: where the copies so far end; ix: the first image that ends after it)
-  u64 h = 0;
-  // (from each place where find() matches to the next: those between, it
-  // matches at none)
-  while ((i = next_hit(i, h)) != SIZE_MAX) {
-    const size_t q = find(i, h);
-    size_t next = i + 1;
-    {
-      const size_t d = i - q;
-      size_t a = i, e = i + W;
-      while (a > last && a > d && p[a - 1] == pb[a - 1 - d]) a--;
-      while (e < n && p[e] == pb[e - d]) e++;
-      next = e;
-      // (cut to the images: one that starts before it and ends inside, or
-      // starts inside and ends after it, left out; but one whose scans it
-      // covers taken, from a segment's start: its bytes before then, the
-      // copy's headers that differ, a JPEG image's metadata changed, coded
-      // as bytes, and the parse of them stops where they end. Not where its
-      // copy is of the image just before it and the two are likely coded
-      // in one segment: the image takes that one's coefficients there,
-      // kCtlSame, its headers and nested images their contexts)
-      if (!walked) walk();
-      size_t x = after(ix, a);
-      size_t a2, cs, ce;
-      auto kept = [&](size_t y, size_t src) {
-        return y >= 2 && im[y - 2] <= src && src < im[y - 1] &&
-               (n < 2 * kSegMin || (im[y - 1] - im[y - 2]) * 16 < pj_seg_len(n));
-      };
-      if (x < im.size() && im[x] < a) {
-        if (p[im[x]] == 0xFF && pj_image_core(p, n, (size_t)im[x], a, a2, cs, ce) && a <= cs && ce <= e && a2 < e &&
-            !kept(x, a2 - d))
-          a = a2;
-        else
-          a = (size_t)Min<u64>(e, im[x + 1]);
-        x += 2;
-      }
-      for (; x < im.size() && im[x] < e; x += 2)
-        if (im[x + 1] > e) {
-          if (!(p[im[x]] == 0xFF && pj_image_core(p, n, (size_t)im[x], (size_t)im[x], a2, cs, ce) && ce <= e &&
-                !kept(x, (size_t)im[x] - d)))
-            e = (size_t)im[x] - (p[im[x]] == 0xFF && im[x] - pj_lead(p, (size_t)im[x]) > a ? pj_lead(p, (size_t)im[x]) : 0);  // (version 114: before its text's lead)
-          break;
-        }
-      if (e > a && e - a >= kDupMin) {
-        cp.push_back(PjCopy{a, e - a, a - d});
-        last = e, next = e, ix = after(ix, last);
-      }
-    }
-    i = next;
-  }
-  for (size_t k = 0; k < npart; k++) pt[k].r.Quit();
-  mem_free(pt), mem_free(bh), mem_free(tab), mem_free(flt), im.Quit();
-}
-inline void pj_dedup(const PjSrc& s, Buf<PjCopy>& cp) {
-  pj_on(s, [&](auto p, size_t n) { pj_dedup_of(p, n, cp); });
-}
 
 // (version 115) SQLite databases: a payload that overflows its cell goes on
 // in a chain of overflow pages, each the number of the next (4 bytes,
@@ -1810,96 +1464,88 @@ inline u64 pj_sql_on(u64 len, u64 U, u64 k) { return Min<u64>(U - 4, len - k * (
 // it, nor one holding the number of one, nor twice in it, the last pointing
 // to none; and an index's only where it holds a JPEG image's start (FF D8
 // FF: an index's key, a text column's, is coded better where its pages are)
+// (pj_sql_db(): the one whose magic is at base, if one is, into the lists;
+// where the next may start)
 template <class R>
-inline void pj_sql_find_of(R p, size_t n, Buf<PjSqlDb>& db, Buf<PjChain>& ch, Buf<u32>& pg) {
-  db.clear(), ch.clear(), pg.clear();
+inline size_t pj_sql_db(R p, size_t n, size_t base, Buf<PjSqlDb>& db, Buf<PjChain>& ch, Buf<u32>& pg) {
+  u8 t4[100];
+  if (n - base < 100) return n;
+  const u8* q = pj_span(p, base, 100, t4);
+  const u32 v = pj_be16(q + 16), ps = v == 1 ? 65536 : v;
+  if (ps < 512 || (ps & (ps - 1)) || q[18] < 1 || q[18] > 2 || q[19] < 1 || q[19] > 2 || ps - q[20] < 480 ||
+      q[21] != 64 || q[22] != 32 || q[23] != 32)
+    return base + 1;
+  const u32 U = ps - q[20];
+  u64 np = (n - base) / ps;
+  const u32 hn = pj_be32(q + 28);
+  if (hn && pj_be32(q + 24) == pj_be32(q + 92) && hn < np) np = hn;
+  if (np < 2 || np > 0xFFFFFFFFu) return base + 1;
   Buf<u32> own, seen;  // (by page: 1 a chain's, 2 holding a chain's first page's number; the walk that saw it last)
   own.Init(), seen.Init();
+  own.resize((size_t)np + 1), seen.resize((size_t)np + 1);
+  const size_t c0 = ch.size();
   u32 stamp = 0;
-  u8 t4[100];
-  u64 walk = 0;  // (the pages the chains' walks went through: at most 4 times a database's pages and 1024)
-  for (size_t from = 0; from + 100 <= n;) {
-    const size_t base = pj_next(p, from, n - 99, 'S');
-    if (base > n - 100) break;
-    from = base + 1;
-    if (!pj_is(p, base, kSqlMagic, 16)) continue;
-    const u8* q = pj_span(p, base, 100, t4);
-    const u32 v = pj_be16(q + 16), ps = v == 1 ? 65536 : v;
-    if (ps < 512 || (ps & (ps - 1)) || q[18] < 1 || q[18] > 2 || q[19] < 1 || q[19] > 2 || ps - q[20] < 480 ||
-        q[21] != 64 || q[22] != 32 || q[23] != 32)
-      continue;
-    const u32 U = ps - q[20];
-    u64 np = (n - base) / ps;
-    const u32 hn = pj_be32(q + 28);
-    if (hn && pj_be32(q + 24) == pj_be32(q + 92) && hn < np) np = hn;
-    if (np < 2 || np > 0xFFFFFFFFu) continue;
-    from = base + (size_t)np * ps;
-    own.clear(), own.resize((size_t)np + 1), seen.clear(), seen.resize((size_t)np + 1);
-    const size_t c0 = ch.size();
-    walk = 0;
-    const u64 M = (u64)(U - 12) * 32 / 255 - 23;
-    for (u64 x = 1; x <= np; x++) {
-      const size_t o = base + (size_t)(x - 1) * ps, h = o + (x == 1 ? 100 : 0);
-      const u8 t = p[h];
-      if ((t != 0x0D && t != 0x0A && t != 0x02) || own[x] == 1) continue;
-      const size_t hl = t == 2 ? 12 : 8, nc = pj_be16(pj_span(p, h + 3, 2, t4)), ca = h - o + hl + 2 * nc;
-      if (ca > U) continue;
-      const u64 X = t == 0x0D ? U - 35 : (u64)(U - 12) * 64 / 255 - 23;
-      const size_t cx = ch.size();  // (this page's chains, kept in order of their places)
-      for (size_t c = 0; c < nc; c++) {
-        const size_t co = pj_be16(pj_span(p, h + hl + 2 * c, 2, t4));
-        if (co < ca || co >= U) continue;
-        size_t i = o + co + (t == 2 ? 4 : 0);
-        u64 P, id;
-        if (!pj_sql_num(p, i, o + U, P) || (t == 0x0D && !pj_sql_num(p, i, o + U, id)) || P <= X) continue;
-        const u64 K = M + (P - M) % (U - 4), L = K <= X ? K : M;
-        if (i + L + 4 > o + U || P - L > (U - 4) * np) continue;
-        const size_t at = i + (size_t)L;
-        const u64 len = P - L, m = (len + U - 5) / (U - 4);
-        // (where it goes among this page's chains: two not within 4 bytes)
-        size_t y = ch.size();
-        while (y > cx && ch[y - 1].at > at) y--;
-        if ((y > cx && ch[y - 1].at + 4 > at) || (y < ch.size() && at + 4 > ch[y].at)) continue;
-        int st = t == 0x0D ? 3 : 0;  // (FF D8 FF's bytes seen in a row)
-        auto scan = [&](size_t b, size_t l) {
-          for (size_t j = 0; j < l && st < 3; j++) {
-            const u8 a = p[b + j];
-            st = a == (st == 1 ? 0xD8 : 0xFF) ? st + 1 : a == 0xFF ? 1 : 0;
-          }
-        };
-        scan(i, (size_t)L);
-        const size_t k0 = pg.size();
-        u32 z = pj_be32(pj_span(p, at, 4, t4));
-        bool ok = (walk += m) <= 4 * np + 1024;
-        ++stamp;
-        for (u64 k = 0; k < m && ok; k++) {
-          if (z < 2 || z > np || z == x || own[z] || seen[z] == stamp) {
-            ok = false;
-            break;
-          }
-          seen[z] = stamp, pg.push_back(z);
-          const size_t s = base + (size_t)(z - 1) * ps;
-          scan(s + 4, (size_t)pj_sql_on(len, U, k));
-          z = pj_be32(pj_span(p, s, 4, t4));
-          if (k + 1 == m) ok = z == 0;
+  u64 walk = 0;  // (the pages the chains' walks went through: at most 4 times the database's pages and 1024)
+  const u64 M = (u64)(U - 12) * 32 / 255 - 23;
+  for (u64 x = 1; x <= np; x++) {
+    const size_t o = base + (size_t)(x - 1) * ps, h = o + (x == 1 ? 100 : 0);
+    const u8 t = p[h];
+    if ((t != 0x0D && t != 0x0A && t != 0x02) || own[x] == 1) continue;
+    const size_t hl = t == 2 ? 12 : 8, nc = pj_be16(pj_span(p, h + 3, 2, t4)), ca = h - o + hl + 2 * nc;
+    if (ca > U) continue;
+    const u64 X = t == 0x0D ? U - 35 : (u64)(U - 12) * 64 / 255 - 23;
+    const size_t cx = ch.size();  // (this page's chains, kept in order of their places)
+    for (size_t c = 0; c < nc; c++) {
+      const size_t co = pj_be16(pj_span(p, h + hl + 2 * c, 2, t4));
+      if (co < ca || co >= U) continue;
+      size_t i = o + co + (t == 2 ? 4 : 0);
+      u64 P, id;
+      if (!pj_sql_num(p, i, o + U, P) || (t == 0x0D && !pj_sql_num(p, i, o + U, id)) || P <= X) continue;
+      const u64 K = M + (P - M) % (U - 4), L = K <= X ? K : M;
+      if (i + L + 4 > o + U || P - L > (U - 4) * np) continue;
+      const size_t at = i + (size_t)L;
+      const u64 len = P - L, m = (len + U - 5) / (U - 4);
+      // (where it goes among this page's chains: two not within 4 bytes)
+      size_t y = ch.size();
+      while (y > cx && ch[y - 1].at > at) y--;
+      if ((y > cx && ch[y - 1].at + 4 > at) || (y < ch.size() && at + 4 > ch[y].at)) continue;
+      int st = t == 0x0D ? 3 : 0;  // (FF D8 FF's bytes seen in a row)
+      auto scan = [&](size_t b, size_t l) {
+        for (size_t j = 0; j < l && st < 3; j++) {
+          const u8 a = p[b + j];
+          st = a == (st == 1 ? 0xD8 : 0xFF) ? st + 1 : a == 0xFF ? 1 : 0;
         }
-        if (!ok || st < 3) {
-          pg.resize(k0);
-          continue;
+      };
+      scan(i, (size_t)L);
+      const size_t k0 = pg.size();
+      u32 z = pj_be32(pj_span(p, at, 4, t4));
+      bool ok = (walk += m) <= 4 * np + 1024;
+      ++stamp;
+      for (u64 k = 0; k < m && ok; k++) {
+        if (z < 2 || z > np || z == x || own[z] || seen[z] == stamp) {
+          ok = false;
+          break;
         }
-        for (size_t k = k0; k < pg.size(); k++) own[pg[k]] = 1;
-        own[x] = 2;
-        ch.push_back(PjChain{});
-        for (size_t w = ch.size() - 1; w > y; w--) ch[w] = ch[w - 1];
-        ch[y] = PjChain{(u64)at, len, k0, (size_t)m};
+        seen[z] = stamp, pg.push_back(z);
+        const size_t s = base + (size_t)(z - 1) * ps;
+        scan(s + 4, (size_t)pj_sql_on(len, U, k));
+        z = pj_be32(pj_span(p, s, 4, t4));
+        if (k + 1 == m) ok = z == 0;
       }
+      if (!ok || st < 3) {
+        pg.resize(k0);
+        continue;
+      }
+      for (size_t k = k0; k < pg.size(); k++) own[pg[k]] = 1;
+      own[x] = 2;
+      ch.push_back(PjChain{});
+      for (size_t w = ch.size() - 1; w > y; w--) ch[w] = ch[w - 1];
+      ch[y] = PjChain{(u64)at, len, k0, (size_t)m};
     }
-    if (ch.size() > c0) db.push_back(PjSqlDb{(u64)base, np, ps, U, c0, ch.size()});
   }
+  if (ch.size() > c0) db.push_back(PjSqlDb{(u64)base, np, ps, U, c0, ch.size()});
   own.Quit(), seen.Quit();
-}
-inline void pj_sql_find(const PjSrc& s, Buf<PjSqlDb>& db, Buf<PjChain>& ch, Buf<u32>& pg) {
-  pj_on(s, [&](auto p, size_t n) { pj_sql_find_of(p, n, db, ch, pg); });
+  return base + (size_t)np * ps;
 }
 // The input in as it is compressed (rest): each chain's bytes where
 // the number of its first page is, in its stead; the bytes of its pages
@@ -2063,63 +1709,57 @@ inline u32 pj_ogg_crc(const PjOggCrc& cr, const u8* p, size_t j, size_t hl, size
 // one; a packet's on pages each of its stream, numbered one after the page
 // before, marked as going on; its header taken out where the packet holds
 // a JPEG image's start and the page's CRC is right
-inline void pj_ogg_find(const u8* p, size_t n, Buf<PjOggRun>& run, Buf<u64>& hd) {
-  run.clear(), hd.clear();
-  PjOggCrc cr;
-  cr.Init();
+// (pj_ogg_run(): those of the pages from the one at j on, if one is, into
+// the lists; where the next may start)
+inline size_t pj_ogg_run(const u8* p, size_t n, size_t j, const PjOggCrc& cr, Buf<PjOggRun>& run, Buf<u64>& hd) {
+  size_t hl, bl;
+  if (!pj_ogg_page(p, n, j, hl, bl)) return j + 1;
   Buf<u64> op;  // (the pages the open packet went on in, after the one it started on)
   op.Init();
-  for (size_t from = 0; from + 27 <= n;) {
-    const u8* q = (const u8*)memchr(p + from, 'O', n - 27 - from + 1);
-    if (!q) break;
-    size_t j = (size_t)(q - p), hl, bl;
-    from = j + 1;
-    if (!pj_ogg_page(p, n, j, hl, bl)) continue;
-    bool open = false, sig = false;
-    size_t sp = 0, pj = 0;  // (the page the open packet started on; the page before)
-    u64 w = 0;              // (the open packet's last bytes)
-    for (;;) {
-      const bool cont = p[j + 5] & 1;
-      if (open && (!cont || pj_le32(p + pj + 14) != pj_le32(p + j + 14) ||
-                   (u32)(pj_le32(p + pj + 18) + 1) != pj_le32(p + j + 18)))
-        open = false;
-      if (open) op.push_back(j);
-      bool skip = !open && cont;  // (the end of a packet started before the run, or broken)
-      size_t o = j + hl;
-      for (size_t i = j + 27; i < j + hl; i++) {
-        const size_t l = p[i];
-        if (skip) {
-          skip = l == 255, o += l;
-          continue;
-        }
-        if (!open) open = true, sig = false, w = 0, sp = j, op.clear();
-        for (size_t b = o; b < o + l && !sig; b++) {
-          w = w << 8 | p[b];
-          const u32 w4 = (u32)w, w3 = w4 & 0xFFFFFF, x = (u32)(w >> 24) & 255;
-          sig = w3 == 0xFFD8FF || w4 == 0x2F396A2F || w4 == 0x2F32502F ||  // ("/9j/", "/2P/")
-                (w3 == 0x2F592F && (x == 'P' || x == 'f' || x == 'v' || x == '/'));  // ("/Y/" after one of 4)
-        }
-        o += l;
-        if (l == 255) continue;
-        open = false;
-        if (!sig) continue;
-        for (size_t y = 0; y < op.size(); y++) {
-          const size_t x = (size_t)op[y], px = y ? (size_t)op[y - 1] : sp;
-          size_t xh, xb;
-          pj_ogg_page(p, n, x, xh, xb);
-          if (pj_ogg_crc(cr, p, x, xh, xb) != pj_le32(p + x + 22)) continue;
-          if (run.empty() || hd.back() != px) run.push_back(PjOggRun{(u64)px, hd.size(), 0});
-          hd.push_back(x), run.back().n++;
-        }
+  bool open = false, sig = false;
+  size_t sp = 0, pj = 0;  // (the page the open packet started on; the page before)
+  u64 w = 0;              // (the open packet's last bytes)
+  for (;;) {
+    const bool cont = p[j + 5] & 1;
+    if (open && (!cont || pj_le32(p + pj + 14) != pj_le32(p + j + 14) ||
+                 (u32)(pj_le32(p + pj + 18) + 1) != pj_le32(p + j + 18)))
+      open = false;
+    if (open) op.push_back(j);
+    bool skip = !open && cont;  // (the end of a packet started before the run, or broken)
+    size_t o = j + hl;
+    for (size_t i = j + 27; i < j + hl; i++) {
+      const size_t l = p[i];
+      if (skip) {
+        skip = l == 255, o += l;
+        continue;
       }
-      const size_t nj = j + hl + bl;
-      size_t nh, nb;
-      if (!pj_ogg_page(p, n, nj, nh, nb)) break;
-      pj = j, j = nj, hl = nh, bl = nb;
+      if (!open) open = true, sig = false, w = 0, sp = j, op.clear();
+      for (size_t b = o; b < o + l && !sig; b++) {
+        w = w << 8 | p[b];
+        const u32 w4 = (u32)w, w3 = w4 & 0xFFFFFF, x = (u32)(w >> 24) & 255;
+        sig = w3 == 0xFFD8FF || w4 == 0x2F396A2F || w4 == 0x2F32502F ||  // ("/9j/", "/2P/")
+              (w3 == 0x2F592F && (x == 'P' || x == 'f' || x == 'v' || x == '/'));  // ("/Y/" after one of 4)
+      }
+      o += l;
+      if (l == 255) continue;
+      open = false;
+      if (!sig) continue;
+      for (size_t y = 0; y < op.size(); y++) {
+        const size_t x = (size_t)op[y], px = y ? (size_t)op[y - 1] : sp;
+        size_t xh, xb;
+        pj_ogg_page(p, n, x, xh, xb);
+        if (pj_ogg_crc(cr, p, x, xh, xb) != pj_le32(p + x + 22)) continue;
+        if (run.empty() || hd.back() != px) run.push_back(PjOggRun{(u64)px, hd.size(), 0});
+        hd.push_back(x), run.back().n++;
+      }
     }
-    from = j + hl + bl;
+    const size_t nj = j + hl + bl;
+    size_t nh, nb;
+    if (!pj_ogg_page(p, n, nj, nh, nb)) break;
+    pj = j, j = nj, hl = nh, bl = nb;
   }
   op.Quit();
+  return j + hl + bl;
 }
 // The input of n bytes as it is compressed (rest): the headers hd taken out
 inline void pj_ogg_rest(const u8* p, size_t n, const Buf<u64>& hd, PjSrc& rest) {
@@ -2224,6 +1864,19 @@ static bool icc_unknown(const u8* p, size_t n) {
   return false;
 }
 
+// (compressor only) an image, or a text of one, of the walk from one to the
+// next (index.inc): where it starts and ends
+struct PjIm {
+  u64 at, end;
+};
+// (compressor only) the i-th of the images scanned, whose parse
+// (PjCoro::ref_scan()) read the bytes after its end too, those before to
+// (~0: all that there were), so that a segment that ends before to may make
+// another of it
+struct PjLate {
+  size_t i;
+  u64 to;
+};
 // (version 110, PjCoro::ref_find()) an image an image after it may take
 // as the kept part: its place in the input (whole: of a segmented input
 // too), its length, the hash of its coefficients and steps (ref_hash()),
@@ -2264,7 +1917,8 @@ struct PjArgs {
   // input (compressing) or its output in the whole output (decompressing);
   // compressing, the earlier segments' images (ext_n of them at ext, in
   // order: PjCoro::ref_at()), or (scan) the run made only to find its own,
-  // into scan_out (PjCoro::ref_scan()); decompressing, the earlier
+  // of im's imn, into scan_out, with late each image by itself
+  // (PjCoro::ref_scan()); decompressing, the earlier
   // segments' output, seg_read(seg_ctx, at, n, to): its n bytes from at on
   // into to, once those segments have made them (0; 1 if they failed, 2 if
   // they ran short of memory beside others)
@@ -2273,6 +1927,9 @@ struct PjArgs {
   size_t ext_n;
   bool scan;
   Buf<PjRef>* scan_out;
+  const PjIm* im;
+  size_t imn;
+  Buf<PjLate>* late;
   int (*seg_read)(void* ctx, u64 at, size_t n, u8* to);
   void* seg_ctx;
   // (version 117) compressing, the trials' choices (PjCoro::vc_out()), for
@@ -2291,7 +1948,7 @@ struct PjArgs {
     raw = false, raw_out = nullptr, raw_in = nullptr, raw_n = 0;
     raw_lim = ~(size_t)0, raw_full = nullptr, raw_ctx = nullptr;
     whole = nullptr, own_read = nullptr, own_ctx = nullptr;
-    base = 0, ext = nullptr, ext_n = 0, scan = false, scan_out = nullptr, seg_read = nullptr, seg_ctx = nullptr;
+    base = 0, ext = nullptr, ext_n = 0, scan = false, scan_out = nullptr, im = nullptr, imn = 0, late = nullptr, seg_read = nullptr, seg_ctx = nullptr;
     vco = nullptr, segb = nullptr, nsegb = 0;
     prog = nullptr;
   }
@@ -6700,43 +6357,54 @@ struct PjCoro : JModel<f_DEC, LV> {
   // (args.scan): each image of its input that may be kept (the first at an
   // FF D8 FF, the next after its end), as ref_find() would remember it had
   // it coded it whole, into args.scan_out (the latest kRefN), for the
-  // segments after it (args.ext)
+  // segments after it (args.ext). The places FF D8 FF is at are all in the
+  // walk's images (args.im: index.inc). With args.late, before the segments
+  // are known (all images, not the latest alone): each of the walk's images
+  // by itself, those that an end of the input soon after theirs, or an image
+  // before them, could change into late
   void ref_scan() {
     if (!jr) jr = parser_new();  // (outside ref_try()'s trap)
     PjAt p;
     p.Init(*args.whole);
     const size_t n = (size_t)(args.base + args.size);
     Buf<RefEnt>& o = *args.scan_out;
-    for (size_t c = (size_t)args.base;;) {
-      c = pj_next(p, c, n, 0xFF);
-      if (c + 3 > n) break;
-      if (p[c + 1] != 0xD8 || p[c + 2] != 0xFF) {
-        c++;
-        continue;
+    size_t c = 0;
+    for (size_t i = 0; i < args.imn; i++) {
+      const PjIm& m = args.im[i];
+      if (p[(size_t)m.at] != 0xFF) continue;  // (a text)
+      const size_t e = (size_t)Min<u64>(m.end, n);
+      u64 to = 0;  // (how far the parses read)
+      for (c = args.late ? (size_t)m.at : Max(c, (size_t)m.at); c < e;) {
+        c = pj_next(p, c, e, 0xFF);
+        if (c + 3 > n || c >= e) break;
+        if (p[c + 1] != 0xD8 || p[c + 2] != 0xFF) {
+          c++;
+          continue;
+        }
+        // (its bytes: to its end as walked, where that is an EOI, else some
+        // more; where its parse asks for more, and there are more, those)
+        const size_t mx = (size_t)Min<u64>(n - c, kRefLen);
+        size_t k = Min(mx, e - c + (p[e - 2] == 0xFF && p[e - 1] == 0xD9 ? 0 : 64));
+        RefEnt t;
+        bool dry = false, ok = ref_try(args.whole->view(c, k, refb), k, c, t, dry);
+        while (dry && k < mx) {
+          k = Min(mx, Max(k + 65536, k < mx / 4 ? 4 * k : mx)), dry = false;
+          ok = ref_try(args.whole->view(c, k, refb), k, c, t, dry);
+        }
+        to = Max(to, dry && k < kRefLen ? ~(u64)0 : (u64)(c + k));
+        if (!ok) {
+          c++;
+          continue;
+        }
+        if (!args.late && o.size() == 2 * kRefN) memmove(o.data(), o.data() + kRefN, kRefN * sizeof(RefEnt)), o.resize(kRefN);
+        o.push_back(t);
+        c += (size_t)t.len;
+        if (c > e) to = ~(u64)0;
+        this->tell(kYieldTick);
       }
-      // (its bytes: those from c on in one piece; where its parse asks for
-      // more, and there are more, those to where a walk says that it ends
-      // and some after them, gathered, or four times as many)
-      const size_t m = (size_t)Min<u64>(n - c, kRefLen);
-      size_t k = m;
-      const u8* b = args.whole->run(c, k);
-      RefEnt e;
-      bool dry = false, ok = ref_try(b, k, c, e, dry);
-      while (dry && k < m) {
-        k = Min(m, Max(pj_image_end(p, n, c) - c + 65536, k < m / 4 ? 4 * k : m));
-        dry = false;
-        ok = ref_try(args.whole->view(c, k, refb), k, c, e, dry);
-      }
-      if (!ok) {
-        c++;
-        continue;
-      }
-      if (o.size() == 2 * kRefN) memmove(o.data(), o.data() + kRefN, kRefN * sizeof(RefEnt)), o.resize(kRefN);
-      o.push_back(e);
-      c += (size_t)e.len;
-      this->tell(kYieldTick);
+      if (args.late && to > m.end) args.late->push_back(PjLate{i, to});
     }
-    if (o.size() > kRefN) memmove(o.data(), o.data() + (o.size() - kRefN), kRefN * sizeof(RefEnt)), o.resize(kRefN);
+    if (!args.late && o.size() > kRefN) memmove(o.data(), o.data() + (o.size() - kRefN), kRefN * sizeof(RefEnt)), o.resize(kRefN);
     refb.Quit();
   }
   // the image at b (n bytes at most) into e (its place at in the input

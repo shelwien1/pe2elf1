@@ -949,7 +949,7 @@ to 109 too.
 
 Since version 111 an image of a segmented archive's segment (an input of 8 MB or more) may
 take as its earlier image one of the segments before it, as it may one of its own: the
-compressor first walks each segment's input for the images it may keep (`PjCoro::ref_scan()`,
+compressor first parses each segment's input for the images it may keep (`PjCoro::ref_scan()`,
 in threads), and each segment's run looks among those of the segments before it too, after its
 own; the decompressor of that segment waits until the segments before it have given the
 image's bytes (their outputs are read as they grow), then parses it as version 110 does.
@@ -1345,6 +1345,11 @@ An input with long repeats (version 104), Ogg pages' headers or SQLite's chains 
 moved was copied as it was left; since then it is a list of pieces of the input where they are:
 the 608 MB file with 60 MB of it once more at its end takes 293 MB instead of 898, in 7.7 s
 instead of 8.3. `-y` and `t` still put the archive together in memory.
+What the compressor looks for in the whole input before it codes any (repeats, images, where
+segments are cut) took a pass each; since then it is one walk (`index.inc`), 64 MB at a time, so
+that a file larger than memory is read once for it instead of 11 times: with 1.4 GB of memory, a
+3 GB file of random bytes and photographs takes 44 s instead of 79; from the page cache the
+walk takes half the time (Linux's tar: 6.2 s instead of 14.6). The archives are the same.
 
 The passes over the whole input before its segments start then ran on one thread, at about 60
 MB/s: the search for long repeats (version 104) and the walk that finds where segments are cut.
@@ -1900,7 +1905,7 @@ second segment's decompression then waited for the first's last image (28.0 s in
 take earlier ones of the first).
 
 Since the release after version 135 the compressor also cuts an input of 256 KB or more as
-`pj_segments()` would into segments of 128 KB or more (16 at most), then keeps of those finer
+`pj_cuts()` would into segments of 128 KB or more (16 at most), then keeps of those finer
 cuts only the ones that no two images of one picture are on either side of (the same
 coefficients, or thumbnails a photograph's sizes or crops apart, turned or not, among the
 latest 64 images) and that are beside no piece of which more than 1/8 is bytes neither in

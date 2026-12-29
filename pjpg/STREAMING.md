@@ -1,7 +1,8 @@
 # pjpg: streaming plan
 
-A plan. Done: S1 to S4 (§8; what differs from the text is in §11). Sources as of archive version 149 (`pjpg.cpp`,
-`coro.inc`). Numbers: 4 CPUs, 16 GB, `-t` default.
+A plan. Done: S1 to S5 (§8; what differs from the text is in §11). Sources as of archive version
+149 (`pjpg.cpp`, `coro.inc`; since S5 `index.inc`). Numbers: 4 CPUs, 16 GB, `-t` default. §1 is
+what there was before S1.
 
 Goal: memory that does not grow with the input or the output; output on disk while the run goes
 on. The input is scanned once by a pass of its own that keeps positions only; coding then
@@ -215,12 +216,12 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 | S2, done | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
 | S3, done | segments of Z = 64 MB at most | differ over 16 Z | sizes at Z = 16, 32, 64 MB; times old and new over 1 GB |
 | S4, done | `PjSrc`, no `rest` | same | input with a copy: as without it |
-| S5 | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
+| S5, done | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
 | S6 | pipes by a file; `-y` and `t` by segment; SQLite and Ogg back from a file; 32-bit windows | same | `c -` as `c`; the 32-bit build on 6 GB |
 | S7 | optional: version 150 (§7) | new version | `-s` on the 608 MB |
 
 After S1 and S2 the memory problem is gone for plain files without copies; S3 is what makes the
-output appear early; S5 matters only for inputs larger than memory.
+output appear early; S5 matters most for inputs larger than memory.
 
 For every step:
 - the round-trip lists' archives byte for byte those of the build before (but S3 over 16 Z, S7),
@@ -325,3 +326,46 @@ least; a cut waits up to as much again for an image to start.
 - A pipe's input and `-y` are in memory whole as before (S6).
 - Checked with a build that cuts every input into pieces of 1 byte to 64 KB: the archives of 2,897
   files, damaged and cut images among them, are the build's before.
+
+**S5** (`index.inc`: `PjIndex`, `PjWalk`; `pj_cuts()` and `idx_refs()` make the cuts and the
+segments' images from its lists):
+- `c`, the build before against this one, the archives the same:
+
+  | | 608 MB | + 60 MB of it again | Linux 6.8's tar | 3 GB of random bytes, 6 pieces of photographs |
+  |---|---|---|---|---|
+  | until coding starts | 3.1 → 1.5 s | 3.8 → 1.6 s | 14.6 → 6.2 s | 22.5 → 11.0 s |
+  | CPU until then | 11.6 → 5.5 s | 13.8 → 5.7 s | 49.2 → 21.5 s | 84.4 → 39.6 s |
+  | first output on disk | 4.6 → 2.5 s | 5.4 → 2.6 s | | 34.3 → 23.8 s |
+  | the whole run | 7.2 → 5.6 s | 8.0 → 5.7 s | | 48.3 → 37.5 s |
+
+  From the page cache: two runs each, whole runs three (3 GB: one). With memory capped (a
+  cgroup, the file dropped from the page cache first), whole-input reads from the disk:
+
+  | | 608 MB, 420 MB | + 60 MB again, 420 MB | 3 GB, 1.4 GB |
+  |---|---|---|---|
+  | before coding | 10.0 → 1.0 | 10.7 → 1.0 | 11.9 → 1.0 |
+  | in all | | | 13.7 → 2.8 |
+  | time | | | 79.3 → 43.9 s |
+
+  Coding reads the input once, but a segment of random bytes, stored as it is, again when it is
+  written out (0.8 of the 1.8; as before S5; with that left out: 2.0 in all).
+- Twelve photographs: 20.3 and 20.1 s (medians of 6 runs); a 0.8 MB one at `-t 1`: 1.48 and 1.49 s;
+  a 3.1 MB one: 5.29 and 5.12. Decompressing is as it was.
+- Ogg's headers or SQLite's chains, once found, end the rest of the walk but for the CRC-32 and
+  others of them: what is left without them has a walk of its own, so one more read (rare).
+- A copy may start before the slab that shows it, up to an image's length or a match grown back: a
+  match that goes on at a slab's end waits, and what was taken as left from its start on is taken
+  back (`back()`: the pieces, the images in them, their blocks, their `PjRef`).
+- An image or a text that may be another near a join, or where bytes are still to come, is walked
+  over once more than before, by the cursor; elsewhere the input's own are taken.
+- `PjRef`: an image parsed in the walk whose parse looked past its end is parsed again where its
+  segment ends there (`PjLate`). Past 60,000 images, and in an input of one slab (64 MB), where
+  nothing is gained, they are parsed after the cuts, as before.
+- One slab: no CRC-32 unless a frame needs it.
+- No read-ahead is asked for (`MADV_WILLNEED`): on the 3 GB it saved 1.4 of 13.9 s, but read 15 %
+  of the file twice.
+- Checked against the functions there were, kept for it: each list (CRC-32, Ogg's runs, SQLite's
+  chains, copies, pieces, images, blocks, cuts for three lengths, segments' images) equal on
+  16,000 made-up inputs with slabs of 4 KB to 4 MB, on 2,897 files and on five inputs of
+  0.5 to 1.9 GB; 3,590 of the made-up ones under ASan and UBSan, 440 under TSan. The archives of
+  the 2,897 files, whole and cut into pieces of 1 byte to 64 KB, are the build's before.
