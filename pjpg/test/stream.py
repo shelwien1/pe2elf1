@@ -17,9 +17,11 @@ fails:   a write that fails half way (RLIMIT_FSIZE) and SIGINT, SIGTERM and
   SIGKILL during the run: an error, OUT as it was (or, where the signal came
   just after, whole), no other file left (but by SIGKILL)
 damage:  archives damaged and cut short: an error and no OUT, or the input
-memory:  an input of MB (env, default 200) megabytes: the peak of the memory
-  pjpg takes (RssAnon) in c and d, when OUT's first bytes are there; more than
-  env CMAX and DMAX megabytes (default none) is a failure
+memory:  an input of MB (env, default 200) megabytes, and with a tenth of it
+  once more: the peak of the memory pjpg takes (RssAnon) in c, c -s, c -y,
+  c by a pipe, t and d, when OUT's first bytes are there, how often the input
+  is read from the disk; more than env CMAX and DMAX megabytes (default none)
+  is a failure
 
 env ONLY=frames,... runs those alone. Exit status 1 if a case failed."""
 import os, random, resource, signal, sqlite3, stat, struct, subprocess, sys, tempfile, threading, time
@@ -314,28 +316,63 @@ def memory(tmp):
         while f.tell() < n << 20:
             f.write(r.randbytes(24 << 20)), f.write(jpegs[i % len(jpegs)] if i < len(jpegs) else b'')
             i += 1
-    size = os.path.getsize(p('in'))
-    for mode, src, cmd, lim in (('c', 'in', ['c', p('in'), p('o/pj')], 'CMAX'), ('d', 'o/pj', ['d', p('o/pj'), p('o2/out')], 'DMAX')):
-        d = p('o' if mode == 'c' else 'o2')
-        os.mkdir(d)
+
+    def one(what, src, cmd, lim, inp=None):
+        """a run on the file src, not in the page cache: its bytes are read from the disk (but on a tmpfs)"""
+        size, d = os.path.getsize(p(src)), p('o')
+        with open(p(src), 'rb') as f:
+            os.fsync(f.fileno()), os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        os.makedirs(d, exist_ok=True)
+        for e in os.scandir(d):
+            os.remove(e.path)
         t0 = time.time()
-        q = subprocess.Popen([pj, *cmd], stderr=subprocess.DEVNULL)
-        peak, first = 0, None
+        # (a pipe's input by cat, its own reads not counted)
+        c = subprocess.Popen(['cat', p(src)], stdout=subprocess.PIPE) if inp else None
+        q = subprocess.Popen([pj, *cmd], stdin=c and c.stdout, stderr=subprocess.DEVNULL)
+        if c:
+            c.stdout.close()
+        peak, read, first = 0, 0, None
         while q.poll() is None:
             try:
                 with open(f'/proc/{q.pid}/status') as f:
                     peak = max([peak] + [int(l.split()[1]) for l in f if l.startswith('RssAnon')])
-                if first is None and any(e.stat().st_size for e in os.scandir(d)):
+                with open(f'/proc/{q.pid}/io') as f:
+                    read = max([read] + [int(l.split()[1]) for l in f if l.startswith('read_bytes')])
+                if first is None and any(e.stat().st_size > 4096 for e in os.scandir(d)):
                     first = time.time() - t0
             except OSError:
                 pass
             time.sleep(.01)
         t = time.time() - t0
-        print(f'memory: {mode} {size >> 20} MB: {peak >> 10} MB at most, {t:.1f} s, the first bytes written at '
-              f'{first if first is None else round(first, 1)} s')
-        check(q.returncode == 0, mode + ' memory')
-        check(peak >> 10 <= int(os.environ.get(lim, '1000000')), f'{mode}: {peak >> 10} MB')
-    check(subprocess.run(['cmp', p('in'), p('o2/out')]).returncode == 0, 'memory: the output differs')
+        if c:
+            c.wait()
+        print(f'memory: {what} {size >> 20} MB: {peak >> 10} MB at most, {t:.1f} s'
+              + (f', the first bytes written at {first:.1f} s' if first is not None else '')
+              + (f', {read / size:.1f} times its bytes read from the disk' if read else ''), flush=True)
+        check(q.returncode == 0, what + ' memory')
+        check(peak >> 10 <= int(os.environ.get(lim, '1000000')), f'{what}: {peak >> 10} MB')
+
+    one('c', 'in', ['c', p('in'), p('o/pj')], 'CMAX')
+    os.replace(p('o/pj'), p('pj'))
+    one('d', 'pj', ['d', p('pj'), p('o/out')], 'DMAX')
+    check(subprocess.run(['cmp', p('in'), p('o/out')]).returncode == 0, 'memory: the output differs')
+    one('c -s', 'in', ['c', '-s', p('in'), p('o/pj')], 'CMAX')
+    one('c -y', 'in', ['c', '-y', p('in'), p('o/pj')], 'CMAX')
+    check(subprocess.run(['cmp', p('pj'), p('o/pj')]).returncode == 0, 'memory: -y another archive')
+    one('t', 'in', ['t', p('in')], 'CMAX')
+    one('c - (a pipe)', 'in', ['c', '-', p('o/pj')], 'CMAX', True)
+    check(subprocess.run(['cmp', p('pj'), p('o/pj')]).returncode == 0, 'memory: by a pipe another archive')
+    # a tenth of it once more at its end: a copy
+    with open(p('in'), 'r+b') as f:
+        k = os.path.getsize(p('in'))
+        for a in range(0, k // 10, 1 << 24):
+            f.seek(a)
+            b = f.read(min(1 << 24, k // 10 - a))
+            f.seek(k + a), f.write(b)
+    one('c, a tenth twice,', 'in', ['c', p('in'), p('o/pj')], 'CMAX')
+    os.replace(p('o/pj'), p('pj'))
+    one('d of that', 'pj', ['d', p('pj'), p('o/out')], 'DMAX')
+    check(subprocess.run(['cmp', p('in'), p('o/out')]).returncode == 0, 'memory: the output with a copy differs')
 
 
 parts = {'frames': frames, 'outputs': outputs, 'inputs': ins, 'fails': fails, 'damage': damage, 'memory': memory}

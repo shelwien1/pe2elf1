@@ -1,6 +1,6 @@
 # pjpg: streaming plan
 
-A plan. Done: S1 to S7 (§8; what differs from the text is in §11). Sources as of archive version
+Done, S0 to S7 (§8; what differs from the text is in §11). Sources as of archive version
 149 (`pjpg.cpp`, `coro.inc`; since S5 `index.inc`). Numbers: 4 CPUs, 16 GB, `-t` default. §1 is
 what there was before S1.
 
@@ -191,11 +191,11 @@ of copies, SQLite and Ogg are checked by putting the extents back against the in
 
 **`-thumb`:** reads the first images only; no change.
 
-## 7. What is left without a format change
+## 7. The format change
 
-A run's archive cannot be written before the run ends (version 117's choices go in front of its
-stream). For segments this costs at most Z each. For `-s`, or one very large image, it is the whole
-archive in memory, as now.
+Up to version 149 a run's archive cannot be written before the run ends (version 117's choices go
+in front of its stream). For segments this costs at most Z each. For `-s`, or one very large image,
+it is the whole archive in memory.
 
 Version 150 (S7): the choices after the stream, in reverse, read from the run's end back; the
 decompressor finds that end from the table or the file's length. Then `-s` and the segment whose
@@ -210,7 +210,7 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 
 | Step | Content | Archives | Check of its own |
 |---|---|---|---|
-| S0 | `test/stream.py`: made-up inputs (608 MB as above; with copies; 6 GB, a few photographs among random bytes), peak `RssAnon`, bytes read, when the first output byte is on disk | – | today's numbers of §1 |
+| S0, done | `test/stream.py`: made-up inputs (608 MB as above; with copies; 6 GB, a few photographs among random bytes), peak `RssAnon`, bytes read, when the first output byte is on disk | – | today's numbers of §1 |
 | S1, done | `PjSink`; `d` writes in place; copies from the file | – | the 608 MB: under 100 MB instead of 593; versions 100 to 149 decompress |
 | S2, done | `c` writes segments as they are done; empty table filled in; B and the second file; signals | same | the 608 MB: at most B + 50 MB; killed at any point, `OUT` as before |
 | S3, done | segments of Z = 64 MB at most | differ over 16 Z | sizes at Z = 16, 32, 64 MB; times old and new over 1 GB |
@@ -248,14 +248,31 @@ For every step:
 
 ## 11. As implemented
 
+**S0** (`test/stream.py`, its part `memory`): one input made up of random bytes and the photographs
+given, `MB` megabytes of it, and that with a tenth of it once more; peak private memory, first
+output, bytes read from the disk. As it is after S7, 600 MB, one run each:
+
+  | | private memory | first output | whole run |
+  |---|---|---|---|
+  | `c` | 240 MB | 2.3 s | 4.0 s |
+  | `c -s` | 90 MB | 1.6 s | 7.6 s |
+  | `c -y` | 237 MB | 2.2 s | 4.3 s |
+  | `t` | 246 MB | | 4.2 s |
+  | `c -`, from a pipe | 238 MB | 2.6 s | 4.3 s |
+  | `c`, a tenth of it twice | 227 MB | 2.4 s | 4.3 s |
+  | `d` | 64 MB | at once | 0.7 s |
+
+  Each reads its input from the disk once.
+
 **S1** (`outf.inc`; `PjSink` is `OutPlace` there):
 - `d` on the 608 MB: 73 MB of private memory instead of 591, in 3.4 s instead of 3.7; with copies
   73 instead of 646.
 - SQLite's and Ogg's frames, `t` and `-y` still hold the output in memory (S6).
 - An `OUT` written in place (device, link, file of several names): the output (S2: the archive)
-  is held in memory and written there at the end, as before, not by way of a temporary file.
+  is held in memory and written there at the end, as before, not by way of a temporary file (until
+  S6).
 - Windows: one handle, positioned writes; the file is made sparse.
-- An input that changes while it is read is not looked for (§5, "Failure").
+- An input that changes while it is read is not looked for (§5, "Failure"; until S6).
 
 **S2** (`Spool`, `Hold`, `OutArc` in `outf.inc`; `Pool::flush()`):
 - `c` on the 608 MB: 296 MB of private memory instead of 597, in the same time; by a pipe 875
@@ -263,7 +280,8 @@ For every step:
 - B = 256 MB, fixed. The second file is `OUT.pjpg-PID-2`, without a name once it is open (Windows:
   deleted when closed). One that cannot be made or is full: the archives stay in memory.
 - A segment's own archive, while it is coded, is held in pieces of 1 MB, counted in B, and goes to
-  the second file by the same rule; the choices that go in front of its stream (§7) are kept apart.
+  the second file by the same rule; the choices that go in front of its stream (§7) are kept apart
+  (until S7).
 - While all segments done so far are stored ones nothing is written: an input that ends up stored
   whole is then written once.
 - `-r`: RAW by the same rule, its length, CRC-32 and shares filled in at the end.
