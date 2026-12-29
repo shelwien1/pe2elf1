@@ -342,8 +342,8 @@ the lane's own bytes.
 lanes × B × 8 bits: 83,968 with the defaults, 262,144 at most. Counters by
 the bit's place in its byte get at most lanes × B of them (32,768), but an
 entry of a context's map, and a row of the third weight set (picked by the
-counts of five contexts), may be used for every bit. In segments of more
-than 65,535 bits an epoch, which the header flags:
+counts of five contexts), may be used for every bit. In the segments that
+the header flags, which are all that this encoder writes:
 
 - the maps' uses and ones are counted in full, not in 16 bits each. The
   device keeps its 32-bit atomics: it counts in 2, 4 or 8 copies, by the
@@ -368,8 +368,20 @@ entry says it is certain. A wrapped gradient steps a row anywhere, and a
 wrapped weight changes its sign (on a file like this one two sixteenths of
 the segment then took 73 KB each, most others 7). On the first 4 MB of enwik8 the bank's
 size changes by +19 bytes of 908,904, on 8 MB of a shared library by -3 of
-934,089. Segments below the limit are coded as before, and archives without
-the flag are decoded with the sums wrapping as they did.
+934,089.
+
+The gradients' sums can wrap from 4,097 bytes an epoch on (lanes × B), a
+third-set row's from 513: below 8,192 the flag also pays. The bank alone on
+2 MB with a random byte in 1 of 10 (other files: within 0.03% either way):
+
+| | rate 6 | 12 | 22 |
+|---|---|---|---|
+| 511 lanes, `-b 16`, wrapping | 252,142 | 330,557 | 350,396 |
+| the same, flagged | 250,420 | 269,865 | 271,188 |
+| 1,023 lanes, `-b 8`, wrapping | 251,128 | 294,703 | 299,752 |
+| the same, flagged | 251,166 | 271,641 | 266,360 |
+
+Archives without the flag are decoded with the sums wrapping as they did.
 
 Models:
 
@@ -394,13 +406,25 @@ Models:
 
   The second layer, selected by the partial byte, mixes their outputs.
 - **APMs.** Three of them: order 0, order 1, and hashed order 2.
-- **Encoder's choice.** The encoder picks the contexts and the mixer's rate
+- **Encoder's choice.** The encoder picks the contexts and the mixer's rates
   on a sample, the first quarter of every lane (at least 512 bytes):
-  - First it tries the candidate sets: text, binary, record and image.
+  - First it tries the candidate sets: text, binary, record and image. Their
+    first layer's rates (18, 22, 12) are for the defaults' 1,312 lanes of 8
+    bytes. In larger epochs a row's step, the rate times its summed
+    gradients over the root of its uses, grows with the root of the epoch
+    where the gradients agree, so the rate falls by as much: 10 for text at
+    2,045 lanes of 16.
+  - Then a third of the rate and the least, 2. Where nearly every bit is
+    certain (long runs of one byte) the mixer overshoots at the usual rates,
+    and the contexts' costs would be noise. If a low rate won, the usual
+    ones are tried again once `-C` has trimmed the set.
   - Then, in each round (`-m`), it tries every single change: adding a pool
     context (up to 22, which fit the device's faster kernel), removing any
-    context but o1 and o2, or changing the rate. It applies the best change,
-    then every other removal that gained on its own.
+    context but o1 and o2, or changing the rate by half either way. It
+    applies the best change, then every other removal that gained on its
+    own.
+  - Last, one change of a rate: the first layer's by half either way, or the
+    second's to 2 or 16.
   - Each context is charged for decoding time: 0.1% of the sample per unit,
     where a unit is one context plus a quarter of the mixer width it adds.
     A context stays only if it pays for its speed.

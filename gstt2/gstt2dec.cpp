@@ -33,9 +33,9 @@
 // layers -> three final maps, then the network's correction.  After it the
 // models learn from all of its bits at once, by rules that do not depend on
 // the bits' order.  gstt2's README.md has the reasons.
-// wide (lanes*B*8 > 65535): the sums of an epoch are kept in their integers.
-// Without it those of a segment with extreme data wrap around, and the
-// decoder has to do the same.
+// wide: the sums of an epoch are kept in their integers.  Without it (older
+// archives) those of a segment with extreme data wrap around, and the decoder
+// has to do the same.
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif

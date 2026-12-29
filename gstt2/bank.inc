@@ -103,23 +103,21 @@ struct BankCfg {
   int B = 8;                     // bytes of an epoch, a power of two
   int gt = 0;                    // of the bits with |error| < 128<<gt (gt 1-9; 0: none), the first
   int gn = 0;                    // layer learns from 1 in 2^gn (0: none) of them, with 2^gn times the step
-  int wide = -1;                 // BRule's: 0 or 1 as an archive has it, -1: as the encoder decides
-  // An entry of a context's map, or a row of the third weight set, may be
-  // used for every bit of an epoch: from 65536 on its counts need more than 16
-  // bits, and the sums of so many gradients more than 32
-  bool Wide(uint lanes) const { return wide<0 ? qword(lanes)*uint(B)*8>0xFFFF : wide>0; }
+  bool wide = true;              // BRule's; false: an older archive, without the flag
 };
 
-// What keeps the sums of an epoch in their integers.  A gradient is less than
-// 2^19 as it is, so a row's may be 4096<<s of them, each shifted by s more.
-// Weights stay within +-4.0, where the sums of the products fit 32 bits with
-// up to 30 contexts too (trained on text or code they are below 1.6).  Not
-// wide: everything wraps around, as in the archives without the flag
+// What keeps the sums of an epoch in their integers.  An entry of a context's
+// map, or a row of the third weight set, may be used for every bit of an
+// epoch: the map's counts have 32 bits each.  A gradient is less than 2^19 as
+// it is, so a row's may be 4096<<s of them, each shifted by s more.  Weights
+// stay within +-4.0, where the sums of the products fit 32 bits with up to 30
+// contexts too (trained on text or code they are below 1.6).  Not wide:
+// everything wraps around, as in the archives without the flag
 struct BRule {
   bool wide;
   int s1 = 0, s2 = 0;            // the shifts: s2 the third weight set's, s1 all others'
   int lim = 0;                   // the weights' limit, 0: none
-  BRule(const BankCfg& c, uint lanes) : wide(c.Wide(lanes)) {
+  BRule(const BankCfg& c, uint lanes) : wide(c.wide) {
     if( !wide ) return;
     const uint n = lanes*uint(c.B);
     while( (4096u<<s1)<n ) s1++;
@@ -567,7 +565,7 @@ struct Bank : BFront {
   void LearnMaps(Ctx& x, int jobs) {
     qword* ac = x.ac.p;
     for( int q = 1; q<jobs; q++ ) { qword* p = ac+size_t(q)*ACN; for( int k = 0; k<ACN; k++ ) { ac[k] += p[k]; p[k] = 0; } }
-    x.Learn(ac, BRule(*cand[0]->c, uint(nl)).wide);
+    x.Learn(ac, cand[0]->c->wide);
   }
   // the slots of cut q of kc, by number
   void LearnSlots(Ctx& x, int q, int kc, SlotSum& su) {

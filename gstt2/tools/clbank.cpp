@@ -83,7 +83,7 @@ int main(int ac, char** av) {
   std::vector<byte> hr(n);
   Bank(n, c, tr, pool).Decode(hr.data(), c, np, code.data(), len);
   if( hr!=d ) { printf("the host decodes wrongly\n"); bad = 1; }
-  printf("%s W=%d nl=%d%s: host %.0f B (%.1fs), device %.0f B, dump %zu differ, code %s, decode %s; %.2f %.2f %.2f s%s\n", av[2], C->W, hl, c.Wide(uint(hl)) ? " wide" : "", cost/8, t1-t, dc/8, nd, o==o2 ? "same" : "DIFFERS", r==d ? "OK" : "WRONG",
+  printf("%s W=%d nl=%d%s: host %.0f B (%.1fs), device %.0f B, dump %zu differ, code %s, decode %s; %.2f %.2f %.2f s%s\n", av[2], C->W, hl, c.wide ? " wide" : "", cost/8, t1-t, dc/8, nd, o==o2 ? "same" : "DIFFERS", r==d ? "OK" : "WRONG",
          r0, r1, C->run_s, bad ? "  FAILED" : "");
   if( verb ) dev.Report(stdout);
   g_bankcl.reset();

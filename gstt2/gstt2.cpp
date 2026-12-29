@@ -153,11 +153,22 @@ static double SpeedUnits(size_t K) { return double(K)+MixInputs(int(K))/4.0; }
 static const double g_tax = 0.001;         // per unit, of the sample's size
 static const double g_halve = 0.03;        // what halving the lanes, and so a device's speed, has to gain
 
+// The first layer's rate for lanes that advance B bytes an epoch.  A weight
+// row steps by the rate times its gradients' sum over the square root of its
+// uses, so where they agree the step grows with the root of the epoch.  The
+// candidate sets' rates are for the defaults' 1,312 lanes of 8 bytes: past
+// them it overshoots, and the rate falls by as much
+static int EpochRate(double lr, uint lanes, int B) {
+  const double n = double(lanes)*B, n0 = 1312*8;
+  return std::max(2, int(lr*(n>n0 ? sqrt(n0/n) : 1)+0.5));
+}
+
 // Picks the contexts and rates: the candidate sets on a sample (the first
-// quarter of every lane), then rounds of single changes (a pool context
-// added, a context but o1 and o2 removed, the rate): the best is applied,
-// then each other removal that gained on its own, kept if it still gains.
-// At -C's cap a context is added only in place of another.
+// quarter of every lane), the best one's rate against two low ones, then
+// rounds of single changes (a pool context added, a context but o1 and o2
+// removed, the rate): the best is applied, then each other removal that
+// gained on its own, kept if it still gains.  At -C's cap a context is added
+// only in place of another.  Last, one of the layers' rates.
 static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, const Opt& O, Pool& pool) {
   const double t0 = wall();
   BankCfg base;
@@ -169,7 +180,7 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   const uint steps = std::max(std::min(csize, 512u), csize/4);
   std::unique_ptr<Bank> B;
   std::vector<BankCfg> cand;
-  auto add = [&](const std::string& s, int lr, int lr2) { BankCfg c = base; c.ctx = Ctxs(s.c_str()); c.lr = lr; c.lr2 = lr2; cand.push_back(c); };
+  auto add = [&](const std::string& s, int lr, int lr2) { BankCfg c = base; c.ctx = Ctxs(s.c_str()); c.lr = EpochRate(lr, NChunks(n, csize), base.B); c.lr2 = lr2; cand.push_back(c); };
   const double ts = TextScore(d, n);
   if( ts>0.6 ) add(kText, 18, 8);
   add(kBin, 22, 8);
@@ -185,6 +196,20 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
   auto score = [&](const BankCfg& c, double z) { return z+tax*SpeedUnits(c.ctx.size()); };
   double bc = score(best, cost[bi]);
   if( O.verbose ) vsay("  contexts: %zu candidate sets, best %.0f B on the sample (record %u), %.1fs\n", cand.size(), cost[bi], base.R, wall()-t0);
+  // the best of other rates, {lr, lr2}
+  auto rates = [&](const char* step, std::initializer_list<std::pair<int, int>> L) {
+    std::vector<BankCfg> cs;
+    for( auto& r : L ) if( r.first!=best.lr || r.second!=best.lr2 ) { BankCfg c = best; c.lr = std::max(2, std::min(255, r.first)); c.lr2 = r.second; cs.push_back(c); }
+    g_prog.Step(step, cs.size()*cu, true);
+    const std::vector<double> z = BankCosts(cs, d, n, tr, pool, steps, B);
+    size_t j = 0;
+    for( size_t k = 1; k<cs.size(); k++ ) if( score(cs[k], z[k])<score(cs[j], z[j]) ) j = k;
+    if( !cs.empty() && score(cs[j], z[j])<bc*0.9995 ) { bc = score(cs[j], z[j]); best = cs[j]; }
+  };
+  // Where nearly every bit is certain (long runs of zeros) the mixer
+  // overshoots at any usual rate, and the contexts' costs would be noise
+  const int lr0 = best.lr;
+  rates("context search, low rates", {{lr0/3, best.lr2}, {2, best.lr2}});
   // -C: down to that many, the one that costs least first (o1 and o2 stay)
   const size_t cap = O.maxctx ? O.maxctx : SEARCH_MAXC;
   while( best.ctx.size()>cap ) {
@@ -210,6 +235,8 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     for( size_t k = 0; k<drop; k++ ) gone.push_back(best.ctx[ord[k]+2]);
     best.ctx.erase(std::remove_if(best.ctx.begin(), best.ctx.end(), [&](byte x) { return std::find(gone.begin(), gone.end(), x)!=gone.end(); }), best.ctx.end());
   }
+  // fewer inputs overshoot less: the usual rates again
+  if( best.lr<lr0 ) rates("context search, usual rates", {{lr0, best.lr2}, {int(sqrt(double(lr0)*best.lr)+0.5), best.lr2}});
   if( O.verbose && O.maxctx ) vsay("  contexts, at most %u: %.0f B on the sample, %.1fs\n", O.maxctx, bc-tax*SpeedUnits(best.ctx.size()), wall()-t0);
   for( int round = 0; round<O.search; round++ ) {
     struct Chg { int add, del, lr; };            // a pool context added, one removed, a rate
@@ -266,6 +293,8 @@ static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, con
     }
     if( O.verbose ) vsay("  contexts, round %d: %.0f B on the sample, %zu contexts, %.1fs\n", round+1, bc-tax*SpeedUnits(best.ctx.size()), best.ctx.size(), wall()-t0);
   }
+  rates("context search, rates", {{best.lr*2/3, best.lr2}, {best.lr*3/2, best.lr2}, {best.lr, 2}, {best.lr, 16}});
+  if( O.verbose ) vsay("  rates %d and %d: %.0f B on the sample, %.1fs\n", best.lr, best.lr2, bc-tax*SpeedUnits(best.ctx.size()), wall()-t0);
   g_st.search_s += wall()-t0;
   return best;
 }
@@ -282,7 +311,7 @@ static void CodeMask(BitIO& io, byte* mask) {
 // model: the network's bytes, empty without one
 static void PutBank(Wr& w, const BankCfg& c, const byte* mask, const std::vector<byte>& model, const std::vector<std::vector<byte>>& lanes) {
   w.var(c.csize);
-  w.u8(byte((model.empty() ? 0 : 1)|c.gt<<1|c.gn<<5|(c.Wide(uint(lanes.size())) ? 1<<7 : 0)));
+  w.u8(byte((model.empty() ? 0 : 1)|c.gt<<1|c.gn<<5|(c.wide ? 1<<7 : 0)));
   w.u8(byte(c.lr)); w.u8(byte(c.lr2)); w.u8(byte(c.tb)); w.u8(byte(c.B)); w.var(c.R);
   w.u8(byte(c.ctx.size()));
   for( byte k : c.ctx ) w.u8(k);
@@ -607,6 +636,7 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
   if( !O.csize ) while( NChunks(n, cfg.csize)/2>=(n<(1u<<18) ? 16u : 96u) ) {
     BankCfg c = cfg;
     c.csize = NChunks(n, NChunks(n, cfg.csize)/2);
+    c.lr = int(c.lr*double(EpochRate(1000, NChunks(n, c.csize), c.B))/EpochRate(1000, NChunks(n, cfg.csize), c.B)+0.5);
     fit(c);
     std::vector<word> r;
     const double z = run(c, r);
@@ -629,7 +659,7 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
   if( O.verbose>1 ) {
     std::string l;
     for( int k : cfg.ctx ) l += std::string(" ")+kPool[k];
-    j.Say("  contexts:%s (R %u, lr %d)\n", l.c_str(), cfg.R, cfg.lr);
+    j.Say("  contexts:%s (R %u, lr %d, %d)\n", l.c_str(), cfg.R, cfg.lr, cfg.lr2);
   }
   if( try_net ) {
     NetOpt no = O.no;
