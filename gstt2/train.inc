@@ -31,6 +31,17 @@ static INLINE v16f vs(float x) { return x-(v16f){}; }
 // to the nearest integer, ties to even, |x| < 2^22
 static INLINE v16i vrint(v16f x) { return __builtin_convertvector((x+12582912.0f)-12582912.0f, v16i); }
 static INLINE v16f ld(const float* p) { return *(const v16u*)p; }
+// to the nearest integers as 16 bits (|x| < 2^15): with AVX2 by the CPU's
+// rounding (ties to even by default, as vrint)
+static INLINE v16s vrint16(v16f x) {
+#if defined(__AVX2__)
+  __m256 a, b;
+  memcpy(&a, &x, 32); memcpy(&b, (const char*)&x+32, 32);
+  return (v16s)_mm256_permute4x64_epi64(_mm256_packs_epi32(_mm256_cvtps_epi32(a), _mm256_cvtps_epi32(b)), 0xD8);
+#else
+  return __builtin_convertvector(vrint(x), v16s);
+#endif
+}
 // by halves: the same sum whatever the vectors' width
 static INLINE float hsum(v16f a) {
   const v8f b = __builtin_shufflevector(a, a, 0, 1, 2, 3, 4, 5, 6, 7)+__builtin_shufflevector(a, a, 8, 9, 10, 11, 12, 13, 14, 15);
@@ -408,21 +419,32 @@ struct NetTrainer {
   // speed of the float products with AVX2, VNNI or not.  Without AVX2 the
   // float products stay.
   static int Log2Up(int x) { int b = 0; while( (1<<b)<x ) b++; return b; }
-  static int Bits(int C) { return 19-Log2Up(C); }
+  // at most 14: a value scaled below 2^15 could round to 2^15
+  static int Bits(int C) { return std::min(14, 19-Log2Up(C)); }
   // in (C columns) at scale sc as pairs of columns, lanes 0-7 then 8-15:
   // lane l's int32 holds column 2p in its low half and 2p+1 in its high
   static void Pairs(const v16f* in, int C, v16f sc, v16s* o) {
     for( int p = 0; p<C/2; p++ ) {
+#if defined(__AVX2__)
+      const v16f a = in[2*p]*sc, b = in[2*p+1]*sc;
+      for( int f = 0; f<2; f++ ) {
+        __m256 x, y;
+        memcpy(&x, (const char*)&a+32*f, 32); memcpy(&y, (const char*)&b+32*f, 32);
+        const __m256i v = _mm256_blend_epi16(_mm256_cvtps_epi32(x), _mm256_slli_epi32(_mm256_cvtps_epi32(y), 16), 0xAA);
+        memcpy((char*)&o[2*p]+32*f, &v, 32);
+      }
+#else
       const v16w a = (v16w)vrint(in[2*p]*sc), b = (v16w)vrint(in[2*p+1]*sc);
       const v16w v = (a&0xffffu)|(b<<16);
       memcpy(&o[2*p], &v, 64);
+#endif
     }
   }
   // a power of 2 per lane that takes g's largest magnitude below 2^bits;
   // inv: its inverse
   static v16f LaneScale(const v16f* g, int C, int bits, v16f& inv) {
     v16f m = vs(0);
-    for( int j = 0; j<C; j++ ) m = vmax(m, vmax(g[j], -g[j]));
+    for( int j = 0; j<C; j++ ) m = vmax(m, vabs(g[j]));
     const v16i ex = (v16i)m>>23;                // m < 2^(ex-126)
     v16i f = 253+bits-ex;
     f = f<1 ? 1 : f;
@@ -433,7 +455,7 @@ struct NetTrainer {
   // the same for a whole window's gradients (one scale)
   static float WinScale(const v16f* g, size_t n, int bits) {
     v16f m = vs(0);
-    for( size_t j = 0; j<n; j++ ) m = vmax(m, vmax(g[j], -g[j]));
+    for( size_t j = 0; j<n; j++ ) m = vmax(m, vabs(g[j]));
     float x = 0;
     for( int l = 0; l<16; l++ ) x = std::max(x, m[l]);
     if( !(x>1e-30f) ) return 1;
@@ -444,7 +466,7 @@ struct NetTrainer {
   enum { OGI_P = 2, OGI_Q = 4 };
   template <int N> static void PackI(const v16f* a, int R, int T, float sc, v16s* p) {
     for( int i = 0; i<R; i += N ) for( int t = 0; t<T; t++ ) for( int k = 0; k<N; k++ )
-      *p++ = i+k<R ? __builtin_convertvector(vrint(a[size_t(t)*R+i+k]*sc), v16s) : v16s{};
+      *p++ = i+k<R ? vrint16(a[size_t(t)*R+i+k]*sc) : v16s{};
   }
 #if defined(__AVX2__)
   enum { INT_PRODUCTS = 1 };
@@ -777,10 +799,10 @@ struct NetTrainer {
     }
     auto grad = [&](int k) { return P[k].g[gk].data(); };
     if( iq ) {
-      // x's integers and the states at 2^-12 against each gradient at a
-      // power of 2 of its own for the window, 2^(18 - log2 T) at most: an
-      // int32 sums 2 lanes of T steps
-      const int GO = 18-Log2Up(2*TT);
+      // the states at 2^-12 against each gradient at a power of 2 of its own
+      // for the window, 2^(18 - log2 T) at most (an int32 sums 2 lanes of T
+      // steps), and 2^14 (a short last window's went past 16 bits)
+      const int GO = std::min(14, 18-Log2Up(2*TT));
       const float ao = 4096;
       v16s *ih = q.ih.data(), *ir2 = q.ir.data(), *ia = q.ia.data();
       PackI<OGI_Q>(q.h.data(), h, TT+1, ao, ih);
