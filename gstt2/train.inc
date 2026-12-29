@@ -24,7 +24,12 @@ typedef float v16f __attribute__((vector_size(64)));
 typedef float v16u __attribute__((vector_size(64), aligned(4)));      // at any address
 typedef float v8f __attribute__((vector_size(32)));
 typedef float v4f __attribute__((vector_size(16)));
+typedef int16_t v16s __attribute__((vector_size(32)));     // 16 lanes; or 8 lanes of two columns
+typedef int32_t v16i __attribute__((vector_size(64)));
+typedef uint32_t v16w __attribute__((vector_size(64)));
 static INLINE v16f vs(float x) { return x-(v16f){}; }
+// to the nearest integer, ties to even, |x| < 2^22
+static INLINE v16i vrint(v16f x) { return __builtin_convertvector((x+12582912.0f)-12582912.0f, v16i); }
 static INLINE v16f ld(const float* p) { return *(const v16u*)p; }
 // by halves: the same sum whatever the vectors' width
 static INLINE float hsum(v16f a) {
@@ -43,6 +48,28 @@ static INLINE v16f vround(v16f x) {           // to nearest, ties up: floor(x+0.
   return r;
 #endif
 }
+// AVX-VNNI (vpdpwssd on 256 bits: Alder Lake, Sapphire Rapids and later):
+// the trainer's integer products use it when the CPU has it, in builds
+// without it as well (the same sums)
+#if defined(__AVX2__) && !defined(__AVXVNNI__) && !defined(GSTT2_NO_VNNI) && ((defined(__clang__) && __clang_major__>=12) || (!defined(__clang__) && defined(__GNUC__) && __GNUC__>=11))
+#define TRAIN_VNNI 1
+static bool HasAvxVnni() {
+  unsigned r[4];
+  auto id = [&](unsigned leaf, unsigned sub) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    int x[4]; __cpuidex(x, int(leaf), int(sub)); memcpy(r, x, 16);
+#else
+    __asm__ __volatile__("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
+#endif
+  };
+  id(0, 0);
+  if( r[0]<7 ) return false;
+  id(7, 1);
+  return (r[0]>>4)&1;
+}
+static const bool g_vnni = HasAvxVnni();
+#endif
+
 // e^x, |x| < 80; relative error ~2e-7
 static INLINE v16f vexp(v16f x) {
 #pragma clang fp contract(fast)
@@ -133,6 +160,7 @@ struct NetTrainer {
   struct Ten {
     int r = 0, c = 0;
     std::vector<float> w, q, m, v, avg, wt;   // latent, quantized, Adam, average; q transposed (the backward pass's matrices)
+    std::vector<int16_t> k, kt;               // once quantized: q / step, and transposed
     std::vector<std::vector<float>> g;        // per group
     float ls = 0, lm = 0, lv = 0;             // log2 step and its Adam state
   };
@@ -170,6 +198,7 @@ struct NetTrainer {
   struct Act {
     std::vector<v16f> x, h, z, r, c, dy, dg;   // by step; the backward pass leaves dz, dr and dc in z, r and c
     std::vector<v16f> px, ph, pr, pa;          // OG's panels of x, of h, of r*h, of the other side
+    std::vector<v16s> h2, ix, ih, ir, ia;      // integer: the states as column pairs; OG's panels
     std::vector<int> sym;
   };
   Act& Acts() const {
@@ -181,6 +210,8 @@ struct NetTrainer {
       for( auto* v : {&a.h, &a.ph} ) need(*v, (T+1)*h);
       for( auto* v : {&a.x, &a.dy, &a.px} ) need(*v, T*e);
       need(a.pa, T*e); need(a.dg, T);
+      auto need2 = [](std::vector<v16s>& v, size_t k) { if( v.size()<k ) v.resize(k); };
+      need2(a.h2, (T+1)*h); need2(a.ih, (T+1)*h); need2(a.ir, T*h); need2(a.ia, T*h); need2(a.ix, T*e); need2(a.ia, T*e);
       if( a.sym.size()<T*16 ) a.sym.resize(T*16);
     }
     return a;
@@ -344,6 +375,144 @@ struct NetTrainer {
 #endif
     }
   }
+  // ---- integer products, once the weights are on their grid ----
+  // The weights are integers (|k| <= 2047) at their group's step; the inputs
+  // are rounded to 16 bits: a state at 2^-AB (|h| <= 1), a gradient at a
+  // power of 2 of its own, and E's rows exactly.  The sums are exact, the
+  // same with any instructions: the bits are chosen so that no int32
+  // overflows (C products of 2^11 * 2^AB, AB = 19 - log2 C).  Twice the
+  // speed of the float products with AVX2, VNNI or not.  Without AVX2 the
+  // float products stay.
+  static int Log2Up(int x) { int b = 0; while( (1<<b)<x ) b++; return b; }
+  static int Bits(int C) { return 19-Log2Up(C); }
+  // in (C columns) at scale sc as pairs of columns, lanes 0-7 then 8-15:
+  // lane l's int32 holds column 2p in its low half and 2p+1 in its high
+  static void Pairs(const v16f* in, int C, v16f sc, v16s* o) {
+    for( int p = 0; p<C/2; p++ ) {
+      const v16w a = (v16w)vrint(in[2*p]*sc), b = (v16w)vrint(in[2*p+1]*sc);
+      const v16w v = (a&0xffffu)|(b<<16);
+      memcpy(&o[2*p], &v, 64);
+    }
+  }
+  // a power of 2 per lane that takes g's largest magnitude below 2^bits;
+  // inv: its inverse
+  static v16f LaneScale(const v16f* g, int C, int bits, v16f& inv) {
+    v16f m = vs(0);
+    for( int j = 0; j<C; j++ ) m = vmax(m, vmax(g[j], -g[j]));
+    const v16i ex = (v16i)m>>23;                // m < 2^(ex-126)
+    v16i f = 253+bits-ex;
+    f = f<1 ? 1 : f;
+    f = ex==0 ? 127 : f>253 ? 253 : f;
+    inv = (v16f)((254-f)<<23);
+    return (v16f)(f<<23);
+  }
+  // the same for a whole window's gradients (one scale)
+  static float WinScale(const v16f* g, size_t n, int bits) {
+    v16f m = vs(0);
+    for( size_t j = 0; j<n; j++ ) m = vmax(m, vmax(g[j], -g[j]));
+    float x = 0;
+    for( int l = 0; l<16; l++ ) x = std::max(x, m[l]);
+    if( !(x>1e-30f) ) return 1;
+    int ex;
+    frexpf(x, &ex);                             // x < 2^ex
+    return ldexpf(1, bits-ex);
+  }
+  enum { OGI_P = 2, OGI_Q = 4 };
+  template <int N> static void PackI(const v16f* a, int R, int T, float sc, v16s* p) {
+    for( int i = 0; i<R; i += N ) for( int t = 0; t<T; t++ ) for( int k = 0; k<N; k++ )
+      *p++ = i+k<R ? __builtin_convertvector(vrint(a[size_t(t)*R+i+k]*sc), v16s) : v16s{};
+  }
+#if defined(__AVX2__)
+  enum { INT_PRODUCTS = 1 };
+  template <int N> static INLINE void RowsI(const int16_t* W, int C, const v16s* in, v16f sc, v16f* out, bool acc) {
+    v16i s[N];
+    __m256i a[N][2];
+    for( int k = 0; k<N; k++ ) a[k][0] = a[k][1] = _mm256_setzero_si256();
+    for( int p = 0; p<C/2; p++ ) {
+      const __m256i x0 = (__m256i)in[2*p], x1 = (__m256i)in[2*p+1];
+      for( int k = 0; k<N; k++ ) {
+        int32_t wp;
+        memcpy(&wp, W+size_t(k)*C+2*p, 4);
+        const __m256i w = _mm256_set1_epi32(wp);
+        a[k][0] = _mm256_add_epi32(a[k][0], _mm256_madd_epi16(x0, w));
+        a[k][1] = _mm256_add_epi32(a[k][1], _mm256_madd_epi16(x1, w));
+      }
+    }
+    for( int k = 0; k<N; k++ ) { memcpy(&s[k], &a[k][0], 32); memcpy((char*)&s[k]+32, &a[k][1], 32); }
+    for( int k = 0; k<N; k++ ) { const v16f f = __builtin_convertvector(s[k], v16f)*sc; out[k] = acc ? out[k]+f : f; }
+  }
+#if defined(TRAIN_VNNI) || defined(__AVXVNNI__)
+#if defined(TRAIN_VNNI)
+#define TRAIN_VNNI_ATTR __attribute__((target("avx2,avxvnni")))
+#else
+#define TRAIN_VNNI_ATTR
+#endif
+  template <int N> TRAIN_VNNI_ATTR static INLINE void RowsV(const int16_t* W, int C, const v16s* in, v16f sc, v16f* out, bool acc) {
+    __m256i a[N][2];
+    for( int k = 0; k<N; k++ ) a[k][0] = a[k][1] = _mm256_setzero_si256();
+    for( int p = 0; p<C/2; p++ ) {
+      const __m256i x0 = (__m256i)in[2*p], x1 = (__m256i)in[2*p+1];
+      for( int k = 0; k<N; k++ ) {
+        int32_t wp;
+        memcpy(&wp, W+size_t(k)*C+2*p, 4);
+        const __m256i w = _mm256_set1_epi32(wp);
+        a[k][0] = _mm256_dpwssd_avx_epi32(a[k][0], x0, w);
+        a[k][1] = _mm256_dpwssd_avx_epi32(a[k][1], x1, w);
+      }
+    }
+    for( int k = 0; k<N; k++ ) {
+      v16i s;
+      memcpy(&s, &a[k][0], 32); memcpy((char*)&s+32, &a[k][1], 32);
+      const v16f f = __builtin_convertvector(s, v16f)*sc;
+      out[k] = acc ? out[k]+f : f;
+    }
+  }
+  TRAIN_VNNI_ATTR static NOINLINE void MVV(const int16_t* K, int R, int C, const v16s* in, v16f sc, v16f* out, bool acc) {
+    int i = 0;
+    for( ; i+4<=R; i += 4 ) RowsV<4>(K+size_t(i)*C, C, in, sc, out+i, acc);
+    for( ; i<R; i++ ) RowsV<1>(K+size_t(i)*C, C, in, sc, out+i, acc);
+  }
+#endif
+  // out[i] (+)= sc * sum_j K[i][j] in[j], in as Pairs
+  static NOINLINE void MVI(const int16_t* K, int R, int C, const v16s* in, v16f sc, v16f* out, bool acc) {
+#if defined(__AVXVNNI__)
+    return MVV(K, R, C, in, sc, out, acc);
+#elif defined(TRAIN_VNNI)
+    if( g_vnni ) return MVV(K, R, C, in, sc, out, acc);
+#endif
+    int i = 0;
+    for( ; i+4<=R; i += 4 ) RowsI<4>(K+size_t(i)*C, C, in, sc, out+i, acc);
+    for( ; i<R; i++ ) RowsI<1>(K+size_t(i)*C, C, in, sc, out+i, acc);
+  }
+  // Gr[i][j] += sc * sum_t sum_lanes a[t][i] b[t][j], from PackI's panels of
+  // OGI_P and OGI_Q (b's of TB steps); each int32 sums 2 lanes of T steps
+  static NOINLINE void OGI(float* Gr, int R, int C, const v16s* pa, const v16s* pb, int T, int TB, double sc) {
+    for( int i0 = 0; i0<R; i0 += 8 ) for( int j = 0; j<C; j += OGI_Q ) for( int i = i0; i<std::min(R, i0+8); i += OGI_P ) {
+      const v16s *A = pa+size_t(i)*T, *B = pb+size_t(j)*TB;
+      int32_t s[OGI_P][OGI_Q][8];
+      __m256i a[OGI_P][OGI_Q];
+      for( int p = 0; p<OGI_P; p++ ) for( int q = 0; q<OGI_Q; q++ ) a[p][q] = _mm256_setzero_si256();
+      for( int t = 0; t<T; t++, A += OGI_P, B += OGI_Q ) {
+        __m256i x[OGI_P];
+        for( int p = 0; p<OGI_P; p++ ) x[p] = (__m256i)A[p];
+        for( int q = 0; q<OGI_Q; q++ ) { const __m256i y = (__m256i)B[q]; for( int p = 0; p<OGI_P; p++ ) a[p][q] = _mm256_add_epi32(a[p][q], _mm256_madd_epi16(x[p], y)); }
+      }
+      memcpy(s, a, sizeof(s));
+      for( int p = 0; p<std::min<int>(OGI_P, R-i); p++ ) for( int q = 0; q<std::min<int>(OGI_Q, C-j); q++ ) {
+        long long z = 0;
+        for( int l = 0; l<8; l++ ) z += s[p][q][l];
+        Gr[size_t(i+p)*C+j+q] += float(double(z)*sc);
+      }
+    }
+  }
+#else
+  // without AVX2, the float products throughout (plain x86-64 builds did
+  // not train the same model as AVX2 builds before either: no FMA)
+  enum { INT_PRODUCTS = 0 };
+  static void MVI(const int16_t*, int, int, const v16s*, v16f, v16f*, bool) {}
+  static void OGI(float*, int, int, const v16s*, const v16s*, int, int, double) {}
+#endif
+
   static INLINE float Dot(const float* a, const float* b, int k) {
 #pragma clang fp contract(fast)
     v16f s = vs(0);
@@ -411,28 +580,46 @@ struct NetTrainer {
     const v16f one = vs(1), l8 = vs(-8), h8 = vs(8);
     ALIGN(64) float yl[16*NET_MAXE], dyl[16*NET_MAXE];
     v16f az[NET_MAXH], ar[NET_MAXH], ac[NET_MAXH], rh[NET_MAXH], y[NET_MAXE];
+    // the integer products' steps (a group's matrices share theirs)
+    const bool iq = qon && INT_PRODUCTS;
+    const float sE = iq ? exp2f(P[NT_E].ls) : 1, sz = exp2f(P[NT_ZX].ls), sr = exp2f(P[NT_RX].ls), sc = exp2f(P[NT_CX].ls), so = exp2f(P[NT_O].ls);
+    const float sa = ldexpf(1, -Bits(h));
+    const v16f ah = vs(ldexpf(1, Bits(h))), ax = vs(1/sE);
+    v16s x2[NET_MAXE], r2[NET_MAXH], z2[NET_MAXH], c2[NET_MAXH];
+    if( iq ) Pairs(q.h.data(), h, ah, q.h2.data());
     for( int t = 0; t<TT; t++ ) {
       v16f *x = &q.x[size_t(t)*e], *hp = &q.h[size_t(t)*h], *hn = hp+h;
+      v16s* h2 = &q.h2[size_t(t)*h];
       for( int l = 0; l<16; l++ ) {
         const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
         const int s = t0+t>=Len(lane) || t0+t==0 ? sh.A : tree.sym[d[i-1]];
         q.sym[t*16+l] = s;
         for( int k = 0; k<e; k++ ) ((float*)x)[k*16+l] = E[size_t(s)*e+k];
       }
-      MV(P[NT_ZX].q.data(), h, e, x, az, false); MV(P[NT_ZH].q.data(), h, h, hp, az, true);
-      MV(P[NT_RX].q.data(), h, e, x, ar, false); MV(P[NT_RH].q.data(), h, h, hp, ar, true);
+      if( iq ) {
+        Pairs(x, e, ax, x2);                     // E's integers
+        MVI(P[NT_ZX].k.data(), h, e, x2, vs(sz*sE), az, false); MVI(P[NT_ZH].k.data(), h, h, h2, vs(sz*sa), az, true);
+        MVI(P[NT_RX].k.data(), h, e, x2, vs(sr*sE), ar, false); MVI(P[NT_RH].k.data(), h, h, h2, vs(sr*sa), ar, true);
+      } else {
+        MV(P[NT_ZX].q.data(), h, e, x, az, false); MV(P[NT_ZH].q.data(), h, h, hp, az, true);
+        MV(P[NT_RX].q.data(), h, e, x, ar, false); MV(P[NT_RH].q.data(), h, h, hp, ar, true);
+      }
       v16f *z = &q.z[size_t(t)*h], *r = &q.r[size_t(t)*h], *c = &q.c[size_t(t)*h];
       for( int i = 0; i<h; i++ ) {
         z[i] = vsig(vmin(vmax(az[i]+ZB[i], l8), h8));
         r[i] = vsig(vmin(vmax(ar[i]+RB[i], l8), h8));
         rh[i] = r[i]*hp[i];
       }
-      MV(P[NT_CX].q.data(), h, e, x, ac, false); MV(P[NT_CH].q.data(), h, h, rh, ac, true);
+      if( iq ) {
+        Pairs(rh, h, ah, r2);
+        MVI(P[NT_CX].k.data(), h, e, x2, vs(sc*sE), ac, false); MVI(P[NT_CH].k.data(), h, h, r2, vs(sc*sa), ac, true);
+      } else { MV(P[NT_CX].q.data(), h, e, x, ac, false); MV(P[NT_CH].q.data(), h, h, rh, ac, true); }
       for( int i = 0; i<h; i++ ) {
         c[i] = 2.0f*vsig(2.0f*vmin(vmax(ac[i]+CB[i], l8), h8))-1.0f;
         hn[i] = (1.0f-z[i])*hp[i]+z[i]*c[i];
       }
-      MV(P[NT_O].q.data(), e, h, hn, y, false);
+      if( iq ) { Pairs(hn, h, ah, h2+h); MVI(P[NT_O].k.data(), e, h, h2+h, vs(so*sa), y, false); }
+      else MV(P[NT_O].q.data(), e, h, hn, y, false);
       v16f ga = vs(gb), dg = vs(0);
       for( int k = 0; k<h; k++ ) ga += hn[k]*Gv[k];
       const v16f gc = vmin(vmax(ga, vs(-1)), vs(4));
@@ -462,7 +649,12 @@ struct NetTrainer {
     for( int t = TT-1; t>=0; t-- ) {
       v16f *z = &q.z[size_t(t)*h], *r = &q.r[size_t(t)*h], *c = &q.c[size_t(t)*h];
       const v16f* hp = &q.h[size_t(t)*h];
-      MV(OT, h, e, &q.dy[size_t(t)*e], dhn, true);
+      v16f iy, ic, iz, ir;
+      if( iq ) {
+        const v16f* dy = &q.dy[size_t(t)*e];
+        Pairs(dy, e, LaneScale(dy, e, Bits(e), iy), x2);
+        MVI(P[NT_O].kt.data(), h, e, x2, iy*so, dhn, true);
+      } else MV(OT, h, e, &q.dy[size_t(t)*e], dhn, true);
       const v16f dg = q.dg[t];
       bg += dg;
       for( int k = 0; k<h; k++ ) {
@@ -472,33 +664,68 @@ struct NetTrainer {
         c[k] = g*zk*(1.0f-ck*ck);
         bz[k] += z[k]; bc[k] += c[k];
       }
-      MV(P[NT_CH].wt.data(), h, h, c, drh, false);
+      if( iq ) { Pairs(c, h, LaneScale(c, h, Bits(h), ic), c2); MVI(P[NT_CH].kt.data(), h, h, c2, ic*sc, drh, false); }
+      else MV(P[NT_CH].wt.data(), h, h, c, drh, false);
       v16f* pr = &q.pr[size_t(t)*OG_Q];
       for( int k = 0; k<h; k++ ) {
         const v16f rk = r[k], v = rk*hp[k];
-        pr[size_t(k/OG_Q)*OG_Q*TT+k%OG_Q] = v;   // Pack's place
+        if( iq ) q.pr[size_t(t)*h+k] = v;
+        else pr[size_t(k/OG_Q)*OG_Q*TT+k%OG_Q] = v;   // Pack's place
         r[k] = rk>sl && rk<su ? drh[k]*v*(1.0f-rk) : vs(0);
         dh[k] += drh[k]*rk;
         br[k] += r[k];
       }
-      MV(P[NT_ZH].wt.data(), h, h, z, dh, true);
-      MV(P[NT_RH].wt.data(), h, h, r, dh, true);
-      MV(P[NT_ZX].wt.data(), e, h, z, dx, false);
-      MV(P[NT_RX].wt.data(), e, h, r, dx, true);
-      MV(P[NT_CX].wt.data(), e, h, c, dx, true);
+      if( iq ) {
+        Pairs(z, h, LaneScale(z, h, Bits(h), iz), z2); Pairs(r, h, LaneScale(r, h, Bits(h), ir), r2);
+        MVI(P[NT_ZH].kt.data(), h, h, z2, iz*sz, dh, true); MVI(P[NT_RH].kt.data(), h, h, r2, ir*sr, dh, true);
+        MVI(P[NT_ZX].kt.data(), e, h, z2, iz*sz, dx, false); MVI(P[NT_RX].kt.data(), e, h, r2, ir*sr, dx, true);
+        MVI(P[NT_CX].kt.data(), e, h, c2, ic*sc, dx, true);
+      } else {
+        MV(P[NT_ZH].wt.data(), h, h, z, dh, true);
+        MV(P[NT_RH].wt.data(), h, h, r, dh, true);
+        MV(P[NT_ZX].wt.data(), e, h, z, dx, false);
+        MV(P[NT_RX].wt.data(), e, h, r, dx, true);
+        MV(P[NT_CX].wt.data(), e, h, c, dx, true);
+      }
       for( int l = 0; l<16; l++ ) { float* ge = gE+size_t(q.sym[t*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += ((const float*)dx)[k*16+l]; }
       for( int k = 0; k<h; k++ ) dhn[k] = dh[k];
     }
-    for( int k = h; k%OG_Q; k++ ) for( int t = 0; t<TT; t++ ) q.pr[size_t(k/OG_Q)*OG_Q*TT+size_t(t)*OG_Q+k%OG_Q] = vs(0);
-    v16f *px = q.px.data(), *ph = q.ph.data(), *pa = q.pa.data();
-    Pack<OG_Q>(q.x.data(), e, TT, px);
-    Pack<OG_Q>(q.h.data(), h, TT+1, ph);
     auto grad = [&](int k) { return P[k].g[gk].data(); };
-    Pack<OG_P>(q.z.data(), h, TT, pa); OG(grad(NT_ZX), h, e, pa, px, TT, TT); OG(grad(NT_ZH), h, h, pa, ph, TT, TT+1);
-    Pack<OG_P>(q.r.data(), h, TT, pa); OG(grad(NT_RX), h, e, pa, px, TT, TT); OG(grad(NT_RH), h, h, pa, ph, TT, TT+1);
-    Pack<OG_P>(q.c.data(), h, TT, pa); OG(grad(NT_CX), h, e, pa, px, TT, TT); OG(grad(NT_CH), h, h, pa, q.pr.data(), TT, TT);
-    Pack<OG_P>(q.dy.data(), e, TT, pa); OG(grad(NT_O), e, h, pa, ph+OG_Q, TT, TT+1);    // the state after the step
-    Pack<OG_P>(q.dg.data(), 1, TT, pa); OG(grad(NT_G), 1, h, pa, ph+OG_Q, TT, TT+1);
+    if( iq ) {
+      // x's integers and the states at 2^-12 against each gradient at a
+      // power of 2 of its own for the window, 2^(18 - log2 T) at most: an
+      // int32 sums 2 lanes of T steps
+      const int GO = 18-Log2Up(2*TT);
+      const float ao = 4096;
+      v16s *ix = q.ix.data(), *ih = q.ih.data(), *ir2 = q.ir.data(), *ia = q.ia.data();
+      PackI<OGI_Q>(q.x.data(), e, TT, 1/sE, ix);
+      PackI<OGI_Q>(q.h.data(), h, TT+1, ao, ih);
+      PackI<OGI_Q>(q.pr.data(), h, TT, ao, ir2);
+      float g = WinScale(q.z.data(), size_t(TT)*h, GO);
+      PackI<OGI_P>(q.z.data(), h, TT, g, ia); OGI(grad(NT_ZX), h, e, ia, ix, TT, TT, sE/g); OGI(grad(NT_ZH), h, h, ia, ih, TT, TT+1, 1/(ao*g));
+      g = WinScale(q.r.data(), size_t(TT)*h, GO);
+      PackI<OGI_P>(q.r.data(), h, TT, g, ia); OGI(grad(NT_RX), h, e, ia, ix, TT, TT, sE/g); OGI(grad(NT_RH), h, h, ia, ih, TT, TT+1, 1/(ao*g));
+      g = WinScale(q.c.data(), size_t(TT)*h, GO);
+      PackI<OGI_P>(q.c.data(), h, TT, g, ia); OGI(grad(NT_CX), h, e, ia, ix, TT, TT, sE/g); OGI(grad(NT_CH), h, h, ia, ir2, TT, TT, 1/(ao*g));
+      g = WinScale(q.dy.data(), size_t(TT)*e, GO);
+      PackI<OGI_P>(q.dy.data(), e, TT, g, ia); OGI(grad(NT_O), e, h, ia, ih+OGI_Q, TT, TT+1, 1/(ao*g));    // the state after the step
+      float* gG = grad(NT_G);
+      for( int k = 0; k<h; k++ ) {
+        v16f a = vs(0);
+        for( int t = 0; t<TT; t++ ) a += q.dg[t]*q.h[size_t(t+1)*h+k];
+        gG[k] += hsum(a);
+      }
+    } else {
+      for( int k = h; k%OG_Q; k++ ) for( int t = 0; t<TT; t++ ) q.pr[size_t(k/OG_Q)*OG_Q*TT+size_t(t)*OG_Q+k%OG_Q] = vs(0);
+      v16f *px = q.px.data(), *ph = q.ph.data(), *pa = q.pa.data();
+      Pack<OG_Q>(q.x.data(), e, TT, px);
+      Pack<OG_Q>(q.h.data(), h, TT+1, ph);
+      Pack<OG_P>(q.z.data(), h, TT, pa); OG(grad(NT_ZX), h, e, pa, px, TT, TT); OG(grad(NT_ZH), h, h, pa, ph, TT, TT+1);
+      Pack<OG_P>(q.r.data(), h, TT, pa); OG(grad(NT_RX), h, e, pa, px, TT, TT); OG(grad(NT_RH), h, h, pa, ph, TT, TT+1);
+      Pack<OG_P>(q.c.data(), h, TT, pa); OG(grad(NT_CX), h, e, pa, px, TT, TT); OG(grad(NT_CH), h, h, pa, q.pr.data(), TT, TT);
+      Pack<OG_P>(q.dy.data(), e, TT, pa); OG(grad(NT_O), e, h, pa, ph+OG_Q, TT, TT+1);    // the state after the step
+      Pack<OG_P>(q.dg.data(), 1, TT, pa); OG(grad(NT_G), 1, h, pa, ph+OG_Q, TT, TT+1);
+    }
     for( int k = 0; k<h; k++ ) { grad(NT_ZB)[k] += hsum(bz[k]); grad(NT_RB)[k] += hsum(br[k]); grad(NT_CB)[k] += hsum(bc[k]); }
     grad(NT_GB)[0] += hsum(bg);
   }
@@ -544,9 +771,17 @@ struct NetTrainer {
     if( !qon ) t.q = t.w;
     else {
       const float s = exp2f(t.ls), is = 1/s;
-      for( size_t i = 0; i<t.w.size(); i++ ) t.q[i] = std::min(float(NET_QLIM), std::max(-float(NET_QLIM), nearbyintf(t.w[i]*is)))*s;
+      t.k.resize(t.w.size());
+      for( size_t i = 0; i<t.w.size(); i++ ) {
+        const float x = std::min(float(NET_QLIM), std::max(-float(NET_QLIM), nearbyintf(t.w[i]*is)));
+        t.k[i] = int16_t(x); t.q[i] = x*s;
+      }
     }
     if( Transposed(k) ) for( int i = 0; i<t.r; i++ ) for( int j = 0; j<t.c; j++ ) t.wt[size_t(j)*t.r+i] = t.q[size_t(i)*t.c+j];
+    if( qon && Transposed(k) ) {
+      t.kt.resize(t.k.size());
+      for( int i = 0; i<t.r; i++ ) for( int j = 0; j<t.c; j++ ) t.kt[size_t(j)*t.r+i] = t.k[size_t(i)*t.c+j];
+    }
   }
   void Quantize() { for( int k = 0; k<NT_N; k++ ) Quantize(k); }
 

@@ -160,6 +160,23 @@ wcc386 at 210,672 to 210,935, with the same training. ISPC compiled `MV` to
 the same speed as the C++ vectors (1.47 µs for 64 × 64 and 16 lanes, 0.94
 fused, the C++ 0.85), so it is not used.
 
+Once the weights are on their grid (every fine-tune from a start; from
+scratch, after 40% of the training), AVX2 builds compute the trainer's
+products in 16-bit integers (`MVI`, `OGI`). The weights are their integers
+(|k| ≤ 2047), E's rows too; a state is rounded to 2^-13 (2^-12 in the
+gradients' products), and a gradient to a power of 2 of its own, per lane
+in the backward pass and per window for the weights' gradients. The bits
+are chosen so that no int32 sum overflows, so the sums are exact: AVX2's
+`vpmaddwd` and AVX-VNNI's `vpdpwssd` (chosen at run time, as on Alder Lake
+and Sapphire Rapids; `-DGSTT2_NO_VNNI` leaves it out) give the same model,
+and so do AVX-512 builds. Builds without AVX2 keep the float products. On
+this machine a 64 × 64 product for 16 lanes takes 0.80 µs (VNNI 0.69)
+instead of 1.40, a weight gradient over a window 26 µs instead of 55. With
+the same weights the gradients are within 0.2–0.7% of the float ones and
+the loss within 1e-6. The sizes stay within the float's own rounding
+noise: book1 193,465 B (float 193,486), wcc386 210,705 (210,786), the
+first 4 MB of enwik8 below 930,954 (930,819).
+
 OpenCL is optional. `gc.sh` uses the Khronos headers when they are installed
 (`opencl-headers`). The OpenCL library is loaded at run time, so a build
 without a runtime still works on the host.
@@ -441,18 +458,22 @@ Training:
   from the bank's record, not copied (16 bytes a byte of the segment).
   With AVX2, `MV` sums 6 rows a pass and `OG` 2 × 3 products (12 sums in 16
   registers; 4 × 4 did not fit), from inputs packed in the order it reads
-  them. Its gradients are the earlier code's to the float's rounding.
+  them. Its gradients are the earlier code's to the float's rounding. The
+  integer products (*Build*) take half their time.
   The first 4 MB of enwik8 on the host alone (AVX2 builds, 4 threads of a
   2.1 GHz Xeon, `-e 40 -S 1048576`, 5 segments; one run each):
 
-  | | before both changes | now |
-  |---|---:|---:|
-  | context search | 96.6 s | 19.0 s |
-  | bank pass | 9.7 s | 4.5 s |
-  | training | 162.4 s | 89.4 s |
-  | in all | 269.9 s | 114.1 s |
-  | decoding | 6.7 s | 4.9 s |
-  | size | 931,579 B | 930,819 B |
+  | | before both changes | float products | 16-bit products |
+  |---|---:|---:|---:|
+  | context search | 96.6 s | 19.0 s | 17.3 s |
+  | bank pass | 9.7 s | 4.5 s | 4.4 s |
+  | training | 162.4 s | 89.4 s | 69.0 s |
+  | in all | 269.9 s | 114.1 s | 92.0 s |
+  | decoding | 6.7 s | 4.9 s | 5.8 s |
+  | size | 931,579 B | 930,819 B | 930,954 B |
+
+  (The search and decoding do not use the trainer: their times show the
+  machine's noise.) Without VNNI the 16-bit training took 74.5 s.
 
 Inference (decoder and encoder) is integer only:
 
