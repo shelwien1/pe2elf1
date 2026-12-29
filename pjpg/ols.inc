@@ -120,17 +120,23 @@ static void jols_merge(const i16* xs, const i16* ys, int n, int n4, i64* a0, i64
     return;
   }
 #endif
+  // (a pair of products in 32 bits, as _mm256_madd_epi16 has it: four
+  // factors of -32768 make 2^31, which wraps)
+  static_assert(JOLS_INTERVAL % 2 == 0, "jols: the samples' products are added in pairs");
+  auto sum = [](const i16* p, const i16* q) {
+    i64 s = 0;
+    for (int k = 0; k < JOLS_INTERVAL; k += 2) s += (i32)((u32)((i32)p[k] * q[k]) + (u32)((i32)p[k + 1] * q[k + 1]));
+    return s;
+  };
   for (int i = 0; i < n; i++) {
     const i16* xi = xs + i * JOLS_INTERVAL;
     for (int j = i; j < n; j++) {
       const i16* xj = xs + j * JOLS_INTERVAL;
-      i64 s = 0;
-      for (int k = 0; k < JOLS_INTERVAL; k++) s += (i64)xi[k] * xj[k];
+      const i64 s = sum(xi, xj);
       a0[(sz)i * n4 + j] += s;
       if (TWO) a1[(sz)i * n4 + j] += s;
     }
-    i64 s = 0;
-    for (int k = 0; k < JOLS_INTERVAL; k++) s += (i64)xi[k] * ys[k];
+    const i64 s = sum(xi, ys);
     b0[i] += s;
     if (TWO) b1[i] += s;
   }
@@ -238,8 +244,8 @@ struct jols {
   INLINE void keep(i32 y, int k) {
     const int m = n4;
 #ifdef PJPG_AVX2
-    // (a row, packed eight at a time: the inputs are within +-32767; n4
-    // a multiple of 4)
+    // (a row, packed eight at a time, the inputs saturated: a damaged
+    // image's may be past 16 bits; n4 a multiple of 4)
     i16* c = xs + k * m;
     int i = 0;
     for (; i + 8 <= m; i += 8)
@@ -248,7 +254,7 @@ struct jols {
     xs[JOLS_INTERVAL * m + k] = (i16)q_clamp<i32>(y, -32767, 32767);
 #else
     i16* c = xs + k;
-    for (int i = 0; i < m; i++, c += JOLS_INTERVAL) *c = (i16)x[i];
+    for (int i = 0; i < m; i++, c += JOLS_INTERVAL) *c = (i16)q_clamp<i32>(x[i], -32768, 32767);
     *c = (i16)q_clamp<i32>(y, -32767, 32767);
 #endif
   }
