@@ -365,7 +365,11 @@ struct ManyCl {
   typedef BankCl::Par Par;
   typedef BankCl::Ctx Ctx;
   typedef BankCl::Lane Lane;
-  enum { LW = 256, TABS = 4, MAXSEGS = 32 };
+  enum { TABS = 4, MAXSEGS = 32 };
+  // bm_code's work-group: GSTT2_CL_LW=N (a multiple of 32).  It uses so many
+  // registers that an SM holds one group of 256, and a segment's 1312 lanes
+  // would keep only 6 SMs busy: small groups spread over all
+  static int Lw() { const char* e = getenv("GSTT2_CL_LW"); const int w = e ? atoi(e) : 64; return w>=32 && w<=1024 && w%32==0 ? w : 64; }
   // a segment to decode
   struct Job { const BankCfg* c; byte* d; uint n; const Tree* tr; const NetInt* net; const byte* code; const std::vector<uint>* len; };
   // what a program is built for
@@ -400,7 +404,7 @@ struct ManyCl {
   static Shape ShapeOf(const BankCfg& c, const NetInt* net) { return {int(c.ctx.size()), c.R ? 5 : 4, net ? net->c.h : 0, net ? net->c.e : 0, c.B, BK_MAXLANES}; }
   // whether this decoder does a segment
   static bool Can(const OclDev& D, const BankCfg& c, uint n, const NetInt* net) {
-    return Segs(D) && D.maxwg>=LW && c.ctx.size()<=14 && c.ctx.size()>=1 && (!net || (BankCl::Fits(*net) && BankCl::ByBytes(*net) && net->c.e%16==0)) && NChunks(n, c.csize)<=BK_MAXLANES;
+    return Segs(D) && D.maxwg>=size_t(Lw()) && c.ctx.size()<=14 && c.ctx.size()>=1 && (!net || (BankCl::Fits(*net) && BankCl::ByBytes(*net) && net->c.e%16==0)) && NChunks(n, c.csize)<=BK_MAXLANES;
   }
   // the device memory of a segment, about
   static qword Bytes(const BankCfg& c, uint n) {
@@ -409,11 +413,9 @@ struct ManyCl {
   }
   static qword Room(const OclDev& D) { return D.gmem/16*15-(qword(256)<<20); }
 
-  const Prog* Get(const Shape& z) {
-    for( auto& p : progs ) if( p.z==z ) return &p;
-    progs.push_back(Prog());
-    Prog& p = progs.back();
-    p.z = z; p.kc = p.ku = p.ka = p.ki = p.kz = 0; p.regs = 0;
+  // where a segment's arrays are, as the kernels' options too
+  static std::string Places(Prog& p) {
+    const Shape& z = p.z;
     const int K = z.K, H = z.h ? z.h : 64, E = z.h ? z.e : 32, KP = 32;
     int rows = 256;
     for( int s = 0; s<z.S; s++ ) rows += Bank::SetRows(s);
@@ -438,18 +440,30 @@ struct ManyCl {
     d("MANY", 1); d("SEGSZ", p.seg);
     for( int k = 0; k<NO_; k++ ) d(on[k], p.at[k]);
     for( int k = 0; k<NT; k++ ) d(tn[k], p.t[k]);
-    d("KC", K); d("BE", z.B); d("ROWS", rows); d("MAPT", maps); d("LW", LW);
+    d("KC", K); d("BE", z.B); d("ROWS", rows); d("MAPT", maps); d("LW", Lw());
     if( z.h ) d("NET", 1);
+    return def;
+  }
+  static void Source(const Shape& z, int part, std::string& src, std::string& o) {
+    BankCl::Source({part==2 ? 0 : 32, 32, z.S, z.h ? z.h : 64, z.h ? z.e : 32, 0, 0, 1, 1, z.K}, src, o);
+    o.replace(o.find("PART=")+5, 1, std::to_string(part));
+    src += kManyClSrc;
+  }
+  const Prog* Get(const Shape& z) {
+    for( auto& p : progs ) if( p.z==z ) return &p;
+    progs.push_back(Prog());
+    Prog& p = progs.back();
+    p.z = z; p.kc = p.ku = p.ka = p.ki = p.kz = 0; p.regs = 0;
+    const int K = z.K;
+    const std::string def = Places(p);
     for( int part = 3; part>=2 && D.ok; part-- ) {
       std::string src, o, how;
-      BankCl::Source({part==2 ? 0 : 32, KP, z.S, H, E, 0, 0, 1, 1, K}, src, o);
-      o.replace(o.find("PART=")+5, 1, std::to_string(part));
-      src += kManyClSrc;
+      Source(z, part, src, o);
       const std::string tag = (part==3 ? "bm_code-K" : "bm_upd-K")+std::to_string(K)+"-S"+std::to_string(z.S)+(z.h ? "-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "")+"-B"+std::to_string(z.B);
       cl_program pr = Build(src, o+def, tag, part==3 ? "bm_code" : "", &how, &p.regs);
       if( !pr ) return 0;
       if( D.prof ) say("opencl: %s:%s\n", tag.c_str(), how.c_str());
-      if( part==3 ) p.kc = D.Kernel(pr, "bm_code", LW);
+      if( part==3 ) p.kc = D.Kernel(pr, "bm_code", Lw());
       else { p.ku = D.Kernel(pr, "bk_upd", BankCl::AW); p.ka = D.Kernel(pr, "bk_apl", BankCl::AW); p.ki = D.Kernel(pr, "bk_init", 0); p.kz = D.Kernel(pr, "bk_zero", 0); }
     }
     return D.ok ? &p : 0;
@@ -534,7 +548,7 @@ struct ManyCl {
     for( auto& g : gs ) g.P.tz = uint(tabs[g.P.tq]/64);
     for( int s = 0; s<N; s++ ) pp[s] = gs[s].P;
     const size_t lanes = ln.size();
-    while( ln.size()%LW ) ln.push_back(~0u);
+    while( ln.size()%Lw() ) ln.push_back(~0u);
     // the lanes, the code
     const int H = z.h ? z.h : 64, E = z.h ? z.e : 32;
     const size_t hs = sizeof(Lane)+size_t(H)*2*sizeof(int), lb = hs+size_t(E)*sizeof(short)+H;
@@ -597,7 +611,7 @@ struct ManyCl {
       const bool full = eb==uint(z.B);
       const qword mark = ep%16==15 ? bytes(t+eb) : 0;
       D.Args(p->kc, "bm_code", 13, {t, eb, ep});
-      D.Launch(p->kc, full ? cn.c_str() : "bm_code, ramp", 1, ln.size(), 1, LW, 1);
+      D.Launch(p->kc, full ? cn.c_str() : "bm_code, ramp", 1, ln.size(), 1, Lw(), 1);
       // each part as long as the segment with the most lanes needs
       size_t up[7] = {}, ap[4] = {};
       for( const Par& P : pp ) {
