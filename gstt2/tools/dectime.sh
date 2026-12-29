@@ -12,7 +12,7 @@ while read -r V; do
     env $E timeout 300 "$G" d -d 0 -v "$A" "$T.out" >"$T.log" 2>&1
     cmp -s "$O" "$T.out" || C=DIFFERENT
     R=$(sed -n 's/.*(\([0-9.]*\) MB\/s.*/\1/p' "$T.log" | head -1)
-    B=$(echo "$B ${R:-0}" | awk '{print $1>$2 ? $1 : $2}')
+    B=$(echo "$B ${R:-0}" | awk '{print ($1>$2 ? $1 : $2)}')
   done
   echo "== $V: $B MB/s, $C"
   grep -E "registers|bm_code|bk_|besides|kernel builds" "$T.log" | cut -c1-150
