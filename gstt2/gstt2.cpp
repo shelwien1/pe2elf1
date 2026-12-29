@@ -14,6 +14,7 @@
 #include "bank.inc"
 #include "ocl.inc"
 #include "bank_cl.inc"
+#include "many_cl.inc"
 #include "train.inc"
 #include "seg.inc"
 #include "x86.inc"

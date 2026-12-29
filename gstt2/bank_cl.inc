@@ -99,6 +99,7 @@ typedef struct {
   int gs, gl;                           // of the bits with |error| < gs the first layer learns from 1 in 2^gl (0: none), the step 2^gl times
   uint ws, mz;                          // the nodes' map counts bit b of a byte in its copy b>>ws, of mz entries
   int s1, s2, lim;                      // BRule's
+  uint tq, tz, l0, d0, i20;             // MANY: the buffer of the slots, its slot of zeros; the first lane, the first byte, the first entry of I2
 } Par;
 typedef struct { uint seed, f[3], m[3], off, bits, pad[3]; } Ctx;
 typedef struct {
@@ -843,8 +844,21 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
 #undef lpf
 #undef lpt
 }
+#endif
 
-#else
+#if PART==2
+// MANY (many_cl.inc): several segments, the kernels' second dimension; a
+// segment's arrays are at fixed places O_ of its part of SB, SEGSZ bytes, the
+// tables for all kernels in T0, the slots of all in up to four buffers
+#ifdef MANY
+#define SEG_ARGS __constant Par* PP, __global uchar* SB, __global const uchar* T0, __global uint* TA, __global uint* TB1, __global uint* TC, __global uint* TD
+#define SEG_IN \
+  const uint sg = get_global_id(1); \
+  __global uchar* const S0 = SB+(size_t)sg*SEGSZ; \
+  const Par P = PP[sg];
+#define SLOTS(t) (__global t*)(P.tq==0 ? TA : P.tq==1 ? TB1 : P.tq==2 ? TC : TD)
+#define SEG(t, o) (__global t*)(S0+(o))
+#endif
 // map entry q's st where bk_code reads it
 inline void setst(__global short* MST, uint K, uint q, int v) {
   const uint k = q/MAPK, j = q-k*MAPK;
@@ -901,11 +915,38 @@ inline uint sumsof(volatile __global uint* AK, int ab, int ab2, uint ep, uint s)
 // slots and entries (a slot of 963 lanes' records got 2832, an entry of a
 // final map 4497), so a work-group adds up its own first (NOMERGE: not)
 __kernel WGSIZE(AW)
+#ifdef MANY
+void bk_upd(SEG_ARGS, uint t0, uint eb, uint ep, uint q0, uint q1) {
+  SEG_IN
+  __global uint* const TAB = SLOTS(uint);
+  volatile __global uint* const AK = SEG(uint, O_AK);
+  __global uint* const AS = SEG(uint, O_AS);
+  __global const uint* const MRK = SEG(const uint, O_MRK);
+  __global uint* const MAP = SEG(uint, O_MAP);
+  __global short* const MST = SEG(short, O_MST);
+  __global uint* const MACC = SEG(uint, O_MACC);
+  __global int* const WT = SEG(int, O_WT);
+  __global int* const WS = SEG(int, O_WS);
+  __global int* const W2 = SEG(int, O_W2);
+  __global int* const GR = SEG(int, O_GR);
+  __global int* const G2 = SEG(int, O_G2);
+  __global uint* const CNT = SEG(uint, O_CNT);
+  __global uint* const AACC = SEG(uint, O_AACC);
+  __global uint* const MHT = SEG(uint, O_MHT);
+  __global const short* const ST = (__global const short*)(T0+O_ST);
+  __global const uint* const ISQ = (__global const uint*)(T0+O_ISQ);
+  __global const uint* const RS = SEG(const uint, O_RS);
+  __global const ushort* const RT = SEG(const ushort, O_RT);
+  __global const uint* const RY = SEG(const uint, O_RY);
+  __global uchar* const RJ = SEG(uchar, O_RJ);
+  __global const uint* const RM = SEG(const uint, O_RM);
+#else
 void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __global uint* AS, __global const uint* MRK, __global uint* MAP, __global short* MST, __global uint* MACC,
             __global int* WT, __global int* WS, __global int* W2, __global int* GR, __global int* G2, __global uint* CNT, __global uint* AACC, __global uint* MHT,
             __global const short* ST, __global const uint* ISQ,
             __global const uint* RS, __global const ushort* RT, __global const uint* RY, __global uchar* RJ, __global const uint* RM,
             uint t0, uint eb, uint ep, uint q0, uint q1) {
+#endif
 #ifndef NOMERGE
   LMEM uchar own[3*512];
   LMEM uint lk[3*AW], lc[4*AW];
@@ -924,7 +965,7 @@ void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __globa
       const uint ry = RY[l*P.B+u], y = ry&255;
       if( ry ) {
         const uint e = RECOF(u, k, hf, l), w = RS[e], hit = w>>31;
-        s = w&0xFFFFFF; nib = 16|(hf ? y&15 : y>>4);
+        s = w&0x7FFFFFFF; nib = 16|(hf ? y&15 : y>>4);
         const uint m = markof(s);
         __global uint* Z = TAB+(size_t)s*16;
         if( (MRK[m>>4]>>((m&15)*2))&2 ) key = slotkey(hit, u*P.nl+l, k, hf, y);
@@ -1059,8 +1100,22 @@ void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __globa
 // the slots with sums, the final maps, and the marks cleared.  Less than half
 // of the sums' places are taken: a work-group collects its own first
 __kernel WGSIZE(AW)
+#ifdef MANY
+void bk_apl(SEG_ARGS, uint t0, uint eb, uint ep, uint q0, uint q1) {
+  SEG_IN
+  __global uint4* const TAB = SLOTS(uint4);
+  __global uint* const AK = SEG(uint, O_AK);
+  __global uint4* const AS = SEG(uint4, O_AS);
+  __global uint16* const MRK = SEG(uint16, O_MRK);
+  __global ushort* const APM = SEG(ushort, O_APM);
+  __global uint* const AACC = SEG(uint, O_AACC);
+  __global const ushort* const RT = SEG(const ushort, O_RT);
+  __global const uint* const RY = SEG(const uint, O_RY);
+  __global const uchar* const RJ = SEG(const uchar, O_RJ);
+#else
 void bk_apl(const Par P, __global uint4* TAB, __global uint* AK, __global uint4* AS, __global uint16* MRK, __global ushort* APM, __global uint* AACC,
             __global const ushort* RT, __global const uint* RY, __global const uchar* RJ, uint t0, uint eb, uint ep, uint q0, uint q1) {
+#endif
   LMEM uint lq[AW], ln[1];
   const uint lid = get_local_id(0), ne = P.nl*eb;
   uint q = get_global_id(0)+q0;
@@ -1123,7 +1178,20 @@ void bk_apl(const Par P, __global uint4* TAB, __global uint* AK, __global uint4*
 
 // the models before the first byte: zeros by 64 bytes, and the rest
 __kernel void bk_zero(__global uint16* A) { A[get_global_id(0)] = (uint16)0; }
+#ifdef MANY
+__kernel void bk_init(SEG_ARGS) {
+  SEG_IN
+  __global uint* const MAP = SEG(uint, O_MAP);
+  __global short* const MST = SEG(short, O_MST);
+  __global int* const WT = SEG(int, O_WT);
+  __global int* const WS = SEG(int, O_WS);
+  __global int* const W2 = SEG(int, O_W2);
+  __global ushort* const APM = SEG(ushort, O_APM);
+  __global const ushort* const SQ = (__global const ushort*)(T0+O_SQ);
+  __global const short* const ST = (__global const short*)(T0+O_ST);
+#else
 __kernel void bk_init(const Par P, __global uint* MAP, __global short* MST, __global int* WT, __global int* WS, __global int* W2, __global ushort* APM, __global const ushort* SQ, __global const short* ST) {
+#endif
   uint q = get_global_id(0);
   const int K = P.K;
   uint n = K*MAPK+MAXM*MATN;
@@ -1167,6 +1235,7 @@ struct BankCl {
     int gs, gl;
     uint ws, mz;
     int s1, s2, lim;
+    uint tq, tz, l0, d0, i20;
   };
   struct Ctx { uint seed, f[3], m[3], off, bits, pad[3]; };
   struct Lane {
@@ -1478,6 +1547,100 @@ struct BankCl {
           at.cap ? (" (up to "+std::to_string(at.cap)+" registers)").c_str() : "", at.ep, at.t, at.steps);
     return r;
   }
+  // whether the device's kernels can take a network's products: they multiply
+  // by 32 bits; a trained network's are far smaller
+  static bool Fits(const NetInt& net) {
+    for( int k : {int(NT_ZH), NT_ZH+1, NT_ZH+2, int(NT_O), int(NT_G), int(NT_V)} ) if( net.M[k]!=int(net.M[k]) ) return false;
+    return true;
+  }
+  // by bytes (dp4a), when every weight fits one; a trained network's do (the
+  // size penalty keeps them small), but for one or two of the gate, whose
+  // high bytes have a row of their own
+  static bool ByBytes(const NetInt& net) {
+    if( net.c.h%32 ) return false;
+    for( int k : {int(NT_ZH), NT_ZH+1, NT_ZH+2, int(NT_O), int(NT_V)} ) for( int x : net.q[k] ) if( x<-128 || x>127 ) return false;
+    return true;
+  }
+  // a segment's constants: the kernels' parameters, the contexts with their
+  // tables' places, all tables' slots, and the network's weights as the
+  // kernels load them
+  struct Seg {
+    Par P;
+    std::vector<Ctx> cx;
+    uint slots = 0;
+    std::vector<i64> nx, nc;
+    std::vector<int> nh, no, nv;
+  };
+  static void MakeSeg(Seg& g, const BankCfg& c, uint n, const NetInt* net, bool w8) {
+    const int K = int(c.ctx.size()), nl = int(NChunks(n, c.csize)), S = c.R ? 5 : 4;
+    const size_t nr = size_t(nl)*c.B;
+    Par& P = g.P;
+    memset(&P, 0, sizeof(P));
+    P.n = n; P.cs = c.csize; P.nl = uint(nl); P.R = c.R;
+    // the slots' sums: a slot that several records use has 5 of them or so,
+    // so a place for every 4 records is twice what they need; the second
+    // part has one for each
+    P.ab = 10; P.ab2 = 10;
+    while( P.ab<18 && (size_t(1)<<P.ab)<nr*K/2 ) P.ab++;
+    while( (size_t(1)<<P.ab2)<=nr*K*2 ) P.ab2++;
+    P.K = K; P.B = c.B; P.lr = c.lr; P.lr2 = c.lr2; P.gs = c.gt ? 128<<c.gt : 0; P.gl = c.gn; P.net = net!=0; P.mode = 2;
+    for( int s = 0; s<=S; s++ ) { P.so[s] = uint(P.rows); P.rows += s==S ? 256 : Bank::SetRows(s); }
+    g.cx.resize(K);
+    uint slots = 0;
+    for( int k = 0; k<K; k++ ) {
+      const BCtx x = ParseCtx(c.ctx[k]);
+      Ctx& y = g.cx[k];
+      memset(&y, 0, sizeof(y));
+      y.seed = x.seed;
+      for( int j = 0; j<3; j++ ) { y.f[j] = x.f[j]; y.m[j] = x.m[j]; }
+      y.off = slots; y.bits = uint(TabBits(c, k, nl));
+      slots += 1u<<y.bits;
+    }
+    g.slots = slots;
+    P.i2 = CtxUses2(c);
+    // the copies of the maps' counts: 1, or as many as keep each below 65536
+    // (an older archive's counts wrap, in one)
+    const size_t maps = size_t(K)*(BK_MAPN+BK_RUNN)+BK_MAXM*BK_MATN;
+    P.ws = 3; P.mz = uint(maps);
+    const BRule br(c, uint(nl));
+    if( br.wide ) while( P.ws && (nr<<P.ws)>0xFFFF ) P.ws--;
+    P.s1 = br.s1; P.s2 = br.s2; P.lim = br.lim;
+    if( net ) {
+      const int h = net->c.h, e = net->c.e, A = net->c.A;
+      const i64 half = 1ll<<(NET_F-1);
+      for( int k = 0; k<3; k++ ) P.mh[k] = int(net->M[NT_ZH+k]);
+      P.mo = int(net->M[NT_O]); P.mg = int(net->M[NT_G]); P.mv = int(net->M[NT_V]); P.gb = net->M[NT_GB]*net->q[NT_GB][0]+half;
+      auto pair = [](int x, int y) { return int((uint(x)&0xFFFF)|(uint(y)<<16)); };
+      std::vector<i64>& nx = g.nx;
+      std::vector<i64>& nc = g.nc;
+      nx.resize(size_t(A)*3*h); nc.resize(net->c.nn);
+      for( int a = 0; a<A; a++ ) for( int k = 0; k<3; k++ ) for( int r = 0; r<h; r++ )
+        nx[(size_t(a)*3+k)*h+r] = net->M[NT_ZX+k]*Dot16(&net->w16[NT_ZX+k][size_t(r)*e], &net->w16[NT_E][size_t(a)*e], e)+net->M[NT_ZB+k]*net->q[NT_ZB+k][r]+half;
+      for( int k = 0; k<net->c.nn; k++ ) nc[k] = net->M[NT_VB]*net->q[NT_VB][k]+half;
+      // the matrices by eight columns, then rows, then four pairs: a warp's
+      // loads are side by side
+      std::vector<int>& nh = g.nh;
+      std::vector<int>& no = g.no;
+      std::vector<int>& nv = g.nv;
+      auto eight = [&](std::vector<int>& o, const int* q) { for( int j = 0; j<8; j += 2 ) o.push_back(pair(q[j], q[j+1])); };
+      auto four = [](const int* q) { return int((uint(q[0])&255)|((uint(q[1])&255)<<8)|((uint(q[2])&255)<<16)|(uint(q[3])<<24)); };
+      auto sixteen = [&](std::vector<int>& o, const int* q) { for( int j = 0; j<16; j += 4 ) o.push_back(four(q+j)); };
+      if( w8 ) {                                        // by 16 columns of bytes
+        for( int k = 0; k<3; k++ ) for( int j = 0; j<h; j += 16 ) for( int r = 0; r<h; r++ ) sixteen(nh, &net->q[NT_ZH+k][size_t(r)*h+j]);
+        std::vector<int> gl(h), gh(h);
+        for( int j = 0; j<h; j++ ) { const int x = net->q[NT_G][j]; gl[j] = ((x+128)&255)-128; gh[j] = (x-gl[j])/256; P.gx |= gh[j]!=0; }
+        for( int j = 0; j<h; j += 16 ) for( int r = 0; r<=e; r++ ) sixteen(no, r<e ? &net->q[NT_O][size_t(r)*h+j] : &gl[j]);
+        for( int j = 0; j<h; j += 16 ) sixteen(no, &gh[j]);
+        for( size_t j = 0; j<net->q[NT_V].size(); j += 4 ) nv.push_back(four(&net->q[NT_V][j]));
+      } else {
+        for( int k = 0; k<3; k++ ) for( int j = 0; j<h; j += 8 ) for( int r = 0; r<h; r++ ) eight(nh, &net->q[NT_ZH+k][size_t(r)*h+j]);
+        for( int j = 0; j<h; j += 8 ) for( int r = 0; r<=e; r++ ) eight(no, r<e ? &net->q[NT_O][size_t(r)*h+j] : &net->q[NT_G][j]);
+        // (the output products' weights by bytes: a's low byte, b's, a's high byte, b's)
+        auto bytes = [](int x, int y) { return int((uint(x)&255)|((uint(y)&255)<<8)|(((uint(x)>>8)&255)<<16)|(((uint(y)>>8)&255)<<24)); };
+        for( size_t j = 0; j<net->q[NT_V].size(); j += 2 ) nv.push_back(bytes(net->q[NT_V][j], net->q[NT_V][j+1]));
+      }
+    }
+  }
   bool Go(int mode, const BankCfg& c, byte* d, uint n, const Tree& tr, const NetInt* net, uint steps,
           const byte* code, const std::vector<uint>& len, std::vector<std::vector<byte>>* out, word* dump, double* cost) {
     int lg0 = 1, w = Width(D, &lg0);
@@ -1489,16 +1652,11 @@ struct BankCl {
     // the largest buffers: the tables, the records, the indirect contexts
     const size_t nr = size_t(nl)*c.B;
     if( std::max<qword>(tbytes, size_t(n)*8*sizeof(word))>D.maxbuf || tbytes+(qword(1)<<28)+qword(nl)*131072+qword(n)*18>D.gmem/8*7 ) return false;
-    // (the kernels multiply by 32 bits; a trained network's are far smaller)
-    if( net ) for( int k : {int(NT_ZH), NT_ZH+1, NT_ZH+2, int(NT_O), int(NT_G), int(NT_V)} ) if( net->M[k]!=int(net->M[k]) ) return false;
+    if( net && !Fits(*net) ) return false;
     const int H = net ? net->c.h : 64, E = net ? net->c.e : 32, KP = Stride(K);
     steps = std::min(steps, std::min(c.csize, n));
     const int per = PerSM(D, nl);
-    // the network's products by bytes (dp4a) when every weight fits one; a
-    // trained network's are far smaller (the size penalty keeps them so),
-    // but for one or two of the gate, whose high bytes have a row of their own
-    int w8 = net && H%32==0;
-    if( w8 ) for( int k : {int(NT_ZH), NT_ZH+1, NT_ZH+2, int(NT_O), int(NT_V)} ) for( int x : net->q[k] ) if( x<-128 || x>127 ) w8 = 0;
+    int w8 = net && ByBytes(*net);
     if( getenv("GSTT2_CL_W8") ) w8 = w8 && atoi(getenv("GSTT2_CL_W8"))>0;
     const bool forced = getenv("GSTT2_CL_W")!=0;
     const std::vector<Way> ways = forced ? std::vector<Way>(1, Way{w, RegCap(w, per, lg0), lg0}) : Ways(per);
@@ -1536,37 +1694,13 @@ struct BankCl {
     const bool prof = pc[0]->prof;
     const cl_kernel ku = pu->k[0], ka = pu->k[1], kz = pu->k[2], ki = pu->k[3];
 
-    Par P;
-    memset(&P, 0, sizeof(P));
-    P.n = n; P.cs = c.csize; P.nl = uint(nl); P.R = c.R;
-    // the slots' sums: a slot that several records use has 5 of them or so,
-    // so a place for every 4 records is twice what they need; the second
-    // part has one for each
-    P.ab = 10; P.ab2 = 10;
-    while( P.ab<18 && (size_t(1)<<P.ab)<nr*K/2 ) P.ab++;
-    while( (size_t(1)<<P.ab2)<=nr*K*2 ) P.ab2++;
-    P.K = K; P.B = c.B; P.lr = c.lr; P.lr2 = c.lr2; P.gs = c.gt ? 128<<c.gt : 0; P.gl = c.gn; P.net = net!=0; P.mode = mode; P.dump = dump!=0;
-    for( int s = 0; s<=S; s++ ) { P.so[s] = uint(P.rows); P.rows += s==S ? 256 : Bank::SetRows(s); }
-    std::vector<Ctx> cx(K);
-    uint slots = 0;
-    for( int k = 0; k<K; k++ ) {
-      const BCtx x = ParseCtx(c.ctx[k]);
-      Ctx& y = cx[k];
-      memset(&y, 0, sizeof(y));
-      y.seed = x.seed;
-      for( int j = 0; j<3; j++ ) { y.f[j] = x.f[j]; y.m[j] = x.m[j]; }
-      y.off = slots; y.bits = uint(TabBits(c, k, nl));
-      slots += 1u<<y.bits;
-    }
-    P.i2 = CtxUses2(c);
-    // the copies of the maps' counts: 1, or as many as keep each below 65536
-    // (an older archive's counts wrap, in one)
-    const size_t maps = size_t(K)*(BK_MAPN+BK_RUNN)+BK_MAXM*BK_MATN;
-    P.ws = 3; P.mz = uint(maps);
-    const BRule br(c, uint(nl));
-    if( br.wide ) while( P.ws && (nr<<P.ws)>0xFFFF ) P.ws--;
-    P.s1 = br.s1; P.s2 = br.s2; P.lim = br.lim;
-    const size_t macc = maps*(8>>P.ws);
+    Seg g;
+    MakeSeg(g, c, n, net, sz.w8);
+    Par& P = g.P;
+    const std::vector<Ctx>& cx = g.cx;
+    const uint slots = g.slots;
+    const size_t maps = P.mz, macc = maps*(8>>P.ws);
+    P.mode = mode; P.dump = dump!=0;
     // the constant tables
     const BTabs& T = Tb();
     Table(SQ, T.sq, 2*ST_FLIM+2); Table(ST, T.st, 4096); Table(NQ, T.nq, 1024); Table(ISQ, T.isq, 1024);
@@ -1580,39 +1714,7 @@ struct BankCl {
     // (the network's buffers hold the largest that the kernel's loads can form,
     // with no network too: see ld4)
     for( int x : {NX, NC, NH, NO, NV} ) Need(x, size_t(4)*2*H*H);
-    if( net ) {
-      const int h = H, e = E, A = net->c.A;
-      const i64 half = 1ll<<(NET_F-1);
-      for( int g = 0; g<3; g++ ) P.mh[g] = int(net->M[NT_ZH+g]);
-      P.mo = int(net->M[NT_O]); P.mg = int(net->M[NT_G]); P.mv = int(net->M[NT_V]); P.gb = net->M[NT_GB]*net->q[NT_GB][0]+half;
-      auto pair = [](int x, int y) { return int((uint(x)&0xFFFF)|(uint(y)<<16)); };
-      std::vector<i64> nx(size_t(A)*3*h), nc(net->c.nn);
-      for( int a = 0; a<A; a++ ) for( int g = 0; g<3; g++ ) for( int r = 0; r<h; r++ )
-        nx[(size_t(a)*3+g)*h+r] = net->M[NT_ZX+g]*Dot16(&net->w16[NT_ZX+g][size_t(r)*e], &net->w16[NT_E][size_t(a)*e], e)+net->M[NT_ZB+g]*net->q[NT_ZB+g][r]+half;
-      for( int k = 0; k<net->c.nn; k++ ) nc[k] = net->M[NT_VB]*net->q[NT_VB][k]+half;
-      // the matrices by eight columns, then rows, then four pairs: a warp's
-      // loads are side by side
-      std::vector<int> nh, no, nv;
-      auto eight = [&](std::vector<int>& o, const int* q) { for( int j = 0; j<8; j += 2 ) o.push_back(pair(q[j], q[j+1])); };
-      auto four = [](const int* q) { return int((uint(q[0])&255)|((uint(q[1])&255)<<8)|((uint(q[2])&255)<<16)|(uint(q[3])<<24)); };
-      auto sixteen = [&](std::vector<int>& o, const int* q) { for( int j = 0; j<16; j += 4 ) o.push_back(four(q+j)); };
-      if( sz.w8 ) {                                        // by 16 columns of bytes
-        for( int g = 0; g<3; g++ ) for( int j = 0; j<h; j += 16 ) for( int r = 0; r<h; r++ ) sixteen(nh, &net->q[NT_ZH+g][size_t(r)*h+j]);
-        std::vector<int> gl(h), gh(h);
-        for( int j = 0; j<h; j++ ) { const int x = net->q[NT_G][j]; gl[j] = ((x+128)&255)-128; gh[j] = (x-gl[j])/256; P.gx |= gh[j]!=0; }
-        for( int j = 0; j<h; j += 16 ) for( int r = 0; r<=e; r++ ) sixteen(no, r<e ? &net->q[NT_O][size_t(r)*h+j] : &gl[j]);
-        for( int j = 0; j<h; j += 16 ) sixteen(no, &gh[j]);
-        for( size_t j = 0; j<net->q[NT_V].size(); j += 4 ) nv.push_back(four(&net->q[NT_V][j]));
-      } else {
-        for( int g = 0; g<3; g++ ) for( int j = 0; j<h; j += 8 ) for( int r = 0; r<h; r++ ) eight(nh, &net->q[NT_ZH+g][size_t(r)*h+j]);
-        for( int j = 0; j<h; j += 8 ) for( int r = 0; r<=e; r++ ) eight(no, r<e ? &net->q[NT_O][size_t(r)*h+j] : &net->q[NT_G][j]);
-        // (the output products' weights by bytes: a's low byte, b's, a's high byte, b's)
-        auto bytes = [](int x, int y) { return int((uint(x)&255)|((uint(y)&255)<<8)|(((uint(x)>>8)&255)<<16)|(((uint(y)>>8)&255)<<24)); };
-        for( size_t j = 0; j<net->q[NT_V].size(); j += 2 ) nv.push_back(bytes(net->q[NT_V][j], net->q[NT_V][j+1]));
-      }
-      Put(NX, nx); Put(NC, nc); Put(NH, nh); Put(NO, no); Put(NV, nv);
-      net->Start(z0);
-    }
+    if( net ) { Put(NX, g.nx); Put(NC, g.nc); Put(NH, g.nh); Put(NO, g.no); Put(NV, g.nv); net->Start(z0); }
     // the lanes
     const size_t hs = sizeof(Lane)+size_t(H)*2*sizeof(int), lb = hs+size_t(E)*sizeof(short)+H;
     std::vector<byte> ls(lb*nlp, 0);

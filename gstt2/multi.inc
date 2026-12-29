@@ -23,6 +23,10 @@
 // end stops the other: a wrong estimate costs little.  Fast backends take
 // segments from the archive's start, as the output wants them, slow ones
 // from its end.
+//
+// A backend may decode several segments in one run (Backend::Joins): a GPU
+// that has too little to do with one.  It takes the one that Pick gives it and
+// others that wait.
 
 struct DecJob {
   int si = 0, mode = 0;                          // the segment, its mode with the flags
@@ -57,7 +61,8 @@ struct Backend {
   // the time a segment takes, against Model's, with a network and without
   double scale[2] = {1, 1};
   bool known[2] = {};
-  DecJob* job = 0;                               // what it decodes, since when, the time expected
+  DecJob* job = 0;                               // what it decodes (of several the first), since when, the time expected
+  qword all = 0;                                 // the bytes of all that it decodes
   double t0 = 0, est = 0;
   std::atomic<qword> at{0};                      // how many bytes of it are done, if known
   double other = 0;                              // the last run's time that the next will not take (the kernels' builds)
@@ -69,11 +74,17 @@ struct Backend {
   virtual bool Can(const DecJob&) const { return true; }
   virtual double Model(const DecJob&) const = 0; // seconds
   virtual int Run(const DecJob& j, byte* d, const std::atomic<bool>& stop) = 0;
+  typedef std::vector<DecJob*> Jobs;
+  virtual size_t Most(const DecJob&) const { return 1; }                      // how many segments like this one a run at most
+  virtual bool Joins(const Jobs&, const DecJob&) const { return false; }      // whether a run of those can have this one too
+  virtual int RunAll(const Jobs& v, std::vector<byte>* d) { return Run(*v[0], d[0].data(), v[0]->stop); }
   virtual bool Reopen() { return false; }
   double Cost(const DecJob& j) const { const int k = j.net!=0; return Model(j)*scale[known[k] ? k : !k]; }
-  void Timed(const DecJob& j, double t) {
-    const int k = j.net!=0;
-    const double x = std::max(1e-3, t/std::max(1e-9, Model(j)));
+  void Timed(const Jobs& v, double t) {
+    const int k = v[0]->net!=0;
+    double m = 0;
+    for( const DecJob* j : v ) m += Model(*j);
+    const double x = std::max(1e-3, t/std::max(1e-9, m));
     scale[k] = known[k] ? (scale[k]+x)/2 : x;
     known[k] = true;
   }
@@ -81,7 +92,7 @@ struct Backend {
   // as long again as it is late
   double Left(double now) const {
     const double el = now-t0, a = double(at.load(std::memory_order_relaxed));
-    return a*20>job->n ? el*(job->n-a)/a : fabs(est-el);
+    return a*20>all ? el*(all-a)/a : fabs(est-el);
   }
 };
 
@@ -131,6 +142,7 @@ static void Urgent() {
 struct DevBackend : Backend {
   OclDev& D;
   std::unique_ptr<BankCl> bank;
+  std::unique_ptr<ManyCl> many;
   bool shared = false;                           // the device has the host's memory
   DevBackend(OclDev& d) : D(d) {
     dev = true;
@@ -154,11 +166,40 @@ struct DevBackend : Backend {
     bank->stop = &stop; bank->done = &at;
     const bool r = bank->Run(2, j.c, d, j.n, j.tr, j.net.get(), ~0u, j.code, j.len, 0, 0, 0);
     bank->stop = 0; bank->done = 0;
-    other = D.build_s-b0;
+    other += D.build_s-b0;
     if( r ) core += bank->run_s;
     return r ? RAN : !D.ok ? FAILED : stop ? STOPPED : REFUSED;
   }
-  bool Reopen() override { bank.reset(); return D.Reopen()!=0; }      // (its kernels and buffers: the old context's)
+  // several at once (many_cl.inc)
+  bool Many(const DecJob& j) const { return ManyCl::Can(D, j.c, j.n, j.net.get()); }
+  size_t Most(const DecJob& j) const override { return Many(j) ? ManyCl::Segs(D) : 1; }
+  bool Joins(const Jobs& v, const DecJob& j) const override {
+    if( !Many(j) || !(ManyCl::ShapeOf(j.c, j.net.get())==ManyCl::ShapeOf(v[0]->c, v[0]->net.get())) ) return false;
+    qword s = ManyCl::Bytes(j.c, j.n);
+    for( const DecJob* x : v ) s += ManyCl::Bytes(x->c, x->n);
+    return s<=ManyCl::Room(D);
+  }
+  int RunAll(const Jobs& v, std::vector<byte>* d) override {
+    const double b0 = D.build_s;
+    other = 0;
+    if( Many(*v[0]) ) {
+      bank.reset();                              // (its buffers)
+      if( !many ) many.reset(new ManyCl(D));
+      std::vector<ManyCl::Job> js;
+      many->stop.clear(); many->done = &at;
+      for( size_t k = 0; k<v.size(); k++ ) { js.push_back({&v[k]->c, d[k].data(), v[k]->n, &v[k]->tr, v[k]->net.get(), v[k]->code, &v[k]->len}); many->stop.push_back(&v[k]->stop); }
+      const bool r = many->Run(js);
+      other = D.build_s-b0;
+      if( r ) core += many->run_s;
+      if( r || !D.ok ) return r ? RAN : FAILED;
+      if( many->Stopped() ) return STOPPED;
+    }
+    many.reset();
+    int r = RAN;
+    for( size_t k = 0; k<v.size() && r==RAN; k++ ) r = Run(*v[k], d[k].data(), v[k]->stop);
+    return r;
+  }
+  bool Reopen() override { bank.reset(); many.reset(); return D.Reopen()!=0; }      // (its kernels and buffers: the old context's)
 };
 #endif
 
@@ -340,6 +381,18 @@ struct Schedule {
     return t;
   }
 
+  // the segment j, which waits, and those that backend b (its bit) decodes
+  // with it: of the ones that wait, in runs of about the same number
+  std::vector<DecJob*> With(const Backend& b, DecJob* j, uint bit) {
+    std::vector<DecJob*> v(1, j), w;
+    const size_t most = b.Most(*j);
+    if( most<2 ) return v;
+    for( DecJob* x : jobs ) if( x!=j && Waits(*x, bit) && x->held<0 && b.Joins(v, *x) ) w.push_back(x);
+    const size_t n = w.size()+1, k = (n+most-1)/most, each = (n+k-1)/k;
+    for( DecJob* x : w ) if( v.size()<each && b.Joins(v, *x) ) v.push_back(x);
+    return v;
+  }
+
   void Work(int m) {
     Backend& b = *be[m];
     const uint bit = 1u<<m;
@@ -349,30 +402,35 @@ struct Schedule {
       DecJob* j = Pick(m);
       // (what others need changes with time: look again)
       if( !j ) { cv.wait_for(l, std::chrono::milliseconds(b.spare ? 200 : 5)); continue; }
-      j->state = DecJob::RUNS; j->on |= bit;
-      b.t0 = wall(); b.est = b.Cost(*j); b.at = 0; b.other = 0; b.job = j;
+      const std::vector<DecJob*> v = j->state==DecJob::WAIT ? With(b, j, bit) : std::vector<DecJob*>(1, j);
+      b.t0 = wall(); b.est = 0; b.all = 0; b.at = 0; b.other = 0; b.job = j;
+      for( DecJob* x : v ) { x->state = DecJob::RUNS; x->on |= bit; b.est += b.Cost(*x); b.all += x->n; }
       if( !first ) first = b.t0;
       l.unlock();
-      std::vector<byte> d(j->n);
-      const int r = b.Run(*j, d.data(), j->stop);
+      std::vector<std::vector<byte>> d(v.size());
+      for( size_t k = 0; k<v.size(); k++ ) d[k].resize(v[k]->n);
+      const int r = b.RunAll(v, d.data());
       l.lock();
       const double now = wall();
       b.job = 0; b.busy += now-b.t0;
-      j->on &= ~bit;
-      if( r==Backend::RAN ) b.Timed(*j, now-b.t0-b.other);
-      if( r==Backend::RAN && j->state!=DecJob::DONE ) {
-        j->state = DecJob::DONE;
-        j->stop = true;                          // a twin ends
-        j->d.swap(d);
-        b.segs++; b.bytes += j->n;
-        last = now;
-        out.push_back(j);
-        cv_out.notify_one();
-      } else {
-        if( r==Backend::RAN || r==Backend::STOPPED ) b.lost++;
-        if( r==Backend::REFUSED ) j->bad |= bit;
-        if( r==Backend::FAILED && ++j->fails>=2 ) for( size_t k = 0; k<be.size(); k++ ) if( be[k]->dev ) j->bad |= 1u<<k;
-        if( j->state!=DecJob::DONE && !j->on ) j->state = DecJob::WAIT;
+      if( r==Backend::RAN ) b.Timed(v, now-b.t0-b.other);
+      for( size_t i = 0; i<v.size(); i++ ) {
+        DecJob* const x = v[i];
+        x->on &= ~bit;
+        if( r==Backend::RAN && x->state!=DecJob::DONE ) {
+          x->state = DecJob::DONE;
+          x->stop = true;                        // a twin ends
+          x->d.swap(d[i]);
+          b.segs++; b.bytes += x->n;
+          last = now;
+          out.push_back(x);
+          cv_out.notify_one();
+        } else {
+          if( r==Backend::RAN || r==Backend::STOPPED ) b.lost++;
+          if( r==Backend::REFUSED ) x->bad |= bit;
+          if( r==Backend::FAILED && ++x->fails>=2 ) for( size_t k = 0; k<be.size(); k++ ) if( be[k]->dev ) x->bad |= 1u<<k;
+          if( x->state!=DecJob::DONE && !x->on ) x->state = DecJob::WAIT;
+        }
       }
       cv.notify_all();
       if( r==Backend::FAILED ) Away(l, m, *j);
