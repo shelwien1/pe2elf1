@@ -25,7 +25,7 @@ inline size_t at(uint i, uint a, uint wb, uint nw, uint sorted) {
 #define SUM(v) (v.x^v.y^v.z^v.w)
 __kernel __attribute__((reqd_work_group_size(128, 1, 1)))
 void go(__global uint* A, uint a, uint wb, uint nw, uint sorted, __global uint* R) {
-  const uint i = (uint)get_global_id(0);
+  const uint gi = (uint)get_global_id(0), i = gi/SHARE, l = gi%SHARE;   // SHARE work-items an access
   __global uint* Z = A+at(i, a, wb, nw, sorted);
   const uint r = rnd(i), n1 = 2|(r&1), n2 = 4|(r&3), n3 = 8|(r&7);
   uint x = 0;
@@ -58,6 +58,28 @@ void go(__global uint* A, uint a, uint wb, uint nw, uint sorted, __global uint* 
   atom_add((__global long*)Z, 1L); atom_add((__global long*)(Z+(n1&~1)), 1L); atom_add((__global long*)(Z+(n2&~1)), 1L); atom_add((__global long*)(Z+(n3&~1)), 1L);
 #elif OP==13  // atomic add of 32 bits, 1
   atomic_add(Z, 1u);
+#elif OP==14  // 4 work-items write 64, 16 each
+  st4(Z+l*4, (uint4)(i, r, i+1, r+1));
+#elif OP==15  // 2 write 32
+  st4(Z+l*4, (uint4)(i, r, i+1, r+1));
+#elif OP==16  // 4 read and write 64
+  { const uint4 p = ld4(Z+l*4); st4(Z+l*4, p+1); }
+#elif OP==17  // 2 read and write 32
+  { const uint4 p = ld4(Z+l*4); st4(Z+l*4, p+1); }
+#elif OP==18  // 8 read 128
+  { const uint4 p = ld4(A+(at(i, a, wb, nw, sorted)&~(size_t)31)+l*4); x = SUM(p); }
+#elif OP==19  // 4 read 64
+  { const uint4 p = ld4(Z+l*4); x = SUM(p); }
+#elif OP==20  // write 16
+  st4(Z, (uint4)(i, r, i+1, r+1));
+#elif OP==21  // write 4
+  Z[0] = i;
+#elif OP==22  // read 8 bytes at two neighbours' starts
+  { const uint d = Z[0]^Z[1]; Z = A+(at(i, a, wb, nw, sorted)^16); x = d^Z[0]^Z[1]; }
+#elif OP==23  // read 16 of the first 32 bytes, then, by its value, 4 of the others
+  { const uint4 p = ld4(Z); x = p.x^Z[8|((p.y^r)&7)]; }
+#elif OP==24  // 16 write 64, a word each
+  Z[l] = i;
 #endif
   if( x==0x12345678u ) R[0] = x;
 }
@@ -74,12 +96,15 @@ int main(int ac, char** av) {
   // the largest buffer that the device gives, whatever it says
   size_t g = 0;
   cl_mem A = 0;
-  static const char* const nm[14] = {"read 128", "read 64", "read 32", "read 5 words", "write 64", "write 32", "write 5 words", "read+write 64", "read+write 5 w", "read 64, write 5 w", "read+write 32", "read 16, write 64", "4 atomics of 64 b", "1 atomic of 32 b"};
+  enum { N = 25 };
+  static const char* const nm[N] = {"read 128", "read 64", "read 32", "read 5 words", "write 64", "write 32", "write 5 words", "read+write 64", "read+write 5 w", "read 64, write 5 w", "read+write 32", "read 16, write 64", "4 atomics of 64 b", "1 atomic of 32 b",
+    "4: write 64", "2: write 32", "4: r+w 64", "2: r+w 32", "8: read 128", "4: read 64", "write 16", "write 4", "read 8 of 2 places", "read 16, then 4", "16: write 64"};
+  static const int share[N] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 2, 4, 2, 8, 4, 1, 1, 1, 1, 16};
   std::string wide = " -DASM=asm -DWIDE";
-  if( !D.Program(kSrc, "-cl-std=CL1.2 -DOP=0"+wide, true, "membench") ) wide = "";
-  cl_kernel ks[14], kc = 0;
-  for( int o = 0; o<14; o++ ) {
-    cl_program p = D.Program(kSrc, "-cl-std=CL1.2 -DOP="+std::to_string(o)+wide, false, "membench");
+  if( !D.Program(kSrc, "-cl-std=CL1.2 -DOP=0 -DSHARE=1"+wide, true, "membench") ) wide = "";
+  cl_kernel ks[N], kc = 0;
+  for( int o = 0; o<N; o++ ) {
+    cl_program p = D.Program(kSrc, "-cl-std=CL1.2 -DOP="+std::to_string(o)+" -DSHARE="+std::to_string(share[o])+wide, false, "membench");
     ks[o] = D.Kernel(p, "go", 128);
     if( !o ) { kc = D.Kernel(p, "chase", 0); }
   }
@@ -110,21 +135,23 @@ int main(int ac, char** av) {
     {"656 in each 2 MB, random", 656, 15, top*512, 0},
     {"all of it, in order", 1u<<20, 20, top*16, 1}};
   ps[4].wb = 24; while( (size_t(64)<<(ps[4].wb+1))<=g ) ps[4].wb++;
-  printf("%zu accesses each; G accesses (slots) a second\n%-30s", n, "");
-  for( auto& x : nm ) printf(" %18s", x);
+  printf("%zu accesses each; G accesses (slots) a second (n: by n work-items together)\n", n);
+  for( size_t k = 0; k<ps.size(); k++ ) printf("  %c: %s\n", int('A'+k), ps[k].nm);
+  printf("%-20s", "");
+  for( size_t k = 0; k<ps.size(); k++ ) printf(" %7c", int('A'+k));
   printf("\n");
-  for( auto& p : ps ) {
-    printf("%-30s", p.nm);
-    for( int o = 0; o<14; o++ ) {
+  for( int o = 0; o<N; o++ ) {
+    printf("%-20s", nm[o]);
+    for( auto& p : ps ) {
       double best = 1e9;
       for( int i = 0; i<4; i++ ) {
         D.Finish();
         const double t = wall();
-        D.Run(ks[o], "go", n, 128, {A, p.a, p.wb, p.nw, p.sorted, R});
+        D.Run(ks[o], "go", n*share[o], 128, {A, p.a, p.wb, p.nw, p.sorted, R});
         D.Finish();
         if( i ) best = std::min(best, wall()-t);
       }
-      printf(" %18.3f", n/best/1e9);
+      printf(" %7.3f", n/best/1e9);
       if( !D.ok ) return 1;
     }
     printf("\n");
