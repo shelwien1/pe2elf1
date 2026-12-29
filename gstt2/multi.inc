@@ -1,0 +1,418 @@
+// multi.inc - the segments of an archive decoded by several backends at once:
+// OpenCL devices, and the host with its pool of threads.
+//
+// The segments do not depend on each other, so a backend that is free takes
+// one that waits.  A thread of its own serves each backend: a device's queues
+// its launches, moves its data and waits for it, the host's is one of its
+// pool.  The host's decoding keeps all of its threads in step, several times
+// an epoch: one that loses its processor stops them all, and a device whose
+// thread does not run stands still between two segments.  So the pool is
+// smaller than the machine (HostThreads), by a thread for each device and,
+// with 8 left or more, one for the output (joining, checksums, writing),
+// which is the main thread's work here.
+//
+// The backends may be very unlike (an RTX 3090 decodes 30 MB/s, a CPU 2 or
+// 3), and a segment cannot be divided.  One that takes any segment as soon as
+// it is free would often be the last to end, with all others waiting for it.
+// So a backend takes a segment only if the archive is done earlier for it,
+// by what the others are expected to need for all that waits (Pick), and a
+// slow one plans which segments fill the time it has (Plan).  What a segment
+// takes is a model's time (Backend::Model) until one was timed.
+// When nothing waits that is worth taking, a backend decodes again what
+// another one is expected to end later than that (Twin), and the first to
+// end stops the other: a wrong estimate costs little.  Fast backends take
+// segments from the archive's start, as the output wants them, slow ones
+// from its end.
+
+struct DecJob {
+  int si = 0, mode = 0;                          // the segment, its mode with the flags
+  std::vector<Piece> runs;
+  uint n = 0;
+  const byte* raw = 0;                           // its bytes as they are, or
+  int fill = -1;                                 // its only symbol, or:
+  BankCfg c;
+  Tree tr;
+  const byte* mp = 0;                            // its model's bytes, until they are read into net
+  const byte* me = 0;
+  std::unique_ptr<NetInt> net;
+  const byte* code = 0;
+  std::vector<uint> len;
+  // under the schedule's lock
+  enum { WAIT, RUNS, DONE };
+  int state = WAIT, fails = 0;                   // fails: of devices that decoded it
+  uint bad = 0, on = 0;                          // the backends that cannot decode it, and that do (bits)
+  int held = -1;                                 // the slow backend that means to
+  std::atomic<bool> stop{false};
+  std::vector<byte> d;                           // the result
+  void Again() { state = WAIT; fails = 0; bad = on = 0; held = -1; stop = false; std::vector<byte>().swap(d); }
+};
+
+struct Backend {
+  enum { LIVE, AWAY, DEAD };                     // at work; it failed and is opened again; given up
+  enum { RAN, STOPPED, REFUSED, FAILED };
+  std::string name;
+  bool dev = false;
+  bool spare = false;                            // only for what no other can do
+  int state = LIVE;
+  // the time a segment takes, against Model's, with a network and without
+  double scale[2] = {1, 1};
+  bool known[2] = {};
+  DecJob* job = 0;                               // what it decodes, since when, the time expected
+  double t0 = 0, est = 0;
+  std::atomic<qword> at{0};                      // how many bytes of it are done, if known
+  double other = 0;                              // the last run's time that the next will not take (the kernels' builds)
+  int segs = 0, lost = 0;                        // decoded; decoded in vain, whole or in part
+  size_t bytes = 0;
+  double busy = 0, core = 0;                     // the time with a segment; of it, the decoding alone
+  virtual ~Backend() {}
+  virtual void Begin() {}                        // in its thread, before all else
+  virtual bool Can(const DecJob&) const { return true; }
+  virtual double Model(const DecJob&) const = 0; // seconds
+  virtual int Run(const DecJob& j, byte* d, const std::atomic<bool>& stop) = 0;
+  virtual bool Reopen() { return false; }
+  double Cost(const DecJob& j) const { const int k = j.net!=0; return Model(j)*scale[known[k] ? k : !k]; }
+  void Timed(const DecJob& j, double t) {
+    const int k = j.net!=0;
+    const double x = std::max(1e-3, t/std::max(1e-9, Model(j)));
+    scale[k] = known[k] ? (scale[k]+x)/2 : x;
+    known[k] = true;
+  }
+  // the time it still needs: by its progress, or by the estimate; past that,
+  // as long again as it is late
+  double Left(double now) const {
+    const double el = now-t0, a = double(at.load(std::memory_order_relaxed));
+    return a*20>job->n ? el*(job->n-a)/a : fabs(est-el);
+  }
+};
+
+// a segment's work a byte, against 8 contexts' (as the search counts it)
+static double DecUnits(const DecJob& j) { const int K = int(j.c.ctx.size()); return (K+MixInputs(K)/4.0)/16; }
+
+struct HostBackend : Backend {
+  Pool& pool;
+  HostBackend(Pool& p) : pool(p) { name = "the host ("+std::to_string(p.n_threads)+(p.n_threads>1 ? " threads)" : " thread)"); }
+  void Begin() override {
+#if defined(__SSE3__)
+    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+    _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#endif
+  }
+  // (a 12900KF's 16 threads: 2.6 MB/s, others' up to twice that by thread)
+  double Model(const DecJob& j) const override { return j.n*DecUnits(j)*(j.net ? 1.3 : 1)/(200e3*pool.n_threads); }
+  int Run(const DecJob& j, byte* d, const std::atomic<bool>& stop) override {
+    const double t = wall();
+    Bank b(j.n, j.c, j.tr, pool);
+    b.stop = &stop; b.at = &at;
+    const bool r = b.Decode(d, j.c, j.net.get(), j.code, j.len);
+    core += wall()-t;
+    return r ? RAN : STOPPED;
+  }
+};
+
+#if GSTT_OPENCL
+#if defined(_WIN32)
+extern "C" {
+__declspec(dllimport) void* __stdcall GetCurrentThread();
+__declspec(dllimport) int __stdcall SetThreadPriority(void*, int);
+}
+#else
+#include <sys/resource.h>
+#endif
+// the calling thread goes before those that compute (a GPU's: it does little,
+// but the GPU waits for it).  Without the right to it, nothing changes
+static void Urgent() {
+#if defined(_WIN32)
+  SetThreadPriority(GetCurrentThread(), 1);      // THREAD_PRIORITY_ABOVE_NORMAL
+#elif defined(__linux__)
+  if( setpriority(PRIO_PROCESS, 0, -5) ) {}      // (Linux: of this thread)
+#endif
+}
+
+struct DevBackend : Backend {
+  OclDev& D;
+  std::unique_ptr<BankCl> bank;
+  bool shared = false;                           // the device has the host's memory
+  DevBackend(OclDev& d) : D(d) {
+    dev = true;
+    name = "device "+std::to_string(D.index);
+    cl_uint u = 0;
+    shared = p_clGetDeviceInfo(D.dev, 0x1035 /* CL_DEVICE_HOST_UNIFIED_MEMORY */, sizeof(u), &u, 0)==CL_SUCCESS && u;
+  }
+  void Begin() override { if( D.type&CL_DEVICE_TYPE_GPU ) Urgent(); }
+  // what BankCl::Run would refuse at once
+  bool Can(const DecJob& j) const override { return BankCl::Width(D) && (getenv("GSTT2_CL_W") || NChunks(j.n, j.c.csize)>=32); }
+  // an RTX 3090 (82 units): 14 us for a byte of all lanes, and 49 MB/s
+  double Model(const DecJob& j) const override {
+    const double cu = std::max(1u, D.cu), w = j.n*DecUnits(j)*(j.net ? 1.35 : 1);
+    if( !(D.type&CL_DEVICE_TYPE_GPU) ) return w/(40e3*cu);
+    if( shared ) return w/(20e3*cu);
+    return j.c.csize*14e-6+w*0.0204e-6*82/cu;
+  }
+  int Run(const DecJob& j, byte* d, const std::atomic<bool>& stop) override {
+    const double b0 = D.build_s;
+    if( !bank ) bank.reset(new BankCl(D));
+    bank->stop = &stop; bank->done = &at;
+    const bool r = bank->Run(2, j.c, d, j.n, j.tr, j.net.get(), ~0u, j.code, j.len, 0, 0, 0);
+    bank->stop = 0; bank->done = 0;
+    other = D.build_s-b0;
+    if( r ) core += bank->run_s;
+    return r ? RAN : !D.ok ? FAILED : stop ? STOPPED : REFUSED;
+  }
+  bool Reopen() override { bank.reset(); return D.Reopen()!=0; }      // (its kernels and buffers: the old context's)
+};
+#endif
+
+// the host's threads beside so many devices, of T
+static int HostThreads(int T, int devs) {
+  if( !devs ) return T;
+  const int k = T-devs;
+  return std::max(1, k>=8 ? k-1 : k);
+}
+
+struct Schedule {
+  std::vector<Backend*> be;
+  std::vector<DecJob*> jobs;                     // in the archive's order
+  std::recursive_mutex& omx;                     // the output's (Relaunch removes it)
+  std::mutex mx;
+  std::condition_variable cv, cv_out;
+  std::deque<DecJob*> out;                       // decoded, for Next
+  std::vector<std::thread> th;
+  bool quit = false;
+  double first = 0, last = 0;                    // from the first segment's start to the last one's end
+
+  Schedule(const std::vector<Backend*>& b, const std::vector<DecJob*>& j, std::recursive_mutex& o) : be(b), jobs(j), omx(o) {}
+  ~Schedule() { Stop(); }
+  void Start() {
+    for( DecJob* j : jobs ) for( size_t k = 0; k<be.size(); k++ ) if( !be[k]->Can(*j) || (be[k]->dev && j->fails>=2) ) j->bad |= 1u<<k;
+    if( jobs.empty() ) return;
+    g_working = true;
+    for( size_t k = 0; k<be.size(); k++ ) th.emplace_back([this, k] { Work(int(k)); });
+  }
+  void Stop() {
+    {
+      std::lock_guard<std::mutex> l(mx);
+      quit = true;
+      for( DecJob* j : jobs ) if( j->on ) j->stop = true;
+    }
+    cv.notify_all();
+    for( auto& t : th ) t.join();
+    th.clear();
+    g_working = false;
+  }
+  // a decoded segment, when there is one
+  DecJob* Next() {
+    std::unique_lock<std::mutex> l(mx);
+    cv_out.wait(l, [&] { return !out.empty(); });
+    DecJob* j = out.front();
+    out.pop_front();
+    return j;
+  }
+
+  // when backends that are free at v's first and would need its second for
+  // all of some work have done it together, were it divisible at will
+  static double Fluid(std::vector<std::pair<double, double>>& v) {
+    std::sort(v.begin(), v.end());
+    double t = 1e300, s = 0, r = 0;
+    for( auto& x : v ) {
+      if( x.second<1e-9 ) return 0;              // (no work is left)
+      if( t<=x.first ) break;
+      s += 1/x.second; r += x.first/x.second; t = (1+r)/s;
+    }
+    return t;
+  }
+  bool Waits(const DecJob& j, uint bit) const { return j.state==DecJob::WAIT && !(j.bad&bit); }
+
+  // the segment that backend m decodes next, or none (yet)
+  DecJob* Pick(int m) {
+    Backend& b = *be[m];
+    const uint bit = 1u<<m;
+    uint others = 0;
+    for( size_t k = 0; k<be.size(); k++ ) if( int(k)!=m && !be[k]->spare && be[k]->state!=Backend::DEAD ) others |= 1u<<k;
+    // what no other can do, before the rest
+    for( DecJob* j : jobs ) if( Waits(*j, bit) && (j->bad&others)==others ) return j;
+    if( b.spare ) return 0;
+    const double now = wall();
+    std::vector<Way> w;                          // what it can take: not what a slow one holds, if there is more
+    double mine = 0;
+    for( int all = 0; all<2 && w.empty(); all++ )
+      for( DecJob* j : jobs ) if( Waits(*j, bit) && (all || j->held<0 || j->held==m) ) w.push_back({j, b.Cost(*j), 0, 0});
+    if( w.empty() ) return Twin(m, now);
+    // the others' time for all that waits, from when each is free
+    std::vector<std::pair<double, double>> o, v;
+    std::vector<int> id;
+    double least = 1e300, rate = 0;
+    int peers = 0;
+    for( DecJob* j : jobs ) if( Waits(*j, bit) ) mine += b.Cost(*j);
+    for( size_t k = 0; k<be.size(); k++ ) if( others>>k&1 ) {
+      double c = 0;
+      for( DecJob* j : jobs ) if( j->state==DecJob::WAIT && !((j->bad>>k|j->bad>>m)&1) ) c += be[k]->Cost(*j);
+      if( c<=0 ) continue;                       // (it can do none of them)
+      peers += c<2*mine;
+      // two that are free must not leave a segment to each other: the slower
+      // one, or of two alike the later one, does not count for the other
+      if( be[k]->state==Backend::LIVE && !be[k]->job && (c>mine || (c==mine && int(k)>m)) ) continue;
+      o.push_back({be[k]->state==Backend::AWAY ? 5 : be[k]->job ? be[k]->Left(now) : 0, c});
+      id.push_back(int(k));
+      least = std::min(least, c); rate += 1/c;
+    }
+    v = o;
+    const double none = Fluid(v);
+    if( mine>2*least ) {
+      for( Way& x : w ) for( size_t i = 0; i<o.size(); i++ ) if( !(x.j->bad>>id[i]&1) ) x.gain += be[id[i]]->Cost(*x.j)/o[i].second/rate/o.size();
+      DecJob* j = Plan(m, w, none);
+      return j ? j : None(m, now);
+    }
+    double best = 1e300, most = 0;
+    for( Way& x : w ) {
+      v = o;
+      for( size_t i = 0; i<v.size(); i++ ) if( !(x.j->bad>>id[i]&1) ) v[i].second -= be[id[i]]->Cost(*x.j);
+      v.push_back({x.c, mine-x.c});
+      x.end = std::max(x.c, Fluid(v));
+      best = std::min(best, x.end);
+    }
+    if( best>=none*0.99 ) return None(m, now);
+    // of those about as good the first; near the end, with others as fast,
+    // the largest
+    const double lim = best*1.02+0.001;
+    DecJob* j = 0;
+    const bool tail = peers && w.size()<=size_t(3*(peers+1));
+    for( const Way& x : w ) if( x.end<=lim && (!j || (tail && x.c>most*1.05)) ) { j = x.j; most = x.c; }
+    return j;
+  }
+  struct Way { DecJob* j; double c, end, gain; };          // a segment, this backend's time for it, the end if it takes it, what the others save
+  // a slow backend's choice, where the others need the time none for all of
+  // the work: of the last 64 segments of w those that it does in the time
+  // that the others then need for the rest, as near to that as it goes.  It
+  // starts with the largest and holds the others
+  DecJob* Plan(int m, const std::vector<Way>& w, double none) {
+    enum { N = 1000 };                           // steps of the time none
+    const int nw = int(std::min<size_t>(w.size(), 64));
+    std::vector<float> save(N+1, -1.f);          // by the time taken, the most that the others save
+    std::vector<std::vector<char>> took(nw, std::vector<char>(N+1, 0));
+    save[0] = 0;
+    auto at = [&](int i) -> const Way& { return w[w.size()-1-i]; };
+    auto len = [&](int i) { return std::max(1, int(std::min(double(N+1), at(i).c*1.03/none*N+0.5))); };     // (3%: the estimates' error)
+    for( int i = 0; i<nw; i++ )
+      for( int l = len(i), t = N; t>=l; t-- ) {
+        const float x = save[t-l]<0 ? -1.f : save[t-l]+float(at(i).gain);
+        if( x>save[t]+1e-6f ) { save[t] = x; took[i][t] = 1; }
+      }
+    int t = 0;
+    double best = none*0.99;
+    for( int k = 1; k<=N; k++ ) if( save[k]>=0 ) { const double e = std::max(none*k/N, none-save[k]); if( e<best-1e-9 ) { best = e; t = k; } }
+    for( const Way& x : w ) if( x.j->held==m ) x.j->held = -1;
+    DecJob* j = 0;
+    double most = 0;
+    for( int i = nw; i-- && t; ) if( took[i][t] ) {
+      const Way& x = at(i);
+      x.j->held = m;
+      if( x.c>most ) { most = x.c; j = x.j; }
+      t -= len(i);
+    }
+    return j;
+  }
+  // nothing that waits is worth it for backend m: a twin; but if all rest, the
+  // first segment goes to the one that decodes it fastest
+  DecJob* None(int m, double now) {
+    if( DecJob* j = Twin(m, now) ) return j;
+    for( Backend* x : be ) if( x->job && !x->spare ) return 0;
+    for( DecJob* j : jobs ) if( Waits(*j, 1u<<m) ) {
+      const double c = be[m]->Cost(*j);
+      for( size_t k = 0; k<be.size(); k++ )
+        if( int(k)!=m && !be[k]->spare && be[k]->state==Backend::LIVE && !(j->bad>>k&1) ) {
+          const double x = be[k]->Cost(*j);
+          if( x<c || (x==c && int(k)<m) ) return 0;
+        }
+      return j;
+    }
+    return 0;
+  }
+  // a segment that another backend decodes, if this one ends it earlier
+  DecJob* Twin(int m, double now) {
+    DecJob* t = 0;
+    double most = 0;
+    for( size_t k = 0; k<be.size(); k++ ) {
+      DecJob* j = int(k)==m ? 0 : be[k]->job;
+      if( !j || j->state!=DecJob::RUNS || (j->bad>>m&1) || j->on!=1u<<k ) continue;
+      const double gain = be[k]->Left(now)-(be[m]->Cost(*j)*1.1+0.005);
+      if( gain>most ) { most = gain; t = j; }
+    }
+    return t;
+  }
+
+  void Work(int m) {
+    Backend& b = *be[m];
+    const uint bit = 1u<<m;
+    b.Begin();
+    std::unique_lock<std::mutex> l(mx);
+    while( !quit ) {
+      DecJob* j = Pick(m);
+      // (what others need changes with time: look again)
+      if( !j ) { cv.wait_for(l, std::chrono::milliseconds(b.spare ? 200 : 5)); continue; }
+      j->state = DecJob::RUNS; j->on |= bit;
+      b.t0 = wall(); b.est = b.Cost(*j); b.at = 0; b.other = 0; b.job = j;
+      if( !first ) first = b.t0;
+      l.unlock();
+      std::vector<byte> d(j->n);
+      const int r = b.Run(*j, d.data(), j->stop);
+      l.lock();
+      const double now = wall();
+      b.job = 0; b.busy += now-b.t0;
+      j->on &= ~bit;
+      if( r==Backend::RAN ) b.Timed(*j, now-b.t0-b.other);
+      if( r==Backend::RAN && j->state!=DecJob::DONE ) {
+        j->state = DecJob::DONE;
+        j->stop = true;                          // a twin ends
+        j->d.swap(d);
+        b.segs++; b.bytes += j->n;
+        last = now;
+        out.push_back(j);
+        cv_out.notify_one();
+      } else {
+        if( r==Backend::RAN || r==Backend::STOPPED ) b.lost++;
+        if( r==Backend::REFUSED ) j->bad |= bit;
+        if( r==Backend::FAILED && ++j->fails>=2 ) for( size_t k = 0; k<be.size(); k++ ) if( be[k]->dev ) j->bad |= 1u<<k;
+        if( j->state!=DecJob::DONE && !j->on ) j->state = DecJob::WAIT;
+      }
+      cv.notify_all();
+      if( r==Backend::FAILED ) Away(l, m, *j);
+    }
+  }
+  bool Pause(std::unique_lock<std::mutex>& l, double s) { return !cv.wait_for(l, std::chrono::duration<double>(s), [&] { return quit; }); }
+  bool Back(std::unique_lock<std::mutex>& l, Backend& b, double since) {
+    l.unlock();
+    const bool r = b.Reopen();
+    l.lock();
+    if( !r ) return false;
+    say("gstt2: opencl: %s is open again after %.1f s\n", b.name.c_str(), wall()-since);
+    b.state = Backend::LIVE;
+    cv.notify_all();
+    return true;
+  }
+  // after a device's failure (a kernel's fault, a reset by the driver): it is
+  // opened again after pauses of 1, 2 and 4 s, while the others go on.  If it
+  // does not open and there are no others, another process starts over
+  // (relaunch.inc); if none can, or there are, it is tried again now and then
+  void Away(std::unique_lock<std::mutex>& l, int m, const DecJob& j) {
+    Backend& b = *be[m];
+    const double t = wall();
+    b.state = Backend::AWAY;
+    for( int k = 0; k<3; k++ ) if( !Pause(l, 1<<k) || Back(l, b, t) ) return;
+    bool alone = true;
+    for( Backend* x : be ) if( x!=&b && !x->spare && x->state!=Backend::DEAD ) alone = false;
+    if( alone ) {
+      const int f = j.fails, si = j.si;
+      l.unlock();
+      {
+        std::lock_guard<std::recursive_mutex> g(omx);
+        g_seg = si; g_fails[DEV_BANK] = f;
+        Relaunch();
+      }
+      l.lock();
+    }
+    say("gstt2: opencl: %s stays off, %s\n", b.name.c_str(), alone ? "the host goes on" : "the others go on");
+    b.state = Backend::DEAD;
+    cv.notify_all();
+    for( double s = 10; Pause(l, s); s *= 2 ) if( Back(l, b, t) ) return;
+  }
+};

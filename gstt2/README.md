@@ -214,10 +214,11 @@ gstt2 l [-v] [-K dir]                list the OpenCL devices
 | option | meaning |
 |---|---|
 | `-d N` | use OpenCL device N, as `gstt2 l` lists them: the bank (context search, bank pass, decoding) and the network's training. Coding reads the bank pass's record on the host's threads. Without it, with `-d -1` (any negative N) or an N that is not in the list (one line says so), the host does the work, and also what the device fails at twice. Archives are the same format either way, and either side decodes them |
+| `-d N,M,...` | decode on several devices at once; -1 is the host: `-d -1,0` decodes on the host and device 0 (*Several devices at once*, below). Compression uses the first device of the list that opens |
 | `-v` | statistics and the training curve; `-v -v` adds the chosen contexts and the model by tensor group |
 | `-q` | quiet: no progress line, no closing line |
 | `-k` | verify each segment by decoding it |
-| `-t N` | threads (default: all) |
+| `-t N` | threads (default: all). Decoding on devices takes one of them for each device, and one for the output if the host is left with 8 or more |
 | `-K dir` | keep the OpenCL programs built in `dir` and load them from there (NVIDIA: their PTX, with the build log in a `.txt`; see *The bank on a GPU*) |
 | `-a bank\|net\|auto` | no network; always keep the network; keep it if smaller (default). Segments under 64 KB never get one |
 | `-e N` | training epochs from scratch (80) |
@@ -271,7 +272,56 @@ progress, not what the host has queued. There is no extra `clFinish` or
 read, and nothing on the queue waits for the line. Without a progress line,
 no events are made at all. The device's
 speed on the line is its speed between marks, kernel builds and transfers
-included; the `MB/s` of the closing line is the bank's time on the device.
+included; the `MB/s` of the closing line is the bank's time on the device
+(with several backends, from the first segment's start to the last one's
+end).
+
+### Several devices at once
+
+`gstt2 d -d -1,0` decodes on the host and on device 0 together, `-d 0,1` on
+two devices (`multi.inc`). The archive's headers are read first; then each
+backend takes whole segments, so an archive of one segment gains nothing.
+
+- **Threads.** A thread of its own serves each device: it uploads a segment,
+  queues the launches and waits for them (NVIDIA's driver waits in a loop,
+  so it needs a whole processor). The main thread joins the segments, sums
+  and writes them. The host's bank keeps its threads in step several times
+  an epoch, so one that loses its processor stops all of them. Its pool is
+  therefore smaller than the machine: of 16 threads, 14 decode with one
+  device, 13 with two. A GPU's thread also gets a higher priority (Windows:
+  above normal; Linux: where the process may). `-v` prints the split.
+- **Which segment.** A 3090 decodes a segment of 5 MB in 0.15 s, a host of
+  2.6 MB/s in 2 s: taking whatever comes next, the host would often end long
+  after the GPU. A backend takes a segment only if the archive is done
+  earlier for it; a slow one plans the set of segments that fills the time
+  the others need for the rest. Times are a model's until a segment was
+  timed. The fast ones go from the archive's start, as the output needs it,
+  the slow ones from its end.
+- **Wrong estimates.** When nothing waits that is worth taking, a backend
+  decodes a segment again that another is expected to end later, and the
+  first to end stops the other. So a device that still builds its kernels, or
+  a host that another program slows down, does not hold up the end.
+- **Failures.** A failed device's segment goes to another backend, and the
+  others go on while it is opened again. After two failures no device gets
+  that segment. If a device decoded something wrong (the checksum), the host
+  decodes the archive again.
+- **With one device** (`-d 0`) the host has only what the device cannot do:
+  segments of fewer than 32 lanes, or after failures. Reading the headers,
+  joining and writing no longer wait between a device's segments.
+
+There is no GPU here, so the schedule was tested with simulated backends
+(they sleep): 24 segments of 2.9 to 5.4 MB, a GPU at the 3090's speed and a
+host at 2.6 MB/s, which is what a 12900KF's 16 threads did:
+
+| | seconds | the GPU alone |
+|---|---|---|
+| host and GPU | 3.12 | 3.38 |
+| the GPU builds its kernels first (2.3 s) | 5.25 | 5.6 (computed) |
+| the host's speed taken for 3 times what it is | 3.12 | 3.38 |
+| the GPU's for a tenth of what it is | 3.21 | 3.38 |
+| a host of 6 MB/s | 2.80 | 3.38 |
+| two GPUs | 1.70 | 3.38 |
+| two GPUs and the host | 1.66 | 3.38 |
 
 ### The decoder alone
 
@@ -1216,6 +1266,7 @@ the epochs that are printed or may stop the training:
   training in the same segment the host does that part of that segment, and
   the device everything else. An encoder starts 16 processes at most, a
   decoder 2; after that the host does the segments where the device fails.
+  (A decoder with other backends does not start over: they go on.)
 - **The fault at 1,085 lanes.** Encoding enwik8 with `-S 5373952` lost the
   3090 at the third segment in three runs of three
   (`CL_INVALID_COMMAND_QUEUE`), and once the device was gone the host
@@ -1369,6 +1420,7 @@ one's number to it and says so.
 | `x86.inc` | x86 branch transform |
 | `pool.inc` | thread pool and spin barrier |
 | `progress.inc` | the progress line |
+| `multi.inc` | decoding on several devices and the host at once: who takes which segment |
 | `relaunch.inc` | after a device failure: failures by segment, going on in a new process |
 | `common.inc` | basics |
 | `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |

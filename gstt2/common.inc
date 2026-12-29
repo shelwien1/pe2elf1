@@ -56,6 +56,15 @@ typedef uint64_t qword;
 static void (*g_line_stop)() = 0;
 static std::function<void()> g_on_die;          // before die exits: e.g. remove what a decoding wrote
 
+// the end of the process: with threads at work (a decoding, multi.inc) at
+// once, or they would run on while exit() takes down what they use
+static std::atomic<bool> g_working{false};
+[[noreturn]] static void Leave(int code) {
+  fflush(stdout);
+  fflush(stderr);
+  if( g_working ) std::_Exit(code);
+  exit(code);
+}
 [[noreturn]] static void die(const char* fmt, ...) {
   if( g_line_stop ) g_line_stop();
   if( g_on_die ) { const std::function<void()> f = std::move(g_on_die); g_on_die = nullptr; f(); }
@@ -65,7 +74,7 @@ static std::function<void()> g_on_die;          // before die exits: e.g. remove
   vfprintf(stderr, fmt, ap);
   fprintf(stderr, "\n");
   va_end(ap);
-  exit(1);
+  Leave(1);
 }
 
 // chunks of c bytes in n (no uint overflow for any c >= 1)

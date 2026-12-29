@@ -395,6 +395,7 @@ struct NetInt {
 
   void Write(Wr& w) const;
   bool Read(Rd& r, const NetShape& sh);
+  static void Skip(Rd& r);                       // past what Read reads
 };
 
 // Weight stream, per tensor: zero?, sign, the magnitude in unary up to 24
@@ -434,6 +435,11 @@ void NetInt::Write(Wr& w) const {
   w.put(st);
 }
 
+void NetInt::Skip(Rd& r) {
+  r.u8(); r.u8();
+  for( int k = 0; k<NT_N; k++ ) r.svar();
+  r.take(size_t(r.var()));
+}
 bool NetInt::Read(Rd& r, const NetShape& sh) {
   c = sh;
   c.e = int(r.u8())*16; c.h = int(r.u8())*16;

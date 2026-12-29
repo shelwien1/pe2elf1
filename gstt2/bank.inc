@@ -394,6 +394,10 @@ struct Bank : BFront {
   Pool& pool;
   const int B, S;                // an epoch's bytes; weight sets of the first layer
   bool prog = true;              // counts its bytes on the progress line
+  const std::atomic<bool>* stop = 0;   // set: Decode ends at the next epoch
+  std::atomic<qword>* at = 0;          // where to tell how many bytes are done
+  qword did = 0;
+  bool halt = false;
   enum { ACN = BK_MAPN+BK_RUNN, APR = 33 };
 
   // weight sets, selected by: the partial byte; order 1; the confidence of
@@ -1129,7 +1133,12 @@ struct Bank : BFront {
     else LearnApm(C, q/cuts-1, q%cuts, cuts, C.ev[q/cuts-1].p, *thr[me]);
   }
   void Sums(int k) { while( int(sum.size())<k ) sum.emplace_back(new Sum); }
-  void Done(uint steps) { if( prog ) g_prog.Add((StepBytes(n, cs, std::min(steps, t0+eb))-StepBytes(n, cs, t0))*qword(m)); }
+  void Done(uint steps) {
+    const qword u = (StepBytes(n, cs, std::min(steps, t0+eb))-StepBytes(n, cs, t0))*qword(m);
+    did += u;
+    if( prog ) g_prog.Add(u);
+    if( at ) at->store(did, std::memory_order_relaxed);
+  }
 
   // the costs in bytes of nc configurations over the first steps of every
   // lane of d; dp: the first one's p of every coded bit
@@ -1177,10 +1186,11 @@ struct Bank : BFront {
     return z;
   }
 
-  // decodes the lanes' streams (one after another, of these lengths) to o
-  void Decode(byte* o, const BankCfg& c, const NetInt* nt, const byte* code, const std::vector<uint>& len) {
+  // decodes the lanes' streams (one after another, of these lengths) to o;
+  // false: *stop ended it
+  bool Decode(byte* o, const BankCfg& c, const NetInt* nt, const byte* code, const std::vector<uint>& len) {
     const int P = pool.n_threads;
-    out = o; net = nt;
+    out = o; net = nt; did = 0; halt = false;
     Take(&c, 1, cs);
     dec.resize(nl);
     for( int b = 0; b<nl; b++ ) { dec[b].Start(code, code+len[b]); code += len[b]; }
@@ -1195,12 +1205,15 @@ struct Bank : BFront {
       H.Phase(U+1+P, [&](int q) { if( q<U ) Init(*use[q], P); else if( q==U ) Init(C, true); else Zeros(*sum[q-U-1], C); });
       uint* const ev[3] = {C.ev[0].p, C.ev[1].p, C.ev[2].p};
       for( uint t = 0; t<cs; t += bk_epoch(t, uint(B)) ) {
-        H.Alone([&] { Epoch(t); });
+        H.Alone([&] { Epoch(t); halt = stop && stop->load(std::memory_order_relaxed); });
+        if( halt ) break;
         H.Phase(lj, [&](int q) { Dispatch(C, [&](auto ng, auto ss) { Dec<ng(), ss()>(C, q*LC, std::min(nl, q*LC+LC), me, ev); }); });
         H.Alone([&] { Counts(); });
         H.Phase(LearnJobs()+StepJobs(), [&](int q) { if( q<LearnJobs() ) LearnJob(q, P, me); else StepJob(C, &sum[0], P, q-LearnJobs(), me); });
         if( me==0 ) Done(cs);
       }
     });
+    if( halt && prog ) g_prog.Sub(did);
+    return !halt;
   }
 };

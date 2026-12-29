@@ -1208,6 +1208,8 @@ struct BankCl {
   qword seen = 0;                                // bytes the device has coded: the first few MB do not pay for the kernels' builds
   int W = 0;                                     // the last run's width
   double run_s = 0;                              // the last run's time on the device
+  const std::atomic<bool>* stop = 0;             // set: a run ends early, and gives nothing (false)
+  std::atomic<qword>* done = 0;                  // where to tell how many bytes are done, now and then
 
   BankCl(OclDev& d) : D(d) { if( D.prof ) say("opencl: the bank's kernel source: %08x\n", SrcId()); }
   ~BankCl() { for( auto& p : progs ) for( cl_kernel k : p.k ) if( k ) p_clReleaseKernel(k); for( auto& x : b ) if( x.m ) p_clReleaseMemObject(x.m); }
@@ -1340,7 +1342,7 @@ struct BankCl {
       return true;
     };
     std::string old;
-    if( !read(f+".cl", old) || old!=cl ) if( const char* e = OclDev::Put(f+".cl", cl) ) say("gstt2: opencl: GSTT2_CL_EXT: cannot write %s.cl: %s\n", f.c_str(), e);
+    if( !read(f+".cl", old) || old!=cl ) if( const char* e = D.Put(f+".cl", cl) ) say("gstt2: opencl: GSTT2_CL_EXT: cannot write %s.cl: %s\n", f.c_str(), e);
     std::string s;
     if( !read(f+".ptx", s) ) return 0;
     const int in = OclDev::PtxInlineStub(s, "bk_code");    // (clang's kernel as a call)
@@ -1381,7 +1383,7 @@ struct BankCl {
     if( const char* x = getenv("GSTT2_CL_OPT") ) { o += ' '; o += x; }
     if( prof ) *prof = false;
     static const char* const as[4] = {" -DASM=asm -DWIDE", " -DASM=__asm__ -DWIDE", " -DASM=asm", " -DASM=__asm__"};
-    static int a0 = 0;                           // the first of them that builds
+    static std::atomic<int> a0{0};               // the first of them that builds
     // its name in GSTT2_CL_CACHE
     std::string tag = z.w ? "bk_code-W"+WName(z.w, z.lg)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
     if( z.w8 ) tag += "-bytes";
@@ -1664,7 +1666,8 @@ struct BankCl {
     const bool split = getenv("GSTT2_CL_SPLIT") && atoi(getenv("GSTT2_CL_SPLIT"))>0;
     // the progress line: the device's bytes as it codes them (every 16th
     // epoch's event), the run's when it is done; none if it fails
-    struct Done { qword u = 0; ~Done() { g_prog.DevEnd(u); } } done;
+    struct End { const int slot; qword u = 0; ~End() { g_prog.DevEnd(slot, u); } } end{D.slot};
+    bool cut = false;
     std::vector<double> lap(nw);
     double th = 0;
     int cur = 0;                                 // the kernel in use, of pc
@@ -1673,6 +1676,7 @@ struct BankCl {
     // 0-7 bk_code, 8-15 bk_upd, 16-23 bk_apl), but for the race's
     if( prof ) { D.Times(); std::fill(D.tsum, D.tsum+24, 0.0); std::fill(D.tcnt, D.tcnt+24, 0L); }
     for( uint t = 0, ep = 0, eb; t<steps && D.ok; t += eb, ep++ ) {
+      if( stop && stop->load(std::memory_order_relaxed) ) { cut = true; break; }
       eb = bk_epoch(t, uint(c.B));
       if( race && r0==~0u && eb==uint(c.B) ) r0 = ep;
       if( race && ep>=r0 && (ep-r0)%RACE_EP==0 ) {         // two heats a width, in turn; the better one counts
@@ -1731,8 +1735,13 @@ struct BankCl {
       }
       // keep the device fed, and the queue short
       if( ep%32==31 ) D.Flush();
-      if( ep%2048==2047 ) D.Finish();
+      // (what may be stopped does not queue seconds of work on a slow device)
+      if( ep%2048==2047 || (stop && !D.nvopt && ep%64==63) ) {
+        D.Finish();
+        if( done ) done->store(StepBytes(n, c.csize, t+eb), std::memory_order_relaxed);
+      }
     }
+    if( cut ) { D.Finish(); return false; }
     if( prof && D.Finish() ) Profile(nl);
     // the results
     if( mode==2 ) D.Read(b[D8].m, d, n);
@@ -1758,7 +1767,7 @@ struct BankCl {
     }
     W = w;
     run_s = wall()-t0;
-    if( D.ok ) done.u = StepBytes(n, c.csize, steps);
+    if( D.ok ) end.u = StepBytes(n, c.csize, steps);
     return D.ok;
   }
   // GSTT2_CL_PROF: where bk_code's time goes
@@ -1908,6 +1917,7 @@ template <class F> static bool DevRun(F run) {
 
 struct BankCl {
   double run_s = 0;
+  static int Width(const OclDev&) { return 0; }
   static void ListKernels(OclDev*, FILE*) {}
   bool Run(int, const BankCfg&, byte*, uint, const Tree&, const NetInt*, uint, const byte*, const std::vector<uint>&, std::vector<std::vector<byte>>*, word*, double*) { return false; }
 };

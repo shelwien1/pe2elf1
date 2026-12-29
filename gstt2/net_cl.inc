@@ -940,7 +940,7 @@ struct NetClBatch {
       }
     }
     if( !D.ok ) return false;
-    g_prog.DevEnd(units);
+    g_prog.DevEnd(D.slot, units);
     return true;
   }
   // SP as the kernels have it: MS slots of each array

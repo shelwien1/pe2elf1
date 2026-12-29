@@ -128,17 +128,18 @@ static const char* OclType(cl_device_type t) {
 }
 
 // the progress line's marks (progress.inc): a launch's event, once it has
-// run, tells how far the step is.  The step's generation and the units go
-// in the callback's pointer, so a late callback needs nothing kept alive.
-static void* OclPack(uint g, qword u) {
-  if( sizeof(void*)<8 ) return (void*)(uintptr_t)std::min<qword>(u, 0xFFFFFFFFu);
-  return (void*)(uintptr_t)((qword(g&0xFFFFFF)<<40)|std::min<qword>(u, (qword(1)<<40)-1));
+// run, tells how far the step is.  The device's slot, the step's generation
+// and the units go in the callback's pointer, so a late callback needs
+// nothing kept alive (32-bit pointers: the slot, and the units in 16s).
+static void* OclPack(int slot, uint g, qword u) {
+  if( sizeof(void*)<8 ) return (void*)(uintptr_t)((qword(slot)<<28)|std::min<qword>(u>>4, 0xFFFFFFFu));
+  return (void*)(uintptr_t)((qword(slot)<<60)|(qword(g&0xFFFFF)<<40)|std::min<qword>(u, (qword(1)<<40)-1));
 }
 static void CL_CALLBACK OclMark(cl_event, cl_int st, void* p) {
   if( st!=CL_COMPLETE ) return;
   const qword v = qword(uintptr_t(p));
-  if( sizeof(void*)<8 ) g_prog.DevAt(g_prog.DevGen(), v);
-  else g_prog.DevAt(uint(v>>40), v&((qword(1)<<40)-1));
+  if( sizeof(void*)<8 ) g_prog.DevAt(int(v>>28)&15, g_prog.DevGen(int(v>>28)&15), (v&0xFFFFFFFu)<<4);
+  else g_prog.DevAt(int(v>>60), uint(v>>40)&0xFFFFF, v&((qword(1)<<40)-1));
 }
 
 // every (platform, device) pair, in the order -d counts them (upto: up to
@@ -171,6 +172,7 @@ static void CL_CALLBACK OclNotify(const char* what, const void*, size_t, void*) 
 // off: the callers then run the host code, or open it again (Reopen).
 struct OclDev {
   int ok = 0, prof = 0, index = -1;
+  int slot = 0;                                 // its place on the progress line, below Progress::SLOTS
   cl_platform_id plat = 0;
   cl_device_id dev = 0;
   cl_context ctx = 0;
@@ -215,6 +217,7 @@ struct OclDev {
   // waited for the device (a kernel's fault shows at the next wait)
   const std::string* last = 0;
   long since = 0;
+  long tested = 0;                              // GSTT2_CL_FAIL: the launches so far
 
   ~OclDev() { Close(); }
 
@@ -483,15 +486,18 @@ struct OclDev {
   }
   static bool Exists(const std::string& f) { FILE* h = fopen(f.c_str(), "rb"); if( h ) fclose(h); return h!=0; }
   // f written whole, or not at all; an error: what went wrong
-  static const char* Put(const std::string& f, const std::string& s) {
-    const std::string t = f+".tmp";
+  const char* Put(const std::string& f, const std::string& s) const {
+    const std::string t = f+"."+std::to_string(index)+".tmp";       // (another device of the kind may write it too)
     FILE* h = fopen(t.c_str(), "wb");
     if( !h ) return strerror(errno);
     const bool w = fwrite(s.data(), 1, s.size(), h)==s.size();
     const int e = errno;
     if( fclose(h)!=0 || !w ) { remove(t.c_str()); return strerror(w ? errno : e); }
     remove(f.c_str());
-    return rename(t.c_str(), f.c_str())==0 ? 0 : strerror(errno);
+    if( rename(t.c_str(), f.c_str())==0 ) return 0;
+    const int r = errno;
+    remove(t.c_str());
+    return Exists(f) ? 0 : strerror(r);
   }
   void Save(cl_program p, const std::string& f, const std::string& opts, const std::string& tag) {
     std::string s = Binary(p);
@@ -727,8 +733,7 @@ struct OclDev {
              size_t gz = 1, size_t lz = 1) {
     if( !ok ) return 0;
     // GSTT2_CL_FAIL=n: every n-th launch fails (a test of what follows a failure)
-    static long nl = 0;
-    if( TestFail() && ++nl%labs(TestFail())==0 ) return Fail(kname, CL_INVALID_COMMAND_QUEUE);
+    if( TestFail() && ++tested%labs(TestFail())==0 ) return Fail(kname, CL_INVALID_COMMAND_QUEUE);
     cl_event ev = 0;
     if( !g_prog.on ) mark = 0;                     // no line, no marks
     const bool cb = mark && p_clSetEventCallback;
@@ -736,8 +741,8 @@ struct OclDev {
     cl_int e = p_clEnqueueNDRangeKernel(q, k, dims, 0, g, lx ? lo : 0, 0, 0, prof || cb ? &ev : 0);
     if( e!=CL_SUCCESS ) return Fail(kname, e);
     if( mark ) {
-      const uint gn = g_prog.DevGen();
-      if( !cb || p_clSetEventCallback(ev, CL_COMPLETE, OclMark, OclPack(gn, mark))!=CL_SUCCESS ) g_prog.DevAt(gn, mark);
+      const uint gn = g_prog.DevGen(slot);
+      if( !cb || p_clSetEventCallback(ev, CL_COMPLETE, OclMark, OclPack(slot, gn, mark))!=CL_SUCCESS ) g_prog.DevAt(slot, gn, mark);
     }
     auto it = kst.emplace(kname, KStat()).first;
     KStat& s = it->second;
@@ -907,7 +912,7 @@ static void OclList(FILE* f, void (*extra)(OclDev*, FILE*) = 0) {
 #else  // no OpenCL headers at build time
 
 struct OclDev {
-  int ok = 0;
+  int ok = 0, index = -1, slot = 0;
   void* ctx = 0;
   std::string name;
   void Close() {}

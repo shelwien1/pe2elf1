@@ -101,7 +101,7 @@ static void Relaunch() {
   fflush(stdout);
   fflush(stderr);
   const int r = RunSelf(z+file, g_re.argv);
-  if( r>=0 ) { if( g_re.save ) remove(file.c_str()); exit(r); }
+  if( r>=0 ) { if( g_re.save ) remove(file.c_str()); Leave(r); }
   say("gstt2: a new process does not start\n");
   if( g_re.save ) remove(file.c_str());
 }

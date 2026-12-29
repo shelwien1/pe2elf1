@@ -40,10 +40,11 @@ struct Progress {
   static constexpr double kInterval = 0.5;       // seconds between lines
   static constexpr double kDelay = 1.0;          // and before the first
 
-  // the step's units done: by the host, and by the device's run in progress
+  // the step's units done: by the host, and by each device's run in progress
   // (its callbacks; gen tells a finished run's late ones from the current's)
-  std::atomic<qword> done{0}, dev{0};
-  std::atomic<uint> gen{0};
+  enum { SLOTS = 16 };                           // devices at once
+  std::atomic<qword> done{0}, dev[SLOTS];
+  std::atomic<uint> gen[SLOTS];
 
   std::mutex mu;                                 // everything below, and stderr while the line is up
   std::condition_variable cv;
@@ -57,6 +58,7 @@ struct Progress {
   qword ul = 0;                                  // units at the last line
   int len = 0;                                   // the line on screen, 0: none
 
+  Progress() { for( int k = 0; k<SLOTS; k++ ) { dev[k] = 0; gen[k] = 0; } }
   ~Progress() { Stop(); }
 
   void Start(bool show, double before = 0) {       // before: the time an earlier process took
@@ -94,16 +96,17 @@ struct Progress {
   void Restart() { std::lock_guard<std::mutex> g(mu); Reset(); }
 
   void Add(qword u) { done.fetch_add(u, std::memory_order_relaxed); }
-  // a device run: its callbacks give how far it is; its end adds what it did
-  uint DevGen() const { return gen.load(std::memory_order_relaxed); }
-  void DevAt(uint g, qword u) {
-    if( (g^DevGen())&0xFFFFFF ) return;
-    qword d = dev.load(std::memory_order_relaxed);
-    while( u>d && !dev.compare_exchange_weak(d, u, std::memory_order_relaxed) ) {}
+  void Sub(qword u) { done.fetch_sub(u, std::memory_order_relaxed); }       // work given up
+  // a device's run (slot k): its callbacks give how far it is; its end adds what it did
+  uint DevGen(int k) const { return gen[k].load(std::memory_order_relaxed); }
+  void DevAt(int k, uint g, qword u) {
+    if( (g^DevGen(k))&0xFFFFF ) return;
+    qword d = dev[k].load(std::memory_order_relaxed);
+    while( u>d && !dev[k].compare_exchange_weak(d, u, std::memory_order_relaxed) ) {}
   }
-  void DevEnd(qword u) {
-    gen.fetch_add(1, std::memory_order_relaxed);
-    dev.store(0, std::memory_order_relaxed);
+  void DevEnd(int k, qword u) {
+    gen[k].fetch_add(1, std::memory_order_relaxed);
+    dev[k].store(0, std::memory_order_relaxed);
     done.fetch_add(u, std::memory_order_relaxed);
   }
 
@@ -117,9 +120,8 @@ struct Progress {
 
 private:
   void Reset() {
-    gen.fetch_add(1, std::memory_order_relaxed);
     done.store(0, std::memory_order_relaxed);
-    dev.store(0, std::memory_order_relaxed);
+    for( int k = 0; k<SLOTS; k++ ) { gen[k].fetch_add(1, std::memory_order_relaxed); dev[k].store(0, std::memory_order_relaxed); }
     ts = tl = wall(); ul = 0; rate = 0;
   }
   void Erase() {
@@ -135,7 +137,9 @@ private:
       if( quit ) break;
       const double now = wall();
       if( now-t0<kDelay || !total ) continue;
-      const qword u = std::min(total, done.load(std::memory_order_relaxed)+dev.load(std::memory_order_relaxed));
+      qword u = done.load(std::memory_order_relaxed);
+      for( auto& x : dev ) u += x.load(std::memory_order_relaxed);
+      u = std::min(total, u);
       // the recent speed, not the step's average: a device's first epochs
       // are short, a trainer's first steps are slower
       if( now>tl && u>=ul ) {

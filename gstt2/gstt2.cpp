@@ -19,12 +19,14 @@
 #include "x86.inc"
 #include "net_cl.inc"
 #include "mem_cl.inc"
+#include "multi.inc"
 
 enum { MODE_RAW = 0, MODE_BANK = 1, MODE_X86 = 16 };
 static const char* const kModeName[2] = {"raw", "bank"};
 
 struct Opt {
-  int threads = 0, verbose = 0, quiet = 0, verify = 0, device = -1;
+  int threads = 0, verbose = 0, quiet = 0, verify = 0;
+  std::vector<int> devices;      // -d: OpenCL devices, below 0: the host
   int net = 2;                   // 0 bank only, 1 always the network, 2 try it and keep the smaller
   int x86 = 2;                   // 0 off, 1 always, 2 when the segment looks like x86 code
   int search = 1;                // rounds of the context search
@@ -48,9 +50,11 @@ struct Opt {
 struct Stats {
   int nseg[2] = {}, nnet = 0;
   size_t bytes[2] = {}, model = 0;
-  double search_s = 0, bank_s = 0, train_s = 0, code_s = 0, verify_s = 0, decode_s = 0;
-  double seg_s = 0, sum_s = 0;                    // decoding: the segments in all, the checksums' and the output's rest
-  size_t decoded = 0;            // bytes the bank decoded, and how many of them the device
+  double search_s = 0, bank_s = 0, train_s = 0, code_s = 0, verify_s = 0;
+  // decoding: the time (of one backend, its segments'; of several, from the
+  // first segment's start to the last one's end), the headers', all of it
+  double decode_s = 0, parse_s = 0, all_s = 0;
+  size_t decoded = 0;            // bytes the bank decoded, and how many of them devices
   size_t dev_decoded = 0;
   long windows = 0, dev_windows = 0;
 };
@@ -403,8 +407,11 @@ static size_t CodeRecord(const std::vector<word>& rec, const byte* d, uint n, ui
   return s;
 }
 
-static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
-  BankCfg c;
+// a segment's n bytes of code, as far as there is no decoding in it: the
+// header, where the model and the lanes' streams are
+static void ParseBank(Rd& r, DecJob& j) {
+  BankCfg& c = j.c;
+  const uint n = j.n;
   const qword cs = r.var();
   if( !cs || cs>n ) die("corrupt segment header");
   c.csize = uint(cs);
@@ -431,38 +438,37 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
   byte mask[256] = {};
   CodeMask(io, mask);
   const int nb = ilog2up(span+1);
-  std::vector<uint> len(nl);
-  for( auto& l : len ) { l = uint(lo)+io.Raws(0, nb); if( l>lo+span ) die("corrupt segment header"); }
-  Tree tr;
-  tr.Build(mask);
-  if( !tr.A ) die("corrupt segment header");
-  std::unique_ptr<NetInt> net;
-  if( flags&1 ) {
-    NetShape sh;
-    sh.A = tr.A; sh.nn = tr.nn;
-    net.reset(new NetInt);
-    if( !net->Read(r, sh) ) die("corrupt model");
-  }
-  if( !tr.nn ) {                               // one symbol: nothing coded
-    int s = 0;
-    while( s<255 && !mask[s] ) s++;
-    for( uint b = 0; b<nl; b++ ) r.take(len[b]);
-    memset(out, s, n);
-    g_prog.Add(n);
-    return;
+  j.len.resize(nl);
+  for( auto& l : j.len ) { l = uint(lo)+io.Raws(0, nb); if( l>lo+span ) die("corrupt segment header"); }
+  j.tr.Build(mask);
+  if( !j.tr.A ) die("corrupt segment header");
+  if( flags&1 ) { j.mp = r.p; NetInt::Skip(r); j.me = r.p; }
+  if( !j.tr.nn ) {                               // one symbol: nothing coded
+    for( j.fill = 0; j.fill<255 && !mask[j.fill]; ) j.fill++;
   }
   size_t tot = 0;
-  for( uint l : len ) tot += l;
-  const byte* code = r.take(tot);
-  g_st.decoded += n;
-  if( OnDev([&](BankCl* D) { return D->Run(2, c, out, n, tr, net.get(), ~0u, code, len, 0, 0, 0); }) ) {
-    g_st.decode_s += g_bankcl->run_s;
-    g_st.dev_decoded += n;
-    return;
-  }
-  const double t0 = wall();
-  Bank(n, c, tr, pool).Decode(out, c, net.get(), code, len);
-  g_st.decode_s += wall()-t0;
+  for( uint l : j.len ) tot += l;
+  j.code = r.take(tot);
+}
+// its network
+static void ParseNet(DecJob& j) {
+  if( !j.mp ) return;
+  NetShape sh;
+  sh.A = j.tr.A; sh.nn = j.tr.nn;
+  Rd r(j.mp, j.me);
+  j.net.reset(new NetInt);
+  if( !j.net->Read(r, sh) ) die("corrupt model");
+}
+// a segment that needs no backend
+static bool Trivial(const DecJob& j) { return j.raw || j.fill>=0 || !j.n; }
+static void DoTrivial(DecJob& j) {
+  j.d.assign(j.n, byte(j.fill));
+  if( j.raw && j.n ) memcpy(j.d.data(), j.raw, j.n);
+  g_prog.Add(j.n);
+}
+static void ParseSegment(Rd& r, DecJob& j) {
+  if( (j.mode&15)==MODE_BANK ) ParseBank(r, j);
+  else j.raw = r.take(j.n);
 }
 
 // ---------------------------------------------------------------------------
@@ -532,13 +538,16 @@ static std::vector<byte> Gather(const std::vector<Piece>& runs, const Files& fil
   return d;
 }
 
-// the n bytes of a segment
+// the n bytes of a segment, by the host
 static std::vector<byte> DecodeSegment(Rd& r, int mode, uint n, Pool& pool) {
-  std::vector<byte> d(n);
-  if( (mode&15)==MODE_BANK ) DecodeBank(r, d.data(), n, pool);
-  else { if( n ) memcpy(d.data(), r.take(n), n); g_prog.Add(n); }
-  if( mode&MODE_X86 ) X86Transform(d.data(), n, -1);
-  return d;
+  DecJob j;
+  j.mode = mode; j.n = n;
+  ParseSegment(r, j);
+  ParseNet(j);
+  if( Trivial(j) ) DoTrivial(j);
+  else { j.d.resize(n); Bank(n, j.c, j.tr, pool).Decode(j.d.data(), j.c, j.net.get(), j.code, j.len); }
+  if( mode&MODE_X86 ) X86Transform(j.d.data(), n, -1);
+  return std::move(j.d);
 }
 
 // A segment on its way through the encoder: prepared (its bank pass and
@@ -856,12 +865,9 @@ static void FinishSegment(SegJob& j, const Files& files, const Opt& O, Pool& poo
     const double t3 = wall();
     Rd r(c.data(), c.data()+c.size());
     const Stats keep = g_st;
-    const bool nodev = g_nodev;
-    g_nodev = true;                              // by the host, which defines the format
-    g_prog.Step("verifying", n, true);
+    g_prog.Step("verifying", n, true);            // (by the host, which defines the format)
     const bool ok = DecodeSegment(r, mode|j.flags, n, pool)==Gather(*j.runs, files) && r.p==r.e;
     g_st = keep;
-    g_nodev = nodev;
     if( !ok ) die("verification failed: the decoded segment differs");
     g_st.verify_s += wall()-t3;
     if( O.verbose ) j.Say("  verified by decoding (%.1fs)\n", wall()-t3);
@@ -1009,7 +1015,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
   else for( auto& p : pieces ) segs.push_back({p});
   if( O.verbose ) say("%zu file(s), %zu piece(s), %zu segment(s)\n", files.size(), pieces.size(), segs.size());
   // the options that set the size and the speed, to compare runs of different builds
-  if( O.verbose ) say("options: -d %d -l %u -C %u -S %u -b %d -m %d -e %d -E %d -w %s -H %d,%d,%d\n", g_ocl ? O.device : -1, O.lanes, O.maxctx, O.s.cap, O.epoch, O.search,
+  if( O.verbose ) say("options: -d %d -l %u -C %u -S %u -b %d -m %d -e %d -E %d -w %s -H %d,%d,%d\n", g_ocl ? g_ocl->index : -1, O.lanes, O.maxctx, O.s.cap, O.epoch, O.search,
                       O.no.epochs, O.ft, !O.start_in.empty() ? O.start_in.c_str() : O.builtin ? "(built-in)" : "none", O.no.h, O.no.e, O.no.T);
   Wr out;
   out.put(kMagic, 4);
@@ -1073,6 +1079,7 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
 // to the file (FNV-1a goes byte by byte, 0.08 s for 100 MB, and writing 100 MB
 // took 0.23 s on Windows; the host waits for the device meanwhile).  A file is
 // open only while a part of it is written.  Discard: remove what was written
+// so far
 struct Sums {
   const Files& files;                            // each is there from its first run on
   const std::vector<size_t>& size;
@@ -1088,7 +1095,11 @@ struct Sums {
   void Done(uint f, size_t off, size_t len) { got[f].push_back({off, off+len}); }
   void Discard() {
     if( th.joinable() ) th.join();
-    for( size_t f = 0; f<files.size(); f++ ) if( made[f] ) remove(paths[f].c_str());
+    for( size_t f = 0; f<files.size(); f++ ) {
+      if( made[f] ) remove(paths[f].c_str());
+      if( at[f] ) got[f].push_back({0, at[f]});             // (what comes later starts over)
+      h[f] = 2166136261u; at[f] = 0; made[f] = 0;
+    }
   }
   // appends d[a, b) to file f, created at its start
   void Put(size_t f, size_t a, size_t b) {
@@ -1134,7 +1145,13 @@ static bool Tiled(std::vector<Piece>& runs, const std::vector<size_t>& size) {
   return at==size;
 }
 
-static void Decompress(const char* inp, const char* outp, int multi, int quiet, Pool& pool) {
+// what each backend did, for -v
+struct Did { std::string name; bool dev; int segs, lost; size_t bytes; double busy, core; };
+static std::vector<Did> g_did;
+
+// devs: the devices; host: it decodes beside them, not only what they cannot
+static void Decompress(const char* inp, const char* outp, int multi, int quiet, const std::vector<OclDev*>& devs, bool host, Pool& pool) {
+  const double ts = wall();
   std::vector<byte> a = ReadFile(inp);
   Rd r(a.data(), a.data()+a.size());
   const byte* mg = r.take(4);
@@ -1169,54 +1186,91 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     if( nm!=was ) say("gstt2: file %zu is another %s: it becomes %s\n", f, was.c_str(), nm.c_str());
     paths[f] = std::string(outp)+"/"+nm;
   }
+  // the output is one thread's: this one's, or one's that ends the process
   Sums* cur = 0;
-  g_on_die = [&cur] { if( cur ) cur->Discard(); };
+  std::recursive_mutex omx;
+  g_on_die = [&cur, &omx] { omx.lock(); if( cur ) cur->Discard(); };
   g_re.most = 2;                                 // (a new process starts over)
-  g_re.undo = g_on_die;
-  const size_t ns = size_t(r.var());
-  const byte* const segs = r.p;
-  qword all = 0;
-  for( size_t z : size ) all += z;
-  g_prog.Step(multi ? "extracting" : "decoding", all, true);
+  g_re.undo = [&cur] { if( cur ) cur->Discard(); };         // (the lock is its caller's)
+  // the segments' headers, before anything is decoded
+  const qword ns = r.var();
+  std::deque<DecJob> segs;
+  std::vector<Piece> all;
+  for( qword s = 0; s<ns; s++ ) {
+    segs.emplace_back();
+    DecJob& j = segs.back();
+    j.si = int(s);
+    const qword nr = r.var();
+    if( nr>size_t(r.e-r.p)/3 ) die("corrupt segment table");
+    j.runs.resize(nr);
+    qword n = 0;
+    for( auto& p : j.runs ) {
+      const qword fi = r.var(), off = r.var(), rest = r.var();
+      if( fi>=nf || off>size[fi] || rest>size[fi]-off ) die("corrupt segment table");
+      p.file = uint(fi); p.off = off; p.len = uint(size[fi]-off-rest);
+      n += p.len;
+    }
+    if( n>0xFFFFFFFFu ) die("corrupt segment table");
+    j.n = uint(n);
+    j.mode = int(r.u8());
+    if( j.mode&~(15|MODE_X86) || (j.mode&15)>MODE_BANK ) die("unknown segment mode %d", j.mode);
+    ParseSegment(r, j);
+    if( j.si==g_re.seg ) j.fails = g_re.fails[DEV_BANK];
+    all.insert(all.end(), j.runs.begin(), j.runs.end());
+    g_st.nseg[j.mode&15]++;
+    g_st.bytes[j.mode&15] += n;
+  }
+  if( !Tiled(all, size) ) die("corrupt segment table: the segments do not cover each file once");
+  if( r.p!=r.e ) die("corrupt archive: %zu bytes after the last segment", size_t(r.e-r.p));
+  std::vector<DecJob*> jobs;
+  for( DecJob& j : segs ) if( !Trivial(j) ) jobs.push_back(&j);
+  pool.Run(int(jobs.size()), [&](int k, int) { ParseNet(*jobs[k]); });
+  g_st.parse_s = wall()-ts;
+  qword tot = 0;
+  for( size_t z : size ) tot += z;
+  g_prog.Step(multi ? "extracting" : "decoding", tot, true);
   for( ;; ) {
     Sums sum(files, size, paths);
-    std::vector<Piece> done;
-    cur = &sum;
-    for( size_t s = 0; s<ns; s++ ) {
-      NewSegment(int(s));
-      const qword nr = r.var();
-      if( nr>size_t(r.e-r.p)/3 ) die("corrupt segment table");
-      std::vector<Piece> runs(nr);
-      qword n = 0;
-      for( auto& p : runs ) {
-        const qword fi = r.var(), off = r.var(), rest = r.var();
-        if( fi>=nf || off>size[fi] || rest>size[fi]-off ) die("corrupt segment table");
-        p.file = uint(fi); p.off = off; p.len = uint(size[fi]-off-rest);
-        n += p.len;
-      }
-      if( n>0xFFFFFFFFu ) die("corrupt segment table");
-      const int mode = int(r.u8());
-      if( mode&~(15|MODE_X86) || (mode&15)>MODE_BANK ) die("unknown segment mode %d", mode);
-      const double ts = wall();
-      const std::vector<byte> d = DecodeSegment(r, mode, uint(n), pool);
-      g_st.nseg[mode&15]++;
-      g_st.bytes[mode&15] += n;
+    { std::lock_guard<std::recursive_mutex> g(omx); cur = &sum; }
+    // a decoded segment's bytes into the files
+    auto put = [&](DecJob& j) {
+      std::lock_guard<std::recursive_mutex> g(omx);
+      if( j.mode&MODE_X86 ) X86Transform(j.d.data(), j.n, -1);
       qword o = 0;
-      for( auto& p : runs ) if( p.len ) {
+      for( auto& p : j.runs ) if( p.len ) {
         files[p.file].resize(size[p.file]);
-        std::copy_n(d.begin()+o, p.len, files[p.file].begin()+p.off);
+        std::copy_n(j.d.begin()+o, p.len, files[p.file].begin()+p.off);
         o += p.len;
         sum.Done(p.file, p.off, p.len);
-        done.push_back(p);
       }
+      std::vector<byte>().swap(j.d);
       sum.Go(false);
-      g_st.seg_s += wall()-ts;
+    };
+    std::vector<std::unique_ptr<Backend>> own;
+    std::vector<Backend*> be;
+#if GSTT_OPENCL
+    if( !g_nodev ) for( OclDev* d : devs ) if( BankCl::Width(*d) ) own.emplace_back(new DevBackend(*d));
+#endif
+    own.emplace_back(new HostBackend(pool));
+    own.back()->spare = !host && own.size()>1;
+    for( auto& b : own ) be.push_back(b.get());
+    Schedule S(be, jobs, omx);
+    S.Start();
+    for( DecJob& j : segs ) if( Trivial(j) ) { DoTrivial(j); put(j); }
+    for( size_t k = 0; k<jobs.size(); k++ ) put(*S.Next());
+    { std::lock_guard<std::recursive_mutex> g(omx); sum.Go(true); }
+    S.Stop();
+    int worked = 0;
+    double one = 0;
+    g_st.decoded = g_st.dev_decoded = 0;
+    g_did.clear();
+    for( auto& b : own ) {
+      g_st.decoded += b->bytes;
+      if( b->dev ) g_st.dev_decoded += b->bytes;
+      if( b->segs ) { worked++; one = b->core; }
+      if( b->segs || b->lost ) g_did.push_back({b->name, b->dev, b->segs, b->lost, b->bytes, b->busy, b->core});
     }
-    if( !Tiled(done, size) ) die("corrupt segment table: the segments do not cover each file once");
-    if( r.p!=r.e ) die("corrupt archive: %zu bytes after the last segment", size_t(r.e-r.p));
-    const double tc = wall();
-    sum.Go(true);
-    g_st.sum_s += wall()-tc;
+    g_st.decode_s = worked==1 ? one : S.last-S.first;
     size_t bad = 0;
     while( bad<nf && sum.h[bad]==sums[bad] ) bad++;
     if( bad==nf ) break;
@@ -1224,22 +1278,26 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     // a timing run of kernels that decode wrongly (GSTT2_CL_OPT=-DXA ...):
     // no second decoding by the host
     if( getenv("GSTT2_CL_TIMING") ) { say("gstt2: checksum mismatch in file %zu (GSTT2_CL_TIMING: kept)\n", bad); break; }
-    sum.Discard();                               // (the next try writes the files again)
-    cur = 0;
-    DropDev("the device decoded to a wrong checksum");      // the archive's fault, or the device's?
-    g_st = Stats();
-    r.p = segs;
+    {
+      std::lock_guard<std::recursive_mutex> g(omx);
+      sum.Discard();                             // (the next try writes the files again)
+      cur = 0;
+    }
+    DropDev("a device decoded to a wrong checksum");      // the archive's fault, or the device's?
+    for( DecJob* j : jobs ) j->Again();
     g_prog.Restart();
   }
+  g_st.all_s = wall()-ts;
   g_on_die = nullptr;
   g_re.undo = nullptr;
   g_prog.Stop();
-  size_t tot = 0;
-  for( auto& f : files ) tot += f.size();
-  if( !quiet ) fprintf(stderr, "%zu -> %zu bytes", a.size(), tot);
+  if( !quiet ) fprintf(stderr, "%zu -> %zu bytes", a.size(), size_t(tot));
   const double mbs = g_st.decoded/1e6/std::max(1e-9, g_st.decode_s);
-  if( !quiet && g_st.decoded ) fprintf(stderr, " (%.*f MB/s on the %s)", mbs<0.1 ? 3 : 1, mbs,
-                                       g_st.dev_decoded==g_st.decoded ? "device" : g_st.dev_decoded ? "device and the host" : "host");
+  int nd = 0;
+  for( auto& d : g_did ) nd += d.dev && d.segs;
+  const std::string on = nd>1 ? std::to_string(nd)+" devices" : "the device";
+  if( !quiet && g_st.decoded ) fprintf(stderr, " (%.*f MB/s on %s)", mbs<0.1 ? 3 : 1, mbs,
+                                       g_st.dev_decoded==g_st.decoded ? on.c_str() : g_st.dev_decoded ? (on+" and the host").c_str() : "the host");
 }
 
 static void Usage() {
@@ -1254,8 +1312,11 @@ static void Usage() {
     "              lists them).  Without it, with -d -1 (any N below 0) or an N\n"
     "              not listed, and where the device fails, the host does.  The\n"
     "              archives are the same format: either decodes them\n"
+    "  -d N,M,...  decode on several at once, -1 being the host: -d -1,0 on the host\n"
+    "              and device 0.  (Compression uses the first device listed)\n"
     "  -v          statistics    -q  quiet    -k  verify each segment by decoding it\n"
-    "  -t N        threads (all cores)\n"
+    "  -t N        threads (all cores).  Decoding on devices takes one of them for\n"
+    "              each, and one for the output if the host is left with 8 or more\n"
     "  -K dir      keep the OpenCL programs built in dir and load them from there\n"
     "              (NVIDIA: their PTX, with the build log in a .txt)\n"
     "compression options:\n"
@@ -1300,7 +1361,7 @@ static void Usage() {
   exit(1);
 }
 
-static void Report(char cmd, double secs) {
+static void Report(char cmd, double secs, const std::vector<OclDev*>& devs) {
   fprintf(stderr, "stats:\n  segments:");
   for( int m = 0; m<2; m++ ) if( g_st.nseg[m] ) fprintf(stderr, " %d %s (%zu B)", g_st.nseg[m], kModeName[m], g_st.bytes[m]);
   fprintf(stderr, "\n");
@@ -1311,12 +1372,16 @@ static void Report(char cmd, double secs) {
     if( g_st.verify_s ) fprintf(stderr, ", verification %.1fs", g_st.verify_s);
     fprintf(stderr, "\n");
   } else {
-    fprintf(stderr, "  decoding %.4fs, %zu B of %zu on the device\n", g_st.decode_s, g_st.dev_decoded, g_st.decoded);
-    // the host's own part: a segment's header, model and buffers, its kernels' builds, and its bytes into the files
-    fprintf(stderr, "  besides: segments %.3fs (with the kernels' builds), the checksums' and the output's rest %.3fs\n", std::max(0.0, g_st.seg_s-g_st.decode_s), g_st.sum_s);
+    fprintf(stderr, "  decoding %.4fs, %zu B of %zu on devices\n", g_st.decode_s, g_st.dev_decoded, g_st.decoded);
+    for( auto& d : g_did ) {
+      fprintf(stderr, "  %s: %d segment%s, %zu B in %.3fs (%.1f MB/s); %.3fs besides (transfers, the kernels' builds)", d.name.c_str(), d.segs, d.segs==1 ? "" : "s", d.bytes, d.core, d.bytes/1e6/std::max(1e-9, d.core), std::max(0.0, d.busy-d.core));
+      if( d.lost ) fprintf(stderr, "; %d that another was the first to decode", d.lost);
+      fprintf(stderr, "\n");
+    }
+    fprintf(stderr, "  the archive and its headers %.3fs, all %.3fs\n", g_st.parse_s, g_st.all_s);
   }
   fprintf(stderr, "  total %.2fs\n", secs);
-  if( g_ocl && g_ocl->ok ) g_ocl->Report(stderr);
+  for( OclDev* d : devs ) if( d->ok ) d->Report(stderr);
 }
 
 // gstt2 l -v: the kernels built on a device, and its memory's speed
@@ -1377,7 +1442,19 @@ int main(int argc, char** argv) {
       case 'M': O.s.M = atof(val()); break;
       case 'S': O.s.cap = uint(std::min(4294967295.0, std::max(1.0, atof(val())))); break;
       case 't': O.threads = atoi(val()); break;
-      case 'd': O.device = atoi(val()); break;
+      case 'd': {
+        O.devices.clear();
+        for( const char* p = val(); ; p++ ) {
+          char* e;
+          const long k = strtol(p, &e, 10);
+          if( e==p || (*e && *e!=',') || k>1000000 ) Usage();
+          const int d = k<0 ? -1 : int(k);
+          if( std::find(O.devices.begin(), O.devices.end(), d)==O.devices.end() ) O.devices.push_back(d);
+          if( !*(p = e) ) break;
+        }
+        if( O.devices.size()>Progress::SLOTS ) die("-d: at most %d devices", int(Progress::SLOTS));
+        break;
+      }
       case 'v': O.verbose++; break;
       case 'k': O.verify = 1; break;
       case 'K': g_cl_cache = val(); break;
@@ -1396,18 +1473,33 @@ int main(int argc, char** argv) {
   if( O.threads<=0 ) O.threads = int(std::thread::hardware_concurrency());
   if( O.threads<=0 ) O.threads = 1;
   if( O.quiet ) O.verbose = 0;
-  Pool pool;
-  pool.Init(O.threads);
   // (tells an old executable from a new one in a log)
   if( O.verbose ) fprintf(stderr, "gstt2 built " __DATE__ " " __TIME__ "\n");
-  OclDev dev;
-  if( O.device>=0 && strchr("cadx", cmd) ) {
+  // the devices: all of -d's to decode, the first of them to compress
+  std::deque<OclDev> own;
+  std::vector<OclDev*> devs;
+  const bool dec = cmd=='d' || cmd=='x';
+  bool host = O.devices.empty();
+  for( int n : O.devices ) {
+    if( n<0 ) { host = true; continue; }
+    if( !strchr("cadx", cmd) || (!dec && !own.empty()) ) continue;
+    own.emplace_back();
+    OclDev& dev = own.back();
+    dev.slot = int(own.size())-1;
     // (after a failure, in a new process: it may still need a while)
-    for( int k = 0; k<3 && g_re.total && !dev.Open(O.device, O.verbose); k++ ) { dev.Close(); std::this_thread::sleep_for(std::chrono::seconds(1<<k)); }
-    if( dev.ok || dev.Open(O.device, O.verbose) ) { g_ocl = &dev; if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", O.device, dev.name.c_str()); }
-    else fprintf(stderr, "gstt2: running on the host\n");
+    for( int k = 0; k<3 && g_re.total && !dev.Open(n, O.verbose); k++ ) { dev.Close(); std::this_thread::sleep_for(std::chrono::seconds(1<<k)); }
+    if( !dev.ok && !dev.Open(n, O.verbose) ) continue;
+    devs.push_back(&dev);
+    if( O.verbose ) fprintf(stderr, "opencl device %d: %s\n", n, dev.name.c_str());
   }
-  if( O.device<0 && O.verbose && strchr("cadx", cmd) ) fprintf(stderr, "gstt2: running on the host (no -d, or -d below 0)\n");
+  if( !devs.empty() ) g_ocl = devs[0];
+  else if( !own.empty() ) fprintf(stderr, "gstt2: running on the host\n");
+  else if( O.verbose && strchr("cadx", cmd) ) fprintf(stderr, "gstt2: running on the host (no -d, or -d below 0)\n");
+  int nd = 0;                                    // the devices that decode (a CPU's do not: the host is faster)
+  if( dec ) for( OclDev* d : devs ) nd += BankCl::Width(*d)>0;
+  Pool pool;
+  pool.Init(HostThreads(O.threads, nd));
+  if( nd && O.verbose ) fprintf(stderr, "threads: %d, %d for the devices, %d for the output, %d for the host's decoding%s\n", O.threads, nd, std::max(0, O.threads-nd-pool.n_threads), pool.n_threads, host ? "" : " (of what the devices cannot)");
   // the progress line, on a terminal
   g_line_stop = [] { g_prog.Stop(); };
   const double before = g_re.secs;               // what an earlier process took (relaunch.inc)
@@ -1416,18 +1508,18 @@ int main(int argc, char** argv) {
   const double t0 = wall();
   if( cmd=='c' ) { if( pos.size()!=2 ) Usage(); Compress({pos[0]}, pos[1].c_str(), O, pool); }
   else if( cmd=='a' ) { if( pos.size()<2 ) Usage(); Compress(std::vector<std::string>(pos.begin()+1, pos.end()), pos[0].c_str(), O, pool); }
-  else if( cmd=='d' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 0, O.quiet, pool); }
-  else if( cmd=='x' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 1, O.quiet, pool); }
+  else if( cmd=='d' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 0, O.quiet, devs, host, pool); }
+  else if( cmd=='x' ) { if( pos.size()!=2 ) Usage(); Decompress(pos[0].c_str(), pos[1].c_str(), 1, O.quiet, devs, host, pool); }
   else Usage();
   g_prog.Stop();
   const double secs = before+wall()-t0;
   if( !O.quiet ) fprintf(stderr, ", %.2fs\n", secs);
-  if( O.verbose ) Report(cmd, secs);
+  if( O.verbose ) Report(cmd, secs, devs);
   const double tc = wall();
   g_bankcl.reset();                              // before the device it runs on
   g_ocl = 0;
-  const bool cl = dev.ctx!=0;
-  dev.Close();
+  bool cl = false;
+  for( OclDev& d : own ) { cl = cl || d.ctx!=0; d.Close(); }
   if( O.verbose ) {
     if( cl ) fprintf(stderr, "  closed in %.2f s; ", wall()-tc);
     else fprintf(stderr, "  ");
