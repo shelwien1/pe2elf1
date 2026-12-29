@@ -276,6 +276,34 @@ inline int vdot(__global const int4* NV, __global const i64* NC, int mv, __local
 #endif
 
 #if PART==1
+// GSTT2_CL_OPT, to compare how the tables are read (the results are the same).
+// LSQ: the first layer's outputs squashed only on the way that the bits took,
+// 16 values of a half's 75, instead of with the second layer.  SQH: squash
+// from its upper half, 6 KB of 12.  NQC: a node's row computed, not from 2 KB.
+// TBC: the tables in constant memory, which has caches of its own
+#ifdef TBC
+#define TMEM __constant
+#else
+#define TMEM __global
+#endif
+#ifdef SQH
+inline int squash(TMEM const ushort* SQ, int x) { const int v = SQ[STFLIM+abs(x)]; return x>=0 ? v : max(65536-v, 1); }
+#else
+inline int squash(TMEM const ushort* SQ, int x) { return SQ[STFLIM+x]; }
+#endif
+#ifdef NQC
+inline uint noderow(TMEM const ushort* NQ, uint v) {
+  const uint u = v>>2;
+  return ((v&3)*16+bk_nq(u))*40|((uint)(u>0)+(uint)(u>2)+(uint)(u>7))<<12|(uint)(u>0)<<15;
+}
+#else
+inline uint noderow(TMEM const ushort* NQ, uint v) { return NQ[v]; }
+#endif
+#ifdef LSQ
+#define LPO 1                              // (lpo: the second layer's alone)
+#else
+#define LPO 8
+#endif
 typedef char bk_lge_fits[BLKS*16>=8*SETS ? 1 : -1];   // lge in lps
 // LG>1: a warp's lanes, W work-items each.  The narrow stages (a byte's
 // fields, the matches, the bits, the 15 nodes' second layer) take one
@@ -287,7 +315,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
              __global const int4* TAB, __global uint* MRK, __global const short* MST, __global uint* MACC,
              __global const int4* WS, __global const int4* W2, __global int* GR, __global int* G2, __global uint* CNT, __global const ushort* APM,
              __global const uint* MHT, __global ushort* I1, __global ushort* I2,
-             __global const ushort* SQ, __global const short* ST, __global const ushort* PQ, __global const ushort* NQ, __global const short* SGT,
+             TMEM const ushort* SQ, TMEM const short* ST, TMEM const uchar* PQ, TMEM const ushort* NQ, TMEM const short* SGT,
              __global const short* TID, __global const char* FORCE, __global const uchar* SYM,
              __global const i64* NX, __global const int4* NH, __global const int4* NO, __global const int4* NV, __global const i64* NC,
              __global uint* RS, __global ushort* RT, __global uint* RY, __global uchar* RJ, __global uint* RM, __global ulong* PRF,
@@ -308,7 +336,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
   LMEM ALIGNED(8) int lps_[LG][BLKS*16];   // (before the name: MSVC's __declspec)
   LMEM int lpr_[LG][16], lsb_[LG][16], lzn_[LG][16], lzs_[LG][2*H], lsum_[LG][2*H], lg_[LG][1];
   LMEM short lo2_[LG][16*8], lz_[LG][H];
-  LMEM ushort lpo_[LG][16*8], lrw_[LG][16*8];
+  LMEM ushort lpo_[LG][16*LPO], lrw_[LG][16*8];
   LMEM uchar laj_[LG][16];           // by node, the entry of the final maps' rows to learn
   LMEM uint lmi_[LG][16*MAXK];       // by node and context: the map entry (bit 31: used)<<16, the run entry*2 + its bit (0: none)
   LMEM uint lF_[LG][F_N], lnib_[LG][1], li_[LG][16], lzz_[LG][1];
@@ -561,7 +589,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         const uint vn[4] = {v.x, v.y, v.z, v.w};
         EACH(j, 4) {
           const uint nd = cq[p]*4+j, dd = nd<2 ? 0 : nd<4 ? 1 : nd<8 ? 2 : 3;
-          en[p][j] = NQ[vn[j]&1023]+PQ[vn[j]>>20];
+          en[p][j] = noderow(NQ, vn[j]&1023)+PQ[vn[j]>>20];
           er[p][j] = (way>>nd)&1 ? (rn*8+hf*4+dd)*2+((sn>>(3-dd))&1) : 0;
         }
       }
@@ -626,20 +654,22 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
           if( s<S ) EACH(a, KP/16) z += lps[(a*S+s)*16+nd];
           o[s] = clip(z>>12, STLIM);
           lo2[nd*8+s] = (short)o[s];
-          lpo[nd*8+s] = SQ[STFLIM+o[s]];
+#ifndef LSQ
+          lpo[nd*8+s] = squash(SQ, o[s]);
+#endif
         }
         const int z = (w.x>>16)*o[0]+(w.y>>16)*o[1]+(w.z>>16)*o[2]+(w.w>>16)*o[3]+(w4.x>>16)*(S>4 ? o[4] : 77)+(S>4 ? (w4.y>>16)*77 : 0);
         const int f = clip(z>>12, STFLIM), oc = clip(f, STLIM)+2048, j = oc>>7, fr = oc&127;
         const uint e0 = cn*33+j, e1 = (256+(c1<<8|cn))*33+j, e2 = (256+65536+bk_ah2(c1<<8|c2, cn))*33+j;
         const uint p00 = APM[e0], p01 = APM[e0+1], p10 = APM[e1], p11 = APM[e1+1], p20 = APM[e2], p21 = APM[e2+1];
-        const int pm = SQ[STFLIM+f], id = TID[cn];
+        const int pm = squash(SQ, f), id = TID[cn];
         const int q = (int)(((p00*(128-fr)+p01*fr)>>7)+((p10*(128-fr)+p11*fr)>>7)+((p20*(128-fr)+p21*fr)>>7));
         const int pr = clamp((pm*2+q)/5, 4, 65535-3), sb = ST[pr>>4];
         lo2[nd*8+S] = 77;
-        lpo[nd*8+S] = (ushort)pm;
+        lpo[nd*LPO+LPO/8*S] = (ushort)pm;
         laj[nd] = (uchar)(j+(fr>>6));
         lsb[nd] = sb;
-        lpr[nd] = P.net && hf && id>=0 ? SQ[STFLIM+clip(((sb*(256+lg[0]))>>8)+lzn[nd], STFLIM)] : pr;
+        lpr[nd] = P.net && hf && id>=0 ? squash(SQ, clip(((sb*(256+lg[0]))>>8)+lzn[nd], STFLIM)) : pr;
       }
       TICK(4);
       if( P.net && !hf ) {
@@ -665,7 +695,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         LOC;
         TASKS(nd, 16, 0) if( nd ) {
           const int id = TID[treenode(c0, nd, depth(nd))];
-          if( id>=0 ) lpr[nd] = SQ[STFLIM+clip(((lsb[nd]*(256+lg[0]))>>8)+vdot(NV, NC, P.mv, VY, id), STFLIM)];
+          if( id>=0 ) lpr[nd] = squash(SQ, clip(((lsb[nd]*(256+lg[0]))>>8)+vdot(NV, NC, P.mv, VY, id), STFLIM));
         }
       }
       LOC;
@@ -717,7 +747,11 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       // none), the node and the gradients' place; once for the work-items of each
       TASKS(z, 4*S, 0) {
         const uint dd = z&3, s = z>>2, nd = nib>>(4-dd), bit = (nib>>(3-dd))&1;
+#ifdef LSQ
+        int er = act ? (int)(bit<<16)-squash(SQ, lo2[nd*8+s]) : 0;
+#else
         int er = act ? (int)(bit<<16)-lpo[nd*8+s] : 0;
+#endif
         if( abs(er)<P.gs )                                 // a bit it predicted well: 1 in 2^gl learn, by 2^gl
           er = P.gl && !((((t*P.nl+b+1)*0x9E3779B1u)+(hf*4+dd)*0x85EBCA6Bu)>>(32-P.gl)) ? er*(1<<P.gl) : 0;
         lge[z] = VEC2(int, er, (int)(lrw[nd*8+s]*KP2|nd<<24));
@@ -755,7 +789,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         const uint nd = nib>>(4-dd), bit = (nib>>(3-dd))&1, cn = treenode(c0, nd, dd);
 #if !defined(XC) && !defined(XA)
         atomic_inc(CN+(s==S ? P.so[S]+cn : lrw[nd*8+s]));
-        atomic_add(G2+cn*8+s, bk_grad(lo2[nd*8+s], (int)(bit<<16)-lpo[nd*8+S], P.s1));
+        atomic_add(G2+cn*8+s, bk_grad(lo2[nd*8+s], (int)(bit<<16)-lpo[nd*LPO+LPO/8*S], P.s1));
 #endif
       }
       if( act ) TASKS(dd, 4, 80) RJ[rec*8+hf*4+dd] = laj[nib>>(4-dd)];
@@ -1568,7 +1602,8 @@ struct BankCl {
     const size_t macc = maps*(8>>P.ws);
     // the constant tables
     const BTabs& T = Tb();
-    Table(SQ, T.sq, 2*ST_FLIM+2); Table(ST, T.st, 4096); Table(PQ, T.pq, 4096); Table(NQ, T.nq, 1024); Table(ISQ, T.isq, 1024);
+    Table(SQ, T.sq, 2*ST_FLIM+2); Table(ST, T.st, 4096); Table(NQ, T.nq, 1024); Table(ISQ, T.isq, 1024);
+    if( !b[PQ].m ) Put(PQ, std::vector<byte>(T.pq, T.pq+4096));
     if( !b[SGT].m ) { std::vector<short> v; for( int x : kSigT ) v.push_back(short(x)); for( int x : kTanhT ) v.push_back(short(x)); Put(SGT, v); }
     Put(CX, cx);
     Put(TID, std::vector<short>(tr.id, tr.id+256)); Put(FORCE, std::vector<signed char>(tr.force, tr.force+256)); Put(SYM, std::vector<byte>(tr.sym, tr.sym+256));

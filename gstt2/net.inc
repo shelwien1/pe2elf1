@@ -248,6 +248,15 @@ struct NetInt {
   }
   // the states after symbol sym[l] in lane s[l], for nb lanes
   void StepN(NetLane* const* s, const int* sym, int nb) const {
+#if defined(__AVX2__) && !(defined(__AVX512F__) && defined(__AVX512DQ__) && defined(__AVX512VL__))
+    bool narrow = true;                          // the multipliers fit 32 bits
+    for( int k = NT_ZX; k<=NT_CB; k++ ) narrow = narrow && M[k]==int(M[k]);
+    if( narrow ) for( ; nb>0; ) {
+      const int k = nb>=8 ? 8 : nb>=4 ? 4 : 1;
+      if( k==8 ) StepV<8>(s, sym); else if( k==4 ) StepV<4>(s, sym); else StepV<1>(s, sym);
+      s += k; sym += k; nb -= k;
+    }
+#endif
     for( int l0 = 0; l0<nb; l0 += 8 ) {
       const int k = std::min(8, nb-l0);
       switch( k ) {
@@ -257,6 +266,58 @@ struct NetInt {
       }
     }
   }
+#if defined(__AVX2__)
+  // StepB by AVX2, which has neither its 64-bit products nor its shift: the
+  // multipliers fit 32 bits, and with 256 on top the sums are positive.  The
+  // tables' values are read one at a time: computing them (8 parabolas give
+  // both tables exactly) took as long
+  template <int NB> void StepV(NetLane* const* s, const int* sym) const {
+    const int h = c.h, e = c.e;
+    ALIGN(64) int16_t rh[NB][NET_MAXH], z[NB][NET_MAXH], cc[NB][NET_MAXH];
+    ALIGN(64) int ax[NB][NET_MAXH], ah[NB][NET_MAXH];
+    const int16_t *xv[NB], *hv[NB], *rv[NB];
+    int *axp[NB], *ahp[NB];
+    for( int l = 0; l<NB; l++ ) {
+      xv[l] = w16[NT_E].data()+size_t(sym[l])*e; hv[l] = s[l]->h; rv[l] = rh[l];
+      axp[l] = ax[l]; ahp[l] = ah[l];
+    }
+    const __m256i one = _mm256_set1_epi16(256), r8 = _mm256_set1_epi16(128);
+    for( int g = 0; g<3; g++ ) {
+      const int* B = q[NT_ZB+g].data();
+      const int* tab = g<2 ? kSigT : kTanhT;
+      MatVecN<NB>(wi[NT_ZX+g].data(), h, e, xv, axp);
+      MatVecN<NB>(wi[NT_ZH+g].data(), h, h, g<2 ? hv : rv, ahp);
+      const __m256i m0 = _mm256_set1_epi64x(M[NT_ZX+g]), m1 = _mm256_set1_epi64x(M[NT_ZH+g]), m2 = _mm256_set1_epi64x(M[NT_ZB+g]);
+      const __m256i on = _mm256_set1_epi64x((1ll<<(NET_F-1))+(256ll<<NET_F)), top = _mm256_set1_epi64x((512ll<<NET_F)-1), no = _mm256_setzero_si256();
+      auto sum = [&](__m256i x, __m256i y, __m256i b) {
+        const __m256i t = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epi32(m0, x), _mm256_mul_epi32(m1, y)), _mm256_add_epi64(_mm256_mul_epi32(m2, b), on));
+        return _mm256_andnot_si256(_mm256_cmpgt_epi64(no, t), _mm256_blendv_epi8(t, top, _mm256_cmpgt_epi64(t, top)));
+      };
+      for( int l = 0; l<NB; l++ ) for( int i = 0; i<h; i += 16 ) {
+        ALIGN(32) int p[16];
+        ALIGN(32) int16_t v[16];
+        for( int j = i; j<i+16; j += 8 ) {
+          const __m256i x = _mm256_load_si256((const __m256i*)(ax[l]+j)), y = _mm256_load_si256((const __m256i*)(ah[l]+j)), b = _mm256_loadu_si256((const __m256i*)(B+j));
+          const __m256i u = sum(x, y, b), w = sum(_mm256_srli_epi64(x, 32), _mm256_srli_epi64(y, 32), _mm256_srli_epi64(b, 32));
+          _mm256_store_si256((__m256i*)(p+j-i), _mm256_blend_epi32(_mm256_srli_epi64(u, NET_F), _mm256_slli_epi64(w, 32-NET_F), 0xAA));
+        }
+        for( int j = 0; j<16; j++ ) v[j] = int16_t(tab[p[j]]);
+        const __m256i t = _mm256_load_si256((const __m256i*)v);
+        if( g==0 ) _mm256_store_si256((__m256i*)(z[l]+i), t);
+        else if( g==2 ) _mm256_store_si256((__m256i*)(cc[l]+i), t);
+        else _mm256_store_si256((__m256i*)(rh[l]+i), _mm256_srai_epi16(_mm256_add_epi16(_mm256_mullo_epi16(t, _mm256_loadu_si256((const __m256i*)(s[l]->h+i))), r8), 8));
+      }
+    }
+    // (sums of 256 parts of -128..127: they fit 16 bits)
+    for( int l = 0; l<NB; l++ ) for( int i = 0; i<h; i += 16 ) {
+      __m256i* const p = (__m256i*)(s[l]->h+i);
+      const __m256i zv = _mm256_load_si256((const __m256i*)(z[l]+i)), cv = _mm256_load_si256((const __m256i*)(cc[l]+i));
+      const __m256i t = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_sub_epi16(one, zv), _mm256_loadu_si256(p)), _mm256_mullo_epi16(zv, cv));
+      _mm256_storeu_si256(p, _mm256_srai_epi16(_mm256_add_epi16(t, r8), 8));
+    }
+    Out<NB>(s);
+  }
+#endif
   template <int NB> void StepB(NetLane* const* s, const int* sym) const {
     const int h = c.h, e = c.e;
     const long long half = 1ll<<(NET_F-1);
