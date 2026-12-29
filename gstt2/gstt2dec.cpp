@@ -19,7 +19,7 @@
 //     u8 mode: 0 stored, 1 modelled; +16: x86 branch targets are absolute
 //     the segment's bytes (its runs one after another), or if modelled
 //       var cs: the bytes of a lane (the last lane may be shorter)
-//       u8 network | gt<<1 | gn<<5, u8 lr, u8 lr2, u8 tb, u8 B, var R
+//       u8 network | gt<<1 | gn<<5 | wide<<7, u8 lr, u8 lr2, u8 tb, u8 B, var R
 //       u8 K, K x u8: the contexts, by their number in kPool
 //       var lo, var span, var bytes of a range coder's stream: the alphabet
 //         (256 adaptive bits), the lanes' compressed lengths-lo (raw bits)
@@ -33,6 +33,9 @@
 // layers -> three final maps, then the network's correction.  After it the
 // models learn from all of its bits at once, by rules that do not depend on
 // the bits' order.  gstt2's README.md has the reasons.
+// wide (lanes*B*8 > 65535): the sums of an epoch are kept in their integers.
+// Without it those of a segment with extreme data wrap around, and the
+// decoder has to do the same.
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -218,24 +221,23 @@ struct Tabs {
 static const Tabs T;
 
 // ---------------------------------------------------------------------------
-// How a probability learns: acc is the ones<<16 | the uses of the epoch
+// How a probability learns from its n uses in the epoch, e of them ones
 // ---------------------------------------------------------------------------
 // of full scale one, seen u times before: the mean over all uses
-static INLINE uint Mean(uint p, uint u, uint acc, int one) {
-  uint n = acc&0xFFFF, e = acc>>16;
+static INLINE uint Mean(uint p, uint u, uint n, uint e, int one) {
   if( n>4095 ) { const uint s = Log2(n)-11; n >>= s; e >>= s; }
   const i64 q = i64(p)+(((i64(e)*one-i64(n)*p)*T.rate[u+n])>>16);
   return q<0 ? 0 : q>one ? uint(one) : uint(q);
 }
-// a slot's node: probability 20 bits, uses 8 (+2), the last two bits
+// a slot's node: probability 20 bits, uses 8 (+2), the last two bits.  acc: e<<16 | n
 static INLINE uint Node(uint v, uint acc) {
   const uint n = acc&0xFFFF, e = acc>>16, u = (v>>2)&1023;
   const uint l = n==1 ? ((v<<1)&2)|e : e==n ? 3 : e==0 ? 0 : 2*e>=n ? 1 : 2;
-  return Mean(v>>12, u, acc, (1<<20)-1)<<12|std::min(u+n, 255u)<<2|l;
+  return Mean(v>>12, u, n, e, (1<<20)-1)<<12|std::min(u+n, 255u)<<2|l;
 }
 // an entry of a map: probability 22 bits, uses 10
-static INLINE uint MapUpd(uint v, uint acc) {
-  return Mean(v>>10, v&1023, acc, (1<<22)-1)<<10|std::min((v&1023)+(acc&0xFFFF), 1023u);
+static INLINE uint MapUpd(uint v, uint n, uint e) {
+  return Mean(v>>10, v&1023, n, e, (1<<22)-1)<<10|std::min((v&1023)+n, 1023u);
 }
 
 static INLINE uint Mix(uint h, uint v) { h = (h^v)*0x9E3779B1u; return h^(h>>15); }
@@ -276,7 +278,9 @@ struct Ctx {
   Buf<uint> tab;
   uint map[MAPN], run[RUNN];                     // node -> probability; run -> that its symbol goes on
   short ms[MAPN+2*RUNN];                         // their logits; a run's by the bit it expects
-  uint ac[MAPN+RUNN];                            // their uses in the epoch
+  // their uses in the epoch, the ones<<32: a node's entry may have one for
+  // every bit, up to 2048*16*8.  (Not wide: they wrap as they did in 16 bits)
+  qword ac[MAPN+RUNN];
   struct Use { uint at, h; };                    // a lookup: the slot | found<<31, the hash
   std::vector<Use> use;                          // two a byte
 
@@ -353,7 +357,7 @@ struct Ctx {
   // once, from all of its uses; one that no lookup found goes to the last
   // that would have it
   struct Ent { uint ix, last, use; };            // last: the lookup+1 | found<<30; use: its last one in uses
-  void Learn(const byte* Y, uint n) {
+  void Learn(const byte* Y, uint n, bool wide) {
     static std::vector<uint> hash, uses;         // uses: the one before<<4 | the four bits
     static std::vector<Ent> en;
     const int b = Log2Up(n)+1;
@@ -394,8 +398,13 @@ struct Ctx {
       }
     }
     ac[MAPN] = 0;                                // no run
-    for( int j = 0; j<MAPN; j++ ) if( ac[j] ) { map[j] = MapUpd(map[j], ac[j]); ac[j] = 0; SetMap(j); }
-    for( int j = 0; j<RUNN; j++ ) if( ac[MAPN+j] ) { run[j] = MapUpd(run[j], ac[MAPN+j]); ac[MAPN+j] = 0; SetRun(j); }
+    auto upd = [wide](uint& v, qword& a) {
+      uint n = uint(a), e = uint(a>>32);
+      if( !wide ) { e = n+(e<<16); n = e&0xFFFF; e >>= 16; }
+      v = MapUpd(v, n, e); a = 0;
+    };
+    for( int j = 0; j<MAPN; j++ ) if( ac[j] ) { upd(map[j], ac[j]); SetMap(j); }
+    for( int j = 0; j<RUNN; j++ ) if( ac[MAPN+j] ) { upd(run[j], ac[MAPN+j]); SetRun(j); }
   }
 };
 
@@ -576,6 +585,7 @@ struct Cfg {
   int gt = 0, gn = 0;                            // of the bits with an error under 128<<gt, the mixer's first layer
   int lr = 0, lr2 = 0;                           //   learns from 1 in 2^gn (0: none); the layers' rates, 1/1000
   int tb = 0, B = 0;                             // log2 of a table's slots, at most; bytes of an epoch, at most
+  bool wide = false;                             // the maps' counts do not wrap at 16 bits, the mixer's sums and weights at 32
   std::vector<byte> ctx;
 };
 
@@ -610,6 +620,7 @@ struct Bank {
   // in the pairs' order.  g: the epoch's gradients
   Buf<int> w, g;
   Buf<short> v;
+  int s1 = 0, s2 = 0, lim = 0;                   // wide: a gradient's shift (s2: the third set's), the weights' limit
   alignas(32) int w2[256][8], g2[256][8];        // the second layer, by the partial byte
   alignas(32) short v2[256][8];
   // the uses of rows: a partial byte's, order 1, order 2, the record's byte, the confidence's
@@ -630,6 +641,13 @@ struct Bank {
   Bank(const Cfg& cc, const Tree& t, const Net* nt, byte* out, uint size, int lanes) : c(cc), tree(t), net(nt), d(out), n(size), cs(cc.cs), R(cc.R),
       nl(lanes), K(int(cc.ctx.size())), ng((K+9)/8), S(cc.R ? 5 : 4), L(size_t(lanes)), cx(cc.ctx.size()) {
     const size_t r = size_t(nl)*c.B;
+    // (a gradient is below 2^19: 4096 fit an int; a row of the third set may
+    // get one for every bit of the epoch, others one for every byte)
+    if( c.wide ) {
+      while( (size_t(4096)<<s1)<r ) s1++;
+      while( (size_t(4096)<<s2)<r*8 ) s2++;
+      lim = (1<<30)-1;
+    }
     bool i2 = false;
     for( int k = 0; k<K; k++ ) {
       cx[k].Init(c.ctx[k], c.tb, R, uint(nl), r*2);
@@ -749,24 +767,29 @@ struct Bank {
     return a;
 #endif
   }
-  // a row's gradient: inputs times error e, (x*(e>>1)+64)>>7
-  template <int NG> INLINE void Grad(const short* x, int* q, int e) {
+  // a row's gradient: inputs times error e, (x*(e>>1)+64)>>7, or s bits less
+  template <int NG> static INLINE void Grad(const short* x, int* q, int e, int s) {
     e >>= 1;
 #if defined(__AVX2__)
-    const __m256i lo = _mm256_set1_epi32(e&0xFFFF), hi = _mm256_set1_epi32(int(uint(e)<<16)), r = _mm256_set1_epi32(64);
+    const __m256i lo = _mm256_set1_epi32(e&0xFFFF), hi = _mm256_set1_epi32(int(uint(e)<<16)), r = _mm256_set1_epi32(64<<s), c = _mm256_set1_epi32(7+s);
     for( int k = 0; k<NG; k++ ) {
       const __m256i y = _mm256_load_si256((const __m256i*)x+k);
       __m256i *a = (__m256i*)q+2*k, *b = a+1;
-      _mm256_store_si256(a, _mm256_add_epi32(_mm256_load_si256(a), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(y, lo), r), 7)));
-      _mm256_store_si256(b, _mm256_add_epi32(_mm256_load_si256(b), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(y, hi), r), 7)));
+      _mm256_store_si256(a, _mm256_add_epi32(_mm256_load_si256(a), _mm256_srav_epi32(_mm256_add_epi32(_mm256_madd_epi16(y, lo), r), c)));
+      _mm256_store_si256(b, _mm256_add_epi32(_mm256_load_si256(b), _mm256_srav_epi32(_mm256_add_epi32(_mm256_madd_epi16(y, hi), r), c)));
     }
 #else
-    for( int k = 0; k<NG*16; k += 16 ) for( int j = 0; j<8; j++ ) { q[k+j] = int(uint(q[k+j])+uint((x[k+2*j]*e+64)>>7)); q[k+8+j] = int(uint(q[k+8+j])+uint((x[k+2*j+1]*e+64)>>7)); }
+    for( int k = 0; k<NG*16; k += 16 ) for( int j = 0; j<8; j++ ) { q[k+j] = int(uint(q[k+j])+uint((x[k+2*j]*e+(64<<s))>>(7+s))); q[k+8+j] = int(uint(q[k+8+j])+uint((x[k+2*j+1]*e+(64<<s))>>(7+s))); }
 #endif
   }
   // a row steps by its gradient, once an epoch: rate lr/1000 over the square root of its u uses
   static INLINE i64 Rate(uint u, int lr) { const uint sh = u<1024 ? 0 : (Log2(u)-8)/2; return i64(((T.isq[u>>(2*sh)]>>sh)*uint(lr)*64/125)<<3); }
-  static INLINE void Step(int* w, int* g, int k, i64 r) {
+  static INLINE void Step(int* w, int* g, int k, i64 r, int s, int lim) {
+    if( lim ) {
+      for( int j = 0; j<k; j++ ) w[j] = int(std::min<i64>(lim, std::max<i64>(-lim, w[j]+((g[j]*r+(32768>>s))>>(16-s)))));
+      memset(g, 0, k*sizeof(int));
+      return;
+    }
     int j = 0;
 #if defined(__AVX2__)
     const __m256i q = _mm256_set1_epi64x(r), h = _mm256_set1_epi64x(32768);
@@ -784,7 +807,7 @@ struct Bank {
     const int W = ng*16;
     int* const p = &w[size_t(q)*W];
     short* const t = &v[size_t(q)*W];
-    Step(p, &g[size_t(q)*W], W, Rate(u, c.lr));
+    Step(p, &g[size_t(q)*W], W, Rate(u, c.lr), q>=S2 && q<S3 ? s2 : s1, lim);
     for( int k = 0; k<W; k += 16 ) for( int j = 0; j<8; j++ ) { t[k+2*j] = short(p[k+j]>>16); t[k+2*j+1] = short(p[k+8+j]>>16); }
   }
 
@@ -878,17 +901,17 @@ struct Bank {
             for( uint a : x.ah ) *e++ = (a+((oc+64)>>7))*2+bit;
             cf[x.cf]++;
             const int one = int(bit<<16), e2 = (one-int(T.sq[FLIM+o2]))>>1;
-            for( int k = 0; k<8; k++ ) g2[x.c0][k] = int(uint(g2[x.c0][k])+uint((y[k]*e2+64)>>7));
+            for( int k = 0; k<8; k++ ) g2[x.c0][k] = int(uint(g2[x.c0][k])+uint((y[k]*e2+(64<<s1))>>(7+s1)));
             const int gn = c.gn && !((x.pos*0x9E3779B1u+bt*0x85EBCA6Bu)>>(32-c.gn)) ? c.gn : -1;
             for( int s = 0; s<SS; s++ ) {
               int er = one-int(T.sq[FLIM+y[s]]);
               if( abs(er)<lim ) { if( gn<0 ) continue; er *= 1<<gn; }
-              Grad<NG>(X, &g[size_t(row[s])*(NG*16)], er);
+              Grad<NG>(X, &g[size_t(row[s])*(NG*16)], er, s==2 ? s2 : s1);
             }
             for( int k = 0; k<K; k++ ) {
-              uint* const ac = cx[k].ac;
-              ac[x.e[k]&4095] += (x.e[k]>>15)*(1+(bit<<16));        // (a node without a use taught nothing)
-              ac[MAPN+(x.g[k]>>1)] += 1+(uint(bit==(x.g[k]&1u))<<16);
+              qword* const ac = cx[k].ac;
+              ac[x.e[k]&4095] += (x.e[k]>>15)*(1+(qword(bit)<<32)); // (a node without a use taught nothing)
+              ac[MAPN+(x.g[k]>>1)] += 1+(qword(bit==(x.g[k]&1u))<<32);
             }
             for( int m = 0; m<NM; m++ ) if( x.me[m] ) *x.me[m] += 1+(uint(bit==x.mx[m])<<16);
             x.c0 = x.c0*2+bit;
@@ -916,9 +939,9 @@ struct Bank {
     nr = r;
   }
   void Learn(uint t0, uint eb) {
-    for( Ctx& x : cx ) x.Learn(Y.data(), nr*2);
+    for( Ctx& x : cx ) x.Learn(Y.data(), nr*2, c.wide);
     for( int m = 0; m<NM; m++ ) {
-      for( int j = 0; j<MATN; j++ ) if( mac[m][j] ) { mctr[m][j] = MapUpd(mctr[m][j], mac[m][j]); mac[m][j] = 0; }
+      for( int j = 0; j<MATN; j++ ) if( mac[m][j] ) { mctr[m][j] = MapUpd(mctr[m][j], mac[m][j]&0xFFFF, mac[m][j]>>16); mac[m][j] = 0; }
       const uint* h = mh[m].data();
       for( uint t = t0; t<t0+eb; t++ ) for( int b = 0; b<nl && t<Len(b); b++, h++ ) if( *h!=~0u ) mht[m][*h] = std::max(mht[m][*h], t*uint(nl)+uint(b)+1);
     }
@@ -933,13 +956,13 @@ struct Bank {
     for( uint k = 0; k<nt; k++ ) {
       if( k+16<nt ) PREFETCH(&apm[apt[k+16]]);
       const uint e = apt[k];
-      apm[e] = word(Mean(apm[e], 64, apc[e], 65535)); apc[e] = 0;
+      apm[e] = word(Mean(apm[e], 64, apc[e]&0xFFFF, apc[e]>>16, 65535)); apc[e] = 0;
     }
     // the mixer
     for( int k = 255; k>0; k-- ) C0[k] = C0[2*k]+C0[2*k+1];
     for( uint k = 1; k<256; k++ ) if( C0[k] ) {
       StepRow(k, C0[k]);
-      Step(w2[k], g2[k], 8, Rate(C0[k], c.lr2));
+      Step(w2[k], g2[k], 8, Rate(C0[k], c.lr2), s1, lim);
       for( int s = 0; s<8; s++ ) v2[k][s] = short(w2[k][s]>>16);
     }
     for( uint k = 0; k<1024; k++ ) StepRow(S2+k, cf[k]);
@@ -988,11 +1011,11 @@ template <class F> static void DecodeSegment(Rd& r, byte* out, uint n, F shown) 
   if( !cs || cs>n ) bad();
   c.cs = uint(cs);
   const uint flags = r.U8();
-  c.gt = (flags>>1)&15; c.gn = (flags>>5)&3;
+  c.gt = (flags>>1)&15; c.gn = (flags>>5)&3; c.wide = flags>>7;
   c.lr = int(r.U8()); c.lr2 = int(r.U8()); c.tb = int(r.U8()); c.B = int(r.U8());
   const qword R = r.Var();
   const uint K = r.U8();
-  if( flags>>7 || c.gt>9 || (c.gt && c.gt+c.gn>9) || c.tb<1 || c.tb>20 || c.B<1 || c.B>MAXB || (c.B&(c.B-1)) || R>(1u<<20) || K<6 || K>MAXC ) bad();
+  if( c.gt>9 || (c.gt && c.gt+c.gn>9) || c.tb<1 || c.tb>20 || c.B<1 || c.B>MAXB || (c.B&(c.B-1)) || R>(1u<<20) || K<6 || K>MAXC ) bad();
   c.R = uint(R);
   for( uint k = 0; k<K; k++ ) {
     const byte x = byte(r.U8());

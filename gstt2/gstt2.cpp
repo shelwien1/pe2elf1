@@ -282,7 +282,7 @@ static void CodeMask(BitIO& io, byte* mask) {
 // model: the network's bytes, empty without one
 static void PutBank(Wr& w, const BankCfg& c, const byte* mask, const std::vector<byte>& model, const std::vector<std::vector<byte>>& lanes) {
   w.var(c.csize);
-  w.u8(byte((model.empty() ? 0 : 1)|c.gt<<1|c.gn<<5));
+  w.u8(byte((model.empty() ? 0 : 1)|c.gt<<1|c.gn<<5|(c.Wide(uint(lanes.size())) ? 1<<7 : 0)));
   w.u8(byte(c.lr)); w.u8(byte(c.lr2)); w.u8(byte(c.tb)); w.u8(byte(c.B)); w.var(c.R);
   w.u8(byte(c.ctx.size()));
   for( byte k : c.ctx ) w.u8(k);
@@ -380,11 +380,11 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
   if( !cs || cs>n ) die("corrupt segment header");
   c.csize = uint(cs);
   const int flags = int(r.u8());
-  c.gt = (flags>>1)&15; c.gn = (flags>>5)&3;
+  c.gt = (flags>>1)&15; c.gn = (flags>>5)&3; c.wide = flags>>7;
   c.lr = int(r.u8()); c.lr2 = int(r.u8()); c.tb = int(r.u8()); c.B = int(r.u8());
   const qword R = r.var();
   const int K = int(r.u8());
-  if( flags>>7 || c.gt>9 || (c.gt && (128<<c.gt<<c.gn)>65536) || c.tb<1 || c.tb>20 || c.B<1 || c.B>BK_MAXB || (c.B&(c.B-1)) || R>(1u<<20) || K<6 || K>BK_MAXC ) die("corrupt segment header");
+  if( c.gt>9 || (c.gt && (128<<c.gt<<c.gn)>65536) || c.tb<1 || c.tb>20 || c.B<1 || c.B>BK_MAXB || (c.B&(c.B-1)) || R>(1u<<20) || K<6 || K>BK_MAXC ) die("corrupt segment header");
   c.R = uint(R);
   for( int k = 0; k<K; k++ ) { const int x = int(r.u8()); if( x>=BK_POOL || std::find(c.ctx.begin(), c.ctx.end(), byte(x))!=c.ctx.end() ) die("corrupt segment header"); c.ctx.push_back(byte(x)); }
   const uint nl = NChunks(n, c.csize);

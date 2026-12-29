@@ -1,16 +1,9 @@
 // clbank device file "contexts" [key=value...]: the bank on a device against
-// the host's: cost, code and decoding must be the same.  net=1: with a
+// the host's: cost, p, code and decoding must be the same.  net=1: with a
 // network of random weights (net=2: weights that fit a byte; 3: but for the gate's)
-#include "../common.inc"
-#include "../progress.inc"
-#include "../relaunch.inc"
-#include "../pool.inc"
-#include "../ac.inc"
-#include "../tabs.inc"
-#include "../net.inc"
-#include "../bank.inc"
-#include "../ocl.inc"
-#include "../bank_cl.inc"
+#define main gstt2_main
+#include "../gstt2.cpp"
+#undef main
 static std::vector<byte> Rf(const char* p) { std::vector<byte> d; FILE* f = fopen(p, "rb"); if( !f ) die("open %s", p); byte b[65536]; size_t k; while( (k = fread(b, 1, 65536, f))>0 ) d.insert(d.end(), b, b+k); fclose(f); return d; }
 int main(int ac, char** av) {
   auto d = Rf(av[2]);
@@ -24,6 +17,7 @@ int main(int ac, char** av) {
     const std::string k(av[i], q-av[i]);
     const int v = atoi(q+1);
     if( k=="nl" ) nl = v; else if( k=="B" ) c.B = v; else if( k=="R" ) c.R = v; else if( k=="tb" ) c.tb = v; else if( k=="net" ) rn = v; else if( k=="n" ) size = v; else if( k=="v" ) verb = v;
+    else if( k=="lr" ) c.lr = v; else if( k=="lr2" ) c.lr2 = v; else if( k=="wide" ) c.wide = v;
     else if( k=="steps" ) steps = uint(v);
     else if( k=="h" ) h = v; else if( k=="e" ) e = v; else die("%s?", av[i]);
   }
@@ -49,31 +43,27 @@ int main(int ac, char** av) {
   int bad = 0;
   // the host
   double t = wall();
-  std::unique_ptr<Bank> B(new Bank(c, n, tr, np));
-  const int hl = B->nl;
-  std::vector<std::vector<byte>> o(hl), o2;
+  const int hl = int(NChunks(n, c.csize));
+  std::vector<std::vector<byte>> o, o2;
   std::vector<word> du(size_t(n)*8), du2(size_t(n)*8);
-  if( steps==~0u ) B->dump = du.data();
-  B->Run<0>(d.data(), pool, 4, steps);
-  const double cost = B->Cost();
+  Bank B(n, c, tr, pool);
+  const double cost = 8*B.Costs(d.data(), &c, 1, steps, steps==~0u ? du.data() : 0)[0];
   if( steps!=~0u ) {
     const double t1 = wall();
     double dc = 0;
-    if( !C->Run(0, c, d.data(), n, tr, np, steps, 0, {}, 0, 0, &dc) ) die("cost: not run");
+    if( !C->Run(0, c, d.data(), n, tr, 0, steps, 0, {}, 0, 0, &dc) ) die("cost: not run");
     bad = fabs(dc-cost)>cost*1e-4+64;
     printf("%s W=%d nl=%d, %u steps: host %.0f B (%.1fs), device %.0f B (%.2fs)%s\n", av[2], C->W, hl, steps, cost/8, t1-t, dc/8, C->run_s, bad ? "  FAILED" : "");
     g_bankcl.reset();
     return bad;
   }
-  B.reset(new Bank(c, n, tr, np));
-  for( int b = 0; b<hl; b++ ) B->L[b].enc.Start(&o[b]);
-  B->Run<1>(d.data(), pool, 4);
+  CodeRecord(du, d.data(), n, c.csize, tr, np, pool, o, "coding");
   std::vector<byte> code;
   std::vector<uint> len;
-  for( int b = 0; b<hl; b++ ) { B->L[b].enc.Finish(); code.insert(code.end(), o[b].begin(), o[b].end()); len.push_back(uint(o[b].size())); }
+  for( auto& l : o ) { code.insert(code.end(), l.begin(), l.end()); len.push_back(uint(l.size())); }
   const double t1 = wall();
   double dc = 0;
-  if( !C->Run(0, c, d.data(), n, tr, np, ~0u, 0, len, 0, du2.data(), &dc) ) die("cost: not run");
+  if( !C->Run(0, c, d.data(), n, tr, 0, ~0u, 0, len, 0, du2.data(), &dc) ) die("cost: not run");
   const double r0 = C->run_s;
   size_t nd = 0;
   for( size_t k = 0; k<du.size(); k++ ) nd += du[k]!=du2[k] && tr.id[(256|d[k/8])>>(8-k%8)]>=0;
@@ -90,7 +80,10 @@ int main(int ac, char** av) {
   std::vector<byte> r(n);
   if( !C->Run(2, c, r.data(), n, tr, np, ~0u, code.data(), len, 0, 0, 0) ) die("decode: not run");
   bad |= r!=d;
-  printf("%s W=%d nl=%d: host %.0f B (%.1fs), device %.0f B, dump %zu differ, code %s, decode %s; %.2f %.2f %.2f s%s\n", av[2], C->W, hl, cost/8, t1-t, dc/8, nd, o==o2 ? "same" : "DIFFERS", r==d ? "OK" : "WRONG",
+  std::vector<byte> hr(n);
+  Bank(n, c, tr, pool).Decode(hr.data(), c, np, code.data(), len);
+  if( hr!=d ) { printf("the host decodes wrongly\n"); bad = 1; }
+  printf("%s W=%d nl=%d%s: host %.0f B (%.1fs), device %.0f B, dump %zu differ, code %s, decode %s; %.2f %.2f %.2f s%s\n", av[2], C->W, hl, c.Wide(uint(hl)) ? " wide" : "", cost/8, t1-t, dc/8, nd, o==o2 ? "same" : "DIFFERS", r==d ? "OK" : "WRONG",
          r0, r1, C->run_s, bad ? "  FAILED" : "");
   if( verb ) dev.Report(stdout);
   g_bankcl.reset();

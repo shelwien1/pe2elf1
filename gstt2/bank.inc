@@ -103,6 +103,30 @@ struct BankCfg {
   int B = 8;                     // bytes of an epoch, a power of two
   int gt = 0;                    // of the bits with |error| < 128<<gt (gt 1-9; 0: none), the first
   int gn = 0;                    // layer learns from 1 in 2^gn (0: none) of them, with 2^gn times the step
+  int wide = -1;                 // BRule's: 0 or 1 as an archive has it, -1: as the encoder decides
+  // An entry of a context's map, or a row of the third weight set, may be
+  // used for every bit of an epoch: from 65536 on its counts need more than 16
+  // bits, and the sums of so many gradients more than 32
+  bool Wide(uint lanes) const { return wide<0 ? qword(lanes)*uint(B)*8>0xFFFF : wide>0; }
+};
+
+// What keeps the sums of an epoch in their integers.  A gradient is less than
+// 2^19 as it is, so a row's may be 4096<<s of them, each shifted by s more.
+// Weights stay within +-4.0, where the sums of the products fit 32 bits with
+// up to 30 contexts too (trained on text or code they are below 1.6).  Not
+// wide: everything wraps around, as in the archives without the flag
+struct BRule {
+  bool wide;
+  int s1 = 0, s2 = 0;            // the shifts: s2 the third weight set's, s1 all others'
+  int lim = 0;                   // the weights' limit, 0: none
+  BRule(const BankCfg& c, uint lanes) : wide(c.Wide(lanes)) {
+    if( !wide ) return;
+    const uint n = lanes*uint(c.B);
+    while( (4096u<<s1)<n ) s1++;
+    while( (4096u<<s2)<n*8 ) s2++;
+    lim = (1<<30)-1;
+  }
+  int Shift(int s) const { return s==2 ? s2 : s1; }
 };
 
 // whether the bit bt of the byte at pos (t*lanes+lane+1), one with a small
@@ -279,8 +303,13 @@ struct BModel {
     return zero;
   }
   // the map and the runs learn from their uses, ac
-  void Learn(uint* ac) {
+  void Learn(qword* ac, bool wide) {
     ac[BK_MAPN] = 0;                             // no run
+    auto bk_map = [wide](uint v, qword a) {
+      uint n = uint(a), e = uint(a>>32);
+      if( !wide ) { e = n+(e<<16); n = e&0xFFFF; e >>= 16; }
+      return ::bk_map(v, n, e);
+    };
     for( int j = 0; j<BK_MAPN; j++ ) if( ac[j] ) { map[j] = bk_map(map[j], ac[j]); ac[j] = 0; SetMap(j); }
     for( int j = 0; j<BK_RUNN; j++ ) if( ac[BK_MAPN+j] ) { run[j] = bk_map(run[j], ac[BK_MAPN+j]); ac[BK_MAPN+j] = 0; SetRun(j); }
   }
@@ -377,7 +406,7 @@ struct Bank : BFront {
     AVec<uint> h[2], ix[2];      // by record: the halves' hashes, their slots
     AVec<int> in;                // by record and bit: the mixer's inputs, the map's | the run's<<16
     AVec<qword> cl;              // by record: the confidence, a byte per bit
-    AVec<uint> ac;               // the uses of the map's and the run's entries, by job or thread
+    AVec<qword> ac;              // the uses of the map's and the run's entries, the ones<<32, by job or thread
   };
   std::unique_ptr<Ctx> cx[BK_POOL];
   std::vector<Ctx*> use;
@@ -491,9 +520,9 @@ struct Bank : BFront {
   static INLINE uint MapAt(const BTabs& T, uint node) { return uint(T.nq[node&1023])+T.pq[node>>20]; }
   static INLINE int In(const short* ms, uint e, uint g) { return int(uint(word(ms[e&4095]))|uint(word(ms[BK_MAPN+g]))<<16); }
   // their uses with the bit: the entry's top bit says whether the node had any
-  static INLINE void Use(uint* ac, uint e, uint g, uint bit) {
-    ac[e&4095] += (e>>15)*(1+(bit<<16));
-    ac[BK_MAPN+(g>>1)] += 1+(uint(bit==(g&1))<<16);
+  static INLINE void Use(qword* ac, uint e, uint g, uint bit) {
+    ac[e&4095] += (e>>15)*(1+(qword(bit)<<32));
+    ac[BK_MAPN+(g>>1)] += 1+(qword(bit==(g&1))<<32);
   }
 
   // the bytes known: context x, the lanes of job q of chunks
@@ -508,7 +537,7 @@ struct Bank : BFront {
       h0[r] = h;
       h1[r] = bk_h2(h, 16u|uint(Y[r]>>4));
     }
-    uint* ac = &x.ac[size_t(q)*ACN];
+    qword* ac = &x.ac[size_t(q)*ACN];
     const int sh = 32-x.tb;
     for( size_t r = a; r<z; r++ ) {
       if( r+12<z ) for( uint h : {h0[r+12]>>sh, h1[r+12]>>sh} ) { __builtin_prefetch(x.tab.p+size_t(h)*16); __builtin_prefetch(x.tab.p+size_t(h^1)*16); }
@@ -536,9 +565,9 @@ struct Bank : BFront {
 
   // --- learning ---
   void LearnMaps(Ctx& x, int jobs) {
-    uint* ac = x.ac.p;
-    for( int q = 1; q<jobs; q++ ) { uint* p = ac+size_t(q)*ACN; for( int k = 0; k<ACN; k++ ) { ac[k] += p[k]; p[k] = 0; } }
-    x.Learn(ac);
+    qword* ac = x.ac.p;
+    for( int q = 1; q<jobs; q++ ) { qword* p = ac+size_t(q)*ACN; for( int k = 0; k<ACN; k++ ) { ac[k] += p[k]; p[k] = 0; } }
+    x.Learn(ac, BRule(*cand[0]->c, uint(nl)).wide);
   }
   // the slots of cut q of kc, by number
   void LearnSlots(Ctx& x, int q, int kc, SlotSum& su) {
@@ -562,7 +591,7 @@ struct Bank : BFront {
       for( int bt = 0; bt<8; bt++ ) if( x[bt]>=0 ) ac[x[bt]>>1] += 1+(uint(int((y>>(7-bt))&1)==(x[bt]&1))<<16);
       if( mh[q][r]!=~0u ) { uint& p = mht[q][mh[q][r]]; p = std::max(p, (t0+u)*uint(nl)+uint(b)+1); }
     }
-    for( int j = 0; j<BK_MATN; j++ ) if( ac[j] ) { uint& p = mctr[size_t(q)*BK_MATN+j]; p = bk_map(p, ac[j]); }
+    for( int j = 0; j<BK_MATN; j++ ) if( ac[j] ) { uint& p = mctr[size_t(q)*BK_MATN+j]; p = bk_map(p, ac[j]&0xFFFF, ac[j]>>16); }
   }
   // the final map a learns from its uses in the epoch, cut q of kc by row
   void LearnApm(Cand& C, int a, int q, int kc, const uint* ev, Thr& A) {
@@ -592,6 +621,7 @@ struct Bank : BFront {
   // sets' rows the second layer's
   void Step(Cand& C, const std::unique_ptr<Sum>* A, int na, uint a, uint z) {
     const int W = C.ng*16;
+    const BRule br(*C.c, uint(nl));
     auto rate = [](uint u, int lr) { const uint sh = bk_isqs(u); return bk_wrate(Tb().isq[u>>(2*sh)], sh, uint(lr)); };
     for( uint k = a; k<z; k++ ) {
       uint u = 0;
@@ -599,7 +629,7 @@ struct Bank : BFront {
         const uint q = k-Off(S);
         if( !(u = C0[q]) ) continue;
         for( int i = 1; i<na; i++ ) Move(A[i]->g2[q], A[0]->g2[q], 16);
-        BStep(A[0]->g2[q], C.w2[q], rate(u, C.c->lr2), 16);
+        BStep(A[0]->g2[q], C.w2[q], rate(u, C.c->lr2), 16, br.s1, br.lim);
         for( int s = 0; s<8; s++ ) C.v2[q][s] = short(C.w2[q][s]>>16);
         continue;
       }
@@ -611,7 +641,7 @@ struct Bank : BFront {
       const size_t o = size_t(k)*W;
       int* g = A[0]->g.p+o;
       for( int i = 1; i<na; i++ ) Move(A[i]->g.p+o, g, W);
-      BStep(g, C.w.p+o, rate(u, C.c->lr), W);
+      BStep(g, C.w.p+o, rate(u, C.c->lr), W, k>=Off(2) && k<Off(3) ? br.s2 : br.s1, br.lim);
       Tops(C.w.p+o, C.v.p+o, W);
     }
   }
@@ -674,11 +704,11 @@ struct Bank : BFront {
   // the second layer's error.  Of the bits with an error under lim (gt)
   // this one stands for 2^gn, or is left out (gn -1).  tail: the last group
   // has only its first four inputs
-  template <int NG, int SS> static INLINE void Grads(const int* x, int* G, const uint* row, int* g2, const int* o, int one, int e2, int lim, int gn, bool tail) {
+  template <int NG, int SS> static INLINE void Grads(const int* x, int* G, const uint* row, int* g2, const int* o, int one, int e2, int lim, int gn, bool tail, const BRule& br) {
     const word* sq = Tb().sq+ST_FLIM;
-    const __m256i r = _mm256_set1_epi32(64), z = _mm256_setzero_si256();
+    const __m256i z = _mm256_setzero_si256();
     const __m256i x2 = _mm256_slli_epi32(_mm256_load_si256((const __m256i*)o), 16), q2 = _mm256_set1_epi32(int(uint(e2>>1)<<16));
-    _mm256_store_si256((__m256i*)g2, _mm256_add_epi32(_mm256_load_si256((const __m256i*)g2), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(x2, q2), r), 7)));
+    _mm256_store_si256((__m256i*)g2, _mm256_add_epi32(_mm256_load_si256((const __m256i*)g2), _mm256_srav_epi32(_mm256_add_epi32(_mm256_madd_epi16(x2, q2), _mm256_set1_epi32(64<<br.s1)), _mm256_set1_epi32(7+br.s1))));
     __m256i e = _mm256_sub_epi32(_mm256_set1_epi32(one), _mm256_setr_epi32(sq[o[0]], sq[o[1]], sq[o[2]], sq[o[3]], SS==5 ? sq[o[4]] : one, one, one, one));
     const __m256i sm = _mm256_cmpgt_epi32(_mm256_set1_epi32(lim), _mm256_abs_epi32(e));
     e = gn<0 ? _mm256_andnot_si256(sm, e) : _mm256_blendv_epi8(e, _mm256_sll_epi32(e, _mm_cvtsi32_si128(gn)), sm);
@@ -692,9 +722,9 @@ struct Bank : BFront {
     }
     for( int s = 0; s<SS; s++ ) {
       __m256i* p = (__m256i*)(G+size_t(row[s])*(NG*16));
-      const __m256i qs = _mm256_set1_epi32(q[s]);
+      const __m256i qs = _mm256_set1_epi32(q[s]), r = _mm256_set1_epi32(64<<br.Shift(s)), c = _mm256_set1_epi32(7+br.Shift(s));
       for( int k = 0; k<2*NG-(tail ? 1 : 0); k++ )
-        _mm256_store_si256(p+k, _mm256_add_epi32(_mm256_load_si256(p+k), _mm256_srai_epi32(_mm256_add_epi32(_mm256_madd_epi16(xw[k], qs), r), 7)));
+        _mm256_store_si256(p+k, _mm256_add_epi32(_mm256_load_si256(p+k), _mm256_srav_epi32(_mm256_add_epi32(_mm256_madd_epi16(xw[k], qs), r), c)));
     }
   }
 #else
@@ -718,13 +748,13 @@ struct Bank : BFront {
     for( int k = 0; k<8; k++ ) a += uint(o[k]*v2[k]);
     return int(a);
   }
-  template <int NG, int SS> static INLINE void Grads(const int* x, int* G, const uint* row, int* g2, const int* o, int one, int e2, int lim, int gn, bool) {
-    for( int k = 0; k<8; k++ ) g2[k] = int(uint(g2[k])+uint(bk_grad(o[k], e2)));
+  template <int NG, int SS> static INLINE void Grads(const int* x, int* G, const uint* row, int* g2, const int* o, int one, int e2, int lim, int gn, bool, const BRule& br) {
+    for( int k = 0; k<8; k++ ) g2[k] = int(uint(g2[k])+uint(bk_grad(o[k], e2, br.s1)));
     for( int s = 0; s<SS; s++ ) {
       int e = one-int(Tb().sq[ST_FLIM+o[s]]);
       if( abs(e)<lim ) { if( gn<0 ) continue; e *= 1<<gn; }
       int* g = G+size_t(row[s])*(NG*16);
-      for( int k = 0; k<NG*16; k++ ) g[k] = int(uint(g[k])+uint(bk_grad(Inp(x, k), e)));
+      for( int k = 0; k<NG*16; k++ ) g[k] = int(uint(g[k])+uint(bk_grad(Inp(x, k), e, br.Shift(s))));
     }
   }
 #endif
@@ -738,9 +768,10 @@ struct Bank : BFront {
     uint* ev[3];
     const int lim, gn;
     const bool tail;
+    const BRule br;
     struct Bit { uint row[SS]; ALIGN(32) int o[8]; int o2; uint c0, id[3]; };
 
-    Mixer(const Cand& c, Sum& a, uint* const* e) : C(c), A(a), lim(c.c->gt ? 128<<c.c->gt : 0), gn(c.c->gn), tail(((c.K+1)&7)<2) {
+    Mixer(const Cand& c, Sum& a, uint* const* e, int nl) : C(c), A(a), lim(c.c->gt ? 128<<c.c->gt : 0), gn(c.c->gn), tail(((c.K+1)&7)<2), br(*c.c, uint(nl)) {
       for( int k = 0; k<3; k++ ) { ap[k] = c.apm[k].p; ev[k] = e[k]; }
     }
     // the bank's p of a bit
@@ -765,7 +796,7 @@ struct Bank : BFront {
       A.cf[cf]++;
       for( int a = 0; a<3; a++ ) ev[a][at] = q.id[a]*2+bit;
       const int one = int(bit<<16);
-      Grads<NG, SS>(x, A.g.p, q.row, A.g2[q.c0], q.o, one, one-int(Tb().sq[ST_FLIM+q.o2]), lim, gn && BSample(gn, pos, bt) ? gn : -1, tail);
+      Grads<NG, SS>(x, A.g.p, q.row, A.g2[q.c0], q.o, one, one-int(Tb().sq[ST_FLIM+q.o2]), lim, gn && BSample(gn, pos, bt) ? gn : -1, tail, br);
     }
     // P and Learn for the 8 bits of a known byte y; cd: which are coded, ~0
     // or 0.  (A bit forced by the alphabet is not coded, but the models still
@@ -822,7 +853,7 @@ struct Bank : BFront {
       _mm256_store_si256((__m256i*)e2, _mm256_sub_epi32(_mm256_slli_epi32(bit, 16), pq));
       for( uint bt = 0; bt<8; bt++ ) {
         A.cf[cf[bt]]++;
-        Grads<NG, SS>(X[bt], A.g.p, row[bt], A.g2[(256|y)>>(8-bt)], o[bt], int(((y>>(7-bt))&1)<<16), e2[bt], lim, gn && BSample(gn, pos, bt) ? gn : -1, tail);
+        Grads<NG, SS>(X[bt], A.g.p, row[bt], A.g2[(256|y)>>(8-bt)], o[bt], int(((y>>(7-bt))&1)<<16), e2[bt], lim, gn && BSample(gn, pos, bt) ? gn : -1, tail, br);
       }
 #else
       qword m[4] = {1, 1, 1, 1};
@@ -861,7 +892,7 @@ struct Bank : BFront {
   }
   // --- the bytes known: configuration C, lanes a..z-1 ---
   template <int NG, int SS> void Mix(Cand& C, int a, int z, Sum& A, uint* const* ev) {
-    Mixer<NG, SS> M(C, A, ev);
+    Mixer<NG, SS> M(C, A, ev, nl);
     const int K = C.K;
     ALIGN(32) static const int zero[8] = {}, bias[8] = {77, 77, 77, 77, 77, 77, 77, 77};
     const int* sp[NG*8];
@@ -913,7 +944,7 @@ struct Bank : BFront {
   // --- decoding: lanes a..z-1, at most LC, of thread me ---
   enum { LC = 8 };
   template <int NG, int SS> void Dec(Cand& C, int a, int z, int me, uint* const* ev) {
-    Mixer<NG, SS> M(C, *sum[me], ev);
+    Mixer<NG, SS> M(C, *sum[me], ev, nl);
     const BTabs& T = Tb();
     const int K = C.K;
     struct One {                                 // a lane's byte
@@ -928,7 +959,7 @@ struct Bank : BFront {
     };
     One o[LC];
     for( One& x : o ) { memset(x.X, 0, sizeof(x.X)); x.X[K+1] = 77; }
-    uint* ac[BK_MAXC];
+    qword* ac[BK_MAXC];
     for( int k = 0; k<K; k++ ) ac[k] = &use[k]->ac[size_t(me)*ACN];
     for( uint u = 0; u<eb; u++ ) {
       const uint t = t0+u;

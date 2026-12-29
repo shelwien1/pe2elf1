@@ -276,7 +276,7 @@ included; the `MB/s` of the closing line is the bank's time on the device.
 ### The decoder alone
 
 `gstt2dec.cpp` decodes the same archives on one thread, without OpenCL and
-without the other files (1,150 lines; `c++ -std=c++17 -O3 -march=native
+without the other files (1,180 lines; `c++ -std=c++17 -O3 -march=native
 gstt2dec.cpp`):
 
 ```
@@ -337,6 +337,39 @@ So the archive does not depend on the thread count, the vector width, the
 order the threads run in, or whether the host or a device does the work.
 Lanes of a match model point only at bytes from before the epoch, or at
 the lane's own bytes.
+
+**The sums of an epoch and their integers.** An epoch has up to
+lanes × B × 8 bits: 83,968 with the defaults, 262,144 at most. Counters by
+the bit's place in its byte get at most lanes × B of them (32,768), but an
+entry of a context's map, and a row of the third weight set (picked by the
+counts of five contexts), may be used for every bit. In segments of more
+than 65,535 bits an epoch, which the header flags:
+
+- the maps' uses and ones are counted in full, not in 16 bits each. The
+  device keeps its 32-bit atomics: it counts in 2, 4 or 8 copies, by the
+  bit's place, and `bk_upd` adds them up;
+- a gradient is shifted by s more bits, the least s for which 2^19 (its
+  bound) × the row's possible uses >> s stays below 2^31: 2 with the
+  defaults, 5 for the third set. The step makes up for it;
+- the mixers' weights stop at ±4.0. Trained on text, code or bitmaps they
+  stay below 1.6.
+
+Before, all three wrapped around, and only data with long runs of one state
+got that far. 8 MB of zeros with a random byte in 1 of 100 (some 168,500
+bytes of information), bank alone:
+
+| | wrapping | map counts | and gradients | and weights |
+|---|---|---|---|---|
+| 2,048 lanes, `-b 16` | 467,009 | 341,113 | 215,871 | 179,507 |
+| 1,312 lanes, `-b 8` (the defaults) | 176,361 | | | 174,004 |
+
+A count just past a multiple of 65,536 leaves fewer uses than ones, and the
+entry says it is certain. A wrapped gradient steps a row anywhere, and a
+wrapped weight changes its sign (on a file like this one two sixteenths of
+the segment then took 73 KB each, most others 7). On the first 4 MB of enwik8 the bank's
+size changes by +19 bytes of 908,904, on 8 MB of a shared library by -3 of
+934,089. Segments below the limit are coded as before, and archives without
+the flag are decoded with the sums wrapping as they did.
 
 Models:
 
@@ -1224,15 +1257,18 @@ the epochs that are printed or may stop the training:
 
 There is no version field: a build reads archives of its own format.
 Archives of the earlier gstt2 ("GST2", the lockstep bank; "GST3", another
-arithmetic coder) are refused with a message. The decoder refuses a segment whose context tables would exceed
-1 GiB, the encoder's own limit.
+arithmetic coder) are refused with a message. Builds before the flag of
+128 refuse the segments that have it ("corrupt segment header"). The
+decoder refuses a segment whose context tables would exceed 1 GiB, the
+encoder's own limit.
 
 ```
 "GST4"  var nfiles  { var namelen, name, var size, u32 checksum }  var nsegs
 segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16 x86)
   raw:  the bytes
-  bank: var csize, u8 flags (1: network), u8 lr, u8 lr2, u8 tb, u8 B, var R,
-        u8 K, K × u8 context numbers,
+  bank: var csize, u8 flags (1: network; 2..30: gt << 1; 32..96: gn << 5;
+        128: the sums of an epoch do not wrap around), u8 lr, u8 lr2, u8 tb,
+        u8 B, var R, u8 K, K × u8 context numbers,
         var lo, var span, var hlen, hlen bytes of one coded stream:
           the alphabet mask, then each lane length - lo,
         [the network: u8 e/16, u8 h/16, 15 × signed var (each tensor's

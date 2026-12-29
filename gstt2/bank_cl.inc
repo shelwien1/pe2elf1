@@ -97,6 +97,8 @@ typedef struct {
   int gx;                               // W8: the gate has weights beyond a byte
   int ab, ab2;                          // log2 of the entries of the slots' sums, and of their second part
   int gs, gl;                           // of the bits with |error| < gs the first layer learns from 1 in 2^gl (0: none), the step 2^gl times
+  uint ws, mz;                          // the nodes' map counts bit b of a byte in its copy b>>ws, of mz entries
+  int s1, s2, lim;                      // BRule's
 } Par;
 typedef struct { uint seed, f[3], m[3], off, bits, pad[3]; } Ctx;
 typedef struct {
@@ -728,7 +730,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       if( act ) EACH(p, PC) if( ck[p]>=0 ) {               // bit cq of context ck
         const uint dd = cq[p], nd = nib>>(4-dd), bit = (nib>>(3-dd))&1, e = lmi[nd*MAXK+ck[p]];
 #if !defined(XM) && !defined(XA)
-        if( e>>31 ) atomic_add(MACC+ck[p]*MAPK+((e>>16)&0xFFF), 1+(bit<<16));
+        if( e>>31 ) atomic_add(MACC+((hf*4+dd)>>P.ws)*P.mz+ck[p]*MAPK+((e>>16)&0xFFF), 1+(bit<<16));
         if( e&0xFFFF ) atomic_add(MACC+ck[p]*MAPK+MAPN+((e&0xFFFF)>>1), 1+((uint)(bit==(e&1))<<16));
 #endif
 #if !defined(XK) && !defined(XA)
@@ -741,7 +743,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         const int2 g = lge[z];
         if( !g.x ) continue;
         const int x = lx.i[(g.y>>24)*KP2+j];
-        const int a = bk_grad((short)x, g.x), c = bk_grad(x>>16, g.x);
+        const int s = z>>2==2 ? P.s2 : P.s1, a = bk_grad((short)x, g.x, s), c = bk_grad(x>>16, g.x, s);
 #if !defined(XG) && !defined(XA)
         if( a|c ) { GADD((uint)(g.y&0xFFFFFF)+j, a, c); }
 #endif
@@ -753,7 +755,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         const uint nd = nib>>(4-dd), bit = (nib>>(3-dd))&1, cn = treenode(c0, nd, dd);
 #if !defined(XC) && !defined(XA)
         atomic_inc(CN+(s==S ? P.so[S]+cn : lrw[nd*8+s]));
-        atomic_add(G2+cn*8+s, bk_grad(lo2[nd*8+s], (int)(bit<<16)-lpo[nd*8+S]));
+        atomic_add(G2+cn*8+s, bk_grad(lo2[nd*8+s], (int)(bit<<16)-lpo[nd*8+S], P.s1));
 #endif
       }
       if( act ) TASKS(dd, 4, 80) RJ[rec*8+hf*4+dd] = laj[nib>>(4-dd)];
@@ -1005,8 +1007,15 @@ void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __globa
   q -= n;
   n = K*MAPK+MAXM*MATN;
   if( q<n ) {
-    const uint a = MACC[q];
-    if( a ) { const uint v = bk_map(MAP[q], a); MAP[q] = v; setst(MST, K, q, ST[v>>20]); MACC[q] = 0; }
+    // (an entry of the nodes' may be used for all bits of an epoch, up to
+    // lanes*B*8: each copy has at most 65535 of them)
+    const uint m = q<(uint)K*MAPK && q%MAPK<MAPN ? 8u>>P.ws : 1u;
+    uint c = 0, o = 0;
+    for( uint i = 0; i<m; i++ ) {
+      const uint a = MACC[i*P.mz+q];
+      if( a ) { c += a&0xFFFF; o += a>>16; MACC[i*P.mz+q] = 0; }
+    }
+    if( c|o ) { const uint v = bk_map(MAP[q], c, o); MAP[q] = v; setst(MST, K, q, ST[v>>20]); }
     return;
   }
   q -= n;
@@ -1015,7 +1024,8 @@ void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __globa
     const uint u = CNT[(ep&1)*P.rows+q/KP2];
     if( !u ) return;
     const uint sh = bk_isqs(u), r = bk_wrate(ISQ[u>>(2*sh)], sh, P.lr);
-    const int a = WT[q*2]+bk_wstep(GLO(q), r), c = WT[q*2+1]+bk_wstep(GHI(q), r);
+    const int s = q/KP2>=P.so[2] && q/KP2<P.so[3] ? P.s2 : P.s1;
+    const int a = bk_wstep(WT[q*2], GLO(q), r, s, P.lim), c = bk_wstep(WT[q*2+1], GHI(q), r, s, P.lim);
     WT[q*2] = a; WT[q*2+1] = c;
     GR[q*2] = 0; GR[q*2+1] = 0;
     WS[q] = (int)wpair(a, c);
@@ -1027,7 +1037,7 @@ void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __globa
     const uint u = CNT[(ep&1)*P.rows+P.so[S]+q/8];
     if( !u ) return;
     const uint sh = bk_isqs(u);
-    W2[q] += bk_wstep(G2[q], bk_wrate(ISQ[u>>(2*sh)], sh, P.lr2));
+    W2[q] = bk_wstep(W2[q], G2[q], bk_wrate(ISQ[u>>(2*sh)], sh, P.lr2), P.s1, P.lim);
     G2[q] = 0;
     return;
   }
@@ -1156,6 +1166,8 @@ struct BankCl {
     int gx;
     int ab, ab2;
     int gs, gl;
+    uint ws, mz;
+    int s1, s2, lim;
   };
   struct Ctx { uint seed, f[3], m[3], off, bits, pad[3]; };
   struct Lane {
@@ -1546,6 +1558,14 @@ struct BankCl {
       slots += 1u<<y.bits;
     }
     P.i2 = CtxUses2(c);
+    // the copies of the maps' counts: 1, or as many as keep each below 65536
+    // (an older archive's counts wrap, in one)
+    const size_t maps = size_t(K)*(BK_MAPN+BK_RUNN)+BK_MAXM*BK_MATN;
+    P.ws = 3; P.mz = uint(maps);
+    const BRule br(c, uint(nl));
+    if( br.wide ) while( P.ws && (nr<<P.ws)>0xFFFF ) P.ws--;
+    P.s1 = br.s1; P.s2 = br.s2; P.lim = br.lim;
+    const size_t macc = maps*(8>>P.ws);
     // the constant tables
     const BTabs& T = Tb();
     Table(SQ, T.sq, 2*ST_FLIM+2); Table(ST, T.st, 4096); Table(PQ, T.pq, 4096); Table(NQ, T.nq, 1024); Table(ISQ, T.isq, 1024);
@@ -1618,9 +1638,9 @@ struct BankCl {
     Need(DUMP, dump ? size_t(n)*8*sizeof(word) : 64);
     // the models
     const size_t sums = (size_t(1)<<P.ab)+(size_t(1)<<P.ab2);
-    const size_t maps = size_t(K)*(BK_MAPN+BK_RUNN)+BK_MAXM*BK_MATN, apms = size_t(256+65536+65536)*33, wts = size_t(P.rows-256)*KP;
+    const size_t apms = size_t(256+65536+65536)*33, wts = size_t(P.rows-256)*KP;
     Need(TAB, size_t(slots)*64); Need(AK, (sums+8)*8); Need(AS, sums*32);
-    Need(MAP, maps*4); Need(MST, (maps+size_t(K)*BK_RUNN)*2); Need(MACC, maps*4);
+    Need(MAP, maps*4); Need(MST, (maps+size_t(K)*BK_RUNN)*2); Need(MACC, macc*4);
     Need(WT, wts*4); Need(WS, wts*2); Need(GR, wts*4); Need(W2, 256*8*4); Need(G2, 256*8*4); Need(CNT, size_t(P.rows)*8);
     Need(APM, apms*2); Need(AACC, apms*4);
     Need(MHT, size_t(4*BK_MAXM)<<BK_MHB); Need(I1, size_t(nlp)*512); Need(I2, P.i2 ? size_t(nlp)*131072 : 64);
@@ -1629,7 +1649,7 @@ struct BankCl {
     if( !D.ok ) return false;
     D.Finish();
     const double t0 = wall();
-    Zero(kz, TAB, size_t(slots)*64); Zero(kz, AK, (sums+8)*8); Zero(kz, AS, sums*32); Zero(kz, MRK, (size_t(1)<<MKB)/4); Zero(kz, MACC, maps*4);
+    Zero(kz, TAB, size_t(slots)*64); Zero(kz, AK, (sums+8)*8); Zero(kz, AS, sums*32); Zero(kz, MRK, (size_t(1)<<MKB)/4); Zero(kz, MACC, macc*4);
     Zero(kz, GR, wts*4); Zero(kz, G2, 256*8*4); Zero(kz, CNT, size_t(P.rows)*8); Zero(kz, AACC, apms*4);
     if( prof ) Zero(kz, PRF, (size_t(nl)*(kNpf+32)*8+63)/64*64);
     Zero(kz, MHT, size_t(4*BK_MAXM)<<BK_MHB); Zero(kz, I1, size_t(nlp)*512); if( P.i2 ) Zero(kz, I2, size_t(nlp)*131072);

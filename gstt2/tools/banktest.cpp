@@ -1,12 +1,7 @@
 // banktest file [ctx names] [key=value...]: the bank alone, cost and round trip
-#include "../common.inc"
-#include "../progress.inc"
-#include "../pool.inc"
-#include "../ac.inc"
-#include "../tabs.inc"
-#include "../net.inc"
-#include "../bank.inc"
-#include "../x86.inc"
+#define main gstt2_main
+#include "../gstt2.cpp"
+#undef main
 static std::vector<byte> Rf(const char* p) { std::vector<byte> d; FILE* f = fopen(p, "rb"); if( !f ) die("open %s", p); byte b[65536]; size_t k; while( (k = fread(b, 1, 65536, f))>0 ) d.insert(d.end(), b, b+k); fclose(f); return d; }
 int main(int ac, char** av) {
   auto d = Rf(av[1]);
@@ -18,19 +13,19 @@ int main(int ac, char** av) {
   const uint n = d.size(); c.csize = (n+nl-1)/nl;
   Pool pool; pool.Init(nt);
   byte mask[256] = {}; for( byte x : d ) mask[x] = 1; if( getenv("FULL") ) memset(mask, 1, 256); Tree tr; tr.Build(mask); printf("coded nodes %d\n", tr.nn);
-  double t0 = wall();
-  std::unique_ptr<Bank> B(new Bank(c, n, tr));
-  double t1 = wall();
-  B->Run<0>(d.data(), pool, nt);
-  printf("%s: %.0f B  init %.2fs run %.2fs\n", av[1], B->Cost()/8, t1-t0, wall()-t1);
+  const double t0 = wall();
+  Bank B(n, c, tr, pool);
+  std::vector<word> rec(size_t(n)*8);
+  const double z = B.Costs(d.data(), &c, 1, ~0u, rec.data())[0];
+  printf("%s: %.0f B  %.2fs\n", av[1], z, wall()-t0);
   if( rt ) {
-    B.reset(new Bank(c, n, tr)); std::vector<std::vector<byte>> o(B->nl);
-    for( int b = 0; b<B->nl; b++ ) B->L[b].enc.Start(&o[b]);
-    B->Run<1>(d.data(), pool, nt); size_t z = 0;
-    for( int b = 0; b<B->nl; b++ ) { B->L[b].enc.Finish(); z += o[b].size(); }
-    std::vector<byte> r(n);
-    B.reset(new Bank(c, n, tr)); for( int b = 0; b<B->nl; b++ ) B->L[b].dec.Start(o[b].data(), o[b].data()+o[b].size());
-    t1 = wall(); B->Run<2>(r.data(), pool, nt == 1 ? 1 : nt);
-    printf("coded %zu, decode %.2fs %s\n", z, wall()-t1, r==d ? "OK" : "MISMATCH");
+    std::vector<std::vector<byte>> o;
+    const size_t k = CodeRecord(rec, d.data(), n, c.csize, tr, 0, pool, o, "coding");
+    std::vector<byte> code, r(n);
+    std::vector<uint> len;
+    for( auto& l : o ) { code.insert(code.end(), l.begin(), l.end()); len.push_back(uint(l.size())); }
+    const double t1 = wall();
+    Bank(n, c, tr, pool).Decode(r.data(), c, 0, code.data(), len);
+    printf("coded %zu, decode %.2fs %s\n", k, wall()-t1, r==d ? "OK" : "MISMATCH");
   }
 }
