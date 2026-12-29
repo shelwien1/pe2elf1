@@ -26,6 +26,10 @@
 //       with a network: u8 e/16, u8 h/16, 15 x svar multipliers, var bytes
 //         of a range coder's stream: the weights
 //       the lanes' streams, one after another
+// The runs cover every file, each byte once, and nothing follows the last
+// segment.  gn without gt has no effect.  The alphabet has a symbol; with one
+// alone nothing is coded: the lanes' streams are there, but not used.  R = 1
+// excludes contexts with r1,-1, the byte to be decoded.
 //
 // Decoding.  The lanes of a segment advance together, an epoch of up to B
 // bytes at a time.  In an epoch every bit is predicted from the models as the
@@ -49,6 +53,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -135,8 +140,10 @@ struct Rd {
   uint U32() { const byte* q = Take(4); return q[0]|q[1]<<8|q[2]<<16|uint(q[3])<<24; }
   qword Var() {
     qword x = 0;
-    for( int s = 0; s<64; s += 7 ) { const uint c = U8(); x |= qword(c&127)<<s; if( c<128 ) return x; }
-    die("bad varint");
+    for( int s = 0; s<63; s += 7 ) { const uint c = U8(); x |= qword(c&127)<<s; if( c<128 ) return x; }
+    const uint c = U8();                         // bit 63, the last one
+    if( c>1 ) die("bad varint");
+    return x|qword(c)<<63;
   }
   i64 SVar() { const qword x = Var(); return x&1 ? -i64((x+1)>>1) : i64(x>>1); }
 };
@@ -182,7 +189,7 @@ struct ABit {                                    // of the headers and the weigh
 
 // ---------------------------------------------------------------------------
 // Tables.  The doubles are far enough from the next integer (8e-5 at least)
-// for any IEEE exp and sqrt
+// for any IEEE exp, tanh and sqrt
 // ---------------------------------------------------------------------------
 enum { LIM = 2047, FLIM = 3071 };                // logits, 1/256 nat: of an input, of a result
 struct Tabs {
@@ -578,6 +585,8 @@ struct Net {
 // The bank
 // ---------------------------------------------------------------------------
 enum { MAXC = 32, MAXB = 16, MAXLANES = 2048, NM = 2, MHB = 18, MATN = 36*8, APR = 33 };
+// (uses and ones share 32 bits where a byte of the epoch is one use at most)
+static_assert(MAXLANES*MAXB<65536, "the packed counts need more than 16 bits");
 static const uint kMatch[NM] = {4, 8};           // the bytes a match starts from
 
 struct Cfg {
@@ -1020,6 +1029,7 @@ template <class F> static void DecodeSegment(Rd& r, byte* out, uint n, F shown) 
   for( uint k = 0; k<K; k++ ) {
     const byte x = byte(r.U8());
     if( x>=POOL || std::find(c.ctx.begin(), c.ctx.end(), x)!=c.ctx.end() ) bad();
+    if( R==1 && strstr(kPool[x], "r1,-1") ) bad();
     c.ctx.push_back(x);
   }
   const qword nl = (qword(n)+c.cs-1)/c.cs;
@@ -1036,6 +1046,7 @@ template <class F> static void DecodeSegment(Rd& r, byte* out, uint n, F shown) 
   qword tot = 0;
   for( uint& l : len ) { l = uint(lo)+hd.Raw(Log2Up(span+1)); if( l>lo+span ) bad(); tot += l; }
   const Tree tr(mask);
+  if( !tr.A ) bad();
   Net net;
   if( flags&1 ) net.Read(r, tr);
   const byte* code = r.Take(tot);
@@ -1084,6 +1095,13 @@ static void WriteFile(const std::string& path, const std::vector<byte>& d) {
   const bool ok = d.empty() || fwrite(d.data(), 1, d.size(), f)==d.size();
   if( fclose(f)!=0 || !ok ) die("cannot write %s", path.c_str());
 }
+// the same for all names of one file: here a and A may be one
+static std::string FileKey(std::string s) {
+#if defined(_WIN32) || defined(__APPLE__)
+  for( char& c : s ) if( c>='A' && c<='Z' ) c += 32;
+#endif
+  return s;
+}
 
 int main(int argc, char** argv) {
   const char cmd = argc==4 && argv[1][0] && !argv[1][1] ? argv[1][0] : 0;
@@ -1101,7 +1119,7 @@ int main(int argc, char** argv) {
   Rd r = {a.data(), a.data()+a.size()};
   const byte* mg = r.Take(4);
   if( memcmp(mg, "GST4", 4) ) die("%s is not a gstt2 archive%s", argv[2], memcmp(mg, "GST", 3) ? "" : " of this version");
-  struct File { std::string name; std::vector<byte> d; uint sum; };
+  struct File { std::string name; std::vector<byte> d; size_t size, at; uint sum; };
   const qword nf = r.Var();
   if( nf>(1u<<20) ) die("corrupt archive");
   if( cmd=='d' && nf!=1 ) die("%s holds %u files: use x", argv[2], uint(nf));
@@ -1114,7 +1132,8 @@ int main(int argc, char** argv) {
     f.name.assign((const char*)p, size_t(l));
     const qword sz = r.Var();
     if( sz>0xFFFFFFFFu ) die("corrupt archive");
-    f.d.resize(size_t(sz));
+    f.size = size_t(sz);                         // (memory when it gets its first bytes)
+    f.at = 0;
     f.sum = r.U32();
     all += sz;
   }
@@ -1129,15 +1148,16 @@ int main(int argc, char** argv) {
     const double s = secs();
     if( tty && s>last+0.2 ) { last = s; fprintf(stderr, "\r%3d%%  %.3f MB/s ", int(done*100/std::max<qword>(all, 1)), done/1e6/s); }
   };
+  struct Run { File* f; size_t off, len; };
+  std::vector<Run> runs, tiles;
   std::vector<byte> d;
   for( qword s = r.Var(); s>0; s-- ) {
-    struct Run { File* f; size_t off, len; };
-    std::vector<Run> runs;
+    runs.clear();
     qword n = 0;
     for( qword k = r.Var(); k>0; k-- ) {
       const qword f = r.Var(), off = r.Var(), rest = r.Var();
-      if( f>=nf || off>files[size_t(f)].d.size() || rest>files[size_t(f)].d.size()-off ) die("corrupt segment table");
-      runs.push_back({&files[size_t(f)], size_t(off), size_t(files[size_t(f)].d.size()-off-rest)});
+      if( f>=nf || off>files[size_t(f)].size || rest>files[size_t(f)].size-off ) die("corrupt segment table");
+      runs.push_back({&files[size_t(f)], size_t(off), size_t(files[size_t(f)].size-off-rest)});
       n += runs.back().len;
     }
     if( n>0xFFFFFFFFu ) die("corrupt segment table");
@@ -1148,8 +1168,17 @@ int main(int argc, char** argv) {
     else { const byte* p = r.Take(n); std::copy(p, p+n, d.begin()); shown(uint(n)); }
     if( mode&16 ) X86Back(d.data(), uint(n));
     const byte* p = d.data();
-    for( const Run& q : runs ) { std::copy(p, p+q.len, q.f->d.begin()+q.off); p += q.len; }
+    for( const Run& q : runs ) if( q.len ) {
+      q.f->d.resize(q.f->size);
+      std::copy(p, p+q.len, q.f->d.begin()+q.off);
+      p += q.len;
+      tiles.push_back(q);
+    }
   }
+  std::sort(tiles.begin(), tiles.end(), [](const Run& x, const Run& y) { return x.off<y.off; });
+  for( const Run& q : tiles ) { if( q.off!=q.f->at ) die("corrupt segment table"); q.f->at += q.len; }
+  for( const File& f : files ) if( f.at!=f.size ) die("corrupt segment table");
+  if( r.p!=r.e ) die("corrupt archive: %zu bytes after the last segment", size_t(r.e-r.p));
   for( size_t i = 0; i<files.size(); i++ ) {
     uint h = 2166136261u;
     for( byte x : files[i].d ) h = (h^x)*16777619u;
@@ -1162,10 +1191,14 @@ int main(int argc, char** argv) {
     mkdir(argv[3], 0777);
 #endif
   }
+  std::set<std::string> taken;
   for( size_t i = 0; i<files.size(); i++ ) {
     std::string nm = files[i].name;              // no directories, no drives
     nm.erase(0, nm.find_last_of("/\\")+1);
     if( nm.empty() || nm=="." || nm==".." || nm.find(':')!=std::string::npos ) nm = "file"+std::to_string(i);
+    const std::string was = nm;
+    while( !taken.insert(FileKey(nm)).second ) nm += "-"+std::to_string(i);
+    if( nm!=was ) fprintf(stderr, "gstt2dec: file %zu is another %s: it becomes %s\n", i, was.c_str(), nm.c_str());
     WriteFile(cmd=='d' ? std::string(argv[3]) : std::string(argv[3])+"/"+nm, files[i].d);
   }
   const double t = secs();

@@ -127,6 +127,10 @@ struct BRule {
   int Shift(int s) const { return s==2 ? s2 : s1; }
 };
 
+// a use and its one share 32 bits in the counters by the bit's place, which
+// have at most one use a byte of the epoch
+static_assert(BK_MAXLANES*BK_MAXB<65536, "the packed counts need more than 16 bits");
+
 // whether the bit bt of the byte at pos (t*lanes+lane+1), one with a small
 // error, is the one in 2^gn that the first layer learns from
 static INLINE bool BSample(int gn, uint pos, uint bt) { return !((pos*0x9E3779B1u+bt*0x85EBCA6Bu)>>(32-gn)); }

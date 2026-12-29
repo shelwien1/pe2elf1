@@ -418,6 +418,8 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
   for( int k = 0; k<K; k++ ) { const int x = int(r.u8()); if( x>=BK_POOL || std::find(c.ctx.begin(), c.ctx.end(), byte(x))!=c.ctx.end() ) die("corrupt segment header"); c.ctx.push_back(byte(x)); }
   const uint nl = NChunks(n, c.csize);
   if( nl>BK_MAXLANES || TableBytes(c, int(nl))>BK_MAXTAB ) die("corrupt segment header");
+  // (the byte after the one a record of 1 back is the one to be decoded)
+  for( byte x : c.ctx ) if( R==1 && strstr(kPool[x], "r1,-1") ) die("corrupt segment header");
   const qword lo = r.var(), span = r.var();
   const size_t hl = size_t(r.var());
   const byte* hp = r.take(hl);
@@ -433,6 +435,7 @@ static void DecodeBank(Rd& r, byte* out, uint n, Pool& pool) {
   for( auto& l : len ) { l = uint(lo)+io.Raws(0, nb); if( l>lo+span ) die("corrupt segment header"); }
   Tree tr;
   tr.Build(mask);
+  if( !tr.A ) die("corrupt segment header");
   std::unique_ptr<NetInt> net;
   if( flags&1 ) {
     NetShape sh;
@@ -954,16 +957,22 @@ static const char* BaseName(const char* p) {
   return b;
 }
 
+// the same for all names of one file: here a and A may be one
+static std::string FileKey(std::string s) {
+#if defined(_WIN32) || defined(__APPLE__)
+  for( char& c : s ) if( c>='A' && c<='Z' ) c += 32;
+#endif
+  return s;
+}
+
 static const char kMagic[] = "GST4";
 
 static void Compress(const std::vector<std::string>& in, const char* outp, const Opt& O, Pool& pool) {
   // an archive holds names without their directories
   std::vector<std::string> names;
   for( auto& p : in ) names.push_back(BaseName(p.c_str()));
-  std::vector<std::string> s = names;
-  std::sort(s.begin(), s.end());
-  const auto dup = std::adjacent_find(s.begin(), s.end());
-  if( dup!=s.end() ) die("two of the files are named %s: x would write one over the other", dup->c_str());
+  std::set<std::string> taken;
+  for( auto& s : names ) if( !taken.insert(FileKey(s)).second ) die("two of the files are named %s: x would write one over the other", s.c_str());
   for( const char* const* t : kStarts ) {           // a file's start (-w) replaces its class's
     NetStart s;
     if( !O.ft || !O.builtin ) break;
@@ -1065,7 +1074,8 @@ static void Compress(const std::vector<std::string>& in, const char* outp, const
 // took 0.23 s on Windows; the host waits for the device meanwhile).  A file is
 // open only while a part of it is written.  Discard: remove what was written
 struct Sums {
-  const Files& files;
+  const Files& files;                            // each is there from its first run on
+  const std::vector<size_t>& size;
   const std::vector<std::string>& paths;
   std::vector<uint> h;
   std::vector<size_t> at;                        // taken up to here
@@ -1073,7 +1083,7 @@ struct Sums {
   std::vector<char> made;                        // the file was created
   std::string err;                               // the thread's first failure
   std::thread th;
-  Sums(const Files& f, const std::vector<std::string>& p) : files(f), paths(p), h(f.size(), 2166136261u), at(f.size(), 0), got(f.size()), made(f.size(), 0) {}
+  Sums(const Files& f, const std::vector<size_t>& z, const std::vector<std::string>& p) : files(f), size(z), paths(p), h(f.size(), 2166136261u), at(f.size(), 0), got(f.size()), made(f.size(), 0) {}
   ~Sums() { if( th.joinable() ) th.join(); }
   void Done(uint f, size_t off, size_t len) { got[f].push_back({off, off+len}); }
   void Discard() {
@@ -1100,13 +1110,13 @@ struct Sums {
       size_t e = at[f], k = 0;
       for( ; k<g.size() && g[k].first<=e; k++ ) e = std::max(e, g[k].second);
       g.erase(g.begin(), g.begin()+k);
-      part[f] = {at[f], all ? files[f].size() : e};
+      part[f] = {at[f], all ? size[f] : e};
       at[f] = part[f].second;
     }
     auto run = [this, part] {
       for( size_t f = 0; f<part.size(); f++ ) {
         const size_t a = part[f].first, b = part[f].second;
-        if( b==a && (made[f] || b<files[f].size()) ) continue;          // (an empty file is made once)
+        if( b==a && (made[f] || b<size[f]) ) continue;          // (an empty file is made once)
         h[f] = ChecksumAdd(h[f], files[f].data()+a, b-a);
         Put(f, a, b);
       }
@@ -1115,6 +1125,14 @@ struct Sums {
     else th = std::thread(run);
   }
 };
+
+// whether the runs cover every file, each byte once
+static bool Tiled(std::vector<Piece>& runs, const std::vector<size_t>& size) {
+  std::vector<size_t> at(size.size(), 0);
+  std::sort(runs.begin(), runs.end(), [](const Piece& a, const Piece& b) { return a.off<b.off; });
+  for( auto& p : runs ) if( p.len ) { if( p.off!=at[p.file] ) return false; at[p.file] += p.len; }
+  return at==size;
+}
 
 static void Decompress(const char* inp, const char* outp, int multi, int quiet, Pool& pool) {
   std::vector<byte> a = ReadFile(inp);
@@ -1126,6 +1144,7 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   if( nf>(1u<<20) ) die("corrupt archive");
   std::vector<std::string> names(nf);
   Files files(nf);
+  std::vector<size_t> size(nf);                  // (memory for a file when it gets its first bytes)
   std::vector<uint> sums(nf);
   for( size_t f = 0; f<nf; f++ ) {
     const size_t l = size_t(r.var());
@@ -1133,17 +1152,21 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
     names[f].assign((const char*)p, l);
     const qword sz = r.var();
     if( sz>0xFFFFFFFFu ) die("corrupt archive");
-    files[f].resize(sz);
+    size[f] = size_t(sz);
     sums[f] = r.u32();
   }
   if( !multi && nf!=1 ) die("%s holds %zu files: use x", inp, nf);
   // where they go: written while the segments decode, removed if that fails
   std::vector<std::string> paths(nf);
+  std::set<std::string> taken;
   if( multi ) MakeDir(outp);
   for( size_t f = 0; f<nf; f++ ) {
     if( !multi ) { paths[f] = outp; continue; }
     std::string nm = BaseName(names[f].c_str());
     if( nm.empty() || nm=="." || nm==".." || nm.find(':')!=std::string::npos ) nm = "file"+std::to_string(f);
+    const std::string was = nm;
+    while( !taken.insert(FileKey(nm)).second ) nm += "-"+std::to_string(f);
+    if( nm!=was ) say("gstt2: file %zu is another %s: it becomes %s\n", f, was.c_str(), nm.c_str());
     paths[f] = std::string(outp)+"/"+nm;
   }
   Sums* cur = 0;
@@ -1153,10 +1176,11 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   const size_t ns = size_t(r.var());
   const byte* const segs = r.p;
   qword all = 0;
-  for( auto& f : files ) all += f.size();
+  for( size_t z : size ) all += z;
   g_prog.Step(multi ? "extracting" : "decoding", all, true);
   for( ;; ) {
-    Sums sum(files, paths);
+    Sums sum(files, size, paths);
+    std::vector<Piece> done;
     cur = &sum;
     for( size_t s = 0; s<ns; s++ ) {
       NewSegment(int(s));
@@ -1166,8 +1190,8 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
       qword n = 0;
       for( auto& p : runs ) {
         const qword fi = r.var(), off = r.var(), rest = r.var();
-        if( fi>=nf || off>files[fi].size() || rest>files[fi].size()-off ) die("corrupt segment table");
-        p.file = uint(fi); p.off = off; p.len = uint(files[fi].size()-off-rest);
+        if( fi>=nf || off>size[fi] || rest>size[fi]-off ) die("corrupt segment table");
+        p.file = uint(fi); p.off = off; p.len = uint(size[fi]-off-rest);
         n += p.len;
       }
       if( n>0xFFFFFFFFu ) die("corrupt segment table");
@@ -1178,10 +1202,18 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
       g_st.nseg[mode&15]++;
       g_st.bytes[mode&15] += n;
       qword o = 0;
-      for( auto& p : runs ) { std::copy_n(d.begin()+o, p.len, files[p.file].begin()+p.off); o += p.len; sum.Done(p.file, p.off, p.len); }
+      for( auto& p : runs ) if( p.len ) {
+        files[p.file].resize(size[p.file]);
+        std::copy_n(d.begin()+o, p.len, files[p.file].begin()+p.off);
+        o += p.len;
+        sum.Done(p.file, p.off, p.len);
+        done.push_back(p);
+      }
       sum.Go(false);
       g_st.seg_s += wall()-ts;
     }
+    if( !Tiled(done, size) ) die("corrupt segment table: the segments do not cover each file once");
+    if( r.p!=r.e ) die("corrupt archive: %zu bytes after the last segment", size_t(r.e-r.p));
     const double tc = wall();
     sum.Go(true);
     g_st.sum_s += wall()-tc;

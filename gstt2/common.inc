@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -161,8 +162,10 @@ struct Rd {
   uint u32() { uint x = u16(); return x|(u16()<<16); }
   qword var() {
     qword x = 0;
-    for( int s = 0; s<64; s += 7 ) { uint c = u8(); x |= qword(c&127)<<s; if( c<128 ) return x; }
-    die("bad varint");
+    for( int s = 0; s<63; s += 7 ) { uint c = u8(); x |= qword(c&127)<<s; if( c<128 ) return x; }
+    const uint c = u8();                         // bit 63, the last one
+    if( c>1 ) die("bad varint");
+    return x|qword(c)<<63;
   }
   long long svar() { qword x = var(); return (x&1) ? -(long long)((x+1)>>1) : (long long)(x>>1); }
   const byte* take(size_t n) { need(n); const byte* r = p; p += n; return r; }

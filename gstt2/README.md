@@ -1304,6 +1304,16 @@ segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16
 A coded stream ends without its last 0xFF bytes: the decoder reads 0xFF past
 the end.
 
+The runs cover every file, each byte once, and nothing follows the last
+segment. A var has 64 bits at most. The alphabet has at least one symbol; with
+one alone nothing is coded, and the lanes' streams (and the network) are there
+but not used. gn without gt has no effect. R = 1 excludes the contexts with
+`r1,-1` (41, 42, 47), which would be the byte to be decoded; the encoder's
+record lengths start at 4. The decoders refuse whatever breaks these rules.
+
+If two files of an archive have one name after all, `x` appends the later
+one's number to it and says so.
+
 ## Files
 
 | file | contents |
