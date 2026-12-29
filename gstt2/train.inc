@@ -37,6 +37,13 @@ static INLINE float hsum(v16f a) {
   const v4f c = __builtin_shufflevector(b, b, 0, 1, 2, 3)+__builtin_shufflevector(b, b, 4, 5, 6, 7), d = c+__builtin_shufflevector(c, c, 2, 3, 0, 1);
   return d[0]+d[1];
 }
+static INLINE v16f vabs(v16f a) { return (v16f)((v16w)a&0x7fffffffu); }
+// sums in double by 16 lanes, element i in lane i % 16, then lane by lane:
+// the same with any vectors' width, and not one chain of dependent adds (a
+// sum over a step group's weights as one chain was 7% of the training)
+typedef double v16d __attribute__((vector_size(128)));
+static INLINE v16d vd(v16f a) { return __builtin_convertvector(a, v16d); }
+static double Lanes(const v16d& a) { double s = 0; for( int l = 0; l<16; l++ ) s += a[l]; return s; }
 static INLINE v16f vmax(v16f a, v16f b) { return a>b ? a : b; }
 static INLINE v16f vmin(v16f a, v16f b) { return a<b ? a : b; }
 static INLINE v16f vround(v16f x) {           // to nearest, ties up: floor(x+0.5)
@@ -183,7 +190,7 @@ struct NetTrainer {
   double give_up = 0;                         // stop when model + data stays above this (bytes; 0: never)
   bool gave_up = false;
   long wins = 0;                              // windows trained by the last training loop
-  double dev_eval[2] = {-1, -1};              // the device's data bytes of the last weights and their average (-1: none)
+  double dev_eval[2] = {-1, -1};              // the training loop's data bytes of the last weights and their average (-1: none)
   std::string* log = 0;                       // -v's lines go here (0: to stderr)
 
   struct Grp {                                // a group's state between windows
@@ -200,7 +207,16 @@ struct NetTrainer {
     std::vector<v16f> px, ph, pr, pa;          // OG's panels of x, of h, of r*h, of the other side
     std::vector<v16s> h2, ix, ih, ir, ia;      // integer: the states as column pairs; OG's panels
     std::vector<int> sym;
+    // integer, by symbol: each lane and step's slot (the window's distinct
+    // symbols), each symbol's (-1: none yet), each slot's symbol; the gates'
+    // tables (3 x h x slots), the gradients' sums (3 x slots x h), the sums
+    // and E's rows 16 slots a vector, as pairs and as OG's panels
+    std::vector<int> slot, first, us;
+    std::vector<float> tab, dsum;
+    std::vector<v16f> di, ei;
+    std::vector<v16s> xs, pd, pe;
   };
+  enum { MAX_SLOTS = 272 };                    // 257 symbols, 16 a vector
   Act& Acts() const {
     static thread_local Act a;
     const size_t T = size_t(o.T), h = size_t(o.h)+OG_Q, e = size_t(o.e)+OG_Q;
@@ -214,6 +230,14 @@ struct NetTrainer {
       need2(a.h2, (T+1)*h); need2(a.ih, (T+1)*h); need2(a.ir, T*h); need2(a.ia, T*h); need2(a.ix, T*e); need2(a.ia, T*e);
       if( a.sym.size()<T*16 ) a.sym.resize(T*16);
     }
+    if( a.slot.size()<T*16 ) a.slot.resize(T*16);
+    if( a.first.empty() ) { a.first.assign(MAX_SLOTS, -1); a.us.resize(MAX_SLOTS); }
+    const size_t H = size_t(o.h), E = size_t(o.e);
+    if( a.tab.size()<3*H*MAX_SLOTS ) {
+      a.tab.resize(3*H*MAX_SLOTS); a.dsum.resize(3*H*MAX_SLOTS);
+      a.di.resize(3*H*(MAX_SLOTS/16)); a.pd.resize((H+OG_Q)*(MAX_SLOTS/16));
+    }
+    if( a.ei.size()<E*(MAX_SLOTS/16) ) { a.ei.resize(E*(MAX_SLOTS/16)); a.xs.resize(E*(MAX_SLOTS/16)); a.pe.resize((E+OG_Q)*(MAX_SLOTS/16)); }
     return a;
   }
 
@@ -505,12 +529,37 @@ struct NetTrainer {
       }
     }
   }
+  // row T of a table at the 16 lanes' slots
+  static INLINE v16f Gather(const float* T, const int* sl) {
+    const __m256 a = _mm256_i32gather_ps(T, _mm256_loadu_si256((const __m256i*)sl), 4);
+    const __m256 b = _mm256_i32gather_ps(T, _mm256_loadu_si256((const __m256i*)(sl+8)), 4);
+    v16f r;
+    memcpy(&r, &a, 32); memcpy((char*)&r+32, &b, 32);
+    return r;
+  }
+  // D[sl[l]][i] += g[i][l], h rows (a multiple of 8), lane by lane (8 x 8
+  // transposes)
+  static void AddCols(const v16f* g, int h, const int* sl, float* D) {
+    for( int f = 0; f<2; f++ ) for( int i0 = 0; i0<h; i0 += 8 ) {
+      __m256 r[8], t[8], u[8];
+      for( int k = 0; k<8; k++ ) r[k] = _mm256_loadu_ps((const float*)&g[i0+k]+f*8);
+      for( int k = 0; k<8; k += 2 ) { t[k] = _mm256_unpacklo_ps(r[k], r[k+1]); t[k+1] = _mm256_unpackhi_ps(r[k], r[k+1]); }
+      for( int k = 0; k<8; k += 4 ) {
+        u[k] = _mm256_shuffle_ps(t[k], t[k+2], 0x44); u[k+1] = _mm256_shuffle_ps(t[k], t[k+2], 0xEE);
+        u[k+2] = _mm256_shuffle_ps(t[k+1], t[k+3], 0x44); u[k+3] = _mm256_shuffle_ps(t[k+1], t[k+3], 0xEE);
+      }
+      for( int k = 0; k<4; k++ ) { r[k] = _mm256_permute2f128_ps(u[k], u[k+4], 0x20); r[k+4] = _mm256_permute2f128_ps(u[k], u[k+4], 0x31); }
+      for( int k = 0; k<8; k++ ) { float* d = D+size_t(sl[f*8+k])*h+i0; _mm256_storeu_ps(d, _mm256_add_ps(_mm256_loadu_ps(d), r[k])); }
+    }
+  }
 #else
   // without AVX2, the float products throughout (plain x86-64 builds did
   // not train the same model as AVX2 builds before either: no FMA)
   enum { INT_PRODUCTS = 0 };
   static void MVI(const int16_t*, int, int, const v16s*, v16f, v16f*, bool) {}
   static void OGI(float*, int, int, const v16s*, const v16s*, int, int, double) {}
+  static v16f Gather(const float*, const int*) { return vs(0); }
+  static void AddCols(const v16f*, int, const int*, float*) {}
 #endif
 
   static INLINE float Dot(const float* a, const float* b, int k) {
@@ -584,23 +633,57 @@ struct NetTrainer {
     const bool iq = qon && INT_PRODUCTS;
     const float sE = iq ? exp2f(P[NT_E].ls) : 1, sz = exp2f(P[NT_ZX].ls), sr = exp2f(P[NT_RX].ls), sc = exp2f(P[NT_CX].ls), so = exp2f(P[NT_O].ls);
     const float sa = ldexpf(1, -Bits(h));
-    const v16f ah = vs(ldexpf(1, Bits(h))), ax = vs(1/sE);
+    const v16f ah = vs(ldexpf(1, Bits(h)));
     v16s x2[NET_MAXE], r2[NET_MAXH], z2[NET_MAXH], c2[NET_MAXH];
-    if( iq ) Pairs(q.h.data(), h, ah, q.h2.data());
+    for( int t = 0; t<TT; t++ ) for( int l = 0; l<16; l++ ) {
+      const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
+      q.sym[t*16+l] = t0+t>=Len(lane) || t0+t==0 ? sh.A : tree.sym[d[i-1]];
+    }
+    // With the integer products, E's side is by symbol: the window's distinct
+    // symbols take a slot each, 16 slots a vector.  Forward, E's rows times
+    // the X matrices are tables, once per slot instead of once per lane and
+    // step (the same sums: a window of 512 bytes of text has about 100
+    // symbols).  Backward, the gradients are summed by slot (D), then
+    // multiplied by the X matrices (E's gradient) and by E's rows (theirs).
+    int m = 0, M = 0, NB = 0;
+    const int* slt = q.slot.data();
+    float *TZ = 0, *TR = 0, *TC = 0;
+    if( iq ) {
+      int* fs = q.first.data();
+      for( int k = 0; k<TT*16; k++ ) {
+        const int s = q.sym[k];
+        if( fs[s]<0 ) { fs[s] = m; q.us[m++] = s; }
+        q.slot[k] = fs[s];
+      }
+      for( int k = 0; k<m; k++ ) fs[q.us[k]] = -1;
+      NB = (m+15)/16; M = NB*16;
+      const int16_t* Ek = P[NT_E].k.data();
+      v16s* xs = q.xs.data();
+      for( int b = 0; b<NB; b++ ) for( int p = 0; p<e/2; p++ ) {
+        int32_t v[16];                           // E's integers as Pairs has them
+        for( int l = 0; l<16; l++ ) { if( b*16+l<m ) memcpy(&v[l], Ek+size_t(q.us[b*16+l])*e+2*p, 4); else v[l] = 0; }
+        memcpy(&xs[size_t(b)*e+2*p], v, 64);
+      }
+      TZ = q.tab.data(); TR = TZ+size_t(h)*M; TC = TR+size_t(h)*M;
+      const int16_t* K[3] = {P[NT_ZX].k.data(), P[NT_RX].k.data(), P[NT_CX].k.data()};
+      const float scl[3] = {sz*sE, sr*sE, sc*sE};
+      float* Tg[3] = {TZ, TR, TC};
+      for( int g = 0; g<3; g++ ) for( int b = 0; b<NB; b++ ) {
+        MVI(K[g], h, e, &xs[size_t(b)*e], vs(scl[g]), az, false);
+        for( int i = 0; i<h; i++ ) memcpy(Tg[g]+size_t(i)*M+b*16, &az[i], 64);
+      }
+      Pairs(q.h.data(), h, ah, q.h2.data());
+    }
     for( int t = 0; t<TT; t++ ) {
       v16f *x = &q.x[size_t(t)*e], *hp = &q.h[size_t(t)*h], *hn = hp+h;
       v16s* h2 = &q.h2[size_t(t)*h];
-      for( int l = 0; l<16; l++ ) {
-        const uint lane = uint(gi*16+l), i = lane*cs+t0+t;
-        const int s = t0+t>=Len(lane) || t0+t==0 ? sh.A : tree.sym[d[i-1]];
-        q.sym[t*16+l] = s;
-        for( int k = 0; k<e; k++ ) ((float*)x)[k*16+l] = E[size_t(s)*e+k];
-      }
+      const int* st = slt+t*16;
       if( iq ) {
-        Pairs(x, e, ax, x2);                     // E's integers
-        MVI(P[NT_ZX].k.data(), h, e, x2, vs(sz*sE), az, false); MVI(P[NT_ZH].k.data(), h, h, h2, vs(sz*sa), az, true);
-        MVI(P[NT_RX].k.data(), h, e, x2, vs(sr*sE), ar, false); MVI(P[NT_RH].k.data(), h, h, h2, vs(sr*sa), ar, true);
+        for( int i = 0; i<h; i++ ) { az[i] = Gather(TZ+size_t(i)*M, st); ar[i] = Gather(TR+size_t(i)*M, st); }
+        MVI(P[NT_ZH].k.data(), h, h, h2, vs(sz*sa), az, true);
+        MVI(P[NT_RH].k.data(), h, h, h2, vs(sr*sa), ar, true);
       } else {
+        for( int l = 0; l<16; l++ ) { const int s = q.sym[t*16+l]; for( int k = 0; k<e; k++ ) ((float*)x)[k*16+l] = E[size_t(s)*e+k]; }
         MV(P[NT_ZX].q.data(), h, e, x, az, false); MV(P[NT_ZH].q.data(), h, h, hp, az, true);
         MV(P[NT_RX].q.data(), h, e, x, ar, false); MV(P[NT_RH].q.data(), h, h, hp, ar, true);
       }
@@ -612,7 +695,8 @@ struct NetTrainer {
       }
       if( iq ) {
         Pairs(rh, h, ah, r2);
-        MVI(P[NT_CX].k.data(), h, e, x2, vs(sc*sE), ac, false); MVI(P[NT_CH].k.data(), h, h, r2, vs(sc*sa), ac, true);
+        for( int i = 0; i<h; i++ ) ac[i] = Gather(TC+size_t(i)*M, st);
+        MVI(P[NT_CH].k.data(), h, h, r2, vs(sc*sa), ac, true);
       } else { MV(P[NT_CX].q.data(), h, e, x, ac, false); MV(P[NT_CH].q.data(), h, h, rh, ac, true); }
       for( int i = 0; i<h; i++ ) {
         c[i] = 2.0f*vsig(2.0f*vmin(vmax(ac[i]+CB[i], l8), h8))-1.0f;
@@ -646,6 +730,8 @@ struct NetTrainer {
     for( int i = 0; i<h; i++ ) dhn[i] = bz[i] = br[i] = bc[i] = vs(0);
     const float* OT = P[NT_O].wt.data();
     float* gE = P[NT_E].g[gk].data();
+    float *DZ = q.dsum.data(), *DR = DZ+size_t(M)*h, *DC = DR+size_t(M)*h;
+    if( iq ) std::fill(DZ, DZ+3*size_t(M)*h, 0.f);
     for( int t = TT-1; t>=0; t-- ) {
       v16f *z = &q.z[size_t(t)*h], *r = &q.r[size_t(t)*h], *c = &q.c[size_t(t)*h];
       const v16f* hp = &q.h[size_t(t)*h];
@@ -678,16 +764,15 @@ struct NetTrainer {
       if( iq ) {
         Pairs(z, h, LaneScale(z, h, Bits(h), iz), z2); Pairs(r, h, LaneScale(r, h, Bits(h), ir), r2);
         MVI(P[NT_ZH].kt.data(), h, h, z2, iz*sz, dh, true); MVI(P[NT_RH].kt.data(), h, h, r2, ir*sr, dh, true);
-        MVI(P[NT_ZX].kt.data(), e, h, z2, iz*sz, dx, false); MVI(P[NT_RX].kt.data(), e, h, r2, ir*sr, dx, true);
-        MVI(P[NT_CX].kt.data(), e, h, c2, ic*sc, dx, true);
+        AddCols(z, h, slt+t*16, DZ); AddCols(r, h, slt+t*16, DR); AddCols(c, h, slt+t*16, DC);
       } else {
         MV(P[NT_ZH].wt.data(), h, h, z, dh, true);
         MV(P[NT_RH].wt.data(), h, h, r, dh, true);
         MV(P[NT_ZX].wt.data(), e, h, z, dx, false);
         MV(P[NT_RX].wt.data(), e, h, r, dx, true);
         MV(P[NT_CX].wt.data(), e, h, c, dx, true);
+        for( int l = 0; l<16; l++ ) { float* ge = gE+size_t(q.sym[t*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += ((const float*)dx)[k*16+l]; }
       }
-      for( int l = 0; l<16; l++ ) { float* ge = gE+size_t(q.sym[t*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += ((const float*)dx)[k*16+l]; }
       for( int k = 0; k<h; k++ ) dhn[k] = dh[k];
     }
     auto grad = [&](int k) { return P[k].g[gk].data(); };
@@ -697,16 +782,50 @@ struct NetTrainer {
       // int32 sums 2 lanes of T steps
       const int GO = 18-Log2Up(2*TT);
       const float ao = 4096;
-      v16s *ix = q.ix.data(), *ih = q.ih.data(), *ir2 = q.ir.data(), *ia = q.ia.data();
-      PackI<OGI_Q>(q.x.data(), e, TT, 1/sE, ix);
+      v16s *ih = q.ih.data(), *ir2 = q.ir.data(), *ia = q.ia.data();
       PackI<OGI_Q>(q.h.data(), h, TT+1, ao, ih);
       PackI<OGI_Q>(q.pr.data(), h, TT, ao, ir2);
       float g = WinScale(q.z.data(), size_t(TT)*h, GO);
-      PackI<OGI_P>(q.z.data(), h, TT, g, ia); OGI(grad(NT_ZX), h, e, ia, ix, TT, TT, sE/g); OGI(grad(NT_ZH), h, h, ia, ih, TT, TT+1, 1/(ao*g));
+      PackI<OGI_P>(q.z.data(), h, TT, g, ia); OGI(grad(NT_ZH), h, h, ia, ih, TT, TT+1, 1/(ao*g));
       g = WinScale(q.r.data(), size_t(TT)*h, GO);
-      PackI<OGI_P>(q.r.data(), h, TT, g, ia); OGI(grad(NT_RX), h, e, ia, ix, TT, TT, sE/g); OGI(grad(NT_RH), h, h, ia, ih, TT, TT+1, 1/(ao*g));
+      PackI<OGI_P>(q.r.data(), h, TT, g, ia); OGI(grad(NT_RH), h, h, ia, ih, TT, TT+1, 1/(ao*g));
       g = WinScale(q.c.data(), size_t(TT)*h, GO);
-      PackI<OGI_P>(q.c.data(), h, TT, g, ia); OGI(grad(NT_CX), h, e, ia, ix, TT, TT, sE/g); OGI(grad(NT_CH), h, h, ia, ir2, TT, TT, 1/(ao*g));
+      PackI<OGI_P>(q.c.data(), h, TT, g, ia); OGI(grad(NT_CH), h, h, ia, ir2, TT, TT, 1/(ao*g));
+      // by slot: the sums and E's rows, 16 slots a vector; E's gradient
+      // (each slot's sums times the X matrices, rounded as by lane); the X
+      // matrices' (the sums against E's rows: OGI with the slots as lanes
+      // and the vectors as steps)
+      v16f *di = q.di.data(), *ei = q.ei.data();
+      for( int k = 0; k<3; k++ ) for( int b = 0; b<NB; b++ ) for( int i = 0; i<h; i++ ) {
+        v16f v;
+        for( int l = 0; l<16; l++ ) v[l] = DZ[(size_t(k)*M+b*16+l)*h+i];
+        di[(size_t(k)*NB+b)*h+i] = v;
+      }
+      for( int b = 0; b<NB; b++ ) for( int j = 0; j<e; j++ ) {
+        v16f v;
+        for( int l = 0; l<16; l++ ) v[l] = b*16+l<m ? E[size_t(q.us[b*16+l])*e+j] : 0.f;
+        ei[size_t(b)*e+j] = v;
+      }
+      const int16_t* KT[3] = {P[NT_ZX].kt.data(), P[NT_RX].kt.data(), P[NT_CX].kt.data()};
+      const float stp[3] = {sz, sr, sc};
+      for( int b = 0; b<NB; b++ ) {
+        for( int k = 0; k<3; k++ ) {
+          const v16f* dk = di+(size_t(k)*NB+b)*h;
+          v16f inv;
+          Pairs(dk, h, LaneScale(dk, h, Bits(h), inv), z2);
+          MVI(KT[k], e, h, z2, inv*stp[k], dx, k>0);
+        }
+        for( int l = 0; l<16 && b*16+l<m; l++ ) { float* ge = gE+size_t(q.us[b*16+l])*e; for( int k = 0; k<e; k++ ) ge[k] += ((const float*)dx)[k*16+l]; }
+      }
+      v16s *pd = q.pd.data(), *pe = q.pe.data();
+      PackI<OGI_Q>(ei, e, NB, 1/sE, pe);
+      const int GB = std::min(14, 18-Log2Up(2*NB));
+      for( int k = 0; k<3; k++ ) {
+        const v16f* dk = di+size_t(k)*NB*h;
+        const float gd = WinScale(dk, size_t(NB)*h, GB);
+        PackI<OGI_P>(dk, h, NB, gd, pd);
+        OGI(grad(NT_ZX+k), h, e, pd, pe, NB, NB, sE/gd);
+      }
       g = WinScale(q.dy.data(), size_t(TT)*e, GO);
       PackI<OGI_P>(q.dy.data(), e, TT, g, ia); OGI(grad(NT_O), e, h, ia, ih+OGI_Q, TT, TT+1, 1/(ao*g));    // the state after the step
       float* gG = grad(NT_G);
@@ -736,12 +855,21 @@ struct NetTrainer {
   double ModelBits(int gr_, float* const* gr = 0, double* gs = 0, float scale = 0) const {
     const int* mem = kStepGrp[gr_];
     const float s = exp2f(P[mem[0]].ls), is = 1/s;
-    double sa = 0, z = 0, N = 0;
+    double N = 0;
+    v16d s16 = {};
+    v16i z16 = {};
     for( int m = 0; mem[m]>=0; m++ ) {
       const Ten& t = P[mem[m]];
-      N += double(t.q.size());
-      for( float x : t.q ) { const float a = fabsf(x)*is; sa += a; z += a<0.5f; }
+      const size_t n = t.q.size();
+      const float* q = t.q.data();
+      N += double(n);
+      size_t i = 0;
+      for( ; i+16<=n; i += 16 ) { const v16f a = vabs(ld(q+i))*is; s16 += vd(a); z16 -= a<0.5f; }
+      for( ; i<n; i++ ) { const float a = fabsf(q[i])*is; s16[i&15] += a; z16[i&15] += a<0.5f; }
     }
+    const double sa = Lanes(s16);
+    double z = 0;
+    for( int l = 0; l<16; l++ ) z += z16[l];
     const double nz = std::max(1.0, N-z);
     const double th = 1-1/std::max(1.0001, sa/nz);
     const double pz = std::min(1-1e-4, std::max(1e-4, z/N));
@@ -749,18 +877,28 @@ struct NetTrainer {
     if( gr ) {
       const double slope = -log2(th);
       const double c1 = std::max(slope, log2(pz)-log2((1-pz)*0.5*(1-th)));
-      double g = 0;
+      const float c1f = float(c1), slf = float(slope);
+      v16d g16 = {};
       for( int m = 0; mem[m]>=0; m++ ) {
         const Ten& t = P[mem[m]];
         float* G = gr[m];
-        for( size_t i = 0; i<t.w.size(); i++ ) {
-          const float x = t.w[i]*is;
-          const float sl = float(fabsf(x)<1 ? c1 : slope)*scale;
+        const float* w = t.w.data();
+        const size_t n = t.w.size();
+        size_t i = 0;
+        for( ; i+16<=n; i += 16 ) {
+          const v16f x = ld(w+i)*is, ax = vabs(x);
+          const v16f sl = (ax<1.0f ? vs(c1f) : vs(slf))*scale;
+          *(v16u*)(G+i) = ld(G+i)+(x>0.0f ? sl : -sl)*is;
+          g16 -= vd(sl*ax*0.693147f);
+        }
+        for( ; i<n; i++ ) {
+          const float x = w[i]*is;
+          const float sl = (fabsf(x)<1 ? c1f : slf)*scale;
           G[i] += (x>0 ? sl : -sl)*is;
-          g -= sl*fabsf(x)*0.693147f;
+          g16[i&15] -= sl*fabsf(x)*0.693147f;
         }
       }
-      *gs += g;
+      *gs += Lanes(g16);
     }
     return bits;
   }
@@ -814,10 +952,16 @@ struct NetTrainer {
     double gs = 0;
     if( qon ) {
       const float s = exp2f(L.ls), is = 1/s;
-      for( int m = 0; mem[m]>=0; m++ ) {
+      v16d g16 = {};
+      for( int m = 0; mem[m]>=0; m++ ) {               // through the rounding
         const Ten& t = P[mem[m]];
-        for( size_t i = 0; i<t.w.size(); i++ ) gs += gp[m][i]*(t.q[i]*is-t.w[i]*is)*s*0.693147f;   // through the rounding
+        const float *g = gp[m], *q = t.q.data(), *w = t.w.data();
+        const size_t n = t.w.size();
+        size_t i = 0;
+        for( ; i+16<=n; i += 16 ) g16 += vd(ld(g+i)*(ld(q+i)*is-ld(w+i)*is)*s*0.693147f);
+        for( ; i<n; i++ ) g16[i&15] += g[i]*(q[i]*is-w[i]*is)*s*0.693147f;
       }
+      gs = Lanes(g16);
       if( lamt>0 ) ModelBits(gk, gp, &gs, lamt*0.693147f/(nw*ns));
     }
     const float b1 = 0.9f, b2 = 0.999f, bc1 = 1-powf(b1, float(it+1)), bc2 = 1-powf(b2, float(it+1));
@@ -880,16 +1024,18 @@ struct NetTrainer {
     int w = 0, g0 = 0, g1 = 0;                  // the step's window and groups
     float lr = 0;
     bool upd = true, avg = false;               // in the updates; averaging the weights
+    int ev = 0;                                 // 1, 2: evaluating the last weights, their average; 3: done
     double t0 = 0;
   } hr;
   int HostNext() {
+    if( hr.ev ) return EvalNext();
     if( !hr.upd ) { hr.upd = true; return NT_GRPS; }
     if( !hr.tot ) { Host(true); hr.tot = long(o.epochs)*nw*ns; Quantize(); }
     else { hr.it++; g_prog.Add(1); }
     const long per = long(nw)*ns, q = hr.it%per;
     wins = hr.it;
     if( hr.it && !q && EpochEnd(int(hr.it/per)-1, TakeLoss(), hr.t0) ) return 0;
-    if( hr.it==hr.tot ) return 0;
+    if( hr.it==hr.tot ) return EvalNext();
     const double fr = double(hr.it)/hr.tot;
     if( !qon && fr>=o.qf ) { StartQuant(); Quantize(); }
     Schedule(fr);
@@ -898,7 +1044,21 @@ struct NetTrainer {
     hr.upd = false;
     return hr.g1-hr.g0;
   }
+  // after the training, the data's cost of the last weights and of their
+  // average for Finish, as jobs of a group's windows each (Eval's sums, in
+  // the same order): with the other networks' jobs, not one network after
+  // another with all threads (enwik8 on 16 threads: 0.7 s each, 17 s in all)
+  int EvalNext() {
+    if( hr.ev==0 ) { if( !qon ) StartQuant(); Quantize(); TakeLoss(); hr.ev = 1; return ng; }
+    if( hr.ev==1 ) {
+      dev_eval[0] = TakeLoss();
+      if( o.ema>0 && !P[0].avg.empty() ) { for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); hr.ev = 2; return ng; }
+    } else if( hr.ev==2 ) { dev_eval[1] = TakeLoss(); for( auto& t : P ) std::swap(t.w, t.avg); Quantize(); }
+    hr.ev = 3;
+    return 0;
+  }
   void HostJob(int k) {
+    if( hr.ev ) { for( int w = 0; w<nw; w++ ) Window(k, w, false); return; }
     if( !hr.upd ) { Window(hr.g0+k, hr.w, true); return; }
     Update(k, hr.it, hr.lr, hr.g0, hr.g1);
     for( int m = 0; kStepGrp[k][m]>=0; m++ ) {
@@ -919,8 +1079,8 @@ struct NetTrainer {
   double Finish(double t0) {
     if( gave_up ) { train_s = wall()-t0; dbytes = give_up; mbytes = 0; return 2*give_up+1; }
     if( !qon ) StartQuant();                    // too few windows: the model is integers anyway
-    // the data's cost of the weights: the device's (a batch's trainer), or
-    // the host's pass over the segment
+    // the data's cost of the weights: from the training loop (the device's,
+    // or the host's queue), or a pass over the segment
     auto eval = [&](int k) { if( dev_eval[k]<0 ) return Eval(); Quantize(); return dev_eval[k]; };
     double a = eval(0), m = Model();
     if( o.ema>0 && !P[0].avg.empty() ) {
