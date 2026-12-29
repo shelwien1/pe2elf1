@@ -1477,8 +1477,39 @@ As they were settled:
    | 6 | Together (5.4): the pre-pass alone handles raw data and crosses segments, the store and flag alone recoded, edited and similar images; on the tar 15,363,120 (`-s`) to 14,446,755 by the store and flag, 14,460,410 by all three (5.6 to 6.0 % in all, 95 % of the store's gain from exact copies; 15 of 424 camera files, 0.2 % of their bytes, are copies) (5.4, 6) | open |
    | 7 | Not tested by the review: a copy flag for lossless images (an exact copy costs about 400 bytes now); turned and cropped copies found in the store (equal dimensions only); the block match model across images (a logo or text again elsewhere in a later image); segment cuts placed to keep copies together; a larger ring for raw bytes (still 0.6 % a repeated byte); the stored image chosen by its thumbnail or by trial (5.5) | open |
 
-15. Memory that does not grow with the input or the output, the output written while the run goes
-    on: `STREAMING.md` (a plan, not started).
+15. Built (its steps S0 to S7, archive version 150; section 16's rows): memory that does not grow
+    with the input or the output, the output written while the run goes on: `STREAMING.md`.
+16. Open: the ideas of paq8pxd's JPEG model (https://github.com/kaitz/paq8pxd, commit `85107fe`:
+    `models/jpeg.cpp`, `predictors/predictorjpeg.cpp`, `prt/aerr.hpp`), read, neither built nor
+    run. It is of paq8px's descent (point 11, `doc/paq8px_JpegModel_design.md`), without paq8px's
+    pixel features: baseline images only, the Huffman code's bits predicted from 41 bit-history
+    contexts and 66 stationary maps, an inner mixer of 8 weight sets, 9 APMs, an outer mixer of 8
+    sets. Only what neither point 11 nor a section 16 row has is listed, in the order to be tried.
+    Tested as in point 11 (a prototype in a scratch copy, sizes on the quick set, the trained
+    start learnt on for a selector or an input of another meaning), and by the time of
+    decompressing, in paired runs: what costs time has to earn it. Little is to be expected of
+    any: the rows nearest to them gained less than 0.1 % each, most of them nothing.
+
+    | # | Idea (source) | Test | Status |
+    |---|---|---|---|
+    | 1 | The counters' own inputs to the final mixer, beside the first mixers' outputs (every context gives its inputs to `m` as well as to `m1`) | the final mixer's three unused inputs (`y[5]` to `y[7]`): the stretched counters of the family's two or three densest tables, or the sixteen's mean and the parametric input; weights from 0, then the start learnt on. No more memory, three products a decision. (The APMs' outputs there +0.019 %, three more first mixers' noise: both are made of the same mixers; the counters are not) | open |
+    | 2 | Whether the last decisions were missed, as a context (`x.Misses`, `jmiss`: a bit each for the last four, 1 where the probability was on the wrong side of 1/2; in four of the nine APMs and an outer weight set) | per family, the last 2 to 4 decisions' misses, or those of this slot's class: in `a0` or `a1` in place of `sur` and beside it, then in `m0`. `sur` (version 70) is the values' errors over the whole block so far; this is the last value's or two, and inside a value's exponent | open |
+    | 3 | Weight sets by the predictions and the values beside, not by the place: the west and the joint prediction's magnitudes together (`mcxt[7]`); the three nearest in-block values' magnitudes (`mcxt[6]`); which of the north's, the joint and the west's predictions are 0 (`ama`); the first column of blocks (`firstcol`) | `ac`'s `m0` or `m2` by three classes each of `c1` and `c8`; by which of the above and the left block's values here (`va`, `vl`) are 0; every family's `m0` by `has_a` and `has_l`, for small images. Rows of the mixers only: no time. (Point 11's #11 tried `orb`, `sur`, `gla`; wider `m0` to `m2` of `ed` by `ei` and `pbl` were noise) | open |
+    | 4 | APMs one after another, each refining the one before's output (two chains from the inner mixer's output, of two and of seven), not side by side | `a1` on `a0`'s output, the third as now, the blend's weights tuned again; or the third on the blend of the rest. The decoder then waits for each before it can look up the next, where the three are read together now: time first, and only if the size falls by 0.05 % or more | open |
+    | 5 | A learning rate steered by the errors (`ErrorInfo`: the last 16 errors' log2 squared and summed, and a mask of the last 32 steps up or down; a rate from 14 down to 2 as errors stay small and steady over 4,096 decisions, up by a quarter when they grow, and with it the error under which a mixer is left as it is) | per value family, a running mean of the coder's cost against a slower one: the first mixers' rate times 1.5 while the fast one is above, 0.75 while it is below and steady. A rate fixed for each image is worth 0.023 % at best (an oracle, section 16) and by the inputs' norm it lost; what is not known is a rate that moves within an image, over sky and then foliage | open |
+    | 6 | The image's column as a weight set and a context (`lmcxt[4]`, 1,024 columns; `mcxt[5]`, 64; `column / 2` with the place in a context) | `m0` or `m1` by 8 or 16 columns of the plane, in large images (rows that few decisions reach learn slowly, and 64 columns are 100 KB of weights a family). paq8px's own ablation gives its column contexts 0.02 % (`COMPARE.md`) | open, low |
+    | 7 | One counter for each place of the frame, over all the frames before (`MJPEGMap`: component and place, column, row, the code so far) | Motion JPEG from a fixed camera only: the kept part's value averaged over the last frames (a decaying mean per coefficient, 16 bits) as one more fit input beside the last frame's. Sequences come after photographs | open, low |
+
+    What else it has is in pjpg or was measured (section 16 unless it says otherwise): the block's
+    magnitudes so far (`ssum`: `act`), the blocks before's (`aa`, `al`), the run and the last value
+    (`run`, `lnz`), the co-located components' values, the predictions north, west and both, and
+    the next places' (`run_pred`, `adv_pred1` to `adv_pred3`: point 11's #3 and #10), in-block
+    neighbours to this place's step (#7), the sampling class (#18), bit histories, unstretched
+    inputs (+1.5 % in place of the stretched), stationary maps' confidence (#16), mixers left as
+    they are on small errors, a second final mixer, the APMs' outputs as inputs, a long match in
+    place of the model (copies and the block match model). A Huffman table's code lengths tell it
+    of the values' counts before it has seen them; pjpg does not code libjpeg's optimal table but
+    makes it from the values, so there is nothing to learn from it there.
 
 ## 16. As built
 
