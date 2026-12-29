@@ -1128,19 +1128,19 @@ Version 117 writes the value-set trials' choices into the archive. Since version
 quantized plane of 4,096 blocks or more codes its first rows with both sets of value contexts
 and takes, for each of the three value families, the set that coded them in fewer bits; the
 decompressor ran the other set over those rows too, only to make the same choice. Now the
-compressor writes each trial's choice after the archive's first six bytes, a byte a trial (the
-set each family took, whether the later planes of that size keep them, and whether each
-family's other set codes again after it, in a later plane or a sequence's frames), and the
-decompressor runs a trial's other set only for the families that code with it later: none, for
-most trials (226 of the 239 over the round-trip sets keep pjpg's set for all three families).
-The 16 of the 46 tuning photographs that have a trial decompress in 4.74 s instead of 5.49
-(13.7 % less, up to 26 % for one), a 6.9 MB photograph at quality 100 (3840x2160) in 16.5 s
-instead of 18.1 and in 134 MB instead of 155; each of their archives is 3 to 6 bytes larger
-(103 of the 478 files of the round-trip sets, 431 bytes in all; 22 of the 615 small files, 87;
-15 of the 41 web-size sets, 51). Compressing takes the time it took, and an archive with no
-trial is version 116's but for its version byte. Version 117 reads versions 100 to 116 too, as
-they were made (their trials run both sets in the decompressor, as before); version 116's
-refuses version 117's.
+compressor writes each trial's choice after the archive's first six bytes (since version 150 at
+its end), a byte a trial (the set each family took, whether the later planes of that size keep
+them, and whether each family's other set codes again after it, in a later plane or a
+sequence's frames), and the decompressor runs a trial's other set only for the families that
+code with it later: none, for most trials (226 of the 239 over the round-trip sets keep pjpg's
+set for all three families). The 16 of the 46 tuning photographs that have a trial decompress
+in 4.74 s instead of 5.49 (13.7 % less, up to 26 % for one), a 6.9 MB photograph at quality 100
+(3840x2160) in 16.5 s instead of 18.1 and in 134 MB instead of 155; each of their archives is 3
+to 6 bytes larger (103 of the 478 files of the round-trip sets, 431 bytes in all; 22 of the 615
+small files, 87; 15 of the 41 web-size sets, 51). Compressing takes the time it took, and an
+archive with no trial is version 116's but for its version byte. Version 117 reads versions 100
+to 116 too, as they were made (their trials run both sets in the decompressor, as before);
+version 116's refuses version 117's.
 
 Version 118 codes a progressive image's end-of-band decisions more cheaply. Where a block ends
 its band in a progressive AC scan and the block after it has nothing to code in the band
@@ -1349,7 +1349,12 @@ archive put together in memory, a pipe's input past 16 MB and what the archives 
 Ogg files decompress to first go through a file, and a 32-bit build reads an input of more than
 128 MB by windows of 256 KB, 2 MB a thread, rather than whole into memory: with `-y` the 608 MB
 file takes 295 MB of private memory instead of 1,737 and 8.3 s instead of 10.2, by a pipe 327 MB
-instead of 883, and a 32-bit build compresses and restores 6 GB in 1.5 GB of memory.
+instead of 883, and a 32-bit build compresses and restores 6 GB in 1.5 GB of memory. Version
+150 puts the trials' choices (version 117) at the end of a run's archive rather than in front of
+it, in reverse, the last byte first to be read: the archives are as large as version 149's, and
+the run whose turn it is is written as it is coded, a megabyte at a time. With `-s` the 608 MB
+file has its first bytes on the disk after 2.4 s instead of 15.0, 15 s in all as before, and takes
+91 MB of private memory instead of 327. Version 150 reads versions 100 to 149 too.
 What the compressor looks for in the whole input before it codes any (repeats, images, where
 segments are cut) took a pass each; since then it is one walk (`index.inc`), 64 MB at a time, so
 that a file larger than memory is read once for it instead of 11 times: with 1.4 GB of memory, a
@@ -2286,21 +2291,10 @@ model as raw bytes, as does everything around the images.
 ## Archive format
 
 ```
-"PJPG" 0x95 0x03                       magic, format version 149, level 3 (0x43 with -r;
+"PJPG" 0x96 0x03                       magic, format version 150, level 3 (0x43 with -r;
                                        0x20 more with -b: version 101; 0x04 more where
-                                       the trials' choices follow: version 117)
-choices (version 117)                  where 0x04: the number of the run's states that
-                                       have a trial (1 to 4: the run's, its chroma
-                                       state, the second band's, that one's chroma
-                                       state; from version 125 1 to 5, the run's Cr
-                                       state's fifth; from version 137 1 to 7, the
-                                       third and fourth luma bands' sixth and
-                                       seventh); for each, its trials' count (in 7-bit
-                                       groups) and a byte a trial: bits 0 to 2 the set
-                                       each family took (ac, ed, dc; 1 komla-jpeg's),
-                                       3 whether the later planes of its index keep
-                                       them, 4 to 6 whether each family's other set
-                                       codes after it in that state
+                                       the archive ends with the trials' choices:
+                                       below; version 117)
 range-coded:
   size class                           4 bits: the input's bit length less 10, 0 to 15;
                                        sizes the byte model's tables
@@ -2635,12 +2629,27 @@ range-coded:
                 decompressor writes the text from them (version 13)
   CRC-32 of the input
   (the coder's flush leaves off the 0xFF bytes it ends with)
+choices (version 117)                  where 0x04, the last byte first, so that they are
+                                       read from the archive's end back (before
+                                       version 150 after the six bytes above, in
+                                       order): the number of the run's states that
+                                       have a trial (1 to 4: the run's, its chroma
+                                       state, the second band's, that one's chroma
+                                       state; from version 125 1 to 5, the run's Cr
+                                       state's fifth; from version 137 1 to 7, the
+                                       third and fourth luma bands' sixth and
+                                       seventh); for each, its trials' count (in 7-bit
+                                       groups) and a byte a trial: bits 0 to 2 the set
+                                       each family took (ac, ed, dc; 1 komla-jpeg's),
+                                       3 whether the later planes of its index keep
+                                       them, 4 to 6 whether each family's other set
+                                       codes after it in that state
 
-"PJPG" 0x80 0x00                       a stored archive: the input as it is, then its
+"PJPG" 0x96 0x00                       a stored archive: the input as it is, then its
                                        CRC-32 (little-endian); pjpg c writes one when the
                                        coded archive would be more than 10 bytes longer
 
-"PJPG" 0x80 0x80                       a segmented archive (version 14): an input of
+"PJPG" 0x96 0x80                       a segmented archive (version 14): an input of
                                        8 MB or more, cut into N segments of n / 16
                                        bytes, 4 MB at least (since the release after
                                        version 149 64 MB at most), each cut at the first
@@ -2665,7 +2674,7 @@ range-coded:
                                        (earlier: the bytes back from the next part to
                                        its end counted in the whole output)
 
-"PJPG" 0x80 0x40                       an archive made with -r RAW (version 79)
+"PJPG" 0x96 0x40                       an archive made with -r RAW (version 79)
   RAW's length, its CRC-32             8 and 4 bytes, little-endian
   M                                    4 bytes: the archives after (a segmented
                                        archive's N, else 1)
@@ -2677,7 +2686,7 @@ range-coded:
                                        of gaps and tails are not coded but its share of
                                        RAW's, in order; never stored
 
-"PJPG" 0x80 0x10                       an archive with copies (version 104): an input of
+"PJPG" 0x96 0x10                       an archive with copies (version 104): an input of
                                        64 KB or more in which runs of 32 KB or more
                                        repeat bytes before them, each cut so that an
                                        image (or image in text) is in it whole or not
@@ -2695,7 +2704,7 @@ range-coded:
                                        input instead where this would be more than
                                        10 bytes longer than it (never with -r)
 
-"PJPG" 0x80 0x08                       an archive of SQLite databases (version 115): an
+"PJPG" 0x96 0x08                       an archive of SQLite databases (version 115): an
                                        input holding databases (where "SQLite format
                                        3" and a NUL start a header SQLite writes)
                                        whose payloads overflow their cells into chains
@@ -2724,7 +2733,7 @@ range-coded:
                                        2) as 2v or -2v-1, the run's length less 1;
                                        numbers in 7-bit groups
 
-"PJPG" 0x80 0x04                       an archive of Ogg pages (version 116): an input
+"PJPG" 0x96 0x04                       an archive of Ogg pages (version 116): an input
                                        holding Ogg pages (where "OggS" and a 0 start
                                        one, each right after the one before) whose
                                        packets that hold a JPEG image's start go on in
@@ -2749,8 +2758,8 @@ range-coded:
                                        others (bytes); numbers in 7-bit groups
 ```
 
-`pjpg d` reads archives of versions 100 to 128 (version 101's archive made without `-b` is version 100's but
-for its version byte, version 104's without copies version 103's, version 105's, 106's, 107's
+`pjpg d` reads archives of versions 100 to 150 (version 101's archive made without `-b` is
+version 100's but for its version byte, version 104's without copies version 103's, version 105's, 106's, 107's
 and 108's without lossless images version 104's, 105's, 106's and 107's, version 110's without
 earlier images' parts version 109's, version 111's without segments version 110's, version
 112's in which no image follows an image kept as pixels of its shape and larger version 111's,
@@ -2760,8 +2769,9 @@ nor a text of HTTP chunks, version 113's, version 115's of an input with no SQLi
 chains version 114's, version 116's of an input with no Ogg page's header taken out version
 115's, version 117's with no trial version 116's, and version 127's in which no cut image nor
 one with gaps takes an earlier image version 126's, and version 128's in which no image that
-takes the kept image's blocks moved is split version 127's) and no older: it names an older
-archive's version and stops; version 127's pjpg (commit 60f9aa3) reads versions 100 to 127,
+takes the kept image's blocks moved is split version 127's, and version 150's with no trial
+version 149's) and no older: it names an older archive's version and stops; version 149's pjpg
+(commit 87a4744) reads versions 100 to 149, version 127's (commit 60f9aa3) versions 100 to 127,
 version 126's pjpg (commit cca61b3) reads versions 100 to 126, version
 116's pjpg (commit 6c649b5) reads versions 100 to 116,
 version 115's pjpg (commit 92c14f2) reads versions 100 to 115, version 114's pjpg (commit

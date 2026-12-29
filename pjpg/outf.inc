@@ -482,18 +482,29 @@ struct Piece {
   u64 at;
   size_t n, cap;
 };
-// A run's archive (or its bytes of RAW), its first six bytes apart, then v
-// (the trials' choices: known at its end, PjCoro::vc_out()) and its other
-// bytes, in pieces
+// A run's archive (or its bytes of RAW), its first six bytes apart (their
+// last known at its end: kLevelVc) and its other bytes, in pieces; once its
+// turn has come to be written (turn(ta), asked as a piece is full, calls
+// place()), the full ones at their places in the output's file
 struct Spool {
   Hold* h;
   u8 head[6];
   size_t hn;
-  Buf<u8> v;
   Buf<Piece> c;
   u64 n;         // (all of them)
   size_t first;  // (the first piece's room, where the whole will be short)
-  void Init(Hold* hold, size_t f) { h = hold, hn = 0, v.Init(), c.Init(), n = 0, first = Max((size_t)4096, Min(f, kPiece)); }
+  void (*turn)(void* a);
+  void* ta;
+  OutFile* f;  // (null: not yet; from its byte at on:)
+  u64 at;
+  size_t np;  // (the first np pieces, nb bytes, are there)
+  u64 nb;
+  const Crc32* cr;  // (place()'s)
+  u32 crc;          // (up to those pieces' end)
+  void Init(Hold* hold, size_t room, void (*t)(void*) = nullptr, void* a = nullptr) {
+    h = hold, hn = 0, c.Init(), n = 0, first = Max((size_t)4096, Min(room, kPiece));
+    turn = t, ta = a, f = nullptr, np = 0, nb = 0;
+  }
   void let_go(Piece& x) {
     if (x.p)
       mem_free(x.p), h->sub(x.cap), x.p = nullptr;
@@ -502,10 +513,32 @@ struct Spool {
   }
   // empty again
   void drop() {
-    for (Piece& x : c) let_go(x);
-    c.clear(), v.clear(), hn = 0, n = 0;
+    for (size_t i = np; i < c.size(); i++) let_go(c[i]);
+    c.clear(), hn = 0, n = 0, f = nullptr, np = 0, nb = 0;
   }
-  void Quit() { drop(), v.Quit(), c.Quit(); }
+  void Quit() { drop(), c.Quit(); }
+  // its place in the file o, from a on (the CRC-32 v, where cr is given, of
+  // the bytes before it)
+  void place(OutFile* o, u64 a, const Crc32* c32, u32 v) {
+    f = o, at = a, cr = c32, crc = v;
+  }
+  // the pieces there are to their places, and let go
+  void settle() {
+    u8* b = nullptr;
+    if (cr && !np && c.size()) crc = cr->upd(crc, head, hn);
+    for (; np < c.size(); np++) {
+      Piece& x = c[np];
+      if (!x.p) {
+        if (!b) b = (u8*)mem_alloc(kPiece);
+        if (!h->f.read(x.at, b, x.n)) in_die("a temporary file");
+      }
+      const u8* const p = x.p ? x.p : b;
+      f->put(at + hn + nb, p, x.n), nb += x.n;
+      if (cr) crc = cr->upd(crc, p, x.n);
+      let_go(x);
+    }
+    mem_free(b);
+  }
   // piece x to the second file (or not)
   void out(Piece& x) {
     if (x.p && h->out(x.p, x.n, x.at)) mem_free(x.p), h->sub(x.cap), x.p = nullptr;
@@ -516,7 +549,11 @@ struct Spool {
     while (k && hn < sizeof head) head[hn++] = *p++, k--;
     while (k) {
       if (c.empty() || c.back().n == c.back().cap) {
-        if (c.size() && h->over()) out(c.back());
+        if (c.size()) {
+          if (!f && turn) turn(ta);
+          if (f) settle();
+          else if (h->over()) out(c.back());
+        }
         Piece x;
         x.cap = c.empty() ? first : kPiece, x.at = 0, x.n = 0;
         if (!c.try_room(c.size() + 1) || !(x.p = (u8*)malloc(x.cap))) return false;
@@ -531,43 +568,33 @@ struct Spool {
   // no more to come: no more room than it takes; and not next to be written
   // (wait), out of memory where that is over what may be held
   void done(bool wait) {
-    if (c.size() && c.back().p) {
+    if (c.size() > np && c.back().p) {
       Piece& x = c.back();
       if (u8* q = (u8*)realloc(x.p, x.n)) x.p = q, h->sub(x.cap - x.n), x.cap = x.n;
     }
-    for (size_t i = c.size(); wait && i-- && h->over();) out(c[i]);
+    for (size_t i = c.size(); wait && i-- > np && h->over();) out(c[i]);
   }
-  // its bytes put in f from at on (the CRC-32 crc, where given, of them
-  // after those before it), and let go
-  void write(OutFile& f, u64 at, const Crc32* cr, u32* crc) {
-    auto put = [&](const u8* p, size_t k) {
-      if (k) f.put(at, p, k), at += k;
-      if (cr) *crc = cr->upd(*crc, p, k);
-    };
-    put(head, hn), put(v.p, v.size());
-    u8* b = nullptr;
-    for (Piece& x : c) {
-      if (!x.p) {
-        if (!b) b = (u8*)mem_alloc(kPiece);
-        if (!h->f.read(x.at, b, x.n)) in_die("a temporary file");
-      }
-      put(x.p ? x.p : b, x.n), let_go(x);
-    }
-    mem_free(b);
-    c.clear(), v.clear(), hn = 0, n = 0;
+  // its bytes in o from a on (the CRC-32 v, where c32 is given, of them after
+  // those before it), and let go
+  void write(OutFile& o, u64 a, const Crc32* c32, u32* v) {
+    if (!f) place(&o, a, c32, c32 ? *v : 0);
+    settle();
+    if (hn) o.put(a, head, hn);
+    if (c32) *v = np ? crc : c32->upd(crc, head, hn);
+    drop();
   }
   // (to check it) the k bytes at a of them into to
   bool get(u64 a, size_t k, u8* to) const {
-    auto part = [&](const u8* p, u64 l) {  // (l more of them, at p)
-      if (a >= l) {
-        a -= l;
-        return;
-      }
-      const size_t m = (size_t)Min<u64>(k, l - a);
-      if (m) memcpy(to, p + a, m);
-      to += m, k -= m, a = 0;
-    };
-    part(head, hn), part(v.p, v.size());
+    if (a < hn) {
+      const size_t m = Min(k, hn - (size_t)a);
+      memcpy(to, head + a, m), to += m, k -= m, a = 0;
+    } else
+      a -= hn;
+    if (a < nb && k) {  // (those at their places)
+      const size_t m = (size_t)Min<u64>(k, nb - a);
+      if (!f->f.read(at + hn + a, to, m)) return false;
+      to += m, k -= m, a += m;
+    }
     // (all pieces but the first and the last kPiece long)
     size_t i = 0;
     if (c.size() && k && a >= c[0].n) a -= c[0].n, i = 1 + (size_t)(a / kPiece), a %= kPiece;

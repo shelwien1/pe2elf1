@@ -1,6 +1,6 @@
 # pjpg: streaming plan
 
-A plan. Done: S1 to S6 (§8; what differs from the text is in §11). Sources as of archive version
+A plan. Done: S1 to S7 (§8; what differs from the text is in §11). Sources as of archive version
 149 (`pjpg.cpp`, `coro.inc`; since S5 `index.inc`). Numbers: 4 CPUs, 16 GB, `-t` default. §1 is
 what there was before S1.
 
@@ -56,7 +56,7 @@ was then killed for memory while coding, by the output it held.
 | earlier output, `d` | an earlier image parsed again (`out_copy()`, `Pool::seg_read()`), copies (`dup_pieces()`) | read back from the output file |
 | second copy of the input | `rest` in `compress_dup()`, `compress_sql()`, `compress()` | a list of extents over the input |
 | whole `rest`, `d` | `decompress_sql()`, `decompress_ogg()`: their table is at the end of `rest` | `rest` to a temporary file, then put back in one pass |
-| a run's end before its start | version 117's trial choices, put after a run's first six bytes (`run()`) | a segment written when it is done, not before; §7 for a run of any length |
+| a run's end before its start | version 117's trial choices, put after a run's first six bytes (`run()`) | a segment written when it is done, not before; §7 for a run of any length (S7: at its end) |
 | an earlier image, `c` | `ref_ptr()`: a pointer into the input | the mapping, by position (as now) |
 | whole-input CRC-32 | the frames of copies, SQLite and Ogg | from the scan |
 | "stored if not smaller" | each segment; the whole input | a segment: decided when done, before it is written. The input: at the end, the file rewritten from the input |
@@ -197,10 +197,9 @@ A run's archive cannot be written before the run ends (version 117's choices go 
 stream). For segments this costs at most Z each. For `-s`, or one very large image, it is the whole
 archive in memory, as now.
 
-Optional, version 150: the choices after the stream, their length in the last bytes; the
-decompressor finds the run's end from the table or the file's length. Then `-s` and the segment
-whose turn it is are written as they are coded. No size cost. Worth it only if `-s` on large
-inputs matters.
+Version 150 (S7): the choices after the stream, in reverse, read from the run's end back; the
+decompressor finds that end from the table or the file's length. Then `-s` and the segment whose
+turn it is are written as they are coded. No size cost.
 
 Not planned: `OUT -`; interleaving segments in 1 MB pieces (would hold nothing at all, but the
 order of the pieces, so the archive, would depend on the threads' timing).
@@ -218,7 +217,7 @@ Each is a commit of its own that leaves pjpg working, in order of gain for risk.
 | S4, done | `PjSrc`, no `rest` | same | input with a copy: as without it |
 | S5, done | the index in one walk | same | every list equal to today's functions'; 2 reads instead of 12 |
 | S6, done | pipes by a file; `-y` and `t` by segment; SQLite and Ogg back from a file; 32-bit windows | same | `c -` as `c`; the 32-bit build on 6 GB |
-| S7 | optional: version 150 (§7) | new version | `-s` on the 608 MB |
+| S7, done | version 150 (§7) | new version | `-s` on the 608 MB |
 
 After S1 and S2 the memory problem is gone for plain files without copies; S3 is what makes the
 output appear early; S5 matters most for inputs larger than memory.
@@ -241,11 +240,11 @@ For every step:
 | disk: temporary files | `c`: at most the archive once more; `d`: none but for SQLite and Ogg |
 | old temporary files after a crash | named by PID beside `OUT`, as now; mentioned in the README |
 
-## 10. To decide
+## 10. Decided
 
 1. Z (S3): 64 MB, as measured (§11).
-2. B (S2): 256 MB fixed, or an option.
-3. Version 150 for `-s` (S7): not done unless asked for.
+2. B (S2): 256 MB fixed, no option: past it archives wait in the second file.
+3. Version 150 for `-s` (S7): done.
 
 ## 11. As implemented
 
@@ -408,3 +407,29 @@ segments' images from its lists):
 - Times on photographs, both ways: as they were. Decompressing, the medians after and before: A10
   with `-t 1` 1.403 and 1.407 s (25 runs), mma 7.31 and 7.35 (15), twelve photographs 18.5 and
   18.6 (5).
+
+**S7** (archive version 150: `vc_tail()` in `coro.inc`; `Spool::place()`, `settle()` in `outf.inc`;
+`Pool::turn()` in `pjpg.cpp`):
+- The choices are a run's archive's last bytes, in reverse: read from the end back, their count
+  first, so that no length is stored. Archives are as large as version 149's to the byte; only the
+  level byte's flag (byte 5 of a run's archive) is put in at the end.
+- A run's job that has a piece of 1 MB full asks whether all before it are written; from then on
+  its full pieces go to their places in `OUT` (and `RAW`), those that waited first, and none is held.
+  Until its archive is shorter than the input coded so far, it waits as before: it may be stored.
+- The 608 MB, the build before against this one, the archives' sizes the same:
+
+  | | first output | whole run | private memory |
+  |---|---|---|---|
+  | `c -s` | 15.0 → 2.4 s | 15.3 → 14.7 s | 327 → 91 MB |
+  | `c` | 4.6 → 4.2 s | 10.4 → 10.0 s | 293 → 300 MB |
+
+  Decompressing takes 73 MB as before.
+- Times on photographs, both ways, as they were: decompressing, the medians after and before, A10
+  with `-t 1` 1.412 and 1.403 s (25 runs), mma 7.37 and 7.31 (15), twelve photographs 18.5 and
+  18.5 (5).
+- Checked: the archives of 2,897 files are version 149's with the choices moved, byte for byte, and
+  both are restored; 60 made-up inputs (`-s`, `-b`, `-r`, `-y`, `t`, by a pipe), also with pieces
+  of 4 KB and 300 KB held: the same for every `-t`, as large as version 149's; archives of 21 older
+  versions; `test/stream.py`; 144 made-up inputs and as many damaged archives, a third of them
+  damaged in their last 40 bytes, under ASan and UBSan; TSan; the integer-only, GCC, 32-bit and, under Wine,
+  Windows builds.

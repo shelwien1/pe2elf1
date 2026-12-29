@@ -596,6 +596,9 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // (JModel::px_take(), tc_fam's pxl), the values' input from them doubled
 // (jv_fam's pxs): mma.jpg 0.74 % smaller, as fast; web pages 0.2 %. Version
 // 144 reads versions 100 to 143 too (JModel::px_v144_).
+// 150: version 117's choices at the end of a run's archive, not in front of
+// its stream (kLevelVc, PjCoro::vc_tail()), so that it can be written as it
+// is coded. Version 150 reads versions 100 to 149 too.
 // From version 70 the decompressor reads its own version alone: an older
 // archive needs the pjpg that wrote it (version 69's reads 1 to 69, 70's
 // version 70; 79's 78 and 79, 80's 80, 81's 81, 82's 82, 83's 83, 84's
@@ -607,7 +610,7 @@ static const u8 kMagic[4] = {'P', 'J', 'P', 'G'};
 // 111, 112's 100 to 112, 113's 100 to 113, 114's 100 to 114, 115's 100 to
 // 115, 116's 100 to 116, 117's 100 to 117, 118's 100 to 118, 119's 100 to
 // 119).
-const u8 kVersion = 149, kVersionMin = 100;
+const u8 kVersion = 150, kVersionMin = 100;
 
 // (version 98) the byte model's start (PjCoro::hdr_prime()): five typical
 // headers' bytes, each coded (v < 256) or known (v | 256: what a name
@@ -719,9 +722,11 @@ const u8 kLevelRaw = 0x40;
 const u8 kLevelBands = 0x20;
 // (version 117) this flag in the level byte of an archive (a frame's level
 // byte is read whole, so kLevelOgg's is not this): the trials' choices of
-// the value-context sets follow its first six bytes, before the range
-// coder's stream (PjCoro::vc_out(); without the flag the archive has no
-// trial): the number of the run's states that have any (1 to 4: the run's,
+// the value-context sets are its last bytes, after the range coder's stream,
+// in reverse, to be read from the archive's end back (PjCoro::vc_tail();
+// before version 150 they follow its first six bytes, in order), as
+// PjCoro::vc_out() makes them (without the flag the archive has no trial):
+// the number of the run's states that have any (1 to 4: the run's,
 // its chroma state, the second band's, that one's chroma state), then for
 // each in turn the number of its trials (in 7-bit groups, as kLevelDup's
 // numbers) and a byte for each, in order: bits 0 to 2 the sets it took
@@ -2041,8 +2046,10 @@ struct PjArgs {
   Buf<PjLate>* late;
   int (*seg_read)(void* ctx, u64 at, size_t n, u8* to);
   void* seg_ctx;
-  // (version 117) compressing, the trials' choices (PjCoro::vc_out()), for
-  // the caller to put after the archive's first six bytes
+  // (version 117) the trials' choices (PjCoro::vc_out()): compressing, for
+  // the caller to put after the archive's stream, in reverse; decompressing
+  // (from version 150 on), those the caller found there, in order, and left
+  // out of the input (PjCoro::vc_tail())
   Buf<u8>* vco;
   // compressing, the segments' starts, nsegb + 1 of them (the input's end
   // last; PjCoro::ref_av())
@@ -8187,8 +8194,8 @@ struct PjCoro : JModel<f_DEC, LV> {
     s[0] = this, s[1] = this->cw_, s[2] = this->bw_, s[3] = this->bw_ ? this->bw_->cw_ : nullptr, s[4] = this->cr_, s[5] = this->bx_[0], s[6] = this->bx_[1];
   }
   // compressing, at the run's end: the trials' choices (kLevelVc's), into
-  // args.vco, which the run's caller puts after the archive's first six
-  // bytes and flags in its level byte (pjpg.cpp's run()); empty where no
+  // args.vco, which the run's caller puts after the archive's stream, in
+  // reverse, and flags in its level byte (pjpg.cpp's run()); empty where no
   // state made any
   void vc_out() {
     JModel<f_DEC, LV>* s[7];
@@ -8209,11 +8216,37 @@ struct PjCoro : JModel<f_DEC, LV> {
       if (s[i]) o->append(s[i]->vcp_, s[i]->vcn_);
     }
   }
-  // decompressing: the trials' choices after the archive's first six bytes
-  // (vc_out()'s), each state's list (JModel::vcq_, vcl_)
+  // the length of the choices at the end of an archive, t(i) its i-th byte
+  // from the end back (lim of them at most); 0 where they do not fit
+  template <class T>
+  static u64 vc_tail(T t, u64 lim) {
+    if (!lim) return 0;
+    const u32 ns = t(0);
+    u64 at = 1;
+    for (u32 i = 0; i < ns; i++) {
+      u64 m = 0;
+      for (int sh = 0;; sh += 7) {
+        if (at >= lim || sh > 21) return 0;
+        const u32 b = t(at++);
+        m |= (u64)(b & 127) << sh;
+        if (b < 128) break;
+      }
+      if (m > lim - at) return 0;
+      at += m;
+    }
+    return at;
+  }
+  // decompressing: the trials' choices (vc_out()'s) from args.vco, before
+  // version 150 after the archive's first six bytes: each state's list
+  // (JModel::vcq_, vcl_)
   void vc_in() {
+    size_t at = 0;
     auto get = [&]() -> u32 {
       u8 b;
+      if (arc_ver >= 150) {
+        if (!args.vco || at >= args.vco->size()) err_raise("corrupt stream: trials' choices that do not fit it");
+        return (*args.vco)[at++];
+      }
       if (this->read(&b, 1) != 1) err_raise("the compressed stream is cut short");
       return b;
     };

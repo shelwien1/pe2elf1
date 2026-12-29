@@ -451,14 +451,23 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
   a.verbose = verbose;
   a.size = in.n;
   a.own_read = RunOut::own_read, a.own_ctx = ro;
-  Buf<u8> vco;  // (version 117, compressing: PjCoro::vc_out())
-  vco.Init();
+  Buf<u8> vco, ib;  // (the trials' choices, PjCoro::vc_out(); an input in pieces: as much of it as is given at a time, gathered)
+  vco.Init(), ib.Init();
   a.vco = &vco;
+  // (version 150: the choices at an archive's end, not given the coroutine
+  // as its input)
+  u64 end = in.n;
+  if (!C::ENC && end > 6) {
+    const u8* h = in.view(0, 6, ib);
+    if (!memcmp(h, kMagic, 4) && h[4] >= 150 && h[4] <= kVersion && (h[5] & kLevelVc)) {
+      const size_t k = (size_t)C::vc_tail([&](u64 i) { return *in.view(in.n - 1 - i, 1, ib); }, end - 6);
+      if (k) h = in.view(end -= k, k, ib);
+      for (size_t i = k; i--;) vco.push_back(h[i]);
+    }
+  }
   c->Init(&a);
   const uint kIo = 1 << 16, kFeed = 1 << 20;
   u8* ob = (u8*)mem_alloc(kIo);
-  Buf<u8> ib;  // (an input in pieces: as much of it as is given at a time, gathered)
-  ib.Init();
   if (!in.flat()) ib.reserve((size_t)Min<u64>(in.n, kFeed));
   err_pop(et);
   u64 pos = 0;
@@ -467,7 +476,7 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
   uint r = drive(
       *c,
       [&]() {
-        const size_t l = (size_t)Min<u64>(in.n - pos, kFeed);
+        const size_t l = (size_t)Min<u64>(end - pos, kFeed);
         if (!l) c->f_quit = 1;
         c->addinp((u8*)in.view(pos, l, ib), (uint)l);
         pos += l;
@@ -486,10 +495,17 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
       });
   if (st) st->depth = Max(st->depth, (u64)c->depth);
   if (crc) *crc = c->crc;
-  // (version 117) compressing, the trials' choices after the archive's
-  // first six bytes, kLevelVc in its level byte (PjCoro::vc_out())
+  // compressing, the trials' choices after the archive's stream, in reverse,
+  // kLevelVc in its level byte (PjCoro::vc_out())
   if (const size_t k = vco.size())
-    if (C::ENC && ro && r == kYieldEnd && !lost && ro->sp->hn == 6) ro->sp->v.swap(vco), ro->sp->head[5] |= kLevelVc, ro->sp->n += k, ro->n += k;
+    if (C::ENC && ro && r == kYieldEnd && !lost && ro->sp->hn == 6) {
+      for (size_t i = 0; i < k / 2; i++) {
+        const u8 t = vco[i];
+        vco[i] = vco[k - 1 - i], vco[k - 1 - i] = t;
+      }
+      if (!ro->put(vco.p, k)) lost = mem_short_ = true;
+      ro->sp->head[5] |= kLevelVc;
+    }
   vco.Quit();
   if (a.prog) {
     const u64 o = ro ? ro->n : 0, n = in.n;
@@ -504,7 +520,9 @@ static int run(const char* name, const PjArgs& x, const RunIn& in, RunOut* ro, b
 
 // A segment's job: its input, its archive (compressing) or the other way
 // round, done by a thread of a Pool
+struct Pool;
 struct Job {
+  Pool* pl;
   // its input: compressing, Pool::whole's n bytes from base on;
   // decompressing, its archive, Pool::arc's n bytes from a on, that makes
   // want bytes, the table says, of the whole output from base on
@@ -629,6 +647,32 @@ struct Pool {
       busy = false, wn++;
     }
     fg.unlock();
+  }
+  // (Spool::turn) job a's archive so far, once all before it are written,
+  // and its bytes of RAW, to their places in the output's files from here
+  // on, while it is shorter than the input it is of (or it may be stored in
+  // the end)
+  static void turn(void* a) {
+    Job& j = *(Job*)a;
+    Pool& pl = *j.pl;
+    const size_t i = (size_t)(&j - pl.jobs);
+    if (!pl.oa->f) return;
+    if (!pl.rawm) {
+      u64 c = 0, u = 0;
+      j.pg.sizes(c, u);
+      if (j.sp.n >= u) return;
+    }
+    pl.fg.lock();
+    if (pl.rn == i) pl.go = true;
+    pl.fg.unlock();
+    pl.flush(nullptr);
+    pl.fg.lock();
+    const bool mine = pl.wn == i && !pl.busy;
+    pl.fg.unlock();
+    if (!mine) return;
+    // (nothing is written after them till it is ready)
+    j.sp.place(pl.oa->f, pl.oa->at, nullptr, 0);
+    if (pl.rawm) j.rsp.place(pl.oa->rf, pl.oa->rat, &pl.oa->cr, pl.oa->rcrc);
   }
   // job j, afresh; beside others (shared), one that runs short of memory is
   // marked to be run again alone: an image's planes not to be had then (the
@@ -1254,7 +1298,8 @@ static int compress1(Enc& e, const PjSrc& in, PjIndex& ix) {
   t.fill(tn, 0), oa.put(t.p, tn), t.clear();
   for (size_t i = 0; i < nj; i++) {
     const size_t m = (size_t)Min<u64>(jobs[i].n + jobs[i].n / 32 + ((u64)1 << 16), kPiece);
-    jobs[i].sp.Init(&oa.h, m), jobs[i].rsp.Init(&oa.h, m);
+    jobs[i].pl = &pl;
+    jobs[i].sp.Init(&oa.h, m, Pool::turn, &jobs[i]), jobs[i].rsp.Init(&oa.h, m, Pool::turn, &jobs[i]);
   }
   show_runs(e.check ? Pool::done2 : Pool::done, jobs, &jobs[0].pg, nj, sizeof(Job), e.check ? 2 * in.size() : in.size());
   const u64 t0 = now_ms();
