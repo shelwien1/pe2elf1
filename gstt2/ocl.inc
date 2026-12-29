@@ -21,6 +21,7 @@
 #endif
 #if !defined(GSTT_OPENCL)
 #define GSTT_OPENCL 0
+#pragma message("CL/cl.h not found: this gstt2 is built for the host only, without OpenCL")
 #endif
 
 // -K dir, or GSTT2_CL_CACHE=dir: where the built OpenCL programs are kept

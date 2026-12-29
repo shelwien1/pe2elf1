@@ -1909,7 +1909,7 @@ template <class F> static bool DevRun(F run) {
 struct BankCl {
   double run_s = 0;
   static void ListKernels(OclDev*, FILE*) {}
-  bool Run(int, const BankCfg&, byte*, uint, const Tree&, const NetInt*, uint, const byte*, const std::vector<uint>&, std::vector<std::vector<byte>>*, short*, double*) { return false; }
+  bool Run(int, const BankCfg&, byte*, uint, const Tree&, const NetInt*, uint, const byte*, const std::vector<uint>&, std::vector<std::vector<byte>>*, word*, double*) { return false; }
 };
 static std::unique_ptr<BankCl> g_bankcl;
 static BankCl* DevBank() { return 0; }
