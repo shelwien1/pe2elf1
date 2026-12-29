@@ -1427,6 +1427,7 @@ one's number to it and says so.
 | `cu.bat` | Windows: an archive decoded with `bk_code` from NVIDIA's driver, nvcc and clang (`GSTT2_CL_EXT`) |
 | `tools/clcuda.h`, `tools/clnvptx.h` | `bk_code`'s source for nvcc (as CUDA) and for clang without libclc |
 | `ENCODER_PLAN.md` | a plan for an encoder written anew around this decoder, for speed |
+| `tools/gputest.sh` | a test on a Linux machine with a GPU: builds, compresses enwik8, decodes it on the GPU, on the GPU and the host and on the host alone, compares, packs the logs |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
 | `tools/startcorpus.py` | the inputs the built-in starts were trained on, cut from their downloads, and the commands that train them |
 | `tools/mkstarts.py` | `starts.inc` from networks written by `-N`, packed to 8 bits |
