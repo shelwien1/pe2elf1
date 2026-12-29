@@ -1063,14 +1063,25 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
     reading the tables. The 64-bit sums before them were not vectorized for
     AVX2; now they are: a step of the network takes about a fifth less, a
     segment with a network decodes in 6 to 7% less time.
-  - *On a GPU* 16 lanes take 100 of an SM's 128 KB, and its L1 cache is the
-    rest; squash, stretch, its 40 steps and the nodes' rows were 30 KB. The
-    40 steps are bytes now, 4 KB instead of 8. `GSTT2_CL_OPT` has four more
-    ways, with the same results: `-DLSQ` squashes the first layer's outputs
-    on the way that the bits took, 16 of a half's 75 (and takes 224 bytes
-    less local memory), `-DSQH` reads half of squash's table, `-DNQC`
-    computes a node's row, `-DTBC` has the tables in constant memory.
-    `lut.bat archive` times them. Not measured on the 3090 yet.
+  - *On the 3090* the tables also win (enwik8, 21,221,219 bytes, each
+    decoded twice, in turn; `bk_code` against the unchanged kernel of the
+    same round):
+
+    | | W = 32, µs a launch | | W = 128 | MB/s |
+    |---|---|---|---|---|
+    | unchanged | 232.2, 235.7 | | | 30.6, 30.4 |
+    | the first layer squashed late | 230.8, 233.4 | -0.6%, -1.0% | -4.6%, -5.5% | 30.9, 30.6 |
+    | half of squash's table | 242.3, 245.5 | +4.3%, +4.2% | +6.2%, +4.9% | 29.9, 29.5 |
+    | a node's row computed | 238.1, 240.1 | +2.5%, +1.9% | +4.0%, +3.3% | 30.2, 30.0 |
+    | the tables in constant memory | 248.1, 250.3 | +6.8%, +6.2% | +0.7%, -0.9% | 29.4, 29.2 |
+    | all four | 241.2, 242.9 | +3.9%, +3.1% | +1.3%, -0.5% | 29.9, 29.8 |
+
+    Evidently 30 KB of tables do not crowd the L1 cache, and arithmetic in
+    their place costs more than the reads. The first is now the only way:
+    the first layer's outputs are squashed when the half's bits are known,
+    the 16 values that learn instead of all nodes' 75. It also takes 224
+    bytes less local memory (4,696 at W = 32). The others are removed. The
+    40 steps are bytes in all of these (4 KB, 8 before).
 - **Prefetches** (timing experiments, since removed): sending the second
   half's slot lines to L2 when the first half's bits were known (while its
   updates go out), or the final maps' rows at the start of each half,
@@ -1362,7 +1373,6 @@ one's number to it and says so.
 | `common.inc` | basics |
 | `c.bat`, `d.bat` | Windows: compress a file, decompress and compare (`c.bat book1 3`, `d.bat 3 4 book1`), with the `gstt2.exe` beside them and `-d 0 -v`, or the options in `GSTT2_OPT` |
 | `cu.bat` | Windows: an archive decoded with `bk_code` from NVIDIA's driver, nvcc and clang (`GSTT2_CL_EXT`) |
-| `lut.bat` | Windows: an archive decoded with each way of `bk_code` to read its tables (`GSTT2_CL_OPT`) |
 | `tools/clcuda.h`, `tools/clnvptx.h` | `bk_code`'s source for nvcc (as CUDA) and for clang without libclc |
 | `ENCODER_PLAN.md` | a plan for an encoder written anew around this decoder, for speed |
 | `tools/banktest.cpp` | the bank alone on a file, for experiments with contexts |
