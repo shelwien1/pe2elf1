@@ -147,6 +147,8 @@ compared with the input.
 gc.bat             # Windows (clang + VC2019 headers), as gstt's
 ```
 
+Both build `gstt2dec` as well (below).
+
 One translation unit: `gstt2.cpp` includes the `.inc` files. The decoder is
 integer-only. Archives decode the same on AVX-512, AVX2 and plain x86-64
 builds, on any compiler, and on an OpenCL device. This was checked with
@@ -270,6 +272,34 @@ read, and nothing on the queue waits for the line. Without a progress line,
 no events are made at all. The device's
 speed on the line is its speed between marks, kernel builds and transfers
 included; the `MB/s` of the closing line is the bank's time on the device.
+
+### The decoder alone
+
+`gstt2dec.cpp` decodes the same archives on one thread, without OpenCL and
+without the other files (1,150 lines; `c++ -std=c++17 -O3 -march=native
+gstt2dec.cpp`):
+
+```
+gstt2dec d archive output         # an archive of one file
+gstt2dec x archive directory      # every file of an archive
+```
+
+It writes nothing until all checksums are right. The rules are gstt2's, but
+the code is written for one thread: records in the order of their keys, the
+weights in the order the products need, no jobs. Against `gstt2 d -t 1`
+(AVX2 builds, 2.1 GHz Xeon, 2 or 3 runs each in turn): the first 4 MB of
+enwik8 10.8–11.9 s (gstt2 13.4–13.9), book1 1.9–2.4 s (2.2–2.5), wcc386
+1.6–1.9 s (2.1–2.6). The gain is mostly from prefetches that gstt2's decoder
+does not have: the final maps' rows, the slot beside the hashed one, the
+order-2 history. On Linux 2 MB pages for the context tables gave 8% of it.
+Without AVX2 it is about 3 times slower (book1 6.8 s).
+
+Checked with clang and gcc, with AVX2, AVX-512 and plain x86-64, on some 300
+archives of random configurations (6 to 32 contexts, records, every epoch
+length, up to 1,200 lanes, networks of h 16 to 256 with random weights and
+multipliers), on damaged archives with the address and undefined-behaviour
+sanitizers, and on archives of real files. The Windows build was compiled
+(mingw), not run.
 
 ## Design
 
@@ -1219,6 +1249,7 @@ the end.
 | file | contents |
 |---|---|
 | `gstt2.cpp` | command line, segments, context search, archive |
+| `gstt2dec.cpp` | the decoder alone, in one file: one thread, no OpenCL |
 | `bank.inc` | the CM bank on the host |
 | `bank_cl.inc` | the CM bank on an OpenCL device, bit-exact with `bank.inc` |
 | `net.inc` | the integer network (decoder and encoder) |

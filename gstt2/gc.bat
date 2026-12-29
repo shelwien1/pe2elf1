@@ -51,6 +51,9 @@ rem ---------------------------------------------------------------------------
 %gcc% -s -std=c++17 -O3 -fno-math-errno -ffp-contract=off -fpermissive -Wno-format ^
   %arch% %incs% %opts% -static gstt2.cpp -o gstt2.exe
 
+rem the decoder alone: one thread, no OpenCL
+%gcc% -s -std=c++17 -O3 -Wno-format %arch% %incs% %opts% -static gstt2dec.cpp -o gstt2dec.exe
+
 del link.exe
 
 del *.o
