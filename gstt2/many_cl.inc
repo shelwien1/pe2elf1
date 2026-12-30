@@ -89,9 +89,10 @@ static const char* kManyClSrc = R"CLSRC(
 // slow on a V100), and their sums meet in the first of them over a tree of
 // shuffles; that one does the atomic.  -DWAGG=bits: 1 the node's use counts,
 // 4 the second layer's gradients, 8 the first set's gradients at the first
-// WAGG>>4 bits (0: 3); 5 unless set (V100: 4.9% off a launch of 4 segments,
-// 29% on one of 1).  Integer sums: the same result
-#if defined(ASM) && !defined(WAGG)
+// WAGG>>4 bits (0: 3); unless set, 5 without a network and none with one
+// (V100, enwik8 at 4 segments a launch: 24.9 MB/s against 24.6; with a
+// network 18.7 against 19.3).  Integer sums: the same result
+#if defined(ASM) && !defined(WAGG) && !defined(NET)
 #define WAGG 5
 #endif
 #if defined(WAGG) && defined(ASM)
@@ -582,11 +583,13 @@ struct ManyCl {
   ManyCl(OclDev& d) : D(d) {}
   ~ManyCl() { for( auto& p : progs ) for( cl_kernel k : {p.kc, p.ku, p.ka, p.ki, p.kz} ) if( k ) p_clReleaseKernel(k); for( auto& x : b ) if( x.m ) p_clReleaseMemObject(x.m); }
 
-  // the segments a launch at most: GSTT2_CL_SEGS=N, 0: not this decoder
-  static int Segs(const OclDev& D) {
+  // the segments a launch at most: GSTT2_CL_SEGS=N, 0: not this decoder; on
+  // a GPU 4, 8 with a network (V100, enwik8: 24.9 MB/s at 4 against 23.7 at
+  // 8; with a network 21.6 at 8 against 18.7 at 4)
+  static int Segs(const OclDev& D, bool net = false) {
     if( const char* e = getenv("GSTT2_CL_SEGS") ) return std::max(0, std::min(int(MAXSEGS), atoi(e)));
     if( getenv("GSTT2_CL_W") ) return 0;
-    return (D.type&CL_DEVICE_TYPE_GPU) ? 4 : 0;
+    return (D.type&CL_DEVICE_TYPE_GPU) ? (net ? 8 : 4) : 0;
   }
   static Shape ShapeOf(const BankCfg& c, const NetInt* net) { return {int(c.ctx.size()), c.R ? 5 : 4, net ? net->c.h : 0, net ? net->c.e : 0, c.B, BK_MAXLANES}; }
   // whether this decoder does a segment

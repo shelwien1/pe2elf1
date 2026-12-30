@@ -172,7 +172,7 @@ struct DevBackend : Backend {
   }
   // several at once (many_cl.inc)
   bool Many(const DecJob& j) const { return ManyCl::Can(D, j.c, j.n, j.net.get()); }
-  size_t Most(const DecJob& j) const override { return Many(j) ? ManyCl::Segs(D) : 1; }
+  size_t Most(const DecJob& j) const override { return Many(j) ? ManyCl::Segs(D, j.net!=nullptr) : 1; }
   bool Joins(const Jobs& v, const DecJob& j) const override {
     if( !Many(j) || !(ManyCl::ShapeOf(j.c, j.net.get())==ManyCl::ShapeOf(v[0]->c, v[0]->net.get())) ) return false;
     qword s = ManyCl::Bytes(j.c, j.n);
