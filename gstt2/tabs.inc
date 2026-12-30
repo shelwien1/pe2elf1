@@ -68,11 +68,11 @@ BK_SHARED(
   SHARED_FN uint bk_tag(uint h) { return (h&0xFFFF) ? (h&0xFFFF) : 1; }
   SHARED_FN uint bk_ah2(uint c21, uint c0) { return (c21*0x9E3779B1u+c0*0x2F0F3D35u)>>16; }
   SHARED_FN uint bk_mhash(uint x) { return (x^(x>>15))*0x9E3779B1u; }
-  /* the bytes of the epoch that starts at step t: 1 at first, doubling up
-     to B while the models learn fastest */
+  /* the bytes of the epoch that starts at step t: 1 at first, doubling at
+     t = 128, 256, 512... up to B, while the models learn fastest */
   SHARED_FN uint bk_epoch(uint t, uint B) {
     uint e = 1;
-    while( e<B && e*32<=t ) e *= 2;
+    while( e<B && e*128<=t ) e *= 2;
     return e;
   }
   /* the current word */

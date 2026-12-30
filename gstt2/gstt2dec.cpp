@@ -1019,7 +1019,7 @@ struct Bank {
     }
     for( uint t = 0, e; t<cs; t += e ) {
       // an epoch is 1 byte at first and doubles while the models learn fastest
-      for( e = 1; e<uint(c.B) && e*32<=t; ) e *= 2;
+      for( e = 1; e<uint(c.B) && e*128<=t; ) e *= 2;
       e = std::min(e, cs-t);
       auto run = [&](auto g) { if( S==5 ) Code<g(), 5>(t, e); else Code<g(), 4>(t, e); };
       switch( ng ) {

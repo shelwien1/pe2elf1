@@ -369,7 +369,8 @@ Segmentation and clustering are as in gstt (`seg.inc`):
 
 A segment is cut into lanes of 2 KB or more, up to 1,312 by default (`-l`).
 All lanes advance together, one epoch of B = 8 bytes at a time.
-The first epochs are shorter (1, 2, 4 bytes) while the models learn fastest.
+The first epochs are shorter (1, 2, 4 bytes, doubling at steps 128, 256 and
+512) while the models learn fastest.
 An epoch has two phases:
 
 1. **Code.** Every lane codes its bytes from the models as the previous
@@ -379,14 +380,19 @@ An epoch has two phases:
    order-independent:
    - counts are summed and applied once;
    - a weight row's gradients are summed over the epoch and applied as one
-     step, with the rate scaled by 1/sqrt(the row's uses);
+     step. A row of the first layer steps by an integer RMSProp: its V
+     moves 5/256 of the way to the mean square of the epoch's gradients,
+     and the rate is 0.012·lr/18 over sqrt(V+0.001). A row of the second
+     layer steps at a rate scaled by 1/sqrt(the row's uses);
    - a contested slot goes to the record with the highest number (found
      before new, then the latest).
 
 So the archive does not depend on the thread count, the vector width, the
 order the threads run in, or whether the host or a device does the work.
 Lanes of a match model point only at bytes from before the epoch, or at
-the lane's own bytes.
+the lane's own bytes. The two shared match models find those through tables
+filled at the end of each epoch; the third, lane-local one through the
+lane's own table, filled at every byte.
 
 **The sums of an epoch and their integers.** An epoch has up to
 lanes × B × 8 bits: 83,968 with the defaults, 262,144 at most. Counters by
@@ -445,8 +451,11 @@ Models:
   byte, and the last symbol with its run length.
 - **Mixing.** An adaptive map turns each node into a probability; the counts
   are kept, so a count of 1 or 2 means what it has meant in this file. A run
-  model per context and two match models (from 4 and 8 bytes) feed the mixer
-  too.
+  model per context and three match models feed the mixer too: two shared
+  ones (from 4 and 8 bytes, tables of all lanes' bytes before the epoch) and
+  a lane-local one (from 4 bytes, a table of 4,096 entries in each lane,
+  updated at every byte). The third match's input is the bias pair's upper
+  half.
 - **Two-layer mixer.** Four or five weight sets, selected by:
   - the partial byte;
   - order 1;
@@ -1197,7 +1206,8 @@ calls now go to `BankCl::SrchCosts`, which gives the same costs to the bit:
   alone, never on the other contexts, and neither do the matches. So
   `bk_code`, built with `STREAMS`, writes them for the pool's contexts that
   the candidates use, in runs of up to 32 contexts over the sample:
-  int `STR[bit][65]` (a column a pool context, column 64 the matches),
+  int `STR[bit][66]` (a column a pool context, column 64 matches 0 and 1,
+  column 65 the bias and match 2),
   `SCF[context][half-byte]` the four classes. That is 2.2 GB for enwik8's
   segments of 1,312 lanes.
 - **The bits by weight row, once a segment.** An epoch's bits are sorted
@@ -1496,13 +1506,14 @@ the epochs that are printed or may stop the training:
 
 There is no version field: a build reads archives of its own format.
 Archives of the earlier gstt2 ("GST2", the lockstep bank; "GST3", another
-arithmetic coder) are refused with a message. Builds before the flag of
+arithmetic coder; "GST4", two match models and the old step of the first
+layer) are refused with a message. Builds before the flag of
 128 refuse the segments that have it ("corrupt segment header"). The
 decoder refuses a segment whose context tables would exceed 1 GiB, the
 encoder's own limit.
 
 ```
-"GST4"  var nfiles  { var namelen, name, var size, u32 checksum }  var nsegs
+"GST5"  var nfiles  { var namelen, name, var size, u32 checksum }  var nsegs
 segment: var nruns { var file, var off, var rest }   u8 mode (0 raw, 1 bank; +16 x86)
   raw:  the bytes
   bank: var csize, u8 flags (1: network; 2..30: gt << 1; 32..96: gn << 5;
