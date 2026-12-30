@@ -65,6 +65,19 @@ typedef float fv;
 // lane, whether it runs, the quantizer, the weight average (1: start, 2: go
 // on), the bank's weight, the rate and Adam's corrections, the size penalty
 typedef struct { uint w[MS], lo[MS]; int on[MS], qon[MS], ema[MS]; float alpha[MS], lr[MS], bc1[MS], bc2[MS], rate[MS]; } SP;
+// slot sl's entry of an array of sp.  An argument structure that is indexed by
+// a variable is copied to private memory, and AMD's compiler (AMD-APP 1214.3)
+// leaves it out of the size it declares: the waves' copies overlap.
+// With constant indices alone, and no private array beside it, there is no copy
+#ifdef __NV_CL_C_VERSION
+#define SPI(f) sp.f[sl]
+#define SPF(f) sp.f[sl]
+#else
+inline uint sp_i(const uint* a, int sl) { uint r = 0; ALL(j, MS) r = select(r, a[j], (uint)(j==sl)); return r; }
+inline float sp_f(const float* a, int sl) { float r = 0; ALL(j, MS) r = select(r, a[j], (int)(j==sl)); return r; }
+#define SPI(f) sp_i((const uint*)sp.f, sl)
+#define SPF(f) sp_f(sp.f, sl)
+#endif
 // LAY, LS words a slot: A, NN, n, cs, nl, and where its bytes, its record
 // and its lanes' states start in D, ST and HS
 #define LS 8
@@ -98,14 +111,14 @@ inline int grp_end(const Lay* L, int g) {
 __kernel void net_quant(__global const float* W, __global float* Q, __global float* QF, __global float* QB,
                         __global const float* LSX, __global const uint* LAY, SP sp) {
   const int i = get_global_id(0), sl = get_global_id(1);
-  if( !sp.on[sl] ) return;
+  if( !SPI(on) ) return;
   const Lay L = lay_of(LAY, sl);
   if( i>=L.NP ) return;
   const size_t b = (size_t)sl*NPS;
   W += b; Q += b; QF += b; QB += b; LSX += sl*NG*3;
   const float w = W[i];
   float q = w;
-  if( sp.qon[sl] ) {
+  if( SPI(qon) ) {
     const float s = exp2(LSX[grp_of(&L, i)*3]);
     q = clamp(rint(w/s), -(float)QLIM, (float)QLIM)*s;
   }
@@ -127,7 +140,7 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
                         __global const uint* LAY, SP sp) {
   __local float ra[256], rz[256];
   const int g = get_group_id(0), sl = get_group_id(1), lid = get_local_id(0), ls = get_local_size(0);
-  if( !sp.on[sl] || !sp.qon[sl] ) return;
+  if( !SPI(on) || !SPI(qon) ) return;
   const Lay L = lay_of(LAY, sl);
   Q += (size_t)sl*NPS; LSX += sl*NG*3; STAT += sl*NG*2;
   const int a = grp_start(&L, g), b = grp_end(&L, g);
@@ -201,7 +214,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
 #endif
             ) {
   const int lid = get_local_id(0), r = lid/LP, q = lid%LP, g0 = get_group_id(1)*LB, sl = get_group_id(2);
-  if( !sp.on[sl] ) return;
+  if( !SPI(on) ) return;
 #ifdef FBPROF
   ulong pf[FBN] = {0};
   uint pc_;
@@ -217,8 +230,8 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
   SYM += ab; AH += (size_t)sl*(T+1)*NLP*H; AZ += ab*H; AR += ab*H; AC += ab*H; ARH += ab*H; AMK += ab*H;
   ADY += ab*E; ADZ += ab*H; ADR += ab*H; ADC += ab*H;
   EP += (size_t)sl*NLP*257*E; VP += (size_t)sl*NLP*255*E; VBP += sl*NLP*255; BP += sl*NLP*4*H; GBP += sl*NLP;
-  const uint w = sp.w[sl], lo = sp.lo[sl];
-  const float alpha = sp.alpha[sl];
+  const uint w = SPI(w), lo = SPI(lo);
+  const float alpha = SPF(alpha);
   __local float xs[LB][E+PADL], hs[LB][H+PADL], rhs[LB][H+PADL], ys[LB][E+PADL], dys[LB][E+PADL];
   __local float dzs[LB][H+PADL], drs[LB][H+PADL], dcs[LB][H+PADL];
   __local float erb[LB][8], sbb[LB][8], lbb[LB][8], gl[LB], dgb[LB][T];
@@ -451,7 +464,7 @@ void net_eval(__global const float* Q, __global const float* QF, __global const 
               __global const uchar* IDX, __global const short* TID, __global float* HS, __global float* LOSS,
               __global const uint* LAY, SP sp) {
   const int r = get_local_id(0), g0 = get_group_id(1)*LB, sl = get_group_id(2);
-  if( !sp.on[sl] ) return;
+  if( !SPI(on) ) return;
   const Lay L = lay_of(LAY, sl);
   const int A = L.A;
   const uint n = LAY[sl*LS+2], cs = LAY[sl*LS+3], nl = LAY[sl*LS+4];
@@ -459,8 +472,8 @@ void net_eval(__global const float* Q, __global const float* QF, __global const 
   Q += wb; QF += wb;
   D += LAY[sl*LS+5]; ST += (size_t)LAY[sl*LS+6]; IDX += sl*256; TID += sl*256;
   HS += (size_t)LAY[sl*LS+7]*H; LOSS += LAY[sl*LS+7];
-  const uint w = sp.w[sl], lo = sp.lo[sl];
-  const float alpha = sp.alpha[sl];
+  const uint w = SPI(w), lo = SPI(lo);
+  const float alpha = SPF(alpha);
   __local float xs[LB][E], hs[LB][H], rhs[LB][H], ys[LB][E], lbb[LB][8], gl[LB];
   const uint t0 = w*T;
   const int TT = (int)min((uint)T, cs-t0);
@@ -546,22 +559,29 @@ void net_eval(__global const float* Q, __global const float* QF, __global const 
 __kernel void net_mask(__global const uchar* D, __global const short* TID, __global const int* SYM, __global uint* MSK,
                        __global const uint* LAY, SP sp) {
   const int ln = get_global_id(0), sl = get_global_id(1);
-  if( ln>=NLP || !sp.on[sl] ) return;
-  const uint n = LAY[sl*LS+2], cs = LAY[sl*LS+3], nl = LAY[sl*LS+4], t0 = sp.w[sl]*T, lane = sp.lo[sl]+ln;
+  if( ln>=NLP || !SPI(on) ) return;
+  const uint n = LAY[sl*LS+2], cs = LAY[sl*LS+3], nl = LAY[sl*LS+4], t0 = SPI(w)*T, lane = SPI(lo)+ln;
   const int TT = (int)min((uint)T, cs-t0);
   D += LAY[sl*LS+5]; TID += sl*256; SYM += (size_t)sl*T*NLP;
   const uint i0 = lane<nl ? lane*cs : 0, len = lane<nl ? min(cs, n-i0) : 0;
+#ifdef __NV_CL_C_VERSION
   uint m[MW];
-  ALL(k, MW) m[k] = 0;
+#define M_(k) m[k]
+#else                                   // (no private array: with one, AMD's compiler copies sp too, see SPI)
+#define M_(k) MSK[((size_t)sl*MW+(k))*NLP+ln]
+#endif
+  ALL(k, MW) M_(k) = 0;
   for( int t = 0; t<TT; t++ ) {
     const int s = SYM[ACT(t, ln)];
-    m[s>>5] |= 1u<<(s&31);
+    M_(s>>5) |= 1u<<(s&31);
     if( t0+t<len ) {
       const int sy = D[i0+t0+t];
-      ALL(b, 8) { const int nd = TID[(sy|256)>>(8-b)]; if( nd>=0 ) m[MV+(nd>>5)] |= 1u<<(nd&31); }
+      ALL(b, 8) { const int nd = TID[(sy|256)>>(8-b)]; if( nd>=0 ) M_(MV+(nd>>5)) |= 1u<<(nd&31); }
     }
   }
+#ifdef __NV_CL_C_VERSION
   ALL(k, MW) MSK[((size_t)sl*MW+k)*NLP+ln] = m[k];
+#endif
 }
 
 // the gradients of all but the matrices (net_wgemm), one work-item a weight:
@@ -571,7 +591,7 @@ __kernel void net_mask(__global const uchar* D, __global const short* TID, __glo
 __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP,
                         __global float* G, __global const uint* LAY, SP sp, __global const uint* MSK) {
   const int i = get_global_id(0), sl = get_global_id(1);
-  if( !sp.on[sl] ) return;
+  if( !SPI(on) ) return;
   const Lay L = lay_of(LAY, sl);
   if( i>=L.NP ) return;
   EP += (size_t)sl*NLP*257*E; VP += (size_t)sl*NLP*255*E; VBP += sl*NLP*255; BP += sl*NLP*4*H; GBP += sl*NLP;
@@ -631,9 +651,9 @@ void net_wgemm(__global const float* Q, __global const int* SYM,
                __global float* G, __global const uint* LAY, SP sp) {
   __local float4 la[TA][TP/4], lb[TB][TP/4];      // (float4: 16-byte loads)
   const int tx = get_local_id(0), ty = get_local_id(1), id = ty*TS+tx, sl = get_group_id(2);
-  if( !sp.on[sl] ) return;
+  if( !SPI(on) ) return;
   const Lay L = lay_of(LAY, sl);
-  const int TT = (int)min((uint)T, LAY[sl*LS+3]-sp.w[sl]*T);
+  const int TT = (int)min((uint)T, LAY[sl*LS+3]-SPI(w)*T);
   const size_t wb = (size_t)sl*NPS, ab = (size_t)sl*T*NLP;
   Q += wb; G += wb; SYM += ab; AH += (size_t)sl*(T+1)*NLP*H; ARH += ab*H; ADY += ab*E; ADZ += ab*H; ADR += ab*H; ADC += ab*H;
   const int nA = (H+TA-1)/TA, nBE = (E+TB-1)/TB, nBH = (H+TB-1)/TB;
@@ -693,13 +713,13 @@ __kernel void net_update(__global float* W, __global const float* Q, __global fl
                          __global const float* LSX, __global const float* STAT, __global const uint* LAY, SP sp,
                          float ema, float wd) {
   const int i = get_global_id(0), sl = get_global_id(1);
-  if( !sp.on[sl] ) return;
+  if( !SPI(on) ) return;
   const Lay L = lay_of(LAY, sl);
   if( i>=L.NP ) return;
   const size_t b = (size_t)sl*NPS;
   W += b; Q += b; M += b; V += b; AVG += b; G += b; GSE += b; LSX += sl*NG*3; STAT += sl*NG*2;
-  const float lr = sp.lr[sl], bc1 = sp.bc1[sl], bc2 = sp.bc2[sl], rate = sp.rate[sl];
-  const int qon = sp.qon[sl], ema_mode = sp.ema[sl];
+  const float lr = SPF(lr), bc1 = SPF(bc1), bc2 = SPF(bc2), rate = SPF(rate);
+  const int qon = SPI(qon), ema_mode = SPI(ema);
   const int g = grp_of(&L, i);
   float w = W[i], gr = G[i], gs = 0;
   if( qon ) {
@@ -725,10 +745,10 @@ __kernel void net_update(__global float* W, __global const float* Q, __global fl
 __kernel void net_step(__global const float* GSE, __global float* LSX, __global const uint* LAY, SP sp) {
   __local float red[256];
   const int g = get_group_id(0), sl = get_group_id(1), lid = get_local_id(0), ls = get_local_size(0);
-  if( !sp.on[sl] || !sp.qon[sl] ) return;
+  if( !SPI(on) || !SPI(qon) ) return;
   const Lay L = lay_of(LAY, sl);
   GSE += (size_t)sl*NPS; LSX += sl*NG*3;
-  const float lr = sp.lr[sl], bc1 = sp.bc1[sl], bc2 = sp.bc2[sl];
+  const float lr = SPF(lr), bc1 = SPF(bc1), bc2 = SPF(bc2);
   float s = 0;
   for( int i = grp_start(&L, g)+lid; i<grp_end(&L, g); i += ls ) s += GSE[i];
   red[lid] = s;

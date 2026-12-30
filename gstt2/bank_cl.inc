@@ -63,6 +63,17 @@ SHARED_CODE
 #endif
 #define LOC barrier(CLK_LOCAL_MEM_FENCE)
 #define ALL barrier(CLK_LOCAL_MEM_FENCE|CLK_GLOBAL_MEM_FENCE)
+// after the block in which work-item 0 codes a half's bits.  The first half needs
+// the local fence only, but a barrier that depends on hf is safe on NVIDIA's
+// compiler alone: AMD's (AMD-APP 1214.3, W=128) copies it into that block, which
+// itself ends with an if( hf ), and the group's wave with item 0 then passes
+// more barriers than the other: they read what is not yet written, and add to
+// addresses made of it
+#ifdef __NV_CL_C_VERSION
+#define HALF_DONE if( hf ) ALL; else LOC
+#else
+#define HALF_DONE ALL
+#endif
 #define OFF(o) ((int)(((uint)lid+W-(o)%W)%W))   // (lid is never negative: unsigned, so % by a power of two is an and)
 #define S SETS                          // the first layer's weight sets
 #define TASKS(q, n, o) for( int q = OFF(o); q<(n); q += W )
@@ -761,7 +772,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
           if( b<P.nl ) RY[rec] = act ? yy|256|(c1<<24)|(c2<<16) : 0;
         }
       }
-      if( hf ) ALL; else LOC;
+      HALF_DONE;
       TICK(6);
       const uint nib = lnib[0];                            // 16..31
       if( hf ) y = ((c0&15)<<4)|(nib&15);
@@ -1429,6 +1440,15 @@ typedef struct {
   uint g, set, k[5];                    // cs_key: the grouping, its set, set 2's columns
   uint so[8];                           // the sets' first rows
 } CPar;
+// P.so[s] and a set's shift; outside NVIDIA not from a computed address of P (net_cl.inc's SPI has why)
+#ifdef __NV_CL_C_VERSION
+#define SO(s) P.so[s]
+#define SH(s) ((s)==2 ? P.s2 : P.s1)
+#else
+inline uint so_of(const uint* a, uint s) { uint r = 0; EACH(j, 8) r = select(r, a[j], (uint)((uint)j==s)); return r; }
+#define SO(s) so_of(P.so, s)
+#define SH(s) select(P.s1, P.s2, (int)((s)==2))
+#endif
 typedef struct { int K, np, lr, lr2; ushort col[NPM]; } Cand;   // a candidate: contexts, pairs, rates, the pairs' columns
 typedef struct { uint row, start, cnt, total; } Task;           // a row (| FIRST); its bits in PERM; of the row's in the epoch
 typedef struct { uint g, set, c0, nc, w0, pad[3]; } Sec;        // a part of a launch: grouping, set, candidates (CL), first work-group
@@ -1562,8 +1582,8 @@ void cs_rows(const CPar P, __global const Sec* SC, uint nsec, __global const uch
   LMEM uint lsq[3*CMAX];                // by candidate: the row's sum of squares (rsq_add), then its rate
   const uint lid = get_local_id(0);
   TASK_OF
-  const uint s = sc.set, row = P.so[s]+(tk.row&~FIRST), nc = sc.nc, sw = P.sw, swp = sw+1;
-  const int sh = s==2 ? P.s2 : P.s1;
+  const uint s = sc.set, row = SO(s)+(tk.row&~FIRST), nc = sc.nc, sw = P.sw, swp = sw+1;
+  const int sh = SH(s);
   if( lid<nc ) lci[lid] = CL[sc.c0+lid];
   if( lid<2*CMAX ) lsq[lid] = 0;
   LOC;
@@ -1724,8 +1744,8 @@ void cs_upd(const CPar P, __global const Sec* SC, uint nsec, __global const ucha
   const uint lid = get_local_id(0);
   TASK_OF
   if( !(tk.row&FIRST) ) return;
-  const uint s = sc.set, lr = tk.row&~FIRST, row = P.so[s]+lr, nc = sc.nc, u = tk.total, us = bk_isqs(u);
-  const int sh = s==2 ? P.s2 : P.s1;
+  const uint s = sc.set, lr = tk.row&~FIRST, row = SO(s)+lr, nc = sc.nc, u = tk.total, us = bk_isqs(u);
+  const int sh = SH(s);
   LMEM uint lsq[3*CMAX];                // as cs_rows'
   LMEM uchar lci[CMAX];
   if( lid<nc ) lci[lid] = CL[sc.c0+lid];

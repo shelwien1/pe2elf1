@@ -701,6 +701,25 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
   device does not run the bank unless `GSTT2_CL_W` is set. The cases covered: with and without a network,
   h/e = 32/16, 64/32 and 96/48, up to 27 contexts, records, B = 2, 4, 8
   and 16, and 32 to 1000 lanes.
+- **AMD's compiler for GCN 1** (AMD-APP 1214.3, an HD 7950). The kernels
+  were built with that compiler for Tahiti and its machine code run in an
+  emulator of the card (waves of 64 work-items, local memory by group,
+  barriers), not on the card. Two things went wrong there, both only
+  outside NVIDIA's path:
+  - A barrier in an `if` on a value that a block before it also tests is
+    copied into that block. At W = 128 a group is two waves, and in
+    `bk_code` the wave with work-item 0 passed 19 barriers where the other
+    passed 16: codes differed from the host's and atomics went to addresses
+    outside every buffer. `HALF_DONE` is one barrier now.
+  - An argument structure that is indexed by a variable, or that stands
+    beside a private array, is copied to private memory, and the size the
+    compiler declares leaves it out (`net_quant`: 224 bytes declared, 720
+    used). `net_*` and `cs_rows` read theirs with constant indices (`SPI`,
+    `SO`, `SH`), `net_mask` has no private array.
+
+  Then the encodes with and without the search, the joint search's costs,
+  the network's training and coding, and decoding ran without either, the
+  bank's archives the same as the host's.
 - **Instruction counts.** A warp-level simulator ran the kernel's NVIDIA IR
   on buffers captured from a real decode (wcc386 after the x86 transform,
   64 lanes, epoch 70). It counted the instructions each warp executes
