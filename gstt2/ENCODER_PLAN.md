@@ -66,7 +66,7 @@ are estimates.
 
 ### Container
 
-`"GST4"`, then the files (name, size, FNV-1a checksum), then the
+`"GST5"`, then the files (name, size, FNV-1a checksum), then the
 segments. A segment is a list of runs (file, offset, rest) and a mode byte:
 0 raw, 1 bank, +16 for the x86 transform, which is undone after decoding.
 
@@ -655,3 +655,39 @@ threads). Every run below is enwik8 with `-d 0 -l 1312 -C 8 -b 8 -m 1 -e
   active work-items (the nodes' p and the partial sums' read-modify-writes
   from DRAM, about a third of a step), whose loads could be issued at the
   step's start, as the nodes follow from the byte.
+
+## 10. Compression in GST5 (December 2026)
+
+The format ideas of `gstt2-compression-ideas.md` that fit the decoder's
+speed budget (at least 80% of GST4's on the V100), all integer and the same
+to the bit on the host, `bk_code`, `bm_code`, the search's kernels and
+`gstt2dec`:
+
+- **A lane-local match model** (third match): the lane's own table of
+  4,096 entries by the hash of the last 4 bytes, read and written at every
+  byte, so it finds the lane's repeats within the epoch. Its input is the
+  bias pair's upper half, so the mixer keeps its width. The tables sit
+  after the two shared ones in `MHT`.
+- **RMSProp for the first layer's rows**: a row's V (u64, 2^-32) moves
+  5/256 of the way to the epoch's mean square gradient (`bk_rsq` clamps a
+  gradient's part so that a row sums below 2^(50-2s)), and the row steps at
+  0.012·lr/18 over sqrt(V+0.001), through `isq`. V is stored after the
+  gradients in `GR`. `bk_upd` steps a row a work-item; `cs_rows` and
+  `cs_upd` sum a candidate's squares in local memory, in two halves of 25
+  bits, so the order of the atomics does not matter. (A cap on the sum in
+  `bk_rv` itself, never reached, changed `cs_rows`' result under PoCL: the
+  clamp moved to `bk_rsq`.)
+- **Longer start epochs**: the epoch doubles at t = 128, 256, 512 instead
+  of 32, 64, 128.
+
+Bank alone (`banktest`, the encoder's contexts, rate and lanes for each
+file), GST5 against GST4: enwik8's first 3.4 MB −1.07%, x86 −0.73%, samba
+−0.55%, xml −1.35%, dickens −0.39%, mr −0.38%, osdb −0.32%, nci −1.29%.
+
+Not done: 4 places for a slot (−0.01% to −0.25% more in the lab, two more
+loads a lookup in the decoder), a new slot that learns from all its
+lookups (−0.03% to −0.21%; `bk_upd` would need a second pass to match
+records by hash), the context `w+W+V` (no gain over the search's choices),
+rANS instead of the range coder (+0.59%, no faster), the network as a
+difference from its start (larger), entropy-coded lane lengths (about
+0.01% of enwik8).
