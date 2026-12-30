@@ -697,19 +697,27 @@ start epochs make 1,280 ramp launches of each instead of 320.
 **crc32c in place of the hashes** (`bk_mix`, `bk_fin`, `bk_h2`, `bk_ah2`,
 `bk_mhash`), tried on the host's bank: crc32c alone, or crc32c to combine
 and one multiplication to finish. On the 8 files above the sizes moved by
-−0.02% and +0.03% in all (−0.15% to +0.07% a file), noise; the host's
-decoding was 0 to 5% faster. GPUs have no instruction for it:
+−0.02% and +0.03% in all (−0.15% to +0.07% a file). That is not noise: the
+present hashes with other constants move a file by 0.03% at most. By hash,
+crc32c alone: for the contexts (`bk_mix`, `bk_fin`, `bk_h2`) x86 −0.153%,
+nci −0.137%, osdb −0.043%, the others −0.005% to +0.020% (enwik8's sample
++0.005%), −0.048% in all; for the final map (`bk_ah2`) 0.00% to +0.06%,
+all of the loss on text; for the matches ±0.006%. Xorshift32 for the
+contexts, linear over GF(2) like crc32c but cheap on a GPU: osdb −0.072%,
+nci +0.278%, −0.014% in all. The host's decoding was 0 to 5% faster. GPUs have no instruction for it:
 `tools/hashbench` (bm_code's hashes for a byte: 8 contexts and their second
 halves, the final map's context for 8 bits) on the V100 gives 0.26 µs a
 byte for all lanes now, 2.5 µs with a table of 4 x 256 in local memory, 1.5
 µs with crc32c and a multiplication, 47 to 107 µs from constant memory
 (the lanes' different addresses serialize), 13 µs bit by bit. A byte of
 `bm_code` takes about 256 µs, so the local table would cost about 1%
-and 4 KB of local memory a work-group, for nothing: not done. Stronger
+and 4 KB of local memory a work-group. Not done: enwik8 gains nothing; for
+the contexts alone it stays an option for x86 code and nci. Stronger
 multiplying hashes (murmur3's finisher for `bk_fin`, `bk_h2`, `bk_ah2` and
 `bk_mhash`; a second multiplication in `bk_mix`; an xor-shift more in each)
 moved the 8 files' total by 0.000% to −0.009%, as the present hashes with
-other constants did (−0.009%): they spread the contexts well enough.
+other constants did (−0.009%): more randomness gains nothing. What crc32c
+gains on x86 and nci comes from something else, not looked into.
 
 Not done: 4 places for a slot (−0.01% to −0.25% more in the lab, two more
 loads a lookup in the decoder), a new slot that learns from all its

@@ -38,6 +38,7 @@ CLX_INT(char, uchar) CLX_INT(uchar, uchar) CLX_INT(short, ushort) CLX_INT(ushort
 CLX_INT(int, uint) CLX_INT(uint, uint) CLX_INT(long, ulong) CLX_INT(ulong, ulong)
 CLX uint clz(uint x) { return x ? (uint)__builtin_clz(x) : 32u; }   // (LLVM: one clz.b32)
 CLX int clz(int x) { return (int)clz((uint)x); }
+CLX ulong clz(ulong x) { return x ? (ulong)__builtin_clzl(x) : 64ul; }
 CLX uint mul_hi(uint a, uint b) { return __nvvm_mulhi_ui(a, b); }
 CLX int mul_hi(int a, int b) { return __nvvm_mulhi_i(a, b); }
 CLX float log2(float x) { return __nvvm_lg2_approx_f(x); }   // (the search's costs only, not the coder)

@@ -74,7 +74,9 @@ __kernel void hb(__global uint* out, __constant const uint* CT, uint iters) {
 
 int main(int ac, char** av) {
   if( ac<2 ) { printf("hashbench dev [lanes]\n"); return 1; }
-  const uint lanes = ac>2 ? atoi(av[2]) : 9184, iters = 4096;
+  const int want = ac>2 ? atoi(av[2]) : 9184;
+  if( want<1 || want>(1<<20) ) { printf("lanes: 1 to 1048576\n"); return 1; }
+  const uint lanes = (uint(want)+31)/32*32, iters = 4096;    // whole work-groups
   uint tab[1024];
   for( uint i = 0; i<256; i++ ) { uint x = i; for( int j = 0; j<8; j++ ) x = (x>>1)^(0x82F63B78u&(0u-(x&1))); tab[i] = x; }
   for( uint t = 1; t<4; t++ ) for( uint i = 0; i<256; i++ ) tab[t*256+i] = (tab[(t-1)*256+i]>>8)^tab[tab[(t-1)*256+i]&255];
@@ -93,7 +95,7 @@ int main(int ac, char** av) {
     for( int r = 0; r<4; r++ ) {
       const uint n = r ? iters : 64;
       const double t = wall();
-      if( !dev.Run(k, "hb", (lanes+31)/32*32, 32, {out, ct, n}) || !dev.Finish() ) return 1;
+      if( !dev.Run(k, "hb", lanes, 32, {out, ct, n}) || !dev.Finish() ) return 1;
       if( r ) best = std::min(best, (wall()-t)/n);
     }
     if( !v ) t0 = best;

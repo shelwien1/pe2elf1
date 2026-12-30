@@ -56,6 +56,7 @@ static __device__ __forceinline__ uint cl_abs(int x) { return x<0 ? 0u-(uint)x :
 #define abs(x) cl_abs(x)
 static __device__ __forceinline__ uint clz(uint x) { return (uint)__clz((int)x); }
 static __device__ __forceinline__ int clz(int x) { return __clz(x); }
+static __device__ __forceinline__ ulong clz(ulong x) { return (ulong)__clzll((long long)x); }   // (64 for 0)
 static __device__ __forceinline__ uint mul_hi(uint a, uint b) { return __umulhi(a, b); }
 static __device__ __forceinline__ int mul_hi(int a, int b) { return __mulhi(a, b); }
 template<class T> static __device__ __forceinline__ T clamp(T x, T a, T b) { return min(max(x, a), b); }
