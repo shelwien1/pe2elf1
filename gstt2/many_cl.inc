@@ -180,6 +180,12 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
   uint hh[KC], ru[KC], sb[KC], mk[KC];
   EACH(k, KC) hh[k] = ru[k] = sb[k] = mk[k] = 0;
   FD(F_LANE) = b+1;
+#if WG(13)
+  // the warp's lanes of this segment (a warp holds two where a segment's
+  // lanes are not a multiple of 32): work-items l0 on, nl of them
+  const uint wb = (uint)get_global_id(0)&~31u, s0 = max(p->l0, wb)-wb, s1 = min(p->l0+p->nl, wb+32)-wb;
+  const uint sgm = (s1>=32 ? ~0u : (1u<<s1)-1)&~((1u<<s0)-1);
+#endif
 #if defined(MPROF) && defined(ASM) && defined(cl_khr_int64_base_atomics)
   LMEM uint lpf[MPN*LW];
   EACH(k, MPN) lpf[k*LW+lid] = 0;
@@ -442,9 +448,10 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       MPT(7)
       // ---- what it adds to the shared counts and gradients ----
 #if WG(13)
-      // the lanes at node cn: all at the first bit (the same bit and byte)
+      // the lanes at node cn: all of the segment at the first bit (the same
+      // bit and byte)
       const uint am = w_active(), la = w_lane();
-      uint p0 = am;
+      uint p0 = am&sgm;
       for( uint i = 0; i<bt; i++ ) { const uint f = (cn>>i)&1, v = w_ballot(am, f); p0 &= f ? v : ~v; }
       const uint2 pl = w_plan(am, la, p0);
       const bool ld = la==w_first(p0);
