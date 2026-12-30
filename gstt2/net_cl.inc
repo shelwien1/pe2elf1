@@ -158,6 +158,14 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
 // r: no two work-items add to the same word).  The loss of a lane's first
 // window replaces the last epoch's
 #define LANES(l) _Pragma("unroll") for( int l = 0; l<LB; l++ )
+// the activations, written once a window and read by the backward pass and
+// wgemm: on NVIDIA stored evict-first (st.global.cs), so that the weights,
+// read at every step, stay in L2 (GSTT2_CL_STCS=0: plain stores)
+#if defined(ASM) && defined(STCS)
+#define STS(p, v) ASM volatile("st.global.cs.f32 [%0], %1;" :: "l"(p), "f"(v) : "memory")
+#else
+#define STS(p, v) (*(p) = (v))
+#endif
 #ifdef FBPROF
 // GSTT2_CL_FBPROF=1 (NVIDIA): the clock as work-item 0 sees it, by phase of
 // a step (a phase ends at a barrier), added up over the work-groups
@@ -214,7 +222,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     i0[l] = lane<nl ? lane*cs : 0; len[l] = lane<nl ? min(cs, n-i0[l]) : 0;
     h[l] = w==0 ? 0.0f : HS[lane*H+r];
     hs[l][r] = h[l];
-    AH[ACT(0, g0+l)*H+r] = h[l];
+    STS(AH+ACT(0, g0+l)*H+r, h[l]);
     lossacc[l] = 0; my[l] = 0; mg[l] = 0;
     s[l] = t0==0 || t0>len[l] ? A : IDX[D[i0[l]+t0-1]];
   }
@@ -255,7 +263,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       const float c = 2.0f*sigm(2.0f*clamp(ac, -8.0f, 8.0f))-1.0f;
       h[l] = (1.0f-z[l])*h[l]+z[l]*c;
       const int al = a+l*H;
-      AH[al+NLP*H] = h[l]; AZ[al] = z[l]; AR[al] = rr[l]; AC[al] = c; ARH[al] = rhs[l][r]; AMK[al] = (uchar)mk[l];
+      STS(AH+al+NLP*H, h[l]); STS(AZ+al, z[l]); STS(AR+al, rr[l]); STS(AC+al, c); STS(ARH+al, rhs[l][r]); AMK[al] = (uchar)mk[l];
       hs[l][r] = h[l];                  // nobody reads hs after the last barrier but its owner
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -317,7 +325,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
           VP[(ln*NN+nd)*E+r] = vp[b]+erb[l][b]*ys[l][r];
         }
       }
-      ADY[ACT(t, ln)*E+r] = dy*my[l];
+      STS(ADY+ACT(t, ln)*E+r, dy*my[l]);
     } }
     if( r==H-1 ) { LANES(l) {
       float vb[8], dg = 0;
@@ -402,7 +410,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     }
     LANES(l) {
       const int al = a1+l*H;
-      ADZ[al] = dz[l]; ADR[al] = dr[l]; ADC[al] = dc[l];
+      STS(ADZ+al, dz[l]); STS(ADR+al, dr[l]); STS(ADC+al, dc[l]);
       const float dg = dgb[l][t];
       sz[l] += dz[l]; sr[l] += dr[l]; sc[l] += dc[l]; sg[l] += dg*h[l]; sgb[l] += dg;
       h[l] = hp1[l];
@@ -786,7 +794,10 @@ struct NetClBatch {
     LB = DefaultLB(D, h, S, NLP);
     if( T0.o.verbose ) say("opencl: %d segment(s) trained at once, %d lane(s) a work-group\n", S, LB);
     NPS = MaxWeights(h, e);
-    cl_program pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS)+(FbProf() ? " -DFBPROF -DASM=asm" : ""), false, FbProf() ? "net-fbprof" : "net");
+    const bool nv = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS).find("cl_nv_")!=std::string::npos;
+    const bool stcs = nv && !(getenv("GSTT2_CL_STCS") && atoi(getenv("GSTT2_CL_STCS"))<=0);
+    std::string xo = (nv && (stcs || FbProf()) ? " -DASM=asm" : "")+std::string(stcs ? " -DSTCS" : "")+(FbProf() ? " -DFBPROF" : "");
+    cl_program pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
     if( !pr ) return false;
     kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(h));
     kwg = D.Kernel(pr, "net_wgrad", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
