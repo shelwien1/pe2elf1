@@ -91,15 +91,26 @@ static std::vector<byte> Ctxs(const char* list) {
 }
 
 // the record length: the distance at which bytes repeat most often, if that
-// is clearly more often than at distance 1..3 and than chance
+// is clearly more often than at distance 1..3 and than chance.  Distance r
+// counts the bytes at r, r+step, r+2*step ... that differ from the byte
+// before, and those of them equal to the byte r back: sample k of every r
+// meets byte k*step, so the counts go by k, all r at once (contiguous bytes,
+// vectorized; 0.6 s -> 0.05 s for 3.4 MB here)
 static uint FindRecord(const byte* d, uint n) {
   if( n<4096 ) return 0;
-  const qword step = std::max(1u, n/200000)*3;
+  const uint step = std::max(1u, n/200000)*3, rm = std::min(4096u, n/8-1);
+  std::vector<uint> M(rm+1, 0), C(rm+1, 0);
+  for( qword b = 0; b+1<n; b += step ) {
+    const uint e = uint(std::min<qword>(rm, n-1-b)), y = d[b];
+    const byte* p = d+b;
+    uint* m = M.data();
+    uint* c = C.data();
+    for( uint r = 1; r<=e; r++ ) { const uint a = p[r]!=p[r-1]; m[r] += a; c[r] += a&(p[r]==y); }
+  }
   uint best = 0;
   double bs = 0, near = 0;
-  for( uint r = 1; r<=4096 && r<n/8; r++ ) {
-    uint c = 0, m = 0;
-    for( qword i = r; i<n; i += step ) { if( d[i]==d[i-1] ) continue; m++; c += d[i]==d[i-r]; }
+  for( uint r = 1; r<=rm; r++ ) {
+    const uint c = C[r], m = M[r];
     const double q = m ? double(c)/m-0.00001*r : 0;
     if( r<=3 ) near = std::max(near, q);
     if( q>bs*1.02 ) { bs = q; best = r; }
