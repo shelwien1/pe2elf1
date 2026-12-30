@@ -134,6 +134,14 @@ inline ulong w_sum2(uint am, uint2 pl, ulong v) {
 #define MPROF_ARG
 #endif
 
+// LTAB: the small tables (squash, stretch, the states' bits) in local memory
+#ifdef LTAB
+#define LTN ((O_SGT-O_SQ)/16)
+#define TL(t, o) ((LMEM const t*)((LMEM const uchar*)lT+((o)-O_SQ)))
+#else
+#define TL(t, o) TB(t, o)
+#endif
+
 // a lane's bits, one after another
 __kernel WGSIZE(LW)
 void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __global Lane* LS, __global uchar* SB, __global const uchar* T0, __global uchar* D8, __global const uint* CODE,
@@ -141,6 +149,11 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
              uint t0, uint eb, uint ep MPROF_ARG) {
   LMEM uint lF[F_N*LW];
   const uint lid = get_local_id(0), ln = LN[get_global_id(0)], zz = eb>>8;
+#ifdef LTAB
+  LMEM uint4 lT[LTN];
+  for( uint i = lid; i<LTN; i += LW ) lT[i] = ((__global const uint4*)(T0+O_SQ))[i];
+  barrier(CLK_LOCAL_MEM_FENCE);
+#endif
   if( ln==~0u ) return;
   const uint sg = ln>>16, b = ln&0xFFFF;
   __constant const Par* p = PP+sg;
@@ -346,7 +359,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       int x[NP];
       uint en[KC], er[KC], cf = 0;
       EACH(k, KC) {
-        en[k] = TB(ushort, O_NQ)[nv[k]&1023]+TB(uchar, O_PQ)[nv[k]>>20] X2(T, TB(ushort, O_NQ)[(nv[k]+1)&1023]+TB(uchar, O_PQ)[(nv[k]>>20)^1]);
+        en[k] = TL(ushort, O_NQ)[nv[k]&1023]+TL(uchar, O_PQ)[nv[k]>>20] X2(T, TL(ushort, O_NQ)[(nv[k]+1)&1023]+TL(uchar, O_PQ)[(nv[k]>>20)^1]);
         const uint sy = ru[k]>>8, rn = min(ru[k]&255, 63u);
         er[k] = rn && ((sy|256)>>(8-bt))==c0 ? (rn*8+bt)*2+((sy>>(7-bt))&1) : 0;
         if( k>=1 && k<6 ) cf |= ((en[k]>>12)&3)<<(2*(5-k));
@@ -412,7 +425,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
         const uint p00 = A[c0*33], p01 = A[c0*33+1], p10 = A[e1], p11 = A[e1+1], p20 = A[e2], p21 = A[e2+1];
         q = (int)(((p00*(128-fr)+p01*fr)>>7)+((p10*(128-fr)+p11*fr)>>7)+((p20*(128-fr)+p21*fr)>>7));
       }
-      const int pm = TB(ushort, O_SQ)[STFLIM+f], id = SEG(const short, O_TID)[c0];
+      const int pm = TL(ushort, O_SQ)[STFLIM+f], id = SEG(const short, O_TID)[c0];
       uint pr = clamp((pm*2+q)/5, 4, 65535-3);
 #ifdef NET
       {
@@ -424,7 +437,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
           z = dp4ss(dp4ss(dp4ss(dp4ss(z, v.x, yh[a*4]), v.y, yh[a*4+1]), v.z, yh[a*4+2]), v.w, yh[a*4+3]);
         }
         const int n = (int)(((i64)p->mv*(l+z*256)+SEG(const i64, O_NC)[ix])>>NETF);
-        pr = TB(ushort, O_SQ)[STFLIM+clip(((TB(short, O_ST)[pr>>4]*(256+g))>>8)+n, STFLIM)];
+        pr = TL(ushort, O_SQ)[STFLIM+clip(((TL(short, O_ST)[pr>>4]*(256+g))>>8)+n, STFLIM)];
       }
 #endif
       MPT(6)
@@ -463,7 +476,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       MPT(8)
       const bool rare = p->gl && !((smp+bt*0x85EBCA6Bu)>>(32-p->gl));
       EACH(s, SETS) {
-        int e = (int)(bit<<16)-TB(ushort, O_SQ)[STFLIM+o[s]];
+        int e = (int)(bit<<16)-TL(ushort, O_SQ)[STFLIM+o[s]];
         if( abs(e)<p->gs ) e = rare ? e*(1<<p->gl) : 0;
         const uint sr = ((uint)b*2654435761u^(uint)s*0x85EBCA6Bu^bt*0x27D4EB2Fu)%ROWS;
         X2D(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+sr, zz));
