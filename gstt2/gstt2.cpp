@@ -363,46 +363,103 @@ static bool SameRecord(const BankCfg& c, const byte* d, uint n, const Tree& tr, 
   return true;
 }
 
+// SameRecord on a thread of its own (with its own two), while the device
+// goes on: a segment's record is used by its trainer at once, but only its
+// coding needs it to be right (Settle).  One at a time: a check holds the
+// tables of a bank
+struct RecCheck;
+static RecCheck* g_lastchk = 0;
+struct RecCheck {
+  std::thread th;
+  bool same = false;
+  void Join() { if( th.joinable() ) th.join(); }
+  ~RecCheck() { Join(); if( g_lastchk==this ) g_lastchk = 0; }
+};
+static void StartCheck(std::unique_ptr<RecCheck>& k, const BankCfg& c, const byte* d, uint n, const Tree& tr, const std::vector<word>& rec) {
+  if( g_lastchk ) g_lastchk->Join();
+  k.reset(new RecCheck);
+  RecCheck* x = k.get();
+  g_lastchk = x;
+  x->th = std::thread([x, c, d, n, tr, &rec] {
+    Pool p;
+    p.Init(2);
+    x->same = SameRecord(c, d, n, tr, p, rec);
+  });
+}
+
+// lanes a..a+m-1 of the segment (m at most 8) from its record, with the
+// network or without
+static void CodeLanes(const std::vector<word>& rec, const byte* d, uint n, uint cs, const Tree& tr, const NetInt* net, int a, int m,
+                      std::vector<std::vector<byte>>& out) {
+  enum { LC = 8 };
+  const BTabs& T = Tb();
+  Encoder enc[LC];
+  NetLane ns[LC];
+  uint len[LC];
+  for( int k = 0; k<m; k++ ) {
+    enc[k].Start(&out[a+k]);
+    if( net ) net->Start(ns[k]);
+    len[k] = std::min(cs, n-uint(a+k)*cs);
+  }
+  for( uint t = 0; t<len[0]; t++ ) {
+    NetLane* sl[LC];
+    int sy[LC], nb = 0;
+    for( int k = 0; k<m && t<len[k]; k++ ) {
+      const uint i = uint(a+k)*cs+t, y = d[i];
+      for( int bt = 0, c0 = 1; bt<8; bt++ ) {
+        const int bit = (y>>(7-bt))&1, id = tr.id[c0];
+        if( id>=0 ) {
+          uint p = rec[size_t(i)*8+bt];
+          if( net ) p = T.sq[ST_FLIM+NetInt::Final(T.st[p>>4], ns[k].g, net->Node(ns[k], id))];
+          enc[k].Code(bit, p);
+        }
+        c0 = c0*2+bit;
+      }
+      if( net ) { sl[nb] = &ns[k]; sy[nb++] = tr.sym[y]; }
+    }
+    if( nb ) net->StepN(sl, sy, nb);
+  }
+  for( int k = 0; k<m; k++ ) enc[k].Finish();
+}
+
+// The device's coding pass with a network, unless one of its streams has
+// differed from the host's: the device codes all lanes, the host the first
+// eight and the last eight again, which have to be the same
+static bool g_nonr = false;
+static bool DevCodeNet(const BankCfg& c, const std::vector<word>& rec, const byte* d, uint n, const Tree& tr, const NetInt& net,
+                       std::vector<std::vector<byte>>& out) {
+  if( g_nonr || !OnDev([&](BankCl* D) { return D->CodeNet(c, d, n, tr, net, rec.data(), out); }) ) return false;
+  const int nl = int(NChunks(n, c.csize));
+  std::vector<std::vector<byte>> h(nl);
+  for( int a : {0, std::max(0, nl-8)} ) {
+    const int m = std::min(8, nl-a);
+    CodeLanes(rec, d, n, c.csize, tr, &net, a, m, h);
+    for( int k = a; k<a+m; k++ ) if( h[k]!=out[k] ) {
+      say("gstt2: opencl: the device's coding with the network differs from the host's: the host codes instead\n");
+      g_nonr = true;
+      return false;
+    }
+  }
+  return true;
+}
+
 // the lanes' streams of the segment from its record, with the network or
-// without; their total size
+// without (by the device if it can: c); their total size
 static size_t CodeRecord(const std::vector<word>& rec, const byte* d, uint n, uint cs, const Tree& tr, const NetInt* net,
-                         Pool& pool, std::vector<std::vector<byte>>& out, const char* step) {
+                         Pool& pool, std::vector<std::vector<byte>>& out, const char* step, const BankCfg* c = 0) {
   g_prog.Step(step, n, true);
   const int nl = int(NChunks(n, cs)), LC = 8, nc = (nl+LC-1)/LC;
-  const BTabs& T = Tb();
-  out.assign(nl, std::vector<byte>());
-  pool.Run(nc, [&](int q, int) {
-    const int a = q*LC, m = std::min(nl, a+LC)-a;
-    Encoder enc[LC];
-    NetLane ns[LC];
-    uint len[LC];
-    for( int k = 0; k<m; k++ ) {
-      enc[k].Start(&out[a+k]);
-      if( net ) net->Start(ns[k]);
-      len[k] = std::min(cs, n-uint(a+k)*cs);
-    }
-    for( uint t = 0; t<len[0]; t++ ) {
-      NetLane* sl[LC];
-      int sy[LC], nb = 0;
-      for( int k = 0; k<m && t<len[k]; k++ ) {
-        const uint i = uint(a+k)*cs+t, y = d[i];
-        for( int bt = 0, c0 = 1; bt<8; bt++ ) {
-          const int bit = (y>>(7-bt))&1, id = tr.id[c0];
-          if( id>=0 ) {
-            uint p = rec[size_t(i)*8+bt];
-            if( net ) p = T.sq[ST_FLIM+NetInt::Final(T.st[p>>4], ns[k].g, net->Node(ns[k], id))];
-            enc[k].Code(bit, p);
-          }
-          c0 = c0*2+bit;
-        }
-        if( net ) { sl[nb] = &ns[k]; sy[nb++] = tr.sym[y]; }
-      }
-      if( nb ) net->StepN(sl, sy, nb);
-    }
-    qword bytes = 0;
-    for( int k = 0; k<m; k++ ) { enc[k].Finish(); bytes += len[k]; }
-    g_prog.Add(bytes);
-  });
+  if( net && c && DevCodeNet(*c, rec, d, n, tr, *net, out) ) g_prog.Add(n);
+  else {
+    out.assign(nl, std::vector<byte>());
+    pool.Run(nc, [&](int q, int) {
+      const int a = q*LC, m = std::min(nl, a+LC)-a;
+      CodeLanes(rec, d, n, cs, tr, net, a, m, out);
+      qword bytes = 0;
+      for( int k = 0; k<m; k++ ) bytes += std::min(cs, n-uint(a+k)*cs);
+      g_prog.Add(bytes);
+    });
+  }
   size_t s = 0;
   for( auto& l : out ) s += l.size();
   return s;
@@ -567,6 +624,7 @@ struct SegJob {
   double est = 0;                                // the bank's cost
   std::vector<std::vector<byte>> lanes;          // the bank's code, once coded
   std::unique_ptr<NetTrainer> T;                 // none: the bank alone, coded
+  std::unique_ptr<RecCheck> chk;                 // the device's record, while the host checks it
   const NetStart* from = 0;                      // the start it trains from (once in a batch)
   bool from_given = false;
   std::string log;
@@ -587,6 +645,22 @@ struct SegJob {
     if( T ) T->log = 0;
   }
 };
+
+// the segment's record once its check is done: the host's if the device's
+// differed (its trainer had the device's: a network the decoder runs as well)
+static void Settle(SegJob& j, Pool& pool) {
+  if( !j.chk ) return;
+  j.chk->Join();
+  const bool same = j.chk->same;
+  j.chk.reset();
+  if( same ) return;
+  DropDev("the device's bank pass differs from the host's");
+  Tree tr;
+  tr.Build(j.mask);
+  Bank B(j.n, j.cfg, tr, pool);
+  B.prog = false;
+  j.est = B.Costs(j.d.data(), &j.cfg, 1, ~0u, j.rec.data())[0];
+}
 
 // a segment's bank: the search, the bank pass and its record; the bank alone
 // is coded at once, a network's trainer is set up (from its start: Admit)
@@ -631,19 +705,20 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
   const bool try_net = O.net && n>=O.min_net;
   std::vector<word>& rec = j.rec;
   double t0 = wall();
-  auto run = [&](const BankCfg& c, std::vector<word>& r) {
+  // (the device's record is checked once, that of the configuration kept)
+  auto run = [&](const BankCfg& c, std::vector<word>& r, bool& dev) {
     const uint nl = NChunks(n, c.csize);
     g_prog.Step(nl==NChunks(n, csize) ? "bank pass" : ("bank pass, "+std::to_string(nl)+" lanes").c_str(), n, true);
     double z;
     r.assign(size_t(n)*8, 0);
-    bool dev = DevCost(c, d, n, tr, ~0u, z, r.data());
-    if( dev && !SameRecord(c, d, n, tr, pool, r) ) { DropDev("the device's bank pass differs from the host's"); g_prog.Restart(); dev = false; }
+    dev = DevCost(c, d, n, tr, ~0u, z, r.data());
     if( !dev ) z = Bank(n, c, tr, pool).Costs(d, &c, 1, ~0u, r.data())[0];
     return z;
   };
   auto fit = [&](BankCfg& c) { while( TableBytes(c, int(NChunks(n, c.csize)))>BK_MAXTAB ) c.tb--; };
   fit(cfg);
-  double est = run(cfg, rec);
+  bool dev = false;
+  double est = run(cfg, rec, dev);
   // half the lanes if that gains much (images); a device needs about 100 to
   // be busy
   if( !O.csize ) while( NChunks(n, cfg.csize)/2>=(n<(1u<<18) ? 16u : 96u) ) {
@@ -652,15 +727,20 @@ static void PrepSegment(SegJob& j, const std::vector<Piece>& runs, const Files& 
     c.lr = int(c.lr*double(EpochRate(1000, NChunks(n, c.csize), c.B))/EpochRate(1000, NChunks(n, cfg.csize), c.B)+0.5);
     fit(c);
     std::vector<word> r;
-    const double z = run(c, r);
+    bool dv = false;
+    const double z = run(c, r, dv);
     if( z>est*(1-g_halve) ) break;
-    cfg = c; est = z; rec.swap(r);
+    cfg = c; est = z; rec.swap(r); dev = dv;
   }
   csize = cfg.csize;
   j.cfg = cfg;
   j.lanes.resize(NChunks(n, csize));
+  if( dev ) StartCheck(j.chk, cfg, d, n, tr, rec);
   g_st.bank_s += wall()-t0;
   if( !try_net ) {
+    j.est = est;
+    Settle(j, pool);
+    est = j.est;
     t0 = wall();
     est = double(CodeRecord(rec, d, n, csize, tr, 0, pool, j.lanes, "coding"));
     std::vector<word>().swap(rec);
@@ -807,6 +887,7 @@ static void TrainBatch(std::vector<std::unique_ptr<SegJob>>& B) {
 // its check, its place in the archive
 static void FinishSegment(SegJob& j, const Files& files, const Opt& O, Pool& pool, Wr& out, double t0) {
   j.Live();
+  Settle(j, pool);
   g_prog.Segment(j.si, j.ns);
   const uint n = j.n;
   const byte* d = j.d.data();
@@ -832,7 +913,7 @@ static void FinishSegment(SegJob& j, const Files& files, const Opt& O, Pool& poo
       I.Write(mw);
       Rd rd(mw.b.data(), mw.b.data()+mw.b.size());
       if( !net.Read(rd, T.sh) ) die("internal: the model does not read back");
-      s1 = CodeRecord(j.rec, d, n, csize, tr, &net, pool, j.lanes, "coding")+mw.b.size();
+      s1 = CodeRecord(j.rec, d, n, csize, tr, &net, pool, j.lanes, "coding", &j.cfg)+mw.b.size();
       if( O.verbose ) j.Say("  coded: bank + network %zu B (%zu B model)\n", s1, mw.b.size());
     }
     // the bank alone codes to no less than its cost: it is only coded if

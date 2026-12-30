@@ -1224,6 +1224,125 @@ __kernel void bk_init(const Par P, __global uint* MAP, __global short* MST, __gl
   if( q<(256+65536+65536)*33 ) APM[q] = SQ[STFLIM+clip(((int)(q%33)-16)*128, STLIM)];
 }
 #endif
+
+#if PART==3
+// The encoder's coding pass with a network: the bank's p of every coded bit
+// is in its record, so only the network runs, a work-group a lane over all
+// of its bytes in one launch, and the lane's coder; bk_code's arithmetic,
+// so the streams are the host's (CodeRecord).  LST: by lane its buffer's
+// start and end, then the coder's place, low and range
+typedef struct { i64 gb; int mh[3], mo, mg, mv; uint n, cs, nl; int g0, gx; } NPar;
+__kernel WGSIZE(W)
+void nr_code(const NPar P, __global const uchar* D8, __global const ushort* REC, __global uchar* OUT, __global uint* LST,
+             __global const ushort* SQ, __global const short* ST, __global const short* SGT, __global const short* TID, __global const uchar* SYM,
+             __global const i64* NX, __global const int4* NH, __global const int4* NO, __global const int4* NV, __global const i64* NC) {
+  LMEM State lh, lrh;
+  LMEM Code ly;
+#ifdef W8
+  LMEM CodeB lyb;
+#endif
+  LMEM int lzs[2*H], lsum[2*H], lg[1];
+  LMEM short lz[H];
+  LMEM ushort lpr[8];
+  const int lid = (int)get_local_id(0);
+  const uint b = get_group_id(0), i0 = b*P.cs, len = min(P.cs, P.n-i0), se = LST[b*5+1];
+  uint rg = ~0u, sp = LST[b*5];
+  ulong lw = 0;
+  TASKS(q, H, 0) lh.c[q] = 0;
+  TASKS(q, E, 0) { ly.s[q] = 0; YB8(q, 0); }          // the zero state's output (Start's)
+  if( lid==0 ) lg[0] = P.g0;
+  LOC;
+  for( uint t = 0; t<len; t++ ) {
+    const uint i = i0+t, y = D8[i];
+    // the byte's bits: their final probabilities
+    TASKS(bt, 8, 0) {
+      const uint cn = (y|256)>>(8-bt);
+      const int id = TID[cn];
+      lpr[bt] = id>=0 ? (ushort)SQ[STFLIM+clip(((ST[REC[(size_t)i*8+bt]>>4]*(256+lg[0]))>>8)+vdot(NV, NC, P.mv, VY, id), STFLIM)] : 0;
+    }
+    // the state's products for the update and reset gates
+    {
+      STATE_REGS(hv);
+      TASKS(q, 2*H, 8) {
+        const int g = q>=H;
+        int s = 0;
+#ifdef W8
+        EACH(j, H/16) s = hdot16(s, ld4(NH+(g*(H/16)+j)*H+q-g*H), hv[j]);
+#else
+        EACH(j, H/8) s = hdot8(s, ld4(NH+(g*(H/8)+j)*H+q-g*H), hv[j]);
+#endif
+        lzs[q] = s;
+      }
+    }
+    LOC;
+    // the coder (ac.inc: the 1 has the range's lower part), while the
+    // others go on to the gates
+    if( lid==0 ) for( uint bt = 0; bt<8; bt++ ) {
+      const uint pr = lpr[bt];
+      if( !pr ) continue;
+      const uint bit = (y>>(7-bt))&1, r = mul_hi(rg, pr<<16), a = bit ? 0 : r;
+      rg = bit ? r : rg-r;
+      lw += a;
+      if( lw<a ) { uint j = sp; do j--; while( j<se && ++OUT[j]==0 ); }                         // a carry
+      while( rg<(1u<<24) ) {
+        rg <<= 8;
+        if( sp<se ) OUT[sp] = (uchar)(lw>>56);
+        lw <<= 8;
+        sp++;
+      }
+    }
+    // the step by the byte's symbol: the gates, the reset state's products, the new state
+    const uint sy3 = SYM[y]*3;
+    TASKS(q, 2*H, 0) {
+      const int g = q>=H, r = q-g*H;
+      const int a = (int)clamp((NX[(sy3+g)*H+r]+(i64)P.mh[g]*lzs[q])>>NETF, (i64)-256, (i64)255);
+      const int v = SGT[a+256];
+      if( g ) lrh.c[r] = (char)((v*lh.c[r]+128)>>8); else lz[r] = (short)v;
+    }
+    LOC;
+    TASKS(q, 2*H, 0) {
+#ifdef W8
+      const int g = q>=H, r = q-g*H, a = g*(H/32);
+      int s = 0;
+      EACH(j, H/32) s = hdot16(s, ld4(NH+(2*(H/16)+a+j)*H+r), lrh.v4[a+j]);
+#else
+      const int g = q>=H, r = q-g*H, a = g*(H/16);
+      int s = 0;
+      EACH(j, H/16) s = hdot8(s, ld4(NH+(2*(H/8)+a+j)*H+r), lrh.v[a+j]);
+#endif
+      lsum[q] = s;
+    }
+    LOC;
+    TASKS(r, H, 0) {
+      const int a = (int)clamp((NX[(sy3+2)*H+r]+(i64)P.mh[2]*(lsum[r]+lsum[r+H]))>>NETF, (i64)-256, (i64)255);
+      const int c = SGT[512+a+256], z = lz[r];
+      lh.c[r] = (char)(((256-z)*lh.c[r]+z*c+128)>>8);
+    }
+    LOC;
+    // its output
+    {
+      STATE_REGS(hv);
+      TASKS(r, E+1, 0) {
+        int s = 0;
+#ifdef W8
+        EACH(j, H/16) s = hdot16(s, ld4(NO+j*(E+1)+r), hv[j]);
+#else
+        EACH(j, H/8) s = hdot8(s, ld4(NO+j*(E+1)+r), hv[j]);
+#endif
+        if( r<E ) { const short v = (short)clamp(((i64)P.mo*s+(1<<(NETF-1)))>>NETF, (i64)-256, (i64)255); ly.s[r] = v; YB8(r, v); }
+        else {
+#ifdef W8
+          if( P.gx ) { int x = 0; EACH(j, H/16) x = hdot16(x, ld4(NO+(H/16)*(E+1)+j), hv[j]); s += x*256; }
+#endif
+          lg[0] = (int)clamp(((i64)P.mg*s+P.gb)>>NETF, (i64)-255, (i64)1023);
+        }
+      }
+    }
+    LOC;
+  }
+  if( lid==0 ) { LST[b*5] = sp; LST[b*5+2] = (uint)lw; LST[b*5+3] = (uint)(lw>>32); LST[b*5+4] = rg; }
+}
+#endif
 )CLSRC";
 
 // The host's side: one per device, its buffers kept from one run to the next.
@@ -1263,10 +1382,11 @@ struct BankCl {
   struct Shape {
     int w, kp, s, h, e, prof, cap, w8, lg = 1;   // lg: lanes a work-group of bk_code (w work-items each)
     int mk = 0;                                   // bk_code's contexts at most (0: MaxK(kp))
-    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg && mk==o.mk; }
+    int part = 0;                                 // 3: nr_code (w work-items a lane); 0: bk_code or the updates', by w
+    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg && mk==o.mk && part==o.part; }
     bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8 && mk==o.mk; }
   };
-  struct Prog { Shape z; cl_kernel k[4]; bool prof; int regs; };       // bk_code, or bk_upd, bk_apl, bk_zero, bk_init; bk_code's registers
+  struct Prog { Shape z; cl_kernel k[4]; bool prof; int regs; };       // bk_code, or bk_upd, bk_apl, bk_zero, bk_init, or nr_code; bk_code's registers
   std::deque<Prog> progs;                        // (a run holds pointers to several)
   // What a segment codes to does not depend on the lanes' work-items, so the
   // widths race on full epochs of a long run (8 bytes a lane, after the first
@@ -1324,7 +1444,7 @@ struct BankCl {
     src.replace(src.find("SHARED_CODE"), 11, kBankShared);
     const int w = z.w ? z.w : int(AW), mk = z.mk ? z.mk : MaxK(z.kp), blks = z.s*(z.kp/16);
     auto def = [&](const char* n, int v) { o += std::string(" -D")+n+"="+std::to_string(v); };
-    def("PART", z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1);
+    def("PART", z.part ? z.part : z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1);
     // two lanes a warp: 8 warps an SM hold 16 lanes, with registers to spare
     // for what a work-item would otherwise compute again each half byte
     if( z.w && z.lg>1 ) { def("LG", z.lg); o += " -DHOLD"; } def("KP", z.kp); def("SETS", z.s); def("H", z.h); def("E", z.e); def("AW", AW); def("MKB", MKB);
@@ -1451,6 +1571,7 @@ struct BankCl {
     const size_t base = o.size();
     const std::string ext = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS);
     const bool nv = z.w && ext.find("cl_nv_")!=std::string::npos;
+    const char* kn = z.part==3 ? "nr_code" : "bk_code";
     if( D.nvopt ) {
       o += " -cl-nv-verbose";
       if( z.w && z.cap ) o += " -cl-nv-maxrregcount="+std::to_string(z.cap);
@@ -1460,12 +1581,13 @@ struct BankCl {
     static const char* const as[4] = {" -DASM=asm -DWIDE", " -DASM=__asm__ -DWIDE", " -DASM=asm", " -DASM=__asm__"};
     static std::atomic<int> a0{0};               // the first of them that builds
     // its name in GSTT2_CL_CACHE
-    std::string tag = z.w ? "bk_code-W"+WName(z.w, z.lg)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
+    std::string tag = z.part==3 ? "nr_code-W"+std::to_string(z.w)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) :
+                      z.w ? "bk_code-W"+WName(z.w, z.lg)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
     if( z.w8 ) tag += "-bytes";
     if( z.mk ) tag += "-K"+std::to_string(z.mk);
     if( z.prof ) tag += "-prof";
     if( z.cap && D.nvopt ) tag += "-cap"+std::to_string(z.cap);
-    if( nv ) if( cl_program pr = External(D, z, src, o, tag, prof, how, regs) ) return pr;
+    if( nv && !z.part ) if( cl_program pr = External(D, z, src, o, tag, prof, how, regs) ) return pr;
     if( nv ) for( int p = z.prof; p>=0; p-- ) for( int a = a0; a<4; a++ ) {
       const std::string ok = o+as[a]+(p ? " -DPROF" : "");
       if( cl_program pr = D.Program(src, ok, true, tag) ) {
@@ -1473,7 +1595,7 @@ struct BankCl {
         if( prof ) *prof = p;
         std::string h = ok.substr(base);
         if( D.cached ) h += " (from the kernel cache)";
-        int r = OclDev::Regs(D.Log(pr), "bk_code");
+        int r = OclDev::Regs(D.Log(pr), kn);
         if( D.nvopt && z.cap ) {
           const char* why;
           h += r ? " ("+std::to_string(r)+" registers; " : " (";
@@ -1510,7 +1632,10 @@ struct BankCl {
     std::string how;
     cl_program pr = Program(D, z, &p.prof, &how, &p.regs);
     if( z.prof && !p.prof && ProfOn() ) say("gstt2: opencl: GSTT2_CL_PROF: this device has no clock to read (NVIDIA only)\n");
-    if( z.w ) {
+    if( z.part==3 ) {
+      if( D.prof && pr ) say("opencl: the network's coding kernel for W=%d, network %d/%d%s:%s\n", z.w, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str());
+      p.k[0] = D.Kernel(pr, "nr_code", size_t(z.w));
+    } else if( z.w ) {
       if( D.prof && pr ) {
         const std::string lb = LocalBytes(D, pr);
         say("opencl: the bank's kernel for W=%s, KP=%d%s, %d sets, network %d/%d%s:%s%s%s\n", WName(z.w, z.lg).c_str(), z.kp, z.mk ? (", up to "+std::to_string(z.mk)+" contexts").c_str() : "", z.s, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str(), lb.empty() ? "" : ", ", lb.c_str());
@@ -1878,6 +2003,71 @@ struct BankCl {
     if( D.ok ) end.u = StepBytes(n, c.csize, steps);
     return D.ok;
   }
+  // The coding pass with a network, from the bank's record (nr_code): the
+  // lanes' streams, as CodeRecord makes them.  False: not done, the host has
+  // to.  The network's arrays are in the buffers of a run's (MakeSeg's
+  // layout); the record goes in DUMP's, the lanes' coders in LS's
+  bool CodeNet(const BankCfg& c, const byte* d, uint n, const Tree& tr, const NetInt& net, const word* rec, std::vector<std::vector<byte>>& out) {
+    enum { NW = 64 };                            // work-items a lane
+    const int nl = int(NChunks(n, c.csize)), H = net.c.h, E = net.c.e;
+    if( !D.ok || !Fits(net) || D.maxwg<NW || size_t(n)*8*sizeof(word)>D.maxbuf || qword(n)*24+(qword(1)<<24)>D.gmem/8*7 ) return false;
+    int w8 = ByBytes(net);
+    if( getenv("GSTT2_CL_W8") ) w8 = w8 && atoi(getenv("GSTT2_CL_W8"))>0;
+    Shape z = {NW, 32, 4, H, E, 0, 0, w8};
+    z.part = 3;
+    const Prog* pg = Get(z);
+    if( !pg ) return false;
+    Seg g;
+    MakeSeg(g, c, n, &net, w8);
+    struct NPar { i64 gb; int mh[3], mo, mg, mv; uint n, cs, nl; int g0, gx; } P;
+    memset(&P, 0, sizeof(P));
+    P.gb = g.P.gb; P.mo = g.P.mo; P.mg = g.P.mg; P.mv = g.P.mv; P.gx = g.P.gx;
+    for( int k = 0; k<3; k++ ) P.mh[k] = g.P.mh[k];
+    P.n = n; P.cs = c.csize; P.nl = uint(nl);
+    NetLane z0;
+    memset(&z0, 0, sizeof(z0));
+    net.Start(z0);
+    P.g0 = z0.g;
+    for( int k = 0; k<E; k++ ) if( z0.y[k] ) return false;      // (the zero state's output is 0)
+    const BTabs& T = Tb();
+    Table(SQ, T.sq, 2*ST_FLIM+2); Table(ST, T.st, 4096);
+    if( !b[SGT].m ) { std::vector<short> v; for( int x : kSigT ) v.push_back(short(x)); for( int x : kTanhT ) v.push_back(short(x)); Put(SGT, v); }
+    Put(TID, std::vector<short>(tr.id, tr.id+256)); Put(SYM, std::vector<byte>(tr.sym, tr.sym+256));
+    for( int x : {NX, NC, NH, NO, NV} ) Need(x, size_t(4)*2*H*H);
+    Put(NX, g.nx); Put(NC, g.nc); Put(NH, g.nh); Put(NO, g.no); Put(NV, g.nv);
+    // the lanes' buffers: as Go's, room for a lane's bytes and an eighth more
+    std::vector<uint> ls(size_t(nl)*5, 0);
+    qword co = 0;
+    for( int k = 0; k<nl; k++ ) {
+      const uint ln = std::min(c.csize, n-uint(k)*c.csize);
+      ls[k*5] = uint(co);
+      co += ln+ln/8+64;
+      ls[k*5+1] = uint(co);
+      if( co>0xFFFFFFF0u ) return false;
+    }
+    Put(LS, ls);
+    Need(D8, size_t(n)+64); D.Write(b[D8].m, d, n);
+    Need(DUMP, size_t(n)*8*sizeof(word)+64); D.Write(b[DUMP].m, rec, size_t(n)*8*sizeof(word));
+    Need(OUT, size_t(co)+64);
+    if( !D.ok ) return false;
+    const double t0 = wall();
+    const OclDev::Arg par(&P, sizeof(P));
+    D.Run(pg->k[0], "nr_code", size_t(nl)*NW, NW, {par, b[D8].m, b[DUMP].m, b[OUT].m, b[LS].m, b[SQ].m, b[ST].m, b[SGT].m, b[TID].m, b[SYM].m,
+                                                  b[NX].m, b[NH].m, b[NO].m, b[NV].m, b[NC].m}, n);
+    if( !D.Read(b[LS].m, ls.data(), ls.size()*sizeof(uint)) ) return false;
+    std::vector<byte> o(size_t(co)+1);
+    if( !D.Read(b[OUT].m, o.data(), size_t(co)) ) return false;
+    out.assign(nl, std::vector<byte>());
+    for( int k = 0; k<nl; k++ ) {
+      const uint* l = &ls[k*5];
+      if( l[0]>l[1] ) return false;              // past the room it had
+      Encoder e;
+      e.Resume(&out[k], &o[k ? ls[(k-1)*5+1] : 0], l[0]-(k ? ls[(k-1)*5+1] : 0), (qword(l[3])<<32)|l[2], l[4]);
+      e.Finish();
+    }
+    run_s = wall()-t0;
+    return D.ok;
+  }
   // GSTT2_CL_PROF: where bk_code's time goes
   void Profile(int nl) {
     std::vector<qword> v(size_t(nl)*(kNpf+32));
@@ -2028,6 +2218,7 @@ struct BankCl {
   static int Width(const OclDev&) { return 0; }
   static void ListKernels(OclDev*, FILE*) {}
   bool Run(int, const BankCfg&, byte*, uint, const Tree&, const NetInt*, uint, const byte*, const std::vector<uint>&, std::vector<std::vector<byte>>*, word*, double*) { return false; }
+  bool CodeNet(const BankCfg&, const byte*, uint, const Tree&, const NetInt&, const word*, std::vector<std::vector<byte>>&) { return false; }
 };
 static std::unique_ptr<BankCl> g_bankcl;
 static BankCl* DevBank() { return 0; }
