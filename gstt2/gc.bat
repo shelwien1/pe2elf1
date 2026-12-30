@@ -22,7 +22,7 @@ set incs=-DSTRICT -DNDEBUG -DWIN32 -D_WIN32 -I../Lib3 ^
 
 set opts=-fomit-frame-pointer -fno-stack-protector -fno-stack-check -fgnu-keywords -fstrict-aliasing ^
 -Wmsvc-not-found -Wno-nonportable-include-path -Wno-pragma-pack -Wno-ignored-pragma-intrinsic ^
--Wno-ignored-attributes -Wno-expansion-to-defined -fno-stack-clash-protection
+-Wno-ignored-attributes -Wno-expansion-to-defined
 
 set targ=skylake
 set arch=-march=%targ% -mtune=%targ% -fms-compatibility -fms-compatibility-version=19 -fms-extensions -Wno-ignored-attributes -m64
@@ -48,12 +48,12 @@ rem CL\cl.h) to incs, e.g. -IC:/OpenCL-Headers; OpenCL.dll is loaded at run
 rem time.  Without the headers the build is host-only.
 rem ---------------------------------------------------------------------------
 
-%gcc% -s -std=c++17 -O3 -fno-math-errno -ffp-contract=off -fpermissive -Wno-format ^
+%gcc% -std=c++17 -O3 -fno-math-errno -ffp-contract=off -fpermissive -Wno-format ^
   %arch% %incs% %opts% -static gstt2.cpp -o gstt2.exe
 
 rem the decoder alone: one thread, no OpenCL
-%gcc% -s -std=c++17 -O3 -Wno-format %arch% %incs% %opts% -static gstt2dec.cpp -o gstt2dec.exe
+%gcc% -std=c++17 -O3 -Wno-format %arch% %incs% %opts% -static gstt2dec.cpp -o gstt2dec.exe
 
 del link.exe
 
-del *.o
+if exist *.o del *.o

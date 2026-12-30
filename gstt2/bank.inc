@@ -21,7 +21,7 @@
 // encoder picks them from kPool, and the segment stores their numbers.  Some
 // are private to a lane ("P"): the lane's own statistics.
 
-enum { BK_MAXC = 32, BK_MAXM = 3, BK_LMB = 12, BK_SETS = 5, BK_MAXB = 16, BK_MHB = 18, BK_MAPN = 2560, BK_RUNN = 512, BK_MATN = 36*8 };
+constexpr int BK_MAXC = 32, BK_MAXM = 3, BK_LMB = 12, BK_SETS = 5, BK_MAXB = 16, BK_MHB = 18, BK_MAPN = 2560, BK_RUNN = 512, BK_MATN = 36*8;
 
 // Context descriptions.  oN: the last N bytes; bN[:m]: the byte N back [and
 // mask m, hex]; rA,B[:m]: the byte A records and B bytes back; p: position in

@@ -66,7 +66,7 @@ static const int kTanhT[512] = {
 
 enum { NT_E, NT_ZX, NT_RX, NT_CX, NT_ZH, NT_RH, NT_CH, NT_O, NT_V, NT_G,     // matrices
        NT_ZB, NT_RB, NT_CB, NT_VB, NT_GB, NT_N };                           // vectors
-enum { NET_F = 24, NET_QLIM = 2047, NET_MAXH = 256, NET_MAXE = 64 };
+constexpr int NET_F = 24, NET_QLIM = 2047, NET_MAXH = 256, NET_MAXE = 64;
 // |M| <= 2^32 and every product sum below 2^28: the three terms of a
 // pre-activation stay below 2^62
 static const long long NET_MLIM = 1ll<<32;

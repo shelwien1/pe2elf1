@@ -1837,7 +1837,7 @@ struct BankCl {
   // wave, and one that is nearly empty takes almost as long as a full one: on
   // an RTX 3090 a full epoch at W = 64 took 220 us at 812 lanes, all at once,
   // and 357 at 1018.  So fewer registers can be worth some spills.
-  enum { RACE_EP = 8 };                          // epochs of a heat
+  static constexpr int RACE_EP = 8;              // epochs of a heat
   struct Way { int w, cap, lg; bool operator==(const Way& o) const { return w==o.w && cap==o.cap && lg==o.lg; } };
   struct Fit { Shape z; int lanes; };
   std::vector<Fit> fits;

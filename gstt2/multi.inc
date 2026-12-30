@@ -326,7 +326,7 @@ struct Schedule {
   // that the others then need for the rest, as near to that as it goes.  It
   // starts with the largest and holds the others
   DecJob* Plan(int m, const std::vector<Way>& w, double none) {
-    enum { N = 1000 };                           // steps of the time none
+    constexpr int N = 1000;                      // steps of the time none
     const int nw = int(std::min<size_t>(w.size(), 64));
     std::vector<float> save(N+1, -1.f);          // by the time taken, the most that the others save
     std::vector<std::vector<char>> took(nw, std::vector<char>(N+1, 0));
