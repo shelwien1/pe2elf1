@@ -615,12 +615,19 @@ threads). Every run below is enwik8 with `-d 0 -l 1312 -C 8 -b 8 -m 1 -e
 | d1bbdbd | the activations stored evict-first (no gain; now opt-in) | 385.5 s | 82.5 s | 277.1 s | 2,403 µs |
 | cc64452 | `net_fwdbwd4`, 4 work-items a row, at 8 lanes (registers: dropped) | 655.6 s | 82.9 s | 546.7 s | 5,634 µs |
 | 31e0c20, d485cf9 | `fwdbwd` with 8 lanes in 2 groups; `FindRecord` by sample | 299.7 s | 64.2 s | 209.5 s | 1,624 µs |
-| 22898c0 | `wgemm` by row, `wgrad` by `MSK`; 8 in 2 the default | not measured yet | | | |
+| 22898c0 | `wgemm` by row, `wgrad` by `MSK` (set in `fwdbwd`); 8 in 2 the default | 333.7 s | 64.1 s | 243.4 s | 2,072 µs |
+| f16e4e0 | `wgemm`'s tiles float4, `MSK` from `net_mask`; unrolled by 8 | 276.65 s | 64.1 s | 186.6 s | 1,509 µs |
 
-- **Where 299.7 s went** (31e0c20): the search 64.2 s (its kernels
+- **Where 276.65 s go** (f16e4e0): the search 64.1 s (its kernels
   `cs_rows`, `cs_mid` and `cs_apl` about 51 s, the streams' passes about
-  12 s), the bank pass 13.8 s, training 209.5 s (`fwdbwd` 136.4, `wgemm`
-  36.5, `wgrad` 18.2), coding 2.6 s.
+  12 s), the bank pass 13.8 s, training 186.6 s (84,000 steps: `fwdbwd`
+  126.8, `wgemm` 26.0, `wgrad` 12.3, `net_mask` 3.0), coding 2.6 s.
+- **22898c0's regression.** Its `fwdbwd` set the rows' bits itself (local
+  atomics, then the stores): 186 registers instead of 168, so 2 work-groups
+  a compute unit instead of 3, and 30% slower in every phase. And `vload4`
+  from wgemm's float rows compiled to scalar loads, with 2-way bank
+  conflicts: 470 µs against 435. A kernel of its own for the bits (36 µs),
+  and float4 tiles (309 µs), fixed both.
 - **`FindRecord`** took 0.4 to 0.6 s a segment, all segments on the
   host one after another before their batch: counted by distance with a
   stride. Counted by sample over contiguous bytes, the same integers come
@@ -637,10 +644,11 @@ threads). Every run below is enwik8 with `-d 0 -l 1312 -C 8 -b 8 -m 1 -e
 - **`wgemm`** held 3 work-groups a compute unit (24.6 KB of local
   memory), so 290 ran in two rounds, each bound by scalar local loads (24
   to 32 fmas). By row with 32 pairs a block: 13.8 KB, a float4 load for 4
-  pairs. On 6 segments now 185.6 µs a launch.
+  pairs (float4 arrays: `vload4` from floats gave scalar loads). On 29
+  segments 309 µs a launch, from 435.
 - **`wgrad`** read and cleared every lane's partial sums, 244 MB a launch
   from DRAM for 29 segments, most of them +0. Now only the rows a window
-  wrote; 37.1 µs a launch on 6 segments.
+  wrote (`net_mask`): 146 + 36 µs a launch, from 218.
 - **Not done:** sampling the search's candidates (it would change the
   choices); `cs_rows`, bound by local loads (its forward part reads
   column, input and weight for each pair); `fwdbwd`'s phases with few

@@ -1317,9 +1317,10 @@ the epochs that are printed or may stop the training:
 |---|---|
 | `net_quant` | weights onto their grids, with copies of the matrices laid out for the forward and the backward products |
 | `net_stats` | the code-length model of each group (once quantizing) |
-| `net_fwdbwd` | forward and backward through the window for one step's lanes. A work-group holds LB lanes in LP groups, H × LP items: item r·LP+q computes row r for the lanes of group q (q, q+LP, ...), so a weight is loaded once for LB lanes while an item keeps the registers of LB/LP. Weights are loaded four at a time and the products unrolled (by 4 with LB > 1), so many loads are in flight on a GPU. After the window it notes, for each lane, the rows of EP and VP it added to (`MSK`) |
+| `net_fwdbwd` | forward and backward through the window for one step's lanes. A work-group holds LB lanes in LP groups, H × LP items: item r·LP+q computes row r for the lanes of group q (q, q+LP, ...), so a weight is loaded once for LB lanes while an item keeps the registers of LB/LP. Weights are loaded four at a time and the products unrolled (by 8 with LP > 1, by 4 with LB > 1), so many loads are in flight on a GPU |
+| `net_mask` | for each lane, the rows of EP (its steps' symbols, from `SYM`) and of VP (its valid bytes' nodes) that the window added to: `MSK`, a work-item a lane. In `net_fwdbwd` the same bits (local atomics) cost it 30% on a V100, from 168 registers to 186 and 3 work-groups a compute unit to 2 |
 | `net_wgrad` | gradients of the embedding, output nodes, biases and G, from per-lane partial sums. Of the embedding's and the nodes' partial sums only the rows that `MSK` names are read and cleared (a lane's window touches its 32 symbols' rows of 257 and its bytes' nodes); the others hold +0, which is what is added for them, so the sums are unchanged: enwik8's 29 segments read 244 MB a launch before |
-| `net_wgemm` | gradients of the matrices: a tiled product over the step's (step, lane) pairs, 32 pairs a pass, a work-group of 16 × 16 for 64 rows × 32 columns (10 tiles a slot for h64 e32; with 80 tiles of 16 × 16 the pairs' loads were most of its 810 µs for 24 slots on a 3090). The tiles sit in local memory by row with the pairs within it, so a float4 load takes 4 pairs: 13.8 KB a work-group (by 64 pairs within a column: 24.6 KB, so a V100 held 3 a compute unit, enwik8's 290 work-groups ran in two rounds and each pair came in its own load). Each output's sum runs as before: the same archives |
+| `net_wgemm` | gradients of the matrices: a tiled product over the step's (step, lane) pairs, 32 pairs a pass, a work-group of 16 × 16 for 64 rows × 32 columns (10 tiles a slot for h64 e32; with 80 tiles of 16 × 16 the pairs' loads were most of its 810 µs for 24 slots on a 3090). The tiles sit in local memory as float4 rows with the pairs within them, so a load takes 4 pairs (as `vload4` from a float row it took 4 loads, with 2-way bank conflicts): 13.8 KB a work-group (by 64 pairs within a column: 24.6 KB, so a V100 held 3 a compute unit, enwik8's 290 work-groups ran in two rounds and each pair came in its own load). Each output's sum runs as before: the same archives |
 | `net_update` | the rate term, AdamW and the weight average, per weight |
 | `net_step` | the step gradients summed per group, and their Adam update |
 | `net_eval` | once a slot ends: its data cost at the last weights and at their average (each quantized by `net_quant`), forward through every window over all its lanes at once. The host's pass over the segment did this in Finish: about 1.2 s a segment of 4 MB on the i9-12900KF (28 s of enwik8's 434 s). Book1, wcc386 and a batch of two on Intel's OpenCL and PoCL gave the host's estimates to the byte and the same archives |
@@ -1346,12 +1347,16 @@ the epochs that are printed or may stop the training:
   take); a CPU always 4 in 1. `GSTT2_CL_LB=N` (1 to 16) sets LB,
   `GSTT2_CL_LP=N` the groups (at most 256 work-items: NVIDIA's driver runs
   no more of this kernel, and fewer if it says so for the built kernel),
-  `GSTT2_CL_UNR=N` the unrolling (0: fully). With 4 in 1, clang's PTX of
+  `GSTT2_CL_UNR=N` the unrolling (0: fully), `GSTT2_CL_FBREGS=N` (NVIDIA)
+  caps `net_fwdbwd`'s registers (`-v` prints them). With 4 in 1, clang's PTX of
   `net_fwdbwd` for sm_86 takes 182 registers (1: 255, 8: 255 and spills).
   A V100, `fwdbwd` a launch with enwik8's 29 segments at once: 4 lanes in
   1 group 2,409 µs, 4 in 2 1,639, 4 in 4 1,958, 8 in 2 1,624, 8 in 4 1,857,
-  16 in 4 2,276; with 6 segments (20 MB): 2 in 1 883 µs, 2 in 2 612, 4 in
-  2 634. A lane's sums run in the same order for any LB and LP: those all
+  16 in 4 2,276 (unrolled by 4); 8 in 2 unrolled by 8 1,529, by 2 2,317,
+  fully 4,533; with 6 segments (20 MB): 2 in 1 883 µs, 2 in 2 612, 4 in 2
+  634. At 8 in 2 `net_fwdbwd` takes 168 registers, so a compute unit holds
+  3 of its work-groups (128 work-items); above 170, 2: capped there it
+  spills and gains nothing. A lane's sums run in the same order for any LB and LP: those all
   gave the same archive, as did LB 1, 2 and 4 with BV 1 and 4 on Intel's
   OpenCL. `-v` prints the batch's LB and LP.
 - **Determinism.** Each segment's sums run in a fixed order whatever else
