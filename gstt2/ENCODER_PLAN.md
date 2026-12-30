@@ -598,3 +598,52 @@ and (c) with no new code.
 - `-g 256` against `-g 64` on book1: how a launch's time grows with four
   times the work-groups (`fwdbwd`, `wgrad` and `wgemm` µs in `-v`'s list).
 - The same with `GSTT2_CL_LB=4`: four lanes sharing each weight read.
+
+## 9. Encoding speed on a V100 (December 2026)
+
+The ideas of `gstt2-encoding-speed.md`, those that keep the archive
+byte-identical, measured on a V100 SXM2 16 GB (80 compute units, 4 host
+threads). Every run below is enwik8 with `-d 0 -l 1312 -C 8 -b 8 -m 1 -e
+80 -E 40 -H 64,32,32` and gives the same 21,448,554 bytes.
+
+| build | change | wall | search | training | `fwdbwd` a launch |
+|---|---|---|---|---|---|
+| before | | 543 s | 171.5 s | | |
+| 45dfd0d | coding with the network on the device; the check of the device's bank pass in a thread | 487.8 s | 181.8 s | | |
+| 105f03a | the search's candidates on the device, from each context's stream (README, PART 4) | 426.0 s | 115.4 s | | |
+| b5b2380 | its kernels built for the batch's candidates, tasks of 512 bits | 399.1 s | 90.9 s | 277.0 s | 2,439 µs |
+| d1bbdbd | the activations stored evict-first (no gain; now opt-in) | 385.5 s | 82.5 s | 277.1 s | 2,403 µs |
+| cc64452 | `net_fwdbwd4`, 4 work-items a row, at 8 lanes (registers: dropped) | 655.6 s | 82.9 s | 546.7 s | 5,634 µs |
+| 31e0c20, d485cf9 | `fwdbwd` with 8 lanes in 2 groups; `FindRecord` by sample | 299.7 s | 64.2 s | 209.5 s | 1,624 µs |
+| 22898c0 | `wgemm` by row, `wgrad` by `MSK`; 8 in 2 the default | not measured yet | | | |
+
+- **Where 299.7 s went** (31e0c20): the search 64.2 s (its kernels
+  `cs_rows`, `cs_mid` and `cs_apl` about 51 s, the streams' passes about
+  12 s), the bank pass 13.8 s, training 209.5 s (`fwdbwd` 136.4, `wgemm`
+  36.5, `wgrad` 18.2), coding 2.6 s.
+- **`FindRecord`** took 0.4 to 0.6 s a segment, all segments on the
+  host one after another before their batch: counted by distance with a
+  stride. Counted by sample over contiguous bytes, the same integers come
+  10 times as fast (0.62 s → 0.05 s for 3.4 MB).
+- **`fwdbwd`** was latency-bound, about one warp a scheduler. Its clocks by
+  phase (`GSTT2_CL_FBPROF=1`, 6 segments, 2 lanes): 32K a step, 25K of them
+  in the products, rounds of loads of 500 to 1,100 clocks. More lanes a
+  work-group cut the weights' loads but cost registers (8 lanes in one
+  group spill); more work-groups hide latency but load more. Groups of
+  lanes in a work-group do both: a warp's load of a weight serves 2 groups,
+  a work-item holds 4 lanes. Splitting each row's float4 sums over 4
+  work-items (shuffles to add them in VSUM's order) halved the clocks a
+  step, but the full unroll's registers left too few work-groups on chip.
+- **`wgemm`** held 3 work-groups a compute unit (24.6 KB of local
+  memory), so 290 ran in two rounds, each bound by scalar local loads (24
+  to 32 fmas). By row with 32 pairs a block: 13.8 KB, a float4 load for 4
+  pairs. On 6 segments now 185.6 µs a launch.
+- **`wgrad`** read and cleared every lane's partial sums, 244 MB a launch
+  from DRAM for 29 segments, most of them +0. Now only the rows a window
+  wrote; 37.1 µs a launch on 6 segments.
+- **Not done:** sampling the search's candidates (it would change the
+  choices); `cs_rows`, bound by local loads (its forward part reads
+  column, input and weight for each pair); `fwdbwd`'s phases with few
+  active work-items (the nodes' p and the partial sums' read-modify-writes
+  from DRAM, about a third of a step), whose loads could be issued at the
+  step's start, as the nodes follow from the byte.
