@@ -158,15 +158,33 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
 // r: no two work-items add to the same word).  The loss of a lane's first
 // window replaces the last epoch's
 #define LANES(l) _Pragma("unroll") for( int l = 0; l<LB; l++ )
+#ifdef FBPROF
+// GSTT2_CL_FBPROF=1 (NVIDIA): the clock as work-item 0 sees it, by phase of
+// a step (a phase ends at a barrier), added up over the work-groups
+#pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
+#define FBN 14
+#define FBT(k) { uint c_; ASM volatile("mov.u32 %0, %%clock;" : "=r"(c_)); if( r==0 ) pf[k] += c_-pc_; pc_ = c_; }
+#else
+#define FBT(k)
+#endif
 __kernel __attribute__((reqd_work_group_size(H, 1, 1)))
 void net_fwdbwd(__global const float* Q, __global const float* QF, __global const float* QB,
             __global const uchar* D, __global const short* ST, __global const uchar* IDX, __global const short* TID,
             __global float* HS, __global int* SYM, __global float* AH, __global float* AZ, __global float* AR, __global float* AC,
             __global float* ARH, __global uchar* AMK, __global float* ADY, __global float* ADZ, __global float* ADR, __global float* ADC,
             __global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP, __global float* LOSS,
-            __global const uint* LAY, SP sp) {
+            __global const uint* LAY, SP sp
+#ifdef FBPROF
+            , __global ulong* PRF
+#endif
+            ) {
   const int r = get_local_id(0), g0 = get_group_id(1)*LB, sl = get_group_id(2);
   if( !sp.on[sl] ) return;
+#ifdef FBPROF
+  ulong pf[FBN] = {0};
+  uint pc_;
+  ASM volatile("mov.u32 %0, %%clock;" : "=r"(pc_));
+#endif
   const Lay L = lay_of(LAY, sl);
   const int A = L.A, NN = L.NN;
   const uint n = LAY[sl*LS+2], cs = LAY[sl*LS+3], nl = LAY[sl*LS+4];
@@ -201,6 +219,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     s[l] = t0==0 || t0>len[l] ? A : IDX[D[i0[l]+t0-1]];
   }
   const float zb = Q[L.ZB+r], rb = Q[L.RB+r], cb = Q[L.CB+r], gw = Q[L.G+r];
+  FBT(0)
   for( int t = 0; t<TT; t++ ) {
     LANES(l) {
       const bool valid = t0+t<len[l];
@@ -211,6 +230,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       s[l] = IDX[valid ? sy[l] : 0];    // the next step's
     }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(1)
     const int a = ACT(t, g0)*H+r;       // lane l's: a+l*H
     fv u[LB], v[LB];
     LANES(l) { u[l] = 0; v[l] = 0; }
@@ -225,6 +245,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       rhs[l][r] = rr[l]*h[l];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(2)
     LANES(l) u[l] = 0;
     EACH(j, E/BV) { const fv qc = VL(j*H+r, QF+L.CX); LANES(l) u[l] += qc*VL(j, xs[l]); }
     EACH(j, H/BV) { const fv qc = VL(j*H+r, QF+L.CH); LANES(l) u[l] += qc*VL(j, rhs[l]); }
@@ -238,6 +259,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       hs[l][r] = h[l];                  // nobody reads hs after the last barrier but its owner
     }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(3)
     if( r<E ) {
       LANES(l) u[l] = 0;
       EACH(j, H/BV) { const fv qo = VL(j*E+r, QF+L.O); LANES(l) u[l] += qo*VL(j, hs[l]); }
@@ -257,6 +279,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       }
     }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(4)
     if( r<8 ) { LANES(l) {
       int nd = -1;
       float er = 0, sb = 0, lb = 0;
@@ -275,6 +298,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       erb[l][r] = er; sbb[l][r] = sb; ndb[l][r] = nd; lbb[l][r] = lb;
     } }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(5)
     // the partial sums: a lane's old values loaded before any is stored (a
     // byte's nodes differ: no word twice), so its loads are on their way
     // together, not one round trip each
@@ -307,6 +331,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       dgb[l][t] = mg[l]==1.0f || mg[l]*dg>0.0f ? dg : 0.0f;
     } }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(6)
   }
   LANES(l) {
     const uint lane = lo+g0+l;
@@ -324,6 +349,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     z[l] = AZ[a+l*H]; c[l] = AC[a+l*H]; hp[l] = AH[a+l*H]; rr[l] = AR[a+l*H]; mk[l] = AMK[a+l*H];
     yd[l] = r<E ? ADY[ay+l*E] : 0.0f;
   }
+  FBT(7)
   for( int t = TT-1; t>=0; t-- ) {
     float z1[LB], c1[LB], hp1[LB], rr1[LB];
     int mk1[LB];
@@ -337,6 +363,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       LANES(l) { z[l] = AZ[a+l*H]; c[l] = AC[a+l*H]; hp[l] = AH[a+l*H]; rr[l] = AR[a+l*H]; mk[l] = AMK[a+l*H]; if( r<E ) yd[l] = ADY[ay+l*E]; }
     }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(8)
     fv u[LB], v[LB];
     LANES(l) u[l] = 0;
     EACH(j, E/BV) { const fv qo = VL(j*H+r, QB+L.O); LANES(l) u[l] += qo*VL(j, dys[l]); }
@@ -350,6 +377,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       dzs[l][r] = dz[l];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(9)
     LANES(l) v[l] = 0;
     EACH(j, H/BV) { const fv qc = VL(j*H+r, QB+L.CH); LANES(l) v[l] += qc*VL(j, dcs[l]); }
     LANES(l) {
@@ -358,6 +386,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       drs[l][r] = dr[l];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(10)
     LANES(l) u[l] = 0;
     EACH(j, H/BV) { const fv qz = VL(j*H+r, QB+L.ZH), qr = VL(j*H+r, QB+L.RH); LANES(l) u[l] += qz*VL(j, dzs[l])+qr*VL(j, drs[l]); }
     LANES(l) dh[l] = dhn[l]*(1.0f-z1[l])+drh[l]*rr1[l]+VSUM(u[l]);
@@ -379,12 +408,17 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       h[l] = hp1[l];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
+    FBT(11)
   }
   LANES(l) {
     __global float* b = BP+(g0+l)*4*H+r;
     b[0] = sz[l]; b[H] = sr[l]; b[2*H] = sc[l]; b[3*H] = sg[l];
     if( r==0 ) GBP[g0+l] = sgb[l];
   }
+#ifdef FBPROF
+  FBT(12)
+  if( r==0 ) { pf[13] = (ulong)TT; for( int k = 0; k<FBN; k++ ) atom_add(PRF+k, pf[k]); }
+#endif
 }
 
 // a slot's data cost at its final weights (Q, QF): fwdbwd's forward pass
@@ -662,9 +696,20 @@ struct NetClBatch {
   cl_mem Dd = 0, ST = 0, IDX = 0, TID = 0, SYM = 0;
   cl_mem HS = 0, AH = 0, AZ = 0, AR = 0, AC = 0, ARH = 0, AMK = 0, ADY = 0, ADZ = 0, ADR = 0, ADC = 0;
   cl_mem EP = 0, VP = 0, VBP = 0, BP = 0, GBP = 0, LOSS = 0;
+  cl_mem PRF = 0;                                // GSTT2_CL_FBPROF: fwdbwd's clocks by phase
+  static bool FbProf() { static const bool on = getenv("GSTT2_CL_FBPROF") && atoi(getenv("GSTT2_CL_FBPROF"))>0; return on; }
 
   NetClBatch(const std::vector<NetTrainer*>& t, OclDev& d) : Ts(t), D(d) {}
   ~NetClBatch() {
+    if( PRF && D.ok ) {
+      qword pf[14] = {0};
+      if( D.Read(PRF, pf, sizeof(pf)) && pf[13] ) {
+        static const char* const nm[14] = {"setup", "x", "z,r", "c,h", "o,g", "p", "sums", "bwd setup", "acts", "o'", "c'", "z',r',x'", "end", ""};
+        say("opencl: fwdbwd's clocks a step of a work-group (%llu steps):", (unsigned long long)pf[13]);
+        for( int k = 0; k<13; k++ ) say(" %s %.0f", nm[k], double(pf[k])/double(pf[13]));
+        say("\n");
+      }
+    }
     for( cl_kernel k : {kq, kst, kfb, kwg, kgm, kup, kstep, kev} ) if( k ) p_clReleaseKernel(k);
     for( cl_mem m : bufs ) if( m ) p_clReleaseMemObject(m);
   }
@@ -741,7 +786,7 @@ struct NetClBatch {
     LB = DefaultLB(D, h, S, NLP);
     if( T0.o.verbose ) say("opencl: %d segment(s) trained at once, %d lane(s) a work-group\n", S, LB);
     NPS = MaxWeights(h, e);
-    cl_program pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS), false, "net");
+    cl_program pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS)+(FbProf() ? " -DFBPROF -DASM=asm" : ""), false, FbProf() ? "net-fbprof" : "net");
     if( !pr ) return false;
     kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(h));
     kwg = D.Kernel(pr, "net_wgrad", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
@@ -896,6 +941,10 @@ struct NetClBatch {
       const OclDev::Arg PA(spk.data(), spk.size());
       D.Run3(kq, "quant", np, Sz, 1, 0, 1, 1, {W, Q, QF, QB, LSX, LAY, PA});
       if( qn ) D.Run3(kst, "stats", NT_GRPS*256, Sz, 1, 256, 1, 1, {Q, LSX, STAT, LAY, PA});
+      if( FbProf() ) {
+        if( !PRF ) PRF = Zeros(14*8);
+        D.Args(kfb, "fwdbwd", 27, {PRF});
+      }
       D.Run3(kfb, "fwdbwd", h, size_t(NLP/LB), Sz, h, 1, 1,
              {Q, QF, QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
               EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
