@@ -105,11 +105,22 @@ inline ulong w_sum2(uint am, uint2 pl, ulong v) {
 #define WG(b) 0
 #endif
 
+// GSTT2_CL_MPROF=1 (NVIDIA): where a lane's clock goes, by phase (MPT(k):
+// the time since the last mark to phase k), summed over the lanes in PF
+#if defined(MPROF) && defined(ASM) && defined(cl_khr_int64_base_atomics)
+#define MPN 12
+#define MPT(k) { uint c_; ASM volatile("mov.u32 %0, %%clock;" : "=r"(c_)); lpf[(k)*LW+lid] += c_-pc_; pc_ = c_; }
+#define MPROF_ARG , __global long* PF
+#else
+#define MPT(k)
+#define MPROF_ARG
+#endif
+
 // a lane's bits, one after another
 __kernel WGSIZE(LW)
 void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __global Lane* LS, __global uchar* SB, __global const uchar* T0, __global uchar* D8, __global const uint* CODE,
              __global const int* TA, __global const int* TB1, __global const int* TC, __global const int* TD, __global ushort* I2,
-             uint t0, uint eb, uint ep) {
+             uint t0, uint eb, uint ep MPROF_ARG) {
   LMEM uint lF[F_N*LW];
   const uint lid = get_local_id(0), ln = LN[get_global_id(0)], zz = eb>>8;
   if( ln==~0u ) return;
@@ -147,6 +158,13 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
   uint hh[KC], ru[KC], sb[KC], mk[KC];
   EACH(k, KC) hh[k] = ru[k] = sb[k] = mk[k] = 0;
   FD(F_LANE) = b+1;
+#if defined(MPROF) && defined(ASM) && defined(cl_khr_int64_base_atomics)
+  LMEM uint lpf[MPN*LW];
+  EACH(k, MPN) lpf[k*LW+lid] = 0;
+  uint pc_;
+  ASM volatile("mov.u32 %0, %%clock;" : "=r"(pc_));
+#endif
+  MPT(0)
   for( uint u = 0; u<eb; u++ ) {
     const uint t = t0+u, i = i0+t, rec = b*BE+u;
     if( t>=len ) { SEG(uint, O_RY)[rec] = 0; continue; }
@@ -215,6 +233,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
     }
     EACH(k, KC) hh[k] = bk_fin(bk_mix(bk_mix(bk_mix(cx[k].seed, FD(cx[k].f[0])&cx[k].m[0]), FD(cx[k].f[1])&cx[k].m[1]), FD(cx[k].f[2])&cx[k].m[2]));
     PLACES
+    MPT(1)
 #ifdef NET
     // ---- the network, while they load ----
     if( t ) {
@@ -275,6 +294,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       }
     }
 #endif
+    MPT(2)
     // ---- the byte's bits ----
     uint c0 = 1, nv[KC];
     EACH(k, KC) nv[k] = 0;
@@ -303,6 +323,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
           sb[k] = hit ? sl : zs;
         }
       }
+      MPT(3)
       // ---- the inputs ----
       int x[NP];
       uint en[KC], er[KC], cf = 0;
@@ -316,6 +337,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
         const int a = SEG(const short, O_MST)[k*MAPS+(en[k]&0xFFF)] X2(S, SEG(const short, O_MST)[k*MAPS+((en[k]+1)&0xFFF)]), c = SEG(const short, O_MST)[k*MAPS+MAPN+er[k]] X2(S, SEG(const short, O_MST)[k*MAPS+MAPN+(er[k]^1)]);
         x[k] = (a&0xFFFF)|(c<<16);
       }
+      MPT(4)
       uint mr[MAXM];                    // the matches' entries, + 1<<31 if they say 1; ~0: none
       {
         int v[2];
@@ -354,6 +376,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
           o[s] = clip((int)((uint)l+((uint)z<<8))>>12, STLIM);
         }
       }
+      MPT(5)
       // ---- the second one and the final maps ----
       const int4 v2 = L4(SEG(const int, O_W2)+c0*8), v3 = L4(SEG(const int, O_W2)+c0*8+4);
       const int z2 = (v2.x>>16)*o[0]+(v2.y>>16)*o[1]+(v2.z>>16)*o[2]+(v2.w>>16)*o[3]+(v3.x>>16)*(SETS>4 ? o[4] : 77)+(SETS>4 ? (v3.y>>16)*77 : 0);
@@ -380,6 +403,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
         pr = TB(ushort, O_SQ)[STFLIM+clip(((TB(short, O_ST)[pr>>4]*(256+g))>>8)+n, STFLIM)];
       }
 #endif
+      MPT(6)
       // ---- the bit (ac.inc) ----
       uint bit;
       if( id<0 ) bit = SEG(const char, O_FORCE)[c0]>0;
@@ -393,6 +417,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       c0 = c0*2+bit;
       // the next nodes load while this bit's counts and gradients go out
       if( dd<3 ) EACH(k, KC) nv[k] = (uint)TAB[(size_t)sb[k]*16+((c0&((2u<<dd)-1))|(2u<<dd))] X2(N, (uint)TAB[(size_t)(sb[k]==zs ? zs : sb[k]^2)*16+((c0&((2u<<dd)-1))|(2u<<dd))]);
+      MPT(7)
       // ---- what it adds to the shared counts and gradients ----
 #if WG(13)
       // the lanes at node cn: all at the first bit (the same bit and byte)
@@ -407,6 +432,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
         if( er[k] ) { atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), 1+((uint)(bit==(er[k]&1))<<16)); X2M(atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), zz)); }
       }
       EACH(m, MAXM) if( mr[m]!=~0u ) { atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), 1+((uint)(bit==mr[m]>>31)<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), zz)); }
+      MPT(8)
       const bool rare = p->gl && !((smp+bt*0x85EBCA6Bu)>>(32-p->gl));
       EACH(s, SETS) {
         int e = (int)(bit<<16)-TB(ushort, O_SQ)[STFLIM+o[s]];
@@ -440,6 +466,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
 #else
       atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn);
 #endif
+      MPT(9)
       X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, zz));
       {
         const int e = (int)(bit<<16)-pm;
@@ -454,6 +481,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       }
       if( bt<4 ) rj.x |= (uint)(jj+(fr>>6))<<(8*bt); else rj.y |= (uint)(jj+(fr>>6))<<(8*(bt-4));
       if( dd==3 ) EACH(k, KC) if( mk[k]>>31 ) { const uint m = mk[k]&0x7FFFFFFF; atomic_or(SEG(uint, O_MRK)+(m>>4), 2u<<((m&15)*2)); }
+      MPT(10)
     }
     y = c0&255;
     D[i] = (uchar)y;
@@ -475,6 +503,11 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       q[j*2+1] = (int)(((a>>16)&255)|((c>>8)&0xFF00)|((a>>8)&0xFF0000)|(c&0xFF000000u));
     }
   }
+#endif
+#if defined(MPROF) && defined(ASM) && defined(cl_khr_int64_base_atomics)
+  MPT(11)
+  EACH(k, MPN) atom_add(PF+k, (long)lpf[k*LW+lid]);
+  atom_add(PF+MPN, (long)1);
 #endif
 }
 #endif
@@ -503,7 +536,7 @@ struct ManyCl {
   struct Prog { Shape z; cl_kernel kc, ku, ka, ki, kz; size_t at[NO_], seg, t[NT], tn; int regs, ab2; };
   OclDev& D;
   std::deque<Prog> progs;
-  enum { PP, CX, LN, LS, SB, T0, D8, CODE, TA, TZ = TA+TABS, I2 = TZ, NB };
+  enum { PP, CX, LN, LS, SB, T0, D8, CODE, TA, TZ = TA+TABS, I2 = TZ, PF, NB };
   BankCl::Mem b[NB];
   uint most = ~0u;                               // the steps at most (a test's)
   const Prog* tab_of = 0;                        // whose tables T0 holds
@@ -569,6 +602,7 @@ struct ManyCl {
     o.replace(o.find("PART=")+5, 1, std::to_string(part));
     src += kManyClSrc;
   }
+  static bool MProf() { const char* e = getenv("GSTT2_CL_MPROF"); return e && atoi(e)>0; }
   const Prog* Get(const Shape& z) {
     for( auto& p : progs ) if( p.z==z ) return &p;
     progs.push_back(Prog());
@@ -580,7 +614,7 @@ struct ManyCl {
       std::string src, o, how;
       Source(z, part, src, o);
       const std::string tag = (part==3 ? "bm_code-K" : "bm_upd-K")+std::to_string(K)+"-S"+std::to_string(z.S)+(z.h ? "-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "")+"-B"+std::to_string(z.B);
-      cl_program pr = Build(src, o+def, tag, part==3 ? "bm_code" : "", &how, &p.regs);
+      cl_program pr = Build(src, o+def+(part==3 && MProf() ? " -DMPROF" : ""), tag, part==3 ? "bm_code" : "", &how, &p.regs);
       if( !pr ) return 0;
       if( D.prof ) say("opencl: %s:%s\n", tag.c_str(), how.c_str());
       if( part==3 ) p.kc = D.Kernel(pr, "bm_code", Lw());
@@ -715,6 +749,12 @@ struct ManyCl {
     #define SEG_BUFS b[PP].m, b[SB].m, b[T0].m, b[TA].m, b[TA+1].m, b[TA+2].m, b[TA+3].m
     D.RunN(p->ki, "bk_init", 2, maps+wts/2+256*8+apms, N, 0, 0, {SEG_BUFS});
     D.Args(p->kc, "bm_code", 0, {b[PP].m, b[CX].m, b[LN].m, b[LS].m, b[SB].m, b[T0].m, b[D8].m, b[CODE].m, b[TA].m, b[TA+1].m, b[TA+2].m, b[TA+3].m, b[I2].m});
+    const bool mprof = MProf() && D.nvopt;
+    if( mprof ) {
+      const std::vector<qword> z0(16, 0);
+      Put(PF, z0);
+      D.Args(p->kc, "bm_code", 16, {b[PF].m});
+    }
     D.Args(p->ku, "bk_upd", 0, {SEG_BUFS});
     D.Args(p->ka, "bk_apl", 0, {SEG_BUFS});
     #undef SEG_BUFS
@@ -769,6 +809,17 @@ struct ManyCl {
     }
     if( cut ) { D.Finish(); return false; }
     for( int s = 0; s<N && D.ok; s++ ) D.Read(b[D8].m, js[s].d, js[s].n, pp[s].d0);
+    if( mprof && D.ok ) {
+      qword f[16];
+      D.Read(b[PF].m, f, sizeof(f), 0);
+      static const char* const ph[12] = {"lane's state in", "byte: fields, matches, slots", "byte: network", "nibble: slots, code",
+                                         "bit: maps' inputs", "bit: first layer", "bit: second, final maps", "bit: decoding, next nodes",
+                                         "bit: maps' counts", "bit: sets' counts, gradients", "bit: node's counts, 2nd layer's", "lane's state out"};
+      qword all = 0;
+      for( int k = 0; k<12; k++ ) all += f[k];
+      say("opencl: bm_code by phase (%d segments, %llu lane runs, %.0f clocks a lane's byte):\n", N, (unsigned long long)f[12], double(all)/std::max(1.0, double(bytes(steps))));
+      for( int k = 0; k<12; k++ ) say("  %-34s %5.1f%%\n", ph[k], 100.0*f[k]/std::max<qword>(all, 1));
+    }
     run_s = wall()-t0;
     if( D.ok ) end.u = bytes(steps);
     return D.ok;
