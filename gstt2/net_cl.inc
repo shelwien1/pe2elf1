@@ -240,7 +240,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     STS(AH+ACT(0, g0+LN(l))*H+r, h[l]);
     lossacc[l] = 0; my[l] = 0; mg[l] = 0;
     s[l] = t0==0 || t0>len[l] ? A : IDX[D[i0[l]+t0-1]];
-    for( int k = r; k<MW; k += H ) msk[LN(l)][k] = 0;
+    if( r==0 ) ALL(k, MW) msk[LN(l)][k] = 0;       // (its own atomics follow)
   }
   const float zb = Q[L.ZB+r], rb = Q[L.RB+r], cb = Q[L.CB+r], gw = Q[L.G+r];
   FBT(0)
@@ -250,7 +250,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       sy[l] = valid ? D[i0[l]+t0+t] : -1;
       if( !valid ) s[l] = A;
       if( r<E ) xs[LN(l)][r] = Q[s[l]*E+r];
-      if( r==0 ) { symb[LN(l)][t] = s[l]; SYM[ACT(t, g0+LN(l))] = s[l]; }
+      if( r==0 ) { symb[LN(l)][t] = s[l]; SYM[ACT(t, g0+LN(l))] = s[l]; atomic_or(&msk[LN(l)][s[l]>>5], 1u<<(s[l]&31)); }
       s[l] = IDX[valid ? sy[l] : 0];    // the next step's
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -311,6 +311,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
         const int bit = (sy[l]>>(7-r))&1;
         nd = TID[(sy[l]|256)>>(8-r)];
         if( nd>=0 ) {
+          atomic_or(&msk[LN(l)][MV+(nd>>5)], 1u<<(nd&31));
           fv p4 = 0;
           EACH(j, E/BV) p4 += VL(j, Q+L.V+nd*E)*VL(j, ys[LN(l)]);
           sb = ST[(size_t)(i0[l]+t0+t)*8+r]*(1.0f/256)*alpha;
@@ -361,6 +362,11 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     const uint lane = lo+g0+LN(l);
     if( r==H-1 ) LOSS[lane] = (w==0 ? 0.0f : LOSS[lane])+lossacc[l];
     HS[lane*H+r] = h[l];
+    // the rows of EP (the steps' symbols: the backward pass's) and of VP (the
+    // valid steps' nodes) that this window adds to, for wgrad, as the forward
+    // pass's atomics set them (done before its last barrier):
+    // MSK[slot][word][lane]
+    for( int k = r; k<MW; k += H ) MSK[((size_t)sl*MW+k)*NLP+g0+LN(l)] = msk[LN(l)][k];
   }
   // backward; dh: this row's gradient from the later steps.  A step's
   // activations are loaded while the one after it is worked on
@@ -439,18 +445,6 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     b[0] = sz[l]; b[H] = sr[l]; b[2*H] = sc[l]; b[3*H] = sg[l];
     if( r==0 ) GBP[g0+LN(l)] = sgb[l];
   }
-  // the rows of EP (the steps' symbols) and of VP (the nodes of the valid
-  // steps' bytes) that this window added to, for wgrad: MSK[slot][word][lane]
-  LANET(l) for( int t = r; t<TT; t += H ) {
-    const int sb = symb[LN(l)][t];
-    atomic_or(&msk[LN(l)][sb>>5], 1u<<(sb&31));
-    if( t0+t<len[l] ) {
-      const int sy = D[i0[l]+t0+t];
-      ALL(b, 8) { const int nd = TID[(sy|256)>>(8-b)]; if( nd>=0 ) atomic_or(&msk[LN(l)][MV+(nd>>5)], 1u<<(nd&31)); }
-    }
-  }
-  barrier(CLK_LOCAL_MEM_FENCE);
-  LANET(l) for( int k = r; k<MW; k += H ) MSK[((size_t)sl*MW+k)*NLP+g0+LN(l)] = msk[LN(l)][k];
 #ifdef FBPROF
   FBT(12)
   if( lid==0 ) { pf[13] = (ulong)TT; for( int k = 0; k<FBN; k++ ) atom_add(PRF+k, pf[k]); }
@@ -618,7 +612,7 @@ __kernel __attribute__((reqd_work_group_size(TS, TS, 1)))
 void net_wgemm(__global const float* Q, __global const int* SYM,
                __global const float* AH, __global const float* ARH, __global const float* ADY, __global const float* ADZ, __global const float* ADR, __global const float* ADC,
                __global float* G, __global const uint* LAY, SP sp) {
-  __local float la[TA][TP], lb[TB][TP];
+  __local float4 la[TA][TP/4], lb[TB][TP/4];      // (float4: 16-byte loads)
   const int tx = get_local_id(0), ty = get_local_id(1), id = ty*TS+tx, sl = get_group_id(2);
   if( !sp.on[sl] ) return;
   const Lay L = lay_of(LAY, sl);
@@ -647,7 +641,7 @@ void net_wgemm(__global const float* Q, __global const int* SYM,
       v.y = a+1<K && a0+x<H ? A[(a+1)*H+a0+x] : 0.0f;
       v.z = a+2<K && a0+x<H ? A[(a+2)*H+a0+x] : 0.0f;
       v.w = a+3<K && a0+x<H ? A[(a+3)*H+a0+x] : 0.0f;
-      vstore4(v, 0, &la[x][a-k0]);
+      la[x][(a-k0)/4] = v;
     }
     ALL(q, TB*TK/4/(TS*TS)) {
       const int e = id+q*TS*TS, x = e%TB, a = k0+(e/TB)*4;
@@ -656,13 +650,13 @@ void net_wgemm(__global const float* Q, __global const int* SYM,
       v.y = a+1<K && b0+x<bw ? (m<3 ? Q[SYM[a+1]*E+b0+x] : B[(a+1)*bw+b0+x]) : 0.0f;
       v.z = a+2<K && b0+x<bw ? (m<3 ? Q[SYM[a+2]*E+b0+x] : B[(a+2)*bw+b0+x]) : 0.0f;
       v.w = a+3<K && b0+x<bw ? (m<3 ? Q[SYM[a+3]*E+b0+x] : B[(a+3)*bw+b0+x]) : 0.0f;
-      vstore4(v, 0, &lb[x][a-k0]);
+      lb[x][(a-k0)/4] = v;
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     EACH(q, TK/4) {
       float4 av[4], bv[2];
-      ALL(i, 4) av[i] = vload4(q, la[ty+i*TS]);
-      ALL(j, 2) bv[j] = vload4(q, lb[tx+j*TS]);
+      ALL(i, 4) av[i] = la[ty+i*TS][q];
+      ALL(j, 2) bv[j] = lb[tx+j*TS][q];
       ALL(i, 4) ALL(j, 2) acc[i][j] += av[i]*bv[j];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
