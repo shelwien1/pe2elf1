@@ -1185,6 +1185,76 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
 - **Fallback.** The device is used only with at least 32 lanes, enough
   memory, and an encoder output that fits. Otherwise the host runs the bank.
 
+### Decoding several segments at once (`many_cl.inc`)
+
+On a GPU, decoding runs `ManyCl`: a work-item per lane, and the lanes of
+several segments in one launch (`GSTT2_CL_SEGS=N`; by default 4, 8 with a
+network; 0: `bk_code` above, a work-group a lane). Segments of one shape
+(contexts, sets, network, epoch, most lanes) go in a batch together; one
+with no partner runs alone.
+
+| kernel | work |
+|---|---|
+| `bm_code` | a lane's epoch in one work-item, work-groups of 32 (`GSTT2_CL_LW`): fields and hashes, matches, slots, the two layers and the final maps, the network, the decoder, then the records, the counts and the gradients (atomics) |
+| `bk_upd`, `bk_apl` | `bank_cl.inc`'s, the segment their second dimension (`-DMANY`): a segment's arrays are at `O_*` in its share of one buffer |
+
+- **Bit-exact.** `tools/clmany.cpp` decodes on the host and the device and
+  compares, on PoCL (`POCL_WORK_GROUP_METHOD=cbs`), with and without a
+  network, 1 to 3 segments a launch. On the V100 below every decode of the
+  three archives gave enwik8, at 1, 2, 4 and 8 segments a launch.
+- **Measured on a V100** (SXM2 16 GB, 80 SMs) on enwik8: e8bank
+  (`c -K cl -a bank -S 5373952`, 22,667,279 bytes, 24 segments), e8net
+  (`c -K cl -S 5373952`, 21,229,887), e8def (`c -K cl`, 21,448,554, 29
+  segments). MB/s of the decoding, best of 2:
+
+  | archive | `bk_code` | defaults | `-d -1,0` | other settings |
+  |---|---|---|---|---|
+  | e8bank | 16.8 | 24.9 | 26.0 | `-DWAGG=0` 24.6, `GSTT2_CL_LW=64` 24.2, 8 segments 23.7 |
+  | e8net | 15.0 | 21.4 | 22.1 | 4 segments 19.3 (with WAGG=5 18.7), 8 with WAGG=5 21.6 |
+  | e8def | 14.9 | 20.6 | 21.3 | 4 segments 19.7 (with WAGG=5 19.2), 8 with WAGG=5 20.7 |
+
+  `-d -1,0` gives the host (4 threads) the short segment of 571,584 bytes,
+  which the device would decode alone.
+- **Where the time goes** (e8bank, 4 segments a launch). An epoch:
+  `bm_code` 926 µs, `bk_upd` 224, `bk_apl` 127. `GSTT2_CL_MPROF=1`
+  (NVIDIA: the clock read by inline PTX at the phases' ends, the lanes'
+  sums in local memory, printed by batch) puts 176,600 clocks on a lane's
+  byte: its fields 7.3%, nibbles and slots 9.6%, the maps' inputs 15.5%, the
+  first layer 8.6%, the second and the final maps 11.4%, the decoder 2.1%,
+  the maps' counts 8.1%, the sets' counts and gradients 34.7%, the node's
+  2.4%. At 1, 4 and 8 segments a launch the clocks of a byte are 93.0K,
+  176.6K and 384.2K, for 1, 2 and 4 warps an SM: an SM decodes about as
+  many bytes a clock with one warp as with four, and from 4 segments on a
+  batch of twice as many takes twice as long (8: 23.7 MB/s, 6: 24.4, 5:
+  24.3).
+- **The atomics.** A second atomic at the same address costs a launch of
+  4 segments 24.6% (the counts, `-DX2C`) and 30.0% (the gradients,
+  `-DX2G`); at scattered rows 1.5% (`-DX2D`) and 37.5% (`-DX2E`). The
+  counts pay for the lanes that meet at a row, the 64-bit gradients for
+  their number. `-DNOAT=bits` leaves kinds out (a wrong decode;
+  `GSTT2_CL_TIMING=1` keeps the host from decoding it again): 1 the sets'
+  counts -16%, 2 their gradients -37%, 4 the node's -35%, 8 the maps'
+  -11%, on other bytes than the real ones.
+- **WAGG** (NVIDIA; 5 by default without a network, off with one): a
+  warp's lanes at the byte's node and of one segment, found by ballots on
+  its bits, sum their adds over shuffles and one of them adds: 1 the
+  counts, 4 the second layer's gradients, 8 the first set's gradients at the
+  first `WAGG>>4` bits. A launch of 4 segments takes 926 µs at 5 against
+  970 (4: 934; 13: 974; with bit 8 at 2 or 5 bits: 972, 990), one of 1
+  segment 680 against 530. With `match.any` in place of the ballots (about
+  250 clocks on a V100) all of them were slower. A warp holds lanes of two
+  segments where a batch has a segment of fewer lanes than its shape's
+  (e8def's 11th, 1,096 lanes): the groups are taken within the segment.
+- **Tried, slower or no faster** (e8bank, MB/s against 24.6):
+  - the counts of a byte's first nodes in local memory, by work-group
+    atomics (22.5) or by each lane (24.0);
+  - the squash, stretch and states' tables in local memory (24.0: 4
+    segments 4.8% slower, 1 segment 8.5% faster);
+  - both of the next node's choices loaded before the bit (24.7);
+  - the updates of one batch beside the next batch's `bm_code` on two
+    queues: `gstt2 l -v` finds that two queues' kernels do not overlap on
+    the V100 (107% of one after the other).
+
 ### The network's trainer on a GPU (`net_cl.inc`)
 
 The whole training loop runs on the device, for several segments at once:
@@ -1412,6 +1482,7 @@ one's number to it and says so.
 | `train.inc` | the network's trainer on the host |
 | `starts.inc` | the built-in starts (`tools/mkstarts.py`) |
 | `net_cl.inc` | the trainer on an OpenCL device |
+| `many_cl.inc` | decoding several segments in one launch on a GPU, a work-item a lane (`bm_code`) |
 | `mem_cl.inc` | the memory timings of `gstt2 l -v` |
 | `ocl.inc` | OpenCL loader, device list, buffers and launches |
 | `tabs.inc` | integer tables (stretch, squash, rates), the rules the host and the device share, the dot products |
@@ -1432,3 +1503,6 @@ one's number to it and says so.
 | `tools/startcorpus.py` | the inputs the built-in starts were trained on, cut from their downloads, and the commands that train them |
 | `tools/mkstarts.py` | `starts.inc` from networks written by `-N`, packed to 8 bits |
 | `tools/clbank.cpp` | the device's bank against the host's: cost, p, code, decoding (`steps=N`: the cost of every lane's first N bytes only, as the context search runs it) |
+| `tools/clmany.cpp` | `many_cl.inc`'s decoding against the host's, several segments a launch (`segs=N`, `net=1|2`) |
+| `tools/dectime.sh` | decoding times by settings (lines of environment on stdin): the rate, the kernels' times, whether the output is the original; `DEVS=-1,0` for the host too |
+| `tools/clsrc.cpp`, `tools/membench.cpp` | a kernel's source and options as gstt2 builds them; a device's rates of the bank's kinds of memory access |

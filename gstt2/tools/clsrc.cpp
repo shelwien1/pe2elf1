@@ -1,6 +1,7 @@
 // clsrc part K sets h e file: the kernels of many_cl.inc (part 3: bm_code, 2:
 // the updates; h 0: no network) as a source file, their options on stdout; for
-// a compiler that tells of a device that is not there (tools/regs.sh)
+// a compiler that tells of a device that is not there (clang to nvptx, then
+// ptxas -v: the registers and the spills of sm_70)
 #define main gstt2_main
 #include "../gstt2.cpp"
 #undef main
