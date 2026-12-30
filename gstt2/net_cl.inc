@@ -158,6 +158,17 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
 // r: no two work-items add to the same word).  The loss of a lane's first
 // window replaces the last epoch's
 #define LANES(l) _Pragma("unroll") for( int l = 0; l<LB; l++ )
+// fwdbwd: LP groups of lanes a work-group (GSTT2_CL_LP), work-item lid =
+// r*LP+q the row r of lanes q, q+LP, q+2*LP ... (LN(l) of its l-th): its
+// arithmetic for each that of LP 1, a warp's load of a weight for LP groups.
+// The lanes' rows in local memory padded apart (banks) for LP>1
+#ifndef LP
+#define LP 1
+#endif
+#define LBT (LB/LP)
+#define LN(l) (q+LP*(l))
+#define PADL (LP>1 ? 4 : 0)
+#define LANET(l) _Pragma("unroll") for( int l = 0; l<LBT; l++ )
 // the activations, written once a window and read by the backward pass and
 // wgemm: on NVIDIA stored evict-first (st.global.cs), so that the weights,
 // read at every step, stay in L2 (GSTT2_CL_STCS=1; no faster on a V100)
@@ -171,11 +182,11 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
 // a step (a phase ends at a barrier), added up over the work-groups
 #pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
 #define FBN 14
-#define FBT(k) { uint c_; ASM volatile("mov.u32 %0, %%clock;" : "=r"(c_)); if( r==0 ) pf[k] += c_-pc_; pc_ = c_; }
+#define FBT(k) { uint c_; ASM volatile("mov.u32 %0, %%clock;" : "=r"(c_)); if( lid==0 ) pf[k] += c_-pc_; pc_ = c_; }
 #else
 #define FBT(k)
 #endif
-__kernel __attribute__((reqd_work_group_size(H, 1, 1)))
+__kernel __attribute__((reqd_work_group_size(H*LP, 1, 1)))
 void net_fwdbwd(__global const float* Q, __global const float* QF, __global const float* QB,
             __global const uchar* D, __global const short* ST, __global const uchar* IDX, __global const short* TID,
             __global float* HS, __global int* SYM, __global float* AH, __global float* AZ, __global float* AR, __global float* AC,
@@ -186,7 +197,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
             , __global ulong* PRF
 #endif
             ) {
-  const int r = get_local_id(0), g0 = get_group_id(1)*LB, sl = get_group_id(2);
+  const int lid = get_local_id(0), r = lid/LP, q = lid%LP, g0 = get_group_id(1)*LB, sl = get_group_id(2);
   if( !sp.on[sl] ) return;
 #ifdef FBPROF
   ulong pf[FBN] = {0};
@@ -205,8 +216,8 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
   EP += (size_t)sl*NLP*257*E; VP += (size_t)sl*NLP*255*E; VBP += sl*NLP*255; BP += sl*NLP*4*H; GBP += sl*NLP;
   const uint w = sp.w[sl], lo = sp.lo[sl];
   const float alpha = sp.alpha[sl];
-  __local float xs[LB][E], hs[LB][H], rhs[LB][H], ys[LB][E], dys[LB][E];
-  __local float dzs[LB][H], drs[LB][H], dcs[LB][H];
+  __local float xs[LB][E+PADL], hs[LB][H+PADL], rhs[LB][H+PADL], ys[LB][E+PADL], dys[LB][E+PADL];
+  __local float dzs[LB][H+PADL], drs[LB][H+PADL], dcs[LB][H+PADL];
   __local float erb[LB][8], sbb[LB][8], lbb[LB][8], gl[LB], dgb[LB][T];
   __local int ndb[LB][8], symb[LB][T];
   const uint t0 = w*T;
@@ -214,81 +225,81 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
   // the lanes' bytes, none for a padding lane (no overflow for any n);
   // AH: the states before each step and after the last; HS: the last
   // window's end starts this one
-  uint i0[LB], len[LB];
-  float h[LB], lossacc[LB], my[LB], mg[LB];
-  int s[LB], sy[LB];
-  LANES(l) {
-    const uint lane = lo+g0+l;
+  uint i0[LBT], len[LBT];
+  float h[LBT], lossacc[LBT], my[LBT], mg[LBT];
+  int s[LBT], sy[LBT];
+  LANET(l) {
+    const uint lane = lo+g0+LN(l);
     i0[l] = lane<nl ? lane*cs : 0; len[l] = lane<nl ? min(cs, n-i0[l]) : 0;
     h[l] = w==0 ? 0.0f : HS[lane*H+r];
-    hs[l][r] = h[l];
-    STS(AH+ACT(0, g0+l)*H+r, h[l]);
+    hs[LN(l)][r] = h[l];
+    STS(AH+ACT(0, g0+LN(l))*H+r, h[l]);
     lossacc[l] = 0; my[l] = 0; mg[l] = 0;
     s[l] = t0==0 || t0>len[l] ? A : IDX[D[i0[l]+t0-1]];
   }
   const float zb = Q[L.ZB+r], rb = Q[L.RB+r], cb = Q[L.CB+r], gw = Q[L.G+r];
   FBT(0)
   for( int t = 0; t<TT; t++ ) {
-    LANES(l) {
+    LANET(l) {
       const bool valid = t0+t<len[l];
       sy[l] = valid ? D[i0[l]+t0+t] : -1;
       if( !valid ) s[l] = A;
-      if( r<E ) xs[l][r] = Q[s[l]*E+r];
-      if( r==0 ) { symb[l][t] = s[l]; SYM[ACT(t, g0+l)] = s[l]; }
+      if( r<E ) xs[LN(l)][r] = Q[s[l]*E+r];
+      if( r==0 ) { symb[LN(l)][t] = s[l]; SYM[ACT(t, g0+LN(l))] = s[l]; }
       s[l] = IDX[valid ? sy[l] : 0];    // the next step's
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(1)
-    const int a = ACT(t, g0)*H+r;       // lane l's: a+l*H
-    fv u[LB], v[LB];
-    LANES(l) { u[l] = 0; v[l] = 0; }
-    EACH(j, E/BV) { const fv qz = VL(j*H+r, QF+L.ZX), qr = VL(j*H+r, QF+L.RX); LANES(l) { const fv x = VL(j, xs[l]); u[l] += qz*x; v[l] += qr*x; } }
-    EACH(j, H/BV) { const fv qz = VL(j*H+r, QF+L.ZH), qr = VL(j*H+r, QF+L.RH); LANES(l) { const fv x = VL(j, hs[l]); u[l] += qz*x; v[l] += qr*x; } }
-    float z[LB], rr[LB];
-    int mk[LB];
-    LANES(l) {
+    const int a = ACT(t, g0)*H+r;       // lane l's: a+LN(l)*H
+    fv u[LBT], v[LBT];
+    LANET(l) { u[l] = 0; v[l] = 0; }
+    EACH(j, E/BV) { const fv qz = VL(j*H+r, QF+L.ZX), qr = VL(j*H+r, QF+L.RX); LANET(l) { const fv x = VL(j, xs[LN(l)]); u[l] += qz*x; v[l] += qr*x; } }
+    EACH(j, H/BV) { const fv qz = VL(j*H+r, QF+L.ZH), qr = VL(j*H+r, QF+L.RH); LANET(l) { const fv x = VL(j, hs[LN(l)]); u[l] += qz*x; v[l] += qr*x; } }
+    float z[LBT], rr[LBT];
+    int mk[LBT];
+    LANET(l) {
       const float az = zb+VSUM(u[l]), ar = rb+VSUM(v[l]);
       mk[l] = (az>-8.0f && az<8.0f ? 1 : 0)|(ar>-8.0f && ar<8.0f ? 2 : 0);
       z[l] = sigm(clamp(az, -8.0f, 8.0f)); rr[l] = sigm(clamp(ar, -8.0f, 8.0f));
-      rhs[l][r] = rr[l]*h[l];
+      rhs[LN(l)][r] = rr[l]*h[l];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(2)
-    LANES(l) u[l] = 0;
-    EACH(j, E/BV) { const fv qc = VL(j*H+r, QF+L.CX); LANES(l) u[l] += qc*VL(j, xs[l]); }
-    EACH(j, H/BV) { const fv qc = VL(j*H+r, QF+L.CH); LANES(l) u[l] += qc*VL(j, rhs[l]); }
-    LANES(l) {
+    LANET(l) u[l] = 0;
+    EACH(j, E/BV) { const fv qc = VL(j*H+r, QF+L.CX); LANET(l) u[l] += qc*VL(j, xs[LN(l)]); }
+    EACH(j, H/BV) { const fv qc = VL(j*H+r, QF+L.CH); LANET(l) u[l] += qc*VL(j, rhs[LN(l)]); }
+    LANET(l) {
       const float ac = cb+VSUM(u[l]);
       mk[l] |= ac>-8.0f && ac<8.0f ? 4 : 0;
       const float c = 2.0f*sigm(2.0f*clamp(ac, -8.0f, 8.0f))-1.0f;
       h[l] = (1.0f-z[l])*h[l]+z[l]*c;
-      const int al = a+l*H;
-      STS(AH+al+NLP*H, h[l]); STS(AZ+al, z[l]); STS(AR+al, rr[l]); STS(AC+al, c); STS(ARH+al, rhs[l][r]); AMK[al] = (uchar)mk[l];
-      hs[l][r] = h[l];                  // nobody reads hs after the last barrier but its owner
+      const int al = a+LN(l)*H;
+      STS(AH+al+NLP*H, h[l]); STS(AZ+al, z[l]); STS(AR+al, rr[l]); STS(AC+al, c); STS(ARH+al, rhs[LN(l)][r]); AMK[al] = (uchar)mk[l];
+      hs[LN(l)][r] = h[l];                  // nobody reads hs after the last barrier but its owner
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(3)
     if( r<E ) {
-      LANES(l) u[l] = 0;
-      EACH(j, H/BV) { const fv qo = VL(j*E+r, QF+L.O); LANES(l) u[l] += qo*VL(j, hs[l]); }
-      LANES(l) {
+      LANET(l) u[l] = 0;
+      EACH(j, H/BV) { const fv qo = VL(j*E+r, QF+L.O); LANET(l) u[l] += qo*VL(j, hs[LN(l)]); }
+      LANET(l) {
         const float y = VSUM(u[l]);
         my[l] = y>-8.0f && y<8.0f ? 1.0f : 0.0f;
-        ys[l][r] = clamp(y, -8.0f, 8.0f);
+        ys[LN(l)][r] = clamp(y, -8.0f, 8.0f);
       }
     }
     if( r==H-1 ) {
-      LANES(l) u[l] = 0;
-      EACH(j, H/BV) { const fv qg = VL(j, Q+L.G); LANES(l) u[l] += qg*VL(j, hs[l]); }
-      LANES(l) {
+      LANET(l) u[l] = 0;
+      EACH(j, H/BV) { const fv qg = VL(j, Q+L.G); LANET(l) u[l] += qg*VL(j, hs[LN(l)]); }
+      LANET(l) {
         const float ga = Q[L.GB]+VSUM(u[l]);
         mg[l] = ga>-1.0f && ga<4.0f ? 1.0f : ga>=4.0f ? 2.0f : -2.0f;      // as the host's (train.inc)
-        gl[l] = clamp(ga, -1.0f, 4.0f);
+        gl[LN(l)] = clamp(ga, -1.0f, 4.0f);
       }
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(4)
-    if( r<8 ) { LANES(l) {
+    if( r<8 ) { LANET(l) {
       int nd = -1;
       float er = 0, sb = 0, lb = 0;
       if( sy[l]>=0 ) {
@@ -296,425 +307,138 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
         nd = TID[(sy[l]|256)>>(8-r)];
         if( nd>=0 ) {
           fv p4 = 0;
-          EACH(j, E/BV) p4 += VL(j, Q+L.V+nd*E)*VL(j, ys[l]);
+          EACH(j, E/BV) p4 += VL(j, Q+L.V+nd*E)*VL(j, ys[LN(l)]);
           sb = ST[(size_t)(i0[l]+t0+t)*8+r]*(1.0f/256)*alpha;
-          const float p = sigm(clamp(sb*(1.0f+gl[l])+Q[L.VB+nd]+VSUM(p4), -12.0f, 12.0f));
+          const float p = sigm(clamp(sb*(1.0f+gl[LN(l)])+Q[L.VB+nd]+VSUM(p4), -12.0f, 12.0f));
           lb = -log2(bit ? p : 1.0f-p);
           er = p-bit;
         }
       }
-      erb[l][r] = er; sbb[l][r] = sb; ndb[l][r] = nd; lbb[l][r] = lb;
+      erb[LN(l)][r] = er; sbb[LN(l)][r] = sb; ndb[LN(l)][r] = nd; lbb[LN(l)][r] = lb;
     } }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(5)
     // the partial sums: a lane's old values loaded before any is stored (a
     // byte's nodes differ: no word twice), so its loads are on their way
     // together, not one round trip each
-    if( r<E ) { LANES(l) {
+    if( r<E ) { LANET(l) {
       float vq[8], vp[8], dy = 0;
-      const int ln = g0+l;
+      const int ln = g0+LN(l);
       ALL(b, 8) {
-        const int nd = ndb[l][b];
+        const int nd = ndb[LN(l)][b];
         vq[b] = nd>=0 ? Q[L.V+nd*E+r] : 0.0f;
         vp[b] = nd>=0 ? VP[(ln*NN+nd)*E+r] : 0.0f;
       }
       ALL(b, 8) {
-        const int nd = ndb[l][b];
+        const int nd = ndb[LN(l)][b];
         if( nd>=0 ) {
-          dy += erb[l][b]*vq[b];
-          VP[(ln*NN+nd)*E+r] = vp[b]+erb[l][b]*ys[l][r];
+          dy += erb[LN(l)][b]*vq[b];
+          VP[(ln*NN+nd)*E+r] = vp[b]+erb[LN(l)][b]*ys[LN(l)][r];
         }
       }
       STS(ADY+ACT(t, ln)*E+r, dy*my[l]);
     } }
-    if( r==H-1 ) { LANES(l) {
+    if( r==H-1 ) { LANET(l) {
       float vb[8], dg = 0;
-      const int ln = g0+l;
-      ALL(b, 8) vb[b] = ndb[l][b]>=0 ? VBP[ln*NN+ndb[l][b]] : 0.0f;
+      const int ln = g0+LN(l);
+      ALL(b, 8) vb[b] = ndb[LN(l)][b]>=0 ? VBP[ln*NN+ndb[LN(l)][b]] : 0.0f;
       ALL(b, 8) {
-        dg += erb[l][b]*sbb[l][b];
-        lossacc[l] += lbb[l][b];
-        if( ndb[l][b]>=0 ) VBP[ln*NN+ndb[l][b]] = vb[b]+erb[l][b];
+        dg += erb[LN(l)][b]*sbb[LN(l)][b];
+        lossacc[l] += lbb[LN(l)][b];
+        if( ndb[LN(l)][b]>=0 ) VBP[ln*NN+ndb[LN(l)][b]] = vb[b]+erb[LN(l)][b];
       }
-      dgb[l][t] = mg[l]==1.0f || mg[l]*dg>0.0f ? dg : 0.0f;
+      dgb[LN(l)][t] = mg[l]==1.0f || mg[l]*dg>0.0f ? dg : 0.0f;
     } }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(6)
   }
-  LANES(l) {
-    const uint lane = lo+g0+l;
+  LANET(l) {
+    const uint lane = lo+g0+LN(l);
     if( r==H-1 ) LOSS[lane] = (w==0 ? 0.0f : LOSS[lane])+lossacc[l];
     HS[lane*H+r] = h[l];
   }
   // backward; dh: this row's gradient from the later steps.  A step's
   // activations are loaded while the one after it is worked on
-  float dh[LB], sz[LB], sr[LB], sc[LB], sg[LB], sgb[LB];
-  float z[LB], c[LB], hp[LB], rr[LB], yd[LB];
-  int mk[LB];
-  int a = ACT(TT-1, g0)*H+r, ay = ACT(TT-1, g0)*E+r;      // lane l's: +l*H, +l*E
-  LANES(l) {
+  float dh[LBT], sz[LBT], sr[LBT], sc[LBT], sg[LBT], sgb[LBT];
+  float z[LBT], c[LBT], hp[LBT], rr[LBT], yd[LBT];
+  int mk[LBT];
+  int a = ACT(TT-1, g0)*H+r, ay = ACT(TT-1, g0)*E+r;      // lane l's: +LN(l)*H, +LN(l)*E
+  LANET(l) {
     dh[l] = 0; sz[l] = 0; sr[l] = 0; sc[l] = 0; sg[l] = 0; sgb[l] = 0;
-    z[l] = AZ[a+l*H]; c[l] = AC[a+l*H]; hp[l] = AH[a+l*H]; rr[l] = AR[a+l*H]; mk[l] = AMK[a+l*H];
-    yd[l] = r<E ? ADY[ay+l*E] : 0.0f;
+    z[l] = AZ[a+LN(l)*H]; c[l] = AC[a+LN(l)*H]; hp[l] = AH[a+LN(l)*H]; rr[l] = AR[a+LN(l)*H]; mk[l] = AMK[a+LN(l)*H];
+    yd[l] = r<E ? ADY[ay+LN(l)*E] : 0.0f;
   }
   FBT(7)
   for( int t = TT-1; t>=0; t-- ) {
-    float z1[LB], c1[LB], hp1[LB], rr1[LB];
-    int mk1[LB];
+    float z1[LBT], c1[LBT], hp1[LBT], rr1[LBT];
+    int mk1[LBT];
     const int a1 = a;
-    LANES(l) {
-      if( r<E ) dys[l][r] = yd[l];
+    LANET(l) {
+      if( r<E ) dys[LN(l)][r] = yd[l];
       z1[l] = z[l]; c1[l] = c[l]; hp1[l] = hp[l]; rr1[l] = rr[l]; mk1[l] = mk[l];
     }
     if( t>0 ) {
       a -= NLP*H; ay -= NLP*E;
-      LANES(l) { z[l] = AZ[a+l*H]; c[l] = AC[a+l*H]; hp[l] = AH[a+l*H]; rr[l] = AR[a+l*H]; mk[l] = AMK[a+l*H]; if( r<E ) yd[l] = ADY[ay+l*E]; }
+      LANET(l) { z[l] = AZ[a+LN(l)*H]; c[l] = AC[a+LN(l)*H]; hp[l] = AH[a+LN(l)*H]; rr[l] = AR[a+LN(l)*H]; mk[l] = AMK[a+LN(l)*H]; if( r<E ) yd[l] = ADY[ay+LN(l)*E]; }
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(8)
-    fv u[LB], v[LB];
-    LANES(l) u[l] = 0;
-    EACH(j, E/BV) { const fv qo = VL(j*H+r, QB+L.O); LANES(l) u[l] += qo*VL(j, dys[l]); }
-    float dhn[LB], dz[LB], dc[LB], dr[LB], drh[LB];
-    LANES(l) {
-      const float dg = dgb[l][t];
+    fv u[LBT], v[LBT];
+    LANET(l) u[l] = 0;
+    EACH(j, E/BV) { const fv qo = VL(j*H+r, QB+L.O); LANET(l) u[l] += qo*VL(j, dys[LN(l)]); }
+    float dhn[LBT], dz[LBT], dc[LBT], dr[LBT], drh[LBT];
+    LANET(l) {
+      const float dg = dgb[LN(l)][t];
       dhn[l] = dh[l]+dg*gw+VSUM(u[l]);
       dz[l] = dhn[l]*(c1[l]-hp1[l])*z1[l]*(1.0f-z1[l])*(float)(mk1[l]&1);
       dc[l] = dhn[l]*z1[l]*(1.0f-c1[l]*c1[l])*(float)((mk1[l]>>2)&1);
-      dcs[l][r] = dc[l];
-      dzs[l][r] = dz[l];
+      dcs[LN(l)][r] = dc[l];
+      dzs[LN(l)][r] = dz[l];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(9)
-    LANES(l) v[l] = 0;
-    EACH(j, H/BV) { const fv qc = VL(j*H+r, QB+L.CH); LANES(l) v[l] += qc*VL(j, dcs[l]); }
-    LANES(l) {
+    LANET(l) v[l] = 0;
+    EACH(j, H/BV) { const fv qc = VL(j*H+r, QB+L.CH); LANET(l) v[l] += qc*VL(j, dcs[LN(l)]); }
+    LANET(l) {
       drh[l] = VSUM(v[l]);
       dr[l] = drh[l]*hp1[l]*rr1[l]*(1.0f-rr1[l])*(float)((mk1[l]>>1)&1);
-      drs[l][r] = dr[l];
+      drs[LN(l)][r] = dr[l];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(10)
-    LANES(l) u[l] = 0;
-    EACH(j, H/BV) { const fv qz = VL(j*H+r, QB+L.ZH), qr = VL(j*H+r, QB+L.RH); LANES(l) u[l] += qz*VL(j, dzs[l])+qr*VL(j, drs[l]); }
-    LANES(l) dh[l] = dhn[l]*(1.0f-z1[l])+drh[l]*rr1[l]+VSUM(u[l]);
+    LANET(l) u[l] = 0;
+    EACH(j, H/BV) { const fv qz = VL(j*H+r, QB+L.ZH), qr = VL(j*H+r, QB+L.RH); LANET(l) u[l] += qz*VL(j, dzs[LN(l)])+qr*VL(j, drs[LN(l)]); }
+    LANET(l) dh[l] = dhn[l]*(1.0f-z1[l])+drh[l]*rr1[l]+VSUM(u[l]);
     if( r<E ) {
-      LANES(l) u[l] = 0;
+      LANET(l) u[l] = 0;
       EACH(j, H/BV) {
         const fv qz = VL(j*E+r, QB+L.ZX), qr = VL(j*E+r, QB+L.RX), qc = VL(j*E+r, QB+L.CX);
-        LANES(l) u[l] += qz*VL(j, dzs[l])+qr*VL(j, drs[l])+qc*VL(j, dcs[l]);
+        LANET(l) u[l] += qz*VL(j, dzs[LN(l)])+qr*VL(j, drs[LN(l)])+qc*VL(j, dcs[LN(l)]);
       }
-      float ep[LB];                     // (the lanes' sums differ: loaded together)
-      LANES(l) ep[l] = EP[((g0+l)*(A+1)+symb[l][t])*E+r];
-      LANES(l) EP[((g0+l)*(A+1)+symb[l][t])*E+r] = ep[l]+VSUM(u[l]);
+      float ep[LBT];                     // (the lanes' sums differ: loaded together)
+      LANET(l) ep[l] = EP[((g0+LN(l))*(A+1)+symb[LN(l)][t])*E+r];
+      LANET(l) EP[((g0+LN(l))*(A+1)+symb[LN(l)][t])*E+r] = ep[l]+VSUM(u[l]);
     }
-    LANES(l) {
-      const int al = a1+l*H;
+    LANET(l) {
+      const int al = a1+LN(l)*H;
       STS(ADZ+al, dz[l]); STS(ADR+al, dr[l]); STS(ADC+al, dc[l]);
-      const float dg = dgb[l][t];
+      const float dg = dgb[LN(l)][t];
       sz[l] += dz[l]; sr[l] += dr[l]; sc[l] += dc[l]; sg[l] += dg*h[l]; sgb[l] += dg;
       h[l] = hp1[l];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
     FBT(11)
   }
-  LANES(l) {
-    __global float* b = BP+(g0+l)*4*H+r;
+  LANET(l) {
+    __global float* b = BP+(g0+LN(l))*4*H+r;
     b[0] = sz[l]; b[H] = sr[l]; b[2*H] = sc[l]; b[3*H] = sg[l];
-    if( r==0 ) GBP[g0+l] = sgb[l];
-  }
-#ifdef FBPROF
-  FBT(12)
-  if( r==0 ) { pf[13] = (ulong)TT; for( int k = 0; k<FBN; k++ ) atom_add(PRF+k, pf[k]); }
-#endif
-}
-
-#ifdef SPLIT4
-// net_fwdbwd with 4 work-items a row (NVIDIA, BV 4): work-item q of row r
-// runs component q of every product's float4 sums (its loads, its chain of
-// fmuladds in j's order, as net_fwdbwd's component q), and the row's sum is
-// VSUM's ((x+y)+z)+w of the four, over shuffles of the row's 4 lanes. A
-// work-item holds a quarter of the registers, so a product's loads are all
-// on their way at once. All else as net_fwdbwd: the row's other work by its
-// work-item 0 (q 0), or by all four alike where all need the values.
-#ifdef ASM
-inline float shq(float v, int k) {
-  uint o;
-  ASM volatile("shfl.sync.idx.b32 %0, %1, %2, 0x1c1f, 0xffffffff;" : "=r"(o) : "r"(as_uint(v)), "r"(k));
-  return as_float(o);
-}
-#define red4(p) (((shq(p, 0)+shq(p, 1))+shq(p, 2))+shq(p, 3))
-#define RALL 0
-#else
-// elsewhere (a test: GSTT2_CL_SPLIT=2) through local memory, so every
-// work-item reaches each reduction: rows of E and beyond alike
-inline float red4l(__local float* x, int lid, float p) {
-  x[lid] = p;
-  barrier(CLK_LOCAL_MEM_FENCE);
-  const int b = lid&~3;
-  const float v = ((x[b]+x[b+1])+x[b+2])+x[b+3];
-  barrier(CLK_LOCAL_MEM_FENCE);
-  return v;
-}
-#define red4(p) red4l(lred, lid, p)
-#define RALL 1
-#endif
-#define ALLJ(j, n) _Pragma("unroll") for( int j = 0; j<(n); j++ )
-__kernel __attribute__((reqd_work_group_size(4*H, 1, 1)))
-void net_fwdbwd4(__global const float* Q, __global const float* QF, __global const float* QB,
-            __global const uchar* D, __global const short* ST, __global const uchar* IDX, __global const short* TID,
-            __global float* HS, __global int* SYM, __global float* AH, __global float* AZ, __global float* AR, __global float* AC,
-            __global float* ARH, __global uchar* AMK, __global float* ADY, __global float* ADZ, __global float* ADR, __global float* ADC,
-            __global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP, __global float* LOSS,
-            __global const uint* LAY, SP sp
-#ifdef FBPROF
-            , __global ulong* PRF
-#endif
-            ) {
-  const int lid = get_local_id(0), r = lid>>2, q = lid&3, g0 = get_group_id(1)*LB, sl = get_group_id(2);
-  if( !sp.on[sl] ) return;
-#ifdef FBPROF
-  ulong pf[FBN] = {0};
-  uint pc_;
-  ASM volatile("mov.u32 %0, %%clock;" : "=r"(pc_));
-#endif
-  const Lay L = lay_of(LAY, sl);
-  const int A = L.A, NN = L.NN;
-  const uint n = LAY[sl*LS+2], cs = LAY[sl*LS+3], nl = LAY[sl*LS+4];
-  const size_t wb = (size_t)sl*NPS, ab = (size_t)sl*T*NLP;
-  Q += wb; QF += wb; QB += wb;
-  D += LAY[sl*LS+5]; ST += (size_t)LAY[sl*LS+6]; IDX += sl*256; TID += sl*256;
-  HS += (size_t)LAY[sl*LS+7]*H; LOSS += LAY[sl*LS+7];
-  SYM += ab; AH += (size_t)sl*(T+1)*NLP*H; AZ += ab*H; AR += ab*H; AC += ab*H; ARH += ab*H; AMK += ab*H;
-  ADY += ab*E; ADZ += ab*H; ADR += ab*H; ADC += ab*H;
-  EP += (size_t)sl*NLP*257*E; VP += (size_t)sl*NLP*255*E; VBP += sl*NLP*255; BP += sl*NLP*4*H; GBP += sl*NLP;
-  const uint w = sp.w[sl], lo = sp.lo[sl];
-  const float alpha = sp.alpha[sl];
-  __local float xs[LB][E], hs[LB][H], rhs[LB][H], ys[LB][E], dys[LB][E];
-  __local float dzs[LB][H], drs[LB][H], dcs[LB][H];
-  __local float erb[LB][8], sbb[LB][8], lbb[LB][8], gl[LB], dgb[LB][T];
-  __local int ndb[LB][8], symb[LB][T];
-#if RALL
-  __local float lred[4*H];
-#endif
-  const uint t0 = w*T;
-  const int TT = (int)min((uint)T, cs-t0);
-  const bool q0 = q==0;
-  uint i0[LB], len[LB];
-  float h[LB], lossacc[LB], my[LB], mg[LB];
-  int s[LB], sy[LB];
-  LANES(l) {
-    const uint lane = lo+g0+l;
-    i0[l] = lane<nl ? lane*cs : 0; len[l] = lane<nl ? min(cs, n-i0[l]) : 0;
-    h[l] = w==0 ? 0.0f : HS[lane*H+r];
-    if( q0 ) { hs[l][r] = h[l]; STS(AH+ACT(0, g0+l)*H+r, h[l]); }
-    lossacc[l] = 0; my[l] = 0; mg[l] = 0;
-    s[l] = t0==0 || t0>len[l] ? A : IDX[D[i0[l]+t0-1]];
-  }
-  const float zb = Q[L.ZB+r], rb = Q[L.RB+r], cb = Q[L.CB+r], gw = Q[L.G+r];
-  FBT(0)
-  for( int t = 0; t<TT; t++ ) {
-    LANES(l) {
-      const bool valid = t0+t<len[l];
-      sy[l] = valid ? D[i0[l]+t0+t] : -1;
-      if( !valid ) s[l] = A;
-      if( lid<E ) xs[l][lid] = Q[s[l]*E+lid];
-      if( lid==0 ) { symb[l][t] = s[l]; SYM[ACT(t, g0+l)] = s[l]; }
-      s[l] = IDX[valid ? sy[l] : 0];    // the next step's
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(1)
-    const int a = ACT(t, g0)*H+r;       // lane l's: a+l*H
-    float u[LB], v[LB];
-    LANES(l) { u[l] = 0; v[l] = 0; }
-    ALLJ(j, E/4) { const float qz = QF[L.ZX+(j*H+r)*4+q], qr = QF[L.RX+(j*H+r)*4+q]; LANES(l) { const float x = xs[l][j*4+q]; u[l] += qz*x; v[l] += qr*x; } }
-    ALLJ(j, H/4) { const float qz = QF[L.ZH+(j*H+r)*4+q], qr = QF[L.RH+(j*H+r)*4+q]; LANES(l) { const float x = hs[l][j*4+q]; u[l] += qz*x; v[l] += qr*x; } }
-    float z[LB], rr[LB];
-    int mk[LB];
-    LANES(l) {
-      const float az = zb+red4(u[l]), ar = rb+red4(v[l]);
-      mk[l] = (az>-8.0f && az<8.0f ? 1 : 0)|(ar>-8.0f && ar<8.0f ? 2 : 0);
-      z[l] = sigm(clamp(az, -8.0f, 8.0f)); rr[l] = sigm(clamp(ar, -8.0f, 8.0f));
-      if( q0 ) rhs[l][r] = rr[l]*h[l];
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(2)
-    LANES(l) u[l] = 0;
-    ALLJ(j, E/4) { const float qc = QF[L.CX+(j*H+r)*4+q]; LANES(l) u[l] += qc*xs[l][j*4+q]; }
-    ALLJ(j, H/4) { const float qc = QF[L.CH+(j*H+r)*4+q]; LANES(l) u[l] += qc*rhs[l][j*4+q]; }
-    LANES(l) {
-      const float ac = cb+red4(u[l]);
-      mk[l] |= ac>-8.0f && ac<8.0f ? 4 : 0;
-      const float c = 2.0f*sigm(2.0f*clamp(ac, -8.0f, 8.0f))-1.0f;
-      h[l] = (1.0f-z[l])*h[l]+z[l]*c;
-      if( q0 ) {
-        const int al = a+l*H;
-        STS(AH+al+NLP*H, h[l]); STS(AZ+al, z[l]); STS(AR+al, rr[l]); STS(AC+al, c); STS(ARH+al, rhs[l][r]); AMK[al] = (uchar)mk[l];
-        hs[l][r] = h[l];                // nobody reads hs after the last barrier but its owner
-      }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(3)
-    if( r<E || RALL ) {                 // whole warps (E a multiple of 8)
-      LANES(l) u[l] = 0;
-      ALLJ(j, H/4) { const float qo = QF[L.O+(j*E+r)*4+q]; LANES(l) u[l] += qo*hs[l][j*4+q]; }
-      LANES(l) {
-        const float y = red4(u[l]);
-        my[l] = y>-8.0f && y<8.0f ? 1.0f : 0.0f;
-        if( q0 && r<E ) ys[l][r] = clamp(y, -8.0f, 8.0f);
-      }
-    }
-    if( r==H-1 && q0 ) {
-      fv uu[LB];
-      LANES(l) uu[l] = 0;
-      EACH(j, H/BV) { const fv qg = VL(j, Q+L.G); LANES(l) uu[l] += qg*VL(j, hs[l]); }
-      LANES(l) {
-        const float ga = Q[L.GB]+VSUM(uu[l]);
-        mg[l] = ga>-1.0f && ga<4.0f ? 1.0f : ga>=4.0f ? 2.0f : -2.0f;      // as the host's (train.inc)
-        gl[l] = clamp(ga, -1.0f, 4.0f);
-      }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(4)
-    if( r<8 && q0 ) { LANES(l) {
-      int nd = -1;
-      float er = 0, sb = 0, lb = 0;
-      if( sy[l]>=0 ) {
-        const int bit = (sy[l]>>(7-r))&1;
-        nd = TID[(sy[l]|256)>>(8-r)];
-        if( nd>=0 ) {
-          fv p4 = 0;
-          EACH(j, E/BV) p4 += VL(j, Q+L.V+nd*E)*VL(j, ys[l]);
-          sb = ST[(size_t)(i0[l]+t0+t)*8+r]*(1.0f/256)*alpha;
-          const float p = sigm(clamp(sb*(1.0f+gl[l])+Q[L.VB+nd]+VSUM(p4), -12.0f, 12.0f));
-          lb = -log2(bit ? p : 1.0f-p);
-          er = p-bit;
-        }
-      }
-      erb[l][r] = er; sbb[l][r] = sb; ndb[l][r] = nd; lbb[l][r] = lb;
-    } }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(5)
-    if( r<E && q0 ) { LANES(l) {
-      float vq[8], vp[8], dy = 0;
-      const int ln = g0+l;
-      ALL(b, 8) {
-        const int nd = ndb[l][b];
-        vq[b] = nd>=0 ? Q[L.V+nd*E+r] : 0.0f;
-        vp[b] = nd>=0 ? VP[(ln*NN+nd)*E+r] : 0.0f;
-      }
-      ALL(b, 8) {
-        const int nd = ndb[l][b];
-        if( nd>=0 ) {
-          dy += erb[l][b]*vq[b];
-          VP[(ln*NN+nd)*E+r] = vp[b]+erb[l][b]*ys[l][r];
-        }
-      }
-      STS(ADY+ACT(t, ln)*E+r, dy*my[l]);
-    } }
-    if( r==H-1 && q0 ) { LANES(l) {
-      float vb[8], dg = 0;
-      const int ln = g0+l;
-      ALL(b, 8) vb[b] = ndb[l][b]>=0 ? VBP[ln*NN+ndb[l][b]] : 0.0f;
-      ALL(b, 8) {
-        dg += erb[l][b]*sbb[l][b];
-        lossacc[l] += lbb[l][b];
-        if( ndb[l][b]>=0 ) VBP[ln*NN+ndb[l][b]] = vb[b]+erb[l][b];
-      }
-      dgb[l][t] = mg[l]==1.0f || mg[l]*dg>0.0f ? dg : 0.0f;
-    } }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(6)
-  }
-  if( q0 ) LANES(l) {
-    const uint lane = lo+g0+l;
-    if( r==H-1 ) LOSS[lane] = (w==0 ? 0.0f : LOSS[lane])+lossacc[l];
-    HS[lane*H+r] = h[l];
-  }
-  // backward, as net_fwdbwd's
-  float dh[LB], sz[LB], sr[LB], sc[LB], sg[LB], sgb[LB];
-  float z[LB], c[LB], hp[LB], rr[LB], yd[LB];
-  int mk[LB];
-  int a = ACT(TT-1, g0)*H+r, ay = ACT(TT-1, g0)*E+r;      // lane l's: +l*H, +l*E
-  LANES(l) {
-    dh[l] = 0; sz[l] = 0; sr[l] = 0; sc[l] = 0; sg[l] = 0; sgb[l] = 0;
-    z[l] = AZ[a+l*H]; c[l] = AC[a+l*H]; hp[l] = AH[a+l*H]; rr[l] = AR[a+l*H]; mk[l] = AMK[a+l*H];
-    yd[l] = r<E ? ADY[ay+l*E] : 0.0f;
-  }
-  FBT(7)
-  for( int t = TT-1; t>=0; t-- ) {
-    float z1[LB], c1[LB], hp1[LB], rr1[LB];
-    int mk1[LB];
-    const int a1 = a;
-    LANES(l) {
-      if( r<E && q0 ) dys[l][r] = yd[l];
-      z1[l] = z[l]; c1[l] = c[l]; hp1[l] = hp[l]; rr1[l] = rr[l]; mk1[l] = mk[l];
-    }
-    if( t>0 ) {
-      a -= NLP*H; ay -= NLP*E;
-      LANES(l) { z[l] = AZ[a+l*H]; c[l] = AC[a+l*H]; hp[l] = AH[a+l*H]; rr[l] = AR[a+l*H]; mk[l] = AMK[a+l*H]; if( r<E ) yd[l] = ADY[ay+l*E]; }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(8)
-    float u[LB], v[LB];
-    LANES(l) u[l] = 0;
-    ALLJ(j, E/4) { const float qo = QB[L.O+(j*H+r)*4+q]; LANES(l) u[l] += qo*dys[l][j*4+q]; }
-    float dhn[LB], dz[LB], dc[LB], dr[LB], drh[LB];
-    LANES(l) {
-      const float dg = dgb[l][t];
-      dhn[l] = dh[l]+dg*gw+red4(u[l]);
-      dz[l] = dhn[l]*(c1[l]-hp1[l])*z1[l]*(1.0f-z1[l])*(float)(mk1[l]&1);
-      dc[l] = dhn[l]*z1[l]*(1.0f-c1[l]*c1[l])*(float)((mk1[l]>>2)&1);
-      if( q0 ) { dcs[l][r] = dc[l]; dzs[l][r] = dz[l]; }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(9)
-    LANES(l) v[l] = 0;
-    ALLJ(j, H/4) { const float qc = QB[L.CH+(j*H+r)*4+q]; LANES(l) v[l] += qc*dcs[l][j*4+q]; }
-    LANES(l) {
-      drh[l] = red4(v[l]);
-      dr[l] = drh[l]*hp1[l]*rr1[l]*(1.0f-rr1[l])*(float)((mk1[l]>>1)&1);
-      if( q0 ) drs[l][r] = dr[l];
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(10)
-    LANES(l) u[l] = 0;
-    ALLJ(j, H/4) { const float qz = QB[L.ZH+(j*H+r)*4+q], qr = QB[L.RH+(j*H+r)*4+q]; LANES(l) u[l] += qz*dzs[l][j*4+q]+qr*drs[l][j*4+q]; }
-    LANES(l) dh[l] = dhn[l]*(1.0f-z1[l])+drh[l]*rr1[l]+red4(u[l]);
-    if( r<E || RALL ) {                 // whole warps
-      LANES(l) u[l] = 0;
-      ALLJ(j, H/4) {
-        const float qz = QB[L.ZX+(j*E+r)*4+q], qr = QB[L.RX+(j*E+r)*4+q], qc = QB[L.CX+(j*E+r)*4+q];
-        LANES(l) u[l] += qz*dzs[l][j*4+q]+qr*drs[l][j*4+q]+qc*dcs[l][j*4+q];
-      }
-      float ep[LB], us[LB];
-      LANES(l) us[l] = red4(u[l]);
-      if( q0 && r<E ) {
-        LANES(l) ep[l] = EP[((g0+l)*(A+1)+symb[l][t])*E+r];
-        LANES(l) EP[((g0+l)*(A+1)+symb[l][t])*E+r] = ep[l]+us[l];
-      }
-    }
-    LANES(l) {
-      const int al = a1+l*H;
-      if( q0 ) { STS(ADZ+al, dz[l]); STS(ADR+al, dr[l]); STS(ADC+al, dc[l]); }
-      const float dg = dgb[l][t];
-      sz[l] += dz[l]; sr[l] += dr[l]; sc[l] += dc[l]; sg[l] += dg*h[l]; sgb[l] += dg;
-      h[l] = hp1[l];
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    FBT(11)
-  }
-  if( q0 ) LANES(l) {
-    __global float* b = BP+(g0+l)*4*H+r;
-    b[0] = sz[l]; b[H] = sr[l]; b[2*H] = sc[l]; b[3*H] = sg[l];
-    if( r==0 ) GBP[g0+l] = sgb[l];
+    if( r==0 ) GBP[g0+LN(l)] = sgb[l];
   }
 #ifdef FBPROF
   FBT(12)
   if( lid==0 ) { pf[13] = (ulong)TT; for( int k = 0; k<FBN; k++ ) atom_add(PRF+k, pf[k]); }
 #endif
 }
-#endif
 
 // a slot's data cost at its final weights (Q, QF): fwdbwd's forward pass
 // alone, over all its lanes in window w (lanes from lo); the loss of a
@@ -976,7 +700,7 @@ struct NetClBatch {
   std::vector<NetTrainer*> Ts;
   OclDev& D;
   int S = 0, MS = 0, LB = 4, NLP = 0, NPS = 0;
-  bool split = false;                            // net_fwdbwd4
+  int LP = 1;                                    // fwdbwd's groups of lanes a work-group
   struct Slot {
     int off[NT_N] = {}, np = 0;           // its layout (as the kernels' lay_of), weights
     size_t hbase = 0;                     // its first lane in HS and LOSS
@@ -1039,16 +763,19 @@ struct NetClBatch {
   // for one segment, up to 4 once there are two work-groups a compute unit
   // (an RTX 3090 takes 4 from 11 segments of 64 lanes a step on).  A CPU: 4.
   // GSTT2_CL_LB=N sets it
-  // net_fwdbwd4 (4 work-items a row): the fewest lanes a work-group that
-  // keep the work-groups within about 3 a compute unit, all on chip at once
-  static int DefaultLB(const OclDev& D, int h, int slots, int nlp, bool split = false) {
+  static int DefaultLB(const OclDev& D, int h, int slots, int nlp) {
     (void)h;
     int lb = 4;
-    if( split ) for( lb = 1; lb<8 && slots*nlp/lb>3*int(D.cu); lb *= 2 ) {}
-    else if( D.type&CL_DEVICE_TYPE_GPU ) for( lb = 4; lb>1 && slots*nlp/lb<2*int(D.cu); lb /= 2 ) {}
-    if( const char* e = getenv("GSTT2_CL_LB") ) lb = std::max(1, std::min(8, atoi(e)));
+    if( D.type&CL_DEVICE_TYPE_GPU ) for( lb = 4; lb>1 && slots*nlp/lb<2*int(D.cu); lb /= 2 ) {}
+    if( const char* e = getenv("GSTT2_CL_LB") ) lb = std::max(1, std::min(16, atoi(e)));
     while( nlp%lb ) lb /= 2;
     return lb;
+  }
+  // groups of lanes a work-group (GSTT2_CL_LP=N): 1
+  static int DefaultLP(const OclDev& D, int h, int lb) {
+    int lp = getenv("GSTT2_CL_LP") ? std::max(1, atoi(getenv("GSTT2_CL_LP"))) : 1;
+    while( lp>1 && (lb%lp || size_t(h*lp)>D.maxwg) ) lp /= 2;
+    return lp;
   }
   // the slots a launch can take: SP's size within the device's argument
   // bytes, after fwdbwd's 27 others
@@ -1057,9 +784,9 @@ struct NetClBatch {
     return int(std::max<size_t>(1, std::min<size_t>(MAXS, D.maxparam>27*8+64 ? (D.maxparam-27*8-64)/per : 1)));
   }
   // the program's options: the shapes
-  static std::string Options(const OclDev& D, int h, int e, int T, int LB, int NLP, int MS, int NPS) {
+  static std::string Options(const OclDev& D, int h, int e, int T, int LB, int NLP, int MS, int NPS, int LP = 1) {
     return "-cl-std=CL1.2 -DH="+std::to_string(h)+" -DE="+std::to_string(e)+" -DT="+std::to_string(T)+
-           " -DLB="+std::to_string(LB)+" -DNLP="+std::to_string(NLP)+" -DMS="+std::to_string(MS)+" -DNPS="+std::to_string(NPS)+
+           " -DLB="+std::to_string(LB)+" -DLP="+std::to_string(LP)+" -DNLP="+std::to_string(NLP)+" -DMS="+std::to_string(MS)+" -DNPS="+std::to_string(NPS)+
            " -DQLIM="+std::to_string(int(NET_QLIM))+" -DBV="+((D.type&CL_DEVICE_TYPE_GPU) || getenv("GSTT2_CL_BV") ? "4" : "1")+
            " -DUNR="+std::to_string(getenv("GSTT2_CL_UNR") ? atoi(getenv("GSTT2_CL_UNR")) : LB>1 ? 4 : 0);
   }
@@ -1083,24 +810,16 @@ struct NetClBatch {
     if( S>MS ) { say("gstt2: opencl: %d segments at once, the device takes %d\n", S, MS); return false; }
     NLP = T0.nb*16;
     NPS = MaxWeights(h, e);
-    // NVIDIA's GPUs: net_fwdbwd4 (GSTT2_CL_SPLIT=0: net_fwdbwd); the
-    // activations' stores evict-first only by GSTT2_CL_STCS=1
+    // NVIDIA's GPUs: the activations' stores evict-first by GSTT2_CL_STCS=1
     const bool nv = (D.type&CL_DEVICE_TYPE_GPU) && OclDevStr(D.dev, CL_DEVICE_EXTENSIONS).find("cl_nv_")!=std::string::npos;
     const bool stcs = nv && getenv("GSTT2_CL_STCS") && atoi(getenv("GSTT2_CL_STCS"))>0;
-    const int sx = getenv("GSTT2_CL_SPLIT") ? atoi(getenv("GSTT2_CL_SPLIT")) : 1;  // 2: also elsewhere (a test)
-    split = (nv ? sx>0 : sx>1) && h%32==0 && e%32==0 && size_t(4*h)<=D.maxwg;
-    cl_program pr = 0;
-    for( ;; ) {
-      LB = DefaultLB(D, h, S, NLP, split);
-      std::string xo = (nv && (stcs || FbProf() || split) ? " -DASM=asm" : "")+std::string(stcs ? " -DSTCS" : "")+(FbProf() ? " -DFBPROF" : "")+(split ? " -DSPLIT4" : "");
-      pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS)+xo, split, std::string("net")+(split ? "-4" : "")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
-      if( pr || !split ) break;
-      say("gstt2: opencl: the trainer's kernels with 4 work-items a row did not build: those with one\n");
-      split = false;
-    }
-    if( T0.o.verbose ) say("opencl: %d segment(s) trained at once, %d lane(s) a work-group%s\n", S, LB, split ? ", 4 work-items a row" : "");
+    LB = DefaultLB(D, h, S, NLP);
+    LP = DefaultLP(D, h, LB);
+    const std::string xo = (nv && (stcs || FbProf()) ? " -DASM=asm" : "")+std::string(stcs ? " -DSTCS" : "")+(FbProf() ? " -DFBPROF" : "");
+    cl_program pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS, LP)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
+    if( T0.o.verbose ) say("opencl: %d segment(s) trained at once, %d lane(s) a work-group in %d group(s)\n", S, LB, LP);
     if( !pr ) return false;
-    kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, split ? "net_fwdbwd4" : "net_fwdbwd", size_t(split ? 4*h : h));
+    kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(h*LP));
     kwg = D.Kernel(pr, "net_wgrad", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
     kev = D.Kernel(pr, "net_eval", size_t(h));
     if( !D.ok ) return false;
@@ -1257,7 +976,7 @@ struct NetClBatch {
         if( !PRF ) PRF = Zeros(14*8);
         D.Args(kfb, "fwdbwd", 27, {PRF});
       }
-      D.Run3(kfb, "fwdbwd", split ? 4*h : h, size_t(NLP/LB), Sz, split ? 4*h : h, 1, 1,
+      D.Run3(kfb, "fwdbwd", size_t(h*LP), size_t(NLP/LB), Sz, size_t(h*LP), 1, 1,
              {Q, QF, QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
               EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
       D.Run3(kwg, "wgrad", np, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA});
