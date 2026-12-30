@@ -65,14 +65,36 @@ static const char* kManyClSrc = R"CLSRC(
 #define X2_N(x)
 #endif
 
+// The counts and gradients that the byte's node picks (the first set's
+// weights, the second layer's, the uses of both): all lanes take the same at
+// a byte's first bit, a few at the next.  A work-group (a segment's lanes
+// only) sums those of the first LAGGN nodes (the first 6 bits) here, and
+// adds the sums when its lanes are done.  NOLAGG: not; it is not either where
+// it would not fit in 48 KB
+#ifndef LAGGN
+#define LAGGN 64
+#endif
+#if !defined(NOLAGG) && LAGGN*(NP*8+8*4+2*4)+F_N*LW*4<=48*1024
+#define LAGG 1
+#ifdef cl_khr_int64_base_atomics
+#define LGT long
+#define LGW 1
+#define LGADD(i, a, b) atom_add(lgr+(i), (long)(((ulong)(uint)(b)<<32)+(ulong)(long)(a)))
+#else
+#define LGT int
+#define LGW 2
+#define LGADD(i, a, b) atomic_add(lgr+(i)*2, a); atomic_add(lgr+(i)*2+1, b)
+#endif
+#define LAGG_ARGS , __local LGT* lgr, __local int* lg2, __local uint* lcn
+#else
+#define LAGG_ARGS
+#endif
+
 // a lane's bits, one after another
-__kernel WGSIZE(LW)
-void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __global Lane* LS, __global uchar* SB, __global const uchar* T0, __global uchar* D8, __global const uint* CODE,
-             __global const int* TA, __global const int* TB1, __global const int* TC, __global const int* TD, __global ushort* I2,
-             uint t0, uint eb, uint ep) {
-  LMEM uint lF[F_N*LW];
-  const uint lid = get_local_id(0), ln = LN[get_global_id(0)], zz = eb>>8;
-  if( ln==~0u ) return;
+static inline __attribute__((always_inline)) void bm_lane(__constant Par* PP, __constant Ctx* CX, __global Lane* LS, __global uchar* SB, __global const uchar* T0, __global uchar* D8, __global const uint* CODE,
+                    __global const int* TA, __global const int* TB1, __global const int* TC, __global const int* TD, __global ushort* I2,
+                    uint t0, uint eb, uint ep, uint ln, uint lid, __local uint* lF LAGG_ARGS) {
+  const uint zz = eb>>8;
   const uint sg = ln>>16, b = ln&0xFFFF;
   __constant const Par* p = PP+sg;
   __constant const Ctx* cx = CX+sg*KC;
@@ -363,19 +385,39 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       EACH(s, SETS) {
         int e = (int)(bit<<16)-TB(ushort, O_SQ)[STFLIM+o[s]];
         if( abs(e)<p->gs ) e = rare ? e*(1<<p->gl) : 0;
+#ifdef LAGG
+        if( s==0 && cn<LAGGN ) atomic_inc(lcn+cn); else
+#endif
         atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s]);
         X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s], zz));
         if( e ) EACH(j, NP) {
           const int sh = s==2 ? p->s2 : p->s1, a = bk_grad((short)x[j], e, sh), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, sh);
-          if( a|c ) { GADD(row[s]*KP2+j, a, c); X2G(GADD(row[s]*KP2+j, (int)zz, (int)zz)); }
+          if( a|c ) {
+#ifdef LAGG
+            if( s==0 && cn<LAGGN ) { LGADD(cn*NP+j, a, c); } else
+#endif
+            { GADD(row[s]*KP2+j, a, c); }
+            X2G(GADD(row[s]*KP2+j, (int)zz, (int)zz)); }
         }
       }
+#ifdef LAGG
+      if( cn<LAGGN ) atomic_inc(lcn+LAGGN+cn); else
+#endif
       atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn);
       X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, zz));
       {
         const int e = (int)(bit<<16)-pm;
-        EACH(s, SETS) { atomic_add(SEG(int, O_G2)+cn*8+s, bk_grad(o[s], e, p->s1)); X2C(atomic_add(SEG(int, O_G2)+cn*8+s, (int)zz)); }
-        atomic_add(SEG(int, O_G2)+cn*8+SETS, bk_grad(77, e, p->s1));
+#ifdef LAGG
+        if( cn<LAGGN ) {
+          EACH(s, SETS) atomic_add(lg2+cn*8+s, bk_grad(o[s], e, p->s1));
+          atomic_add(lg2+cn*8+SETS, bk_grad(77, e, p->s1));
+        } else
+#endif
+        {
+          EACH(s, SETS) atomic_add(SEG(int, O_G2)+cn*8+s, bk_grad(o[s], e, p->s1));
+          atomic_add(SEG(int, O_G2)+cn*8+SETS, bk_grad(77, e, p->s1));
+        }
+        EACH(s, SETS) X2C(atomic_add(SEG(int, O_G2)+cn*8+s, (int)zz));
         X2C(atomic_add(SEG(int, O_G2)+cn*8+SETS, (int)zz));
       }
       if( bt<4 ) rj.x |= (uint)(jj+(fr>>6))<<(8*bt); else rj.y |= (uint)(jj+(fr>>6))<<(8*(bt-4));
@@ -401,6 +443,51 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       q[j*2+1] = (int)(((a>>16)&255)|((c>>8)&0xFF00)|((a>>8)&0xFF0000)|(c&0xFF000000u));
     }
   }
+#endif
+}
+
+__kernel WGSIZE(LW)
+void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __global Lane* LS, __global uchar* SB, __global const uchar* T0, __global uchar* D8, __global const uint* CODE,
+             __global const int* TA, __global const int* TB1, __global const int* TC, __global const int* TD, __global ushort* I2,
+             uint t0, uint eb, uint ep) {
+  LMEM uint lF[F_N*LW];
+  const uint lid = get_local_id(0), ln = LN[get_global_id(0)];
+#ifdef LAGG
+  LMEM LGT lgr[LAGGN*NP*LGW];
+  LMEM int lg2[LAGGN*8];
+  LMEM uint lcn[LAGGN*2];
+  for( uint i = lid; i<LAGGN*NP*LGW; i += LW ) lgr[i] = 0;
+  for( uint i = lid; i<LAGGN*8; i += LW ) lg2[i] = 0;
+  for( uint i = lid; i<LAGGN*2; i += LW ) lcn[i] = 0;
+  LOC;
+  if( ln!=~0u ) bm_lane(PP, CX, LS, SB, T0, D8, CODE, TA, TB1, TC, TD, I2, t0, eb, ep, ln, lid, lF, lgr, lg2, lcn);
+  LOC;
+  // the group's sums: its lanes are of one segment, the first a lane
+  const uint sg = LN[get_group_id(0)*LW]>>16;
+  __global uchar* const S0 = SB+(size_t)sg*SEGSZ;
+  __global int* const GR = SEG(int, O_GR);
+  __global uint* const CNT = SEG(uint, O_CNT)+(ep&1)*ROWS;
+  __global int* const G2 = SEG(int, O_G2);
+  const uint so = PP[sg].so[SETS];
+  for( uint i = lid; i<LAGGN*NP; i += LW ) {
+    const uint r = i/NP, j = i-r*NP;
+#if LGW==1
+    const long v = lgr[i];
+    if( v ) atom_add((__global long*)(GR+(r*KP2+j)*2), v);
+#else
+    const int a = lgr[i*2], c = lgr[i*2+1];
+    if( a ) atomic_add(GR+(r*KP2+j)*2, a);
+    if( c ) atomic_add(GR+(r*KP2+j)*2+1, c);
+#endif
+  }
+  for( uint i = lid; i<LAGGN*8; i += LW ) { const int v = lg2[i]; if( v ) atomic_add(G2+i, v); }
+  for( uint i = lid; i<LAGGN; i += LW ) {
+    const uint u = lcn[i], w = lcn[LAGGN+i];
+    if( u ) atomic_add(CNT+i, u);
+    if( w ) atomic_add(CNT+so+i, w);
+  }
+#else
+  if( ln!=~0u ) bm_lane(PP, CX, LS, SB, T0, D8, CODE, TA, TB1, TC, TD, I2, t0, eb, ep, ln, lid, lF);
 #endif
 }
 #endif
@@ -507,6 +594,7 @@ struct ManyCl {
       Source(z, part, src, o);
       const std::string tag = (part==3 ? "bm_code-K" : "bm_upd-K")+std::to_string(K)+"-S"+std::to_string(z.S)+(z.h ? "-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "")+"-B"+std::to_string(z.B);
       cl_program pr = Build(src, o+def, tag, part==3 ? "bm_code" : "", &how, &p.regs);
+      if( !pr && part==3 && D.ok ) { how.clear(); pr = Build(src, o+def+" -DNOLAGG", tag, "bm_code", &how, &p.regs); }
       if( !pr ) return 0;
       if( D.prof ) say("opencl: %s:%s\n", tag.c_str(), how.c_str());
       if( part==3 ) p.kc = D.Kernel(pr, "bm_code", Lw());
@@ -587,6 +675,7 @@ struct ManyCl {
       d8 += (size_t(j.n)+127)/64*64;
       if( P.i2 ) i2 += size_t(P.nl)<<16;
       for( uint l = 0; l<P.nl; l++ ) ln.push_back(uint(s)<<16|l);
+      while( ln.size()%Lw() ) ln.push_back(~0u);                // (a work-group's lanes are of one segment)
       for( uint x : *j.len ) code += x;
       steps = std::max(steps, std::min(P.cs, P.n));
       if( d8>0xFFFFFFF0u || code>0xFFFFFFF0u || i2>0xFFFFFFF0u ) return false;
@@ -594,13 +683,13 @@ struct ManyCl {
     for( auto& g : gs ) g.P.tz = uint(tabs[g.P.tq]/64);
     for( int s = 0; s<N; s++ ) pp[s] = gs[s].P;
     const size_t lanes = ln.size();
-    while( ln.size()%Lw() ) ln.push_back(~0u);
     // the lanes, the code
     const int H = z.h ? z.h : 64, E = z.h ? z.e : 32;
     const size_t hs = sizeof(Lane)+size_t(H)*2*sizeof(int), lb = hs+size_t(E)*sizeof(short)+H;
     std::vector<byte> ls(lb*lanes, 0);
     size_t co = 0, li = 0;
     for( const Job& j : js ) {
+      li = pp[&j-&js[0]].l0;
       NetLane z0;
       memset(&z0, 0, sizeof(z0));
       if( j.net ) j.net->Start(z0);
@@ -616,8 +705,8 @@ struct ManyCl {
         li++;
       }
       co += q;
+      if( li!=pp[&j-&js[0]].l0+pp[&j-&js[0]].nl ) return false;
     }
-    if( li!=lanes ) return false;
     Put(PP, pp); Put(CX, cx); Put(LN, ln); Put(LS, ls);
     Need(CODE, code+64); Need(D8, d8+64); Need(SB, p->seg*N); Need(I2, i2 ? i2*2 : 64);
     for( int k = 0; k<TABS; k++ ) Need(TA+k, tabs[k]+64);
