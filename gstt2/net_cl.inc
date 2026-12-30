@@ -842,12 +842,15 @@ struct NetClBatch {
     const size_t per = 10*sizeof(int);
     return int(std::max<size_t>(1, std::min<size_t>(MAXS, D.maxparam>29*8+64 ? (D.maxparam-29*8-64)/per : 1)));
   }
-  // the program's options: the shapes
+  // the program's options: the shapes.  Unrolled by 8 with groups of lanes
+  // (a V100, enwik8 at 8 lanes in 2: fwdbwd 1529 us a launch, by 4 1601, by
+  // 2 2317, fully 4533; fwdbwd 168 registers, 3 work-groups a compute unit),
+  // else by 4 with LB>1
   static std::string Options(const OclDev& D, int h, int e, int T, int LB, int NLP, int MS, int NPS, int LP = 1) {
     return "-cl-std=CL1.2 -DH="+std::to_string(h)+" -DE="+std::to_string(e)+" -DT="+std::to_string(T)+
            " -DLB="+std::to_string(LB)+" -DLP="+std::to_string(LP)+" -DNLP="+std::to_string(NLP)+" -DMS="+std::to_string(MS)+" -DNPS="+std::to_string(NPS)+
            " -DQLIM="+std::to_string(int(NET_QLIM))+" -DBV="+((D.type&CL_DEVICE_TYPE_GPU) || getenv("GSTT2_CL_BV") ? "4" : "1")+
-           " -DUNR="+std::to_string(getenv("GSTT2_CL_UNR") ? atoi(getenv("GSTT2_CL_UNR")) : LB>1 ? 4 : 0);
+           " -DUNR="+std::to_string(getenv("GSTT2_CL_UNR") ? atoi(getenv("GSTT2_CL_UNR")) : LP>1 ? 8 : LB>1 ? 4 : 0);
   }
   // the device bytes of a batch
   static double Bytes(const std::vector<NetTrainer*>& t) {
