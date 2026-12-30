@@ -26,6 +26,24 @@ static const char* kManyClSrc = R"CLSRC(
 #define L2(a) ld2((__global const int4*)(a))
 // (a test of what the shared counts cost: -DX2G, X2M, X2C do the gradients',
 // the maps' or the other counts' atomics twice, the second time adding zz, 0)
+// timing tests (wrong output): NOAT leaves out atomics, 1 the sets' counts,
+// 2 their gradients, 4 the node's counts and the second layer's gradients,
+// 8 the maps' counts, 16 the marks; X2D, X2E add the sets' counts, their
+// gradients once more, at scattered rows (no two lanes on one address)
+#ifndef NOAT
+#define NOAT 0
+#endif
+#define NA(b) (NOAT&(b))
+#ifdef X2D
+#define X2D(x) x
+#else
+#define X2D(x)
+#endif
+#ifdef X2E
+#define X2E(x) x
+#else
+#define X2E(x)
+#endif
 #ifdef X2G
 #define X2G(x) x
 #else
@@ -377,6 +395,12 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
         }
       }
       MPT(5)
+#ifdef NEXT2
+      // NEXT2: the next node's two choices, while the bit is worked out (else
+      // the one, once it is known): side by side, eight bytes aligned
+      uint2 np[KC];
+      if( dd<3 ) EACH(k, KC) np[k] = as_uint2(L2(TAB+(size_t)sb[k]*16+(((c0&((1u<<dd)-1))*2)|(2u<<dd))));
+#endif
       // ---- the second one and the final maps ----
       const int4 v2 = L4(SEG(const int, O_W2)+c0*8), v3 = L4(SEG(const int, O_W2)+c0*8+4);
       const int z2 = (v2.x>>16)*o[0]+(v2.y>>16)*o[1]+(v2.z>>16)*o[2]+(v2.w>>16)*o[3]+(v3.x>>16)*(SETS>4 ? o[4] : 77)+(SETS>4 ? (v3.y>>16)*77 : 0);
@@ -416,7 +440,11 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       const uint cn = c0;
       c0 = c0*2+bit;
       // the next nodes load while this bit's counts and gradients go out
+#ifndef NEXT2
       if( dd<3 ) EACH(k, KC) nv[k] = (uint)TAB[(size_t)sb[k]*16+((c0&((2u<<dd)-1))|(2u<<dd))] X2(N, (uint)TAB[(size_t)(sb[k]==zs ? zs : sb[k]^2)*16+((c0&((2u<<dd)-1))|(2u<<dd))]);
+#else
+      if( dd<3 ) EACH(k, KC) nv[k] = bit ? np[k].y : np[k].x;
+#endif
       MPT(7)
       // ---- what it adds to the shared counts and gradients ----
 #if WG(13)
@@ -427,20 +455,24 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       const uint2 pl = w_plan(am, la, p0);
       const bool ld = la==w_first(p0);
 #endif
-      EACH(k, KC) {
+      if( !NA(8) ) EACH(k, KC) {
         if( en[k]>>15 ) { atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), 1+(bit<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), zz)); }
         if( er[k] ) { atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), 1+((uint)(bit==(er[k]&1))<<16)); X2M(atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), zz)); }
       }
-      EACH(m, MAXM) if( mr[m]!=~0u ) { atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), 1+((uint)(bit==mr[m]>>31)<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), zz)); }
+      if( !NA(8) ) EACH(m, MAXM) if( mr[m]!=~0u ) { atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), 1+((uint)(bit==mr[m]>>31)<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), zz)); }
       MPT(8)
       const bool rare = p->gl && !((smp+bt*0x85EBCA6Bu)>>(32-p->gl));
       EACH(s, SETS) {
         int e = (int)(bit<<16)-TB(ushort, O_SQ)[STFLIM+o[s]];
         if( abs(e)<p->gs ) e = rare ? e*(1<<p->gl) : 0;
+        const uint sr = ((uint)b*2654435761u^(uint)s*0x85EBCA6Bu^bt*0x27D4EB2Fu)%ROWS;
+        X2D(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+sr, zz));
+        if( !NA(1) ) {
 #if WG(1)
         if( s==0 ) { if( ld ) atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+row[0], popcount(p0)); } else
 #endif
         atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s]);
+        }
         X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s], zz));
 #if WG(8)
         if( s==0 && bt<WAGGB ) {                           // (the same for all of am)
@@ -456,19 +488,19 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
           }
         } else
 #endif
-        if( e ) EACH(j, NP) {
+        if( e && !NA(2) ) EACH(j, NP) {
           const int sh = s==2 ? p->s2 : p->s1, a = bk_grad((short)x[j], e, sh), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, sh);
-          if( a|c ) { GADD(row[s]*KP2+j, a, c); X2G(GADD(row[s]*KP2+j, (int)zz, (int)zz)); }
+          if( a|c ) { GADD(row[s]*KP2+j, a, c); X2G(GADD(row[s]*KP2+j, (int)zz, (int)zz)); X2E(GADD(sr*KP2+j, (int)zz, (int)zz)); }
         }
       }
 #if WG(1)
-      if( ld ) atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, popcount(p0));
+      if( ld && !NA(4) ) atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, popcount(p0));
 #else
-      atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn);
+      if( !NA(4) ) atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn);
 #endif
       MPT(9)
       X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, zz));
-      {
+      if( !NA(4) ) {
         const int e = (int)(bit<<16)-pm;
 #if WG(4)
         EACH(s, SETS) { const uint v = w_sum(am, pl, (uint)bk_grad(o[s], e, p->s1)); if( ld && v ) atomic_add(SEG(int, O_G2)+cn*8+s, (int)v); }
@@ -480,7 +512,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
 #endif
       }
       if( bt<4 ) rj.x |= (uint)(jj+(fr>>6))<<(8*bt); else rj.y |= (uint)(jj+(fr>>6))<<(8*(bt-4));
-      if( dd==3 ) EACH(k, KC) if( mk[k]>>31 ) { const uint m = mk[k]&0x7FFFFFFF; atomic_or(SEG(uint, O_MRK)+(m>>4), 2u<<((m&15)*2)); }
+      if( dd==3 && !NA(16) ) EACH(k, KC) if( mk[k]>>31 ) { const uint m = mk[k]&0x7FFFFFFF; atomic_or(SEG(uint, O_MRK)+(m>>4), 2u<<((m&15)*2)); }
       MPT(10)
     }
     y = c0&255;
