@@ -66,34 +66,29 @@ static const char* kManyClSrc = R"CLSRC(
 #endif
 
 // The counts and gradients that the byte's node picks (the first set's
-// weights, the second layer's, the uses of both): all lanes take the same at
-// a byte's first bit, a few at the next.  A work-group (a segment's lanes
-// only) sums those of the first LAGGN nodes (the first 6 bits) here, and
-// adds the sums when its lanes are done.  NOLAGG: not; it is not either where
-// it would not fit in 48 KB
-#ifndef LAGGN
-#define LAGGN 64
+// weights, the second layer's, the uses of both): all lanes add to the same
+// ones at a byte's first bits.  Those of the first PRIVB bits' nodes each lane
+// sums in its own local words (PW of them a node, a lane's every LW-th), and
+// its work-group adds them up when its lanes are done; a group's lanes are of
+// one segment.  A word gets a term at most once a byte, under 2^24: no
+// sum of an epoch's overflows.  NOPRIV: not; it is not either where it would
+// not fit in 48 KB
+#ifndef PRIVB
+#define PRIVB 2
 #endif
-#if !defined(NOLAGG) && LAGGN*(NP*8+8*4+2*4)+F_N*LW*4<=48*1024
-#define LAGG 1
-#ifdef cl_khr_int64_base_atomics
-#define LGT long
-#define LGW 1
-#define LGADD(i, a, b) atom_add(lgr+(i), (long)(((ulong)(uint)(b)<<32)+(ulong)(long)(a)))
+#define PNODES ((1<<PRIVB)-1)
+#define PW (2*NP+SETS+3)
+#if !defined(NOPRIV) && PNODES*PW*LW*4+F_N*LW*4<=48*1024 && BE<=128
+#define PRIV 1
+#define PRIV_ARGS , __local int* lp
 #else
-#define LGT int
-#define LGW 2
-#define LGADD(i, a, b) atomic_add(lgr+(i)*2, a); atomic_add(lgr+(i)*2+1, b)
-#endif
-#define LAGG_ARGS , __local LGT* lgr, __local int* lg2, __local uint* lcn
-#else
-#define LAGG_ARGS
+#define PRIV_ARGS
 #endif
 
 // a lane's bits, one after another
 static inline __attribute__((always_inline)) void bm_lane(__constant Par* PP, __constant Ctx* CX, __global Lane* LS, __global uchar* SB, __global const uchar* T0, __global uchar* D8, __global const uint* CODE,
                     __global const int* TA, __global const int* TB1, __global const int* TC, __global const int* TD, __global ushort* I2,
-                    uint t0, uint eb, uint ep, uint ln, uint lid, __local uint* lF LAGG_ARGS) {
+                    uint t0, uint eb, uint ep, uint ln, uint lid, __local uint* lF PRIV_ARGS) {
   const uint zz = eb>>8;
   const uint sg = ln>>16, b = ln&0xFFFF;
   __constant const Par* p = PP+sg;
@@ -373,6 +368,10 @@ static inline __attribute__((always_inline)) void bm_lane(__constant Par* PP, __
       }
       const uint cn = c0;
       c0 = c0*2+bit;
+#ifdef PRIV
+      const bool pv = cn<=PNODES;                        // this lane's own sums
+      __local int* const lq = lp+(cn-1)*PW*LW+lid;
+#endif
       // the next nodes load while this bit's counts and gradients go out
       if( dd<3 ) EACH(k, KC) nv[k] = (uint)TAB[(size_t)sb[k]*16+((c0&((2u<<dd)-1))|(2u<<dd))] X2(N, (uint)TAB[(size_t)(sb[k]==zs ? zs : sb[k]^2)*16+((c0&((2u<<dd)-1))|(2u<<dd))]);
       // ---- what it adds to the shared counts and gradients ----
@@ -385,32 +384,32 @@ static inline __attribute__((always_inline)) void bm_lane(__constant Par* PP, __
       EACH(s, SETS) {
         int e = (int)(bit<<16)-TB(ushort, O_SQ)[STFLIM+o[s]];
         if( abs(e)<p->gs ) e = rare ? e*(1<<p->gl) : 0;
-#ifdef LAGG
-        if( s==0 && cn<LAGGN ) atomic_inc(lcn+cn); else
+#ifdef PRIV
+        if( s==0 && pv ) lq[(2*NP+SETS+1)*LW]++; else
 #endif
         atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s]);
         X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s], zz));
         if( e ) EACH(j, NP) {
           const int sh = s==2 ? p->s2 : p->s1, a = bk_grad((short)x[j], e, sh), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, sh);
           if( a|c ) {
-#ifdef LAGG
-            if( s==0 && cn<LAGGN ) { LGADD(cn*NP+j, a, c); } else
+#ifdef PRIV
+            if( s==0 && pv ) { lq[2*j*LW] += a; lq[(2*j+1)*LW] += c; } else
 #endif
             { GADD(row[s]*KP2+j, a, c); }
             X2G(GADD(row[s]*KP2+j, (int)zz, (int)zz)); }
         }
       }
-#ifdef LAGG
-      if( cn<LAGGN ) atomic_inc(lcn+LAGGN+cn); else
+#ifdef PRIV
+      if( pv ) lq[(2*NP+SETS+2)*LW]++; else
 #endif
       atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn);
       X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, zz));
       {
         const int e = (int)(bit<<16)-pm;
-#ifdef LAGG
-        if( cn<LAGGN ) {
-          EACH(s, SETS) atomic_add(lg2+cn*8+s, bk_grad(o[s], e, p->s1));
-          atomic_add(lg2+cn*8+SETS, bk_grad(77, e, p->s1));
+#ifdef PRIV
+        if( pv ) {
+          EACH(s, SETS) lq[(2*NP+s)*LW] += bk_grad(o[s], e, p->s1);
+          lq[(2*NP+SETS)*LW] += bk_grad(77, e, p->s1);
         } else
 #endif
         {
@@ -452,15 +451,11 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
              uint t0, uint eb, uint ep) {
   LMEM uint lF[F_N*LW];
   const uint lid = get_local_id(0), ln = LN[get_global_id(0)];
-#ifdef LAGG
-  LMEM LGT lgr[LAGGN*NP*LGW];
-  LMEM int lg2[LAGGN*8];
-  LMEM uint lcn[LAGGN*2];
-  for( uint i = lid; i<LAGGN*NP*LGW; i += LW ) lgr[i] = 0;
-  for( uint i = lid; i<LAGGN*8; i += LW ) lg2[i] = 0;
-  for( uint i = lid; i<LAGGN*2; i += LW ) lcn[i] = 0;
+#ifdef PRIV
+  LMEM int lp[PNODES*PW*LW];
+  for( uint i = lid; i<PNODES*PW*LW; i += LW ) lp[i] = 0;
   LOC;
-  if( ln!=~0u ) bm_lane(PP, CX, LS, SB, T0, D8, CODE, TA, TB1, TC, TD, I2, t0, eb, ep, ln, lid, lF, lgr, lg2, lcn);
+  if( ln!=~0u ) bm_lane(PP, CX, LS, SB, T0, D8, CODE, TA, TB1, TC, TD, I2, t0, eb, ep, ln, lid, lF, lp);
   LOC;
   // the group's sums: its lanes are of one segment, the first a lane
   const uint sg = LN[get_group_id(0)*LW]>>16;
@@ -469,22 +464,29 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
   __global uint* const CNT = SEG(uint, O_CNT)+(ep&1)*ROWS;
   __global int* const G2 = SEG(int, O_G2);
   const uint so = PP[sg].so[SETS];
-  for( uint i = lid; i<LAGGN*NP; i += LW ) {
-    const uint r = i/NP, j = i-r*NP;
-#if LGW==1
-    const long v = lgr[i];
-    if( v ) atom_add((__global long*)(GR+(r*KP2+j)*2), v);
+  for( uint w = lid; w<PNODES*PW; w += LW ) {
+    const uint n = w/PW, f = w-n*PW, cn = n+1;
+    __local const int* const x = lp+w*LW;
+    if( f<2*NP ) {
+      if( f&1 ) continue;
+      long a = 0;
+      uint c = 0;
+      for( uint l = 0; l<LW; l++ ) { a += x[l]; c += (uint)x[LW+l]; }
+      if( a|c ) {
+#ifdef cl_khr_int64_base_atomics
+        atom_add((__global long*)(GR+(cn*KP2+f/2)*2), a+(long)((ulong)c<<32));
 #else
-    const int a = lgr[i*2], c = lgr[i*2+1];
-    if( a ) atomic_add(GR+(r*KP2+j)*2, a);
-    if( c ) atomic_add(GR+(r*KP2+j)*2+1, c);
+        atomic_add(GR+(cn*KP2+f/2)*2, (int)a); atomic_add(GR+(cn*KP2+f/2)*2+1, (int)c);
 #endif
-  }
-  for( uint i = lid; i<LAGGN*8; i += LW ) { const int v = lg2[i]; if( v ) atomic_add(G2+i, v); }
-  for( uint i = lid; i<LAGGN; i += LW ) {
-    const uint u = lcn[i], w = lcn[LAGGN+i];
-    if( u ) atomic_add(CNT+i, u);
-    if( w ) atomic_add(CNT+so+i, w);
+      }
+    } else {
+      uint v = 0;
+      for( uint l = 0; l<LW; l++ ) v += (uint)x[l];
+      if( v ) {
+        if( f<2*NP+SETS+1 ) atomic_add(G2+cn*8+f-2*NP, (int)v);
+        else atomic_add(CNT+(f==2*NP+SETS+1 ? 0 : so)+cn, v);
+      }
+    }
   }
 #else
   if( ln!=~0u ) bm_lane(PP, CX, LS, SB, T0, D8, CODE, TA, TB1, TC, TD, I2, t0, eb, ep, ln, lid, lF);
@@ -594,7 +596,7 @@ struct ManyCl {
       Source(z, part, src, o);
       const std::string tag = (part==3 ? "bm_code-K" : "bm_upd-K")+std::to_string(K)+"-S"+std::to_string(z.S)+(z.h ? "-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "")+"-B"+std::to_string(z.B);
       cl_program pr = Build(src, o+def, tag, part==3 ? "bm_code" : "", &how, &p.regs);
-      if( !pr && part==3 && D.ok ) { how.clear(); pr = Build(src, o+def+" -DNOLAGG", tag, "bm_code", &how, &p.regs); }
+      if( !pr && part==3 && D.ok ) { how.clear(); pr = Build(src, o+def+" -DNOPRIV", tag, "bm_code", &how, &p.regs); }
       if( !pr ) return 0;
       if( D.prof ) say("opencl: %s:%s\n", tag.c_str(), how.c_str());
       if( part==3 ) p.kc = D.Kernel(pr, "bm_code", Lw());
