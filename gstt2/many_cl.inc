@@ -89,7 +89,11 @@ static const char* kManyClSrc = R"CLSRC(
 // slow on a V100), and their sums meet in the first of them over a tree of
 // shuffles; that one does the atomic.  -DWAGG=bits: 1 the node's use counts,
 // 4 the second layer's gradients, 8 the first set's gradients at the first
-// WAGG>>4 bits (0: 3).  Integer sums: the same result
+// WAGG>>4 bits (0: 3); 5 unless set (V100: 4.9% off a launch of 4 segments,
+// 29% on one of 1).  Integer sums: the same result
+#if defined(ASM) && !defined(WAGG)
+#define WAGG 5
+#endif
 #if defined(WAGG) && defined(ASM)
 #define WAGGB ((WAGG>>4) ? (WAGG>>4) : 3)
 inline uint w_active(void) { uint m; ASM volatile("activemask.b32 %0;" : "=r"(m)); return m; }
@@ -134,14 +138,6 @@ inline ulong w_sum2(uint am, uint2 pl, ulong v) {
 #define MPROF_ARG
 #endif
 
-// LTAB: the small tables (squash, stretch, the states' bits) in local memory
-#ifdef LTAB
-#define LTN ((O_SGT-O_SQ)/16)
-#define TL(t, o) ((LMEM const t*)((LMEM const uchar*)lT+((o)-O_SQ)))
-#else
-#define TL(t, o) TB(t, o)
-#endif
-
 // a lane's bits, one after another
 __kernel WGSIZE(LW)
 void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __global Lane* LS, __global uchar* SB, __global const uchar* T0, __global uchar* D8, __global const uint* CODE,
@@ -149,11 +145,6 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
              uint t0, uint eb, uint ep MPROF_ARG) {
   LMEM uint lF[F_N*LW];
   const uint lid = get_local_id(0), ln = LN[get_global_id(0)], zz = eb>>8;
-#ifdef LTAB
-  LMEM uint4 lT[LTN];
-  for( uint i = lid; i<LTN; i += LW ) lT[i] = ((__global const uint4*)(T0+O_SQ))[i];
-  barrier(CLK_LOCAL_MEM_FENCE);
-#endif
   if( ln==~0u ) return;
   const uint sg = ln>>16, b = ln&0xFFFF;
   __constant const Par* p = PP+sg;
@@ -359,7 +350,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       int x[NP];
       uint en[KC], er[KC], cf = 0;
       EACH(k, KC) {
-        en[k] = TL(ushort, O_NQ)[nv[k]&1023]+TL(uchar, O_PQ)[nv[k]>>20] X2(T, TL(ushort, O_NQ)[(nv[k]+1)&1023]+TL(uchar, O_PQ)[(nv[k]>>20)^1]);
+        en[k] = TB(ushort, O_NQ)[nv[k]&1023]+TB(uchar, O_PQ)[nv[k]>>20] X2(T, TB(ushort, O_NQ)[(nv[k]+1)&1023]+TB(uchar, O_PQ)[(nv[k]>>20)^1]);
         const uint sy = ru[k]>>8, rn = min(ru[k]&255, 63u);
         er[k] = rn && ((sy|256)>>(8-bt))==c0 ? (rn*8+bt)*2+((sy>>(7-bt))&1) : 0;
         if( k>=1 && k<6 ) cf |= ((en[k]>>12)&3)<<(2*(5-k));
@@ -408,12 +399,6 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
         }
       }
       MPT(5)
-#ifdef NEXT2
-      // NEXT2: the next node's two choices, while the bit is worked out (else
-      // the one, once it is known): side by side, eight bytes aligned
-      uint2 np[KC];
-      if( dd<3 ) EACH(k, KC) np[k] = as_uint2(L2(TAB+(size_t)sb[k]*16+(((c0&((1u<<dd)-1))*2)|(2u<<dd))));
-#endif
       // ---- the second one and the final maps ----
       const int4 v2 = L4(SEG(const int, O_W2)+c0*8), v3 = L4(SEG(const int, O_W2)+c0*8+4);
       const int z2 = (v2.x>>16)*o[0]+(v2.y>>16)*o[1]+(v2.z>>16)*o[2]+(v2.w>>16)*o[3]+(v3.x>>16)*(SETS>4 ? o[4] : 77)+(SETS>4 ? (v3.y>>16)*77 : 0);
@@ -425,7 +410,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
         const uint p00 = A[c0*33], p01 = A[c0*33+1], p10 = A[e1], p11 = A[e1+1], p20 = A[e2], p21 = A[e2+1];
         q = (int)(((p00*(128-fr)+p01*fr)>>7)+((p10*(128-fr)+p11*fr)>>7)+((p20*(128-fr)+p21*fr)>>7));
       }
-      const int pm = TL(ushort, O_SQ)[STFLIM+f], id = SEG(const short, O_TID)[c0];
+      const int pm = TB(ushort, O_SQ)[STFLIM+f], id = SEG(const short, O_TID)[c0];
       uint pr = clamp((pm*2+q)/5, 4, 65535-3);
 #ifdef NET
       {
@@ -437,7 +422,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
           z = dp4ss(dp4ss(dp4ss(dp4ss(z, v.x, yh[a*4]), v.y, yh[a*4+1]), v.z, yh[a*4+2]), v.w, yh[a*4+3]);
         }
         const int n = (int)(((i64)p->mv*(l+z*256)+SEG(const i64, O_NC)[ix])>>NETF);
-        pr = TL(ushort, O_SQ)[STFLIM+clip(((TL(short, O_ST)[pr>>4]*(256+g))>>8)+n, STFLIM)];
+        pr = TB(ushort, O_SQ)[STFLIM+clip(((TB(short, O_ST)[pr>>4]*(256+g))>>8)+n, STFLIM)];
       }
 #endif
       MPT(6)
@@ -453,11 +438,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       const uint cn = c0;
       c0 = c0*2+bit;
       // the next nodes load while this bit's counts and gradients go out
-#ifndef NEXT2
       if( dd<3 ) EACH(k, KC) nv[k] = (uint)TAB[(size_t)sb[k]*16+((c0&((2u<<dd)-1))|(2u<<dd))] X2(N, (uint)TAB[(size_t)(sb[k]==zs ? zs : sb[k]^2)*16+((c0&((2u<<dd)-1))|(2u<<dd))]);
-#else
-      if( dd<3 ) EACH(k, KC) nv[k] = bit ? np[k].y : np[k].x;
-#endif
       MPT(7)
       // ---- what it adds to the shared counts and gradients ----
 #if WG(13)
@@ -476,7 +457,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       MPT(8)
       const bool rare = p->gl && !((smp+bt*0x85EBCA6Bu)>>(32-p->gl));
       EACH(s, SETS) {
-        int e = (int)(bit<<16)-TL(ushort, O_SQ)[STFLIM+o[s]];
+        int e = (int)(bit<<16)-TB(ushort, O_SQ)[STFLIM+o[s]];
         if( abs(e)<p->gs ) e = rare ? e*(1<<p->gl) : 0;
         const uint sr = ((uint)b*2654435761u^(uint)s*0x85EBCA6Bu^bt*0x27D4EB2Fu)%ROWS;
         X2D(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+sr, zz));
@@ -564,10 +545,11 @@ struct ManyCl {
   typedef BankCl::Ctx Ctx;
   typedef BankCl::Lane Lane;
   enum { TABS = 4, MAXSEGS = 32 };
-  // bm_code's work-group: GSTT2_CL_LW=N (a multiple of 32).  It uses so many
-  // registers that an SM holds one group of 256, and a segment's 1312 lanes
-  // would keep only 6 SMs busy: small groups spread over all
-  static int Lw() { const char* e = getenv("GSTT2_CL_LW"); const int w = e ? atoi(e) : 64; return w>=32 && w<=1024 && w%32==0 ? w : 64; }
+  // bm_code's work-group: GSTT2_CL_LW=N (a multiple of 32; 32 unless set).
+  // It uses so many registers that an SM holds one group of 256, and a
+  // segment's 1312 lanes would keep only 6 SMs busy: small groups spread over
+  // all
+  static int Lw() { const char* e = getenv("GSTT2_CL_LW"); const int w = e ? atoi(e) : 32; return w>=32 && w<=1024 && w%32==0 ? w : 32; }
   // a segment to decode
   struct Job { const BankCfg* c; byte* d; uint n; const Tree* tr; const NetInt* net; const byte* code; const std::vector<uint>* len; };
   // what a program is built for
