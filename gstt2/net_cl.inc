@@ -863,7 +863,8 @@ struct NetClBatch {
     const bool stcs = nv && getenv("GSTT2_CL_STCS") && atoi(getenv("GSTT2_CL_STCS"))>0;
     LB = DefaultLB(D, h, S, NLP);
     LP = DefaultLP(D, h, LB);
-    const std::string xo = (nv && (stcs || FbProf()) ? " -DASM=asm" : "")+std::string(stcs ? " -DSTCS" : "")+(FbProf() ? " -DFBPROF" : "");
+    const std::string xo = (nv && (stcs || FbProf()) ? " -DASM=asm" : "")+std::string(stcs ? " -DSTCS" : "")+(FbProf() ? " -DFBPROF" : "")+
+                           (D.nvopt ? " -cl-nv-verbose" : "");
     cl_program pr = 0;
     for( ;; ) {
       pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS, LP)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
@@ -875,7 +876,19 @@ struct NetClBatch {
       if( er==CL_SUCCESS && wg>=size_t(h*LP) ) break;
       LP /= 2;
     }
-    if( T0.o.verbose ) say("opencl: %d segment(s) trained at once, %d lane(s) a work-group in %d group(s)\n", S, LB, LP);
+    // NVIDIA: fwdbwd's registers from the compiler's log; GSTT2_CL_FBREGS=N
+    // caps them (.maxnreg in the PTX)
+    int rg = pr && D.nvopt ? OclDev::Regs(D.Log(pr), "net_fwdbwd") : 0, cap = 0;
+    if( pr && D.nvopt && getenv("GSTT2_CL_FBREGS") && (cap = atoi(getenv("GSTT2_CL_FBREGS")))>0 ) {
+      const char* why = "";
+      if( cl_program x = D.Capped(pr, "net_fwdbwd", cap, "-cl-nv-verbose", why, "net") ) { pr = x; rg = OclDev::Regs(D.Log(x), "net_fwdbwd"); }
+      else { say("gstt2: opencl: GSTT2_CL_FBREGS: %s\n", why); cap = 0; }
+    }
+    if( T0.o.verbose ) {
+      say("opencl: %d segment(s) trained at once, %d lane(s) a work-group in %d group(s)", S, LB, LP);
+      if( rg ) say(", fwdbwd %d registers%s", rg, cap ? " (capped)" : "");
+      say("\n");
+    }
     if( !pr ) return false;
     kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(h*LP));
     kwg = D.Kernel(pr, "net_wgrad", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
