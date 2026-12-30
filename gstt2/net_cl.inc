@@ -195,7 +195,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
             __global float* HS, __global int* SYM, __global float* AH, __global float* AZ, __global float* AR, __global float* AC,
             __global float* ARH, __global uchar* AMK, __global float* ADY, __global float* ADZ, __global float* ADR, __global float* ADC,
             __global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP, __global float* LOSS,
-            __global const uint* LAY, SP sp, __global uint* MSK
+            __global const uint* LAY, SP sp
 #ifdef FBPROF
             , __global ulong* PRF
 #endif
@@ -223,7 +223,6 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
   __local float dzs[LB][H+PADL], drs[LB][H+PADL], dcs[LB][H+PADL];
   __local float erb[LB][8], sbb[LB][8], lbb[LB][8], gl[LB], dgb[LB][T];
   __local int ndb[LB][8], symb[LB][T];
-  __local uint msk[LB][MW];
   const uint t0 = w*T;
   const int TT = (int)min((uint)T, cs-t0);
   // the lanes' bytes, none for a padding lane (no overflow for any n);
@@ -240,7 +239,6 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     STS(AH+ACT(0, g0+LN(l))*H+r, h[l]);
     lossacc[l] = 0; my[l] = 0; mg[l] = 0;
     s[l] = t0==0 || t0>len[l] ? A : IDX[D[i0[l]+t0-1]];
-    if( r==0 ) ALL(k, MW) msk[LN(l)][k] = 0;       // (its own atomics follow)
   }
   const float zb = Q[L.ZB+r], rb = Q[L.RB+r], cb = Q[L.CB+r], gw = Q[L.G+r];
   FBT(0)
@@ -250,7 +248,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
       sy[l] = valid ? D[i0[l]+t0+t] : -1;
       if( !valid ) s[l] = A;
       if( r<E ) xs[LN(l)][r] = Q[s[l]*E+r];
-      if( r==0 ) { symb[LN(l)][t] = s[l]; SYM[ACT(t, g0+LN(l))] = s[l]; atomic_or(&msk[LN(l)][s[l]>>5], 1u<<(s[l]&31)); }
+      if( r==0 ) { symb[LN(l)][t] = s[l]; SYM[ACT(t, g0+LN(l))] = s[l]; }
       s[l] = IDX[valid ? sy[l] : 0];    // the next step's
     }
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -311,7 +309,6 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
         const int bit = (sy[l]>>(7-r))&1;
         nd = TID[(sy[l]|256)>>(8-r)];
         if( nd>=0 ) {
-          atomic_or(&msk[LN(l)][MV+(nd>>5)], 1u<<(nd&31));
           fv p4 = 0;
           EACH(j, E/BV) p4 += VL(j, Q+L.V+nd*E)*VL(j, ys[LN(l)]);
           sb = ST[(size_t)(i0[l]+t0+t)*8+r]*(1.0f/256)*alpha;
@@ -362,11 +359,6 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     const uint lane = lo+g0+LN(l);
     if( r==H-1 ) LOSS[lane] = (w==0 ? 0.0f : LOSS[lane])+lossacc[l];
     HS[lane*H+r] = h[l];
-    // the rows of EP (the steps' symbols: the backward pass's) and of VP (the
-    // valid steps' nodes) that this window adds to, for wgrad, as the forward
-    // pass's atomics set them (done before its last barrier):
-    // MSK[slot][word][lane]
-    for( int k = r; k<MW; k += H ) MSK[((size_t)sl*MW+k)*NLP+g0+LN(l)] = msk[LN(l)][k];
   }
   // backward; dh: this row's gradient from the later steps.  A step's
   // activations are loaded while the one after it is worked on
@@ -545,6 +537,31 @@ void net_eval(__global const float* Q, __global const float* QF, __global const 
     if( r==H-1 ) LOSS[lane] = (w==0 ? 0.0f : LOSS[lane])+lossacc[l];
     HS[lane*H+r] = h[l];
   }
+}
+
+// the rows of EP (the steps' symbols, SYM) and VP (the nodes of the valid
+// steps' bytes) that a window's lanes added to, for wgrad: MSK[slot][word]
+// [lane], a work-item a lane.  (In fwdbwd, its atomics and stores cost that
+// kernel 30% on a V100.)
+__kernel void net_mask(__global const uchar* D, __global const short* TID, __global const int* SYM, __global uint* MSK,
+                       __global const uint* LAY, SP sp) {
+  const int ln = get_global_id(0), sl = get_global_id(1);
+  if( ln>=NLP || !sp.on[sl] ) return;
+  const uint n = LAY[sl*LS+2], cs = LAY[sl*LS+3], nl = LAY[sl*LS+4], t0 = sp.w[sl]*T, lane = sp.lo[sl]+ln;
+  const int TT = (int)min((uint)T, cs-t0);
+  D += LAY[sl*LS+5]; TID += sl*256; SYM += (size_t)sl*T*NLP;
+  const uint i0 = lane<nl ? lane*cs : 0, len = lane<nl ? min(cs, n-i0) : 0;
+  uint m[MW];
+  ALL(k, MW) m[k] = 0;
+  for( int t = 0; t<TT; t++ ) {
+    const int s = SYM[ACT(t, ln)];
+    m[s>>5] |= 1u<<(s&31);
+    if( t0+t<len ) {
+      const int sy = D[i0+t0+t];
+      ALL(b, 8) { const int nd = TID[(sy|256)>>(8-b)]; if( nd>=0 ) m[MV+(nd>>5)] |= 1u<<(nd&31); }
+    }
+  }
+  ALL(k, MW) MSK[((size_t)sl*MW+k)*NLP+ln] = m[k];
 }
 
 // the gradients of all but the matrices (net_wgemm), one work-item a weight:
@@ -749,7 +766,7 @@ struct NetClBatch {
     bool done = false;
   };
   std::vector<Slot> sl;
-  cl_kernel kq = 0, kst = 0, kfb = 0, kwg = 0, kgm = 0, kup = 0, kstep = 0, kev = 0;
+  cl_kernel kq = 0, kst = 0, kfb = 0, kwg = 0, kgm = 0, kup = 0, kstep = 0, kev = 0, kmk = 0;
   std::vector<cl_mem> bufs;
   cl_mem W = 0, Q = 0, QF = 0, QB = 0, M = 0, V = 0, AVG = 0, G = 0, GSE = 0, LSX = 0, STAT = 0, LAY = 0;
   cl_mem Dd = 0, ST = 0, IDX = 0, TID = 0, SYM = 0;
@@ -769,7 +786,7 @@ struct NetClBatch {
         say("\n");
       }
     }
-    for( cl_kernel k : {kq, kst, kfb, kwg, kgm, kup, kstep, kev} ) if( k ) p_clReleaseKernel(k);
+    for( cl_kernel k : {kq, kst, kfb, kwg, kgm, kup, kstep, kev, kmk} ) if( k ) p_clReleaseKernel(k);
     for( cl_mem m : bufs ) if( m ) p_clReleaseMemObject(m);
   }
   cl_mem Buf(size_t bytes) { cl_mem m = D.Buf(CL_MEM_READ_WRITE, bytes); bufs.push_back(m); return m; }
@@ -820,7 +837,7 @@ struct NetClBatch {
     return lp;
   }
   // the slots a launch can take: SP's size within the device's argument
-  // bytes, after fwdbwd's 29 others at most
+  // bytes, after fwdbwd's 28 others at most
   static int MaxSlots(const OclDev& D) {
     const size_t per = 10*sizeof(int);
     return int(std::max<size_t>(1, std::min<size_t>(MAXS, D.maxparam>29*8+64 ? (D.maxparam-29*8-64)/per : 1)));
@@ -885,7 +902,7 @@ struct NetClBatch {
     }
     if( !pr ) return false;
     kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(h*LP));
-    kwg = D.Kernel(pr, "net_wgrad", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
+    kwg = D.Kernel(pr, "net_wgrad", 0); kmk = D.Kernel(pr, "net_mask", 0); kgm = D.Kernel(pr, "net_wgemm", 256); kup = D.Kernel(pr, "net_update", 0); kstep = D.Kernel(pr, "net_step", 256);
     kev = D.Kernel(pr, "net_eval", size_t(h));
     if( !D.ok ) return false;
     const size_t F = sizeof(float), nps = size_t(NPS), Sz = size_t(S);
@@ -1039,11 +1056,12 @@ struct NetClBatch {
       if( qn ) D.Run3(kst, "stats", NT_GRPS*256, Sz, 1, 256, 1, 1, {Q, LSX, STAT, LAY, PA});
       if( FbProf() ) {
         if( !PRF ) PRF = Zeros(14*8);
-        D.Args(kfb, "fwdbwd", 28, {PRF});
+        D.Args(kfb, "fwdbwd", 27, {PRF});
       }
       D.Run3(kfb, "fwdbwd", size_t(h*LP), size_t(NLP/LB), Sz, size_t(h*LP), 1, 1,
              {Q, QF, QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
-              EP, VP, VBP, BP, GBP, LOSS, LAY, PA, MSK});
+              EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
+      D.Run3(kmk, "mask", size_t(NLP), Sz, 1, 0, 1, 1, {Dd, TID, SYM, MSK, LAY, PA});
       D.Run3(kwg, "wgrad", np, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA, MSK});
       D.Run3(kgm, "wgemm", ntiles*16, 16, Sz, 16, 16, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
       const float ema = o0.ema, wd = o0.wd;
