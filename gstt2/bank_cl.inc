@@ -141,6 +141,14 @@ typedef struct {
 } Match;
 
 inline uint swap4(uint x) { return BSWAP(x); }
+// the coder's low takes a (ac.inc): 1 if it carries out of its 64 bits.  By
+// halves: AMD's old compiler for GCN 1 (Tahiti) cannot compare a 64-bit sum
+// with a part of it, and ends the process ("LLVM ERROR: Cannot select")
+inline uint low_add(ulong* lw, uint a) {
+  const uint lo = (uint)*lw+a, c = lo<a, hi = (uint)(*lw>>32)+c;
+  *lw = ((ulong)hi<<32)|lo;
+  return c && !hi;
+}
 // the four bytes that end at position p, the last one highest
 inline uint tail4(uint hi, uint lo, uint p) { return (uint)((((ulong)hi<<32)|lo)>>(8*((p&3)+1))); }
 // products of pairs
@@ -735,10 +743,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
               const uint a = bit ? 0 : r;
               rg = bit ? r : rg-r;
               if( P.mode==2 ) lw = (uint)lw-a;
-              else {
-                lw += a;
-                if( lw<a ) { uint j = sp; do j--; while( j<st.se && ++OUT[j]==0 ); }                   // a carry
-              }
+              else if( low_add(&lw, a) ) { uint j = sp; do j--; while( j<st.se && ++OUT[j]==0 ); }     // a carry
               while( rg<(1u<<24) ) {                       // a byte; four bits take eight at most
                 rg <<= 8;
                 if( P.mode==2 ) { lw = (uint)(lw<<8)|(uint)(win>>56); win <<= 8; }
@@ -1331,8 +1336,7 @@ void nr_code(const NPar P, __global const uchar* D8, __global const ushort* REC,
       if( !pr ) continue;
       const uint bit = (y>>(7-bt))&1, r = mul_hi(rg, pr<<16), a = bit ? 0 : r;
       rg = bit ? r : rg-r;
-      lw += a;
-      if( lw<a ) { uint j = sp; do j--; while( j<se && ++OUT[j]==0 ); }                         // a carry
+      if( low_add(&lw, a) ) { uint j = sp; do j--; while( j<se && ++OUT[j]==0 ); }                         // a carry
       while( rg<(1u<<24) ) {
         rg <<= 8;
         if( sp<se ) OUT[sp] = (uchar)(lw>>56);
