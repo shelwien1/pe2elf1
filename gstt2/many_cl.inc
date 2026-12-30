@@ -24,6 +24,23 @@ static const char* kManyClSrc = R"CLSRC(
 // the 16 bytes at a, of an array of int
 #define L4(a) ld4((__global const int4*)(a))
 #define L2(a) ld2((__global const int4*)(a))
+// (a test of what the shared counts cost: -DX2G, X2M, X2C do the gradients',
+// the maps' or the other counts' atomics twice, the second time adding zz, 0)
+#ifdef X2G
+#define X2G(x) x
+#else
+#define X2G(x)
+#endif
+#ifdef X2M
+#define X2M(x) x
+#else
+#define X2M(x)
+#endif
+#ifdef X2C
+#define X2C(x) x
+#else
+#define X2C(x)
+#endif
 
 // a lane's bits, one after another
 __kernel WGSIZE(LW)
@@ -31,7 +48,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
              __global const int* TA, __global const int* TB1, __global const int* TC, __global const int* TD, __global ushort* I2,
              uint t0, uint eb, uint ep) {
   LMEM uint lF[F_N*LW];
-  const uint lid = get_local_id(0), ln = LN[get_global_id(0)];
+  const uint lid = get_local_id(0), ln = LN[get_global_id(0)], zz = eb>>8;
   if( ln==~0u ) return;
   const uint sg = ln>>16, b = ln&0xFFFF;
   __constant const Par* p = PP+sg;
@@ -312,25 +329,28 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       if( dd<3 ) EACH(k, KC) nv[k] = (uint)TAB[(size_t)sb[k]*16+((c0&((2u<<dd)-1))|(2u<<dd))];
       // ---- what it adds to the shared counts and gradients ----
       EACH(k, KC) {
-        if( en[k]>>15 ) atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), 1+(bit<<16));
-        if( er[k] ) atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), 1+((uint)(bit==(er[k]&1))<<16));
+        if( en[k]>>15 ) { atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), 1+(bit<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), zz)); }
+        if( er[k] ) { atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), 1+((uint)(bit==(er[k]&1))<<16)); X2M(atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), zz)); }
       }
-      EACH(m, MAXM) if( mr[m]!=~0u ) atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), 1+((uint)(bit==mr[m]>>31)<<16));
+      EACH(m, MAXM) if( mr[m]!=~0u ) { atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), 1+((uint)(bit==mr[m]>>31)<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), zz)); }
       const bool rare = p->gl && !((smp+bt*0x85EBCA6Bu)>>(32-p->gl));
       EACH(s, SETS) {
         int e = (int)(bit<<16)-TB(ushort, O_SQ)[STFLIM+o[s]];
         if( abs(e)<p->gs ) e = rare ? e*(1<<p->gl) : 0;
         atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s]);
+        X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s], zz));
         if( e ) EACH(j, NP) {
           const int sh = s==2 ? p->s2 : p->s1, a = bk_grad((short)x[j], e, sh), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, sh);
-          if( a|c ) { GADD(row[s]*KP2+j, a, c); }
+          if( a|c ) { GADD(row[s]*KP2+j, a, c); X2G(GADD(row[s]*KP2+j, (int)zz, (int)zz)); }
         }
       }
       atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn);
+      X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, zz));
       {
         const int e = (int)(bit<<16)-pm;
-        EACH(s, SETS) atomic_add(SEG(int, O_G2)+cn*8+s, bk_grad(o[s], e, p->s1));
+        EACH(s, SETS) { atomic_add(SEG(int, O_G2)+cn*8+s, bk_grad(o[s], e, p->s1)); X2C(atomic_add(SEG(int, O_G2)+cn*8+s, (int)zz)); }
         atomic_add(SEG(int, O_G2)+cn*8+SETS, bk_grad(77, e, p->s1));
+        X2C(atomic_add(SEG(int, O_G2)+cn*8+SETS, (int)zz));
       }
       if( bt<4 ) rj.x |= (uint)(jj+(fr>>6))<<(8*bt); else rj.y |= (uint)(jj+(fr>>6))<<(8*(bt-4));
       if( dd==3 ) EACH(k, KC) if( mk[k]>>31 ) { const uint m = mk[k]&0x7FFFFFFF; atomic_or(SEG(uint, O_MRK)+(m>>4), 2u<<((m&15)*2)); }
