@@ -1,4 +1,4 @@
-// gstt2dec - decoder for gstt2's archives (format GST4): one thread, no
+// gstt2dec - decoder for gstt2's archives (format GST5): one thread, no
 // OpenCL, this file alone.
 //
 //   c++ -std=c++17 -O3 -march=native gstt2dec.cpp -o gstt2dec
@@ -11,7 +11,7 @@
 //
 // The archive.  var: LEB128, 7 bits a byte, the lowest first; svar: a var,
 // 2x or -2x-1; words are little-endian.
-//   "GST4"
+//   "GST5"
 //   var files; of each: var length and bytes of its name (none for c),
 //     var size, u32 FNV-1a of its bytes
 //   var segments; of each:
@@ -584,10 +584,13 @@ struct Net {
 // ---------------------------------------------------------------------------
 // The bank
 // ---------------------------------------------------------------------------
-enum { MAXC = 32, MAXB = 16, MAXLANES = 2048, NM = 2, MHB = 18, MATN = 36*8, APR = 33 };
+enum { MAXC = 32, MAXB = 16, MAXLANES = 2048, NM = 3, MHB = 18, LMB = 12, MATN = 36*8, APR = 33 };
 // (uses and ones share 32 bits where a byte of the epoch is one use at most)
 static_assert(MAXLANES*MAXB<65536, "the packed counts need more than 16 bits");
-static const uint kMatch[NM] = {4, 8};           // the bytes a match starts from
+static const uint kMatch[NM] = {4, 8, 4};        // the bytes a match starts from
+// (matches 0 and 1 look up tables of all lanes' bytes before the epoch, by
+// the last 4 and 8 bytes; match 2 the lane's own table, LMB bits a lane, by
+// the last 4, updated at every byte)
 
 struct Cfg {
   uint cs = 0, R = 0;                            // bytes of a lane, of a record (0: none)
@@ -623,12 +626,13 @@ struct Bank {
   int i2b = 0;                                   // log2 of a lane's part
   // matches: by length and bit, that the byte expected goes on; the last places of a hash
   uint mctr[NM][MATN], mac[NM][MATN];
-  std::vector<uint> mht[NM], mh[NM];
+  std::vector<uint> mht[NM], mh[NM], lmt;
   // The first layer: weight rows of ng*16, in groups of 16: first the eight
   // for the pairs' low halves.  The products use the weights' top halves, v,
   // in the pairs' order.  g: the epoch's gradients
   Buf<int> w, g;
   Buf<short> v;
+  std::vector<qword> rv;                         // by row: RMSProp's V (StepRow)
   int s1 = 0, s2 = 0, lim = 0;                   // wide: a gradient's shift (s2: the third set's), the weights' limit
   alignas(32) int w2[256][8], g2[256][8];        // the second layer, by the partial byte
   alignas(32) short v2[256][8];
@@ -664,11 +668,13 @@ struct Bank {
     }
     if( i2 ) { i2b = std::min(16, Log2Up(qword(cs)*2)); i2t.assign(size_t(nl)<<i2b, 0); }
     for( int b = 0; b<nl; b++ ) L[b].F[F_LANE] = uint(b)+1;
-    for( int m = 0; m<NM; m++ ) { std::fill(mctr[m], mctr[m]+MATN, 3u<<30); mht[m].assign(size_t(1)<<MHB, 0); mh[m].resize(r); }
+    for( int m = 0; m<NM; m++ ) { std::fill(mctr[m], mctr[m]+MATN, 3u<<30); mht[m].assign(m<2 ? size_t(1)<<MHB : 0, 0); mh[m].resize(r); }
+    lmt.assign(size_t(nl)<<LMB, 0);
     memset(mac, 0, sizeof(mac));
     const int W = ng*16, rows = S==5 ? S5 : S4;
-    w.Zero(size_t(rows)*W); g.Zero(size_t(rows)*W); v.Zero(size_t(rows)*W);
-    for( int k = 0; k<2*K+NM; k++ ) {            // the bias starts at 0
+    w.Zero(size_t(rows)*W); g.Zero(size_t(rows)*W); v.Zero(size_t(rows)*W); rv.assign(size_t(rows), 0);
+    for( int k = 0; k<2*K+NM+1; k++ ) {          // the bias (2K+2) starts at 0
+      if( k==2*K+2 ) continue;
       const int x = int((5ll<<27)/(2*K));
       for( int q = 0; q<rows; q++ ) { w[size_t(q)*W+(k&~15)+(k&1)*8+(k&15)/2] = x; v[size_t(q)*W+k] = short(x>>16); }
     }
@@ -737,7 +743,13 @@ struct Bank {
       l.cand[m] = 0;
       if( t>=kMatch[m] ) {
         uint x = Mix(uint(m), l.F[F_B1]);
-        if( m ) x = Mix(x, l.F[F_B5]);
+        if( m==1 ) x = Mix(x, l.F[F_B5]);
+        if( m==2 ) {                             // the lane's own table, at once
+          uint& p = lmt[(size_t(b)<<LMB)+(((x^(x>>15))*0x9E3779B1u)>>(32-LMB))];
+          if( !len && p ) l.cand[m] = p*uint(nl)+uint(b)+1;
+          p = t;
+          continue;
+        }
         x = ((x^(x>>15))*0x9E3779B1u)>>(32-MHB);
         mh[m][r] = x;
         if( !len ) l.cand[m] = mht[m][x];
@@ -811,12 +823,25 @@ struct Bank {
     for( ; j<k; j++ ) w[j] = int(uint(w[j])+uint((g[j]*r+32768)>>16));
     memset(g, 0, k*sizeof(int));
   }
+  // a row of the first layer steps by RMSProp instead: rv[q], the running
+  // mean (5/256 an epoch) of its gradients' mean square in 2^-32, a gradient
+  // a sum at 2^(s-16), its part clamped (bk_rsq); rate 0.012*lr/18 over
+  // sqrt(V+0.001)
   void StepRow(uint q, uint u) {
     if( !u ) return;
-    const int W = ng*16;
+    const int W = ng*16, s = q>=S2 && q<S3 ? s2 : s1;
     int* const p = &w[size_t(q)*W];
+    int* const gr = &g[size_t(q)*W];
     short* const t = &v[size_t(q)*W];
-    Step(p, &g[size_t(q)*W], W, Rate(u, c.lr), q>=S2 && q<S3 ? s2 : s1, lim);
+    qword sq = 0;
+    for( int j = 0; j<W; j++ ) { const qword a = std::min((gr[j]<0 ? 0u-uint(gr[j]) : uint(gr[j]))>>6, (1u<<(22-s))-1); sq += a*a; }
+    qword& V = rv[q];
+    const qword m = (sq<<(2*s+12))/uint(2*K+4);
+    V = qword(i64(V)+(i64(m-V)>>8)*5);
+    const qword x = V+4294967;
+    const uint sh = (63-uint(__builtin_clzll(x)))/2-4;
+    const qword r = (qword(T.isq[x>>(2*sh)])*uint(c.lr)*178957)>>sh;
+    Step(p, gr, W, i64(std::min<qword>(r, 0x7FFFFFFF)), s, lim);
     for( int k = 0; k<W; k += 16 ) for( int j = 0; j<8; j++ ) { t[k+2*j] = short(p[k+j]>>16); t[k+2*j+1] = short(p[k+8+j]>>16); }
   }
 
@@ -835,7 +860,7 @@ struct Bank {
     } o[LC];
     const Tabs& T = ::T;
     const int K = this->K, lim = c.gt ? 128<<c.gt : 0;
-    for( One& x : o ) { memset(x.X, 0, sizeof(x.X)); x.X[K+1] = 77; }
+    for( One& x : o ) memset(x.X, 0, sizeof(x.X));
     auto rows = [this](One& x) {
       x.ah[0] = x.c0*APR; x.ah[1] = AP1+(x.c1<<8|x.c0)*APR; x.ah[2] = AP2+(((x.c1<<8|x.c2)*0x9E3779B1u+x.c0*0x2F0F3D35u)>>16)*APR;
       for( int k = 1; k<3; k++ ) { const word* q = &apm[x.ah[k]]; PREFETCH(q); PREFETCH(q+32); }
@@ -879,7 +904,7 @@ struct Bank {
               if( k>0 && k<6 ) f = f*4+((e>>12)&3);
             }
             x.cf = f;
-            uint mx = 0;
+            uint mx = 0, m2 = 77;
             for( int m = 0; m<NM; m++ ) {
               x.me[m] = 0;
               if( !x.l->mlen[m] ) continue;
@@ -888,9 +913,10 @@ struct Bank {
               const uint z = len<16 ? 0 : Log2(len), q = (len<16 ? len : 4*z+((len>>(z-2))&3))*8+bt;
               const int st = T.st[mctr[m][q]>>20];
               x.me[m] = &mac[m][q]; x.mx[m] = (sy>>(7-bt))&1;
-              mx |= uint(word(x.mx[m] ? st : -st))<<(16*m);
+              if( m<2 ) mx |= uint(word(x.mx[m] ? st : -st))<<(16*m);
+              else m2 |= uint(word(x.mx[m] ? st : -st))<<16;
             }
-            x.X[K] = int(mx);
+            x.X[K] = int(mx); x.X[K+1] = int(m2);
           }
           for( int j = 0; j<nb; j++ ) {
             One& x = o[j];
@@ -1118,7 +1144,7 @@ int main(int argc, char** argv) {
   const std::vector<byte> a = ReadFile(argv[2]);
   Rd r = {a.data(), a.data()+a.size()};
   const byte* mg = r.Take(4);
-  if( memcmp(mg, "GST4", 4) ) die("%s is not a gstt2 archive%s", argv[2], memcmp(mg, "GST", 3) ? "" : " of this version");
+  if( memcmp(mg, "GST5", 4) ) die("%s is not a gstt2 archive%s", argv[2], memcmp(mg, "GST", 3) ? "" : " of this version");
   struct File { std::string name; std::vector<byte> d; size_t size, at; uint sum; };
   const qword nf = r.Var();
   if( nf>(1u<<20) ) die("corrupt archive");

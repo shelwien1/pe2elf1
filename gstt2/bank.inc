@@ -21,7 +21,7 @@
 // encoder picks them from kPool, and the segment stores their numbers.  Some
 // are private to a lane ("P"): the lane's own statistics.
 
-enum { BK_MAXC = 32, BK_MAXM = 2, BK_SETS = 5, BK_MAXB = 16, BK_MHB = 18, BK_MAPN = 2560, BK_RUNN = 512, BK_MATN = 36*8 };
+enum { BK_MAXC = 32, BK_MAXM = 3, BK_LMB = 12, BK_SETS = 5, BK_MAXB = 16, BK_MHB = 18, BK_MAPN = 2560, BK_RUNN = 512, BK_MATN = 36*8 };
 
 // Context descriptions.  oN: the last N bytes; bN[:m]: the byte N back [and
 // mask m, hex]; rA,B[:m]: the byte A records and B bytes back; p: position in
@@ -154,11 +154,16 @@ static qword TableBytes(const BankCfg& c, int lanes) {
   for( size_t k = 0; k<c.ctx.size(); k++ ) b += qword(64)<<TabBits(c, int(k), lanes);
   return b;
 }
-// the mixer's inputs: each context's map and run, the matches, the bias; padded
+// the mixer's inputs: each context's map and run, the matches, the bias; padded.
+// In pairs: K of the contexts', the first two matches', the bias (77) and
+// the lane's match
 static int MixInputs(int K) { return (2*K+BK_MAXM+1+15)&~15; }
 
 static const uint NODE_INIT = 1u<<31;
-static const uint BK_ML[BK_MAXM] = {4, 8};       // the bytes a match starts from
+static const uint BK_ML[BK_MAXM] = {4, 8, 4};    // the bytes a match starts from
+// Matches 0 and 1 look up tables of all lanes' bytes before the epoch
+// (BK_MHB bits, by the last 4 and 8 bytes); match 2, the lane's, a table of
+// its own bytes (BK_LMB bits a lane, by the last 4), updated at every byte
 
 // ---------------------------------------------------------------------------
 // What the bytes alone decide: the lanes' fields and their matches
@@ -179,7 +184,7 @@ struct BFront {
   bool i2 = false;               // some context uses i2
   int i2b = 0;                   // log2 of a lane's part of
   AVec<uint> i2t;                // a hash table by lane: two bytes<<16 | the two that followed them last
-  std::vector<uint> mctr, mht[BK_MAXM];
+  std::vector<uint> mctr, mht[2], lmt;   // the matches' counters; the tables of all lanes; the lanes' own (lane<<BK_LMB | hash: the step)
 
   BFront(uint nn, uint csize, uint rec) : n(nn), cs(csize), R(rec), nl(int(NChunks(nn, csize))) {}
   // the bytes of lane b (no uint overflow for any n)
@@ -198,6 +203,7 @@ struct BFront {
     }
     mctr.assign(BK_MAXM*BK_MATN, 3u<<30);        // 0.75
     for( auto& m : mht ) m.assign(size_t(1)<<BK_MHB, 0);
+    lmt.assign(size_t(nl)<<BK_LMB, 0);
   }
   INLINE uint& After(int b, uint key) {
     if( !key ) return L[b].i20;
@@ -237,7 +243,8 @@ struct BFront {
   }
   // its matches, in an epoch from t0: they point at bytes the lane knows,
   // any lane's before the epoch, its own before t.  h: where the match
-  // tables get this byte
+  // tables of all lanes get this byte (~0: none; the lane's own table gets
+  // it here)
   INLINE void Match(int b, const byte* d, uint i, uint t, uint t0, uint* h) {
     BLane& l = L[b];
     for( int m = 0; m<BK_MAXM; m++ ) {
@@ -258,6 +265,12 @@ struct BFront {
       if( t>=BK_ML[m] ) {
         uint x = bk_mix(uint(m), l.F[F_B1]);
         if( BK_ML[m]==8 ) x = bk_mix(x, l.F[F_B5]);
+        if( m==2 ) {
+          uint& p = lmt[(size_t(b)<<BK_LMB)+(bk_mhash(x)>>(32-BK_LMB))];
+          if( !len && p ) l.cand[m] = p*uint(nl)+uint(b)+1;
+          p = t;
+          continue;
+        }
         x = bk_mhash(x)>>(32-BK_MHB);
         h[m] = x;
         if( !len ) l.cand[m] = mht[m][x];
@@ -425,7 +438,7 @@ struct Bank : BFront {
   AVec<byte> Y;                  // the bytes
   AVec<uint> mh[BK_MAXM];        // where the match tables get it
   AVec<short> xi[BK_MAXM];       // by bit: the match entry used*2 + the expected bit
-  AVec<int> mx;                  // by bit: the matches' inputs
+  AVec<int> mx, mx2;             // by bit: the pairs of the matches' inputs (0 and 1; the bias and 2)
   AVec<int> coded;               // by byte and bit: ~0 if the bit is coded
   uint C0[512], H[3][256];       // uses of a partial byte, of order 1, of order 2 and of the byte a record back
 
@@ -436,6 +449,7 @@ struct Bank : BFront {
     int K, ng;                   // contexts; groups of 16 inputs: two a context, the matches, the bias
     int ci[BK_MAXC];             // its contexts, by place in use
     AVec<int> w;                 // the weights, rows of ng*16
+    std::vector<u64> rv;         // by row of the first layer: RMSProp's V (bk_rv)
     AVec<short> v;
     ALIGN(64) int w2[256][16];   // the second layer, by the partial byte
     ALIGN(64) short v2[256][8];
@@ -471,7 +485,7 @@ struct Bank : BFront {
     const size_t r = size_t(nl)*B;
     for( auto& f : F ) f.resize(r);
     for( int i = 0; i<BK_MAXM; i++ ) { mh[i].resize(r); xi[i].resize(r*8); }
-    Y.resize(r); mx.resize(r*8);
+    Y.resize(r); mx.resize(r*8); mx2.resize(r*8);
     for( int t = 0; t<pool.n_threads; t++ ) thr.emplace_back(new Thr);
     coded.resize(256*8);
     for( int y = 0; y<256; y++ ) for( int bt = 0; bt<8; bt++ ) coded[y*8+bt] = tree.id[(256|y)>>(8-bt)]>=0 ? ~0 : 0;
@@ -492,13 +506,15 @@ struct Bank : BFront {
       Match(b, d, i, t, t0, h);
       Y[r] = byte(y);
       int* x = &mx[r*8];
-      for( int bt = 0; bt<8; bt++ ) x[bt] = MatchIn(l, d, r, bt, (256|y)>>(8-bt));
+      for( int bt = 0; bt<8; bt++ ) x[bt] = MatchIn(l, d, r, bt, (256|y)>>(8-bt), mx2[r*8+bt]);
       for( int k = 0; k<BK_MAXM; k++ ) mh[k][r] = h[k];
     }
   }
-  // the matches' inputs for a bit, c0 the partial byte
-  INLINE int MatchIn(const BLane& l, const byte* d, size_t r, int bt, uint c0) {
+  // the matches' inputs for a bit, c0 the partial byte: pair 0 and 1; x2 the
+  // bias and 2
+  INLINE int MatchIn(const BLane& l, const byte* d, size_t r, int bt, uint c0, int& x2) {
     uint x = 0;
+    x2 = 77;
     for( int q = 0; q<BK_MAXM; q++ ) {
       short& e = xi[q][r*8+bt];
       e = -1;
@@ -508,7 +524,8 @@ struct Bank : BFront {
       const uint eb1 = (sy>>(7-bt))&1, j = bk_mlq(l.mlen[q])*8+uint(bt);
       e = short(j*2+eb1);
       const int v = StP(mctr[size_t(q)*BK_MATN+j]);
-      x |= uint(word(eb1 ? v : -v))<<(16*q);
+      if( q<2 ) x |= uint(word(eb1 ? v : -v))<<(16*q);
+      else x2 |= int(uint(word(eb1 ? v : -v))<<16);
     }
     return int(x);
   }
@@ -647,7 +664,13 @@ struct Bank : BFront {
       const size_t o = size_t(k)*W;
       int* g = A[0]->g.p+o;
       for( int i = 1; i<na; i++ ) Move(A[i]->g.p+o, g, W);
-      BStep(g, C.w.p+o, rate(u, C.c->lr), W, k>=Off(2) && k<Off(3) ? br.s2 : br.s1, br.lim);
+      const int s = k>=Off(2) && k<Off(3) ? br.s2 : br.s1;
+      u64 sq = 0;
+      for( int i = 0; i<W; i++ ) sq += bk_rsq(g[i], s);
+      u64& v = C.rv[k];
+      v = bk_rv(v, sq, s, uint(2*C.K+4));
+      const uint sh = bk_rsh(v);
+      BStep(g, C.w.p+o, bk_rrate(Tb().isq[bk_risq(v, sh)], sh, uint(C.c->lr)), W, s, br.lim);
       Tops(C.w.p+o, C.v.p+o, W);
     }
   }
@@ -900,10 +923,10 @@ struct Bank : BFront {
   template <int NG, int SS> void Mix(Cand& C, int a, int z, Sum& A, uint* const* ev) {
     Mixer<NG, SS> M(C, A, ev, nl);
     const int K = C.K;
-    ALIGN(32) static const int zero[8] = {}, bias[8] = {77, 77, 77, 77, 77, 77, 77, 77};
+    ALIGN(32) static const int zero[8] = {};
     const int* sp[NG*8];
     size_t sm[NG*8];
-    for( int k = 0; k<NG*8; k++ ) { sp[k] = k<K ? use[C.ci[k]]->in.p : k==K ? mx.p : k==K+1 ? bias : zero; sm[k] = k<=K ? ~size_t(0) : 0; }
+    for( int k = 0; k<NG*8; k++ ) { sp[k] = k<K ? use[C.ci[k]]->in.p : k==K ? mx.p : k==K+1 ? mx2.p : zero; sm[k] = k<=K+1 ? ~size_t(0) : 0; }
     const qword* cl[5];
     for( int k = 0; k<5; k++ ) cl[k] = use[C.ci[k+1]]->cl.p;
     const uint *f1 = F[F_B1].p, *fr = F[F_R].p;
@@ -964,7 +987,7 @@ struct Bank : BFront {
       ALIGN(32) int X[NG*8];
     };
     One o[LC];
-    for( One& x : o ) { memset(x.X, 0, sizeof(x.X)); x.X[K+1] = 77; }
+    for( One& x : o ) memset(x.X, 0, sizeof(x.X));
     qword* ac[BK_MAXC];
     for( int k = 0; k<K; k++ ) ac[k] = &use[k]->ac[size_t(me)*ACN];
     for( uint u = 0; u<eb; u++ ) {
@@ -1013,7 +1036,7 @@ struct Bank : BFront {
               if( k>0 && k<6 ) cf = cf*4+((e>>12)&3);
             }
             x.cf = cf;
-            x.X[K] = MatchIn(L[x.b], out, x.r, int(bt), x.c0);
+            x.X[K] = MatchIn(L[x.b], out, x.r, int(bt), x.c0, x.X[K+1]);
           }
           for( int j = 0; j<nb; j++ ) {
             One& x = o[j];
@@ -1059,7 +1082,8 @@ struct Bank : BFront {
     const int W = C.ng*16, rows = int(Off(S));
     if( C.w.n<size_t(rows)*W ) { C.w.resize(size_t(rows)*W, false); C.v.resize(size_t(rows)*W, false); }
     ALIGN(64) int row[80] = {};
-    for( int k = 0; k<2*C.K+BK_MAXM; k++ ) row[WAt(k)] = int((5ll<<27)/(2*C.K));
+    // (the contexts', the matches'; not the bias)
+    for( int k = 0; k<2*C.K+BK_MAXM+1; k++ ) if( k!=2*C.K+2 ) row[WAt(k)] = int((5ll<<27)/(2*C.K));
     for( int q = 0; q<rows; q++ ) { memcpy(C.w.p+size_t(q)*W, row, W*sizeof(int)); Tops(row, C.v.p+size_t(q)*W, W); }
     memset(C.w2, 0, sizeof(C.w2)); memset(C.v2, 0, sizeof(C.v2));
     for( int q = 0; q<256; q++ ) for( int s = 0; s<S; s++ ) { C.w2[q][s] = (1<<28)/S; C.v2[q][s] = short(((1<<28)/S)>>16); }
@@ -1071,6 +1095,7 @@ struct Bank : BFront {
       for( int i = 0; i<an; i++ ) memcpy(&C.apm[a][size_t(i)*APR], r, sizeof(r));
       if( shared && C.ev[a].n<size_t(nl)*B*8 ) C.ev[a].resize(size_t(nl)*B*8, false);
     }
+    C.rv.assign(size_t(rows), 0);
     C.pm.assign(nl, qword(1)<<63); C.ps.assign(nl, 0);
   }
   // the configurations of a run and the contexts among them

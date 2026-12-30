@@ -1084,7 +1084,7 @@ static std::string FileKey(std::string s) {
   return s;
 }
 
-static const char kMagic[] = "GST4";
+static const char kMagic[] = "GST5";
 
 static void Compress(const std::vector<std::string>& in, const char* outp, const Opt& O, Pool& pool) {
   // an archive holds names without their directories
@@ -1268,7 +1268,7 @@ static void Decompress(const char* inp, const char* outp, int multi, int quiet, 
   std::vector<byte> a = ReadFile(inp);
   Rd r(a.data(), a.data()+a.size());
   const byte* mg = r.take(4);
-  if( !memcmp(mg, "GST2", 4) || !memcmp(mg, "GST3", 4) ) die("%s was made by an older gstt2, with another %s", inp, mg[3]=='2' ? "bank" : "arithmetic coder");
+  if( !memcmp(mg, "GST2", 4) || !memcmp(mg, "GST3", 4) || !memcmp(mg, "GST4", 4) ) die("%s was made by an older gstt2, with another %s", inp, mg[3]=='3' ? "arithmetic coder" : "bank");
   if( memcmp(mg, kMagic, 4) ) die("%s is not a gstt2 archive", inp);
   const size_t nf = size_t(r.var());
   if( nf>(1u<<20) ) die("corrupt archive");

@@ -4,10 +4,12 @@
 enum { BK_MAXLANES = 2048 };    // most lanes in a segment (the encoder takes up to 1024 at -S 4 MB)
 
 // Code that the host and the OpenCL device share: compiled here, and kept as
-// text for the device's program (bank_cl.inc).  Integer only; i64 and CLZ
-// are defined on both sides.
+// text for the device's program (bank_cl.inc).  Integer only; i64, u64, CLZ
+// and CLZ64 are defined on both sides.
 typedef long long i64;
+typedef unsigned long long u64;
 #define CLZ(x) uint(__builtin_clz(x))
+#define CLZ64(x) uint(__builtin_clzll(x))
 #define SHARED_FN static INLINE
 // 65536/(k+1/2), k up to 1023+4095; the device divides
 struct RateTab { uint r[5120]; RateTab() { for( uint k = 0; k<5120; k++ ) r[k] = 131072/(2*k+1); } };
@@ -86,6 +88,26 @@ BK_SHARED(
     const i64 z = (i64)w+(((i64)g*(int)r+(32768>>s))>>(16-s));
     return !lim ? (int)z : z>lim ? lim : z<-lim ? -lim : (int)z;
   }
+  /* The first layer's rows take RMSProp's steps instead: a row's V, the
+     running mean of its gradients' mean square (a gradient is a sum at
+     2^(s-16)), in 2^-32; each epoch V goes 5/256 of the way to the new one,
+     and the row steps at the rate 0.012*lr/18 over sqrt(V+0.001), lr the
+     configuration's.  bk_rsq: a gradient's part of the row's sum of squares
+     (clamped, so that a row of up to 64 inputs sums below 2^(50-2s)),
+     bk_rv: V after one of d inputs, bk_rsh and bk_risq: the shift and the
+     place in isq of V+0.001, bk_rrate: the rate as bk_wstep takes it */
+  SHARED_FN u64 bk_rsq(int g, int s) {
+    const uint a = (g<0 ? 0u-(uint)g : (uint)g)>>6, z = (1u<<(22-s))-1, b = a<z ? a : z;
+    return (u64)b*b;
+  }
+  SHARED_FN u64 bk_rv(u64 v, u64 sq, int s, uint d) {
+    const u64 m = (sq<<(2*s+12))/d;
+    const i64 x = (i64)(m-v);
+    return (u64)((i64)v+(x>>8)*5);
+  }
+  SHARED_FN uint bk_rsh(u64 v) { return (63-CLZ64(v+4294967))/2-4; }
+  SHARED_FN uint bk_risq(u64 v, uint sh) { return (uint)((v+4294967)>>(2*sh)); }
+  SHARED_FN uint bk_rrate(uint isq, uint sh, uint lr) { const u64 r = ((u64)isq*lr*178957)>>sh; return r<0x7FFFFFFF ? (uint)r : 0x7FFFFFFFu; }
 )
 
 // ---------------------------------------------------------------------------

@@ -36,7 +36,9 @@ static const char* kBankClSrc = R"CLSRC(
 #pragma OPENCL EXTENSION cl_khr_global_int32_extended_atomics : enable
 #pragma OPENCL EXTENSION cl_khr_byte_addressable_store : enable
 typedef long i64;
+typedef ulong u64;
 #define CLZ(x) ((uint)clz((uint)(x)))
+#define CLZ64(x) ((uint)clz((ulong)(x)))
 #define SHARED_FN inline
 // a kernel's local arrays, its work-group's size, alignment, vectors by
 // their parts, a byte swap and a global pointer's address for inline PTX:
@@ -453,7 +455,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       if( t ) { b13 = (b13<<8)|(b9>>24); b9 = (b9<<8)|(b5>>24); b5 = (b5<<8)|(b1>>24); b1 = (b1<<8)|ch; }
       lm.b1 = b1; lm.b5 = b5; lm.b9 = b9; lm.b13 = b13;
       EACH(m, MAXM) {
-        const uint ml = m ? ML1 : ML0;
+        const uint ml = m==0 ? ML0 : m==1 ? ML1 : ML2;
         uint len = lm.len[m], mt = lm.t[m], mb = lm.b[m];
         if( t ) {
           if( len ) { if( lm.sy[m]==ch ) { mt++; len = len<400 ? len+1 : 400; } else len = 0; }
@@ -469,9 +471,20 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
         }
         uint x = bk_mix((uint)m, b1);
         if( ml==8 ) x = bk_mix(x, b5);
+        if( m==2 ) {                                       // the lane's own table, at once
+          RM[rec*MAXM+m] = ~0u;
+          lm.cand[m] = 0;
+          if( t>=ml ) {
+            __global uint* const lt = MHT+(2u<<MHB)+((size_t)b<<LMB)+(bk_mhash(x)>>(32-LMB));
+            const uint pv = *lt;
+            if( !len && pv ) lm.cand[m] = pv*P.nl+b+1;
+            *lt = t;
+          }
+        } else {
         x = t>=ml ? bk_mhash(x)>>(32-MHB) : ~0u;
         RM[rec*MAXM+m] = x;
         lm.cand[m] = t>=ml && !len ? MHT[((uint)m<<MHB)+x] : 0;
+        }
         lm.sy[m] = len ? D8[mb+mt] : 0;
         lm.len[m] = len; lm.t[m] = mt; lm.b[m] = mb;
         lm.now[u&1][m] = len ? (1u<<31)|(bk_mlq(len)<<8)|lm.sy[m] : 0;
@@ -591,7 +604,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       TASKS(nd, 16, 32) if( nd ) EACH(m, MAXM) {
         const uint dd = depth(nd), bt = hf*4+dd, w = lm.now[u&1][m], sy = w&255, bit = (sy>>(7-bt))&1;
         const int r = MST[K*MAPS+m*MATN+((w>>8)&63)*8+bt];
-        lx.s[nd*KP+2*K+m] = (short)(w && ((sy|256)>>(8-bt))==treenode(c0, nd, dd) ? (bit ? r : -r) : 0);
+        lx.s[nd*KP+2*K+(m<2 ? m : 3)] = (short)(w && ((sy|256)>>(8-bt))==treenode(c0, nd, dd) ? (bit ? r : -r) : 0);
       }
       LOC;
       TICK(2);
@@ -603,10 +616,10 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       if( act && t<P.ss ) {
         const uint nb = 16|(hf ? y&15 : y>>4);
         const size_t bi = ((size_t)t*P.nl+b)*8+hf*4;
-        TASKS(q, 4*K+4, 0) {
+        TASKS(q, 4*K+8, 0) {
           const uint dd = q&3, k = q>>2, nd = nb>>(4-dd);
           if( k<(uint)K ) STR[(bi+dd)*P.sw+CX[k].pad[0]] = lx.i[nd*KP2+k];
-          else if( k==(uint)K ) STR[(bi+dd)*P.sw+P.sm] = lx.i[nd*KP2+K];
+          else STR[(bi+dd)*P.sw+P.sm+k-K] = lx.i[nd*KP2+k];        // the matches' pairs: 0 and 1, the bias and 2
         }
         TASKS(k, K, 0) {
           uint v = 0;
@@ -1044,7 +1057,7 @@ void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __globa
 #endif
   }
   if( on && q<n ) return;                                  // (the last group with slots has other items as well)
-  const uint m0 = n+K*MAPK+MAXM*MATN+(P.rows-256)*KP2+256*8;
+  const uint m0 = n+K*MAPK+MAXM*MATN+(P.rows-256)+256*8;
   if( g+AW>m0 && g<m0+ne*8 ) {                             // a bit's entries of the final maps, by bits
     uint id[3] = {0, 0, 0}, a = 0, at = 0, jj = 0;
     if( on && q>=m0 && q<m0+ne*8 ) {
@@ -1093,16 +1106,24 @@ void bk_upd(const Par P, __global uint* TAB, volatile __global uint* AK, __globa
     return;
   }
   q -= n;
-  n = (P.rows-256)*KP2;
-  if( q<n ) {
-    const uint u = CNT[(ep&1)*P.rows+q/KP2];
-    if( !u ) return;
-    const uint sh = bk_isqs(u), r = bk_wrate(ISQ[u>>(2*sh)], sh, P.lr);
-    const int s = q/KP2>=P.so[2] && q/KP2<P.so[3] ? P.s2 : P.s1;
-    const int a = bk_wstep(WT[q*2], GLO(q), r, s, P.lim), c = bk_wstep(WT[q*2+1], GHI(q), r, s, P.lim);
-    WT[q*2] = a; WT[q*2+1] = c;
-    GR[q*2] = 0; GR[q*2+1] = 0;
-    WS[q] = (int)wpair(a, c);
+  n = P.rows-256;
+  if( q<n ) {                                              // a row of the first layer, by RMSProp (bk_rv): its V after GR's
+    if( !CNT[(ep&1)*P.rows+q] ) return;
+    const int s = q>=P.so[2] && q<P.so[3] ? P.s2 : P.s1;
+    __global ulong* const RV = (__global ulong*)(GR+(size_t)n*KP);
+    const uint p0 = q*KP2;
+    u64 sq = 0;
+    EACH(j, KP2) sq += bk_rsq(GLO(p0+j), s)+bk_rsq(GHI(p0+j), s);
+    const u64 v = bk_rv(RV[q], sq, s, (uint)(2*K+4));
+    RV[q] = v;
+    const uint sh = bk_rsh(v), r = bk_rrate(ISQ[bk_risq(v, sh)], sh, P.lr);
+    EACH(j, KP2) {
+      const uint p = p0+j;
+      const int a = bk_wstep(WT[p*2], GLO(p), r, s, P.lim), c = bk_wstep(WT[p*2+1], GHI(p), r, s, P.lim);
+      WT[p*2] = a; WT[p*2+1] = c;
+      GR[p*2] = 0; GR[p*2+1] = 0;
+      WS[p] = (int)wpair(a, c);
+    }
     return;
   }
   q -= n;
@@ -1240,10 +1261,10 @@ __kernel void bk_init(const Par P, __global uint* MAP, __global short* MST, __gl
   q -= n;
   n = (P.rows-256)*KP2;
   if( q<n ) {
-    const int x = (int)(((i64)5<<27)/(2*K)), j = q%KP2;    // each context's two, and the matches
-    const int v = j<K+MAXM/2 ? x : 0;
-    WT[q*2] = v; WT[q*2+1] = v;
-    WS[q] = (int)wpair(v, v);
+    const int x = (int)(((i64)5<<27)/(2*K)), j = q%KP2;    // each context's two, and the matches (not the bias)
+    const int v = j<=K ? x : 0, c = j<=K+1 ? x : 0;
+    WT[q*2] = v; WT[q*2+1] = c;
+    WS[q] = (int)wpair(v, c);
     return;
   }
   q -= n;
@@ -1392,7 +1413,7 @@ void nr_code(const NPar P, __global const uchar* D8, __global const ushort* REC,
 #endif
 #define PPI ((CMAX*NPM+CW-1)/CW)        // a work-item's pairs of weights in cs_rows (CW*PPI: all candidates' at most)
 #define NPM 34                          // a candidate's pairs at most: 32 contexts, the matches, the bias
-#define SWM 65                          // the streams' columns: the pool's contexts, the matches
+#define SWM 66                          // the streams' columns: the pool's contexts, the matches' two pairs (0 and 1; the bias and 2)
 #define CH 512                          // a task's bits at most
 #define FIRST 0x80000000u               // in a task's row: the first task of a row of several
 #define APMN ((256+65536+65536)*33)     // a candidate's final maps' entries
@@ -1413,6 +1434,21 @@ typedef struct { uint g, set, c0, nc, w0, pad[3]; } Sec;        // a part of a l
 #define LIVE (t_<min(P.cs, P.n-b_*P.cs))
 // a gradient sum as bk_upd reads GR (GLO, GHI)
 inline void gsplit(long s, int* lo, int* hi) { *lo = (int)s; *hi = (int)(s>>32)+(*lo<0); }
+// a row's sum of squares by candidate (bk_rsq, a pair's two below 2^45,
+// at most NPM of them): in local halves of 25 bits, exact in any order
+inline void rsq_add(__local uint* L, uint c, u64 x) { atomic_add(L+c, (uint)x&0x1FFFFFFu); atomic_add(L+CMAX+c, (uint)(x>>25)); }
+// then the candidates' V of the row (bk_rv) and their rates, in L[2*CMAX+c]
+inline void row_rates(uint rows, __global const Cand* CD, __local const uchar* lci, uint nc, uint row, int sh, __global const uint* ISQ, __global ulong* RV, __local uint* L) {
+  const uint lid = get_local_id(0);
+  if( lid<nc ) {
+    const uint c = lci[lid];
+    const size_t x = (size_t)c*rows+row;
+    const u64 v = bk_rv(RV[x], ((u64)L[CMAX+c]<<25)+L[c], sh, (uint)(2*CD[c].K+4));
+    RV[x] = v;
+    const uint vs = bk_rsh(v);
+    L[2*CMAX+c] = bk_rrate(ISQ[bk_risq(v, vs)], vs, (uint)CD[c].lr);
+  }
+}
 
 // fills n words from at with v
 __kernel void cs_fill(__global uint* A, ulong at, uint n, uint v) { const uint q = get_global_id(0); if( q<n ) A[at+q] = v; }
@@ -1484,11 +1520,13 @@ __kernel void cs_init(const CPar P, __global const Cand* CD, __global const usho
   const size_t nw = (size_t)P.nc*P.rows*P.wst;
   if( q<nw ) {
     const uint c = (uint)(q/((size_t)P.rows*P.wst)), k = (uint)(q%P.wst);
-    const int K = CD[c].K, v = k<(uint)K+1 ? (int)(((i64)5<<27)/(2*K)) : 0;
-    WT[q*2] = v; WT[q*2+1] = v; WV[q] = (int)(((uint)v>>16)|((uint)v&0xFFFF0000u)); GR[q] = 0;
+    const int K = CD[c].K, x = (int)(((i64)5<<27)/(2*K)), v = k<=(uint)K ? x : 0, h = k<=(uint)K+1 ? x : 0;     // (not the bias)
+    WT[q*2] = v; WT[q*2+1] = h; WV[q] = (int)(((uint)v>>16)|((uint)h&0xFFFF0000u)); GR[q] = 0;
     return;
   }
   q -= nw;
+  if( q<(size_t)P.nc*P.rows ) { GR[nw+q] = 0; return; }   // the rows' V (bk_rv), after the gradients
+  q -= (size_t)P.nc*P.rows;
   if( q<(size_t)P.nc*2048 ) { W2[q] = (int)(q&7)<P.sets ? (1<<28)/P.sets : 0; G2[q] = 0; return; }
   q -= (size_t)P.nc*2048;
   if( q<(size_t)P.nc*APMN ) { APM[q] = SQ[STFLIM+clip(((int)(q%33)-16)*128, STLIM)]; AACC[q] = 0; return; }
@@ -1512,16 +1550,18 @@ void cs_rows(const CPar P, __global const Sec* SC, uint nsec, __global const uch
              __global int* WT, __global int* WV, __global long* GR, __global short* O) {
   LMEM int lw[CMAX*NPM];                // by candidate: the row's weights, as pairs of their top halves
   LMEM ushort lcol[CMAX*NPM];           // and the pairs' columns
-  LMEM int lx[NBB*(SWM+1)];             // a round's bits: their inputs, and the bias (column SWM... sw)
+  LMEM int lx[NBB*(SWM+1)];             // a round's bits: their inputs (and 77 in column sw, not used)
   LMEM int ler[NBB*CMAX];               // the errors they learn from, by candidate
   LMEM uint lb[NBB];                    // a bit: its place in the epoch | sampled<<30 | the bit<<31
   LMEM uint lsl[CMAX+1];                // the task's candidates' first pairs, in turn
   LMEM uchar lci[CMAX];                 // the task's candidates
+  LMEM uint lsq[3*CMAX];                // by candidate: the row's sum of squares (rsq_add), then its rate
   const uint lid = get_local_id(0);
   TASK_OF
   const uint s = sc.set, row = P.so[s]+(tk.row&~FIRST), nc = sc.nc, sw = P.sw, swp = sw+1;
   const int sh = s==2 ? P.s2 : P.s1;
   if( lid<nc ) lci[lid] = CL[sc.c0+lid];
+  if( lid<2*CMAX ) lsq[lid] = 0;
   LOC;
   if( lid==0 ) { uint a = 0; for( uint i = 0; i<nc; i++ ) { lsl[i] = a; a += (uint)CD[lci[i]].np; } lsl[nc] = a; }
   for( uint q = lid; q<nc*NPM; q += CW ) {
@@ -1581,18 +1621,26 @@ void cs_rows(const CPar P, __global const Sec* SC, uint nsec, __global const uch
     }
     LOC;
   }
-  const uint u = tk.total, us = bk_isqs(u);
+  if( tk.cnt<tk.total ) {                                 // cs_upd steps the row
+    EACH(i, PPI) if( pk[i]<NPM ) {
+      const long sm = (long)(((ulong)(uint)gc[i]<<32)+(ulong)ga[i]);
+      if( sm ) atom_add(GR+((size_t)pc[i]*P.rows+row)*P.wst+pk[i], sm);
+    }
+    return;
+  }
+  int lo[PPI], hi[PPI];
   EACH(i, PPI) if( pk[i]<NPM ) {
-    const uint c = pc[i];
+    gsplit((long)(((ulong)(uint)gc[i]<<32)+(ulong)ga[i]), &lo[i], &hi[i]);
+    rsq_add(lsq, pc[i], bk_rsq(lo[i], sh)+bk_rsq(hi[i], sh));
+  }
+  LOC;
+  row_rates(P.rows, CD, lci, nc, row, sh, ISQ, (__global ulong*)(GR+(size_t)P.nc*P.rows*P.wst), lsq);
+  LOC;
+  EACH(i, PPI) if( pk[i]<NPM ) {
+    const uint c = pc[i], r = lsq[2*CMAX+c];
     const size_t q = ((size_t)c*P.rows+row)*P.wst+pk[i];
-    const long sm = (long)(((ulong)(uint)gc[i]<<32)+(ulong)ga[i]);
-    if( tk.cnt==tk.total ) {
-      const uint r = bk_wrate(ISQ[u>>(2*us)], us, (uint)CD[c].lr);
-      int lo, hi;
-      gsplit(sm, &lo, &hi);
-      const int a = bk_wstep(WT[q*2], lo, r, sh, P.lim), b = bk_wstep(WT[q*2+1], hi, r, sh, P.lim);
-      WT[q*2] = a; WT[q*2+1] = b; WV[q] = (int)(((uint)a>>16)|((uint)b&0xFFFF0000u));
-    } else if( sm ) atom_add(GR+q, sm);
+    const int a = bk_wstep(WT[q*2], lo[i], r, sh, P.lim), b = bk_wstep(WT[q*2+1], hi[i], r, sh, P.lim);
+    WT[q*2] = a; WT[q*2+1] = b; WV[q] = (int)(((uint)a>>16)|((uint)b&0xFFFF0000u));
   }
 }
 
@@ -1674,14 +1722,29 @@ void cs_upd(const CPar P, __global const Sec* SC, uint nsec, __global const ucha
   if( !(tk.row&FIRST) ) return;
   const uint s = sc.set, lr = tk.row&~FIRST, row = P.so[s]+lr, nc = sc.nc, u = tk.total, us = bk_isqs(u);
   const int sh = s==2 ? P.s2 : P.s1;
+  LMEM uint lsq[3*CMAX];                // as cs_rows'
+  LMEM uchar lci[CMAX];
+  if( lid<nc ) lci[lid] = CL[sc.c0+lid];
+  if( lid<2*CMAX ) lsq[lid] = 0;
+  LOC;
   for( uint q = lid; q<nc*NPM; q += CW ) {
-    const uint i = q/NPM, k = q-i*NPM, c = CL[sc.c0+i];
+    const uint i = q/NPM, k = q-i*NPM, c = lci[i];
+    if( k>=(uint)CD[c].np ) continue;
+    int lo, hi;
+    gsplit(GR[((size_t)c*P.rows+row)*P.wst+k], &lo, &hi);
+    rsq_add(lsq, c, bk_rsq(lo, sh)+bk_rsq(hi, sh));
+  }
+  LOC;
+  row_rates(P.rows, CD, lci, nc, row, sh, ISQ, (__global ulong*)(GR+(size_t)P.nc*P.rows*P.wst), lsq);
+  LOC;
+  for( uint q = lid; q<nc*NPM; q += CW ) {
+    const uint i = q/NPM, k = q-i*NPM, c = lci[i];
     if( k>=(uint)CD[c].np ) continue;
     const size_t x = ((size_t)c*P.rows+row)*P.wst+k;
     int lo, hi;
     gsplit(GR[x], &lo, &hi);
     GR[x] = 0;
-    const uint r = bk_wrate(ISQ[u>>(2*us)], us, (uint)CD[c].lr);
+    const uint r = lsq[2*CMAX+c];
     const int a = bk_wstep(WT[x*2], lo, r, sh, P.lim), b = bk_wstep(WT[x*2+1], hi, r, sh, P.lim);
     WT[x*2] = a; WT[x*2+1] = b; WV[x] = (int)(((uint)a>>16)|((uint)b&0xFFFF0000u));
   }
@@ -1828,7 +1891,7 @@ struct BankCl {
     if( z.w && z.lg>1 ) { def("LG", z.lg); o += " -DHOLD"; } def("KP", z.kp); def("SETS", z.s); def("H", z.h); def("E", z.e); def("AW", AW); def("MKB", MKB);
     def("PC", (4*mk+w-1)/w); def("PD", (blks*16+w-1)/w); def("BLKS", blks); def("MAXK", mk);
     def("PG", (4*z.s*(z.kp/2)+w-1)/w);
-    def("MAXM", BK_MAXM); def("ML0", int(BK_ML[0])); def("ML1", int(BK_ML[1])); def("MHB", BK_MHB);
+    def("MAXM", BK_MAXM); def("ML0", int(BK_ML[0])); def("ML1", int(BK_ML[1])); def("ML2", int(BK_ML[2])); def("MHB", BK_MHB); def("LMB", BK_LMB);
     def("MAPN", BK_MAPN); def("RUNN", BK_RUNN); def("MATN", BK_MATN);
     def("STLIM", ST_LIM); def("STFLIM", ST_FLIM); def("NETF", NET_F); def("F_N", F_N);
     static const char* fn[F_N] = {"F_B1", "F_B5", "F_W0", "F_W1", "F_W2", "F_CL", "F_I", "F_R", "F_RP", "F_LANE"};
@@ -2264,18 +2327,18 @@ struct BankCl {
     const size_t apms = size_t(256+65536+65536)*33, wts = size_t(P.rows-256)*KP;
     Need(TAB, size_t(slots)*64); Need(AK, (sums+8)*8); Need(AS, sums*32);
     Need(MAP, maps*4); Need(MST, (maps+size_t(K)*BK_RUNN)*2); Need(MACC, macc*4);
-    Need(WT, wts*4); Need(WS, wts*2); Need(GR, wts*4); Need(W2, 256*8*4); Need(G2, 256*8*4); Need(CNT, size_t(P.rows)*8);
+    Need(WT, wts*4); Need(WS, wts*2); Need(GR, wts*4+size_t(P.rows-256)*8); Need(W2, 256*8*4); Need(G2, 256*8*4); Need(CNT, size_t(P.rows)*8);
     Need(APM, apms*2); Need(AACC, apms*4);
-    Need(MHT, size_t(4*BK_MAXM)<<BK_MHB); Need(I1, size_t(nlp)*512); Need(I2, P.i2 ? size_t(nlp)*131072 : 64);
+    Need(MHT, (size_t(8)<<BK_MHB)+(size_t(nlp)<<(BK_LMB+2))); Need(I1, size_t(nlp)*512); Need(I2, P.i2 ? size_t(nlp)*131072 : 64);
     // the epoch's records, and the marks of its slots
     Need(RS, nr*K*8); Need(RT, nr*K*4); Need(RY, nr*4); Need(RJ, nr*8); Need(RM, nr*BK_MAXM*4); Need(PRF, prof ? size_t(nlp)*(kNpf+32)*8 : 64); Need(MRK, (size_t(1)<<MKB)/4);
     if( !D.ok ) return false;
     D.Finish();
     const double t0 = wall();
     Zero(kz, TAB, size_t(slots)*64); Zero(kz, AK, (sums+8)*8); Zero(kz, AS, sums*32); Zero(kz, MRK, (size_t(1)<<MKB)/4); Zero(kz, MACC, macc*4);
-    Zero(kz, GR, wts*4); Zero(kz, G2, 256*8*4); Zero(kz, CNT, size_t(P.rows)*8); Zero(kz, AACC, apms*4);
+    Zero(kz, GR, wts*4+size_t(P.rows-256)*8); Zero(kz, G2, 256*8*4); Zero(kz, CNT, size_t(P.rows)*8); Zero(kz, AACC, apms*4);
     if( prof ) Zero(kz, PRF, (size_t(nl)*(kNpf+32)*8+63)/64*64);
-    Zero(kz, MHT, size_t(4*BK_MAXM)<<BK_MHB); Zero(kz, I1, size_t(nlp)*512); if( P.i2 ) Zero(kz, I2, size_t(nlp)*131072);
+    Zero(kz, MHT, (size_t(8)<<BK_MHB)+(size_t(nlp)<<(BK_LMB+2))); Zero(kz, I1, size_t(nlp)*512); if( P.i2 ) Zero(kz, I2, size_t(nlp)*131072);
     const OclDev::Arg par(&P, sizeof(P));
     D.Run(ki, "bk_init", maps+wts/2+256*8+apms, 0, {par, b[MAP].m, b[MST].m, b[WT].m, b[WS].m, b[W2].m, b[APM].m, b[SQ].m, b[ST].m});
     for( const Prog* p : pc ) D.Args(p->k[0], "bk_code", 0, {par, b[LS].m, b[CX].m, b[D8].m, b[CODE].m, b[OUT].m, b[DUMP].m, b[TAB].m, b[MRK].m, b[MST].m, b[MACC].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[APM].m,
@@ -2338,7 +2401,7 @@ struct BankCl {
       // the updates' parts, one launch each with GSTT2_CL_SPLIT=1 (for -v's
       // table: the same work, a few more launches)
       const qword mark = ep%16==15 ? StepBytes(n, c.csize, t+eb) : 0;
-      const size_t up[7] = {ne*2*K, maps, wts/2, 256*8, ne*8, ne*BK_MAXM, size_t(P.rows)}, ap[4] = {(size_t(1)<<P.ab)+(size_t(1)<<(P.ab2-3)), 256*33, ne*8, (size_t(1)<<MKB)/256};
+      const size_t up[7] = {ne*2*K, maps, size_t(P.rows-256), 256*8, ne*8, ne*BK_MAXM, size_t(P.rows)}, ap[4] = {(size_t(1)<<P.ab)+(size_t(1)<<(P.ab2-3)), 256*33, ne*8, (size_t(1)<<MKB)/256};
       static const char* const un[7] = {"bk_upd: slots", "bk_upd: maps", "bk_upd: weights", "bk_upd: 2nd layer", "bk_upd: final maps", "bk_upd: matches", "bk_upd: counts"};
       static const char* const an[4] = {"bk_apl: slots", "bk_apl: map 0", "bk_apl: maps 1-2", "bk_apl: marks"};
       D.Args(ku, "bk_upd", 23, {t, eb, ep});
@@ -2554,7 +2617,7 @@ struct BankCl {
     }
   }
   // ---- the search's mixers (PART 4): DevCost's costs of many candidates at once ----
-  enum { CS_CW = 256, CS_CMAX = 64, CS_NPM = 34, CS_SW = BK_POOL+1, CS_CH = 512, CS_NG = 24 };
+  enum { CS_CW = 256, CS_CMAX = 64, CS_NPM = 34, CS_SW = BK_POOL+2, CS_CH = 512, CS_NG = 24 };
   static const uint CS_APMN = (256+65536+65536)*33;
   struct CPar {
     uint nl, cs, n, T, sw, nh, ne;
@@ -2752,7 +2815,7 @@ struct BankCl {
       const int K = int(c[i].ctx.size());
       x.K = K; x.np = K+2; x.lr = c[i].lr; x.lr2 = c[i].lr2;
       for( int k = 0; k<K; k++ ) x.col[k] = c[i].ctx[k];
-      x.col[K] = BK_POOL; x.col[K+1] = CS_SW;
+      x.col[K] = BK_POOL; x.col[K+1] = BK_POOL+1;
       wst = std::max(wst, uint(x.np));
     }
     // the parts of a launch: sets 0, 1, 3, 4 for all candidates, set 2 by key
@@ -2786,12 +2849,12 @@ struct BankCl {
     CPar P = SrchPar();
     P.nc = uint(nc); P.wst = wst;
     const size_t nw = size_t(nc)*P.rows*wst;
-    Need(CWT, nw*8); Need(CWV, nw*4); Need(CGR, nw*8); Need(CW2, size_t(nc)*2048*4); Need(CG2, size_t(nc)*2048*4);
+    Need(CWT, nw*8); Need(CWV, nw*4); Need(CGR, (nw+size_t(nc)*P.rows)*8); Need(CW2, size_t(nc)*2048*4); Need(CG2, size_t(nc)*2048*4);
     Need(CAPM, size_t(nc)*CS_APMN*2); Need(CAACC, size_t(nc)*CS_APMN*4);
     Need(CO, size_t(sr.nl)*sr.base.B*8*S*nc*2); Need(CJJF, size_t(sr.nl)*sr.base.B*8*nc); Need(CCOST, size_t(nc)*8);
     if( !D.ok ) return false;
     const OclDev::Arg par(&P, sizeof(P));
-    D.Run(p->k[4], "cs_init", nw+size_t(nc)*2048+size_t(nc)*CS_APMN+nc, 0,
+    D.Run(p->k[4], "cs_init", nw+size_t(nc)*P.rows+size_t(nc)*2048+size_t(nc)*CS_APMN+nc, 0,
           {par, b[CCD].m, b[SQ].m, b[CWT].m, b[CWV].m, b[CGR].m, b[CW2].m, b[CG2].m, b[CAPM].m, b[CAACC].m, b[CCOST].m});
     const cl_kernel kr = p->k[5], km = p->k[6], ku = p->k[7], ka = p->k[8];
     D.Args(kr, "cs_rows", 1, {b[CSEC].m, nsec, b[CCL].m, b[CCD].m, b[CTK].m, b[CPERM].m, b[CSTR].m, b[CD8].m, b[SQ].m, b[ISQ].m, b[CWT].m, b[CWV].m, b[CGR].m, b[CO].m});

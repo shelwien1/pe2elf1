@@ -229,7 +229,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
     // ---- the matches ----
     uint now[MAXM];
     EACH(m, MAXM) {
-      const uint mn = m ? ML1 : ML0;
+      const uint mn = m==0 ? ML0 : m==1 ? ML1 : ML2;
       if( t ) {
         if( ml[m] ) { if( ms[m]==ch ) { mt[m]++; ml[m] = min(ml[m]+1, 400u); } else ml[m] = 0; }
         if( !ml[m] && mc[m] ) {                            // looked up a byte ago: does it agree?
@@ -247,9 +247,20 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       }
       uint x = bk_mix((uint)m, b1);
       if( mn==8 ) x = bk_mix(x, b5);
+      if( m==2 ) {                                         // the lane's own table, at once
+        SEG(uint, O_RM)[rec*MAXM+m] = ~0u;
+        mc[m] = 0;
+        if( t>=mn ) {
+          __global uint* const lt = SEG(uint, O_MHT)+(2u<<MHB)+(b<<LMB)+(bk_mhash(x)>>(32-LMB));
+          const uint pv = *lt;
+          if( !ml[m] && pv ) mc[m] = pv*p->nl+b+1;
+          *lt = t;
+        }
+      } else {
       x = t>=mn ? bk_mhash(x)>>(32-MHB) : ~0u;
       SEG(uint, O_RM)[rec*MAXM+m] = x;
       mc[m] = t>=mn && !ml[m] ? SEG(const uint, O_MHT)[((uint)m<<MHB)+x] : 0;
+      }
       ms[m] = ml[m] ? D[mb[m]+mt[m]] : 0;
       now[m] = ml[m] ? (1u<<31)|(bk_mlq(ml[m])<<8)|ms[m] : 0;
     }
@@ -370,7 +381,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       MPT(4)
       uint mr[MAXM];                    // the matches' entries, + 1<<31 if they say 1; ~0: none
       {
-        int v[2];
+        int v[MAXM];
         EACH(m, MAXM) {
           const uint w = now[m], sy = w&255, bit = (sy>>(7-bt))&1;
           const bool on = w && ((sy|256)>>(8-bt))==c0;
@@ -380,7 +391,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
           mr[m] = on ? (e+KC*MAPK-KC*MAPS)|(bit<<31) : ~0u;
         }
         x[KC] = (v[0]&0xFFFF)|(v[1]<<16);
-        x[KC+1] = 77;
+        x[KC+1] = 77|(v[2]<<16);
       }
       // ---- the first layer ----
       uint row[SETS];
@@ -480,7 +491,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
 #if WG(8)
         if( s==0 && bt<WAGGB ) {                           // (the same for all of am)
           EACH(j, NP) {
-            const int a = bk_grad((short)x[j], e, p->s1), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, p->s1);
+            const int a = bk_grad((short)x[j], e, p->s1), c = bk_grad(x[j]>>16, e, p->s1);
 #ifdef cl_khr_int64_base_atomics
             const ulong v = w_sum2(am, pl, ((ulong)(uint)c<<32)+(ulong)(long)a);
             if( ld && v ) atom_add((__global long*)(GR+(row[0]*KP2+j)*2), (long)v);
@@ -492,7 +503,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
         } else
 #endif
         if( e && !NA(2) ) EACH(j, NP) {
-          const int sh = s==2 ? p->s2 : p->s1, a = bk_grad((short)x[j], e, sh), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, sh);
+          const int sh = s==2 ? p->s2 : p->s1, a = bk_grad((short)x[j], e, sh), c = bk_grad(x[j]>>16, e, sh);
           if( a|c ) { GADD(row[s]*KP2+j, a, c); X2G(GADD(row[s]*KP2+j, (int)zz, (int)zz)); X2E(GADD(sr*KP2+j, (int)zz, (int)zz)); }
         }
       }
@@ -600,7 +611,7 @@ struct ManyCl {
   // the device memory of a segment, about
   static qword Bytes(const BankCfg& c, uint n) {
     const int nl = int(NChunks(n, c.csize));
-    return TableBytes(c, nl)+(BankCl::CtxUses2(c) ? qword(nl)<<17 : 0)+(qword(80)<<20)+n*2;
+    return TableBytes(c, nl)+(BankCl::CtxUses2(c) ? qword(nl)<<17 : 0)+(qword(nl)<<(BK_LMB+2))+(qword(80)<<20)+n*2;
   }
   static qword Room(const OclDev& D) { return D.gmem/16*15-(qword(256)<<20); }
 
@@ -617,7 +628,7 @@ struct ManyCl {
     size_t sz[NO_];
     sz[NH] = size_t(3)*H*H; sz[NO] = size_t(H)*(E+2); sz[NV] = size_t(256)*E; sz[NC] = 256*8; sz[TID] = 512; sz[FORCE] = 256; sz[SYM] = 256; sz[NX] = size_t(256)*3*H*8;
     sz[MST] = (maps+size_t(K)*BK_RUNN)*2; sz[W2] = 256*8*4; sz[G2] = 256*8*4; sz[CNT] = size_t(rows)*8; sz[WS] = wts*2; sz[MACC] = maps*32; sz[MRK] = (size_t(1)<<BankCl::MKB)/4;
-    sz[RY] = nr*4; sz[RJ] = nr*8; sz[RM] = nr*BK_MAXM*4; sz[RT] = nr*K*4; sz[RS] = nr*K*8; sz[I1] = size_t(z.nl)*512; sz[GR] = wts*4; sz[MHT] = size_t(4*BK_MAXM)<<BK_MHB;
+    sz[RY] = nr*4; sz[RJ] = nr*8; sz[RM] = nr*BK_MAXM*4; sz[RT] = nr*K*4; sz[RS] = nr*K*8; sz[I1] = size_t(z.nl)*512; sz[GR] = wts*4+size_t(rows-256)*8; sz[MHT] = (size_t(8)<<BK_MHB)+(size_t(z.nl)<<(BK_LMB+2));
     sz[APM] = apms*2; sz[WT] = wts*4; sz[MAP] = maps*4; sz[AK] = sums*8; sz[AS] = sums*32; sz[AACC] = apms*4;
     p.seg = 0;
     for( int k = 0; k<NO_; k++ ) { p.at[k] = p.seg; p.seg += (sz[k]+255)/256*256; }
@@ -814,7 +825,7 @@ struct ManyCl {
       size_t up[7] = {}, ap[4] = {};
       for( const Par& P : pp ) {
         const size_t ne = size_t(P.nl)*eb;
-        const size_t u[7] = {ne*2*K, maps, wts/2, 256*8, ne*8, ne*BK_MAXM, size_t(P.rows)}, a[4] = {(size_t(1)<<P.ab)+(size_t(1)<<(P.ab2-3)), 256*33, ne*8, (size_t(1)<<BankCl::MKB)/256};
+        const size_t u[7] = {ne*2*K, maps, size_t(P.rows-256), 256*8, ne*8, ne*BK_MAXM, size_t(P.rows)}, a[4] = {(size_t(1)<<P.ab)+(size_t(1)<<(P.ab2-3)), 256*33, ne*8, (size_t(1)<<BankCl::MKB)/256};
         size_t su = 0, sa = 0, nu = 0, na = 0;
         for( size_t x : u ) su += x;
         for( size_t x : a ) sa += x;
