@@ -802,24 +802,27 @@ struct NetClBatch {
     int off[NT_N], gb[NT_GRPS+1];
     return Layout(s, off, gb);
   }
-  // lanes per work-group (a work-item's row for each of them: a weight is
-  // loaded once for all).  Fewer loads go through the caches with more; a
-  // GPU needs enough work-groups for its compute units: 1 lane a work-group
-  // for one segment, up to 4 once there are two work-groups a compute unit
-  // (an RTX 3090 takes 4 from 11 segments of 64 lanes a step on).  A CPU: 4.
-  // GSTT2_CL_LB=N sets it
+  // lanes per work-group (a weight is loaded once for all), in LP groups (a
+  // work-item's row for each lane of its group).  Fewer loads go through the
+  // caches with more lanes; a GPU needs enough work-groups for its compute
+  // units: 1 lane a work-group for one segment, up to 8 once there are two
+  // work-groups a compute unit, in 2 groups (a V100: enwik8's 29 segments at
+  // once, 8 in 2: fwdbwd 1624 us a launch; 4 in 1: 2409; 4 in 2: 1639; 8 in
+  // 4: 1857; 16 in 4: 2276).  A CPU: 4 in 1.  GSTT2_CL_LB=N (1 to 16) and
+  // GSTT2_CL_LP=N set them; NVIDIA's driver runs this kernel's work-groups up
+  // to 256 (h64: 4 groups)
   static int DefaultLB(const OclDev& D, int h, int slots, int nlp) {
     (void)h;
     int lb = 4;
-    if( D.type&CL_DEVICE_TYPE_GPU ) for( lb = 4; lb>1 && slots*nlp/lb<2*int(D.cu); lb /= 2 ) {}
+    if( D.type&CL_DEVICE_TYPE_GPU ) for( lb = 8; lb>1 && slots*nlp/lb<2*int(D.cu); lb /= 2 ) {}
     if( const char* e = getenv("GSTT2_CL_LB") ) lb = std::max(1, std::min(16, atoi(e)));
     while( nlp%lb ) lb /= 2;
     return lb;
   }
-  // groups of lanes a work-group (GSTT2_CL_LP=N): 1
   static int DefaultLP(const OclDev& D, int h, int lb) {
-    int lp = getenv("GSTT2_CL_LP") ? std::max(1, atoi(getenv("GSTT2_CL_LP"))) : 1;
-    while( lp>1 && (lb%lp || size_t(h*lp)>D.maxwg) ) lp /= 2;
+    int lp = D.type&CL_DEVICE_TYPE_GPU ? 2 : 1;
+    if( const char* e = getenv("GSTT2_CL_LP") ) lp = std::max(1, atoi(e));
+    while( lp>1 && (lb%lp || size_t(h*lp)>std::min<size_t>(D.maxwg, 256)) ) lp /= 2;
     return lp;
   }
   // the slots a launch can take: SP's size within the device's argument
@@ -861,7 +864,17 @@ struct NetClBatch {
     LB = DefaultLB(D, h, S, NLP);
     LP = DefaultLP(D, h, LB);
     const std::string xo = (nv && (stcs || FbProf()) ? " -DASM=asm" : "")+std::string(stcs ? " -DSTCS" : "")+(FbProf() ? " -DFBPROF" : "");
-    cl_program pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS, LP)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
+    cl_program pr = 0;
+    for( ;; ) {
+      pr = D.Program(kNetClSrc, Options(D, h, e, T0.o.T, LB, NLP, MS, NPS, LP)+xo, false, std::string("net")+(stcs ? "-cs" : "")+(FbProf() ? "-fbprof" : ""));
+      if( !pr || LP==1 ) break;
+      // fewer groups if the driver runs fewer work-items of fwdbwd (registers)
+      cl_int er = CL_SUCCESS;
+      size_t wg = 0;
+      if( cl_kernel k = p_clCreateKernel(pr, "net_fwdbwd", &er) ) { p_clGetKernelWorkGroupInfo(k, D.dev, CL_KERNEL_WORK_GROUP_SIZE, sizeof(wg), &wg, 0); p_clReleaseKernel(k); }
+      if( er==CL_SUCCESS && wg>=size_t(h*LP) ) break;
+      LP /= 2;
+    }
     if( T0.o.verbose ) say("opencl: %d segment(s) trained at once, %d lane(s) a work-group in %d group(s)\n", S, LB, LP);
     if( !pr ) return false;
     kq = D.Kernel(pr, "net_quant", 0); kst = D.Kernel(pr, "net_stats", 256); kfb = D.Kernel(pr, "net_fwdbwd", size_t(h*LP));
@@ -1145,11 +1158,11 @@ static bool NetClFits(const std::vector<NetTrainer*>& Ts) {
 static void NetClListKernels(OclDev* D, FILE* f) {
   const int h = 64, e = 32, ms = NetClBatch::MaxSlots(*D);
   const int fill = (D->type&CL_DEVICE_TYPE_GPU) ? std::max(1, std::min(int(D->cu)*16*4/64, ms)) : 1;
-  const int lb1 = NetClBatch::DefaultLB(*D, h, 1, 64), lb = NetClBatch::DefaultLB(*D, h, fill, 64);
-  cl_program pr = D->Program(kNetClSrc, NetClBatch::Options(*D, h, e, 32, lb, 64, ms, NetClBatch::MaxWeights(h, e)), false, "net");
+  const int lb1 = NetClBatch::DefaultLB(*D, h, 1, 64), lb = NetClBatch::DefaultLB(*D, h, fill, 64), lp = NetClBatch::DefaultLP(*D, h, lb);
+  cl_program pr = D->Program(kNetClSrc, NetClBatch::Options(*D, h, e, 32, lb, 64, ms, NetClBatch::MaxWeights(h, e), lp), false, "net");
   if( !pr ) { fprintf(f, "        trainer kernels    do not build here\n"); return; }
   fprintf(f, "        trainer (h%d e%d, 64 lanes a step; segments at once: %d by default, up to %d; lanes a work-group:"
-          " %d for one segment, %d for %d):\n", h, e, fill, ms, lb1, lb, fill);
+          " %d for one segment, %d in %d group(s) for %d):\n", h, e, fill, ms, lb1, lb, lp, fill);
   static const char* names[] = {"net_quant", "net_stats", "net_fwdbwd", "net_eval", "net_wgrad", "net_wgemm", "net_update", "net_step"};
   for( const char* nm : names ) {
     cl_int er = CL_SUCCESS;
