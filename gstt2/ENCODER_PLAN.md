@@ -684,6 +684,29 @@ Bank alone (`banktest`, the encoder's contexts, rate and lanes for each
 file), GST5 against GST4: enwik8's first 3.4 MB −1.07%, x86 −0.73%, samba
 −0.55%, xml −1.35%, dickens −0.39%, mr −0.38%, osdb −0.32%, nci −1.29%.
 
+On the V100 (8f31ec5, the same options as section 9): enwik8 codes to
+21,273,284 bytes (−0.82% against 21,448,554) in 295.8 s (276.65 s
+before: 94%); the search took 81.0 s (64.1), training 186.9 s. Decoding,
+warm, 3 runs each: 5.54 s, 18.6 MB/s on the device, against GST4's 5.01 s,
+20.6 MB/s (90%). The short archive of section 9 (`-m 0 -e 4 -E 2`):
+21,675,942 bytes against 21,888,778 (−0.97%), 18.8 MB/s against 21.1.
+A launch of `bm_code` (7 segments) takes 2,050 µs against 1,948, `bk_upd`
+432 µs against 366 (the rows' mean squares), `bk_apl` the same; the longer
+start epochs make 1,280 ramp launches of each instead of 320.
+
+**crc32c in place of the hashes** (`bk_mix`, `bk_fin`, `bk_h2`, `bk_ah2`,
+`bk_mhash`), tried on the host's bank: crc32c alone, or crc32c to combine
+and one multiplication to finish. On the 8 files above the sizes moved by
+−0.02% and +0.03% in all (−0.15% to +0.07% a file), noise; the host's
+decoding was 0 to 5% faster. GPUs have no instruction for it:
+`tools/hashbench` (bm_code's hashes for a byte: 8 contexts and their second
+halves, the final map's context for 8 bits) on the V100 gives 0.26 µs a
+byte for all lanes now, 2.5 µs with a table of 4 x 256 in local memory, 1.5
+µs with crc32c and a multiplication, 47 to 107 µs from constant memory
+(the lanes' different addresses serialize), 13 µs bit by bit. A byte of
+`bm_code` takes about 256 µs, so the local table would cost about 1%
+and 4 KB of local memory a work-group, for nothing: not done.
+
 Not done: 4 places for a slot (−0.01% to −0.25% more in the lab, two more
 loads a lookup in the decoder), a new slot that learns from all its
 lookups (−0.03% to −0.21%; `bk_upd` would need a second pass to match
