@@ -100,6 +100,7 @@ typedef struct {
   uint ws, mz;                          // the nodes' map counts bit b of a byte in its copy b>>ws, of mz entries
   int s1, s2, lim;                      // BRule's
   uint tq, tz, l0, d0, i20;             // MANY: the buffer of the slots, its slot of zeros; the first lane, the first byte, the first entry of I2
+  uint ss, sw, sm;                      // STREAMS: a lane's bytes in them (the search's sample), the columns, the matches' column
 } Par;
 typedef struct { uint seed, f[3], m[3], off, bits, pad[3]; } Ctx;
 typedef struct {
@@ -201,6 +202,9 @@ inline int2 ld2(__global const int4* p) { return *(__global const int2*)p; }
 #define STATE_REGS(a) int2 a[H/8]; EACH(j_, H/8) a[j_] = lh.v[j_]
 #endif
 inline int clip(int x, int l) { return x<-l ? -l : x>l ? l : x; }
+// a coded bit's cost in 1/65536 bit, q its probability: a costing run's
+// (bk_code) and the search's (cs_mix) alike
+inline uint bk_bitcost(uint q) { return (uint)(65536.0f*16-65536.0f*log2((float)q)+0.5f); }
 // a slot's use count
 inline uint used(uint w0, uint w1) { return w0 ? (w1>>2)&1023 : 0; }
 // node nd of a half byte: its depth, its number in the byte's tree
@@ -298,7 +302,11 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
              __global const short* TID, __global const char* FORCE, __global const uchar* SYM,
              __global const i64* NX, __global const int4* NH, __global const int4* NO, __global const int4* NV, __global const i64* NC,
              __global uint* RS, __global ushort* RT, __global uint* RY, __global uchar* RJ, __global uint* RM, __global ulong* PRF,
-             uint t0, uint eb, uint ep) {
+             uint t0, uint eb, uint ep
+#ifdef STREAMS
+             , __global uint* STR, __global uchar* SCF
+#endif
+             ) {
   // the lane's local memory (LG>1: each lane its own; the names below are its)
   LMEM Inputs lx_[LG];               // by node, the first layer's inputs
   LMEM State lh_[LG], lrh_[LG];
@@ -587,6 +595,26 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
       }
       LOC;
       TICK(2);
+#ifdef STREAMS
+      // the search's streams (PART 4): by bit of the sample (t*lanes+lane)*8 +
+      // bit, a column a pool context (CX's pad[0]) and the matches' (P.sm):
+      // the inputs of the node on the byte's way; and the classes of the
+      // half's four, a byte a context
+      if( act && t<P.ss ) {
+        const uint nb = 16|(hf ? y&15 : y>>4);
+        const size_t bi = ((size_t)t*P.nl+b)*8+hf*4;
+        TASKS(q, 4*K+4, 0) {
+          const uint dd = q&3, k = q>>2, nd = nb>>(4-dd);
+          if( k<(uint)K ) STR[(bi+dd)*P.sw+CX[k].pad[0]] = lx.i[nd*KP2+k];
+          else if( k==(uint)K ) STR[(bi+dd)*P.sw+P.sm] = lx.i[nd*KP2+K];
+        }
+        TASKS(k, K, 0) {
+          uint v = 0;
+          EACH(dd, 4) v |= ((lmi[(nb>>(4-dd))*MAXK+k]>>28)&3)<<(2*dd);
+          SCF[(size_t)CX[k].pad[0]*P.ss*P.nl*2+((size_t)t*P.nl+b)*2+hf] = (uchar)v;
+        }
+      }
+#endif
       // ---- the first layer: load the weights, then the products ----
       // this work-item's products: for a node (0: none), 16 inputs (part dp) of a weight set
       int dn[PD], ds[PD], dp[PD];
@@ -686,7 +714,7 @@ void bk_code(const Par P, __global Lane* LS, __constant Ctx* CX, __global uchar*
           else {
             const uint pr = lpr[nd];
             if( P.dump ) DUMP[(size_t)i*8+bt] = (ushort)pr;   // the bank's p: a dump has no network
-            if( P.mode==0 ) st.cost += (uint)(65536.0f*16-65536.0f*log2((float)(bit ? pr : 65536-pr))+0.5f);
+            if( P.mode==0 ) st.cost += bk_bitcost(bit ? pr : 65536-pr);
             else {
               // (ac.inc) the 1 has the range's lower part
               const uint r = mul_hi(rg, pr<<16);
@@ -1343,6 +1371,349 @@ void nr_code(const NPar P, __global const uchar* D8, __global const ushort* REC,
   if( lid==0 ) { LST[b*5] = sp; LST[b*5+2] = (uint)lw; LST[b*5+3] = (uint)(lw>>32); LST[b*5+4] = rg; }
 }
 #endif
+#if PART==4
+// ---------------------------------------------------------------------------
+// The search's mixers (gstt2.cpp: BankCosts).  What a context gives the mixer
+// depends on the data alone (bank.inc: The bank), so bk_code writes it once a
+// segment for the pool's contexts (STREAMS): by bit of the sample, a column a
+// context.  A step's candidates then run as mixers only, all of them at once.
+// An epoch's bits go by the row they use, of each weight set: the rows of
+// sets 0, 1, 3 and 4 depend on the data, set 2's on the candidate's contexts
+// 2-6 (its key).  A work-group takes a task, up to CH bits of one row, for all
+// candidates: the outputs, and the row's gradients, which add up there and
+// step the row (several tasks of one row: by atomics, then cs_upd).  The
+// second layer and final map 0 go by the partial byte (set 0's rows), maps 1
+// and 2 by atomics, as bk_code's.  All of it bk_code's integers, so the costs
+// are DevCost's to the bit.  Needs 64-bit atomics.
+#define CW 256                          // work-items a work-group
+#define NBB 32                          // bits a round of cs_rows
+#define PPI 12                          // a work-item's pairs of weights in cs_rows (CW*PPI: all candidates' at most)
+#define CMAX 64                         // candidates at most
+#define NPM 34                          // a candidate's pairs at most: 32 contexts, the matches, the bias
+#define SWM 65                          // the streams' columns: the pool's contexts, the matches
+#define CH 2048                         // a task's bits at most
+#define FIRST 0x80000000u               // in a task's row: the first task of a row of several
+#define APMN ((256+65536+65536)*33)     // a candidate's final maps' entries
+typedef struct {
+  uint nl, cs, n, T, sw, nh, ne;        // lanes, lane length, bytes; the sample's bytes a lane; the streams' columns; halves (T*nl*2); epochs
+  int sets, R, gs, gl, s1, s2, lim;     // weight sets; record; BankCfg's gt, gn as bk_code has them; BRule's
+  uint nc, rows, wst;                   // candidates; the first layer's rows; a row's pairs, as stored
+  uint e, t0, eb, base, tm, nb;         // the epoch: number, first byte, bytes, first bit; tasks an epoch, at most; bits in all
+  uint g, set, k[5];                    // cs_key: the grouping, its set, set 2's columns
+  uint so[8];                           // the sets' first rows
+} CPar;
+typedef struct { int K, np, lr, lr2; ushort col[NPM]; } Cand;   // a candidate: contexts, pairs, rates, the pairs' columns
+typedef struct { uint row, start, cnt, total; } Task;           // a row (| FIRST); its bits in PERM; of the row's in the epoch
+typedef struct { uint g, set, c0, nc, w0, pad[3]; } Sec;        // a part of a launch: grouping, set, candidates (CL), first work-group
+
+// the bit at index bi: byte t of lane b, bit bt; whether the lane has it
+#define BIT_AT(bi) const uint t_ = (bi)/(P.nl*8), r_ = (bi)-t_*P.nl*8, b_ = r_>>3, bt_ = r_&7, i_ = b_*P.cs+t_
+#define LIVE (t_<min(P.cs, P.n-b_*P.cs))
+// a gradient sum as bk_upd reads GR (GLO, GHI)
+inline void gsplit(long s, int* lo, int* hi) { *lo = (int)s; *hi = (int)(s>>32)+(*lo<0); }
+
+// fills n words from at with v
+__kernel void cs_fill(__global uint* A, ulong at, uint n, uint v) { const uint q = get_global_id(0); if( q<n ) A[at+q] = v; }
+
+// a grouping's rows: each bit's, and their counts by epoch
+__kernel void cs_key(const CPar P, __global const uchar* D8, __global const uchar* SCF, __global const uint* EPI, __global ushort* ROW, __global uint* HIST) {
+  const uint bi = get_global_id(0);
+  if( bi>=P.nb ) return;
+  BIT_AT(bi);
+  if( !LIVE ) return;
+  const uint y = D8[i_], c1 = t_ ? D8[i_-1] : 0, c2 = t_>1 ? D8[i_-2] : 0;
+  uint row;
+  if( P.set==0 ) row = (y|256)>>(8-bt_);
+  else if( P.set==1 ) row = c1*8+bt_;
+  else if( P.set==3 ) row = c2*8+bt_;
+  else if( P.set==4 ) row = ((uint)P.R && t_>=(uint)P.R ? D8[i_-P.R] : 0)*8+bt_;
+  else {                                                   // set 2: confrow
+    const size_t h = ((size_t)t_*P.nl+b_)*2+(bt_>>2);
+    row = 0;
+    EACH(j, 5) row = row*4+((SCF[(size_t)P.k[j]*P.nh+h]>>(2*(bt_&3)))&3);
+  }
+  ROW[bi] = (ushort)row;
+  atomic_inc(HIST+((size_t)P.g*P.ne+EPI[t_])*2048+row);
+}
+// an epoch's rows in turn: where their bits go, and their tasks
+__kernel WGSIZE(CW)
+void cs_scan(const CPar P, __global const uint* EPB, __global uint* HIST, __global uint* NT, __global Task* TK) {
+  LMEM uint ls[CW], lt[CW];
+  const uint e = get_group_id(0), lid = get_local_id(0), nr = P.set==0 ? 256 : P.set==2 ? 1024 : 2048, per = nr/CW;
+  __global uint* HS = HIST+((size_t)P.g*P.ne+e)*2048;
+  uint c[8], s = 0, n = 0;
+  EACH(j, 8) { c[j] = (uint)j<per ? HS[lid*per+j] : 0; s += c[j]; n += (c[j]+CH-1)/CH; }
+  ls[lid] = s; lt[lid] = n;
+  LOC;
+  for( uint d = 1; d<CW; d <<= 1 ) {
+    const uint a = lid>=d ? ls[lid-d] : 0, x = lid>=d ? lt[lid-d] : 0;
+    LOC;
+    ls[lid] += a; lt[lid] += x;
+    LOC;
+  }
+  uint off = EPB[e]*P.nl*8+ls[lid]-s, tp = lt[lid]-n;
+  __global Task* T = TK+((size_t)P.g*P.ne+e)*P.tm;
+  EACH(j, 8) if( (uint)j<per ) {
+    const uint r = lid*per+j, m = c[j], k = (m+CH-1)/CH;
+    for( uint q = 0; q<k; q++ ) {
+      Task x;
+      x.row = r|(k>1 && !q ? FIRST : 0); x.start = off+q*CH; x.cnt = min((uint)CH, m-q*CH); x.total = m;
+      T[tp+q] = x;
+    }
+    HS[r] = off;
+    off += m; tp += k;
+  }
+  if( lid==CW-1 ) NT[P.g*P.ne+e] = lt[CW-1];
+}
+// the bits to their places
+__kernel void cs_scat(const CPar P, __global const uint* EPI, __global const ushort* ROW, __global uint* HIST, __global uint* PERM) {
+  const uint bi = get_global_id(0);
+  if( bi>=P.nb ) return;
+  BIT_AT(bi);
+  if( !LIVE ) return;
+  const uint pos = atomic_inc(HIST+((size_t)P.g*P.ne+EPI[t_])*2048+ROW[bi]);
+  PERM[(size_t)P.g*P.nb+pos] = bi;
+}
+
+// the candidates' mixers before the first byte, as bk_init has them
+__kernel void cs_init(const CPar P, __global const Cand* CD, __global const ushort* SQ, __global int* WT, __global int* WV, __global long* GR,
+                      __global int* W2, __global int* G2, __global ushort* APM, __global uint* AACC, __global ulong* COST) {
+  size_t q = get_global_id(0);
+  const size_t nw = (size_t)P.nc*P.rows*P.wst;
+  if( q<nw ) {
+    const uint c = (uint)(q/((size_t)P.rows*P.wst)), k = (uint)(q%P.wst);
+    const int K = CD[c].K, v = k<(uint)K+1 ? (int)(((i64)5<<27)/(2*K)) : 0;
+    WT[q*2] = v; WT[q*2+1] = v; WV[q] = (int)(((uint)v>>16)|((uint)v&0xFFFF0000u)); GR[q] = 0;
+    return;
+  }
+  q -= nw;
+  if( q<(size_t)P.nc*2048 ) { W2[q] = (int)(q&7)<P.sets ? (1<<28)/P.sets : 0; G2[q] = 0; return; }
+  q -= (size_t)P.nc*2048;
+  if( q<(size_t)P.nc*APMN ) { APM[q] = SQ[STFLIM+clip(((int)(q%33)-16)*128, STLIM)]; AACC[q] = 0; return; }
+  q -= (size_t)P.nc*APMN;
+  if( q<P.nc ) COST[q] = 0;
+}
+
+// a work-group's part (sc) and task (tk) of an epoch's launch; false: none
+#define TASK_OF \
+  const uint wg = get_group_id(0); \
+  uint si = 0; \
+  while( si+1<nsec && wg>=SC[P.e*nsec+si+1].w0 ) si++; \
+  const Sec sc = SC[P.e*nsec+si]; \
+  const Task tk = TK[((size_t)sc.g*P.ne+P.e)*P.tm+wg-sc.w0];
+
+// the first layer, a task of one row of set sc.set: the candidates' outputs
+// of its bits (O), their gradients; the row's step if the task has all of its bits
+__kernel WGSIZE(CW)
+void cs_rows(const CPar P, __global const Sec* SC, uint nsec, __global const uchar* CL, __global const Cand* CD, __global const Task* TK,
+             __global const uint* PERM, __global const int* STR, __global const uchar* D8, __global const ushort* SQ, __global const uint* ISQ,
+             __global int* WT, __global int* WV, __global long* GR, __global short* O) {
+  LMEM int lw[CMAX*NPM];                // by candidate: the row's weights, as pairs of their top halves
+  LMEM ushort lcol[CMAX*NPM];           // and the pairs' columns
+  LMEM int lx[NBB*(SWM+1)];             // a round's bits: their inputs, and the bias (column SWM... sw)
+  LMEM int ler[NBB*CMAX];               // the errors they learn from, by candidate
+  LMEM uint lb[NBB];                    // a bit: its place in the epoch | sampled<<30 | the bit<<31
+  LMEM uint lsl[CMAX+1];                // the task's candidates' first pairs, in turn
+  LMEM uchar lci[CMAX];                 // the task's candidates
+  const uint lid = get_local_id(0);
+  TASK_OF
+  const uint s = sc.set, row = P.so[s]+(tk.row&~FIRST), nc = sc.nc, sw = P.sw, swp = sw+1;
+  const int sh = s==2 ? P.s2 : P.s1;
+  if( lid<nc ) lci[lid] = CL[sc.c0+lid];
+  LOC;
+  if( lid==0 ) { uint a = 0; for( uint i = 0; i<nc; i++ ) { lsl[i] = a; a += (uint)CD[lci[i]].np; } lsl[nc] = a; }
+  for( uint q = lid; q<nc*NPM; q += CW ) {
+    const uint i = q/NPM, k = q-i*NPM, c = lci[i];
+    const uint np = (uint)CD[c].np;
+    lcol[c*NPM+k] = k<np ? CD[c].col[k] : 0;
+    lw[c*NPM+k] = k<np ? WV[((size_t)c*P.rows+row)*P.wst+k] : 0;
+  }
+  LOC;
+  // this work-item's pairs: candidate, pair (NPM: none)
+  uint pc[PPI], pk[PPI];
+  const uint M = lsl[nc];
+  EACH(i, PPI) {
+    const uint p = lid+(uint)i*CW;
+    uint a = 0;
+    if( p<M ) while( lsl[a+1]<=p ) a++;
+    pc[i] = lci[a]; pk[i] = p<M ? p-lsl[a] : NPM;
+  }
+  long ga[PPI];
+  int gc[PPI];
+  EACH(i, PPI) { ga[i] = 0; gc[i] = 0; }
+  for( uint r0 = 0; r0<tk.cnt; r0 += NBB ) {
+    const uint nb = min((uint)NBB, tk.cnt-r0);
+    for( uint q = lid; q<nb*swp; q += CW ) {
+      const uint bb = q/swp, col = q-bb*swp, bi = PERM[(size_t)sc.g*P.nb+tk.start+r0+bb];
+      lx[bb*swp+col] = col<sw ? STR[(size_t)bi*sw+col] : 77;
+      if( !col ) {
+        BIT_AT(bi);
+        const uint bit = (D8[i_]>>(7-bt_))&1;
+        const uint smp = P.gl && !((((t_*P.nl+b_+1)*0x9E3779B1u)+bt_*0x85EBCA6Bu)>>(32-P.gl));
+        lb[bb] = (bi-P.base)|(smp<<30)|(bit<<31);
+      }
+    }
+    LOC;
+    for( uint q = lid; q<nb*nc; q += CW ) {
+      const uint bb = q/nc, c = lci[q-bb*nc], np = (uint)CD[c].np;
+      uint z = 0;
+      for( uint k = 0; k<np; k++ ) {
+        const int x = lx[bb*swp+lcol[c*NPM+k]], w = lw[c*NPM+k];
+        z += (uint)((short)x*(short)w)+(uint)((x>>16)*(w>>16));
+      }
+      const int o = clip((int)z>>12, STLIM);
+      const uint f = lb[bb];
+      O[((size_t)(f&0x3FFFFFFF)*P.sets+s)*P.nc+c] = (short)o;
+      int er = (int)((f>>31)<<16)-SQ[STFLIM+o];
+      if( abs(er)<P.gs ) er = (f>>30)&1 ? er*(1<<P.gl) : 0;
+      ler[bb*CMAX+c] = er;
+    }
+    LOC;
+    EACH(i, PPI) if( pk[i]<NPM ) {
+      const uint c = pc[i], col = lcol[c*NPM+pk[i]];
+      for( uint bb = 0; bb<nb; bb++ ) {
+        const int x = lx[bb*swp+col], er = ler[bb*CMAX+c];
+        ga[i] += bk_grad((short)x, er, sh);
+        gc[i] += bk_grad(x>>16, er, sh);
+      }
+    }
+    LOC;
+  }
+  const uint u = tk.total, us = bk_isqs(u);
+  EACH(i, PPI) if( pk[i]<NPM ) {
+    const uint c = pc[i];
+    const size_t q = ((size_t)c*P.rows+row)*P.wst+pk[i];
+    const long sm = (long)(((ulong)(uint)gc[i]<<32)+(ulong)ga[i]);
+    if( tk.cnt==tk.total ) {
+      const uint r = bk_wrate(ISQ[u>>(2*us)], us, (uint)CD[c].lr);
+      int lo, hi;
+      gsplit(sm, &lo, &hi);
+      const int a = bk_wstep(WT[q*2], lo, r, sh, P.lim), b = bk_wstep(WT[q*2+1], hi, r, sh, P.lim);
+      WT[q*2] = a; WT[q*2+1] = b; WV[q] = (int)(((uint)a>>16)|((uint)b&0xFFFF0000u));
+    } else if( sm ) atom_add(GR+q, sm);
+  }
+}
+
+// the second layer and the final maps, a task of set 0's (a partial byte cn):
+// the bits' p and costs; the gradients of cn's second-layer weights and the
+// uses of map 0's entries, stepped here if the task has all of cn's bits;
+// maps 1 and 2 by atomics, applied by the first bit to add (cs_apl)
+__kernel WGSIZE(CW)
+void cs_mid(const CPar P, __global const Cand* CD, __global const uint* NT, __global const Task* TK, __global const uint* PERM,
+            __global const uchar* D8, __global const short* TID, __global const ushort* SQ, __global const uint* ISQ, __global const short* O,
+            __global int* W2, __global int* G2, __global ushort* APM, __global uint* AACC, __global uchar* JJF, __global ulong* COST) {
+  LMEM int lw2[CMAX*8];
+  LMEM ushort lap[CMAX*34];
+  LMEM uint lac[CMAX*33];
+  LMEM int lg[CW*6];
+  const uint lid = get_local_id(0), j = get_group_id(0), nc = P.nc;
+  if( j>=NT[P.e] ) return;
+  const Task tk = TK[(size_t)P.e*P.tm+j];
+  const uint cn = tk.row&~FIRST;
+  for( uint q = lid; q<nc*8; q += CW ) lw2[q] = W2[(q/8)*2048+cn*8+q%8];
+  for( uint q = lid; q<nc*33; q += CW ) { const uint c = q/33, x = q-c*33; lap[c*34+x] = APM[(size_t)c*APMN+cn*33+x]; lac[q] = 0; }
+  LOC;
+  const uint ns = CW/nc, sub = lid/nc, c = lid-sub*nc;
+  int g2[6] = {0, 0, 0, 0, 0, 0};
+  uint cost = 0;
+  const bool coded = TID[cn]>=0;
+  if( sub<ns ) for( uint r = sub; r<tk.cnt; r += ns ) {
+    const uint bi = PERM[tk.start+r];
+    BIT_AT(bi);
+    const uint y = D8[i_], bit = (y>>(7-bt_))&1, c1 = t_ ? D8[i_-1] : 0, c2 = t_>1 ? D8[i_-2] : 0, eb = bi-P.base;
+    int o[6];
+    EACH(s, 6) o[s] = s<P.sets ? O[((size_t)eb*P.sets+s)*nc+c] : 77;
+    __local const int* w = lw2+c*8;
+    const int z = (w[0]>>16)*o[0]+(w[1]>>16)*o[1]+(w[2]>>16)*o[2]+(w[3]>>16)*o[3]+(w[4]>>16)*o[4]+(P.sets>4 ? (w[5]>>16)*77 : 0);
+    const int f = clip(z>>12, STFLIM), oc = clip(f, STLIM)+2048, jx = oc>>7, fr = oc&127;
+    const uint e1 = (256+(c1<<8|cn))*33, e2 = (256+65536+bk_ah2(c1<<8|c2, cn))*33;
+    __global const ushort* A = APM+(size_t)c*APMN;
+    const uint p00 = lap[c*34+jx], p01 = lap[c*34+jx+1], p10 = A[e1+jx], p11 = A[e1+jx+1], p20 = A[e2+jx], p21 = A[e2+jx+1];
+    const int pm = SQ[STFLIM+f];
+    const int q = (int)(((p00*(128-fr)+p01*fr)>>7)+((p10*(128-fr)+p11*fr)>>7)+((p20*(128-fr)+p21*fr)>>7));
+    const int pr = clamp((pm*2+q)/5, 4, 65535-3);
+    if( coded ) cost += bk_bitcost(bit ? pr : 65536-pr);
+    const int ev = (int)(bit<<16)-pm;
+    EACH(s, 6) if( s<=P.sets ) g2[s] += bk_grad(o[s], ev, P.s1);
+    const uint jj = jx+(fr>>6), a = 1+(bit<<16);
+    atomic_add(lac+c*33+jj, a);
+    __global uint* Z = AACC+(size_t)c*APMN;
+    const uint f1 = !atomic_add(Z+e1+jj, a), f2 = !atomic_add(Z+e2+jj, a);
+    JJF[(size_t)eb*nc+c] = (uchar)(jj|(f1<<6)|(f2<<7));
+  }
+  if( sub<ns && cost ) atom_add(COST+c, (ulong)cost);
+  EACH(s, 6) lg[lid*6+s] = g2[s];
+  LOC;
+  const bool whole = tk.cnt==tk.total;
+  const uint u = tk.total, us = bk_isqs(u);
+  for( uint q = lid; q<nc*6; q += CW ) {
+    const uint cc = q/6, s = q-cc*6;
+    if( s>(uint)P.sets ) continue;
+    int sm = 0;
+    for( uint k = 0; k<ns; k++ ) sm += lg[(k*nc+cc)*6+s];
+    if( whole ) W2[cc*2048+cn*8+s] = bk_wstep(lw2[cc*8+s], sm, bk_wrate(ISQ[u>>(2*us)], us, (uint)CD[cc].lr2), P.s1, P.lim);
+    else if( sm ) atomic_add(G2+cc*2048+cn*8+s, sm);
+  }
+  for( uint q = lid; q<nc*33; q += CW ) {
+    const uint a = lac[q], cc = q/33, x = q-cc*33;
+    if( !a ) continue;
+    if( whole ) APM[(size_t)cc*APMN+cn*33+x] = (ushort)bk_apm(lap[cc*34+x], a);
+    else atomic_add(AACC+(size_t)cc*APMN+cn*33+x, a);
+  }
+}
+
+// the steps of rows of several tasks (their first tasks); with set 0's, the
+// partial byte's second layer and map 0
+__kernel WGSIZE(CW)
+void cs_upd(const CPar P, __global const Sec* SC, uint nsec, __global const uchar* CL, __global const Cand* CD, __global const Task* TK, __global const uint* ISQ,
+            __global int* WT, __global int* WV, __global long* GR, __global int* W2, __global int* G2, __global ushort* APM, __global uint* AACC) {
+  const uint lid = get_local_id(0);
+  TASK_OF
+  if( !(tk.row&FIRST) ) return;
+  const uint s = sc.set, lr = tk.row&~FIRST, row = P.so[s]+lr, nc = sc.nc, u = tk.total, us = bk_isqs(u);
+  const int sh = s==2 ? P.s2 : P.s1;
+  for( uint q = lid; q<nc*NPM; q += CW ) {
+    const uint i = q/NPM, k = q-i*NPM, c = CL[sc.c0+i];
+    if( k>=(uint)CD[c].np ) continue;
+    const size_t x = ((size_t)c*P.rows+row)*P.wst+k;
+    int lo, hi;
+    gsplit(GR[x], &lo, &hi);
+    GR[x] = 0;
+    const uint r = bk_wrate(ISQ[u>>(2*us)], us, (uint)CD[c].lr);
+    const int a = bk_wstep(WT[x*2], lo, r, sh, P.lim), b = bk_wstep(WT[x*2+1], hi, r, sh, P.lim);
+    WT[x*2] = a; WT[x*2+1] = b; WV[x] = (int)(((uint)a>>16)|((uint)b&0xFFFF0000u));
+  }
+  if( s ) return;
+  for( uint q = lid; q<nc*8; q += CW ) {
+    const uint c = CL[sc.c0+q/8], k = q%8, x = c*2048+lr*8+k;
+    if( k>(uint)P.sets ) continue;
+    const int g = G2[x];
+    G2[x] = 0;
+    W2[x] = bk_wstep(W2[x], g, bk_wrate(ISQ[u>>(2*us)], us, (uint)CD[c].lr2), P.s1, P.lim);
+  }
+  for( uint q = lid; q<nc*33; q += CW ) {
+    const size_t x = (size_t)CL[sc.c0+q/33]*APMN+lr*33+q%33;
+    const uint a = AACC[x];
+    if( a ) { APM[x] = (ushort)bk_apm(APM[x], a); AACC[x] = 0; }
+  }
+}
+
+// final maps 1 and 2: the epoch's sums applied, each by the bit that added first
+__kernel void cs_apl(const CPar P, __global const uchar* D8, __global const uchar* JJF, __global ushort* APM, __global uint* AACC) {
+  const size_t q = get_global_id(0);
+  if( q>=(size_t)P.nl*P.eb*8*P.nc ) return;
+  const uint eb = (uint)(q/P.nc), c = (uint)(q-(size_t)eb*P.nc), bi = P.base+eb;
+  BIT_AT(bi);
+  if( !LIVE ) return;
+  const uint f = JJF[q];
+  if( !(f&0xC0) ) return;
+  const uint y = D8[i_], c1 = t_ ? D8[i_-1] : 0, c2 = t_>1 ? D8[i_-2] : 0, cn = (y|256)>>(8-bt_), jj = f&63;
+  __global ushort* A = APM+(size_t)c*APMN;
+  __global uint* Z = AACC+(size_t)c*APMN;
+  if( f&64 ) { const uint id = (256+(c1<<8|cn))*33+jj; A[id] = (ushort)bk_apm(A[id], Z[id]); Z[id] = 0; }
+  if( f&128 ) { const uint id = (256+65536+bk_ah2(c1<<8|c2, cn))*33+jj; A[id] = (ushort)bk_apm(A[id], Z[id]); Z[id] = 0; }
+}
+#endif
 )CLSRC";
 
 // The host's side: one per device, its buffers kept from one run to the next.
@@ -1361,6 +1732,7 @@ struct BankCl {
     uint ws, mz;
     int s1, s2, lim;
     uint tq, tz, l0, d0, i20;
+    uint ss, sw, sm;
   };
   struct Ctx { uint seed, f[3], m[3], off, bits, pad[3]; };
   struct Lane {
@@ -1371,7 +1743,9 @@ struct BankCl {
     int g, pad[3];                               // zs[2H], int; y[E], short; h[H], char
   };
   enum { LS, CX, D8, CODE, OUT, DUMP, TAB, AK, AS, MRK, MAP, MST, MACC, WT, WS, W2, GR, G2, CNT, APM, AACC, MHT, I1, I2, SQ, ST, PQ, NQ, SGT, ISQ,
-         TID, FORCE, SYM, NX, NH, NO, NV, NC, RS, RT, RY, RJ, RM, PRF, NB };
+         TID, FORCE, SYM, NX, NH, NO, NV, NC, RS, RT, RY, RJ, RM, PRF,
+         // the search's (SrchCosts)
+         CSTR, CSCF, CD8, CTID, CROW, CPERM, CHIST, CNT2, CTK, CEPI, CEPB, CCD, CCL, CSEC, CWT, CWV, CGR, CW2, CG2, CAPM, CAACC, CO, CJJF, CCOST, NB };
   enum { MKB = 20, AW = 128 };                   // log2 of the slots' marks; bk_apl's work-groups
   struct Mem { cl_mem m = 0; size_t cap = 0; };
   OclDev& D;
@@ -1382,11 +1756,12 @@ struct BankCl {
   struct Shape {
     int w, kp, s, h, e, prof, cap, w8, lg = 1;   // lg: lanes a work-group of bk_code (w work-items each)
     int mk = 0;                                   // bk_code's contexts at most (0: MaxK(kp))
-    int part = 0;                                 // 3: nr_code (w work-items a lane); 0: bk_code or the updates', by w
-    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg && mk==o.mk && part==o.part; }
+    int part = 0;                                 // 3: nr_code (w work-items a lane), 4: the search's mixers; 0: bk_code or the updates', by w
+    int str = 0;                                  // bk_code writes the search's streams
+    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg && mk==o.mk && part==o.part && str==o.str; }
     bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8 && mk==o.mk; }
   };
-  struct Prog { Shape z; cl_kernel k[4]; bool prof; int regs; };       // bk_code, or bk_upd, bk_apl, bk_zero, bk_init, or nr_code; bk_code's registers
+  struct Prog { Shape z; cl_kernel k[10]; bool prof; int regs; };      // bk_code, or bk_upd, bk_apl, bk_zero, bk_init, or nr_code, or the search's; bk_code's registers
   std::deque<Prog> progs;                        // (a run holds pointers to several)
   // What a segment codes to does not depend on the lanes' work-items, so the
   // widths race on full epochs of a long run (8 bytes a lane, after the first
@@ -1444,7 +1819,7 @@ struct BankCl {
     src.replace(src.find("SHARED_CODE"), 11, kBankShared);
     const int w = z.w ? z.w : int(AW), mk = z.mk ? z.mk : MaxK(z.kp), blks = z.s*(z.kp/16);
     auto def = [&](const char* n, int v) { o += std::string(" -D")+n+"="+std::to_string(v); };
-    def("PART", z.part ? z.part : z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1);
+    def("PART", z.part ? z.part : z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1); if( z.str ) def("STREAMS", 1);
     // two lanes a warp: 8 warps an SM hold 16 lanes, with registers to spare
     // for what a work-item would otherwise compute again each half byte
     if( z.w && z.lg>1 ) { def("LG", z.lg); o += " -DHOLD"; } def("KP", z.kp); def("SETS", z.s); def("H", z.h); def("E", z.e); def("AW", AW); def("MKB", MKB);
@@ -1571,7 +1946,7 @@ struct BankCl {
     const size_t base = o.size();
     const std::string ext = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS);
     const bool nv = z.w && ext.find("cl_nv_")!=std::string::npos;
-    const char* kn = z.part==3 ? "nr_code" : "bk_code";
+    const char* kn = z.part==3 ? "nr_code" : z.part==4 ? "cs_rows" : "bk_code";
     if( D.nvopt ) {
       o += " -cl-nv-verbose";
       if( z.w && z.cap ) o += " -cl-nv-maxrregcount="+std::to_string(z.cap);
@@ -1581,9 +1956,10 @@ struct BankCl {
     static const char* const as[4] = {" -DASM=asm -DWIDE", " -DASM=__asm__ -DWIDE", " -DASM=asm", " -DASM=__asm__"};
     static std::atomic<int> a0{0};               // the first of them that builds
     // its name in GSTT2_CL_CACHE
-    std::string tag = z.part==3 ? "nr_code-W"+std::to_string(z.w)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) :
+    std::string tag = z.part==4 ? std::string("cs_mix") : z.part==3 ? "nr_code-W"+std::to_string(z.w)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) :
                       z.w ? "bk_code-W"+WName(z.w, z.lg)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
     if( z.w8 ) tag += "-bytes";
+    if( z.str ) tag += "-str";
     if( z.mk ) tag += "-K"+std::to_string(z.mk);
     if( z.prof ) tag += "-prof";
     if( z.cap && D.nvopt ) tag += "-cap"+std::to_string(z.cap);
@@ -1632,7 +2008,11 @@ struct BankCl {
     std::string how;
     cl_program pr = Program(D, z, &p.prof, &how, &p.regs);
     if( z.prof && !p.prof && ProfOn() ) say("gstt2: opencl: GSTT2_CL_PROF: this device has no clock to read (NVIDIA only)\n");
-    if( z.part==3 ) {
+    if( z.part==4 ) {
+      static const char* const kn[9] = {"cs_fill", "cs_key", "cs_scan", "cs_scat", "cs_init", "cs_rows", "cs_mid", "cs_upd", "cs_apl"};
+      for( int i = 0; i<9; i++ ) p.k[i] = D.Kernel(pr, kn[i], i==2 || (i>=5 && i<=7) ? size_t(CS_CW) : 0);
+      if( D.prof && pr ) say("opencl: the search's mixers:%s\n", how.empty() ? " no options beyond the shape" : how.c_str());
+    } else if( z.part==3 ) {
       if( D.prof && pr ) say("opencl: the network's coding kernel for W=%d, network %d/%d%s:%s\n", z.w, z.h, z.e, z.w8 ? " by bytes" : "", how.empty() ? " no options beyond the shape" : how.c_str());
       p.k[0] = D.Kernel(pr, "nr_code", size_t(z.w));
     } else if( z.w ) {
@@ -1793,6 +2173,7 @@ struct BankCl {
     const std::vector<Way> ways = forced ? std::vector<Way>(1, Way{w, RegCap(w, per, lg0), lg0}) : Ways(per);
     w = ways[0].w;
     Shape sz = {w, KP, S, H, E, ProfOn(), ways[0].cap, w8, ways[0].lg};
+    sz.str = sreq!=0;
     // up to 8 contexts: their 32 parts take one pass of 32 work-items (PC = 1)
     if( K<=8 ) sz.mk = 8;
     at.kp = KP; at.steps = steps;
@@ -1828,6 +2209,10 @@ struct BankCl {
     Seg g;
     MakeSeg(g, c, n, net, sz.w8);
     Par& P = g.P;
+    if( sreq ) {                                 // the search's streams: a column a pool context
+      for( int k = 0; k<K; k++ ) g.cx[k].pad[0] = c.ctx[k];
+      P.ss = sreq->T; P.sw = CS_SW; P.sm = BK_POOL;
+    }
     const std::vector<Ctx>& cx = g.cx;
     const uint slots = g.slots;
     const size_t maps = P.mz, macc = maps*(8>>P.ws);
@@ -1893,6 +2278,7 @@ struct BankCl {
     for( const Prog* p : pc ) D.Args(p->k[0], "bk_code", 0, {par, b[LS].m, b[CX].m, b[D8].m, b[CODE].m, b[OUT].m, b[DUMP].m, b[TAB].m, b[MRK].m, b[MST].m, b[MACC].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[APM].m,
                                b[MHT].m, b[I1].m, b[I2].m, b[SQ].m, b[ST].m, b[PQ].m, b[NQ].m, b[SGT].m, b[TID].m, b[FORCE].m, b[SYM].m, b[NX].m, b[NH].m, b[NO].m, b[NV].m, b[NC].m,
                                b[RS].m, b[RT].m, b[RY].m, b[RJ].m, b[RM].m, b[PRF].m});
+    if( sreq ) for( const Prog* p : pc ) D.Args(p->k[0], "bk_code", 42, {sreq->str, sreq->scf});
     D.Args(ku, "bk_upd", 0, {par, b[TAB].m, b[AK].m, b[AS].m, b[MRK].m, b[MAP].m, b[MST].m, b[MACC].m, b[WT].m, b[WS].m, b[W2].m, b[GR].m, b[G2].m, b[CNT].m, b[AACC].m, b[MHT].m, b[ST].m, b[ISQ].m,
                              b[RS].m, b[RT].m, b[RY].m, b[RJ].m, b[RM].m});
     D.Args(ka, "bk_apl", 0, {par, b[TAB].m, b[AK].m, b[AS].m, b[MRK].m, b[APM].m, b[AACC].m, b[RT].m, b[RY].m, b[RJ].m});
@@ -2164,6 +2550,255 @@ struct BankCl {
       }
     }
   }
+  // ---- the search's mixers (PART 4): DevCost's costs of many candidates at once ----
+  enum { CS_CW = 256, CS_CMAX = 64, CS_NPM = 34, CS_SW = BK_POOL+1, CS_CH = 2048, CS_NG = 24 };
+  static const uint CS_APMN = (256+65536+65536)*33;
+  struct CPar {
+    uint nl, cs, n, T, sw, nh, ne;
+    int sets, R, gs, gl, s1, s2, lim;
+    uint nc, rows, wst;
+    uint e, t0, eb, base, tm, nb;
+    uint g, set, k[5];
+    uint so[8];
+  };
+  struct CCand { int K, np, lr, lr2; word col[CS_NPM]; };
+  struct CSec { uint g, set, c0, nc, w0, pad[3]; };
+  // a run's bk_code writes the search's streams (bk_code's STREAMS) to these
+  struct StrReq { cl_mem str, scf; uint T; };
+  const StrReq* sreq = 0;
+  // the search under way: its segment and sample, the contexts with streams,
+  // the groupings of the bits by row (set 0, 1, 3, 4, then set 2's by key)
+  struct Grp { int set; byte key[5]; qword used; std::vector<uint> nt; };
+  struct Srch {
+    qword id = 0;                                // ChooseBank's number; 0: none
+    BankCfg base;
+    uint n = 0, nl = 0, T = 0, ne = 0, tm = 0, steps = 0;
+    size_t nb = 0;
+    std::vector<uint> t0, eb;                    // the epochs
+    qword have = 0;                              // the pool's contexts that have streams
+    std::vector<Grp> grp;
+    qword stamp = 0;                             // the batch under way (a grouping's last: used)
+  } sr;
+  int i64at = -1;                                // the device has 64-bit atomics
+  static int SrchNG() { static const int g = getenv("GSTT2_CL_NG") ? std::max(6, std::min(int(CS_NG), atoi(getenv("GSTT2_CL_NG")))) : int(CS_NG); return g; }
+  const Prog* SrchProg() { return Get({CS_CW, 32, 4, 64, 32, 0, 0, 0, 1, 0, 4}); }
+  CPar SrchPar() const {
+    CPar P;
+    memset(&P, 0, sizeof(P));
+    const BankCfg& c = sr.base;
+    const int S = c.R ? 5 : 4;
+    P.nl = sr.nl; P.cs = c.csize; P.n = sr.n; P.T = sr.T; P.sw = CS_SW; P.nh = sr.T*sr.nl*2; P.ne = sr.ne;
+    P.sets = S; P.R = int(c.R); P.gs = c.gt ? 128<<c.gt : 0; P.gl = c.gn;
+    const BRule br(c, sr.nl);
+    P.s1 = br.s1; P.s2 = br.s2; P.lim = br.lim;
+    P.rows = Bank::Off(S); P.tm = sr.tm; P.nb = uint(sr.nb);
+    for( int s = 0; s<=S; s++ ) P.so[s] = Bank::Off(s);
+    return P;
+  }
+  // the search's buffers given back (the bank pass and the trainer need the room)
+  void SrchEnd() {
+    for( int x = CSTR; x<NB; x++ ) if( b[x].m ) { p_clReleaseMemObject(b[x].m); b[x].m = 0; b[x].cap = 0; }
+    sr = Srch();
+  }
+  bool SrchBegin(qword id, const BankCfg& c, const byte* d, uint n, const Tree& tr, uint steps) {
+    SrchEnd();
+    if( i64at<0 ) i64at = OclDevStr(D.dev, CL_DEVICE_EXTENSIONS).find("cl_khr_int64_base_atomics")!=std::string::npos;
+    const uint nl = uint(NChunks(n, c.csize));
+    if( !i64at || !BankCl::Width(D) || nl<(getenv("GSTT2_CL_W") ? 1u : 32u) || D.maxwg<size_t(CS_CW) ) return false;
+    sr.base = c; sr.n = n; sr.nl = nl;
+    sr.steps = steps = std::min(steps, std::min(c.csize, n));
+    uint t = 0;
+    for( uint e; t<steps; t += e ) { e = bk_epoch(t, uint(c.B)); sr.t0.push_back(t); sr.eb.push_back(e); }
+    sr.T = std::min(t, c.csize); sr.ne = uint(sr.t0.size()); sr.nb = size_t(sr.T)*nl*8;
+    sr.tm = 2048+(nl*uint(c.B)*8+CS_CH-1)/CS_CH;
+    // the room: the streams, the groupings, a step's candidates, and a run of
+    // bk_code's for the streams beside them
+    const size_t str = sr.nb*CS_SW*4, perm = size_t(CS_NG)*sr.nb*4, tk = size_t(CS_NG)*sr.ne*sr.tm*16, cand = size_t(CS_CMAX)*(CS_APMN*6+size_t(7424)*CS_NPM*20);
+    const qword all = qword(str)+perm+tk+cand+sr.nb*2+size_t(BK_POOL)*sr.T*nl*2+(qword(64)<<TabBits(c, 0, int(nl)))*BK_MAXC+(qword(1)<<29)+qword(n)*24;
+    if( std::max(std::max(str, perm), size_t(CS_CMAX)*CS_APMN*4)>D.maxbuf || all>D.gmem/10*7 ) return false;
+    const Prog* p = SrchProg();
+    if( !p ) return false;
+    Need(CSTR, str); Need(CSCF, size_t(BK_POOL)*sr.T*nl*2); Need(CD8, n+64); Need(CROW, sr.nb*2); Need(CPERM, perm);
+    Need(CHIST, size_t(CS_NG)*sr.ne*2048*4); Need(CNT2, size_t(CS_NG)*sr.ne*4); Need(CTK, tk);
+    D.Write(b[CD8].m, d, n);
+    std::vector<uint> epi(sr.T);
+    for( uint e = 0; e<sr.ne; e++ ) for( uint u = 0; u<sr.eb[e] && sr.t0[e]+u<sr.T; u++ ) epi[sr.t0[e]+u] = e;
+    Put(CEPI, epi); Put(CEPB, sr.t0);
+    Put(CTID, std::vector<short>(tr.id, tr.id+256));
+    const BTabs& T = Tb();
+    Table(SQ, T.sq, 2*ST_FLIM+2); Table(ISQ, T.isq, 1024);
+    if( !D.ok ) return false;
+    for( int s : {0, 1, 3, 4} ) if( (s<4 || c.R) && Group(s, 0)<0 ) return false;
+    sr.id = id;
+    return D.ok;
+  }
+  // grouping of set s (set 2: by key, its contexts 2-6): its number, built if new; -1: no room
+  // (set 2's: in the place of the one unused longest, if all are taken,
+  // never one of the batch under way)
+  int Group(int s, const byte* key) {
+    for( size_t g = 0; g<sr.grp.size(); g++ )
+      if( sr.grp[g].set==s && (s!=2 || !memcmp(sr.grp[g].key, key, 5)) ) { sr.grp[g].used = sr.stamp; return int(g); }
+    int g = int(sr.grp.size());
+    if( g>=SrchNG() ) {
+      g = -1;
+      for( size_t i = 0; i<sr.grp.size(); i++ )
+        if( sr.grp[i].set==2 && sr.grp[i].used<sr.stamp && (g<0 || sr.grp[i].used<sr.grp[g].used) ) g = int(i);
+      if( g<0 ) return -1;
+    }
+    const Prog* p = SrchProg();
+    if( !p ) return -1;
+    CPar P = SrchPar();
+    P.g = uint(g); P.set = uint(s);
+    if( s==2 ) for( int j = 0; j<5; j++ ) P.k[j] = key[j];
+    const OclDev::Arg par(&P, sizeof(P));
+    const cl_ulong at = cl_ulong(g)*sr.ne*2048;
+    const uint nh = sr.ne*2048, v0 = 0;
+    D.Run(p->k[0], "cs_fill", nh, 0, {b[CHIST].m, OclDev::Arg(&at, sizeof(at)), nh, v0});
+    D.Run(p->k[1], "cs_key", sr.nb, 0, {par, b[CD8].m, b[CSCF].m, b[CEPI].m, b[CROW].m, b[CHIST].m});
+    D.Run(p->k[2], "cs_scan", size_t(sr.ne)*CS_CW, CS_CW, {par, b[CEPB].m, b[CHIST].m, b[CNT2].m, b[CTK].m});
+    D.Run(p->k[3], "cs_scat", sr.nb, 0, {par, b[CEPI].m, b[CROW].m, b[CHIST].m, b[CPERM].m});
+    Grp x;
+    x.set = s;
+    memset(x.key, 0, 5);
+    if( s==2 ) memcpy(x.key, key, 5);
+    x.used = sr.stamp;
+    x.nt.resize(sr.ne);
+    if( !D.Read(b[CNT2].m, x.nt.data(), size_t(sr.ne)*4, size_t(g)*sr.ne*4) ) return -1;
+    if( g<int(sr.grp.size()) ) sr.grp[g] = x; else sr.grp.push_back(x);
+    return g;
+  }
+  // the streams of the pool's contexts in need: runs of bk_code's on the sample
+  bool SrchStreams(qword need, const byte* d, const Tree& tr) {
+    need &= ~sr.have;
+    while( need ) {
+      BankCfg x = sr.base;
+      x.ctx.clear();
+      for( int k = 0; k<BK_POOL && x.ctx.size()<size_t(BK_MAXC); k++ ) if( (need>>k)&1 ) x.ctx.push_back(byte(k));
+      const StrReq q = {b[CSTR].m, b[CSCF].m, sr.T};
+      sreq = &q;
+      g_prog.Grow(StepBytes(sr.n, x.csize, sr.steps));
+      double cost = 0;
+      const bool ok = Go(0, x, const_cast<byte*>(d), sr.n, tr, 0, sr.steps, 0, {}, 0, 0, &cost);
+      sreq = 0;
+      if( !ok ) return false;
+      for( byte k : x.ctx ) { sr.have |= qword(1)<<k; need &= ~(qword(1)<<k); }
+    }
+    return D.ok;
+  }
+  // the costs (bytes) of the search's configurations c on its sample, as
+  // DevCost has them, into z; false: not done (the caller costs them one by
+  // one).  id: the search's, the same for the calls of one segment
+  bool SrchCosts(qword id, const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, uint steps, double* z) {
+    if( !D.ok || c.empty() || (getenv("GSTT2_CL_SEARCH") && atoi(getenv("GSTT2_CL_SEARCH"))<=0) ) return false;
+    const BankCfg& c0 = c[0];
+    for( const BankCfg& x : c )
+      if( x.ctx.size()<6 || x.ctx.size()>size_t(BK_MAXC) || x.csize!=c0.csize || x.R!=c0.R || x.B!=c0.B || x.tb!=c0.tb || x.gt!=c0.gt || x.gn!=c0.gn || !x.wide ) return false;
+    const BankCfg& s0 = sr.base;
+    const uint st = std::min(steps, std::min(c0.csize, n));
+    if( sr.id!=id || sr.n!=n || sr.steps!=st || s0.csize!=c0.csize || s0.R!=c0.R || s0.B!=c0.B || s0.tb!=c0.tb || s0.gt!=c0.gt || s0.gn!=c0.gn )
+      if( !SrchBegin(id, c0, d, n, tr, steps) ) return false;
+    qword need = 0;
+    for( const BankCfg& x : c ) for( byte k : x.ctx ) need |= qword(1)<<k;
+    if( !SrchStreams(need, d, tr) ) return false;
+    // batches of up to cmax candidates, of up to CS_NG-4 keys of set 2's
+    const int cmax = getenv("GSTT2_CL_CMAX") ? std::max(1, std::min(int(CS_CMAX), atoi(getenv("GSTT2_CL_CMAX")))) : int(CS_CMAX);
+    std::vector<bool> done(c.size(), false);
+    std::vector<BankCfg> bc;
+    std::vector<size_t> at;
+    std::vector<double> bz;
+    for( size_t a = 0; a<c.size(); ) {
+      bc.clear(); at.clear();
+      std::vector<const byte*> keys;
+      for( size_t i = a; i<c.size() && int(bc.size())<cmax; i++ ) {
+        if( done[i] ) continue;
+        const byte* k = &c[i].ctx[1];
+        bool have = false;
+        for( const byte* x : keys ) have |= !memcmp(x, k, 5);
+        if( !have && keys.size()>=size_t(SrchNG()-4) ) continue;
+        if( !have ) keys.push_back(k);
+        bc.push_back(c[i]); at.push_back(i); done[i] = true;
+      }
+      while( a<c.size() && done[a] ) a++;
+      bz.assign(bc.size(), 0);
+      if( !SrchBatch(bc.data(), int(bc.size()), bz.data()) ) return false;
+      for( size_t i = 0; i<bc.size(); i++ ) z[at[i]] = bz[i];
+      g_prog.Add(qword(bc.size())*StepBytes(n, c0.csize, st));
+    }
+    return D.ok;
+  }
+  bool SrchBatch(const BankCfg* c, int nc, double* z) {
+    const Prog* p = SrchProg();
+    if( !p ) return false;
+    sr.stamp++;
+    const int S = sr.base.R ? 5 : 4;
+    std::vector<CCand> cd(nc);
+    uint wst = 0;
+    for( int i = 0; i<nc; i++ ) {
+      CCand& x = cd[i];
+      memset(&x, 0, sizeof(x));
+      const int K = int(c[i].ctx.size());
+      x.K = K; x.np = K+2; x.lr = c[i].lr; x.lr2 = c[i].lr2;
+      for( int k = 0; k<K; k++ ) x.col[k] = c[i].ctx[k];
+      x.col[K] = BK_POOL; x.col[K+1] = CS_SW;
+      wst = std::max(wst, uint(x.np));
+    }
+    // the parts of a launch: sets 0, 1, 3, 4 for all candidates, set 2 by key
+    struct Part { int g, set; uint c0, nc; };
+    std::vector<Part> pt;
+    std::vector<byte> cl;
+    for( int i = 0; i<nc; i++ ) cl.push_back(byte(i));
+    for( int s : {0, 1, 3, 4} ) if( s<S ) { const int g = Group(s, 0); if( g<0 ) return false; pt.push_back({g, s, 0, uint(nc)}); }
+    std::vector<bool> done(nc, false);
+    for( int i = 0; i<nc; i++ ) if( !done[i] ) {
+      const int g = Group(2, &c[i].ctx[1]);
+      if( g<0 ) return false;
+      const uint c0 = uint(cl.size());
+      for( int j = i; j<nc; j++ ) if( !done[j] && !memcmp(&c[j].ctx[1], &c[i].ctx[1], 5) ) { cl.push_back(byte(j)); done[j] = true; }
+      pt.push_back({g, 2, c0, uint(cl.size())-c0});
+    }
+    const uint nsec = uint(pt.size());
+    std::vector<CSec> sec(size_t(sr.ne)*nsec);
+    std::vector<uint> nwg(sr.ne);
+    for( uint e = 0; e<sr.ne; e++ ) {
+      uint w = 0;
+      for( uint i = 0; i<nsec; i++ ) {
+        CSec& x = sec[size_t(e)*nsec+i];
+        memset(&x, 0, sizeof(x));
+        x.g = uint(pt[i].g); x.set = uint(pt[i].set); x.c0 = pt[i].c0; x.nc = pt[i].nc; x.w0 = w;
+        w += sr.grp[pt[i].g].nt[e];
+      }
+      nwg[e] = w;
+    }
+    Put(CCD, cd); Put(CCL, cl); Put(CSEC, sec);
+    CPar P = SrchPar();
+    P.nc = uint(nc); P.wst = wst;
+    const size_t nw = size_t(nc)*P.rows*wst;
+    Need(CWT, nw*8); Need(CWV, nw*4); Need(CGR, nw*8); Need(CW2, size_t(nc)*2048*4); Need(CG2, size_t(nc)*2048*4);
+    Need(CAPM, size_t(nc)*CS_APMN*2); Need(CAACC, size_t(nc)*CS_APMN*4);
+    Need(CO, size_t(sr.nl)*sr.base.B*8*S*nc*2); Need(CJJF, size_t(sr.nl)*sr.base.B*8*nc); Need(CCOST, size_t(nc)*8);
+    if( !D.ok ) return false;
+    const OclDev::Arg par(&P, sizeof(P));
+    D.Run(p->k[4], "cs_init", nw+size_t(nc)*2048+size_t(nc)*CS_APMN+nc, 0,
+          {par, b[CCD].m, b[SQ].m, b[CWT].m, b[CWV].m, b[CGR].m, b[CW2].m, b[CG2].m, b[CAPM].m, b[CAACC].m, b[CCOST].m});
+    const cl_kernel kr = p->k[5], km = p->k[6], ku = p->k[7], ka = p->k[8];
+    D.Args(kr, "cs_rows", 1, {b[CSEC].m, nsec, b[CCL].m, b[CCD].m, b[CTK].m, b[CPERM].m, b[CSTR].m, b[CD8].m, b[SQ].m, b[ISQ].m, b[CWT].m, b[CWV].m, b[CGR].m, b[CO].m});
+    D.Args(km, "cs_mid", 1, {b[CCD].m, b[CNT2].m, b[CTK].m, b[CPERM].m, b[CD8].m, b[CTID].m, b[SQ].m, b[ISQ].m, b[CO].m, b[CW2].m, b[CG2].m, b[CAPM].m, b[CAACC].m, b[CJJF].m, b[CCOST].m});
+    D.Args(ku, "cs_upd", 1, {b[CSEC].m, nsec, b[CCL].m, b[CCD].m, b[CTK].m, b[ISQ].m, b[CWT].m, b[CWV].m, b[CGR].m, b[CW2].m, b[CG2].m, b[CAPM].m, b[CAACC].m});
+    D.Args(ka, "cs_apl", 1, {b[CD8].m, b[CJJF].m, b[CAPM].m, b[CAACC].m});
+    for( uint e = 0; e<sr.ne && D.ok; e++ ) {
+      P.e = e; P.t0 = sr.t0[e]; P.eb = sr.eb[e]; P.base = sr.t0[e]*sr.nl*8;
+      if( nwg[e] ) { D.Args(kr, "cs_rows", 0, {par}); D.Launch(kr, "cs_rows", 1, size_t(nwg[e])*CS_CW, 1, CS_CW, 1); }
+      if( sr.grp[0].nt[e] ) { D.Args(km, "cs_mid", 0, {par}); D.Launch(km, "cs_mid", 1, size_t(sr.grp[0].nt[e])*CS_CW, 1, CS_CW, 1); }
+      if( nwg[e] ) { D.Args(ku, "cs_upd", 0, {par}); D.Launch(ku, "cs_upd", 1, size_t(nwg[e])*CS_CW, 1, CS_CW, 1); }
+      D.Args(ka, "cs_apl", 0, {par});
+      D.Launch(ka, "cs_apl", 1, size_t(sr.nl)*sr.eb[e]*8*nc, 1, 0, 1);
+      if( e%32==31 ) D.Flush();
+    }
+    std::vector<qword> cost(nc);
+    if( !D.Read(b[CCOST].m, cost.data(), size_t(nc)*8) ) return false;
+    for( int i = 0; i<nc; i++ ) z[i] = double(cost[i])/65536/8;
+    return D.ok;
+  }
   static int CtxUses2(const BankCfg& c) {
     for( byte k : c.ctx ) { const BCtx x = ParseCtx(k); for( int j = 0; j<3; j++ ) if( x.f[j]==F_I && x.m[j]>>16 ) return 1; }
     return 0;
@@ -2219,6 +2854,8 @@ struct BankCl {
   static void ListKernels(OclDev*, FILE*) {}
   bool Run(int, const BankCfg&, byte*, uint, const Tree&, const NetInt*, uint, const byte*, const std::vector<uint>&, std::vector<std::vector<byte>>*, word*, double*) { return false; }
   bool CodeNet(const BankCfg&, const byte*, uint, const Tree&, const NetInt&, const word*, std::vector<std::vector<byte>>&) { return false; }
+  bool SrchCosts(qword, const std::vector<BankCfg>&, const byte*, uint, const Tree&, uint, double*) { return false; }
+  void SrchEnd() {}
 };
 static std::unique_ptr<BankCl> g_bankcl;
 static BankCl* DevBank() { return 0; }

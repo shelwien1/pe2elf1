@@ -135,10 +135,28 @@ static bool DevCost(const BankCfg& c, const byte* d, uint n, const Tree& tr, uin
   cost /= 8;
   return true;
 }
-// the costs of several configurations of the same lanes: one after another
-// on the device, or together on the host, by B (made when needed)
+// The device's search: the candidates' mixers together, on the contexts'
+// streams of the segment's sample (BankCl::SrchCosts), the costs DevCost's.
+// g_srch: ChooseBank's number, so that the streams serve the calls of one
+// segment.  GSTT2_CL_SRCHCHK=1: each cost compared with DevCost's
+static qword g_srch = 0;
+static std::atomic<long> g_srch_dev{0}, g_srch_one{0};     // candidates costed so, and one by one
+static bool DevCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, uint steps, std::vector<double>& z) {
+  if( !OnDev([&](BankCl* D) { return D->SrchCosts(g_srch, c, d, n, tr, steps, z.data()); }) ) { g_srch_one += long(c.size()); return false; }
+  g_srch_dev += long(c.size());
+  static const bool chk = getenv("GSTT2_CL_SRCHCHK") && atoi(getenv("GSTT2_CL_SRCHCHK"))>0;
+  if( chk ) for( size_t k = 0; k<c.size(); k++ ) {
+    double y = 0;
+    if( DevCost(c[k], d, n, tr, steps, y) && y!=z[k] ) say("gstt2: the device's search: candidate %zu of %zu (%zu contexts) costs %.4f, DevCost %.4f\n", k, c.size(), c[k].ctx.size(), z[k], y);
+  }
+  return true;
+}
+// the costs of several configurations of the same lanes: all at once or one
+// after another on the device, or together on the host, by B (made when
+// needed)
 static std::vector<double> BankCosts(const std::vector<BankCfg>& c, const byte* d, uint n, const Tree& tr, Pool& pool, uint steps, std::unique_ptr<Bank>& B) {
   std::vector<double> z(c.size());
+  if( DevCosts(c, d, n, tr, steps, z) ) return z;
   size_t k = 0;
   while( k<c.size() && DevCost(c[k], d, n, tr, steps, z[k]) ) k++;
   if( k<c.size() ) {
@@ -176,6 +194,8 @@ static int EpochRate(double lr, uint lanes, int B) {
 // only in place of another.  Last, one of the layers' rates.
 static BankCfg ChooseBank(const byte* d, uint n, uint csize, const Tree& tr, const Opt& O, Pool& pool) {
   const double t0 = wall();
+  g_srch++;
+  struct End { ~End() { if( g_bankcl ) g_bankcl->SrchEnd(); } } end;
   BankCfg base;
   base.csize = csize;
   base.B = O.epoch;
@@ -1453,6 +1473,7 @@ static void Report(char cmd, double secs, const std::vector<OclDev*>& devs) {
             g_st.search_s, g_st.bank_s, g_st.train_s, g_st.windows, g_st.dev_windows, g_st.code_s);
     if( g_st.verify_s ) fprintf(stderr, ", verification %.1fs", g_st.verify_s);
     fprintf(stderr, "\n");
+    if( g_srch_dev ) fprintf(stderr, "  the search's candidates: %ld on the device's mixers, %ld one by one\n", long(g_srch_dev), long(g_srch_one));
   } else {
     fprintf(stderr, "  decoding %.4fs, %zu B of %zu on devices\n", g_st.decode_s, g_st.dev_decoded, g_st.decoded);
     for( auto& d : g_did ) {
