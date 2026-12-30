@@ -1185,6 +1185,52 @@ How the kernels were fitted to a GPU, with no GPU here to time them:
 - **Fallback.** The device is used only with at least 32 lanes, enough
   memory, and an encoder output that fits. Otherwise the host runs the bank.
 
+### The context search on a GPU (`bank_cl.inc`, PART 4)
+
+A segment's search costs about 130 candidate configurations on its sample
+(the first quarter of every lane), in 15 to 20 calls of `BankCosts`. Each
+used to be a full bank run (`DevCost`: `bk_code` in mode 0). On a GPU the
+calls now go to `BankCl::SrchCosts`, which gives the same costs to the bit:
+
+- **The contexts' streams, once a segment.** What a context gives the
+  mixer (its map's and run's stretched pair, its class) depends on the data
+  alone, never on the other contexts, and neither do the matches. So
+  `bk_code`, built with `STREAMS`, writes them for the pool's contexts that
+  the candidates use, in runs of up to 32 contexts over the sample:
+  int `STR[bit][65]` (a column a pool context, column 64 the matches),
+  `SCF[context][half-byte]` the four classes. That is 2.2 GB for enwik8's
+  segments of 1,312 lanes.
+- **The bits by weight row, once a segment.** An epoch's bits are sorted
+  by the row each uses in sets 0, 1, 3 and 4 (the partial byte, the last
+  byte and the one before, the record's byte), and in set 2 by the row of
+  each key (contexts 2 to 6, whose classes make the row): `cs_key`
+  (rows, counts), `cs_scan` (an epoch a work-group: offsets, tasks of up to
+  2,048 bits of one row), `cs_scat`. Up to 24 groupings are kept, the
+  oldest key's slot reused.
+- **Up to 64 candidates at once**, an epoch in 4 launches:
+  - `cs_rows`, a task a work-group of 256: the task's bits' inputs into
+    local memory 32 at a time, each candidate's dot product with the row's
+    weights, its output, its error; the row's gradients summed in registers
+    (a work-item up to 12 pairs of weights) and the step taken at once when
+    the task has all of the row's bits, else by 64-bit atomics;
+  - `cs_mid`, a task of set 0 (a partial byte): the second layer, the final
+    maps, the cost; the partial byte's second-layer weights and map 0
+    stepped there; maps 1 and 2 by atomics, the first bit to add marked;
+  - `cs_upd`: the steps of rows of several tasks; `cs_apl`: maps 1 and 2.
+- **Exactness.** Every sum is `bk_code`'s integer sum in another order,
+  and each step reads all of its epoch's sums, so the weights and maps after
+  every epoch are `bk_code`'s. `GSTT2_CL_SRCHCHK=1` costs every candidate
+  both ways and prints any difference. On PoCL (book1's first 128 KB at 64
+  lanes, `-m 0` and `-m 1`; 300 KB of 52-byte records with record contexts
+  at 146 lanes; 512 KB in 3 segments of 93, 88 and 73 lanes; with only 7
+  grouping slots) no cost differed and the archives were byte-identical.
+- **Fallback.** No 64-bit atomics, a candidate with fewer than 6 or more
+  than 32 contexts, settings that differ between the candidates, fewer than
+  32 lanes, or too little memory: `DevCost` one candidate at a time. The
+  stats line `the search's candidates: N on the device's mixers, M one by
+  one` counts them. `GSTT2_CL_SEARCH=0` turns it off; `GSTT2_CL_CMAX` and
+  `GSTT2_CL_NG` cap the batch and the groupings.
+
 ### Decoding several segments at once (`many_cl.inc`)
 
 On a GPU, decoding runs `ManyCl`: a work-item per lane, and the lanes of

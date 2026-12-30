@@ -1387,11 +1387,13 @@ void nr_code(const NPar P, __global const uchar* D8, __global const ushort* REC,
 // are DevCost's to the bit.  Needs 64-bit atomics.
 #define CW 256                          // work-items a work-group
 #define NBB 32                          // bits a round of cs_rows
-#define PPI 12                          // a work-item's pairs of weights in cs_rows (CW*PPI: all candidates' at most)
-#define CMAX 64                         // candidates at most
+#ifndef CMAX
+#define CMAX 64                         // candidates at most (the build's: 8, 16, 32 or 64)
+#endif
+#define PPI ((CMAX*NPM+CW-1)/CW)        // a work-item's pairs of weights in cs_rows (CW*PPI: all candidates' at most)
 #define NPM 34                          // a candidate's pairs at most: 32 contexts, the matches, the bias
 #define SWM 65                          // the streams' columns: the pool's contexts, the matches
-#define CH 2048                         // a task's bits at most
+#define CH 512                          // a task's bits at most
 #define FIRST 0x80000000u               // in a task's row: the first task of a row of several
 #define APMN ((256+65536+65536)*33)     // a candidate's final maps' entries
 typedef struct {
@@ -1758,7 +1760,8 @@ struct BankCl {
     int mk = 0;                                   // bk_code's contexts at most (0: MaxK(kp))
     int part = 0;                                 // 3: nr_code (w work-items a lane), 4: the search's mixers; 0: bk_code or the updates', by w
     int str = 0;                                  // bk_code writes the search's streams
-    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg && mk==o.mk && part==o.part && str==o.str; }
+    int cm = 0;                                   // the search's mixers: candidates at most
+    bool operator==(const Shape& o) const { return w==o.w && kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && cap==o.cap && w8==o.w8 && lg==o.lg && mk==o.mk && part==o.part && str==o.str && cm==o.cm; }
     bool Like(const Shape& o) const { return kp==o.kp && s==o.s && h==o.h && e==o.e && prof==o.prof && w8==o.w8 && mk==o.mk; }
   };
   struct Prog { Shape z; cl_kernel k[10]; bool prof; int regs; };      // bk_code, or bk_upd, bk_apl, bk_zero, bk_init, or nr_code, or the search's; bk_code's registers
@@ -1819,7 +1822,7 @@ struct BankCl {
     src.replace(src.find("SHARED_CODE"), 11, kBankShared);
     const int w = z.w ? z.w : int(AW), mk = z.mk ? z.mk : MaxK(z.kp), blks = z.s*(z.kp/16);
     auto def = [&](const char* n, int v) { o += std::string(" -D")+n+"="+std::to_string(v); };
-    def("PART", z.part ? z.part : z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1); if( z.str ) def("STREAMS", 1);
+    def("PART", z.part ? z.part : z.w ? 1 : 2); def("W", w); if( z.w && z.w8 ) def("W8", 1); if( z.str ) def("STREAMS", 1); if( z.cm ) def("CMAX", z.cm);
     // two lanes a warp: 8 warps an SM hold 16 lanes, with registers to spare
     // for what a work-item would otherwise compute again each half byte
     if( z.w && z.lg>1 ) { def("LG", z.lg); o += " -DHOLD"; } def("KP", z.kp); def("SETS", z.s); def("H", z.h); def("E", z.e); def("AW", AW); def("MKB", MKB);
@@ -1956,7 +1959,7 @@ struct BankCl {
     static const char* const as[4] = {" -DASM=asm -DWIDE", " -DASM=__asm__ -DWIDE", " -DASM=asm", " -DASM=__asm__"};
     static std::atomic<int> a0{0};               // the first of them that builds
     // its name in GSTT2_CL_CACHE
-    std::string tag = z.part==4 ? std::string("cs_mix") : z.part==3 ? "nr_code-W"+std::to_string(z.w)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) :
+    std::string tag = z.part==4 ? "cs_mix-C"+std::to_string(z.cm) : z.part==3 ? "nr_code-W"+std::to_string(z.w)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) :
                       z.w ? "bk_code-W"+WName(z.w, z.lg)+"-KP"+std::to_string(z.kp)+"-S"+std::to_string(z.s)+"-N"+std::to_string(z.h)+"x"+std::to_string(z.e) : "bk_upd";
     if( z.w8 ) tag += "-bytes";
     if( z.str ) tag += "-str";
@@ -2551,7 +2554,7 @@ struct BankCl {
     }
   }
   // ---- the search's mixers (PART 4): DevCost's costs of many candidates at once ----
-  enum { CS_CW = 256, CS_CMAX = 64, CS_NPM = 34, CS_SW = BK_POOL+1, CS_CH = 2048, CS_NG = 24 };
+  enum { CS_CW = 256, CS_CMAX = 64, CS_NPM = 34, CS_SW = BK_POOL+1, CS_CH = 512, CS_NG = 24 };
   static const uint CS_APMN = (256+65536+65536)*33;
   struct CPar {
     uint nl, cs, n, T, sw, nh, ne;
@@ -2581,7 +2584,13 @@ struct BankCl {
   } sr;
   int i64at = -1;                                // the device has 64-bit atomics
   static int SrchNG() { static const int g = getenv("GSTT2_CL_NG") ? std::max(6, std::min(int(CS_NG), atoi(getenv("GSTT2_CL_NG")))) : int(CS_NG); return g; }
-  const Prog* SrchProg() { return Get({CS_CW, 32, 4, 64, 32, 0, 0, 0, 1, 0, 4}); }
+  // the search's kernels, built for up to cm candidates (8, 16, 32, 64: the
+  // local memory and the registers of cs_rows and cs_mid as a batch needs)
+  const Prog* SrchProg(int nc = 8) {
+    Shape z = {CS_CW, 32, 4, 64, 32, 0, 0, 0, 1, 0, 4};
+    for( z.cm = 8; z.cm<nc && z.cm<int(CS_CMAX); z.cm *= 2 ) {}
+    return Get(z);
+  }
   CPar SrchPar() const {
     CPar P;
     memset(&P, 0, sizeof(P));
@@ -2674,6 +2683,10 @@ struct BankCl {
       BankCfg x = sr.base;
       x.ctx.clear();
       for( int k = 0; k<BK_POOL && x.ctx.size()<size_t(BK_MAXC); k++ ) if( (need>>k)&1 ) x.ctx.push_back(byte(k));
+      // the pass's room filled with the pool's others that a round may add
+      // (gstt2.cpp: ChooseBank), so that a round finds them there
+      for( int k = 0; k<BK_POOL && x.ctx.size()<size_t(BK_MAXC); k++ )
+        if( !((need|sr.have)>>k&1) && (x.R || !(CtxUses(k, F_R) || CtxUses(k, F_RP))) ) x.ctx.push_back(byte(k));
       const StrReq q = {b[CSTR].m, b[CSCF].m, sr.T};
       sreq = &q;
       g_prog.Grow(StepBytes(sr.n, x.csize, sr.steps));
@@ -2727,7 +2740,7 @@ struct BankCl {
     return D.ok;
   }
   bool SrchBatch(const BankCfg* c, int nc, double* z) {
-    const Prog* p = SrchProg();
+    const Prog* p = SrchProg(nc);
     if( !p ) return false;
     sr.stamp++;
     const int S = sr.base.R ? 5 : 4;
