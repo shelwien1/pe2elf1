@@ -184,8 +184,14 @@ inline int2 ld2(__global const int4* p) {
   return VEC2(int, a, b);
 }
 #else
+#ifdef ALIGNCHECK
+// (a test: wide accesses that a GPU would refuse)
+inline int4 ld4(__global const int4* p) { if( (size_t)p&15 ) printf("ld4 %lx\n", (ulong)p); return vload4(0, (__global const int*)p); }
+inline int2 ld2(__global const int4* p) { if( (size_t)p&7 ) printf("ld2 %lx\n", (ulong)p); return vload2(0, (__global const int*)p); }
+#else
 inline int4 ld4(__global const int4* p) { return *p; }
 inline int2 ld2(__global const int4* p) { return *(__global const int2*)p; }
+#endif
 #endif
 // the network's state in registers, for a loop of such loads: the compiler does
 // not keep local memory's contents over them

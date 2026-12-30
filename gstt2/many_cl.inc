@@ -55,7 +55,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
   int g = LH->g, h[H/4], yl[E/4], yh[E/4];
   {
     __global const int* q = (__global const int*)LA->h;
-    EACH(j, H/16) { const int4 v = L4(q+j*4); h[j*4] = v.x; h[j*4+1] = v.y; h[j*4+2] = v.z; h[j*4+3] = v.w; }
+    EACH(j, H/4) h[j] = q[j];           // (8 bytes aligned only: a Lane is 760 bytes at H=64, E=32)
     q = (__global const int*)LA->y;
     EACH(j, E/4) {                      // four values of 16 bits: their low bytes, and their high ones
       const uint v = q[j*2], x = q[j*2+1];
