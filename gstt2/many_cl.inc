@@ -71,11 +71,9 @@ static const char* kManyClSrc = R"CLSRC(
 // slow on a V100), and their sums meet in the first of them over a tree of
 // shuffles; that one does the atomic.  -DWAGG=bits: 1 the node's use counts,
 // 4 the second layer's gradients, 8 the first set's gradients at the first
-// WAGGB bits (3).  Integer sums: the same result
+// WAGG>>4 bits (0: 3).  Integer sums: the same result
 #if defined(WAGG) && defined(ASM)
-#ifndef WAGGB
-#define WAGGB 3
-#endif
+#define WAGGB ((WAGG>>4) ? (WAGG>>4) : 3)
 inline uint w_active(void) { uint m; ASM volatile("activemask.b32 %0;" : "=r"(m)); return m; }
 inline uint w_lane(void) { uint l; ASM volatile("mov.u32 %0, %%laneid;" : "=r"(l)); return l; }
 inline uint w_ballot(uint am, uint f) { uint r; ASM volatile("{ .reg .pred q; setp.ne.u32 q, %1, 0; vote.sync.ballot.b32 %0, q, %2; }" : "=r"(r) : "r"(f), "r"(am)); return r; }
