@@ -41,6 +41,29 @@ static const char* kManyClSrc = R"CLSRC(
 #else
 #define X2C(x)
 #endif
+// and loads, another place each time: X2T the shared tables', X2S the maps'
+// states', X2W the weights', X2N the slots' next nodes'
+#define X2(f, x) X2_##f(x)
+#ifdef X2T
+#define X2_T(x) +zz*(x)
+#else
+#define X2_T(x)
+#endif
+#ifdef X2S
+#define X2_S(x) +zz*(x)
+#else
+#define X2_S(x)
+#endif
+#ifdef X2W
+#define X2_W(x) +zz*(x)
+#else
+#define X2_W(x)
+#endif
+#ifdef X2N
+#define X2_N(x) +zz*(x)
+#else
+#define X2_N(x)
+#endif
 
 // a lane's bits, one after another
 __kernel WGSIZE(LW)
@@ -244,13 +267,13 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       int x[NP];
       uint en[KC], er[KC], cf = 0;
       EACH(k, KC) {
-        en[k] = TB(ushort, O_NQ)[nv[k]&1023]+TB(uchar, O_PQ)[nv[k]>>20];
+        en[k] = TB(ushort, O_NQ)[nv[k]&1023]+TB(uchar, O_PQ)[nv[k]>>20] X2(T, TB(ushort, O_NQ)[(nv[k]+1)&1023]+TB(uchar, O_PQ)[(nv[k]>>20)^1]);
         const uint sy = ru[k]>>8, rn = min(ru[k]&255, 63u);
         er[k] = rn && ((sy|256)>>(8-bt))==c0 ? (rn*8+bt)*2+((sy>>(7-bt))&1) : 0;
         if( k>=1 && k<6 ) cf |= ((en[k]>>12)&3)<<(2*(5-k));
       }
       EACH(k, KC) {
-        const int a = SEG(const short, O_MST)[k*MAPS+(en[k]&0xFFF)], c = SEG(const short, O_MST)[k*MAPS+MAPN+er[k]];
+        const int a = SEG(const short, O_MST)[k*MAPS+(en[k]&0xFFF)] X2(S, SEG(const short, O_MST)[k*MAPS+((en[k]+1)&0xFFF)]), c = SEG(const short, O_MST)[k*MAPS+MAPN+er[k]] X2(S, SEG(const short, O_MST)[k*MAPS+MAPN+(er[k]^1)]);
         x[k] = (a&0xFFFF)|(c<<16);
       }
       uint mr[MAXM];                    // the matches' entries, + 1<<31 if they say 1; ~0: none
@@ -281,6 +304,9 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
           __global const int* q = SEG(const int, O_WS)+row[s]*KP2+j*4;
           if( NP-j*4<=2 ) { const int2 v = L2(q); wv[s][j*4] = v.x; wv[s][j*4+1] = v.y; }
           else { const int4 v = L4(q); wv[s][j*4] = v.x; wv[s][j*4+1] = v.y; wv[s][j*4+2] = v.z; wv[s][j*4+3] = v.w; }
+#ifdef X2W
+          if( NP-j*4>2 ) { const int4 v = L4(q+KP2*8); wv[s][j*4] += zz*v.x; wv[s][j*4+1] += zz*v.y; wv[s][j*4+2] += zz*v.z; wv[s][j*4+3] += zz*v.w; }
+#endif
         }
         EACH(s, SETS) {
           int l = 0, z = 0;
@@ -326,7 +352,7 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       const uint cn = c0;
       c0 = c0*2+bit;
       // the next nodes load while this bit's counts and gradients go out
-      if( dd<3 ) EACH(k, KC) nv[k] = (uint)TAB[(size_t)sb[k]*16+((c0&((2u<<dd)-1))|(2u<<dd))];
+      if( dd<3 ) EACH(k, KC) nv[k] = (uint)TAB[(size_t)sb[k]*16+((c0&((2u<<dd)-1))|(2u<<dd))] X2(N, (uint)TAB[(size_t)(sb[k]==zs ? zs : sb[k]^2)*16+((c0&((2u<<dd)-1))|(2u<<dd))]);
       // ---- what it adds to the shared counts and gradients ----
       EACH(k, KC) {
         if( en[k]>>15 ) { atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), 1+(bit<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), zz)); }
