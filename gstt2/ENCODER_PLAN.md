@@ -705,7 +705,11 @@ byte for all lanes now, 2.5 µs with a table of 4 x 256 in local memory, 1.5
 µs with crc32c and a multiplication, 47 to 107 µs from constant memory
 (the lanes' different addresses serialize), 13 µs bit by bit. A byte of
 `bm_code` takes about 256 µs, so the local table would cost about 1%
-and 4 KB of local memory a work-group, for nothing: not done.
+and 4 KB of local memory a work-group, for nothing: not done. Stronger
+multiplying hashes (murmur3's finisher for `bk_fin`, `bk_h2`, `bk_ah2` and
+`bk_mhash`; a second multiplication in `bk_mix`; an xor-shift more in each)
+moved the 8 files' total by 0.000% to −0.009%, as the present hashes with
+other constants did (−0.009%): they spread the contexts well enough.
 
 Not done: 4 places for a slot (−0.01% to −0.25% more in the lab, two more
 loads a lookup in the decoder), a new slot that learns from all its
