@@ -169,6 +169,9 @@ __kernel void net_stats(__global const float* Q, __global const float* LSX, __gl
 #define LN(l) (q+LP*(l))
 #define PADL (LP>1 ? 4 : 0)
 #define LANET(l) _Pragma("unroll") for( int l = 0; l<LBT; l++ )
+// MSK: a lane's words of bits of the rows of EP (257) and VP (from MV)
+#define MW 17
+#define MV 9
 // the activations, written once a window and read by the backward pass and
 // wgemm: on NVIDIA stored evict-first (st.global.cs), so that the weights,
 // read at every step, stay in L2 (GSTT2_CL_STCS=1; no faster on a V100)
@@ -192,7 +195,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
             __global float* HS, __global int* SYM, __global float* AH, __global float* AZ, __global float* AR, __global float* AC,
             __global float* ARH, __global uchar* AMK, __global float* ADY, __global float* ADZ, __global float* ADR, __global float* ADC,
             __global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP, __global float* LOSS,
-            __global const uint* LAY, SP sp
+            __global const uint* LAY, SP sp, __global uint* MSK
 #ifdef FBPROF
             , __global ulong* PRF
 #endif
@@ -220,6 +223,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
   __local float dzs[LB][H+PADL], drs[LB][H+PADL], dcs[LB][H+PADL];
   __local float erb[LB][8], sbb[LB][8], lbb[LB][8], gl[LB], dgb[LB][T];
   __local int ndb[LB][8], symb[LB][T];
+  __local uint msk[LB][MW];
   const uint t0 = w*T;
   const int TT = (int)min((uint)T, cs-t0);
   // the lanes' bytes, none for a padding lane (no overflow for any n);
@@ -236,6 +240,7 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     STS(AH+ACT(0, g0+LN(l))*H+r, h[l]);
     lossacc[l] = 0; my[l] = 0; mg[l] = 0;
     s[l] = t0==0 || t0>len[l] ? A : IDX[D[i0[l]+t0-1]];
+    for( int k = r; k<MW; k += H ) msk[LN(l)][k] = 0;
   }
   const float zb = Q[L.ZB+r], rb = Q[L.RB+r], cb = Q[L.CB+r], gw = Q[L.G+r];
   FBT(0)
@@ -434,6 +439,18 @@ void net_fwdbwd(__global const float* Q, __global const float* QF, __global cons
     b[0] = sz[l]; b[H] = sr[l]; b[2*H] = sc[l]; b[3*H] = sg[l];
     if( r==0 ) GBP[g0+LN(l)] = sgb[l];
   }
+  // the rows of EP (the steps' symbols) and of VP (the nodes of the valid
+  // steps' bytes) that this window added to, for wgrad: MSK[slot][word][lane]
+  LANET(l) for( int t = r; t<TT; t += H ) {
+    const int sb = symb[LN(l)][t];
+    atomic_or(&msk[LN(l)][sb>>5], 1u<<(sb&31));
+    if( t0+t<len[l] ) {
+      const int sy = D[i0[l]+t0+t];
+      ALL(b, 8) { const int nd = TID[(sy|256)>>(8-b)]; if( nd>=0 ) atomic_or(&msk[LN(l)][MV+(nd>>5)], 1u<<(nd&31)); }
+    }
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  LANET(l) for( int k = r; k<MW; k += H ) MSK[((size_t)sl*MW+k)*NLP+g0+LN(l)] = msk[LN(l)][k];
 #ifdef FBPROF
   FBT(12)
   if( lid==0 ) { pf[13] = (ulong)TT; for( int k = 0; k<FBN; k++ ) atom_add(PRF+k, pf[k]); }
@@ -537,9 +554,11 @@ void net_eval(__global const float* Q, __global const float* QF, __global const 
 }
 
 // the gradients of all but the matrices (net_wgemm), one work-item a weight:
-// the sum of the lanes' partial sums, cleared for the next window
+// the sum of the lanes' partial sums, cleared for the next window.  Of EP
+// and VP only the rows that fwdbwd's MSK names are read and cleared: the
+// others hold +0 (cleared, and not added to since), the value read for them
 __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* VBP, __global float* BP, __global float* GBP,
-                        __global float* G, __global const uint* LAY, SP sp) {
+                        __global float* G, __global const uint* LAY, SP sp, __global const uint* MSK) {
   const int i = get_global_id(0), sl = get_global_id(1);
   if( !sp.on[sl] ) return;
   const Lay L = lay_of(LAY, sl);
@@ -547,9 +566,9 @@ __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* 
   EP += (size_t)sl*NLP*257*E; VP += (size_t)sl*NLP*255*E; VBP += sl*NLP*255; BP += sl*NLP*4*H; GBP += sl*NLP;
   G += (size_t)sl*NPS;
   __global float* p;
-  int st;                               // a lane's part of the sums
-  if( i<(L.A+1)*E ) { p = EP+i; st = (L.A+1)*E; }
-  else if( i>=L.V && i<L.V+L.NN*E ) { p = VP+i-L.V; st = L.NN*E; }
+  int st, row = -1;                     // a lane's part of the sums; MSK's bit
+  if( i<(L.A+1)*E ) { p = EP+i; st = (L.A+1)*E; row = i/E; }
+  else if( i>=L.V && i<L.V+L.NN*E ) { p = VP+i-L.V; st = L.NN*E; row = MV*32+(i-L.V)/E; }
   else if( i>=L.VB && i<L.VB+L.NN ) { p = VBP+i-L.VB; st = L.NN; }
   else if( i>=L.GB ) { p = GBP; st = 1; }
   else if( i>=L.G && i<L.G+H ) { p = BP+3*H+i-L.G; st = 4*H; }
@@ -558,10 +577,21 @@ __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* 
   else if( i>=L.CB && i<L.CB+H ) { p = BP+2*H+i-L.CB; st = 4*H; }
   else return;
   float s = 0;
-  for( int ln = 0; ln<NLP; ln += 8, p += 8*st ) {
+  if( row<0 ) for( int ln = 0; ln<NLP; ln += 8, p += 8*st ) {
     const float a = p[0], b = p[st], c = p[2*st], d = p[3*st], e = p[4*st], f = p[5*st], g = p[6*st], h = p[7*st];
     s += ((a+b)+(c+d))+((e+f)+(g+h));
     EACH(q, 8) p[q*st] = 0;
+  }
+  else {
+    __global const uint* mw = MSK+((size_t)sl*MW+(row>>5))*NLP;
+    const int bt = row&31;
+    for( int ln = 0; ln<NLP; ln += 8, p += 8*st ) {
+      int on[8];
+      float x[8];
+      ALL(q, 8) { on[q] = (mw[ln+q]>>bt)&1; x[q] = on[q] ? p[q*st] : 0.0f; }
+      s += ((x[0]+x[1])+(x[2]+x[3]))+((x[4]+x[5])+(x[6]+x[7]));
+      ALL(q, 8) if( on[q] ) p[q*st] = 0;
+    }
   }
   G[i] = s;
 }
@@ -730,7 +760,7 @@ struct NetClBatch {
   cl_mem W = 0, Q = 0, QF = 0, QB = 0, M = 0, V = 0, AVG = 0, G = 0, GSE = 0, LSX = 0, STAT = 0, LAY = 0;
   cl_mem Dd = 0, ST = 0, IDX = 0, TID = 0, SYM = 0;
   cl_mem HS = 0, AH = 0, AZ = 0, AR = 0, AC = 0, ARH = 0, AMK = 0, ADY = 0, ADZ = 0, ADR = 0, ADC = 0;
-  cl_mem EP = 0, VP = 0, VBP = 0, BP = 0, GBP = 0, LOSS = 0;
+  cl_mem EP = 0, VP = 0, VBP = 0, BP = 0, GBP = 0, LOSS = 0, MSK = 0;
   cl_mem PRF = 0;                                // GSTT2_CL_FBPROF: fwdbwd's clocks by phase
   static bool FbProf() { static const bool on = getenv("GSTT2_CL_FBPROF") && atoi(getenv("GSTT2_CL_FBPROF"))>0; return on; }
 
@@ -793,10 +823,10 @@ struct NetClBatch {
     return lp;
   }
   // the slots a launch can take: SP's size within the device's argument
-  // bytes, after fwdbwd's 27 others
+  // bytes, after fwdbwd's 29 others at most
   static int MaxSlots(const OclDev& D) {
     const size_t per = 10*sizeof(int);
-    return int(std::max<size_t>(1, std::min<size_t>(MAXS, D.maxparam>27*8+64 ? (D.maxparam-27*8-64)/per : 1)));
+    return int(std::max<size_t>(1, std::min<size_t>(MAXS, D.maxparam>29*8+64 ? (D.maxparam-29*8-64)/per : 1)));
   }
   // the program's options: the shapes
   static std::string Options(const OclDev& D, int h, int e, int T, int LB, int NLP, int MS, int NPS, int LP = 1) {
@@ -894,7 +924,7 @@ struct NetClBatch {
     for( cl_mem* m : {&AZ, &AR, &AC, &ARH, &ADZ, &ADR, &ADC} ) *m = Zeros(Sz*Tw*L*hh*F);
     AMK = Zeros(Sz*Tw*L*hh);
     ADY = Zeros(Sz*Tw*L*ee*F); BP = Zeros(Sz*L*4*hh*F); GBP = Zeros(Sz*L*F);
-    EP = Zeros(Sz*L*257*ee*F); VP = Zeros(Sz*L*255*ee*F); VBP = Zeros(Sz*L*255*F);
+    EP = Zeros(Sz*L*257*ee*F); VP = Zeros(Sz*L*255*ee*F); VBP = Zeros(Sz*L*255*F); MSK = Zeros(Sz*17*L*sizeof(cl_uint));
     return D.ok;
   }
 
@@ -989,12 +1019,12 @@ struct NetClBatch {
       if( qn ) D.Run3(kst, "stats", NT_GRPS*256, Sz, 1, 256, 1, 1, {Q, LSX, STAT, LAY, PA});
       if( FbProf() ) {
         if( !PRF ) PRF = Zeros(14*8);
-        D.Args(kfb, "fwdbwd", 27, {PRF});
+        D.Args(kfb, "fwdbwd", 28, {PRF});
       }
       D.Run3(kfb, "fwdbwd", size_t(h*LP), size_t(NLP/LB), Sz, size_t(h*LP), 1, 1,
              {Q, QF, QB, Dd, ST, IDX, TID, HS, SYM, AH, AZ, AR, AC, ARH, AMK, ADY, ADZ, ADR, ADC,
-              EP, VP, VBP, BP, GBP, LOSS, LAY, PA});
-      D.Run3(kwg, "wgrad", np, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA});
+              EP, VP, VBP, BP, GBP, LOSS, LAY, PA, MSK});
+      D.Run3(kwg, "wgrad", np, Sz, 1, 0, 1, 1, {EP, VP, VBP, BP, GBP, G, LAY, PA, MSK});
       D.Run3(kgm, "wgemm", ntiles*16, 16, Sz, 16, 16, 1, {Q, SYM, AH, ARH, ADY, ADZ, ADR, ADC, G, LAY, PA});
       const float ema = o0.ema, wd = o0.wd;
       units += qword(on);
