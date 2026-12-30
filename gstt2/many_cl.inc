@@ -65,14 +65,19 @@ static const char* kManyClSrc = R"CLSRC(
 #define X2_N(x)
 #endif
 
-// The shared counts' and gradients' adds, a warp's lanes together where they
-// add to the same place (NVIDIA, PTX 6.0): -DWAGG=bits, 1 the counts, 2 the
-// maps' counts, 4 the second layer's gradients, 8 the first's.  A group's
-// first lane adds the group's sum: the same sums, fewer atomics
+// The adds to what the byte's node picks, a warp's lanes together (NVIDIA,
+// inline PTX 6.0): a byte's first bits have few nodes, and all lanes add to
+// them.  The lanes at one node are found by ballots on its bits (match.any is
+// slow on a V100), and their sums meet in the first of them over a tree of
+// shuffles; that one does the atomic.  -DWAGG=bits: 1 the node's use counts,
+// 4 the second layer's gradients, 8 the first set's gradients at the first
+// WAGGB bits (3).  Integer sums: the same result
 #if defined(WAGG) && defined(ASM)
+#ifndef WAGGB
+#define WAGGB 3
+#endif
 inline uint w_active(void) { uint m; ASM volatile("activemask.b32 %0;" : "=r"(m)); return m; }
 inline uint w_lane(void) { uint l; ASM volatile("mov.u32 %0, %%laneid;" : "=r"(l)); return l; }
-inline uint w_match(uint am, uint k) { uint r; ASM volatile("match.any.sync.b32 %0, %1, %2;" : "=r"(r) : "r"(k), "r"(am)); return r; }
 inline uint w_ballot(uint am, uint f) { uint r; ASM volatile("{ .reg .pred q; setp.ne.u32 q, %1, 0; vote.sync.ballot.b32 %0, q, %2; }" : "=r"(r) : "r"(f), "r"(am)); return r; }
 inline uint w_shfl(uint am, uint v, uint l) { uint r; ASM volatile("shfl.sync.idx.b32 %0, %1, %2, 31, %3;" : "=r"(r) : "r"(v), "r"(l), "r"(am)); return r; }
 inline uint w_first(uint g) { return 31-CLZ(g&(0u-g)); }
@@ -97,11 +102,6 @@ inline ulong w_sum2(uint am, uint2 pl, ulong v) {
   }
   return v;
 }
-// adds 1 + f<<16 at B[ix], if on
-#define WADD1(B, on, ix, f) { \
-    const uint pe_ = w_match(am, (on) ? (ix) : ~la), bf_ = w_ballot(am, f); \
-    if( (on) && la==w_first(pe_) ) atomic_add((B)+(ix), popcount(pe_)+(popcount(pe_&bf_)<<16)); \
-  }
 #define WG(b) (WAGG&(b))
 #else
 #define WG(b) 0
@@ -396,67 +396,49 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       // the next nodes load while this bit's counts and gradients go out
       if( dd<3 ) EACH(k, KC) nv[k] = (uint)TAB[(size_t)sb[k]*16+((c0&((2u<<dd)-1))|(2u<<dd))] X2(N, (uint)TAB[(size_t)(sb[k]==zs ? zs : sb[k]^2)*16+((c0&((2u<<dd)-1))|(2u<<dd))]);
       // ---- what it adds to the shared counts and gradients ----
-#if WG(15)
+#if WG(13)
+      // the lanes at node cn: all at the first bit (the same bit and byte)
       const uint am = w_active(), la = w_lane();
+      uint p0 = am;
+      for( uint i = 0; i<bt; i++ ) { const uint f = (cn>>i)&1, v = w_ballot(am, f); p0 &= f ? v : ~v; }
+      const uint2 pl = w_plan(am, la, p0);
+      const bool ld = la==w_first(p0);
 #endif
-#if WG(2)
-      EACH(k, KC) {
-        WADD1(SEG(uint, O_MACC), en[k]>>15, (bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), bit);
-        WADD1(SEG(uint, O_MACC), er[k]!=0, k*MAPK+MAPN+(er[k]>>1), bit==(er[k]&1));
-      }
-      EACH(m, MAXM) WADD1(SEG(uint, O_MACC), mr[m]!=~0u, mr[m]&0x7FFFFFFF, bit==mr[m]>>31);
-#else
       EACH(k, KC) {
         if( en[k]>>15 ) { atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), 1+(bit<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(bt>>p->ws)*MAPT+k*MAPK+(en[k]&0xFFF), zz)); }
         if( er[k] ) { atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), 1+((uint)(bit==(er[k]&1))<<16)); X2M(atomic_add(SEG(uint, O_MACC)+k*MAPK+MAPN+(er[k]>>1), zz)); }
       }
       EACH(m, MAXM) if( mr[m]!=~0u ) { atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), 1+((uint)(bit==mr[m]>>31)<<16)); X2M(atomic_add(SEG(uint, O_MACC)+(mr[m]&0x7FFFFFFF), zz)); }
-#endif
       const bool rare = p->gl && !((smp+bt*0x85EBCA6Bu)>>(32-p->gl));
-#if WG(5)
-      uint p0 = 0;                                         // the lanes at node cn
-#endif
       EACH(s, SETS) {
         int e = (int)(bit<<16)-TB(ushort, O_SQ)[STFLIM+o[s]];
         if( abs(e)<p->gs ) e = rare ? e*(1<<p->gl) : 0;
-#if WG(13)
-        const uint pe = w_match(am, row[s]);
-#if WG(5)
-        if( s==0 ) p0 = pe;
-#endif
-#endif
 #if WG(1)
-        if( la==w_first(pe) ) atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s], popcount(pe));
-#else
-        atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s]);
+        if( s==0 ) { if( ld ) atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+row[0], popcount(p0)); } else
 #endif
+        atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s]);
         X2C(atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+row[s], zz));
 #if WG(8)
-        const uint be = w_ballot(am, e);
-        if( be ) {                                         // (the same for all of am)
-          const uint g = e ? pe&be : 0;
-          const uint2 pl = w_plan(am, la, g);
-          const bool ld = e && la==w_first(g);
+        if( s==0 && bt<WAGGB ) {                           // (the same for all of am)
           EACH(j, NP) {
-            const int sh = s==2 ? p->s2 : p->s1, a = bk_grad((short)x[j], e, sh), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, sh);
+            const int a = bk_grad((short)x[j], e, p->s1), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, p->s1);
 #ifdef cl_khr_int64_base_atomics
             const ulong v = w_sum2(am, pl, ((ulong)(uint)c<<32)+(ulong)(long)a);
-            if( ld && v ) atom_add((__global long*)(GR+(row[s]*KP2+j)*2), (long)v);
+            if( ld && v ) atom_add((__global long*)(GR+(row[0]*KP2+j)*2), (long)v);
 #else
             const uint va = w_sum(am, pl, (uint)a), vc = w_sum(am, pl, (uint)c);
-            if( ld && (va|vc) ) { GADD(row[s]*KP2+j, (int)va, (int)vc); }
+            if( ld && (va|vc) ) { GADD(row[0]*KP2+j, (int)va, (int)vc); }
 #endif
           }
-        }
-#else
+        } else
+#endif
         if( e ) EACH(j, NP) {
           const int sh = s==2 ? p->s2 : p->s1, a = bk_grad((short)x[j], e, sh), c = j==KC+1 ? 0 : bk_grad(x[j]>>16, e, sh);
           if( a|c ) { GADD(row[s]*KP2+j, a, c); X2G(GADD(row[s]*KP2+j, (int)zz, (int)zz)); }
         }
-#endif
       }
 #if WG(1)
-      if( la==w_first(p0) ) atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, popcount(p0));
+      if( ld ) atomic_add(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn, popcount(p0));
 #else
       atomic_inc(SEG(uint, O_CNT)+(ep&1)*ROWS+p->so[SETS]+cn);
 #endif
@@ -464,8 +446,6 @@ void bm_code(__constant Par* PP, __constant Ctx* CX, __global const uint* LN, __
       {
         const int e = (int)(bit<<16)-pm;
 #if WG(4)
-        const uint2 pl = w_plan(am, la, p0);
-        const bool ld = la==w_first(p0);
         EACH(s, SETS) { const uint v = w_sum(am, pl, (uint)bk_grad(o[s], e, p->s1)); if( ld && v ) atomic_add(SEG(int, O_G2)+cn*8+s, (int)v); }
         { const uint v = w_sum(am, pl, (uint)bk_grad(77, e, p->s1)); if( ld && v ) atomic_add(SEG(int, O_G2)+cn*8+SETS, (int)v); }
 #else
