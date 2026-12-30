@@ -567,23 +567,28 @@ __kernel void net_wgrad(__global float* EP, __global float* VP, __global float* 
 }
 
 // the matrices' gradients: dW[r][c] = sum over the window's (step, lane)
-// pairs k of DL[k][r]*IN[k][c], 64 pairs at a time through local memory
+// pairs k of DL[k][r]*IN[k][c], 32 pairs at a time through local memory
 // (padding lanes hold zeros).  A work-group of 16 x 16 takes a tile of 64
 // rows of h by 32 columns, 8 outputs a work-item: a slot's work-groups load
 // 960 values a pair for h64 e32 (10 tiles of 96) instead of 2,560 (80
 // tiles of 16 x 16, whose loads were most of its time).  An output's sum
 // runs as with one output a work-item: four partial sums by k mod 4 in k's
-// order, then their sum.
+// order, then their sum.  Local memory by row, k within a row (4 k a float4
+// load, a row 4 floats longer than TK for the banks): 13.8 KB a work-group,
+// 4 to a V100's compute unit (by 64 k and k within a column: 24.6 KB, 3, 4
+// scalar loads a float4)
 // Tiles: ZX RX CX (DL by IN: rows of h, the inputs' e columns), ZH RH CH
 // (rows of h, h columns), then O (IN by DL: the states' h, ADY's e)
 #define TS 16
 #define TA 64
 #define TB 32
+#define TK 32
+#define TP (TK+4)
 __kernel __attribute__((reqd_work_group_size(TS, TS, 1)))
 void net_wgemm(__global const float* Q, __global const int* SYM,
                __global const float* AH, __global const float* ARH, __global const float* ADY, __global const float* ADZ, __global const float* ADR, __global const float* ADC,
                __global float* G, __global const uint* LAY, SP sp) {
-  __local float la[4*TS][TA], lb[4*TS][TB];
+  __local float la[TA][TP], lb[TB][TP];
   const int tx = get_local_id(0), ty = get_local_id(1), id = ty*TS+tx, sl = get_group_id(2);
   if( !sp.on[sl] ) return;
   const Lay L = lay_of(LAY, sl);
@@ -604,20 +609,30 @@ void net_wgemm(__global const float* Q, __global const int* SYM,
   const int K = TT*NLP;                 // a multiple of 16
   float4 acc[4][2];
   ALL(i, 4) ALL(j, 2) acc[i][j] = 0;
-  for( int k0 = 0; k0<K; k0 += 4*TS ) {
-    EACH(q, 16) {
-      const int e = id+q*TS*TS, k = e/TA, x = e%TA, a = k0+k;
-      la[k][x] = a<K && a0+x<H ? A[a*H+a0+x] : 0.0f;
+  for( int k0 = 0; k0<K; k0 += TK ) {
+    ALL(q, TA*TK/4/(TS*TS)) {           // a warp: a row of 32 values for each of 4 k
+      const int e = id+q*TS*TS, x = e%TA, a = k0+(e/TA)*4;
+      float4 v;
+      v.x = a<K && a0+x<H ? A[a*H+a0+x] : 0.0f;
+      v.y = a+1<K && a0+x<H ? A[(a+1)*H+a0+x] : 0.0f;
+      v.z = a+2<K && a0+x<H ? A[(a+2)*H+a0+x] : 0.0f;
+      v.w = a+3<K && a0+x<H ? A[(a+3)*H+a0+x] : 0.0f;
+      vstore4(v, 0, &la[x][a-k0]);
     }
-    EACH(q, 8) {
-      const int e = id+q*TS*TS, k = e/TB, x = e%TB, a = k0+k;
-      lb[k][x] = a<K && b0+x<bw ? (m<3 ? Q[SYM[a]*E+b0+x] : B[a*bw+b0+x]) : 0.0f;
+    ALL(q, TB*TK/4/(TS*TS)) {
+      const int e = id+q*TS*TS, x = e%TB, a = k0+(e/TB)*4;
+      float4 v;
+      v.x = a<K && b0+x<bw ? (m<3 ? Q[SYM[a]*E+b0+x] : B[a*bw+b0+x]) : 0.0f;
+      v.y = a+1<K && b0+x<bw ? (m<3 ? Q[SYM[a+1]*E+b0+x] : B[(a+1)*bw+b0+x]) : 0.0f;
+      v.z = a+2<K && b0+x<bw ? (m<3 ? Q[SYM[a+2]*E+b0+x] : B[(a+2)*bw+b0+x]) : 0.0f;
+      v.w = a+3<K && b0+x<bw ? (m<3 ? Q[SYM[a+3]*E+b0+x] : B[(a+3)*bw+b0+x]) : 0.0f;
+      vstore4(v, 0, &lb[x][a-k0]);
     }
     barrier(CLK_LOCAL_MEM_FENCE);
-    EACH(q, TS) {
+    EACH(q, TK/4) {
       float4 av[4], bv[2];
-      ALL(i, 4) av[i] = (float4)(la[q*4][ty+i*TS], la[q*4+1][ty+i*TS], la[q*4+2][ty+i*TS], la[q*4+3][ty+i*TS]);
-      ALL(j, 2) bv[j] = (float4)(lb[q*4][tx+j*TS], lb[q*4+1][tx+j*TS], lb[q*4+2][tx+j*TS], lb[q*4+3][tx+j*TS]);
+      ALL(i, 4) av[i] = vload4(q, la[ty+i*TS]);
+      ALL(j, 2) bv[j] = vload4(q, lb[tx+j*TS]);
       ALL(i, 4) ALL(j, 2) acc[i][j] += av[i]*bv[j];
     }
     barrier(CLK_LOCAL_MEM_FENCE);
